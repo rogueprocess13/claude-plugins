@@ -580,6 +580,209 @@ else
   fail "planner_refinement_scan --only touches only the named children" "needs=$only_needs"
 fi
 
+# ── 7b. Blocker context (planner-draft-blocker-context slice 5) ─────────────
+# PRO-501 is blocked by PRO-502 (body), PRO-504 (a child with no body) and
+# EXT-9 (not a child: external); PRO-502 is blocked by PRO-503 and, back, by
+# PRO-501 (a cycle). Flag on, PRO-501's scan lists PRO-502 and PRO-504 direct,
+# then PRO-503 via PRO-502, never EXT-9 or itself.
+
+echo "--- blocker context ---"
+
+B_INIT="INIT-1700000100-0007"
+B_EPIC="PRO-500"
+_setup "$B_INIT" "$B_EPIC"
+_child "$B_INIT" "$B_EPIC" "PRO-501"
+_child "$B_INIT" "$B_EPIC" "PRO-502"
+_child "$B_INIT" "$B_EPIC" "PRO-503"
+_child "$B_INIT" "$B_EPIC" "PRO-505"
+write_ticket_manifest "PRO-504" "$B_INIT" "feature" '[]' >/dev/null
+add_epic_manifest_child "$B_EPIC" "PRO-504" >/dev/null
+write_ticket_manifest "PRO-501" "$B_INIT" "feature" '["PRO-502","PRO-504","EXT-9"]' >/dev/null
+write_ticket_manifest "PRO-502" "$B_INIT" "feature" '["PRO-503","PRO-501"]' >/dev/null
+B_SRC='The nightly `reconciliation_job` reads every imported row and flags each mismatch for review.'
+printf '\n%s\n' "$B_SRC" >>"$(_pdir "$B_INIT" "PRO-502")/body.md"
+B_TICKETS="${REPOS_ROOT}/.ticket-auto/initiatives/${B_INIT}/tickets"
+B_DIR=$(_pdir "$B_INIT" "PRO-501")
+B_REQ="${B_DIR}/semantic-scan-result.request.json"
+B_SIG="${B_DIR}/semantic-blockers.sig"
+
+# _bscan <TID> <spec...> then a SOURCE for finding 1: <id>|<quote> in $B_SOURCE.
+_bscan() {
+  local tid="$1" f
+  shift
+  _scan "$B_INIT" "$tid" "$@" || return 1
+  [ -n "${B_SOURCE:-}" ] || return 0
+  f="$(_pdir "$B_INIT" "$tid")/semantic-scan-result.txt"
+  SID="${B_SOURCE%%|*}" SQ="${B_SOURCE#*|}" perl -0pi -e \
+    's/^(FINDING_1_DETAIL: .*)$/$1\nFINDING_1_SOURCE: $ENV{SID}\nFINDING_1_SOURCE_QUOTE: $ENV{SQ}/m' "$f"
+}
+B_DETAIL='the `reconciliation_job` that reads the imported rows is never named'
+
+# Flag off: the prompt and request carry no blocker list (goldens: test-planner-refinement.sh).
+planner_refinement_scan "$B_INIT" >/dev/null
+bp_off=$(planner_refinement_prompt "$B_INIT" "PRO-501" scan)
+if ! grep -qF "Blocker bodies" <<<"$bp_off" && ! jq -e 'has("blockers")' "$B_REQ" >/dev/null 2>&1 &&
+  [ ! -e "${B_DIR}/semantic-blockers.txt" ]; then
+  pass "flag off: no blocker list in the prompt or request, no blockers file"
+else
+  fail "flag off: no blocker list in the prompt or request, no blockers file" "$(cat "$B_REQ")"
+fi
+
+export DOR_SEMANTIC_BLOCKER_CONTEXT=true
+bp_on=$(planner_refinement_prompt "$B_INIT" "PRO-501" scan)
+bl_direct=$(grep -nF -- "- PRO-502 (direct): ${B_TICKETS}/PRO-502/planner/body.md" <<<"$bp_on" | cut -d: -f1)
+bl_via=$(grep -nF -- "- PRO-503 (via PRO-502): ${B_TICKETS}/PRO-503/planner/body.md" <<<"$bp_on" | cut -d: -f1)
+if [ -n "$bl_direct" ] && [ -n "$bl_via" ] && [ "$bl_direct" -lt "$bl_via" ]; then
+  pass "flag on: the scan prompt lists PRO-502 (direct) before PRO-503 (via PRO-502)"
+else
+  fail "flag on: the scan prompt lists the direct blocker before the two-hop one" "$(grep -F -- '- PRO-50' <<<"$bp_on")"
+fi
+if grep -qF -- "- PRO-504 (direct): (missing)" <<<"$bp_on" && ! grep -qF -- "- EXT-9" <<<"$bp_on" &&
+  ! grep -qF -- "- PRO-501 (" <<<"$bp_on"; then
+  pass "flag on: a child with no body is (missing); an external ref and the ticket itself are not listed"
+else
+  fail "flag on: missing / external / self" "$(grep -F -- '- ' <<<"$bp_on" | grep -F PRO-50)"
+fi
+if [ "$(jq -c '[.blockers[] | {id, rel, h: (.body_hash | startswith("sha256:"))}]' "$B_REQ" 2>/dev/null)" = \
+  '[{"id":"PRO-502","rel":"PRO-502/planner/body.md","h":true},{"id":"PRO-504","rel":"","h":false},{"id":"PRO-503","rel":"PRO-503/planner/body.md","h":true}]' ] &&
+  [ "$(jq -r '.blockers[0].body_hash' "$B_REQ")" = "$(_hash "$B_INIT" "PRO-502")" ]; then
+  pass "flag on: the request records both blockers with their body hashes (relative paths)"
+else
+  fail "flag on: the request records both blockers with hashes" "$(jq -c '.blockers' "$B_REQ" 2>&1)"
+fi
+
+# Sourced UNSTATED_DEPENDENCY on PRO-501: verified, exempt; PRO-505 has the
+# same finding with no source and no blockers.
+B_SOURCE="PRO-502|${B_SRC}" _bscan "PRO-501" "UNSTATED_DEPENDENCY|${Q_BG}|${B_DETAIL}"
+_audit "$B_INIT" "PRO-501"
+planner_refinement_apply "$B_INIT" "PRO-501" >/dev/null 2>&1
+B_SOURCE="" _bscan "PRO-505" "UNSTATED_DEPENDENCY|${Q_BG}|${B_DETAIL}"
+_audit "$B_INIT" "PRO-505"
+planner_refinement_apply "$B_INIT" "PRO-505" >/dev/null 2>&1
+if _ready "PRO-501" | jq -e '.semantic.findings[0] | .structural_exempt == true and .source.verified == true and .severity == "blocking"' >/dev/null &&
+  [ "$(_status "PRO-501")" = "not-ready" ]; then
+  pass "a sourced UNSTATED_DEPENDENCY is verified, exempt, and still blocks in its round"
+else
+  fail "a sourced UNSTATED_DEPENDENCY is verified and exempt" "$(_ready "PRO-501" | jq -c '.semantic.findings')"
+fi
+if [ "$(cat "$B_SIG" 2>/dev/null)" = "$(jq -r '.blockers[] | "\(.id)\t\(.body_hash)"' "$B_REQ" | LC_ALL=C sort)" ]; then
+  pass "apply records the blocker sig the scan saw"
+else
+  fail "apply records the blocker sig the scan saw" "sig=$(cat "$B_SIG" 2>&1)"
+fi
+
+# The halt hint: an exempt finding is converge-demotable; an unsourced one is not.
+b_report=$(planner_refinement_report "$B_INIT")
+b_501=$(sed -n '/^## PRO-501/,/^## /p' <<<"$b_report")
+b_505=$(sed -n '/^## PRO-505/,/^## /p' <<<"$b_report")
+if grep -qF "Converge (no rescan): /ticket-planner resume ${B_INIT} --converge --only PRO-501" <<<"$b_501" &&
+  ! grep -qF "Converge (no rescan)" <<<"$b_505"; then
+  pass "halt hint: offered for the exempt finding, not for the unsourced structural one"
+else
+  fail "halt hint: exempt vs unsourced" "501=$b_501 505=$b_505"
+fi
+
+# Unchanged blockers: no rescan.
+b_needs=$(planner_refinement_scan "$B_INIT")
+if ! grep -qx "PRO-501" <<<"$b_needs"; then
+  pass "flag on, blockers unchanged: no rescan"
+else
+  fail "flag on, blockers unchanged: no rescan" "needs=$b_needs"
+fi
+
+# Converge: the exempt finding is demoted, the unsourced one keeps blocking.
+planner_refinement_converge "$B_INIT" "PRO-501,PRO-505" "carol" >/dev/null 2>&1
+if [ "$(_dem "PRO-501" UNSTATED_DEPENDENCY)" = "converge" ] && [ "$(_status "PRO-501")" = "ready" ]; then
+  pass "converge demotes a sourced, exempt UNSTATED_DEPENDENCY"
+else
+  fail "converge demotes a sourced, exempt UNSTATED_DEPENDENCY" "$(_ready "PRO-501" | jq -c '.semantic.findings')"
+fi
+if [ "$(_dem "PRO-505" UNSTATED_DEPENDENCY)" = "none" ] && [ "$(_status "PRO-505")" = "not-ready" ]; then
+  pass "converge keeps an unsourced UNSTATED_DEPENDENCY blocking"
+else
+  fail "converge keeps an unsourced UNSTATED_DEPENDENCY blocking" "$(_ready "PRO-505" | jq -c '.semantic.findings')"
+fi
+
+# A two-hop blocker edit makes the dependent stale: listed, converge refused.
+printf '%s\n' "- a line added to the two-hop blocker" >>"$(_pdir "$B_INIT" "PRO-503")/body.md"
+b_needs=$(planner_refinement_scan "$B_INIT")
+b_conv=$(planner_refinement_converge "$B_INIT" "PRO-501" "carol" 2>&1)
+if grep -qx "PRO-501" <<<"$b_needs" && grep -qF "refused PRO-501: its blockers changed since the verdict" <<<"$b_conv"; then
+  pass "a two-hop blocker edit rescans the dependent and refuses converge"
+else
+  fail "a two-hop blocker edit rescans the dependent" "needs=$b_needs conv=$b_conv"
+fi
+# Its own body changed too: the rescan is full, not scoped (D6).
+_edit "$B_INIT" "PRO-501" "Validate bulk client uploads before import." "Validate bulk client uploads before any import."
+planner_refinement_scan "$B_INIT" >/dev/null
+if _ready "PRO-501" | jq -e '(.semantic.changed_sections // []) | length > 0' >/dev/null &&
+  ! grep -qF "**Changed sections**" <<<"$(planner_refinement_prompt "$B_INIT" "PRO-501" scan)"; then
+  pass "body and blockers both changed: a full scan, no --changed-sections"
+else
+  fail "body and blockers both changed: a full scan" "$(_ready "PRO-501" | jq -c '.semantic.changed_sections')"
+fi
+B_SOURCE="PRO-502|${B_SRC}" _bscan "PRO-501" "UNSTATED_DEPENDENCY|${Q_BG}|${B_DETAIL}"
+_audit "$B_INIT" "PRO-501"
+planner_refinement_apply "$B_INIT" "PRO-501" >/dev/null 2>&1
+b_needs=$(planner_refinement_scan "$B_INIT")
+if ! grep -qx "PRO-501" <<<"$b_needs" && _ready "PRO-501" | jq -e '.semantic.findings[0].structural_exempt == true' >/dev/null; then
+  pass "the rescan's verdict is current again"
+else
+  fail "the rescan's verdict is current again" "needs=$b_needs"
+fi
+
+# No sig (a verdict from before the flag): stale once; flag off ignores it.
+rm -f "$B_SIG"
+b_needs_off=$(DOR_SEMANTIC_BLOCKER_CONTEXT=false planner_refinement_scan "$B_INIT")
+b_needs_on=$(planner_refinement_scan "$B_INIT")
+if ! grep -qx "PRO-501" <<<"$b_needs_off" && grep -qx "PRO-501" <<<"$b_needs_on" && [ ! -e "$B_SIG" ]; then
+  pass "no blocker sig: stale with the flag on, ignored with it off"
+else
+  fail "no blocker sig: stale with the flag on, ignored with it off" "off=$b_needs_off on=$b_needs_on"
+fi
+
+# An imported draft verdict gets the current sig at import (carry stubbed:
+# the import is planner-draft-carryover.sh's), so it is not rescanned. Its
+# list runs through PRO-502's own blockers, PRO-501 included.
+_child "$B_INIT" "$B_EPIC" "PRO-506"
+write_ticket_manifest "PRO-506" "$B_INIT" "feature" '["PRO-502"]' >/dev/null
+cp "$(_pdir "$B_INIT" "PRO-501")/body.md" "$(_pdir "$B_INIT" "PRO-506")/body.md"
+_saved_carry=$(declare -f _planner_refinement_draft_carry)
+_planner_refinement_draft_carry() {
+  [ "$2" = "PRO-506" ] && set_ticket_semantic "PRO-506" "$(_ready "PRO-501" | jq -c '.semantic')" >/dev/null
+  echo none
+}
+b_needs=$(planner_refinement_scan "$B_INIT" --only PRO-506)
+eval "$_saved_carry"
+if ! grep -qx "PRO-506" <<<"$b_needs" &&
+  [ "$(cut -f1 "$(_pdir "$B_INIT" "PRO-506")/semantic-blockers.sig" 2>/dev/null | tr '\n' ' ')" = "PRO-501 PRO-502 PRO-503 PRO-504 " ]; then
+  pass "an imported verdict is given the current blocker sig and is not rescanned"
+else
+  fail "an imported verdict is given the current blocker sig" "needs=$b_needs sig=$(cat "$(_pdir "$B_INIT" "PRO-506")/semantic-blockers.sig" 2>&1)"
+fi
+
+# planner_semantic_demote as the draft loop's _pdl_converge calls it
+# (round-limit, draft-revise, no ids, a reason map): exempt demoted, unsourced kept.
+B_SEM='{"findings":[
+  {"id":"f1","code":"UNSTATED_DEPENDENCY","severity":"blocking","verified":true,"structural_exempt":true,"source":{"id":"DRAFT-b","verified":true}},
+  {"id":"f2","code":"UNSTATED_DEPENDENCY","severity":"blocking","verified":true},
+  {"id":"f3","code":"EDGE_CASE_GAP","severity":"blocking","verified":true}]}'
+b_dem=$(planner_semantic_demote "$B_SEM" round-limit draft-revise "" '{"f1":"revised","f2":"revised","f3":"revised"}')
+if [ "$(jq -c '[.findings[] | "\(.id):\(.severity):\(.demoted // "-"):\(.demote_reason // "-")"]' <<<"$b_dem")" = \
+  '["f1:advisory:round-limit:revised","f2:blocking:-:-","f3:advisory:round-limit:revised"]' ]; then
+  pass "draft loop converge path: a sourced exempt finding is demoted round-limit, an unsourced one is not"
+else
+  fail "draft loop converge path: exempt vs unsourced" "$b_dem"
+fi
+# An override of the structural list still applies to unsourced findings.
+b_ovr=$(DOR_SEMANTIC_STRUCTURAL_CODES="EDGE_CASE_GAP" planner_semantic_demote "$B_SEM" converge dave 2>/dev/null)
+if [ "$(jq -c '[.findings[] | "\(.id):\(.severity)"]' <<<"$b_ovr")" = '["f1:advisory","f2:advisory","f3:blocking"]' ]; then
+  pass "a DOR_SEMANTIC_STRUCTURAL_CODES override still decides unsourced findings"
+else
+  fail "a DOR_SEMANTIC_STRUCTURAL_CODES override still decides unsourced findings" "$b_ovr"
+fi
+unset DOR_SEMANTIC_BLOCKER_CONTEXT
+
 # ── 8. No prefix variable leaks ────────────────────────────────────────────
 
 echo "--- no prefix leak ---"
