@@ -201,7 +201,8 @@ _planner_refinement_source_deps() {
     declare -f dor_semantic_format_step >/dev/null 2>&1 &&
     declare -f dor_semantic_format_awaiting >/dev/null 2>&1 &&
     declare -f set_ticket_harness_error >/dev/null 2>&1 &&
-    declare -f set_ticket_readiness >/dev/null 2>&1; then
+    declare -f set_ticket_readiness >/dev/null 2>&1 &&
+    [ -n "${DOR_IS_STRUCTURAL_JQ:-}" ]; then
     return 0
   fi
 
@@ -266,6 +267,11 @@ _planner_refinement_source_deps() {
   # ready.harness_error (seam-gate-safety G5).
   if ! declare -f set_ticket_harness_error >/dev/null 2>&1; then
     echo "planner-refinement: ${manifest_write} is too old (no set_ticket_harness_error) — update ticket-auto-pipeline to 0.121.0 or later" >&2
+    return 1
+  fi
+  # The shared structural test (planner-draft-blocker-context D4).
+  if [ -z "${DOR_IS_STRUCTURAL_JQ:-}" ]; then
+    echo "planner-refinement: ${dor_semantic} is too old (no DOR_IS_STRUCTURAL_JQ) — update ticket-auto-pipeline to 0.161.0 or later" >&2
     return 1
   fi
   return 0
@@ -577,6 +583,16 @@ planner_refinement_scan() {
     if ! echo "$ready_after" | jq -e '.semantic' >/dev/null 2>&1; then
       _planner_refinement_draft_carry "$initiative_id" "$tid" "$pdir" "$draft_map" >/dev/null
       ready_after=$(get_ticket_manifest_field "$tid" ready 2>/dev/null)
+      # An imported draft verdict (it now has .semantic) was judged against
+      # the draft bodies its blockers were created from: its blocker sig is
+      # the current list, so only a later blocker edit makes it stale.
+      if echo "$ready_after" | jq -e '.semantic' >/dev/null 2>&1 &&
+        _planner_refinement_blocker_context 2>/dev/null; then
+        local isig
+        if isig=$(planner_refinement_blockers_sig "$initiative_id" "$tid"); then
+          _planner_refinement_sig_write "$pdir" "$isig" || true
+        fi
+      fi
     fi
     if ! echo "$ready_after" | jq -e '.semantic' >/dev/null 2>&1; then
       needs="true"
@@ -589,6 +605,12 @@ planner_refinement_scan() {
       _planner_refinement_evaluator_current "$sem_eval" || needs="true"
     fi
     if echo "$ready_after" | jq -e '(.missing // []) | index("SEMANTIC_STALE") != null' >/dev/null 2>&1; then
+      needs="true"
+    fi
+    # Blocker context (D6): a verdict whose blockers changed since its scan,
+    # or with no blocker sig (scanned before the flag), is rescanned.
+    if [ "$needs" = "false" ] && _planner_refinement_blocker_context 2>/dev/null &&
+      ! _planner_refinement_sig_current "$initiative_id" "$tid"; then
       needs="true"
     fi
     # A verdict the evaluator could not back is retried (seam-gate-safety D4).
@@ -637,6 +659,123 @@ _planner_refinement_draft_carry() {
   planner_draft_carryover_ticket "$init" "$tid" "$pdir" "$map"
 }
 
+# ── Blocker context (planner-draft-blocker-context D2, D6, D7) ────────────
+# With DOR_SEMANTIC_BLOCKER_CONTEXT=true a created ticket's scan lists the
+# planner bodies of its blockers (the manifest's blocked_by, transitive).
+# The --blockers file sits next to the scan prompt; semantic-blockers.sig
+# holds the sorted "<id>\t<body_hash>" list the last applied scan saw, so a
+# verdict is stale when a blocker's body changes (the body-hash cache alone
+# would keep it). Flag off: neither file is read or written.
+PLANNER_REFINEMENT_BLOCKERS_FILE="semantic-blockers.txt"
+PLANNER_REFINEMENT_BLOCKERS_SIG="semantic-blockers.sig"
+
+# rc 0 when the flag is on and the ticket-auto-pipeline lib can load a
+# blocker list; anything else is the flag off.
+_planner_refinement_blocker_context() {
+  [ "${DOR_SEMANTIC_BLOCKER_CONTEXT:-false}" = "true" ] || return 1
+  declare -F _dor_semantic_blockers_load >/dev/null || {
+    echo "planner-refinement: DOR_SEMANTIC_BLOCKER_CONTEXT=true but the ticket-auto-pipeline lib has no blocker context; update ticket-auto-pipeline" >&2
+    return 1
+  }
+}
+
+# planner_refinement_blockers <INIT> <TID>
+# One "<id>\t<direct|via:ID>\t<relpath|>" line per blocker (the format
+# dor_semantic_prompt --blockers reads), relative to the initiative's
+# tickets/ dir: "<TID>/planner/body.md", empty when that file is absent (the
+# prompt shows it as missing). Breadth-first through each blocker's own
+# blocked_by: direct first, then theirs, labelled with the blocker they were
+# reached through. Each id once (a cycle is cut), never the ticket itself.
+# A tid that is not a child of the initiative's epic is an external ref and
+# is skipped, as the draft gate skips a ref with no draft.
+planner_refinement_blockers() {
+  local init="$1" tid="$2" epic_id children tickets cur deps dep kind rel i=0
+  epic_id=$(planner_epic_id "$init") || return 1
+  children=$(get_epic_manifest_field "$epic_id" children 2>/dev/null) || children='[]'
+  [ -n "$children" ] || children='[]'
+  tickets="${REPOS_ROOT:-}/.ticket-auto/initiatives/${init}/tickets"
+  local -A child=() seen=()
+  while IFS= read -r dep; do
+    if [ -n "$dep" ]; then child[$dep]=1; fi
+  done < <(jq -r '.[]? | strings' <<<"$children" 2>/dev/null)
+  seen[$tid]=1
+  local -a queue=("$tid")
+  while [ "$i" -lt "${#queue[@]}" ]; do
+    cur="${queue[$i]}"
+    i=$((i + 1))
+    deps=$(get_ticket_manifest_field "$cur" blocked_by 2>/dev/null | jq -r '.[]? | strings' 2>/dev/null) || deps=""
+    while IFS= read -r dep; do
+      [ -n "$dep" ] || continue
+      [ -n "${child[$dep]:-}" ] || continue
+      [ -z "${seen[$dep]:-}" ] || continue
+      seen[$dep]=1
+      if [ "$cur" = "$tid" ]; then
+        kind="direct"
+      else
+        kind="via:${cur}"
+      fi
+      rel=""
+      if [ -f "${tickets}/${dep}/planner/body.md" ]; then rel="${dep}/planner/body.md"; fi
+      printf '%s\t%s\t%s\n' "$dep" "$kind" "$rel"
+      queue+=("$dep")
+    done <<<"$deps"
+  done
+  return 0
+}
+
+# _planner_refinement_sig_of <json-array> — "<id>\t<hash>" per entry, sorted.
+_planner_refinement_sig_of() {
+  jq -r '.[] | "\(.id)\t\(.body_hash // "")"' <<<"$1" | LC_ALL=C sort
+}
+
+# planner_refinement_blockers_sig <INIT> <TID>
+# Writes the ticket's --blockers file and prints the sig of the list a scan
+# built from it would record (dor-semantic's own loader applies the cap and
+# computes the hashes).
+planner_refinement_blockers_sig() {
+  local init="$1" tid="$2" root pdir lines
+  root="${REPOS_ROOT:-}/.ticket-auto/initiatives/${init}/tickets"
+  pdir="${root}/${tid}/planner"
+  mkdir -p "$pdir" || return 1
+  lines=$(planner_refinement_blockers "$init" "$tid") || return 1
+  printf '%s' "${lines:+${lines}$'\n'}" >"${pdir}/${PLANNER_REFINEMENT_BLOCKERS_FILE}.tmp" &&
+    mv -f "${pdir}/${PLANNER_REFINEMENT_BLOCKERS_FILE}.tmp" "${pdir}/${PLANNER_REFINEMENT_BLOCKERS_FILE}" || return 1
+  _dor_semantic_blockers_load "${pdir}/${PLANNER_REFINEMENT_BLOCKERS_FILE}" "$root" 2>/dev/null || return 1
+  _planner_refinement_sig_of "$_DSB_JSON"
+}
+
+# _planner_refinement_sig_write <pdir> <sig-text> (tmp + mv).
+_planner_refinement_sig_write() {
+  printf '%s' "${2:+${2}$'\n'}" >"${1}/${PLANNER_REFINEMENT_BLOCKERS_SIG}.tmp" &&
+    mv -f "${1}/${PLANNER_REFINEMENT_BLOCKERS_SIG}.tmp" "${1}/${PLANNER_REFINEMENT_BLOCKERS_SIG}"
+}
+
+# _planner_refinement_sig_record <pdir> — after an applied verdict: the sig
+# of the scan request's `blockers`. A scan built without a list leaves no
+# sig, so the next scan pass rescans it with one. No-op with the flag off.
+_planner_refinement_sig_record() {
+  local pdir="$1" req sig
+  _planner_refinement_blocker_context 2>/dev/null || return 0
+  req=$(dor_semantic_request_path "${pdir}/semantic-scan-result.txt")
+  if [ -s "$req" ] && jq -e 'has("blockers") and (.blockers | type) == "array"' "$req" >/dev/null 2>&1; then
+    sig=$(_planner_refinement_sig_of "$(jq -c '.blockers' "$req")") || return 1
+    _planner_refinement_sig_write "$pdir" "$sig"
+  else
+    rm -f "${pdir}/${PLANNER_REFINEMENT_BLOCKERS_SIG}"
+  fi
+}
+
+# _planner_refinement_sig_current <INIT> <TID> — rc 0 when the stored sig
+# equals the ticket's current blocker list, rc 1 when it is absent or
+# differs (or the list cannot be built). Callers test the flag first.
+_planner_refinement_sig_current() {
+  local sig_file cur
+  sig_file="${REPOS_ROOT:-}/.ticket-auto/initiatives/${1}/tickets/${2}/planner/${PLANNER_REFINEMENT_BLOCKERS_SIG}"
+  [ -f "$sig_file" ] || return 1
+  cur=$(planner_refinement_blockers_sig "$1" "$2") || return 1
+  [ "$(cat "$sig_file")" = "$cur" ]
+}
+
 # ── Semantic pass (design.md Decision 6) ─────────────────────────────────
 
 # planner_refinement_prompt <INIT> <TID> scan|audit
@@ -657,10 +796,24 @@ planner_refinement_prompt() {
     local changed=""
     changed=$(get_ticket_manifest_field "$tid" ready 2>/dev/null |
       jq -r '(.semantic.changed_sections // []) | join("|")' 2>/dev/null) || changed=""
+    # Blocker context (planner-draft-blocker-context D7), flag on only. A
+    # verdict whose blockers changed (or that saw none: no sig) gets a full
+    # scan, never a scoped one (D6).
+    local -a bargs=()
+    if _planner_refinement_blocker_context; then
+      local bsig
+      bsig=$(planner_refinement_blockers_sig "$initiative_id" "$tid") || return 1
+      bargs=(--blockers "${pdir}/${PLANNER_REFINEMENT_BLOCKERS_FILE}"
+        --blockers-root "${REPOS_ROOT:-}/.ticket-auto/initiatives/${initiative_id}/tickets")
+      if [ -n "$changed" ] && { [ ! -f "${pdir}/${PLANNER_REFINEMENT_BLOCKERS_SIG}" ] ||
+        [ "$(cat "${pdir}/${PLANNER_REFINEMENT_BLOCKERS_SIG}")" != "$bsig" ]; }; then
+        changed=""
+      fi
+    fi
     if [ -n "$changed" ]; then
-      dor_semantic_prompt scan --attempt "$attempt" --changed-sections "$changed" "$tid" "$body_file" "${pdir}/semantic-scan-result.txt"
+      dor_semantic_prompt scan --attempt "$attempt" --changed-sections "$changed" ${bargs[@]+"${bargs[@]}"} "$tid" "$body_file" "${pdir}/semantic-scan-result.txt"
     else
-      dor_semantic_prompt scan --attempt "$attempt" "$tid" "$body_file" "${pdir}/semantic-scan-result.txt"
+      dor_semantic_prompt scan --attempt "$attempt" ${bargs[@]+"${bargs[@]}"} "$tid" "$body_file" "${pdir}/semantic-scan-result.txt"
     fi
   else
     dor_semantic_prompt audit --attempt "$attempt" "$tid" "$body_file" "${pdir}/semantic-audit-result.txt" "${pdir}/dor-result.json"
@@ -716,6 +869,9 @@ planner_refinement_apply() {
     "$(dor_semantic_request_path "$scan_file")" "$(dor_semantic_request_path "$audit_file")" || apply_rc=$?
   if [ "$apply_rc" -eq 0 ]; then
     rm -f "${pdir}/draft-passed" 2>/dev/null
+    # The blocker list this verdict saw (flag on only). A failed write only
+    # costs a rescan: a missing sig is stale.
+    _planner_refinement_sig_record "$pdir" || true
     if [ "${PLANNER_REFINEMENT_AUDIT_DEMOTE:-false}" = "true" ]; then
       _planner_refinement_audit_demote "$initiative_id" "$tid" "$body_file" || true
     fi
@@ -1207,6 +1363,11 @@ planner_refinement_converge() {
         elif $eok | not then "the verdict is from another evaluator — it needs a scan first"
         else "" end' 2>/dev/null) || reason="no readiness verdict — it needs a scan first"
       [ -n "$ready_json" ] && [ "$ready_json" != "null" ] || reason="no readiness verdict — it needs a scan first"
+      # Blocker context (D6): the scan pass would rescan this one too.
+      if [ -z "$reason" ] && _planner_refinement_blocker_context 2>/dev/null &&
+        ! _planner_refinement_sig_current "$initiative_id" "$tid"; then
+        reason="its blockers changed since the verdict — it needs a scan first"
+      fi
     fi
 
     if [ -n "$reason" ]; then
@@ -1220,9 +1381,9 @@ planner_refinement_converge() {
       echo "refused ${tid}: could not rewrite the verdict"
       continue
     }
-    n=$(echo "$ready_json" | jq --argjson s "$structural" '
+    n=$(echo "$ready_json" | jq --argjson s "$structural" "${DOR_IS_STRUCTURAL_JQ}"'
       [(.semantic.findings // [])[]
-        | select(.severity == "blocking" and .verified != false and ((.code as $c | $s | index($c)) == null))]
+        | select(.severity == "blocking" and .verified != false and (dor_is_structural($s) | not))]
       | length')
     if ! set_ticket_semantic "$tid" "$new_sem" >/dev/null 2>&1; then
       echo "refused ${tid}: the manifest write failed"
@@ -1263,10 +1424,10 @@ planner_semantic_demote() {
     fi
   fi
   echo "$sem" | jq -c --argjson s "$structural" --arg d "$demoted" --arg by "$by" \
-    --argjson ids "$ids_json" --argjson rs "$reason_json" '
+    --argjson ids "$ids_json" --argjson rs "$reason_json" "${DOR_IS_STRUCTURAL_JQ}"'
     if type != "object" then error("semantic must be an object") else . end
     | .findings = [(.findings // [])[]
-        | if .severity == "blocking" and .verified != false and ((.code as $c | $s | index($c)) == null)
+        | if .severity == "blocking" and .verified != false and (dor_is_structural($s) | not)
              and ($ids == null or ((.id as $i | $ids | index($i)) != null))
           then . + (if $d == "converge" then {severity: "advisory", demoted: $d, converged_by: $by}
                     else {severity: "advisory", demoted: $d, demoted_by: $by} end)
@@ -1537,8 +1698,8 @@ planner_refinement_report() {
     fi
     local structural_json
     structural_json=$(_dor_semantic_structural_codes | jq -R . | jq -sc 'map(select(. != ""))' 2>/dev/null) || structural_json='[]'
-    if echo "$ready_json" | jq -e --argjson s "$structural_json" '[(.semantic.findings // [])[]
-        | select(.severity == "blocking" and .verified != false and ((.code as $c | $s | index($c)) == null))]
+    if echo "$ready_json" | jq -e --argjson s "$structural_json" "${DOR_IS_STRUCTURAL_JQ}"'[(.semantic.findings // [])[]
+        | select(.severity == "blocking" and .verified != false and (dor_is_structural($s) | not))]
         | length > 0' >/dev/null 2>&1; then
       echo "Converge (no rescan): /ticket-planner resume ${initiative_id} --converge --only ${tid} — structural findings keep blocking"
     fi
