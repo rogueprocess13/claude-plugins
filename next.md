@@ -2123,7 +2123,7 @@ per criterion, ≤ 12 total); PASS/FAIL stays on the acceptance criteria, extra 
 
 After the live checks: archive both changes (`openspec/changes/<name>/handoff.md` has the details).
 
-## Step 21 — Delivery-first programme: prove grill → planner → ticket-auto delivers working software — v2 AGREED 2026-11-18; M0–M4 DONE (M4 closed 2026-11-28: planner halted on both runs); M5–M8 order next
+## Step 21 — Delivery-first programme: prove grill → planner → ticket-auto delivers working software — v2 AGREED 2026-11-18; M0–M4 DONE (M4 closed 2026-11-28: planner halted on both runs); order agreed: label halt findings → M5 + M7 offline → M6 → M8 if needed
 
 Supersedes the Steps 16/19 rehearsal streak loop once agreed (iter 16 halted on F94; the
 iteration-17 investigation replaced run 17). Architecture, contracts, models, strategies:
@@ -2268,6 +2268,21 @@ X0 review).
     for the grill and any planner stop. Record planner halts as data.
   - Dependencies: M2, M3. Evidence: an outcome table comparable to X0; attribution counts.
   - **Then decide** the order of M5–M8 from X0 + X1 (user decision; record it here).
+  - **Order decided 2026-11-28 (user decision):**
+    0. Label run b's 5 `UNSTATED_DEPENDENCY` findings (true or false) first. Both X1 runs halted at
+       draft readiness and none of M5–M8 addresses that halt. Mostly false → the gate over-fires, and
+       a gate fix goes ahead of everything (M6 would halt again on a new brief). Mostly real → the
+       planner is the cause, and M5/M7 are where it gets fixed.
+    1. **M5** (decision checkpoint). Strongest X1 evidence: 37 of 38 planner-settled decisions went
+       into tickets with no flag (X0: 20 of 32). Flag off by default; tested without a live run.
+    2. **M7 offline step**, alongside M5: runs on historical planner output (iters 11/12/13/15 and the
+       8 cross-ticket cases), no live runs, no overlap with M5's code. B stays in play until the
+       offline numbers are in (X0 had one P-xticket failure, WIL-190). Shadow and promote wait until
+       M5 has landed, so the two changes' effects on the same planning runs can be told apart.
+    3. **M6** (brownfield) after M5, ideally with M7 in shadow: it tests whether the fixes generalise,
+       and running it earlier would only measure today's planner a third time. Choose the brownfield
+       target while M5 is being built.
+    4. **M8** only if M7-A's offline results show it needs requirement ids or is unstable.
   - **X1 plan (added 2026-11-20, from the X0 review; X0 evidence in
     `e2e-conduit-rehearsal/x0/REPORT.md`).** X1 is the before/after comparison with X0: same brief
     (Conduit-lite), started again from the brief, on a pipeline with the M2 and M3 fixes.
