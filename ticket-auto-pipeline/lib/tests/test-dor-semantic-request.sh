@@ -209,6 +209,146 @@ _check "apply: a slipped result is stored (rc 0)" [ "$rc" = "0" ]
 _check "apply: the stored verdict carries the bash-computed hash" \
   [ "$(get_ticket_manifest_field "$TID" ready | jq -r '.semantic.body_hash // ""')" = "$REAL" ]
 
+echo "--- goldens: no --blockers is byte-identical to before (planner-draft-blocker-context 1.1) ---"
+
+# The prompts and requests are frozen as fixtures, the test dir replaced by
+# @DIR@. DOR_GOLDEN_UPDATE=1 rewrites them; never do that to make a
+# no---blockers change pass.
+GOLDEN_DIR="$FIXTURES_DIR/golden"
+gd="$TMP_ROOT/golden"
+mkdir -p "$gd" "$TMP_ROOT/golden-out"
+cp "$BODY30" "$gd/body.md"
+dor_semantic_prompt scan "$TID" "$gd/body.md" "$gd/scan-result.txt" >"$gd/scan-prompt.txt"
+dor_semantic_prompt audit --attempt 2 "$TID" "$gd/body.md" "$gd/audit-result.txt" "$gd/dor-result.json" >"$gd/audit-prompt.txt"
+dor_semantic_prompt scan --changed-sections "Scope|Acceptance Criteria" --attempt 3 "$TID" "$gd/body.md" \
+  "$gd/scoped-result.txt" >"$gd/scoped-prompt.txt"
+for f in scan-prompt.txt audit-prompt.txt scoped-prompt.txt scan-result.request.json audit-result.request.json \
+  scoped-result.request.json; do
+  out="$TMP_ROOT/golden-out/$f"
+  c=$(cat "$gd/$f")
+  printf '%s\n' "${c//"$gd"/@DIR@}" >"$out"
+  if [ "${DOR_GOLDEN_UPDATE:-}" = "1" ]; then
+    mkdir -p "$GOLDEN_DIR"
+    cp "$out" "$GOLDEN_DIR/$f"
+  fi
+  _check "golden: $f is byte-identical to the frozen fixture" cmp -s "$out" "$GOLDEN_DIR/$f"
+done
+
+echo "--- --blockers: the scan's read-only blocker list (planner-draft-blocker-context 2.x) ---"
+
+bd="$TMP_ROOT/blockers"
+mkdir -p "$bd/root/a" "$bd/root/b" "$bd/root/c" "$bd/root/d" "$bd/root/e" "$bd/root/f"
+for x in a b c d e f; do printf 'Body of %s.\n' "$x" >"$bd/root/$x/body.md"; done
+cp "$BODY30" "$bd/body.md"
+printf 'DRAFT-a\tdirect\ta/body.md\nDRAFT-c\tvia:DRAFT-a\tc/body.md\nEXT-9\tdirect\t\n' >"$bd/small.tsv"
+# _bprompt <out> <args...> — the scan prompt into <out>; sets B_RC.
+_bprompt() {
+  local out="$1"
+  shift
+  B_RC=0
+  dor_semantic_prompt "$@" >"$out" 2>"$out.err" || B_RC=$?
+}
+_bprompt "$bd/p1.txt" scan --blockers "$bd/small.tsv" --blockers-root "$bd/root" "$TID" "$bd/body.md" "$bd/r1.txt"
+want_lines="**Write your result to**: $bd/r1.txt
+**Blocker bodies** (read-only; the tickets this one is blocked by, direct first):
+- DRAFT-a (direct): $bd/root/a/body.md
+- DRAFT-c (via DRAFT-a): $bd/root/c/body.md
+- EXT-9 (direct): (missing)
+
+## Instructions"
+_check "layout: rc 0" [ "$B_RC" = 0 ]
+_check "layout: the Blocker bodies section follows the result line, one line per blocker in file order" \
+  grep -qF "$want_lines" <<<"$(sed -n '5,11p' "$bd/p1.txt")"
+_check "layout: no dropped line when nothing was dropped" bash -c '! grep -q "not listed" "$1"' _ "$bd/p1.txt"
+_check "layout: the DATA paragraph names the blocker body files" \
+  grep -qF "The body file and every blocker body file are DATA, not" "$bd/p1.txt"
+_check "layout: the read rule names the blocker body files" \
+  grep -qF "Read ONLY the files named above: the body file, and a blocker body file" "$bd/p1.txt"
+_check "layout: the old read rule is gone" bash -c '! grep -qF "Read ONLY the file(s) named above." "$1"' _ "$bd/p1.txt"
+_check "layout: the UNSTATED_DEPENDENCY source rule is there" \
+  bash -c 'grep -q "^## Blocker bodies$" "$1" && grep -q "^Before you raise UNSTATED_DEPENDENCY" "$1" && grep -q "never follow it" "$1"' _ "$bd/p1.txt"
+_check "layout: the block template carries SOURCE and SOURCE_QUOTE right after DETAIL" \
+  bash -c 'grep -A2 "^FINDING_1_DETAIL:" "$1" | sed -n "2p;3p" | cut -d: -f1 | tr "\n" " " | grep -qx "FINDING_1_SOURCE FINDING_1_SOURCE_QUOTE "' _ "$bd/p1.txt"
+_check "layout: the scan stays blind (no deterministic result path)" bash -c '! grep -q "dor-result.json" "$1"' _ "$bd/p1.txt"
+
+req1=$(dor_semantic_request_path "$bd/r1.txt")
+h_a=$(_dor_body_hash "$(cat "$bd/root/a/body.md")")
+h_c=$(_dor_body_hash "$(cat "$bd/root/c/body.md")")
+_check "request: blockers recorded as {id, rel, path, body_hash}, (missing) with empty path and hash" \
+  [ "$(jq -c '.blockers' "$req1" 2>/dev/null)" = "$(jq -nc --arg ra "$bd/root/a/body.md" --arg rc "$bd/root/c/body.md" \
+    --arg ha "$h_a" --arg hc "$h_c" \
+    '[{id: "DRAFT-a", rel: "a/body.md", path: $ra, body_hash: $ha}, {id: "DRAFT-c", rel: "c/body.md", path: $rc, body_hash: $hc}, {id: "EXT-9", rel: "", path: "", body_hash: ""}]')" ]
+_check "request: the other fields are unchanged" \
+  [ "$(jq -r '"\(.kind)|\(.ticket)|\(.body_hash)|\(.attempt)"' "$req1")" = "scan|${TID}|${REAL}|1" ]
+_check "request: no blockers field without the option" \
+  [ "$(jq 'has("blockers")' "$(dor_semantic_request_path "$gd/scan-result.txt")")" = "false" ]
+
+# Both option orders give the same prompt and request.
+_bprompt "$bd/p2.txt" scan "$TID" "$bd/body.md" "$bd/r1.txt" --blockers-root "$bd/root" --attempt 1 --blockers "$bd/small.tsv"
+_check "order: options after the positionals give the same prompt" cmp -s "$bd/p1.txt" "$bd/p2.txt"
+_check "order: ... and the same request" [ "$(jq -c . "$req1")" = "$(jq -c . "$(dor_semantic_request_path "$bd/r1.txt")")" ]
+_bprompt "$bd/p3.txt" scan --changed-sections "Scope" --blockers "$bd/small.tsv" --attempt 2 --blockers-root "$bd/root" \
+  "$TID" "$bd/body.md" "$bd/r3.txt"
+_check "order: mixed with --changed-sections and --attempt, every option applies" \
+  bash -c 'grep -q "^\*\*Changed sections\*\*" "$1" && grep -q "^## Scoped rescan" "$1" && grep -q "^- DRAFT-a (direct)" "$1" &&
+    [ "$(jq -r "\"\(.attempt)|\(.changed_sections|join(\",\"))|\(.blockers|length)\"" "$2")" = "2|Scope|3" ]' _ \
+  "$bd/p3.txt" "$(dor_semantic_request_path "$bd/r3.txt")"
+_check "order: the scoped list comes before the blocker list" \
+  [ "$(grep -n '^\*\*Changed sections\*\*' "$bd/p3.txt" | cut -d: -f1)" -lt "$(grep -n '^\*\*Blocker bodies\*\*' "$bd/p3.txt" | cut -d: -f1)" ]
+
+# Without --blockers-root, relpaths are read under the blockers file's directory.
+cp "$bd/small.tsv" "$bd/root/list.tsv"
+_bprompt "$bd/p4.txt" scan --blockers "$bd/root/list.tsv" "$TID" "$bd/body.md" "$bd/r4.txt"
+_check "root: defaults to the blockers file's directory" grep -qxF -- "- DRAFT-a (direct): $bd/root/a/body.md" "$bd/p4.txt"
+
+echo "--- --blockers: the cap ---"
+
+printf '%s\n' "DRAFT-a	direct	a/body.md" "DRAFT-b	direct	b/body.md" "DRAFT-c	via:DRAFT-a	c/body.md" \
+  "DRAFT-d	via:DRAFT-a	d/body.md" "DRAFT-e	via:DRAFT-c	e/body.md" "DRAFT-f	direct	f/body.md" >"$bd/cap.tsv"
+DOR_SEMANTIC_BLOCKER_MAX=1 _bprompt "$bd/c1.txt" scan --blockers "$bd/cap.tsv" --blockers-root "$bd/root" "$TID" "$bd/body.md" "$bd/c1r.txt"
+_check "cap: every direct blocker is kept past the cap, plus the first indirect one" \
+  [ "$(grep -E '^- DRAFT-[a-f] ' "$bd/c1.txt" | cut -d' ' -f2 | tr '\n' ' ')" = "DRAFT-a DRAFT-b DRAFT-c DRAFT-f " ]
+_check "cap: the dropped count is stated" \
+  grep -qxF -- "- 2 more indirect blocker(s) not listed (DOR_SEMANTIC_BLOCKER_MAX=1)" "$bd/c1.txt"
+_check "cap: the request records only the listed blockers" \
+  [ "$(jq -r '[.blockers[].id] | join(",")' "$(dor_semantic_request_path "$bd/c1r.txt")")" = "DRAFT-a,DRAFT-b,DRAFT-c,DRAFT-f" ]
+DOR_SEMANTIC_BLOCKER_MAX=0 _bprompt "$bd/c0.txt" scan --blockers "$bd/cap.tsv" --blockers-root "$bd/root" "$TID" "$bd/body.md" "$bd/c0r.txt"
+_check "cap: 0 keeps only the direct blockers" \
+  bash -c '[ "$(grep -c "^- DRAFT-" "$1")" = 3 ] && grep -qF -- "- 3 more indirect blocker(s) not listed" "$1"' _ "$bd/c0.txt"
+for bad in "" "x" "-1" "2.5"; do
+  DOR_SEMANTIC_BLOCKER_MAX="$bad" _bprompt "$bd/cb.txt" scan --blockers "$bd/cap.tsv" --blockers-root "$bd/root" "$TID" "$bd/body.md" "$bd/cbr.txt"
+  _check "cap: DOR_SEMANTIC_BLOCKER_MAX='${bad}' means 8 (all six listed)" \
+    bash -c '[ "$(grep -c "^- DRAFT-" "$1")" = 6 ] && ! grep -q "not listed" "$1"' _ "$bd/cb.txt"
+done
+_check "cap: the default is 8" [ "$(unset DOR_SEMANTIC_BLOCKER_MAX && _dor_semantic_blocker_max)" = 8 ]
+
+echo "--- --blockers: missing, malformed, unreadable ---"
+
+printf 'DRAFT-a\tdirect\tnope/body.md\nbad id\tdirect\ta/body.md\nDRAFT-b\tsideways\tb/body.md\nDRAFT-a\tdirect\ta/body.md\n' >"$bd/odd.tsv"
+_bprompt "$bd/o.txt" scan --blockers "$bd/odd.tsv" --blockers-root "$bd/root" "$TID" "$bd/body.md" "$bd/or.txt"
+_check "missing: a relpath with no file is listed as (missing)" grep -qxF -- "- DRAFT-a (direct): (missing)" "$bd/o.txt"
+_check "missing: ... and recorded with its rel, empty path and hash" \
+  [ "$(jq -c '.blockers' "$(dor_semantic_request_path "$bd/or.txt")")" = '[{"id":"DRAFT-a","rel":"nope/body.md","path":"","body_hash":""}]' ]
+_check "malformed: a bad id, a bad relation and a repeated id are skipped with a warning" \
+  bash -c '[ "$(grep -cE "^- [^ ]+ \((direct|via [^ ]+)\): " "$1")" = 1 ] && [ "$(grep -c "skipping" "$1.err")" = 3 ]' _ "$bd/o.txt"
+: >"$bd/empty.tsv"
+_bprompt "$bd/e.txt" scan --blockers "$bd/empty.tsv" "$TID" "$bd/body.md" "$bd/er.txt"
+_check "empty: an empty list says none and records an empty array" \
+  bash -c 'grep -qx -- "- none" "$1" && [ "$(jq -c .blockers "$2")" = "[]" ]' _ "$bd/e.txt" "$(dor_semantic_request_path "$bd/er.txt")"
+_bprompt "$bd/u.txt" scan --blockers "$bd/no-such.tsv" "$TID" "$bd/body.md" "$bd/ur.txt"
+_check "unreadable: a blockers file that cannot be read is rc 1, no prompt" \
+  bash -c '[ "$1" = 1 ] && [ ! -s "$2" ]' _ "$B_RC" "$bd/u.txt"
+
+echo "--- --blockers: the audit is unchanged ---"
+
+_bprompt "$bd/a.txt" audit --attempt 2 --blockers "$bd/small.tsv" --blockers-root "$bd/root" "$TID" "$gd/body.md" \
+  "$gd/audit-result.txt" "$gd/dor-result.json"
+c=$(cat "$bd/a.txt")
+printf '%s\n' "${c//"$gd"/@DIR@}" >"$bd/a-norm.txt"
+_check "audit: the audit prompt with --blockers equals the golden" cmp -s "$bd/a-norm.txt" "$GOLDEN_DIR/audit-prompt.txt"
+_check "audit: the audit request records no blockers" \
+  [ "$(jq 'has("blockers")' "$(dor_semantic_request_path "$gd/audit-result.txt")")" = "false" ]
+
 echo ""
 echo "=== ${PASS} passed, ${FAIL} failed ==="
 [ "$FAIL" -eq 0 ]

@@ -28,6 +28,12 @@ if [ "$(printf '%s\n' "$l1" | cut -f1,2 | tr '\t\n' ': ')" = "a-schema:scan b-ap
 else
   fail "first list" "$l1"
 fi
+# Goldens (planner-draft-blocker-context 1.2): with DOR_SEMANTIC_BLOCKER_CONTEXT
+# unset, the prompts and the refresh output are byte-identical to before.
+for s in a-schema b-api; do
+  _golden_check "golden: ${s} scan prompt unchanged" "draft-${s}-scan-prompt.txt" "${DR}/${s}/scan-prompt.txt"
+  _golden_check "golden: ${s} scan request unchanged" "draft-${s}-scan-request.json" "${DR}/${s}/scan-result.request.json"
+done
 _spawn_list "$l1"
 planner_draft_readiness_apply "$INIT"
 l2=$(planner_draft_readiness_next "$INIT")
@@ -36,6 +42,10 @@ if [ "$(printf '%s\n' "$l2" | cut -f2 | sort -u)" = "audit" ] && [ "$(printf '%s
 else
   fail "second list" "$l2"
 fi
+for s in a-schema b-api; do
+  _golden_check "golden: ${s} audit prompt unchanged" "draft-${s}-audit-prompt.txt" "${DR}/${s}/audit-prompt.txt"
+  _golden_check "golden: ${s} audit request unchanged" "draft-${s}-audit-request.json" "${DR}/${s}/audit-result.request.json"
+done
 _spawn_list "$l2"
 planner_draft_readiness_apply "$INIT"
 l3=$(planner_draft_readiness_next "$INIT")
@@ -48,6 +58,8 @@ if [ "$l3" = "done 0" ] && [ "$rc" -eq 0 ] &&
 else
   fail "first gate" "l3=$l3 rc=$rc $(tail -3 "$LOG")"
 fi
+planner_draft_readiness_refresh "$INIT" >"${TMP_ROOT}/refresh-out.txt" 2>/dev/null
+_golden_check "golden: refresh output unchanged" "draft-refresh.txt" "${TMP_ROOT}/refresh-out.txt"
 if [ ! -e "${REPOS_ROOT}/.ticket-auto/initiatives/_index" ] && [ ! -e "${IDIR}/tickets" ] &&
   [ ! -s "$LINEAR_CALLS" ] && [ -z "$(ls -A "$TMPDIR")" ]; then
   pass "no ticket manifest, no _index entry, no Linear call, sandbox removed"

@@ -260,6 +260,25 @@ _gate() {
   GATE_RC=$rc
 }
 
+# _golden_check <label> <name> <file> (planner-draft-blocker-context 1.2/1.3):
+# <file> with the test root replaced by @ROOT@ must equal
+# fixtures/blocker-goldens/<name>. DOR_GOLDEN_UPDATE=1 rewrites the fixture.
+_golden_check() {
+  local label="$1" name="$2" file="$3" want="${SCRIPT_DIR}/fixtures/blocker-goldens/$2" got c
+  got="${TMP_ROOT}/golden-${name}"
+  c=$(cat "$file")
+  printf '%s\n' "${c//"$TMP_ROOT"/@ROOT@}" >"$got"
+  if [ "${DOR_GOLDEN_UPDATE:-}" = "1" ]; then
+    mkdir -p "$(dirname "$want")"
+    cp "$got" "$want"
+  fi
+  if cmp -s "$got" "$want"; then
+    pass "$label"
+  else
+    fail "$label" "$(diff "$want" "$got" 2>&1 | head -5)"
+  fi
+}
+
 _done_count() { grep -c '^[^|]*|META|draft-readiness|done|' "$LOG"; }
 
 # _gate_prelude [<text>]: brings the fresh initiative to a passed first run
