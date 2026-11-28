@@ -678,6 +678,67 @@ test_audit_needs_no_paraphrase() {
 
 # ── run ──────────────────────────────────────────────────────────────────
 
+# ── sourced UNSTATED_DEPENDENCY (planner-draft-blocker-context D3) ──────────
+
+# _sourced_scan <code> <source-lines> — the canonical scan with FINDING_2 of
+# <code> and the given SOURCE lines.
+_sourced_scan() {
+  _canonical_scan
+  sed -i '/^GAP_REQUIREMENT_COMPLETENESS: /i\
+FINDING_2_CODE: '"$1"'\
+FINDING_2_QUOTE: the export uses the shared report query\
+FINDING_2_DETAIL: the query module is assumed' "$_ws/scan.txt"
+  if [ -n "$2" ]; then
+    printf '%s\n' "$2" >"$_ws/src.lines"
+    sed -i "/^FINDING_2_DETAIL: /r $_ws/src.lines" "$_ws/scan.txt"
+  fi
+}
+
+test_source_fields_parsed() {
+  _setup
+  _sourced_scan UNSTATED_DEPENDENCY $'FINDING_2_SOURCE: DRAFT-report-query\nFINDING_2_SOURCE_QUOTE: The shared report query lives in `reports/query.ts`, exported as `runReport`.'
+  _parse scan "$_ws/scan.txt"
+  local ok=1
+  [ "$_RC" -eq 0 ] || ok=0
+  [ "$(jq -r '.findings[1].source' <<<"$_OUT")" = "DRAFT-report-query" ] || ok=0
+  [ "$(jq -r '.findings[1].source_quote' <<<"$_OUT")" = 'The shared report query lives in `reports/query.ts`, exported as `runReport`.' ] || ok=0
+  _teardown
+  [ "$ok" = "1" ]
+}
+
+test_source_dropped_on_other_code() {
+  _setup
+  _sourced_scan EDGE_CASE_GAP $'FINDING_2_SOURCE: DRAFT-report-query\nFINDING_2_SOURCE_QUOTE: The shared report query lives in reports/query.ts.'
+  _parse scan "$_ws/scan.txt"
+  local ok=1
+  [ "$_RC" -eq 0 ] || ok=0
+  [ "$(jq -c '.findings[1] | keys' <<<"$_OUT")" = '["code","detail","dimension","quote","quote_b"]' ] || ok=0
+  _teardown
+  [ "$ok" = "1" ]
+}
+
+test_source_quote_without_source_dropped() {
+  _setup
+  _sourced_scan UNSTATED_DEPENDENCY 'FINDING_2_SOURCE_QUOTE: The shared report query lives in reports/query.ts.'
+  _parse scan "$_ws/scan.txt"
+  local ok=1
+  [ "$_RC" -eq 0 ] || ok=0
+  [ "$(jq -c '.findings[1] | has("source") or has("source_quote")' <<<"$_OUT")" = "false" ] || ok=0
+  _teardown
+  [ "$ok" = "1" ]
+}
+
+test_unsourced_finding_has_no_source_keys() {
+  _setup
+  _sourced_scan UNSTATED_DEPENDENCY ""
+  _parse scan "$_ws/scan.txt"
+  local ok=1
+  [ "$_RC" -eq 0 ] || ok=0
+  [ "$(jq -c '[.findings[] | keys]' <<<"$_OUT")" = '[["code","detail","dimension","quote","quote_b"],["code","detail","dimension","quote","quote_b"]]' ] || ok=0
+  _teardown
+  [ "$ok" = "1" ]
+}
+
 FILTER="${1:-}"
 for t in test_canonical_scan_valid test_canonical_audit_valid \
   test_block_after_prose test_reordered_fields_accepted test_crlf_accepted \
@@ -696,7 +757,9 @@ for t in test_canonical_scan_valid test_canonical_audit_valid \
   test_audit_quote_fixture_pair test_paraphrase_in_output \
   test_paraphrase_missing_rejected test_paraphrase_empty_rejected \
   test_paraphrase_multiline_rejected test_paraphrase_too_long_cut \
-  test_incoherent_change_parsed test_audit_needs_no_paraphrase; do
+  test_incoherent_change_parsed test_audit_needs_no_paraphrase \
+  test_source_fields_parsed test_source_dropped_on_other_code \
+  test_source_quote_without_source_dropped test_unsourced_finding_has_no_source_keys; do
   if [ -n "$FILTER" ] && [[ "$t" != *"$FILTER"* ]]; then continue; fi
   _run "$t" "$t"
 done

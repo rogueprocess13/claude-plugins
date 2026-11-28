@@ -462,6 +462,61 @@ _retry_case scan "$TMP_ROOT/r7-dups.txt" bullets "$TMP_ROOT/r7-drop.txt"
 _check "R7: accepted, and the restored finding is the dropped one" [ "$STEP_RC" -eq 0 ] &&
   [ "$(parse_dor_semantic --kind scan --result-file "$CASE_RF" 2>/dev/null | jq -r '.findings[] | select(.restored == true) | .detail')" = "a second, different edge case" ]
 
+echo "=== sourced UNSTATED_DEPENDENCY (planner-draft-blocker-context) ==="
+# A dropped sourced finding is restored with its SOURCE and SOURCE_QUOTE.
+{
+  sed '/^=== END DOR_SEMANTIC_SCAN ===/d' "$SCAN30"
+  printf 'FINDING_5_CODE: UNSTATED_DEPENDENCY\nFINDING_5_QUOTE: The upload page validates every row against the shared client upload row schema before import\nFINDING_5_DETAIL: the schema package is assumed\nFINDING_5_SOURCE: DRAFT-row-schema\nFINDING_5_SOURCE_QUOTE: The shared client upload row schema is exported from the schema package.\n=== END DOR_SEMANTIC_SCAN ===\n'
+} >"$TMP_ROOT/src-clean.txt"
+grep -v '^FINDING_5_' "$TMP_ROOT/src-clean.txt" >"$TMP_ROOT/src-drop.txt"
+_retry_case scan "$TMP_ROOT/src-clean.txt" bullets "$TMP_ROOT/src-drop.txt"
+_check "source: a dropped sourced finding is restored" [ "$STEP_RC" -eq 0 ]
+_check "source: the restored finding keeps SOURCE and SOURCE_QUOTE" [ "$(parse_dor_semantic --kind scan --result-file "$CASE_RF" 2>/dev/null |
+  jq -r '.findings[] | select(.restored == true) | "\(.code)|\(.source)|\(.source_quote)"')" = "UNSTATED_DEPENDENCY|DRAFT-row-schema|The shared client upload row schema is exported from the schema package." ]
+# A retry that changes the source is a changed finding: rejected.
+sed 's/^FINDING_5_SOURCE: DRAFT-row-schema$/FINDING_5_SOURCE: DRAFT-other/' "$TMP_ROOT/src-clean.txt" >"$TMP_ROOT/src-changed.txt"
+_retry_case scan "$TMP_ROOT/src-clean.txt" bullets "$TMP_ROOT/src-changed.txt"
+_check "source: a retry that changes SOURCE is rejected" [ "$STEP_RC" -ne 0 ]
+# Both are known keys, so a retry reads them as keys, never as a
+# continuation of DETAIL.
+_key_known() { [[ "$1" =~ $_DSP_KEY_RE ]]; }
+_check "source: FINDING_5_SOURCE is a known key" _key_known FINDING_5_SOURCE
+_check "source: FINDING_5_SOURCE_QUOTE is a known key" _key_known FINDING_5_SOURCE_QUOTE
+tol=$(dor_semantic_extract_tolerant --kind scan --file "$TMP_ROOT/src-clean.txt")
+_check "source: the tolerant reader keeps a sourced UNSTATED_DEPENDENCY's source" \
+  [ "$(jq -r '.findings[] | select(.code == "UNSTATED_DEPENDENCY") | .source' <<<"$tol")" = "DRAFT-row-schema" ]
+sed 's/^FINDING_5_CODE: UNSTATED_DEPENDENCY$/FINDING_5_CODE: EDGE_CASE_GAP/' "$TMP_ROOT/src-clean.txt" >"$TMP_ROOT/src-other.txt"
+tol=$(dor_semantic_extract_tolerant --kind scan --file "$TMP_ROOT/src-other.txt")
+_check "source: the tolerant reader drops a source on another code" \
+  [ "$(jq -r '[.findings[] | select(.source != "")] | length' <<<"$tol")" = "0" ]
+
+# The blocker contract: used only when the scan request has `blockers`.
+printf 'DRAFT-row-schema\tdirect\t%s\n' "$BODY30" >"$TMP_ROOT/blockers.tsv"
+SPB=$(dor_semantic_prompt scan --blockers "$TMP_ROOT/blockers.tsv" "$TID" "$BODY30" "$TMP_ROOT/drift-bscan.txt")
+missing=""
+while IFS= read -r line; do
+  grep -qxF -- "$line" <<<"$SPB" || missing+="$line"$'\n'
+done <<<"$_DSP_CONTRACT_SCAN_BLOCKERS"
+if [ -z "$missing" ]; then _pass "blocker contract lines match the blocker scan prompt"; else _fail "blocker contract drift: $missing"; fi
+_check "contract: a blocker request selects the blocker contract" \
+  [ "$(_dsp_contract scan "$TMP_ROOT/drift-bscan.txt")" = "$_DSP_CONTRACT_SCAN_BLOCKERS" ]
+_check "contract: its format-retry result file selects it too" \
+  [ "$(_dsp_contract scan "$TMP_ROOT/drift-bscan.format-result.txt")" = "$_DSP_CONTRACT_SCAN_BLOCKERS" ]
+dor_semantic_prompt scan "$TID" "$BODY30" "$TMP_ROOT/drift-pscan.txt" >/dev/null
+_check "contract: a no-blockers request selects the plain contract" \
+  [ "$(_dsp_contract scan "$TMP_ROOT/drift-pscan.txt")" = "$_DSP_CONTRACT_SCAN" ]
+_check "contract: no request selects the plain contract" [ "$(_dsp_contract scan "$TMP_ROOT/none.txt")" = "$_DSP_CONTRACT_SCAN" ]
+cp "$TMP_ROOT/src-clean.txt" "$TMP_ROOT/drift-bscan.txt"
+cp "$TMP_ROOT/src-clean.txt" "$TMP_ROOT/drift-pscan.txt"
+rec='{"code":"FORMAT_ERROR","field":"FINDING_1_CODE","expected":"x","got":"y","example":"z"}'
+_check "format prompt: a blocker request shows the SOURCE lines" grep -qF 'FINDING_1_SOURCE: ' \
+  <<<"$(dor_semantic_format_prompt --kind scan --result-file "$TMP_ROOT/drift-bscan.txt" --record "$rec" --retry-file "$TMP_ROOT/r.txt")"
+if grep -qF 'FINDING_1_SOURCE' <<<"$(dor_semantic_format_prompt --kind scan --result-file "$TMP_ROOT/drift-pscan.txt" --record "$rec" --retry-file "$TMP_ROOT/r.txt")"; then
+  _fail "format prompt: a no-blockers request must not show the SOURCE lines"
+else
+  _pass "format prompt: a no-blockers request shows no SOURCE lines"
+fi
+
 echo "=== contract drift: every contract line is in the evaluator's own prompt ==="
 SP=$(dor_semantic_prompt scan "$TID" "$BODY30" "$TMP_ROOT/drift-scan.txt")
 AP=$(dor_semantic_prompt audit "$TID" "$BODY30" "$TMP_ROOT/drift-audit.txt" "$TMP_ROOT/det.json")

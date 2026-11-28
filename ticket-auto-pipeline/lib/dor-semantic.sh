@@ -427,6 +427,137 @@ _dor_semantic_structural_codes() {
   printf '%s\n' $codes
 }
 
+# dor_is_structural (planner-draft-blocker-context D4) — the one structural
+# test. A finding is structural when its code is in the effective list and it
+# does not carry `structural_exempt: true` (a verified, sourced
+# UNSTATED_DEPENDENCY, stamped only by dor_semantic_findings). Every site that
+# tests the structural list uses this def. A caller puts the text in front of
+# its own jq program and passes the list as an array:
+#   jq --argjson s "$(_dor_semantic_structural_codes | jq -R . | jq -sc .)" \
+#     "${DOR_IS_STRUCTURAL_JQ} [.[] | select(dor_is_structural(\$s))]"
+DOR_IS_STRUCTURAL_JQ='def dor_is_structural($structural): ((.code // "") as $c | ($structural | index($c)) != null) and (.structural_exempt != true);'
+
+# Sourced UNSTATED_DEPENDENCY (planner-draft-blocker-context D3).
+# DOR_SEMANTIC_SOURCE_QUOTE_MIN — shortest normalised source quote, a positive
+# integer, default 30 (empty or invalid → 30).
+_dor_semantic_source_quote_min() {
+  local n="${DOR_SEMANTIC_SOURCE_QUOTE_MIN:-}"
+  if [[ "$n" =~ ^[0-9]+$ ]] && [ "$((10#$n))" -gt 0 ]; then echo "$((10#$n))"; else echo 30; fi
+}
+
+# Words of 6 or more letters too common to make a source quote relevant to a
+# finding (lower case; compared case-insensitively). A fixed constant.
+DOR_SEMANTIC_SOURCE_STOP_WORDS="should before after between without within because through during always another itself others ticket tickets blocker blockers change changes changed stated states statement listed unless either neither whether across around really different allowed following section sections described describes depends dependency unstated assumes assumed mentioned mention require required requires return returns default number string values things anything something nothing everything already rather instead"
+
+# _dor_semantic_source_tokens <text> — the distinctive tokens of <text>, one
+# per line, lower-cased, unique: backtick spans, identifiers (snake_case,
+# kebab-case, camelCase/PascalCase with an inner capital, dotted names), numbers
+# of 2 or more digits (status codes, limits), and other words of 6 or more
+# letters not in DOR_SEMANTIC_SOURCE_STOP_WORDS. A token shorter than 3
+# characters is dropped.
+_dor_semantic_source_tokens() {
+  local t="$1" w
+  {
+    printf '%s\n' "$t" | grep -oE '`[^`]+`' | tr -d '`' || true
+    printf '%s\n' "$t" | grep -oE '[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)+' || true
+    printf '%s\n' "$t" | grep -oE '[A-Za-z0-9]+(_[A-Za-z0-9]+)+' || true
+    printf '%s\n' "$t" | grep -oE '[A-Za-z][A-Za-z0-9]*(-[A-Za-z0-9]+)+' || true
+    printf '%s\n' "$t" | grep -oE '[a-z][a-z0-9]*[A-Z][A-Za-z0-9]*|[A-Z][a-z0-9]+[A-Z][A-Za-z0-9]*' || true
+    printf '%s\n' "$t" | grep -oE '[0-9]{2,}' || true
+    printf '%s\n' "$t" | grep -oE '[A-Za-z]{6,}' | tr '[:upper:]' '[:lower:]' | while IFS= read -r w; do
+      _dor_semantic_in_list "$w" "$DOR_SEMANTIC_SOURCE_STOP_WORDS" || printf '%s\n' "$w"
+    done
+  } | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//' | tr '[:upper:]' '[:lower:]' |
+    awk 'length($0) >= 3' | sort -u
+}
+
+# _dor_semantic_source_eligible <body> — the body with every line a source
+# quote may not come from replaced by a lone US (\037) line, so no quote can
+# match across it: a markdown heading line (`#`), the title (the first
+# non-empty line) and every line of a `Related Tickets` section (from its
+# heading to the next heading of the same or a higher level). A `#` line
+# inside a code fence counts as a heading too (conservative).
+_dor_semantic_source_eligible() {
+  # No regex intervals, so mawk runs it.
+  printf '%s\n' "$1" | tr -d '\r' | awk '
+    {
+      line = $0
+      if (!titled && line ~ /[^ \t]/) { titled = 1; print "\037"; next }
+      h = line; sub(/^ ? ? ?/, "", h)
+      if (h ~ /^#+([ \t]|$)/) {
+        match(h, /^#+/); lv = RLENGTH
+        if (inrel && lv <= rellv) inrel = 0
+        sub(/^#+[ \t]*/, "", h); h = tolower(h)
+        if (h ~ /^related tickets/) { inrel = 1; rellv = lv }
+        print "\037"; next
+      }
+      if (inrel) { print "\037"; next }
+      print line
+    }'
+}
+
+# _dor_semantic_source_check <finding-quote> <finding-detail> <source-id> <source-quote> <blockers-json>
+# Prints the first failing check of a sourced finding, or nothing when the
+# source verifies. Called only after the finding's own quote verified. Order
+# (cheapest and most basic first): not-a-blocker, blocker-missing,
+# blocker-changed, quote-too-short, quote-not-found, quote-in-heading,
+# not-relevant. The blocker is read from disk here, so its hash is the one at
+# verify time. The quote match is strict (_dor_semantic_normalise only),
+# never _dor_semantic_loose_quote.
+_dor_semantic_source_check() {
+  local fquote="$1" fdetail="$2" sid="$3" squote="$4" blockers="${5:-[]}" entry path want body now nq nbody nelig min
+  entry=$(jq -c --arg i "$sid" 'if type == "array" then (map(select(type == "object" and .id == $i)) | .[0] // empty) else empty end' <<<"$blockers" 2>/dev/null) || entry=""
+  if [ -z "$sid" ] || [ -z "$entry" ]; then
+    echo "not-a-blocker"
+    return 0
+  fi
+  path=$(jq -r '.path // ""' <<<"$entry")
+  want=$(jq -r '.body_hash // ""' <<<"$entry")
+  if [ -z "$path" ] || [ -z "$want" ] || [ ! -f "$path" ] || [ ! -r "$path" ]; then
+    echo "blocker-missing"
+    return 0
+  fi
+  body=$(cat "$path" 2>/dev/null) || {
+    echo "blocker-missing"
+    return 0
+  }
+  now=$(_dor_body_hash "$body" 2>/dev/null) || now=""
+  if [ "$now" != "$want" ]; then
+    echo "blocker-changed"
+    return 0
+  fi
+  min=$(_dor_semantic_source_quote_min)
+  nq=$(_dor_semantic_normalise "$squote")
+  if [ "${#nq}" -lt "$min" ]; then
+    echo "quote-too-short"
+    return 0
+  fi
+  nbody=$(_dor_semantic_normalise "$body")
+  case "$nbody" in
+  *"$nq"*) ;;
+  *)
+    echo "quote-not-found"
+    return 0
+    ;;
+  esac
+  nelig=$(_dor_semantic_normalise "$(_dor_semantic_source_eligible "$body")")
+  case "$nelig" in
+  *"$nq"*) ;;
+  *)
+    echo "quote-in-heading"
+    return 0
+    ;;
+  esac
+  local st ft
+  st=$(_dor_semantic_source_tokens "$squote")
+  ft=$(_dor_semantic_source_tokens "${fquote}"$'\n'"${fdetail}")
+  if [ -z "$st" ] || [ -z "$ft" ] || [ -z "$(comm -12 <(printf '%s\n' "$st") <(printf '%s\n' "$ft"))" ]; then
+    echo "not-relevant"
+    return 0
+  fi
+  return 0
+}
+
 # _dor_audit_demotable_codes — the effective audit-demotable list
 # (DOR_AUDIT_DEMOTABLE_CODES, or the default when unset/empty), one per line.
 _dor_audit_demotable_codes() {
@@ -459,6 +590,11 @@ _dor_semantic_policy() {
   share="${DOR_SEMANTIC_ROUND_RESET_SHARE:-0.5}"
   [[ "$share" =~ ^(0(\.[0-9]+)?|1(\.0+)?)$ ]] || share="0.5"
   [ "${DOR_SEMANTIC_DRIFT_DEMOTE:-false}" = "true" ] && drift="true"
+  # sourced_exempt (planner-draft-blocker-context D4) is recorded only when
+  # DOR_SEMANTIC_BLOCKER_CONTEXT=true; absent means false, so a flag-off
+  # policy snapshot stays byte-identical to before.
+  local sourced="false"
+  if [ "${DOR_SEMANTIC_BLOCKER_CONTEXT:-false}" = "true" ]; then sourced="true"; fi
   local aeff adef aover="false" alist
   aeff=$(_dor_audit_demotable_codes | sort -u | tr '\n' ' ')
   # shellcheck disable=SC2086
@@ -471,12 +607,13 @@ _dor_semantic_policy() {
   _dor_semantic_structural_codes | jq -R . | jq -sc \
     --argjson overridden "$overridden" --arg max "$max" --argjson share "$share" \
     --argjson drift "$drift" --arg inert "${DOR_SEMANTIC_INERT_SECTIONS-Related Tickets}" \
-    --argjson alist "$alist" --argjson aover "$aover" \
+    --argjson alist "$alist" --argjson aover "$aover" --argjson sourced "$sourced" \
     '{structural: ., overridden: $overridden, drift_demote: $drift,
       audit_demotable: $alist, audit_demotable_overridden: $aover,
       max_rounds: (if $max == "" then null else ($max | tonumber) end),
       round_reset_share: $share,
-      inert: ($inert | split("|") | map(gsub("^\\s+|\\s+$"; "")) | map(select(. != "")))}'
+      inert: ($inert | split("|") | map(gsub("^\\s+|\\s+$"; "")) | map(select(. != "")))}
+     + (if $sourced then {sourced_exempt: true} else {} end)'
 }
 
 # _dor_semantic_lineage <TID> <body> <body-hash> <findings-json> <audit-json-array> [<migrated-from>]
@@ -589,7 +726,8 @@ dor_semantic_lineage_from() {
     --argjson first_audit_new "$first_audit_new" --arg migrated_from "$migrated_from" \
     --argjson prior_passed "$prior_passed" --argjson scoped "$scoped" \
     --arg hold "$DOR_SEMANTIC_HOLD_CODES" \
-    '($policy.inert) as $inert
+    "${DOR_IS_STRUCTURAL_JQ}"'
+     ($policy.inert) as $inert
      | ($hold | split(" ") | map(select(. != ""))) as $hold
      | ($policy.structural) as $structural
      | ($policy.max_rounds // 0) as $max
@@ -651,12 +789,12 @@ dor_semantic_lineage_from() {
         | .code as $code
         | if (.quote_check // "") == "loose" then .
           elif $prior_passed and .severity == "blocking" and .verified == true then
-            if (($structural | index($code)) == null) then . + {severity: "advisory", demoted: "draft-passed"}
+            if (dor_is_structural($structural) | not) then . + {severity: "advisory", demoted: "draft-passed"}
             elif .lineage != "carried" and ($pl != null) and ((.units | length) > 0)
                  and (.units | all(unchanged(.))) then
               . + {severity: "advisory", demoted: "draft-passed-structural", demote_reason: "unchanged-unit"}
             else . end
-          elif .severity == "blocking" and .verified == true and (($structural | index($code)) == null) then
+          elif .severity == "blocking" and .verified == true and (dor_is_structural($structural) | not) then
             if .lineage == "drift" and $policy.drift_demote then . + {severity: "advisory", demoted: "drift"}
             elif $max > 0 and $r.round > $max then . + {severity: "advisory", demoted: "round-limit"}
             else . end
@@ -878,10 +1016,19 @@ dor_semantic_findings() {
   local n_findings
   n_findings=$(echo "$scan_json" | jq '.findings | length' 2>/dev/null) || n_findings=0
 
+  # The blocker list the scan was given (planner-draft-blocker-context), for
+  # the source check; [] without one.
+  local blockers_json="[]"
+  if [ -n "$scan_req" ] && [ -f "$scan_req" ]; then
+    blockers_json=$(jq -c 'if type == "object" and (.blockers | type) == "array" then .blockers else [] end' "$scan_req" 2>/dev/null) || blockers_json="[]"
+    [ -n "$blockers_json" ] || blockers_json="[]"
+  fi
+
   local dims_with_findings=""
   local jq_args=() filter="[" first=1 i
   for ((i = 0; i < n_findings; i++)); do
     local code quote quote_b detail dim severity verified nq nqb restored qcheck quote_raw quote_b_raw loose
+    local src src_quote src_json why
     code=$(echo "$scan_json" | jq -r ".findings[$i].code")
     # A finding bash put back after a format retry dropped it (seam-gate-
     # safety G6) keeps the mark; its quote is checked like any other.
@@ -932,13 +1079,36 @@ dor_semantic_findings() {
       dims_with_findings="$dims_with_findings $dim"
     fi
 
+    # Sourced UNSTATED_DEPENDENCY (planner-draft-blocker-context D3): the
+    # source is checked only once the finding's own quote verified
+    # (why "finding-unverified" otherwise). A verified source stamps
+    # structural_exempt, and only while DOR_SEMANTIC_BLOCKER_CONTEXT=true
+    # (the operator's opt-out). A finding with no source gets no new key.
+    src_json="{}"
+    if [ "$code" = "UNSTATED_DEPENDENCY" ]; then
+      src=$(echo "$scan_json" | jq -r ".findings[$i].source // \"\" | tostring")
+      src_quote=$(echo "$scan_json" | jq -r ".findings[$i].source_quote // \"\" | tostring")
+      if [ -n "$src" ]; then
+        if [ "$verified" = "true" ]; then
+          why=$(_dor_semantic_source_check "$quote_raw" "$detail" "$src" "$src_quote" "$blockers_json")
+        else
+          why="finding-unverified"
+        fi
+        src_json=$(jq -nc --arg id "$src" --arg q "$src_quote" --arg w "$why" \
+          --argjson ex "$([ "${DOR_SEMANTIC_BLOCKER_CONTEXT:-false}" = "true" ] && echo true || echo false)" \
+          '{source: {id: $id, quote: $q, verified: ($w == ""), why: $w}}
+           + (if $w == "" and $ex then {structural_exempt: true} else {} end)')
+      fi
+    fi
+
     jq_args+=(--arg "code${i}" "$code" --arg "dim${i}" "$dim" --arg "sev${i}" "$severity"
       --arg "quote${i}" "$quote" --arg "quoteb${i}" "$quote_b" --arg "detail${i}" "$detail"
       --argjson "verified${i}" "$verified" --argjson "restored${i}" "$restored"
-      --arg "qcheck${i}" "$qcheck" --arg "qraw${i}" "$quote_raw" --arg "qbraw${i}" "$quote_b_raw")
+      --arg "qcheck${i}" "$qcheck" --arg "qraw${i}" "$quote_raw" --arg "qbraw${i}" "$quote_b_raw"
+      --argjson "src${i}" "$src_json")
     [ "$first" -eq 1 ] || filter="$filter,"
     first=0
-    filter="$filter({code:\$code${i},dimension:\$dim${i},severity:\$sev${i},quote:\$quote${i},quote_b:(if \$quoteb${i}==\"\" then null else \$quoteb${i} end),detail:\$detail${i},verified:\$verified${i},code_class:\$sev${i}}+(if \$restored${i} then {restored:true} else {} end)+(if \$qcheck${i} == \"\" then {} else {quote_check:\$qcheck${i}} end)+(if \$qcheck${i} == \"loose\" then {quote_raw:\$qraw${i}} + (if \$qbraw${i} != \"\" and \$qbraw${i} != \$quoteb${i} then {quote_b_raw:\$qbraw${i}} else {} end) else {} end))"
+    filter="$filter({code:\$code${i},dimension:\$dim${i},severity:\$sev${i},quote:\$quote${i},quote_b:(if \$quoteb${i}==\"\" then null else \$quoteb${i} end),detail:\$detail${i},verified:\$verified${i},code_class:\$sev${i}}+(if \$restored${i} then {restored:true} else {} end)+(if \$qcheck${i} == \"\" then {} else {quote_check:\$qcheck${i}} end)+(if \$qcheck${i} == \"loose\" then {quote_raw:\$qraw${i}} + (if \$qbraw${i} != \"\" and \$qbraw${i} != \$quoteb${i} then {quote_b_raw:\$qbraw${i}} else {} end) else {} end)+\$src${i})"
   done
   filter="$filter]"
 
