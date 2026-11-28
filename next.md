@@ -2285,6 +2285,12 @@ X0 review).
        agent adds the pointer) instead of a halt, and whether transitive blockers count (F4 is stated
        only in WIL-195, two hops up). Test against run b's 5 findings: none should halt, and each
        revised body should point to its source.
+       **Specced 2026-11-28:** openspec change `planner-draft-blocker-context` (local, `openspec/` is gitignored; 3 reviewer lenses
+       folded in: strict, relevant source quote checked by bash; the pass needs a `- Source:` pointer
+       bash has seen; one shared structural test across the ~13 sites; `blockers.sig` sidecar).
+       Flag `DOR_SEMANTIC_BLOCKER_CONTEXT`, default off. Settled: transitive blockers count (direct
+       always kept, up to 8 more). Replay on run b (about $65, 3 runs + 1 negative) needs the user's
+       go-ahead.
     1. **M5** (decision checkpoint). Strongest X1 evidence: 37 of 38 planner-settled decisions went
        into tickets with no flag (X0: 20 of 32). Flag off by default; tested without a live run.
     2. **M7 offline step**, alongside M5: runs on historical planner output (iters 11/12/13/15 and the
