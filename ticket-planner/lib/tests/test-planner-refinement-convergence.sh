@@ -595,10 +595,16 @@ _child "$B_INIT" "$B_EPIC" "PRO-501"
 _child "$B_INIT" "$B_EPIC" "PRO-502"
 _child "$B_INIT" "$B_EPIC" "PRO-503"
 _child "$B_INIT" "$B_EPIC" "PRO-505"
+_child "$B_INIT" "$B_EPIC" "PRO-507"
+# PRO-501's body carries the Scope pointer the draft revise wrote (D5);
+# PRO-507 is the same ticket without it.
+B_PTR='- Source: the reconciliation job reads the imported rows — stated in PRO-502 (Reconcile imported rows)'
+PTR="$B_PTR" perl -0pi -e 's/\n## Test User/\n$ENV{PTR}\n\n## Test User/' "$(_pdir "$B_INIT" "PRO-501")/body.md"
 write_ticket_manifest "PRO-504" "$B_INIT" "feature" '[]' >/dev/null
 add_epic_manifest_child "$B_EPIC" "PRO-504" >/dev/null
 write_ticket_manifest "PRO-501" "$B_INIT" "feature" '["PRO-502","PRO-504","EXT-9"]' >/dev/null
 write_ticket_manifest "PRO-502" "$B_INIT" "feature" '["PRO-503","PRO-501"]' >/dev/null
+write_ticket_manifest "PRO-507" "$B_INIT" "feature" '["PRO-502"]' >/dev/null
 B_SRC='The nightly `reconciliation_job` reads every imported row and flags each mismatch for review.'
 printf '\n%s\n' "$B_SRC" >>"$(_pdir "$B_INIT" "PRO-502")/body.md"
 B_TICKETS="${REPOS_ROOT}/.ticket-auto/initiatives/${B_INIT}/tickets"
@@ -664,6 +670,28 @@ if _ready "PRO-501" | jq -e '.semantic.findings[0] | .structural_exempt == true 
   pass "a sourced UNSTATED_DEPENDENCY is verified, exempt, and still blocks in its round"
 else
   fail "a sourced UNSTATED_DEPENDENCY is verified and exempt" "$(_ready "PRO-501" | jq -c '.semantic.findings')"
+fi
+if _ready "PRO-501" | jq -e '.semantic.findings[0].pointer_present == true' >/dev/null; then
+  pass "6.2 Refinement: the body's Scope pointer is seen (pointer_present)"
+else
+  fail "6.2 Refinement pointer present" "$(_ready "PRO-501" | jq -c '.semantic.findings')"
+fi
+# No pointer in the created body: Refinement has no revise agent, so the
+# finding is structural again (no exemption) and blocks.
+B_SOURCE="PRO-502|${B_SRC}" _bscan "PRO-507" "UNSTATED_DEPENDENCY|${Q_BG}|${B_DETAIL}"
+_audit "$B_INIT" "PRO-507"
+planner_refinement_apply "$B_INIT" "PRO-507" >/dev/null 2>&1
+if _ready "PRO-507" | jq -e '.semantic.findings[0] | .source.verified == true and .pointer_present == false and (has("structural_exempt") | not)' >/dev/null &&
+  [ "$(_status "PRO-507")" = "not-ready" ]; then
+  pass "6.2 Refinement: a verified source with no pointer in the body is structural and blocks"
+else
+  fail "6.2 Refinement no pointer" "$(_ready "PRO-507" | jq -c '.semantic.findings')"
+fi
+planner_refinement_converge "$B_INIT" "PRO-507" "carol" >/dev/null 2>&1
+if [ "$(_dem "PRO-507" UNSTATED_DEPENDENCY)" = "none" ] && [ "$(_status "PRO-507")" = "not-ready" ]; then
+  pass "6.2 Refinement: converge does not demote it without a pointer"
+else
+  fail "6.2 Refinement no-pointer converge" "$(_ready "PRO-507" | jq -c '.semantic.findings')"
 fi
 if [ "$(cat "$B_SIG" 2>/dev/null)" = "$(jq -r '.blockers[] | "\(.id)\t\(.body_hash)"' "$B_REQ" | LC_ALL=C sort)" ]; then
   pass "apply records the blocker sig the scan saw"

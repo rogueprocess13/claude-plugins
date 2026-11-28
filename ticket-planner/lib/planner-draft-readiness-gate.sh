@@ -767,6 +767,37 @@ planner_draft_readiness_report() {
   echo "Artifacts:  ${state_dir}/artifacts/draft-readiness/"
 }
 
+# _planner_draft_state_sig <INIT> <slug> — the draft's current blocker sig
+# (the form of blockers.sig) without writing to the workspace: each blocker's
+# body is composed in memory into a private temp root, then read through
+# dor-semantic's own loader, so the cap and hashes are a scan request's.
+_planner_draft_state_sig() {
+  local init="$1" slug="$2" t id kind rel s out rc=0
+  t=$(mktemp -d "${TMPDIR:-/tmp}/planner-draft-state.XXXXXX") || return 1
+  : >"${t}/blockers.txt"
+  while IFS=$'\t' read -r id kind rel; do
+    [ -n "$id" ] || continue
+    s="${id#"$PLANNER_DRAFT_ID_PREFIX"}"
+    rel=""
+    if [[ "$s" =~ ^[A-Za-z0-9._-]+$ ]]; then
+      if [ ! -f "${t}/${s}/body.md" ]; then
+        mkdir -p "${t}/${s}" &&
+          { planner_draft_readiness_compose "$init" "$s" >"${t}/${s}/body.md" 2>/dev/null || rm -f "${t}/${s}/body.md"; }
+      fi
+      if [ -f "${t}/${s}/body.md" ]; then rel="${s}/body.md"; fi
+    fi
+    printf '%s\t%s\t%s\n' "$id" "$kind" "$rel" >>"${t}/blockers.txt"
+  done < <(planner_draft_readiness_blockers "$init" "$slug")
+  if _dor_semantic_blockers_load "${t}/blockers.txt" "$t" 2>/dev/null; then
+    out=$(_planner_draft_sig_of "$_DSB_JSON") || rc=1
+  else
+    rc=1
+  fi
+  rm -rf "$t"
+  [ "$rc" -eq 0 ] || return 1
+  printf '%s\n' "$out"
+}
+
 # planner_draft_readiness_state <INIT>
 # Read-only (composes in memory, writes nothing). Prints:
 #   none        no gate run yet
@@ -806,6 +837,18 @@ planner_draft_readiness_state() {
       if [ "$v_hash" != "$hash" ] || [ "$v_eval" != "${DOR_SEMANTIC_EVALUATOR:-}" ]; then
         echo stale
         return 0
+      fi
+      # Flag on: the refresh's rule (D6) — a verdict whose blockers.sig is
+      # absent or differs from the current list is stale. The list is
+      # computed from bodies composed in memory, so nothing is written.
+      if [ -n "$v_hash" ] && planner_draft_readiness_blocker_context 2>/dev/null; then
+        local cur_sig
+        if ! cur_sig=$(_planner_draft_state_sig "$init" "$slug") ||
+          [ ! -f "${root}/${slug}/${PLANNER_DRAFT_BLOCKERS_SIG}" ] ||
+          [ "$(cat "${root}/${slug}/${PLANNER_DRAFT_BLOCKERS_SIG}")" != "$cur_sig" ]; then
+          echo stale
+          return 0
+        fi
       fi
     done < <(planner_ticketgen_slugs "$specs_dir")
     echo blocked

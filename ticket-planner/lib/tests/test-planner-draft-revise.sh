@@ -651,6 +651,46 @@ fi
 # Unsourced findings render byte-identically next to a sourced one.
 u60=$(sed -n '/^- id: /,/^````$/p' <<<"$p60" | sed '$d')
 [[ "$p61" == *"$u60"* ]] && pass "unsourced findings render unchanged beside a sourced one" || fail "unsourced unchanged" "$u60"
+# planner-draft-blocker-context 6.3: the pointer rule, only with a sourced finding.
+if grep -qF -- '- s1 (slug `backend-scaffold`): an `UNSTATED_DEPENDENCY` with a `source:` relies on a fact' <<<"$p61" &&
+  grep -qF -- '`- Source: <what this ticket relies on> — stated in <slug> (<source_title>)`' <<<"$p61" &&
+  grep -qF 'Do not copy the fact' <<<"$p61" && grep -qF 'then mark the finding RESOLVED' <<<"$p61"; then
+  pass "6.3: a sourced round's prompt carries the pointer rule with the blocker slug"
+else
+  fail "6.3 pointer rule" "$(grep -n 'Source' <<<"$p61")"
+fi
+grep -qF 'stated in <slug>' <<<"$p60" && fail "6.3 unsourced" "pointer rule in an unsourced prompt" ||
+  pass "6.3: no pointer rule in an unsourced round's prompt"
+RAG="${LIB_DIR}/../agents/draft-revise-agent.md"
+grep -qF -- '- Source: <what this ticket relies on> — stated in <slug> (<title>)' "$RAG" && grep -qF 'never copy the fact' "$RAG" &&
+  pass "6.3: draft-revise-agent.md states the pointer rule" || fail "6.3 agent" "rule missing"
+
+# ── 7b. Source pointer rows (planner-draft-blocker-context 6.2) ──────────
+echo "--- 7b. Source pointer rows ---"
+SP="${TMP_ROOT}/sp"
+mkdir -p "$SP"
+SRCLINE='- Source: createApp takes the store — stated in backend-scaffold (Create the Express backend package)'
+cp "${TMP_ROOT}/a.base" "${SP}/before.md"
+awk -v l="$SRCLINE" '{ print } /^\| Backend \| api \| export route \|$/ { print ""; print l }' "${SP}/before.md" >"${SP}/after.md"
+out=$(planner_draft_revise_source_pointers "${SP}/after.md")
+[ "$out" = "backend-scaffold" ] && pass "a Scope Source row names its blocker slug" || fail "pointer row" "$out"
+ids=$(planner_draft_pointer_ids "${SP}/after.md")
+[ "$ids" = '["DRAFT-backend-scaffold","backend-scaffold"]' ] && pass "pointer ids: the slug and its DRAFT- id" || fail "pointer ids" "$ids"
+ids=$(planner_draft_pointer_ids "${SP}/after.md" $'backend-scaffold\tWIL-7')
+[ "$ids" = '["DRAFT-backend-scaffold","WIL-7","backend-scaffold"]' ] && pass "pointer ids: a mapped ticket id is added" || fail "pointer ids map" "$ids"
+# A Source line outside Scope (Related Tickets, Out of Scope) never counts.
+awk -v l="$SRCLINE" '{ print } /^Scheduled exports\.$/ { print l }' "${SP}/before.md" >"${SP}/oos.md"
+printf '\n## Related Tickets\n\n- Blocked by DRAFT-backend-scaffold\n%s\n' "$SRCLINE" >>"${SP}/oos.md"
+out=$(planner_draft_revise_source_pointers "${SP}/oos.md")
+[ -z "$out" ] && [ "$(planner_draft_pointer_ids "${SP}/oos.md")" = "[]" ] &&
+  pass "a Source line outside ## Scope, or a Related Tickets line, is no pointer" || fail "pointer outside scope" "$out"
+# The Source row is neither assumption-like nor in need of an ASSUMED line.
+jq -nc '[{id: "s1", kind: "semantic", code: "UNSTATED_DEPENDENCY", quote: "Export", source: {id: "DRAFT-backend-scaffold", quote: "x"}}]' >"${SP}/findings.r1.json"
+printf 'RESOLVED s1 — pointed to the blocker — source: "%s"\n' "$SRCLINE" >"${SP}/revise.r1.md"
+[ "$(_pdrv_assumption_like "${SP}/after.md" Scope)" = 0 ] && [ -z "$(planner_draft_revise_assumptions "${SP}/after.md")" ] &&
+  pass "a Source row is not an assumption row" || fail "source not assumption" "counted"
+out=$(planner_draft_revise_check_text "${SP}/before.md" "${SP}/after.md" "${SP}/revise.r1.md" "${SP}/findings.r1.json")
+[ -z "$out" ] && pass "a Source row with no ASSUMED line passes every text guard" || fail "source guards" "$out"
 
 # Neighbour specs (rehearsal F84): direct upstream and downstream siblings are
 # listed read-only, an external blocked-by ref is not, an isolated spec gets

@@ -247,6 +247,45 @@ _pdl_det_missing() {
 
 # ── Draft evaluation with lineage (D3/D16 parity, D11) ────────────────────
 
+# _pdl_pointer_gate <dir> <findings-json> [final] — the pointer check
+# (planner-draft-blocker-context D5) on a draft's findings. A finding with
+# `structural_exempt: true` gains `pointer_present` (a `- Source:` row of the
+# spec's `## Scope` names its source blocker's slug) and keeps the exemption
+# only while the pointer is present, or while it has had no revise round
+# (no findings.r<N>.json of a round with a status file holds its id, or its
+# code with the same source id) and a round is still left (rounds used <
+# PLANNER_DRAFT_REVISE_MAX_ROUNDS). `final` (the end-of-loop converge) leaves
+# no round ahead. Otherwise the exemption is dropped and the finding is
+# structural again. With no exempt finding (flag off, unsourced) the input is
+# printed unchanged.
+_pdl_pointer_gate() {
+  local dir="$1" findings="$2" final="${3:-false}" spec ptr rev='[]' used=0 f k grace=false
+  if ! jq -e 'any(.[]?; .structural_exempt == true)' <<<"$findings" >/dev/null 2>&1; then
+    printf '%s\n' "$findings"
+    return 0
+  fi
+  spec="$(dirname "$(dirname "$dir")")/specs/$(basename "$dir").md"
+  ptr='[]'
+  if [ -f "$spec" ]; then ptr=$(planner_draft_pointer_ids "$spec") || ptr='[]'; fi
+  for f in "${dir}"/revise.r*.status; do
+    [ -f "$f" ] || continue
+    used=$((used + 1))
+    k="${f##*/revise.r}"
+    k="${k%.status}"
+    if [ -s "${dir}/findings.r${k}.json" ]; then
+      rev=$(jq -c --slurpfile a "${dir}/findings.r${k}.json" \
+        '. + [($a[0] // [])[] | {id: (.id // ""), code: (.code // ""), src: (.source.id // "")}]' <<<"$rev") || return 1
+    fi
+  done
+  if [ "$final" != "true" ] && [ "$used" -lt "$(_pdl_max_rounds)" ]; then grace=true; fi
+  jq -c --argjson p "$ptr" --argjson r "$rev" --argjson g "$grace" "${DOR_POINTER_GATE_JQ}"'
+    [.[] | . as $f
+     | ([$r[] | select((.id != "" and .id == ($f.id // ""))
+                       or (.code == ($f.code // "") and .src != "" and .src == ($f.source.id // "")))]
+        | length > 0) as $had
+     | dor_pointer_gate($p; (($had | not) and $g))]' <<<"$findings"
+}
+
 # _pdl_evaluate <tid> <dir> <scan-json> <audit-json>
 # Prints {semantic, codes, lineage}: S1's dor_semantic_findings →
 # dor_semantic_lineage_from (prior = <dir>/lineage.json; null at
@@ -259,6 +298,14 @@ _pdl_evaluate() {
   judged=$(dor_semantic_findings "$tid" "$body" "$scan" "$audit" \
     "$(dor_semantic_request_path "${dir}/scan-result.txt")" \
     "$(dor_semantic_request_path "${dir}/audit-result.txt")") || return 1
+  # A sourced finding passes only with a pointer bash has seen (D5): decided
+  # before the lineage, so its demotions, the regression check and every
+  # later reader of semantic.json see the same exemption.
+  local gated
+  if jq -e 'any((.findings // [])[]; .structural_exempt == true)' <<<"$judged" >/dev/null 2>&1; then
+    gated=$(_pdl_pointer_gate "$dir" "$(jq -c '.findings' <<<"$judged")") || return 1
+    judged=$(jq -c --argjson f "$gated" '.findings = $f' <<<"$judged") || return 1
+  fi
   max=$(_pdl_max_rounds)
   if [ "$max" -gt 0 ] && [ -s "${dir}/lineage.json" ]; then
     prior=$(jq -c '.' "${dir}/lineage.json" 2>/dev/null) || prior="null"
@@ -978,6 +1025,17 @@ _pdl_converge() {
 
     map=$(_pdl_reason_map "$init" "$slug") || continue
     sem=$(cat "${dir}/semantic.json")
+    # End of loop: no round is left, so a sourced finding stays exempt only
+    # with a pointer bash has seen (D5). One that loses the exemption here is
+    # structural again; a demotion the lineage gave it while exempt is undone.
+    if jq -e 'any((.findings // [])[]; .structural_exempt == true)' <<<"$sem" >/dev/null 2>&1; then
+      local gated
+      gated=$(_pdl_pointer_gate "$dir" "$(jq -c '.findings' <<<"$sem")" true) || continue
+      sem=$(jq -c --argjson f "$gated" --argjson st "$structural" "${DOR_IS_STRUCTURAL_JQ}"'
+        .findings = [$f[] | if .pointer_present == false and .structural_exempt != true
+            and dor_is_structural($st) and (.demoted == "round-limit" or .demoted == "drift")
+          then del(.demoted, .demoted_by, .demote_reason) + {severity: "blocking"} else . end]' <<<"$sem") || continue
+    fi
     drift=$(_pdl_drift_ids "$dir")
     if [ -n "$drift" ]; then
       sem=$(planner_semantic_demote "$sem" drift draft-revise "$drift" "$map") || continue

@@ -249,7 +249,15 @@ planner_draft_carryover_ticket() {
     local lin="null"
     [ -s "${dir}/lineage.json" ] && lin="${dir}/lineage.json"
     rc=0
-    out=$(dor_semantic_import "$tid" "$body_file" "${dir}/semantic.json" "$lin" "$map" 2>/dev/null) || rc=$?
+    # Flag on: the imported exemptions face the same pointer check as a
+    # Refinement scan (planner-draft-blocker-context D5).
+    if [ "${DOR_SEMANTIC_BLOCKER_CONTEXT:-false}" = "true" ] && declare -f planner_refinement_pointer_ids >/dev/null 2>&1; then
+      local ptr
+      ptr=$(planner_refinement_pointer_ids "$init" "$body_file")
+      out=$(DOR_SEMANTIC_POINTER_IDS="$ptr" dor_semantic_import "$tid" "$body_file" "${dir}/semantic.json" "$lin" "$map" 2>/dev/null) || rc=$?
+    else
+      out=$(dor_semantic_import "$tid" "$body_file" "${dir}/semantic.json" "$lin" "$map" 2>/dev/null) || rc=$?
+    fi
     if [ "$rc" -eq 0 ]; then
       planner_state_write "$init" "META" "refinement-draft-import" "done" \
         "${tid} from=${PLANNER_DRAFT_ID_PREFIX}${slug} ${out}"

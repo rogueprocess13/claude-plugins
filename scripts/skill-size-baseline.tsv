@@ -3,7 +3,8 @@ fleet-controller/skills/fleet-env-check/SKILL.md	4151	60
 fleet-controller/skills/fleet-features/SKILL.md	5462	55
 grill-me/skills/grill-me/SKILL.md	14428	282
 # allow-growth: seam-gate-safety G6 — the agent must know a format retry reads no file and changes no finding, code, quote or verdict (0.120.0)
-ticket-auto-pipeline/agents/dor-semantic-agent.md	1711	10
+# allow-growth: sourced UNSTATED_DEPENDENCY rule (planner-draft-blocker-context)
+ticket-auto-pipeline/agents/dor-semantic-agent.md	1893	12
 ticket-auto-pipeline/agents/guidance-extractor-agent.md	898	2
 # allow-growth: #816 — the appraise agent names the commit, comment and app-knowledge.md writes ticket-appraise-exec requires, and its self-review and failure rules (0.148.0)
 ticket-auto-pipeline/agents/ticket-appraise-agent.md	1577	9
@@ -100,7 +101,8 @@ ticket-auto-pipeline/skills/ticket-setup/SKILL.md	4615	86
 ticket-auto-pipeline/skills/ticket-verify/SKILL.md	58212	935
 ticket-auto-pipeline/skills/wiki-maintenance/SKILL.md	19979	345
 # allow-growth: the agent may read the neighbour specs its prompt lists, read-only, so assumptions match them (rehearsal F84)
-ticket-planner/agents/draft-revise-agent.md	1671	8
+# allow-growth: sourced UNSTATED_DEPENDENCY rule (planner-draft-blocker-context)
+ticket-planner/agents/draft-revise-agent.md	1901	8
 ticket-planner/agents/goldfish-review-agent.md	1588	8
 ticket-planner/agents/panel-review-agent.md	2055	10
 # exception: pending reduction, skill-size programme changes 3-5

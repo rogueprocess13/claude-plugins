@@ -152,6 +152,88 @@ fi
 unset DOR_SEMANTIC_BLOCKER_CONTEXT
 rm -f "${DR}/.pending"
 
+# ── 13c. the pointer check (planner-draft-blocker-context 6.2, D5) ────────
+echo "--- 13c. a sourced finding passes only with a pointer bash has seen ---"
+PG="${TMP_ROOT}/pg/artifacts"
+PGD="${PG}/draft-readiness/b-api"
+mkdir -p "$PGD" "${PG}/specs"
+PTR_OK='- Source: the export rows come from the schema — stated in a-schema (Persist invoice exports)'
+_pg_spec() { printf '# b-api\n\n## Scope\n\n| Layer | Area |\n|---|---|\n| Backend | export |\n%s\n\n## Related Tickets\n\n%s\n' "$1" "${2:-}" >"${PG}/specs/b-api.md"; }
+_pg_round() { # _pg_round <N> <findings-json> — a settled round N
+  printf '%s\n' "$2" >"${PGD}/findings.r$1.json"
+  echo applied >"${PGD}/revise.r$1.status"
+}
+PG_F='[{"id":"s1","code":"UNSTATED_DEPENDENCY","severity":"blocking","verified":true,"structural_exempt":true,"source":{"id":"DRAFT-a-schema","verified":true}}]'
+PG_ST=$(_dor_semantic_structural_codes | jq -R . | jq -sc 'map(select(. != ""))')
+_pg() { _pdl_pointer_gate "$PGD" "$PG_F" "${1:-false}"; }
+_pg_state() { jq -r --argjson s "$PG_ST" "${DOR_IS_STRUCTURAL_JQ}"'.[0] | "\(.pointer_present)/\(.structural_exempt // false)/\(dor_is_structural($s))"' <<<"$1"; }
+_pg_spec ""
+[ "$(_pg_state "$(_pg)")" = "false/true/false" ] && pass "no revise round yet, a round left: the exemption stands without a pointer" ||
+  fail "pointer pre-round" "$(_pg)"
+[ "$(_pg_state "$(PLANNER_DRAFT_REVISE_MAX_ROUNDS=0 _pg)")" = "false/false/true" ] &&
+  pass "no round left (MAX_ROUNDS=0): no pointer, structural" || fail "pointer no rounds" "$(PLANNER_DRAFT_REVISE_MAX_ROUNDS=0 _pg)"
+[ "$(_pg_state "$(_pg true)")" = "false/false/true" ] && pass "end of loop (final): no pointer, structural" ||
+  fail "pointer final" "$(_pg true)"
+_pg_round 1 "$PG_F"
+[ "$(_pg_state "$(_pg)")" = "false/false/true" ] && pass "pointer missing after a revise round: structural, blocks" ||
+  fail "pointer missing" "$(_pg)"
+_pg_spec "$PTR_OK"
+[ "$(_pg_state "$(_pg)")" = "true/true/false" ] && [ "$(_pg_state "$(_pg true)")" = "true/true/false" ] &&
+  pass "pointer present after the round: pointer_present true, exempt stays" || fail "pointer present" "$(_pg)"
+_pg_spec "" "- Blocked by DRAFT-a-schema (Persist invoice exports)
+${PTR_OK}"
+[ "$(_pg_state "$(_pg)")" = "false/false/true" ] && pass "only a Related Tickets line (even a Source one there): blocks" ||
+  fail "related tickets only" "$(_pg)"
+_pg_spec "- Source: the export rows come from the schema — stated in b-other (Another ticket)"
+[ "$(_pg_state "$(_pg)")" = "false/false/true" ] && pass "a Source line naming a different slug: blocks" ||
+  fail "other slug" "$(_pg)"
+# The round knew the finding by its code and source, not its id: still a round.
+rm -f "${PGD}"/findings.r1.json
+_pg_round 1 '[{"id":"s-old","code":"UNSTATED_DEPENDENCY","source":{"id":"DRAFT-a-schema"}}]'
+_pg_spec ""
+[ "$(_pg_state "$(_pg)")" = "false/false/true" ] && pass "a re-raised finding (new id, same code and source) had its round" ||
+  fail "same code and source" "$(_pg)"
+# Unsourced or flag-off findings pass through byte-identical.
+plain='[{"id":"u1","code":"UNSTATED_DEPENDENCY","severity":"blocking","verified":true}]'
+[ "$(_pdl_pointer_gate "$PGD" "$plain")" = "$plain" ] && pass "no exempt finding: output byte-identical" ||
+  fail "unsourced unchanged" "$(_pdl_pointer_gate "$PGD" "$plain")"
+
+# Converge (end of loop) on a draft whose sourced finding the lineage demoted
+# while exempt: with no pointer it is restored to blocking and the verdict
+# blocks; with the pointer it stays demoted and the verdict is ready.
+_setup INIT-L13c
+_gate >/dev/null 2>&1
+c_hash=$(cut -d' ' -f1 "${DR}/b-api/verdict")
+_c_prep() {
+  echo '{"missing":[]}' >"${DR}/b-api/dor-result.json"
+  jq -nc --arg h "$c_hash" '{body_hash: $h, findings: [{id: "s1", code: "UNSTATED_DEPENDENCY", dimension: "dependencies", severity: "advisory",
+    demoted: "round-limit", verified: true, quote: "q", units: [], structural_exempt: true,
+    source: {id: "DRAFT-a-schema", verified: true}}]}' >"${DR}/b-api/semantic.json"
+  echo '[{"id":"s1","code":"UNSTATED_DEPENDENCY","source":{"id":"DRAFT-a-schema"}}]' >"${DR}/b-api/findings.r1.json"
+  echo applied >"${DR}/b-api/revise.r1.status"
+  printf '%s %s ready\n' "$c_hash" "$DOR_SEMANTIC_EVALUATOR" >"${DR}/b-api/verdict"
+}
+cp "${SPECS}/b-api.md" "${TMP_ROOT}/b-api.keep13c"
+_c_prep
+_pdl_converge "$INIT" "b-api	${c_hash}	cached" >/dev/null
+if jq -e '.findings[0] | .severity == "blocking" and .demoted == null and .pointer_present == false and .structural_exempt == null' \
+  "${DR}/b-api/semantic.json" >/dev/null && [ "$(cut -d' ' -f3 "${DR}/b-api/verdict")" = "blocked" ]; then
+  pass "converge, no pointer: the exemption goes, the demotion is undone, the verdict blocks"
+else
+  fail "converge no pointer" "$(cat "${DR}/b-api/verdict") $(jq -c .findings "${DR}/b-api/semantic.json")"
+fi
+awk -v l="$PTR_OK" '{ print } /^## Scope$/ { print ""; print l }' "${TMP_ROOT}/b-api.keep13c" >"${SPECS}/b-api.md"
+_c_prep
+_pdl_converge "$INIT" "b-api	${c_hash}	cached" >/dev/null
+if jq -e '.findings[0] | .severity == "advisory" and .pointer_present == true and .structural_exempt == true' \
+  "${DR}/b-api/semantic.json" >/dev/null && [ "$(cut -d' ' -f3 "${DR}/b-api/verdict")" = "ready" ]; then
+  pass "converge, pointer present: the sourced finding stays demoted, the verdict is ready"
+else
+  fail "converge pointer" "$(cat "${DR}/b-api/verdict") $(jq -c .findings "${DR}/b-api/semantic.json")"
+fi
+cp "${TMP_ROOT}/b-api.keep13c" "${SPECS}/b-api.md"
+rm -f "${DR}/.pending"
+
 # ── 14. security finding on an untouched unit ────────────────────────────
 echo "--- 14. security finding is not drift-demoted ---"
 _setup INIT-L14

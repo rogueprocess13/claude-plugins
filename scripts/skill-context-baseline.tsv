@@ -7,7 +7,8 @@
 # allow-growth: rehearsal F85 — scoped-rescan hold of an untouched contradiction (lineage carry copy, held list, request changed_sections) and its schema-doc paragraph (+4,410 bytes, 0.122.2)
 # allow-growth: planner-draft-blocker-context slices 1-2 — --blockers option for the scan prompt: blocker list loader, Blocker bodies section, sourced UNSTATED_DEPENDENCY rule and request blockers field in dor-semantic.sh (+6,911 bytes, 0.160.0)
 # allow-growth: planner-draft-blocker-context slice 3 — sourced UNSTATED_DEPENDENCY: source verification (strict quote, heading/title/Related Tickets exclusion, distinctive-token relevance, blocker hash at verify time), structural_exempt, the shared dor_is_structural jq def and sourced_exempt policy in dor-semantic.sh; SOURCE fields and the blocker contract in dor-semantic-parse.sh (+8,354 bytes, 0.161.0)
-dor-semantic	130149
+# allow-growth: planner-draft-blocker-context slice 6 — dor_pointer_gate jq def and DOR_SEMANTIC_POINTER_IDS in dor-semantic.sh (a sourced finding passes only with a pointer the caller has seen), one Blocker bodies line in dor-semantic-agent.md (+2,033 bytes, 0.162.0)
+dor-semantic	132182
 # allow-growth: cancel transition (#770) — the Cancel entries section in pipeline-log-format.md and the exit-14 row in ticket-flow/SKILL.md (+582 bytes, 0.129.0)
 # allow-growth: Regression Risk gate (#771) — the REGRESSION_RISK_UNACKNOWLEDGED gate-stop row in pipeline-log-format.md (+220 bytes, 0.132.0)
 # allow-growth: pre-fix-fails-gate — the META|pre-fix-fails entry in pipeline-log-format.md, less SKILL.md trims (+389 bytes, 0.143.0)

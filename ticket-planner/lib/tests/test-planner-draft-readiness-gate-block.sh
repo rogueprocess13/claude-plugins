@@ -63,6 +63,47 @@ fi
 planner_stop_describe "$INIT" | grep -q 'DRAFT_NOT_READY' && pass "describer block prints DRAFT_NOT_READY" ||
   fail "describer block" "$(planner_stop_describe "$INIT")"
 
+# ── 4b. state() follows the refresh's blocker staleness (blocker-context) ─
+echo "--- 4b. state and blockers.sig ---"
+[ "$(planner_draft_readiness_state "$INIT")" = "blocked" ] && [ ! -e "${DR}/b-api/blockers.sig" ] &&
+  pass "flag off: state blocked, no sidecar read" || fail "state flag off" "$(planner_draft_readiness_state "$INIT")"
+st_before=$(find "$DR" -type f -exec sha256sum {} + | LC_ALL=C sort)
+st=$(DOR_SEMANTIC_BLOCKER_CONTEXT=true planner_draft_readiness_state "$INIT")
+[ "$st" = "stale" ] && pass "flag on, verdict written with the flag off (no blockers.sig): stale, as the refresh would" ||
+  fail "state no sig" "$st"
+# A sig equal to the current list: blocked again.
+cur_sig=$(DOR_SEMANTIC_BLOCKER_CONTEXT=true _planner_draft_state_sig "$INIT" b-api)
+for s in a-schema b-api; do
+  sig=$(DOR_SEMANTIC_BLOCKER_CONTEXT=true _planner_draft_state_sig "$INIT" "$s")
+  printf '%s' "${sig:+${sig}$'\n'}" >"${DR}/${s}/blockers.sig"
+done
+st=$(DOR_SEMANTIC_BLOCKER_CONTEXT=true planner_draft_readiness_state "$INIT")
+if [ "$st" = "blocked" ] && grep -q '^DRAFT-a-schema	sha256:' <<<"$cur_sig"; then
+  pass "flag on, sig current: blocked"
+else
+  fail "state sig current" "$st sig=$cur_sig"
+fi
+# A blocker-only change: a-schema's spec changes and its verdict is re-judged
+# for the new body (its own sig rewritten), b-api's body and verdict untouched.
+cp "${SPECS}/a-schema.md" "${TMP_ROOT}/a-schema.keep4b"
+cp "${DR}/a-schema/verdict" "${TMP_ROOT}/a-verdict.keep4b"
+sed -i 's/The Export button appears on the invoice list/The Export button appears on the invoice list page/' "${SPECS}/a-schema.md"
+a_new=$(_dor_body_hash "$(planner_draft_readiness_compose "$INIT" a-schema)")
+read -r _ a_eval a_st <"${DR}/a-schema/verdict"
+printf '%s %s %s\n' "$a_new" "$a_eval" "$a_st" >"${DR}/a-schema/verdict"
+st=$(DOR_SEMANTIC_BLOCKER_CONTEXT=true planner_draft_readiness_state "$INIT")
+st_off=$(planner_draft_readiness_state "$INIT")
+mv "${TMP_ROOT}/a-schema.keep4b" "${SPECS}/a-schema.md"
+mv "${TMP_ROOT}/a-verdict.keep4b" "${DR}/a-schema/verdict"
+[ "$st" = "stale" ] && [ "$st_off" = "blocked" ] &&
+  pass "a blocker-only change: stale with the flag on (was blocked), flag off unchanged" ||
+  fail "state blocker change" "on=$st off=$st_off"
+rm -f "${DR}"/*/blockers.sig
+st_after=$(find "$DR" -type f -exec sha256sum {} + | LC_ALL=C sort)
+[ "$st_before" = "$st_after" ] && pass "state() wrote nothing in the workspace" || fail "state read-only" "files changed"
+[ "$(planner_draft_readiness_state "$INIT")" = "blocked" ] && pass "flag off again: blocked" ||
+  fail "state flag off again" "$(planner_draft_readiness_state "$INIT")"
+
 # ── 5. accept ────────────────────────────────────────────────────────────
 echo "--- 5. --accept DRAFT_NOT_READY ---"
 planner_draft_readiness_accept "$INIT" "known gap, tracked elsewhere" >/dev/null 2>&1
