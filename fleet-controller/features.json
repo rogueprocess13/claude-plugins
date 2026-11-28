@@ -648,6 +648,18 @@
       "docs": "ticket-auto-pipeline/docs/dor-semantic-schema.md"
     },
     {
+      "name": "DOR_SEMANTIC_BLOCKER_CONTEXT",
+      "plugin": "ticket-auto-pipeline",
+      "default": "false",
+      "on_value": "true",
+      "category": "intentional-off",
+      "summary": "The semantic DoR scan sees a ticket's blocker bodies, and an UNSTATED_DEPENDENCY whose fact a blocker states (source verified by bash) stops being structural, so it is revised with a pointer instead of halting the planner.",
+      "requires": [],
+      "recommend": "off",
+      "why": "planner-draft-blocker-context (next.md Step 21 item 0b): both X1 runs halted on UNSTATED_DEPENDENCY findings a blocker already stated. Off until the run b replay passes and the user flips the default.",
+      "docs": "ticket-auto-pipeline/docs/dor-semantic-schema.md"
+    },
+    {
       "name": "PLANNER_REFINEMENT_AUDIT_DEMOTE",
       "plugin": "ticket-planner",
       "default": "false",
