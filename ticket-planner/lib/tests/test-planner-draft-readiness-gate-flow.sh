@@ -11,6 +11,10 @@
 #   2. A second run on unchanged specs spawns nothing; both runs write their
 #      own `draft-readiness|done` line.
 #   3. Editing one spec re-evaluates only that spec.
+#   4. Blocker context (planner-draft-blocker-context): flag off needs no
+#      sidecar; enabling makes every draft stale once; the scan lists the
+#      sibling blocker; blockers.sig; a blocker edit rescans its dependent in
+#      full; flag off ignores a sidecar.
 #
 # Usage: bash ticket-planner/lib/tests/test-planner-draft-readiness-gate-flow.sh
 
@@ -113,4 +117,83 @@ _spawn_list "$(planner_draft_readiness_next "$INIT")"
 planner_draft_readiness_apply "$INIT"
 planner_draft_readiness_gate "$INIT" >/dev/null 2>&1
 
-_gate_finish 4
+# ── 4. blocker context (planner-draft-blocker-context 4.2, 4.3, 4.5) ─────
+echo "--- 4. blocker context ---"
+# Flag off: verdicts carry no blockers.sig, and none is needed.
+r=$(planner_draft_readiness_refresh "$INIT" 2>/dev/null)
+if [ -z "$(find "$DR" -name blockers.sig -o -name blockers.txt)" ] && ! grep -q $'\tstale$' <<<"$r"; then
+  pass "flag off: no sidecar written, and no sidecar does not make a draft stale"
+else
+  fail "flag off sidecar" "$r $(find "$DR" -name 'blockers.*')"
+fi
+export DOR_SEMANTIC_BLOCKER_CONTEXT=true
+r=$(planner_draft_readiness_refresh "$INIT" 2>/dev/null)
+if [ "$(cut -f3 <<<"$r" | sort -u)" = "stale" ] && [ ! -e "${DR}/b-api/verdict" ]; then
+  pass "first run after enabling: every draft stale once"
+else
+  fail "first run after enabling" "$r"
+fi
+planner_draft_readiness_begin "$INIT" >/dev/null 2>&1
+l=$(planner_draft_readiness_next "$INIT" 2>/dev/null)
+if grep -qxF -- "- DRAFT-a-schema (direct): ${DR}/a-schema/body.md" "${DR}/b-api/scan-prompt.txt" &&
+  [ "$(cat "${DR}/b-api/blockers.txt")" = "$(printf 'DRAFT-a-schema\tdirect\ta-schema/body.md')" ] &&
+  grep -qxF -- '- none' "${DR}/a-schema/scan-prompt.txt" &&
+  jq -e '.blockers[0].id == "DRAFT-a-schema" and .blockers[0].rel == "a-schema/body.md"' "${DR}/b-api/scan-result.request.json" >/dev/null; then
+  pass "flag on: the scan prompt lists the sibling blocker; blockers.txt next to scan-prompt.txt; request records it"
+else
+  fail "flag on prompt" "$(grep -A2 'Blocker bodies' "${DR}/b-api/scan-prompt.txt")"
+fi
+_spawn_list "$l"
+planner_draft_readiness_apply "$INIT"
+_spawn_list "$(planner_draft_readiness_next "$INIT")"
+planner_draft_readiness_apply "$INIT"
+rc=0
+[ "$(planner_draft_readiness_next "$INIT")" = "done 0" ] && planner_draft_readiness_gate "$INIT" >/dev/null 2>&1 || rc=$?
+ha=$(_hash_of a-schema)
+if [ "$rc" -eq 0 ] && [ "$(cat "${DR}/b-api/blockers.sig")" = "$(printf 'DRAFT-a-schema\t%s' "$ha")" ] &&
+  [ -f "${DR}/a-schema/blockers.sig" ] && [ ! -s "${DR}/a-schema/blockers.sig" ] &&
+  [ "$(head -c 7 "${DR}/b-api/verdict")" = "sha256:" ] && [ ! -e "${DR}/b-api/blockers.full" ]; then
+  pass "blockers.sig next to verdict: the (id, hash) list the scan saw; verdict format unchanged"
+else
+  fail "sidecar" "rc=$rc sig=$(cat "${DR}/b-api/blockers.sig" 2>/dev/null) $(tail -2 "$LOG")"
+fi
+_gate
+[ "$GATE_RC" -eq 0 ] && [ "$SPAWNS" -eq 0 ] && pass "flag on, nothing changed: cache hit" ||
+  fail "flag on cache" "rc=$GATE_RC spawns=$SPAWNS"
+# A blocker edit (a criterion, not the title) leaves b-api's body as it is,
+# yet makes b-api stale.
+bh=$(_hash_of b-api)
+sed -i 's/invoice list toolbar menu/invoice list toolbar menu bar/' "${SPECS}/a-schema.md"
+r=$(planner_draft_readiness_refresh "$INIT" 2>/dev/null)
+if grep -qxF "$(printf 'b-api\t%s\tstale' "$bh")" <<<"$r" && grep -q $'^a-schema\t.*\tstale$' <<<"$r" &&
+  [ -e "${DR}/b-api/blockers.full" ]; then
+  pass "blocker edit: the dependent is stale though its own body is unchanged"
+else
+  fail "blocker edit" "$r"
+fi
+planner_draft_readiness_begin "$INIT" >/dev/null 2>&1
+l=$(planner_draft_readiness_next "$INIT" 2>/dev/null)
+if [ "$(cut -f1,2 <<<"$l" | tr '\t\n' ': ')" = "a-schema:scan b-api:scan " ] &&
+  jq -e 'has("changed_sections") | not' "${DR}/b-api/scan-result.request.json" >/dev/null; then
+  pass "blocker-only rescan is a full scan (no changed sections)"
+else
+  fail "blocker rescan" "$l"
+fi
+_spawn_list "$l"
+planner_draft_readiness_apply "$INIT"
+_spawn_list "$(planner_draft_readiness_next "$INIT")"
+planner_draft_readiness_apply "$INIT"
+planner_draft_readiness_gate "$INIT" >/dev/null 2>&1
+if [ "$(cat "${DR}/b-api/blockers.sig")" = "$(printf 'DRAFT-a-schema\t%s' "$(_hash_of a-schema)")" ] &&
+  [ ! -e "${DR}/b-api/blockers.full" ] && ! grep -q $'\tstale$' <<<"$(planner_draft_readiness_refresh "$INIT" 2>/dev/null)"; then
+  pass "after the rescan: sig names the new blocker body, nothing stale"
+else
+  fail "after rescan" "$(cat "${DR}/b-api/blockers.sig")"
+fi
+# Flag off again: the sidecars are ignored (a stale one included).
+printf 'DRAFT-a-schema\tsha256:old\n' >"${DR}/b-api/blockers.sig"
+unset DOR_SEMANTIC_BLOCKER_CONTEXT
+r=$(planner_draft_readiness_refresh "$INIT" 2>/dev/null)
+! grep -q $'\tstale$' <<<"$r" && pass "flag off: a differing sidecar is not read" || fail "flag off ignore" "$r"
+
+_gate_finish 6

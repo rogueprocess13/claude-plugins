@@ -744,12 +744,16 @@ planner_draft_revise_classify() {
   demotable=$(_dor_audit_demotable_codes | jq -R . | jq -sc 'map(select(. != ""))')
   # shellcheck disable=SC2086 # word-split the space-separated constant
   ac_codes=$(printf '%s\n' $PLANNER_DRAFT_REVISABLE_AC_CODES | jq -R . | jq -sc 'map(select(. != ""))')
+  # pdr_structural uses the shared dor_is_structural (planner-draft-blocker-context
+  # D4): a finding with structural_exempt (a verified, sourced
+  # UNSTATED_DEPENDENCY) is revisable, so the revise agent gets it and writes
+  # the pointer to its blocker (D5).
   jq -nc --argjson s "$sem" --argjson d "$det" --argjson st0 "$structural" --argjson dm "$demotable" \
-    --argjson ac "$ac_codes" '
+    --argjson ac "$ac_codes" "${DOR_IS_STRUCTURAL_JQ}"'
     ([($s // {}).findings // [] | .[] | select(.severity == "blocking")]) as $b
     # Per finding: structural unless it is an AC-scoped code on one criterion.
     | def pdr_structural($st0; $ac):
-        (.code as $c | $st0 | index($c)) != null
+        dor_is_structural($st0)
         and (((.code as $c | $ac | index($c)) != null
               and ((.unit // "") | test("^Acceptance Criteria/ac:[0-9a-f]+$"))) | not);
     {
@@ -871,7 +875,10 @@ planner_prompt_spec_revise() {
       + (if .quote then "\n  quote: \(.quote)" else "" end)
       + (if .quote_b then "\n  quote_b: \(.quote_b)" else "" end)
       + (if .detail then "\n  reason: \(.detail)" else "" end)
-      + (if .audit then "\n  audit: \(.audit | tostring)" else "" end)' "$ff") || return 1
+      + (if .audit then "\n  audit: \(.audit | tostring)" else "" end)
+      + (if (.source.id // "") != "" then "\n  source: \(.source.id)"
+           + "\n  source_title: \(.source_title // .source.id)"
+           + "\n  source_quote: \(.source.quote // "")" else "" end)' "$ff") || return 1
 
   # Only when this round carries an AC-scoped structural code (rehearsal F62):
   # a rebuttal leaves it blocking, so the agent is told to narrow or add a

@@ -321,10 +321,10 @@ _pdl_missed_findings() {
     [ "$(_dor_semantic_severity "$code")" = blocking ] || continue
     known=$(jq -c --arg c "$code" --arg d "${DOR_SEMANTIC_CODES[$code]}" '. + {($c): $d}' <<<"$known")
   done
-  cand=$(jq -c --argjson k "$known" --argjson st "$structural" "$(planner_draft_security_def)${PDL_MISSED_TEXT_DEF}"'
+  cand=$(jq -c --argjson k "$known" --argjson st "$structural" "$(planner_draft_security_def)${PDL_MISSED_TEXT_DEF}${DOR_IS_STRUCTURAL_JQ}"'
     [(.missed // [])[] | select(type == "object")
      | {code: (.code // "" | tostring), detail: (.reason // "" | pdl_missed_text)}
-     | select($k[.code] != null and (.code as $c | $st | index($c)) == null and .detail != "")
+     | select($k[.code] != null and (dor_is_structural($st) | not) and .detail != "")
      | select(pdr_security) | . + {dimension: $k[.code]}]' <<<"$audit" 2>/dev/null) || cand='[]'
   # Each candidate stays a JSON object end to end (its reason is stored
   # byte-for-byte, so the advisory report can tell it was converted).
@@ -487,7 +487,8 @@ _pdl_changed_sections() {
 # (`post.sha`, written by the orchestrator at settle), so a hand edit made
 # after an interrupted run is never undone.
 
-PLANNER_DRAFT_EVAL_SAVE_FILES="body.md lineage.json lineage.prev.json ${PLANNER_DRAFT_RESULT_FILES}"
+# blockers.sig travels with the verdict it keys (planner-draft-blocker-context D6).
+PLANNER_DRAFT_EVAL_SAVE_FILES="body.md lineage.json lineage.prev.json ${PLANNER_DRAFT_BLOCKERS_SIG:-blockers.sig} ${PLANNER_DRAFT_RESULT_FILES}"
 
 # _pdl_eval_dir <INIT> <slug> <N> — the pre-round copy for round N.
 _pdl_eval_dir() {
@@ -553,7 +554,9 @@ _pdl_regression() {
   local old_units='null'
   [ -s "${e}/lineage.json" ] && old_units=$(jq -c '.units // null' "${e}/lineage.json" 2>/dev/null) || true
   [ -n "$old_units" ] || old_units='null'
-  new=$(jq -r --argjson st "$structural" --argjson ou "$old_units" --slurpfile old "${e}/semantic.json" '
+  # A finding exempt from the structural list (a verified, sourced
+  # UNSTATED_DEPENDENCY, planner-draft-blocker-context D4) is not a regression.
+  new=$(jq -r --argjson st "$structural" --argjson ou "$old_units" --slurpfile old "${e}/semantic.json" "${DOR_IS_STRUCTURAL_JQ}"'
     ([($old[0].findings // [])[] | select(.verified == true) | .code]) as $was
     | (.lineage.units // {}) as $nu
     | (if $ou == null then null
@@ -561,7 +564,8 @@ _pdl_regression() {
     | [(.semantic.findings // [])[]
        | select(.verified == true and .severity == "blocking")
        | select($chg == null or ([(.units // [])[] | select(. as $u | ($chg | index($u)) != null)] | length > 0))
-       | .code | select(. as $c | ($st | index($c)) != null and ($was | index($c)) == null)]
+       | select(dor_is_structural($st))
+       | .code | select(. as $c | ($was | index($c)) == null)]
     | unique | join(" ")' <<<"$eval_json" 2>/dev/null) || return 1
   [ -n "$new" ] || return 1
   printf '%s\n' "$new"
@@ -653,17 +657,33 @@ _pdl_due() {
 }
 
 # The findings given to the agent: the revisable ones, with the evaluator's
-# quote and reason for semantic findings.
+# quote and reason for semantic findings. A sourced finding (structural_exempt,
+# planner-draft-blocker-context D5) also carries `source: {id, quote}` and
+# `source_title`, the blocker's spec title; [<INIT>] resolves the title (the
+# id itself when it cannot). Unsourced findings are unchanged.
 _pdl_round_findings() {
-  local dir="$1" cls
+  local dir="$1" init="${2:-}" cls out titles='{}' id slug specs_dir t
   cls=$(planner_draft_revise_classify "${dir}/semantic.json" "${dir}/dor-result.json") || return 1
-  jq -c --argjson cls "$cls" '
+  out=$(jq -c --argjson cls "$cls" '
     . as $s
     | [$cls.revisable[] as $r
        | if $r.kind == "semantic" then
            ($s.findings // [])[] | select(.id == $r.id)
            | {id, kind: "semantic", code, severity, quote, quote_b, detail, unit, units}
-         else {id: $r.id, kind: "deterministic", code: $r.code} end]' "${dir}/semantic.json"
+             + (if .structural_exempt == true and (.source.id // "") != ""
+                then {source: {id: .source.id, quote: (.source.quote // "")}} else {} end)
+         else {id: $r.id, kind: "deterministic", code: $r.code} end]' "${dir}/semantic.json") || return 1
+  if [ -n "$init" ]; then specs_dir=$(planner_ticketgen_specs_dir "$init" 2>/dev/null) || specs_dir=""; fi
+  while IFS= read -r id; do
+    [ -n "$id" ] || continue
+    t="$id"
+    slug="${id#"$PLANNER_DRAFT_ID_PREFIX"}"
+    if [ -n "${specs_dir:-}" ] && [ "$slug" != "$id" ] && [ -f "${specs_dir}/${slug}.md" ]; then
+      t=$(planner_ticketgen_spec_title "${specs_dir}/${slug}.md") || t="$id"
+    fi
+    titles=$(jq -c --arg i "$id" --arg t "$t" '. + {($i): $t}' <<<"$titles") || return 1
+  done < <(jq -r '[.[] | .source.id // empty] | unique[]' <<<"$out")
+  jq -c --argjson t "$titles" '[.[] | if .source then . + {source_title: $t[.source.id]} else . end]' <<<"$out"
 }
 
 # _pdl_revise_next <INIT> <refresh-output> — prints the revise spawn list, or nothing (no
@@ -691,7 +711,7 @@ _pdl_revise_next() {
     slug="${item% *}"
     n="${item#* }"
     dir="${root}/${slug}"
-    planner_draft_revise_prepare "$init" "$slug" "$n" "$(_pdl_round_findings "$dir")" || return 1
+    planner_draft_revise_prepare "$init" "$slug" "$n" "$(_pdl_round_findings "$dir" "$init")" || return 1
     _pdl_eval_save "$init" "$slug" "$n" || return 1
     planner_prompt_spec_revise "$init" "$slug" "${dir}/findings.r${n}.json" | _pdrv_write "${dir}/revise-prompt.r${n}.txt" || return 1
     csv+="${csv:+,}${slug}"
@@ -962,9 +982,9 @@ _pdl_converge() {
     if [ -n "$drift" ]; then
       sem=$(planner_semantic_demote "$sem" drift draft-revise "$drift" "$map") || continue
       # Already demoted round-limit at evaluation: relabel as drift.
-      sem=$(jq -c --arg ids "$drift" --argjson st "$structural" '($ids | split(",")) as $d
+      sem=$(jq -c --arg ids "$drift" --argjson st "$structural" "${DOR_IS_STRUCTURAL_JQ}"'($ids | split(",")) as $d
         | .findings = [(.findings // [])[] | if ((.id as $i | $d | index($i)) != null) and .demoted == "round-limit"
-            and ((.code as $c | $st | index($c)) == null) then . + {demoted: "drift", demoted_by: "draft-revise"} else . end]' <<<"$sem") || continue
+            and (dor_is_structural($st) | not) then . + {demoted: "drift", demoted_by: "draft-revise"} else . end]' <<<"$sem") || continue
     fi
     sem=$(planner_semantic_demote "$sem" round-limit draft-revise "" "$map") || continue
     # Findings the lineage already demoted at evaluation get their class too.

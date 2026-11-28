@@ -105,6 +105,53 @@ else
   fail "scoped at 0" "$(PLANNER_DRAFT_REVISE_MAX_ROUNDS=0 _pdl_changed_sections "${DR}/b-api")"
 fi
 
+# ── 13b. blocker context keeps the scoped rescan, except after a blocker change
+echo "--- 13b. blocker context and the scoped rescan ---"
+_setup INIT-L13b
+export DOR_SEMANTIC_BLOCKER_CONTEXT=true
+export FINDINGS_b_api="EDGE_CASE_GAP|Export responds with 200"
+export AFTER_b_api="EDGE_CASE_GAP|An Export action on the invoice list."
+_gate
+if [ "$GATE_RC" -eq 0 ] && grep -qx -- '- Acceptance Criteria' "${DR}/b-api/scan-prompt.txt" &&
+  grep -q '^\*\*Blocker bodies\*\*' "${DR}/b-api/scan-prompt.txt" && [ -f "${DR}/b-api/blockers.sig" ]; then
+  pass "flag on, blockers unchanged: the rescan after a revision is still scoped, and lists the blockers"
+else
+  fail "scoped with blockers" "rc=$GATE_RC $(grep -A3 -E 'Changed sections|Blocker bodies' "${DR}/b-api/scan-prompt.txt")"
+fi
+# A pending blocker change (blockers.full) makes the next scan full even when
+# the draft's own sections changed.
+_scan_after() { # _scan_after <with-marker 0|1> — prints how often the next scan prompt names Changed sections
+  cp "${TMP_ROOT}/lin13b.keep" "${DR}/b-api/lineage.json"
+  jq '.section_hashes += {"Acceptance Criteria": "x"}' "${TMP_ROOT}/lin13b.keep" >"${DR}/b-api/lineage.json"
+  rm -f "${DR}/b-api/verdict" "${DR}/b-api/scan-result.txt" "${DR}/b-api/audit-result.txt" "${DR}/b-api/blockers.full"
+  [ "$1" = 1 ] && : >"${DR}/b-api/blockers.full"
+  planner_draft_readiness_next "$INIT" >/dev/null 2>&1
+  grep -c 'Changed sections' "${DR}/b-api/scan-prompt.txt"
+}
+cp "${DR}/b-api/lineage.json" "${TMP_ROOT}/lin13b.keep"
+scoped=$(_scan_after 0)
+full=$(_scan_after 1)
+cp "${TMP_ROOT}/lin13b.keep" "${DR}/b-api/lineage.json"
+if [ "$scoped" -gt 0 ] && [ "$full" = 0 ]; then
+  pass "blockers.full turns a scoped rescan into a full scan"
+else
+  fail "blockers.full" "scoped=$scoped full=$full"
+fi
+# 6.1: the round's findings carry source.id, source.quote and the blocker's
+# title for a sourced finding only.
+mkdir -p "${TMP_ROOT}/rf61"
+echo '{"missing":[]}' >"${TMP_ROOT}/rf61/dor-result.json"
+echo '{"findings":[{"id":"s1","code":"UNSTATED_DEPENDENCY","severity":"blocking","verified":true,"quote":"q1","detail":"d1","structural_exempt":true,"source":{"id":"DRAFT-a-schema","quote":"sq","verified":true,"why":""}},{"id":"s2","code":"EDGE_CASE_GAP","severity":"blocking","verified":true,"quote":"q2","detail":"d2"}]}' >"${TMP_ROOT}/rf61/semantic.json"
+rf=$(_pdl_round_findings "${TMP_ROOT}/rf61" "$INIT")
+if [ "$(jq -c '.[0] | [.source, .source_title]' <<<"$rf")" = '[{"id":"DRAFT-a-schema","quote":"sq"},"Persist invoice exports"]' ] &&
+  [ "$(jq -c '.[1] | keys' <<<"$rf")" = '["code","detail","id","kind","quote","quote_b","severity","unit","units"]' ]; then
+  pass "findings.r<N>.json: a sourced finding carries source and source_title; an unsourced one is unchanged"
+else
+  fail "round findings source" "$rf"
+fi
+unset DOR_SEMANTIC_BLOCKER_CONTEXT
+rm -f "${DR}/.pending"
+
 # ── 14. security finding on an untouched unit ────────────────────────────
 echo "--- 14. security finding is not drift-demoted ---"
 _setup INIT-L14
