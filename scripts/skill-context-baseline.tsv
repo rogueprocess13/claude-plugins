@@ -5,7 +5,8 @@
 # allow-growth: seam-gate-safety G6 — format retry section in dor-semantic-schema.md, restored pass-through in dor-semantic.sh, one agent paragraph (+4,661 bytes, 0.120.0)
 # allow-growth: seam-gate-safety G5 — looser quote re-check and unverified-quote marking in dor-semantic.sh, its schema-doc paragraph, the per-piece minimum and the no-demotion rule for loose-verified findings, code_class and the verified-only demotion and gap rules from review (+5,046 bytes, 0.121.0)
 # allow-growth: rehearsal F85 — scoped-rescan hold of an untouched contradiction (lineage carry copy, held list, request changed_sections) and its schema-doc paragraph (+4,410 bytes, 0.122.2)
-dor-semantic	114884
+# allow-growth: planner-draft-blocker-context slices 1-2 — --blockers option for the scan prompt: blocker list loader, Blocker bodies section, sourced UNSTATED_DEPENDENCY rule and request blockers field in dor-semantic.sh (+6,911 bytes, 0.160.0)
+dor-semantic	121795
 # allow-growth: cancel transition (#770) — the Cancel entries section in pipeline-log-format.md and the exit-14 row in ticket-flow/SKILL.md (+582 bytes, 0.129.0)
 # allow-growth: Regression Risk gate (#771) — the REGRESSION_RISK_UNACKNOWLEDGED gate-stop row in pipeline-log-format.md (+220 bytes, 0.132.0)
 # allow-growth: pre-fix-fails-gate — the META|pre-fix-fails entry in pipeline-log-format.md, less SKILL.md trims (+389 bytes, 0.143.0)
