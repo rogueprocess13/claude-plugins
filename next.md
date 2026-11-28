@@ -2123,7 +2123,7 @@ per criterion, ≤ 12 total); PASS/FAIL stays on the acceptance criteria, extra 
 
 After the live checks: archive both changes (`openspec/changes/<name>/handoff.md` has the details).
 
-## Step 21 — Delivery-first programme: prove grill → planner → ticket-auto delivers working software — v2 AGREED 2026-11-18; M0 + X0 approved, M0 in progress
+## Step 21 — Delivery-first programme: prove grill → planner → ticket-auto delivers working software — v2 AGREED 2026-11-18; M0–M4 DONE (M4 closed 2026-11-28: planner halted on both runs); M5–M8 order next
 
 Supersedes the Steps 16/19 rehearsal streak loop once agreed (iter 16 halted on F94; the
 iteration-17 investigation replaced run 17). Architecture, contracts, models, strategies:
@@ -2166,7 +2166,9 @@ never pooled. Sequence: M0 → X0 → X1 → evidence review → choose the M5�
 lands during X0 or X1 (controlled experiment; only the M2/M3 changes needed to run X1, decided at the
 X0 review).
 
-- [ ] **M0 — Baseline freeze + environment readiness** (no pipeline code)
+- [x] **M0 — Baseline freeze + environment readiness** (no pipeline code)
+  — DONE 2026-11-18: tag `baseline/2026-11-18`, read-only iteration history, initiatives tar, baseline README;
+  Layer A/B oracle and hidden decision truth set approved (`e2e-conduit-rehearsal/oracle/`).
   - Problem: results cannot be compared without a fixed reference (R7). Environment failures would be
     confused with consumer failures (GitHub MCP token expired; Playwright plugin disabled in
     `~/.claude/settings.json`; skip-worktree `CLAUDE.md` vs WIL-183, which edits it; ports 3000/5173).
@@ -2179,7 +2181,9 @@ X0 review).
   - Tests / evidence: `sha256sum -c` passes; checklist all green or recorded; smoke ticket merged.
   - Rollback: delete the tag and folder, restore permissions, close the smoke ticket.
 
-- [ ] **M1 — X0: execute the iter-15 epic (consumer experiment)** (no pipeline code)
+- [x] **M1 — X0: execute the iter-15 epic (consumer experiment)** (no pipeline code)
+  — DONE 2026-11-21: Layer A 92 of 92, 8 of 8 PRs merged; run marked `assisted` (2 pipeline changes
+  mid-run). Report: `e2e-conduit-rehearsal/x0/REPORT.md`.
   - Problem: no planned ticket has ever been implemented (R1); consumer seams are unexercised.
   - Root cause: the runbook stops at fleet dry-run.
   - Scope note: iter 15 is an old (planner 0.54.0), best-of-16 plan. X0 measures **ticket-auto only**
@@ -2217,7 +2221,10 @@ X0 review).
   - Evidence: X0b (re-run of only the C-failed tickets) no longer fails for that reason.
   - Rollback: revert the PR.
 
-- [ ] **M3 — Measured subtraction of planner halts** (ticket-planner, small; mostly offline)
+- [x] **M3 — Measured subtraction of planner halts** (ticket-planner, small; mostly offline)
+  — DONE 2026-11-21: #809 (units per blocking check, planner 0.58.0), #808 (ledger rows iters 12–16,
+  0.57.1), #811 (recall measurement, 0.59.0), #812 (false-fire fixes incl. F94, 0.60.0). No code
+  demoted. RESOLUTION now judges only list-item specs in a `### F<n>` section (user accepted).
   - Problem: blocking prose checks halt fresh plans (Crosscheck 111 blocks, 0 true; iter 16 F94), so
     X1 cannot reach `--create`.
   - Root cause: regex and word-overlap checks judging meaning (R2).
@@ -2236,7 +2243,26 @@ X0 review).
   - Evidence: a recall table for the 8 codes; replay of the 16 recorded runs.
   - Rollback: restore the warn-code list.
 
-- [ ] **M4 — X1: two fresh greenfield runs on current main, each executed end to end** (experiment)
+- [x] **M4 — X1: two fresh greenfield runs on current main, each executed end to end** (experiment)
+  - **DONE 2026-11-28, closed as "the planner halted on both runs"** (user decision 2026-11-28; no
+    third run). Both runs stopped at draft readiness with `DRAFT_NOT_READY`: run a 2 of 10 specs
+    blocked, run b 4 of 11. Under RUNBOOK §1.4 the halt is the result, so the X1 answer is "no":
+    today's planner did not reach `--create` on this brief without help.
+  - Side result, not the X1 answer: run b went on under a user waiver (`--accept DRAFT_NOT_READY`).
+    11 of 11 tickets merged; Layer A 90 of 90 at the epic head with the fixed runner (92 of 92 with
+    the two review items), 0 regressions; run marked `assisted` (4 rescues, 1 lib re-sync mid-run).
+    Truth set: 37 of 38 planner-settled decisions written with no flag (X0: 20 of 32), which feeds
+    M5. Layer B: 4 gaps worth a ticket (X0: 7). Verify never failed a ticket; the seeded defect was
+    not run (user decision 2026-11-28), so q13 stays unscored.
+  - Runner fix (user decision 2026-11-28): the Layer A / probe / Layer B browser selectors now find a
+    field by its `name` attribute or, when it has none, by its label (`field()` in
+    `x1/runner/lib.mjs`). Checked: run b head 90 of 90, X0 head 90 of 90 (unchanged), probes and
+    Layer B rows identical to the earlier runs on both heads. Runner files are hashed in
+    `x1/runner/SHA256SUMS` and checked by `oracle_hashes_ok`; the old runner is kept in
+    `x1/runner-v1-name-selectors/`.
+  - Still open: who labels run b's 5 `UNSTATED_DEPENDENCY` findings (true or false). Rotate the
+    Linear and Langfuse API keys a run-b verify agent printed into its transcript.
+  - Records: `e2e-conduit-rehearsal/x1/run-a/outcomes.md`, `e2e-conduit-rehearsal/x1/run-b/REPORT.md`.
   - Problem: today's planner has never been measured by delivery; X0 cannot do it.
   - Change: grill → planner → `--create` → X0 protocol, using the scripted-owner `--answers` file
     for the grill and any planner stop. Record planner halts as data.
@@ -2563,7 +2589,8 @@ made the intake post one comment + one Slack message on first row creation, keye
 - [ ] #838: the claim check and delegated investigation are now self-checks inside the phase agent; a
       router step like STEP_2_2 could make them independent.
 - [ ] fleetd phase-dispatch support for STEP_2_2 (still `manual-pickup`).
-- [ ] Clean up merged agent worktrees/branches (`.claude/worktrees/agent-*`, `worktree-agent-*`).
+- [x] Clean up merged agent worktrees/branches (`.claude/worktrees/agent-*`, `worktree-agent-*`) — DONE
+      2026-11-28: worktrees, local branches and the 23 remote PR branches deleted.
 
 ## Ordering rationale
 
