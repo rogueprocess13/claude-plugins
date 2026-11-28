@@ -31,6 +31,12 @@
 #   planner_draft_readiness_verdict_read <INIT> <slug>
 #   planner_draft_readiness_refresh <INIT>       recompose every draft; one
 #                                                "<slug>\t<hash>\t<cached|stale|error>" line each
+#   planner_draft_readiness_blocker_context      rc 0 when DOR_SEMANTIC_BLOCKER_CONTEXT=true
+#   planner_draft_readiness_blockers <INIT> <slug>
+#                                                the scan's --blockers lines, breadth-first
+#   planner_draft_readiness_blockers_sig <INIT> <slug>
+#                                                writes <slug>/blockers.txt; prints the
+#                                                sorted "<id>\t<hash>" list a scan would see
 #   planner_draft_readiness_token_map <INIT>     "<draft-token>\t<real-token>" lines
 #   planner_draft_readiness_rewrite <map-file> <to-draft|to-real>
 #                                                stdin → stdout token rewrite
@@ -70,6 +76,17 @@ PLANNER_DRAFT_GENERATED_TOKEN="DRAFT-GENERATED"
 # result files, so a revert restores a matching pair.
 # The format retry's files (seam-gate-safety G6) travel with the results.
 PLANNER_DRAFT_RESULT_FILES="verdict dor-result.json scan-result.txt audit-result.txt semantic.json scan-result.request.json audit-result.request.json scan-result.format.json audit-result.format.json scan-result.format-prompt.txt audit-result.format-prompt.txt scan-result.format-result.txt audit-result.format-result.txt scan-result.format-original.txt audit-result.format-original.txt scan-result.last-failure.json audit-result.last-failure.json scan-result.format-restored.json audit-result.format-restored.json format-exhausted"
+
+# Blocker context (planner-draft-blocker-context D6). With the flag on, a
+# verdict is keyed on its blockers' bodies too: `blockers.sig`, next to
+# `verdict`, holds the sorted "<id>\t<body hash>" list the scan saw. It is not
+# a result file: it is rewritten (or removed) whenever a verdict is written,
+# and staleness is only ever judged together with a verdict. `blockers.full`
+# marks a draft whose blockers changed since its last verdict: its next scan
+# is a full one, never scoped to its own changed sections.
+PLANNER_DRAFT_BLOCKERS_FILE="blockers.txt"
+PLANNER_DRAFT_BLOCKERS_SIG="blockers.sig"
+PLANNER_DRAFT_BLOCKERS_FULL="blockers.full"
 
 # ── Layout ────────────────────────────────────────────────────────────────
 
@@ -137,6 +154,109 @@ planner_draft_readiness_compose() {
   planner_ticket_body_compose "$spec_file" "$context" "${entries[@]}"
 }
 
+# ── Blocker context (planner-draft-blocker-context D2, D6, D7) ─────────────
+
+# rc 0 when DOR_SEMANTIC_BLOCKER_CONTEXT=true and the ticket-auto-pipeline lib
+# can load a blocker list. Anything else is the flag off: no --blockers, no
+# blockers.sig read or written.
+planner_draft_readiness_blocker_context() {
+  [ "${DOR_SEMANTIC_BLOCKER_CONTEXT:-false}" = "true" ] || return 1
+  if ! declare -F _dor_semantic_blockers_load >/dev/null; then
+    _planner_refinement_source_deps >/dev/null 2>&1 || return 1
+    declare -F _dor_semantic_blockers_load >/dev/null || {
+      echo "planner-draft-readiness: DOR_SEMANTIC_BLOCKER_CONTEXT=true but the ticket-auto-pipeline lib has no blocker context; update ticket-auto-pipeline" >&2
+      return 1
+    }
+  fi
+  return 0
+}
+
+# planner_draft_readiness_blockers <INIT> <slug>
+# One "<id>\t<direct|via:ID>\t<relpath|>" line per blocker of the draft,
+# the format dor_semantic_prompt --blockers reads. From
+# planner_draft_readiness_dep_refs: external refs are skipped, a sibling
+# DRAFT-<s> maps to "<s>/body.md" (relative to the draft-readiness root;
+# empty when that file does not exist, which the prompt shows as missing).
+# Breadth-first through each blocker's own spec: direct blockers first, then
+# theirs, labelled with the blocker they were reached through. Each id once,
+# so a cycle is cut, and the draft itself is never listed.
+planner_draft_readiness_blockers() {
+  local init="$1" slug="$2" specs_dir root cur refs ref s kind rel i=0
+  specs_dir=$(planner_ticketgen_specs_dir "$init") || return 1
+  root=$(planner_draft_readiness_root "$init") || return 1
+  local -A seen=()
+  seen[$slug]=1
+  local -a queue=("$slug")
+  while [ "$i" -lt "${#queue[@]}" ]; do
+    cur="${queue[$i]}"
+    i=$((i + 1))
+    [ -f "${specs_dir}/${cur}.md" ] || continue
+    # A ref that resolves to nothing fails dep_refs after the good lines: keep those.
+    refs=$(planner_draft_readiness_dep_refs "$init" "${specs_dir}/${cur}.md" 2>/dev/null || true)
+    while IFS=$'\t' read -r ref _; do
+      case "$ref" in "${PLANNER_DRAFT_ID_PREFIX}"?*) ;; *) continue ;; esac
+      s="${ref#"$PLANNER_DRAFT_ID_PREFIX"}"
+      [ -z "${seen[$s]:-}" ] || continue
+      seen[$s]=1
+      if [ "$cur" = "$slug" ]; then
+        kind="direct"
+      else
+        kind="via:${PLANNER_DRAFT_ID_PREFIX}${cur}"
+      fi
+      rel=""
+      if [ -f "${root}/${s}/body.md" ]; then rel="${s}/body.md"; fi
+      printf '%s\t%s\t%s\n' "$ref" "$kind" "$rel"
+      queue+=("$s")
+    done <<<"$refs"
+  done
+  return 0
+}
+
+# _planner_draft_sig_of <json-array> — the sig form of a [{id, body_hash}]
+# list: one "<id>\t<hash>" line each (hash empty when missing), sorted.
+_planner_draft_sig_of() {
+  jq -r '.[] | "\(.id)\t\(.body_hash // "")"' <<<"$1" | LC_ALL=C sort
+}
+
+# planner_draft_readiness_blockers_sig <INIT> <slug>
+# Writes the draft's blockers file (<slug>/blockers.txt, the --blockers
+# input) and prints the sig of the list a scan built from it would see:
+# dor-semantic's own loader decides the cap and the body hashes, so the sig
+# equals what the scan's request records.
+planner_draft_readiness_blockers_sig() {
+  local init="$1" slug="$2" root dir lines
+  root=$(planner_draft_readiness_root "$init") || return 1
+  dir="${root}/${slug}"
+  mkdir -p "$dir" || return 1
+  lines=$(planner_draft_readiness_blockers "$init" "$slug") || return 1
+  printf '%s' "${lines:+${lines}$'\n'}" >"${dir}/${PLANNER_DRAFT_BLOCKERS_FILE}.tmp" &&
+    mv -f "${dir}/${PLANNER_DRAFT_BLOCKERS_FILE}.tmp" "${dir}/${PLANNER_DRAFT_BLOCKERS_FILE}" || return 1
+  _dor_semantic_blockers_load "${dir}/${PLANNER_DRAFT_BLOCKERS_FILE}" "$root" 2>/dev/null || return 1
+  _planner_draft_sig_of "$_DSB_JSON"
+}
+
+# _planner_draft_sig_write <dir> <sig-text> — blockers.sig (tmp + mv).
+_planner_draft_sig_write() {
+  printf '%s' "${2:+${2}$'\n'}" >"${1}/${PLANNER_DRAFT_BLOCKERS_SIG}.tmp" &&
+    mv -f "${1}/${PLANNER_DRAFT_BLOCKERS_SIG}.tmp" "${1}/${PLANNER_DRAFT_BLOCKERS_SIG}"
+}
+
+# planner_draft_readiness_sig_record <dir> — before a judged verdict is
+# written: blockers.sig from the scan request's `blockers` (the list the scan
+# saw). A scan built without a blocker list leaves no sidecar, so the next
+# refresh rescans it with one. No-op with the flag off.
+planner_draft_readiness_sig_record() {
+  local dir="$1" req sig
+  planner_draft_readiness_blocker_context || return 0
+  req=$(dor_semantic_request_path "${dir}/scan-result.txt")
+  if [ -s "$req" ] && jq -e 'has("blockers") and (.blockers | type) == "array"' "$req" >/dev/null 2>&1; then
+    sig=$(_planner_draft_sig_of "$(jq -c '.blockers' "$req")") || return 1
+    _planner_draft_sig_write "$dir" "$sig"
+  else
+    rm -f "${dir}/${PLANNER_DRAFT_BLOCKERS_SIG}"
+  fi
+}
+
 # ── D4: per-spec files and cache ──────────────────────────────────────────
 
 # The evaluator's own hash of a body file (`sha256:<hex>`), computed by
@@ -195,10 +315,15 @@ _planner_draft_readiness_clear_results() {
 #     result files first (PLANNER_DRAFT_RESULT_FILES), so no stale scan or
 #     audit result can be applied to the new text;
 #   - a spec that no longer exists loses its whole directory.
+# With DOR_SEMANTIC_BLOCKER_CONTEXT=true (planner-draft-blocker-context D6), a
+# second pass, after every body is composed, also keys each verdict on its
+# blockers: a `cached` draft whose blockers.sig is absent or differs from the
+# current list is `stale` (its result files go; blockers.full makes its scan a
+# full one). With the flag off nothing of this runs.
 # The evaluator is $DOR_SEMANTIC_EVALUATOR from ticket-auto-pipeline's
 # dor-semantic.sh. rc 1 when the specs or the evaluator cannot be read.
 planner_draft_readiness_refresh() {
-  local initiative_id="$1" specs_dir root evaluator slug dir hash v_hash v_eval v_status
+  local initiative_id="$1" specs_dir root evaluator slug dir hash v_hash v_eval v_status out=""
   specs_dir=$(planner_ticketgen_specs_dir "$initiative_id") || return 1
   [ -d "$specs_dir" ] || {
     echo "planner-draft-readiness: no specs directory: $specs_dir" >&2
@@ -223,7 +348,7 @@ planner_draft_readiness_refresh() {
     if ! body=$(planner_draft_readiness_compose "$initiative_id" "$slug"); then
       # The old verdict describes a body that no longer composes.
       _planner_draft_readiness_clear_results "$dir"
-      printf '%s\t\terror\n' "$slug"
+      out+="${slug}"$'\t\terror\n'
       continue
     fi
     if [ ! -f "${dir}/body.md" ] || [ "$(cat "${dir}/body.md")" != "$body" ]; then
@@ -236,14 +361,20 @@ planner_draft_readiness_refresh() {
       read -r v_hash v_eval v_status <"${dir}/verdict"
     fi
     if [ "$v_hash" = "$hash" ] && [ "$v_eval" = "$evaluator" ] && [ -n "$v_status" ]; then
-      printf '%s\t%s\tcached\n' "$slug" "$hash"
+      out+="${slug}"$'\t'"${hash}"$'\tcached\n'
     else
       if [ -f "${dir}/verdict" ]; then
         _planner_draft_readiness_clear_results "$dir"
       fi
-      printf '%s\t%s\tstale\n' "$slug" "$hash"
+      out+="${slug}"$'\t'"${hash}"$'\tstale\n'
     fi
   done < <(planner_ticketgen_slugs "$specs_dir")
+
+  if planner_draft_readiness_blocker_context; then
+    out=$(_planner_draft_readiness_sig_pass "$initiative_id" "$root" "$out") || return 1
+    [ -z "$out" ] || out+=$'\n'
+  fi
+  printf '%s' "$out"
 
   local d
   for d in "$root"/*/; do
@@ -252,6 +383,34 @@ planner_draft_readiness_refresh() {
     [ -n "${present[$slug]:-}" ] || rm -rf "${root:?}/${slug}"
   done
   return 0
+}
+
+# _planner_draft_readiness_sig_pass <INIT> <root> <refresh-lines>
+# The refresh's second pass (D6), run once every body is composed. Prints the
+# lines with `cached` turned `stale` for a draft whose blockers.sig is absent
+# or differs from its current blocker list.
+_planner_draft_readiness_sig_pass() {
+  local init="$1" root="$2" slug hash status dir cur have
+  while IFS=$'\t' read -r slug hash status; do
+    [ -n "$slug" ] || continue
+    if [ "$status" != "error" ]; then
+      dir="${root}/${slug}"
+      cur=$(planner_draft_readiness_blockers_sig "$init" "$slug") || return 1
+      have=""
+      if [ -f "${dir}/${PLANNER_DRAFT_BLOCKERS_SIG}" ]; then
+        have=$(cat "${dir}/${PLANNER_DRAFT_BLOCKERS_SIG}")
+        # Blockers changed since the last verdict: the next scan is full.
+        if [ "$have" != "$cur" ]; then : >"${dir}/${PLANNER_DRAFT_BLOCKERS_FULL}"; fi
+      fi
+      if [ "$status" = "cached" ] &&
+        { [ ! -f "${dir}/${PLANNER_DRAFT_BLOCKERS_SIG}" ] || [ "$have" != "$cur" ]; }; then
+        : >"${dir}/${PLANNER_DRAFT_BLOCKERS_FULL}"
+        _planner_draft_readiness_clear_results "$dir"
+        status=stale
+      fi
+    fi
+    printf '%s\t%s\t%s\n' "$slug" "$hash" "$status"
+  done <<<"$3"
 }
 
 # ── D13: draft-equivalent rewrite and normalisation ───────────────────────

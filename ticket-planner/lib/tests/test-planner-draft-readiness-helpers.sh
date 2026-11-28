@@ -18,6 +18,8 @@
 #      link unwrapping.
 #   6. Equivalence: a Linear-re-rendered body is equivalent to its draft; a
 #      body with an edited criterion is not.
+#   7. Blocker resolver (planner-draft-blocker-context 4.1): two-hop chain,
+#      cycle, external ref, missing blocker, the sig and the flag.
 #
 # Usage: bash ticket-planner/lib/tests/test-planner-draft-readiness-helpers.sh
 
@@ -364,6 +366,57 @@ rc=$?
 planner_draft_readiness_equivalent "$MAP" "${TMP_ROOT}/missing.md" "${TMP_ROOT}/dr-c-ui.md"
 rc=$?
 [ "$rc" = 2 ] && pass "missing body: cannot tell (rc 2)" || fail "missing body" "rc=$rc"
+
+# ── 7. blocker resolver (planner-draft-blocker-context 4.1) ───────────────
+echo "--- 7. blocker resolver ---"
+INIT_B="INIT-DRB"
+SPECS="${REPOS_ROOT}/.ticket-auto/initiatives/${INIT_B}/artifacts/specs"
+DRB="${REPOS_ROOT}/.ticket-auto/initiatives/${INIT_B}/artifacts/draft-readiness"
+mkdir -p "$SPECS"
+_spec "a-root" "Store and seed" "planned, feature" "- [ ] Seeding works"
+_spec "b-mid" "Backend scaffold" "planned, feature, blocked-by:a-root, blocked-by:WIL-83" "- [ ] The app starts"
+_spec "c-top" "Sign-in page" "planned, feature, blocked-by:b-mid" "- [ ] Sign in works"
+_spec "d-cyc" "Cycle one" "planned, feature, blocked-by:e-cyc" "- [ ] One"
+_spec "e-cyc" "Cycle two" "planned, feature, blocked-by:d-cyc" "- [ ] Two"
+_spec "f-gone" "No body yet" "planned, feature" "- [ ] Gone"
+_spec "g-uses" "Uses the missing one" "planned, feature, blocked-by:f-gone" "- [ ] Uses"
+for s in a-root b-mid c-top d-cyc e-cyc g-uses; do
+  mkdir -p "${DRB}/${s}"
+  printf 'body of %s\n' "$s" >"${DRB}/${s}/body.md"
+done
+got=$(planner_draft_readiness_blockers "$INIT_B" c-top)
+want=$(printf 'DRAFT-b-mid\tdirect\tb-mid/body.md\nDRAFT-a-root\tvia:DRAFT-b-mid\ta-root/body.md')
+[ "$got" = "$want" ] && pass "two-hop chain: B direct, then C via B; external ref skipped" || fail "two-hop" "$got"
+got=$(planner_draft_readiness_blockers "$INIT_B" d-cyc)
+[ "$got" = "$(printf 'DRAFT-e-cyc\tdirect\te-cyc/body.md')" ] && pass "cycle cut: the other once, never itself" ||
+  fail "cycle" "$got"
+got=$(planner_draft_readiness_blockers "$INIT_B" b-mid)
+[ "$got" = "$(printf 'DRAFT-a-root\tdirect\ta-root/body.md')" ] && pass "external ref (WIL-83) skipped" || fail "external" "$got"
+got=$(planner_draft_readiness_blockers "$INIT_B" g-uses)
+[ "$got" = "$(printf 'DRAFT-f-gone\tdirect\t')" ] && pass "a blocker with no body file has an empty relpath" ||
+  fail "missing relpath" "$got"
+[ -z "$(planner_draft_readiness_blockers "$INIT_B" a-root)" ] && pass "no blockers: nothing" || fail "none" "x"
+dor_semantic_prompt scan --blockers "${DRB}/x.txt" DRAFT-g-uses "${DRB}/g-uses/body.md" "${TMP_ROOT}/g.txt" >/dev/null 2>&1 &&
+  fail "unreadable blockers file" "accepted" || pass "dor_semantic_prompt refuses a missing blockers file"
+planner_draft_readiness_blockers "$INIT_B" g-uses >"${DRB}/g-uses/blockers.txt"
+gp=$(dor_semantic_prompt scan --blockers "${DRB}/g-uses/blockers.txt" --blockers-root "$DRB" DRAFT-g-uses "${DRB}/g-uses/body.md" "${TMP_ROOT}/g.txt")
+grep -qxF -- '- DRAFT-f-gone (direct): (missing)' <<<"$gp" && pass "the scan prompt shows a missing blocker as (missing)" ||
+  fail "missing in prompt" "$(grep -A3 'Blocker bodies' <<<"$gp")"
+sig=$(planner_draft_readiness_blockers_sig "$INIT_B" c-top)
+hb=$(planner_draft_readiness_body_hash "${DRB}/b-mid/body.md")
+ha=$(planner_draft_readiness_body_hash "${DRB}/a-root/body.md")
+if [ "$sig" = "$(printf 'DRAFT-a-root\t%s\nDRAFT-b-mid\t%s' "$ha" "$hb")" ] &&
+  [ "$(cat "${DRB}/c-top/blockers.txt")" = "$(planner_draft_readiness_blockers "$INIT_B" c-top)" ]; then
+  pass "sig: sorted (id, body hash) lines; blockers.txt written next to the draft"
+else
+  fail "sig" "$sig"
+fi
+[ "$(planner_draft_readiness_blockers_sig "$INIT_B" g-uses)" = "$(printf 'DRAFT-f-gone\t')" ] &&
+  pass "sig: a missing blocker has an empty hash" || fail "sig missing" "$(planner_draft_readiness_blockers_sig "$INIT_B" g-uses)"
+(unset DOR_SEMANTIC_BLOCKER_CONTEXT && planner_draft_readiness_blocker_context) && fail "flag default" "on" ||
+  pass "blocker context is off by default"
+DOR_SEMANTIC_BLOCKER_CONTEXT=true planner_draft_readiness_blocker_context && pass "DOR_SEMANTIC_BLOCKER_CONTEXT=true turns it on" ||
+  fail "flag on" "off"
 
 echo ""
 echo "=== ${PASS} passed, ${FAIL} failed ==="

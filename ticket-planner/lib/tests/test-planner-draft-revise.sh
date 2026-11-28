@@ -578,6 +578,16 @@ if [ "$(jq -c '[.revisable[].id]' <<<"$c")" = '["e"]' ] &&
 else
   fail "classify F62" "$c"
 fi
+# planner-draft-blocker-context D4/D5: a verified, sourced UNSTATED_DEPENDENCY
+# (structural_exempt) goes to the reviser; an unsourced one stays structural.
+SEM_SRC='{"findings":[{"id":"s1","code":"UNSTATED_DEPENDENCY","severity":"blocking","verified":true,"structural_exempt":true,"source":{"id":"DRAFT-b","quote":"q","verified":true,"why":""}},{"id":"s2","code":"UNSTATED_DEPENDENCY","severity":"blocking","verified":true}]}'
+c=$(planner_draft_revise_classify "$SEM_SRC")
+if [ "$(jq -c '[.revisable[].id]' <<<"$c")" = '["s1"]' ] &&
+  [ "$(jq -c '[.non_revisable[] | "\(.id):\(.why)"]' <<<"$c")" = '["s2:structural"]' ]; then
+  pass "structural_exempt UNSTATED_DEPENDENCY is revisable; unsourced stays structural"
+else
+  fail "classify sourced" "$c"
+fi
 c=$(planner_draft_revise_classify '{"findings":[],"unavailable":true,"unverified_gaps":["x"]}')
 [ "$(jq -c '[.non_revisable[].id]' <<<"$c")" = '["SEMANTIC_UNVERIFIED","SEMANTIC_UNAVAILABLE"]' ] && pass "unverified gap and unavailable are non-revisable" || fail "classify unavailable" "$c"
 
@@ -619,6 +629,28 @@ fi
 mv "${TMP_ROOT}/idea.keep" "${IDIR}/artifacts/idea.txt"
 cp "${DR}/a-export/findings.r1.json" "${TMP_ROOT}/badname.json"
 planner_prompt_spec_revise "$INIT" a-export "${TMP_ROOT}/badname.json" >/dev/null 2>&1 && fail "bad name" "accepted" || pass "findings file must be findings.r<N>.json"
+# planner-draft-blocker-context 6.1: a sourced finding is rendered with its
+# source id, the blocker's title and the source quote; unsourced ones are not.
+grep -q '^  source' <<<"$p" && fail "unsourced render" "a source line in an unsourced round" ||
+  pass "no source lines for unsourced findings"
+mkdir -p "${TMP_ROOT}/src61"
+jq -c '. + [{id: "s1", kind: "semantic", code: "UNSTATED_DEPENDENCY", severity: "blocking", quote: "uses the store",
+  detail: "assumes createApp takes the store", source: {id: "DRAFT-backend-scaffold", quote: "createApp(store) builds the Express app"},
+  source_title: "Create the Express backend package"}]' "${DR}/a-export/findings.r1.json" >"${TMP_ROOT}/src61/findings.r1.json"
+p61=$(planner_prompt_spec_revise "$INIT" a-export "${TMP_ROOT}/src61/findings.r1.json")
+p60=$(planner_prompt_spec_revise "$INIT" a-export "${DR}/a-export/findings.r1.json")
+blk='  reason: assumes createApp takes the store
+  source: DRAFT-backend-scaffold
+  source_title: Create the Express backend package
+  source_quote: createApp(store) builds the Express app'
+if [[ "$p61" == *"$blk"* ]] && [ "$(grep -c '^  source' <<<"$p61")" = 3 ]; then
+  pass "sourced finding rendered with source id, blocker title and quote"
+else
+  fail "sourced render" "$(grep -B2 -A3 'source' <<<"$p61")"
+fi
+# Unsourced findings render byte-identically next to a sourced one.
+u60=$(sed -n '/^- id: /,/^````$/p' <<<"$p60" | sed '$d')
+[[ "$p61" == *"$u60"* ]] && pass "unsourced findings render unchanged beside a sourced one" || fail "unsourced unchanged" "$u60"
 
 # Neighbour specs (rehearsal F84): direct upstream and downstream siblings are
 # listed read-only, an external blocked-by ref is not, an isolated spec gets

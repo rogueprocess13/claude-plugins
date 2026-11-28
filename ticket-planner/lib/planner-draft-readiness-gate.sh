@@ -37,8 +37,10 @@
 #
 # State on disk, under artifacts/draft-readiness/ (D4): per spec `body.md`,
 # `dor-result.json`, `scan-prompt.txt`, `scan-result.txt`, `audit-prompt.txt`,
-# `audit-result.txt`, `semantic.json`, `attempts` ("<hash> <n>"), and
-# `verdict` written last; at the root `.pending` (the last spawn list) and
+# `audit-result.txt`, `semantic.json`, `attempts` ("<hash> <n>"), with
+# DOR_SEMANTIC_BLOCKER_CONTEXT=true `blockers.txt` (the scan's --blockers
+# input), `blockers.sig` (the blockers the verdict was judged with) and
+# `blockers.full` (a pending full rescan), and `verdict` written last; at the root `.pending` (the last spawn list) and
 # `blocked-specs` (spec file hashes of the last blocked run, D5 re-Crosscheck).
 #
 # The gate never calls Linear and never creates or writes a ticket or epic
@@ -337,11 +339,20 @@ planner_draft_readiness_next() {
       # After a revision (or any edit) the rescan is scoped to the changed
       # sections, as Refinement scopes its rescans.
       local cs
+      local -a bl=()
       cs=$(_pdl_changed_sections "$dir")
+      # Blocker context (planner-draft-blocker-context D2/D6): the scan gets
+      # the draft's blocker list, written next to scan-prompt.txt. A draft
+      # whose blockers changed since its last verdict is scanned in full.
+      if planner_draft_readiness_blocker_context; then
+        planner_draft_readiness_blockers_sig "$init" "$slug" >/dev/null || return 1
+        bl=(--blockers "${dir}/${PLANNER_DRAFT_BLOCKERS_FILE}" --blockers-root "$root")
+        if [ -f "${dir}/${PLANNER_DRAFT_BLOCKERS_FULL}" ]; then cs=""; fi
+      fi
       if [ -n "$cs" ]; then
-        dor_semantic_prompt scan --attempt "$attempt" --changed-sections "$cs" "$tid" "${dir}/body.md" "${dir}/scan-result.txt" >"${dir}/scan-prompt.txt" || return 1
+        dor_semantic_prompt scan --attempt "$attempt" --changed-sections "$cs" "${bl[@]}" "$tid" "${dir}/body.md" "${dir}/scan-result.txt" >"${dir}/scan-prompt.txt" || return 1
       else
-        dor_semantic_prompt scan --attempt "$attempt" "$tid" "${dir}/body.md" "${dir}/scan-result.txt" >"${dir}/scan-prompt.txt" || return 1
+        dor_semantic_prompt scan --attempt "$attempt" "${bl[@]}" "$tid" "${dir}/body.md" "${dir}/scan-result.txt" >"${dir}/scan-prompt.txt" || return 1
       fi
       out+="${slug}"$'\t'"scan"$'\t'"${PLANNER_DRAFT_AGENT_TYPE}"$'\t'"${dir}/scan-prompt.txt"$'\t'"${dir}/scan-result.txt"$'\n'
     elif [ ! -s "${dir}/audit-result.txt" ]; then
@@ -397,6 +408,12 @@ _planner_draft_fail() {
     fi
   done
   if [ "$n" -ge "$PLANNER_DRAFT_MAX_ATTEMPTS" ]; then
+    # Keyed to the current blockers, so the unavailable verdict stands for
+    # the run instead of going stale on the next refresh (D6).
+    if planner_draft_readiness_blocker_context; then
+      local sig
+      sig=$(planner_draft_readiness_blockers_sig "$init" "$slug") && _planner_draft_sig_write "$dir" "$sig"
+    fi
     jq -nc --arg e "${DOR_SEMANTIC_EVALUATOR:-}" --arg h "$hash" --arg r "$reason" \
       '{evaluator: $e, body_hash: $h, unavailable: true, reason: $r, findings: [], gaps: {}, audit: [], missed: []}' \
       >"${dir}/semantic.json"
@@ -531,7 +548,9 @@ planner_draft_readiness_apply() {
       jq -e '(.missing // []) | length > 0' "${dir}/dor-result.json" >/dev/null 2>&1; then
       verdict=blocked
     fi
+    planner_draft_readiness_sig_record "$dir" || return 1
     planner_draft_readiness_verdict_write "$init" "$slug" "$hash" "${DOR_SEMANTIC_EVALUATOR:-}" "$verdict" || return 1
+    rm -f "${dir}/${PLANNER_DRAFT_BLOCKERS_FULL}"
   done <<<"$refresh"
   return 0
 }

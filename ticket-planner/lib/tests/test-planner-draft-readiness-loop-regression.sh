@@ -10,7 +10,8 @@
 # Covers (tasks.md 6.7):
 #  16. a revision that raises a new structural finding is reverted
 #      (REVISION_REGRESSION, class `reverted`) instead of halting; a
-#      structural finding already present is not a regression
+#      structural finding already present is not a regression, nor is a
+#      new sourced one (structural_exempt, planner-draft-blocker-context)
 #  17. audit MISSED entries: a security one blocks and takes the revise /
 #      round-limit security path; others are advisories in the gate report
 #  12b. an agent-written round plan in the workspace is an out-of-scope edit
@@ -84,6 +85,16 @@ echo '{"findings":[]}' >"${e16}/semantic.json"
 ev16='{"semantic":{"body_hash":"sha256:new","findings":[{"code":"INTENT_AC_MISMATCH","verified":true,"severity":"blocking","units":[]}]},"lineage":{"units":{}}}'
 sha256sum <"${SPECS}/b-api.md" | cut -c1-64 >"${e16}/post.sha"
 r_match=$(_pdl_regression "$INIT" b-api "$ev16") || r_match="(rc 1)"
+# planner-draft-blocker-context D4: a new UNSTATED_DEPENDENCY with
+# structural_exempt (verified, sourced) is not a regression; without it, it is.
+ev16x='{"semantic":{"body_hash":"sha256:new","findings":[{"code":"UNSTATED_DEPENDENCY","verified":true,"severity":"blocking","units":[],"structural_exempt":true,"source":{"id":"DRAFT-a-schema","verified":true}}]},"lineage":{"units":{}}}'
+r_exempt=$(_pdl_regression "$INIT" b-api "$ev16x") || r_exempt="(rc 1)"
+r_unsrc=$(_pdl_regression "$INIT" b-api "$(jq -c 'del(.semantic.findings[0].structural_exempt)' <<<"$ev16x")") || r_unsrc="(rc 1)"
+if [ "$r_exempt" = "(rc 1)" ] && [ "$r_unsrc" = "UNSTATED_DEPENDENCY" ]; then
+  pass "a revision adding a sourced (structural_exempt) finding is not a regression; an unsourced one is"
+else
+  fail "sourced regression" "exempt=$r_exempt unsourced=$r_unsrc"
+fi
 echo "hand edit" >>"${SPECS}/b-api.md"
 r_edit=$(_pdl_regression "$INIT" b-api "$ev16") || r_edit="(rc 1)"
 if [ "$r_match" = "INTENT_AC_MISMATCH" ] && [ "$r_edit" = "(rc 1)" ]; then
