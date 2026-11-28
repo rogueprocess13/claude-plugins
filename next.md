@@ -2123,7 +2123,7 @@ per criterion, ≤ 12 total); PASS/FAIL stays on the acceptance criteria, extra 
 
 After the live checks: archive both changes (`openspec/changes/<name>/handoff.md` has the details).
 
-## Step 21 — Delivery-first programme: prove grill → planner → ticket-auto delivers working software — v2 AGREED 2026-11-18; M0–M3 DONE 2026-11-21; M4 (X1) next
+## Step 21 — Delivery-first programme: prove grill → planner → ticket-auto delivers working software — v2 AGREED 2026-11-18; M0–M4 DONE (M4 closed 2026-11-28: planner halted on both runs); M5–M8 order next
 
 Supersedes the Steps 16/19 rehearsal streak loop once agreed (iter 16 halted on F94; the
 iteration-17 investigation replaced run 17). Architecture, contracts, models, strategies:
@@ -2243,7 +2243,26 @@ X0 review).
   - Evidence: a recall table for the 8 codes; replay of the 16 recorded runs.
   - Rollback: restore the warn-code list.
 
-- [ ] **M4 — X1: two fresh greenfield runs on current main, each executed end to end** (experiment)
+- [x] **M4 — X1: two fresh greenfield runs on current main, each executed end to end** (experiment)
+  - **DONE 2026-11-28, closed as "the planner halted on both runs"** (user decision 2026-11-28; no
+    third run). Both runs stopped at draft readiness with `DRAFT_NOT_READY`: run a 2 of 10 specs
+    blocked, run b 4 of 11. Under RUNBOOK §1.4 the halt is the result, so the X1 answer is "no":
+    today's planner did not reach `--create` on this brief without help.
+  - Side result, not the X1 answer: run b went on under a user waiver (`--accept DRAFT_NOT_READY`).
+    11 of 11 tickets merged; Layer A 90 of 90 at the epic head with the fixed runner (92 of 92 with
+    the two review items), 0 regressions; run marked `assisted` (4 rescues, 1 lib re-sync mid-run).
+    Truth set: 37 of 38 planner-settled decisions written with no flag (X0: 20 of 32), which feeds
+    M5. Layer B: 4 gaps worth a ticket (X0: 7). Verify never failed a ticket; the seeded defect was
+    not run (user decision 2026-11-28), so q13 stays unscored.
+  - Runner fix (user decision 2026-11-28): the Layer A / probe / Layer B browser selectors now find a
+    field by its `name` attribute or, when it has none, by its label (`field()` in
+    `x1/runner/lib.mjs`). Checked: run b head 90 of 90, X0 head 90 of 90 (unchanged), probes and
+    Layer B rows identical to the earlier runs on both heads. Runner files are hashed in
+    `x1/runner/SHA256SUMS` and checked by `oracle_hashes_ok`; the old runner is kept in
+    `x1/runner-v1-name-selectors/`.
+  - Still open: who labels run b's 5 `UNSTATED_DEPENDENCY` findings (true or false). Rotate the
+    Linear and Langfuse API keys a run-b verify agent printed into its transcript.
+  - Records: `e2e-conduit-rehearsal/x1/run-a/outcomes.md`, `e2e-conduit-rehearsal/x1/run-b/REPORT.md`.
   - Problem: today's planner has never been measured by delivery; X0 cannot do it.
   - Change: grill → planner → `--create` → X0 protocol, using the scripted-owner `--answers` file
     for the grill and any planner stop. Record planner halts as data.
