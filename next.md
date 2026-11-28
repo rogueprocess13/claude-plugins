@@ -2123,7 +2123,7 @@ per criterion, ≤ 12 total); PASS/FAIL stays on the acceptance criteria, extra 
 
 After the live checks: archive both changes (`openspec/changes/<name>/handoff.md` has the details).
 
-## Step 21 — Delivery-first programme: prove grill → planner → ticket-auto delivers working software — v2 AGREED 2026-11-18; M0–M4 DONE (M4 closed 2026-11-28: planner halted on both runs); order agreed: label halt findings → M5 + M7 offline → M6 → M8 if needed
+## Step 21 — Delivery-first programme: prove grill → planner → ticket-auto delivers working software — v2 AGREED 2026-11-18; M0–M4 DONE (M4 closed 2026-11-28: planner halted on both runs); halt findings labelled (5 partial); next: gate sees blockers → M5 + M7 offline → M6 → M8 if needed
 
 Supersedes the Steps 16/19 rehearsal streak loop once agreed (iter 16 halted on F94; the
 iteration-17 investigation replaced run 17). Architecture, contracts, models, strategies:
@@ -2273,6 +2273,18 @@ X0 review).
        draft readiness and none of M5–M8 addresses that halt. Mostly false → the gate over-fires, and
        a gate fix goes ahead of everything (M6 would halt again on a new brief). Mostly real → the
        planner is the cause, and M5/M7 are where it gets fixed.
+       **DONE 2026-11-28 (user labels):** all 5 are `partial`: each fact is stated in a blocker's draft
+       body, but the flagged ticket does not point to it (counted as true: 5 of 5). The evaluator saw
+       only the ticket's own body; the blockers' text is in none of its scan or audit prompts. Sheet:
+       `e2e-conduit-rehearsal/x1/run-b/LABEL-UNSTATED-DEPENDENCY.md`. So M5/M7 stay in order, plus:
+    0b. **Gate change (user decision 2026-11-28): the draft-readiness evaluator sees the blockers.**
+       Give the scan and audit of each draft the bodies of its blockers, or the parts they cite
+       (prompts built in `ticket-planner/lib/planner-draft-readiness-gate.sh`; evaluator
+       `ticket-auto-pipeline/lib/dor-semantic.sh`). Still to settle in the change: whether an
+       `UNSTATED_DEPENDENCY` whose fact a blocker states becomes a revise-only finding (the revise
+       agent adds the pointer) instead of a halt, and whether transitive blockers count (F4 is stated
+       only in WIL-195, two hops up). Test against run b's 5 findings: none should halt, and each
+       revised body should point to its source.
     1. **M5** (decision checkpoint). Strongest X1 evidence: 37 of 38 planner-settled decisions went
        into tickets with no flag (X0: 20 of 32). Flag off by default; tested without a live run.
     2. **M7 offline step**, alongside M5: runs on historical planner output (iters 11/12/13/15 and the
