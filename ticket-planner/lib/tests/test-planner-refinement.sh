@@ -1061,6 +1061,26 @@ else
 fi
 
 audit_prompt=$(planner_refinement_prompt "$INIT_ID" "PRO-101" audit)
+
+# Goldens (planner-draft-blocker-context 1.3): with DOR_SEMANTIC_BLOCKER_CONTEXT
+# unset, Refinement's prompts and requests are byte-identical to before. The
+# test root is replaced by @ROOT@; DOR_GOLDEN_UPDATE=1 rewrites the fixtures.
+_ref_golden() { # _ref_golden <label> <name> <text>
+  local want="${SCRIPT_DIR}/fixtures/blocker-goldens/$2" got="${TMPDIR}/golden-$2"
+  printf '%s\n' "${3//"$TMPDIR"/@ROOT@}" >"$got"
+  if [ "${DOR_GOLDEN_UPDATE:-}" = "1" ]; then
+    mkdir -p "$(dirname "$want")"
+    cp "$got" "$want"
+  fi
+  if cmp -s "$got" "$want"; then pass "$1"; else fail "$1" "$(diff "$want" "$got" 2>&1 | head -5)"; fi
+}
+_ref_pdir="${REPOS_ROOT}/.ticket-auto/initiatives/${INIT_ID}/tickets/PRO-101/planner"
+_ref_golden "golden: Refinement scan prompt unchanged" refinement-scan-prompt.txt "$scan_prompt"
+_ref_golden "golden: Refinement audit prompt unchanged" refinement-audit-prompt.txt "$audit_prompt"
+_ref_golden "golden: Refinement scan request unchanged" refinement-scan-request.json \
+  "$(cat "${_ref_pdir}/semantic-scan-result.request.json" 2>&1)"
+_ref_golden "golden: Refinement audit request unchanged" refinement-audit-request.json \
+  "$(cat "${_ref_pdir}/semantic-audit-result.request.json" 2>&1)"
 if grep -q "dor-result.json" <<<"$audit_prompt"; then
   pass "audit prompt DOES reference dor-result.json"
 else

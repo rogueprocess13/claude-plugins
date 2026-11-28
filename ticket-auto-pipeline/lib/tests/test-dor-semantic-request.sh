@@ -209,6 +209,31 @@ _check "apply: a slipped result is stored (rc 0)" [ "$rc" = "0" ]
 _check "apply: the stored verdict carries the bash-computed hash" \
   [ "$(get_ticket_manifest_field "$TID" ready | jq -r '.semantic.body_hash // ""')" = "$REAL" ]
 
+echo "--- goldens: no --blockers is byte-identical to before (planner-draft-blocker-context 1.1) ---"
+
+# The prompts and requests are frozen as fixtures, the test dir replaced by
+# @DIR@. DOR_GOLDEN_UPDATE=1 rewrites them; never do that to make a
+# no---blockers change pass.
+GOLDEN_DIR="$FIXTURES_DIR/golden"
+gd="$TMP_ROOT/golden"
+mkdir -p "$gd" "$TMP_ROOT/golden-out"
+cp "$BODY30" "$gd/body.md"
+dor_semantic_prompt scan "$TID" "$gd/body.md" "$gd/scan-result.txt" >"$gd/scan-prompt.txt"
+dor_semantic_prompt audit --attempt 2 "$TID" "$gd/body.md" "$gd/audit-result.txt" "$gd/dor-result.json" >"$gd/audit-prompt.txt"
+dor_semantic_prompt scan --changed-sections "Scope|Acceptance Criteria" --attempt 3 "$TID" "$gd/body.md" \
+  "$gd/scoped-result.txt" >"$gd/scoped-prompt.txt"
+for f in scan-prompt.txt audit-prompt.txt scoped-prompt.txt scan-result.request.json audit-result.request.json \
+  scoped-result.request.json; do
+  out="$TMP_ROOT/golden-out/$f"
+  c=$(cat "$gd/$f")
+  printf '%s\n' "${c//"$gd"/@DIR@}" >"$out"
+  if [ "${DOR_GOLDEN_UPDATE:-}" = "1" ]; then
+    mkdir -p "$GOLDEN_DIR"
+    cp "$out" "$GOLDEN_DIR/$f"
+  fi
+  _check "golden: $f is byte-identical to the frozen fixture" cmp -s "$out" "$GOLDEN_DIR/$f"
+done
+
 echo ""
 echo "=== ${PASS} passed, ${FAIL} failed ==="
 [ "$FAIL" -eq 0 ]
