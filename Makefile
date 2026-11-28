@@ -211,6 +211,8 @@ test-lib:
 	bash ticket-auto-pipeline/lib/tests/test-dor-semantic-scoped-carry.sh
 	# seam-bash-derives slice 3
 	bash ticket-auto-pipeline/lib/tests/test-dor-semantic-request.sh
+	# planner-draft-blocker-context slice 3
+	bash ticket-auto-pipeline/lib/tests/test-dor-semantic-source.sh
 	# seam-gate-safety G6
 	bash ticket-auto-pipeline/lib/tests/test-dor-semantic-format-retry.sh
 	bash ticket-auto-pipeline/lib/tests/test-dor-semantic-harness.sh

@@ -363,13 +363,22 @@ parse_dor_semantic() {
       mapfile -t _findices < <(printf '%s\n' "${!_fidx_seen[@]}" | sort -n)
     fi
 
-    local jq_args=() filter="[" first=1 idx code quote quote_b detail dim _restored_idx
+    local jq_args=() filter="[" first=1 idx code quote quote_b detail dim _restored_idx src src_quote
     _restored_idx=$(_dsp_restored_indices "$result_file")
     for idx in "${_findices[@]}"; do
       code="${fields[FINDING_${idx}_CODE]:-}"
       quote="${fields[FINDING_${idx}_QUOTE]:-}"
       quote_b="${fields[FINDING_${idx}_QUOTE_B]:-}"
       detail="${fields[FINDING_${idx}_DETAIL]:-}"
+      # FINDING_n_SOURCE / _SOURCE_QUOTE (planner-draft-blocker-context D3):
+      # kept only on UNSTATED_DEPENDENCY and only with a SOURCE; dropped on
+      # any other code. Verbatim (not redacted): the quote must verify
+      # against the blocker body. dor_semantic_findings verifies both.
+      src="${fields[FINDING_${idx}_SOURCE]:-}"
+      src_quote="${fields[FINDING_${idx}_SOURCE_QUOTE]:-}"
+      if [ "$code" != "UNSTATED_DEPENDENCY" ] || [ -z "$src" ]; then
+        src="" src_quote=""
+      fi
 
       if ! _dsp_in_list "$code" "$_DSP_KNOWN_CODES"; then
         status="invalid"
@@ -407,10 +416,11 @@ parse_dor_semantic() {
       _dsp_in_list "$idx" "$_restored_idx" && _rflag=true
       jq_args+=(--arg "code${idx}" "$code" --arg "dim${idx}" "$dim"
         --arg "quote${idx}" "$quote" --arg "quoteb${idx}" "$quote_b"
-        --arg "detail${idx}" "$detail" --arg "restored${idx}" "$_rflag")
+        --arg "detail${idx}" "$detail" --arg "restored${idx}" "$_rflag"
+        --arg "src${idx}" "$src" --arg "srcq${idx}" "$src_quote")
       [ "$first" -eq 1 ] || filter="$filter,"
       first=0
-      filter="$filter({code:\$code${idx},dimension:\$dim${idx},quote:\$quote${idx},quote_b:(if \$quoteb${idx}==\"\" then null else \$quoteb${idx} end),detail:\$detail${idx}}+(if \$restored${idx}==\"true\" then {restored:true} else {} end))"
+      filter="$filter({code:\$code${idx},dimension:\$dim${idx},quote:\$quote${idx},quote_b:(if \$quoteb${idx}==\"\" then null else \$quoteb${idx} end),detail:\$detail${idx}}+(if \$restored${idx}==\"true\" then {restored:true} else {} end)+(if \$src${idx}==\"\" then {} else {source:\$src${idx},source_quote:\$srcq${idx}} end))"
     done
     filter="$filter]"
 
@@ -659,6 +669,36 @@ GAP_EDGE_CASE_SUFFICIENCY: clear|finding|not-applicable
 GAP_EDGE_CASE_SUFFICIENCY_REASON: <one line>
 === END DOR_SEMANTIC_SCAN ==='
 
+# The scan contract of a request with a blocker list (planner-draft-blocker-
+# context): the two SOURCE lines dor_semantic_prompt adds after
+# FINDING_1_DETAIL. Chosen by _dsp_contract only when the result file's spawn
+# request records `blockers`, so a no-blockers retry prompt is unchanged.
+_DSP_CONTRACT_SCAN_BLOCKERS="${_DSP_CONTRACT_SCAN/$'\nGAP_REQUIREMENT_COMPLETENESS: '/$'\nFINDING_1_SOURCE: <UNSTATED_DEPENDENCY only, optional — the id of the listed blocker whose body states the fact>\nFINDING_1_SOURCE_QUOTE: <with FINDING_1_SOURCE only — one line copied verbatim from that blocker body>\nGAP_REQUIREMENT_COMPLETENESS: '}"
+
+# _dsp_contract <kind> [<result-file>] — the contract for <kind>: the audit
+# one, the blocker scan one when <result-file>'s spawn request (its base plus
+# .request.json; a format-retry result file reads its original's request)
+# holds a `blockers` key, else the plain scan one.
+_dsp_contract() {
+  if [ "$1" = "audit" ]; then
+    printf '%s' "$_DSP_CONTRACT_AUDIT"
+    return 0
+  fi
+  local rf="${2:-}" req=""
+  if [ -n "$rf" ]; then
+    case "$rf" in
+    *.format-result.txt) req="${rf%.format-result.txt}.request.json" ;;
+    *) req="${rf%.txt}.request.json" ;;
+    esac
+  fi
+  if [ -n "$req" ] && [ -f "$req" ] &&
+    jq -e 'type == "object" and has("blockers")' "$req" >/dev/null 2>&1; then
+    printf '%s' "$_DSP_CONTRACT_SCAN_BLOCKERS"
+  else
+    printf '%s' "$_DSP_CONTRACT_SCAN"
+  fi
+}
+
 _DSP_CONTRACT_AUDIT='=== DOR_SEMANTIC_AUDIT ===
 SCHEMA_VERSION: 1
 AUDIT_1_CODE: <a code from the deterministic result>
@@ -679,7 +719,7 @@ _DSP_FORMAT_MAX_BYTES=65536
 
 # Every key a block may carry, upper-cased; the tolerant reader takes a
 # line as a key only when it matches this, else as a continuation.
-_DSP_KEY_RE='^(SCHEMA_VERSION|TICKET|BODY_HASH|PARAPHRASE|SCORE_PLAUSIBLE|SCORE_REASON|FINDING_[1-9][0-9]*_(CODE|QUOTE|QUOTE_B|DETAIL)|GAP_(REQUIREMENT_COMPLETENESS|CONTRADICTORY_REQUIREMENTS|DEEP_SCOPE_AMBIGUITY|EDGE_CASE_SUFFICIENCY)(_REASON)?|AUDIT_[1-9][0-9]*_(CODE|VERDICT|REASON|QUOTE)|MISSED_[1-9][0-9]*_(CODE|REASON))$'
+_DSP_KEY_RE='^(SCHEMA_VERSION|TICKET|BODY_HASH|PARAPHRASE|SCORE_PLAUSIBLE|SCORE_REASON|FINDING_[1-9][0-9]*_(CODE|QUOTE|QUOTE_B|DETAIL|SOURCE|SOURCE_QUOTE)|GAP_(REQUIREMENT_COMPLETENESS|CONTRADICTORY_REQUIREMENTS|DEEP_SCOPE_AMBIGUITY|EDGE_CASE_SUFFICIENCY)(_REASON)?|AUDIT_[1-9][0-9]*_(CODE|VERDICT|REASON|QUOTE)|MISSED_[1-9][0-9]*_(CODE|REASON))$'
 
 _dsp_format_base() { printf '%s' "${1%.txt}"; }
 
@@ -744,7 +784,8 @@ _dsp_raw_block() {
 # **markup** before a KEY is dropped, KEY case is folded, a line that is not
 # a known KEY continues the previous value. Every value is whitespace-
 # collapsed; codes are upper-cased, enums lower-cased. Prints
-# {kind, dup, schema, paraphrase, findings:[{code, quote, quote_b, detail}],
+# {kind, dup, schema, paraphrase, findings:[{code, quote, quote_b, detail,
+#  source, source_quote}],
 #  gaps:{NAME: {verdict, reason}}, audit:[{code, verdict, reason, quote}],
 #  missed:[{code, reason}], score_plausible, score_reason}. rc 1 no block.
 dor_semantic_extract_tolerant() {
@@ -799,7 +840,11 @@ dor_semantic_extract_tolerant() {
        findings: [idx("^FINDING_(?<n>[0-9]+)_CODE$")[] as $i
          | {code: (t("FINDING_\($i)_CODE") | strip | ascii_upcase),
             quote: t("FINDING_\($i)_QUOTE"), quote_b: t("FINDING_\($i)_QUOTE_B"),
-            detail: t("FINDING_\($i)_DETAIL")}],
+            detail: t("FINDING_\($i)_DETAIL"),
+            source: t("FINDING_\($i)_SOURCE"), source_quote: t("FINDING_\($i)_SOURCE_QUOTE")}
+         # SOURCE fields count only on UNSTATED_DEPENDENCY with a SOURCE,
+         # as in the strict parse.
+         | if .code == "UNSTATED_DEPENDENCY" and .source != "" then . else .source = "" | .source_quote = "" end],
        gaps: ([$kv[] | .k | select(test("^GAP_[A-Z_]+$")) | select(endswith("_REASON") | not)] | unique
               | map(. as $g | {($g | ltrimstr("GAP_")): {verdict: (t($g) | strip | ascii_downcase), reason: t($g + "_REASON")}})
               | add // {}),
@@ -850,11 +895,11 @@ _dsp_restored_indices() {
   fi
 }
 
-# _dsp_contract_line <kind> <field> — the contract line for <field>, its
-# index put in place of the contract's 1. Empty when there is none.
+# _dsp_contract_line <kind> <field> [<result-file>] — the contract line for
+# <field>, its index put in place of the contract's 1. Empty when there is none.
 _dsp_contract_line() {
-  local contract="$_DSP_CONTRACT_SCAN" field="$2" n="" gen line
-  [ "$1" = "audit" ] && contract="$_DSP_CONTRACT_AUDIT"
+  local contract field="$2" n="" gen line
+  contract=$(_dsp_contract "$1" "${3:-}")
   if [[ "$field" =~ ^(FINDING|AUDIT|MISSED)_([1-9][0-9]*)_(.+)$ ]]; then
     n="${BASH_REMATCH[2]}"
     gen="${BASH_REMATCH[1]}_1_${BASH_REMATCH[3]}"
@@ -950,7 +995,7 @@ dor_semantic_format_record() {
   # Both readers must see the same, single block.
   _dsp_block_shape "$kind" "$rf" || retry=false
   local expected example
-  expected=$(_dsp_contract_line "$kind" "$field")
+  expected=$(_dsp_contract_line "$kind" "$field" "$rf")
   if [ -n "$expected" ]; then
     example=$(_dsp_contract_example "$expected")
     [ "$cls" = "wrap" ] && expected="${expected} (the whole value on this one line)"
@@ -1029,7 +1074,7 @@ dor_semantic_format_guard() {
   fi
 
   # Rebuild every dropped finding from the original, or reject.
-  local body maxn restored="" idxs="" n i code quote quote_b detail
+  local body maxn restored="" idxs="" n i code quote quote_b detail src src_quote
   body=$(_dsp_raw_block "$kind" "$retry" | sed '1d;$d')
   maxn=$(printf '%s\n' "$body" | sed -nE 's/^[[:space:]]*FINDING_([0-9]+)_CODE[[:space:]]*:.*/\1/p' | sort -n | tail -1)
   maxn="${maxn:-0}"
@@ -1039,6 +1084,8 @@ dor_semantic_format_guard() {
     quote=$(jq -r ".restore[$i].quote" <<<"$verdict")
     quote_b=$(jq -r ".restore[$i].quote_b" <<<"$verdict")
     detail=$(jq -r ".restore[$i].detail" <<<"$verdict")
+    src=$(jq -r ".restore[$i].source // \"\"" <<<"$verdict")
+    src_quote=$(jq -r ".restore[$i].source_quote // \"\"" <<<"$verdict")
     if ! _dsp_in_list "$code" "$_DSP_KNOWN_CODES" || [ -z "$quote" ] ||
       { [ "$code" = "CONTRADICTORY_REQUIREMENTS" ] && [ -z "$quote_b" ]; } ||
       { [ "$code" = "TEST_DATA_GAP" ] && [ -z "$detail" ]; }; then
@@ -1051,6 +1098,9 @@ dor_semantic_format_guard() {
     restored+="FINDING_${maxn}_CODE: ${code}"$'\n'"FINDING_${maxn}_QUOTE: ${quote}"$'\n'
     [ -n "$quote_b" ] && restored+="FINDING_${maxn}_QUOTE_B: ${quote_b}"$'\n'
     [ -n "$detail" ] && restored+="FINDING_${maxn}_DETAIL: ${detail}"$'\n'
+    # A restored sourced finding keeps its source (planner-draft-blocker-context).
+    [ -n "$src" ] && restored+="FINDING_${maxn}_SOURCE: ${src}"$'\n'
+    [ -n "$src" ] && [ -n "$src_quote" ] && restored+="FINDING_${maxn}_SOURCE_QUOTE: ${src_quote}"$'\n'
     idxs+="${maxn}"$'\n'
   done
   local open close
@@ -1093,7 +1143,7 @@ _dsp_guard_compare() {
       | if $i == null then .out += [$x] else .rest |= (.[:$i] + .[$i + 1:]) end) | .out;
     def rej($field; $exp; $got): {ok: false, restore: [],
       record: {code: "FINDING_SET_CHANGED", field: $field, expected: $exp, got: ($got | .[0:300]), example: ""}};
-    def f2s: map({code, quote, quote_b, detail} | tojson);
+    def f2s: map({code, quote, quote_b, detail, source: (.source // ""), source_quote: (.source_quote // "")} | tojson);
     ($gapnames | split(" ")) as $gn
     | if ($o.dup | length) > 0 or ($r.dup | length) > 0 then
         rej("(block)"; "each field once"; "duplicated: " + (($o.dup + $r.dup) | unique | join(",")))
@@ -1154,8 +1204,8 @@ dor_semantic_format_prompt() {
     *) return 2 ;;
     esac
   done
-  local block nonce contract="$_DSP_CONTRACT_SCAN"
-  [ "$kind" = "audit" ] && contract="$_DSP_CONTRACT_AUDIT"
+  local block nonce contract
+  contract=$(_dsp_contract "$kind" "$rf")
   block=$(_dsp_raw_block "$kind" "$rf") || return 1
   nonce=$(od -An -tx1 -N6 /dev/urandom 2>/dev/null | tr -d ' \n')
   [ -n "$nonce" ] || nonce=$(printf '%s' "$block" | cksum | cut -d' ' -f1)
