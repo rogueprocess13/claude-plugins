@@ -1180,7 +1180,11 @@ normalised quote) and is labelled `new`, `carried` or `drift`:
 - **Structural codes** — `NEEDS_HUMAN_DECISION`,
   `CONTRADICTORY_REQUIREMENTS`, `UNSTATED_DEPENDENCY`, `INTENT_AC_MISMATCH`
   (`DOR_SEMANTIC_STRUCTURAL_CODES` overrides the list) — are never demoted by
-  the round limit, drift or converge. A structural code on an unchanged
+  the round limit, drift or converge. One exception: a finding with
+  `structural_exempt: true` (a verified, sourced `UNSTATED_DEPENDENCY`, see
+  [Blocker context](#blocker-context-sourced-unstated_dependency)) is not
+  structural. Every structural test uses ticket-auto-pipeline's shared
+  `dor_is_structural` jq def. A structural code on an unchanged
   section prints as `Structural drift (blocks)`. The deterministic codes
   (test data included) and the bash-owned `SEMANTIC_*` codes are not touched
   either.
@@ -1298,6 +1302,49 @@ record and `planner-run-report.sh` count them; such a run is never clean. A draf
 for the current draft") still blocks. A failed attempt keeps its reason in `last-failure` and
 its result files as `*-result.rejected.txt`.
 
+### Blocker context: sourced UNSTATED_DEPENDENCY
+
+(planner-draft-blocker-context; `DOR_SEMANTIC_BLOCKER_CONTEXT`, default `false`.) An
+`UNSTATED_DEPENDENCY` is structural, so no revise round clears it and the gate halts.
+Often the fact it names is stated in a blocker's draft body, and the ticket only lacks a
+pointer to it. With the flag on:
+
+- **The scan sees the blockers.** The gate resolves the spec's `Blocked by DRAFT-<slug>`
+  refs breadth-first (each id once, the draft itself never, external refs skipped) into
+  `<slug>/blockers.txt`, and passes it to the scan as `--blockers` with the draft-readiness
+  root. Refinement does the same from the manifest's `blocked_by`, only through the
+  epic's children, with `<initiative>/tickets` as the root. The scan may then name the
+  blocker (`FINDING_n_SOURCE`) and copy its sentence (`FINDING_n_SOURCE_QUOTE`).
+- **Bash verifies the source** (ticket-auto-pipeline
+  [dor-semantic-schema.md § Blocker context](../../ticket-auto-pipeline/docs/dor-semantic-schema.md#blocker-context-and-sourced-findings)):
+  a listed blocker, unchanged since the spawn, a strict quote of 30 or more characters
+  that is not a heading, title or Related Tickets line, and a token shared with the
+  finding. A verified finding gets `structural_exempt: true`. It still blocks in its
+  round, so it goes to the revise agent with its source id, quote and the blocker's title.
+- **The fix is a pointer.** The agent adds one row to the spec's `## Scope`:
+  `- Source: <what this ticket relies on> — stated in <slug> (<title>)`. It does not copy
+  the fact, and answers RESOLVED. A `- Source:` row is not an assumption row and needs no
+  ASSUMED line.
+- **Bash checks the pointer.** Only a `- Source:` row inside `## Scope` counts, and only
+  the token after its last "stated in" (the slug, or `DRAFT-<slug>`). A Related Tickets
+  line, a Source row in another section, or another slug does not count. The finding
+  gets `pointer_present`. Without a pointer it loses `structural_exempt` and blocks again
+  as structural. The exemption stands without a pointer only while the finding has had
+  no revise round and a round is still left (`rounds used < PLANNER_DRAFT_REVISE_MAX_ROUNDS`),
+  and never at converge. So passing the gate needs a pointer bash has seen.
+- **Refinement has no revise agent.** A sourced finding there keeps its exemption only
+  when the created ticket's `## Scope` already carries the pointer (written at draft
+  stage). The ids accepted are the slug, `DRAFT-<slug>` and the slug's created ticket id.
+  There is no grace.
+- **Staleness.** A verdict also depends on its blockers' bodies. After every draft body of
+  a refresh is composed, the gate computes the sorted `<id>\t<body_hash>` list each draft's
+  scan would see and compares it with the draft's `blockers.sig` (written from the scan
+  request when the verdict is written). An absent or different sig marks the draft
+  `stale`, and its rescan is a full scan, not a scoped one. So the first run with the flag
+  on rescans every draft once, and a blocker edit rescans its dependents. Refinement keeps
+  the same sidecar as `planner/semantic-blockers.sig`. With the flag off no sidecar is read
+  or written, and the prompts, requests and verdicts are byte-identical to before.
+
 ### Revision loop: reasons, assumptions, security
 
 - **Which findings a round revises.** A verified, blocking, non-structural semantic
@@ -1306,7 +1353,9 @@ its result files as `*-result.rejected.txt`.
   (rehearsal F62): an `INTENT_AC_MISMATCH` whose unit is a single acceptance criterion
   (`Acceptance Criteria/ac:<hash>`) gets revise rounds, because narrowing or adding a
   criterion is its fix (`PLANNER_DRAFT_REVISABLE_AC_CODES`, a constant). The revise
-  prompt then tells the agent that a rebuttal does not clear it. It stays structural for
+  prompt then tells the agent that a rebuttal does not clear it. A sourced finding with
+  `structural_exempt: true` is not structural, so it gets revise rounds too (see Blocker
+  context above). The F62 code stays structural for
   demotion: rebutted (one round, the spec is unchanged) or still unfixed after the round
   budget, it keeps blocking and the gate halts. Only the finding's first anchor (`unit`)
   is read, so a quote that also touches another section counts as one criterion.

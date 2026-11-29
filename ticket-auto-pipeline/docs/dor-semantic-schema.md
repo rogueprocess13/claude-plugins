@@ -122,6 +122,13 @@ raw text (the parser sorts by `n`, gaps are tolerated). A finding needs `CODE` a
 `QUOTE`; `QUOTE_B` is mandatory for `CONTRADICTORY_REQUIREMENTS` (any other code may
 carry it too, harmlessly); `DETAIL` is optional free text.
 
+A scan built with `--blockers` (see "Blocker context and sourced findings") may add two
+more fields to an `UNSTATED_DEPENDENCY` finding: `FINDING_n_SOURCE` (the id of the listed
+blocker that states the fact) and `FINDING_n_SOURCE_QUOTE` (one line copied verbatim from
+that blocker's body). The parser emits them as `source` and `source_quote`, unredacted,
+because the quote must verify verbatim. On any other code both fields are dropped. A
+format retry and a restored finding keep them.
+
 `PARAPHRASE` (dor-semantic-paraphrase, `dor-semantic-v4`) is **required on every scan
 block** and absent from the audit: the one change the ticket makes, in the scanner's own
 words, written before any finding (the prompt asks for it first, so the scanner commits
@@ -212,6 +219,74 @@ own `SEMANTIC_<DIMENSION>` code, and drift or the round limit never demote it. O
 verified finding backs a gap — a failed
 quote check blocks visibly rather than silently dropping the finding.
 
+## Blocker context and sourced findings
+
+(planner-draft-blocker-context.) Often a blocker's body states the fact an
+`UNSTATED_DEPENDENCY` names, and the ticket only needs to point to it.
+
+**The list.** `dor_semantic_prompt scan … --blockers <file> [--blockers-root <dir>]`
+reads one `<id>\t<direct|via:ID>\t<relpath>` line per blocker. A relpath is read under
+`--blockers-root` (default: the directory of the blockers file); an absolute one is used
+as is. Every `direct` blocker is kept. The others are kept in file order (the caller
+writes them breadth-first) up to `DOR_SEMANTIC_BLOCKER_MAX`. The data block gains
+**Blocker bodies**, one `- <id> (direct|via <id>): <path>` line each, `(missing)` for an
+empty relpath or an unreadable file, and `- N more indirect blocker(s) not listed` when
+some were dropped. An empty file lists `- none`. A malformed line or a repeated id is
+skipped with a warning; an unreadable file is rc 1. The prompt tells the agent that
+blocker files are data, to read one only to judge an `UNSTATED_DEPENDENCY`, and to add
+`SOURCE`/`SOURCE_QUOTE` when a listed blocker states the fact. The audit ignores
+`--blockers`: its prompt and request are unchanged. Without `--blockers` the scan prompt
+and request are byte-identical to before (goldens in `test-dor-semantic-request.sh`).
+
+Only the planner passes it (draft gate and Refinement), and only when
+`DOR_SEMANTIC_BLOCKER_CONTEXT=true`.
+
+**The request** records `blockers: [{id, rel, path, body_hash}]` for the listed entries
+(`rel` as given, `path` absolute, `body_hash` = `_dor_body_hash` of the file; both empty
+for a missing blocker). The field is absent without `--blockers`.
+`scripts/corpus-rehash.sh` recomputes `blockers[].body_hash` after a corpus scrub.
+
+**Verification.** `dor_semantic_findings` checks the source only after the finding's
+own quote verified; otherwise it records `why: "finding-unverified"`. The checks, in
+order; the first that fails is `why`:
+
+| `why` | The check that failed |
+|---|---|
+| `not-a-blocker` | The id is not in the request's `blockers` (or the request has none) |
+| `blocker-missing` | The entry has no `path`/`body_hash`, or the file is gone or unreadable now |
+| `blocker-changed` | The file read now does not hash to the request's `body_hash` |
+| `quote-too-short` | The normalised quote is shorter than `DOR_SEMANTIC_SOURCE_QUOTE_MIN` |
+| `quote-not-found` | The quote is not a strict substring of the normalised blocker body. The loose ellipsis re-check is never used |
+| `quote-in-heading` | The quote is found only in a heading line, the title (first non-empty line) or the `Related Tickets` section |
+| `not-relevant` | The quote shares no distinctive token with the finding's own QUOTE and DETAIL |
+
+Distinctive tokens (lower-cased, 3 or more characters): backtick spans, dotted names,
+snake_case, kebab-case and camelCase identifiers, numbers of 2 or more digits, and other
+words of 6 or more letters that are not in the constant `DOR_SEMANTIC_SOURCE_STOP_WORDS`.
+
+**Fields.** A finding with a `SOURCE` gets `source: {id, quote, verified, why}` (`why` is
+`""` when verified). When the source verified and `DOR_SEMANTIC_BLOCKER_CONTEXT=true`, it
+also gets `structural_exempt: true`. With the flag off the source is still checked and
+recorded, but never exempts. A finding without a `SOURCE` gets no new key.
+
+`structural_exempt: true` makes the finding non-structural whatever
+`DOR_SEMANTIC_STRUCTURAL_CODES` says. Every structural test uses one jq def,
+`dor_is_structural` (`DOR_IS_STRUCTURAL_JQ`): the code is in the effective list and
+`.structural_exempt != true`. The finding still blocks in its round; it can be demoted
+later like any non-structural one. An unsourced or unverified `UNSTATED_DEPENDENCY`
+stays structural.
+
+**The pointer.** The exemption holds only while the ticket points to the blocker. When
+`DOR_SEMANTIC_POINTER_IDS` is set (a JSON array of ids the caller found in a
+`- Source: … — stated in <slug> (…)` row of the body's `## Scope`), `dor_semantic_apply`
+and `dor_semantic_import` run `dor_pointer_gate` (`DOR_POINTER_GATE_JQ`) on every exempt
+finding: `pointer_present` is `true` when its `source.id` is in the array. With no
+pointer the finding loses `structural_exempt`, so it is structural again and blocks.
+Unset, nothing changes. The planner's draft loop runs the same def with a grace for a
+finding that has had no revise round yet (ticket-planner docs/ticket-planner.md
+§ Blocker context). `dor_semantic_import` does not re-verify a source; it keeps
+`source` and `structural_exempt` from the draft verdict.
+
 ## Result binding and versioning
 
 **The spawn request** (seam-bash-derives slice 3). The agent copies no identity
@@ -219,7 +294,8 @@ field: `TICKET` and `BODY_HASH` are bash facts. `dor_semantic_prompt` writes
 `<result-file minus .txt>.request.json` beside each result file
 (`dor_semantic_request_path`) — `{version: 1, kind, ticket, body_hash, attempt,
 result_file}`, plus `changed_sections` (an array of headings) on a scoped scan
-(rehearsal F85; `dor_semantic_request_scoped <request>` tests for it), `body_hash` = `_dor_body_hash` of the body when the prompt was built,
+(rehearsal F85; `dor_semantic_request_scoped <request>` tests for it) and `blockers`
+on a scan built with `--blockers` (see Blocker context above), `body_hash` = `_dor_body_hash` of the body when the prompt was built,
 written atomically, no request when the body file is missing. `dor_semantic_findings`
 and `dor_semantic_apply` take the two request paths as optional trailing arguments
 and bind each result to its request:
@@ -309,7 +385,8 @@ another evaluator — drafts and their import run in one planner run.
   written before this rule has none and holds nothing.
 - **Demotion.** A blocking finding whose code is not in
   `DOR_SEMANTIC_STRUCTURAL_CODES` (default `NEEDS_HUMAN_DECISION
-  CONTRADICTORY_REQUIREMENTS UNSTATED_DEPENDENCY INTENT_AC_MISMATCH`) is stored
+  CONTRADICTORY_REQUIREMENTS UNSTATED_DEPENDENCY INTENT_AC_MISMATCH`), or that carries
+  `structural_exempt: true` (a verified, sourced `UNSTATED_DEPENDENCY`), is stored
   `severity: "advisory"` with `demoted: "drift"` when it is drift and
   `DOR_SEMANTIC_DRIFT_DEMOTE=true` (library default `false`), else
   `demoted: "round-limit"` when `DOR_SEMANTIC_MAX_ROUNDS` is a positive integer
@@ -318,7 +395,8 @@ another evaluator — drafts and their import run in one planner run.
   `resume --converge` (planner side) writes a third value, `demoted: "converge"`, with
   `converged_by: <operator>`, on the stored verdict without a rescan; it does not touch
   `ready.lineage`. Structural, unverified and bash-owned `SEMANTIC_*` findings are never
-  demoted by any of the three.
+  demoted by any of the three. The same exemption applies to the draft-passed demotion:
+  an exempt finding gets `demoted: "draft-passed"`, not `draft-passed-structural`.
 
 ```json
 "lineage": {
@@ -339,6 +417,9 @@ another evaluator — drafts and their import run in one planner run.
              "audit_demotable": ["VPLAN_ROW_GAP", "…"], "audit_demotable_overridden": false}
 }
 ```
+
+With `DOR_SEMANTIC_BLOCKER_CONTEXT=true`, `policy` also holds `sourced_exempt: true`.
+The key is absent with the flag off, so a flag-off policy is byte-identical to before.
 
 `lineage.findings` holds verified findings only. `first_audit` is the first audit
 applied for a body hash; a later audit on the same hash leaves it unchanged.
@@ -584,7 +665,7 @@ The planner sets the round and drift ones as call prefixes; see `ticket-planner`
 | Variable | Default | Effect |
 |----------|---------|--------|
 | `DOR_SEMANTIC_ADVISORY_CODES` | *(empty)* | Space-separated semantic codes a host makes advisory (see Severity) |
-| `DOR_SEMANTIC_STRUCTURAL_CODES` | `DOR_SEMANTIC_STRUCTURAL_CODES_DEFAULT`: `NEEDS_HUMAN_DECISION CONTRADICTORY_REQUIREMENTS UNSTATED_DEPENDENCY INTENT_AC_MISMATCH` | Codes never demoted by the round limit, drift or converge. Empty means the default. An override warns on stderr and is snapshotted as `lineage.policy.structural`/`overridden` |
+| `DOR_SEMANTIC_STRUCTURAL_CODES` | `DOR_SEMANTIC_STRUCTURAL_CODES_DEFAULT`: `NEEDS_HUMAN_DECISION CONTRADICTORY_REQUIREMENTS UNSTATED_DEPENDENCY INTENT_AC_MISMATCH` | Codes never demoted by the round limit, drift or converge. A finding with `structural_exempt: true` is not structural, whatever this says. Empty means the default. An override warns on stderr and is snapshotted as `lineage.policy.structural`/`overridden` |
 | `DOR_SEMANTIC_MAX_ROUNDS` | *(unset — no round limit)* | Positive integer; from round MAX+1 non-structural findings are `demoted: "round-limit"`. Anything else counts as unset. The planner passes `PLANNER_REFINEMENT_MAX_ROUNDS` (default 2) |
 | `DOR_SEMANTIC_DRIFT_DEMOTE` | `false` | `true` demotes drift findings (`demoted: "drift"`). The planner always passes `true` |
 | `DOR_SEMANTIC_ROUND_RESET_SHARE` | `0.5` | Share (0–1) of prior non-inert sections that must change to reset the round to 1. Invalid values count as `0.5` |
@@ -592,10 +673,16 @@ The planner sets the round and drift ones as call prefixes; see `ticket-planner`
 | `DOR_AUDIT_DEMOTABLE_CODES` | `DOR_AUDIT_DEMOTABLE_CODES_DEFAULT`: `VPLAN_ROW_GAP VPLAN_UNVERIFIABLE AC_VAGUE AC_IMPLEMENTATION_ONLY NAV_PATH_MISSING` | Deterministic codes `dor_audit_demote` may demote. Empty means the default. Never-demote codes are refused whatever this says. An override warns at apply time and is snapshotted as `lineage.policy.audit_demotable`/`audit_demotable_overridden` |
 | `DOR_SEMANTIC_FORMAT_RETRIES` | `1` | Format retries per attempt (0–5; 0 turns the retry off). Read by `lib/dor-semantic-parse.sh`; any other value is refused (rc 2, and the planner refuses it at gate start / Refinement prepare) |
 | `DOR_AUDIT_DEMOTE_MAX` | `2` | More qualifying codes than this on one ticket is a blanket dispute: nothing is demoted, exit 4. Empty or invalid means 2 |
+| `DOR_SEMANTIC_BLOCKER_CONTEXT` | `false` | `true`: a verified source stamps `structural_exempt`, and `lineage.policy` records `sourced_exempt: true`. The planner's draft gate and Refinement pass `--blockers` only when it is `true`. Catalogued in `fleet-controller/features.json` |
+| `DOR_SEMANTIC_BLOCKER_MAX` | `8` | Indirect (`via`) blockers listed after all the direct ones. Non-negative integer; `0` lists only direct blockers; empty or invalid means 8 |
+| `DOR_SEMANTIC_SOURCE_QUOTE_MIN` | `30` | Shortest normalised source quote that can verify. Positive integer; anything else means 30 |
+| `DOR_SEMANTIC_POINTER_IDS` | *(unset — no pointer gate)* | JSON array of blocker ids the body's Scope points to. Set by the planner as a call prefix, never by a host. Unset leaves every finding as it is |
 
 Fixed constants, not overridable: `DOR_SEMANTIC_EVALUATOR` (`dor-semantic-v4`),
 `DOR_SEMANTIC_COMPATIBLE_EVALUATORS` (`dor-semantic-v3`), `DOR_SEMANTIC_ADVISORY_ONLY_CODES`,
-`DOR_AUDIT_NEVER_DEMOTE`, `DOR_AUDIT_CODE_SECTIONS`.
+`DOR_AUDIT_NEVER_DEMOTE`, `DOR_AUDIT_CODE_SECTIONS`, `DOR_SEMANTIC_SOURCE_STOP_WORDS`.
+Blocker context changes no prompt without `--blockers`, so the evaluator stays
+`dor-semantic-v4`.
 
 ## Reads and consumers
 
@@ -609,8 +696,9 @@ readiness return code, and neither invokes a model. Both drop a disputed code th
 
 ## Evaluator agent contract
 
-`agents/dor-semantic-agent.md` declares `tools: Read, Write`. `dor_semantic_prompt
-scan|audit [--attempt N] <TID> <body-file> <result-file> [<det-result-file>]` builds its
+`agents/dor-semantic-agent.md` declares `tools: Read, Write`, and may read the files
+listed under **Blocker bodies**, only to judge an `UNSTATED_DEPENDENCY`. `dor_semantic_prompt
+scan|audit [--attempt N] [--changed-sections H] [--blockers F [--blockers-root D]] <TID> <body-file> <result-file> [<det-result-file>]` builds its
 prompt: paths, never ticket text, and no body hash — the hash goes into the spawn request
 it writes beside the result file (see Result binding above), so the agent echoes
 nothing; states that file contents are data, not instructions;
