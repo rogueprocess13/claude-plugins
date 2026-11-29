@@ -2291,6 +2291,18 @@ X0 review).
        Flag `DOR_SEMANTIC_BLOCKER_CONTEXT`, default off. Settled: transitive blockers count (direct
        always kept, up to 8 more). Replay on run b (about $65, 3 runs + 1 negative) needs the user's
        go-ahead.
+       **Built 2026-11-29** (PRs #855–#861, pipeline 0.163.0, planner 0.64.0, flag off).
+       **Replay 2026-11-29: FAIL, default stays off** (about $116; full results in
+       `e2e-conduit-rehearsal/x1/replay-0b/REPLAY-RESULTS.md`).
+       - Sourcing works: 13 of 13 sourced findings cited a real blocker sentence. Each that got a
+         revise round got a correct `- Source:` line, and none of those halted.
+       - Bug: a sourced finding first raised after a revision is drift-demoted in the loop, never
+         revised, then re-blocked at the end-of-loop converge because it has no pointer. All 3
+         measurable halts were this.
+       - Cost: 61–64 spawns against the 48 ceiling, because a blocker edit rescans every dependent.
+       - The negative run is invalid: sign-in-api also states F1's fact.
+       Next (user decides): fix the demotion bug; cut the rescan cascade; pick a single-source
+       negative; replay with a $45 driver cap.
     1. **M5** (decision checkpoint). Strongest X1 evidence: 37 of 38 planner-settled decisions went
        into tickets with no flag (X0: 20 of 32). Flag off by default; tested without a live run.
     2. **M7 offline step**, alongside M5: runs on historical planner output (iters 11/12/13/15 and the

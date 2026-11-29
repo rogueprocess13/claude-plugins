@@ -198,6 +198,23 @@ plain='[{"id":"u1","code":"UNSTATED_DEPENDENCY","severity":"blocking","verified"
 [ "$(_pdl_pointer_gate "$PGD" "$plain")" = "$plain" ] && pass "no exempt finding: output byte-identical" ||
   fail "unsourced unchanged" "$(_pdl_pointer_gate "$PGD" "$plain")"
 
+# Replay 0b: a sourced finding first raised after a revision, still exempt in
+# its grace (no pointer yet), must not be drift- or round-limit-demoted in the
+# loop, or it never reaches the reviser and the end-of-loop converge re-blocks
+# it. With the pointer, or unsourced, a demotion stands.
+HOLD_IN='{"findings":[
+  {"id":"h1","code":"UNSTATED_DEPENDENCY","severity":"advisory","demoted":"drift","demoted_by":"lineage","verified":true,"structural_exempt":true,"pointer_present":false,"source":{"id":"DRAFT-a-schema","verified":true}},
+  {"id":"h2","code":"UNSTATED_DEPENDENCY","severity":"advisory","demoted":"round-limit","verified":true,"structural_exempt":true,"source":{"id":"DRAFT-a-schema","verified":true}},
+  {"id":"h3","code":"UNSTATED_DEPENDENCY","severity":"advisory","demoted":"drift","verified":true,"structural_exempt":true,"pointer_present":true,"source":{"id":"DRAFT-a-schema","verified":true}},
+  {"id":"h4","code":"EDGE_CASE_GAP","severity":"advisory","demoted":"drift","verified":true}]}'
+hold=$(_pdl_hold_unpointed "$(jq -c . <<<"$HOLD_IN")") || hold="(rc 1)"
+if jq -e '[.findings[] | "\(.id):\(.severity):\(.demoted // "-"):\(.demoted_by // "-")"]
+    == ["h1:blocking:-:-","h2:blocking:-:-","h3:advisory:drift:-","h4:advisory:drift:-"]' <<<"$hold" >/dev/null 2>&1; then
+  pass "exempt without a pointer: drift and round-limit demotions undone, it blocks for the reviser; with a pointer or unsourced it stays demoted"
+else
+  fail "hold unpointed" "$hold"
+fi
+
 # Converge (end of loop) on a draft whose sourced finding the lineage demoted
 # while exempt: with no pointer it is restored to blocking and the verdict
 # blocks; with the pointer it stays demoted and the verdict is ready.

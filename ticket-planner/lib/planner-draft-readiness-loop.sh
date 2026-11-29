@@ -286,6 +286,20 @@ _pdl_pointer_gate() {
      | dor_pointer_gate($p; (($had | not) and $g))]' <<<"$findings"
 }
 
+# _pdl_hold_unpointed <json> — a sourced finding still exempt without a
+# pointer bash has seen (the grace before its first revise round, D5) is never
+# demoted in the loop: a `drift` or `round-limit` demotion is undone and it
+# stays blocking, so the next revise round takes it and writes the `- Source:`
+# pointer. Demoted, it would never reach the reviser, and the end-of-loop
+# converge would re-block it for the missing pointer (replay 0b, 2026-11-29).
+# Reads and prints an object with `.findings`; every other finding unchanged.
+_pdl_hold_unpointed() {
+  jq -c '.findings = [(.findings // [])[]
+      | if .structural_exempt == true and .pointer_present != true and .verified == true
+          and (.demoted == "drift" or .demoted == "round-limit")
+        then del(.demoted, .demoted_by, .demote_reason) + {severity: "blocking"} else . end]' <<<"$1"
+}
+
 # _pdl_evaluate <tid> <dir> <scan-json> <audit-json>
 # Prints {semantic, codes, lineage}: S1's dor_semantic_findings →
 # dor_semantic_lineage_from (prior = <dir>/lineage.json; null at
@@ -333,6 +347,7 @@ _pdl_evaluate() {
   built=$(jq -c "$(planner_draft_security_def)"' .findings = [(.findings // [])[]
       | if .demoted == "drift" and .verified == true and pdr_security
         then del(.demoted) + {severity: "blocking"} else . end]' <<<"$built") || return 1
+  built=$(_pdl_hold_unpointed "$built") || return 1
   # An audit MISSED entry that matches the security rule is a gap the scan
   # missed: it joins the findings as a blocking one (origin audit-missed), so
   # it takes the security path — the next revise round while budget is left,
