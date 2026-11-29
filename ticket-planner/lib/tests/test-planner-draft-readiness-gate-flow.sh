@@ -160,14 +160,38 @@ fi
 _gate
 [ "$GATE_RC" -eq 0 ] && [ "$SPAWNS" -eq 0 ] && pass "flag on, nothing changed: cache hit" ||
   fail "flag on cache" "rc=$GATE_RC spawns=$SPAWNS"
-# A blocker edit (a criterion, not the title) leaves b-api's body as it is,
-# yet makes b-api stale.
+# A blocker edit that cannot change b-api's verdict (b-api holds no finding
+# a blocker could source or unsource) keeps it: cached, the sig moves on to
+# the new body, no full-scan marker (the run b replay's rescan cascade).
 bh=$(_hash_of b-api)
-sed -i 's/invoice list toolbar menu/invoice list toolbar menu bar/' "${SPECS}/a-schema.md"
+sed -i 's/invoice list toolbar menu/invoice list toolbar menu row/' "${SPECS}/a-schema.md"
+r=$(planner_draft_readiness_refresh "$INIT" 2>/dev/null)
+if grep -qxF "$(printf 'b-api\t%s\tcached' "$bh")" <<<"$r" && grep -q $'^a-schema\t.*\tstale$' <<<"$r" &&
+  [ "$(cat "${DR}/b-api/blockers.sig")" = "$(printf 'DRAFT-a-schema\t%s' "$(_hash_of a-schema)")" ] &&
+  [ ! -e "${DR}/b-api/blockers.full" ]; then
+  pass "blocker edit that cannot change the verdict: the dependent stays cached, its sig moves on"
+else
+  fail "irrelevant blocker edit" "$r"
+fi
+planner_draft_readiness_begin "$INIT" >/dev/null 2>&1
+l=$(planner_draft_readiness_next "$INIT" 2>/dev/null)
+[ "$(cut -f1,2 <<<"$l" | tr '\t\n' ': ')" = "a-schema:scan " ] && pass "only the edited blocker is rescanned" ||
+  fail "irrelevant edit spawns" "$l"
+_spawn_list "$l"
+planner_draft_readiness_apply "$INIT"
+_spawn_list "$(planner_draft_readiness_next "$INIT")"
+planner_draft_readiness_apply "$INIT"
+planner_draft_readiness_gate "$INIT" >/dev/null 2>&1
+# A blocker edit makes the dependent stale when it can change its verdict:
+# here b-api holds a blocking UNSTATED_DEPENDENCY with no verified source,
+# which the blocker's new text might state.
+jq -c '.findings = [{id: "u1", code: "UNSTATED_DEPENDENCY", severity: "blocking", verified: true, quote: "q", detail: "d"}]' \
+  "${DR}/b-api/semantic.json" >"${DR}/b-api/semantic.json.tmp" && mv -f "${DR}/b-api/semantic.json.tmp" "${DR}/b-api/semantic.json"
+sed -i 's/invoice list toolbar menu row/invoice list toolbar menu bar/' "${SPECS}/a-schema.md"
 r=$(planner_draft_readiness_refresh "$INIT" 2>/dev/null)
 if grep -qxF "$(printf 'b-api\t%s\tstale' "$bh")" <<<"$r" && grep -q $'^a-schema\t.*\tstale$' <<<"$r" &&
   [ -e "${DR}/b-api/blockers.full" ]; then
-  pass "blocker edit: the dependent is stale though its own body is unchanged"
+  pass "blocker edit that can change the verdict: the dependent is stale though its own body is unchanged"
 else
   fail "blocker edit" "$r"
 fi

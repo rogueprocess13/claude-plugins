@@ -1339,10 +1339,22 @@ pointer to it. With the flag on:
 - **Staleness.** A verdict also depends on its blockers' bodies. After every draft body of
   a refresh is composed, the gate computes the sorted `<id>\t<body_hash>` list each draft's
   scan would see and compares it with the draft's `blockers.sig` (written from the scan
-  request when the verdict is written). An absent or different sig marks the draft
-  `stale`, and its rescan is a full scan, not a scoped one. So the first run with the flag
-  on rescans every draft once, and a blocker edit rescans its dependents. Refinement keeps
-  the same sidecar as `planner/semantic-blockers.sig`. With the flag off no sidecar is read
+  request when the verdict is written). An absent sig marks the draft `stale`, so the first
+  run with the flag on rescans every draft once. A different sig marks it `stale` only when
+  the change can alter its verdict (`planner_blocker_change_relevant`):
+  - the set of blocker ids changed;
+  - the verdict holds a verified, blocking `UNSTATED_DEPENDENCY` with no verified source,
+    which the changed blocker may now state;
+  - a changed blocker is the verified source of a finding, and that source no longer passes
+    the source check against the new body (the quote is gone, is now in a heading, or is no
+    longer relevant);
+  - the verdict cannot be read.
+
+  Any other blocker edit keeps the verdict, and the sig moves on to the new bodies. Before
+  this rule every blocker edit rescanned every transitive dependent: the run b replay spent
+  61–64 spawns against a ceiling of 48. A rescan caused by a blocker is a full scan, not a
+  scoped one. Refinement keeps the same sidecar as `planner/semantic-blockers.sig` and
+  applies the same rule. With the flag off no sidecar is read
   or written, and the prompts, requests and verdicts are byte-identical to before.
 
 ### Revision loop: reasons, assumptions, security

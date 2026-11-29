@@ -769,11 +769,58 @@ _planner_refinement_sig_record() {
 # equals the ticket's current blocker list, rc 1 when it is absent or
 # differs (or the list cannot be built). Callers test the flag first.
 _planner_refinement_sig_current() {
-  local sig_file cur
-  sig_file="${REPOS_ROOT:-}/.ticket-auto/initiatives/${1}/tickets/${2}/planner/${PLANNER_REFINEMENT_BLOCKERS_SIG}"
+  local root pdir sig_file cur have sem
+  root="${REPOS_ROOT:-}/.ticket-auto/initiatives/${1}/tickets"
+  pdir="${root}/${2}/planner"
+  sig_file="${pdir}/${PLANNER_REFINEMENT_BLOCKERS_SIG}"
   [ -f "$sig_file" ] || return 1
   cur=$(planner_refinement_blockers_sig "$1" "$2") || return 1
-  [ "$(cat "$sig_file")" = "$cur" ]
+  have=$(cat "$sig_file")
+  [ "$have" = "$cur" ] && return 0
+  # A blocker edit that cannot change the verdict keeps it: the sig moves on.
+  sem=$(get_ticket_manifest_field "$2" ready 2>/dev/null | jq -c '.semantic // empty' 2>/dev/null) || sem=""
+  if planner_blocker_change_relevant "$sem" "$have" "${pdir}/${PLANNER_REFINEMENT_BLOCKERS_FILE}" "$root"; then
+    return 1
+  fi
+  _planner_refinement_sig_write "$pdir" "$cur" || return 1
+  return 0
+}
+
+# planner_blocker_change_relevant <semantic-json> <old-sig> <blockers-file> <root>
+# (planner-draft-blocker-context D6, narrowed after the run b replay: a
+# blocker edit rescanned every dependent, 61-64 spawns against a ceiling of
+# 48). rc 0 when the change from <old-sig> to the list <blockers-file> loads
+# now can change the verdict, so the dependent is rescanned; rc 1 when it
+# cannot. It can when:
+#   - the verdict cannot be read (empty or not an object), or the list
+#     cannot be loaded;
+#   - the set of blocker ids changed;
+#   - the verdict holds a verified, blocking UNSTATED_DEPENDENCY with no
+#     verified source (the changed blocker may now state its fact);
+#   - a changed blocker is the verified source of a finding, and that source
+#     no longer passes _dor_semantic_source_check against the new body (the
+#     quote is gone, now in a heading, or no longer relevant).
+# Any other edit of a blocker body cannot change what the scan judged.
+planner_blocker_change_relevant() {
+  local sem="$1" old="$2" file="$3" root="$4" cur changed f why
+  _dor_semantic_blockers_load "$file" "$root" 2>/dev/null || return 0
+  cur=$(_planner_refinement_sig_of "$_DSB_JSON") || return 0
+  [ "$old" = "$cur" ] && return 1
+  [ "$(cut -f1 <<<"$old")" = "$(cut -f1 <<<"$cur")" ] || return 0
+  jq -e 'type == "object"' <<<"$sem" >/dev/null 2>&1 || return 0
+  if jq -e 'any((.findings // [])[]; .code == "UNSTATED_DEPENDENCY" and .verified == true
+        and .severity == "blocking" and (.source.verified != true))' <<<"$sem" >/dev/null 2>&1; then
+    return 0
+  fi
+  changed=$(LC_ALL=C comm -13 <(printf '%s\n' "$old") <(printf '%s\n' "$cur") | cut -f1 | jq -R . | jq -sc 'map(select(. != ""))') || return 0
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    why=$(_dor_semantic_source_check "$(jq -r '.quote // ""' <<<"$f")" "$(jq -r '.detail // ""' <<<"$f")" \
+      "$(jq -r '.source.id' <<<"$f")" "$(jq -r '.source.quote // ""' <<<"$f")" "$_DSB_JSON")
+    [ -z "$why" ] || return 0
+  done < <(jq -c --argjson c "$changed" '(.findings // [])[]
+      | select(.source.verified == true and ((.source.id // "") as $s | $c | index($s)) != null)' <<<"$sem")
+  return 1
 }
 
 # planner_refinement_pointer_ids <INIT> <body-file> — the JSON array of
