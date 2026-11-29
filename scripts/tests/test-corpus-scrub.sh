@@ -142,6 +142,88 @@ else
   bad "a result with no body.md keeps its hash: $(cat "$TMP/scrub.log")"
 fi
 
+# ── rehash: blockers[].body_hash (planner-draft-blocker-context) ────────────
+REHASH="$ROOT/scripts/corpus-rehash.sh"
+B="$TMP/blk"
+DR="$B/run/draft-readiness"
+mkdir -p "$DR/a" "$DR/b" "$DR/c"
+printf '# a\n\nUses the store.\n' >"$DR/a/body.md"
+printf '# b\n\nThe store is created by createApp.\n' >"$DR/b/body.md"
+printf '# c\n\nNo blockers.\n' >"$DR/c/body.md"
+cat >"$DR/a/scan-result.request.json" <<'EOF'
+{"version":1,"kind":"scan","ticket":"DRAFT-a","body_hash":"sha256:old","attempt":1,"result_file":"scan-result.txt","blockers":[{"id":"DRAFT-b","rel":"b/body.md","path":"~/old/draft-readiness/b/body.md","body_hash":"sha256:old"},{"id":"DRAFT-gone","rel":"","path":"","body_hash":""},{"id":"DRAFT-nf","rel":"nf/body.md","path":"~/old/nf/body.md","body_hash":"sha256:keep"},{"id":"DRAFT-abs","rel":"/etc/hostname","path":"/etc/hostname","body_hash":"sha256:abs"}]}
+EOF
+printf 'DRAFT-abs\tsha256:abs\nDRAFT-b\tsha256:old\nDRAFT-gone\t\nDRAFT-nf\tsha256:keep\n' >"$DR/a/blockers.sig"
+mkdir -p "$B/nobody"
+# A request with no blockers field, and one with only a missing blocker.
+printf '{"version":1,"kind":"scan","ticket":"DRAFT-c","body_hash":"sha256:old","attempt":1,"result_file":"scan-result.txt"}\n' >"$DR/c/scan-result.request.json"
+printf '{"version":1,"kind":"audit","ticket":"DRAFT-c","body_hash":"sha256:x","blockers":[{"id":"DRAFT-gone","rel":"","path":"","body_hash":""}]}\n' >"$B/nobody/orphan.request.json"
+cp "$B/nobody/orphan.request.json" "$TMP/orphan.before"
+printf '{"version":1,"kind":"scan","ticket":"X","body_hash":"sha256:old"}\n' >"$B/nobody/scan-result.request.json"
+cp "$B/nobody/scan-result.request.json" "$TMP/nobody.before"
+# Refinement layout: rel is relative to <initiative>/tickets.
+TK="$B/init/tickets"
+mkdir -p "$TK/T-1/planner" "$TK/T-2/planner" "$TK/T-3/planner"
+printf '# T-1\n\nBody one.\n' >"$TK/T-1/planner/body.md"
+printf '# T-2\n\nBody two.\n' >"$TK/T-2/planner/body.md"
+printf '# T-3\n\nBody three.\n' >"$TK/T-3/planner/body.md"
+printf '{"version":1,"kind":"scan","ticket":"T-1","body_hash":"sha256:old","blockers":[{"id":"T-2","rel":"T-2/planner/body.md","path":"~/x","body_hash":"sha256:old2"}]}\n' >"$TK/T-1/planner/semantic-scan-result.request.json"
+printf 'T-2\tsha256:old2\n' >"$TK/T-1/planner/semantic-blockers.sig"
+printf '{"version":1,"kind":"scan","ticket":"T-3","body_hash":"sha256:old","blockers":[{"id":"T-2","rel":"T-2/planner/body.md","path":"~/x","body_hash":"sha256:old2"}]}\n' >"$TK/T-3/planner/semantic-scan-result.request.json"
+# Old behaviour for a request without blockers: the same jq rewrite as before.
+jq --arg h "$(_dor_body_hash "$(cat "$DR/c/body.md")")" '.body_hash = $h' "$DR/c/scan-result.request.json" >"$TMP/c.expected"
+
+if bash "$REHASH" "$B" >"$TMP/rehash.log" 2>&1; then
+  ok "rehash of a tree with blocker lists exits 0"
+else
+  bad "rehash of a tree with blocker lists exits 0 ($(cat "$TMP/rehash.log"))"
+fi
+hb=$(_dor_body_hash "$(cat "$DR/b/body.md")")
+ha=$(_dor_body_hash "$(cat "$DR/a/body.md")")
+req="$DR/a/scan-result.request.json"
+if [ "$(jq -r '.blockers[0].body_hash' "$req")" = "$hb" ] && [ "$(jq -r .body_hash "$req")" = "$ha" ] &&
+  [ "$(jq -r '.blockers[0].path' "$req")" = "~/old/draft-readiness/b/body.md" ]; then
+  ok "a draft-gate blocker's body_hash is recomputed from <root>/<rel>; path is kept"
+else
+  bad "a draft-gate blocker's body_hash is recomputed: $(jq -c . "$req")"
+fi
+if [ "$(jq -c '.blockers[1]' "$req")" = '{"id":"DRAFT-gone","rel":"","path":"","body_hash":""}' ] &&
+  [ "$(jq -r '.blockers[2].body_hash' "$req")" = "sha256:keep" ] &&
+  [ "$(jq -r '.blockers[3].body_hash' "$req")" = "sha256:abs" ]; then
+  ok "a missing blocker is left alone; one not found, or with an absolute rel, keeps its hash"
+else
+  bad "missing / not-found / absolute blockers are left alone: $(jq -c .blockers "$req")"
+fi
+want_sig=$(printf 'DRAFT-abs\tsha256:abs\nDRAFT-b\t%s\nDRAFT-gone\t\nDRAFT-nf\tsha256:keep\n' "$hb")
+if [ "$(cat "$DR/a/blockers.sig")" = "$want_sig" ]; then
+  ok "blockers.sig is rewritten from the rehashed request"
+else
+  bad "blockers.sig is rewritten: $(cat "$DR/a/blockers.sig")"
+fi
+h2=$(_dor_body_hash "$(cat "$TK/T-2/planner/body.md")")
+if [ "$(jq -r '.blockers[0].body_hash' "$TK/T-1/planner/semantic-scan-result.request.json")" = "$h2" ] &&
+  [ "$(cat "$TK/T-1/planner/semantic-blockers.sig")" = "$(printf 'T-2\t%s' "$h2")" ]; then
+  ok "a Refinement blocker is found under <initiative>/tickets and its semantic-blockers.sig rewritten"
+else
+  bad "a Refinement blocker is recomputed: $(cat "$TK/T-1/planner/semantic-scan-result.request.json")"
+fi
+if [ ! -e "$TK/T-3/planner/semantic-blockers.sig" ] && [ ! -e "$DR/c/blockers.sig" ]; then
+  ok "no sig is created where none existed"
+else
+  bad "no sig is created where none existed"
+fi
+if cmp -s "$DR/c/scan-result.request.json" "$TMP/c.expected" && cmp -s "$B/nobody/scan-result.request.json" "$TMP/nobody.before" &&
+  cmp -s "$B/nobody/orphan.request.json" "$TMP/orphan.before"; then
+  ok "a request without blockers is rewritten exactly as before; one with nothing to recompute is byte-identical"
+else
+  bad "requests without blockers are unchanged: $(cat "$DR/c/scan-result.request.json")"
+fi
+if grep -q 'blocker 3 recomputed, 2 kept (body not found); sig 2;' "$TMP/rehash.log"; then
+  ok "the summary counts blocker hashes and sigs"
+else
+  bad "the summary counts blocker hashes and sigs: $(cat "$TMP/rehash.log")"
+fi
+
 # ── determinism and privacy ─────────────────────────────────────────────────
 bash "$SCRUB" "$RAW" "$TMP/out2" >/dev/null 2>&1
 if diff -r "$OUT" "$TMP/out2" >/dev/null; then

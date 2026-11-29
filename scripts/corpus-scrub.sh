@@ -27,7 +27,8 @@
 #        names (whole words, any case)           → user
 #        path prefixes (after home paths → ~)    → their replacement
 #
-# Then scripts/corpus-rehash.sh <dst-dir> recomputes BODY_HASH and
+# Then scripts/corpus-rehash.sh <dst-dir> recomputes BODY_HASH, request and
+# blocker body hashes, blocker sigs and
 # revise.r<N>.sha, which the rewrite invalidated.
 #
 # Private names are never committed. They are read from
