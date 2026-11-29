@@ -17,6 +17,19 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## ticket-planner 0.64.1 (2026-11-29) — a sourced finding raised after a revision reaches the reviser
+
+- Fix (planner-draft-blocker-context, found by the run b replay): a sourced
+  `UNSTATED_DEPENDENCY` that first appeared after a revision was still exempt
+  without a pointer (its grace before a revise round), so the lineage could
+  drift- or round-limit-demote it. Demoted, it was never given to the revise
+  agent, and the end-of-loop converge then re-blocked it for the missing
+  `- Source:` pointer. All 3 measurable replay halts were this.
+  `_pdl_hold_unpointed` (`planner-draft-readiness-loop.sh`) now undoes such a
+  demotion in `_pdl_evaluate`, so the finding blocks and the next revise round
+  writes the pointer. With the pointer, or unsourced, demotion is unchanged.
+  Flag off (`DOR_SEMANTIC_BLOCKER_CONTEXT`): no exempt finding, no change.
+
 ## 0.163.0 (2026-11-29) — the semantic DoR scan sees a ticket's blockers (planner-draft-blocker-context)
 
 ticket-planner 0.64.0. Built in PRs #855–#860 (ticket-auto-pipeline 0.160.0–0.162.0, ticket-planner 0.61.0–0.63.0) and finished here. Both X1 runs halted at the draft readiness gate on `UNSTATED_DEPENDENCY` findings whose fact a blocker's draft body already stated. The scan read only the ticket's own body, so it could not tell the two cases apart, and a structural finding never clears in a revise round. Behind `DOR_SEMANTIC_BLOCKER_CONTEXT` (default `false`); with it off, prompts, requests, verdicts and cache keys are byte-identical to before (goldens in `test-dor-semantic-request.sh`, `test-planner-draft-readiness-gate-flow.sh`, `test-planner-refinement.sh`).
