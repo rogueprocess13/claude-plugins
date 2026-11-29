@@ -437,6 +437,25 @@ _dor_semantic_structural_codes() {
 #     "${DOR_IS_STRUCTURAL_JQ} [.[] | select(dor_is_structural(\$s))]"
 DOR_IS_STRUCTURAL_JQ='def dor_is_structural($structural): ((.code // "") as $c | ($structural | index($c)) != null) and (.structural_exempt != true);'
 
+# dor_pointer_gate (planner-draft-blocker-context D5) — a finding carrying
+# `structural_exempt: true` keeps it only while its source has a pointer bash
+# has seen: `$ptr` is the array of source ids the body (or spec) points to,
+# `$keep` true lets the exemption stand without one (the draft gate, before
+# the finding's first revise round). Such a finding gains `pointer_present`;
+# without a pointer and without `$keep` it loses `structural_exempt`, so it
+# is structural again. Any other finding is unchanged.
+DOR_POINTER_GATE_JQ='def dor_pointer_gate($ptr; $keep): if .structural_exempt == true and ((.source.id // "") != "") then (.source.id as $s | ($ptr | index($s)) != null) as $p | . + {pointer_present: $p} | if $p or $keep then . else del(.structural_exempt) end else . end;'
+
+# _dor_semantic_pointer_ids — DOR_SEMANTIC_POINTER_IDS as a JSON array of
+# strings, or nothing (rc 1) when it is unset. The caller (ticket-planner's
+# Refinement) sets it to the ids the ticket body's `## Scope` `- Source:`
+# lines name; unset, dor_semantic_apply and dor_semantic_import leave every
+# exemption as stamped. A value that is not an array of strings counts as [].
+_dor_semantic_pointer_ids() {
+  [ -n "${DOR_SEMANTIC_POINTER_IDS+x}" ] || return 1
+  jq -c 'if type == "array" then [.[] | strings] else [] end' <<<"${DOR_SEMANTIC_POINTER_IDS:-[]}" 2>/dev/null || echo '[]'
+}
+
 # Sourced UNSTATED_DEPENDENCY (planner-draft-blocker-context D3).
 # DOR_SEMANTIC_SOURCE_QUOTE_MIN — shortest normalised source quote, a positive
 # integer, default 30 (empty or invalid → 30).
@@ -866,6 +885,11 @@ dor_semantic_apply() {
   local findings_json unverified_gaps
   findings_json=$(echo "$judged" | jq -c '.findings')
   unverified_gaps=$(echo "$judged" | jq -c '.unverified_gaps')
+  # A sourced finding passes only with a pointer the caller has seen (D5).
+  local ptr
+  if ptr=$(_dor_semantic_pointer_ids); then
+    findings_json=$(jq -c --argjson p "$ptr" "${DOR_POINTER_GATE_JQ}"' [.[] | dor_pointer_gate($p; false)]' <<<"$findings_json") || return 1
+  fi
 
   # Identity, lineage, rounds and demotion (planner-refinement-convergence).
   # F85: a scoped scan's lineage holds an untouched contradiction.
@@ -1300,6 +1324,10 @@ dor_semantic_import() {
   fi
   if [ "${#idmap[@]}" -gt 0 ]; then
     map_json=$(printf '%s\n' "${idmap[@]}" | jq -sc 'add')
+  fi
+  local ptr
+  if ptr=$(_dor_semantic_pointer_ids); then
+    kept_json=$(jq -c --argjson p "$ptr" "${DOR_POINTER_GATE_JQ}"' [.[] | dor_pointer_gate($p; false)]' <<<"$kept_json") || return 1
   fi
 
   # Rebase the draft lineage onto the real body: same hash means no round is

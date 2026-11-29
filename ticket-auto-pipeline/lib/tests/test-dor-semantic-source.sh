@@ -256,6 +256,51 @@ _check "import: the sourced finding is demoted round-limit, the unsourced one bl
   [ "$(jq -r '[.semantic.findings[] | "\(.severity)/\(.demoted)"] | join(",")' <<<"$ready")" = "advisory/round-limit,blocking/null" ]
 _check "import: the source and structural_exempt are kept" \
   [ "$(jq -r '.semantic.findings[0] | "\(.source.id)/\(.structural_exempt)"' <<<"$ready")" = "DRAFT-store-and-seed/true" ]
+_check "unset DOR_SEMANTIC_POINTER_IDS: no pointer_present is recorded" \
+  [ "$(jq -r '.semantic.findings[0] | has("pointer_present")' <<<"$ready")" = "false" ]
+
+# ── 7. pointer gate (planner-draft-blocker-context D5) ────────────────────
+
+_pg() { jq -nc --argjson f "$1" --argjson p "$2" --argjson k "$3" "${DOR_POINTER_GATE_JQ}"' $f | dor_pointer_gate($p; $k)'; }
+EXF='{"code":"UNSTATED_DEPENDENCY","structural_exempt":true,"source":{"id":"DRAFT-a"}}'
+_check "pointer gate: pointer present keeps the exemption" \
+  [ "$(_pg "$EXF" '["DRAFT-a"]' false)" = '{"code":"UNSTATED_DEPENDENCY","structural_exempt":true,"source":{"id":"DRAFT-a"},"pointer_present":true}' ]
+_check "pointer gate: no pointer and no keep drops the exemption" \
+  [ "$(_pg "$EXF" '["DRAFT-b"]' false)" = '{"code":"UNSTATED_DEPENDENCY","source":{"id":"DRAFT-a"},"pointer_present":false}' ]
+_check "pointer gate: keep (before the first revise round) holds it without a pointer" \
+  [ "$(_pg "$EXF" '[]' true | jq -r '"\(.structural_exempt)/\(.pointer_present)"')" = "true/false" ]
+_check "pointer gate: a finding with no exemption is unchanged" \
+  [ "$(_pg '{"code":"UNSTATED_DEPENDENCY"}' '[]' false)" = '{"code":"UNSTATED_DEPENDENCY"}' ]
+
+# Refinement sets DOR_SEMANTIC_POINTER_IDS: apply and import drop an
+# exemption whose source the body does not point to.
+P2="WIL-501"
+write_ticket_manifest "$P2" "INIT-1" "feature" '[]' >/dev/null
+set_ticket_readiness "$P2" "ready" '[]' '[]' "{\"body_hash\": \"$HASH\"}" >/dev/null
+_requests_for() { # rewrite the spawn requests for ticket $1
+  jq --arg t "$1" '.ticket = $t' "$SCAN_REQ" >"${SCAN_REQ}.t" && mv "${SCAN_REQ}.t" "$SCAN_REQ"
+  jq --arg t "$1" '.ticket = $t' "$AUDIT_REQ" >"${AUDIT_REQ}.t" && mv "${AUDIT_REQ}.t" "$AUDIT_REQ"
+}
+_requests_for "$P2"
+DOR_SEMANTIC_POINTER_IDS='[]' dor_semantic_apply "$P2" "$BODY" "$(_scan "[$SOURCED,$UNSOURCED]")" "$AUDIT" "$SCAN_REQ" "$AUDIT_REQ" >/dev/null
+ready=$(get_ticket_manifest_field "$P2" ready)
+_check "apply, no pointer: the exemption is dropped and pointer_present is false" \
+  [ "$(jq -r '.semantic.findings[0] | "\(.structural_exempt)/\(.pointer_present)/\(.severity)"' <<<"$ready")" = "null/false/blocking" ]
+P3="WIL-502"
+write_ticket_manifest "$P3" "INIT-1" "feature" '[]' >/dev/null
+set_ticket_readiness "$P3" "ready" '[]' '[]' "{\"body_hash\": \"$HASH\"}" >/dev/null
+_requests_for "$P3"
+DOR_SEMANTIC_POINTER_IDS='["DRAFT-store-and-seed"]' dor_semantic_apply "$P3" "$BODY" "$(_scan "[$SOURCED,$UNSOURCED]")" "$AUDIT" "$SCAN_REQ" "$AUDIT_REQ" >/dev/null
+ready=$(get_ticket_manifest_field "$P3" ready)
+_check "apply, pointer present: the exemption stays and pointer_present is true" \
+  [ "$(jq -r '.semantic.findings[0] | "\(.structural_exempt)/\(.pointer_present)"' <<<"$ready")" = "true/true" ]
+P4="WIL-503"
+write_ticket_manifest "$P4" "INIT-1" "feature" '[]' >/dev/null
+out=$(DOR_SEMANTIC_MAX_ROUNDS=2 DOR_SEMANTIC_POINTER_IDS='[]' dor_semantic_import "$P4" "$BODY" "$sem" "$lin" '{}')
+ready=$(get_ticket_manifest_field "$P4" ready)
+got="${out} $(jq -r '.semantic.findings[0] | "\(.structural_exempt)/\(.pointer_present)/\(.severity)"' <<<"$ready")"
+_check "import, no pointer: the sourced finding is structural again and still blocks at round 4" \
+  [ "$got" = "round=4 demoted=0 dropped=0 null/false/blocking" ]
 
 echo ""
 echo "Results: $PASS passed, $FAIL failed"

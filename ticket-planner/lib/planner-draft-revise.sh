@@ -338,6 +338,43 @@ planner_draft_revise_assumptions() {
   done
 }
 
+# planner_draft_revise_source_pointers <spec-or-body> — the id each
+# `- Source: <text> stated in <id> …` row of `## Scope` names, one per line, in
+# order (planner-draft-blocker-context D5). The id is the token right after the
+# last "stated in", backticks and trailing dots dropped. A Source line in any
+# other section (`## Related Tickets` included) never counts. A Source row is
+# not an assumption row: planner_draft_revise_assumptions and
+# _pdrv_assumption_like do not match it.
+planner_draft_revise_source_pointers() {
+  local l t
+  _pdrv_section "$1" "Scope" | while IFS= read -r l; do
+    if [[ "$l" =~ ^[[:space:]]*[-*][[:space:]]+Source:[[:space:]]*.*[[:space:]]stated[[:space:]]+in[[:space:]]+\`?([A-Za-z0-9._-]+) ]]; then
+      t="${BASH_REMATCH[1]}"
+      while [ "${t%.}" != "$t" ]; do t="${t%.}"; done
+      [ -n "$t" ] && printf '%s\n' "$t"
+    fi
+  done
+  return 0
+}
+
+# planner_draft_pointer_ids <spec-or-body> [<extra-map-tsv>] — a JSON array of
+# the source ids the file's Scope points to: each named token, plus
+# DRAFT-<token> when it carries no prefix. <extra-map-tsv> (`<token>\t<id>`
+# lines) adds the id a token maps to (Refinement: slug → ticket id).
+planner_draft_pointer_ids() {
+  local f="$1" map="${2:-}" t p="${PLANNER_DRAFT_ID_PREFIX:-DRAFT-}"
+  {
+    while IFS= read -r t; do
+      [ -n "$t" ] || continue
+      printf '%s\n' "$t"
+      case "$t" in "$p"*) ;; *) printf '%s%s\n' "$p" "$t" ;; esac
+      if [ -n "$map" ]; then
+        awk -F'\t' -v k="$t" '$1 == k && $2 != "" { print $2 }' <<<"$map"
+      fi
+    done < <(planner_draft_revise_source_pointers "$f")
+  } | jq -Rsc 'split("\n") | map(select(. != "")) | unique'
+}
+
 # Number of assumption-like lines in a section (any "assumption:" spelling).
 _pdrv_assumption_like() {
   _pdrv_section "$1" "$2" | grep -ciE '^[[:space:]]*([-*+][[:space:]]+)?(\[[[:space:]xX]\][[:space:]]*)?(\|[[:space:]]*)?[*_]*assumptions?[*_]*[[:space:]]*:' || true
@@ -897,6 +934,23 @@ planner_prompt_spec_revise() {
   Rebut it only when the criterion already serves the intent as written."
   fi
 
+  # Only when this round carries a sourced finding (planner-draft-blocker-context
+  # D5): the pointer rule. Every other revise prompt stays byte-identical.
+  local src_rule="" src_pairs
+  src_pairs=$(jq -r --arg p "${PLANNER_DRAFT_ID_PREFIX:-DRAFT-}" '[.[] | select((.source.id // "") != "")
+      | "\(.id // .code) (slug `\(.source.id | ltrimstr($p))`)"] | join(", ")' "$ff") || return 1
+  if [ -n "$src_pairs" ]; then
+    src_rule="
+- ${src_pairs}: an \`UNSTATED_DEPENDENCY\` with a \`source:\` relies on a fact
+  that blocker ticket already states (\`source_quote\`). Do not copy the fact
+  into this spec. Add exactly one \`## Scope\` row per such finding, of the form
+  \`- Source: <what this ticket relies on> — stated in <slug> (<source_title>)\`,
+  with the slug shown here, then mark the finding RESOLVED and quote that Scope
+  row as its source. A bash check reads the row: without it, or with another
+  slug, the finding blocks the ticket. A \`## Related Tickets\` line does not
+  count. A Source row is not an assumption and needs no ASSUMED line."
+  fi
+
   if _planner_intent_has_brief "$sd"; then
     local brief idea
     brief=$(awk '/^## Intent Seal$/ { exit } /^## Original Brief$/ { on = 1; next } on && /^## / { on = 0 } on' "${sd}/artifacts/intent.md")
@@ -973,7 +1027,7 @@ Behaviour\`, \`## Expected Behaviour\`), \`## Technical Context\`, \`## Test Use
   raise a new structural finding (such as contradictory requirements) is
   reverted.
 - When a finding is wrong (already covered, or out of scope by the intent), write
-  a rebuttal instead of an edit.${ac_rule}
+  a rebuttal instead of an edit.${ac_rule}${src_rule}
 - When a finding is right but needs a product decision that no source (intent,
   brief, consensus, spec) states, do not rebut it. Choose the most conservative
   sensible default, add one Scope row \`- Assumption: <the default, in plain words>\`

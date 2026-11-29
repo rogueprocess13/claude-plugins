@@ -776,6 +776,35 @@ _planner_refinement_sig_current() {
   [ "$(cat "$sig_file")" = "$cur" ]
 }
 
+# planner_refinement_pointer_ids <INIT> <body-file> — the JSON array of
+# source ids a created ticket body's `## Scope` `- Source:` rows point to
+# (planner-draft-blocker-context D5): each named token, DRAFT-<token>, and the
+# ticket id the planner created for spec <token> (its `.intents` file).
+# Refinement has no revise agent, so a sourced finding passes only with a
+# pointer the created body already carries (written at the draft stage):
+# planner_refinement_apply and the draft import pass this list as
+# DOR_SEMANTIC_POINTER_IDS. Prints [] when nothing points.
+planner_refinement_pointer_ids() {
+  local init="$1" body="$2" t id map=""
+  if ! declare -f planner_draft_pointer_ids >/dev/null 2>&1; then
+    # shellcheck source=planner-draft-revise.sh
+    source "${_PLANNER_REFINEMENT_LIB_DIR}/planner-draft-revise.sh" >/dev/null 2>&1 || {
+      echo '[]'
+      return 0
+    }
+  fi
+  [ -f "$body" ] || {
+    echo '[]'
+    return 0
+  }
+  while IFS= read -r t; do
+    [[ "$t" =~ ^[A-Za-z0-9._-]+$ ]] || continue
+    id=$(jq -r '.linear_id // empty' "${REPOS_ROOT:-}/.ticket-auto/initiatives/${init}/.intents/ticket-${t}.json" 2>/dev/null) || id=""
+    if [ -n "$id" ]; then map+="${t}"$'\t'"${id}"$'\n'; fi
+  done < <(planner_draft_revise_source_pointers "$body")
+  planner_draft_pointer_ids "$body" "$map" || echo '[]'
+}
+
 # ── Semantic pass (design.md Decision 6) ─────────────────────────────────
 
 # planner_refinement_prompt <INIT> <TID> scan|audit
@@ -860,6 +889,13 @@ planner_refinement_apply() {
   local apply_rc=0 prior_passed="false"
   if [ -f "${pdir}/draft-passed" ] && [ "${PLANNER_DRAFT_VERDICT_IMPORT:-true}" != "false" ]; then
     prior_passed="true"
+  fi
+  # Flag on: a sourced finding keeps its exemption only with a pointer the
+  # body carries (D5). Flag off: the variable stays unset, nothing changes.
+  if [ "${DOR_SEMANTIC_BLOCKER_CONTEXT:-false}" = "true" ]; then
+    local DOR_SEMANTIC_POINTER_IDS
+    DOR_SEMANTIC_POINTER_IDS=$(planner_refinement_pointer_ids "$initiative_id" "$body_file")
+    export DOR_SEMANTIC_POINTER_IDS
   fi
   DOR_SEMANTIC_MAX_ROUNDS="${PLANNER_REFINEMENT_MAX_ROUNDS:-2}" \
     DOR_SEMANTIC_DRIFT_DEMOTE=true \
