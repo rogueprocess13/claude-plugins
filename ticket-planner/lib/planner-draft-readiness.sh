@@ -317,9 +317,11 @@ _planner_draft_readiness_clear_results() {
 #   - a spec that no longer exists loses its whole directory.
 # With DOR_SEMANTIC_BLOCKER_CONTEXT=true (planner-draft-blocker-context D6), a
 # second pass, after every body is composed, also keys each verdict on its
-# blockers: a `cached` draft whose blockers.sig is absent or differs from the
-# current list is `stale` (its result files go; blockers.full makes its scan a
-# full one). With the flag off nothing of this runs.
+# blockers: a `cached` draft whose blockers.sig is absent, or differs from the
+# current list in a way that can change its verdict
+# (planner_blocker_change_relevant), is `stale` (its result files go;
+# blockers.full makes its scan a full one). Any other blocker edit keeps the
+# verdict and moves the sig on. With the flag off nothing of this runs.
 # The evaluator is $DOR_SEMANTIC_EVALUATOR from ticket-auto-pipeline's
 # dor-semantic.sh. rc 1 when the specs or the evaluator cannot be read.
 planner_draft_readiness_refresh() {
@@ -399,8 +401,19 @@ _planner_draft_readiness_sig_pass() {
       have=""
       if [ -f "${dir}/${PLANNER_DRAFT_BLOCKERS_SIG}" ]; then
         have=$(cat "${dir}/${PLANNER_DRAFT_BLOCKERS_SIG}")
-        # Blockers changed since the last verdict: the next scan is full.
-        if [ "$have" != "$cur" ]; then : >"${dir}/${PLANNER_DRAFT_BLOCKERS_FULL}"; fi
+        if [ "$have" != "$cur" ]; then
+          local sem=""
+          [ -s "${dir}/semantic.json" ] && sem=$(cat "${dir}/semantic.json")
+          if planner_blocker_change_relevant "$sem" "$have" "${dir}/${PLANNER_DRAFT_BLOCKERS_FILE}" "$root"; then
+            # Blockers changed in a way that can change the verdict: the
+            # next scan is full.
+            : >"${dir}/${PLANNER_DRAFT_BLOCKERS_FULL}"
+          else
+            # An edit that cannot change the verdict keeps it.
+            _planner_draft_sig_write "$dir" "$cur" || return 1
+            have="$cur"
+          fi
+        fi
       fi
       if [ "$status" = "cached" ] &&
         { [ ! -f "${dir}/${PLANNER_DRAFT_BLOCKERS_SIG}" ] || [ "$have" != "$cur" ]; }; then

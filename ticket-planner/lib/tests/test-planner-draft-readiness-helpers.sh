@@ -413,6 +413,30 @@ else
 fi
 [ "$(planner_draft_readiness_blockers_sig "$INIT_B" g-uses)" = "$(printf 'DRAFT-f-gone\t')" ] &&
   pass "sig: a missing blocker has an empty hash" || fail "sig missing" "$(planner_draft_readiness_blockers_sig "$INIT_B" g-uses)"
+# planner_blocker_change_relevant: a blocker edit rescans a dependent only
+# when it can change the dependent's verdict (the run b replay's cascade).
+printf 'body of b-mid\n- The store gives every seeded user a new random id on each start.\n' >"${DRB}/b-mid/body.md"
+planner_draft_readiness_blockers "$INIT_B" c-top >"${DRB}/c-top/blockers.txt"
+old_sig=$(planner_draft_readiness_blockers_sig "$INIT_B" c-top)
+SQ='The store gives every seeded user a new random id on each start.'
+SRC=$(jq -nc --arg q "$SQ" '{findings: [{id: "s1", code: "UNSTATED_DEPENDENCY", severity: "blocking", verified: true,
+  quote: "a token from before a restart is refused", detail: "relies on the seeded user getting a new random id",
+  structural_exempt: true, source: {id: "DRAFT-b-mid", quote: $q, verified: true, why: ""}}]}')
+_rel() { planner_blocker_change_relevant "$1" "$old_sig" "${DRB}/c-top/blockers.txt" "$DRB" && echo rescan || echo keep; }
+printf 'body of b-mid\n- The store gives every seeded user a new random id on each start.\n- Added line.\n' >"${DRB}/b-mid/body.md"
+[ "$(_rel "$SRC")" = "keep" ] && pass "relevance: the cited source quote is still in the edited blocker: keep" ||
+  fail "relevance keep" "$(_rel "$SRC")"
+[ "$(_rel '{"findings":[]}')" = "keep" ] && pass "relevance: no finding a blocker could change: keep" ||
+  fail "relevance none" "x"
+printf 'body of b-mid\n- Seeded users keep their ids.\n' >"${DRB}/b-mid/body.md"
+[ "$(_rel "$SRC")" = "rescan" ] && pass "relevance: the cited source quote is gone from the blocker: rescan" ||
+  fail "relevance gone" "$(_rel "$SRC")"
+[ "$(_rel '{"findings":[{"code":"UNSTATED_DEPENDENCY","severity":"blocking","verified":true}]}')" = "rescan" ] &&
+  pass "relevance: an unsourced blocking UNSTATED_DEPENDENCY: rescan" || fail "relevance unsourced" "x"
+[ "$(_rel '')" = "rescan" ] && pass "relevance: no readable verdict: rescan" || fail "relevance no verdict" "x"
+[ "$(planner_blocker_change_relevant '{"findings":[]}' "$(printf 'DRAFT-x\tsha256:a')" "${DRB}/c-top/blockers.txt" "$DRB" &&
+  echo rescan || echo keep)" = "rescan" ] && pass "relevance: the set of blocker ids changed: rescan" || fail "relevance ids" "x"
+printf 'body of %s\n' b-mid >"${DRB}/b-mid/body.md"
 (unset DOR_SEMANTIC_BLOCKER_CONTEXT && planner_draft_readiness_blocker_context) && fail "flag default" "on" ||
   pass "blocker context is off by default"
 DOR_SEMANTIC_BLOCKER_CONTEXT=true planner_draft_readiness_blocker_context && pass "DOR_SEMANTIC_BLOCKER_CONTEXT=true turns it on" ||

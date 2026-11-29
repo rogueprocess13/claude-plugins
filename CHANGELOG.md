@@ -17,6 +17,22 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## ticket-planner 0.65.0 (2026-11-29) — a blocker edit rescans a dependent only when it can change its verdict
+
+- planner-draft-blocker-context D6, narrowed after the run b replay. With
+  `DOR_SEMANTIC_BLOCKER_CONTEXT=true`, every blocker edit used to rescan every
+  transitive dependent. Each revision then set off a cascade of rescans, so the
+  replay spent 61–64 spawns against a ceiling of 48, and the rescans raised new
+  findings of their own.
+- `planner_blocker_change_relevant` (`planner-refinement.sh`) now decides it. A
+  dependent is rescanned when the set of blocker ids changed, when its verdict
+  holds an unsourced blocking `UNSTATED_DEPENDENCY`, when a changed blocker's
+  cited source quote no longer passes `_dor_semantic_source_check`, or when the
+  verdict cannot be read. Any other edit keeps the verdict, and `blockers.sig`
+  (or `semantic-blockers.sig`) moves on to the new bodies. The draft gate's
+  refresh and Refinement's scan both use the rule.
+- With the flag off, nothing changes. A missing sig still rescans once.
+
 ## ticket-planner 0.64.1 (2026-11-29) — a sourced finding raised after a revision reaches the reviser
 
 - Fix (planner-draft-blocker-context, found by the run b replay): a sourced

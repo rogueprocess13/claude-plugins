@@ -731,14 +731,28 @@ else
   fail "converge keeps an unsourced UNSTATED_DEPENDENCY blocking" "$(_ready "PRO-505" | jq -c '.semantic.findings')"
 fi
 
-# A two-hop blocker edit makes the dependent stale: listed, converge refused.
+# A two-hop blocker edit that cannot change the verdict (PRO-501's only
+# finding cites PRO-502, whose quote is untouched) keeps it: not listed, and
+# the sig moves on to the new body (the run b replay's rescan cascade).
 printf '%s\n' "- a line added to the two-hop blocker" >>"$(_pdir "$B_INIT" "PRO-503")/body.md"
+b_needs=$(planner_refinement_scan "$B_INIT")
+if ! grep -qx "PRO-501" <<<"$b_needs" &&
+  grep -qF "PRO-503"$'\t'"$(_dor_body_hash "$(cat "$(_pdir "$B_INIT" "PRO-503")/body.md")")" "$(_pdir "$B_INIT" "PRO-501")/semantic-blockers.sig"; then
+  pass "a two-hop blocker edit that cannot change the verdict keeps it; the sig moves on"
+else
+  fail "irrelevant two-hop blocker edit" "needs=$b_needs sig=$(cat "$(_pdir "$B_INIT" "PRO-501")/semantic-blockers.sig" 2>&1)"
+fi
+# An edit of the cited blocker that removes the source quote makes the
+# dependent stale: listed, converge refused.
+B_502="$(_pdir "$B_INIT" "PRO-502")/body.md"
+cp "$B_502" "${B_502}.keep"
+grep -vF 'reconciliation_job` reads every imported row' "${B_502}.keep" >"$B_502"
 b_needs=$(planner_refinement_scan "$B_INIT")
 b_conv=$(planner_refinement_converge "$B_INIT" "PRO-501" "carol" 2>&1)
 if grep -qx "PRO-501" <<<"$b_needs" && grep -qF "refused PRO-501: its blockers changed since the verdict" <<<"$b_conv"; then
-  pass "a two-hop blocker edit rescans the dependent and refuses converge"
+  pass "a blocker edit that removes the cited source quote rescans the dependent and refuses converge"
 else
-  fail "a two-hop blocker edit rescans the dependent" "needs=$b_needs conv=$b_conv"
+  fail "a blocker edit that removes the source quote rescans the dependent" "needs=$b_needs conv=$b_conv"
 fi
 # Its own body changed too: the rescan is full, not scoped (D6).
 _edit "$B_INIT" "PRO-501" "Validate bulk client uploads before import." "Validate bulk client uploads before any import."
@@ -749,6 +763,7 @@ if _ready "PRO-501" | jq -e '(.semantic.changed_sections // []) | length > 0' >/
 else
   fail "body and blockers both changed: a full scan" "$(_ready "PRO-501" | jq -c '.semantic.changed_sections')"
 fi
+mv -f "${B_502}.keep" "$B_502"
 B_SOURCE="PRO-502|${B_SRC}" _bscan "PRO-501" "UNSTATED_DEPENDENCY|${Q_BG}|${B_DETAIL}"
 _audit "$B_INIT" "PRO-501"
 planner_refinement_apply "$B_INIT" "PRO-501" >/dev/null 2>&1
