@@ -17,6 +17,26 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## ticket-planner 0.68.0 (2026-11-30) — Answer owner questions through `--answers` (behind a flag, default off)
+
+- planner-consensus-questions-stop slice 4. `resume <INIT> --answers <file>`
+  accepts binding `consensus-answer:question:<n>` (ids `oq-<n>-<hash8>` and
+  `oqa-<n>-<hash8>`). The raw value is checked first (`|`, CR, LF, `Answer:`,
+  `Applied:`, `CITED_ARTIFACT:`, `TESTDATA_CONFIRM:` refused); the hash is
+  re-derived from consensus.md's current nth `OPEN_QUESTION` line
+  (`STALE_QUESTION`, exit 2, on a mismatch). A pending line takes `keep` (only
+  with a plan default) or one line of owner text of at most 500 characters,
+  written as `— Answer: keep (round N, <role>)` / `— Answer: <text> (round N,
+  <role>)`; a changed line takes only `applied`, which appends
+  ` — Applied: round N, <role>`; a kept or applied line is `ALREADY_ANSWERED`
+  (exit 2). Logged as `META|consensus-answer|step|question:<n>
+  <keep|changed|applied> (round N, by <who>)`, never the answer text. A crash
+  before `human-hold|done` is closed on replay.
+- New `planner_consensus_questions_answer_set` / `_item` in
+  `planner-consensus-gate.sh` (tmp + mv, CRLF kept, read back before the
+  move). The describer blocks that list these questions are the next slice;
+  until then a hand edit is the way to answer.
+
 ## ticket-planner 0.67.0 (2026-11-30) — Owner questions stop the run before Crosscheck (behind a flag, default off)
 
 - planner-consensus-questions-stop slice 3. With
