@@ -114,7 +114,10 @@ _hh_is_question_attr_key() {
 # artifact by its 1-based position in consensus.md's CITED_ARTIFACT list:
 # artifact names carry spaces and parentheses, so a name never appears in a
 # binding. `consensus-answer:testdata:<slug>` addresses a spec's implied-data
-# confirmation (TESTDATA_CONFIRM) by its spec slug. `specify-answer:O<n>`
+# confirmation (TESTDATA_CONFIRM) by its spec slug.
+# `consensus-answer:question:<n>` (planner-consensus-questions-stop) addresses
+# the 1-based nth OPEN_QUESTION line of consensus.md's `## Open Questions`,
+# 1-9999 with no leading zero, like `cited:<n>`. `specify-answer:O<n>`
 # (planner-specify-waiting-on-human) addresses a Specify business decision
 # by its outcome id, `O1`..`O999` with no leading zero — the same pattern the
 # planner's decision scan accepts for a `### O<n>` heading, so the scan can
@@ -127,7 +130,7 @@ _hh_is_question_attr_key() {
 # appears in any binding.
 _hh_binding_ok() {
   local LC_ALL=C
-  [[ "$1" =~ ^(note|flag:create|flag:refresh-bodies|flag:project|flag:accept:[A-Z][A-Z0-9_]*|waive:[A-Za-z0-9-]+:[A-Z][A-Z0-9_]*|adr:[A-Za-z0-9-]+|grill:[a-z][a-z0-9_-]*|consensus-answer:cited:[1-9][0-9]{0,3}|consensus-answer:testdata:[A-Za-z0-9][A-Za-z0-9_-]{0,127}|specify-answer:O[1-9][0-9]{0,2}|specify-param:[A-Za-z][A-Za-z0-9_.-]{0,63})$ ]]
+  [[ "$1" =~ ^(note|flag:create|flag:refresh-bodies|flag:project|flag:accept:[A-Z][A-Z0-9_]*|waive:[A-Za-z0-9-]+:[A-Z][A-Z0-9_]*|adr:[A-Za-z0-9-]+|grill:[a-z][a-z0-9_-]*|consensus-answer:cited:[1-9][0-9]{0,3}|consensus-answer:question:[1-9][0-9]{0,3}|consensus-answer:testdata:[A-Za-z0-9][A-Za-z0-9_-]{0,127}|specify-answer:O[1-9][0-9]{0,2}|specify-param:[A-Za-z][A-Za-z0-9_.-]{0,63})$ ]]
 }
 
 _hh_question_id_ok() {
