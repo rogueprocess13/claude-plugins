@@ -576,6 +576,31 @@ test_v2_accepts_consensus_question_binding() {
   return $rc
 }
 
+# planner-consensus-questions-stop D5: the two consensus-question stops are
+# v2 reasons; a v1 block may not name them.
+test_v2_accepts_consensus_question_reasons() {
+  _setup
+  local r rc=0
+  for r in CONSENSUS_QUESTION CONSENSUS_ANSWER_UNAPPLIED; do
+    _v2_block | sed "s/^REASON: .*/REASON: ${r}/" | _write_ret ret.txt
+    _parse PLANNER ret.txt
+    if ! { [ "$_RC" -eq 0 ] && [ "$(_json .reason)" = "$r" ]; }; then
+      echo "    rejected v2 reason: ${r}" >&2
+      rc=1
+    fi
+    printf '%s\n' '=== HUMAN_HOLD ===' 'SCHEMA_VERSION: 1' 'PHASE: APPRAISE' \
+      "REASON: ${r}" 'BLOCKS: notes.md' 'QUESTION_1: which role?' \
+      '=== END HUMAN_HOLD ===' | _write_ret ret.txt
+    _parse APPRAISE ret.txt
+    if ! { [ "$_RC" -eq 1 ] && [[ "$(_json .parse_error)" == *"REASON '${r}' is not in the enum"* ]]; }; then
+      echo "    v1 block accepted v2 reason: ${r}" >&2
+      rc=1
+    fi
+  done
+  _teardown
+  return $rc
+}
+
 test_v2_rejects_malformed_consensus_question_binding() {
   _setup
   local b rc=0

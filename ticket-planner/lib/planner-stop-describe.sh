@@ -25,6 +25,14 @@
 #   CONSENSUS_BLOCKED       position Crosscheck with consensus.md Readiness:
 #                           blocked (one `note` question; the release is an
 #                           edit of consensus.md or a Consensus re-run)
+#   CONSENSUS_QUESTION      position Crosscheck, consensus-questions-v1
+#                           marker, an OPEN_QUESTION line in consensus.md is
+#                           pending: one consensus-answer:question:<n> input
+#                           question per pending line (id oq-<n>-<hash8>),
+#                           audience either; `keep` only with a plan default
+#   CONSENSUS_ANSWER_UNAPPLIED as above, none pending and an owner answer
+#                           differs from the plan: one `applied` approval per
+#                           changed line (id oqa-<n>-<hash8>), audience operator
 #   DRAFT_HARNESS_ERROR     as DRAFT_NOT_READY, but the run halted on its
 #                           unevaluated share ((run) HARNESS_ERROR, seam-gate-
 #                           safety D4): the evaluator, not the plan, failed
@@ -83,7 +91,7 @@ declare -f planner_draft_readiness_state >/dev/null 2>&1 ||
   source "${_PLANNER_STOP_DESCRIBE_DIR}/planner-draft-readiness-gate.sh"
 
 # The reason values this script emits as a block (the rest are terminal lines).
-PLANNER_STOP_BLOCK_REASONS="CREATE_GATE DRAFT_NOT_READY DRAFT_HARNESS_ERROR CROSSCHECK_BLOCKED CONSENSUS_BLOCKED ADR_GATE SPECIFY_DECISION PROJECT_GATE REFINEMENT_HALT REFINEMENT_HARNESS_ERROR UNTIL_STOP"
+PLANNER_STOP_BLOCK_REASONS="CREATE_GATE DRAFT_NOT_READY DRAFT_HARNESS_ERROR CROSSCHECK_BLOCKED CONSENSUS_BLOCKED CONSENSUS_QUESTION CONSENSUS_ANSWER_UNAPPLIED ADR_GATE SPECIFY_DECISION PROJECT_GATE REFINEMENT_HALT REFINEMENT_HARNESS_ERROR UNTIL_STOP"
 
 # Longest finding/message excerpt quoted inside a question.
 _PLANNER_STOP_EXCERPT_MAX=200
@@ -354,6 +362,41 @@ _planner_stop_specify_questions() {
       qs=$(jq -nc --argjson a "$qs" --argjson q "$q" '$a + [$q]')
     done <<<"$params"
   fi
+  printf '%s\n' "$qs"
+}
+
+# _planner_stop_cq_questions <consensus.md> <pending|changed>
+# The CONSENSUS_QUESTION (pending) or CONSENSUS_ANSWER_UNAPPLIED (changed)
+# questions as one JSON array, in file order (planner-consensus-questions-stop
+# D5). Ids oq-<n>-<hash8> / oqa-<n>-<hash8>, the shape planner-answers.sh
+# parses; the question and the plan default are each cut at 600 characters.
+# A pending line offers `keep` (and defaults to it) only when it states a
+# plan default: without one there is nothing to keep.
+_planner_stop_cq_questions() {
+  local file="$1" want="$2" qs="[]" row n h8 st def text q
+  while IFS= read -r row; do
+    [ -n "$row" ] || continue
+    # cut, not `IFS=$'\t' read`: an empty default would shift the columns.
+    n=$(cut -f1 <<<"$row")
+    h8=$(cut -f2 <<<"$row")
+    st=$(cut -f3 <<<"$row")
+    def=$(cut -f4 <<<"$row")
+    text=$(cut -f5- <<<"$row")
+    [ "$st" = "$want" ] || continue
+    if [ "$want" = "pending" ] && [ -n "$def" ]; then
+      q=$(_planner_stop_question "oq-${n}-${h8}" "consensus-answer:question:${n}" \
+        "Consensus left question ${n} for the owner: $(_planner_stop_excerpt "$text" "$_PLANNER_STOP_DECISION_MAX") Plan default: $(_planner_stop_excerpt "$def" "$_PLANNER_STOP_DECISION_MAX") Answer 'keep' to keep the plan default, or give your own answer in one line (at most ${PLANNER_CONSENSUS_QUESTIONS_ANSWER_MAX} characters, no '|', 'Answer:' or 'Applied:'); it is written into consensus.md." \
+        "keep" "keep")
+    elif [ "$want" = "pending" ]; then
+      q=$(_planner_stop_question "oq-${n}-${h8}" "consensus-answer:question:${n}" \
+        "Consensus left question ${n} for the owner: $(_planner_stop_excerpt "$text" "$_PLANNER_STOP_DECISION_MAX") No plan default is stated. Give your answer in one line (at most ${PLANNER_CONSENSUS_QUESTIONS_ANSWER_MAX} characters, no '|', 'Answer:' or 'Applied:'); it is written into consensus.md.")
+    else
+      q=$(_planner_stop_question "oqa-${n}-${h8}" "consensus-answer:question:${n}" \
+        "The owner's answer to consensus question ${n} differs from the plan: $(_planner_stop_excerpt "$text" "$_PLANNER_STOP_DECISION_MAX") Change proposal.md and the specs to follow the answer, then answer 'applied' to mark it applied and run Crosscheck." \
+        "applied" "")
+    fi
+    qs=$(jq -nc --argjson a "$qs" --argjson q "$q" '$a + [$q]')
+  done < <(planner_consensus_questions_lines "$file" 2>/dev/null)
   printf '%s\n' "$qs"
 }
 
@@ -628,6 +671,29 @@ planner_stop_describe_json() {
       _planner_stop_model CONSENSUS_BLOCKED "artifacts/consensus.md" "$round" "$questions"
       return 0
     fi
+  fi
+
+  # ── consensus owner questions (planner-consensus-questions-stop D5) ────
+  # Marker initiatives only. Read-only: the same gate function the router's
+  # `consensus` case runs after Readiness, so this block is reported exactly
+  # when the gate halts. consensus.md is read as it is on disk; the pre gate's
+  # sync, which types untyped bullets, is the router's, never the describer's.
+  if [ "$pos" = "Crosscheck" ] && declare -f planner_consensus_questions_gate >/dev/null 2>&1; then
+    local cq_dir cq_rc=0
+    cq_dir=$(planner_initiative_dir "$init") || return 1
+    planner_consensus_questions_gate "$init" "$cq_dir" || cq_rc=$?
+    case "$cq_rc" in
+    3)
+      questions=$(_planner_stop_cq_questions "${cq_dir}/artifacts/consensus.md" pending)
+      _planner_stop_model CONSENSUS_QUESTION "artifacts/consensus.md" "$round" "$questions" input either
+      return 0
+      ;;
+    4)
+      questions=$(_planner_stop_cq_questions "${cq_dir}/artifacts/consensus.md" changed)
+      _planner_stop_model CONSENSUS_ANSWER_UNAPPLIED "artifacts/consensus.md" "$round" "$questions"
+      return 0
+      ;;
+    esac
   fi
 
   # ── Specify decisions, second stop (planner-specify-parameters D4) ─────

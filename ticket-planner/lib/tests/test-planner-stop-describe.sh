@@ -89,12 +89,6 @@ for pair in $HALT_FIXTURE_REASONS; do
     fail "${name}: halt output matches its golden" "differs in${drift} — diff ${WORK}/run/${name}.* ${GOLDEN_DIR}/"
   fi
 
-  # planner-consensus-questions-stop: the halts exist (slice 3), the
-  # describer blocks come in slice 5, whose task 5.2 removes this skip.
-  case "$name" in
-  consensus-question | consensus-unapplied) continue ;;
-  esac
-
   got=$(reason_of "$INIT")
   if [ "$got" = "$expected" ]; then
     pass "${name}: describer names ${expected}"
@@ -105,7 +99,7 @@ for pair in $HALT_FIXTURE_REASONS; do
   # Every planner stop is an operator decision, except a Specify business
   # decision: the client's question, which the operator may answer for them.
   want_audience=operator
-  [ "$expected" != "SPECIFY_DECISION" ] || want_audience=either
+  case "$expected" in SPECIFY_DECISION | CONSENSUS_QUESTION) want_audience=either ;; esac
   planner_stop_describe "$INIT" >"${WORK}/${name}.hold"
   parsed=$(bash "$HOLD_PARSER" --phase PLANNER --return-file "${WORK}/${name}.hold" 2>&1)
   if [ "$(printf '%s' "$parsed" | jq -r '.parse_status' 2>/dev/null)" = "ok" ] &&
@@ -838,6 +832,182 @@ else
 fi
 
 # ── CLI ────────────────────────────────────────────────────────────────────
+
+echo "--- consensus questions ---"
+
+# The CLI section below reads the initiative the section before this one left.
+cq_saved_root="$REPOS_ROOT"
+
+# planner-consensus-questions-stop D5. cq_init <name> [nomarker] — Consensus
+# done, position Crosscheck; the caller writes consensus.md (stdin).
+cq_init() {
+  fresh_root "$1"
+  planner_state_init "$INIT" "idea" >/dev/null
+  [ "${2:-}" = nomarker ] || planner_state_write "$INIT" META contract start consensus-questions-v1
+  _halt_done "$INIT" Appraisal Discovery Architecture Specify Review Consensus
+  cat >"$(planner_initiative_dir "$INIT")/artifacts/consensus.md"
+}
+cq_md() { echo "$(planner_initiative_dir "$INIT")/artifacts/consensus.md"; }
+cq_h8() { planner_consensus_questions_lines "$(cq_md)" | awk -F'\t' -v n="$1" '$1 == n { print $2 }'; }
+cq_parse() {
+  planner_stop_describe "$INIT" >"${WORK}/cq.hold"
+  bash "$HOLD_PARSER" --phase PLANNER --return-file "${WORK}/cq.hold" 2>&1
+}
+
+# Two open questions: 1 with a plan default, 3 without; 2 is kept.
+cq_init cq-two <<'MD'
+# Consensus
+
+## Readiness
+ready-for-spec
+
+## Open Questions
+
+- OPEN_QUESTION: May the export include invoices of a closed tenant? Plan default: no, closed tenants are left out. — Answer: PENDING
+- OPEN_QUESTION: Is the CSV comma separated? Plan default: yes. — Answer: keep (round 1, client)
+- OPEN_QUESTION: Which role may download the export? — Answer: PENDING
+MD
+before=$({
+  sha256sum <"$(cq_md)"
+  sha256sum <"$(planner_state_log "$INIT")"
+} | sha256sum)
+m=$(planner_stop_describe_json "$INIT")
+got=$(echo "$m" | jq -r '[.reason, .kind, .audience, .blocks, (.questions | length | tostring)] | join(" ")')
+q1=$(echo "$m" | jq -c '.questions[0]')
+q2=$(echo "$m" | jq -c '.questions[1]')
+if [ "$got" = "CONSENSUS_QUESTION input either artifacts/consensus.md 2" ] &&
+  [ "$(echo "$q1" | jq -r '[.id, .binding, (.options | join("|")), .default] | join(" ")')" = "oq-1-$(cq_h8 1) consensus-answer:question:1 keep keep" ] &&
+  [ "$(echo "$q2" | jq -r '[.id, .binding, (has("options") | tostring), (has("default") | tostring)] | join(" ")')" = "oq-3-$(cq_h8 3) consensus-answer:question:3 false false" ]; then
+  pass "CONSENSUS_QUESTION: oq-1 offers keep (default keep), oq-3 has no options or default, the kept line is not asked"
+else
+  fail "CONSENSUS_QUESTION: oq-1 offers keep (default keep), oq-3 has no options or default, the kept line is not asked" "$got / $q1 / $q2"
+fi
+t1=$(echo "$q1" | jq -r .text)
+t2=$(echo "$q2" | jq -r .text)
+if [[ "$t1" == *"May the export include invoices of a closed tenant?"*"Plan default: no, closed tenants are left out."*"Answer 'keep'"* ]] &&
+  [[ "$t2" == *"Which role may download the export?"*"No plan default is stated."* ]] && [[ "$t2" != *"'keep'"* ]]; then
+  pass "CONSENSUS_QUESTION: the text restates the plan default, or says none is stated"
+else
+  fail "CONSENSUS_QUESTION: the text restates the plan default, or says none is stated" "$t1 / $t2"
+fi
+parsed=$(cq_parse)
+if [ "$(echo "$parsed" | jq -r '[.parse_status, .reason, .kind, .audience] | join(" ")' 2>/dev/null)" = "ok CONSENSUS_QUESTION input either" ] &&
+  [ "$(echo "$parsed" | jq -r '[.questions[].binding] | join(" ")')" = "consensus-answer:question:1 consensus-answer:question:3" ]; then
+  pass "CONSENSUS_QUESTION: the block parses as a v2 human-hold with parse_status ok"
+else
+  fail "CONSENSUS_QUESTION: the block parses as a v2 human-hold with parse_status ok" "$parsed"
+fi
+# Ids are the shape intake parses (planner-answers.sh), and agree with the gate.
+grc=0
+planner_consensus_questions_gate "$INIT" "$(planner_initiative_dir "$INIT")" || grc=$?
+if [ "$grc" -eq 3 ] && echo "$m" | jq -r '.questions[].id' | grep -Eqvx 'oqa?-[1-9][0-9]{0,3}-[0-9a-f]{8}'; then
+  fail "CONSENSUS_QUESTION: ids match intake's oq-<n>-<hash8> and the gate halts (rc 3)" "$(echo "$m" | jq -c '[.questions[].id]')"
+elif [ "$grc" -eq 3 ]; then
+  pass "CONSENSUS_QUESTION: ids match intake's oq-<n>-<hash8> and the gate halts (rc 3)"
+else
+  fail "CONSENSUS_QUESTION: ids match intake's oq-<n>-<hash8> and the gate halts (rc 3)" "gate rc=$grc"
+fi
+after=$({
+  sha256sum <"$(cq_md)"
+  sha256sum <"$(planner_state_log "$INIT")"
+} | sha256sum)
+if [ "$before" = "$after" ]; then
+  pass "CONSENSUS_QUESTION: describing writes neither consensus.md nor state.log"
+else
+  fail "CONSENSUS_QUESTION: describing writes neither consensus.md nor state.log" "a file changed"
+fi
+
+# Long question and default: each cut at 600 characters, the default still restated.
+long_q=$(printf 'word%.0s ' $(seq 1 200))
+long_d=$(printf 'dflt%.0s ' $(seq 1 200))
+# Not a pipe: cq_init must run in this shell (fresh_root exports REPOS_ROOT).
+printf '# Consensus\n\n## Open Questions\n\n- OPEN_QUESTION: %s? Plan default: %s. — Answer: PENDING\n' "$long_q" "$long_d" >"${WORK}/cq-long.md"
+cq_init cq-long <"${WORK}/cq-long.md"
+t=$(planner_stop_describe_json "$INIT" | jq -r '.questions[0].text')
+qpart="${t#*for the owner: }"
+qpart="${qpart%% Plan default: *}"
+dpart="${t#* Plan default: }"
+dpart="${dpart%% Answer *}"
+if [ "${#qpart}" -eq 601 ] && [ "${qpart: -1}" = "…" ] && [ "${#dpart}" -eq 601 ] && [[ "$t" == *"Answer 'keep'"* ]]; then
+  pass "CONSENSUS_QUESTION: question and plan default are each cut at 600 characters"
+else
+  fail "CONSENSUS_QUESTION: question and plan default are each cut at 600 characters" "q=${#qpart} d=${#dpart}"
+fi
+
+# Unapplied answer: nothing pending, question 2 changed.
+cq_init cq-unapplied <<'MD'
+# Consensus
+
+## Open Questions
+
+- OPEN_QUESTION: May the export include invoices of a closed tenant? Plan default: no. — Answer: keep (round 1, client)
+- OPEN_QUESTION: Which role may download the export? — Answer: finance managers only (round 1, client)
+- OPEN_QUESTION: Is the CSV comma separated? — Answer: semicolons (round 1, client) — Applied: round 1, operator
+MD
+m=$(planner_stop_describe_json "$INIT")
+got=$(echo "$m" | jq -r '[.reason, .kind, .audience, .blocks] + [.questions[] | .id, .binding, (.options | join("|")), (has("default") | tostring)] | join(" ")')
+if [ "$got" = "CONSENSUS_ANSWER_UNAPPLIED approval operator artifacts/consensus.md oqa-2-$(cq_h8 2) consensus-answer:question:2 applied false" ] &&
+  [[ "$(echo "$m" | jq -r '.questions[0].text')" == *"question 2 differs from the plan: Which role may download the export?"*"answer 'applied'"* ]]; then
+  pass "CONSENSUS_ANSWER_UNAPPLIED: one oqa-2 question, options applied, no default"
+else
+  fail "CONSENSUS_ANSWER_UNAPPLIED: one oqa-2 question, options applied, no default" "$got"
+fi
+parsed=$(cq_parse)
+if [ "$(echo "$parsed" | jq -r '[.parse_status, .reason, .kind, .audience] | join(" ")' 2>/dev/null)" = "ok CONSENSUS_ANSWER_UNAPPLIED approval operator" ]; then
+  pass "CONSENSUS_ANSWER_UNAPPLIED: the block parses as a v2 human-hold with parse_status ok"
+else
+  fail "CONSENSUS_ANSWER_UNAPPLIED: the block parses as a v2 human-hold with parse_status ok" "$parsed"
+fi
+
+# Pending beats changed; Readiness blocked beats both; all answered asks nothing.
+cq_init cq-both <<'MD'
+# Consensus
+
+## Open Questions
+
+- OPEN_QUESTION: Which role may download the export? — Answer: finance managers only (round 1, client)
+- OPEN_QUESTION: May the export include invoices of a closed tenant? — Answer: PENDING
+MD
+if [ "$(planner_stop_describe_json "$INIT" | jq -r '.reason + " " + ([.questions[].id] | join(" "))')" = "CONSENSUS_QUESTION oq-2-$(cq_h8 2)" ]; then
+  pass "consensus questions: a pending line is asked before a changed one is reported"
+else
+  fail "consensus questions: a pending line is asked before a changed one is reported" "$(planner_stop_describe_json "$INIT" | jq -c .)"
+fi
+printf '\n## Readiness\nblocked — no.\n' >>"$(cq_md)"
+if [ "$(reason_of "$INIT")" = "CONSENSUS_BLOCKED" ]; then
+  pass "consensus questions: Readiness blocked is reported first"
+else
+  fail "consensus questions: Readiness blocked is reported first" "$(reason_of "$INIT")"
+fi
+cq_init cq-done <<'MD'
+# Consensus
+
+## Open Questions
+
+- OPEN_QUESTION: May the export include invoices of a closed tenant? Plan default: no. — Answer: keep (round 1, client)
+- OPEN_QUESTION: Which role may download the export? — Answer: finance managers only (round 1, client) — Applied: round 1, operator
+MD
+if [ "$(reason_of "$INIT")" = "RUNNING" ]; then
+  pass "consensus questions: every line kept or applied asks nothing (RUNNING)"
+else
+  fail "consensus questions: every line kept or applied asks nothing (RUNNING)" "$(reason_of "$INIT")"
+fi
+
+# No marker: untyped or typed, the describer reports what it did before.
+cq_init cq-nomarker nomarker <<'MD'
+# Consensus
+
+## Open Questions
+
+- May the export include invoices of a closed tenant?
+- OPEN_QUESTION: Which role may download the export? — Answer: PENDING
+MD
+if [ "$(planner_stop_describe "$INIT")" = "REASON=RUNNING" ]; then
+  pass "consensus questions: without the marker the describer is unchanged (REASON=RUNNING)"
+else
+  fail "consensus questions: without the marker the describer is unchanged (REASON=RUNNING)" "$(planner_stop_describe "$INIT")"
+fi
+export REPOS_ROOT="$cq_saved_root"
 
 echo "--- CLI ---"
 
