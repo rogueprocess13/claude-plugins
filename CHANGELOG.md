@@ -33,6 +33,17 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
   wiring, the stop before Crosscheck, answers and the describer follow in
   later slices.
 
+## 0.164.0 (2026-11-30) — the human-hold parser accepts `consensus-answer:question:<n>`
+
+- planner-consensus-questions-stop slice 1 (next.md Step 21 M5a). `_hh_binding_ok`
+  (`lib/human-hold-parse.sh`) accepts `consensus-answer:question:<n>`, `n` from 1
+  to 9999 with no leading zero. It addresses the nth `OPEN_QUESTION:` line of a
+  planner initiative's `consensus.md`. `docs/human-hold-schema.md` documents the
+  binding and its values.
+- Grammar only: no planner code emits or applies the binding yet, so no run
+  changes. The planner's stop and answer intake land in later slices, behind
+  `PLANNER_CONSENSUS_QUESTION_STOP` (default off).
+
 ## ticket-planner 0.65.0 (2026-11-29) — a blocker edit rescans a dependent only when it can change its verdict
 
 - planner-draft-blocker-context D6, narrowed after the run b replay. With

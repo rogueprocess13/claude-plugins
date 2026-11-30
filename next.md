@@ -2350,6 +2350,15 @@ X0 review).
       the M4 row and §8.3). One run against one run cannot separate a fix from run-to-run noise.
 
 - [ ] **M5 — Decision checkpoint, reusing the existing records** (ticket-planner, grill-me; flag `PLANNER_DECISION_CHECKPOINT`, default off)
+  - **Split 2026-11-30 (user decision), each its own flag, PR set and stop point:**
+    - **M5a** Consensus Open Questions stop the run before Crosscheck (F10). Specced as openspec change
+      `planner-consensus-questions-stop` (local), reviewed by 3 lenses; flag `PLANNER_CONSENSUS_QUESTION_STOP`.
+      No automatic Consensus re-run: a changed answer halts until the operator applies it. Light question
+      filter; a free offline count over every consensus.md comes first (slice 2), flip bar set in its design D8.
+    - **M5b** read-only `planner_decisions_report` + `## Decisions` body section.
+    - **M5c** Open-Gap overlap rule (new Open Gaps parser over `intent.md`; no grill-me change).
+    - **Deferred:** grill-me status column and question mix; `accept-proposed` (replying with the
+      `Suggested:` text already accepts).
   - Problem: guesses become tested facts, different on each run (R4).
   - Root cause: an architecture anchor can settle a grill Open Gap; Consensus Open Questions never
     stop (F10); nothing renders unconfirmed status into tickets.

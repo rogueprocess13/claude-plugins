@@ -559,6 +559,40 @@ test_v2_accepts_consensus_answer_binding() {
   return $rc
 }
 
+# planner-consensus-questions-stop: an open question binds by its 1-based
+# position among the OPEN_QUESTION lines, 1-9999, no leading zero.
+test_v2_accepts_consensus_question_binding() {
+  _setup
+  local b rc=0
+  for b in "consensus-answer:question:1" "consensus-answer:question:42" "consensus-answer:question:9999"; do
+    _v2_block | sed "s/^QUESTION_1_BINDING: .*/QUESTION_1_BINDING: ${b}/" | _write_ret ret.txt
+    _parse PLANNER ret.txt
+    if ! { [ "$_RC" -eq 0 ] && [ "$(_json '.questions[0].binding')" = "$b" ]; }; then
+      echo "    rejected valid binding: ${b}" >&2
+      rc=1
+    fi
+  done
+  _teardown
+  return $rc
+}
+
+test_v2_rejects_malformed_consensus_question_binding() {
+  _setup
+  local b rc=0
+  for b in "consensus-answer:question:0" "consensus-answer:question:03" "consensus-answer:question:10000" \
+    "consensus-answer:question:" "consensus-answer:question:1:x" "consensus-answer:question:one" \
+    "consensus-answer:questions:1"; do
+    _v2_block | sed "s/^QUESTION_1_BINDING: .*/QUESTION_1_BINDING: ${b}/" | _write_ret ret.txt
+    _parse PLANNER ret.txt
+    if ! { [ "$_RC" -eq 1 ] && [[ "$(_json .parse_error)" == *"binding grammar"* ]]; }; then
+      echo "    accepted malformed binding: ${b}" >&2
+      rc=1
+    fi
+  done
+  _teardown
+  return $rc
+}
+
 test_v2_rejects_malformed_consensus_answer_binding() {
   _setup
   local b rc=0
@@ -816,6 +850,7 @@ test_v2_existing_bindings_unchanged_by_specify_param() {
   for b in "note" "flag:create" "flag:refresh-bodies" "flag:project" "flag:accept:PARAM_LITERAL" \
     "waive:WIL-1:AC_VAGUE" "adr:ADR-0001" "grill:scope_1" "consensus-answer:cited:1" \
     "consensus-answer:cited:9999" "consensus-answer:testdata:spec-slug_1" \
+    "consensus-answer:question:1" "consensus-answer:question:9999" \
     "specify-answer:O1" "specify-answer:O999"; do
     _specify_mixed_block | sed "s|^QUESTION_2_BINDING: .*|QUESTION_2_BINDING: ${b}|" | _write_ret ret.txt
     _parse PLANNER ret.txt
