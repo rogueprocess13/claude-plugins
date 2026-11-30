@@ -17,6 +17,29 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.165.0 / ticket-planner 0.69.0 (2026-11-30) — The stop describer lists owner questions (behind a flag, default off)
+
+- planner-consensus-questions-stop slice 5. Under the `consensus-questions-v1`
+  marker, at position Crosscheck and after `CONSENSUS_BLOCKED`,
+  `planner-stop-describe.sh` reports the stop the router's consensus gate
+  halts on, from the same gate function, read-only:
+  - `CONSENSUS_QUESTION` (`KIND input`, `AUDIENCE either`, `BLOCKS
+    artifacts/consensus.md`): one question per pending `OPEN_QUESTION` line,
+    id `oq-<n>-<hash8>`, binding `consensus-answer:question:<n>`. The question
+    and the plan default are each cut at 600 characters and the default is
+    restated. Options `keep` and default `keep` only when the line states a
+    plan default.
+  - `CONSENSUS_ANSWER_UNAPPLIED` (`KIND approval`, `AUDIENCE operator`), when
+    nothing is pending: one question per changed line, id `oqa-<n>-<hash8>`,
+    options `applied`, no default.
+  - An initiative without the marker describes exactly as before.
+- ticket-auto-pipeline: the human-hold parser accepts the two reasons in a
+  Schema-Version 2 block (a v1 block still refuses them); schema doc row
+  updated. Without this the describer's blocks did not parse.
+- Tests: the two consensus halt fixtures now check the describer's reason, v2
+  parse and stability; describer scenarios for both blocks; the answers intake
+  tests run through the real describer (the slice 4 stand-in is gone).
+
 ## ticket-planner 0.68.0 (2026-11-30) — Answer owner questions through `--answers` (behind a flag, default off)
 
 - planner-consensus-questions-stop slice 4. `resume <INIT> --answers <file>`

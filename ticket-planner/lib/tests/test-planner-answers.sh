@@ -951,42 +951,23 @@ fi
 
 # ── Consensus question answers (planner-consensus-questions-stop D4) ───────
 #
-# The describer's CONSENSUS_QUESTION / CONSENSUS_ANSWER_UNAPPLIED blocks are
-# slice 5. Until then intake is driven through a stand-in model with the same
-# ids and bindings D5 gives: oq-<n>-<hash8> per pending line, else
-# oqa-<n>-<hash8> per changed line. CQ_STUB_BINDING overrides the binding of
-# every question (the out-of-range test).
+# Intake runs against the real describer's CONSENSUS_QUESTION /
+# CONSENSUS_ANSWER_UNAPPLIED blocks (D5): oq-<n>-<hash8> per pending line,
+# else oqa-<n>-<hash8> per changed line. CQ_BINDING (the out-of-range test
+# only) rewrites every binding the real describer returns: no consensus.md
+# the describer could read would number a question 10000.
 
 echo "--- consensus questions ---"
 
-CQ_STUB="${WORK}/cq-describe-stub.sh"
-cat >"$CQ_STUB" <<'STUB'
-planner_stop_describe_json() {
-  local init="$1" file lines state prefix reason audience
-  file="$(planner_initiative_dir "$init")/artifacts/consensus.md"
-  lines=$(planner_consensus_questions_lines "$file" 2>/dev/null)
-  if awk -F'\t' '$3 == "pending" { f = 1 } END { exit !f }' <<<"$lines"; then
-    state=pending prefix=oq reason=CONSENSUS_QUESTION audience=either
-  elif awk -F'\t' '$3 == "changed" { f = 1 } END { exit !f }' <<<"$lines"; then
-    state=changed prefix=oqa reason=CONSENSUS_ANSWER_UNAPPLIED audience=operator
-  else
-    jq -nc '{reason: "RUNNING", terminal: true, detail: "stub"}'
-    return 0
-  fi
-  awk -F'\t' -v s="$state" '$3 == s { print $1 "\t" $2 }' <<<"$lines" |
-    jq -Rn --arg p "$prefix" --arg r "$reason" --arg a "$audience" \
-      --argjson round "$(planner_stop_round "$init")" --arg ob "${CQ_STUB_BINDING:-}" '
-      {reason: $r, terminal: false, round: $round, audience: $a,
-       questions: [inputs | split("\t") |
-         {id: ($p + "-" + .[0] + "-" + .[1]),
-          binding: (if $ob == "" then "consensus-answer:question:" + .[0] else $ob end)}]}'
-}
-STUB
-
 cq_apply() {
-  OUT=$(LIB_DIR="$LIB_DIR" STUB="$CQ_STUB" INIT="$INIT" F="$1" bash -c '
+  OUT=$(LIB_DIR="$LIB_DIR" INIT="$INIT" F="$1" CQ_BINDING="${CQ_BINDING:-}" bash -c '
     source "${LIB_DIR}/planner-answers.sh"
-    source "$STUB"
+    if [ -n "$CQ_BINDING" ]; then
+      eval "$(declare -f planner_stop_describe_json | sed "1s/^planner_stop_describe_json/_cq_real_describe_json/")"
+      planner_stop_describe_json() {
+        _cq_real_describe_json "$@" | jq -c --arg b "$CQ_BINDING" ".questions |= map(.binding = \$b)"
+      }
+    fi
     planner_answers_apply "$INIT" "$F"' 2>"${WORK}/err")
   RC=$?
   ERR=$(cat "${WORK}/err")
@@ -1146,7 +1127,7 @@ fi
 cq_fresh cq-range consensus-question
 answers "${WORK}/cq.json" 1 "oq-2-${H2}" "finance managers only" client
 before=$(cq_sum)
-CQ_STUB_BINDING="consensus-answer:question:10000" cq_apply "${WORK}/cq.json"
+CQ_BINDING="consensus-answer:question:10000" cq_apply "${WORK}/cq.json"
 if [ "$RC" -eq 2 ] && [[ "$ERR" == *"not a question number from 1 to 9999"* ]] && [ "$(cq_sum)" = "$before" ]; then
   pass "question: a binding above 9999 is refused, nothing written"
 else
@@ -1248,9 +1229,8 @@ fi
 # Crash after the META line, before the line: recovery refuses, the replay applies it.
 cq_fresh cq-crash-early consensus-question
 answers "${WORK}/cq.json" 1 "oq-1-${H1}" "keep" client
-out=$(LIB_DIR="$LIB_DIR" STUB="$CQ_STUB" INIT="$INIT" F="${WORK}/cq.json" bash -c '
+out=$(LIB_DIR="$LIB_DIR" INIT="$INIT" F="${WORK}/cq.json" bash -c '
   source "${LIB_DIR}/planner-answers.sh"
-  source "$STUB"
   planner_consensus_questions_answer_set() { exit 9; }
   planner_answers_apply "$INIT" "$F"' 2>&1)
 log=$(planner_state_log "$INIT")
