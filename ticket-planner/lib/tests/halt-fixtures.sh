@@ -25,7 +25,7 @@ _HALT_FIXTURES_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 _HALT_LIB_DIR="${_HALT_FIXTURES_DIR}/.."
 
 # Every halt the stop describer must recognise, with the reason it must name.
-HALT_FIXTURE_REASONS="create-gate-stop:CREATE_GATE create-gate-dispatch:CREATE_GATE crosscheck:CROSSCHECK_BLOCKED crosscheck-testdata:CROSSCHECK_BLOCKED adr-gate:ADR_GATE project-gate:PROJECT_GATE refinement:REFINEMENT_HALT refinement-body-drift:REFINEMENT_HALT refinement-demoted:REFINEMENT_HALT until:UNTIL_STOP specify-decision:SPECIFY_DECISION consensus-blocked:CONSENSUS_BLOCKED specify-param:SPECIFY_DECISION specify-param-crosscheck:SPECIFY_DECISION ownership:CROSSCHECK_BLOCKED ac-precondition:CROSSCHECK_BLOCKED"
+HALT_FIXTURE_REASONS="create-gate-stop:CREATE_GATE create-gate-dispatch:CREATE_GATE crosscheck:CROSSCHECK_BLOCKED crosscheck-testdata:CROSSCHECK_BLOCKED adr-gate:ADR_GATE project-gate:PROJECT_GATE refinement:REFINEMENT_HALT refinement-body-drift:REFINEMENT_HALT refinement-demoted:REFINEMENT_HALT until:UNTIL_STOP specify-decision:SPECIFY_DECISION consensus-blocked:CONSENSUS_BLOCKED specify-param:SPECIFY_DECISION specify-param-crosscheck:SPECIFY_DECISION ownership:CROSSCHECK_BLOCKED ac-precondition:CROSSCHECK_BLOCKED consensus-question:CONSENSUS_QUESTION consensus-unapplied:CONSENSUS_ANSWER_UNAPPLIED"
 
 # _halt_done <init> <phase...> — mark phases done, in order.
 _halt_done() {
@@ -161,6 +161,48 @@ PROPOSAL
 
 ## Readiness
 blocked — R1 needs a tenant-scoping decision from the data owner before specs can be cut.
+CONSENSUS
+    ;;
+  consensus-question)
+    # planner-consensus-questions-stop D3: a consensus-questions-v1 initiative
+    # whose Consensus left one untyped bullet (the pre gate's sync types it)
+    # and one typed line with no plan default, both pending. Added after the
+    # other goldens; they predate it.
+    planner_state_write "$init" META contract start consensus-questions-v1
+    _halt_done "$init" Appraisal Discovery Architecture Specify Review Consensus
+    cat >"$(planner_initiative_dir "$init")/artifacts/consensus.md" <<'CONSENSUS'
+# Consensus
+
+## Findings Addressed
+None.
+
+## Readiness
+ready-for-spec
+
+## Open Questions
+
+- May the export include invoices of a closed tenant? Plan default: no, closed tenants are left out.
+- OPEN_QUESTION: Which role may download the export? — Answer: PENDING
+CONSENSUS
+    ;;
+  consensus-unapplied)
+    # The same initiative after the owner answered: question 1 kept, question
+    # 2 changed and not yet applied to the plan.
+    planner_state_write "$init" META contract start consensus-questions-v1
+    _halt_done "$init" Appraisal Discovery Architecture Specify Review Consensus
+    cat >"$(planner_initiative_dir "$init")/artifacts/consensus.md" <<'CONSENSUS'
+# Consensus
+
+## Findings Addressed
+None.
+
+## Readiness
+ready-for-spec
+
+## Open Questions
+
+- OPEN_QUESTION: May the export include invoices of a closed tenant? Plan default: no, closed tenants are left out. — Answer: keep (round 1, client)
+- OPEN_QUESTION: Which role may download the export? — Answer: finance managers only (round 1, client)
 CONSENSUS
     ;;
   *)
@@ -423,7 +465,7 @@ halt_fixture_run() {
     specify-param-crosscheck)
       planner_dispatch_gate pre "$INITIATIVE_ID" Crosscheck "$STATE_DIR" || exit $(($? == 3 ? 0 : 1))
       ;;
-    consensus-blocked)
+    consensus-blocked | consensus-question | consensus-unapplied)
       # SKILL.md step 1 (pre gate), when the loop is about to run Crosscheck.
       planner_dispatch_gate pre "$INITIATIVE_ID" Crosscheck "$STATE_DIR" || exit $(($? == 3 ? 0 : 1))
       ;;

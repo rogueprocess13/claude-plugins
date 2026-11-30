@@ -328,8 +328,10 @@ planner_until_validate() {
 
 # _planner_dispatch_consensus_facts <initiative_id> <loud|quiet> — what bash
 # derives once Consensus's latest attempt ended `done` (seam-bash-derives
-# slice 2): the canonical CITED_ARTIFACT questions in consensus.md (rc 1 when
-# consensus.md cannot be written), then phase-results/consensus.json. Nothing
+# slice 2): the canonical CITED_ARTIFACT questions in consensus.md, the typed
+# OPEN_QUESTION lines under the consensus-questions-v1 marker
+# (planner-consensus-questions-stop D2; rc 1 when consensus.md cannot be
+# written), then phase-results/consensus.json. Nothing
 # blocks on the dispositions yet: when the headings cannot be read there is no
 # file, and `loud` (post) prints one WARNING; `quiet` (pre, every resume) does
 # not repeat it. Idempotent; a no-op before Consensus has finished.
@@ -341,6 +343,16 @@ _planner_dispatch_consensus_facts() {
     echo "ERROR: could not write the cited-artifact questions into consensus.md for '${initiative_id}'" >&2
     return 1
   }
+  # planner-consensus-questions-stop D2: type the Open Questions bullets. The
+  # marker check lives inside the sync, so an unmarked initiative returns at
+  # once and its consensus.md is never opened for writing.
+  _source_if_missing planner_consensus_questions_sync "${_PLANNER_ROUTER_LIB_DIR}/planner-consensus-gate.sh"
+  if declare -f planner_consensus_questions_sync >/dev/null 2>&1; then
+    planner_consensus_questions_sync "$initiative_id" || {
+      echo "ERROR: could not type the Open Questions in consensus.md for '${initiative_id}'" >&2
+      return 1
+    }
+  fi
   if ! err=$(planner_consensus_result_ensure "$initiative_id" 2>&1) && [ "$mode" = "loud" ]; then
     echo "WARNING: ${err:-could not record the Consensus dispositions} (nothing blocks on it yet)" >&2
   fi
@@ -353,9 +365,12 @@ _planner_dispatch_consensus_facts() {
 # bytes. A halt is a normal terminal outcome, never a retry.
 #
 # Usage: planner_dispatch_gate <gate> <initiative_id> <phase> <state_dir>
-#   pre        the contract markers (only on the first Specify dispatch),
-#              step 1 (create gate), then the Consensus readiness gate (only
-#              when <phase> is Crosscheck), then step 1c (open Specify
+#   pre        the contract markers (only on the first Specify dispatch, and
+#              consensus-questions-v1 on the first Consensus dispatch when
+#              PLANNER_CONSENSUS_QUESTION_STOP is true),
+#              step 1 (create gate), then the Consensus readiness gate and,
+#              under the consensus-questions-v1 marker, the owner-question
+#              stop (only when <phase> is Crosscheck), then step 1c (open Specify
 #              decisions and parameter rows, when <phase> is Review, and
 #              again when it is Crosscheck for a contract initiative —
 #              planner-specify-parameters' second stop); last, for Review
@@ -387,9 +402,12 @@ planner_dispatch_gate() {
     # Specify about to run for the first time: mark the initiative as a
     # parameter-, ownership- and AC-precondition-contract one
     # (planner-specify-parameters, planner-crosscheck-ownership,
-    # planner-ac-code-precondition). Before the gates, so a halt cannot skip it.
+    # planner-ac-code-precondition), or Consensus about to run for the first
+    # time with PLANNER_CONSENSUS_QUESTION_STOP=true: mark it a
+    # consensus-questions-v1 one (planner-consensus-questions-stop D1).
+    # Before the gates, so a halt cannot skip it.
     _planner_dispatch_contract_mark "$initiative_id" "$phase" || {
-      echo "ERROR: could not record the parameter, ownership and AC precondition contracts for '${initiative_id}'" >&2
+      echo "ERROR: could not record the parameter, ownership, AC precondition, ticket-body or consensus-questions contracts for '${initiative_id}'" >&2
       return 1
     }
     if [ "$phase" = "Review" ]; then
@@ -455,6 +473,22 @@ planner_dispatch_gate() {
       planner_consensus_halt_report "$initiative_id" "$state_dir"
       return 3
     fi
+    # planner-consensus-questions-stop D3, after Readiness: an open owner
+    # question halts, then an answer the plan does not follow yet. The gate
+    # returns 0 at once for an initiative without the marker.
+    declare -f planner_consensus_questions_gate >/dev/null 2>&1 || return 0
+    rc=0
+    planner_consensus_questions_gate "$initiative_id" "$state_dir" || rc=$?
+    case "$rc" in
+    3)
+      planner_consensus_questions_halt_report "$initiative_id" "$state_dir"
+      return 3
+      ;;
+    4)
+      planner_consensus_questions_unapplied_report "$initiative_id" "$state_dir"
+      return 3
+      ;;
+    esac
     ;;
   specify)
     _source_if_missing planner_specify_gate "${_PLANNER_ROUTER_LIB_DIR}/planner-specify-decisions.sh"
@@ -569,6 +603,20 @@ _planner_specify_first_dispatch() {
   return 0
 }
 
+# _planner_consensus_first_dispatch <initiative_id> — rc 0 when the state log
+# has no `|Consensus|<step>|done|` line: Consensus has never finished, so a
+# retry after a crash still counts as the first dispatch, and a Consensus
+# that finished without the marker is never marked later
+# (planner-consensus-questions-stop D1).
+_planner_consensus_first_dispatch() {
+  local log
+  log=$(planner_state_log "$1") || return 1
+  if [ -f "$log" ] && grep -q '^[^|]*|Consensus|[^|]*|done|' "$log" 2>/dev/null; then
+    return 1
+  fi
+  return 0
+}
+
 # _planner_dispatch_contract_mark <initiative_id> <phase> — before the
 # Specify agent is first dispatched, record that this initiative's Specify
 # runs under the current prompt's contracts: specify-parameters-v1
@@ -580,8 +628,22 @@ _planner_specify_first_dispatch() {
 # them. Every other phase: nothing. A mark function that is not defined is
 # skipped. rc 1 when a marker could not be written (in order: when one fails,
 # the later ones are not tried).
+# Consensus (planner-consensus-questions-stop D1): consensus-questions-v1,
+# only when PLANNER_CONSENSUS_QUESTION_STOP is `true` at the first Consensus
+# dispatch (_planner_consensus_first_dispatch). The flag is read here and
+# nowhere else, so an in-flight initiative never changes behaviour when it
+# flips.
 # `planner_dispatch_gate pre` calls it first.
 _planner_dispatch_contract_mark() {
+  if [ "$2" = "Consensus" ]; then
+    [ "${PLANNER_CONSENSUS_QUESTION_STOP:-false}" = "true" ] || return 0
+    _planner_consensus_first_dispatch "$1" || return 0
+    _source_if_missing planner_consensus_questions_contract_mark "${_PLANNER_ROUTER_LIB_DIR}/planner-consensus-gate.sh"
+    if declare -f planner_consensus_questions_contract_mark >/dev/null 2>&1; then
+      planner_consensus_questions_contract_mark "$1" || return 1
+    fi
+    return 0
+  fi
   [ "$2" = "Specify" ] || return 0
   _planner_specify_first_dispatch "$1" || return 0
   _source_if_missing planner_params_contract_mark "${_PLANNER_ROUTER_LIB_DIR}/planner-specify-params.sh"
