@@ -17,6 +17,22 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## ticket-planner 0.66.0 (2026-11-30) — Open Questions line reading and typing (not wired)
+
+- planner-consensus-questions-stop slice 2. `planner-consensus-gate.sh` gains
+  the `consensus-questions-v1` contract marker
+  (`planner_consensus_questions_contract_initiative` / `_mark`), the typing
+  step `planner_consensus_questions_sync <INIT>` (each top-level item under
+  consensus.md `## Open Questions` becomes `- OPEN_QUESTION: <text> — Answer:
+  PENDING`; bash-owned lines, "nothing to ask" items and prose are left alone;
+  a no-op without the marker) and the reader
+  `planner_consensus_questions_lines <file>` (number, hash, state, plan
+  default, text per question).
+- Read-only for every run: nothing calls these functions yet and no
+  initiative carries the marker, so no planner run changes. The router
+  wiring, the stop before Crosscheck, answers and the describer follow in
+  later slices.
+
 ## 0.164.0 (2026-11-30) — the human-hold parser accepts `consensus-answer:question:<n>`
 
 - planner-consensus-questions-stop slice 1 (next.md Step 21 M5a). `_hh_binding_ok`

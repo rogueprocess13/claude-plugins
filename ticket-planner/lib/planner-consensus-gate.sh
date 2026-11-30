@@ -124,3 +124,306 @@ planner_consensus_halt_report() {
   echo "Consensus:  ${file}"
   echo "Resume:     /ticket-planner resume ${init}"
 }
+
+# ── Open Questions typed by bash (planner-consensus-questions-stop D1/D2) ──────
+#
+# Under the consensus-questions-v1 marker, every top-level list item under
+# consensus.md `## Open Questions` becomes one typed line
+#   - OPEN_QUESTION: <text> — Answer: PENDING
+# so bash can tell an owner question from free text. Slice 2: the functions
+# exist and are tested; nothing calls them yet (the router wiring, the stop,
+# answers and the describer come in later slices).
+#
+#   planner_consensus_questions_contract_initiative <INIT>
+#                                rc 0 when the state log holds the marker
+#   planner_consensus_questions_contract_mark <INIT>
+#                                writes the marker once (idempotent)
+#   planner_consensus_questions_sync <INIT>
+#                                types the section in place. The marker gate
+#                                lives here, not in the caller: an unmarked
+#                                initiative returns 0 and its file is never
+#                                opened for writing. rc 1 when REPOS_ROOT /
+#                                the initiative cannot be resolved or the
+#                                file cannot be written.
+#   planner_consensus_questions_lines <file>
+#                                one line per OPEN_QUESTION, in file order:
+#                                <n>\t<hash8>\t<state>\t<default>\t<text>
+#                                rc 2 when the file is missing. Reads any
+#                                file; it does not look at the marker.
+#
+# Typing rules (D2). The section runs from a `## Open Questions` heading to
+# the next `#` or `##` heading; fenced lines are ignored. A top-level item is
+# a `-`, `*`, `+`, `1.` or `1)` marker at indent 0-3 (spaces) that is not
+# nested in the open item (indent below its content column). Following lines
+# that are indented (sub-bullets included) are its continuation: plain text
+# is joined with a space, a sub-bullet with "; " and its marker dropped. A
+# blank line, a heading, a fence or an unindented line ends the item. An item
+# is left untouched when it already starts `OPEN_QUESTION:` (only a ` - Answer:`
+# delimiter is rewritten to ` — Answer:`), when any of its lines holds
+# `CITED_ARTIFACT:` or `TESTDATA_CONFIRM:`, or when it only says there is
+# nothing to ask (after dropping markdown and punctuation: `none`, `n/a`,
+# `no [open|operator] question[s]`, or a start `none for the operator`).
+# Prose lines that are not list items are never touched.
+#
+# Line state (D2/D4): `pending` (answer PENDING, blank, missing, or failing
+# the answer rules: `keep` with no plan default, over 500 characters, or
+# holding `|`, CR, `Answer:`, `Applied:`, `CITED_ARTIFACT:`,
+# `TESTDATA_CONFIRM:`), `kept`, `changed` (owner text, no Applied mark) or
+# `applied` (owner text followed by ` — Applied:`). A trailing
+# `(round N, <role>)` is dropped before the answer is judged. hash8 is the
+# first 8 hex of sha256 over the text before `Plan default:`, whitespace
+# collapsed and trimmed, so rewording the default never makes an answer stale.
+
+PLANNER_CONSENSUS_QUESTIONS_CONTRACT="consensus-questions-v1"
+PLANNER_CONSENSUS_QUESTIONS_ANSWER_MAX=500
+
+planner_consensus_questions_contract_initiative() {
+  local log
+  log=$(planner_state_log "$1" 2>/dev/null) || return 1
+  [ -f "$log" ] || return 1
+  grep -q "^[^|]*|META|contract|start|${PLANNER_CONSENSUS_QUESTIONS_CONTRACT}\$" "$log" 2>/dev/null
+}
+
+planner_consensus_questions_contract_mark() {
+  local init="$1"
+  planner_consensus_questions_contract_initiative "$init" && return 0
+  planner_state_write "$init" META contract start "$PLANNER_CONSENSUS_QUESTIONS_CONTRACT"
+}
+
+# The section scanner every reader shares. mode=type writes the typed file to
+# `out` and prints the number of rewritten items; mode=read prints the
+# content (after the list marker, CR dropped) of each OPEN_QUESTION item;
+# mode=filtered prints each item dropped as "nothing to ask" (the offline
+# count, D8.1).
+# Usage: _planner_cq_awk <type|read|filtered> <file> [<out>]
+_planner_cq_awk() {
+  LC_ALL=C awk -v mode="$1" -v out="${3:-}" '
+    function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
+    # Width of a list marker plus its following blanks at the start of t, else 0.
+    function marker(t) {
+      if (match(t, /^[-*+][ \t]+/)) return RLENGTH
+      if (match(t, /^[0-9]+[.)][ \t]+/)) return RLENGTH
+      return 0
+    }
+    function nothing(t,   s) {
+      s = tolower(t)
+      gsub(/[*_`]/, "", s)
+      gsub(/[^a-z0-9\/ ]/, " ", s)
+      gsub(/ +/, " ", s)
+      s = trim(s)
+      return s == "none" || s == "n/a" || s ~ /^no (open |operator )?questions?$/ || s ~ /^none for the operator/
+    }
+    function flush(   j, c, p, q) {
+      if (!open) return
+      open = 0
+      if (iall ~ /CITED_ARTIFACT:/ || iall ~ /TESTDATA_CONFIRM:/) return
+      if (itext ~ /^OPEN_QUESTION:/) {
+        if (mode == "read") { print itext; return }
+        c = outl[is]
+        if (index(c, " — Answer:") == 0 && (p = index(c, " - Answer:")) > 0) {
+          outl[is] = substr(c, 1, p - 1) " — Answer:" substr(c, p + 10)
+          changed++
+        }
+        return
+      }
+      if (nothing(itext)) { if (mode == "filtered") print itext; return }
+      if (mode != "type") return
+      q = itext
+      gsub(/\|/, "", q); gsub(/\r/, "", q); gsub(/Answer:/, "", q)
+      gsub(/[ \t]+/, " ", q)
+      q = trim(q)
+      if (q == "") return
+      outl[is] = "- OPEN_QUESTION: " q " — Answer: PENDING" icr
+      for (j = is + 1; j <= ie; j++) drop[j] = 1
+      changed++
+    }
+    { line[NR] = $0 }
+    END {
+      for (i = 1; i <= NR; i++) {
+        outl[i] = line[i]
+        raw = line[i]; cr = ""
+        if (raw ~ /\r$/) { cr = "\r"; raw = substr(raw, 1, length(raw) - 1) }
+        if (raw ~ /^[ \t]*(```|~~~)/) { flush(); fence = !fence; continue }
+        if (fence) continue
+        if (raw ~ /^##?[ \t]/ || raw ~ /^##?$/) {
+          flush()
+          h = raw; sub(/^#+/, "", h)
+          insec = (raw ~ /^##[ \t]/ && tolower(trim(h)) == "open questions")
+          continue
+        }
+        if (!insec) continue
+        if (raw ~ /^[ \t]*$/) { flush(); continue }
+        match(raw, /^[ \t]*/); lead = RLENGTH
+        t = substr(raw, lead + 1)
+        mk = marker(t)
+        hastab = (index(substr(raw, 1, lead), "\t") > 0)
+        if (mk > 0 && !hastab && lead <= 3 && (!open || lead < ccol)) {
+          flush()
+          open = 1; is = i; ie = i; icr = cr; ccol = lead + mk
+          itext = trim(substr(t, mk + 1)); iall = raw
+          continue
+        }
+        if (open && lead > 0) {
+          ie = i; iall = iall "\n" raw
+          if (mk > 0) itext = itext "; " trim(substr(t, mk + 1))
+          else itext = itext " " trim(t)
+          continue
+        }
+        flush()
+      }
+      flush()
+      if (mode != "type") exit
+      for (i = 1; i <= NR; i++) if (!(i in drop)) print outl[i] > out
+      close(out)
+      print changed + 0
+    }
+  ' "$2"
+}
+
+# planner_consensus_questions_sync <INIT> — see the block comment above.
+planner_consensus_questions_sync() {
+  local init="$1" dir file tmp n
+  [ -n "${REPOS_ROOT:-}" ] || {
+    echo "ERROR: REPOS_ROOT is not set — refusing to guess (#459)" >&2
+    return 1
+  }
+  dir=$(planner_initiative_dir "$init") || return 1
+  planner_consensus_questions_contract_initiative "$init" || return 0
+  file="${dir}/artifacts/consensus.md"
+  [ -f "$file" ] || return 0
+  tmp="${file}.tmp.$$"
+  # cp -p keeps the mode; u+w so a read-only consensus.md (a copied
+  # rehearsal artifact) can still be typed through the tmp file.
+  if ! cp -p "$file" "$tmp" || ! chmod u+w "$tmp" ||
+    ! n=$(_planner_cq_awk type "$file" "$tmp"); then
+    rm -f "$tmp"
+    echo "planner_consensus_questions_sync: could not write ${file}" >&2
+    return 1
+  fi
+  if [ "${n:-0}" = 0 ]; then
+    rm -f "$tmp"
+    return 0
+  fi
+  mv -f "$tmp" "$file" || {
+    rm -f "$tmp"
+    echo "planner_consensus_questions_sync: could not write ${file}" >&2
+    return 1
+  }
+}
+
+_planner_cq_sha8() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    printf '%s' "$1" | sha256sum | cut -c1-8
+  else
+    printf '%s' "$1" | shasum -a 256 | cut -c1-8
+  fi
+}
+
+# _planner_cq_squash <s> — whitespace runs collapsed to one space, trimmed.
+_planner_cq_squash() {
+  local s="$1"
+  s="${s//$'\t'/ }"
+  while [[ "$s" == *"  "* ]]; do s="${s//  / }"; done
+  s="${s#"${s%%[![:space:]]*}"}"
+  s="${s%"${s##*[![:space:]]}"}"
+  printf '%s' "$s"
+}
+
+# _planner_cq_answer_state <answer|-> <applied 0|1> <default> — prints the D2
+# state. "-" is a missing answer (no delimiter on the line).
+_planner_cq_answer_state() {
+  local ans="$1" applied="$2" def="$3" v lv bare
+  if [ "$ans" = "-" ] || [ -z "$ans" ] || [ "${ans^^}" = PENDING ]; then
+    echo pending
+    return 0
+  fi
+  v="$ans"
+  if [[ "$v" =~ ^(.*[^[:space:]])[[:space:]]*\(round\ [0-9]+,\ [^\)]*\)$ ]]; then
+    v="${BASH_REMATCH[1]}"
+  fi
+  lv="${v,,}"
+  lv="${lv%.}"
+  lv=$(_planner_cq_squash "$lv")
+  if [ "$lv" = keep ]; then
+    if [ -n "$def" ]; then echo kept; else echo pending; fi
+    return 0
+  fi
+  case "$v" in
+  *'|'* | *$'\r'* | *Answer:* | *Applied:* | *CITED_ARTIFACT:* | *TESTDATA_CONFIRM:*)
+    echo pending
+    return 0
+    ;;
+  esac
+  # Characters, not bytes: drop UTF-8 continuation bytes before counting.
+  bare="${v//[$'\x80'-$'\xbf']/}"
+  if [ "${#bare}" -gt "$PLANNER_CONSENSUS_QUESTIONS_ANSWER_MAX" ]; then
+    echo pending
+    return 0
+  fi
+  if [ "$applied" = 1 ]; then echo applied; else echo changed; fi
+}
+
+# _planner_cq_cut <s> <delim1> <delim2> — prints the earliest-delimiter split
+# as "<pos>" (byte offset of the delimiter, -1 when neither is present).
+_planner_cq_cut() {
+  local s="$1" a b pa=-1 pb=-1
+  a="${s%%"$2"*}"
+  b="${s%%"$3"*}"
+  [ "$a" = "$s" ] || pa=${#a}
+  [ "$b" = "$s" ] || pb=${#b}
+  if [ "$pa" -lt 0 ]; then
+    echo "$pb"
+  elif [ "$pb" -lt 0 ] || [ "$pa" -le "$pb" ]; then
+    echo "$pa"
+  else
+    echo "$pb"
+  fi
+}
+
+# planner_consensus_questions_lines <file> — see the block comment above.
+planner_consensus_questions_lines() {
+  local file="$1" LC_ALL=C
+  [ -f "$file" ] || return 2
+  local content body q ans applied p rest low pre text def paren n=0 state hash
+  while IFS= read -r content; do
+    body="${content#OPEN_QUESTION:}"
+    ans="-" applied=0
+    p=$(_planner_cq_cut "$body" " — Answer:" " - Answer:")
+    if [ "$p" -ge 0 ]; then
+      q="${body:0:p}"
+      rest="${body:p}"
+      rest="${rest#" — Answer:"}"
+      rest="${rest#" - Answer:"}"
+      p=$(_planner_cq_cut "$rest" " — Applied:" " - Applied:")
+      if [ "$p" -ge 0 ]; then
+        applied=1
+        rest="${rest:0:p}"
+      fi
+      ans=$(_planner_cq_squash "$rest")
+    else
+      q="$body"
+    fi
+    low="${q,,}"
+    pre="${low%%plan default:*}"
+    text="$q" def="" paren=0
+    if [ "$pre" != "$low" ]; then
+      text="${q:0:${#pre}}"
+      def="${q:${#pre}+13}"
+      # Markdown around the label: **Plan default:** / (Plan default: …)
+      while [[ "$text" =~ [[:space:]\*\(]$ ]]; do
+        [ "${text: -1}" = "(" ] && paren=1
+        text="${text%?}"
+      done
+      def="${def#\*\*}"
+      def=$(_planner_cq_squash "$def")
+      if [ "$paren" = 1 ]; then def="${def%)}"; fi
+      def=$(_planner_cq_squash "$def")
+    fi
+    text=$(_planner_cq_squash "$text")
+    n=$((n + 1))
+    state=$(_planner_cq_answer_state "$ans" "$applied" "$def")
+    hash=$(_planner_cq_sha8 "$text")
+    printf '%s\t%s\t%s\t%s\t%s\n' "$n" "$hash" "$state" "$def" "$text"
+  done < <(_planner_cq_awk read "$file")
+  return 0
+}
