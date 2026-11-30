@@ -2301,8 +2301,14 @@ X0 review).
          measurable halts were this.
        - Cost: 61–64 spawns against the 48 ceiling, because a blocker edit rescans every dependent.
        - The negative run is invalid: sign-in-api also states F1's fact.
-       Next (user decides): fix the demotion bug; cut the rescan cascade; pick a single-source
-       negative; replay with a $45 driver cap.
+       **Fixed 2026-11-29:** demotion bug (#862, planner 0.64.1); rescan only when a blocker edit can
+       change the verdict (#863, planner 0.65.0). Negative redesigned to a single-source fact and the
+       pass bar changed to "every sourced finding" (in the change's tasks.md and `replay-0b/setup.sh`).
+       **Decision 2026-11-30: no further replay; flag stays off.** Staged replays are stochastic and kept
+       turning up patch targets. Evidence comes instead from turning `DOR_SEMANTIC_BLOCKER_CONTEXT=true` on
+       in the next real planner run (M5 onward): watch halts on sourced `UNSTATED_DEPENDENCY`, `- Source:`
+       lines, and spawn count against the same run without the flag. Flip the default on that evidence.
+       The replay kit stays in `replay-0b/` if it is ever needed.
     1. **M5** (decision checkpoint). Strongest X1 evidence: 37 of 38 planner-settled decisions went
        into tickets with no flag (X0: 20 of 32). Flag off by default; tested without a live run.
     2. **M7 offline step**, alongside M5: runs on historical planner output (iters 11/12/13/15 and the
