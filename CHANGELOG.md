@@ -17,6 +17,27 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## ticket-planner 0.67.0 (2026-11-30) — Owner questions stop the run before Crosscheck (behind a flag, default off)
+
+- planner-consensus-questions-stop slice 3. With
+  `PLANNER_CONSENSUS_QUESTION_STOP=true` at an initiative's first Consensus
+  dispatch, `planner_dispatch_gate pre … Consensus` writes
+  `META|contract|start|consensus-questions-v1` once. The flag is read only
+  there, so an initiative whose Consensus already finished never gets the
+  marker. New `fleet-controller/features.json` entry.
+- Under the marker, `_planner_dispatch_consensus_facts` (after Consensus and
+  again before Crosscheck) types consensus.md's Open Questions, and the
+  `consensus` gate before Crosscheck, after the Readiness check, halts (rc 3)
+  when a question is still pending (`planner_consensus_questions_halt_report`:
+  number, text, plan default or "no plan default stated", file, the exact
+  edit, the `consensus-answer:question:<n>` binding) or when an owner answer
+  differs from the plan and is not marked applied
+  (`planner_consensus_questions_unapplied_report`).
+- Without the marker nothing changes: consensus.md, the state log and every
+  existing halt golden are byte-identical. New halt goldens
+  `consensus-question` and `consensus-unapplied`. The `--answers` intake for
+  the binding and the stop describer's blocks follow in later slices.
+
 ## ticket-planner 0.66.0 (2026-11-30) — Open Questions line reading and typing (not wired)
 
 - planner-consensus-questions-stop slice 2. `planner-consensus-gate.sh` gains

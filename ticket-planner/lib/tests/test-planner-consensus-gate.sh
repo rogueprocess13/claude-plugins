@@ -441,6 +441,221 @@ after=$(planner_crosscheck_consensus_propagation "$CONS" "$PSPECS" 2>&1)
 [ -z "$before" ] && [ "$after" = "$before" ] && pass "answer with 'accepted' and two slugs: no new propagation finding" ||
   fail "answer with 'accepted' and two slugs: no new propagation finding" "before='$before' after='$after'"
 
+echo "--- open questions: marker at the first Consensus dispatch (D1) ---"
+
+# phases_done <phase...> — a start and done line per phase, in order.
+phases_done() {
+  local ph
+  for ph in "$@"; do
+    planner_state_write "$INIT" "$ph" run start fixture
+    planner_state_write "$INIT" "$ph" run done fixture
+  done
+}
+# cq_marks — the consensus-questions-v1 marker count in INIT's state log.
+cq_marks() { grep -c '|META|contract|start|consensus-questions-v1$' "$(planner_state_log "$INIT")" || true; }
+# pre_in_shell <phase> [VAR=value...] — planner_dispatch_gate pre in a fresh
+# bash with only the given variables added (the dispatch loop runs every
+# step in its own process). Sets RC, OUT.
+pre_in_shell() {
+  local phase="$1"
+  shift
+  RC=0
+  OUT=$(env -u PLANNER_CONSENSUS_QUESTION_STOP "$@" bash -c 'set -euo pipefail
+    source "$1/planner-state.sh"; source "$1/planner-router.sh"
+    planner_dispatch_gate pre "$2" "$3" "$(planner_initiative_dir "$2")"' _ "$LIB_DIR" "$INIT" "$phase" 2>&1) || RC=$?
+}
+
+fresh
+phases_done Appraisal Discovery Architecture Specify Review
+pre_in_shell Consensus PLANNER_CONSENSUS_QUESTION_STOP=true
+[ "$RC" = 0 ] && [ "$(cq_marks)" = 1 ] && [ -z "$OUT" ] && ! grep -q '|Consensus|' "$(planner_state_log "$INIT")" &&
+  pass "flag on: pre Consensus writes the marker once, before any Consensus line" ||
+  fail "flag on: marker" "rc=$RC marks=$(cq_marks) out='$OUT'"
+planner_state_write "$INIT" Consensus run start fixture
+pre_in_shell Consensus PLANNER_CONSENSUS_QUESTION_STOP=true
+[ "$RC" = 0 ] && [ "$(cq_marks)" = 1 ] &&
+  pass "flag on: a retry after a crashed Consensus writes no second marker" ||
+  fail "flag on: retry" "rc=$RC marks=$(cq_marks)"
+
+fresh
+phases_done Appraisal Discovery Architecture Specify Review
+pre_in_shell Consensus
+[ "$RC" = 0 ] && [ "$(cq_marks)" = 0 ] && ! grep -v 'test-data-source-v1$' "$(planner_state_log "$INIT")" | grep -q '|META|contract|' &&
+  pass "flag unset: pre Consensus writes no META|contract line" ||
+  fail "flag unset" "rc=$RC marks=$(cq_marks)"
+for v in false 1 TRUE yes; do
+  pre_in_shell Consensus "PLANNER_CONSENSUS_QUESTION_STOP=$v"
+done
+[ "$(cq_marks)" = 0 ] && pass "only the value 'true' turns the flag on" || fail "flag values" "marks=$(cq_marks)"
+pre_in_shell Review PLANNER_CONSENSUS_QUESTION_STOP=true
+[ "$(cq_marks)" = 0 ] && pass "flag on: another phase writes no marker" || fail "other phase" "marks=$(cq_marks)"
+
+# Flag turned on after Consensus finished: no marker, no typing, no stop.
+fresh
+phases_done Appraisal Discovery Architecture Specify Review Consensus
+printf '# Consensus\n\n## Readiness\nready-for-spec\n\n## Open Questions\n\n- Should the export include drafts? Plan default: no.\n' >"$CONS"
+sha0=$(sha256sum "$CONS" | cut -c1-64)
+pre_in_shell Consensus PLANNER_CONSENSUS_QUESTION_STOP=true
+rc1=$RC
+pre_in_shell Crosscheck PLANNER_CONSENSUS_QUESTION_STOP=true
+[ "$rc1" = 0 ] && [ "$RC" = 0 ] && [ "$(cq_marks)" = 0 ] && [ -z "$OUT" ] &&
+  [ "$(sha256sum "$CONS" | cut -c1-64)" = "$sha0" ] &&
+  pass "flag on after Consensus finished: no marker, consensus.md untouched, Crosscheck proceeds" ||
+  fail "flag on mid-run" "rc=$rc1/$RC marks=$(cq_marks) out='$OUT'"
+
+# A failed mark is the router's error, naming this contract.
+fresh
+phases_done Appraisal Discovery Architecture Specify Review
+RC=0
+ERR=$(
+  export PLANNER_CONSENSUS_QUESTION_STOP=true
+  planner_consensus_questions_contract_mark() { return 1; }
+  planner_dispatch_gate pre "$INIT" Consensus "$IDIR" 2>&1 >/dev/null
+) || RC=$?
+[ "$RC" = 1 ] && grep -qF "consensus-questions contracts" <<<"$ERR" &&
+  pass "a failed consensus-questions mark: rc 1, the error names the contract" ||
+  fail "failed mark" "rc=$RC err='$ERR'"
+
+echo "--- open questions: the stop before Crosscheck (D3) ---"
+
+# cq_init <readiness> — a marked initiative, Consensus done, consensus.md
+# with the given Readiness and the Open Questions lines on stdin.
+cq_init() {
+  fresh
+  planner_consensus_questions_contract_mark "$INIT"
+  phases_done Appraisal Discovery Architecture Specify Review Consensus
+  {
+    printf '# Consensus\n\n## Readiness\n%s\n\n## Open Questions\n\n' "$1"
+    cat
+  } >"$CONS"
+}
+# gate <gate> <phase> — planner_dispatch_gate in a subshell; sets RC OUT ERR.
+gate() {
+  RC=0
+  (planner_dispatch_gate "$1" "$INIT" "$2" "$IDIR") >"${WORK}/cq.out" 2>"${WORK}/cq.err" || RC=$?
+  OUT=$(cat "${WORK}/cq.out")
+  ERR=$(cat "${WORK}/cq.err")
+}
+log_lines() { wc -l <"$(planner_state_log "$INIT")"; }
+
+cq_init ready-for-spec <<'CQ'
+- OPEN_QUESTION: May an article be published under the last sign-in? Plan default: yes. — Answer: PENDING
+CQ
+n0=$(log_lines)
+gate pre Crosscheck
+[ "$RC" = 3 ] && grep -qF "Consensus left 1 question(s) for the owner open" <<<"$OUT" &&
+  grep -qF "Question 1: May an article be published under the last sign-in?" <<<"$OUT" &&
+  grep -qF "Plan default:  yes." <<<"$OUT" && grep -qF "$CONS" <<<"$OUT" &&
+  grep -qF '"— Answer: keep"' <<<"$OUT" && grep -qF '"— Answer: <your answer>"' <<<"$OUT" &&
+  grep -qF -- "--answers" <<<"$OUT" && grep -qF "consensus-answer:question:1" <<<"$OUT" &&
+  grep -qF "Nothing was created in Linear" <<<"$OUT" &&
+  pass "one pending line: pre Crosscheck prints the questions report, rc 3" ||
+  fail "pending halts" "rc=$RC out='$OUT' err='$ERR'"
+[ "$(log_lines)" = "$n0" ] && ! grep -q '|Crosscheck|\||EpicGen|' "$(planner_state_log "$INIT")" &&
+  pass "the questions halt writes no state-log line and nothing toward Linear" ||
+  fail "halt side effects" "$(tail -3 "$(planner_state_log "$INIT")")"
+
+cq_init ready-for-spec <<'CQ'
+- Which role may download the export?
+CQ
+gate pre Crosscheck
+[ "$RC" = 3 ] && grep -qF "Plan default:  no plan default stated" <<<"$OUT" &&
+  ! grep -qF '"— Answer: keep"' <<<"$OUT" && grep -qF 'OPEN_QUESTION: Which role may download the export? — Answer: PENDING' "$CONS" &&
+  pass "an untyped bullet is typed by pre and halts; no default: no 'keep' edit offered" ||
+  fail "untyped bullet halts" "rc=$RC out='$OUT'"
+
+cq_init "blocked — R1 needs a decision." <<'CQ'
+- OPEN_QUESTION: May an article be published under the last sign-in? Plan default: yes. — Answer: PENDING
+CQ
+gate pre Crosscheck
+[ "$RC" = 3 ] && grep -qF "Readiness: blocked" <<<"$OUT" && ! grep -qF "Question 1" <<<"$OUT" &&
+  pass "Readiness blocked wins over a pending question" ||
+  fail "readiness wins" "rc=$RC out='$OUT'"
+
+cq_init ready-for-spec <<'CQ'
+- OPEN_QUESTION: May an article be published under the last sign-in? Plan default: yes. — Answer: keep (round 1, client)
+- OPEN_QUESTION: Which secret policy applies in production? — Answer: rotate every 30 days (round 1, client)
+CQ
+gate pre Crosscheck
+[ "$RC" = 3 ] && grep -qF "The owner's answer to question 2 differs from the plan." <<<"$OUT" &&
+  grep -qF "Applied: <what changed>" <<<"$OUT" && grep -qF '"applied" through --answers' <<<"$OUT" &&
+  ! grep -qF "question 1 differs" <<<"$OUT" && ! grep -qF "question(s) for the owner open" <<<"$OUT" &&
+  pass "question 2 changed: the unapplied report names question 2, rc 3" ||
+  fail "changed halts" "rc=$RC out='$OUT'"
+
+cq_init ready-for-spec <<'CQ'
+- OPEN_QUESTION: May an article be published under the last sign-in? Plan default: yes. — Answer: PENDING
+- OPEN_QUESTION: Which secret policy applies in production? — Answer: rotate every 30 days (round 1, client)
+CQ
+gate consensus Crosscheck
+[ "$RC" = 3 ] && grep -qF "question(s) for the owner open" <<<"$OUT" && ! grep -qF "differs from the plan" <<<"$OUT" &&
+  pass "pending and changed together: the questions report comes first" ||
+  fail "pending before changed" "rc=$RC out='$OUT'"
+
+cq_init ready-for-spec <<'CQ'
+- OPEN_QUESTION: May an article be published under the last sign-in? Plan default: yes. — Answer: keep (round 1, client)
+- OPEN_QUESTION: Which secret policy applies in production? — Answer: rotate every 30 days (round 1, client) — Applied: round 2, operator
+CQ
+n0=$(log_lines)
+gate pre Crosscheck
+[ "$RC" = 0 ] && [ -z "$OUT" ] && [ -z "$ERR" ] &&
+  pass "every line kept or applied: pre Crosscheck proceeds silently" ||
+  fail "all answered proceeds" "rc=$RC out='$OUT' err='$ERR'"
+gate consensus Crosscheck
+[ "$RC" = 0 ] && [ "$(log_lines)" = "$n0" ] && pass "the consensus gate itself writes no state-log line" ||
+  fail "gate log lines" "rc=$RC lines $n0 -> $(log_lines)"
+
+cq_init ready-for-spec <<'CQ'
+- OPEN_QUESTION: May an article be published under the last sign-in? Plan default: yes. — Answer: PENDING
+CQ
+rm -f "$CONS"
+gate consensus Crosscheck
+[ "$RC" = 0 ] && [ -z "$OUT" ] && pass "marked, no consensus.md: proceeds" || fail "no consensus.md" "rc=$RC out='$OUT'"
+cq_init ready-for-spec </dev/null
+gate consensus Crosscheck
+[ "$RC" = 0 ] && [ -z "$OUT" ] && pass "marked, no OPEN_QUESTION line: proceeds" || fail "no questions" "rc=$RC out='$OUT'"
+other_ok=1
+for ph in Review Consensus EpicGen; do
+  cq_init ready-for-spec <<'CQ'
+- OPEN_QUESTION: Which secret policy applies in production? — Answer: PENDING
+CQ
+  gate consensus "$ph"
+  [ "$RC" = 0 ] || other_ok=0
+done
+[ "$other_ok" = 1 ] && pass "the stop runs only at Crosscheck" || fail "stop at other phases" "rc=$RC at $ph"
+
+echo "--- open questions: an unmarked initiative is unchanged (D1) ---"
+
+fresh
+phases_done Appraisal Discovery Architecture Specify Review Consensus
+cat >"$CONS" <<'CQ'
+# Consensus
+
+## Readiness
+ready-for-spec
+
+## Open Questions
+
+- May an article be published under the last sign-in? Plan default: yes.
+* Which secret policy applies in production?
+1. Should the calculator guide text move to later work?
+CQ
+sha0=$(sha256sum "$CONS" | cut -c1-64)
+gate post Consensus
+rc_post=$RC
+sha1=$(sha256sum "$CONS" | cut -c1-64)
+gate pre Crosscheck
+rc_pre=$RC
+sha2=$(sha256sum "$CONS" | cut -c1-64)
+[ "$rc_post" = 0 ] && [ "$rc_pre" = 0 ] && [ -z "$OUT" ] && [ "$sha1" = "$sha0" ] && [ "$sha2" = "$sha0" ] &&
+  pass "unmarked: consensus.md sha unchanged after post and pre, Crosscheck proceeds" ||
+  fail "unmarked unchanged" "rc=$rc_post/$rc_pre out='$OUT' post=$sha1 pre=$sha2 want=$sha0"
+n0=$(log_lines)
+gate consensus Crosscheck
+[ "$RC" = 0 ] && [ "$(log_lines)" = "$n0" ] && [ "$(cq_marks)" = 0 ] &&
+  pass "unmarked: the gate writes no state-log line" ||
+  fail "unmarked gate log" "rc=$RC lines $n0 -> $(log_lines)"
+
 echo ""
 echo "=== Results: ${PASS} passed, ${FAIL} failed ==="
 [ "$FAIL" -eq 0 ]

@@ -130,9 +130,12 @@ planner_consensus_halt_report() {
 # Under the consensus-questions-v1 marker, every top-level list item under
 # consensus.md `## Open Questions` becomes one typed line
 #   - OPEN_QUESTION: <text> — Answer: PENDING
-# so bash can tell an owner question from free text. Slice 2: the functions
-# exist and are tested; nothing calls them yet (the router wiring, the stop,
-# answers and the describer come in later slices).
+# so bash can tell an owner question from free text. The router writes the
+# marker at the first Consensus dispatch when PLANNER_CONSENSUS_QUESTION_STOP
+# is true (_planner_dispatch_contract_mark), runs the sync after Consensus
+# and before Crosscheck (_planner_dispatch_consensus_facts), and stops before
+# Crosscheck through planner_consensus_questions_gate (below). Answers and
+# the describer come in later slices.
 #
 #   planner_consensus_questions_contract_initiative <INIT>
 #                                rc 0 when the state log holds the marker
@@ -425,5 +428,104 @@ planner_consensus_questions_lines() {
     hash=$(_planner_cq_sha8 "$text")
     printf '%s\t%s\t%s\t%s\t%s\n' "$n" "$hash" "$state" "$def" "$text"
   done < <(_planner_cq_awk read "$file")
+  return 0
+}
+
+# ── The stop before Crosscheck (planner-consensus-questions-stop D3) ──────────
+#
+#   planner_consensus_questions_gate <INIT> <STATE_DIR>
+#                                rc 0 proceed, 3 a line is `pending`, 4 none
+#                                is pending and a line is `changed`. Prints
+#                                nothing and writes nothing. An unmarked
+#                                initiative, or one with no consensus.md,
+#                                proceeds without the file being read.
+#   planner_consensus_questions_halt_report <INIT> <STATE_DIR>
+#                                the pending-question report (stdout)
+#   planner_consensus_questions_unapplied_report <INIT> <STATE_DIR>
+#                                the changed-answer report (stdout)
+#
+# The router's `consensus` case runs the gate after the Readiness check, so a
+# blocked plan is fixed before questions about it are asked.
+
+planner_consensus_questions_gate() {
+  local init="$1" state_dir="$2" lines
+  planner_consensus_questions_contract_initiative "$init" || return 0
+  [ -f "${state_dir}/artifacts/consensus.md" ] || return 0
+  lines=$(planner_consensus_questions_lines "${state_dir}/artifacts/consensus.md") || return 0
+  [ -n "$lines" ] || return 0
+  if awk -F'\t' '$3 == "pending" { f = 1 } END { exit !f }' <<<"$lines"; then
+    return 3
+  fi
+  if awk -F'\t' '$3 == "changed" { f = 1 } END { exit !f }' <<<"$lines"; then
+    return 4
+  fi
+  return 0
+}
+
+# _planner_cq_rows <file> <state> — "<n>\t<default>\t<text>" per line in that
+# state. awk, not `IFS=$'\t' read`: an empty default would collapse.
+_planner_cq_rows() {
+  planner_consensus_questions_lines "$1" 2>/dev/null |
+    awk -F'\t' -v s="$2" '$3 == s { printf "%s\t%s\t%s\n", $1, $4, $5 }'
+}
+
+planner_consensus_questions_halt_report() {
+  local init="$1" state_dir="$2" file rows count row n def text
+  file="${state_dir}/artifacts/consensus.md"
+  rows=$(_planner_cq_rows "$file" pending)
+  count=$(grep -c . <<<"$rows" || true)
+  echo "Consensus left ${count} question(s) for the owner open — the run stops before Crosscheck."
+  echo ""
+  while IFS= read -r row; do
+    [ -n "$row" ] || continue
+    n="${row%%$'\t'*}"
+    row="${row#*$'\t'}"
+    def="${row%%$'\t'*}"
+    text="${row#*$'\t'}"
+    echo "Question ${n}: ${text}"
+    if [ -n "$def" ]; then
+      echo "  Plan default:  ${def}"
+      echo "  Edit:          in ${file}, end its OPEN_QUESTION line with"
+      echo "                 \"— Answer: keep\" (keeps the plan default) or \"— Answer: <your answer>\""
+    else
+      echo "  Plan default:  no plan default stated"
+      echo "  Edit:          in ${file}, end its OPEN_QUESTION line with"
+      echo "                 \"— Answer: <your answer>\""
+    fi
+    echo "  Or --answers:  binding consensus-answer:question:${n}"
+    echo ""
+  done <<<"$rows"
+  echo "An answer is one line of at most ${PLANNER_CONSENSUS_QUESTIONS_ANSWER_MAX} characters, with no '|',"
+  echo "'Answer:' or 'Applied:' in it. Nothing was created in Linear."
+  echo ""
+  echo "Answer:     bash lib/planner-stop-describe.sh ${init}, then /ticket-planner resume ${init} --answers <file>"
+  echo "            (or edit the lines in consensus.md by hand, then /ticket-planner resume ${init})"
+  echo "Consensus:  ${file}"
+  return 0
+}
+
+planner_consensus_questions_unapplied_report() {
+  local init="$1" state_dir="$2" file rows row n text
+  file="${state_dir}/artifacts/consensus.md"
+  rows=$(_planner_cq_rows "$file" changed)
+  echo "An owner answer differs from the plan — the run stops before Crosscheck."
+  echo ""
+  while IFS= read -r row; do
+    [ -n "$row" ] || continue
+    n="${row%%$'\t'*}"
+    text="${row##*$'\t'}"
+    echo "The owner's answer to question ${n} differs from the plan. Change proposal.md and the specs to"
+    echo "follow it, then mark it applied: append \" — Applied: <what changed>\" to the line, or answer"
+    echo "\"applied\" through --answers (binding consensus-answer:question:${n})."
+    echo "  Question ${n}: ${text}"
+    echo ""
+  done <<<"$rows"
+  echo "Nothing was created in Linear."
+  echo ""
+  echo "Answer:     bash lib/planner-stop-describe.sh ${init}, then /ticket-planner resume ${init} --answers <file>"
+  echo "            (or append the Applied mark in consensus.md by hand, then /ticket-planner resume ${init})"
+  echo "Consensus:  ${file}"
+  echo "Proposal:   ${state_dir}/artifacts/proposal.md"
+  echo "Specs:      ${state_dir}/artifacts/specs/"
   return 0
 }

@@ -89,6 +89,12 @@ for pair in $HALT_FIXTURE_REASONS; do
     fail "${name}: halt output matches its golden" "differs in${drift} — diff ${WORK}/run/${name}.* ${GOLDEN_DIR}/"
   fi
 
+  # planner-consensus-questions-stop: the halts exist (slice 3), the
+  # describer blocks come in slice 5, whose task 5.2 removes this skip.
+  case "$name" in
+  consensus-question | consensus-unapplied) continue ;;
+  esac
+
   got=$(reason_of "$INIT")
   if [ "$got" = "$expected" ]; then
     pass "${name}: describer names ${expected}"

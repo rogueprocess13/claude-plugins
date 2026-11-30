@@ -782,6 +782,18 @@
       "recommend": "off",
       "why": "The match is a pattern over criterion text; in the dispatch rehearsal none of its 5 blocks was a real data gap. Real data needs are still checked through Verification Notes, test-data synthesis and Refinement's strict test-data checks.",
       "docs": "ticket-planner/docs/test-data-source.md"
+    },
+    {
+      "name": "PLANNER_CONSENSUS_QUESTION_STOP",
+      "plugin": "ticket-planner",
+      "default": "false",
+      "on_value": "true",
+      "category": "feature",
+      "summary": "An initiative whose Consensus is first dispatched with this on types consensus.md's Open Questions and stops before Crosscheck until each is answered, and until a changed answer is applied to the plan.",
+      "requires": [],
+      "recommend": "situational",
+      "why": "Owner questions Consensus writes reach the owner instead of being skipped. Read once, at the first Consensus dispatch, so an initiative already past it never changes. Turn on for runs that collect evidence on question quality; the default flips only on that evidence.",
+      "docs": "ticket-planner/docs/ticket-planner.md"
     }
   ]
 }

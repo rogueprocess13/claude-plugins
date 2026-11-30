@@ -1,0 +1,14 @@
+An owner answer differs from the plan — the run stops before Crosscheck.
+
+The owner's answer to question 2 differs from the plan. Change proposal.md and the specs to
+follow it, then mark it applied: append " — Applied: <what changed>" to the line, or answer
+"applied" through --answers (binding consensus-answer:question:2).
+  Question 2: Which role may download the export?
+
+Nothing was created in Linear.
+
+Answer:     bash lib/planner-stop-describe.sh INIT-1700000000-4242, then /ticket-planner resume INIT-1700000000-4242 --answers <file>
+            (or append the Applied mark in consensus.md by hand, then /ticket-planner resume INIT-1700000000-4242)
+Consensus:  <REPOS_ROOT>/.ticket-auto/initiatives/INIT-1700000000-4242/artifacts/consensus.md
+Proposal:   <REPOS_ROOT>/.ticket-auto/initiatives/INIT-1700000000-4242/artifacts/proposal.md
+Specs:      <REPOS_ROOT>/.ticket-auto/initiatives/INIT-1700000000-4242/artifacts/specs/
