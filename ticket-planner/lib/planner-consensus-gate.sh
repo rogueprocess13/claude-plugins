@@ -134,8 +134,8 @@ planner_consensus_halt_report() {
 # marker at the first Consensus dispatch when PLANNER_CONSENSUS_QUESTION_STOP
 # is true (_planner_dispatch_contract_mark), runs the sync after Consensus
 # and before Crosscheck (_planner_dispatch_consensus_facts), and stops before
-# Crosscheck through planner_consensus_questions_gate (below). Answers and
-# the describer come in later slices.
+# Crosscheck through planner_consensus_questions_gate (below). Intake writes
+# answers through planner_consensus_questions_answer_set (end of file).
 #
 #   planner_consensus_questions_contract_initiative <INIT>
 #                                rc 0 when the state log holds the marker
@@ -197,8 +197,9 @@ planner_consensus_questions_contract_mark() {
 # `out` and prints the number of rewritten items; mode=read prints the
 # content (after the list marker, CR dropped) of each OPEN_QUESTION item;
 # mode=filtered prints each item dropped as "nothing to ask" (the offline
-# count, D8.1).
-# Usage: _planner_cq_awk <type|read|filtered> <file> [<out>]
+# count, D8.1); mode=loc prints "<first>\t<last>" physical line numbers of
+# each OPEN_QUESTION item, in the order mode=read prints them.
+# Usage: _planner_cq_awk <type|read|filtered|loc> <file> [<out>]
 _planner_cq_awk() {
   LC_ALL=C awk -v mode="$1" -v out="${3:-}" '
     function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
@@ -222,6 +223,7 @@ _planner_cq_awk() {
       if (iall ~ /CITED_ARTIFACT:/ || iall ~ /TESTDATA_CONFIRM:/) return
       if (itext ~ /^OPEN_QUESTION:/) {
         if (mode == "read") { print itext; return }
+        if (mode == "loc") { print is "\t" ie; return }
         c = outl[is]
         if (index(c, " — Answer:") == 0 && (p = index(c, " - Answer:")) > 0) {
           outl[is] = substr(c, 1, p - 1) " — Answer:" substr(c, p + 10)
@@ -528,4 +530,112 @@ planner_consensus_questions_unapplied_report() {
   echo "Proposal:   ${state_dir}/artifacts/proposal.md"
   echo "Specs:      ${state_dir}/artifacts/specs/"
   return 0
+}
+
+# ── Answers written by intake (planner-consensus-questions-stop D4) ───────────
+#
+#   planner_consensus_questions_item <file> <n>
+#                                the nth OPEN_QUESTION item as the scanner
+#                                reads it (after the list marker, CR dropped);
+#                                rc 1 when there is no nth item
+#   planner_consensus_questions_answer_set <file> <n> <hash8> <keep|text|applied> <value> <round> <role>
+#                                rewrites the nth OPEN_QUESTION line in place
+#                                (tmp + mv, CRLF kept): keep and text replace
+#                                everything from the answer delimiter on with
+#                                ` — Answer: keep (round N, <role>)` /
+#                                ` — Answer: <value> (round N, <role>)`;
+#                                applied appends ` — Applied: round N, <role>`.
+#                                The line is re-read first: rc 4 when its hash
+#                                is no longer <hash8> (or there is no nth
+#                                line), rc 5 when its state does not take this
+#                                answer (keep/text need `pending`, applied
+#                                needs `changed`). The rewritten file is read
+#                                back before the mv; rc 1 when the line would
+#                                not read as kept/changed/applied with the same
+#                                hash, or on any write failure. The value is
+#                                trusted to be checked already (intake's D4
+#                                rules); it reaches awk only through ENVIRON.
+
+planner_consensus_questions_item() {
+  [[ "$2" =~ ^[1-9][0-9]*$ ]] || return 1
+  [ -f "$1" ] || return 1
+  _planner_cq_awk read "$1" | awk -v n="$2" 'NR == n { print; f = 1 } END { exit !f }'
+}
+
+planner_consensus_questions_answer_set() {
+  local file="$1" n="$2" want="$3" mode="$4" value="$5" round="$6" role="$7" LC_ALL=C
+  local row hash state need expect loc first last raw cr p new tmp got
+  [[ "$n" =~ ^[1-9][0-9]*$ ]] || {
+    echo "planner_consensus_questions_answer_set: '${n}' is not a question number" >&2
+    return 1
+  }
+  [ -f "$file" ] || {
+    echo "planner_consensus_questions_answer_set: ${file} not found" >&2
+    return 1
+  }
+  case "$mode" in
+  keep) need=pending expect=kept ;;
+  text) need=pending expect=changed ;;
+  applied) need=changed expect=applied ;;
+  *)
+    echo "planner_consensus_questions_answer_set: unknown mode '${mode}'" >&2
+    return 1
+    ;;
+  esac
+  row=$(planner_consensus_questions_lines "$file" | awk -F'\t' -v n="$n" '$1 == n { print; exit }')
+  hash=$(cut -f2 <<<"$row")
+  state=$(cut -f3 <<<"$row")
+  if [ -z "$row" ] || [ "$hash" != "$want" ]; then
+    echo "planner_consensus_questions_answer_set: question ${n} is not the one asked (hash ${hash:-none}, asked ${want})" >&2
+    return 4
+  fi
+  if [ "$state" != "$need" ]; then
+    echo "planner_consensus_questions_answer_set: question ${n} is ${state}" >&2
+    return 5
+  fi
+  loc=$(_planner_cq_awk loc "$file" | sed -n "${n}p")
+  first="${loc%%$'\t'*}"
+  last="${loc#*$'\t'}"
+  if [ -z "$loc" ] || [ "$first" != "$last" ]; then
+    echo "planner_consensus_questions_answer_set: question ${n} spans more than one line — edit it by hand" >&2
+    return 1
+  fi
+  raw=$(sed -n "${first}p" "$file")
+  cr=""
+  if [[ "$raw" == *$'\r' ]]; then
+    cr=$'\r'
+    raw="${raw%$'\r'}"
+  fi
+  raw="${raw%"${raw##*[![:space:]]}"}"
+  case "$mode" in
+  applied) new="${raw} — Applied: round ${round}, ${role}" ;;
+  *)
+    p=$(_planner_cq_cut "$raw" " — Answer:" " - Answer:")
+    [ "$p" -lt 0 ] || raw="${raw:0:p}"
+    if [ "$mode" = keep ]; then
+      new="${raw} — Answer: keep (round ${round}, ${role})"
+    else
+      new="${raw} — Answer: ${value} (round ${round}, ${role})"
+    fi
+    ;;
+  esac
+  tmp="${file}.tmp.$$"
+  if ! cp -p "$file" "$tmp" || ! chmod u+w "$tmp" ||
+    ! _PCQ_NEW="${new}${cr}" awk -v at="$first" 'NR == at { print ENVIRON["_PCQ_NEW"]; next } { print }' \
+      "$file" >"$tmp"; then
+    rm -f "$tmp"
+    echo "planner_consensus_questions_answer_set: could not write ${file}" >&2
+    return 1
+  fi
+  got=$(planner_consensus_questions_lines "$tmp" | awk -F'\t' -v n="$n" '$1 == n { print $2 "\t" $3; exit }')
+  if [ "$got" != "${want}"$'\t'"${expect}" ]; then
+    rm -f "$tmp"
+    echo "planner_consensus_questions_answer_set: rewritten question ${n} would read back as '${got/$'\t'/ }', not '${want} ${expect}'" >&2
+    return 1
+  fi
+  mv -f "$tmp" "$file" || {
+    rm -f "$tmp"
+    echo "planner_consensus_questions_answer_set: could not write ${file}" >&2
+    return 1
+  }
 }

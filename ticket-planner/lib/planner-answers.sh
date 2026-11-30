@@ -46,6 +46,27 @@
 #                          criterion rewritten since the question is refused
 #                          as STALE_QUESTION (the describer re-asks it under
 #                          a new id), never confirmed silently.
+#   consensus-answer:question:<n>
+#                          planner_consensus_questions_answer_set (planner-
+#                          consensus-gate.sh) — answers consensus.md's nth
+#                          OPEN_QUESTION line (planner-consensus-questions-stop
+#                          D4), ids oq-<n>-<hash8> / oqa-<n>-<hash8>. The raw
+#                          value is refused first when it holds `|`, CR, LF,
+#                          `Answer:`, `Applied:`, `CITED_ARTIFACT:` or
+#                          `TESTDATA_CONFIRM:`; then the hash8 is re-derived
+#                          from the current nth line (a mismatch is
+#                          STALE_QUESTION). A `pending` line takes `keep`
+#                          (trimmed, any case, one trailing `.` dropped; only
+#                          when the line states a plan default) or owner text
+#                          (one non-blank line, at most 500 characters, not
+#                          `pending`), written as `Answer: keep (round N,
+#                          <role>)` / `Answer: <text> (round N, <role>)`. A
+#                          `changed` line takes only `applied`, which appends
+#                          ` — Applied: round N, <role>`. A `kept` or
+#                          `applied` line is ALREADY_ANSWERED. Logged as
+#                          META|consensus-answer|step|question:<n>
+#                          <keep|changed|applied> (round N, by <who>) before
+#                          the line is rewritten — never the answer text.
 #   specify-answer:O<n>    planner_specify_substitute (planner-specify-
 #                          decisions.sh) — replaces outcome O<n>'s
 #                          NEEDS_HUMAN_DECISION line in proposal.md with
@@ -111,7 +132,9 @@
 # finds its start line, its META|specify-answer / META|specify-param lines and
 # its rendered lines and rows in proposal.md, appends the missing `done`, and
 # reports
-# ANSWERS_ALREADY_APPLIED.
+# ANSWERS_ALREADY_APPLIED. A consensus question round is recovered the same
+# way: its META|consensus-answer lines and every answered line in
+# consensus.md ending with the recorded value and round tag.
 #
 # Answer text is untrusted (docs/human-hold-schema.md § Answer text is
 # untrusted data): capped at 4096 bytes, stripped of control characters and
@@ -123,7 +146,8 @@
 #   1  could not run (bad usage, no state log, jq missing, write failure,
 #      INTAKE_BUSY — the mkdir lock stayed held past the bounded wait)
 #   2  rejected: malformed file, UNSUPPORTED_SCHEMA_VERSION, UNKNOWN_QUESTION_ID,
-#      ROLE_NOT_PERMITTED, INVALID_VALUE, STALE_QUESTION — nothing written
+#      ROLE_NOT_PERMITTED, INVALID_VALUE, STALE_QUESTION, ALREADY_ANSWERED
+#      — nothing written
 #   3  ROUND_ALREADY_ANSWERED — a different file already answered this round
 #   4  STALE_ROUND — the file's round is not the open round (or none is open)
 #
@@ -140,6 +164,8 @@ declare -f planner_specify_substitute >/dev/null 2>&1 ||
   source "${_PLANNER_ANSWERS_DIR}/planner-specify-decisions.sh"
 declare -f planner_params_substitute >/dev/null 2>&1 ||
   source "${_PLANNER_ANSWERS_DIR}/planner-specify-params.sh"
+declare -f planner_consensus_questions_answer_set >/dev/null 2>&1 ||
+  source "${_PLANNER_ANSWERS_DIR}/planner-consensus-gate.sh"
 # planner-persona-panel: an upheld panel objection reopens Consensus. Optional:
 # an install without the panel lib answers exactly as before.
 if ! declare -f planner_panel_reopen_on_uphold >/dev/null 2>&1 &&
@@ -256,6 +282,10 @@ _planner_answers_check_value() {
     ;;
   consensus-answer:testdata:*)
     planner_testdata_answer_normalize "$value" >/dev/null
+    return
+    ;;
+  consensus-answer:question:*)
+    _planner_answers_question_check "$binding" "$value" "$kind" "$sugg"
     return
     ;;
   esac
@@ -386,6 +416,116 @@ _planner_answers_specify_render() {
   esac
 }
 
+# _planner_answers_question_keep <value> — rc 0 when the value is `keep`:
+# trimmed, any case, one trailing `.` dropped.
+_planner_answers_question_keep() {
+  local v
+  v=$(_planner_answers_trim "$1")
+  v="${v,,}"
+  v="${v%.}"
+  [ "$(_planner_answers_trim "$v")" = keep ]
+}
+
+# _planner_answers_question_mode <value> <state> — the answer_set mode for a
+# value already checked by _planner_answers_question_check.
+_planner_answers_question_mode() {
+  if [ "$2" = changed ]; then
+    echo applied
+  elif _planner_answers_question_keep "$1"; then
+    echo keep
+  else
+    echo text
+  fi
+}
+
+# _planner_answers_question_raw <raw value> — D4's refusals, on the raw text
+# (before sanitising turns a CR or LF into a space).
+_planner_answers_question_raw() {
+  case "$1" in
+  *$'\n'* | *$'\r'*)
+    echo "an answer is one line (no line breaks)" >&2
+    return 1
+    ;;
+  *'|'*)
+    echo "an answer cannot hold '|'" >&2
+    return 1
+    ;;
+  *Answer:* | *Applied:* | *CITED_ARTIFACT:* | *TESTDATA_CONFIRM:*)
+    echo "an answer cannot hold 'Answer:', 'Applied:', 'CITED_ARTIFACT:' or 'TESTDATA_CONFIRM:'" >&2
+    return 1
+    ;;
+  esac
+  return 0
+}
+
+# _planner_answers_question_check <binding> <value> <state> <default> — D4's
+# value table, on the sanitised, trimmed value.
+_planner_answers_question_check() {
+  local binding="$1" value="$2" state="$3" def="$4" lv
+  if ! [[ "$binding" =~ ^consensus-answer:question:[1-9][0-9]{0,3}$ ]]; then
+    echo "binding '${binding}' is not a question number from 1 to 9999" >&2
+    return 1
+  fi
+  lv=$(_planner_answers_trim "$value")
+  lv="${lv,,}"
+  lv="${lv%.}"
+  case "$state" in
+  changed)
+    [ "$lv" = applied ] && return 0
+    echo "the owner's answer to this question is not applied to the plan yet: change proposal.md and the specs to follow it, then answer 'applied'" >&2
+    return 1
+    ;;
+  pending) ;;
+  *)
+    echo "this question is ${state:-not open}" >&2
+    return 1
+    ;;
+  esac
+  if [ "$lv" = keep ]; then
+    [ -n "$def" ] && return 0
+    echo "the question states no plan default, so there is nothing to keep — answer with what the plan should do" >&2
+    return 1
+  fi
+  if [ -z "${value//[[:space:]]/}" ]; then
+    echo "an answer is required ('keep' keeps the plan default, when the question states one)" >&2
+    return 1
+  fi
+  if [ "$lv" = pending ]; then
+    echo "'pending' is not an answer" >&2
+    return 1
+  fi
+  if [ "$(_planner_answers_chars "$value")" -gt "$PLANNER_ANSWERS_REASON_MAX_CHARS" ]; then
+    echo "an answer is at most ${PLANNER_ANSWERS_REASON_MAX_CHARS} characters, on one line" >&2
+    return 1
+  fi
+  return 0
+}
+
+# _planner_answers_question_current <INIT> <binding> <question_id>
+# Re-reads consensus.md's nth OPEN_QUESTION line. Sets _cq_state and _cq_def
+# in the caller's scope. rc 0 current; 1 the id does not name this binding's
+# question (oq-<n>-<hash8> / oqa-<n>-<hash8>); 2 stale — no nth line, or its
+# hash is no longer the id's (reason on stderr).
+_planner_answers_question_current() {
+  local init="$1" n="${2#consensus-answer:question:}" id="$3" file row hash
+  _cq_state=""
+  _cq_def=""
+  if ! [[ "$id" =~ ^oqa?-${n}-([0-9a-f]{8})$ ]]; then
+    echo "question id does not name question ${n}" >&2
+    return 1
+  fi
+  file="$(planner_initiative_dir "$init")/artifacts/consensus.md"
+  row=$(planner_consensus_questions_lines "$file" 2>/dev/null | awk -F'\t' -v n="$n" '$1 == n { print; exit }')
+  hash=$(cut -f2 <<<"$row")
+  if [ -z "$row" ] || [ "$hash" != "${BASH_REMATCH[1]}" ]; then
+    echo "consensus.md question ${n} is not the one asked (now [${hash:-none}]) — describe again and answer the new question" >&2
+    return 2
+  fi
+  _cq_state=$(cut -f3 <<<"$row")
+  _cq_def=$(cut -f4 <<<"$row")
+  return 0
+}
+
 # _planner_answers_testdata_current <INIT> <binding> <question_id>
 # Is the hash8 the question id ends in still the hash of the spec's current
 # trigger criterion? Returns 1 with the reason on stderr when the spec is gone,
@@ -458,15 +598,20 @@ planner_answers_apply() {
 #   specify-param:<key>  its META|specify-param line for round N, and a
 #                        `## Parameters` row for <key> whose Source is
 #                        human:r<N>:<role> and whose Value is the neutralised
-#                        answer (the row the round rebuilt).
+#                        answer (the row the round rebuilt);
+#   consensus-answer:question:<n>
+#                        its META|consensus-answer line for round N, and the
+#                        nth OPEN_QUESTION line of consensus.md ending with
+#                        ` — Answer: <value> (round N, <role>)` (or, for
+#                        `applied`, ` — Applied: round N, <role>`).
 # Returns 0 when all of that holds (the caller writes `done`), 1 otherwise —
 # also for a round holding any other binding.
 _planner_answers_specify_recover() {
   local init="$1" round="$2" sha="$3" file="$4" round_file="$5" proposal="$6"
-  local log n i rec id binding oid h8 value role question rendered key rows
+  local log n i rec id binding oid h8 value role question rendered key rows qn item
   log=$(planner_state_log "$init") || return 1
   grep -q "^[^|]*|META|human-hold|start|round=${round} sha=${sha}\$" "$log" 2>/dev/null || return 1
-  [ -f "$round_file" ] && [ -f "$proposal" ] || return 1
+  [ -f "$round_file" ] || return 1
   [ "$(jq -r '.sha256 // ""' "$round_file" 2>/dev/null)" = "$sha" ] || return 1
   n=$(jq '.answers | length' "$round_file" 2>/dev/null) || return 1
   [ "${n:-0}" -gt 0 ] || return 1
@@ -482,6 +627,7 @@ _planner_answers_specify_recover() {
       oid="${binding#specify-answer:}"
       [[ "$id" =~ ^decision-${oid}-([0-9a-f]{8})$ ]] || return 1
       h8="${BASH_REMATCH[1]}"
+      [ -f "$proposal" ] || return 1
       grep -qF "(round ${round}, " < <(grep -F "|META|specify-answer|step|${oid} [${h8}] " "$log") || return 1
       question=$(printf '%s' "$rec" | jq -r '.question // ""')
       if [ "$value" = "__defer__" ]; then
@@ -494,6 +640,7 @@ _planner_answers_specify_recover() {
     specify-param:*)
       key="${binding#specify-param:}"
       [ "$id" = "param-${key}" ] || return 1
+      [ -f "$proposal" ] || return 1
       grep -qF "|META|specify-param|step|${key} answered (round ${round}, " "$log" || return 1
       declare -f planner_params_rows >/dev/null 2>&1 || return 1
       [ "$rows" != "-" ] || rows=$(planner_params_rows "$init" "$proposal") || return 1
@@ -503,6 +650,20 @@ _planner_answers_specify_recover() {
           BEGIN { r = 1 }
           $2 == ENVIRON["_PA_KEY"] && $7 == ENVIRON["_PA_SRC"] && $6 == ENVIRON["_PA_VAL"] { r = 0 }
           END { exit r }' || return 1
+      ;;
+    consensus-answer:question:*)
+      # The META line, then the line itself: ending with the recorded value
+      # and its round tag (an `applied` answer to a changed line: the Applied
+      # mark).
+      qn="${binding#consensus-answer:question:}"
+      [[ "$id" =~ ^oqa?-${qn}-[0-9a-f]{8}$ ]] || return 1
+      grep -qF "(round ${round}, " < <(grep -F "|META|consensus-answer|step|question:${qn} " "$log") || return 1
+      item=$(planner_consensus_questions_item "$(dirname "$proposal")/consensus.md" "$qn") || return 1
+      case "$item" in
+      *" — Answer: ${value} (round ${round}, ${role})") ;;
+      *" — Applied: round ${round}, ${role}") [ "$value" = applied ] || return 1 ;;
+      *) return 1 ;;
+      esac
       ;;
     *) return 1 ;;
     esac
@@ -603,6 +764,9 @@ _planner_answers_apply_locked() {
   # The specify-item resolver's outputs and scan caches (one scan per intake).
   local _rs_lno _rs_question _rs_suggestion _rs_kind _rs_name _rs_default
   local _rs_sd_scan="-" _rs_pp_scan="-" _rs_pp_rows="-" rs_rc spec_render
+  # The consensus question's line state and plan default, and its write mode.
+  local _cq_state _cq_def cq_rc cq_mode cq_n
+  local -a cqmodes=()
   for ((i = 0; i < n; i++)); do
     a=$(jq -c ".answers[$i]" "$file")
     if ! printf '%s' "$a" | jq -e 'type == "object"
@@ -613,6 +777,24 @@ _planner_answers_apply_locked() {
     id=$(printf '%s' "$a" | jq -r '.id')
     role=$(printf '%s' "$a" | jq -r '.role')
     binding=$(printf '%s' "$model" | jq -r --arg id "$id" '.questions[] | select(.id == $id) | .binding')
+    if [ -z "$binding" ] && [[ "$id" =~ ^oqa?-([1-9][0-9]{0,3})-[0-9a-f]{8}$ ]]; then
+      # A consensus question id the round no longer asks: say why, when
+      # consensus.md tells (D4) — its line changed since it was described,
+      # or it has been answered already. Nothing is applied either way.
+      cq_n="${BASH_REMATCH[1]}"
+      cq_rc=0
+      _planner_answers_question_current "$init" "consensus-answer:question:${cq_n}" "$id" 2>/dev/null || cq_rc=$?
+      if [ "$cq_rc" -eq 2 ]; then
+        _planner_answers_reject 2 STALE_QUESTION "'$(planner_answers_sanitize "$id")': consensus.md question ${cq_n} no longer holds the question asked — describe again and answer the new question"
+        return
+      fi
+      case "$cq_rc:$_cq_state" in
+      0:kept | 0:applied)
+        _planner_answers_reject 2 ALREADY_ANSWERED "'$(planner_answers_sanitize "$id")': that question is already ${_cq_state}"
+        return
+        ;;
+      esac
+    fi
     if [ -z "$binding" ]; then
       _planner_answers_reject 2 UNKNOWN_QUESTION_ID "'$(planner_answers_sanitize "$id")' is not a question of round ${round}"
       return
@@ -659,11 +841,45 @@ _planner_answers_apply_locked() {
         return
       fi
       ;;
+    consensus-answer:question:*)
+      # The shared grammar (_hh_binding_ok) allows 1-9999; refuse anything
+      # else before reading consensus.md.
+      if ! [[ "$binding" =~ ^consensus-answer:question:[1-9][0-9]{0,3}$ ]]; then
+        _planner_answers_reject 2 UNKNOWN_QUESTION_ID "'$(planner_answers_sanitize "$id")': binding '${binding}' is not a question number from 1 to 9999"
+        return
+      fi
+      # Raw text first (D4): a CR/LF or a delimiter token is refused, never
+      # turned into a space or written into the line.
+      raw_value=$(printf '%s' "$a" | jq -j '.value, "."')
+      raw_value="${raw_value%.}"
+      if ! why=$(_planner_answers_question_raw "$raw_value" 2>&1); then
+        _planner_answers_reject 2 INVALID_VALUE "'$(planner_answers_sanitize "$id")': ${why}"
+        return
+      fi
+      cq_rc=0
+      why=$(_planner_answers_question_current "$init" "$binding" "$id" 2>&1) || cq_rc=$?
+      if [ "$cq_rc" -eq 1 ]; then
+        _planner_answers_reject 2 UNKNOWN_QUESTION_ID "'$(planner_answers_sanitize "$id")': ${why}"
+        return
+      elif [ "$cq_rc" -ne 0 ]; then
+        _planner_answers_reject 2 STALE_QUESTION "'$(planner_answers_sanitize "$id")': ${why}"
+        return
+      fi
+      # Re-run in this shell for _cq_state/_cq_def (the call above was in a
+      # command substitution, to capture its reason).
+      _planner_answers_question_current "$init" "$binding" "$id" 2>/dev/null || return 1
+      case "$_cq_state" in
+      kept | applied)
+        _planner_answers_reject 2 ALREADY_ANSWERED "'$(planner_answers_sanitize "$id")': question ${binding#consensus-answer:question:} is already ${_cq_state}"
+        return
+        ;;
+      esac
+      ;;
     esac
     value=$(planner_answers_sanitize "$(printf '%s' "$a" | jq -r '.value')")
     # create and refresh-bodies are closed-vocabulary answers; normalise their case.
     case "$binding" in flag:create | flag:refresh-bodies) value=$(printf '%s' "$value" | tr '[:upper:]' '[:lower:]' | tr -d ' ') ;; esac
-    case "$binding" in specify-*) value=$(_planner_answers_trim "$value") ;; esac
+    case "$binding" in specify-* | consensus-answer:question:*) value=$(_planner_answers_trim "$value") ;; esac
     case "$binding" in
     consensus-answer:cited:*) value=$(planner_cited_answer_normalize "$value" 2>/dev/null) ;;
     consensus-answer:testdata:*) value=$(planner_testdata_answer_normalize "$value" 2>/dev/null) ;;
@@ -679,6 +895,7 @@ _planner_answers_apply_locked() {
     _rs_name=""
     _rs_default=""
     spec_render=""
+    cq_mode=""
     case "$binding" in
     specify-*)
       rs_rc=0
@@ -693,10 +910,24 @@ _planner_answers_apply_locked() {
       fi
       ;;
     esac
-    if ! why=$(_planner_answers_check_value "$binding" "$value" "$_rs_kind" "$_rs_suggestion" 2>&1); then
-      _planner_answers_reject 2 INVALID_VALUE "'${id}': ${why}"
-      return
-    fi
+    case "$binding" in
+    consensus-answer:question:*)
+      # The value table needs the line's state and default, not a kind.
+      if ! why=$(_planner_answers_check_value "$binding" "$value" "$_cq_state" "$_cq_def" 2>&1); then
+        _planner_answers_reject 2 INVALID_VALUE "'$(planner_answers_sanitize "$id")': ${why}"
+        return
+      fi
+      cq_mode=$(_planner_answers_question_mode "$value" "$_cq_state")
+      # Stored as written: keep and applied in their canonical spelling.
+      case "$cq_mode" in keep | applied) value="$cq_mode" ;; esac
+      ;;
+    *)
+      if ! why=$(_planner_answers_check_value "$binding" "$value" "$_rs_kind" "$_rs_suggestion" 2>&1); then
+        _planner_answers_reject 2 INVALID_VALUE "'${id}': ${why}"
+        return
+      fi
+      ;;
+    esac
     case "$binding" in
     specify-*)
       spec_render=$(_planner_answers_specify_render "$binding" "$value" "$round" "$role" \
@@ -718,6 +949,7 @@ _planner_answers_apply_locked() {
     lnos+=("$_rs_lno")
     suggestions+=("$_rs_suggestion")
     rendereds+=("$spec_render")
+    cqmodes+=("$cq_mode")
   done
 
   # Waivers need ticket-auto-pipeline's manifest writer; resolve it before
@@ -887,6 +1119,25 @@ _planner_answers_apply_locked() {
       planner_state_write "$init" "META" "consensus-answer" "step" \
         "testdata:${code} [${ids[$i]##*-}] ${value} (round ${round}, by ${bys[$i]})" || return 1
       applied+=("testdata:${code}")
+      ;;
+    consensus-answer:question:*)
+      code="${binding#consensus-answer:question:}"
+      case "${cqmodes[$i]}" in
+      keep) tid="keep" ;;
+      applied) tid="applied" ;;
+      *) tid="changed" ;;
+      esac
+      # The META line first, then the line: a crash between them leaves the
+      # question pending, so the same file applies it again; a crash after
+      # both is closed by the recovery above. No answer text in the log.
+      planner_state_write "$init" "META" "consensus-answer" "step" \
+        "question:${code} ${tid} (round ${round}, by ${bys[$i]})" || return 1
+      planner_consensus_questions_answer_set "${state_dir}/artifacts/consensus.md" "$code" \
+        "${ids[$i]##*-}" "${cqmodes[$i]}" "$value" "$round" "${roles[$i]}" || {
+        echo "planner-answers: failed to record the answer to consensus question ${code}" >&2
+        return 1
+      }
+      applied+=("question:${code}")
       ;;
     specify-answer:O*)
       code="${binding#specify-answer:}"

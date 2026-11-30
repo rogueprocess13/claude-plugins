@@ -949,6 +949,347 @@ else
   fi
 fi
 
+# ── Consensus question answers (planner-consensus-questions-stop D4) ───────
+#
+# The describer's CONSENSUS_QUESTION / CONSENSUS_ANSWER_UNAPPLIED blocks are
+# slice 5. Until then intake is driven through a stand-in model with the same
+# ids and bindings D5 gives: oq-<n>-<hash8> per pending line, else
+# oqa-<n>-<hash8> per changed line. CQ_STUB_BINDING overrides the binding of
+# every question (the out-of-range test).
+
+echo "--- consensus questions ---"
+
+CQ_STUB="${WORK}/cq-describe-stub.sh"
+cat >"$CQ_STUB" <<'STUB'
+planner_stop_describe_json() {
+  local init="$1" file lines state prefix reason audience
+  file="$(planner_initiative_dir "$init")/artifacts/consensus.md"
+  lines=$(planner_consensus_questions_lines "$file" 2>/dev/null)
+  if awk -F'\t' '$3 == "pending" { f = 1 } END { exit !f }' <<<"$lines"; then
+    state=pending prefix=oq reason=CONSENSUS_QUESTION audience=either
+  elif awk -F'\t' '$3 == "changed" { f = 1 } END { exit !f }' <<<"$lines"; then
+    state=changed prefix=oqa reason=CONSENSUS_ANSWER_UNAPPLIED audience=operator
+  else
+    jq -nc '{reason: "RUNNING", terminal: true, detail: "stub"}'
+    return 0
+  fi
+  awk -F'\t' -v s="$state" '$3 == s { print $1 "\t" $2 }' <<<"$lines" |
+    jq -Rn --arg p "$prefix" --arg r "$reason" --arg a "$audience" \
+      --argjson round "$(planner_stop_round "$init")" --arg ob "${CQ_STUB_BINDING:-}" '
+      {reason: $r, terminal: false, round: $round, audience: $a,
+       questions: [inputs | split("\t") |
+         {id: ($p + "-" + .[0] + "-" + .[1]),
+          binding: (if $ob == "" then "consensus-answer:question:" + .[0] else $ob end)}]}'
+}
+STUB
+
+cq_apply() {
+  OUT=$(LIB_DIR="$LIB_DIR" STUB="$CQ_STUB" INIT="$INIT" F="$1" bash -c '
+    source "${LIB_DIR}/planner-answers.sh"
+    source "$STUB"
+    planner_answers_apply "$INIT" "$F"' 2>"${WORK}/err")
+  RC=$?
+  ERR=$(cat "${WORK}/err")
+}
+
+cq_file() { echo "$(planner_initiative_dir "$INIT")/artifacts/consensus.md"; }
+# cq_fresh <name> <consensus-question|consensus-unapplied> — the halt fixture,
+# typed the way the pre gate's sync types it.
+cq_fresh() {
+  fresh "$1" "$2"
+  planner_consensus_questions_sync "$INIT"
+}
+cq_hash() { planner_consensus_questions_lines "$(cq_file)" | awk -F'\t' -v n="$1" '$1 == n { print $2 }'; }
+cq_state() { planner_consensus_questions_lines "$(cq_file)" | awk -F'\t' -v n="$1" '$1 == n { print $3 }'; }
+cq_line() { grep 'OPEN_QUESTION:' "$(cq_file)" | sed -n "${1}p"; }
+cq_sum() {
+  {
+    snapshot
+    sha256sum <"$(cq_file)"
+  } | sha256sum
+}
+# cq_gate — planner_dispatch_gate pre … Crosscheck in a fresh shell, as the
+# dispatch loop runs it. Sets GRC and GOUT.
+cq_gate() {
+  GOUT=$(LIB_DIR="$LIB_DIR" INIT="$INIT" bash -c '
+    source "${LIB_DIR}/planner-state.sh"
+    source "${LIB_DIR}/planner-router.sh"
+    planner_dispatch_gate pre "$INIT" Crosscheck "$(planner_initiative_dir "$INIT")"' 2>&1)
+  GRC=$?
+}
+
+# Keep with a plan default, surrounding spaces and a trailing period.
+cq_fresh cq-keep consensus-question
+H1=$(cq_hash 1)
+H2=$(cq_hash 2)
+answers "${WORK}/cq.json" 1 "oq-1-${H1}" " Keep. " client
+cq_apply "${WORK}/cq.json"
+if [ "$RC" -eq 0 ] && [[ "$(cq_line 1)" == *"? Plan default: no, closed tenants are left out. — Answer: keep (round 1, client)" ]] &&
+  [ "$(cq_state 1)" = kept ] &&
+  log_has "|META|consensus-answer|step|question:1 keep (round 1, by U123)" &&
+  tail -1 "$(planner_state_log "$INIT")" | grep -q '|META|human-hold|done|round=1 ' &&
+  [ "$(jq -r '.answers[0].value' "$(planner_initiative_dir "$INIT")/artifacts/answers/round-1.json")" = keep ] &&
+  [ "$(printf '%s' "$OUT" | grep '^APPLIED=')" = "APPLIED=question:1" ]; then
+  pass "question: ' Keep. ' with a plan default is written as 'Answer: keep (round 1, client)', logged, done last"
+else
+  fail "question: ' Keep. ' with a plan default is written as 'Answer: keep (round 1, client)', logged, done last" "rc=$RC out=$OUT err=$ERR line=$(cq_line 1)"
+fi
+
+# The same file again is a no-op.
+before=$(cq_sum)
+cq_apply "${WORK}/cq.json"
+if [ "$RC" -eq 0 ] && [[ "$OUT" == ANSWERS_ALREADY_APPLIED* ]] && [ "$(cq_sum)" = "$before" ]; then
+  pass "question: the same answers file again is a no-op"
+else
+  fail "question: the same answers file again is a no-op" "rc=$RC out=$OUT err=$ERR"
+fi
+
+# Second answer: question 1 is kept, question 2 still pending (the round is open).
+answers "${WORK}/cq2.json" 2 "oq-1-${H1}" "the owner changed their mind" client
+before=$(cq_sum)
+cq_apply "${WORK}/cq2.json"
+if [ "$RC" -eq 2 ] && [[ "$ERR" == ALREADY_ANSWERED:* ]] && [ "$(cq_sum)" = "$before" ]; then
+  pass "question: answering a kept question again is ALREADY_ANSWERED (exit 2), nothing written"
+else
+  fail "question: answering a kept question again is ALREADY_ANSWERED (exit 2), nothing written" "rc=$RC err=$ERR"
+fi
+
+# Keep without a plan default.
+cq_fresh cq-keep-nodef consensus-question
+answers "${WORK}/cq.json" 1 "oq-2-${H2}" "keep" client
+before=$(cq_sum)
+cq_apply "${WORK}/cq.json"
+if [ "$RC" -eq 2 ] && [[ "$ERR" == INVALID_VALUE:* ]] && [[ "$ERR" == *"no plan default"* ]] &&
+  [ "$(cq_sum)" = "$before" ]; then
+  pass "question: keep with no plan default is INVALID_VALUE, nothing written"
+else
+  fail "question: keep with no plan default is INVALID_VALUE, nothing written" "rc=$RC err=$ERR"
+fi
+
+# Owner text on a line with no default: changed; the log carries no answer text.
+cq_fresh cq-text consensus-question
+answers "${WORK}/cq.json" 1 "oq-2-${H2}" "  finance managers only  " client
+cq_apply "${WORK}/cq.json"
+if [ "$RC" -eq 0 ] &&
+  [ "$(cq_line 2)" = "- OPEN_QUESTION: Which role may download the export? — Answer: finance managers only (round 1, client)" ] &&
+  [ "$(cq_state 2)" = changed ] && [ "$(cq_state 1)" = pending ] &&
+  log_has "|META|consensus-answer|step|question:2 changed (round 1, by U123)" &&
+  ! log_has "finance managers"; then
+  pass "question: owner text is written trimmed with its round tag, state changed, no answer text in state.log"
+else
+  fail "question: owner text is written trimmed with its round tag, state changed, no answer text in state.log" "rc=$RC err=$ERR line=$(cq_line 2)"
+fi
+
+# Length limit: 500 characters (multibyte) written, 501 refused.
+cq_fresh cq-len500 consensus-question
+v500=$(printf 'é%.0s' $(seq 1 500))
+answers "${WORK}/cq.json" 1 "oq-2-${H2}" "$v500" client
+cq_apply "${WORK}/cq.json"
+if [ "$RC" -eq 0 ] && [ "$(cq_state 2)" = changed ] && [[ "$(cq_line 2)" == *"Answer: ${v500} (round 1, client)" ]]; then
+  pass "question: a 500-character answer (multibyte) is written"
+else
+  fail "question: a 500-character answer (multibyte) is written" "rc=$RC err=$ERR"
+fi
+cq_fresh cq-len501 consensus-question
+answers "${WORK}/cq.json" 1 "oq-2-${H2}" "${v500}é" client
+before=$(cq_sum)
+cq_apply "${WORK}/cq.json"
+if [ "$RC" -eq 2 ] && [[ "$ERR" == INVALID_VALUE:* ]] && [ "$(cq_sum)" = "$before" ]; then
+  pass "question: a 501-character answer is INVALID_VALUE, nothing written"
+else
+  fail "question: a 501-character answer is INVALID_VALUE, nothing written" "rc=$RC err=$ERR"
+fi
+
+# Raw-value refusals, checked before sanitising: nothing written.
+for bad in $'finance\nmanagers' $'finance\rmanagers' 'a | b' 'x Answer: y' 'x Applied: y' \
+  'see CITED_ARTIFACT: foo' 'TESTDATA_CONFIRM: x' "" "   " "pending" "PENDING."; do
+  cq_fresh cq-raw consensus-question
+  answers "${WORK}/cq.json" 1 "oq-2-${H2}" "$bad" client
+  before=$(cq_sum)
+  cq_apply "${WORK}/cq.json"
+  if [ "$RC" -eq 2 ] && [[ "$ERR" == INVALID_VALUE:* ]] && [ "$(cq_sum)" = "$before" ]; then
+    pass "question: '$(printf '%q' "$bad")' is INVALID_VALUE and nothing is written"
+  else
+    fail "question: '$(printf '%q' "$bad")' is INVALID_VALUE and nothing is written" "rc=$RC err=$ERR"
+  fi
+done
+
+# Renumbered question: line 1 now holds a different question than the id's hash.
+cq_fresh cq-stale consensus-question
+sed -i 's/May the export include invoices of a closed tenant?/May the export include archived invoices?/' "$(cq_file)"
+answers "${WORK}/cq.json" 1 "oq-1-${H1}" "keep" client
+before=$(cq_sum)
+cq_apply "${WORK}/cq.json"
+if [ "$RC" -eq 2 ] && [[ "$ERR" == STALE_QUESTION:* ]] && [ "$(cq_sum)" = "$before" ]; then
+  pass "question: a renumbered/reworded line 1 is STALE_QUESTION (exit 2), consensus.md unchanged"
+else
+  fail "question: a renumbered/reworded line 1 is STALE_QUESTION (exit 2), consensus.md unchanged" "rc=$RC err=$ERR"
+fi
+# Also when the model still lists the id (the line changed between describe and intake).
+if why=$(_planner_answers_question_current "$INIT" consensus-answer:question:1 "oq-1-${H1}" 2>&1); then
+  fail "question: intake re-derives the hash from the current line" "stale hash accepted"
+else
+  pass "question: intake re-derives the hash from the current line (rc 2: ${why%% —*})"
+fi
+# A reworded plan default does not make the answer stale.
+cq_fresh cq-default-reword consensus-question
+sed -i 's/Plan default: no, closed tenants are left out./Plan default: no — closed tenants stay out./' "$(cq_file)"
+answers "${WORK}/cq.json" 1 "oq-1-${H1}" "keep" client
+cq_apply "${WORK}/cq.json"
+if [ "$RC" -eq 0 ] && [ "$(cq_state 1)" = kept ]; then
+  pass "question: rewording the plan default keeps the id current"
+else
+  fail "question: rewording the plan default keeps the id current" "rc=$RC err=$ERR"
+fi
+
+# A binding above 9999 is refused.
+cq_fresh cq-range consensus-question
+answers "${WORK}/cq.json" 1 "oq-2-${H2}" "finance managers only" client
+before=$(cq_sum)
+CQ_STUB_BINDING="consensus-answer:question:10000" cq_apply "${WORK}/cq.json"
+if [ "$RC" -eq 2 ] && [[ "$ERR" == *"not a question number from 1 to 9999"* ]] && [ "$(cq_sum)" = "$before" ]; then
+  pass "question: a binding above 9999 is refused, nothing written"
+else
+  fail "question: a binding above 9999 is refused, nothing written" "rc=$RC err=$ERR"
+fi
+if why=$(_planner_answers_question_check consensus-answer:question:10000 keep pending "x" 2>&1); then
+  fail "question: the value check refuses binding question:10000" "accepted"
+else
+  pass "question: the value check refuses binding question:10000"
+fi
+
+# Applied: a changed line takes only `applied`.
+cq_fresh cq-applied consensus-unapplied
+H2U=$(cq_hash 2)
+answers "${WORK}/cq.json" 1 "oqa-2-${H2U}" "finance staff" operator
+before=$(cq_sum)
+cq_apply "${WORK}/cq.json"
+if [ "$RC" -eq 2 ] && [[ "$ERR" == INVALID_VALUE:* ]] && [ "$(cq_sum)" = "$before" ]; then
+  pass "question: a changed line refuses anything but 'applied' (INVALID_VALUE)"
+else
+  fail "question: a changed line refuses anything but 'applied' (INVALID_VALUE)" "rc=$RC err=$ERR"
+fi
+# The gate holds the unapplied answer first.
+cq_gate
+if [ "$GRC" -eq 3 ] && [[ "$GOUT" == *"answer to question 2 differs from the plan"* ]]; then
+  pass "question: a changed answer stops pre Crosscheck with the unapplied report"
+else
+  fail "question: a changed answer stops pre Crosscheck with the unapplied report" "rc=$GRC out=$GOUT"
+fi
+answers "${WORK}/cq.json" 1 "oqa-2-${H2U}" "Applied" operator
+# Round 1 here: the fixture records no earlier human-hold round.
+cq_apply "${WORK}/cq.json"
+if [ "$RC" -eq 0 ] &&
+  [ "$(cq_line 2)" = "- OPEN_QUESTION: Which role may download the export? — Answer: finance managers only (round 1, client) — Applied: round 1, operator" ] &&
+  [ "$(cq_state 2)" = applied ] &&
+  log_has "|META|consensus-answer|step|question:2 applied (round 1, by U123)"; then
+  pass "question: 'applied' appends ' — Applied: round 1, operator' and the state is applied"
+else
+  fail "question: 'applied' appends ' — Applied: round 1, operator' and the state is applied" "rc=$RC err=$ERR line=$(cq_line 2)"
+fi
+cq_gate
+if [ "$GRC" -eq 0 ] && [[ "$GOUT" != *"differs from the plan"* ]] && [[ "$GOUT" != *"question(s) for the owner"* ]]; then
+  pass "question: with every line kept or applied, pre Crosscheck proceeds"
+else
+  fail "question: with every line kept or applied, pre Crosscheck proceeds" "rc=$GRC out=$GOUT"
+fi
+answers "${WORK}/cq.json" 2 "oqa-2-${H2U}" "applied" operator
+before=$(cq_sum)
+cq_apply "${WORK}/cq.json"
+if [ "$RC" -ne 0 ] && [ "$(cq_sum)" = "$before" ]; then
+  pass "question: nothing more is taken once every line is answered (rc=$RC)"
+else
+  fail "question: nothing more is taken once every line is answered" "rc=$RC err=$ERR"
+fi
+
+# End to end from the question fixture: keep q1 + text q2 → unapplied stop.
+cq_fresh cq-e2e consensus-question
+cq_gate
+g1=$GRC
+jq -n --arg ts "$TS" --arg a "oq-1-${H1}" --arg b "oq-2-${H2}" \
+  '{schema_version: 1, round: 1, answers: [
+     {id: $a, value: "keep", answered_by: "U1", role: "client", ts: $ts},
+     {id: $b, value: "finance managers only", answered_by: "U1", role: "client", ts: $ts}]}' >"${WORK}/cq.json"
+cq_apply "${WORK}/cq.json"
+cq_gate
+if [ "$g1" -eq 3 ] && [ "$RC" -eq 0 ] && [ "$GRC" -eq 3 ] &&
+  [[ "$GOUT" == *"answer to question 2 differs from the plan"* ]] && [[ "$GOUT" != *"question 1 differs"* ]]; then
+  pass "question: pending stops, then keep + owner text leaves only question 2 unapplied"
+else
+  fail "question: pending stops, then keep + owner text leaves only question 2 unapplied" "g1=$g1 rc=$RC err=$ERR grc=$GRC out=$GOUT"
+fi
+# CRLF is kept by the rewrite.
+cq_fresh cq-crlf consensus-question
+sed -i 's/$/\r/' "$(cq_file)"
+answers "${WORK}/cq.json" 1 "oq-1-${H1}" "keep" client
+cq_apply "${WORK}/cq.json"
+if [ "$RC" -eq 0 ] && [ "$(grep -c $'\r$' "$(cq_file)")" = "$(wc -l <"$(cq_file)")" ] && [ "$(cq_state 1)" = kept ]; then
+  pass "question: a CRLF consensus.md keeps CRLF on every line"
+else
+  fail "question: a CRLF consensus.md keeps CRLF on every line" "rc=$RC err=$ERR"
+fi
+
+# Crash before done: the line and the META line are written, done is not.
+cq_fresh cq-crash consensus-question
+answers "${WORK}/cq.json" 1 "oq-2-${H2}" "finance managers only" client
+cq_apply "${WORK}/cq.json"
+log=$(planner_state_log "$INIT")
+sed -i '$d' "$log" # drop the done line
+before_line=$(cq_line 2)
+cq_apply "${WORK}/cq.json"
+if [ "$RC" -eq 0 ] && [[ "$OUT" == ANSWERS_ALREADY_APPLIED* ]] &&
+  [ "$(grep -c '|META|human-hold|done|round=1 ' "$log")" = 1 ] &&
+  [ "$(grep -c '|META|consensus-answer|step|question:2 ' "$log")" = 1 ] &&
+  [ "$(cq_line 2)" = "$before_line" ] && [ "$(grep -c 'finance managers only' "$(cq_file)")" = 1 ]; then
+  pass "question: a crash before done is closed by recovery, the answer not written twice"
+else
+  fail "question: a crash before done is closed by recovery, the answer not written twice" "rc=$RC out=$OUT err=$ERR"
+fi
+# Crash after the META line, before the line: recovery refuses, the replay applies it.
+cq_fresh cq-crash-early consensus-question
+answers "${WORK}/cq.json" 1 "oq-1-${H1}" "keep" client
+out=$(LIB_DIR="$LIB_DIR" STUB="$CQ_STUB" INIT="$INIT" F="${WORK}/cq.json" bash -c '
+  source "${LIB_DIR}/planner-answers.sh"
+  source "$STUB"
+  planner_consensus_questions_answer_set() { exit 9; }
+  planner_answers_apply "$INIT" "$F"' 2>&1)
+log=$(planner_state_log "$INIT")
+mid=$(cq_state 1)
+cq_apply "${WORK}/cq.json"
+if [ "$mid" = pending ] && [ "$RC" -eq 0 ] && [[ "$OUT" != *ALREADY* ]] && [ "$(cq_state 1)" = kept ] &&
+  [ "$(grep -c '|META|human-hold|done|round=1 ' "$log")" = 1 ]; then
+  pass "question: a crash before the line write is re-applied on replay, not closed empty"
+else
+  fail "question: a crash before the line write is re-applied on replay, not closed empty" "mid=$mid rc=$RC out=$OUT err=$ERR"
+fi
+# Recovery also refuses when the META line is missing.
+cq_fresh cq-crash-nometa consensus-question
+answers "${WORK}/cq.json" 1 "oq-2-${H2}" "finance managers only" client
+cq_apply "${WORK}/cq.json"
+log=$(planner_state_log "$INIT")
+sha=$(_planner_answers_sha "${WORK}/cq.json")
+sed -i '$d' "$log"
+sed -i '/|META|consensus-answer|step|question:2 /d' "$log"
+if _planner_answers_specify_recover "$INIT" 1 "$sha" "${WORK}/cq.json" \
+  "$(planner_initiative_dir "$INIT")/artifacts/answers/round-1.json" \
+  "$(planner_initiative_dir "$INIT")/artifacts/proposal.md"; then
+  fail "question: recovery needs the META|consensus-answer line" "recovered without it"
+else
+  pass "question: recovery needs the META|consensus-answer line"
+fi
+
+# Setter: the read-back guard refuses a state that does not take the answer.
+cq_fresh cq-setter consensus-unapplied
+rc=0
+planner_consensus_questions_answer_set "$(cq_file)" 1 "$(cq_hash 1)" applied applied 1 operator 2>/dev/null || rc=$?
+rc2=0
+planner_consensus_questions_answer_set "$(cq_file)" 2 deadbeef applied applied 1 operator 2>/dev/null || rc2=$?
+if [ "$rc" -eq 5 ] && [ "$rc2" -eq 4 ]; then
+  pass "question: the setter refuses a kept line (rc 5) and a stale hash (rc 4)"
+else
+  fail "question: the setter refuses a kept line (rc 5) and a stale hash (rc 4)" "rc=$rc rc2=$rc2"
+fi
+
 echo ""
 echo "=== Results: ${PASS} passed, ${FAIL} failed ==="
 [ "$FAIL" -eq 0 ]
