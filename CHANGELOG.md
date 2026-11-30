@@ -17,6 +17,25 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## ticket-planner 0.70.1 (2026-11-30) — Docs for owner questions before Crosscheck (text only)
+
+- planner-consensus-questions-stop slice 7. Text only; no behaviour change.
+- **`ticket-planner/docs/ticket-planner.md`.** New section "Owner questions stop the
+  run before Crosscheck": the `PLANNER_CONSENSUS_QUESTION_STOP` flag (also a row in
+  Planner variables), the `consensus-questions-v1` marker read once at the first
+  Consensus dispatch, how bash types Open Questions bullets into `OPEN_QUESTION:`
+  lines and their four states, the stop (Readiness first, then pending, then
+  changed-but-unapplied), hand edits, the prompt rule, and what is not handled. Headless
+  use gains the `CONSENSUS_QUESTION` and `CONSENSUS_ANSWER_UNAPPLIED` rows (ids
+  `oq-`/`oqa-`, binding `consensus-answer:question:<n>`, values `keep`/owner
+  text/`applied`) and the `STALE_QUESTION`/`ALREADY_ANSWERED` rules.
+- **`ticket-planner/CLAUDE.md`.** The router, phase-prompts, stop-describe, answers and
+  consensus-gate lib rows name the new functions and both stop reasons.
+- **`ticket-planner/state-log-format.md`.** The `consensus-questions-v1` contract
+  marker and the `question:<n> keep|changed|applied (round N, by <who>)`
+  `consensus-answer` line.
+- **next.md** Step 21 M5a: status line.
+
 ## ticket-planner 0.70.0 (2026-11-30) — The Consensus prompt asks for owner questions with a plan default (behind a flag, default off)
 
 - planner-consensus-questions-stop slice 6. `planner_prompt_for_phase` runs a
