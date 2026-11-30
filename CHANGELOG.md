@@ -17,6 +17,21 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## ticket-planner 0.70.0 (2026-11-30) — The Consensus prompt asks for owner questions with a plan default (behind a flag, default off)
+
+- planner-consensus-questions-stop slice 6. `planner_prompt_for_phase` runs a
+  new filter, `planner_consensus_questions_prompt_apply <phase> <INIT>`, under
+  its own switch. For an initiative with the `consensus-questions-v1` marker,
+  the Consensus prompt gets one static rule block directly before its
+  `## Cited artifacts …` section: one Open Questions bullet per question whose
+  answer changes behaviour, each on one line with `Plan default: …`; operator
+  prerequisites (merges, env/config values such as `LOCAL_URL` or
+  `UAT_POLICY`) and plain statements are not questions; with nothing to ask,
+  `None.` and no bullet.
+- Every other prompt, and the Consensus prompt of an unmarked initiative, is
+  byte for byte what it was (the unmarked prompt's sha is pinned against
+  main's in `test-planner-consensus-gate.sh`).
+
 ## 0.165.0 / ticket-planner 0.69.0 (2026-11-30) — The stop describer lists owner questions (behind a flag, default off)
 
 - planner-consensus-questions-stop slice 5. Under the `consensus-questions-v1`
