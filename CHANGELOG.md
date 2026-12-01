@@ -28,6 +28,7 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
   layouts. Regression test in `lib/tests/test-verify-env-up.sh`.
 - Not in this release: a pre-started-stack mode for projects with no `env-start.sh`, and
   not counting an environment BLOCK as a verify attempt.
+
 ## 0.167.0 (2026-12-01) — wiki-maintenance finds ai-context.md files from the tickets root
 
 - GitHub #864. `lib/ai-context-find.sh` (wiki-maintenance Step 2.5a) resolves `--root`
