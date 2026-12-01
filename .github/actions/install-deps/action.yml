@@ -23,5 +23,20 @@ runs:
         # ffmpeg (with ffprobe): the render cases of test-record-stitch.sh.
         sudo apt-get install -y -qq shellcheck socat jq python3-pytest ffmpeg
         SHFMT_VER=3.10.0
-        curl -sSL "https://github.com/mvdan/sh/releases/download/v${SHFMT_VER}/shfmt_v${SHFMT_VER}_linux_amd64" -o /usr/local/bin/shfmt
-        chmod +x /usr/local/bin/shfmt
+        # The release download sometimes returns an error page instead of the
+        # binary, and the format check then dies with "Syntax error: newline
+        # unexpected". Fail on HTTP errors, retry, and check the binary runs.
+        for attempt in 1 2 3 4 5; do
+          if curl -fsSL --retry 3 --retry-all-errors \
+            "https://github.com/mvdan/sh/releases/download/v${SHFMT_VER}/shfmt_v${SHFMT_VER}_linux_amd64" \
+            -o /usr/local/bin/shfmt &&
+            chmod +x /usr/local/bin/shfmt &&
+            /usr/local/bin/shfmt --version | grep -qx "v${SHFMT_VER}"; then
+            break
+          fi
+          if [ "$attempt" = 5 ]; then
+            echo "shfmt ${SHFMT_VER} download failed after 5 attempts" >&2
+            exit 1
+          fi
+          sleep $((attempt * 5))
+        done
