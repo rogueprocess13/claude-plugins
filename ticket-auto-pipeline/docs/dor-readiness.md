@@ -340,6 +340,39 @@ hard failure is never documented or displayed as proof of semantic correctness: 
 detection, requirement-completeness proof, and deep-scope-ambiguity resolution are all things this
 deterministic check explicitly does **not** attempt — it only names that they remain open.
 
+## The Decisions section
+
+A planned ticket can carry a `## Decisions` section, directly before
+`## Verification Plan` (ticket-planner's `PLANNER_DECISIONS_SECTION`,
+planner-decisions-report). It is a bullet list that records how each decision was
+settled: `- open — …`, `- assumed — …`, `- defaulted — …`, `- deferred — …`,
+`- sourced — …`, `- confirmed — …`. Bullets can hold words such as `test data`,
+`acceptance criteria` or unit values, so the readers here must not count them as
+ticket content.
+
+- **Stripped once, at entry.** `_body_without_section <body> <heading>`
+  (`planned-ticket-body-check.sh`) removes an exact `## Decisions` heading outside a
+  fence, up to the next `#` or `##` heading. `check_planned_body` and
+  `check_ticket_ready` apply it once, at entry, so every matcher reads the body
+  without the section. `verify-readiness.sh` applies it per artifact file, and
+  `verify-mode.sh` strips it from the mode text (plan, context.md and description). A
+  body without the heading is returned unchanged, so every verdict stays as before.
+- **Hashes keep it.** The body hash and the section and unit hashes
+  (`_dor_section_records`, `_dor_unit_hashes`, `_dor_section_hashes`) use the
+  original body. A status change then shows as a changed `Decisions` unit, which
+  Refinement lineage and the planner's draft carry-over rely on. This is the one
+  difference between a body with and without the section.
+- **Semantic evaluator.** When the body has the heading, the scan and audit prompts
+  add one sentence: raise `NEEDS_HUMAN_DECISION` from the section only for an `open`
+  bullet; `assumed` and `defaulted` bullets are known choices. Without the heading the
+  prompt is byte-identical.
+- **ticket-critique.** Check 3 says that bullets under `## Decisions` are records of
+  how a decision was made, not data the ticket assumes exists.
+
+`lib/tests/test-decisions-body-tolerance.sh` proves it with adversarial bullets: the
+readiness verdict, score and missing codes are equal with and without the section,
+with default settings and with every `DOR_STRICT_*` switch on.
+
 ## Body-hash caching
 
 `ensure_ticket_readiness` is the single resolution path every consumer should use instead of a raw

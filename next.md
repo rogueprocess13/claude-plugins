@@ -2357,8 +2357,15 @@ X0 review).
       filter; a free offline count over every consensus.md comes first (slice 2), flip bar set in its design D8.
       Status 2026-11-30: slices 1–7 built behind the flag (PRs #867–#872, plus the slice 7 docs PR).
       Open: slice 8, real planner runs with the flag on, measured against the D8.3 flip bar.
-    - **M5b** read-only `planner_decisions_report` + `## Decisions` body section.
+    - **M5b** read-only `planner_decisions_report` + `## Decisions` body section. Openspec change
+      `planner-decisions-report` (local); flag `PLANNER_DECISIONS_SECTION`.
+      Status 2026-12-01: code merged (PRs #880, #882, #887, #889, #890, #892) and docs (slice D);
+      flag default off. Open: evidence runs (D9.3), taken as the M5b baseline with
+      `PLANNER_OPEN_GAP_OVERLAP` off; the user decides the flip against the D9.4 bar.
     - **M5c** Open-Gap overlap rule (new Open Gaps parser over `intent.md`; no grill-me change).
+      Openspec change `planner-open-gap-overlap` (local); flag `PLANNER_OPEN_GAP_OVERLAP`.
+      Status 2026-12-01: code merged (PRs #879, #881, #886, #888) and docs (slice D); flag default
+      off. Open: evidence runs C-E (2 real runs with the flag on, after the M5b baseline), flip bar Q1.
     - **Deferred:** grill-me status column and question mix; `accept-proposed` (replying with the
       `Suggested:` text already accepts).
   - Problem: guesses become tested facts, different on each run (R4).
