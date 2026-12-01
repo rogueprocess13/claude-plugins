@@ -100,6 +100,40 @@ else
   fail "asymmetric propagation reports RESOLUTION_NOT_PROPAGATED naming both sides" "$OUT"
 fi
 
+echo "--- a typed OPEN_QUESTION line is never an accepted-finding block ---"
+# planner-consensus-questions-stop: bash types Open Questions bullets as
+# `- OPEN_QUESTION: <text> — Answer: <value>`. An owner answer that says
+# "accepted" and names two slugs is an answer, not a finding disposition;
+# read as one it raised a false RESOLUTION_NOT_PROPAGATED from the line's
+# own words. The same text as a plain paragraph is still judged.
+CONSENSUS_OQ="${TMPDIR}/consensus-oq.md"
+cat >"$CONSENSUS_OQ" <<'EOF'
+## Open Questions
+
+- OPEN_QUESTION: Should both split paths flip `status`? Plan default: only vs-3 does. — Answer: accepted, flip `status` in vs-3 and vs-4 (round 1, client)
+- OPEN_QUESTION: Should vs-4 log `status` too? Plan default: no. — Answer: PENDING
+EOF
+OUT=$(planner_crosscheck_consensus_propagation "$CONSENSUS_OQ" "$SPECS2" 2>&1)
+RC=$?
+if [ "$RC" -eq 0 ] && ! grep -q "RESOLUTION_NOT_PROPAGATED" <<<"$OUT"; then
+  pass "typed OPEN_QUESTION answer saying 'accepted' with two slugs raises no finding"
+else
+  fail "typed OPEN_QUESTION answer saying 'accepted' with two slugs raises no finding" "rc=$RC $OUT"
+fi
+CONSENSUS_OQ_PLAIN="${TMPDIR}/consensus-oq-plain.md"
+cat >"$CONSENSUS_OQ_PLAIN" <<'EOF'
+## Open Questions
+
+- Should both split paths flip `status`? accepted, flip `status` in vs-3 and vs-4.
+EOF
+OUT=$(planner_crosscheck_consensus_propagation "$CONSENSUS_OQ_PLAIN" "$SPECS2" 2>&1)
+RC=$?
+if [ "$RC" -ne 0 ] && grep -q "missing-it=\[vs-4\]" <<<"$OUT"; then
+  pass "the same text as an untyped bullet is still judged"
+else
+  fail "the same text as an untyped bullet is still judged" "rc=$RC $OUT"
+fi
+
 echo "--- resolution naming only one ticket never fires (false-positive guard) ---"
 SPECS3="${TMPDIR}/specs3"
 mkdir -p "$SPECS3"
