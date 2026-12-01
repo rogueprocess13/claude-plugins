@@ -1,0 +1,39 @@
+# Labelled overlap cases (planner-open-gap-overlap slice C2, task 2.3).
+# Synthetic, modelled on the public Conduit/RealWorld brief. One case per
+# line, tab-separated: <label> <dimension> <gap text> <row Name> <row Key>.
+# Labels: tp (the gap is about this row; flagged), fp (known false positive:
+# flagged although the gap is about something else, or through the wrong
+# clause), fn (known false negative class: not flagged although the gap is
+# about this row), tn (not about this row; not flagged). An empty gap text is
+# the reader's form of `_Not specified_`.
+# test-planner-specify-params.sh judges each line with _planner_params_gap_match
+# and pins the counts per label, so a tuning change shows here.
+tp	edge_cases	behaviour for invalid or negative limit/offset	Limit or offset that is not a non-negative integer	list-invalid-paging
+tp	edge_cases	a title that slugifies to an empty string	Title that leaves an empty slug	slug-empty-title
+tp	edge_cases	a title that slugifies to an empty string	Title that slugifies to nothing	empty-slug-title
+tp	edge_cases	an author filter naming an unknown user	Unknown author filter	articles.list_unknown_author
+tp	edge_cases	an expired token stored in localStorage	Stored token the API no longer accepts	ui-expired-token
+tp	edge_cases	what the frontend shows the user when an API call fails	How a form shows API errors	ui-form-errors
+tp	risks	Article body rendering (XSS) and JWT_SECRET outside dev remain unstated.	Token secret outside development	auth.jwt_secret_outside_dev
+tp	risks	Article body rendering (XSS) and JWT_SECRET outside dev remain unstated.	Article text rendering	ui.article_text_rendering
+tp	edge_cases	Invalid or zero limit/offset, unknown author filter, frontend display of API errors and post-auth landing pages remain unstated.	Landing page after sign-up or sign-in	ui.auth_landing
+tp	edge_cases	Invalid limit/offset, unknown author filter, empty slug from title, frontend error display remain unstated.	Form error display	ui.api_error_display
+tp	edge_cases	Not specified in the brief: empty article list rendering, invalid limit/offset values.	Empty article list text	web.empty_list_text
+tp	test_data	seed articles for the paging check	Seed articles used for paging	seed.paging_articles
+tp	edge_cases	what state is left (form contents, stored token)	Token after a rejected form	no-token-on-error
+fp	edge_cases	what the frontend shows (422 on sign-up or editor, 401 on sign-in, 404 on an article page)	Sign-up page path	sign-up-path
+fp	edge_cases	what the frontend shows (422 on sign-up or editor, 401 on sign-in, 404 on an article page)	Paths of the home and sign-up pages	ui-home-and-signup-paths
+fp	edge_cases	invalid limit/offset values; empty article list	Invalid paging values	articles.list_invalid_paging
+fp	edge_cases	expired-token handling in the frontend, author= matching no user	Token for a user that no longer exists	auth.unknown_user_token
+fp	edge_cases	unknown author filter, frontend display of API errors	Unknown API route	api.unknown_route
+fn	edge_cases	where sign-up and sign-in land on success	Landing page after login	ui.login_landing
+fn	edge_cases		Title that leaves an empty slug	slug-empty-title
+fn	edge_cases	what happens at 0 or below	Smallest page size	articles.min_page
+fn	edge_cases	a title that slugifies to an empty string	Edge rule 3	edge.rule_3
+tn	edge_cases	a title that slugifies to an empty string	When a field counts as blank	validation-blank-rule
+tn	dependencies	how the Vite frontend on 5173 reaches the API on 3000	Vite strict port	vite.strict_port
+tn	edge_cases	unknown author filter	Auth header name	auth.header
+tn	users_problem	How these users read or publish today are not stated	Publish when users have no session	users.publish_rule
+tn	objective	Who reads articles and how many readers there are	Article reader count	articles.readers
+tn	edge_cases	whether GET /api/user counts as an author-only endpoint for the 401 rule	What counts as a blank field	validation-blank-rule
+tn	edge_cases	whether GET /api/user counts as an author-only endpoint for the 401 rule	Total shown with the list	articles-count-rule
