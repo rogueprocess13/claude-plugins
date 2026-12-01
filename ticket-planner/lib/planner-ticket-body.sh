@@ -726,11 +726,24 @@ _planner_tb_guard() {
   # generated too, unless a table-less (legacy) spec keeps its own non-blank
   # section (planner_ticketgen_testdata_prereqs).
   local -a owned=("verification plan" "related tickets")
+  local looks fenced raw
+  # `## Decisions` is generated only when the caller passes a block
+  # (decisions-section-v1). Any copy in the spec, even the exact heading, is
+  # refused then: the section states statuses the spec cannot know.
+  if [ "${2:-}" = with-decisions ]; then
+    looks=$(_planner_testdata_heading_lookalikes "$spec_file" "decisions")
+    if [ -n "$looks" ]; then
+      IFS=$'\037' read -r fenced raw <<<"$(head -1 <<<"$looks")"
+      raw="${raw%"${raw##*[![:space:]]}"}"
+      echo "planner-ticket-body: ${name}: '${raw}' looks like the generated 'decisions' section — remove it, the composer writes it" >&2
+      return 1
+    fi
+  fi
   if [ "$(_planner_tb_notes_table "$(_planner_testdata_section "$spec_file" "Verification Notes")")" != "[]" ] ||
     ! grep -q '[^[:space:]]' < <(_planner_tb_section "$spec_file" "test data prerequisites"); then
     owned+=("test data prerequisites")
   fi
-  local h looks fenced raw
+  local h
   for h in "${owned[@]}"; do
     looks=$(_planner_testdata_heading_lookalikes "$spec_file" "$h")
     [ -n "$looks" ] || continue
@@ -768,15 +781,34 @@ _planner_tb_guard() {
 planner_ticket_body_compose() {
   local spec_file="$1" context_block="$2"
   shift 2
+  planner_ticket_body_compose_with "$spec_file" "$context_block" "" "$@"
+}
+
+# The same composer with a `## Decisions` block (planner-decisions-report D5).
+# An empty block prints exactly planner_ticket_body_compose's bytes. A
+# non-empty block goes directly before `## Verification Plan` (whatever comes
+# before it, legacy table-less specs included), and the spec may then hold no
+# `## Decisions` heading or lookalike of its own. Callers pass a block only for
+# a decisions-section-v1 initiative (planner_ticketgen_decisions_block).
+#
+# Usage: planner_ticket_body_compose_with <spec_file> <planner_context_block> <decisions_block> [<id>\t<title> ...]
+planner_ticket_body_compose_with() {
+  local spec_file="$1" context_block="$2" decisions_block="$3"
+  shift 3
   [ -f "$spec_file" ] || {
     echo "planner-ticket-body: spec not found: $spec_file" >&2
     return 1
   }
 
-  _planner_tb_guard "$spec_file" || return 1
+  if [ -n "$decisions_block" ]; then
+    _planner_tb_guard "$spec_file" with-decisions || return 1
+  else
+    _planner_tb_guard "$spec_file" || return 1
+  fi
 
   local body vplan prereqs spec_related related="" entry id title drop
   drop="$_PLANNER_TB_DROP"
+  [ -n "$decisions_block" ] && drop="${drop}decisions|"
   # Test Data Prerequisites is generated from the Verification Notes table
   # (#503); a hand-written copy is dropped so the ticket carries one. A spec
   # with no table keeps its own non-blank section (legacy); without one the
@@ -834,15 +866,34 @@ planner_ticket_body_compose() {
   [ -n "$related" ] || related="None."$'\n'
 
   [ -n "$prereqs" ] && body="${body}"$'\n\n'"${prereqs}"
+  [ -n "$decisions_block" ] && vplan="${decisions_block%$'\n'}"$'\n\n'"${vplan}"
   printf '%s\n\n%s\n\n## Related Tickets\n\n%s\n%s\n' \
     "$body" "$vplan" "$related" "$context_block"
+}
+
+# The `## Decisions` block for one spec: the section for a decisions-section-v1
+# initiative, else nothing. rc 1 only when a marked initiative's section
+# cannot be rendered (the caller then refuses to compose).
+# Usage: planner_ticketgen_decisions_block <initiative_id> <slug>
+planner_ticketgen_decisions_block() {
+  local initiative_id="$1" slug="$2" log
+  log=$(planner_state_log "$initiative_id" 2>/dev/null) || return 0
+  [ -f "$log" ] || return 0
+  # Cheap pre-check: an unmarked initiative never loads the report lib.
+  grep -q '^[^|]*|META|contract|start|decisions-section-v1$' "$log" 2>/dev/null || return 0
+  if ! declare -f planner_decisions_section >/dev/null 2>&1; then
+    # shellcheck source=planner-decisions-report.sh
+    source "${_PLANNER_TICKET_BODY_LIB_DIR}/planner-decisions-report.sh" || return 1
+  fi
+  planner_decisions_contract_initiative "$initiative_id" || return 0
+  planner_decisions_section "$initiative_id" "$slug"
 }
 
 # The complete, deterministic description for one spec slug.
 # Usage: planner_ticketgen_body <initiative_id> <epic_id> <slug>
 planner_ticketgen_body() {
   local initiative_id="$1" epic_id="$2" slug="$3"
-  local specs_dir spec_file context refs
+  local specs_dir spec_file context refs decisions
   specs_dir=$(planner_ticketgen_specs_dir "$initiative_id") || return 1
   spec_file="${specs_dir}/${slug}.md"
   [ -f "$spec_file" ] || {
@@ -851,7 +902,8 @@ planner_ticketgen_body() {
   }
   context=$(planner_ticketgen_context_block "$initiative_id" "$epic_id" "$spec_file") || return 1
   refs=$(planner_ticketgen_dep_refs "$initiative_id" "$spec_file") || return 1
+  decisions=$(planner_ticketgen_decisions_block "$initiative_id" "$slug") || return 1
   local -a entries=()
   [ -n "$refs" ] && mapfile -t entries <<<"$refs"
-  planner_ticket_body_compose "$spec_file" "$context" "${entries[@]}"
+  planner_ticket_body_compose_with "$spec_file" "$context" "$decisions" "${entries[@]}"
 }
