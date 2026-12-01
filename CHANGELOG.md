@@ -32,6 +32,27 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
   negatives) and a recall fixture with the two real rows the rule is meant to catch,
   using a sealed intent built by grill-me's own render and seal.
 
+## 0.169.0 (2026-12-01) — ticket body readers ignore a `## Decisions` section
+
+- planner-decisions-report slice B2+3 (design D7), shipped before the planner can write
+  the section. New `_body_without_section` in `lib/planned-ticket-body-check.sh` (exact
+  `## Decisions` heading outside a fence, to the next `#`/`##` heading). `check_planned_body`
+  and `check_ticket_ready` apply it once at entry, and `verify_readiness_artifact_text` per
+  file, so a bullet saying "test user", "fixture" or `| Layer |` never counts as a section.
+  The body, section and unit hashes keep the original body. The verify-mode inputs drop it
+  too: `verify_mode_text` (each of plan, context.md and description), `verify_mode_shape`,
+  `verify_mode_gate_profile` and `verify_readiness_score`'s mode text, so a bullet saying
+  `Test User: None` or `no UI` never turns a browser ticket into api-only.
+- A body without the heading gives exactly the same results as before. The new
+  `lib/tests/test-decisions-body-tolerance.sh` inserts an adversarial section into every
+  DoR fixture and checks that verdict, score, missing and advisory codes, dimensions and
+  gaps stay equal, with default settings and with every `DOR_STRICT_*` switch on. It also
+  checks `check_planned_body` and `verify_readiness_score`.
+- The semantic evaluator prompt gains one sentence when the body has the heading:
+  `NEEDS_HUMAN_DECISION` comes from an `open` bullet only. Prompts for bodies without the
+  heading are pinned byte-identical. ticket-critique Check 3 gains one sentence: Decisions
+  bullets are records, not assumed test data.
+
 ## ticket-planner 0.72.0 (2026-12-01) — Open Gaps reader and verified intent copy (read-only, not wired)
 
 - planner-open-gap-overlap slice C1. `planner_intent_open_gaps <intent.md>` in

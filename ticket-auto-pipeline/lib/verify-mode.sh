@@ -40,7 +40,8 @@
 #
 #   verify_mode_text <plan-file> <ticket-dir> [description-file]
 #     The text verify classifies: the plan, then context.md, then the
-#     description. Both callers build their input through it.
+#     description, each without a `## Decisions` section. Both callers
+#     build their input through it.
 #
 #   verify_mode_gate_profile <text> <has_nav_path> <has_test_user>
 #     gate-check.sh Check 2.6: which prerequisites the plan must carry.
@@ -193,6 +194,7 @@ _verify_mode_signals() {
 # verify_mode_shape <text> — browser | api-only | diff-only | build-only |
 # live-backend. See the header for the order.
 verify_mode_shape() {
+  case $'\n'"${1:-}" in *$'\n## Decisions'*) set -- "$(_vm_text_without_decisions "${1:-}")" ;; esac
   local _explicit _browser_signals _build_signals _live_backend_signals _test_user_na _env_full_stack _api _api_decl _diff
   _explicit=$(_verify_mode_explicit "$(_verify_mode_norm "${1:-}")")
   if [ -n "$_explicit" ]; then
@@ -232,13 +234,65 @@ verify_mode_classify() {
 
 verify_mode_text() {
   local plan="${1:-}" td="${2:-}" desc_file="${3:-}" description=""
-  [ -n "$desc_file" ] && description=$(cat "$desc_file" 2>/dev/null)
-  printf '%s\n%s' "$(cat "$plan" "$td/context.md" 2>/dev/null)" "$description"
+  [ -n "$desc_file" ] && description=$(_vm_file_without_decisions "$desc_file")
+  printf '%s\n%s' "$(
+    _vm_file_without_decisions "$plan"
+    _vm_file_without_decisions "$td/context.md"
+  )" "$description"
+}
+
+# ── `## Decisions` sections (planner-decisions-report D7) ─────────────────
+# A planned body may carry a `## Decisions` section recording how decisions
+# were settled. A bullet there ("Test User: None", "no UI", "API only")
+# must never move the shape, so every text this file classifies, and the
+# files verify-readiness.sh scores, drop it through _body_without_section
+# (planned-ticket-body-check.sh). Text without the heading is unchanged,
+# byte for byte.
+
+# _vm_load_section_strip — 0 once _body_without_section is defined, sourcing
+# planned-ticket-body-check.sh when no caller has; the caller's SCRIPT_DIR
+# is kept.
+_vm_load_section_strip() {
+  declare -f _body_without_section >/dev/null 2>&1 && return 0
+  [ -f "$_VERIFY_MODE_DIR/planned-ticket-body-check.sh" ] || return 1
+  local _vm_sd_set="${SCRIPT_DIR+x}" _vm_sd="${SCRIPT_DIR:-}"
+  # shellcheck source=/dev/null
+  source "$_VERIFY_MODE_DIR/planned-ticket-body-check.sh" "" >/dev/null 2>&1 || true
+  if [ -n "$_vm_sd_set" ]; then SCRIPT_DIR="$_vm_sd"; else unset SCRIPT_DIR; fi
+  declare -f _body_without_section >/dev/null 2>&1
+}
+
+# _vm_file_without_decisions <file> — the file (cat), or, when it has a
+# `## Decisions` heading line, its text without that section.
+_vm_file_without_decisions() {
+  local t
+  if grep -q '^## Decisions' "$1" 2>/dev/null && _vm_load_section_strip; then
+    t=$(cat "$1" 2>/dev/null) || t=""
+    _body_without_section "$t" "Decisions"
+    echo
+  else
+    cat "$1" 2>/dev/null || true
+  fi
+}
+
+# _vm_text_without_decisions <text> — the text without a `## Decisions`
+# section; printed unchanged when it has no such heading line.
+_vm_text_without_decisions() {
+  case $'\n'"${1:-}" in
+  *$'\n## Decisions'*)
+    if _vm_load_section_strip; then
+      _body_without_section "${1:-}" "Decisions"
+      return 0
+    fi
+    ;;
+  esac
+  printf '%s' "${1:-}"
 }
 
 _vm_found() { case "${1:-0}" in "" | 0) return 1 ;; *) return 0 ;; esac }
 
 verify_mode_gate_profile() {
+  case $'\n'"${1:-}" in *$'\n## Decisions'*) set -- "$(_vm_text_without_decisions "${1:-}")" "${@:2}" ;; esac
   local text="${1:-}" has_nav="${2:-0}" has_user="${3:-0}" shape browser
   shape=$(verify_mode_shape "$text")
   case "$shape" in
