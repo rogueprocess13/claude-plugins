@@ -34,6 +34,56 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
   output equals `derive_gaps.py`'s on the fixture and, by hand, on the 8 offline round-2
   matrices.
 
+## ticket-planner 0.73.0 (2026-12-01) — Open Gaps overlap rule (pure function, not wired yet)
+
+- planner-open-gap-overlap slice C2. `planner_params_gap_overlap <INIT> [file]`
+  (`lib/planner-specify-params.sh`) says which must-ask `## Parameters` rows with an
+  `architecture:` or `appraisal:` Source overlap a sealed intent's Open Gap: some
+  clause of the gap shares at least 2 significant words with the row's Name and Key.
+  `planner_params_gap_rank` orders them by matched words, then table order.
+- Nothing calls it yet, so every output is unchanged. It prints nothing without the
+  `open-gap-overlap-v1` marker, which nothing writes yet (slice C3a), and the Open Gaps
+  reader is slice C1's.
+- Tests pin every overlap scenario, a labelled set of 29 synthetic cases (13 true
+  positives, 5 known false positives, 4 known false-negative classes, 7 true
+  negatives) and a recall fixture with the two real rows the rule is meant to catch,
+  using a sealed intent built by grill-me's own render and seal.
+
+## 0.169.0 (2026-12-01) — ticket body readers ignore a `## Decisions` section
+
+- planner-decisions-report slice B2+3 (design D7), shipped before the planner can write
+  the section. New `_body_without_section` in `lib/planned-ticket-body-check.sh` (exact
+  `## Decisions` heading outside a fence, to the next `#`/`##` heading). `check_planned_body`
+  and `check_ticket_ready` apply it once at entry, and `verify_readiness_artifact_text` per
+  file, so a bullet saying "test user", "fixture" or `| Layer |` never counts as a section.
+  The body, section and unit hashes keep the original body. The verify-mode inputs drop it
+  too: `verify_mode_text` (each of plan, context.md and description), `verify_mode_shape`,
+  `verify_mode_gate_profile` and `verify_readiness_score`'s mode text, so a bullet saying
+  `Test User: None` or `no UI` never turns a browser ticket into api-only.
+- A body without the heading gives exactly the same results as before. The new
+  `lib/tests/test-decisions-body-tolerance.sh` inserts an adversarial section into every
+  DoR fixture and checks that verdict, score, missing and advisory codes, dimensions and
+  gaps stay equal, with default settings and with every `DOR_STRICT_*` switch on. It also
+  checks `check_planned_body` and `verify_readiness_score`.
+- The semantic evaluator prompt gains one sentence when the body has the heading:
+  `NEEDS_HUMAN_DECISION` comes from an `open` bullet only. Prompts for bodies without the
+  heading are pinned byte-identical. ticket-critique Check 3 gains one sentence: Decisions
+  bullets are records, not assumed test data.
+
+## ticket-planner 0.72.0 (2026-12-01) — Open Gaps reader and verified intent copy (read-only, not wired)
+
+- planner-open-gap-overlap slice C1. `planner_intent_open_gaps <intent.md>` in
+  `planner-intent-gate.sh` prints one `<dimension>\t<status>\t<gap>` line per row of a
+  sealed intent's `## Open Gaps` table (`\|` unescaped, `_Not specified_` empty, CR
+  stripped); only the last such heading before `## Intent Seal` counts.
+- `planner_intent_verified_copy <INIT>`: rc 0 when `artifacts/intent.md` passes grill-me's
+  own `grill-seal.sh verify` and its Content-Hash equals the `META|intent|done` hash (the
+  `sha256:` prefix stripped on both sides), rc 2 for a raw idea, rc 1 with `missing`,
+  `unresolved`, `edited` or `mismatch`.
+- Nothing calls either function yet, so no planner output changes. A new
+  `fixtures/open-gap-overlap/grill-me.sha256` test pins grill-me's lib, profile and
+  fixture bytes; grill-me itself is unchanged.
+
 ## 0.168.0 (2026-12-01) — verify worktrees skip repos the ticket never touched
 
 - GitHub #865. With no `--services` (a layout without `microservices/`, where

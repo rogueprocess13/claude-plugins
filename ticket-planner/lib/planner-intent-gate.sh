@@ -19,6 +19,11 @@
 #   planner_intent_capture_brief <path> <state_dir>
 #                                → writes the brief to artifacts/idea.txt;
 #                                  prints PLANNER_INTENT_BRIEF=captured|absent
+#   planner_intent_open_gaps <path> → `<dimension>\t<status>\t<gap>` per
+#                                  `## Open Gaps` row (planner-open-gap-overlap)
+#   planner_intent_verified_copy <initiative_id>
+#                                → rc 0 artifacts/intent.md verifies and matches
+#                                  META|intent|done; 2 no intent; 1 + reason
 #
 # Exit codes:
 #   0 — gate passed, proceed
@@ -363,4 +368,132 @@ planner_intent_idea() {
   if [ "$idea" = "_None specified_" ]; then idea=""; fi
   idea="${idea:-$path}"
   printf '%s\n' "${idea:0:${PLANNER_IDEA_MAX_LENGTH:-2000}}"
+}
+
+# ── planner_intent_open_gaps ──────────────────────────────────────────────────
+# Usage: planner_intent_open_gaps <path-to-intent-file>
+#
+# Prints one line `<dimension>\t<status>\t<gap>` per row of the sealed
+# intent's `## Open Gaps` table (planner-open-gap-overlap, design D3), in file
+# order, for rows whose status is `partial` or `missing` and whose dimension
+# matches `[a-z][a-z0-9_]*`. The header, the separator and the
+# `_No open gaps …_` line print nothing. `\|` in a gap becomes `|`,
+# `_Not specified_` becomes an empty gap, CR is stripped and a tab becomes a
+# space (the output is TSV). A row with an unescaped `|` in its gap is not a
+# row grill-me renders and is skipped.
+#
+# Section: the LAST line exactly `## Open Gaps` before the first
+# `## Intent Seal` line (or the end of the file), up to the next `## ` heading.
+# grill-me renders the real section after every evidence section, so an
+# evidence string that renders a `## Open Gaps` line loses to it; brief lines
+# are `> `-prefixed and cannot forge the heading. The scan deliberately does
+# not stop at an `## Original Brief` line: an evidence string can render one
+# too, and stopping there would hide the real section behind it.
+#
+# Returns 0 (also with no rows), 1 when the file cannot be read or has no such
+# section. Writes nothing. Run it on a copy planner_intent_verified_copy has
+# passed. awk under LC_ALL=C, no regex intervals (mawk); the file is read on
+# stdin, so no path reaches awk's operand parsing (no other value enters awk).
+# ──────────────────────────────────────────────────────────────────────────────
+planner_intent_open_gaps() {
+  local intent_path="${1:-}"
+  [ -n "$intent_path" ] && [ -f "$intent_path" ] && [ -r "$intent_path" ] || return 1
+  LC_ALL=C awk '
+    { sub(/\r$/, "") }
+    /^## Intent Seal$/ { exit }
+    /^## Open Gaps$/ { n = 0; inside = 1; found = 1; next }
+    inside && /^## / { inside = 0; next }
+    !inside { next }
+    /^\| [a-z][a-z0-9_]* \| (partial|missing) \| .* \|$/ {
+      line = $0
+      gsub(/\\\|/, "\001", line)
+      line = substr(line, 3)
+      p = index(line, " | "); dim = substr(line, 1, p - 1); line = substr(line, p + 3)
+      p = index(line, " | "); st = substr(line, 1, p - 1); gap = substr(line, p + 3)
+      sub(/ *\|$/, "", gap)
+      if (index(gap, "|") > 0) next
+      gsub(/\001/, "|", gap)
+      gsub(/\t/, " ", gap)
+      sub(/^ +/, "", gap); sub(/ +$/, "", gap)
+      if (gap == "_Not specified_") gap = ""
+      row[++n] = dim "\t" st "\t" gap
+    }
+    END {
+      if (!found) exit 1
+      for (i = 1; i <= n; i++) print row[i]
+    }
+  ' <"$intent_path"
+}
+
+# ── planner_intent_verified_copy ──────────────────────────────────────────────
+# Usage: planner_intent_verified_copy <initiative_id>
+#
+# Is the initiative's artifacts/intent.md still the sealed intent the plan
+# gate accepted? (planner-open-gap-overlap, design D3.) Read-only.
+#   rc 2 — no intent: neither artifacts/intent.md nor a META|intent|done line
+#          (a raw-idea initiative); nothing printed
+#   rc 0 — the copy exists, grill-me's own `grill-seal.sh verify` (resolved by
+#          _resolve_grill_seal, the gate's three-level fallback) exits 0 on it,
+#          and its `**Content-Hash:**` equals the hash field of the latest
+#          META|intent|done line; nothing printed
+#   rc 1 — one reason on stdout: `missing` (no copy, or the initiative id does
+#          not resolve), `unresolved` (no grill-seal.sh), `edited` (verify
+#          failed), `mismatch` (hash differs from the log, or the log has none)
+#
+# Hash forms: intent.md carries `sha256:<hex>`; planner_intent_gate strips the
+# prefix before planner_intent_record logs it, so the log holds bare `<hex>`.
+# Both sides are stripped of any `sha256:` prefix before comparing (a
+# hand-written log field with the prefix compares equal too). The file's value
+# is its LAST Content-Hash line — grill-seal.sh requires the seal's line to be
+# the last non-empty line, so an earlier evidence line cannot stand in for it.
+# The seal hash itself is never recomputed here: grill-seal.sh is the one
+# verifier (a drifting copy would pass bad seals).
+# ──────────────────────────────────────────────────────────────────────────────
+planner_intent_verified_copy() {
+  local initiative_id="${1:-}" dir log intent log_hash="" file_hash seal
+  if ! declare -f planner_initiative_dir >/dev/null 2>&1; then
+    # shellcheck source=planner-state.sh
+    source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/planner-state.sh"
+  fi
+  if ! dir=$(planner_initiative_dir "$initiative_id" 2>/dev/null); then
+    echo "missing"
+    return 1
+  fi
+  log="${dir}/state.log"
+  intent="${dir}/artifacts/intent.md"
+
+  # "x" marks "a done line exists" even when its hash field is empty.
+  if [ -f "$log" ]; then
+    log_hash=$(LC_ALL=C awk -F'|' '
+      { sub(/\r$/, "") }
+      $2 == "META" && $3 == "intent" && $4 == "done" { seen = 1; msg = $5 }
+      END { if (seen) { n = split(msg, f, ","); print "x" f[n] } }
+    ' <"$log")
+  fi
+  if [ ! -e "$intent" ] && [ -z "$log_hash" ]; then
+    return 2
+  fi
+  if [ ! -f "$intent" ] || [ ! -r "$intent" ]; then
+    echo "missing"
+    return 1
+  fi
+
+  seal=$(_resolve_grill_seal)
+  if [ -z "$seal" ]; then
+    echo "unresolved"
+    return 1
+  fi
+  if ! bash "$seal" verify "$intent" >/dev/null 2>&1; then
+    echo "edited"
+    return 1
+  fi
+
+  log_hash=$(printf '%s' "${log_hash#x}" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//; s/.*sha256://')
+  file_hash=$(grep '^\*\*Content-Hash:\*\* ' "$intent" | tail -1 | tr -d '\r' |
+    sed 's/^\*\*Content-Hash:\*\* //; s/[[:space:]]*$//; s/.*sha256://')
+  if [ -z "$file_hash" ] || [ "$file_hash" != "$log_hash" ]; then
+    echo "mismatch"
+    return 1
+  fi
+  return 0
 }

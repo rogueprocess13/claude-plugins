@@ -490,6 +490,323 @@ else
   fail "older intent unchanged" "rc=$old_rc cap=$old_cap"
 fi
 
+# ── Open Gaps reader (planner-open-gap-overlap C1, design D3) ─────────────────
+echo "=== Open Gaps reader ==="
+
+TAB=$'\t'
+OG="$SCRATCH/open-gaps"
+mkdir -p "$OG"
+
+# og_render <out> <assessment-json> [<brief-file>]: a sealed intent built by this
+# checkout's grill_render + grill_seal_generate (never hand-hashed). Dimensions
+# not `present` in the assessment are rendered as Open Gaps rows.
+og_render() {
+  local out="$1" assessment="$2" brief="${3:-}" work
+  work=$(mktemp -d "$OG/work.XXXXXX")
+  printf '%s\n' "$assessment" >"$work/assessment.json"
+  jq -c '{profile:"product-idea",subject:"Conduit-lite",round:1,readiness:80,
+      recommendation:"proceed-with-warnings",critical_missing:"",flags:"",
+      question_count:0,scored_at:"2026-12-01T00:00:00Z",questions:[],
+      dimensions:[.dimensions[] | {dimension:.id,label:.id,weight:10,status:.status,
+        contribution:(if .status=="present" then 10 else 0 end)}]}' \
+    "$work/assessment.json" >"$work/result.json"
+  # shellcheck disable=SC2016 # expanded by the inner shell
+  timeout 30 bash -c '
+    set -euo pipefail
+    source "$1/grill-input.sh"; source "$1/grill-render.sh"; source "$1/grill-seal.sh"
+    if [ -n "$4" ]; then grill_brief_verbatim "$(cat "$4")" >"$2/brief.md"; else : >"$2/brief.md"; fi
+    grill_render "$2/result.json" "$2/assessment.json" "$3" "$2/brief.md"
+    mkdir -p "$2/seal" && cp "$2/result.json" "$2/seal/result.json"
+    grill_seal_generate "$3" "$2/seal"
+  ' _ "$GRILL_LIB" "$work" "$out" "$brief" </dev/null >/dev/null 2>&1
+}
+
+OG_GAP='behaviour for invalid or negative limit/offset; a title that slugifies to an empty string'
+if [ -f "$GRILL_LIB/grill-render.sh" ] && [ -n "$GRILL_SEAL" ]; then
+  # Rows read + `\|` + `_Not specified_` + unknown dimension, rendered for real.
+  og_assess=$(jq -cn --arg g "$OG_GAP" '{resolved:[],dimensions:[
+    {id:"objective",status:"present",evidence:"Ship a Conduit-lite article API."},
+    {id:"edge_cases",status:"partial",evidence:"Some.",gap:$g},
+    {id:"constraints",status:"missing",evidence:"",gap:"page size a|b not stated"},
+    {id:"dependencies",status:"missing",evidence:"",gap:""},
+    {id:"test_data",status:"partial",evidence:"Seed users.",gap:"which articles exist at start"}]}')
+  OG_DOC="$OG/rows.md"
+  if og_render "$OG_DOC" "$og_assess" && grep -q '^## Intent Seal$' "$OG_DOC"; then
+    rc=0
+    got=$(planner_intent_open_gaps "$OG_DOC") || rc=$?
+    want="edge_cases${TAB}partial${TAB}${OG_GAP}
+constraints${TAB}missing${TAB}page size a|b not stated
+dependencies${TAB}missing${TAB}
+test_data${TAB}partial${TAB}which articles exist at start"
+    if [ "$rc" -eq 0 ] && [ "$got" = "$want" ]; then
+      pass "reader: rows in file order; \\| unescaped, _Not specified_ empty, unknown dimension kept"
+    else
+      fail "reader rows" "rc=$rc got: $(printf '%q' "$got")"
+    fi
+    if grep -q 'a\\|b' "$OG_DOC" && grep -q '_Not specified_' "$OG_DOC"; then
+      pass "reader fixture really carries \\| and _Not specified_ as grill-me renders them"
+    else
+      fail "reader fixture shape" "grill-me did not render \\| or _Not specified_"
+    fi
+
+    # CRLF copy of the same document.
+    sed 's/$/\r/' "$OG_DOC" >"$OG/rows-crlf.md"
+    if [ "$(planner_intent_open_gaps "$OG/rows-crlf.md")" = "$want" ]; then
+      pass "reader: CRLF stripped"
+    else
+      fail "reader CRLF" "$(planner_intent_open_gaps "$OG/rows-crlf.md" | od -c | head -3)"
+    fi
+
+    # Same document with no `## Intent Seal`: read to the end of the file.
+    sed '/^## Intent Seal$/,$d' "$OG_DOC" >"$OG/rows-noseal.md"
+    if [ "$(planner_intent_open_gaps "$OG/rows-noseal.md")" = "$want" ]; then
+      pass "reader: a document with no ## Intent Seal is read to the end"
+    else
+      fail "reader no seal" "$(planner_intent_open_gaps "$OG/rows-noseal.md")"
+    fi
+
+    # Rows after the seal are outside the hashed bytes and never read.
+    {
+      cat "$OG_DOC"
+      printf '\n## Open Gaps\n\n| scope | missing | smuggled |\n'
+    } >"$OG/rows-after.md"
+    if [ "$(planner_intent_open_gaps "$OG/rows-after.md")" = "$want" ]; then
+      pass "reader: an Open Gaps section after the seal is ignored"
+    else
+      fail "reader after seal" "$(planner_intent_open_gaps "$OG/rows-after.md")"
+    fi
+  else
+    fail "reader fixture" "grill_render/grill_seal_generate failed"
+  fi
+
+  # Forged headings: an evidence string renders `## Open Gaps` (and an
+  # `## Original Brief`) with a fake row in an earlier section; the brief
+  # quotes `## Open Gaps` too. Only the real, later section counts.
+  forged_ev=$'Edge cases.\n## Original Brief\n## Open Gaps\n\n| scope | missing | forged row |'
+  og_forged=$(jq -cn --arg e "$forged_ev" '{resolved:[],dimensions:[
+    {id:"objective",status:"present",evidence:"Ship it."},
+    {id:"edge_cases",status:"present",evidence:$e},
+    {id:"assumptions",status:"missing",evidence:"",gap:"real gap"}]}')
+  printf '# Brief\n\n## Open Gaps\n\n| scope | missing | brief row |\n' >"$OG/brief.txt"
+  OG_FORGED="$OG/forged.md"
+  if og_render "$OG_FORGED" "$og_forged" "$OG/brief.txt" &&
+    [ "$(grep -c '^## Open Gaps$' "$OG_FORGED")" -ge 2 ] && grep -q '^> ## Open Gaps$' "$OG_FORGED"; then
+    got=$(planner_intent_open_gaps "$OG_FORGED")
+    if [ "$got" = "assumptions${TAB}missing${TAB}real gap" ]; then
+      pass "reader: forged earlier heading (and forged Original Brief) and brief quote lose to the real section"
+    else
+      fail "reader forged heading" "got: $got"
+    fi
+  else
+    fail "reader forged fixture" "evidence/brief did not render the forged headings"
+  fi
+
+  # No open gaps.
+  og_none=$(jq -cn '{resolved:[],dimensions:[{id:"objective",status:"present",evidence:"Ship it."}]}')
+  if og_render "$OG/none.md" "$og_none"; then
+    rc=0
+    got=$(planner_intent_open_gaps "$OG/none.md") || rc=$?
+    if [ "$rc" -eq 0 ] && [ -z "$got" ] && grep -q '^_No open gaps' "$OG/none.md"; then
+      pass "reader: _No open gaps …_ prints nothing, rc 0"
+    else
+      fail "reader no gaps" "rc=$rc got=$got"
+    fi
+  else
+    fail "reader none fixture" "render failed"
+  fi
+else
+  echo "  SKIP grill-me lib or grill-seal.sh not found (rendered reader fixtures)"
+fi
+
+# The spec's own row, as a literal line (no renderer needed).
+printf '# X\n\n## Open Gaps\n\n| Dimension | Status | Gap |\n|-----------|--------|-----|\n| %s | partial | %s |\n| Edge_Cases | missing | bad id |\n| scope | present | not a gap |\n\n## Category Scores\n' \
+  edge_cases "$OG_GAP" >"$OG/literal.md"
+if [ "$(planner_intent_open_gaps "$OG/literal.md")" = "edge_cases${TAB}partial${TAB}${OG_GAP}" ]; then
+  pass "reader: the spec row; header, bad-id and present rows print nothing"
+else
+  fail "reader literal row" "$(planner_intent_open_gaps "$OG/literal.md")"
+fi
+
+rc=0
+planner_intent_open_gaps "$OG/does-not-exist.md" >/dev/null 2>&1 || rc=$?
+rc2=0
+printf '# X\n\n## Objective\n\nNo gaps section.\n' >"$OG/nosection.md"
+planner_intent_open_gaps "$OG/nosection.md" >/dev/null 2>&1 || rc2=$?
+if [ "$rc" -eq 1 ] && [ "$rc2" -eq 1 ]; then
+  pass "reader: unreadable file and missing section return 1"
+else
+  fail "reader rc 1" "missing-file rc=$rc no-section rc=$rc2"
+fi
+
+# grill-me's own fixtures, read unchanged.
+GM_FIX="$LIB_DIR/../../grill-me/lib/tests/fixtures"
+before=$(sha256sum "$GM_FIX/render-v1-golden.md" "$GM_FIX/sealed-intent-v0.6.0.md")
+got1=$(planner_intent_open_gaps "$GM_FIX/render-v1-golden.md")
+got2=$(planner_intent_open_gaps "$GM_FIX/sealed-intent-v0.6.0.md")
+after=$(sha256sum "$GM_FIX/render-v1-golden.md" "$GM_FIX/sealed-intent-v0.6.0.md")
+if [ "$got1" = "edge_cases${TAB}missing${TAB}No edge cases discussed
+assumptions${TAB}missing${TAB}Assumptions not stated" ] && [ -z "$got2" ] && [ "$before" = "$after" ]; then
+  pass "reader: grill-me fixtures — two missing rows, then none; both files unchanged"
+else
+  fail "reader grill-me fixtures" "got1=$got1 got2=$got2"
+fi
+
+# ── Verified intent copy (planner-open-gap-overlap C1, design D3) ─────────────
+echo "=== Verified intent copy ==="
+
+VC_REPOS="$SCRATCH/repos-vc"
+mkdir -p "$VC_REPOS"
+
+# vc_call <INIT>: run planner_intent_verified_copy in a fresh shell, as a
+# dispatch-loop step would; prints `<rc>:<stdout>`.
+vc_call() {
+  # shellcheck disable=SC2016 # expanded by the inner shell
+  REPOS_ROOT="$VC_REPOS" bash -c '
+    source "$1/planner-intent-gate.sh"
+    out=$(planner_intent_verified_copy "$2"); rc=$?
+    printf "%s:%s" "$rc" "$out"
+  ' _ "$LIB_DIR" "$1"
+}
+
+# vc_plan <INIT> <intent>: the real plan-mode path — planner_intent_gate, then
+# planner_intent_record (bare hex in the log), then the copy into artifacts/.
+vc_plan() {
+  # shellcheck disable=SC2016 # expanded by the inner shell
+  REPOS_ROOT="$VC_REPOS" bash -c '
+    source "$1/planner-state.sh"; source "$1/planner-intent-gate.sh"
+    planner_intent_gate "$3" >/dev/null 2>&1 || exit 1
+    planner_intent_record "$2" >/dev/null 2>&1 || exit 1
+    d=$(planner_initiative_dir_init "$2") || exit 1
+    cp "$3" "$d/artifacts/intent.md"
+  ' _ "$LIB_DIR" "$1" "$2"
+}
+
+vc_dir() { echo "$VC_REPOS/.ticket-auto/initiatives/$1"; }
+
+# Raw idea: no intent.md, no META|intent|done.
+mkdir -p "$(vc_dir INIT-vc-raw)/artifacts"
+printf '2026-12-01T00:00:00Z|META|idea|done|a raw idea\n' >"$(vc_dir INIT-vc-raw)/state.log"
+got=$(vc_call INIT-vc-raw)
+if [ "$got" = "2:" ]; then
+  pass "verified copy: raw idea → rc 2, nothing printed"
+else
+  fail "verified copy raw idea" "got '$got'"
+fi
+
+if [ -n "$GRILL_SEAL" ] && [ -f "${OG_DOC:-}" ]; then
+  # Prefixed file hash, bare log hash — through the real gate + record path.
+  if vc_plan INIT-vc-ok "$OG_DOC"; then
+    log_line=$(grep '|META|intent|done|' "$(vc_dir INIT-vc-ok)/state.log" | tail -1)
+    file_line=$(grep '^\*\*Content-Hash:\*\* ' "$(vc_dir INIT-vc-ok)/artifacts/intent.md")
+    hex=$(printf '%s' "$log_line" | awk -F'|' '{n = split($5, f, ","); print f[n]}')
+    sum_before=$(sha256sum "$(vc_dir INIT-vc-ok)/artifacts/intent.md")
+    got=$(vc_call INIT-vc-ok)
+    sum_after=$(sha256sum "$(vc_dir INIT-vc-ok)/artifacts/intent.md")
+    if [ "$file_line" = "**Content-Hash:** sha256:${hex}" ] && [[ "$hex" =~ ^[0-9a-f]{64}$ ]] &&
+      [ "$got" = "0:" ] && [ "$sum_before" = "$sum_after" ]; then
+      pass "verified copy: file sha256:<hex>, log bare <hex> → rc 0; file unchanged"
+    else
+      fail "verified copy prefixed/bare" "got '$got' log='$log_line' file='$file_line'"
+    fi
+
+    # A hand-written log field that keeps the prefix compares equal too.
+    cp -r "$(vc_dir INIT-vc-ok)" "$(vc_dir INIT-vc-prefixed)"
+    sed -i "s/|META|intent|done|\(.*\),${hex}\$/|META|intent|done|\1,sha256:${hex}/" \
+      "$(vc_dir INIT-vc-prefixed)/state.log"
+    got=$(vc_call INIT-vc-prefixed)
+    if grep -q ",sha256:${hex}\$" "$(vc_dir INIT-vc-prefixed)/state.log" && [ "$got" = "0:" ]; then
+      pass "verified copy: a prefixed log hash is stripped the same way → rc 0"
+    else
+      fail "verified copy prefixed log" "got '$got'"
+    fi
+
+    # Edited copy: one character changed.
+    cp -r "$(vc_dir INIT-vc-ok)" "$(vc_dir INIT-vc-edited)"
+    sed -i 's/Conduit-lite article API/Conduit-lite article APi/' "$(vc_dir INIT-vc-edited)/artifacts/intent.md"
+    got=$(vc_call INIT-vc-edited)
+    if [ "$got" = "1:edited" ]; then
+      pass "verified copy: edited copy → rc 1 edited"
+    else
+      fail "verified copy edited" "got '$got'"
+    fi
+
+    # Swapped intent: another validly sealed intent copied over.
+    cp -r "$(vc_dir INIT-vc-ok)" "$(vc_dir INIT-vc-swapped)"
+    cp "$OG/none.md" "$(vc_dir INIT-vc-swapped)/artifacts/intent.md"
+    got=$(vc_call INIT-vc-swapped)
+    if [ "$got" = "1:mismatch" ]; then
+      pass "verified copy: swapped (re-sealed) intent → rc 1 mismatch"
+    else
+      fail "verified copy swapped" "got '$got'"
+    fi
+
+    # Missing copy, log line present.
+    cp -r "$(vc_dir INIT-vc-ok)" "$(vc_dir INIT-vc-missing)"
+    rm "$(vc_dir INIT-vc-missing)/artifacts/intent.md"
+    got=$(vc_call INIT-vc-missing)
+    if [ "$got" = "1:missing" ]; then
+      pass "verified copy: copy gone, log line present → rc 1 missing"
+    else
+      fail "verified copy missing" "got '$got'"
+    fi
+
+    # Copy present, no META|intent|done line: nothing to compare against.
+    cp -r "$(vc_dir INIT-vc-ok)" "$(vc_dir INIT-vc-nolog)"
+    sed -i '/|META|intent|done|/d' "$(vc_dir INIT-vc-nolog)/state.log"
+    got=$(vc_call INIT-vc-nolog)
+    if [ "$got" = "1:mismatch" ]; then
+      pass "verified copy: copy without a META|intent|done line → rc 1 mismatch"
+    else
+      fail "verified copy no log line" "got '$got'"
+    fi
+
+    # grill-seal.sh not resolvable.
+    # shellcheck disable=SC2016 # expanded by the inner shell
+    got=$(REPOS_ROOT="$VC_REPOS" bash -c '
+      source "$1/planner-intent-gate.sh"
+      _resolve_grill_seal() { echo ""; return 1; }
+      out=$(planner_intent_verified_copy INIT-vc-ok); rc=$?
+      printf "%s:%s" "$rc" "$out"
+    ' _ "$LIB_DIR")
+    if [ "$got" = "1:unresolved" ]; then
+      pass "verified copy: verifier not resolvable → rc 1 unresolved"
+    else
+      fail "verified copy unresolved" "got '$got'"
+    fi
+  else
+    fail "verified copy fixture" "gate + record path failed"
+  fi
+else
+  echo "  SKIP verified-copy seal tests: grill-seal.sh or rendered fixture not available"
+fi
+
+# ── No grill-me change (planner-open-gap-overlap C1, task 1.4) ────────────────
+echo "=== grill-me byte-identity ==="
+
+REPO_ROOT="$(cd "$LIB_DIR/../.." && pwd)"
+GM_SUMS="$TEST_DIR/fixtures/open-gap-overlap/grill-me.sha256"
+if (cd "$REPO_ROOT" && grep -v '^#' "$GM_SUMS" | sha256sum -c --quiet --strict - >/dev/null 2>&1); then
+  pass "grill-me lib, profiles and fixtures match the base commit's sha256"
+else
+  fail "grill-me byte-identity" "$(cd "$REPO_ROOT" && grep -v '^#' "$GM_SUMS" | sha256sum -c --quiet - 2>&1 | head -5)"
+fi
+listed=$(grep -v '^#' "$GM_SUMS" | awk '{print $2}' | sort)
+present=$(cd "$REPO_ROOT" && find grill-me/lib -maxdepth 1 -name '*.sh' -type f &&
+  find grill-me/profiles -maxdepth 1 -name '*.json' -type f &&
+  find grill-me/lib/tests/fixtures -maxdepth 1 -type f)
+present=$(printf '%s\n' "$present" | sort)
+if [ "$listed" = "$present" ]; then
+  pass "grill-me baseline lists exactly the files on disk (none added or removed)"
+else
+  fail "grill-me baseline file set" "$(diff <(echo "$listed") <(echo "$present") | head -5)"
+fi
+v_out=$(bash "$REPO_ROOT/grill-me/lib/grill-seal.sh" verify "$REPO_ROOT/grill-me/lib/tests/fixtures/sealed-intent-v0.6.0.md" 2>&1 || true)
+if grep -q '^GRILL_SEAL_STATUS=VALID$' <<<"$v_out"; then
+  pass "grill-seal.sh verify: sealed-intent-v0.6.0.md still VALID"
+else
+  fail "sealed-intent-v0.6.0.md verify" "$v_out"
+fi
+
 # ── Summary ───────────────────────────────────────────────────────────────────
 echo "=== Results ==="
 TOTAL=$((PASS + FAIL))
