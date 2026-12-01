@@ -17,6 +17,31 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## ticket-planner 0.79.0 (2026-12-01) — Parameter rows the sealed intent left open are asked
+
+- planner-open-gap-overlap slice C3b. For an initiative carrying the
+  `open-gap-overlap-v1` marker, `planner_params_scan` checks the verified intent
+  copy once per call and opens every must-ask `## Parameters` row whose
+  `architecture:`/`appraisal:` guess overlaps an Open Gap of the sealed intent,
+  as if its Source were `default`, with the question `Specify assumed "<Value>"
+  from the <family> notes, but the sealed intent left this open (<dimension>:
+  "<clause>") — is that right?`. The Source cell is not rewritten. At most 5 rows
+  per scan are opened this way (matched-token count, then table order); the rest
+  keep their anchored status. Every consumer of the scan (Specify gate and halt
+  report, describer, answer intake, Crosscheck) follows unchanged.
+- Fallback: grill-me not installed (`unresolved`) skips the rule; an edited,
+  missing or swapped intent copy asks every architecture/appraisal must-ask row,
+  capped the same way.
+- `planner_specify_gate` writes `META|open-gap|warn|<CODE> … [proposal <sha8>]`
+  (`INTENT_UNVERIFIED`, `OPEN_GAP_SKIPPED`, `OPEN_GAP_CAP`), once per code and
+  proposal version, through its own `_planner_open_gap_tripwire`. The halt
+  report's headline names rows sourced only from the plan's own notes and lists
+  rows the cap held back.
+- `planner-specify-params.sh` now sources `planner-intent-gate.sh`.
+- Without the marker every output is byte-identical (pinned by
+  `lib/tests/fixtures/open-gap-overlap/unmarked.golden`, captured from the base
+  commit); no halt golden changed.
+
 ## ticket-planner 0.77.0 (2026-12-01) — The open-gap-overlap marker and its flag
 
 - planner-open-gap-overlap slice C3a. With `PLANNER_OPEN_GAP_OVERLAP=true` at an

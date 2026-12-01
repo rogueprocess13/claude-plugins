@@ -35,11 +35,16 @@
 #                                            or open parameter row (planner_params_scan,
 #                                            contract initiatives only), 1 cannot scan. Writes no phase line; its
 #                                            only write is one deduplicated
-#                                            META|specify-gate|warn line per proposal sha8
+#                                            META|specify-gate|warn line per proposal sha8,
+#                                            and under open-gap-overlap-v1 the
+#                                            META|open-gap|warn lines (_planner_open_gap_tripwire)
 #   planner_specify_halt_report <INIT> <STATE_DIR> [<position>]
 #                                            the halt prose (stdout); rc 0, 1 cannot scan.
 #                                            <position> Crosscheck words the first line
-#                                            as the second stop after Consensus
+#                                            as the second stop after Consensus; under
+#                                            open-gap-overlap-v1 the Review headline names
+#                                            rows asked by the Open Gaps rule, and a line
+#                                            lists rows the cap held back
 #   planner_specify_render_answer <value> <round> <role>
 #                                            the answered Outcome line; rc 1 bad round/role
 #   planner_specify_render_defer <question>  the deferred Outcome line
@@ -325,6 +330,52 @@ _planner_specify_tripwire() {
   return 0
 }
 
+# _planner_open_gap_tripwire <INIT> <proposal> <open params> — the
+# planner-open-gap-overlap warn lines (design D4/D11), only under the
+# `open-gap-overlap-v1` marker: `META|open-gap|warn|<CODE> <detail> [proposal
+# <sha8>]` with CODE `OPEN_GAP_SKIPPED unresolved`, `INTENT_UNVERIFIED
+# <reason>` or `OPEN_GAP_CAP <n> not asked: <key>,…` (held-back rows that are
+# not open for another reason). Each code is written at most once per proposal
+# sha8, by its own grep — independent of the specify-gate tripwire, which
+# returns early when there is no stray marker. Never fails the gate.
+_planner_open_gap_tripwire() {
+  local init="$1" p="$2" params="$3" plan head vrc reason sha8 log held open_keys k list="" n=0 code detail
+  declare -f planner_params_gap_contract_initiative >/dev/null 2>&1 || return 0
+  planner_params_gap_contract_initiative "$init" || return 0
+  plan=$(_planner_params_gap_plan "$init") || return 0
+  [ -n "$plan" ] || return 0
+  head="${plan%%$'\n'*}"
+  vrc=$(cut -f2 <<<"$head")
+  reason=$(cut -f3 <<<"$head")
+  held=$(_planner_params_gap_held "$plan")
+  open_keys=$(cut -f1 <<<"$params")
+  while IFS= read -r k; do
+    [ -n "$k" ] || continue
+    # A held row the scan lists anyway (its anchor fails) is asked, not held.
+    if [ -n "$params" ] && grep -qxF -- "$k" <<<"$open_keys"; then
+      continue
+    fi
+    list="${list}${list:+,}${k}"
+    n=$((n + 1))
+  done <<<"$held"
+  sha8=$(_planner_specify_sha256 <"$p" | cut -c1-8)
+  log=$(planner_state_log "$init") || return 0
+  for code in OPEN_GAP_SKIPPED INTENT_UNVERIFIED OPEN_GAP_CAP; do
+    detail=""
+    case "$code" in
+    OPEN_GAP_SKIPPED) [ "$vrc" = 1 ] && [ "$reason" = unresolved ] && detail="unresolved" ;;
+    INTENT_UNVERIFIED) [ "$vrc" = 1 ] && [ "$reason" != unresolved ] && detail="${reason:-unknown}" ;;
+    OPEN_GAP_CAP) [ "$n" -gt 0 ] && detail="${n} not asked: ${list}" ;;
+    esac
+    [ -n "$detail" ] || continue
+    if [ -f "$log" ] && grep -q "^[^|]*|META|open-gap|warn|${code} .*\[proposal ${sha8}\]\$" "$log" 2>/dev/null; then
+      continue
+    fi
+    planner_state_write "$init" META open-gap warn "${code} ${detail} [proposal ${sha8}]" || true
+  done
+  return 0
+}
+
 planner_specify_gate() {
   local init="$1" p rc=0 open params
   p=$(_planner_specify_proposal "$init") || rc=$?
@@ -333,6 +384,7 @@ planner_specify_gate() {
   open=$(planner_specify_decisions_scan "$init") || return 1
   params=$(_planner_specify_params_open "$init") || return 1
   _planner_specify_tripwire "$init" "$p"
+  _planner_open_gap_tripwire "$init" "$p" "$params"
   [ -n "$open" ] && return 3
   [ -n "$params" ] && return 3
   return 0
@@ -346,16 +398,46 @@ _planner_specify_params_open() {
   planner_params_scan "$1"
 }
 
+# _planner_open_gap_report_facts <INIT> <open params> — sets the caller's
+# `gap_asked` (open rows the Open Gaps rule asked) and `gap_held` (held-back
+# keys not open for another reason, one per line). Read-only.
+_planner_open_gap_report_facts() {
+  local plan k open_keys
+  plan=$(_planner_params_gap_plan "$1") || return 0
+  [ -n "$plan" ] || return 0
+  open_keys=$(cut -f1 <<<"$2")
+  while IFS= read -r k; do
+    [ -n "$k" ] || continue
+    grep -qxF -- "$k" <<<"$open_keys" && gap_asked=$((gap_asked + 1))
+  done <<<"$(LC_ALL=C awk -F'\t' '$1 == "A" { print $2 }' <<<"$plan")"
+  while IFS= read -r k; do
+    [ -n "$k" ] || continue
+    grep -qxF -- "$k" <<<"$open_keys" && continue
+    gap_held="${gap_held}${gap_held:+$'\n'}${k}"
+  done <<<"$(_planner_params_gap_held "$plan")"
+  return 0
+}
+
 planner_specify_halt_report() {
-  local init="$1" state_dir="$2" pos="${3:-Review}" open params n m oid h lno q
+  local init="$1" state_dir="$2" pos="${3:-Review}" open params n m oid h lno q gap_asked gap_held
   open=$(planner_specify_decisions_scan "$init") || return 1
   params=$(_planner_specify_params_open "$init") || return 1
   n=0
   m=0
   [ -n "$open" ] && n=$(printf '%s\n' "$open" | grep -c .)
   [ -n "$params" ] && m=$(printf '%s\n' "$params" | grep -c .)
+  # planner-open-gap-overlap (design D7), only under its marker: whether an
+  # open row was asked by the Open Gaps rule, and the held-back rows.
+  gap_asked=0
+  gap_held=""
+  if declare -f planner_params_gap_contract_initiative >/dev/null 2>&1 &&
+    planner_params_gap_contract_initiative "$init"; then
+    _planner_open_gap_report_facts "$init" "$params"
+  fi
   if [ "$pos" = "Crosscheck" ]; then
     echo "Consensus left $((n + m)) decision(s) open — this is a second stop, after Consensus and before Crosscheck."
+  elif [ "$m" -gt 0 ] && [ "$gap_asked" -gt 0 ]; then
+    echo "Specify is waiting on ${n} business decision(s) and ${m} parameter value(s) — the plan could not source them, or sourced them only from its own notes where the sealed intent left them open."
   elif [ "$m" -gt 0 ]; then
     echo "Specify is waiting on ${n} business decision(s) and ${m} parameter value(s) — the plan could not source them."
   else
@@ -371,6 +453,10 @@ planner_specify_halt_report() {
   # whitespace and would collapse it): key is field 1, question field 6.
   if [ -n "$params" ]; then
     printf '%s\n' "$params" | awk -F'\t' '{ printf "  %s  %s\n", $1, $6 }'
+  fi
+  if [ -n "$gap_held" ]; then
+    echo ""
+    echo "$(grep -c . <<<"$gap_held") more parameter row(s) overlap an Open Gap and were not asked: $(paste -sd, - <<<"$gap_held" | sed 's/,/, /g')"
   fi
   echo ""
   echo "Answer:     bash lib/planner-stop-describe.sh ${init}, then /ticket-planner resume ${init} --answers <file>"

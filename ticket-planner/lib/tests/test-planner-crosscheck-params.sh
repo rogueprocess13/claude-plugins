@@ -439,6 +439,47 @@ for code in PARAM_TABLE_INVALID PARAM_UNDECIDED PARAM_LITERAL; do
   esac
 done
 
+# ── Open Gaps overlap (planner-open-gap-overlap slice C3b, task 3.8) ──────────
+#
+# Crosscheck reads the scan: a row the Open Gaps rule opened is
+# PARAM_UNDECIDED, and its literals cover nothing. The reader is stubbed in a
+# subshell (the overlap rule itself is pinned in test-planner-specify-params.sh).
+
+echo "=== open gap overlap ==="
+
+# og_run — the family's stdout with an intent whose Open Gaps hold a payment
+# retry clause.
+og_run() {
+  (
+    planner_intent_verified_copy() { return 0; }
+    planner_intent_open_gaps() { printf 'edge_cases\tpartial\thow a failed payment retry is scheduled\n'; }
+    run
+  )
+}
+og_setup() {
+  fresh
+  printf 'Payments: a failed payment retry waits 30 seconds.\n' >"${IDIR}/artifacts/architecture.md"
+  registry '| Payment retry rule | `payment.retry_rule` | duration | 30 seconds | 30 seconds | architecture:"a failed payment retry waits 30 seconds" |'
+  spec payment-retry '- [ ] A failed payment is retried after 30 seconds'
+}
+
+name="unmarked: an architecture-anchored row overlapping an Open Gap stays closed and covers its literal"
+if need "$name" planner_crosscheck_params planner_params_gap_contract_mark; then
+  og_setup
+  check "$name" "$(og_run)" ""
+fi
+
+name="marked: the overlap row is PARAM_UNDECIDED and its literal covers nothing"
+if need "$name" planner_crosscheck_params planner_params_gap_contract_mark; then
+  og_setup
+  planner_params_gap_contract_mark "$INIT"
+  out=$(og_run)
+  if grep -q ' PARAM_UNDECIDED .*payment.retry_rule' <<<"$out" &&
+    grep -q ' PARAM_LITERAL .*"30 seconds"' <<<"$out"; then
+    pass "$name"
+  else fail "$name" "$out"; fi
+fi
+
 echo ""
 echo "=== planner crosscheck params: ${PASS} passed, ${FAIL} failed ==="
 [ "$FAIL" -eq 0 ]
