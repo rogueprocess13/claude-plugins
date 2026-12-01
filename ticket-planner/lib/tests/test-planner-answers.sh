@@ -949,6 +949,100 @@ else
   fi
 fi
 
+# ── Open Gaps overlap (planner-open-gap-overlap slice C3b, task 3.8) ───────
+#
+# An overlap row is an ordinary parameter question (id param-<key>): an
+# answer closes it, an answers file written for an unmarked run still
+# applies, Consensus putting an architecture: guess back reopens it, and a
+# headless run with no answer for it stays halted. Real sealed intent.
+
+echo "--- open gap overlap ---"
+
+GAP_FIX="${SCRIPT_DIR}/fixtures/open-gap-overlap"
+source "${GAP_FIX}/og-fixture.sh"
+OG_INTENT="${WORK}/og-intent.md"
+
+# og_fresh <name> [unmarked] — recall proposal at Review, every anchor
+# verifying, sealed intent attached; marked unless "unmarked".
+og_fresh() {
+  export REPOS_ROOT="${WORK}/repos-$1"
+  rm -rf "$REPOS_ROOT"
+  mkdir -p "$REPOS_ROOT"
+  planner_state_init "$INIT" "Conduit-lite" >/dev/null
+  _halt_done "$INIT" Appraisal Discovery Architecture Specify
+  og_proposal "$INIT"
+  og_arch "$INIT"
+  og_attach "$INIT" "$OG_INTENT"
+  if [ "${2:-}" = unmarked ]; then
+    planner_state_write "$INIT" META contract start specify-parameters-v1 >/dev/null
+  else
+    og_mark "$INIT"
+  fi
+}
+og_open() { planner_params_scan "$INIT" | cut -f1 | paste -sd' ' -; }
+og_ids() { planner_stop_describe_json "$INIT" | jq -r '[.questions[].id] | join(" ")'; }
+og_gate() {
+  local rc=0
+  planner_specify_gate "$INIT" >/dev/null 2>&1 || rc=$?
+  echo "$rc"
+}
+
+if ! og_seal "$OG_INTENT"; then
+  fail "open gap overlap: answers" "the fixture intent could not be sealed"
+else
+  # An answer closes the row; the other overlap row stays open.
+  og_fresh og-answer
+  sd_answers "${WORK}/og.json" 1 "param-slug-empty-title" "rejected with the blank-title error" client
+  apply "${WORK}/og.json"
+  if [ "$RC" -eq 0 ] &&
+    [ "$(pp_row slug-empty-title)" = '| Title that leaves an empty slug | `slug-empty-title` | policy | rejected with the blank-title error | rejected with the blank-title error | human:r1:client |' ] &&
+    [ "$(og_open)" = "list-invalid-paging" ] && [ "$(og_ids)" = "param-list-invalid-paging" ]; then
+    pass "open gap: an answer (the Suggested text) closes the overlap row; the next round asks only the other"
+  else
+    fail "open gap: an answer (the Suggested text) closes the overlap row; the next round asks only the other" "rc=$RC err=$ERR open=$(og_open)"
+  fi
+
+  # A headless run with no answer for a row: it stays open and halted.
+  if [ "$(og_gate)" = 3 ] && [ "$(planner_stop_describe_json "$INIT" | jq -r '.reason + " " + (.round | tostring)')" = "SPECIFY_DECISION 2" ]; then
+    pass "open gap: a headless run with no answer for a row stays halted at SPECIFY_DECISION (nothing accepted)"
+  else
+    fail "open gap: a headless run with no answer for a row stays halted at SPECIFY_DECISION (nothing accepted)" "gate=$(og_gate) $(planner_stop_describe_json "$INIT")"
+  fi
+
+  # Consensus keeps the guess: after both answers, Consensus rewrites a Value
+  # and sets the Source back to an architecture: quote; the second stop
+  # before Crosscheck asks it again.
+  sd_answers "${WORK}/og2.json" 2 "param-list-invalid-paging" "the default is used and no error is returned" client
+  apply "${WORK}/og2.json"
+  open_after=$(og_open)
+  sed -i 's#^| Title that leaves an empty slug | `slug-empty-title` | policy | rejected with the blank-title error | rejected with the blank-title error | human:r1:client |$#| Title that leaves an empty slug | `slug-empty-title` | policy | rejected with the blank-title error | rejected with a validation error | architecture:"Title that slugifies to an empty string" |#' "$(sd_proposal)"
+  _halt_done "$INIT" Review Consensus
+  m=$(planner_stop_describe_json "$INIT")
+  if [ "$RC" -eq 0 ] && [ -z "$open_after" ] && [ "$(og_open)" = "slug-empty-title" ] && [ "$(og_gate)" = 3 ] &&
+    [ "$(echo "$m" | jq -r '.reason + " " + ([.questions[].id] | join(","))')" = "SPECIFY_DECISION param-slug-empty-title" ] &&
+    [[ "$(echo "$m" | jq -r '.questions[0].text')" == 'Specify assumed "rejected with a validation error" from the architecture notes, but the sealed intent left this open (edge_cases: "a title that slugifies to an empty string") — is that right?'* ]] &&
+    [[ "$(echo "$m" | jq -r '.questions[0].text')" == *'Previously answered in round 1'* ]]; then
+    pass "Consensus keeps the guess"
+  else
+    fail "Consensus keeps the guess" "rc=$RC err=$ERR open_after=[$open_after] open=$(og_open) m=$m"
+  fi
+
+  # An answers file written against an unmarked run (the row was open there
+  # because its anchor failed) applies unchanged to a marked run.
+  og_fresh og-stale unmarked
+  echo "# Architecture" >"$(planner_initiative_dir "$INIT")/artifacts/architecture.md"
+  ids_unmarked=$(og_ids)
+  sd_answers "${WORK}/og-stale.json" 1 "param-slug-empty-title" "rejected with the blank-title error" client
+  og_fresh og-stale
+  apply "${WORK}/og-stale.json"
+  if [[ " $ids_unmarked " == *" param-slug-empty-title "* ]] && [ "$RC" -eq 0 ] &&
+    [[ "$(pp_row slug-empty-title)" == *"| human:r1:client |" ]] && [ "$(og_open)" = "list-invalid-paging" ]; then
+    pass "open gap: an answers file written for an unmarked run still applies (same param-<key> id)"
+  else
+    fail "open gap: an answers file written for an unmarked run still applies (same param-<key> id)" "ids=$ids_unmarked rc=$RC err=$ERR"
+  fi
+fi
+
 # ── Consensus question answers (planner-consensus-questions-stop D4) ───────
 #
 # Intake runs against the real describer's CONSENSUS_QUESTION /

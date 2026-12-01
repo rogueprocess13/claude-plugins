@@ -38,7 +38,11 @@
 #                                              appraisal row overlapping an Open Gap:
 #                                              <key>\t<line>\t<family>\t<dimension>\t<clause>\t<matched>
 #                                              (planner-open-gap-overlap; nothing for an
-#                                              unmarked initiative; not wired yet)
+#                                              unmarked initiative)
+#   _planner_params_gap_plan <INIT> [file]     one verified-copy check, the overlap,
+#                                              ranking and cap for one scan call:
+#                                              V\t<rc>\t<reason>, then A\t<overlap line>
+#                                              (asked) / H\t<overlap line> (held back)
 #   _planner_params_gap_overlap_with <INIT> <file> <rc> <reason> <gaps>
 #                                              the same, given the verified-copy result
 #   planner_params_gap_rank                    stdin→stdout, design D11 ranking
@@ -77,6 +81,9 @@ declare -f planner_state_log >/dev/null 2>&1 ||
   source "${_PLANNER_SPECIFY_PARAMS_DIR}/planner-state.sh"
 declare -f _planner_specify_neutralise >/dev/null 2>&1 ||
   source "${_PLANNER_SPECIFY_PARAMS_DIR}/planner-specify-decisions.sh"
+# The Open Gaps reader and the verified-copy check (planner-open-gap-overlap).
+declare -f planner_intent_verified_copy >/dev/null 2>&1 ||
+  source "${_PLANNER_SPECIFY_PARAMS_DIR}/planner-intent-gate.sh"
 
 PLANNER_PARAMS_CONTRACT="specify-parameters-v1"
 PLANNER_PARAMS_KINDS="policy rounding transaction failure fixed duration limit size"
@@ -615,10 +622,15 @@ _planner_params_marker_question() {
 }
 
 planner_params_scan() {
-  local init="$1" rows line ln key kind name def val src implied sugg q
+  local init="$1" rows line ln key kind name def val src implied sugg q plan="" adm
   planner_params_contract_initiative "$init" || return 0
   rows=$(planner_params_rows "$init" "${2:-}") || return 1
   [ -n "$rows" ] || return 0
+  # Under open-gap-overlap-v1: one verified-copy check, one overlap pass and
+  # one cap for the whole call (design D4/D11). Nothing is written.
+  if planner_params_gap_contract_initiative "$init"; then
+    plan=$(_planner_params_gap_plan "$init" "${2:-}") || plan=""
+  fi
   while IFS= read -r line; do
     [ -n "$line" ] || continue
     ln=$(cut -f1 <<<"$line")
@@ -638,10 +650,16 @@ planner_params_scan() {
       if ! _planner_params_in_list "$kind" "$PLANNER_PARAMS_MUST_ASK_KINDS" && [ -z "$implied" ]; then
         continue
       fi
-      if [ "$src" != default ] && planner_params_anchor_ok "$init" "$key" "$val" "$src"; then
+      adm=""
+      [ -z "$plan" ] || adm=$(_planner_params_gap_admitted "$plan" "$key" "$ln")
+      if [ -n "$adm" ]; then
+        # Asked by the Open Gaps rule: open as if its Source were `default`.
+        q=$(_planner_params_gap_question "$val" "$adm")
+      elif [ "$src" != default ] && planner_params_anchor_ok "$init" "$key" "$val" "$src"; then
         continue
+      else
+        q="Specify assumed \"${val}\" — is that right?"
       fi
-      q="Specify assumed \"${val}\" — is that right?"
     fi
     printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$key" "$ln" "$kind" "$name" "$sugg" "$q"
   done <<<"$rows"
@@ -651,8 +669,10 @@ planner_params_scan() {
 # ── Open Gaps overlap (planner-open-gap-overlap, design D5/D11) ───────────────
 #
 # Pure: reads proposal.md (or the candidate file) and the gap rows it is
-# given, writes nothing, and nothing calls it yet (slice C3b wires it into
-# planner_params_scan under the `open-gap-overlap-v1` marker). A row overlaps
+# given, writes nothing. planner_params_scan applies it under the
+# `open-gap-overlap-v1` marker (slice C3b): an asked row is open as if its
+# Source were `default`, rows past the cap keep their anchored status, and
+# planner_specify_gate writes the META|open-gap|warn lines. A row overlaps
 # an Open Gap when some clause of an eligible gap shares at least
 # PLANNER_GAP_OVERLAP_MIN distinct significant tokens with the row's Name and
 # Key. Constants, not environment knobs: a tuning change is a reviewed code
@@ -836,25 +856,78 @@ _planner_params_gap_overlap_with() {
 }
 
 # planner_params_gap_overlap <INIT> [file] — the design D5 lines for a marked
-# initiative; rc 0 and no output when unmarked. The verified copy and its Open
-# Gaps come from planner-intent-gate.sh (planner_intent_verified_copy,
-# planner_intent_open_gaps) when the caller has loaded them; without them the
-# rule is skipped as `unresolved`. Slice C3 joins the two.
+# initiative; rc 0 and no output when unmarked. One verified-copy check
+# (planner-intent-gate.sh, sourced at the top of this file).
 planner_params_gap_overlap() {
-  local init="$1" file="${2:-}" reason="" vrc=0 gaps="" idir
+  local init="$1" file="${2:-}" reason="" vrc=0 gaps=""
   planner_params_gap_contract_initiative "$init" || return 0
-  if declare -F planner_intent_verified_copy >/dev/null &&
-    declare -F planner_intent_open_gaps >/dev/null; then
-    reason=$(planner_intent_verified_copy "$init") || vrc=$?
-    if [ "$vrc" = 0 ]; then
-      idir=$(planner_initiative_dir "$init") || return 1
-      gaps=$(planner_intent_open_gaps "${idir}/artifacts/intent.md") || gaps=""
-    fi
-  else
-    vrc=1
-    reason=unresolved
-  fi
+  _planner_params_gap_verify "$init"
   _planner_params_gap_overlap_with "$init" "$file" "$vrc" "$reason" "$gaps"
+}
+
+# _planner_params_gap_verify <INIT> — the one verified-copy check of a call
+# (design D4). Sets the caller's `vrc`, `reason` (first line only) and `gaps`
+# (the Open Gaps reader's lines when vrc is 0), which the caller declares
+# local. Writes nothing.
+_planner_params_gap_verify() {
+  local _gv_init="$1" _gv_idir
+  vrc=0
+  reason=$(planner_intent_verified_copy "$_gv_init") || vrc=$?
+  reason="${reason%%$'\n'*}"
+  gaps=""
+  if [ "$vrc" = 0 ] && _gv_idir=$(planner_initiative_dir "$_gv_init" 2>/dev/null); then
+    gaps=$(planner_intent_open_gaps "${_gv_idir}/artifacts/intent.md" 2>/dev/null) || gaps=""
+  fi
+  return 0
+}
+
+# _planner_params_gap_plan <INIT> [file] — what the rule does to one scan call
+# (design D4/D11): one verified-copy check, the overlap, the ranking and the
+# cap, computed once. Prints `V\t<rc>\t<reason>`, then one line per overlap
+# row in rank order: `A\t<overlap line>` for the first
+# PLANNER_GAP_OVERLAP_MAX (asked), `H\t<overlap line>` for the rest (held
+# back, anchored status kept). Nothing for an unmarked initiative; rc 1 when
+# the file cannot be read. Pure.
+_planner_params_gap_plan() {
+  local init="$1" file="${2:-}" vrc reason gaps ov
+  planner_params_gap_contract_initiative "$init" || return 0
+  _planner_params_gap_verify "$init"
+  printf 'V\t%s\t%s\n' "$vrc" "$reason"
+  ov=$(_planner_params_gap_overlap_with "$init" "$file" "$vrc" "$reason" "$gaps") || return 1
+  [ -n "$ov" ] || return 0
+  # shellcheck disable=SC2016  # awk program, not shell
+  planner_params_gap_rank <<<"$ov" | _PGP_MAX="$PLANNER_GAP_OVERLAP_MAX" LC_ALL=C _planner_params_awk '
+    NF { n++; print ((n <= ENVIRON["_PGP_MAX"] + 0) ? "A" : "H") "\t" $0 }'
+}
+
+# _planner_params_gap_admitted <plan> <key> <line> — the plan's overlap line
+# (tag removed) when the rule asks that row; nothing otherwise.
+_planner_params_gap_admitted() {
+  # shellcheck disable=SC2016  # awk program, not shell
+  _PGP_KEY="$2" _PGP_LN="$3" LC_ALL=C _planner_params_awk -F'\t' '
+    $1 == "A" && $2 == ENVIRON["_PGP_KEY"] && $3 == ENVIRON["_PGP_LN"] { print substr($0, 3) }
+  ' <<<"$1"
+}
+
+# _planner_params_gap_held <plan> — the held-back keys, rank order, one per line.
+_planner_params_gap_held() {
+  LC_ALL=C _planner_params_awk -F'\t' '$1 == "H" { print $2 }' <<<"$1"
+}
+
+# _planner_params_gap_question <value> <overlap line> — the design D7 question
+# (clause cut at 160 characters; the fallback wording for `(unverified)`).
+_planner_params_gap_question() {
+  local val="$1" fam dim clause
+  fam=$(cut -f3 <<<"$2")
+  dim=$(cut -f4 <<<"$2")
+  clause=$(cut -f5 <<<"$2")
+  if [ "$dim" = "(unverified)" ]; then
+    printf 'Specify assumed "%s" from the %s notes, but the sealed intent could not be read, so it is asked — is that right?' \
+      "$val" "$fam"
+  else
+    printf 'Specify assumed "%s" from the %s notes, but the sealed intent left this open (%s: "%s") — is that right?' \
+      "$val" "$fam" "$dim" "${clause:0:160}"
+  fi
 }
 
 # planner_params_gap_rank — the design D11 ranking, stdin to stdout: overlap

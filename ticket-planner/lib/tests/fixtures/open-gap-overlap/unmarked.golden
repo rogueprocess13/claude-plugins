@@ -1,0 +1,19 @@
+## scan
+slug-empty-title	14	policy	Title that leaves an empty slug	rejected with the blank-title error	Specify assumed "rejected with the blank-title error" — is that right?
+auth.bcrypt_cost	15	fixed	Password hash cost	10	Specify assumed "10" — is that right?
+## gate
+rc=3
+rc=3
+## gate writes
+META|specify-gate|warn|1 NEEDS_HUMAN_DECISION line(s) not asked: L18 outside [proposal 8bb3666f]
+## halt report
+Specify is waiting on 0 business decision(s) and 2 parameter value(s) — the plan could not source them.
+
+  slug-empty-title  Specify assumed "rejected with the blank-title error" — is that right?
+  auth.bcrypt_cost  Specify assumed "10" — is that right?
+
+Answer:     bash lib/planner-stop-describe.sh INIT-1700000000-0777, then /ticket-planner resume INIT-1700000000-0777 --answers <file>
+            (or edit the Outcome line in proposal.md by hand, then /ticket-planner resume INIT-1700000000-0777)
+Proposal:   <STATE>/artifacts/proposal.md
+## describer
+{"reason":"SPECIFY_DECISION","terminal":false,"phase":"PLANNER","kind":"input","audience":"either","round":1,"blocks":"artifacts/proposal.md","questions":[{"id":"param-slug-empty-title","text":"Specify assumed \"rejected with the blank-title error\" — is that right? Suggested: \"rejected with the blank-title error\" — reply with exactly that text to accept it, or give your own value. (Title that leaves an empty slug; key slug-empty-title, policy)","binding":"specify-param:slug-empty-title"},{"id":"param-auth.bcrypt_cost","text":"Specify assumed \"10\" — is that right? Suggested: \"10\" — reply with exactly that text to accept it, or give your own value. (Password hash cost; key auth.bcrypt_cost, fixed)","binding":"specify-param:auth.bcrypt_cost"}]}
