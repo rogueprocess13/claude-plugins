@@ -407,7 +407,7 @@ planner_dispatch_gate() {
     # consensus-questions-v1 one (planner-consensus-questions-stop D1).
     # Before the gates, so a halt cannot skip it.
     _planner_dispatch_contract_mark "$initiative_id" "$phase" || {
-      echo "ERROR: could not record the parameter, ownership, AC precondition, ticket-body or consensus-questions contracts for '${initiative_id}'" >&2
+      echo "ERROR: could not record the parameter, ownership, AC precondition, ticket-body, open-gap-overlap or consensus-questions contracts for '${initiative_id}'" >&2
       return 1
     }
     if [ "$phase" = "Review" ]; then
@@ -627,7 +627,10 @@ _planner_consensus_first_dispatch() {
 # so a re-dispatch never flips an initiative whose specs were written without
 # them. Every other phase: nothing. A mark function that is not defined is
 # skipped. rc 1 when a marker could not be written (in order: when one fails,
-# the later ones are not tried).
+# the later ones are not tried). Last, open-gap-overlap-v1
+# (planner_params_gap_contract_mark, planner-open-gap-overlap), only when
+# PLANNER_OPEN_GAP_OVERLAP is exactly `true` at that first dispatch; the flag
+# is read here and nowhere else.
 # Consensus (planner-consensus-questions-stop D1): consensus-questions-v1,
 # only when PLANNER_CONSENSUS_QUESTION_STOP is `true` at the first Consensus
 # dispatch (_planner_consensus_first_dispatch). The flag is read here and
@@ -662,6 +665,12 @@ _planner_dispatch_contract_mark() {
   # ticket-body-v2 (GitHub #773): turns on the Crosscheck ticket-body family.
   if declare -f planner_body_contract_mark >/dev/null 2>&1; then
     planner_body_contract_mark "$1" || return 1
+  fi
+  # open-gap-overlap-v1 (planner-open-gap-overlap): only when the flag is
+  # exactly `true` here; everything after keys off the marker.
+  if [ "${PLANNER_OPEN_GAP_OVERLAP:-false}" = "true" ] &&
+    declare -f planner_params_gap_contract_mark >/dev/null 2>&1; then
+    planner_params_gap_contract_mark "$1" || return 1
   fi
   return 0
 }

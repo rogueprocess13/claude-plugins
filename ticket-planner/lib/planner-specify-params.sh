@@ -44,6 +44,8 @@
 #   planner_params_gap_rank                    stdin→stdout, design D11 ranking
 #   planner_params_gap_contract_initiative <INIT>
 #                                              rc 0 when open-gap-overlap-v1 is logged
+#   planner_params_gap_contract_mark <INIT>    append it once (router, first Specify
+#                                              dispatch, PLANNER_OPEN_GAP_OVERLAP=true)
 #   planner_params_literals <file|->           one line per unit literal:
 #                                              <line>\t<canonical>\t<literal text>
 #   _planner_params_canon <text>               the canonical form of <text> when it
@@ -667,13 +669,22 @@ PLANNER_GAP_PREFIX_MIN=5
 PLANNER_GAP_OVERLAP_MAX=5
 
 # planner_params_gap_contract_initiative <INIT> — rc 0 when the
-# `open-gap-overlap-v1` marker is in the state log (the marker writer is
-# slice C3a's).
+# `open-gap-overlap-v1` marker is in the state log.
 planner_params_gap_contract_initiative() {
   local log
   log=$(planner_state_log "$1" 2>/dev/null) || return 1
   [ -f "$log" ] || return 1
   grep -q "^[^|]*|META|contract|start|${PLANNER_GAP_CONTRACT}\$" "$log" 2>/dev/null
+}
+
+# planner_params_gap_contract_mark <INIT> — append
+# `META|contract|start|open-gap-overlap-v1` once. Called only by
+# _planner_dispatch_contract_mark at the first Specify dispatch, when
+# PLANNER_OPEN_GAP_OVERLAP is exactly `true`; nothing here reads the flag.
+planner_params_gap_contract_mark() {
+  local init="$1"
+  planner_params_gap_contract_initiative "$init" && return 0
+  planner_state_write "$init" META contract start "$PLANNER_GAP_CONTRACT"
 }
 
 # _planner_params_gap_candidates <INIT> [file] — the rows the rule may open:

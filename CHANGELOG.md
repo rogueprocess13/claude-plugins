@@ -17,6 +17,18 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## ticket-planner 0.77.0 (2026-12-01) — The open-gap-overlap marker and its flag
+
+- planner-open-gap-overlap slice C3a. With `PLANNER_OPEN_GAP_OVERLAP=true` at an
+  initiative's first Specify dispatch, `_planner_dispatch_contract_mark` writes
+  `META|contract|start|open-gap-overlap-v1` once, after the four existing Specify
+  markers (new `planner_params_gap_contract_mark`). The flag is read there and
+  nowhere else; a flag set after Specify, or any value other than `true`, writes
+  nothing. Nothing reads the marker yet, so every planner output is unchanged.
+- `fleet-controller/features.json` lists `PLANNER_OPEN_GAP_OVERLAP` (default
+  `false`, situational).
+- Tests: `test-planner-config-durability.sh` Test 10 (each step in its own process).
+
 ## ticket-planner 0.76.0 (2026-12-01) — A read-only report of every plan decision and how it was settled
 
 - planner-decisions-report slice B1a. New `lib/planner-decisions-report.sh <INIT>
