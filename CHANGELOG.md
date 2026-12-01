@@ -17,7 +17,7 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
-## ticket-planner 0.71.0 (2026-12-01) — A read-only report of every plan decision and how it was settled
+## ticket-planner 0.76.0 (2026-12-01) — A read-only report of every plan decision and how it was settled
 
 - planner-decisions-report slice B1a. New `lib/planner-decisions-report.sh <INIT>
   [--md|--json]` lists every decision of an initiative from the records that already
