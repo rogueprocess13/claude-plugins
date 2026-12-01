@@ -359,6 +359,24 @@ _planner_dispatch_consensus_facts() {
   return 0
 }
 
+# planner_decisions_owner_line <initiative_id> — the create gate's decision
+# counts line (planner-decisions-report slice B6, design D8) for a
+# decisions-section-v1 initiative; nothing for any other, so an unmarked halt
+# report and describer block keep their bytes. The report lib is loaded only
+# once the marker is seen. Display only: always rc 0.
+planner_decisions_owner_line() {
+  local log
+  log=$(planner_state_log "$1" 2>/dev/null) || return 0
+  [ -f "$log" ] || return 0
+  grep -q '^[^|]*|META|contract|start|decisions-section-v1$' "$log" 2>/dev/null || return 0
+  if ! declare -f planner_decisions_counts_line >/dev/null 2>&1; then
+    # shellcheck source=planner-decisions-report.sh
+    source "${_PLANNER_ROUTER_LIB_DIR}/planner-decisions-report.sh" 2>/dev/null || return 0
+  fi
+  planner_decisions_counts_line "$1"
+  return 0
+}
+
 # The dispatch loop's halt blocks (SKILL.md step 7), one call each. Every gate
 # prints the operator report its inline SKILL.md block printed before
 # skill-deterministic-extraction moved it here; fixtures/halt-goldens pins the
@@ -460,6 +478,7 @@ planner_dispatch_gate() {
       echo "Artifacts:  ${state_dir}/artifacts/"
       echo "Specs:      ${state_dir}/artifacts/specs/"
       echo "State log:  $(planner_state_log "$initiative_id")"
+      planner_decisions_owner_line "$initiative_id"
       echo "To create:  /ticket-planner resume ${initiative_id} --create"
       return 3
     fi
@@ -573,6 +592,7 @@ planner_dispatch_gate() {
       if planner_create_authorized "$initiative_id"; then
         echo "Continue:   /ticket-planner resume ${initiative_id}"
       else
+        planner_decisions_owner_line "$initiative_id"
         echo "To create:  /ticket-planner resume ${initiative_id} --create"
       fi
       return 3

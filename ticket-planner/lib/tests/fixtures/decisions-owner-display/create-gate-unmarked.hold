@@ -1,0 +1,14 @@
+=== HUMAN_HOLD ===
+SCHEMA_VERSION: 2
+PHASE: PLANNER
+REASON: CREATE_GATE
+BLOCKS: artifacts/specs/
+ROUND: 1
+KIND: approval
+AUDIENCE: operator
+QUESTION_1: Planning for INIT-1700000000-4242 reached the create gate: Crosscheck passed and nothing is in Linear yet. Create the epic and its tickets in Linear?
+QUESTION_1_ID: create
+QUESTION_1_OPTIONS: yes|no
+QUESTION_1_DEFAULT: no
+QUESTION_1_BINDING: flag:create
+=== END HUMAN_HOLD ===
