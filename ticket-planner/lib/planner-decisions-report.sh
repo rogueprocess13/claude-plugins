@@ -39,6 +39,10 @@
 #   planner_decisions_contract_initiative <INIT> / planner_decisions_contract_mark <INIT>
 #       the `META|contract|start|decisions-section-v1` marker (slice B4; the
 #       router writes it at the first Crosscheck dispatch from slice B5).
+#   planner_decisions_counts_line <INIT>
+#       `Decisions: <n> confirmed, … <n> open — bash lib/planner-decisions-report.sh
+#       <INIT> --md` for a marked initiative, nothing otherwise (slice B6: the
+#       create-gate halt report and the describer's CREATE_GATE question).
 #   planner_decisions_section <INIT> <slug>
 #       `## Decisions` for one ticket body (design D5): one bullet per decision
 #       attributed to <slug>, ordered open, assumed, defaulted, deferred,
@@ -558,6 +562,33 @@ planner_decisions_contract_mark() {
   local init="$1"
   planner_decisions_contract_initiative "$init" && return 0
   planner_state_write "$init" META contract start "$PLANNER_DECISIONS_CONTRACT"
+}
+
+# ── Owner display (slice B6, design D8) ───────────────────────────────────────
+
+# planner_decisions_counts_line <INIT>
+# The create gate's counts line for a decisions-section-v1 initiative:
+# `Decisions: <c> confirmed, <s> sourced, <d> defaulted, <a> assumed,
+# <f> deferred, <o> open — bash lib/planner-decisions-report.sh <INIT> --md`.
+# Prints nothing for an unmarked or unresolvable initiative. Display only:
+# always rc 0, nothing reads it back.
+planner_decisions_counts_line() {
+  local init="$1" dir counts
+  planner_decisions_contract_initiative "$init" || return 0
+  dir=$(planner_initiative_dir "$init" 2>/dev/null) || return 0
+  [ -d "$dir" ] || return 0
+  local -a _PDR_ROWS=() _PDR_NOTES=() _PDR_INCOMPLETE=()
+  _pdr_collect "$init" "$dir" 2>/dev/null
+  # One awk pass over a here-string (not a pipe: pipefail-safe, and fast at
+  # thousands of rows where _pdr_count forks per row).
+  counts=$(awk -F'\t' -v order="$PLANNER_DECISIONS_STATUSES" '
+      NF { n[$3]++ }
+      END {
+        k = split(order, st, " ")
+        for (i = 1; i <= k; i++) printf "%s%d %s", (i > 1 ? ", " : ""), n[st[i]] + 0, st[i]
+      }' <<<"$(printf '%s\n' "${_PDR_ROWS[@]}")")
+  [ -n "$counts" ] || return 0
+  printf 'Decisions: %s — bash lib/planner-decisions-report.sh %s --md\n' "$counts" "$init"
 }
 
 # ── Body and epic sections (design D5) ────────────────────────────────────────

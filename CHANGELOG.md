@@ -17,6 +17,25 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## ticket-planner 0.82.0 (2026-12-01) — Decision counts at the create gate
+
+- planner-decisions-report slice B6 (owner display, design D8). For a
+  `decisions-section-v1` initiative, the create-gate halt report (the dispatch
+  form and the stop form after Crosscheck) gains one line before `To create:` —
+  `Decisions: <c> confirmed, <s> sourced, <d> defaulted, <a> assumed,
+  <f> deferred, <o> open — bash lib/planner-decisions-report.sh <INIT> --md` —
+  and the describer's `CREATE_GATE` question ends with the same sentence. New
+  `planner_decisions_counts_line` (report lib) and `planner_decisions_owner_line`
+  (router; loads the report lib only once the marker is seen).
+- No new stop, reason or binding; `--answers` never reads the line. Without the
+  marker every halt report and describer block is byte-identical (all existing
+  halt goldens unchanged; the unmarked describer block is pinned in
+  `fixtures/decisions-owner-display/`). Nothing writes the marker until slice B5.
+- New halt goldens `create-decisions` and `create-decisions-stop`; new test
+  `test-planner-decisions-owner-display.sh` (three-digit counts stay under the
+  600-character cut and Slack's 3,000 limit and parse as a v2 human-hold;
+  marked and unmarked `--answers` runs write the same state-log lines).
+
 ## ticket-planner 0.80.0 (2026-12-01) — The Decisions body section and the epic Initiative decisions section (not reachable yet)
 
 - planner-decisions-report slice B4. `planner-decisions-report.sh` gains the

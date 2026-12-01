@@ -1,0 +1,6 @@
+Planning complete — nothing was created in Linear.
+Artifacts:  <REPOS_ROOT>/.ticket-auto/initiatives/INIT-1700000000-4242/artifacts/
+Specs:      <REPOS_ROOT>/.ticket-auto/initiatives/INIT-1700000000-4242/artifacts/specs/
+State log:  <REPOS_ROOT>/.ticket-auto/initiatives/INIT-1700000000-4242/state.log
+Decisions: 1 confirmed, 1 sourced, 2 defaulted, 1 assumed, 0 deferred, 1 open — bash lib/planner-decisions-report.sh INIT-1700000000-4242 --md
+To create:  /ticket-planner resume INIT-1700000000-4242 --create
