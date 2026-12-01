@@ -226,7 +226,7 @@ grep -oP '(?<=microservices/)[a-z][a-z-]+' {ticket-dir}/notes.md {ticket-dir}/co
   | grep -v '^gateway-fe$' | sort -u
 ```
 
-If the ticket dir is not found (no local workspace), affected services = empty (env-start.sh will start all).
+No match or no workspace: services empty, env-start.sh starts all, worktrees only for repos with the branch.
 
 ### 1.6a2 — Sweep stale verify worktrees
 

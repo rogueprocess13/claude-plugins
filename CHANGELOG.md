@@ -31,6 +31,18 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
   `fixtures/open-gap-overlap/grill-me.sha256` test pins grill-me's lib, profile and
   fixture bytes; grill-me itself is unchanged.
 
+## 0.168.0 (2026-12-01) — verify worktrees skip repos the ticket never touched
+
+- GitHub #865. With no `--services` (a layout without `microservices/`, where
+  ticket-verify Step 1.6a finds no service), `verify-env-up.sh worktrees`/`up` now take
+  only the repos under `REPOS_ROOT` that hold the ticket branch, locally or on origin.
+  An untouched sibling repo is skipped with `META|verify-worktree-skip|info|<repo>: no
+  branch …` instead of gate-stopping `VERIFY_WORKTREE_FAILED`.
+- ticket-verify Step 1.6a says an empty service list is expected for non-`microservices/`
+  layouts. Regression test in `lib/tests/test-verify-env-up.sh`.
+- Not in this release: a pre-started-stack mode for projects with no `env-start.sh`, and
+  not counting an environment BLOCK as a verify attempt.
+
 ## 0.167.0 (2026-12-01) — wiki-maintenance finds ai-context.md files from the tickets root
 
 - GitHub #864. `lib/ai-context-find.sh` (wiki-maintenance Step 2.5a) resolves `--root`
