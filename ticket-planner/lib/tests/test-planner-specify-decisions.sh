@@ -789,6 +789,165 @@ if need "$name" planner_specify_gate planner_params_scan; then
   if [ "$out" = "rc=3" ]; then pass "$name"; else fail "$name" "[$out]"; fi
 fi
 
+# ── Open Gaps overlap (planner-open-gap-overlap slice C3b, tasks 3.6-3.9) ─────
+#
+# The gate's own META|open-gap|warn tripwire, the halt report's headline
+# variant and "more rows" line, and byte-identity without the marker
+# (fixtures/open-gap-overlap/unmarked.golden, captured with the libs of the
+# base commit 3147f5d0 by og_unmarked_outputs).
+
+echo "=== open gap overlap ==="
+
+GAP_FIX="${SCRIPT_DIR}/fixtures/open-gap-overlap"
+source "${GAP_FIX}/og-fixture.sh"
+OG_INTENT="${WORK}/og-intent.md"
+OG_OTHER="${WORK}/og-other.md"
+OG_READY=1
+og_seal "$OG_INTENT" || OG_READY=0
+# shellcheck disable=SC2016 # jq program
+og_seal "$OG_OTHER" '(.dimensions[] | select(.id == "edge_cases") | .gap) |= . + " Tag order on an article is not stated."' ||
+  OG_READY=0
+
+# og_fresh [unmarked] — recall proposal at Review, every anchor verifying,
+# sealed intent attached; marked unless "unmarked".
+og_fresh() {
+  fresh
+  for p in Appraisal Discovery Architecture Specify; do
+    planner_state_write "$INIT" "$p" run start fixture >/dev/null
+    planner_state_write "$INIT" "$p" run done fixture >/dev/null
+  done
+  og_proposal "$INIT"
+  og_arch "$INIT"
+  og_attach "$INIT" "$OG_INTENT"
+  if [ "${1:-}" = unmarked ]; then
+    planner_state_write "$INIT" META contract start specify-parameters-v1 >/dev/null
+  else
+    og_mark "$INIT"
+  fi
+}
+# og_warn [code] — the META|open-gap|warn lines (of one code), message only.
+og_warn() { grep "^[^|]*|META|open-gap|warn|${1:-}" "$LOG" | cut -d'|' -f5- || true; }
+gate_rc() {
+  local rc=0
+  planner_specify_gate "$INIT" >/dev/null 2>&1 || rc=$?
+  echo "$rc"
+}
+psha() { _planner_specify_sha256 <"$PROP" | cut -c1-8; }
+
+if [ "$OG_READY" != 1 ]; then
+  fail "open gap overlap" "the fixture intents could not be sealed"
+elif need "open gap overlap" planner_specify_gate planner_specify_halt_report _planner_open_gap_tripwire \
+  _planner_params_gap_plan; then
+  name="asked at the Specify stop: gate rc 3, no warn line, the headline names the plan's own notes"
+  og_fresh
+  rc=$(gate_rc)
+  rep=$(planner_specify_halt_report "$INIT" /S)
+  if [ "$rc" = 3 ] && [ -z "$(og_warn)" ] && ! grep -q '|META|specify-gate|' "$LOG" &&
+    [ "$(head -1 <<<"$rep")" = "Specify is waiting on 0 business decision(s) and 2 parameter value(s) — the plan could not source them, or sourced them only from its own notes where the sealed intent left them open." ] &&
+    grep -qF '  slug-empty-title  Specify assumed "rejected with the blank-title error" from the architecture notes, but the sealed intent left this open (edge_cases: "a title that slugifies to an empty string") — is that right?' <<<"$rep" &&
+    ! grep -q 'more parameter row' <<<"$rep"; then
+    pass "$name"
+  else fail "$name" "rc=$rc warn=$(og_warn) rep=$rep"; fi
+
+  name="halt report at Crosscheck keeps the second-stop headline"
+  check_rep=$(planner_specify_halt_report "$INIT" /S Crosscheck)
+  if [ "$(head -1 <<<"$check_rep")" = "Consensus left 2 decision(s) open — this is a second stop, after Consensus and before Crosscheck." ]; then
+    pass "$name"
+  else fail "$name" "$check_rep"; fi
+
+  name="marked, but only a non-overlap row open: the existing headline, byte for byte"
+  og_fresh
+  # The password row by default (open, today's question); the two overlap rows
+  # re-anchored outside the rule (discovery:), so no open row is the rule's.
+  sed -i 's/architecture:"bcrypt with a cost of 10"/default/' "$PROP"
+  sed -i 's/architecture:"A value that is not/discovery:"A value that is not/; s/architecture:"Title that slugifies/discovery:"Title that slugifies/' "$PROP"
+  cat "${IDIR}/artifacts/architecture.md" >>"${IDIR}/artifacts/discovery.md"
+  rep=$(planner_specify_halt_report "$INIT" /S)
+  rep=$(head -1 <<<"$rep")
+  if [ "$rep" = "Specify is waiting on 0 business decision(s) and 1 parameter value(s) — the plan could not source them." ]; then
+    pass "$name"
+  else fail "$name" "$rep"; fi
+
+  name="edited copy: all three rows open, one INTENT_UNVERIFIED edited line, none on the second call, no stray marker"
+  og_fresh
+  echo "x" >>"${IDIR}/artifacts/intent.md"
+  rc=$(gate_rc)
+  rc2=$(gate_rc)
+  if [ "$rc/$rc2" = "3/3" ] && [ "$(og_warn)" = "INTENT_UNVERIFIED edited [proposal $(psha)]" ] &&
+    ! grep -q '|META|specify-gate|' "$LOG" &&
+    [ "$(planner_params_scan "$INIT" | cut -f1 | paste -sd, -)" = "list-invalid-paging,slug-empty-title,auth.bcrypt_cost" ]; then
+    pass "$name"
+  else fail "$name" "rc=$rc/$rc2 warn=[$(og_warn)]"; fi
+
+  name="a changed proposal writes the warn line again, once"
+  printf '\nA closing note.\n' >>"$PROP"
+  gate_rc >/dev/null
+  gate_rc >/dev/null
+  if [ "$(og_warn INTENT_UNVERIFIED | wc -l)" = 2 ] && grep -qxF "INTENT_UNVERIFIED edited [proposal $(psha)]" <<<"$(og_warn)"; then
+    pass "$name"
+  else fail "$name" "$(og_warn)"; fi
+
+  name="edited copy: the halt report uses the overlap headline and the fallback question"
+  rep=$(planner_specify_halt_report "$INIT" /S)
+  if [[ "$(head -1 <<<"$rep")" == *"sourced them only from its own notes where the sealed intent left them open." ]] &&
+    grep -qF '  auth.bcrypt_cost  Specify assumed "10" from the architecture notes, but the sealed intent could not be read, so it is asked — is that right?' <<<"$rep"; then
+    pass "$name"
+  else fail "$name" "$rep"; fi
+
+  name="grill-me not installed: no row changes, one OPEN_GAP_SKIPPED unresolved line per proposal sha8"
+  og_fresh
+  o=$(
+    _resolve_grill_seal() { :; }
+    r1=$(gate_rc)
+    r2=$(gate_rc)
+    echo "$r1/$r2/$(planner_params_scan "$INIT" | wc -l)"
+  )
+  if [ "$o" = "0/0/0" ] && [ "$(og_warn)" = "OPEN_GAP_SKIPPED unresolved [proposal $(psha)]" ]; then
+    pass "$name"
+  else fail "$name" "o=$o warn=[$(og_warn)]"; fi
+
+  name="no intent at all (raw idea): no row changes, no warn line"
+  fresh
+  og_proposal "$INIT"
+  og_arch "$INIT"
+  og_mark "$INIT"
+  rc=$(gate_rc)
+  if [ "$rc" = 0 ] && [ -z "$(og_warn)" ]; then pass "$name"; else fail "$name" "rc=$rc warn=$(og_warn)"; fi
+
+  name="re-sealed intent, seven rows: five open, one INTENT_UNVERIFIED mismatch and one OPEN_GAP_CAP line, held rows in the halt report"
+  fresh
+  og_mark "$INIT"
+  : >"${IDIR}/artifacts/architecture.md"
+  {
+    printf '# Proposal\n\n## Parameters\n\n| Name | Key | Kind | Default | Value | Source |\n|------|-----|------|---------|-------|--------|\n'
+    for k in 1 2 3 4 5 6 7; do
+      printf '| Policy number %s | `pol.k%s` | policy | as written | as written | architecture:"the stated choice for policy %s" |\n' "$k" "$k" "$k"
+      printf 'the stated choice for policy %s\n' "$k" >>"${IDIR}/artifacts/architecture.md"
+    done
+  } >"$PROP"
+  og_attach "$INIT" "$OG_INTENT"
+  cp "$OG_OTHER" "${IDIR}/artifacts/intent.md"
+  rc=$(gate_rc)
+  gate_rc >/dev/null
+  rep=$(planner_specify_halt_report "$INIT" /S)
+  if [ "$rc" = 3 ] && [ "$(planner_params_scan "$INIT" | wc -l)" = 5 ] &&
+    [ "$(og_warn)" = "INTENT_UNVERIFIED mismatch [proposal $(psha)]
+OPEN_GAP_CAP 2 not asked: pol.k6,pol.k7 [proposal $(psha)]" ] &&
+    grep -qxF '2 more parameter row(s) overlap an Open Gap and were not asked: pol.k6, pol.k7' <<<"$rep"; then
+    pass "$name"
+  else fail "$name" "rc=$rc warn=[$(og_warn)] rep=$rep"; fi
+
+  name="unmarked fixture: scan, gate writes, halt report and describer JSON equal the base commit's"
+  INIT="INIT-1700000000-0777"
+  export REPOS_ROOT="${WORK}/repos-og-golden"
+  mkdir -p "$REPOS_ROOT"
+  og_unmarked_build "$INIT" "$OG_INTENT"
+  got=$(og_unmarked_outputs "$INIT" "${LIB_DIR}/planner-stop-describe.sh")
+  if [ "$got" = "$(cat "${GAP_FIX}/unmarked.golden")" ]; then pass "$name"; else
+    fail "$name" "$(diff <(echo "$got") "${GAP_FIX}/unmarked.golden" | head -10)"
+  fi
+fi
+
 echo ""
 echo "Results: ${PASS} passed, ${FAIL} failed"
 [ "$FAIL" -eq 0 ]

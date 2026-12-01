@@ -20,6 +20,10 @@
 #   8. The Open Gaps overlap rule (planner-open-gap-overlap slice C2, tasks
 #      2.2-2.4): every "Overlap rule" scenario, the fallback, the ranking,
 #      the labelled fixture set and the recall fixture, under mawk and gawk.
+#   9. The rule wired into planner_params_scan (slice C3b, tasks 3.5, 3.8):
+#      "Overlapping rows are open", "Unverifiable intent" and "Question cap"
+#      as the scan sees them, the candidate file of planner_params_substitute,
+#      and one grill-seal.sh verify per scan call.
 #
 # Every case is guarded on the functions it needs, so on a checkout without
 # the lib this file prints FAIL lines and a non-zero summary, never an
@@ -1077,8 +1081,12 @@ gap_cases() {
   name="[$A] unresolved verifier, no intent, no gap rows: no output"
   check "$name" "$(ov 1 unresolved "$GAPS_RICH" "$INIT")|$(ov 2 "" "" "$INIT")|$(ov 0 "" "" "$INIT")" "||"
 
-  name="[$A] without the C1 reader loaded the rule is skipped"
-  check "$name" "$(planner_params_gap_overlap "$INIT")" ""
+  # Slice C3b sources planner-intent-gate.sh here, so the real reader runs:
+  # rich()'s intent.md is not sealed, so verify fails (`edited`) and every
+  # candidate is asked under the fallback.
+  name="[$A] with the real C1 reader an unsealed copy takes the fallback"
+  check "$name" "$(keys "$(planner_params_gap_overlap "$INIT")")|$(planner_intent_verified_copy "$INIT")" \
+    "list-invalid-paging,slug-empty-title,validation-blank-rule,vite.strict_port,auth.header,publish-401,payment.retry_rule,slug.empty_title_base|edited"
 
   name="[$A] unmarked initiative: no output"
   fresh
@@ -1188,6 +1196,186 @@ slug-empty-title	edge_cases	a title that slugifies to an empty string"
   done
 else
   fail "$name" "grill-me lib not found at ${GRILL_LIB}"
+fi
+
+# ── 9. The rule in the scan (slice C3b, tasks 3.5, 3.8) ───────────────────────
+#
+# The real reader and verified-copy check run on a sealed intent built by
+# grill-me's own render and seal (og-fixture.sh). The cap cases stub the
+# reader, so their gap clauses can be chosen.
+
+echo "=== open gap overlap in the scan ==="
+
+source "${GAP_FIX}/og-fixture.sh"
+OG_INTENT="${WORK}/og-intent.md"
+OG_OTHER="${WORK}/og-other.md"
+OG_READY=1
+og_seal "$OG_INTENT" || OG_READY=0
+# shellcheck disable=SC2016 # jq program
+og_seal "$OG_OTHER" '(.dimensions[] | select(.id == "edge_cases") | .gap) |= . + " Tag order on an article is not stated."' ||
+  OG_READY=0
+
+# og_fresh [unmarked] — the recall proposal with every anchor verifying and
+# the sealed intent attached through the real gate; marked unless "unmarked".
+og_fresh() {
+  fresh
+  og_proposal "$INIT"
+  og_arch "$INIT"
+  og_attach "$INIT" "$OG_INTENT"
+  [ "${1:-}" = unmarked ] || gapmark
+}
+# skeys [file] — the scan's open keys, comma-joined.
+skeys() { keys "$(planner_params_scan "$INIT" "${1:-}")"; }
+# qof <key> — the scan's question for that key.
+qof() { planner_params_scan "$INIT" | awk -F'\t' -v k="$1" '$1 == k { print $6 }'; }
+# capov <cmd...> — run with the reader stubbed to two cap clauses.
+capov() {
+  (
+    planner_intent_verified_copy() { return 0; }
+    planner_intent_open_gaps() { printf 'edge_cases\tpartial\tdelta foxtrot golf hotel; kilo lima mike\n'; }
+    "$@"
+  )
+}
+# cap_fresh — seven must-ask architecture rows; two match three clause tokens
+# (cap.c, cap.f), the rest two; every anchor verifies.
+cap_fresh() {
+  local k nm
+  fresh
+  gapmark
+  : >"${IDIR}/artifacts/architecture.md"
+  {
+    printf '# Proposal\n\n## Parameters\n\n%s\n' "$HDR"
+    for k in "a:Kilo lima" "b:Delta foxtrot" "c:Delta foxtrot golf" "d:Lima mike" "e:Foxtrot hotel" \
+      "f:Golf hotel delta" "g:Kilo mike"; do
+      nm="${k#*:}"
+      k="${k%%:*}"
+      printf '| %s | `cap.%s` | policy | as written %s | as written %s | architecture:"the stated choice for row %s" |\n' \
+        "$nm" "$k" "$k" "$k" "$k"
+      printf 'the stated choice for row %s\n' "$k" >>"${IDIR}/artifacts/architecture.md"
+    done
+  } >"$PROP"
+}
+
+wire_cases() {
+  local A="$1" o before after n1 n2 cand rc1 rc2 rc3 wrap
+  PLANNER_PARAMS_AWK="$A"
+
+  og_fresh
+  name="[$A] overlapping architecture rows are open with the design D7 question, the rest stay closed"
+  check "$name" "$(skeys)|$(qof slug-empty-title)" \
+    'list-invalid-paging,slug-empty-title|Specify assumed "rejected with the blank-title error" from the architecture notes, but the sealed intent left this open (edge_cases: "a title that slugifies to an empty string") — is that right?'
+
+  name="[$A] an asked row keeps its id, kind and the Default cell as its suggestion"
+  check "$name" "$(planner_params_scan "$INIT" | awk -F'\t' '$1 == "list-invalid-paging" { print $3 "|" $5 }')" \
+    "policy|the default is used and no error is returned"
+
+  name="[$A] the scan writes nothing: proposal, intent copy and state log unchanged, Source cell kept"
+  before="$(sha256sum <"$PROP")$(sha256sum <"${IDIR}/artifacts/intent.md")$(wc -l <"$(planner_state_log "$INIT")")"
+  planner_params_scan "$INIT" >/dev/null
+  after="$(sha256sum <"$PROP")$(sha256sum <"${IDIR}/artifacts/intent.md")$(wc -l <"$(planner_state_log "$INIT")")"
+  if [ "$before" = "$after" ] && grep -q '| architecture:"Title that slugifies to an empty string" |$' "$PROP"; then
+    pass "$name"
+  else fail "$name" "changed"; fi
+
+  og_fresh unmarked
+  name="[$A] without the marker the same proposal opens nothing (as before)"
+  check "$name" "$(skeys)" ""
+
+  name="[$A] the clause is cut at 160 characters"
+  o=$(_planner_params_gap_question v "$(printf 'k\t1\tappraisal\tedge_cases\t%s\tm' "$(printf 'x%.0s' $(seq 1 200))")")
+  check "$name" "$o" "Specify assumed \"v\" from the appraisal notes, but the sealed intent left this open (edge_cases: \"$(printf 'x%.0s' $(seq 1 160))\") — is that right?"
+
+  og_fresh
+  name="[$A] grill-me not installed (unresolved): no row changes"
+  check "$name" "$(
+    _resolve_grill_seal() { :; }
+    skeys
+  )" ""
+
+  name="[$A] edited copy: every architecture/appraisal must-ask row is asked with the fallback question"
+  echo "x" >>"${IDIR}/artifacts/intent.md"
+  check "$name" "$(skeys)|$(qof auth.bcrypt_cost)" \
+    'list-invalid-paging,slug-empty-title,auth.bcrypt_cost|Specify assumed "10" from the architecture notes, but the sealed intent could not be read, so it is asked — is that right?'
+
+  og_fresh
+  name="[$A] missing copy (logged intent, no file): fallback"
+  rm -f "${IDIR}/artifacts/intent.md"
+  check "$name" "$(planner_intent_verified_copy "$INIT")|$(skeys)" "missing|list-invalid-paging,slug-empty-title,auth.bcrypt_cost"
+
+  og_fresh
+  name="[$A] re-sealed intent copied over the copy (mismatch): fallback"
+  cp "$OG_OTHER" "${IDIR}/artifacts/intent.md"
+  check "$name" "$(planner_intent_verified_copy "$INIT")|$(skeys)" "mismatch|list-invalid-paging,slug-empty-title,auth.bcrypt_cost"
+
+  name="[$A] raw idea (no intent, no META|intent line): no row changes"
+  fresh
+  og_proposal "$INIT"
+  og_arch "$INIT"
+  gapmark
+  rc1=0
+  planner_intent_verified_copy "$INIT" >/dev/null || rc1=$?
+  check "$name" "${rc1}|$(skeys)" "2|"
+
+  name="[$A] cap: the two three-token rows, then the first three two-token rows in table order"
+  cap_fresh
+  check "$name" "$(capov skeys)|$(keys "$(capov _planner_params_gap_held "$(capov _planner_params_gap_plan "$INIT")")")" \
+    "cap.a,cap.b,cap.c,cap.d,cap.f|cap.e,cap.g"
+
+  name="[$A] next wave: once the asked rows are settled the held-back rows are open"
+  for o in a b c d f; do
+    sed -i "s/architecture:\"the stated choice for row ${o}\"/discovery:\"the stated choice for row ${o}\"/" "$PROP"
+  done
+  cp "${IDIR}/artifacts/architecture.md" "${IDIR}/artifacts/discovery.md"
+  check "$name" "$(capov skeys)" "cap.e,cap.g"
+
+  name="[$A] fallback cap: seven rows and a re-sealed intent open the first five in table order"
+  cap_fresh
+  og_attach "$INIT" "$OG_INTENT"
+  cp "$OG_OTHER" "${IDIR}/artifacts/intent.md"
+  check "$name" "$(skeys)" "cap.a,cap.b,cap.c,cap.d,cap.e"
+
+  name="[$A] planner_params_substitute judges the candidate file's rows"
+  og_fresh
+  cand="${WORK}/og-candidate.md"
+  sed 's/architecture:"Title that slugifies to an empty string"/discovery:"Title that slugifies to an empty string"/' "$PROP" >"$cand"
+  echo "Title that slugifies to an empty string" >>"${IDIR}/artifacts/discovery.md"
+  n1=$(grep -n '`slug-empty-title`' "$cand" | cut -d: -f1)
+  n2=$(grep -n '`list-invalid-paging`' "$cand" | cut -d: -f1)
+  rc1=0
+  planner_params_substitute "$INIT" "$cand" "${WORK}/og-out.md" "$n1" slug-empty-title "| x |" 2>/dev/null || rc1=$?
+  rc2=0
+  planner_params_substitute "$INIT" "$cand" "${WORK}/og-out.md" "$n2" list-invalid-paging "| x |" 2>/dev/null || rc2=$?
+  rc3=0
+  planner_params_substitute "$INIT" "$PROP" "${WORK}/og-out.md" "$n1" slug-empty-title "| x |" 2>/dev/null || rc3=$?
+  check "$name" "${rc1}/${rc2}/${rc3}" "2/0/0"
+
+  name="[$A] one scan call runs grill-seal.sh verify once"
+  wrap="${WORK}/count-seal.sh"
+  printf '#!/usr/bin/env bash\necho call >>"%s"\nexec bash "%s" "$@"\n' "${WORK}/seal-calls" "${OG_GRILL_LIB}/grill-seal.sh" >"$wrap"
+  : >"${WORK}/seal-calls"
+  o=$(
+    _resolve_grill_seal() { echo "$wrap"; }
+    skeys
+  )
+  check "$name" "${o}|$(grep -c . "${WORK}/seal-calls")" "list-invalid-paging,slug-empty-title|1"
+
+  unset PLANNER_PARAMS_AWK
+}
+
+if [ "$OG_READY" = 1 ] && need "open gap overlap in the scan" planner_params_scan _planner_params_gap_plan \
+  _planner_params_gap_question _planner_params_gap_held; then
+  ran=0
+  for awk_bin in mawk gawk; do
+    if command -v "$awk_bin" >/dev/null 2>&1; then
+      wire_cases "$awk_bin"
+      ran=$((ran + 1))
+    else
+      echo "  SKIP open gap overlap in the scan under ${awk_bin} (${awk_bin} not installed)"
+    fi
+  done
+  [ "$ran" -gt 0 ] || wire_cases awk
+else
+  [ "$OG_READY" = 1 ] || fail "open gap overlap in the scan" "the fixture intents could not be sealed"
 fi
 
 echo "=== awk portability ==="

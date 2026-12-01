@@ -1048,6 +1048,56 @@ else
   fail "every PLANNER_STOP_BLOCK_REASONS reason parses as a v2 block" "rejected:${_reason_rejected:- (empty reason list)}"
 fi
 
+# ── Open Gaps overlap (planner-open-gap-overlap slice C3b, task 3.8) ───────
+#
+# The describer reads the scan, so an asked overlap row is one more
+# SPECIFY_DECISION question: id param-<key>, binding specify-param:<key>,
+# the design D7 text first. Real sealed intent (og-fixture.sh).
+
+echo "--- open gap overlap ---"
+
+GAP_FIX="${SCRIPT_DIR}/fixtures/open-gap-overlap"
+source "${GAP_FIX}/og-fixture.sh"
+fresh_root og-describe
+if ! og_seal "${WORK}/og-intent.md"; then
+  fail "open gap overlap: describer" "the fixture intent could not be sealed"
+else
+  planner_state_init "$INIT" "Conduit-lite" >/dev/null
+  _halt_done "$INIT" Appraisal Discovery Architecture Specify
+  og_proposal "$INIT"
+  og_arch "$INIT"
+  og_attach "$INIT" "${WORK}/og-intent.md"
+  og_mark "$INIT"
+  m=$(planner_stop_describe_json "$INIT")
+  t=$(echo "$m" | jq -r '.questions[] | select(.id == "param-slug-empty-title") | .text')
+  if [ "$(echo "$m" | jq -r '.reason')" = "SPECIFY_DECISION" ] &&
+    [ "$(echo "$m" | jq -r '[.questions[] | .id + "=" + .binding] | join(" ")')" = "param-list-invalid-paging=specify-param:list-invalid-paging param-slug-empty-title=specify-param:slug-empty-title" ] &&
+    [ "$t" = 'Specify assumed "rejected with the blank-title error" from the architecture notes, but the sealed intent left this open (edge_cases: "a title that slugifies to an empty string") — is that right? Suggested: "rejected with the blank-title error" — reply with exactly that text to accept it, or give your own value. (Title that leaves an empty slug; key slug-empty-title, policy)' ]; then
+    pass "open gap overlap: SPECIFY_DECISION asks each overlap row with id, binding and the D7 text"
+  else
+    fail "open gap overlap: SPECIFY_DECISION asks each overlap row with id, binding and the D7 text" "$m"
+  fi
+  planner_stop_describe "$INIT" >"${WORK}/og.hold"
+  parsed=$(bash "$HOLD_PARSER" --phase PLANNER --return-file "${WORK}/og.hold" 2>&1)
+  if [ "$(printf '%s' "$parsed" | jq -r '.parse_status' 2>/dev/null)" = "ok" ]; then
+    pass "open gap overlap: the block parses with this checkout's human-hold-parse.sh"
+  else
+    fail "open gap overlap: the block parses with this checkout's human-hold-parse.sh" "$parsed"
+  fi
+  echo "x" >>"$(planner_initiative_dir "$INIT")/artifacts/intent.md"
+  t=$(planner_stop_describe_json "$INIT" | jq -r '.questions[] | select(.id == "param-auth.bcrypt_cost") | .text')
+  if [[ "$t" == 'Specify assumed "10" from the architecture notes, but the sealed intent could not be read, so it is asked — is that right? Suggested: "10"'* ]]; then
+    pass "open gap overlap: an unverifiable copy asks with the fallback text"
+  else
+    fail "open gap overlap: an unverifiable copy asks with the fallback text" "$t"
+  fi
+  if ! grep -q '|META|open-gap|' "$(planner_state_log "$INIT")"; then
+    pass "open gap overlap: the describer writes no warn line (read-only)"
+  else
+    fail "open gap overlap: the describer writes no warn line (read-only)" "$(grep open-gap "$(planner_state_log "$INIT")")"
+  fi
+fi
+
 echo ""
 echo "=== Results: ${PASS} passed, ${FAIL} failed ==="
 [ "$FAIL" -eq 0 ]
