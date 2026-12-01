@@ -17,6 +17,18 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.166.0 (2026-12-01) — the human-hold parser accepts every planner stop reason
+
+- GitHub #874. `_HH_REASONS_V2` (`lib/human-hold-parse.sh`) gains `DRAFT_NOT_READY`,
+  `DRAFT_HARNESS_ERROR` and `REFINEMENT_HARNESS_ERROR`. The planner's stop describer
+  prints these three, but the parser rejected them (`REASON '…' is not in the enum`),
+  so a headless caller that checks the describer's block could not handle those stops.
+  `docs/human-hold-schema.md` lists them.
+- Drift guard: `ticket-planner/lib/tests/test-planner-stop-describe.sh` parses a
+  minimal v2 block for every reason in `PLANNER_STOP_BLOCK_REASONS`, so a reason added
+  to the describer and not to the parser fails CI. `test-human-hold-parse.sh` checks
+  each new reason parses as v2 and is still refused in a v1 block.
+
 ## ticket-planner 0.70.1 (2026-11-30) — Docs for owner questions before Crosscheck (text only)
 
 - planner-consensus-questions-stop slice 7. Text only; no behaviour change.

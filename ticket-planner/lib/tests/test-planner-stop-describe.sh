@@ -1024,6 +1024,30 @@ else
   fail "CLI fails for an initiative with no state log" "exit 0"
 fi
 
+echo "--- every describer reason parses as human-hold v2 (#874) ---"
+# PLANNER_STOP_BLOCK_REASONS and the parser's v2 reason enum live in two
+# plugins. A reason the describer can print but the parser rejects breaks
+# every headless caller for that stop, and no halt fixture may cover it
+# (DRAFT_NOT_READY, DRAFT_HARNESS_ERROR and REFINEMENT_HARNESS_ERROR were
+# rejected this way). Parse a minimal v2 block per reason, as a caller would.
+_reason_rejected=""
+for _r in $PLANNER_STOP_BLOCK_REASONS; do
+  printf '%s\n' '=== HUMAN_HOLD ===' 'SCHEMA_VERSION: 2' 'PHASE: PLANNER' \
+    "REASON: ${_r}" 'BLOCKS: state.log' 'ROUND: 1' 'KIND: approval' \
+    'AUDIENCE: operator' 'QUESTION_1: Continue?' 'QUESTION_1_ID: q1' \
+    'QUESTION_1_OPTIONS: yes|no' 'QUESTION_1_DEFAULT: no' \
+    'QUESTION_1_BINDING: note' '=== END HUMAN_HOLD ===' >"${WORK}/reason.hold"
+  if [ "$(bash "$HOLD_PARSER" --phase PLANNER --return-file "${WORK}/reason.hold" \
+    --log-file "${WORK}/reason.log" 2>/dev/null | jq -r '.parse_status' 2>/dev/null)" != "ok" ]; then
+    _reason_rejected="${_reason_rejected} ${_r}"
+  fi
+done
+if [ -n "$PLANNER_STOP_BLOCK_REASONS" ] && [ -z "$_reason_rejected" ]; then
+  pass "every PLANNER_STOP_BLOCK_REASONS reason parses as a v2 block"
+else
+  fail "every PLANNER_STOP_BLOCK_REASONS reason parses as a v2 block" "rejected:${_reason_rejected:- (empty reason list)}"
+fi
+
 echo ""
 echo "=== Results: ${PASS} passed, ${FAIL} failed ==="
 [ "$FAIL" -eq 0 ]
