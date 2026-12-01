@@ -17,6 +17,32 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## ticket-planner 0.84.0 (2026-12-01) — Docs for the decisions report and open-gap overlap (text only)
+
+- Slice D of planner-decisions-report (M5b) and planner-open-gap-overlap (M5c). No
+  behaviour change. ticket-auto-pipeline moves to 0.170.0 for its doc edits.
+- `ticket-planner/docs/ticket-planner.md`: a new "Decisions: how each one was
+  settled" section (the report and its `--md`/`--json` output, the statuses, the
+  `## Decisions` body section and its wording rules, the epic `## Initiative
+  decisions` section, the create-gate counts line, what happens when a status changes
+  after the drafts are ready), and a new "Open Gaps" sub-section under Parameters (the
+  rule, the integrity fallback, the cap of 5, the warn lines, the known misses and
+  extra questions, the `intent:` hole). Both flags are in the Planner variables table.
+- `ticket-planner/CLAUDE.md`: a lib row for `planner-decisions-report.sh`, and the new
+  functions in the router, ticket-body, draft-carryover, stop-describe,
+  specify-decisions, specify-params and intent-gate rows; the two markers and the
+  `META|open-gap|warn` codes in the state-log notes.
+- `ticket-planner/state-log-format.md`: `open-gap-overlap-v1` and
+  `decisions-section-v1` in the `contract` row, a new `open-gap` row, and a note on
+  the `refinement-draft-import` row.
+- `ticket-auto-pipeline/docs/dor-readiness.md`: a new "The Decisions section" part
+  (strip at entry, hashes keep the section, the evaluator and critique sentences);
+  `ticket-auto-pipeline/CLAUDE.md` rows for `_body_without_section` and the evaluator
+  sentence.
+- Corrected design wording: after a `TESTDATA_CONFIRM` answer that follows a `ready`
+  draft, carry-over reads the draft as `stale` and imports nothing, with no
+  `not-equivalent draft-passed` line; Refinement scans the real body in full.
+
 ## ticket-planner 0.83.0 (2026-12-01) — Initiative review runs in shadow at the draft readiness gate
 
 - planner-initiative-review slice S3. `planner-draft-readiness-gate.sh` sources

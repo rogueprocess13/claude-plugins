@@ -348,6 +348,109 @@ functions (`planner_params_prompt_rules`, `planner_params_consensus_rule` in
 that rule — one function per prompt block — for any later Specify prompt edit, so the
 prompt diff stays one line and the `SPECIFY_PROMPT_SHA` re-pin is the only other change.
 
+##### Open Gaps: a guess the owner left open is asked
+
+A sealed grill-me intent lists what the owner did not say, in its `## Open Gaps`
+table (one row per dimension that is `partial` or `missing`). A `ready` intent can
+have rows too. Without this rule the planner never reads that table. Specify can then
+close a must-ask row with a quote from its own Architecture or Appraisal notes, and
+the owner is never asked. With `PLANNER_OPEN_GAP_OVERLAP=true` (default `false`),
+such a row is asked at the Specify stop (planner-open-gap-overlap).
+
+**The marker.** The flag is read once, at the first Specify dispatch. When it is
+exactly `true` then, the router writes `META|contract|start|open-gap-overlap-v1`,
+after the other Specify markers. Every other part checks the marker. An initiative
+already past Specify never gets it, and an unmarked initiative behaves as before, byte
+for byte. The marker is written even when there is no intent; then the rule has
+nothing to read and changes nothing.
+
+**The rule.** A row is asked when all of these hold:
+
+- its kind is must-ask, or a keyword makes it must-ask (the same set as above);
+- its Source is `architecture:` or `appraisal:` (anchor verified or not);
+- some clause of an Open Gaps row shares at least 2 significant words with the row's
+  Name and Key.
+
+A clause is the gap text split at `;`, `:`, `(`, `)` and at a `.` before a space or
+the end, never at commas. Words are lower-cased. Words shorter than 3 characters,
+numbers and stop words (`PLANNER_GAP_STOPWORDS`, which include the words grill-me
+uses in every gap, such as `stated`, `unclear`, `behaviour`) do not count. One
+trailing `s` is dropped from a word longer than 4 characters, so `articles` and
+`article` count once. Two words match when they are equal, or when one starts with
+the other and the shorter has at least 5 characters (`slugifies` matches `slugify`,
+`auth` does not match `author`). Gaps of the dimensions `objective`, `users_problem`
+and `success_criteria` are skipped: they say why, not how the system behaves. The
+Value and the anchor quote are never compared.
+
+An asked row counts as `default`, so it is open like any other row: id `param-<key>`,
+binding `specify-param:<key>`, the same `Suggested:` text. The Source cell is not
+rewritten, so the row still shows where the guess came from. The question says which
+gap it overlaps:
+
+```
+Specify assumed "<Value>" from the architecture notes, but the sealed intent left this open (edge_cases: "<clause>") — is that right?
+```
+
+The clause is cut at 160 characters, and the describer's 600-character cut still
+applies. When at least one open row was asked by this rule, the halt headline at
+Review reads `… — the plan could not source them, or sourced them only from its own
+notes where the sealed intent left them open.` The Crosscheck-position headline (the
+second stop) does not change.
+
+**The intent must still be the sealed one.** Before it reads the table, the rule
+checks `artifacts/intent.md` (`planner_intent_verified_copy`): grill-me's own
+`grill-seal.sh verify` must pass, and its Content-Hash must equal the hash in
+`META|intent|done`. No grill-me file changes, and no sealed intent changes by a byte.
+
+| Check result | What the rule does |
+|---|---|
+| no intent (a raw-idea initiative) | nothing |
+| verified, no Open Gaps rows | nothing |
+| verified, rows | the rule above |
+| `unresolved` (grill-me's verifier is not installed) | skipped; warn `OPEN_GAP_SKIPPED unresolved` |
+| `missing`, `edited` or `mismatch` (copy gone, edited, or re-sealed after `plan`) | every `architecture:`/`appraisal:`-anchored must-ask row is asked, within the cap; warn `INTENT_UNVERIFIED <reason>`; the question says the sealed intent could not be read |
+
+**The cap.** The rule opens at most 5 rows per scan (`PLANNER_GAP_OVERLAP_MAX`).
+Rows are ranked by the number of matched words, then table order. The rest keep
+their anchored status (closed). The gate logs `OPEN_GAP_CAP <n> not asked: <key>,…`
+and the halt report adds `<n> more parameter row(s) overlap an Open Gap and were not
+asked: <key>, …`. An answered row leaves the set, so the second stop can ask up to 5
+of the held rows. Two edge cases:
+
+- An overlap row whose anchor fails anyway still uses one of the 5 slots.
+- A held row whose anchor fails is open with today's question, and it is not listed
+  as held.
+
+The three warn lines are `META|open-gap|warn|<CODE> <detail> [proposal <sha8>]`,
+written by `planner_specify_gate`, each at most once per code and proposal version.
+They never block.
+
+**After an answer.** Intake writes Source `human:r<N>:<role>`, which the rule never
+touches, so the row closes. If Consensus later rewrites the Value with an
+`architecture:` anchor again, the row overlaps again and the second stop asks it
+again (on purpose). A headless run with no answer stays halted: there is no timeout
+and no auto-accept.
+
+**Known misses and extra questions.** The rule is word overlap, so it is crude:
+
+- Extra questions: a broad gap ("what the frontend shows when an API call fails
+  (422 …, 404 on an article page)") can share two nouns with an unrelated row. The
+  cost is one question, answered with the `Suggested:` text. A gap written as one long
+  comma-joined sentence is one clause and causes most of these.
+- Misses: synonyms (`login` and `sign-in`), a gap of `_Not specified_`, a gap phrased
+  only through the value ("what happens at 0"), a row with a generic Name ("Edge
+  rule 3"). A miss is today's behaviour.
+- Not touched: `discovery:` quotes (facts about existing code), `code:` and `human:`
+  sources. A row Consensus re-anchors to `discovery:` escapes the rule.
+- Known hole: an `intent:` quote copied from the Open Gaps row itself (or from
+  `## Assumptions (require validation)`) verifies as the owner's words and closes the
+  row. A test pins this, so a later fix flips one assertion.
+
+The offline count over 15 local initiatives flagged 43 of 154 candidate rows, at most 6
+per run, about 1 in 7 judged wrong. The constants are code, not environment knobs;
+`lib/tests/fixtures/open-gap-overlap/labelled.tsv` pins the known right and wrong
+matches.
+
 #### Owner questions stop the run before Crosscheck
 
 Consensus writes `## Open Questions` in consensus.md. Without this feature nothing
@@ -434,6 +537,111 @@ unmarked initiative, is unchanged.
 - An answer edited by hand after Crosscheck has passed is not seen: the gate runs only
   before Crosscheck.
 - An answer that contradicts the brief or the sealed intent is not detected.
+
+#### Decisions: how each one was settled
+
+A plan's decisions live in several records: `## Parameters` rows, `### O<n>`
+outcomes, `- Assumption:` rows in spec Scope sections, Consensus Open Questions,
+test-data answers and cited-artifact questions. A ticket agent that reads `30 minutes`
+in a criterion cannot tell an owner's answer from the planner's guess. The decisions
+report puts them side by side, and an optional ticket-body section shows each
+ticket's decisions with their status (planner-decisions-report).
+
+**The report.** It is read-only and always available, with no flag:
+
+```
+bash lib/planner-decisions-report.sh <INIT_ID>          # TSV
+bash lib/planner-decisions-report.sh <INIT_ID> --md     # one table per status, then counts
+bash lib/planner-decisions-report.sh <INIT_ID> --json   # for headless callers
+```
+
+TSV rows are `<id> <origin> <status> <specs> <acs> <label> <value> <from>`, tab
+separated; read them with `cut` or `awk -F'\t'`, because a field can be empty. The
+JSON is `{version, initiative, counts, decisions[], notes[], incomplete[]}`; both
+arrays are always present. Exit 0 printed (also with no decisions), 1 the initiative
+cannot be resolved, 2 usage. It writes nothing and calls no gate.
+
+| Status | Meaning |
+|---|---|
+| `confirmed` | a person stated it: an answer, the owner's brief or intent quoted, an owner `keep` |
+| `sourced` | a verified quote from the planner's own artifacts or the code |
+| `defaulted` | the planner chose it and no rule asks (a tuning row, or a quote that did not verify) |
+| `assumed` | a draft revise round added it as an `- Assumption:` row |
+| `deferred` | a person chose not to decide now |
+| `open` | nobody decided |
+
+`sourced` is not `confirmed`: an `architecture:` quote is the planner quoting itself.
+A decision belongs to the specs that name it: a parameter key in backticks, an
+outcome a spec `Serves`, a question naming a spec slug. An initiative from before the
+Parameters registry (no `specify-parameters-v1`) lists no `param:` rows and prints
+one note instead. A record that exists but cannot be read is a warning on stderr and
+an `incomplete` entry, never a silent empty list.
+
+The report does not yet call the Open Gaps rule. A parameter row the rule asked shows
+as `open`, like any open row, without naming the gap; a row the cap held back shows by
+its anchor, usually `sourced`.
+
+**The ticket-body section.** With `PLANNER_DECISIONS_SECTION=true` (default `false`),
+the router writes `META|contract|start|decisions-section-v1` at a `pre … Crosscheck`
+dispatch, before Crosscheck first starts. The Crosscheck lib writes its own start
+line after `pre`, so a flag set during a gate halt before then still takes effect at
+the next `pre`; no draft or ticket body exists yet. Once Crosscheck has started, the
+flag is not read again. Under the marker every ticket body, draft and real, has a
+`## Decisions` section directly before `## Verification Plan`:
+
+```
+## Decisions
+
+- open — Retry rule (`payments.retry_rule`): no decision yet; the plan uses "3 attempts".
+- assumed — "Users sign in before checkout", chosen by the planner in review; not confirmed.
+- defaulted — Idle session timeout (`auth.session_idle_minutes`): 30 minutes, the planner's default.
+- sourced — Provider API timeout (`payments.provider_timeout`): 10 seconds, quoted from discovery.md.
+- confirmed — Invoice rounding (`billing.total_rounding`): half-up, owner answer, round 2.
+```
+
+Bullets are ordered open, assumed, defaulted, deferred, sourced, confirmed, then by
+id. A ticket with no decision gets `- None — no recorded decision applies to this
+ticket.`, so a reader can tell "none" from an old body. Wording rules, so no body
+reader mistakes a bullet for something else:
+
+- Each bullet starts `- <status> — ` and is at most 300 bytes, cut with `…`.
+- Never a table, a checkbox or the token `Source:` (written `Source -`).
+- `Branch Directive` and `UAT Policy` are written `branch-directive` and `UAT-policy`.
+- A parameter bullet always names its key; an open bullet with no plan default ends
+  `no decision yet.`
+- The text is neutralised like any intake text (no comments, fences or marker token).
+
+A spec that has its own `## Decisions` heading (or a lookalike) is refused by the
+composer under the marker. Each section call re-runs the whole report, about 0.6 s
+per ticket; there is no cache yet.
+
+**The epic.** A decision no spec names goes into an `## Initiative decisions` section
+of the epic description, with the same bullets, after the draft readiness summary.
+It is absent when there is none, and it is never added to every ticket.
+
+**The create gate.** Under the marker the create-gate halt report gains one line
+before `To create:`, and the describer's `CREATE_GATE` question gains the same
+sentence:
+
+```
+Decisions: <c> confirmed, <s> sourced, <d> defaulted, <a> assumed, <f> deferred, <o> open — bash lib/planner-decisions-report.sh <INIT_ID> --md
+```
+
+It is display only: no new stop, no new binding, and the `--answers` path is
+unchanged. A headless caller runs the report with `--json` for the full list.
+
+**A status that changes after the drafts.** A decision can change between the drafts
+and TicketGen, for example a `TESTDATA_CONFIRM` answer at a Crosscheck re-run. While
+the draft gate is still running or `blocked`, the next refresh recomposes the drafts
+and the gate reads `stale` until then. Once the drafts are `ready`, Refinement's
+carry-over recomposes the draft first, so it reads `stale`: nothing is imported or
+seeded, no `refinement-draft-import` line is written, and Refinement scans the real
+body in full. This fails closed and causes no halt.
+
+**ticket-auto.** The body readers in ticket-auto-pipeline drop the `## Decisions`
+section before they match anything, so a bullet never satisfies a required section.
+Only the section hashes keep it, so a status change shows as a changed unit. See
+ticket-auto-pipeline's [docs/dor-readiness.md](../../ticket-auto-pipeline/docs/dor-readiness.md#the-decisions-section).
 
 ### 3. Local manifest facts (tracker-planner-and-fallback-cutover)
 
@@ -1636,8 +1844,10 @@ The router never reasons about content. Phases never mutate state directly (they
 | `PLANNER_PHASE_TIMEOUT` | 600 | Seconds before timing out a hung phase agent |
 | `PLANNER_REQUIRE_INTENT` | false | When `true`, raw idea strings are refused — `plan` must be given a grill-me intent file |
 | `PLANNER_CONSENSUS_QUESTION_STOP` | false | When `true` at the first Consensus dispatch, writes the `consensus-questions-v1` marker: Open Questions become owner questions that stop the run before Crosscheck. See [Owner questions stop the run before Crosscheck](#owner-questions-stop-the-run-before-crosscheck) |
+| `PLANNER_OPEN_GAP_OVERLAP` | false | When `true` at the first Specify dispatch, writes the `open-gap-overlap-v1` marker: a must-ask parameter row that only the planner's own notes settle, where the sealed intent left it open, is asked at the Specify stop. See [Open Gaps](#open-gaps-a-guess-the-owner-left-open-is-asked) |
+| `PLANNER_DECISIONS_SECTION` | false | When `true` at a `pre … Crosscheck` dispatch before Crosscheck first starts, writes the `decisions-section-v1` marker: ticket bodies get `## Decisions`, the epic `## Initiative decisions`, and the create gate a counts line. See [Decisions](#decisions-how-each-one-was-settled) |
 
-The `PLANNER_REFINEMENT_*` and `PLANNER_DRAFT_*` families are read each time Refinement or the draft gate runs, so set them in the environment of that run. `PLANNER_CONSENSUS_QUESTION_STOP` is read once, when Consensus is first dispatched, and persisted as the marker. Every other planner variable is read **once, in the shell that parses arguments**, and its effect is persisted to the state log there and then; setting one after a run has started has no effect — re-invoke with the corresponding flag instead (see [Why the controls live on disk](#why-the-controls-live-on-disk)).
+The `PLANNER_REFINEMENT_*` and `PLANNER_DRAFT_*` families are read each time Refinement or the draft gate runs, so set them in the environment of that run. `PLANNER_CONSENSUS_QUESTION_STOP` is read once, when Consensus is first dispatched, and persisted as the marker. `PLANNER_OPEN_GAP_OVERLAP` is read once, at the first Specify dispatch. `PLANNER_DECISIONS_SECTION` is read at each `pre … Crosscheck` dispatch until Crosscheck first starts, and never after. Both are persisted as their markers. Every other planner variable is read **once, in the shell that parses arguments**, and its effect is persisted to the state log there and then; setting one after a run has started has no effect — re-invoke with the corresponding flag instead (see [Why the controls live on disk](#why-the-controls-live-on-disk)).
 
 ### Cross-plugin variables (fleet-controller)
 
@@ -1876,7 +2086,7 @@ script — cannot read the halt prose. It runs this loop instead:
 
 | Stop (`REASON`) | Question binding | What the answer does |
 |---|---|---|
-| `CREATE_GATE` | `flag:create` | `yes` = `--create`. `no` records the round; the run stops at the gate again |
+| `CREATE_GATE` | `flag:create` | `yes` = `--create`. `no` records the round; the run stops at the gate again. Under `decisions-section-v1` the question also states the decision counts; run `bash lib/planner-decisions-report.sh <INIT_ID> --json` for the full list (see [Decisions](#decisions-how-each-one-was-settled)) |
 | `CROSSCHECK_BLOCKED` | `flag:accept:<CODE>` | the reason = `--accept CODE:"reason"`. `__skip__` declines |
 | `CROSSCHECK_BLOCKED` (`PARAM_LITERAL`) | `note`, id `param-literals`, option `resolved` — replaces the code's `flag:accept` question | recorded only. The text names each undeclared literal and the terminal command `resume <INIT> --accept PARAM_LITERAL@<slug>:"<literal>"`; declare the value in `## Parameters` or change the spec, then resume |
 | `CROSSCHECK_BLOCKED` (`OWN_MULTI_WRITER`, `OWN_NO_WRITER`, `OWN_MULTI_FIRE`, `OWN_TRIGGER_UNOWNED`) | one `note`, id `ownership-findings`, option `resolved` — replaces those codes' `flag:accept` questions | recorded only. The text counts each code, lists the instance tokens (up to 300 characters), says how to fix each kind and gives the terminal per-instance and wildcard accept forms; there is no headless accept. `OWN_TABLE_INVALID` and `OWN_EDGES_FAILED` keep the standard `flag:accept` question |
