@@ -618,6 +618,126 @@ else
   fail "PLANNER_OPEN_GAP_OVERLAP read elsewhere" "$hits"
 fi
 
+# ── Test 11: the decisions-section marker, before Crosscheck first starts ─────
+#
+# planner-decisions-report D6 (slice B5). PLANNER_DECISIONS_SECTION is read
+# only by _planner_dispatch_contract_mark at `pre … Crosscheck`, and only while
+# the state log has no `|Crosscheck|check|start|` line. Each step runs in its
+# own process, so the flag is set (or not) on that process alone.
+
+echo "--- Test 11: decisions-section marker ---"
+
+# dec_pre <init> [VAR=value...] — planner_dispatch_gate pre Crosscheck in a
+# fresh process. The gates after the mark may halt (rc 3) on these bare
+# initiatives; only the marker is checked. Sets RC, OUT.
+dec_pre() {
+  local init="$1"
+  shift
+  RC=0
+  OUT=$(env -i HOME="$HOME" PATH="$PATH" REPOS_ROOT="$REPOS_ROOT" LIB_DIR="$LIB_DIR" "$@" \
+    bash -c 'source "${LIB_DIR}/planner-state.sh"; source "${LIB_DIR}/planner-router.sh"
+      planner_dispatch_gate pre "$1" Crosscheck "$(planner_initiative_dir "$1")"' _ "$init" 2>&1 </dev/null) || RC=$?
+}
+_dec_marks() { grep -c '|META|contract|start|decisions-section-v1$' "$(_gap_log "$1")" || true; }
+
+in_new_process 'planner_state_init INIT-DEC-ON "an idea" >/dev/null'
+dec_pre INIT-DEC-ON PLANNER_DECISIONS_SECTION=true
+if [ "$RC" != 1 ] && [ "$(_dec_marks INIT-DEC-ON)" = 1 ]; then
+  pass "flag true: pre Crosscheck writes decisions-section-v1 once"
+else
+  fail "flag true writes the marker" "rc=$RC marks=$(_dec_marks INIT-DEC-ON) out='${OUT}'"
+fi
+dec_pre INIT-DEC-ON PLANNER_DECISIONS_SECTION=true
+if [ "$(_dec_marks INIT-DEC-ON)" = 1 ]; then
+  pass "flag true: a second pre Crosscheck writes no second marker"
+else
+  fail "second pre is idempotent" "marks=$(_dec_marks INIT-DEC-ON)"
+fi
+
+in_new_process 'planner_state_init INIT-DEC-OFF "an idea" >/dev/null'
+dec_pre INIT-DEC-OFF
+off_rc=$RC
+off_out=$OUT
+if [ "$(_dec_marks INIT-DEC-OFF)" = 0 ]; then
+  pass "flag unset: no decisions-section-v1 line"
+else
+  fail "flag unset writes nothing" "marks=$(_dec_marks INIT-DEC-OFF)"
+fi
+for v in TRUE 1 yes false; do
+  in_new_process "planner_state_init INIT-DEC-V${v} \"an idea\" >/dev/null"
+  dec_pre "INIT-DEC-V${v}" PLANNER_DECISIONS_SECTION="$v"
+  if [ "$(_dec_marks "INIT-DEC-V${v}")" = 0 ] && [ "$RC" = "$off_rc" ] &&
+    [ "${OUT//INIT-DEC-V${v}/X}" = "${off_out//INIT-DEC-OFF/X}" ]; then
+    pass "flag '${v}' (not exactly true): no marker, rc and output as with the flag unset"
+  else
+    fail "only the exact value true marks" "value=${v} rc=${RC}/${off_rc}"
+  fi
+done
+
+# Flag unset at the first pre (a gate in it halts, so Crosscheck never
+# starts), then set: the next pre writes the marker, still before any draft.
+in_new_process 'planner_state_init INIT-DEC-HALT "an idea" >/dev/null'
+# Consensus readiness `blocked`: the consensus gate in that same pre halts.
+mkdir -p "${REPOS_ROOT}/.ticket-auto/initiatives/INIT-DEC-HALT/artifacts"
+printf '# Consensus\n\n**Readiness:** blocked\n' >"${REPOS_ROOT}/.ticket-auto/initiatives/INIT-DEC-HALT/artifacts/consensus.md"
+dec_pre INIT-DEC-HALT
+first_rc=$RC
+dec_pre INIT-DEC-HALT PLANNER_DECISIONS_SECTION=true
+if [ "$first_rc" = 3 ] && [ "$(_dec_marks INIT-DEC-HALT)" = 1 ] &&
+  ! grep -q '|Crosscheck|check|start|' "$(_gap_log INIT-DEC-HALT)"; then
+  pass "flag set during a halt before Crosscheck started: the next pre writes the marker"
+else
+  fail "flag set during a halt" "first_rc=${first_rc} marks=$(_dec_marks INIT-DEC-HALT)"
+fi
+
+# Crosscheck already started without the marker: the flag is not read again.
+in_new_process 'planner_state_init INIT-DEC-LATE "an idea" >/dev/null'
+dec_pre INIT-DEC-LATE
+in_new_process 'planner_state_write INIT-DEC-LATE Crosscheck check start "" >/dev/null'
+dec_pre INIT-DEC-LATE PLANNER_DECISIONS_SECTION=true
+if [ "$(_dec_marks INIT-DEC-LATE)" = 0 ]; then
+  pass "flag set after Crosscheck started: no marker"
+else
+  fail "late flag writes nothing" "marks=$(_dec_marks INIT-DEC-LATE)"
+fi
+
+# Another phase never writes it.
+in_new_process 'planner_state_init INIT-DEC-SPEC "an idea" >/dev/null'
+RC=0
+env -i HOME="$HOME" PATH="$PATH" REPOS_ROOT="$REPOS_ROOT" LIB_DIR="$LIB_DIR" PLANNER_DECISIONS_SECTION=true \
+  bash -c 'source "${LIB_DIR}/planner-state.sh"; source "${LIB_DIR}/planner-router.sh"
+    _planner_dispatch_contract_mark INIT-DEC-SPEC Specify &&
+    _planner_dispatch_contract_mark INIT-DEC-SPEC Consensus &&
+    _planner_dispatch_contract_mark INIT-DEC-SPEC EpicGen' >/dev/null 2>&1 </dev/null || RC=$?
+if [ "$RC" = 0 ] && [ "$(_dec_marks INIT-DEC-SPEC)" = 0 ]; then
+  pass "flag true at another phase: no marker"
+else
+  fail "other phases write nothing" "rc=$RC marks=$(_dec_marks INIT-DEC-SPEC)"
+fi
+
+# A failed mark stops the dispatch, and the error names the contract.
+in_new_process 'planner_state_init INIT-DEC-ERR "an idea" >/dev/null'
+RC=0
+ERR=$(env -i HOME="$HOME" PATH="$PATH" REPOS_ROOT="$REPOS_ROOT" LIB_DIR="$LIB_DIR" PLANNER_DECISIONS_SECTION=true \
+  bash -c 'source "${LIB_DIR}/planner-state.sh"; source "${LIB_DIR}/planner-router.sh"
+    source "${LIB_DIR}/planner-decisions-report.sh"
+    planner_decisions_contract_mark() { return 1; }
+    planner_dispatch_gate pre INIT-DEC-ERR Crosscheck "$(planner_initiative_dir INIT-DEC-ERR)"' 2>&1 >/dev/null </dev/null) || RC=$?
+if [ "$RC" = 1 ] && grep -qF "decisions-section" <<<"$ERR"; then
+  pass "a failed decisions-section mark: rc 1, the error names the contract"
+else
+  fail "failed decisions mark" "rc=$RC err='${ERR}'"
+fi
+
+# The flag is read in one place only.
+hits=$(grep -lnE '\$\{?PLANNER_DECISIONS_SECTION' "${LIB_DIR}"/*.sh 2>/dev/null | grep -v '/planner-router\.sh$' || true)
+n_router=$(grep -cE '\$\{?PLANNER_DECISIONS_SECTION' "${LIB_DIR}/planner-router.sh" || true)
+if [ -z "$hits" ] && [ "$n_router" = 1 ]; then
+  pass "only _planner_dispatch_contract_mark reads PLANNER_DECISIONS_SECTION"
+else
+  fail "PLANNER_DECISIONS_SECTION read elsewhere" "${hits} router=${n_router}"
+fi
+
 echo ""
 echo "=== planner config durability: ${PASS} passed, ${FAIL} failed ==="
 [ "$FAIL" -eq 0 ]

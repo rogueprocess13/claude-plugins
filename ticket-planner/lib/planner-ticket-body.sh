@@ -889,6 +889,25 @@ planner_ticketgen_decisions_block() {
   planner_decisions_section "$initiative_id" "$slug"
 }
 
+# The epic's `## Initiative decisions` block (planner-decisions-report D5):
+# the decisions no spec names, for a decisions-section-v1 initiative; nothing
+# for an unmarked one or when there are none. Epic Gen appends it after the
+# draft readiness summary. rc 1 only when a marked initiative's section
+# cannot be rendered.
+# Usage: planner_epicgen_decisions_block <initiative_id>
+planner_epicgen_decisions_block() {
+  local initiative_id="$1" log
+  log=$(planner_state_log "$initiative_id" 2>/dev/null) || return 0
+  [ -f "$log" ] || return 0
+  grep -q '^[^|]*|META|contract|start|decisions-section-v1$' "$log" 2>/dev/null || return 0
+  if ! declare -f planner_decisions_epic_section >/dev/null 2>&1; then
+    # shellcheck source=planner-decisions-report.sh
+    source "${_PLANNER_TICKET_BODY_LIB_DIR}/planner-decisions-report.sh" || return 1
+  fi
+  planner_decisions_contract_initiative "$initiative_id" || return 0
+  planner_decisions_epic_section "$initiative_id"
+}
+
 # The complete, deterministic description for one spec slug.
 # Usage: planner_ticketgen_body <initiative_id> <epic_id> <slug>
 planner_ticketgen_body() {
