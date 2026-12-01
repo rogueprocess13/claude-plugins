@@ -1907,6 +1907,21 @@ if [ -n "\$DRAFT_SUMMARY" ]; then
 \${DRAFT_SUMMARY}"
 fi
 
+# Initiative decisions (planner-decisions-report D5): for a
+# decisions-section-v1 initiative only, bash appends the decisions no spec
+# names, after the draft readiness summary. Nothing for an unmarked one.
+declare -f planner_epicgen_decisions_block >/dev/null 2>&1 ||
+  source "\${CLAUDE_PLUGIN_ROOT}/lib/planner-ticket-body.sh"
+DECISIONS_EPIC=\$(planner_epicgen_decisions_block "${initiative_id}") || {
+  planner_state_write "${initiative_id}" "EpicGen" "create" "fail" "cannot render the Initiative decisions section"
+  exit 1
+}
+if [ -n "\$DECISIONS_EPIC" ]; then
+  EPIC_DESCRIPTION="\${EPIC_DESCRIPTION}
+
+\${DECISIONS_EPIC}"
+fi
+
 # Only create when step 2 did not already bind CREATED_EPIC_ID — a re-entering
 # run must not create a second epic.
 if [ -z "\$CREATED_EPIC_ID" ]; then

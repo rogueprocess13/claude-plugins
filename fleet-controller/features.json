@@ -818,6 +818,18 @@
       "recommend": "situational",
       "why": "Specify can fill a value the owner never decided, quoting its own architecture or appraisal notes; the intent's Open Gaps say the owner left it open. Offline, about 1 in 7 flagged rows looked wrong and no run flagged more than 6. Read once, at the first Specify dispatch, so an initiative already past it never changes. Turn on for evidence runs; the default flips only on that evidence.",
       "docs": "ticket-planner/docs/ticket-planner.md"
+    },
+    {
+      "name": "PLANNER_DECISIONS_SECTION",
+      "plugin": "ticket-planner",
+      "default": "false",
+      "on_value": "true",
+      "category": "feature",
+      "summary": "An initiative that reaches Crosscheck with this on, before Crosscheck ever started, records the decisions-section-v1 marker. Under it, every draft and ticket body gets a ## Decisions section listing each decision that applies to the ticket and how it was settled (confirmed, sourced, defaulted, assumed, deferred or open), and the epic gets ## Initiative decisions for those no ticket names.",
+      "requires": [],
+      "recommend": "situational",
+      "why": "The implementer and the reviewer see which values the owner confirmed and which the planner assumed or left open, instead of guessing. Read only until Crosscheck first starts, so draft and real bodies always agree and an initiative already past it never changes. Turn on for evidence runs; the default flips only on that evidence.",
+      "docs": "ticket-planner/docs/ticket-planner.md"
     }
   ]
 }
