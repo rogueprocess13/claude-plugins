@@ -2355,6 +2355,8 @@ X0 review).
       `planner-consensus-questions-stop` (local), reviewed by 3 lenses; flag `PLANNER_CONSENSUS_QUESTION_STOP`.
       No automatic Consensus re-run: a changed answer halts until the operator applies it. Light question
       filter; a free offline count over every consensus.md comes first (slice 2), flip bar set in its design D8.
+      Status 2026-11-30: slices 1–7 built behind the flag (PRs #867–#872, plus the slice 7 docs PR).
+      Open: slice 8, real planner runs with the flag on, measured against the D8.3 flip bar.
     - **M5b** read-only `planner_decisions_report` + `## Decisions` body section.
     - **M5c** Open-Gap overlap rule (new Open Gaps parser over `intent.md`; no grill-me change).
     - **Deferred:** grill-me status column and question mix; `accept-proposed` (replying with the

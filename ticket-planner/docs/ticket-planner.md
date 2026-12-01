@@ -83,7 +83,7 @@ Crosscheck → EpicGen → TicketGen → Refinement → Completed
 | 3 | **Architecture** | Determines technical approach, evaluates alternatives | Architecture decision record | — |
 | 4 | **Specify** | Synthesizes proposal + writes per-ticket spec files with signals and a `## Verification Notes` table keyed by each AC's verbatim text (role, test data, test-data `Source` — [#503](https://github.com/willard-pro/claude-plugins/issues/503), expected value, verifiable — planner-ready-by-construction, [#499](https://github.com/willard-pro/claude-plugins/issues/499)) in a single pass; each row's test data is derived from the criterion's Given/When, naming inventory entities, and unowned data is written `Source: generate` (never a hand-written test-data pack); the Description is humanized here, since TicketGen copies it verbatim | `proposal.md`, spec files in `artifacts/specs/` | — |
 | 5 | **Review** | Critiques the proposal for gaps, risks, and feasibility | Review findings | Before dispatch, the Specify decision gate halts on an open `NEEDS_HUMAN_DECISION` (deterministic bash — see [Open business decisions](#open-business-decisions-stop-the-run-before-review)) |
-| 6 | **Consensus** | Resolves review findings into a settled, actionable plan, one `### <id> — <severity> — <title> — <disposition>` heading per finding | Finalized proposal | After the agent, bash writes the canonical `CITED_ARTIFACT:` questions into `## Open Questions` and records the dispositions in `artifacts/phase-results/consensus.json` (seam-bash-derives; no file when the headings cannot be read, nothing blocks on it yet) |
+| 6 | **Consensus** | Resolves review findings into a settled, actionable plan, one `### <id> — <severity> — <title> — <disposition>` heading per finding | Finalized proposal | After the agent, bash writes the canonical `CITED_ARTIFACT:` questions into `## Open Questions` and records the dispositions in `artifacts/phase-results/consensus.json` (seam-bash-derives; no file when the headings cannot be read, nothing blocks on it yet). With the `consensus-questions-v1` marker, bash also types the Open Questions bullets, and an unanswered or unapplied owner question stops the run before Crosscheck (see [Owner questions](#owner-questions-stop-the-run-before-crosscheck)) |
 | 7 | **Crosscheck** | *(not an agent — bash)* Runs the citation ([#172](https://github.com/willard-pro/claude-plugins/issues/172)) and cross-ticket propagation ([#173](https://github.com/willard-pro/claude-plugins/issues/173)) linters against the settled artifacts and the live repo, plus the test-data checks. Its first sub-step, `testdata-synth`, synthesizes test-data (TD) specs and `artifacts/testdata-synth.json` for unowned needs before any check family runs ([test-data-source.md §3](test-data-source.md)) | `META|crosscheck` findings in state.log; TD specs + sidecar | Blocking finding halts the dispatch loop before the create gate is even checked ([#178](https://github.com/willard-pro/claude-plugins/issues/178)) |
 | 8 | **EpicGen** | Creates the initiative epic in Linear with no labels; writes the epic manifest. A shared-branch epic with synthesized TD specs, or with any spec blocked by a sibling, gets `**UAT Policy:** epic` unless the `uat-policy` config key (`PLANNER_UAT_POLICY`) is set | Linear epic, epic manifest (`branch`/`uat_policy`/`merge_policy`/`children`) | Idempotency: records intent before creation, checks existence by initiative ID |
 | 9 | **TicketGen** | Creates planned child tickets in Backlog with no labels. Every body is composed in bash by `planner-ticket-body.sh` ([#499](https://github.com/willard-pro/claude-plugins/issues/499)) — the same spec set always produces byte-identical bodies: the spec's Description verbatim (ticket-auto-pipeline's required body sections, [#285](https://github.com/willard-pro/claude-plugins/issues/285)), `## Test Data Prerequisites` (`- <what>. Source: <source>` per need) and a `## Verification Plan` table (Test data needed cell `<what> (Source: <source>)`), both generated from Specify's `## Verification Notes` matched to Acceptance Criteria by text (never position), `## Related Tickets` from the resolved dependencies, and the Planner Context block (`Generated` = the epic's creation time, not the clock); the parent epic identifier is resolved to its UUID in the lib. Requires `## Test Data Prerequisites` on every type (planner-ready-by-construction — closes the gap Refinement's deterministic check otherwise reports advisory on every ticket). Validates dependency DAG, writes each ticket manifest, persists each body to `planner/body.md`. Sidecar edges join each consumer's dependencies and sidecar overrides render as `seeded-by:<td-slug>`; synth-marked TD tickets are created at Linear priority High. No longer stamps the epic `dispatch` flag (planner-refinement-phase) — its only phase-named success line is `TicketGen\|verify\|done`, so a post-creation verify failure no longer hides behind an earlier `generate\|done` line | Linear tickets, ticket manifests, per-ticket `body.md` | `planner-ticket-body.sh` (order, deps, body, Verification Plan), `planner-deps-check.sh` (acyclicity), `planner-context-gen.sh` (block format), `planned-ticket-check.sh` (Planner Context block validation), `planned-ticket-body-check.sh` (required `##` section validation before creation — [#285](https://github.com/willard-pro/claude-plugins/issues/285)) |
@@ -347,6 +347,93 @@ functions (`planner_params_prompt_rules`, `planner_params_consensus_rule` in
 `lib/planner-specify-params.sh`), each pulled into its prompt by one `$(…)` line. Keep
 that rule — one function per prompt block — for any later Specify prompt edit, so the
 prompt diff stays one line and the `SPECIFY_PROMPT_SHA` re-pin is the only other change.
+
+#### Owner questions stop the run before Crosscheck
+
+Consensus writes `## Open Questions` in consensus.md. Without this feature nothing
+reads that section, so a question for the plan's owner is skipped. With
+`PLANNER_CONSENSUS_QUESTION_STOP=true` (default `false`), each question stops the run
+before Crosscheck until the owner answers it (planner-consensus-questions-stop). All
+the code is in `lib/planner-consensus-gate.sh`, except the router calls, the describer
+block, the answer intake and the prompt filter.
+
+**The marker.** The flag is read once, when Consensus is first dispatched: the state
+log has no `|Consensus|<step>|done|` line yet. When the flag is exactly `true` then,
+the router writes `META|contract|start|consensus-questions-v1`
+(`planner_consensus_questions_contract_mark`). Every other part checks the marker, not
+the flag. So an initiative already past Consensus never changes when the flag changes,
+and an initiative without the marker behaves as before, byte for byte.
+
+**Bash types the lines.** After Consensus, and again quietly before Crosscheck,
+`planner_consensus_questions_sync` rewrites each top-level list item in the section
+(`-`, `*`, `+`, `1.` or `1)` at 0–3 spaces, with its indented continuation and
+sub-bullets joined into one line) as
+
+```
+- OPEN_QUESTION: <text> — Answer: PENDING
+```
+
+These items are left alone: an `OPEN_QUESTION:` line (it keeps its answer), a line
+with `CITED_ARTIFACT:` or `TESTDATA_CONFIRM:` (bash owns those), and an item that only
+says there is nothing to ask (`None.`, `n/a`, `No open questions`). Prose that is not
+a list item and fenced lines are left alone too. `|`, CR and `Answer:` are removed
+from `<text>`. The file is written only when an item changed, and a second run gives
+the same bytes. The agent's format is not trusted: bash decides what a question is.
+
+Each line has a state (`planner_consensus_questions_lines`):
+
+| State | Meaning |
+|---|---|
+| `pending` | answer `PENDING`, blank or missing, or an answer that breaks the answer rules (`keep` with no plan default, over 500 characters, or holding `\|`, `Answer:`, `Applied:` or a bash-owned token) |
+| `kept` | answer `keep`, and the line states a `Plan default:` |
+| `changed` | owner text, with no `Applied:` mark |
+| `applied` | owner text followed by ` — Applied: …` |
+
+A question's number `<n>` is its position among the `OPEN_QUESTION` lines. Its
+`hash8` is taken from the text before `Plan default:`, so a reworded default does not
+make an answer stale.
+
+**The stop.** When Crosscheck is about to be dispatched, the router's `consensus` gate
+checks Readiness first: a blocked plan is fixed before questions about it are asked.
+Then `planner_consensus_questions_gate` checks the lines:
+
+1. Any `pending` line: the run stops with the question report. It lists each question
+   with its number, text, plan default (or "no plan default stated"), the file, the
+   exact edit and the `--answers` binding.
+2. Else any `changed` line: the run stops with the unapplied report. The owner's
+   answer differs from the plan. Change proposal.md and the specs to follow it, then
+   mark it applied.
+3. Else the run goes on. The Specify second stop is next.
+
+Both stops print the report and exit 0, like the create gate. They write no state-log
+line, and nothing is created in Linear.
+
+**Answering.** By hand, end the question's line in consensus.md with
+`— Answer: keep` (only when the line states a plan default) or
+`— Answer: <your answer>`, then `/ticket-planner resume <INIT_ID>`. To mark a changed
+answer applied, append ` — Applied: <what changed>`. Headless, answer through
+`--answers` (see [Headless use](#headless-use---answers)). An answer is one line of
+at most 500 characters with no `|`, `Answer:` or `Applied:` in it. A hand edit that
+breaks these rules leaves the line `pending`; the report does not yet say why.
+
+**The prompt.** For a marked initiative, the Consensus prompt gets one static rule
+block before its `## Cited artifacts` section
+(`planner_consensus_questions_prompt_apply`, in `lib/planner-phase-prompts.sh`). It
+asks for one bullet per question whose answer changes what the tickets build or how
+the product behaves, each on one line with `Plan default: <what the plan does now>`.
+An operator prerequisite (a branch to merge, a service to start, an environment or
+config value) and a plain statement are not questions. With nothing to ask, Consensus
+writes `None.` and no bullet. Every other prompt, and the Consensus prompt of an
+unmarked initiative, is unchanged.
+
+**Not handled.**
+- An owner who never answers holds the whole initiative, not only the tickets the
+  question affects. There is no reminder, timeout or auto-accept.
+- A changed answer does not re-run Consensus. A person edits the plan and marks the
+  answer applied.
+- An answer edited by hand after Crosscheck has passed is not seen: the gate runs only
+  before Crosscheck.
+- An answer that contradicts the brief or the sealed intent is not detected.
 
 ### 3. Local manifest facts (tracker-planner-and-fallback-cutover)
 
@@ -1547,8 +1634,9 @@ The router never reasons about content. Phases never mutate state directly (they
 | `PLANNER_TSORT_TIMEOUT` | 30 | Seconds before timing out dependency graph sort |
 | `PLANNER_PHASE_TIMEOUT` | 600 | Seconds before timing out a hung phase agent |
 | `PLANNER_REQUIRE_INTENT` | false | When `true`, raw idea strings are refused — `plan` must be given a grill-me intent file |
+| `PLANNER_CONSENSUS_QUESTION_STOP` | false | When `true` at the first Consensus dispatch, writes the `consensus-questions-v1` marker: Open Questions become owner questions that stop the run before Crosscheck. See [Owner questions stop the run before Crosscheck](#owner-questions-stop-the-run-before-crosscheck) |
 
-The `PLANNER_REFINEMENT_*` and `PLANNER_DRAFT_*` families are read each time Refinement or the draft gate runs, so set them in the environment of that run. Every other planner variable is read **once, in the shell that parses arguments**, and its effect is persisted to the state log there and then; setting one after a run has started has no effect — re-invoke with the corresponding flag instead (see [Why the controls live on disk](#why-the-controls-live-on-disk)).
+The `PLANNER_REFINEMENT_*` and `PLANNER_DRAFT_*` families are read each time Refinement or the draft gate runs, so set them in the environment of that run. `PLANNER_CONSENSUS_QUESTION_STOP` is read once, when Consensus is first dispatched, and persisted as the marker. Every other planner variable is read **once, in the shell that parses arguments**, and its effect is persisted to the state log there and then; setting one after a run has started has no effect — re-invoke with the corresponding flag instead (see [Why the controls live on disk](#why-the-controls-live-on-disk)).
 
 ### Cross-plugin variables (fleet-controller)
 
@@ -1795,6 +1883,8 @@ script — cannot read the halt prose. It runs this loop instead:
 | `CROSSCHECK_BLOCKED` (`CITED_ARTIFACT_UNRESOLVED`) | `consensus-answer:cited:<n>`, one per unanswered artifact | `exists:<where>`, `external:<who>` or `generate`, written into the `Answer:` field of consensus.md's `n`th `CITED_ARTIFACT:` question. Any other value, or one with `\|`, CR or LF, is `INVALID_VALUE`. Specs are not edited: a spec need whose `Source` disagrees is `CITED_ARTIFACT_SOURCE_MISMATCH` on the re-run. The code's `flag:accept` question is still offered |
 | `CROSSCHECK_BLOCKED` (`TEST_DATA_IMPLIED`) | `consensus-answer:testdata:<slug>`, one per blocking spec, id `testdata-<slug>-<hash8>` | `none`, `generate: <desc>` (default `generate: <match phrase>`), `exists:<where>` or `external:<who>`, written as consensus.md's ``TESTDATA_CONFIRM: `<slug>` [<hash8>] — Answer: <value>`` line. `hash8` is re-derived from the spec's current trigger criterion at intake; a mismatch is `STALE_QUESTION` (exit 2, nothing written). The code's `flag:accept` question is still offered |
 | `CONSENSUS_BLOCKED` | `note` | recorded only — fix the plan and change consensus.md's Readiness from `blocked` (or re-run Consensus); the gate re-reads consensus.md on resume |
+| `CONSENSUS_QUESTION` | `consensus-answer:question:<n>`, one per `pending` question, id `oq-<n>-<hash8>`; `KIND input`, `AUDIENCE either`; options `keep` and default `keep` only when the line states a plan default | `keep` (any case, one trailing `.` dropped) is written as `— Answer: keep (round N, <role>)`. Owner text (one line, at most 500 characters) is written as `— Answer: <text> (round N, <role>)`. Only with the `consensus-questions-v1` marker; see [Owner questions](#owner-questions-stop-the-run-before-crosscheck) |
+| `CONSENSUS_ANSWER_UNAPPLIED` | `consensus-answer:question:<n>`, one per `changed` question, id `oqa-<n>-<hash8>`; `KIND approval`, `AUDIENCE operator`; option `applied`, no default | `applied` appends `— Applied: round N, <role>` to the line. Edit proposal.md and the specs to follow the owner's answer first: nothing checks that the plan changed |
 | `PROJECT_GATE` | `flag:project` | a name or id = `--project`. `__none__` = `--no-project` |
 | `REFINEMENT_HALT` (`BODY_DRIFT` / `BODY_UNVERIFIED`) | `flag:refresh-bodies`, id `refresh-bodies`, asked first; options `yes\|no`, default `no` | `yes` = `--refresh-bodies` on the resume. `no` records the round; the held tickets stay held. Its text lists each held `<TID> (<codes>)`. These codes get no `waive:` question — they cannot be waived |
 | `REFINEMENT_HALT` | `waive:<TICKET>:<CODE>` | the reason = `dor-check.sh --waive <TICKET> <CODE> "reason"`. `__skip__` declines. Not offered for `BODY_*` codes or for a code in `ready.demoted` (an audit dispute already took it off the blocking list) |
@@ -1822,6 +1912,19 @@ opens round N+1 with the rest. Every intake runs under a per-initiative lock
 (`<state.log>.answers-lock`), so two concurrent files for one round give one exit 0
 and one exit 3. The answer text is written into proposal.md and `round-N.json`, never
 into state.log.
+
+A `consensus-answer:question:<n>` answer is checked on the raw value first: `|`, CR,
+LF, `Answer:`, `Applied:`, `CITED_ARTIFACT:` and `TESTDATA_CONFIRM:` are
+`INVALID_VALUE`. So are a blank value, `pending`, `keep` on a line with no plan
+default, owner text over 500 characters, and anything but `applied` for a `changed`
+line. Then `hash8` is taken again from the current `n`th `OPEN_QUESTION` line. A
+different hash (the question was reworded or renumbered) is `STALE_QUESTION` (exit 2),
+and nothing is written: describe again. A line already `kept` or `applied` is
+`ALREADY_ANSWERED` (exit 2). The log gets
+`META|consensus-answer|step|question:<n> <keep|changed|applied> (round N, by <who>)`
+before the line is rewritten, never the answer text. A hand edit in consensus.md
+(`— Answer: …`, or `— Applied: …` after an owner answer) does the same job without a
+round suffix; the hyphen form ` - Answer:` is read too.
 
 The halts themselves do not change — same prose, same exit codes. The describer reads
 the state log the halts already write. The one halt added with the describer in mind
