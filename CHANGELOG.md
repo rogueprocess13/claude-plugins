@@ -24,7 +24,10 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
   `## Decisions` heading outside a fence, to the next `#`/`##` heading). `check_planned_body`
   and `check_ticket_ready` apply it once at entry, and `verify_readiness_artifact_text` per
   file, so a bullet saying "test user", "fixture" or `| Layer |` never counts as a section.
-  The body, section and unit hashes keep the original body.
+  The body, section and unit hashes keep the original body. The verify-mode inputs drop it
+  too: `verify_mode_text` (each of plan, context.md and description), `verify_mode_shape`,
+  `verify_mode_gate_profile` and `verify_readiness_score`'s mode text, so a bullet saying
+  `Test User: None` or `no UI` never turns a browser ticket into api-only.
 - A body without the heading gives exactly the same results as before. The new
   `lib/tests/test-decisions-body-tolerance.sh` inserts an adversarial section into every
   DoR fixture and checks that verdict, score, missing and advisory codes, dimensions and

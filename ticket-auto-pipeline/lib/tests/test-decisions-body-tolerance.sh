@@ -243,7 +243,34 @@ for k in scan audit; do
     "$(awk '/`## Decisions` records how each decision was settled/ { skip = 1 } skip && /^3\. / { skip = 0 } !skip' "$pdir/$k-with.txt")"
 done
 
-# ── 6. ticket-critique wording ──────────────────────────────────────────
+# ── 6. Verify-mode inputs ignore the section ────────────────────────────
+
+# A bullet naming `Test User:` and `no UI` would turn a browser ticket into
+# api-only/live-backend if the classifier read it.
+cat >"$TMP_ROOT/mode-section.md" <<'EOF'
+## Decisions
+
+- confirmed — **Test User:** N/A; Test User: None, no UI, no screen, API only (owner answer, round 1).
+- defaulted — Verify mode: live-backend; docs-only; no API; mvn verify (`verify_mode`), the planner's default.
+EOF
+for f in "$DOR_FIXTURES/01-excellent.md" "$DOR_FIXTURES/07-fe-no-test-user.md" "$DOR_FIXTURES/08-fe-no-nav-path.md"; do
+  name=$(basename "$f" .md)
+  withm="$TMP_ROOT/$name.mode.md"
+  _with_section "$f" "$TMP_ROOT/mode-section.md" >"$withm"
+  # verify_readiness_score: the <mode-text> carries the section too.
+  _eq "verify_readiness_score mode-text $name" "$(_vr_sig "$f" "$(cat "$f")")" "$(_vr_sig "$withm" "$(cat "$withm")")"
+  # verify_mode_text: the description, the plan and context.md each.
+  mkdir -p "$TMP_ROOT/vm-$name/a" "$TMP_ROOT/vm-$name/b"
+  cp "$f" "$TMP_ROOT/vm-$name/a/context.md"
+  cp "$withm" "$TMP_ROOT/vm-$name/b/context.md"
+  t_a=$(verify_mode_text "$f" "$TMP_ROOT/vm-$name/a" "$f")
+  t_b=$(verify_mode_text "$withm" "$TMP_ROOT/vm-$name/b" "$withm")
+  _eq "verify_mode_text shape $name" "$(verify_mode_shape "$t_a")" "$(verify_mode_shape "$t_b")"
+  _eq "verify_mode_text classify $name" "$(verify_mode_classify "$t_a")" "$(verify_mode_classify "$t_b")"
+  _eq "verify_mode_text gate profile $name" "$(verify_mode_gate_profile "$t_a" 0 0)" "$(verify_mode_gate_profile "$t_b" 0 0)"
+done
+
+# ── 7. ticket-critique wording ──────────────────────────────────────────
 
 CRIT="$PLUGIN_DIR/skills/ticket-critique/SKILL.md"
 _eq "ticket-critique Check 3 names Decisions bullets as records" "1" \
