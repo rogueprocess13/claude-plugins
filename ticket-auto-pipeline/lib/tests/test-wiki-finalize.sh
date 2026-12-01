@@ -286,12 +286,22 @@ mkdir -p "$WS/t/tickets/A-1--x" "$WS/t/tickets/A-2--y" "$WS/t/other"
 : >"$WS/t/tickets/A-2--y/ai-context.md"
 : >"$WS/t/other/ai-context.md"
 touch -d '200 days ago' "$WS/t/tickets/A-2--y/ai-context.md"
-# Old fence (main @ 267c17f), run from the same root.
-old=$(cd "$WS/t" && bash -c '_cutoff=$(date -u -d '"'"'90 days ago'"'"' +%Y-%m-%d 2>/dev/null || date -u -v-90d +%Y-%m-%d)
-find . -path "*/tickets/*/ai-context.md" -newermt "$_cutoff"' | sort)
+# Old fence (main @ 267c17f), run against the absolute root.
+old=$(bash -c '_cutoff=$(date -u -d '"'"'90 days ago'"'"' +%Y-%m-%d 2>/dev/null || date -u -v-90d +%Y-%m-%d)
+find "$1" -path "*/tickets/*/ai-context.md" -newermt "$_cutoff"' _ "$WS/t" | sort)
 new=$(cd "$WS/t" && bash "$WF_LIB_DIR/ai-context-find.sh" | sort)
 _same "find: same files as the old fence" "$old" "$new"
-[ "$new" = "./tickets/A-1--x/ai-context.md" ] && _ok "find: only recent ticket files" || _ko "find: $new"
+[ "$new" = "$WS/t/tickets/A-1--x/ai-context.md" ] && _ok "find: only recent ticket files" || _ko "find: $new"
+# GitHub #864: run from the tickets root itself (Step 2.5a's cwd), no --root.
+new=$(cd "$WS/t/tickets" && bash "$WF_LIB_DIR/ai-context-find.sh" | sort)
+[ "$new" = "$WS/t/tickets/A-1--x/ai-context.md" ] &&
+  _ok "find: from the tickets root with no args (#864)" || _ko "find: from the tickets root gave '$new'"
+new=$(cd "$WS/t/tickets/A-1--x" && bash "$WF_LIB_DIR/ai-context-find.sh" --root .. | sort)
+[ "$new" = "$WS/t/tickets/A-1--x/ai-context.md" ] &&
+  _ok "find: relative --root .. into the tickets root (#864)" || _ko "find: --root .. gave '$new'"
+new=$(bash "$WF_LIB_DIR/ai-context-find.sh" --root "$WS/t/tickets" | sort)
+[ "$new" = "$WS/t/tickets/A-1--x/ai-context.md" ] &&
+  _ok "find: --root <abs tickets path>" || _ko "find: --root abs tickets gave '$new'"
 new=$(bash "$WF_LIB_DIR/ai-context-find.sh" --root "$WS/t" --days 365 | sort | sed "s|$WS|\$WS|g" | tr '\n' ' ')
 [ "$new" = "\$WS/t/tickets/A-1--x/ai-context.md \$WS/t/tickets/A-2--y/ai-context.md " ] &&
   _ok "find: --root and --days" || _ko "find: --root/--days gave $new"

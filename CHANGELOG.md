@@ -17,6 +17,18 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.167.0 (2026-12-01) — wiki-maintenance finds ai-context.md files from the tickets root
+
+- GitHub #864. `lib/ai-context-find.sh` (wiki-maintenance Step 2.5a) resolves `--root`
+  (default `.`) to an absolute path before `find`. Run from the tickets root, as the
+  skill says, `find .` printed `./<ticket-dir>/ai-context.md`, which has no `/tickets/`
+  segment, so `-path "*/tickets/*/ai-context.md"` never matched. The script printed
+  nothing, exited 0, and Step 2.5 was skipped on every run.
+- Output paths are now absolute. A `--root` that cannot be entered exits 1 with a
+  message, as a `find` failure did before.
+- `test-wiki-finalize.sh` covers the tickets root with no args, a relative `--root ..`
+  and an absolute tickets path, next to the existing parent-root and `--days` cases.
+
 ## 0.166.0 (2026-12-01) — the human-hold parser accepts every planner stop reason
 
 - GitHub #874. `_HH_REASONS_V2` (`lib/human-hold-parse.sh`) gains `DRAFT_NOT_READY`,

@@ -5,8 +5,8 @@
 # Usage:
 #   ai-context-find.sh [--root DIR] [--days N]
 #
-# Prints one `*/tickets/*/ai-context.md` path per line under DIR (default .),
-# newer than N days (default 90). The cutoff is an absolute ISO-8601 date,
+# Prints one absolute `*/tickets/*/ai-context.md` path per line under DIR
+# (default ., the tickets root or its parent), newer than N days (default 90). The cutoff is an absolute ISO-8601 date,
 # never GNU find's relative "90 days ago" form: `find` is `bfs` on some hosts
 # and bfs rejects relative timestamps outright, which once made this step
 # silently return nothing on every run (2026-09-10 retro).
@@ -41,6 +41,14 @@ if [ -z "$_cutoff" ]; then
   echo "ai-context-find: could not compute the cutoff date" >&2
   exit 1
 fi
+# Absolute root first (GitHub #864): `find` matches -path against the path it
+# prints, so from the tickets root itself (`.`) every path was
+# `./<ticket-dir>/ai-context.md`, with no `/tickets/` segment to match.
+if ! _abs=$(cd "$_root" 2>/dev/null && pwd); then
+  echo "ai-context-find: cannot enter --root $_root" >&2
+  exit 1
+fi
+_root=$_abs
 _rc=0
 find "$_root" -path "*/tickets/*/ai-context.md" -newermt "$_cutoff" || _rc=$?
 if [ "$_rc" -ne 0 ]; then
