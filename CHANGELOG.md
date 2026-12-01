@@ -17,6 +17,31 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## ticket-planner 0.81.0 (2026-12-01) — PLANNER_DECISIONS_SECTION turns on the Decisions section
+
+- planner-decisions-report slice B5. With `PLANNER_DECISIONS_SECTION=true`,
+  `planner_dispatch_gate pre … Crosscheck` writes
+  `META|contract|start|decisions-section-v1` once, before the Crosscheck gates,
+  while the state log has no `Crosscheck|check|start` line. The flag is read
+  only in `_planner_dispatch_contract_mark` and never after Crosscheck started:
+  a gate halt in the same `pre` leaves no start line, so a flag set during that
+  halt takes effect at the next `pre`. Every draft and ticket body of a marked
+  initiative gets `## Decisions` (slice B4), and Epic Gen appends
+  `## Initiative decisions` (the decisions no spec names) after the draft
+  readiness summary, through the new `planner_epicgen_decisions_block`. A
+  failed mark stops the dispatch with an error naming the contract.
+- Flag off (the default): no marker, and every body, epic description and halt
+  output is byte-identical to 0.80.0.
+- `fleet-controller/features.json` lists `PLANNER_DECISIONS_SECTION`
+  (`situational`).
+- Tests: `test-planner-config-durability.sh` Test 11 (marker timing, one
+  process per step) and the new `test-planner-decisions-e2e.sh` (marker written
+  by the router, draft/TicketGen equivalence, body baseline under a Linear
+  re-rendering, the same `check_ticket_ready` and `check_planned_body` verdicts
+  with and without the section, the Epic Gen description, and a decision status
+  that changes after the drafts). The fixture initiative of the B4 suite moved
+  to `lib/tests/decisions-section-fixture.sh`, shared by both.
+
 ## ticket-planner 0.80.0 (2026-12-01) — The Decisions body section and the epic Initiative decisions section (not reachable yet)
 
 - planner-decisions-report slice B4. `planner-decisions-report.sh` gains the

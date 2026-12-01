@@ -25,6 +25,13 @@ if [ "${LOOP_TEST_COMPOSE_MEMO:-1}" != 0 ]; then
       printf '%s\0' "$@"
       env | grep -E '^(PLANNER|DOR)_' | sort
       grep -E '^[^|]*\|Crosscheck\|check\|done\|' "${idir}/state.log" 2>/dev/null | head -1
+      # Under decisions-section-v1 the body also reads the marker and the
+      # Crosscheck start / TEST_DATA_IMPLIED lines (planner-decisions-report
+      # B5); unmarked keys are unchanged.
+      if grep -q '|META|contract|start|decisions-section-v1$' "${idir}/state.log" 2>/dev/null; then
+        grep -E '\|META\|contract\|start\|decisions-section-v1$|\|Crosscheck\|check\|start\||\|META\|crosscheck\|fail\|TEST_DATA_IMPLIED ' \
+          "${idir}/state.log" 2>/dev/null
+      fi
       if [ -d "${idir}/artifacts" ]; then
         find "${idir}/artifacts" -path "${idir}/artifacts/draft-readiness" -prune -o -type f -print0 |
           sort -z | xargs -0 -r sha256sum
