@@ -212,6 +212,13 @@ _planner_crosscheck_strip_slugs() {
 # Text outside a finding section keeps the old rule: blank-line paragraphs
 # that say "accepted" and not reject/defer (the list-item formats of
 # iterations 01–03).
+#
+# A bash-typed owner question (`- OPEN_QUESTION: … — Answer: …`,
+# planner-consensus-questions-stop) is dropped before blocks form: its answer
+# is the owner's free text, not a finding disposition, so an answer that says
+# "accepted" and names two slugs is not a resolution to propagate. The sync
+# writes each such item on one physical line, so dropping the line drops the
+# item; it is skipped without ending the paragraph around it.
 # Usage: _planner_crosscheck_accepted_blocks <consensus_file>
 # Output: blocks separated by a NUL byte (blocks may contain embedded newlines).
 _planner_crosscheck_accepted_blocks() {
@@ -221,6 +228,7 @@ _planner_crosscheck_accepted_blocks() {
     function para_ok(t,   l) { l = tolower(t); return l ~ /accepted/ && l !~ /reject|defer/ }
     function lastpos(h, w,   p, q) { p = 0; while ((q = index(substr(h, p + 1), w)) > 0) p += q; return p }
     function flush_para() { if (para != "" && para_ok(para)) print para; para = "" }
+    /^[ \t]*[-*+][ \t]+OPEN_QUESTION:/ { next }
     function flush_sec(   h, a, r, d) {
       if (!insec) return
       h = tolower(head)

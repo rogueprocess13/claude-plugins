@@ -29,6 +29,18 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
   to the describer and not to the parser fails CI. `test-human-hold-parse.sh` checks
   each new reason parses as v2 and is still refused in a v1 block.
 
+## ticket-planner 0.70.2 (2026-12-01) — Crosscheck propagation skips typed owner questions
+
+- planner-consensus-questions-stop follow-up (found in slice 2's Crosscheck replay).
+  `_planner_crosscheck_accepted_blocks` (`lib/planner-crosscheck-propagation.sh`)
+  drops `- OPEN_QUESTION: …` lines before it forms accepted-finding blocks. An
+  owner answer that said "accepted" and named two specs was read as a finding
+  disposition and could raise a false `RESOLUTION_NOT_PROPAGATED`.
+- Only bash-typed lines are skipped, and they exist only under the
+  `consensus-questions-v1` marker (`PLANNER_CONSENSUS_QUESTION_STOP`, default off).
+  Every other paragraph and finding section is judged as before; a test keeps the
+  same text as an untyped bullet firing.
+
 ## ticket-planner 0.70.1 (2026-11-30) — Docs for owner questions before Crosscheck (text only)
 
 - planner-consensus-questions-stop slice 7. Text only; no behaviour change.
