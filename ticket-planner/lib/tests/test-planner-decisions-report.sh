@@ -456,6 +456,96 @@ rc=0
 cli=$(bash "$DR_LIB" "$FULL" 2>/dev/null) || rc=$?
 check "CLI: same TSV as the function" "${rc}:${cli}" "0:${OUT}"
 
+# ── 8. Corpus pins (slice B1b, design D9.1) ───────────────────────────────────
+#
+# The report over a copy of every lib/tests/corpus/s* snapshot: state.log to
+# the initiative root, specs/ to artifacts/specs, consensus.md / discovery.md
+# / proposal.md to artifacts/. Pinned per snapshot: rows, rows with no spec
+# (`-`), the acs total, the legacy note (1 or 0) and rows per origin/status.
+# No snapshot keeps a proposal.md, so no parameter or outcome row appears; the
+# -draft snapshots hold only gate result blocks, so they list nothing. A
+# corpus change that moves a count fails here: re-pin from the printed line.
+
+echo "=== corpus pins ==="
+
+CORPUS="${SCRIPT_DIR}/corpus"
+PINS="${WORK}/corpus-pins.tsv"
+cat >"$PINS" <<'EOF'
+s01-run	0	0	0	1	-
+s02-cited	3	3	0	1	cited/open=2 question/open=1
+s02-run	0	0	0	1	-
+s03-run	0	0	0	1	-
+s04-draft	0	0	0	1	-
+s04-run	0	0	0	1	-
+s05-draft	0	0	0	1	-
+s05-run	0	0	0	0	-
+s05b-draft	0	0	0	1	-
+s05b-run	0	0	0	0	-
+s06-draft	0	0	0	1	-
+s06-run	0	0	0	0	-
+s07-draft	0	0	0	1	-
+s07-run	0	0	0	0	-
+s08-draft	0	0	0	1	-
+s08-run	0	0	0	0	-
+s09-draft	0	0	0	1	-
+s09-run	0	0	0	0	-
+s10-crosscheck	0	0	0	0	-
+s10-run	0	0	0	0	-
+s11-final	3	1	0	1	assumption/assumed=1 question/open=1 testdata/open=1
+s12-final	2	0	0	1	assumption/assumed=2
+s13-final	1	1	0	1	question/open=1
+s14-final	1	0	0	1	assumption/assumed=1
+s15-final	5	4	0	1	assumption/assumed=1 question/open=4
+EOF
+
+# corpus_stage <snap> — a copy of the snapshot as initiative INIT-corpus-<snap>.
+corpus_stage() {
+  local src="${CORPUS}/$1" d f
+  d="${REPOS_ROOT}/.ticket-auto/initiatives/INIT-corpus-$1"
+  rm -rf "$d"
+  mkdir -p "${d}/artifacts"
+  [ -f "${src}/state.log" ] && cp "${src}/state.log" "${d}/state.log"
+  [ -d "${src}/specs" ] && cp -r "${src}/specs" "${d}/artifacts/specs"
+  for f in consensus.md discovery.md proposal.md; do
+    [ -f "${src}/${f}" ] && cp "${src}/${f}" "${d}/artifacts/${f}"
+  done
+  return 0
+}
+
+# corpus_line <snap> — the pin line the report gives for a staged snapshot.
+corpus_line() {
+  local tsv="${WORK}/corpus-$1.tsv" err="${WORK}/corpus-$1.err" legacy=0 kinds
+  planner_decisions_report "INIT-corpus-$1" >"$tsv" 2>"$err" || {
+    printf '%s\trc=%s\n' "$1" "$?"
+    return 0
+  }
+  grep -qF "$PLANNER_DECISIONS_LEGACY_NOTE" "$err" && legacy=1
+  kinds=$(awk -F'\t' '{ print $2 "/" $3 }' "$tsv" | LC_ALL=C sort | uniq -c |
+    awk '{ printf "%s%s=%s", (NR > 1 ? " " : ""), $2, $1 }')
+  awk -F'\t' -v s="$1" -v l="$legacy" -v k="${kinds:--}" '
+    { n++; if ($4 == "-") u++; if ($5 ~ /^[0-9]+$/) a += $5 }
+    END { printf "%s\t%d\t%d\t%d\t%s\t%s\n", s, n, u, a, l, k }' "$tsv"
+}
+
+name="corpus: every snapshot pinned, report unchanged"
+if need "$name" planner_decisions_report && [ -d "$CORPUS" ]; then
+  corpus_sha_before=$(tree_sha "$CORPUS")
+  snaps=$(cd "$CORPUS" && for d in s*; do [ -d "$d" ] && printf '%s\n' "$d"; done | LC_ALL=C sort)
+  check "$name: pin list = snapshot dirs" "$(cut -f1 "$PINS" | LC_ALL=C sort)" "$snaps"
+  while IFS= read -r snap; do
+    corpus_stage "$snap"
+    got=$(corpus_line "$snap")
+    check "corpus pin ${snap}" "$got" "$(awk -F'\t' -v s="$snap" '$1 == s' "$PINS")"
+  done <<<"$snaps"
+  check "corpus: totals rows/unattributed" \
+    "$(awk -F'\t' '{ n += $2; u += $3 } END { print n "/" u }' "$PINS")" "15/9"
+  corpus_init_sha=$(tree_sha "${REPOS_ROOT}/.ticket-auto/initiatives/INIT-corpus-s15-final")
+  planner_decisions_report INIT-corpus-s15-final --json >/dev/null 2>&1
+  check "corpus: the staged copy unchanged by the report" \
+    "$(tree_sha "${REPOS_ROOT}/.ticket-auto/initiatives/INIT-corpus-s15-final")" "$corpus_init_sha"
+  check "corpus: the committed corpus unchanged" "$(tree_sha "$CORPUS")" "$corpus_sha_before"
+fi
+
 # ── 7. mawk and gawk ──────────────────────────────────────────────────────────
 
 echo "=== mawk / gawk ==="
