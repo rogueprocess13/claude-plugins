@@ -86,14 +86,44 @@ verify_readiness_vplan() {
 
 verify_readiness_artifact_text() {
   local a="${1:-}" f
+  _vr_load_section_strip
   if [ -d "$a" ]; then
     while IFS= read -r f; do
-      cat "$f" 2>/dev/null || true
+      _vr_file_text "$f"
       echo
     done < <(find "$a" -type f -name '*.md' 2>/dev/null | LC_ALL=C sort)
   elif [ -f "$a" ]; then
-    cat "$a" 2>/dev/null || true
+    _vr_file_text "$a"
   fi
+}
+
+# _vr_file_text <file> — the file without its `## Decisions` section
+# (planner-decisions-report D7): a bullet saying "test data", "prerequisite"
+# or "acceptance criteria" must not vouch for a prerequisite. A file with
+# no such heading line is printed as before (cat), byte for byte.
+_vr_file_text() {
+  local t
+  if declare -f _body_without_section >/dev/null 2>&1 &&
+    grep -q '^## Decisions' "$1" 2>/dev/null; then
+    t=$(cat "$1" 2>/dev/null) || t=""
+    _body_without_section "$t" "Decisions"
+    echo
+  else
+    cat "$1" 2>/dev/null || true
+  fi
+}
+
+# _vr_load_section_strip — sources planned-ticket-body-check.sh for
+# _body_without_section when no caller has (gate-check sources this file
+# before that one), keeping the caller's SCRIPT_DIR.
+_vr_load_section_strip() {
+  declare -f _body_without_section >/dev/null 2>&1 && return 0
+  [ -f "$_VERIFY_READINESS_DIR/planned-ticket-body-check.sh" ] || return 0
+  local _vr_sd_set="${SCRIPT_DIR+x}" _vr_sd="${SCRIPT_DIR:-}"
+  # shellcheck source=/dev/null
+  source "$_VERIFY_READINESS_DIR/planned-ticket-body-check.sh" "" >/dev/null 2>&1 || true
+  if [ -n "$_vr_sd_set" ]; then SCRIPT_DIR="$_vr_sd"; else unset SCRIPT_DIR; fi
+  return 0
 }
 
 # Test-user role vocabulary: the project catalog's roles, else the known set.
