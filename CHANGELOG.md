@@ -17,6 +17,19 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## ticket-planner 0.75.0 (2026-12-01) — Initiative review agents (not wired yet)
+
+- planner-initiative-review slice S2. Two new agents, `agents/initiative-review-a-agent.md`
+  (checklist A: a coverage matrix, one row per brief requirement) and
+  `agents/initiative-review-b-agent.md` (checklist B: cross-ticket contract findings, including
+  Test User vs credentials). Both read only the sealed intent and the draft ticket bodies their
+  prompt lists, and have `tools: Read, Write`.
+- Their bodies are the measured round-2 offline prompts, copied byte for byte; only the
+  frontmatter `name` and `description` changed. Bash derives A findings and re-checks every quote
+  (slice S1).
+- Nothing spawns them yet: the draft readiness gate hook comes in slice S3, behind
+  `PLANNER_INITIATIVE_REVIEW` (default off). No behaviour change.
+
 ## 0.168.0 (2026-12-01) — verify worktrees skip repos the ticket never touched
 
 - GitHub #865. With no `--services` (a layout without `microservices/`, where

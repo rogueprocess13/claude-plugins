@@ -104,6 +104,8 @@ ticket-auto-pipeline/skills/wiki-maintenance/SKILL.md	19979	345
 # allow-growth: sourced UNSTATED_DEPENDENCY rule (planner-draft-blocker-context)
 ticket-planner/agents/draft-revise-agent.md	1901	8
 ticket-planner/agents/goldfish-review-agent.md	1588	8
+ticket-planner/agents/initiative-review-a-agent.md	5812	96
+ticket-planner/agents/initiative-review-b-agent.md	4627	73
 ticket-planner/agents/panel-review-agent.md	2055	10
 # exception: pending reduction, skill-size programme changes 3-5
 ticket-planner/skills/ticket-planner/SKILL.md	44471	786
