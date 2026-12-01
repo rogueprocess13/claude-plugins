@@ -17,6 +17,18 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.168.0 (2026-12-01) — verify worktrees skip repos the ticket never touched
+
+- GitHub #865. With no `--services` (a layout without `microservices/`, where
+  ticket-verify Step 1.6a finds no service), `verify-env-up.sh worktrees`/`up` now take
+  only the repos under `REPOS_ROOT` that hold the ticket branch, locally or on origin.
+  An untouched sibling repo is skipped with `META|verify-worktree-skip|info|<repo>: no
+  branch …` instead of gate-stopping `VERIFY_WORKTREE_FAILED`.
+- ticket-verify Step 1.6a says an empty service list is expected for non-`microservices/`
+  layouts. Regression test in `lib/tests/test-verify-env-up.sh`.
+- Not in this release: a pre-started-stack mode for projects with no `env-start.sh`, and
+  not counting an environment BLOCK as a verify attempt.
+
 ## 0.166.0 (2026-12-01) — the human-hold parser accepts every planner stop reason
 
 - GitHub #874. `_HH_REASONS_V2` (`lib/human-hold-parse.sh`) gains `DRAFT_NOT_READY`,
