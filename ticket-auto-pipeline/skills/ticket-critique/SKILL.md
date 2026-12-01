@@ -127,7 +127,7 @@ Scan AC and description for phrases that assume data already exists:
 - "an existing handover", "a case in state X", "when there is already", "after creating"
 - "the record created in CRE-XX", "use the handover from", "existing attorney"
 
-For each assumption: check if the ticket describes how to set up that state, or references a ticket that provides the data.
+For each assumption: check if the ticket describes how to set up that state, or references a ticket that provides the data. Bullets under `## Decisions` are records of how a decision was made, not data the ticket assumes exists.
 
 **If pre-existing data is required AND no setup is described → WARNING** (may become a blocker depending on environment).
 

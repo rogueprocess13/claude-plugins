@@ -229,6 +229,7 @@ test-lib:
 	bash ticket-auto-pipeline/lib/tests/test-ticket-create-guard.sh
 	bash ticket-auto-pipeline/lib/tests/test-manifest-backfill.sh
 	bash ticket-auto-pipeline/lib/tests/test-planned-body-check.sh
+	bash ticket-auto-pipeline/lib/tests/test-decisions-body-tolerance.sh
 	bash ticket-auto-pipeline/lib/tests/test-appraise-exec-planned.sh
 	CLAUDE_SKILLS_LIB="$(CURDIR)/ticket-auto-pipeline/lib" \
 	bash ticket-auto-pipeline/lib/tests/test-gate-no-template.sh
