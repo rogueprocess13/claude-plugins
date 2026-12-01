@@ -1,0 +1,185 @@
+[
+  {
+    "id": "A1",
+    "checklist": "A",
+    "req": "R2",
+    "area": "in-scope",
+    "kind": "partial",
+    "severity": "medium",
+    "tickets": [
+      "DRAFT-api"
+    ],
+    "quotes": [
+      {
+        "source": "brief",
+        "text": "`GET /api/notes` returns 200 with a `notes` array, newest first."
+      },
+      {
+        "source": "DRAFT-api",
+        "text": "`GET /api/notes` returns 200 with a `notes` array."
+      }
+    ],
+    "problem": "The order is not stated.",
+    "proposed_owner": "DRAFT-api"
+  },
+  {
+    "id": "A2",
+    "checklist": "A",
+    "req": "R5",
+    "area": "errors",
+    "kind": "uncovered",
+    "severity": "medium",
+    "tickets": [
+      "DRAFT-api"
+    ],
+    "quotes": [
+      {
+        "source": "brief",
+        "text": "An unknown note id returns 404."
+      }
+    ],
+    "problem": "[derived: no gated criterion]",
+    "proposed_owner": "DRAFT-api"
+  },
+  {
+    "id": "A3",
+    "checklist": "A",
+    "req": "R6",
+    "area": "rules",
+    "kind": "uncovered",
+    "severity": "medium",
+    "tickets": [
+      "DRAFT-api"
+    ],
+    "quotes": [
+      {
+        "source": "brief",
+        "text": "Passwords are hashed with bcrypt."
+      }
+    ],
+    "problem": "No criterion checks the hash.",
+    "proposed_owner": "DRAFT-api"
+  },
+  {
+    "id": "A4",
+    "checklist": "A",
+    "req": "R7",
+    "area": "rules",
+    "kind": "partial",
+    "severity": "medium",
+    "tickets": [
+      "DRAFT-api"
+    ],
+    "quotes": [
+      {
+        "source": "brief",
+        "text": "They never appear in any response."
+      },
+      {
+        "source": "DRAFT-api",
+        "text": "The register response has exactly the keys `email`, `token` and `username`."
+      }
+    ],
+    "problem": "implied only",
+    "proposed_owner": "DRAFT-api"
+  },
+  {
+    "id": "A5",
+    "checklist": "A",
+    "req": "R8",
+    "area": "rules",
+    "kind": "partial",
+    "severity": "medium",
+    "tickets": [
+      "DRAFT-web"
+    ],
+    "quotes": [
+      {
+        "source": "brief",
+        "text": "The test suite covers every endpoint,"
+      }
+    ],
+    "problem": "Only the suite exit code is checked. Missing places: POST /api/notes",
+    "proposed_owner": "DRAFT-web"
+  },
+  {
+    "id": "A6",
+    "checklist": "A",
+    "req": "R10",
+    "area": "out-of-scope",
+    "kind": "uncovered",
+    "severity": "medium",
+    "tickets": [
+      "DRAFT-api"
+    ],
+    "quotes": [
+      {
+        "source": "brief",
+        "text": "tags, sharing"
+      }
+    ],
+    "problem": "Tags are not excluded.",
+    "proposed_owner": "DRAFT-api"
+  },
+  {
+    "id": "A7",
+    "checklist": "A",
+    "req": "R11",
+    "area": "out-of-scope",
+    "kind": "uncovered",
+    "severity": "medium",
+    "tickets": [
+      "DRAFT-web"
+    ],
+    "quotes": [
+      {
+        "source": "brief",
+        "text": "sharing and export"
+      }
+    ],
+    "problem": "[derived: no gated criterion]",
+    "proposed_owner": "DRAFT-web"
+  },
+  {
+    "id": "A8",
+    "checklist": "A",
+    "req": "R12",
+    "area": "out-of-scope",
+    "kind": "uncovered",
+    "severity": "medium",
+    "tickets": [
+      "DRAFT-web"
+    ],
+    "quotes": [
+      {
+        "source": "brief",
+        "text": "and export."
+      }
+    ],
+    "problem": "Export is not excluded.",
+    "proposed_owner": "DRAFT-web"
+  },
+  {
+    "id": "A9",
+    "checklist": "A",
+    "req": "R14",
+    "area": "in-scope",
+    "kind": "partial",
+    "severity": "medium",
+    "tickets": [
+      "DRAFT-web"
+    ],
+    "quotes": [
+      {
+        "source": "brief",
+        "text": "Every page shows the signed-in user's name."
+      },
+      {
+        "source": "DRAFT-web",
+        "text": "The notes page shows the title of each note."
+      }
+    ],
+    "problem": " Missing places: notes page",
+    "proposed_owner": "DRAFT-web"
+  }
+]

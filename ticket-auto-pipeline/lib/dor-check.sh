@@ -87,7 +87,7 @@ _DOR_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # 4.1) — a caller that already loaded these (gate-check.sh sources most of
 # them at its own top) is not made to pay for a second parse, and no
 # caller's own copy is clobbered.
-if ! declare -f check_planned_body >/dev/null 2>&1; then
+if ! declare -f check_planned_body >/dev/null 2>&1 || ! declare -f _body_without_section >/dev/null 2>&1; then
   source "$_DOR_SCRIPT_DIR/planned-ticket-body-check.sh"
 fi
 # notes-parse.sh is deliberately NOT sourced here, unlike this block's other
@@ -1257,6 +1257,13 @@ check_ticket_ready() {
   # failure, which set_ticket_readiness reads as "no hashes" (old stale rule).
   DOR_SECTION_HASHES=$(_dor_section_hashes "$body" 2>/dev/null) || DOR_SECTION_HASHES=""
   DOR_UNIT_HASHES=$(_dor_unit_hashes "$body" 2>/dev/null) || DOR_UNIT_HASHES=""
+
+  # Every matcher below reads the body without its `## Decisions` section
+  # (planner-decisions-report D7): its bullets record how decisions were
+  # settled and must never count as a section, a criterion or test data.
+  # The three hashes above keep the original, so a status change still
+  # shows as a changed `Decisions` unit.
+  body=$(_body_without_section "$body" "Decisions")
 
   local missing=() advisory=()
   local strict_catalog="${DOR_STRICT_CATALOG:-false}"

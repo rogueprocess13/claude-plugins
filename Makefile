@@ -229,6 +229,7 @@ test-lib:
 	bash ticket-auto-pipeline/lib/tests/test-ticket-create-guard.sh
 	bash ticket-auto-pipeline/lib/tests/test-manifest-backfill.sh
 	bash ticket-auto-pipeline/lib/tests/test-planned-body-check.sh
+	bash ticket-auto-pipeline/lib/tests/test-decisions-body-tolerance.sh
 	bash ticket-auto-pipeline/lib/tests/test-appraise-exec-planned.sh
 	CLAUDE_SKILLS_LIB="$(CURDIR)/ticket-auto-pipeline/lib" \
 	bash ticket-auto-pipeline/lib/tests/test-gate-no-template.sh
@@ -411,6 +412,7 @@ test-planner:
 	bash ticket-planner/lib/tests/test-planner-body-template.sh
 	bash ticket-planner/lib/tests/test-planner-ac-checklist.sh
 	bash ticket-planner/lib/tests/test-planner-sibling-rules.sh
+	bash ticket-planner/lib/tests/test-planner-initiative-review.sh
 	bash ticket-planner/lib/tests/test-planner-adr-gate.sh
 	bash ticket-planner/lib/tests/test-planner-refinement.sh
 	bash ticket-planner/lib/tests/test-planner-refinement-convergence.sh

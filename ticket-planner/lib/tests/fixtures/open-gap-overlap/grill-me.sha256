@@ -1,0 +1,16 @@
+# grill-me byte-identity baseline (planner-open-gap-overlap slice C1, spec "No grill-me change").
+# sha256sum of grill-me/lib/*.sh, grill-me/profiles/*.json and grill-me/lib/tests/fixtures/*,
+# generated at base commit 319e520aba6d. Paths are relative to the repository root.
+# Checked by test-planner-intent-gate.sh with sha256sum -c (comment lines dropped first).
+4732250ee6485828723962c271fd76d79630b4540ea91748b3c971036cb2ea5b  grill-me/lib/grill-hold.sh
+fc3e3c3233b89eb89de773ea57090aa50a0aafd41c5e0bcd0cc8b3d98364d266  grill-me/lib/grill-input.sh
+a67f1007a3ca5d4e86d91c319dde023e4ffc77b948a793a723cc662bd60a3ca8  grill-me/lib/grill-profile.sh
+a86ddee2c30649f239fa4b0d34b271e4ae5d03ccecda3d115d8f6c397acdc291  grill-me/lib/grill-render.sh
+1d1a5f8cbe6576de71e826279fb438cb7895cf4408ac23edf7deda68916c6666  grill-me/lib/grill-score.sh
+65e738d6371b95db303d8277891510179b4185761b8c46a0d4853d8e61749a3e  grill-me/lib/grill-seal.sh
+b63317e6fce8cd8480fd7f7086816dc61ca48e5a0b75d6289f8967654124ec26  grill-me/lib/grill.sh
+ad58ff0d82ff2bb7d3c9d2c1309b1a0c3898310aff544501b8c6360cd32bbcba  grill-me/lib/grill-telemetry.sh
+a6ecf11b88e2d65350e5b80f69674d7a90ddaf15206c76cbb28d7ffa8adc1463  grill-me/profiles/product-idea.json
+28a4424677bfcc7082c2aa477bd74256f406050c075b72bc533d3f15d8aba86d  grill-me/lib/tests/fixtures/render-v1-golden.md
+0c9014568a71241b04c6866a198602ea32fe741f69fa19d963ad41c6c68ee9b4  grill-me/lib/tests/fixtures/sealed-intent-v0.6.0.md
+0c6490c2eba02225204b0a32f99fba0d69802ccbc9bf91f6ffc141fd3776b992  grill-me/lib/tests/fixtures/telemetry-session.jsonl

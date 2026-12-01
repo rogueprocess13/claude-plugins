@@ -17,6 +17,9 @@
 #      that change's task 6.2) and the planner-ac-code-precondition
 #      insertions (Specify, Consensus; that change's task 5.4): no residue
 #      once stripped.
+#   8. The Open Gaps overlap rule (planner-open-gap-overlap slice C2, tasks
+#      2.2-2.4): every "Overlap rule" scenario, the fallback, the ranking,
+#      the labelled fixture set and the recall fixture, under mawk and gawk.
 #
 # Every case is guarded on the functions it needs, so on a checkout without
 # the lib this file prints FAIL lines and a non-zero summary, never an
@@ -919,6 +922,272 @@ if need "$name" planner_prompt_ticketgen; then
   if grep -B1 -F -- "$OWN_TICKETGEN_LINE" <<<"$tp" | head -1 | grep -qF 'testdata-synth.json'; then
     pass "TicketGen ownership-edges line follows the test-data edges"
   else fail "TicketGen ownership-edges line follows the test-data edges" "not adjacent"; fi
+fi
+
+# ── 8. Open Gaps overlap (planner-open-gap-overlap slice C2) ──────────────────
+#
+# planner_params_gap_overlap is pure and wired to nothing yet. The Open Gaps
+# reader and the verified-copy check are slice C1's (planner-intent-gate.sh);
+# here they are stubbed, so the gap rows are given as input. Every case runs
+# under mawk and under gawk when it is installed.
+
+echo "=== open gap overlap ==="
+
+GAP_FIX="${SCRIPT_DIR}/fixtures/open-gap-overlap"
+GAP_MARK="open-gap-overlap-v1"
+
+gapmark() { planner_state_write "$INIT" META contract start "$GAP_MARK" >/dev/null; }
+# gaprow <dimension> <gap> — one reader line.
+gaprow() { printf '%s\tpartial\t%s' "$1" "$2"; }
+# ov <rc> <reason> <gaps> <INIT> [file] — planner_params_gap_overlap with the
+# C1 reader and verified-copy check stubbed, in a subshell so nothing leaks.
+ov() {
+  (
+    _OV_RC="$1" _OV_REASON="$2" _OV_GAPS="$3"
+    planner_intent_verified_copy() {
+      [ -z "$_OV_REASON" ] || printf '%s\n' "$_OV_REASON"
+      return "$_OV_RC"
+    }
+    planner_intent_open_gaps() { printf '%s\n' "$_OV_GAPS"; }
+    planner_params_gap_overlap "$4" "${5:-}"
+  )
+}
+# keys <overlap output> — the key column, comma-joined.
+keys() { cut -f1 <<<"$1" | paste -sd, -; }
+
+GAPS_RICH="$(gaprow users_problem 'How these users read or publish today, and any evidence the problem is real, are not stated.')
+$(gaprow dependencies 'How the Vite frontend on 5173 reaches the API on 3000 (dev proxy or CORS) is not stated.')
+$(gaprow edge_cases 'Not stated: behaviour for invalid or negative limit/offset; a title that slugifies to an empty string; unknown author filter; how a failed payment retry is scheduled.')"
+
+# rich — a marked initiative whose proposal holds every row kind the rule
+# must tell apart. architecture.md verifies the first row's quote only.
+rich() {
+  fresh
+  gapmark
+  printf 'A value that is not a non-negative integer falls back to the default (20 / 0). No error.\n' \
+    >"${IDIR}/artifacts/architecture.md"
+  printf '## Open Gaps\n\n| Dimension | Status | Gap |\n|---|---|---|\n| edge_cases | partial | a title that slugifies to an empty string |\n' \
+    >"${IDIR}/artifacts/intent.md"
+  prop <<EOF
+# Proposal
+
+## Parameters
+
+${HDR}
+| Limit or offset that is not a non-negative integer | \`list-invalid-paging\` | policy | the default is used | the default is used | architecture:"A value that is not a non-negative integer falls back to the default (20 / 0). No error." |
+| Title that leaves an empty slug | \`slug-empty-title\` | policy | rejected with the blank-title error | rejected with the blank-title error | architecture:"Title that slugifies to an empty string" |
+| When a field counts as blank | \`validation-blank-rule\` | policy | absent or empty | absent or empty | architecture:"Missing, not a string, or empty after trimming." |
+| Vite strict port | \`vite.strict_port\` | fixed | 5173 | 5173 | architecture:"Vite runs with a strict port 5173" |
+| Auth header name | \`auth.header\` | policy | Token | Token | architecture:"the header is Authorization: Token" |
+| Publish without a session | \`publish-401\` | policy | 401 | 401 | architecture:"publishing without a session is a 401" |
+| Payment retry rule | \`payment.retry_rule\` | duration | 30 seconds | 30 seconds | architecture:"a failed payment retry waits 30 seconds" |
+| Page limit for an invalid offset | \`list.invalid_offset_limit\` | limit | 20 | 20 | architecture:"an invalid offset keeps the page limit of 20" |
+| Empty title slug base | \`slug.empty_title_base\` | policy | article | article | appraisal:"the slug base is the word article" |
+| Title that slugifies to nothing | \`slug.intent_quote\` | policy | rejected | rejected | intent:"a title that slugifies to an empty string" |
+| Invalid limit or offset from discovery | \`paging.disc\` | policy | default | default | discovery:"an invalid limit falls back to the default" |
+| Invalid limit or offset from code | \`paging.code\` | policy | default | default | code:svc/src/list.ts:"an invalid limit falls back" |
+| Invalid limit or offset answered | \`paging.human\` | policy | default | default | human:r1:client |
+| Invalid limit or offset by default | \`paging.dflt\` | policy | default | default | default |
+EOF
+}
+
+gap_cases() {
+  local A="$1" o ln m
+  PLANNER_PARAMS_AWK="$A"
+
+  rich
+  o=$(ov 0 "" "$GAPS_RICH" "$INIT")
+
+  name="[$A] overlap prints the must-ask architecture/appraisal rows that overlap, table order"
+  check "$name" "$(keys "$o")" "list-invalid-paging,slug-empty-title,payment.retry_rule,slug.empty_title_base"
+
+  name="[$A] invalid paging overlaps (family, dimension, clause, line, matched tokens)"
+  ln=$(grep -n 'list-invalid-paging' "$PROP" | cut -d: -f1)
+  m=$(grep '^list-invalid-paging' <<<"$o" | cut -f6)
+  if [ "$(grep '^list-invalid-paging' <<<"$o" | cut -f2-5)" = "${ln}	architecture	edge_cases	behaviour for invalid or negative limit/offset" ] &&
+    [[ ",$m," == *,limit,* && ",$m," == *,offset,* && ",$m," == *,invalid,* ]]; then
+    pass "$name"
+  else fail "$name" "$(grep '^list-invalid-paging' <<<"$o")"; fi
+
+  name="[$A] empty-slug title overlaps through its own clause"
+  check "$name" "$(grep '^slug-empty-title' <<<"$o" | cut -f4,5,6)" \
+    "edge_cases	a title that slugifies to an empty string	title,empty"
+
+  name="[$A] a row whose anchor does not verify is printed like one that does"
+  if planner_params_anchor_ok "$INIT" list-invalid-paging "the default is used" \
+    'architecture:"A value that is not a non-negative integer falls back to the default (20 / 0). No error."' &&
+    ! planner_params_anchor_ok "$INIT" slug-empty-title "rejected with the blank-title error" \
+      'architecture:"Title that slugifies to an empty string"'; then
+    check "$name" "$(keys "$(grep -E '^(list-invalid-paging|slug-empty-title)	' <<<"$o")")" \
+      "list-invalid-paging,slug-empty-title"
+  else fail "$name" "fixture anchors did not verify as intended"; fi
+
+  name="[$A] shared words in the anchor quote do not count (validation-blank-rule)"
+  if ! grep -q '^validation-blank-rule' <<<"$o"; then pass "$name"; else fail "$name" "printed"; fi
+
+  name="[$A] one shared word is not enough (Vite strict port)"
+  if ! grep -q '^vite.strict_port' <<<"$o"; then pass "$name"; else fail "$name" "printed"; fi
+
+  name="[$A] short prefixes do not match: auth is not author"
+  if ! grep -q '^auth.header' <<<"$o" &&
+    [ -z "$(_planner_params_gap_match "$(gaprow edge_cases 'unknown author filter')" "1	auth.x	architecture	Auth filter")" ]; then
+    pass "$name"
+  else fail "$name" "auth matched author"; fi
+
+  name="[$A] why-dimensions are skipped (users_problem)"
+  if ! grep -q '^publish-401' <<<"$o" &&
+    [ -z "$(_planner_params_gap_match "$(gaprow users_problem 'How these users read or publish today')" "1	users.publish	architecture	Publish for users")" ] &&
+    [ -n "$(_planner_params_gap_match "$(gaprow edge_cases 'How these users read or publish today')" "1	users.publish	architecture	Publish for users")" ]; then
+    pass "$name"
+  else fail "$name" "skip dimension not honoured"; fi
+
+  name="[$A] keyword-implied must-ask row is judged (Payment retry rule, kind duration)"
+  check "$name" "$(grep '^payment.retry_rule' <<<"$o" | cut -f3,6)" "architecture	payment,retry"
+
+  name="[$A] an appraisal: row is printed with family appraisal"
+  check "$name" "$(grep '^slug.empty_title_base' <<<"$o" | cut -f3)" "appraisal"
+
+  name="[$A] tuning row (limit, no must-ask keyword) is not printed"
+  if ! grep -q '^list.invalid_offset_limit' <<<"$o"; then pass "$name"; else fail "$name" "printed"; fi
+
+  name="[$A] intent:, discovery:, code:, human: and default rows are not printed"
+  if ! grep -qE '^(slug.intent_quote|paging\.(disc|code|human|dflt))	' <<<"$o"; then pass "$name"; else
+    fail "$name" "$(keys "$o")"
+  fi
+
+  name="[$A] intent: quote of Open Gaps text stays closed (documented hole, design Q3)"
+  if ! grep -q '^slug.intent_quote	' <<<"$(planner_params_scan "$INIT")"; then pass "$name"; else
+    fail "$name" "the scan opened it: the hole is closed, flip this assertion on purpose"
+  fi
+
+  name="[$A] the file argument is judged instead of proposal.md"
+  sed 's/architecture:"Title that slugifies to an empty string"/discovery:"Title that slugifies to an empty string"/' \
+    "$PROP" >"${WORK}/candidate.md"
+  check "$name" "$(keys "$(ov 0 "" "$GAPS_RICH" "$INIT" "${WORK}/candidate.md")")|$(keys "$o")" \
+    "list-invalid-paging,payment.retry_rule,slug.empty_title_base|list-invalid-paging,slug-empty-title,payment.retry_rule,slug.empty_title_base"
+
+  name="[$A] unverifiable copy: every candidate, (unverified), clause and matched empty"
+  o=$(ov 1 edited "$GAPS_RICH" "$INIT")
+  ln=$(grep -n 'vite.strict_port' "$PROP" | cut -d: -f1)
+  if [ "$(keys "$o")" = "list-invalid-paging,slug-empty-title,validation-blank-rule,vite.strict_port,auth.header,publish-401,payment.retry_rule,slug.empty_title_base" ] &&
+    [ "$(grep '^vite.strict_port' <<<"$o")" = "vite.strict_port	${ln}	architecture	(unverified)		" ]; then
+    pass "$name"
+  else fail "$name" "$o"; fi
+
+  name="[$A] unresolved verifier, no intent, no gap rows: no output"
+  check "$name" "$(ov 1 unresolved "$GAPS_RICH" "$INIT")|$(ov 2 "" "" "$INIT")|$(ov 0 "" "" "$INIT")" "||"
+
+  name="[$A] without the C1 reader loaded the rule is skipped"
+  check "$name" "$(planner_params_gap_overlap "$INIT")" ""
+
+  name="[$A] unmarked initiative: no output"
+  fresh
+  cp "${WORK}/candidate.md" "$PROP"
+  check "$name" "$(ov 0 "" "$GAPS_RICH" "$INIT")|$(ov 1 edited "" "$INIT")" "|"
+
+  name="[$A] plural folding: articles and article count once"
+  if [ -z "$(_planner_params_gap_match "$(gaprow edge_cases 'articles listed per article')" "1	ui.heading	architecture	Article heading")" ] &&
+    [ -n "$(_planner_params_gap_match "$(gaprow edge_cases 'the articles feed')" "1	ui.feed	architecture	Article feed")" ]; then
+    pass "$name"
+  else fail "$name" "plural fold or dedupe broken"; fi
+
+  name="[$A] ranking: matched-token count first, then table order; fallback keeps table order"
+  check "$name" "$(printf '%s\n' \
+    'a	3	architecture	edge_cases	c	x,y' 'b	5	architecture	edge_cases	c	x,y,z' \
+    'c	7	architecture	edge_cases	c	x,y' 'd	9	architecture	edge_cases	c	x,y,z' \
+    'e	11	architecture	edge_cases	c	x,y' 'f	13	architecture	edge_cases	c	x,y' \
+    'g	15	architecture	edge_cases	c	x,y' | planner_params_gap_rank | keys "$(cat)")|$(printf '%s\n' \
+      'q	12	appraisal	(unverified)		' 'p	4	architecture	(unverified)		' | planner_params_gap_rank | keys "$(cat)")" \
+    "b,d,a,c,e,f,g|p,q"
+
+  # Labelled fixture set (task 2.3): counts pinned per label.
+  name="[$A] labelled fixture set: tp and fp flagged, fn and tn not, counts pinned"
+  local line lab dim gp nm k got bad="" tp=0 fp=0 fn=0 tn=0 flips=0
+  while IFS= read -r line; do
+    case "$line" in "#"* | "") continue ;; esac
+    lab=$(cut -f1 <<<"$line")
+    dim=$(cut -f2 <<<"$line")
+    gp=$(cut -f3 <<<"$line")
+    nm=$(cut -f4 <<<"$line")
+    k=$(cut -f5 <<<"$line")
+    got=$(_planner_params_gap_match "$(gaprow "$dim" "$gp")" "1	${k}	architecture	${nm}")
+    case "$lab" in
+    tp | fp) [ -n "$got" ] || bad="${bad} ${lab}:${k}" ;;
+    fn | tn) [ -z "$got" ] || bad="${bad} ${lab}:${k}" ;;
+    *) bad="${bad} label:${lab}" ;;
+    esac
+    case "$lab" in tp) tp=$((tp + 1)) ;; fp) fp=$((fp + 1)) ;; fn) fn=$((fn + 1)) ;; tn) tn=$((tn + 1)) ;; esac
+    # A skipped why-dimension case must match once the dimension is eligible,
+    # so the skip, not the words, is what keeps it out.
+    case "$dim" in objective | users_problem | success_criteria)
+      [ -n "$(_planner_params_gap_match "$(gaprow edge_cases "$gp")" "1	${k}	architecture	${nm}")" ] &&
+        flips=$((flips + 1))
+      ;;
+    esac
+  done <"${GAP_FIX}/labelled.tsv"
+  check "$name" "${bad:-ok} tp=${tp} fp=${fp} fn=${fn} tn=${tn} skip-flips=${flips}" \
+    "ok tp=13 fp=5 fn=4 tn=7 skip-flips=2"
+
+  unset PLANNER_PARAMS_AWK
+}
+
+if need "open gap overlap functions" planner_params_gap_overlap _planner_params_gap_overlap_with \
+  _planner_params_gap_match planner_params_gap_rank; then
+  name="constants are set"
+  check "$name" "${PLANNER_GAP_OVERLAP_MIN}/${PLANNER_GAP_PREFIX_MIN}/${PLANNER_GAP_OVERLAP_MAX}/${PLANNER_GAP_SKIP_DIMENSIONS}/$([ -n "$PLANNER_GAP_STOPWORDS" ] && echo stop)" \
+    "2/5/5/objective users_problem success_criteria/stop"
+  ran=0
+  for awk_bin in mawk gawk; do
+    if command -v "$awk_bin" >/dev/null 2>&1; then
+      gap_cases "$awk_bin"
+      ran=$((ran + 1))
+    else
+      echo "  SKIP open gap overlap under ${awk_bin} (${awk_bin} not installed)"
+    fi
+  done
+  [ "$ran" -gt 0 ] || gap_cases awk
+fi
+
+# Recall fixture (task 2.4): the two real root-cause rows, with a sealed
+# intent built by grill-me's own render and seal from a scratch work dir.
+name="recall: both real root-cause rows are flagged against a sealed intent"
+GRILL_LIB="${LIB_DIR}/../../grill-me/lib"
+if need "$name" planner_params_gap_overlap && [ -f "${GRILL_LIB}/grill-seal.sh" ]; then
+  RW="${WORK}/recall"
+  mkdir -p "${RW}/work"
+  cp "${GAP_FIX}/recall/result.json" "${GAP_FIX}/recall/assessment.json" "${RW}/work/"
+  # shellcheck disable=SC2016 # expanded by the inner shell
+  CLAUDE_CODE_SESSION_ID="" timeout 60 bash -c '
+    set -euo pipefail
+    unset CLAUDE_CODE_SESSION_ID
+    source "$1/grill-render.sh"; source "$1/grill-seal.sh"
+    grill_render "$2/work/result.json" "$2/work/assessment.json" "$2/intent.md"
+    grill_seal_generate "$2/intent.md" "$2/work"
+  ' _ "$GRILL_LIB" "$RW" </dev/null >/dev/null 2>&1 || true
+  if bash "${GRILL_LIB}/grill-seal.sh" verify "${RW}/intent.md" >/dev/null 2>&1; then
+    pass "recall: the fixture intent is sealed and verifies"
+  else fail "recall: the fixture intent is sealed and verifies" "render or seal failed"; fi
+  # The gap rows as the reader will print them: from the assessment, each
+  # checked to be the sealed document's own Open Gaps row.
+  rgaps=$(jq -r '.dimensions[] | select(.status != "present") | [.id, .status, .gap] | @tsv' "${GAP_FIX}/recall/assessment.json")
+  rmiss=""
+  while IFS= read -r r; do
+    grep -qxF "| $(cut -f1 <<<"$r") | $(cut -f2 <<<"$r") | $(cut -f3- <<<"$r") |" "${RW}/intent.md" || rmiss="${rmiss} $(cut -f1 <<<"$r")"
+  done <<<"$rgaps"
+  check "recall: every gap row is the sealed intent's own Open Gaps row" "${rmiss:-ok}" "ok"
+  fresh
+  gapmark
+  cp "${GAP_FIX}/recall/proposal.md" "$PROP"
+  cp "${RW}/intent.md" "${IDIR}/artifacts/intent.md"
+  for awk_bin in mawk gawk awk; do
+    command -v "$awk_bin" >/dev/null 2>&1 || continue
+    o=$(PLANNER_PARAMS_AWK="$awk_bin" ov 0 "" "$rgaps" "$INIT")
+    check "${name} [${awk_bin}]" "$(cut -f1,4,5 <<<"$o")" \
+      "list-invalid-paging	edge_cases	behaviour for invalid or negative limit/offset
+slug-empty-title	edge_cases	a title that slugifies to an empty string"
+  done
+else
+  fail "$name" "grill-me lib not found at ${GRILL_LIB}"
 fi
 
 echo "=== awk portability ==="
