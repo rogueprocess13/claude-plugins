@@ -36,6 +36,20 @@
 #       the spec slugs naming `<key>` in backticks, sorted, joined by `,`
 #       (INDEX.md and synth-marked test-data specs never count). The stop
 #       describer's `used by` text is this with `, ` (_planner_stop_param_used_by).
+#   planner_decisions_contract_initiative <INIT> / planner_decisions_contract_mark <INIT>
+#       the `META|contract|start|decisions-section-v1` marker (slice B4; the
+#       router writes it at the first Crosscheck dispatch from slice B5).
+#   planner_decisions_section <INIT> <slug>
+#       `## Decisions` for one ticket body (design D5): one bullet per decision
+#       attributed to <slug>, ordered open, assumed, defaulted, deferred,
+#       sourced, confirmed, then by id; `- None — …` when none. Each bullet
+#       starts `- <status> — `, is at most 300 bytes (cut with `…`), its text
+#       neutralised (_planner_specify_neutralise, `Source:` defused). No
+#       table, no checkbox. The composer places it (planner_ticket_body_compose_with).
+#   planner_decisions_epic_section <INIT>
+#       `## Initiative decisions` for the epic: the decisions attributed to no
+#       spec, same bullets and order; prints nothing when there are none.
+#       Never holds `Branch Directive` or `UAT Policy` (lower-cased, hyphened).
 #
 # A legacy initiative (no specify-parameters-v1 marker) lists no `param:` rows
 # and prints one note instead (stderr for TSV, under the counts for --md, the
@@ -527,10 +541,187 @@ _pdr_render_json() {
         decisions: $d, notes: $notes, incomplete: $inc }'
 }
 
+# ── Contract marker (slice B4; written by the router in B5) ──────────────────
+
+PLANNER_DECISIONS_CONTRACT="decisions-section-v1"
+PLANNER_DECISIONS_BULLET_MAX=300
+PLANNER_DECISIONS_NONE_BULLET="- None — no recorded decision applies to this ticket."
+
+planner_decisions_contract_initiative() {
+  local log
+  log=$(planner_state_log "$1" 2>/dev/null) || return 1
+  [ -f "$log" ] || return 1
+  grep -q "^[^|]*|META|contract|start|${PLANNER_DECISIONS_CONTRACT}\$" "$log" 2>/dev/null
+}
+
+planner_decisions_contract_mark() {
+  local init="$1"
+  planner_decisions_contract_initiative "$init" && return 0
+  planner_state_write "$init" META contract start "$PLANNER_DECISIONS_CONTRACT"
+}
+
+# ── Body and epic sections (design D5) ────────────────────────────────────────
+
+# _pdr_text <text> — one bullet field: comments, fences and the marker token
+# neutralised, `Source:` defused, and the two epic directive field names
+# lower-cased so no bullet reads as a Branch Directive field.
+_pdr_text() {
+  local v
+  v=$(_planner_specify_neutralise "$1")
+  v="${v//Source:/Source -}"
+  v="${v//[Bb][Rr][Aa][Nn][Cc][Hh] [Dd][Ii][Rr][Ee][Cc][Tt][Ii][Vv][Ee]/branch-directive}"
+  v="${v//[Uu][Aa][Tt] [Pp][Oo][Ll][Ii][Cc][Yy]/UAT-policy}"
+  printf '%s' "$v"
+}
+
+# _pdr_cut <bullet> — at most PLANNER_DECISIONS_BULLET_MAX bytes (so at most
+# that many characters in any locale), cut with `…` on a character boundary.
+_pdr_cut() {
+  (
+    LC_ALL=C
+    v="$1"
+    max="$PLANNER_DECISIONS_BULLET_MAX"
+    if [ "${#v}" -le "$max" ]; then
+      printf '%s' "$v"
+      exit 0
+    fi
+    v="${v:0:max-3}"
+    # Drop a trailing partial (or any trailing) multi-byte character.
+    while [[ "$v" == *[$'\x80'-$'\xff'] ]]; do v="${v%?}"; done
+    v="${v%"${v##*[![:space:]]}"}"
+    printf '%s…' "$v"
+  )
+}
+
+# _pdr_from_phrase <status> <from> — the provenance tail of a bullet.
+_pdr_from_phrase() {
+  local st="$1" from="$2"
+  case "$st:$from" in
+  defaulted:"planner default") printf "the planner's default" ;;
+  defaulted:"planner default (quote not found)") printf "the planner's default (its quote was not found)" ;;
+  *:"owner, round "*) printf 'owner answer, round %s' "${from#owner, round }" ;;
+  *:"operator, round "*) printf 'operator answer, round %s' "${from#operator, round }" ;;
+  *:"brief quote") printf "quoted from the owner's brief" ;;
+  *:"idea quote") printf 'quoted from the idea' ;;
+  *:"code quote, "*) printf 'quoted from the code, %s' "${from#code quote, }" ;;
+  *:*.md\ quote) printf 'quoted from %s' "${from% quote}" ;;
+  *) printf '%s' "$from" ;;
+  esac
+}
+
+# _pdr_bullet <row> <plan-default> — one D5 bullet for a report row.
+_pdr_bullet() {
+  local row="$1" def="$2" id origin st label value from key="" b
+  id=$(cut -f1 <<<"$row")
+  origin=$(cut -f2 <<<"$row")
+  st=$(cut -f3 <<<"$row")
+  label=$(cut -f6 <<<"$row")
+  value=$(cut -f7 <<<"$row")
+  from=$(cut -f8 <<<"$row")
+  if [ "$origin" = parameter ]; then
+    key="${id#param:}"
+    label="${label% (*)}"
+  fi
+  label=$(_pdr_text "$label")
+  value=$(_pdr_text "$value")
+  def=$(_pdr_text "$def")
+  [ -n "$key" ] && label="${label} (\`$(_pdr_text "$key")\`)"
+  case "$st" in
+  open)
+    b="- open — ${label}: no decision yet"
+    if [ -n "$def" ]; then b+="; the plan uses \"${def}\"."; else b+="."; fi
+    ;;
+  assumed)
+    if [ "$label" = "$value" ] || [ -z "$value" ]; then
+      b="- assumed — \"${label}\", chosen by the planner in review; not confirmed."
+    else
+      b="- assumed — ${label}: \"${value}\", chosen by the planner in review; not confirmed."
+    fi
+    ;;
+  deferred) b="- deferred — ${label}: deferred by a person; no decision yet." ;;
+  *) b="- ${st} — ${label}: ${value}, $(_pdr_text "$(_pdr_from_phrase "$st" "$from")")." ;;
+  esac
+  _pdr_cut "$b"
+}
+
+# _pdr_rank <status> — the D5 bullet order.
+_pdr_rank() {
+  case "$1" in
+  open) echo 1 ;; assumed) echo 2 ;; defaulted) echo 3 ;;
+  deferred) echo 4 ;; sourced) echo 5 ;; *) echo 6 ;;
+  esac
+}
+
+# _pdr_bullets <INIT> <slug|-> — the sorted bullets of the decisions
+# attributed to <slug>, or (for `-`) attributed to no spec. rc 1 when the
+# initiative cannot be resolved.
+_pdr_bullets() {
+  local init="$1" want="$2" dir r id specs st def k v n
+  dir=$(planner_initiative_dir "$init" 2>/dev/null) || return 1
+  [ -d "$dir" ] || return 1
+  local -a _PDR_ROWS=() _PDR_NOTES=() _PDR_INCOMPLETE=()
+  _pdr_collect "$init" "$dir"
+  [ "${#_PDR_ROWS[@]}" -gt 0 ] || return 0
+  # Plan defaults of open rows: a parameter's suggestion, a typed question's
+  # `Plan default:`. TSV with empty columns: read with cut, never IFS read.
+  local -A defs=()
+  while IFS= read -r r; do
+    [ -n "$r" ] || continue
+    k=$(cut -f1 <<<"$r")
+    v=$(cut -f5 <<<"$r")
+    defs["param:${k}"]="$v"
+  done < <(planner_params_contract_initiative "$init" && planner_params_scan "$init" 2>/dev/null)
+  if [ -f "${dir}/artifacts/consensus.md" ]; then
+    while IFS= read -r r; do
+      [ -n "$r" ] || continue
+      n=$(cut -f1 <<<"$r")
+      defs["question:${n}-$(cut -f2 <<<"$r")"]=$(cut -f4 <<<"$r")
+    done < <(planner_consensus_questions_lines "${dir}/artifacts/consensus.md" 2>/dev/null)
+  fi
+  for r in "${_PDR_ROWS[@]}"; do
+    id=$(cut -f1 <<<"$r")
+    st=$(cut -f3 <<<"$r")
+    specs=$(cut -f4 <<<"$r")
+    if [ "$want" = "-" ]; then
+      [ "$specs" = "-" ] || continue
+    else
+      [[ ",${specs}," == *",${want},"* ]] || continue
+    fi
+    def=""
+    [ "$st" = open ] && def="${defs[$id]:-}"
+    printf '%s\t%s\t%s\n' "$(_pdr_rank "$st")" "$id" "$(_pdr_bullet "$r" "$def")"
+  done | LC_ALL=C sort -t$'\t' -k1,1n -k2,2 | cut -f3-
+}
+
+# planner_decisions_section <INIT> <slug> — the `## Decisions` section of one
+# ticket body: one bullet per decision the report attributes to <slug>, or the
+# None bullet. Read-only. rc 1 when the initiative cannot be resolved.
+planner_decisions_section() {
+  local b
+  b=$(_pdr_bullets "$1" "$2") || {
+    echo "planner-decisions-report: cannot resolve initiative ${1}" >&2
+    return 1
+  }
+  printf '## Decisions\n\n%s\n' "${b:-$PLANNER_DECISIONS_NONE_BULLET}"
+}
+
+# planner_decisions_epic_section <INIT> — the epic's `## Initiative decisions`
+# section: the decisions attributed to no spec, same bullets and order, or
+# nothing (rc 0) when there are none.
+planner_decisions_epic_section() {
+  local b
+  b=$(_pdr_bullets "$1" -) || {
+    echo "planner-decisions-report: cannot resolve initiative ${1}" >&2
+    return 1
+  }
+  [ -n "$b" ] || return 0
+  printf '## Initiative decisions\n\n%s\n' "$b"
+}
+
 # ── Entry point ───────────────────────────────────────────────────────────────
 
 planner_decisions_report() {
-  local init="${1:-}" fmt="tsv" dir prop cons r
+  local init="${1:-}" fmt="tsv" dir r
   if [ -z "$init" ] || [ "$#" -gt 2 ]; then
     echo "Usage: planner-decisions-report.sh <INIT_ID> [--md|--json]" >&2
     return 2
@@ -553,6 +744,23 @@ planner_decisions_report() {
     return 1
   }
   local -a _PDR_ROWS=() _PDR_NOTES=() _PDR_INCOMPLETE=()
+  _pdr_collect "$init" "$dir"
+
+  case "$fmt" in
+  tsv)
+    for r in "${_PDR_NOTES[@]}"; do echo "planner-decisions-report: note: ${r}" >&2; done
+    [ "${#_PDR_ROWS[@]}" -gt 0 ] && printf '%s\n' "${_PDR_ROWS[@]}"
+    ;;
+  md) _pdr_render_md "$init" ;;
+  json) _pdr_render_json "$init" || return 1 ;;
+  esac
+  return 0
+}
+
+# _pdr_collect <INIT> <dir> — fills the caller's _PDR_ROWS, _PDR_NOTES and
+# _PDR_INCOMPLETE arrays (declared local by the caller), in report order.
+_pdr_collect() {
+  local init="$1" dir="$2" prop cons
   prop="${dir}/artifacts/proposal.md"
   cons="${dir}/artifacts/consensus.md"
 
@@ -574,15 +782,6 @@ planner_decisions_report() {
     # No consensus.md yet: pending test-data questions still come from the log.
     _pdr_read_testdata "$init" "$dir" "$cons"
   fi
-
-  case "$fmt" in
-  tsv)
-    for r in "${_PDR_NOTES[@]}"; do echo "planner-decisions-report: note: ${r}" >&2; done
-    [ "${#_PDR_ROWS[@]}" -gt 0 ] && printf '%s\n' "${_PDR_ROWS[@]}"
-    ;;
-  md) _pdr_render_md "$init" ;;
-  json) _pdr_render_json "$init" || return 1 ;;
-  esac
   return 0
 }
 

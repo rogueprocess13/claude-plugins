@@ -17,6 +17,29 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## ticket-planner 0.80.0 (2026-12-01) — The Decisions body section and the epic Initiative decisions section (not reachable yet)
+
+- planner-decisions-report slice B4. `planner-decisions-report.sh` gains the
+  `decisions-section-v1` contract pair (`planner_decisions_contract_initiative`,
+  `planner_decisions_contract_mark`), `planner_decisions_section <INIT> <slug>`
+  (one `- <status> — …` bullet per decision attributed to the spec, ordered open,
+  assumed, defaulted, deferred, sourced, confirmed; `- None — …` when none; text
+  neutralised, `Source:` defused, each bullet at most 300 bytes) and
+  `planner_decisions_epic_section <INIT>` (`## Initiative decisions` for the
+  decisions no spec names; nothing when there are none).
+- New composer entry point `planner_ticket_body_compose_with <spec> <context>
+  <block> [refs…]`: the block goes directly before `## Verification Plan`, and a
+  spec's own `## Decisions` heading or lookalike is refused only when a block is
+  passed. `planner_ticket_body_compose` calls it with an empty block.
+  `planner_ticketgen_body` and `planner_draft_readiness_compose` pass the block
+  (`planner_ticketgen_decisions_block`) only for an initiative with the marker.
+- Nothing writes the marker yet (slice B5 does, behind
+  `PLANNER_DECISIONS_SECTION`), so every body is unchanged: the new
+  `test-planner-decisions-section.sh` pins the sha256 of 133 bodies composed on
+  main (every corpus spec, the business-framing fixtures, TicketGen and draft
+  bodies of an unmarked fixture initiative) and goldens for marked bodies with
+  0, 1 and 5 decisions, a legacy table-less spec and the epic section.
+
 ## ticket-planner 0.77.0 (2026-12-01) — The open-gap-overlap marker and its flag
 
 - planner-open-gap-overlap slice C3a. With `PLANNER_OPEN_GAP_OVERLAP=true` at an

@@ -149,9 +149,13 @@ planner_draft_readiness_compose() {
   }
   context=$(planner_ticketgen_context_block "$initiative_id" "$PLANNER_DRAFT_EPIC" "$spec_file" "$ts") || return 1
   refs=$(planner_draft_readiness_dep_refs "$initiative_id" "$spec_file") || return 1
+  # The same `## Decisions` block TicketGen passes (empty without the
+  # decisions-section-v1 marker), so draft and real bodies stay equivalent.
+  local decisions
+  decisions=$(planner_ticketgen_decisions_block "$initiative_id" "$slug") || return 1
   local -a entries=()
   [ -n "$refs" ] && mapfile -t entries <<<"$refs"
-  planner_ticket_body_compose "$spec_file" "$context" "${entries[@]}"
+  planner_ticket_body_compose_with "$spec_file" "$context" "$decisions" "${entries[@]}"
 }
 
 # ── Blocker context (planner-draft-blocker-context D2, D6, D7) ─────────────
