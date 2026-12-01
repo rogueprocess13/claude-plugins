@@ -17,6 +17,20 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## ticket-planner 0.72.0 (2026-12-01) — Open Gaps reader and verified intent copy (read-only, not wired)
+
+- planner-open-gap-overlap slice C1. `planner_intent_open_gaps <intent.md>` in
+  `planner-intent-gate.sh` prints one `<dimension>\t<status>\t<gap>` line per row of a
+  sealed intent's `## Open Gaps` table (`\|` unescaped, `_Not specified_` empty, CR
+  stripped); only the last such heading before `## Intent Seal` counts.
+- `planner_intent_verified_copy <INIT>`: rc 0 when `artifacts/intent.md` passes grill-me's
+  own `grill-seal.sh verify` and its Content-Hash equals the `META|intent|done` hash (the
+  `sha256:` prefix stripped on both sides), rc 2 for a raw idea, rc 1 with `missing`,
+  `unresolved`, `edited` or `mismatch`.
+- Nothing calls either function yet, so no planner output changes. A new
+  `fixtures/open-gap-overlap/grill-me.sha256` test pins grill-me's lib, profile and
+  fixture bytes; grill-me itself is unchanged.
+
 ## 0.168.0 (2026-12-01) — verify worktrees skip repos the ticket never touched
 
 - GitHub #865. With no `--services` (a layout without `microservices/`, where
