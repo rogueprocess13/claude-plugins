@@ -782,13 +782,13 @@ _planner_params_gap_match() {
       for (r = 1; r <= nr; r++) {
         k = split(RL[r], F, "\t")
         if (k < 4) continue
-        split("", RT)
-        rn = tokens(F[4] " " F[2], RT)
+        split("", RTOK)
+        rn = tokens(F[4] " " F[2], RTOK)
         best = 0; bi = 0; bm = ""
         for (c = 1; c <= nc; c++) {
           cnt = 0; mt = ""
           for (x = 1; x <= CN[c]; x++) {
-            for (y = 1; y <= rn; y++) if (tmatch(CT[c, x], RT[y])) break
+            for (y = 1; y <= rn; y++) if (tmatch(CT[c, x], RTOK[y])) break
             if (y <= rn) { cnt++; mt = mt (mt == "" ? "" : ",") CT[c, x] }
           }
           if (cnt > best) { best = cnt; bi = c; bm = mt }
