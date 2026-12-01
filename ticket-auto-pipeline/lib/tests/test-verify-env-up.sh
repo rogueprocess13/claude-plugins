@@ -271,6 +271,27 @@ for how in flag cwd; do
   _ws_rm
 done
 
+echo "=== stage 2: with no --services, a repo with no ticket branch is skipped (#865) ==="
+# A layout without microservices/ gives Step 1.6a an empty service list. The
+# fallback must only take repos the ticket branch exists in: an untouched
+# sibling repo (no branch locally or on origin) is skipped, not gate-stopped.
+_ws_new
+_lock_take
+_mk_repo app
+_mk_repo platform
+git -C "$WS/repos/platform" checkout -q main
+git -C "$WS/repos/platform" branch -qD "$VE_BRANCH"
+git -C "$WS/repos/platform" push -q origin --delete "$VE_BRANCH" 2>/dev/null || true
+rc=0
+(cd "$WS" && bash "$VEU" worktrees "$TID" --branch "$VE_BRANCH" --tickets-root "$WS/tickets") 2>"$WS/err" || rc=$?
+_same "no-branch repo: exit" 0 "$rc"
+! grep -q 'VERIFY_WORKTREE_FAILED' "$TAP_LOG" && _ok "no-branch repo: no VERIFY_WORKTREE_FAILED" || _ko "no-branch repo: $(cat "$TAP_LOG")"
+grep -q '|VERIFY|worktree-setup|done|1 worktree(s) ready' "$TAP_LOG" && _ok "no-branch repo: one worktree, the touched repo" || _ko "no-branch repo: $(cat "$TAP_LOG")"
+[ -d "$WS/repos/.verify-worktrees/app/$TID" ] && [ ! -e "$WS/repos/.verify-worktrees/platform" ] &&
+  _ok "no-branch repo: no worktree of the untouched repo" || _ko "no-branch repo: worktree dirs"
+grep -q '|META|verify-worktree-skip|info|platform: no branch' "$TAP_LOG" && _ok "no-branch repo: skip logged" || _ko "no-branch repo: $(cat "$TAP_LOG")"
+_ws_rm
+
 echo "=== stage 3: up parity with Steps 1.6a3 to 1.6c ==="
 for c in $VE_UP_CASES; do
   _ws_new
