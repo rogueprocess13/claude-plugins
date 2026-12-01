@@ -359,6 +359,24 @@ _planner_dispatch_consensus_facts() {
   return 0
 }
 
+# planner_decisions_owner_line <initiative_id> — the create gate's decision
+# counts line (planner-decisions-report slice B6, design D8) for a
+# decisions-section-v1 initiative; nothing for any other, so an unmarked halt
+# report and describer block keep their bytes. The report lib is loaded only
+# once the marker is seen. Display only: always rc 0.
+planner_decisions_owner_line() {
+  local log
+  log=$(planner_state_log "$1" 2>/dev/null) || return 0
+  [ -f "$log" ] || return 0
+  grep -q '^[^|]*|META|contract|start|decisions-section-v1$' "$log" 2>/dev/null || return 0
+  if ! declare -f planner_decisions_counts_line >/dev/null 2>&1; then
+    # shellcheck source=planner-decisions-report.sh
+    source "${_PLANNER_ROUTER_LIB_DIR}/planner-decisions-report.sh" 2>/dev/null || return 0
+  fi
+  planner_decisions_counts_line "$1"
+  return 0
+}
+
 # The dispatch loop's halt blocks (SKILL.md step 7), one call each. Every gate
 # prints the operator report its inline SKILL.md block printed before
 # skill-deterministic-extraction moved it here; fixtures/halt-goldens pins the
@@ -404,10 +422,12 @@ planner_dispatch_gate() {
     # (planner-specify-parameters, planner-crosscheck-ownership,
     # planner-ac-code-precondition), or Consensus about to run for the first
     # time with PLANNER_CONSENSUS_QUESTION_STOP=true: mark it a
-    # consensus-questions-v1 one (planner-consensus-questions-stop D1).
-    # Before the gates, so a halt cannot skip it.
+    # consensus-questions-v1 one (planner-consensus-questions-stop D1), or
+    # Crosscheck about to run before it ever started with
+    # PLANNER_DECISIONS_SECTION=true: mark it a decisions-section-v1 one
+    # (planner-decisions-report D6). Before the gates, so a halt cannot skip it.
     _planner_dispatch_contract_mark "$initiative_id" "$phase" || {
-      echo "ERROR: could not record the parameter, ownership, AC precondition, ticket-body, open-gap-overlap or consensus-questions contracts for '${initiative_id}'" >&2
+      echo "ERROR: could not record the parameter, ownership, AC precondition, ticket-body, open-gap-overlap, decisions-section or consensus-questions contracts for '${initiative_id}'" >&2
       return 1
     }
     if [ "$phase" = "Review" ]; then
@@ -458,6 +478,7 @@ planner_dispatch_gate() {
       echo "Artifacts:  ${state_dir}/artifacts/"
       echo "Specs:      ${state_dir}/artifacts/specs/"
       echo "State log:  $(planner_state_log "$initiative_id")"
+      planner_decisions_owner_line "$initiative_id"
       echo "To create:  /ticket-planner resume ${initiative_id} --create"
       return 3
     fi
@@ -571,6 +592,7 @@ planner_dispatch_gate() {
       if planner_create_authorized "$initiative_id"; then
         echo "Continue:   /ticket-planner resume ${initiative_id}"
       else
+        planner_decisions_owner_line "$initiative_id"
         echo "To create:  /ticket-planner resume ${initiative_id} --create"
       fi
       return 3
@@ -617,6 +639,15 @@ _planner_consensus_first_dispatch() {
   return 0
 }
 
+# _planner_crosscheck_started <initiative_id> — rc 0 when the state log has a
+# `|Crosscheck|check|start|` line (written by the Crosscheck lib itself, after
+# `pre`). rc 1 when it has none, or the log cannot be resolved.
+_planner_crosscheck_started() {
+  local log
+  log=$(planner_state_log "$1") || return 1
+  [ -f "$log" ] && grep -q '^[^|]*|Crosscheck|check|start|' "$log" 2>/dev/null
+}
+
 # _planner_dispatch_contract_mark <initiative_id> <phase> — before the
 # Specify agent is first dispatched, record that this initiative's Specify
 # runs under the current prompt's contracts: specify-parameters-v1
@@ -636,8 +667,25 @@ _planner_consensus_first_dispatch() {
 # dispatch (_planner_consensus_first_dispatch). The flag is read here and
 # nowhere else, so an in-flight initiative never changes behaviour when it
 # flips.
+# Crosscheck (planner-decisions-report D6): decisions-section-v1
+# (planner_decisions_contract_mark), only while the state log has no
+# `|Crosscheck|check|start|` line and only when PLANNER_DECISIONS_SECTION is
+# `true` then. The flag is read here and nowhere else, and never after
+# Crosscheck started: a gate halt in the same `pre` leaves no start line, so
+# the flag is read again at the next `pre … Crosscheck`. Every draft and
+# ticket body is composed after `Crosscheck|check|done`, so all of them see
+# the same marker.
 # `planner_dispatch_gate pre` calls it first.
 _planner_dispatch_contract_mark() {
+  if [ "$2" = "Crosscheck" ]; then
+    _planner_crosscheck_started "$1" && return 0
+    [ "${PLANNER_DECISIONS_SECTION:-false}" = "true" ] || return 0
+    _source_if_missing planner_decisions_contract_mark "${_PLANNER_ROUTER_LIB_DIR}/planner-decisions-report.sh"
+    if declare -f planner_decisions_contract_mark >/dev/null 2>&1; then
+      planner_decisions_contract_mark "$1" || return 1
+    fi
+    return 0
+  fi
   if [ "$2" = "Consensus" ]; then
     [ "${PLANNER_CONSENSUS_QUESTION_STOP:-false}" = "true" ] || return 0
     _planner_consensus_first_dispatch "$1" || return 0

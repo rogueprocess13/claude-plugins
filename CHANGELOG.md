@@ -37,6 +37,50 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
   new goldens in `lib/tests/fixtures/blocker-goldens/` (captured before the change)
   pin them, and no `_initiative/` directory is written.
 
+## ticket-planner 0.82.0 (2026-12-01) — Decision counts at the create gate
+
+- planner-decisions-report slice B6 (owner display, design D8). For a
+  `decisions-section-v1` initiative, the create-gate halt report (the dispatch
+  form and the stop form after Crosscheck) gains one line before `To create:` —
+  `Decisions: <c> confirmed, <s> sourced, <d> defaulted, <a> assumed,
+  <f> deferred, <o> open — bash lib/planner-decisions-report.sh <INIT> --md` —
+  and the describer's `CREATE_GATE` question ends with the same sentence. New
+  `planner_decisions_counts_line` (report lib) and `planner_decisions_owner_line`
+  (router; loads the report lib only once the marker is seen).
+- No new stop, reason or binding; `--answers` never reads the line. Without the
+  marker every halt report and describer block is byte-identical (all existing
+  halt goldens unchanged; the unmarked describer block is pinned in
+  `fixtures/decisions-owner-display/`). Nothing writes the marker until slice B5.
+- New halt goldens `create-decisions` and `create-decisions-stop`; new test
+  `test-planner-decisions-owner-display.sh` (three-digit counts stay under the
+  600-character cut and Slack's 3,000 limit and parse as a v2 human-hold;
+  marked and unmarked `--answers` runs write the same state-log lines).
+
+## ticket-planner 0.81.0 (2026-12-01) — PLANNER_DECISIONS_SECTION turns on the Decisions section
+
+- planner-decisions-report slice B5. With `PLANNER_DECISIONS_SECTION=true`,
+  `planner_dispatch_gate pre … Crosscheck` writes
+  `META|contract|start|decisions-section-v1` once, before the Crosscheck gates,
+  while the state log has no `Crosscheck|check|start` line. The flag is read
+  only in `_planner_dispatch_contract_mark` and never after Crosscheck started:
+  a gate halt in the same `pre` leaves no start line, so a flag set during that
+  halt takes effect at the next `pre`. Every draft and ticket body of a marked
+  initiative gets `## Decisions` (slice B4), and Epic Gen appends
+  `## Initiative decisions` (the decisions no spec names) after the draft
+  readiness summary, through the new `planner_epicgen_decisions_block`. A
+  failed mark stops the dispatch with an error naming the contract.
+- Flag off (the default): no marker, and every body, epic description and halt
+  output is byte-identical to 0.80.0.
+- `fleet-controller/features.json` lists `PLANNER_DECISIONS_SECTION`
+  (`situational`).
+- Tests: `test-planner-config-durability.sh` Test 11 (marker timing, one
+  process per step) and the new `test-planner-decisions-e2e.sh` (marker written
+  by the router, draft/TicketGen equivalence, body baseline under a Linear
+  re-rendering, the same `check_ticket_ready` and `check_planned_body` verdicts
+  with and without the section, the Epic Gen description, and a decision status
+  that changes after the drafts). The fixture initiative of the B4 suite moved
+  to `lib/tests/decisions-section-fixture.sh`, shared by both.
+
 ## ticket-planner 0.80.0 (2026-12-01) — The Decisions body section and the epic Initiative decisions section (not reachable yet)
 
 - planner-decisions-report slice B4. `planner-decisions-report.sh` gains the

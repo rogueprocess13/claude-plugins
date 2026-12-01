@@ -422,6 +422,8 @@ test-planner:
 	bash ticket-planner/lib/tests/test-planner-specify-params.sh
 	bash ticket-planner/lib/tests/test-planner-decisions-report.sh
 	bash ticket-planner/lib/tests/test-planner-decisions-section.sh
+	bash ticket-planner/lib/tests/test-planner-decisions-owner-display.sh
+	bash ticket-planner/lib/tests/test-planner-decisions-e2e.sh
 	bash ticket-planner/lib/tests/test-planner-consensus-gate.sh
 	bash ticket-planner/lib/tests/test-planner-dispatch-gate.sh
 	bash ticket-planner/lib/tests/test-planner-invocation.sh

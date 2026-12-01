@@ -25,7 +25,7 @@ _HALT_FIXTURES_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 _HALT_LIB_DIR="${_HALT_FIXTURES_DIR}/.."
 
 # Every halt the stop describer must recognise, with the reason it must name.
-HALT_FIXTURE_REASONS="create-gate-stop:CREATE_GATE create-gate-dispatch:CREATE_GATE crosscheck:CROSSCHECK_BLOCKED crosscheck-testdata:CROSSCHECK_BLOCKED adr-gate:ADR_GATE project-gate:PROJECT_GATE refinement:REFINEMENT_HALT refinement-body-drift:REFINEMENT_HALT refinement-demoted:REFINEMENT_HALT until:UNTIL_STOP specify-decision:SPECIFY_DECISION consensus-blocked:CONSENSUS_BLOCKED specify-param:SPECIFY_DECISION specify-param-crosscheck:SPECIFY_DECISION ownership:CROSSCHECK_BLOCKED ac-precondition:CROSSCHECK_BLOCKED consensus-question:CONSENSUS_QUESTION consensus-unapplied:CONSENSUS_ANSWER_UNAPPLIED"
+HALT_FIXTURE_REASONS="create-gate-stop:CREATE_GATE create-gate-dispatch:CREATE_GATE crosscheck:CROSSCHECK_BLOCKED crosscheck-testdata:CROSSCHECK_BLOCKED adr-gate:ADR_GATE project-gate:PROJECT_GATE refinement:REFINEMENT_HALT refinement-body-drift:REFINEMENT_HALT refinement-demoted:REFINEMENT_HALT until:UNTIL_STOP specify-decision:SPECIFY_DECISION consensus-blocked:CONSENSUS_BLOCKED specify-param:SPECIFY_DECISION specify-param-crosscheck:SPECIFY_DECISION ownership:CROSSCHECK_BLOCKED ac-precondition:CROSSCHECK_BLOCKED consensus-question:CONSENSUS_QUESTION consensus-unapplied:CONSENSUS_ANSWER_UNAPPLIED create-decisions:CREATE_GATE create-decisions-stop:CREATE_GATE"
 
 # _halt_done <init> <phase...> — mark phases done, in order.
 _halt_done() {
@@ -45,6 +45,16 @@ halt_fixture_init() {
   case "$name" in
   create-gate-stop | create-gate-dispatch)
     _halt_done "$init" Appraisal Discovery Architecture Specify Review Consensus Crosscheck
+    ;;
+  create-decisions | create-decisions-stop)
+    # planner-decisions-report slice B6: the create gate of a
+    # decisions-section-v1 initiative holding decisions in four statuses, so
+    # the halt report's counts line has something to count. Added after the
+    # other goldens; they predate it.
+    planner_state_write "$init" META contract start specify-parameters-v1
+    planner_state_write "$init" META contract start decisions-section-v1
+    _halt_done "$init" Appraisal Discovery Architecture Specify Review Consensus Crosscheck
+    _halt_decisions_artifacts "$init"
     ;;
   crosscheck)
     _halt_done "$init" Appraisal Discovery Architecture Specify Review Consensus
@@ -346,6 +356,35 @@ _halt_refinement_demoted() {
     evaluator: "dor-semantic-v3"}}')" >/dev/null
 }
 
+# _halt_decisions_artifacts <init> — the decision records of the
+# create-decisions fixtures: a confirmed, a sourced and two defaulted
+# Parameters rows, one spec Assumption row (assumed) and one untyped Consensus
+# Open Question (open).
+_halt_decisions_artifacts() {
+  local d
+  d="$(planner_initiative_dir "$1")/artifacts"
+  mkdir -p "${d}/specs" "${d}/answers"
+  printf '%s\n' "# Proposal" "" "## Business Outcomes" "" "### O1 — Export" \
+    "**Outcome:** Accountants export invoices as CSV." "" "## Parameters" "" \
+    "| Name | Key | Kind | Default | Value | Source |" \
+    "|---|---|---|---|---|---|" \
+    "| Idle session timeout | \`auth.session_idle_minutes\` | duration | 30 minutes | 30 minutes | human:r2:client |" \
+    "| Payment retries | \`payments.retry_attempts\` | failure | — | 3 attempts | architecture:\"retries 3 attempts with backoff\" |" \
+    "| Export row limit | \`export.max_rows\` | limit | 500 | 500 | default |" \
+    "| Cache lifetime | \`cache.ttl_minutes\` | duration | 10 minutes | 10 minutes | default |" \
+    "" "## Risks" "" "None." >"${d}/proposal.md"
+  printf '# Architecture\n\nThe payment client retries 3 attempts with backoff before giving up.\n' >"${d}/architecture.md"
+  printf '{"round": 2, "answers": [{"binding": "specify-param:auth.session_idle_minutes", "role": "client", "value": "30 minutes"}]}\n' \
+    >"${d}/answers/round-2.json"
+  printf '# Consensus\n\n## Open Questions\n\n- Who approves exports over the row limit?\n\n## Readiness\n\nready-for-spec\n' \
+    >"${d}/consensus.md"
+  printf '%s\n' "# export-csv" "" "## Title" "" "Export invoices as CSV" "" \
+    "## Technical Context" "" "- Uses \`export.max_rows\` and \`auth.session_idle_minutes\`." "" \
+    "## Acceptance Criteria" "" "- [ ] The export holds at most 500 rows" "" \
+    "## Scope" "" "| Layer | Service | Area |" "|---|---|---|" "| FE | web | invoices |" "" \
+    "- Assumption: The export keeps the current column order." >"${d}/specs/export-csv.md"
+}
+
 # halt_fixture_run <name> <init_id> <out_dir>
 # Runs the halt (its SKILL.md call) in a subshell and writes out_dir/<name>.out,
 # .err and .rc, with the scratch REPOS_ROOT replaced by <REPOS_ROOT>.
@@ -358,11 +397,11 @@ halt_fixture_run() {
   (
     set +e
     case "$name" in
-    create-gate-stop)
+    create-gate-stop | create-decisions-stop)
       # SKILL.md step 6, after a `plan` run's Crosscheck completes.
       planner_dispatch_gate stop "$INITIATIVE_ID" Crosscheck "$STATE_DIR" || exit $(($? == 3 ? 0 : 1))
       ;;
-    create-gate-dispatch)
+    create-gate-dispatch | create-decisions)
       # SKILL.md step 1, a plain `resume` reaching EpicGen.
       planner_dispatch_gate pre "$INITIATIVE_ID" EpicGen "$STATE_DIR" || exit $(($? == 3 ? 0 : 1))
       ;;

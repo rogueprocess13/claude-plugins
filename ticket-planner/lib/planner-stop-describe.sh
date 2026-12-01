@@ -761,6 +761,12 @@ planner_stop_describe_json() {
   # ── create gate ────────────────────────────────────────────────────────
   if planner_phase_writes_linear "$pos" && ! planner_create_authorized "$init"; then
     local create_text="Planning for ${init} reached the create gate: Crosscheck passed and nothing is in Linear yet. Create the epic and its tickets in Linear?"
+    # planner-decisions-report B6 (D8): the counts sentence, marked
+    # initiatives only — display, never read back by --answers.
+    local counts_line=""
+    declare -f planner_decisions_owner_line >/dev/null 2>&1 &&
+      counts_line=$(planner_decisions_owner_line "$init")
+    [ -n "$counts_line" ] && create_text="${create_text} ${counts_line}"
     [ "$dr_state" = "stale" ] &&
       create_text="${create_text} The specs changed since the last draft readiness run, so it runs again first on resume."
     q=$(_planner_stop_question "create" "flag:create" \
