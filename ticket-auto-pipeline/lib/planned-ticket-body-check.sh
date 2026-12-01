@@ -118,6 +118,10 @@ check_planned_body() {
     return 2
   fi
 
+  # A `## Decisions` section records how decisions were settled; its bullets
+  # never count as a section below (planner-decisions-report D7).
+  body_content=$(_body_without_section "$body_content" "Decisions")
+
   # ── Section checks ──────────────────────────────────────────────────────────
 
   local missing=()
@@ -191,6 +195,39 @@ check_planned_body() {
 }
 
 # ── Section detectors ─────────────────────────────────────────────────────────
+
+# _body_without_section <body> <heading> — the body without the section
+# headed exactly `## <heading>` (planner-decisions-report D7). The heading
+# must be a whole line outside a ``` / ~~~ fence (trailing whitespace and CR
+# allowed; `###`, other text or an indented heading never match). The
+# section runs to the next `#` or `##` heading outside a fence; its `###`
+# subsections go with it. Every such section is removed. A body without the
+# heading is printed unchanged, byte for byte, so callers that apply this
+# once at entry return what they returned before for such a body. The
+# readers that must still see the section (section and unit hashes, the
+# body hash) are given the original body by their callers.
+_body_without_section() {
+  local body="$1" heading="$2"
+  if ! awk -v h="$heading" '
+    { l = $0; sub(/\r$/, "", l) }
+    l ~ /^ ? ? ?(```|~~~)/ { fence = !fence; next }
+    !fence { sub(/[ \t]+$/, "", l); if (l == "## " h) { found = 1; exit } }
+    END { exit(found ? 0 : 1) }
+  ' <<<"$body"; then
+    printf '%s' "$body"
+    return 0
+  fi
+  awk -v h="$heading" '
+    { l = $0; sub(/\r$/, "", l) }
+    l ~ /^ ? ? ?(```|~~~)/ { fence = !fence; if (!skip) print; next }
+    !fence {
+      t = l; sub(/[ \t]+$/, "", t)
+      if (t == "## " h) { skip = 1; next }
+      if (skip && l ~ /^##?([ \t]|$)/) skip = 0
+    }
+    !skip { print }
+  ' <<<"$body"
+}
 
 # _has_section_ac <body> — true if body has atomic acceptance criteria
 _has_section_ac() {

@@ -52,7 +52,7 @@
 
 _VERIFY_READINESS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-if ! declare -f verify_mode_gate_profile >/dev/null 2>&1; then
+if ! declare -f verify_mode_gate_profile >/dev/null 2>&1 || ! declare -f _vm_file_without_decisions >/dev/null 2>&1; then
   # shellcheck source=/dev/null
   source "$_VERIFY_READINESS_DIR/verify-mode.sh"
 fi
@@ -86,13 +86,17 @@ verify_readiness_vplan() {
 
 verify_readiness_artifact_text() {
   local a="${1:-}" f
+  # Each file without its `## Decisions` section (planner-decisions-report
+  # D7, verify-mode.sh's _vm_file_without_decisions): a bullet saying "test
+  # data", "prerequisite" or "acceptance criteria" must not vouch for a
+  # prerequisite. A file without the heading is read as before (cat).
   if [ -d "$a" ]; then
     while IFS= read -r f; do
-      cat "$f" 2>/dev/null || true
+      _vm_file_without_decisions "$f"
       echo
     done < <(find "$a" -type f -name '*.md' 2>/dev/null | LC_ALL=C sort)
   elif [ -f "$a" ]; then
-    cat "$a" 2>/dev/null || true
+    _vm_file_without_decisions "$a"
   fi
 }
 
@@ -127,6 +131,9 @@ verify_readiness_vplan_cols() {
 
 verify_readiness_score() {
   local artifact="${1:-}" mode_text="${2:-}" vfound="${3:-}" vverif="${4:-0}" vcols="${5:-0 0 0 0}" text role
+  # The mode text never carries a `## Decisions` section (D7); unchanged
+  # when it has none.
+  case $'\n'"$mode_text" in *$'\n## Decisions'*) mode_text=$(_vm_text_without_decisions "$mode_text") ;; esac
   VR_TEST_USER=0 VR_NAV=0 VR_EXPECTED=0 VR_ENV=0 VR_BUILD_COMMAND=0 VR_BUILD_OUTCOME=0
   VR_HIT_TEST_USER="" VR_HIT_NAV="" VR_HIT_EXPECTED="" VR_HIT_ENV="" VR_HIT_BUILD_COMMAND="" VR_HIT_BUILD_OUTCOME=""
   if [ -n "$vfound" ] && [ "${vverif:-0}" -gt 0 ] 2>/dev/null; then

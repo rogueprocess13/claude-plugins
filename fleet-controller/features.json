@@ -794,6 +794,18 @@
       "recommend": "situational",
       "why": "Owner questions Consensus writes reach the owner instead of being skipped. Read once, at the first Consensus dispatch, so an initiative already past it never changes. Turn on for runs that collect evidence on question quality; the default flips only on that evidence.",
       "docs": "ticket-planner/docs/ticket-planner.md"
+    },
+    {
+      "name": "PLANNER_INITIATIVE_REVIEW",
+      "plugin": "ticket-planner",
+      "default": "off",
+      "on_value": "shadow",
+      "category": "feature",
+      "summary": "Shadow mode for the initiative review (brief coverage and cross-ticket contracts): runs the two reviewer agents in draft revise round 1 and records their findings without blocking. Not wired yet; off, and any value other than shadow, do nothing.",
+      "requires": [],
+      "recommend": "situational",
+      "why": "Measures the initiative reviewers on real runs before any of their findings can block. Offline they found 4 of 4 core brief losses and 6 of 8 cross-ticket cases. Turn on only for evidence runs after the decisions report and open-gap overlap changes land.",
+      "docs": "ticket-planner/CLAUDE.md"
     }
   ]
 }

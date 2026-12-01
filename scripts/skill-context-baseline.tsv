@@ -9,7 +9,8 @@
 # allow-growth: planner-draft-blocker-context slice 3 — sourced UNSTATED_DEPENDENCY: source verification (strict quote, heading/title/Related Tickets exclusion, distinctive-token relevance, blocker hash at verify time), structural_exempt, the shared dor_is_structural jq def and sourced_exempt policy in dor-semantic.sh; SOURCE fields and the blocker contract in dor-semantic-parse.sh (+8,354 bytes, 0.161.0)
 # allow-growth: planner-draft-blocker-context slice 6 — dor_pointer_gate jq def and DOR_SEMANTIC_POINTER_IDS in dor-semantic.sh (a sourced finding passes only with a pointer the caller has seen), one Blocker bodies line in dor-semantic-agent.md (+2,033 bytes, 0.162.0)
 # allow-growth: planner-draft-blocker-context slice 7 — schema-doc section on blocker context and sourced findings (Blocker bodies list, request blockers field, the why table, structural_exempt, pointer_present) and four variable rows in dor-semantic-schema.md (+6,723 bytes, 0.163.0)
-dor-semantic	138905
+# allow-growth: planner-decisions-report slice B2+3 — dor-semantic.sh adds the Decisions sentence and its body check (+1161 bytes, 0.169.0)
+dor-semantic	140066
 # allow-growth: cancel transition (#770) — the Cancel entries section in pipeline-log-format.md and the exit-14 row in ticket-flow/SKILL.md (+582 bytes, 0.129.0)
 # allow-growth: Regression Risk gate (#771) — the REGRESSION_RISK_UNACKNOWLEDGED gate-stop row in pipeline-log-format.md (+220 bytes, 0.132.0)
 # allow-growth: pre-fix-fails-gate — the META|pre-fix-fails entry in pipeline-log-format.md, less SKILL.md trims (+389 bytes, 0.143.0)
@@ -20,7 +21,8 @@ guidance-extractor:conditional	11566
 # allow-growth: Regression Risk gate (#771) — the REGRESSION_RISK_UNACKNOWLEDGED gate-stop row in pipeline-log-format.md (+220 bytes, 0.132.0)
 # allow-growth: pre-fix-fails-gate — the META|pre-fix-fails entry in pipeline-log-format.md, less SKILL.md trims (+389 bytes, 0.143.0)
 # allow-growth: #816 — agents/ticket-appraise-agent.md names the actions ticket-appraise-exec requires (0.148.0)
-ticket-appraise	155451
+# allow-growth: planner-decisions-report slice B2+3 — ticket-critique Check 3 Decisions sentence (+105 bytes, 0.169.0)
+ticket-appraise	155556
 # allow-growth: cancel transition (#770) — the Cancel entries section in pipeline-log-format.md and the exit-14 row in ticket-flow/SKILL.md (+659 bytes, 0.129.0)
 # allow-growth: Regression Risk gate (#771) — the REGRESSION_RISK_UNACKNOWLEDGED gate-stop row in pipeline-log-format.md (+208 bytes, 0.132.0)
 # allow-growth: pre-fix-fails-gate — the META|pre-fix-fails entry in pipeline-log-format.md, less SKILL.md trims (+389 bytes, 0.143.0)
