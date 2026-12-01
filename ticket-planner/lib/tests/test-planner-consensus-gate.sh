@@ -9,6 +9,10 @@
 #   2. The gate: rc 3 only for `blocked`; everything else proceeds (rc 0).
 #   3. The describer names CONSENSUS_BLOCKED at position Crosscheck and the
 #      block parses as a valid v2 human-hold; after the edit it no longer does.
+#   4. planner-consensus-questions-stop: the marker, the sync and line state,
+#      the stop, and (D6) the Consensus prompt rule — unmarked prompt pinned
+#      to main's sha, marked prompt = unmarked + the block once, every other
+#      phase prompt unchanged.
 #
 # Every case is guarded on the function it needs, so on a checkout without
 # the lib this file prints FAIL lines and a non-zero summary.
@@ -655,6 +659,116 @@ gate consensus Crosscheck
 [ "$RC" = 0 ] && [ "$(log_lines)" = "$n0" ] && [ "$(cq_marks)" = 0 ] &&
   pass "unmarked: the gate writes no state-log line" ||
   fail "unmarked gate log" "rc=$RC lines $n0 -> $(log_lines)"
+
+echo "--- open questions: the Consensus prompt rule (D6) ---"
+# The Consensus prompt of an unmarked initiative as rendered on origin/main
+# 88f5bb10 before slice 6 (git archive into a scratch dir, rendered by
+# planner_prompt_for_phase for INIT-1700000000-9001 with idea "an idea" in a
+# fresh REPOS_ROOT, plugin root and REPOS_ROOT replaced by placeholders).
+CQ_PROMPT_MAIN_SHA="d3c2c9d93df5041150149abd87eea97b2ed3141b27c3e0085959bf6c15e6fde9"
+source "${LIB_DIR}/planner-phase-prompts.sh"
+planner_prompt_lib_root >/dev/null 2>&1
+# cq_prompt <phase> — the phase prompt of $INIT, paths as placeholders, kept
+# byte for byte (trailing newlines included) between an `rc=<n>|` prefix and
+# a `|` suffix (strip both before comparing to text).
+cq_prompt() {
+  local p rc=0
+  p=$(planner_prompt_for_phase "$1" "$INIT" "an idea" "$SD" 2>/dev/null && printf x) || rc=$?
+  p="${p%x}"
+  p="${p//$CLAUDE_PLUGIN_ROOT/<PLUGIN_ROOT>}"
+  p="${p//$REPOS_ROOT/<REPOS_ROOT>}"
+  printf 'rc=%s|%s|' "$rc" "$p"
+}
+INIT="INIT-1700000000-9001"
+planner_state_init "$INIT" "an idea" >/dev/null 2>&1
+SD="${REPOS_ROOT}/.ticket-auto/initiatives/${INIT}"
+if need "Consensus prompt rule" planner_consensus_questions_prompt_apply planner_consensus_questions_prompt_rule; then
+  CQ_PHASES="Appraisal Discovery Architecture Specify Review Consensus Crosscheck EpicGen TicketGen Completed"
+  declare -A cq_before=()
+  for ph in $CQ_PHASES; do cq_before[$ph]=$(cq_prompt "$ph"); done
+  unmarked="${cq_before[Consensus]#rc=0|}"
+  unmarked="${unmarked%|}"
+  got=$(printf '%s' "$unmarked" | sha256sum | cut -c1-64)
+  [ "${cq_before[Consensus]:0:5}" = "rc=0|" ] && [ "$got" = "$CQ_PROMPT_MAIN_SHA" ] &&
+    pass "unmarked: the Consensus prompt equals main's (sha pinned)" ||
+    fail "unmarked Consensus prompt" "sha ${got}"
+  direct=$(planner_prompt_consensus "$INIT" "an idea" "$SD" 2>/dev/null && printf x)
+  direct="${direct%x}"
+  direct="${direct//$CLAUDE_PLUGIN_ROOT/<PLUGIN_ROOT>}"
+  direct="${direct//$REPOS_ROOT/<REPOS_ROOT>}"
+  [ "$direct" = "$unmarked" ] && pass "unmarked: planner_prompt_for_phase is the prompt function's own output" ||
+    fail "unmarked direct" "differs"
+  [[ "$unmarked" != *"consensus-questions-v1"* ]] && pass "unmarked: no rule block" ||
+    fail "unmarked: no rule block" "block present"
+
+  planner_consensus_questions_contract_mark "$INIT"
+  marked=$(cq_prompt Consensus)
+  marked="${marked#rc=0|}"
+  marked="${marked%|}"
+  block="$(planner_consensus_questions_prompt_rule)"$'\n\n'
+  rest="${marked#*"$block"}"
+  if [[ "$marked" == *"$block"* ]] && [[ "$rest" != *"$block"* ]] &&
+    [ "$(grep -c '^## Open Questions are the owner' <<<"$marked")" = 1 ]; then
+    pass "marked: the Consensus prompt holds the block exactly once"
+  else fail "marked: block once" "found $(grep -c '^## Open Questions are the owner' <<<"$marked") headings"; fi
+  stripped="${marked%%"$block"*}${rest}"
+  [ "$stripped" = "$unmarked" ] && pass "marked: with the block removed, it is the unmarked prompt" ||
+    fail "marked: block removed" "differs"
+  [[ "$marked" == *"$block## Cited artifacts the operator must answer for"* ]] &&
+    pass "marked: the block sits directly before the cited-artifacts section" ||
+    fail "marked: block position" "not before ## Cited artifacts"
+  missing=""
+  for frag in 'Plan default: <what the plan does now>.' '`LOCAL_URL`' '`UAT_POLICY`' 'branch to merge' \
+    'A plain statement or assumption is not a question' 'With nothing to ask, write no bullet' 'answer `keep`'; do
+    [[ "$block" == *"$frag"* ]] || missing="${missing} [$frag]"
+  done
+  [ -z "${missing:-}" ] && pass "rule block names plan default, operator prerequisites, statements, nothing-to-ask" ||
+    fail "rule block wording" "missing${missing}"
+  other_ok=1 bad=""
+  for ph in $CQ_PHASES; do
+    [ "$ph" = Consensus ] && continue
+    [ "$(cq_prompt "$ph")" = "${cq_before[$ph]}" ] || {
+      other_ok=0
+      bad="$bad $ph"
+    }
+  done
+  [ "$other_ok" = 1 ] && pass "marked: every other phase prompt (Specify, Crosscheck's error, …) is unchanged" ||
+    fail "marked: other phases" "changed:$bad"
+
+  # The filter itself: byte for byte outside a marked Consensus.
+  in=$'## Constraints\n- x\n\n\n'
+  out=$(printf '%s' "$in" | planner_consensus_questions_prompt_apply Specify "$INIT" && printf x)
+  [ "${out%x}" = "$in" ] && pass "filter: another phase passes through, trailing newlines kept" ||
+    fail "filter: other phase" "differs"
+  fresh
+  out=$(printf '%s' "$in" | planner_consensus_questions_prompt_apply Consensus "$INIT" && printf x)
+  [ "${out%x}" = "$in" ] && pass "filter: an unmarked Consensus prompt passes through" ||
+    fail "filter: unmarked" "differs"
+  planner_consensus_questions_contract_mark "$INIT"
+  out=$(printf '%s' "$in" | planner_consensus_questions_prompt_apply Consensus "$INIT" && printf x)
+  [ "${out%x}" = "${block}${in}" ] && pass "filter: no cited heading → before ## Constraints, trailing newlines kept" ||
+    fail "filter: Constraints anchor" "got [${out%x}]"
+  in=$'```\n## Constraints\n```\nbody'
+  out=$(printf '%s' "$in" | planner_consensus_questions_prompt_apply Consensus "$INIT" && printf x)
+  [ "${out%x}" = "${in}"$'\n\n'"$(planner_consensus_questions_prompt_rule)" ] &&
+    pass "filter: a fenced heading is no anchor; no anchor → appended" || fail "filter: fence" "got [${out%x}]"
+
+  # A bullet in the rule's own shape types with its plan default.
+  cat >"$CONS" <<'CQ'
+# Consensus
+
+## Open Questions
+
+- Should a blank title be refused on save as well as on publish? Plan default: refuse on publish only.
+
+## Readiness
+ready-for-spec
+CQ
+  planner_consensus_questions_sync "$INIT" >/dev/null 2>&1
+  line=$(planner_consensus_questions_lines "$CONS")
+  [ "$(cut -f3 <<<"$line")" = pending ] && [ "$(cut -f4 <<<"$line")" = "refuse on publish only." ] &&
+    pass "a bullet in the rule's shape types with its plan default" || fail "rule-shaped bullet" "[$line]"
+fi
 
 echo ""
 echo "=== Results: ${PASS} passed, ${FAIL} failed ==="

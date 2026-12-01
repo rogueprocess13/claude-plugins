@@ -69,6 +69,10 @@ _source_if_missing "planner_persona_apply" \
   "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/planner-personas.sh"
 _source_if_missing "planner_panel_prompt_apply" \
   "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/planner-panel.sh"
+# The consensus-questions-v1 marker check (planner-consensus-questions-stop D6).
+# planner-consensus-gate.sh sources only planner-state.sh, so no cycle.
+_source_if_missing "planner_consensus_questions_contract_initiative" \
+  "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/planner-consensus-gate.sh"
 
 # Resolved plugin root, memoized per shell. Empty until first resolution.
 _PLANNER_PROMPT_LIB_ROOT="${_PLANNER_PROMPT_LIB_ROOT:-}"
@@ -1538,6 +1542,74 @@ On failure, write \`fail\` instead of \`done\`.
 AGENT_PROMPT
 }
 
+# planner_consensus_questions_prompt_rule — the static Open Questions rule
+# block (planner-consensus-questions-stop D6). Only a Consensus prompt of an
+# initiative with the consensus-questions-v1 marker gets it
+# (planner_consensus_questions_prompt_apply). The bullets it asks for are the
+# ones planner_consensus_questions_sync types (D2): top-level, one line, a
+# `Plan default:` clause, no `|` or `Answer:`.
+planner_consensus_questions_prompt_rule() {
+  cat <<'RULE'
+## Open Questions are the owner's decisions (consensus-questions-v1)
+
+After this phase, bash turns every top-level bullet under `## Open Questions`
+in consensus.md into a question for the plan's owner. The run stops before
+Crosscheck until each one is answered, so every bullet costs a round trip.
+
+- Write one bullet per question whose answer changes what the tickets build
+  or how the product behaves. Nothing else goes in a bullet.
+- Each bullet is one line, with no sub-bullets, and states the plan default:
+  `- <the question>? Plan default: <what the plan does now>.`
+  The specs already follow that default, so the owner can answer `keep`.
+- An operator prerequisite is not a question: a branch to merge, a service to
+  start, an environment or config value such as `LOCAL_URL` or `UAT_POLICY`.
+  Write it in the spec that needs it, never in Open Questions.
+- A plain statement or assumption is not a question either. Write it where it
+  belongs (Deferred Items, a spec), never in Open Questions.
+- With nothing to ask, write no bullet: put the line `None.` under the heading.
+- Never write `|`, `Answer:`, `CITED_ARTIFACT:` or `TESTDATA_CONFIRM:` in a
+  bullet. Bash adds the answer field and the cited-artifact lines.
+RULE
+}
+
+# planner_consensus_questions_prompt_apply <phase> <INIT> — stdin to stdout.
+# For an initiative with the consensus-questions-v1 marker, the Consensus
+# prompt gets the rule block, then a blank line, directly before its
+# `## Cited artifacts …` heading (else its last `## Constraints` heading, else
+# at the end), fences skipped. Every other prompt, and every prompt of an
+# unmarked initiative, passes through byte for byte; the trailing newlines of
+# the input are kept as they were.
+planner_consensus_questions_prompt_apply() {
+  local phase="$1" init="$2" prompt body tail out
+  prompt=$(cat && printf x)
+  prompt="${prompt%x}"
+  if [ "$phase" != "Consensus" ] || [ -z "$prompt" ] ||
+    ! declare -f planner_consensus_questions_contract_initiative >/dev/null 2>&1 ||
+    ! planner_consensus_questions_contract_initiative "$init" 2>/dev/null; then
+    printf '%s' "$prompt"
+    return 0
+  fi
+  body="${prompt%"${prompt##*[!$'\n']}"}"
+  tail="${prompt#"$body"}"
+  # shellcheck disable=SC2016  # awk program, not shell
+  out=$(printf '%s\n' "$body" | PCQ_BLOCK="$(planner_consensus_questions_prompt_rule)" LC_ALL=C awk '
+    { line[NR] = $0 }
+    /^(```|~~~)/ { fence = !fence; next }
+    fence { next }
+    /^## Cited artifacts / && !cited { cited = NR }
+    /^## Constraints[ \t]*$/ { cons = NR }
+    END {
+      at = cited ? cited : cons
+      for (i = 1; i <= NR; i++) {
+        if (i == at) { print ENVIRON["PCQ_BLOCK"]; print "" }
+        print line[i]
+      }
+      if (!at) { print ""; print ENVIRON["PCQ_BLOCK"] }
+    }
+  ') || return 1
+  printf '%s%s' "$out" "$tail"
+}
+
 # ── Epic Generation (Crosscheck has no prompt — see planner-crosscheck.sh) ──
 
 planner_prompt_epicgen() {
@@ -2588,7 +2660,9 @@ planner_prompt_for_phase() {
   # planner-persona-panel: with PLANNER_PHASE_PERSONAS on, an authoring phase
   # gets its persona block; for an initiative whose review panel ran,
   # Consensus gets the panel section. Otherwise the prompt is printed as built.
-  local _persona=0 _panel=0 _built
+  # planner-consensus-questions-stop D6: for an initiative with the
+  # consensus-questions-v1 marker, Consensus gets the Open Questions rule.
+  local _persona=0 _panel=0 _cq=0 _built
   if declare -f planner_persona_phases_enabled >/dev/null 2>&1 && planner_persona_phases_enabled; then
     _persona=1
   fi
@@ -2596,7 +2670,11 @@ planner_prompt_for_phase() {
     planner_panel_ran "$initiative_id" 2>/dev/null; then
     _panel=1
   fi
-  if [ "$_persona" -eq 1 ] || [ "$_panel" -eq 1 ]; then
+  if [ "$phase" = "Consensus" ] && declare -f planner_consensus_questions_contract_initiative >/dev/null 2>&1 &&
+    planner_consensus_questions_contract_initiative "$initiative_id" 2>/dev/null; then
+    _cq=1
+  fi
+  if [ "$_persona" -eq 1 ] || [ "$_panel" -eq 1 ] || [ "$_cq" -eq 1 ]; then
     _built=$(_planner_prompt_build "$phase" "$initiative_id" "$idea" "$state_dir" && printf x) || return $?
     _built="${_built%x}"
     if [ "$_persona" -eq 1 ]; then
@@ -2605,6 +2683,10 @@ planner_prompt_for_phase() {
     fi
     if [ "$_panel" -eq 1 ]; then
       _built=$(printf '%s' "$_built" | planner_panel_prompt_apply "$phase" "$initiative_id" "$state_dir" && printf x)
+      _built="${_built%x}"
+    fi
+    if [ "$_cq" -eq 1 ]; then
+      _built=$(printf '%s' "$_built" | planner_consensus_questions_prompt_apply "$phase" "$initiative_id" && printf x)
       _built="${_built%x}"
     fi
     printf '%s' "$_built"
