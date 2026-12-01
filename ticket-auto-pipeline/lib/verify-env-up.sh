@@ -32,8 +32,9 @@
 # a git repo under REPOS_ROOT runs ensure_verify_worktree (destructive on
 # reuse; a failure → VERIFY_WORKTREE_FAILED — <svc> @ <branch>, lock
 # released, exit 1). Services: --services, else every REPOS_ROOT/*/ that has
-# a .git (sorted) except the tickets root itself, mirroring env-start.sh's "no specific services →
-# everything" fallback. No repo matched → META|gate-warn|warn|
+# a .git and the ticket branch (sorted) except the tickets root itself; a repo
+# with no ticket branch logs META|verify-worktree-skip|info and is left out
+# (#865). No repo matched → META|gate-warn|warn|
 # VERIFY_WORKTREE_NONE …; always ends with VERIFY|worktree-setup|done|<n>
 # worktree(s) ready for <branch>. With --tickets-root, also warns
 # META|verify-worktree-unwired when R/env-start.sh never reads
@@ -171,17 +172,25 @@ _veu_stop() { # gate-stop-msg stderr-msg
   return 1
 }
 
-# Every repo directory directly under REPOS_ROOT that has a .git, sorted,
-# except the tickets root ($1, else CWD). A tickets root that is its own git
-# repo is a supported layout (issue #763) and holds plans, never a ticket
-# branch: a worktree of it can only fail.
+# Every repo directory directly under REPOS_ROOT that has a .git and the
+# ticket branch ($2, locally or on origin), sorted, except the tickets root
+# ($1, else CWD). A tickets root that is its own git repo is a supported
+# layout (issue #763) and holds plans, never a ticket branch: a worktree of it
+# can only fail. A repo the ticket never touched has no ticket branch either
+# (#865): it is skipped with a META|verify-worktree-skip line, not gate-stopped.
 _veu_all_repos() {
-  local d tickets
+  local d tickets branch="$2"
   tickets=$(cd "${1:-.}" 2>/dev/null && pwd -P) || tickets=""
   for d in "$REPOS_ROOT"/*/; do
     [ -d "${d}.git" ] || continue
     d="${d%/}"
     [ "$(cd "$d" && pwd -P)" != "$tickets" ] || continue
+    git -C "$d" fetch origin "$branch" >/dev/null 2>&1 || true
+    if ! git -C "$d" rev-parse --verify -q "refs/remotes/origin/$branch" >/dev/null &&
+      ! git -C "$d" rev-parse --verify -q "refs/heads/$branch" >/dev/null; then
+      _veu_plog META verify-worktree-skip info "${d##*/}: no branch ${branch} — not touched by this ticket"
+      continue
+    fi
     printf '%s\n' "${d##*/}"
   done | sort | tr '\n' ' ' | sed 's/ $//'
 }
@@ -192,7 +201,7 @@ veu_worktrees() { # tid branch services tickets_root claude_md
     _veu_stop "VERIFY_WORKTREE_FAILED — REPOS_ROOT unresolved" "REPOS_ROOT could not be resolved — see stderr above."
     return 1
   }
-  [ -n "$_verify_services" ] || _verify_services=$(_veu_all_repos "$tickets_root")
+  [ -n "$_verify_services" ] || _verify_services=$(_veu_all_repos "$tickets_root" "$_branch")
   local _wt_count=0 _svc _repo_path _wt
   for _svc in $_verify_services; do
     _repo_path="$REPOS_ROOT/$_svc"
