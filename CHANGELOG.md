@@ -17,6 +17,23 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## ticket-planner 0.71.0 (2026-12-01) — A read-only report of every plan decision and how it was settled
+
+- planner-decisions-report slice B1a. New `lib/planner-decisions-report.sh <INIT>
+  [--md|--json]` lists every decision of an initiative from the records that already
+  exist (Parameters rows, `### O<n>` outcomes, `- Assumption:` rows, Consensus Open
+  Questions, test-data answers and pending `TEST_DATA_IMPLIED` questions, cited
+  artifacts), each with a status (`confirmed`, `sourced`, `defaulted`, `assumed`,
+  `deferred`, `open`), the specs it applies to and where its value came from.
+- It writes nothing: no file, no state-log line, no gate. Untyped Open Questions are
+  typed only in a scratch copy. A legacy initiative (no `specify-parameters-v1`) lists
+  no parameter rows and prints one note. A new command, so no flag; no existing output
+  changes.
+- `planner_specify_decisions_all` (`planner-specify-decisions.sh`) reads the answered
+  and deferred outcome forms from the same awk pass as the scan. The stop describer's
+  `used by` text now comes from `planner_decisions_param_specs`, which also skips
+  synth-marked test-data specs; every halt golden is unchanged.
+
 ## 0.167.0 (2026-12-01) — wiki-maintenance finds ai-context.md files from the tickets root
 
 - GitHub #864. `lib/ai-context-find.sh` (wiki-maintenance Step 2.5a) resolves `--root`

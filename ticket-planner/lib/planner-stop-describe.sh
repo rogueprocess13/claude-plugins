@@ -280,16 +280,13 @@ _planner_stop_param_hint() {
 }
 
 # _planner_stop_param_used_by <INIT> <key> — the spec slugs that name the key
-# in backticks, comma-separated, sorted (INDEX.md is not a spec).
+# in backticks, sorted, joined by ", " for question text. The rule lives in
+# planner_decisions_param_specs (planner-decisions-report.sh), which joins by
+# "," only; INDEX.md and synth-marked test-data specs never count.
 _planner_stop_param_used_by() {
-  local sd f
-  sd="$(planner_initiative_dir "$1")/artifacts/specs"
-  [ -d "$sd" ] || return 0
-  for f in "$sd"/*.md; do
-    [ -f "$f" ] || continue
-    [ "${f##*/}" = "INDEX.md" ] && continue
-    grep -qF -- "\`$2\`" "$f" 2>/dev/null && printf '%s\n' "$(basename "$f" .md)"
-  done | LC_ALL=C sort | paste -sd, - | sed 's/,/, /g'
+  declare -f planner_decisions_param_specs >/dev/null 2>&1 ||
+    source "${_PLANNER_STOP_DESCRIBE_DIR}/planner-decisions-report.sh"
+  planner_decisions_param_specs "$1" "$2" | sed 's/,/, /g'
 }
 
 # _planner_stop_param_previous <INIT> <key> — "<N>\t<value>" for the latest
