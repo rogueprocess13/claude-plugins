@@ -34,6 +34,16 @@
 #                                              Prints nothing for a legacy (non-contract)
 #                                              initiative. rc 0 (also: no proposal),
 #                                              1 cannot read
+#   planner_params_gap_overlap <INIT> [file]   one line per must-ask architecture/
+#                                              appraisal row overlapping an Open Gap:
+#                                              <key>\t<line>\t<family>\t<dimension>\t<clause>\t<matched>
+#                                              (planner-open-gap-overlap; nothing for an
+#                                              unmarked initiative; not wired yet)
+#   _planner_params_gap_overlap_with <INIT> <file> <rc> <reason> <gaps>
+#                                              the same, given the verified-copy result
+#   planner_params_gap_rank                    stdin→stdout, design D11 ranking
+#   planner_params_gap_contract_initiative <INIT>
+#                                              rc 0 when open-gap-overlap-v1 is logged
 #   planner_params_literals <file|->           one line per unit literal:
 #                                              <line>\t<canonical>\t<literal text>
 #   _planner_params_canon <text>               the canonical form of <text> when it
@@ -634,6 +644,215 @@ planner_params_scan() {
     printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$key" "$ln" "$kind" "$name" "$sugg" "$q"
   done <<<"$rows"
   return 0
+}
+
+# ── Open Gaps overlap (planner-open-gap-overlap, design D5/D11) ───────────────
+#
+# Pure: reads proposal.md (or the candidate file) and the gap rows it is
+# given, writes nothing, and nothing calls it yet (slice C3b wires it into
+# planner_params_scan under the `open-gap-overlap-v1` marker). A row overlaps
+# an Open Gap when some clause of an eligible gap shares at least
+# PLANNER_GAP_OVERLAP_MIN distinct significant tokens with the row's Name and
+# Key. Constants, not environment knobs: a tuning change is a reviewed code
+# change, pinned by lib/tests/fixtures/open-gap-overlap/labelled.tsv.
+
+PLANNER_GAP_CONTRACT="open-gap-overlap-v1"
+# Why-dimensions: they say why, not how the system behaves (design D5 step 1).
+PLANNER_GAP_SKIP_DIMENSIONS="objective users_problem success_criteria"
+# Function words plus the vocabulary grill-me's gap prose uses on every row.
+# Checked on the token as written and after the plural fold.
+PLANNER_GAP_STOPWORDS="the and for with from that this these those than then there their them they are was were been being has have had not nor but yet any all its into onto per via etc also only each every other own same such some can may might must shall should would could does did will about between whether which what when where who whom whose how why remain still rule unstated stated specified unspecified confirmed unconfirmed unclear missing partial behaviour behavior value default defined undefined decided undecided"
+PLANNER_GAP_OVERLAP_MIN=2
+PLANNER_GAP_PREFIX_MIN=5
+PLANNER_GAP_OVERLAP_MAX=5
+
+# planner_params_gap_contract_initiative <INIT> — rc 0 when the
+# `open-gap-overlap-v1` marker is in the state log (the marker writer is
+# slice C3a's).
+planner_params_gap_contract_initiative() {
+  local log
+  log=$(planner_state_log "$1" 2>/dev/null) || return 1
+  [ -f "$log" ] || return 1
+  grep -q "^[^|]*|META|contract|start|${PLANNER_GAP_CONTRACT}\$" "$log" 2>/dev/null
+}
+
+# _planner_params_gap_candidates <INIT> [file] — the rows the rule may open:
+# valid, must-ask (kind or keyword), Source family architecture or appraisal
+# (anchor verified or not). One line each, table order:
+# <line>\t<key>\t<family>\t<name>. rc 1 cannot read.
+_planner_params_gap_candidates() {
+  local init="$1" rows line ln key kind name src fam
+  rows=$(planner_params_rows "$init" "${2:-}") || return 1
+  [ -n "$rows" ] || return 0
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    src=$(cut -f7- <<<"$line")
+    case "$src" in
+    architecture:*) fam=architecture ;;
+    appraisal:*) fam=appraisal ;;
+    *) continue ;;
+    esac
+    ln=$(cut -f1 <<<"$line")
+    key=$(cut -f2 <<<"$line")
+    kind=$(cut -f3 <<<"$line")
+    name=$(cut -f4 <<<"$line")
+    if ! _planner_params_in_list "$kind" "$PLANNER_PARAMS_MUST_ASK_KINDS" &&
+      [ -z "$(planner_params_keyword_kind "$name" "$key")" ]; then
+      continue
+    fi
+    printf '%s\t%s\t%s\t%s\n' "$ln" "$key" "$fam" "$name"
+  done <<<"$rows"
+  return 0
+}
+
+# _planner_params_gap_match <gaps> <candidates> — the one awk program: clause
+# split, tokens and matching (design D5 steps 2-6). <gaps> is
+# `<dimension>\t<status>\t<gap>` lines (the Open Gaps reader's shape),
+# <candidates> is _planner_params_gap_candidates' shape. Prints
+# <key>\t<line>\t<family>\t<dimension>\t<clause>\t<matched> per overlapping
+# candidate, candidate order; <matched> is the clause's matching tokens,
+# comma-separated, in clause order.
+_planner_params_gap_match() {
+  # shellcheck disable=SC2016  # awk program, not shell
+  LC_ALL=C _PGO_GAPS="$1" _PGO_ROWS="$2" _PGO_STOP="$PLANNER_GAP_STOPWORDS" \
+    _PGO_SKIP="$PLANNER_GAP_SKIP_DIMENSIONS" _PGO_MIN="$PLANNER_GAP_OVERLAP_MIN" \
+    _PGO_PREFIX="$PLANNER_GAP_PREFIX_MIN" _planner_params_awk '
+    function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
+    # Distinct tokens of s into T[1..n], in order; returns n.
+    function tokens(s, T,   W, n, m, i, w, raw, seen) {
+      s = tolower(s)
+      gsub(/[^a-z0-9]+/, " ", s)
+      n = split(s, W, " ")
+      m = 0
+      for (i = 1; i <= n; i++) {
+        raw = W[i]
+        if (length(raw) < 3 || raw ~ /^[0-9]+$/ || (raw in STOP)) continue
+        w = raw
+        if (length(w) > 4 && substr(w, length(w)) == "s") w = substr(w, 1, length(w) - 1)
+        if ((w in STOP) || (w in seen)) continue
+        seen[w] = 1
+        T[++m] = w
+      }
+      return m
+    }
+    function tmatch(a, b,   s, l) {
+      if (a == b) return 1
+      if (length(a) < length(b)) { s = a; l = b } else { s = b; l = a }
+      return length(s) >= PMIN && substr(l, 1, length(s)) == s
+    }
+    # Clauses of g into C[1..n]: split at ; : ( ) and a . before a blank or the end.
+    function clauses(g, C,   n, i, c, cur, nx) {
+      n = 0; cur = ""
+      for (i = 1; i <= length(g); i++) {
+        c = substr(g, i, 1)
+        nx = substr(g, i + 1, 1)
+        if (c == ";" || c == ":" || c == "(" || c == ")" || (c == "." && (nx == "" || nx == " " || nx == "\t"))) {
+          C[++n] = cur; cur = ""
+        } else cur = cur c
+      }
+      C[++n] = cur
+      return n
+    }
+    BEGIN {
+      PMIN = ENVIRON["_PGO_PREFIX"] + 0
+      MIN = ENVIRON["_PGO_MIN"] + 0
+      k = split(ENVIRON["_PGO_STOP"], A, " "); for (i = 1; i <= k; i++) STOP[A[i]] = 1
+      k = split(ENVIRON["_PGO_SKIP"], A, " "); for (i = 1; i <= k; i++) SKIP[A[i]] = 1
+      nc = 0
+      ng = split(ENVIRON["_PGO_GAPS"], GL, "\n")
+      for (g = 1; g <= ng; g++) {
+        line = GL[g]; sub(/\r$/, "", line)
+        t = index(line, "\t"); if (!t) continue
+        dim = substr(line, 1, t - 1); rest = substr(line, t + 1)
+        t = index(rest, "\t"); if (!t) continue
+        gap = substr(rest, t + 1)
+        if (dim == "" || (dim in SKIP)) continue
+        gsub(/`/, "", gap); gsub(/\t/, " ", gap)
+        n = clauses(gap, CL)
+        for (j = 1; j <= n; j++) {
+          c = trim(CL[j])
+          split("", T)
+          m = tokens(c, T)
+          if (m == 0) continue
+          nc++; CDIM[nc] = dim; CTXT[nc] = c; CN[nc] = m
+          for (x = 1; x <= m; x++) CT[nc, x] = T[x]
+        }
+      }
+      nr = split(ENVIRON["_PGO_ROWS"], RL, "\n")
+      for (r = 1; r <= nr; r++) {
+        k = split(RL[r], F, "\t")
+        if (k < 4) continue
+        split("", RT)
+        rn = tokens(F[4] " " F[2], RT)
+        best = 0; bi = 0; bm = ""
+        for (c = 1; c <= nc; c++) {
+          cnt = 0; mt = ""
+          for (x = 1; x <= CN[c]; x++) {
+            for (y = 1; y <= rn; y++) if (tmatch(CT[c, x], RT[y])) break
+            if (y <= rn) { cnt++; mt = mt (mt == "" ? "" : ",") CT[c, x] }
+          }
+          if (cnt > best) { best = cnt; bi = c; bm = mt }
+        }
+        if (best >= MIN) printf "%s\t%s\t%s\t%s\t%s\t%s\n", F[2], F[1], F[3], CDIM[bi], CTXT[bi], bm
+      }
+    }'
+}
+
+# _planner_params_gap_overlap_with <INIT> <file> <rc> <reason> <gaps> — the
+# overlap given the verified-copy result (design D4: one seal verify per scan,
+# its result passed in). <file> empty = artifacts/proposal.md; <gaps> is the
+# Open Gaps reader's output for the verified copy, read only when rc is 0.
+#   rc 2 (no intent), rc 1 `unresolved`  → nothing
+#   rc 1, any other reason               → every candidate, dimension
+#                                          `(unverified)`, clause and matched empty
+#   rc 0                                 → the D5 judgement
+# Never checks the marker (the caller did). rc 1 when the file cannot be read.
+_planner_params_gap_overlap_with() {
+  local init="$1" file="${2:-}" vrc="$3" reason="${4:-}" gaps="${5:-}" cands
+  case "$vrc" in
+  2) return 0 ;;
+  1) [ "$reason" != unresolved ] || return 0 ;;
+  0) [ -n "$gaps" ] || return 0 ;;
+  *) return 1 ;;
+  esac
+  cands=$(_planner_params_gap_candidates "$init" "$file") || return 1
+  [ -n "$cands" ] || return 0
+  if [ "$vrc" = 1 ]; then
+    printf '%s\n' "$cands" | _planner_params_awk -F'\t' -v OFS='\t' '{ print $2, $1, $3, "(unverified)", "", "" }'
+    return 0
+  fi
+  _planner_params_gap_match "$gaps" "$cands"
+}
+
+# planner_params_gap_overlap <INIT> [file] — the design D5 lines for a marked
+# initiative; rc 0 and no output when unmarked. The verified copy and its Open
+# Gaps come from planner-intent-gate.sh (planner_intent_verified_copy,
+# planner_intent_open_gaps) when the caller has loaded them; without them the
+# rule is skipped as `unresolved`. Slice C3 joins the two.
+planner_params_gap_overlap() {
+  local init="$1" file="${2:-}" reason="" vrc=0 gaps="" idir
+  planner_params_gap_contract_initiative "$init" || return 0
+  if declare -F planner_intent_verified_copy >/dev/null &&
+    declare -F planner_intent_open_gaps >/dev/null; then
+    reason=$(planner_intent_verified_copy "$init") || vrc=$?
+    if [ "$vrc" = 0 ]; then
+      idir=$(planner_initiative_dir "$init") || return 1
+      gaps=$(planner_intent_open_gaps "${idir}/artifacts/intent.md") || gaps=""
+    fi
+  else
+    vrc=1
+    reason=unresolved
+  fi
+  _planner_params_gap_overlap_with "$init" "$file" "$vrc" "$reason" "$gaps"
+}
+
+# planner_params_gap_rank — the design D11 ranking, stdin to stdout: overlap
+# lines by matched-token count, highest first, then table order (the line
+# column); fallback lines have no matched tokens, so they keep table order.
+planner_params_gap_rank() {
+  LC_ALL=C _planner_params_awk -F'\t' -v OFS='\t' '
+    NF >= 2 { n = ($6 == "") ? 0 : split($6, M, ","); print n, $2 + 0, NR, $0 }
+  ' | sort -t "$(printf '\t')" -k1,1nr -k2,2n -k3,3n | cut -f4-
 }
 
 # ── Rendering and substitution ────────────────────────────────────────────────

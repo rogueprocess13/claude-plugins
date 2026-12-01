@@ -1,0 +1,7 @@
+{"profile":"product-idea","subject":"Conduit-lite","round":1,"readiness":82,"recommendation":"ready",
+ "critical_missing":"","flags":"","question_count":0,"scored_at":"2026-12-01T00:00:00Z",
+ "dimensions":[
+  {"dimension":"objective","label":"Objective","weight":50,"status":"present","contribution":50},
+  {"dimension":"users_problem","label":"Users and problem","weight":20,"status":"partial","contribution":10},
+  {"dimension":"edge_cases","label":"Edge cases","weight":30,"status":"partial","contribution":15}],
+ "questions":[]}

@@ -1,0 +1,6 @@
+{"round":1,
+ "dimensions":[
+  {"id":"objective","status":"present","evidence":"A Conduit-lite slice: sign-up, sign-in, articles with slugs, a paged article list."},
+  {"id":"users_problem","status":"partial","evidence":"Readers and authors of a small blog.","gap":"How these users read or publish today, and any evidence the problem is real, are not stated."},
+  {"id":"edge_cases","status":"partial","evidence":"Missing or empty title is 422 can't be blank.","gap":"Not stated: what the frontend shows the user when an API call fails (422 on sign-up or editor, 401 on sign-in, 404 on an article page) and what state is left (form contents, stored token); behaviour for invalid or negative limit/offset; a title that slugifies to an empty string; an expired token stored in localStorage."}],
+ "resolved":[]}

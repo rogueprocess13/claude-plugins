@@ -17,6 +17,21 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## ticket-planner 0.73.0 (2026-12-01) — Open Gaps overlap rule (pure function, not wired yet)
+
+- planner-open-gap-overlap slice C2. `planner_params_gap_overlap <INIT> [file]`
+  (`lib/planner-specify-params.sh`) says which must-ask `## Parameters` rows with an
+  `architecture:` or `appraisal:` Source overlap a sealed intent's Open Gap: some
+  clause of the gap shares at least 2 significant words with the row's Name and Key.
+  `planner_params_gap_rank` orders them by matched words, then table order.
+- Nothing calls it yet, so every output is unchanged. It prints nothing without the
+  `open-gap-overlap-v1` marker, which nothing writes yet (slice C3a), and the Open Gaps
+  reader is slice C1's.
+- Tests pin every overlap scenario, a labelled set of 29 synthetic cases (13 true
+  positives, 5 known false positives, 4 known false-negative classes, 7 true
+  negatives) and a recall fixture with the two real rows the rule is meant to catch,
+  using a sealed intent built by grill-me's own render and seal.
+
 ## 0.167.0 (2026-12-01) — wiki-maintenance finds ai-context.md files from the tickets root
 
 - GitHub #864. `lib/ai-context-find.sh` (wiki-maintenance Step 2.5a) resolves `--root`
