@@ -17,6 +17,23 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## ticket-planner 0.74.0 (2026-12-01) — Initiative review lib: bash derives brief-coverage findings and checks quotes (not wired yet)
+
+- planner-initiative-review slice S1. New `ticket-planner/lib/planner-initiative-review.sh`:
+  a bash + jq port of the offline `derive_gaps.py`. From a checklist-A coverage matrix it
+  drops rows whose brief quote is not in the brief, counts coverage only inside a `- [ ]`
+  line or an `## Out of Scope` section of the named ticket, takes the worse of the agent's
+  and the derived status, and turns NONE/PARTIAL rows into `uncovered`/`partial` findings,
+  then merges findings that quote the same brief line. Checklist-B findings are kept only
+  when every quote is, after whitespace normalisation, in its source (no quote = dropped).
+- Shadow hooks for the draft readiness gate (`_enabled`, `_due`, `_next`, `_apply`,
+  `_report`; flag `PLANNER_INITIATIVE_REVIEW`, `off` default, `shadow`) are in the lib but
+  nothing sources it yet: no behaviour change. The gate hook, the two agents and the
+  features entry come in slices S2 and S3.
+- Tests: `lib/tests/test-planner-initiative-review.sh` with synthetic fixtures; the port's
+  output equals `derive_gaps.py`'s on the fixture and, by hand, on the 8 offline round-2
+  matrices.
+
 ## ticket-planner 0.73.0 (2026-12-01) — Open Gaps overlap rule (pure function, not wired yet)
 
 - planner-open-gap-overlap slice C2. `planner_params_gap_overlap <INIT> [file]`

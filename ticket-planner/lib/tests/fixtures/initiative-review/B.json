@@ -1,0 +1,17 @@
+[
+  {"id": "B1", "checklist": "B", "area": "error-handling", "kind": "gap", "severity": "high", "tickets": ["DRAFT-api"],
+   "quotes": [{"source": "brief", "text": "A missing title returns 422 with the   message `title can't be blank`."},
+              {"source": "DRAFT-api", "text": "A missing title returns 422 with the message\n`title can't be blank`."}],
+   "problem": "Whitespace differs from the source; still verbatim after normalisation.", "proposed_owner": "DRAFT-api"},
+  {"id": "B2", "checklist": "B", "area": "conflicting-acs", "kind": "conflict", "severity": "medium", "tickets": ["DRAFT-web"],
+   "quotes": [{"source": "DRAFT-web", "text": "The page lists all note titles."}],
+   "problem": "Paraphrased quote.", "proposed_owner": "DRAFT-web"},
+  {"id": "B3", "checklist": "B", "area": "dependency", "kind": "unowned", "severity": "low", "tickets": ["DRAFT-api"],
+   "quotes": [], "problem": "No quote at all.", "proposed_owner": "DRAFT-api"},
+  {"id": "B4", "checklist": "B", "area": "helper-ownership", "kind": "unowned", "severity": "medium", "tickets": ["DRAFT-zzz"],
+   "quotes": [{"source": "DRAFT-zzz", "text": "The notes helper is shared with the page."}],
+   "problem": "Unknown source ticket.", "proposed_owner": "DRAFT-api"},
+  {"id": "B5", "checklist": "B", "area": "helper-ownership", "kind": "unowned", "severity": "medium", "tickets": ["DRAFT-api", "DRAFT-web"],
+   "quotes": [{"source": "DRAFT-api", "text": "The notes helper is shared with the page."}, {"source": "DRAFT-web", "text": "The notes page shows the title of each note."}],
+   "problem": "Neither ticket owns the shared helper.", "proposed_owner": "DRAFT-api"}
+]
