@@ -18,6 +18,10 @@
 #   planner_specify_decisions_scan <INIT>    one line per decision, in file
 #                                            order: O<n>\t<hash8>\t<line_no>\t<question>
 #                                            rc 0 (also: no proposal), 1 cannot read
+#   planner_specify_decisions_all <INIT>     every decision in any form (marker,
+#                                            answered, deferred), file order:
+#                                            O<n>\t<form>\t<line_no>\t<text>\t<title>
+#                                            rc 0 (also: no proposal), 1 cannot read
 #   planner_specify_decisions_open <INIT>    same output and rc (every decision
 #                                            the scan takes is open)
 #   planner_specify_decisions_stray <INIT>   tripwire: <line_no>\t<reason> for every
@@ -90,6 +94,11 @@ _planner_specify_proposal() {
 # _planner_specify_awk <file> — the one scan pass. Prints
 #   T<TAB>O<n><TAB><line_no><TAB><question>   for a taken decision
 #   S<TAB><line_no><TAB><reason>               for a tripwire line
+#   H<TAB>O<n><TAB><title>                     for each first `### O<n>` heading
+#   A<TAB>O<n><TAB><line_no><TAB><form><TAB><text>
+#                                              for an answered or deferred line
+# The scan reads only T, the tripwire only S; H and A feed
+# planner_specify_decisions_all.
 _planner_specify_awk() {
   # shellcheck disable=SC2016  # awk program, not shell
   LC_ALL=C _PSD_TOKEN="$PLANNER_SPECIFY_MARKER" awk '
@@ -134,13 +143,40 @@ _planner_specify_awk() {
         if (match(s, /[ \t]/)) id = substr(s, 1, RSTART - 1)
         if (id ~ /^O[1-9][0-9]?[0-9]?$/) {
           if (id in seen) sub_state = "dup"
-          else { seen[id] = 1; sub_state = "ok"; cur = id; taken = 0 }
+          else {
+            seen[id] = 1; sub_state = "ok"; cur = id; taken = 0; formed = 0
+            # The heading text after the id, for planner_specify_decisions_all.
+            ht = substr(s, length(id) + 1)
+            gsub(/\t/, " ", ht)
+            ht = ltrim(ht)
+            n = split("\342\200\224 \342\200\223 -- - :", seps, " ")
+            for (i = 1; i <= n; i++) {
+              if (index(ht, seps[i]) == 1) { ht = substr(ht, length(seps[i]) + 1); break }
+            }
+            print "H\t" id "\t" rtrim(ltrim(ht))
+          }
         } else {
           sub_state = "bad"
         }
         # A heading line is never a marker; a token in it is prose.
         if (index(line, tok)) print "S\t" NR "\tprose"
         next
+      }
+
+      # The answered and deferred forms intake renders (they never hold the
+      # token), for planner_specify_decisions_all: the first one of a
+      # subsection, as A<TAB>O<n><TAB><line_no><TAB><form><TAB><text>.
+      if (in_sec && sub_state == "ok" && !formed && index(line, "**Outcome:**") == 1) {
+        r = ltrim(substr(line, 13))
+        f = ""
+        if (index(r, "Human decision (verbatim, round ") == 1) f = "answered"
+        else if (index(r, "Deferred decision:") == 1) { f = "deferred"; r = ltrim(substr(r, 19)) }
+        if (f != "") {
+          formed = 1
+          gsub(/\t/, " ", r)
+          print "A\t" cur "\t" NR "\t" f "\t" rtrim(r)
+          next
+        }
       }
 
       if (!index(line, tok)) next
@@ -211,6 +247,35 @@ planner_specify_decisions_scan() {
     h=$(printf '%s\n%s' "$oid" "$q" | _planner_specify_sha256 | cut -c1-8)
     printf '%s\t%s\t%s\t%s\n' "$oid" "$h" "$lno" "$q"
   done <<<"$raw"
+  return 0
+}
+
+# planner_specify_decisions_all <INIT> — every decision of `## Business
+# Outcomes` in any of its three forms, one per outcome, in file order:
+#   O<n>\t<form>\t<line_no>\t<text>\t<title>
+# form `marker` (text: the question exactly as the scan prints it, empty when
+# none was written), `answered` (text: the Outcome line after `**Outcome:**`,
+# `Human decision (verbatim, round N, role): "…"`) or `deferred` (text: the
+# question after `Deferred decision:`). title is the `### O<n>` heading text
+# after the id, possibly empty. Same awk pass as the scan, so the two never
+# disagree on which line is outcome O<n>; a marker in a subsection wins over
+# an answered or deferred line there (the gate still sees it as open).
+# Read with `cut`/`awk -F'\t'` (text and title may be empty).
+# rc 0 (also: no proposal), 1 cannot read.
+planner_specify_decisions_all() {
+  local init="$1" p rc=0 raw
+  p=$(_planner_specify_proposal "$init") || rc=$?
+  [ "$rc" -eq 2 ] && return 0
+  [ "$rc" -eq 0 ] || return 1
+  raw=$(_planner_specify_awk "$p") || return 1
+  # Records arrive in line order (H before its subsection's T/A), so one pass
+  # keeps file order: a T replaces an A already printed for the same outcome.
+  # shellcheck disable=SC2016  # awk program, not shell
+  printf '%s\n' "$raw" | LC_ALL=C awk -F'\t' '
+    $1 == "H" { title[$2] = $3; next }
+    $1 == "T" { if (!($2 in pos)) pos[$2] = ++n; rec[pos[$2]] = $2 "\tmarker\t" $3 "\t" $4 "\t" title[$2]; next }
+    $1 == "A" { if (!($2 in pos)) { pos[$2] = ++n; rec[n] = $2 "\t" $4 "\t" $3 "\t" $5 "\t" title[$2] }; next }
+    END { for (i = 1; i <= n; i++) print rec[i] }'
   return 0
 }
 
