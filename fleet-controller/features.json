@@ -806,6 +806,18 @@
       "recommend": "situational",
       "why": "Measures the initiative reviewers on real runs before any of their findings can block. Offline they found 4 of 4 core brief losses and 6 of 8 cross-ticket cases. Turn on only for evidence runs after the decisions report and open-gap overlap changes land.",
       "docs": "ticket-planner/CLAUDE.md"
+    },
+    {
+      "name": "PLANNER_OPEN_GAP_OVERLAP",
+      "plugin": "ticket-planner",
+      "default": "false",
+      "on_value": "true",
+      "category": "feature",
+      "summary": "An initiative whose Specify is first dispatched with this on records the open-gap-overlap-v1 marker. Under it, a later release asks a must-ask Parameters row Specify settled from its own notes when the sealed intent left that point open (at most 5 per stop). The marker is written now; nothing reads it yet.",
+      "requires": [],
+      "recommend": "situational",
+      "why": "Specify can fill a value the owner never decided, quoting its own architecture or appraisal notes; the intent's Open Gaps say the owner left it open. Offline, about 1 in 7 flagged rows looked wrong and no run flagged more than 6. Read once, at the first Specify dispatch, so an initiative already past it never changes. Turn on for evidence runs; the default flips only on that evidence.",
+      "docs": "ticket-planner/docs/ticket-planner.md"
     }
   ]
 }
