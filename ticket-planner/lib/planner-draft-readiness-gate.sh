@@ -62,6 +62,10 @@ if ! declare -f planner_draft_readiness_loop_close >/dev/null 2>&1; then
   # shellcheck source=planner-draft-readiness-loop.sh
   source "${_PLANNER_DRAFT_GATE_LIB_DIR}/planner-draft-readiness-loop.sh"
 fi
+if ! declare -f planner_initiative_review_due >/dev/null 2>&1; then
+  # shellcheck source=planner-initiative-review.sh
+  source "${_PLANNER_DRAFT_GATE_LIB_DIR}/planner-initiative-review.sh"
+fi
 
 PLANNER_DRAFT_AGENT_TYPE="ticket-auto-pipeline:dor-semantic-agent"
 # Agent attempts per draft and body hash before its verdict is `unavailable`
@@ -363,6 +367,14 @@ planner_draft_readiness_next() {
     fi
     emitted=$((emitted + 1))
   done <<<"$refresh"
+  # Initiative review (planner-initiative-review D4, PLANNER_INITIATIVE_REVIEW=
+  # shadow): two spawns in the gate run's first list, counted in the budget.
+  if [ ! -f "${root}/halt" ] && planner_initiative_review_due "$init"; then
+    local _pir
+    _pir=$(planner_initiative_review_next "$init") || return 1
+    out+="${_pir}"$'\n'
+    emitted=$((emitted + $(grep -c . <<<"$_pir")))
+  fi
   if [ -n "$out" ] && ! _pdl_budget_ok "$init" "$emitted"; then
     out=""
   elif [ -n "$out" ]; then
@@ -496,6 +508,7 @@ planner_draft_readiness_apply() {
   }
   [ -n "$refresh" ] || refresh=$(planner_draft_readiness_refresh "$init") || return 1
   local -A failed=() fspawned=()
+  planner_initiative_review_apply "$init" >&2 || true
   if [ -f "${root}/.pending" ]; then
     while IFS=$'\t' read -r slug kind type pf rf; do
       [ -n "$slug" ] || continue
@@ -719,6 +732,7 @@ planner_draft_readiness_report() {
     planner_draft_readiness_history_report "$init"
     planner_draft_readiness_security_report "$init"
     planner_draft_readiness_missed_report "$init"
+    planner_initiative_review_report "$init"
     echo "Artifacts:  ${state_dir}/artifacts/draft-readiness/"
     return 0
     ;;
@@ -761,6 +775,7 @@ planner_draft_readiness_report() {
   planner_draft_readiness_history_report "$init"
   planner_draft_readiness_security_report "$init"
   planner_draft_readiness_missed_report "$init"
+  planner_initiative_review_report "$init"
   echo "Edit artifacts/specs/<slug>.md, then: /ticket-planner resume ${init}"
   echo "A draft pass does not guarantee Refinement passes; Refinement re-checks the real ticket bodies."
   echo "Accept as is: /ticket-planner resume ${init} --accept DRAFT_NOT_READY:\"<reason>\""

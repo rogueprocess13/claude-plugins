@@ -1602,6 +1602,7 @@ Read each time the gate or Refinement runs, not persisted at argument parsing.
 | `PLANNER_DRAFT_SPAWN_BUDGET` | 8 × spec count | Draft-stage agent spawns (scan, audit, revise, retries) before the gate halts with `DRAFT_NOT_READY` / `SPAWN_BUDGET` |
 | `PLANNER_DRAFT_DEMOTE_CEILING` | 0.5 | Share of specs ending with a `reverted`/`failed` demotion above which the gate halts with `DEMOTE_CEILING` |
 | `PLANNER_DRAFT_EXTEND_MAX_WORDS` | 25 | Words a revision may append to an existing criterion |
+| `PLANNER_INITIATIVE_REVIEW` | off | `shadow` adds two initiative-level review spawns (checklist A: brief coverage, checklist B: cross-ticket gaps; `ticket-planner:initiative-review-{a,b}-agent`) to the first spawn list of each gate run, counted in `PLANNER_DRAFT_SPAWN_BUDGET`. Bash derives and quote-checks their findings into `artifacts/draft-readiness/_initiative/findings.json` and one `META\|initiative-review` line; the reports list them as advisory. Shadow never routes a finding to revise, changes a verdict or halts. Any other value warns and reads as `off` (planner-initiative-review) |
 | `PLANNER_DRAFT_VERDICT_IMPORT` | true | `false` turns the Refinement carry-over off, so Refinement takes an independent semantic sample (two spawns per ticket) |
 
 ## Determinism Boundary

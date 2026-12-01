@@ -1,0 +1,2 @@
+a-schema	scan	ticket-auto-pipeline:dor-semantic-agent	@ROOT@/repos/.ticket-auto/initiatives/INIT-DRG/artifacts/draft-readiness/a-schema/scan-prompt.txt	@ROOT@/repos/.ticket-auto/initiatives/INIT-DRG/artifacts/draft-readiness/a-schema/scan-result.txt
+b-api	scan	ticket-auto-pipeline:dor-semantic-agent	@ROOT@/repos/.ticket-auto/initiatives/INIT-DRG/artifacts/draft-readiness/b-api/scan-prompt.txt	@ROOT@/repos/.ticket-auto/initiatives/INIT-DRG/artifacts/draft-readiness/b-api/scan-result.txt
