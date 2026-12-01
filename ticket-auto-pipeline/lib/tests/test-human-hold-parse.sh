@@ -601,6 +601,31 @@ test_v2_accepts_consensus_question_reasons() {
   return $rc
 }
 
+test_v2_accepts_planner_harness_and_draft_reasons() {
+  # GitHub #874: the planner's stop describer prints these three, and the v2
+  # enum lacked them, so a caller validating the block rejected the stop.
+  _setup
+  local r rc=0
+  for r in DRAFT_NOT_READY DRAFT_HARNESS_ERROR REFINEMENT_HARNESS_ERROR; do
+    _v2_block | sed "s/^REASON: .*/REASON: ${r}/" | _write_ret ret.txt
+    _parse PLANNER ret.txt
+    if ! { [ "$_RC" -eq 0 ] && [ "$(_json .reason)" = "$r" ]; }; then
+      echo "    rejected v2 reason: ${r}" >&2
+      rc=1
+    fi
+    printf '%s\n' '=== HUMAN_HOLD ===' 'SCHEMA_VERSION: 1' 'PHASE: APPRAISE' \
+      "REASON: ${r}" 'BLOCKS: notes.md' 'QUESTION_1: which role?' \
+      '=== END HUMAN_HOLD ===' | _write_ret ret.txt
+    _parse APPRAISE ret.txt
+    if ! { [ "$_RC" -eq 1 ] && [[ "$(_json .parse_error)" == *"REASON '${r}' is not in the enum"* ]]; }; then
+      echo "    v1 block accepted v2 reason: ${r}" >&2
+      rc=1
+    fi
+  done
+  _teardown
+  return $rc
+}
+
 test_v2_rejects_malformed_consensus_question_binding() {
   _setup
   local b rc=0
