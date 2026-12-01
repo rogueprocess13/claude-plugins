@@ -492,6 +492,132 @@ else
   fail "SKILL.md base-branch wiring" "flag or persist call missing"
 fi
 
+# ── Test 10: the open-gap-overlap marker is read once, at the first Specify ────
+#
+# planner-open-gap-overlap C3a. PLANNER_OPEN_GAP_OVERLAP is read only by
+# _planner_dispatch_contract_mark at the first Specify dispatch, which writes
+# META|contract|start|open-gap-overlap-v1 after the four existing Specify
+# markers. Each dispatch runs in its own process, so the flag is set (or not)
+# on that process alone. Nothing reads the marker yet (C3b wires the scan).
+
+echo "--- Test 10: open-gap-overlap marker ---"
+
+# gap_pre <init> [VAR=value...] — planner_dispatch_gate pre Specify in a fresh
+# process with only the given variables added. Sets RC, OUT.
+gap_pre() {
+  local init="$1"
+  shift
+  RC=0
+  OUT=$(env -i HOME="$HOME" PATH="$PATH" REPOS_ROOT="$REPOS_ROOT" LIB_DIR="$LIB_DIR" "$@" \
+    bash -c 'set -euo pipefail
+      source "${LIB_DIR}/planner-state.sh"; source "${LIB_DIR}/planner-router.sh"
+      planner_dispatch_gate pre "$1" Specify "$(planner_initiative_dir "$1")"' _ "$init" 2>&1 </dev/null) || RC=$?
+}
+_gap_log() { printf '%s/.ticket-auto/initiatives/%s/state.log' "$REPOS_ROOT" "$1"; }
+_gap_marks() { grep -c '|META|contract|start|open-gap-overlap-v1$' "$(_gap_log "$1")" || true; }
+# _gap_contracts <init> — the Specify-time META|contract values in log order,
+# comma-joined (test-data-source-v1 is planner_state_init's, left out).
+_gap_contracts() {
+  awk -F'|' '$2 == "META" && $3 == "contract" && $4 == "start" && $5 != "test-data-source-v1" {
+    v = v (v == "" ? "" : ",") $5 } END { print v }' "$(_gap_log "$1")"
+}
+
+in_new_process 'planner_state_init INIT-GAP-ON "an idea" >/dev/null'
+gap_pre INIT-GAP-ON PLANNER_OPEN_GAP_OVERLAP=true
+on_contracts=$(_gap_contracts INIT-GAP-ON)
+if [ "$RC" = 0 ] && [ "$(_gap_marks INIT-GAP-ON)" = 1 ] &&
+  [ "${on_contracts##*,}" = "open-gap-overlap-v1" ] && [ "${on_contracts%%,*}" = "specify-parameters-v1" ]; then
+  pass "flag true: the first Specify dispatch writes open-gap-overlap-v1 once, after the Specify markers"
+else
+  fail "flag true writes the marker last" "rc=$RC contracts=${on_contracts} out='${OUT}'"
+fi
+gap_pre INIT-GAP-ON PLANNER_OPEN_GAP_OVERLAP=true
+if [ "$RC" = 0 ] && [ "$(_gap_marks INIT-GAP-ON)" = 1 ]; then
+  pass "flag true: a re-dispatch of Specify writes no second marker"
+else
+  fail "re-dispatch is idempotent" "rc=$RC marks=$(_gap_marks INIT-GAP-ON)"
+fi
+
+in_new_process 'planner_state_init INIT-GAP-OFF "an idea" >/dev/null'
+gap_pre INIT-GAP-OFF
+off_contracts=$(_gap_contracts INIT-GAP-OFF)
+if [ "$RC" = 0 ] && [ "$(_gap_marks INIT-GAP-OFF)" = 0 ] && [ -z "$OUT" ]; then
+  pass "flag unset: no open-gap-overlap-v1 line"
+else
+  fail "flag unset writes nothing" "rc=$RC marks=$(_gap_marks INIT-GAP-OFF) out='${OUT}'"
+fi
+if [ -n "$off_contracts" ] && [ "$off_contracts" = "${on_contracts%,open-gap-overlap-v1}" ]; then
+  pass "flag unset: the other Specify markers are the same as with the flag on"
+else
+  fail "flag unset leaves the other markers alone" "off=${off_contracts} on=${on_contracts}"
+fi
+
+for v in TRUE 1 yes; do
+  in_new_process "planner_state_init INIT-GAP-V${v} \"an idea\" >/dev/null"
+  gap_pre "INIT-GAP-V${v}" PLANNER_OPEN_GAP_OVERLAP="$v"
+  if [ "$RC" = 0 ] && [ "$(_gap_marks "INIT-GAP-V${v}")" = 0 ]; then
+    pass "flag '${v}' (not exactly true): no marker"
+  else
+    fail "only the exact value true marks" "value=${v} rc=$RC marks=$(_gap_marks "INIT-GAP-V${v}")"
+  fi
+done
+
+# Specify finished without the marker; the flag turned on afterwards.
+in_new_process 'planner_state_init INIT-GAP-LATE "an idea" >/dev/null'
+gap_pre INIT-GAP-LATE
+in_new_process 'planner_state_write INIT-GAP-LATE Specify run done fixture >/dev/null'
+gap_pre INIT-GAP-LATE PLANNER_OPEN_GAP_OVERLAP=true
+if [ "$RC" = 0 ] && [ "$(_gap_marks INIT-GAP-LATE)" = 0 ]; then
+  pass "flag set after Specify finished: no marker"
+else
+  fail "late flag writes nothing" "rc=$RC marks=$(_gap_marks INIT-GAP-LATE)"
+fi
+
+# Specs already on disk (a crashed Specify): not a first dispatch either.
+in_new_process 'planner_state_init INIT-GAP-SPECS "an idea" >/dev/null'
+mkdir -p "${REPOS_ROOT}/.ticket-auto/initiatives/INIT-GAP-SPECS/artifacts/specs"
+printf '# a\n' >"${REPOS_ROOT}/.ticket-auto/initiatives/INIT-GAP-SPECS/artifacts/specs/a.md"
+gap_pre INIT-GAP-SPECS PLANNER_OPEN_GAP_OVERLAP=true
+if [ "$RC" = 0 ] && [ "$(_gap_marks INIT-GAP-SPECS)" = 0 ]; then
+  pass "flag true with specs already written: no marker"
+else
+  fail "specs on disk block the marker" "rc=$RC marks=$(_gap_marks INIT-GAP-SPECS)"
+fi
+
+# Another phase never writes it.
+in_new_process 'planner_state_init INIT-GAP-ARCH "an idea" >/dev/null'
+RC=0
+OUT=$(env -i HOME="$HOME" PATH="$PATH" REPOS_ROOT="$REPOS_ROOT" LIB_DIR="$LIB_DIR" PLANNER_OPEN_GAP_OVERLAP=true \
+  bash -c 'source "${LIB_DIR}/planner-state.sh"; source "${LIB_DIR}/planner-router.sh"
+    _planner_dispatch_contract_mark INIT-GAP-ARCH Architecture' 2>&1 </dev/null) || RC=$?
+if [ "$RC" = 0 ] && [ "$(_gap_marks INIT-GAP-ARCH)" = 0 ]; then
+  pass "flag true at another phase: no marker"
+else
+  fail "other phases write nothing" "rc=$RC marks=$(_gap_marks INIT-GAP-ARCH)"
+fi
+
+# A failed mark stops the dispatch, and the error names the contract.
+in_new_process 'planner_state_init INIT-GAP-ERR "an idea" >/dev/null'
+RC=0
+ERR=$(env -i HOME="$HOME" PATH="$PATH" REPOS_ROOT="$REPOS_ROOT" LIB_DIR="$LIB_DIR" PLANNER_OPEN_GAP_OVERLAP=true \
+  bash -c 'source "${LIB_DIR}/planner-state.sh"; source "${LIB_DIR}/planner-router.sh"
+    source "${LIB_DIR}/planner-specify-params.sh"
+    planner_params_gap_contract_mark() { return 1; }
+    planner_dispatch_gate pre INIT-GAP-ERR Specify "$(planner_initiative_dir INIT-GAP-ERR)"' 2>&1 >/dev/null </dev/null) || RC=$?
+if [ "$RC" = 1 ] && grep -qF "open-gap-overlap" <<<"$ERR"; then
+  pass "a failed open-gap-overlap mark: rc 1, the error names the contract"
+else
+  fail "failed gap mark" "rc=$RC err='${ERR}'"
+fi
+
+# The flag is read in one place only (never by the scan or the gate).
+hits=$(grep -lnE '\$\{?PLANNER_OPEN_GAP_OVERLAP' "${LIB_DIR}"/*.sh 2>/dev/null | grep -v '/planner-router\.sh$' || true)
+if [ -z "$hits" ]; then
+  pass "only planner-router.sh reads PLANNER_OPEN_GAP_OVERLAP"
+else
+  fail "PLANNER_OPEN_GAP_OVERLAP read elsewhere" "$hits"
+fi
+
 echo ""
 echo "=== planner config durability: ${PASS} passed, ${FAIL} failed ==="
 [ "$FAIL" -eq 0 ]
