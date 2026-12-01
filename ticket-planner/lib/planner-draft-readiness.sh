@@ -386,7 +386,8 @@ planner_draft_readiness_refresh() {
   for d in "$root"/*/; do
     [ -d "$d" ] || continue
     slug=$(basename "$d")
-    [ -n "${present[$slug]:-}" ] || rm -rf "${root:?}/${slug}"
+    # _initiative/ is the initiative review's (planner-initiative-review), never a spec.
+    [ -n "${present[$slug]:-}" ] || [ "$slug" = "_initiative" ] || rm -rf "${root:?}/${slug}"
   done
   return 0
 }

@@ -17,6 +17,26 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## ticket-planner 0.83.0 (2026-12-01) — Initiative review runs in shadow at the draft readiness gate
+
+- planner-initiative-review slice S3. `planner-draft-readiness-gate.sh` sources
+  `planner-initiative-review.sh` and, when `PLANNER_INITIATIVE_REVIEW=shadow`, adds
+  the two review spawns (`ticket-planner:initiative-review-a-agent` and
+  `-b-agent`, id `_initiative`) to the gate run's first spawn list, once per gate
+  run, counted in `PLANNER_DRAFT_SPAWN_BUDGET` (they can tip the existing
+  `SPAWN_BUDGET` halt). Not emitted while a run-level halt is on disk.
+- `planner_draft_readiness_apply` settles the review first
+  (`planner_initiative_review_apply`: `_initiative/findings.json` and one
+  `META|initiative-review|done|fail` line; never fails the gate, no retry), and the
+  pass and halt reports end with an advisory `## Initiative review (shadow …)`
+  section. Shadow writes no `findings.r<N>.json`, changes no verdict, opens no
+  revise round and never halts.
+- `planner_draft_readiness_refresh` no longer prunes `artifacts/draft-readiness/_initiative/`
+  (it removed every directory that was not a spec slug).
+- Flag off (default): the spawn list, apply output and reports are byte-identical;
+  new goldens in `lib/tests/fixtures/blocker-goldens/` (captured before the change)
+  pin them, and no `_initiative/` directory is written.
+
 ## ticket-planner 0.82.0 (2026-12-01) — Decision counts at the create gate
 
 - planner-decisions-report slice B6 (owner display, design D8). For a

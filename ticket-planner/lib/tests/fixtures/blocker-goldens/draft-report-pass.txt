@@ -1,0 +1,3 @@
+Draft readiness passed (ready 2/2) — nothing was created in Linear yet.
+
+Artifacts:  @ROOT@/repos/.ticket-auto/initiatives/INIT-DRG/artifacts/draft-readiness/

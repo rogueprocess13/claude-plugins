@@ -15,6 +15,12 @@
 #      sidecar; enabling makes every draft stale once; the scan lists the
 #      sibling blocker; blockers.sig; a blocker edit rescans its dependent in
 #      full; flag off ignores a sidecar.
+#   5. Initiative review (planner-initiative-review S3): flag off leaves the
+#      spawn list, apply output and pass report byte-identical (goldens in
+#      scenario 1) and writes no _initiative/; shadow adds the two review
+#      spawns to round 0's list only, counted in the spawn budget (a halt when
+#      they tip it); a high-severity finding changes no verdict and opens no
+#      revise round; a resume on unchanged specs spawns nothing.
 #
 # Usage: bash ticket-planner/lib/tests/test-planner-draft-readiness-gate-flow.sh
 
@@ -38,8 +44,13 @@ for s in a-schema b-api; do
   _golden_check "golden: ${s} scan prompt unchanged" "draft-${s}-scan-prompt.txt" "${DR}/${s}/scan-prompt.txt"
   _golden_check "golden: ${s} scan request unchanged" "draft-${s}-scan-request.json" "${DR}/${s}/scan-result.request.json"
 done
+# Flag-off goldens (planner-initiative-review S3): with PLANNER_INITIATIVE_REVIEW
+# unset, the spawn list, apply's output and the pass report are byte-identical.
+printf '%s\n' "$l1" >"${TMP_ROOT}/next-r0.txt"
+_golden_check "golden: round 0 spawn list unchanged (initiative review off)" "draft-next-r0.txt" "${TMP_ROOT}/next-r0.txt"
 _spawn_list "$l1"
-planner_draft_readiness_apply "$INIT"
+planner_draft_readiness_apply "$INIT" >"${TMP_ROOT}/apply-out.txt" 2>&1
+_golden_check "golden: apply output unchanged (initiative review off)" "draft-apply-out.txt" "${TMP_ROOT}/apply-out.txt"
 l2=$(planner_draft_readiness_next "$INIT")
 if [ "$(printf '%s\n' "$l2" | cut -f2 | sort -u)" = "audit" ] && [ "$(printf '%s\n' "$l2" | grep -c .)" = 2 ]; then
   pass "second list: the audits, built after the scans returned"
@@ -62,6 +73,8 @@ if [ "$l3" = "done 0" ] && [ "$rc" -eq 0 ] &&
 else
   fail "first gate" "l3=$l3 rc=$rc $(tail -3 "$LOG")"
 fi
+planner_draft_readiness_report "$INIT" >"${TMP_ROOT}/report-pass.txt" 2>&1
+_golden_check "golden: pass report unchanged (initiative review off)" "draft-report-pass.txt" "${TMP_ROOT}/report-pass.txt"
 planner_draft_readiness_refresh "$INIT" >"${TMP_ROOT}/refresh-out.txt" 2>/dev/null
 _golden_check "golden: refresh output unchanged" "draft-refresh.txt" "${TMP_ROOT}/refresh-out.txt"
 if [ ! -e "${REPOS_ROOT}/.ticket-auto/initiatives/_index" ] && [ ! -e "${IDIR}/tickets" ] &&
@@ -219,5 +232,124 @@ printf 'DRAFT-a-schema\tsha256:old\n' >"${DR}/b-api/blockers.sig"
 unset DOR_SEMANTIC_BLOCKER_CONTEXT
 r=$(planner_draft_readiness_refresh "$INIT" 2>/dev/null)
 ! grep -q $'\tstale$' <<<"$r" && pass "flag off: a differing sidecar is not read" || fail "flag off ignore" "$r"
+
+# ── 5. initiative review, shadow (planner-initiative-review S3, D4) ──────
+echo "--- 5. initiative review (shadow) ---"
+[ ! -e "${DR}/_initiative" ] && pass "flag off: four scenarios wrote no _initiative/ dir" ||
+  fail "flag off _initiative" "$(ls "${DR}/_initiative")"
+cat >"${IDIR}/artifacts/intent.md" <<'INTENT'
+# Validated Business Intent: invoice export
+
+## Original Brief
+
+> # Invoice export
+>
+> ## In scope
+>
+> - Export downloads a file named invoices.csv.
+> - Finance can schedule a weekly export by email.
+
+## Intent Seal
+
+sha256: 0000000000000000000000000000000000000000000000000000000000000000
+INTENT
+# The two review agents are stubbed here; draft rows go to _spawn_list.
+# IR_MISSING=1 writes no review result.
+_spawn_shadow() {
+  local list="$1" drafts slug kind type pf rf
+  drafts=$(grep -v $'^_initiative\t' <<<"$list" || true)
+  while IFS=$'\t' read -r slug kind type pf rf; do
+    [ "$slug" = "_initiative" ] || continue
+    [ -s "$pf" ] || echo "empty prompt $pf" >&2
+    [ "${IR_MISSING:-}" = "1" ] && continue
+    if [ "$kind" = "initiative-review-a" ]; then
+      cat >"$rf" <<'AJSON'
+{"rows": [
+ {"req": "R1", "section": "in-scope", "brief_quote": "Export downloads a file named invoices.csv.", "spanning": false, "status": "COVERED",
+  "covered_by": [{"ticket": "DRAFT-b-api", "quote": "Export downloads a file named invoices.csv"}]},
+ {"req": "R2", "section": "in-scope", "brief_quote": "Finance can schedule a weekly export by email.", "spanning": false, "status": "NONE",
+  "covered_by": [], "reason": "No ticket schedules an export.", "proposed_owner": "DRAFT-b-api"}
+]}
+AJSON
+    else
+      cat >"$rf" <<'BJSON'
+[{"id": "B1", "checklist": "B", "area": "error-handling", "kind": "gap", "severity": "high", "tickets": ["DRAFT-b-api"],
+  "quotes": [{"source": "DRAFT-b-api", "text": "Export responds with 200"}],
+  "problem": "No error case for an export with no invoices.", "proposed_owner": "DRAFT-b-api"}]
+BJSON
+    fi
+  done <<<"$list"
+  [ -z "$drafts" ] || _spawn_list "$drafts"
+}
+_ir_done() { grep -c '|META|initiative-review|done|' "$LOG"; }
+export PLANNER_INITIATIVE_REVIEW=shadow
+sed -i 's/invoice list toolbar menu bar/invoice list toolbar menu bar item/' "${SPECS}/a-schema.md"
+planner_draft_readiness_begin "$INIT" >/dev/null 2>&1
+l=$(planner_draft_readiness_next "$INIT" 2>/dev/null)
+read -r sp _ <"${DR}/spawns"
+if [ "$(cut -f1,2,3 <<<"$l" | tr '\t\n' ': ')" = "a-schema:scan:ticket-auto-pipeline:dor-semantic-agent _initiative:initiative-review-a:ticket-planner:initiative-review-a-agent _initiative:initiative-review-b:ticket-planner:initiative-review-b-agent " ] &&
+  [ "$sp" = "3" ] && grep -qxF -- "- Ticket DRAFT-b-api: ${DR}/b-api/body.md" "${DR}/_initiative/A-prompt.txt"; then
+  pass "shadow: round 0's list gains the two review spawns, counted in spawns"
+else
+  fail "shadow list" "spawns=$sp l=$l"
+fi
+_spawn_shadow "$l"
+planner_draft_readiness_apply "$INIT"
+l=$(planner_draft_readiness_next "$INIT" 2>/dev/null)
+[ "$(cut -f1,2 <<<"$l" | tr '\t\n' ': ')" = "a-schema:audit " ] && pass "shadow: the review is in round 0's list only" ||
+  fail "shadow second list" "$l"
+_spawn_shadow "$l"
+planner_draft_readiness_apply "$INIT"
+rc=0
+[ "$(planner_draft_readiness_next "$INIT")" = "done 0" ] && planner_draft_readiness_gate "$INIT" >/dev/null 2>&1 || rc=$?
+if [ "$rc" -eq 0 ] && [ "$(_ir_done)" -eq 1 ] &&
+  grep -q '|META|initiative-review|done|[0-9a-f]\{12\} A=1 B=1 unverified=0 rows=2 demoted=0 unenumerated=0$' "$LOG" &&
+  jq -e 'map(select(.checklist == "B" and .severity == "high")) | length == 1' "${DR}/_initiative/findings.json" >/dev/null &&
+  [ "$(cut -d' ' -f3 "${DR}/a-schema/verdict")" = "ready" ] && [ "$(cut -d' ' -f3 "${DR}/b-api/verdict")" = "ready" ] &&
+  [ -z "$(find "$DR" -name 'findings.r*.json' -o -name 'revise.r*')" ] && [ ! -e "${DR}/halt" ]; then
+  pass "shadow: a high-severity B finding is recorded; verdicts ready, no revise round, gate passes"
+else
+  fail "shadow apply" "rc=$rc $(grep initiative-review "$LOG") $(find "$DR" -name 'findings.r*.json')"
+fi
+r=$(planner_draft_readiness_report "$INIT" 2>&1)
+cp "${DR}/_initiative/findings.json" "${TMP_ROOT}/ir-findings.json"
+if grep -qF '## Initiative review (shadow: advisory, nothing routed to revise)' <<<"$r" &&
+  grep -q '^- B1 \[gap, high\] DRAFT-b-api' <<<"$r" && grep -q '^- A1 \[uncovered\]' <<<"$r"; then
+  pass "shadow: the pass report lists the review findings as advisory"
+else
+  fail "shadow pass report" "$r"
+fi
+_gate
+[ "$GATE_RC" -eq 0 ] && [ "$SPAWNS" -eq 0 ] && [ "$(_ir_done)" -eq 1 ] &&
+  pass "shadow: a resume on unchanged specs spawns nothing (review done for this spec set)" ||
+  fail "shadow resume" "rc=$GATE_RC spawns=$SPAWNS done=$(_ir_done)"
+# The two review spawns tip the budget: the existing SPAWN_BUDGET halt.
+sed -i 's/invoice list toolbar menu bar item/invoice list toolbar menu bar entry/' "${SPECS}/a-schema.md"
+export PLANNER_DRAFT_SPAWN_BUDGET=2
+planner_draft_readiness_begin "$INIT" >/dev/null 2>&1
+l=$(planner_draft_readiness_next "$INIT" 2>/dev/null)
+rc=0
+planner_draft_readiness_gate "$INIT" >/dev/null 2>&1 || rc=$?
+# The handed-out review cleared the last findings; put them back to see the
+# halt branch print them.
+cp "${TMP_ROOT}/ir-findings.json" "${DR}/_initiative/findings.json"
+r=$(planner_draft_readiness_report "$INIT" 2>&1)
+if [ "$l" = "done 0" ] && [ "$rc" -ne 0 ] && grep -q '^SPAWN_BUDGET next spawn list needs 3, 0/2 spent' "${DR}/halt" &&
+  grep -q '|META|draft-readiness|warn|SPAWN_BUDGET spawns=0/2 next=3$' "$LOG" &&
+  grep -qF '## Initiative review (shadow' <<<"$r" && grep -q '^Draft readiness halted' <<<"$r"; then
+  pass "shadow: the review spawns count toward the budget (halt), the halt report carries the review"
+else
+  fail "shadow budget" "l=$l rc=$rc $(cat "${DR}/halt" 2>/dev/null) $r"
+fi
+# Flag off again: the halted run's handed-out review settles as NOT_RUN
+# (no retry), and the gate runs as before.
+unset PLANNER_DRAFT_SPAWN_BUDGET PLANNER_INITIATIVE_REVIEW
+_gate
+if [ "$GATE_RC" -eq 0 ] && [ "$SPAWNS" -eq 2 ] && [ "$(grep -c '|META|initiative-review|fail|[0-9a-f]\{12\} [AB] NOT_RUN no-result$' "$LOG")" -eq 2 ] &&
+  [ "$(_ir_done)" -eq 1 ] && [ ! -e "${DR}/_initiative/pending" ]; then
+  pass "flag off after a halt: scan + audit only; the handed-out review is recorded NOT_RUN"
+else
+  fail "after budget halt" "rc=$GATE_RC spawns=$SPAWNS $(grep initiative-review "$LOG")"
+fi
 
 _gate_finish 6
