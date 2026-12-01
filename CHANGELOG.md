@@ -17,6 +17,16 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## ticket-planner 0.78.0 (2026-12-01) — Decisions report pinned over the rehearsal corpus
+
+- planner-decisions-report slice B1b (design D9.1, the offline count). The report's
+  test now runs it over a copy of every `lib/tests/corpus/s*` snapshot and pins, per
+  snapshot, the row count, the rows with no spec, the `acs` total, the legacy note
+  and the rows per origin and status (15 rows, 9 with no spec: no snapshot keeps a
+  proposal.md, so only questions, cited artifacts, assumptions and test-data rows
+  appear). The committed corpus and the staged copies are checked unchanged.
+- No library change. Tests only.
+
 ## ticket-planner 0.77.0 (2026-12-01) — The open-gap-overlap marker and its flag
 
 - planner-open-gap-overlap slice C3a. With `PLANNER_OPEN_GAP_OVERLAP=true` at an
