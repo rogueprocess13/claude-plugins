@@ -17,6 +17,25 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.171.3 (2026-12-02) — MAINTENANCE: wiki warns name their findings, ADR gate one finding at a time
+
+- **Actionable adr-check / wiki-verify warns (#909).** `lib/wiki-finalize.sh` captured both
+  reports and then dropped them, so every warn read "see command output". Each warn now names
+  its first three findings (`CODE path`, `+K more`) and, when a log file is known, saves the
+  full report next to the pipeline log (`<TID>-adr-check.txt`, `<TID>-wiki-verify.txt`) and
+  names that path. The adr-check report is also printed for the agent. A wiki with no
+  `decisions/` store no longer warns on every run: `adr-check.sh` exits 2 there, which was
+  logged as "violations found"; the check is now skipped, as `wiki-verify.sh` already does.
+  An adr-check setup error (rc 2) is logged as one.
+- **ADR gate: one Decisions finding per gate run (#918).** The denied "recording call" was a
+  single Bash loop that wrote pre-set `NOT_ARCHITECTURAL` verdicts for all of a ticket's
+  Decisions findings at once; the auto-mode permission check denied it as undermining
+  oversight, correctly. Not a tool allowlist, hook or guard problem, and no permission rule
+  is needed. `wiki-maintenance/references/adr-decisions.md` now requires each finding to be
+  classified on its own and recorded with its own `adr-gate-parse.sh` call, never in a loop,
+  function or with pre-filled verdicts, and says that a denied recording call is not retried
+  in another form: it is logged and left for a person.
+
 ## 0.171.2 (2026-12-02) — VERIFY: honest served-check hint, plugin-provided Playwright named
 
 - **Served-check hint (#911).** `VERIFY_SERVED_UNVERIFIED` with no verify worktree asked

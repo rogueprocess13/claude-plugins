@@ -84,4 +84,5 @@ ticket-verify:conditional	45208
 wiki-maintenance	92982
 # allow-growth: ticket-critique BLOCKED message names the needs-info-resolved trigger (+84 bytes, 0.113.2)
 # allow-growth: ticket-setup/references/project-init.md (Step 0.4, read only when CLAUDE.md is missing) registered in the ticket-appraise manifest; the always-loaded row drops by 2,042
-wiki-maintenance:conditional	5060
+# allow-growth: #918 — adr-decisions.md requires one ADR gate run and one recording call per Decisions finding, never a batch of pre-set verdicts (+783 bytes, 0.171.3)
+wiki-maintenance:conditional	5843
