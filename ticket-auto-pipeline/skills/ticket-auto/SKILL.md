@@ -223,11 +223,7 @@ DETECT_OUTPUT=$(bash "$DETECT_SH" "{TICKET_ID}")
 Parse the `DETECT_RESUME_RESULT` block and set all routing variables:
 `{RESUME_STEP}`, `{APPRAISE_FROM}`, `{REPRODUCE_FROM}`, `{EXEC_FROM}`, `{IMPLEMENT_FROM}`, `{MAINTENANCE_FROM}`, `{DOCUMENT_FROM}`, `{VERIFY_FROM}`, `{VERIFY_CHECKPOINT}`, `{PR_REVIEW_FROM}`, `{PR_ITERATE_FROM}`, `{TICKET_DIR}`, `{COMPLEXITY}`, `{AUTONOMY}`, `{ARTIFACT_TYPE}`, `{BRANCH}`, `{BASE_BRANCH}`, `{INTEGRATION_BRANCH}`, `{BRANCH_SOURCE}`, `{MERGE_POLICY}`, `{TICKET_TITLE}`, `{VERIFY_ATTEMPTS}`, `{VERIFY_LAST}`, `{ITERATION}`, `{RECONCILE_CYCLE}`, `{PR_FEEDBACK_CYCLE}`, `{PLAN_REVIEW}`.
 
-**If `RESUME_STEP = SCHEMA_MISMATCH`:**
-Report the schema mismatch with log vs expected version numbers. Stop here.
-
-**If `RESUME_STEP = GATE_STILL_HELD`:**
-Report it is still held: a person runs `bash ~/.claude/skills/ticket-approve/approve.sh {TICKET_ID}` in a terminal. Stop.
+**Stop on these `RESUME_STEP` values:** `SCHEMA_MISMATCH` (report log vs expected versions); `GATE_STILL_HELD` (held: a person runs `bash ~/.claude/skills/ticket-approve/approve.sh {TICKET_ID}` in a terminal); `REPOS_ROOT_UNRESOLVED` (report its stderr: approval unknown).
 
 **If recovering (`RESUME_STEP ≠ STEP_1`):**
 ```bash
