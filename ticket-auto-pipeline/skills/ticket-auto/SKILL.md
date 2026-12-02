@@ -744,7 +744,7 @@ Retro auto-trigger check (bash only):
 bash ~/.claude/skills/lib/router-step.sh retro-check --log-file "{LOG_FILE}" --hb-log-file "{HB_LOG_FILE}"
 ```
 
-It prints `NEEDS_RETRO=true|false`, `DRIFT` and `RETRO_REASONS`. Any one of five conditions sets `NEEDS_RETRO=true`: a gate-stop; no VERIFY `PASS` plus PR-REVIEW `OK`/`N/A` success markers; a heartbeat fallback event (this one also logs `META|drift|warn`); `VERIFY_EXHAUSTED`; or a VERIFY fail line. The script header lists them in full. If `NEEDS_RETRO=true`, spawn the `ticket-retro` agent. Then release the worktree (non-fatal):
+It prints `NEEDS_RETRO=true|false`, `DRIFT` and `RETRO_REASONS`. Any one of five conditions sets `NEEDS_RETRO=true`: a gate-stop; no VERIFY `PASS` plus PR-REVIEW `OK`/`PASS`/`N/A` marker; a non-designed heartbeat fallback (also logs `META|drift|warn`); `VERIFY_EXHAUSTED`; or a VERIFY fail line. The script header lists them in full. If `NEEDS_RETRO=true`, spawn the `ticket-retro` agent. Then release the worktree (non-fatal):
 
 ```bash
 # Release worktree — non-fatal: a failed removal warns but never halts the pipeline.
