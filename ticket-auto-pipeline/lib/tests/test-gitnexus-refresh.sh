@@ -233,6 +233,63 @@ test_user_checkout_is_warn_only_and_untouched() {
   [ "$ok" = 1 ]
 }
 
+# #905: a repo indexed only through the user's clone gets a pipeline-owned
+# index at origin/<base>; the user's clone is read, never moved or fetched.
+test_user_clone_only_bootstraps_pipeline_index() {
+  _setup
+  _repo widget
+  mkdir -p "$_ws/repos/.ticket-auto"
+  local u="$_ws/repos/widget" head status tracking p
+  p="$_ws/repos/.ticket-auto/worktrees/gitnexus/acme-widget"
+  _register widget "$u" acme/widget
+  _advance widget main w2
+  head=$(git -C "$u" rev-parse HEAD)
+  status=$(git -C "$u" status --porcelain)
+  tracking=$(git -C "$u" rev-parse refs/remotes/origin/main)
+  _pr_created acme/widget 11
+  _gr --repo acme/widget --base main
+  local ok=1
+  _wait_result widget-index || ok=0
+  [ "$_rc" = 0 ] &&
+    grep -q "^analyze --skip-agents-md --name widget-index $p\$" "$_ws/gitnexus.calls" &&
+    [ "$(git -C "$p" rev-parse HEAD)" = "$(_tip widget main)" ] &&
+    ! git -C "$p" symbolic-ref -q HEAD >/dev/null &&
+    [ "$(git -C "$p" config --get remote.origin.url)" = "$_ws/widget.git" ] &&
+    [ "$(git -C "$u" rev-parse HEAD)" = "$head" ] &&
+    [ "$(git -C "$u" status --porcelain)" = "$status" ] &&
+    [ "$(git -C "$u" rev-parse refs/remotes/origin/main)" = "$tracking" ] &&
+    ! grep -q '|gitnexus-stale|' "$_ws/log" &&
+    grep -q "|META|gitnexus-refresh|start|widget-index " "$_ws/log" &&
+    grep -qF "|META|gitnexus-refresh|skip|widget: user clone $u left as is" "$_ws/log" || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+# Once registered, the pipeline index is refreshed like any owned worktree
+# and the user's clone stays quiet.
+test_registered_pipeline_index_silences_stale_warn() {
+  _setup
+  _repo widget
+  mkdir -p "$_ws/repos/.ticket-auto"
+  local u="$_ws/repos/widget" p
+  p="$_ws/repos/.ticket-auto/worktrees/gitnexus/acme-widget"
+  _register widget "$u" acme/widget
+  _gr --repo acme/widget --base main
+  _wait_result widget-index || true
+  _register widget-index "$p" acme/widget
+  _advance widget main w3
+  : >"$_ws/log"
+  : >"$_ws/gitnexus.calls"
+  rm -f "$(_alog widget-index)"
+  _gr --repo acme/widget --base main
+  local ok=1
+  _wait_result widget-index || ok=0
+  _analyzed "$p" && [ "$(git -C "$p" rev-parse HEAD)" = "$(_tip widget main)" ] &&
+    ! grep -q '|gitnexus-stale|' "$_ws/log" && [ "$(grep -c '|start|' "$_ws/log")" = 1 ] || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
 test_analyze_failure_restores_previous_index() {
   _setup
   _repo widget
@@ -406,6 +463,8 @@ test_usage_error() {
 _run "multi-PR log: each repo refreshed on its own base" test_multi_pr_each_repo_refreshed_on_its_own_base
 _run "detached index worktree follows the epic base (branch-context)" test_detached_worktree_follows_epic_base_from_branch_context
 _run "user checkout: warn only, never modified" test_user_checkout_is_warn_only_and_untouched
+_run "user clone only: pipeline index bootstrapped, user clone untouched (#905)" test_user_clone_only_bootstraps_pipeline_index
+_run "registered pipeline index refreshed, no stale warn (#905)" test_registered_pipeline_index_silences_stale_warn
 _run "analyze failure restores the previous index" test_analyze_failure_restores_previous_index
 _run "router step returns before analyze ends; lock held meanwhile" test_router_step_returns_before_analyze_ends
 _run "symlinked lock file is refused" test_symlinked_lock_refused

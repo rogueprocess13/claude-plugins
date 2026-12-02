@@ -249,6 +249,86 @@ test_subset_missing_file_is_usage_error() {
 }
 _run "check_result_subset: missing input file is a usage error" test_subset_missing_file_is_usage_error
 
+# ── detect-target (#906) ─────────────────────────────────────────────────────
+
+test_detect_target_worktree_is_skipped() {
+  _setup_fixture
+  local wt="$FIXTURE_DIR/wt" out rc=0
+  git -C "$REPO" worktree add -q "$wt" feat-b 2>/dev/null
+  out=$(gitnexus_detect_target "$wt" "$REPO") || rc=$?
+  _cleanup_fixture
+  [ "$rc" -eq 1 ] && [ "$out" = "skip worktree-not-indexed $REPO" ]
+}
+_run "detect_target: a ticket worktree the index does not cover is skipped (#906)" test_detect_target_worktree_is_skipped
+
+test_detect_target_indexed_tree_runs() {
+  _setup_fixture
+  local out rc=0
+  mkdir -p "$REPO/sub"
+  out=$(bash "$LIB_DIR/gitnexus-preflight.sh" detect-target "$REPO/sub" "$REPO") || rc=$?
+  _cleanup_fixture
+  [ "$rc" -eq 0 ] && [ "$out" = run ]
+}
+_run "detect_target: the indexed tree itself runs detect_changes" test_detect_target_indexed_tree_runs
+
+test_detect_target_not_a_repo() {
+  local tmp rc=0
+  tmp=$(mktemp -d)
+  gitnexus_detect_target "$tmp" "$tmp" >/dev/null || rc=$?
+  rm -rf "$tmp"
+  [ "$rc" -eq 2 ]
+}
+_run "detect_target: a non-repo is unresolvable" test_detect_target_not_a_repo
+
+# ── pick-index (#905) ────────────────────────────────────────────────────────
+
+# _pick_registry <file> <entry-json>... — write a registry array.
+_pick_registry() {
+  local f="$1"
+  shift
+  printf '%s\n' "$@" | jq -s . >"$f"
+}
+
+test_pick_index_prefers_pipeline_index() {
+  _setup_fixture
+  git -C "$REPO" remote add origin git@github.com:Acme/Widget.git
+  local reg="$FIXTURE_DIR/registry.json" owned="$FIXTURE_DIR/.ticket-auto/worktrees/gitnexus/acme-widget" out rc=0 top
+  top=$(cd "$REPO" && pwd -P)
+  _pick_registry "$reg" \
+    "{\"name\":\"widget\",\"path\":\"$top\",\"remoteUrl\":\"git@github.com:acme/widget\"}" \
+    '{"name":"other","path":"/x/other","remoteUrl":"git@github.com:acme/other"}' \
+    "{\"name\":\"widget-index\",\"path\":\"$owned\",\"remoteUrl\":\"https://github.com/acme/widget.git\"}"
+  out=$(GITNEXUS_REGISTRY="$reg" gitnexus_pick_index "$REPO") || rc=$?
+  _cleanup_fixture
+  [ "$rc" -eq 0 ] && [ "$out" = "$owned" ]
+}
+_run "pick_index: the pipeline-owned index wins over the user clone (#905)" test_pick_index_prefers_pipeline_index
+
+test_pick_index_falls_back_to_own_entry() {
+  _setup_fixture
+  git -C "$REPO" remote add origin git@github.com:acme/widget.git
+  local reg="$FIXTURE_DIR/registry.json" out rc=0 top
+  top=$(cd "$REPO" && pwd -P)
+  _pick_registry "$reg" \
+    '{"name":"widget","path":"/elsewhere/widget","remoteUrl":"git@github.com:acme/widget"}' \
+    "{\"name\":\"widget\",\"path\":\"$top\",\"remoteUrl\":\"git@github.com:acme/widget\"}"
+  out=$(GITNEXUS_REGISTRY="$reg" gitnexus_pick_index "$REPO") || rc=$?
+  _cleanup_fixture
+  [ "$rc" -eq 0 ] && [ "$out" = "$top" ]
+}
+_run "pick_index: without a pipeline index, the clone's own entry" test_pick_index_falls_back_to_own_entry
+
+test_pick_index_not_indexed() {
+  _setup_fixture
+  git -C "$REPO" remote add origin git@github.com:acme/widget.git
+  local reg="$FIXTURE_DIR/registry.json" rc=0
+  _pick_registry "$reg" '{"name":"other","path":"/x/other","remoteUrl":"git@github.com:acme/other"}'
+  GITNEXUS_REGISTRY="$reg" gitnexus_pick_index "$REPO" >/dev/null || rc=$?
+  _cleanup_fixture
+  [ "$rc" -eq 1 ]
+}
+_run "pick_index: an unindexed repo exits 1" test_pick_index_not_indexed
+
 echo ""
 echo "=== Results: $((PASS + FAIL)) tests, $PASS passed, $FAIL failed ==="
 

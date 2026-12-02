@@ -36,9 +36,16 @@
 #   reason; GITNEXUS_REFRESH_TIMEOUT sets one, and a timeout also restores.
 #
 #   Any other clone is the user's own checkout: it is never fetched, pulled or
-#   checked out. When its indexed commit differs from its own
-#   refs/remotes/origin/<base>, one META|gitnexus-stale|warn line names the
-#   manual command.
+#   checked out. When a repo is indexed only through user clones (#905), the
+#   pipeline makes its own index: a local `git clone` of the first user clone
+#   (which only reads it) at <root>/.ticket-auto/worktrees/gitnexus/<owner>-<name>,
+#   <root> being the nearest ancestor holding a .ticket-auto/ directory, with
+#   origin set to the clone's origin URL. It is then refreshed as above and
+#   registered as <name>-index. With a pipeline index present, a user clone
+#   gets one skip line. Only with no such ancestor (or a failed clone) does a
+#   stale user clone still get one META|gitnexus-stale|warn line naming the
+#   manual command. Agents pick the index to query with
+#   `gitnexus-preflight.sh pick-index <repo-dir>`.
 #
 # Pipeline-log lines, written at once, one per indexed clone (or one per repo
 # when nothing is indexed). META lines on purpose: detect-resume.sh reads
@@ -139,7 +146,7 @@ _gr_user_clone() {
 
 # _gr_owned <name> <path> <indexed> <base> — refresh a pipeline-owned worktree.
 _gr_owned() {
-  local name="$1" path="$2" old="$3" base="$4"
+  local name="$1" path="$2" old="$3" base="$4" alias="${5:-}"
   local hint="run: gitnexus analyze ${path}"
 
   if ! git -C "$path" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
@@ -194,17 +201,21 @@ _gr_owned() {
   # analyze ends; this process then drops its own copy.
   local runner=()
   command -v setsid >/dev/null 2>&1 && runner=(setsid)
-  "${runner[@]}" nohup bash "$_GR_SELF" --analyze-worker "$name" "$path" "$old" "$new" \
+  "${runner[@]}" nohup bash "$_GR_SELF" --analyze-worker "$name" "$path" "$old" "$new" ${alias:+"$alias"} \
     </dev/null >>"$alog" 2>&1 &
   exec {fd}>&-
   _gr_log gitnexus-refresh start "${name} ${old:0:7}→${new:0:7}, log: ${alog}"
   return 0
 }
 
-# _gr_analyze_worker <name> <path> <old> <new> — runs detached; output goes
-# to the analyze log only.
+# _gr_analyze_worker <name> <path> <old> <new> [alias] — runs detached;
+# output goes to the analyze log only. A bootstrapped index registers under
+# its own alias (--name), never the user clone's name: gitnexus would
+# otherwise list two repos under one name.
 _gr_analyze_worker() {
   local name="$1" path="$2" old="$3" new="$4" bak rc=0 f
+  local args=(analyze --skip-agents-md)
+  [ -n "${5:-}" ] && args+=(--name "$5")
   bak="${path}/.gitnexus/.refresh-backup"
   rm -rf "$bak" 2>/dev/null
   mkdir -p "$bak" 2>/dev/null || true
@@ -213,9 +224,9 @@ _gr_analyze_worker() {
   done
   echo "$(_gr_iso)|gitnexus-refresh|start|${name} ${old:0:7}→${new:0:7} in ${path}"
   if [ -n "${GITNEXUS_REFRESH_TIMEOUT:-}" ]; then
-    _gr_timeout "$GITNEXUS_REFRESH_TIMEOUT" "${GITNEXUS_BIN:-gitnexus}" analyze --skip-agents-md "$path" || rc=$?
+    _gr_timeout "$GITNEXUS_REFRESH_TIMEOUT" "${GITNEXUS_BIN:-gitnexus}" "${args[@]}" "$path" || rc=$?
   else
-    "${GITNEXUS_BIN:-gitnexus}" analyze --skip-agents-md "$path" || rc=$?
+    "${GITNEXUS_BIN:-gitnexus}" "${args[@]}" "$path" || rc=$?
   fi
   if [ "$rc" -eq 0 ]; then
     rm -rf "$bak"
@@ -234,28 +245,105 @@ _gr_analyze_worker() {
   return 0
 }
 
+# _gr_index_root <clone> — the nearest ancestor of <clone> holding a real
+# .ticket-auto/ directory (REPOS_ROOT: the router preamble anchors its log
+# dir there). Found by walking up, never from $REPOS_ROOT, so a value
+# exported for another project cannot decide where the index goes. Prints
+# nothing when there is none.
+_gr_index_root() {
+  local d
+  d=$(cd "$1" 2>/dev/null && pwd -P) || return 0
+  while [ -n "$d" ] && [ "$d" != / ]; do
+    d=$(dirname "$d")
+    if [ -d "$d/.ticket-auto" ] && [ ! -L "$d/.ticket-auto" ]; then
+      printf '%s\n' "$d"
+      return 0
+    fi
+  done
+  return 0
+}
+
+# _gr_bootstrap <name> <clone> <slug> — the pipeline-owned index clone for a
+# repo only a user clone indexes (#905). A local `git clone` of the user
+# clone reads it and changes nothing in it; origin then points at the
+# clone's own origin URL. Prints the path (existing or new), or nothing.
+_gr_bootstrap() {
+  local name="$1" clone="$2" slug="$3" root path url
+  root=$(_gr_index_root "$clone")
+  [ -n "$root" ] || return 0
+  path="${root}/.ticket-auto/worktrees/gitnexus/$(printf '%s' "$slug" | tr '/' '-' | tr -c 'A-Za-z0-9._-' '_')"
+  if [ -L "$path" ]; then
+    _gr_log gitnexus-refresh warn "${name}: refusing pipeline index ${path} (a symlink)"
+    return 0
+  fi
+  if [ -e "$path" ]; then
+    printf '%s\n' "$path"
+    return 0
+  fi
+  url=$(git -C "$clone" config --get remote.origin.url 2>/dev/null) || url=""
+  if [ -z "$url" ]; then
+    _gr_log gitnexus-refresh warn "${name}: user clone ${clone} has no origin remote, no pipeline index created"
+    return 0
+  fi
+  mkdir -p "$(dirname "$path")" 2>/dev/null || true
+  if ! _gr_git clone --quiet "$clone" "$path" >/dev/null 2>&1 ||
+    ! _gr_git -C "$path" checkout --quiet --detach >/dev/null 2>&1 ||
+    ! _gr_git -C "$path" remote set-url origin "$url" >/dev/null 2>&1; then
+    rm -rf "$path" 2>/dev/null
+    _gr_log gitnexus-refresh warn "${name}: could not create pipeline index ${path} from ${clone}"
+    return 0
+  fi
+  printf '%s\n' "$path"
+}
+
 _gr_refresh_repo() {
   local repo="$1" base="$2" registry="$3"
-  local want name path last url found=0
+  local want name path last url owned=0 owned_paths="" users=() u opath
   want=$(printf '%s\n' "$repo" | tr '[:upper:]' '[:lower:]')
   while IFS=$'\t' read -r name path last url; do
     [ -n "$path" ] && [ -n "$url" ] || continue
     [ "$(_gr_slug "$url")" = "$want" ] || continue
-    found=1
     case "$path" in
-    */.ticket-auto/worktrees/gitnexus/*) _gr_owned "${name:-$want}" "$path" "$last" "$base" ;;
-    *) _gr_user_clone "${name:-$want}" "$path" "$last" "$base" ;;
+    */.ticket-auto/worktrees/gitnexus/*)
+      owned=1
+      owned_paths="${owned_paths}${path}"$'\n'
+      _gr_owned "${name:-$want}" "$path" "$last" "$base"
+      ;;
+    *) users+=("${name:-$want}"$'\t'"${path}"$'\t'"${last}") ;;
     esac
   done < <(jq -r '(if type == "array" then . else (.repos // []) end)[]
     | [(.name // ""), (.path // ""), (.lastCommit // ""), (.remoteUrl // "")] | @tsv' \
     "$registry" 2>/dev/null)
-  [ "$found" = 1 ] || _gr_log gitnexus-refresh skip "${repo}: not indexed by GitNexus"
+  if [ "$owned" = 0 ] && [ "${#users[@]}" -eq 0 ]; then
+    _gr_log gitnexus-refresh skip "${repo}: not indexed by GitNexus"
+    return 0
+  fi
+  # Only user clones index this repo: give it a pipeline-owned index at
+  # origin/<base> (#905), so appraisal stops falling back to grep while the
+  # user's own clone lags. A directory not yet registered (analyze still
+  # running, or it failed) is reused.
+  if [ "$owned" = 0 ]; then
+    IFS=$'\t' read -r name path last <<<"${users[0]}"
+    opath=$(_gr_bootstrap "$name" "$path" "$want")
+    if [ -n "$opath" ]; then
+      owned=1
+      _gr_owned "${name}-index" "$opath" "" "$base" "${name}-index"
+    fi
+  fi
+  for u in "${users[@]}"; do
+    IFS=$'\t' read -r name path last <<<"$u"
+    if [ "$owned" = 1 ]; then
+      _gr_log gitnexus-refresh skip "${name}: user clone ${path} left as is, the pipeline index is refreshed instead"
+    else
+      _gr_user_clone "$name" "$path" "$last" "$base"
+    fi
+  done
 }
 
 main() {
   if [ "${1:-}" = "--analyze-worker" ]; then
     shift
-    [ $# -eq 4 ] || exit 2
+    [ $# -eq 4 ] || [ $# -eq 5 ] || exit 2
     _gr_analyze_worker "$@"
     return 0
   fi

@@ -17,7 +17,7 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
-## 0.171.0 (2026-12-02) — REPOS_ROOT resolved in fresh agent shells; one ticket per Claude Code session
+## 0.172.0 (2026-12-02) — REPOS_ROOT resolved in fresh agent shells; one ticket per Claude Code session
 
 Also fleet-controller 0.64.1.
 
@@ -43,6 +43,33 @@ Also fleet-controller 0.64.1.
   `spawn_agent_pre`/`spawn_agent_post` and `flow.sh` swap a log named for another
   ticket for the ticket's own log when that log exists, with a
   `META|log-misroute|warn|` line.
+
+## 0.171.0 (2026-12-02) — GitNexus: a pipeline-owned index, detect_changes only where it can see, value-only token changes
+
+- **Pipeline-owned index (#905).** `lib/gitnexus-refresh.sh` used to only warn when a repo
+  was indexed solely through the user's own clone, so that index stayed stale for a whole
+  epic and appraisal fell back to grep. It now creates a pipeline-owned index clone at
+  `<root>/.ticket-auto/worktrees/gitnexus/<owner>-<name>` (`<root>` is the nearest
+  ancestor with a `.ticket-auto/` dir), a local clone of the user clone that only reads
+  it, then fetches `origin/<base>`, checks it out detached and analyzes it detached under
+  the name `<name>-index`. The user's clone is never moved or fetched, and gets a `skip`
+  line instead of the per-ticket `META|gitnexus-stale|warn`.
+- `lib/gitnexus-preflight.sh pick-index <repo-dir>` prints the index path to query
+  (pipeline index first, else the clone's own entry); ticket-appraise Step 2.8 passes it
+  as `impact`'s `repo`.
+- **detect_changes target (#906).** `detect_changes` diffs the indexed clone's own working
+  tree, so in a ticket or review worktree it always returned nothing. New
+  `gitnexus-preflight.sh detect-target <worktree> <indexed-path>` decides first:
+  ticket-implement Step 5 and ticket-pr-review Step 4.5 skip the call with a `skip` line
+  (not a warning) when the index does not cover the worktree.
+- **Value-only token changes (#923) — scoring change.** The ticket-appraise blast-radius
+  `Edit` column takes a third value, `value-only`: a design token or constant whose value
+  alone changes, with name, type and every consumer unchanged. Such a row adds nothing to
+  any blast-radius trigger (risk, d=1 callers, flows); `get_blast_radius_override` lists it
+  in a new `BLAST_VALUE_ONLY_SKIP` line and `complexity-score.sh blast` writes a
+  `**blast-radius:** value-only` line. Only the exact cell counts; anything else stays
+  `modifying`. The post-exec re-score on the plan's edited symbols suggested in #923 is
+  not part of this release.
 
 ## ticket-planner 0.88.0 (2026-12-02) — Crosscheck's bypass and contracts sweeps search the pinned ref
 
