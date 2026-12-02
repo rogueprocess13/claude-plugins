@@ -66,9 +66,13 @@ done
 if [ -n "${FAKE_CURL_CAPTURE:-}" ]; then
   printf '%s' "$payload" >"$FAKE_CURL_CAPTURE"
 fi
+# Always read stdin exactly once, as real curl does with -H @-: a stub that
+# exits without reading leaves a writer to die of SIGPIPE (GitHub #894).
 if [ -n "${FAKE_CURL_ARGV:-}" ]; then
   printf '%s\n' "$*" >"$FAKE_CURL_ARGV"
   cat >"${FAKE_CURL_ARGV}.stdin" 2>/dev/null || true
+else
+  cat >/dev/null 2>&1 || true
 fi
 if [ "${FAKE_CURL_MODE:-success}" = "fail" ]; then
   exit 7
@@ -128,6 +132,31 @@ test_token_reaches_curl_on_stdin_not_argv() {
   [ -s "$argv" ] || return 1
   ! grep -q 'xoxb-argvcheck4242' "$argv" || return 1
   grep -q '^Authorization: Bearer xoxb-argvcheck4242$' "${argv}.stdin"
+}
+
+# GitHub #894: a curl that exits without reading stdin, racing a writer that
+# writes late, must not turn a successful send into a transport failure under
+# pipefail. The late writer is forced by delaying every printf in a subshell,
+# which is what made the old `printf | curl` pipeline take SIGPIPE every time.
+test_send_succeeds_when_curl_ignores_stdin_under_pipefail() {
+  local state_dir bindir
+  state_dir=$(_mktemp_test_dir)
+  bindir=$(_mktemp_test_dir)
+  cat >"$bindir/curl" <<'STUB'
+#!/usr/bin/env bash
+printf '{"ok": true, "ts": "1700000000.000894"}'
+STUB
+  chmod +x "$bindir/curl"
+  (
+    set -o pipefail
+    printf() {
+      sleep 0.05
+      builtin printf "$@"
+    }
+    SLACK_BOT_TOKEN="xoxb-sigpipe" SLACK_CHANNEL="#alerts" \
+      PATH="$bindir:$PATH" fleet_slack_post "TST-894" "$state_dir" "hello" >/dev/null 2>&1
+  )
+  grep -q '1700000000.000894' "$state_dir/TST-894-slack-thread.json" 2>/dev/null
 }
 
 test_transport_failure_degrades_to_log_only_and_returns_zero() {
@@ -834,6 +863,7 @@ for fn in \
   test_follow_up_reuses_stored_thread_ts \
   test_transport_failure_degrades_to_log_only_and_returns_zero \
   test_token_reaches_curl_on_stdin_not_argv \
+  test_send_succeeds_when_curl_ignores_stdin_under_pipefail \
   test_transport_failure_message_never_leaks_bare_token \
   test_worker_event_includes_ticket_and_exit_fields \
   test_worker_event_includes_last_assistant_message_when_present \

@@ -102,11 +102,13 @@ _score_export_post() {
   # Basic auth goes to curl on stdin (-H @-), never argv (`-u` would put the
   # secret key in ps / /proc/<pid>/cmdline for every local user).
   basic=$(printf '%s:%s' "$LANGFUSE_PUBLIC_KEY" "$LANGFUSE_SECRET_KEY" | base64 | tr -d '\n')
-  printf 'Authorization: Basic %s\n' "$basic" | curl -sS --max-time 15 \
+  # A here-string rather than `printf | curl`: no writer process that a
+  # stdin-ignoring reader could SIGPIPE under pipefail (GitHub #894).
+  curl -sS --max-time 15 \
     -H @- \
     -H "Content-Type: application/json" \
     -d "$body" \
-    "${LANGFUSE_HOST%/}${path}" 2>/dev/null
+    "${LANGFUSE_HOST%/}${path}" 2>/dev/null <<<"Authorization: Basic $basic"
 }
 
 # _score_export_score_id RUN_ID NAME

@@ -564,7 +564,9 @@ if declare -f planner_prompt_epicgen >/dev/null 2>&1; then
   # Behavioural: run the rendered step 5d fence verbatim in a fresh shell with
   # only the manifest/state-log writers stubbed.
   M6_TMP=$(mktemp -d)
-  echo "$M6_RENDERED" | awk '/^### 5d\./{s=1} s&&/^```bash$/{f=1; next} f&&/^```$/{exit} f{print}' >"$M6_TMP/5d.sh"
+  # Here-string, not `echo | awk`: awk exits early at the closing fence, and
+  # under pipefail an unread echo would take SIGPIPE (GitHub #894).
+  awk '/^### 5d\./{s=1} s&&/^```bash$/{f=1; next} f&&/^```$/{exit} f{print}' <<<"$M6_RENDERED" >"$M6_TMP/5d.sh"
   M6_PLUGIN_ROOT="$(cd "$LIB_DIR/.." && pwd)"
   M6_PTC="$(cd "$LIB_DIR/../../ticket-auto-pipeline/lib" 2>/dev/null && pwd)/planned-ticket-check.sh"
   M6_DIRECTIVE=$(branch_directive_generate "$VALID")
@@ -663,7 +665,9 @@ ${M6_DIRECTIVE}" >/dev/null 2>&1 || M6_RC=$?
   # Behavioural, step 5c: a failed or empty live read must never reach the
   # update helper — otherwise the epic body is overwritten with only the
   # directive. Runs the rendered 5c fence verbatim with Linear calls stubbed.
-  echo "$M6_RENDERED" | awk '/^### 5c\./{s=1} s&&/^```bash$/{f=1; next} f&&/^```$/{exit} f{print}' >"$M6_TMP/5c.sh"
+  # Here-string, not `echo | awk`: awk exits early at the closing fence, and
+  # under pipefail an unread echo would take SIGPIPE (GitHub #894).
+  awk '/^### 5c\./{s=1} s&&/^```bash$/{f=1; next} f&&/^```$/{exit} f{print}' <<<"$M6_RENDERED" >"$M6_TMP/5c.sh"
 
   # $1 = get_issue mode (fail|null|empty|ok)
   _m6_run_5c() {
