@@ -428,7 +428,7 @@ elif [ $_gate_rc -eq 1 ]; then
   bash ~/.claude/skills/lib/pipeline-finalize.sh "{TICKET_ID}" 0 "{LOG_FILE}" || true
   exit 0
 else
-  # Gate-stop (exit 2) — structural failure
+  # 2 = gate-stop (0 approved, 1 held)
   echo "Gate-stop fired for {TICKET_ID}. Check pipeline log for code."
   bash ~/.claude/skills/lib/pipeline-finalize.sh "{TICKET_ID}" 1 "{LOG_FILE}" || true
   exit 1
