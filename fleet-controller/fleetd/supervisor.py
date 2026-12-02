@@ -4923,6 +4923,11 @@ class Supervisor:
             return False
 
         if action == 'bash':
+            # The step's declared pre_dispatch first: plan-commit.sh commits
+            # the plan EXEC wrote (GitHub #912). Advisory (`blocking: false`),
+            # so its result never changes the gate's routing.
+            self._run_pre_dispatch_locked(tid, step_id, table, log_file,
+                                          hb_log_file)
             exit_code = _phase_mod.run_gate_check(
                 tid, log_file, hb_log_file=hb_log_file)
             decision = _phase_mod.next_step(table, step_id, exit_code, counters)
@@ -5160,6 +5165,35 @@ class Supervisor:
         self._act_on_next_step_locked(
             tid, decision, table, log_file, hb_log_file, env_file, reason,
             counters)
+
+    def _run_pre_dispatch_locked(self, tid, step_id, table, log_file,
+                                 hb_log_file):
+        """Run a bash step's declared `pre_dispatch` items (GitHub #912).
+
+        Runs with the project dir (the parent of the log's `logs` dir) as
+        cwd, the tickets root the manual router runs the same scripts from.
+        Never raises: a failure is printed and the step goes on.
+        """
+        if _orchestration_mod is None:
+            return []
+        parent = Path(log_file).parent if log_file else None
+        cwd = (str(parent.parent) if parent is not None
+               and parent.name == 'logs' else None)
+        ctx = {'tid': tid, 'LOG_FILE': log_file, 'HB_LOG_FILE': hb_log_file,
+               'cwd': cwd}
+        try:
+            results = _orchestration_mod.run_step_orchestration(
+                table, step_id, 'pre_dispatch', ctx)
+        except Exception as exc:  # advisory only
+            print(f"fleetd[{os.getpid()}]: {tid} {step_id} pre_dispatch "
+                  f"failed: {exc}", file=sys.stderr)
+            return []
+        for result in results:
+            if result.status != _orchestration_mod.OK:
+                print(f"fleetd[{os.getpid()}]: {tid} {step_id} pre_dispatch "
+                      f"{result.kind}: {result.status} ({result.detail})",
+                      file=sys.stderr)
+        return results
 
     # ── Router steps (fleetd-shared-router-steps) ───────────────────────────
     #

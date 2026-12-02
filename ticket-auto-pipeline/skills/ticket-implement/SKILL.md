@@ -213,12 +213,12 @@ bash ~/.claude/skills/lib/plog.sh IMPLEMENT implement start "Implementing change
 
 ### Simple-fix mode
 
-Work through each change in `simple-fix.md` in order. **As each acceptance criterion is verified, check off its box in the `## Completion Checklist` section of `simple-fix.md`** (`- [ ]` → `- [x]`) before moving on to Step 4b.
-`return-completeness-check.sh` reads these boxes directly and reports `RETURN_INCOMPLETE` for any left unchecked — even when the underlying work is fully done and verified.
+Work through each change in `simple-fix.md` in order. **As each acceptance criterion is verified, check off its `## Completion Checklist` box** (`- [ ]` → `- [x]`) before Step 4b.
+`return-completeness-check.sh` reports any box left unchecked, even for finished work.
 
 ### Openspec mode
 
-Apply the change yourself, in the worktree at `$WORKTREE_PATH`: no agent spawn and no slash command (a phase agent has neither tool). Read `proposal.md`, `design.md` and `specs/` under `CHANGE_DIR` (Step 2), then work through its `tasks.md` in order. Check each task's box (`- [ ]` → `- [x]`) as it is done.
+Apply the change yourself, in the worktree at `$WORKTREE_PATH`: no agent spawn and no slash command (a phase agent has neither tool). Read `proposal.md`, `design.md` and `specs/` under `CHANGE_DIR` (Step 2), then work through its `tasks.md` in order. Check each task's box (`- [ ]` → `- [x]`) as it is done. **`[human]` tasks (#919, either mode):** never run or tick a `- [ ] [human]` task; a person does both. With only `[human]` boxes left, end with the § 7 HUMAN_HOLD (`REASON: EXTERNAL_DEPENDENCY`, `BLOCKS: <plan path>#<task>`) asking the person to run and tick each.
 
 Count as you work, and keep the result as `{DIFFICULTY_SUMMARY}` — Step 4c uses it:
 
@@ -432,9 +432,8 @@ bash ~/.claude/skills/lib/plog.sh IMPLEMENT commit-push done "Pushed {branch-nam
 
 ## Step 5.5 — Plan artifact durability check
 
-Backstop for #363: an openspec plan artifact must be committed in the tickets repo, not merely on
-disk (appraise-exec Step 3.4 commits it, but a resumed exec can skip that). Resolve against
-`$IMPLEMENT_TICKETS_ROOT`, not CWD:
+Backstop for #363: an openspec plan must be committed in the tickets repo, not only on disk (the
+router's `plan-commit.sh` commits it before the entry gate, #912). Resolve against `$IMPLEMENT_TICKETS_ROOT`:
 
 ```bash
 bash ~/.claude/skills/lib/openspec-tracking-check.sh assert-warn "{TICKET-ID}" --root "$IMPLEMENT_TICKETS_ROOT" --ticket-dir "{ticket-dir}"
@@ -442,11 +441,9 @@ bash ~/.claude/skills/lib/openspec-tracking-check.sh assert-warn "{TICKET-ID}" -
 
 It expects a change dir unless a `simple-fix.md` plan exists, and prints `OPENSPEC_TRACK_STATUS=`.
 - **Exit 0** (`tracked`, or `not-applicable` for a simple-fix ticket) — proceed silently to Step 6.
-- **Non-zero** (`gitignored`, `untracked`, `partial`, `ambiguous` or `missing`) — the script has
-  already written `META|gate-warn|info|OPENSPEC_ARTIFACT_UNTRACKED` and the notes.md
-  "plan artifact durability warning" entry with the fix command. **Never gate-stop**: losing the
-  design rationale is a durability problem, not a correctness one. Include the warning in the
-  final report (Step 5's report block, above). Continue to Step 6.
+- **Non-zero** (`gitignored`, `untracked`, `partial`, `ambiguous` or `missing`) — the script already
+  wrote the `OPENSPEC_ARTIFACT_UNTRACKED` gate-warn and the notes.md entry with the fix command.
+  **Never gate-stop** (durability, not correctness). Put the warning in Step 5's final report; go on to Step 6.
 
 ---
 

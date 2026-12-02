@@ -108,7 +108,9 @@ def run_bash_item(item, ctx, lib_dir=None, timeout=600):
 
     The script name comes from the table and is resolved against the lib
     directory; it is never interpolated into a shell string, and its arguments
-    are passed as a list.
+    are passed as a list. `ctx['cwd']`, when set, is the working directory:
+    a script that resolves the ticket's files from the tickets root
+    (`plan-commit.sh`) needs it, and fleetd's own cwd is not that root.
     """
     lib = Path(lib_dir) if lib_dir else phase_dispatch.ticket_auto_lib_dir()
     script = lib / str(item.get('script') or '')
@@ -125,7 +127,8 @@ def run_bash_item(item, ctx, lib_dir=None, timeout=600):
             env[key] = str(ctx[key])
     try:
         proc = subprocess.run(args, capture_output=True, text=True,
-                              timeout=timeout, env=env)
+                              timeout=timeout, env=env,
+                              cwd=ctx.get('cwd') or None)
     except (subprocess.TimeoutExpired, OSError) as exc:
         return StepResult('bash', FAILED, f'{script.name}: {exc}', blocking,
                           None)
