@@ -16,14 +16,24 @@
 #   2. `wiki-lock.sh acquire` (refreshes the lock's age). Not 0 -> another run
 #      broke the lock as stale: wiki-commit|skip|WIKI_ROOT lock not re-acquired
 #      (rc N) — commit skipped, and go to the release.
-#   3. adr-check.sh: ACCEPTED_ADR_MODIFIED -> wiki-commit|fail|… commit
-#      refused, lock released, exit 1 (no integrity pass). Any other
-#      violation -> adr-check|warn, commit goes ahead.
+#   3. adr-check.sh, only when R has a decisions/ store (no store, nothing to
+#      check — the same skip wiki-verify.sh makes): ACCEPTED_ADR_MODIFIED ->
+#      wiki-commit|fail|… commit refused, lock released, exit 1 (no integrity
+#      pass). Any other violation -> adr-check|warn|<N> violation(s): <CODE
+#      file>; … (first 3, +K more), setup error (rc 2) -> adr-check|warn|setup
+#      error (rc 2): <first line>; the commit goes ahead (GitHub #909).
 #   4. `wiki-lock.sh commit`: 0 ok; 6 nothing of this run's; 5 lock not held
 #      -> wiki-commit|fail; anything else -> wiki-commit|fail|git commit failed.
 #   5. `wiki-lock.sh release` (stdout shown), when R is a directory.
-#   6. wiki-verify.sh when R is a directory: rc 2 -> wiki-verify|fail, other
-#      non-zero -> wiki-verify|warn|<N> violations found. Never fails the run.
+#   6. wiki-verify.sh when R is a directory: rc 2 -> wiki-verify|fail|setup
+#      error: <first line>, other non-zero -> wiki-verify|warn|<N> violation(s):
+#      <CODE file>; … Never fails the run.
+#
+# Each warn names its findings, never "see command output" (GitHub #909: the
+# output was dropped, so 41 warns in a row could not be traced). When a log
+# file is known (F, else TAP_LOG, else LOG_FILE) the full report is also
+# saved next to it as <T>-adr-check.txt / <T>-wiki-verify.txt and the warn
+# ends "— full output: <path>". Both reports are printed on stdout as well.
 #
 # The lock is released on every exit path: an EXIT trap is installed before
 # the acquire and releases quietly unless the normal release already ran.
@@ -67,6 +77,54 @@ _wf_plog() {
   fi
 }
 
+# _wf_findings <PREFIX> <output>: "<N> violation(s): CODE file; CODE file;
+# CODE file (+K more)" from the PREFIX|… lines of adr-check.sh (ADR_CHECK|
+# file|code|detail) or wiki-verify.sh (WIKI_VERIFY|code|location|detail). The
+# log writer turns `|` into spaces, so the message carries none. No finding
+# lines (a crash mid-run): the first output line instead.
+_wf_findings() {
+  local prefix="$1" out="$2" line rest code loc n=0 shown=""
+  while IFS= read -r line; do
+    case "$line" in "$prefix|"*) ;; *) continue ;; esac
+    rest="${line#"$prefix|"}"
+    if [ "$prefix" = ADR_CHECK ]; then
+      loc="${rest%%|*}"
+      rest="${rest#*|}"
+      code="${rest%%|*}"
+    else
+      code="${rest%%|*}"
+      rest="${rest#*|}"
+      loc="${rest%%|*}"
+    fi
+    loc="${loc#"$_WF_ROOT_ABS"/}"
+    loc="${loc#"${_WF_ROOT%/}"/}"
+    n=$((n + 1))
+    if [ "$n" -le 3 ]; then shown="${shown:+$shown; }$code $loc"; fi
+  done <<<"$out"
+  if [ "$n" -eq 0 ]; then
+    line=$(grep -m1 . <<<"$out" || true)
+    printf 'no finding lines: %s' "${line:-no output}" | cut -c1-200
+    return 0
+  fi
+  if [ "$n" -gt 3 ]; then shown="$shown (+$((n - 3)) more)"; fi
+  printf '%s violation(s): %s' "$n" "$shown"
+}
+
+# _wf_save <name> <output>: writes the full report next to the pipeline log
+# and prints " — full output: <path>", or nothing when no log file is known
+# or the write fails. TID is used in a file name, so only [A-Za-z0-9_-].
+_wf_save() {
+  local log="${_WF_LOG:-${TAP_LOG:-${LOG_FILE:-}}}" path
+  [ -n "$log" ] || return 0
+  [[ "$_WF_TID" =~ ^[A-Za-z0-9_-]+$ ]] || return 0
+  path="$(dirname "$log")/${_WF_TID}-$1.txt"
+  printf '%s\n' "$2" >"$path" 2>/dev/null || return 0
+  printf ' — full output: %s' "$path"
+}
+
+_WF_ROOT_ABS=""
+[ -z "$_WF_ROOT" ] || [ ! -d "$_WF_ROOT" ] || _WF_ROOT_ABS=$(cd "$_WF_ROOT" && pwd)
+
 _wlock="$_WF_DIR/wiki-lock.sh"
 _wf_released=0
 _wf_release() {
@@ -94,8 +152,11 @@ else
   else
     # adr-governance-gate: run before staging — adr-check.sh's immutability
     # check diffs the working-tree body against the last COMMITTED revision.
-    _adr_check_rc=0
-    _adr_check_out=$(bash "$_WF_DIR/adr-check.sh" --wiki-root "$_WF_ROOT" 2>&1) || _adr_check_rc=$?
+    # No decisions/ store: adr-check.sh exits 2 (setup error), which this
+    # step used to log as "violations found" on every run (GitHub #909).
+    _adr_check_rc=0 _adr_check_out=""
+    [ ! -d "$_WF_ROOT/decisions" ] ||
+      _adr_check_out=$(bash "$_WF_DIR/adr-check.sh" --wiki-root "$_WF_ROOT" 2>&1) || _adr_check_rc=$?
     if [ "$_adr_check_rc" -ne 0 ] && grep -q 'ACCEPTED_ADR_MODIFIED' <<<"$_adr_check_out"; then
       echo "ERROR: adr-check.sh found a modification to an Accepted ADR — refusing to commit WIKI_ROOT." >&2
       echo "Accepted ADRs are immutable in meaning (docs/adr-schema.md). Revert the edit and draft a superseding ADR instead." >&2
@@ -103,8 +164,12 @@ else
       bash "$_wlock" release --wiki-root "$_WF_ROOT" --ticket "$_WF_TID" >/dev/null
       _wf_released=1
       exit 1
+    elif [ "$_adr_check_rc" -eq 2 ]; then
+      printf '%s\n' "$_adr_check_out"
+      _wf_plog adr-check warn "setup error (rc 2): $(grep -m1 . <<<"$_adr_check_out" | cut -c1-200)$(_wf_save adr-check "$_adr_check_out")"
     elif [ "$_adr_check_rc" -ne 0 ]; then
-      _wf_plog adr-check warn "violations found — see command output"
+      printf '%s\n' "$_adr_check_out"
+      _wf_plog adr-check warn "$(_wf_findings ADR_CHECK "$_adr_check_out")$(_wf_save adr-check "$_adr_check_out")"
     fi
 
     # Scoped commit, never `git add -A`: only paths new or changed since this
@@ -130,11 +195,10 @@ fi
 if [ -n "$_WF_ROOT" ] && [ -d "$_WF_ROOT" ]; then
   _wiki_verify_rc=0
   _wiki_verify_out=$(bash "$_WF_DIR/wiki-verify.sh" --wiki-root "$_WF_ROOT" 2>&1) || _wiki_verify_rc=$?
-  _wiki_verify_count=$(grep -oE 'violations=[0-9]+' <<<"$_wiki_verify_out" | tail -1 | cut -d= -f2)
   if [ "$_wiki_verify_rc" -eq 2 ]; then
-    _wf_plog wiki-verify fail "setup error — see command output"
+    _wf_plog wiki-verify fail "setup error: $(grep -m1 . <<<"$_wiki_verify_out" | cut -c1-200)$(_wf_save wiki-verify "$_wiki_verify_out")"
   elif [ "$_wiki_verify_rc" -ne 0 ]; then
-    _wf_plog wiki-verify warn "${_wiki_verify_count:-?} violations found — see command output"
+    _wf_plog wiki-verify warn "$(_wf_findings WIKI_VERIFY "$_wiki_verify_out")$(_wf_save wiki-verify "$_wiki_verify_out")"
   fi
   [ -z "$_wiki_verify_out" ] || printf '%s\n' "$_wiki_verify_out"
 fi

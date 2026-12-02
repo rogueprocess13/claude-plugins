@@ -210,6 +210,11 @@ _case() {
   esac
 }
 
+# The adr-check/wiki-verify warn and fail lines are left out of the parity
+# compare: GitHub #909 changed them on purpose (they name their findings and
+# a missing decisions/ store is no longer a warn). "#909" below covers them.
+_unwarned() { grep -vE '\|MAINTENANCE\|(adr-check|wiki-verify)\|' <<<"$1" || true; }
+
 echo "=== wiki-finalize: parity with Steps 4 + 4.5 ==="
 for c in committed nothing adr_modified adr_violation empty_root not_git; do
   _ws_new
@@ -219,7 +224,7 @@ for c in committed nothing adr_modified adr_violation empty_root not_git; do
   _ws_new
   root=$(_case "$c")
   _run_new "$root"
-  _same "$c: log lines" "$OLD_LOG" "$NEW_LOG"
+  _same "$c: log lines" "$(_unwarned "$OLD_LOG")" "$(_unwarned "$NEW_LOG")"
   [ -z "${WF_DEBUG:-}" ] || echo "$NEW_LOG"
   _same "$c: exit code" "$OLD_RC" "$NEW_RC"
   _same "$c: lock released" "$OLD_HOLDER" "$NEW_HOLDER"
@@ -266,6 +271,7 @@ bash "$WF_LIB_DIR/wiki-finalize.sh" --ticket T-1 --message m >/dev/null 2>&1 || 
 _ws_new copy
 _acquire
 printf 'a fixed\n' >"$WIKI/flows/a.md"
+mkdir -p "$WIKI/decisions" # adr-check runs only on a wiki with an ADR store (#909)
 printf '#!/usr/bin/env bash\nsleep 30\n' >"$LIB/adr-check.sh"
 setsid bash "$LIB/wiki-finalize.sh" --wiki-root "$WIKI" --ticket "$TID" --message "$MSG" >/dev/null 2>&1 &
 _pid=$!
@@ -277,6 +283,53 @@ done
 kill -TERM -- "-$_pid" 2>/dev/null || true
 wait "$_pid" 2>/dev/null || true
 [ -z "$(_holder)" ] && _ok "killed run releases the lock" || _ko "killed run left the lock with $(_holder)"
+_ws_rm
+
+echo "=== wiki-finalize: warn lines name their findings (#909) ==="
+# No decisions/ store: adr-check.sh exits 2 there, which was logged as
+# "violations found" on every run. Now no adr-check line at all.
+_ws_new
+root=$(_case committed)
+_run_new "$root"
+! grep -q '|adr-check|' "$TAP_LOG" &&
+  _ok "no decisions/ store: no adr-check warn" || _ko "no decisions/ store: $(cat "$TAP_LOG")"
+grep -q "|MAINTENANCE|wiki-verify|warn|1 violation(s): UNREGISTERED_FILE flows/a.md — full output: $WS/T-1-wiki-verify.txt\$" "$TAP_LOG" &&
+  _ok "wiki-verify warn names the finding and the saved report" || _ko "wiki-verify warn: $(cat "$TAP_LOG")"
+grep -q '^WIKI_VERIFY_SUMMARY|' "$WS/T-1-wiki-verify.txt" 2>/dev/null &&
+  _ok "wiki-verify report saved in full" || _ko "wiki-verify report not saved"
+! grep -q 'see command output' "$TAP_LOG" && _ok "no 'see command output'" || _ko "still 'see command output'"
+_ws_rm
+
+# A real ADR violation: named in the warn, full report saved and printed.
+_ws_new
+root=$(_case adr_violation)
+_run_new "$root"
+grep -q "|MAINTENANCE|adr-check|warn|1 violation(s): HEDGED_DECISION decisions/0001-a.md — full output: $WS/T-1-adr-check.txt\$" "$TAP_LOG" &&
+  _ok "adr-check warn names the violation and the saved report" || _ko "adr-check warn: $(cat "$TAP_LOG")"
+grep -q '^ADR_CHECK_SUMMARY|files=1|violations=1$' "$WS/T-1-adr-check.txt" 2>/dev/null &&
+  _ok "adr-check report saved in full" || _ko "adr-check report not saved"
+grep -q '^ADR_CHECK|.*|HEDGED_DECISION|' <<<"$NEW_OUT" &&
+  _ok "adr-check report reaches the agent" || _ko "adr-check report not printed: $NEW_OUT"
+[ "$NEW_HEAD" = "$MSG" ] && _ok "violation still commits" || _ko "violation blocked the commit: $NEW_HEAD"
+_ws_rm
+
+# More than three findings: the first three and a count of the rest.
+_ws_new
+root=$(_case committed)
+for i in 1 2 3 4; do printf 'x\n' >"$WIKI/flows/n$i.md"; done
+_run_new "$root"
+grep -q '|wiki-verify|warn|5 violation(s): UNREGISTERED_FILE flows/a.md; UNREGISTERED_FILE flows/n1.md; UNREGISTERED_FILE flows/n2.md (+2 more) — full output: ' "$TAP_LOG" &&
+  _ok "over three findings: first three and +N more" || _ko "over three: $(cat "$TAP_LOG")"
+_ws_rm
+
+# adr-check setup error (rc 2) is named as one, not as violations.
+_ws_new copy
+_acquire
+_adr proposed
+printf '#!/usr/bin/env bash\necho "ERROR: cannot read store" >&2\nexit 2\n' >"$LIB/adr-check.sh"
+bash "$LIB/wiki-finalize.sh" --wiki-root "$WIKI" --ticket "$TID" --message "$MSG" >/dev/null 2>&1 || true
+grep -q "|MAINTENANCE|adr-check|warn|setup error (rc 2): ERROR: cannot read store — full output: $WS/T-1-adr-check.txt\$" "$TAP_LOG" &&
+  _ok "adr-check rc 2 logs a setup error" || _ko "adr-check rc 2: $(cat "$TAP_LOG")"
 _ws_rm
 
 echo "=== ai-context-find ==="
