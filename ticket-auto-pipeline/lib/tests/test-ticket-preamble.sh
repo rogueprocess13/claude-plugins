@@ -26,6 +26,9 @@ PREAMBLE_SH="$LIB_DIR/ticket-preamble.sh"
 # (state-root-anchor): never let an operator's exported REPOS_ROOT or log dir
 # reach it from here. Anchor cases live in test-state-root-anchor.sh.
 unset REPOS_ROOT FLEET_PIPELINE_LOG_DIR
+# One ticket per Claude Code session (GitHub #904) is keyed on the session
+# id; run as if from a plain terminal unless a test sets one.
+unset CLAUDE_CODE_SESSION_ID
 
 PASS=0
 FAIL=0
@@ -416,6 +419,44 @@ test_new_run_opens_a_run_where_the_default_rehydrates() {
   return $ok
 }
 
+# ── one ticket per Claude Code session (GitHub #904) ───────────────────────
+# A second ticket started by the manual router in a session whose first
+# ticket's run is unfinished is refused (exit 7) before anything of it is
+# written. A finished run, a resume of the same ticket, no session id and
+# fleetd's phase dispatch (no NEW_RUN) all pass.
+test_session_single_flight_refuses_a_second_ticket() {
+  _sandbox_new
+  local rc=0 err
+  CLAUDE_CODE_SESSION_ID=sess-904 _preamble TEST-PRE-40 NEW_RUN=true >/dev/null
+  err=$(CLAUDE_CODE_SESSION_ID=sess-904 _preamble TEST-PRE-41 NEW_RUN=true 2>&1 >/dev/null) || rc=$?
+  local ok=0
+  [ "$rc" -eq 7 ] && [[ "$err" == *"already running TEST-PRE-40"* ]] &&
+    [ ! -e "$_SANDBOX/logs/TEST-PRE-41-pipeline.log" ] || ok=1
+  # Same ticket resumes; phase dispatch (no NEW_RUN) and another session pass.
+  CLAUDE_CODE_SESSION_ID=sess-904 _preamble TEST-PRE-40 NEW_RUN=true >/dev/null || ok=1
+  CLAUDE_CODE_SESSION_ID=sess-904 _preamble TEST-PRE-42 >/dev/null || ok=1
+  CLAUDE_CODE_SESSION_ID=sess-other _preamble TEST-PRE-43 NEW_RUN=true >/dev/null || ok=1
+  _preamble TEST-PRE-44 NEW_RUN=true >/dev/null || ok=1
+  [ "$ok" -eq 0 ] || echo "rc=$rc err=$err" >&2
+  _sandbox_rm
+  rm -f "$TICKET_TMP_DIR"/ticket-auto-session-*
+  return $ok
+}
+
+test_session_single_flight_passes_after_an_outcome() {
+  _sandbox_new
+  CLAUDE_CODE_SESSION_ID=sess-905 _preamble TEST-PRE-45 NEW_RUN=true >/dev/null
+  echo '2026-01-01T00:00:00Z|META|outcome|info|held: gate' >>"$_SANDBOX/logs/TEST-PRE-45-pipeline.log"
+  local rc=0
+  CLAUDE_CODE_SESSION_ID=sess-905 _preamble TEST-PRE-46 NEW_RUN=true >/dev/null || rc=$?
+  # The claim moved to TEST-PRE-46, whose run is open: TEST-PRE-45 is refused now.
+  local rc2=0
+  CLAUDE_CODE_SESSION_ID=sess-905 _preamble TEST-PRE-45 NEW_RUN=true >/dev/null 2>&1 || rc2=$?
+  _sandbox_rm
+  rm -f "$TICKET_TMP_DIR"/ticket-auto-session-*
+  [ "$rc" -eq 0 ] && [ "$rc2" -eq 7 ]
+}
+
 test_new_run_after_an_outcome_opens_a_new_run() {
   _sandbox_new
   _preamble TEST-PRE-12 NEW_RUN=true >/dev/null
@@ -701,6 +742,8 @@ _run "TICKET_ARG env fallback for autonomy" test_ticket_arg_env_fallback_for_aut
 _run "explicit args win over TICKET_ARG" test_explicit_args_win_over_ticket_arg
 _run "TICKET_ARG usage errors" test_ticket_arg_usage_errors
 _run "ANNOUNCE_START is written once" test_announce_start_is_written_once
+_run "one ticket per session: a second ticket is refused (#904)" test_session_single_flight_refuses_a_second_ticket
+_run "one ticket per session: a finished run hands the session on (#904)" test_session_single_flight_passes_after_an_outcome
 _run "dashboard fields only in NEW_RUN mode" test_dashboard_fields_only_in_new_run_mode
 _run "plan review marker: false, default complex, true, invalid, fleetd phase dispatch" test_plan_review_marker_off_router_and_fleetd
 _run "manual mode: schema line precedes branch context" test_manual_mode_schema_line_precedes_branch_context
