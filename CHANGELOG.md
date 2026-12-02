@@ -17,6 +17,23 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## ticket-planner 0.86.0 (2026-12-02) — The decisions report names a parameter's Open Gap
+
+- Design D8 of planner-open-gap-overlap. For an initiative with both the
+  `decisions-section-v1` and `open-gap-overlap-v1` markers,
+  `lib/planner-decisions-report.sh` calls `planner_params_gap_overlap` (it never works
+  out the overlap itself) and labels each listed parameter row with its gap:
+  - a row the rule asked and nobody has answered stays `open`, from-text
+    `no answer (open gap: <dimension>)`;
+  - a row the cap of 5 held back was `sourced` and is now `defaulted`, from-text
+    `planner default (open gap: <dimension>)`, and its `## Decisions` bullet ends
+    `the planner's default (open gap: <dimension>).`
+- Answered (`human:`) rows are never labelled. An unverified intent copy prints the
+  dimension `(unverified)`. Without either marker every output (TSV, `--md`, `--json`,
+  body and epic sections) is byte-identical.
+- Docs: the "Decisions" section of `ticket-planner/docs/ticket-planner.md` described
+  the label as not built yet; it now describes it.
+
 ## fleet-controller 0.64.0, ticket-planner 0.85.0 (2026-12-02) — No SIGPIPE on stdin-fed curl and early-exit awk (GitHub #894)
 
 - `fleet-controller/lib/fleet-notify.sh` (`fleet_slack_post`) and

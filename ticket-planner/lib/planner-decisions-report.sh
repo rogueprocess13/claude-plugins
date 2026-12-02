@@ -22,6 +22,13 @@
 # chose it and no rule asks), assumed (a draft revise Assumption row),
 # deferred (a person chose not to decide now), open (nobody decided).
 #
+# Open Gaps (planner-open-gap-overlap D8): for an initiative with both the
+# decisions-section-v1 and open-gap-overlap-v1 markers, a parameter row that
+# planner_params_gap_overlap lists is labelled with its gap: an open row's
+# from-text is `no answer (open gap: <dimension>)`, and a row the cap held
+# back (anchored, so `sourced` before) is `defaulted` with from-text
+# `planner default (open gap: <dimension>)`. Otherwise the output is unchanged.
+#
 # Functions:
 #   planner_decisions_report <INIT> [--md|--json]
 #       TSV (default): <id>\t<origin>\t<status>\t<specs>\t<acs>\t<label>\t<value>\t<from>
@@ -203,8 +210,26 @@ _pdr_acs() {
 
 # ── Readers, one per origin ───────────────────────────────────────────────────
 
+# _pdr_gap_label — design D8 of planner-open-gap-overlap, for a row that
+# planner_params_gap_overlap lists with dimension $gap. The rule counts the
+# row's architecture:/appraisal: Source as `default`. A row it opened that
+# nobody has answered stays `open` (nobody decided; the counts line and the
+# open-first order keep it visible) and names the gap in its from-text. A row
+# the cap held back is `defaulted`: the planner chose the value where the
+# sealed intent left it open, and no rule asks it in this wave. The rule never
+# lists an answered (`human:`) row. Sets the caller's status and from.
+_pdr_gap_label() {
+  case "$status" in
+  open) from="no answer (open gap: ${gap})" ;;
+  sourced)
+    status=defaulted
+    from="planner default (open gap: ${gap})"
+    ;;
+  esac
+}
+
 _pdr_read_params() {
-  local init="$1" dir="$2" rows open line key kind name val src status from specs acs art
+  local init="$1" dir="$2" rows open line key kind name val src status from specs acs art gapov="" gap
   if ! planner_params_contract_initiative "$init"; then
     _PDR_NOTES+=("$PLANNER_DECISIONS_LEGACY_NOTE")
     return 0
@@ -212,6 +237,12 @@ _pdr_read_params() {
   rows=$(planner_params_rows "$init") || return 0
   [ -n "$rows" ] || return 0
   open=$(planner_params_scan "$init" | cut -f1) || open=""
+  # Open Gaps (planner-open-gap-overlap D8): the rule's own overlap lines,
+  # never re-derived here, and only for a decisions-section-v1 initiative.
+  # The function is silent without open-gap-overlap-v1.
+  if planner_decisions_contract_initiative "$init"; then
+    gapov=$(planner_params_gap_overlap "$init" 2>/dev/null) || gapov=""
+  fi
   while IFS= read -r line; do
     [ -n "$line" ] || continue
     key=$(cut -f2 <<<"$line")
@@ -250,6 +281,10 @@ _pdr_read_params() {
     else
       status=defaulted
       if [ "$src" = default ]; then from="planner default"; else from="planner default (quote not found)"; fi
+    fi
+    if [ -n "$gapov" ]; then
+      gap=$(_PDR_K="$key" awk -F'\t' '$1 == ENVIRON["_PDR_K"] { print $4; exit }' <<<"$gapov")
+      [ -z "$gap" ] || _pdr_gap_label
     fi
     specs=$(_pdr_specs_naming "$dir" "$key")
     acs=$(_pdr_acs "$dir" "$val" "$specs")
@@ -630,6 +665,7 @@ _pdr_from_phrase() {
   case "$st:$from" in
   defaulted:"planner default") printf "the planner's default" ;;
   defaulted:"planner default (quote not found)") printf "the planner's default (its quote was not found)" ;;
+  defaulted:"planner default (open gap: "*) printf "the planner's default (open gap: %s" "${from#planner default (open gap: }" ;;
   *:"owner, round "*) printf 'owner answer, round %s' "${from#owner, round }" ;;
   *:"operator, round "*) printf 'operator answer, round %s' "${from#operator, round }" ;;
   *:"brief quote") printf "quoted from the owner's brief" ;;
