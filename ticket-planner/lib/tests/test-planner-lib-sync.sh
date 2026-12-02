@@ -256,6 +256,80 @@ else
   fail "lookalike" "cache lib was overwritten from a non-plugin directory"
 fi
 
+# ── Installed-version guard (#915 follow-up) ────────────────────────────────────
+
+# Record <root> as the one installed ticket-planner in the fake HOME.
+record_install() {
+  local home="$1" root="$2"
+  mkdir -p "${home}/.claude/plugins"
+  printf '{"version":2,"plugins":{"ticket-planner@willard-pro-claude-plugins":[{"scope":"user","installPath":"%s"}]}}\n' \
+    "$root" >"${home}/.claude/plugins/installed_plugins.json"
+}
+
+echo "--- Test 11: a stale cached version does not overwrite the skills lib ---"
+H="${TMPROOT}/t11/home"
+NEUTRAL="${TMPROOT}/t11/elsewhere"
+mkdir -p "$NEUTRAL"
+OLD=$(make_cache "$H" 0.8.17 "# old")
+NEW=$(make_cache "$H" 0.8.18 "# installed")
+record_install "$H" "$NEW"
+run_hook "$H" "$NEW" "$NEUTRAL" >/dev/null
+out=$(run_hook "$H" "$OLD" "$NEUTRAL")
+if grep -q '^# installed$' "${H}/.claude/skills/lib/planner-state.sh"; then
+  pass "the installed version's lib survives a session from 0.8.17"
+else
+  fail "stale baseline" "skills lib holds: $(cat "${H}/.claude/skills/lib/planner-state.sh")"
+fi
+if grep -q 'runs 0.8.17 but 0.8.18 is installed' <<<"$out"; then
+  pass "the stale session is told why nothing was copied"
+else
+  fail "stale message" "hook printed '$out'"
+fi
+
+echo "--- Test 12: the installed version still syncs ---"
+H="${TMPROOT}/t12/home"
+NEUTRAL="${TMPROOT}/t12/elsewhere"
+mkdir -p "$NEUTRAL"
+make_cache "$H" 0.8.17 "# old" >/dev/null
+NEW=$(make_cache "$H" 0.8.18 "# installed")
+record_install "$H" "$NEW"
+out=$(run_hook "$H" "$NEW" "$NEUTRAL")
+if [ -z "$out" ] && grep -q '^# installed$' "${H}/.claude/skills/lib/planner-state.sh"; then
+  pass "the recorded install copies silently"
+else
+  fail "installed baseline" "out='$out'"
+fi
+
+echo "--- Test 13: a stale session's dev overlay is checked against the installed version ---"
+H="${TMPROOT}/t13/home"
+OLD=$(make_cache "$H" 0.8.16 "# old")
+NEW=$(make_cache "$H" 0.8.18 "# installed")
+record_install "$H" "$NEW"
+run_hook "$H" "$NEW" "${TMPROOT}/t13/elsewhere" >/dev/null
+# 0.8.17 is newer than the session (0.8.16) but older than the install.
+make_checkout "${TMPROOT}/t13/src" 0.8.17 "# checkout"
+run_hook "$H" "$OLD" "${TMPROOT}/t13/src" >/dev/null
+if grep -q '^# installed$' "${H}/.claude/skills/lib/planner-state.sh" &&
+  grep -q '^# old$' "${OLD}/lib/planner-state.sh"; then
+  pass "an older checkout does not downgrade the install through a stale session"
+else
+  fail "stale overlay" "skills lib holds: $(cat "${H}/.claude/skills/lib/planner-state.sh")"
+fi
+
+echo "--- Test 14: PLANNER_LIB_SYNC_FORCE=1 syncs a stale root anyway ---"
+H="${TMPROOT}/t14/home"
+NEUTRAL="${TMPROOT}/t14/elsewhere"
+mkdir -p "$NEUTRAL"
+OLD=$(make_cache "$H" 0.8.17 "# old")
+NEW=$(make_cache "$H" 0.8.18 "# installed")
+record_install "$H" "$NEW"
+run_hook "$H" "$OLD" "$NEUTRAL" PLANNER_LIB_SYNC_FORCE=1 >/dev/null
+if grep -q '^# old$' "${H}/.claude/skills/lib/planner-state.sh"; then
+  pass "the force switch restores the unguarded copy"
+else
+  fail "force" "skills lib holds: $(cat "${H}/.claude/skills/lib/planner-state.sh")"
+fi
+
 echo ""
 echo "=== Results ==="
 echo "PASS: $PASS | FAIL: $FAIL"

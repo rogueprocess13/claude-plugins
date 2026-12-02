@@ -35,9 +35,16 @@ _sessionstart_copied_filenames() {
     return 1
   }
   # Extract every SessionStart command line, then every source pattern it cp's.
-  local patterns
-  patterns=$(jq -r '.hooks.SessionStart[]?.hooks[]?.command // empty' "$manifest" 2>/dev/null |
-    grep -o '/lib/"\?\*\.sh\|/lib/\*\.sh' | sort -u)
+  # A command that runs a plugin hook script (${CLAUDE_PLUGIN_ROOT}/hooks/*.sh)
+  # is searched through that script's own text.
+  local patterns cmds script
+  cmds=$(jq -r '.hooks.SessionStart[]?.hooks[]?.command // empty' "$manifest" 2>/dev/null)
+  patterns=$({
+    printf '%s\n' "$cmds"
+    for script in $(grep -o 'hooks/[A-Za-z0-9_.-]*\.sh' <<<"$cmds"); do
+      cat "${plugin_dir}/${script}" 2>/dev/null
+    done
+  } | grep -o '/lib/"\?\*\.sh\|/lib/\*\.sh' | sort -u)
   [ -n "$patterns" ] || {
     echo "no lib/*.sh copy pattern found in SessionStart hooks of $plugin_dir" >&2
     return 1
@@ -95,11 +102,67 @@ test_fleet_config_is_namespaced() {
   return 0
 }
 
+# ── SessionStart lib-sync installed-version guard (#915 follow-up) ───────────────
+
+_SYNC_TMP=$(mktemp -d)
+trap 'rm -rf "$_SYNC_TMP"' EXIT
+
+# Fake HOME: cached 0.1.0 and installed 0.2.0, each lib/ holding one
+# version-named file and nothing else. Echoes the cache dir.
+_sync_home() {
+  local h="$1" v c
+  c="$h/.claude/plugins/cache/willard-pro-claude-plugins/fleet-controller"
+  for v in 0.1.0 0.2.0; do
+    mkdir -p "$c/$v/lib"
+    : >"$c/$v/lib/only-$v.sh"
+  done
+  printf '{"version":2,"plugins":{"fleet-controller@willard-pro-claude-plugins":[{"scope":"user","installPath":"%s","version":"0.2.0"}]}}\n' \
+    "$c/0.2.0" >"$h/.claude/plugins/installed_plugins.json"
+  echo "$c"
+}
+
+_run_sync() {
+  local h="$1" root="$2"
+  shift 2
+  env "$@" HOME="$h" CLAUDE_PLUGIN_ROOT="$root" bash "$PLUGIN_DIR/hooks/lib-sync.sh" 2>&1
+}
+
+test_lib_sync_skips_stale_cached_root() {
+  local h="$_SYNC_TMP/stale" c out
+  mkdir -p "$h"
+  c=$(_sync_home "$h")
+  out=$(_run_sync "$h" "$c/0.1.0")
+  [ ! -e "$h/.claude/skills/lib/only-0.1.0.sh" ] &&
+    grep -q '"systemMessage".*runs 0.1.0 but 0.2.0 is installed' <<<"$out"
+}
+
+test_lib_sync_installed_root_copies() {
+  local h="$_SYNC_TMP/inst" c out
+  mkdir -p "$h"
+  c=$(_sync_home "$h")
+  out=$(_run_sync "$h" "$c/0.2.0")
+  [ -z "$out" ] && [ -f "$h/.claude/skills/lib/only-0.2.0.sh" ]
+}
+
+test_lib_sync_checkout_and_force_copy() {
+  local h="$_SYNC_TMP/other" c
+  mkdir -p "$h"
+  c=$(_sync_home "$h")
+  # A root outside the marketplace cache (a --plugin-dir checkout) syncs.
+  _run_sync "$h" "$PLUGIN_DIR" >/dev/null
+  [ -f "$h/.claude/skills/lib/fleet-config.sh" ] || return 1
+  _run_sync "$h" "$c/0.1.0" FLEET_LIB_SYNC_FORCE=1 >/dev/null
+  [ -f "$h/.claude/skills/lib/only-0.1.0.sh" ]
+}
+
 # ── Run all tests ────────────────────────────────────────────────────────────────
 
 _run "sessionstart_hook_exists" test_sessionstart_hook_exists
 _run "no_lib_filename_collides_with_tap" test_no_lib_filename_collides_with_ticket_auto_pipeline
 _run "fleet_config_is_namespaced" test_fleet_config_is_namespaced
+_run "lib_sync_skips_stale_cached_root" test_lib_sync_skips_stale_cached_root
+_run "lib_sync_installed_root_copies" test_lib_sync_installed_root_copies
+_run "lib_sync_checkout_and_force_copy" test_lib_sync_checkout_and_force_copy
 
 echo ""
 echo "=== Results ==="
