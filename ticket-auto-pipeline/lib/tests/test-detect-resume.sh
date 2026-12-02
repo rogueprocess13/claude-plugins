@@ -685,7 +685,8 @@ test_gate_held_no_manifest_logs_distinct_reason() {
   } >"$log_file"
 
   local out
-  out=$(cd "$tmpdir" && env -u REPOS_ROOT bash "$DETECT_SH" "GH-362-1" 2>/dev/null)
+  mkdir -p "$tmpdir/repos"
+  out=$(cd "$tmpdir" && REPOS_ROOT="$tmpdir/repos" TICKET_TMP_DIR="$tmpdir/scratch" bash "$DETECT_SH" "GH-362-1" 2>/dev/null)
   local resume_step
   resume_step=$(_field "$out" RESUME_STEP)
 
@@ -700,6 +701,51 @@ test_gate_held_no_manifest_logs_distinct_reason() {
   }
   [ -n "$manifest_missing_line" ] || {
     echo "expected META|manifest|warn|MANIFEST_MISSING to be logged when no manifest exists"
+    return 1
+  }
+}
+
+# GitHub #902: an agent's fresh shell has no REPOS_ROOT. detect-resume
+# resolves it from ./CLAUDE.md or the ticket env file, so a person's
+# approval is seen instead of a false GATE_STILL_HELD.
+test_gate_held_unset_root_resolves_from_claude_md() {
+  local step
+  step=$(DR_ROOT_FROM=claude_md _gate_held_resume human)
+  [ "$step" = "STEP_3_5" ] || {
+    echo "expected STEP_3_5 with the root in ./CLAUDE.md, got $step"
+    return 1
+  }
+}
+
+test_gate_held_unset_root_resolves_from_env_file() {
+  local step
+  step=$(DR_ROOT_FROM=env_file _gate_held_resume human)
+  [ "$step" = "STEP_3_5" ] || {
+    echo "expected STEP_3_5 with the root in the ticket env file, got $step"
+    return 1
+  }
+}
+
+# Nothing names a root: the manifest cannot be read, so the approval is
+# unknown: REPOS_ROOT_UNRESOLVED, never GATE_STILL_HELD/MANIFEST_MISSING.
+test_gate_held_unresolvable_root_is_not_reported_as_held() {
+  local tmpdir out log_file
+  tmpdir=$(mktemp -d)
+  mkdir -p "$tmpdir/logs"
+  log_file="$tmpdir/logs/GH-902-1-pipeline.log"
+  {
+    echo "2026-07-05T10:00:00Z|META|schema|info|1"
+    echo "2026-07-05T10:00:01Z|APPRAISE|appraise|done|complexity=complex"
+    echo "2026-07-05T10:00:02Z|GATE|gate|fail|held: complex ticket"
+  } >"$log_file"
+  out=$(cd "$tmpdir" && env -u REPOS_ROOT TICKET_TMP_DIR="$tmpdir/scratch" bash "$DETECT_SH" "GH-902-1" 2>/dev/null)
+  local step warn missing
+  step=$(_field "$out" RESUME_STEP)
+  warn=$(grep -c '|META|manifest|warn|REPOS_ROOT_UNRESOLVED' "$log_file" || true)
+  missing=$(grep -c 'MANIFEST_MISSING' "$log_file" || true)
+  rm -rf "$tmpdir"
+  [ "$step" = "REPOS_ROOT_UNRESOLVED" ] && [ "$warn" = "1" ] && [ "$missing" = "0" ] || {
+    echo "expected REPOS_ROOT_UNRESOLVED + one warn line, got step=$step warn=$warn missing=$missing"
     return 1
   }
 }
@@ -743,7 +789,20 @@ _gate_held_resume() {
     echo "2026-07-05T10:00:08Z|GATE|reapprove|fail|held: the amended plan needs a person's approval"
   } >>"$tmpdir/logs/${tid}-pipeline.log"
   local out
-  out=$(cd "$tmpdir" && REPOS_ROOT="$tmpdir/repos" bash "$DETECT_SH" "$tid" 2>/dev/null)
+  # GitHub #902: DR_ROOT_FROM runs it with REPOS_ROOT unset, the root named
+  # only by ./CLAUDE.md (claude_md) or by the ticket env file (env_file).
+  case "${DR_ROOT_FROM:-}" in
+  claude_md)
+    printf 'REPOS_ROOT: %s\n' "$tmpdir/repos" >"$tmpdir/CLAUDE.md"
+    out=$(cd "$tmpdir" && env -u REPOS_ROOT TICKET_TMP_DIR="$tmpdir/scratch" bash "$DETECT_SH" "$tid" 2>/dev/null)
+    ;;
+  env_file)
+    mkdir -m 700 "$tmpdir/scratch"
+    (umask 077 && printf 'export REPOS_ROOT="%s"\n' "$tmpdir/repos" >"$tmpdir/scratch/ticket-auto-${tid}-env.sh")
+    out=$(cd "$tmpdir" && env -u REPOS_ROOT TICKET_TMP_DIR="$tmpdir/scratch" bash "$DETECT_SH" "$tid" 2>/dev/null)
+    ;;
+  *) out=$(cd "$tmpdir" && REPOS_ROOT="$tmpdir/repos" bash "$DETECT_SH" "$tid" 2>/dev/null) ;;
+  esac
   _field "$out" RESUME_STEP
   if [ -n "${DR_RERUN:-}" ]; then
     out=$(cd "$tmpdir" && REPOS_ROOT="$tmpdir/repos" bash "$DETECT_SH" "$tid" 2>/dev/null)
@@ -1619,6 +1678,9 @@ for fn in \
   test_schema_v0_grace_no_schema_line_still_resumes \
   test_gate_reconcile_done_advances_past_gate_held \
   test_gate_held_no_manifest_logs_distinct_reason \
+  test_gate_held_unset_root_resolves_from_claude_md \
+  test_gate_held_unset_root_resolves_from_env_file \
+  test_gate_held_unresolvable_root_is_not_reported_as_held \
   test_gate_gate_done_still_advances_past_gate_held \
   test_gate_reconcile_held_routes_to_gate_held_not_step_4 \
   test_gate_reconcile_held_five_field_form_routes_to_gate_held \

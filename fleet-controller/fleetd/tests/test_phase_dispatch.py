@@ -1322,6 +1322,24 @@ class TestAdoptPositionAgainstTheRealScript(unittest.TestCase):
                 'CRE-4304', project_dir=self.project_dir,
                 script=DETECT_RESUME_SCRIPT)
 
+    def test_unresolvable_repos_root_raises_rather_than_parking_a_hold(self):
+        # GitHub #902: a held ticket whose manifest cannot be read (no
+        # REPOS_ROOT anywhere) is not GATE_STILL_HELD; adoption refuses.
+        log = self.project_dir / 'logs' / 'CRE-4306-pipeline.log'
+        log.write_text(
+            '2026-01-01T00:00:00Z|META|schema|info|1\n'
+            '2026-01-01T00:00:01Z|APPRAISE|appraise|done|complexity=complex\n'
+            '2026-01-01T00:00:02Z|GATE|gate|fail|held: complex ticket\n'
+        )
+        env = {k: v for k, v in os.environ.items() if k != 'REPOS_ROOT'}
+        env['TICKET_TMP_DIR'] = str(self.project_dir / 'scratch')
+        with mock.patch.dict(os.environ, env, clear=True):
+            with self.assertRaises(ResumeAdoptError) as ctx:
+                adopt_position_via_detect_resume(
+                    'CRE-4306', project_dir=self.project_dir,
+                    script=DETECT_RESUME_SCRIPT)
+        self.assertIn('REPOS_ROOT_UNRESOLVED', str(ctx.exception))
+
     def test_missing_script_is_reported_not_swallowed(self):
         with tempfile.TemporaryDirectory() as empty:
             with self.assertRaises(ResumeAdoptError):
