@@ -12,10 +12,15 @@
 #                         Step 1.6 runs for browser and live-backend tickets
 #     PLAYWRIGHT_MCP      an MCP server keyed `playwright` is configured
 #     PLAYWRIGHT_BROWSER  the browser that server is configured to launch
+#     PLAYWRIGHT_LAUNCH, PLAYWRIGHT_LAUNCH_FLEETD
+#                         only with READINESS_PLAYWRIGHT_LAUNCH=true: a real
+#                         browser launch of the session's and fleetd workers'
+#                         server (playwright-setup.sh probe)
 #     GITNEXUS_INDEX      code repos under REPOS_ROOT in the GitNexus registry
 #     PRESCAN_DOCS        code repos with .ticket-auto/<slug>/docs/INDEX.md
 #
-# Read-only and bounded: nothing is started, indexed, scanned or installed;
+# Read-only and bounded: nothing is started (except the opt-in launch probe),
+# indexed, scanned or installed;
 # each outside command runs under `timeout`. What bash cannot see is said in
 # the row instead of being reported `ok`:
 #   - whether env-start.sh brings the stack up (it is never run)
@@ -37,6 +42,8 @@ declare -f claude_md_field >/dev/null 2>&1 ||
   source "$_RDY_EC_DIR/claude-md-field.sh"
 declare -f verify_preflight_playwright_server >/dev/null 2>&1 ||
   source "$_RDY_EC_DIR/verify-preflight.sh"
+declare -f playwright_setup_probe >/dev/null 2>&1 ||
+  source "$_RDY_EC_DIR/playwright-setup.sh"
 
 _rdy_row() {
   # No pipe or newline may reach a cell: the table is pipe-delimited.
@@ -114,13 +121,13 @@ _rdy_playwright() {
   if ! src=$(verify_preflight_playwright_source "$dir" 2>/dev/null) &&
     plugin=$(verify_preflight_playwright_plugin "$dir" 2>/dev/null); then
     _rdy_row PLAYWRIGHT_MCP warn "" "${plugin#* }" \
-      "only plugin ${plugin%% *} provides a 'playwright' server; its tools are mcp__plugin_*_playwright__*, which the verify agent is not granted. Add a server named 'playwright', e.g. claude mcp add -s user playwright -- npx -y @playwright/mcp@latest"
+      "only plugin ${plugin%% *} provides a 'playwright' server; its tools are mcp__plugin_*_playwright__*, which the verify agent is not granted. Add a server named 'playwright', e.g. $(_vp_fix_hint)"
     _rdy_row PLAYWRIGHT_BROWSER info "" "${plugin#* }" "not checked: no playwright MCP server configured outside a plugin"
     return 0
   fi
   if [ -z "$src" ]; then
     _rdy_row PLAYWRIGHT_MCP warn "" ".mcp.json" \
-      "no MCP server named 'playwright' in .mcp.json, ~/.claude.json or ~/.claude/settings.json: browser-mode verify has no mcp__playwright__* tools (build-only and live-backend tickets do not need it). Add one, e.g. claude mcp add playwright -- npx -y @playwright/mcp@latest"
+      "no MCP server named 'playwright' in .mcp.json, ~/.claude.json or ~/.claude/settings.json: browser-mode verify has no mcp__playwright__* tools (build-only and live-backend tickets do not need it). fleetd workers get the pipeline's pinned server; an interactive /ticket-auto session needs one of its own, e.g. $(_vp_fix_hint)"
     _rdy_row PLAYWRIGHT_BROWSER info "" ".mcp.json" "not checked: no playwright MCP server configured"
     return 0
   fi
@@ -230,6 +237,73 @@ _rdy_playwright() {
   esac
 }
 
+# ── Playwright launch probe (opt-in) ────────────────────────────────────────
+# "Connected" proves only the MCP handshake; this starts the server, launches
+# its browser and navigates once (playwright-setup.sh probe). Runs only with
+# READINESS_PLAYWRIGHT_LAUNCH=true (/ticket-env-check sets it), since it
+# starts processes and may let npx download the package. Two servers matter:
+#   PLAYWRIGHT_LAUNCH         the one a session in <dir> loads (the search above)
+#   PLAYWRIGHT_LAUNCH_FLEETD  the one a fleetd worker loads: a project
+#                             .mcp.json `playwright` in <dir> or an ancestor,
+#                             else the pipeline's pinned mcp/playwright.json
+#                             (fleetd's --mcp-config; FLEET_WORKER_PLAYWRIGHT_MCP)
+# The second row is left out when it is the same server as the first.
+
+# _rdy_project_pw_server <dir> — the `playwright` object of the nearest
+# .mcp.json in <dir> or an ancestor that defines one (Claude Code loads them).
+_rdy_project_pw_server() {
+  local d="$1"
+  while [ -n "$d" ]; do
+    if [ -f "$d/.mcp.json" ] && jq -e '.mcpServers.playwright | objects' "$d/.mcp.json" >/dev/null 2>&1; then
+      jq -c '.mcpServers.playwright' "$d/.mcp.json"
+      return 0
+    fi
+    [ "$d" = / ] && break
+    d=$(dirname "$d")
+  done
+  return 1
+}
+
+_rdy_pw_probe_row() { # NAME server_json location what
+  local name="$1" s="$2" loc="$3" what="$4" out rc=0 pinned fix
+  out=$(playwright_setup_probe "$s") || rc=$?
+  pinned=$(playwright_setup_config 2>/dev/null) || pinned="mcp/playwright.json"
+  fix="run bash $_RDY_EC_DIR/playwright-setup.sh install"
+  [ "$loc" = "$pinned" ] ||
+    fix="replace its definition with the pinned one in $pinned (at user scope: $(_vp_fix_hint)), then $fix"
+  case "$rc" in
+  0) _rdy_row "$name" ok "launched" "$loc" "$what: the browser started and navigated (playwright-setup.sh probe)" ;;
+  3) _rdy_row "$name" info "" "$loc" "$what: not probed — ${out#SKIP }" ;;
+  *) _rdy_row "$name" warn "launch failed" "$loc" \
+    "$what connects (or would) but cannot drive a browser — ${out#FAIL }. Fix: $fix" ;;
+  esac
+}
+
+_rdy_pw_launch() {
+  local dir="$1" session="" fleet="" floc src
+  [ "${READINESS_PLAYWRIGHT_LAUNCH:-false}" = true ] || return 0
+  command -v jq >/dev/null 2>&1 || return 0
+  if src=$(verify_preflight_playwright_source "$dir" 2>/dev/null); then
+    session=$(verify_preflight_playwright_server "$dir" 2>/dev/null) || session=""
+  fi
+  if fleet=$(_rdy_project_pw_server "$dir"); then
+    floc="project .mcp.json"
+  elif floc=$(playwright_setup_config 2>/dev/null); then
+    fleet=$(playwright_setup_server "$floc" 2>/dev/null) || fleet=""
+  fi
+  if [ -n "$session" ]; then
+    _rdy_pw_probe_row PLAYWRIGHT_LAUNCH "$session" "$src" "the playwright server a session here loads"
+  fi
+  if [ -z "$fleet" ]; then
+    _rdy_row PLAYWRIGHT_LAUNCH_FLEETD warn "" "mcp/playwright.json" \
+      "the pipeline's pinned server definition was not found, and no project .mcp.json defines 'playwright': fleetd workers have no mcp__playwright__* tools. Reinstall the plugin"
+  elif [ -n "$session" ] && [ "$(jq -cS . <<<"$fleet")" = "$(jq -cS . <<<"$session")" ]; then
+    return 0
+  else
+    _rdy_pw_probe_row PLAYWRIGHT_LAUNCH_FLEETD "$fleet" "$floc" "the playwright server fleetd workers load"
+  fi
+}
+
 # ── code repos under REPOS_ROOT ─────────────────────────────────────────────
 # Every git repo within three levels (the walk prescan uses), except hidden
 # directories (.ticket-auto, .verify-worktrees) and the tickets root itself.
@@ -322,6 +396,7 @@ readiness_env_check_rows() {
 
   _rdy_env_start "$dir"
   _rdy_playwright "$dir"
+  _rdy_pw_launch "$dir"
 
   local root="${REPOS_ROOT:-}"
   [ -n "$root" ] || root=$(claude_md_field "$dir/CLAUDE.md" REPOS_ROOT 2>/dev/null) || root=""

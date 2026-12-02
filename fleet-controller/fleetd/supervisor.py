@@ -2548,6 +2548,118 @@ FLEET_WORKER_ISOLATE_SETTINGS = os.environ.get(
 FLEET_WORKER_PLUGIN_MARKETPLACE = os.environ.get(
     'FLEET_WORKER_PLUGIN_MARKETPLACE', 'willard-pro-claude-plugins')
 
+# The pipeline's own Playwright MCP server (follow-up to GitHub #913). The
+# verify agent's tools are `mcp__playwright__*`, which exist only when a server
+# keyed `playwright` is loaded. Under the isolation above a user-scope server
+# (~/.claude.json) is NOT loaded — confirmed live — so a host whose only
+# `playwright` server is user scope gives every fleetd VERIFY a session with no
+# browser tools. And "Connected" proves only the MCP handshake: an unpinned or
+# browser-less definition can connect and still fail every browser call. So
+# ticket-auto-pipeline ships one pinned definition (`mcp/playwright.json`) and
+# fleetd passes it with `--mcp-config` to the workers that may run VERIFY
+# (whole-ticket workers and VERIFY phase workers).
+#
+# Precedence, live-tested with claude 2.1.x: when the cwd's project `.mcp.json`
+# (or an ancestor's — Claude Code loads those too) also defines `playwright`,
+# the `--mcp-config` server silently WINS. An operator who put a `playwright`
+# server in the tickets root's `.mcp.json` did so on purpose (auth state, a
+# CDP endpoint, another browser), so fleetd passes nothing then: the project
+# definition stays in force, and env-check's launch probe judges it.
+#
+# Default true: with it off, the default isolation leaves a host without a
+# project-scope server with no browser tools at all, and turning it on can
+# never override a definition the operator wrote into the project.
+FLEET_WORKER_PLAYWRIGHT_MCP = os.environ.get(
+    'FLEET_WORKER_PLAYWRIGHT_MCP', 'true') == 'true'
+_PLAYWRIGHT_MCP_PHASES = frozenset({'VERIFY'})
+_PLAYWRIGHT_MCP_REL = Path('ticket-auto-pipeline') / 'mcp' / 'playwright.json'
+_playwright_mcp_missing_warned = False
+
+
+def _playwright_mcp_config_path():
+    """The pipeline's pinned `mcp/playwright.json`, or None.
+
+    `FLEET_WORKER_PLAYWRIGHT_MCP_CONFIG` (a file) wins. Otherwise the same
+    plugin install the workers' skills come from: the root the SessionStart
+    sync recorded in `<skills lib>/.plugin-root`, then the newest versioned
+    plugin-cache install, then this checkout.
+    """
+    override = os.environ.get('FLEET_WORKER_PLAYWRIGHT_MCP_CONFIG')
+    if override:
+        return Path(override) if Path(override).is_file() else None
+    from fleetd import phase_dispatch as _pd
+    candidates = []
+    try:
+        marker = _pd.ticket_auto_lib_dir() / '.plugin-root'
+        root = marker.read_text().splitlines()[0].strip()
+        if root:
+            candidates.append(Path(root) / 'mcp' / 'playwright.json')
+    except (OSError, IndexError):
+        pass
+    newest = _pd._newest_installed_ticket_auto_pipeline_root()
+    if newest is not None:
+        candidates.append(Path(newest) / 'mcp' / 'playwright.json')
+    candidates.append(Path(__file__).resolve().parent.parent.parent
+                      / _PLAYWRIGHT_MCP_REL)
+    for cand in candidates:
+        if cand.is_file():
+            return cand
+    return None
+
+
+def _project_defines_playwright(cwd=None):
+    """True when a `.mcp.json` in `cwd` (default: fleetd's own, which workers
+    inherit) or any ancestor defines a server keyed `playwright`."""
+    here = Path(cwd or os.getcwd()).resolve()
+    for d in (here, *here.parents):
+        f = d / '.mcp.json'
+        try:
+            data = json.loads(f.read_text())
+        except (OSError, ValueError):
+            continue
+        servers = data.get('mcpServers') if isinstance(data, dict) else None
+        if isinstance(servers, dict) and isinstance(servers.get('playwright'), dict):
+            return True
+    return False
+
+
+def _worker_playwright_mcp_args(cmd_str, phase=None, cwd=None):
+    """`['--mcp-config', <pinned file>]` for a worker that may run VERIFY,
+    else []. See FLEET_WORKER_PLAYWRIGHT_MCP for the rule and precedence."""
+    global _playwright_mcp_missing_warned
+    if not FLEET_WORKER_PLAYWRIGHT_MCP:
+        return []
+    if phase and str(phase).upper() not in _PLAYWRIGHT_MCP_PHASES:
+        return []
+    if cmd_str and ('--mcp-config' in cmd_str or '--strict-mcp-config' in cmd_str):
+        return []
+    if _project_defines_playwright(cwd):
+        return []
+    path = _playwright_mcp_config_path()
+    if path is None:
+        if not _playwright_mcp_missing_warned:
+            _playwright_mcp_missing_warned = True
+            print('fleetd: FLEET_WORKER_PLAYWRIGHT_MCP is on but the pipeline\'s '
+                  'mcp/playwright.json was not found; workers get no '
+                  'playwright server from fleetd', file=sys.stderr)
+        return []
+    return ['--mcp-config', str(path)]
+
+
+def _worker_env_from_argv(cmd):
+    """Facts about the worker's own argv the pipeline reads back in-session
+    (`lib/verify-preflight.sh`): the `--mcp-config` file and the
+    `--setting-sources` value. Absent keys mean "not passed"; the caller
+    removes any inherited value first so fleetd's own env never leaks in."""
+    out = {}
+    for flag, key in (('--mcp-config', 'FLEET_PLAYWRIGHT_MCP_CONFIG'),
+                      ('--setting-sources', 'FLEET_WORKER_SETTING_SOURCES')):
+        if flag in cmd:
+            i = cmd.index(flag)
+            if i + 1 < len(cmd):
+                out[key] = cmd[i + 1]
+    return out
+
 # Agent Observer (design.md D6, D9). False (the default) leaves fleetd
 # byte-identical to today: phase workers spawn with --output-format json, the
 # same as a ticket-level worker. True flips *phase-level* spawns only
@@ -2669,7 +2781,8 @@ HEADLESS_WORKER_CONTRACT = (
 
 
 def _build_worker_cmd(tid, claude_bin=None, claude_cmd=None, session_id=None,
-                      prompt=None, agent=None, is_phase_worker=False):
+                      prompt=None, agent=None, is_phase_worker=False,
+                      phase=None):
     """Build the argument list for spawning a worker.
 
     `prompt` replaces the default whole-ticket `/ticket-auto` invocation
@@ -2727,6 +2840,12 @@ def _build_worker_cmd(tid, claude_bin=None, claude_cmd=None, session_id=None,
     CLAUDE_CMD already specifies `--setting-sources` itself — same override
     precedence as everything else above.
 
+    `FLEET_WORKER_PLAYWRIGHT_MCP` (default true) appends `--mcp-config
+    <ticket-auto-pipeline/mcp/playwright.json>` last, for a whole-ticket
+    worker (`phase` falsy) or a VERIFY phase worker, unless the cwd's project
+    `.mcp.json` already defines `playwright` or `claude_cmd`/CLAUDE_CMD sets
+    `--mcp-config`/`--strict-mcp-config` — see `_worker_playwright_mcp_args`.
+
     Returns a list suitable for os.execvpe().
     """
     cmd_str = claude_cmd or CLAUDE_CMD
@@ -2751,6 +2870,8 @@ def _build_worker_cmd(tid, claude_bin=None, claude_cmd=None, session_id=None,
     if FLEET_WORKER_ISOLATE_SETTINGS and not _cmd_already_sets_setting_sources(cmd_str):
         args += ['--setting-sources', 'project,local',
                  '--settings', _worker_settings_isolation_override()]
+    # Last: --mcp-config takes several values, so nothing may follow it.
+    args += _worker_playwright_mcp_args(cmd_str, phase=phase)
     return prefix + args
 
 
@@ -2890,7 +3011,7 @@ def spawn_worker(tid, generation, state_dir, reason='dispatched',
     cmd = cmd_override if cmd_override is not None else _build_worker_cmd(
         tid, claude_bin=claude_bin, claude_cmd=claude_cmd,
         session_id=session_id, prompt=prompt, agent=agent,
-        is_phase_worker=is_phase_worker)
+        is_phase_worker=is_phase_worker, phase=phase or None)
 
     slug = f'{tid}-{phase.lower()}' if phase else tid
     stdout_ext = '.ndjson' if (is_phase_worker and FLEET_OBSERVER_ENABLE) else '.json'
@@ -2948,6 +3069,11 @@ def spawn_worker(tid, generation, state_dir, reason='dispatched',
             pass
 
         worker_env = dict(os.environ)
+        # What the worker was actually started with, read back by
+        # lib/verify-preflight.sh — never an inherited value.
+        worker_env.pop('FLEET_PLAYWRIGHT_MCP_CONFIG', None)
+        worker_env.pop('FLEET_WORKER_SETTING_SOURCES', None)
+        worker_env.update(_worker_env_from_argv(cmd))
         worker_env['FLEET_WORKER_PID'] = str(os.getpid())
         worker_env['FLEET_GENERATION'] = str(generation)
         worker_env['FLEET_VERSION'] = _fleet_plugin_version()
@@ -4923,6 +5049,11 @@ class Supervisor:
             return False
 
         if action == 'bash':
+            # The step's declared pre_dispatch first: plan-commit.sh commits
+            # the plan EXEC wrote (GitHub #912). Advisory (`blocking: false`),
+            # so its result never changes the gate's routing.
+            self._run_pre_dispatch_locked(tid, step_id, table, log_file,
+                                          hb_log_file)
             exit_code = _phase_mod.run_gate_check(
                 tid, log_file, hb_log_file=hb_log_file)
             decision = _phase_mod.next_step(table, step_id, exit_code, counters)
@@ -5160,6 +5291,35 @@ class Supervisor:
         self._act_on_next_step_locked(
             tid, decision, table, log_file, hb_log_file, env_file, reason,
             counters)
+
+    def _run_pre_dispatch_locked(self, tid, step_id, table, log_file,
+                                 hb_log_file):
+        """Run a bash step's declared `pre_dispatch` items (GitHub #912).
+
+        Runs with the project dir (the parent of the log's `logs` dir) as
+        cwd, the tickets root the manual router runs the same scripts from.
+        Never raises: a failure is printed and the step goes on.
+        """
+        if _orchestration_mod is None:
+            return []
+        parent = Path(log_file).parent if log_file else None
+        cwd = (str(parent.parent) if parent is not None
+               and parent.name == 'logs' else None)
+        ctx = {'tid': tid, 'LOG_FILE': log_file, 'HB_LOG_FILE': hb_log_file,
+               'cwd': cwd}
+        try:
+            results = _orchestration_mod.run_step_orchestration(
+                table, step_id, 'pre_dispatch', ctx)
+        except Exception as exc:  # advisory only
+            print(f"fleetd[{os.getpid()}]: {tid} {step_id} pre_dispatch "
+                  f"failed: {exc}", file=sys.stderr)
+            return []
+        for result in results:
+            if result.status != _orchestration_mod.OK:
+                print(f"fleetd[{os.getpid()}]: {tid} {step_id} pre_dispatch "
+                      f"{result.kind}: {result.status} ({result.detail})",
+                      file=sys.stderr)
+        return results
 
     # ── Router steps (fleetd-shared-router-steps) ───────────────────────────
     #

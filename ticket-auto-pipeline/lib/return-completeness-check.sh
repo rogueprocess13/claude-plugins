@@ -61,7 +61,11 @@ Emits KEY=value lines:
   TOTAL_COUNT                  integer
   TASKS_FILE                   resolved path (empty on error)
   UNCHECKED_ITEMS              first few unchecked lines, ; -separated
-  REASON                       reason code
+  REASON                       reason code (UNCHECKED_BOXES, or HUMAN_TASKS_PENDING
+                               when every open box is a `[human]` task)
+  HUMAN_UNCHECKED_COUNT        open `- [ ] [human] ...` boxes (still counted as
+                               unchecked: a [human] task is never exempt)
+  HUMAN_UNCHECKED_ITEMS        first few of them, ; -separated
   ARTIFACT_TYPE                openspec | simple-fix | (empty on error)
   VERIFIER_RESULT              recorded | unrecorded
 
@@ -126,6 +130,31 @@ _find_simple_fix_file() {
 
 # ── Counting ──────────────────────────────────────────────────────────────────
 
+# A `[human]` task (GitHub #919): `- [ ] [human] <task>`, a step agents may not
+# run (a database reset, a destructive data command). It is counted like any
+# other box, so it still keeps the plan incomplete until a person ticks it:
+# nothing is exempt, and an agent cannot clear a box by calling it human. It
+# is only reported apart, so the operator sees what is waiting on a person.
+# Sets HUMAN_UNCHECKED_COUNT, HUMAN_UNCHECKED_ITEMS from the text on stdin.
+_count_human_boxes() {
+  local text
+  text=$(cat)
+  HUMAN_UNCHECKED_COUNT=$(grep -c '^- \[ \] \[human\]' <<<"$text" 2>/dev/null || true)
+  HUMAN_UNCHECKED_COUNT="${HUMAN_UNCHECKED_COUNT:-0}"
+  HUMAN_UNCHECKED_ITEMS=$(grep '^- \[ \] \[human\]' <<<"$text" 2>/dev/null | head -5 | sed 's/^- \[ \] \[human\] *//' | paste -sd';' - || true)
+}
+
+# The REASON for unchecked boxes: HUMAN_TASKS_PENDING when every open box is
+# a `[human]` task, else UNCHECKED_BOXES.
+_unchecked_reason() {
+  if [ "${HUMAN_UNCHECKED_COUNT:-0}" -gt 0 ] 2>/dev/null &&
+    [ "${HUMAN_UNCHECKED_COUNT:-0}" -eq "${UNCHECKED_COUNT:-0}" ] 2>/dev/null; then
+    echo HUMAN_TASKS_PENDING
+  else
+    echo UNCHECKED_BOXES
+  fi
+}
+
 _count_boxes() {
   local tasks_file="$1"
   UNCHECKED_COUNT=$(grep -c '^- \[ \]' "$tasks_file" 2>/dev/null || true)
@@ -135,6 +164,7 @@ _count_boxes() {
   checked_count="${checked_count:-0}"
   TOTAL_COUNT=$((UNCHECKED_COUNT + checked_count))
   UNCHECKED_ITEMS=$(grep '^- \[ \]' "$tasks_file" 2>/dev/null | head -5 | sed 's/^- \[ \] //' | paste -sd';' - || true)
+  _count_human_boxes <"$tasks_file"
 }
 
 # Count - [ ] and - [x] boxes within a named markdown section of a file.
@@ -154,6 +184,7 @@ _count_checklist_boxes() {
   checked_count="${checked_count:-0}"
   TOTAL_COUNT=$((UNCHECKED_COUNT + checked_count))
   UNCHECKED_ITEMS=$(echo "$section_content" | grep '^- \[ \]' 2>/dev/null | head -5 | sed 's/^- \[ \] //' | paste -sd';' - || true)
+  _count_human_boxes <<<"$section_content"
 }
 
 # ── Emit results ──────────────────────────────────────────────────────────────
@@ -166,6 +197,8 @@ _emit() {
   printf 'UNCHECKED_ITEMS=%q\n' "${UNCHECKED_ITEMS:-}"
   printf 'REASON=%s\n' "${REASON:-unknown}"
   printf 'ARTIFACT_TYPE=%s\n' "${ARTIFACT_TYPE:-}"
+  printf 'HUMAN_UNCHECKED_COUNT=%s\n' "${HUMAN_UNCHECKED_COUNT:-0}"
+  printf 'HUMAN_UNCHECKED_ITEMS=%q\n' "${HUMAN_UNCHECKED_ITEMS:-}"
 
   # Phase 0 RLVR — record verifier result after return-completeness check.
   # PASS records the real box count (36/36), not 1/1 (GitHub #598 C); 1/1
@@ -316,7 +349,7 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
 
     if [ "$UNCHECKED_COUNT" -gt 0 ] 2>/dev/null; then
       RETURN_COMPLETENESS_STATUS="incomplete"
-      REASON="UNCHECKED_BOXES"
+      REASON=$(_unchecked_reason)
       _emit
       hb_gate "return-completeness" "warn" "$UNCHECKED_COUNT unchecked box(es)" \
         "{\"ticket\":\"$TICKET_ID\",\"unchecked\":\"$UNCHECKED_COUNT\",\"total\":\"$TOTAL_COUNT\",\"artifact\":\"openspec\"}" 2>/dev/null || true
@@ -347,7 +380,7 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
 
     if [ "$UNCHECKED_COUNT" -gt 0 ] 2>/dev/null; then
       RETURN_COMPLETENESS_STATUS="incomplete"
-      REASON="UNCHECKED_BOXES"
+      REASON=$(_unchecked_reason)
       _emit
       hb_gate "return-completeness" "warn" "$UNCHECKED_COUNT unchecked box(es)" \
         "{\"ticket\":\"$TICKET_ID\",\"unchecked\":\"$UNCHECKED_COUNT\",\"total\":\"$TOTAL_COUNT\",\"artifact\":\"simple-fix\"}" 2>/dev/null || true

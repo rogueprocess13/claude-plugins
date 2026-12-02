@@ -10,9 +10,9 @@
 # are masked to TS and the workspace path to $WS. In the gate-stop line the
 # prose's {artifact-found} placeholder is filled with what the block found:
 # simple-fix, ambiguous (several change dirs), openspec, else none.
-# Issue #763 changed complex_not_git on purpose (a plain tickets root is a
-# supported layout: info line, COMMIT_RC=0) and added simple_not_git and
-# complex_nested; those three fixtures are the script's intended output.
+# Issue #763 added simple_not_git, complex_not_git and complex_nested. GitHub
+# #912 moved the commit to plan-commit.sh: the complex fixtures here are now
+# empty, and their old commit lines are fixtures/plan-commit/<case>.log.
 #
 # Usage: bash test-appraise-exec-coherence.sh
 # With AEC_TEST_LIB_ONLY=1 the file only defines its helpers.
@@ -116,24 +116,19 @@ for c in $AEC_CASES; do
   esac
   [ "$rc" = "$want" ] && _ok "$c: exit $want" || _ko "$c: exit $rc (want $want)"
   case "$c" in
-  complex_ok)
-    n=$(git -C "$WS/tickets" ls-files openspec/changes/t-5-fix-it | wc -l | tr -d ' ')
-    [ "$n" = 2 ] && _ok "complex_ok: change dir committed" || _ko "complex_ok: $n files tracked"
-    grep -q '^COMMIT_RC=0$' <<<"$out" && _ok "complex_ok: COMMIT_RC=0 printed" || _ko "complex_ok: $out"
-    grep -q '|gate|artifact-persisted|ok|committed|' "$HB_LOG_FILE" && _ok "complex_ok: artifact-persisted heartbeat" || _ko "complex_ok: no persisted heartbeat"
-    ;;
-  complex_not_git)
-    # Issue #763: a plain tickets root is a supported layout, not a failure.
-    grep -q '^COMMIT_RC=0$' <<<"$out" && _ok "complex_not_git: COMMIT_RC=0" || _ko "complex_not_git: $out"
-    grep -q '|gate|artifact-persisted|ok|not-git|' "$HB_LOG_FILE" && _ok "complex_not_git: ok heartbeat" || _ko "complex_not_git: heartbeat"
-    [ ! -e "$WS/tickets/.git" ] && _ok "complex_not_git: no repo created" || _ko "complex_not_git: .git appeared"
+  complex_ok | complex_noop | complex_not_git | complex_nested)
+    # GitHub #912: the check commits nothing; plan-commit.sh (the router) does.
+    n=0
+    [ ! -d "$WS/tickets/.git" ] || n=$(git -C "$WS/tickets" ls-files openspec/changes/t-5-fix-it | wc -l | tr -d ' ')
+    want_n=0
+    [ "$c" != complex_noop ] || want_n=2
+    [ "$n" = "$want_n" ] && _ok "$c: nothing committed" || _ko "$c: $n files tracked (want $want_n)"
+    ! grep -q '^COMMIT_RC=' <<<"$out" && _ok "$c: no COMMIT_RC" || _ko "$c: $out"
+    ! grep -q 'artifact-persisted' "$HB_LOG_FILE" 2>/dev/null && _ok "$c: no artifact-persisted heartbeat" || _ko "$c: persisted heartbeat written"
+    grep -q '|gate|coherence-check|ok|' "$HB_LOG_FILE" && _ok "$c: ok heartbeat" || _ko "$c: heartbeat"
     ;;
   simple_not_git)
     ! grep -q 'OPENSPEC_ARTIFACT' "$TAP_LOG" && _ok "simple_not_git: no OPENSPEC_ARTIFACT line" || _ko "simple_not_git: $(cat "$TAP_LOG")"
-    ;;
-  complex_nested)
-    grep -q '^COMMIT_RC=2$' <<<"$out" && _ok "complex_nested: COMMIT_RC=2" || _ko "complex_nested: $out"
-    grep -q '|gate|artifact-persisted|warn|commit-failed|' "$HB_LOG_FILE" && _ok "complex_nested: warn heartbeat" || _ko "complex_nested: heartbeat"
     ;;
   simple_missing)
     grep -q '^ARTIFACT=none$' <<<"$out" && _ok "simple_missing: ARTIFACT=none" || _ko "simple_missing: $out"

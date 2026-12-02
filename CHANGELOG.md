@@ -17,12 +17,97 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
-## 0.172.2 (2026-12-02) — spawn brackets close their own helpers; skill pins follow the installed version
+## 0.175.1 (2026-12-02) — spawn brackets close their own helpers; skill pins follow the installed version
 
 - **`spawn_agent_post` stops its own pinger and watchdog** ([#910](https://github.com/willard-pro/claude-plugins/issues/910)). The stop files only ended them at their next wake-up, 60-90 s later, so the sweep reaped them as orphans after every bracket (about 18 `META|orphan-reaped` warns per ticket). Post now signals the PIDs its own spawn-meta names, only when the ledger holds them with matching start ticks, and drops them from the ledger. `orphan-reaped` now means a bracket really died. An explicit `PHASE=`/`STEP=` matching the open meta (`router-step.sh inspector-done`) reads the meta's log file and PIDs, so the inspector bracket now gets its terminal line.
 - **Late bracket for a skipped `spawn_agent_pre`** ([#916](https://github.com/willard-pro/claude-plugins/issues/916)). A post with an explicit `PHASE=` and no matching meta or open log bracket writes the missing `|waiting|` line (`opened late by spawn_agent_post`) and one `META|spawn-unpaired|warn|`, so phase-route and detect-resume find a bracket. The router's spawn template now says every `STEP=…` block is `spawn_agent_pre`'s argument list.
 - **Skill pin follows `installed_plugins.json`** ([#915](https://github.com/willard-pro/claude-plugins/issues/915)). Any session start rewrites `~/.claude/skills/lib/.plugin-root`, so an older session resuming could pin an old cached version's SKILL.md. A cached root that is not the installed version now loses to the installed one (new `tap_installed_find`), and `spawn_agent_pre` logs `META|skill-drift|warn|`. A `--plugin-dir` checkout still wins.
 - **`FLAGS=`, not `EXTRA_FLAGS=`** ([#921](https://github.com/willard-pro/claude-plugins/issues/921)). The phase-inspector spec block used `EXTRA_FLAGS`, which `spawn_agent_pre` rejects, so the inspector spawn had no bracket; the IMPLEMENT and VERIFY blocks carried a copy-pasted `--mode extract` that only the guidance extractor reads, now removed. A test checks every spec-block key against `spawn_agent_pre`'s parameters.
+
+## 0.175.0 (2026-12-02) — PR review never merges a complex ticket's PR (GitHub #903)
+
+- `lib/branch-resolve.sh` `merge_blocked_reason`: after autonomy and the epic
+  Merge Policy, the ticket must be `simple`. A complex ticket, or one whose
+  complexity cannot be read, now returns `complex ticket (no merge policy)
+  requires human merge` / `ticket complexity unknown requires human merge`.
+  Complexity is read from the ticket's notes.md `## Complexity` Score and from
+  `$COMPLEXITY`; `complex` from either source wins. Before, `pr-merge-gate.sh`
+  (ticket-pr-review Step 6b) checked only autonomy and Merge Policy, so with no
+  epic Merge Policy the review agent merged complex PRs that `auto-merge.sh`
+  would have skipped.
+- Step 6a (`pr-review-transition.sh`) uses the same function, so a complex
+  ticket's passing review is now a pending human merge: a per-ticket ticket
+  goes to UAT, an epic child stays in Review (#412, #765). It no longer closes
+  to Done with its PR open.
+- `lib/auto-merge.sh` calls `merge_blocked_reason --skip-complexity`: its own
+  step 2 checks complexity (a silent skip, as fleetd's `run_auto_merge` does),
+  so its output and log lines are unchanged.
+- Tests: `test-pr-merge-gate.sh` (complex skipped, complex from notes.md,
+  notes beat a stale env value, unknown skipped, simple from notes.md merges,
+  and both merge paths given the same inputs agree for simple and complex),
+  `test-branch-resolve.sh`, `test-pr-review-transition.sh`.
+
+## 0.174.0 (2026-12-02) — Durable Playwright MCP setup: one pinned server, passed to fleetd workers
+
+Also fleet-controller 0.66.0. Follow-up to #913 / #928.
+
+- **One pinned server definition.** New `ticket-auto-pipeline/mcp/playwright.json`
+  (`@playwright/mcp@0.0.86 --headless --isolated --browser chromium`) is the only
+  place the version is written. "Connected" proves only the MCP handshake: a server
+  with no `--browser` launches Chrome from `/opt/google/chrome`, and `@latest` moves
+  past the installed browser build, and both fail every browser call.
+- **fleetd passes it to workers** (`FLEET_WORKER_PLAYWRIGHT_MCP`, default `true`).
+  Isolated workers (`--setting-sources project,local`) do not load user-scope MCP
+  servers, so a host whose `playwright` server lived in `~/.claude.json` gave every
+  fleetd VERIFY no browser tools. Whole-ticket and VERIFY phase workers now get
+  `--mcp-config <pinned file>`. Live-tested: `--mcp-config` wins over a project
+  `.mcp.json` `playwright`, so fleetd passes nothing when the tickets root (or an
+  ancestor) defines one; the project definition stays in force. Each worker gets
+  `FLEET_PLAYWRIGHT_MCP_CONFIG` / `FLEET_WORKER_SETTING_SOURCES` from its own argv.
+- **`lib/playwright-setup.sh`**: `install` (`npx -y <pin> install-browser chromium`,
+  idempotent), `add-command` (the `claude mcp add -s user playwright …` line every
+  hint now prints instead of `@latest`), and `probe`/`check`, a real launch over
+  stdio (`browser_navigate` on a `data:` URL → `OK` / `FAIL <reason>`).
+- **env-check launch rows.** With `READINESS_PLAYWRIGHT_LAUNCH=true` (set by
+  `/ticket-env-check`) the readiness rows add `PLAYWRIGHT_LAUNCH` (the session's
+  server) and `PLAYWRIGHT_LAUNCH_FLEETD` (the server fleetd workers load), each a
+  real browser launch. Off for a plain `env-check.sh` call and in CI.
+- **`verify-preflight.sh`**: fleetd's `--mcp-config` file counts as the source; a
+  user-scope-only server inside an isolated fleetd worker is a `fail`; a `done`
+  line gains `— WARN:` for no `--browser` with no Chrome installed, and for an
+  unpinned `@playwright/mcp`. The existing fail cases are unchanged.
+- Docs: README "Required MCP Servers" (the stale `@anthropic/mcp-server-playwright`
+  entry is gone), `docs/skills/ticket-verify.md` "Playwright MCP setup".
+- Tests: `lib/tests/test-playwright-setup.sh` (stub MCP server, no browser),
+  `fleetd/tests/test_worker_playwright_mcp.py`.
+
+## ticket-auto-pipeline 0.173.0, fleet-controller 0.65.0 (2026-12-02) — The router commits the plan; `[human]` plan tasks (GitHub #912, #919)
+
+- #912: `lib/appraise-exec-coherence.sh` (ticket-appraise-exec Step 3.4) no
+  longer commits. The EXEC agent that runs it may not commit, so agents skipped
+  the script, checked coherence by hand and left OpenSpec plans untracked. The
+  commit moved to a new router step, `lib/plan-commit.sh`, declared as STEP_2_5's
+  `pre_dispatch` and run before `gate-check.sh --mode entry` by the manual
+  router and by fleetd (`orchestration.run_step_orchestration`, now with an
+  optional `cwd`; the supervisor runs a bash step's `pre_dispatch` before the
+  gate). It writes the same `OPENSPEC_ARTIFACT_COMMIT` / `_NOT_COMMITTED` lines
+  and artifact-persisted heartbeat as before; no change dir is a silent no-op,
+  several is a `warn` line. A commit changes no plan file, so plan binding
+  (`plan-binding.sh` hashes the files on disk) and approval provenance are
+  unchanged. fleetd's gate-hold probes never commit. `ticket-appraise-agent`
+  now says the check commits nothing.
+- #919: a plan step agents may not run (a database reset such as
+  `make reset-…`, a destructive data command, production access) is planned as
+  `- [ ] [human] <command and why>` (ticket-appraise-exec plan rules).
+  ticket-implement never runs or ticks one and, when only `[human]` boxes are
+  left, raises a HUMAN_HOLD naming them. `return-completeness-check.sh` still
+  counts the box as open, so it is never exempt and an agent cannot clear a task
+  by calling it human; it reports it apart (`HUMAN_UNCHECKED_COUNT`,
+  `HUMAN_UNCHECKED_ITEMS`, `REASON=HUMAN_TASKS_PENDING` when it is all that is
+  open), and the verdict gate still holds Done until a person ticks it.
+- Tests: `lib/tests/test-plan-commit.sh` (new), `test-appraise-exec-coherence.sh`,
+  `test-agent-tool-coverage.sh`, `test-return-completeness.sh`,
+  `fleetd/tests/test_orchestration.py`, `test_router_step_supervisor.py`.
 
 ## 0.172.1 (2026-12-02) — MAINTENANCE: wiki warns name their findings, ADR gate one finding at a time
 
