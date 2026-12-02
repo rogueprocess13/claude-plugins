@@ -322,6 +322,34 @@
       "docs": "fleet-controller/CLAUDE.md#fleetd-supervisor-daemon"
     },
     {
+      "name": "FLEET_WORKER_PLAYWRIGHT_MCP",
+      "plugin": "fleet-controller",
+      "default": "true",
+      "on_value": "true",
+      "category": "safety",
+      "summary": "Whole-ticket and VERIFY workers get the pipeline's pinned Playwright MCP server (ticket-auto-pipeline/mcp/playwright.json) via --mcp-config, unless the tickets root's .mcp.json already defines 'playwright'.",
+      "requires": [
+        {
+          "step": "Install the browser the pin launches once per host: bash ~/.claude/skills/lib/playwright-setup.sh install"
+        }
+      ],
+      "recommend": "on",
+      "why": "Leave on. Isolated workers do not load user-scope MCP servers, so without it VERIFY has no mcp__playwright__* tools unless the project defines a server; a project definition always wins.",
+      "docs": "fleet-controller/CLAUDE.md#fleetd-supervisor-daemon"
+    },
+    {
+      "name": "READINESS_PLAYWRIGHT_LAUNCH",
+      "plugin": "ticket-auto-pipeline",
+      "default": "false",
+      "on_value": "true",
+      "category": "feature",
+      "summary": "env-check's run-readiness rows start the Playwright MCP server a session and a fleetd worker would load, launch its browser and navigate once (PLAYWRIGHT_LAUNCH rows), instead of reporting configuration only.",
+      "requires": [],
+      "recommend": "situational",
+      "why": "/ticket-env-check turns it on for its own run. Off elsewhere because it starts processes and may let npx download the package; a plain env-check.sh call and CI stay offline.",
+      "docs": "ticket-auto-pipeline/README.md"
+    },
+    {
       "name": "FLEET_DRY_RUN",
       "plugin": "fleet-controller",
       "default": "false",
