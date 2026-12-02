@@ -577,9 +577,23 @@ Parameters registry (no `specify-parameters-v1`) lists no `param:` rows and prin
 one note instead. A record that exists but cannot be read is a warning on stderr and
 an `incomplete` entry, never a silent empty list.
 
-The report does not yet call the Open Gaps rule. A parameter row the rule asked shows
-as `open`, like any open row, without naming the gap; a row the cap held back shows by
-its anchor, usually `sourced`.
+**Open Gaps rows.** When an initiative has both the `decisions-section-v1` and the
+`open-gap-overlap-v1` markers, the report asks the Open Gaps rule
+(`planner_params_gap_overlap`) which parameter rows overlap an Open Gap. It never works
+out the overlap itself. Each such row names the gap's dimension:
+
+| Row | Status | From |
+|---|---|---|
+| asked by the rule, not answered yet | `open` | `no answer (open gap: <dimension>)` |
+| held back by the cap of 5 | `defaulted` | `planner default (open gap: <dimension>)` |
+| answered | `confirmed` | as for any answer (the rule never lists it) |
+
+An asked row stays `open`: nobody has decided it, and the counts line must still show
+it. A held-back row was `sourced` before. It is now `defaulted`, because the planner
+chose the value where the sealed intent left it open, and no rule asks it in this
+wave. Its bullet ends `the planner's default (open gap: <dimension>).` When the intent
+copy did not verify, the dimension is `(unverified)`. Without either marker the
+report is byte-identical to before.
 
 **The ticket-body section.** With `PLANNER_DECISIONS_SECTION=true` (default `false`),
 the router writes `META|contract|start|decisions-section-v1` at a `pre … Crosscheck`

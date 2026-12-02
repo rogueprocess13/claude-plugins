@@ -546,7 +546,144 @@ if need "$name" planner_decisions_report && [ -d "$CORPUS" ]; then
   check "corpus: the committed corpus unchanged" "$(tree_sha "$CORPUS")" "$corpus_sha_before"
 fi
 
-# ── 7. mawk and gawk ──────────────────────────────────────────────────────────
+# ── 7. Open Gaps label (planner-open-gap-overlap D8) ──────────────────────────
+#
+# A row planner_params_gap_overlap lists is labelled with its gap, for an
+# initiative with both decisions-section-v1 and open-gap-overlap-v1. The
+# opened case runs the real reader on a sealed intent (og-fixture.sh); the
+# cap case stubs the reader, as test-planner-specify-params.sh does, so seven
+# rows can overlap.
+
+echo "=== open gap label ==="
+
+# shellcheck source=fixtures/open-gap-overlap/og-fixture.sh
+source "${SCRIPT_DIR}/fixtures/open-gap-overlap/og-fixture.sh"
+# shellcheck source=decisions-section-fixture.sh
+source "${SCRIPT_DIR}/decisions-section-fixture.sh"
+
+# og_init <id> <decisions:yes|no> <gap:yes|no> — the recall proposal, every
+# anchor verifying, the sealed intent attached, one spec naming both
+# overlapping keys.
+og_init() {
+  planner_state_init "$1" "decisions report open gap" >/dev/null 2>&1
+  og_proposal "$1"
+  og_arch "$1"
+  og_attach "$1" "$OG_INTENT"
+  planner_state_write "$1" META contract start specify-parameters-v1 >/dev/null
+  [ "$3" = no ] || planner_state_write "$1" META contract start open-gap-overlap-v1 >/dev/null
+  [ "$2" = no ] || planner_decisions_contract_mark "$1" >/dev/null
+  mkdir -p "$(planner_initiative_dir "$1")/artifacts/specs"
+  _spec "$(planner_initiative_dir "$1")/artifacts/specs" og-a \
+    'Paging (`list-invalid-paging`) and slugs (`slug-empty-title`).' "" table
+}
+# all_formats <id> — TSV, --md and --json of one initiative, one document.
+all_formats() {
+  planner_decisions_report "$1" 2>&1
+  planner_decisions_report "$1" --md 2>&1
+  planner_decisions_report "$1" --json 2>&1
+}
+# no_label <id> — all_formats with the overlap reader silenced, i.e. the
+# report as it was before the label existed.
+no_label() { (
+  planner_params_gap_overlap() { :; }
+  all_formats "$1"
+); }
+OGF() { printf '%s\n' "$OUT" | awk -F'\t' -v id="param:$1" '$1 == id { print $3 "|" $8 }'; }
+
+OG_INTENT="${WORK}/og-intent.md"
+if ! need "open gap label" planner_params_gap_overlap og_seal _spec; then
+  :
+elif ! og_seal "$OG_INTENT"; then
+  fail "open gap label" "the fixture intent could not be sealed (grill-me lib missing?)"
+else
+  og_init INIT-1700000000-0700 yes yes
+  OUT=$(planner_decisions_report INIT-1700000000-0700 2>/dev/null)
+  check "opened row: open, from-text names the gap" "$(OGF slug-empty-title)" \
+    "open|no answer (open gap: edge_cases)"
+  check "second opened row: open, same gap" "$(OGF list-invalid-paging)" \
+    "open|no answer (open gap: edge_cases)"
+  check "non-overlapping architecture row keeps its anchor" "$(OGF auth.bcrypt_cost)" "sourced|architecture.md quote"
+  check "discovery row untouched" "$(OGF ui.profile_articles)" "sourced|discovery.md quote"
+  check "counts: the opened rows count as open" \
+    "$(planner_decisions_report INIT-1700000000-0700 --json 2>/dev/null | jq -c '.counts | [.open, .defaulted]')" "[2,0]"
+
+  name="answered overlap row is confirmed, never labelled"
+  P="$(planner_initiative_dir INIT-1700000000-0700)/artifacts"
+  mkdir -p "${P}/answers"
+  printf '%s\n' '{"round": 1, "answers": [{"binding": "specify-param:slug-empty-title", "role": "client", "value": "rejected with the blank-title error"}]}' \
+    >"${P}/answers/round-1.json"
+  sed -i 's/| architecture:"Title that slugifies to an empty string" |$/| human:r1:client |/' "${P}/proposal.md"
+  OUT=$(planner_decisions_report INIT-1700000000-0700 2>/dev/null)
+  check "$name" "$(OGF slug-empty-title)|$(OGF list-invalid-paging)" \
+    "confirmed|owner, round 1|open|no answer (open gap: edge_cases)"
+
+  # Cap: seven must-ask architecture rows overlap; five are asked (open), two
+  # are held back by PLANNER_GAP_OVERLAP_MAX (sourced before this change).
+  og_init INIT-1700000000-0701 yes yes
+  P="$(planner_initiative_dir INIT-1700000000-0701)/artifacts"
+  : >"${P}/architecture.md"
+  {
+    printf '# Proposal\n\n## Parameters\n\n| Name | Key | Kind | Default | Value | Source |\n|------|-----|------|---------|-------|--------|\n'
+    for k in "a:Kilo lima" "b:Delta foxtrot" "c:Delta foxtrot golf" "d:Lima mike" "e:Foxtrot hotel" \
+      "f:Golf hotel delta" "g:Kilo mike"; do
+      printf '| %s | `cap.%s` | policy | as written %s | as written %s | architecture:"the stated choice for row %s" |\n' \
+        "${k#*:}" "${k%%:*}" "${k%%:*}" "${k%%:*}" "${k%%:*}"
+      printf 'the stated choice for row %s\n' "${k%%:*}" >>"${P}/architecture.md"
+    done
+  } >"${P}/proposal.md"
+  _spec "${P}/specs" og-a 'Rows `cap.a` and `cap.e`.' "" table
+  capov() { (
+    planner_intent_verified_copy() { return 0; }
+    planner_intent_open_gaps() { printf 'edge_cases\tpartial\tdelta foxtrot golf hotel; kilo lima mike\n'; }
+    "$@"
+  ); }
+  OUT=$(capov planner_decisions_report INIT-1700000000-0701 2>/dev/null)
+  check "cap: asked rows are open with the gap" "$(OGF cap.a)|$(OGF cap.c)" \
+    "open|no answer (open gap: edge_cases)|open|no answer (open gap: edge_cases)"
+  check "cap: held-back rows are defaulted (open gap: <dimension>)" "$(OGF cap.e)|$(OGF cap.g)" \
+    "defaulted|planner default (open gap: edge_cases)|defaulted|planner default (open gap: edge_cases)"
+  check "cap: held-back row keeps its value" \
+    "$(printf '%s\n' "$OUT" | awk -F'\t' '$1 == "param:cap.e" { print $7 }')" "as written e"
+  check "cap: the held-back bullet names the gap" \
+    "$(capov planner_decisions_section INIT-1700000000-0701 og-a | grep 'cap.e')" \
+    "- defaulted — Foxtrot hotel (\`cap.e\`): as written e, the planner's default (open gap: edge_cases)."
+  check "cap: the --md table names the gap" \
+    "$(capov planner_decisions_report INIT-1700000000-0701 --md | grep -c 'planner default (open gap: edge_cases)')" "2"
+
+  # The fallback asks the first five in table order (cap.a–cap.e), so
+  # cap.f and cap.g are held back.
+  name="unverified copy: the dimension prints as given"
+  OUT=$( (
+    planner_intent_verified_copy() {
+      echo edited
+      return 1
+    }
+    planner_decisions_report INIT-1700000000-0701 2>/dev/null
+  ))
+  check "$name" "$(OGF cap.a)|$(OGF cap.g)" \
+    "open|no answer (open gap: (unverified))|defaulted|planner default (open gap: (unverified))"
+
+  # Byte identity: either marker missing, the report equals the report with
+  # the overlap reader silenced — the label code path changes nothing.
+  og_init INIT-1700000000-0702 no yes
+  OUT=$(planner_decisions_report INIT-1700000000-0702 2>/dev/null)
+  check "no decisions-section-v1: opened row from-text unchanged" "$(OGF slug-empty-title)" "open|no answer"
+  check "no decisions-section-v1: byte-identical in every format" \
+    "$(all_formats INIT-1700000000-0702 | sha256sum)" "$(no_label INIT-1700000000-0702 | sha256sum)"
+  og_init INIT-1700000000-0703 yes no
+  OUT=$(planner_decisions_report INIT-1700000000-0703 2>/dev/null)
+  check "no open-gap-overlap-v1: architecture rows stay sourced" "$(OGF slug-empty-title)" "sourced|architecture.md quote"
+  check "no open-gap-overlap-v1: byte-identical in every format" \
+    "$(all_formats INIT-1700000000-0703 | sha256sum)" "$(no_label INIT-1700000000-0703 | sha256sum)"
+  check "no open-gap-overlap-v1: section byte-identical" \
+    "$(planner_decisions_section INIT-1700000000-0703 og-a | sha256sum)" \
+    "$( (
+      planner_params_gap_overlap() { :; }
+      planner_decisions_section INIT-1700000000-0703 og-a
+    ) | sha256sum)"
+fi
+
+# ── 8. mawk and gawk ──────────────────────────────────────────────────────────
 
 echo "=== mawk / gawk ==="
 
