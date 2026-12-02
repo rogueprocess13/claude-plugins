@@ -17,6 +17,31 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## ticket-planner 0.88.0 (2026-12-02) — Crosscheck's bypass and contracts sweeps search the pinned ref
+
+- `lib/planner-crosscheck-bypass.sh` and `lib/planner-crosscheck-contracts.sh` now
+  search the Discovery-pinned `repo-ref` worktree, the same tree the citations check
+  resolves against (#217). Before, both grepped all of `REPOS_ROOT`: a writer or
+  definition that existed only on the live checkout's wrong branch was reported or
+  found, and one present on both was reported twice.
+- New shared helpers in `lib/planner-crosscheck-repo-ref.sh`:
+  `planner_crosscheck_search_excludes` (the anchored exclusions for one initiative,
+  idempotent with the worktree setup) and `planner_crosscheck_path_excluded` (the
+  path-prefix filter). Each check family runs in its own subshell, so the bypass and
+  contracts entry points compute the scope themselves into a dynamically scoped copy of
+  `PLANNER_CROSSCHECK_EXCLUDE_PATHS`; the citations check uses the same helpers.
+- Stale Crosscheck worktrees (left by an earlier run or another initiative at a ref this
+  run did not pin) are excluded from all four searches. A directory counts only when its
+  name has `-crosscheck-`, its `.git` is a file and its common git dir is the sibling
+  live repo's; a real repo named like that is still searched. Known limit: an initiative
+  with no `repo-ref` line excludes nothing, so it still reads stale worktrees, exactly
+  as before.
+- No live checkout is ever checked out, switched or reset.
+- Tests (`test-planner-crosscheck-repo-ref.sh`): a writer and a definition only on the
+  live wrong-branch checkout are not reported or found, ones only on the pinned ref are,
+  a writer on every ref is reported once, and an initiative with no pinned refs searches
+  as before (6 of the new checks fail against 0.87.0).
+
 ## ticket-planner 0.87.0 (2026-12-02) — Crosscheck no longer skips the `ledgerly` repo
 
 - `lib/planner-crosscheck-bypass.sh` and `lib/planner-crosscheck-contracts.sh` drop

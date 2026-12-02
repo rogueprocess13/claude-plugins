@@ -210,20 +210,10 @@ _planner_crosscheck_precedent_search() {
 
   # Anchored exclusions (#500) cannot be expressed as --exclude-dir, which
   # matches a directory name anywhere: filter matches by path prefix instead.
-  local match excl_path excluded
+  local match
   while IFS= read -r match; do
     [ -n "$match" ] || continue
-    excluded=0
-    for excl_path in "${PLANNER_CROSSCHECK_EXCLUDE_PATHS[@]}"; do
-      [ -n "$excl_path" ] || continue
-      case "$match" in
-      "${repos_root%/}/${excl_path}"/*)
-        excluded=1
-        break
-        ;;
-      esac
-    done
-    [ "$excluded" -eq 0 ] && return 0
+    planner_crosscheck_path_excluded "$repos_root" "$match" || return 0
   done < <(grep -rlIE "${exclude_args[@]}" "${include_args[@]}" \
     "\\<${identifier}\\>" "${repos_root%/}" 2>/dev/null)
   return 1
@@ -772,14 +762,15 @@ planner_crosscheck_citations() {
   fi
 
   # #217: resolve against the ref Discovery actually explored, not whatever
-  # the live REPOS_ROOT checkout happens to be on right now. A no-op when
-  # Discovery recorded no repo-ref, or the live checkout already matches.
+  # the live REPOS_ROOT checkout happens to be on right now, and never against
+  # another Crosscheck worktree at a ref this run did not pin. A no-op when
+  # Discovery recorded no repo-ref.
   local -a _pcc_orig_exclude_paths=("${PLANNER_CROSSCHECK_EXCLUDE_PATHS[@]}")
-  if declare -f planner_crosscheck_repo_ref_setup >/dev/null 2>&1; then
+  if declare -f planner_crosscheck_search_excludes >/dev/null 2>&1; then
     local _pcc_excl
     while IFS= read -r _pcc_excl; do
       [ -n "$_pcc_excl" ] && PLANNER_CROSSCHECK_EXCLUDE_PATHS+=("$_pcc_excl")
-    done < <(planner_crosscheck_repo_ref_setup "$initiative_id" "$repos_root")
+    done < <(planner_crosscheck_search_excludes "$initiative_id" "$repos_root")
   fi
   local _pcc_orig_pinned="$PLANNER_CROSSCHECK_PINNED_REFS"
   if declare -f planner_crosscheck_repo_refs_resolved >/dev/null 2>&1; then

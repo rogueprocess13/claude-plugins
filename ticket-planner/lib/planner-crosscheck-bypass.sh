@@ -66,6 +66,14 @@ if ! declare -f _planner_crosscheck_prop_terms >/dev/null 2>&1; then
     source "${_PLANNER_CROSSCHECK_BYPASS_LIB_DIR}/planner-crosscheck-propagation.sh"
 fi
 
+# Discovery-pinned search scope (#217): the sweep reads the pinned-ref
+# worktree, never the live checkout it replaces or a stale Crosscheck worktree.
+if ! declare -f planner_crosscheck_search_excludes >/dev/null 2>&1; then
+  # shellcheck disable=SC1091
+  [ -f "${_PLANNER_CROSSCHECK_BYPASS_LIB_DIR}/planner-crosscheck-repo-ref.sh" ] &&
+    source "${_PLANNER_CROSSCHECK_BYPASS_LIB_DIR}/planner-crosscheck-repo-ref.sh"
+fi
+
 # ── Config ──────────────────────────────────────────────────────────────────
 
 # Directory components excluded from repo-wide search — same rationale as
@@ -163,7 +171,10 @@ _planner_crosscheck_bypass_addressed_paths() {
 }
 
 # Search REPOS_ROOT for other file:line sites naming every one of the given
-# terms on a line that looks like a write/definition site.
+# terms on a line that looks like a write/definition site. A file under an
+# anchored PLANNER_CROSSCHECK_EXCLUDE_PATHS entry (a live checkout a
+# Discovery-pinned worktree replaces, or a Crosscheck worktree this run did not
+# pin — set by planner_crosscheck_bypass) is skipped.
 # Usage: _planner_crosscheck_bypass_search_writers <repos_root> <term1> [<term2> ...]
 # Output: one "<file>:<line_num>:<line_text>" per hit.
 _planner_crosscheck_bypass_search_writers() {
@@ -185,6 +196,8 @@ _planner_crosscheck_bypass_search_writers() {
   local file
   while IFS= read -r file; do
     [ -f "$file" ] || continue
+    [ "${#PLANNER_CROSSCHECK_EXCLUDE_PATHS[@]}" -gt 0 ] &&
+      planner_crosscheck_path_excluded "$repos_root" "$file" && continue
     grep -qiE "$PLANNER_CROSSCHECK_BYPASS_TEST_PATH_REGEX" <<<"$file" && continue
     local line_num_and_line line_num line t all_present
     while IFS=: read -r line_num line; do
@@ -374,6 +387,17 @@ planner_crosscheck_bypass() {
   local specs_dir="${artifacts_dir}/specs"
   local discovery_file="${artifacts_dir}/discovery.md"
   local proposal_file="${artifacts_dir}/proposal.md"
+
+  # Each check family runs in its own subshell, so the citation family's
+  # exclusions are gone by now: compute this run's own (dynamically scoped —
+  # the global is untouched once this function returns).
+  local -a PLANNER_CROSSCHECK_EXCLUDE_PATHS=("${PLANNER_CROSSCHECK_EXCLUDE_PATHS[@]}")
+  if declare -f planner_crosscheck_search_excludes >/dev/null 2>&1; then
+    local _pcb_excl
+    while IFS= read -r _pcb_excl; do
+      [ -n "$_pcb_excl" ] && PLANNER_CROSSCHECK_EXCLUDE_PATHS+=("$_pcb_excl")
+    done < <(planner_crosscheck_search_excludes "$initiative_id" "$repos_root")
+  fi
 
   local failures=0
   planner_crosscheck_bypass_sweep "$specs_dir" "$repos_root" || failures=$((failures + 1))

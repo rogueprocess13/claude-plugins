@@ -11,6 +11,8 @@ LIB_DIR="${SCRIPT_DIR}/.."
 source "${LIB_DIR}/planner-state.sh"
 source "${LIB_DIR}/planner-crosscheck-repo-ref.sh"
 source "${LIB_DIR}/planner-crosscheck-citations.sh"
+source "${LIB_DIR}/planner-crosscheck-bypass.sh"
+source "${LIB_DIR}/planner-crosscheck-contracts.sh"
 
 TMPDIR=$(mktemp -d)
 trap 'rm -rf "$TMPDIR"' EXIT
@@ -492,6 +494,167 @@ if [ "$(git -C "$F23_DIR" rev-parse --abbrev-ref HEAD)" = "main" ]; then
 else
   fail "F23 live checkout is untouched" "$(git -C "$F23_DIR" rev-parse --abbrev-ref HEAD)"
 fi
+
+# ── Bypass and contracts sweeps search the pinned ref too ───────────────────
+# Both sweeps used to grep all of REPOS_ROOT: the live (wrong-branch) checkout
+# and the pinned-ref worktree alike, so a writer present only on the live
+# branch was reported, one present on both was reported twice, and a stale
+# worktree from an earlier run added a third copy at some other ref.
+# A REPOS_ROOT of its own, so the fixtures above do not leak in.
+
+echo "--- bypass/contracts sweeps: Discovery-pinned ref ---"
+
+_SAVED_REPOS_ROOT="$REPOS_ROOT"
+export REPOS_ROOT="${TMPDIR}/sweeps"
+mkdir -p "$REPOS_ROOT"
+
+SVC_DIR="${REPOS_ROOT}/svc"
+git -C "$REPOS_ROOT" init -q svc
+git -C "$SVC_DIR" config user.email "test@example.com"
+git -C "$SVC_DIR" config user.name "Test"
+mkdir -p "${SVC_DIR}/app"
+echo "balance_total = load_balance()" >"${SVC_DIR}/app/common_writer.py"
+git -C "$SVC_DIR" add -A
+git -C "$SVC_DIR" commit -q -m "main: baseline"
+git -C "$SVC_DIR" branch -M main
+SVC_BASE_SHA=$(git -C "$SVC_DIR" rev-parse HEAD)
+git -C "$SVC_DIR" checkout -q -b feature
+cat >"${SVC_DIR}/app/pinned_writer.py" <<'EOF'
+balance_total = 0
+def PinnedOutcome(): pass
+EOF
+git -C "$SVC_DIR" add -A
+git -C "$SVC_DIR" commit -q -m "feature: pinned writer"
+SVC_PIN_SHA=$(git -C "$SVC_DIR" rev-parse HEAD)
+git -C "$SVC_DIR" checkout -q main
+cat >"${SVC_DIR}/app/live_writer.py" <<'EOF'
+balance_total = compute()
+def LiveOutcome(): pass
+EOF
+git -C "$SVC_DIR" add -A
+git -C "$SVC_DIR" commit -q -m "main: moved on since Discovery"
+
+# A stale worktree an earlier run left at another ref (the baseline).
+STALE_WT=$(planner_crosscheck_repo_ref_worktree_dir "$SVC_DIR" "old" "$SVC_BASE_SHA")
+git -C "$SVC_DIR" worktree add -q --detach "$STALE_WT" "$SVC_BASE_SHA" >/dev/null 2>&1
+
+# A real repo whose name merely contains -crosscheck- is never excluded.
+KIT_DIR="${REPOS_ROOT}/tools-crosscheck-kit"
+git -C "$REPOS_ROOT" init -q tools-crosscheck-kit
+mkdir -p "${KIT_DIR}/bin"
+echo "balance_total = kit_value()" >"${KIT_DIR}/bin/kit_writer.py"
+
+SWEEP_INIT="INIT-SWEEP-pin"
+planner_state_init "$SWEEP_INIT" "sweep pinned-ref test" >/dev/null 2>&1
+planner_state_write "$SWEEP_INIT" "META" "discovery" "repo-ref" "svc@feature@${SVC_PIN_SHA}"
+SWEEP_ART="${REPOS_ROOT}/.ticket-auto/initiatives/${SWEEP_INIT}/artifacts"
+mkdir -p "${SWEEP_ART}/specs"
+cat >"${SWEEP_ART}/specs/sweep-a.md" <<'EOF'
+## Description
+
+The ledger total `balance_total` must be locked after close.
+
+Reads `LiveOutcome` with fields `amount` and `currency`.
+
+Reads `PinnedOutcome` with fields `amount` and `currency`.
+EOF
+
+SIB_SPECS="${REPOS_ROOT}/.ticket-auto/initiatives/INIT-SWEEP-sib/artifacts/specs"
+mkdir -p "$SIB_SPECS"
+cat >"${SIB_SPECS}/sib-a.md" <<'EOF'
+## Description
+
+`LiveOutcome` is defined with fields `status` and `code`.
+
+`PinnedOutcome` is defined with fields `status` and `code`.
+EOF
+
+OUT=$(planner_crosscheck_search_excludes "$SWEEP_INIT" "$REPOS_ROOT" 2>/dev/null)
+EXPECTED=$(printf '%s\n%s' "svc" "${STALE_WT#"${REPOS_ROOT}"/}")
+if [ "$OUT" = "$EXPECTED" ]; then
+  pass "search scope excludes the replaced live checkout and the stale worktree only"
+else
+  fail "search scope excludes the replaced live checkout and the stale worktree only" "got: $OUT"
+fi
+PIN_WT=$(planner_crosscheck_repo_ref_worktree_dir "$SVC_DIR" "feature" "$SVC_PIN_SHA")
+
+planner_crosscheck_bypass "$SWEEP_INIT" >"${TMPDIR}/sweep-bypass.txt" 2>&1
+if grep -q "BYPASS_PATH_UNADDRESSED.*${PIN_WT}/app/pinned_writer.py" "${TMPDIR}/sweep-bypass.txt"; then
+  pass "bypass: a writer only on the pinned ref is reported"
+else
+  fail "bypass: a writer only on the pinned ref is reported" "$(cat "${TMPDIR}/sweep-bypass.txt")"
+fi
+if grep -q "live_writer.py" "${TMPDIR}/sweep-bypass.txt"; then
+  fail "bypass: a writer only on the live wrong-branch checkout is not reported" "$(cat "${TMPDIR}/sweep-bypass.txt")"
+else
+  pass "bypass: a writer only on the live wrong-branch checkout is not reported"
+fi
+if [ "$(grep -c "common_writer.py" "${TMPDIR}/sweep-bypass.txt")" -eq 1 ] &&
+  grep -q "${PIN_WT}/app/common_writer.py" "${TMPDIR}/sweep-bypass.txt"; then
+  pass "bypass: a writer on every ref is reported once, from the pinned worktree"
+else
+  fail "bypass: a writer on every ref is reported once, from the pinned worktree" "$(cat "${TMPDIR}/sweep-bypass.txt")"
+fi
+if grep -q "kit_writer.py" "${TMPDIR}/sweep-bypass.txt"; then
+  pass "bypass: a real repo named *-crosscheck-* is still searched"
+else
+  fail "bypass: a real repo named *-crosscheck-* is still searched" "$(cat "${TMPDIR}/sweep-bypass.txt")"
+fi
+
+planner_crosscheck_contracts "$SWEEP_INIT" >"${TMPDIR}/sweep-contracts.txt" 2>&1
+if grep -q "CONTRACT_MISMATCH.*LiveOutcome" "${TMPDIR}/sweep-contracts.txt"; then
+  pass "contracts: a definition only on the live wrong-branch checkout is not found"
+else
+  fail "contracts: a definition only on the live wrong-branch checkout is not found" "$(cat "${TMPDIR}/sweep-contracts.txt")"
+fi
+if grep -q "CONTRACT_MISMATCH.*PinnedOutcome" "${TMPDIR}/sweep-contracts.txt"; then
+  fail "contracts: a definition only on the pinned ref is found" "$(cat "${TMPDIR}/sweep-contracts.txt")"
+else
+  pass "contracts: a definition only on the pinned ref is found"
+fi
+
+if [ "${#PLANNER_CROSSCHECK_EXCLUDE_PATHS[@]}" -eq 0 ]; then
+  pass "sweeps leave the global exclusions untouched"
+else
+  fail "sweeps leave the global exclusions untouched" "${PLANNER_CROSSCHECK_EXCLUDE_PATHS[*]}"
+fi
+if [ "$(git -C "$SVC_DIR" rev-parse --abbrev-ref HEAD)" = "main" ] &&
+  [ -z "$(git -C "$SVC_DIR" status --porcelain)" ]; then
+  pass "sweeps leave the live checkout untouched"
+else
+  fail "sweeps leave the live checkout untouched" "$(git -C "$SVC_DIR" status --short --branch)"
+fi
+
+# No pinned refs (older initiatives): no exclusions, and both sweeps search
+# REPOS_ROOT exactly as before — live checkout and every worktree included.
+NOPIN_INIT="INIT-SWEEP-nopin"
+planner_state_init "$NOPIN_INIT" "sweep no-pin test" >/dev/null 2>&1
+NOPIN_ART="${REPOS_ROOT}/.ticket-auto/initiatives/${NOPIN_INIT}/artifacts"
+mkdir -p "${NOPIN_ART}/specs"
+cp "${SWEEP_ART}/specs/sweep-a.md" "${NOPIN_ART}/specs/sweep-a.md"
+OUT=$(planner_crosscheck_search_excludes "$NOPIN_INIT" "$REPOS_ROOT" 2>/dev/null)
+if [ -z "$OUT" ]; then
+  pass "no pinned refs: search scope excludes nothing"
+else
+  fail "no pinned refs: search scope excludes nothing" "got: $OUT"
+fi
+planner_crosscheck_bypass "$NOPIN_INIT" >"${TMPDIR}/sweep-nopin.txt" 2>&1
+planner_crosscheck_bypass_sweep "${NOPIN_ART}/specs" "$REPOS_ROOT" >"${TMPDIR}/sweep-nopin-bare.txt" 2>&1
+# The bare sweep never computes a search scope, so it is today's behaviour.
+if grep -q "${SVC_DIR}/app/live_writer.py" "${TMPDIR}/sweep-nopin.txt" &&
+  grep -q "${STALE_WT}/app/common_writer.py" "${TMPDIR}/sweep-nopin.txt" &&
+  diff -q <(grep BYPASS "${TMPDIR}/sweep-nopin.txt") "${TMPDIR}/sweep-nopin-bare.txt" >/dev/null; then
+  pass "no pinned refs: bypass searches the live checkout and every worktree, as before"
+else
+  fail "no pinned refs: bypass searches as before" "$(cat "${TMPDIR}/sweep-nopin.txt")"
+fi
+if _planner_crosscheck_contracts_exists_in_repo "$REPOS_ROOT" 'LiveOutcome()'; then
+  pass "no pinned refs: a bare contracts search still reads the live checkout"
+else
+  fail "no pinned refs: a bare contracts search still reads the live checkout" "not found"
+fi
+
+export REPOS_ROOT="$_SAVED_REPOS_ROOT"
 
 echo ""
 echo "=== Results: $PASS passed, $FAIL failed ==="
