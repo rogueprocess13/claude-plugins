@@ -115,6 +115,24 @@ usage() {
 TICKET_ID="${1:-}"
 [ -z "$TICKET_ID" ] && usage
 
+# GitHub #902: REPOS_ROOT locates both the anchored log dir and the manifest
+# the GATE_HELD decision reads. A caller's fresh shell may not have it, so
+# resolve it the way flow.sh does (ticket env file, then ./CLAUDE.md;
+# lib/repos-root-resolve.sh). Unresolved, the gate decision below reports
+# REPOS_ROOT_UNRESOLVED rather than a hold nobody can release.
+_DR_ROOT_RC=0
+if [ -z "${REPOS_ROOT:-}" ]; then
+  if ! declare -f repos_root_resolve >/dev/null 2>&1; then
+    source "$LIB_DIR/repos-root-resolve.sh" 2>/dev/null ||
+      source "$SCRIPT_DIR/../../lib/repos-root-resolve.sh" 2>/dev/null || true
+  fi
+  _DR_ROOT_RC=1
+  if declare -f repos_root_resolve >/dev/null 2>&1; then
+    _DR_ROOT_RC=0
+    repos_root_resolve "detect-resume.sh" "$TICKET_ID" || _DR_ROOT_RC=$?
+  fi
+fi
+
 # The pipeline log is the crash-recovery checkpoint, so it is read from the
 # same anchored dir every writer resolves (state-root-anchor): an absolute
 # FLEET_PIPELINE_LOG_DIR, else $REPOS_ROOT/.ticket-auto/log-dir, else (legacy,
@@ -695,6 +713,14 @@ if [ "$RESUME_STEP" = "GATE_HELD" ]; then
   elif [ "$GATE_HELD_PLAN" = "match" ]; then
     RESUME_STEP="STEP_3_5"
     hb_gate "resume-point" "ok" "gate was held but manifest records approval — resuming at STEP_3_5 (comment reconciliation)"
+  elif [ "$GATE_HELD_APPROVED_RC" -eq 3 ] && [ -z "${REPOS_ROOT:-}" ]; then
+    # GitHub #902: the manifest could not be read at all, so whether a
+    # person approved is unknown. GATE_STILL_HELD would send the user to
+    # run approve.sh again for nothing.
+    RESUME_STEP="REPOS_ROOT_UNRESOLVED"
+    echo "detect-resume.sh: REPOS_ROOT is not set and neither the ticket env file nor ./CLAUDE.md names it — cannot read ${TICKET_ID}'s manifest, so its approval is unknown. Run from the tickets root or export REPOS_ROOT, then retry." >&2
+    _plog "$LOG_FILE" "META" "manifest" "warn" "REPOS_ROOT_UNRESOLVED — manifest for $TICKET_ID not readable at resume (resolve rc=${_DR_ROOT_RC})"
+    hb_gate "resume-point" "fail" "gate state unknown — REPOS_ROOT unresolved"
   else
     RESUME_STEP="GATE_STILL_HELD"
     if [ "$GATE_HELD_APPROVED_RC" -ne 0 ]; then
@@ -868,7 +894,8 @@ if [ -s "$LOG_FILE" ]; then
 fi
 AUTONOMY=${AUTONOMY:-manual}
 
-if [ "$RESUME_STEP" != "STEP_1" ] && [ "$RESUME_STEP" != "GATE_STILL_HELD" ]; then
+if [ "$RESUME_STEP" != "STEP_1" ] && [ "$RESUME_STEP" != "GATE_STILL_HELD" ] &&
+  [ "$RESUME_STEP" != "REPOS_ROOT_UNRESOLVED" ]; then
   TICKET_DIR=$(resolve_ticket_dir "$TICKET_ID" "." 2>/dev/null || true)
 
   if [ -n "$TICKET_DIR" ]; then
