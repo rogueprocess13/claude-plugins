@@ -17,6 +17,40 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.173.0 (2026-12-02) — Durable Playwright MCP setup: one pinned server, passed to fleetd workers
+
+Also fleet-controller 0.65.0. Follow-up to #913 / #928.
+
+- **One pinned server definition.** New `ticket-auto-pipeline/mcp/playwright.json`
+  (`@playwright/mcp@0.0.86 --headless --isolated --browser chromium`) is the only
+  place the version is written. "Connected" proves only the MCP handshake: a server
+  with no `--browser` launches Chrome from `/opt/google/chrome`, and `@latest` moves
+  past the installed browser build, and both fail every browser call.
+- **fleetd passes it to workers** (`FLEET_WORKER_PLAYWRIGHT_MCP`, default `true`).
+  Isolated workers (`--setting-sources project,local`) do not load user-scope MCP
+  servers, so a host whose `playwright` server lived in `~/.claude.json` gave every
+  fleetd VERIFY no browser tools. Whole-ticket and VERIFY phase workers now get
+  `--mcp-config <pinned file>`. Live-tested: `--mcp-config` wins over a project
+  `.mcp.json` `playwright`, so fleetd passes nothing when the tickets root (or an
+  ancestor) defines one; the project definition stays in force. Each worker gets
+  `FLEET_PLAYWRIGHT_MCP_CONFIG` / `FLEET_WORKER_SETTING_SOURCES` from its own argv.
+- **`lib/playwright-setup.sh`**: `install` (`npx -y <pin> install-browser chromium`,
+  idempotent), `add-command` (the `claude mcp add -s user playwright …` line every
+  hint now prints instead of `@latest`), and `probe`/`check`, a real launch over
+  stdio (`browser_navigate` on a `data:` URL → `OK` / `FAIL <reason>`).
+- **env-check launch rows.** With `READINESS_PLAYWRIGHT_LAUNCH=true` (set by
+  `/ticket-env-check`) the readiness rows add `PLAYWRIGHT_LAUNCH` (the session's
+  server) and `PLAYWRIGHT_LAUNCH_FLEETD` (the server fleetd workers load), each a
+  real browser launch. Off for a plain `env-check.sh` call and in CI.
+- **`verify-preflight.sh`**: fleetd's `--mcp-config` file counts as the source; a
+  user-scope-only server inside an isolated fleetd worker is a `fail`; a `done`
+  line gains `— WARN:` for no `--browser` with no Chrome installed, and for an
+  unpinned `@playwright/mcp`. The existing fail cases are unchanged.
+- Docs: README "Required MCP Servers" (the stale `@anthropic/mcp-server-playwright`
+  entry is gone), `docs/skills/ticket-verify.md` "Playwright MCP setup".
+- Tests: `lib/tests/test-playwright-setup.sh` (stub MCP server, no browser),
+  `fleetd/tests/test_worker_playwright_mcp.py`.
+
 ## 0.172.0 (2026-12-02) — REPOS_ROOT resolved in fresh agent shells; one ticket per Claude Code session
 
 Also fleet-controller 0.64.2.
