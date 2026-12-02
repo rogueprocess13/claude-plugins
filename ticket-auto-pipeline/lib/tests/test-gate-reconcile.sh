@@ -268,6 +268,68 @@ rc=0
 _same "finish: hold without --reason exits 2" 2 "$rc"
 _ws_rm
 
+# ── amend (#920): the approver's answers are recorded in the one shape the
+# plan binding accepts, so a person's approval still holds; any other edit
+# to the approved plan still needs a new approval.
+_amend_ws() {
+  _ws_new "$1"
+  mkdir -p "$WS/root"
+  (
+    unset CLAUDE_CODE_SESSION_ID FLEET_WORKER_PID FLEET_GENERATION
+    cd "$WS" && export REPOS_ROOT="$WS/root" &&
+      source "$GR_LIB_DIR/manifest-write.sh" && source "$GR_LIB_DIR/plan-binding.sh" &&
+      ensure_ticket_manifest "$TID" >/dev/null &&
+      set_ticket_approval "$TID" true human >/dev/null &&
+      set_ticket_approved_plan "$TID" "$(plan_binding_compute "$TID")" >/dev/null
+  )
+}
+_amend() { (cd "$WS" && REPOS_ROOT="$WS/root" bash "$GR_LIB_DIR/gate-reconcile-finish.sh" "$TID" amend --body-file "$@" 2>&1); }
+_binding() { (cd "$WS" && REPOS_ROOT="$WS/root" bash "$GR_LIB_DIR/plan-binding.sh" check "$TID" 2>&1 | head -1); }
+
+for kind in simple openspec; do
+  _amend_ws "$kind"
+  case "$kind" in
+  simple) plan="$WS/$TID--fix/simple-fix.md" ;;
+  openspec) plan="$WS/openspec/changes/t-3-fix/tasks.md" ;;
+  esac
+  [ "$(_binding)" = "PLAN_BINDING=match" ] && _ok "amend/$kind: approved plan binds" || _ko "amend/$kind: setup $(_binding)"
+  # An answer pasted from a tracker comment, CRLF line endings included.
+  printf 'Approver answers:\r\n- Which API version? v2\r\n' >"$WS/answers.md"
+  out=$(_amend "$WS/answers.md")
+  if grep -qx 'AMEND=appended' <<<"$out" && grep -qx 'PLAN_BINDING=appended' <<<"$out" &&
+    grep -qx '## Amendment #2' "$plan" && ! grep -q $'\r' "$plan" &&
+    [ "$(_binding)" = "PLAN_BINDING=appended" ]; then
+    _ok "amend/$kind: recording the approver's answers keeps the approval"
+  else
+    _ko "amend/$kind: answers broke the binding: $out / $(_binding)"
+  fi
+  out=$(_amend "$WS/answers.md")
+  [ "$(grep -c '^## Amendment #2' "$plan")" = 1 ] && grep -qx 'AMEND=already' <<<"$out" &&
+    _ok "amend/$kind: a re-run appends nothing" || _ko "amend/$kind: re-run: $out"
+  # Any other edit to the approved plan still needs a person.
+  printf 'rewritten\n' >"$plan.new" && cat "$plan" >>"$plan.new" && mv "$plan.new" "$plan"
+  out=$(_amend "$WS/answers.md")
+  if grep -qx 'PLAN_BINDING=changed' <<<"$out" && [ "$(_binding)" = "PLAN_BINDING=changed" ] &&
+    grep -q '|META|plan-binding|warn|RECONCILE_PLAN_EDITED — the plan changed after a person approved it' "$WS/logs/$TID-pipeline.log"; then
+    _ok "amend/$kind: an in-place plan edit still needs re-approval"
+  else
+    _ko "amend/$kind: in-place edit not caught: $out / $(_binding)"
+  fi
+  _ws_rm
+done
+
+_amend_ws simple
+printf 'hidden \xe2\x80\x8b mark\n' >"$WS/bad.md"
+cp "$WS/$TID--fix/simple-fix.md" "$WS/before"
+rc=0
+(cd "$WS" && REPOS_ROOT="$WS/root" bash "$GR_LIB_DIR/gate-reconcile-finish.sh" "$TID" amend --body-file "$WS/bad.md" >/dev/null 2>&1) || rc=$?
+[ "$rc" = 3 ] && cmp -s "$WS/before" "$WS/$TID--fix/simple-fix.md" &&
+  _ok "amend: text that is not plain is refused, plan untouched" || _ko "amend: not-plain rc=$rc"
+rc=0
+(cd "$WS" && bash "$GR_LIB_DIR/gate-reconcile-finish.sh" "$TID" amend >/dev/null 2>&1) || rc=$?
+_same "amend without --body-file exits 2" 2 "$rc"
+_ws_rm
+
 echo ""
 echo "Results: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

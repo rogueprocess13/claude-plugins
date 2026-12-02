@@ -112,6 +112,7 @@ test-lib:
 	bash ticket-auto-pipeline/lib/tests/test-appraise-knowledge-load.sh
 	bash ticket-auto-pipeline/lib/tests/test-appraise-exec-coherence.sh
 	bash ticket-auto-pipeline/lib/tests/test-plan-commit.sh
+	bash ticket-auto-pipeline/lib/tests/test-plan-base-moved.sh
 	bash ticket-auto-pipeline/lib/tests/test-implement-feedback.sh
 	bash ticket-auto-pipeline/lib/tests/test-remediation-check.sh
 	bash ticket-auto-pipeline/lib/tests/test-wiki-finalize.sh

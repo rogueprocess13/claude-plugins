@@ -240,6 +240,14 @@ for pair in "ticket-appraise CLAIM_VERIFY_SELF_CHECK" "ticket-appraise INVESTIGA
     _bad "$s has no logged $code fallback"
   fi
 done
+# The inline claim check is the design, not a degraded run (#917): a warn on
+# every normal appraisal is noise, so it is logged at info.
+if skill_md ticket-appraise | grep -qF 'plog.sh META gate-warn info "CLAIM_VERIFY_SELF_CHECK' &&
+  ! skill_md ticket-appraise | grep -qF 'gate-warn warn "CLAIM_VERIFY_SELF_CHECK'; then
+  _ok "ticket-appraise logs its inline claim check at info, never warn"
+else
+  _bad "ticket-appraise logs CLAIM_VERIFY_SELF_CHECK as a warn on every normal run (#917)"
+fi
 
 # ── The router's independent plan reviewer (STEP_2_2, #667) ──────────────────
 # With TICKET_ROUTER_PLAN_REVIEW=false (or under fleetd phase dispatch) Step

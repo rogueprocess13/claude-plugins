@@ -65,7 +65,7 @@ ticket-auto-pipeline/skills/skill-docs/SKILL.md	5168	177
 # exception: pending reduction, skill-size programme changes 3-5
 ticket-auto-pipeline/skills/ticket-appraise-exec/SKILL.md	26055	446
 # exception: pending reduction, skill-size programme changes 3-5
-ticket-auto-pipeline/skills/ticket-appraise/SKILL.md	34845	507
+ticket-auto-pipeline/skills/ticket-appraise/SKILL.md	34827	507
 ticket-auto-pipeline/skills/ticket-approve/SKILL.md	1318	25
 ticket-auto-pipeline/skills/ticket-audit-exec/SKILL.md	8285	185
 ticket-auto-pipeline/skills/ticket-audit/SKILL.md	14740	301
@@ -84,9 +84,10 @@ ticket-auto-pipeline/skills/ticket-document/SKILL.md	7076	142
 ticket-auto-pipeline/skills/ticket-env-check/SKILL.md	5398	86
 # allow-growth: cancel transition (#770) — exit code 14 row (+77 bytes, 0.129.0)
 ticket-auto-pipeline/skills/ticket-flow/SKILL.md	7356	125
-ticket-auto-pipeline/skills/ticket-gate-reconcile/SKILL.md	5919	114
+# allow-growth: #920 — Step 6 appends the amendment through gate-reconcile-finish.sh amend so the approval binding holds (0.176.0)
+ticket-auto-pipeline/skills/ticket-gate-reconcile/SKILL.md	6403	120
 # exception: pending reduction, skill-size programme changes 3-5
-ticket-auto-pipeline/skills/ticket-implement/SKILL.md	32970	460
+ticket-auto-pipeline/skills/ticket-implement/SKILL.md	32955	459
 ticket-auto-pipeline/skills/ticket-overseer/SKILL.md	3767	81
 ticket-auto-pipeline/skills/ticket-persona-refresh/SKILL.md	8129	200
 ticket-auto-pipeline/skills/ticket-plan-review/SKILL.md	4065	67

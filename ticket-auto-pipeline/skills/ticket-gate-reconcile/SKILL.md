@@ -41,10 +41,16 @@ If there are no unprocessed comments and no answered-but-unstruck question, skip
 
 ## Step 6 — Amendment logic
 
-Read the plan artifact from `$ARTIFACT_PATH`. Append an `## Amendment #N` section (where N = `{RECONCILE_N}`) that:
-1. Summarizes the user comments being incorporated
+Read the plan artifact from `$ARTIFACT_PATH`. Write the body of `## Amendment #{RECONCILE_N}` (no heading) to `{ticket-dir}/artifacts/amendment.md`, then append it:
+1. Summarizes the user comments being incorporated, with the approver's answers
 2. Lists concrete changes to the plan required by the feedback
 3. Notes any design decisions made during reconciliation
+
+```bash
+bash ~/.claude/skills/lib/gate-reconcile-finish.sh {TICKET-ID} amend --body-file "{ticket-dir}/artifacts/amendment.md"
+```
+
+Never edit, reword or add a plan file any other way (#920): a person's approval binds the plan, and only this appended section keeps it. Exit 3: rewrite the body as plain text. `PLAN_BINDING=changed`: the plan was edited, so a person approves again; say so in your report.
 
 Update `## Open Questions` in notes.md:
 - Strike resolved `[needs-human]` questions, tag inside the strike (`- ~~[needs-human] …~~`); never delete them. Step 7 counts every unstruck one as open.
