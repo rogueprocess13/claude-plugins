@@ -224,6 +224,34 @@ else
 fi
 unset REPOS_ROOT
 
+echo "--- a writer inside a repo named ledgerly is found (no hard-coded app exclusion) ---"
+SPECS9="${TMPDIR}/t9/specs"
+REPOS9="${TMPDIR}/t9/repos"
+mkdir -p "$SPECS9" "${REPOS9}/ledgerly/lib" "${REPOS9}/ledgerly/worker"
+cat >"${SPECS9}/vs-9.md" <<'EOF'
+## Description
+
+Canonical storage location is automatically derived from `classification` — see ledgerly/lib/r2.ts:1.
+EOF
+cat >"${REPOS9}/ledgerly/lib/r2.ts" <<'EOF'
+export function buildStorageKey(classification) {
+  return classification;
+}
+EOF
+cat >"${REPOS9}/ledgerly/worker/main.py" <<'EOF'
+def _build_classified_key(classification):
+    return classification
+EOF
+out9=$(planner_crosscheck_bypass_sweep "$SPECS9" "$REPOS9")
+case "$out9" in
+*"BYPASS_PATH_UNADDRESSED"*"ledgerly/worker/main.py"*) pass "ledgerly repo: second writer is reported" ;;
+*) fail "ledgerly repo: second writer is reported" "got: $out9" ;;
+esac
+case " ${PLANNER_CROSSCHECK_BYPASS_EXCLUDE_DIRS[*]} " in
+*" ledgerly "*) fail "exclude list names no application repo" "${PLANNER_CROSSCHECK_BYPASS_EXCLUDE_DIRS[*]}" ;;
+*) pass "exclude list names no application repo" ;;
+esac
+
 echo ""
 echo "=== Results: $PASS passed, $FAIL failed ==="
 [ "$FAIL" -eq 0 ]

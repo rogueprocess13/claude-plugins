@@ -676,6 +676,20 @@ if [ -n "$_f72_ugrep" ]; then
   fi
 fi
 
+echo "--- exists_in_repo finds a definition inside a repo named ledgerly ---"
+LREPOS="${TMPDIR}/ledgerly-def/repos"
+mkdir -p "${LREPOS}/ledgerly/lib"
+printf 'export function buildLedgerKey(x) {\n  return x;\n}\n' >"${LREPOS}/ledgerly/lib/keys.ts"
+if _planner_crosscheck_contracts_exists_in_repo "$LREPOS" 'buildLedgerKey()'; then
+  pass "exists_in_repo: a definition under ledgerly/ resolves"
+else
+  fail "exists_in_repo: a definition under ledgerly/ resolves" "not found"
+fi
+case " ${PLANNER_CROSSCHECK_CONTRACTS_EXCLUDE_DIRS[*]} " in
+*" ledgerly "*) fail "contracts exclude list names no application repo" "${PLANNER_CROSSCHECK_CONTRACTS_EXCLUDE_DIRS[*]}" ;;
+*) pass "contracts exclude list names no application repo" ;;
+esac
+
 echo ""
 echo "=== Results: $PASS passed, $FAIL failed ==="
 [ "$FAIL" -eq 0 ]

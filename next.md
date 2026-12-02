@@ -2154,7 +2154,7 @@ Blocks: none after M2 (the X0b re-run is enough); 2 runs after a milestone that 
 5. Brownfield = **Ledgerly** at a pinned commit, as a disposable copy with no live customer data (not the
    revenue-critical app). Fallback: a snapshot of another existing app. Prerequisite found: Crosscheck
    hard-codes `ledgerly` as an excluded dir (`planner-crosscheck-contracts.sh`, `planner-crosscheck-bypass.sh`),
-   so those scans would skip the benchmark repo — remove before M6.
+   so those scans would skip the benchmark repo — remove before M6. **Done 2026-12-02 (planner 0.87.0).**
 6. Steps 16/19 streak loop retired; Step 21 replaces it. All iterations, reports, fixtures and failure
    cases are kept as regression evidence.
 7. Enable Playwright and refresh the GitHub token before X0; checklist + smoke ticket are M0 acceptance.
@@ -2425,8 +2425,8 @@ X0 review).
       the E3 numbers; then one more block of 2 runs before retiring Crosscheck X8–X11.
   - **Offline, any time:** M7 task 1.9, a second reader (a person or a context-withheld agent)
     re-labels the false / new-true / debatable adjudications in `m7-offline/RESULTS.md`.
-  - **Then M6.** Its prerequisite still stands: remove the hard-coded `ledgerly` exclusion from
-    `planner-crosscheck-contracts.sh` and `planner-crosscheck-bypass.sh` first.
+  - **Then M6.** Its prerequisite is done: the hard-coded `ledgerly` exclusion is gone from
+    `planner-crosscheck-contracts.sh` and `planner-crosscheck-bypass.sh` (2026-12-02, planner 0.87.0).
 
 - [ ] **M6 — Brownfield benchmark** (experiment; Q5 decided before M2)
   - Problem: every finding comes from one greenfield brief.
