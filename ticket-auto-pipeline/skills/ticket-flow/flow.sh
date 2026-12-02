@@ -186,6 +186,14 @@ fi
 # LOG_FILE in an agent's environment is read by Spring Boot as its own log
 # file, so the exported name is namespaced. Shell-local from here on.
 LOG_FILE="${LOG_FILE:-${TAP_LOG:-}}"
+# GitHub #904: this ticket's lines never land in another ticket's log
+# (lib/log-route.sh). Not in a dry run, which writes nothing.
+if [ -n "$LOG_FILE" ] && ! $DRY_RUN; then
+  # shellcheck source=/dev/null
+  source "$SCRIPT_DIR/../../lib/log-route.sh" 2>/dev/null ||
+    source "$LIB_DIR/log-route.sh" 2>/dev/null || true
+  ! declare -f log_route_for_ticket >/dev/null 2>&1 || LOG_FILE=$(log_route_for_ticket "$TICKET_ID" "$LOG_FILE")
+fi
 
 # --dry-run is side-effect free (review QA-4): no log lines, no heartbeat,
 # no manifest bootstrap, no pending-event replay. Every writer below checks
@@ -336,6 +344,32 @@ fi
 # run refuses too: its "current" stage would be just as wrong. The key is
 # flow-refused, not flow-error: flow-run.sh writes its own flow-error line
 # for the same exit, and pipeline-postmortem.sh counts each flow-error line.
+#
+# GitHub #902: an agent's Bash call is a fresh shell, so the env it sourced
+# in an earlier call is gone. Before refusing, resolve the root the way
+# ticket-create/create.sh does: the ticket env file, then ./CLAUDE.md
+# (lib/repos-root-resolve.sh; an exported REPOS_ROOT is never changed). The
+# two must agree and be plain text (#818), else this is a refusal too.
+if [ -z "${REPOS_ROOT:-}" ]; then
+  if ! declare -f repos_root_resolve >/dev/null 2>&1; then
+    # shellcheck source=/dev/null
+    source "$SCRIPT_DIR/../../lib/repos-root-resolve.sh" 2>/dev/null ||
+      source "$LIB_DIR/repos-root-resolve.sh" 2>/dev/null || true
+  fi
+  _rr_rc=1
+  if declare -f repos_root_resolve >/dev/null 2>&1; then
+    _rr_rc=0
+    repos_root_resolve "flow.sh" "$TICKET_ID" || _rr_rc=$?
+  fi
+  if [ "$_rr_rc" -eq 0 ]; then
+    _emit_schema_header
+    _log "META|flow-env|info|REPOS_ROOT resolved from the ${REPOS_ROOT_SOURCE} (unset in the caller's shell)"
+  elif [ "$_rr_rc" -eq 3 ]; then
+    _emit_schema_header
+    _log "META|flow-refused|fail|REPOS_ROOT_AMBIGUOUS trigger=${TRIGGER} — ticket env file and ./CLAUDE.md disagree or are not plain text, nothing applied"
+    exit 13
+  fi
+fi
 if [ -z "${REPOS_ROOT:-}" ]; then
   _emit_schema_header
   echo "flow.sh: REPOS_ROOT is not set — cannot read or write the ticket manifest for ${TICKET_ID}; '${TRIGGER}' not applied. Run 'source ~/.claude/skills/lib/ticket-env.sh ${TICKET_ID}' or export REPOS_ROOT, then retry." >&2

@@ -55,6 +55,9 @@ source "$_TP_LIB_DIR/claude-md-field.sh"
 # the RECORD_ALLOWED grammar (ticket-auto-record D1/D2).
 source "$_TP_LIB_DIR/record.sh"
 
+# session_single_flight_claim — one ticket run per Claude Code session (#904).
+source "$_TP_LIB_DIR/session-single-flight.sh"
+
 # ── Exit codes ────────────────────────────────────────────────────────────────
 # Distinct per failure so fleetd routes on the code rather than on stderr text.
 #
@@ -70,6 +73,7 @@ TP_BRANCH_RESOLVE_FAILED=3    # API error or malformed result — not a gate-sto
 TP_LINEAR_CONFIG_INVALID=4    # team states/labels do not match the state machine
 TP_LINEAR_AUTH_FAILED=5       # key unset or rejected
 TP_ENV_WRITE_FAILED=6         # the env file could not be written — never spawn
+TP_SESSION_BUSY=7             # manual router: this session already runs another ticket (#904)
 
 # The project-context fields spawn_write_env carries and every phase reads.
 # Order is the order they are emitted in; it has no other meaning.
@@ -488,6 +492,14 @@ ticket_preamble_run() {
   local HB_LOG_FILE="$LOGS_DIR/${TICKET_ID}-heartbeat.log"
   local CLAUDE_LOG_FILE="$LOGS_DIR/${TICKET_ID}-claude.log"
   export HB_LOG_FILE CLAUDE_LOG_FILE
+
+  # GitHub #904: the manual router (NEW_RUN=true) refuses a second ticket in
+  # a Claude Code session whose first ticket's run is unfinished, before
+  # anything of this ticket is written. fleetd phase dispatch (no NEW_RUN) is
+  # unaffected, and a fleetd worker session only ever runs one ticket.
+  if [ "$NEW_RUN" = "true" ]; then
+    session_single_flight_claim "$TICKET_ID" "$LOG_FILE" || return $TP_SESSION_BUSY
+  fi
 
   # 0.1 — heartbeat first, so a preflight failure below leaves a trace.
   hb_init 2>/dev/null || true

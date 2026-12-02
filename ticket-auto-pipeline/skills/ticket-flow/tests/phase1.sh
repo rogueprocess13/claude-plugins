@@ -1276,8 +1276,8 @@ test_flow_repos_root_unset_fails_fast() {
   before=$(cat "$manifest")
   local log="$tmpdir/logs/WIL-98-pipeline.log"
   local rc=0 err
-  err=$(env -u REPOS_ROOT FLEET_FENCE_ENFORCE=false FLEET_BOARD_DRIVERS=none \
-    CLAUDE_SKILLS_LIB="$PLUGIN_DIR/lib" LOG_FILE="$log" \
+  err=$(cd "$tmpdir" && env -u REPOS_ROOT FLEET_FENCE_ENFORCE=false FLEET_BOARD_DRIVERS=none \
+    CLAUDE_SKILLS_LIB="$PLUGIN_DIR/lib" LOG_FILE="$log" TICKET_TMP_DIR="$tmpdir/scratch" \
     TICKET_FLOW_LOCK_DIR="$tmpdir/logs" FLEET_PIPELINE_LOG_DIR="$tmpdir/logs" \
     "$FLOW_SH" WIL-98 implement-complete 2>&1 >/dev/null) || rc=$?
   after=$(cat "$manifest")
@@ -1299,6 +1299,96 @@ test_flow_repos_root_unset_fails_fast() {
     [ "$before" = "$after" ] || echo "manifest changed: $after" >&2
     return 1
   fi
+}
+
+# ── Unset REPOS_ROOT resolved by flow.sh itself (GitHub #902) ──────────────
+# An agent's fresh Bash call has no REPOS_ROOT. flow.sh resolves it from the
+# ticket env file, else ./CLAUDE.md, applies the trigger and logs one
+# META|flow-env line. The two sources must agree (#818), else exit 13.
+# _flow_run_unset_root <tmpdir> <tid> <trigger> — run from <tmpdir> with
+# REPOS_ROOT unset and the scratch dir at <tmpdir>/scratch.
+_flow_run_unset_root() {
+  local tmpdir="$1" tid="$2" trigger="$3"
+  (cd "$tmpdir" && env -u REPOS_ROOT FLEET_FENCE_ENFORCE=false FLEET_BOARD_DRIVERS=none \
+    CLAUDE_SKILLS_LIB="$PLUGIN_DIR/lib" LOG_FILE="$tmpdir/logs/${tid}-pipeline.log" \
+    TICKET_TMP_DIR="$tmpdir/scratch" TICKET_FLOW_LOCK_DIR="$tmpdir/logs" \
+    FLEET_PIPELINE_LOG_DIR="$tmpdir/logs" "$FLOW_SH" "$tid" "$trigger")
+}
+
+_flow_env_file() {
+  # _flow_env_file <tmpdir> <tid> <root> — the env file spawn_write_env writes.
+  mkdir -p -m 700 "$1/scratch"
+  (umask 077 && printf 'export TICKET_ID="%s"\nexport REPOS_ROOT="%s"\n' "$2" "$3" \
+    >"$1/scratch/ticket-auto-$2-env.sh")
+}
+
+test_flow_unset_root_resolved_from_claude_md() {
+  local tmpdir rc=0
+  tmpdir=$(mktemp -d)
+  mkdir -p "$tmpdir/logs"
+  _flow_seed_manifest "$tmpdir/repos" WIL-902
+  printf '`REPOS_ROOT`: `%s`\n' "$tmpdir/repos" >"$tmpdir/CLAUDE.md"
+  _flow_run_unset_root "$tmpdir" WIL-902 needs-info >/dev/null 2>&1 || rc=$?
+  local flags envl
+  flags=$(jq -c '.flags // []' "$(_flow_manifest_path "$tmpdir/repos" WIL-902)")
+  envl=$(grep -c '|META|flow-env|info|REPOS_ROOT resolved from the ./CLAUDE.md' "$tmpdir/logs/WIL-902-pipeline.log" || true)
+  rm -rf "$tmpdir"
+  [ "$rc" -eq 0 ] && [[ "$flags" == *needs-info* ]] && [ "$envl" = "1" ] || {
+    echo "rc=$rc flags=$flags flow-env=$envl" >&2
+    return 1
+  }
+}
+
+test_flow_unset_root_resolved_from_env_file() {
+  local tmpdir rc=0
+  tmpdir=$(mktemp -d)
+  mkdir -p "$tmpdir/logs"
+  _flow_seed_manifest "$tmpdir/repos" WIL-903
+  _flow_env_file "$tmpdir" WIL-903 "$tmpdir/repos"
+  _flow_run_unset_root "$tmpdir" WIL-903 needs-info >/dev/null 2>&1 || rc=$?
+  local flags envl
+  flags=$(jq -c '.flags // []' "$(_flow_manifest_path "$tmpdir/repos" WIL-903)")
+  envl=$(grep -c '|META|flow-env|info|REPOS_ROOT resolved from the ticket env file' "$tmpdir/logs/WIL-903-pipeline.log" || true)
+  rm -rf "$tmpdir"
+  [ "$rc" -eq 0 ] && [[ "$flags" == *needs-info* ]] && [ "$envl" = "1" ] || {
+    echo "rc=$rc flags=$flags flow-env=$envl" >&2
+    return 1
+  }
+}
+
+test_flow_unset_root_sources_disagree_refuses() {
+  local tmpdir rc=0 err before after
+  tmpdir=$(mktemp -d)
+  mkdir -p "$tmpdir/logs" "$tmpdir/other"
+  _flow_seed_manifest "$tmpdir/repos" WIL-904
+  _flow_env_file "$tmpdir" WIL-904 "$tmpdir/repos"
+  printf 'REPOS_ROOT: %s\n' "$tmpdir/other" >"$tmpdir/CLAUDE.md"
+  before=$(cat "$(_flow_manifest_path "$tmpdir/repos" WIL-904)")
+  err=$(_flow_run_unset_root "$tmpdir" WIL-904 needs-info 2>&1 >/dev/null) || rc=$?
+  after=$(cat "$(_flow_manifest_path "$tmpdir/repos" WIL-904)")
+  local refused
+  refused=$(grep -c '|META|flow-refused|fail|REPOS_ROOT_AMBIGUOUS' "$tmpdir/logs/WIL-904-pipeline.log" || true)
+  rm -rf "$tmpdir"
+  [ "$rc" -eq 13 ] && [ "$before" = "$after" ] && [ "$refused" = "1" ] &&
+    [[ "$err" == *"different REPOS_ROOT values"* ]] || {
+    echo "rc=$rc refused=$refused err=$err" >&2
+    return 1
+  }
+}
+
+# A value with an escape character is refused and never printed (#818).
+test_flow_unset_root_not_plain_text_refuses() {
+  local tmpdir rc=0 err
+  tmpdir=$(mktemp -d)
+  mkdir -p "$tmpdir/logs"
+  _flow_seed_manifest "$tmpdir/repos" WIL-905
+  printf 'REPOS_ROOT: %s\033[2J\n' "$tmpdir/repos" >"$tmpdir/CLAUDE.md"
+  err=$(_flow_run_unset_root "$tmpdir" WIL-905 needs-info 2>&1 >/dev/null) || rc=$?
+  rm -rf "$tmpdir"
+  [ "$rc" -eq 13 ] && [[ "$err" == *"not plain text"* ]] && [[ "$err" != *$'\033'* ]] || {
+    echo "rc=$rc err=$err" >&2
+    return 1
+  }
 }
 
 # With REPOS_ROOT set and no manifest yet, appraise-start still bootstraps
@@ -2066,6 +2156,10 @@ for fn in \
   test_flow_adhoc_ticket_gets_manifest_via_flow \
   test_flow_illegal_transition_warn_array_from_is_non_fatal \
   test_flow_repos_root_unset_fails_fast \
+  test_flow_unset_root_resolved_from_claude_md \
+  test_flow_unset_root_resolved_from_env_file \
+  test_flow_unset_root_sources_disagree_refuses \
+  test_flow_unset_root_not_plain_text_refuses \
   test_flow_repos_root_set_no_manifest_still_works \
   test_needs_info_set_adds_the_flag \
   test_needs_info_resolved_removes_the_flag \
