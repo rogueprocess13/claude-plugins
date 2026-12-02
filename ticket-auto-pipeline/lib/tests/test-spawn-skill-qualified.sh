@@ -244,6 +244,97 @@ test_session_start_sync_records_plugin_root() {
     [ -f "$h/.claude/skills/lib/spawn-helper.sh" ]
 }
 
+# GitHub #915 follow-up: a fake HOME holding cached 0.1.0 and installed 0.2.0.
+# Each version's lib/ holds only a version-named file: no plugin-cache.sh, as in
+# a version that predates tap_installed_find, so the guard cannot lean on the
+# root it is judging. 0.1.0 carries an old plain-file .in_use marker, 0.2.0 the
+# current directory form (per-session pid files).
+_sync_home() {
+  local h="$1" v c
+  c="$h/.claude/plugins/cache/willard-pro-claude-plugins/ticket-auto-pipeline"
+  for v in 0.1.0 0.2.0; do
+    mkdir -p "$c/$v/lib" "$c/$v/.claude-plugin"
+    : >"$c/$v/lib/only-$v.sh"
+    printf '{"name":"ticket-auto-pipeline","version":"%s"}\n' "$v" >"$c/$v/.claude-plugin/plugin.json"
+  done
+  : >"$c/0.1.0/.in_use"
+  mkdir -p "$c/0.2.0/.in_use"
+  echo '{"pid":1}' >"$c/0.2.0/.in_use/1"
+  printf '{"version":2,"plugins":{"ticket-auto-pipeline@willard-pro-claude-plugins":[{"scope":"user","installPath":"%s","version":"0.2.0"}]}}\n' \
+    "$c/0.2.0" >"$h/.claude/plugins/installed_plugins.json"
+  echo "$c"
+}
+
+_run_sync() {
+  local h="$1" root="$2"
+  shift 2
+  env "$@" HOME="$h" CLAUDE_PLUGIN_ROOT="$root" bash "$LIB_DIR/../hooks/lib-sync.sh" 2>&1
+}
+
+# A session started from a cached version older than the installed one copies
+# nothing, keeps the installed version's marker and says so.
+test_session_start_sync_skips_stale_cached_root() {
+  local h="$_TMPDIR/home-stale" c out
+  mkdir -p "$h"
+  c=$(_sync_home "$h")
+  out=$(_run_sync "$h" "$c/0.1.0")
+  [ ! -e "$h/.claude/skills/lib/only-0.1.0.sh" ] || {
+    echo "  stale lib was copied" >&2
+    return 1
+  }
+  [ ! -e "$h/.claude/skills/lib/.plugin-root" ] || {
+    echo "  .plugin-root written" >&2
+    return 1
+  }
+  [ -f "$c/0.2.0/.in_use/1" ] && [ -f "$c/0.1.0/.in_use" ] || {
+    echo "  an .in_use marker was touched" >&2
+    return 1
+  }
+  grep -q '"systemMessage".*runs 0.1.0 but 0.2.0 is installed' <<<"$out" || {
+    echo "  no systemMessage: $out" >&2
+    return 1
+  }
+}
+
+# The installed version syncs silently, drops another version's plain-file
+# marker and leaves a directory marker alone.
+test_session_start_sync_installed_root_copies() {
+  local h="$_TMPDIR/home-inst" c out
+  mkdir -p "$h"
+  c=$(_sync_home "$h")
+  out=$(_run_sync "$h" "$c/0.2.0")
+  [ -z "$out" ] || {
+    echo "  unexpected output: $out" >&2
+    return 1
+  }
+  [ -f "$h/.claude/skills/lib/only-0.2.0.sh" ] &&
+    [ "$(cat "$h/.claude/skills/lib/.plugin-root")" = "$c/0.2.0" ] &&
+    [ -f "$c/0.2.0/.in_use/1" ] && [ ! -e "$c/0.1.0/.in_use" ]
+}
+
+# A second recorded install (another scope) also counts as installed, and a
+# directory .in_use on another version produces no error output.
+test_session_start_sync_any_recorded_install_copies() {
+  local h="$_TMPDIR/home-scopes" c out
+  mkdir -p "$h"
+  c=$(_sync_home "$h")
+  rm -f "$c/0.1.0/.in_use" && mkdir -p "$c/0.1.0/.in_use"
+  printf '{"version":2,"plugins":{"ticket-auto-pipeline@willard-pro-claude-plugins":[{"scope":"user","installPath":"%s","version":"0.2.0"},{"scope":"project","installPath":"%s","version":"0.1.0"}]}}\n' \
+    "$c/0.2.0" "$c/0.1.0" >"$h/.claude/plugins/installed_plugins.json"
+  out=$(_run_sync "$h" "$c/0.1.0")
+  [ -z "$out" ] && [ -f "$h/.claude/skills/lib/only-0.1.0.sh" ] && [ -d "$c/0.2.0/.in_use" ]
+}
+
+# TICKET_LIB_SYNC_FORCE=1 syncs a stale root anyway.
+test_session_start_sync_force_overrides_guard() {
+  local h="$_TMPDIR/home-force" c
+  mkdir -p "$h"
+  c=$(_sync_home "$h")
+  _run_sync "$h" "$c/0.1.0" TICKET_LIB_SYNC_FORCE=1 >/dev/null
+  [ -f "$h/.claude/skills/lib/only-0.1.0.sh" ] &&
+    [ "$(cat "$h/.claude/skills/lib/.plugin-root")" = "$c/0.1.0" ]
+}
+
 # ── dispatch ──────────────────────────────────────────────────────────────────
 
 FILTER="${1:-}"
@@ -259,7 +350,11 @@ for fn in \
   test_skill_file_ignores_foreign_skills \
   test_plugin_root_pin_beats_cache \
   test_stale_cached_plugin_root_loses_to_installed \
-  test_session_start_sync_records_plugin_root; do
+  test_session_start_sync_records_plugin_root \
+  test_session_start_sync_skips_stale_cached_root \
+  test_session_start_sync_installed_root_copies \
+  test_session_start_sync_any_recorded_install_copies \
+  test_session_start_sync_force_overrides_guard; do
   [ -z "$FILTER" ] || [[ "$fn" == *"$FILTER"* ]] || continue
   _run "$fn" "$fn"
 done

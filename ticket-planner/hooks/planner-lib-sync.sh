@@ -193,13 +193,56 @@ _resolve_dev_plugin_dir() {
   return 0
 }
 
+# Echo every existing installPath installed_plugins.json records for
+# ticket-planner (one per scope), one per line. Parsed with sed in this file,
+# never through a library under CLAUDE_PLUGIN_ROOT, so the guard below does not
+# depend on the version it judges.
+_planner_installed_roots() {
+  local f="${HOME}/.claude/plugins/installed_plugins.json" p
+  [ -f "$f" ] || return 0
+  sed -n 's/.*"installPath"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$f" 2>/dev/null |
+    while IFS= read -r p; do
+      p="${p%/}"
+      case "$p" in */ticket-planner/*) [ -d "$p" ] && printf '%s\n' "$p" ;; esac
+    done
+  return 0
+}
+
 CACHE_LIB=""
 if [ -n "${CLAUDE_PLUGIN_ROOT:-}" ] && [ -d "${CLAUDE_PLUGIN_ROOT}/lib" ]; then
   CACHE_LIB="${CLAUDE_PLUGIN_ROOT}/lib"
 fi
 
+# ── 0. Installed-version guard (follow-up to GitHub #915) ───────────────────────
+# Claude Code keeps older versions in the marketplace cache. A session started
+# from one of them used to copy its old lib over the newer installed one. When
+# CLAUDE_PLUGIN_ROOT is a cache copy and none of the installs
+# installed_plugins.json records, the baseline copy is skipped, the dev overlay
+# writes only to the skills lib and is checked against the installed version.
+# A root outside the cache, or no recorded install, behaves as before.
+# PLANNER_LIB_SYNC_FORCE=1 turns the guard off.
+STALE_ROOT=""
+VERSION_REF="${CLAUDE_PLUGIN_ROOT:-}"
+if [ -n "$CACHE_LIB" ] && [ "${PLANNER_LIB_SYNC_FORCE:-}" != "1" ]; then
+  case "${CLAUDE_PLUGIN_ROOT%/}/" in
+  "${HOME}/.claude/plugins/cache"/*)
+    _inst="" _match=""
+    while IFS= read -r _p; do
+      _inst="$_p"
+      [ "$(cd "$_p" && pwd -P)" = "$(cd "$CLAUDE_PLUGIN_ROOT" && pwd -P)" ] && _match=1
+    done < <(_planner_installed_roots)
+    if [ -n "$_inst" ] && [ -z "$_match" ]; then
+      STALE_ROOT=1
+      VERSION_REF="$_inst"
+      _root_v="${CLAUDE_PLUGIN_ROOT%/}"
+      echo "ticket-planner: this session runs ${_root_v##*/} but ${_inst##*/} is installed, so its lib scripts were not copied into ~/.claude/skills/lib (they would overwrite the newer ones). Start a new session to use ${_inst##*/}."
+    fi
+    ;;
+  esac
+fi
+
 # ── 1. Baseline: installed cache → skills lib (the pre-#234 behaviour) ──────────
-if [ -n "$CACHE_LIB" ]; then
+if [ -n "$CACHE_LIB" ] && [ -z "$STALE_ROOT" ]; then
   _sync_lib_dir "$CACHE_LIB" "$SKILLS_LIB" >/dev/null
 fi
 
@@ -210,13 +253,16 @@ DEV_DIR="$(_resolve_dev_plugin_dir)"
 [ -n "$DEV_DIR" ] || exit 0
 
 if [ -n "$CACHE_LIB" ]; then
+  # Against the installed version, not a stale session's own (section 0).
   if ! _version_ge \
     "$(_manifest_version "${DEV_DIR}/.claude-plugin/plugin.json")" \
-    "$(_manifest_version "${CLAUDE_PLUGIN_ROOT}/.claude-plugin/plugin.json")"; then
+    "$(_manifest_version "${VERSION_REF}/.claude-plugin/plugin.json")"; then
     # Older checkout than what is installed — syncing it would be a downgrade.
     exit 0
   fi
 fi
+# A stale session's own cache copy is not what anyone runs: leave it alone.
+[ -n "$STALE_ROOT" ] && CACHE_LIB=""
 
 # Remember the checkout so sessions started outside it sync from it too — but
 # only when it is the repository's main worktree (see header).

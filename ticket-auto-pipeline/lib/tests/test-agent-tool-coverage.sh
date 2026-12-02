@@ -219,7 +219,7 @@ skill_md() {
 SETUP="$PLUGIN_DIR/skills/ticket-setup/setup.sh"
 for s in ticket-appraise ticket-reproduce; do
   if [ -f "$SETUP" ] && skill_md "$s" | grep -qF 'bash ~/.claude/skills/ticket-setup/setup.sh "{TICKET-ID}"' &&
-    grep -qF 'skills/ticket-setup/setup.sh' "$PLUGIN_DIR/.claude-plugin/plugin.json"; then
+    grep -qF 'skills/ticket-setup/setup.sh' "$PLUGIN_DIR/hooks/lib-sync.sh"; then
     _ok "$s runs the synced ticket-setup script, not /ticket-setup"
   else
     _bad "$s does not call ~/.claude/skills/ticket-setup/setup.sh, or the hook no longer syncs it"
