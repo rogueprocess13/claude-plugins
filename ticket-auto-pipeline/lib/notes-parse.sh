@@ -484,10 +484,18 @@ get_test_users_by_env() {
 # the column existed keeps the old (stricter) rule. The exemption applies to
 # the caller-count trigger ONLY: the risk and flow triggers still fire for an
 # additive row.
-# Emits three KEY=value lines:
+# A third Edit value, `value-only` (#923), marks a change to the value of a
+# design token or constant (a CSS custom property, a config constant) whose
+# name, type and every consumer stay unchanged and whose consumers the plan
+# does not edit. A value change breaks no caller, and its callers come from
+# text search (every textual user of the token), so such a row adds nothing
+# to ANY trigger: risk, d=1 callers and flows. Only the exact cell
+# `value-only` counts; anything else stays `modifying`.
+# Emits four KEY=value lines:
 #   BLAST_OVERRIDE=complex|none
 #   BLAST_REASON=<"; "-joined trigger reasons, empty when none>
 #   BLAST_ADDITIVE_SKIP=<"; "-joined "{symbol} ({n} callers)", empty when none>
+#   BLAST_VALUE_ONLY_SKIP=<"; "-joined "{symbol}", empty when none>
 # Exit codes: 0 = section parsed, 2 = section absent, 12 = notes.md missing
 get_blast_radius_override() {
   local ticket_dir="$1"
@@ -571,6 +579,7 @@ get_blast_radius_override() {
         if (c_d1 && match($c_d1, /[0-9]+/)) d1 = substr($c_d1, RSTART, RLENGTH) + 0
         if (d1 > 0) d1 -= test_callers($c_d1, d1)
         edit = c_e ? tolower(trim($c_e)) : ""
+        if (edit == "value-only") { vskip = join(vskip, sym); next }
         if (risk ~ /(^|[^A-Z])(HIGH|CRITICAL)([^A-Z]|$)/)
           reason = join(reason, "risk " risk " (" sym ")")
         if (d1 >= 3) {
@@ -601,6 +610,7 @@ get_blast_radius_override() {
         print "BLAST_OVERRIDE=" (reason == "" ? "none" : "complex")
         print "BLAST_REASON=" shq(reason)
         print "BLAST_ADDITIVE_SKIP=" shq(skip)
+        print "BLAST_VALUE_ONLY_SKIP=" shq(vskip)
       }
     '
 }

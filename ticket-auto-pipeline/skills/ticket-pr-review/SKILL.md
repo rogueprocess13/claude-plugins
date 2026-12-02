@@ -175,20 +175,20 @@ This produces the full set of changes introduced by the branch relative to its b
 
 bash ~/.claude/skills/lib/plog.sh PR-REVIEW gitnexus-impact start "Running detect_changes"
 
-**Pre-flight: GitNexus reachability + branch verification (#359)** — a reachable index may sit on an unrelated branch. Verify both:
+**Pre-flight (#359)** — a reachable index may sit on an unrelated branch. Verify both:
 
-1. **Reachability:** call `mcp__gitnexus__list_repos`. If the call fails or times out after 5 seconds, GitNexus is unavailable — skip to the fallback below. Log: `gitnexus-health|fail|unreachable` in the heartbeat.
-2. **Branch verification:** from the `list_repos` result, find the entry for this repo and read its `lastCommit`. Then run:
+1. **Reachability:** call `mcp__gitnexus__list_repos`. If it fails or times out after 5 seconds, log `gitnexus-health|fail|unreachable` in the heartbeat and skip to the fallback below.
+2. **Target and branch check:** `detect_changes` diffs the indexed clone's working tree, never `$WORKTREE_PATH` (#906). From this repo's `list_repos` entry read `path` and `lastCommit`, then run:
    ```bash
    source "$HOME/.claude/skills/lib/gitnexus-preflight.sh"
-   gitnexus_verify_branch "$WORKTREE_PATH" "{lastCommit}" "origin/{headRefName}"
+   gitnexus_detect_target "$WORKTREE_PATH" "{path}" && gitnexus_verify_branch "$WORKTREE_PATH" "{lastCommit}" "origin/{headRefName}"
    ```
-   (`$WORKTREE_PATH` is from Step 4, `origin` fetched.) `ok <n>` (exit 0) means verified — proceed. Exit 1 (`wrong-branch`, `ahead <n>`, `stale <n>`) or 2 (`unresolvable <reason>`) means **unverified** — log `gitnexus-health|fail|stale-or-wrong-branch` in the heartbeat and skip to the fallback below.
+   (`$WORKTREE_PATH` from Step 4, `origin` fetched.) `skip worktree-not-indexed …`: log `bash ~/.claude/skills/lib/plog.sh PR-REVIEW gitnexus-impact skip "index covers {path}, not the worktree"` and go to Step 5 (no warning, no fallback). `ok <n>`: verified, proceed. Anything else is **unverified**: log `gitnexus-health|fail|stale-or-wrong-branch` in the heartbeat and skip to the fallback below.
 
-Only once both checks pass: call `mcp__gitnexus__detect_changes` with `scope: "compare"` and `base_ref: "{baseRefName}"`. This maps the full PR diff against the knowledge graph.
+Only once both checks pass: call `mcp__gitnexus__detect_changes` with `repo: "{path}"`, `scope: "compare"` and `base_ref: "{baseRefName}"`. This maps the full PR diff against the knowledge graph.
 
 **If results are returned:**
-- **Sanity-check the result set (#359):** compare `detect_changes`' affected-file list against the real PR diff already obtained in Step 4 (`git diff --name-only origin/{baseRefName}...origin/{headRefName}`). Write both file lists (one path per line) and run:
+- **Sanity-check the result set (#359):** write `detect_changes`' affected files and the Step 4 PR diff (`git diff --name-only origin/{baseRefName}...origin/{headRefName}`), one path per line, and run:
   ```bash
   gitnexus_check_result_subset "$RETURNED_FILES" "$KNOWN_PR_FILES"
   ```
@@ -198,10 +198,10 @@ Only once both checks pass: call `mcp__gitnexus__detect_changes` with `scope: "c
 - If any non-DI flow remains at HIGH or CRITICAL risk, flag it prominently in the findings
 
 **If zero results, GitNexus unavailable, branch unverified, or the result set failed the subset check:**
-- Note that changed files have no indexed execution flows (shell scripts, config, docs — expected for some repos), or that the index could not be verified/trusted for this branch
+- Note that changed files have no indexed execution flows (scripts, config, docs), or that the index could not be trusted for this branch
 - Log a warning and proceed — never block on GitNexus availability
 
-**If GitNexus's structural diff is unreliable for this repo** (branch verification failed, or the result failed the subset sanity check above) and you fall back to running the project's own test command directly as manual verification: redirect that command's stdout/stderr to `{ticket-dir}/pr-review-build-{repo-slug}.log`, never to `$TAP_LOG`. `$TAP_LOG` gets one summary line only (its parsers expect strict `ISO|PHASE|STEP|STATUS|MSG` rows), e.g. `bash ~/.claude/skills/lib/plog.sh PR-REVIEW manual-verify done "{repo}: {pass|fail}, {N} tests"`.
+**If you fall back** (unverified branch, or a failed subset check) to running the project's own test command directly as manual verification: redirect that command's stdout/stderr to `{ticket-dir}/pr-review-build-{repo-slug}.log`, never to `$TAP_LOG`. `$TAP_LOG` gets one summary line only (its parsers expect strict `ISO|PHASE|STEP|STATUS|MSG` rows), e.g. `bash ~/.claude/skills/lib/plog.sh PR-REVIEW manual-verify done "{repo}: {pass|fail}, {N} tests"`.
 
 bash ~/.claude/skills/lib/plog.sh PR-REVIEW gitnexus-impact done "{N} affected flows, risk: {highest-risk}"
 

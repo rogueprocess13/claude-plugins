@@ -1543,7 +1543,7 @@ Step 12 items 5-7 gate one task in change 4.
 
 ---
 
-## Step 16 — Dispatch rehearsal loop (Conduit-lite) — started 2026-10-24 — **streak loop RETIRED 2026-11-18, replaced by Step 21; history kept as regression evidence**
+## Step 16 — Dispatch rehearsal loop (Conduit-lite) — **CLOSED 2026-12-02** (retired 2026-11-18, replaced by Step 21; open boxes marked `[-]` = closed, not done; history kept as regression evidence)
 
 Goal: one real idea goes grill-me → ticket-planner → `--create` → fleet dry-run with **zero
 blockers**, by running the chain, saving results, fixing each blocker at its source and re-running.
@@ -1559,7 +1559,7 @@ This is the live check of Step 12 item 0, and it will likely re-hit Step 12 item
 - [x] 2. Runbook `docs/runbooks/dispatch-rehearsal.md` (shipped in PR #563): setup, freeze rules (hash-frozen brief,
       gate changes keep DoR fixtures 20-28 failing, negative control, clean counter resets on any
       fix), blocker classes A-D, exit criteria. Reusable per idea; not openspec.
-- [ ] 3. Loop on Conduit-lite (RealWorld subset: auth + articles; tags at first clean) in
+- [-] 3. Loop on Conduit-lite (RealWorld subset: auth + articles; tags at first clean) in
       dexter-sandbox, WIL / "Dexter Sandbox", `rehearsal` label. Exit: two clean fresh full runs
       after the last code change, ending at fleet dry-run (user, 2026-11-07: no real `ticket-auto` dispatch for now). Cap ~~4~~ ~~6~~ ~~10~~ 15 full runs (raised 2026-11-07; to 15 on 2026-11-15). Holdout: comments + favorites slice, run once.
       Fixes: class C/D as commit + test; class B or grill-me profile changes get their own openspec.
@@ -1582,13 +1582,13 @@ This is the live check of Step 12 item 0, and it will likely re-hit Step 12 item
         - [x] F1 + F6 (A, grill-me): 2000-char silent input truncation; sealed intent loses brief
               detail (seed titles). **PR #571 merged** (grill-me 0.4.0, with F19): brief sealed
               verbatim, input limits loud, planner passes the brief to Discovery.
-        - [ ] F10, F12, F14, F4 (B, minor): untyped Consensus questions invisible to headless;
+        - [-] F10, F12, F14, F4 (B, minor): untyped Consensus questions invisible to headless;
               Discovery lists public reference specs as Cited Artifacts; duplicate VN rows; IDEA
               extraction includes clarified answers.
-        - [ ] Runbook (D): F7 (don't edit tracked CLAUDE.md in the clone), F11 (update marketplace
+        - [-] Runbook (D): F7 (don't edit tracked CLAUDE.md in the clone), F11 (update marketplace
               plugins to checkout version + restart before iter), export the Linear key.
         - Iter-01 Linear issues WIL-118..124 **cancelled 2026-10-25**.
-        - [ ] Draft readiness → openspec `planner-draft-readiness` (proposed + validated 2026-10-25,
+        - [-] Draft readiness → openspec `planner-draft-readiness` (proposed + validated 2026-10-25,
               user approved building it): before the first Linear write, compose each spec's ticket
               body and run strict deterministic DoR + the semantic scan/audit on it; halt
               `DRAFT_NOT_READY` (override `--accept DRAFT_NOT_READY:"…"`, bound to the draft hashes).
@@ -1628,7 +1628,7 @@ This is the live check of Step 12 item 0, and it will likely re-hit Step 12 item
         - [x] F33 (C): unquoted `find` prune patterns glob against the caller's cwd. Reproduced: old lib 57 from the
               work root, 0 from `/`; fixed lib 0. **PR #612 merged 2026-11-08** (planner 0.34.1).
         - [x] F35 (D): sandbox `CLAUDE.md` set `skip-worktree`, value kept; runbook updated.
-        - [ ] Before iter 05: ~~land #594 → #596 → #595~~ (merged); ~~three queued gate bugs (security regex
+        - [-] Before iter 05: ~~land #594 → #596 → #595~~ (merged); ~~three queued gate bugs (security regex
               wording, earlier `MISSED` advisories dropped, `advisory_summary` empty in a fresh shell)~~
               (**PR #613 merged 2026-11-08**, planner 0.34.2); land the post-iter-04 issue batch below; grill-me
               `## Assumptions & Defaults` + failure-behaviour probe (F36); F37 runbook note; abandon the iter 04
@@ -1661,11 +1661,11 @@ This is the live check of Step 12 item 0, and it will likely re-hit Step 12 item
             ticket-auto `hooks/token-tracker.sh` and fleetd `observer.py` cost; 0.96.0, fleet-controller 0.46.3).
             `META|tokens`/`META|cache-tokens` written before 0.96.0 overstate usage, so don't compare them
             with later runs.
-        - [ ] Live checks for the batch, on the tickets host: restart fleetd (pidfile moved to the scratch dir;
+        - [-] Live checks for the batch, on the tickets host: restart fleetd (pidfile moved to the scratch dir;
               it refuses to start while an old fleetd holds `/tmp/fleetd.pid`); one ticket run end to end to
               confirm agents load the env file via `ticket-env.sh`; one planner run to confirm
               `planner-run-report.sh` shows tokens; the ticket's `META|tokens` should now be lower than in pre-0.96.0 runs.
-        - [ ] Before iter 05: the grill-me + planner self-assessment prompt is at
+        - [-] Before iter 05: the grill-me + planner self-assessment prompt is at
               `~/.claude/plans/grill-planner-self-assessment-prompt.md` (runs 05/06 rows are `<FILL IN>`). Every
               rehearsal run now writes `iter-NN/run-record.md` (runbook §3).
         - [x] Watch in iter 05 (F34): closed. Iter 05 applied 7 revisions over 2 rounds and the 4 re-evaluated
@@ -1676,14 +1676,14 @@ This is the live check of Step 12 item 0, and it will likely re-hit Step 12 item
         gate: `DRAFT_NOT_READY` 3/9 after 2 revise rounds, 34/72 spawns. No Linear writes. F36 held (empty repo
         recorded correctly); F33 fix held (in-loop Crosscheck clean on every apply). Record:
         `e2e-conduit/rehearsal/iter-05/run-record.md`, findings F38–F45 in `rehearsal/findings.md`.
-        - [ ] F42 (C, main): `planner-testdata-synth.sh:763,799` puts a foreign-key criterion in every
+        - [-] F42 (C, main): `planner-testdata-synth.sh:763,799` puts a foreign-key criterion in every
               synthesized test-data spec; for file or worktree data the audit raises structural
               `INTENT_AC_MISMATCH`, which no revise can clear. Blocked 2/9.
-        - [ ] F43 (C): frontend-editor `UNSTATED_DEPENDENCY` on a blocker that exists transitively
+        - [-] F43 (C): frontend-editor `UNSTATED_DEPENDENCY` on a blocker that exists transitively
               (via frontend-auth-pages). Structural, so never revised. Blocked 1/9.
-        - [ ] F38 (B): prompts lack a marker rule for "file created by an earlier ticket in this initiative".
-        - [ ] F39 (C): `TEST_DATA_IMPLIED` matches a backtick-quoted literal.
-        - [ ] F40 (B, warn): params rule vs ownership rule (`OWN_UNDECLARED_REF` ×7). F44 (B, minor): revise of
+        - [-] F38 (B): prompts lack a marker rule for "file created by an earlier ticket in this initiative".
+        - [-] F39 (C): `TEST_DATA_IMPLIED` matches a backtick-quoted literal.
+        - [-] F40 (B, warn): params rule vs ownership rule (`OWN_UNDECLARED_REF` ×7). F44 (B, minor): revise of
               a synthesized spec adds Verification rows with test-data needs and is reverted. F45 (advisory).
         - [x] F42, F39, F43 + F38 fixed on branch `fix/planner-iter05-findings` (worktree
               `claude-plugins-worktrees/iter05-fixes`, planner 0.43.2, `make test` green, **not pushed**).
@@ -1705,19 +1705,19 @@ This is the live check of Step 12 item 0, and it will likely re-hit Step 12 item
         (F48), 7 warn. Gate: 1 revise round, 5/6 ready, halt on project-scaffold. No Linear writes.
         Record: `workbench/e2e-conduit-rehearsal/iter-06/run-record.md`. F43, F38, F46 held; F47 not
         triggered; F42 not exercised.
-        - [ ] F49 (C, main): scan PARAPHRASE over 400 characters (403) makes the scan invalid; two
+        - [-] F49 (C, main): scan PARAPHRASE over 400 characters (403) makes the scan invalid; two
               in a row give `SEMANTIC_UNAVAILABLE`, not revisable. Truncate in the parser or loosen
               the cap.
-        - [ ] F51 (B): a no-page chore spec has no `## Navigation Path`, so `NAV_PATH_MISSING`
+        - [-] F51 (B): a no-page chore spec has no `## Navigation Path`, so `NAV_PATH_MISSING`
               blocks and the revise agent cannot add the section.
-        - [ ] F48 (B/C): `TEST_DATA_IMPLIED` on "search of README.md for `calculator` returns 0
+        - [-] F48 (B/C): `TEST_DATA_IMPLIED` on "search of README.md for `calculator` returns 0
               matches" (F39 variant the fix missed). Unblocked by hand.
-        - [ ] F50 (C/D): the gate hides the parse error (`2>/dev/null`) and deletes the rejected
+        - [-] F50 (C/D): the gate hides the parse error (`2>/dev/null`) and deletes the rejected
               result files; log the reason and keep the file.
-        - [ ] Before iter 07: fix F49, F51, F48, F50 (done on `fix/planner-iter06-findings`,
+        - [-] Before iter 07: fix F49, F51, F48, F50 (done on `fix/planner-iter06-findings`,
               uncommitted); abandon `INIT-1794651384-4164`; update plugins and restart. 4 full runs
               left; exit needs two clean runs in a row.
-        - [ ] **Change of approach (decided 2026-11-14, user).** Iterations were improving but circling
+        - [-] **Change of approach (decided 2026-11-14, user).** Iterations were improving but circling
               on gate false positives (F28 → F39 → F48 same family; F47, F49 format strictness). Order:
               1. [x] **Block audit** (2026-11-14, `$REHEARSAL/block-audit.md`): 13 halts, 3 from real
                  plan defects, none since iter 04. Changes on `fix/planner-iter06-findings`:
@@ -1755,9 +1755,9 @@ This is the live check of Step 12 item 0, and it will likely re-hit Step 12 item
                        renders images) → false positive; the code is in the gate's structural list, so
                        it halts with no revise round. F63–F66 observations. Record:
                        `workbench/e2e-conduit-rehearsal/iter-09/run-record.md`.
-                       - [ ] F62 fix: let the draft gate revise an `INTENT_AC_MISMATCH` that names one
+                       - [-] F62 fix: let the draft gate revise an `INTENT_AC_MISMATCH` that names one
                          criterion (user approved continuing, cap raised to 15).
-                 - [ ] **Iter 10+**: two consecutive clean runs on the F62 fix.
+                 - [-] **Iter 10+**: two consecutive clean runs on the F62 fix.
                  - [x] **Iter 10** (2026-11-15, INIT-1794744986-6851, planner 0.43.6): FAIL at Crosscheck,
                    `CARVE_SCOPE_LOST` (F67, checker bug: count read from the Specify `start` log line, a guess).
                    Nothing in Linear; draft gate never reached. New F67–F70. Run 10 of 15.
@@ -1807,7 +1807,7 @@ This is the live check of Step 12 item 0, and it will likely re-hit Step 12 item
                    control exposed it); **F87** frontend session contract (guard vs boot order, setToken username,
                    getToken caching) unpinned across tickets (reviewer U1–U3). Debatable: boot non-401 deferral,
                    W2. Record: `$REHEARSAL/iter-13/run-record.md`. WIL-172..181 cancelled, INIT abandoned (2026-11-17).
-                   - [ ] **Before iter 14:** fix F85 + F86 (gate code, class C; user approved 2026-11-17); F87 open.
+                   - [-] **Before iter 14:** fix F85 + F86 (gate code, class C; user approved 2026-11-17); F87 open.
                      Runs left: 14, 15 — both must be clean, so iter 14 is the last chance.
                  - [x] **Iter 14** (2026-11-17, INIT-1794904930-5594, planner 0.53.1 / tap 0.122.2): HALTED at draft
                    readiness, `DRAFT_NOT_READY` 1/9, nothing in Linear. **G7: NOT CLEAN** — 2 consecutive clean runs
@@ -1830,7 +1830,7 @@ This is the live check of Step 12 item 0, and it will likely re-hit Step 12 item
                    **F93** (WIL-188 needs jake's token, says no password needed). No gate leak of the F85/F86/F90
                    kind; F85, F86, F89, F90 not exercised. Record: `$REHEARSAL/iter-15/run-record.md`.
                    WIL-182..190 cancelled, INIT abandoned (2026-11-17).
-                   - [ ] **Before iter 16 (user approved 2026-11-17): fix F87** (shared client-state lifecycle +
+                   - [-] **Before iter 16 (user approved 2026-11-17): fix F87** (shared client-state lifecycle +
                      vacuous-criterion rule at Specify/Consensus, revise-prompt clause; planner 0.55.0). F91 not in scope.
                      3 Sonnet reviews done; warn code + cross-ticket draft pass rejected for now (fallback if F87 recurs).
                      MERGED #754 (9327c53, planner 0.55.0) 2026-11-17; install, restart, iter 16.
@@ -1840,7 +1840,7 @@ This is the live check of Step 12 item 0, and it will likely re-hit Step 12 item
                  compare planner output by property, not text.
               Later, user's call: dispatch 1–2 tickets in the sandbox to test that "ready" means
               ticket-auto can build it.
-- [ ] 4. Follow-up, start once item 3 converges (it supplies the baseline): **chain consistency
+- [-] 4. Follow-up, start once item 3 converges (it supplies the baseline): **chain consistency
       check**. Bash steps (dor/gate/body checks, dispatch) are already repeatable and unit-tested;
       grill-me, the planner and critique are LLM steps, so "similar results" means invariants, not
       equality.
@@ -2040,7 +2040,7 @@ item 6, `fleetd-shared-router-steps`, started 2026-11-11; its code merged the sa
 
 ---
 
-## Step 19 — LLM ↔ script seam: "the model judges; bash knows" — planned 2026-11-15, IN PROGRESS — **streak loop RETIRED 2026-11-18, replaced by Step 21; history kept as regression evidence**
+## Step 19 — LLM ↔ script seam: "the model judges; bash knows" — **CLOSED 2026-12-02** (retired 2026-11-18, replaced by Step 21; open boxes marked `[-]` = closed, not done; history kept as regression evidence)
 
 Decided 2026-11-15 (user): Track 0 runs now, in parallel with G1–G2; G7 runbook amendment approved
 (cap 15, warning labels in the exit criterion; applied to docs/runbooks/dispatch-rehearsal.md);
@@ -2069,7 +2069,7 @@ shapes, prompt/check drift, no repair route, fail-open parsing, late validation.
 - [x] **G1–G7 — gate for rehearsal iter 11:** bash derives facts (F67/F70), minimal corpus of real
       rehearsal output, ledger seed, narrow demotions with sunsets, Refinement parity + unevaluated
       cap, validator-only DoR retry, runbook amendment (cap 15, stricter exit criterion — user sign-off).
-- [ ] **H1–H6 — hardening after iter 11:** fail-closed planner parsers (shadow run first), full
+- [-] **H1–H6 — hardening after iter 11:** fail-closed planner parsers (shadow run first), full
       Specify self-lint, bash-owned phase done markers, decision-parser lint, block-after-revise
       with guards, closed-token glossary constants + drift test.
 - Deferred unless two more halts need them: JSON result channel, AC ids, contract/policy
@@ -2710,6 +2710,65 @@ made the intake post one comment + one Slack message on first row creation, keye
 - [ ] fleetd phase-dispatch support for STEP_2_2 (still `manual-pickup`).
 - [x] Clean up merged agent worktrees/branches (`.claude/worktrees/agent-*`, `worktree-agent-*`) — DONE
       2026-11-28: worktrees, local branches and the 23 remote PR branches deleted.
+
+## Step 26 — Consolidated live-check pass — added 2026-12-02, not started
+
+Most open items in Steps 2–25 are "merged with tests, never run on a real ticket". This step collects
+them into one list, grouped by the run that clears them, so they can be cleared in one or two sessions
+instead of waiting for each step's own real ticket. Tick here; then tick (or archive) the source item.
+All runs are on the tickets host, on a real idea or ticket — no stand-in runs in app repos without
+asking first. Order: A first (it also produces the planned tickets B needs).
+
+**A. Planner runs — 2 real ideas, each `--create` and dispatched (doubles as Step 21 block E1).**
+Flags as E1: `PLANNER_CONSENSUS_QUESTION_STOP=true`, `PLANNER_DECISIONS_SECTION=true`, all other
+planner flags at their defaults. Per run, check:
+- [ ] Step 8 #4 — the planned epic goes Refinement → dispatch → gate; plus one ad-hoc ticket shows
+      DoR 2.7 untouched.
+- [ ] Step 9 #4 — business-framed titles and sections survive TicketGen into Linear.
+- [ ] Step 11 #3 / Step 12 #0 — Crosscheck writes the test-data ticket and its `blocked-by` edges
+      itself (tasks 9.1–9.4 of the test-data change).
+- [ ] Step 12 #5 (`planner-specify-parameters` group 9) — the Parameters bounds (≤ 12 rows, ≤ 6
+      questions) hold; values do not change after TicketGen. Then archive the change.
+- [ ] Step 12 #6 (`planner-crosscheck-ownership` group 8) — Writes/Reads tables produced and checked;
+      decide group 7 (seed numbers). Then archive.
+- [ ] Step 12 #7 (`planner-ac-code-precondition` group 7) — Preconditions checked against the pinned
+      repo; stop-ship at > 2 accepted false positives. Task 0.2 first: grep the tickets host for prose
+      `## Preconditions`. Then archive.
+- [ ] Step 18 #2 — read the stored `PARAPHRASE` lines; judge every `INCOHERENT_CHANGE` hit before
+      making it blocking.
+- [ ] Step 21 E1 — record the M5a and M5b numbers listed there.
+- [ ] Step 15 #4 group 14 — waits on Step 12 #5–7 above; do it once those are archived.
+
+**B. ticket-auto runs — fleetd on the tickets host, using tickets from A where they fit.**
+- [ ] One **complex feature** ticket that holds at the gate, with `--record`:
+  - Step 23 — approve with `approve.sh` from a real terminal, `reject.sh` on a second one;
+    `TICKET_ROUTER_PLAN_REVIEW=true`; ADR gate inline; `VERIFY_AC_TAGS`; the #765 merge-observed sweep.
+  - Step 25 — the gate hold gives exactly one tracker comment and one Slack message, nothing on release.
+  - Step 22 5.2 + #6 — the recorder board read; stitch the recording with and without `--anim`, tune
+    `RECORD_ANIM_FAST_TPS`. Then archive `record-stitch-overlay`.
+  - Step 2 8.6 — `META|version` skills object matches the `run` event in `runs.jsonl`.
+- [ ] One **real bug** ticket:
+  - Step 14 #3 — debugger hypothesis block + log line.
+  - Step 24 #1 — `META|pre-fix-fails` verdict recorded (warn only).
+  - Step 20 B task 3.2 — with the QA persona flag on, compare report, verdict and run time with a like
+    ticket from before (one ticket per verify mode over time).
+- [ ] Step 15 #6 — the same feature ticket once more under fleetd with `FLEET_ROUTER_STEP_SHELL=true`
+      (old 3.19 → 5.1), diff against the flag-off run, check inspector `cost_usd` (5.2). Then 6.1:
+      delete the Python port and flip the default.
+- [ ] Step 15 #4 — the `skill-progressive-disclosure` tickets-host checks (handoff.md § Summary) ride
+      along with the runs above.
+- [ ] Step 23 — `/ticket-cancel` on a throwaway ticket (re-run the Linear preflight first:
+      `workflow.json` changed).
+
+**C. Small, any session.**
+- [ ] Step 9 #3 — in a new session, ask an agent to "log a bug" without naming the skill: it uses
+      `/ticket-create`; a direct MCP `save_issue` create is denied; an MCP update still works. Then
+      archive `ticket-create-skill`.
+
+**Not in this pass (needs volume or is a separate experiment):** Step 14 #4 (~20 bug runs per arm),
+Step 24 #1 enforce decision (~10 tickets of counts), Step 20 A persona plans (2 extra planner runs
+with persona flags, compared to a plan from before — run after A so flags are not mixed), Step 21
+E2/E3 and M6.
 
 ## Ordering rationale
 
