@@ -695,7 +695,10 @@ test_wiki_errata_adr_conditions() {
   done
   for ref in errata-fix.md:'| Gap type |' errata-fix.md:'verified: machine-verified' \
     errata-fix.md:'Lookup by Service' adr-decisions.md:'**`GOVERNED`**' \
-    adr-decisions.md:'ARCH_COMMITMENT' adr-decisions.md:'gate-stop per § 8'; do
+    adr-decisions.md:'ARCH_COMMITMENT' adr-decisions.md:'gate-stop per § 8' \
+    adr-decisions.md:'**One finding per gate run.**' \
+    adr-decisions.md:'loop or a shell function' \
+    adr-decisions.md:'do not retry it in another form'; do
     tok="${ref#*:}"
     grep -qF -- "$tok" "$dir/${ref%%:*}" || {
       echo "  ${ref%%:*} lost: $tok"
