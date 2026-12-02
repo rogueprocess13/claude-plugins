@@ -40,6 +40,23 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
   and both merge paths given the same inputs agree for simple and complex),
   `test-branch-resolve.sh`, `test-pr-review-transition.sh`.
 
+## 0.171.2 (2026-12-02) — VERIFY: honest served-check hint, plugin-provided Playwright named
+
+- **Served-check hint (#911).** `VERIFY_SERVED_UNVERIFIED` with no verify worktree asked
+  "is REPOS_ROOT set in this shell?" even when the message itself printed the resolved
+  root. The hint now names REPOS_ROOT only when it is unset; otherwise it says no verify
+  worktree was created for the ticket and names the checkout serving the port (pid, cwd,
+  checkout, branch, commit, dirty), from `verify_served_report`. No behaviour change: the
+  check still warns (or gate-stops under `VERIFY_SERVED_WORKTREE_STRICT=true`).
+- **Plugin-provided Playwright (#913).** `verify-preflight.sh` now also finds a `playwright`
+  MCP server that an enabled plugin ships (`enabledPlugins` in user, project and
+  project-local settings, resolved through `installed_plugins.json` to the plugin's
+  `.mcp.json` or manifest `mcpServers`; a disabled plugin is ignored). It stays a
+  `VERIFY_PREFLIGHT_FAILED`: a plugin server's tools are `mcp__plugin_<name>_playwright__*`,
+  which the verify agent is not granted, so passing it would be a false pass. The line now
+  names the plugin and the fix (add a server named `playwright` at user or project scope)
+  instead of claiming none was found. The `PLAYWRIGHT_MCP` readiness row says the same.
+
 ## ticket-auto-pipeline 0.171.1, fleet-controller 0.64.1 (2026-12-02) — Fewer false retro triggers and inspector warnings (GitHub #907, #908, #914)
 
 - #907: mirroring a gitignored `.env` into a worktree (`lib/worktree.sh`) is now
