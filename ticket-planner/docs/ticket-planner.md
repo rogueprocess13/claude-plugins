@@ -1420,6 +1420,23 @@ resolve against the worktree instead. The live checkout is never touched. This i
 best-effort: a repo Discovery recorded no ref for, or one whose worktree creation
 fails, silently falls back to resolving against whatever the live checkout has.
 
+The bypass sweep (`planner_crosscheck_bypass`) and the contracts repo-definition
+search (`planner_crosscheck_contracts`) search the same tree. Each check family
+runs in its own subshell, so each entry point calls
+`planner_crosscheck_search_excludes` itself (idempotent: the worktree is reused)
+and skips every path under its anchored exclusions — matched by
+REPOS_ROOT-relative path prefix, never by directory name (#500). The exclusions
+are each live checkout a pinned worktree replaces, plus every other Crosscheck
+worktree under REPOS_ROOT (to `PLANNER_REPO_SEARCH_DEPTH`, default 3) — one left
+by an earlier run or another initiative at a ref this run did not pin, or one at
+the pinned sha when the live checkout is already on it. A directory counts as a
+Crosscheck worktree only when its name has `-crosscheck-`, its `.git` is a file,
+and its common git dir is the sibling live repo's `.git`; a real repo that only
+has the word in its name is still searched. The citation linter and its
+precedent search use the same exclusions. An initiative with no `repo-ref` line
+gets no exclusions, so it searches exactly what it searched before — stale
+worktrees included (a known limit: there is no pinned set to judge them by).
+
 **Hard rule: the planner never runs `git checkout`, `git switch`, or `git reset`
 against a REPOS_ROOT repo — anywhere, in any phase.** It may only read from a
 REPOS_ROOT repo, or create a worktree alongside it. This is enforced by

@@ -167,9 +167,20 @@ _planner_crosscheck_contracts_exists_in_repo() {
   # structure the other "borrows" — a false CONTRACT_MISMATCH. Confirmed
   # live on VS-5/VS-6. Exclude `==` so an equality check in an unrelated
   # line doesn't false-match.
-  grep -rlE "${exclude_args[@]}" \
-    "^[[:space:]]*(export[[:space:]]+)?(async[[:space:]]+)?(function|def|const|class)[[:space:]]+${esc}\\b|^[[:space:]]*${esc}[[:space:]]*=[^=]|[\"']${esc}[\"']" \
-    "$repos_root" >/dev/null 2>&1
+  local pattern="^[[:space:]]*(export[[:space:]]+)?(async[[:space:]]+)?(function|def|const|class)[[:space:]]+${esc}\\b|^[[:space:]]*${esc}[[:space:]]*=[^=]|[\"']${esc}[\"']"
+  if [ "${#PLANNER_CROSSCHECK_EXCLUDE_PATHS[@]}" -eq 0 ]; then
+    grep -rlE "${exclude_args[@]}" "$pattern" "$repos_root" >/dev/null 2>&1
+    return
+  fi
+  # Anchored exclusions (#217/#500) — a live checkout a Discovery-pinned
+  # worktree replaces, or a Crosscheck worktree this run did not pin — cannot
+  # be --exclude-dir, which matches a name anywhere: filter by path prefix.
+  local match
+  while IFS= read -r match; do
+    [ -n "$match" ] || continue
+    planner_crosscheck_path_excluded "$repos_root" "$match" || return 0
+  done < <(grep -rlE "${exclude_args[@]}" "$pattern" "$repos_root" 2>/dev/null)
+  return 1
 }
 
 # ── Fenced-code filter ───────────────────────────────────────────────────────
@@ -935,6 +946,17 @@ planner_crosscheck_contracts() {
 
   local specs_dir="${artifacts_dir}/specs"
   local failures=0
+
+  # The repo-definition search reads the Discovery-pinned worktree, not the
+  # live checkout it replaces (#217). Computed here because each check family
+  # runs in its own subshell; dynamically scoped, so the global is untouched.
+  local -a PLANNER_CROSSCHECK_EXCLUDE_PATHS=("${PLANNER_CROSSCHECK_EXCLUDE_PATHS[@]}")
+  if declare -f planner_crosscheck_search_excludes >/dev/null 2>&1; then
+    local _pcct_excl
+    while IFS= read -r _pcct_excl; do
+      [ -n "$_pcct_excl" ] && PLANNER_CROSSCHECK_EXCLUDE_PATHS+=("$_pcct_excl")
+    done < <(planner_crosscheck_search_excludes "$initiative_id" "$repos_root")
+  fi
 
   planner_crosscheck_contract_undefined "$specs_dir" || failures=$((failures + 1))
   planner_crosscheck_contract_mismatch "$initiative_id" "$specs_dir" "$repos_root" || failures=$((failures + 1))

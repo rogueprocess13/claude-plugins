@@ -239,6 +239,98 @@ planner_crosscheck_repo_ref_setup() {
   return 0
 }
 
+# ── Search scope for every repo-wide Crosscheck search ──────────────────────
+#
+# Citation resolution, the precedent search, the bypass sweep and the
+# contracts repo-definition search all read REPOS_ROOT as a tree. Each check
+# family runs in its own subshell (planner-crosscheck.sh
+# _planner_crosscheck_run_family), so the exclusions one family computes never
+# reach the next: each entry point calls planner_crosscheck_search_excludes
+# itself and narrows its own copy of PLANNER_CROSSCHECK_EXCLUDE_PATHS.
+
+# Paths relative to REPOS_ROOT, anchored there, that a repo-wide search must
+# skip. Declared here as well as in planner-crosscheck-citations.sh so the
+# sweeps can use it without sourcing the citation linter.
+declare -p PLANNER_CROSSCHECK_EXCLUDE_PATHS >/dev/null 2>&1 || PLANNER_CROSSCHECK_EXCLUDE_PATHS=()
+
+# Is <dir> a Crosscheck pinned-ref worktree: named <live>-crosscheck-…, a
+# linked worktree (.git is a file) whose common git dir is <live>/.git? The
+# name alone never decides — a real repo whose name happens to contain
+# `-crosscheck-` fails the git check and stays searched.
+_planner_crosscheck_is_crosscheck_worktree() {
+  local dir="${1%/}" base common real_base
+  case "${dir##*/}" in *-crosscheck-*) ;; *) return 1 ;; esac
+  [ -f "${dir}/.git" ] || return 1
+  base="${dir%-crosscheck-*}"
+  [ -d "${base}/.git" ] || return 1
+  common=$(cd "$dir" 2>/dev/null && cd "$(git rev-parse --git-common-dir 2>/dev/null)" 2>/dev/null && pwd -P) || return 1
+  real_base=$(cd "${base}/.git" 2>/dev/null && pwd -P) || return 1
+  [ -n "$common" ] && [ "$common" = "$real_base" ]
+}
+
+# The anchored exclusions for one initiative's repo-wide searches:
+#   - each live checkout a Discovery-pinned worktree replaces (the output of
+#     planner_crosscheck_repo_ref_setup, which is idempotent — it reuses an
+#     existing worktree — so every family may call it), and
+#   - every other Crosscheck worktree under <repos_root> (searched to depth
+#     PLANNER_REPO_SEARCH_DEPTH, default 3): one an earlier run or another
+#     initiative left at a ref this run did not pin, or one at the pinned sha
+#     when the live checkout is already on it. Either would add a second copy
+#     of the repo at some other ref to the search.
+# Nothing at all when Discovery recorded no repo-ref (older initiatives): the
+# search then covers exactly what it always did. Read-only on every live
+# checkout; the only write is setup's `git worktree add`.
+#
+# Usage: planner_crosscheck_search_excludes <initiative_id> <repos_root>
+# Output (stdout): one REPOS_ROOT-relative path per line.
+planner_crosscheck_search_excludes() {
+  local initiative_id="$1" repos_root="${2%/}"
+  [ -n "$repos_root" ] || return 0
+  local pinned
+  pinned=$(planner_crosscheck_repo_refs_resolved "$initiative_id" "$repos_root")
+  [ -n "$pinned" ] || return 0
+
+  local replaced
+  replaced=$(planner_crosscheck_repo_ref_setup "$initiative_id" "$repos_root")
+  [ -n "$replaced" ] && printf '%s\n' "$replaced"
+
+  # The worktrees this run searches in place of a replaced live checkout.
+  declare -A _pcse_keep=()
+  local dir repo ref sha
+  while IFS=$'\037' read -r dir repo ref sha; do
+    [ -n "$dir" ] && [ -n "$sha" ] || continue
+    grep -qxF "${dir#"${repos_root}"/}" <<<"$replaced" || continue
+    _pcse_keep["$(planner_crosscheck_repo_ref_worktree_dir "$dir" "$ref" "$sha")"]=1
+  done <<<"$pinned"
+
+  local depth="${PLANNER_REPO_SEARCH_DEPTH:-3}" cand
+  while IFS= read -r cand; do
+    [ -n "$cand" ] || continue
+    [ -n "${_pcse_keep[$cand]+x}" ] && continue
+    _planner_crosscheck_is_crosscheck_worktree "$cand" || continue
+    printf '%s\n' "${cand#"${repos_root}"/}"
+  done < <(find -H "$repos_root" -mindepth 1 -maxdepth "$depth" \
+    \( -name .git -o -name .ticket-auto -o -name .claude -o -name node_modules \
+    -o -name .venv \) -prune \
+    -o -type d -name '*-crosscheck-*' -print -prune 2>/dev/null | sort)
+  return 0
+}
+
+# True if <path> (as a search under <repos_root> printed it) lies under one of
+# PLANNER_CROSSCHECK_EXCLUDE_PATHS. Prefix match on the anchored path, never
+# on a bare directory name (#500).
+# Usage: planner_crosscheck_path_excluded <repos_root> <path>
+planner_crosscheck_path_excluded() {
+  local repos_root="${1%/}" path="$2" excl
+  for excl in "${PLANNER_CROSSCHECK_EXCLUDE_PATHS[@]}"; do
+    [ -n "$excl" ] || continue
+    case "$path" in
+    "${repos_root}/${excl}"/*) return 0 ;;
+    esac
+  done
+  return 1
+}
+
 # ── Other-ref diagnosis (rehearsal F23) ─────────────────────────────────────
 
 # An unresolved citation whose file exists on some *other* ref of a pinned
