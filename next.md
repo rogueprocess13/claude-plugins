@@ -2770,6 +2770,32 @@ Step 24 #1 enforce decision (~10 tickets of counts), Step 20 A persona plans (2 
 with persona flags, compared to a plan from before — run after A so flags are not mixed), Step 21
 E2/E3 and M6.
 
+## Step 27 — Repeatable skill-behaviour evals (borrowed from agentic-engineering) — proposed 2026-12-02, not placed
+
+Source: a public MIT Claude Code plugin (`michaelmarconi/agentic-engineering`) that tests skill
+behaviour with Claude Code's built-in `claude plugin eval`: one directory per case (`case.yaml`,
+`prompt.md`, `files/`, `place-files.sh`), graders that are mostly regex / `tool_used` checks, an LLM
+judge only where regex cannot work ("one claim per judge"), 3 runs per case, `--max-cost-usd`, run by
+hand on a narrowed set, never in PR CI. Its "94% of 63 planted mistakes" figure is a one-off
+experiment with no fixtures in the repo. Our gap: Step 26's live checks are one-shot and not
+repeatable; reviewer flag flips (goldfish, panel, DoR semantic) lack recall / false-alarm numbers.
+
+Ranked, operator to sequence:
+- [ ] 1. `claude plugin eval` suites for the file-in / file-out agents (goldfish, panel,
+      draft-revise, dor-semantic, plan-review, `ticket-critique --no-post`) plus `make eval CASE=…`.
+      Turns the matching Step 26 checks into repeatable runs. Effort M.
+- [ ] 2. Planted-defect set for the reviewers: recall and false-alarm rate per reviewer, with clean
+      controls drawn from past false positives (F62, F94). Gives data for the flag-flip decisions.
+      Effort M.
+- [ ] 3. "Proposed eval" field in the agent-handoff issue template and
+      `github_issue_body_template`. Effort S.
+- [ ] 4. Challenger agent that tries to disprove a model finding before it blocks; bash still
+      decides. Effort M.
+- [ ] 5. Stand-in always-fail agents to exercise cap / stop paths. Effort S–M.
+
+Do not copy: review loops held only in prose, a PreToolUse Write hook as human sign-off (Bash
+bypasses it; `approve.sh` is stronger), LLM judges where a regex works, evals in PR CI.
+
 ## Ordering rationale
 
 1. **Active harm first.** Step 0's first two items mean held tickets are invisible to every
