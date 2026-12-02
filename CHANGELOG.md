@@ -34,6 +34,21 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 - Docs: the "Decisions" section of `ticket-planner/docs/ticket-planner.md` described
   the label as not built yet; it now describes it.
 
+## fleet-controller 0.64.0, ticket-planner 0.85.0 (2026-12-02) — No SIGPIPE on stdin-fed curl and early-exit awk (GitHub #894)
+
+- `fleet-controller/lib/fleet-notify.sh` (`fleet_slack_post`) and
+  `lib/run-score-export.sh` (`_score_export_post`) pass the auth header to curl
+  with a here-string instead of `printf … | curl -H @-`. The token stays off argv,
+  and with no writer process nothing can take SIGPIPE, so under `pipefail` a
+  successful send is never reported as a transport failure.
+- `lib/tests/test-fleet-notify.sh`: the stub curl now always reads stdin, as real
+  curl does, which removes the CI flake in the "sends once" tests. New regression
+  test `test_send_succeeds_when_curl_ignores_stdin_under_pipefail` uses a stub that
+  never reads stdin and a delayed writer; it fails against the old pipe.
+- `ticket-planner/lib/tests/test-branch-directive-gen.sh`: the two `echo | awk
+  '…{exit}'` fence extractions (5c, 5d) read from a here-string, so the same race
+  cannot fail the test under `pipefail`. Test-only change for ticket-planner.
+
 ## ticket-planner 0.84.0 (2026-12-01) — Docs for the decisions report and open-gap overlap (text only)
 
 - Slice D of planner-decisions-report (M5b) and planner-open-gap-overlap (M5c). No

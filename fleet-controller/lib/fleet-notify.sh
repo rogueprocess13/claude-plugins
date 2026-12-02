@@ -71,12 +71,15 @@ print(json.dumps(body))
 
   local response
   # The token reaches curl on stdin (-H @-), never argv: a command line is
-  # readable by every local user through ps / /proc/<pid>/cmdline.
-  if ! response=$(printf 'Authorization: Bearer %s\n' "$SLACK_BOT_TOKEN" | curl -sS --max-time 10 \
+  # readable by every local user through ps / /proc/<pid>/cmdline. A
+  # here-string, not a `printf | curl` pipe: with no writer process there is
+  # nothing to take SIGPIPE, so under pipefail the status is curl's alone
+  # (GitHub #894).
+  if ! response=$(curl -sS --max-time 10 \
     -H @- \
     -H "Content-Type: application/json; charset=utf-8" \
     -d "$payload" \
-    https://slack.com/api/chat.postMessage 2>&1); then
+    https://slack.com/api/chat.postMessage 2>&1 <<<"Authorization: Bearer $SLACK_BOT_TOKEN"); then
     echo "fleet-notify: chat.postMessage transport failure (token=$(_notify_mask "$SLACK_BOT_TOKEN")) — log-only: [${tid}] ${text}"
     return 0
   fi
