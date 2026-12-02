@@ -357,6 +357,33 @@ test_mirrors_gitignored_env_file() {
 }
 _run "gitignored env file is mirrored into fresh worktree" test_mirrors_gitignored_env_file
 
+# #907: mirroring a gitignored .env is the designed path, so it is logged as
+# a decision, never a fallback (retro-check reads fallback events as drift).
+test_env_mirror_logged_as_decision() {
+  _setup_fixture
+  echo "SECRET=1" >"$FIXTURE_REPO/.env"
+  echo ".env" >"$FIXTURE_REPO/.gitignore"
+  git -C "$FIXTURE_REPO" add .gitignore
+  git -C "$FIXTURE_REPO" commit -m "gitignore .env" --no-gpg-sign >/dev/null 2>&1
+  local hb="$FIXTURE_DIR/hb.log"
+  (
+    # shellcheck source=/dev/null
+    source "$LIB_DIR/heartbeat.sh"
+    export HB_LOG_FILE="$hb"
+    ensure_worktree "CRE-790" "$FIXTURE_REPO" "feat/CRE-790-fix" "main" >/dev/null 2>&1
+  ) || return 1
+  grep -q '|decision|worktree-env|info|' "$hb" || {
+    echo "  no decision line for the mirrored env file" >&2
+    return 1
+  }
+  if grep -q '|fallback|' "$hb"; then
+    echo "  mirrored env file still logged as a fallback" >&2
+    return 1
+  fi
+  return 0
+}
+_run "#907 env mirror is a decision, not a fallback" test_env_mirror_logged_as_decision
+
 # Relative *_DIR/*_PATH/*_ROOT values are pinned to the primary checkout
 test_pins_relative_env_paths() {
   _setup_fixture

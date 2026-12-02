@@ -642,10 +642,10 @@ JSON fields:
 - `source` (string): `bash` on library-written verdicts
 
 Detection patterns (Phase 1, all WARN severity; the rules are `inspect_verifiers`'):
-1. `flaky_tests` — a PASS verifier and a FAIL verifier in the inspected results
+1. `flaky_tests` — one verifier both PASS and FAIL in one phase
 2. `missing_requirement` — a review verifier PASS while a critique/audit verifier is WARN or FAIL
 3. `trivial_pass` — a PASS with criteria_total == 1 (0 is outcome-scored; `gate_check` and `return_completeness` excluded)
-4. `verdict_disagreement` — a PASS and a BLOCK, only when `flaky_tests` did not fire
+4. `verdict_disagreement` — a PASS and a FAIL or BLOCK, only when `flaky_tests` did not fire
 5. `incomplete_implementation` — PASS verifier + RETURN_INCOMPLETE gate-warn (IMPLEMENT inspection only — the gate-warn is attributed to the phase that writes it, not to the VERIFY / PR-REVIEW windows that span it)
 
 **MSG parsing rule**: use awk-join (`awk -F'|' '{s=$5; for(i=6;i<=NF;i++) s=s"|"$i; print s}'`), never `cut -f5`. JSON payloads contain `|` characters.

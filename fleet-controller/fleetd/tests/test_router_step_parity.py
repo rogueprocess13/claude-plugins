@@ -50,6 +50,11 @@ _SUCCESS = [
 ]
 _FALLBACK_HB = ('2026-09-06T10:00:30Z|fallback|uat-url|warn|no CLAUDE.md '
                 'UAT_URL, falling back to localhost\n')
+_DESIGNED_HB = (
+    '2026-09-06T10:00:10Z|fallback|worktree-env|fired|mirrored gitignored '
+    'env file into worktree|{"file":".env"}\n'
+    '2026-09-06T10:00:20Z|fallback|impact-data|fired|using local grep|'
+    '{"reason":"MCP tool unavailable"}\n')
 
 # (name, pipeline-log lines or None for a missing file, heartbeat text or None)
 RETRO_FIXTURES = [
@@ -64,7 +69,16 @@ RETRO_FIXTURES = [
     ('pr-review-na', [_SUCCESS[0],
                       '2026-09-06T10:01:00Z|PR-REVIEW|pr-review|done|N/A no diff'],
      None),
+    # #908: review agents also write PASS for a passing review.
+    ('pr-review-pass', [_SUCCESS[0],
+                        '2026-09-06T10:01:00Z|PR-REVIEW|pr-review|done|PASS 6/6'],
+     None),
     ('heartbeat-fallback', _SUCCESS, _FALLBACK_HB),
+    # #907: designed paths are not drift; a real fallback beside them is.
+    ('heartbeat-designed-fallbacks', _SUCCESS, _DESIGNED_HB),
+    ('heartbeat-designed-plus-real', _SUCCESS, _DESIGNED_HB + _FALLBACK_HB),
+    ('heartbeat-fallback-word-in-msg', _SUCCESS,
+     '2026-09-06T10:00:30Z|decision|route|info|took the |fallback| route|\n'),
     ('heartbeat-missing-file', _SUCCESS, ''),
     ('verify-exhausted-mid-message', [
         '2026-09-06T10:02:00Z|META|note|info|VERIFY_EXHAUSTED mentioned'],

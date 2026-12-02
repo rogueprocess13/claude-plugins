@@ -55,18 +55,24 @@ inspect_verifiers() {
   _verifiers_with_criteria=$(echo "$_vr_json" | jq -r '[.[] | {id: .verifier, verdict: .verdict, criteria_total: (.criteria_total // 0)}]' 2>/dev/null || true)
 
   # ── Pattern 1: flaky_tests (WARN) ─────────────────────────────────────
-  # PASS verifier + FAIL verifier in the same result set
+  # The same verifier both PASSed and FAILed within one phase (#914). A PASS
+  # from one verifier beside a FAIL from another is a disagreement between
+  # verifiers, not a flaky test: Pattern 4 reports that.
   local _has_pass _has_fail
   _has_pass=$(grep -q "PASS" <<<"$_verdicts" && echo "true" || echo "false")
   _has_fail=$(grep -q "FAIL" <<<"$_verdicts" && echo "true" || echo "false")
 
+  local _flaky_evidence=""
   if [ "$_has_pass" = "true" ] && [ "$_has_fail" = "true" ]; then
-    local _flaky_evidence
     _flaky_evidence=$(echo "$_vr_json" | jq -r '
-      (.[] | select(.verdict == "PASS") | .verifier) as $pass_id |
-      (.[] | select(.verdict == "FAIL") | .verifier) as $fail_id |
-      "\($pass_id) PASS but \($fail_id) FAIL — possible flaky test"
-    ' 2>/dev/null | head -1 || echo "PASS+FAIL verdict pair detected")
+      [.[] | select(.verdict == "PASS" or .verdict == "FAIL")
+        | {v: (.verifier | tostring), p: (.phase // "" | tostring), d: .verdict}]
+      | group_by([.v, .p])[]
+      | select((map(.d) | unique) == ["FAIL", "PASS"])
+      | "\(.[0].v) both PASS and FAIL in \(.[0].p) — possible flaky test"
+    ' 2>/dev/null | head -1 || true)
+  fi
+  if [ -n "$_flaky_evidence" ]; then
     _patterns_json=$(echo "$_patterns_json" | jq -c --arg evidence "$_flaky_evidence" \
       '. + [{"pattern":"flaky_tests","severity":"warn","evidence":$evidence}]' 2>/dev/null || echo "$_patterns_json")
     _signals=$((_signals + 1))
@@ -125,13 +131,12 @@ inspect_verifiers() {
   fi
 
   # ── Pattern 4: verdict_disagreement (WARN) ────────────────────────────
-  # At least one PASS AND at least one FAIL or BLOCK in the same set
+  # At least one PASS AND at least one FAIL or BLOCK in the same set, unless
+  # flaky_tests (same verifier PASS+FAIL in one phase) already fired.
   local _has_block
   _has_block=$(grep -q "BLOCK" <<<"$_verdicts" && echo "true" || echo "false")
 
-  # Already detected by flaky_tests for PASS+FAIL; also check PASS+BLOCK
-  if [ "$_has_pass" = "true" ] && [ "$_has_block" = "true" ]; then
-    # Only emit verdict_disagreement if flaky_tests didn't already fire for PASS+FAIL
+  if [ "$_has_pass" = "true" ] && { [ "$_has_block" = "true" ] || [ "$_has_fail" = "true" ]; }; then
     if ! echo "$_patterns_json" | jq -e '.[] | select(.pattern == "flaky_tests")' >/dev/null 2>&1; then
       local _disagree_evidence
       _disagree_evidence=$(echo "$_vr_json" | jq -r '

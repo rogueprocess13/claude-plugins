@@ -43,15 +43,51 @@ test_clean_verifiers_pass() {
 }
 
 test_flaky_tests_detected() {
+  # #914: flaky means the same verifier both FAILed and PASSed in one phase.
   local result
   result=$(inspect_verifiers '[
-    {"verifier":"unit_tests","verdict":"PASS","score":1.0,"criteria_met":5,"criteria_total":5,"attempt":1,"phase":"IMPLEMENT"},
-    {"verifier":"playwright_uat","verdict":"FAIL","score":0.4,"criteria_met":2,"criteria_total":5,"attempt":1,"phase":"VERIFY"}
+    {"verifier":"unit_tests","verdict":"FAIL","score":0.6,"criteria_met":3,"criteria_total":5,"attempt":1,"phase":"IMPLEMENT"},
+    {"verifier":"unit_tests","verdict":"PASS","score":1.0,"criteria_met":5,"criteria_total":5,"attempt":2,"phase":"IMPLEMENT"}
   ]' "false" "IMPLEMENT")
   local verdict patterns
   verdict=$(echo "$result" | jq -r '.verdict')
   patterns=$(echo "$result" | jq -r '.patterns | [.[].pattern] | join(",")')
-  [ "$verdict" = "WARN" ] && grep -q "flaky_tests" <<<"$patterns"
+  [ "$verdict" = "WARN" ] && [ "$patterns" = "flaky_tests" ]
+}
+
+# #914: a PASS from one verifier and a FAIL from another is not a flaky
+# test; it is reported as verdict_disagreement.
+test_flaky_tests_not_for_different_verifiers() {
+  local result patterns
+  result=$(inspect_verifiers '[
+    {"verifier":"unit_tests","verdict":"PASS","score":1.0,"criteria_met":5,"criteria_total":5,"attempt":1,"phase":"IMPLEMENT"},
+    {"verifier":"playwright_uat","verdict":"FAIL","score":0.4,"criteria_met":2,"criteria_total":5,"attempt":1,"phase":"VERIFY"}
+  ]' "false" "VERIFY")
+  patterns=$(echo "$result" | jq -r '.patterns | [.[].pattern] | join(",")')
+  [ "$patterns" = "verdict_disagreement" ]
+}
+
+# #914: the same verifier FAIL in one phase and PASS in another is not
+# flaky within a phase either.
+test_flaky_tests_not_across_phases() {
+  local result patterns
+  result=$(inspect_verifiers '[
+    {"verifier":"unit_tests","verdict":"FAIL","score":0.6,"criteria_met":3,"criteria_total":5,"attempt":1,"phase":"IMPLEMENT"},
+    {"verifier":"unit_tests","verdict":"PASS","score":1.0,"criteria_met":5,"criteria_total":5,"attempt":1,"phase":"VERIFY"}
+  ]' "false" "VERIFY")
+  patterns=$(echo "$result" | jq -r '.patterns | [.[].pattern] | join(",")')
+  [ "$patterns" = "verdict_disagreement" ]
+}
+
+# #914: a clean run whose evidence text mentions attempts and retries gets
+# no WARN.
+test_no_warn_for_clean_run_mentioning_attempts() {
+  local result
+  result=$(inspect_verifiers '[
+    {"verifier":"unit_tests","verdict":"PASS","score":1.0,"criteria_met":5,"criteria_total":5,"attempt":1,"phase":"IMPLEMENT","detail":"attempt 1 of 3; no retry needed, not flaky"},
+    {"verifier":"playwright_uat","verdict":"PASS","score":1.0,"criteria_met":4,"criteria_total":4,"attempt":1,"phase":"VERIFY","detail":"retry budget unused (attempt 1)"}
+  ]' "false" "VERIFY")
+  jq -e '.verdict == "PASS" and .signals == 0 and .patterns == []' <<<"$result" >/dev/null
 }
 
 test_incomplete_implementation_detected() {
@@ -169,6 +205,9 @@ echo ""
 
 _run "clean verifiers produce PASS" test_clean_verifiers_pass
 _run "flaky_tests pattern detected" test_flaky_tests_detected
+_run "#914 flaky_tests not raised for two different verifiers" test_flaky_tests_not_for_different_verifiers
+_run "#914 flaky_tests not raised across phases" test_flaky_tests_not_across_phases
+_run "#914 no WARN for a clean run that mentions attempts" test_no_warn_for_clean_run_mentioning_attempts
 _run "incomplete_implementation detected" test_incomplete_implementation_detected
 _run "#418 incomplete_implementation not raised for VERIFY/PR-REVIEW" test_incomplete_implementation_not_for_verify_or_pr_review
 _run "trivial_pass detected for single-criterion" test_trivial_pass_detected

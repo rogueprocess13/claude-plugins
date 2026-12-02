@@ -303,13 +303,35 @@ test_retro_n_a_is_clean() {
   _ws_rm
   grep -qx 'NEEDS_RETRO=false' <<<"$out"
 }
-test_retro_pr_pass_token_is_not_success() {
+# #908: review agents also write PASS (e.g. "PASS 6/6") for a passing review.
+test_retro_pr_pass_token_is_success() {
   _ws_new
   _case_retro_pr_pass_token
+  printf '%s\n' '2026-11-10T10:00:03Z|PR-REVIEW|pr-review|done|PASS 6/6' >>"$LOG"
   local out
   out=$(bash "$RS" retro-check --log-file "$LOG")
   _ws_rm
-  grep -qx 'NEEDS_RETRO=true' <<<"$out"
+  grep -qx 'NEEDS_RETRO=false' <<<"$out"
+}
+
+# #907: designed-path fallbacks (a mirrored .env, local-grep impact data) are
+# not drift; any other fallback event still is.
+test_retro_designed_fallbacks_are_not_drift() {
+  _ws_new
+  _case_retro_clean
+  printf '%s\n' \
+    '2026-11-10T10:00:00Z|fallback|worktree-env|fired|mirrored gitignored env file into worktree|{"file":".env"}' \
+    '2026-11-10T10:00:01Z|fallback|impact-data|fired|using local grep|{"reason":"MCP tool unavailable"}' \
+    '2026-11-10T10:00:02Z|decision|worktree-env|info|mirrored gitignored env file into worktree|{}' >"$WS/hb.log"
+  local out rc=0
+  out=$(bash "$RS" retro-check --log-file "$LOG" --hb-log-file "$WS/hb.log")
+  grep -qx 'NEEDS_RETRO=false' <<<"$out" && grep -qx 'DRIFT=false' <<<"$out" || rc=1
+  grep -q '|META|drift|' "$LOG" && rc=1
+  printf '%s\n' '2026-11-10T10:00:03Z|fallback|linear-api|fired|using MCP Linear tools|{}' >>"$WS/hb.log"
+  out=$(bash "$RS" retro-check --log-file "$LOG" --hb-log-file "$WS/hb.log")
+  grep -qx 'NEEDS_RETRO=true' <<<"$out" && grep -qx 'DRIFT=true' <<<"$out" || rc=1
+  _ws_rm
+  return $rc
 }
 
 test_retro_reasons_and_drift() {
@@ -480,7 +502,7 @@ test_skill_uses_router_step() {
 
 # ── DET-SU-1: inspector-done validates an agent-written verdict ─────────────
 # _insp_validate_case CLAIM [--log-file] — bash writes the VERIFY verdict
-# (flaky_tests + trivial_pass), CLAIM (if any) is appended as the agent's own line,
+# (verdict_disagreement + trivial_pass), CLAIM (if any) is appended as the agent's own line,
 # then inspector-done runs. _vr's criteria_total=1 also fires trivial_pass, so
 # bash's verdict is WARN/2. Leaves the workspace for the caller to inspect.
 _insp_validate_case() {
@@ -651,7 +673,8 @@ for c in $RS_INSP_CASES; do _run "inspector $c matches the pre-extraction block"
 _run "inspector-done matches the pre-extraction block" test_inspector_done
 for c in $RS_RETRO_CASES; do _run "retro-check $c matches the pre-extraction block" test_retro "$c"; done
 _run "#318: PR-REVIEW N/A is a clean outcome" test_retro_n_a_is_clean
-_run "#149: PR-REVIEW PASS is not a success marker" test_retro_pr_pass_token_is_not_success
+_run "#908: PR-REVIEW PASS is a success marker" test_retro_pr_pass_token_is_success
+_run "#907: designed-path heartbeat fallbacks are not drift" test_retro_designed_fallbacks_are_not_drift
 _run "retro-check reasons, drift flag, --no-drift-log" test_retro_reasons_and_drift
 _run "retro-check: missing log, unfilled HB placeholder" test_retro_missing_log_and_unfilled_hb
 _run "inspector failure is non-blocking (exit 0, skip)" test_inspector_failure_is_non_blocking
