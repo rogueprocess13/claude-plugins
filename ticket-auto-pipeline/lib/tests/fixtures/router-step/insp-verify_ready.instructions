@@ -24,10 +24,10 @@ The deterministic verdict above was computed by `lib/inspect-verifiers.sh` and i
 
 The pattern ids bash applies (reference for classification):
 
-1. **flaky_tests** — a PASS verifier and a FAIL verifier in the inspected results (VERIFY also reads IMPLEMENT's results; PR-REVIEW reads both).
+1. **flaky_tests** — the same verifier both PASS and FAIL within one phase (VERIFY also reads IMPLEMENT's results; PR-REVIEW reads both).
 2. **missing_requirement** — a review verifier PASS while a critique or audit verifier is WARN or FAIL.
 3. **trivial_pass** — a PASS with criteria_total == 1; gate_check and return_completeness are excluded, and criteria_total=0 (outcome-scored) never counts.
-4. **verdict_disagreement** — a PASS and a BLOCK, only when flaky_tests did not fire.
+4. **verdict_disagreement** — a PASS and a FAIL or BLOCK, only when flaky_tests did not fire.
 5. **incomplete_implementation** — a PASS while RETURN_INCOMPLETE is present; IMPLEMENT only.
 
 In `--mode extract`, classify each entry of the verdict's `patterns` array as the guidance-extractor skill describes. With an empty `patterns` array there is nothing to classify: write the `META|guidance-extractor` summary with zero counts and return.

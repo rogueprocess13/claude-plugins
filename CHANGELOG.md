@@ -17,7 +17,7 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
-## 0.171.1 (2026-12-02) — VERIFY: honest served-check hint, plugin-provided Playwright named
+## 0.171.2 (2026-12-02) — VERIFY: honest served-check hint, plugin-provided Playwright named
 
 - **Served-check hint (#911).** `VERIFY_SERVED_UNVERIFIED` with no verify worktree asked
   "is REPOS_ROOT set in this shell?" even when the message itself printed the resolved
@@ -33,6 +33,31 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
   which the verify agent is not granted, so passing it would be a false pass. The line now
   names the plugin and the fix (add a server named `playwright` at user or project scope)
   instead of claiming none was found. The `PLAYWRIGHT_MCP` readiness row says the same.
+
+## ticket-auto-pipeline 0.171.1, fleet-controller 0.64.1 (2026-12-02) — Fewer false retro triggers and inspector warnings (GitHub #907, #908, #914)
+
+- #907: mirroring a gitignored `.env` into a worktree (`lib/worktree.sh`) is now
+  a `decision`/`info` heartbeat event, not a `fallback`. `router-step.sh
+  retro-check` condition 3 reads the heartbeat line's category and event fields
+  and ignores the designed-path events in `RS_DESIGNED_FALLBACKS`
+  (`worktree-env`, for older logs, and `impact-data`, the normal local-grep path
+  for a repo GitNexus does not index). Any other fallback event still sets
+  `NEEDS_RETRO` and writes `META|drift|warn`. A `|fallback|` string inside a
+  message no longer counts.
+- #908: retro-check condition 2 accepts `PR-REVIEW|pr-review|done|PASS` as a
+  success marker beside `OK` and `N/A`. `auto-merge.sh` still requires `OK`.
+- fleet-controller: `phase_dispatch.needs_retro` (the Python port) follows both
+  rules (`RETRO_DESIGNED_FALLBACKS`); `test_router_step_parity.py` gains
+  fixtures for a PASS review, designed fallbacks, a designed plus a real
+  fallback, and a `|fallback|` string in a message.
+- #914: `inspect-verifiers.sh` raises `flaky_tests` only when the same verifier
+  both PASSed and FAILed within one phase. A PASS from one verifier beside a
+  FAIL from another (or the same verifier across phases) is now reported as
+  `verdict_disagreement`, which covers PASS + FAIL as well as PASS + BLOCK.
+- Tests: `test-router-step.sh` (PASS review is clean; designed fallbacks are not
+  drift, a real one is), `test-worktree.sh` (env mirror logs a decision),
+  `test-inspect-verifiers.sh` (different verifiers, across phases, a clean run
+  whose text mentions attempts), `test-phase-inspector.sh` updated.
 
 ## 0.171.0 (2026-12-02) — GitNexus: a pipeline-owned index, detect_changes only where it can see, value-only token changes
 

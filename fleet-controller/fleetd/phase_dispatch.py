@@ -2452,6 +2452,18 @@ RETRO_REASON_FALLBACK = 'heartbeat fallback event'
 # python_constants` fails loudly if a second Python literal ever claims it.
 RETRO_REASON_VERIFY_EXHAUSTED = 'VERIFY exhaustion code present'
 RETRO_REASON_VERIFY_FAIL = 'VERIFY fail'
+# Heartbeat fallback events that are designed paths, not degradations (#907);
+# condition 3 ignores them. Mirrors router-step.sh's RS_DESIGNED_FALLBACKS
+# (test_router_step_parity.py holds the two together).
+RETRO_DESIGNED_FALLBACKS = frozenset({'worktree-env', 'impact-data'})
+
+
+def _hb_drift_event(line):
+    """A heartbeat line (ISO|CATEGORY|EVENT|STATUS|MSG|DETAIL) that is a
+    fallback event other than a designed path."""
+    parts = line.split('|')
+    return (len(parts) >= 3 and parts[1] == 'fallback'
+            and parts[2] not in RETRO_DESIGNED_FALLBACKS)
 
 RetroDecision = namedtuple('RetroDecision', 'needed reasons drift_detected')
 RetroDecision.__doc__ = """Whether STEP_6 should auto-trigger `/ticket-retro`.
@@ -2486,10 +2498,11 @@ def needs_retro(table, log_file, hb_log_file=''):
     conditions: a gate-stop
     fired anywhere in the log; the run lacks a *positive* success marker —
     both a `VERIFY|verify|done|PASS` line AND a `PR-REVIEW|pr-review|done|OK`
-    (or `N/A`) line — tested as their absence, never as the absence of the STEP_6
+    (or `PASS` or `N/A`) line — tested as their absence, never as the absence of the STEP_6
     outcome line itself (that line is written by this same step, so testing
     for it was tautologically true on every run — GitHub #149); a heartbeat
-    `|fallback|` event fired; STEP_4_5's own gate-stop code (`VERIFY_
+    fallback event fired that is not a designed path
+    (`RETRO_DESIGNED_FALLBACKS`, #907); STEP_4_5's own gate-stop code (`VERIFY_
     EXHAUSTED` in the shipped table, read via `table.loop` rather than
     hardcoded — see the constant's own comment above) appears anywhere (a
     safety net for condition 1 — gate-stop lines written inside an agent
@@ -2513,11 +2526,12 @@ def needs_retro(table, log_file, hb_log_file=''):
 
     has_verify_pass = any(
         _retro_anchored(line, 'VERIFY|verify|done|PASS') for line in lines)
-    # OK or N/A: N/A is a clean no-diff review (#318), which the router's
-    # `router-step.sh retro-check` already accepted. The parity test
-    # (test_router_step_parity.py) caught this port lagging behind.
+    # OK, PASS or N/A: N/A is a clean no-diff review (#318); review agents
+    # also write PASS for a passing review (#908). The parity test
+    # (test_router_step_parity.py) holds this to `router-step.sh retro-check`.
     has_pr_review_ok = any(
         _retro_anchored(line, 'PR-REVIEW|pr-review|done|OK')
+        or _retro_anchored(line, 'PR-REVIEW|pr-review|done|PASS')
         or _retro_anchored(line, 'PR-REVIEW|pr-review|done|N/A')
         for line in lines)
     if not (has_verify_pass and has_pr_review_ok):
@@ -2528,7 +2542,7 @@ def needs_retro(table, log_file, hb_log_file=''):
                    if hb_log_file else [])
     except OSError:
         hb_lines = []
-    drift_detected = any('|fallback|' in line for line in hb_lines)
+    drift_detected = any(_hb_drift_event(line) for line in hb_lines)
     if drift_detected:
         reasons.append(RETRO_REASON_FALLBACK)
 
