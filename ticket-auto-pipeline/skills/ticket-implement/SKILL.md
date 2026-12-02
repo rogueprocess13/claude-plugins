@@ -187,15 +187,15 @@ For each affected repo, create an isolated git worktree instead of checking out 
 WORKTREE_PATH=$(ensure_worktree "$TICKET_ID" "{repo-path}" "$TICKET_BRANCH" "$BASE_BRANCH")
 ```
 
-This creates the worktree at `$WORKTREE_ROOT/{repo-slug}`. It is idempotent — on resume, it returns the existing path without touching files. If the worktree exists on a different branch, it fails loudly (identity guard — no silent re-checkout).
-
-Do NOT `cd` into the shared clone. All subsequent git operations (`git diff`, `git add`, `git commit`, `git push`) run inside the worktree at `$WORKTREE_PATH`.
+It makes `$WORKTREE_ROOT/{repo-slug}`, returns it as is on resume and fails on another branch. Never `cd` into the shared clone: all later git commands run in `$WORKTREE_PATH`.
 
 Append to `notes.md`:
 ```markdown
 ### {today's date} — pre-implementation checkpoint
 - Repos: {list} | Branch: {TICKET_BRANCH} | Worktree: {WORKTREE_PATH} | Mode: {simple-fix | openspec: <name>}
 ```
+
+**Base moved since the plan (#922, warn only):** `bash ~/.claude/skills/lib/plan-base-moved.sh {TICKET_ID} --base-ref "origin/$BASE_BRANCH" --log-file "{LOG_FILE}" --plan "{plan path}" --ticket-dir "{ticket-dir}" {each WORKTREE_PATH}`. Before Step 4, read each `PLAN_BASE_MOVED_FILE=` file in its worktree: a ticket merged since the plan changed it.
 
 bash ~/.claude/skills/lib/plog.sh IMPLEMENT checkout-branch done "{TICKET_BRANCH}"
 
@@ -402,7 +402,6 @@ For each affected repo:
    - Only once verified: call `mcp__gitnexus__detect_changes` with `scope: "compare"` and `base_ref: "$BASE_BRANCH"`.
    - **Sanity-check the result (#359):** compare the affected-file list against `git -C "$WORKTREE_PATH" diff --name-only "$BASE_BRANCH"...HEAD` (one path per line each) via `gitnexus_check_result_subset "$RETURNED_FILES" "$KNOWN_DIFF_FILES"`. A non-subset result (exit 1) means the structural diff named files outside this branch's actual changes — discard it, log a warning, and proceed without it.
    - If the result shows `risk_level: "high"` or `"critical"`, OR affected execution flows outside the ticket's stated scope: append a warning to the handoff output.
-   - If GitNexus is unavailable, unverified, or the result fails the subset check: log a warning and proceed — never block on it.
 3. Push from the worktree: `git -C "$WORKTREE_PATH" push origin {branch-name}`
 
 ### Commit title template

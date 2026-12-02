@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# gate-reconcile-finish.sh — ticket-gate-reconcile Steps 7-8
+# gate-reconcile-finish.sh — ticket-gate-reconcile Steps 6-8
 # (skill-deterministic-extraction 6a). Run from the tickets repo root.
 #
 # Usage:
 #   gate-reconcile-finish.sh <TICKET-ID> decide --comments N --new-input N
 #   gate-reconcile-finish.sh <TICKET-ID> hold --reason R
 #   gate-reconcile-finish.sh <TICKET-ID> clean
+#   gate-reconcile-finish.sh <TICKET-ID> amend --body-file F
 #
 # The pipeline log is <log-dir>/<TID>-pipeline.log and the heartbeat log
 # <log-dir>/<TID>-heartbeat.log, as in gate-reconcile-prep.sh. RECONCILE_N is
@@ -23,12 +24,25 @@
 #         <ticket-dir>/artifacts/tracker-description.md (its AC_* output is
 #         printed; exit 1 there means drift, not failure), then
 #         GATE|reconcile|done|clean and the three clean heartbeats.
+# amend   Step 6 (#920): appends F to the plan artifact (simple-fix.md, or the
+#         change's tasks.md) as `\n## Amendment #N\n\n<F>\n`, the one shape
+#         plan-binding.sh accepts after a person's approval, so recording the
+#         approver's answers never needs a re-approval. Control bytes (CR
+#         included) are dropped from F; text that is still not plain
+#         (regression_risk_plain) is refused, nothing written (exit 3). A
+#         heading `## Amendment #N` already in the plan is a no-op (re-run).
+#         Then, when the manifest binds an approved plan, plan_binding_check:
+#         PLAN_BINDING=match|appended|changed|error (unbound: no record);
+#         `changed` (a plan file edited some other way) also writes
+#         META|plan-binding|warn|RECONCILE_PLAN_EDITED — <detail>. The gate
+#         itself is untouched: that plan still needs a person's approval.
+#         Prints PLAN=<path>, AMEND=appended|already. Exit 1 no plan.
 #
 # Exit codes: 0 done, 2 usage; decide passes reconcile-decide.sh's own code.
 
 _GF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 _gf_usage() {
-  sed -n '6,9p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
+  sed -n '6,10p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
   exit 2
 }
 TID="${1:-}"
@@ -98,6 +112,66 @@ clean)
   _hb decision "reconcile-result" "fired" "clean pass — no open questions or new input" "{\"cycle\":\"${RECONCILE_N}\"}"
   _hb gate "reconcile" "ok" "clean pass — proceeding to implement"
   _hb gate "phase-transition" "ok" "GATE → IMPLEMENT"
+  ;;
+amend)
+  [ "${1:-}" = --body-file ] && [ -n "${2:-}" ] && [ $# -eq 2 ] || _gf_usage
+  _bf="$2"
+  [ -f "$_bf" ] && [ -r "$_bf" ] || {
+    echo "gate-reconcile-finish.sh: body file not readable: $_bf" >&2
+    exit 2
+  }
+  _type=$(resolve_artifact_type "$TAP_LOG" "$NOTES_PATH" 2>/dev/null)
+  PLAN_PATH=""
+  _prc=0
+  _pout=$(resolve_plan_artifact "$TID" --root . --ticket-dir "$TICKET_DIR" --type "${_type:-simple-fix}" 2>/dev/null) || _prc=$?
+  [ "$_prc" -eq 0 ] && eval "$_pout"
+  if [ -z "$PLAN_PATH" ] || [ ! -f "$PLAN_PATH" ] || [ -L "$PLAN_PATH" ]; then
+    bash "$_GF_DIR/plog.sh" GATE reconcile fail "amend: no single plan artifact for $TID (resolver rc=$_prc)"
+    echo "gate-reconcile-finish.sh: no single plan artifact for $TID" >&2
+    exit 1
+  fi
+  echo "PLAN=$PLAN_PATH"
+  if grep -qE "^## Amendment #${RECONCILE_N}([[:space:]]|$)" "$PLAN_PATH" 2>/dev/null; then
+    echo "AMEND=already"
+  else
+    _body=$(
+      LC_ALL=C tr -d '\000-\010\013-\037\177' <"$_bf"
+      printf x
+    )
+    _body="${_body%x}"
+    while [ "${_body%$'\n'}" != "$_body" ]; do _body="${_body%$'\n'}"; done
+    # shellcheck source=regression-risk.sh
+    declare -f regression_risk_plain >/dev/null 2>&1 || source "$_GF_DIR/regression-risk.sh" 2>/dev/null
+    set +eo pipefail
+    if [ -z "${_body//[[:space:]]/}" ] || ! regression_risk_plain "$_body"; then
+      bash "$_GF_DIR/plog.sh" GATE reconcile fail "amend: amendment body is empty or not plain text; nothing written"
+      echo "gate-reconcile-finish.sh: amendment body is empty or not plain text (invalid UTF-8, C1, zero-width or direction marks); rewrite it" >&2
+      exit 3
+    fi
+    _tmp=$(mktemp "$(dirname "$PLAN_PATH")/.amend.XXXXXX") || exit 1
+    {
+      cat "$PLAN_PATH"
+      printf '\n## Amendment #%s\n\n%s\n' "$RECONCILE_N" "$_body"
+    } >"$_tmp" && chmod --reference="$PLAN_PATH" "$_tmp" 2>/dev/null
+    mv -f "$_tmp" "$PLAN_PATH" || {
+      rm -f "$_tmp"
+      exit 1
+    }
+    echo "AMEND=appended"
+  fi
+  # Report the binding only when a person's approval binds a plan.
+  # shellcheck source=plan-binding.sh
+  source "$_GF_DIR/plan-binding.sh" 2>/dev/null
+  set +eo pipefail
+  if _pb_recorded "$TID" >/dev/null 2>&1; then
+    plan_binding_check "$TID" --log-file "$TAP_LOG" >/dev/null 2>&1
+    echo "PLAN_BINDING=$PB_STATUS"
+    if [ "$PB_STATUS" = changed ]; then
+      bash "$_GF_DIR/plog.sh" META plan-binding warn "RECONCILE_PLAN_EDITED — ${PB_DETAIL}"
+    fi
+  else
+    echo "PLAN_BINDING=unbound"
+  fi
   ;;
 *) _gf_usage ;;
 esac

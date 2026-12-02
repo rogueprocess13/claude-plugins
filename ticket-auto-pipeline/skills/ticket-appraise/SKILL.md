@@ -336,7 +336,7 @@ Moved to `references/full-investigation.md` (3-Agent-a and 3-Agent-b), read per 
 
 ## Step 3.5 — Verify factual claims and resolve agent-resolvable questions
 
-Runs after both Step 3 and Step 3-Agent — codebase investigation always produces this step's input regardless of which path ran. Nothing here reasons about the ticket itself; it only checks whether things already written in notes.md are actually true.
+Runs after both Step 3 and Step 3-Agent — codebase investigation produces this step's input either way. Nothing here reasons about the ticket itself; it only checks whether things already written in notes.md are actually true.
 
 bash ~/.claude/skills/lib/plog.sh APPRAISE claim-verify start "Verifying negative-existential claims"
 
@@ -355,7 +355,7 @@ If both are empty, skip straight to 3.5d (nothing to verify) and log `done|0 cla
 
 ### 3.5c — Run the claim check
 
-No phase agent holds the Agent tool (#667): run this prompt yourself, read-only, as a fresh pass that treats each claim as someone else's, and log `plog.sh META gate-warn warn "CLAIM_VERIFY_SELF_CHECK — no independent verifier"`:
+Inline by design: no phase agent holds the Agent tool (#667, #917). Run this prompt yourself, read-only, as a fresh pass that treats each claim as someone else's, and log `plog.sh META gate-warn info "CLAIM_VERIFY_SELF_CHECK — inline"`:
 
 ```
 You are an independent fact-checker. Verify ONLY the claims below — do not evaluate anything else about the ticket, and do not propose fixes.
