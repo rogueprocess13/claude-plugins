@@ -17,7 +17,7 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
-## 0.173.0 (2026-12-02) — PR review never merges a complex ticket's PR (GitHub #903)
+## 0.174.0 (2026-12-02) — PR review never merges a complex ticket's PR (GitHub #903)
 
 - `lib/branch-resolve.sh` `merge_blocked_reason`: after autonomy and the epic
   Merge Policy, the ticket must be `simple`. A complex ticket, or one whose
@@ -40,6 +40,33 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
   and both merge paths given the same inputs agree for simple and complex),
   `test-branch-resolve.sh`, `test-pr-review-transition.sh`.
 
+## ticket-auto-pipeline 0.173.0, fleet-controller 0.65.0 (2026-12-02) — The router commits the plan; `[human]` plan tasks (GitHub #912, #919)
+
+- #912: `lib/appraise-exec-coherence.sh` (ticket-appraise-exec Step 3.4) no
+  longer commits. The EXEC agent that runs it may not commit, so agents skipped
+  the script, checked coherence by hand and left OpenSpec plans untracked. The
+  commit moved to a new router step, `lib/plan-commit.sh`, declared as STEP_2_5's
+  `pre_dispatch` and run before `gate-check.sh --mode entry` by the manual
+  router and by fleetd (`orchestration.run_step_orchestration`, now with an
+  optional `cwd`; the supervisor runs a bash step's `pre_dispatch` before the
+  gate). It writes the same `OPENSPEC_ARTIFACT_COMMIT` / `_NOT_COMMITTED` lines
+  and artifact-persisted heartbeat as before; no change dir is a silent no-op,
+  several is a `warn` line. A commit changes no plan file, so plan binding
+  (`plan-binding.sh` hashes the files on disk) and approval provenance are
+  unchanged. fleetd's gate-hold probes never commit. `ticket-appraise-agent`
+  now says the check commits nothing.
+- #919: a plan step agents may not run (a database reset such as
+  `make reset-…`, a destructive data command, production access) is planned as
+  `- [ ] [human] <command and why>` (ticket-appraise-exec plan rules).
+  ticket-implement never runs or ticks one and, when only `[human]` boxes are
+  left, raises a HUMAN_HOLD naming them. `return-completeness-check.sh` still
+  counts the box as open, so it is never exempt and an agent cannot clear a task
+  by calling it human; it reports it apart (`HUMAN_UNCHECKED_COUNT`,
+  `HUMAN_UNCHECKED_ITEMS`, `REASON=HUMAN_TASKS_PENDING` when it is all that is
+  open), and the verdict gate still holds Done until a person ticks it.
+- Tests: `lib/tests/test-plan-commit.sh` (new), `test-appraise-exec-coherence.sh`,
+  `test-agent-tool-coverage.sh`, `test-return-completeness.sh`,
+  `fleetd/tests/test_orchestration.py`, `test_router_step_supervisor.py`.
 ## 0.172.1 (2026-12-02) — MAINTENANCE: wiki warns name their findings, ADR gate one finding at a time
 
 - **Actionable adr-check / wiki-verify warns (#909).** `lib/wiki-finalize.sh` captured both

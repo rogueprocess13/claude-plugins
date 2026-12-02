@@ -157,7 +157,7 @@
     {
       "step_id": "STEP_2_5",
       "table_label": "`STEP_2_5`",
-      "table_action": "Run `bash gate-check.sh --mode entry`",
+      "table_action": "Run `plan-commit.sh`, then `bash gate-check.sh --mode entry`",
       "action": "bash",
       "aliases": [
         "STEP_3"
@@ -177,7 +177,18 @@
           "2": "gate-stop — structural failure, finalize with exit 1"
         }
       },
-      "pre_dispatch": [],
+      "pre_dispatch": [
+        {
+          "kind": "bash",
+          "script": "plan-commit.sh",
+          "args": [
+            "--log-file",
+            "{LOG_FILE}"
+          ],
+          "blocking": false,
+          "description": "Commits the ticket's OpenSpec change dir into the tickets repo (GitHub #912; the durability rule is #363). Run from the tickets root. The EXEC agent may not commit, so the commit is the router's. Changes no plan file, so plan binding is unaffected. No change dir is a silent no-op; a failed commit is a gate-warn, never a stop."
+        }
+      ],
       "post_dispatch": [],
       "description": "Approval gate. Deterministic bash, no Claude agent involved."
     },

@@ -448,6 +448,33 @@ class TestBashAndFlowItems(unittest.TestCase):
         self.assertIsNotNone(result.exit_code)
         self.assertFalse(result.blocking)
 
+    def test_ctx_cwd_is_the_scripts_working_directory(self):
+        # GitHub #912: plan-commit.sh resolves the ticket's change dir from
+        # the tickets root, which fleetd's own cwd is not.
+        import os
+        with tempfile.TemporaryDirectory() as lib, \
+                tempfile.TemporaryDirectory() as root:
+            (Path(lib) / 'pwd.sh').write_text('pwd >"$2"\n')
+            out = Path(lib) / 'out'
+            result = orchestration.run_bash_item(
+                {'kind': 'bash', 'script': 'pwd.sh', 'args': [str(out)]},
+                {'tid': 'CRE-5', 'cwd': root}, lib_dir=lib)
+            self.assertEqual(result.status, orchestration.OK)
+            self.assertEqual(os.path.realpath(out.read_text().strip()),
+                             os.path.realpath(root))
+
+    def test_step_2_5_declares_the_plan_commit_before_the_gate(self):
+        from fleetd import phase_dispatch
+        table = phase_dispatch.DispatchTable.load()
+        items = orchestration.orchestration_items(table, 'STEP_2_5',
+                                                  'pre_dispatch')
+        self.assertEqual([i.get('script') for i in items], ['plan-commit.sh'])
+        self.assertFalse(orchestration._is_blocking(items[0]))
+        # STEP_3 is the gate's alias and must commit the same way.
+        self.assertEqual(
+            orchestration.orchestration_items(table, 'STEP_3', 'pre_dispatch'),
+            items)
+
     def test_a_flow_trigger_with_no_name_fails(self):
         result = orchestration.run_flow_trigger({'kind': 'flow_trigger'},
                                                 {'tid': 'CRE-5'})

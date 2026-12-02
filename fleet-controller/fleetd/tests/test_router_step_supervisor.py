@@ -366,5 +366,64 @@ class PlaywrightScrubWiringTest(_Base):
         self.assertEqual(spawn_phase.call_args[0][1], 'STEP_4')
 
 
+
+class GatePreDispatchTest(_Base):
+    """GitHub #912: STEP_2_5 runs its declared pre_dispatch (plan-commit.sh,
+    the router's commit of the plan) before gate-check, from the project dir,
+    and a failure there never changes the gate's routing."""
+
+    def setUp(self):
+        super().setUp()
+        (self.state_dir / 'logs').mkdir()
+        self.log_file = self.state_dir / 'logs' / 'T-1-pipeline.log'
+        self.log_file.write_text('')
+
+    def _dispatch(self, results=None, side_effect=None):
+        from fleetd import orchestration
+        calls = []
+
+        def run(table, step_id, when, ctx, **kw):
+            calls.append(('pre', step_id, when, dict(ctx)))
+            if side_effect:
+                raise side_effect
+            return results or []
+
+        def gate(*a, **kw):
+            calls.append(('gate',))
+            return 0
+
+        sup = self._sup()
+        with mock.patch.object(orchestration, 'run_step_orchestration',
+                               side_effect=run), \
+                mock.patch.object(phase_mod, 'run_gate_check',
+                                  side_effect=gate), \
+                mock.patch.object(sup, 'spawn_phase') as spawn_phase:
+            ok = sup._dispatch_step_locked(
+                'T-1', 'STEP_2_5', self._table(), str(self.log_file), 'hb',
+                '', 'dispatched')
+        return ok, calls, spawn_phase
+
+    def test_plan_commit_runs_before_the_gate_from_the_project_dir(self):
+        ok, calls, spawn_phase = self._dispatch()
+        self.assertTrue(ok)
+        self.assertEqual([c[0] for c in calls], ['pre', 'gate'])
+        _, step_id, when, ctx = calls[0]
+        self.assertEqual((step_id, when), ('STEP_2_5', 'pre_dispatch'))
+        self.assertEqual(ctx['cwd'], str(self.state_dir))
+        self.assertEqual(ctx['LOG_FILE'], str(self.log_file))
+        self.assertEqual(spawn_phase.call_args[0][1], 'STEP_4')
+
+    def test_a_failing_plan_commit_never_changes_the_routing(self):
+        from fleetd import orchestration
+        failed = orchestration.StepResult('bash', orchestration.FAILED,
+                                          'boom', False, 1)
+        for kw in ({'results': [failed]},
+                   {'side_effect': RuntimeError('boom')}):
+            ok, calls, spawn_phase = self._dispatch(**kw)
+            self.assertTrue(ok)
+            self.assertIn(('gate',), calls)
+            self.assertEqual(spawn_phase.call_args[0][1], 'STEP_4')
+
+
 if __name__ == '__main__':
     unittest.main()
