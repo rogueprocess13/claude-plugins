@@ -482,7 +482,7 @@ The thin router calls `detect-resume.sh` directly as bash (no Claude agent spawn
 | `--auto` | ✅ Auto-approved | ⛔ HELD | Auto-merged if outcome = Smooth |
 | `--semi-auto` | ✅ Auto-approved | ⛔ HELD | Auto-merged if outcome = Smooth |
 
-Auto-merge fires in both `--auto` and `--semi-auto` modes (never in `--manual`) when all three hold: autonomy is `auto` or `semi-auto`, complexity was `simple`, and the confirmed Linear outcome label was `Smooth`. The outcome is read from the `META|outcome-label|info|` pipeline-log line written by `outcome-label-check.sh` — the authoritative, Linear-confirmed label — not from the implement phase's own terminal line.
+Auto-merge fires in both `--auto` and `--semi-auto` modes (never in `--manual`) when all three hold: autonomy is `auto` or `semi-auto`, complexity was `simple`, and the confirmed Linear outcome label was `Smooth`. The PR-review agent's own merge (ticket-pr-review Step 6b) follows the same complexity rule: a complex ticket's PR, or one whose complexity cannot be read, is always left for a human to merge, whatever the epic's Merge Policy. The outcome is read from the `META|outcome-label|info|` pipeline-log line written by `outcome-label-check.sh` — the authoritative, Linear-confirmed label — not from the implement phase's own terminal line.
 
 ## Fast-path confidence threshold
 

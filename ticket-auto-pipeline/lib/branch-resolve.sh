@@ -292,7 +292,19 @@ resolve_merge_policy() {
 # standalone invocation has neither — MERGE_POLICY is then resolved from the
 # ticket's epic directive so a human-driven review still honours it; AUTONOMY
 # has no standalone meaning and stays empty.
+#
+# Complexity (GitHub #903): no Merge Policy value lets an agent merge a
+# complex ticket's PR, so after AUTONOMY and MERGE_POLICY the ticket must
+# resolve to `simple` (_merge_ticket_complexity). A complex ticket, or one
+# whose complexity cannot be read, is left for a human — the same rule
+# auto-merge.sh applies in its step 2. auto-merge.sh passes --skip-complexity
+# because it checks complexity itself, silently, as fleetd's mirror does.
 merge_blocked_reason() {
+  local skip_complexity=0
+  if [ "${1:-}" = "--skip-complexity" ]; then
+    skip_complexity=1
+    shift
+  fi
   local ticket_id="${1:-}"
   local autonomy="${AUTONOMY:-}"
   local merge_policy="${MERGE_POLICY:-}"
@@ -304,8 +316,46 @@ merge_blocked_reason() {
     echo "pipeline autonomy=${autonomy} requires human merge"
   elif [ -n "$merge_policy" ]; then
     echo "epic Branch Directive Merge Policy: ${merge_policy} requires human merge"
-  else
+  elif [ "$skip_complexity" = 1 ]; then
     echo ""
+  else
+    case "$(_merge_ticket_complexity "$ticket_id")" in
+    simple) echo "" ;;
+    complex) echo "complex ticket (no merge policy) requires human merge" ;;
+    *) echo "ticket complexity unknown requires human merge" ;;
+    esac
+  fi
+  return 0
+}
+
+# _merge_ticket_complexity <TICKET_ID>
+# Prints `complex`, `simple`, or nothing. Two sources: the `## Complexity`
+# **Score:** in the ticket's notes.md (TICKET_DIR, else the one `{ID}--slug`
+# dir under the cwd or REPOS_ROOT — the rule resolve_ticket_dir and
+# spawn-helper's _appraise_score_msg use) and $COMPLEXITY (the router passes
+# detect-resume's value, which is read from the same notes.md). Either
+# source saying `complex` wins; `simple` needs one source and no `complex`.
+_merge_ticket_complexity() {
+  local tid="${1:-}" dir="${TICKET_DIR:-}" root matches notes_val="" env_val
+  if { [ -z "$dir" ] || [ ! -f "$dir/notes.md" ]; } && [[ "$tid" =~ ^[A-Za-z0-9_-]+$ ]]; then
+    dir=""
+    for root in . "${REPOS_ROOT:-}"; do
+      [ -n "$root" ] && [ -d "$root" ] || continue
+      matches=$(find "$root" -maxdepth 2 -type d -iregex ".*/${tid}--[a-z0-9-]+$" 2>/dev/null || true)
+      [ "$(grep -c . <<<"$matches" || true)" -eq 1 ] || continue
+      dir="$matches"
+      break
+    done
+  fi
+  if [ -n "$dir" ] && [ -f "$dir/notes.md" ]; then
+    notes_val=$(grep -A3 '^## Complexity' "$dir/notes.md" 2>/dev/null | grep '^\*\*Score:' |
+      head -1 | awk '{print tolower($2)}' | tr -d '\r') || notes_val=""
+  fi
+  env_val=$(printf '%s' "${COMPLEXITY:-}" | tr '[:upper:]' '[:lower:]')
+  if [ "$notes_val" = complex ] || [ "$env_val" = complex ]; then
+    echo complex
+  elif [ "$notes_val" = simple ] || [ "$env_val" = simple ]; then
+    echo simple
   fi
   return 0
 }

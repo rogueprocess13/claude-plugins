@@ -20,7 +20,8 @@
 #      AUTONOMY other than auto/semi-auto, or any epic MERGE_POLICY, requires
 #      a human merge. AUTONOMY must additionally be auto or semi-auto here —
 #      an unset AUTONOMY never auto-merges from the router.
-#   2. COMPLEXITY must be `simple`.
+#   2. COMPLEXITY must be `simple` (merge_blocked_reason applies the same
+#      rule for ticket-pr-review, #903; here it is checked directly).
 #   3. The latest META|outcome-label|info| must read `Smooth`.
 #   3b. The latest PR-REVIEW|pr-review terminal must be done|OK, AND
 #      phase-route.sh, re-run here on the log, must route OK from a parsed
@@ -139,7 +140,9 @@ main() {
 
   # 1. Merge authorization — the shared rule.
   local blocked
-  blocked=$(AUTONOMY="${AUTONOMY:-}" MERGE_POLICY="${MERGE_POLICY:-}" merge_blocked_reason "$tid") || blocked=""
+  # --skip-complexity: step 2 below checks complexity itself (a silent skip,
+  # as fleetd's run_auto_merge does), so step 1 stays the policy rule only.
+  blocked=$(AUTONOMY="${AUTONOMY:-}" MERGE_POLICY="${MERGE_POLICY:-}" merge_blocked_reason --skip-complexity "$tid") || blocked=""
   if [ -n "$blocked" ]; then
     _am_log skip "MERGE_AUTHORIZATION: ${blocked}"
     _am_out skipped "$blocked"
