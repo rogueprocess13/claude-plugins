@@ -201,6 +201,39 @@ test_plugin_root_pin_beats_cache() {
   grep -qF "ticket-auto-pipeline/9.9.9/skills/ticket-gate-reconcile/SKILL.md: read" <<<"$out"
 }
 
+# GitHub #915: an older session's SessionStart rewrote .plugin-root to its own
+# cached version (0.140.0) while installed_plugins.json records 0.142.0. The
+# installed version is pinned, and the drift is logged.
+test_stale_cached_plugin_root_loses_to_installed() {
+  local h="$_TMPDIR/home-stale" cache old new out log="$_TMPDIR/TEST-569-pipeline.log"
+  mkdir -p "$h/.claude/skills"
+  cache="$h/.claude/plugins/cache/willard-pro-claude-plugins/ticket-auto-pipeline"
+  old="$cache/0.140.0" new="$cache/0.142.0"
+  mkdir -p "$old/skills/ticket-gate-reconcile" "$new/skills/ticket-gate-reconcile"
+  echo old >"$old/skills/ticket-gate-reconcile/SKILL.md"
+  echo new >"$new/skills/ticket-gate-reconcile/SKILL.md"
+  cat >"$h/.claude/plugins/installed_plugins.json" <<EOF
+{"plugins": {"ticket-auto-pipeline@willard-pro-claude-plugins": [{"installPath": "$new"}]}}
+EOF
+  printf '%s\n' "$old" >"$_TMPDIR/plugin-root-stale"
+  : >"$log"
+  out=$(SPAWN_PLUGIN_ROOT_FILE="$_TMPDIR/plugin-root-stale" _prompt_with_home "$h")
+  grep -qF "the file $new/skills/ticket-gate-reconcile/SKILL.md: read that exact file" <<<"$out" || {
+    echo "  prompt does not pin the installed 0.142.0 copy: $out" >&2
+    return 1
+  }
+  grep -qF "|META|skill-drift|warn|/ticket-auto-pipeline:ticket-gate-reconcile resolved to $new/" "$log" || {
+    echo "  no META|skill-drift line" >&2
+    return 1
+  }
+  # When the recorded root IS the installed version, it is used, silently.
+  printf '%s\n' "$new" >"$_TMPDIR/plugin-root-stale"
+  : >"$log"
+  out=$(SPAWN_PLUGIN_ROOT_FILE="$_TMPDIR/plugin-root-stale" _prompt_with_home "$h")
+  grep -qF "the file $new/skills/ticket-gate-reconcile/SKILL.md: read" <<<"$out" &&
+    ! grep -q 'skill-drift' "$log"
+}
+
 # The SessionStart sync command records CLAUDE_PLUGIN_ROOT next to the libs.
 test_session_start_sync_records_plugin_root() {
   local h="$_TMPDIR/home-sync" cmd
@@ -225,6 +258,7 @@ for fn in \
   test_spawn_prompt_unpinned_when_not_installed \
   test_skill_file_ignores_foreign_skills \
   test_plugin_root_pin_beats_cache \
+  test_stale_cached_plugin_root_loses_to_installed \
   test_session_start_sync_records_plugin_root; do
   [ -z "$FILTER" ] || [[ "$fn" == *"$FILTER"* ]] || continue
   _run "$fn" "$fn"

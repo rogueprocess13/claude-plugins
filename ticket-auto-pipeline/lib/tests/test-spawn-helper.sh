@@ -1880,6 +1880,177 @@ test_pairing_meta_without_closed_key_counts_as_closed() {
   ! grep -q 'spawn-unpaired' "$log"
 }
 
+# GitHub #916: a post with an explicit PHASE= whose spawn-meta is another
+# bracket (spawn_agent_pre was skipped) opens the missing bracket late, so the
+# terminal it writes has a |waiting| line to resolve. A retried post does not
+# open it a second time.
+test_pairing_explicit_post_without_pre_opens_bracket_late() {
+  local log
+  log=$(_pair_setup TEST-PAIR9)
+  (
+    source "$LIB_DIR/spawn-helper.sh"
+    spawn_agent_pre PHASE=VERIFY STEP=verify TICKET_ID=TEST-PAIR9 \
+      SKILL=/ticket-verify LOG_FILE="$log" >/dev/null 2>&1
+    spawn_agent_post TICKET_ID=TEST-PAIR9 RESULT=done VERDICT=PASS MSG=ok >/dev/null 2>&1
+    # The inspector's spawn_agent_pre never ran; inspector-done posts anyway.
+    spawn_agent_post TICKET_ID=TEST-PAIR9 RESULT=done MSG=insp \
+      PHASE=VERIFY STEP=phase-inspector-verify LOG_FILE="$log" >/dev/null 2>&1
+    spawn_agent_post TICKET_ID=TEST-PAIR9 RESULT=done MSG=insp \
+      PHASE=VERIFY STEP=phase-inspector-verify LOG_FILE="$log" >/dev/null 2>&1
+  ) || return 1
+  [ "$(grep -c '|VERIFY|phase-inspector-verify|waiting|Agent launched — opened late by spawn_agent_post$' "$log")" -eq 1 ] &&
+    grep -q '|META|spawn-unpaired|warn|spawn_agent_post VERIFY/phase-inspector-verify: no spawn_agent_pre for this spawn — bracket opened late$' "$log" &&
+    # The waiting line precedes the terminal.
+    [ "$(grep -E '\|VERIFY\|phase-inspector-verify\|(waiting|done)\|' "$log" | cut -d'|' -f4 | tr '\n' ' ')" = "waiting done " ]
+}
+
+# An explicit PHASE= that matches the open meta (router-step.sh inspector-done
+# after a real spawn_agent_pre) is a normal pair: no late bracket, no warn,
+# and the meta's log file is used when the caller names none.
+test_pairing_explicit_post_matching_meta_is_normal() {
+  local log
+  log=$(_pair_setup TEST-PAIR10)
+  (
+    source "$LIB_DIR/spawn-helper.sh"
+    spawn_agent_pre PHASE=VERIFY STEP=phase-inspector-verify TICKET_ID=TEST-PAIR10 \
+      SKILL=/ticket-auto-pipeline:guidance-extractor LOG_FILE="$log" >/dev/null 2>&1
+    spawn_agent_post TICKET_ID=TEST-PAIR10 RESULT=done MSG=insp \
+      PHASE=VERIFY STEP=phase-inspector-verify >/dev/null 2>&1
+  ) || return 1
+  ! grep -q 'spawn-unpaired' "$log" &&
+    [ "$(grep -c '|VERIFY|phase-inspector-verify|waiting|' "$log")" -eq 1 ] &&
+    grep -q '|VERIFY|phase-inspector-verify|done|insp$' "$log"
+}
+
+# ── Own-helper teardown (GitHub #910) ────────────────────────────────────────
+# Each step runs in its own bash process, as each router Bash tool call does,
+# so the helpers are not children of the shell that stops them.
+_helper_case_setup() { # TID → sets _hc_dir _hc_log _hc_hb
+  _hc_dir=$(_mktemp_test_dir)
+  _hc_log="$_hc_dir/$1-pipeline.log"
+  _hc_hb="$_hc_dir/$1-heartbeat.log"
+  rm -f "$TICKET_TMP_DIR/ticket-auto-$1-spawn-meta.txt"
+  echo "2026-06-02T10:00:00Z|META|schema|info|1" >"$_hc_log"
+}
+_helper_step() { # pre|post TID PHASE STEP
+  FLEET_STATE_DIR="$_hc_dir" bash -c '
+    source "$1/spawn-helper.sh"
+    case "$2" in
+    pre) spawn_agent_pre PHASE="$4" STEP="$5" TICKET_ID="$3" SKILL=/ticket-verify \
+      LOG_FILE="$6" HB_LOG_FILE="$7" ;;
+    post) spawn_agent_post TICKET_ID="$3" RESULT=done VERDICT=PASS MSG=ok ;;
+    esac' _ "$LIB_DIR" "$@" "$_hc_log" "$_hc_hb" >/dev/null 2>&1 </dev/null
+}
+_helper_pids() { # TID → pinger and watchdog pids from the meta
+  sed -n 's/^\(PINGER_PID\|WATCHDOG_PID\)=//p' "$TICKET_TMP_DIR/ticket-auto-$1-spawn-meta.txt"
+}
+_helper_kill() { # pid... — the test's own cleanup, whatever the outcome
+  local p
+  for p in "$@"; do
+    pkill -KILL -P "$p" 2>/dev/null || true
+    kill -KILL "$p" 2>/dev/null || true
+  done
+}
+
+test_post_stops_own_helpers_without_orphan_warn() {
+  local tid=TEST-910A pids1 pids2 p rc=0
+  _helper_case_setup "$tid"
+  _helper_step pre "$tid" VERIFY verify
+  pids1=$(_helper_pids "$tid")
+  [ "$(echo "$pids1" | grep -c '[0-9]')" -eq 2 ] || rc=1
+  _helper_step post "$tid"
+  for p in $pids1; do
+    if kill -0 "$p" 2>/dev/null; then
+      echo "  helper $p still alive after spawn_agent_post" >&2
+      rc=1
+    fi
+  done
+  _helper_step pre "$tid" PR-REVIEW pr-review
+  pids2=$(_helper_pids "$tid")
+  _helper_step post "$tid"
+  if grep -q '|META|orphan-reaped|' "$_hc_log"; then
+    echo "  a normal pre/post/pre/post sequence logged orphan-reaped" >&2
+    rc=1
+  fi
+  [ ! -s "$_hc_dir/ticket-auto-${tid}-bgpids.txt" ] || {
+    echo "  ledger not empty after the last post" >&2
+    rc=1
+  }
+  # shellcheck disable=SC2086
+  _helper_kill $pids1 $pids2
+  return $rc
+}
+
+test_pre_after_crashed_bracket_still_reaps_orphans() {
+  # Killed router: no spawn_agent_post. The next pre must still reap the
+  # crashed bracket's helpers and say so.
+  local tid=TEST-910B pids1 pids2 p rc=0
+  _helper_case_setup "$tid"
+  _helper_step pre "$tid" VERIFY verify
+  pids1=$(_helper_pids "$tid")
+  _helper_step pre "$tid" VERIFY verify
+  pids2=$(_helper_pids "$tid")
+  for p in $pids1; do
+    if kill -0 "$p" 2>/dev/null; then
+      echo "  crashed bracket's helper $p not reaped" >&2
+      rc=1
+    fi
+  done
+  [ "$(grep -c '|META|orphan-reaped|warn|' "$_hc_log")" -eq 2 ] || rc=1
+  _helper_step post "$tid"
+  # shellcheck disable=SC2086
+  _helper_kill $pids1 $pids2
+  return $rc
+}
+
+test_stop_own_helpers_ignores_unledgered_pid() {
+  # A PID field the ledger does not hold (fleetd's meta, a stale value) is
+  # never signalled.
+  local tmpdir sleeper rc=0
+  tmpdir=$(_mktemp_test_dir)
+  sleep 30 &
+  sleeper=$!
+  (
+    export FLEET_STATE_DIR="$tmpdir"
+    source "$LIB_DIR/spawn-helper.sh"
+    echo "1:1:pinger" >"$(_worker_bg_ledger TEST-910C)"
+    _spawn_stop_own_helpers TEST-910C "$sleeper"
+  )
+  kill -0 "$sleeper" 2>/dev/null || rc=1
+  kill "$sleeper" 2>/dev/null || true
+  wait "$sleeper" 2>/dev/null || true
+  return $rc
+}
+
+# GitHub #921: spawn_agent_pre accepts FLAGS=, never EXTRA_FLAGS=, and every
+# KEY= in the router's spawn spec blocks is a parameter it accepts (or one
+# spawn_agent_post takes: NEXT_PHASE, FAIL_ACTION, LOOP_BEARING).
+test_router_spawn_specs_use_accepted_params() {
+  local skill="$SCRIPT_DIR/../../skills/ticket-auto/SKILL.md" accepted keys bad="" k
+  accepted=$(awk '/^spawn_agent_pre\(\) \{/{f=1} f && /^    [A-Z_]+=\*\)/{sub(/^ +/, ""); sub(/=.*/, ""); print} f && /^}/{exit}' \
+    "$SCRIPT_DIR/../spawn-helper.sh")
+  [ -n "$accepted" ] || return 1
+  # Spec blocks: fenced blocks whose first line starts with STEP=. That line
+  # holds several KEY=value words; every other line starts with one KEY= (a
+  # quoted value may hold KEY= text of its own, which is not a parameter).
+  keys=$(awk '/^```/{ if (f) { f = 0 } else { st = 1 }; next }
+    st { st = 0; if ($0 ~ /^STEP=/) f = 1 }
+    f && /^STEP=/ { n = split($0, w, /[[:space:]]+/); for (i = 1; i <= n; i++) if (w[i] ~ /^[A-Z_]+=/) { sub(/=.*/, "", w[i]); print w[i] }; next }
+    f && /^[A-Z_]+=/ { k = $0; sub(/=.*/, "", k); print k }' "$skill" | sort -u)
+  [ -n "$keys" ] || return 1
+  for k in $keys; do
+    case " $(echo $accepted) NEXT_PHASE FAIL_ACTION LOOP_BEARING " in
+    *" $k "*) ;;
+    *) bad="$bad $k" ;;
+    esac
+  done
+  [ -z "$bad" ] || {
+    echo "  spec block keys spawn_agent_pre rejects:$bad" >&2
+    return 1
+  }
+  ! grep -rq 'EXTRA_FLAGS' "$SCRIPT_DIR/../../skills" "$SCRIPT_DIR/../../agents"
+}
+
 # ── phase_terminal_write (design.md D13) ─────────────────────────────────────
 # The writing half of spawn_agent_post, extracted so fleetd can resolve a
 # bracket on the automated path without going through the router. These tests
@@ -2757,6 +2928,12 @@ for fn in \
   test_pairing_duplicate_post_is_silent_and_idempotent \
   test_pairing_duplicate_post_after_meta_lines_is_silent \
   test_pairing_meta_without_closed_key_counts_as_closed \
+  test_pairing_explicit_post_without_pre_opens_bracket_late \
+  test_pairing_explicit_post_matching_meta_is_normal \
+  test_post_stops_own_helpers_without_orphan_warn \
+  test_pre_after_crashed_bracket_still_reaps_orphans \
+  test_stop_own_helpers_ignores_unledgered_pid \
+  test_router_spawn_specs_use_accepted_params \
   test_phase_terminal_write_emits_done_marker \
   test_phase_terminal_write_prefixes_verdict \
   test_phase_terminal_write_appraise_done_uses_score_formatter \
