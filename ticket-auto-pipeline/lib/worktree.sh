@@ -170,8 +170,8 @@ _mirror_gitignored_env_files() {
     mkdir -p "$(dirname "$dst")"
     cp "$src" "$dst" 2>/dev/null || continue
     _pin_relative_env_paths "$src" "$dst"
-    if declare -f hb_fallback >/dev/null 2>&1; then
-      hb_fallback "worktree-env" "fired" "mirrored gitignored env file into worktree" \
+    if declare -f hb_decision >/dev/null 2>&1; then
+      hb_decision "worktree-env" "info" "mirrored gitignored env file into worktree" \
         "{\"file\":\"$env_rel\"}"
     fi
   done < <(git -C "$repo_path" ls-files --others --ignored --exclude-standard 2>/dev/null |

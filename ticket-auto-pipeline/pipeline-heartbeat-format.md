@@ -103,6 +103,8 @@ Current schema version: **1**
 | `wiki-bootstrap` | Wiki path not found, using default or aborting | `{"reason":"<...>"}` |
 | `pr-review-data` | No PR found, falling back to session file | `{"reason":"<...>"}` |
 
+A fallback event is read as drift by `router-step.sh retro-check` (it sets `NEEDS_RETRO` and writes `META|drift|warn`), so log one only for a real degradation. Two event names are designed paths and are ignored there (`RS_DESIGNED_FALLBACKS`, #907): `impact-data` (local grep is the normal path for a repo GitNexus does not index) and `worktree-env`. Mirroring a gitignored `.env` into a worktree is logged as a decision, `hb_decision "worktree-env" "info" ...`; older logs still carry it as a fallback.
+
 ### Heartbeat events (`hb_heartbeat`)
 
 | Event | When |

@@ -69,9 +69,11 @@
 #
 # retro-check — STEP_6's five retro-trigger conditions:
 #   1. a |META|gate-stop|fail| line
-#   2. no ^…|VERIFY|verify|done|PASS line, or no ^…|PR-REVIEW|pr-review|done|(OK|N/A)
-#      line (#149: PR-REVIEW never says PASS; #318: N/A is a clean no-diff run)
-#   3. a |fallback| event in the heartbeat log — also writes
+#   2. no ^…|VERIFY|verify|done|PASS line, or no ^…|PR-REVIEW|pr-review|done|(OK|PASS|N/A)
+#      line (#149: OK is PR-REVIEW's token; #908: review agents also write PASS;
+#      #318: N/A is a clean no-diff run)
+#   3. a fallback-category event in the heartbeat log whose event name is not
+#      a designed path (RS_DESIGNED_FALLBACKS, #907) — also writes
 #      META|drift|warn|drift detected — heartbeat fallback events present
 #      (skipped with --no-drift-log, for a caller that writes it itself)
 #   4. VERIFY_EXHAUSTED anywhere in the log
@@ -91,6 +93,14 @@
 set -eo pipefail
 
 _RS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# Heartbeat fallback events that are designed paths, not degradations (#907):
+# retro-check condition 3 ignores them. worktree-env (a mirrored .env) is now
+# logged as a decision, but older heartbeat logs still carry it as a fallback;
+# impact-data (local grep when GitNexus impact is unavailable) is the normal
+# path for a repo GitNexus does not index. Mirrored by fleetd's
+# phase_dispatch.RETRO_DESIGNED_FALLBACKS (test_router_step_parity.py).
+RS_DESIGNED_FALLBACKS="worktree-env impact-data"
 
 _rs_usage() {
   sed -n '4,12p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
@@ -377,11 +387,15 @@ _rs_retro_check() {
     reasons+=("gate-stop fired")
   fi
   if ! grep -q '^[^|]*|VERIFY|verify|done|PASS' "$_rs_log_file" 2>/dev/null ||
-    ! grep -qE '^[^|]*\|PR-REVIEW\|pr-review\|done\|(OK|N/A)' "$_rs_log_file" 2>/dev/null; then
+    ! grep -qE '^[^|]*\|PR-REVIEW\|pr-review\|done\|(OK|PASS|N/A)' "$_rs_log_file" 2>/dev/null; then
     needs=true
     reasons+=("no VERIFY PASS + PR-REVIEW OK")
   fi
-  if [ -n "$_rs_hb_log_file" ] && grep -q '|fallback|' "$_rs_hb_log_file" 2>/dev/null; then
+  # Heartbeat lines are ISO|CATEGORY|EVENT|STATUS|MSG|DETAIL.
+  if [ -n "$_rs_hb_log_file" ] && [ -f "$_rs_hb_log_file" ] &&
+    awk -F'|' -v skip=" $RS_DESIGNED_FALLBACKS " \
+      '$2 == "fallback" && index(skip, " " $3 " ") == 0 { found = 1; exit }
+       END { exit !found }' "$_rs_hb_log_file" 2>/dev/null; then
     needs=true
     drift=true
     reasons+=("heartbeat fallback event")

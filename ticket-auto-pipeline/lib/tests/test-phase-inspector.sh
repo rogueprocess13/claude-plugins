@@ -543,7 +543,7 @@ test_verdict_written_by_bash_clean() {
   return $rc
 }
 
-test_verdict_flaky_tests_warn() {
+test_verdict_cross_verifier_disagreement_warn() {
   _setup
   _vr_write "unit_tests" "PASS" "IMPLEMENT" 5 5
   _vr_write "playwright_uat" "FAIL" "VERIFY" 2 3
@@ -551,7 +551,7 @@ test_verdict_flaky_tests_warn() {
   local j
   j=$(_verdict_line "$_log")
   [ "$(jq -r '.verdict' <<<"$j")" = WARN ] &&
-    [ "$(jq -c '[.patterns[].pattern]' <<<"$j")" = '["flaky_tests"]' ] &&
+    [ "$(jq -c '[.patterns[].pattern]' <<<"$j")" = '["verdict_disagreement"]' ] &&
     [ "$(jq -r '.phase' <<<"$j")" = VERIFY ]
   local rc=$?
   _teardown
@@ -616,7 +616,7 @@ test_verdict_evidence_with_shell_syntax_kept_literal() {
 test_instructions_hand_agent_the_verdict() {
   _setup
   _vr_write "unit_tests" "PASS" "IMPLEMENT" 5 5
-  _vr_write "playwright_uat" "FAIL" "IMPLEMENT" 1 3
+  _vr_write "unit_tests" "FAIL" "IMPLEMENT" 1 3
 
   local out instructions rc=0
   out=$(assemble_inspector_context "IMPLEMENT" "CRE-123" "$_log" 2>/dev/null) || true
@@ -677,7 +677,7 @@ _run "sourcing preserves shell flags" test_sourcing_preserves_shell_flags
 _run "100-entry stress test extracts correct phase" test_large_verifier_count
 _run "every log line written carries the ISO timestamp (#421)" test_log_writes_carry_iso_timestamp
 _run "DET-SU-1 clean run: bash writes PASS/0 with phase and source" test_verdict_written_by_bash_clean
-_run "DET-SU-1 PASS+FAIL across phases: flaky_tests WARN" test_verdict_flaky_tests_warn
+_run "DET-SU-1 PASS+FAIL across verifiers: verdict_disagreement WARN (#914)" test_verdict_cross_verifier_disagreement_warn
 _run "DET-SU-1 criteria_total=0 PASS is not trivial_pass" test_verdict_criteria_zero_not_trivial
 _run "DET-SU-1 RETURN_INCOMPLETE fires for IMPLEMENT only" test_verdict_return_incomplete_only_implement
 _run "DET-SU-1 rerun writes no duplicate verdict line" test_verdict_rerun_is_idempotent
