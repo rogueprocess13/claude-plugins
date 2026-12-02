@@ -777,6 +777,31 @@ test_served_no_verify_worktrees_is_rc4() {
 }
 _run "no verify worktree for the ticket -> rc 4, not a quiet rc 3" test_served_no_verify_worktrees_is_rc4
 
+# #911: with REPOS_ROOT set, the rc 4 diagnostic must not ask whether it is
+# set; it names the checkout actually serving the port instead.
+test_served_rc4_names_serving_checkout() {
+  _setup_fixture
+  _serve_from "$FIXTURE_REPO" || return 1
+  local msg rc=0 top
+  msg=$(verify_served_worktree_check "CRE-1" "$SERVE_PORT" 2>&1 >/dev/null) || rc=$?
+  _serve_stop
+  top=$(cd "$FIXTURE_REPO" && pwd -P)
+  [ "$rc" = "4" ] || return 1
+  case "$msg" in *REPOS_ROOT*) echo "  hint names REPOS_ROOT although it is set: $msg" >&2 && return 1 ;; esac
+  case "$msg" in *"checkout=$top branch=main"*) ;; *) echo "  serving checkout not named: $msg" >&2 && return 1 ;; esac
+  case "$msg" in *"none was created"*) ;; *) return 1 ;; esac
+}
+_run "rc 4 with REPOS_ROOT set: no REPOS_ROOT hint, names the serving checkout (#911)" test_served_rc4_names_serving_checkout
+
+test_served_rc4_hints_repos_root_when_unset() {
+  _setup_fixture
+  local msg rc=0
+  msg=$(cd "$FIXTURE_DIR" && REPOS_ROOT="" verify_served_worktree_check "CRE-1" 1 2>&1 >/dev/null) || rc=$?
+  [ "$rc" = "4" ] || return 1
+  case "$msg" in *"REPOS_ROOT is unset"*) ;; *) echo "  missing REPOS_ROOT hint: $msg" >&2 && return 1 ;; esac
+}
+_run "rc 4 with REPOS_ROOT unset: the hint names it (#911)" test_served_rc4_hints_repos_root_when_unset
+
 test_env_init_keeps_set_repos_root() {
   _setup_fixture
   (
