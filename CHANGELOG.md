@@ -17,12 +17,31 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
-## 0.172.1 (2026-12-02) — spawn brackets close their own helpers; skill pins follow the installed version
+## 0.172.2 (2026-12-02) — spawn brackets close their own helpers; skill pins follow the installed version
 
 - **`spawn_agent_post` stops its own pinger and watchdog** ([#910](https://github.com/willard-pro/claude-plugins/issues/910)). The stop files only ended them at their next wake-up, 60-90 s later, so the sweep reaped them as orphans after every bracket (about 18 `META|orphan-reaped` warns per ticket). Post now signals the PIDs its own spawn-meta names, only when the ledger holds them with matching start ticks, and drops them from the ledger. `orphan-reaped` now means a bracket really died. An explicit `PHASE=`/`STEP=` matching the open meta (`router-step.sh inspector-done`) reads the meta's log file and PIDs, so the inspector bracket now gets its terminal line.
 - **Late bracket for a skipped `spawn_agent_pre`** ([#916](https://github.com/willard-pro/claude-plugins/issues/916)). A post with an explicit `PHASE=` and no matching meta or open log bracket writes the missing `|waiting|` line (`opened late by spawn_agent_post`) and one `META|spawn-unpaired|warn|`, so phase-route and detect-resume find a bracket. The router's spawn template now says every `STEP=…` block is `spawn_agent_pre`'s argument list.
 - **Skill pin follows `installed_plugins.json`** ([#915](https://github.com/willard-pro/claude-plugins/issues/915)). Any session start rewrites `~/.claude/skills/lib/.plugin-root`, so an older session resuming could pin an old cached version's SKILL.md. A cached root that is not the installed version now loses to the installed one (new `tap_installed_find`), and `spawn_agent_pre` logs `META|skill-drift|warn|`. A `--plugin-dir` checkout still wins.
 - **`FLAGS=`, not `EXTRA_FLAGS=`** ([#921](https://github.com/willard-pro/claude-plugins/issues/921)). The phase-inspector spec block used `EXTRA_FLAGS`, which `spawn_agent_pre` rejects, so the inspector spawn had no bracket; the IMPLEMENT and VERIFY blocks carried a copy-pasted `--mode extract` that only the guidance extractor reads, now removed. A test checks every spec-block key against `spawn_agent_pre`'s parameters.
+
+## 0.172.1 (2026-12-02) — MAINTENANCE: wiki warns name their findings, ADR gate one finding at a time
+
+- **Actionable adr-check / wiki-verify warns (#909).** `lib/wiki-finalize.sh` captured both
+  reports and then dropped them, so every warn read "see command output". Each warn now names
+  its first three findings (`CODE path`, `+K more`) and, when a log file is known, saves the
+  full report next to the pipeline log (`<TID>-adr-check.txt`, `<TID>-wiki-verify.txt`) and
+  names that path. The adr-check report is also printed for the agent. A wiki with no
+  `decisions/` store no longer warns on every run: `adr-check.sh` exits 2 there, which was
+  logged as "violations found"; the check is now skipped, as `wiki-verify.sh` already does.
+  An adr-check setup error (rc 2) is logged as one.
+- **ADR gate: one Decisions finding per gate run (#918).** The denied "recording call" was a
+  single Bash loop that wrote pre-set `NOT_ARCHITECTURAL` verdicts for all of a ticket's
+  Decisions findings at once; the auto-mode permission check denied it as undermining
+  oversight, correctly. Not a tool allowlist, hook or guard problem, and no permission rule
+  is needed. `wiki-maintenance/references/adr-decisions.md` now requires each finding to be
+  classified on its own and recorded with its own `adr-gate-parse.sh` call, never in a loop,
+  function or with pre-filled verdicts, and says that a denied recording call is not retried
+  in another form: it is logged and left for a person.
 
 ## 0.172.0 (2026-12-02) — REPOS_ROOT resolved in fresh agent shells; one ticket per Claude Code session
 
