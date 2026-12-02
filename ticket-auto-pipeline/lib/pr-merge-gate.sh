@@ -17,6 +17,9 @@
 #      function Step 6a and auto-merge.sh use, so the three cannot disagree.
 #      AUTONOMY / MERGE_POLICY come from the caller's environment (source the
 #      ticket env file first); an empty AUTONOMY does not block (unchanged).
+#      The ticket must also be `simple` (#903): a complex ticket, or one whose
+#      complexity notes.md / $COMPLEXITY cannot tell, is left for a human —
+#      the rule auto-merge.sh applies, so the two merge paths agree.
 #   2. `gh pr checks --json name,state,bucket` (#365: there is no status or
 #      conclusion field). A checkless PR exits non-zero with "no checks
 #      reported" — that alone is not a failure. Any other non-zero exit, output

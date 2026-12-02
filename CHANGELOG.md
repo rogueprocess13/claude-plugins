@@ -17,6 +17,29 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.175.0 (2026-12-02) — PR review never merges a complex ticket's PR (GitHub #903)
+
+- `lib/branch-resolve.sh` `merge_blocked_reason`: after autonomy and the epic
+  Merge Policy, the ticket must be `simple`. A complex ticket, or one whose
+  complexity cannot be read, now returns `complex ticket (no merge policy)
+  requires human merge` / `ticket complexity unknown requires human merge`.
+  Complexity is read from the ticket's notes.md `## Complexity` Score and from
+  `$COMPLEXITY`; `complex` from either source wins. Before, `pr-merge-gate.sh`
+  (ticket-pr-review Step 6b) checked only autonomy and Merge Policy, so with no
+  epic Merge Policy the review agent merged complex PRs that `auto-merge.sh`
+  would have skipped.
+- Step 6a (`pr-review-transition.sh`) uses the same function, so a complex
+  ticket's passing review is now a pending human merge: a per-ticket ticket
+  goes to UAT, an epic child stays in Review (#412, #765). It no longer closes
+  to Done with its PR open.
+- `lib/auto-merge.sh` calls `merge_blocked_reason --skip-complexity`: its own
+  step 2 checks complexity (a silent skip, as fleetd's `run_auto_merge` does),
+  so its output and log lines are unchanged.
+- Tests: `test-pr-merge-gate.sh` (complex skipped, complex from notes.md,
+  notes beat a stale env value, unknown skipped, simple from notes.md merges,
+  and both merge paths given the same inputs agree for simple and complex),
+  `test-branch-resolve.sh`, `test-pr-review-transition.sh`.
+
 ## 0.174.0 (2026-12-02) — Durable Playwright MCP setup: one pinned server, passed to fleetd workers
 
 Also fleet-controller 0.66.0. Follow-up to #913 / #928.

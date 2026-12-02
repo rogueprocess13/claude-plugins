@@ -812,14 +812,64 @@ _run "merge_blocked_reason: an epic Merge Policy blocks the merge" test_merge_bl
 
 test_merge_blocked_reason_auto_no_policy_empty() {
   local got a b
-  a=$(AUTONOMY=auto MERGE_POLICY="" merge_blocked_reason T-603)
-  b=$(AUTONOMY=semi-auto MERGE_POLICY="" merge_blocked_reason T-603)
+  a=$(AUTONOMY=auto MERGE_POLICY="" COMPLEXITY=simple merge_blocked_reason T-603)
+  b=$(AUTONOMY=semi-auto MERGE_POLICY="" COMPLEXITY=simple merge_blocked_reason T-603)
   [ -z "$a" ] && [ -z "$b" ] || {
     echo "  expected empty reason, got '$a' / '$b'" >&2
     return 1
   }
 }
 _run "merge_blocked_reason: auto/semi-auto with no Merge Policy may merge" test_merge_blocked_reason_auto_no_policy_empty
+
+# GitHub #903: with no Merge Policy, only a simple ticket may be merged by
+# an agent — the rule auto-merge.sh applies in its step 2.
+test_merge_blocked_reason_complex_no_policy() {
+  local got
+  got=$(AUTONOMY=auto MERGE_POLICY="" COMPLEXITY=complex TICKET_DIR="" REPOS_ROOT="" merge_blocked_reason T-605)
+  [ "$got" = "complex ticket (no merge policy) requires human merge" ] || {
+    echo "  got '$got'" >&2
+    return 1
+  }
+}
+_run "merge_blocked_reason: a complex ticket with no Merge Policy blocks the merge (#903)" test_merge_blocked_reason_complex_no_policy
+
+test_merge_blocked_reason_unknown_complexity() {
+  local got tmp
+  tmp=$(mktemp -d)
+  got=$(cd "$tmp" && AUTONOMY=auto MERGE_POLICY="" COMPLEXITY="" TICKET_DIR="" REPOS_ROOT="$tmp" merge_blocked_reason T-606)
+  rm -rf "$tmp"
+  [ "$got" = "ticket complexity unknown requires human merge" ] || {
+    echo "  got '$got'" >&2
+    return 1
+  }
+}
+_run "merge_blocked_reason: unknown complexity blocks the merge (#903)" test_merge_blocked_reason_unknown_complexity
+
+test_merge_blocked_reason_reads_notes() {
+  local tmp a b
+  tmp=$(mktemp -d)
+  mkdir -p "$tmp/T-607--x"
+  printf '## Complexity\n**Score:** complex\n' >"$tmp/T-607--x/notes.md"
+  a=$(cd "$tmp" && AUTONOMY=auto MERGE_POLICY="" COMPLEXITY="" TICKET_DIR="" REPOS_ROOT="$tmp" merge_blocked_reason T-607)
+  printf '## Complexity\n**Score:** simple\n' >"$tmp/T-607--x/notes.md"
+  b=$(cd / && AUTONOMY=auto MERGE_POLICY="" COMPLEXITY="" TICKET_DIR="" REPOS_ROOT="$tmp" merge_blocked_reason T-607)
+  rm -rf "$tmp"
+  [ "$a" = "complex ticket (no merge policy) requires human merge" ] && [ -z "$b" ] || {
+    echo "  got '$a' / '$b'" >&2
+    return 1
+  }
+}
+_run "merge_blocked_reason: complexity read from the ticket's notes.md (#903)" test_merge_blocked_reason_reads_notes
+
+test_merge_blocked_reason_skip_complexity() {
+  local got
+  got=$(AUTONOMY=auto MERGE_POLICY="" COMPLEXITY=complex merge_blocked_reason --skip-complexity T-608)
+  [ -z "$got" ] || {
+    echo "  got '$got'" >&2
+    return 1
+  }
+}
+_run "merge_blocked_reason: --skip-complexity leaves complexity to the caller" test_merge_blocked_reason_skip_complexity
 
 test_merge_blocked_reason_standalone_resolves_policy() {
   # Standalone (no env file): MERGE_POLICY comes from the epic directive.

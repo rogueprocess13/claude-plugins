@@ -37,7 +37,7 @@ _run() {
   fi
 }
 
-unset LOG_FILE TAP_LOG HB_LOG_FILE AUTONOMY MERGE_POLICY UAT_POLICY UAT_URL REPOS_ROOT
+unset LOG_FILE TAP_LOG HB_LOG_FILE AUTONOMY MERGE_POLICY UAT_POLICY UAT_URL REPOS_ROOT COMPLEXITY TICKET_DIR
 
 _ws=""
 _setup() {
@@ -84,7 +84,7 @@ test_merge_pending_routes_to_uat_without_uat_url() {
 
 test_epic_policy_closes_child_to_done() {
   _setup
-  _prt UAT_POLICY=epic AUTONOMY=auto UAT_URL=https://uat.example.com -- --verdict pass
+  _prt UAT_POLICY=epic AUTONOMY=auto COMPLEXITY=simple UAT_URL=https://uat.example.com -- --verdict pass
   local ok=1
   [ "$_rc" = 0 ] && _meta_is transition-pass-epic.log && _flow_once pr-review-pass-done &&
     ! grep -q 'pr-review-pass-uat' "$_ws/flow.calls" || ok=0
@@ -129,9 +129,26 @@ test_epic_policy_merge_pending_verdict_gate_exits_11() {
 
 test_per_ticket_self_merge_goes_done() {
   _setup
-  _prt UAT_POLICY=per-ticket AUTONOMY=auto -- --verdict pass
+  _prt UAT_POLICY=per-ticket AUTONOMY=auto COMPLEXITY=simple -- --verdict pass
   local ok=1
   [ "$_rc" = 0 ] && _flow_once pr-review-pass-done && ! grep -q 'uat-decision' "$_ws/log" || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+# GitHub #903: Step 6b never merges a complex ticket, so Step 6a must treat
+# its PR as left for a human (#412) — a per-ticket ticket parks in UAT, an
+# epic child stays in Review; neither closes to Done with its PR open.
+test_complex_ticket_is_merge_pending() {
+  _setup
+  _prt UAT_POLICY=per-ticket AUTONOMY=auto COMPLEXITY=complex -- --verdict pass
+  local ok=1
+  [ "$_rc" = 0 ] && _flow_once pr-review-pass-uat &&
+    grep -q '|META|uat-decision|info|trigger=pr-review-pass-uat; merge pending: complex ticket (no merge policy) requires human merge' "$_ws/log" || ok=0
+  _teardown
+  _setup
+  _prt UAT_POLICY=epic AUTONOMY=auto COMPLEXITY=complex -- --verdict pass
+  _flow_once pr-review-pass-merge-pending || ok=0
   _teardown
   [ "$ok" = 1 ]
 }

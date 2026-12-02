@@ -38,7 +38,7 @@ _run() {
   fi
 }
 
-unset LOG_FILE TAP_LOG HB_LOG_FILE AUTONOMY MERGE_POLICY UAT_POLICY
+unset LOG_FILE TAP_LOG HB_LOG_FILE AUTONOMY MERGE_POLICY UAT_POLICY COMPLEXITY TICKET_DIR REPOS_ROOT
 
 _ws=""
 # _setup [conflict] — temp workspace, a worktree whose origin/main...origin/feat
@@ -76,6 +76,7 @@ _stub_gh() {
 printf '%s\n' "\$*" >>"$_ws/gh.calls"
 case "\$1 \$2" in
 "pr checks") cat "$_ws/checks.out"; exit $1 ;;
+"pr view") echo feat; exit 0 ;;
 esac
 case "\$*" in
 *"/merge -X PUT"*) exit $3 ;;
@@ -89,7 +90,10 @@ _rc=0
 _out=""
 _pmg() {
   _rc=0
-  _out=$(PATH="$_ws/bin:$PATH" AUTONOMY="${_AUTONOMY-auto}" MERGE_POLICY="" \
+  # Complexity defaults to simple (#903); _COMPLEXITY= / _REPOS_ROOT override.
+  # The cwd is the temp workspace, so no stray ticket dir is ever found.
+  _out=$(cd "$_ws" && PATH="$_ws/bin:$PATH" AUTONOMY="${_AUTONOMY-auto}" MERGE_POLICY="" \
+    COMPLEXITY="${_COMPLEXITY-simple}" REPOS_ROOT="${_REPOS_ROOT-}" TICKET_DIR="" \
     bash "$PMG" --log-file "$_ws/log" --repo acme/app --pr 12 --base main --head feat \
     --worktree "$_ws/wt" "$@" TEST-7 2>/dev/null) || _rc=$?
 }
@@ -259,6 +263,105 @@ test_epic_merge_policy_blocks() {
     --worktree "$_ws/wt" TEST-7 2>/dev/null) || _rc=$?
   [ "$_rc" = 3 ] && ! _merge_called &&
     grep -q 'merge-decision|done|skipped: epic Branch Directive Merge Policy: manual requires human merge' "$_ws/log" || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+# ── #903: a complex ticket is never merged by the review agent ─────────────
+
+# _notes <score> — a ticket workspace under $_ws/root whose notes.md carries
+# the appraisal's ## Complexity block.
+_notes() {
+  mkdir -p "$_ws/root/TEST-7--fix-thing"
+  printf '# Notes\n\n## Complexity\n**Score:** %s\n**Weighted:** 3\n' "$1" \
+    >"$_ws/root/TEST-7--fix-thing/notes.md"
+}
+
+test_complex_ticket_no_policy_skips() {
+  _setup
+  _COMPLEXITY=complex _pmg
+  local ok=1
+  [ "$_rc" = 3 ] && ! _merge_called && ! grep -q 'pr checks' "$_ws/gh.calls" && _comment_posted &&
+    grep -q '^MERGE_RESULT=skipped' <<<"$_out" &&
+    grep -q 'merge-decision|done|skipped: complex ticket (no merge policy) requires human merge' "$_ws/log" || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+test_complex_from_notes_skips() {
+  # The review agent's env file carries no COMPLEXITY: notes.md decides.
+  _setup
+  _notes complex
+  _COMPLEXITY="" _REPOS_ROOT="$_ws/root" _pmg
+  local ok=1
+  [ "$_rc" = 3 ] && ! _merge_called &&
+    grep -q 'skipped: complex ticket (no merge policy)' "$_ws/log" || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+test_complex_notes_beat_simple_env() {
+  _setup
+  _notes complex
+  _COMPLEXITY=simple _REPOS_ROOT="$_ws/root" _pmg
+  local ok=1
+  [ "$_rc" = 3 ] && ! _merge_called || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+test_unknown_complexity_skips() {
+  _setup
+  _COMPLEXITY="" _pmg
+  local ok=1
+  [ "$_rc" = 3 ] && ! _merge_called &&
+    grep -q 'skipped: ticket complexity unknown requires human merge' "$_ws/log" || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+test_simple_from_notes_merges() {
+  _setup
+  _notes simple
+  _COMPLEXITY="" _REPOS_ROOT="$_ws/root" _pmg
+  local ok=1
+  [ "$_rc" = 0 ] && _merge_called && _log_is merge-gate-merged.log || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+# Both merge paths, same inputs (auto, no Merge Policy, a ticket workspace
+# whose notes.md carries the score): the router's auto-merge.sh and the
+# review's pr-merge-gate.sh must give the same answer for simple and complex.
+_both_paths() {
+  local score="$1" am_rc=0 log="$_ws/am.log"
+  _notes "$score"
+  cat >"$log" <<'LOG'
+2026-10-01T00:00:00Z|META|branch-context|info|base=main;integration=;source=default;ticket=feat;uat-policy=per-ticket;merge-policy=
+2026-10-01T00:00:00Z|META|outcome-label|info|Smooth
+2026-10-01T00:00:01Z|PR-REVIEW|pr-review|waiting|Agent launched — Review the PR
+2026-10-01T00:00:01Z|PR-REVIEW|checkout-pr|done|12
+2026-10-01T00:00:02Z|META|phase-route-anchor|info|PR-REVIEW attempt=1
+2026-10-01T00:00:02Z|META|phase-result|info|{"phase":"PR-REVIEW","claimed_verdict":"PASS","parse_status":"ok"}
+2026-10-01T00:00:02Z|PR-REVIEW|pr-review|done|OK — Verdict: all requirements addressed
+LOG
+  : >"$_ws/env.sh"
+  (cd "$_ws" && PATH="$_ws/bin:$PATH" AUTONOMY="" MERGE_POLICY="" INTEGRATION_BRANCH="" \
+    REPOS_ROOT="$_ws/root" bash "$LIB_DIR/auto-merge.sh" --env-file "$_ws/env.sh" --autonomy auto \
+    --complexity "$score" --dry-run TEST-7 "$log" >/dev/null 2>&1) || am_rc=$?
+  _COMPLEXITY="" _REPOS_ROOT="$_ws/root" _pmg
+  echo "$am_rc $_rc"
+}
+
+test_both_merge_paths_agree() {
+  local ok=1 got
+  _setup
+  got=$(_both_paths complex)
+  [ "$got" = "3 3" ] || ok=0
+  _teardown
+  _setup
+  got=$(_both_paths simple)
+  [ "$got" = "0 0" ] || ok=0
   _teardown
   [ "$ok" = 1 ]
 }
