@@ -112,7 +112,7 @@ test_rendered_table_has_no_type_column_and_folds_aliases() {
   block=$(python3 "$GEN")
   grep -qxF '| RESUME_STEP | Action |' <<<"$block" || return 1
   ! grep -q '| Type |' <<<"$block" || return 1
-  grep -q '^| `STEP_2_5` / `STEP_3` | Run `bash gate-check.sh --mode entry` |$' <<<"$block" || return 1
+  grep -q '^| `STEP_2_5` / `STEP_3` | Run `plan-commit.sh`, then `bash gate-check.sh --mode entry` |$' <<<"$block" || return 1
   ! grep -q '^| `STEP_3` |' <<<"$block"
 }
 

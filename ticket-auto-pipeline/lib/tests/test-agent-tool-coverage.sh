@@ -452,15 +452,23 @@ prohibition_conflicts() {
   done < <(required_actions "$1")
 }
 
-printf '%s\n' 'bash ~/.claude/skills/lib/appraise-exec-coherence.sh "X" "D"' \
+printf '%s\n' 'bash ~/.claude/skills/lib/plan-commit.sh "X"' \
   'bash ~/.claude/skills/lib/openspec-tracking-check.sh commit d X' \
   'bash "$HOME/.claude/skills/lib/wiki-lock.sh" acquire --wiki-root W' \
   'bash "$HOME/.claude/skills/lib/wiki-finalize.sh" --wiki-root W' >"$TMP/calls.md"
 got=$(committing_calls "$TMP/calls.md" | tr '\n' ' ')
-if [ "$got" = "appraise-exec-coherence.sh openspec-tracking-check.sh wiki-finalize.sh " ]; then
+if [ "$got" = "plan-commit.sh openspec-tracking-check.sh wiki-finalize.sh " ]; then
   _ok "committing calls: a wrapper always, a direct committer only with its commit subcommand"
 else
   _bad "committing_calls returned: $got (wrappers: $(tr '\n' ' ' <<<"$COMMIT_WRAPPERS"))"
+fi
+
+# GitHub #912: the EXEC agent runs the coherence check and may not commit.
+if ! grep -qxF appraise-exec-coherence.sh <<<"$COMMIT_WRAPPERS" &&
+  grep -qxF plan-commit.sh <<<"$COMMIT_WRAPPERS"; then
+  _ok "appraise-exec-coherence.sh commits nothing; plan-commit.sh (the router) does"
+else
+  _bad "commit wrappers: $(tr '\n' ' ' <<<"$COMMIT_WRAPPERS")"
 fi
 
 # The agent definition as it was before #816.
@@ -473,8 +481,10 @@ tools: Bash, Read, Grep, Glob, Write, mcp__gitnexus__impact
 You are a ticket appraisal agent in the ticket-auto-pipeline. Your scope is investigation and artifact creation only. You may read any file and search the codebase, but you MUST NOT modify source code, create branches, or commit. Write only to the ticket workspace directory (notes.md, simple-fix.md, OpenSpec artifacts). Failures go to the pipeline log — never attempt Linear API mutations directly.
 EOF
 got=$(prohibition_conflicts ticket-appraise-exec "$TMP/old-appraise-agent.md" | sort | tr '\n' ' ')
-if [ "$got" = "commit:appraise-exec-coherence.sh linear:save_comment write:app-knowledge.md " ]; then
-  _ok "detector finds the pre-#816 appraise agent forbidding the commit, the comment and app-knowledge.md"
+# GitHub #912: Step 3.4 no longer commits (the router's plan-commit.sh does),
+# so only the comment and app-knowledge.md conflict now.
+if [ "$got" = "linear:save_comment write:app-knowledge.md " ]; then
+  _ok "detector finds the pre-#816 appraise agent forbidding the comment and app-knowledge.md"
 else
   _bad "detector on the pre-#816 appraise agent returned: $got"
 fi

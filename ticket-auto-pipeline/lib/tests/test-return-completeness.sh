@@ -454,6 +454,95 @@ test_missing_checklist_still_records_block() {
   }
 }
 
+# GitHub #919: a [human] task is reported apart and never exempt.
+test_human_only_open_boxes_reason() {
+  _setup
+  _write_tasks "TEST-40" "$(
+    cat <<'EOF'
+## 1. Section
+- [x] 1.1 code change
+- [ ] [human] 1.2 run make reset-db on the dev database
+EOF
+  )"
+  local log="$_ws/TEST-40-pipeline.log"
+  _rcc_logged "$log" "TEST-40"
+  # shellcheck disable=SC1091
+  source "$_ws/out.env"
+  local j
+  j=$(_latest_rc "$log")
+  _teardown
+  [ "$RCC_EXIT" -eq 1 ] && [ "$RETURN_COMPLETENESS_STATUS" = "incomplete" ] &&
+    [ "$REASON" = "HUMAN_TASKS_PENDING" ] && [ "$HUMAN_UNCHECKED_COUNT" -eq 1 ] &&
+    [ "$HUMAN_UNCHECKED_ITEMS" = "1.2 run make reset-db on the dev database" ] &&
+    [ "$(jq -r .verdict <<<"$j")" = "FAIL" ] || {
+    echo "rc=$RCC_EXIT reason=$REASON human=$HUMAN_UNCHECKED_COUNT items=$HUMAN_UNCHECKED_ITEMS record=$j" >&2
+    return 1
+  }
+}
+
+test_human_box_ticked_completes() {
+  _setup
+  _write_tasks "TEST-41" "$(
+    cat <<'EOF'
+- [x] 1.1 code change
+- [x] [human] 1.2 run make reset-db on the dev database
+EOF
+  )"
+  _run_check "TEST-41"
+  local rc=0
+  [ "$RCC_EXIT" -eq 0 ] && [ "$RETURN_COMPLETENESS_STATUS" = "complete" ] &&
+    [ "$HUMAN_UNCHECKED_COUNT" -eq 0 ] && [ "$TOTAL_COUNT" -eq 2 ] || rc=1
+  _teardown
+  return $rc
+}
+
+test_agent_and_human_open_stays_unchecked_boxes() {
+  _setup
+  _write_tasks "TEST-42" "$(
+    cat <<'EOF'
+- [ ] 1.1 code change
+- [ ] [human] 1.2 run make reset-db
+EOF
+  )"
+  _run_check "TEST-42"
+  local rc=0
+  [ "$RCC_EXIT" -eq 1 ] && [ "$REASON" = "UNCHECKED_BOXES" ] &&
+    [ "$UNCHECKED_COUNT" -eq 2 ] && [ "$HUMAN_UNCHECKED_COUNT" -eq 1 ] || rc=1
+  _teardown
+  return $rc
+}
+
+test_human_marker_must_lead_the_task() {
+  # "[human]" in the middle of the text is not the marker.
+  _setup
+  _write_tasks "TEST-43" "- [ ] 1.1 ask the [human] reviewer"
+  _run_check "TEST-43"
+  local rc=0
+  [ "$RCC_EXIT" -eq 1 ] && [ "$REASON" = "UNCHECKED_BOXES" ] && [ "$HUMAN_UNCHECKED_COUNT" -eq 0 ] || rc=1
+  _teardown
+  return $rc
+}
+
+test_simple_fix_human_task_reason() {
+  _setup
+  _write_simple_fix "TEST-SF-44" "$(
+    cat <<'EOF'
+# Simple Fix
+## Completion Checklist
+- [x] AC-1: Done item
+- [ ] [human] Reset the local database
+## Notes
+- [ ] [human] not in the checklist, not counted
+EOF
+  )"
+  _run_check "TEST-SF-44"
+  local rc=0
+  [ "$RCC_EXIT" -eq 1 ] && [ "$REASON" = "HUMAN_TASKS_PENDING" ] &&
+    [ "$HUMAN_UNCHECKED_COUNT" -eq 1 ] && [ "$UNCHECKED_COUNT" -eq 1 ] || rc=1
+  _teardown
+  return $rc
+}
+
 # ── Runner ─────────────────────────────────────────────────────────────────────
 
 echo "=== return-completeness-check.sh unit tests ==="
@@ -480,6 +569,11 @@ _run "WIL-184: tasks.md found under a non-git tickets root" test_tasks_found_in_
 _run "WIL-184: git repo change dir preferred over non-git" test_git_repo_tasks_preferred_over_non_git
 _run "WIL-184: no plan found records WARN, gate stays unarmed" test_no_plan_records_warn_not_block
 _run "WIL-184: missing Completion Checklist still records BLOCK" test_missing_checklist_still_records_block
+_run "#919: only [human] boxes open → HUMAN_TASKS_PENDING, still FAIL" test_human_only_open_boxes_reason
+_run "#919: [human] box ticked → complete" test_human_box_ticked_completes
+_run "#919: agent box open too → UNCHECKED_BOXES" test_agent_and_human_open_stays_unchecked_boxes
+_run "#919: [human] must lead the task text" test_human_marker_must_lead_the_task
+_run "#919: simple-fix [human] checklist item" test_simple_fix_human_task_reason
 
 echo ""
 echo "=== $PASS passed, $FAIL failed ==="
