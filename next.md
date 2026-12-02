@@ -2426,7 +2426,11 @@ X0 review).
   - **Offline, any time:** M7 task 1.9, a second reader (a person or a context-withheld agent)
     re-labels the false / new-true / debatable adjudications in `m7-offline/RESULTS.md`.
   - **Then M6.** Its prerequisite is done: the hard-coded `ledgerly` exclusion is gone from
-    `planner-crosscheck-contracts.sh` and `planner-crosscheck-bypass.sh` (2026-12-02, planner 0.87.0).
+    `planner-crosscheck-contracts.sh` and `planner-crosscheck-bypass.sh` (2026-12-02, #898, planner 0.87.0).
+    Both sweeps now also search the Discovery-pinned repo-ref worktree and skip the live checkout it
+    replaces, like the citations check (#899, planner 0.88.0); when a run has pinned refs, all four
+    searches also skip stale `*-crosscheck-*` worktrees from older runs. Known limit: an initiative with
+    no pinned refs skips nothing and still reads stale worktrees (unchanged, byte-identical).
 
 - [ ] **M6 — Brownfield benchmark** (experiment; Q5 decided before M2)
   - Problem: every finding comes from one greenfield brief.
