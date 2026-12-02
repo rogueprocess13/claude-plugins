@@ -221,6 +221,80 @@ spawn_sweep_orphans() {
   return 0
 }
 
+# _proc_alive <pid> — 0 when pid is a live, non-zombie process. kill -0
+# succeeds on a zombie, and a helper this shell started and disowned stays one
+# until the shell exits.
+_proc_alive() {
+  kill -0 "$1" 2>/dev/null || return 1
+  local _st=""
+  [ ! -r "/proc/$1/stat" ] || _st=$(awk '{print $3}' "/proc/$1/stat" 2>/dev/null || true)
+  [ "$_st" != "Z" ]
+}
+
+# _spawn_stop_own_helpers <ticket_id> <pid>... — stop the pinger/watchdog a
+# bracket's own spawn_agent_pre started, and drop them from the ledger
+# (GitHub #910). The stop files alone do not end them promptly: each helper
+# sleeps 60-90s between checks, so it was still alive when spawn_sweep_orphans
+# ran, and every bracket logged its own helpers as META|orphan-reaped.
+#
+# Only a pid the ledger holds, with matching start ticks, is signalled — a
+# spawn-meta PID field this shell did not ledger (fleetd's, or a recycled pid)
+# is never touched. The helper's sleep child goes too, so nothing it started
+# outlives it. Silent: this is normal teardown, not an orphan.
+_spawn_stop_own_helpers() {
+  local tid="$1"
+  shift
+  [ -n "$tid" ] || return 0
+  local ledger
+  ledger=$(_worker_bg_ledger "$tid")
+  [ -f "$ledger" ] || return 0
+  local pid lpid lticks rest ticks found current kids n stopped=""
+  for pid in "$@"; do
+    case "$pid" in '' | *[!0-9]*) continue ;; esac
+    [ "$pid" -le 1 ] && continue
+    [ "$pid" = "$$" ] && continue
+    found="" ticks=""
+    while IFS=: read -r lpid lticks rest; do
+      if [ "$lpid" = "$pid" ]; then
+        found=1 ticks="$lticks"
+      fi
+    done <"$ledger"
+    [ -n "$found" ] || continue
+    stopped="$stopped $pid"
+    _proc_alive "$pid" || continue
+    current=$(_proc_start_ticks "$pid")
+    if [ -n "$ticks" ] && [ -n "$current" ] && [ "$ticks" != "$current" ]; then
+      continue
+    fi
+    kids=""
+    if command -v pgrep >/dev/null 2>&1; then
+      kids=$(pgrep -P "$pid" 2>/dev/null | tr '\n' ' ' || true)
+    fi
+    kill -TERM "$pid" 2>/dev/null || true
+    # shellcheck disable=SC2086
+    [ -z "$kids" ] || kill -TERM $kids 2>/dev/null || true
+    n=0
+    while _proc_alive "$pid" && [ "$n" -lt 20 ]; do
+      sleep 0.05 2>/dev/null || true
+      n=$((n + 1))
+    done
+    if _proc_alive "$pid"; then
+      kill -KILL "$pid" 2>/dev/null || true
+    fi
+  done
+  [ -n "$stopped" ] || return 0
+  local tmp="${ledger}.tmp.$$"
+  if awk -F: -v drop="$stopped" '
+    BEGIN { n = split(drop, d, " "); for (i = 1; i <= n; i++) skip[d[i]] = 1 }
+    !($1 in skip)
+  ' "$ledger" >"$tmp" 2>/dev/null; then
+    mv -f "$tmp" "$ledger" 2>/dev/null || rm -f "$tmp" 2>/dev/null || true
+  else
+    rm -f "$tmp" 2>/dev/null || true
+  fi
+  return 0
+}
+
 # ── Diagnostic ERR trap ────────────────────────────────────────────────────────────
 # Logs crash location before exiting. Opt-in via SPAWN_DIAGNOSTICS=true to avoid
 # log noise in normal operation. When a pipeline crashes at an agent-spawn boundary,
@@ -515,45 +589,71 @@ spawn_qualify_skill() {
   printf '%s\n' "$s"
 }
 
+# _spawn_plugin_root — the plugin root the SessionStart sync recorded in
+# ~/.claude/skills/lib/.plugin-root (SPAWN_PLUGIN_ROOT_FILE overrides), or
+# nothing. A symlinked record is ignored.
+_spawn_plugin_root() {
+  local _rf _root=""
+  _rf="${SPAWN_PLUGIN_ROOT_FILE:-$(dirname "${BASH_SOURCE[0]}")/.plugin-root}"
+  if [ -f "$_rf" ] && [ ! -L "$_rf" ]; then
+    IFS= read -r _root <"$_rf" 2>/dev/null || true
+  fi
+  case "$_root" in /*) printf '%s\n' "${_root%/}" ;; esac
+  return 0
+}
+
+_spawn_load_plugin_cache() {
+  declare -f tap_installed_find >/dev/null 2>&1 && return 0
+  local _pc
+  _pc="$(dirname "${BASH_SOURCE[0]}")/plugin-cache.sh"
+  [ -f "$_pc" ] || return 1
+  # shellcheck source=plugin-cache.sh
+  source "$_pc"
+}
+
 spawn_skill_file() {
   # Absolute path of the installed plugin's SKILL.md for a
   # /ticket-auto-pipeline:<name> skill, or nothing (GitHub #602). Phase agent
   # types have no Skill tool, so they find a skill's SKILL.md on disk — and a
   # search by name can land on a stale personal ~/.claude/skills/<name>/ copy
   # even when the prompt names the qualified skill. Naming the exact file the
-  # plugin ships removes the search. First choice: the plugin root the
-  # SessionStart sync recorded in ~/.claude/skills/lib/.plugin-root — the same
-  # root these libs were copied from, so the skill and the libs it calls are
-  # one version even under --plugin-dir or after a mid-session update.
-  # Fallback: tap_cache_find (installed_plugins.json installPath, then newest
-  # cached version). CLAUDE_PLUGIN_ROOT itself is unset in Bash-tool context.
+  # plugin ships removes the search.
+  #
+  # Order (GitHub #915):
+  #   1. The plugin root the SessionStart sync recorded (.plugin-root), when it
+  #      is a development checkout (--plugin-dir, anything outside
+  #      ~/.claude/plugins/cache) or IS the version installed_plugins.json
+  #      records. That keeps the skill and the synced libs one version.
+  #   2. The install installed_plugins.json records. Any session start, an
+  #      older session resuming or compacting included, rewrites .plugin-root
+  #      with its own CLAUDE_PLUGIN_ROOT, so a cached root that is not the
+  #      installed version is a stale one and loses (a 0.140.0 skill was pinned
+  #      while 0.142.0 was installed).
+  #   3. tap_cache_find (newest cached version).
+  # CLAUDE_PLUGIN_ROOT itself is unset in Bash-tool context.
   local s="$1" name
   case "$s" in
   /ticket-auto-pipeline:*) name="${s#/ticket-auto-pipeline:}" ;;
   *) return 0 ;;
   esac
   case "$name" in "" | */* | *..*) return 0 ;; esac
-  local _rf _root=""
-  _rf="${SPAWN_PLUGIN_ROOT_FILE:-$(dirname "${BASH_SOURCE[0]}")/.plugin-root}"
-  if [ -f "$_rf" ] && [ ! -L "$_rf" ]; then
-    IFS= read -r _root <"$_rf" 2>/dev/null || true
-  fi
-  case "$_root" in
-  /*)
-    if [ -f "${_root%/}/skills/${name}/SKILL.md" ]; then
-      printf '%s\n' "${_root%/}/skills/${name}/SKILL.md"
+  local _rel="skills/${name}/SKILL.md" _root _inst=""
+  _root=$(_spawn_plugin_root)
+  _spawn_load_plugin_cache || return 0
+  if [ -n "$_root" ] && [ -f "${_root}/${_rel}" ]; then
+    case "$_root" in
+    "${HOME}/.claude/plugins/cache/"*)
+      _inst=$(tap_installed_find ticket-auto-pipeline "$_rel") || _inst=""
+      ;;
+    esac
+    if [ -z "$_inst" ] || [ "$_inst" = "${_root}/${_rel}" ]; then
+      printf '%s\n' "${_root}/${_rel}"
       return 0
     fi
-    ;;
-  esac
-  if ! declare -f tap_cache_find >/dev/null 2>&1; then
-    local _pc
-    _pc="$(dirname "${BASH_SOURCE[0]}")/plugin-cache.sh"
-    [ -f "$_pc" ] || return 0
-    # shellcheck source=plugin-cache.sh
-    source "$_pc" || return 0
+    printf '%s\n' "$_inst"
+    return 0
   fi
-  tap_cache_find ticket-auto-pipeline "skills/${name}/SKILL.md" || true
+  tap_cache_find ticket-auto-pipeline "$_rel" || true
 }
 
 spawn_agent_pre() {
@@ -743,8 +843,16 @@ spawn_agent_pre() {
 
   # Pin the skill file (GitHub #602) when the installed copy resolves; when it
   # does not, the prompt is unchanged and the agent resolves the name as before.
-  local _skill_file _skill_pin=""
+  local _skill_file _skill_pin="" _sync_root
   _skill_file=$(spawn_skill_file "$SKILL") || _skill_file=""
+  # Version drift (GitHub #915): the skill resolved outside the root the libs
+  # were synced from, so this session's libs are another version's. Say so.
+  _sync_root=$(_spawn_plugin_root)
+  if [ -n "$_skill_file" ] && [ -n "$_sync_root" ] && [ -n "$LOG_FILE" ] &&
+    [ "${_skill_file#"${_sync_root}"/}" = "$_skill_file" ]; then
+    _plog "$LOG_FILE" "META" "skill-drift" "warn" \
+      "${SKILL} resolved to ${_skill_file}; synced libs are from ${_sync_root} — restart the session to resync"
+  fi
   if [ -n "$_skill_file" ]; then
     _skill_pin=" The skill's instructions are the file ${_skill_file}: read that exact file and follow it, and resolve its relative references/ paths from its directory. Do not use any other copy of this skill, such as ~/.claude/skills/${SKILL#/ticket-auto-pipeline:}/SKILL.md, which may be stale."
   fi
@@ -1209,12 +1317,27 @@ spawn_agent_post() {
   local PINGER_PID=""
   local WATCHDOG_PID=""
   # Pairing state, captured before PHASE is filled from the meta (GitHub #579).
-  local _meta_open="" _meta_phase="" _phase_explicit="${PHASE:+1}"
+  local _meta_open="" _meta_phase="" _meta_step="" _phase_explicit="${PHASE:+1}"
+  local _meta_same="" _own_bracket=""
   if [ -f "$meta_file" ]; then
     _spawn_meta_is_open "$meta_file" && _meta_open=1
     _meta_phase=$(_spawn_meta_get "$meta_file" PHASE)
+    _meta_step=$(_spawn_meta_get "$meta_file" STEP)
+    # Does the meta describe the bracket an explicit PHASE=/STEP= names?
+    if [ -n "$_phase_explicit" ] &&
+      [ "$(echo "$_meta_phase" | tr '[:lower:]' '[:upper:]')" = "$(echo "$PHASE" | tr '[:lower:]' '[:upper:]')" ] &&
+      { [ -z "$STEP" ] || [ -z "$_meta_step" ] ||
+        [ "$(echo "$_meta_step" | tr '[:upper:]' '[:lower:]')" = "$(echo "$STEP" | tr '[:upper:]' '[:lower:]')" ]; }; then
+      _meta_same=1
+    fi
+    # The open meta is this post's own bracket: its helpers are ours to stop
+    # (GitHub #910) whether or not the caller named PHASE= explicitly, as
+    # router-step.sh inspector-done does.
+    if [ -n "$_meta_open" ] && { [ -z "$_phase_explicit" ] || [ -n "$_meta_same" ]; }; then
+      _own_bracket=1
+    fi
   fi
-  if [ -f "$meta_file" ] && [ -z "$PHASE" ]; then
+  if [ -f "$meta_file" ] && { [ -z "$PHASE" ] || [ -n "$_own_bracket" ]; }; then
     while IFS='=' read -r key val; do
       case "$key" in
       PHASE) [ -z "$PHASE" ] && PHASE="$val" ;;
@@ -1236,6 +1359,7 @@ spawn_agent_post() {
 
   # Pairing checks (GitHub #579). Warn only — nothing here blocks the terminal
   # write, so a duplicate post stays idempotent.
+  local _late_warned=""
   if [ -f "$meta_file" ]; then
     local _pu _pl _tail
     _pu=$(echo "$PHASE" | tr '[:lower:]' '[:upper:]')
@@ -1263,6 +1387,35 @@ spawn_agent_post() {
       [ "$(echo "$_meta_phase" | tr '[:lower:]' '[:upper:]')" != "$_pu" ]; then
       _spawn_unpaired_warn "${LOG_FILE:-}" \
         "spawn_agent_post PHASE=${_pu} but open spawn-meta is ${_meta_phase} — mismatched pre/post"
+      _late_warned=1
+    fi
+  fi
+
+  # Late bracket (GitHub #916). An explicit PHASE= whose spawn-meta is another
+  # bracket (or absent) means spawn_agent_pre never ran for this spawn, so the
+  # log has no |waiting| line for the terminal about to be written, and
+  # phase-route / detect-resume find no bracket. Open it now, flagged —
+  # unless the log already has the bracket open, or this is a duplicate post
+  # (its terminal followed only by META lines), so a retry never leaves a
+  # dangling |waiting| line.
+  if [ -n "$_phase_explicit" ] && [ -z "$_meta_same" ] && [ -n "${LOG_FILE:-}" ]; then
+    local _lu _ll _dup
+    _lu=$(echo "$PHASE" | tr '[:lower:]' '[:upper:]')
+    _ll=$(echo "${STEP:-}" | tr '[:upper:]' '[:lower:]')
+    # open: the log already holds this bracket's |waiting| line; dup: its
+    # terminal followed only by META lines; late: neither.
+    _dup=$(awk -F'|' -v p="$_lu" -v s="${_ll:-unknown}" '
+      $2 == p && $3 == s && $4 == "waiting" { st = "open"; next }
+      $2 == p && $3 == s && ($4 == "done" || $4 == "fail") { st = "dup"; next }
+      st == "dup" && $2 != "META" { st = "late" }
+      END { print (st == "" ? "late" : st) }
+    ' "$LOG_FILE" 2>/dev/null || true)
+    if [ "$_dup" = "late" ]; then
+      phase_bracket_open PHASE="$PHASE" STEP="${STEP:-}" TICKET_ID="$TICKET_ID" \
+        DESCRIPTION="opened late by spawn_agent_post" LOG_FILE="$LOG_FILE" >/dev/null || true
+      [ -n "$_late_warned" ] ||
+        _spawn_unpaired_warn "$LOG_FILE" \
+          "spawn_agent_post ${_lu}/${_ll}: no spawn_agent_pre for this spawn — bracket opened late"
     fi
   fi
 
@@ -1282,39 +1435,15 @@ spawn_agent_post() {
     local _prog_file_post
     _prog_file_post="$(_worker_progress_file)" || _prog_file_post=""
     [ -z "$_prog_file_post" ] || : >"$_prog_file_post"
+  fi
 
-    # Reap background processes — wait for captured PIDs to prevent zombie accumulation.
-    # Handles stale PIDs (process already exited): wait on dead PID returns immediately
-    # with exit 127, which is acceptable (non-fatal, logged to stderr only in debug).
-    if [ -n "$PINGER_PID" ] || [ -n "$WATCHDOG_PID" ]; then
-      local _pid _waited=0
-      for _pid in "$PINGER_PID" "$WATCHDOG_PID"; do
-        [ -z "$_pid" ] && continue
-        # Guard: skip wait if process no longer exists, preventing
-        # "[1]+ Exit 127" noise from waiting on dead PIDs.
-        kill -0 "$_pid" 2>/dev/null || continue
-        wait "$_pid" 2>/dev/null &
-        local _wait_pid=$!
-        # 5-second timeout per PID
-        local _timeout=50
-        while [ "$_timeout" -gt 0 ] && kill -0 "$_wait_pid" 2>/dev/null; do
-          sleep 0.1
-          _timeout=$((_timeout - 1))
-        done
-        kill -0 "$_wait_pid" 2>/dev/null && kill "$_wait_pid" 2>/dev/null || true
-        _waited=1
-      done
-      # Suppress shell's "Terminated" messages for killed wait jobs
-      [ "$_waited" -eq 1 ] && wait 2>/dev/null || true
-    else
-      # Fallback: no PID capture available — wait for any child with 5-second total timeout
-      local _waited=0
-      while [ "$_waited" -lt 50 ]; do
-        wait -n 2>/dev/null && break || break
-        _waited=$((_waited + 1))
-        sleep 0.1
-      done
-    fi
+  # Stop this bracket's own pinger and watchdog now (GitHub #910). The stop
+  # files above only end them at their next wake-up, 60-90s away, which left
+  # them for spawn_sweep_orphans below (or the next pre's) to reap as
+  # "orphans" on every bracket. Ledger-gated: only helpers spawn_agent_pre
+  # recorded are signalled.
+  if [ -n "$_own_bracket" ]; then
+    _spawn_stop_own_helpers "$TICKET_ID" "$PINGER_PID" "$WATCHDOG_PID"
   fi
 
   # Sweep helpers left running by any earlier bracket for this ticket whose

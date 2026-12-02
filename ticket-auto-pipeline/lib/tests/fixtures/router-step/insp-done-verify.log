@@ -1,3 +1,4 @@
 TS|META|schema|info|1
 TS|VERIFY|phase-inspector-verify|waiting|Agent launched — Phase inspector for VERIFY
 TS|META|model|info|{"phase":"VERIFY","model":"unknown"}
+TS|VERIFY|phase-inspector-verify|done|Phase inspector completed for VERIFY

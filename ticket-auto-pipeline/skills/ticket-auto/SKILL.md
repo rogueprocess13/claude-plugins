@@ -121,7 +121,7 @@ exit <exit-code>
 
 ### Agent spawn template
 
-Every agent spawn follows this 3-step pattern:
+Every agent spawn runs all 3 steps. A `STEP=…` block below is step 1's arguments (`NEXT_PHASE`, `FAIL_ACTION`: step 3):
 
 1. **Pre-spawn** — `spawn_agent_pre` prints the `AGENT_PROMPT` and `AGENT_TYPE` lines. Look up `AGENT_TYPE` for the skill you are dispatching in the "Agent types" table above, and pass it explicitly — `spawn_agent_pre` cannot infer it from `SKILL` alone (the same skill can be dispatched at more than one step). Capture the output:
    ```bash
@@ -186,7 +186,7 @@ The script adds the cross-phase context (VERIFY reads IMPLEMENT's verifier resul
 ```
 STEP=phase-inspector-{p} PHASE={P} SKILL=/ticket-auto-pipeline:guidance-extractor
 AGENT_TYPE=ticket-auto-pipeline:guidance-extractor-agent
-EXTRA_FLAGS="--from-auto --mode extract"
+FLAGS="--from-auto --mode extract"
 DESCRIPTION="Phase inspector for {P}"
 INSTRUCTIONS="$(cat <INSPECTOR_INSTRUCTIONS_FILE>)"
 FAIL_ACTION=warn-continue
@@ -463,7 +463,6 @@ the agent's returned work before the router commits the phase as `done`.
 
 ```
 STEP=implement PHASE=IMPLEMENT SKILL=/ticket-auto-pipeline:ticket-implement FROM_STEP={IMPLEMENT_FROM}
-EXTRA_FLAGS="--from-auto --mode extract"
 DESCRIPTION="Implement the changes described in the artifact"
 INSTRUCTIONS="Use Serena for all code navigation. For openspec tickets: first read tasks.md in full, then proceed task by task. Pre-warm by reading all task descriptions before starting implementation."
 NEXT_PHASE=IMPLEMENT
@@ -558,7 +557,6 @@ fi
 
 ```
 STEP=verify PHASE=VERIFY SKILL=/ticket-auto-pipeline:ticket-verify FROM_STEP={VERIFY_FROM}
-EXTRA_FLAGS="--from-auto --mode extract"
 DESCRIPTION="Run Playwright UAT verification"
 INSTRUCTIONS="Follow the skill exactly. Use per-criterion checkpointing: after each criterion passes, write VERIFY|checkpoint|done|criterion-{N}-pass to LOG_FILE. On a resume, take the criteria already passed in THIS attempt from lib/verify-checkpoint.sh (see the skill's Checkpoint resume rule) — never from an earlier attempt. PHASE_RESULT_ATTEMPT=$(({VERIFY_ATTEMPTS} + 1)) — emit this verbatim as the ATTEMPT field of your phase result block."
 NEXT_PHASE=VERIFY

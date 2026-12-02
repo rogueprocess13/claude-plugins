@@ -55,25 +55,33 @@ _tap_pick_newest_version() {
 # Output: absolute file path on stdout, or nothing when no copy exists.
 # Returns: always 0, like the `find | sort | tail -1` it replaces — callers test
 # the output, and a non-zero status would abort a `var=$(...)` under set -e.
-tap_cache_find() {
-  local plugin="$1" rel="${2#/}" found p
-  local cache="${HOME}/.claude/plugins/cache"
+# Step 1 of tap_cache_find on its own: <relpath> inside the install
+# installed_plugins.json records for <plugin> (the newest, when it lists more
+# than one), or nothing. Never a cache scan — a caller that must not trust a
+# merely cached version (GitHub #915) uses this.
+# Usage: tap_installed_find <plugin> <relpath>
+tap_installed_find() {
+  local plugin="$1" rel="${2#/}" p
   local installed="${HOME}/.claude/plugins/installed_plugins.json"
+  [ -f "$installed" ] || return 0
+  sed -n 's/.*"installPath"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$installed" 2>/dev/null |
+    while IFS= read -r p; do
+      p="${p%/}"
+      case "$p" in */"${plugin}"/*) ;; *) continue ;; esac
+      if [ -f "${p}/${rel}" ]; then echo "${p}/${rel}"; fi
+    done | _tap_pick_newest_version "$plugin" || true
+  return 0
+}
+
+tap_cache_find() {
+  local plugin="$1" rel="${2#/}" found
+  local cache="${HOME}/.claude/plugins/cache"
 
   # 1. installed_plugins.json — the authoritative installed version(s).
-  if [ -f "$installed" ]; then
-    found=$(
-      sed -n 's/.*"installPath"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$installed" 2>/dev/null |
-        while IFS= read -r p; do
-          p="${p%/}"
-          case "$p" in */"${plugin}"/*) ;; *) continue ;; esac
-          if [ -f "${p}/${rel}" ]; then echo "${p}/${rel}"; fi
-        done | _tap_pick_newest_version "$plugin"
-    ) || true
-    if [ -n "$found" ]; then
-      echo "$found"
-      return 0
-    fi
+  found=$(tap_installed_find "$plugin" "$rel") || true
+  if [ -n "$found" ]; then
+    echo "$found"
+    return 0
   fi
 
   # 2. Version-aware cache scan.
