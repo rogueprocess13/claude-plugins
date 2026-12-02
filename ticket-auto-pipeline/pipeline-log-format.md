@@ -233,7 +233,9 @@ phase result.
 Gate-warn codes:
 - `RETURN_INCOMPLETE` — `- [ ]` boxes left in tasks.md or simple-fix.md's
   `## Completion Checklist` (`return-completeness-check.sh`). In enforce mode a `gate-stop`
-  triggering `IMPLEMENT_RETRY` (max 2).
+  triggering `IMPLEMENT_RETRY` (max 2). Its reason is `HUMAN_TASKS_PENDING` instead of
+  `UNCHECKED_BOXES` when every open box is a `- [ ] [human]` task (#919): a step an agent
+  may not run, still open until a person runs it and ticks the box.
 - `COMPLETION_CHECKLIST_MISSING` — simple-fix.md has no `## Completion Checklist`.
   Treated as `error` (exit 2); needs re-appraisal.
 - `AC_DRIFT_AT_GATE`/`_AT_VERIFY`/`AC_DRIFT_UNKNOWN` — tracker vs `context.md` ACs (`lib/ac-drift.sh`).

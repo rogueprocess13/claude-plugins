@@ -319,7 +319,7 @@ After state detection, enter the stateless dispatch loop. Re-run `detect-resume.
 | `STEP_1_5` | Spawn `ticket-reproduce` agent |
 | `STEP_2` | Spawn `ticket-appraise-exec` agent |
 | `STEP_2_2` | Independent plan review (`plan-review.sh`; see `references/plan-review.md`) |
-| `STEP_2_5` / `STEP_3` | Run `bash gate-check.sh --mode entry` |
+| `STEP_2_5` / `STEP_3` | Run `plan-commit.sh`, then `bash gate-check.sh --mode entry` |
 | `STEP_3_5` | Spawn `ticket-gate-reconcile` agent |
 | `STEP_4` | Spawn `ticket-implement` agent, run `return-completeness-check.sh` (openspec tickets only), then `outcome-label-check.sh` |
 | `STEP_4_5` | Verify retry sub-loop (see below) |
@@ -412,18 +412,17 @@ Moved to `references/plan-review.md`.
 
 ### STEP_2_5 — Gate Check (bash only, no agent)
 
-Run `gate-check.sh` in entry mode — deterministic bash, no Claude agent involved:
+Commit the plan (#912), then run `gate-check.sh` in entry mode:
 
 ```bash
+bash ~/.claude/skills/lib/plan-commit.sh "{TICKET_ID}" --log-file "{LOG_FILE}" || true
 _gate_sh="${HOME}/.claude/skills/lib/gate-check.sh"
 bash "$_gate_sh" "{TICKET_ID}" "{LOG_FILE}" "{HB_LOG_FILE}" --mode entry
 _gate_rc=$?
 
 if [ $_gate_rc -eq 0 ]; then
-  # Auto-approved — loop back to state detection
   hb-wrap.sh gate "phase-transition" "ok" "GATE → IMPLEMENT"
 elif [ $_gate_rc -eq 1 ]; then
-  # Held — fleet controller will detect, stop here
   echo "Gate held for {TICKET_ID}. Answer the Open Questions in Linear first (approving first re-holds it), then run in your own terminal, from the tickets root: bash ~/.claude/skills/ticket-approve/approve.sh {TICKET_ID}"
   bash ~/.claude/skills/lib/plog.sh --log-file "{LOG_FILE}" META gate-held info "held"
   bash ~/.claude/skills/lib/pipeline-finalize.sh "{TICKET_ID}" 0 "{LOG_FILE}" || true

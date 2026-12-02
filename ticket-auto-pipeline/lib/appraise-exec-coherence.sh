@@ -14,21 +14,15 @@
 # A mismatch writes
 #   META|gate-stop|fail|COMPLEXITY_ARTIFACT_MISMATCH — declared=<c> artifact=<a>
 # through plog.sh, where <a> is simple-fix, openspec, ambiguous or none (the
-# artifact actually found). On a complex match the change dir is committed to
-# the tickets repo (openspec-tracking-check.sh commit, issue #363) and
-# META|gate-warn|info|OPENSPEC_ARTIFACT_COMMIT — rc=<rc> dir=<dir> (warn on a
-# failed commit) is
-# written; a failed commit never halts. Under a tickets root that is not a git
-# repo (a supported layout, issue #763) nothing is committed and the line is
-# META|gate-warn|info|OPENSPEC_ARTIFACT_NOT_COMMITTED — ... instead.
+# artifact actually found). It commits nothing (GitHub #912): the EXEC agent
+# runs it and may not commit, so the plan's commit is the router's
+# (lib/plan-commit.sh, run before the entry gate).
 #
-# The coherence-check and artifact-persisted heartbeats (hb-wrap.sh gate) are
-# written here too.
+# The coherence-check heartbeat (hb-wrap.sh gate) is written here too.
 #
-# Prints COMPLEXITY=, ARTIFACT=, CHANGE_DIR= and, for a complex match,
-# COMMIT_RC= (after the commit subcommand's own OPENSPEC_COMMIT_STATUS line).
+# Prints COMPLEXITY=, ARTIFACT= and CHANGE_DIR=.
 # Exit codes:
-#   0  coherent (simple or complex; the commit result never changes this)
+#   0  coherent (simple or complex)
 #   1  mismatch: the gate-stop line is written; the skill stops non-zero
 #   2  usage
 #
@@ -90,29 +84,6 @@ aec_main() {
 
   bash "$_AEC_DIR/hb-wrap.sh" gate "coherence-check" "ok" "complexity-artifact match" \
     "{\"declared\":\"$complexity\",\"artifact\":\"$hb_art\"}" 2>/dev/null || true
-  [ "$complexity" = complex ] || return 0
-
-  local commit_rc=0 commit_out status
-  commit_out=$(bash "$_AEC_DIR/openspec-tracking-check.sh" commit "$change_dir" "$tid") || commit_rc=$?
-  [ -z "$commit_out" ] || echo "$commit_out"
-  echo "COMMIT_RC=$commit_rc"
-  local level=warn
-  [ "$commit_rc" -eq 0 ] && level=info
-  case "$commit_out" in
-  *OPENSPEC_COMMIT_STATUS=noop*) status=noop ;;
-  *OPENSPEC_COMMIT_STATUS=committed*) status=committed ;;
-  *OPENSPEC_COMMIT_STATUS=not-git*) status=not-git ;;
-  *) status=commit-failed ;;
-  esac
-  if [ "$status" = not-git ]; then
-    bash "$_AEC_DIR/plog.sh" META gate-warn info "OPENSPEC_ARTIFACT_NOT_COMMITTED — tickets root is not a git repo (supported layout) dir=$change_dir" || true
-  else
-    bash "$_AEC_DIR/plog.sh" META gate-warn "$level" "OPENSPEC_ARTIFACT_COMMIT — rc=$commit_rc dir=$change_dir" || true
-  fi
-  local hb_status=ok
-  [ "$commit_rc" -eq 0 ] || hb_status=warn
-  bash "$_AEC_DIR/hb-wrap.sh" gate "artifact-persisted" "$hb_status" "$status" \
-    "{\"dir\":\"$change_dir\",\"rc\":\"$commit_rc\"}" 2>/dev/null || true
   return 0
 }
 

@@ -135,7 +135,7 @@ Use as context:
 - Run `{BE_TEST_CMD}` in the affected repo and confirm all tests pass
 ```
 
-Insert this task after the main implementation tasks and before any commit/push tasks.
+Insert this task after the main implementation tasks and before any commit/push tasks. **Human-only steps (#919):** a step an agent may not run (a database reset or drop such as `make reset-…`, any destructive data command, production access) is never an agent task: write it as `- [ ] [human] <exact command and why>`, in tasks.md or simple-fix.md's Completion Checklist. The box still counts as open until a person ticks it.
 
 **After writing the artifact, immediately verify the file exists on disk before logging done:**
 ```bash
@@ -162,7 +162,7 @@ bash ~/.claude/skills/lib/appraise-exec-coherence.sh "{TICKET-ID}" "{TICKET_DIR}
 
 It reads `**Score:**` under `## Complexity` (`notes-parse.sh`), tests `simple-fix.md` and the openspec change dir (`ticket-dir.sh change-dir`, whole-ID match) on disk, and writes the coherence-check heartbeat. A mismatch is several matching change dirs, no score, `simple` with no `simple-fix.md`, or `complex` with no change dir `tasks.md`: it writes `META|gate-stop|fail|COMPLEXITY_ARTIFACT_MISMATCH — declared=… artifact=…` and exits 1. Then stop with non-zero exit so `ticket-auto` halts the pipeline.
 
-On a `complex` match it commits the change dir into the tickets repo (`openspec-tracking-check.sh commit`, issue #363: the plan of record must not depend on an operator's `git add`), force-adding past any blanket `openspec/` ignore and never touching a code repo. It logs `META|gate-warn|info|OPENSPEC_ARTIFACT_COMMIT — rc=… dir=…` (`warn` on a failed commit) and writes the artifact-persisted heartbeat. A failed commit never halts: `ticket-implement` Step 5.5 re-checks tracking. Exit 0 → proceed to Step 3.5.
+It commits nothing; do not commit the plan yourself: the router commits the change dir before the entry gate (`plan-commit.sh`, #912). Exit 0 → proceed to Step 3.5.
 
 ---
 
