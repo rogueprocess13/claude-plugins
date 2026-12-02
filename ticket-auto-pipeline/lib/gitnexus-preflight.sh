@@ -24,6 +24,8 @@
 #   source lib/gitnexus-preflight.sh
 #   gitnexus_verify_branch "$WORKTREE_PATH" "$INDEXED_LAST_COMMIT" "origin/$HEAD_REF"
 #   gitnexus_check_result_subset "$RETURNED_FILES" "$KNOWN_PR_FILES"
+#   gitnexus_pick_index "$REPO_DIR"                      # #905
+#   gitnexus_detect_target "$WORKTREE_PATH" "$INDEXED_PATH"  # #906
 
 # Default ceiling for how many commits the indexed clone may lag the branch
 # being asked about before its answer is treated as too stale to trust.
@@ -154,6 +156,76 @@ gitnexus_check_result_subset() {
   return 0
 }
 
+# gitnexus_pick_index <repo_dir>
+#
+# The GitNexus index to query for the repo checked out at <repo_dir> (#905):
+# the registry entry (GITNEXUS_REGISTRY, default ~/.gitnexus/registry.json)
+# with the same origin (owner/name) that is a pipeline-owned index under
+# */.ticket-auto/worktrees/gitnexus/* — kept at origin/<base> by
+# gitnexus-refresh.sh — else the entry for <repo_dir> itself, else the first
+# entry with that origin. Prints its path; pass it as `repo:` to the MCP
+# tools, which accept a path, so two entries sharing a name never collide.
+# Exit 0 found, 1 not indexed, 2 usage/unresolvable.
+gitnexus_pick_index() {
+  local repo_dir="$1" registry="${GITNEXUS_REGISTRY:-$HOME/.gitnexus/registry.json}"
+  local url slug top
+  if [ -z "$repo_dir" ] || [ ! -d "$repo_dir" ]; then
+    echo "unresolvable not-a-directory"
+    return 2
+  fi
+  [ -f "$registry" ] || return 1
+  url=$(git -C "$repo_dir" config --get remote.origin.url 2>/dev/null) || url=""
+  top=$(cd "$repo_dir" 2>/dev/null && pwd -P)
+  slug=$(_gitnexus_slug "$url")
+  jq -r --arg slug "$slug" --arg top "$top" '
+    def slug: (. // "") | rtrimstr("/") | rtrimstr(".git") | split(":") | last
+      | split("/") | if length >= 2 then (.[-2:] | join("/") | ascii_downcase) else "" end;
+    [(if type == "array" then . else (.repos // []) end)[]
+      | select((.path // "") != "")
+      | select(($slug != "" and (.remoteUrl | slug) == $slug) or .path == $top)] as $m
+    | ([$m[] | select(.path | test("/\\.ticket-auto/worktrees/gitnexus/[^/]+$"))]
+       + [$m[] | select(.path == $top)] + $m)
+    | first(.[]) // empty | .path' "$registry" 2>/dev/null | grep . || return 1
+}
+
+# _gitnexus_slug <url> — owner/name of a git remote URL, lower-cased.
+_gitnexus_slug() {
+  local u="${1%/}"
+  u="${u%.git}"
+  u="${u##*:}"
+  printf '%s\n' "$u" | awk -F/ 'NF>=2 {print tolower($(NF-1) "/" $NF)}'
+}
+
+# gitnexus_detect_target <worktree> <indexed_path>
+#
+# Whether `detect_changes` can see the branch checked out at <worktree>
+# (#906). detect_changes diffs the indexed clone's own working tree, so it
+# answers for a ticket worktree only when that worktree IS the indexed tree.
+# A ticket worktree is a separate checkout: comparing there returns the
+# indexed clone's (empty) diff, never the branch's.
+# Prints `run` (exit 0) or `skip worktree-not-indexed <indexed_path>` (exit 1;
+# log it as info and do not call detect_changes), or `unresolvable <reason>`
+# (exit 2).
+gitnexus_detect_target() {
+  local wt="$1" indexed="$2" a b
+  if [ -z "$wt" ] || [ -z "$indexed" ]; then
+    echo "unresolvable missing-argument"
+    return 2
+  fi
+  a=$(git -C "$wt" rev-parse --show-toplevel 2>/dev/null) || {
+    echo "unresolvable not-a-work-tree"
+    return 2
+  }
+  a=$(cd "$a" && pwd -P)
+  b=$(cd "$indexed" 2>/dev/null && pwd -P) || b=""
+  if [ -n "$b" ] && [ "$a" = "$b" ]; then
+    echo "run"
+    return 0
+  fi
+  echo "skip worktree-not-indexed ${indexed}"
+  return 1
+}
+
 # ── CLI entrypoint (standalone use / testing) ───────────────────────────────
 if [ "${BASH_SOURCE[0]}" = "${0}" ]; then
   case "${1:-}" in
@@ -165,8 +237,16 @@ if [ "${BASH_SOURCE[0]}" = "${0}" ]; then
     shift
     gitnexus_check_result_subset "$@"
     ;;
+  pick-index)
+    shift
+    gitnexus_pick_index "$@"
+    ;;
+  detect-target)
+    shift
+    gitnexus_detect_target "$@"
+    ;;
   *)
-    echo "Usage: gitnexus-preflight.sh {verify-branch <repo_dir> <indexed_commit> <expected_ref> [max_behind]|check-subset <returned_files> <known_files>}" >&2
+    echo "Usage: gitnexus-preflight.sh {verify-branch <repo_dir> <indexed_commit> <expected_ref> [max_behind]|check-subset <returned_files> <known_files>|pick-index <repo_dir>|detect-target <worktree> <indexed_path>}" >&2
     exit 2
     ;;
   esac

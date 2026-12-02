@@ -392,13 +392,13 @@ evidence that there is nothing to ship.
 
 For each affected repo:
 1. Commit with plain git, never a slash command: `git -C "$WORKTREE_PATH" add <paths>` for the files this ticket changed (never `add -A`), then `git -C "$WORKTREE_PATH" commit -m "<title>"` with a title from the template below.
-2. **Pre-push safety check — GitNexus `detect_changes`:** The worktree is a full git checkout — `detect_changes` operates on the branch, not the filesystem path.
-   - **Branch verification first (#359):** call `mcp__gitnexus__list_repos`, find the entry for this repo, and read its `lastCommit`. Then run:
+2. **Pre-push safety check — GitNexus `detect_changes`:** it diffs the *indexed clone's* working tree, never `$WORKTREE_PATH` (#906).
+   - **Target and branch check first (#359):** call `mcp__gitnexus__list_repos`, find the entry for this repo, and read its `path` and `lastCommit`. Then run:
      ```bash
      source "$HOME/.claude/skills/lib/gitnexus-preflight.sh"
-     gitnexus_verify_branch "$WORKTREE_PATH" "{lastCommit}" "HEAD"
+     gitnexus_detect_target "$WORKTREE_PATH" "{path}" && gitnexus_verify_branch "$WORKTREE_PATH" "{lastCommit}" "HEAD"
      ```
-     (Run from `$WORKTREE_PATH`, whose `HEAD` is the branch to push; `list_repos`' `commitsBehind` measures the indexed clone's checkout, not this branch.) `ok <n>` (exit 0) means verified — proceed to `detect_changes`. `wrong-branch`/`ahead <n>`/`stale <n>` (exit 1) or `unresolvable <reason>` (exit 2) mean unverified — skip `detect_changes`, log a warning, and proceed without it (never block the push on GitNexus).
+     `skip worktree-not-indexed …` (usual for a ticket worktree): no `detect_changes`; log `bash ~/.claude/skills/lib/plog.sh IMPLEMENT gitnexus-detect skip "index covers {path}, not the worktree"`, no warning. `ok <n>`: verified, proceed with `repo: "{path}"`. Anything else is unverified: skip `detect_changes`, log a warning, go on (never block the push on GitNexus).
    - Only once verified: call `mcp__gitnexus__detect_changes` with `scope: "compare"` and `base_ref: "$BASE_BRANCH"`.
    - **Sanity-check the result (#359):** compare the affected-file list against `git -C "$WORKTREE_PATH" diff --name-only "$BASE_BRANCH"...HEAD` (one path per line each) via `gitnexus_check_result_subset "$RETURNED_FILES" "$KNOWN_DIFF_FILES"`. A non-subset result (exit 1) means the structural diff named files outside this branch's actual changes — discard it, log a warning, and proceed without it.
    - If the result shows `risk_level: "high"` or `"critical"`, OR affected execution flows outside the ticket's stated scope: append a warning to the handoff output.

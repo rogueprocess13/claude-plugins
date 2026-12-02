@@ -241,7 +241,7 @@ _blast() {
   printf '%b' "$1" >"$tmpdir/notes.md"
   out=$(bash -c "source $LIB_DIR/notes-parse.sh; get_blast_radius_override '$tmpdir'" 2>/dev/null) || rc=$?
   rm -rf "$tmpdir"
-  BLAST_OVERRIDE="" BLAST_REASON="" BLAST_ADDITIVE_SKIP=""
+  BLAST_OVERRIDE="" BLAST_REASON="" BLAST_ADDITIVE_SKIP="" BLAST_VALUE_ONLY_SKIP=""
   eval "$out"
   return "$rc"
 }
@@ -290,6 +290,27 @@ test_blast_parenthesised_callers_are_one_flow() {
 test_blast_parenthesised_callers_still_count_real_flows() {
   _blast "${_BR_HDR}| \`a\` | LOW | 2 callers | 0 indirect | Login (form, api), Checkout | modifying |\n" || return 1
   [ "$BLAST_OVERRIDE" = "complex" ] && [ "$BLAST_REASON" = "2 execution flows" ]
+}
+
+# ── value-only token/constant changes (issue #923) ────────────────────────────
+# A changed CSS custom-property value, grep-counted across every page that
+# uses it, escalated tickets as if each user were a breaking caller.
+
+test_blast_value_only_scores_nothing() {
+  _blast "${_BR_HDR}| \`--color-primary\` | HIGH | 14 callers | 30 indirect | Home render, Checkout render | value-only |\n" || return 1
+  [ "$BLAST_OVERRIDE" = "none" ] && [ -z "$BLAST_REASON" ] && [ -z "$BLAST_ADDITIVE_SKIP" ] &&
+    [ "$BLAST_VALUE_ONLY_SKIP" = "--color-primary" ]
+}
+
+test_blast_value_only_leaves_other_rows_counted() {
+  _blast "${_BR_HDR}| \`--gap\` | LOW | 9 callers | 0 indirect | Login | value-only |\n| \`layout()\` | LOW | 3 callers | 0 indirect | Checkout | modifying |\n" || return 1
+  [ "$BLAST_OVERRIDE" = "complex" ] && [ "$BLAST_REASON" = "3 d=1 callers (layout())" ] &&
+    [ "$BLAST_VALUE_ONLY_SKIP" = "--gap" ]
+}
+
+test_blast_value_only_needs_exact_cell() {
+  _blast "${_BR_HDR}| \`--gap\` | LOW | 9 callers | 0 indirect | none | value-only, renamed |\n" || return 1
+  [ "$BLAST_OVERRIDE" = "complex" ] && [ -z "$BLAST_VALUE_ONLY_SKIP" ]
 }
 
 # ── test code is not production blast radius (issue #762) ─────────────────────
@@ -439,6 +460,9 @@ for fn in \
   test_ac_count_heading_section_still_works \
   test_ac_count_heading_boundary_still_stops_fallback \
   test_blast_additive_skips_caller_count \
+  test_blast_value_only_scores_nothing \
+  test_blast_value_only_leaves_other_rows_counted \
+  test_blast_value_only_needs_exact_cell \
   test_blast_modifying_caller_count_overrides \
   test_blast_legacy_table_without_edit_column_overrides \
   test_blast_additive_still_overrides_on_high_risk \
