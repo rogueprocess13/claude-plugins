@@ -349,6 +349,36 @@ for q in d.get('questions', []):
 # with the iteration-cap detail text a later round adds) resets bookkeeping
 # and notifies again; an identical repeat (e.g. `finalize_terminal` running
 # twice for one event on a reap retry) does not.
+_FLEET_GATE_STOP_RESUME='Resume with `fleet-dispatch.sh <EPIC> --resume` once the underlying condition is fixed.'
+
+# _fleet_gate_stop_next_step <tid> <gate_stop_code> [detail]
+#
+# What a person does next, by gate-stop code. A code whose release is a
+# person's own decision, recorded by a script in their terminal, names that
+# script first: a resume alone stops on the same gate again. Any other code
+# gets the generic resume line.
+#
+#   REGRESSION_RISK_UNACKNOWLEDGED — ticket-implement holds until a person
+#     runs lib/regression-ack.sh (README "Human Decisions"). For
+#     reason=record-failed the manifest write failed, so the file is fixed
+#     first. `tid` comes from fleetd's own registry, never the log text.
+_fleet_gate_stop_next_step() {
+  local tid="$1" code="$2" detail="${3:-}"
+  case "$code" in
+  REGRESSION_RISK_UNACKNOWLEDGED)
+    if [[ "$detail" == *"reason=record-failed"* ]]; then
+      printf '%s\n' "The regression risk could not be recorded in the ticket manifest: fix the manifest file first (permissions, disk)."
+    fi
+    printf '%s\n' "A person must acknowledge the regression risk before implementation can start. Review the \`## ⚠️ Regression Risk\` section of the ticket's notes.md, then in your own terminal, from the tickets root, run:" \
+      "\`bash ~/.claude/skills/lib/regression-ack.sh ${tid}\`" \
+      "and type back the risk id it asks for. Then resume with \`fleet-dispatch.sh <EPIC> --resume\`."
+    ;;
+  *)
+    printf '%s\n' "$_FLEET_GATE_STOP_RESUME"
+    ;;
+  esac
+}
+
 fleet_notify_gate_stop() {
   local tid="$1" state_dir="$2" gate_stop_code="$3" detail="${4:-}"
 
@@ -385,7 +415,7 @@ Detail: ${detail}"
   fi
   text="${text}
 
-Resume with \`fleet-dispatch.sh <EPIC> --resume\` once the underlying condition is fixed."
+$(_fleet_gate_stop_next_step "$tid" "$gate_stop_code" "$detail")"
 
   local out
   out=$(fleet_slack_post "$tid" "$state_dir" "$text" 2>&1)

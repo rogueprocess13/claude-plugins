@@ -503,6 +503,46 @@ test_gate_stop_empty_code_is_a_silent_no_op() {
   [ "$rc" -eq 0 ] && [ ! -f "$state_dir/TST-37-gate-stop-notify.json" ]
 }
 
+test_gate_stop_regression_risk_names_ack_script() {
+  local state_dir bindir capture
+  state_dir=$(_mktemp_test_dir)
+  bindir=$(_with_stub_path)
+  capture="$state_dir/.capture"
+  SLACK_BOT_TOKEN="xoxb-test" SLACK_CHANNEL="#alerts" FAKE_CURL_CAPTURE="$capture" \
+    PATH="$bindir:$PATH" fleet_notify_gate_stop "TST-38" "$state_dir" \
+    "REGRESSION_RISK_UNACKNOWLEDGED" "reason=unacknowledged; risk=abc123" >/dev/null 2>&1
+  # The acknowledgement comes first; the resume line alone would stop again.
+  grep -q "bash ~/.claude/skills/lib/regression-ack.sh TST-38" "$capture" &&
+    grep -q "own terminal" "$capture" &&
+    grep -q "acknowledge the regression risk" "$capture" &&
+    ! grep -q "fix the manifest file first" "$capture" &&
+    ! grep -q "once the underlying condition is fixed" "$capture"
+}
+
+test_gate_stop_regression_record_failed_says_fix_manifest() {
+  local state_dir bindir capture
+  state_dir=$(_mktemp_test_dir)
+  bindir=$(_with_stub_path)
+  capture="$state_dir/.capture"
+  SLACK_BOT_TOKEN="xoxb-test" SLACK_CHANNEL="#alerts" FAKE_CURL_CAPTURE="$capture" \
+    PATH="$bindir:$PATH" fleet_notify_gate_stop "TST-39" "$state_dir" \
+    "REGRESSION_RISK_UNACKNOWLEDGED" "reason=record-failed; risk=abc123" >/dev/null 2>&1
+  grep -q "fix the manifest file first" "$capture" &&
+    grep -q "regression-ack.sh TST-39" "$capture"
+}
+
+test_gate_stop_other_codes_keep_generic_resume() {
+  local state_dir bindir capture
+  state_dir=$(_mktemp_test_dir)
+  bindir=$(_with_stub_path)
+  capture="$state_dir/.capture"
+  SLACK_BOT_TOKEN="xoxb-test" SLACK_CHANNEL="#alerts" FAKE_CURL_CAPTURE="$capture" \
+    PATH="$bindir:$PATH" fleet_notify_gate_stop "TST-41" "$state_dir" \
+    "EXEC_NO_ARTIFACT" >/dev/null 2>&1
+  grep -q "once the underlying condition is fixed" "$capture" &&
+    ! grep -q "regression-ack" "$capture"
+}
+
 test_gate_held_sends_approval_prompt() {
   local state_dir bindir capture
   state_dir=$(_mktemp_test_dir)
@@ -890,6 +930,9 @@ for fn in \
   test_gate_stop_failed_send_is_retried_on_a_later_pass \
   test_gate_stop_no_slack_config_degrades_to_log_line_and_succeeds \
   test_gate_stop_empty_code_is_a_silent_no_op \
+  test_gate_stop_regression_risk_names_ack_script \
+  test_gate_stop_regression_record_failed_says_fix_manifest \
+  test_gate_stop_other_codes_keep_generic_resume \
   test_gate_held_sends_approval_prompt \
   test_gate_held_writes_sent_sidecar \
   test_gate_held_identical_repeat_sends_once \
