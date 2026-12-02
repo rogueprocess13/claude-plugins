@@ -61,6 +61,10 @@ done
 declare -f ticket_log_dir_or >/dev/null 2>&1 ||
   source "$(dirname "${BASH_SOURCE[0]}")/log-dir.sh" 2>/dev/null || true
 
+# log-route.sh — a ticket's lines go to its own log only (GitHub #904).
+declare -f log_route_for_ticket >/dev/null 2>&1 ||
+  source "$(dirname "${BASH_SOURCE[0]}")/log-route.sh" 2>/dev/null || true
+
 # The workspace handed to the fleet-config.sh constructors: the anchored
 # per-ticket state dir (state-root-anchor), else today's
 # ${FLEET_PIPELINE_LOG_DIR:-./logs}.
@@ -610,6 +614,7 @@ spawn_agent_pre() {
   fi
 
   SKILL=$(spawn_qualify_skill "$SKILL")
+  ! declare -f log_route_for_ticket >/dev/null 2>&1 || LOG_FILE=$(log_route_for_ticket "$TICKET_ID" "$LOG_FILE")
 
   # If FROM_STEP is set, append to FLAGS
   if [ -n "$FROM_STEP" ]; then
@@ -1227,6 +1232,7 @@ spawn_agent_post() {
     echo "spawn_agent_post: TICKET_ID and RESULT are required" >&2
     return 1
   fi
+  ! declare -f log_route_for_ticket >/dev/null 2>&1 || LOG_FILE=$(log_route_for_ticket "$TICKET_ID" "$LOG_FILE")
 
   # Pairing checks (GitHub #579). Warn only — nothing here blocks the terminal
   # write, so a duplicate post stays idempotent.

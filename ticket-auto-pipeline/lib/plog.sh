@@ -125,6 +125,12 @@ if [ -z "${LOG_FILE:-}" ]; then
   exit 0
 fi
 
+# GitHub #904: a line for one ticket never lands in another ticket's log
+# (lib/log-route.sh). Only judged when TICKET_ID is known.
+if [ -n "${TICKET_ID:-}" ] && source "$_PLOG_LIB_DIR/log-route.sh" 2>/dev/null; then
+  LOG_FILE=$(log_route_for_ticket "$TICKET_ID" "$LOG_FILE")
+fi
+
 if ! _plog "$LOG_FILE" "$1" "$2" "$3" "${4:-}" 2>/dev/null; then
   echo "plog.sh: could not append to $LOG_FILE" >&2
   exit 1

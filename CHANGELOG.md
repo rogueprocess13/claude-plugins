@@ -17,7 +17,7 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
-## 0.171.3 (2026-12-02) — MAINTENANCE: wiki warns name their findings, ADR gate one finding at a time
+## 0.172.1 (2026-12-02) — MAINTENANCE: wiki warns name their findings, ADR gate one finding at a time
 
 - **Actionable adr-check / wiki-verify warns (#909).** `lib/wiki-finalize.sh` captured both
   reports and then dropped them, so every warn read "see command output". Each warn now names
@@ -35,6 +35,33 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
   classified on its own and recorded with its own `adr-gate-parse.sh` call, never in a loop,
   function or with pre-filled verdicts, and says that a denied recording call is not retried
   in another form: it is logged and left for a person.
+
+## 0.172.0 (2026-12-02) — REPOS_ROOT resolved in fresh agent shells; one ticket per Claude Code session
+
+Also fleet-controller 0.64.2.
+
+- **#902** `flow.sh` and `detect-resume.sh` no longer depend on the caller's shell
+  having `REPOS_ROOT`. An agent's Bash call is a fresh shell, so the env sourced in
+  an earlier call is gone, and `flow.sh` refused with exit 13. New
+  `lib/repos-root-resolve.sh` fills it from the ticket env file (read, not sourced),
+  else `./CLAUDE.md` — the rule `ticket-create/create.sh` already used. `flow.sh`
+  logs one `META|flow-env|info|` line when it resolved the root itself. #818 rules
+  apply: the two sources must agree and be plain text, else exit 13
+  (`REPOS_ROOT_AMBIGUOUS`); an exported `REPOS_ROOT` is never changed.
+- `detect-resume.sh` reports `RESUME_STEP=REPOS_ROOT_UNRESOLVED` (and
+  `META|manifest|warn|REPOS_ROOT_UNRESOLVED`) instead of `GATE_STILL_HELD` when a
+  held ticket's manifest cannot be read for want of a root, so nobody is told to
+  run `approve.sh` again for nothing. The router stops on it; fleetd's
+  `adopt_position_via_detect_resume` raises `ResumeAdoptError` (fleet-controller
+  0.64.2).
+- **#904** Two tickets run in one Claude Code session wrote phase lines into each
+  other's pipeline logs. The manual router's preamble (`NEW_RUN=true`) now claims
+  the session for its ticket (`lib/session-single-flight.sh`) and refuses a second
+  ticket with exit 7 while the first ticket's run is unfinished (no `META|outcome`
+  after its last `META|run-id`). New `lib/log-route.sh`: `plog.sh`,
+  `spawn_agent_pre`/`spawn_agent_post` and `flow.sh` swap a log named for another
+  ticket for the ticket's own log when that log exists, with a
+  `META|log-misroute|warn|` line.
 
 ## 0.171.2 (2026-12-02) — VERIFY: honest served-check hint, plugin-provided Playwright named
 

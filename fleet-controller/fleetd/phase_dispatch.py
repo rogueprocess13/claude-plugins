@@ -1677,7 +1677,8 @@ def parse_detect_resume_block(text):
 GATE_HOLD_RESUME_STEPS = frozenset({'GATE_HELD', 'GATE_STILL_HELD'})
 
 # Terminal states `detect-resume.sh` can report that are not a step_id either.
-_NON_STEP_RESUME_STEPS = GATE_HOLD_RESUME_STEPS | {'SCHEMA_MISMATCH'}
+_NON_STEP_RESUME_STEPS = GATE_HOLD_RESUME_STEPS | {'SCHEMA_MISMATCH',
+                                                  'REPOS_ROOT_UNRESOLVED'}
 
 
 def adopt_position_via_detect_resume(tid, project_dir=None, script=None,
@@ -1737,6 +1738,14 @@ def adopt_position_via_detect_resume(tid, project_dir=None, script=None,
             f'detect-resume.sh reported SCHEMA_MISMATCH for {tid} '
             f'(log version {fields.get("SCHEMA_LOG_VERSION")}, expected '
             f'{fields.get("SCHEMA_EXPECTED")})'
+        )
+    if step == 'REPOS_ROOT_UNRESOLVED':
+        # GitHub #902: the manifest could not be read, so whether a held
+        # ticket was approved is unknown. Not a step to dispatch, and not a
+        # hold to park either; a configuration fault to report.
+        raise ResumeAdoptError(
+            f'detect-resume.sh reported REPOS_ROOT_UNRESOLVED for {tid}: '
+            'REPOS_ROOT unset and not resolvable from the env file or CLAUDE.md'
         )
     return step, fields
 
