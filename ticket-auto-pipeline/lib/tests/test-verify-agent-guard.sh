@@ -220,6 +220,66 @@ test_preflight_plugin_server_does_not_count() {
 _run "(c) verify-preflight.sh only accepts a server keyed exactly 'playwright'" \
   test_preflight_plugin_server_does_not_count
 
+# #913: a playwright server that only an enabled plugin provides is found and
+# named, but is still a fail: its tools are mcp__plugin_<name>_playwright__*,
+# which the verify agent is not granted.
+_vp_plugin_home() { # home proj enabled(true|false) [manifest]
+  local home="$1" proj="$2" on="$3" pdir="$1/.claude/plugins/cache/mkt/playwright/1.0.0"
+  mkdir -p "$pdir/.claude-plugin" "$proj"
+  echo '{"name":"playwright"}' >"$pdir/.claude-plugin/plugin.json"
+  if [ "${4:-}" = manifest ]; then
+    echo '{"name":"playwright","mcpServers":"./servers.json"}' >"$pdir/.claude-plugin/plugin.json"
+    echo '{"mcpServers":{"playwright":{"command":"npx"}}}' >"$pdir/servers.json"
+  else
+    echo '{"playwright":{"command":"npx","args":["@playwright/mcp@latest"]}}' >"$pdir/.mcp.json"
+  fi
+  printf '{"version":2,"plugins":{"playwright@mkt":[{"scope":"user","installPath":"%s"}]}}' "$pdir" \
+    >"$home/.claude/plugins/installed_plugins.json"
+  printf '{"enabledPlugins":{"playwright@mkt":%s}}' "$on" >"$home/.claude/settings.json"
+  echo '{"mcpServers":{"linear-server":{}}}' >"$home/.claude.json"
+}
+
+test_preflight_plugin_only_server_named() {
+  local home="$_tmp/h6" proj="$_tmp/p6" log="$_tmp/l6.log"
+  _vp_plugin_home "$home" "$proj" true
+  HOME="$home" bash "$PREFLIGHT" "$log" "$proj" >/dev/null
+  [ "$(wc -l <"$log")" -eq 1 ] || return 1
+  grep -qF '|META|preflight|fail|VERIFY_PREFLIGHT_FAILED — the only MCP server named' "$log" || return 1
+  grep -qF 'plugin playwright@mkt' "$log" && grep -qF 'mcp__plugin_playwright_playwright__*' "$log"
+}
+_run "(c) verify-preflight.sh names a plugin-only playwright server and still fails (#913)" \
+  test_preflight_plugin_only_server_named
+
+test_preflight_plugin_manifest_path_found() {
+  local home="$_tmp/h7" proj="$_tmp/p7" log="$_tmp/l7.log"
+  _vp_plugin_home "$home" "$proj" true manifest
+  HOME="$home" bash "$PREFLIGHT" "$log" "$proj" >/dev/null
+  grep -qF 'plugin playwright@mkt' "$log"
+}
+_run "(c) verify-preflight.sh reads a plugin manifest's mcpServers path (#913)" \
+  test_preflight_plugin_manifest_path_found
+
+test_preflight_disabled_plugin_ignored() {
+  local home="$_tmp/h8" proj="$_tmp/p8" log="$_tmp/l8.log"
+  _vp_plugin_home "$home" "$proj" true
+  # The project's local settings disable it: the later scope wins.
+  mkdir -p "$proj/.claude"
+  echo '{"enabledPlugins":{"playwright@mkt":false}}' >"$proj/.claude/settings.local.json"
+  HOME="$home" bash "$PREFLIGHT" "$log" "$proj" >/dev/null
+  grep -qF "no MCP server named 'playwright'" "$log" && ! grep -qF 'plugin playwright@mkt' "$log"
+}
+_run "(c) verify-preflight.sh ignores a disabled plugin (#913)" test_preflight_disabled_plugin_ignored
+
+test_preflight_real_server_beats_plugin() {
+  local home="$_tmp/h9" proj="$_tmp/p9" log="$_tmp/l9.log"
+  _vp_plugin_home "$home" "$proj" true
+  echo '{"mcpServers":{"playwright":{"command":"npx"}}}' >"$home/.claude.json"
+  HOME="$home" bash "$PREFLIGHT" "$log" "$proj" >/dev/null
+  grep -qF '|META|preflight|done|' "$log"
+}
+_run "(c) verify-preflight.sh: a server named playwright passes even with the plugin enabled" \
+  test_preflight_real_server_beats_plugin
+
 echo ""
 echo "=== Results: $((PASS + FAIL)) tests, $PASS passed, $FAIL failed ==="
 [ "$FAIL" -eq 0 ]
