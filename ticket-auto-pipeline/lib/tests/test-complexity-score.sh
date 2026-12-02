@@ -202,6 +202,17 @@ test_blast_additive_skip_records_line_only() {
     [ "$(grep -c '^\*\*blast-radius:\*\* additive — caller-count override skipped (can() (23 callers))$' "$TMP/notes.md")" -eq 1 ]
 }
 
+# #923: a value-only token change scores blast radius 0 and says so once.
+test_blast_value_only_records_line_only() {
+  _scored multi-service '| `--color-primary` | HIGH | 14 callers | 3 indirect | Home, Checkout | value-only |\n' || return 1
+  local out
+  out=$(bash "$CS" blast "$TMP") && bash "$CS" blast "$TMP" >/dev/null || return 1
+  grep -qx 'BLAST_OVERRIDE=none' <<<"$out" && [ "$(_get)" = simple ] &&
+    [ "$(_line 'Weighted score')" = "2 (threshold 3)" ] &&
+    ! grep -q 'blast-radius:3' "$TMP/notes.md" &&
+    [ "$(grep -c '^\*\*blast-radius:\*\* value-only — not counted, value change with unchanged name and consumers (--color-primary)$' "$TMP/notes.md")" -eq 1 ]
+}
+
 test_blast_section_absent_is_noop() {
   _setup_notes
   bash "$CS" write "$TMP" --axes none --reason r >/dev/null || return 1

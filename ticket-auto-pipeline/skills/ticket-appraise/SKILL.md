@@ -277,14 +277,14 @@ bash ~/.claude/skills/lib/plog.sh APPRAISE critique done "{BLOCKED|WARNINGS|CLEA
 
 bash ~/.claude/skills/lib/plog.sh APPRAISE blast-radius start "Running impact analysis"
 
-Derive target symbols from the ticket title, description, and labels. Extract at minimum: the primary component/module name, any mentioned API endpoints, and any class or file names referenced in the ticket. Use these as targets for `impact()`.
+Targets for `impact()` (from title, description, labels): at least the primary component/module, any API endpoints, and any class or file names named.
 
 Call `mcp__gitnexus__impact` for each target symbol:
+- `repo`: the path `bash ~/.claude/skills/lib/gitnexus-preflight.sh pick-index {repo-dir}` prints (#905); none → use the fallback below
 - `target`: the symbol name (function, class, file, or component)
-- `direction`: `"upstream"` (what depends on this)
-- `maxDepth`: 3
+- `direction`: `"upstream"` (what depends on this), `maxDepth`: 3
 
-If the symbol is ambiguous (multiple candidates), pick the highest-relevance result and record all candidates.
+An ambiguous symbol: pick the highest-relevance candidate, record all.
 
 **Record results in notes.md** under a `## Blast Radius` section:
 
@@ -293,28 +293,28 @@ If the symbol is ambiguous (multiple candidates), pick the highest-relevance res
 
 | Target | Risk | d=1 (WILL BREAK) | d=2 (LIKELY AFFECTED) | Affected Flows | Edit |
 |--------|------|-------------------|------------------------|----------------|------|
-| `{symbol}` | LOW/MEDIUM/HIGH/CRITICAL | {count} callers ({caller files}) | {count} indirect | {comma-separated flow names, or none} | additive/modifying |
+| `{symbol}` | LOW/MEDIUM/HIGH/CRITICAL | {count} callers ({caller files}) | {count} indirect | {comma-separated flow names, or none} | additive/value-only/modifying |
 
-**Analysis:** {one sentence summarizing what the blast radius means for this ticket}
+**Analysis:** {one sentence: what the blast radius means for this ticket}
 ```
 
-**Edit column:** record `additive` only when the planned edit to that target is purely additive — new union members, new `case`/`switch` arms placed before an unchanged `default`, new optional parameters, or new exports — so that no existing caller's inputs or outputs can change. Anything else (changed signature, changed return value, changed branch an existing input already reaches, removed member, reordered arms) is `modifying`. When unsure, write `modifying`.
+**Edit column:** `additive` only when the planned edit is purely additive — new union members, new `case`/`switch` arms before an unchanged `default`, new optional parameters or exports — so no existing caller's inputs or outputs can change. `value-only` (#923): only a token's or constant's value changes (e.g. a CSS custom property); name, type and consumers stay, and the plan edits no consumer. Anything else (changed signature or return value, changed branch an existing input reaches, removed member, reordered arms) is `modifying`. When unsure, write `modifying`.
 
-**Re-evaluate complexity:** bash applies the thresholds and writes the result; do not re-judge it or edit `## Complexity` by hand. Run:
+**Re-evaluate complexity:** bash applies the thresholds and writes the result; never re-judge it or edit `## Complexity` by hand:
 
 ```bash
 bash ~/.claude/skills/lib/complexity-score.sh blast '{ticket-dir}'
 ```
 
-It reads the table through `get_blast_radius_override` (thresholds in its header, `lib/notes-parse.sh`). `BLAST_OVERRIDE=complex` **is** the Step 2.5 **Blast radius** axis (weight 3): the script adds `blast-radius:3` and 3 to the weighted score (a fast-path `n/a` counts as 0), escalates a `simple` Score and appends `BLAST_REASON`, once. A non-empty `BLAST_ADDITIVE_SKIP` (additive edits, caller-count trigger only) adds a `**blast-radius:** additive` line. This applies on the fast path too. Its `COMPLEXITY=` line is the classification from here on.
+It reads the table through `get_blast_radius_override` (thresholds in its header, `lib/notes-parse.sh`). `BLAST_OVERRIDE=complex` **is** the Step 2.5 **Blast radius** axis (weight 3): the script adds `blast-radius:3` and 3 to the weighted score (a fast-path `n/a` counts as 0), escalates a `simple` Score and appends `BLAST_REASON`, once. `BLAST_ADDITIVE_SKIP` (caller-count trigger only) and `BLAST_VALUE_ONLY_SKIP` (no trigger) each add a `**blast-radius:**` line. This applies on the fast path too. Its `COMPLEXITY=` line is the classification from here on.
 
-**Non-blocking fallback:** If the `mcp__gitnexus__impact` tool is unavailable or returns an error, log a warning and proceed:
+**Fallback:** if `mcp__gitnexus__impact` is unavailable or errors, log a warning and go on:
 
 ```bash
 bash ~/.claude/skills/lib/plog.sh APPRAISE blast-radius warn "GitNexus unavailable — falling back to manual tracing"
 ```
 
-Do NOT block the pipeline on GitNexus availability. If blast radius data is unavailable, the Blast radius axis does not fire and the complexity classification from Step 2.5 stands.
+Never block on GitNexus. Without blast radius data the axis does not fire; the Step 2.5 class stands.
 
 bash ~/.claude/skills/lib/plog.sh APPRAISE blast-radius done "Risk: {highest-risk}, d=1: {max-d1-callers}"
 
