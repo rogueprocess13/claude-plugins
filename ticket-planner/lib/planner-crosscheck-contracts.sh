@@ -135,7 +135,7 @@ _planner_crosscheck_contracts_is_generic_word() {
 # Directories excluded from the repo-definition search — same convention as
 # planner-crosscheck-citations.sh's PLANNER_CROSSCHECK_EXCLUDE_DIRS, .grill
 # (grill-me's answers quote the brief) included.
-PLANNER_CROSSCHECK_CONTRACTS_EXCLUDE_DIRS=("node_modules" ".venv" ".git" ".ticket-auto" ".claude" ".grill" "ledgerly" "tickets")
+PLANNER_CROSSCHECK_CONTRACTS_EXCLUDE_DIRS=("node_modules" ".venv" ".git" ".ticket-auto" ".claude" ".grill" "tickets")
 
 # True if <symbol> already resolves to a real definition somewhere under
 # <repos_root> — i.e. it's an existing structure this initiative's specs are

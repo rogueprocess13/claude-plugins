@@ -17,6 +17,21 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## ticket-planner 0.87.0 (2026-12-02) — Crosscheck no longer skips the `ledgerly` repo
+
+- `lib/planner-crosscheck-bypass.sh` and `lib/planner-crosscheck-contracts.sh` drop
+  `ledgerly` from their exclude-dir lists. It was a band-aid for a live checkout on
+  another branch (#217); the citations check dropped the same entry long ago. With it,
+  the bypass sweep never saw a second writer inside that app and the contracts check
+  never found its existing definitions, so Crosscheck was blind to the one repo it
+  checks. This is the prerequisite for the M6 brownfield benchmark, which uses a copy
+  of that app.
+- Both sweeps still read the live checkout under `REPOS_ROOT`, not the pinned
+  `repo-ref` worktree the citations check uses; a checkout on another branch can still
+  cause a stale finding there.
+- Tests: a second writer and an existing definition inside `ledgerly/` are found, and
+  neither exclude list names an application repo (both fail against 0.86.0).
+
 ## ticket-planner 0.86.0 (2026-12-02) — The decisions report names a parameter's Open Gap
 
 - Design D8 of planner-open-gap-overlap. For an initiative with both the
