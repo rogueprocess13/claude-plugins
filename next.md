@@ -2123,7 +2123,7 @@ per criterion, ≤ 12 total); PASS/FAIL stays on the acceptance criteria, extra 
 
 After the live checks: archive both changes (`openspec/changes/<name>/handoff.md` has the details).
 
-## Step 21 — Delivery-first programme: prove grill → planner → ticket-auto delivers working software — v2 AGREED 2026-11-18; M0–M4 DONE (M4 closed 2026-11-28: planner halted on both runs); halt findings labelled (5 partial); next: gate sees blockers → M5 + M7 offline → M6 → M8 if needed
+## Step 21 — Delivery-first programme: prove grill → planner → ticket-auto delivers working software — v2 AGREED 2026-11-18; M0–M4 DONE (M4 closed 2026-11-28: planner halted on both runs); halt findings labelled (5 partial); M5a/M5b/M5c + M7 S1–S3 code MERGED 2026-12-01 (all flags off), M8 not needed; next: evidence runs E1–E3 (below M5) → flip decisions → M6
 
 Supersedes the Steps 16/19 rehearsal streak loop once agreed (iter 16 halted on F94; the
 iteration-17 investigation replaced run 17). Architecture, contracts, models, strategies:
@@ -2365,7 +2365,9 @@ X0 review).
     - **M5c** Open-Gap overlap rule (new Open Gaps parser over `intent.md`; no grill-me change).
       Openspec change `planner-open-gap-overlap` (local); flag `PLANNER_OPEN_GAP_OVERLAP`.
       Status 2026-12-01: code merged (PRs #879, #881, #886, #888) and docs (slice D); flag default
-      off. Open: evidence runs C-E (2 real runs with the flag on, after the M5b baseline), flip bar Q1.
+      off. Design D8 (the decisions report labels overlap rows `open gap: <dimension>`) built
+      2026-12-02 in PR #896. Open: evidence runs C-E (2 real runs with the flag on, after the M5b
+      baseline), flip bar Q1.
     - **Deferred:** grill-me status column and question mix; `accept-proposed` (replying with the
       `Suggested:` text already accepts).
   - Problem: guesses become tested facts, different on each run (R4).
@@ -2388,6 +2390,44 @@ X0 review).
     status; P-decision failures in the next block ≤ X1.
   - Rollback: flag off.
 
+- [ ] **Remaining evidence runs for M5a, M5b, M5c and M7 (added 2026-12-02; all code merged, every flag still off)**
+  - Every run is a **real** planner run on a real brief, not a stand-in, and none touches an app repo
+    without asking first. Each needs a sealed grill-me intent; E2 needs an intent whose `## Open Gaps`
+    section is not empty. Record each run's numbers in this item, under its block.
+  - **E1 — M5b baseline + M5a (2 runs).** `PLANNER_CONSENSUS_QUESTION_STOP=true`,
+    `PLANNER_DECISIONS_SECTION=true`, `PLANNER_OPEN_GAP_OVERLAP` **off**, `PLANNER_INITIATIVE_REVIEW=off`.
+    - M5b (decisions-report D9.3), per run: counts per status, share of criteria with a unit literal
+      that a status row covers, semantic findings that quote the Decisions section (and whether right),
+      Refinement result vs the previous run.
+    - M5a (consensus-questions-stop D8.2), per run: questions raised, share with a stated default,
+      `keep` share, changed answers and how long applying them took, owner round trips, Crosscheck
+      findings before and after.
+  - **E2 — M5c (2 runs), M5a runs 3–4.** As E1 but `PLANNER_OPEN_GAP_OVERLAP=true`. Log `param-*`
+    (M5c) and `oq-*` (M5a) questions separately.
+    - M5c (open-gap-overlap tasks 5.2), per run: rows flagged, rows held back by the cap of 5, a
+      person's false-positive judgement per flagged row, questions in the Specify round, and whether
+      any flagged row's answer differed from the plan's value. The decisions report now shows these
+      rows as `open gap: <dimension>` (#896).
+  - **E3 — M7 shadow (2 runs, initiative-review task 2.10).** After E1 and E2, with
+    `PLANNER_INITIATIVE_REVIEW=shadow` and the other flags set by the flip decisions below. Label
+    each A and B finding true/false; compare precision and per-run counts with offline round 2 (the
+    B ≥ 6/8 hit rate is not measurable live). Watch A row splits the brief-line dedupe does not
+    absorb: that is the only signal that would bring M8 back.
+  - **Flip decisions (the user's, each its own PR with the features.json default):**
+    - M5a, D8.3 bar: over ≥ 3 real runs, ≤ 3 questions per run, ≥ 80 % with a stated plan default,
+      no question asked twice, no changed answer left unapplied past Crosscheck.
+    - M5b, D9.4 bar: over ≥ 2 real runs, no Refinement or draft-readiness halt caused by the section,
+      every criterion literal a Parameters row covers has a status in its body, and
+      `NEEDS_HUMAN_DECISION` raised from an `assumed`/`defaulted` bullet at most once.
+    - M5c, Q1 bar (proposed): over 2 runs every flagged row judged by a person, ≤ 1 in 4 judged a
+      false positive, ≤ 8 parameter questions in any run.
+    - M7: promote A and/or B (`PLANNER_INITIATIVE_REVIEW_PROMOTE`, tasks 3.1–3.5, not built) only on
+      the E3 numbers; then one more block of 2 runs before retiring Crosscheck X8–X11.
+  - **Offline, any time:** M7 task 1.9, a second reader (a person or a context-withheld agent)
+    re-labels the false / new-true / debatable adjudications in `m7-offline/RESULTS.md`.
+  - **Then M6.** Its prerequisite still stands: remove the hard-coded `ledgerly` exclusion from
+    `planner-crosscheck-contracts.sh` and `planner-crosscheck-bypass.sh` first.
+
 - [ ] **M6 — Brownfield benchmark** (experiment; Q5 decided before M2)
   - Problem: every finding comes from one greenfield brief.
   - Change: a frozen copy of one of the user's apps (or a mutated public app); brief that extends it;
@@ -2404,8 +2444,14 @@ X0 review).
     show no P-xticket failures and the offline bar fails.
   - Dependencies: M3; M4 data. Regression risk: a new LLM false-finding source (hence offline + shadow).
   - Rollback: flag off.
+  - Status 2026-12-01: offline round 2 passed (`m7-offline/RESULTS.md`). B is ready for shadow: it met
+    the bar in every run (8, 7, 6 of 8), with 0 false findings of 33. A is ready for shadow in the
+    matrix form: core losses 4/4 in both runs, precision 0.98, stability 0.74. M8 is not needed. S1–S3
+    are merged (PRs #883, #884, #891) behind `PLANNER_INITIATIVE_REVIEW=off|shadow`. Open: the second
+    reader (task 1.9), shadow block E3 and promotion (tasks 3.x), all listed under the evidence-runs
+    item above.
 
-- [ ] **M8 — Plan model step 2: sealed REQ ids + bash-derived plan.json** (only if M7-A needs ids or is unstable)
+- [ ] **M8 — Plan model step 2: sealed REQ ids + bash-derived plan.json** (only if M7-A needs ids or is unstable) — **not needed (2026-12-01, M7 offline round 2); revisit only if E3 shows unstable row splits**
   - Change: a profile-gated `## Requirements` section inside the seal (quote spans verified at seal);
     planner grill-me version floor + absent-section fallback; `plan.json` derived by bash from the
     Markdown (single writer; AC id ledger); optional `Covers: REQ-n` tokens; validators read plan.json.
