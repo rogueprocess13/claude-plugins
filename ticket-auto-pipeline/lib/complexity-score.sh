@@ -27,9 +27,10 @@
 # blast: Step 2.8 write-back. Runs get_blast_radius_override; on `complex`
 #   adds blast-radius:3 and 3 to the weighted score (`n/a` counts as 0),
 #   escalates a simple Score and appends the reason. A BLAST_ADDITIVE_SKIP adds
-#   the `**blast-radius:** additive` line. Idempotent. No `## Blast Radius`
+#   the `**blast-radius:** additive` line, a BLAST_VALUE_ONLY_SKIP (#923) the
+#   `**blast-radius:** value-only` line. Idempotent. No `## Blast Radius`
 #   section, or BLAST_OVERRIDE=none with no skip, leaves the file untouched.
-#   Prints the parser's three lines plus COMPLEXITY= and WEIGHTED=.
+#   Prints the parser's four lines plus COMPLEXITY= and WEIGHTED=.
 # summary: the one formatter of the score for a pipeline-log message (issue
 #   #769). Reads the `## Complexity` block and prints one line, no pipe:
 #     sweep: complex, score 3 (threshold 3, blast radius not yet applied), axes: reversibility:3 (auth-modify)
@@ -135,12 +136,13 @@ write)
 blast)
   [ $# -eq 0 ] || _cs_usage
   [ -f "$notes" ] || _cs_die 12 "notes.md not found: $notes"
-  BLAST_OVERRIDE=none BLAST_REASON="" BLAST_ADDITIVE_SKIP=""
+  BLAST_OVERRIDE=none BLAST_REASON="" BLAST_ADDITIVE_SKIP="" BLAST_VALUE_ONLY_SKIP=""
   rc=0
   out=$(bash -c 'source "$1/notes-parse.sh"; get_blast_radius_override "$2"' _ "$_CS_DIR" "$td") || rc=$?
   [ "$rc" -eq 0 ] || [ "$rc" -eq 2 ] || _cs_die "$rc" "get_blast_radius_override failed"
   [ "$rc" -ne 0 ] || eval "$out"
-  printf 'BLAST_OVERRIDE=%s\nBLAST_REASON=%q\nBLAST_ADDITIVE_SKIP=%q\n' "$BLAST_OVERRIDE" "$BLAST_REASON" "$BLAST_ADDITIVE_SKIP"
+  printf 'BLAST_OVERRIDE=%s\nBLAST_REASON=%q\nBLAST_ADDITIVE_SKIP=%q\nBLAST_VALUE_ONLY_SKIP=%q\n' \
+    "$BLAST_OVERRIDE" "$BLAST_REASON" "$BLAST_ADDITIVE_SKIP" "$BLAST_VALUE_ONLY_SKIP"
   section=$(awk '/^## Complexity[ \t\r]*$/ && !s { s = 1; next } s && /^## / { exit } s' "$notes")
   score=$(_cs_field "$section" Score)
   weighted=$(_cs_field "$section" 'Weighted score')
@@ -160,6 +162,10 @@ blast)
   fi
   if [ -n "$BLAST_ADDITIVE_SKIP" ] && ! grep -q '^\*\*blast-radius:\*\* additive' <<<"$extras"; then
     extras="${extras:+$extras$'\n'}**blast-radius:** additive — caller-count override skipped ($BLAST_ADDITIVE_SKIP)"
+    changed=1
+  fi
+  if [ -n "$BLAST_VALUE_ONLY_SKIP" ] && ! grep -q '^\*\*blast-radius:\*\* value-only' <<<"$extras"; then
+    extras="${extras:+$extras$'\n'}**blast-radius:** value-only — not counted, value change with unchanged name and consumers ($BLAST_VALUE_ONLY_SKIP)"
     changed=1
   fi
   if [ "$changed" = 1 ]; then
