@@ -108,6 +108,22 @@ plugin):
 
 `/ticket-env-check` warns when the project's `env-start.sh` does not mention `VERIFY_REPO_PATH`.
 
+## Playwright MCP setup (browser mode)
+
+The verify agent drives the browser through `mcp__playwright__*` tools. They exist only when an MCP server named exactly `playwright` is loaded in the agent's session. A server that shows "Connected" in `claude mcp list` has only completed the MCP handshake. It can still fail every browser call: with no `--browser` it launches the Chrome channel at `/opt/google/chrome` (often not installed), and an unpinned `@playwright/mcp@latest` moves to a new release that expects a browser build you do not have.
+
+The pipeline ships one pinned definition, `ticket-auto-pipeline/mcp/playwright.json` (`@playwright/mcp` at an exact version, `--headless --isolated --browser chromium`). That file is the only place the version is written. Set up a host once:
+
+1. Install the browser the pin launches (safe to run again):
+   `bash ~/.claude/skills/lib/playwright-setup.sh install`
+2. For interactive `/ticket-auto` sessions, add the same server at user scope. This prints the exact command:
+   `bash ~/.claude/skills/lib/playwright-setup.sh add-command`
+3. Check that a browser really starts: `bash ~/.claude/skills/lib/playwright-setup.sh check` prints `OK` or `FAIL <reason>`. `/ticket-env-check` runs the same probe (`PLAYWRIGHT_LAUNCH` rows).
+
+**fleetd workers do not see user-scope servers.** They run with `--setting-sources project,local`, so a server in `~/.claude.json` is not loaded. fleetd therefore passes the pinned file with `--mcp-config` to whole-ticket and VERIFY workers (`FLEET_WORKER_PLAYWRIGHT_MCP`, on by default). Precedence: if the tickets root's `.mcp.json` (or an ancestor's) already defines `playwright`, fleetd passes nothing and that project definition is used. This is deliberate, because `--mcp-config` would otherwise silently replace it. A project definition must then be correct on its own; the `PLAYWRIGHT_LAUNCH` row tests it.
+
+`lib/verify-preflight.sh` (router STEP_4_5) fails when no `playwright` server is in the session's reach, including a user-scope-only server inside an isolated fleetd worker. It adds a `WARN:` to its `done` line when the server has no `--browser` and no Chrome is installed, or is not pinned to an exact version.
+
 ## Related skills
 
 - [`/ticket-implement`](ticket-implement.md) -- produces the fix being verified; consumes REMEDIATION_BRIEF on failure

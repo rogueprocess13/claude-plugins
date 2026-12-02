@@ -153,7 +153,7 @@ The pipeline requires three MCP servers configured in `~/.claude.json` (or `.cla
     },
     "playwright": {
       "command": "npx",
-      "args": ["-y", "@anthropic/mcp-server-playwright"]
+      "args": ["-y", "@playwright/mcp@<pinned version>", "--headless", "--isolated", "--browser", "chromium"]
     },
     "github": {
       "command": "npx",
@@ -173,6 +173,16 @@ The pipeline requires three MCP servers configured in `~/.claude.json` (or `.cla
 | `github` | PR management, code review, and CI checks |
 
 Restart Claude Code after adding MCP servers.
+
+**Playwright: use the pipeline's pinned definition.** Do not write the `playwright` entry by hand. The pipeline ships `mcp/playwright.json` (an exact `@playwright/mcp` version, `--headless --isolated --browser chromium`), the one place the version is pinned. A server with no `--browser` launches Chrome from `/opt/google/chrome`, and `@playwright/mcp@latest` moves past the browser build you installed: both show "Connected" and still fail every browser call. Set up once per host:
+
+```bash
+bash ~/.claude/skills/lib/playwright-setup.sh install      # the browser the pin launches (idempotent)
+bash ~/.claude/skills/lib/playwright-setup.sh add-command  # prints the `claude mcp add -s user playwright ...` line
+bash ~/.claude/skills/lib/playwright-setup.sh check        # starts the server and a browser: OK or FAIL <reason>
+```
+
+fleetd workers run with `--setting-sources project,local` and do **not** load user-scope servers, so fleetd passes the pinned file itself with `--mcp-config` (`FLEET_WORKER_PLAYWRIGHT_MCP`, default on). If the tickets root's `.mcp.json` defines `playwright`, fleetd passes nothing and that definition wins. See [docs/skills/ticket-verify.md](docs/skills/ticket-verify.md#playwright-mcp-setup-browser-mode).
 
 ## Slash Commands
 
@@ -528,7 +538,7 @@ Each gate-stop emits a `|META|gate-stop|fail|<CODE>` line into the pipeline log.
 - **`LINEAR_API_KEY` missing**: Add to `~/.claude/settings.local.json` under `env`. Generate from Linear → Settings → API.
 - **`GITHUB_PERSONAL_ACCESS_TOKEN` missing**: Add to same `env` block. Generate from GitHub → Settings → Developer settings → Personal access tokens. Needs `repo` and `pull_requests` scopes.
 - **CLAUDE.md fields missing**: Add `REPOS_ROOT`, `LOCAL_URL`, `UAT_URL` to your project's `CLAUDE.md`. These are project-specific, not global.
-- **Run-readiness rows (`VERIFY_ENV_START`, `PLAYWRIGHT_MCP`, `PLAYWRIGHT_BROWSER`, `GITNEXUS_INDEX`, `PRESCAN_DOCS`)**: warnings, never a FAIL. Each note says which tickets need the item and gives the command to run. The check starts, installs, indexes and scans nothing, and it cannot see whether an MCP server is connected in the agent session; the row says so. The browser revision is checked only for an exactly pinned `npx @playwright/mcp@X.Y.Z` that is already in the npx cache.
+- **Run-readiness rows (`VERIFY_ENV_START`, `PLAYWRIGHT_MCP`, `PLAYWRIGHT_BROWSER`, `PLAYWRIGHT_LAUNCH`, `PLAYWRIGHT_LAUNCH_FLEETD`, `GITNEXUS_INDEX`, `PRESCAN_DOCS`)**: warnings, never a FAIL. Each note says which tickets need the item and gives the command to run. The check installs, indexes and scans nothing, and it cannot see whether an MCP server is connected in the agent session; the row says so. The two `PLAYWRIGHT_LAUNCH` rows are the exception that starts something: only with `READINESS_PLAYWRIGHT_LAUNCH=true` (which `/ticket-env-check` sets) they start the `playwright` server a session here loads, and the one fleetd workers load, launch the browser and navigate once (`playwright-setup.sh probe`). The second row is left out when both are the same server. The browser revision is checked only for an exactly pinned `npx @playwright/mcp@X.Y.Z` that is already in the npx cache.
 - **`approve.sh` or `reject.sh` fails with exit 3**: `REPOS_ROOT` could not be resolved, disagrees with `./CLAUDE.md`, or names a root with no manifest for the ticket. `approve.sh`, `reject.sh` and `regression-ack.sh` read it from the environment, else the ticket's env file, else `./CLAUDE.md`: run them from the tickets root. When `./CLAUDE.md` declares a `REPOS_ROOT`, all three refuse a different one from the environment and print both, because a root left exported from another project would record the decision there. Unset it (`unset REPOS_ROOT`) or set it to this project's root. The prompt shows `Recording in: <manifest path>` before you type the id.
 
 ### State machine drift
@@ -550,7 +560,7 @@ bash "$(find ~/.claude/plugins/cache/willard-pro-claude-plugins/ticket-auto-pipe
 
 - **"Linear API key not configured"**: The `linear-server` MCP config uses `${LINEAR_API_KEY}` — this must be set in the same `~/.claude.json` file under `env` for each server, OR be available in the shell environment. Restart Claude Code after changes.
 - **"GitHub token not configured"**: Same pattern — `github` MCP server needs `GITHUB_PERSONAL_ACCESS_TOKEN` in its env block.
-- **Playwright fails to launch**: Ensure `npx` is available. Install with `npm install -g npx` if missing.
+- **Playwright fails to launch**: Run `bash ~/.claude/skills/lib/playwright-setup.sh check`. `Chromium distribution 'chrome' is not found` means the server has no `--browser`; `Browser "..." is not installed` means the browser build for that `@playwright/mcp` version is missing. Use the pinned definition and run `playwright-setup.sh install` (see "Required MCP Servers"). `npx` must be on `PATH`.
 
 ### Gate-stop codes
 

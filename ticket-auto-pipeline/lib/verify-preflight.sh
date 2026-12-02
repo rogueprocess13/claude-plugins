@@ -16,6 +16,7 @@
 # validates; it never uses a Linear MCP server.
 #
 # Config sources searched (first hit wins):
+#   $FLEET_PLAYWRIGHT_MCP_CONFIG                (fleetd passed it with --mcp-config)
 #   <project_dir>/.mcp.json                     (project scope)
 #   <git toplevel of project_dir>/.mcp.json     (project scope, from a subdir)
 #   $HOME/.claude.json  .projects[<dir>].mcpServers  (local scope)
@@ -31,6 +32,12 @@
 # project's .claude/settings.json and .claude/settings.local.json (later wins,
 # false disables), each resolved through ~/.claude/plugins/installed_plugins.json.
 #
+# A fleetd worker exports FLEET_WORKER_SETTING_SOURCES. Without "user" in it
+# (the default, `project,local`), a server found only at user scope
+# (~/.claude.json user, ~/.claude/settings.json) is not loaded: that is a fail.
+# A `done` line carries `— WARN: …` for two config-only reasons the server will
+# fail every browser call although it connects (verify_preflight_static_warnings).
+#
 # Usage:
 #   bash verify-preflight.sh <LOG_FILE> [project_dir]
 #     Appends exactly one META|preflight line to LOG_FILE and prints it.
@@ -45,6 +52,8 @@
 #     provides a server keyed `playwright`; exits 1 if none does.
 
 # _vp_has_server <json_file> <jq_path_to_mcpServers>
+_VP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
 _vp_has_server() {
   local file="$1" path="$2"
   [ -f "$file" ] || return 1
@@ -63,6 +72,13 @@ verify_preflight_playwright_server() {
 
 verify_preflight_playwright_source() {
   local dir="${1:-$PWD}" top="" d
+  # fleetd passed its own definition with --mcp-config (and exported the path):
+  # that server is the one this worker session has.
+  if [ -n "${FLEET_PLAYWRIGHT_MCP_CONFIG:-}" ] &&
+    _vp_has_server "$FLEET_PLAYWRIGHT_MCP_CONFIG" '.mcpServers'; then
+    echo "$FLEET_PLAYWRIGHT_MCP_CONFIG (fleetd --mcp-config)"
+    return 0
+  fi
   top=$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null || true)
   for d in "$dir" "$top"; do
     [ -n "$d" ] || continue
@@ -148,21 +164,77 @@ verify_preflight_playwright_plugin() {
   return 1
 }
 
+# _vp_fix_hint — the one setup recipe, built from the pipeline's pinned
+# definition (lib/playwright-setup.sh), so no hint repeats or drifts the pin.
+_vp_fix_hint() {
+  local add=""
+  if [ -f "$_VP_DIR/playwright-setup.sh" ]; then
+    add=$(bash "$_VP_DIR/playwright-setup.sh" add-command 2>/dev/null) || add=""
+  fi
+  [ -n "$add" ] || add="claude mcp add -s user playwright -- npx -y @playwright/mcp@<X.Y.Z> --headless --isolated --browser chromium"
+  printf '%s' "$add"
+}
+
+# verify_preflight_static_warnings <server_json> — config-only reasons a
+# server that connects will still fail every browser call (follow-up to #913).
+# Prints one line, or nothing:
+#   - no --browser / --executable-path / --config / PLAYWRIGHT_MCP_BROWSER, so
+#     @playwright/mcp launches the Chrome channel, and no Chrome is installed
+#     at its default path (VERIFY_PREFLIGHT_CHROME_PATHS replaces the list)
+#   - not pinned to an exact @playwright/mcp@X.Y.Z (bare or @latest): a new
+#     release expects a newer browser build than the one installed
+verify_preflight_static_warnings() {
+  local s="$1" out="" remote named pkg p found=""
+  jq -e 'objects' <<<"$s" >/dev/null 2>&1 || return 0
+  remote=$(jq -r 'if (.url // "") != "" or ((.type // "stdio") | test("^(http|sse)$"))
+      or ((.args // []) | map(strings) | any(test("^--(cdp-endpoint|extension)(=|$)")))
+    then "yes" else "no" end' <<<"$s" 2>/dev/null)
+  [ "$remote" = yes ] && return 0
+  named=$(jq -r 'if ((.args // []) | map(strings) | any(test("^--(browser|executable-path|config)(=|$)")))
+      or ((.env.PLAYWRIGHT_MCP_BROWSER // "") != "") then "yes" else "no" end' <<<"$s" 2>/dev/null)
+  if [ "$named" = no ]; then
+    local IFS=:
+    for p in ${VERIFY_PREFLIGHT_CHROME_PATHS-/opt/google/chrome/chrome:/Applications/Google Chrome.app}; do
+      [ -n "$p" ] && [ -e "$p" ] && found="$p" && break
+    done
+    unset IFS
+    [ -n "$found" ] ||
+      out="the server has no --browser, so it launches the Chrome channel, and no Chrome is installed at its default path: every browser call fails (add --browser chromium and install it)"
+  fi
+  pkg=$(jq -r '[(.command // "")] + (.args // []) | map(strings) | map(select(test("@playwright/mcp(@|$)"))) | first // empty' <<<"$s" 2>/dev/null)
+  if [ -n "$pkg" ] && ! [[ "$pkg" =~ @playwright/mcp@[0-9]+\.[0-9]+\.[0-9]+ ]]; then
+    out="${out:+$out; }$pkg is not pinned: a new release expects a newer browser build than the installed one and verify fails 'Browser is not installed' (pin an exact version)"
+  fi
+  [ -z "$out" ] || printf '%s\n' "$out"
+}
+
 verify_preflight_main() {
-  local log_file="${1:-}" dir="${2:-$PWD}" ts src line plugin pname
+  local log_file="${1:-}" dir="${2:-$PWD}" ts src line plugin pname server warns isolated=no
   ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  # fleetd exports the --setting-sources it started this worker with; without
+  # "user" there, a user-scope MCP server is not in the session.
+  if [ -n "${FLEET_WORKER_SETTING_SOURCES:-}" ]; then
+    case ",${FLEET_WORKER_SETTING_SOURCES}," in *,user,*) ;; *) isolated=yes ;; esac
+  fi
   if ! command -v jq >/dev/null 2>&1; then
     line="${ts}|META|preflight|skip|jq not installed — Playwright MCP config not checked"
-  elif src=$(verify_preflight_playwright_source "$dir"); then
+  elif src=$(verify_preflight_playwright_source "$dir") && [ "$isolated" = yes ] &&
+    case "$src" in *"(user)" | */.claude/settings.json) true ;; *) false ;; esac then
+    line="${ts}|META|preflight|fail|VERIFY_PREFLIGHT_FAILED — the only MCP server named 'playwright' is at user scope (${src}), which this fleetd worker does not load (--setting-sources ${FLEET_WORKER_SETTING_SOURCES}), so its mcp__playwright__* tools will not exist. Leave FLEET_WORKER_PLAYWRIGHT_MCP on so fleetd passes the pipeline's pinned server, or define 'playwright' in the tickets root .mcp.json"
+  elif [ -n "$src" ]; then
     line="${ts}|META|preflight|done|playwright MCP server configured in ${src} (config check only; reachability is tested by the verify agent)"
+    server=$(verify_preflight_playwright_server "$dir" 2>/dev/null) || server=""
+    warns=$(verify_preflight_static_warnings "$server")
+    [ -z "$warns" ] || line="${line} — WARN: ${warns}"
   elif plugin=$(verify_preflight_playwright_plugin "$dir"); then
     # Only a plugin provides it: its tools are mcp__plugin_<name>_playwright__*,
     # which the verify agent's allowlist does not grant (#913).
     pname="${plugin%% *}"
-    line="${ts}|META|preflight|fail|VERIFY_PREFLIGHT_FAILED — the only MCP server named 'playwright' comes from plugin ${pname} (${plugin#* }); a plugin server's tools are named mcp__plugin_${pname%%@*}_playwright__*, which the verify agent is not granted, so its mcp__playwright__* tools will not exist. Add a server named 'playwright' at user or project scope, e.g. claude mcp add -s user playwright -- npx -y @playwright/mcp@latest"
+    line="${ts}|META|preflight|fail|VERIFY_PREFLIGHT_FAILED — the only MCP server named 'playwright' comes from plugin ${pname} (${plugin#* }); a plugin server's tools are named mcp__plugin_${pname%%@*}_playwright__*, which the verify agent is not granted, so its mcp__playwright__* tools will not exist. Add a server named 'playwright' at user or project scope, e.g. $(_vp_fix_hint)"
   else
-    line="${ts}|META|preflight|fail|VERIFY_PREFLIGHT_FAILED — no MCP server named 'playwright' in .mcp.json, ~/.claude.json, ~/.claude/settings.json or an enabled plugin; the verify agent's mcp__playwright__* tools will not exist"
+    line="${ts}|META|preflight|fail|VERIFY_PREFLIGHT_FAILED — no MCP server named 'playwright' in .mcp.json, ~/.claude.json, ~/.claude/settings.json or an enabled plugin; the verify agent's mcp__playwright__* tools will not exist. Add one, e.g. $(_vp_fix_hint)"
   fi
+  line="${line//$'\n'/ }"
   [ -n "$log_file" ] && echo "$line" >>"$log_file"
   echo "$line"
   return 0

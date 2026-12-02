@@ -19,12 +19,12 @@ No arguments. Run from the project directory containing `CLAUDE.md`.
 
 ### Step 1 — Run the check
 
-Write `env-check.sh` output to a temp file (avoids bash stdout truncation). Tries the installed plugin version first (`installed_plugins.json`, then the newest cached version by version order), falling back to the synced `~/.claude/skills/lib/` path.
+Write `env-check.sh` output to a temp file (stdout truncates). Uses the installed plugin version, else the synced `~/.claude/skills/lib/` copy. `READINESS_PLAYWRIGHT_LAUNCH=true` adds a real browser-launch probe (`PLAYWRIGHT_LAUNCH` rows).
 
 ```bash
 OUT=$(mktemp) # private 0600 file, never a fixed /tmp name
 ENV_CHECK=""
-# Installed (else newest cached) version by version order (#468) via tap_cache_find.
+# Installed, else newest cached, version (#468).
 if [ -f ~/.claude/skills/lib/plugin-cache.sh ]; then
   source ~/.claude/skills/lib/plugin-cache.sh
   ENV_CHECK=$(tap_cache_find ticket-auto-pipeline lib/env-check.sh)
@@ -33,7 +33,7 @@ if [ -z "$ENV_CHECK" ] && [ -f ~/.claude/skills/lib/env-check.sh ]; then
   ENV_CHECK=~/.claude/skills/lib/env-check.sh
 fi
 if [ -n "$ENV_CHECK" ]; then
-  bash "$ENV_CHECK" --summary-file "$OUT" || true
+  READINESS_PLAYWRIGHT_LAUNCH=true bash "$ENV_CHECK" --summary-file "$OUT" || true
 else
   echo "env-check.sh not found — reinstall the plugin"
 fi
