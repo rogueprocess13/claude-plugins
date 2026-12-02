@@ -375,6 +375,25 @@ _verify_git_common_dir() {
   (cd "$d" 2>/dev/null && pwd -P) || true
 }
 
+# The rc 4 diagnostic (#911). The REPOS_ROOT hint appears only when REPOS_ROOT
+# is really unset; otherwise it says no verify worktree was made for the ticket
+# and names the checkout(s) serving <port> (branch, commit, dirty), so the
+# operator can see at once whether that is the ticket's code.
+_verify_no_worktree_msg() {
+  local ticket_id="$1" root="$2" port="$3" why served
+  if [ -z "${REPOS_ROOT:-}" ]; then
+    why="REPOS_ROOT is unset in this shell, so $root is relative to $PWD"
+  else
+    why="none was created (the worktrees step did not run, or no repo has the ticket branch), so the stack was started from another checkout"
+  fi
+  served=$(verify_served_report "$port" 2>/dev/null | sed "s/^:$port //" | paste -sd ';' - | sed 's/;/; /g')
+  case "$served" in
+  '' | 'no listening process visible') served="no listening process visible on :$port" ;;
+  *) served="serving :$port: $served" ;;
+  esac
+  echo "verify-worktree: no verify worktree for $ticket_id under $root — $why; served checkout not compared, $served"
+}
+
 # verify_served_worktree_check <TICKET_ID> <port>
 # Answers, after env-start.sh, "is the server on <port> serving THIS ticket's
 # code?" — which an up/down health check (env-status.sh) cannot. For each pid
@@ -389,11 +408,12 @@ _verify_git_common_dir() {
 #          cwd, cwd outside any git checkout (e.g. a container port), or the
 #          served repo is not one this ticket touches
 #   rc 4 — nothing to compare against: no verify worktree exists for this
-#          ticket under $REPOS_ROOT/.verify-worktrees. After Step 1.6a4 this
-#          almost always means REPOS_ROOT is unset or wrong in the calling
-#          shell, which also means env-start.sh got no VERIFY_REPO_PATH_*
-#          exports. Kept apart from rc 3 so the caller can say so loudly
-#          instead of logging a quiet skip.
+#          ticket under $REPOS_ROOT/.verify-worktrees: REPOS_ROOT unset or
+#          wrong in the calling shell, or no worktree was made (no repo had
+#          the ticket branch, or the stack was started outside Step 1.6). The
+#          diagnostic names which, and the checkout serving <port> (#911).
+#          Kept apart from rc 3 so the caller can say so loudly instead of
+#          logging a quiet skip.
 verify_served_worktree_check() {
   local ticket_id="$1" port="$2"
   if [ -z "$ticket_id" ] || [ -z "$port" ]; then
@@ -411,7 +431,7 @@ verify_served_worktree_check() {
     exp_sha+=("$(git -C "$wt" rev-parse HEAD 2>/dev/null || true)")
   done
   if [ "${#exp_top[@]}" -eq 0 ]; then
-    echo "verify-worktree: no verify worktrees for $ticket_id under $root — nothing to compare :$port against (is REPOS_ROOT set in this shell?)" >&2
+    _verify_no_worktree_msg "$ticket_id" "$root" "$port" >&2
     return 4
   fi
 

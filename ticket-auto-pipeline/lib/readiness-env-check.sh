@@ -110,7 +110,15 @@ _rdy_playwright() {
     _rdy_row PLAYWRIGHT_BROWSER info "" "PATH" "jq not installed — not checked"
     return 0
   fi
-  if ! src=$(verify_preflight_playwright_source "$dir" 2>/dev/null); then
+  local plugin=""
+  if ! src=$(verify_preflight_playwright_source "$dir" 2>/dev/null) &&
+    plugin=$(verify_preflight_playwright_plugin "$dir" 2>/dev/null); then
+    _rdy_row PLAYWRIGHT_MCP warn "" "${plugin#* }" \
+      "only plugin ${plugin%% *} provides a 'playwright' server; its tools are mcp__plugin_*_playwright__*, which the verify agent is not granted. Add a server named 'playwright', e.g. claude mcp add -s user playwright -- npx -y @playwright/mcp@latest"
+    _rdy_row PLAYWRIGHT_BROWSER info "" "${plugin#* }" "not checked: no playwright MCP server configured outside a plugin"
+    return 0
+  fi
+  if [ -z "$src" ]; then
     _rdy_row PLAYWRIGHT_MCP warn "" ".mcp.json" \
       "no MCP server named 'playwright' in .mcp.json, ~/.claude.json or ~/.claude/settings.json: browser-mode verify has no mcp__playwright__* tools (build-only and live-backend tickets do not need it). Add one, e.g. claude mcp add playwright -- npx -y @playwright/mcp@latest"
     _rdy_row PLAYWRIGHT_BROWSER info "" ".mcp.json" "not checked: no playwright MCP server configured"
