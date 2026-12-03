@@ -13,9 +13,9 @@ source ~/.claude/skills/lib/ticket-env.sh {TICKET-ID}
 bash ~/.claude/skills/lib/design-ref.sh init "{ticket-dir}"
 ```
 
-It prints `DESIGN_COMPARE_DIR=` (`{ticket-dir}/artifacts/design-compare`), one `DESIGN_COPY=` per design file it copied there, one `DESIGN_FILE_MISSING=` per design file it could not find (paths are relative to the project's `DESIGN_ROOT`), and `DESIGN_CHECKLIST=`. The checklist has one row per region of the ticket's table, numbered from 1, with its decision: `match`, `deviate` or `defer`.
+It prints `DESIGN_COMPARE_DIR=` (`{ticket-dir}/artifacts/design-compare`), one `DESIGN_COPY=` per design file it copied there, one `DESIGN_FILE_MISSING=` per design file it could not find (paths are relative to the project's `DESIGN_ROOT`), one `DESIGN_FILE_REFUSED=` per path it would not read (outside `DESIGN_ROOT`, or not an image, HTML or PDF file), and `DESIGN_CHECKLIST=`. The checklist has one row per region of the ticket's table, numbered from 1, with its decision: `match`, `deviate` or `defer`.
 
-If every design file is missing, mark no region. Write `Design compare: no design file found (<paths>)` under `### Evidence`, and go on to Step 5. PR review then shows the `match` regions as not checked.
+Never open a refused path yourself. If every design file is missing or refused, mark no region. Write `Design compare: no design file found (<paths>)` under `### Evidence`, and go on to Step 5. PR review then shows the `match` regions as not checked.
 
 ## 2. Two screenshots per changed screen
 

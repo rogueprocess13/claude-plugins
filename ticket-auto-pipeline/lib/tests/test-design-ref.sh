@@ -166,6 +166,41 @@ rc=0
 bash "$DREF" init "$(_body absent2 "")" >/dev/null || rc=$?
 assert_eq "init with no design: exit 1" "$rc" 1
 
+echo "=== init refuses paths outside DESIGN_ROOT ==="
+printf 'SECRET' >"$WORK/secret.png"
+printf 'KEY' >"$WORK/repos/design/notes.txt"
+ln -sf "$WORK/secret.png" "$WORK/repos/design/wireframes/link.png"
+EVIL='## Design reference
+
+**Design:** `'"$WORK"'/secret.png`, `../../secret.png`, `screens/../../../secret.png`, `../notes.txt`, `link.png`, `~/x.png`
+
+| Region | Decision |
+| ------ | -------- |
+| Header | match |'
+ed=$(_body evil "$EVIL")
+out=$(REPOS_ROOT="$WORK/repos" bash "$DREF" init "$ed")
+edc="$ed/artifacts/design-compare"
+assert_has "absolute path refused" "$out" "DESIGN_FILE_REFUSED=$WORK/secret.png (absolute path)"
+assert_has "dot-dot refused" "$out" "DESIGN_FILE_REFUSED=../../secret.png ('..' in the path)"
+assert_has "inner dot-dot refused" "$out" "DESIGN_FILE_REFUSED=screens/../../../secret.png ('..' in the path)"
+assert_has "home path refused" "$out" "DESIGN_FILE_REFUSED=~/x.png (absolute path)"
+assert_has "symlink out of root refused" "$out" "DESIGN_FILE_REFUSED=link.png (resolves outside DESIGN_ROOT)"
+assert_eq "nothing copied" "$(find "$edc" -type f -name 'design-*' | wc -l)" 0
+EXT='## Design reference
+
+**Design:** `notes.txt`
+
+| Region | Decision |
+| ------ | -------- |
+| Header | match |'
+printf 'KEY' >"$WORK/repos/design/wireframes/notes.txt"
+ed=$(_body evil3 "$EXT")
+out=$(REPOS_ROOT="$WORK/repos" bash "$DREF" init "$ed")
+assert_has "non-design extension refused" "$out" "DESIGN_FILE_REFUSED=notes.txt (not a design file"
+ed=$(_body noroot "$GOOD")
+out=$(REPOS_ROOT="$WORK/norepo" bash "$DREF" init "$ed")
+assert_has "no DESIGN_ROOT: nothing read" "$out" "DESIGN_FILE_REFUSED=screens/checkout.png (DESIGN_ROOT is not set"
+
 echo "=== review ==="
 rc=0
 out=$(bash "$DREF" review "$d" --from 5) || rc=$?

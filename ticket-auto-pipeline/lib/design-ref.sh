@@ -15,7 +15,11 @@
 #   | Scan section | deviate: one column, the device has no camera |
 #   | Promo banner | defer: a plain text notice shows in its place |
 #
-# Paths are relative to DESIGN_ROOT (absolute paths are taken as they are).
+# Paths are relative to DESIGN_ROOT. The body is tracker text anyone can edit,
+# so `init` copies a design file only when DESIGN_ROOT is set, the path is
+# relative with no `..` part, it resolves (symlinks followed) to a regular file
+# inside DESIGN_ROOT, and its extension is one of DESIGN_REF_EXTS. Anything else
+# is reported DESIGN_FILE_REFUSED and never read.
 # Each region is `match`, `deviate: <reason>` or `defer: <what shows in its
 # place>`. A UI ticket with no design says so: `**Design:** none — <reason>`.
 #
@@ -34,9 +38,10 @@
 #       Creates <ticket-dir>/artifacts/design-compare/, copies each design
 #       file into it (design-<name>) and writes checklist.tsv with one row per
 #       region and an empty result. An existing checklist is kept (resume).
-#       Prints DESIGN_COMPARE_DIR=, DESIGN_COPY=<file> per copied file and
-#       DESIGN_FILE_MISSING=<path> per file not found. Exit 0; 1 when the
-#       body has no design files.
+#       Prints DESIGN_COMPARE_DIR=, DESIGN_COPY=<file> per copied file,
+#       DESIGN_FILE_MISSING=<path> per file not found under DESIGN_ROOT and
+#       DESIGN_FILE_REFUSED=<path> (<reason>) per path that is not allowed
+#       (see above). Exit 0; 1 when the body has no design files.
 #   design-ref.sh mark <ticket-dir> <n> <present|missing|deviate|defer> [note]
 #       Records the result for region <n>. Exit 2 on a bad result or row.
 #   design-ref.sh review <ticket-dir> [--from N] [--body F]
@@ -53,6 +58,7 @@
 # regex intervals (mawk).
 
 _DREF_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+DESIGN_REF_EXTS="png jpg jpeg gif webp svg html htm pdf"
 declare -f claude_md_field >/dev/null 2>&1 ||
   source "$_DREF_LIB_DIR/claude-md-field.sh"
 
@@ -203,6 +209,32 @@ _dref_args() { # sets DREF_DIR DREF_BODY DREF_FROM DREF_REST from "$@"
 
 _dref_checklist() { printf '%s/artifacts/design-compare/checklist.tsv' "$1"; }
 
+# _dref_refuse <path> <resolved-root> — why the path may not be read, or
+# nothing when it may (it must still resolve inside the root).
+_dref_refuse() {
+  local f="$1" root="$2" ext
+  [ -n "$root" ] || {
+    echo "DESIGN_ROOT is not set or not a directory"
+    return 0
+  }
+  case "$f" in
+  /* | ~*) echo "absolute path" && return 0 ;;
+  ..* | */..* | *'/../'* | *'/..') echo "'..' in the path" && return 0 ;;
+  esac
+  case "/$f/" in */../*)
+    echo "'..' in the path"
+    return 0
+    ;;
+  esac
+  ext=$(tr '[:upper:]' '[:lower:]' <<<"${f##*.}")
+  case " $DESIGN_REF_EXTS " in *" $ext "*) ;; *)
+    echo "not a design file (allowed: $DESIGN_REF_EXTS)"
+    return 0
+    ;;
+  esac
+  return 0
+}
+
 design_ref_init() {
   local dir="$1" body="$2" root out f src base
   design_ref_parse "$body"
@@ -211,14 +243,28 @@ design_ref_init() {
   mkdir -p "$out" || return 1
   echo "DESIGN_COMPARE_DIR=$out"
   root=$(design_ref_root) || root=""
+  [ -z "$root" ] || root=$(realpath -e -- "$root" 2>/dev/null) || root=""
   while IFS= read -r f; do
     [ -n "$f" ] || continue
-    case "$f" in
-    /*) src="$f" ;;
-    *) src="${root:+$root/}$f" ;;
+    why=$(_dref_refuse "$f" "$root")
+    if [ -n "$why" ]; then
+      echo "DESIGN_FILE_REFUSED=$f ($why)"
+      continue
+    fi
+    src=$(realpath -e -- "$root/$f" 2>/dev/null) || src=""
+    if [ -z "$src" ]; then
+      echo "DESIGN_FILE_MISSING=$f"
+      continue
+    fi
+    case "$src" in
+    "$root"/*) ;;
+    *)
+      echo "DESIGN_FILE_REFUSED=$f (resolves outside DESIGN_ROOT)"
+      continue
+      ;;
     esac
     base="design-$(basename "$f")"
-    if [ -f "$src" ] && cp "$src" "$out/$base" 2>/dev/null; then
+    if [ -f "$src" ] && cp -- "$src" "$out/$base" 2>/dev/null; then
       echo "DESIGN_COPY=$out/$base"
     else
       echo "DESIGN_FILE_MISSING=$f"
