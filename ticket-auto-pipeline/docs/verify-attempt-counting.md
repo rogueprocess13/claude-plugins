@@ -17,6 +17,15 @@ as `_verify_attempt_count`, and a parity test runs both on the same fixtures.
   bracket. It is discounted, and `VERIFY_LAST`/`VERIFY_LATEST` skip it, **only when
   detect-resume.sh recorded that line number in the control file** (below).
 - An operator reset zeroes the count. Only attempts after the reset point count.
+- An environment block is not an attempt (#865). If an attempt's own lines hold a
+  `META|gate-stop|fail|` whose code is in `VERIFY_ENV_BLOCK_RE` (`VERIFY_ENV_NOT_STARTED`,
+  `VERIFY_ENV_START_FAILED`, `VERIFY_LOCK_TIMEOUT`, `VERIFY_WORKTREE_FAILED`,
+  `VERIFY_SERVED_WRONG_WORKTREE`, `VERIFY_SERVED_UNVERIFIED`, `VERIFY_SEED_FAILED`), its fail
+  is not counted. No code was judged, so nothing needs a re-implement: `VERIFY_LAST` stays
+  empty, and `verify-retry-decide.sh` returns `env-blocked`. The router then stops for a
+  person, and a resume goes straight back to verify. This discount is read from the log, not
+  the control file. An agent that forges such a line gains nothing: the router and fleetd
+  both stop the run on it, and only a person resumes it.
 - Checkpoint scope (#607). `verify_attempt_lines` (`VERIFY_CHECKPOINT`, `VERIFY_FROM`, and the
   criteria ticket-verify skips on a resume) keeps only lines after the latest of: a
   `VERIFY|verify|done|`/`fail|` line, an `IMPLEMENT|implement|waiting|`/`done|` line, or an

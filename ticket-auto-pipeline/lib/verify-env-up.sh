@@ -38,12 +38,14 @@
 # VERIFY_WORKTREE_NONE …; always ends with VERIFY|worktree-setup|done|<n>
 # worktree(s) ready for <branch>. With --tickets-root, also warns
 # META|verify-worktree-unwired when R/env-start.sh never reads
-# VERIFY_REPO_PATH_* (advisory). The exports themselves die with this
+# VERIFY_REPO_PATH_* (advisory; not when there is no env-start.sh). The
+# exports themselves die with this
 # process; env-start.sh's shell re-derives them (verify_worktree_exports).
 #
 # lock — Step 1.6a3: verify_lock_acquire (waits up to
 # VERIFY_LOCK_TIMEOUT_SECS). VERIFY|verify-lock|done|acquired, or
-# VERIFY|verify-lock|fail|timed out waiting for the app-stack lock and exit 1.
+# VERIFY|verify-lock|fail|timed out waiting for the app-stack lock plus
+# META|gate-stop|fail|VERIFY_LOCK_TIMEOUT — … and exit 1.
 # The lock is held by verify-lock.sh's detached holder, so it outlives this
 # process; Step 5 / Step 7 release it. Used alone on a resume past Step 1.6.
 #
@@ -51,10 +53,16 @@
 # env-start.sh (with VERIFY_TICKET_ID and every VERIFY_REPO_PATH_<REPO>
 # exported; `--restart <services> gateway-fe` when --services is non-empty,
 # else everything) → served-check (--local-url) → seed (seed-apply.sh in the
-# first sorted verify worktree, else REPOS_ROOT). Success leaves the lock held
-# for the criteria. Any other exit releases it: a failing step, an
-# env-start.sh failure (its exit code is reported, nothing extra logged, as
-# before), and SIGTERM/SIGINT/SIGHUP — the EXIT trap is installed before the
+# first sorted verify worktree, else REPOS_ROOT). A tickets root with no
+# env-start.sh is a pre-started stack (#865): nothing is started,
+# META|verify-env-start|info|… is logged and LOCAL_URL must answer (curl, any
+# HTTP status, VERIFY_ENV_PROBE_TIMEOUT seconds, default 5), else
+# META|gate-stop|fail|VERIFY_ENV_NOT_STARTED — … and exit 1; served-check then
+# runs as usual. No curl, or no --local-url, skips the probe with a
+# META|gate-warn. Success leaves the lock held for the criteria. Any other
+# exit releases it: a failing step, an env-start.sh failure
+# (META|gate-stop|fail|VERIFY_ENV_START_FAILED — exit <n>, and its exit code
+# returned), and SIGTERM/SIGINT/SIGHUP — the EXIT trap is installed before the
 # acquire, and env-start.sh runs as a waited-on child so a signal is handled
 # at once (the child gets SIGTERM). The trap releases only a lock this run
 # took: a timed-out acquire never touches another ticket's holder. SIGKILL
@@ -63,6 +71,10 @@
 #
 # seed (inside up) — on seed_apply failure: META|gate-stop|fail|
 # VERIFY_SEED_FAILED — <msg>, a gate-held outbox event, lock released, exit 1.
+#
+# Every gate-stop above is an environment stop: verify-checkpoint.sh's
+# VERIFY_ENV_BLOCK_RE lists these codes, and an attempt that wrote one is not
+# a VERIFY attempt and owes no re-implement (#865).
 #
 # Exit codes: 0 continue, 1 stopped (gate-stop written, lock released),
 # 2 usage; up also returns env-start.sh's own non-zero code.
@@ -217,7 +229,8 @@ veu_worktrees() { # tid branch services tickets_root claude_md
     _veu_plog META gate-warn warn "VERIFY_WORKTREE_NONE — none of '${_verify_services}' is a git repo under ${REPOS_ROOT}; the stack will serve whatever the primary checkouts hold"
   fi
   _veu_plog VERIFY worktree-setup done "${_wt_count} worktree(s) ready for ${_branch}"
-  if [ -n "$tickets_root" ] && ! grep -q "VERIFY_REPO_PATH" "$tickets_root/env-start.sh" 2>/dev/null; then
+  if [ -n "$tickets_root" ] && [ -f "$tickets_root/env-start.sh" ] &&
+    ! grep -q "VERIFY_REPO_PATH" "$tickets_root/env-start.sh" 2>/dev/null; then
     _veu_plog META verify-worktree-unwired warn "env-start.sh does not read VERIFY_REPO_PATH_* — branch isolation is partial (worktree checkout is correct; the running app stack may still build from the shared clone) until env-start.sh is updated to consume it"
   fi
   return 0
@@ -227,15 +240,41 @@ veu_worktrees() { # tid branch services tickets_root claude_md
 veu_lock() { # tid
   if ! verify_lock_acquire "$1"; then
     _veu_plog VERIFY verify-lock fail "timed out waiting for the app-stack lock"
+    _veu_plog META gate-stop fail "VERIFY_LOCK_TIMEOUT — another verify run held the app-stack lock past VERIFY_LOCK_TIMEOUT_SECS"
     echo "ticket-verify: could not acquire the single-flight verify lock — see the diagnostic above for who currently holds it. Retry later." >&2
     return 1
   fi
   _veu_plog VERIFY verify-lock done "acquired"
 }
 
+# _veu_prestarted <tickets_root> <local_url> — no env-start.sh (#865): the
+# project starts its stack itself. Check that LOCAL_URL answers at all; the
+# served-check that follows decides whether it serves this ticket's code.
+_veu_prestarted() {
+  local tickets_root="$1" local_url="$2" rc=0
+  _veu_plog META verify-env-start info "no env-start.sh in ${tickets_root}: the stack must be pre-started; nothing started"
+  if [ -z "$local_url" ] || ! command -v curl >/dev/null 2>&1; then
+    _veu_plog META gate-warn warn "VERIFY_ENV_UNCHECKED — no env-start.sh and no LOCAL_URL probe possible (no --local-url or no curl)"
+    return 0
+  fi
+  curl -sk -o /dev/null --max-time "${VERIFY_ENV_PROBE_TIMEOUT:-5}" "$local_url" >/dev/null 2>&1 || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    _veu_plog META gate-stop fail "VERIFY_ENV_NOT_STARTED — no env-start.sh in ${tickets_root} and nothing answers at ${local_url} (curl exit ${rc}); start the stack from this ticket's worktrees, then resume"
+    echo "ticket-verify: no env-start.sh in ${tickets_root}, so the stack must be pre-started, and nothing answers at ${local_url}" >&2
+    _veu_release
+    return 1
+  fi
+  _veu_plog META verify-env-start info "pre-started stack answers at ${local_url}"
+  return 0
+}
+
 _VEU_CHILD=""
-veu_start() { # tid tickets_root services claude_md
-  local tid="$1" tickets_root="$2" services="$3" claude_md="$4" rc=0
+veu_start() { # tid tickets_root services claude_md local_url
+  local tid="$1" tickets_root="$2" services="$3" claude_md="$4" local_url="$5" rc=0
+  if [ ! -f "$tickets_root/env-start.sh" ]; then
+    _veu_prestarted "$tickets_root" "$local_url"
+    return $?
+  fi
   verify_env_init "$tid" "$claude_md" || true
   eval "$(verify_worktree_exports "$tid")"
   if [ -n "$services" ]; then
@@ -248,6 +287,7 @@ veu_start() { # tid tickets_root services claude_md
   wait "$_VEU_CHILD" || rc=$?
   _VEU_CHILD=""
   if [ "$rc" -ne 0 ]; then
+    _veu_plog META gate-stop fail "VERIFY_ENV_START_FAILED — env-start.sh exited ${rc}"
     _veu_release
     return "$rc"
   fi
@@ -300,7 +340,7 @@ veu_up() { # tid branch services tickets_root local_url claude_md
   }
   _VEU_LOCK=held
   veu_worktrees "$tid" "$branch" "$services" "$tickets_root" "$claude_md" || return 1
-  veu_start "$tid" "$tickets_root" "$services" "$claude_md" || return $?
+  veu_start "$tid" "$tickets_root" "$services" "$claude_md" "$local_url" || return $?
   veu_served_check "$tid" "$local_url" "$claude_md" || return 1
   veu_seed "$tid" "$claude_md" || return 1
   _VEU_LOCK=kept

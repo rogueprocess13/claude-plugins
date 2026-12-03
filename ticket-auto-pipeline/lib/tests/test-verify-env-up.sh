@@ -5,7 +5,8 @@
 # fixtures/verify-env-up/<case>.log / .err / .rc were produced by running the
 # pre-extraction ticket-verify SKILL.md Step 1.6 blocks (main @ eacacbf) over
 # the workspaces built below — never by the script. Timestamps are masked to
-# TS and the workspace path to $WS.
+# TS and the workspace path to $WS. Since #865, up_envstart_fail.log and
+# up_lock_busy.log also carry the env gate-stop line the script now writes.
 #
 # Each workspace runs a copy of lib/ in $WS/lib, where verify-worktree.sh is
 # a thin stub over the real file (verify-worktree-real.sh): with
@@ -306,6 +307,41 @@ for c in $VE_UP_CASES; do
   [ -f "$STUB_CALLS" ] && calls=$(_mask <"$STUB_CALLS")
   _same "$c: env-start calls" "$(cat "$VE_FX/$c.calls")" "$calls"
   _same "$c: outbox" "$(cat "$VE_FX/$c.outbox")" "$(_outbox)"
+  _ws_rm
+done
+
+echo "=== stage 3: no env-start.sh means a pre-started stack (#865) ==="
+# With no env-start.sh nothing is started: LOCAL_URL must answer (curl, stubbed
+# on PATH), else VERIFY_ENV_NOT_STARTED stops the run and releases the lock.
+for up in answers down; do
+  _ws_new
+  _up_case up_ok_all
+  rm -f "$WS/tickets/env-start.sh"
+  mkdir -p "$WS/bin"
+  printf '#!/bin/sh\nexit "${STUB_CURL_RC:-0}"\n' >"$WS/bin/curl"
+  chmod +x "$WS/bin/curl"
+  curl_rc=0
+  [ "$up" = down ] && curl_rc=7
+  rc=0
+  (cd "$WS" && PATH="$WS/bin:$PATH" STUB_CURL_RC=$curl_rc bash "$VEU" up "$TID" --branch "$VE_BRANCH" --tickets-root "$WS/tickets" --local-url "http://localhost:3000") 2>"$WS/err" || rc=$?
+  _up_unenv
+  grep -q '|META|verify-env-start|info|no env-start.sh in .*the stack must be pre-started' "$TAP_LOG" &&
+    _ok "pre-started ($up): logged" || _ko "pre-started ($up): $(cat "$TAP_LOG")"
+  [ ! -s "$STUB_CALLS" ] && _ok "pre-started ($up): nothing started" || _ko "pre-started ($up): env-start ran"
+  ! grep -q 'verify-worktree-unwired' "$TAP_LOG" && _ok "pre-started ($up): no unwired warning" || _ko "pre-started ($up): unwired warning"
+  if [ "$up" = answers ]; then
+    _same "pre-started (answers): exit" 0 "$rc"
+    grep -q '|META|verify-env-start|info|pre-started stack answers at http://localhost:3000' "$TAP_LOG" &&
+      _ok "pre-started (answers): probe logged" || _ko "pre-started (answers): $(cat "$TAP_LOG")"
+    ! grep -q 'gate-stop' "$TAP_LOG" && _ok "pre-started (answers): no gate-stop" || _ko "pre-started (answers): $(cat "$TAP_LOG")"
+    _same "pre-started (answers): lock kept" "$TID" "$(_lock_ticket)"
+  else
+    _same "pre-started (down): exit" 1 "$rc"
+    grep -q '|META|gate-stop|fail|VERIFY_ENV_NOT_STARTED — no env-start.sh in .*curl exit 7' "$TAP_LOG" &&
+      _ok "pre-started (down): VERIFY_ENV_NOT_STARTED" || _ko "pre-started (down): $(cat "$TAP_LOG")"
+    grep -q 'must be pre-started' "$WS/err" && _ok "pre-started (down): stderr says why" || _ko "pre-started (down): $(cat "$WS/err")"
+    _lock_held && _ko "pre-started (down): lock still held" || _ok "pre-started (down): lock released"
+  fi
   _ws_rm
 done
 

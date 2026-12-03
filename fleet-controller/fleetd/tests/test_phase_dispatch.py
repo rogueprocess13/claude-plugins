@@ -2432,6 +2432,27 @@ class TestResolveLoopCounters(unittest.TestCase):
         (_RESET_LOG, ['reset|6|t|env repaired'], 1),
         # at most VERIFY_RESET_MAX (2) resets are honoured
         (_RESET_LOG, ['reset|2|t|a', 'reset|2|t|b', 'reset|8|t|c'], 2),
+        # #865: an attempt that wrote an env gate-stop is not an attempt;
+        # the next attempt, with no env block, counts again
+        ([
+            'T|VERIFY|verify|waiting|Agent launched',
+            'T|META|gate-stop|fail|VERIFY_ENV_NOT_STARTED — nothing answers',
+            'T|VERIFY|verify|fail|FAIL — stack down',
+            'T|VERIFY|verify|waiting|Agent launched',
+            'T|META|gate-stop|fail|VERIFY_SEED_FAILED — seed exited 2',
+            'T|VERIFY|verify|fail|FAIL — seed',
+            'T|VERIFY|verify|waiting|Agent launched',
+            'T|VERIFY|verify|fail|FAIL — criterion 1 not met',
+        ], [], 1),
+        # another gate-stop code, or a longer code sharing the prefix, counts
+        ([
+            'T|VERIFY|verify|waiting|Agent launched',
+            'T|META|gate-stop|fail|ADR_CONFLICT',
+            'T|VERIFY|verify|fail|FAIL a',
+            'T|VERIFY|verify|waiting|Agent launched',
+            'T|META|gate-stop|fail|VERIFY_SEED_FAILED_EXTRA',
+            'T|VERIFY|verify|fail|FAIL b',
+        ], [], 2),
     ]
 
     def test_verify_attempts_per_attempt_rules(self):

@@ -39,6 +39,7 @@ _line() { echo "2026-10-01T00:00:0${3:-0}Z|$1|$2" >>"$_ws/log"; }
 # _decide [args...] — prints the eval-safe block and evaluates it.
 _decide() {
   local out
+  unset VERIFY_ENV_BLOCK
   out=$(bash "$VRD" "$@" "$_ws/log")
   eval "$out"
 }
@@ -92,6 +93,69 @@ test_duplicate_terminal_lines_are_one_attempt() {
   _decide
   local ok=1
   [ "$VERIFY_DECISION" = retry ] && [ "$VERIFY_ATTEMPTS" = 1 ] || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+# #865: an environment block (a verify-env-up.sh gate-stop) judged no code.
+test_env_block_is_not_an_attempt() {
+  _setup
+  _line VERIFY 'verify|waiting|Agent launched'
+  _line META 'gate-stop|fail|VERIFY_WORKTREE_FAILED — platform @ wil-1-x'
+  _line VERIFY 'verify|fail|BLOCK 0/3'
+  _line VERIFY 'verify|fail|FAIL — BLOCK 0/3'
+  _decide
+  local ok=1
+  [ "$VERIFY_DECISION" = env-blocked ] && [ "$VERIFY_ATTEMPTS" = 0 ] &&
+    [ "$VERIFY_ENV_BLOCK" = VERIFY_WORKTREE_FAILED ] || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+test_env_block_then_real_fail_retries() {
+  # The stack was fixed and VERIFY ran again: a real FAIL is attempt 1.
+  _setup
+  _line VERIFY 'verify|waiting|Agent launched'
+  _line META 'gate-stop|fail|VERIFY_ENV_NOT_STARTED — no env-start.sh'
+  _line VERIFY 'verify|fail|BLOCK'
+  _line VERIFY 'verify|waiting|Agent launched'
+  _line VERIFY 'verify|fail|FAIL criterion 1'
+  _decide
+  local ok=1
+  [ "$VERIFY_DECISION" = retry ] && [ "$VERIFY_ATTEMPTS" = 1 ] && [ -z "$VERIFY_ENV_BLOCK" ] || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+test_env_block_does_not_reset_earlier_fails() {
+  # One real FAIL, re-implement, then an env block: still 1 attempt.
+  _setup
+  _line VERIFY 'verify|waiting|Agent launched'
+  _line VERIFY 'verify|fail|FAIL'
+  _line IMPLEMENT 'implement|done|re'
+  _line VERIFY 'verify|waiting|Agent launched'
+  _line META 'gate-stop|fail|VERIFY_ENV_START_FAILED — env-start.sh exited 3'
+  _line VERIFY 'verify|fail|BLOCK'
+  _decide
+  local ok=1
+  [ "$VERIFY_DECISION" = env-blocked ] && [ "$VERIFY_ATTEMPTS" = 1 ] || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+test_other_gate_stop_still_counts() {
+  # A gate-stop that is not an environment code (and the code-name prefix
+  # alone) is an ordinary failed attempt.
+  _setup
+  _line VERIFY 'verify|waiting|Agent launched'
+  _line META 'gate-stop|fail|ADR_CONFLICT — 0004'
+  _line VERIFY 'verify|fail|BLOCK'
+  _line VERIFY 'verify|waiting|Agent launched'
+  _line META 'gate-stop|fail|VERIFY_SEED_FAILED_EXTRA — not the code'
+  _line VERIFY 'verify|fail|BLOCK'
+  _decide
+  local ok=1
+  [ "$VERIFY_DECISION" = exhausted ] && [ "$VERIFY_ATTEMPTS" = 2 ] || ok=0
   _teardown
   [ "$ok" = 1 ]
 }
@@ -285,6 +349,10 @@ _run "FAIL then PASS advances (whole-log grep regression)" test_fail_then_pass_a
 _run "single FAIL retries" test_single_fail_retries
 _run "two FAILs exhaust without an extra retry" test_two_fails_exhaust
 _run "#573: duplicate terminal lines are one attempt" test_duplicate_terminal_lines_are_one_attempt
+_run "#865: env block is not an attempt and stops for a person" test_env_block_is_not_an_attempt
+_run "#865: env block then a real FAIL retries as attempt 1" test_env_block_then_real_fail_retries
+_run "#865: env block keeps earlier real attempts" test_env_block_does_not_reset_earlier_fails
+_run "#865: a non-env gate-stop still counts" test_other_gate_stop_still_counts
 _run "#572/#573: zombie and operator-stop closes are not attempts" test_synthetic_closes_are_not_attempts
 _run "a synthetic close never masks a PASS" test_synthetic_close_after_pass_keeps_advance
 _run "#573: verify-attempts-reset.sh restarts the count" test_operator_reset_restarts_the_count

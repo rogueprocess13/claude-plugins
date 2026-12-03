@@ -254,7 +254,7 @@ Only one verify app stack is ever up at a time; a concurrent request queues. One
 bash ~/.claude/skills/lib/verify-env-up.sh up "{TICKET-ID}" --branch "{branch}" --services "{services}" --tickets-root "{TICKETS_ROOT}" --local-url "{LOCAL_URL}"
 ```
 
-`{branch}` is the ticket's branch (`notes-field.sh branch {ticket-dir}`, or `branch-resolve.sh`'s `BRANCH_CONTEXT_RESULT`). `{services}` is the 1.6a list, empty when 1.6a found none or the ticket dir is missing. Exit 0: the stack is up, serves this ticket's code and holds its seed data, and the lock stays held for the criteria. **Any non-zero exit: stop here.** The script has logged why and released the lock: exit 1 is a lock timeout (`verify-lock|fail`) or one of the gate-stops below; any other code is `env-start.sh`'s own failure, so abort with its error and do not proceed to the browser.
+`{branch}` is the ticket's branch (`notes-field.sh branch {ticket-dir}`, or `branch-resolve.sh`'s `BRANCH_CONTEXT_RESULT`). `{services}` is the 1.6a list, empty when 1.6a found none or the ticket dir is missing. Exit 0: the stack is up, serves this ticket's code and holds its seed data, and the lock stays held for the criteria. **Any non-zero exit: stop here.** The script has logged a gate-stop and released the lock: exit 1 is `VERIFY_LOCK_TIMEOUT` or one of the gate-stops below; any other code is `env-start.sh`'s own failure, so abort with its error and do not proceed to the browser.
 
 On a resume past Step 1.6 (see Step dispatch), take the lock alone: `bash ~/.claude/skills/lib/verify-env-up.sh lock "{TICKET-ID}"` (exit 1: timed out; stop).
 
@@ -262,11 +262,11 @@ On a resume past Step 1.6 (see Step dispatch), take the lock alone: `bash ~/.cla
 
 ### 1.6a4 — Resolve isolated worktrees for affected repos
 
-Under the lock, `up` resolves or resyncs this run's own worktree per affected repo (destructive on reuse), so the stack serves this ticket's branch rather than whatever the shared clone holds. With no `{services}` it uses every git repo directly under `REPOS_ROOT`, as `env-start.sh` does. An unresolved `REPOS_ROOT` or a worktree that cannot be prepared is a `VERIFY_WORKTREE_FAILED` gate-stop. No git repo among the services is a `VERIFY_WORKTREE_NONE` gate-warn. An `env-start.sh` that never reads `VERIFY_REPO_PATH_*` gets a `verify-worktree-unwired` warn: branch isolation is then partial, and the served-checkout check decides.
+Under the lock, `up` resolves or resyncs this run's own worktree per affected repo (destructive on reuse), so the stack serves this ticket's branch. With no `{services}` it uses every git repo directly under `REPOS_ROOT`, as `env-start.sh` does. An unresolved `REPOS_ROOT` or a worktree that cannot be prepared is a `VERIFY_WORKTREE_FAILED` gate-stop. No git repo among the services is a `VERIFY_WORKTREE_NONE` gate-warn. An `env-start.sh` that never reads `VERIFY_REPO_PATH_*` gets a `verify-worktree-unwired` warn: branch isolation is then partial.
 
 ### 1.6b — Run env-start.sh (BE + FE)
 
-`up` then runs `env-start.sh` with `VERIFY_TICKET_ID` and each worktree's `VERIFY_REPO_PATH_<REPO>` (e.g. `VERIFY_REPO_PATH_CREDIT_REPORT`) exported: `--restart {services} gateway-fe` when 1.6a found services, otherwise everything. `env-start.sh` skips anything already running.
+`up` then runs `env-start.sh` with `VERIFY_TICKET_ID` and each worktree's `VERIFY_REPO_PATH_<REPO>` exported: `--restart {services} gateway-fe` when 1.6a found services, otherwise everything. `env-start.sh` skips anything already running. No `env-start.sh`: the stack must be pre-started; nothing at `LOCAL_URL` is a `VERIFY_ENV_NOT_STARTED` gate-stop.
 
 **env-start.sh contract** (implemented in the consuming workspace, not this plugin): when `VERIFY_REPO_PATH_<REPO>` is set, build and serve that repo from that path instead of `REPOS_ROOT/<repo>` (every path the script derives from the repo dir, such as a worker dir or an env file, follows it), and restart a service that is already running from a different directory rather than skipping it.
 

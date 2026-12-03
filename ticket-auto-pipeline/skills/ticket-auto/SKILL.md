@@ -603,12 +603,17 @@ exhausted)
   bash ~/.claude/skills/lib/pipeline-finalize.sh "{TICKET_ID}" 1 "{LOG_FILE}" || true
   exit 1
   ;;
+env-blocked) # verify's own gate-stop is logged; not an attempt, no re-implement (#865)
+  bash ~/.claude/skills/lib/pipeline-finalize.sh "{TICKET_ID}" 1 "{LOG_FILE}" || true
+  exit 1
+  ;;
 esac
 ```
 
 - `advance` → proceed to STEP_4_6.
 - `retry` → re-implement with `--from-auto`, then outcome-check, then loop back to verify.
 - `exhausted` → stopped above.
+- `env-blocked` → stopped above: the stack, lock or seed failed (`VERIFY_ENV_BLOCK`), not the code. Fix the environment; a resume goes straight back to verify.
 
 ### STEP_4_6 — PR Review (with iteration sub-loop)
 
