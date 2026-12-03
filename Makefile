@@ -1,6 +1,6 @@
 SCRIPTS := $(shell find . -name "*.sh" -not -path "./.git/*")
 
-.PHONY: test test-serial test-lib test-fleetd test-flow lint fmt-check fmt test-grill test-planner-intent-gate check-generated check-test-registration check-skill-size skill-baseline print-test-targets test-durations eval-render
+.PHONY: test test-serial test-lib test-fleetd test-flow lint fmt-check fmt test-grill test-planner-intent-gate check-generated check-test-registration check-skill-size skill-baseline print-test-targets test-durations eval-render eval
 
 TEST_TARGETS := test-lib test-fleetd test-planner test-flow test-grill test-planner-intent-gate
 
@@ -61,6 +61,15 @@ skill-baseline:
 # one is out of step. No model call.
 eval-render:
 	bash scripts/eval-render.sh $(GROUP)
+
+# Run one reviewer eval group with a REAL MODEL, on your own Claude login, and
+# grade it with the reviewer's production parser. Local only: never in CI,
+# never from a hook, and refused in an agent session unless you set
+# EVAL_AGENT_BUDGET_USD. `make eval GROUP=<plugin>/<group>` runs the
+# regression suite; SUITE=sensitivity|recall picks another; CASE=<glob> runs
+# matching cases only, for iteration (never stampable). See scripts/eval-run.sh.
+eval:
+	@bash scripts/eval-run.sh --group "$(GROUP)" $(if $(SUITE),--suite "$(SUITE)") $(if $(CASE),--case "$(CASE)") $(if $(RUNS),--runs "$(RUNS)")
 
 test-lib:
 	@echo "=== lib unit tests ==="
@@ -262,6 +271,8 @@ test-lib:
 	bash scripts/tests/test-drift-report.sh
 	bash scripts/tests/test-corpus-scrub.sh
 	bash scripts/tests/test-eval-render.sh
+	bash scripts/tests/test-eval-grade.sh
+	bash scripts/tests/test-eval-run.sh
 	CLAUDE_SKILLS_LIB="$(CURDIR)/ticket-auto-pipeline/lib" \
 	bash ticket-auto-pipeline/lib/tests/test-gate-check.sh
 	CLAUDE_SKILLS_LIB="$(CURDIR)/ticket-auto-pipeline/lib" \

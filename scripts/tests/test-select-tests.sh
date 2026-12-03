@@ -32,7 +32,8 @@ FF=fleet-controller/lib/tests/test-fleet-features.sh
 DD=ticket-auto-pipeline/lib/tests/test-diagram-drift.sh
 SR=ticket-auto-pipeline/lib/tests/test-skill-references.sh
 TC=ticket-auto-pipeline/lib/tests/test-ticket-create.sh
-ER=scripts/tests/test-eval-render.sh
+EG=scripts/tests/test-eval-grade.sh
+ER="$EG scripts/tests/test-eval-render.sh"
 
 echo "=== one changed path ==="
 expect "grill-me: itself, ticket-planner and the scans" \
@@ -115,7 +116,7 @@ plugins_script=$(sed -n 's/^PLUGINS=(\(.*\))$/\1/p' "$SEL" | tr ' ' '\n' | sort)
 plugins_disk=$(cd "$ROOT" && for d in */.claude-plugin/plugin.json; do echo "${d%%/*}"; done | sort)
 [ "$plugins_script" = "$plugins_disk" ] && ok "PLUGINS is every directory with a .claude-plugin/plugin.json" ||
   bad "PLUGINS [$(echo $plugins_script)] vs disk [$(echo $plugins_disk)]"
-for f in "$FF" "$DD" "$SR" "$TC" "$ER"; do
+for f in "$FF" "$DD" "$SR" "$TC" $ER; do
   if [ -f "$ROOT/$f" ] && grep -qF "$f" "$ROOT/Makefile"; then
     ok "$f exists and is a Makefile test"
   else
