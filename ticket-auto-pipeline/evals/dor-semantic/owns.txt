@@ -1,0 +1,4 @@
+# Prompt material this group covers, one path per line, relative to the plugin
+# root. The rendered case prompts (spawn-prompt.tmpl) and the case files are
+# covered without being listed here.
+agents/dor-semantic-agent.md

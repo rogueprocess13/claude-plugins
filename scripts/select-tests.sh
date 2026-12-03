@@ -61,8 +61,9 @@
 # ANY_PLUGIN — test files that scan every plugin, so any plugin change runs
 # them: test-fleet-features.sh (a boolean feature flag in any plugin needs a
 # catalog entry), test-diagram-drift.sh (every plugin's README.md and
-# CLAUDE.md) and test-skill-references.sh (every plugin's
-# skills/*/references/ files).
+# CLAUDE.md), test-skill-references.sh (every plugin's
+# skills/*/references/ files) and test-eval-render.sh (every plugin's
+# evals/ case prompts, re-rendered by that plugin's prompt builders).
 set -euo pipefail
 
 PLUGINS=(ticket-auto-pipeline fleet-controller ticket-planner grill-me)
@@ -79,6 +80,7 @@ ANY_PLUGIN=(
   fleet-controller/lib/tests/test-fleet-features.sh
   ticket-auto-pipeline/lib/tests/test-diagram-drift.sh
   ticket-auto-pipeline/lib/tests/test-skill-references.sh
+  scripts/tests/test-eval-render.sh
 )
 
 usage() {

@@ -1,0 +1,5 @@
+# Reviewer eval group for the DoR semantic evaluator (reviewer-eval-harness).
+# Flat `key: value` lines only: scripts/eval-*.sh read them with sed.
+agent: ticket-auto-pipeline:dor-semantic-agent
+parser: lib/dor-semantic-parse.sh
+cap_usd: 3

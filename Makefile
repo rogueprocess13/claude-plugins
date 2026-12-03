@@ -1,6 +1,6 @@
 SCRIPTS := $(shell find . -name "*.sh" -not -path "./.git/*")
 
-.PHONY: test test-serial test-lib test-fleetd test-flow lint fmt-check fmt test-grill test-planner-intent-gate check-generated check-test-registration check-skill-size skill-baseline print-test-targets test-durations
+.PHONY: test test-serial test-lib test-fleetd test-flow lint fmt-check fmt test-grill test-planner-intent-gate check-generated check-test-registration check-skill-size skill-baseline print-test-targets test-durations eval-render
 
 TEST_TARGETS := test-lib test-fleetd test-planner test-flow test-grill test-planner-intent-gate
 
@@ -54,6 +54,13 @@ check-skill-size:
 
 skill-baseline:
 	bash scripts/check-skill-size.sh --regenerate
+
+# Reviewer eval cases send the prompt the production builder writes: this
+# re-renders each case's spawn-prompt.tmpl (GROUP=<plugin>/<group>, or every
+# group). scripts/tests/test-eval-render.sh fails `make test` when a committed
+# one is out of step. No model call.
+eval-render:
+	bash scripts/eval-render.sh $(GROUP)
 
 test-lib:
 	@echo "=== lib unit tests ==="
@@ -254,6 +261,7 @@ test-lib:
 	bash scripts/tests/test-check-grep-q-pipe.sh
 	bash scripts/tests/test-drift-report.sh
 	bash scripts/tests/test-corpus-scrub.sh
+	bash scripts/tests/test-eval-render.sh
 	CLAUDE_SKILLS_LIB="$(CURDIR)/ticket-auto-pipeline/lib" \
 	bash ticket-auto-pipeline/lib/tests/test-gate-check.sh
 	CLAUDE_SKILLS_LIB="$(CURDIR)/ticket-auto-pipeline/lib" \
