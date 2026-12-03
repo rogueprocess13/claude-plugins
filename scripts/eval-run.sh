@@ -54,7 +54,8 @@
 # the regression run is refused before any model call.
 #
 # Exit 0 run and grade passed, 1 the run or the grade failed, 2 usage,
-# 3 refused before any model call.
+# 3 refused before any model call (in CI, an agent session with no budget, the
+# daily cap, or a first stamp with no sensitivity record).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -131,6 +132,11 @@ is_amount "$DAILY_CAP" || die "EVAL_DAILY_CAP_USD must be a number"
 CAP=$(sed -n 's/^cap_usd:[[:space:]]*//p' "$GDIR/group.yaml" | head -1)
 CAP="${CAP:-3}"
 is_amount "$CAP" || die "cap_usd in group.yaml must be a number"
+
+# Never in CI: a real-model run needs a person's Claude login and their say-so.
+if [ -n "${CI:-}" ] || [ -n "${GITHUB_ACTIONS:-}" ]; then
+  refuse "real-model evals never run in CI (CI or GITHUB_ACTIONS is set). CI runs the model-free gate: make check-evals"
+fi
 
 # ── who may spend ───────────────────────────────────────────────────────────
 # An agent session runs evals only inside an amount the person set for it.

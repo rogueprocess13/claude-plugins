@@ -16,7 +16,7 @@ AGENT_REL=ticket-auto-pipeline/agents/dor-semantic-agent.md
 AGENT="$R/$AGENT_REL"
 TMPL="$GD/$C27/spawn-prompt.tmpl"
 RUNCMD="make eval GROUP=$GRP"
-person() { env -u CLAUDE_CODE_SESSION_ID -u FLEET_WORKER_PID -u FLEET_GENERATION -u EVAL_AGENT_BUDGET_USD -u EVAL_MODEL "$@"; }
+person() { env -u CI -u GITHUB_ACTIONS -u CLAUDE_CODE_SESSION_ID -u FLEET_WORKER_PID -u FLEET_GENERATION -u EVAL_AGENT_BUDGET_USD -u EVAL_MODEL "$@"; }
 gate() { person bash "$GATE" --root "$R" 2>&1; }
 accept() { person bash "$ACCEPT" --root "$R" --group "$GRP" "$@" 2>&1; }
 # real_run — a passing sensitivity run, then a passing regression run that stamps.
@@ -312,6 +312,18 @@ without=$(gate)
 rc_without=$?
 [ "$rc_with" = 1 ] && [ "$rc_without" = 1 ] && [ "$with" = "$without" ] &&
   ok "a stale stamp fails the same with HEAD equal to origin/main and with no origin/main" || bad "with: $with / without: $without"
+
+echo "=== CI runs the gate and can never reach a real-model eval ==="
+WF="$ROOT/.github/workflows"
+grep -qE '^[[:space:]]*run: make check-evals$' "$WF/test.yml" && ok "the gates job runs make check-evals" || bad "test.yml has no make check-evals step"
+awk '/^  gates:/ { g = 1; next } /^  [a-z-]+:/ { g = 0 } g && /make check-evals/ { f = 1 } END { exit !f }' "$WF/test.yml" &&
+  ok "and it is in the gates job, not a test shard" || bad "make check-evals is not in the gates job"
+hits=$(grep -rnE 'make eval([[:space:]]|$)|eval-run\.sh|eval-accept|claude plugin eval|ANTHROPIC_API_KEY|CLAUDE_CODE_OAUTH_TOKEN' "$WF" "$ROOT/.github/actions" 2>/dev/null | grep -vE ':[0-9]+:[[:space:]]*#' || true)
+[ -z "$hits" ] && ok "no workflow or action runs make eval, eval-run.sh or eval-accept, or names a Claude credential" || bad "CI reaches a real eval: $hits"
+grep -qE '^test: .*check-evals' "$ROOT/Makefile" && grep -qE '^test-serial: .*check-evals' "$ROOT/Makefile" &&
+  ok "make test and make test-serial depend on check-evals" || bad "check-evals is not a dependency of make test / test-serial"
+if sed -n '/^check-evals:/,/^$/p' "$ROOT/Makefile" | grep -qE 'eval-run|make eval'; then bad "make check-evals starts an eval"; else ok "make check-evals runs the gate only"; fi
+
 out=$(person bash "$GATE" --root "$TMP/no-such" 2>&1)
 check "a missing root is a usage error" 2 $? "$out"
 out=$(person bash "$GATE" --nope 2>&1)

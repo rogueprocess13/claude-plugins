@@ -8,10 +8,11 @@ TEST_TARGETS := test-lib test-fleetd test-planner test-flow test-grill test-plan
 # (scripts/run-tests.sh; TEST_JOBS, default nproc; CI splits the same list into
 # shards with --shard K/N). `make test-serial` is the
 # old one-at-a-time run, for chasing a failure that only shows up in parallel.
-test: check-generated check-test-registration check-skill-size
+# check-evals is a gate like the others: model-free, it never starts an eval.
+test: check-generated check-test-registration check-skill-size check-evals
 	bash scripts/run-tests.sh $(TEST_TARGETS)
 
-test-serial: check-generated check-test-registration check-skill-size $(TEST_TARGETS)
+test-serial: check-generated check-test-registration check-skill-size check-evals $(TEST_TARGETS)
 
 # CI's test shards read the target list from here, so it is not repeated in
 # .github/workflows/test.yml: run-tests.sh --shard K/4 $(make -s print-test-targets).

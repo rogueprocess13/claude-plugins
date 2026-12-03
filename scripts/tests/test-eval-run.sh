@@ -20,7 +20,7 @@ run() {
   done
   shift
   : >"$LOG"
-  env -u CLAUDE_CODE_SESSION_ID -u FLEET_WORKER_PID -u FLEET_GENERATION -u EVAL_AGENT_BUDGET_USD -u EVAL_KEEP \
+  env -u CI -u GITHUB_ACTIONS -u CLAUDE_CODE_SESSION_ID -u FLEET_WORKER_PID -u FLEET_GENERATION -u EVAL_AGENT_BUDGET_USD -u EVAL_KEEP \
     -u EVAL_MODEL -u EVAL_JUDGE -u EVAL_JOBS -u EVAL_DAILY_CAP_USD \
     EVAL_CLAUDE_BIN="$STUB" EVAL_TMPDIR="$CACHE" STUB_LOG="$LOG" "${envs[@]}" \
     bash "$RUN" --root "$R" --group "$GRP" "$@" 2>&1
@@ -180,6 +180,14 @@ sed -i 's/^cap_usd:.*/cap_usd: 1.5/' "$GD/group.yaml"
 out=$(run --)
 flag --max-cost-usd 1.5 && ok "the group cap comes from group.yaml" || bad "group cap: $(grep -A1 max-cost "$LOG")"
 sed -i 's/^cap_usd:.*/cap_usd: 3/' "$GD/group.yaml"
+
+echo "=== never in CI ==="
+before=$(ledger_rows)
+out=$(run CI=true --)
+check "CI=true is refused (exit 3)" 3 $? "$out" 'never run in CI'
+out=$(run GITHUB_ACTIONS=true EVAL_AGENT_BUDGET_USD=5 --)
+check "GITHUB_ACTIONS=true is refused, whatever budget is set" 3 $? "$out" 'make check-evals'
+[ ! -s "$LOG" ] && [ "$(ledger_rows)" = "$before" ] && ok "no model call and no ledger row" || bad "CI refusal left: $(cat "$LOG")"
 
 echo "=== the daily cap ==="
 reset_results
