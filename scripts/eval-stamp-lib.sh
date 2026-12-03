@@ -18,6 +18,10 @@
 # Case set: every other file of the group directory except stamp.tsv and
 # render.sh (the drift test ties render.sh and the builders to the templates).
 # Any change to it makes the stamp stale; it cannot be accepted.
+# Recall cases are outside the stamp altogether: everything named recall-*
+# in the group directory (recall-<case>/, recall-src/, recall-labels.tsv,
+# recall-holdout.sha256). They are measured for decisions and never gated, so
+# growing the recall set does not cost a regression run.
 #
 # The digest is not a signature: it catches a hand edit and a bad merge, not
 # someone who recomputes it. The stamp is a drift guard, not a security control.
@@ -42,14 +46,15 @@ eval_owned_paths() {
   local root="$1" plugin="$2" gdir="$3"
   {
     sed -e 's/[[:space:]]*#.*$//' -e '/^[[:space:]]*$/d' "$gdir/owns.txt" 2>/dev/null | sed "s#^#$plugin/#"
-    (cd "$root" && find "${gdir#"$root"/}" -mindepth 2 -maxdepth 2 -name spawn-prompt.tmpl)
+    (cd "$root" && find "${gdir#"$root"/}" -mindepth 2 -maxdepth 2 -name spawn-prompt.tmpl ! -path '*/recall-*/*')
   } | LC_ALL=C sort -u
 }
 
 # eval_case_files <root> <group-dir> — repo-relative paths of the case set.
 eval_case_files() {
   local root="$1" gdir="$2"
-  (cd "$root" && find "${gdir#"$root"/}" -type f ! -name stamp.tsv ! -name spawn-prompt.tmpl ! -name render.sh) | LC_ALL=C sort
+  (cd "$root" && find "${gdir#"$root"/}" -type f ! -name stamp.tsv ! -name spawn-prompt.tmpl ! -name render.sh \
+    ! -path '*/recall-*' ! -path '*/__pycache__/*') | LC_ALL=C sort
 }
 
 # eval_cases_hash <root> <group-dir>

@@ -158,6 +158,13 @@ out=$(bash "$RENDER" --root "$TMP/bare" --check 2>&1)
 rc=$?
 [ "$rc" -eq 0 ] && ok "a root with no eval group is not an error" || bad "bare root rc=$rc: $out"
 
+echo "=== generated recall cases match their source ==="
+while IFS= read -r b; do
+  out=$(python3 "$b" --check 2>&1)
+  rc=$?
+  if [ "$rc" -eq 0 ]; then ok "${b#"$ROOT"/} --check"; else bad "${b#"$ROOT"/} --check: $(tail -3 <<<"$out" | tr '\n' ' ')"; fi
+done < <(find "$ROOT" -mindepth 5 -maxdepth 5 -path '*/evals/*/recall-src/build.py' -not -path '*/evals/results/*' | sort)
+
 echo ""
 echo "Results: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

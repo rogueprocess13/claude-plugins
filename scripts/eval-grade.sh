@@ -36,6 +36,9 @@
 #   - that agent (not the outer session) wrote the result file
 #   - parse.sh says ok (parser accepts, quotes are in the body)
 #   - every labels.tsv row of the case holds (present / absent / none)
+# A run that fails is either a miss (a valid result that does not meet the
+# labels) or not valid (a run error, no trace, a result the parser rejects);
+# --json-out counts the second kind per case as runs_invalid.
 # A regression case passes when every run passes and it has --min-runs runs.
 # A sensitivity case is a deliberately broken prompt: it is DETECTED when at
 # least one run fails the expectations of its base case, which is what a
@@ -112,6 +115,10 @@ case "$SUITE" in "" | regression | sensitivity | recall) ;; *) die "unknown suit
 ROOT="$(cd "$ROOT" && pwd)"
 GDIR="$ROOT/${GROUP%%/*}/evals/${GROUP#*/}"
 [ -d "$GDIR" ] || die "no such group: ${GDIR#"$ROOT"/}"
+# Labels: labels.tsv, and recall-labels.tsv for a group's recall cases (kept
+# apart so that the recall set stays outside the stamp).
+LABEL_FILES=("$GDIR/labels.tsv")
+[ ! -f "$GDIR/recall-labels.tsv" ] || LABEL_FILES+=("$GDIR/recall-labels.tsv")
 for f in group.yaml labels.tsv parse.sh; do
   [ -f "$GDIR/$f" ] || die "the group has no $f"
 done
@@ -162,7 +169,7 @@ done < <(find "$GDIR" -mindepth 2 -maxdepth 2 -name case.yaml | sort)
 # in `read`).
 US=$'\037'
 labels_of() {
-  awk -F'\t' -v c="$1" '$0 !~ /^#/ && $1 == c { print $2 "\037" $3 "\037" $4 }' "$GDIR/labels.tsv"
+  awk -F'\t' -v c="$1" '$0 !~ /^#/ && $1 == c { print $2 "\037" $3 "\037" $4 }' "${LABEL_FILES[@]}"
 }
 
 # expectations <case-dir-name> <parsed-json> — rc 0 when every row holds; the
@@ -220,7 +227,7 @@ grade_file() {
   cdir="${CASE_DIR[$name]}"
   key="$(basename "$cdir")"
   if ! parsed=$(bash "$GDIR/parse.sh" "$cdir" "$file" 2>"$TMP/parse.err") || ! jq -e '.findings | type == "array"' <<<"$parsed" >/dev/null 2>&1; then
-    G_PASS=0
+    G_PASS=X
     G_REASON="parse.sh could not run: $(head -2 "$TMP/parse.err" | tr '\n' ' ')"
     return 0
   fi
@@ -244,7 +251,7 @@ grade_file() {
     return 0
   fi
   if [ "$(jq -r '.ok' <<<"$parsed")" != true ]; then
-    G_PASS=0
+    G_PASS=X
     G_REASON="$(jq -r '.error' <<<"$parsed")"
     return 0
   fi
@@ -309,8 +316,12 @@ if [ "$EXPECTED" -eq 1 ]; then
     f="${CASE_DIR[$name]}/expected/${CASE_RESULT[$name]}"
     if [ -f "$f" ]; then
       grade_file "$name" "$f"
+    elif [ "${CASE_SUITE[$name]}" = recall ]; then
+      # A recall case has no reference result: it is measured, not pinned.
+      unset 'SEEN[$name]'
+      continue
     else
-      G_PASS=0
+      G_PASS=X
       G_REASON="no expected/${CASE_RESULT[$name]}"
     fi
     printf '%s\037%s\037%s\037%s\037%s\n' "$name" "${CASE_SUITE[$name]}" 1 "$G_PASS" "$G_REASON" >>"$ROWS"
@@ -329,15 +340,15 @@ else
     while IFS="$US" read -r err trace skipped; do
       run=$((run + 1))
       if [ -n "$err" ]; then
-        G_PASS=0
+        G_PASS=X
         G_REASON="run error: $err"
       elif [ "$skipped" = true ]; then
-        G_PASS=0
+        G_PASS=X
         G_REASON="the cost cap skipped this run's paid graders"
       elif why=$(from_trace "$name" "$trace" "$TMP/result-$run.txt"); then
         grade_file "$name" "$TMP/result-$run.txt"
       else
-        G_PASS=0
+        G_PASS=X
         G_REASON="$why"
       fi
       printf '%s\037%s\037%s\037%s\037%s\n' "$name" "${CASE_SUITE[$name]}" "$run" "$G_PASS" "$G_REASON" >>"$ROWS"
@@ -364,10 +375,12 @@ for name in "${CASE_NAMES[@]}"; do
   fi
   n=0
   passed=0
+  invalid=0
   while IFS="$US" read -r c _ run pass reason; do
     [ "$c" = "$name" ] || continue
     n=$((n + 1))
     [ "$pass" = 1 ] && passed=$((passed + 1))
+    [ "$pass" = X ] && invalid=$((invalid + 1))
     printf '%-34s %-12s %-4s %-5s %s\n' "$name" "$suite" "$run" "$([ "$pass" = 1 ] && echo yes || echo NO)" "$reason"
   done <"$ROWS"
   case_pass=true
@@ -388,14 +401,15 @@ for name in "${CASE_NAMES[@]}"; do
       note="the broken prompt was not detected in any of ${n} run(s)"
     fi
     ;;
-  recall) note="measured, not gated: ${passed} of ${n}" ;;
+  recall) note="measured, not gated: ${passed} of ${n}$([ "$invalid" -eq 0 ] || echo ", ${invalid} run(s) not valid")" ;;
   esac
   if [ "$case_pass" = false ]; then
     FAIL=1
     echo "  -> FAIL ${name}: ${note}"
   fi
   CASES_JSON=$(jq -c --arg c "$name" --arg s "$suite" --argjson p "$case_pass" --argjson n "$n" --argjson ok "$passed" --arg note "$note" \
-    '. + [{case: $c, suite: $s, pass: $p, runs: $n, runs_passed: $ok, note: $note}]' <<<"$CASES_JSON")
+    --argjson inv "$invalid" --arg dir "$(basename "${CASE_DIR[$name]}")" \
+    '. + [{case: $c, dir: $dir, suite: $s, pass: $p, runs: $n, runs_passed: $ok, runs_invalid: $inv, note: $note}]' <<<"$CASES_JSON")
 done
 for m in "${MISSING[@]}"; do
   echo "  -> FAIL ${m}: the result does not hold this regression case"

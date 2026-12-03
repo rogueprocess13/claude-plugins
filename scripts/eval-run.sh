@@ -33,7 +33,8 @@
 #   EVAL_KEEP=1           keep the run workspaces (default: removed after grading)
 #   EVAL_CLAUDE_BIN       the claude binary (default claude; tests set a stub)
 #
-# The cap for a run is `cap_usd` in the group's group.yaml (default 3), or the
+# The cap for a run is `cap_usd` in the group's group.yaml (default 3;
+# `recall_cap_usd` for SUITE=recall, which also prints the recall report), or the
 # smaller of that and EVAL_AGENT_BUDGET_USD in an agent session. Amounts are
 # the tool's list-price estimate; on a subscription login they measure
 # rate-limit use, not a charge.
@@ -132,6 +133,12 @@ is_amount "$DAILY_CAP" || die "EVAL_DAILY_CAP_USD must be a number"
 CAP=$(sed -n 's/^cap_usd:[[:space:]]*//p' "$GDIR/group.yaml" | head -1)
 CAP="${CAP:-3}"
 is_amount "$CAP" || die "cap_usd in group.yaml must be a number"
+if [ "$SUITE" = recall ]; then
+  # A recall set is many more cases than a regression suite: its own cap.
+  RCAP=$(sed -n 's/^recall_cap_usd:[[:space:]]*//p' "$GDIR/group.yaml" | head -1)
+  CAP="${RCAP:-$CAP}"
+  is_amount "$CAP" || die "recall_cap_usd in group.yaml must be a number"
+fi
 
 # Never in CI: a real-model run needs a person's Claude login and their say-so.
 if [ -n "${CI:-}" ] || [ -n "${GITHUB_ACTIONS:-}" ]; then
@@ -161,6 +168,12 @@ if [ -f "$LEDGER" ]; then
 fi
 if awk -v s="$SPENT" -v c="$CAP" -v d="$DAILY_CAP" 'BEGIN { exit !(s + c > d) }'; then
   refuse "today's eval total is \$${SPENT} and this run may use \$${CAP}, over the daily cap of \$${DAILY_CAP} (EVAL_DAILY_CAP_USD)"
+fi
+
+# A recall run needs its holdout labels frozen first (see
+# scripts/eval-recall-report.sh): checked before the model call.
+if [ "$SUITE" = recall ] && [ -f "$GDIR/recall-labels.tsv" ]; then
+  bash "$SELF_DIR/eval-recall-report.sh" --root "$ROOT" --group "$GROUP" --check-holdout >/dev/null || exit 3
 fi
 
 # A first stamp needs proof that the suite can fail: a recorded sensitivity run
@@ -259,6 +272,9 @@ if [ -s "$R" ] && jq -e '.cases | type == "array"' "$R" >/dev/null 2>&1; then
     GRADE=fail
   fi
   cat "$OUT/grade.txt"
+  if [ "$SUITE" = recall ] && [ -f "$GDIR/recall-labels.tsv" ]; then
+    bash "$SELF_DIR/eval-recall-report.sh" --root "$ROOT" --group "$GROUP" --result "$R" --model "$MODEL" --out "$OUT/recall-report.md" || true
+  fi
 fi
 
 AFTER="$(fingerprint)"

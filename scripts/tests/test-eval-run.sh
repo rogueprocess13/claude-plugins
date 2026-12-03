@@ -158,8 +158,10 @@ out=$(run -- --suite sensitivity)
 check "a sensitivity run" 0 $? "$out" 'STAMPABLE: no \(a sensitivity run does not stamp\)'
 flag --tag sensitivity && ok "the suite is selected by tag" || bad "--tag: $(cat "$LOG")"
 [ "$(stamp_sum)" = "$sum" ] && ok "none of them changed the stamp" || bad "a non-stamping run changed the stamp"
-out=$(run -- --suite recall)
-check "a suite with no case in the group is a usage error" 2 $? "$out" 'no case tagged recall'
+sed -i 's/^tags: .*/tags: [regression, dor-semantic]/' "$GD/$S27/case.yaml"
+out=$(run -- --suite sensitivity)
+check "a suite with no case in the group is a usage error" 2 $? "$out" 'no case tagged sensitivity'
+sed -i 's/^tags: .*/tags: [sensitivity, dor-semantic]/' "$GD/$S27/case.yaml"
 
 echo "=== who may spend ==="
 reset_results

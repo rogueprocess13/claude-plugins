@@ -288,6 +288,7 @@ test-lib:
 	bash scripts/tests/test-eval-run.sh
 	bash scripts/tests/test-check-eval-stamp.sh
 	bash scripts/tests/test-eval-stamp-guard.sh
+	bash scripts/tests/test-eval-recall-report.sh
 	CLAUDE_SKILLS_LIB="$(CURDIR)/ticket-auto-pipeline/lib" \
 	bash ticket-auto-pipeline/lib/tests/test-gate-check.sh
 	CLAUDE_SKILLS_LIB="$(CURDIR)/ticket-auto-pipeline/lib" \

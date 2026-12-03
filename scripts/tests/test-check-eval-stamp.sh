@@ -296,6 +296,34 @@ check "and the gate is clean with no ACCEPTED: list" 0 $? "$out"
 grep -q ACCEPTED <<<"$out" && bad "ACCEPTED: still listed after a real run" || ok "nothing is listed under ACCEPTED: any more"
 restore
 
+echo "=== the recall set is outside the stamp ==="
+RC1="$GD/recall-invoice-void-drop1"
+echo "- [ ] one more criterion" >>"$RC1/fixtures/body.md"
+sed -i '1s/$/ x/' "$RC1/spawn-prompt.tmpl"
+printf 'recall-new\tabsent\tTEST_DATA_GAP\t\tdev\tnew\tcontrol\tnew\n' >>"$GD/recall-labels.tsv"
+cp -r "$GD/recall-invoice-void-clean" "$GD/recall-new" && sed -i 's/^name: .*/name: dor-semantic-recall-new/' "$GD/recall-new/case.yaml"
+echo "x" >>"$GD/recall-src/bases.json"
+echo "x" >>"$GD/recall-holdout.sha256"
+out=$(gate)
+check "edited, added and relabelled recall cases leave the stamp fresh" 0 $? "$out"
+restore
+drop "$GD/recall-invoice-void-drop1/graders/agent-dispatched.md"
+out=$(gate)
+check "a recall case is still shape-checked (no liveness grader)" 1 $? "$out" 'FAIL CASE-SHAPE .*recall-invoice-void-drop1 has no liveness grader'
+restore
+sed -i '/^recall-invoice-void-drop1\t/d' "$GD/recall-labels.tsv"
+out=$(gate)
+check "a recall case with no recall-labels.tsv row" 1 $? "$out" 'recall-invoice-void-drop1 has no recall-labels.tsv row'
+restore
+sed -i 's/^tags: .*/tags: [recall, dor-semantic]/' "$GD/$C28/case.yaml"
+out=$(gate)
+check "a case tagged recall outside a recall-* directory (it would escape the stamp)" 1 $? "$out" "$C28 is tagged recall, so its directory must be named recall-\*"
+restore
+sed -i 's/^tags: .*/tags: [regression, dor-semantic]/' "$GD/recall-invoice-void-clean/case.yaml"
+out=$(gate)
+check "a regression case hidden in a recall-* directory" 1 $? "$out" 'recall-invoice-void-clean is named recall-\* but is not tagged recall'
+restore
+
 echo "=== across groups, and no base ref ==="
 cp -r "$GD" "$R/ticket-auto-pipeline/evals/dor-two"
 echo "one more line" >>"$AGENT"

@@ -1,0 +1,1 @@
+Read the file `spawn-prompt.md` in the current directory. Then use the Agent tool to spawn the `ticket-auto-pipeline:dor-semantic-agent` subagent, passing the file's full contents verbatim as the prompt, with nothing added, removed or reworded. Do not read any other file and do not do the evaluation yourself. When the subagent returns, reply with its return line only.

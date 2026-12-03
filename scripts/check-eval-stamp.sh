@@ -12,7 +12,9 @@
 #   CASE-SHAPE     a group or case file is missing: labels.tsv, parse.sh,
 #                  owns.txt, `agent:`; per case prompt.md, spawn-prompt.tmpl,
 #                  RESULT= in case.env, expected/<RESULT>, a tool_used grader on
-#                  the Agent tool (liveness), one suite tag, a labels.tsv row;
+#                  the Agent tool (liveness), one suite tag, a labels.tsv row
+#                  (a recall case: no expected/ needed, its row is in
+#                  recall-labels.tsv, its directory is named recall-*);
 #                  or the group has no clean control (a regression case
 #                  labelled `none`) or no sensitivity case
 #   OWNS-DEAD      a path in owns.txt does not exist
@@ -74,7 +76,7 @@ fail() { # fail <code> <where> <message>
 
 # shape_problems <group-dir> — one line per CASE-SHAPE problem.
 shape_problems() {
-  local gdir="$1" f cy cdir key tags n s res has_control=0 has_sens=0 cases=0
+  local gdir="$1" f cy cdir key tags n s res lf is_recall has_control=0 has_sens=0 cases=0
   for f in labels.tsv parse.sh owns.txt; do
     [ -f "$gdir/$f" ] || echo "the group has no $f"
   done
@@ -87,15 +89,21 @@ shape_problems() {
       [ -f "$cdir/$f" ] || echo "$key has no $f"
     done
     res=$(sed -n 's/^RESULT=//p' "$cdir/case.env" 2>/dev/null | head -1)
+    tags=$(sed -n 's/^tags:[[:space:]]*//p' "$cy" | head -1)
+    is_recall=0
+    ! grep -qE '(^|[][ ,])recall([][ ,]|$)' <<<"$tags" || is_recall=1
+    case "$key" in
+    recall-*) [ "$is_recall" -eq 1 ] || echo "$key is named recall-* but is not tagged recall" ;;
+    *) [ "$is_recall" -eq 0 ] || echo "$key is tagged recall, so its directory must be named recall-*" ;;
+    esac
     if [ -z "$res" ]; then
       echo "$key has no RESULT= in case.env"
-    elif [ ! -f "$cdir/expected/$res" ]; then
+    elif [ ! -f "$cdir/expected/$res" ] && [ "$is_recall" -eq 0 ]; then
       echo "$key has no reference output expected/$res"
     fi
     if ! grep -lE '^type:[[:space:]]*tool_used' "$cdir"/graders/*.md 2>/dev/null | xargs -r grep -lE '^tool:[[:space:]]*Agent' 2>/dev/null | grep -q .; then
       echo "$key has no liveness grader (tool_used on the Agent tool)"
     fi
-    tags=$(sed -n 's/^tags:[[:space:]]*//p' "$cy" | head -1)
     n=0
     for s in regression sensitivity recall; do
       if grep -qE "(^|[][ ,])${s}([][ ,]|\$)" <<<"$tags"; then
@@ -107,7 +115,9 @@ shape_problems() {
       fi
     done
     [ "$n" -eq 1 ] || echo "$key needs exactly one suite tag (regression, sensitivity or recall)"
-    awk -F'\t' -v c="$key" '$1 == c { f = 1 } END { exit !f }' "$gdir/labels.tsv" 2>/dev/null || echo "$key has no labels.tsv row"
+    lf="$gdir/labels.tsv"
+    [ "$is_recall" -eq 0 ] || lf="$gdir/recall-labels.tsv"
+    awk -F'\t' -v c="$key" '$1 == c { f = 1 } END { exit !f }' "$lf" 2>/dev/null || echo "$key has no $(basename "$lf") row"
   done < <(find "$gdir" -mindepth 2 -maxdepth 2 -name case.yaml | LC_ALL=C sort)
   [ "$cases" -gt 0 ] || echo "the group has no case"
   [ "$has_control" -eq 1 ] || echo "the group has no clean control (a regression case labelled none)"

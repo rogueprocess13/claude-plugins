@@ -70,7 +70,6 @@ AGENT=$(sed -n 's/^agent:[[:space:]]*//p' "$GDIR/group.yaml" | head -1)
 cases="[]"
 n=0
 mapfile -t CYS < <(find "$GDIR" -mindepth 2 -maxdepth 2 -name case.yaml | sort)
-[ "$SC" = dropcase ] && CYS=("${CYS[@]:1}")
 for cy in "${CYS[@]}"; do
   cdir="$(dirname "$cy")"
   name=$(sed -n 's/^name:[[:space:]]*//p' "$cy" | head -1)
@@ -78,8 +77,15 @@ for cy in "${CYS[@]}"; do
   [ -z "$TAG" ] || grep -qE "(^|[][ ,])${TAG}([][ ,]|\$)" <<<"$tags" || continue
   # shellcheck disable=SC2254
   case "$name" in $CASE_GLOB) ;; *) continue ;; esac
+  # dropcase: the first selected case never runs.
+  if [ "$SC" = dropcase ] && [ -z "${dropped:-}" ]; then
+    dropped=1
+    continue
+  fi
   res=$(sed -n 's/^RESULT=//p' "$cdir/case.env")
   src="$cdir/expected/$res"
+  # A case with no reference result (a recall case) "writes" a clean one.
+  [ -f "$src" ] || src=$(grep -L '^FINDING_1_CODE' "$GDIR"/*/expected/"$res" | head -1)
   [ -f "${STUB_RESULT_DIR:-/nonexistent}/$(basename "$cdir").txt" ] && src="$STUB_RESULT_DIR/$(basename "$cdir").txt"
   runs="[]"
   base_src="$src"
