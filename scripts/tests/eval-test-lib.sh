@@ -19,6 +19,8 @@ R="$TMP/repo"
 mkdir -p "$R/ticket-auto-pipeline/lib"
 cp -r "$ROOT/ticket-auto-pipeline/evals" "$ROOT/ticket-auto-pipeline/agents" "$R/ticket-auto-pipeline/"
 rm -rf "$R/ticket-auto-pipeline/evals/results"
+# The copy starts unstamped: the tests write their own stamps with the stub.
+find "$R/ticket-auto-pipeline/evals" -name stamp.tsv -delete
 (cd "$ROOT/ticket-auto-pipeline/lib" && find . -maxdepth 1 -type f -exec cp {} "$R/ticket-auto-pipeline/lib/" \;)
 GD="$R/ticket-auto-pipeline/evals/dor-semantic"
 # Every agent of the copy but the DoR one is listed as unowned, so the stamp

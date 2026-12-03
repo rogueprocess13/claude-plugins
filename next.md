@@ -2772,7 +2772,7 @@ Step 24 #1 enforce decision (~10 tickets of counts), Step 20 A persona plans (2 
 with persona flags, compared to a plan from before — run after A so flags are not mixed), Step 21
 E2/E3 and M6.
 
-## Step 27 — Reviewer evals: prompt regression guard + recall numbers — BUILT 2026-12-03 on `feat/reviewer-eval-harness` (openspec `reviewer-eval-harness`, pipeline 0.180.0); not merged: first real stamp, recall run and PR open
+## Step 27 — Reviewer evals: prompt regression guard + recall numbers — BUILT 2026-12-03 on `feat/reviewer-eval-harness` (openspec `reviewer-eval-harness`, pipeline 0.180.0); first stamp committed; PR open; recall run (8.4) open
 
 Started as "borrow `claude plugin eval` from `michaelmarconi/agentic-engineering`". Two web research
 passes and a five-agent plan review (`openspec/changes/reviewer-eval-harness/review.md`) cut it down
@@ -2797,13 +2797,19 @@ live run is removed (table below). How it works day to day: root `CLAUDE.md` § 
       held out, holdout labels frozen.
 
 **Open — each needs the person (real model, own Claude login):**
-- [ ] First stamp (task 9.1): `make eval GROUP=ticket-auto-pipeline/dor-semantic SUITE=sensitivity`,
-      then `make eval GROUP=ticket-auto-pipeline/dor-semantic`; commit `stamp.tsv`. About $0.40 and
-      $1.20 at list price. Until then `make check-evals` fails with `UNSTAMPED`, so `make test`, CI
-      `gates` and the pre-PR hook are red on this branch. This is also the first run that grades a
-      real result JSON with the new code.
-- [ ] End-to-end check (9.2, 9.3): `make test` green with the gate; edit one line of the agent →
-      `STALE`; opening a PR from a Claude session is denied; `make eval-accept` clears it; revert.
+- [x] First stamp (9.1, 2026-12-03): sensitivity run detected the broken prompt 3 of 3 ($0.37);
+      regression run 3 of 3 on the second attempt ($1.15 each), `stamp.tsv` committed. The first
+      attempt failed on a too-narrow label: scan-27 raised `TEST_DATA_GAP` 3 of 3 but quoted the
+      labelled line once, so its label now asks for the code on any line. Two harness bugs found
+      by the real runs and fixed: a symlinked checkout was marked invalid; the tests assumed an
+      unstamped group.
+- [x] End-to-end check (9.2, 9.3): `make test` green with the gate; one line added to the agent →
+      `STALE`; the hook script denies a PR-create command with the gate's message; `make eval-accept`
+      refuses an agent session.
+- [ ] Still unchecked by hand: `make eval-accept` run by a person clears a `STALE` edit and shows
+      under `ACCEPTED:`; the hook as registered in a live session (only the script was fed a payload).
+- [ ] Watch: scan-28 gave `EDGE_CASE_GAP` once and `NEEDS_HUMAN_DECISION` twice in the stamping run;
+      it passes (its label only forbids `TEST_DATA_GAP`) but the agent is not stable on it.
 - [ ] Recall run (8.4): `EVAL_DAILY_CAP_USD=25 make eval GROUP=ticket-auto-pipeline/dor-semantic
       SUITE=recall` (126 runs, about $16 at list price). Read the development split first; a control
       that draws a finding 3 of 3 is as likely a flaw in the synthetic base ticket as a false alarm.
