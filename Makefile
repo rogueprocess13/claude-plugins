@@ -200,6 +200,7 @@ test-lib:
 	bash ticket-auto-pipeline/lib/tests/test-dor-check.sh
 	bash ticket-auto-pipeline/lib/tests/test-dor-body-v2.sh
 	bash ticket-auto-pipeline/lib/tests/test-verify-ac-tags.sh
+	bash ticket-auto-pipeline/lib/tests/test-design-ref.sh
 	bash ticket-auto-pipeline/lib/tests/test-seed-apply.sh
 	bash ticket-auto-pipeline/lib/tests/test-seed-run.sh
 	# dor-semantic-evaluator
@@ -415,6 +416,7 @@ test-planner:
 	bash ticket-planner/lib/tests/test-planner-body-template-humanizer.sh
 	bash ticket-planner/lib/tests/test-planner-business-framing.sh
 	bash ticket-planner/lib/tests/test-planner-body-template.sh
+	bash ticket-planner/lib/tests/test-planner-design-reference.sh
 	bash ticket-planner/lib/tests/test-planner-ac-checklist.sh
 	bash ticket-planner/lib/tests/test-planner-sibling-rules.sh
 	bash ticket-planner/lib/tests/test-planner-initiative-review.sh

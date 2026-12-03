@@ -58,6 +58,18 @@
 
 `{Menu > Submenu > Page}` — click-by-click; do NOT paste a URL.
 
+## Design reference
+
+**Design:** `{design file path, relative to DESIGN_ROOT}` — or `none — {why this screen has no design}`
+
+| Region | Decision |
+| ------ | -------- |
+| {screen region — e.g. "stock panel, left of the scan section"} | match |
+| {region} | deviate: {reason} |
+| {region} | defer: {what shows in its place} |
+
+> One row per region of the design. `match`: built as drawn; `deviate: <reason>`; `defer: <what shows in its place>`. Give each screen 1-3 layout criteria, checkable by element order or position at 1280px and 390px — e.g. "At 390px Cancel and Continue stay fixed to the bottom". No pixel comparison: wireframes are not pixel-accurate.
+
 ## Test Data Prerequisites
 
 {What must exist before verification can run — e.g. "Org with at least one active handover."}

@@ -37,6 +37,7 @@ resolve_test_user_catalog() { return 1; }
 
 TMP_ROOT=$(mktemp -d)
 export REPOS_ROOT="$TMP_ROOT"
+unset DESIGN_ROOT # the Specify prompt names it when set (GitHub #858)
 trap 'rm -rf "$TMP_ROOT"' EXIT
 
 PASS=0
@@ -408,7 +409,9 @@ _prompt_has "EpicGen" "$EPICGEN_PROMPT" \
 # Re-captured for GitHub #773 (ticket-body-v2 rules: four blocks, two self-lint
 # lines and a note, one reworded bullet; test-planner-specify-params.sh strips
 # them before its own pins).
-SPECIFY_PROMPT_SHA="bbbb67905b8e3b2d2a906c30ea1804a2b371c1e0b46d0cb5520935c11749534b"
+# Re-captured for GitHub #858 (one Design reference bullet after the required
+# sections; test-planner-specify-params.sh strips it before its own pins).
+SPECIFY_PROMPT_SHA="c4b9b0d3c3e70b534d059758207b7573fa576f3c048d33de0b58d9ed2a79df2f"
 got_sha=$(printf '%s' "${SPECIFY_PROMPT//$TMP_ROOT/<REPOS_ROOT>}" | sha256sum | cut -d' ' -f1)
 if [ "$got_sha" = "$SPECIFY_PROMPT_SHA" ]; then
   pass "Specify prompt is byte-identical to the pre-change capture"

@@ -1,6 +1,6 @@
 ---
 name: ticket-verify
-description: Verifies a Linear ticket fix by loading its requirements, then navigating the live app via Playwright (browser tickets), running the project's build tooling (build-only tickets — e.g. parent-POM/dependency-management changes with no UI or API surface), or checking a running backend directly via health/API calls (live-backend tickets — e.g. service registration, circuit breaker behaviour — a live system with no UI to click), reproducing the original issue steps, and confirming the fix works. Produces a structured pass/fail report. On failure, emits a REMEDIATION_BRIEF that can be fed directly to ticket-implement or a fix skill. Use when the user says "/ticket-verify {ID}", "verify ticket {ID}", "test ticket {ID}", or "check if {ID} is fixed". Accepts optional --user, --password, and --env flags.
+description: Verifies a Linear ticket fix by loading its requirements, then navigating the live app via Playwright (browser tickets), running the project's build tooling (build-only tickets with no UI or API surface), or checking a running backend directly via health/API calls (live-backend tickets with no UI), reproducing the original issue steps, and confirming the fix works. Produces a structured pass/fail report. On failure, emits a REMEDIATION_BRIEF for ticket-implement. Use when the user says "/ticket-verify {ID}", "verify ticket {ID}", "test ticket {ID}", or "check if {ID} is fixed". Accepts optional --user, --password, and --env flags.
 ---
 
 # Ticket Verify
@@ -24,7 +24,7 @@ This skill never modifies source code.
 
 Follow the pipeline preamble in `~/.claude/skills/lib/skill-preamble.md` with parameters: TICKET_ID=<from args>, PHASE=VERIFY, FROM_FLAG=none, HAS_LINEAR_ACCESS=true, LINEAR_OPS=get_issue,save_comment, HAS_GUARD=true, HAS_PROJECT_CONTEXT=false, HAS_LOGGING=true, HAS_HEARTBEAT=true, HAS_STEP_DISPATCH=true, HAS_TASK_TRACKER=false
 
-When `--from-auto` is present, VERIFY is a loop-bearing phase: additionally follow **§ 6 Phase result emission** in `~/.claude/skills/lib/skill-preamble-auto.md` with parameters: EMITS_PHASE_RESULT=true, PHASE_RESULT_TIER=1, PHASE_RESULT_VERIFIER=<this run's actual verifier — `playwright_uat` in browser mode, `build_only` when `VERIFY_MODE=build-only`, `live_backend` when `VERIFY_MODE=live-backend`>, PHASE_RESULT_ATTEMPT=<the `PHASE_RESULT_ATTEMPT=` value in your spawn INSTRUCTIONS; omit the ATTEMPT field entirely if you were not given one>. The block grammar lives there and in `docs/phase-result-schema.md`; it is never restated here.
+When `--from-auto` is present, VERIFY is a loop-bearing phase: additionally follow **§ 6 Phase result emission** in `~/.claude/skills/lib/skill-preamble-auto.md` with parameters: EMITS_PHASE_RESULT=true, PHASE_RESULT_TIER=1, PHASE_RESULT_VERIFIER=<this run's actual verifier — `playwright_uat` in browser mode, `build_only` when `VERIFY_MODE=build-only`, `live_backend` when `VERIFY_MODE=live-backend`>, PHASE_RESULT_ATTEMPT=<the `PHASE_RESULT_ATTEMPT=` value in your spawn INSTRUCTIONS; omit the ATTEMPT field entirely if you were not given one>.
 
 ### Heartbeat points
 Event catalogue: [pipeline-heartbeat-format.md](../../pipeline-heartbeat-format.md). Write with `hb-wrap.sh`:
@@ -35,7 +35,7 @@ Event catalogue: [pipeline-heartbeat-format.md](../../pipeline-heartbeat-format.
 - after the verdict: `decision "verification-verdict" "fired" "PASS|FAIL" '{"verdict":"PASS|FAIL","criteria_met":"N","criteria_total":"M"}'`
 
 ### Step dispatch
-**Important:** `browser-session`, `navigate` and `execute-steps` need a live browser session, lost on a crash. If `--from-step` is one of these values, fall back to `build-plan` instead — browser steps always re-run from scratch. In build-only and live-backend mode (no browser session to lose), an `execute-steps` resume re-enters Step 4c / 4c-live at the next unchecked criterion. Any other value (e.g. `seed-apply`) means start at Step 1. Any resume past Step 1.6 (`build-plan`, or a 4c/4c-live `execute-steps` re-entry) first takes the lock alone (Step 1.6a3, `verify-env-up.sh lock`) unless this run skips 1.6; a dead attempt's orphaned lock for this ticket is taken over.
+**Important:** `browser-session`, `navigate` and `execute-steps` need a live browser session, lost on a crash. If `--from-step` is one of these values, fall back to `build-plan` instead — browser steps always re-run from scratch. In build-only and live-backend mode an `execute-steps` resume re-enters Step 4c / 4c-live at the next unchecked criterion. Any other value (e.g. `seed-apply`) means start at Step 1. Any resume past Step 1.6 (`build-plan`, or a 4c/4c-live `execute-steps` re-entry) first takes the lock alone (Step 1.6a3, `verify-env-up.sh lock`) unless this run skips 1.6; a dead attempt's orphaned lock for this ticket is taken over.
 
 | `--from-step` value | Effective skip to | Restore from |
 |---------------------|-------------------|--------------|
@@ -161,7 +161,7 @@ Record the printed `VERIFY_MODE` for the rest of this skill. `browser` (the defa
 
 ### 1f — Mode reference (load condition)
 
-**If `VERIFY_MODE=build-only`**, run `bash ~/.claude/skills/lib/skill-ref.sh ticket-verify references/build-only.md`; **if `VERIFY_MODE=live-backend`**, run `bash ~/.claude/skills/lib/skill-ref.sh ticket-verify references/live-backend.md`. Do this before Step 2, and before re-entering Step 4c or 4c-live on a `--from-step` resume (`build-plan`, `execute-steps` or `checkpoint`), then Read the printed path in full. If `skill-ref.sh` exits non-zero, run `bash ~/.claude/skills/lib/plog.sh META reference-missing fail "references/${VERIFY_MODE}.md"` and stop: never run the Step 2 variant, Step 4c, Step 4c-live or their Step 7a diagnostics from memory. In `browser` mode, read neither file.
+**If `VERIFY_MODE=build-only`**, run `bash ~/.claude/skills/lib/skill-ref.sh ticket-verify references/build-only.md`; **if `VERIFY_MODE=live-backend`**, run `bash ~/.claude/skills/lib/skill-ref.sh ticket-verify references/live-backend.md`. Do this before Step 2, and before re-entering Step 4c or 4c-live on a `--from-step` resume (`build-plan`, `execute-steps` or `checkpoint`), then Read the printed path in full. If `skill-ref.sh` exits non-zero, run `bash ~/.claude/skills/lib/plog.sh META reference-missing fail "references/${VERIFY_MODE}.md"` and stop: never run that mode's steps from memory. In `browser` mode, read neither file.
 
 A `--from-step` resume skips Step 1e, so take the mode from this ticket's latest `load-context` line:
 
@@ -173,7 +173,7 @@ If that prints nothing, run Steps 1b, 1c and 1e first. After a context compactio
 
 ### 1g — QA persona (load condition)
 
-Run `bash ~/.claude/skills/lib/qa-persona-wanted.sh {TICKET-ID} "{ticket-dir}/context.md"`. **If it prints `true`**, before Step 2, and before re-entering Step 4b, 4c or 4c-live on a `--from-step` resume, run `bash ~/.claude/skills/lib/skill-ref.sh ticket-verify references/qa-persona.md`, then Read the printed path in full, then continue. If `skill-ref.sh` exits non-zero, run `bash ~/.claude/skills/lib/plog.sh META reference-missing fail "references/qa-persona.md"` and stop. Otherwise: no persona, no supporting checks, no Observations section.
+Run `bash ~/.claude/skills/lib/qa-persona-wanted.sh {TICKET-ID} "{ticket-dir}/context.md"`. **If it prints `true`**, before Step 2, and before re-entering Step 4b, 4c or 4c-live on a `--from-step` resume, run `bash ~/.claude/skills/lib/skill-ref.sh ticket-verify references/qa-persona.md`, then Read the printed path in full. If `skill-ref.sh` exits non-zero, run `bash ~/.claude/skills/lib/plog.sh META reference-missing fail "references/qa-persona.md"` and stop. Otherwise: no persona, no supporting checks, no Observations section.
 
 ### 1h — Recording (load condition)
 
@@ -182,6 +182,10 @@ Run `source ~/.claude/skills/lib/ticket-env.sh {TICKET-ID}; bash ~/.claude/skill
 ### 1i — Criterion tags (load condition)
 
 Run `bash ~/.claude/skills/lib/verify-ac-tags.sh gate "{ticket-dir}" --env {env}`. **If it prints `AC_TAGS=on`**, before Step 2, also on a `--from-step` resume, run `bash ~/.claude/skills/lib/skill-ref.sh ticket-verify references/ac-tags.md`, then Read the printed path in full. If `skill-ref.sh` exits non-zero, run `bash ~/.claude/skills/lib/plog.sh META reference-missing fail "references/ac-tags.md"` and stop. Otherwise skip it: every criterion is proved live.
+
+### 1j — Design compare (load condition)
+
+If `bash ~/.claude/skills/lib/design-ref.sh wanted "{ticket-dir}"` prints `DESIGN_COMPARE=on` and `VERIFY_MODE=browser`, before Step 5, also on a `--from-step` resume, run `bash ~/.claude/skills/lib/skill-ref.sh ticket-verify references/design-compare.md`, then Read the printed path in full. If `skill-ref.sh` exits non-zero, run `bash ~/.claude/skills/lib/plog.sh META reference-missing fail "references/design-compare.md"` and stop.
 
 ---
 
@@ -270,7 +274,7 @@ Under the lock, `up` resolves or resyncs this run's own worktree per affected re
 
 **env-start.sh contract** (implemented in the consuming workspace, not this plugin): when `VERIFY_REPO_PATH_<REPO>` is set, build and serve that repo from that path instead of `REPOS_ROOT/<repo>` (every path the script derives from the repo dir, such as a worker dir or an env file, follows it), and restart a service that is already running from a different directory rather than skipping it.
 
-**Check what is actually served.** `env-status.sh` reports only up/down, so a stack serving the primary clone (maybe another ticket's branch) reads green: a silent false verdict. Once `env-start.sh` succeeds, `up` compares the checkout behind `LOCAL_URL`'s port, and every port in the project's optional `VERIFY_SERVED_PORTS` CLAUDE.md field, with this ticket's verify worktrees (`verify-env-up.sh served-check`, also in `live-backend` mode). This ticket's code (`served-worktree|done`) continues. An undecided port (no worktree to compare, an unreadable or container-served port) is a visible `VERIFY_SERVED_UNVERIFIED` gate-warn and continues. A port serving a different commit or a dirty checkout of a repo under test is a `VERIFY_SERVED_WRONG_WORKTREE` gate-stop with recovery steps. `VERIFY_SERVED_WORKTREE_ENFORCE=false` downgrades that stop to a gate-warn; `VERIFY_SERVED_WORKTREE_STRICT=true` turns every undecided case into a `VERIFY_SERVED_UNVERIFIED` gate-stop.
+**Check what is actually served.** `env-status.sh` reports only up/down, so a stack serving the primary clone reads green: a silent false verdict. Once `env-start.sh` succeeds, `up` compares the checkout behind `LOCAL_URL`'s port, and every port in the project's optional `VERIFY_SERVED_PORTS` CLAUDE.md field, with this ticket's verify worktrees (`verify-env-up.sh served-check`, also in `live-backend` mode). This ticket's code (`served-worktree|done`) continues. An undecided port (no worktree to compare, an unreadable or container-served port) is a visible `VERIFY_SERVED_UNVERIFIED` gate-warn and continues. A port serving a different commit or a dirty checkout of a repo under test is a `VERIFY_SERVED_WRONG_WORKTREE` gate-stop with recovery steps. `VERIFY_SERVED_WORKTREE_ENFORCE=false` downgrades that stop to a gate-warn; `VERIFY_SERVED_WORKTREE_STRICT=true` turns every undecided case into a `VERIFY_SERVED_UNVERIFIED` gate-stop.
 
 ### 1.6c — Apply seeds from merged test-data blockers
 
@@ -452,7 +456,7 @@ Append them to the plan under their own heading, **after** Pass criteria and nev
 1. carry-over — {behaviour named in the candidate} (candidate {key})
 ```
 
-Exercise each one in Step 4b / 4c / 4c-live the same way as a criterion, and record its result. A carry-over check is **not** an acceptance criterion: Refinement judged it a gap, nobody accepted it. A failed carry-over check is reported in the verify report (Step 6 or 7b) and in the REMEDIATION_BRIEF (7c), but it **never changes the verdict** — it is not counted in `criteria_met`/`criteria_total`, not written as a checkbox in `verify-session.md`, and Step 5 ignores it. No `### Test candidates` sub-section → skip this step.
+Exercise each one in Step 4b / 4c / 4c-live the same way as a criterion, and record its result. A carry-over check is **not** an acceptance criterion (Refinement judged it a gap). A failed carry-over check is reported in the verify report (Step 6 or 7b) and in the REMEDIATION_BRIEF (7c), but it **never changes the verdict** — it is not counted in `criteria_met`/`criteria_total`, not written as a checkbox in `verify-session.md`, and Step 5 ignores it. No `### Test candidates` sub-section → skip this step.
 
 If `--from-auto` is NOT set:
   Pause here and ask the user: **"Does this plan look right? (yes / adjust: ...)"**
@@ -605,13 +609,9 @@ bash ~/.claude/skills/lib/plog.sh VERIFY execute-steps done "{N} steps executed"
 
 Moved to `references/build-only.md` (run each build command, checkpoint each passing criterion, record failures, then Step 5), read per the Step 1f condition.
 
----
-
 ## Step 4c-live — Execute live-backend verification (live-backend mode only)
 
 Moved to `references/live-backend.md` (run each live check, checkpoint each passing criterion, restore any stopped dependency, then Step 5), read per the Step 1f condition.
-
----
 
 ## Step 5 — Evaluate pass/fail
 
@@ -632,7 +632,7 @@ One or more pass criteria are not met → proceed to Step 7.
 
 ### Report templates (load condition)
 
-Before writing the Step 6 pass report or the Step 7b failure report, including a Step 7 reached directly from Step 1b5, 1.6d, 3b or 4, run `bash ~/.claude/skills/lib/skill-ref.sh ticket-verify references/templates.md`, then Read the printed path in full. If `skill-ref.sh` exits non-zero, run `bash ~/.claude/skills/lib/plog.sh META reference-missing fail "references/templates.md"` and stop: never write a report or comment from memory. The REMEDIATION_BRIEF (7c), the notes.md records and the PR body stay in this file.
+Before writing the Step 6 pass report or the Step 7b failure report, including a Step 7 reached directly from Step 1b5, 1.6d, 3b or 4, run `bash ~/.claude/skills/lib/skill-ref.sh ticket-verify references/templates.md`, then Read the printed path in full. If `skill-ref.sh` exits non-zero, run `bash ~/.claude/skills/lib/plog.sh META reference-missing fail "references/templates.md"` and stop: never write a report or comment from memory.
 
 ---
 

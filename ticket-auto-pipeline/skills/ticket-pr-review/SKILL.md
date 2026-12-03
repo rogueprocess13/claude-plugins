@@ -223,6 +223,8 @@ Build a requirements coverage table:
 |---|---|---|
 | 1 | {requirement} | ✅ / ⚠️ / ❌ |
 
+**Design reference (#858).** Run `bash ~/.claude/skills/lib/design-ref.sh review "{ticket-dir}" --from <next row number>` and add each line it prints (`N<TAB>requirement<TAB>status`) to the table as-is: one row per `match` region of the ticket's `## Design reference`, ❌ when ticket-verify marked it missing or placed differently, ⚠️ when verify never checked it. Never change these rows. A ticket without the section prints nothing.
+
 bash ~/.claude/skills/lib/plog.sh PR-REVIEW validate-diff done "Coverage: {pass}/{total}"
 
 ---

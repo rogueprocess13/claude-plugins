@@ -226,7 +226,10 @@ run "$rr" "$out" --skip-critique
   nok "v2 advisory run: rc=$RC dor=$(cell "$out" WIL-1 dor 3):$(cell "$out" WIL-1 dor 4)"
 [ "$(cell "$out" WIL-1 dor-advisory 3)" = 0 ] && grep -q 'AC_UNTAGGED' <<<"$(cell "$out" WIL-1 dor-advisory 4)" &&
   ok "the dor-advisory row names AC_UNTAGGED" || nok "dor-advisory: $(cell "$out" WIL-1 dor-advisory 4)"
-[ -z "$(cell "$out" WIL-2 dor-advisory 4)" ] && ok "the legacy sibling's dor-advisory row is empty" ||
+# DESIGN_REF_MISSING (GitHub #858) is advisory on any UI ticket without a
+# Design reference, legacy or not, so it is the only code allowed here.
+[ -z "$(cell "$out" WIL-2 dor-advisory 4 | tr ', ' '\n\n' | grep -v '^DESIGN_REF_MISSING$' | grep .)" ] &&
+  ok "the legacy sibling's dor-advisory row names no ticket-body-v2 code" ||
   nok "WIL-2 dor-advisory: $(cell "$out" WIL-2 dor-advisory 4)"
 
 out="$TMP_ROOT/out-v2-strict"
