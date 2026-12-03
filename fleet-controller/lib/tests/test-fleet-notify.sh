@@ -503,6 +503,120 @@ test_gate_stop_empty_code_is_a_silent_no_op() {
   [ "$rc" -eq 0 ] && [ ! -f "$state_dir/TST-37-gate-stop-notify.json" ]
 }
 
+test_gate_stop_regression_risk_names_ack_script() (
+  _stub_save_comment /dev/null
+  local state_dir bindir capture
+  state_dir=$(_mktemp_test_dir)
+  bindir=$(_with_stub_path)
+  capture="$state_dir/.capture"
+  SLACK_BOT_TOKEN="xoxb-test" SLACK_CHANNEL="#alerts" FAKE_CURL_CAPTURE="$capture" \
+    PATH="$bindir:$PATH" fleet_notify_gate_stop "TST-38" "$state_dir" \
+    "REGRESSION_RISK_UNACKNOWLEDGED" "reason=unacknowledged; risk=abc123" >/dev/null 2>&1
+  # The acknowledgement comes first; the resume line alone would stop again.
+  grep -q "bash ~/.claude/skills/lib/regression-ack.sh TST-38" "$capture" &&
+    grep -q "own terminal" "$capture" &&
+    grep -q "acknowledge the regression risk" "$capture" &&
+    ! grep -q "fix the manifest file first" "$capture" &&
+    ! grep -q "once the underlying condition is fixed" "$capture"
+)
+
+test_gate_stop_regression_record_failed_says_fix_manifest() (
+  _stub_save_comment /dev/null
+  local state_dir bindir capture
+  state_dir=$(_mktemp_test_dir)
+  bindir=$(_with_stub_path)
+  capture="$state_dir/.capture"
+  SLACK_BOT_TOKEN="xoxb-test" SLACK_CHANNEL="#alerts" FAKE_CURL_CAPTURE="$capture" \
+    PATH="$bindir:$PATH" fleet_notify_gate_stop "TST-39" "$state_dir" \
+    "REGRESSION_RISK_UNACKNOWLEDGED" "reason=record-failed; risk=abc123" >/dev/null 2>&1
+  grep -q "fix the manifest file first" "$capture" &&
+    grep -q "regression-ack.sh TST-39" "$capture"
+)
+
+test_gate_stop_other_codes_keep_generic_resume() {
+  local state_dir bindir capture
+  state_dir=$(_mktemp_test_dir)
+  bindir=$(_with_stub_path)
+  capture="$state_dir/.capture"
+  SLACK_BOT_TOKEN="xoxb-test" SLACK_CHANNEL="#alerts" FAKE_CURL_CAPTURE="$capture" \
+    PATH="$bindir:$PATH" fleet_notify_gate_stop "TST-41" "$state_dir" \
+    "EXEC_NO_ARTIFACT" >/dev/null 2>&1
+  grep -q "once the underlying condition is fixed" "$capture" &&
+    ! grep -q "regression-ack" "$capture"
+}
+
+# Stub linear-api.sh's save_comment: appends "<tid>\x1f<body>" records to $1,
+# or fails when FAKE_SAVE_COMMENT_FAIL=1. Tests using it run in a subshell.
+_stub_save_comment() {
+  _SAVE_COMMENT_CAPTURE="$1"
+  save_comment() {
+    [ "${FAKE_SAVE_COMMENT_FAIL:-0}" = "1" ] && return 1
+    printf '%s\x1f%s\n---\n' "$1" "$2" >>"$_SAVE_COMMENT_CAPTURE"
+  }
+}
+
+test_gate_stop_regression_posts_tracker_comment() (
+  local state_dir comments
+  state_dir=$(_mktemp_test_dir)
+  comments="$state_dir/.comments"
+  _stub_save_comment "$comments"
+  unset SLACK_BOT_TOKEN SLACK_CHANNEL
+  fleet_notify_gate_stop "TST-42" "$state_dir" \
+    "REGRESSION_RISK_UNACKNOWLEDGED" "reason=risk-changed; risk=deadbeef01" >/dev/null 2>&1
+  # Posted on the ticket even with no Slack configured; names the script and
+  # the reason sentence, never the raw log detail.
+  grep -q "^TST-42" "$comments" &&
+    grep -q "bash ~/.claude/skills/lib/regression-ack.sh TST-42" "$comments" &&
+    grep -q "changed after it was acknowledged" "$comments" &&
+    ! grep -q "deadbeef01" "$comments" &&
+    grep -q '"comment_state": "posted"' "$state_dir/TST-42-gate-stop-comment.json"
+)
+
+test_gate_stop_regression_comment_posted_once() (
+  local state_dir comments
+  state_dir=$(_mktemp_test_dir)
+  comments="$state_dir/.comments"
+  _stub_save_comment "$comments"
+  unset SLACK_BOT_TOKEN SLACK_CHANNEL
+  fleet_notify_gate_stop "TST-43" "$state_dir" "REGRESSION_RISK_UNACKNOWLEDGED" "reason=unacknowledged; risk=a1" >/dev/null 2>&1
+  fleet_notify_gate_stop "TST-43" "$state_dir" "REGRESSION_RISK_UNACKNOWLEDGED" "reason=unacknowledged; risk=a1" >/dev/null 2>&1
+  [ "$(grep -c '^TST-43' "$comments")" -eq 1 ] || return 1
+  # A new risk is a new stop: one more comment.
+  fleet_notify_gate_stop "TST-43" "$state_dir" "REGRESSION_RISK_UNACKNOWLEDGED" "reason=risk-changed; risk=b2" >/dev/null 2>&1
+  [ "$(grep -c '^TST-43' "$comments")" -eq 2 ]
+)
+
+test_gate_stop_regression_comment_failure_retries_and_keeps_slack() (
+  local state_dir bindir capture comments rc
+  state_dir=$(_mktemp_test_dir)
+  bindir=$(_with_stub_path)
+  capture="$state_dir/.capture"
+  comments="$state_dir/.comments"
+  _stub_save_comment "$comments"
+  rc=0
+  FAKE_SAVE_COMMENT_FAIL=1 SLACK_BOT_TOKEN="xoxb-test" SLACK_CHANNEL="#alerts" FAKE_CURL_CAPTURE="$capture" \
+    PATH="$bindir:$PATH" fleet_notify_gate_stop "TST-44" "$state_dir" \
+    "REGRESSION_RISK_UNACKNOWLEDGED" "reason=unacknowledged; risk=c3" >/dev/null 2>&1 || rc=$?
+  # A failed comment changes nothing else: Slack still sent, no comment sidecar.
+  [ "$rc" -eq 0 ] && [ -f "$capture" ] && [ ! -f "$state_dir/TST-44-gate-stop-comment.json" ] || return 1
+  rm -f "$capture"
+  SLACK_BOT_TOKEN="xoxb-test" SLACK_CHANNEL="#alerts" FAKE_CURL_CAPTURE="$capture" \
+    PATH="$bindir:$PATH" fleet_notify_gate_stop "TST-44" "$state_dir" \
+    "REGRESSION_RISK_UNACKNOWLEDGED" "reason=unacknowledged; risk=c3" >/dev/null 2>&1
+  # The next pass posts the comment and does not resend Slack.
+  grep -q "^TST-44" "$comments" && [ ! -f "$capture" ]
+)
+
+test_gate_stop_other_codes_post_no_comment() (
+  local state_dir comments
+  state_dir=$(_mktemp_test_dir)
+  comments="$state_dir/.comments"
+  _stub_save_comment "$comments"
+  unset SLACK_BOT_TOKEN SLACK_CHANNEL
+  fleet_notify_gate_stop "TST-45" "$state_dir" "EXEC_NO_ARTIFACT" >/dev/null 2>&1
+  [ ! -f "$comments" ] && [ ! -f "$state_dir/TST-45-gate-stop-comment.json" ]
+)
+
 test_gate_held_sends_approval_prompt() {
   local state_dir bindir capture
   state_dir=$(_mktemp_test_dir)
@@ -890,6 +1004,13 @@ for fn in \
   test_gate_stop_failed_send_is_retried_on_a_later_pass \
   test_gate_stop_no_slack_config_degrades_to_log_line_and_succeeds \
   test_gate_stop_empty_code_is_a_silent_no_op \
+  test_gate_stop_regression_risk_names_ack_script \
+  test_gate_stop_regression_record_failed_says_fix_manifest \
+  test_gate_stop_other_codes_keep_generic_resume \
+  test_gate_stop_regression_posts_tracker_comment \
+  test_gate_stop_regression_comment_posted_once \
+  test_gate_stop_regression_comment_failure_retries_and_keeps_slack \
+  test_gate_stop_other_codes_post_no_comment \
   test_gate_held_sends_approval_prompt \
   test_gate_held_writes_sent_sidecar \
   test_gate_held_identical_repeat_sends_once \

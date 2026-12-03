@@ -349,6 +349,125 @@ for q in d.get('questions', []):
 # with the iteration-cap detail text a later round adds) resets bookkeeping
 # and notifies again; an identical repeat (e.g. `finalize_terminal` running
 # twice for one event on a reap retry) does not.
+_FLEET_GATE_STOP_RESUME='Resume with `fleet-dispatch.sh <EPIC> --resume` once the underlying condition is fixed.'
+
+# _fleet_gate_stop_next_step <tid> <gate_stop_code> [detail]
+#
+# What a person does next, by gate-stop code. A code whose release is a
+# person's own decision, recorded by a script in their terminal, names that
+# script first: a resume alone stops on the same gate again. Any other code
+# gets the generic resume line.
+#
+#   REGRESSION_RISK_UNACKNOWLEDGED — ticket-implement holds until a person
+#     runs lib/regression-ack.sh (README "Human Decisions"). For
+#     reason=record-failed the manifest write failed, so the file is fixed
+#     first. `tid` comes from fleetd's own registry, never the log text.
+_fleet_gate_stop_next_step() {
+  local tid="$1" code="$2" detail="${3:-}"
+  case "$code" in
+  REGRESSION_RISK_UNACKNOWLEDGED)
+    if [[ "$detail" == *"reason=record-failed"* ]]; then
+      printf '%s\n' "The regression risk could not be recorded in the ticket manifest: fix the manifest file first (permissions, disk)."
+    fi
+    printf '%s\n' "A person must acknowledge the regression risk before implementation can start. Review the \`## ⚠️ Regression Risk\` section of the ticket's notes.md, then in your own terminal, from the tickets root, run:" \
+      "\`bash ~/.claude/skills/lib/regression-ack.sh ${tid}\`" \
+      "and type back the risk id it asks for. Then resume with \`fleet-dispatch.sh <EPIC> --resume\`."
+    ;;
+  *)
+    printf '%s\n' "$_FLEET_GATE_STOP_RESUME"
+    ;;
+  esac
+}
+
+# _fleet_gate_stop_comment <tid> <state_dir> <gate_stop_code> <detail> <content_key>
+#
+# One tracker comment for a gate-stop whose release is a person's own
+# decision recorded in their terminal, so the ticket itself says what to do,
+# not only the Slack channel (approval holds get theirs from
+# gate_hold.post_gate_hold_comment). Today that is REGRESSION_RISK_
+# UNACKNOWLEDGED alone; any other code returns at once.
+#
+# The body is built from the ticket id, fixed sentences and the `reason=`
+# value only when it is one regression-risk.sh writes; the rest of the log
+# detail (the risk hash, free text) never reaches the tracker.
+#
+# Idempotent per (tid, code, detail) through its own sidecar,
+# `{tid}-gate-stop-comment.json`, kept apart from the Slack one so a Slack
+# retry never posts a second comment and a failed comment is retried on the
+# next pass even after Slack succeeded. Transport: linear-api.sh
+# `save_comment` (an already-defined `save_comment` is used as is), run in a
+# subshell. Fail-soft: never changes the caller's result.
+_fleet_gate_stop_comment() {
+  local tid="$1" state_dir="$2" code="$3" detail="${4:-}" content_key="$5"
+  [ "$code" = "REGRESSION_RISK_UNACKNOWLEDGED" ] || return 0
+
+  local sidecar="${state_dir}/${tid}-gate-stop-comment.json" sidecar_key=""
+  if [ -f "$sidecar" ]; then
+    sidecar_key=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1])).get('key',''))" "$sidecar" 2>/dev/null) || sidecar_key=""
+  fi
+  [ "$sidecar_key" = "$content_key" ] && return 0
+
+  local reason="" why
+  if [[ "$detail" =~ reason=([a-z-]+) ]]; then
+    case "${BASH_REMATCH[1]}" in
+    unacknowledged | record-failed | section-removed | earlier-risk | provenance | risk-changed | hand-edit)
+      reason="${BASH_REMATCH[1]}"
+      ;;
+    esac
+  fi
+  case "$reason" in
+  record-failed) why="The regression risk could not be recorded in the ticket manifest. Fix the manifest file first (permissions, disk)." ;;
+  risk-changed) why="The Regression Risk section changed after it was acknowledged." ;;
+  earlier-risk) why="An earlier recorded version of the Regression Risk section was never acknowledged." ;;
+  section-removed) why="The Regression Risk section was removed from notes.md after it was recorded; removing it does not acknowledge it." ;;
+  hand-edit) why="The Regression Risk section was only edited by hand; editing notes.md acknowledges nothing." ;;
+  *) why="The plan touches code an earlier fix touched, and no person has acknowledged that regression risk." ;;
+  esac
+
+  local body
+  body=$(printf '%s\n' \
+    '⚠️ **Pipeline stopped — regression risk needs a person'"'"'s acknowledgement**' \
+    '' \
+    "**Why:** ${why}" \
+    '' \
+    'Review the `## ⚠️ Regression Risk` section of the ticket'"'"'s notes.md. Then, in your own terminal, from the tickets root, run:' \
+    '' \
+    '```' \
+    "bash ~/.claude/skills/lib/regression-ack.sh ${tid}" \
+    '```' \
+    '' \
+    'and type back the risk id it asks for. Then resume the ticket with `fleet-dispatch.sh <EPIC> --resume`.')
+
+  local rc=1
+  if declare -f save_comment >/dev/null 2>&1; then
+    save_comment "$tid" "$body" >/dev/null 2>&1 && rc=0
+  else
+    local api="" cand
+    for cand in "$_NOTIFY_DIR/../../ticket-auto-pipeline/lib/linear-api.sh" "$HOME/.claude/skills/lib/linear-api.sh"; do
+      if [ -f "$cand" ]; then
+        api="$cand"
+        break
+      fi
+    done
+    if [ -z "$api" ]; then
+      echo "fleet-notify: linear-api.sh not found; regression-risk comment for ${tid} not posted"
+      return 0
+    fi
+    (
+      # shellcheck source=/dev/null
+      source "$api" >/dev/null 2>&1 || exit 1
+      save_comment "$tid" "$body" >/dev/null 2>&1
+    ) && rc=0
+  fi
+
+  if [ "$rc" -eq 0 ]; then
+    printf '{"key": "%s", "comment_state": "posted"}' "$content_key" >"$sidecar" 2>/dev/null || true
+  else
+    echo "fleet-notify: regression-risk comment for ${tid} failed; retried on the next pass"
+  fi
+  return 0
+}
+
 fleet_notify_gate_stop() {
   local tid="$1" state_dir="$2" gate_stop_code="$3" detail="${4:-}"
 
@@ -363,6 +482,8 @@ fleet_notify_gate_stop() {
   else
     content_key=$(printf '%s\x1f%s' "$gate_stop_code" "$detail" | shasum -a 256 | awk '{print $1}')
   fi
+
+  _fleet_gate_stop_comment "$tid" "$state_dir" "$gate_stop_code" "$detail" "$content_key"
 
   local sidecar="${state_dir}/${tid}-gate-stop-notify.json"
   local sidecar_key="" notify_state=""
@@ -385,7 +506,7 @@ Detail: ${detail}"
   fi
   text="${text}
 
-Resume with \`fleet-dispatch.sh <EPIC> --resume\` once the underlying condition is fixed."
+$(_fleet_gate_stop_next_step "$tid" "$gate_stop_code" "$detail")"
 
   local out
   out=$(fleet_slack_post "$tid" "$state_dir" "$text" 2>&1)
