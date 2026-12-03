@@ -151,6 +151,51 @@ set_ticket_approval "NOPE-1" "true" "human" 2>/dev/null || rc=$?
 [ "$rc" = "1" ] && _pass "set_ticket_approval: no-op on missing manifest" ||
   _fail "set_ticket_approval: should exit 1 on missing manifest (got $rc)"
 
+# ── set_ticket_approved_plan: by (human-cost-evidence D3) ───────────────────
+
+_ap_rec='{"type":"simple-fix","id":"'"$(printf 'a%.0s' {1..64})"'","files":[{"path":"simple-fix.md","size":1,"sha256":"'"$(printf 'b%.0s' {1..64})"'"}]}'
+set_ticket_approval "TEST-1" "true" "human"
+rc=0
+set_ticket_approved_plan "TEST-1" "$_ap_rec" "Pat Example" || rc=$?
+_ap=$(jq -c '.approved_plan | [.by, .type, (.recorded_at | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z$"))]' \
+  "$(get_ticket_manifest_path TEST-1)" 2>/dev/null)
+{ [ "$rc" = "0" ] && [ "$_ap" = '["Pat Example","simple-fix",true]' ]; } &&
+  _pass "set_ticket_approved_plan: stores an explicit by with recorded_at" ||
+  _fail "set_ticket_approved_plan: explicit by (rc=$rc got $_ap)"
+
+rc=0
+USER=pat-default set_ticket_approved_plan "TEST-1" "$_ap_rec" || rc=$?
+_ap=$(jq -r '.approved_plan.by' "$(get_ticket_manifest_path TEST-1)" 2>/dev/null)
+{ [ "$rc" = "0" ] && [ "$_ap" = "pat-default" ]; } && _pass "set_ticket_approved_plan: by defaults to \$USER" ||
+  _fail "set_ticket_approved_plan: default by (rc=$rc got $_ap)"
+
+rc=0
+(
+  unset USER
+  set_ticket_approved_plan "TEST-1" "$_ap_rec"
+) || rc=$?
+_ap=$(jq -r '.approved_plan.by' "$(get_ticket_manifest_path TEST-1)" 2>/dev/null)
+{ [ "$rc" = "0" ] && [ "$_ap" = "unknown" ]; } && _pass "set_ticket_approved_plan: by is unknown with no \$USER" ||
+  _fail "set_ticket_approved_plan: by with no USER (rc=$rc got $_ap)"
+
+# last_approval (human-cost-evidence D6): evidence of the most recent
+# approval. It outlives the clear, which still removes every approval field.
+set_ticket_approved_plan "TEST-1" "$_ap_rec" "Pat Example"
+_la_at=$(jq -r '.approved_plan.recorded_at' "$(get_ticket_manifest_path TEST-1)")
+set_ticket_approval "TEST-1" "false"
+[ -z "$(get_ticket_manifest_field TEST-1 approved_plan)" ] && _pass "set_ticket_approval: clearing removes approved_plan and its by" ||
+  _fail "set_ticket_approval: approved_plan should be cleared"
+_la=$(jq -c '[.approved, .approval_provenance, .approved_plan, .last_approval]' "$(get_ticket_manifest_path TEST-1)")
+[ "$_la" = "[null,null,null,{\"provenance\":\"human\",\"at\":\"$_la_at\",\"by\":\"Pat Example\",\"plan\":\"aaaaaaaaaaaa\"}]" ] &&
+  _pass "last_approval: keeps provenance, time, approver and plan id after the approval is cleared" ||
+  _fail "last_approval: after clear got $_la"
+set_ticket_approval "TEST-1" "true" "policy"
+_la=$(jq -c '.last_approval | [.provenance, (.at | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z$")), has("by"), has("plan")]' "$(get_ticket_manifest_path TEST-1)")
+[ "$_la" = '["policy",true,false,false]' ] &&
+  _pass "last_approval: a new approval replaces it (policy: a time, no approver)" ||
+  _fail "last_approval: after a policy approval got $_la"
+set_ticket_approval "TEST-1" "false"
+
 # ── set_ticket_stage / set_epic_stage (tracker-approval-by-script) ──────────
 
 set_ticket_stage "TEST-1" "Ready"

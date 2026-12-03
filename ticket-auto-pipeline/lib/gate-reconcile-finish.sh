@@ -5,7 +5,7 @@
 # Usage:
 #   gate-reconcile-finish.sh <TICKET-ID> decide --comments N --new-input N
 #   gate-reconcile-finish.sh <TICKET-ID> hold --reason R
-#   gate-reconcile-finish.sh <TICKET-ID> clean
+#   gate-reconcile-finish.sh <TICKET-ID> clean | clean-recorded
 #   gate-reconcile-finish.sh <TICKET-ID> amend --body-file F
 #
 # The pipeline log is <log-dir>/<TID>-pipeline.log and the heartbeat log
@@ -23,7 +23,14 @@
 # clean   ac-drift.sh --refresh --tag GATE over
 #         <ticket-dir>/artifacts/tracker-description.md (its AC_* output is
 #         printed; exit 1 there means drift, not failure), then
-#         GATE|reconcile|done|clean and the three clean heartbeats.
+#         GATE|reconcile|done|clean and the three clean heartbeats. When
+#         this cycle recorded the approver's answers the line is
+#         `GATE|reconcile|done|clean — answers recorded` instead
+#         (human-cost-evidence D5): "this cycle" is a
+#         `GATE|reconcile|info|amended #N` line after the log's last
+#         `GATE|reconcile|done|` line, or the mode `clean-recorded`, which
+#         says so outright (reconcile-decide.sh's decision of that name).
+#         Every reader matches the `clean` prefix, so routing is the same.
 # amend   Step 6 (#920): appends F to the plan artifact (simple-fix.md, or the
 #         change's tasks.md) as `\n## Amendment #N\n\n<F>\n`, the one shape
 #         plan-binding.sh accepts after a person's approval, so recording the
@@ -31,6 +38,8 @@
 #         included) are dropped from F; text that is still not plain
 #         (regression_risk_plain) is refused, nothing written (exit 3). A
 #         heading `## Amendment #N` already in the plan is a no-op (re-run).
+#         An append also logs `GATE|reconcile|info|amended #N`; a no-op logs
+#         nothing.
 #         Then, when the manifest binds an approved plan, plan_binding_check:
 #         PLAN_BINDING=match|appended|changed|error (unbound: no record);
 #         `changed` (a plan file edited some other way) also writes
@@ -105,10 +114,24 @@ hold)
   bash "$_GF_DIR/plog.sh" GATE reconcile done "cycle#${RECONCILE_N} held: ${_reason}"
   _hb decision "reconcile-result" "fired" "held: ${_reason}" "{\"cycle\":\"${RECONCILE_N}\",\"reason\":\"${_reason}\"}"
   ;;
-clean)
+clean | clean-recorded)
   [ $# -eq 0 ] || _gf_usage
+  # Read before ac-drift.sh writes its own GATE lines.
+  _recorded=false
+  if [ "$MODE" = clean-recorded ]; then
+    _recorded=true
+  elif [ -f "$TAP_LOG" ]; then
+    _recorded=$(awk -F'|' '
+      $2 == "GATE" && $3 == "reconcile" && $4 == "done" { r = 0 }
+      $2 == "GATE" && $3 == "reconcile" && $4 == "info" && $5 ~ /^amended #[0-9]+/ { r = 1 }
+      END { print (r ? "true" : "false") }' "$TAP_LOG" 2>/dev/null)
+  fi
   bash "$_GF_DIR/ac-drift.sh" "$TICKET_DIR" --description-file "$TICKET_DIR/artifacts/tracker-description.md" --refresh --tag GATE --log-file "$TAP_LOG" || true
-  bash "$_GF_DIR/plog.sh" GATE reconcile done "clean"
+  if [ "$_recorded" = true ]; then
+    bash "$_GF_DIR/plog.sh" GATE reconcile done "clean — answers recorded"
+  else
+    bash "$_GF_DIR/plog.sh" GATE reconcile done "clean"
+  fi
   _hb decision "reconcile-result" "fired" "clean pass — no open questions or new input" "{\"cycle\":\"${RECONCILE_N}\"}"
   _hb gate "reconcile" "ok" "clean pass — proceeding to implement"
   _hb gate "phase-transition" "ok" "GATE → IMPLEMENT"
@@ -158,6 +181,7 @@ amend)
       exit 1
     }
     echo "AMEND=appended"
+    bash "$_GF_DIR/plog.sh" GATE reconcile info "amended #${RECONCILE_N}"
   fi
   # Report the binding only when a person's approval binds a plan.
   # shellcheck source=plan-binding.sh

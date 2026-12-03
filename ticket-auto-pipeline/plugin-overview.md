@@ -49,6 +49,7 @@ The orchestrator (`ticket-auto`) is a **thin stateless dispatch router** — it 
 | Crash recovery | `lib/detect-resume.sh`, pipeline log | Direct bash invocation by router — reads last completed step, outputs routing variables |
 | Comment reconciliation | `ticket-gate-reconcile` | Isolated agent for post-gate-hold comment reconciliation |
 | Failure analysis | `ticket-retro`, retro templates | Post-mortem classification + fix proposals |
+| Human cost report | `lib/human-cost-report.sh` | Read-only, model-free report a person runs from the tickets root (`bash ~/.claude/skills/lib/human-cost-report.sh [--json]`): per hold the gate kind, wait and release provenance; whether the person changed anything at the gate; human actions per ticket; complexity class versus outcome by the source of the class (the complex row is confounded, as in `ticket-retro`). Reads outboxes, pipeline logs, manifests and `runs.jsonl`; writes nothing; ends with a Limits section. Exit 0, 2 usage, 3 log dir unresolvable, 4 no `jq`. Guarded by `lib/tests/test-human-cost-report.sh` |
 | Monitoring | `ticket-overseer`, `dashboard.py`, `report.py` | Queue status, stall detection (human-facing) |
 | Fleet control | `fleet-controller` plugin (`fleet-controller/lib/fleet-detect.sh`, `fleet-intervene.sh`, `fleet-dashboard.sh`) | Automated intervention — detect, kill, restart pipelines |
 | Validation | `ticket-env-check`, `validate-linear-config.sh` | Pre-flight checks |

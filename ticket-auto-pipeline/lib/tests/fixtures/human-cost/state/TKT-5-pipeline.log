@@ -1,0 +1,7 @@
+2026-11-22T09:00:00Z|META|schema|info|1
+2026-11-22T09:59:00Z|META|complexity|info|complex
+2026-11-22T09:59:01Z|META|complexity-axes|info|{"class":"complex","sweep":2,"blast":3,"axes":[{"name":"multi-service","weight":2},{"name":"blast-radius","weight":3}],"source":"blast-escalation"}
+2026-11-22T12:00:00Z|APPRAISE|appraise|start|Appraise
+2026-11-22T15:06:00Z|IMPLEMENT|implement|start|Implement
+2026-11-22T17:00:00Z|META|outcome-label|info|Rough
+2026-11-22T17:30:00Z|META|outcome|info|completed: STEP_6

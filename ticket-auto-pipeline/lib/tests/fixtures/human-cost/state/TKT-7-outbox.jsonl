@@ -1,0 +1,2 @@
+{"seq":1,"tid":"TKT-7","ts":"2026-11-03T09:00:00Z","gen":null,"event":"gate-held","data":{"reason":"manual-mode"},"from_hint":null,"idem":null}
+{"seq":2,"tid":"TKT-7","ts":"2026-11-03T11:00:00Z","gen":null,"event":"human-approved","data":{},"from_hint":null,"idem":null}

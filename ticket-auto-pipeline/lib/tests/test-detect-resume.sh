@@ -970,6 +970,37 @@ test_gate_reconcile_clean_after_prior_held_cycle_still_routes_to_step_4() {
   [ "$resume_step" = "STEP_4" ]
 }
 
+test_gate_reconcile_clean_as_last_line_routes_to_step_4() {
+  # human-cost-evidence task 1.2: pins the routing of a log that ENDS in the
+  # plain clean marker, before gate-reconcile-finish.sh's clean-recorded
+  # result starts logging a longer text.
+  local out
+  out=$(_detect_resume_with_log "HCE-12-1" \
+    "2026-07-05T10:00:00Z|META|schema|info|1" \
+    "2026-07-05T10:00:01Z|APPRAISE|appraise|done|complexity=complex" \
+    "2026-07-05T10:00:02Z|GATE|gate|fail|held" \
+    "2026-07-05T10:00:03Z|GATE|reconcile|done|clean")
+  local resume_step
+  resume_step=$(_field "$out" RESUME_STEP)
+  [ "$resume_step" = "STEP_4" ]
+}
+
+test_gate_reconcile_clean_answers_recorded_routes_to_step_4() {
+  # human-cost-evidence D5: clean-recorded will log
+  # `GATE|reconcile|done|clean — answers recorded`. detect-resume matches
+  # `reconcile|done|clean` as a prefix, so the longer text must route exactly
+  # like the plain marker, and must not be read as a held cycle.
+  local out
+  out=$(_detect_resume_with_log "HCE-12-2" \
+    "2026-07-05T10:00:00Z|META|schema|info|1" \
+    "2026-07-05T10:00:01Z|APPRAISE|appraise|done|complexity=complex" \
+    "2026-07-05T10:00:02Z|GATE|gate|fail|held" \
+    "2026-07-05T10:00:03Z|GATE|reconcile|done|clean — answers recorded")
+  local resume_step
+  resume_step=$(_field "$out" RESUME_STEP)
+  [ "$resume_step" = "STEP_4" ]
+}
+
 # ── RECONCILE_CYCLE counts each cycle once ─────────────────────────────────
 
 test_reconcile_cycle_counts_each_cycle_once_despite_router_echo() {
@@ -1700,6 +1731,8 @@ for fn in \
   test_gate_reconcile_held_routes_to_gate_held_not_step_4 \
   test_gate_reconcile_held_five_field_form_routes_to_gate_held \
   test_gate_reconcile_clean_after_prior_held_cycle_still_routes_to_step_4 \
+  test_gate_reconcile_clean_as_last_line_routes_to_step_4 \
+  test_gate_reconcile_clean_answers_recorded_routes_to_step_4 \
   test_reconcile_cycle_counts_each_cycle_once_despite_router_echo \
   test_reconcile_cycle_counts_distinct_cycles \
   test_prescan_zombie_does_not_force_step5_on_fresh_ticket \

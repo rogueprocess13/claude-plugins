@@ -1,0 +1,8 @@
+2026-11-23T08:00:00Z|META|schema|info|1
+2026-11-23T08:59:00Z|META|complexity|info|complex
+2026-11-23T08:59:01Z|META|complexity-axes|info|{"class":"complex","sweep":null,"blast":0,"axes":[{"name":"reversibility","weight":3,"detail":"fast-path keyword — migration"}],"source":"fast-path-keyword"}
+2026-11-23T09:32:00Z|GATE|reconcile|start|Reconcile
+2026-11-23T09:35:00Z|GATE|reconcile|info|amended #1
+2026-11-23T09:36:00Z|GATE|reconcile|done|clean — answers recorded
+2026-11-23T09:40:00Z|IMPLEMENT|implement|start|Implement
+2026-11-23T11:00:00Z|META|outcome-label|info|Smooth

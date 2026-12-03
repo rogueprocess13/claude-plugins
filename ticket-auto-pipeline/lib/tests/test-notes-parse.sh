@@ -433,9 +433,167 @@ test_open_questions_heading_suffix_must_be_separate_word() {
   [ "$(_np_open $'## Open Questionsx\n- [needs-human] q\n')" = "0" ]
 }
 
+# ── get_complexity_axes (human-cost-evidence D4) ──────────────────────────────
+# The block is written by complexity-score.sh (full path), by
+# generate_fast_path_notes (fast path) and, for a judged reversibility
+# escalation, by the appraise agent. The round-trip cases run the real writers.
+
+# _axes <notes-body> — the function's one line for that notes.md.
+_axes() {
+  local tmpdir out
+  tmpdir=$(mktemp -d)
+  printf '%b' "$1" >"$tmpdir/notes.md"
+  out=$(bash -c "source $LIB_DIR/notes-parse.sh; get_complexity_axes '$tmpdir'" 2>/dev/null)
+  rm -rf "$tmpdir"
+  printf '%s\n' "$out"
+}
+# _axes_brief <json> — class, sweep, blast, source, axes as name:weight.
+_axes_brief() { jq -c '[.class, .sweep, .blast, .source, (.axes | map("\(.name):\(.weight)") | join(","))]' <<<"$1"; }
+_AX_FAST_NONE='none (fast-path — planner-provided; reversibility keyword scan: no match)'
+
+test_axes_sweep_complex() {
+  local j
+  j=$(_axes '# Notes\n\n## Complexity\n**Score:** complex\n**Weighted score:** 5 (threshold 3)\n**Axes fired:** multi-service:2, reversibility:3 (auth-modify)\n**Reason:** Two services.\n\n## Prior Art\n**Axes fired:** prior-rejection:3\n')
+  [ "$(_axes_brief "$j")" = '["complex",5,0,"sweep","multi-service:2,reversibility:3"]' ] &&
+    [ "$(jq -r '.axes[1].detail' <<<"$j")" = "auth-modify" ] && [ "$(jq -r '.axes[0] | has("detail")' <<<"$j")" = "false" ]
+}
+
+test_axes_sweep_simple_with_recorded_zero_axis() {
+  local j
+  j=$(_axes '## Complexity\n**Score:** simple\n**Weighted score:** 2 (threshold 3)\n**Axes fired:** reversibility:0 (auth-reuse), cross-layer:2\n')
+  [ "$(_axes_brief "$j")" = '["simple",2,0,"sweep","reversibility:0,cross-layer:2"]' ] || return 1
+  j=$(_axes '## Complexity\n**Score:** simple\n**Weighted score:** 0 (threshold 3)\n**Axes fired:** none\n')
+  [ "$(_axes_brief "$j")" = '["simple",0,0,"sweep",""]' ]
+}
+
+test_axes_qualifier_before_weight() {
+  local j
+  j=$(_axes '## Complexity\n**Score:** complex\n**Weighted score:** 3 (threshold 3)\n**Axes fired:** cross-layer (framework-migration):3\n')
+  [ "$(_axes_brief "$j")" = '["complex",3,0,"sweep","cross-layer:3"]' ] &&
+    [ "$(jq -r '.axes[0].detail' <<<"$j")" = "framework-migration" ]
+}
+
+test_axes_blast_escalation() {
+  local j
+  j=$(_axes '## Complexity\n**Score:** complex (escalated from simple — blast radius: 4 d=1 callers (render()); 2 execution flows)\n**Weighted score:** 5 (threshold 3)\n**Axes fired:** multi-service:2, blast-radius:3\n**Reason:** x Blast radius: 4 d=1 callers (render()).\n')
+  [ "$(_axes_brief "$j")" = '["complex",2,3,"blast-escalation","multi-service:2,blast-radius:3"]' ]
+}
+
+# Complex by the sweep already: the blast axis is recorded, the source stays sweep.
+test_axes_blast_on_top_of_complex_sweep_is_sweep() {
+  local j
+  j=$(_axes '## Complexity\n**Score:** complex\n**Weighted score:** 6 (threshold 3)\n**Axes fired:** reversibility:3 (migration), blast-radius:3\n')
+  [ "$(_axes_brief "$j")" = '["complex",3,3,"sweep","reversibility:3,blast-radius:3"]' ]
+}
+
+test_axes_fast_path_keyword() {
+  local j
+  j=$(_axes '## Complexity\n**Score:** complex\n**Weighted score:** 3 (threshold 3)\n**Axes fired:** reversibility:3 (fast-path keyword — schema DDL: ALTER TABLE (orders), then more)\n')
+  [ "$(_axes_brief "$j")" = '["complex",3,0,"fast-path-keyword","reversibility:3"]' ] &&
+    [ "$(jq -r '.axes[0].detail' <<<"$j")" = "fast-path keyword — schema DDL: ALTER TABLE (orders), then more" ]
+}
+
+test_axes_planner_strategy() {
+  local j
+  j=$(_axes "## Complexity\n**Score:** complex\n**Weighted score:** n/a (fast-path — Strategy-derived)\n**Axes fired:** ${_AX_FAST_NONE}\n")
+  [ "$(_axes_brief "$j")" = '["complex",null,0,"planner-strategy",""]' ] || return 1
+  # A Conservative strategy: simple, still the planner's call.
+  j=$(_axes "## Complexity\n**Score:** simple\n**Weighted score:** n/a (fast-path — Strategy-derived)\n**Axes fired:** ${_AX_FAST_NONE}\n")
+  [ "$(_axes_brief "$j")" = '["simple",null,0,"planner-strategy",""]' ]
+}
+
+# Fast path, then Step 2.8's blast write-back: the strategy made it complex
+# unless the Score line says blast radius escalated a simple one.
+test_axes_fast_path_with_blast() {
+  local j
+  j=$(_axes "## Complexity\n**Score:** complex\n**Weighted score:** 3 (threshold 3)\n**Axes fired:** ${_AX_FAST_NONE}, blast-radius:3\n")
+  [ "$(_axes_brief "$j")" = '["complex",0,3,"planner-strategy","blast-radius:3"]' ] || return 1
+  j=$(_axes "## Complexity\n**Score:** complex (escalated from simple — blast radius: 2 execution flows)\n**Weighted score:** 3 (threshold 3)\n**Axes fired:** ${_AX_FAST_NONE}, blast-radius:3\n")
+  [ "$(_axes_brief "$j")" = '["complex",0,3,"blast-escalation","blast-radius:3"]' ]
+}
+
+# The agent's judged reversibility escalation on the fast path (SKILL.md Step
+# 1.3c): an axis reached the threshold, so the source is sweep.
+test_axes_fast_path_judged_axis_is_sweep() {
+  local j
+  j=$(_axes '## Complexity\r\n**Score:** complex (escalated from simple — reversibility: breaking API)\r\n**Weighted score:** 3 (threshold 3)\r\n**Axes fired:** reversibility:3 (judged — breaking | API, required field)\r\n')
+  [ "$(_axes_brief "$j")" = '["complex",3,0,"sweep","reversibility:3"]' ] && [[ "$j" != *'|'* ]]
+}
+
+test_axes_unparseable_is_unknown() {
+  local j none='{"class":null,"sweep":null,"blast":null,"axes":[],"source":"unknown"}' tmpdir rc=0
+  # No Axes fired line.
+  j=$(_axes '## Complexity\n\n**Score:** complex\n')
+  [ "$j" = '{"class":"complex","sweep":null,"blast":null,"axes":[],"source":"unknown"}' ] || return 1
+  # An axes line that is prose.
+  j=$(_axes '## Complexity\n**Score:** complex\n**Weighted score:** 3 (threshold 3)\n**Axes fired:** several | "things", mostly auth\n')
+  [ "$(jq -r '.source' <<<"$j")" = "unknown" ] && [[ "$j" != *'|'* ]] || return 1
+  # One readable item beside one that is not: kept, but the source is not trusted.
+  j=$(_axes '## Complexity\n**Score:** complex\n**Weighted score:** 5 (threshold 3)\n**Axes fired:** reversibility:3, cross-layer:2 maybe\n')
+  [ "$(_axes_brief "$j")" = '["complex",5,0,"unknown","reversibility:3"]' ] || return 1
+  # Prose after a readable item is part of that item, which is then unreadable.
+  j=$(_axes '## Complexity\n**Score:** complex\n**Weighted score:** 3 (threshold 3)\n**Axes fired:** reversibility:3, and auth\n')
+  [ "$(_axes_brief "$j")" = '["complex",3,0,"unknown",""]' ] || return 1
+  # Complex with nothing that explains it.
+  j=$(_axes '## Complexity\n**Score:** complex\n**Weighted score:** 0 (threshold 3)\n**Axes fired:** none\n')
+  [ "$(jq -r '.source' <<<"$j")" = "unknown" ] || return 1
+  # No readable class, no section, no file: one line, exit 0.
+  [ "$(_axes '## Complexity\n**Score:** medium\n**Axes fired:** none\n' | jq -r '.source')" = "unknown" ] || return 1
+  [ "$(_axes '## Status\nfine\n')" = "$none" ] || return 1
+  tmpdir=$(mktemp -d)
+  j=$(bash -c "set -e; source $LIB_DIR/notes-parse.sh; get_complexity_axes '$tmpdir'") || rc=$?
+  rm -rf "$tmpdir"
+  [ "$rc" -eq 0 ] && [ "$j" = "$none" ]
+}
+
+# Round trip through the full-path writer: write, then the blast write-back.
+test_axes_round_trip_complexity_score() {
+  local tmpdir j
+  tmpdir=$(mktemp -d)
+  printf '# Notes\n\n## Complexity\n\n## Initial Investigation\nx\n' >"$tmpdir/notes.md"
+  bash "$LIB_DIR/complexity-score.sh" write "$tmpdir" --axes "multi-service, reversibility:auth-reuse" --reason "Two services." >/dev/null || return 1
+  j=$(bash -c "source $LIB_DIR/notes-parse.sh; get_complexity_axes '$tmpdir'")
+  [ "$(_axes_brief "$j")" = '["simple",2,0,"sweep","multi-service:2,reversibility:0"]' ] || {
+    rm -rf "$tmpdir"
+    return 1
+  }
+  printf '\n%b' "${_BR_HDR}| \`can()\` | LOW | 23 callers | 4 indirect | none | modifying |\n" >>"$tmpdir/notes.md"
+  bash "$LIB_DIR/complexity-score.sh" blast "$tmpdir" >/dev/null || return 1
+  j=$(bash -c "source $LIB_DIR/notes-parse.sh; get_complexity_axes '$tmpdir'")
+  rm -rf "$tmpdir"
+  [ "$(_axes_brief "$j")" = '["complex",2,3,"blast-escalation","multi-service:2,reversibility:0,blast-radius:3"]' ]
+}
+
+# Round trip through the fast-path writer, with and without a keyword hit.
+test_axes_round_trip_fast_path_writer() {
+  local tmpdir j k
+  tmpdir=$(mktemp -d)
+  j=$(bash -c "source $LIB_DIR/appraise-fast-path.sh; source $LIB_DIR/notes-parse.sh
+    FAST_PATH_STRATEGY=Balanced FAST_PATH_DESCRIPTION='Rename a label on the settings page.'
+    generate_fast_path_notes '$tmpdir' TKT-1 >/dev/null; get_complexity_axes '$tmpdir'" 2>/dev/null)
+  k=$(bash -c "source $LIB_DIR/appraise-fast-path.sh; source $LIB_DIR/notes-parse.sh
+    FAST_PATH_STRATEGY=Conservative FAST_PATH_DESCRIPTION='Run ALTER TABLE orders ADD COLUMN note in a Flyway migration.'
+    generate_fast_path_notes '$tmpdir' TKT-1 >/dev/null; get_complexity_axes '$tmpdir'" 2>/dev/null)
+  rm -rf "$tmpdir"
+  [ "$(_axes_brief "$j")" = '["complex",null,0,"planner-strategy",""]' ] &&
+    [ "$(_axes_brief "$k")" = '["complex",3,0,"fast-path-keyword","reversibility:3"]' ]
+}
+
 FILTER="${1:-}"
 
 for fn in \
+  test_axes_sweep_complex \
+  test_axes_sweep_simple_with_recorded_zero_axis \
+  test_axes_qualifier_before_weight \
+  test_axes_blast_escalation \
+  test_axes_blast_on_top_of_complex_sweep_is_sweep \
+  test_axes_fast_path_keyword \
+  test_axes_planner_strategy \
+  test_axes_fast_path_with_blast \
+  test_axes_fast_path_judged_axis_is_sweep \
+  test_axes_unparseable_is_unknown \
+  test_axes_round_trip_complexity_score \
+  test_axes_round_trip_fast_path_writer \
   test_critique_status_bold_value \
   test_critique_status_backticked_value \
   test_critique_status_unknown_value_empty \

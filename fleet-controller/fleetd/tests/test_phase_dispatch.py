@@ -2020,6 +2020,15 @@ class TestNextStep(unittest.TestCase):
         r = next_step(self.table, 'STEP_3_5', self._done(), {}, log_lines=lines)
         self.assertEqual((r.kind, r.step_id), (NEXT_ADVANCE, 'STEP_4'))
 
+    def test_gate_reconcile_clean_answers_recorded_advances(self):
+        # human-cost-evidence D5: the clean-recorded result logs a longer
+        # text; it is still a clean pass, and an `amended #N` info line
+        # before it is not a completion.
+        lines = ['2026-09-06T10:00:00Z|GATE|reconcile|info|amended #1',
+                 '2026-09-06T10:00:01Z|GATE|reconcile|done|clean — answers recorded']
+        r = next_step(self.table, 'STEP_3_5', self._done(), {}, log_lines=lines)
+        self.assertEqual((r.kind, r.step_id), (NEXT_ADVANCE, 'STEP_4'))
+
     def test_gate_reconcile_held_again_holds(self):
         lines = ['2026-09-06T10:00:00Z|GATE|reconcile|done|cycle#1|held: still open']
         r = next_step(self.table, 'STEP_3_5', self._done(), {}, log_lines=lines)

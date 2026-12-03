@@ -102,8 +102,19 @@ FLOWEOF
   # files (tracker-inbound-approval) — gate-check.sh sources the real
   # events.sh, so without this override _gate_emit_held/_gate_emit_released
   # would attempt genuine outbox writes under FLEET_PIPELINE_LOG_DIR.
+  # Mirrors the real `--idem KEY`: a key already seen is a no-op. The key is
+  # logged as a trailing `|idem=KEY` field.
   emit_event() {
-    echo "emit_event|$1|$2|$3" >>"${_ws}/emit-calls.log"
+    local _idem=""
+    if [ "${1:-}" = "--idem" ]; then
+      _idem="$2"
+      shift 2
+      if grep -qxF "$_idem" "${_ws}/emit-idem.log" 2>/dev/null; then
+        return 0
+      fi
+      echo "$_idem" >>"${_ws}/emit-idem.log"
+    fi
+    echo "emit_event|$1|$2|$3${_idem:+|idem=$_idem}" >>"${_ws}/emit-calls.log"
   }
 }
 
@@ -2203,6 +2214,108 @@ test_complexity_line_written_on_planned_fast_path() {
   }
 }
 
+# ── human-cost-evidence D4: META|complexity-axes ──────────────────────────────
+
+# _axes_run <class> <autonomy> <artifact> <notes Complexity block> — one entry
+# gate run; sets _ax_rc, _ax_count, _ax_json (the line's message) and
+# _ax_fields (how many `|` fields the line has).
+_axes_run() {
+  _scaffold_exec_done "$1" "$2" "$3" "${_ws}/$3.md"
+  [ -z "${4:-}" ] || printf '%b' "$4" >"$(_t0_td)/notes.md"
+  _ax_rc=0
+  _gate_entry >/dev/null 2>&1 || _ax_rc=$?
+  _ax_count=$(grep -c '|META|complexity-axes|info|' "$LOG_FILE" 2>/dev/null) || _ax_count=0
+  _ax_json=$(grep '|META|complexity-axes|info|' "$LOG_FILE" 2>/dev/null | tail -1 | cut -d'|' -f5-)
+  _ax_fields=$(grep '|META|complexity-axes|info|' "$LOG_FILE" 2>/dev/null | tail -1 | awk -F'|' '{print NF}')
+}
+
+# Written once, right after META|complexity, as valid JSON in one field.
+test_complexity_axes_line_written_once_next_to_complexity() {
+  _setup
+  _axes_run simple auto simple-fix \
+    '## Complexity\n**Score:** simple\n**Weighted score:** 2 (threshold 3)\n**Axes fired:** multi-service:2\n**Reason:** x\n'
+  _gate_entry >/dev/null 2>&1 || true
+  local count next got
+  count=$(grep -c '|META|complexity-axes|info|' "$LOG_FILE" 2>/dev/null) || count=0
+  next=$(grep -A1 '|META|complexity|info|' "$LOG_FILE" | tail -1 | cut -d'|' -f2-3)
+  got=$(jq -c '[.class, .sweep, .blast, .source, (.axes | map("\(.name):\(.weight)") | join(","))]' <<<"$_ax_json" 2>/dev/null)
+  _teardown
+  [ "$count" -eq 1 ] && [ "$next" = "META|complexity-axes" ] && [ "$_ax_fields" = "5" ] &&
+    [ "$got" = '["simple",2,0,"sweep","multi-service:2"]' ] || {
+    echo "count=$count next=$next fields=$_ax_fields json=$_ax_json"
+    return 1
+  }
+}
+
+# Spec scenario: a sweep below the threshold, complex by blast radius alone.
+test_complexity_axes_blast_escalation() {
+  _setup
+  _axes_run complex auto openspec \
+    '## Complexity\n**Score:** complex (escalated from simple — blast radius: 4 d=1 callers (render|x); 2 execution flows)\n**Weighted score:** 5 (threshold 3)\n**Axes fired:** multi-service:2, blast-radius:3\n**Reason:** x\n'
+  local got
+  got=$(jq -c '[.class, .sweep, .blast, .source]' <<<"$_ax_json" 2>/dev/null)
+  _teardown
+  [ "$_ax_fields" = "5" ] && [ "$got" = '["complex",2,3,"blast-escalation"]' ] || {
+    echo "fields=$_ax_fields json=$_ax_json"
+    return 1
+  }
+}
+
+# Spec scenario: a planned ticket complex on the fast path with no axis fired.
+test_complexity_axes_planner_strategy() {
+  _setup
+  _axes_run complex auto openspec \
+    '## Complexity\n**Score:** complex\n**Weighted score:** n/a (fast-path — Strategy-derived)\n**Axes fired:** none (fast-path — planner-provided; reversibility keyword scan: no match)\n**Reason:** x\n'
+  local got
+  got=$(jq -c '[.class, .sweep, .blast, .axes, .source]' <<<"$_ax_json" 2>/dev/null)
+  _teardown
+  [ "$got" = '["complex",null,0,[],"planner-strategy"]' ] || {
+    echo "json=$_ax_json"
+    return 1
+  }
+}
+
+# Spec scenario: notes the parser cannot read give source unknown, and the
+# gate's exit code and GATE lines are those of the same run with readable notes.
+test_complexity_axes_unparseable_notes_never_change_the_gate() {
+  local rc_good lines_good
+  _setup
+  _axes_run simple auto simple-fix \
+    '## Complexity\n**Score:** simple\n**Weighted score:** 0 (threshold 3)\n**Axes fired:** none\n'
+  rc_good=$_ax_rc
+  lines_good=$(grep -v '|META|complexity-axes|' "$LOG_FILE" | cut -d'|' -f2- | sed "s#${_ws}#WS#g")
+  _teardown
+  _setup
+  _axes_run simple auto simple-fix '## Complexity\n**Score:** simple\n**Axes fired:** a lot | of "things"\n'
+  local got lines
+  got=$(jq -c '[.class, .source]' <<<"$_ax_json" 2>/dev/null)
+  lines=$(grep -v '|META|complexity-axes|' "$LOG_FILE" | cut -d'|' -f2- | sed "s#${_ws}#WS#g")
+  _teardown
+  [ "$got" = '["simple","unknown"]' ] && [ "$_ax_rc" = "$rc_good" ] && [ "$lines" = "$lines_good" ] &&
+    [ "$_ax_count" = "1" ] && [ "$_ax_fields" = "5" ] || {
+    echo "json=$_ax_json rc=$_ax_rc (readable notes: $rc_good) count=$_ax_count fields=$_ax_fields"
+    return 1
+  }
+}
+
+# No notes.md at all, a parser that is not loaded, and a parser whose class
+# disagrees with the gate's: source unknown with the gate's class, never a stop.
+test_complexity_axes_missing_parser_or_notes_is_unknown() {
+  local ok=true
+  _setup
+  _scaffold_exec_done complex auto openspec "${_ws}/openspec.md"
+  rm -f "$(_t0_td)/notes.md"
+  [ "$(_gate_complexity_axes_json complex)" = '{"class":"complex","sweep":null,"blast":null,"axes":[],"source":"unknown"}' ] || ok=false
+  printf '## Complexity\n**Score:** simple\n**Weighted score:** 0 (threshold 3)\n**Axes fired:** none\n' >"$(_t0_td)/notes.md"
+  [ "$(_gate_complexity_axes_json complex | jq -c '[.class, .source]')" = '["complex","unknown"]' ] || ok=false
+  (
+    unset -f get_complexity_axes
+    [ "$(_gate_complexity_axes_json simple | jq -c '[.class, .source]')" = '["simple","unknown"]' ]
+  ) || ok=false
+  _teardown
+  $ok
+}
+
 # ═══════════════════════════════════════════════════════════════════════════════
 # Issue #362 (LINEAR_GET_ISSUE_NULL_CONTINUES) — get_issue fetch failures must
 # never fall through to a decision made against null.
@@ -2558,6 +2671,81 @@ test_check28b_manifest_approved_and_staged_passes() {
   _teardown
   [ "$rc" -eq 0 ] || {
     echo "expected exit 0 (Check 2.8b auto-approve from manifest alone), got $rc"
+    return 1
+  }
+}
+
+# human-cost-evidence D1: Check 2.8b's pass on a person's approval records a
+# release, once per approval, and changes neither the exit code nor the log.
+test_check28b_emits_released_human_once_per_approval() {
+  _setup
+  _scaffold_exec_done "complex" "auto" "openspec" "${_ws}/openspec/changes/cre-47-test/tasks.md"
+  _fake_issue='{"id":"CRE-47","title":"Test","state":{"name":"Backlog"},"labels":{"nodes":[{"name":"bug"}]}}'
+
+  local repos_root rc1=0 rc2=0
+  repos_root=$(mktemp -d)
+  _fake_manifest_exists_override="false"
+  REPOS_ROOT="$repos_root" write_ticket_manifest "$_tid" "INIT-1" "feature" '[]' >/dev/null
+  REPOS_ROOT="$repos_root" set_ticket_approval "$_tid" "true" "human" >/dev/null
+  _bind_plan "$repos_root"
+  REPOS_ROOT="$repos_root" set_ticket_stage "$_tid" "Ready" >/dev/null
+
+  REPOS_ROOT="$repos_root" _gate_entry || rc1=$?
+  local after_first after_second done_lines
+  after_first=$(grep -c '|gate-released|' "${_ws}/emit-calls.log" 2>/dev/null || true)
+  REPOS_ROOT="$repos_root" _gate_entry || rc2=$?
+  after_second=$(grep -c '|gate-released|' "${_ws}/emit-calls.log" 2>/dev/null || true)
+  local emit_calls
+  emit_calls=$(cat "${_ws}/emit-calls.log" 2>/dev/null || true)
+  done_lines=$(grep -c '|GATE|gate|done|auto-approved (complex + auto + approved)$' "$LOG_FILE" 2>/dev/null || true)
+
+  rm -rf "$repos_root"
+  _teardown
+  [ "$rc1" -eq 0 ] && [ "$rc2" -eq 0 ] || {
+    echo "expected exit 0 twice, got $rc1 and $rc2"
+    return 1
+  }
+  [ "$after_first" = "1" ] && [ "$after_second" = "1" ] || {
+    echo "expected one gate-released after each run, got $after_first then $after_second: $emit_calls"
+    return 1
+  }
+  grep -qE '^emit_event\|CRE-47\|gate-released\|\{"provenance":"human"\}\|idem=CRE-47:gate-released:[0-9a-f]{12}:[0-9TZ:-]+$' <<<"$emit_calls" || {
+    echo "expected a human release keyed on the approval, got: $emit_calls"
+    return 1
+  }
+  [ "$done_lines" = "2" ] || {
+    echo "expected the unchanged GATE|gate|done line once per run, got $done_lines"
+    return 1
+  }
+}
+
+# A new approval of the same ticket is a new release: the key follows
+# approved_plan.recorded_at, not the ticket.
+test_check28b_new_approval_emits_a_new_release() {
+  _setup
+  _scaffold_exec_done "complex" "auto" "openspec" "${_ws}/openspec/changes/cre-47-test/tasks.md"
+  _fake_issue='{"id":"CRE-47","title":"Test","state":{"name":"Backlog"},"labels":{"nodes":[{"name":"bug"}]}}'
+
+  local repos_root mp count
+  repos_root=$(mktemp -d)
+  _fake_manifest_exists_override="false"
+  REPOS_ROOT="$repos_root" write_ticket_manifest "$_tid" "INIT-1" "feature" '[]' >/dev/null
+  REPOS_ROOT="$repos_root" set_ticket_approval "$_tid" "true" "human" >/dev/null
+  _bind_plan "$repos_root"
+  REPOS_ROOT="$repos_root" set_ticket_stage "$_tid" "Ready" >/dev/null
+
+  REPOS_ROOT="$repos_root" _gate_entry || true
+  # A second approval one day later (set by hand: two real ones in one test
+  # would share a second).
+  mp=$(REPOS_ROOT="$repos_root" get_ticket_manifest_path "$_tid")
+  jq '.approved_plan.recorded_at = "2030-01-02T03:04:05Z"' "$mp" >"$mp.tmp" && mv "$mp.tmp" "$mp"
+  REPOS_ROOT="$repos_root" _gate_entry || true
+  count=$(grep -c '|gate-released|' "${_ws}/emit-calls.log" 2>/dev/null || true)
+
+  rm -rf "$repos_root"
+  _teardown
+  [ "$count" = "2" ] || {
+    echo "expected two releases for two approvals, got $count"
     return 1
   }
 }
@@ -3957,6 +4145,11 @@ for fn in \
   test_complexity_line_written_once \
   test_complexity_line_not_duplicated_on_second_entry \
   test_complexity_line_written_on_planned_fast_path \
+  test_complexity_axes_line_written_once_next_to_complexity \
+  test_complexity_axes_blast_escalation \
+  test_complexity_axes_planner_strategy \
+  test_complexity_axes_unparseable_notes_never_change_the_gate \
+  test_complexity_axes_missing_parser_or_notes_is_unknown \
   test_entry_get_issue_fetch_failure_gate_stops \
   test_entry_get_issue_fetch_failure_holds_before_cap \
   test_entry_fetch_recovery_applies_same_criteria_not_a_pass \
@@ -3970,6 +4163,8 @@ for fn in \
   test_check28c_manual_override_emits_released_human \
   test_check4_manual_override_emits_released_human \
   test_check28b_manifest_approved_and_staged_passes \
+  test_check28b_emits_released_human_once_per_approval \
+  test_check28b_new_approval_emits_a_new_release \
   test_check28b_policy_approval_does_not_pass_complex \
   test_check28c_policy_approval_does_not_pass_complex_manual \
   test_check4_policy_approval_does_not_pass_manual \

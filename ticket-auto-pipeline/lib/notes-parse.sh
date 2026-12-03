@@ -48,6 +48,78 @@ get_complexity() {
   return 2
 }
 
+# get_complexity_axes <ticket-dir>
+# The `## Complexity` block of notes.md as one line of JSON, with no `|` in it
+# (human-cost-evidence D4; the entry gate logs it as META|complexity-axes):
+#   {"class":"complex","sweep":0,"blast":3,
+#    "axes":[{"name":"blast-radius","weight":3}],"source":"blast-escalation"}
+#   class   simple | complex | null   first word of **Score:**
+#   sweep   the weighted score without the blast-radius axis; null when the
+#           score is `n/a` (fast path, Strategy-derived) or unreadable
+#   blast   3 when `blast-radius:3` is in **Axes fired:**, else 0; null when
+#           that line is absent
+#   axes    every `name:weight` item of **Axes fired:**, blast-radius
+#           included; a qualifier (`reversibility:3 (auth-modify)`,
+#           `cross-layer (framework-migration):3`) is kept as `detail`
+#   source  where the class came from:
+#     fast-path-keyword  the fast path's reversibility keyword scan fired
+#     sweep              the axes without blast radius reach the threshold (3),
+#                        a fast-path axis the agent judged included; and every
+#                        simple class that is not planner-strategy
+#     planner-strategy   fast path, class taken from the planner's Strategy
+#                        with no axis behind it (a blast-radius axis added
+#                        later to an already complex class does not change it)
+#     blast-escalation   below the threshold without blast radius, complex
+#                        with it
+#     unknown            notes.md or the section is missing, the class or the
+#                        axes line is unreadable, an axes item is not
+#                        `name:weight`, or a complex class has nothing above
+#                        that explains it
+# Reads the first `## Complexity` section, as complexity-score.sh does.
+# Always prints one line and returns 0: this is evidence, never a gate input.
+get_complexity_axes() {
+  local notes="$1/notes.md" section="" score="" weighted="" axes="" has_axes=false out=""
+  if [ -f "$notes" ]; then
+    section=$(tr -d '\r' <"$notes" 2>/dev/null |
+      awk '/^## Complexity[ \t]*$/ && !s { s = 1; next } s && /^## / { exit } s' 2>/dev/null || true)
+  fi
+  score=$(sed -n 's/^\*\*Score:\*\* \{0,1\}//p' <<<"$section" | head -1)
+  weighted=$(sed -n 's/^\*\*Weighted score:\*\* \{0,1\}//p' <<<"$section" | head -1)
+  axes=$(sed -n 's/^\*\*Axes fired:\*\* \{0,1\}//p' <<<"$section" | head -1)
+  ! grep -q '^\*\*Axes fired:\*\*' <<<"$section" || has_axes=true
+  out=$(jq -nc --arg score "$score" --arg weighted "$weighted" --arg axes "$axes" --argjson has_axes "$has_axes" '
+    def clean: gsub("[|\\r\\n\\t]"; " ") | gsub("^ +| +$"; "");
+    # An item ends at a comma that the next `name:weight` follows, so a comma
+    # inside a qualifier ("judged — a, b") does not split it.
+    first(($score | ascii_downcase | capture("^(?<c>simple|complex)([^a-z]|$)").c), null) as $class
+    | [$axes | splits(", *(?=[a-z][a-z-]*( *\\([^)]*\\))?:[0-9])") | clean | select(. != "")] as $items
+    | [$items[] | select(test("^none([^a-z-]|$)") | not)] as $named
+    | [$named[]
+        | capture("^(?<name>[a-z][a-z-]*)( *\\((?<q1>[^)]*)\\))?:(?<weight>[0-9]+)( *\\((?<q2>.*)\\))?$")
+        | {name, weight: (.weight | tonumber)}
+          + (((.q1 // .q2) // "") | clean | if . == "" then {} else {detail: .} end)] as $ax
+    | (($ax | length) == ($named | length) and $has_axes and ($items | length) > 0) as $axes_ok
+    | (if $has_axes | not then null
+       elif any($ax[]; .name == "blast-radius" and .weight > 0) then 3 else 0 end) as $blast
+    | first(($weighted | capture("^(?<n>[0-9]+)").n | tonumber), null) as $total
+    | (if $total == null or $blast == null then null
+       else ([$total - $blast, 0] | max) end) as $sweep
+    | ($axes | test("fast-path")) as $fast
+    | ($score | test("escalated from simple")) as $escalated
+    | (if $class == null or ($axes_ok | not) then "unknown"
+       elif $axes | test("fast-path keyword") then "fast-path-keyword"
+       elif $class == "simple" then (if $fast then "planner-strategy" else "sweep" end)
+       elif $sweep != null and $sweep >= 3 then "sweep"
+       elif $fast and ($escalated | not) then "planner-strategy"
+       elif $blast == 3 then "blast-escalation"
+       else "unknown" end) as $source
+    | {class: $class, sweep: $sweep, blast: $blast, axes: $ax, source: $source}
+  ' 2>/dev/null) || out=""
+  [ -n "$out" ] || out='{"class":null,"sweep":null,"blast":null,"axes":[],"source":"unknown"}'
+  printf '%s\n' "$out"
+  return 0
+}
+
 # get_critique_score <ticket-dir>
 # Reads the ## Readiness Critique section's **Score:** value from notes.md.
 # A re-run appends a second "## Readiness Critique (re-run <date>)" heading

@@ -1,0 +1,4 @@
+{"seq":1,"tid":"TKT-2","ts":"2026-11-21T08:10:02Z","gen":null,"event":"human-approved","data":{"provenance":"policy"},"from_hint":null,"idem":null}
+{"seq":2,"tid":"TKT-2","ts":"2026-11-21T08:10:03Z","gen":null,"event":"gate-released","data":{"provenance":"policy"},"from_hint":null,"idem":null}
+{"seq":3,"tid":"TKT-2","ts":"2026-11-21T09:00:00Z","gen":null,"event":"gate-held","data":{"reason":"regression-risk-unacknowledged","gate":"regression-risk","risk":"bbbbbbbbbbbb"},"from_hint":null,"idem":"TKT-2:regression-hold:bbbbbbbbbbbb"}
+{"seq":4,"tid":"TKT-2","ts":"2026-11-21T09:45:00Z","gen":null,"event":"gate-released","data":{"provenance":"human","gate":"regression-risk","risk":"bbbbbbbbbbbb"},"from_hint":null,"idem":"TKT-2:regression-ack:bbbbbbbbbbbb"}

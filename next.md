@@ -2871,6 +2871,73 @@ eval target (not tracker-free until it takes a body file); the seeded-defect ope
 `scripts/planner-halt-recall.sh` (they mutate files no reviewer reads); a git pre-push hook; review
 loops held only in prose; a PreToolUse Write hook as human sign-off.
 
+## Step 28 — Lessons from the first full project run: measure human cost, then aim the gates — added 2026-12-03; change 1 BUILT on `feat/human-cost-evidence` (openspec `human-cost-evidence`, pipeline 0.181.0), PR open; changes 2–5 not started
+
+Why: one real project (17 planned tickets growing to 44) showed that a person's attention, not agent
+time, was the scarce resource. Every plan that reached the gate was approved unchanged, and nothing
+recorded how long the pipeline waited or whether a gate changed anything. Plan:
+`~/.claude/plans/deep-dive-on-live-happy-barto-…md` (two read-only code investigations behind it).
+Five changes, each its own openspec change and PR with a version bump. The order matters: change 1
+produces the data that changes 2 and 5 are judged by.
+
+- [ ] 1. **`human-cost-evidence` — measure first, no behaviour change.** Built 2026-12-03 (0.181.0):
+      `gate-released` on every entry-gate pass that rests on a person's approval (Check 2.8b had
+      none), `provenance` on `human-approved`, `approved_plan.by` and a `last_approval` manifest field
+      that outlives the approval clear, `META|complexity-axes` (class, axes, source of the class),
+      distinct gate-reconcile results (`amended #N`, `clean — answers recorded`), a manifest-first
+      `human` run record, `merged_by` on the `merge` record, and the read-only report
+      `bash ~/.claude/skills/lib/human-cost-report.sh [--json]`. No gate, approval rule, routing or
+      projection changes; no flag. Day-to-day: root `CLAUDE.md` § Human-cost evidence.
+      - [ ] Merge the PR.
+      - [ ] Owner decisions, listed in the PR: keep `last_approval`; "answers recorded" is inferred
+            from an `amended #N` line, not passed by the skill; tracker counters are `null`, not 0, on
+            a failed fetch; the report follows retro's whole-row confounded rule and adds pairing rules
+            (approval fallback boundary, rejection and cancel end a hold).
+      - [ ] Live (task 8.1): run the report read-only over the finished project's state on the
+            tickets host and record the numbers here as the baseline for changes 2 and 5. Not yet run
+            under jq 1.6 or on real data.
+      - [ ] Archive the openspec change after the live check.
+- [ ] 2. **`one-approval-action` — fewer stops, same authority.** `approve.sh` shows an outstanding
+      Regression Risk, the blast-radius targets and the Verification Plan rows, takes one typed
+      confirmation and records both the plan binding and the regression acknowledgement.
+      `regression-ack.sh` stays for a risk that appears after approval. Hold messages name the one
+      command and state the question (the reason plus the fired axes from change 1's line).
+- [ ] 3. **`planner-ui-foundation-and-design-map`.** A Specify rule and a warn-level Crosscheck family
+      (`UI_FOUNDATION_MISSING`, `UI_FOUNDATION_NOT_BLOCKING`): an initiative with UI specs has one
+      `ui-foundation` spec that every UI spec is blocked by. A design map block in `specs/INDEX.md`
+      (click path → design files → spec → ticket). Known cost: the extra edges push shared-branch
+      initiatives to epic UAT. Includes the `_planner_design_root` fix (side finding 3 below).
+- [ ] 4. **`review-finding-rule` and `epic-walkthrough`.** PR review rows gain a severity;
+      `ticket-pr-iterate` fixes blocker and major, minor and nit go to notes. No phase creates tickets.
+      `record-stitch.sh video --epic <EPIC>` builds one walkthrough per epic.
+- [ ] 5. **Decision-triggered gate — design only now, build after data.** Split "needs a person at the
+      gate" from the complexity class in `_gate_approval_need`. A complex class that comes from
+      planner strategy alone, with no axis fired, is the first candidate to stop gating. Every repeat
+      of the rule moves together (the entry-gate checks, reapprove, implement, `detect-resume.sh`,
+      fleetd reason tables, the docs). Approve-by-exception stays out until the report shows gates
+      that never change an outcome. Write the proposal only after item 1's live numbers exist.
+
+Deferred, not placed: an exploratory run after a milestone (needs an epic-branch bring-up and a
+dispatch path for ad-hoc tickets); merge with Step 24 when it is taken up.
+
+**Side findings, to file as agent-handoff issues.** `gh issue create` is blocked in agent sessions,
+so the bodies are rendered (with `github_issue_body_template`) and the owner files them. The first
+four are from the plan, the rest from building change 1. No open duplicate was found on 2026-12-03.
+The exact commands are in the PR hand-over; body files were written to the session scratch folder
+and must be re-rendered if that folder is gone.
+
+- [ ] fleetd ignores the `open-human-questions` gate hold: no hold row, comment or Slack message.
+- [ ] A fleetd probe release may make resume skip gate reconcile (unconfirmed: write the test first).
+- [ ] `_planner_design_root` does not resolve a relative `DESIGN_ROOT` against `REPOS_ROOT`.
+- [ ] `features.json` says `PLANNER_INITIATIVE_REVIEW` is "Not wired yet"; it is wired.
+- [ ] fleetd `_find_unreleased_gate_hold` accepts a regression-risk release for an entry-gate hold.
+- [ ] Gate reconcile reuses an amendment number after a clean pass, so later answers are dropped
+      (`AMEND=already`).
+- [ ] `gate-released` is emitted with no open hold (policy auto-approval, reapprove gate), with no
+      idempotency key.
+- [ ] A human hold's release event and its log marker are written by different code and can disagree.
+- [ ] ticket-gate-reconcile Step 8 calls `clean` for a `clean-recorded` decision (one SKILL.md line).
+
 ## Ordering rationale
 
 1. **Active harm first.** Step 0's first two items mean held tickets are invisible to every
@@ -2929,6 +2996,11 @@ loops held only in prose; a PreToolUse Write hook as human sign-off.
    so the next live run on the tickets host checks the behaviour as merged. The
    gate-hold notify item is tracked on every change to its three senders until a live hold shows one
    comment and one Slack message.
+
+16. **Step 28 change 1 is measurement, so it went first.** It changes no behaviour and its data
+   accrues in calendar time (rule 2). Changes 2–4 are new capability and queue behind Step 21's
+   evidence runs and the Step 26 live checks. Change 5 touches every repeat of the gate rule and waits
+   for the report's numbers from one real project. The operator decides the final slot.
 
 ### Parallel track
 

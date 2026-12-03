@@ -1,0 +1,11 @@
+{"kind":"run","tid":"TKT-1","run_id":"TKT-1-2026-11-20T09:00:00Z-100","complexity":"complex","outcome":"completed: STEP_6","merge_decision":"merged","pr":41}
+{"kind":"merge","tid":"TKT-1","pr":41,"repo":"acme/app","state":"merged","merged_at":"2026-11-20T14:50:00Z","merge_sha":"1111111","base":"develop","merged_by":"acme-bot","observed_at":"2026-11-20T15:00:00Z"}
+{"kind":"human","tid":"TKT-1","run_id":"TKT-1-2026-11-20T09:00:00Z-100","approved_by":"Pat Example","approved_at":"2026-11-20T13:29:00Z","approval_provenance":"human","approval_state":"cleared","human_actions":2,"comment_words":37,"observed_at":"2026-11-20T15:00:00Z"}
+{"kind":"run","tid":"TKT-2","run_id":"TKT-2-2026-11-21T08:00:00Z-200","complexity":"simple","outcome":"completed: STEP_6","merge_decision":"skipped: MERGE_POLICY=manual","pr":42}
+{"kind":"merge","tid":"TKT-2","pr":42,"repo":"acme/app","state":"open","merged_at":null,"merge_sha":null,"base":"develop","merged_by":null,"observed_at":"2026-11-21T12:30:00Z"}
+{"kind":"merge","tid":"TKT-2","pr":42,"repo":"acme/app","state":"merged","merged_at":"2026-11-21T16:00:00Z","merge_sha":"2222222","base":"develop","merged_by":"pat-example","observed_at":"2026-11-21T16:10:00Z"}
+{"kind":"human","tid":"TKT-2","run_id":"TKT-2-2026-11-21T08:00:00Z-200","approved_by":null,"approved_at":"2026-11-21T08:10:02Z","approval_provenance":"policy","approval_state":"cleared","human_actions":null,"comment_words":null,"observed_at":"2026-11-21T12:30:00Z"}
+{"kind":"run","tid":"TKT-3","run_id":null,"complexity":"complex","outcome":"completed: STEP_6","merge_decision":null,"pr":30}
+{"kind":"merge","tid":"TKT-3","pr":30,"repo":"acme/app","state":"merged","merged_at":"2026-11-02T11:00:00Z","merge_sha":"3333333","base":"develop","observed_at":"2026-11-02T11:10:00Z"}
+this line is torn {"kind":"run"
+{"kind":"cost","tid":"TKT-1","usd":1.25}

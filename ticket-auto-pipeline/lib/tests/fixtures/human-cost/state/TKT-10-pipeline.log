@@ -1,0 +1,6 @@
+2026-11-26T09:00:00Z|META|schema|info|1
+2026-11-26T09:30:00Z|META|complexity|info|simple
+2026-11-26T09:30:01Z|META|complexity-axes|info|{"class":"simple","sweep":2,"blast":0,"axes":[{"name":"cross-layer","weight":2}],"source":"sweep"}
+2026-11-26T09:31:00Z|IMPLEMENT|implement|start|Implement
+2026-11-26T10:20:00Z|META|human-hold-released|info|answered
+2026-11-26T12:00:00Z|META|outcome-label|info|Smooth

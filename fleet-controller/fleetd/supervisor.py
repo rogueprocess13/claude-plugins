@@ -3647,8 +3647,9 @@ def _find_unreleased_gate_hold(state_dir, tid):
     other reason (a content/fetch hold) is ignored entirely, exactly like
     `_human_hold_intake_pass` ignores a malformed human-hold record.
     `gate-check.sh`'s `_gate_emit_released` is called at every approval-type
-    hold-clearing path (Check 5's policy auto-approve, Check 2.8c/4's
-    manual-mode override, and the reapprove path), so a matching-reason
+    hold-clearing path (Check 5's policy auto-approve, Check 2.8b's complex
+    auto/semi-auto pass, Check 2.8c/4's manual-mode override, and the
+    reapprove path), so a matching-reason
     `gate-held` with no later `gate-released` genuinely means "still held",
     not an incomplete outbox.
 

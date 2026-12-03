@@ -379,6 +379,12 @@ set_epic_stage() {
 # call ensure_ticket_manifest first. Provenance `human` is refused (exit 4)
 # in an agent or fleetd-worker context, like set_ticket_regression_ack: a
 # pipeline approval is `policy`.
+# Setting approved=true also writes `last_approval` {provenance, at}
+# (human-cost-evidence D6): a record of the most recent approval that a clear
+# leaves in place, because implement-complete clears the approval before the
+# run's finalizer can read it. It is evidence for runs.jsonl and the
+# human-cost report only. No gate, router or resume check reads it, and it
+# never stands in for `approved`.
 set_ticket_approval() {
   local tid="$1" approved="$2" provenance="${3:-}"
   case "$approved" in
@@ -409,22 +415,29 @@ set_ticket_approval() {
     # Every new approval starts with no plan binding: approve.sh records the
     # plan a person approved right after this write (set_ticket_approved_plan),
     # and a policy approval is never bound.
-    _manifest_update "$manifest_path" '.approved = true | .approval_provenance = $p | del(.approved_plan)' --arg p "$provenance"
+    _manifest_update "$manifest_path" \
+      '.approved = true | .approval_provenance = $p | del(.approved_plan) | .last_approval = {provenance: $p, at: $at}' \
+      --arg p "$provenance" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   else
     _manifest_update "$manifest_path" 'del(.approved, .approval_provenance, .approved_plan)'
   fi
 }
 
-# set_ticket_approved_plan <TID> <record_json>
+# set_ticket_approved_plan <TID> <record_json> [by]
 # Records the plan a person approved (lib/plan-binding.sh's record, plus
-# recorded_at) as `approved_plan`. Written only by approve.sh, right after
+# recorded_at and by) as `approved_plan`. `by` is the approver's local name
+# (human-cost-evidence D3; default $USER, else "unknown"), kept in this local
+# file only, like a regression acknowledgement's `by`. Written only by approve.sh, right after
 # flow.sh recorded the human approval. Refused (exit 4) in an agent or
 # fleetd-worker context, like a human approval; exit 3 for a record that is
 # not the expected shape; exit 5 when the manifest does not hold a human
 # approval to bind (checked under the lock, in the same write). Cleared with
-# the approval by set_ticket_approval.
+# the approval by set_ticket_approval. The same write completes
+# `last_approval` (see set_ticket_approval) with this record's time, `by` and
+# the plan's short id; that copy outlives the clear.
 set_ticket_approved_plan() {
-  local tid="$1" record="$2"
+  local tid="$1" record="$2" by="${3:-}"
+  [ -n "$by" ] || by="${USER:-unknown}"
   if [ -n "${CLAUDE_CODE_SESSION_ID:-}" ] || [ -n "${FLEET_WORKER_PID:-}" ] || [ -n "${FLEET_GENERATION:-}" ]; then
     echo "manifest-write: a plan binding records a person's approval — refused in an agent or fleetd-worker context" >&2
     return 4
@@ -445,8 +458,8 @@ set_ticket_approved_plan() {
     return 5
   }
   _manifest_update "$manifest_path" \
-    'if .approved == true and .approval_provenance == "human" then .approved_plan = ($r + {recorded_at: $at}) else error("no human approval") end' \
-    --argjson r "$record" --arg at "$at"
+    'if .approved == true and .approval_provenance == "human" then .approved_plan = ($r + {recorded_at: $at, by: $b}) | .last_approval = {provenance: "human", at: $at, by: $b, plan: ($r.id | tostring | .[0:12])} else error("no human approval") end' \
+    --argjson r "$record" --arg at "$at" --arg b "$by"
 }
 
 # set_ticket_regression_risk <TID> <risk_sha256> <body> <plain: true|false>

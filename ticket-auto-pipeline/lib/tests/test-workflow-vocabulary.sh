@@ -99,6 +99,13 @@ test_pr_review_passed_declared_with_bool_payload() {
   [ "$uat_required_type" = "bool" ]
 }
 
+# human-cost-evidence D2: one event for both kinds of approval, told apart by
+# its data; the trigger fills it from flow.sh's --provenance.
+test_human_approved_declares_provenance() {
+  [ "$(jq -c '.vocabulary["human-approved"] | [.data_from, .payload]' "$WF")" = '[["provenance"],{"provenance":"string"}]' ] &&
+    [ "$(jq -c '.triggers["human-approve"].emits' "$WF")" = '{"event":"human-approved","data":{"provenance":"{provenance}"}}' ]
+}
+
 test_ten_new_facts_all_declared() {
   local ev
   for ev in gate-held gate-released human-hold-requested human-hold-released \
@@ -236,6 +243,7 @@ _run "every trigger maps to exactly one vocabulary event (UAT pair maps to zero)
 _run "every vocabulary 'trigger' field names a real trigger" test_every_vocabulary_trigger_field_names_a_real_trigger
 _run "no event name is a Linear state/label name verbatim" test_no_event_name_is_a_linear_state_or_label_verbatim
 _run "pr-review-passed declares uat_required as bool" test_pr_review_passed_declared_with_bool_payload
+_run "human-approved declares provenance, filled by the human-approve trigger" test_human_approved_declares_provenance
 _run "all ten new (non-trigger) facts are declared" test_ten_new_facts_all_declared
 _run "every vocabulary event has a board_drivers.linear.events entry" test_every_vocabulary_event_has_board_drivers_entry
 _run "board_drivers labels are confined to projected_labels" test_board_drivers_labels_confined_to_projected_set

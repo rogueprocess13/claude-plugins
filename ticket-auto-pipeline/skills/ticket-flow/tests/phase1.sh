@@ -1070,8 +1070,12 @@ test_flow_human_approve_provenance_policy_writes_manifest() {
   approved=$(jq -r '.approved // empty' "$manifest" 2>/dev/null)
   provenance=$(jq -r '.approval_provenance // empty' "$manifest" 2>/dev/null)
   stage=$(jq -r '.stage // empty' "$manifest" 2>/dev/null)
+  # human-cost-evidence D2: the event says which kind of approval it was.
+  local ev_prov
+  ev_prov=$(jq -r 'select(.event == "human-approved") | .data.provenance' "$tmpdir/logs/WIL-99-outbox.jsonl" 2>/dev/null)
   rm -rf "$tmpdir"
-  [ "$rc" -eq 0 ] && [ "$approved" = "true" ] && [ "$provenance" = "policy" ] && [ "$stage" = "Ready" ]
+  [ "$rc" -eq 0 ] && [ "$approved" = "true" ] && [ "$provenance" = "policy" ] && [ "$stage" = "Ready" ] &&
+    [ "$ev_prov" = "policy" ]
 }
 
 test_flow_human_approve_defaults_to_human_provenance() {
@@ -1088,8 +1092,10 @@ test_flow_human_approve_defaults_to_human_provenance() {
 
   local provenance
   provenance=$(jq -r '.approval_provenance // empty' "$manifest" 2>/dev/null)
+  local ev_prov
+  ev_prov=$(jq -r 'select(.event == "human-approved") | .data.provenance' "$tmpdir/logs/WIL-99-outbox.jsonl" 2>/dev/null)
   rm -rf "$tmpdir"
-  [ "$rc" -eq 0 ] && [ "$provenance" = "human" ]
+  [ "$rc" -eq 0 ] && [ "$provenance" = "human" ] && [ "$ev_prov" = "human" ]
 }
 
 test_flow_re_claim_clears_manifest_approval() {

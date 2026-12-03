@@ -137,49 +137,80 @@ _pf_post_outcome() {
     timeout 20 bash "$_PF_LIB_DIR/merge-poll.sh" --tid "$tid" "$runs_file" 2>/dev/null || true
   fi
 
-  # Human event, only when a Linear key is available.
-  #
-  # tracker-approval-by-script: approval_provenance reads the local
-  # manifest only — the authoritative field written by flow.sh's
-  # human-approve/pr-iterate triggers (superseding B4's informational-only
-  # stance and its live-history fallback; see ticket-local-manifest spec's
-  # "The approval fields are the authoritative approval decision"). The
-  # `get_issue_history` fetch below still backs `approved_by`/`approved_at`/
-  # `human_actions` — broader evidentiary fields this change does not touch
-  # — it just no longer supplies a provenance fallback.
-  if [ -n "${LINEAR_API_KEY:-}" ] && [ -f "$_PF_LIB_DIR/linear-api.sh" ]; then
-    local history_json comments_json me_json my_id human_json manifest_provenance
-    history_json=$(timeout 20 bash -c "source '$_PF_LIB_DIR/linear-api.sh'; get_issue_history '$tid'" 2>/dev/null) || history_json=""
-    comments_json=$(timeout 20 bash -c "source '$_PF_LIB_DIR/linear-api.sh'; get_comments '$tid'" 2>/dev/null) || comments_json=""
-    me_json=$(timeout 20 bash -c "source '$_PF_LIB_DIR/linear-api.sh'; get_me" 2>/dev/null) || me_json=""
-    echo "$history_json" | jq -e . >/dev/null 2>&1 || history_json="[]"
-    echo "$comments_json" | jq -e . >/dev/null 2>&1 || comments_json="[]"
-    my_id=$(echo "$me_json" | jq -r '.id // empty' 2>/dev/null) || true
-
-    manifest_provenance=""
-    if [ -f "$_PF_LIB_DIR/manifest-write.sh" ]; then
-      source "$_PF_LIB_DIR/manifest-write.sh" 2>/dev/null || true
-      if declare -f get_ticket_manifest_field >/dev/null 2>&1; then
-        manifest_provenance=$(get_ticket_manifest_field "$tid" approval_provenance 2>/dev/null) || manifest_provenance=""
+  # Human event (human-cost-evidence D6). The approval comes from the local
+  # manifest, so the event is written whenever the manifest holds one, with
+  # or without a tracker key:
+  #   approved_at          approved_plan.recorded_at, else last_approval.at
+  #   approved_by          approved_plan.by, else last_approval.by
+  #   approval_provenance  approval_provenance, else last_approval.provenance
+  #   approval_state       current (the manifest still holds the approval) |
+  #                        cleared (read from last_approval: implement-complete
+  #                        and re-claim clear the approval, and a finished run
+  #                        finalizes after that) | null (no approval on record)
+  # `approved_at` may be older than this run: a ticket that loops back without
+  # a new approval reports the same one again, with the same timestamp.
+  # human_actions and comment_words are the tracker's and need LINEAR_API_KEY;
+  # they are null without one and when the fetch fails. With a key the event
+  # is written even when no approval is on record, as before. The old
+  # "approved" label history entry supplies approved_by/approved_at only then
+  # (nothing writes that label any more; it is there for old tickets).
+  local approval_json="{}" have_key=false
+  if [ -f "$_PF_LIB_DIR/manifest-write.sh" ]; then
+    source "$_PF_LIB_DIR/manifest-write.sh" 2>/dev/null || true
+    if declare -f get_ticket_manifest_path >/dev/null 2>&1; then
+      local _pf_mpath
+      _pf_mpath=$(get_ticket_manifest_path "$tid" 2>/dev/null) || _pf_mpath=""
+      if [ -n "$_pf_mpath" ] && [ -f "$_pf_mpath" ]; then
+        approval_json=$(jq -c '
+          def s: if type == "string" and . != "" then . else null end;
+          (if .approved_plan | type == "object" then .approved_plan else {} end) as $ap
+          | (if .last_approval | type == "object" then .last_approval else {} end) as $la
+          | (.approved == true and ((.approval_provenance | s) != null)) as $cur
+          # last_approval describes the current approval only when it names
+          # the same provenance (a manifest seeded by hand or by backfill may
+          # carry an older one).
+          | (if ($la.provenance | s) == (.approval_provenance | s) then $la else {} end) as $same
+          | if $cur then
+              {provenance: (.approval_provenance | s), at: (($ap.recorded_at | s) // ($same.at | s)),
+               by: (($ap.by | s) // ($same.by | s)), state: "current"}
+            elif ($la.provenance | s) != null then
+              {provenance: ($la.provenance | s), at: ($la.at | s), by: ($la.by | s), state: "cleared"}
+            else {} end' "$_pf_mpath" 2>/dev/null) || approval_json="{}"
+        [ -n "$approval_json" ] || approval_json="{}"
       fi
+    fi
+  fi
+  if [ -n "${LINEAR_API_KEY:-}" ] && [ -f "$_PF_LIB_DIR/linear-api.sh" ]; then
+    have_key=true
+  fi
+
+  if [ "$have_key" = true ] || [ "$approval_json" != "{}" ]; then
+    local history_json="null" comments_json="null" me_json my_id="" human_json
+    if [ "$have_key" = true ]; then
+      history_json=$(timeout 20 bash -c "source '$_PF_LIB_DIR/linear-api.sh'; get_issue_history '$tid'" 2>/dev/null) || history_json=""
+      comments_json=$(timeout 20 bash -c "source '$_PF_LIB_DIR/linear-api.sh'; get_comments '$tid'" 2>/dev/null) || comments_json=""
+      me_json=$(timeout 20 bash -c "source '$_PF_LIB_DIR/linear-api.sh'; get_me" 2>/dev/null) || me_json=""
+      echo "$history_json" | jq -e 'type == "array"' >/dev/null 2>&1 || history_json="null"
+      echo "$comments_json" | jq -e 'type == "array"' >/dev/null 2>&1 || comments_json="null"
+      my_id=$(echo "$me_json" | jq -r '.id // empty' 2>/dev/null) || true
     fi
 
     human_json=$(jq -nc \
       --argjson history "$history_json" --argjson comments "$comments_json" \
       --arg my_id "${my_id:-}" --arg tid "$tid" --arg run_id "${run_id:-}" \
-      --arg manifest_provenance "$manifest_provenance" '
+      --argjson approval "$approval_json" '
       def is_approval_label: (.addedLabels // []) | map(.name // "" | ascii_downcase) | any(contains("approved"));
       def is_human: (.botActor == null) and ((.actor.id // "") != $my_id);
-      ($history | map(select(is_approval_label and is_human)) | sort_by(.createdAt) | last) as $approval |
-      ($history | map(select(is_human))) as $human_actions |
-      ($comments | map(select((.user.id // "") != $my_id)) | map(.body // "" | split(" ") | length) | add // 0) as $comment_words |
+      (($history // []) | map(select(is_approval_label and is_human)) | sort_by(.createdAt) | last) as $label |
       {
         kind: "human", tid: $tid, run_id: (if $run_id == "" then null else $run_id end),
-        approved_by: ($approval.actor.name // null),
-        approved_at: ($approval.createdAt // null),
-        approval_provenance: (if $manifest_provenance != "" then $manifest_provenance else null end),
-        human_actions: ($human_actions | length),
-        comment_words: $comment_words,
+        approved_by: (if $approval == {} then ($label.actor.name // null) else ($approval.by // null) end),
+        approved_at: (if $approval == {} then ($label.createdAt // null) else ($approval.at // null) end),
+        approval_provenance: ($approval.provenance // null),
+        approval_state: ($approval.state // null),
+        human_actions: (if $history == null then null else ($history | map(select(is_human)) | length) end),
+        comment_words: (if $comments == null then null
+          else ($comments | map(select((.user.id // "") != $my_id)) | map(.body // "" | split(" ") | length) | add // 0) end),
         observed_at: (now | strftime("%Y-%m-%dT%H:%M:%SZ"))
       }' 2>/dev/null) || human_json=""
     [ -n "$human_json" ] && runs_append "$runs_file" "$human_json"

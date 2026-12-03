@@ -1,0 +1,9 @@
+{"seq":1,"tid":"TKT-8","ts":"2026-11-24T10:00:00Z","gen":null,"event":"gate-held","data":{"reason":"complex-ticket"},"from_hint":null,"idem":null}
+{"seq":2,"tid":"TKT-8","ts":"2026-11-24T10:30:00Z","gen":null,"event":"human-approved","data":{"provenance":"human"},"from_hint":null,"idem":null}
+{"seq":3,"tid":"TKT-8","ts":"2026-11-24T10:31:00Z","gen":null,"event":"gate-released","data":{"provenance":"human"},"from_hint":null,"idem":null}
+{"seq":4,"tid":"TKT-8","ts":"2026-11-24T10:40:01Z","gen":null,"event":"re-claimed","data":{},"from_hint":null,"idem":null}
+{"seq":5,"tid":"TKT-8","ts":"2026-11-24T10:41:00Z","gen":null,"event":"gate-held","data":{"reason":"complex-ticket"},"from_hint":null,"idem":null}
+{"seq":6,"tid":"TKT-8","ts":"2026-11-24T11:41:00Z","gen":null,"event":"human-approved","data":{"provenance":"human"},"from_hint":null,"idem":null}
+{"seq":7,"tid":"TKT-8","ts":"2026-11-24T11:42:00Z","gen":null,"event":"gate-released","data":{"provenance":"human"},"from_hint":null,"idem":null}
+{"seq":8,"tid":"TKT-8","ts":"2026-11-24T12:00:00Z","gen":null,"event":"human-hold-requested","data":{"question":"Which tenant is the pilot?"},"from_hint":null,"idem":null}
+{"seq":9,"tid":"TKT-8","ts":"2026-11-24T12:30:00Z","gen":null,"event":"human-hold-released","data":{},"from_hint":null,"idem":null}

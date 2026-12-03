@@ -76,12 +76,15 @@ merge_poll_candidates() {
 # `base` (the PR's baseRefName, null when gh reports none) lets manifest-
 # read.sh's ticket_pipeline_merge_state confirm a merge landed on the branch
 # the ticket targeted — under an epic directive, the epic branch (#412).
+# `merged_by` (human-cost-evidence D6) is the login gh reports as the merger,
+# null for an unmerged PR or when gh names none. It is evidence, not a
+# classifier: a person and the pipeline's auto-merge can share one account.
 merge_poll_one() {
   local tid="$1" pr_num="$2" repo="$3"
   [ -n "$tid" ] && [ -n "$pr_num" ] && [ -n "$repo" ] || return 1
 
   local resp
-  resp=$(timeout 20 gh pr view "$pr_num" --repo "$repo" --json state,mergedAt,mergeCommit,baseRefName 2>/dev/null) || return 1
+  resp=$(timeout 20 gh pr view "$pr_num" --repo "$repo" --json state,mergedAt,mergeCommit,baseRefName,mergedBy 2>/dev/null) || return 1
   echo "$resp" | jq -e . >/dev/null 2>&1 || return 1
 
   local gh_state norm_state merged_at merge_sha
@@ -94,17 +97,20 @@ merge_poll_one() {
   esac
   merged_at=$(echo "$resp" | jq -r '.mergedAt // empty' 2>/dev/null) || true
   merge_sha=$(echo "$resp" | jq -r '.mergeCommit.oid // empty' 2>/dev/null) || true
-  local base_ref
+  local base_ref merged_by
   base_ref=$(echo "$resp" | jq -r '.baseRefName // empty' 2>/dev/null) || true
+  merged_by=$(echo "$resp" | jq -r '(.mergedBy | objects | .login | strings) // empty' 2>/dev/null) || true
 
   jq -nc \
     --arg tid "$tid" --argjson pr "$pr_num" --arg repo "$repo" --arg state "$norm_state" \
     --arg merged_at "${merged_at:-}" --arg merge_sha "${merge_sha:-}" --arg base "${base_ref:-}" \
+    --arg merged_by "${merged_by:-}" \
     '{
       kind: "merge", tid: $tid, pr: $pr, repo: $repo, state: $state,
       merged_at: (if $merged_at == "" then null else $merged_at end),
       merge_sha: (if $merge_sha == "" then null else $merge_sha end),
       base: (if $base == "" then null else $base end),
+      merged_by: (if $merged_by == "" then null else $merged_by end),
       observed_at: (now | strftime("%Y-%m-%dT%H:%M:%SZ"))
     }' 2>/dev/null
 }
