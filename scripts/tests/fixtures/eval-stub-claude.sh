@@ -5,7 +5,7 @@
 #
 # Environment:
 #   STUB_LOG         file: the arguments (one per line) and TMPDIR are appended
-#   STUB_SCENARIO    pass (default) | partial | apierror | wrongroot | oneRun |
+#   STUB_SCENARIO    pass (default) | partial | apierror | wrongroot | realroot | oneRun |
 #                    touch | reworded | outerwrite | dropcase | crash | skipped
 #   STUB_RESULT_DIR  a file <case-dir-name>.txt here replaces that case's
 #                    expected/<RESULT> as the text the agent "writes";
@@ -118,6 +118,7 @@ for cy in "${CYS[@]}"; do
 done
 
 root="$PLUGIN"
+[ "$SC" = realroot ] && root=$(realpath "$PLUGIN")
 [ "$SC" = wrongroot ] && root="/somewhere/else/$(basename "$PLUGIN")"
 partial=false
 [ "$SC" = partial ] && partial=true

@@ -126,6 +126,14 @@ invalid() { # invalid <name> <scenario> <pattern> [env...]
 invalid "a partial run (cost cap)" partial 'the run is partial'
 invalid "a run that ended on an API error" apierror 'run\(s\) ended with an error'
 invalid "the plugin under test is not this checkout's" wrongroot 'not this checkout.s ticket-auto-pipeline'
+# A checkout reached through a symlink: the CLI reports the resolved path.
+ln -s "$R" "$R.lnk"
+out=$(env -u CI -u GITHUB_ACTIONS -u CLAUDE_CODE_SESSION_ID -u FLEET_WORKER_PID -u FLEET_GENERATION -u EVAL_AGENT_BUDGET_USD \
+  -u EVAL_DAILY_CAP_USD EVAL_CLAUDE_BIN="$STUB" EVAL_TMPDIR="$CACHE" STUB_LOG="$LOG" STUB_SCENARIO=realroot \
+  bash "$RUN" --root "$R.lnk" --group "$GRP" --suite sensitivity 2>&1)
+rc=$?
+if grep -q 'not this checkout' <<<"$out"; then bad "a checkout reached through a symlink is the plugin under test" "rc=$rc $out"; else ok "a checkout reached through a symlink is the plugin under test"; fi
+unlink "$R.lnk"
 invalid "fewer runs than asked for" oneRun 'has 1 run\(s\), needs 3'
 invalid "a regression case that did not run" dropcase 'has 0 run\(s\), needs 3'
 invalid "prompt material edited during the run" touch 'changed during the run' STUB_TOUCH="$R/ticket-auto-pipeline/agents/dor-semantic-agent.md"

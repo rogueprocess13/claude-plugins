@@ -251,7 +251,8 @@ else
   [ "$RC" -eq 0 ] || REASONS+=("claude plugin eval exit ${RC}")
   [ "$(jq -r '.partial // false' "$R")" = false ] || REASONS+=("the run is partial ($(jq -r '.partialReason // "no reason given"' "$R"))")
   got_root=$(jq -r '.suite.plugins[0].path // .suite.root // ""' "$R")
-  [ "$got_root" = "$ROOT/$PLUGIN" ] || REASONS+=("the plugin under test was ${got_root:-unknown}, not this checkout's $PLUGIN")
+  # The CLI reports the resolved path; the checkout may be reached through a symlink.
+  [ -n "$got_root" ] && [ "$(realpath -m -- "$got_root")" = "$(realpath -m -- "$ROOT/$PLUGIN")" ] || REASONS+=("the plugin under test was ${got_root:-unknown}, not this checkout's $PLUGIN")
   n_err=$(jq '[.cases[].arms.with[]? | select(.error != null)] | length' "$R")
   [ "$n_err" -eq 0 ] || REASONS+=("${n_err} run(s) ended with an error")
   if [ -z "$CASE_GLOB" ]; then
