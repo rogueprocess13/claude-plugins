@@ -2772,10 +2772,10 @@ Step 24 #1 enforce decision (~10 tickets of counts), Step 20 A persona plans (2 
 with persona flags, compared to a plan from before — run after A so flags are not mixed), Step 21
 E2/E3 and M6.
 
-## Step 27 — Reviewer evals: prompt regression guard + recall numbers — BUILT 2026-12-03 on `feat/reviewer-eval-harness` (openspec `reviewer-eval-harness`, pipeline 0.180.0); first stamp committed; PR open; recall run (8.4) open
+## Step 27 — Reviewer evals: prompt regression guard + recall numbers — BUILT 2026-12-03 on `feat/reviewer-eval-harness` (openspec `reviewer-eval-harness`, pipeline 0.180.0); first stamp committed; PR #939 open; openspec change archived; recall run (8.4) open
 
 Started as "borrow `claude plugin eval` from `michaelmarconi/agentic-engineering`". Two web research
-passes and a five-agent plan review (`openspec/changes/reviewer-eval-harness/review.md`) cut it down
+passes and a five-agent plan review (`openspec/changes/archive/2026-12-03-reviewer-eval-harness/review.md`) cut it down
 to what it can honestly deliver: **a regression guard for reviewer prompts and numbers for flag
 decisions.** It does not clear Step 26: of its 23 checks, evals clear 1 fully and 2 by half, and no
 live run is removed (table below). How it works day to day: root `CLAUDE.md` § Reviewer evals.
@@ -2817,7 +2817,8 @@ live run is removed (table below). How it works day to day: root `CLAUDE.md` § 
 - [x] Task 0.8 (2026-12-03): a `!` command in a Claude Code session counts as an agent session;
       `make eval` refused it. Run evals in your own terminal, or prefix the `!` command with
       `EVAL_AGENT_BUDGET_USD=<n>`.
-- [ ] Then: PR, merge, archive the openspec change.
+- [x] PR #939 opened and the openspec change archived 2026-12-03 (with 8.4 open, tracked above).
+- [ ] Merge PR #939.
 
 **What it clears in Step 26 (corrected; legend: E eval, E½ eval clears the quality half, R replay
 tier, R½ replay covers part, L stays live):**
