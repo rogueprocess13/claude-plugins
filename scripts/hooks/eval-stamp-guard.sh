@@ -19,8 +19,9 @@
 # repository or one of its worktrees; an MCP call for another owner/repo.
 #
 # Which checkout: the payload's `cwd`, or the directory a leading `cd <dir> &&`
-# in the command moves to. A worktree of this repository is checked as itself,
-# with its own files and its own copy of the gate.
+# in the command moves to. A worktree of this repository is checked as itself:
+# its own files, read by the gate script that sits next to this hook. No
+# script from the selected checkout is ever executed.
 #
 # Fails open. Missing jq, an unreadable payload, a directory that is not a git
 # checkout, a missing gate script, a gate that exits with anything but 0 or 1,
@@ -30,7 +31,11 @@
 #
 # Threat model: a drift guard, not a security control. It stops an agent that
 # opens a pull request out of habit with a stale stamp. `git push` plus the
-# web UI, a script that calls gh, or the kill switch all get past it.
+# web UI, a script that calls gh, or the kill switch all get past it. Like
+# every project hook, this file and the gate beside it are working-tree
+# files: someone who can edit them can change what runs before a Bash call is
+# approved. Review changes to scripts/hooks/ and scripts/check-eval-stamp.sh
+# as you would a change to .claude/settings.json.
 
 [ "${EVAL_STAMP_GUARD:-on}" = "off" ] && exit 0
 command -v jq >/dev/null 2>&1 || exit 0
@@ -92,9 +97,13 @@ if [ -n "$mcp_repo" ] && [ "$mcp_repo" != "/" ]; then
   fi
 fi
 
-gate="$top/scripts/check-eval-stamp.sh"
+# The gate that runs is the one next to this hook file, never the copy in the
+# checkout a `cd` or a worktree selects: the hook runs before the tool call is
+# approved, so it must not execute a script the command itself chose. The
+# gate only reads the target checkout's files; it runs none of them.
+gate="$self/scripts/check-eval-stamp.sh"
 if [ ! -f "$gate" ]; then
-  note "no scripts/check-eval-stamp.sh in ${top}"
+  note "no scripts/check-eval-stamp.sh in ${self}"
   exit 0
 fi
 secs="${EVAL_STAMP_GUARD_TIMEOUT:-10}"

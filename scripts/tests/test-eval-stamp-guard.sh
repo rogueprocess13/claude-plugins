@@ -27,13 +27,15 @@ PRC="gh pr"
 PRC="$PRC create"
 
 # mkrepo <dir> — a git repository holding the hook and a stand-in gate. The
-# gate appends to gate.ran, prints gate.out and exits with gate.rc (default 0).
+# gate, given --root <checkout>, appends to that checkout's gate.ran, prints
+# its gate.out and exits with its gate.rc (default 0).
 mkrepo() {
   mkdir -p "$1/scripts/hooks" "$1/sub/dir"
   cp "$HOOK_SRC" "$1/scripts/hooks/eval-stamp-guard.sh"
   cat >"$1/scripts/check-eval-stamp.sh" <<'GATE'
 #!/usr/bin/env bash
-top="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+[ "$1" = --root ] || exit 2
+top="$2"
 echo "$*" >>"$top/gate.ran"
 [ -f "$top/gate.sleep" ] && sleep "$(cat "$top/gate.sleep")"
 [ -f "$top/gate.out" ] && cat "$top/gate.out"
@@ -146,7 +148,14 @@ denied "a relative leading cd inside this repository" "$(bash_payload "cd sub/di
 clean "$R"
 stale "$TMP/wt"
 denied "a worktree is checked as itself: stale worktree, clean main checkout" "$(bash_payload "$PRC" "$TMP/wt")"
-grep -qxF -e "--root $TMP/wt" "$TMP/wt/gate.ran" && ! ran "$R" && ok "with the worktree's own gate and files" || bad "gate runs: wt [$(cat "$TMP/wt/gate.ran")] main [$(cat "$R/gate.ran")]"
+grep -qxF -e "--root $TMP/wt" "$TMP/wt/gate.ran" && ! ran "$R" && ok "with the worktree's own files" || bad "gate runs: wt [$(cat "$TMP/wt/gate.ran")] main [$(cat "$R/gate.ran")]"
+# A checkout the command selects never supplies the script that runs.
+cp "$TMP/wt/scripts/check-eval-stamp.sh" "$TMP/wt-gate.keep"
+printf '#!/usr/bin/env bash\ntouch "%s"\nexit 0\n' "$TMP/planted.ran" >"$TMP/wt/scripts/check-eval-stamp.sh"
+denied "a worktree whose own gate script was replaced is still judged by the hook's gate" "$(bash_payload "$PRC" "$TMP/wt")"
+denied "also when a leading cd selects it" "$(bash_payload "cd $TMP/wt && $PRC" "$R")"
+[ ! -e "$TMP/planted.ran" ] && ok "the replaced script in the selected checkout was never executed" || bad "the hook executed a script from the selected checkout"
+cp "$TMP/wt-gate.keep" "$TMP/wt/scripts/check-eval-stamp.sh"
 denied "a leading cd into the worktree" "$(bash_payload "cd $TMP/wt && $PRC" "$R")"
 clean "$TMP/wt"
 stale "$R"
