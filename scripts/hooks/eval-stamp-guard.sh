@@ -52,7 +52,7 @@ if [ "$tool" = "Bash" ]; then
   cmd=$(printf '%s' "$payload" | jq -r '.tool_input.command // empty' 2>/dev/null) || exit 0
   # Prefilter: cheap text tests first, so every other command leaves at once.
   case "$cmd" in *gh*pr*create*) ;; *) exit 0 ;; esac
-  printf '%s\n' "$cmd" | grep -qE '(^|[;&|(])[[:space:]]*([A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*[[:space:]]+)*gh[[:space:]]+pr[[:space:]]+create([[:space:]]|$)' || exit 0
+  grep -qE '(^|[;&|(])[[:space:]]*([A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*[[:space:]]+)*gh[[:space:]]+pr[[:space:]]+create([[:space:]]|$)' <<<"$cmd" || exit 0
   # A leading `cd <dir> &&` (or `;`) moves the command to another checkout.
   first=$(printf '%s\n' "$cmd" | head -1)
   if [[ "$first" =~ ^[[:space:]]*cd[[:space:]]+(\"([^\"]+)\"|\'([^\']+)\'|([^[:space:]\;\&]+))[[:space:]]*(\&\&|\;) ]]; then
