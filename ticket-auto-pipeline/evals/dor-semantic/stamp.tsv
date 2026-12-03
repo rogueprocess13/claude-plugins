@@ -1,0 +1,9 @@
+# eval stamp v1 — written by `make eval`; never edit or merge by hand
+meta	date=2026-12-03	model=claude-sonnet-5-5	judge=claude-haiku-5-5	cli=2.1.335	runs=3	cases=3	attempts=2	cost_usd=1.150153	sensitivity=2026-12-03	result_sha256=12fd92ea6ae9600b8ed248c9a37f2c5b495ce7e79cc8dcb3d44567f0b0222c34
+cases	5b37ed00b5601ae37caad7ca59a9ebdaeb8049b6c5975ec06c34387ca75efd21
+file	ticket-auto-pipeline/agents/dor-semantic-agent.md	evaluated=10af47d1a207279dcc07c5a5d9c94aac77beb244	accepted=10af47d1a207279dcc07c5a5d9c94aac77beb244
+file	ticket-auto-pipeline/evals/dor-semantic/scan-25-td-chore/spawn-prompt.tmpl	evaluated=14bb60a84aed5bd3e568a282c21593071639c22d	accepted=14bb60a84aed5bd3e568a282c21593071639c22d
+file	ticket-auto-pipeline/evals/dor-semantic/scan-27-planned-all-none-miss/spawn-prompt.tmpl	evaluated=01cf0679de4fc504668294b737c8295aa2bc228f	accepted=01cf0679de4fc504668294b737c8295aa2bc228f
+file	ticket-auto-pipeline/evals/dor-semantic/scan-28-threshold-only-none/spawn-prompt.tmpl	evaluated=a44f9d3eae02b20895ee839a09a7217aa25ad7c8	accepted=a44f9d3eae02b20895ee839a09a7217aa25ad7c8
+file	ticket-auto-pipeline/evals/dor-semantic/sens-27-no-test-data-gap/spawn-prompt.tmpl	evaluated=f259140fb2bd5a4122141e4eabdbe21b214eedd8	accepted=f259140fb2bd5a4122141e4eabdbe21b214eedd8
+digest	29d2f367737cd4b5990b3a5ae1c61d64d2c46a6e3405428001e80bb4857d7d75
