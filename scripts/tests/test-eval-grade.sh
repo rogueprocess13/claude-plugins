@@ -36,8 +36,14 @@ out=$(g --expected)
 check "the copied group passes" 0 $? "$out"
 sed -i 's/^FINDING_1_CODE: TEST_DATA_GAP/FINDING_1_CODE: EDGE_CASE_GAP/' "$E27"
 out=$(g --expected)
-check "the labelled code missing fails, and says what was expected" 1 $? "$out" 'expected TEST_DATA_GAP on .*got \[EDGE_CASE_GAP\]'
+check "the labelled code missing fails, and says what was expected" 1 $? "$out" 'expected TEST_DATA_GAP on .*got \[EDGE_CASE_GAP on "- \[ \] Duplicating'
 restore
+# A locus the finding does not quote fails, and the message shows what was quoted.
+cp "$GD/labels.tsv" "$TMP/labels"
+awk -F'\t' -v OFS='\t' -v c="$C27" '$1 == c && $2 == "present" { $4 = "Archiving a handover from its detail page" } { print }' "$TMP/labels" >"$GD/labels.tsv"
+out=$(g --expected)
+check "the right code on another line fails, and shows the quote it got" 1 $? "$out" 'expected TEST_DATA_GAP on "Archiving.*got \[TEST_DATA_GAP on "- \[ \] Duplicating'
+cp "$TMP/labels" "$GD/labels.tsv"
 sed -i 's/^FINDING_1_QUOTE: .*/FINDING_1_QUOTE: - [ ] Users without the supervisor role do not see the Duplicate action/' "$E27"
 out=$(g --expected)
 if grep -qF 'Users without the supervisor role do not see the Duplicate action' "$GD/$C27/fixtures/body.md"; then

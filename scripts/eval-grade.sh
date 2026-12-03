@@ -190,7 +190,7 @@ expectations() {
         ($l | norm) as $ln
         | .findings | any(.code == $c and ($ln == "" or ((.quote | norm) as $q | ($q | contains($ln)) or ($ln | contains($q)))))
       ' <<<"$parsed" >/dev/null || {
-        echo "expected ${code} on \"${locus:0:60}\", got [$(jq -r '[.findings[].code] | join(",")' <<<"$parsed")]"
+        echo "expected ${code} on \"${locus:0:60}\", got [$(jq -r '[.findings[] | .code + " on \"" + (.quote[0:60]) + "\""] | join(", ")' <<<"$parsed")]"
         return 1
       }
       ;;
