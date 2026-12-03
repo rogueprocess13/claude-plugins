@@ -22,17 +22,25 @@
 #     `META|verify-attempts-reset` (#573) — the same rule detect-resume.sh and
 #     fleetd's resolve_loop_counters use. VERIFY_ATTEMPTS >= cap → exhausted,
 #     else retry (re-implement, then verify again).
+#   * A latest `fail` whose attempt was an environment block (a
+#     verify-env-up.sh gate-stop such as VERIFY_WORKTREE_FAILED or
+#     VERIFY_ENV_NOT_STARTED, verify_latest_env_block — #865) → env-blocked:
+#     no code was judged, so neither re-implement nor the cap applies, and
+#     that attempt is not in VERIFY_ATTEMPTS. The router stops the run for a
+#     person to fix the stack; a resume runs VERIFY again.
 #   * The cap is STEP_4_5's `loop.max_iterations` in dispatch-table.json (the
 #     same field fleetd's evaluate_loop reads), checked post-dispatch. Falls
 #     back to 2 when the table cannot be read.
 #
 # Output (stdout, eval-safe):
-#   VERIFY_DECISION=advance|retry|exhausted
+#   VERIFY_DECISION=advance|retry|exhausted|env-blocked
 #   VERIFY_LATEST=done|fail|none
+#   VERIFY_ENV_BLOCK=<gate-stop code>   (env-blocked only)
 #   VERIFY_ATTEMPTS=<n>
 #   VERIFY_CAP=<n>
 # Exit 0 on any decision; 2 on usage error. Writes nothing — the router owns
-# the gate-stop line and pipeline-finalize.sh on `exhausted`.
+# the gate-stop line and pipeline-finalize.sh on `exhausted`, and
+# pipeline-finalize.sh on `env-blocked` (its gate-stop is already logged).
 #
 # -u (nounset) intentionally omitted: Claude Code shell snapshots inject
 # ZSH_VERSION references that trigger false-positive "unbound variable"
@@ -100,9 +108,14 @@ verify_retry_decide() {
   attempts=$(verify_attempt_count "$log") || attempts=0
   [[ "$attempts" =~ ^[0-9]+$ ]] || attempts=0
 
+  local envblock=""
+  [ "$latest" != "fail" ] || envblock=$(verify_latest_env_block "$log") || envblock=""
+
   local decision
   if [ "$latest" = "done" ]; then
     decision="advance"
+  elif [ -n "$envblock" ]; then
+    decision="env-blocked"
   elif [ "$attempts" -ge "$cap" ]; then
     decision="exhausted"
   else
@@ -113,6 +126,7 @@ verify_retry_decide() {
   echo "VERIFY_LATEST=$latest"
   echo "VERIFY_ATTEMPTS=$attempts"
   echo "VERIFY_CAP=$cap"
+  [ -z "$envblock" ] || echo "VERIFY_ENV_BLOCK=$envblock"
 }
 
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then

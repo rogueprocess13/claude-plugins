@@ -2026,6 +2026,14 @@ _LOOP_COUNTER_PATTERNS = {
 # VERIFY_SYNTHETIC_FAIL_RE in ticket-auto-pipeline/lib/verify-checkpoint.sh.
 _VERIFY_SYNTHETIC_FAIL_RE = re.compile(r'^(zombie-detected|operator-stopped):')
 
+# Gate-stop codes verify-env-up.sh writes when the app stack, not the code,
+# kept VERIFY from judging anything (#865). Mirrors VERIFY_ENV_BLOCK_RE in
+# ticket-auto-pipeline/lib/verify-checkpoint.sh.
+_VERIFY_ENV_BLOCK_RE = re.compile(
+    r'^(VERIFY_ENV_NOT_STARTED|VERIFY_ENV_START_FAILED|VERIFY_LOCK_TIMEOUT'
+    r'|VERIFY_WORKTREE_FAILED|VERIFY_SERVED_WRONG_WORKTREE'
+    r'|VERIFY_SERVED_UNVERIFIED|VERIFY_SEED_FAILED)([^A-Z_]|$)')
+
 
 def read_verify_ctl(log_file):
     """Lines of `<log_file>.verify-ctl`, the operator/orchestrator control
@@ -2073,28 +2081,33 @@ def _verify_attempt_count(log_lines, ctl_lines=None):
     a `zombie-detected:`/`operator-stopped:` close is discounted only when
     its (1-based) line number is recorded as `synthetic` in the control file,
     and only a control-file `reset` (verify-attempts-reset.sh) zeroes the
-    count — a `META|verify-attempts-reset` log line is ignored.
+    count — a `META|verify-attempts-reset` log line is ignored. An attempt
+    that wrote an environment gate-stop (`_VERIFY_ENV_BLOCK_RE`, #865) is not
+    counted: no code was judged.
     """
     reset_ln, synth = _parse_verify_ctl(ctl_lines)
     n = 0
-    counted = False
+    counted = envblk = False
     for lineno, line in enumerate(log_lines, start=1):
         f = line.rstrip('\n').split('|')
         if len(f) >= 4:
             phase, step, status = f[1], f[2], f[3]
+            msg = f[4].lstrip(' \t') if len(f) > 4 else ''
             if ((phase == 'VERIFY' and step == 'verify' and status == 'waiting')
                     or (phase == 'IMPLEMENT' and step == 'implement'
                         and status in ('waiting', 'done'))):
-                counted = False
+                counted = envblk = False
+            elif (phase == 'META' and step == 'gate-stop' and status == 'fail'
+                    and _VERIFY_ENV_BLOCK_RE.match(msg)):
+                envblk = True
             elif phase == 'VERIFY' and step == 'verify' and status == 'fail':
-                msg = f[4].lstrip(' \t') if len(f) > 4 else ''
                 synthetic = (lineno in synth
                              and _VERIFY_SYNTHETIC_FAIL_RE.match(msg))
-                if not synthetic and not counted:
+                if not synthetic and not envblk and not counted:
                     n += 1
                     counted = True
         if lineno == reset_ln:
-            n, counted = 0, False
+            n, counted, envblk = 0, False, False
     return n
 
 

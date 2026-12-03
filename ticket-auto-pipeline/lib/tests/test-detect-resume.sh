@@ -162,6 +162,20 @@ test_verify_last_empty_when_no_verify_yet() {
   [ -z "$(_field "$out" VERIFY_LAST)" ]
 }
 
+test_verify_last_env_block_is_clear_and_uncounted() {
+  # #865: VERIFY gate-stopped on the environment (no ticket branch in an
+  # untouched repo). No code was judged: no re-implement, no attempt.
+  local out
+  out=$(_detect_resume_with_log "TEST-865" \
+    "2026-07-05T10:00:00Z|META|schema|info|1" \
+    "2026-07-05T10:00:01Z|IMPLEMENT|implement|done|3 files changed" \
+    "2026-07-05T10:00:02Z|VERIFY|verify|waiting|Agent launched" \
+    "2026-07-05T10:00:03Z|META|gate-stop|fail|VERIFY_WORKTREE_FAILED — platform @ test-865-x" \
+    "2026-07-05T10:00:04Z|VERIFY|verify|fail|FAIL — BLOCK 0/3")
+  [ -z "$(_field "$out" VERIFY_LAST)" ] &&
+    [ "$(_field "$out" VERIFY_ATTEMPTS)" = "0" ]
+}
+
 # ── PR_FEEDBACK_CYCLE (R10) ─────────────────────────────────────────────────
 
 test_pr_feedback_cycle_counts_cycle_markers() {
@@ -1654,6 +1668,7 @@ for fn in \
   test_verify_last_fail_followed_by_reimplement_is_clear \
   test_verify_last_pass_is_pass \
   test_verify_last_empty_when_no_verify_yet \
+  test_verify_last_env_block_is_clear_and_uncounted \
   test_pr_feedback_cycle_counts_cycle_markers \
   test_pr_feedback_cycle_zero_when_no_reconcile_yet \
   test_artifact_type_openspec_from_create_artifact_line \

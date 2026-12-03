@@ -1,1 +1,2 @@
 TS|VERIFY|verify-lock|fail|timed out waiting for the app-stack lock
+TS|META|gate-stop|fail|VERIFY_LOCK_TIMEOUT — another verify run held the app-stack lock past VERIFY_LOCK_TIMEOUT_SECS

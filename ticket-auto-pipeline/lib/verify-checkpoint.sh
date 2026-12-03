@@ -37,7 +37,18 @@
 #           the control file (below);
 #         * an operator reset (verify-attempts-reset.sh) zeroes the count;
 #           only attempts after the reset point count.
+#         * an environment block is not an attempt (#865): a failed attempt
+#           whose own lines (after its boundary, before its fail line) hold a
+#           `META|gate-stop|fail|` whose message starts with one of the
+#           VERIFY_ENV_BLOCK_RE codes — the stack could not be brought up,
+#           locked, seeded or matched to this ticket's code — is not counted.
+#           No code was judged, so no re-implement is owed for it.
 #       Prints an integer. Always returns 0.
+#   verify_latest_env_block <LOG>   — the env gate-stop code of the attempt
+#       that wrote the last real verdict line, when that line is a `fail` and
+#       its attempt was an environment block; else nothing. detect-resume.sh
+#       (VERIFY_LAST) and verify-retry-decide.sh (`env-blocked`) read it.
+#       Always returns 0.
 #   verify_latest_verdict <LOG>     — `done`, `fail` or `none`: the status of
 #       the last real `VERIFY|verify|done|`/`fail|` line, recorded synthetic
 #       terminals skipped. Always returns 0.
@@ -54,13 +65,24 @@
 # agent context) and by detect-resume.sh. A `META|verify-attempts-reset` line
 # in the log is an audit record only and is ignored here. At most
 # VERIFY_RESET_MAX (default 2) resets are ever honoured, in file order.
+# The env-block discount is read from the log itself, because the gate-stop
+# it keys on is written by verify-env-up.sh inside the agent's run. An agent
+# that forges one gains no attempt: the router and fleetd both stop the run on
+# it (`env-blocked`, and fleetd's gate-stop rule), and only a person resumes
+# it — a stop for a human, never another unattended retry.
 # CLI: verify-checkpoint.sh <LOG> — prints the criterion (or an empty line).
-#      verify-checkpoint.sh attempts <LOG> | latest <LOG>
+#      verify-checkpoint.sh attempts <LOG> | latest <LOG> | env-block <LOG>
 
 # Message prefixes of the synthetic `VERIFY|verify|fail|` lines detect-resume.sh
 # writes when it closes an abandoned bracket. Kept in one place: the zombie
 # writer and both readers below use these exact strings.
 VERIFY_SYNTHETIC_FAIL_RE='^(zombie-detected|operator-stopped):'
+
+# Gate-stop codes verify-env-up.sh writes when the app stack, not the code,
+# kept VERIFY from judging anything (#865). One list: the counter, the
+# latest-attempt reader below and fleetd's port (phase_dispatch
+# _VERIFY_ENV_BLOCK_RE) use it.
+VERIFY_ENV_BLOCK_RE='^(VERIFY_ENV_NOT_STARTED|VERIFY_ENV_START_FAILED|VERIFY_LOCK_TIMEOUT|VERIFY_WORKTREE_FAILED|VERIFY_SERVED_WRONG_WORKTREE|VERIFY_SERVED_UNVERIFIED|VERIFY_SEED_FAILED)([^A-Z_]|$)'
 
 # _verify_ctl_file <LOG> — the control file path, or /dev/null when absent
 # (so the two-file awk below always has a first input).
@@ -87,6 +109,10 @@ _VERIFY_CTL_AWK='
     else if ($1 == "synthetic" && $2 ~ /^[0-9]+$/) synth[$2 + 0] = 1
     next
   }
+  function is_env_block(   msg) {
+    msg = $5; sub(/^[ \t]+/, "", msg)
+    return (envre != "" && $2 == "META" && $3 == "gate-stop" && $4 == "fail" && msg ~ envre)
+  }
   function is_synthetic(   msg) {
     msg = $5; sub(/^[ \t]+/, "", msg)
     return ($4 == "fail" && (FNR in synth) && msg ~ synthre)
@@ -100,15 +126,16 @@ verify_attempt_count() {
     return 0
   }
   ctl=$(_verify_ctl_file "$log")
-  awk -F'|' -v ctlf="$ctl" -v synthre="$VERIFY_SYNTHETIC_FAIL_RE" -v rmax="$(_verify_reset_max)" "$_VERIFY_CTL_AWK"'
+  awk -F'|' -v ctlf="$ctl" -v synthre="$VERIFY_SYNTHETIC_FAIL_RE" -v envre="$VERIFY_ENV_BLOCK_RE" -v rmax="$(_verify_reset_max)" "$_VERIFY_CTL_AWK"'
     ($2 == "VERIFY" && $3 == "verify" && $4 == "waiting") ||
     ($2 == "IMPLEMENT" && $3 == "implement" && ($4 == "waiting" || $4 == "done")) {
-      counted = 0
+      counted = 0; envblk = 0
     }
-    $2 == "VERIFY" && $3 == "verify" && $4 == "fail" && !is_synthetic() {
+    is_env_block() { envblk = 1 }
+    $2 == "VERIFY" && $3 == "verify" && $4 == "fail" && !is_synthetic() && !envblk {
       if (!counted) { n++; counted = 1 }
     }
-    FNR == reset_ln { n = 0; counted = 0 }
+    FNR == reset_ln { n = 0; counted = 0; envblk = 0 }
     END { print n + 0 }
   ' "$ctl" "$log" 2>/dev/null || echo 0
   return 0
@@ -132,6 +159,21 @@ verify_latest_verdict() {
     v=$(sed -n "${ln}p" "$log" 2>/dev/null | awk -F'|' '{print $4}') || v=""
   fi
   echo "${v:-none}"
+  return 0
+}
+
+verify_latest_env_block() {
+  local log="$1" ln ctl
+  ln=$(verify_last_verdict_line "$log")
+  [ -n "$ln" ] || return 0
+  ctl=$(_verify_ctl_file "$log")
+  awk -F'|' -v ctlf="$ctl" -v synthre="$VERIFY_SYNTHETIC_FAIL_RE" -v envre="$VERIFY_ENV_BLOCK_RE" -v rmax="$(_verify_reset_max)" -v last="$ln" "$_VERIFY_CTL_AWK"'
+    FNR > last { exit }
+    ($2 == "VERIFY" && $3 == "verify" && $4 == "waiting") ||
+    ($2 == "IMPLEMENT" && $3 == "implement" && ($4 == "waiting" || $4 == "done")) { code = "" }
+    is_env_block() && code == "" { code = $5; sub(/^[ \t]+/, "", code); sub(/[^A-Z_].*$/, "", code) }
+    FNR == last { if ($4 == "fail" && code != "") print code; exit }
+  ' "$ctl" "$log" 2>/dev/null || true
   return 0
 }
 
@@ -180,11 +222,14 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
   latest:2)
     verify_latest_verdict "$2"
     ;;
+  env-block:2)
+    verify_latest_env_block "$2"
+    ;;
   *:1)
     printf '%s\n' "$(verify_checkpoint_criterion "$1")"
     ;;
   *)
-    echo "Usage: verify-checkpoint.sh <LOG_FILE> | attempts <LOG_FILE> | latest <LOG_FILE>" >&2
+    echo "Usage: verify-checkpoint.sh <LOG_FILE> | attempts <LOG_FILE> | latest <LOG_FILE> | env-block <LOG_FILE>" >&2
     exit 2
     ;;
   esac

@@ -957,7 +957,16 @@ if [ "$RESUME_STEP" != "STEP_1" ] && [ "$RESUME_STEP" != "GATE_STILL_HELD" ] &&
     fi
     if [ -n "$_verify_last_ln" ]; then
       _verify_last_content=$(sed -n "${_verify_last_ln}p" "$LOG_FILE")
-      if grep -q '|VERIFY|verify|fail|' <<<"$_verify_last_content"; then
+      # An environment block (#865: a verify-env-up.sh gate-stop such as
+      # VERIFY_WORKTREE_FAILED in that attempt) judged no code, so it owes no
+      # re-implement: VERIFY_LAST stays clear and the resume runs VERIFY.
+      _verify_env_block=""
+      if declare -f verify_latest_env_block >/dev/null 2>&1; then
+        _verify_env_block=$(verify_latest_env_block "$LOG_FILE" 2>/dev/null || true)
+      fi
+      if [ -n "$_verify_env_block" ]; then
+        :
+      elif grep -q '|VERIFY|verify|fail|' <<<"$_verify_last_content"; then
         _implement_after=$(awk -F'|' -v n="$_verify_last_ln" 'NR>n && $2=="IMPLEMENT" && $3=="implement" && $4=="done"{f=1; exit} END{print f+0}' "$LOG_FILE")
         [ "$_implement_after" = "0" ] && VERIFY_LAST="fail"
       elif grep -q '|VERIFY|verify|done|PASS' <<<"$_verify_last_content"; then
@@ -1002,7 +1011,8 @@ fi
 #   VERIFY_ATTEMPTS   — count of terminal verify fail entries in pipeline log (PASS excluded)
 #   VERIFY_LAST       — "fail" if the last terminal VERIFY event is a fail with no
 #                       later IMPLEMENT done (crash-resume must re-implement before
-#                       re-verifying); "pass" if PASS; empty otherwise
+#                       re-verifying); "pass" if PASS; empty otherwise, and empty
+#                       for a fail whose attempt was an environment block (#865)
 #   ITERATION         — count of PR review WARN-verdict (⚠️) entries in pipeline log
 #   RECONCILE_CYCLE   — count of distinct gate reconcile cycle#N numbers
 #   PR_FEEDBACK_CYCLE — count of pr-reconcile done entries
