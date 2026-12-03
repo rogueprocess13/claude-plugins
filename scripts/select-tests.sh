@@ -24,7 +24,10 @@
 # Rules, first match wins, per changed path:
 #   1. Under a plugin directory (PLUGINS): that plugin's tests, its DEPENDENTS
 #      and the ANY_PLUGIN test files. Every file counts, docs included: tests
-#      read SKILL.md files, READMEs and diagrams.
+#      read SKILL.md files, READMEs and diagrams. A plugin's evals/ directory
+#      (reviewer eval cases) is plugin content too; the repo-level eval tests
+#      in scripts/tests/ join ANY_PLUGIN when they exist, because a prompt
+#      builder in any plugin can change a rendered case prompt.
 #   2. A repo-root *.md other than README.md and CLAUDE.md (CHANGELOG.md,
 #      next.md, review notes): nothing. No test reads them, and nearly every
 #      PR edits CHANGELOG.md and next.md; running everything for them would

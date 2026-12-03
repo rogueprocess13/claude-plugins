@@ -22,3 +22,6 @@ openspec/
 
 # Spec/doc drift reports (scripts/drift-report.sh)
 drift-reports/
+
+# Reviewer eval run output (make eval): reports, result JSON, the cost ledger
+*/evals/results/

@@ -43,6 +43,13 @@ expect "fleet-controller: itself, ticket-auto, ticket-planner, scripts" \
 expect "ticket-auto-pipeline: every group, said as all" all ticket-auto-pipeline/lib/linear-api.sh
 expect "a plugin doc counts as the plugin (tests read docs)" \
   "$FF $DD $SR $TC ticket-planner/" ticket-planner/skills/ticket-planner/SKILL.md
+# A plugin's evals/ (reviewer-eval-harness) is plugin content like any other
+# path: ticket-auto-pipeline's reaches scripts/ through DEPENDENTS, which is
+# where the eval drift and stamp tests live.
+expect "ticket-auto-pipeline/evals: every group, said as all" all \
+  ticket-auto-pipeline/evals/dor-semantic/case/prompt.md
+expect "ticket-planner/evals: the plugin's own selection" \
+  "$FF $DD $SR $TC ticket-planner/" ticket-planner/evals/goldfish/case/prompt.md
 expect "root notes (CHANGELOG.md) run nothing" none CHANGELOG.md
 expect "root notes (next.md) run nothing" none next.md
 for p in README.md CLAUDE.md .github/workflows/test.yml scripts/run-tests.sh Makefile \
