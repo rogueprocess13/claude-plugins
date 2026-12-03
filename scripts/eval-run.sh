@@ -4,7 +4,8 @@
 #
 # It calls `claude plugin eval` with a fixed set of flags, checks that the run
 # is a valid test of this checkout, grades it with scripts/eval-grade.sh, and
-# says whether the run may be used to stamp the group. It runs only on a
+# on a full pass writes the group's stamp (<plugin>/evals/<group>/stamp.tsv,
+# see scripts/eval-stamp-lib.sh), which scripts/check-eval-stamp.sh checks. It runs only on a
 # person's machine: never in CI, never from a hook.
 #
 # Usage: eval-run.sh --group <plugin>/<group> [--suite regression|sensitivity|recall]
@@ -47,6 +48,10 @@
 # not partial, no run error, every regression case ran --runs (>= 3) times,
 # the plugin under test was this checkout's, eval-grade.sh passed, and the
 # group's prompt material was the same after the run as before it.
+#
+# A stampable run writes the stamp. A group's first stamp also needs a recorded
+# sensitivity run that detected the broken prompt (a ledger row); without one
+# the regression run is refused before any model call.
 #
 # Exit 0 run and grade passed, 1 the run or the grade failed, 2 usage,
 # 3 refused before any model call.
@@ -112,8 +117,10 @@ GNAME="${GROUP#*/}"
 GDIR="$ROOT/$PLUGIN/evals/$GNAME"
 [ -f "$GDIR/group.yaml" ] || die "no such group: $PLUGIN/evals/$GNAME"
 
-MODEL="${EVAL_MODEL:-claude-sonnet-5-5}"
-JUDGE="${EVAL_JUDGE:-claude-haiku-5-5}"
+# shellcheck source=scripts/eval-stamp-lib.sh
+source "$SELF_DIR/eval-stamp-lib.sh"
+MODEL="${EVAL_MODEL:-$EVAL_DEFAULT_MODEL}"
+JUDGE="${EVAL_JUDGE:-$EVAL_DEFAULT_JUDGE}"
 JOBS="${EVAL_JOBS:-1}"
 DAILY_CAP="${EVAL_DAILY_CAP_USD:-10}"
 CLAUDE_BIN="${EVAL_CLAUDE_BIN:-claude}"
@@ -148,6 +155,23 @@ if [ -f "$LEDGER" ]; then
 fi
 if awk -v s="$SPENT" -v c="$CAP" -v d="$DAILY_CAP" 'BEGIN { exit !(s + c > d) }'; then
   refuse "today's eval total is \$${SPENT} and this run may use \$${CAP}, over the daily cap of \$${DAILY_CAP} (EVAL_DAILY_CAP_USD)"
+fi
+
+# A first stamp needs proof that the suite can fail: a recorded sensitivity run
+# in which the deliberately broken prompt was detected. Checked before the
+# model call, so a run that could not stamp is not paid for.
+STAMP="$GDIR/stamp.tsv"
+STAMP_RUN=false
+SENS=none
+if [ "$SUITE" = regression ] && [ -z "$CASE_GLOB" ] && [ "$RUNS" -ge 3 ]; then
+  STAMP_RUN=true
+  [ ! -f "$LEDGER" ] || SENS=$(awk -F'\t' -v g="$GROUP" '$2 == g && $3 == "sensitivity" && $6 == 0 && $7 == "pass" { d = substr($1, 1, 10) } END { print (d == "") ? "none" : d }' "$LEDGER")
+  if [ "$SENS" = none ] && [ -f "$STAMP" ]; then
+    SENS=$(eval_stamp_meta "$STAMP" sensitivity)
+    SENS="${SENS:-none}"
+  fi
+  [ "$SENS" != none ] ||
+    refuse "the group has no stamp and no recorded sensitivity run, so nothing shows its cases can fail. Run first: make eval GROUP=$GROUP SUITE=sensitivity"
 fi
 case "$RUN_TMP" in
 "$ROOT" | "$ROOT"/*) die "EVAL_TMPDIR must be outside this repository" ;;
@@ -279,6 +303,28 @@ jq -n --arg g "$GROUP" --arg s "$SUITE" --arg mode "$MODE" --arg model "$MODEL" 
     cost_usd: $cost, exit: $exit, grade: $grade, stampable: $stampable, reason: $why, fingerprint_sha256: $fp}' >"$OUT/verdict.json"
 printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$GROUP" "$SUITE" "$MODE" "$COST" "$RC" \
   "$GRADE" "$STAMPABLE" "$MODEL" "${WHY//$'\t'/ }" >>"$LEDGER"
+
+# ── stamp ───────────────────────────────────────────────────────────────────
+# Only a whole-group regression run that fully passed gets here with
+# STAMPABLE=true. A real run resets the accepts: evaluated = accepted = now.
+if [ "$STAMPABLE" = true ] && [ "$STAMP_RUN" = true ]; then
+  ATTEMPTS=$(awk -F'\t' -v g="$GROUP" '$2 == g && $3 == "regression" && $4 == "group" { n++; t[n] = $8 }
+    END { c = 1; for (i = n - 1; i >= 1 && t[i] != "true"; i--) c++; print c }' "$LEDGER")
+  {
+    echo "$EVAL_STAMP_HEADER"
+    printf 'meta\tdate=%s\tmodel=%s\tjudge=%s\tcli=%s\truns=%s\tcases=%s\tattempts=%s\tcost_usd=%s\tsensitivity=%s\tresult_sha256=%s\n' \
+      "$(date -u +%Y-%m-%d)" "$MODEL" "$JUDGE" "$(jq -r '.claudeVersion // "unknown"' "$R")" "$RUNS" "${#WANT[@]}" "$ATTEMPTS" "$COST" "$SENS" \
+      "$(sha256sum "$R" | cut -d' ' -f1)"
+    printf 'cases\t%s\n' "$(eval_cases_hash "$ROOT" "$GDIR")"
+    while IFS= read -r p; do
+      b=$(eval_blob "$ROOT/$p")
+      printf 'file\t%s\tevaluated=%s\taccepted=%s\n' "$p" "$b" "$b"
+    done < <(eval_owned_paths "$ROOT" "$PLUGIN" "$GDIR")
+  } >"$OUT/stamp.tsv"
+  eval_stamp_seal "$OUT/stamp.tsv"
+  cp "$OUT/stamp.tsv" "$STAMP"
+  echo "eval-run: STAMP written: ${STAMP#"$ROOT"/} — commit it with the prompt change"
+fi
 
 for r in "${REASONS[@]}"; do echo "eval-run: INVALID — $r"; done
 echo "eval-run: cost \$${COST}, results in ${OUT#"$ROOT"/}"

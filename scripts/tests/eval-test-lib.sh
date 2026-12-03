@@ -3,7 +3,8 @@
 # a throwaway copy of the DoR eval group and the lib its adapters source, and a
 # stub `claude` (fixtures/eval-stub-claude.sh). Sourced, not run.
 #
-# Sets ROOT (this repository), R (the copy's root), GRP, GD (the copied group
+# Sets ROOT (this repository), R (the copy's root, with an eval-unowned.tsv),
+# GRP, GD (the copied group
 # directory), STUB, CACHE (a scratch directory outside /tmp and outside R, as
 # eval-run.sh requires of EVAL_TMPDIR), and ok/bad/PASS/FAIL.
 
@@ -20,6 +21,12 @@ cp -r "$ROOT/ticket-auto-pipeline/evals" "$ROOT/ticket-auto-pipeline/agents" "$R
 rm -rf "$R/ticket-auto-pipeline/evals/results"
 (cd "$ROOT/ticket-auto-pipeline/lib" && find . -maxdepth 1 -type f -exec cp {} "$R/ticket-auto-pipeline/lib/" \;)
 GD="$R/ticket-auto-pipeline/evals/dor-semantic"
+# Every agent of the copy but the DoR one is listed as unowned, so the stamp
+# gate (check-eval-stamp.sh --root "$R") starts clean.
+mkdir -p "$R/scripts"
+for f in "$R"/ticket-auto-pipeline/agents/*.md; do
+  [ "$(basename "$f")" = dor-semantic-agent.md ] || printf 'ticket-auto-pipeline/agents/%s\ta phase agent\n' "$(basename "$f")"
+done >"$R/scripts/eval-unowned.tsv"
 C27=scan-27-planned-all-none-miss
 C25=scan-25-td-chore
 C28=scan-28-threshold-only-none

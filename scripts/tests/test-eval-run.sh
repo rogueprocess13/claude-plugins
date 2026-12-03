@@ -28,20 +28,55 @@ run() {
 arg() { grep -qxF -e "ARG $1" "$LOG"; }
 # flag <name> <value> — the stub was given `<name> <value>` as two arguments.
 flag() { grep -A1 -xF -e "ARG $1" "$LOG" | grep -qxF -e "ARG $2"; }
-last_verdict() { ls -d "$R"/ticket-auto-pipeline/evals/results/*/ 2>/dev/null | tail -1; }
+# The run directory eval-run.sh last named on its output.
+last_verdict() { echo "$R/$(sed -n 's/^eval-run: cost .* results in //p' <<<"$out" | tail -1)/"; }
 vfield() { jq -r "$1" "$(last_verdict)verdict.json"; }
 ledger_rows() { [ -f "$LEDGER" ] && wc -l <"$LEDGER" || echo 0; }
 reset_results() { rm -rf "$R/ticket-auto-pipeline/evals/results"; }
+eval_attempts() { sed -n 's/^meta\t.*\tattempts=\([0-9]*\)\t.*/\1/p' "$STAMPF"; }
+
+STAMPF="$GD/stamp.tsv"
+GATE="$ROOT/scripts/check-eval-stamp.sh"
+stamp_sum() { cksum <"$STAMPF"; }
+
+echo "=== a first stamp needs a recorded sensitivity run ==="
+out=$(run --)
+check "a regression run with no stamp and no sensitivity record is refused (exit 3)" 3 $? "$out" "make eval GROUP=$GRP SUITE=sensitivity"
+[ ! -s "$LOG" ] && [ ! -f "$STAMPF" ] && ok "no model call and no stamp" || bad "refused run left: $(cat "$LOG")"
+out=$(run -- --case 'dor-semantic-scan-27')
+check "a --case run does not need one" 0 $? "$out"
+out=$(run -- --suite sensitivity)
+check "the sensitivity run detects the broken prompt" 0 $? "$out" 'detected'
+[ ! -f "$STAMPF" ] && ok "a sensitivity run writes no stamp" || bad "sensitivity wrote a stamp"
+reset_results
+mkdir -p "$(dirname "$LEDGER")"
+printf '%s\t%s\tsensitivity\tgroup\t0.1\t0\tfail\tfalse\tm\t\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$GRP" >"$LEDGER"
+out=$(run --)
+check "a sensitivity run that detected nothing does not count" 3 $? "$out"
+reset_results
+out=$(run -- --suite sensitivity)
 
 echo "=== a passing regression run of the whole group ==="
 out=$(run --)
 check "exit 0 and stampable" 0 $? "$out" 'STAMPABLE: yes'
+grep -q "STAMP written: ticket-auto-pipeline/evals/dor-semantic/stamp.tsv" <<<"$out" && [ -f "$STAMPF" ] && ok "the stamp is written" || bad "no stamp: $out"
+today=$(date -u +%Y-%m-%d)
+meta=$(grep $'^meta\t' "$STAMPF")
+for kv in "date=$today" model=claude-sonnet-5-5 judge=claude-haiku-5-5 cli=0.0.0-stub runs=3 cases=3 attempts=1 cost_usd=0.39 "sensitivity=$today"; do
+  grep -qF -e $'\t'"$kv" <<<"$meta" || bad "stamp meta lacks $kv: $meta"
+done
+grep -qE $'\tresult_sha256=[0-9a-f]{64}$' <<<"$meta" && ok "the meta row records date, models, CLI, runs, cases, attempts, cost, sensitivity and the result hash" || bad "meta: $meta"
+[ "$(grep -c $'^file\t' "$STAMPF")" = 5 ] && grep -q $'^file\tticket-auto-pipeline/agents/dor-semantic-agent.md\t' "$STAMPF" &&
+  [ "$(grep -c $'^file\t.*/spawn-prompt.tmpl\t' "$STAMPF")" = 4 ] && ok "a file row for the agent and for each rendered prompt" || bad "file rows: $(grep ^file "$STAMPF")"
+awk -F'\t' '$1 == "file" && substr($3, 11) != substr($4, 10) { f = 1 } END { exit f }' "$STAMPF" && ok "evaluated equals accepted in every row" || bad "evaluated != accepted"
+gout=$(bash "$GATE" --root "$R" 2>&1)
+check "the stamp gate passes on the stamped group" 0 $? "$gout" 'OWNED 1/'
 [ "$(vfield '.stampable')" = true ] && [ "$(vfield '.grade')" = pass ] && [ "$(vfield '.mode')" = group ] &&
   [ "$(vfield '.model')" = claude-sonnet-5-5 ] && [ "$(vfield '.who')" = person ] && [ "$(vfield '.fingerprint_sha256' | wc -c)" = 65 ] &&
   ok "verdict.json records the verdict, the model and a fingerprint" || bad "verdict.json: $(cat "$(last_verdict)verdict.json")"
 row=$(tail -1 "$LEDGER")
-[ "$(ledger_rows)" = 1 ] && [ "$(cut -f2-9 <<<"$row")" = "$GRP"$'\t'"regression"$'\t'"group"$'\t'"0.39"$'\t'"0"$'\t'"pass"$'\t'"true"$'\t'"claude-sonnet-5-5" ] &&
-  ok "one ledger row: group, suite, mode, cost, exit, grade, stampable, model" || bad "ledger: $row"
+[ "$(ledger_rows)" = 2 ] && [ "$(cut -f2-9 <<<"$row")" = "$GRP"$'\t'"regression"$'\t'"group"$'\t'"0.39"$'\t'"0"$'\t'"pass"$'\t'"true"$'\t'"claude-sonnet-5-5" ] &&
+  ok "a ledger row: group, suite, mode, cost, exit, grade, stampable, model" || bad "ledger: $row"
 [ -s "$(last_verdict)result.json" ] && [ -s "$(last_verdict)grade.txt" ] && ok "the run directory holds result.json and grade.txt" ||
   bad "run directory: $(ls "$(last_verdict)")"
 arg ./ticket-auto-pipeline && ok "the plugin is given as a path in the checkout, not a name" || bad "target: $(cat "$LOG")"
@@ -72,15 +107,17 @@ out=$(run EVAL_MODEL=claude-opus-5-5 EVAL_JUDGE=claude-sonnet-5-5 EVAL_JOBS=2 --
 flag --model claude-opus-5-5 && flag --judge-model claude-sonnet-5-5 && flag -j 2 && [ "$(vfield '.model')" = claude-opus-5-5 ] &&
   ok "EVAL_MODEL, EVAL_JUDGE and EVAL_JOBS are passed on and recorded" || bad "model overrides: $(cat "$LOG")"
 
-echo "=== runs that are not a valid test: exit 1, not stampable, still in the ledger ==="
+echo "=== runs that are not a valid test: exit 1, not stampable, in the ledger, stamp untouched ==="
 invalid() { # invalid <name> <scenario> <pattern> [env...]
-  local name="$1" sc="$2" pat="$3" before out rc
+  local name="$1" sc="$2" pat="$3" before out rc sum
   shift 3
   before=$(ledger_rows)
+  sum=$(stamp_sum)
   out=$(run STUB_SCENARIO="$sc" "$@" --)
   rc=$?
   if [ "$rc" = 1 ] && grep -qE -e "$pat" <<<"$out" && grep -q 'STAMPABLE: no' <<<"$out" &&
-    [ "$(vfield '.stampable')" = false ] && [ "$(ledger_rows)" = $((before + 1)) ] && [ "$(tail -1 "$LEDGER" | cut -f8)" = false ]; then
+    [ "$(vfield '.stampable')" = false ] && [ "$(ledger_rows)" = $((before + 1)) ] && [ "$(tail -1 "$LEDGER" | cut -f8)" = false ] &&
+    [ "$(stamp_sum)" = "$sum" ]; then
     ok "$name"
   else
     bad "$name: rc $rc: $(tail -4 <<<"$out" | tr '\n' ' ')"
@@ -92,7 +129,7 @@ invalid "the plugin under test is not this checkout's" wrongroot 'not this check
 invalid "fewer runs than asked for" oneRun 'has 1 run\(s\), needs 3'
 invalid "a regression case that did not run" dropcase 'has 0 run\(s\), needs 3'
 invalid "prompt material edited during the run" touch 'changed during the run' STUB_TOUCH="$R/ticket-auto-pipeline/agents/dor-semantic-agent.md"
-invalid "a case file edited during the run" touch 'changed during the run' STUB_TOUCH="$GD/labels.tsv"
+invalid "a case file edited during the run" touch 'changed during the run' STUB_TOUCH="$GD/group.yaml"
 before=$(ledger_rows)
 out=$(run STUB_SCENARIO=crash --)
 rc=$?
@@ -104,8 +141,14 @@ out=$(run STUB_RESULT_DIR="$TMP/bad" --)
 rc=$?
 [ "$rc" = 1 ] && grep -q 'STAMPABLE: no (grade fail)' <<<"$out" && [ "$(tail -1 "$LEDGER" | cut -f7)" = fail ] &&
   ok "a run the grader fails: exit 1, not stampable" || bad "grade fail: rc $rc: $(tail -3 <<<"$out")"
+out=$(run --)
+check "the next passing run stamps again" 0 $? "$out" 'STAMP written'
+[ "$(eval_attempts)" -gt 1 ] && ok "attempts counts the failed runs since the last stamp ($(eval_attempts))" || bad "attempts: $(grep ^meta "$STAMPF")"
+out=$(bash "$GATE" --root "$R" 2>&1)
+check "and the gate passes again (the edits made during the failed runs are now stamped)" 0 $? "$out"
 
 echo "=== runs that pass but never stamp ==="
+sum=$(stamp_sum)
 out=$(run -- --case 'dor-semantic-scan-27')
 check "a --case run passes on the cases it ran" 0 $? "$out" 'STAMPABLE: no \(a --case run does not stamp\)'
 flag --case dor-semantic-scan-27 && [ "$(vfield '.mode')" = case ] && ok "--case is passed on and recorded as mode case" || bad "--case: $(cat "$LOG")"
@@ -114,6 +157,7 @@ check "a run with fewer than 3 runs per case" 0 $? "$out" 'STAMPABLE: no \(fewer
 out=$(run -- --suite sensitivity)
 check "a sensitivity run" 0 $? "$out" 'STAMPABLE: no \(a sensitivity run does not stamp\)'
 flag --tag sensitivity && ok "the suite is selected by tag" || bad "--tag: $(cat "$LOG")"
+[ "$(stamp_sum)" = "$sum" ] && ok "none of them changed the stamp" || bad "a non-stamping run changed the stamp"
 out=$(run -- --suite recall)
 check "a suite with no case in the group is a usage error" 2 $? "$out" 'no case tagged recall'
 

@@ -1,6 +1,6 @@
 SCRIPTS := $(shell find . -name "*.sh" -not -path "./.git/*")
 
-.PHONY: test test-serial test-lib test-fleetd test-flow lint fmt-check fmt test-grill test-planner-intent-gate check-generated check-test-registration check-skill-size skill-baseline print-test-targets test-durations eval-render eval
+.PHONY: test test-serial test-lib test-fleetd test-flow lint fmt-check fmt test-grill test-planner-intent-gate check-generated check-test-registration check-skill-size skill-baseline print-test-targets test-durations eval-render eval eval-accept check-evals
 
 TEST_TARGETS := test-lib test-fleetd test-planner test-flow test-grill test-planner-intent-gate
 
@@ -70,6 +70,18 @@ eval-render:
 # matching cases only, for iteration (never stampable). See scripts/eval-run.sh.
 eval:
 	@bash scripts/eval-run.sh --group "$(GROUP)" $(if $(SUITE),--suite "$(SUITE)") $(if $(CASE),--case "$(CASE)") $(if $(RUNS),--runs "$(RUNS)")
+
+# Accept a small edit (at most 5 changed lines, at most 2 accepts since the
+# last real run) to a group's owned prompt files without a model run. A
+# person's decision: refused in an agent session. See scripts/eval-accept.sh.
+eval-accept:
+	@bash scripts/eval-accept.sh --group "$(GROUP)" --reason "$(REASON)"
+
+# Model-free: is every eval group's prompt material what its last real run
+# (`make eval`) tested, and is every agent owned by a group or listed in
+# scripts/eval-unowned.tsv? See scripts/check-eval-stamp.sh for the codes.
+check-evals:
+	@bash scripts/check-eval-stamp.sh
 
 test-lib:
 	@echo "=== lib unit tests ==="
@@ -273,6 +285,7 @@ test-lib:
 	bash scripts/tests/test-eval-render.sh
 	bash scripts/tests/test-eval-grade.sh
 	bash scripts/tests/test-eval-run.sh
+	bash scripts/tests/test-check-eval-stamp.sh
 	CLAUDE_SKILLS_LIB="$(CURDIR)/ticket-auto-pipeline/lib" \
 	bash ticket-auto-pipeline/lib/tests/test-gate-check.sh
 	CLAUDE_SKILLS_LIB="$(CURDIR)/ticket-auto-pipeline/lib" \
