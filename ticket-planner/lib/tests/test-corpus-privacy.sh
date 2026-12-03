@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # test-corpus-privacy.sh — the corpus of real planner output sits in a public
 # repository (seam-bash-derives slice 5). This gate fails on any file, or file
-# name, under a `*/lib/tests/corpus/` directory, or a plugin's `gates/` directory
-# (the labelled gate ledger, seam-gate-safety G3), that holds:
+# name, under a `*/lib/tests/corpus/` directory, a plugin's `gates/` directory
+# (the labelled gate ledger, seam-gate-safety G3), or a plugin's `evals/`
+# directory (reviewer eval cases and fixtures, reviewer-eval-harness; its
+# gitignored `results/` run output is left out), that holds:
 #   - a tracker issue id (<KEY>-<n>, any key but the scrub's TKT) or a
 #     linear.app URL
 #   - a real initiative id (INIT-<ts>-<n> whose timestamp is not the scrub's
@@ -75,8 +77,17 @@ corpus_privacy_rules() {
 
 # corpus_privacy_scan <dir> — print one `<kind>\t<file>[:<line>]:<match>` per
 # leak (contents and relative file names) under CORPUS_RULES; rc 1 when any.
+# In a plugin's `evals/` directory the top-level `results/` is not scanned: it
+# is gitignored run output, and a trace holds the machine's own paths.
 corpus_privacy_scan() {
   local dir="$1" rule kind flag re allow rest out="" hits opt
+  # What grep reads, and the find words that drop the same directory.
+  local -a targets=("$dir") fx=()
+  if [ "$(basename "$dir")" = evals ]; then
+    mapfile -t targets < <(find "$dir" -mindepth 1 -maxdepth 1 ! -name results | sort)
+    fx=(-path ./results -prune -o)
+    [ "${#targets[@]}" -gt 0 ] || return 0
+  fi
   for rule in "${CORPUS_RULES[@]}"; do
     kind="${rule%%@@*}"
     rest="${rule#*@@}"
@@ -87,15 +98,28 @@ corpus_privacy_scan() {
     opt=-E
     [ "$flag" = i ] && opt=-iE
     hits=$({
-      grep -rnoI "$opt" -e "$re" "$dir" 2>/dev/null
-      (cd "$dir" && find . -mindepth 1 | grep -o "$opt" -e "$re" | sed 's/^/name:/')
+      grep -rnoI "$opt" -e "$re" "${targets[@]}" 2>/dev/null
+      (cd "$dir" && find . -mindepth 1 "${fx[@]}" -print | grep -o "$opt" -e "$re" | sed 's/^/name:/')
     } | { if [ -n "$allow" ]; then grep -vE -e "$allow"; else cat; fi; })
     [ -n "$hits" ] && out="${out}$(sed "s/^/${kind}\t/" <<<"$hits")"$'\n'
   done
-  hits=$(grep -rnoIE "$CORPUS_EMAIL_RE" "$dir" 2>/dev/null | grep -viE "$CORPUS_EMAIL_ALLOW")
+  hits=$(grep -rnoIE "$CORPUS_EMAIL_RE" "${targets[@]}" 2>/dev/null | grep -viE "$CORPUS_EMAIL_ALLOW")
   [ -n "$hits" ] && out="${out}$(sed "s/^/email\t/" <<<"$hits")"$'\n'
   printf '%s' "$out"
   [ -z "$out" ]
+}
+
+# corpus_privacy_dirs <root> — the directories scanned by default: every
+# `*/lib/tests/corpus` and `*/gates`, plus `<plugin>/evals` for each plugin
+# directory (one that holds `.claude-plugin/`) directly under <root>.
+corpus_privacy_dirs() {
+  local root="$1" d
+  {
+    find "$root" -maxdepth 5 -name .git -prune -o -type d \( -path '*/lib/tests/corpus' -o -path '*/gates' \) -print
+    for d in "$root"/*/evals; do
+      [ -d "$d" ] && [ -d "$(dirname "$d")/.claude-plugin" ] && echo "$d"
+    done
+  } | sort
 }
 
 echo "=== corpus privacy (seam-bash-derives) ==="
@@ -103,7 +127,7 @@ echo "=== corpus privacy (seam-bash-derives) ==="
 if [ -n "${CORPUS_PRIVACY_DIRS:-}" ]; then
   read -r -a DIRS <<<"$CORPUS_PRIVACY_DIRS"
 else
-  mapfile -t DIRS < <(find "$REPO_ROOT" -maxdepth 5 -name .git -prune -o -type d \( -path '*/lib/tests/corpus' -o -path '*/gates' \) -print | sort)
+  mapfile -t DIRS < <(corpus_privacy_dirs "$REPO_ROOT")
 fi
 
 echo "--- every corpus directory is clean ---"
@@ -186,6 +210,50 @@ if grep -q $'^tracker-id\tname:' <<<"$(corpus_privacy_scan "$d")"; then
   pass "a tracker id in a file name is reported"
 else
   fail "a tracker id in a file name is reported" "$(corpus_privacy_scan "$d")"
+fi
+
+# ── a plugin's evals/ directory (reviewer-eval-harness) ─────────────────────
+echo "--- a plugin's evals/ directory is scanned, its results/ is not ---"
+ev="$WORK/root/some-plugin/evals"
+mkdir -p "$WORK/root/some-plugin/.claude-plugin" "$ev/group/case/fixtures" "$ev/results/run" \
+  "$WORK/root/not-a-plugin/evals" "$WORK/root/other/lib/tests/corpus"
+cp "$WORK/clean/state.log" "$ev/group/case/fixtures/body.md"
+printf '%s\n' 'cwd /home/alice/checkout, ticket ABC-131' >"$ev/results/run/trace.jsonl"
+mkdir -p "$ev/results/ABC-120"
+dirs=$(corpus_privacy_dirs "$WORK/root")
+if grep -qx "$ev" <<<"$dirs"; then
+  pass "a plugin's evals/ is a default scan directory"
+else
+  fail "a plugin's evals/ is a default scan directory" "got: ${dirs}"
+fi
+if grep -q 'not-a-plugin' <<<"$dirs"; then
+  fail "evals/ outside a plugin directory is not scanned by default" "got: ${dirs}"
+else
+  pass "evals/ outside a plugin directory is not scanned by default"
+fi
+if grep -qx "$WORK/root/other/lib/tests/corpus" <<<"$dirs"; then
+  pass "corpus directories are still found"
+else
+  fail "corpus directories are still found" "got: ${dirs}"
+fi
+if out=$(corpus_privacy_scan "$ev"); then
+  pass "evals/results/ (paths, ids, file names) is not scanned"
+else
+  fail "evals/results/ (paths, ids, file names) is not scanned" "$out"
+fi
+printf '%s\n' 'Sign in as jake@gmail.com on /home/alice/app' >>"$ev/group/case/fixtures/body.md"
+out=$(corpus_privacy_scan "$ev")
+if grep -q $'^home-path\t' <<<"$out" && grep -q $'^email\t' <<<"$out"; then
+  pass "a leak in an eval fixture is reported"
+else
+  fail "a leak in an eval fixture is reported" "scan said: ${out:-nothing}"
+fi
+mkdir -p "$ev/group/results"
+printf '%s\n' 'blocked-by:ABC-131' >"$ev/group/results/notes.md"
+if grep -q $'^tracker-id\t' <<<"$(corpus_privacy_scan "$ev")"; then
+  pass "only the top-level results/ is left out"
+else
+  fail "only the top-level results/ is left out" "a nested results/ was skipped"
 fi
 
 corpus_privacy_rules "$WORK/no-such-file"

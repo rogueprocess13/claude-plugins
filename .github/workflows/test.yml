@@ -106,6 +106,13 @@ jobs:
           SKILL_SIZE_BASE: origin/main
         run: make check-skill-size
 
+      - name: Reviewer eval stamp gate (model-free)
+        # Compares the working tree with each eval group's committed stamp.
+        # No model, no network, no base ref. Real-model evals (`make eval`)
+        # run on a maintainer's machine only: never add them, or a Claude
+        # credential, to any job in this workflow.
+        run: make check-evals
+
       - name: Observability backend stays out of skills/agents (langfuse-evidence-layer)
         run: |
           if grep -ril langfuse ticket-auto-pipeline/skills ticket-auto-pipeline/agents ticket-planner grill-me; then

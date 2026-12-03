@@ -1,0 +1,15 @@
+=== DOR_SEMANTIC_SCAN ===
+SCHEMA_VERSION: 1
+PARAPHRASE: Enforce a 15-minute idle session expiry and lock accounts after 5 failed sign-ins, with locked-account sign-in returning HTTP 423.
+FINDING_1_CODE: NEEDS_HUMAN_DECISION
+FINDING_1_QUOTE: - [ ] The account locks after 5 failed sign-in attempts
+FINDING_1_DETAIL: The ticket does not say how long the lock lasts, how it is cleared (timeout, admin unlock), or whether the failure counter resets on a successful sign-in. Without this decision a locked operator could stay locked forever, and the behaviour cannot be implemented or verified consistently.
+GAP_REQUIREMENT_COMPLETENESS: finding
+GAP_REQUIREMENT_COMPLETENESS_REASON: Lock duration and unlock mechanism require a human decision and are unspecified.
+GAP_CONTRADICTORY_REQUIREMENTS: clear
+GAP_CONTRADICTORY_REQUIREMENTS_REASON: The criteria are consistent with each other.
+GAP_DEEP_SCOPE_AMBIGUITY: clear
+GAP_DEEP_SCOPE_AMBIGUITY_REASON: Scope names concrete services and areas.
+GAP_EDGE_CASE_SUFFICIENCY: clear
+GAP_EDGE_CASE_SUFFICIENCY_REASON: The lock reset and duration concern is recorded under the human-decision finding, so no separate edge-case finding is raised.
+=== END DOR_SEMANTIC_SCAN ===

@@ -1,6 +1,6 @@
 SCRIPTS := $(shell find . -name "*.sh" -not -path "./.git/*")
 
-.PHONY: test test-serial test-lib test-fleetd test-flow lint fmt-check fmt test-grill test-planner-intent-gate check-generated check-test-registration check-skill-size skill-baseline print-test-targets test-durations
+.PHONY: test test-serial test-lib test-fleetd test-flow lint fmt-check fmt test-grill test-planner-intent-gate check-generated check-test-registration check-skill-size skill-baseline print-test-targets test-durations eval-render eval eval-accept check-evals
 
 TEST_TARGETS := test-lib test-fleetd test-planner test-flow test-grill test-planner-intent-gate
 
@@ -8,10 +8,11 @@ TEST_TARGETS := test-lib test-fleetd test-planner test-flow test-grill test-plan
 # (scripts/run-tests.sh; TEST_JOBS, default nproc; CI splits the same list into
 # shards with --shard K/N). `make test-serial` is the
 # old one-at-a-time run, for chasing a failure that only shows up in parallel.
-test: check-generated check-test-registration check-skill-size
+# check-evals is a gate like the others: model-free, it never starts an eval.
+test: check-generated check-test-registration check-skill-size check-evals
 	bash scripts/run-tests.sh $(TEST_TARGETS)
 
-test-serial: check-generated check-test-registration check-skill-size $(TEST_TARGETS)
+test-serial: check-generated check-test-registration check-skill-size check-evals $(TEST_TARGETS)
 
 # CI's test shards read the target list from here, so it is not repeated in
 # .github/workflows/test.yml: run-tests.sh --shard K/4 $(make -s print-test-targets).
@@ -54,6 +55,34 @@ check-skill-size:
 
 skill-baseline:
 	bash scripts/check-skill-size.sh --regenerate
+
+# Reviewer eval cases send the prompt the production builder writes: this
+# re-renders each case's spawn-prompt.tmpl (GROUP=<plugin>/<group>, or every
+# group). scripts/tests/test-eval-render.sh fails `make test` when a committed
+# one is out of step. No model call.
+eval-render:
+	bash scripts/eval-render.sh $(GROUP)
+
+# Run one reviewer eval group with a REAL MODEL, on your own Claude login, and
+# grade it with the reviewer's production parser. Local only: never in CI,
+# never from a hook, and refused in an agent session unless you set
+# EVAL_AGENT_BUDGET_USD. `make eval GROUP=<plugin>/<group>` runs the
+# regression suite; SUITE=sensitivity|recall picks another; CASE=<glob> runs
+# matching cases only, for iteration (never stampable). See scripts/eval-run.sh.
+eval:
+	@bash scripts/eval-run.sh --group "$(GROUP)" $(if $(SUITE),--suite "$(SUITE)") $(if $(CASE),--case "$(CASE)") $(if $(RUNS),--runs "$(RUNS)")
+
+# Accept a small edit (at most 5 changed lines, at most 2 accepts since the
+# last real run) to a group's owned prompt files without a model run. A
+# person's decision: refused in an agent session. See scripts/eval-accept.sh.
+eval-accept:
+	@bash scripts/eval-accept.sh --group "$(GROUP)" --reason "$(REASON)"
+
+# Model-free: is every eval group's prompt material what its last real run
+# (`make eval`) tested, and is every agent owned by a group or listed in
+# scripts/eval-unowned.tsv? See scripts/check-eval-stamp.sh for the codes.
+check-evals:
+	@bash scripts/check-eval-stamp.sh
 
 test-lib:
 	@echo "=== lib unit tests ==="
@@ -254,6 +283,12 @@ test-lib:
 	bash scripts/tests/test-check-grep-q-pipe.sh
 	bash scripts/tests/test-drift-report.sh
 	bash scripts/tests/test-corpus-scrub.sh
+	bash scripts/tests/test-eval-render.sh
+	bash scripts/tests/test-eval-grade.sh
+	bash scripts/tests/test-eval-run.sh
+	bash scripts/tests/test-check-eval-stamp.sh
+	bash scripts/tests/test-eval-stamp-guard.sh
+	bash scripts/tests/test-eval-recall-report.sh
 	CLAUDE_SKILLS_LIB="$(CURDIR)/ticket-auto-pipeline/lib" \
 	bash ticket-auto-pipeline/lib/tests/test-gate-check.sh
 	CLAUDE_SKILLS_LIB="$(CURDIR)/ticket-auto-pipeline/lib" \

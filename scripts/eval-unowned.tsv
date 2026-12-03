@@ -1,0 +1,16 @@
+# Agents no eval group covers yet (scripts/check-eval-stamp.sh, code UNOWNED).
+# path<TAB>reason. Remove a line when a group's owns.txt takes the agent.
+ticket-auto-pipeline/agents/guidance-extractor-agent.md	no eval group yet; reads a pipeline log through Bash, not a file-in/file-out reviewer
+ticket-auto-pipeline/agents/ticket-appraise-agent.md	phase agent; needs a ticket workspace, repositories and a tracker or browser, which plugin eval cannot give it
+ticket-auto-pipeline/agents/ticket-gate-reconcile-agent.md	phase agent; needs a ticket workspace, repositories and a tracker or browser, which plugin eval cannot give it
+ticket-auto-pipeline/agents/ticket-implement-agent.md	phase agent; needs a ticket workspace, repositories and a tracker or browser, which plugin eval cannot give it
+ticket-auto-pipeline/agents/ticket-maintenance-agent.md	phase agent; needs a ticket workspace, repositories and a tracker or browser, which plugin eval cannot give it
+ticket-auto-pipeline/agents/ticket-plan-review-agent.md	reviewer; eval group planned as a later change (reviewer-eval-harness proposal)
+ticket-auto-pipeline/agents/ticket-pr-review-agent.md	phase agent; needs a ticket workspace, repositories and a tracker or browser, which plugin eval cannot give it
+ticket-auto-pipeline/agents/ticket-prescan-agent.md	phase agent; needs a ticket workspace, repositories and a tracker or browser, which plugin eval cannot give it
+ticket-auto-pipeline/agents/ticket-verify-agent.md	phase agent; needs a ticket workspace, repositories and a tracker or browser, which plugin eval cannot give it
+ticket-planner/agents/draft-revise-agent.md	reviewer; eval group planned as a later change (reviewer-eval-harness proposal)
+ticket-planner/agents/goldfish-review-agent.md	reviewer; eval group planned as a later change (reviewer-eval-harness proposal)
+ticket-planner/agents/initiative-review-a-agent.md	reviewer; eval group planned as a later change (reviewer-eval-harness proposal)
+ticket-planner/agents/initiative-review-b-agent.md	reviewer; eval group planned as a later change (reviewer-eval-harness proposal)
+ticket-planner/agents/panel-review-agent.md	reviewer; eval group planned as a later change (reviewer-eval-harness proposal)

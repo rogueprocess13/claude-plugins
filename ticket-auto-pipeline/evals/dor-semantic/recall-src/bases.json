@@ -1,0 +1,452 @@
+[
+  {
+    "slug": "invoice-void",
+    "ticket": 101,
+    "split": "dev",
+    "pack": "invoice-test-data-pack",
+    "summary": "Let finance clerks void draft invoices and filter the invoice list by overdue.",
+    "background": "Clerks cannot remove an invoice raised by mistake, and they find overdue invoices by sorting the whole list by hand.",
+    "behaviour": "The invoice detail page gains a Void action for draft invoices, and the invoice list gains an Overdue filter.",
+    "scope": [
+      [
+        "FE",
+        "gateway",
+        "invoice-list"
+      ],
+      [
+        "BE",
+        "billing-svc",
+        "InvoiceController"
+      ]
+    ],
+    "users": [
+      [
+        "clerk",
+        "clerk@example.com"
+      ]
+    ],
+    "nav": "Finance > Invoices",
+    "decision": "Add a Void action and an Overdue filter to invoices",
+    "symbol": "InvoiceController:src/billing/InvoiceController.java:52",
+    "acs": [
+      {
+        "text": "The invoice list filtered by Overdue shows only invoices whose due date has passed",
+        "role": "clerk",
+        "data": "12 invoices for one customer, 5 of them past their due date",
+        "expected": "5 rows, all past due"
+      },
+      {
+        "text": "Voiding a draft invoice from its detail page sets its status to Void",
+        "role": "clerk",
+        "data": "one invoice in Draft status",
+        "expected": "the status badge reads Void"
+      },
+      {
+        "text": "A posted invoice shows no Void action on its detail page",
+        "role": "clerk",
+        "data": "one invoice in Posted status",
+        "expected": "Void action absent"
+      },
+      {
+        "text": "The invoice list page offers an Overdue option in its filter menu",
+        "role": "clerk",
+        "data": null,
+        "expected": "Overdue is listed in the filter menu"
+      }
+    ],
+    "gaps": [
+      {
+        "text": "An invoice with a recorded partial payment cannot be voided and the page says why",
+        "role": "clerk",
+        "expected": "Void is refused with a reason",
+        "needs": "an invoice with a partial payment recorded against it"
+      },
+      {
+        "text": "Exporting the filtered list downloads a CSV with invoices in two currencies, one row each",
+        "role": "clerk",
+        "expected": "a CSV with one row per invoice",
+        "needs": "invoices in two different currencies"
+      }
+    ],
+    "clean": {
+      "text": "An unknown invoice id in the address bar shows the Not found page",
+      "role": "clerk",
+      "expected": "the Not found page"
+    }
+  },
+  {
+    "slug": "bin-transfer",
+    "ticket": 102,
+    "split": "dev",
+    "pack": "warehouse-test-data-pack",
+    "summary": "Let warehouse operators move stock between bins from the bin detail page.",
+    "background": "Operators record a bin-to-bin move as one stock adjustment out and one in, which loses the link between the two.",
+    "behaviour": "The bin detail page gains a Transfer action that moves a quantity of one item to another bin in a single step.",
+    "scope": [
+      [
+        "FE",
+        "gateway",
+        "bin-detail"
+      ],
+      [
+        "BE",
+        "stock-svc",
+        "TransferController"
+      ]
+    ],
+    "users": [
+      [
+        "operator",
+        "operator@example.com"
+      ]
+    ],
+    "nav": "Warehouse > Bins",
+    "decision": "Add a bin-to-bin Transfer action",
+    "symbol": "TransferController:src/stock/TransferController.java:31",
+    "acs": [
+      {
+        "text": "Transferring 10 units from one bin to another lowers the source bin by 10 and raises the target bin by 10",
+        "role": "operator",
+        "data": "two bins in one warehouse, the first holding 40 units of one item",
+        "expected": "source 30, target 10"
+      },
+      {
+        "text": "An item flagged as discontinued cannot be transferred and the form says why",
+        "role": "operator",
+        "data": "one stocked item with the discontinued flag set",
+        "expected": "the transfer is refused with a reason"
+      },
+      {
+        "text": "A bin marked as quarantined cannot be chosen as the target",
+        "role": "operator",
+        "data": "one bin with the quarantined flag set",
+        "expected": "the bin is not offered as a target"
+      },
+      {
+        "text": "The Transfer form has fields for item, quantity and target bin",
+        "role": "operator",
+        "data": null,
+        "expected": "the three fields are present"
+      }
+    ],
+    "gaps": [
+      {
+        "text": "Transferring an item that has a batch number keeps the batch number on the target bin",
+        "role": "operator",
+        "expected": "the same batch number on the target",
+        "needs": "a stocked item that carries a batch number"
+      },
+      {
+        "text": "A transfer to a bin in another warehouse creates an in-transit record instead of an immediate move",
+        "role": "operator",
+        "expected": "an in-transit record",
+        "needs": "a bin in a second warehouse"
+      }
+    ],
+    "clean": {
+      "text": "A quantity of zero or less is refused before the form is sent",
+      "role": "operator",
+      "expected": "a validation message on the quantity field"
+    }
+  },
+  {
+    "slug": "appointment-reschedule",
+    "ticket": 103,
+    "split": "dev",
+    "pack": "clinic-test-data-pack",
+    "summary": "Let reception staff reschedule a booked appointment without cancelling it.",
+    "background": "Reception cancels and re-books to move an appointment, which sends the patient two confusing messages.",
+    "behaviour": "The appointment detail page gains a Reschedule action that moves the appointment to another free slot and sends one message.",
+    "scope": [
+      [
+        "FE",
+        "gateway",
+        "appointment-detail"
+      ],
+      [
+        "BE",
+        "booking-svc",
+        "AppointmentController"
+      ]
+    ],
+    "users": [
+      [
+        "receptionist",
+        "reception@example.com"
+      ]
+    ],
+    "nav": "Clinic > Appointments",
+    "decision": "Add a Reschedule action to appointments",
+    "symbol": "AppointmentController:src/booking/AppointmentController.java:77",
+    "acs": [
+      {
+        "text": "Rescheduling a booked appointment to a free slot moves it and keeps the same appointment number",
+        "role": "receptionist",
+        "data": "one booked appointment and one free slot with the same practitioner",
+        "expected": "the appointment shows the new time and the same number"
+      },
+      {
+        "text": "An appointment that has already started cannot be rescheduled",
+        "role": "receptionist",
+        "data": "one appointment whose start time is in the past",
+        "expected": "Reschedule action absent"
+      },
+      {
+        "text": "A slot that another patient holds is not offered as a new time",
+        "role": "receptionist",
+        "data": "one slot already booked by a second patient",
+        "expected": "the slot is not listed"
+      },
+      {
+        "text": "The Reschedule dialog shows the current date and time of the appointment",
+        "role": "receptionist",
+        "data": null,
+        "expected": "the current date and time are shown"
+      }
+    ],
+    "gaps": [
+      {
+        "text": "Rescheduling an appointment that belongs to a recurring series moves only that one occurrence",
+        "role": "receptionist",
+        "expected": "the other occurrences keep their times",
+        "needs": "a recurring appointment series with several occurrences"
+      },
+      {
+        "text": "A patient with no mobile number on file gets the change notice by email instead",
+        "role": "receptionist",
+        "expected": "one email, no text message",
+        "needs": "a patient record with an email address and no mobile number"
+      }
+    ],
+    "clean": {
+      "text": "Closing the Reschedule dialog without choosing a slot changes nothing",
+      "role": "receptionist",
+      "expected": "the appointment is unchanged"
+    }
+  },
+  {
+    "slug": "waitlist-promote",
+    "ticket": 104,
+    "split": "dev",
+    "pack": "course-test-data-pack",
+    "summary": "Promote the first waitlisted student when an enrolled student drops a course.",
+    "background": "Course administrators watch for dropped seats and enrol waitlisted students by hand, often days late.",
+    "behaviour": "When a student drops a full course, the first student on the waitlist is enrolled and told about it.",
+    "scope": [
+      [
+        "FE",
+        "gateway",
+        "course-roster"
+      ],
+      [
+        "BE",
+        "enrolment-svc",
+        "WaitlistService"
+      ]
+    ],
+    "users": [
+      [
+        "administrator",
+        "courseadmin@example.com"
+      ]
+    ],
+    "nav": "Courses > Roster",
+    "decision": "Promote from the waitlist automatically on a drop",
+    "symbol": "WaitlistService:src/enrolment/WaitlistService.java:118",
+    "acs": [
+      {
+        "text": "Dropping a student from a full course enrols the first student on its waitlist",
+        "role": "administrator",
+        "data": "one full course with 3 students on its waitlist",
+        "expected": "the first waitlisted student is on the roster"
+      },
+      {
+        "text": "Dropping a student from a course with an empty waitlist leaves one seat free",
+        "role": "administrator",
+        "data": "one full course with no waitlist",
+        "expected": "the roster shows one free seat"
+      },
+      {
+        "text": "A waitlisted student who is already enrolled in a course at the same time is skipped",
+        "role": "administrator",
+        "data": "a waitlisted student enrolled in another course with the same timetable slot",
+        "expected": "the next waitlisted student is enrolled"
+      },
+      {
+        "text": "The roster page shows the waitlist length next to the seat count",
+        "role": "administrator",
+        "data": null,
+        "expected": "a waitlist count beside the seat count"
+      }
+    ],
+    "gaps": [
+      {
+        "text": "A waitlisted student with an unpaid fee hold is skipped and stays on the waitlist",
+        "role": "administrator",
+        "expected": "the student keeps the waitlist place",
+        "needs": "a waitlisted student with a fee hold on the account"
+      },
+      {
+        "text": "Promotion into a course that has a prerequisite checks the student has passed it",
+        "role": "administrator",
+        "expected": "a student without the prerequisite is skipped",
+        "needs": "a course with a prerequisite and a waitlisted student who has not passed it"
+      }
+    ],
+    "clean": {
+      "text": "The roster page loads for a course that has no students at all",
+      "role": "administrator",
+      "expected": "an empty roster with the seat count"
+    }
+  },
+  {
+    "slug": "vehicle-service-due",
+    "ticket": 105,
+    "split": "holdout",
+    "pack": "fleet-vehicle-test-data-pack",
+    "summary": "Show fleet managers which vehicles are due for service and let them book it.",
+    "background": "Managers keep service dates in a spreadsheet, and vehicles run past their service distance unnoticed.",
+    "behaviour": "The vehicle list gains a Service due view, and a vehicle's page gains a Book service action.",
+    "scope": [
+      [
+        "FE",
+        "gateway",
+        "vehicle-list"
+      ],
+      [
+        "BE",
+        "vehicle-svc",
+        "ServiceController"
+      ]
+    ],
+    "users": [
+      [
+        "manager",
+        "fleetmanager@example.com"
+      ]
+    ],
+    "nav": "Vehicles > Service due",
+    "decision": "Add a Service due view and a Book service action",
+    "symbol": "ServiceController:src/vehicle/ServiceController.java:44",
+    "acs": [
+      {
+        "text": "The Service due view lists every vehicle whose distance since the last service is above its service interval",
+        "role": "manager",
+        "data": "8 vehicles, 3 of them past their service interval",
+        "expected": "3 rows"
+      },
+      {
+        "text": "A vehicle that already has a service booking shows the booked date instead of the Book service action",
+        "role": "manager",
+        "data": "one vehicle with a service booked for a date next week",
+        "expected": "the booked date is shown and Book service is absent"
+      },
+      {
+        "text": "A vehicle marked as sold never appears in the Service due view",
+        "role": "manager",
+        "data": "one sold vehicle that is past its service interval",
+        "expected": "the vehicle is not listed"
+      },
+      {
+        "text": "The Service due view has columns for registration, distance since service and interval",
+        "role": "manager",
+        "data": null,
+        "expected": "the three columns are present"
+      }
+    ],
+    "gaps": [
+      {
+        "text": "A vehicle with a service booking that was cancelled returns to the Service due view",
+        "role": "manager",
+        "expected": "the vehicle is listed under Service due again",
+        "needs": "a vehicle with a cancelled service booking"
+      },
+      {
+        "text": "A vehicle with no recorded odometer reading is listed under Reading missing instead",
+        "role": "manager",
+        "expected": "the vehicle is under Reading missing",
+        "needs": "a vehicle that has no odometer reading"
+      }
+    ],
+    "clean": {
+      "text": "The Book service form refuses a date in the past",
+      "role": "manager",
+      "expected": "a validation message on the date field"
+    }
+  },
+  {
+    "slug": "case-merge",
+    "ticket": 106,
+    "split": "holdout",
+    "pack": "support-test-data-pack",
+    "summary": "Let support agents merge duplicate customer cases into one.",
+    "background": "Customers who write twice get two cases, and agents answer both without seeing the other.",
+    "behaviour": "The case page gains a Merge action that moves the messages of a second case into the first and closes the second.",
+    "scope": [
+      [
+        "FE",
+        "gateway",
+        "case-detail"
+      ],
+      [
+        "BE",
+        "support-svc",
+        "CaseMergeController"
+      ]
+    ],
+    "users": [
+      [
+        "agent",
+        "supportagent@example.com"
+      ]
+    ],
+    "nav": "Support > Cases",
+    "decision": "Add a Merge action to support cases",
+    "symbol": "CaseMergeController:src/support/CaseMergeController.java:29",
+    "acs": [
+      {
+        "text": "Merging a second case into the first shows the messages of both in date order on the first",
+        "role": "agent",
+        "data": "two open cases from one customer, each with 2 messages",
+        "expected": "4 messages in date order on the first case"
+      },
+      {
+        "text": "A case that is already closed offers no Merge action",
+        "role": "agent",
+        "data": "one case in Closed status",
+        "expected": "Merge action absent"
+      },
+      {
+        "text": "Two cases from different customers cannot be merged",
+        "role": "agent",
+        "data": "one open case from a second customer",
+        "expected": "the merge is refused with a message"
+      },
+      {
+        "text": "The Merge dialog asks for the number of the case to merge in",
+        "role": "agent",
+        "data": null,
+        "expected": "a case number field"
+      }
+    ],
+    "gaps": [
+      {
+        "text": "A file attached to the merged-away case can be opened from the surviving case",
+        "role": "agent",
+        "expected": "the attachment opens",
+        "needs": "a case that has a file attachment"
+      },
+      {
+        "text": "A case that is assigned to another team cannot be merged without that team's lead",
+        "role": "agent",
+        "expected": "the merge is refused",
+        "needs": "a case assigned to a different team"
+      }
+    ],
+    "clean": {
+      "text": "Entering a case's own number in the Merge dialog is refused",
+      "role": "agent",
+      "expected": "a message that a case cannot be merged into itself"
+    }
+  }
+]

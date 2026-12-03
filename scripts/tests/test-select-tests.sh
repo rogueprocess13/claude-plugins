@@ -32,17 +32,26 @@ FF=fleet-controller/lib/tests/test-fleet-features.sh
 DD=ticket-auto-pipeline/lib/tests/test-diagram-drift.sh
 SR=ticket-auto-pipeline/lib/tests/test-skill-references.sh
 TC=ticket-auto-pipeline/lib/tests/test-ticket-create.sh
+EG=scripts/tests/test-eval-grade.sh
+ER="scripts/tests/test-check-eval-stamp.sh $EG scripts/tests/test-eval-render.sh"
 
 echo "=== one changed path ==="
 expect "grill-me: itself, ticket-planner and the scans" \
-  "$FF grill-me/ $DD $SR ticket-planner/" grill-me/lib/grill-seal.sh
+  "$FF grill-me/ $ER $DD $SR ticket-planner/" grill-me/lib/grill-seal.sh
 expect "ticket-planner: itself, test-ticket-create.sh and the scans" \
-  "$FF $DD $SR $TC ticket-planner/" ticket-planner/lib/planner-state.sh
+  "$FF $ER $DD $SR $TC ticket-planner/" ticket-planner/lib/planner-state.sh
 expect "fleet-controller: itself, ticket-auto, ticket-planner, scripts" \
   "fleet-controller/ scripts/ ticket-auto-pipeline/ ticket-planner/" fleet-controller/fleetd/supervisor.py
 expect "ticket-auto-pipeline: every group, said as all" all ticket-auto-pipeline/lib/linear-api.sh
 expect "a plugin doc counts as the plugin (tests read docs)" \
-  "$FF $DD $SR $TC ticket-planner/" ticket-planner/skills/ticket-planner/SKILL.md
+  "$FF $ER $DD $SR $TC ticket-planner/" ticket-planner/skills/ticket-planner/SKILL.md
+# A plugin's evals/ (reviewer-eval-harness) is plugin content like any other
+# path: ticket-auto-pipeline's reaches scripts/ through DEPENDENTS, which is
+# where the eval drift and stamp tests live.
+expect "ticket-auto-pipeline/evals: every group, said as all" all \
+  ticket-auto-pipeline/evals/dor-semantic/case/prompt.md
+expect "ticket-planner/evals: the plugin's own selection" \
+  "$FF $ER $DD $SR $TC ticket-planner/" ticket-planner/evals/goldfish/case/prompt.md
 expect "root notes (CHANGELOG.md) run nothing" none CHANGELOG.md
 expect "root notes (next.md) run nothing" none next.md
 for p in README.md CLAUDE.md .github/workflows/test.yml scripts/run-tests.sh Makefile \
@@ -53,9 +62,9 @@ expect "a file named like a plugin at the root runs everything" all ticket-plann
 
 echo "=== several changed paths ==="
 expect "notes plus a plugin: the plugin's selection" \
-  "$FF grill-me/ $DD $SR ticket-planner/" CHANGELOG.md next.md grill-me/lib/grill-seal.sh
+  "$FF grill-me/ $ER $DD $SR ticket-planner/" CHANGELOG.md next.md grill-me/lib/grill-seal.sh
 expect "two plugins: the union" \
-  "$FF grill-me/ $DD $SR $TC ticket-planner/" ticket-planner/x grill-me/y
+  "$FF grill-me/ $ER $DD $SR $TC ticket-planner/" ticket-planner/x grill-me/y
 expect "a plugin plus scripts/: everything" all grill-me/x scripts/select-tests.sh
 expect "ticket-auto plus grill-me: every group, said as all" all \
   ticket-auto-pipeline/lib/a.sh grill-me/b
@@ -68,7 +77,7 @@ got=$(printf '\n\n' | bash "$SEL" 2>/dev/null)
 [ "$got" = all ] && ok "blank lines only run everything" || bad "blank lines gave [$got]"
 printf 'grill-me/a\nnext.md\n' >"$TMP/changed.txt"
 got=$(bash "$SEL" --files "$TMP/changed.txt" 2>"$TMP/why.txt")
-[ "$got" = "$FF grill-me/ $DD $SR ticket-planner/" ] && ok "--files FILE reads the list" || bad "--files gave [$got]"
+[ "$got" = "$FF grill-me/ $ER $DD $SR ticket-planner/" ] && ok "--files FILE reads the list" || bad "--files gave [$got]"
 grep -q "next.md -> no tests" "$TMP/why.txt" && grep -q "grill-me/a -> grill-me ticket-planner" "$TMP/why.txt" &&
   ok "the reason for each path goes to stderr" || bad "reasons: $(cat "$TMP/why.txt")"
 
@@ -98,7 +107,7 @@ mkdir -p "$R/grill-me/lib"
     git commit -qam two
 ) || bad "fixture repo setup failed"
 got=$(cd "$R" && bash "$SEL" --base HEAD~1 2>/dev/null)
-[ "$got" = "$FF grill-me/ $DD $SR ticket-planner/" ] && ok "--base HEAD~1 selects the commit's plugin" || bad "--base gave [$got]"
+[ "$got" = "$FF grill-me/ $ER $DD $SR ticket-planner/" ] && ok "--base HEAD~1 selects the commit's plugin" || bad "--base gave [$got]"
 (cd "$R" && bash "$SEL" --base no-such-ref >/dev/null 2>&1)
 [ $? -eq 2 ] && ok "a bad --base ref exits 2 (the caller runs everything)" || bad "bad ref did not exit 2"
 
@@ -107,7 +116,7 @@ plugins_script=$(sed -n 's/^PLUGINS=(\(.*\))$/\1/p' "$SEL" | tr ' ' '\n' | sort)
 plugins_disk=$(cd "$ROOT" && for d in */.claude-plugin/plugin.json; do echo "${d%%/*}"; done | sort)
 [ "$plugins_script" = "$plugins_disk" ] && ok "PLUGINS is every directory with a .claude-plugin/plugin.json" ||
   bad "PLUGINS [$(echo $plugins_script)] vs disk [$(echo $plugins_disk)]"
-for f in "$FF" "$DD" "$SR" "$TC"; do
+for f in "$FF" "$DD" "$SR" "$TC" $ER; do
   if [ -f "$ROOT/$f" ] && grep -qF "$f" "$ROOT/Makefile"; then
     ok "$f exists and is a Makefile test"
   else
