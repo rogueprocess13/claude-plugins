@@ -2718,6 +2718,8 @@ them into one list, grouped by the run that clears them, so they can be cleared 
 instead of waiting for each step's own real ticket. Tick here; then tick (or archive) the source item.
 All runs are on the tickets host, on a real idea or ticket — no stand-in runs in app repos without
 asking first. Order: A first (it also produces the planned tickets B needs).
+Step 27 (reviewer evals) does not shorten this list: it clears Step 18 #2 once an `INCOHERENT_CHANGE`
+recall set exists and the quality half of two more checks; see the table there.
 
 **A. Planner runs — 2 real ideas, each `--create` and dispatched (doubles as Step 21 block E1).**
 Flags as E1: `PLANNER_CONSENSUS_QUESTION_STOP=true`, `PLANNER_DECISIONS_SECTION=true`, all other
@@ -2770,31 +2772,97 @@ Step 24 #1 enforce decision (~10 tickets of counts), Step 20 A persona plans (2 
 with persona flags, compared to a plan from before — run after A so flags are not mixed), Step 21
 E2/E3 and M6.
 
-## Step 27 — Repeatable skill-behaviour evals (borrowed from agentic-engineering) — proposed 2026-12-02, not placed
+## Step 27 — Reviewer evals: prompt regression guard + recall numbers — BUILT 2026-12-03 on `feat/reviewer-eval-harness` (openspec `reviewer-eval-harness`, pipeline 0.180.0); not merged: first real stamp, recall run and PR open
 
-Source: a public MIT Claude Code plugin (`michaelmarconi/agentic-engineering`) that tests skill
-behaviour with Claude Code's built-in `claude plugin eval`: one directory per case (`case.yaml`,
-`prompt.md`, `files/`, `place-files.sh`), graders that are mostly regex / `tool_used` checks, an LLM
-judge only where regex cannot work ("one claim per judge"), 3 runs per case, `--max-cost-usd`, run by
-hand on a narrowed set, never in PR CI. Its "94% of 63 planted mistakes" figure is a one-off
-experiment with no fixtures in the repo. Our gap: Step 26's live checks are one-shot and not
-repeatable; reviewer flag flips (goldfish, panel, DoR semantic) lack recall / false-alarm numbers.
+Started as "borrow `claude plugin eval` from `michaelmarconi/agentic-engineering`". Two web research
+passes and a five-agent plan review (`openspec/changes/reviewer-eval-harness/review.md`) cut it down
+to what it can honestly deliver: **a regression guard for reviewer prompts and numbers for flag
+decisions.** It does not clear Step 26: of its 23 checks, evals clear 1 fully and 2 by half, and no
+live run is removed (table below). How it works day to day: root `CLAUDE.md` § Reviewer evals.
 
-Ranked, operator to sequence:
-- [ ] 1. `claude plugin eval` suites for the file-in / file-out agents (goldfish, panel,
-      draft-revise, dor-semantic, plan-review, `ticket-critique --no-post`) plus `make eval CASE=…`.
-      Turns the matching Step 26 checks into repeatable runs. Effort M.
-- [ ] 2. Planted-defect set for the reviewers: recall and false-alarm rate per reviewer, with clean
-      controls drawn from past false positives (F62, F94). Gives data for the flag-flip decisions.
-      Effort M.
-- [ ] 3. "Proposed eval" field in the agent-handoff issue template and
-      `github_issue_body_template`. Effort S.
-- [ ] 4. Challenger agent that tries to disprove a model finding before it blocks; bash still
-      decides. Effort M.
-- [ ] 5. Stand-in always-fail agents to exercise cap / stop paths. Effort S–M.
+**Tiers**
 
-Do not copy: review loops held only in prose, a PreToolUse Write hook as human sign-off (Bash
-bypasses it; `approve.sh` is stronger), LLM judges where a regex works, evals in PR CI.
+| Tier | What | Runs | Gated |
+|---|---|---|---|
+| E-reg | Per reviewer group: prompts rendered by the production builder, graded by the production parser, cases that always hit, a clean control, a sensitivity case | local, `make eval GROUP=` | committed stamp; `make check-evals` in `make test` + CI `gates`; pre-PR hook |
+| E-rec | Planted defects + clean controls, frozen holdout, recall and false-alarm report | local, `make eval GROUP= SUITE=recall` | never; the report goes next to the decision |
+| R (later change) | Stored agent outputs replayed through real bash / fleetd; tracker, `gh` and Slack stubbed | `make test`, CI | normal test |
+| L | Step 26 live runs A + B, unchanged | tickets host | — |
+
+**Done on the branch (no model called by the build; the spike was the only paid run, $2.90 list price on the subscription login):**
+- [x] Spike: `claude plugin eval` works for file-in / file-out reviewer agents on this host — GO.
+- [x] Render + drift test, the DoR semantic group (3 regression cases, 1 sensitivity case), runner,
+      parser-based grader, stamp, gate, `eval-accept`, pre-PR hook, CI wiring.
+- [x] `TEST_DATA_GAP` recall set: 30 seeds + 12 controls over 6 synthetic base tickets, 2 bases
+      held out, holdout labels frozen.
+
+**Open — each needs the person (real model, own Claude login):**
+- [ ] First stamp (task 9.1): `make eval GROUP=ticket-auto-pipeline/dor-semantic SUITE=sensitivity`,
+      then `make eval GROUP=ticket-auto-pipeline/dor-semantic`; commit `stamp.tsv`. About $0.40 and
+      $1.20 at list price. Until then `make check-evals` fails with `UNSTAMPED`, so `make test`, CI
+      `gates` and the pre-PR hook are red on this branch. This is also the first run that grades a
+      real result JSON with the new code.
+- [ ] End-to-end check (9.2, 9.3): `make test` green with the gate; edit one line of the agent →
+      `STALE`; opening a PR from a Claude session is denied; `make eval-accept` clears it; revert.
+- [ ] Recall run (8.4): `EVAL_DAILY_CAP_USD=25 make eval GROUP=ticket-auto-pipeline/dor-semantic
+      SUITE=recall` (126 runs, about $16 at list price). Read the development split first; a control
+      that draws a finding 3 of 3 is as likely a flaw in the synthetic base ticket as a false alarm.
+      Record the `TEST_DATA_GAP` promotion verdict here and next to the flag.
+- [x] Task 0.8 (2026-12-03): a `!` command in a Claude Code session counts as an agent session;
+      `make eval` refused it. Run evals in your own terminal, or prefix the `!` command with
+      `EVAL_AGENT_BUDGET_USD=<n>`.
+- [ ] Then: PR, merge, archive the openspec change.
+
+**What it clears in Step 26 (corrected; legend: E eval, E½ eval clears the quality half, R replay
+tier, R½ replay covers part, L stays live):**
+
+| Step 26 check | Cleared by |
+|---|---|
+| A Step 8 #4 epic Refinement → dispatch → gate; ad-hoc DoR 2.7 | R½, L |
+| A Step 9 #4 titles survive TicketGen into Linear | L (R½ with a tracker stub for the body half) |
+| A Step 11 #3 / 12 #0 Crosscheck writes test-data ticket + edges | **R** |
+| A Step 12 #5 Parameters bounds | L |
+| A Step 12 #6 Writes/Reads produced and checked | R½ (checker) + L (producer) |
+| A Step 12 #7 Preconditions vs pinned repo; FP stop-ship | L |
+| A Step 18 #2 `INCOHERENT_CHANGE` judgement | **E** (needs its own recall set: 370 stored scans have 0 hits, so precision cannot be judged live) |
+| A Step 21 E1 M5a/M5b numbers | L |
+| A Step 15 #4 group 14 | L |
+| B `approve.sh` / `reject.sh` from a real terminal | L |
+| B `TICKET_ROUTER_PLAN_REVIEW=true` | E½ (reviewer quality) + L (fleetd wiring) |
+| B ADR gate inline | L |
+| B `VERIFY_AC_TAGS` | L |
+| B #765 merge-observed sweep | **R** |
+| B Step 25 one comment + one Slack per hold | R½ (needs a Slack URL seam) + L |
+| B Step 22 recorder board read + stitch tuning | L |
+| B Step 2 8.6 `META|version` vs `runs.jsonl` | **R** |
+| B Step 14 #3 debugger block | L |
+| B Step 24 #1 `META|pre-fix-fails` | L |
+| B Step 20 B 3.2 QA persona compare | L |
+| B Step 15 #6 router-step-shell diff + `cost_usd` | R½ (diff), L (`cost_usd`) |
+| B Step 15 #4 progressive-disclosure ride-along | L |
+| B `/ticket-cancel` + Linear preflight | L |
+| C Step 9 #3 `/ticket-create` unprompted; `save_issue` denied | E½, or the 2-minute manual check |
+
+Count: eval 1 full + 2 halves; replay 3 full + 4 partial; live only about 14; runs removed 0.
+
+**Later changes (operator to sequence; each its own openspec change):**
+- [ ] Eval groups for the other reviewers, one or two agents per change: goldfish (needs a scrubbed
+      proposal corpus), panel, draft-revise, initiative review A/B, plan review. Each leaves
+      `scripts/eval-unowned.tsv` when it lands.
+- [ ] `INCOHERENT_CHANGE` recall set (Step 18 #2).
+- [ ] Replay tier R: Step 26 A Step 11 #3, B #765, B Step 2 8.6; part of Step 25 after a Slack URL seam.
+- [ ] Relabel DoR fixtures 01 and 22 (the spike raised `TEST_DATA_GAP` on both 3 of 3 though the
+      answer key says absent; the findings look right).
+- [ ] From the first proposal, still unplaced: a "Proposed eval" field in the agent-handoff issue
+      template; a challenger agent that tries to disprove a model finding before it blocks.
+
+**Not adopting:** Langfuse experiments as the eval backbone (plugin eval already gives the sandbox,
+repeats and a JSON result; revisit only as a score store); recorded-reply cassettes (stale on every
+prompt edit); Inspect / Harbor / promptfoo (a second harness, no gain here); real-model evals in CI
+or in a hook; LLM judges where the production parser can decide; `ticket-critique --no-post` as an
+eval target (not tracker-free until it takes a body file); the seeded-defect operators of
+`scripts/planner-halt-recall.sh` (they mutate files no reviewer reads); a git pre-push hook; review
+loops held only in prose; a PreToolUse Write hook as human sign-off.
 
 ## Ordering rationale
 
@@ -2874,7 +2942,9 @@ file conflict.
 ### Repo conventions that apply to every step
 
 - Bump the plugin version on each branch (marketplace update detection).
-- `make lint && make fmt-check && make test` before opening any PR.
+- `make lint && make fmt-check && make test` before opening any PR. `make test` includes
+  `make check-evals`: after changing a reviewer agent or its eval cases, run `make eval GROUP=…`
+  yourself and commit the stamp (Step 27; root `CLAUDE.md` § Reviewer evals).
 - `shfmt -i 2` — run `make fmt`, not bare `shfmt`.
 - Never pipe `make test` into another command; redirect to a file (the spawn-helper test leaks
   orphans that hang the pipe).

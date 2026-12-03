@@ -17,6 +17,17 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.180.0 (2026-12-03) — reviewer evals: a real-model regression guard for reviewer prompts, with a committed stamp
+
+- **Why.** A reviewer agent's prompt could be edited and merged with no check that a real model still writes output its parser accepts, or still catches what it used to catch. Flag decisions on reviewer findings waited on recall and false-alarm numbers nothing produced.
+- **`make eval GROUP=<plugin>/<group>`** runs Claude Code's `claude plugin eval` on a group of cases with a real model and grades every run with the agent's production parser (`scripts/eval-run.sh`, `scripts/eval-grade.sh`). The prompt each case sends is the one the production builder renders, committed as `spawn-prompt.tmpl` and held in step by a drift test (`make eval-render`). It runs on a maintainer's machine and login only: it refuses in CI, and in an agent session unless the person set `EVAL_AGENT_BUDGET_USD`; a group cap and a daily cap apply.
+- **Stamp and gate.** A regression run that passes 3 of 3 writes `<plugin>/evals/<group>/stamp.tsv`. `make check-evals` (`scripts/check-eval-stamp.sh`, now part of `make test` and CI's `gates` job) compares the working tree with each stamp using no model, no network and no base ref, and names the command that refreshes a stale group. Every `agents/*.md` must be owned by a group or listed with a reason in `scripts/eval-unowned.tsv`.
+- **`make eval-accept GROUP= REASON=`** lets a person accept an edit of at most 5 lines, twice per group, without a run. The gate lists every accept until the next real run.
+- **Pre-PR hook.** A tracked `.claude/settings.json` registers `scripts/hooks/eval-stamp-guard.sh`, which denies opening a pull request from a Claude Code session while the gate fails. It never starts an eval and fails open.
+- **First group: the DoR semantic agent** (`ticket-auto-pipeline/evals/dor-semantic/`): 3 regression cases, a sensitivity case (a deliberately broken prompt the suite must catch), and a `TEST_DATA_GAP` recall set of 30 planted defects and 12 clean controls with a frozen holdout, reported by `scripts/eval-recall-report.sh`. Recall is measured for decisions and never gated.
+- **Not changed.** No skill, agent, library or runtime behaviour of any plugin. The plugin directory gains `evals/` (fixtures, about 340 small files).
+- See root `CLAUDE.md` § Reviewer evals.
+
 ## 0.179.0 / ticket-planner 0.90.0 (2026-12-03) — UI tickets name their design; verify and PR review compare the screen with it
 
 - **`## Design reference`** ([#858](https://github.com/willard-pro/claude-plugins/issues/858)). UI tickets carried no link to the wireframe or mockup they were built from. Criteria checked the copy, so a screen with the right text in the wrong layout passed readiness, verify and review. The `feature` and `improvement` templates now have a `## Design reference` section. It has a `**Design:**` line naming the design files (relative to the project's new optional `DESIGN_ROOT`) and a `| Region | Decision |` table, with each region `match`, `deviate: <reason>` or `defer: <what shows in its place>`. A screen with no design says `**Design:** none — <reason>`. New `lib/design-ref.sh` is the one reader.
