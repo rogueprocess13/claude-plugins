@@ -25,6 +25,7 @@ Each field maps to a specific pipeline phase:
 | **Steps to Reproduce** | `ticket-verify` — used verbatim during reproduction runs |
 | **Test Data Prerequisites** | `ticket-verify` pre-flight — gates whether the run can start |
 | **Verify Mode** (`**Verify mode:** <shape>`) | `ticket-verify` and the entry gate — an explicit `browser`, `api-only`, `diff-only`, `build-only` or `live-backend` overrides the pipeline's own guess from the ticket text (`lib/verify-mode.sh`) |
+| **Design reference** (feature, improvement with a screen) | `ticket-verify` compares each changed screen at 1280px and 390px with the design and marks every region; `ticket-pr-review` fails a `match` region verify found missing or different. The readiness check flags a UI ticket without it (`DESIGN_REF_MISSING`: advisory, blocking when the project sets `DESIGN_ROOT`). `**Design:** none — <reason>` says a screen has no design (`lib/design-ref.sh`) |
 | **Errors and Edge Cases** (feature, improvement) | `ticket-implement` — failure, check order, bad input, late responses and unauthorised viewers are stated instead of guessed; each stated behaviour needs its own criterion |
 
 ## Key Rules

@@ -77,6 +77,9 @@
 # (DOR_STRICT_VERIFY_MODE), EDGE_CASES_MISSING (DOR_STRICT_EDGE_CASES),
 # AC_UNTAGGED / AC_COUNT_HIGH / AC_POST_MERGE_STATE (DOR_STRICT_AC_SHAPE),
 # SCOPE_TC_MISMATCH (DOR_STRICT_SCOPE_FILES).
+# DESIGN_REF_MISSING (GitHub #858, design-ref.sh): a feature/improvement UI
+# ticket with a Navigation Path and no usable `## Design reference` —
+# advisory, hard when the project declares DESIGN_ROOT.
 #
 # `dor_quality_score` and `semantic_coverage_gaps` are diagnostic only — they
 # NEVER affect DOR_STATUS. See docs/dor-readiness.md.
@@ -122,6 +125,10 @@ fi
 # ticket-body-v2 codes rather than failing the whole check.
 if ! declare -f _dor_body_v2_checks >/dev/null 2>&1 && [ -f "$_DOR_SCRIPT_DIR/dor-body-v2.sh" ]; then
   source "$_DOR_SCRIPT_DIR/dor-body-v2.sh"
+fi
+# The same for the Design reference reader (GitHub #858).
+if ! declare -f design_ref_parse >/dev/null 2>&1 && [ -f "$_DOR_SCRIPT_DIR/design-ref.sh" ]; then
+  source "$_DOR_SCRIPT_DIR/design-ref.sh"
 fi
 # linear-api.sh is deliberately NOT sourced here — it sets `set -eo pipefail`
 # unconditionally at file scope (a pre-existing leak this change does not
@@ -1663,6 +1670,9 @@ check_ticket_ready() {
     _dor_body_v2_checks "$body" "$type"
   fi
 
+  # ── Design reference (GitHub #858) ───────────────────────────────────────
+  _dor_design_ref_check "$body" "$type" "$backend_only" "$nav_path_present"
+
   DOR_MISSING=$(_dor_json_array "${missing[@]}")
   DOR_ADVISORY=$(_dor_json_array "${advisory[@]}")
 
@@ -1678,6 +1688,47 @@ check_ticket_ready() {
   fi
   DOR_STATUS="not-ready"
   return 1
+}
+
+# _dor_design_ref_check <body> <type> <backend_only> <nav_path_present> —
+# DESIGN_REF_MISSING (GitHub #858). A UI ticket (feature or improvement, not
+# backend-only, with a Navigation Path) needs a `## Design reference`
+# section: design files plus a region table, or `**Design:** none — <reason>`.
+# Advisory, and hard when the project declares DESIGN_ROOT (env, else the
+# REPOS_ROOT CLAUDE.md field): only a project with design sources blocks on
+# it. An invalid section fires the same code with the problem in its detail.
+# Appends to the caller's missing/advisory arrays (bash dynamic scope).
+_dor_design_ref_check() {
+  local body="$1" type="$2" backend_only="$3" nav="$4" class="advisory" root=""
+  if ! declare -f design_ref_parse >/dev/null 2>&1; then
+    _dor_record "DESIGN_REF_MISSING" "null" "inapplicable" "design-ref.sh not available"
+    return 0
+  fi
+  case "$type" in feature | improvement) ;; *)
+    _dor_record "DESIGN_REF_MISSING" "null" "inapplicable" "type=${type:-unknown}"
+    return 0
+    ;;
+  esac
+  if [ "$backend_only" = "true" ] || [ "$nav" != "true" ]; then
+    _dor_record "DESIGN_REF_MISSING" "null" "inapplicable" "no screen (backend-only or no Navigation Path)"
+    return 0
+  fi
+  root=$(design_ref_root 2>/dev/null) || root=""
+  [ -z "$root" ] || class="hard"
+  design_ref_parse "$body"
+  case "$DESIGN_REF" in
+  present | none)
+    _dor_record "DESIGN_REF_MISSING" "false" "$class" "Design reference: $DESIGN_REF"
+    return 0
+    ;;
+  invalid) _dor_record "DESIGN_REF_MISSING" "true" "$class" "Design reference is not usable: ${DESIGN_REF_PROBLEM}" ;;
+  *) _dor_record "DESIGN_REF_MISSING" "true" "$class" "UI ticket with a Navigation Path has no ## Design reference (design files and regions, or **Design:** none — <reason>)" ;;
+  esac
+  if [ "$class" = "hard" ]; then
+    missing+=("DESIGN_REF_MISSING")
+  else
+    advisory+=("DESIGN_REF_MISSING")
+  fi
 }
 
 # _dor_reconcile_cached_needs_info <TID> <ready_json>

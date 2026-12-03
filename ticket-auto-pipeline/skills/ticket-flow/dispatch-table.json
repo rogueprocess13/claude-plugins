@@ -694,6 +694,7 @@
         "plugin:skills/ticket-verify/references/live-backend.md",
         "plugin:skills/ticket-verify/references/templates.md",
         "plugin:skills/ticket-verify/references/record.md",
+        "plugin:skills/ticket-verify/references/design-compare.md",
         "plugin:agents/ticket-verify-agent.md",
         "lib:skill-preamble-auto.md",
         "plugin:skills/adr-gate/references/gate.md",

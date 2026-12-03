@@ -390,6 +390,17 @@ if [ "${_MODE:-full}" = "validate" ]; then
     done < <(fast_path_threshold_env_check_row "$(dirname "$CLAUDE_MD")" 2>/dev/null || true)
   fi
 
+  # DESIGN_ROOT (optional, #858) — silent when unset. Set, it makes
+  # DESIGN_REF_MISSING blocking, so a folder that does not exist warns.
+  if [ -f "$SCRIPT_DIR/design-ref.sh" ]; then
+    _dr=$(source "$SCRIPT_DIR/design-ref.sh" && REPOS_ROOT="$(dirname "$CLAUDE_MD")" design_ref_root 2>/dev/null) || _dr=""
+    if [ -n "$_dr" ] && [ -d "$_dr" ]; then
+      pass "DESIGN_ROOT ($_dr) — UI tickets need a ## Design reference"
+    elif [ -n "$_dr" ]; then
+      warn "DESIGN_ROOT ($_dr)" "not a directory — design files will not be found, and DESIGN_REF_MISSING still blocks UI tickets"
+    fi
+  fi
+
   # Run readiness (#772, lib/readiness-env-check.sh): env-start.sh (with the
   # #419 VERIFY_REPO_PATH_* wiring), the Playwright MCP server and browser,
   # the GitNexus index and the prescan docs. Warnings only, never a failure.
@@ -784,6 +795,17 @@ if [ -f "$SCRIPT_DIR/fast-path-threshold.sh" ]; then
   while IFS='|' read -r _fp_name _fp_status _fp_value _fp_loc _fp_note; do
     [ -z "$_fp_name" ] || _var "$_fp_name" "$_fp_status" "$_fp_value" "$_fp_loc" "$_fp_note"
   done < <(fast_path_threshold_env_check_row "$PROJECT_DIR" 2>/dev/null || true)
+fi
+
+# ── Design sources ──────────────────────────────────────────────────────────
+# Printed only when DESIGN_ROOT is set (environment, else CLAUDE.md, #858).
+if [ -f "$SCRIPT_DIR/design-ref.sh" ]; then
+  _dr=$(source "$SCRIPT_DIR/design-ref.sh" && REPOS_ROOT="$PROJECT_DIR" design_ref_root 2>/dev/null) || _dr=""
+  if [ -n "$_dr" ] && [ -d "$_dr" ]; then
+    _var "DESIGN_ROOT" "ok" "$_dr" "env/CLAUDE.md" "UI tickets need a ## Design reference (DESIGN_REF_MISSING blocks)"
+  elif [ -n "$_dr" ]; then
+    _var "DESIGN_ROOT" "warn" "$_dr" "env/CLAUDE.md" "not a directory — design files will not be found"
+  fi
 fi
 
 # ── Recording ───────────────────────────────────────────────────────────────

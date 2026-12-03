@@ -42,6 +42,7 @@ trap 'rm -rf "$WORK"' EXIT
 export HOME="${WORK}/home"
 mkdir -p "$HOME"
 export REPOS_ROOT="${WORK}/repos"
+unset DESIGN_ROOT # the Specify prompt names it when set (GitHub #858)
 mkdir -p "$REPOS_ROOT"
 
 source "${LIB_DIR}/planner-state.sh"
@@ -758,6 +759,15 @@ if need "$name" planner_params_prompt_rules planner_ownership_prompt_rules plann
   sp=$(planner_prompt_specify "INIT-TEST" "an idea" "/repos/.ticket-auto/initiatives/INIT-TEST")
   sp="${sp//$REPOS_ROOT/<REPOS_ROOT>}"
   sp=$(_seam_revert "$sp")
+  # The Design reference bullet (GitHub #858) came after everything below:
+  # strip it so the earlier pins hold.
+  _dr_bullet=$(awk '/^- \*\*Design reference \(UI specs, GitHub #858\)\*\*/ { on = 1 } on && /^- \*\*Labels line\*\*/ { exit } on { print }' <<<"$sp")
+  if [ -n "$_dr_bullet" ]; then
+    pass "#858: Specify carries the Design reference bullet"
+    sp=$(_strip_inserted_blocks "$sp" "$_dr_bullet")
+  else
+    fail "#858: Specify carries the Design reference bullet" "bullet not found"
+  fi
   # The ticket-body-v2 rules (GitHub #773) came after everything below: strip
   # their four blocks, the two self-lint command lines and the note, and put
   # back the one bullet they reworded, so the earlier pins hold.

@@ -814,6 +814,32 @@ AGENT_PROMPT
 
 # ── Specify (merged Proposal + OpenSpec) ────────────────────────────────────
 
+# _planner_design_root — the project's DESIGN_ROOT (GitHub #858): the env
+# value, else the REPOS_ROOT CLAUDE.md field in claude-md-field.sh's grammar
+# (`KEY = v`, `KEY: v`, key and value optionally backticked). Empty when
+# unset. Read at prompt-generation time, like REPOS_ROOT, so the Specify
+# agent knows whether DESIGN_REF_MISSING blocks this project.
+_planner_design_root() {
+  local v="${DESIGN_ROOT:-}"
+  if [ -z "$v" ] && [ -n "${REPOS_ROOT:-}" ] && [ -f "$REPOS_ROOT/CLAUDE.md" ]; then
+    v=$(grep -oP '^`?DESIGN_ROOT`?\s*[=:]\s*`?\K[^`]+' "$REPOS_ROOT/CLAUDE.md" 2>/dev/null |
+      head -1 | sed 's/[[:space:]]*$//' || true)
+  fi
+  printf '%s' "$v"
+}
+
+# _planner_design_prompt_rules — the Specify rule for `## Design reference`
+# and layout criteria on UI specs (GitHub #858).
+_planner_design_prompt_rules() {
+  local root
+  root=$(_planner_design_root)
+  if [ -n "$root" ]; then
+    printf '%s\n' "This project declares design sources (\`DESIGN_ROOT\` = \`${root}\`). A feature or improvement spec with a \`## Navigation Path\` **must** carry \`## Design reference\`: Refinement's readiness check blocks it otherwise (\`DESIGN_REF_MISSING\`, hard). Look under that folder for the screen's design file."
+  else
+    printf '%s\n' "This project declares no \`DESIGN_ROOT\`. Still write \`## Design reference\` when the idea, intent or discovery names a design (wireframe, mockup, prototype) for a screen; otherwise leave it out (Refinement only warns, \`DESIGN_REF_MISSING\`)."
+  fi
+}
+
 planner_prompt_specify() {
   local initiative_id="$1" idea="$2" state_dir="$3"
 
@@ -1044,6 +1070,18 @@ must already be in the Description, in its final wording:
   feature / improvement: \`## Navigation Path\` (click-by-click, never a URL);
   bug: \`## Steps to Reproduce\` (numbered). Mirror ticket-auto-pipeline's
   \`templates/{type}.md\` for wording and table shape.
+- **Design reference (UI specs, GitHub #858)** — a feature or improvement spec
+  with a \`## Navigation Path\` names the design it is built from:
+  \`## Design reference\`, a \`**Design:**\` line with the design file path(s)
+  (backticked, relative to \`DESIGN_ROOT\`), and a \`| Region | Decision |\` table,
+  one row per region of the screen, each \`match\`, \`deviate: <reason>\` or
+  \`defer: <what shows in its place>\`. A region the scope cuts is never just
+  dropped: it is \`defer\` with what shows instead. A screen with no design says
+  \`**Design:** none — <reason>\`. Give each such screen 1-3 **layout criteria**
+  among the acceptance criteria, checkable by element order or position at a
+  stated width (1280px desktop, 390px phone): "At 1280px the stock panel is left
+  of the scan section", "At 390px Cancel and Continue stay fixed to the bottom".
+  Never a pixel, colour or font comparison. $(_planner_design_prompt_rules)
 - **Labels line** — carries the ticket type as a bare token (\`feature\`, \`bug\`,
   \`improvement\`, \`chore\` or \`security\`); TicketGen reads the type from there.
 - **Humanize the prose before handoff** — run the Description's free text through the

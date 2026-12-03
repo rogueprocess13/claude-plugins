@@ -38,7 +38,7 @@ Read the template for the type: `~/.claude/skills/ticket-create/templates/<type>
    - every other type: one **why** heading — `## Background / Motivation`, `## Motivation`, `## Problem`, `## Why`, `## Context` or `## Impact` — and one **outcome** heading — `## Proposed Behaviour`, `## Proposed Changes`, `## Desired Outcome`, `## Goal` or `## Desired Behaviour`.
    - each template already carries its own pair, so keep it: feature `## Background / Motivation` + `## Proposed Behaviour`; improvement `## Motivation` + `## Desired Behaviour`; chore `## Background / Motivation` + `## Proposed Changes`; security `## Impact` + `## Proposed Changes`.
 4. `## Technical Context` — files, symbols, routes, the approach. Implementation detail lives here and nowhere above.
-5. The template's remaining sections: `## Acceptance Criteria` (`- [ ]` items, observable and testable), `## Scope` table, `## Test User` and `## Navigation Path` (UI work only), `## Steps to Reproduce` and `## Test Data Prerequisites` (bugs), `## Related Tickets`.
+5. The template's remaining sections: `## Acceptance Criteria` (`- [ ]` items, observable and testable), `## Scope` table, `## Test User`, `## Navigation Path` and `## Design reference` (UI work only; `**Design:** none — <reason>` when no design exists), `## Steps to Reproduce` and `## Test Data Prerequisites` (bugs), `## Related Tickets`.
 
 **Title rules**
 - Business: `<Actor> can <capability>` or a short outcome statement, at most ~80 characters, readable without repository knowledge. No file paths, routes, code symbols, phase codes or process terms.

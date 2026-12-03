@@ -78,6 +78,7 @@ or neither.
 | `VERIFICATION_REQUIRED_NOT_SELF_VERIFYING` | No Verification Plan and no AC line carries a concrete expected value/result | `DOR_STRICT_VERIFICATION` |
 | `VERIFY_MODE_INVALID` | ticket-body-v2 body only (see below). No `## Verify Mode` section, or its first line is not `**Verify mode:** <shape>` with one of the five shapes | `DOR_STRICT_VERIFY_MODE` |
 | `EDGE_CASES_MISSING` | ticket-body-v2 body only. A feature or improvement, or a ticket whose verify mode is `api-only` or `live-backend`, has no non-empty `## Errors and Edge Cases` section | `DOR_STRICT_EDGE_CASES` |
+| `DESIGN_REF_MISSING` | A feature or improvement with a screen (a Navigation Path, not backend-only) has no usable `## Design reference` — see below. **Hard when the project declares `DESIGN_ROOT`.** | none: `DESIGN_ROOT` decides |
 | `AC_UNTAGGED` | ticket-body-v2 body only. At least one acceptance criterion does not start with `[unit]` or `[live]` | `DOR_STRICT_AC_SHAPE` |
 | `AC_COUNT_HIGH` | ticket-body-v2 body only. More than 20 acceptance criteria | `DOR_STRICT_AC_SHAPE` |
 | `AC_POST_MERGE_STATE` | ticket-body-v2 body only. A criterion refers to a state after merge or to a base branch | `DOR_STRICT_AC_SHAPE` |
@@ -131,6 +132,42 @@ before a code is made hard by default. A hard code can be waived per ticket with
 `AC_UNTAGGED`, `AC_COUNT_HIGH`, `AC_POST_MERGE_STATE` and `SCOPE_TC_MISMATCH` are pattern matches
 over prose. The security and identity decisions of #773 live in proposal.md and the epic, not in
 a ticket body, so this check has no code for them.
+
+### `DESIGN_REF_MISSING` (GitHub #858)
+
+A UI ticket built from a design names it, so verify and PR review can compare the screen with it
+(`lib/design-ref.sh`, templates `feature.md`/`improvement.md`):
+
+```markdown
+## Design reference
+
+**Design:** `screens/checkout.png`
+
+| Region | Decision |
+|---|---|
+| Stock panel, left of the scan section | match |
+| Promo banner | defer: a plain text notice shows in its place |
+```
+
+Paths are relative to `DESIGN_ROOT`. Each region is `match`, `deviate: <reason>` or
+`defer: <what shows in its place>`. A screen with no design says `**Design:** none — <reason>`,
+which also satisfies the check.
+
+The code applies to a `feature` or `improvement` with a Navigation Path and a Scope that is not
+backend-only; on anything else it is `inapplicable`. It fires on a missing section and on an
+unusable one: no `**Design:**` line, no region rows, a decision that is not one of the three, a
+`deviate`/`defer` without its reason, a `none` without a reason, or template `{...}` placeholders
+left in. The detail names the problem.
+
+It is advisory unless the project declares design sources: `DESIGN_ROOT` in the environment, else
+as a field in `$REPOS_ROOT/CLAUDE.md` (a relative value is under `REPOS_ROOT`). Then it is hard.
+A project with no `DESIGN_ROOT` sees no new blocking code. The verdict is cached by body hash, so
+a ticket checked before `DESIGN_ROOT` was set keeps its old class until its body changes.
+
+ticket-verify (browser mode) then screenshots each changed screen at 1280px and 390px into
+`artifacts/design-compare/`, copies the design files beside them and marks each region `present`,
+`missing`, `deviate` or `defer` (`design-ref.sh mark`). A `match` region marked `missing` or
+`deviate` fails verify, and ticket-pr-review adds a ❌ row for it (`design-ref.sh review`).
 
 ### `TEST_DATA_MISSING` / `TEST_DATA_UNSEEDED` on a contract body (planner-test-data-derivation)
 
