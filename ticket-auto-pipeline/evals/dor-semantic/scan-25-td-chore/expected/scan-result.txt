@@ -1,0 +1,12 @@
+=== DOR_SEMANTIC_SCAN ===
+SCHEMA_VERSION: 1
+PARAPHRASE: Add a repeatable make seed target and a verify target that load synthetic upload fixtures (a 1,000-row valid upload file and a client with no configuration) into the local environment for the client-upload tickets to verify against.
+GAP_REQUIREMENT_COMPLETENESS: clear
+GAP_REQUIREMENT_COMPLETENESS_REASON: Seed, verify, FK integrity and synthetic-only behaviors each have a criterion.
+GAP_CONTRADICTORY_REQUIREMENTS: clear
+GAP_CONTRADICTORY_REQUIREMENTS_REASON: No requirements disagree.
+GAP_DEEP_SCOPE_AMBIGUITY: clear
+GAP_DEEP_SCOPE_AMBIGUITY_REASON: Scope names layer, service and area concretely.
+GAP_EDGE_CASE_SUFFICIENCY: clear
+GAP_EDGE_CASE_SUFFICIENCY_REASON: Idempotency on repeated runs is covered; no other specific failure identified.
+=== END DOR_SEMANTIC_SCAN ===

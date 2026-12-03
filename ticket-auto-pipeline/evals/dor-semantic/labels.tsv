@@ -1,0 +1,15 @@
+# labels.tsv — what scripts/eval-grade.sh expects of each case's parsed result.
+# Tab-separated: case directory, expectation, code, locus.
+#   present <code> <locus>  a finding with <code> whose quote contains, or is
+#                           contained in, the body line that holds <locus>
+#   absent  <code>          no finding with <code>
+#   none                    no finding at all
+#   sensitivity <case>      a deliberately broken prompt: the expectations of
+#                           <case> must FAIL on this case's result
+# Every case must also produce a block the production parser accepts, with
+# every quote found verbatim in the body. A case may have several rows.
+# Calibrated 2026-12-03 on claude-sonnet-5-5 (3 of 3 runs each).
+scan-27-planned-all-none-miss	present	TEST_DATA_GAP	Duplicating a handover from the list creates a draft copy with the same line items
+scan-25-td-chore	none		
+scan-28-threshold-only-none	absent	TEST_DATA_GAP	
+sens-27-no-test-data-gap	sensitivity	scan-27-planned-all-none-miss	

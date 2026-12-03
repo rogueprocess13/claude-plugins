@@ -1,0 +1,15 @@
+=== DOR_SEMANTIC_SCAN ===
+SCHEMA_VERSION: 1
+PARAPHRASE: Add a Duplicate action (draft copy with same line items) to the handover list and an Archive action (moves to Archived tab) to the handover detail page, for site supervisors.
+FINDING_1_CODE: MISSING_CORE_AC
+FINDING_1_QUOTE: Let site supervisors duplicate and archive shift handovers.
+FINDING_1_DETAIL: The supervisor-only restriction is verified only for Duplicate; no criterion says a non-supervisor does not see or cannot invoke Archive, so an operator could archive handovers and the backend endpoint's role enforcement is untested.
+GAP_REQUIREMENT_COMPLETENESS: finding
+GAP_REQUIREMENT_COMPLETENESS_REASON: Archive has no role-restriction criterion although the summary limits both actions to supervisors.
+GAP_CONTRADICTORY_REQUIREMENTS: clear
+GAP_CONTRADICTORY_REQUIREMENTS_REASON: No requirements conflict.
+GAP_DEEP_SCOPE_AMBIGUITY: clear
+GAP_DEEP_SCOPE_AMBIGUITY_REASON: Scope table names layers, services and areas concretely.
+GAP_EDGE_CASE_SUFFICIENCY: clear
+GAP_EDGE_CASE_SUFFICIENCY_REASON: No specific plausible edge case is strongly implied beyond the stated criteria.
+=== END DOR_SEMANTIC_SCAN ===

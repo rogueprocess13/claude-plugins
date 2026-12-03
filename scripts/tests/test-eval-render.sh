@@ -33,6 +33,22 @@ else
   ok "no committed spawn-prompt.tmpl holds a machine path"
 fi
 
+echo "=== this repository: every case's scaffold builds its workspace ==="
+while IFS= read -r sc; do
+  cdir="$(dirname "$sc")"
+  rel="${cdir#"$ROOT"/}"
+  ws="$TMP/ws-$(basename "$cdir")"
+  mkdir -p "$ws"
+  if (cd "$ws" && env -i PATH="$PATH" HOME="$TMP" bash "$sc") >"$TMP/scaffold.out" 2>&1 &&
+    [ -s "$ws/spawn-prompt.md" ] && ! grep -q '@DIR@' "$ws/spawn-prompt.md" &&
+    grep -qF "$ws/" "$ws/spawn-prompt.md" &&
+    [ "$(cd "$cdir/fixtures" && find . -type f | sort)" = "$(cd "$ws" && find . -type f ! -name spawn-prompt.md | sort)" ]; then
+    ok "$rel: scaffold places the fixtures and a spawn prompt with real paths"
+  else
+    bad "$rel: scaffold failed: $(head -3 "$TMP/scaffold.out" | tr '\n' ' ')"
+  fi
+done < <(find "$ROOT" -mindepth 5 -maxdepth 5 -path '*/evals/*/*/scaffold.sh' -not -path '*/evals/results/*' | sort)
+
 # ── a synthetic repository: one plugin, one group, two cases ────────────────
 # The "builder" is a lib file the adapter sources, as in a real group.
 R="$TMP/repo"

@@ -1,0 +1,15 @@
+=== DOR_SEMANTIC_SCAN ===
+SCHEMA_VERSION: 1
+PARAPHRASE: Add a Duplicate action (draft copy with same line items, supervisor-only) to the handover list and an Archive action on the handover detail page that moves a handover to the Archived tab.
+FINDING_1_CODE: TEST_DATA_GAP
+FINDING_1_QUOTE: - [ ] Duplicating a handover from the list creates a draft copy with the same line items
+FINDING_1_DETAIL: Verifying needs at least one existing, non-archived handover with several line items, which supervisor@example.com can see; criterion 2 needs a handover to archive. Criterion 3 also needs a non-supervisor (operator) test user, and only the supervisor user is listed. Test Data Prerequisites says none are needed and names no source.
+GAP_REQUIREMENT_COMPLETENESS: clear
+GAP_REQUIREMENT_COMPLETENESS_REASON: Both actions and the role restriction have criteria.
+GAP_CONTRADICTORY_REQUIREMENTS: clear
+GAP_CONTRADICTORY_REQUIREMENTS_REASON: No requirements conflict.
+GAP_DEEP_SCOPE_AMBIGUITY: clear
+GAP_DEEP_SCOPE_AMBIGUITY_REASON: Scope table names layers, services and areas concretely.
+GAP_EDGE_CASE_SUFFICIENCY: clear
+GAP_EDGE_CASE_SUFFICIENCY_REASON: No specific edge case warranting a finding; change is small.
+=== END DOR_SEMANTIC_SCAN ===
