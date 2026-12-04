@@ -141,6 +141,23 @@ Scans pipeline logs for `META|planner-feedback`, groups by initiative, computes 
 
 The last four aren't failures — they're **work waiting to happen**. That's how the controller notices it should dispatch or unblock something.
 
+### Epic walkthrough message
+
+The epic scan also tells you when an epic can be watched as one video. The first time a scan finds every ticket of an epic Done, and at least one of them has recordings (it ran with `--record`), fleet sends one Slack message with the command:
+
+```
+bash ~/.claude/skills/lib/record-stitch.sh video --epic <EPIC>
+```
+
+Fleet renders nothing. A person runs the command from the tickets root, and the recording rules (`RECORD_ALLOWED`) apply then. The video shows each ticket as it was verified on its own branch, not the integrated epic. Turn the message off with `FLEET_EPIC_WALKTHROUGH_NOTIFY=false`.
+
+What to know:
+
+- "Done" is the pipeline's own record (its log and the merge record), not the tracker column.
+- The message is sent at most once per epic. A mark file in the state dir, `<EPIC>-walkthrough-notify.json`, is written before the post. The dashboard, `fleet-monitor.sh` or fleetd may be the sender, whichever scans first.
+- The message is a hint and can be missed. It is lost when Slack fails after the mark is written. A wiped state dir lets it be sent again. There is no message for an epic that is already at stage Done when fleet first sees it, for a ticket added to the epic after the message, or for an epic with a cancelled ticket.
+- The command works without the message.
+
 ### Escalation
 
 ```
@@ -282,6 +299,7 @@ All settings live in `lib/fleet-config.sh` using `${VAR:-default}` — override 
 | `FLEET_QUEUE_LOCK_TIMEOUT` | 5 | Seconds to wait for queue `flock` |
 | `FLEET_EPIC_BRANCH_SYNC` | — | Epic branch sync behaviour |
 | `FLEET_EPIC_AUTO_PR` | — | Auto-open epic integration PRs |
+| `FLEET_EPIC_WALKTHROUGH_NOTIFY` | true | One Slack message per epic when every ticket is Done and at least one has recordings; it names the `record-stitch.sh video --epic` command. `false` sends nothing and marks nothing. See [Epic walkthrough message](#epic-walkthrough-message) |
 | `EPIC_BRANCH_PUSH_VERIFY` | false | `true` runs the repo's pre-push hook when creating an epic branch. Default skips it: the pushed ref is identical to `origin/<base>` (zero new commits), so the hook has nothing to check and would run its preflight against whatever the shared clone has checked out. Commit pushes by implement agents are always verified. |
 | `FLEET_AUTO_DISPATCH` | false | `true` = global sweep of dispatch-eligible epics (manifest `dispatch=true`) on each cycle; `false` = idle until explicit dispatch (skill or `POST /dispatch`) |
 | `FLEETD_SPAWN_ENABLED` | unset | `1` enables fleetd worker spawning |

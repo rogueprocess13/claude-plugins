@@ -971,12 +971,224 @@ EOF
   [ -s "$WORK/argv.log" ] && ! grep -q 'coder-' "$WORK/argv.log"
 }
 
+# ── video --epic (openspec change epic-walkthrough) ──────────────────────────
+
+# _epic <root> <EPIC> <children json> — the epic's local manifest.
+_epic() {
+  local d="$1/.ticket-auto/initiatives/$2/epic"
+  mkdir -p "$d"
+  jq -nc --arg id "$2" --argjson c "$3" '{id: $id, stage: "Ready", children: $c}' >"$d/manifest.json"
+}
+
+# _colour_ticket <root> <TID> <colour> <ts> [env] — a ticket with one real
+# app frame of that colour (needs ffmpeg).
+_colour_ticket() {
+  local rec
+  rec=$(_ticket "$1" "$2" "Total shows 120.00")
+  _png "$rec/verify-a1-001.png" 1280x800 "$3" || return 1
+  _entry "$rec" "$4" app 1 verify-a1-001.png "${5:-local}" ok
+}
+
+# _centre <mp4> <t> — the dominant channel (red|green|blue|dark) of the centre
+# pixel at t seconds.
+_centre() {
+  local r g b
+  read -r r g b < <(ffmpeg -nostdin -loglevel error -i "$1" \
+    -vf "select='gte(t,$2)',crop=2:2:639:399" -frames:v 1 -f rawvideo -pix_fmt rgb24 - |
+    od -An -tu1 -N3 | tr -s ' ')
+  if [ "${r:-0}" -gt 150 ] && [ "${g:-0}" -lt 90 ] && [ "${b:-0}" -lt 90 ]; then
+    echo red
+  elif [ "${g:-0}" -gt 90 ] && [ "${r:-0}" -lt 90 ] && [ "${b:-0}" -lt 90 ]; then
+    echo green
+  elif [ "${b:-0}" -gt 150 ] && [ "${r:-0}" -lt 90 ] && [ "${g:-0}" -lt 90 ]; then
+    echo blue
+  else
+    echo dark
+  fi
+}
+
+# _epic_video <root> <cwd> <stderr file> <args...> — `video` from <cwd>.
+_epic_video() {
+  local root="$1" cwd="$2" err="$3"
+  shift 3
+  mkdir -p "$cwd"
+  (cd "$cwd" && REPOS_ROOT="$root" RECORD_ALLOWED="${ALLOWED-local}" bash "$STITCH" video "$@" 2>"$err")
+}
+
+test_epic_three_children_time_order_and_default_name() {
+  "$HAVE_FFMPEG" || return 1
+  local root out cwd="$WORK/epic1-cwd" f
+  root=$(_root epic1)
+  # Manifest order (sorted text) is EPC-11, EPC-12, EPC-13; first-frame time
+  # order is EPC-13 (blue), EPC-11 (red), EPC-12 (green).
+  _colour_ticket "$root" EPC-11 red "2026-01-01T00:02:00.000Z" || return 1
+  _colour_ticket "$root" EPC-12 green "2026-01-01T00:03:00.000Z" || return 1
+  _colour_ticket "$root" EPC-13 blue "2026-01-01T00:01:00.000Z" || return 1
+  _epic "$root" EPC-10 '["EPC-11","EPC-12","EPC-13"]'
+  out=$(_epic_video "$root" "$cwd" "$WORK/epic1.err" --no-overlay --epic EPC-10) || return 1
+  f="$cwd/recording-EPC-10-epic.mp4"
+  [ "$out" = "./recording-EPC-10-epic.mp4" ] && [ -s "$f" ] || return 1
+  # 3 × (title 2 + app 1.5)
+  _dur_ok "$(_probe "$f")" 10.5 || return 1
+  [ "$(_centre "$f" 2.7),$(_centre "$f" 6.2),$(_centre "$f" 9.7)" = "blue,red,green" ] || {
+    echo "  order: $(_centre "$f" 2.7),$(_centre "$f" 6.2),$(_centre "$f" 9.7)" >&2
+    return 1
+  }
+  # --order given with --epic is the manifest's sorted order.
+  out=$(_epic_video "$root" "$cwd" "$WORK/epic1.err" --no-overlay --order given --epic EPC-10) || return 1
+  [ "$(_centre "$f" 2.7),$(_centre "$f" 6.2),$(_centre "$f" 9.7)" = "red,green,blue" ]
+}
+
+test_epic_explicit_out() {
+  "$HAVE_FFMPEG" || return 1
+  local root out cwd="$WORK/epic2-cwd"
+  root=$(_root epic2)
+  _colour_ticket "$root" EPC-11 red "2026-01-01T00:02:00.000Z" || return 1
+  _epic "$root" EPC-10 '["EPC-11"]'
+  out=$(_epic_video "$root" "$cwd" "$WORK/epic2.err" --epic EPC-10 --out demo.mp4) || return 1
+  [ "$out" = "demo.mp4" ] && [ -s "$cwd/demo.mp4" ] &&
+    [ ! -e "$cwd/recording-EPC-10-epic.mp4" ]
+}
+
+test_epic_child_without_recordings_left_out() {
+  "$HAVE_FFMPEG" || return 1
+  local root out cwd="$WORK/epic3-cwd" f
+  root=$(_root epic3)
+  _colour_ticket "$root" EPC-11 red "2026-01-01T00:02:00.000Z" || return 1
+  _ticket "$root" EPC-12 "No recordings" >/dev/null
+  _colour_ticket "$root" EPC-13 blue "2026-01-01T00:01:00.000Z" || return 1
+  _epic "$root" EPC-10 '["EPC-11","EPC-12","EPC-13"]'
+  out=$(_epic_video "$root" "$cwd" "$WORK/epic3.err" --no-overlay --epic EPC-10) || return 1
+  f="$cwd/recording-EPC-10-epic.mp4"
+  _dur_ok "$(_probe "$f")" 7 &&
+    [ "$(_centre "$f" 2.7),$(_centre "$f" 6.2)" = "blue,red" ] &&
+    grep -q 'EPC-12: no recordable frames; left out' "$WORK/epic3.err"
+}
+
+test_epic_bad_child_id_skipped() {
+  "$HAVE_FFMPEG" || return 1
+  local root out cwd="$WORK/epic4-cwd" rc=0
+  root=$(_root epic4)
+  _colour_ticket "$root" EPC-11 red "2026-01-01T00:02:00.000Z" || return 1
+  _colour_ticket "$root" EPC-13 blue "2026-01-01T00:01:00.000Z" || return 1
+  _epic "$root" EPC-10 '["../EPC-12","EPC-11","EPC-13"]'
+  out=$(_epic_video "$root" "$cwd" "$WORK/epic4.err" --no-overlay --epic EPC-10) || rc=$?
+  [ "$rc" -eq 0 ] && [ "$out" = "./recording-EPC-10-epic.mp4" ] &&
+    _dur_ok "$(_probe "$cwd/recording-EPC-10-epic.mp4")" 7 &&
+    grep -qF "child '../EPC-12' is not a ticket id; skipped" "$WORK/epic4.err"
+}
+
+test_epic_env_rule_unchanged() {
+  "$HAVE_FFMPEG" || return 1
+  local root out cwd="$WORK/epic5-cwd" f
+  root=$(_root epic5)
+  # EPC-11 was captured on uat, which RECORD_ALLOWED=local does not allow.
+  _colour_ticket "$root" EPC-11 red "2026-01-01T00:01:00.000Z" uat || return 1
+  _colour_ticket "$root" EPC-12 green "2026-01-01T00:02:00.000Z" local || return 1
+  _epic "$root" EPC-10 '["EPC-11","EPC-12"]'
+  out=$(_epic_video "$root" "$cwd" "$WORK/epic5.err" --no-overlay --epic EPC-10) || return 1
+  f="$cwd/recording-EPC-10-epic.mp4"
+  _dur_ok "$(_probe "$f")" 3.5 && [ "$(_centre "$f" 2.7)" = "green" ] &&
+    grep -q 'EPC-11: no recordable frames; left out' "$WORK/epic5.err"
+}
+
+test_epic_with_ticket_is_usage() {
+  local root out cwd="$WORK/epic6-cwd" rc=0
+  root=$(_root epic6)
+  _epic "$root" EPC-10 '["EPC-11"]'
+  out=$(_epic_video "$root" "$cwd" "$WORK/epic6.err" --epic EPC-10 EPC-11) || rc=$?
+  [ "$rc" -eq 2 ] && [ -z "$out" ] && grep -q '^Usage:' "$WORK/epic6.err" || return 1
+  rc=0
+  out=$(_epic_video "$root" "$cwd" "$WORK/epic6.err" EPC-11 --epic EPC-10) || rc=$?
+  [ "$rc" -eq 2 ] && [ -z "$out" ] || return 1
+  # --epic with no value, and --epic twice.
+  rc=0
+  out=$(_epic_video "$root" "$cwd" "$WORK/epic6.err" --epic) || rc=$?
+  [ "$rc" -eq 2 ] && [ -z "$out" ] && grep -q '^Usage:' "$WORK/epic6.err" || return 1
+  rc=0
+  out=$(_epic_video "$root" "$cwd" "$WORK/epic6.err" --epic EPC-10 --epic EPC-10) || rc=$?
+  [ "$rc" -eq 2 ] && [ -z "$out" ] && [ -z "$(find "$cwd" -mindepth 1)" ]
+}
+
+test_epic_unknown_or_malformed_names_path() {
+  local root out cwd="$WORK/epic7-cwd" rc=0
+  root=$(_root epic7)
+  out=$(_epic_video "$root" "$cwd" "$WORK/epic7.err" --epic EPC-10) || rc=$?
+  [ "$rc" -eq 2 ] && [ -z "$out" ] &&
+    grep -qF "$root/.ticket-auto/initiatives/EPC-10/epic/manifest.json" "$WORK/epic7.err" || return 1
+  # An id that is not well formed never becomes a path.
+  rc=0
+  out=$(_epic_video "$root" "$cwd" "$WORK/epic7.err" --epic '../EPC-10') || rc=$?
+  [ "$rc" -eq 2 ] && [ -z "$out" ] &&
+    grep -qF "$root/.ticket-auto/initiatives/<EPIC>/epic/manifest.json" "$WORK/epic7.err" || return 1
+  # A manifest that does not parse.
+  mkdir -p "$root/.ticket-auto/initiatives/EPC-20/epic"
+  echo '{not json' >"$root/.ticket-auto/initiatives/EPC-20/epic/manifest.json"
+  rc=0
+  out=$(_epic_video "$root" "$cwd" "$WORK/epic7.err" --epic EPC-20) || rc=$?
+  [ "$rc" -eq 2 ] && [ -z "$out" ] &&
+    grep -qF "$root/.ticket-auto/initiatives/EPC-20/epic/manifest.json" "$WORK/epic7.err" || return 1
+  # No REPOS_ROOT at all.
+  rc=0
+  out=$(cd "$cwd" && bash "$STITCH" video --epic EPC-10 2>"$WORK/epic7.err") || rc=$?
+  [ "$rc" -eq 2 ] && [ -z "$out" ] && grep -q 'REPOS_ROOT is not set' "$WORK/epic7.err" &&
+    [ -z "$(find "$cwd" -mindepth 1)" ]
+}
+
+test_epic_empty_children_exits_3() {
+  local root out cwd="$WORK/epic8-cwd" rc=0 c n=20
+  root=$(_root epic8)
+  # Empty array, every child skipped, no `children` field, not an array.
+  for c in '[]' '["nope", 7, "EPC 11"]' 'null' '"EPC-11"'; do
+    n=$((n + 1))
+    if [ "$c" = "null" ]; then
+      mkdir -p "$root/.ticket-auto/initiatives/EPC-$n/epic"
+      echo '{"id":"x","stage":"Ready"}' >"$root/.ticket-auto/initiatives/EPC-$n/epic/manifest.json"
+    else
+      _epic "$root" "EPC-$n" "$c"
+    fi
+    rc=0
+    out=$(_epic_video "$root" "$cwd" "$WORK/epic8-$n.err" --epic "EPC-$n") || rc=$?
+    [ "$rc" -eq 3 ] && [ -z "$out" ] && [ -z "$(find "$cwd" -mindepth 1)" ] &&
+      grep -q 'lists no child ticket' "$WORK/epic8-$n.err" || {
+      echo "  children=$c rc=$rc out=$out" >&2
+      return 1
+    }
+  done
+  grep -qF "child 'nope' is not a ticket id; skipped" "$WORK/epic8-22.err" &&
+    grep -qF "child '7' is not a ticket id; skipped" "$WORK/epic8-22.err"
+}
+
+test_epic_no_child_has_frames_exits_3() {
+  local root out cwd="$WORK/epic9-cwd" rc=0 rec
+  root=$(_root epic9)
+  rec=$(_ticket "$root" EPC-11 "Total")
+  _entry "$rec" "2026-01-01T00:00:01.000Z" app 1 - local skipped
+  _ticket "$root" EPC-12 "Other" >/dev/null
+  _epic "$root" EPC-10 '["EPC-11","EPC-12","EPC-13"]'
+  out=$(PATH="$TRIP_BIN:$REAL_PATH" _epic_video "$root" "$cwd" "$WORK/epic9.err" --epic EPC-10) || rc=$?
+  [ "$rc" -eq 3 ] && [ -z "$out" ] && [ -z "$(find "$cwd" -mindepth 1)" ] &&
+    grep -q 'nothing to render' "$WORK/epic9.err"
+}
+
+test_epic_not_on_plan() {
+  local root rc=0 out
+  root=$(_root epic10)
+  _epic "$root" EPC-10 '["EPC-11"]'
+  out=$(_plan "$root" video --epic EPC-10 2>"$WORK/epic10.err") || rc=$?
+  [ "$rc" -eq 2 ] && [ -z "$out" ] && grep -q '^Usage:' "$WORK/epic10.err" || return 1
+  grep -q -- '--epic <EPIC>' "$WORK/epic10.err" &&
+    grep -q 'recording-<EPIC>-epic.mp4' "$WORK/epic10.err" &&
+    grep -q 'sorted order' "$WORK/epic10.err"
+}
+
 # ── the skill ─────────────────────────────────────────────────────────────────
 
 test_skill_text() {
   grep -q '^name: ticket-record-stitch$' "$SKILL_MD" &&
     grep -q 'bash ~/.claude/skills/lib/record-stitch.sh video' "$SKILL_MD" &&
     grep -q 'bash ~/.claude/skills/lib/record-stitch.sh clip' "$SKILL_MD" &&
+    grep -q -- '--epic <EPIC-ID>' "$SKILL_MD" &&
     ! grep -q 'ticket-preamble.sh' "$SKILL_MD" &&
     ! grep -q 'skill-preamble' "$SKILL_MD" &&
     ! grep -q 'CLAUDE_PLUGIN_ROOT' "$SKILL_MD"
@@ -1044,6 +1256,16 @@ for t in \
   test_anim_video_renders \
   test_anim_missing_sprite \
   test_no_anim_draws_no_sprite \
+  test_epic_three_children_time_order_and_default_name \
+  test_epic_explicit_out \
+  test_epic_child_without_recordings_left_out \
+  test_epic_bad_child_id_skipped \
+  test_epic_env_rule_unchanged \
+  test_epic_with_ticket_is_usage \
+  test_epic_unknown_or_malformed_names_path \
+  test_epic_empty_children_exits_3 \
+  test_epic_no_child_has_frames_exits_3 \
+  test_epic_not_on_plan \
   test_skill_text \
   test_skill_exit_table_matches_script; do
   _run "$t" "$t"

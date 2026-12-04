@@ -12,6 +12,7 @@ Turns the frames saved under each ticket's `artifacts/recordings/` into one MP4.
 ```
 /ticket-record-stitch <TICKET-ID>... [--out FILE] [--order given] [--anim] [--no-overlay]
 /ticket-record-stitch --clip <TICKET-ID> [--anim] [--no-overlay]
+/ticket-record-stitch --epic <EPIC-ID> [options]   # `video --epic <EPIC-ID>`: all its child tickets, ./recording-<EPIC-ID>-epic.mp4
 ```
 
 ## Execution

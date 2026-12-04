@@ -98,7 +98,8 @@ ticket-auto-pipeline/skills/ticket-pr-iterate/SKILL.md	10035	228
 # allow-growth: #858 — Step 5 adds one row per match region from design-ref.sh review (+441 bytes, 0.179.0)
 ticket-auto-pipeline/skills/ticket-pr-review/SKILL.md	19881	360
 ticket-auto-pipeline/skills/ticket-prescan/SKILL.md	17107	265
-ticket-auto-pipeline/skills/ticket-record-stitch/SKILL.md	1905	31
+# allow-growth: epic-walkthrough — one usage line for `--epic <EPIC-ID>` (+133 bytes)
+ticket-auto-pipeline/skills/ticket-record-stitch/SKILL.md	2038	32
 ticket-auto-pipeline/skills/ticket-reject/SKILL.md	980	23
 ticket-auto-pipeline/skills/ticket-reproduce/SKILL.md	14073	370
 ticket-auto-pipeline/skills/ticket-retro/SKILL.md	18240	356

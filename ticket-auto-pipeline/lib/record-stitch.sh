@@ -55,6 +55,8 @@
 #       → <ticket dir>/artifacts/recordings/<TID>-verify.mp4
 #   record-stitch.sh video [--no-overlay] [--anim] [--order time|given] [--out FILE] <TID>...
 #       → FILE, default ./recording-<TID>.mp4 (./recording-<TID>-plus<N>.mp4)
+#   record-stitch.sh video [--no-overlay] [--anim] [--order time|given] [--out FILE] --epic <EPIC>
+#       → FILE, default ./recording-<EPIC>-epic.mp4
 #
 # clip: the latest VERIFY attempt's app frames, 1.5 s each.
 # video: per ticket a 2 s title card (id and title from context.md), then
@@ -62,13 +64,22 @@
 #   order of their first frame (--order time, default) or as given
 #   (--order given). A ticket with nothing to show is left out, with a note on
 #   stderr.
+# video --epic (openspec change epic-walkthrough): the tickets are the
+#   `children` of the epic's local manifest
+#   ($REPOS_ROOT/.ticket-auto/initiatives/<EPIC>/epic/manifest.json), then
+#   everything is as for the same tickets given by hand. A child that is not a
+#   ticket id is skipped with a note on stderr. `children` is kept sorted as
+#   text, so --order given with --epic is that sorted order, not a dependency
+#   order. --epic and a <TID> together are a usage error; `plan` has no --epic.
 # clip and video print the output path on stdout.
 #
 # Exit codes:
 #   0  done (plan: also for an empty plan)
-#   2  usage, or a ticket id that is not one (nothing on stdout)
+#   2  usage, a ticket id that is not one, or (--epic) an epic id that is
+#      not one or has no readable manifest (nothing on stdout)
 #   3  nothing to render: empty plan, a plan line that is not allowed, a
-#      malformed #overlay line, or (--anim) a missing sprite PNG
+#      malformed #overlay line, (--anim) a missing sprite PNG, or (--epic) an
+#      epic with no child ticket
 #   4  ffmpeg is not installed
 #   5  ffmpeg failed or timed out (RECORD_STITCH_TIMEOUT seconds for one
 #      render, default 300)
@@ -89,6 +100,8 @@ declare -f resolve_ticket_dir >/dev/null 2>&1 ||
   source "$_RS_LIB_DIR/ticket-dir.sh"
 declare -f ticket_log_dir >/dev/null 2>&1 ||
   source "$_RS_LIB_DIR/log-dir.sh"
+declare -f get_epic_manifest_field >/dev/null 2>&1 ||
+  source "$_RS_LIB_DIR/manifest-read.sh"
 
 _RS_TID_RE='^[A-Za-z][A-Za-z0-9]*-[0-9]+$'
 _RS_FILE_RE='^(verify-a[0-9]+-[0-9]{3}|board-[0-9]+-[a-z0-9-]+)\.png$'
@@ -110,6 +123,9 @@ Usage: record-stitch.sh plan clip [--no-overlay] <TID>
        record-stitch.sh render [--anim] <plan file | -> <out.mp4>
        record-stitch.sh clip [--no-overlay] [--anim] <TID>
        record-stitch.sh video [--no-overlay] [--anim] [--order time|given] [--out FILE] <TID>...
+       record-stitch.sh video [--no-overlay] [--anim] [--order time|given] [--out FILE] --epic <EPIC>
+           every child ticket of the epic's local manifest; default output
+           ./recording-<EPIC>-epic.mp4; --order given is the manifest's sorted order
 EOF
 }
 
@@ -229,6 +245,47 @@ _rs_check_ids() {
       return 1
     fi
   done
+}
+
+# _rs_epic_children <EPIC> — prints the epic's child ticket ids, one per line,
+# from the `children` of its local manifest (manifest-read.sh). A child that is
+# not a ticket id is skipped with a note on stderr.
+# Returns 2 (epic id not one, no manifest, manifest not readable) or 3 (no
+# child ticket), each with a note on stderr and nothing on stdout.
+_rs_epic_children() {
+  local epic="$1" root path raw child kids=""
+  root=$(record_field REPOS_ROOT)
+  if ! [[ "$epic" =~ $_RS_TID_RE ]]; then
+    _rs_err "'$epic' is not an epic id; an epic's manifest is ${root:-\$REPOS_ROOT}/.ticket-auto/initiatives/<EPIC>/epic/manifest.json"
+    return 2
+  fi
+  path="${root:-\$REPOS_ROOT}/.ticket-auto/initiatives/$epic/epic/manifest.json"
+  if [ -z "$root" ]; then
+    _rs_err "REPOS_ROOT is not set; no epic manifest at $path"
+    return 2
+  fi
+  if ! REPOS_ROOT="$root" epic_manifest_exists "$epic"; then
+    _rs_err "$epic: no epic manifest at $path"
+    return 2
+  fi
+  if ! raw=$(REPOS_ROOT="$root" get_epic_manifest_field "$epic" children 2>/dev/null); then
+    _rs_err "$epic: the epic manifest at $path cannot be read"
+    return 2
+  fi
+  while IFS= read -r child; do
+    if [[ "$child" =~ $_RS_TID_RE ]]; then
+      kids+="$child"$'\n'
+    else
+      _rs_err "$epic: child '$child' is not a ticket id; skipped"
+    fi
+  done < <(jq -r 'if type == "array" then .[] else empty end
+      | (if type == "string" then . else tojson end)
+      | gsub("[\\x00-\\x1f\\x7f]"; "?") | .[0:80]' <<<"${raw:-[]}" 2>/dev/null || true)
+  if [ -z "$kids" ]; then
+    _rs_err "$epic: the epic manifest lists no child ticket; nothing to render"
+    return 3
+  fi
+  printf '%s' "$kids"
 }
 
 # _rs_fast_tps — RECORD_ANIM_FAST_TPS when it is a non-negative integer, else
@@ -754,8 +811,9 @@ record_stitch_clip() {
 }
 
 # record_stitch_video [--no-overlay] [--anim] [--order time|given] [--out FILE] <TID>...
+#                   | [--no-overlay] [--anim] [--order time|given] [--out FILE] --epic <EPIC>
 record_stitch_video() {
-  local order="time" out="" tids=() popts=() ropts=()
+  local order="time" out="" tids=() popts=() ropts=() epic="" has_epic=false kids
   while [ $# -gt 0 ]; do
     case "$1" in
     --no-overlay)
@@ -774,6 +832,15 @@ record_stitch_video() {
       if [ "$1" = "--order" ]; then order="$2"; else out="$2"; fi
       shift 2
       ;;
+    --epic)
+      if [ $# -lt 2 ] || [ -z "$2" ] || [ "$has_epic" = "true" ]; then
+        _rs_usage
+        return 2
+      fi
+      has_epic=true
+      epic="$2"
+      shift 2
+      ;;
     --*)
       _rs_usage
       return 2
@@ -784,6 +851,18 @@ record_stitch_video() {
       ;;
     esac
   done
+  if [ "$has_epic" = "true" ]; then
+    if [ "${#tids[@]}" -gt 0 ]; then
+      _rs_err "--epic takes the tickets from the epic; give no ticket id with it"
+      _rs_usage
+      return 2
+    fi
+    # An epic with no child ticket is "nothing to render" (3); it must not
+    # reach _rs_check_ids, which calls zero ids a usage error.
+    kids=$(_rs_epic_children "$epic") || return $?
+    mapfile -t tids <<<"$kids"
+    [ -n "$out" ] || out="./recording-$epic-epic.mp4"
+  fi
   _rs_check_ids "${tids[@]}" || return 2
   if [ -z "$out" ]; then
     out="./recording-${tids[0]}"
