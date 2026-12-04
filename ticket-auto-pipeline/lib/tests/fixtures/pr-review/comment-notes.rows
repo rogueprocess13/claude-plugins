@@ -1,0 +1,5 @@
+1	Login button is shown on the home page	✅
+2	Error text names the field	✅
+3	Audit row is written	✅
+4	Spinner is shown while saving	⚠️	minor
+5	Help text uses sentence case	⚠️	nit

@@ -121,6 +121,7 @@ Optional:
 | `RECORD_UAT_SYNTHETIC` | Also a `CLAUDE.md` field. Must be `true` for `uat` in `RECORD_ALLOWED` to count |
 | `RECORD_BOARD_URL` | Also a `CLAUDE.md` field. The Linear project or view URL the board recorder screenshots. See [Recording a Run](#recording-a-run---record) for the setup |
 | `FAST_PATH_CONFIDENCE_THRESHOLD` | Also a `CLAUDE.md` field. The planner confidence a planned ticket that is not pre-approved needs to take the appraise fast path. Default `0.85`; allowed `0.60` to `1.00`. See [Fast-path confidence threshold](#fast-path-confidence-threshold) |
+| `PR_REVIEW_FIX_SEVERITY` | Also a `CLAUDE.md` field. The lowest severity of PR review finding that a review round fixes: `blocker`, `major`, `minor` or `nit`. Default `major`. See [PR review: what a round fixes](#pr-review-what-a-round-fixes) |
 
 Fleet controller configuration (all optional, safe defaults):
 
@@ -528,6 +529,32 @@ FAST_PATH_CONFIDENCE_THRESHOLD = 0.75
 - **Where you see it.** Every decision writes `META|fast-path-threshold` to the pipeline log with the threshold, its source, the default, the ticket's confidence and the result; the status is `warn` when the bar is lowered or a value was ignored. `notes.md` names the threshold when it let a ticket through. `/ticket-env-check` prints a `warn` row when the value is below the default or invalid.
 
 Use it for a sandbox or a greenfield project where a missed investigation is cheap. Leave it unset where the full appraisal is the safety net.
+
+## PR review: what a round fixes
+
+PR review checks each requirement of the ticket against the diff and writes one row per requirement: `✅` addressed, `⚠️` partly addressed, `❌` missing. Since 0.183.0 each row that is not `✅` also carries a severity, set by the reviewer:
+
+- `blocker`: incorrect behaviour, data loss or a security vulnerability.
+- `major`: a real gap in the requirement.
+- `minor` and `nit`: worth noting, not worth another round.
+
+One threshold decides what happens to a row. A row at or above the threshold is a **gap**: the review does not pass, and `ticket-pr-iterate` puts the gap into the plan for the next implementation round. A row below the threshold is a **note**: it is written down and the review can still pass. The threshold is `major` by default, so `minor` and `nit` rows no longer cause a round.
+
+```
+PR_REVIEW_FIX_SEVERITY = nit
+```
+
+- **Where.** The environment first, then the tickets root `CLAUDE.md` (`$REPOS_ROOT/CLAUDE.md`). `nit` gives the behaviour before 0.183.0: every row that is not `✅` is fixed.
+- **Invalid values.** A value that is not one of the four words is ignored with a warning and `major` applies. An invalid environment value does not fall through to `CLAUDE.md`. `/ticket-env-check` prints one row for the field when it is set.
+- **Floors.** Bash raises a severity that is too low, whatever the reviewer wrote: a row with no severity or an unknown word is `major`; a `❌` row is at least `major`; a design row (`Design: '…'`) is at least `major`. Bash does not judge the reviewer's severity beyond these floors, so a partly addressed requirement marked `minor` becomes a note.
+- **Where you see it.** The PR comment has a `Severity` column, a `**Fix threshold:**` line and the mark `(note)` on each note row. The notes of the latest review of a PR are also in the ticket's `notes.md` under `## Review Notes`, one block per PR. The pipeline log has one `META|pr-review-severity` line per review, and the `run` record in `runs.jsonl` has `review_notes` and `review_rule`.
+- **Bash prints the verdict.** `pr-review-comment.sh verdict` computes pass or gaps from the rows, and the review agent copies it. The router, crash recovery and the fleet controller read the same phase result as before.
+- **No ticket is created from a note.** A note stays on the ticket it came from. A person decides whether it becomes work.
+
+Known effects:
+
+- `review_iterations` in `runs.jsonl` falls for the same code, because small findings no longer cause a round. `review_rule: 2` marks the runs made under this rule; compare like with like.
+- A passing review can have fewer requirements met than the total. The phase inspector's "review PASS + critique WARN" finding (`inspect-verifiers.sh`, observe only) may therefore appear more often.
 
 ## Pipeline Safety Gates
 

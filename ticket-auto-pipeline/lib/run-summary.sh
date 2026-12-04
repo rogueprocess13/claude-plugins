@@ -72,6 +72,18 @@ run_summary_json() {
   fix_rounds=${fix_rounds:-0}
   reconcile_cycles=${reconcile_cycles:-0}
 
+  # review_notes / review_rule — the last META|pr-review-severity line of the
+  # run (review-finding-rule; written by `pr-review-comment.sh verdict
+  # --log-file`). Evidence only. No line, or JSON that does not parse: 0 and
+  # null.
+  local review_notes review_rule _review_sev_json
+  _review_sev_json=$(grep -E '^[^|]*\|META\|pr-review-severity\|info\|' <<<"$window" 2>/dev/null |
+    tail -1 | cut -d'|' -f5- || true)
+  review_notes=$(jq -r '.notes // 0' <<<"$_review_sev_json" 2>/dev/null || true)
+  review_rule=$(jq -r '.rule // "null"' <<<"$_review_sev_json" 2>/dev/null || true)
+  [[ "$review_notes" =~ ^[0-9]{1,9}$ ]] || review_notes=0
+  [[ "$review_rule" =~ ^[0-9]{1,9}$ ]] || review_rule=null
+
   # readiness_stops — same two-part match as exit-path.sh's `readiness`
   # class (readiness-as-evidence, dor-readiness-gate-foundation §9): a
   # gate-stop code naming a DoR failure, or a plan-missing entry-gate hold
@@ -295,6 +307,8 @@ run_summary_json() {
     --argjson resumed_after_hold_ms "${resumed_after_hold_ms:-null}" \
     --argjson verify_attempts "$verify_attempts" \
     --argjson review_iterations "$review_iterations" \
+    --argjson review_notes "$review_notes" \
+    --argjson review_rule "$review_rule" \
     --argjson fix_rounds "$fix_rounds" \
     --argjson reconcile_cycles "$reconcile_cycles" \
     --argjson readiness_stops "$readiness_stops" \
@@ -329,6 +343,8 @@ run_summary_json() {
       resumed_after_hold_ms: $resumed_after_hold_ms,
       verify_attempts: $verify_attempts,
       review_iterations: $review_iterations,
+      review_notes: $review_notes,
+      review_rule: $review_rule,
       fix_rounds: $fix_rounds,
       reconcile_cycles: $reconcile_cycles,
       readiness_stops: $readiness_stops,

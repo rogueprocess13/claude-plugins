@@ -7,39 +7,89 @@
 # Usage:
 #   pr-review-comment.sh render --ticket ID --url URL --rows FILE
 #                               [--impact FILE] [--next-steps FILE]
+#   pr-review-comment.sh verdict --rows FILE [--adr-block] [--log-file F]
 #   pr-review-comment.sh parse [FILE]          (stdin without FILE)
 #
 # render inputs (tab-separated, one item per line, blank lines ignored):
-#   --rows        N<TAB>requirement<TAB>status    status: ✅ | ⚠️ | ❌
+#   --rows        N<TAB>requirement<TAB>status[<TAB>severity]
+#                 status: ✅ | ⚠️ | ❌
+#                 severity (optional, non-✅ rows): blocker | major | minor |
+#                 nit, read trimmed and lowercased
 #   --impact      flow<TAB>risk                   GitNexus detect_changes rows;
 #                                                 omit (or empty) when none
 #   --next-steps  one suggested next step per line (gaps only)
-# The verdict is derived from the rows: every row ✅ → "✅ All requirements
-# addressed", anything else → "⚠️ Gaps found". A `|` in a cell is written as
-# `\|` so the table stays well-formed. Prints the comment body on stdout.
+#
+# Gap or note (review-finding-rule). lib/pr-review-severity.sh applies the
+# severity floors and the fix threshold (PR_REVIEW_FIX_SEVERITY: environment,
+# then the field of $REPOS_ROOT/CLAUDE.md, then `major`). A non-✅ row at or
+# above the threshold is a gap; one below it is a note. render and verdict
+# read the rows through the same function, so they cannot disagree.
+#
+# render writes the table `| # | Requirement | Severity | Status |`. The
+# Severity cell is `—` for a ✅ row, the effective severity for a gap and
+# `<severity> (note)` for a note. A `**Fix threshold:** <value>` line follows
+# the table, then one fixed sentence when there is a note. Verdict line:
+#   a gap               "⚠️ Gaps found — see partial/missing rows above"
+#   no gap, n notes     "✅ No gaps to fix — <n> note(s) recorded"
+#   every row ✅        "✅ All requirements addressed"
+# A `|` in a cell is written as `\|` so the table stays well-formed. Prints
+# the comment body on stdout. render writes no log line.
+#
+# verdict prints, one KEY=value per line:
+#   VERDICT=pass|gaps          gaps when at least one row is a gap
+#   PHASE_VERDICT=PASS|WARN|BLOCK
+#                              BLOCK when a gap row is ❌, else WARN when
+#                              there is a gap, else PASS; --adr-block forces
+#                              BLOCK and leaves VERDICT to the rows
+#   MET=<✅ rows>  TOTAL=<rows>  GAPS=<gap rows>  NOTES=<note rows>
+#   THRESHOLD=<resolved fix threshold>
+# With --log-file it also appends one evidence line,
+#   META|pr-review-severity|info|{"rule":2,"threshold":…,"met":…,"total":…,
+#     "gaps":…,"notes":…,"rows":[{"n":…,"status":"partial"|"missing",
+#     "agent":…,"effective":…}]}
+# with one object per non-✅ row and no row text (`agent` is one of the four
+# words, `none` or `invalid`; `n` is the row number when it is digits, else
+# the row's position). No gate or router reads the line. A line that cannot
+# be written is a stderr warning; the verdict and the exit code stand.
 #
 # parse reads one or more comment bodies and uses the LAST
 # "## Ticket alignment review" comment (a re-reviewed PR carries several).
-# Prints, one record per line:
+# It never reads the environment or a CLAUDE.md: what the comment says is
+# what parse reports. Prints, one record per line:
 #   TICKET=<id>
 #   URL=<ticket url>
-#   VERDICT=pass|gaps
-#   ROW<TAB>N<TAB>status<TAB>requirement     status as ✅ | ⚠️ | ❌
+#   ROW<TAB>N<TAB>status<TAB>requirement<TAB>tag<TAB>severity
+#                 status as ✅ | ⚠️ | ❌; tag OK (✅) | GAP | NOTE; a row is
+#                 a NOTE only when its Severity cell ends in `(note)`;
+#                 severity is the word in the cell, else `-`
 #   IMPACT<TAB>flow<TAB>risk
 #   NEXT_STEP<TAB>text
-#   GAPS=<number of ⚠️/❌ rows>
-# parse(render(x)) recovers every field render wrote.
+#   VERDICT=pass|gaps
+#   GAPS=<number of GAP rows>
+#   NOTES=<number of NOTE rows>
+#   THRESHOLD=<the comment's fix threshold, empty when it has none>
+# A comment from before the Severity column (`| # | Requirement | Status |`)
+# parses with every ⚠️/❌ row as a GAP, severity `-`, NOTES=0 and an empty
+# THRESHOLD. parse(render(x)) recovers every field render wrote; the severity
+# that comes back is the effective one, not the word the agent wrote.
 #
 # Exit codes: 0 ok; 1 parse found no review comment or no verdict line;
-# 2 usage or bad input (render: unreadable file, bad status, no rows).
+# 2 usage or bad input (render, verdict: unreadable file, bad status, no
+# rows).
 #
 # -u (nounset) intentionally omitted: Claude Code shell snapshots inject
 # ZSH_VERSION references that trigger false-positive "unbound variable"
 # errors in this bash version when nounset is active.
 set -eo pipefail
 
+_PRC_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PR_REVIEW_ROWS_ERR_PREFIX="pr-review-comment"
+# shellcheck source=pr-review-severity.sh
+source "$_PRC_LIB_DIR/pr-review-severity.sh"
+
 _prc_usage() {
   echo "Usage: pr-review-comment.sh render --ticket ID --url URL --rows FILE [--impact FILE] [--next-steps FILE]" >&2
+  echo "       pr-review-comment.sh verdict --rows FILE [--adr-block] [--log-file F]" >&2
   echo "       pr-review-comment.sh parse [FILE]" >&2
   exit 2
 }
@@ -51,13 +101,30 @@ _prc_cell() {
   printf '%s' "${s//|/\\|}"
 }
 
-_prc_status() {
-  case "$1" in
-  ✅) printf '✅' ;;
-  ⚠️ | ⚠) printf '⚠️' ;;
-  ❌) printf '❌' ;;
-  *) return 1 ;;
-  esac
+# _prc_rows <rows-file> — resolve the fix threshold once, then classify the
+# rows (pr_review_severity_rows). Sets _PRC_ROWS (one classified line per
+# row), _PRC_MET, _PRC_TOTAL, _PRC_GAPS, _PRC_NOTES and _PRC_MISSING_GAP
+# (true when a gap row is ❌). Exits 2 on bad input.
+_prc_rows() {
+  local pos n st tag eff agent req
+  pr_review_severity_resolve
+  _PRC_ROWS=$(pr_review_severity_rows "$1" "$PR_REVIEW_FIX_THRESHOLD") || exit 2
+  _PRC_MET=0
+  _PRC_TOTAL=0
+  _PRC_GAPS=0
+  _PRC_NOTES=0
+  _PRC_MISSING_GAP=false
+  while IFS=$'\t' read -r pos n st tag eff agent req; do
+    _PRC_TOTAL=$((_PRC_TOTAL + 1))
+    case "$tag" in
+    OK) _PRC_MET=$((_PRC_MET + 1)) ;;
+    GAP)
+      _PRC_GAPS=$((_PRC_GAPS + 1))
+      if [ "$st" = "❌" ]; then _PRC_MISSING_GAP=true; fi
+      ;;
+    NOTE) _PRC_NOTES=$((_PRC_NOTES + 1)) ;;
+    esac
+  done <<<"$_PRC_ROWS"
 }
 
 prc_render() {
@@ -83,24 +150,23 @@ prc_render() {
     }
   done
 
-  local table="" n req st all_ok=true count=0
-  while IFS=$'\t' read -r n req st || [ -n "$n" ]; do
-    [ -n "${n//[[:space:]]/}" ] || continue
-    st=$(_prc_status "${st//[[:space:]]/}") || {
-      echo "pr-review-comment: row $n has status '$st' (want ✅, ⚠️ or ❌)" >&2
-      exit 2
-    }
-    [ "$st" = ✅ ] || all_ok=false
-    table+="| $(_prc_cell "$n") | $(_prc_cell "$req") | $st |"$'\n'
-    count=$((count + 1))
-  done <"$rows"
-  [ "$count" -gt 0 ] || {
-    echo "pr-review-comment: no requirement rows in $rows" >&2
-    exit 2
-  }
+  _prc_rows "$rows"
+  local table="" pos n st tag eff agent req sev
+  while IFS=$'\t' read -r pos n st tag eff agent req; do
+    case "$tag" in
+    GAP) sev="$eff" ;;
+    NOTE) sev="$eff (note)" ;;
+    *) sev="—" ;;
+    esac
+    table+="| $(_prc_cell "$n") | $(_prc_cell "$req") | $sev | $st |"$'\n'
+  done <<<"$_PRC_ROWS"
 
   printf '## Ticket alignment review — %s\n\n**Ticket:** %s\n\n' "$ticket" "$url"
-  printf '### Requirements coverage\n\n| # | Requirement | Status |\n|---|---|---|\n%s\n' "$table"
+  printf '### Requirements coverage\n\n| # | Requirement | Severity | Status |\n|---|---|---|---|\n%s\n' "$table"
+  printf '**Fix threshold:** %s\n\n' "$PR_REVIEW_FIX_THRESHOLD"
+  if [ "$_PRC_NOTES" -gt 0 ]; then
+    printf 'Rows marked `(note)` are recorded in the ticket notes and are not fixed in this ticket.\n\n'
+  fi
 
   if [ -n "$impact" ] && grep -q '[^[:space:]]' "$impact"; then
     local flow risk high=false itable=""
@@ -116,8 +182,14 @@ prc_render() {
     fi
   fi
 
-  if [ "$all_ok" = true ]; then
-    printf '**Verdict:** ✅ All requirements addressed\n'
+  if [ "$_PRC_GAPS" -eq 0 ]; then
+    if [ "$_PRC_NOTES" -eq 0 ]; then
+      printf '**Verdict:** ✅ All requirements addressed\n'
+    elif [ "$_PRC_NOTES" -eq 1 ]; then
+      printf '**Verdict:** ✅ No gaps to fix — 1 note recorded\n'
+    else
+      printf '**Verdict:** ✅ No gaps to fix — %s notes recorded\n' "$_PRC_NOTES"
+    fi
   else
     printf '**Verdict:** ⚠️ Gaps found — see partial/missing rows above\n'
     if [ -n "$steps" ] && grep -q '[^[:space:]]' "$steps"; then
@@ -133,6 +205,79 @@ prc_render() {
   fi
 }
 
+# _prc_severity_log <log-file> — append the META|pr-review-severity line for
+# the rows _prc_rows classified. Evidence only: every failure is a stderr
+# warning and return 0.
+_prc_severity_log() {
+  local log="$1" json="" pos n st tag eff agent req num status lines=""
+  if ! command -v jq >/dev/null 2>&1; then
+    echo "pr-review-comment: jq not found — META|pr-review-severity not written" >&2
+    return 0
+  fi
+  while IFS=$'\t' read -r pos n st tag eff agent req; do
+    [ "$tag" != "OK" ] || continue
+    num="$pos"
+    if [[ "$n" =~ ^[0-9]{1,9}$ ]]; then num="$n"; fi
+    status="partial"
+    if [ "$st" = "❌" ]; then status="missing"; fi
+    lines+="$num"$'\t'"$status"$'\t'"$agent"$'\t'"$eff"$'\n'
+  done <<<"$_PRC_ROWS"
+  json=$(printf '%s' "$lines" | jq -Rnc \
+    --arg threshold "$PR_REVIEW_FIX_THRESHOLD" \
+    --argjson met "$_PRC_MET" --argjson total "$_PRC_TOTAL" \
+    --argjson gaps "$_PRC_GAPS" --argjson notes "$_PRC_NOTES" \
+    '[inputs | select(length > 0) | split("\t")
+      | {n: (.[0] | tonumber), status: .[1], agent: .[2], effective: .[3]}] as $rows
+     | {rule: 2, threshold: $threshold, met: $met, total: $total,
+        gaps: $gaps, notes: $notes, rows: $rows}') || json=""
+  if [ -z "$json" ]; then
+    echo "pr-review-comment: could not build the META|pr-review-severity line — not written" >&2
+    return 0
+  fi
+  bash "$_PRC_LIB_DIR/plog.sh" --log-file "$log" META pr-review-severity info "$json" ||
+    echo "pr-review-comment: META|pr-review-severity not written to $log" >&2
+  return 0
+}
+
+prc_verdict() {
+  local rows="" adr=false log=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+    --rows)
+      [ $# -ge 2 ] || _prc_usage
+      rows="$2"
+      shift 2
+      ;;
+    --log-file)
+      [ $# -ge 2 ] || _prc_usage
+      log="$2"
+      shift 2
+      ;;
+    --adr-block)
+      adr=true
+      shift
+      ;;
+    *) _prc_usage ;;
+    esac
+  done
+  [ -n "$rows" ] || _prc_usage
+
+  _prc_rows "$rows"
+  local verdict="pass" phase="PASS"
+  if [ "$_PRC_GAPS" -gt 0 ]; then
+    verdict="gaps"
+    phase="WARN"
+  fi
+  if [ "$_PRC_MISSING_GAP" = true ] || [ "$adr" = true ]; then
+    phase="BLOCK"
+  fi
+  printf 'VERDICT=%s\nPHASE_VERDICT=%s\nMET=%s\nTOTAL=%s\nGAPS=%s\nNOTES=%s\nTHRESHOLD=%s\n' \
+    "$verdict" "$phase" "$_PRC_MET" "$_PRC_TOTAL" "$_PRC_GAPS" "$_PRC_NOTES" "$PR_REVIEW_FIX_THRESHOLD"
+  # An unsubstituted "{LOG_FILE}" placeholder is no log file.
+  case "$log" in "" | "{"*"}") return 0 ;; esac
+  _prc_severity_log "$log"
+}
+
 prc_parse() {
   local src="${1:--}"
   if [ "$src" != "-" ] && [ ! -r "$src" ]; then
@@ -146,7 +291,8 @@ prc_parse() {
     seen { buf[++n] = $0 }
     END {
       if (!seen) exit 1
-      section = ""; gaps = 0; verdict = ""
+      section = ""; gaps = 0; notes = 0; verdict = ""
+      hassev = 0; threshold = ""; thrseen = 0
       for (i = 1; i <= n; i++) {
         line = buf[i]
         if (i == 1) { t = line; sub(/^## Ticket alignment review — /, "", t); print "TICKET=" t; continue }
@@ -158,18 +304,36 @@ prc_parse() {
         if (line ~ /^\*\*Verdict:\*\* ⚠/) { verdict = "gaps"; section = ""; continue }
         if (line ~ /^## /) break
         if (section == "steps" && line ~ /^- /) { s = line; sub(/^- /, "", s); print "NEXT_STEP\t" s; continue }
+        if (section == "req" && !thrseen && line ~ /^\*\*Fix threshold:\*\* /) {
+          threshold = line; sub(/^\*\*Fix threshold:\*\* /, "", threshold)
+          gsub(/^ +| +$/, "", threshold); thrseen = 1; continue
+        }
         if (line !~ /^\|/ || line ~ /^\|[-| ]*\|$/) continue
-        if (line ~ /^\| # \|/ || line ~ /^\| Affected Flow \|/) continue
+        if (line ~ /^\| Affected Flow \|/) continue
         # Split on unescaped pipes; \| inside a cell is restored.
         l = line; gsub(/\\\|/, "\001", l)
         k = split(l, c, "|")
         for (j = 1; j <= k; j++) { gsub(/^ +| +$/, "", c[j]); gsub("\001", "|", c[j]) }
-        if (section == "req" && k >= 5) {
+        if (line ~ /^\| # \|/) {
+          # The header row says whether this table has a Severity column.
+          if (section == "req") hassev = (k >= 6 && c[k - 2] == "Severity")
+          continue
+        }
+        if (section == "req" && k >= 5 + hassev) {
           st = c[k - 1]
           if (st ~ /^⚠/) st = "⚠️"
-          if (st != "✅") gaps++
-          req = c[3]; for (j = 4; j <= k - 2; j++) req = req "|" c[j]
-          print "ROW\t" c[2] "\t" st "\t" req
+          last = k - 2 - hassev
+          req = c[3]; for (j = 4; j <= last; j++) req = req "|" c[j]
+          tag = "GAP"; sev = "-"
+          if (hassev) {
+            cell = c[k - 2]
+            if (cell ~ / *\(note\)$/) { tag = "NOTE"; sub(/ *\(note\)$/, "", cell) }
+            if (cell == "blocker" || cell == "major" || cell == "minor" || cell == "nit") sev = cell
+          }
+          if (st == "✅") { tag = "OK"; sev = "-" }
+          if (tag == "GAP") gaps++
+          if (tag == "NOTE") notes++
+          print "ROW\t" c[2] "\t" st "\t" req "\t" tag "\t" sev
         } else if (section == "impact" && k >= 4) {
           print "IMPACT\t" c[2] "\t" c[3]
         }
@@ -177,6 +341,8 @@ prc_parse() {
       if (verdict == "") exit 1
       print "VERDICT=" verdict
       print "GAPS=" gaps
+      print "NOTES=" notes
+      print "THRESHOLD=" threshold
     }') || rc=$?
   [ -z "$out" ] || printf '%s\n' "$out"
   if [ "$rc" -ne 0 ]; then
@@ -189,6 +355,10 @@ case "${1:-}" in
 render)
   shift
   prc_render "$@"
+  ;;
+verdict)
+  shift
+  prc_verdict "$@"
   ;;
 parse)
   shift

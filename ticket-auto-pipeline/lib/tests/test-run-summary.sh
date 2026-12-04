@@ -606,6 +606,85 @@ test_runs_append_concurrent_writers_all_valid() {
   [ "$total" -eq 12 ] && [ "$bad" -eq 0 ]
 }
 
+# ── review_notes / review_rule (review-finding-rule) ────────────────────────
+# One case per scenario of "Each review leaves evidence of its severity rule".
+
+_review_sev_log() { # <log> <extra lines...> — a one-run log with those lines
+  local log="$1"
+  shift
+  {
+    echo '2026-09-01T00:00:00Z|META|schema|info|1'
+    echo '2026-09-01T00:00:01Z|META|run-id|info|{"run_id":"RS-40-a","gen":null,"trigger":"manual","pid":1}'
+    [ "$#" -eq 0 ] || printf '%s\n' "$@"
+    echo '2026-09-01T00:09:00Z|META|outcome|info|completed: STEP_6'
+  } >"$log"
+}
+
+test_json_review_rule_and_notes_from_severity_line() {
+  _setup
+  local log="$_ws/RS-40-pipeline.log" json
+  _review_sev_log "$log" \
+    '2026-09-01T00:05:00Z|META|pr-review-severity|info|{"rule":2,"threshold":"major","met":3,"total":5,"gaps":0,"notes":2,"rows":[{"n":4,"status":"partial","agent":"minor","effective":"minor"},{"n":5,"status":"partial","agent":"nit","effective":"nit"}]}'
+  json=$(run_summary_json "RS-40" "$log" 0)
+  _teardown
+  echo "$json" | jq -e '
+    .review_rule == 2 and .review_notes == 2 and .review_iterations == 0
+    and (keys_unsorted | index("review_notes")) == (keys_unsorted | index("review_iterations")) + 1
+    and (keys_unsorted | index("review_rule")) == (keys_unsorted | index("review_iterations")) + 2
+  ' >/dev/null
+}
+
+test_json_review_notes_takes_the_last_severity_line() {
+  _setup
+  local log="$_ws/RS-40-pipeline.log" json
+  _review_sev_log "$log" \
+    '2026-09-01T00:05:00Z|META|pr-review-severity|info|{"rule":2,"threshold":"major","met":2,"total":5,"gaps":1,"notes":2,"rows":[]}' \
+    '2026-09-01T00:05:30Z|PR-REVIEW|pr-review|done|WARN' \
+    '2026-09-01T00:08:00Z|META|pr-review-severity|info|{"rule":2,"threshold":"major","met":5,"total":5,"gaps":0,"notes":0,"rows":[]}'
+  json=$(run_summary_json "RS-40" "$log" 0)
+  _teardown
+  echo "$json" | jq -e '.review_notes == 0 and .review_rule == 2 and .review_iterations == 1' >/dev/null
+}
+
+test_json_review_rule_null_without_severity_line() {
+  _setup
+  local log="$_ws/RS-40-pipeline.log" json
+  _review_sev_log "$log" '2026-09-01T00:05:30Z|PR-REVIEW|pr-review|done|OK'
+  json=$(run_summary_json "RS-40" "$log" 0)
+  _teardown
+  echo "$json" | jq -e '.review_rule == null and .review_notes == 0 and has("review_rule") and has("review_notes")' >/dev/null
+}
+
+test_json_review_severity_line_of_an_earlier_run_is_not_read() {
+  _setup
+  local log="$_ws/RS-40-pipeline.log" json
+  cat >"$log" <<'LOG'
+2026-09-01T00:00:00Z|META|schema|info|1
+2026-09-01T00:00:01Z|META|run-id|info|{"run_id":"RS-40-a","gen":null,"trigger":"manual","pid":1}
+2026-09-01T00:05:00Z|META|pr-review-severity|info|{"rule":2,"threshold":"major","met":3,"total":5,"gaps":0,"notes":2,"rows":[]}
+2026-09-01T00:06:00Z|META|outcome|info|held: gate
+2026-09-01T02:00:00Z|META|run-id|info|{"run_id":"RS-40-b","gen":null,"trigger":"manual","pid":2}
+2026-09-01T02:00:02Z|META|outcome|info|completed: STEP_6
+LOG
+  json=$(run_summary_json "RS-40" "$log" 0)
+  _teardown
+  echo "$json" | jq -e '.review_rule == null and .review_notes == 0' >/dev/null
+}
+
+test_json_review_severity_line_that_does_not_parse() {
+  _setup
+  local log="$_ws/RS-40-pipeline.log" json ok=1
+  _review_sev_log "$log" '2026-09-01T00:05:00Z|META|pr-review-severity|info|{"rule":2,"notes":'
+  json=$(run_summary_json "RS-40" "$log" 0)
+  echo "$json" | jq -e '.review_rule == null and .review_notes == 0 and .kind == "run"' >/dev/null || ok=0
+  # Values of the wrong type are not copied either.
+  _review_sev_log "$log" '2026-09-01T00:05:00Z|META|pr-review-severity|info|{"rule":"two","notes":"many"}'
+  json=$(run_summary_json "RS-40" "$log" 0)
+  echo "$json" | jq -e '.review_rule == null and .review_notes == 0' >/dev/null || ok=0
+  _teardown
+  [ "$ok" -eq 1 ]
+}
+
 # ═══════════════════════════════════════════════════════════════════════════════
 # Dispatcher
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -630,6 +709,11 @@ for fn in \
   test_json_empty_window_is_valid_json_with_zero_counters \
   test_json_reconcile_cycles_counts_each_cycle_once \
   test_json_new_evidence_lines_change_no_counter \
+  test_json_review_rule_and_notes_from_severity_line \
+  test_json_review_notes_takes_the_last_severity_line \
+  test_json_review_rule_null_without_severity_line \
+  test_json_review_severity_line_of_an_earlier_run_is_not_read \
+  test_json_review_severity_line_that_does_not_parse \
   test_runs_append_accepts_new_human_and_merge_shapes \
   test_json_readiness_stops_counts_gate_stop_codes_and_plan_missing_line \
   test_json_readiness_stops_zero_on_a_run_with_no_readiness_evidence \

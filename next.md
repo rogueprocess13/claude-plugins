@@ -2871,7 +2871,7 @@ eval target (not tracker-free until it takes a body file); the seeded-defect ope
 `scripts/planner-halt-recall.sh` (they mutate files no reviewer reads); a git pre-push hook; review
 loops held only in prose; a PreToolUse Write hook as human sign-off.
 
-## Step 28 — Lessons from the first full project run: measure human cost, then aim the gates — added 2026-12-03; change 1 MERGED 2026-12-03 (PR #940, pipeline 0.181.0); change 2 MERGED 2026-12-04 (PR #950, pipeline 0.182.0, fleet 0.70.0); change 3 BUILT 2026-12-04 on `feat/planner-ui-foundation-and-design-map` (openspec `planner-ui-foundation-and-design-map`, planner 0.91.0), PR #951 open; changes 4–5 not started
+## Step 28 — Lessons from the first full project run: measure human cost, then aim the gates — added 2026-12-03; change 1 MERGED 2026-12-03 (PR #940, pipeline 0.181.0); change 2 MERGED 2026-12-04 (PR #950, pipeline 0.182.0, fleet 0.70.0); change 3 MERGED 2026-12-04 (PR #951, planner 0.91.0); change 4a `review-finding-rule` BUILT 2026-12-04 (PR #TBD, pipeline 0.183.0), not merged; change 4b `epic-walkthrough` PROPOSED, not built; change 5 not started
 
 Why: one real project (17 planned tickets growing to 44) showed that a person's attention, not agent
 time, was the scarce resource. Every plan that reached the gate was approved unchanged, and nothing
@@ -2943,12 +2943,13 @@ produces the data that changes 2 and 5 are judged by.
       Crosscheck by slug and refreshed with ticket ids after TicketGen; the edges can also raise
       chain depth to 2 and turn the branch recommendation to shared. Planner 0.91.0. Closes #943.
       - [x] Three-reviewer pass on the proposal, then build. BUILT 2026-12-04 (planner 0.91.0,
-            PR #951 open, not merged). The review added: the `ui-foundation:existing` answer for a
+            PR #951). The review added: the `ui-foundation:existing` answer for a
             repository that already has the parts; the foundation spec's stated shape (`chore`,
             `Kind: enabler`, `build-only`); no finding once a ticket of the initiative exists; the
             warns listed in `COMPLETED.md`; the map also copied into `COMPLETED.md`. The PR closes
             #943.
-      - [ ] Merge the PR. Decisions for the reviewer are listed in it.
+      - [x] Merge the PR. Merged 2026-12-04 as PR #951 (08730804); the decisions listed in it are
+            accepted. #943 is closed.
       - [ ] Live (task 6.1): on the next real initiative with UI specs, Specify writes a
             foundation spec or the `existing` statement, the foundation ticket passes Refinement,
             and `COMPLETED.md` has the design map with ticket ids and no false `UI_FOUNDATION_*`
@@ -2957,6 +2958,40 @@ produces the data that changes 2 and 5 are judged by.
 - [ ] 4. **`review-finding-rule` and `epic-walkthrough`.** PR review rows gain a severity;
       `ticket-pr-iterate` fixes blocker and major, minor and nit go to notes. No phase creates tickets.
       `record-stitch.sh video --epic <EPIC>` builds one walkthrough per epic.
+      Proposed 2026-12-04 as two changes, because they touch different files and carry different
+      risk. 4a is built; 4b is strict-valid, not built.
+      - [ ] 4a. `review-finding-rule` (pipeline 0.183.0). BUILT 2026-12-04 on
+            `feat/review-finding-rule`, PR #TBD open, not merged. A severity on each coverage row
+            that is not addressed, floored by bash (a missing requirement and a design row are at
+            least major; no severity means major). One threshold, default major, field
+            `PR_REVIEW_FIX_SEVERITY`. Bash prints the verdict and the agent copies it, so the
+            router, `detect-resume.sh` and fleetd do not change. Notes go to `notes.md`
+            `## Review Notes` and the PR comment. Stated effects: `review_iterations` falls for the
+            same code (`review_rule: 2` marks the runs), and "review PASS + critique WARN" may
+            fire more often.
+            - [x] Three-reviewer pass on the proposal, then build. The pass changed:
+                  the verdict is one standalone `pr-review-comment.sh verdict` subcommand that
+                  the skill runs once and copies at six places; the comment carries a `Severity`
+                  column, a `**Fix threshold:**` line and a `(note)` mark, and `parse` never reads
+                  the environment (an old comment is all gaps); Review Notes are one replaced
+                  block per PR under a bounded lock, not an append with a dedup key; the evidence
+                  line has a fixed schema with `rule: 2` and no row text; the `features.json`
+                  entry and every change to `design-ref.sh` were dropped.
+            - [ ] Owner decision, reviewer recommendation not taken: ship with the default
+                  threshold `nit` (the old behaviour) until one project has produced data, then
+                  move to `major`. Built with default `major`.
+            - [ ] Merge the PR.
+            - [ ] Live (task 5.1): on the next real ticket, a review with only `minor` or `nit`
+                  rows passes with no iterate round; the comment, `notes.md`, the log line and
+                  `review_rule: 2` are as specified; `pr-review-comment.md` equals the posted
+                  comment.
+            - [ ] Archive the openspec change after the live check.
+      - [ ] 4b. `epic-walkthrough` (pipeline and fleet minor bumps). `record-stitch.sh video --epic`
+            reads the epic manifest's children. Fleet posts one Slack message per epic when every
+            child is Done and at least one has recordings (`FLEET_EPIC_WALKTHROUGH_NOTIFY`,
+            default true). Fleet renders nothing.
+            - [ ] Owner decision, reviewer recommendation not taken: the fleet walkthrough
+                  message off by default. Proposed with default true.
 - [ ] 5. **Decision-triggered gate — design only now, build after data.** Split "needs a person at the
       gate" from the complexity class in `_gate_approval_need`. A complex class that comes from
       planner strategy alone, with no axis fired, is the first candidate to stop gating. Every repeat

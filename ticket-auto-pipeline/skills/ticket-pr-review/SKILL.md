@@ -23,7 +23,7 @@ If `--from-auto` is present in the arguments, follow the auto-pipeline preamble 
 | `extract-requirements` | Step 3 (find PR) | requirements log entry or re-extract from ticket |
 | `find-pr` | Step 4 (get changed code) | PR number from log `find-pr\|done` entry |
 | `validate-diff` | Step 5.5 (ADR gate check) | validation results from notes or re-run — never straight to 6: Step 5.6 must record the verdict before 6a's gated trigger (#368) |
-| `post-findings` | Step 6b (merge decision) | verdict from log `post-findings\|done` entry |
+| `post-findings` | Step 6b (merge decision) | Step 5.6's `verdict` again, no `--log-file` |
 | `merge-decision` | End — skill already complete | — |
 
 ---
@@ -217,13 +217,13 @@ For each requirement from Step 2, evaluate whether the diff contains code that d
 - **⚠️ Partial** — some but not all of the requirement is visible in the diff
 - **❌ Missing** — no corresponding change found in the diff
 
-Build a requirements coverage table:
+Write one line per requirement to `{ticket-dir}/pr-review-rows.tsv`:
+`N<TAB>requirement<TAB>✅|⚠️|❌`, plus `<TAB>severity` on a ⚠️ or ❌ row:
+- `blocker`: incorrect behaviour, data loss or a security vulnerability.
+- `major`: a real gap in the requirement.
+- `minor`, `nit`: worth noting. By default a note: recorded, not fixed in this ticket.
 
-| # | Requirement | Status |
-|---|---|---|
-| 1 | {requirement} | ✅ / ⚠️ / ❌ |
-
-**Design reference (#858).** Run `bash ~/.claude/skills/lib/design-ref.sh review "{ticket-dir}" --from <next row number>` and add each line it prints (`N<TAB>requirement<TAB>status`) to the table as-is: one row per `match` region of the ticket's `## Design reference`, ❌ when ticket-verify marked it missing or placed differently, ⚠️ when verify never checked it. Never change these rows. A ticket without the section prints nothing.
+**Design reference (#858).** Run `bash ~/.claude/skills/lib/design-ref.sh review "{ticket-dir}" --from <next row number>` and append each line it prints (`N<TAB>requirement<TAB>status`) to the file as-is: one row per `match` region of the ticket's `## Design reference`, ❌ when ticket-verify marked it missing or placed differently, ⚠️ when verify never checked it. Never change these rows. A ticket without the section prints nothing.
 
 bash ~/.claude/skills/lib/plog.sh PR-REVIEW validate-diff done "Coverage: {pass}/{total}"
 
@@ -246,10 +246,14 @@ Otherwise go to **Step 5.6** — never straight to Step 6 (#368).
 ([§ Verdict gate](../ticket-flow/SKILL.md#verdict-gate)), so this run's verdict must be on the
 log first or an earlier BLOCK would refuse a now-valid transition (#368).
 
-Map ✅ → `PASS`, ⚠️ → `WARN`, and a blocking Step 5.5 ADR verdict → `BLOCK` regardless of coverage:
+Run once, with `--adr-block` only on a blocking Step 5.5 verdict (exit 2: fix the rows file).
+Bash decides the verdict; Steps 6 to 8 copy what it prints:
 ```bash
+source ~/.claude/skills/lib/ticket-env.sh {TICKET_ID}
+_v=$(bash ~/.claude/skills/lib/pr-review-comment.sh verdict --rows "{ticket-dir}/pr-review-rows.tsv" --log-file "{LOG_FILE}" {--adr-block}) || exit 2
+echo "$_v" && eval "$_v"
 source ~/.claude/skills/lib/verifier-result.sh
-write_verifier_result verifier=pr_review verdict=<PASS|WARN|BLOCK> criteria_met=<met> criteria_total=<total> attempt=1 phase=PR-REVIEW
+write_verifier_result verifier=pr_review verdict="$PHASE_VERDICT" criteria_met="$MET" criteria_total="$TOTAL" attempt=1 phase=PR-REVIEW
 ```
 
 ---
@@ -258,18 +262,21 @@ write_verifier_result verifier=pr_review verdict=<PASS|WARN|BLOCK> criteria_met=
 
 bash ~/.claude/skills/lib/plog.sh PR-REVIEW post-findings start "Posting review findings"
 
-Write the Step 5 table as tab-separated lines to `{ticket-dir}/pr-review-rows.tsv`
-(`N<TAB>requirement<TAB>✅|⚠️|❌`), any Step 4.5 flows to `pr-review-impact.tsv`
-(`flow<TAB>risk`), and on gaps one suggested next step per line ("Add a commit addressing X" or
-"Confirm with the team if X was intentionally descoped") to `pr-review-steps.txt`. The script
-renders the comment ticket-pr-iterate parses back, verdict included (✅ only when every row is ✅).
-Post with REST, not `gh pr comment` (GraphQL lags on a new PR):
+Write any Step 4.5 flows to `{ticket-dir}/pr-review-impact.tsv` (`flow<TAB>risk`), and on
+`VERDICT=gaps` one suggested next step per line ("Add a commit addressing X" or "Confirm with the
+team if X was intentionally descoped") to `pr-review-steps.txt`. The script renders the comment
+ticket-pr-iterate parses back, with Step 5.6's `{THRESHOLD}`. Post with REST, not
+`gh pr comment` (GraphQL lags on a new PR):
 
 ```bash
-_lib="${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}"
-gh api "repos/{owner}/{repo}/issues/{number}/comments" -f body="$(bash "$_lib/pr-review-comment.sh" render \
-  --ticket "{TICKET-ID}" --url "{Linear URL}" --rows "{ticket-dir}/pr-review-rows.tsv" \
-  --impact "{ticket-dir}/pr-review-impact.tsv" --next-steps "{ticket-dir}/pr-review-steps.txt")"
+_lib="${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}" _d="{ticket-dir}"
+export PR_REVIEW_FIX_SEVERITY="{THRESHOLD}"
+bash "$_lib/pr-review-comment.sh" render --ticket "{TICKET-ID}" --url "{Linear URL}" --rows "$_d/pr-review-rows.tsv" \
+  --impact "$_d/pr-review-impact.tsv" --next-steps "$_d/pr-review-steps.txt" >"$_d/pr-review-comment.md" &&
+  gh api "repos/{owner}/{repo}/issues/{number}/comments" -F body=@"$_d/pr-review-comment.md"
+grep '^\*\*Verdict:' "$_d/pr-review-comment.md"
+bash "$_lib/review-notes.sh" write "$_d/notes.md" {number} "$(date -u +%F)" "$_d/pr-review-rows.tsv" ||
+  bash "$_lib/plog.sh" META review-notes warn "notes.md not updated"
 ```
 
 Leave out `--impact` / `--next-steps` when you wrote no such file.
@@ -278,19 +285,12 @@ Leave out `--impact` / `--next-steps` when you wrote no such file.
 
 ```bash
 source ~/.claude/skills/lib/ticket-env.sh {TICKET_ID}
-bash ~/.claude/skills/lib/pr-review-transition.sh --log-file "{LOG_FILE}" --verdict {pass|gaps} {TICKET-ID}
+bash ~/.claude/skills/lib/pr-review-transition.sh --log-file "{LOG_FILE}" --verdict {VERDICT} {TICKET-ID}
 ```
 
-`--verdict gaps` (⚠️) fires `pr-review-fail` (no verdict gate). `--verdict pass` (✅) fires the
-trigger `uat_decide_trigger` picks, after `merge_blocked_reason` (#412). "Human merge": autonomy
-`manual`, any epic `Merge Policy`, or a non-`simple` ticket. `UAT Policy: epic`:
-`pr-review-pass-done`, or with a human merge `pr-review-pass-merge-pending` (stays in `Review`;
-`merge-poll.sh` then moves it to `Done`, #765). `per-ticket` (default): `UAT` when a UAT
-target is set or with a human merge (a person merges and fires `uat-pass`), else `Done`.
-
-Exit `11` (it prints `GATE_BLOCKED=true`) means the verdict gate refused the transition: another
-verifier's FAIL/BLOCK is still latest. `_gate_blocked=true` carries into Steps 6b/7/8. Any
-other flow failure is already logged and non-fatal.
+`{VERDICT}` is Step 5.6's `pass` (✅ in the log line below) or `gaps` (⚠️). Exit `11` (it prints
+`GATE_BLOCKED=true`): the verdict gate refused the transition, another verifier's FAIL/BLOCK is
+still latest. `_gate_blocked=true` carries into Steps 6b/7/8. Other flow failures are logged, non-fatal.
 
 bash ~/.claude/skills/lib/plog.sh PR-REVIEW post-findings done "Verdict: {✅|⚠️}"
 
@@ -308,8 +308,8 @@ bash ~/.claude/skills/lib/pr-merge-gate.sh --log-file "{LOG_FILE}" {SKIP} --repo
   --base {baseRefName} --head {headRefName} --worktree "{Step 4 WORKTREE_PATH}" {TICKET-ID}
 ```
 
-`{SKIP}` is `--skip gate-blocked` when `_gate_blocked=true`, `--skip skipped` on ⚠️/❌ or a
-blocking Step 5.5 ADR verdict, otherwise empty. Exit 0 merged,
+`{SKIP}` is `--skip gate-blocked` when `_gate_blocked=true`, `--skip skipped` when
+Step 5.6 printed `VERDICT=gaps` or `PHASE_VERDICT=BLOCK`, otherwise empty. Exit 0 merged,
 3 not merged, 4 the merge call failed. On 3 or 4 report the printed message (after the
 `MERGE_RESULT`/`MERGE_REASON` lines) to the user. Never merge any other way.
 
@@ -324,7 +324,7 @@ this run's own review passed but the Linear transition was refused:
 ## {TICKET-ID} — PR alignment review complete, Done/UAT transition BLOCKED
 
 **PR:** {PR URL}
-**Verdict:** ✅ All requirements addressed — this run's own review passed.
+{the `**Verdict:**` line Step 6 printed} — this run's own review passed.
 
 The ticket could **not** move to Done/UAT: another check's FAIL/BLOCK verifier-result is
 still the latest on record (#368). The PR was **not merged**. Fix that check (a later PASS
@@ -339,7 +339,7 @@ Findings posted to PR #{number}.
 ## {TICKET-ID} — PR alignment review complete
 
 **PR:** {PR URL}
-**Verdict:** {✅ All requirements addressed | ⚠️ Gaps found}
+{the `**Verdict:**` line Step 6 printed}
 
 Findings posted to PR #{number}.
 ```
@@ -352,15 +352,13 @@ End your return with the `=== PHASE_RESULT ===` block described in **§ 6 Phase
 result emission** of the auto preamble, with `PHASE: PR-REVIEW` and
 `VERIFIER: pr_review`.
 
-**If `_gate_blocked=true`**: `VERDICT: BLOCK`, regardless of the ✅/⚠️ requirements verdict —
-never `PASS`, which would read as an unblocked completion.
+**If `_gate_blocked=true`**: `VERDICT: BLOCK`, whatever Step 5.6 printed — never `PASS`,
+which would read as an unblocked completion.
 
-**Otherwise**, map `VERDICT` from the emoji verdict exactly as the `write_verifier_result`
-call in Step 5.6 does: ✅ → `PASS`, ⚠️ → `WARN`, ❌ → `BLOCK`. Do not emit the emoji itself
-and do not invent a value — anything outside the four-value enum is rejected outright and
-your verdict is then recorded as `UNKNOWN`.
+**Otherwise** `VERDICT` is Step 5.6's `PHASE_VERDICT`. Do not invent a value: anything outside
+the four-value enum is rejected and your verdict is then recorded as `UNKNOWN`.
 
-Set `CRITERIA_MET`/`CRITERIA_TOTAL` to the requirement counts from Step 5, `EVIDENCE` to
+Set `CRITERIA_MET`/`CRITERIA_TOTAL` to Step 5.6's `MET`/`TOTAL`, `EVIDENCE` to
 what you actually reviewed (files, diff size, checks run), and `UNADDRESSED` to any
 requirement you could not evaluate (on the gate-blocked path, name the transition that was
 refused). Nothing goes after the closing marker.

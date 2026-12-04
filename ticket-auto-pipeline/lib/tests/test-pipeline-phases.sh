@@ -6,6 +6,8 @@ set -eo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LIB_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 SKILLS_DIR="$(cd "$LIB_DIR/../skills" && pwd)"
+# shellcheck source=skill-text.sh
+source "$SCRIPT_DIR/skill-text.sh"
 
 PASS=0
 FAIL=0
@@ -869,6 +871,147 @@ test_ticket_pr_review_unresolvable_repo_stops() {
 # checkless PR, fail-closed checks command, bucket evaluation, State/Bucket
 # report table, shared merge rule) and test-pr-review-transition.sh (merge
 # authorization before the transition, --merge-pending, epic policy).
+
+# ── review-finding-rule: bash prints the verdict, the skills copy it ────────
+# Static checks of skill text (specs/pr-review-severity: "The review skill
+# copies the verdict bash printed", "Iterate fixes gaps only", "No phase
+# creates a ticket from a review finding").
+
+_rfr_review() { echo "$SKILLS_DIR/ticket-pr-review/SKILL.md"; }
+_rfr_iterate() { echo "$SKILLS_DIR/ticket-pr-iterate/SKILL.md"; }
+# _rfr_line <file> <fixed text> — line number of the first match, empty when none.
+_rfr_line() { grep -nF -- "$2" "$1" | head -1 | cut -d: -f1; }
+
+test_review_rows_file_written_before_step_5_6() {
+  local f rows step verdict writer
+  f=$(_rfr_review)
+  rows=$(_rfr_line "$f" 'pr-review-rows.tsv')
+  step=$(grep -n '^## Step 5\.6 ' "$f" | head -1 | cut -d: -f1)
+  verdict=$(_rfr_line "$f" 'pr-review-comment.sh verdict')
+  writer=$(_rfr_line "$f" 'write_verifier_result verifier=pr_review')
+  [ -n "$rows" ] && [ -n "$step" ] && [ -n "$verdict" ] && [ -n "$writer" ] || return 1
+  # The write instruction sits in Step 5, with the design rows added to the file.
+  _section "$f" '^## Step 5 ' '^## Step 5\.5 ' | grep -q 'Write one line per requirement to `{ticket-dir}/pr-review-rows.tsv`' &&
+    _section "$f" '^## Step 5 ' '^## Step 5\.5 ' | grep -q 'design-ref.sh review' &&
+    [ "$rows" -lt "$step" ] && [ "$step" -lt "$verdict" ] && [ "$verdict" -lt "$writer" ]
+}
+
+test_review_verdict_runs_once_with_log_file() {
+  local f
+  f=$(_rfr_review)
+  [ "$(grep -c 'pr-review-comment\.sh verdict' "$f")" = 1 ] &&
+    _section "$f" '^## Step 5\.6 ' '^## Step 6 ' | grep -q -- '--log-file "{LOG_FILE}"' &&
+    _section "$f" '^## Step 5\.6 ' '^## Step 6 ' | grep -q 'verdict="\$PHASE_VERDICT" criteria_met="\$MET" criteria_total="\$TOTAL"'
+}
+
+test_review_has_no_emoji_to_verdict_mapping() {
+  local f
+  f=$(_rfr_review)
+  # No line maps a status emoji to a phase verdict ...
+  ! grep -nE '(✅|⚠|❌)[^|]*(→|->|=>)[^|]*(PASS|WARN|BLOCK)' "$f" || return 1
+  # ... and the two steps that take the phase verdict name no emoji at all.
+  ! _section "$f" '^## Step 5\.6 ' '^## Step 6 ' | grep -qE '✅|⚠|❌' &&
+    ! _section "$f" '^## Step 8 ' | grep -qE '✅|⚠|❌'
+}
+
+test_review_adr_block_is_passed_to_bash() {
+  local f
+  f=$(_rfr_review)
+  _section "$f" '^## Step 5\.6 ' '^## Step 6 ' | grep -q -- '`--adr-block` only on a blocking Step 5\.5 verdict' &&
+    _section "$f" '^## Step 5\.6 ' '^## Step 6 ' | grep -q -- '{--adr-block})'
+}
+
+test_review_severity_words_explained_once() {
+  local f
+  f=$(_rfr_review)
+  [ "$(grep -c '^- `blocker`: ' "$f")" = 1 ] && [ "$(grep -c '`blocker`' "$f")" = 1 ] &&
+    _section "$f" '^## Step 5 ' '^## Step 5\.5 ' | grep -q '^- `major`: ' &&
+    _section "$f" '^## Step 5 ' '^## Step 5\.5 ' | grep -q '^- `minor`, `nit`: '
+}
+
+test_review_steps_6_to_8_copy_the_verdict_output() {
+  local f six
+  f=$(_rfr_review)
+  six=$(_section "$f" '^## Step 6 ' '^## Step 7 ')
+  # Step 6a --verdict, the unchanged post-findings line, the Step 6b skip rule.
+  grep -q -- '--verdict {VERDICT} {TICKET-ID}' <<<"$six" &&
+    grep -qF 'plog.sh PR-REVIEW post-findings done "Verdict: {✅|⚠️}"' <<<"$six" &&
+    grep -q '`VERDICT=gaps` or `PHASE_VERDICT=BLOCK`' <<<"$six" || return 1
+  # Step 7 reports the rendered verdict line, never its own wording.
+  ! _section "$f" '^## Step 7 ' '^## Step 8 ' | grep -q 'All requirements addressed' &&
+    [ "$(_section "$f" '^## Step 7 ' '^## Step 8 ' | grep -c 'line Step 6 printed}')" = 2 ] || return 1
+  # Step 8 takes PHASE_VERDICT; the gate-blocked override and the enum rule stay.
+  _section "$f" '^## Step 8 ' | grep -q 'is Step 5\.6.s `PHASE_VERDICT`' &&
+    _section "$f" '^## Step 8 ' | grep -q '_gate_blocked=true.*`VERDICT: BLOCK`' &&
+    _section "$f" '^## Step 8 ' | grep -q 'Do not invent a value'
+}
+
+test_review_threshold_is_handed_to_render_and_notes() {
+  local f six exp render notes
+  f=$(_rfr_review)
+  six=$(_section "$f" '^## Step 6 ' '^### Step 6a')
+  exp=$(grep -n 'export PR_REVIEW_FIX_SEVERITY="{THRESHOLD}"' <<<"$six" | head -1 | cut -d: -f1)
+  render=$(grep -n 'pr-review-comment.sh" render' <<<"$six" | head -1 | cut -d: -f1)
+  notes=$(grep -n 'review-notes.sh" write' <<<"$six" | head -1 | cut -d: -f1)
+  [ -n "$exp" ] && [ -n "$render" ] && [ -n "$notes" ] &&
+    [ "$exp" -lt "$render" ] && [ "$render" -lt "$notes" ] &&
+    # The verdict call itself runs with the ticket env, so REPOS_ROOT is set there.
+    _section "$f" '^## Step 5\.6 ' '^## Step 6 ' | grep -B1 'pr-review-comment\.sh verdict' |
+    grep -q 'source ~/.claude/skills/lib/ticket-env.sh {TICKET_ID}'
+}
+
+test_review_notes_written_as_a_command_after_the_post() {
+  local f six post notes
+  f=$(_rfr_review)
+  six=$(_section "$f" '^## Step 6 ' '^### Step 6a')
+  post=$(grep -n 'gh api "repos/{owner}/{repo}/issues/{number}/comments"' <<<"$six" | head -1 | cut -d: -f1)
+  notes=$(grep -n 'bash "\$_lib/review-notes.sh" write "\$_d/notes.md" {number} ' <<<"$six" | head -1 | cut -d: -f1)
+  [ -n "$post" ] && [ -n "$notes" ] && [ "$post" -lt "$notes" ] || return 1
+  # Unconditional (also with no notes, so a stale block goes), never sourced,
+  # and a failure is one logged warning.
+  [ "$(grep -c 'review-notes\.sh' "$f")" = 1 ] &&
+    ! grep -qE '(source|\.) +[^ ]*review-notes\.sh' "$f" &&
+    grep -q 'pr-review-rows.tsv" ||$' <<<"$six" &&
+    grep -q 'plog.sh" META review-notes warn ' <<<"$six"
+}
+
+test_iterate_work_list_is_the_gap_rows() {
+  local f c
+  f=$(_rfr_iterate)
+  c=$(_section "$f" '^### Step 2c' '^## Step 3 ')
+  grep -q '`{GAPS}` = the `ROW` lines tagged `GAP`' <<<"$c" &&
+    grep -q 'Never plan a change for a$' <<<"$c" && grep -q '^`NOTE` row' <<<"$c" &&
+    ! grep -qE '✅|⚠|❌|Partial|Missing' <<<"$c" &&
+    _section "$f" '^### Step 2b' '^### Step 2c' |
+    grep -q 'ROW<TAB>N<TAB>status<TAB>requirement<TAB>tag<TAB>severity'
+}
+
+test_iterate_session_file_rows_are_all_gaps() {
+  local f
+  f=$(_rfr_iterate)
+  _section "$f" '^### Step 2a' '^### Step 2b' | grep 'pr-review-session.md\|\*\*Found\*\*' |
+    grep -q 'every row found there is a gap'
+}
+
+test_review_phases_never_create_a_ticket() {
+  local plugin f bad=0
+  plugin="$(cd "$LIB_DIR/.." && pwd)"
+  for f in skills/ticket-pr-review/SKILL.md skills/ticket-pr-iterate/SKILL.md \
+    skills/ticket-plan-review/SKILL.md agents/ticket-pr-review-agent.md \
+    agents/ticket-plan-review-agent.md lib/pr-review-comment.sh lib/pr-review-severity.sh \
+    lib/review-notes.sh lib/plan-review.sh; do
+    [ -f "$plugin/$f" ] || {
+      echo "missing: $f"
+      bad=1
+      continue
+    }
+    if grep -nE 'ticket-create|create\.sh|create_issue|issueCreate|save_issue' "$plugin/$f"; then
+      echo "ticket creation path named in $f"
+      bad=1
+    fi
+  done
+  [ "$bad" = 0 ]
+}
 
 # ── dispatcher ─────────────────────────────────────────────────────────────────
 

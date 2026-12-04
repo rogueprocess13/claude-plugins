@@ -539,6 +539,15 @@ follows `META|complexity`, once per ticket; `source` is `sweep`, `blast-escalati
 `GATE|reconcile|info|amended #N` when it appends to the plan, and
 `GATE|reconcile|done|clean — answers recorded` for a clean pass that recorded answers.
 
+### pr-review-severity, review-notes (review-finding-rule)
+
+Evidence only; nothing routes on them. `pr-review-comment.sh verdict --log-file` writes, once per review,
+`META|pr-review-severity|info|{"rule":2,"threshold","met","total","gaps","notes","rows":[{"n","status","agent","effective"}]}`:
+`rows` holds the rows that are not `✅`, `status` is `partial` or `missing`, `agent` is the reviewer's
+severity (`none`, `invalid` or one of the four words) and `effective` is the one bash used. No row
+text. `META|review-notes|warn|notes.md not updated` means `review-notes.sh write` failed; the
+review went on.
+
 ### runs.jsonl — post-outcome evidence channel (Branch B, Commercial Evidence MVP)
 
 `META|outcome` stays the pipeline log's contractual last line (both terminal
@@ -556,7 +565,7 @@ Four event kinds, one writer each, folded by consumers on `tid`/`run_id`:
 # run — lib/run-summary.sh's run_summary_json, appended once per run by
 # lib/pipeline-finalize.sh's post-outcome sequence (idempotent: guarded on
 # an existing run event for this run_id).
-{"kind":"run","tid":"CRE-40","run_id":"CRE-40-2026-09-05T18:00:00Z-4821","gen":null,"trigger":"manual","versions":{"ticket_auto":"0.41.0","fleet":null,"cc":"2.1.261","model_default":null},"models":["claude-sonnet-4"],"complexity":"simple","type":"bug","planned":false,"estimate":null,"autonomy":"auto","ticket_created_at":"2026-09-01T00:00:00Z","started_at":"2026-09-05T18:00:00Z","ended_at":"2026-09-05T18:10:00Z","outcome":"completed: STEP_6","exit_code":0,"gate_held_at":null,"resumed_after_hold_ms":null,"verify_attempts":1,"review_iterations":0,"fix_rounds":0,"reconcile_cycles":0,"readiness_stops":0,"gate_stops":[],"pr":{"pr":42,"url":"https://github.com/acme/repo/pull/42","repo":"acme/repo"},"merge_decision":"merged","tokens":{"in":1000,"out":500,"cache":100,"cache_read":80,"cache_write":20},"phase_elapsed_ms":{"VERIFY":5000},"human_hold_requested":false,"human_hold_parse_status":null,"dor_quality_score":72,"observed_at":"2026-09-05T18:10:01Z"}
+{"kind":"run","tid":"CRE-40","run_id":"CRE-40-2026-09-05T18:00:00Z-4821","gen":null,"trigger":"manual","versions":{"ticket_auto":"0.41.0","fleet":null,"cc":"2.1.261","model_default":null},"models":["claude-sonnet-4"],"complexity":"simple","type":"bug","planned":false,"estimate":null,"autonomy":"auto","ticket_created_at":"2026-09-01T00:00:00Z","started_at":"2026-09-05T18:00:00Z","ended_at":"2026-09-05T18:10:00Z","outcome":"completed: STEP_6","exit_code":0,"gate_held_at":null,"resumed_after_hold_ms":null,"verify_attempts":1,"review_iterations":0,"review_notes":0,"review_rule":2,"fix_rounds":0,"reconcile_cycles":0,"readiness_stops":0,"gate_stops":[],"pr":{"pr":42,"url":"https://github.com/acme/repo/pull/42","repo":"acme/repo"},"merge_decision":"merged","tokens":{"in":1000,"out":500,"cache":100,"cache_read":80,"cache_write":20},"phase_elapsed_ms":{"VERIFY":5000},"human_hold_requested":false,"human_hold_parse_status":null,"dor_quality_score":72,"observed_at":"2026-09-05T18:10:01Z"}
 
 # merge — lib/merge-poll.sh, the single merge-truth implementation. One or
 # more per PR as state changes (open → merged/closed/stale/unknown-repo).
@@ -581,6 +590,10 @@ mirrors `exit-path.sh`'s `readiness` failure-class match: a `META|gate-stop|fail
 line naming `TICKET_NOT_READY`/`PLANNED_BODY_INCOMPLETE`/`CRITIQUE_BLOCKED`, or a
 `GATE|gate|fail|held: plan missing` entry-gate hold line (readiness-as-evidence,
 dor-readiness-gate-foundation §9).
+
+`review_notes` and `review_rule` come from the run's last `META|pr-review-severity` line (`0` and
+`null` without one). `review_rule: 2` marks a run reviewed under the severity rule: minor findings
+no longer cause a round, so `review_iterations` is lower than before for the same code.
 
 `pipeline-finalize.sh`'s post-outcome sequence runs strictly after
 `META|outcome` is on disk: (1) append the `run` event, guarded so a retried
