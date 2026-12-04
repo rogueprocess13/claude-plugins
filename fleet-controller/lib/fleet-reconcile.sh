@@ -484,7 +484,7 @@ fleet_reconcile_orphans() {
           if [ -n "$held_key" ]; then held_at="$held_key"; fi
           case "$held_msg" in
           "held: gate"*)
-            fleet_notify_gate_held "$tid" "$state_dir" "$held_at" || true
+            fleet_notify_gate_held "$tid" "$state_dir" "$held_at" "" "" "$log_file" || true
             ;;
           esac
         fi

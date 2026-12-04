@@ -577,6 +577,35 @@ get_blast_radius_override() {
     error_return 12 "notes-parse: file not found"
   fi
 
+  _blast_radius_scan "$notes" override
+}
+
+# get_blast_radius_targets <ticket-dir>
+# The rows of the LAST `## Blast Radius` table, for a person to read
+# (one-approval-action D7; approve.sh shows them before it asks). The same
+# awk program as get_blast_radius_override in its rows mode, so a line counts
+# as a data row here exactly when the override scores it (a `value-only` row
+# is listed too: it is a target, it just scores nothing).
+# One line per row with a non-empty Target, four tab-separated fields:
+#   target <TAB> risk <TAB> d=1 count <TAB> d=2 cell
+# `risk` is the Risk cell upper-cased; `d=1 count` is the number the override
+# compares (the first number in the d=1 cell, minus the test files of a fully
+# enumerated caller list), 0 when the cell has none; `d=2 cell` is the cell
+# as written, trimmed. A tab inside a cell becomes a space.
+# Always exit 0. No notes.md, no section, no Target column or no data row
+# prints nothing. The text is an agent's: the caller checks it is plain
+# before it shows it.
+get_blast_radius_targets() {
+  local notes="$1/notes.md"
+  [ -f "$notes" ] && [ -r "$notes" ] || return 0
+  _blast_radius_scan "$notes" rows 2>/dev/null || true
+  return 0
+}
+
+# _blast_radius_scan <notes.md> <override|rows> — the one parser behind the
+# two functions above. rc 2 when the file has no `## Blast Radius` section.
+_blast_radius_scan() {
+  local notes="$1" mode="$2"
   local start_line
   start_line=$(grep -n '^## Blast Radius' "$notes" 2>/dev/null | tail -1 | cut -d: -f1 || true)
   if [ -z "$start_line" ]; then
@@ -585,7 +614,7 @@ get_blast_radius_override() {
 
   tail -n "+$((start_line + 1))" "$notes" 2>/dev/null | tr -d '\r' |
     sed -n '1,/^## /p' |
-    awk -F'|' -v q="'" '
+    awk -F'|' -v q="'" -v mode="$mode" '
       function trim(s) { gsub(/^[ \t`]+|[ \t`]+$/, "", s); return s }
       function join(acc, item) { return acc == "" ? item : acc "; " item }
       # is_test_path(s): s names a test file or a test directory.
@@ -638,6 +667,7 @@ get_blast_radius_override() {
             if (h ~ /^target/) c_t = i
             else if (h ~ /^risk/) c_r = i
             else if (h ~ /^d=1/) c_d1 = i
+            else if (h ~ /^d=2/) c_d2 = i
             else if (h ~ /flow/) c_f = i
             else if (h ~ /^edit/) c_e = i
           }
@@ -651,6 +681,14 @@ get_blast_radius_override() {
         if (c_d1 && match($c_d1, /[0-9]+/)) d1 = substr($c_d1, RSTART, RLENGTH) + 0
         if (d1 > 0) d1 -= test_callers($c_d1, d1)
         edit = c_e ? tolower(trim($c_e)) : ""
+        if (mode == "rows") {
+          # Rows mode: the row as a person reads it; nothing is scored.
+          if (sym == "") next
+          d2 = c_d2 ? trim($c_d2) : ""
+          gsub(/\t/, " ", sym); gsub(/\t/, " ", risk); gsub(/\t/, " ", d2)
+          print sym "\t" risk "\t" d1 "\t" d2
+          next
+        }
         if (edit == "value-only") { vskip = join(vskip, sym); next }
         if (risk ~ /(^|[^A-Z])(HIGH|CRITICAL)([^A-Z]|$)/)
           reason = join(reason, "risk " risk " (" sym ")")
@@ -678,6 +716,7 @@ get_blast_radius_override() {
       # is single-quoted for safe `eval` by the caller.
       function shq(s) { gsub(q, q "\\" q q, s); return q s q }
       END {
+        if (mode == "rows") exit 0
         if (nflows >= 2) reason = join(reason, nflows " execution flows")
         print "BLAST_OVERRIDE=" (reason == "" ? "none" : "complex")
         print "BLAST_REASON=" shq(reason)

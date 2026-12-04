@@ -99,6 +99,8 @@ test-lib:
 	bash ticket-auto-pipeline/lib/tests/test-adversarial-rounds.sh
 	bash ticket-auto-pipeline/lib/tests/test-adversarial-override.sh
 	bash ticket-auto-pipeline/lib/tests/test-regression-risk.sh
+	bash ticket-auto-pipeline/lib/tests/test-regression-ack-lib.sh
+	bash ticket-auto-pipeline/lib/tests/test-hold-question.sh
 	bash ticket-auto-pipeline/lib/tests/test-regression-guard.sh
 	bash ticket-auto-pipeline/lib/tests/test-plan-binding.sh
 	bash ticket-auto-pipeline/lib/tests/test-ticket-dir.sh

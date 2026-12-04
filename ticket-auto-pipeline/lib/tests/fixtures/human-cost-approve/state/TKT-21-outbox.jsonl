@@ -1,0 +1,4 @@
+{"seq":1,"tid":"TKT-21","ts":"2026-11-10T09:00:00Z","gen":null,"event":"gate-held","data":{"reason":"complex-ticket"},"from_hint":null,"idem":null}
+{"seq":2,"tid":"TKT-21","ts":"2026-11-10T10:00:00Z","gen":null,"event":"human-approved","data":{"provenance":"human"},"from_hint":null,"idem":null}
+{"seq":3,"tid":"TKT-21","ts":"2026-11-10T10:00:01Z","gen":null,"event":"gate-released","data":{"provenance":"human","gate":"regression-risk","risk":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","via":"approve"},"from_hint":null,"idem":null}
+{"seq":4,"tid":"TKT-21","ts":"2026-11-10T10:05:00Z","gen":null,"event":"gate-released","data":{"provenance":"human"},"from_hint":null,"idem":null}

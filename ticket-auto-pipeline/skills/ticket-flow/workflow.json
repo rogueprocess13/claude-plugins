@@ -428,7 +428,7 @@
     "gate-released": {
       "emitted_by": "gate-check.sh",
       "payload": { "provenance": "string" },
-      "description": "A held gate was released and the ticket proceeded. provenance distinguishes human release from automatic re-evaluation. With data.gate = regression-risk (from regression-ack.sh) a person acknowledged the regression risk named by data.risk."
+      "description": "A held gate was released and the ticket proceeded. provenance distinguishes human release from automatic re-evaluation. With data.gate = regression-risk (from regression-ack.sh, or from approve.sh with data.via = approve) a person acknowledged the regression risk named by data.risk. data.via = approve marks an acknowledgement recorded by the same confirmation as the plan approval, with no regression hold before it; it is evidence for reports, never a gate input."
     },
     "human-hold-requested": {
       "emitted_by": "human-hold-parse.sh",

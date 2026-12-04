@@ -832,6 +832,487 @@ test_binding_writer_refuses_agents_and_unapproved() {
     _fail "set_ticket_approved_plan: refusals wrong"
 }
 
+# ── one approval covers the Regression Risk (one-approval-action) ───────────
+# approve.sh shows the risk above its one question and, on the risk id typed
+# back, records the approval, the plan binding and one acknowledgement per
+# version shown. One test per scenario of the approval-covers-regression-risk
+# spec. HUMAN_PTY_BEFORE_ANSWER changes something "while it is on screen".
+
+RISK_SH="$LIB_DIR/regression-risk.sh"
+ACK_SH="$LIB_DIR/regression-ack.sh"
+_notes_file() { echo "$1/WIL-1--test/notes.md"; }
+_mfile() { echo "$1/repos/.ticket-auto/initiatives/INIT-1/tickets/WIL-1/planner/manifest.json"; }
+# _risk_notes <tmp> <detail|none> [more markdown] — notes.md with (or without)
+# a Regression Risk section, then any further sections.
+_risk_notes() {
+  {
+    echo "# Notes"
+    if [ "$2" != "none" ]; then
+      echo
+      echo "## ⚠️ Regression Risk"
+      echo
+      echo "| \`src/a.ts\` | WIL-0 [local-ticket] | CONFLICT | $2 |"
+      echo
+      echo "**Status:** UNACKNOWLEDGED"
+    fi
+    echo
+    [ -z "${3:-}" ] || printf '%b\n' "$3"
+    echo "## Session Log"
+  } >"$(_notes_file "$1")"
+}
+_risk_sha() { human_env bash "$RISK_SH" fingerprint "$(_notes_file "$1")"; }
+_risk_record() { _tenv "$1" human_env env -u TICKET_ID bash "$RISK_SH" record WIL-1 "$(_notes_file "$1")" >/dev/null 2>&1; }
+_risk_check() { _tenv "$1" human_env env -u TICKET_ID bash "$RISK_SH" check WIL-1 "$(_notes_file "$1")" 2>/dev/null; }
+# _mk_risk_ticket [detail] — a ticket at Approve whose risk EXEC recorded.
+_mk_risk_ticket() {
+  local t
+  t=$(_mk_ticket)
+  _risk_notes "$t" "${1:-prior fix guards the null case}"
+  _risk_record "$t"
+  echo "$t"
+}
+_acks() { jq -c '[(.regression_acks // [])[] | select(.provenance == "human") | .risk]' "$(_mfile "$1")" 2>/dev/null; }
+_approve() { # <tmp> <answer> → output in $_OUT, exit code in $_RC
+  _RC=0
+  _OUT=$(_tenv "$1" human_pty "$2" bash "$APPROVE_SH" WIL-1 2>&1) || _RC=$?
+}
+# _nothing_recorded <tmp> <manifest before> — manifest untouched, no outbox.
+_nothing_recorded() {
+  [ "$(cat "$(_mfile "$1")")" = "$2" ] && [ ! -e "$1/logs/WIL-1-outbox.jsonl" ]
+}
+# _line_no <pattern> — first line of $_OUT matching the fixed string.
+_line_no() { grep -nF -- "$1" <<<"$_OUT" | head -1 | cut -d: -f1; }
+
+test_approve_acknowledges_the_risk_shown() {
+  local t sha id ok=true gate
+  t=$(_mk_risk_ticket)
+  sha=$(_risk_sha "$t")
+  id="${sha:0:12}"
+  _approve "$t" "$id"
+  [ "$_RC" -eq 0 ] || ok=false
+  # The risk text and its id are the last block before the question.
+  local l_plan l_risk l_text l_typing l_q
+  l_plan=$(_line_no "Plan: simple-fix")
+  l_risk=$(_line_no "--- risk $id: the section as notes.md has it now ---")
+  l_text=$(_line_no "prior fix guards the null case")
+  l_typing=$(_line_no "Typing $id approves the plan for WIL-1 and acknowledges the regression risk above (1 version(s)).")
+  l_q=$(_line_no "Type $id to confirm (anything else aborts)")
+  { [ -n "$l_plan" ] && [ -n "$l_risk" ] && [ -n "$l_text" ] && [ -n "$l_typing" ] && [ -n "$l_q" ] &&
+    [ "$l_plan" -lt "$l_risk" ] && [ "$l_risk" -lt "$l_text" ] && [ "$l_text" -lt "$l_typing" ] &&
+    [ "$((l_typing + 1))" -eq "$l_q" ]; } || ok=false
+  ! grep -qF "Type WIL-1 to confirm" <<<"$_OUT" || ok=false
+  # Approval, binding and the acknowledgement of exactly that risk.
+  { [ "$(_mf "$t" approved)" = "true" ] && [ "$(_mf "$t" approval_provenance)" = "human" ] &&
+    [ -n "$(_bound_id "$t")" ] && [ "$(_acks "$t")" = "[\"$sha\"]" ]; } || ok=false
+  { grep -qx 'regression_risk=acknowledged' <<<"$_OUT" && grep -qx 'regression_risk_versions=1' <<<"$_OUT" &&
+    grep -qx 'regression_ack_event=written' <<<"$_OUT"; } || ok=false
+  gate=$(_risk_check "$t") || ok=false
+  grep -qx 'REGRESSION_RISK_GATE=pass' <<<"$gate" || ok=false
+  $ok && _pass "approve.sh: the risk is the last block above the question; its id records approval, binding and acknowledgement; the gate passes" ||
+    _fail "approve.sh: one approval should cover the risk shown (rc=$_RC acks=$(_acks "$t") out=$_OUT)"
+  rm -rf "$t"
+}
+
+test_approve_risk_event_order() {
+  local t sha order data idem
+  t=$(_mk_risk_ticket)
+  sha=$(_risk_sha "$t")
+  _approve "$t" "${sha:0:12}"
+  order=$(jq -r 'select(.event == "human-approved" or .event == "gate-released") | .event' "$t/logs/WIL-1-outbox.jsonl" 2>/dev/null | tr '\n' ' ')
+  data=$(jq -c 'select(.event == "gate-released") | .data' "$t/logs/WIL-1-outbox.jsonl" 2>/dev/null)
+  idem=$(jq -r 'select(.event == "gate-released") | .idem' "$t/logs/WIL-1-outbox.jsonl" 2>/dev/null)
+  if [ "$_RC" -eq 0 ] && [ "$order" = "human-approved gate-released " ] &&
+    [ "$data" = "{\"provenance\":\"human\",\"gate\":\"regression-risk\",\"risk\":\"$sha\",\"via\":\"approve\"}" ] &&
+    [ "$idem" = "WIL-1:regression-ack:${sha:0:12}" ]; then
+    _pass "approve.sh: the outbox holds human-approved, then one gate-released (human, regression-risk, via approve, the ack script's idem key)"
+  else
+    _fail "approve.sh: event order or data wrong (rc=$_RC order=$order data=$data idem=$idem)"
+  fi
+  rm -rf "$t"
+}
+
+test_ack_script_after_combined_approval_writes_nothing() {
+  local t sha out rc=0 before
+  t=$(_mk_risk_ticket)
+  sha=$(_risk_sha "$t")
+  _approve "$t" "${sha:0:12}"
+  before=$(jq -c '.regression_acks' "$(_mfile "$t")")
+  # No prompt on a repeat: a wrong answer would abort if one were asked.
+  out=$(_tenv "$t" human_pty "not-the-id" env -u TICKET_ID bash "$ACK_SH" WIL-1 --notes "$(_notes_file "$t")" 2>&1) || rc=$?
+  if [ "$_RC" -eq 0 ] && [ "$rc" -eq 0 ] && grep -qx 'already_acknowledged=true' <<<"$out" &&
+    ! grep -q 'anything else aborts' <<<"$out" && [ "$(_events "$t" gate-released)" = "1" ] &&
+    [ "$(jq -c '.regression_acks' "$(_mfile "$t")")" = "$before" ]; then
+    _pass "regression-ack.sh after a combined approval: nothing to acknowledge, no second gate-released"
+  else
+    _fail "regression-ack.sh after a combined approval should be a no-op (rc=$rc out=$out)"
+  fi
+  rm -rf "$t"
+}
+
+test_approve_risk_wrong_answer_records_nothing() {
+  local t sha before ok=true answer
+  t=$(_mk_risk_ticket)
+  sha=$(_risk_sha "$t")
+  before=$(cat "$(_mfile "$t")")
+  # The ticket id is on the command line: it is no answer when a risk is shown.
+  for answer in "WIL-1" "yes" "" "${sha:12:12}"; do
+    _approve "$t" "$answer"
+    { [ "$_RC" -eq 6 ] && _nothing_recorded "$t" "$before" && _untouched "$t"; } || {
+      ok=false
+      echo "  answer='$answer': rc=$_RC"
+    }
+  done
+  rm -rf "$t"
+  $ok && _pass "approve.sh: with a risk shown, the ticket id or any other answer records nothing (exit 6)" ||
+    _fail "approve.sh: only the risk id may approve when a risk is shown"
+}
+
+test_approve_plan_or_risk_changed_on_screen() {
+  local t sha before ok=true
+  # The plan changes while the prompt is up.
+  t=$(_mk_risk_ticket)
+  sha=$(_risk_sha "$t")
+  before=$(cat "$(_mfile "$t")")
+  HUMAN_PTY_BEFORE_ANSWER="printf 'more\n' >>'$(_plan_file "$t")'" _approve "$t" "${sha:0:12}"
+  { [ "$_RC" -eq 6 ] && _nothing_recorded "$t" "$before" && grep -q 'plan for WIL-1 changed while it was on screen' <<<"$_OUT"; } || {
+    ok=false
+    echo "  plan changed: rc=$_RC out=$_OUT"
+  }
+  rm -rf "$t"
+  # The Regression Risk section changes while the prompt is up.
+  t=$(_mk_risk_ticket)
+  sha=$(_risk_sha "$t")
+  before=$(cat "$(_mfile "$t")")
+  HUMAN_PTY_BEFORE_ANSWER="sed -i 's/guards the null case/is removed/' '$(_notes_file "$t")'" _approve "$t" "${sha:0:12}"
+  { [ "$_RC" -eq 6 ] && _nothing_recorded "$t" "$before" && grep -q 'Regression Risk for WIL-1 changed while it was on screen' <<<"$_OUT"; } || {
+    ok=false
+    echo "  risk changed: rc=$_RC out=$_OUT"
+  }
+  rm -rf "$t"
+  $ok && _pass "approve.sh: a plan or a Regression Risk section that changes while on screen records nothing (exit 6)" ||
+    _fail "approve.sh: a change while on screen must record nothing"
+}
+
+test_approve_version_recorded_on_screen_not_acknowledged() {
+  local t sha new mf
+  t=$(_mk_risk_ticket)
+  sha=$(_risk_sha "$t")
+  mf=$(_mfile "$t")
+  new=$(printf 'c%.0s' {1..64})
+  HUMAN_PTY_BEFORE_ANSWER="jq -c '.regression_risks += [{risk: \"$new\", recorded_at: \"2026-01-01T00:00:00Z\", plain: true, body: \"never shown\"}]' '$mf' >'$mf.n' && mv '$mf.n' '$mf'" \
+    _approve "$t" "${sha:0:12}"
+  if [ "$_RC" -eq 6 ] && [ "$(_acks "$t")" = "[]" ] && [ -z "$(_mf "$t" approved)" ] &&
+    [ "$(jq '.regression_risks | length' "$mf")" = "2" ] &&
+    ! grep -q 'regression_risk=acknowledged' <<<"$_OUT" && [ "$(_events "$t" gate-released)" = "0" ]; then
+    _pass "approve.sh: a version recorded while the prompt is up is not acknowledged; nothing is recorded (exit 6)"
+  else
+    _fail "approve.sh: a version that was not shown must not be acknowledged (rc=$_RC acks=$(_acks "$t") out=$_OUT)"
+  fi
+  rm -rf "$t"
+}
+
+test_approve_withheld_version_is_plan_only() {
+  local t ok=true mf bad
+  # An earlier version recorded as not plain: no stored text to show.
+  t=$(_mk_risk_ticket "stated plainly")
+  mf=$(_mfile "$t")
+  bad=$(printf 'b%.0s' {1..64})
+  jq -c --arg r "$bad" '.regression_risks = [{risk: $r, recorded_at: "2026-01-01T00:00:00Z", plain: false, body: null}] + .regression_risks' "$mf" >"$mf.n" && mv "$mf.n" "$mf"
+  _approve "$t" WIL-1
+  { [ "$_RC" -eq 0 ] && [ "$(_mf "$t" approved)" = "true" ] && [ -n "$(_bound_id "$t")" ] && [ "$(_acks "$t")" = "[]" ] &&
+    grep -qx 'regression_risk=withheld' <<<"$_OUT" && grep -qx 'regression_risk_versions=2' <<<"$_OUT" &&
+    ! grep -q '^regression_ack_event=' <<<"$_OUT" &&
+    grep -qF 'A Regression Risk is recorded but cannot be shown. This approval does not acknowledge it.' <<<"$_OUT" &&
+    grep -qF 'Type WIL-1 to confirm' <<<"$_OUT" && ! grep -q 'stated plainly' <<<"$_OUT" &&
+    grep -qF 'bash ~/.claude/skills/lib/regression-ack.sh WIL-1' <<<"$_OUT" &&
+    [ "$(_events "$t" gate-released)" = "0" ]; } || {
+    ok=false
+    echo "  recorded as not plain: rc=$_RC out=$_OUT"
+  }
+  rm -rf "$t"
+  # The section as it stands holds an escape sequence: nothing of it is shown.
+  t=$(_mk_ticket)
+  _risk_notes "$t" $'removes the guard\e[2Khidden'
+  _risk_record "$t"
+  _approve "$t" WIL-1
+  { [ "$_RC" -eq 0 ] && [ "$(_mf "$t" approved)" = "true" ] && [ "$(_acks "$t")" = "[]" ] &&
+    grep -qx 'regression_risk=withheld' <<<"$_OUT" && ! grep -q 'hidden' <<<"$_OUT" &&
+    [[ "${_OUT%%Type WIL-1 to confirm*}" != *$'\e'* ]]; } || {
+    ok=false
+    echo "  section not plain: rc=$_RC out=$(cat -v <<<"$_OUT")"
+  }
+  rm -rf "$t"
+  $ok && _pass "approve.sh: a risk that cannot be shown is never acknowledged; the plan is approved, regression_risk=withheld" ||
+    _fail "approve.sh: a withheld risk must leave a plan-only approval"
+}
+
+test_approve_risk_recorded_but_notes_unreadable() {
+  local t
+  t=$(_mk_risk_ticket)
+  rm -f "$(_notes_file "$t")"
+  _approve "$t" WIL-1
+  if [ "$_RC" -eq 0 ] && [ "$(_mf "$t" approved)" = "true" ] && [ -n "$(_bound_id "$t")" ] && [ "$(_acks "$t")" = "[]" ] &&
+    grep -qx 'regression_risk=withheld' <<<"$_OUT" && grep -qx 'regression_risk_versions=1' <<<"$_OUT" &&
+    grep -qF 'cannot be shown. This approval does not acknowledge it.' <<<"$_OUT"; then
+    _pass "approve.sh: a recorded risk with no notes.md is withheld; the plan is approved"
+  else
+    _fail "approve.sh: a recorded risk with no notes.md should be withheld (rc=$_RC out=$_OUT)"
+  fi
+  rm -rf "$t"
+}
+
+# _flow_then <tmp> <command> — a flow.sh that runs the real one and, after a
+# human-approve, the command: something that happens between the approval
+# and the acknowledgement write.
+_flow_then() {
+  cat >"$1/flow-then.sh" <<EOF
+#!/usr/bin/env bash
+bash "$FLOW_SH_REAL" "\$@"
+rc=\$?
+if [ "\$2" = "human-approve" ] && [ "\$rc" -eq 0 ]; then
+  $2
+fi
+exit \$rc
+EOF
+}
+
+test_approve_ack_write_fails_exit_20() {
+  local t sha ok=true mf new
+  # notes.md no longer says what was shown when the acknowledgement is due.
+  t=$(_mk_risk_ticket)
+  sha=$(_risk_sha "$t")
+  _flow_then "$t" "sed -i 's/guards the null case/is removed/' '$(_notes_file "$t")'"
+  _RC=0
+  _OUT=$(FLOW_SH_REAL="$t/flow-then.sh" _tenv "$t" human_pty "${sha:0:12}" bash "$APPROVE_SH" WIL-1 2>&1) || _RC=$?
+  { [ "$_RC" -eq 20 ] && [ "$(_mf "$t" approved)" = "true" ] && [ "$(_mf "$t" stage)" = "Ready" ] && [ -n "$(_bound_id "$t")" ] &&
+    [ "$(_acks "$t")" = "[]" ] && [ "$(_events "$t" gate-released)" = "0" ] && [ "$(_events "$t" human-approved)" = "1" ] &&
+    grep -qx 'approved=true' <<<"$_OUT" && grep -qx 'regression_risk=outstanding' <<<"$_OUT" &&
+    grep -qx 'regression_ack_event=failed' <<<"$_OUT" &&
+    grep -qF 'Run: bash ~/.claude/skills/lib/regression-ack.sh WIL-1' <<<"$_OUT"; } || {
+    ok=false
+    echo "  section changed after the approval: rc=$_RC out=$_OUT"
+  }
+  rm -rf "$t"
+  # Another version is recorded after the approval: the one shown is
+  # acknowledged, the other is not, and the run does not report success.
+  t=$(_mk_risk_ticket)
+  sha=$(_risk_sha "$t")
+  mf=$(_mfile "$t")
+  new=$(printf 'c%.0s' {1..64})
+  _flow_then "$t" "jq -c '.regression_risks += [{risk: \"$new\", recorded_at: \"2026-01-01T00:00:00Z\", plain: true, body: \"never shown\"}]' '$mf' >'$mf.n' && mv '$mf.n' '$mf'"
+  _RC=0
+  _OUT=$(FLOW_SH_REAL="$t/flow-then.sh" _tenv "$t" human_pty "${sha:0:12}" bash "$APPROVE_SH" WIL-1 2>&1) || _RC=$?
+  { [ "$_RC" -eq 20 ] && [ "$(_mf "$t" approved)" = "true" ] && [ "$(_acks "$t")" = "[\"$sha\"]" ] &&
+    ! grep -q 'regression_risk=acknowledged' <<<"$_OUT" && grep -qx 'regression_risk=outstanding' <<<"$_OUT" &&
+    ! _risk_check "$t" >/dev/null; } || {
+    ok=false
+    echo "  version recorded after the approval: rc=$_RC acks=$(_acks "$t") out=$_OUT"
+  }
+  rm -rf "$t"
+  $ok && _pass "approve.sh: when the acknowledgement cannot be recorded the approval stands, exit 20, regression-ack.sh is named" ||
+    _fail "approve.sh: a failed acknowledgement must leave the approval and exit 20"
+}
+
+test_approve_already_approved_with_outstanding_risk() {
+  local t ok=true
+  t=$(_mk_ticket)
+  _approve "$t" WIL-1
+  [ "$_RC" -eq 0 ] || ok=false
+  # A risk is recorded after the approval.
+  _risk_notes "$t" "prior fix guards the null case"
+  _risk_record "$t"
+  _approve "$t" "$(_risk_sha "$t" | cut -c1-12)"
+  { [ "$_RC" -eq 0 ] && grep -qx 'already_approved=true' <<<"$_OUT" && ! grep -q 'anything else aborts' <<<"$_OUT" &&
+    ! grep -q 'guards the null case' <<<"$_OUT" && grep -qx 'regression_risk=outstanding' <<<"$_OUT" &&
+    grep -qx 'regression_risk_versions=1' <<<"$_OUT" &&
+    grep -qF 'bash ~/.claude/skills/lib/regression-ack.sh WIL-1' <<<"$_OUT" &&
+    [ "$(_acks "$t")" = "[]" ] && [ "$(_events "$t" gate-released)" = "0" ] && [ "$(_events "$t" human-approved)" = "1" ]; } || ok=false
+  $ok && _pass "approve.sh: already approved with a risk recorded since: no prompt, regression_risk=outstanding, regression-ack.sh named" ||
+    _fail "approve.sh: already approved + outstanding risk (rc=$_RC out=$_OUT)"
+  rm -rf "$t"
+}
+
+test_approve_already_approved_needs_info_with_outstanding_risk() {
+  local t ok=true mf
+  t=$(_mk_ticket)
+  mf=$(_mfile "$t")
+  _approve "$t" WIL-1
+  [ "$_RC" -eq 0 ] || ok=false
+  _risk_notes "$t" "prior fix guards the null case"
+  _risk_record "$t"
+  jq -c '.flags = ["needs-info"]' "$mf" >"$mf.n" && mv "$mf.n" "$mf"
+  # The prompt is about needs-info: it asks for the ticket id and shows no risk.
+  _approve "$t" WIL-1
+  { [ "$_RC" -eq 0 ] && grep -qx 'already_approved=true' <<<"$_OUT" &&
+    grep -qF 'It is already approved. This clears its needs-info flag.' <<<"$_OUT" &&
+    grep -qF 'Type WIL-1 to confirm' <<<"$_OUT" && ! grep -q 'guards the null case' <<<"$_OUT" &&
+    ! grep -q 'Regression risk for' <<<"$_OUT" && ! grep -q 'cannot be shown' <<<"$_OUT" &&
+    grep -qx 'regression_risk=outstanding' <<<"$_OUT" && grep -qx 'needs_info_cleared=true' <<<"$_OUT" &&
+    [ "$(_acks "$t")" = "[]" ] && [ "$(_events "$t" gate-released)" = "0" ]; } || ok=false
+  $ok && _pass "approve.sh: already approved, needs-info set, risk open: the prompt shows no risk and nothing is acknowledged" ||
+    _fail "approve.sh: already approved + needs-info + outstanding risk (rc=$_RC out=$_OUT)"
+  rm -rf "$t"
+}
+
+# The prompt of a ticket with no risk, and no notes.md, is today's, to the byte.
+test_approve_no_risk_prompt_is_unchanged() {
+  local t id want got ok=true
+  t=$(_mk_ticket)
+  _approve "$t" WIL-1
+  id=$(_bound_id "$t")
+  want="
+Approve WIL-1 — current stage: Approve.
+Recording in: $(_mfile "$t") (REPOS_ROOT from the environment)
+This records your approval of its plan and moves it to Ready.
+Plan: simple-fix ${id:0:12} in ./WIL-1--test, 1 file(s):
+  simple-fix.md (22 bytes)
+Your approval is bound to this plan: a later edit to it holds the ticket until you approve again.
+Read the plan and the appraisal comment first; answer open questions before you approve.
+Type WIL-1 to confirm (anything else aborts): WIL-1"
+  got=$(head -n 9 <<<"$_OUT")
+  { [ "$_RC" -eq 0 ] && [ "$got" = "$want" ] && grep -qx 'regression_risk=none' <<<"$_OUT" &&
+    grep -qx 'regression_risk_versions=0' <<<"$_OUT" && ! grep -q '^regression_ack_event=' <<<"$_OUT" &&
+    ! grep -q 'regression-ack.sh' <<<"$_OUT" && [ "$(_events "$t" gate-released)" = "0" ]; } || ok=false
+  rm -rf "$t"
+  # A notes.md with no risk and neither table adds nothing either.
+  t=$(_mk_ticket)
+  _risk_notes "$t" none '## Complexity\n\n**Score:** simple\n'
+  _approve "$t" WIL-1
+  { [ "$_RC" -eq 0 ] && [ "$(head -n 9 <<<"$_OUT" | sed '3d;5d')" = "$(sed '3d;5d' <<<"$want")" ] &&
+    grep -qx 'regression_risk=none' <<<"$_OUT"; } || ok=false
+  $ok && _pass "approve.sh: with no risk the prompt is byte-identical to before and asks for the ticket id" ||
+    _fail "approve.sh: the no-risk prompt changed (rc=$_RC got=$(cat -A <<<"$got"))"
+  rm -rf "$t"
+}
+
+_BLAST_MD='## Blast Radius\n\n| Target | Risk | d=1 (WILL BREAK) | d=2 (LIKELY AFFECTED) | Affected Flows | Edit |\n|---|---|---|---|---|---|\n| `can()` | LOW | 2 callers | 4 indirect | Login | modifying |\n'
+_VPLAN_MD='## Verification Plan\n\n### Per-Criterion Verification\n\n| # | Criterion | Check | Verifiable |\n|---|---|---|---|\n| 1 | Admin sees the list | open /admin | ✓ |\n| 2 | Export keeps order | compare files | ✗ |\n'
+
+test_approve_shows_tables_and_omits_missing_sections() {
+  local t sha ok=true l_b l_v l_p l_r
+  # Both tables and a risk: blast radius, Verification Plan, plan, risk.
+  t=$(_mk_ticket)
+  _risk_notes "$t" "prior fix guards the null case" "${_BLAST_MD}\n${_VPLAN_MD}"
+  _risk_record "$t"
+  sha=$(_risk_sha "$t")
+  _approve "$t" "${sha:0:12}"
+  l_b=$(_line_no "Blast radius (notes.md), 1 target(s):")
+  l_v=$(_line_no "Verification Plan (notes.md), 2 row(s):")
+  l_p=$(_line_no "Plan: simple-fix")
+  l_r=$(_line_no "Regression risk for WIL-1")
+  { [ "$_RC" -eq 0 ] && [ -n "$l_b" ] && [ -n "$l_v" ] && [ -n "$l_p" ] && [ -n "$l_r" ] &&
+    [ "$l_b" -lt "$l_v" ] && [ "$l_v" -lt "$l_p" ] && [ "$l_p" -lt "$l_r" ] &&
+    grep -qxF '  can(): risk LOW, d=1 2, d=2 4 indirect' <<<"$_OUT" &&
+    grep -qxF '  1. Admin sees the list (verifiable: yes)' <<<"$_OUT" &&
+    grep -qxF '  2. Export keeps order (verifiable: no)' <<<"$_OUT" &&
+    grep -qx 'regression_risk=acknowledged' <<<"$_OUT"; } || {
+    ok=false
+    echo "  both tables: rc=$_RC out=$_OUT"
+  }
+  rm -rf "$t"
+  # No Blast Radius section: that part is left out, the rest stays.
+  t=$(_mk_ticket)
+  _risk_notes "$t" none "${_VPLAN_MD}"
+  _approve "$t" WIL-1
+  { [ "$_RC" -eq 0 ] && ! grep -q 'Blast radius' <<<"$_OUT" && grep -qF 'Verification Plan (notes.md), 2 row(s):' <<<"$_OUT" &&
+    [ "$(_mf "$t" approved)" = "true" ]; } || {
+    ok=false
+    echo "  no blast radius: rc=$_RC out=$_OUT"
+  }
+  rm -rf "$t"
+  # No Verification Plan section.
+  t=$(_mk_ticket)
+  _risk_notes "$t" none "${_BLAST_MD}"
+  _approve "$t" WIL-1
+  { [ "$_RC" -eq 0 ] && grep -qF 'Blast radius (notes.md), 1 target(s):' <<<"$_OUT" && ! grep -q 'Verification Plan' <<<"$_OUT" &&
+    [ "$(_mf "$t" approved)" = "true" ]; } || {
+    ok=false
+    echo "  no verification plan: rc=$_RC out=$_OUT"
+  }
+  rm -rf "$t"
+  # No notes.md at all (and no risk on record): neither part, approval proceeds.
+  t=$(_mk_ticket)
+  _approve "$t" WIL-1
+  { [ "$_RC" -eq 0 ] && ! grep -q 'Blast radius' <<<"$_OUT" && ! grep -q 'Verification Plan' <<<"$_OUT" &&
+    [ "$(_mf "$t" approved)" = "true" ]; } || {
+    ok=false
+    echo "  no notes.md: rc=$_RC out=$_OUT"
+  }
+  rm -rf "$t"
+  $ok && _pass "approve.sh: shows blast radius, Verification Plan, plan, then the risk; a missing section or notes.md is left out and the approval proceeds" ||
+    _fail "approve.sh: table display or missing-section handling wrong"
+}
+
+# One table with 13 rows: one holds an escape sequence, one a direction
+# override, one is 300 characters long.
+test_approve_table_rows_non_plain_long_and_thirteenth() {
+  local t i rows="" long prompt
+  long=$(printf 'x%.0s' {1..300})
+  for i in 1 2 3 4 5 6 7 8 9 10 11 12 13; do
+    case "$i" in
+    3) rows="${rows}| \`evil\\\\e[2Jname\` | LOW | 1 callers | 0 | none | modifying |\n" ;;
+    4) rows="${rows}| \`bidi\\\\xe2\\\\x80\\\\xaetxet\` | LOW | 1 callers | 0 | none | modifying |\n" ;;
+    5) rows="${rows}| \`long\` | LOW | 1 callers | ${long} | none | modifying |\n" ;;
+    *) rows="${rows}| \`target${i}\` | LOW | 1 callers | 0 | none | modifying |\n" ;;
+    esac
+  done
+  t=$(_mk_ticket)
+  printf '%b' "# Notes\n\n## Blast Radius\n\n| Target | Risk | d=1 (WILL BREAK) | d=2 (LIKELY AFFECTED) | Affected Flows | Edit |\n|---|---|---|---|---|---|\n$(printf '%b' "$rows")\n## Session Log\n" >"$(_notes_file "$t")"
+  _approve "$t" WIL-1
+  prompt="${_OUT%%Type WIL-1 to confirm*}"
+  if [ "$_RC" -eq 0 ] && [ "$(grep -cxF '  (row not shown: not plain text)' <<<"$prompt")" = "2" ] &&
+    [[ "$prompt" != *$'\e'* ]] && [[ "$prompt" != *$'\xe2\x80\xae'* ]] && ! grep -q 'evil\|bidi' <<<"$prompt"; then
+    _pass "approve.sh: a table row with a control or direction character is replaced by a fixed line"
+  else
+    _fail "approve.sh: a non-plain table row reached the terminal (rc=$_RC out=$(cat -v <<<"$_OUT"))"
+  fi
+  local cut
+  cut=$(grep -F '  long: risk LOW' <<<"$prompt" || true)
+  if [ "${#cut}" -eq 160 ] && [[ "$cut" == *"xxx..." ]] && ! grep -q "$long" <<<"$prompt"; then
+    _pass "approve.sh: a table row longer than 160 characters is cut at 160"
+  else
+    _fail "approve.sh: a long table row was not cut at 160 (length ${#cut})"
+  fi
+  if grep -qxF 'Blast radius (notes.md), 13 target(s):' <<<"$prompt" && grep -qxF '  +1 more in notes.md' <<<"$prompt" &&
+    grep -qF '  target12: risk LOW' <<<"$prompt" && ! grep -q 'target13' <<<"$prompt"; then
+    _pass "approve.sh: a table of 13 rows shows 12 and '+1 more in notes.md'"
+  else
+    _fail "approve.sh: the 13th row should be counted, not shown (out=$_OUT)"
+  fi
+  rm -rf "$t"
+}
+
+# The person-only checks hold with a risk on screen: an agent or fleetd-worker
+# variable refuses before anything is read, and nothing is acknowledged.
+test_approve_with_risk_refused_in_agent_or_worker_session() {
+  local var t sha rc before ok=true
+  for var in CLAUDE_CODE_SESSION_ID FLEET_WORKER_PID FLEET_GENERATION; do
+    t=$(_mk_risk_ticket)
+    sha=$(_risk_sha "$t")
+    before=$(cat "$(_mfile "$t")")
+    rc=0
+    _tenv "$t" human_pty "${sha:0:12}" env "$var=1" bash "$APPROVE_SH" WIL-1 >"$t/out" 2>&1 || rc=$?
+    { [ "$rc" -eq 4 ] && _nothing_recorded "$t" "$before" && ! grep -q 'guards the null case' "$t/out"; } || {
+      ok=false
+      echo "  $var: rc=$rc out=$(cat "$t/out")"
+    }
+    rm -rf "$t"
+  done
+  # No terminal: the risk id on stdin does not count.
+  t=$(_mk_risk_ticket)
+  sha=$(_risk_sha "$t")
+  before=$(cat "$(_mfile "$t")")
+  rc=0
+  printf '%s\n' "${sha:0:12}" | _tenv "$t" human_env setsid -w bash "$APPROVE_SH" WIL-1 >"$t/out" 2>&1 || rc=$?
+  { [ "$rc" -eq 4 ] && _nothing_recorded "$t" "$before"; } || {
+    ok=false
+    echo "  no terminal: rc=$rc out=$(cat "$t/out")"
+  }
+  rm -rf "$t"
+  $ok && _pass "approve.sh: with a risk recorded, an agent or fleetd-worker session and a missing terminal are refused (exit 4); nothing acknowledged" ||
+    _fail "approve.sh: a risk acknowledgement was reachable without a person"
+}
+
 # ── operator text names the terminal command ────────────────────────────────
 # /ticket-approve and /ticket-reject only print a command, so a message that
 # tells a person to "run /ticket-approve <ID>" sends them on a detour. The
@@ -916,6 +1397,21 @@ test_approve_refused_for_symlinked_plan
 test_approve_reapprove_rebinds_changed_plan
 test_reject_clears_plan_binding
 test_binding_writer_refuses_agents_and_unapproved
+test_approve_acknowledges_the_risk_shown
+test_approve_risk_event_order
+test_ack_script_after_combined_approval_writes_nothing
+test_approve_risk_wrong_answer_records_nothing
+test_approve_plan_or_risk_changed_on_screen
+test_approve_version_recorded_on_screen_not_acknowledged
+test_approve_withheld_version_is_plan_only
+test_approve_risk_recorded_but_notes_unreadable
+test_approve_ack_write_fails_exit_20
+test_approve_already_approved_with_outstanding_risk
+test_approve_already_approved_needs_info_with_outstanding_risk
+test_approve_no_risk_prompt_is_unchanged
+test_approve_shows_tables_and_omits_missing_sections
+test_approve_table_rows_non_plain_long_and_thirteenth
+test_approve_with_risk_refused_in_agent_or_worker_session
 test_operator_text_names_terminal_command
 
 echo "---"

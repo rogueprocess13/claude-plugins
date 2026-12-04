@@ -1,0 +1,2 @@
+{"seq":1,"tid":"TKT-22","ts":"2026-11-11T09:00:00Z","gen":null,"event":"gate-held","data":{"reason":"regression-risk-unacknowledged","gate":"regression-risk","risk":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"from_hint":null,"idem":null}
+{"seq":2,"tid":"TKT-22","ts":"2026-11-11T09:30:00Z","gen":null,"event":"gate-released","data":{"provenance":"human","gate":"regression-risk","risk":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"from_hint":null,"idem":null}

@@ -125,83 +125,31 @@ source "$_RA_DIR/operator-root.sh" || die 1 "operator-root.sh could not be loade
 operator_resolve_repos_root "regression-ack" "$tid" || exit 3
 manifest_path=$(operator_require_manifest "regression-ack" "$tid") || exit 3
 
-# Sets RR_NOTES and RR_MANIFEST, or says why not (rc 2).
-_rr_resolve "$tid" "$notes" || exit 3
-notes="$RR_NOTES"
-
-# The section as it stands: read once, here. This text is what is shown,
-# hashed, recorded and acknowledged for the current version.
-_rr_section "$notes" || exit 7
-cur="$RR_SHA" cur_body="$RR_BODY"
-if [ -n "$cur" ]; then
-  regression_risk_plain "$cur_body" ||
-    die 7 "the Regression Risk section for $tid (risk ${cur:0:12}) is not plain text: it holds control or invisible characters, or is not valid UTF-8. Such text can hide or rewrite what a terminal shows, so nothing is displayed and nothing is acknowledged. Inspect it with 'cat -v $notes', have the section rewritten as plain text, then run this again."
-  _rr_record "$tid" "$cur" "$cur_body" || die 1 "could not record the risk in the manifest for $tid"
-fi
-
-recorded=$(regression_risk_recorded "$tid") || die 3 "the manifest for $tid could not be read"
-[ -n "$recorded" ] || die 5 "$notes has no Regression Risk section and no risk is recorded for $tid — nothing to acknowledge"
-outstanding_text=$(regression_risk_outstanding "$tid") || die 3 "the manifest for $tid could not be read"
-outstanding=()
-while IFS= read -r r; do
-  [ -z "$r" ] || outstanding+=("$r")
-done <<<"$outstanding_text"
+# What there is to acknowledge, read and checked (lib/regression-risk.sh).
+# Nothing is written before the answer: the section as it stands is recorded
+# by the record step, after the confirmation.
+_ra_stop() {
+  [ "$RR_ACK_RC" -ne 0 ] || return 0
+  [ -z "$RR_ACK_MSG" ] || echo "regression-ack: $RR_ACK_MSG" >&2
+  exit "$RR_ACK_RC"
+}
+regression_ack_collect "$tid" "$notes" || true
+_ra_stop
+notes="$RR_ACK_NOTES"
+outstanding=("${RR_ACK_OUTSTANDING[@]}")
 
 if [ "${#outstanding[@]}" -eq 0 ]; then
   already=true
 else
   already=false
-  # Every version is checked before anything is printed: its id is a sha256,
-  # and the text to be shown hashes to exactly that id and is plain.
-  declare -A show=() withheld=()
-  for r in "${outstanding[@]}"; do
-    [[ "$r" =~ ^[0-9a-f]{64}$ ]] || die 7 "the manifest for $tid holds a recorded risk whose id is not a sha256 — it was not written by the pipeline. Nothing is acknowledged."
-    if [ "$r" = "$cur" ]; then
-      body="$cur_body"
-    else
-      entry=$(jq -c --arg r "$r" '[(.regression_risks // [])[] | select(.risk == $r)] | if length == 1 then .[0] else error("ambiguous") end' "$RR_MANIFEST") ||
-        die 7 "the manifest for $tid has no single entry for risk ${r:0:12}. Nothing is acknowledged."
-      if [ "$(jq -r '.plain | tostring' <<<"$entry")" != "true" ]; then
-        withheld[$r]=1
-        continue
-      fi
-      body=$(jq -r 'if (.body | type) == "string" then .body else error("no body") end' <<<"$entry") ||
-        die 7 "risk ${r:0:12} for $tid has no recorded text. Nothing is acknowledged."
-    fi
-    sum=$(regression_risk_text_sha "$body") || die 1 "no sha256 tool (sha256sum or shasum)"
-    [ "$sum" = "$r" ] ||
-      die 7 "the text recorded for risk ${r:0:12} does not match its id: what would be shown is not what would be acknowledged. The manifest for $tid was changed outside the pipeline. Nothing is acknowledged."
-    regression_risk_plain "$body" ||
-      die 7 "the text recorded for risk ${r:0:12} is not plain text. Nothing is displayed and nothing is acknowledged."
-    show[$r]="$body"
-  done
-
-  last="${outstanding[$((${#outstanding[@]} - 1))]}"
-  id="${last:0:12}"
+  id="${RR_ACK_LAST:0:12}"
   {
     echo
     echo "Regression risk for $tid — ${#outstanding[@]} version(s) not acknowledged."
-    for r in "${outstanding[@]}"; do
-      echo
-      if [ "$r" = "$cur" ]; then
-        echo "--- risk ${r:0:12}: the section as notes.md has it now ---"
-      else
-        echo "--- risk ${r:0:12}: recorded earlier; notes.md no longer says this ---"
-      fi
-      if [ -n "${withheld[$r]:-}" ]; then
-        echo "  !! This version held control or invisible characters when it was recorded."
-        echo "  !! Its text was not kept and cannot be shown. You are acknowledging a"
-        echo "  !! version you cannot read here. Ask what it said before you go on."
-      else
-        printf '%s\n' "${show[$r]}" | sed 's/^/  /'
-      fi
-    done
+    printf '%s\n' "${RR_ACK_DISPLAY[@]}"
     echo
-    if [ -z "$cur" ]; then
-      echo "notes.md no longer has a Regression Risk section. Find out why before you acknowledge."
-    elif [ "$last" != "$cur" ]; then
-      echo "notes.md now shows a version that is already acknowledged. The text above is what is not."
-    fi
+    [ -z "$RR_ACK_WARN_REMOVED" ] || echo "$RR_ACK_WARN_REMOVED"
+    [ -z "$RR_ACK_WARN_STALE" ] || echo "$RR_ACK_WARN_STALE"
     echo "Recording in: $manifest_path (REPOS_ROOT from the $OPERATOR_ROOT_SOURCE)"
     printf 'Type %s to acknowledge everything shown above (anything else aborts): ' "$id"
   } >&9
@@ -213,28 +161,13 @@ else
   by="${TICKET_ACK_BY:-}"
   [ -n "$by" ] || by=$(git config user.name 2>/dev/null || true)
   [ -n "$by" ] || by="${USER:-unknown}"
-  by=$(printf '%s' "$by" | tr '\n\r|;' '    ') || by="unknown"
-  regression_risk_plain "$by" || by="unknown"
-  [ -n "$by" ] || by="unknown"
 
-  # notes.md must still say what was shown: a section changed while the
-  # person was reading is not what they acknowledged.
-  _rr_section "$notes" || exit 7
-  [ "$RR_SHA" = "$cur" ] || die 6 "notes.md changed while the risk was on screen. Nothing was recorded; run this again."
-
-  for r in "${outstanding[@]}"; do
-    set_ticket_regression_ack "$tid" "$r" human "$by" "$note" || die 1 "manifest write failed for $tid"
-  done
-  left=$(regression_risk_outstanding "$tid") || die 1 "the manifest for $tid could not be read back"
-  [ -z "$left" ] || die 1 "the manifest still shows an unacknowledged risk after the write"
-  # One gate-released record per acknowledged risk; fail-soft, the manifest
-  # fact is the record the gate reads.
-  for r in "${outstanding[@]}"; do
-    (
-      source "$_RA_DIR/events.sh" 2>/dev/null || exit 1
-      emit_event --idem "${tid}:regression-ack:${r:0:12}" "$tid" gate-released \
-        "$(jq -nc --arg r "$r" '{provenance: "human", gate: "regression-risk", risk: $r}')"
-    ) >/dev/null 2>&1 || echo "regression-ack: outbox event not written (the manifest fact stands)" >&2
+  # Re-reads notes.md, records the section, acknowledges every version shown
+  # and writes one gate-released event per version.
+  regression_ack_record "$tid" "$by" "$note" "" "${outstanding[@]}" || true
+  _ra_stop
+  for ((i = 0; i < RR_ACK_EVENTS_FAILED; i++)); do
+    echo "regression-ack: outbox event not written (the manifest fact stands)" >&2
   done
 fi
 

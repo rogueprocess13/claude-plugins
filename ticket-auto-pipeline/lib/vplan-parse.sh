@@ -119,9 +119,51 @@ vplan_parse() {
   vplan_section=$(echo "$text" | awk '/^### Per-Criterion Verification$/,/^## /' 2>/dev/null || true)
   [ -n "$vplan_section" ] || return 1
 
-  # LC_ALL=C: compare the ✓/✔ marks byte-for-byte, and keep tolower ASCII-only.
   local counts
-  counts=$(printf '%s\n' "$vplan_section" | LC_ALL=C awk '
+  counts=$(printf '%s\n' "$vplan_section" | _vplan_scan counts 2>/dev/null) || counts="0 0 0 0 0 0"
+  read -r VPLAN_ROWS VPLAN_VERIFIABLE VPLAN_V_ROLE VPLAN_V_NAV VPLAN_V_DATA VPLAN_V_EXPECTED <<<"$counts"
+  local _v
+  for _v in VPLAN_ROWS VPLAN_VERIFIABLE VPLAN_V_ROLE VPLAN_V_NAV VPLAN_V_DATA VPLAN_V_EXPECTED; do
+    [[ "${!_v}" =~ ^[0-9]+$ ]] || printf -v "$_v" '%s' 0
+  done
+
+  return 0
+}
+
+# vplan_rows <text>
+# The rows of the same `### Per-Criterion Verification` table, for a person
+# to read (one-approval-action D7; approve.sh shows them before it asks).
+# The same awk program as vplan_parse in its rows mode: a line is printed
+# here exactly when vplan_parse counts it in VPLAN_ROWS, so the number of
+# lines always equals VPLAN_ROWS (lib/tests/test-vplan-parse.sh holds the
+# two together on every fixture).
+# One line per row, three tab-separated fields:
+#   # <TAB> criterion <TAB> yes|no
+# `#` is the row's first cell and `criterion` the cell under the header that
+# starts with "criterion" (the second cell when no header says so), both
+# trimmed, as written; `yes` is the verifiable-cell rule of vplan_parse. A
+# tab inside a cell becomes a space; a missing cell is empty.
+# Reads stdin when called with no argument, like vplan_parse. Always exit 0:
+# empty input, no section or no table prints nothing. The text is an
+# agent's: the caller checks it is plain before it shows it.
+vplan_rows() {
+  local text
+  if [ $# -gt 0 ]; then text=$1; else text=$(cat); fi
+  text=${text//$'\r'/}
+  [ -n "$text" ] || return 0
+  grep -q '## Verification Plan' <<<"$text" 2>/dev/null || return 0
+  local vplan_section
+  vplan_section=$(echo "$text" | awk '/^### Per-Criterion Verification$/,/^## /' 2>/dev/null || true)
+  [ -n "$vplan_section" ] || return 0
+  printf '%s\n' "$vplan_section" | _vplan_scan rows 2>/dev/null || true
+  return 0
+}
+
+# _vplan_scan <counts|rows> — the one table parser behind vplan_parse and
+# vplan_rows; reads the extracted section on stdin.
+# LC_ALL=C: compare the ✓/✔ marks byte-for-byte, and keep tolower ASCII-only.
+_vplan_scan() {
+  LC_ALL=C awk -v mode="$1" '
     function trim(s) {
       # Spaces, tabs and UTF-8 no-break spaces (\302\240) on either side.
       while (sub(/^([ \t]|\302\240)/, "", s)) {}
@@ -155,9 +197,10 @@ vplan_parse() {
     {
       n = cells($0, c)
       if (!intable) {
-        intable = 1; vcol = 0; hn = n; rcol = 0; ncol = 0; dcol = 0; ecol = 0
+        intable = 1; vcol = 0; hn = n; rcol = 0; ncol = 0; dcol = 0; ecol = 0; ccol = 0
         for (i = 1; i <= n; i++) {
           h = norm(c[i])
+          if (!ccol && index(h, "criterion") == 1) ccol = i
           if (!vcol && index(h, "verifiable") == 1) vcol = i
           else if (!rcol && (index(h, "role") == 1 || index(h, "test user") > 0 || h == "user")) rcol = i
           else if (!ncol && (index(h, "navigation") > 0 || index(h, "nav") == 1)) ncol = i
@@ -171,6 +214,14 @@ vplan_parse() {
       # last header column, the mark is still the last cell of the row.
       vc = vcol
       if (vcol && vcol == hn && n > hn) vc = n
+      if (mode == "rows") {
+        # Rows mode: the row as a person reads it, one line per counted row.
+        cc = ccol ? ccol : 2
+        num = (n >= 1) ? trim(c[1]) : ""
+        crit = (cc <= n) ? trim(c[cc]) : ""
+        gsub(/[\t\r\n]/, " ", num); gsub(/[\t\r\n]/, " ", crit)
+        printf "%s\t%s\t%s\n", num, crit, ((vc && vc <= n && yes(c[vc])) ? "yes" : "no")
+      }
       if (vc && vc <= n && yes(c[vc])) {
         ver++
         # Seam audit Track 0.3: per-column evidence from the verifiable rows
@@ -181,15 +232,8 @@ vplan_parse() {
         if (ecol && ecol <= n && filled(c[ecol], 0)) vexp++
       }
     }
-    END { printf "%d %d %d %d %d %d\n", rows, ver, vrole, vnav, vdata, vexp }
-  ' 2>/dev/null) || counts="0 0 0 0 0 0"
-  read -r VPLAN_ROWS VPLAN_VERIFIABLE VPLAN_V_ROLE VPLAN_V_NAV VPLAN_V_DATA VPLAN_V_EXPECTED <<<"$counts"
-  local _v
-  for _v in VPLAN_ROWS VPLAN_VERIFIABLE VPLAN_V_ROLE VPLAN_V_NAV VPLAN_V_DATA VPLAN_V_EXPECTED; do
-    [[ "${!_v}" =~ ^[0-9]+$ ]] || printf -v "$_v" '%s' 0
-  done
-
-  return 0
+    END { if (mode != "rows") printf "%d %d %d %d %d %d\n", rows, ver, vrole, vnav, vdata, vexp }
+  '
 }
 
 # ── Self-test mode ────────────────────────────────────────────────────────

@@ -506,8 +506,9 @@ set_ticket_regression_risk() {
 # acknowledgement never covers a risk that changed afterwards. Only
 # provenance `human` is accepted: there is no policy acknowledgement.
 # Refuses an agent or fleetd-worker context (exit 4), like adr_accept. The
-# only caller is lib/regression-ack.sh. Exit 3 on a bad argument, 1 when no
-# manifest exists yet.
+# only caller is regression_ack_record (lib/regression-risk.sh), which
+# lib/regression-ack.sh and ticket-approve/approve.sh run. Exit 3 on a bad
+# argument, 1 when no manifest exists yet.
 set_ticket_regression_ack() {
   local tid="$1" risk="$2" provenance="$3" by="$4" note="${5:-}"
   if [ -n "${CLAUDE_CODE_SESSION_ID:-}" ] || [ -n "${FLEET_WORKER_PID:-}" ] || [ -n "${FLEET_GENERATION:-}" ]; then

@@ -79,6 +79,7 @@ Stdlib only.
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -793,18 +794,71 @@ def gate_hold_approve_command(tid):
     return f'bash ~/.claude/skills/ticket-approve/approve.sh {tid}'
 
 
-def gate_hold_comment_body(tid, hold_id, reason):
+# What `hold-question.sh text` may print: fixed sentences, allow-listed axis
+# names and integers. Checked again here, so a script that printed anything
+# else (a stale or replaced copy) adds nothing to a comment or a message.
+_HOLD_QUESTION_RE = re.compile(r'^[A-Za-z0-9 ();:,.-]{1,400}$')
+HOLD_QUESTION_TIMEOUT_SECS = 5
+# The only variables the script is given. It needs `REPOS_ROOT` to find the
+# manifest; it gets no log, heartbeat, generation or worker variable, so
+# nothing it sources can be steered into writing.
+_HOLD_QUESTION_ENV_KEYS = ('PATH', 'HOME', 'REPOS_ROOT', 'LANG', 'LC_ALL',
+                           'TMPDIR')
+
+
+def hold_question(tid, reason, log_file, lib_dir=None,
+                  timeout=HOLD_QUESTION_TIMEOUT_SECS):
+    """What the person is being asked, from ticket-auto-pipeline's
+    `lib/hold-question.sh text` (one-approval-action D9/D10): for a
+    `complex-ticket` hold the complexity axes that fired, and for an entry
+    hold with an unacknowledged Regression Risk the sentence that approving
+    also acknowledges it.
+
+    The script is read-only and prints one line of fixed words. Returns ''
+    when it is missing, exits non-zero, times out, or prints nothing or
+    anything outside `_HOLD_QUESTION_RE`: the announcement is then exactly
+    the text it was before the question existed.
+    """
+    try:
+        lib = Path(lib_dir) if lib_dir else phase_dispatch.ticket_auto_lib_dir()
+        script = lib / 'hold-question.sh'
+        if not script.is_file():
+            return ''
+        env = {k: os.environ[k] for k in _HOLD_QUESTION_ENV_KEYS
+               if os.environ.get(k)}
+        proc = subprocess.run(
+            ['bash', str(script), 'text', str(tid), str(reason or ''),
+             str(log_file)],
+            env=env, stdin=subprocess.DEVNULL, capture_output=True,
+            text=True, timeout=timeout,
+        )
+    except (subprocess.SubprocessError, OSError, ValueError):
+        return ''
+    if proc.returncode != 0:
+        return ''
+    out = proc.stdout.strip()
+    if not _HOLD_QUESTION_RE.match(out):
+        return ''
+    return out
+
+
+def gate_hold_comment_body(tid, hold_id, reason, question=''):
     """The tracker comment for a newly created approval-type gate hold.
 
-    Built only from the ticket id, fleetd's own minted `hold_id`, and a
-    fixed sentence chosen by `reason` — no log text, no environment value,
-    so nothing secret can reach it.
+    Built only from the ticket id, fleetd's own minted `hold_id`, a fixed
+    sentence chosen by `reason` and, when given, `question` (the output of
+    `hold_question`: fixed sentences, allow-listed axis names and integers)
+    — no log text, no environment value, so nothing secret can reach it.
     """
-    return '\n'.join([
+    lines = [
         f'🔒 **Pipeline held — waiting for approval** · `{hold_id}`',
         '',
         f'**Why:** {gate_hold_reason_text(reason)}',
         '',
+    ]
+    if question:
+        lines += [question, '']
+    lines += [
         'To approve, a person runs this in their own terminal, from the '
         'tickets root:',
         '',
@@ -813,10 +867,12 @@ def gate_hold_comment_body(tid, hold_id, reason):
         '```',
         '',
         'fleetd sees the approval on its next gate check.',
-    ])
+    ]
+    return '\n'.join(lines)
 
 
-def post_gate_hold_comment(tid, hold_id, reason, lib_dir=None, timeout=30):
+def post_gate_hold_comment(tid, hold_id, reason, lib_dir=None, timeout=30,
+                           question=''):
     """Post fleetd's one tracker comment for a newly created approval-type
     gate hold. Same transport as `post_human_hold_comment` (`linear-api.sh`
     `save_comment`), but no label: approval is a manifest fact recorded by
@@ -832,7 +888,7 @@ def post_gate_hold_comment(tid, hold_id, reason, lib_dir=None, timeout=30):
               f'{linear_api}; hold comment for {tid} not posted',
               file=sys.stderr)
         return False
-    body = gate_hold_comment_body(tid, hold_id, reason)
+    body = gate_hold_comment_body(tid, hold_id, reason, question=question)
     try:
         proc = subprocess.run(
             ['bash', '-c',

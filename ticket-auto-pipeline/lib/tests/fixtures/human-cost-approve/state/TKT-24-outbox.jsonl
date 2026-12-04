@@ -1,0 +1,5 @@
+{"seq":1,"tid":"TKT-24","ts":"2026-11-13T09:00:00Z","gen":null,"event":"gate-held","data":{"reason":"regression-risk-unacknowledged","gate":"regression-risk","risk":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"from_hint":null,"idem":null}
+{"seq":2,"tid":"TKT-24","ts":"2026-11-13T09:10:00Z","gen":null,"event":"gate-held","data":{"reason":"plan-changed-since-approval"},"from_hint":null,"idem":null}
+{"seq":3,"tid":"TKT-24","ts":"2026-11-13T09:40:00Z","gen":null,"event":"human-approved","data":{"provenance":"human"},"from_hint":null,"idem":null}
+{"seq":4,"tid":"TKT-24","ts":"2026-11-13T09:40:01Z","gen":null,"event":"gate-released","data":{"provenance":"human","gate":"regression-risk","risk":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","via":"approve"},"from_hint":null,"idem":null}
+{"seq":5,"tid":"TKT-24","ts":"2026-11-13T09:45:00Z","gen":null,"event":"gate-released","data":{"provenance":"human"},"from_hint":null,"idem":null}

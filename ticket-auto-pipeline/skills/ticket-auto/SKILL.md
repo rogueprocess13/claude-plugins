@@ -419,7 +419,7 @@ _gate_rc=$?
 if [ $_gate_rc -eq 0 ]; then
   hb-wrap.sh gate "phase-transition" "ok" "GATE → IMPLEMENT"
 elif [ $_gate_rc -eq 1 ]; then
-  echo "Gate held for {TICKET_ID}. Answer the Open Questions in Linear first (approving first re-holds it), then run in your own terminal, from the tickets root: bash ~/.claude/skills/ticket-approve/approve.sh {TICKET_ID}"
+  bash ~/.claude/skills/lib/hold-question.sh router "{TICKET_ID}" "{LOG_FILE}" || echo "Gate held for {TICKET_ID}. Answer the Open Questions first, then run: bash ~/.claude/skills/ticket-approve/approve.sh {TICKET_ID}"
   bash ~/.claude/skills/lib/plog.sh --log-file "{LOG_FILE}" META gate-held info "held"
   bash ~/.claude/skills/lib/pipeline-finalize.sh "{TICKET_ID}" 0 "{LOG_FILE}" || true
   exit 0

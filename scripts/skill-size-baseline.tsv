@@ -66,12 +66,12 @@ ticket-auto-pipeline/skills/skill-docs/SKILL.md	5168	177
 ticket-auto-pipeline/skills/ticket-appraise-exec/SKILL.md	26055	446
 # exception: pending reduction, skill-size programme changes 3-5
 ticket-auto-pipeline/skills/ticket-appraise/SKILL.md	34827	507
-ticket-auto-pipeline/skills/ticket-approve/SKILL.md	1318	25
+ticket-auto-pipeline/skills/ticket-approve/SKILL.md	1309	25
 ticket-auto-pipeline/skills/ticket-audit-exec/SKILL.md	8285	185
 ticket-auto-pipeline/skills/ticket-audit/SKILL.md	14740	301
 # exception: router floor ~22-26 KB (spawn bracketing, Agent-tool instruction, dispatch table, verdict rules)
 # allow-growth: #865 — STEP_4_5 env-blocked branch: an env stop halts for a person, never re-implements (+350 bytes, 0.178.0)
-ticket-auto-pipeline/skills/ticket-auto/SKILL.md	42424	764
+ticket-auto-pipeline/skills/ticket-auto/SKILL.md	42420	764
 ticket-auto-pipeline/skills/ticket-batch-appraise/SKILL.md	4825	134
 ticket-auto-pipeline/skills/ticket-batch-verify/SKILL.md	9399	207
 ticket-auto-pipeline/skills/ticket-cancel/SKILL.md	2076	30

@@ -673,7 +673,16 @@ with open(path, 'w') as f:
 # row). Both derive the key with `fleet_gate_held_key` below, the one
 # derivation, so the shared sidecar sends one message per hold, whichever
 # caller is first. `why` (optional, 4th arg) is fleetd's plain sentence for
-# the hold reason; without it the original complex-ticket line is used.
+# the hold reason; without it the generic approval sentence is used (the
+# hold is not always a complex ticket).
+#
+# `log_file` (optional, 6th arg; one-approval-action D10) is the ticket's
+# pipeline log. With it, the message also carries what the person is being
+# asked: `_fleet_gate_held_question`, one line of fixed words from
+# ticket-auto-pipeline's read-only `hold-question.sh text <tid> auto <log>`.
+# fleet-reconcile.sh passes it. fleetd does not: it asked once already and
+# sends the line inside `why`. No script, a failure or no line leaves the
+# message as it was.
 #
 # One hold, one message, whatever the key (follow-up to #847): the key of
 # one hold can change after it was sent. fleetd announces a phase-dispatch
@@ -746,8 +755,28 @@ except Exception:
   return 0
 }
 
+# _fleet_gate_held_question <tid> <log_file> — the question line, or nothing.
+# Runs with a short timeout and only PATH, HOME and REPOS_ROOT, so nothing
+# the script sources can be steered into writing. The output is checked
+# again here: fixed words, allow-listed axis names and integers only.
+_fleet_gate_held_question() {
+  local tid="$1" log_file="$2" dir script="" out=""
+  [ -n "$log_file" ] && [ -f "$log_file" ] || return 0
+  for dir in "${CLAUDE_SKILLS_LIB:-}" "$_NOTIFY_DIR/../../ticket-auto-pipeline/lib" "$HOME/.claude/skills/lib"; do
+    [ -n "$dir" ] && [ -f "$dir/hold-question.sh" ] || continue
+    script="$dir/hold-question.sh"
+    break
+  done
+  [ -n "$script" ] || return 0
+  out=$(env -i PATH="$PATH" HOME="${HOME:-}" REPOS_ROOT="${REPOS_ROOT:-}" \
+    timeout 5 bash "$script" text "$tid" auto "$log_file" </dev/null 2>/dev/null) || return 0
+  [[ "$out" =~ ^[A-Za-z0-9\ \(\)\;:,.-]+$ ]] && [ "${#out}" -le 400 ] || return 0
+  printf '%s' "$out"
+  return 0
+}
+
 fleet_notify_gate_held() {
-  local tid="$1" state_dir="$2" held_at="${3:-}" why="${4:-}" hold_id="${5:-}"
+  local tid="$1" state_dir="$2" held_at="${3:-}" why="${4:-}" hold_id="${5:-}" log_file="${6:-}"
 
   local content_key
   if command -v sha256sum >/dev/null 2>&1; then
@@ -787,7 +816,10 @@ fleet_notify_gate_held() {
     return 0
   fi
 
-  [ -n "$why" ] || why="Complex ticket held at the Approve gate — appraise/exec are done, waiting on approval."
+  [ -n "$why" ] || why="The ticket is waiting for a person's approval."
+  local question
+  question=$(_fleet_gate_held_question "$tid" "$log_file") || question=""
+  [ -z "$question" ] || why="$why $question"
   local text
   text=$(printf ':raised_hand: *%s* needs your approval\n%s\n\nApprove in your own terminal, from the tickets root:\n`bash ~/.claude/skills/ticket-approve/approve.sh %s`\nThen re-dispatch the epic.' \
     "$tid" "$why" "$tid")
