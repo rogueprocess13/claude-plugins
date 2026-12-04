@@ -644,8 +644,76 @@ test_validate_reports_tickets_layout() {
   [ "$ok" -eq 1 ]
 }
 
+# review-finding-rule: the PR_REVIEW_FIX_SEVERITY row. Absent when the field
+# is unset, `info` for a valid value, `warn` for an invalid one, never an
+# issue, in both modes.
+_fix_sev_run() { # mode project-dir -> env-check output, then a last line RC=<n>
+  local rc=0
+  (
+    unset PR_REVIEW_FIX_SEVERITY
+    LINEAR_API_KEY=test GITHUB_PERSONAL_ACCESS_TOKEN=test \
+      bash "$LIB_DIR/env-check.sh" --mode="$1" "$2" </dev/null 2>/dev/null
+  ) || rc=$?
+  echo "RC=$rc"
+}
+
+test_fix_severity_row_absent_when_unset() {
+  local d ok=1
+  d=$(mktemp -d)
+  _mk_project_dir "$d"
+  ! _fix_sev_run full "$d" | grep -q 'PR_REVIEW_FIX_SEVERITY' || ok=0
+  ! _fix_sev_run validate "$d" | grep -q 'PR_REVIEW_FIX_SEVERITY' || ok=0
+  rm -rf "$d"
+  [ "$ok" -eq 1 ]
+}
+
+test_fix_severity_row_info_when_valid() {
+  local d out rc_full rc_validate ok=1
+  d=$(mktemp -d)
+  _mk_project_dir "$d"
+  rc_full=$(_fix_sev_run full "$d" | tail -1)
+  rc_validate=$(_fix_sev_run validate "$d" | tail -1)
+  echo 'PR_REVIEW_FIX_SEVERITY = Minor' >>"$d/CLAUDE.md"
+  out=$(_fix_sev_run full "$d")
+  grep -q '^PR_REVIEW_FIX_SEVERITY|info|minor|CLAUDE.md|.*nit rows are recorded as notes' <<<"$out" || ok=0
+  # Never an issue: the exit code is what it was without the field.
+  [ "$(tail -1 <<<"$out")" = "$rc_full" ] || ok=0
+  out=$(_fix_sev_run validate "$d")
+  grep -q 'info.*PR_REVIEW_FIX_SEVERITY (minor via CLAUDE.md)' <<<"$out" || ok=0
+  [ "$(tail -1 <<<"$out")" = "$rc_validate" ] || ok=0
+  # The environment wins over the field.
+  out=$(
+    LINEAR_API_KEY=test GITHUB_PERSONAL_ACCESS_TOKEN=test PR_REVIEW_FIX_SEVERITY=nit \
+      bash "$LIB_DIR/env-check.sh" --mode=full "$d" </dev/null 2>/dev/null
+  ) || true
+  grep -q '^PR_REVIEW_FIX_SEVERITY|info|nit|env|' <<<"$out" || ok=0
+  rm -rf "$d"
+  [ "$ok" -eq 1 ]
+}
+
+test_fix_severity_row_warn_when_invalid() {
+  local d out rc_full rc_validate ok=1
+  d=$(mktemp -d)
+  _mk_project_dir "$d"
+  rc_full=$(_fix_sev_run full "$d" | tail -1)
+  rc_validate=$(_fix_sev_run validate "$d" | tail -1)
+  echo 'PR_REVIEW_FIX_SEVERITY: high' >>"$d/CLAUDE.md"
+  out=$(_fix_sev_run full "$d")
+  grep -q '^PR_REVIEW_FIX_SEVERITY|warn|high|CLAUDE.md|invalid: .*the default major applies' <<<"$out" || ok=0
+  # A warning, never an issue or a failure.
+  [ "$(tail -1 <<<"$out")" = "$rc_full" ] || ok=0
+  out=$(_fix_sev_run validate "$d")
+  grep -q 'warn.*PR_REVIEW_FIX_SEVERITY (high via CLAUDE.md)' <<<"$out" || ok=0
+  [ "$(tail -1 <<<"$out")" = "$rc_validate" ] || ok=0
+  rm -rf "$d"
+  [ "$ok" -eq 1 ]
+}
+
 for fn in \
   test_validate_passes_all_required \
+  test_fix_severity_row_absent_when_unset \
+  test_fix_severity_row_info_when_valid \
+  test_fix_severity_row_warn_when_invalid \
   test_validate_fails_missing_linear_key \
   test_validate_fails_missing_github_token \
   test_validate_warns_missing_optional \

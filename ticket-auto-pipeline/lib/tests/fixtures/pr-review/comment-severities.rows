@@ -1,0 +1,7 @@
+1	Login button is shown on the home page	✅
+2	Session token is rotated on login	⚠️	blocker
+3	Audit row is written	❌	major
+4	Error text names the field	⚠️	major
+5	Spinner is shown while saving	⚠️	minor
+6	Help text uses sentence case	⚠️	nit
+7	Locked account is refused	❌	blocker

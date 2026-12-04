@@ -6,6 +6,8 @@
 
 Bridges the gap between PR review and re-implementation. Locates the PR review findings (from the GitHub PR comment or local session file), parses gap items with their requirement numbers and statuses, determines the iteration number, and appends a structured `## PR Review #N` section to the plan artifact (simple-fix.md or openspec tasks.md). Each gap includes a concrete "What needs to change" derived from the requirement and suggested fix. Updates Linear state to Ready with approved label so ticket-implement can process the gaps in a new round.
 
+Only gaps are work. The review comment marks each row that is below the fix threshold with `(note)`; `pr-review-comment.sh parse` tags it `NOTE`, and this skill never plans a change for it. See [Gaps and notes](#gaps-and-notes).
+
 ## Trigger
 
 **Slash command:** `/ticket-pr-iterate <ID>`
@@ -62,9 +64,17 @@ flowchart TD
 
 | Step | Script | Role |
 |------|--------|------|
-| 2b | `lib/pr-review-comment.sh parse` | Reads the latest review comment: verdict, rows, next steps |
+| 2b | `lib/pr-review-comment.sh parse` | Reads the latest review comment: verdict, rows with a `GAP` / `NOTE` / `OK` tag and severity, next steps, `GAPS`, `NOTES`, `THRESHOLD` |
 | 3 | `lib/plan-append-review.sh next` | Resolves the plan artifact and the next iteration N; exit 4 past 3 iterations |
 | 4 | `lib/plan-append-review.sh append` | Appends the PR Review #N section atomically and logs `iterate-plan` |
+
+## Gaps and notes
+
+- **Work list.** Step 2c takes the `ROW` lines that `parse` tagged `GAP`. A `NOTE` row is already recorded in the ticket's `notes.md` by the review; this skill does not plan a change for it.
+- **`parse` does not read the environment.** A row is a note only when its Severity cell in the comment ends in `(note)`. So the threshold that counts is the one the review used, even when `PR_REVIEW_FIX_SEVERITY` changed afterwards.
+- **A comment in the old format** (no Severity column, written before 0.183.0) is read with every row that is not `✅` as a gap. That was the old rule.
+- **The session file fallback.** When there is no PR and the skill reads `pr-review-session.md`, every row found there is a gap.
+- **`GAPS`** counts gap rows only. A review that has notes and no gaps has a passing verdict, and this skill stops with "no gaps".
 
 ## Related skills
 

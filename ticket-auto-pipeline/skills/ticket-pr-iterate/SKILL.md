@@ -80,7 +80,7 @@ If no PR is found → check for a local session file:
 find {ticket-dir} -name "pr-review-session.md"
 ```
 
-- **Found** → read it. Extract the verdict and any gap notes from the step trace. Skip Step 2b and go directly to Step 3.
+- **Found** → read it. Extract the verdict and any gap notes from the step trace; every row found there is a gap. Skip Step 2b and go directly to Step 3.
 - **Not found** → stop and tell the user:
   > "No PR or pr-review-session.md found for {TICKET-ID}. Run `/ticket-pr-review {TICKET-ID}` first."
 
@@ -95,17 +95,19 @@ gh pr view {PR_NUMBER} --repo "$GH_REPO" --json comments --jq '.comments[] | sel
 ```
 
 `pr-review-comment.sh` (the format ticket-pr-review renders) reads the latest review comment and
-prints `VERDICT=pass|gaps`, one `ROW<TAB>N<TAB>status<TAB>requirement` per requirement,
-`NEXT_STEP<TAB>text` per suggested next step, and `GAPS=<n>`. Exit 1 (no review comment) → fall
-back to `pr-review-session.md` as in Step 2a; if that also doesn't exist → stop.
+prints `VERDICT=pass|gaps`, one `ROW<TAB>N<TAB>status<TAB>requirement<TAB>tag<TAB>severity` per
+requirement (tag `OK`, `GAP` or `NOTE`), `NEXT_STEP<TAB>text` per suggested next step, `GAPS=<n>`,
+`NOTES=<n>` and `THRESHOLD=`. Exit 1 (no review comment) → fall back to `pr-review-session.md`
+as in Step 2a; if that also doesn't exist → stop.
 
 ### Step 2c — Collect the gaps
 
 If `VERDICT=pass`, stop and report:
 > "{TICKET-ID} PR review already passed — no gaps to iterate on."
 
-Otherwise `{GAPS}` = the `ROW` lines whose status is ⚠️ (Partial) or ❌ (Missing): `number`,
-`requirement`, `status`, and `suggested_fix` — the `NEXT_STEP` that names that requirement, if any.
+Otherwise `{GAPS}` = the `ROW` lines tagged `GAP`: `number`, `requirement`, `status`, and
+`suggested_fix` — the `NEXT_STEP` that names that requirement, if any. Never plan a change for a
+`NOTE` row: it is already recorded in notes.md.
 
 bash ~/.claude/skills/lib/plog.sh PR-REVIEW iterate-findings done "{N} gaps parsed"
 

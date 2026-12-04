@@ -390,6 +390,18 @@ if [ "${_MODE:-full}" = "validate" ]; then
     done < <(fast_path_threshold_env_check_row "$(dirname "$CLAUDE_MD")" 2>/dev/null || true)
   fi
 
+  # PR_REVIEW_FIX_SEVERITY (optional, review-finding-rule) — silent when
+  # unset. An invalid value is a warning, never a failure.
+  if [ -f "$SCRIPT_DIR/pr-review-severity.sh" ]; then
+    source "$SCRIPT_DIR/pr-review-severity.sh"
+    while IFS='|' read -r _ps_name _ps_status _ps_value _ps_loc _ps_note; do
+      case "$_ps_status" in
+      warn) warn "$_ps_name ($_ps_value via $_ps_loc)" "$_ps_note" ;;
+      *) [ -z "$_ps_name" ] || info "$_ps_name ($_ps_value via $_ps_loc)" "$_ps_note" ;;
+      esac
+    done < <(pr_review_severity_env_check_row "$(dirname "$CLAUDE_MD")" 2>/dev/null || true)
+  fi
+
   # DESIGN_ROOT (optional, #858) — silent when unset. Set, it makes
   # DESIGN_REF_MISSING blocking, so a folder that does not exist warns.
   if [ -f "$SCRIPT_DIR/design-ref.sh" ]; then
@@ -795,6 +807,17 @@ if [ -f "$SCRIPT_DIR/fast-path-threshold.sh" ]; then
   while IFS='|' read -r _fp_name _fp_status _fp_value _fp_loc _fp_note; do
     [ -z "$_fp_name" ] || _var "$_fp_name" "$_fp_status" "$_fp_value" "$_fp_loc" "$_fp_note"
   done < <(fast_path_threshold_env_check_row "$PROJECT_DIR" 2>/dev/null || true)
+fi
+
+# ── PR review fix threshold ─────────────────────────────────────────────────
+# Printed only when PR_REVIEW_FIX_SEVERITY is set (environment, else
+# CLAUDE.md): warn when it is invalid, info otherwise, never an issue
+# (lib/pr-review-severity.sh, review-finding-rule).
+if [ -f "$SCRIPT_DIR/pr-review-severity.sh" ]; then
+  source "$SCRIPT_DIR/pr-review-severity.sh"
+  while IFS='|' read -r _ps_name _ps_status _ps_value _ps_loc _ps_note; do
+    [ -z "$_ps_name" ] || _var "$_ps_name" "$_ps_status" "$_ps_value" "$_ps_loc" "$_ps_note"
+  done < <(pr_review_severity_env_check_row "$PROJECT_DIR" 2>/dev/null || true)
 fi
 
 # ── Design sources ──────────────────────────────────────────────────────────
