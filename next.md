@@ -2893,9 +2893,22 @@ produces the data that changes 2 and 5 are judged by.
             from an `amended #N` line, not passed by the skill; tracker counters are `null`, not 0, on
             a failed fetch; the report follows retro's whole-row confounded rule and adds pairing rules
             (approval fallback boundary, rejection and cancel end a hold).
-      - [ ] Live (task 8.1): run the report read-only over the finished project's state on the
-            tickets host and record the numbers here as the baseline for changes 2 and 5. Not yet run
-            under jq 1.6 or on real data.
+      - [x] Live (task 8.1): run 2026-12-04, read-only, from the finished project's tickets root
+            (this checkout's script, jq 1.7; exit 0, 0 malformed lines, 0 unreadable manifests). Still
+            not run under jq 1.6. **Baseline for changes 2 and 5** (all 44 tickets predate change 1,
+            so provenance and complexity source are `unknown`):
+            - 36 holds, all closed: 106 h 40 min wall-clock wait. The person changed something in
+              4 of 36 (11.1%), every one a plan amendment at the entry gate.
+            - Entry gate: 29 holds, 92 h 36 min, median 17 min, longest 37 h 29 min, 4 changed (13.8%).
+            - Regression-risk gate: 7 holds, 14 h 4 min, median 12 min, longest 12 h 39 min, 0 changed.
+              3 of the 7 opened within a minute of an entry hold on the same ticket: the second stop
+              change 2 removes. 39 acknowledgements were recorded over 44 tickets against 7 hold rows.
+            - Class against outcome: simple 16 (12 Smooth, 4 Rough: underestimated); complex 28
+              (9 Smooth, 16 Rough, 3 Hard; confounded).
+            - Data quality: 48 releases with no open hold were ignored (issue #947).
+            - For change 5: 25 of 29 entry holds ended in an unchanged approval. The source of each
+              complex class is not known for this project, so the "planner strategy alone" candidate
+              needs a project run on 0.181.0 or later before it can be judged.
       - [ ] Archive the openspec change after the live check.
 - [ ] 2. **`one-approval-action` — fewer stops, same authority.** `approve.sh` shows an outstanding
       Regression Risk, the blast-radius targets and the Verification Plan rows, takes one typed
