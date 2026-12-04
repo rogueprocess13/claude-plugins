@@ -247,8 +247,16 @@ if [ "$ALREADY_APPROVED" != "true" ]; then
   # flow.sh owns the approval write; the binding is recorded right after it.
   # A failed record is a failed approval: an approval with no binding never
   # passes a gate, so the ticket stays held until this succeeds.
+  # Who approved (human-cost-evidence D3): TICKET_APPROVE_BY, else git's
+  # user.name, else $USER — the same order regression-ack.sh uses. Stays in
+  # the local manifest; nothing sends it to the tracker.
+  _by="${TICKET_APPROVE_BY:-}"
+  [ -n "$_by" ] || _by=$(git config user.name 2>/dev/null || true)
+  [ -n "$_by" ] || _by="${USER:-unknown}"
+  _by=$(printf '%s' "$_by" | LC_ALL=C tr -d '\000-\037\177' | tr '|;' '  ') || _by="unknown"
+  [ -n "$_by" ] || _by="unknown"
   _b_rc=0
-  set_ticket_approved_plan "$TICKET_ID" "$PLAN_RECORD" || _b_rc=$?
+  set_ticket_approved_plan "$TICKET_ID" "$PLAN_RECORD" "$_by" || _b_rc=$?
   if [ "$_b_rc" -ne 0 ]; then
     echo "ticket-approve: the approval was recorded but the plan it is for could not be (exit $_b_rc). The ticket stays held: run this again." >&2
     exit 8

@@ -46,7 +46,7 @@
       ],
       "description": "Human approved the plan",
       "precondition": "must_not_be_epic",
-      "emits": { "event": "human-approved", "data": {} }
+      "emits": { "event": "human-approved", "data": { "provenance": "{provenance}" } }
     },
     "human-reject": {
       "from": "Approve",
@@ -302,9 +302,9 @@
     },
     "human-approved": {
       "trigger": "human-approve",
-      "data_from": [],
-      "payload": {},
-      "description": "A human approved the plan."
+      "data_from": ["provenance"],
+      "payload": { "provenance": "string" },
+      "description": "The plan was approved. provenance is human (a person ran approve.sh) or policy (the entry gate approved a simple ticket)."
     },
     "human-rejected": {
       "trigger": "human-reject",

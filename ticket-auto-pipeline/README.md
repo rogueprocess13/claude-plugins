@@ -215,6 +215,22 @@ Approval and rejection are facts in the ticket's local manifest (tracker-approva
 
 The two slash commands need `REPOS_ROOT` in the environment (see [Required Environment](#required-environment)).
 
+**What is recorded about a decision.** All of it stays in local files. The approver's name is never sent to the tracker.
+
+- An approval writes `approved_plan.by` and `recorded_at` to the ticket manifest, and a `last_approval` field (`provenance`, `at`, and for a person `by` and the 12-hex plan id) that stays after the approval is cleared at the end of implementation. `by` is `TICKET_APPROVE_BY`, else `git config user.name`, else `$USER`.
+- The `human-approved` outbox event carries `provenance` (`human` or `policy`). Every entry-gate pass on a person's approval writes one `gate-released` event, so each `gate-held` has a release with a time.
+- The pipeline log gets `META|complexity-axes` (which axes made the ticket complex, and the source of the class) and, from gate reconcile, `amended #N` and `clean — answers recorded`.
+- `runs.jsonl`: the `human` record takes the approval from the manifest and needs no tracker key; the `merge` record has `merged_by`.
+
+**Human cost report.** From the tickets root:
+
+```bash
+bash ~/.claude/skills/lib/human-cost-report.sh          # markdown
+bash ~/.claude/skills/lib/human-cost-report.sh --json   # one JSON object
+```
+
+It reads the outboxes, pipeline logs, manifests and `runs.jsonl`, and prints the wait from hold to release per gate kind, the holds where the person changed something (a rejection, an amendment, recorded answers, a re-hold), the human actions per ticket, and complexity class against outcome by the source of the class. It uses no model and no network, and writes nothing. Waits are wall-clock time, nights and weekends included. The report ends with a list of what it cannot see. Exit 0 report (also when there are no tickets), 2 usage, 3 log directory not found, 4 no `jq`.
+
 ### Flow Control
 
 | Command | What it does |

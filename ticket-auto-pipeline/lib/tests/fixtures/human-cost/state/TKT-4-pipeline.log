@@ -1,0 +1,3 @@
+2026-12-01T11:00:00Z|META|schema|info|1
+2026-12-01T11:59:00Z|META|complexity|info|complex
+2026-12-01T11:59:01Z|META|complexity-axes|info|{"class":"complex","sweep":null,"blast":null,"axes":[{"name":"reversibility","weight":3,"detail":"fast-path"}],"source":"planner-strategy"}

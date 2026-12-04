@@ -623,8 +623,9 @@ test_flow_policy_approval_unaffected() {
   _tenv "$t" env CLAUDE_CODE_SESSION_ID=abc FLEET_WORKER_PID=1 setsid -w \
     bash "$FLOW_SH_REAL" WIL-1 human-approve --provenance policy >/dev/null 2>&1 </dev/null || rc=$?
   if [ "$rc" -eq 0 ] && [ "$(_mf "$t" approved)" = "true" ] && [ "$(_mf "$t" approval_provenance)" = "policy" ] &&
-    [ "$(_mf "$t" stage)" = "Ready" ] && [ "$(_events "$t" human-approved)" = "1" ]; then
-    _pass "flow.sh: a policy approval (the simple-ticket auto-approve) still works from an agent session"
+    [ "$(_mf "$t" stage)" = "Ready" ] && [ "$(_events "$t" human-approved)" = "1" ] &&
+    [ "$(_event_prov "$t")" = "policy" ]; then
+    _pass "flow.sh: a policy approval (the simple-ticket auto-approve) still works from an agent session, event provenance policy"
   else
     _fail "flow.sh: policy approval broken (rc=$rc approved=$(_mf "$t" approved) provenance=$(_mf "$t" approval_provenance))"
   fi
@@ -661,6 +662,8 @@ test_writer_refuses_human_provenance_for_agents() {
 # ── plan binding (lib/plan-binding.sh) ───────────────────────────────────────
 
 _plan_file() { echo "$1/WIL-1--test/simple-fix.md"; }
+# _event_prov <tmp> — data.provenance of every human-approved event, one per line.
+_event_prov() { jq -r 'select(.event == "human-approved") | .data.provenance // "none"' "$1/logs/WIL-1-outbox.jsonl" 2>/dev/null; }
 _bound_id() { jq -r '.approved_plan.id // empty' "$1/repos/.ticket-auto/initiatives/INIT-1/tickets/WIL-1/planner/manifest.json" 2>/dev/null; }
 
 test_approve_records_plan_binding() {
@@ -679,6 +682,32 @@ test_approve_records_plan_binding() {
     _fail "approve.sh: plan binding not recorded or not shown (rc=$rc files=$files out=$out)"
   fi
   rm -rf "$t"
+}
+
+# human-cost-evidence D2/D3: the event says a person approved, and the
+# binding says who and when — from the local manifest, no tracker call.
+test_approve_records_who_and_when() {
+  local t rc=0 by at ok=true mf
+  t=$(_mk_ticket)
+  mf="$t/repos/.ticket-auto/initiatives/INIT-1/tickets/WIL-1/planner/manifest.json"
+  TICKET_APPROVE_BY='Pat|Example;x' _tenv "$t" human_pty WIL-1 bash "$APPROVE_SH" WIL-1 >/dev/null 2>&1 || rc=$?
+  by=$(jq -r '.approved_plan.by // empty' "$mf" 2>/dev/null)
+  at=$(jq -r '.approved_plan.recorded_at // empty' "$mf" 2>/dev/null)
+  { [ "$rc" -eq 0 ] && [ "$by" = "Pat Example x" ] && [[ "$at" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z$ ]]; } || ok=false
+  [ "$(_event_prov "$t")" = "human" ] || ok=false
+  rm -rf "$t"
+  # No TICKET_APPROVE_BY: git's user.name, else $USER — never empty.
+  t=$(_mk_ticket)
+  mf="$t/repos/.ticket-auto/initiatives/INIT-1/tickets/WIL-1/planner/manifest.json"
+  rc=0
+  (
+    unset TICKET_APPROVE_BY
+    _tenv "$t" human_pty WIL-1 bash "$APPROVE_SH" WIL-1 >/dev/null 2>&1
+  ) || rc=$?
+  { [ "$rc" -eq 0 ] && [ -n "$(jq -r '.approved_plan.by // empty' "$mf" 2>/dev/null)" ]; } || ok=false
+  rm -rf "$t"
+  $ok && _pass "approve.sh: approved_plan holds by (pipes and semicolons stripped) and recorded_at; the event has provenance human" ||
+    _fail "approve.sh: who/when not recorded (rc=$rc by=$by at=$at)"
 }
 
 test_approve_refused_without_plan() {
@@ -880,6 +909,7 @@ test_flow_policy_approval_unaffected
 test_flow_invalid_provenance_is_usage_error
 test_writer_refuses_human_provenance_for_agents
 test_approve_records_plan_binding
+test_approve_records_who_and_when
 test_approve_refused_without_plan
 test_approve_refused_for_non_plain_plan_file_name
 test_approve_refused_for_symlinked_plan

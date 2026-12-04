@@ -283,6 +283,8 @@ _amend_ws() {
       set_ticket_approved_plan "$TID" "$(plan_binding_compute "$TID")" >/dev/null
   )
 }
+# _gr_lines — the log's GATE|reconcile lines, timestamp dropped.
+_gr_lines() { grep '^[^|]*|GATE|reconcile|' "$WS/logs/$TID-pipeline.log" 2>/dev/null | cut -d'|' -f2-; }
 _amend() { (cd "$WS" && REPOS_ROOT="$WS/root" bash "$GR_LIB_DIR/gate-reconcile-finish.sh" "$TID" amend --body-file "$@" 2>&1); }
 _binding() { (cd "$WS" && REPOS_ROOT="$WS/root" bash "$GR_LIB_DIR/plan-binding.sh" check "$TID" 2>&1 | head -1); }
 
@@ -306,6 +308,16 @@ for kind in simple openspec; do
   out=$(_amend "$WS/answers.md")
   [ "$(grep -c '^## Amendment #2' "$plan")" = 1 ] && grep -qx 'AMEND=already' <<<"$out" &&
     _ok "amend/$kind: a re-run appends nothing" || _ko "amend/$kind: re-run: $out"
+  # human-cost-evidence D5: an append is logged once, a no-op re-run is not;
+  # the clean pass of that cycle says answers were recorded, the next does not.
+  _same "amend/$kind: one amended line for the append, none for the re-run" \
+    "GATE|reconcile|info|amended #2" "$(_gr_lines | grep '|info|' || true)"
+  (cd "$WS" && REPOS_ROOT="$WS/root" bash "$GR_LIB_DIR/gate-reconcile-finish.sh" "$TID" clean >/dev/null 2>&1)
+  _same "amend/$kind: the clean pass after an amendment says answers were recorded" \
+    "GATE|reconcile|done|clean — answers recorded" "$(_gr_lines | tail -1)"
+  (cd "$WS" && REPOS_ROOT="$WS/root" bash "$GR_LIB_DIR/gate-reconcile-finish.sh" "$TID" clean >/dev/null 2>&1)
+  _same "amend/$kind: a later clean pass with nothing recorded logs exactly clean" \
+    "GATE|reconcile|done|clean" "$(_gr_lines | tail -1)"
   # Any other edit to the approved plan still needs a person.
   printf 'rewritten\n' >"$plan.new" && cat "$plan" >>"$plan.new" && mv "$plan.new" "$plan"
   out=$(_amend "$WS/answers.md")
@@ -325,6 +337,19 @@ rc=0
 (cd "$WS" && REPOS_ROOT="$WS/root" bash "$GR_LIB_DIR/gate-reconcile-finish.sh" "$TID" amend --body-file "$WS/bad.md" >/dev/null 2>&1) || rc=$?
 [ "$rc" = 3 ] && cmp -s "$WS/before" "$WS/$TID--fix/simple-fix.md" &&
   _ok "amend: text that is not plain is refused, plan untouched" || _ko "amend: not-plain rc=$rc"
+_same "amend: a refused amendment logs no amended line" "" "$(_gr_lines | grep '|info|amended' || true)"
+# clean-recorded says it outright (reconcile-decide.sh's decision), with no
+# amendment in this cycle; routing readers match the `clean` prefix.
+(cd "$WS" && REPOS_ROOT="$WS/root" bash "$GR_LIB_DIR/gate-reconcile-finish.sh" "$TID" clean-recorded >/dev/null 2>&1)
+_same "clean-recorded: logs clean — answers recorded" \
+  "GATE|reconcile|done|clean — answers recorded" "$(_gr_lines | tail -1)"
+grep -qE '\|GATE\|(gate\|done\||reconcile\|done\|clean)' "$WS/logs/$TID-pipeline.log" &&
+  _ok "clean-recorded: matches the resume router's clean prefix" || _ko "clean-recorded: prefix"
+_same "clean-recorded: same three heartbeats as clean" 3 \
+  "$(grep -c 'clean pass\|GATE → IMPLEMENT' "$WS/logs/$TID-heartbeat.log" 2>/dev/null || true)"
+rc=0
+(cd "$WS" && bash "$GR_LIB_DIR/gate-reconcile-finish.sh" "$TID" clean-recorded extra >/dev/null 2>&1) || rc=$?
+_same "clean-recorded with an argument exits 2" 2 "$rc"
 rc=0
 (cd "$WS" && bash "$GR_LIB_DIR/gate-reconcile-finish.sh" "$TID" amend >/dev/null 2>&1) || rc=$?
 _same "amend without --body-file exits 2" 2 "$rc"

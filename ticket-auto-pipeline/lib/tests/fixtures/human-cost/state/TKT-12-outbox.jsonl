@@ -1,0 +1,2 @@
+{"seq":1,"tid":"TKT-12","ts":"2026-11-28T10:00:00Z","gen":null,"event":"gate-held","data":{"reason":"complex-ticket"},"from_hint":null,"idem":null}
+{"seq":2,"tid":"TKT-12","ts":"2026-11-28T16:00:00Z","gen":null,"event":"ticket-cancelled","data":{"reason":"duplicate"},"from_hint":null,"idem":null}

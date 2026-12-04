@@ -449,6 +449,50 @@ EOF
   echo "$json" | jq -e '.reconcile_cycles == 2' >/dev/null
 }
 
+# human-cost-evidence D4/D5: the new log lines change no run counter. An
+# `amended #N` line is not a reconcile cycle, a `clean — answers recorded`
+# line is not one either, and META|complexity-axes leaves `complexity` alone.
+test_json_new_evidence_lines_change_no_counter() {
+  _setup
+  local log="$_ws/RS-30-pipeline.log" base with
+  cat >"$log" <<'EOF'
+2026-09-01T00:00:00Z|META|schema|info|1
+2026-09-01T00:00:01Z|META|run-id|info|{"run_id":"RS-30-a","gen":null,"trigger":"manual","pid":1}
+2026-09-01T00:00:02Z|META|complexity|info|complex
+2026-09-01T00:00:03Z|GATE|reconcile|done|cycle#1 held: open
+2026-09-01T00:00:09Z|GATE|reconcile|done|clean
+EOF
+  base=$(run_summary_json "RS-30" "$log" 0 | jq -cS 'del(.observed_at)')
+  cat >"$log" <<'EOF'
+2026-09-01T00:00:00Z|META|schema|info|1
+2026-09-01T00:00:01Z|META|run-id|info|{"run_id":"RS-30-a","gen":null,"trigger":"manual","pid":1}
+2026-09-01T00:00:02Z|META|complexity|info|complex
+2026-09-01T00:00:02Z|META|complexity-axes|info|{"class":"complex","sweep":2,"blast":3,"axes":[{"name":"multi-service","weight":2},{"name":"blast-radius","weight":3}],"source":"blast-escalation"}
+2026-09-01T00:00:03Z|GATE|reconcile|done|cycle#1 held: open
+2026-09-01T00:00:08Z|GATE|reconcile|info|amended #2
+2026-09-01T00:00:09Z|GATE|reconcile|done|clean — answers recorded
+EOF
+  with=$(run_summary_json "RS-30" "$log" 0 | jq -cS 'del(.observed_at)')
+  _teardown
+  [ -n "$base" ] && [ "$base" = "$with" ] &&
+    echo "$with" | jq -e '.reconcile_cycles == 1 and .complexity == "complex"' >/dev/null
+}
+
+# human-cost-evidence D6: the human and merge records in their new shapes go
+# through runs_append like any other, and a reader that selects named fields
+# of an old merge record still reads a new one.
+test_runs_append_accepts_new_human_and_merge_shapes() {
+  _setup
+  local runs="$_ws/runs.jsonl"
+  runs_append "$runs" '{"kind":"human","tid":"RS-31","run_id":"RS-31-a","approved_by":"Pat Example","approved_at":"2026-09-01T00:00:05Z","approval_provenance":"human","approval_state":"cleared","human_actions":null,"comment_words":null,"observed_at":"2026-09-01T00:10:00Z"}'
+  runs_append "$runs" '{"kind":"merge","tid":"RS-31","pr":7,"repo":"acme/repo","state":"merged","merged_at":"2026-09-01T00:20:00Z","merge_sha":"abc123","base":"develop","merged_by":"pat-example","observed_at":"2026-09-01T00:20:05Z"}'
+  local n old
+  n=$(jq -s 'length' "$runs")
+  old=$(jq -c 'select(.kind == "merge") | [.tid, .pr, .state, .merged_at, .base]' "$runs")
+  _teardown
+  [ "$n" -eq 2 ] && [ "$old" = '["RS-31",7,"merged","2026-09-01T00:20:00Z","develop"]' ]
+}
+
 # ── readiness_stops (readiness-as-evidence, dor-readiness-gate-foundation §9) ──
 
 test_json_readiness_stops_counts_gate_stop_codes_and_plan_missing_line() {
@@ -585,6 +629,8 @@ for fn in \
   test_json_token_split_summed_across_phases \
   test_json_empty_window_is_valid_json_with_zero_counters \
   test_json_reconcile_cycles_counts_each_cycle_once \
+  test_json_new_evidence_lines_change_no_counter \
+  test_runs_append_accepts_new_human_and_merge_shapes \
   test_json_readiness_stops_counts_gate_stop_codes_and_plan_missing_line \
   test_json_readiness_stops_zero_on_a_run_with_no_readiness_evidence \
   test_json_detect_resume_not_sourced \

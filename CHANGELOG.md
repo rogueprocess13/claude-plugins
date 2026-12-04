@@ -17,6 +17,19 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.181.0 (2026-12-03) — human-cost evidence: approvals, gate releases and complexity sources are recorded; a report computes the wait
+
+- **Why.** On the first full project run a person's attention was the scarce resource, and the pipeline could not say how long it waited at a gate or whether a gate changed anything. Several records were missing or wrong: a complex ticket approved in auto or semi-auto mode had a `gate-held` event and no `gate-released`; `human-approved` carried no data and was also written for policy approvals; the runs.jsonl `human` record read a tracker label nothing writes any more.
+- **No behaviour change.** No gate decision, approval rule, routing or tracker projection changes, and there is no flag. Every addition is a record.
+- **Gate release.** The entry gate emits `gate-released{provenance:"human"}` on every pass that rests on a person's approval, now also Check 2.8b. The idempotency key `<tid>:gate-released:<plan id 12>:<recorded_at>` keeps a re-run of the gate from writing a second one.
+- **Approval.** `human-approved` carries `provenance` (`human` or `policy`). `approve.sh` stores who approved in `approved_plan.by` (`TICKET_APPROVE_BY`, else `git config user.name`, else `$USER`). A new manifest field `last_approval` (`provenance`, `at`, and for a person `by` and the 12-hex plan id) stays after the approval is cleared at the end of implementation, so a finished run still has it. No gate, router or resume check reads it. The name stays in local files and is never sent to the tracker.
+- **`META|complexity-axes|info|<json>`.** Written once per ticket next to `META|complexity`: class, sweep score, blast score, the axes that fired, and a `source` of `sweep`, `blast-escalation`, `fast-path-keyword`, `planner-strategy` or `unknown` (`get_complexity_axes` in `notes-parse.sh`). Notes it cannot read give `unknown` and never change the gate.
+- **Gate reconcile.** `gate-reconcile-finish.sh` logs `GATE|reconcile|info|amended #N` when it appends to the plan, and `GATE|reconcile|done|clean — answers recorded` for a clean pass in a cycle that amended. Resume, finalize and fleetd match the `reconcile|done|clean` prefix, so routing is the same (pinned by new tests).
+- **runs.jsonl.** The `human` record reads `approved_at`, `approved_by` and `approval_provenance` from the manifest and gains `approval_state` (`current` or `cleared`); it is written without `LINEAR_API_KEY`. `human_actions` and `comment_words` are `null` without a key and on a failed tracker fetch (before: 0). The `merge` record gains `merged_by`.
+- **Report: `bash ~/.claude/skills/lib/human-cost-report.sh [--json]`** (`lib/human-cost-report.sh`), run from the tickets root. It prints the wait from hold to release per gate kind, the holds where the person changed something, the human actions per ticket, and complexity class against outcome by the source of the class, with `retro.sh`'s confounded rule. Bash and jq only: no model, no network, and it writes nothing. It ends with a list of what it cannot see. Waits are wall-clock time.
+- **fleet-controller** is unchanged in behaviour (one docstring, one test) and keeps its version.
+- See root `CLAUDE.md` § Human-cost evidence and README "Human Decisions".
+
 ## 0.180.0 (2026-12-03) — reviewer evals: a real-model regression guard for reviewer prompts, with a committed stamp
 
 - **Why.** A reviewer agent's prompt could be edited and merged with no check that a real model still writes output its parser accepts, or still catches what it used to catch. Flag decisions on reviewer findings waited on recall and false-alarm numbers nothing produced.

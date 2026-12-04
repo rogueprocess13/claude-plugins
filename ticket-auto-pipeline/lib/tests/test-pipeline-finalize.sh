@@ -407,6 +407,145 @@ EOF
   [ "$human_count" -eq 1 ] && [ "$has_provenance" -eq 1 ]
 }
 
+# ── human event from the local manifest (human-cost-evidence D6) ────────────
+
+# _hc_ticket <tid> — a workdir with the lib copies, a ticket manifest under
+# $_ws/repos and a two-line log; sets _hc_work, _hc_log, _hc_manifest.
+_hc_ticket() {
+  local tid="$1"
+  _hc_work="$_ws/work"
+  mkdir -p "$_hc_work/logs" "$_ws/repos/.ticket-auto/initiatives/_index" \
+    "$_ws/repos/.ticket-auto/initiatives/INIT-1/tickets/$tid/planner"
+  cp "$LIB_DIR/pipeline-finalize.sh" "$LIB_DIR/run-summary.sh" "$LIB_DIR/merge-poll.sh" \
+    "$LIB_DIR/manifest-write.sh" "$LIB_DIR/manifest-read.sh" "$_hc_work/"
+  echo "INIT-1" >"$_ws/repos/.ticket-auto/initiatives/_index/$tid.initiative"
+  _hc_manifest="$_ws/repos/.ticket-auto/initiatives/INIT-1/tickets/$tid/planner/manifest.json"
+  echo '{"type":"bug","initiative":"INIT-1","blocked_by":[],"dispatch":false,"stage":"Approve"}' >"$_hc_manifest"
+  _hc_log="$_hc_work/logs/$tid-pipeline.log"
+  printf '%s\n' '2026-09-01T00:00:00Z|META|schema|info|1' \
+    "2026-09-01T00:00:01Z|META|run-id|info|{\"run_id\":\"$tid-a\",\"gen\":null,\"trigger\":\"manual\",\"pid\":1}" >"$_hc_log"
+}
+# _hc_approve <tid> [clear] — a person's approval through the real writers
+# (a person's environment: no agent or worker variables), then optionally the
+# clear implement-complete does.
+_hc_approve() {
+  (
+    unset CLAUDE_CODE_SESSION_ID FLEET_WORKER_PID FLEET_GENERATION
+    export REPOS_ROOT="$_ws/repos"
+    source "$LIB_DIR/manifest-write.sh"
+    set_ticket_approval "$1" true human &&
+      set_ticket_approved_plan "$1" '{"type":"simple-fix","id":"'"$(printf 'a%.0s' {1..64})"'","files":[{"path":"simple-fix.md","size":1,"sha256":"'"$(printf 'b%.0s' {1..64})"'"}]}' "Pat Example" &&
+      { [ "${2:-}" != clear ] || set_ticket_approval "$1" false; }
+  )
+}
+_hc_finalize() {
+  REPOS_ROOT="$_ws/repos" PATH="$_ws/bin:$PATH" HOME="$_ws/home" \
+    bash "$_hc_work/pipeline-finalize.sh" "$1" 0 "$_hc_log" >/dev/null 2>&1 || true
+}
+_hc_human() { jq -c 'select(.kind == "human")' "$_hc_work/logs/runs.jsonl" 2>/dev/null; }
+
+# Spec scenario "No tracker key": approval time, approver and provenance come
+# from the manifest; the tracker's counters are null.
+test_human_event_from_manifest_without_tracker_key() {
+  _setup
+  _hc_ticket TKT-21
+  _hc_approve TKT-21 || return 1
+  unset LINEAR_API_KEY
+  _hc_finalize TKT-21
+  local h want_at got at
+  h=$(_hc_human)
+  want_at=$(jq -r '.approved_plan.recorded_at' "$_hc_manifest")
+  got=$(jq -c '[.tid, .run_id, .approved_by, .approval_provenance, .approval_state, .human_actions, .comment_words]' <<<"$h")
+  at=$(jq -r '.approved_at' <<<"$h")
+  _teardown
+  [ "$got" = '["TKT-21","TKT-21-a","Pat Example","human","current",null,null]' ] && [ -n "$want_at" ] && [ "$at" = "$want_at" ] || {
+    echo "human event: $h (want approved_at $want_at)"
+    return 1
+  }
+}
+
+# A finished run finalizes after implement-complete cleared the approval: the
+# event still names it, from last_approval, and says the approval is cleared.
+test_human_event_survives_the_approval_clear() {
+  _setup
+  _hc_ticket TKT-22
+  _hc_approve TKT-22 clear || return 1
+  unset LINEAR_API_KEY
+  local cleared want_at h got
+  cleared=$(jq -c '[.approved, .approval_provenance, .approved_plan]' "$_hc_manifest")
+  want_at=$(jq -r '.last_approval.at' "$_hc_manifest")
+  _hc_finalize TKT-22
+  h=$(_hc_human)
+  got=$(jq -c '[.approved_by, .approved_at, .approval_provenance, .approval_state, .human_actions]' <<<"$h")
+  _teardown
+  [ "$cleared" = '[null,null,null]' ] && [ -n "$want_at" ] &&
+    [ "$got" = "[\"Pat Example\",\"$want_at\",\"human\",\"cleared\",null]" ] || {
+    echo "cleared=$cleared human event: $h"
+    return 1
+  }
+}
+
+# A policy approval has a time and no approver; no approval on record and no
+# key writes no human event at all.
+test_human_event_policy_approval_and_none() {
+  _setup
+  _hc_ticket TKT-23
+  (
+    export REPOS_ROOT="$_ws/repos"
+    source "$LIB_DIR/manifest-write.sh"
+    set_ticket_approval TKT-23 true policy
+  ) || return 1
+  unset LINEAR_API_KEY
+  _hc_finalize TKT-23
+  local got at n
+  got=$(_hc_human | jq -c '[.approved_by, .approval_provenance, .approval_state]')
+  at=$(_hc_human | jq -r '.approved_at')
+  _teardown
+  [ "$got" = '[null,"policy","current"]' ] && [[ "$at" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T ]] || {
+    echo "policy: $got at=$at"
+    return 1
+  }
+  _setup
+  _hc_ticket TKT-24
+  _hc_finalize TKT-24
+  n=$(_count_kind '"kind":"human"' "$_hc_work/logs/runs.jsonl")
+  _teardown
+  [ "$n" -eq 0 ]
+}
+
+# With a tracker key the counters are the tracker's, the approval is still the
+# manifest's (never the old "approved" label entry), and a failed fetch gives
+# null counters, not zeros.
+test_human_event_with_tracker_key_keeps_manifest_approval() {
+  _setup
+  _hc_ticket TKT-25
+  _hc_approve TKT-25 || return 1
+  {
+    echo "get_issue_history() { echo '[{\"id\":\"h1\",\"createdAt\":\"2026-09-01T00:00:05Z\",\"actor\":{\"id\":\"human-1\",\"name\":\"Jane\"},\"botActor\":null,\"addedLabels\":[{\"name\":\"approved\"}]},{\"id\":\"h2\",\"createdAt\":\"2026-09-01T00:00:06Z\",\"actor\":{\"id\":\"bot-1\",\"name\":\"bot\"},\"botActor\":null}]'; }"
+    echo "get_comments() { echo '[{\"body\":\"use the v2 API\",\"user\":{\"id\":\"human-1\"}},{\"body\":\"plan posted\",\"user\":{\"id\":\"bot-1\"}}]'; }"
+    echo "get_me() { echo '{\"id\":\"bot-1\",\"name\":\"pipeline-bot\"}'; }"
+  } >"$_hc_work/linear-api.sh"
+  LINEAR_API_KEY=fake _hc_finalize TKT-25
+  local got
+  got=$(_hc_human | jq -c '[.approved_by, .approval_provenance, .approval_state, .human_actions, .comment_words]')
+  _teardown
+  [ "$got" = '["Pat Example","human","current",1,4]' ] || {
+    echo "with key: $got"
+    return 1
+  }
+  _setup
+  _hc_ticket TKT-26
+  _hc_approve TKT-26 || return 1
+  printf 'get_issue_history() { return 1; }\nget_comments() { echo "not json"; }\nget_me() { return 1; }\n' >"$_hc_work/linear-api.sh"
+  LINEAR_API_KEY=fake _hc_finalize TKT-26
+  got=$(_hc_human | jq -c '[.approved_by, .human_actions, .comment_words]')
+  _teardown
+  [ "$got" = '["Pat Example",null,null]' ] || {
+    echo "fetch failed: $got"
+    return 1
+  }
+}
+
 # ═══════════════════════════════════════════════════════════════════════════════
 # Dispatcher
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -430,7 +569,11 @@ for fn in \
   test_no_gh_skips_merge_sweep_only \
   test_exit_code_preserved_nonzero \
   test_full_sequence_with_pr_and_linear_key \
-  test_manifest_approval_provenance_read_over_live_fallback; do
+  test_manifest_approval_provenance_read_over_live_fallback \
+  test_human_event_from_manifest_without_tracker_key \
+  test_human_event_survives_the_approval_clear \
+  test_human_event_policy_approval_and_none \
+  test_human_event_with_tracker_key_keeps_manifest_approval; do
   [ -z "$FILTER" ] || [[ "$fn" == *"$FILTER"* ]] || continue
   _run "$fn" "$fn"
 done

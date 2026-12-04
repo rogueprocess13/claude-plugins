@@ -100,9 +100,39 @@ _gate_emit_held() {
   emit_event "$TICKET_ID" gate-held "$(jq -nc --arg r "$1" '{reason: $r}')" 2>/dev/null || true
 }
 
+# _gate_emit_released <provenance> [approval]
+# With `approval` as the second argument (the entry gate's three passes on a
+# person's approval: Checks 2.8b, 2.8c and 4) the event carries an
+# idempotency key built from that approval, so the entry gate evaluated
+# again for the same approval writes no second release (human-cost-evidence
+# D1). A new approval has a new `approved_plan.recorded_at`, hence a new key.
 _gate_emit_released() {
   declare -f emit_event >/dev/null 2>&1 || return 0
-  emit_event "$TICKET_ID" gate-released "$(jq -nc --arg p "$1" '{provenance: $p}')" 2>/dev/null || true
+  local _ger_data _ger_key=""
+  _ger_data=$(jq -nc --arg p "$1" '{provenance: $p}')
+  [ "${2:-}" != "approval" ] || _ger_key=$(_gate_release_idem_key) || _ger_key=""
+  if [ -n "$_ger_key" ]; then
+    emit_event --idem "$_ger_key" "$TICKET_ID" gate-released "$_ger_data" 2>/dev/null || true
+  else
+    emit_event "$TICKET_ID" gate-released "$_ger_data" 2>/dev/null || true
+  fi
+}
+
+# Prints `<tid>:gate-released:<plan id, 12 chars>:<recorded_at>` from the
+# manifest's approved_plan, else `<tid>:gate-released:rev<rev>`, else nothing
+# (rc 1): the caller then emits without a key, as before.
+_gate_release_idem_key() {
+  local _grk_path _grk_part
+  declare -f get_ticket_manifest_path >/dev/null 2>&1 || return 1
+  _grk_path=$(get_ticket_manifest_path "$TICKET_ID" 2>/dev/null) || return 1
+  [ -f "$_grk_path" ] || return 1
+  _grk_part=$(jq -r '
+    if (.approved_plan | type) == "object" and ((.approved_plan.recorded_at // "") != "")
+    then "\((.approved_plan.id // "") | tostring | .[0:12]):\(.approved_plan.recorded_at)"
+    elif (.rev | type) == "number" then "rev\(.rev)"
+    else empty end' "$_grk_path" 2>/dev/null) || return 1
+  [ -n "$_grk_part" ] || return 1
+  printf '%s:gate-released:%s\n' "$TICKET_ID" "$_grk_part"
 }
 
 # _gate_manifest_approved <TID> <expected-stage> [human]
@@ -323,6 +353,30 @@ _get_complexity() {
   # ## Complexity block prints empty and the entry gate stops on it
   # (COMPLEXITY_MISSING) instead of auto-approving.
   echo "$complexity"
+}
+
+# _gate_complexity_axes_json <class>
+# One line of JSON for META|complexity-axes (human-cost-evidence D4):
+# get_complexity_axes' reading of the same notes.md _get_complexity read,
+# with `class` set to the class the gate is using so the two META lines
+# always agree. Anything unreadable gives `source: unknown`. Evidence only:
+# always prints one line with no `|`, always returns 0, never a gate input.
+_gate_complexity_axes_json() {
+  local td="" json=""
+  if command -v resolve_ticket_dir &>/dev/null; then
+    td=$(resolve_ticket_dir "$TICKET_ID" "." 2>/dev/null || true)
+  fi
+  [ -n "$td" ] || td="."
+  if declare -f get_complexity_axes >/dev/null 2>&1; then
+    json=$(get_complexity_axes "$td" 2>/dev/null || true)
+  fi
+  json=$(jq -c --arg c "$1" '
+    if type == "object" and (.source | type) == "string" then . else error("shape") end
+    | if .class == $c then . else .class = $c | .source = "unknown" end' <<<"$json" 2>/dev/null) || json=""
+  [ -n "$json" ] || json=$(jq -nc --arg c "$1" '{class: $c, sweep: null, blast: null, axes: [], source: "unknown"}' 2>/dev/null || true)
+  [ -n "$json" ] || json='{"source":"unknown"}'
+  printf '%s\n' "${json//|/ }"
+  return 0
 }
 
 # Determine the artifact type: the first word of the last
@@ -634,6 +688,9 @@ _gate_entry() {
   # also flows through _gate_entry.
   if ! grep -q '|META|complexity|info|' "$LOG_FILE" 2>/dev/null; then
     _plog "$LOG_FILE" "META" "complexity" "info" "$complexity"
+    # human-cost-evidence D4: which axes made that class, under the same
+    # once-per-ticket guard. Never changes the gate's result.
+    _plog "$LOG_FILE" "META" "complexity-axes" "info" "$(_gate_complexity_axes_json "$complexity")" || true
   fi
 
   # Check 1: Artifact file existence (accepts files and openspec directories)
@@ -1036,6 +1093,7 @@ _gate_entry() {
     if [ "$_c28b_verdict" = "pass" ]; then
       _plog "$LOG_FILE" "GATE" "gate" "done" "auto-approved (complex + $autonomy + approved)"
       hb_gate "entry-gate" "ok" "complex auto-approved" "{\"complexity\":\"$complexity\",\"autonomy\":\"$autonomy\",\"approved\":true}"
+      _gate_emit_released "human" approval
       _write_gate_verdict PASS
       return 0
     fi
@@ -1060,7 +1118,7 @@ _gate_entry() {
     if [ "$_c28c_verdict" = "pass" ]; then
       _plog "$LOG_FILE" "GATE" "gate" "done" "manual mode overridden: approved + staged confirmed in local manifest (complex ticket)"
       hb_gate "entry-gate" "ok" "manual mode overridden by manifest approval (complex)" "{\"autonomy\":\"manual\",\"complexity\":\"complex\"}"
-      _gate_emit_released "human"
+      _gate_emit_released "human" approval
       _write_gate_verdict PASS
       return 0
     fi
@@ -1091,7 +1149,7 @@ _gate_entry() {
     if [ "$_c4_verdict" = "pass" ]; then
       _plog "$LOG_FILE" "GATE" "gate" "done" "manual mode overridden: approved + staged confirmed in local manifest"
       hb_gate "entry-gate" "ok" "manual mode overridden by manifest approval" "{\"autonomy\":\"manual\"}"
-      _gate_emit_released "human"
+      _gate_emit_released "human" approval
       _write_gate_verdict PASS
       return 0
     fi

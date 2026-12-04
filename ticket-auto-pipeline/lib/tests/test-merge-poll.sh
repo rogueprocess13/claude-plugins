@@ -219,6 +219,54 @@ EOF
     echo "$without_base" | jq -e '.base == null' >/dev/null
 }
 
+# human-cost-evidence D6: the merge event says who merged. gh is asked for
+# mergedBy; an open PR, an absent field and a non-object value give null.
+test_merge_poll_one_records_merged_by() {
+  _setup
+  cat >"$_ws/bin/gh" <<EOF
+#!/usr/bin/env bash
+echo "\$*" >>"$_ws/gh-args"
+cat "$_ws/gh-resp"
+EOF
+  chmod +x "$_ws/bin/gh"
+  local by absent open odd args
+  echo '{"state":"MERGED","mergedAt":"2026-09-02T00:00:00Z","mergeCommit":{"oid":"abc123"},"baseRefName":"develop","mergedBy":{"login":"pat-example","name":"Pat","is_bot":false}}' >"$_ws/gh-resp"
+  by=$(merge_poll_one "TKT-1" "42" "acme/repo")
+  echo '{"state":"MERGED","mergedAt":"2026-09-02T00:00:00Z","mergeCommit":{"oid":"abc123"}}' >"$_ws/gh-resp"
+  absent=$(merge_poll_one "TKT-1" "42" "acme/repo")
+  echo '{"state":"OPEN","mergedAt":null,"mergeCommit":null,"baseRefName":"develop","mergedBy":null}' >"$_ws/gh-resp"
+  open=$(merge_poll_one "TKT-1" "42" "acme/repo")
+  echo '{"state":"MERGED","mergedAt":"2026-09-02T00:00:00Z","mergeCommit":{"oid":"abc123"},"mergedBy":"pat"}' >"$_ws/gh-resp"
+  odd=$(merge_poll_one "TKT-1" "42" "acme/repo")
+  args=$(head -1 "$_ws/gh-args")
+  _teardown
+  echo "$by" | jq -e '.merged_by == "pat-example" and .state == "merged" and .merge_sha == "abc123" and .base == "develop"' >/dev/null &&
+    echo "$absent" | jq -e 'has("merged_by") and .merged_by == null and .state == "merged"' >/dev/null &&
+    echo "$open" | jq -e '.merged_by == null and .state == "open"' >/dev/null &&
+    echo "$odd" | jq -e '.merged_by == null and .state == "merged"' >/dev/null &&
+    [[ "$args" == *"--json state,mergedAt,mergeCommit,baseRefName,mergedBy"* ]]
+}
+
+# The sweep appends that event as is: readers that select named fields
+# (merge_poll_candidates, ticket_pipeline_merge_state) are unaffected.
+test_sweep_merge_event_carries_merged_by() {
+  _setup
+  cat >"$_ws/bin/gh" <<'EOF'
+#!/usr/bin/env bash
+echo '{"state":"MERGED","mergedAt":"2026-09-02T00:00:00Z","mergeCommit":{"oid":"abc123"},"baseRefName":"develop","mergedBy":{"login":"pat-example"}}'
+EOF
+  chmod +x "$_ws/bin/gh"
+  local runs="$_ws/runs.jsonl" recent_ts last left
+  recent_ts=$(date -u -d "1 day ago" +%Y-%m-%dT%H:%M:%SZ)
+  echo "{\"kind\":\"run\",\"tid\":\"TKT-2\",\"run_id\":\"r1\",\"ended_at\":\"$recent_ts\",\"pr\":{\"pr\":1,\"url\":\"https://x\",\"repo\":\"acme/repo\"},\"observed_at\":\"$recent_ts\"}" >"$runs"
+  merge_poll_sweep "$runs"
+  last=$(tail -1 "$runs")
+  left=$(merge_poll_candidates "$runs")
+  _teardown
+  echo "$last" | jq -e '.kind == "merge" and .tid == "TKT-2" and .state == "merged" and .merged_by == "pat-example"' >/dev/null &&
+    [ "$left" = "[]" ]
+}
+
 # GitHub #412 end to end: a run completed and left its PR for a human. The
 # periodic sweep (what fleetd's _merge_poll_sweep runs) keeps re-polling the
 # open PR; once the human merges, the sweep's merge event alone flips
@@ -447,6 +495,8 @@ for fn in \
   test_sweep_gh_failure_emits_nothing_this_pass \
   test_sweep_successful_poll_appends_merge_event_shape \
   test_merge_poll_one_records_pr_base \
+  test_merge_poll_one_records_merged_by \
+  test_sweep_merge_event_carries_merged_by \
   test_sweep_records_human_merge_releasing_dependents \
   test_close_merge_observed_moves_review_to_done_once \
   test_close_already_done_fires_nothing \

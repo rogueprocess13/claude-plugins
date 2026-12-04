@@ -531,6 +531,14 @@ write site covers both.
 
 All three are additive — schema version stays **1**.
 
+### complexity-axes, gate reconcile results (human-cost-evidence)
+
+Evidence only; no gate or router reads these lines. `META|complexity-axes|info|{"class","sweep","blast","axes":[{"name","weight"}],"source"}`
+follows `META|complexity`, once per ticket; `source` is `sweep`, `blast-escalation`,
+`fast-path-keyword`, `planner-strategy` or `unknown`. `gate-reconcile-finish.sh` logs
+`GATE|reconcile|info|amended #N` when it appends to the plan, and
+`GATE|reconcile|done|clean — answers recorded` for a clean pass that recorded answers.
+
 ### runs.jsonl — post-outcome evidence channel (Branch B, Commercial Evidence MVP)
 
 `META|outcome` stays the pipeline log's contractual last line (both terminal
@@ -552,12 +560,12 @@ Four event kinds, one writer each, folded by consumers on `tid`/`run_id`:
 
 # merge — lib/merge-poll.sh, the single merge-truth implementation. One or
 # more per PR as state changes (open → merged/closed/stale/unknown-repo).
-{"kind":"merge","tid":"CRE-40","pr":42,"repo":"acme/repo","state":"merged","merged_at":"2026-09-05T18:20:00Z","merge_sha":"abc123","base":"develop","observed_at":"2026-09-05T18:20:05Z"}
+{"kind":"merge","tid":"CRE-40","pr":42,"repo":"acme/repo","state":"merged","merged_at":"2026-09-05T18:20:00Z","merge_sha":"abc123","base":"develop","merged_by":"jane","observed_at":"2026-09-05T18:20:05Z"}
 
-# human — lib/pipeline-finalize.sh, once per run when LINEAR_API_KEY is set.
-# approved_by/approved_at come from Linear's own IssueHistory, not inferred
-# from pipeline-resume timing.
-{"kind":"human","tid":"CRE-40","run_id":"CRE-40-2026-09-05T18:00:00Z-4821","approved_by":"Jane","approved_at":"2026-09-05T17:55:00Z","human_actions":2,"comment_words":37,"observed_at":"2026-09-05T18:10:01Z"}
+# human — lib/pipeline-finalize.sh, once per run when the manifest holds an
+# approval (approved_plan, else last_approval) or LINEAR_API_KEY is set.
+# human_actions/comment_words: null without a key or on a failed fetch.
+{"kind":"human","tid":"CRE-40","run_id":"CRE-40-2026-09-05T18:00:00Z-4821","approved_by":"Jane","approved_at":"2026-09-05T17:55:00Z","approval_provenance":"human","approval_state":"cleared","human_actions":2,"comment_words":37,"observed_at":"2026-09-05T18:10:01Z"}
 
 # cost — Branch C (fleet-controller), not written by this branch.
 ```
@@ -577,8 +585,8 @@ dor-readiness-gate-foundation §9).
 `pipeline-finalize.sh`'s post-outcome sequence runs strictly after
 `META|outcome` is on disk: (1) append the `run` event, guarded so a retried
 finalize call never duplicates it; (2) if `run.pr` is present, a one-shot
-`merge_poll_sweep` under `timeout 20`; (3) if `LINEAR_API_KEY` is set, append
-a `human` event. Every step is wrapped `|| true` and never alters the
+`merge_poll_sweep` under `timeout 20`; (3) append the `human` event (see
+above). Every step is wrapped `|| true` and never alters the
 caller's exit code or touches the pipeline log.
 
 `merge-poll.sh`'s candidate selection re-polls no more than once per
@@ -587,7 +595,8 @@ once its run is older than `MERGE_POLL_MAX_AGE_DAYS` (default 14) with no
 terminal state yet — converting "we stopped checking" into an honest event
 instead of silence. A `pr` with no resolvable `repo` gets `state:"unknown-repo"`
 exactly once, never retried. `base` (the PR's `baseRefName`, null when `gh`
-reports none or on events written before the field existed) is additive.
+reports none or on events written before the field existed) is additive, as
+is `merged_by` (gh's `mergedBy.login`; evidence, not proof a person merged).
 
 **Merge events gate dependents (GitHub #412).** `manifest-read.sh`'s
 `ticket_pipeline_merge_state` — behind `ticket_pipeline_terminal_done`, the one

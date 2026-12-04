@@ -1,0 +1,6 @@
+2026-11-27T07:00:00Z|META|schema|info|1
+2026-11-27T07:59:00Z|META|complexity|info|simple
+2026-11-27T07:59:01Z|META|complexity-axes|info|{"class":"simple","sweep":2,"blast":0,"axes":[{"name":"multi-service","weight":2}],"source":"sweep"}
+2026-11-27T09:01:00Z|IMPLEMENT|implement|start|Implement
+2026-11-27T12:32:00Z|IMPLEMENT|implement|start|Implement
+2026-11-27T14:00:00Z|META|outcome-label|info|Rough

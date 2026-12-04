@@ -736,8 +736,10 @@ if [ -n "$_EVENT_NAME" ]; then
     --arg complexity "${DATA[complexity]:-simple}" \
     --arg outcome "${DATA[outcome]:-Smooth}" \
     --arg reason "${DATA[reason]:-}" \
+    --arg provenance "$PROVENANCE" \
     'with_entries(.value |= (
        if . == "{reason}" then $reason
+       elif . == "{provenance}" then $provenance
        elif type == "string"
        then gsub("\\{complexity\\}"; $complexity) | gsub("\\{outcome\\}"; $outcome)
        else . end))')

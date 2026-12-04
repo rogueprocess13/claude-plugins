@@ -1,0 +1,8 @@
+2026-11-20T09:00:00Z|META|schema|info|1
+2026-11-20T09:00:01Z|APPRAISE|appraise|start|Appraise
+2026-11-20T09:59:58Z|META|complexity|info|complex
+2026-11-20T09:59:59Z|META|complexity-axes|info|{"class":"complex","sweep":4,"blast":0,"axes":[{"name":"multi-service","weight":2},{"name":"cross-layer","weight":2}],"source":"sweep"}
+2026-11-20T13:30:00Z|GATE|gate|done|auto-approved (complex, approved by a person)
+2026-11-20T13:31:00Z|IMPLEMENT|implement|start|Implement
+2026-11-20T14:30:00Z|META|outcome-label|info|Smooth
+2026-11-20T15:00:00Z|META|outcome|info|completed: STEP_6

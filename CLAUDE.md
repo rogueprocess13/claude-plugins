@@ -138,6 +138,19 @@ Exit 0 PASS/PARTIAL, 1 FAIL, 2 usage. Test: `scripts/tests/test-e2e-preflight.sh
 
 `scripts/drift-report.sh [--only GLOB] [-j N] [--list] [--resume] [--out DIR]` runs one headless, read-only `claude -p` per `openspec/specs/*/spec.md` and tracked `*/docs/*.md`, and writes `drift-reports/YYYY-MM-DD/report.md` (gitignored). It is a maintainer tool, run by hand, never a CI gate: findings are advisory and never change the exit code. A document whose agent fails, times out or returns a malformed `DRIFT_RESULT v1` block is **not run** (exit 1), never clean. Each finding's code reference is checked in bash and marked `ok` or `unverified`. Cost is about $0.40 per document on Sonnet, so narrow with `--only`. Prompt: `scripts/drift-report-prompt.md`. Test: `scripts/tests/test-drift-report.sh` (stub `claude`, no model call).
 
+## Human-cost evidence
+
+The pipeline records what a person did at a gate, so wait time and gate usefulness can be computed from local files (human-cost-evidence, ticket-auto-pipeline 0.181.0). These are records only: no gate decision, approval rule, routing or tracker projection depends on them, and there is no flag.
+
+- **Outbox.** `human-approved` carries `provenance` (`human` or `policy`). The entry gate emits `gate-released{provenance:"human"}` on every pass that rests on a person's approval, now also Check 2.8b (complex ticket, auto or semi-auto mode), with idem key `<tid>:gate-released:<plan id 12>:<recorded_at>` so a re-run of the gate adds nothing.
+- **Manifest.** `approved_plan.by` is the approver's name. `last_approval` (`{provenance, at}`, plus `by` and `plan` for a person) outlives the approval clear at `implement-complete`, `re-claim` and `cancel`; nothing but the run record reads it.
+- **Pipeline log.** `META|complexity-axes|info|<json>` follows `META|complexity` (class, sweep, blast, axes, and a `source` of `sweep`, `blast-escalation`, `fast-path-keyword`, `planner-strategy` or `unknown`). Gate reconcile logs `GATE|reconcile|info|amended #N` and `GATE|reconcile|done|clean — answers recorded`; readers match the `reconcile|done|clean` prefix.
+- **runs.jsonl.** The `human` record reads the approval from the manifest first and is written without a tracker key (tracker counters are then `null`). The `merge` record has `merged_by`.
+- **Privacy.** The approver's name stays in local files (manifest, `runs.jsonl`). It is never sent to the tracker.
+- **Report.** `bash ~/.claude/skills/lib/human-cost-report.sh [--json]`, run from the tickets root (`ticket-auto-pipeline/lib/human-cost-report.sh`): wait per gate kind, holds where the person changed something, human actions per ticket, class against outcome by source. Read-only, no model, no network. Exit 0, 2 usage, 3 no log dir, 4 no `jq`. Test: `ticket-auto-pipeline/lib/tests/test-human-cost-report.sh`.
+
+Shapes: `ticket-auto-pipeline/pipeline-log-format.md`; lib rows in `ticket-auto-pipeline/CLAUDE.md`.
+
 ## Reviewer evals
 
 A reviewer agent's prompt can be edited with every bash test still green and the agent quietly worse. `make eval` runs the agent on fixed cases with a **real model** and grades the result with the agent's production parser. A committed stamp records what was tested; a model-free gate fails when the prompt material has moved since. Today one group exists: `ticket-auto-pipeline/evals/dor-semantic/` (the DoR semantic agent). Design and history: `openspec/changes/archive/2026-12-03-reviewer-eval-harness/`.
