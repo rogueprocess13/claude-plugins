@@ -18,8 +18,9 @@
 #       removed. `body` is kept only for plain text (regression_risk_plain).
 #   "regression_acks": [{"risk": "<sha256>", "provenance": "human",
 #                        "by": "<who>", "at": "<ISO>", "note": "<optional>"}]
-#       A person acknowledged that version. Written only by the operator
-#       script lib/regression-ack.sh.
+#       A person acknowledged that version. Written only by
+#       regression_ack_record below, which the two operator scripts call:
+#       lib/regression-ack.sh and skills/ticket-approve/approve.sh.
 #
 # The gate passes only when EVERY recorded risk has a human acknowledgement.
 # So none of these clears it: changing `**Status:** UNACKNOWLEDGED` to
@@ -43,6 +44,13 @@
 #   regression_risk_recorded <TID>          recorded risk shas, oldest first
 #   regression_risk_outstanding <TID>       recorded shas with no human acknowledgement
 #   regression_risk_ack_json <TID>          the latest human acknowledgement, or nothing
+#   regression_ack_collect <TID> [<notes.md>]
+#   regression_ack_unchanged <TID>
+#   regression_ack_record <TID> <by> <note> <via> <risk sha>...
+#       The acknowledgement itself, shared by lib/regression-ack.sh and
+#       skills/ticket-approve/approve.sh (one-approval-action). See the
+#       block above the functions. They return, never exit, and never ask:
+#       the caller owns the terminal check, the prompt and the exit codes.
 #
 # CLI:
 #   regression-risk.sh record <TID> [<notes.md>]
@@ -175,7 +183,11 @@ regression_risk_state() {
   command -v jq >/dev/null 2>&1 || return 2
   declare -f ensure_ticket_manifest >/dev/null 2>&1 ||
     source "$_RR_LIB_DIR/manifest-write.sh" 2>/dev/null || return 2
-  ensure_ticket_manifest "$tid" >/dev/null 2>&1 || return 2
+  # RR_STATE_READ_ONLY (set by regression_ack_collect, as a local): a missing
+  # manifest is "not usable", never created.
+  if [ -z "${RR_STATE_READ_ONLY:-}" ]; then
+    ensure_ticket_manifest "$tid" >/dev/null 2>&1 || return 2
+  fi
   path=$(get_ticket_manifest_path "$tid" 2>/dev/null) || return 2
   [ -f "$path" ] && [ -r "$path" ] || return 2
   jq -e 'type == "object"
@@ -271,6 +283,328 @@ _rr_section() {
     echo "regression-risk: no sha256 tool (sha256sum or shasum) — cannot fingerprint the risk" >&2
     return 2
   }
+}
+
+# ── The acknowledgement: collect, check, record ──────────────────────────────
+# One implementation for the two actuators that may record a person's
+# acknowledgement: lib/regression-ack.sh and skills/ticket-approve/approve.sh.
+# Neither function asks anything or checks for a terminal; the caller does
+# both, shows exactly RR_ACK_DISPLAY, and passes to the record step exactly
+# the ids it showed.
+#
+# Every result is a global. RR_ACK_RC is also the return value:
+#   0 done                         4 agent or fleetd-worker context (record)
+#   1 a tool or a write failed     5 no risk on record
+#   3 notes.md or the manifest     6 changed while on screen (nothing recorded)
+#     is not usable                7 the text cannot be shown safely, or does
+#                                    not match its id
+# RR_ACK_MSG is the reason, with no prefix, or "" when a helper already
+# wrote it to stderr (_rr_resolve, _rr_section).
+
+# _rr_ack_fail <rc> <msg> — sets RR_ACK_RC / RR_ACK_MSG, returns rc.
+_rr_ack_fail() {
+  RR_ACK_RC="$1"
+  RR_ACK_MSG="${2:-}"
+  return "$1"
+}
+
+# _rr_ack_outstanding <TID> <current sha|""> — the versions with no human
+# acknowledgement, oldest first: the recorded ones (regression_risk_outstanding)
+# and, last, the section as it stands when it is not on record yet. Reads
+# only. rc 2 when the manifest cannot be read.
+_rr_ack_outstanding() {
+  local tid="$1" cur="$2" out known
+  out=$(regression_risk_outstanding "$tid") || return 2
+  [ -z "$out" ] || printf '%s\n' "$out"
+  [ -n "$cur" ] || return 0
+  known=$(jq -r --arg r "$cur" \
+    '[((.regression_risks // [])[] | select(.risk == $r)),
+      ((.regression_acks // [])[] | select(.risk == $r and .provenance == "human"))] | length' \
+    "$RR_MANIFEST") || return 2
+  [[ "$known" =~ ^[0-9]+$ ]] || return 2
+  [ "$known" -ne 0 ] || printf '%s\n' "$cur"
+}
+
+# regression_ack_collect <TID> [<notes.md>]
+# Read-only: resolves notes.md and the manifest, reads the section, lists the
+# versions no person has acknowledged, and checks every text that would be
+# shown (it hashes to the id it is shown under, and is plain). It writes
+# nothing: not the manifest (a missing one is rc 3, never created), not the
+# log, not the outbox. The section as it stands is recorded later, by
+# regression_ack_record, after the person confirmed.
+# Sets:
+#   RR_ACK_RC, RR_ACK_MSG   see above (0, 1, 3, 5 or 7)
+#   RR_ACK_NOTES            the notes.md that was read
+#   RR_ACK_CUR              sha256 of the section as it stands, "" for none
+#   RR_ACK_OUTSTANDING      array: full sha256 of each version to acknowledge,
+#                           oldest first; empty when nothing is left
+#   RR_ACK_LAST             the last of them (its first 12 hex is the answer)
+#   RR_ACK_DISPLAY          array: the lines to show, one block per version
+#                           (a blank line, a `--- risk <12 hex>: … ---` line,
+#                           the text indented by two spaces)
+#   RR_ACK_WITHHELD         how many of them have no stored text (recorded as
+#                           not plain); their block says so
+#   RR_ACK_WARN_REMOVED     one line, set when notes.md has no section now
+#   RR_ACK_WARN_STALE       one line, set when notes.md shows a version that
+#                           is acknowledged while another is not
+# Also leaves RR_MANIFEST, RR_NOTES, RR_SHA and RR_BODY set.
+regression_ack_collect() {
+  local tid="$1" notes_arg="${2:-}" RR_STATE_READ_ONLY=1
+  local recorded outstanding_text r body entry sum
+  RR_ACK_RC=0 RR_ACK_MSG="" RR_ACK_NOTES="" RR_ACK_CUR="" RR_ACK_LAST=""
+  RR_ACK_WITHHELD=0 RR_ACK_WARN_REMOVED="" RR_ACK_WARN_STALE=""
+  declare -ga RR_ACK_OUTSTANDING=() RR_ACK_DISPLAY=()
+
+  _rr_resolve "$tid" "$notes_arg" || {
+    _rr_ack_fail 3 ""
+    return 3
+  }
+  local notes="$RR_NOTES"
+  RR_ACK_NOTES="$notes"
+  # The section as it stands: read once, here. This text is what is shown,
+  # hashed and, after the confirmation, recorded and acknowledged.
+  _rr_section "$notes" || {
+    _rr_ack_fail 7 ""
+    return 7
+  }
+  local cur="$RR_SHA" cur_body="$RR_BODY"
+  RR_ACK_CUR="$cur"
+  if [ -n "$cur" ]; then
+    regression_risk_plain "$cur_body" || {
+      _rr_ack_fail 7 "the Regression Risk section for $tid (risk ${cur:0:12}) is not plain text: it holds control or invisible characters, or is not valid UTF-8. Such text can hide or rewrite what a terminal shows, so nothing is displayed and nothing is acknowledged. Inspect it with 'cat -v $notes', have the section rewritten as plain text, then run this again."
+      return 7
+    }
+  fi
+
+  recorded=$(regression_risk_recorded "$tid") || {
+    _rr_ack_fail 3 "the manifest for $tid could not be read"
+    return 3
+  }
+  if [ -z "$recorded" ] && [ -z "$cur" ]; then
+    _rr_ack_fail 5 "$notes has no Regression Risk section and no risk is recorded for $tid — nothing to acknowledge"
+    return 5
+  fi
+  outstanding_text=$(_rr_ack_outstanding "$tid" "$cur") || {
+    _rr_ack_fail 3 "the manifest for $tid could not be read"
+    return 3
+  }
+  while IFS= read -r r; do
+    [ -z "$r" ] || RR_ACK_OUTSTANDING+=("$r")
+  done <<<"$outstanding_text"
+  [ "${#RR_ACK_OUTSTANDING[@]}" -gt 0 ] || return 0
+
+  # Every version is checked before anything is shown: its id is a sha256,
+  # and the text to be shown hashes to exactly that id and is plain.
+  local -A show=() withheld=()
+  for r in "${RR_ACK_OUTSTANDING[@]}"; do
+    [[ "$r" =~ ^[0-9a-f]{64}$ ]] || {
+      _rr_ack_fail 7 "the manifest for $tid holds a recorded risk whose id is not a sha256 — it was not written by the pipeline. Nothing is acknowledged."
+      return 7
+    }
+    if [ "$r" = "$cur" ]; then
+      body="$cur_body"
+    else
+      entry=$(jq -c --arg r "$r" '[(.regression_risks // [])[] | select(.risk == $r)] | if length == 1 then .[0] else error("ambiguous") end' "$RR_MANIFEST") || {
+        _rr_ack_fail 7 "the manifest for $tid has no single entry for risk ${r:0:12}. Nothing is acknowledged."
+        return 7
+      }
+      if [ "$(jq -r '.plain | tostring' <<<"$entry")" != "true" ]; then
+        withheld[$r]=1
+        RR_ACK_WITHHELD=$((RR_ACK_WITHHELD + 1))
+        continue
+      fi
+      body=$(jq -r 'if (.body | type) == "string" then .body else error("no body") end' <<<"$entry") || {
+        _rr_ack_fail 7 "risk ${r:0:12} for $tid has no recorded text. Nothing is acknowledged."
+        return 7
+      }
+    fi
+    sum=$(regression_risk_text_sha "$body") || {
+      _rr_ack_fail 1 "no sha256 tool (sha256sum or shasum)"
+      return 1
+    }
+    [ "$sum" = "$r" ] || {
+      _rr_ack_fail 7 "the text recorded for risk ${r:0:12} does not match its id: what would be shown is not what would be acknowledged. The manifest for $tid was changed outside the pipeline. Nothing is acknowledged."
+      return 7
+    }
+    regression_risk_plain "$body" || {
+      _rr_ack_fail 7 "the text recorded for risk ${r:0:12} is not plain text. Nothing is displayed and nothing is acknowledged."
+      return 7
+    }
+    show[$r]="$body"
+  done
+
+  RR_ACK_LAST="${RR_ACK_OUTSTANDING[$((${#RR_ACK_OUTSTANDING[@]} - 1))]}"
+  local line
+  for r in "${RR_ACK_OUTSTANDING[@]}"; do
+    RR_ACK_DISPLAY+=("")
+    if [ "$r" = "$cur" ]; then
+      RR_ACK_DISPLAY+=("--- risk ${r:0:12}: the section as notes.md has it now ---")
+    else
+      RR_ACK_DISPLAY+=("--- risk ${r:0:12}: recorded earlier; notes.md no longer says this ---")
+    fi
+    if [ -n "${withheld[$r]:-}" ]; then
+      RR_ACK_DISPLAY+=("  !! This version held control or invisible characters when it was recorded.")
+      RR_ACK_DISPLAY+=("  !! Its text was not kept and cannot be shown. You are acknowledging a")
+      RR_ACK_DISPLAY+=("  !! version you cannot read here. Ask what it said before you go on.")
+    else
+      while IFS= read -r line; do
+        RR_ACK_DISPLAY+=("  $line")
+      done <<<"${show[$r]}"
+    fi
+  done
+  if [ -z "$cur" ]; then
+    RR_ACK_WARN_REMOVED="notes.md no longer has a Regression Risk section. Find out why before you acknowledge."
+  elif [ "$RR_ACK_LAST" != "$cur" ]; then
+    RR_ACK_WARN_STALE="notes.md now shows a version that is already acknowledged. The text above is what is not."
+  fi
+  return 0
+}
+
+# regression_ack_unchanged <TID>
+# Read-only, after regression_ack_collect in the same shell: is what was
+# shown still what stands? Re-reads the section and the versions waiting for
+# a person. Sets RR_ACK_RC / RR_ACK_MSG: 0 the same, 6 the section or the
+# list changed, 7 the section cannot be read, 3 the manifest cannot.
+regression_ack_unchanged() {
+  local tid="$1" now r shown=""
+  RR_ACK_RC=0 RR_ACK_MSG=""
+  if [ -z "${RR_ACK_NOTES:-}" ] || [ -z "${RR_MANIFEST:-}" ]; then
+    _rr_ack_fail 1 "nothing was collected for $tid"
+    return 1
+  fi
+  _rr_section "$RR_ACK_NOTES" || {
+    _rr_ack_fail 7 ""
+    return 7
+  }
+  [ "$RR_SHA" = "$RR_ACK_CUR" ] || {
+    _rr_ack_fail 6 "notes.md changed while the risk was on screen. Nothing was recorded; run this again."
+    return 6
+  }
+  now=$(_rr_ack_outstanding "$tid" "$RR_ACK_CUR") || {
+    _rr_ack_fail 3 "the manifest for $tid could not be read"
+    return 3
+  }
+  for r in "${RR_ACK_OUTSTANDING[@]}"; do
+    shown="${shown:+$shown$'\n'}$r"
+  done
+  [ "$now" = "$shown" ] || {
+    _rr_ack_fail 6 "the recorded versions of the risk for $tid changed while they were on screen. Nothing was recorded; run this again."
+    return 6
+  }
+  return 0
+}
+
+# regression_ack_record <TID> <by> <note> <via> <risk sha>...
+# After the person confirmed, and after regression_ack_collect in the same
+# shell (it reads RR_ACK_NOTES, RR_ACK_CUR, RR_ACK_OUTSTANDING, RR_MANIFEST).
+# Re-reads the section (rc 6 when it is no longer what was shown; nothing is
+# written), records the section as it stands in the manifest, then writes one
+# human acknowledgement for each sha given and for no other. A sha that
+# regression_ack_collect did not list is refused before any write (rc 1): an
+# acknowledgement covers only what was shown. When a version is still
+# unacknowledged afterwards (one was recorded meanwhile, or the caller passed
+# fewer than were shown) it is rc 1 and no event is written; what was written
+# stays. Then one `gate-released` outbox event per sha
+# ({provenance: "human", gate: "regression-risk", risk[, via]}, idem
+# `<TID>:regression-ack:<12 hex>`), fail-soft: the manifest fact is the record
+# the gate reads.
+# <by> is cleaned here (newline, CR, pipe, semicolon to spaces; not plain or
+# empty becomes "unknown"). <note> must be plain, one line, or "". <via> is
+# "" (regression-ack.sh) or a lower-case word naming the other actuator
+# ("approve"); it is evidence for a report, never a gate input.
+# Refused (rc 4) in an agent or fleetd-worker context, before anything is
+# read; set_ticket_regression_ack refuses the same on its own.
+# Sets RR_ACK_RC / RR_ACK_MSG, and:
+#   RR_ACK_ACKED           how many acknowledgements this call wrote or found
+#   RR_ACK_EVENT           written | failed | "" (no event was attempted)
+#   RR_ACK_EVENTS_FAILED   how many events could not be written
+regression_ack_record() {
+  local tid="$1" by="${2:-}" note="${3:-}" via="${4:-}"
+  RR_ACK_RC=0 RR_ACK_MSG="" RR_ACK_ACKED=0 RR_ACK_EVENT="" RR_ACK_EVENTS_FAILED=0
+  if [ $# -lt 5 ]; then
+    _rr_ack_fail 1 "no risk to acknowledge was given for $tid"
+    return 1
+  fi
+  shift 4
+  if [ -n "${CLAUDE_CODE_SESSION_ID:-}" ] || [ -n "${FLEET_WORKER_PID:-}" ] || [ -n "${FLEET_GENERATION:-}" ]; then
+    _rr_ack_fail 4 "a regression-risk acknowledgement is a person's — refused in an agent or fleetd-worker context"
+    return 4
+  fi
+  if [ -z "${RR_ACK_NOTES:-}" ] || [ -z "${RR_MANIFEST:-}" ]; then
+    _rr_ack_fail 1 "nothing was collected for $tid"
+    return 1
+  fi
+  [[ "$via" =~ ^[a-z-]*$ ]] || {
+    _rr_ack_fail 1 "invalid via '$via'"
+    return 1
+  }
+  if [ -n "$note" ] && { ! regression_risk_plain "$note" || [[ "$note" == *$'\n'* ]]; }; then
+    _rr_ack_fail 1 "the note is not plain text"
+    return 1
+  fi
+  local r s shown
+  for r in "$@"; do
+    shown=false
+    for s in "${RR_ACK_OUTSTANDING[@]}"; do
+      [ "$s" != "$r" ] || shown=true
+    done
+    if ! [[ "$r" =~ ^[0-9a-f]{64}$ ]] || ! $shown; then
+      _rr_ack_fail 1 "a risk that was not shown cannot be acknowledged. Nothing was recorded."
+      return 1
+    fi
+  done
+  by=$(printf '%s' "$by" | tr '\n\r|;' '    ') || by="unknown"
+  regression_risk_plain "$by" || by="unknown"
+  [ -n "$by" ] || by="unknown"
+
+  # notes.md must still say what was shown: a section changed while the
+  # person was reading is not what they acknowledged.
+  _rr_section "$RR_ACK_NOTES" || {
+    _rr_ack_fail 7 ""
+    return 7
+  }
+  [ "$RR_SHA" = "$RR_ACK_CUR" ] || {
+    _rr_ack_fail 6 "notes.md changed while the risk was on screen. Nothing was recorded; run this again."
+    return 6
+  }
+  if [ -n "$RR_SHA" ]; then
+    _rr_record "$tid" "$RR_SHA" "$RR_BODY" || {
+      _rr_ack_fail 1 "could not record the risk in the manifest for $tid"
+      return 1
+    }
+  fi
+
+  for r in "$@"; do
+    set_ticket_regression_ack "$tid" "$r" human "$by" "$note" || {
+      _rr_ack_fail 1 "manifest write failed for $tid"
+      return 1
+    }
+    RR_ACK_ACKED=$((RR_ACK_ACKED + 1))
+  done
+  local left
+  left=$(regression_risk_outstanding "$tid") || {
+    _rr_ack_fail 1 "the manifest for $tid could not be read back"
+    return 1
+  }
+  [ -z "$left" ] || {
+    _rr_ack_fail 1 "the manifest still shows an unacknowledged risk after the write"
+    return 1
+  }
+  # One gate-released record per acknowledged risk; fail-soft, the manifest
+  # fact is the record the gate reads.
+  RR_ACK_EVENT="written"
+  for r in "$@"; do
+    (
+      source "$_RR_LIB_DIR/events.sh" 2>/dev/null || exit 1
+      emit_event --idem "${tid}:regression-ack:${r:0:12}" "$tid" gate-released \
+        "$(jq -nc --arg r "$r" --arg v "$via" \
+          '{provenance: "human", gate: "regression-risk", risk: $r} + (if $v == "" then {} else {via: $v} end)')"
+    ) >/dev/null 2>&1 || {
+      RR_ACK_EVENT="failed"
+      RR_ACK_EVENTS_FAILED=$((RR_ACK_EVENTS_FAILED + 1))
+    }
+  done
+  return 0
 }
 
 _rr_record_cli() {

@@ -779,6 +779,119 @@ test_gate_held_no_store_new_key_sends_again() {
   [ -f "$capture" ]
 }
 
+# ── the question in the message (one-approval-action D10) ───────────────────
+
+_AXES_LOG_LINE='2026-11-01T08:00:01Z|META|complexity-axes|info|{"class":"complex","sweep":2,"blast":3,"axes":[{"name":"multi-service","weight":2},{"name":"blast-radius","weight":3}],"source":"blast-escalation"}'
+
+# _held_send <tid> <state_dir> <capture> [<why> [<hold> [<log>]]] — one send.
+_held_send() {
+  local tid="$1" state_dir="$2" capture="$3" bindir
+  shift 3
+  bindir=$(_with_stub_path)
+  SLACK_BOT_TOKEN="xoxb-test" SLACK_CHANNEL="#alerts" FAKE_CURL_CAPTURE="$capture" \
+    PATH="$bindir:$PATH" fleet_notify_gate_held "$tid" "$state_dir" \
+    "2026-11-01T08:00:05Z" "$@" >/dev/null 2>&1
+}
+
+# No reason given: the hold is not always a complex ticket.
+test_gate_held_no_reason_uses_generic_sentence() {
+  local state_dir capture
+  state_dir=$(_mktemp_test_dir)
+  capture="$state_dir/.capture"
+  _held_send "TST-60" "$state_dir" "$capture"
+  grep -q "waiting for a person" "$capture" &&
+    ! grep -q "Complex ticket held" "$capture"
+}
+
+test_gate_held_log_file_adds_the_question() {
+  local state_dir capture log
+  state_dir=$(_mktemp_test_dir)
+  capture="$state_dir/.capture"
+  log="$state_dir/TST-61-pipeline.log"
+  {
+    echo "$_AXES_LOG_LINE"
+    echo '2026-11-01T08:00:02Z|GATE|gate|fail|held: complex ticket'
+  } >"$log"
+  (
+    unset CLAUDE_SKILLS_LIB
+    _held_send "TST-61" "$state_dir" "$capture" "" "" "$log"
+  )
+  grep -q "waiting for a person" "$capture" &&
+    grep -q "Complex because of: multi-service (2), blast-radius (3)\." "$capture" &&
+    [ "$(grep -o '[A-Za-z0-9_./~-]*\.sh' "$capture" | sort -u | wc -l)" -eq 1 ] &&
+    grep -q "bash ~/.claude/skills/ticket-approve/approve.sh TST-61" "$capture"
+}
+
+# No axes line, a hold that is not an approval hold, no log file: the
+# message is the one sent with no log at all.
+test_gate_held_no_question_leaves_message_alone() {
+  local state_dir base log c
+  state_dir=$(_mktemp_test_dir)
+  base="$state_dir/.base"
+  _held_send "TST-62" "$state_dir" "$base"
+  log="$state_dir/TST-62-pipeline.log"
+  echo '2026-11-01T08:00:02Z|GATE|gate|fail|held: complex ticket' >"$log"
+  for c in a b c; do
+    rm -f "$state_dir/TST-62-gate-held-notify.json" "$state_dir/TST-62-slack-thread.json"
+    case "$c" in
+    a) : ;;
+    b) printf '%s\n%s\n' "$_AXES_LOG_LINE" '2026-11-01T08:00:02Z|GATE|gate|fail|held: content quality score 20 < 40' >"$log" ;;
+    c) log="$state_dir/missing.log" ;;
+    esac
+    (
+      unset CLAUDE_SKILLS_LIB
+      _held_send "TST-62" "$state_dir" "$state_dir/.cap-$c" "" "" "$log"
+    )
+    cmp -s "$base" "$state_dir/.cap-$c" || {
+      echo "case $c differs from the message with no log" >&2
+      return 1
+    }
+  done
+}
+
+# A script that exits non-zero, or prints text outside the fixed charset,
+# adds nothing. (The 5 s timeout is not exercised here.)
+test_gate_held_bad_script_leaves_message_alone() {
+  local state_dir base log lib c
+  state_dir=$(_mktemp_test_dir)
+  base="$state_dir/.base"
+  _held_send "TST-63" "$state_dir" "$base"
+  log="$state_dir/TST-63-pipeline.log"
+  printf '%s\n%s\n' "$_AXES_LOG_LINE" '2026-11-01T08:00:02Z|GATE|gate|fail|held: complex ticket' >"$log"
+  lib=$(_mktemp_test_dir)
+  for c in fail text; do
+    rm -f "$state_dir/TST-63-gate-held-notify.json" "$state_dir/TST-63-slack-thread.json"
+    if [ "$c" = "fail" ]; then
+      printf '#!/usr/bin/env bash\necho "Complex because of: multi-service (2)."\nexit 1\n' >"$lib/hold-question.sh"
+    else
+      printf '#!/usr/bin/env bash\necho "Approve now <https://example.invalid|here> `x`"\n' >"$lib/hold-question.sh"
+    fi
+    CLAUDE_SKILLS_LIB="$lib" _held_send "TST-63" "$state_dir" "$state_dir/.cap-$c" "" "" "$log"
+    cmp -s "$base" "$state_dir/.cap-$c" || {
+      echo "case $c changed the message" >&2
+      return 1
+    }
+  done
+}
+
+# The script gets no variable it could write through, and does not write.
+test_gate_held_question_runs_with_a_clean_environment() {
+  local state_dir log lib seen
+  state_dir=$(_mktemp_test_dir)
+  log="$state_dir/TST-64-pipeline.log"
+  echo '2026-11-01T08:00:02Z|GATE|gate|fail|held: complex ticket' >"$log"
+  lib=$(_mktemp_test_dir)
+  seen="$lib/seen"
+  # shellcheck disable=SC2016  # the stub's own variables
+  printf '#!/usr/bin/env bash\nenv | cut -d= -f1 | sort >"%s"\necho "$*" >>"%s"\n' "$seen" "$seen" >"$lib/hold-question.sh"
+  CLAUDE_SKILLS_LIB="$lib" LOG_FILE="$log" TAP_LOG="$log" HB_LOG_FILE="$log" \
+    FLEET_GENERATION=3 FLEET_WORKER_PID=1 FLEET_PIPELINE_LOG_DIR="$state_dir" \
+    _held_send "TST-64" "$state_dir" "$state_dir/.cap" "" "" "$log"
+  [ -f "$seen" ] || return 1
+  ! grep -qxE 'LOG_FILE|TAP_LOG|HB_LOG_FILE|FLEET_GENERATION|FLEET_WORKER_PID|FLEET_PIPELINE_LOG_DIR|SLACK_BOT_TOKEN|CLAUDE_SKILLS_LIB' "$seen" &&
+    grep -qx "text TST-64 auto $log" "$seen"
+}
+
 test_gate_held_no_slack_config_degrades_to_log_line_and_succeeds() {
   local rc out state_dir
   state_dir=$(_mktemp_test_dir)
@@ -1022,6 +1135,11 @@ for fn in \
   test_gate_held_key_is_latest_gate_held_record \
   test_gate_held_same_open_hold_new_key_sends_once \
   test_gate_held_no_store_new_key_sends_again \
+  test_gate_held_no_reason_uses_generic_sentence \
+  test_gate_held_log_file_adds_the_question \
+  test_gate_held_no_question_leaves_message_alone \
+  test_gate_held_bad_script_leaves_message_alone \
+  test_gate_held_question_runs_with_a_clean_environment \
   test_readiness_stale_sends_one_notification \
   test_readiness_stale_writes_sent_sidecar \
   test_readiness_stale_twice_sends_once \

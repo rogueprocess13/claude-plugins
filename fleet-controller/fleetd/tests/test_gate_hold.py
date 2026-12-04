@@ -1857,5 +1857,412 @@ class TestPhaseDispatchGateHoldNotify(_IntakeBase):
                          sup._fleet_lib_dir)
 
 
+# ── one-approval-action: the question in the announcement ─────────────────
+
+AXES_LINE = (
+    '2026-09-23T00:00:30Z|META|complexity-axes|info|'
+    '{"class":"complex","sweep":2,"blast":3,"axes":['
+    '{"name":"multi-service","weight":2},{"name":"blast-radius","weight":3}],'
+    '"source":"blast-escalation"}\n')
+AXES_SENTENCE = 'Complex because of: multi-service (2), blast-radius (3).'
+RISK_SENTENCE = 'Approving also acknowledges the recorded Regression Risk.'
+HOLD_QUESTION_SH = (REPO_ROOT / 'ticket-auto-pipeline' / 'lib'
+                    / 'hold-question.sh')
+
+
+def _sh_commands(text):
+    """Every `*.sh` path in `text`."""
+    import re
+    return re.findall(r'[A-Za-z0-9_./~-]*\.sh', text)
+
+
+class TestHoldQuestion(unittest.TestCase):
+    """gate_hold.hold_question: one line from hold-question.sh, or ''."""
+
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp(prefix='fleetd-gh-question-'))
+        self.log = self.dir / 'TST-Q1-pipeline.log'
+        self.log.write_text(AXES_LINE + HELD_LINE + '\n')
+        self.stub_lib = self.dir / 'lib'
+        self.stub_lib.mkdir()
+
+    def tearDown(self):
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def _stub(self, body):
+        (self.stub_lib / 'hold-question.sh').write_text(
+            '#!/usr/bin/env bash\n' + body)
+        return self.stub_lib
+
+    def test_real_script_names_the_axes(self):
+        self.assertEqual(
+            gate_hold.hold_question('TST-Q1', 'complex-ticket', self.log),
+            AXES_SENTENCE)
+
+    def test_other_reasons_and_no_axes_line_give_nothing(self):
+        for reason in ('manual-mode', 'reapprove-needs-human', '', None):
+            self.assertEqual(
+                gate_hold.hold_question('TST-Q1', reason, self.log), '')
+        self.log.write_text(HELD_LINE + '\n')
+        self.assertEqual(
+            gate_hold.hold_question('TST-Q1', 'complex-ticket', self.log), '')
+        self.assertEqual(gate_hold.hold_question(
+            'TST-Q1', 'complex-ticket', self.dir / 'missing.log'), '')
+
+    def test_outstanding_risk_adds_the_acknowledgement_sentence(self):
+        root = Path(os.environ['REPOS_ROOT']) / '.ticket-auto' / 'initiatives'
+        mdir = root / 'INIT-Q' / 'tickets' / 'TST-Q1' / 'planner'
+        mdir.mkdir(parents=True)
+        (root / '_index').mkdir(exist_ok=True)
+        (root / '_index' / 'TST-Q1.initiative').write_text('INIT-Q\n')
+        manifest = mdir / 'manifest.json'
+        manifest.write_text(json.dumps({
+            'stage': 'Approve',
+            'regression_risks': [{'risk': 'a' * 64, 'plain': True,
+                                  'recorded_at': '2026-09-23T00:00:00Z',
+                                  'body': '- src/A.java'}]}))
+        before = manifest.read_bytes()
+        try:
+            self.assertEqual(
+                gate_hold.hold_question('TST-Q1', 'complex-ticket', self.log),
+                f'{AXES_SENTENCE} {RISK_SENTENCE}')
+            self.assertEqual(
+                gate_hold.hold_question('TST-Q1', 'manual-mode', self.log),
+                RISK_SENTENCE)
+            self.assertEqual(manifest.read_bytes(), before)
+            # No manifest: nothing said, none created.
+            manifest.unlink()
+            self.assertEqual(
+                gate_hold.hold_question('TST-Q1', 'manual-mode', self.log),
+                '')
+            self.assertFalse(manifest.exists())
+        finally:
+            shutil.rmtree(root / 'INIT-Q', ignore_errors=True)
+            (root / '_index' / 'TST-Q1.initiative').unlink()
+
+    def test_missing_script_gives_nothing(self):
+        self.assertEqual(gate_hold.hold_question(
+            'TST-Q1', 'complex-ticket', self.log, lib_dir=self.stub_lib), '')
+        self.assertEqual(gate_hold.hold_question(
+            'TST-Q1', 'complex-ticket', self.log,
+            lib_dir=self.dir / 'nope'), '')
+
+    def test_non_zero_exit_gives_nothing(self):
+        lib = self._stub(f'echo "{AXES_SENTENCE}"\nexit 3\n')
+        self.assertEqual(gate_hold.hold_question(
+            'TST-Q1', 'complex-ticket', self.log, lib_dir=lib), '')
+
+    def test_timeout_gives_nothing(self):
+        lib = self._stub(f'sleep 5\necho "{AXES_SENTENCE}"\n')
+        self.assertEqual(gate_hold.hold_question(
+            'TST-Q1', 'complex-ticket', self.log, lib_dir=lib,
+            timeout=0.3), '')
+
+    def test_empty_or_unexpected_output_gives_nothing(self):
+        for body in ('exit 0\n',
+                     'echo "Approve at <https://example.invalid|here>"\n',
+                     "echo 'run `curl x`'\n",
+                     'echo "line one."; echo "line two."\n',
+                     'printf "%0500d\\n" 0\n'):
+            with self.subTest(body=body):
+                lib = self._stub(body)
+                self.assertEqual(gate_hold.hold_question(
+                    'TST-Q1', 'complex-ticket', self.log, lib_dir=lib), '')
+
+    def test_script_gets_a_minimal_environment_and_no_stdin(self):
+        seen = self.dir / 'seen'
+        lib = self._stub(
+            f'env | cut -d= -f1 | sort >"{seen}"\n'
+            f'echo "args: $*" >>"{seen}"\n'
+            f'[ -t 0 ] || echo "stdin: not a terminal" >>"{seen}"\n'
+            'echo "Complex by planner strategy; no risk axis fired."\n')
+        saved = {k: os.environ.get(k) for k in (
+            'LOG_FILE', 'TAP_LOG', 'HB_LOG_FILE', 'FLEET_GENERATION',
+            'FLEET_WORKER_PID', 'LINEAR_API_KEY')}
+        os.environ.update({k: 'x' for k in saved})
+        try:
+            out = gate_hold.hold_question(
+                'TST-Q1', 'complex-ticket', self.log, lib_dir=lib)
+        finally:
+            for k, v in saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+        self.assertEqual(
+            out, 'Complex by planner strategy; no risk axis fired.')
+        lines = seen.read_text().splitlines()
+        names = {ln for ln in lines if ':' not in ln}
+        allowed = set(gate_hold._HOLD_QUESTION_ENV_KEYS) | {
+            'PWD', 'SHLVL', '_', 'OLDPWD'}
+        self.assertLessEqual(names, allowed)
+        self.assertIn('REPOS_ROOT', names)
+        self.assertIn(f'args: text TST-Q1 complex-ticket {self.log}', lines)
+        self.assertIn('stdin: not a terminal', lines)
+
+    def test_reason_sentences_match_the_script(self):
+        """hold-question.sh carries the same sentences for the router."""
+        import subprocess
+        for reason in list(gate_hold.GATE_HOLD_REASON_TEXT) + ['other']:
+            with self.subTest(reason=reason):
+                proc = subprocess.run(
+                    ['bash', str(HOLD_QUESTION_SH), 'reason', reason],
+                    capture_output=True, text=True, timeout=30)
+                self.assertEqual(proc.returncode, 0)
+                self.assertEqual(proc.stdout.strip(),
+                                 gate_hold.gate_hold_reason_text(reason))
+
+
+class TestGateHoldCommentQuestion(unittest.TestCase):
+    """The comment with and without a question."""
+
+    BEFORE = '\n'.join([
+        '🔒 **Pipeline held — waiting for approval** · `hold:TST-9:g0:a0`',
+        '',
+        '**Why:** This is a complex ticket, so a person must approve the '
+        'plan before implementation starts.',
+        '',
+        'To approve, a person runs this in their own terminal, from the '
+        'tickets root:',
+        '',
+        '```',
+        'bash ~/.claude/skills/ticket-approve/approve.sh TST-9',
+        '```',
+        '',
+        'fleetd sees the approval on its next gate check.',
+    ])
+
+    def test_no_question_is_the_text_from_before(self):
+        for args, kwargs in ((('TST-9', 'hold:TST-9:g0:a0', 'complex-ticket'), {}),
+                             (('TST-9', 'hold:TST-9:g0:a0', 'complex-ticket'),
+                              {'question': ''})):
+            self.assertEqual(
+                gate_hold.gate_hold_comment_body(*args, **kwargs),
+                self.BEFORE)
+
+    def test_question_follows_the_why_line(self):
+        q = f'{AXES_SENTENCE} {RISK_SENTENCE}'
+        body = gate_hold.gate_hold_comment_body(
+            'TST-9', 'hold:TST-9:g0:a0', 'complex-ticket', question=q)
+        lines = body.split('\n')
+        why = next(i for i, ln in enumerate(lines)
+                   if ln.startswith('**Why:**'))
+        self.assertEqual(lines[why + 1:why + 4], ['', q, ''])
+        self.assertTrue(lines[why + 4].startswith('To approve'))
+        # Without the question lines it is the old text.
+        self.assertEqual('\n'.join(lines[:why + 2] + lines[why + 4:]),
+                         self.BEFORE)
+
+    def test_exactly_one_command(self):
+        for reason in gate_hold.GATE_HOLD_REASON_TEXT:
+            body = gate_hold.gate_hold_comment_body(
+                'TST-9', 'h', reason,
+                question=f'{AXES_SENTENCE} {RISK_SENTENCE}')
+            self.assertEqual(
+                _sh_commands(body),
+                ['~/.claude/skills/ticket-approve/approve.sh'])
+            self.assertNotIn('regression-ack', body)
+
+
+class TestGateHoldAnnounceQuestion(_IntakeBase):
+    """The announce path asks once and hands the same line to both."""
+
+    def setUp(self):
+        super().setUp()
+        self.kw = []
+        gate_hold.post_gate_hold_comment = (
+            lambda *a, **k: self.kw.append(('comment', a, k)) or True)
+        self.supervisor_mod._notify_gate_held = (
+            lambda *a, **k: self.kw.append(('notify', a, k)))
+
+    def _seed_complex(self, tid):
+        self._seed_gate(tid, 'complex-ticket')
+        log = self.workspace / f'{tid}-pipeline.log'
+        log.write_text(AXES_LINE + log.read_text())
+
+    def test_question_reaches_the_comment_and_the_notification(self):
+        from unittest import mock
+        self._seed_complex('TST-A1')
+        real = gate_hold.hold_question
+        with mock.patch.object(gate_hold, 'hold_question',
+                               side_effect=real) as asked:
+            self._sup()._gate_hold_intake_pass()
+        self.assertEqual(asked.call_count, 1)
+        tid, reason, log_file = asked.call_args.args
+        self.assertEqual((tid, reason), ('TST-A1', 'complex-ticket'))
+        self.assertEqual(Path(log_file),
+                         self.workspace / 'TST-A1-pipeline.log')
+        self.assertTrue(Path(log_file).is_absolute())
+        (c_kind, c_args, c_kw), (n_kind, n_args, n_kw) = self.kw
+        self.assertEqual((c_kind, n_kind), ('comment', 'notify'))
+        # Positional arguments are what they were; the question is a keyword.
+        self.assertEqual(len(c_args), 3)
+        self.assertEqual(len(n_args), 5)
+        self.assertEqual(
+            n_args[4], gate_hold.GATE_HOLD_REASON_TEXT['complex-ticket'])
+        self.assertEqual(c_kw, {'question': AXES_SENTENCE})
+        self.assertEqual(n_kw, {'question': AXES_SENTENCE})
+
+    def test_no_question_makes_the_calls_made_before(self):
+        from unittest import mock
+        self._seed_complex('TST-A2')
+        self._seed_gate('TST-A3', 'manual-mode')
+        for failure in ({'return_value': ''},
+                        {'side_effect': RuntimeError('boom')}):
+            self.kw.clear()
+            with mock.patch.object(gate_hold, 'hold_question', **failure):
+                self._sup()._gate_hold_intake_pass()
+            for kind, args, kwargs in self.kw:
+                self.assertEqual(kwargs, {})
+                self.assertEqual(len(args), 3 if kind == 'comment' else 5)
+            # Second loop pass: rows exist, nothing new is announced.
+            if 'return_value' in failure:
+                self.assertEqual(
+                    sorted(k for k, _a, _k in self.kw),
+                    ['comment', 'comment', 'notify', 'notify'])
+            else:
+                self.assertEqual(self.kw, [])
+
+    def test_script_failure_still_announces(self):
+        from unittest import mock
+        self._seed_complex('TST-A4')
+        with mock.patch.object(gate_hold, 'hold_question',
+                               side_effect=OSError('gone')):
+            self._sup()._gate_hold_intake_pass()
+        self.assertEqual([(k, kw) for k, _a, kw in self.kw],
+                         [('comment', {}), ('notify', {})])
+
+
+class TestGateHoldNotifyQuestion(TestGateHoldNotifySharedSidecar):
+    """The real notifier: the question follows the reason sentence, the
+    message names one command, and no question is the old message."""
+
+    def _text(self, tid, **kwargs):
+        from fleetd import supervisor
+        before = len(self._sends())
+        supervisor._notify_gate_held(
+            FLEET_LIB, self.dir, tid, f'hold:{tid}:g0:a0',
+            gate_hold.GATE_HOLD_REASON_TEXT['complex-ticket'], **kwargs)
+        sends = self._sends()
+        self.assertEqual(len(sends), before + 1)
+        return json.loads(sends[-1])['text']
+
+    def test_question_is_in_the_message(self):
+        why = gate_hold.GATE_HOLD_REASON_TEXT['complex-ticket']
+        q = f'{AXES_SENTENCE} {RISK_SENTENCE}'
+        text = self._text('TST-S6', question=q)
+        self.assertIn(f'{why} {q}', text)
+        self.assertEqual(_sh_commands(text),
+                         ['~/.claude/skills/ticket-approve/approve.sh'])
+
+    def test_no_question_is_the_old_message(self):
+        plain = self._text('TST-S7')
+        empty = self._text('TST-S8', question='')
+        self.assertEqual(plain.replace('TST-S7', 'X'),
+                         empty.replace('TST-S8', 'X'))
+        self.assertNotIn('Complex because', plain)
+
+    def test_fleetd_passes_no_log_so_bash_does_not_ask_again(self):
+        """A log with an axes line beside the state dir changes nothing
+        when fleetd gives no question: only reconcile passes the log."""
+        (self.dir / 'TST-S9-pipeline.log').write_text(
+            AXES_LINE + '2026-09-23T00:01:00Z|GATE|gate|fail|held: '
+            'complex ticket\n')
+        self.assertNotIn('Complex because', self._text('TST-S9'))
+
+
+class TestHoldLookupWithCombinedApproval(unittest.TestCase):
+    """`_find_unreleased_gate_hold` and a combined approval.
+
+    `approve.sh` now writes, after `human-approved`, one `gate-released`
+    with `gate: regression-risk` and `via: approve`. The lookup treats any
+    `gate-released` after an approval-type `gate-held` as its release
+    (GitHub #945, open, not fixed here). This pins that the new record does
+    not make that worse: with it, the lookup answers exactly as it does for
+    an approval followed by the entry gate's own release, at every point of
+    the sequence. Before the entry gate has run again, the hold is still
+    reported when the approval carried no acknowledgement, and the
+    acknowledgement's release alone ends it — the #945 behaviour, which
+    exists today for a `regression-ack.sh` release and is recorded here,
+    not endorsed.
+    """
+
+    def setUp(self):
+        from fleetd import supervisor
+        self.supervisor = supervisor
+        self.dir = Path(tempfile.mkdtemp(prefix='fleetd-gh-lookup-'))
+        self._saved = os.environ.get('FLEET_PIPELINE_LOG_DIR')
+        os.environ['FLEET_PIPELINE_LOG_DIR'] = str(self.dir)
+        self.seq = 0
+
+    def tearDown(self):
+        if self._saved is None:
+            os.environ.pop('FLEET_PIPELINE_LOG_DIR', None)
+        else:
+            os.environ['FLEET_PIPELINE_LOG_DIR'] = self._saved
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def _emit(self, tid, event, data):
+        self.seq += 1
+        with open(self.dir / f'{tid}-outbox.jsonl', 'a') as fh:
+            fh.write(json.dumps({
+                'seq': self.seq, 'tid': tid, 'ts': '2026-09-23T00:01:00Z',
+                'gen': 0, 'event': event, 'data': data}) + '\n')
+
+    def _held(self, tid):
+        rec = self.supervisor._find_unreleased_gate_hold(self.dir, tid)
+        return None if rec is None else rec['seq']
+
+    VIA_APPROVE = {'provenance': 'human', 'gate': 'regression-risk',
+                   'risk': 'a' * 64, 'via': 'approve'}
+    ENTRY_RELEASE = {'provenance': 'human'}
+
+    def test_same_answer_as_the_entry_gates_own_release(self):
+        answers = {}
+        for tid, release in (('TST-L1', self.ENTRY_RELEASE),
+                             ('TST-L2', self.VIA_APPROVE)):
+            self.seq = 0
+            got = []
+            self._emit(tid, 'gate-held', {'reason': 'complex-ticket'})
+            got.append(self._held(tid))
+            self._emit(tid, 'human-approved', {'provenance': 'human'})
+            got.append(self._held(tid))
+            self._emit(tid, 'gate-released', release)
+            got.append(self._held(tid))
+            answers[tid] = got
+        self.assertEqual(answers['TST-L1'], answers['TST-L2'])
+        # An approval alone does not end the hold for the lookup; a release
+        # after it does.
+        self.assertEqual(answers['TST-L2'], [1, 1, None])
+
+    def test_full_sequence_with_both_releases(self):
+        """approve.sh's records, then the entry gate's own release when the
+        router runs again: no hold at either point, as without `via`."""
+        tid = 'TST-L3'
+        self._emit(tid, 'gate-held', {'reason': 'complex-ticket'})
+        self._emit(tid, 'human-approved', {'provenance': 'human'})
+        self._emit(tid, 'gate-released', self.VIA_APPROVE)
+        self.assertIsNone(self._held(tid))
+        self._emit(tid, 'gate-released', self.ENTRY_RELEASE)
+        self.assertIsNone(self._held(tid))
+
+    def test_a_later_hold_is_still_found(self):
+        tid = 'TST-L4'
+        self._emit(tid, 'gate-held', {'reason': 'complex-ticket'})
+        self._emit(tid, 'human-approved', {'provenance': 'human'})
+        self._emit(tid, 'gate-released', self.VIA_APPROVE)
+        self._emit(tid, 'gate-held',
+                   {'reason': 'plan-changed-since-approval'})
+        self.assertEqual(self._held(tid), 4)
+
+    def test_via_approve_release_with_no_hold_before_it(self):
+        """A simple ticket's records never include an approval-type hold;
+        a stray release creates none."""
+        tid = 'TST-L5'
+        self._emit(tid, 'human-approved', {'provenance': 'human'})
+        self._emit(tid, 'gate-released', self.VIA_APPROVE)
+        self.assertIsNone(self._held(tid))
+
+
 if __name__ == '__main__':
     unittest.main()

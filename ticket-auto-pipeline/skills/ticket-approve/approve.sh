@@ -27,6 +27,28 @@
 # runs this again. No plan, or one that cannot be hashed or shown as plain
 # text, is a refusal (exit 7).
 #
+# One stop for the plan and its Regression Risk (one-approval-action). Before
+# the question the prompt also shows, for reading only, the `## Blast Radius`
+# targets and the Verification Plan rows notes.md holds (at most 12 rows
+# each, a row cut at 160 characters, a row that is not plain text replaced by
+# a fixed line), then the plan, and last every version of the ticket's
+# Regression Risk no person has acknowledged, in full. With a risk on screen
+# the answer to type is the 12-character id of the last version shown, as
+# lib/regression-ack.sh asks, not the ticket id. That one answer records the
+# approval, the plan binding and one acknowledgement for each version shown
+# and for no other (the same manifest record and `gate-released` event
+# regression-ack.sh writes, same idempotency key, plus `via: "approve"`).
+# Nothing is written before the answer; a plan, a risk section or a list of
+# versions that changed while on screen records nothing (exit 6).
+# A risk that cannot be read or shown as plain text is never acknowledged
+# here: the prompt says so, asks for the ticket id and approves the plan
+# only. A ticket already approved for its plan is shown and asked nothing
+# about a risk. In both cases the output names regression-ack.sh, which stays
+# the way to acknowledge a risk outside this prompt.
+# Output: regression_risk=none|acknowledged|outstanding|withheld,
+# regression_risk_versions=<n>, and regression_ack_event=written|failed when
+# an acknowledgement was attempted.
+#
 # Who may run it (lib/human-terminal.sh), both refused with exit 4:
 #   1. CLAUDE_CODE_SESSION_ID, FLEET_WORKER_PID or FLEET_GENERATION is set
 #      (an agent session or a fleetd worker).
@@ -53,7 +75,9 @@
 #       approval after the write, 6 the typed id did not match or the plan
 #       changed while on screen (nothing recorded), 7 no plan, or one that
 #       cannot be hashed or shown (nothing recorded), 8 the plan binding
-#       could not be recorded (the ticket stays held), else flow.sh's code.
+#       could not be recorded (the ticket stays held), 20 the plan is
+#       approved but the Regression Risk acknowledgement was not recorded
+#       (run lib/regression-ack.sh), else flow.sh's code.
 # -u (nounset) intentionally omitted: Claude Code shell snapshots inject
 # ZSH_VERSION references that trigger false-positive "unbound variable"
 # errors in this bash version when nounset is active.
@@ -201,6 +225,143 @@ if declare -f ticket_dispatch_blocked_by_flags >/dev/null 2>&1 &&
   ticket_dispatch_blocked_by_flags "$TICKET_ID" 2>/dev/null; then
   NEEDS_INFO_SET="true"
 fi
+
+# ── The Regression Risk (lib/regression-risk.sh) ────────────────────────────
+# Read-only here: what there is to acknowledge, checked for display. RISK_MODE
+#   none      nothing is waiting for a person
+#   ack       every waiting version can be shown; this run may acknowledge them
+#   withheld  a risk is waiting and cannot be read or shown: never acknowledged
+#             here, the approval is of the plan only
+declare -f regression_ack_collect >/dev/null 2>&1 ||
+  source "$LIB_DIR/regression-risk.sh" 2>/dev/null || true
+declare -f regression_ack_collect >/dev/null 2>&1 ||
+  source "$SCRIPT_DIR/../../lib/regression-risk.sh" 2>/dev/null || true
+if ! declare -f regression_ack_collect >/dev/null 2>&1 || ! declare -f regression_ack_record >/dev/null 2>&1; then
+  echo "ticket-approve: lib/regression-risk.sh not found or out of date — reinstall the plugin" >&2
+  exit 2
+fi
+RISK_MODE="none"
+RISK_N=0
+RISK_ANSWER=""
+_risk_ids=()
+_cr=0
+regression_ack_collect "$TICKET_ID" 2>/dev/null || _cr=$?
+if [ "$_cr" -eq 0 ]; then
+  RISK_N=${#RR_ACK_OUTSTANDING[@]}
+  if [ "$RISK_N" -gt 0 ]; then
+    RISK_ANSWER="${RR_ACK_LAST:0:12}"
+    if [ "${RR_ACK_WITHHELD:-1}" -eq 0 ] && [[ "$RISK_ANSWER" =~ ^[0-9a-f]{12}$ ]]; then
+      RISK_MODE="ack"
+      _risk_ids=("${RR_ACK_OUTSTANDING[@]}")
+    else
+      RISK_MODE="withheld"
+    fi
+  fi
+elif [ "$_cr" -eq 7 ]; then
+  # The section or a recorded version is not plain, or does not match its id.
+  RISK_MODE="withheld"
+elif [ "$_cr" -ne 5 ]; then
+  # It could not be read (no notes.md, a manifest in another shape). Silent
+  # only when the manifest shows no risk waiting; a manifest that cannot be
+  # asked counts as one waiting.
+  _open=$(jq -r '[(.regression_acks // [])[] | select(.provenance == "human") | .risk] as $a
+    | [(.regression_risks // [])[] | .risk | select(. as $r | $a | index($r) | not)] | length' \
+    "$MANIFEST_PATH" 2>/dev/null) || _open=""
+  if [ "$_open" != "0" ]; then
+    RISK_MODE="withheld"
+    [[ ! "$_open" =~ ^[0-9]+$ ]] || RISK_N="$_open"
+  fi
+fi
+RISK_OUT="none"
+RISK_EVENT=""
+ACK_FAILED="false"
+case "$RISK_MODE" in
+ack | withheld) RISK_OUT="outstanding" ;;
+esac
+[ "$ALREADY_APPROVED" = "true" ] || [ "$RISK_MODE" != "withheld" ] || RISK_OUT="withheld"
+
+# _shown_row <text> — the row as the prompt shows it: the fixed line when it
+# is not plain text, cut at 160 characters, else as it is.
+_shown_row() {
+  local l="$1" c _i
+  if ! regression_risk_plain "$l" || [[ "$l" == *$'\t'* ]] || [[ "$l" == *$'\n'* ]]; then
+    printf '%s' "  (row not shown: not plain text)"
+    return 0
+  fi
+  if [ "${#l}" -gt 160 ]; then
+    c="${l:0:157}"
+    # A cut in a byte-counting locale may split a character: step back.
+    for _i in 1 2 3; do
+      regression_risk_plain "$c" && break
+      c="${c%?}"
+    done
+    l="$c..."
+    regression_risk_plain "$l" || l="  (row not shown: not plain text)"
+  fi
+  printf '%s' "$l"
+}
+
+# _reading_rows <notes-parse|vplan-parse> <ticket-dir> — the rows mode of the
+# existing parser, in a child shell (notes-parse.sh sets shell options and
+# SCRIPT_DIR when sourced). Prints nothing when there is nothing to show.
+_reading_rows() {
+  local lib="$1" dir="$2" f out
+  for f in "$LIB_DIR/$lib.sh" "$SCRIPT_DIR/../../lib/$lib.sh"; do
+    [ -f "$f" ] || continue
+    if [ "$lib" = "notes-parse" ]; then
+      out=$(bash -c 'source "$1" 2>/dev/null; declare -f get_blast_radius_targets >/dev/null 2>&1 || exit 3; get_blast_radius_targets "$2"' \
+        _ "$f" "$dir" 2>/dev/null) || continue
+    else
+      out=$(bash -c 'source "$1" 2>/dev/null; declare -f vplan_rows >/dev/null 2>&1 || exit 3; vplan_rows' \
+        _ "$f" <"$dir/notes.md" 2>/dev/null) || continue
+    fi
+    printf '%s' "$out"
+    return 0
+  done
+  return 0
+}
+
+# _reading_lines — fills _reading with the Blast Radius targets and the
+# Verification Plan rows of notes.md: at most 12 of each, then a count of the
+# rest. A missing notes.md or section adds nothing. For reading only: neither
+# is bound by the approval.
+_reading=()
+_reading_lines() {
+  local dir rows row n shown a b c d
+  dir=$(resolve_ticket_dir "$TICKET_ID" . 2>/dev/null) || dir=""
+  [ -n "$dir" ] && [ -f "$dir/notes.md" ] && [ -r "$dir/notes.md" ] || return 0
+  rows=$(_reading_rows notes-parse "$dir") || rows=""
+  if [ -n "$rows" ]; then
+    n=$(grep -c '' <<<"$rows") || n=0
+    _reading+=("Blast radius (notes.md), $n target(s):")
+    shown=0
+    while IFS= read -r row; do
+      [ "$shown" -lt 12 ] || break
+      a="${row%%$'\t'*}" row="${row#*$'\t'}"
+      b="${row%%$'\t'*}" row="${row#*$'\t'}"
+      c="${row%%$'\t'*}" d="${row#*$'\t'}"
+      _reading+=("$(_shown_row "  $a: risk ${b:--}, d=1 ${c:--}, d=2 ${d:--}")")
+      shown=$((shown + 1))
+    done <<<"$rows"
+    [ "$n" -le 12 ] || _reading+=("  +$((n - 12)) more in notes.md")
+  fi
+  rows=$(_reading_rows vplan-parse "$dir") || rows=""
+  if [ -n "$rows" ]; then
+    n=$(grep -c '' <<<"$rows") || n=0
+    _reading+=("Verification Plan (notes.md), $n row(s):")
+    shown=0
+    while IFS= read -r row; do
+      [ "$shown" -lt 12 ] || break
+      a="${row%%$'\t'*}" row="${row#*$'\t'}"
+      b="${row%%$'\t'*}" c="${row#*$'\t'}"
+      _reading+=("$(_shown_row "  ${a:--}. $b (verifiable: $c)")")
+      shown=$((shown + 1))
+    done <<<"$rows"
+    [ "$n" -le 12 ] || _reading+=("  +$((n - 12)) more in notes.md")
+  fi
+  return 0
+}
+
 if [ "$ALREADY_APPROVED" != "true" ] || [ "$NEEDS_INFO_SET" = "true" ]; then
   _stage=$(get_ticket_manifest_field "$TICKET_ID" stage 2>/dev/null || true)
   [[ "$_stage" =~ ^[A-Za-z]+$ ]] || _stage="unknown"
@@ -213,14 +374,35 @@ if [ "$ALREADY_APPROVED" != "true" ] || [ "$NEEDS_INFO_SET" = "true" ]; then
     [ "$_stage" = "Approve" ] || _lines+=("Note: it is not at the Approve stage. Check that this is the ticket you mean.")
     [ "$NEEDS_INFO_SET" != "true" ] || _lines+=("It also clears the needs-info flag.")
   fi
+  # What the person is deciding on, in this order: blast radius, Verification
+  # Plan, the plan, and last the Regression Risk, directly above the question.
+  # None of it on the already-approved path: that prompt is about needs-info.
+  _expect="$TICKET_ID"
+  if [ "$ALREADY_APPROVED" != "true" ]; then
+    _reading_lines || true
+    [ "${#_reading[@]}" -eq 0 ] || _lines+=("${_reading[@]}")
+  fi
   _lines+=("Plan: $(jq -r '.type' <<<"$PLAN_RECORD") $PLAN_ID in $(jq -r '.dir' <<<"$PLAN_RECORD"), $(jq -r '.files | length' <<<"$PLAN_RECORD") file(s):")
   while IFS= read -r _pl; do
     _lines+=("  $_pl")
   done < <(jq -r '.files[] | "\(.path) (\(.size) bytes)"' <<<"$PLAN_RECORD")
   [ "$ALREADY_APPROVED" = "true" ] || _lines+=("Your approval is bound to this plan: a later edit to it holds the ticket until you approve again.")
   _lines+=("Read the plan and the appraisal comment first; answer open questions before you approve.")
+  if [ "$ALREADY_APPROVED" != "true" ] && [ "$RISK_MODE" = "ack" ]; then
+    # Exactly what regression_ack_collect checked, and nothing else: these are
+    # the versions this answer acknowledges. Never cut.
+    _lines+=("" "Regression risk for $TICKET_ID — $RISK_N version(s) not acknowledged.")
+    _lines+=("${RR_ACK_DISPLAY[@]}")
+    _lines+=("")
+    [ -z "$RR_ACK_WARN_REMOVED" ] || _lines+=("$RR_ACK_WARN_REMOVED")
+    [ -z "$RR_ACK_WARN_STALE" ] || _lines+=("$RR_ACK_WARN_STALE")
+    _lines+=("Typing $RISK_ANSWER approves the plan for $TICKET_ID and acknowledges the regression risk above ($RISK_N version(s)).")
+    _expect="$RISK_ANSWER"
+  elif [ "$ALREADY_APPROVED" != "true" ] && [ "$RISK_MODE" = "withheld" ]; then
+    _lines+=("A Regression Risk is recorded but cannot be shown. This approval does not acknowledge it.")
+  fi
   _c_rc=0
-  human_terminal_confirm "$TICKET_ID" "${_lines[@]}" || _c_rc=$?
+  human_terminal_confirm "$_expect" "${_lines[@]}" || _c_rc=$?
   if [ "$_c_rc" -eq 4 ]; then
     echo "ticket-approve: no terminal. Nothing was recorded." >&2
     exit 4
@@ -237,6 +419,16 @@ if [ "$ALREADY_APPROVED" != "true" ]; then
   if [ "$_now" != "$PLAN_RECORD" ]; then
     echo "ticket-approve: the plan for $TICKET_ID changed while it was on screen. Nothing was recorded; run this again." >&2
     exit 6
+  fi
+  # So must the risk: the section, and the list of versions waiting for a
+  # person. Checked before the first write, so a change records nothing.
+  if [ "$RISK_MODE" = "ack" ]; then
+    _u_rc=0
+    regression_ack_unchanged "$TICKET_ID" 2>/dev/null || _u_rc=$?
+    if [ "$_u_rc" -ne 0 ]; then
+      echo "ticket-approve: the Regression Risk for $TICKET_ID changed while it was on screen. Nothing was recorded; run this again." >&2
+      exit 6
+    fi
   fi
   _rc=0
   bash "$FLOW_SH" "$TICKET_ID" human-approve --provenance human || _rc=$?
@@ -261,6 +453,24 @@ if [ "$ALREADY_APPROVED" != "true" ]; then
     echo "ticket-approve: the approval was recorded but the plan it is for could not be (exit $_b_rc). The ticket stays held: run this again." >&2
     exit 8
   fi
+  # Last, after the approval and its binding (so the outbox reads
+  # human-approved, then gate-released): one acknowledgement per risk version
+  # that was on screen, and no other. The record step re-reads notes.md and
+  # refuses a version it was not given. A failure here leaves the approval
+  # standing and the risk open: exit 20 at the end, regression-ack.sh named.
+  if [ "$RISK_MODE" = "ack" ]; then
+    _k_rc=0
+    regression_ack_record "$TICKET_ID" "$_by" "" approve "${_risk_ids[@]}" || _k_rc=$?
+    if [ "$_k_rc" -eq 0 ]; then
+      RISK_OUT="acknowledged"
+      RISK_EVENT="${RR_ACK_EVENT:-failed}"
+    else
+      RISK_OUT="outstanding"
+      RISK_EVENT="failed"
+      ACK_FAILED="true"
+      ACK_FAILED_MSG="${RR_ACK_MSG:-}"
+    fi
+  fi
 fi
 
 APPROVED=$(get_ticket_manifest_field "$TICKET_ID" approved 2>/dev/null || true)
@@ -272,6 +482,9 @@ echo "approval_provenance=${PROVENANCE:-}"
 echo "stage=${STAGE:-}"
 echo "already_approved=${ALREADY_APPROVED}"
 echo "plan_id=${PLAN_ID}"
+echo "regression_risk=${RISK_OUT}"
+echo "regression_risk_versions=${RISK_N}"
+[ -z "$RISK_EVENT" ] || echo "regression_ack_event=${RISK_EVENT}"
 
 if [ "$APPROVED" != "true" ]; then
   echo "ticket-approve: manifest does not reflect the approval after flow.sh succeeded" >&2
@@ -301,6 +514,15 @@ if [ "$NEEDS_INFO_SET" = "true" ]; then
   fi
 fi
 echo "needs_info_cleared=${NEEDS_INFO_CLEARED}"
+case "$RISK_OUT" in
+outstanding | withheld)
+  echo "A Regression Risk for $TICKET_ID is not acknowledged. A person acknowledges it with: bash ~/.claude/skills/lib/regression-ack.sh $TICKET_ID"
+  ;;
+esac
 echo "Re-run /ticket-auto $TICKET_ID to continue."
 
+if [ "$ACK_FAILED" = "true" ]; then
+  echo "ticket-approve: the plan for $TICKET_ID is approved, but its Regression Risk was not acknowledged${ACK_FAILED_MSG:+ ($ACK_FAILED_MSG)}. Run: bash ~/.claude/skills/lib/regression-ack.sh $TICKET_ID" >&2
+  exit 20
+fi
 exit 0

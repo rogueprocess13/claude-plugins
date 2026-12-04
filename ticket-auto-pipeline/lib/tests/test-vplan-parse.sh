@@ -8,6 +8,22 @@ LIB_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 source "$LIB_DIR/vplan-parse.sh"
 
+# ── vplan_rows agrees with VPLAN_ROWS on every fixture (one-approval-action D7)
+# vplan_parse is wrapped for this whole file: each call also runs vplan_rows
+# on the same text and compares its line count with VPLAN_ROWS. Calls made in
+# a subshell count too, so the tally is a file. Checked at the end.
+_ROWS_TALLY=$(mktemp)
+trap 'rm -f "$_ROWS_TALLY"' EXIT
+eval "$(declare -f vplan_parse | sed '1s/^vplan_parse/_vplan_parse_real/')"
+vplan_parse() {
+  local _t _rc=0 _n
+  if [ $# -gt 0 ]; then _t=$1; else _t=$(cat); fi
+  _vplan_parse_real "$_t" || _rc=$?
+  _n=$(vplan_rows "$_t" | grep -c '' || true)
+  if [ "$_n" = "$VPLAN_ROWS" ]; then echo "ok" >>"$_ROWS_TALLY"; else echo "MISMATCH rows=$VPLAN_ROWS lines=$_n" >>"$_ROWS_TALLY"; fi
+  return "$_rc"
+}
+
 PASS=0
 FAIL=0
 _pass() {
@@ -326,6 +342,41 @@ vplan_parse "$cols"
 [ "$VPLAN_VERIFIABLE $VPLAN_V_ROLE $VPLAN_V_NAV $VPLAN_V_DATA $VPLAN_V_EXPECTED" = "2 1 1 1 1" ] &&
   _pass "Track 0.3: per-column counts read only filled cells of verifiable rows" ||
   _fail "Track 0.3: per-column counts should be '2 1 1 1 1' (got '$VPLAN_VERIFIABLE $VPLAN_V_ROLE $VPLAN_V_NAV $VPLAN_V_DATA $VPLAN_V_EXPECTED')"
+
+# ── vplan_rows (one-approval-action D7) ─────────────────────────────────────
+_tab=$'\t'
+[ "$(vplan_rows "$full_table")" = "1${_tab}Attorney clicks Send to create handover${_tab}yes
+2${_tab}Admin views all handovers${_tab}yes" ] &&
+  _pass "vplan_rows: number, criterion and the verifiable mark of each row" ||
+  _fail "vplan_rows: full table rows wrong (got $(vplan_rows "$full_table" | cat -A))"
+
+_rows_mixed=$(printf '## Verification Plan\n\n### Per-Criterion Verification\n\n| # | Verifiable | Criterion | Check |\n|---|---|---|---|\n| 1 | ✗ | Vague criterion | a \\| b |\n| 2 | Yes | has\ttab | c |\n| 3 |\n\n## Notes\n| 9 | ✓ | not in the plan | x |\n')
+[ "$(vplan_rows "$_rows_mixed")" = "1${_tab}Vague criterion${_tab}no
+2${_tab}has tab${_tab}yes
+3${_tab}${_tab}no" ] &&
+  _pass "vplan_rows: columns found by header, a tab in a cell is a space, a short row is still a row" ||
+  _fail "vplan_rows: mixed table rows wrong (got $(vplan_rows "$_rows_mixed" | cat -A))"
+
+[ "$(vplan_rows <<<"$full_table" | grep -c '')" = "2" ] &&
+  _pass "vplan_rows: reads stdin when no argument is given" ||
+  _fail "vplan_rows: should read stdin"
+
+_rows_quiet=true
+for _t in "" "no verification plan section at all" "$heading_no_table" "$zero_row_table" \
+  "$(printf '## Verification Plan\n\n### Per-Criterion Verification\n\nNo table was written.\n')"; do
+  _rc=0
+  _o=$(vplan_rows "$_t") || _rc=$?
+  { [ "$_rc" -eq 0 ] && [ -z "$_o" ]; } || _rows_quiet=false
+done
+$_rows_quiet &&
+  _pass "vplan_rows: empty input, no section, no subsection and no data row print nothing, exit 0" ||
+  _fail "vplan_rows: a missing or empty table must print nothing and exit 0"
+
+_rows_checked=$(grep -c '^ok$' "$_ROWS_TALLY" || true)
+_rows_bad=$(grep -c '^MISMATCH' "$_ROWS_TALLY" || true)
+[ "$_rows_bad" = "0" ] && [ "$_rows_checked" -ge 20 ] &&
+  _pass "vplan_rows: its line count equals VPLAN_ROWS on every fixture of this file ($_rows_checked parses)" ||
+  _fail "vplan_rows: line count differs from VPLAN_ROWS ($_rows_bad of $((_rows_checked + _rows_bad)) parses): $(grep '^MISMATCH' "$_ROWS_TALLY" | head -3 | tr '\n' ';')"
 
 echo "---"
 echo "$PASS passed, $FAIL failed"

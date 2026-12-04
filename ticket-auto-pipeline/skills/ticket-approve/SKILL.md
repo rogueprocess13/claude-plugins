@@ -5,7 +5,7 @@ description: Tells the user how to approve a Linear ticket held at the entry gat
 
 # Ticket Approve
 
-An approval is recorded only by `approve.sh`, run by a person at an interactive terminal. The script, `flow.sh` and the manifest writer refuse an agent or fleetd-worker session and a missing terminal. Do **not** run the script, `flow.sh human-approve` or a manifest write yourself, and do not look for a way round the refusal.
+An approval is recorded only by `approve.sh`, run by a person at a terminal. It, `flow.sh` and the manifest writer refuse an agent or fleetd-worker session and a missing terminal. Do **not** run the script, `flow.sh human-approve` or a manifest write yourself, and do not look for a way round the refusal.
 
 ## Usage
 
@@ -15,15 +15,15 @@ An approval is recorded only by `approve.sh`, run by a person at an interactive 
 
 ## Execution
 
-Print this for the user, with the ticket id filled in, and stop:
+Print this, with the ticket id filled in, and stop:
 
 ```
 Run this in your own terminal, from the tickets root:
 
   bash ~/.claude/skills/ticket-approve/approve.sh <TICKET-ID>
 
-It shows the ticket and its stage and asks you to type the ticket id back.
-Then re-run /ticket-auto <TICKET-ID>.
+It shows the plan and any Regression Risk. One typed answer records both:
+the risk id if a risk is shown, else the ticket id. Then re-run /ticket-auto <TICKET-ID>.
 ```
 
-Remind the user to read the plan and answer open questions in the appraisal comment first. On an error they report: exit 3 means `REPOS_ROOT` could not be resolved (export it, or run from the tickets root); exit 4 means the command did not run in an interactive terminal.
+Remind the user to answer the appraisal comment's open questions first. Exits: 3 `REPOS_ROOT` not resolved (export it or run from the tickets root); 4 no terminal; 20 approved, risk not acknowledged (run the `regression-ack.sh` command printed).

@@ -868,7 +868,7 @@
       "diagram": {
         "kind": "human",
         "phase": "GATE",
-        "note": "A person running approve.sh in their own terminal (provenance human; /ticket-approve prints the command), or gate-check.sh auto-approving a simple ticket in auto/semi-auto mode (provenance policy). Writes manifest approved / approval_provenance, not a tracker label."
+        "note": "A person running approve.sh in their own terminal (provenance human; /ticket-approve prints the command), or gate-check.sh auto-approving a simple ticket in auto/semi-auto mode (provenance policy). Writes manifest approved / approval_provenance, not a tracker label. When approve.sh shows a Regression Risk the person types the risk id, and the same answer acknowledges the versions shown (gate-released, via approve); it never acknowledges a risk it could not show."
       }
     },
     "human-reject": {
@@ -1290,7 +1290,7 @@ const DATA = {
       },
       outcomes: [
         { verdict: "auto",  label: "simple",        desc: "Cleared all content gates + auto/semi-auto mode. gate-check.sh fires human-approve with provenance policy: manifest approved, Approve → Ready." },
-        { verdict: "pass",  label: "human-approve", desc: "A person runs approve.sh in a terminal and types the ticket id back: manifest approved (provenance human), Approve → Ready." },
+        { verdict: "pass",  label: "human-approve", desc: "A person runs approve.sh in a terminal and types one id back (the risk id when a Regression Risk is shown, else the ticket id): manifest approved (provenance human), Approve → Ready; the risk versions shown are acknowledged by the same answer." },
         { verdict: "fail",  label: "human-reject",  desc: "A person runs reject.sh in a terminal: approval cleared, loops back to Todo for re-appraisal." },
       ],
       stopCodes: [

@@ -618,9 +618,67 @@ test_script_has_no_write_or_network_commands() {
   return 0
 }
 
+# ── combined approval (one-approval-action D12) ─────────────────────────────
+# fixtures/human-cost-approve/: outboxes only.
+#   TKT-21 entry hold, one approve.sh run that also acknowledged one risk
+#          version (`via: approve`), then the entry gate's own release
+#   TKT-22 a risk met at IMPLEMENT and acknowledged with regression-ack.sh
+#   TKT-23 one approval acknowledging two versions, then a later version
+#          held at IMPLEMENT and acknowledged with regression-ack.sh
+#   TKT-24 a regression hold already open when the approval acknowledged it
+
+FXA="$SCRIPT_DIR/fixtures/human-cost-approve"
+
+_json_a() {
+  [ -n "${_JSON_A:-}" ] || _JSON_A=$(cd "$FXA" && env -u REPOS_ROOT -u FLEET_PIPELINE_LOG_DIR -u STATE_ROOT_STRICT \
+    bash "$REPORT_SH" --json --log-dir "$FXA/state" --now "$NOW")
+  printf '%s\n' "$_JSON_A"
+}
+_ticket_a() { _json_a | jq -r --arg t "$1" ".tickets[] | select(.tid == \$t) | $2"; }
+_holds_a() { _json_a | jq -r --arg t "$1" "[.holds[] | select(.tid == \$t)] | $2"; }
+
+test_combined_approval_is_one_action_and_no_stray() {
+  [ "$(_ticket_a TKT-21 '"\(.approvals.human) \(.regression_acks) \(.local_actions)"')" = "1 0 1" ] &&
+    [ "$(_holds_a TKT-21 'map(.gate) | join(",")')" = "entry" ] &&
+    [ "$(_holds_a TKT-21 '.[0] | "\(.status) \(.release_source) \(.wait_seconds)"')" = "released gate-released 3900" ] &&
+    [ "$(_json_a | jq -r '.warnings.releases_without_hold')" = "0" ]
+}
+
+test_combined_approval_of_two_versions_is_still_one_action() {
+  [ "$(_ticket_a TKT-23 '"\(.approvals.human) \(.regression_acks) \(.local_actions)"')" = "1 1 2" ] &&
+    [ "$(_holds_a TKT-23 'map("\(.gate):\(.status):\(.wait_seconds)") | join(",")')" = "entry:released:1500,regression-risk:released:600" ]
+}
+
+test_later_acknowledgement_still_pairs_and_counts() {
+  [ "$(_ticket_a TKT-22 '"\(.approvals.human) \(.regression_acks) \(.local_actions)"')" = "0 1 1" ] &&
+    [ "$(_holds_a TKT-22 '.[0] | "\(.gate) \(.status) \(.release_source) \(.provenance) \(.wait_seconds)"')" = "regression-risk released gate-released human 1800" ] &&
+    [ "$(_json_a | jq -r '.gates[] | select(.gate == "regression-risk") | "\(.holds) \(.closed)"')" = "3 3" ]
+}
+
+# The saved stop has no regression-risk row; a hold that did happen is
+# closed by the approval's acknowledgement, never left "still held".
+test_combined_approval_closes_an_open_regression_hold() {
+  [ "$(_ticket_a TKT-24 '"\(.approvals.human) \(.regression_acks) \(.local_actions) \(.still_held)"')" = "1 0 1 0" ] &&
+    [ "$(_holds_a TKT-24 'map("\(.gate):\(.status):\(.wait_seconds)") | join(",")')" = "regression-risk:released:2401,entry:released:2100" ] &&
+    [ "$(_json_a | jq -r '"\(.totals.still_held) \(.warnings.releases_without_hold)"')" = "0 0" ]
+}
+
+# Without the marker the same records count as before: an acknowledgement
+# action, and a release with no hold.
+test_same_records_without_via_count_as_before() {
+  local d out
+  d=$(_mktemp_test_dir)
+  mkdir -p "$d/state"
+  jq -c 'del(.data.via)' "$FXA/state/TKT-21-outbox.jsonl" >"$d/state/TKT-21-outbox.jsonl"
+  out=$(cd "$d" && env -u REPOS_ROOT -u FLEET_PIPELINE_LOG_DIR -u STATE_ROOT_STRICT \
+    bash "$REPORT_SH" --json --log-dir "$d/state" --now "$NOW")
+  [ "$(jq -r '.tickets[0] | "\(.approvals.human) \(.regression_acks) \(.local_actions)"' <<<"$out")" = "1 1 2" ] &&
+    [ "$(jq -r '.warnings.releases_without_hold' <<<"$out")" = "1" ]
+}
+
 test_fixture_tree_is_synthetic() {
   # Ticket ids are TKT-<n> only.
-  ! grep -rhoE '\b[A-Z]{2,5}-[0-9]+\b' "$FX" | grep -vE '^(TKT|INIT)-[0-9]+$' | grep -q .
+  ! grep -rhoE '\b[A-Z]{2,5}-[0-9]+\b' "$FX" "$FXA" | grep -vE '^(TKT|INIT)-[0-9]+$' | grep -q .
 }
 
 # ── Runner ───────────────────────────────────────────────────────────────────

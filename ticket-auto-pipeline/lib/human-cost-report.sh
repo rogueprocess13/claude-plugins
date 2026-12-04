@@ -58,6 +58,15 @@
 #   `ticket-cancelled` closes every open hold as `cancelled`. Anything left is
 #   `held`, with its age. Only `released` and `rejected` rows count in totals.
 #
+# Combined approval (one-approval-action). approve.sh acknowledges a recorded
+#   Regression Risk in the same confirmation as the plan and marks that
+#   `gate-released` with `data.via: "approve"`. It is the approval's own
+#   action, already counted by its `human-approved`, so it is not counted as
+#   a regression acknowledgement. The IMPLEMENT stop it saves never happened,
+#   so there is usually no `regression-risk` hold for it: it closes one that
+#   is open, and otherwise is ignored without counting as a release with no
+#   hold. The saved stop shows as the absence of a `regression-risk` hold row.
+#
 # Changed something. For a closed gate hold, the window runs from the hold to
 #   the first non-GATE phase start at or after the release (capped at the
 #   ticket's next hold of that gate). True when the window holds any of:
@@ -374,6 +383,7 @@ def pair_holds($events; $log):
             (if $g == "human-hold" then "human" else ($e.data.provenance | str) // "unknown" end);
             "released")]
           | del(.open[$g])
+        elif $e.data.via == "approve" then .
         else .stray += 1 end
       elif $e.event == "human-approved" then
         if .open.entry != null and .open.entry.approval == null then
@@ -460,7 +470,7 @@ def analyze($runs; $now):
       policy: ([$appr[] | select(. == "policy")] | length),
       unknown: ([$appr[] | select(. != "human" and . != "policy")] | length)}) as $approvals
   | ([$events[] | select(.event == "human-rejected")] | length) as $rejections
-  | ([$events[] | select(.event == "gate-released" and .data.gate == "regression-risk" and ((.data.provenance | str) // "human") == "human")] | length) as $acks
+  | ([$events[] | select(.event == "gate-released" and .data.gate == "regression-risk" and .data.via != "approve" and ((.data.provenance | str) // "human") == "human")] | length) as $acks
   | ([$holds[] | select(.gate == "human-hold" and .status == "released")] | length) as $answers
   | {
       tid: $tid,

@@ -15,6 +15,10 @@
 #                                  ("anything else aborts"), prints all the
 #                                  terminal showed (stdout and stderr, CR
 #                                  stripped), exits with cmd's status
+#                                  HUMAN_PTY_BEFORE_ANSWER, when set, is a
+#                                  shell command run once the prompt shows and
+#                                  before the answer is typed: what changes
+#                                  "while it is on screen" in a test
 #   human_env <cmd...>             only drops the agent/fleet variables: a
 #                                  person's environment with no terminal
 #   human_unset                    the same for the current shell, for tests
@@ -33,7 +37,7 @@ human_pty_init() {
   HUMAN_PTY_DIR=$(mktemp -d)
   [ -n "$(trap -p EXIT)" ] || trap human_pty_cleanup EXIT
   cat >"$HUMAN_PTY_DIR/pty_run.py" <<'PY'
-import os, pty, select, sys, time
+import os, pty, select, subprocess, sys, time
 
 answer, cmd = sys.argv[1], sys.argv[2:]
 pid, fd = pty.fork()
@@ -51,6 +55,9 @@ while time.time() < deadline:
             break
         out += chunk
     if not sent and b"anything else aborts" in out:
+        before = os.environ.get("HUMAN_PTY_BEFORE_ANSWER")
+        if before:
+            subprocess.run(["bash", "-c", before], check=False)
         os.write(fd, answer.encode() + b"\n")
         sent = True
 _, status = os.waitpid(pid, 0)

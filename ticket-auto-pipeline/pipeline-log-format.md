@@ -533,7 +533,7 @@ All three are additive — schema version stays **1**.
 
 ### complexity-axes, gate reconcile results (human-cost-evidence)
 
-Evidence only; no gate or router reads these lines. `META|complexity-axes|info|{"class","sweep","blast","axes":[{"name","weight"}],"source"}`
+No gate reads these; hold messages name the axes. `META|complexity-axes|info|{"class","sweep","blast","axes":[{"name","weight"}],"source"}`
 follows `META|complexity`, once per ticket; `source` is `sweep`, `blast-escalation`,
 `fast-path-keyword`, `planner-strategy` or `unknown`. `gate-reconcile-finish.sh` logs
 `GATE|reconcile|info|amended #N` when it appends to the plan, and

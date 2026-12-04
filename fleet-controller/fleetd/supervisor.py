@@ -2044,7 +2044,8 @@ def _notify_hold(fleet_lib_dir, state_dir, tid, transition):
         pass
 
 
-def _notify_gate_held(fleet_lib_dir, state_dir, tid, hold_id, why):
+def _notify_gate_held(fleet_lib_dir, state_dir, tid, hold_id, why,
+                      question=''):
     """Fire `fleet_notify_gate_held` for one gate hold, keyed by bash.
 
     Same shell-out shape as `_notify_hold` just above, and the same bash
@@ -2061,10 +2062,16 @@ def _notify_gate_held(fleet_lib_dir, state_dir, tid, hold_id, why):
     hold the message was for, and bash skips a later send under another
     key (a `held: gate` line written after a `hold:{id}` send) while that
     hold is still the ticket's open gate row. Fail-soft.
+
+    `question` (one-approval-action D10) is `gate_hold.hold_question`'s
+    line, already checked there; it follows the reason sentence. No log
+    file is passed to bash, so the notifier does not ask a second time.
     """
     notify_script = Path(fleet_lib_dir) / 'fleet-notify.sh'
     if not notify_script.is_file():
         return
+    if question:
+        why = f'{why} {question}'
     log_file = Path(state_dir) / f'{tid}-pipeline.log'
     outbox = Path(_resolved_log_dir(state_dir)) / f'{tid}-outbox.jsonl'
     try:
@@ -2098,13 +2105,32 @@ def _announce_gate_hold_created(fleet_lib_dir, state_dir, tid, hold_id,
     and later seen by the other is not created again (`WHERE held = 0`) and
     so is not announced again. Posts `gate_hold.post_gate_hold_comment` and
     sends `_notify_gate_held`. `FLEET_GATE_HOLD_NOTIFY=false` turns both off.
+    Both carry the same `_gate_hold_question` line when there is one.
     """
     if _gate_hold_mod is None or not gate_hold_notify_enabled():
         return
-    _gate_hold_mod.post_gate_hold_comment(tid, hold_id, reason)
+    why = _gate_hold_mod.gate_hold_reason_text(reason)
+    question = _gate_hold_question(state_dir, tid, reason)
+    if not question:
+        # Exactly the calls made before the question existed.
+        _gate_hold_mod.post_gate_hold_comment(tid, hold_id, reason)
+        _notify_gate_held(fleet_lib_dir, state_dir, tid, hold_id, why)
+        return
+    _gate_hold_mod.post_gate_hold_comment(
+        tid, hold_id, reason, question=question)
     _notify_gate_held(
-        fleet_lib_dir, state_dir, tid, hold_id,
-        _gate_hold_mod.gate_hold_reason_text(reason))
+        fleet_lib_dir, state_dir, tid, hold_id, why, question=question)
+
+
+def _gate_hold_question(state_dir, tid, reason):
+    """`gate_hold.hold_question` for one new hold, run once and shared by
+    the comment and the notification. The pipeline log is read from fleetd's
+    resolved log dir. Any failure is '' (today's text)."""
+    try:
+        log_file = Path(_resolved_log_dir(state_dir)) / f'{tid}-pipeline.log'
+        return _gate_hold_mod.hold_question(tid, reason, log_file) or ''
+    except Exception:
+        return ''
 
 
 def _sweep_stale_generation_files(state_dir, tid, current_generation,

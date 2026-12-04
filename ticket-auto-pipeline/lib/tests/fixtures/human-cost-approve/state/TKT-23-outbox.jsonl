@@ -1,0 +1,7 @@
+{"seq":1,"tid":"TKT-23","ts":"2026-11-12T09:00:00Z","gen":null,"event":"gate-held","data":{"reason":"manual-mode"},"from_hint":null,"idem":null}
+{"seq":2,"tid":"TKT-23","ts":"2026-11-12T09:20:00Z","gen":null,"event":"human-approved","data":{"provenance":"human"},"from_hint":null,"idem":null}
+{"seq":3,"tid":"TKT-23","ts":"2026-11-12T09:20:01Z","gen":null,"event":"gate-released","data":{"provenance":"human","gate":"regression-risk","risk":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","via":"approve"},"from_hint":null,"idem":null}
+{"seq":4,"tid":"TKT-23","ts":"2026-11-12T09:20:01Z","gen":null,"event":"gate-released","data":{"provenance":"human","gate":"regression-risk","risk":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","via":"approve"},"from_hint":null,"idem":null}
+{"seq":5,"tid":"TKT-23","ts":"2026-11-12T09:25:00Z","gen":null,"event":"gate-released","data":{"provenance":"human"},"from_hint":null,"idem":null}
+{"seq":6,"tid":"TKT-23","ts":"2026-11-12T11:00:00Z","gen":null,"event":"gate-held","data":{"reason":"regression-risk-unacknowledged","gate":"regression-risk","risk":"cccccccccccc"},"from_hint":null,"idem":null}
+{"seq":7,"tid":"TKT-23","ts":"2026-11-12T11:10:00Z","gen":null,"event":"gate-released","data":{"provenance":"human","gate":"regression-risk","risk":"cccccccccccc"},"from_hint":null,"idem":null}

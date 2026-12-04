@@ -391,6 +391,75 @@ test_blast_section_absent_exit_2() {
   [ "$rc" -eq 2 ]
 }
 
+# ── get_blast_radius_targets (one-approval-action D7) ─────────────────────────
+# The rows mode of the same awk program: what approve.sh shows a person.
+
+# _targets <notes-body|--none> — the function's output in _T_OUT (stderr
+# included), its rc in _T_RC.
+_targets() {
+  local tmpdir
+  tmpdir=$(mktemp -d)
+  [ "$1" = "--none" ] || printf '%b' "$1" >"$tmpdir/notes.md"
+  _T_RC=0
+  _T_OUT=$(bash -c "source $LIB_DIR/notes-parse.sh; get_blast_radius_targets '$tmpdir'" 2>&1) || _T_RC=$?
+  rm -rf "$tmpdir"
+}
+
+test_targets_lists_each_row() {
+  _targets "${_BR_HDR}| \`can()\` | low | 23 callers | 4 indirect (a, b) | Login | additive |\n| \`--color-primary\` | HIGH | 14 callers | 30 indirect | Home | value-only |\n| \`plain\` | MEDIUM | none | - | none | modifying |\n\n## Later\n\n| x | HIGH | 9 | 0 | none | modifying |\n"
+  [ "$_T_RC" -eq 0 ] || return 1
+  [ "$_T_OUT" = "can()"$'\t'"LOW"$'\t'"23"$'\t'"4 indirect (a, b)"$'\n'"--color-primary"$'\t'"HIGH"$'\t'"14"$'\t'"30 indirect"$'\n'"plain"$'\t'"MEDIUM"$'\t'"0"$'\t'"-" ]
+}
+
+# The d=1 number is the one the override compares: test files of a fully
+# enumerated caller list are left out.
+test_targets_d1_is_the_scored_count() {
+  _targets "${_BR_HDR}| \`a\` | LOW | 3 callers (a.test.js, b.spec.ts, src/c.js) | 0 | none | modifying |\n"
+  [ "$_T_OUT" = "a"$'\t'"LOW"$'\t'"1"$'\t'"0" ]
+}
+
+test_targets_takes_last_section_and_legacy_columns() {
+  _targets "${_BR_HDR}| \`old\` | LOW | 9 callers | 0 | none | modifying |\n\n## Blast Radius\n\n| Target | Risk | d=1 (WILL BREAK) |\n|---|---|---|\n| \`new\` | LOW | 2 callers |\n"
+  [ "$_T_OUT" = "new"$'\t'"LOW"$'\t'"2"$'\t' ]
+}
+
+# The row count is the override's: every row it scores or skips is listed.
+test_targets_row_count_matches_override_rows() {
+  local body n
+  body="${_BR_HDR}| \`a\` | LOW | 5 callers | 0 | none | additive |\n| \`b\` | LOW | 4 callers | 0 | none | modifying |\n| \`c\` | LOW | 1 callers | 0 | none | value-only |\n"
+  _targets "$body"
+  n=$(grep -c . <<<"$_T_OUT")
+  _blast "$body" || return 1
+  # One additive skip, one caller-count reason, one value-only skip: 3 rows.
+  [ "$n" = "3" ] && [ "$BLAST_ADDITIVE_SKIP" = "a (5 callers)" ] &&
+    [ "$BLAST_REASON" = "4 d=1 callers (b)" ] && [ "$BLAST_VALUE_ONLY_SKIP" = "c" ]
+}
+
+test_targets_nothing_to_show_is_empty_rc_0() {
+  # No notes.md.
+  _targets --none
+  [ "$_T_RC" -eq 0 ] && [ -z "$_T_OUT" ] || return 1
+  # No section.
+  _targets '## Complexity\n\n**Score:** simple\n'
+  [ "$_T_RC" -eq 0 ] && [ -z "$_T_OUT" ] || return 1
+  # A section with no table, and a header with no data row.
+  _targets '## Blast Radius\n\nNothing was traced.\n'
+  [ "$_T_RC" -eq 0 ] && [ -z "$_T_OUT" ] || return 1
+  _targets "${_BR_HDR}"
+  [ "$_T_RC" -eq 0 ] && [ -z "$_T_OUT" ] || return 1
+  # Malformed: no Target column, and a row with an empty target cell.
+  _targets '## Blast Radius\n\n| Symbol | Risk |\n|---|---|\n| a | HIGH |\n'
+  [ "$_T_RC" -eq 0 ] && [ -z "$_T_OUT" ] || return 1
+  _targets "${_BR_HDR}|  | LOW | 2 | 0 | none | modifying |\n"
+  [ "$_T_RC" -eq 0 ] && [ -z "$_T_OUT" ]
+}
+
+# A tab inside a cell cannot add a field.
+test_targets_tab_in_cell_stays_one_field() {
+  _targets "${_BR_HDR}| \`a\` | LOW | 2 callers | one\ttwo | none | modifying |\n"
+  [ "$_T_OUT" = "a"$'\t'"LOW"$'\t'"2"$'\t'"one two" ]
+}
+
 # Seam audit Track 0.3 follow-up: markup around the status value.
 _np_status() { # notes-body → status
   local d out
@@ -639,7 +708,13 @@ for fn in \
   test_blast_high_risk_overrides_with_only_test_callers \
   test_blast_reason_is_eval_safe \
   test_blast_takes_last_section \
-  test_blast_section_absent_exit_2; do
+  test_blast_section_absent_exit_2 \
+  test_targets_lists_each_row \
+  test_targets_d1_is_the_scored_count \
+  test_targets_takes_last_section_and_legacy_columns \
+  test_targets_row_count_matches_override_rows \
+  test_targets_nothing_to_show_is_empty_rc_0 \
+  test_targets_tab_in_cell_stays_one_field; do
   [ -z "$FILTER" ] || [[ "$fn" == *"$FILTER"* ]] || continue
   _run "$fn" "$fn"
 done
