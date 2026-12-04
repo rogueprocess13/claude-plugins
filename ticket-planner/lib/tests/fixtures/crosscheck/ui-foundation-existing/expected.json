@@ -1,0 +1,7 @@
+{
+  "contracts": ["ticket-body-v2", "spec-ownership-v1"],
+  "blocking": 0,
+  "warn": 0,
+  "accepted": 0,
+  "notes": "planner-ui-foundation-and-design-map: the brownfield answer. Two UI specs and no foundation spec; order-list carries ui-foundation:existing on its Labels line and says where the parts are. Nothing is reported, and the token is never read as ui-foundation."
+}

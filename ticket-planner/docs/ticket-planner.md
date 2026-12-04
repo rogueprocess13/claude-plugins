@@ -881,6 +881,8 @@ directly instead of spawning one (SKILL.md step 1a). Its check families include:
 
 - **AC preconditions** (planner-ac-code-precondition, `lib/planner-crosscheck-ac-precondition.sh`; `ac-precondition-v1` initiatives only) — see [AC preconditions](#ac-preconditions-the-preconditions-table) below.
 
+- **UI foundation** (planner-ui-foundation-and-design-map, `lib/planner-crosscheck-ui-foundation.sh`) — warn only: `UI_FOUNDATION_MISSING`, `UI_FOUNDATION_DUPLICATE`, `UI_FOUNDATION_NOT_BLOCKING`. The same run writes the design map into `specs/INDEX.md`. See [UI foundation and design map](#ui-foundation-and-design-map) below.
+
 (Bypass, contract, Signals and dangling-dependency checks also run — see `lib/planner-crosscheck.sh`.)
 
 The citation + precedent linter also runs once earlier, as a self-lint at the end of
@@ -1394,6 +1396,174 @@ goldfish family; silent when no seat ran):
 **Telemetry.** A seat's transcript (`panel: <INIT>:<seat>`) counts under Review, like the
 goldfish lens. Seats run and findings per seat are the `META|panel|done` lines; a panel stop
 is a `META|specify-param|step|panel.<ID> answered` line.
+
+### UI foundation and design map
+
+Two terms first. A **UI spec** is a spec that has a `## Navigation Path` section and a Scope table
+that is not backend-only (the pipeline's `_scope_is_backend_only` rule decides; a Navigation Path
+with no `## Scope` section also counts). The **UI foundation** is the set of parts every screen
+shares: the theme, the shared components and the layout shell.
+
+In the first full project run each UI ticket built its own theme and layout, because no ticket
+owned them and nothing made the UI tickets wait for one. The planner now asks for one answer per
+initiative and warns when the plan does not give it.
+
+**The rule (Specify prompt).** It applies when no spec of the initiative has a created ticket and
+two or more specs are UI specs. The agent gives exactly one of two answers, each a token on a
+spec's `## Labels` line:
+
+| Token | Where | Meaning |
+|---|---|---|
+| `ui-foundation` | the Labels line of one new spec, the **foundation spec** | This spec builds the theme, the shared components and the layout shell. No UI spec builds its own. Every UI spec carries a direct `blocked-by:<foundation slug>` token. |
+| `ui-foundation:existing` | the Labels line of one UI spec | The repository already has these parts. That spec's Description names where they are. No spec is added. |
+
+The tokens are read from the Labels line only, as whole tokens: `ui-foundation:existing` is never
+read as `ui-foundation`. They do not change the ticket type, add no dependency, add no section to
+the ticket body and are not sent to the tracker.
+
+**The foundation spec's shape.** The prompt states it, and the fixture
+`lib/tests/fixtures/crosscheck/ui-foundation-clean/` proves that it passes the planned body check,
+every Crosscheck family and the readiness check with Refinement's strict switches:
+
+- type `chore`, with `Kind: enabler` and an `Enables` list naming the outcomes the UI specs serve;
+- no `## Navigation Path`, no `## Design reference`, no `## Errors and Edge Cases`;
+- `**Verify mode:** build-only`, with `[unit]` criteria that the build or test command proves;
+- a `## Test User` line, because its Scope lists FE (`N/A — no screen` is enough);
+- `## Writes` and `## Reads` each `None.` or a valid table, with no `spec` Read;
+- no `blocked-by`: it depends on no other spec.
+
+**The checks** (`planner_crosscheck_ui_foundation`, `lib/planner-crosscheck-ui-foundation.sh`, the
+last family of a Crosscheck run). All three codes are warn-level. They never halt Crosscheck, never
+count as blocking and need no `--accept`. `INDEX.md` and synthesized test-data specs are skipped. A
+marked spec is never counted as a UI spec.
+
+#### `UI_FOUNDATION_MISSING`
+
+Two or more UI specs, and no spec carries either token. Reported once; the message names the UI
+specs.
+
+What to do: add one foundation spec in the shape above and give every UI spec a
+`blocked-by:<its slug>` token. Or, when the repository already has a theme, shared components and
+a layout shell, write `ui-foundation:existing` on the Labels line of one UI spec and name where
+they are in its Description. Then `resume`: Crosscheck runs again.
+
+#### `UI_FOUNDATION_DUPLICATE`
+
+More than one answer: two or more specs carry `ui-foundation`, or one spec carries `ui-foundation`
+and a spec carries `ui-foundation:existing`. Reported once; the message names every spec involved.
+While this code is reported, the per-spec edge check below does not run.
+
+What to do: keep one answer. Remove the token from the other specs, and move what they own into
+the one foundation spec.
+
+#### `UI_FOUNDATION_NOT_BLOCKING`
+
+The initiative has exactly one foundation spec and no `existing` statement, and a UI spec has no
+direct dependency on the foundation spec. One finding per such UI spec. An edge through another
+spec does not count: if `detail` waits for `list` and `list` waits for the foundation, `detail`
+still needs its own token. A `blocked-by:` prefix that matches more than one slug names nothing,
+so it does not count either.
+
+What to do: add `blocked-by:<foundation slug>` to that spec's Labels line.
+
+#### How these differ from `DESIGN_REF_MISSING`
+
+`DESIGN_REF_MISSING` is a readiness code on one ticket: a UI ticket has no usable
+`## Design reference` section. Refinement reports it, and it blocks when the project declares
+`DESIGN_ROOT`. The `UI_FOUNDATION_*` codes are Crosscheck codes on the whole plan: they say who
+builds the shared parts and in what order. They never block. A plan can have one problem without
+the other.
+
+#### When the checks do nothing
+
+- Fewer than two UI specs.
+- Any spec of the initiative already has a created ticket. A Labels line changed after that would
+  never reach the ticket, so the prompt tells the agent to add neither token, and the family
+  reports nothing.
+- `ticket-auto-pipeline`'s `planned-ticket-body-check.sh` is not found. The state log gets one
+  `META|ui-foundation|warn|… the UI foundation check did not run` line and no finding.
+
+Bash does not check an `existing` claim. The claim and the location are in a spec the person reads.
+
+A plan written before 0.91.0 that has several UI specs and is still in planning logs
+`UI_FOUNDATION_MISSING` at its next Crosscheck. It is a warn; the run goes on.
+
+#### Where the person sees the warns
+
+Each finding is a `META|crosscheck|warn|info <CODE> <message>` line in the state log. Other warn
+codes stay there. For these three, the Completed phase also writes one line per finding into the
+`## Warnings` section of `COMPLETED.md`:
+`- Crosscheck warning (did not block): <CODE> <message>`. Only the latest Crosscheck run is read
+(the lines after the last `Crosscheck|check|start` marker), so a warn that a later run no longer
+reports is not listed.
+
+#### Design map
+
+The design map is a table that bash writes, with one row per UI spec, sorted by spec slug:
+
+```
+| Screen | Design | Spec | Ticket |
+```
+
+- **Screen**: the last numbered step of the spec's `## Navigation Path`, cut at 80 characters.
+- **Design**: the files on the `**Design:**` line of `## Design reference`. `none — <reason>` when
+  the spec says there is no design. `missing` when the section is absent or not valid, or when a
+  file is written as an absolute path. The table never holds an absolute path.
+- **Spec**: the spec slug. It is the row's key.
+- **Ticket**: the ticket id once the ticket is created, else `-`.
+
+A design file that two or more specs name is marked with the other slugs:
+`orders.png (also: detail)`. This is a mark for the reader, not a finding.
+
+The map is written twice, both times by bash and never by an agent:
+
+1. **Crosscheck**, right after test-data synthesis: into `specs/INDEX.md`, between
+   `<!-- planner:design-map begin -->` and `<!-- planner:design-map end -->`. Epic Gen reads that
+   file. The writer replaces only its own block and keeps every other line. With no UI spec it
+   removes its block. A second run on unchanged specs changes no byte. It never deletes `INDEX.md`.
+2. **Completed**: the block is written again, now with the ticket ids, and the same table goes into
+   `COMPLETED.md` as `## Design map`, after `## Tickets Created`. With no UI spec the section is
+   left out.
+
+The map adds no finding and never changes the Crosscheck result. When `design-ref.sh` or
+`planned-ticket-body-check.sh` of `ticket-auto-pipeline` is not found, or the block markers are
+damaged, the state log gets one `META|design-map|warn` line and `INDEX.md` is left as it is.
+
+Known limit: the screen label and the `none` reason are text copied from the spec. Only `|` is
+escaped. An absolute path typed into that text would be shown; only the design files are checked.
+
+#### What the rule costs
+
+These costs are accepted. They follow from rules that already exist; the foundation edges only
+change their input.
+
+- **Dispatch waits for the foundation.** Every UI ticket is blocked by the foundation ticket, so
+  dispatch runs that one ticket until it is `Done`.
+- **Not on a shared branch (per-ticket UAT).** A `blocked-by` edge resolves only on `Done`. The UI
+  tickets start only after the person has passed the foundation ticket through `UAT`. Every sibling
+  edge already behaves this way; the rule makes it the normal case for UI work. What to do: test
+  and pass the foundation ticket first.
+- **On a shared branch.** The UAT policy is epic-level (`**UAT Policy:** epic`) when the initiative has any sibling edge or a
+  test-data spec. The foundation edges always meet the edge condition. Where one of the two
+  already held, nothing changes.
+- **Branch recommendation.** The planner recommends a shared branch at 3 or more specs and a
+  dependency chain depth of 2 or more (see [Shared-Branch Directive](#shared-branch-directive)). A
+  foundation under UI specs that do not depend on each other is depth 1: no change. A foundation
+  under UI specs that already chain (list, then detail) is depth 2, so that initiative moves to a
+  shared branch.
+
+#### One `DESIGN_ROOT` for planner and pipeline (GitHub #943)
+
+`DESIGN_ROOT` is the project's folder of design files. It is set in the environment or as a field
+in `$REPOS_ROOT/CLAUDE.md`. The planner used to read the raw value, so a relative root such as
+`designs` meant one folder to the planner and another to the pipeline. Now `_planner_design_root`
+returns what the pipeline's `design_ref_root` returns: a relative value is taken under
+`REPOS_ROOT`, there is no trailing slash, and an unset root is empty. When `design-ref.sh` is not
+found, the planner falls back to the raw value.
+
+The Specify prompt shows a root that lies under `REPOS_ROOT` as a path relative to `REPOS_ROOT`,
+and says that each design path is written relative to the design root, never as an absolute path.
+No host path enters the prompt, the specs or the map.
 
 ### Resolving against the ref Discovery explored, not whatever REPOS_ROOT is now ([#217](https://github.com/willard-pro/claude-plugins/issues/217))
 

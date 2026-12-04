@@ -32,6 +32,12 @@ _source_if_missing() {
 _source_if_missing "planner_resolve_lib_root" \
   "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/planner-lib-root.sh"
 
+# The ticket-auto-pipeline lib lookup (planner_pipeline_lib_path), used by
+# _planner_design_root. Checked on its own name so an older copy of
+# planner-plugin-cache.sh sourced first is replaced.
+_source_if_missing "planner_pipeline_lib_path" \
+  "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/planner-plugin-cache.sh"
+
 # Invocation config (Linear project/milestone, branch override) is read back from
 # the state log at prompt-generation time and interpolated into the prompt as a
 # literal — the same way the plugin root is. The generating shell is not the shell
@@ -814,13 +820,33 @@ AGENT_PROMPT
 
 # ── Specify (merged Proposal + OpenSpec) ────────────────────────────────────
 
-# _planner_design_root — the project's DESIGN_ROOT (GitHub #858): the env
-# value, else the REPOS_ROOT CLAUDE.md field in claude-md-field.sh's grammar
-# (`KEY = v`, `KEY: v`, key and value optionally backticked). Empty when
-# unset. Read at prompt-generation time, like REPOS_ROOT, so the Specify
-# agent knows whether DESIGN_REF_MISSING blocks this project.
+# _planner_design_root — the project's resolved DESIGN_ROOT (GitHub #858,
+# #943): what ticket-auto-pipeline's design_ref_root returns. The env value,
+# else the REPOS_ROOT CLAUDE.md field; a relative value is taken under
+# REPOS_ROOT; no trailing slash. Empty when unset. Read at prompt-generation
+# time, like REPOS_ROOT, so the Specify agent knows whether
+# DESIGN_REF_MISSING blocks this project. When design-ref.sh is not found
+# (planner_pipeline_lib_path), the unresolved value is returned: the env
+# value, else the CLAUDE.md field in claude-md-field.sh's grammar
+# (`KEY = v`, `KEY: v`, key and value optionally backticked).
 _planner_design_root() {
-  local v="${DESIGN_ROOT:-}"
+  local v lib
+  if ! declare -f design_ref_root >/dev/null 2>&1; then
+    lib=""
+    if declare -f planner_pipeline_lib_path >/dev/null 2>&1; then
+      lib=$(planner_pipeline_lib_path design-ref.sh) || lib=""
+    fi
+    if [ -n "$lib" ]; then
+      # shellcheck source=/dev/null
+      source "$lib" 2>/dev/null || true
+    fi
+  fi
+  if declare -f design_ref_root >/dev/null 2>&1; then
+    v=$(design_ref_root 2>/dev/null) || v=""
+    printf '%s' "$v"
+    return 0
+  fi
+  v="${DESIGN_ROOT:-}"
   if [ -z "$v" ] && [ -n "${REPOS_ROOT:-}" ] && [ -f "$REPOS_ROOT/CLAUDE.md" ]; then
     v=$(grep -oP '^`?DESIGN_ROOT`?\s*[=:]\s*`?\K[^`]+' "$REPOS_ROOT/CLAUDE.md" 2>/dev/null |
       head -1 | sed 's/[[:space:]]*$//' || true)
@@ -829,12 +855,22 @@ _planner_design_root() {
 }
 
 # _planner_design_prompt_rules — the Specify rule for `## Design reference`
-# and layout criteria on UI specs (GitHub #858).
+# and layout criteria on UI specs (GitHub #858). A root under REPOS_ROOT is
+# shown relative to it (#943): no host path enters the prompt, and an
+# absolute root would invite absolute `**Design:**` paths, which
+# design_ref_parse refuses.
 _planner_design_prompt_rules() {
-  local root
+  local root shown rr="${REPOS_ROOT:-}"
   root=$(_planner_design_root)
   if [ -n "$root" ]; then
-    printf '%s\n' "This project declares design sources (\`DESIGN_ROOT\` = \`${root}\`). A feature or improvement spec with a \`## Navigation Path\` **must** carry \`## Design reference\`: Refinement's readiness check blocks it otherwise (\`DESIGN_REF_MISSING\`, hard). Look under that folder for the screen's design file."
+    shown="$root"
+    rr="${rr%/}"
+    if [ -n "$rr" ]; then
+      case "$root" in
+      "$rr"/?*) shown="${root#"$rr"/}" ;;
+      esac
+    fi
+    printf '%s\n' "This project declares design sources (\`DESIGN_ROOT\` = \`${shown}\`). A feature or improvement spec with a \`## Navigation Path\` **must** carry \`## Design reference\`: Refinement's readiness check blocks it otherwise (\`DESIGN_REF_MISSING\`, hard). Look under that folder for the screen's design file. Write each design path relative to the design root, never as an absolute path."
   else
     printf '%s\n' "This project declares no \`DESIGN_ROOT\`. Still write \`## Design reference\` when the idea, intent or discovery names a design (wireframe, mockup, prototype) for a screen; otherwise leave it out (Refinement only warns, \`DESIGN_REF_MISSING\`)."
   fi
@@ -1082,6 +1118,27 @@ must already be in the Description, in its final wording:
   stated width (1280px desktop, 390px phone): "At 1280px the stock panel is left
   of the scan section", "At 390px Cancel and Continue stay fixed to the bottom".
   Never a pixel, colour or font comparison. $(_planner_design_prompt_rules)
+  **UI foundation.** When no spec has a created ticket yet and two or more
+  specs are UI specs (a \`## Navigation Path\` and a Scope table that is not
+  backend-only), give exactly one of two answers. Either write one foundation
+  spec, marked with the bare token \`ui-foundation\` on its \`## Labels\` line. It
+  owns the theme, the shared components and the layout shell, and no UI spec
+  builds its own. Every UI spec carries a direct \`blocked-by:<its slug>\` token
+  for it; an edge through another spec does not count. The foundation spec is
+  type \`chore\`, \`Kind: enabler\` with \`Enables\` listing the outcomes the UI
+  specs serve. It has no \`## Navigation Path\`, no \`## Design reference\`
+  and no \`blocked-by\`: it depends on no other spec. Its \`## Verify Mode\` is
+  \`**Verify mode:** build-only\`, with \`[unit]\` criteria that the build or
+  test command proves. It keeps a \`## Test User\` line, because its Scope
+  lists FE (\`N/A — no screen\` is enough). Its \`## Writes\` and \`## Reads\`
+  are each \`None.\` or a valid table, with no \`spec\` Read. Or, when the
+  repository already has these parts, add no spec: write
+  \`ui-foundation:existing\` on the \`## Labels\` line of one UI spec and
+  name where they are in that spec's Description.
+  Never both answers, never two foundation specs. When a spec already has a
+  created ticket, add neither token. Crosscheck warns on a missing answer, a
+  doubled answer and a UI spec with no direct edge (\`UI_FOUNDATION_MISSING\`,
+  \`UI_FOUNDATION_DUPLICATE\`, \`UI_FOUNDATION_NOT_BLOCKING\`).
 - **Labels line** — carries the ticket type as a bare token (\`feature\`, \`bug\`,
   \`improvement\`, \`chore\` or \`security\`); TicketGen reads the type from there.
 - **Humanize the prose before handoff** — run the Description's free text through the

@@ -1,0 +1,8 @@
+{
+  "contracts": ["ticket-body-v2", "spec-ownership-v1"],
+  "blocking": 0,
+  "warn": 1,
+  "accepted": 0,
+  "log_contains": ["|META|crosscheck|warn|info UI_FOUNDATION_NOT_BLOCKING order-detail has no direct blocked-by:app-shell"],
+  "notes": "planner-ui-foundation-and-design-map: order-detail is blocked by order-list only, and order-list is blocked by the foundation app-shell. The edge through order-list does not count: one warn names order-detail."
+}

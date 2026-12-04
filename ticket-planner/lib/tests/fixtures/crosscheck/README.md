@@ -158,6 +158,11 @@ Crosscheck never edits a consumer spec.
 | `acpre-table-invalid` | One spec with a `## Preconditions` table and the `ac-precondition-v1` marker: one valid `input` row, one row with Mode `given` | planner-ac-code-precondition — one blocking `AC_PRECONDITION_TABLE_INVALID`; the info line counts the input row |
 | `acpre-legacy-silent` | The same spec without the marker | planner-ac-code-precondition — the family is silent; must stay clean |
 | `contract-undefined-warn-only` | A structure that "gains new fields for ..." in prose with no backtick-quoted field names | [#175](https://github.com/willard-pro/claude-plugins/issues/175) — `CONTRACT_UNDEFINED` is deliberately warn-level, not blocking |
+| `ui-foundation-clean` | A foundation spec `app-shell` (`chore`, `ui-foundation`, `Kind: enabler`, `build-only`) and two UI specs, each with a direct `blocked-by:app-shell` (one also chained through the other) | planner-ui-foundation-and-design-map — the stated foundation shape passes every family; must stay clean (0 warn) |
+| `ui-foundation-missing` | The same two UI specs with neither token and no foundation spec | planner-ui-foundation-and-design-map — one warn-level `UI_FOUNDATION_MISSING`, 0 blocking |
+| `ui-foundation-duplicate` | A marked foundation spec plus a UI spec that states `ui-foundation:existing` | planner-ui-foundation-and-design-map — one warn-level `UI_FOUNDATION_DUPLICATE`; no `UI_FOUNDATION_NOT_BLOCKING` |
+| `ui-foundation-not-blocking` | One foundation spec; a UI spec reaches it only through another UI spec | planner-ui-foundation-and-design-map — one warn-level `UI_FOUNDATION_NOT_BLOCKING` for that spec |
+| `ui-foundation-existing` | Two UI specs, no foundation spec; one states `ui-foundation:existing` and names where the parts are | planner-ui-foundation-and-design-map — the brownfield answer; must stay clean |
 
 ## Adding a real fixture
 

@@ -1,0 +1,7 @@
+{
+  "contracts": ["ticket-body-v2", "spec-ownership-v1"],
+  "blocking": 0,
+  "warn": 0,
+  "accepted": 0,
+  "notes": "planner-ui-foundation-and-design-map: the foundation shape the Specify prompt states. app-shell is a chore marked ui-foundation: Kind enabler with Enables, no Navigation Path, Verify Mode build-only, a Test User line because Scope lists FE, Writes and Reads None., no blocked-by. The two UI specs each carry a direct blocked-by:app-shell. No family reports anything on it, and the tokens on the Labels line disturb no reader."
+}

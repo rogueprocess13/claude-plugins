@@ -1,0 +1,8 @@
+{
+  "contracts": ["ticket-body-v2", "spec-ownership-v1"],
+  "blocking": 0,
+  "warn": 1,
+  "accepted": 0,
+  "log_contains": ["|META|crosscheck|warn|info UI_FOUNDATION_MISSING 2 UI specs (order-detail, order-list)"],
+  "notes": "planner-ui-foundation-and-design-map: two UI specs (a Navigation Path and an FE Scope), no spec marked ui-foundation and no ui-foundation:existing statement. One warn, never blocking."
+}

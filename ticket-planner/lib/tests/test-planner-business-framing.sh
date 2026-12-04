@@ -411,7 +411,10 @@ _prompt_has "EpicGen" "$EPICGEN_PROMPT" \
 # them before its own pins).
 # Re-captured for GitHub #858 (one Design reference bullet after the required
 # sections; test-planner-specify-params.sh strips it before its own pins).
-SPECIFY_PROMPT_SHA="c4b9b0d3c3e70b534d059758207b7573fa576f3c048d33de0b58d9ed2a79df2f"
+# Re-captured for planner-ui-foundation-and-design-map (the UI foundation rule
+# inside that Design reference bullet, so the same strip removes it; with no
+# DESIGN_ROOT, as here, the design rule text itself is unchanged).
+SPECIFY_PROMPT_SHA="ee0672ec3e309989842e821c02a631bfb11d9caa208d79bc363b00bcdce6977a"
 got_sha=$(printf '%s' "${SPECIFY_PROMPT//$TMP_ROOT/<REPOS_ROOT>}" | sha256sum | cut -d' ' -f1)
 if [ "$got_sha" = "$SPECIFY_PROMPT_SHA" ]; then
   pass "Specify prompt is byte-identical to the pre-change capture"
