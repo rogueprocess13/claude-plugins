@@ -2871,7 +2871,7 @@ eval target (not tracker-free until it takes a body file); the seeded-defect ope
 `scripts/planner-halt-recall.sh` (they mutate files no reviewer reads); a git pre-push hook; review
 loops held only in prose; a PreToolUse Write hook as human sign-off.
 
-## Step 28 — Lessons from the first full project run: measure human cost, then aim the gates — added 2026-12-03; change 1 MERGED 2026-12-03 (PR #940, pipeline 0.181.0); change 2 MERGED 2026-12-04 (PR #950, pipeline 0.182.0, fleet 0.70.0); change 3 MERGED 2026-12-04 (PR #951, planner 0.91.0); change 4a `review-finding-rule` BUILT 2026-12-04 (PR #TBD, pipeline 0.183.0), not merged; change 4b `epic-walkthrough` PROPOSED, not built; change 5 not started
+## Step 28 — Lessons from the first full project run: measure human cost, then aim the gates — added 2026-12-03; change 1 MERGED 2026-12-03 (PR #940, pipeline 0.181.0); change 2 MERGED 2026-12-04 (PR #950, pipeline 0.182.0, fleet 0.70.0); change 3 MERGED 2026-12-04 (PR #951, planner 0.91.0); change 4a `review-finding-rule` BUILT 2026-12-04 (PR #952, pipeline 0.183.0), not merged; change 4b `epic-walkthrough` PROPOSED, not built; change 5 not started
 
 Why: one real project (17 planned tickets growing to 44) showed that a person's attention, not agent
 time, was the scarce resource. Every plan that reached the gate was approved unchanged, and nothing
@@ -2961,7 +2961,7 @@ produces the data that changes 2 and 5 are judged by.
       Proposed 2026-12-04 as two changes, because they touch different files and carry different
       risk. 4a is built; 4b is strict-valid, not built.
       - [ ] 4a. `review-finding-rule` (pipeline 0.183.0). BUILT 2026-12-04 on
-            `feat/review-finding-rule`, PR #TBD open, not merged. A severity on each coverage row
+            `feat/review-finding-rule`, PR #952 open, not merged. A severity on each coverage row
             that is not addressed, floored by bash (a missing requirement and a design row are at
             least major; no severity means major). One threshold, default major, field
             `PR_REVIEW_FIX_SEVERITY`. Bash prints the verdict and the agent copies it, so the
