@@ -174,7 +174,7 @@ Opt-in. With recording off, none of the code below runs and nothing changes. The
          recorder.sh          waits for the card in its column, ──┘      board-{SEQ}-{EVENT}.png
             └─ board-shot.mjs screenshots that column, "board" entry
 
-/ticket-record-stitch <ID>...
+/ticket-record-stitch <ID>...   (or --epic <EPIC-ID>: the epic's child tickets)
    └─ record-stitch.sh        plan (bash/jq, re-checks every entry) → render (ffmpeg) → MP4
 ```
 

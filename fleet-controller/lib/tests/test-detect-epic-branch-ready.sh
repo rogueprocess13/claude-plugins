@@ -18,6 +18,11 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LIB_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 TAP_LIB_DIR="$(cd "$LIB_DIR/../../ticket-auto-pipeline/lib" && pwd)"
 
+# The actuation tests below never send the epic walkthrough message, whatever
+# the caller's environment holds. The walkthrough tests unset this again and
+# replace fleet_slack_post with a stub.
+export FLEET_EPIC_WALKTHROUGH_NOTIFY=false
+
 PASS=0
 FAIL=0
 
@@ -661,6 +666,222 @@ test_no_advance_when_no_pr_observed() {
   return 0
 }
 
+# ── Epic walkthrough message (epic-walkthrough) ─────────────────────────────────
+# _fleet_epic_walkthrough_check runs inside the scan. Slack is never reached:
+# fleet_slack_post is replaced by a stub that appends the message text to a
+# file, one line per post.
+
+_WALK_MSG_FMT='Every ticket of %s is Done. To watch the epic as one film, run from the tickets root: `bash ~/.claude/skills/lib/record-stitch.sh video --epic %s`. It builds the video when usable frames exist.'
+
+# A workspace with a tickets root (the scan's cwd) and a REPOS_ROOT.
+_walk_ws() {
+  local ws
+  ws=$(mktemp -d)
+  mkdir -p "$ws/tickets" "$ws/repos"
+  echo "$ws"
+}
+
+# Gives $tid a ticket dir with a recordings manifest. CONTENT empty = an
+# empty file.
+_seed_recordings() {
+  local ws="$1" tid="$2" content="${3-{\"status\":\"ok\"\}}"
+  local dir="$ws/tickets/${tid}--made-up-slug/artifacts/recordings"
+  mkdir -p "$dir"
+  if [ -n "$content" ]; then
+    printf '%s\n' "$content" >"$dir/manifest.jsonl"
+  else
+    : >"$dir/manifest.jsonl"
+  fi
+}
+
+# Runs one scan in a new process (a restart, as far as the mark goes) and
+# prints the scan's stdout. FLAG empty = FLEET_EPIC_WALKTHROUGH_NOTIFY unset.
+_run_walk_scan() {
+  local ws="$1" posts="$2" flag="${3:-}"
+  bash -c "
+    cd '$ws/tickets' || exit 1
+    unset FLEET_STATE_DIR SLACK_BOT_TOKEN SLACK_CHANNEL FLEET_EPIC_WALKTHROUGH_NOTIFY
+    get_issue() { echo '{\"identifier\":\"STUB\",\"description\":\"\"}'; }
+    source '$TAP_LIB_DIR/planned-ticket-check.sh' 2>/dev/null || true
+    source '$TAP_LIB_DIR/branch-directive-check.sh' 2>/dev/null || true
+    source '$TAP_LIB_DIR/manifest-write.sh' 2>/dev/null || true
+    source '$TAP_LIB_DIR/epic-branch.sh' 2>/dev/null || true
+    REPOS_ROOT='$ws/repos'
+    FLEET_EPIC_AUTO_PR='false'
+    FLEET_PIPELINE_LOG_DIR='$ws'
+    [ -z '$flag' ] || FLEET_EPIC_WALKTHROUGH_NOTIFY='$flag'
+    source '$LIB_DIR/fleet-detect.sh'
+    source '$LIB_DIR/fleet-notify.sh'
+    fleet_slack_post() { printf '%s\n' \"\$3\" >>'$posts'; return 0; }
+    _fleet_scan_epic_branch_ready '$ws' 2>/dev/null
+  " 2>/dev/null || true
+}
+
+_walk_posts() {
+  local n=0
+  [ -f "$1" ] && n=$(wc -l <"$1" | tr -d ' ')
+  echo "$n"
+}
+
+# Epic TST-900 with children TST-901 and TST-902, both Done, both recorded.
+_walk_ready_fixture() {
+  local ws="$1" branch="${2-epic/tst-900}" stage="${3:-}"
+  _seed_epic "$ws/repos" "TST-900" "$branch" '["TST-901","TST-902"]' "$stage"
+  _seed_child_done "$ws" "TST-901"
+  _seed_child_done "$ws" "TST-902"
+  _seed_recordings "$ws" "TST-901"
+  _seed_recordings "$ws" "TST-902"
+}
+
+test_walk_posts_once_with_exact_text() {
+  local ws posts expected
+  ws=$(_walk_ws)
+  posts="$ws/posts.log"
+  _walk_ready_fixture "$ws"
+  _run_walk_scan "$ws" "$posts" >/dev/null
+  # shellcheck disable=SC2059
+  expected=$(printf "$_WALK_MSG_FMT" "TST-900" "TST-900")
+  [ "$(_walk_posts "$posts")" = "1" ] || {
+    echo "  expected 1 post, got $(_walk_posts "$posts")" >&2
+    return 1
+  }
+  [ "$(cat "$posts")" = "$expected" ] || {
+    echo "  message text differs: $(cat "$posts")" >&2
+    return 1
+  }
+  [ -s "$ws/TST-900-walkthrough-notify.json" ] || return 1
+  jq -e '.children == 2 and (.claimed_at | length > 0)' "$ws/TST-900-walkthrough-notify.json" >/dev/null || return 1
+  # A later scan posts nothing.
+  _run_walk_scan "$ws" "$posts" >/dev/null
+  _run_walk_scan "$ws" "$posts" >/dev/null
+  [ "$(_walk_posts "$posts")" = "1" ]
+}
+
+test_walk_no_recordings_no_post_no_mark() {
+  local ws posts
+  ws=$(_walk_ws)
+  posts="$ws/posts.log"
+  _seed_epic "$ws/repos" "TST-900" "epic/tst-900" '["TST-901","TST-902"]'
+  _seed_child_done "$ws" "TST-901"
+  _seed_child_done "$ws" "TST-902"
+  mkdir -p "$ws/tickets/TST-901--made-up-slug"
+  _run_walk_scan "$ws" "$posts" >/dev/null
+  [ "$(_walk_posts "$posts")" = "0" ] && [ ! -e "$ws/TST-900-walkthrough-notify.json" ]
+}
+
+test_walk_empty_recordings_manifest_no_post() {
+  local ws posts
+  ws=$(_walk_ws)
+  posts="$ws/posts.log"
+  _seed_epic "$ws/repos" "TST-900" "epic/tst-900" '["TST-901","TST-902"]'
+  _seed_child_done "$ws" "TST-901"
+  _seed_child_done "$ws" "TST-902"
+  _seed_recordings "$ws" "TST-901" ""
+  _run_walk_scan "$ws" "$posts" >/dev/null
+  [ "$(_walk_posts "$posts")" = "0" ] && [ ! -e "$ws/TST-900-walkthrough-notify.json" ]
+}
+
+test_walk_one_child_not_done_no_post() {
+  local ws posts
+  ws=$(_walk_ws)
+  posts="$ws/posts.log"
+  _seed_epic "$ws/repos" "TST-900" "epic/tst-900" '["TST-901","TST-902","TST-903"]'
+  _seed_child_done "$ws" "TST-901"
+  _seed_child_done "$ws" "TST-902"
+  _seed_child_in_progress "$ws" "TST-903"
+  _seed_recordings "$ws" "TST-901"
+  _seed_recordings "$ws" "TST-902"
+  _run_walk_scan "$ws" "$posts" >/dev/null
+  [ "$(_walk_posts "$posts")" = "0" ] && [ ! -e "$ws/TST-900-walkthrough-notify.json" ]
+}
+
+test_walk_epic_without_branch_posts() {
+  local ws posts out
+  ws=$(_walk_ws)
+  posts="$ws/posts.log"
+  _walk_ready_fixture "$ws" ""
+  out=$(_run_walk_scan "$ws" "$posts")
+  # No directive: the scan itself still reports nothing ready.
+  [ "$out" = '{"severity":0,"findings":""}' ] || {
+    echo "  scan result: $out" >&2
+    return 1
+  }
+  [ "$(_walk_posts "$posts")" = "1" ]
+}
+
+test_walk_epic_at_review_posts() {
+  local ws posts
+  ws=$(_walk_ws)
+  posts="$ws/posts.log"
+  _walk_ready_fixture "$ws" "epic/tst-900" "Review"
+  _run_walk_scan "$ws" "$posts" >/dev/null
+  [ "$(_walk_posts "$posts")" = "1" ]
+}
+
+test_walk_epic_at_done_no_post() {
+  local ws posts
+  ws=$(_walk_ws)
+  posts="$ws/posts.log"
+  _walk_ready_fixture "$ws" "epic/tst-900" "Done"
+  _run_walk_scan "$ws" "$posts" >/dev/null
+  [ "$(_walk_posts "$posts")" = "0" ] && [ ! -e "$ws/TST-900-walkthrough-notify.json" ]
+}
+
+# The mark is a file in the state dir, so a new process (a fleet restart, or
+# another scanner) that finds it posts nothing.
+test_walk_mark_present_after_restart_no_post() {
+  local ws posts
+  ws=$(_walk_ws)
+  posts="$ws/posts.log"
+  _walk_ready_fixture "$ws"
+  printf '{"claimed_at": "2026-01-01T00:00:00Z", "children": 2}\n' >"$ws/TST-900-walkthrough-notify.json"
+  _run_walk_scan "$ws" "$posts" >/dev/null
+  [ "$(_walk_posts "$posts")" = "0" ]
+}
+
+test_walk_two_scans_at_once_post_once() {
+  local ws posts i
+  ws=$(_walk_ws)
+  posts="$ws/posts.log"
+  _walk_ready_fixture "$ws"
+  for i in 1 2; do
+    _run_walk_scan "$ws" "$posts" >/dev/null &
+  done
+  wait
+  [ "$(_walk_posts "$posts")" = "1" ] || {
+    echo "  expected 1 post from two concurrent scans, got $(_walk_posts "$posts")" >&2
+    return 1
+  }
+}
+
+test_walk_flag_off_no_post_no_mark() {
+  local ws posts
+  ws=$(_walk_ws)
+  posts="$ws/posts.log"
+  _walk_ready_fixture "$ws"
+  _run_walk_scan "$ws" "$posts" "false" >/dev/null
+  [ "$(_walk_posts "$posts")" = "0" ] && [ ! -e "$ws/TST-900-walkthrough-notify.json" ]
+}
+
+# The check prints nothing on stdout: the scan's JSON is the same with the
+# flag off, with the check posting, and on a later scan that finds the mark.
+test_walk_scan_result_unchanged() {
+  local ws posts off on again
+  ws=$(_walk_ws)
+  posts="$ws/posts.log"
+  _walk_ready_fixture "$ws"
+  off=$(_run_walk_scan "$ws" "$posts" "false")
+  [ "$(_walk_posts "$posts")" = "0" ] || return 1
+  on=$(_run_walk_scan "$ws" "$posts")
+  [ "$(_walk_posts "$posts")" = "1" ] || return 1
+  again=$(_run_walk_scan "$ws" "$posts")
+  [ "$off" = '{"severity":1,"findings":"1 epic(s) ready for integration PR: TST-900"}' ] || {
+    echo "  scan result with flag off: $off" >&2
+    return 1
+  }
+  [ "$on" = "$off" ] && [ "$again" = "$off" ]
+}
+
 # ── Run all tests ────────────────────────────────────────────────────────────────
 
 _run "opens_pr_once_per_tracked_repo_when_ready" test_opens_pr_once_per_tracked_repo_when_ready
@@ -677,6 +898,17 @@ _run "completed epic is not rescanned" test_completed_epic_is_not_rescanned
 _run "epic is not regressed across repeated cycles" test_epic_not_regressed_across_repeated_cycles
 _run "advancement is once per epic, not per repo" test_advance_once_per_epic_not_per_repo
 _run "no advancement when no PR is observed open" test_no_advance_when_no_pr_observed
+_run "walkthrough: posts once with the exact text" test_walk_posts_once_with_exact_text
+_run "walkthrough: no recordings, no post, no mark" test_walk_no_recordings_no_post_no_mark
+_run "walkthrough: empty recordings manifest, no post" test_walk_empty_recordings_manifest_no_post
+_run "walkthrough: one child not done, no post" test_walk_one_child_not_done_no_post
+_run "walkthrough: epic without a branch posts" test_walk_epic_without_branch_posts
+_run "walkthrough: epic at Review posts" test_walk_epic_at_review_posts
+_run "walkthrough: epic at Done, no post" test_walk_epic_at_done_no_post
+_run "walkthrough: mark present after a restart, no post" test_walk_mark_present_after_restart_no_post
+_run "walkthrough: two scans at once post once" test_walk_two_scans_at_once_post_once
+_run "walkthrough: flag off, no post, no mark" test_walk_flag_off_no_post_no_mark
+_run "walkthrough: scan result unchanged" test_walk_scan_result_unchanged
 
 echo ""
 echo "=== Results ==="

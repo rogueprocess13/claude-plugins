@@ -838,3 +838,52 @@ fleet_notify_gate_held() {
   echo "$out"
   return 0
 }
+
+# ── Epic walkthrough (epic-walkthrough) ──────────────────────────────────────
+# One Slack message per epic, the first time a fleet scan finds every child
+# Done and at least one recordings manifest. The caller
+# (_fleet_epic_walkthrough_check, fleet-detect.sh) decides when; this file
+# owns the mark and the text.
+
+# fleet_epic_walkthrough_sidecar <epic> <state_dir> — path of the epic's mark.
+fleet_epic_walkthrough_sidecar() {
+  printf '%s/%s-walkthrough-notify.json' "$2" "$1"
+}
+
+# fleet_epic_walkthrough_text <epic> — the message. Fixed text plus the epic
+# id: no ticket title, no frame, no path of a frame.
+fleet_epic_walkthrough_text() {
+  printf 'Every ticket of %s is Done. To watch the epic as one film, run from the tickets root: `bash ~/.claude/skills/lib/record-stitch.sh video --epic %s`. It builds the video when usable frames exist.' "$1" "$1"
+}
+
+# fleet_epic_walkthrough_claim <epic> <state_dir> [child_count]
+# Writes the mark with noclobber, so the write fails when the file exists:
+# of two scans at the same moment exactly one returns 0. Returns 1 when the
+# mark exists, the epic id is not an id, or the state dir is not writable.
+fleet_epic_walkthrough_claim() {
+  local epic="${1:-}" state_dir="${2:-}" children="${3:-0}"
+  [ -n "$epic" ] && [ -n "$state_dir" ] || return 1
+  case "$epic" in *[!A-Za-z0-9_-]*) return 1 ;; esac
+  case "$children" in '' | *[!0-9]*) children=0 ;; esac
+  local sidecar now
+  sidecar=$(fleet_epic_walkthrough_sidecar "$epic" "$state_dir")
+  now=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null) || now=""
+  (
+    set -o noclobber
+    printf '{"claimed_at": "%s", "children": %s}\n' "$now" "$children" >"$sidecar"
+  ) 2>/dev/null || return 1
+  return 0
+}
+
+# fleet_notify_epic_walkthrough <epic> <state_dir> [child_count]
+# Claims the mark, then posts. Only the claimant posts. The mark is written
+# before the post on purpose: a Slack failure after it loses the message
+# (fleet_slack_post returns 0 in every case), which is accepted for a hint.
+# With Slack not configured the message is the log-only line and the epic is
+# still marked. Always returns 0.
+fleet_notify_epic_walkthrough() {
+  local epic="${1:-}" state_dir="${2:-}" children="${3:-0}"
+  fleet_epic_walkthrough_claim "$epic" "$state_dir" "$children" || return 0
+  fleet_slack_post "$epic" "$state_dir" "$(fleet_epic_walkthrough_text "$epic")" || true
+  return 0
+}

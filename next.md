@@ -2871,7 +2871,7 @@ eval target (not tracker-free until it takes a body file); the seeded-defect ope
 `scripts/planner-halt-recall.sh` (they mutate files no reviewer reads); a git pre-push hook; review
 loops held only in prose; a PreToolUse Write hook as human sign-off.
 
-## Step 28 — Lessons from the first full project run: measure human cost, then aim the gates — added 2026-12-03; change 1 MERGED 2026-12-03 (PR #940, pipeline 0.181.0); change 2 MERGED 2026-12-04 (PR #950, pipeline 0.182.0, fleet 0.70.0); change 3 MERGED 2026-12-04 (PR #951, planner 0.91.0); change 4a `review-finding-rule` BUILT 2026-12-04 (PR #952, pipeline 0.183.0), not merged; change 4b `epic-walkthrough` PROPOSED, not built; change 5 not started
+## Step 28 — Lessons from the first full project run: measure human cost, then aim the gates — added 2026-12-03; change 1 MERGED 2026-12-03 (PR #940, pipeline 0.181.0); change 2 MERGED 2026-12-04 (PR #950, pipeline 0.182.0, fleet 0.70.0); change 3 MERGED 2026-12-04 (PR #951, planner 0.91.0); change 4a `review-finding-rule` MERGED 2026-12-05 (PR #952, pipeline 0.183.0); change 4b `epic-walkthrough` BUILT 2026-12-05 (PR #PRNUM, pipeline 0.184.0, fleet 0.71.0), not merged; change 5 not started
 
 Why: one real project (17 planned tickets growing to 44) showed that a person's attention, not agent
 time, was the scarce resource. Every plan that reached the gate was approved unchanged, and nothing
@@ -2959,9 +2959,9 @@ produces the data that changes 2 and 5 are judged by.
       `ticket-pr-iterate` fixes blocker and major, minor and nit go to notes. No phase creates tickets.
       `record-stitch.sh video --epic <EPIC>` builds one walkthrough per epic.
       Proposed 2026-12-04 as two changes, because they touch different files and carry different
-      risk. 4a is built; 4b is strict-valid, not built.
-      - [ ] 4a. `review-finding-rule` (pipeline 0.183.0). BUILT 2026-12-04 on
-            `feat/review-finding-rule`, PR #952 open, not merged. A severity on each coverage row
+      risk. 4a is merged; 4b is built, not merged.
+      - [ ] 4a. `review-finding-rule` (pipeline 0.183.0). MERGED 2026-12-05 (PR #952, squash
+            `dfb997e9`). A severity on each coverage row
             that is not addressed, floored by bash (a missing requirement and a design row are at
             least major; no severity means major). One threshold, default major, field
             `PR_REVIEW_FIX_SEVERITY`. Bash prints the verdict and the agent copies it, so the
@@ -2980,18 +2980,27 @@ produces the data that changes 2 and 5 are judged by.
             - [ ] Owner decision, reviewer recommendation not taken: ship with the default
                   threshold `nit` (the old behaviour) until one project has produced data, then
                   move to `major`. Built with default `major`.
-            - [ ] Merge the PR.
+            - [x] Merge the PR (PR #952, squash `dfb997e9`, 2026-12-05).
             - [ ] Live (task 5.1): on the next real ticket, a review with only `minor` or `nit`
                   rows passes with no iterate round; the comment, `notes.md`, the log line and
                   `review_rule: 2` are as specified; `pr-review-comment.md` equals the posted
                   comment.
             - [ ] Archive the openspec change after the live check.
-      - [ ] 4b. `epic-walkthrough` (pipeline and fleet minor bumps). `record-stitch.sh video --epic`
-            reads the epic manifest's children. Fleet posts one Slack message per epic when every
-            child is Done and at least one has recordings (`FLEET_EPIC_WALKTHROUGH_NOTIFY`,
-            default true). Fleet renders nothing.
+      - [ ] 4b. `epic-walkthrough` (pipeline 0.184.0, fleet-controller 0.71.0). BUILT 2026-12-05 on
+            `feat/epic-walkthrough`, PR #PRNUM open, not merged. `record-stitch.sh video --epic`
+            reads the epic manifest's children and writes `./recording-<EPIC>-epic.mp4`. Fleet
+            posts one Slack message per epic when every child is Done and at least one has
+            recordings (`FLEET_EPIC_WALKTHROUGH_NOTIFY`, default true). Fleet renders nothing.
+            Stated limits: the frames are from each ticket's own branch, not the integrated
+            epic; the message is sent at most once and can be lost (Slack failure after the
+            mark, epic first seen at Done, child added later, cancelled child).
             - [ ] Owner decision, reviewer recommendation not taken: the fleet walkthrough
-                  message off by default. Proposed with default true.
+                  message off by default. Built with default true.
+            - [ ] Merge the PR.
+            - [ ] Live (task 4.1): on the next real epic run with `--record`, one Slack message
+                  when the last child is Done and none on later scans; the command from the
+                  message renders one film named `recording-<EPIC>-epic.mp4`.
+            - [ ] Archive the openspec change after the live check.
 - [ ] 5. **Decision-triggered gate — design only now, build after data.** Split "needs a person at the
       gate" from the complexity class in `_gate_approval_need`. A complex class that comes from
       planner strategy alone, with no axis fired, is the first candidate to stop gating. Every repeat

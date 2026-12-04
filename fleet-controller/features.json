@@ -106,6 +106,22 @@
       "docs": "fleet-controller/CLAUDE.md#configuration"
     },
     {
+      "name": "FLEET_EPIC_WALKTHROUGH_NOTIFY",
+      "plugin": "fleet-controller",
+      "default": "true",
+      "on_value": "true",
+      "category": "feature",
+      "summary": "When a fleet scan first finds every child of an epic Done and at least one child with recordings, it sends one Slack message naming the command that builds the epic's walkthrough video.",
+      "requires": [
+        {
+          "env": "SLACK_BOT_TOKEN"
+        }
+      ],
+      "recommend": "on",
+      "why": "It says when an epic is ready to be watched as one film. Sent at most once per epic, and only when a ticket was run with --record, so a project that never records sees no change. With no SLACK_BOT_TOKEN the message is a log line only.",
+      "docs": "fleet-controller/CLAUDE.md#configuration"
+    },
+    {
       "name": "FLEET_BOARD_PUSHER_ENABLE",
       "plugin": "fleet-controller",
       "default": "true",

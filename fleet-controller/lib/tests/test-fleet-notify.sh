@@ -1081,6 +1081,99 @@ test_readiness_message_has_no_score_when_uncached() {
   ! grep -q "score:" "$capture"
 }
 
+# ── fleet_notify_epic_walkthrough (epic-walkthrough) ────────────────────────
+
+test_walkthrough_text_is_fixed_text_plus_epic_id() {
+  local out expected
+  out=$(fleet_epic_walkthrough_text "TST-900")
+  expected='Every ticket of TST-900 is Done. To watch the epic as one film, run from the tickets root: `bash ~/.claude/skills/lib/record-stitch.sh video --epic TST-900`. It builds the video when usable frames exist.'
+  [ "$out" = "$expected" ] || return 1
+  [[ "$out" == *"record-stitch.sh video --epic TST-900"* ]] &&
+    [[ "$out" == *"when usable frames exist"* ]] &&
+    [[ "$out" != *"artifacts/recordings"* ]] && [[ "$out" != *".png"* ]] &&
+    [[ "$out" != *"manifest.jsonl"* ]]
+}
+
+test_walkthrough_sends_the_text_and_marks() {
+  local state_dir bindir capture
+  state_dir=$(_mktemp_test_dir)
+  bindir=$(_with_stub_path)
+  capture="$state_dir/.capture"
+  SLACK_BOT_TOKEN="xoxb-test" SLACK_CHANNEL="#alerts" FAKE_CURL_CAPTURE="$capture" \
+    PATH="$bindir:$PATH" fleet_notify_epic_walkthrough "TST-900" "$state_dir" 3 >/dev/null 2>&1
+  [ "$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['text'])" "$capture")" = \
+    "$(fleet_epic_walkthrough_text "TST-900")" ] || return 1
+  python3 -c "
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d['children'] == 3 and d['claimed_at'], d
+" "$state_dir/TST-900-walkthrough-notify.json"
+}
+
+test_walkthrough_twice_sends_once() {
+  local state_dir bindir capture
+  state_dir=$(_mktemp_test_dir)
+  bindir=$(_with_stub_path)
+  capture="$state_dir/.capture"
+  SLACK_BOT_TOKEN="xoxb-test" SLACK_CHANNEL="#alerts" FAKE_CURL_CAPTURE="$capture" \
+    PATH="$bindir:$PATH" fleet_notify_epic_walkthrough "TST-901" "$state_dir" 2 >/dev/null 2>&1
+  [ -f "$capture" ] || return 1
+  rm -f "$capture"
+  SLACK_BOT_TOKEN="xoxb-test" SLACK_CHANNEL="#alerts" FAKE_CURL_CAPTURE="$capture" \
+    PATH="$bindir:$PATH" fleet_notify_epic_walkthrough "TST-901" "$state_dir" 2 >/dev/null 2>&1
+  [ ! -f "$capture" ]
+}
+
+# The claim is a noclobber write: a second write is refused and the first
+# mark is left as it was.
+test_walkthrough_claim_refuses_second_write() {
+  local state_dir before rc=0
+  state_dir=$(_mktemp_test_dir)
+  fleet_epic_walkthrough_claim "TST-902" "$state_dir" 2 || return 1
+  before=$(cat "$state_dir/TST-902-walkthrough-notify.json")
+  fleet_epic_walkthrough_claim "TST-902" "$state_dir" 5 || rc=$?
+  [ "$rc" -eq 1 ] && [ "$(cat "$state_dir/TST-902-walkthrough-notify.json")" = "$before" ]
+}
+
+# Eight processes claim the same epic at once: exactly one wins.
+test_walkthrough_concurrent_claims_one_winner() {
+  local state_dir i wins
+  state_dir=$(_mktemp_test_dir)
+  for i in 1 2 3 4 5 6 7 8; do
+    (fleet_epic_walkthrough_claim "TST-903" "$state_dir" 2 && echo win >"$state_dir/wins.$i") &
+  done
+  wait
+  wins=$(cat "$state_dir"/wins.* 2>/dev/null | grep -c win || true)
+  [ "$wins" = "1" ]
+}
+
+test_walkthrough_claim_refuses_a_bad_epic_id() {
+  local state_dir rc=0
+  state_dir=$(_mktemp_test_dir)
+  fleet_epic_walkthrough_claim "../TST-904" "$state_dir" 1 || rc=$?
+  [ "$rc" -eq 1 ] && [ -z "$(ls -A "$state_dir")" ]
+}
+
+test_walkthrough_no_slack_config_logs_and_still_marks() {
+  local state_dir out rc
+  state_dir=$(_mktemp_test_dir)
+  unset SLACK_BOT_TOKEN SLACK_CHANNEL
+  out=$(fleet_notify_epic_walkthrough "TST-905" "$state_dir" 2 2>&1)
+  rc=$?
+  [ "$rc" -eq 0 ] && [[ "$out" == *"log-only"* ]] &&
+    [[ "$out" == *"record-stitch.sh video --epic TST-905"* ]] &&
+    [ -s "$state_dir/TST-905-walkthrough-notify.json" ]
+}
+
+test_walkthrough_transport_failure_keeps_the_mark() {
+  local state_dir bindir rc=0
+  state_dir=$(_mktemp_test_dir)
+  bindir=$(_with_stub_path)
+  SLACK_BOT_TOKEN="xoxb-test" SLACK_CHANNEL="#alerts" FAKE_CURL_MODE="fail" \
+    PATH="$bindir:$PATH" fleet_notify_epic_walkthrough "TST-906" "$state_dir" 2 >/dev/null 2>&1 || rc=$?
+  [ "$rc" -eq 0 ] && [ -s "$state_dir/TST-906-walkthrough-notify.json" ]
+}
+
 # ── dispatch ─────────────────────────────────────────────────────────────
 
 FILTER="${1:-}"
@@ -1152,7 +1245,15 @@ for fn in \
   test_readiness_message_includes_semantic_and_disputed_when_cached \
   test_readiness_message_drops_waive_hint_for_demoted_code \
   test_readiness_message_has_no_score_when_uncached \
-  test_readiness_unknown_reason_rejected; do
+  test_readiness_unknown_reason_rejected \
+  test_walkthrough_text_is_fixed_text_plus_epic_id \
+  test_walkthrough_sends_the_text_and_marks \
+  test_walkthrough_twice_sends_once \
+  test_walkthrough_claim_refuses_second_write \
+  test_walkthrough_concurrent_claims_one_winner \
+  test_walkthrough_claim_refuses_a_bad_epic_id \
+  test_walkthrough_no_slack_config_logs_and_still_marks \
+  test_walkthrough_transport_failure_keeps_the_mark; do
   [ -z "$FILTER" ] || [[ "$fn" == *"$FILTER"* ]] || continue
   _run "$fn" "$fn"
 done

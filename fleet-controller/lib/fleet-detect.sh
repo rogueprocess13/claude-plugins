@@ -1448,6 +1448,86 @@ _fleet_advance_epic_state() {
   esac
 }
 
+# _fleet_epic_walkthrough_check <EPIC_ID> [workspace]  (epic-walkthrough)
+# Posts one Slack message, once per epic, when every child is Done by the
+# pipeline's own record and at least one child has a non-empty recordings
+# manifest. Checks run cheapest first; the mark is claimed before the post
+# (fleet_notify_epic_walkthrough, fleet-notify.sh).
+#
+# Called from _fleet_scan_epic_branch_ready, whose stdout is parsed as the
+# detector's JSON result: this function prints nothing on stdout and always
+# returns 0. It never changes the scan's result.
+_fleet_epic_walkthrough_check() {
+  local epic_id="${1:-}" workspace="${2:-}"
+  [ -n "$epic_id" ] || return 0
+
+  # 1. The flag.
+  if [ "${FLEET_EPIC_WALKTHROUGH_NOTIFY:-true}" = "false" ]; then
+    return 0
+  fi
+
+  # 2. An epic already Done gets no message.
+  local _ew_stage=""
+  _ew_stage=$(get_epic_manifest_field "$epic_id" stage 2>/dev/null) || _ew_stage=""
+  if [ "$_ew_stage" = "Done" ]; then
+    return 0
+  fi
+
+  # 3. Already marked.
+  if ! declare -f fleet_notify_epic_walkthrough >/dev/null 2>&1; then
+    if [ -f "${_CONFIG_DIR}/fleet-notify.sh" ]; then
+      source "${_CONFIG_DIR}/fleet-notify.sh" >/dev/null 2>&1 || true
+    fi
+  fi
+  declare -f fleet_notify_epic_walkthrough >/dev/null 2>&1 || return 0
+  [ -n "$workspace" ] || workspace=$(fleet_log_dir_or "${FLEET_PIPELINE_LOG_DIR:-./logs}" 2>/dev/null) || workspace=""
+  local _ew_state_dir=""
+  _ew_state_dir=$(_fleet_state_dir "$workspace" 2>/dev/null) || _ew_state_dir=""
+  [ -n "$_ew_state_dir" ] || return 0
+  if [ -e "$(fleet_epic_walkthrough_sidecar "$epic_id" "$_ew_state_dir")" ]; then
+    return 0
+  fi
+
+  # 4. Every child Done (ticket_pipeline_terminal_done per child).
+  declare -f epic_branch_children_done >/dev/null 2>&1 || return 0
+  epic_branch_children_done "$epic_id" >/dev/null 2>&1 || return 0
+
+  # 5. At least one child has a non-empty recordings manifest.
+  if ! declare -f resolve_ticket_dir >/dev/null 2>&1; then
+    local _ew_lib
+    for _ew_lib in "${_CONFIG_DIR}/../../ticket-auto-pipeline/lib" "$HOME/.claude/skills/lib"; do
+      if [ -f "$_ew_lib/ticket-dir.sh" ]; then
+        source "$_ew_lib/ticket-dir.sh" >/dev/null 2>&1 || true
+        break
+      fi
+    done
+  fi
+  declare -f resolve_ticket_dir >/dev/null 2>&1 || return 0
+
+  local _ew_children="" _ew_child _ew_root _ew_dir _ew_count=0 _ew_recorded=false
+  _ew_children=$(get_epic_manifest_field "$epic_id" children 2>/dev/null | jq -r '.[]?' 2>/dev/null) || _ew_children=""
+  while IFS= read -r _ew_child; do
+    [ -n "$_ew_child" ] || continue
+    _ew_count=$((_ew_count + 1))
+    $_ew_recorded && continue
+    # The id goes into a find pattern: ticket ids only.
+    [[ "$_ew_child" =~ ^[A-Za-z][A-Za-z0-9]*-[0-9]+$ ]] || continue
+    for _ew_root in "." "${REPOS_ROOT:-}"; do
+      [ -n "$_ew_root" ] || continue
+      _ew_dir=$(resolve_ticket_dir "$_ew_child" "$_ew_root" 2>/dev/null) || _ew_dir=""
+      if [ -n "$_ew_dir" ] && [ -s "$_ew_dir/artifacts/recordings/manifest.jsonl" ]; then
+        _ew_recorded=true
+        break
+      fi
+    done
+  done <<<"$_ew_children"
+  $_ew_recorded || return 0
+
+  # 6. Claim, then post. Only the claimant posts.
+  fleet_notify_epic_walkthrough "$epic_id" "$_ew_state_dir" "$_ew_count" >&2 || true
+  return 0
+}
+
 # Fleet-wide epic branch readiness scan. Runs once per fleet_detect_all call.
 # Checks state:execution epics with Branch Directives: are all children Done?
 # Usage: _fleet_scan_epic_branch_ready <workspace>
@@ -1510,6 +1590,10 @@ _fleet_scan_epic_branch_ready() {
 
   while IFS= read -r epic_id; do
     [ -z "$epic_id" ] && continue
+
+    # epic-walkthrough: before the stage and branch skips below, so it also
+    # covers an epic at Review or UAT and an epic with no Branch Directive.
+    _fleet_epic_walkthrough_check "$epic_id" "$workspace" >/dev/null || true
 
     # Never-regress short-circuit — manifest `stage` (tracker-approval-by-
     # script). An epic already past integration is never rescanned,

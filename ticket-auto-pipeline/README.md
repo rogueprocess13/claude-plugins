@@ -199,7 +199,7 @@ fleetd workers run with `--setting-sources project,local` and do **not** load us
 | `/ticket-pr-review <id>` | PR code review pass |
 | `/ticket-pr-iterate <id>` | Iteration on PR feedback |
 | `/ticket-prescan [path]` | Build durable agent-knowledge docs for a repo |
-| `/ticket-record-stitch <id>... [--out FILE]` | Build a video from the recordings of tickets that ran with `--record` (needs `ffmpeg`). `--clip <id>` builds one ticket's verification clip. `--anim` adds a pixel-art coder; `--no-overlay` drops the token/time/agent text. |
+| `/ticket-record-stitch <id>... [--out FILE]` | Build a video from the recordings of tickets that ran with `--record` (needs `ffmpeg`). `--clip <id>` builds one ticket's verification clip. `--epic <epic-id>` builds one video from all child tickets of an epic. `--anim` adds a pixel-art coder; `--no-overlay` drops the token/time/agent text. |
 
 ### Human Decisions
 
@@ -350,6 +350,9 @@ Recording is noted once in the ticket's pipeline log, so a resume without `--rec
 |---|---|
 | `/ticket-record-stitch <id>... [--out FILE] [--order given]` | `./recording-<id>.mp4` (`./recording-<id>-plus<N>.mp4` for several tickets): per ticket a title card, then its board and app frames in time order. Only the latest VERIFY attempt is shown. Tickets come in the order of their first frame; `--order given` keeps the order typed |
 | `/ticket-record-stitch --clip <id>` | `<ticket dir>/artifacts/recordings/<id>-verify.mp4`: the latest VERIFY attempt's app frames only |
+| `/ticket-record-stitch --epic <epic-id> [--out FILE] [--order given]` | `./recording-<epic-id>-epic.mp4`: the same video for all child tickets of the epic, read from the epic's local manifest. A child with no recordings is left out with a note. An epic with no child ticket, or with no usable frame, writes nothing (exit 3). `--order given` is the manifest's sorted order, not a dependency order |
+
+The epic video shows each ticket as it was verified on its own branch. It is not a recording of the integrated epic, and a ticket that ran without `--record` adds nothing. When fleet-controller runs, it sends one Slack message with this command when every ticket of an epic is Done and at least one has recordings (`FLEET_EPIC_WALKTHROUGH_NOTIFY`, default `true`).
 
 Both take `--no-overlay` and `--anim`:
 
