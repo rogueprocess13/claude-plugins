@@ -2871,7 +2871,7 @@ eval target (not tracker-free until it takes a body file); the seeded-defect ope
 `scripts/planner-halt-recall.sh` (they mutate files no reviewer reads); a git pre-push hook; review
 loops held only in prose; a PreToolUse Write hook as human sign-off.
 
-## Step 28 — Lessons from the first full project run: measure human cost, then aim the gates — added 2026-12-03; change 1 MERGED 2026-12-03 (PR #940, pipeline 0.181.0); change 2 MERGED 2026-12-04 (PR #950, pipeline 0.182.0, fleet 0.70.0); change 3 MERGED 2026-12-04 (PR #951, planner 0.91.0); change 4a `review-finding-rule` MERGED 2026-12-05 (PR #952, pipeline 0.183.0); change 4b `epic-walkthrough` BUILT 2026-12-05 (PR #PRNUM, pipeline 0.184.0, fleet 0.71.0), not merged; change 5 not started
+## Step 28 — Lessons from the first full project run: measure human cost, then aim the gates — added 2026-12-03; change 1 MERGED 2026-12-03 (PR #940, pipeline 0.181.0); change 2 MERGED 2026-12-04 (PR #950, pipeline 0.182.0, fleet 0.70.0); change 3 MERGED 2026-12-04 (PR #951, planner 0.91.0); change 4a `review-finding-rule` MERGED 2026-12-05 (PR #952, pipeline 0.183.0); change 4b `epic-walkthrough` BUILT 2026-12-05 (PR #953, pipeline 0.184.0, fleet 0.71.0), not merged; change 5 not started
 
 Why: one real project (17 planned tickets growing to 44) showed that a person's attention, not agent
 time, was the scarce resource. Every plan that reached the gate was approved unchanged, and nothing
@@ -2987,7 +2987,7 @@ produces the data that changes 2 and 5 are judged by.
                   comment.
             - [ ] Archive the openspec change after the live check.
       - [ ] 4b. `epic-walkthrough` (pipeline 0.184.0, fleet-controller 0.71.0). BUILT 2026-12-05 on
-            `feat/epic-walkthrough`, PR #PRNUM open, not merged. `record-stitch.sh video --epic`
+            `feat/epic-walkthrough`, PR #953 open, not merged. `record-stitch.sh video --epic`
             reads the epic manifest's children and writes `./recording-<EPIC>-epic.mp4`. Fleet
             posts one Slack message per epic when every child is Done and at least one has
             recordings (`FLEET_EPIC_WALKTHROUGH_NOTIFY`, default true). Fleet renders nothing.
