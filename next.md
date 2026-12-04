@@ -2871,7 +2871,7 @@ eval target (not tracker-free until it takes a body file); the seeded-defect ope
 `scripts/planner-halt-recall.sh` (they mutate files no reviewer reads); a git pre-push hook; review
 loops held only in prose; a PreToolUse Write hook as human sign-off.
 
-## Step 28 — Lessons from the first full project run: measure human cost, then aim the gates — added 2026-12-03; change 1 MERGED 2026-12-03 (PR #940, pipeline 0.181.0); change 2 MERGED 2026-12-04 (PR #950, pipeline 0.182.0, fleet 0.70.0); change 3 BUILT 2026-12-04 on `feat/planner-ui-foundation-and-design-map` (openspec `planner-ui-foundation-and-design-map`, planner 0.91.0), PR #NNN open; changes 4–5 not started
+## Step 28 — Lessons from the first full project run: measure human cost, then aim the gates — added 2026-12-03; change 1 MERGED 2026-12-03 (PR #940, pipeline 0.181.0); change 2 MERGED 2026-12-04 (PR #950, pipeline 0.182.0, fleet 0.70.0); change 3 BUILT 2026-12-04 on `feat/planner-ui-foundation-and-design-map` (openspec `planner-ui-foundation-and-design-map`, planner 0.91.0), PR #951 open; changes 4–5 not started
 
 Why: one real project (17 planned tickets growing to 44) showed that a person's attention, not agent
 time, was the scarce resource. Every plan that reached the gate was approved unchanged, and nothing
@@ -2943,7 +2943,7 @@ produces the data that changes 2 and 5 are judged by.
       Crosscheck by slug and refreshed with ticket ids after TicketGen; the edges can also raise
       chain depth to 2 and turn the branch recommendation to shared. Planner 0.91.0. Closes #943.
       - [x] Three-reviewer pass on the proposal, then build. BUILT 2026-12-04 (planner 0.91.0,
-            PR #NNN open, not merged). The review added: the `ui-foundation:existing` answer for a
+            PR #951 open, not merged). The review added: the `ui-foundation:existing` answer for a
             repository that already has the parts; the foundation spec's stated shape (`chore`,
             `Kind: enabler`, `build-only`); no finding once a ticket of the initiative exists; the
             warns listed in `COMPLETED.md`; the map also copied into `COMPLETED.md`. The PR closes
