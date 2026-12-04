@@ -1,0 +1,8 @@
+{
+  "contracts": ["ticket-body-v2", "spec-ownership-v1"],
+  "blocking": 0,
+  "warn": 1,
+  "accepted": 0,
+  "log_contains": ["|META|crosscheck|warn|info UI_FOUNDATION_DUPLICATE more than one foundation answer — ui-foundation on app-shell; ui-foundation:existing on order-list"],
+  "notes": "planner-ui-foundation-and-design-map: both answers at once. app-shell is marked ui-foundation and order-list also carries ui-foundation:existing. One warn names both specs; no UI_FOUNDATION_NOT_BLOCKING is reported with a doubled answer."
+}

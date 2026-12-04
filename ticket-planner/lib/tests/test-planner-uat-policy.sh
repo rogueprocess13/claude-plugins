@@ -91,6 +91,26 @@ printf '%s\n' '{"version":1,"edges":[{"consumer":"b-reminder","blocked_by":"a-im
 assert_eq "only sibling edge is an ownership edge → epic (chain)" "$(planner_uat_policy_resolve INIT-OWN true "")" $'epic\tchain'
 assert_eq "explicit per-ticket beats an ownership edge" "$(planner_uat_policy_resolve INIT-OWN true per-ticket)" $'per-ticket\texplicit'
 
+echo "--- UI foundation edges (planner-ui-foundation-and-design-map 3.6) ---"
+# The foundation rule adds one direct edge per UI spec and nothing else. The
+# policy rule is unchanged: these cases pin what those edges already cause.
+_spec_labels() {
+  local d="${REPOS_ROOT}/.ticket-auto/initiatives/$1/artifacts/specs"
+  mkdir -p "$d"
+  printf '# %s\n\n## Labels\n\n%s\n' "$2" "$3" >"${d}/$2.md"
+}
+_spec_labels INIT-UIF app-shell "chore, ui-foundation"
+_spec_labels INIT-UIF order-list "feature, blocked-by:app-shell"
+_spec_labels INIT-UIF order-detail "feature, blocked-by:app-shell"
+assert_eq "shared, foundation edges only → epic (chain)" "$(planner_uat_policy_resolve INIT-UIF true "")" $'epic\tchain'
+assert_eq "not shared, foundation edges → unchanged (empty, not-shared)" "$(planner_uat_policy_resolve INIT-UIF false "")" $'\tnot-shared'
+assert_eq "explicit per-ticket beats foundation edges" "$(planner_uat_policy_resolve INIT-UIF true per-ticket)" $'per-ticket\texplicit'
+
+_spec_labels INIT-UIX order-list "feature, ui-foundation:existing"
+_spec_labels INIT-UIX order-detail "feature"
+_spec_labels INIT-UIX order-export "feature"
+assert_eq "shared, existing statement and no edge → none (a token is not an edge)" "$(planner_uat_policy_resolve INIT-UIX true "")" $'\tnone'
+
 echo ""
 echo "Results: ${PASS} passed, ${FAIL} failed"
 [ "$FAIL" -eq 0 ]

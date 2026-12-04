@@ -326,6 +326,7 @@
         <div class="item">Citation + precedent resolution (#172)</div>
         <div class="item">Cross-ticket propagation (#173)</div>
         <div class="item">Undeclared unit literals vs ## Parameters</div>
+        <div class="item">UI foundation: one owner of theme, shared components and layout (warn only)</div>
       </div>
       <div class="phase-section">
         <div class="phase-section-title">Gate</div>
@@ -527,6 +528,8 @@ const DETAILS = {
       ["Input", "consensus.md + every spec in specs/*.md + REPOS_ROOT (the live repo)"],
       ["Gate", "A blocking finding halts the dispatch loop immediately — before the create gate is even checked, since Crosscheck runs unconditionally as the last artifact-only phase. Before it runs, for initiatives planned under specify-parameters-v1, the Specify decision gate runs a second time and halts on any decision or ## Parameters row Consensus left open (a second SPECIFY_DECISION stop)."],
       ["Parameters", "planner-crosscheck-params.sh (new initiatives only): PARAM_TABLE_INVALID, PARAM_UNDECIDED, and PARAM_LITERAL — a unit literal (15 minutes, 10s, 30-day, 2 GB) in an acceptance criterion or Verification Notes Expected cell that no decided ## Parameters row declares. Accepted only per literal: resume --accept PARAM_LITERAL@<slug>:\"<literal>\"."],
+      ["UI foundation", "planner-crosscheck-ui-foundation.sh, warn only, for a plan with two or more UI specs and no created ticket: UI_FOUNDATION_MISSING (no spec marked ui-foundation and no ui-foundation:existing statement), UI_FOUNDATION_DUPLICATE (more than one answer), UI_FOUNDATION_NOT_BLOCKING (a UI spec with no direct blocked-by to the foundation spec). The warns never block; COMPLETED.md lists them."],
+      ["Design map", "planner-design-map.sh writes a table into specs/INDEX.md, one row per UI spec: screen, design files, spec, ticket. Not a check: it adds no finding."],
       ["Resume", "NOT the phase-retry budget. The check is deterministic: re-running it against unedited artifacts can't change the answer. Fix the cited artifact, then resume — Crosscheck re-runs and advances once clean."],
     ]
   },
@@ -576,7 +579,7 @@ const DETAILS = {
     meta: "prompt: planner_prompt_completed  ·  artifact: COMPLETED.md  ·  gate: terminal (no further transitions)",
     rows: [
       ["Agent role", "Writes completion summary and verifies handoff readiness"],
-      ["Output", "COMPLETED.md: initiative ID, idea summary, ticket count + IDs, epic ID, phase timeline (start/end per phase), warnings (dispatch disabled, skipped tickets)"],
+      ["Output", "COMPLETED.md: initiative ID, idea summary, ticket count + IDs, epic ID, phase timeline (start/end per phase), warnings (dispatch disabled, skipped tickets, UI_FOUNDATION_* Crosscheck warns), design map (screen, design files, spec and ticket id per UI spec; also refreshed in specs/INDEX.md)"],
       ["Input", "Full state log + all artifacts"],
       ["Gate", "Terminal — planner_position_derive returns empty string after Completed done. Phase transition validator rejects any transition from Completed."],
       ["Handoff check", "Verifies FLEET_AUTO_DISPATCH status. If false, includes warning in completion summary: 'initiative will NOT be auto-dispatched'."],

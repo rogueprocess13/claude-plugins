@@ -173,6 +173,72 @@ DEPTH=$(echo "$RESULT" | jq -r '.chain_depth')
 }
 clean_fixture "$INIT_ID"
 
+# ── UI foundation shapes (planner-ui-foundation-and-design-map 3.6) ───────────
+# The recommender is unchanged. These cases pin what the foundation rule's
+# edges do to chain depth, with specs written the way Specify writes them: the
+# dependencies on the `## Labels` line, no Signals.blocked_by.
+
+# Usage: make_labels_fixture <initiative_id> "<slug>|<labels line>" ...
+make_labels_fixture() {
+  local initiative_id="$1"
+  shift
+  local specs_dir="${REPOS_ROOT}/.ticket-auto/initiatives/${initiative_id}/artifacts/specs"
+  mkdir -p "$specs_dir"
+  echo "# Spec Index" >"${specs_dir}/INDEX.md"
+  local def
+  for def in "$@"; do
+    printf '# Spec: %s\n\n## Title\n%s\n\n## Labels\n%s\n\n## Description\nTest spec.\n' \
+      "${def%%|*}" "${def%%|*}" "${def#*|}" >"${specs_dir}/${def%%|*}.md"
+  done
+}
+
+# Test 9: a foundation and UI specs that do not depend on each other
+echo "--- Test 9: flat UI foundation → depth 1, no ---"
+INIT_ID="INIT-TEST-BD-9"
+make_labels_fixture "$INIT_ID" "app-shell|chore, ui-foundation" \
+  "order-list|feature, blocked-by:app-shell" "order-detail|feature, blocked-by:app-shell" \
+  "order-export|feature, blocked-by:app-shell"
+RESULT=$(planner_branch_directive_recommend "$INIT_ID")
+RECOMMEND=$(echo "$RESULT" | jq -r '.recommend')
+DEPTH=$(echo "$RESULT" | jq -r '.chain_depth')
+COUNT=$(echo "$RESULT" | jq -r '.ticket_count')
+[ "$RECOMMEND" = "false" ] && [ "$DEPTH" = "1" ] && [ "$COUNT" = "4" ] && echo "PASS: flat foundation, depth 1, not recommended" && PASS=$((PASS + 1)) || {
+  echo "FAIL: got recommend=$RECOMMEND depth=$DEPTH count=$COUNT"
+  FAIL=$((FAIL + 1))
+}
+
+# Test 10: the same set plus a synthesized test-data spec and its sidecar edge.
+# The recommender reads only the Labels line, so the edge adds no depth.
+echo "--- Test 10: flat UI foundation with a test-data edge → still depth 1 ---"
+SPECS_DIR="${REPOS_ROOT}/.ticket-auto/initiatives/${INIT_ID}/artifacts/specs"
+printf '<!-- planner:testdata-synth v1 -->\n# Spec: order-list-test-data\n\n## Labels\nchore\n' >"${SPECS_DIR}/order-list-test-data.md"
+printf '%s\n' '{"version":1,"td_specs":[{"slug":"order-list-test-data","kind":"single"}],"overrides":[],"edges":[{"consumer":"order-list","blocked_by":"order-list-test-data"}]}' \
+  >"${SPECS_DIR}/../testdata-synth.json"
+RESULT=$(planner_branch_directive_recommend "$INIT_ID")
+RECOMMEND=$(echo "$RESULT" | jq -r '.recommend')
+DEPTH=$(echo "$RESULT" | jq -r '.chain_depth')
+COUNT=$(echo "$RESULT" | jq -r '.ticket_count')
+[ "$RECOMMEND" = "false" ] && [ "$DEPTH" = "1" ] && [ "$COUNT" = "5" ] && echo "PASS: test-data edge adds no depth (depth=$DEPTH)" && PASS=$((PASS + 1)) || {
+  echo "FAIL: got recommend=$RECOMMEND depth=$DEPTH count=$COUNT"
+  FAIL=$((FAIL + 1))
+}
+clean_fixture "$INIT_ID"
+
+# Test 11: a foundation under UI specs that already chain (list → detail)
+echo "--- Test 11: UI foundation under a chain → depth 2, yes ---"
+INIT_ID="INIT-TEST-BD-11"
+make_labels_fixture "$INIT_ID" "app-shell|chore, ui-foundation" \
+  "order-list|feature, blocked-by:app-shell" \
+  "order-detail|feature, blocked-by:app-shell, blocked-by:order-list"
+RESULT=$(planner_branch_directive_recommend "$INIT_ID")
+RECOMMEND=$(echo "$RESULT" | jq -r '.recommend')
+DEPTH=$(echo "$RESULT" | jq -r '.chain_depth')
+[ "$RECOMMEND" = "true" ] && [ "$DEPTH" = "2" ] && echo "PASS: foundation under a chain, depth 2, recommended" && PASS=$((PASS + 1)) || {
+  echo "FAIL: got recommend=$RECOMMEND depth=$DEPTH"
+  FAIL=$((FAIL + 1))
+}
+clean_fixture "$INIT_ID"
+
 # ── Summary ───────────────────────────────────────────────────────────────────
 
 echo ""

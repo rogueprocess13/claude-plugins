@@ -78,3 +78,41 @@ planner_cache_find() {
   fi
   return 0
 }
+
+# The sibling checkout's ticket-auto-pipeline/lib, step 3 of
+# planner_pipeline_lib_path. A variable so a test can point the lookup at a
+# directory that does not exist; kept when already set.
+: "${_PLANNER_PIPELINE_LIB_SIBLING_DIR:=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../../ticket-auto-pipeline/lib}"
+
+# Find one file of ticket-auto-pipeline's lib/ (planner-ui-foundation-and-
+# design-map). Three steps, the same order as _planner_refinement_resolve:
+# the installed plugin cache, ~/.claude/skills/lib, the sibling checkout.
+# Usage: planner_pipeline_lib_path <file>
+#   e.g. planner_pipeline_lib_path design-ref.sh
+# Output: the file's path on stdout. Returns 1 with no output when no copy
+# exists, so write `p=$(planner_pipeline_lib_path x.sh) || p=""` under set -e.
+# The caller sources the file itself. planned-ticket-body-check.sh sets the
+# global SCRIPT_DIR when sourced: save and restore it around that source.
+planner_pipeline_lib_path() {
+  local name="${1#/}" found
+  [ -n "$name" ] || return 1
+
+  found=$(planner_cache_find ticket-auto-pipeline "lib/${name}")
+  if [ -n "$found" ] && [ -f "$found" ]; then
+    echo "$found"
+    return 0
+  fi
+
+  found="${HOME}/.claude/skills/lib/${name}"
+  if [ -f "$found" ]; then
+    echo "$found"
+    return 0
+  fi
+
+  found="${_PLANNER_PIPELINE_LIB_SIBLING_DIR}/${name}"
+  if [ -f "$found" ]; then
+    echo "$found"
+    return 0
+  fi
+  return 1
+}

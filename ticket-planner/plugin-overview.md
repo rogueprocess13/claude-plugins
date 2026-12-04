@@ -44,6 +44,8 @@ Maintainer-facing overview of the ticket-planner plugin. Read this before adding
 | Review panel | `lib/planner-panel.sh` | Persona reviewers before Review (`PLANNER_PERSONA_PANEL=true`): seat decision (`panel/seats.txt`), one prompt and result per seat and proposal version, parse, not-run recording, the combined goldfish + panel spawn list, the Consensus panel section, the `panel.<ID>` stop rows and the reopen of Consensus on an upheld objection |
 | Panel agent | `agents/panel-review-agent.md` | `tools: Read, Grep, Glob, Write`; reads only `panel/input/` and the listed repositories; writes `panel/review-<seat>.md` |
 | Panel Crosscheck family | `lib/planner-crosscheck-panel.sh` | `PANEL_UNADDRESSED` (warn only) and `PANEL_STOP_SKIPPED` (blocking: Consensus settled a security or product-owner blocker on its own) |
+| UI foundation Crosscheck family | `lib/planner-crosscheck-ui-foundation.sh` | `UI_FOUNDATION_MISSING`, `UI_FOUNDATION_DUPLICATE`, `UI_FOUNDATION_NOT_BLOCKING` (all warn only): with two or more UI specs and no created ticket, the plan has one `ui-foundation` spec that every UI spec is directly blocked by, or one `ui-foundation:existing` statement. The Completed phase lists these warns in `COMPLETED.md` |
+| Design map | `lib/planner-design-map.sh` | Bash-written table of screen, design files, spec and ticket per UI spec. A marked block in `specs/INDEX.md` (written at Crosscheck, refreshed with ticket ids at Completed) and the `## Design map` section of `COMPLETED.md`. A design file two specs name is marked; no design reference shows as `missing` |
 
 ### Linear integration
 

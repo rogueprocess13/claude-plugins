@@ -438,6 +438,8 @@ test-planner:
 	bash ticket-planner/lib/tests/test-planner-crosscheck-fixtures.sh
 	bash ticket-planner/lib/tests/test-planner-crosscheck-ac-coverage.sh
 	bash ticket-planner/lib/tests/test-planner-crosscheck-codespan.sh
+	bash ticket-planner/lib/tests/test-planner-crosscheck-ui-foundation.sh
+	bash ticket-planner/lib/tests/test-planner-design-map.sh
 	bash ticket-planner/lib/tests/test-planner-crosscheck-units.sh
 	bash ticket-planner/lib/tests/test-planner-crosscheck-params.sh
 	bash ticket-planner/lib/tests/test-planner-spec-ownership.sh

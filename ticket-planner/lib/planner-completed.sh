@@ -9,6 +9,14 @@
 # never from a status line's message (seam-bash-derives slice 2): the
 # META|ticketgen Created/done lines are free text for people.
 #
+# Warnings also lists the UI_FOUNDATION_* warn lines of the latest Crosscheck
+# run (planner-ui-foundation-and-design-map): a Crosscheck warn otherwise
+# reaches only the state log.
+#
+# `## Design map` (after Tickets Created, left out with no UI spec) holds the
+# rows of planner-design-map.sh; the same call refreshes the block of
+# specs/INDEX.md with the ticket ids.
+#
 # Sourceable (planner_completed_render) or runnable:
 #   planner-completed.sh <INIT>
 # Exit 0: file written (tmp + mv); prints COMPLETED_EPIC= and COMPLETED_TICKETS=.
@@ -67,6 +75,21 @@ _planner_completed_unevaluated() {
   )
 }
 
+# _planner_completed_design_map <INIT> <specs_dir> — refreshes the design-map
+# block of specs/INDEX.md (now with ticket ids) and prints the same rows, or
+# nothing when there is no UI spec or the map cannot be built
+# (planner-ui-foundation-and-design-map D9). Subshell: its sourcing stays out
+# of the caller.
+_planner_completed_design_map() {
+  (
+    declare -f planner_design_map_update >/dev/null 2>&1 ||
+      source "${_PLANNER_COMPLETED_DIR}/planner-design-map.sh" 2>/dev/null || exit 0
+    planner_design_map_update "$1" "$2" >/dev/null 2>&1
+    planner_design_map_rows "$1" "$2" 2>/dev/null
+    exit 0
+  )
+}
+
 planner_completed_render() {
   local init="$1" log dir epic
   log=$(planner_state_log "$init" 2>/dev/null) || return 1
@@ -117,12 +140,18 @@ planner_completed_render() {
   [ "$dval" = "true" ] ||
     dwarn="WARNING: FLEET_AUTO_DISPATCH is not true — initiative will NOT be auto-dispatched. Set FLEET_AUTO_DISPATCH=true or manually dispatch tickets."
 
+  local dmap
+  dmap=$(_planner_completed_design_map "$init" "${dir}/artifacts/specs") || dmap=""
+
   local tmp="${dir}/artifacts/COMPLETED.md.tmp.$$"
   mkdir -p "${dir}/artifacts"
   {
     printf '# Completion summary — %s\n\n## Initiative\n- **ID:** %s\n- **Idea:** %s\n\n' "$init" "$init" "$idea"
     printf '## Tickets Created\n%s tickets\n' "$total"
     [ -z "$tickets" ] || sed 's/^/- /' <<<"$tickets"
+    # Design map: screen, design files, spec and ticket of every UI spec.
+    # Left out when there is none.
+    [ -z "$dmap" ] || printf '\n## Design map\n%s\n' "$dmap"
     printf '\n## Epic\n- **Linear ID:** %s\n\n## Execution Status\n' "$epic"
     printf -- '- **FLEET_AUTO_DISPATCH:** %s (source: %s)\n' "$dval" "$dsrc"
     [ -z "$dwarn" ] || printf -- '- %s\n' "$dwarn"
@@ -148,8 +177,20 @@ planner_completed_render() {
       unknown) printf -- '- Unevaluated tickets: unknown — the ticket manifests could not be read; not a clean run\n' ;;
       *) printf -- '- Not evaluated by the semantic evaluator (harness error, stay not ready until a resume re-judges them): %s — %s; not a clean run\n' "${unev%%$'\t'*}" "${unev#*$'\t'}" ;;
       esac
-      awk -F'|' '$2 == "META" {
+      # UI foundation warns (planner-ui-foundation-and-design-map D8): only
+      # those of the latest Crosscheck run, the lines after the last
+      # `Crosscheck|check|start` marker, so a warn a later run no longer
+      # reports is not shown. Every other warn code stays in the log only.
+      local xstart
+      xstart=$(awk -F'|' '$2 == "Crosscheck" && $3 == "check" && $4 == "start" { n = NR } END { print n + 0 }' "$log")
+      awk -F'|' -v xstart="$xstart" '$2 == "META" {
         m = $5; for (i = 6; i <= NF; i++) m = m "|" $i
+        if ($3 == "crosscheck" && $4 == "warn") {
+          if (xstart > 0 && NR > xstart && m ~ /^info UI_FOUNDATION_[A-Z_]+ /) {
+            sub(/^info /, "", m); print "- Crosscheck warning (did not block): " m
+          }
+          next
+        }
         if ($3 == "crosscheck" && $4 == "accepted") print "- Crosscheck accepted by operator: " m
         else if ($3 == "refinement-testdata" && $4 == "warn") print "- Refinement test-data advisory (did not block): " m
         else if ($3 == "ticketgen" && $4 == "warn") print "- TicketGen: " m }' "$log"

@@ -29,6 +29,14 @@
 #   - planner-crosscheck-goldfish.sh   (planner-goldfish-review — goldfish
 #                                        blocker/major findings dispositioned
 #                                        in consensus.md; warn only)
+#   - planner-crosscheck-ui-foundation.sh (planner-ui-foundation-and-design-map
+#                                        — two or more UI specs and no single
+#                                        foundation answer, or a UI spec not
+#                                        directly blocked by it; warn only)
+#
+# Not a check, but run here: planner-design-map.sh writes the design-map block
+# of specs/INDEX.md right after test-data synthesis (no finding, no
+# `Crosscheck|<step>` line, totals unchanged).
 #
 # Before every family, the test-data synthesis sub-step
 # (planner-testdata-synth.sh, planner-test-data-derivation) writes the TD
@@ -123,6 +131,10 @@ _planner_crosscheck_source_if_missing "planner_crosscheck_ac_precondition" \
   "${_PLANNER_CROSSCHECK_LIB_DIR}/planner-crosscheck-ac-precondition.sh"
 _planner_crosscheck_source_if_missing "planner_crosscheck_goldfish" \
   "${_PLANNER_CROSSCHECK_LIB_DIR}/planner-crosscheck-goldfish.sh"
+_planner_crosscheck_source_if_missing "planner_crosscheck_ui_foundation" \
+  "${_PLANNER_CROSSCHECK_LIB_DIR}/planner-crosscheck-ui-foundation.sh"
+_planner_crosscheck_source_if_missing "planner_design_map_update" \
+  "${_PLANNER_CROSSCHECK_LIB_DIR}/planner-design-map.sh"
 _planner_crosscheck_source_if_missing "planner_crosscheck_panel" \
   "${_PLANNER_CROSSCHECK_LIB_DIR}/planner-crosscheck-panel.sh"
 _planner_crosscheck_source_if_missing "planner_testdata_synthesize" \
@@ -165,6 +177,9 @@ PLANNER_CROSSCHECK_WARN_CODES="DISCOVERY_GAP_UNRESOLVED CONTRACT_UNDEFINED TEST_
 # Ticket-body family (GitHub #773): the pattern-matched codes never block; its
 # two exact structural codes (VERIFY_MODE_INVALID, EDGE_CASES_MISSING) do.
 PLANNER_CROSSCHECK_WARN_CODES+=" SCOPE_TC_MISMATCH AC_COUNT_HIGH AC_UNTAGGED AC_POST_MERGE_STATE SECURITY_DECISIONS_MISSING"
+# UI foundation family (planner-ui-foundation-and-design-map): all three codes
+# judge a planning rule the person may have a reason to break; never blocking.
+PLANNER_CROSSCHECK_WARN_CODES+=" UI_FOUNDATION_MISSING UI_FOUNDATION_DUPLICATE UI_FOUNDATION_NOT_BLOCKING"
 
 # Per-instance codes (planner-crosscheck-ownership D10). A listed code is
 # accepted one instance at a time and never code-wide: emit matches each
@@ -485,6 +500,16 @@ planner_crosscheck_run() {
   fi
   [ "$synth_err" = /dev/null ] || rm -f "$synth_err"
 
+  # Design map (planner-ui-foundation-and-design-map D9): after synthesis, so
+  # the block of specs/INDEX.md is written next to the test-data block. Not a
+  # check: it emits no finding, writes no `Crosscheck|<step>` line and never
+  # changes the totals. A subshell keeps the pipeline libraries it loads out
+  # of this shell.
+  if declare -f planner_design_map_update >/dev/null 2>&1; then
+    (planner_design_map_update "$initiative_id" \
+      "${REPOS_ROOT:-}/.ticket-auto/initiatives/${initiative_id}/artifacts/specs") >/dev/null 2>&1 || true
+  fi
+
   # Ownership edges (planner-crosscheck-ownership D6/D7): right after
   # synthesis and before every family, so the deps family's DEPENDENCY_CYCLE
   # check reads artifacts/ownership-edges.json with the rest of the graph.
@@ -614,6 +639,15 @@ planner_crosscheck_run() {
   # PANEL_UNADDRESSED warns; PANEL_STOP_SKIPPED blocks.
   if declare -f planner_crosscheck_panel >/dev/null 2>&1; then
     read -r b w a < <(_planner_crosscheck_run_family "$initiative_id" planner_crosscheck_panel "$initiative_id")
+    total_blocking=$((total_blocking + b))
+    total_warn=$((total_warn + w))
+    total_accepted=$((total_accepted + a))
+  fi
+
+  # UI foundation family (planner-ui-foundation-and-design-map): silent with
+  # fewer than two UI specs or once a ticket is created; warn only.
+  if declare -f planner_crosscheck_ui_foundation >/dev/null 2>&1; then
+    read -r b w a < <(_planner_crosscheck_run_family "$initiative_id" planner_crosscheck_ui_foundation "$initiative_id")
     total_blocking=$((total_blocking + b))
     total_warn=$((total_warn + w))
     total_accepted=$((total_accepted + a))
