@@ -1,6 +1,6 @@
 {
   "name": "grill-me",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "description": "Pre-work readiness gate — assesses business ideas and other inputs against profile-driven dimensions, scores them deterministically, and produces a tamper-evident sealed Validated Business Intent document. Any agent can invoke it before acting.",
   "author": {
     "name": "John Willard"

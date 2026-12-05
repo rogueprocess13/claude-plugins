@@ -11,6 +11,8 @@ Pre-work readiness gate. Any agent can invoke it before acting on an input — i
 ```
 grill-me/
   .claude-plugin/plugin.json      # Plugin manifest (name, version, hooks)
+  hooks/lib-sync.sh               # SessionStart hook — copies lib/*.sh into ~/.claude/skills/lib (see Known sharp edges)
+  hooks/sync-contract.sh          # Stamp and removal half of the sync; the same file in all four plugins
   hooks/grill-telemetry-stop.sh   # Stop hook — writes the grill_session telemetry record
   skills/grill-me/SKILL.md        # Single skill: /grill-me
   lib/                            # Shared bash libraries (8 files; grill.sh sources the rest)
@@ -68,6 +70,8 @@ The hash covers every byte from offset 0 up to and including the newline termina
 The `**Content-Hash:**` line must be the last non-empty line of the file. Trailing whitespace after it is ignored by verification.
 
 ## Known sharp edges
+
+- **Lib sync is a hook script with the shared contract** (installed-root-resolution, 0.8.0). `hooks/lib-sync.sh` replaces the inline `cp` in `plugin.json`. Installed-version guard: when `CLAUDE_PLUGIN_ROOT` is a marketplace cache copy that `installed_plugins.json` does not record for this plugin, it copies nothing and prints a `systemMessage`; `GRILL_LIB_SYNC_FORCE=1` syncs anyway. After the copy it writes the stamp `~/.claude/skills/lib/.sync-grill-me.json` and removes the files its own previous stamp listed and this version no longer ships, unless another plugin's stamp lists them (`hooks/sync-contract.sh`; never edit this copy alone, `scripts/tests/test-shared-copies.sh` holds the four equal; rules and the two safety limits are in ticket-auto-pipeline's `CLAUDE.md`, `lib-sync.sh` hook row). grill-me ships no freshness check of its own: the entry points of the other three plugins bring its scripts to the installed version (`lib-sync-check.sh`). Exit 0 on every path. **Upgrade note:** after upgrading to these versions (ticket-auto-pipeline 0.188.0, fleet-controller 0.74.0, ticket-planner 0.92.0, grill-me 0.8.0) start one new session and restart fleetd. Leftovers from before these versions are not removed automatically. Guarded by `lib/tests/test-grill-lib-sync.sh`.
 
 - **Ported sanitizer:** `grill-input.sh` reimplements `planner_sanitize_input` from `ticket-planner/lib/planner-phase-prompts.sh` rather than sourcing it, because grill-me must install standalone. The two copies can drift. The consequence of drift is low — sanitization is defense-in-depth, not a correctness contract between the plugins. Recorded as design decision D6.
 - **Seal is tamper-evident, not tamper-proof:** An unkeyed SHA-256 hash can be recomputed by anyone. The threat model is accidental drift and casual hand-editing, not an adversarial operator who can simply re-run grill-me. `GRILL_SEAL_KEY` HMAC is noted as a future option and deliberately not built. Call it tamper-evident, never "cryptographically sealed", while the hash is unkeyed. What the seal binds is bash's own score: since 0.7.0 the agent passes no seal value (seam-bash-derives slice 4).
