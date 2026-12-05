@@ -1629,6 +1629,8 @@ _fleet_ecs_may_actuate() {
 # baseline scan: every epic that is already complete gets the state
 # `baseline` and is never swept. The marker is written when that scan has
 # seen every epic, so a scan that dies half way is a baseline scan again.
+# Before the marker, the end of that scan also gives `baseline` to complete
+# epics the scan does not list (dispatch is not true), whatever their flag.
 _fleet_epic_cleanup_sweep_scan_begin() {
   _FLEET_ECS_BASELINE_SCAN=0
   _fleet_ecs_may_actuate || return 0
@@ -1640,6 +1642,34 @@ _fleet_epic_cleanup_sweep_scan_begin() {
   return 0
 }
 
+# _fleet_ecs_baseline_all <state_dir>
+# The baseline scan covers every local epic, not only the ones the scan
+# lists (dispatch=true): an epic that is complete today and gets
+# dispatch=true later must not be swept either. Each epic is handled under
+# its own lock; one with a state file is left alone.
+_fleet_ecs_baseline_all() {
+  local _ba_dir="$1" _ba_manifest="" _ba_epic="" _ba_file=""
+  [ -n "${REPOS_ROOT:-}" ] && [ -d "$REPOS_ROOT/.ticket-auto/initiatives" ] || return 0
+  declare -f epic_branch_children_done >/dev/null 2>&1 || return 0
+  command -v flock >/dev/null 2>&1 || return 0
+  command -v jq >/dev/null 2>&1 || return 0
+  while IFS= read -r _ba_manifest; do
+    [ -n "$_ba_manifest" ] || continue
+    _ba_epic=$(basename "$(dirname "$(dirname "$_ba_manifest")")")
+    case "$_ba_epic" in '' | _* | *[!A-Za-z0-9_-]*) continue ;; esac
+    _ba_file=$(_fleet_ecs_state_file "$_ba_epic" "$_ba_dir")
+    (
+      flock -n 9 || exit 0
+      [ ! -e "$_ba_file" ] || exit 0
+      if epic_branch_children_done "$_ba_epic" >/dev/null 2>&1; then
+        _fleet_ecs_state_write "$_ba_file" baseline || true
+      fi
+    ) 9>"$_ba_dir/${_ba_epic}-cleanup-sweep.lock" >/dev/null 2>&1 || true
+  done < <(find "$REPOS_ROOT/.ticket-auto/initiatives" -mindepth 3 -maxdepth 3 \
+    -path '*/epic/manifest.json' 2>/dev/null)
+  return 0
+}
+
 _fleet_epic_cleanup_sweep_scan_end() {
   if [ "${_FLEET_ECS_BASELINE_SCAN:-0}" != "1" ]; then
     return 0
@@ -1648,6 +1678,7 @@ _fleet_epic_cleanup_sweep_scan_end() {
   local _se_dir=""
   _se_dir=$(_fleet_state_dir "${1:-}" 2>/dev/null) || _se_dir=""
   [ -n "$_se_dir" ] || return 0
+  _fleet_ecs_baseline_all "$_se_dir"
   (
     set -o noclobber
     date -u +%Y-%m-%dT%H:%M:%SZ >"$_se_dir/cleanup-sweep-enabled-at"

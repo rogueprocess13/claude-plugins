@@ -1100,6 +1100,32 @@ test_sweep_first_enable_writes_baseline() {
     [ "$(_sweep_state "$ws" TST-900)" = "baseline" ]
 }
 
+test_sweep_first_enable_baselines_epics_that_do_not_dispatch() {
+  local ws
+  ws=$(_sweep_ws)
+  rm -f "$ws/cleanup-sweep-enabled-at"
+  # TST-800: complete, dispatch is not true. TST-700: not complete, dispatch
+  # is not true.
+  REPOS_ROOT="$ws/repos" write_epic_manifest "TST-800" "epic/tst-800" "per-ticket" "manual" '["TST-801"]' >/dev/null
+  _seed_child_done "$ws" "TST-801"
+  REPOS_ROOT="$ws/repos" write_epic_manifest "TST-700" "epic/tst-700" "per-ticket" "manual" '["TST-701"]' >/dev/null
+  _seed_child_in_progress "$ws" "TST-701"
+  _run_sweep_scan "$ws" >/dev/null
+  [ -s "$ws/cleanup-sweep-enabled-at" ] || return 1
+  [ "$(_sweep_state "$ws" TST-900)" = "baseline" ] || return 1
+  [ "$(_sweep_state "$ws" TST-800)" = "baseline" ] || return 1
+  [ ! -e "$ws/TST-700-cleanup-sweep.json" ] || return 1
+  # Dispatch turned on later: the old complete epic is never swept, and the
+  # one that completes after the first enable is.
+  REPOS_ROOT="$ws/repos" stamp_epic_dispatch "TST-800" >/dev/null
+  REPOS_ROOT="$ws/repos" stamp_epic_dispatch "TST-700" >/dev/null
+  _seed_child_done "$ws" "TST-701"
+  _run_sweep_scan "$ws" >/dev/null
+  _run_sweep_scan "$ws" >/dev/null
+  [ "$(cat "$ws/sweep-calls.log")" = "TST-700 create=$ws/stub-create.sh" ] &&
+    [ "$(_sweep_state "$ws" TST-800)" = "baseline" ]
+}
+
 test_sweep_runs_for_epic_completed_after_enable() {
   local ws
   ws=$(_sweep_ws "")
@@ -1443,6 +1469,7 @@ _run "sweep: flag off does nothing" test_sweep_flag_off_does_nothing
 _run "sweep: no fleetd marker, nothing written" test_sweep_without_fleetd_marker_does_nothing
 _run "sweep: environment missing, one stderr line, no state" test_sweep_env_missing_one_stderr_line_no_state
 _run "sweep: first enable writes baseline, no ticket later" test_sweep_first_enable_writes_baseline
+_run "sweep: first enable covers complete epics that do not dispatch" test_sweep_first_enable_baselines_epics_that_do_not_dispatch
 _run "sweep: runs for an epic complete after enable" test_sweep_runs_for_epic_completed_after_enable
 _run "sweep: second scan does not call again" test_sweep_second_scan_does_not_call_again
 _run "sweep: no notes is final" test_sweep_no_notes_is_final
