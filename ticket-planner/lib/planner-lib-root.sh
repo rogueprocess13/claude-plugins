@@ -16,9 +16,10 @@
 # planner-intent-gate.sh and _resolve_branch_directive_checker in
 # branch-directive-gen.sh):
 #
-#   1. Plugin cache, versioned — ~/.claude/plugins/cache/*/ticket-planner/*/lib/
-#      installed_plugins.json installPath first, else the newest cached
-#      version by numeric version order (planner_cache_find, issue #454).
+#   1. The folder the one resolver names (planner_cache_find over
+#      lib/plugin-root.sh): this checkout, the recorded development root, else
+#      the install installed_plugins.json records. Never a cached folder the
+#      record does not list.
 #   2. Skills lib — ~/.claude/skills, whose lib/ is populated on every session
 #      by this plugin's SessionStart hook (see .claude-plugin/plugin.json).
 #   3. Relative to this file — ../ from lib/, i.e. the repo checkout.
@@ -49,7 +50,7 @@ planner_resolve_lib_root() {
     return 0
   fi
 
-  # Level 1: Plugin cache (versioned — .../{marketplace}/ticket-planner/{version}/lib/)
+  # Level 1: the one resolver (checkout, development root, recorded install)
   candidate=$(planner_cache_find ticket-planner "lib/${_PLANNER_LIB_MARKER}")
   if [ -n "$candidate" ] && [ -f "$candidate" ]; then
     # .../{version}/lib/planner-state.sh → .../{version}

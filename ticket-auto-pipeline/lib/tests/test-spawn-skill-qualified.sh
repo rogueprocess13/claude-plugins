@@ -123,6 +123,12 @@ test_spawn_agent_pre_prompt_is_qualified() {
 # qualified name. spawn_agent_pre must name the installed plugin's file.
 # _fake_home <dir> [installed=1] — a HOME holding a stale personal copy and,
 # optionally, an installed plugin version recorded in installed_plugins.json.
+# _plugin_json <folder> — the manifest plugin_root requires of a plugin folder.
+_plugin_json() {
+  mkdir -p "$1/.claude-plugin"
+  printf '{"name": "ticket-auto-pipeline"}\n' >"$1/.claude-plugin/plugin.json"
+}
+
 _fake_home() {
   local h="$1"
   mkdir -p "$h/.claude/skills/ticket-gate-reconcile"
@@ -131,6 +137,7 @@ _fake_home() {
   local inst="$h/.claude/plugins/cache/willard-pro-claude-plugins/ticket-auto-pipeline/9.9.9"
   mkdir -p "$inst/skills/ticket-gate-reconcile"
   echo "installed copy" >"$inst/skills/ticket-gate-reconcile/SKILL.md"
+  _plugin_json "$inst"
   cat >"$h/.claude/plugins/installed_plugins.json" <<EOF
 {"plugins": {"ticket-auto-pipeline@willard-pro-claude-plugins": [{"installPath": "$inst"}]}}
 EOF
@@ -141,6 +148,10 @@ _prompt_with_home() {
   touch "$log"
   (
     export HOME="$h" SPAWN_PLUGIN_ROOT_FILE="${SPAWN_PLUGIN_ROOT_FILE:-$h/no-plugin-root}"
+    # The helper is this checkout's, which plugin_root would resolve first
+    # (step 1). Name the synced lib's parent as its own folder instead, as
+    # when it runs from ~/.claude/skills/lib; not for the checkout test.
+    if [ -z "${SPAWN_TEST_CHECKOUT:-}" ]; then export PLUGIN_ROOT_SELF="$h/.claude/skills"; fi
     # shellcheck source=/dev/null
     source "$LIB_DIR/spawn-helper.sh" >/dev/null 2>&1
     unset HB_LOG_FILE
@@ -170,11 +181,60 @@ test_spawn_prompt_unpinned_when_not_installed() {
   grep -q '^AGENT_PROMPT=Run /ticket-auto-pipeline:ticket-gate-reconcile TEST-569 --from-auto\. Before starting' <<<"$out"
 }
 
+# installed-root-resolution: a checkout on a host that has an install pins the
+# checkout's own SKILL.md, and skill-ref.sh names the same folder.
+test_checkout_pins_its_own_skill_file() {
+  local h="$_TMPDIR/home-checkout" out ref PLUGIN_ROOT
+  PLUGIN_ROOT="$(cd "$LIB_DIR/.." && pwd)"
+  _fake_home "$h" 1
+  out=$(SPAWN_TEST_CHECKOUT=1 _prompt_with_home "$h")
+  grep -qF "the file $PLUGIN_ROOT/skills/ticket-gate-reconcile/SKILL.md: read that exact file" <<<"$out" || {
+    echo "  prompt does not pin the checkout's copy: $out" >&2
+    return 1
+  }
+  ref=$(HOME="$h" bash "$LIB_DIR/skill-ref.sh" ticket-gate-reconcile SKILL.md)
+  [ "$ref" = "$PLUGIN_ROOT/skills/ticket-gate-reconcile/SKILL.md" ]
+}
+
+# spawn_skill_file and skill-ref.sh agree when .plugin-root names an older
+# cached version: both give the recorded install.
+test_skill_file_and_skill_ref_agree() {
+  local h="$_TMPDIR/home-agree" cache old new got ref f
+  cache="$h/.claude/plugins/cache/willard-pro-claude-plugins/ticket-auto-pipeline"
+  old="$cache/0.140.0" new="$cache/0.142.0"
+  mkdir -p "$old/skills/ticket-gate-reconcile" "$new/skills/ticket-gate-reconcile" "$h/.claude/skills/lib"
+  echo old >"$old/skills/ticket-gate-reconcile/SKILL.md"
+  echo new >"$new/skills/ticket-gate-reconcile/SKILL.md"
+  _plugin_json "$old"
+  _plugin_json "$new"
+  printf '{"version": 2, "plugins": {"ticket-auto-pipeline@willard-pro-claude-plugins": [{"installPath": "%s", "version": "0.142.0"}]}}\n' \
+    "$new" >"$h/.claude/plugins/installed_plugins.json"
+  # The synced lib, as a session of the older version left it.
+  for f in "$LIB_DIR"/*.sh; do cp "$f" "$h/.claude/skills/lib/"; done
+  printf '%s\n' "$old" >"$h/.claude/skills/lib/.plugin-root"
+  got=$(
+    export HOME="$h"
+    # shellcheck source=/dev/null
+    source "$h/.claude/skills/lib/spawn-helper.sh" >/dev/null 2>&1
+    spawn_skill_file /ticket-auto-pipeline:ticket-gate-reconcile
+  )
+  ref=$(HOME="$h" bash "$h/.claude/skills/lib/skill-ref.sh" ticket-gate-reconcile SKILL.md)
+  if [ "$got" != "$new/skills/ticket-gate-reconcile/SKILL.md" ] || [ "$ref" != "$got" ]; then
+    echo "  spawn_skill_file: $got" >&2
+    echo "  skill-ref.sh:     $ref" >&2
+    return 1
+  fi
+}
+
 test_skill_file_ignores_foreign_skills() {
   local h="$_TMPDIR/home-foreign"
   _fake_home "$h" 1
   (
     export HOME="$h" SPAWN_PLUGIN_ROOT_FILE="${SPAWN_PLUGIN_ROOT_FILE:-$h/no-plugin-root}"
+    # The helper is this checkout's, which plugin_root would resolve first
+    # (step 1). Name the synced lib's parent as its own folder instead, as
+    # when it runs from ~/.claude/skills/lib; not for the checkout test.
+    if [ -z "${SPAWN_TEST_CHECKOUT:-}" ]; then export PLUGIN_ROOT_SELF="$h/.claude/skills"; fi
     # shellcheck source=/dev/null
     source "$LIB_DIR/spawn-helper.sh" >/dev/null 2>&1
     declare -f spawn_skill_file >/dev/null &&
@@ -185,17 +245,19 @@ test_skill_file_ignores_foreign_skills() {
   )
 }
 
-# The plugin root the SessionStart sync recorded wins over tap_cache_find, so
-# the pinned SKILL.md and the synced libs come from one plugin version.
+# A development root the SessionStart sync recorded (outside the plugin cache)
+# wins over the install record, so the pinned SKILL.md and the synced libs
+# come from one plugin version.
 test_plugin_root_pin_beats_cache() {
   local h="$_TMPDIR/home-root" root="$_TMPDIR/dev-plugin" out
   _fake_home "$h" 1
   mkdir -p "$root/skills/ticket-gate-reconcile"
   echo "dev copy" >"$root/skills/ticket-gate-reconcile/SKILL.md"
+  _plugin_json "$root"
   printf '%s\n' "$root" >"$_TMPDIR/plugin-root"
   out=$(SPAWN_PLUGIN_ROOT_FILE="$_TMPDIR/plugin-root" _prompt_with_home "$h")
   grep -qF "the file $root/skills/ticket-gate-reconcile/SKILL.md: read that exact file" <<<"$out" || return 1
-  # A recorded root without the skill falls back to the cache.
+  # A recorded root that is gone falls back to the install record.
   printf '%s\n' "$_TMPDIR/nowhere" >"$_TMPDIR/plugin-root"
   out=$(SPAWN_PLUGIN_ROOT_FILE="$_TMPDIR/plugin-root" _prompt_with_home "$h")
   grep -qF "ticket-auto-pipeline/9.9.9/skills/ticket-gate-reconcile/SKILL.md: read" <<<"$out"
@@ -212,6 +274,8 @@ test_stale_cached_plugin_root_loses_to_installed() {
   mkdir -p "$old/skills/ticket-gate-reconcile" "$new/skills/ticket-gate-reconcile"
   echo old >"$old/skills/ticket-gate-reconcile/SKILL.md"
   echo new >"$new/skills/ticket-gate-reconcile/SKILL.md"
+  _plugin_json "$old"
+  _plugin_json "$new"
   cat >"$h/.claude/plugins/installed_plugins.json" <<EOF
 {"plugins": {"ticket-auto-pipeline@willard-pro-claude-plugins": [{"installPath": "$new"}]}}
 EOF
@@ -347,6 +411,8 @@ for fn in \
   test_spawn_agent_pre_prompt_is_qualified \
   test_spawn_prompt_pins_installed_skill_file \
   test_spawn_prompt_unpinned_when_not_installed \
+  test_checkout_pins_its_own_skill_file \
+  test_skill_file_and_skill_ref_agree \
   test_skill_file_ignores_foreign_skills \
   test_plugin_root_pin_beats_cache \
   test_stale_cached_plugin_root_loses_to_installed \

@@ -38,7 +38,17 @@ for v in 0.9.4 0.62.7; do
   mkdir -p "${CACHE}/ticket-auto-pipeline/${v}/lib"
   printf '#!/usr/bin/env bash\necho %s >"%s"\n' "$v" "$MARK" \
     >"${CACHE}/ticket-auto-pipeline/${v}/lib/pipeline-postmortem.sh"
+  # A recorded folder counts only when it holds .claude-plugin/plugin.json.
+  mkdir -p "${CACHE}/ticket-auto-pipeline/${v}/.claude-plugin"
+  printf '{"name": "ticket-auto-pipeline", "version": "%s"}\n' "$v" \
+    >"${CACHE}/ticket-auto-pipeline/${v}/.claude-plugin/plugin.json"
 done
+
+# The scripts under test are this checkout's, and plugin_root (lib/plugin-root.sh)
+# would resolve the checkout's own sibling plugin first. Name a folder that is
+# no plugin as its own, as when the lib runs from ~/.claude/skills/lib; the
+# last case checks the checkout.
+NEUTRAL="${TMP}/no-plugin"
 
 write_installed() {
   cat >"$INSTALLED" <<JSON
@@ -48,7 +58,7 @@ JSON
 }
 
 find_with() {
-  HOME="$FX_HOME" bash -c 'set -eo pipefail; source "$1"; fleet_cache_find "$2" "$3"; echo "rc=$?"' \
+  HOME="$FX_HOME" PLUGIN_ROOT_SELF="$NEUTRAL" bash -c 'set -eo pipefail; source "$1"; fleet_cache_find "$2" "$3"; echo "rc=$?"' \
     _ "${LIB_DIR}/fleet-plugin-cache.sh" "$1" "$2"
 }
 
@@ -56,7 +66,7 @@ find_with() {
 # version of pipeline-postmortem.sh it executed.
 postmortem_ran() {
   rm -f "$MARK"
-  HOME="$FX_HOME" FLEET_POSTMORTEM_ON_KILL=true bash -c \
+  HOME="$FX_HOME" PLUGIN_ROOT_SELF="$NEUTRAL" FLEET_POSTMORTEM_ON_KILL=true bash -c \
     'source "$1"; _fleet_postmortem T-1 /dev/null /dev/null >/dev/null 2>&1' \
     _ "${LIB_DIR}/fleet-intervene.sh"
   cat "$MARK" 2>/dev/null || echo "none"
@@ -65,7 +75,12 @@ postmortem_ran() {
 echo "=== fleet plugin-cache lookup tests (#468) ==="
 
 rm -f "$INSTALLED"
-expect "cache scan picks 0.62.7 over 0.9.4" \
+expect "no install record finds nothing (no cache scan)" \
+  "rc=0" "$(find_with ticket-auto-pipeline lib/pipeline-postmortem.sh)"
+expect "_fleet_postmortem runs nothing without a record" "none" "$(postmortem_ran)"
+
+write_installed 0.62.7
+expect "the recorded install is found (0.62.7)" \
   "${CACHE}/ticket-auto-pipeline/0.62.7/lib/pipeline-postmortem.sh"$'\n'"rc=0" \
   "$(find_with ticket-auto-pipeline lib/pipeline-postmortem.sh)"
 expect "_fleet_postmortem runs 0.62.7, not 0.9.4" "0.62.7" "$(postmortem_ran)"
@@ -77,9 +92,14 @@ expect "installPath wins over a newer cache dir" \
 expect "_fleet_postmortem follows installPath" "0.9.4" "$(postmortem_ran)"
 
 write_installed 9.9.9
-expect "stale installPath falls back to the numeric scan" \
-  "${CACHE}/ticket-auto-pipeline/0.62.7/lib/pipeline-postmortem.sh"$'\n'"rc=0" \
-  "$(find_with ticket-auto-pipeline lib/pipeline-postmortem.sh)"
+expect "a record naming a folder that is gone finds nothing" \
+  "rc=0" "$(find_with ticket-auto-pipeline lib/pipeline-postmortem.sh)"
+
+write_installed 0.9.4
+got=$(HOME="$FX_HOME" bash -c 'source "$1"; fleet_cache_find ticket-auto-pipeline lib/pipeline-postmortem.sh' \
+  _ "${LIB_DIR}/fleet-plugin-cache.sh")
+expect "a checkout on a host with an install finds the checkout's sibling" \
+  "$(cd "${LIB_DIR}/../.." && pwd)/ticket-auto-pipeline/lib/pipeline-postmortem.sh" "$got"
 
 expect "no copy anywhere prints nothing and returns 0 under set -e" \
   "rc=0" "$(find_with ticket-auto-pipeline lib/does-not-exist.sh)"

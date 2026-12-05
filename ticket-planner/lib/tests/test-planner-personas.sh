@@ -28,6 +28,11 @@ WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 export HOME="${WORK}/home"
 mkdir -p "$HOME"
+# The lib under test is this checkout's, and plugin_root (lib/plugin-root.sh)
+# would resolve the checkout's sibling pipeline in lookup 3. Name a folder
+# that is no plugin as its own, as when the lib runs from the synced
+# ~/.claude/skills/lib; lookup 2 still covers the checkout.
+export PLUGIN_ROOT_SELF="${WORK}/no-plugin"
 export REPOS_ROOT="${WORK}/repos"
 mkdir -p "$REPOS_ROOT"
 unset PLANNER_PHASE_PERSONAS PLANNER_PERSONA_PANEL TICKET_AUTO_PLUGIN_ROOT PLANNER_PERSONA_OWN_ROOT
@@ -121,8 +126,14 @@ fi
 name="lookup 3: the installed plugin path"
 if need "$name" planner_persona_root; then
   inst="${HOME}/.claude/plugins/cache/mkt/ticket-auto-pipeline/1.2.3"
-  mkdir -p "${inst}/personas/base"
+  mkdir -p "${inst}/personas/base" "${inst}/.claude-plugin"
   : >"${inst}/personas/base/product-owner.md"
+  printf '{"name": "ticket-auto-pipeline"}\n' >"${inst}/.claude-plugin/plugin.json"
+  PLANNER_PERSONA_OWN_ROOT="$ALONE" planner_persona_root >/dev/null &&
+    fail "$name: a cached folder with no install record is not used" "0" ||
+    pass "$name: a cached folder with no install record is not used"
+  printf '{"version": 2, "plugins": {"ticket-auto-pipeline@mkt": [{"installPath": "%s", "version": "1.2.3"}]}}\n' \
+    "$inst" >"${HOME}/.claude/plugins/installed_plugins.json"
   got=$(PLANNER_PERSONA_OWN_ROOT="$ALONE" planner_persona_root)
   check "$name" "$got" "$inst"
   rm -rf "${HOME}/.claude"

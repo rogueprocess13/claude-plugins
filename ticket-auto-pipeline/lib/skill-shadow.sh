@@ -98,8 +98,11 @@ skill_shadow_move() {
 _skill_shadow_default_root() {
   if [ -d "$_SS_DIR/../skills" ]; then
     (cd "$_SS_DIR/.." && pwd)
-  elif [ -f "$HOME/.claude/skills/lib/.plugin-root" ]; then
-    head -1 "$HOME/.claude/skills/lib/.plugin-root"
+  elif [ -f "$_SS_DIR/plugin-root.sh" ]; then
+    # The one resolver: a development root, else the recorded install.
+    # shellcheck source=plugin-root.sh
+    source "$_SS_DIR/plugin-root.sh"
+    plugin_root ticket-auto-pipeline || true
   fi
 }
 

@@ -14,7 +14,8 @@
 # This file ships byte for byte in ticket-auto-pipeline, fleet-controller and
 # ticket-planner (scripts/tests/test-shared-copies.sh fails when a copy
 # differs), so whichever plugin synced last leaves the same file in
-# ~/.claude/skills/lib. It sources nothing.
+# ~/.claude/skills/lib. It sources one file, the plugin-root.sh beside it (the
+# one reader of the install record; the same three plugins ship it).
 #
 # Rules, per plugin
 #   install record  ~/.claude/plugins/installed_plugins.json, the entry with the
@@ -49,6 +50,7 @@
 #
 # Entry points (bash) source this file and call lib_sync_entry; see below.
 
+_LSC_SELF_FILE="${BASH_SOURCE[0]:-$0}"
 _LSC_PLUGINS="ticket-auto-pipeline fleet-controller ticket-planner grill-me"
 
 # The sync hook of each plugin, relative to its folder.
@@ -79,29 +81,17 @@ _lsc_in_cache() {
 # readable record (no file, no jq, or not parseable after three reads).
 _lsc_read_records() {
   _LSC_RECORDS=""
-  local f="$HOME/.claude/plugins/installed_plugins.json" try out
-  [ -f "$f" ] || return 1
-  command -v jq >/dev/null 2>&1 || return 1
-  for try in 1 2 3; do
-    if out=$(jq -r '
-        (.plugins // {}) | to_entries
-        | map(select(.value | type == "array")
-              | {p: (.key | split("@")[0]),
-                 e: (.value | map(select(type == "object" and (.installPath | type) == "string")))})
-        | group_by(.p)[]
-        | {p: .[0].p, e: (map(.e) | add | sort_by(.lastUpdated // "" | tostring) | last)}
-        | select(.e != null)
-        | (.e.installPath | sub("/+$"; "")) as $path
-        | (.e.version // "" | tostring) as $v
-        | [.p, (if $v == "" then ($path | split("/") | last) else $v end), $path]
-        | join("\u001f")
-      ' "$f" 2>/dev/null); then
-      _LSC_RECORDS="$out"
-      return 0
-    fi
-    if [ "$try" != 3 ]; then sleep 0.15 2>/dev/null || true; fi
-  done
-  return 1
+  if ! declare -f plugin_root_records >/dev/null 2>&1; then
+    local pr="${_LSC_SELF_FILE%/*}/plugin-root.sh"
+    [ -f "$pr" ] || return 1
+    # shellcheck source=plugin-root.sh
+    source "$pr" 2>/dev/null || return 1
+  fi
+  _LSC_RECORDS=$(plugin_root_records 2>/dev/null) || {
+    _LSC_RECORDS=""
+    return 1
+  }
+  return 0
 }
 
 # State of one plugin against _LSC_RECORDS. Sets _LSC_S (ok|stale|unknown),

@@ -62,13 +62,36 @@ echo "--- Test 3: versioned marketplace cache layout ---"
 cache="${TMPDIR}/home1/.claude/plugins/cache/willard-pro-claude-plugins/ticket-planner"
 mkdir -p "${cache}/0.4.0/lib" "${cache}/0.5.0/lib"
 touch "${cache}/0.4.0/lib/planner-state.sh" "${cache}/0.5.0/lib/planner-state.sh"
+# A recorded folder counts only when it holds .claude-plugin/plugin.json.
+_plugin_json() { # <folder> <plugin>
+  mkdir -p "$1/.claude-plugin"
+  printf '{"name": "%s"}\n' "$2" >"$1/.claude-plugin/plugin.json"
+}
+_plugin_json "${cache}/0.4.0" ticket-planner
+_plugin_json "${cache}/0.5.0" ticket-planner
+printf '{"version": 2, "plugins": {"ticket-planner@willard-pro-claude-plugins": [{"installPath": "%s", "version": "0.4.0"}]}}\n' \
+  "${cache}/0.4.0" >"${TMPDIR}/home1/.claude/plugins/installed_plugins.json"
 
-got=$(env -u CLAUDE_PLUGIN_ROOT HOME="${TMPDIR}/home1" bash -c \
+# planner-lib-root.sh is this checkout's, and plugin_root (lib/plugin-root.sh)
+# resolves the checkout first. NEUTRAL names a folder that is no plugin as its
+# own, as when the lib runs from the synced ~/.claude/skills/lib.
+NEUTRAL="${TMPDIR}/no-plugin"
+PLUGIN_ROOT_REAL="$(cd "$PLUGIN_ROOT" && pwd)"
+
+got=$(env -u CLAUDE_PLUGIN_ROOT HOME="${TMPDIR}/home1" PLUGIN_ROOT_SELF="$NEUTRAL" bash -c \
   "source '${LIB_DIR}/planner-lib-root.sh'; planner_resolve_lib_root")
-if [ "$got" = "${cache}/0.5.0" ]; then
-  pass "resolves the newest version under {marketplace}/{plugin}/{version}/"
+if [ "$got" = "${cache}/0.4.0" ]; then
+  pass "resolves the recorded install under {marketplace}/{plugin}/{version}/, not the newest folder"
 else
-  fail "resolves newest cached version" "got '$got'"
+  fail "resolves the recorded install" "got '$got'"
+fi
+
+got=$(env -u CLAUDE_PLUGIN_ROOT -u PLUGIN_ROOT_SELF HOME="${TMPDIR}/home1" bash -c \
+  "source '${LIB_DIR}/planner-lib-root.sh'; planner_resolve_lib_root")
+if [ "$got" = "$PLUGIN_ROOT_REAL" ]; then
+  pass "a checkout on a host with an install resolves the checkout"
+else
+  fail "a checkout on a host with an install resolves the checkout" "got '$got'"
 fi
 
 # ── Test 4: the ~/.claude/skills/lib copy resolves ───────────────────────────────
@@ -78,7 +101,7 @@ echo "--- Test 4: SessionStart hook skills/lib copy ---"
 mkdir -p "${TMPDIR}/home2/.claude/skills/lib" "${TMPDIR}/home2/.claude/plugins/cache"
 touch "${TMPDIR}/home2/.claude/skills/lib/planner-state.sh"
 
-got=$(env -u CLAUDE_PLUGIN_ROOT HOME="${TMPDIR}/home2" bash -c \
+got=$(env -u CLAUDE_PLUGIN_ROOT HOME="${TMPDIR}/home2" PLUGIN_ROOT_SELF="$NEUTRAL" bash -c \
   "source '${LIB_DIR}/planner-lib-root.sh'; planner_resolve_lib_root")
 if [ "$got" = "${TMPDIR}/home2/.claude/skills" ]; then
   pass "falls back to ~/.claude/skills (its lib/ is populated by the SessionStart hook)"
@@ -326,28 +349,35 @@ for v in 0.9.0 0.14.0 0.15.0 0.15.1; do
   mkdir -p "${c12}/ticket-planner/${v}/lib"
   touch "${c12}/ticket-planner/${v}/lib/planner-state.sh"
   cp "${LIB_DIR}/planner-lib-root.sh" "${c12}/ticket-planner/${v}/lib/planner-lib-root.sh"
+  _plugin_json "${c12}/ticket-planner/${v}" ticket-planner
 done
 for v in 0.9.4 0.62.7; do
   mkdir -p "${c12}/ticket-auto-pipeline/${v}/lib"
   touch "${c12}/ticket-auto-pipeline/${v}/lib/branch-directive-check.sh"
+  _plugin_json "${c12}/ticket-auto-pipeline/${v}" ticket-auto-pipeline
 done
 
-# 12a: no installed_plugins.json — the version-aware cache scan picks 0.15.1.
-got=$(env -u CLAUDE_PLUGIN_ROOT HOME="$h12" bash -c \
+# 12a: no installed_plugins.json — no cached folder is picked (the cache scan
+# is gone); the last level, this file's own root, answers.
+got=$(env -u CLAUDE_PLUGIN_ROOT HOME="$h12" PLUGIN_ROOT_SELF="$NEUTRAL" bash -c \
   "source '${LIB_DIR}/planner-lib-root.sh'; planner_resolve_lib_root")
-if [ "$got" = "${c12}/ticket-planner/0.15.1" ]; then
-  pass "cache scan picks 0.15.1 over 0.9.0"
+if [ "$got" = "$PLUGIN_ROOT_REAL" ]; then
+  pass "no install record: no cached folder is picked"
 else
-  fail "cache scan picks 0.15.1 over 0.9.0" "got '$got'"
+  fail "no install record: no cached folder is picked" "got '$got'"
 fi
 
-# 12b: cross-plugin resolvers share the same lookup (0.62.7 over 0.9.4).
-got=$(env -u CLAUDE_PLUGIN_ROOT HOME="$h12" bash -c \
+# 12b: cross-plugin resolvers share the same lookup: the recorded install
+# (0.62.7), which a text sort would have put before 0.9.4.
+mkdir -p "${h12}/.claude/plugins"
+printf '{"version": 2, "plugins": {"ticket-auto-pipeline@willard-pro-claude-plugins": [{"installPath": "%s", "version": "0.62.7"}]}}\n' \
+  "${c12}/ticket-auto-pipeline/0.62.7" >"${h12}/.claude/plugins/installed_plugins.json"
+got=$(env -u CLAUDE_PLUGIN_ROOT HOME="$h12" PLUGIN_ROOT_SELF="$NEUTRAL" bash -c \
   "source '${LIB_DIR}/branch-directive-gen.sh'; _resolve_branch_directive_checker")
 if [ "$got" = "${c12}/ticket-auto-pipeline/0.62.7/lib/branch-directive-check.sh" ]; then
-  pass "cross-plugin resolver picks ticket-auto-pipeline 0.62.7 over 0.9.4"
+  pass "cross-plugin resolver picks the recorded ticket-auto-pipeline 0.62.7 over 0.9.4"
 else
-  fail "cross-plugin resolver picks 0.62.7 over 0.9.4" "got '$got'"
+  fail "cross-plugin resolver picks the recorded 0.62.7 over 0.9.4" "got '$got'"
 fi
 
 # 12c: installed_plugins.json wins over a newer cache directory.
@@ -365,7 +395,7 @@ cat >"${h12}/.claude/plugins/installed_plugins.json" <<JSON
   }
 }
 JSON
-got=$(env -u CLAUDE_PLUGIN_ROOT HOME="$h12" bash -c \
+got=$(env -u CLAUDE_PLUGIN_ROOT HOME="$h12" PLUGIN_ROOT_SELF="$NEUTRAL" bash -c \
   "source '${LIB_DIR}/planner-lib-root.sh'; planner_resolve_lib_root")
 if [ "$got" = "${c12}/ticket-planner/0.15.0" ]; then
   pass "installed_plugins.json installPath wins over the cache scan"
@@ -394,17 +424,34 @@ else
   fi
 fi
 
-# 12e: a stale installPath (directory gone) falls back to the version scan.
+# 12e: a stale installPath (directory gone) finds no cached folder: the last
+# level, this file's own root, answers.
 cat >"${h12}/.claude/plugins/installed_plugins.json" <<JSON
 {"version":2,"plugins":{"ticket-planner@m":[{"installPath":"${c12}/ticket-planner/9.9.9"}]}}
 JSON
-got=$(env -u CLAUDE_PLUGIN_ROOT HOME="$h12" bash -c \
+got=$(env -u CLAUDE_PLUGIN_ROOT HOME="$h12" PLUGIN_ROOT_SELF="$NEUTRAL" bash -c \
   "source '${LIB_DIR}/planner-lib-root.sh'; planner_resolve_lib_root")
-if [ "$got" = "${c12}/ticket-planner/0.15.1" ]; then
-  pass "a stale installPath falls back to the version-ordered scan"
+if [ "$got" = "$PLUGIN_ROOT_REAL" ]; then
+  pass "a record naming a folder that is gone picks no cached folder"
 else
-  fail "stale installPath falls back" "got '$got'"
+  fail "a record naming a folder that is gone picks no cached folder" "got '$got'"
 fi
+
+# 12f: the planner's development-root pointer wins over the record.
+mkdir -p "${h12}/.claude/skills/lib" "${TMPDIR}/dev12/ticket-planner/lib"
+_plugin_json "${TMPDIR}/dev12/ticket-planner" ticket-planner
+touch "${TMPDIR}/dev12/ticket-planner/lib/planner-state.sh"
+printf '%s\n' "${TMPDIR}/dev12" >"${h12}/.claude/skills/lib/.ticket-planner-dev-root"
+printf '{"version": 2, "plugins": {"ticket-planner@m": [{"installPath": "%s"}]}}\n' \
+  "${c12}/ticket-planner/0.15.0" >"${h12}/.claude/plugins/installed_plugins.json"
+got=$(env -u CLAUDE_PLUGIN_ROOT HOME="$h12" PLUGIN_ROOT_SELF="$NEUTRAL" bash -c \
+  "source '${LIB_DIR}/planner-lib-root.sh'; planner_resolve_lib_root")
+if [ "$got" = "${TMPDIR}/dev12/ticket-planner" ]; then
+  pass "the development-root pointer wins over the install record"
+else
+  fail "the development-root pointer wins over the install record" "got '$got'"
+fi
+rm -f "${h12}/.claude/skills/lib/.ticket-planner-dev-root"
 
 echo ""
 echo "=== planner-lib-root.sh: ${PASS} passed, ${FAIL} failed ==="

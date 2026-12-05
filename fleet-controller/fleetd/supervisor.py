@@ -2627,26 +2627,21 @@ _playwright_mcp_missing_warned = False
 def _playwright_mcp_config_path():
     """The pipeline's pinned `mcp/playwright.json`, or None.
 
-    `FLEET_WORKER_PLAYWRIGHT_MCP_CONFIG` (a file) wins. Otherwise the same
-    plugin install the workers' skills come from: the root the SessionStart
-    sync recorded in `<skills lib>/.plugin-root`, then the newest versioned
-    plugin-cache install, then this checkout.
+    `FLEET_WORKER_PLAYWRIGHT_MCP_CONFIG` (a file) wins. Otherwise the plugin
+    folder the one resolver names (`plugin_root.py` through
+    `phase_dispatch._newest_installed_ticket_auto_pipeline_root`: this
+    checkout's sibling, a development root recorded in
+    `<skills lib>/.plugin-root`, else the recorded install), then this
+    checkout.
     """
     override = os.environ.get('FLEET_WORKER_PLAYWRIGHT_MCP_CONFIG')
     if override:
         return Path(override) if Path(override).is_file() else None
     from fleetd import phase_dispatch as _pd
     candidates = []
-    try:
-        marker = _pd.ticket_auto_lib_dir() / '.plugin-root'
-        root = marker.read_text().splitlines()[0].strip()
-        if root:
-            candidates.append(Path(root) / 'mcp' / 'playwright.json')
-    except (OSError, IndexError):
-        pass
-    newest = _pd._newest_installed_ticket_auto_pipeline_root()
-    if newest is not None:
-        candidates.append(Path(newest) / 'mcp' / 'playwright.json')
+    root = _pd._newest_installed_ticket_auto_pipeline_root()
+    if root is not None:
+        candidates.append(Path(root) / 'mcp' / 'playwright.json')
     candidates.append(Path(__file__).resolve().parent.parent.parent
                       / _PLAYWRIGHT_MCP_REL)
     for cand in candidates:

@@ -1,13 +1,17 @@
 #!/usr/bin/env bash
-# test-plugin-cache.sh — plugin-cache resolvers pick the installed version, then
-# the newest cached version by *version* order, never by text order (#468).
+# test-plugin-cache.sh — plugin-cache resolvers pick the recorded install and
+# never a cached folder the install record does not list (#468;
+# installed-root-resolution PR B).
 #
 # A text sort puts 0.9.4 after 0.62.7, so a cache holding both used to resolve
 # to the stale 0.9.4 copy of flow.sh / workflow.json / ... for every caller.
+# tap_cache_find and tap_installed_find are now wrappers over plugin_root
+# (lib/plugin-root.sh, tested in test-plugin-root.sh).
 #
 # Covers:
-#   1. tap_cache_find (lib/plugin-cache.sh) — numeric scan, installPath wins,
-#      stale installPath falls back, always returns 0.
+#   1. tap_cache_find / tap_installed_find (lib/plugin-cache.sh) — the record
+#      wins, no record or a stale record finds nothing (no cache scan), the
+#      newest lastUpdated wins, a checkout finds its own file, always rc 0.
 #   2. The lib resolver functions that use it, extracted from their files and
 #      run against a fixture HOME.
 #   3. Every inline SKILL.md / skill-preamble bootstrap block, run verbatim.
@@ -61,6 +65,11 @@ for v in 0.9.4 0.62.7; do
     mkdir -p "$(dirname "${CACHE}/fleet-controller/${v}/${f}")"
     echo "$v" >"${CACHE}/fleet-controller/${v}/${f}"
   done
+  # A recorded folder counts only when it holds .claude-plugin/plugin.json.
+  for p in ticket-auto-pipeline fleet-controller; do
+    mkdir -p "${CACHE}/${p}/${v}/.claude-plugin"
+    printf '{"name": "%s", "version": "%s"}\n' "$p" "$v" >"${CACHE}/${p}/${v}/.claude-plugin/plugin.json"
+  done
 done
 
 # installed_plugins.json pointing both plugins at <version>.
@@ -94,51 +103,69 @@ echo "=== plugin-cache resolver tests (#468) ==="
 
 echo "--- Test 1: tap_cache_find ---"
 
+# The lookups run from a fixture lib dir that is not a plugin folder, like the
+# synced ~/.claude/skills/lib, so the install record is what answers.
+FX_LIB="${TMP}/fxroot/lib"
+mkdir -p "$FX_LIB"
+cp "${LIB_DIR}/plugin-cache.sh" "${LIB_DIR}/plugin-root.sh" "$FX_LIB/"
+
 find_with() {
   HOME="$FX_HOME" bash -c 'set -eo pipefail; source "$1"; tap_cache_find "$2" "$3"; echo "rc=$?"' \
-    _ "${LIB_DIR}/plugin-cache.sh" "$1" "$2"
+    _ "${FX_LIB}/plugin-cache.sh" "$1" "$2"
+}
+installed_with() {
+  HOME="$FX_HOME" bash -c 'set -eo pipefail; source "$1"; tap_installed_find "$2" "$3"; echo "rc=$?"' \
+    _ "${FX_LIB}/plugin-cache.sh" "$1" "$2"
 }
 
 rm -f "$INSTALLED"
-expect "1a: cache scan picks 0.62.7 over 0.9.4" \
-  "${CACHE}/ticket-auto-pipeline/0.62.7/skills/ticket-flow/flow.sh"$'\n'"rc=0" \
-  "$(find_with ticket-auto-pipeline skills/ticket-flow/flow.sh)"
+expect "1a: no install record finds nothing (no cache scan), rc 0" \
+  "rc=0" "$(find_with ticket-auto-pipeline skills/ticket-flow/flow.sh)"
 
 write_installed 0.9.4
 expect "1b: installPath wins over a newer cache dir" \
   "${CACHE}/ticket-auto-pipeline/0.9.4/skills/ticket-flow/flow.sh"$'\n'"rc=0" \
   "$(find_with ticket-auto-pipeline skills/ticket-flow/flow.sh)"
+expect "1b: tap_installed_find gives the same answer" \
+  "${CACHE}/ticket-auto-pipeline/0.9.4/skills/ticket-flow/flow.sh"$'\n'"rc=0" \
+  "$(installed_with ticket-auto-pipeline skills/ticket-flow/flow.sh)"
 expect "1c: installPath with a trailing slash resolves" \
   "${CACHE}/fleet-controller/0.9.4/lib/fleet-notify.sh"$'\n'"rc=0" \
   "$(find_with fleet-controller lib/fleet-notify.sh)"
 
 write_installed 9.9.9
-expect "1d: stale installPath falls back to the numeric scan" \
-  "${CACHE}/ticket-auto-pipeline/0.62.7/skills/ticket-flow/flow.sh"$'\n'"rc=0" \
-  "$(find_with ticket-auto-pipeline skills/ticket-flow/flow.sh)"
+expect "1d: a record naming a folder that is gone finds nothing" \
+  "rc=0" "$(find_with ticket-auto-pipeline skills/ticket-flow/flow.sh)"
 
-expect "1e: no copy anywhere prints nothing and returns 0 under set -e" \
+write_installed 0.62.7
+expect "1e: a file the plugin does not ship prints nothing and returns 0 under set -e" \
   "rc=0" "$(find_with ticket-auto-pipeline lib/does-not-exist.sh)"
 
-# Numeric, not version-sort-of-the-whole-path: 0.10.0 > 0.9.10 > 0.9.9.
-for v in 0.9.9 0.9.10 0.10.0; do
-  mkdir -p "${TMP}/h2/.claude/plugins/cache/m/demo/${v}/lib"
-  touch "${TMP}/h2/.claude/plugins/cache/m/demo/${v}/lib/x.sh"
-done
-got=$(HOME="${TMP}/h2" bash -c 'source "$1"; tap_cache_find demo lib/x.sh' _ "${LIB_DIR}/plugin-cache.sh")
-expect "1f: 0.10.0 beats 0.9.10 and 0.9.9" "${TMP}/h2/.claude/plugins/cache/m/demo/0.10.0/lib/x.sh" "$got"
+# Two records: the newest lastUpdated wins, also when it is the lower version.
+cat >"$INSTALLED" <<JSON
+{"version": 2, "plugins": {"ticket-auto-pipeline@willard-pro-claude-plugins": [
+  {"scope": "user", "installPath": "${CACHE}/ticket-auto-pipeline/0.62.7", "version": "0.62.7", "lastUpdated": "2026-01-01T00:00:00.000Z"},
+  {"scope": "project", "installPath": "${CACHE}/ticket-auto-pipeline/0.9.4", "version": "0.9.4", "lastUpdated": "2026-01-02T00:00:00.000Z"}
+]}}
+JSON
+expect "1f: the newest lastUpdated wins over the higher version" \
+  "${CACHE}/ticket-auto-pipeline/0.9.4/skills/ticket-flow/flow.sh"$'\n'"rc=0" \
+  "$(find_with ticket-auto-pipeline skills/ticket-flow/flow.sh)"
+
+# A checkout on a host with an install runs its own code.
+got=$(HOME="$FX_HOME" bash -c 'source "$1"; tap_cache_find ticket-auto-pipeline skills/ticket-flow/flow.sh' \
+  _ "${LIB_DIR}/plugin-cache.sh")
+expect "1g: the checkout's plugin-cache.sh finds the checkout's file" \
+  "${PLUGIN_ROOT}/skills/ticket-flow/flow.sh" "$got"
 
 # ── Test 2: lib resolver functions ──────────────────────────────────────────────
 #
 # Each function is extracted verbatim from its file and run with its lib-dir
-# variable pointed at a fixture holding only plugin-cache.sh, so the sibling
-# (source-tree) candidates miss and the cache lookup is what answers.
+# variable pointed at a fixture holding only plugin-cache.sh and
+# plugin-root.sh, so the sibling (source-tree) candidates miss and the install
+# record is what answers.
 
 echo "--- Test 2: lib resolver functions ---"
-
-FX_LIB="${TMP}/fxroot/lib"
-mkdir -p "$FX_LIB"
-cp "${LIB_DIR}/plugin-cache.sh" "$FX_LIB/"
 
 # run_fn <file> <function> <lib-dir-var>
 run_fn() {
@@ -168,10 +195,10 @@ skills/ticket-flow/outbox-drain.sh _outbox_drain_resolve_fleet_notify _OD_LIB_DI
 SPEC
 }
 
-rm -f "$INSTALLED"
-check_fns 0.62.7 "picks 0.62.7 over 0.9.4"
+write_installed 0.62.7
+check_fns 0.62.7 "follows installPath (0.62.7)"
 write_installed 0.9.4
-check_fns 0.9.4 "follows installPath"
+check_fns 0.9.4 "follows installPath (0.9.4, the older cached version)"
 
 # ── Test 3: inline SKILL.md / preamble bootstrap blocks, run verbatim ───────────
 #

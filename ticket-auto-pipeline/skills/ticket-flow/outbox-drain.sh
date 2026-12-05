@@ -48,34 +48,29 @@ _OD_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # the one flow.sh runs on a synced host) sits next to ~/.claude/skills/lib,
 # and that sync copies only lib/*.sh — never lib/board-drivers/ — so neither
 # its ../../lib nor the synced lib is usable there (#477). Take the first
-# candidate that has everything a drain needs: sibling, installed version
-# (installed_plugins.json), newest cached version by version order, synced lib.
-# Inline rather than lib/plugin-cache.sh, which lives in the dir being found.
+# candidate that has everything a drain needs: sibling, the folder plugin_root
+# names (lib/plugin-root.sh, run from the synced lib), the synced lib.
 _outbox_drain_lib_complete() {
   [ -f "$1/board-cursor.sh" ] && [ -f "$1/heartbeat.sh" ] && [ -d "$1/board-drivers" ]
 }
 
 _outbox_drain_resolve_lib_dir() {
-  local _installed="${HOME}/.claude/plugins/installed_plugins.json"
-  local _cand _p
+  local _cand _p _pr
   _cand="$_OD_DIR/../../lib"
   if _outbox_drain_lib_complete "$_cand"; then
     (cd "$_cand" && pwd)
     return 0
   fi
-  if [ -f "$_installed" ]; then
-    _p=$(sed -n 's/.*"installPath"[[:space:]]*:[[:space:]]*"\([^"]*\/ticket-auto-pipeline\/[^"]*\)".*/\1/p' \
-      "$_installed" 2>/dev/null | sort -V | tail -1) || true
-    if [ -n "$_p" ] && _outbox_drain_lib_complete "${_p%/}/lib"; then
-      echo "${_p%/}/lib"
+  # The one resolver (lib/plugin-root.sh), read from the synced lib: this
+  # script's own tree has no lib here. Never a cached folder the install
+  # record does not list.
+  _pr="${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/plugin-root.sh"
+  if [ -f "$_pr" ]; then
+    _p=$(bash "$_pr" ticket-auto-pipeline 2>/dev/null) || _p=""
+    if [ -n "$_p" ] && _outbox_drain_lib_complete "$_p/lib"; then
+      echo "$_p/lib"
       return 0
     fi
-  fi
-  _p=$(find "${HOME}/.claude/plugins/cache" -path "*/ticket-auto-pipeline/*/lib/board-cursor.sh" \
-    -type f 2>/dev/null | sort -V | tail -1) || true
-  if [ -n "$_p" ] && _outbox_drain_lib_complete "${_p%/board-cursor.sh}"; then
-    echo "${_p%/board-cursor.sh}"
-    return 0
   fi
   _cand="${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}"
   if _outbox_drain_lib_complete "$_cand"; then
@@ -86,7 +81,7 @@ _outbox_drain_resolve_lib_dir() {
 }
 
 if ! _OD_LIB_DIR=$(_outbox_drain_resolve_lib_dir); then
-  echo "outbox-drain.sh: no complete ticket-auto-pipeline lib dir (board-cursor.sh, heartbeat.sh, board-drivers/) found next to ${_OD_DIR}, in the installed plugin, the plugin cache or ${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}" >&2
+  echo "outbox-drain.sh: no complete ticket-auto-pipeline lib dir (board-cursor.sh, heartbeat.sh, board-drivers/) found next to ${_OD_DIR}, in the installed plugin or ${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}" >&2
   # shellcheck disable=SC2317 # exit is reached when executed, return when sourced
   return 1 2>/dev/null || exit 1
 fi

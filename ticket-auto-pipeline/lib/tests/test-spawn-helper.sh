@@ -163,7 +163,9 @@ test_write_env_plugin_root_is_installed_folder_after_update() {
 test_write_env_plugin_root_is_development_checkout() {
   local h root
   h=$(_wenv_home)
-  mkdir -p "$h/src/ticket-auto-pipeline/personas"
+  mkdir -p "$h/src/ticket-auto-pipeline/personas" "$h/src/ticket-auto-pipeline/.claude-plugin"
+  # A development root counts only with a plugin.json that names the plugin.
+  echo '{"name": "ticket-auto-pipeline"}' >"$h/src/ticket-auto-pipeline/.claude-plugin/plugin.json"
   echo "$h/src/ticket-auto-pipeline" >"$h/.claude/skills/lib/.plugin-root"
   root=$(_wenv_root "$h" "$h/.claude/skills/lib/spawn-helper.sh")
   [ "$root" = "$h/src/ticket-auto-pipeline" ]
