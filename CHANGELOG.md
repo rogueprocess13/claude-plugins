@@ -17,6 +17,12 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.189.0 (2026-12-05) — a later-phase checkbox no longer blocks a reviewed, verified ticket
+
+- **Why.** `return-completeness-check.sh` counts every box in tasks.md, including the ones later phases own (wiki branch and docs, PR description, seed and Playwright run). IMPLEMENT records that as a `return_completeness|IMPLEMENT` FAIL, which is only a warning there. The `flow.sh` verdict gate then read the same FAIL at `pr-review-pass-uat` and refused the move to UAT (`VERDICT_GATE_BLOCKED`, exit 11), although VERIFY and PR review had both passed. The post-VERIFY `--refresh` from #598 re-counts the same unticked boxes, so it re-armed the gate instead of clearing it. Seen twice on 2026-12-05 (two tickets, each 10/10 in VERIFY and PR review); same root as the 2026-12-02 retro item 18.
+- **Fix.** `verifier_latest_verdict` in `lib/verifier-result.sh` treats a `return_completeness|IMPLEMENT` FAIL as superseded when the latest `playwright_uat|VERIFY` verdict is PASS and a `pr_review|PR-REVIEW` PASS was recorded after the FAIL. A FAIL written after that review still blocks, and a `return_completeness` BLOCK (malformed plan) never clears this way.
+- **Tests.** Four new cases in `lib/tests/test-verifier-result.sh`: cleared by VERIFY + later review PASS; a FAIL after the review still blocks; no VERIFY PASS still blocks; a BLOCK stays.
+
 ## 0.188.0 / fleet-controller 0.74.0 / ticket-planner 0.92.0 / grill-me 0.8.0 (2026-12-05) — shared scripts stay in step with the installed plugins
 
 - **Why.** 0.187.0 closed the gap for the pipeline's scripts at the start of a ticket run. Three gaps stayed: the other three plugins, every command that is not a ticket run, and files a version dropped, which stayed in `~/.claude/skills` for ever and could still be run. On one host the fleet scripts, the pipeline scripts and the supervisor were each a different number of releases behind the installed plugins.
