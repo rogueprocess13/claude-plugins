@@ -155,7 +155,12 @@ _vr_gate_out() (
   {
     echo "2026-06-05T10:00:00Z|META|schema|info|1"
     echo "2026-06-05T10:00:00Z|META|title|info|ID:$VR_TID -- Test Ticket"
-    echo "2026-06-05T10:00:00Z|META|autonomy|info|auto"
+    # semi-auto, not auto (auto-mode-no-complexity-hold): this matrix checks
+    # readiness, not approval. In auto the gate must record a policy approval
+    # in the manifest, which the no-op flow.sh below cannot do, and a complex
+    # ticket no longer holds; semi-auto keeps every verdict of the matrix,
+    # the three hold:complex-ticket ones included.
+    echo "2026-06-05T10:00:00Z|META|autonomy|info|semi-auto"
     echo "2026-06-05T10:00:00Z|APPRAISE|appraise|done|complexity=$complexity"
     echo "2026-06-05T10:00:00Z|META|artifact|info|plan:$apath"
     echo "2026-06-05T10:00:00Z|EXEC|create-artifact|done|$atype"

@@ -60,6 +60,15 @@ elif [ -f "$LIB_DIR/plan-binding.sh" ]; then
   source "$LIB_DIR/plan-binding.sh"
 fi
 
+# autonomy.sh: the one mode reader (auto-mode-no-complexity-hold D1). Sibling
+# first, so a stale synced copy never shadows the reader this gate shipped
+# with. Not found: _get_autonomy answers `manual`.
+if [ -f "$SCRIPT_DIR/autonomy.sh" ]; then
+  source "$SCRIPT_DIR/autonomy.sh"
+elif [ -f "$LIB_DIR/autonomy.sh" ]; then
+  source "$LIB_DIR/autonomy.sh"
+fi
+
 # verify-readiness.sh is Check 2.6's scorer, and it sources verify-mode.sh,
 # the one ticket-mode classifier verify Step 1e also runs (skill-
 # deterministic-extraction, decisions 1 and 3). Sibling first: a stale synced
@@ -102,10 +111,12 @@ _gate_emit_held() {
 
 # _gate_emit_released <provenance> [approval]
 # With `approval` as the second argument (the entry gate's three passes on a
-# person's approval: Checks 2.8b, 2.8c and 4) the event carries an
-# idempotency key built from that approval, so the entry gate evaluated
-# again for the same approval writes no second release (human-cost-evidence
-# D1). A new approval has a new `approved_plan.recorded_at`, hence a new key.
+# person's approval: Checks 2.8b, 2.8c and 4, and every pass of the auto-mode
+# branch, _gate_entry_auto) the event carries an idempotency key built from
+# that approval, so the entry gate evaluated again for the same approval
+# writes no second release (human-cost-evidence D1). A new approval has a new
+# `approved_plan.recorded_at`, hence a new key; a policy approval has no
+# approved_plan and is keyed on the manifest `rev` it was written at.
 _gate_emit_released() {
   declare -f emit_event >/dev/null 2>&1 || return 0
   local _ger_data _ger_key=""
@@ -232,21 +243,53 @@ _gate_plan_hold() {
 }
 
 # _gate_approval_need <complexity> <autonomy> [open-needs-human-count]
-# The one statement of whose approval a ticket needs. Echoes `policy` when
-# the pipeline's own approval is enough: a simple ticket, in auto or
-# semi-auto mode, with no open [needs-human] question. Echoes `human` for
-# everything else, an unreadable complexity, autonomy or count included.
-# The entry gate (Checks 2.8b/2.8c/4/5a) and `--mode implement` both pass
-# the answer to _gate_manifest_approved, so the two cannot disagree.
+# The one statement of whose approval a ticket needs
+# (auto-mode-no-complexity-hold D2). Echoes `policy` when the pipeline's own
+# approval is enough, and only with no open [needs-human] question:
+#   auto      — a simple or a complex ticket
+#   semi-auto — a simple ticket only
+# Echoes `human` for everything else: manual mode, a complex ticket in
+# semi-auto mode, any open question, and an unreadable complexity, autonomy
+# or count (a count that is not a plain integer reads as 1).
+# <autonomy> is the effective mode (_get_autonomy → lib/autonomy.sh).
+# The entry gate, the reapprove gate and `--mode implement` all pass the
+# answer to _gate_manifest_approved, so they cannot disagree.
 _gate_approval_need() {
   local complexity="$1" autonomy="$2" open_human="${3:-0}"
   [[ "$open_human" =~ ^[0-9]+$ ]] || open_human=1
-  if [ "$complexity" = "simple" ] && [ "$open_human" -eq 0 ] &&
-    { [ "$autonomy" = "auto" ] || [ "$autonomy" = "semi-auto" ]; }; then
+  if [ "$open_human" -ne 0 ]; then
+    echo "human"
+  elif [ "$autonomy" = "auto" ] && { [ "$complexity" = "simple" ] || [ "$complexity" = "complex" ]; }; then
+    echo "policy"
+  elif [ "$autonomy" = "semi-auto" ] && [ "$complexity" = "simple" ]; then
     echo "policy"
   else
     echo "human"
   fi
+}
+
+# _gate_open_human_for_need <complexity> <autonomy> <ticket-dir>
+# The open [needs-human] count to hand to _gate_approval_need. An unreadable
+# count (notes.md missing, the counter missing or failing, not an integer)
+# prints `unreadable` for a complex ticket in auto mode, which
+# _gate_approval_need reads as "needs a person": the count is the only thing
+# between such a ticket and a policy approval. In every other case it prints
+# 0 for an unreadable count, as before auto-mode-no-complexity-hold.
+_gate_open_human_for_need() {
+  local complexity="$1" autonomy="$2" td="${3:-.}" n="" rc=0
+  if declare -f get_open_needs_human_count >/dev/null 2>&1; then
+    n=$(get_open_needs_human_count "$td" 2>/dev/null) || rc=$?
+  else
+    rc=1
+  fi
+  if [ "$rc" -ne 0 ] || ! [[ "$n" =~ ^[0-9]+$ ]]; then
+    if [ "$complexity" = "complex" ] && [ "$autonomy" = "auto" ]; then
+      n="unreadable"
+    else
+      n=0
+    fi
+  fi
+  echo "$n"
 }
 
 source "$SCRIPT_DIR/planned-ticket-check.sh"
@@ -330,11 +373,16 @@ _gate_critique_field() {
   ' "$1" 2>/dev/null || true
 }
 
-# Extract AUTONOMY from pipeline log (defaults to manual)
+# The ticket's effective autonomy mode: the strictest META|autonomy line the
+# pipeline log holds (lib/autonomy.sh), never the last one, so a line
+# appended later cannot loosen the gate. No line, no log, an unknown value,
+# or no reader: manual.
 _get_autonomy() {
-  local autonomy
-  autonomy=$(grep '^[^|]*|META|autonomy|info|' "$LOG_FILE" 2>/dev/null | tail -1 | cut -d'|' -f5- || true)
-  echo "${autonomy:-manual}"
+  if declare -f autonomy_effective >/dev/null 2>&1; then
+    autonomy_effective "${LOG_FILE:-}"
+  else
+    echo "manual"
+  fi
 }
 
 # Extract COMPLEXITY — uses get_complexity from notes-parse.sh which reads notes.md
@@ -1074,6 +1122,15 @@ _gate_entry() {
   # edited between the two, and this is the authoritative gate.
   _gate_planned_checks "$issue_json" "$complexity" || return $?
 
+  # Auto mode (auto-mode-no-complexity-hold D3): one branch decides for a
+  # ticket of any class, and nothing below this line runs for it. The checks
+  # below are semi-auto's and manual's and are unchanged; their `auto`
+  # conditions are kept as they were and are no longer reached.
+  if [ "$autonomy" = "auto" ]; then
+    _gate_entry_auto "$complexity" "$gate_td" || return $?
+    return 0
+  fi
+
   # Check 2.8b: Complex + auto/semi-auto + approved → auto-approve.
   # tracker-approval-by-script: manifest is the sole approval decision read
   # — no tracker fetch, no fallback. In auto and semi-auto modes, a local
@@ -1207,6 +1264,149 @@ _gate_entry() {
   return 1
 }
 
+# _gate_policy_write_stage_ok
+# May the entry gate write a policy approval for this ticket now? rc 0 when
+# the manifest has no stage yet (no manifest, unreadable, null, or a new ticket:
+# flow.sh creates it) or its stage is Backlog, Todo, Approve or Ready: the
+# stages at or before the approval point. rc 1, with the cause on stdout,
+# for every other stage (Review, UAT, Done, Canceled, an unknown word): the
+# approval was cleared when the ticket moved on, and `human-approve` there
+# would set the stage back to Ready. Auto mode only; semi-auto's Check 5 is
+# unchanged.
+_gate_policy_write_stage_ok() {
+  local stage=""
+  if declare -f get_ticket_manifest_field >/dev/null 2>&1; then
+    stage=$(get_ticket_manifest_field "$TICKET_ID" stage 2>/dev/null) || stage=""
+  fi
+  case "$stage" in
+  "" | null | Backlog | Todo | Approve | Ready) return 0 ;;
+  esac
+  [[ "$stage" =~ ^[A-Za-z][A-Za-z-]*$ ]] || stage="not a known stage"
+  echo "the ticket is at stage $stage, past the approval point; no approval was written"
+  return 1
+}
+
+# _gate_entry_auto <complexity> <ticket-dir>
+# The entry gate's approval decision in effective mode `auto`
+# (auto-mode-no-complexity-hold D3), after every readiness check has passed.
+# In auto mode a ticket waits for a person only for an open [needs-human]
+# question, never for its complexity class. In order:
+#   1. Count the open questions. An unreadable count needs a person for a
+#      complex ticket and reads as 0 for a simple one.
+#   2. A person's approval at Ready, bound to the plan as it stands, passes
+#      (also over open questions: gate-reconcile decides on them).
+#   3. A person is needed (step 1, or a class that is neither simple nor
+#      complex) and there is no such approval: hold. A person's approval
+#      whose plan changed holds as PLAN_CHANGED_SINCE_APPROVAL.
+#   4. No person is needed. A policy approval already at Ready passes as it
+#      is. Otherwise the gate writes one (flow.sh human-approve --provenance
+#      policy), also over a person's approval of an older plan, which does
+#      not count, and reads the manifest again. It writes only from a
+#      stage at or before the approval point (_gate_policy_write_stage_ok);
+#      a ticket already at Review, UAT or Done is never moved back to Ready
+#      by this gate. Not approved by policy at
+#      Ready after that: hold `default-fallback` with one
+#      META|gate-warn|warn|POLICY_APPROVAL_NOT_RECORDED line. A write that
+#      did not take is never a pass.
+#   5. GATE|gate|done|auto-approved (<class> + auto, <human|policy>,
+#      open_human=<n>) and one gate-released with the provenance the manifest
+#      records, keyed on the approval (_gate_release_idem_key).
+# Returns 0 pass, 1 hold.
+_gate_entry_auto() {
+  local complexity="$1" td="${2:-.}"
+  local open_human need human_verdict
+
+  # 1. Open questions first.
+  open_human=$(_gate_open_human_for_need "$complexity" "auto" "$td")
+  need=$(_gate_approval_need "$complexity" "auto" "$open_human")
+
+  # 2. A person's approval, bound to the current plan.
+  human_verdict=$(_gate_manifest_approved "$TICKET_ID" "Ready" human)
+  if [ "$human_verdict" = "pass" ]; then
+    _plog "$LOG_FILE" "GATE" "gate" "done" "auto-approved ($complexity + auto, human, open_human=$open_human)"
+    hb_gate "entry-gate" "ok" "auto-approved on a person's approval" "{\"complexity\":\"$complexity\",\"autonomy\":\"auto\",\"provenance\":\"human\",\"open_human\":\"$open_human\"}"
+    _gate_emit_released "human" approval
+    _write_gate_verdict PASS
+    return 0
+  fi
+
+  # 3. A person is needed and has not approved this plan.
+  if [ "$need" = "human" ]; then
+    if [ "$human_verdict" = "hold-missing-manifest" ]; then
+      _plog "$LOG_FILE" "META" "manifest" "warn" "MANIFEST_MISSING — no local manifest for $TICKET_ID at approval check auto"
+    fi
+    if [ "$human_verdict" = "hold-plan" ]; then
+      _gate_plan_hold
+      return 1
+    fi
+    if [ "$open_human" = "0" ]; then
+      # No open question, yet a person is needed: the class is neither
+      # simple nor complex. Never approved by policy.
+      _plog "$LOG_FILE" "GATE" "gate" "fail" "held: default"
+      hb_gate "entry-gate" "fail" "held: default fallback" "{}"
+      _gate_emit_held "default-fallback"
+      return 1
+    fi
+    _plog "$LOG_FILE" "GATE" "gate" "fail" "held: open [needs-human] question(s) ($open_human) in notes.md ## Open Questions — answer them, then run in your own terminal, from the tickets root: bash ~/.claude/skills/ticket-approve/approve.sh $TICKET_ID"
+    hb_gate "entry-gate" "fail" "held: open needs-human questions" "{\"open\":\"$open_human\"}"
+    _gate_emit_held "open-human-questions"
+    return 1
+  fi
+
+  # 4. Policy approval. One approval is one fact (GitHub #767): a policy
+  # approval already at Ready is not written again. A person's approval of
+  # an older plan (hold-plan) does not count and is replaced.
+  local prov="" cause="" flow_rc=0 after
+  if [ "$human_verdict" != "hold-plan" ] &&
+    [ "$(_gate_manifest_approved "$TICKET_ID" "Ready")" = "pass" ]; then
+    prov=$(get_ticket_manifest_field "$TICKET_ID" approval_provenance 2>/dev/null) || prov=""
+  fi
+  if [ "$prov" != "policy" ]; then
+    prov=""
+    # Stage guard: flow.sh only warns on a `from` mismatch, so
+    # `human-approve` on a ticket at Review, UAT or Done would move it back
+    # to Ready. The gate writes only from a stage where an approval means
+    # something (_gate_policy_write_stage_ok); from any other stage it
+    # writes nothing and holds through the fail-closed path below.
+    if ! cause=$(_gate_policy_write_stage_ok); then
+      :
+    elif [ -n "$FLOW_SH" ] && [ -f "$FLOW_SH" ]; then
+      bash "$FLOW_SH" "$TICKET_ID" "human-approve" --provenance policy || flow_rc=$?
+    else
+      cause="flow.sh not found"
+    fi
+    after=$(_gate_manifest_approved "$TICKET_ID" "Ready")
+    if [ "$after" = "pass" ]; then
+      prov=$(get_ticket_manifest_field "$TICKET_ID" approval_provenance 2>/dev/null) || prov=""
+    fi
+    if [ "$prov" != "policy" ]; then
+      if [ -n "$cause" ]; then
+        :
+      elif [ -z "${REPOS_ROOT:-}" ]; then
+        cause="REPOS_ROOT not set, the manifest cannot be read"
+      elif [ "$after" = "hold-missing-manifest" ]; then
+        cause="no local manifest for $TICKET_ID"
+      elif [ "$flow_rc" -ne 0 ]; then
+        cause="flow.sh human-approve exit $flow_rc"
+      else
+        cause="the manifest does not record a policy approval at stage Ready after flow.sh human-approve"
+      fi
+      _plog "$LOG_FILE" "META" "gate-warn" "warn" "POLICY_APPROVAL_NOT_RECORDED — $cause"
+      _plog "$LOG_FILE" "GATE" "gate" "fail" "held: default"
+      hb_gate "entry-gate" "fail" "held: default fallback" "{\"cause\":\"policy approval not recorded\"}"
+      _gate_emit_held "default-fallback"
+      return 1
+    fi
+  fi
+
+  # 5. Done.
+  _plog "$LOG_FILE" "GATE" "gate" "done" "auto-approved ($complexity + auto, policy, open_human=$open_human)"
+  hb_gate "entry-gate" "ok" "auto-approved" "{\"complexity\":\"$complexity\",\"autonomy\":\"auto\",\"provenance\":\"policy\",\"open_human\":\"$open_human\"}"
+  _gate_emit_released "policy" approval
+  _write_gate_verdict PASS
+  return 0
+}
+
 # ── Mode: reapprove ────────────────────────────────────────────────────────────
 
 _gate_reapprove() {
@@ -1241,15 +1441,17 @@ _gate_reapprove() {
     # open [needs-human] question) is held until a person runs approve.sh on
     # the amended plan. The release carries the provenance the manifest
     # records, never an assumed `human`.
-    local _ra_td="" _ra_open=0 _ra_need _ra_prov
+    # auto-mode-no-complexity-hold D4: in auto mode a complex ticket's
+    # policy re-approval stands when it has no open question, so an
+    # unreadable count there needs a person (_gate_open_human_for_need).
+    local _ra_td="" _ra_open=0 _ra_need _ra_prov _ra_cx _ra_au
     if command -v resolve_ticket_dir &>/dev/null; then
       _ra_td=$(resolve_ticket_dir "$TICKET_ID" "." 2>/dev/null || true)
     fi
-    if declare -f get_open_needs_human_count >/dev/null 2>&1; then
-      _ra_open=$(get_open_needs_human_count "${_ra_td:-.}" 2>/dev/null) || _ra_open=0
-      [[ "$_ra_open" =~ ^[0-9]+$ ]] || _ra_open=0
-    fi
-    _ra_need=$(_gate_approval_need "$(_get_complexity)" "$(_get_autonomy)" "$_ra_open")
+    _ra_cx=$(_get_complexity)
+    _ra_au=$(_get_autonomy)
+    _ra_open=$(_gate_open_human_for_need "$_ra_cx" "$_ra_au" "${_ra_td:-.}")
+    _ra_need=$(_gate_approval_need "$_ra_cx" "$_ra_au" "$_ra_open")
     if [ "$_ra_need" = "human" ]; then
       _reapprove_verdict=$(_gate_manifest_approved "$TICKET_ID" "Ready" human)
       if [ "$_reapprove_verdict" = "hold-plan" ]; then
@@ -1265,6 +1467,43 @@ _gate_reapprove() {
     fi
     _ra_prov=$(get_ticket_manifest_field "$TICKET_ID" approval_provenance 2>/dev/null) || _ra_prov=""
     [ "$_ra_prov" = "human" ] || _ra_prov="policy"
+    # Auto mode, no person needed (auto-mode-no-complexity-hold): the policy
+    # rule passes this ticket whatever the manifest's approval is, so a
+    # person's approval of an older plan, or one with no plan record, does
+    # not hold it. It does not count as a person's release either: the gate
+    # replaces it with a policy approval, as the entry gate does, and the
+    # release says `policy`. When that write does not take (the manifest,
+    # read again, does not record a policy approval at Ready), the gate
+    # fails closed like the entry gate: one META|gate-warn line, then the
+    # hold semi-auto writes for the same manifest (PLAN_CHANGED_SINCE_APPROVAL,
+    # reason `reapprove-plan-changed`), no done line and no release. A write
+    # that did not take is never a pass. The next run of this gate tries the
+    # write again. semi-auto and manual never reach this block.
+    if [ "$_ra_need" = "policy" ] && [ "$_ra_au" = "auto" ] && [ "$_ra_prov" = "human" ] &&
+      [ "$(_gate_manifest_approved "$TICKET_ID" "Ready" human)" != "pass" ]; then
+      local _ra_cause="" _ra_flow_rc=0
+      if [ -n "$FLOW_SH" ] && [ -f "$FLOW_SH" ]; then
+        bash "$FLOW_SH" "$TICKET_ID" "human-approve" --provenance policy || _ra_flow_rc=$?
+      else
+        _ra_cause="flow.sh not found"
+      fi
+      _ra_prov=""
+      if [ "$(_gate_manifest_approved "$TICKET_ID" "Ready")" = "pass" ]; then
+        _ra_prov=$(get_ticket_manifest_field "$TICKET_ID" approval_provenance 2>/dev/null) || _ra_prov=""
+      fi
+      if [ "$_ra_prov" != "policy" ]; then
+        if [ -n "$_ra_cause" ]; then
+          :
+        elif [ "$_ra_flow_rc" -ne 0 ]; then
+          _ra_cause="flow.sh human-approve exit $_ra_flow_rc"
+        else
+          _ra_cause="the manifest does not record a policy approval at stage Ready after flow.sh human-approve"
+        fi
+        _plog "$LOG_FILE" "META" "gate-warn" "warn" "POLICY_APPROVAL_NOT_RECORDED — $_ra_cause (reapprove gate)"
+        _gate_plan_hold reapprove
+        return 1
+      fi
+    fi
     _plog "$LOG_FILE" "GATE" "reapprove" "done" ""
     hb_gate "reapprove-gate" "ok" "re-approval confirmed" "{\"prior_failures\":\"${verify_count:-0}\"}" || true
     _gate_emit_released "$_ra_prov"
@@ -1306,11 +1545,14 @@ _gate_implement() {
   if command -v resolve_ticket_dir &>/dev/null; then
     td=$(resolve_ticket_dir "$TICKET_ID" "." 2>/dev/null || true)
   fi
-  if declare -f get_open_needs_human_count >/dev/null 2>&1; then
-    open_human=$(get_open_needs_human_count "${td:-.}" 2>/dev/null) || open_human=0
-    [[ "$open_human" =~ ^[0-9]+$ ]] || open_human=0
-  fi
+  # auto-mode-no-complexity-hold D4: a complex ticket in auto mode with an
+  # unreadable count needs a person (_gate_open_human_for_need).
+  open_human=$(_gate_open_human_for_need "$complexity" "$autonomy" "${td:-.}")
   need=$(_gate_approval_need "$complexity" "$autonomy" "$open_human")
+  # When the answer is `policy` (auto mode with no open question included)
+  # the plan binding is not checked: an approval of any provenance at Ready
+  # passes, also a person's approval of an older plan. The plan binding
+  # guards a person's approval only where a person's approval is needed.
   verdict=$(_gate_manifest_approved "$TICKET_ID" "Ready" "$need")
   if [ "$verdict" = "pass" ]; then
     echo "IMPLEMENT_AUTH=approved"

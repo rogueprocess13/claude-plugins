@@ -1352,6 +1352,270 @@ test_autonomy_defaults_to_manual_without_log_entry() {
   [ "$(_field "$out" AUTONOMY)" = "manual" ]
 }
 
+# ── auto mode: a hold for complexity goes back to the gate
+#    (auto-mode-no-complexity-hold D7) ────────────────────────────────────────
+# _auto_held <modes> <approval> <plan> <hold> [question]
+#   modes:    space-separated META|autonomy values, in log order ("" = none)
+#   approval: none | policy | human (bound to simple-fix.md unless plan=unbound)
+#   plan:     bound | unbound | edited
+#   hold:     complex | plan-changed | question | question-unreadable | default
+#             | manual-mode | pass-then-complex | complex-then-pass
+#             | pass-then-question | complex-then-reconcile | reapprove
+#   question: when set, notes.md has one open [needs-human] question
+# A complex ticket at Ready. Prints RESUME_STEP, then (AH_RERUN) the second
+# run's RESUME_STEP, then the AUTONOMY field as "AUTONOMY=<v>", then the log.
+# HOME is a scratch dir, so no installed flow.sh or plugin cache is reached.
+_auto_held() {
+  local modes="$1" prov="$2" plan="${3:-bound}" hold="${4:-complex}" question="${5:-}"
+  local tmpdir tid="AMH-1" extra='{}' rec m out log
+  tmpdir=$(mktemp -d)
+  mkdir -p "$tmpdir/logs" "$tmpdir/home" "$tmpdir/repos/.ticket-auto/initiatives/_index" \
+    "$tmpdir/repos/.ticket-auto/initiatives/INIT-1/tickets/$tid/planner" "$tmpdir/$tid--test"
+  echo "INIT-1" >"$tmpdir/repos/.ticket-auto/initiatives/_index/${tid}.initiative"
+  printf '# Fix\n- [ ] change it\n' >"$tmpdir/$tid--test/simple-fix.md"
+  {
+    printf '# Notes\n\n## Complexity\n**Score:** complex\n\n'
+    [ -z "$question" ] || printf '## Open Questions\n- [needs-human] which tenant owns the table?\n\n'
+    printf '## Session Log\n'
+  } >"$tmpdir/$tid--test/notes.md"
+  [ "$prov" = "none" ] || extra="{\"approved\":true,\"approval_provenance\":\"$prov\"}"
+  if [ "$prov" = "human" ] && [ "$plan" != "unbound" ]; then
+    rec=$(cd "$tmpdir" && REPOS_ROOT="$tmpdir/repos" bash "$LIB_DIR/plan-binding.sh" compute "$tid")
+    extra=$(jq -c --argjson r "$rec" '. + {approved_plan: ($r + {recorded_at: "2026-07-05T10:00:03Z"})}' <<<"$extra")
+  fi
+  jq -nc --argjson e "$extra" '{type:"bug",initiative:"INIT-1",blocked_by:[],dispatch:false,stage:"Ready"} + $e' \
+    >"$tmpdir/repos/.ticket-auto/initiatives/INIT-1/tickets/$tid/planner/manifest.json"
+  [ "$plan" != "edited" ] || printf '# Fix\n- [ ] change something else\n' >"$tmpdir/$tid--test/simple-fix.md"
+  log="$tmpdir/logs/${tid}-pipeline.log"
+  local t="2026-07-05T10:00:0"
+  local q="held: open [needs-human] question(s) (1) in notes.md ## Open Questions — answer them, then run in your own terminal, from the tickets root: bash ~/.claude/skills/ticket-approve/approve.sh $tid"
+  {
+    echo "${t}0Z|META|schema|info|1"
+    for m in $modes; do echo "${t}0Z|META|autonomy|info|$m"; done
+    echo "${t}1Z|APPRAISE|appraise|done|complexity=complex"
+    echo "${t}1Z|EXEC|create-artifact|done|simple-fix"
+    case "$hold" in
+    complex) echo "${t}2Z|GATE|gate|fail|held: complex ticket" ;;
+    plan-changed) echo "${t}2Z|GATE|gate|fail|held: PLAN_CHANGED_SINCE_APPROVAL — the plan changed after a person approved it: simple-fix.md (edited)" ;;
+    question) echo "${t}2Z|GATE|gate|fail|$q" ;;
+    question-unreadable) echo "${t}2Z|GATE|gate|fail|${q/(1)/(unreadable)}" ;;
+    default)
+      echo "${t}2Z|META|gate-warn|warn|POLICY_APPROVAL_NOT_RECORDED — flow.sh not found"
+      echo "${t}2Z|GATE|gate|fail|held: default"
+      ;;
+    manual-mode) echo "${t}2Z|GATE|gate|fail|held: manual mode" ;;
+    pass-then-complex)
+      echo "${t}2Z|GATE|gate|done|auto-approved"
+      echo "${t}3Z|GATE|gate|fail|held: complex ticket"
+      ;;
+    complex-then-pass)
+      echo "${t}2Z|GATE|gate|fail|held: complex ticket"
+      echo "${t}3Z|GATE|gate|done|auto-approved (complex + auto, policy, open_human=0)"
+      ;;
+    pass-then-question)
+      echo "${t}2Z|GATE|gate|done|auto-approved"
+      echo "${t}3Z|GATE|gate|fail|$q"
+      ;;
+    complex-then-reconcile)
+      echo "${t}2Z|GATE|gate|fail|held: complex ticket"
+      echo "${t}3Z|GATE|reconcile|done|cycle#1|held: 1 question still open"
+      ;;
+    reapprove)
+      echo "${t}2Z|GATE|gate|done|auto-approved"
+      echo "${t}4Z|IMPLEMENT|implement|done|Smooth"
+      echo "${t}5Z|VERIFY|verify|done|PASS"
+      echo "${t}6Z|PR-REVIEW|pr-review|done|WARN"
+      echo "${t}7Z|PR-REVIEW|iterate-linear|done|Ready; policy approval in manifest"
+      echo "${t}8Z|GATE|reapprove|fail|held: the amended plan needs a person's approval"
+      ;;
+    esac
+  } >"$log"
+  _ah_run() {
+    (cd "$tmpdir" && env -u CLAUDE_CODE_SESSION_ID -u FLEET_WORKER_PID -u FLEET_GENERATION \
+      HOME="$tmpdir/home" REPOS_ROOT="$tmpdir/repos" FLEET_PIPELINE_LOG_DIR="$tmpdir/logs" \
+      FLEET_FENCE_ENFORCE=false FLEET_BOARD_DRIVERS=none bash "$DETECT_SH" "$tid" 2>/dev/null)
+  }
+  out=$(_ah_run)
+  _field "$out" RESUME_STEP
+  if [ -n "${AH_RERUN:-}" ]; then
+    out=$(_ah_run)
+    _field "$out" RESUME_STEP
+  fi
+  echo "AUTONOMY=$(_field "$out" AUTONOMY)"
+  cat "$log"
+  [ ! -f "$tmpdir/logs/${tid}-outbox.jsonl" ] || sed 's/^/OUTBOX /' "$tmpdir/logs/${tid}-outbox.jsonl"
+  jq -c '{approved, approval_provenance}' "$tmpdir/repos/.ticket-auto/initiatives/INIT-1/tickets/$tid/planner/manifest.json" | sed 's/^/MANIFEST /'
+  rm -rf "$tmpdir"
+}
+# _ah_expect <want step> <label> <_auto_held args...>
+_ah_expect() {
+  local want="$1" label="$2" out
+  shift 2
+  out=$(_auto_held "$@")
+  [ "$(head -1 <<<"$out")" = "$want" ] || {
+    echo "$label: expected $want, got $(head -1 <<<"$out")"
+    return 1
+  }
+}
+
+test_auto_complex_hold_routes_to_entry_gate() {
+  local out
+  out=$(_auto_held auto none bound complex)
+  [ "$(head -1 <<<"$out")" = "STEP_2_5" ] && grep -qx 'AUTONOMY=auto' <<<"$out" || {
+    echo "auto, held: complex ticket: expected STEP_2_5, got: $out"
+    return 1
+  }
+  # The resume decides the route only: it writes no gate line, no approval
+  # and no event. The entry gate does that.
+  [ "$(grep -c '|GATE|' <<<"$out")" = "1" ] && ! grep -q '^OUTBOX ' <<<"$out" &&
+    grep -qx 'MANIFEST {"approved":null,"approval_provenance":null}' <<<"$out" || {
+    echo "the resume wrote something: $out"
+    return 1
+  }
+  # A policy approval in the manifest still goes through the gate, never past it.
+  _ah_expect STEP_2_5 "auto, complex hold, policy approval" auto policy bound complex
+}
+
+test_auto_plan_changed_hold_routes_to_entry_gate() {
+  _ah_expect STEP_2_5 "auto, PLAN_CHANGED hold, stale approval" auto human edited plan-changed || return 1
+  _ah_expect STEP_2_5 "auto, PLAN_CHANGED hold, unbound approval" auto human unbound plan-changed || return 1
+  # A person approved the plan as it stands: their release, as before.
+  _ah_expect STEP_3_5 "auto, PLAN_CHANGED hold, then a valid approval" auto human bound plan-changed
+}
+
+test_auto_open_question_and_other_holds_stay_held() {
+  _ah_expect GATE_STILL_HELD "auto, open question" auto none bound question question || return 1
+  _ah_expect GATE_STILL_HELD "auto, open question, policy approval" auto policy bound question question || return 1
+  _ah_expect GATE_STILL_HELD "auto, unreadable count" auto none bound question-unreadable || return 1
+  _ah_expect GATE_STILL_HELD "auto, held: default" auto none bound default || return 1
+  _ah_expect GATE_STILL_HELD "auto, held: manual mode" auto none bound manual-mode || return 1
+  _ah_expect GATE_STILL_HELD "auto, a reconcile hold after the complex hold" auto none bound complex-then-reconcile || return 1
+  # A person's approval still releases an open-question hold.
+  _ah_expect STEP_3_5 "auto, open question, a person approved" auto human bound question question
+}
+
+test_semi_auto_and_manual_complex_hold_stays_held() {
+  local modes
+  for modes in "semi-auto" "manual" "" "semi-auto auto" "auto semi-auto" "auto Auto" "auto bogus"; do
+    _ah_expect GATE_STILL_HELD "modes '$modes', complex hold" "$modes" none bound complex || return 1
+    _ah_expect GATE_STILL_HELD "modes '$modes', complex hold, policy approval" "$modes" policy bound complex || return 1
+    _ah_expect GATE_STILL_HELD "modes '$modes', PLAN_CHANGED hold" "$modes" human edited plan-changed || return 1
+  done
+}
+
+test_auto_later_hold_is_not_hidden_by_earlier_pass() {
+  _ah_expect STEP_2_5 "auto, pass then complex hold" auto none bound pass-then-complex || return 1
+  _ah_expect GATE_STILL_HELD "auto, pass then open-question hold" auto none bound pass-then-question question || return 1
+  # A later pass is not undone by an earlier hold.
+  _ah_expect STEP_4 "auto, complex hold then pass" auto policy bound complex-then-pass || return 1
+  # semi-auto and manual keep the order they had: the earlier pass wins.
+  _ah_expect STEP_4 "semi-auto, pass then complex hold" semi-auto none bound pass-then-complex || return 1
+  _ah_expect STEP_4 "no mode line, pass then complex hold" "" none bound pass-then-complex
+}
+
+test_auto_reapprove_hold_reruns_the_gate() {
+  local out
+  out=$(AH_RERUN=1 _auto_held auto policy bound reapprove)
+  [ "$(sed -n 1p <<<"$out")" = "STEP_4" ] && [ "$(sed -n 2p <<<"$out")" = "STEP_4" ] &&
+    [ "$(grep -c '|GATE|reapprove|done|' <<<"$out")" = "1" ] &&
+    [ "$(grep -c '|GATE|reapprove|fail|held' <<<"$out")" = "1" ] &&
+    [ "$(grep -c '^OUTBOX .*"event":"gate-released".*"provenance":"policy"' <<<"$out")" = "1" ] &&
+    ! grep -q '"provenance":"human"' <<<"$out" &&
+    grep -qx 'MANIFEST {"approved":true,"approval_provenance":"policy"}' <<<"$out" || {
+    echo "auto, reapprove hold, policy approval: expected STEP_4 twice and one gate pass, got: $out"
+    return 1
+  }
+}
+
+# _ah_quiet_hold <label> <_auto_held args...> — a reapprove hold that stays
+# held on two resumes and gains no line, gate-stop or event.
+_ah_quiet_hold() {
+  local label="$1" out
+  shift
+  out=$(AH_RERUN=1 _auto_held "$@")
+  [ "$(sed -n 1p <<<"$out")" = "GATE_STILL_HELD" ] && [ "$(sed -n 2p <<<"$out")" = "GATE_STILL_HELD" ] &&
+    [ "$(grep -c '|GATE|reapprove|fail|held' <<<"$out")" = "1" ] &&
+    ! grep -q '|GATE|reapprove|done|' <<<"$out" && ! grep -q 'APPROVAL_REVOKED' <<<"$out" &&
+    ! grep -q '^OUTBOX ' <<<"$out" || {
+    echo "$label: expected a quiet GATE_STILL_HELD, got: $out"
+    return 1
+  }
+}
+test_auto_reapprove_hold_that_would_hold_again_stays_held_quietly() {
+  _ah_quiet_hold "auto, open question" auto policy bound reapprove question || return 1
+  _ah_quiet_hold "auto, no approval in the manifest" auto none bound reapprove || return 1
+  _ah_quiet_hold "semi-auto" semi-auto policy bound reapprove || return 1
+  _ah_quiet_hold "manual" manual policy bound reapprove || return 1
+  _ah_quiet_hold "no mode line" "" policy bound reapprove || return 1
+  _ah_quiet_hold "semi-auto then an appended auto line" "semi-auto auto" policy bound reapprove
+}
+
+# A ticket stopped at the Regression Risk gate gets no route of its own: it
+# resumes where any stopped implement resumes, the same in every mode, and
+# the resume writes nothing about the risk.
+test_regression_risk_stop_gets_no_automatic_route() {
+  local out_auto out_semi m
+  for m in auto semi-auto; do
+    local out
+    out=$(_detect_resume_keep "RRS-1" \
+      "2026-07-05T10:00:00Z|META|schema|info|1" \
+      "2026-07-05T10:00:00Z|META|autonomy|info|$m" \
+      "2026-07-05T10:00:01Z|APPRAISE|appraise|done|complexity=simple" \
+      "2026-07-05T10:00:02Z|EXEC|create-artifact|done|simple-fix" \
+      "2026-07-05T10:00:03Z|GATE|gate|done|auto-approved" \
+      "2026-07-05T10:00:04Z|IMPLEMENT|implement|waiting|Agent launched" \
+      "2026-07-05T10:00:05Z|IMPLEMENT|check-approval|start|Checking authorization" \
+      "2026-07-05T10:00:06Z|META|gate-stop|fail|REGRESSION_RISK_UNACKNOWLEDGED — reason=unacknowledged; risk=0123456789ab" \
+      "2026-07-05T10:00:07Z|IMPLEMENT|implement|fail|stopped at the Regression Risk gate" \
+      "2026-07-05T10:00:08Z|META|outcome|info|stopped: REGRESSION_RISK_UNACKNOWLEDGED")
+    [ "$m" = "auto" ] && out_auto="$out" || out_semi="$out"
+    ! grep -q 'regression-risk|done' <<<"$out" && ! grep -q '^OUTBOX ' <<<"$out" || {
+      echo "$m: the resume wrote a risk record: $out"
+      return 1
+    }
+  done
+  [ "$(head -1 <<<"$out_auto")" = "STEP_4" ] && [ "$(head -1 <<<"$out_semi")" = "STEP_4" ] || {
+    echo "expected the ordinary STEP_4 resume in both modes, got auto=$(head -1 <<<"$out_auto") semi-auto=$(head -1 <<<"$out_semi")"
+    return 1
+  }
+}
+# _detect_resume_keep <tid> <log lines...> — RESUME_STEP, then the log and any
+# outbox after the run.
+_detect_resume_keep() {
+  local ticket_id="$1" tmpdir line out
+  shift
+  tmpdir=$(mktemp -d)
+  mkdir -p "$tmpdir/logs"
+  for line in "$@"; do
+    echo "$line" >>"$tmpdir/logs/${ticket_id}-pipeline.log"
+  done
+  out=$(cd "$tmpdir" && bash "$DETECT_SH" "$ticket_id" 2>/dev/null)
+  _field "$out" RESUME_STEP
+  cat "$tmpdir/logs/${ticket_id}-pipeline.log"
+  [ ! -f "$tmpdir/logs/${ticket_id}-outbox.jsonl" ] || sed 's/^/OUTBOX /' "$tmpdir/logs/${ticket_id}-outbox.jsonl"
+  rm -rf "$tmpdir"
+}
+
+# AUTONOMY is the effective mode: the strictest line, never the last one.
+test_autonomy_is_the_strictest_line() {
+  local out
+  out=$(_detect_resume_with_log "TEST-A3" \
+    "2026-07-05T10:00:00Z|META|schema|info|1" \
+    "2026-07-05T10:00:01Z|META|autonomy|info|semi-auto" \
+    "2026-07-05T10:00:02Z|META|autonomy|info|auto")
+  [ "$(_field "$out" AUTONOMY)" = "semi-auto" ] || return 1
+  out=$(_detect_resume_with_log "TEST-A4" \
+    "2026-07-05T10:00:00Z|META|schema|info|1" \
+    "2026-07-05T10:00:01Z|META|autonomy|info|auto" \
+    "2026-07-05T10:00:02Z|META|autonomy|info|manual")
+  [ "$(_field "$out" AUTONOMY)" = "manual" ] || return 1
+  out=$(_detect_resume_with_log "TEST-A5" \
+    "2026-07-05T10:00:00Z|META|schema|info|1" \
+    "2026-07-05T10:00:01Z|META|autonomy|info|auto" \
+    "2026-07-05T10:00:02Z|META|autonomy|info|yolo")
+  [ "$(_field "$out" AUTONOMY)" = "manual" ]
+}
+
 # ── VERIFY checkpoint resume, attempt-scoped (DET-RV-16) ────────────────────
 
 test_verify_checkpoint_current_attempt() {
@@ -1742,6 +2006,15 @@ for fn in \
   test_gate_non_reconcile_zombie_falls_back_to_step_3 \
   test_autonomy_reported_on_fresh_step_1_run \
   test_autonomy_defaults_to_manual_without_log_entry \
+  test_autonomy_is_the_strictest_line \
+  test_auto_complex_hold_routes_to_entry_gate \
+  test_auto_plan_changed_hold_routes_to_entry_gate \
+  test_auto_open_question_and_other_holds_stay_held \
+  test_semi_auto_and_manual_complex_hold_stays_held \
+  test_auto_later_hold_is_not_hidden_by_earlier_pass \
+  test_auto_reapprove_hold_reruns_the_gate \
+  test_auto_reapprove_hold_that_would_hold_again_stays_held_quietly \
+  test_regression_risk_stop_gets_no_automatic_route \
   test_branch_context_survives_resume \
   test_branch_context_carries_uat_policy \
   test_uat_policy_defaults_on_log_without_field \

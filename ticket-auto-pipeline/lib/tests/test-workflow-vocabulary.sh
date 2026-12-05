@@ -118,6 +118,16 @@ test_ten_new_facts_all_declared() {
   return 0
 }
 
+# auto-mode-no-complexity-hold D5: a risk recorded and not gated is its own
+# event. It projects nothing, and neither its name nor its payload can be
+# read as a gate hold or a gate release (fleetd pairs those two by name).
+test_regression_risk_recorded_declared() {
+  [ "$(jq -c '.vocabulary["regression-risk-recorded"] | [.emitted_by, .payload, (.description | type), has("trigger")]' "$WF")" = \
+    '["regression-risk.sh check",{"risk":"string"},"string",false]' ] &&
+    [ "$(jq -c '.board_drivers.linear.events | [has("regression-risk-recorded"), .["regression-risk-recorded"]]' "$WF")" = '[true,null]' ] &&
+    [ "$(jq -r '[.triggers[] | select(.emits.event == "regression-risk-recorded")] | length' "$WF")" = "0" ]
+}
+
 # ── tracker-flow-projection-cutover (Change 2): the projection table ───────
 
 test_every_vocabulary_event_has_board_drivers_entry() {
@@ -245,6 +255,7 @@ _run "no event name is a Linear state/label name verbatim" test_no_event_name_is
 _run "pr-review-passed declares uat_required as bool" test_pr_review_passed_declared_with_bool_payload
 _run "human-approved declares provenance, filled by the human-approve trigger" test_human_approved_declares_provenance
 _run "all ten new (non-trigger) facts are declared" test_ten_new_facts_all_declared
+_run "regression-risk-recorded is declared, projects nothing, has no trigger" test_regression_risk_recorded_declared
 _run "every vocabulary event has a board_drivers.linear.events entry" test_every_vocabulary_event_has_board_drivers_entry
 _run "board_drivers labels are confined to projected_labels" test_board_drivers_labels_confined_to_projected_set
 _run "board_drivers agrees with the single trigger it mirrors" test_board_drivers_agrees_with_single_trigger_label_delta

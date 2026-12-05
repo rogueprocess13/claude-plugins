@@ -410,6 +410,48 @@ EOF
   ' >/dev/null
 }
 
+# auto-mode-no-complexity-hold D1: the run record's autonomy is the effective
+# mode (the strictest META|autonomy line, lib/autonomy.sh), the one the gates
+# used; never the last line. No line at all stays null.
+_autonomy_of() { # <mode>... — the run record's autonomy for a log with these lines
+  _setup
+  local log="$_ws/CRE-9-pipeline.log" m json
+  echo '2026-09-01T00:00:00Z|META|schema|info|1' >"$log"
+  for m in "$@"; do
+    printf '2026-09-01T00:00:01Z|META|autonomy|info|%s\n' "$m" >>"$log"
+  done
+  echo '2026-09-01T00:00:02Z|META|outcome|info|completed: STEP_6' >>"$log"
+  json=$(run_summary_json "CRE-9" "$log" 0)
+  _teardown
+  jq -r '.autonomy | if . == null then "null" else . end' <<<"$json"
+}
+test_json_autonomy_is_the_effective_mode() {
+  local got
+  got="$(_autonomy_of auto)|$(_autonomy_of semi-auto)|$(_autonomy_of manual)"
+  [ "$got" = "auto|semi-auto|manual" ] || {
+    echo "single line: got $got"
+    return 1
+  }
+  got="$(_autonomy_of semi-auto auto)|$(_autonomy_of manual auto)|$(_autonomy_of auto semi-auto)|$(_autonomy_of auto manual)"
+  [ "$got" = "semi-auto|manual|semi-auto|manual" ] || {
+    echo "strictest line wins: got $got"
+    return 1
+  }
+  got="$(_autonomy_of garbage)|$(_autonomy_of auto 'auto|x')"
+  [ "$got" = "manual|manual" ] || {
+    echo "unknown value reads as manual: got $got"
+    return 1
+  }
+}
+test_json_autonomy_null_without_a_line() {
+  local got
+  got=$(_autonomy_of)
+  [ "$got" = "null" ] || {
+    echo "no META|autonomy line: expected null, got $got"
+    return 1
+  }
+}
+
 test_json_empty_window_is_valid_json_with_zero_counters() {
   _setup
   local log="$_ws/CRE-7-pipeline.log"
@@ -706,6 +748,8 @@ for fn in \
   test_json_inherits_pr_from_unfinished_earlier_run \
   test_json_does_not_inherit_pr_from_completed_earlier_run \
   test_json_token_split_summed_across_phases \
+  test_json_autonomy_is_the_effective_mode \
+  test_json_autonomy_null_without_a_line \
   test_json_empty_window_is_valid_json_with_zero_counters \
   test_json_reconcile_cycles_counts_each_cycle_once \
   test_json_new_evidence_lines_change_no_counter \

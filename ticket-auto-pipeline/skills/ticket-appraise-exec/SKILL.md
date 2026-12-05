@@ -201,7 +201,7 @@ bash ~/.claude/skills/lib/regression-guard.sh write "{TICKET-ID}" "{TICKET_DIR}/
 ```
 It gates CONFLICT, and SUPERSEDES of a ticket outside this epic and `blocked_by` (`## ⚠️ Regression Risk`); the rest go to `## Regression Notes`.
 
-**E. Print** `REGRESSION_GUARD_WORST`; if `REGRESSION_GUARD_GATED` > 0 add: `Implementation holds until a person runs regression-ack.sh.`
+**E. Print** `REGRESSION_GUARD_WORST`; if `REGRESSION_GUARD_GATED` > 0 add: `Outside auto mode a person must run regression-ack.sh.`
 
 If no overlap: write nothing — proceed silently.
 

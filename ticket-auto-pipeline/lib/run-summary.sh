@@ -22,6 +22,9 @@ fi
 if ! declare -f get_ticket_manifest_field >/dev/null 2>&1; then
   [ -f "$_RS_LIB_DIR/manifest-read.sh" ] && source "$_RS_LIB_DIR/manifest-read.sh"
 fi
+if ! declare -f autonomy_effective >/dev/null 2>&1; then
+  [ -f "$_RS_LIB_DIR/autonomy.sh" ] && source "$_RS_LIB_DIR/autonomy.sh"
+fi
 
 # ── run_summary_window ───────────────────────────────────────────────────────
 # Prints the lines from the last META|run-id line (inclusive) to EOF. Falls
@@ -252,7 +255,13 @@ run_summary_json() {
 
   local complexity autonomy
   complexity=$(grep '|META|complexity|info|' "$log_file" 2>/dev/null | tail -1 | _rs_field5) || true
-  autonomy=$(grep '|META|autonomy|info|' "$log_file" 2>/dev/null | tail -1 | _rs_field5) || true
+  # The effective mode (lib/autonomy.sh): the strictest META|autonomy line,
+  # the one the gates used. A log with no such line reports null, as before:
+  # an evidence record does not invent a mode.
+  autonomy=""
+  if declare -f autonomy_effective >/dev/null 2>&1 && autonomy_recorded "$log_file"; then
+    autonomy=$(autonomy_effective "$log_file") || autonomy=""
+  fi
 
   # ── dor_quality_score (dor-quality-score, task 7.3) — read from the
   # ticket manifest's ready.score, when a manifest and manifest-read.sh are

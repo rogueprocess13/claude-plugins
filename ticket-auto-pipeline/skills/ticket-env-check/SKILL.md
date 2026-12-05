@@ -81,7 +81,7 @@ Vars that require **manual setup** (secrets — cannot discover):
 | missing | `LINEAR_API_KEY` | Linear → Settings → API → Create personal API key |
 | missing | `ANTHROPIC_AUTH_TOKEN` | Your LLM provider's API key page |
 | missing | `GITHUB_PERSONAL_ACCESS_TOKEN` | GitHub → Settings → Developer settings → Personal access tokens |
-| warn | `TICKET_AUTONOMY` | Set to `auto`, `semi-auto`, or `manual` in `settings.local.json` |
+| warn | `TICKET_AUTONOMY` | `auto` (no hold for complexity), `semi-auto` (complex tickets wait for a person) or `manual`, in `settings.local.json` |
 
 **Linear labels.** With `LINEAR_API_KEY` loaded, the check also reports `LINEAR_TEAM` and one `label:<name>` row per label the board driver projects (`needs-info`, `needs-adr`, `rejected`, `reviewed`). The driver never creates a label, so a missing one makes that event's board projection fail. If any `label:` row is `missing`, ask: **"N Linear label(s) missing in team {TEAM}: {names}. Create them?"** On yes, re-run Step 1's block with `--create-labels` added to the `bash "$ENV_CHECK"` call and show the `label:` rows again. That is the only write this skill makes, and only after the user agrees. A `LINEAR_TEAM` `warn` means several teams are visible: the user sets `LINEAR_TEAM_ID` (key, name or id).
 

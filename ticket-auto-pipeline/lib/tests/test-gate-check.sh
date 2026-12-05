@@ -51,6 +51,13 @@ _setup() {
   HB_LOG_FILE="${_ws}/${_tid}-heartbeat.log"
   TICKET_ID="$_tid"
 
+  # A scratch tickets root, empty until a test or the mock flow.sh writes a
+  # manifest in it (auto-mode-no-complexity-hold: in auto mode the gate reads
+  # the manifest back after its policy approval, so a run with no root holds).
+  # A test with its own root passes `REPOS_ROOT=... _gate_entry` as before.
+  export REPOS_ROOT="${_ws}/repos-root"
+  mkdir -p "$REPOS_ROOT"
+
   # Reset mocked functions after sourcing
   _install_mocks
 }
@@ -80,10 +87,25 @@ _install_mocks() {
   _resolve_flow_sh() { echo "${_ws}/mock-flow.sh"; }
   FLOW_SH="${_ws}/mock-flow.sh"
 
-  # Create a stub flow.sh that records calls
+  # Create a stub flow.sh that records calls. For `human-approve
+  # --provenance policy` it also does what the real flow.sh does to the
+  # manifest: creates it when the ticket has none (ensure_ticket_manifest),
+  # records the policy approval (set_ticket_approval, which drops
+  # approved_plan), moves the stage to Ready and advances `rev`.
+  # MOCK_FLOW_NO_WRITE=1: the call is recorded and nothing is written (a
+  # flow.sh whose write did not take); MOCK_FLOW_RC is then its exit code.
   cat >"${_ws}/mock-flow.sh" <<FLOWEOF
 #!/usr/bin/env bash
 echo "flow-sh-called|\$*" >> "${_ws}/flow-calls.log"
+[ "\${MOCK_FLOW_NO_WRITE:-}" != "1" ] || exit "\${MOCK_FLOW_RC:-0}"
+if [ "\${2:-}" = "human-approve" ] && [[ "\$*" == *"--provenance policy"* ]] && [ -n "\${REPOS_ROOT:-}" ]; then
+  source "${LIB_DIR}/manifest-write.sh"
+  ensure_ticket_manifest "\$1" >/dev/null 2>&1 || exit 0
+  set_ticket_approval "\$1" true policy >/dev/null 2>&1 || exit 0
+  set_ticket_stage "\$1" Ready >/dev/null 2>&1 || exit 0
+  _mp=\$(get_ticket_manifest_path "\$1") || exit 0
+  jq '.rev = ((.rev // 0) + 1)' "\$_mp" >"\$_mp.tmp" && mv "\$_mp.tmp" "\$_mp"
+fi
 exit 0
 FLOWEOF
   chmod +x "${_ws}/mock-flow.sh"
@@ -345,28 +367,34 @@ test_entry_simple_manual_held() {
   }
 }
 
-# 6. Complex → held regardless of autonomy (exit 1)
+# 6. Complex → held in semi-auto and manual mode (exit 1). Re-scoped from
+# `auto` by auto-mode-no-complexity-hold; the auto twin is
+# test_auto_complex_no_question_policy_approves.
 test_entry_complex_held() {
-  _setup
-  _scaffold_exec_done "complex" "auto" "openspec" "${_ws}/openspec-change.md"
+  local au rc
+  for au in semi-auto manual; do
+    _setup
+    _scaffold_exec_done "complex" "$au" "openspec" "${_ws}/openspec-change.md"
 
-  _gate_entry
-  local rc=$?
+    rc=0
+    _gate_entry || rc=$?
 
-  _teardown
-  [ "$rc" -eq 1 ] || {
-    echo "expected exit 1, got $rc"
-    return 1
-  }
+    _teardown
+    [ "$rc" -eq 1 ] || {
+      echo "$au: expected exit 1, got $rc"
+      return 1
+    }
+  done
 }
 
-# 6b. New auth logic plus one more axis is held in auto mode. The score is the
+# 6b. New auth logic plus one more axis is held in semi-auto mode (re-scoped
+# from `auto` by auto-mode-no-complexity-hold; the auto twin follows). The score is the
 # real complexity-score.sh output read by the real get_complexity, not a fake
 # value: `reversibility:auth-new` weighs 2 (issue #826), `cross-layer` 2, so
 # together they pass the threshold of 3.
-test_entry_auth_new_with_second_axis_held_in_auto() {
+test_entry_auth_new_with_second_axis_held_in_semi_auto() {
   _setup
-  _scaffold_exec_done "complex" "auto" "openspec" "${_ws}/openspec-change.md"
+  _scaffold_exec_done "complex" "semi-auto" "openspec" "${_ws}/openspec-change.md"
   local td="${_ws}/${_tid}--test" rc=0
   bash "$LIB_DIR/complexity-score.sh" write "$td" --axes "cross-layer,reversibility:auth-new" --reason "First sign-in module, UI and API." >/dev/null || rc=$?
   _fake_complexity=$(bash -c 'source "$1/notes-parse.sh"; get_complexity "$2"' _ "$LIB_DIR" "$td")
@@ -385,6 +413,32 @@ test_entry_auth_new_with_second_axis_held_in_auto() {
   _teardown
   [ "$rc" -eq 1 ] && [ "${held:-0}" -eq 1 ] && [ "${approved:-0}" -eq 0 ] || {
     echo "expected exit 1 with one held line and no auto-approve, got rc=$rc held=$held approved=$approved"
+    return 1
+  }
+}
+# 6c. The auto twin: the same real score is complex, and auto mode approves
+# it by policy instead of holding it.
+test_entry_auth_new_with_second_axis_passes_in_auto() {
+  _setup
+  _scaffold_exec_done "complex" "auto" "openspec" "${_ws}/openspec-change.md"
+  local td="${_ws}/${_tid}--test" rc=0
+  bash "$LIB_DIR/complexity-score.sh" write "$td" --axes "cross-layer,reversibility:auth-new" --reason "First sign-in module, UI and API." >/dev/null || rc=$?
+  _fake_complexity=$(bash -c 'source "$1/notes-parse.sh"; get_complexity "$2"' _ "$LIB_DIR" "$td")
+  [ "$rc" -eq 0 ] && [ "$_fake_complexity" = "complex" ] || {
+    echo "expected auth-new plus cross-layer to score complex, got '$_fake_complexity' (rc=$rc)"
+    _teardown
+    return 1
+  }
+
+  rc=0
+  _gate_entry || rc=$?
+  local held approved
+  held=$(grep -c '|GATE|gate|fail|held:' "$LOG_FILE" 2>/dev/null || true)
+  approved=$(grep -c '|GATE|gate|done|auto-approved (complex + auto, policy, open_human=0)$' "$LOG_FILE" 2>/dev/null || true)
+
+  _teardown
+  [ "$rc" -eq 0 ] && [ "${held:-0}" -eq 0 ] && [ "${approved:-0}" -eq 1 ] || {
+    echo "expected exit 0 with one policy auto-approve and no held line, got rc=$rc held=$held approved=$approved"
     return 1
   }
 }
@@ -483,7 +537,7 @@ test_entry_artifact_path_fallback_from_create_artifact() {
 # 11. Fleet-detect format: held log entry matches |GATE|gate|fail|held:
 test_entry_fleet_detect_format() {
   _setup
-  _scaffold_exec_done "complex" "auto" "openspec" "${_ws}/openspec-change.md"
+  _scaffold_exec_done "complex" "semi-auto" "openspec" "${_ws}/openspec-change.md"
 
   _gate_entry
 
@@ -2403,7 +2457,7 @@ test_entry_get_issue_malformed_payload_gate_stops() {
 # tracking happened to be in flight.
 test_entry_fetch_recovery_applies_same_criteria_not_a_pass() {
   _setup
-  _scaffold_exec_done "complex" "auto" "openspec" "${_ws}/openspec-change.md"
+  _scaffold_exec_done "complex" "semi-auto" "openspec" "${_ws}/openspec-change.md"
   get_issue() { return 1; }
 
   _gate_entry >/dev/null 2>&1
@@ -2653,7 +2707,7 @@ _scaffold_approved_no_stage_manifest() {
 # (the default _fake_issue below carries no "approved" label at all).
 test_check28b_manifest_approved_and_staged_passes() {
   _setup
-  _scaffold_exec_done "complex" "auto" "openspec" "${_ws}/openspec/changes/cre-47-test/tasks.md"
+  _scaffold_exec_done "complex" "semi-auto" "openspec" "${_ws}/openspec/changes/cre-47-test/tasks.md"
   _fake_issue='{"id":"CRE-47","title":"Test","state":{"name":"Backlog"},"labels":{"nodes":[{"name":"bug"}]}}'
 
   local repos_root
@@ -2679,7 +2733,7 @@ test_check28b_manifest_approved_and_staged_passes() {
 # release, once per approval, and changes neither the exit code nor the log.
 test_check28b_emits_released_human_once_per_approval() {
   _setup
-  _scaffold_exec_done "complex" "auto" "openspec" "${_ws}/openspec/changes/cre-47-test/tasks.md"
+  _scaffold_exec_done "complex" "semi-auto" "openspec" "${_ws}/openspec/changes/cre-47-test/tasks.md"
   _fake_issue='{"id":"CRE-47","title":"Test","state":{"name":"Backlog"},"labels":{"nodes":[{"name":"bug"}]}}'
 
   local repos_root rc1=0 rc2=0
@@ -2697,7 +2751,7 @@ test_check28b_emits_released_human_once_per_approval() {
   after_second=$(grep -c '|gate-released|' "${_ws}/emit-calls.log" 2>/dev/null || true)
   local emit_calls
   emit_calls=$(cat "${_ws}/emit-calls.log" 2>/dev/null || true)
-  done_lines=$(grep -c '|GATE|gate|done|auto-approved (complex + auto + approved)$' "$LOG_FILE" 2>/dev/null || true)
+  done_lines=$(grep -c '|GATE|gate|done|auto-approved (complex + semi-auto + approved)$' "$LOG_FILE" 2>/dev/null || true)
 
   rm -rf "$repos_root"
   _teardown
@@ -2723,7 +2777,7 @@ test_check28b_emits_released_human_once_per_approval() {
 # approved_plan.recorded_at, not the ticket.
 test_check28b_new_approval_emits_a_new_release() {
   _setup
-  _scaffold_exec_done "complex" "auto" "openspec" "${_ws}/openspec/changes/cre-47-test/tasks.md"
+  _scaffold_exec_done "complex" "semi-auto" "openspec" "${_ws}/openspec/changes/cre-47-test/tasks.md"
   _fake_issue='{"id":"CRE-47","title":"Test","state":{"name":"Backlog"},"labels":{"nodes":[{"name":"bug"}]}}'
 
   local repos_root mp count
@@ -2777,9 +2831,10 @@ _policy_approved_entry() {
     return 1
   }
 }
+# Re-scoped to semi-auto by auto-mode-no-complexity-hold; the auto twin is
+# test_auto_policy_already_approved_writes_no_second_approval.
 test_check28b_policy_approval_does_not_pass_complex() {
-  _policy_approved_entry complex auto openspec openspec-change.md &&
-    _policy_approved_entry complex semi-auto openspec openspec-change.md
+  _policy_approved_entry complex semi-auto openspec openspec-change.md
 }
 test_check28c_policy_approval_does_not_pass_complex_manual() {
   _policy_approved_entry complex manual openspec openspec-change.md
@@ -2835,17 +2890,21 @@ _implement_allowed() {
 }
 
 # The gap: complex + policy approval + Ready, no router.
+# Re-scoped to semi-auto and manual by auto-mode-no-complexity-hold; the auto
+# twin is test_implement_policy_approval_passes_complex_auto.
 test_implement_policy_approval_refused_for_complex() {
-  _implement_refused complex auto policy Ready &&
-    _implement_refused complex semi-auto policy Ready &&
+  _implement_refused complex semi-auto policy Ready &&
     _implement_refused complex manual policy Ready
+}
+test_implement_policy_approval_passes_complex_auto() {
+  _implement_allowed complex auto policy Ready
 }
 test_implement_policy_approval_refused_in_manual_mode() {
   _implement_refused simple manual policy Ready
 }
 test_implement_refusal_names_the_terminal_command() {
   local out
-  out=$(_implement_auth complex auto policy Ready) || true
+  out=$(_implement_auth complex semi-auto policy Ready) || true
   grep -q "bash ~/.claude/skills/ticket-approve/approve.sh ${_tid:-CRE-47}" <<<"$out" &&
     ! grep -qE '(^|[^s])/ticket-approve' <<<"$out"
 }
@@ -2870,11 +2929,18 @@ test_implement_unapproved_or_unstaged_refused() {
 # implementation is no exception: a ticket that needs a person is refused,
 # as the reapprove gate holds it; a simple auto ticket still goes on.
 test_implement_policy_rework_after_prior_implementation_refused() {
-  _implement_refused complex auto policy Ready prior-implement &&
+  _implement_refused complex semi-auto policy Ready prior-implement &&
     _implement_refused simple manual policy Ready prior-implement &&
     _implement_refused complex auto none Ready prior-implement &&
+    _implement_refused complex semi-auto none Ready prior-implement &&
     _implement_allowed simple auto policy Ready prior-implement &&
-    _implement_allowed complex auto human Ready prior-implement
+    _implement_allowed complex auto human Ready prior-implement &&
+    _implement_allowed complex semi-auto human Ready prior-implement
+}
+# The auto twin (auto-mode-no-complexity-hold D4): the rework loop of a
+# complex ticket does not wait for a person in auto mode.
+test_implement_policy_rework_after_prior_implementation_passes_complex_auto() {
+  _implement_allowed complex auto policy Ready prior-implement
 }
 # An open [needs-human] question makes a simple auto ticket a person's too
 # (Check 5a), and an unreadable complexity is never read as simple.
@@ -2917,21 +2983,34 @@ test_implement_agrees_with_entry_gate_on_policy_approvals() {
     done
   done
 }
+# The D2 table of auto-mode-no-complexity-hold. The one row that changed is
+# `complex auto 0` (was human, now policy); `complex semi-auto 0` keeps the
+# old answer.
 test_approval_need_rule() {
   [ "$(_gate_approval_need simple auto 0)" = "policy" ] &&
     [ "$(_gate_approval_need simple semi-auto)" = "policy" ] &&
     [ "$(_gate_approval_need simple auto 2)" = "human" ] &&
     [ "$(_gate_approval_need simple auto x)" = "human" ] &&
     [ "$(_gate_approval_need simple manual 0)" = "human" ] &&
-    [ "$(_gate_approval_need complex auto 0)" = "human" ] &&
+    [ "$(_gate_approval_need complex auto 0)" = "policy" ] &&
+    [ "$(_gate_approval_need complex auto)" = "policy" ] &&
+    [ "$(_gate_approval_need complex auto 1)" = "human" ] &&
+    [ "$(_gate_approval_need complex auto unreadable)" = "human" ] &&
+    [ "$(_gate_approval_need complex semi-auto 0)" = "human" ] &&
+    [ "$(_gate_approval_need complex manual 0)" = "human" ] &&
+    [ "$(_gate_approval_need simple semi-auto 0)" = "policy" ] &&
+    [ "$(_gate_approval_need simple semi-auto 1)" = "human" ] &&
     [ "$(_gate_approval_need "" auto 0)" = "human" ] &&
-    [ "$(_gate_approval_need simple "" 0)" = "human" ]
+    [ "$(_gate_approval_need openspec auto 0)" = "human" ] &&
+    [ "$(_gate_approval_need simple "" 0)" = "human" ] &&
+    [ "$(_gate_approval_need complex "" 0)" = "human" ] &&
+    [ "$(_gate_approval_need complex AUTO 0)" = "human" ]
 }
 # The CLI ticket-implement Step 1 runs: `gate-check.sh <ID> - - --mode
 # implement`, as its own process, log found through TAP_LOG, no heartbeat.
 test_implement_mode_cli() {
   _setup
-  _scaffold_exec_done "complex" "auto" "openspec" "${_ws}/openspec/changes/cre-47-test/tasks.md"
+  _scaffold_exec_done "complex" "semi-auto" "openspec" "${_ws}/openspec/changes/cre-47-test/tasks.md"
   local repos_root rc=0 out td
   repos_root=$(mktemp -d)
   td="${_ws}/${_tid}--test"
@@ -2977,7 +3056,7 @@ test_implement_skill_step1_calls_gate_check() {
 # 46. Check 2.8b: approved=true but no stage → two-factor check holds (D1)
 test_check28b_approved_without_stage_holds() {
   _setup
-  _scaffold_exec_done "complex" "auto" "openspec" "${_ws}/openspec-change.md"
+  _scaffold_exec_done "complex" "semi-auto" "openspec" "${_ws}/openspec-change.md"
   _fake_issue='{"id":"CRE-47","title":"Test","state":{"name":"Backlog"},"labels":{"nodes":[{"name":"bug"}]}}'
 
   local repos_root
@@ -3049,7 +3128,7 @@ test_check4_approved_without_stage_holds() {
 # tracker label does not approve") — and the missing manifest warns.
 test_check28b_live_label_ignored_manifest_missing_warns() {
   _setup
-  _scaffold_exec_done "complex" "auto" "openspec" "${_ws}/openspec-change.md"
+  _scaffold_exec_done "complex" "semi-auto" "openspec" "${_ws}/openspec-change.md"
   _fake_issue='{"id":"CRE-47","title":"Test","state":{"name":"Ready"},"labels":{"nodes":[{"name":"approved"},{"name":"bug"}]}}'
 
   local repos_root
@@ -3712,12 +3791,25 @@ test_t0_artifact_type_first_word_wins() {
 }
 test_t0_artifact_type_capitalised_openspec_is_openspec() {
   _setup
-  _scaffold_exec_done "complex" "auto" "OpenSpec" "${_ws}/simple-fix.md"
+  _scaffold_exec_done "complex" "semi-auto" "OpenSpec" "${_ws}/simple-fix.md"
   local rc=0
   _gate_entry || rc=$?
   local ok=0
   [ "$rc" -eq 1 ] && ! grep -q 'COMPLEXITY_ARTIFACT_MISMATCH' "$LOG_FILE" &&
     grep -q 'held: complex ticket' "$LOG_FILE" || ok=1
+  _teardown
+  return $ok
+}
+# The auto twin: the type still reads as openspec (no mismatch), and the
+# complex ticket is approved by policy.
+test_t0_artifact_type_capitalised_openspec_is_openspec_auto() {
+  _setup
+  _scaffold_exec_done "complex" "auto" "OpenSpec" "${_ws}/simple-fix.md"
+  local rc=0
+  _gate_entry || rc=$?
+  local ok=0
+  [ "$rc" -eq 0 ] && ! grep -q 'COMPLEXITY_ARTIFACT_MISMATCH' "$LOG_FILE" &&
+    grep -q '|GATE|gate|done|auto-approved (complex + auto, policy, open_human=0)$' "$LOG_FILE" || ok=1
   _teardown
   return $ok
 }
@@ -3887,11 +3979,14 @@ test_plan_binding_append_passes_and_logs() {
     return 1
   }
 }
+# Re-scoped from auto to semi-auto by auto-mode-no-complexity-hold (the pair
+# skipped is still the one where a simple ticket needs no person); the auto
+# twins are test_auto_stale_human_approval_* below.
 test_plan_binding_edit_holds_naming_the_file() {
   local out cx au
   for cx in complex simple; do
-    for au in auto manual; do
-      [ "$cx/$au" != "simple/auto" ] || continue
+    for au in semi-auto manual; do
+      [ "$cx/$au" != "simple/semi-auto" ] || continue
       out=$(_plan_bound_entry "$cx" "$au" edit)
       [ "${out%%|*}" = "1" ] &&
         grep -q '|GATE|gate|fail|held: PLAN_CHANGED_SINCE_APPROVAL — the plan changed after a person approved it: [a-z.-]*md (edited)' <<<"$out" &&
@@ -3906,7 +4001,7 @@ test_plan_binding_edit_holds_naming_the_file() {
 }
 test_plan_binding_legacy_unbound_approval_holds() {
   local out
-  out=$(_plan_bound_entry complex auto unbound)
+  out=$(_plan_bound_entry complex semi-auto unbound)
   [ "${out%%|*}" = "1" ] && grep -q 'held: PLAN_CHANGED_SINCE_APPROVAL — the approval predates plan binding' <<<"$out" || {
     echo "unbound: expected a hold that names plan binding, got: $out"
     return 1
@@ -3941,14 +4036,78 @@ test_plan_binding_policy_approval_unaffected() {
     return 1
   }
 }
+# _implement_stale_human <autonomy> <prior> <plan: rewrite|unbound> [question]
+# A complex ticket a person approved at Ready, whose plan was then rewritten
+# (or whose approval has no plan record), through --mode implement. Prints
+# the gate's output, "rc=<n>", "prov=<manifest provenance afterwards>" and
+# "flow=<number of flow.sh calls>".
+_implement_stale_human() {
+  _setup
+  _scaffold_exec_done complex "$1" simple-fix "${_ws}/${_tid}--test/simple-fix.md"
+  printf 'plan\n' >"${_ws}/${_tid}--test/simple-fix.md"
+  [ -z "$2" ] || _plog_raw "IMPLEMENT" "implement" "done" "Smooth"
+  local repos_root rc=0
+  repos_root=$(mktemp -d)
+  REPOS_ROOT="$repos_root" write_ticket_manifest "$_tid" "INIT-1" "feature" '[]' >/dev/null
+  REPOS_ROOT="$repos_root" set_ticket_approval "$_tid" "true" "human" >/dev/null
+  [ "$3" = "unbound" ] || _bind_plan "$repos_root"
+  REPOS_ROOT="$repos_root" set_ticket_stage "$_tid" "Ready" >/dev/null
+  [ "$3" != "rewrite" ] || printf 'other plan\n' >"${_ws}/${_tid}--test/simple-fix.md"
+  [ "${4:-}" != "question" ] || get_open_needs_human_count() { echo 1; }
+  REPOS_ROOT="$repos_root" _gate_implement || rc=$?
+  echo "rc=$rc"
+  echo "prov=$(REPOS_ROOT="$repos_root" get_ticket_manifest_field "$_tid" approval_provenance 2>/dev/null)"
+  echo "flow=$(grep -c . "$_flow_log" || true)"
+  rm -rf "$repos_root"
+  _teardown
+}
+# auto-mode-no-complexity-hold: in auto mode, with no open question, a
+# person's approval of an older plan (or one with no plan record) does not
+# refuse the implement check: the policy rule applies. The check stays
+# read-only. With an open question a person is needed, and the changed plan
+# is refused as before.
+test_plan_binding_implement_mode_auto_passes_changed_plan() {
+  local prior how out
+  for prior in "" prior-implement; do
+    for how in rewrite unbound; do
+      out=$(_implement_stale_human auto "$prior" "$how")
+      grep -qx 'IMPLEMENT_AUTH=approved' <<<"$out" && grep -qx 'rc=0' <<<"$out" &&
+        ! grep -q '^REASON=' <<<"$out" && grep -qx 'prov=human' <<<"$out" && grep -qx 'flow=0' <<<"$out" || {
+        echo "implement, auto, ($prior) $how: expected approved and no write, got: $out"
+        return 1
+      }
+    done
+  done
+  out=$(_implement_stale_human auto "" rewrite question)
+  grep -qx 'IMPLEMENT_AUTH=none' <<<"$out" && grep -qx 'rc=1' <<<"$out" &&
+    grep -q '^REASON=PLAN_CHANGED_SINCE_APPROVAL' <<<"$out" || {
+    echo "implement, auto, open question, changed plan: expected a refusal, got: $out"
+    return 1
+  }
+}
+test_plan_binding_implement_mode_semi_auto_and_manual_refuse_stale_or_unbound() {
+  local au how out
+  for au in semi-auto manual; do
+    for how in rewrite unbound; do
+      out=$(_implement_stale_human "$au" "" "$how")
+      grep -qx 'IMPLEMENT_AUTH=none' <<<"$out" && grep -qx 'rc=1' <<<"$out" &&
+        grep -q '^REASON=PLAN_CHANGED_SINCE_APPROVAL' <<<"$out" && grep -qx 'flow=0' <<<"$out" || {
+        echo "implement, $au, $how: expected a PLAN_CHANGED_SINCE_APPROVAL refusal, got: $out"
+        return 1
+      }
+    done
+  done
+}
 # --mode implement refuses a changed plan with the hold code, and the policy
 # fallback for a ticket with a prior implementation never covers it.
+# Re-scoped from auto to semi-auto by auto-mode-no-complexity-hold; the auto
+# twin is test_plan_binding_implement_mode_auto_passes_changed_plan.
 test_plan_binding_implement_mode_refuses_changed_plan() {
   local prior out rc
   for prior in "" prior-implement; do
     out=$(
       _setup
-      _scaffold_exec_done complex auto simple-fix "${_ws}/${_tid}--test/simple-fix.md"
+      _scaffold_exec_done complex semi-auto simple-fix "${_ws}/${_tid}--test/simple-fix.md"
       printf 'plan\n' >"${_ws}/${_tid}--test/simple-fix.md"
       [ -z "$prior" ] || _plog_raw "IMPLEMENT" "implement" "done" "Smooth"
       repos_root=$(mktemp -d)
@@ -3998,11 +4157,13 @@ _reapprove_case() {
 }
 # The bug: a policy approval on a ticket that needs a person was released,
 # and as `human`.
+# Re-scoped from auto to semi-auto by auto-mode-no-complexity-hold; the auto
+# twin is test_reapprove_policy_releases_complex_auto_as_policy.
 test_reapprove_policy_holds_ticket_that_needs_a_person() {
   local out cx au
   for cx in complex simple; do
-    for au in auto manual; do
-      [ "$cx/$au" != "simple/auto" ] || continue
+    for au in semi-auto manual; do
+      [ "$cx/$au" != "simple/semi-auto" ] || continue
       out=$(_reapprove_case "$cx" "$au" policy)
       [ "${out%%|*}" = "1" ] &&
         grep -q '|GATE|reapprove|fail|held: the amended plan needs a person' <<<"$out" &&
@@ -4039,29 +4200,1145 @@ test_reapprove_human_approval_of_amended_plan_releases_as_human() {
     return 1
   }
 }
+# Re-scoped from auto to semi-auto (and manual) by
+# auto-mode-no-complexity-hold; the auto twin is
+# test_reapprove_auto_stale_human_approval_passes_as_policy.
 test_reapprove_human_approval_of_other_plan_holds() {
+  local out au
+  for au in semi-auto manual; do
+    out=$(_reapprove_case complex "$au" human rewrite)
+    [ "${out%%|*}" = "1" ] &&
+      grep -q '|GATE|reapprove|fail|held: PLAN_CHANGED_SINCE_APPROVAL' <<<"$out" &&
+      grep -q 'gate-held|{"reason":"reapprove-plan-changed"}' <<<"$out" &&
+      ! grep -q 'gate-released' <<<"$out" || {
+      echo "complex/$au human, plan rewritten: expected a plan hold, got: $out"
+      return 1
+    }
+  done
+}
+# _reapprove_stale_human <complexity> <autonomy> <plan: rewrite|unbound> [question]
+# A person's approval at Ready whose plan was rewritten after it (or that has
+# no plan record), through the reapprove gate. Honours MOCK_FLOW_NO_WRITE.
+# Prints "<rc>", "prov=<manifest provenance afterwards>",
+# "bound=<approved_plan present>", "flow=<flow.sh calls>", then the log and
+# the emit_event calls.
+_reapprove_stale_human() {
+  _setup
+  local plan="${_ws}/${_tid}--test/simple-fix.md"
+  _scaffold_exec_done "$1" "$2" "simple-fix" "$plan"
+  printf 'plan\n\n## PR Review #1\nfix the gap\n' >"$plan"
+  _plog_raw "IMPLEMENT" "implement" "done" "Smooth"
+  _plog_raw "PR-REVIEW" "pr-review" "done" "WARN"
+  local repos_root rc=0
+  repos_root=$(mktemp -d)
+  REPOS_ROOT="$repos_root" write_ticket_manifest "$_tid" "INIT-1" "feature" '[]' >/dev/null
+  REPOS_ROOT="$repos_root" set_ticket_approval "$_tid" "true" "human" >/dev/null
+  [ "$3" = "unbound" ] || _bind_plan "$repos_root"
+  REPOS_ROOT="$repos_root" set_ticket_stage "$_tid" "Ready" >/dev/null
+  [ "$3" != "rewrite" ] || printf 'other plan\n' >"$plan"
+  [ "${4:-}" != "question" ] || get_open_needs_human_count() { echo 1; }
+  [ -z "${_reapprove_no_flow:-}" ] || FLOW_SH=""
+  REPOS_ROOT="$repos_root" _gate_reapprove >/dev/null 2>&1 || rc=$?
+  echo "$rc"
+  echo "prov=$(REPOS_ROOT="$repos_root" get_ticket_manifest_field "$_tid" approval_provenance 2>/dev/null)"
+  echo "bound=$(jq -r 'has("approved_plan")' "$(REPOS_ROOT="$repos_root" get_ticket_manifest_path "$_tid")")"
+  echo "flow=$(grep -c 'human-approve --provenance policy' "$_flow_log" || true)"
+  cat "$LOG_FILE"
+  cat "${_ws}/emit-calls.log" 2>/dev/null || true
+  rm -rf "$repos_root"
+  _teardown
+}
+# auto-mode-no-complexity-hold: auto never waits for a person because of
+# complexity, at the reapprove gate either. A person's approval of an older
+# plan, or one with no plan record, is replaced by a policy approval and the
+# release says `policy`.
+test_reapprove_auto_stale_human_approval_passes_as_policy() {
+  local out cx how
+  for cx in complex simple; do
+    for how in rewrite unbound; do
+      out=$(_reapprove_stale_human "$cx" auto "$how")
+      [ "$(head -1 <<<"$out")" = "0" ] &&
+        grep -qx 'prov=policy' <<<"$out" && grep -qx 'bound=false' <<<"$out" && grep -qx 'flow=1' <<<"$out" &&
+        grep -q '|GATE|reapprove|done|' <<<"$out" &&
+        grep -q 'gate-released|{"provenance":"policy"}' <<<"$out" &&
+        ! grep -q '"provenance":"human"' <<<"$out" &&
+        ! grep -q 'gate-held' <<<"$out" && ! grep -q 'held:' <<<"$out" &&
+        ! grep -q 'gate-warn' <<<"$out" || {
+        echo "reapprove, $cx/auto, $how: expected a policy release over the stale approval, got: $out"
+        return 1
+      }
+    done
+  done
+}
+# The replacing write did not take: the gate fails closed, as the entry gate
+# does. One gate-warn line, the plan hold, no done line and no release. A
+# write that did not take is never a pass.
+test_reapprove_auto_stale_human_write_fails_holds() {
+  local out cx how
+  for cx in complex simple; do
+    for how in rewrite unbound; do
+      out=$(MOCK_FLOW_NO_WRITE=1 MOCK_FLOW_RC=13 _reapprove_stale_human "$cx" auto "$how")
+      [ "$(head -1 <<<"$out")" = "1" ] && grep -qx 'prov=human' <<<"$out" && grep -qx 'flow=1' <<<"$out" &&
+        [ "$(grep -c '|META|gate-warn|warn|' <<<"$out")" = "1" ] &&
+        grep -q '|META|gate-warn|warn|POLICY_APPROVAL_NOT_RECORDED — flow.sh human-approve exit 13 (reapprove gate)$' <<<"$out" &&
+        [ "$(grep -c '|GATE|reapprove|fail|held: PLAN_CHANGED_SINCE_APPROVAL' <<<"$out")" = "1" ] &&
+        [ "$(grep -c 'gate-held|{"reason":"reapprove-plan-changed"}' <<<"$out")" = "1" ] &&
+        ! grep -q '|GATE|reapprove|done|' <<<"$out" && ! grep -q 'gate-released' <<<"$out" &&
+        ! grep -q 'gate-stop' <<<"$out" || {
+        echo "reapprove, $cx/auto, $how, write failed: expected a hold with one warn, got: $out"
+        return 1
+      }
+    done
+  done
+}
+# flow.sh reports success and the manifest still does not record a policy
+# approval: the read-back decides, not the exit code.
+test_reapprove_auto_stale_human_write_reports_ok_but_not_recorded_holds() {
   local out
-  out=$(_reapprove_case complex auto human rewrite)
-  [ "${out%%|*}" = "1" ] &&
+  out=$(MOCK_FLOW_NO_WRITE=1 MOCK_FLOW_RC=0 _reapprove_stale_human complex auto rewrite)
+  [ "$(head -1 <<<"$out")" = "1" ] && grep -qx 'prov=human' <<<"$out" &&
+    grep -q '|META|gate-warn|warn|POLICY_APPROVAL_NOT_RECORDED — the manifest does not record a policy approval at stage Ready after flow.sh human-approve (reapprove gate)$' <<<"$out" &&
+    grep -q '|GATE|reapprove|fail|held: PLAN_CHANGED_SINCE_APPROVAL' <<<"$out" &&
+    ! grep -q '|GATE|reapprove|done|' <<<"$out" && ! grep -q 'gate-released' <<<"$out" || {
+    echo "reapprove, complex/auto, stale, write reported ok but did not take: expected a hold, got: $out"
+    return 1
+  }
+}
+# flow.sh is not installed: same hold, the cause says so.
+test_reapprove_auto_stale_human_no_flow_sh_holds() {
+  local out
+  out=$(
+    _reapprove_no_flow=1 _reapprove_stale_human complex auto rewrite
+  )
+  [ "$(head -1 <<<"$out")" = "1" ] && grep -qx 'prov=human' <<<"$out" && grep -qx 'flow=0' <<<"$out" &&
+    grep -q '|META|gate-warn|warn|POLICY_APPROVAL_NOT_RECORDED — flow.sh not found (reapprove gate)$' <<<"$out" &&
+    grep -q 'gate-held|{"reason":"reapprove-plan-changed"}' <<<"$out" &&
+    ! grep -q 'gate-released' <<<"$out" || {
+    echo "reapprove, complex/auto, stale, no flow.sh: expected a hold, got: $out"
+    return 1
+  }
+}
+# The hold is not final: the next run of the gate writes the approval and
+# passes, with no person.
+test_reapprove_auto_failed_write_passes_on_the_next_run() {
+  _setup
+  local plan="${_ws}/${_tid}--test/simple-fix.md" repos_root rc1=0 rc2=0 prov
+  _scaffold_exec_done complex auto "simple-fix" "$plan"
+  printf 'plan\n' >"$plan"
+  repos_root=$(mktemp -d)
+  REPOS_ROOT="$repos_root" write_ticket_manifest "$_tid" "INIT-1" "feature" '[]' >/dev/null
+  REPOS_ROOT="$repos_root" set_ticket_approval "$_tid" "true" "human" >/dev/null
+  _bind_plan "$repos_root"
+  REPOS_ROOT="$repos_root" set_ticket_stage "$_tid" "Ready" >/dev/null
+  printf 'other plan\n' >"$plan"
+  MOCK_FLOW_NO_WRITE=1 MOCK_FLOW_RC=13 REPOS_ROOT="$repos_root" _gate_reapprove >/dev/null 2>&1 || rc1=$?
+  REPOS_ROOT="$repos_root" _gate_reapprove >/dev/null 2>&1 || rc2=$?
+  prov=$(REPOS_ROOT="$repos_root" get_ticket_manifest_field "$_tid" approval_provenance 2>/dev/null)
+  local ok=0
+  [ "$rc1" = "1" ] && [ "$rc2" = "0" ] && [ "$prov" = "policy" ] &&
+    [ "$(grep -c '|GATE|reapprove|done|' "$LOG_FILE")" = "1" ] &&
+    [ "$(grep -c 'gate-released|{"provenance":"policy"}' "${_ws}/emit-calls.log")" = "1" ] &&
+    ! grep -q '"provenance":"human"' "${_ws}/emit-calls.log" || ok=1
+  [ "$ok" = "0" ] || echo "failed write then retry: rc1=$rc1 rc2=$rc2 prov=$prov log: $(cat "$LOG_FILE")"
+  rm -rf "$repos_root"
+  _teardown
+  return "$ok"
+}
+# With an open question a person is needed, so the stale approval holds, in
+# auto mode too. A valid person's approval is left as it is.
+test_reapprove_auto_stale_human_with_open_question_holds() {
+  local out
+  out=$(_reapprove_stale_human complex auto rewrite question)
+  [ "$(head -1 <<<"$out")" = "1" ] && grep -qx 'prov=human' <<<"$out" && grep -qx 'flow=0' <<<"$out" &&
     grep -q '|GATE|reapprove|fail|held: PLAN_CHANGED_SINCE_APPROVAL' <<<"$out" &&
     grep -q 'gate-held|{"reason":"reapprove-plan-changed"}' <<<"$out" &&
     ! grep -q 'gate-released' <<<"$out" || {
-    echo "complex/auto human, plan rewritten: expected a plan hold, got: $out"
+    echo "reapprove, complex/auto, stale, open question: expected a plan hold, got: $out"
+    return 1
+  }
+  out=$(_reapprove_stale_human complex auto none)
+  [ "$(head -1 <<<"$out")" = "0" ] && grep -qx 'prov=human' <<<"$out" && grep -qx 'bound=true' <<<"$out" &&
+    grep -qx 'flow=0' <<<"$out" && grep -q 'gate-released|{"provenance":"human"}' <<<"$out" || {
+    echo "reapprove, complex/auto, a valid person's approval: expected a human release and no write, got: $out"
+    return 1
+  }
+}
+# semi-auto and manual: a stale or unbound approval of a ticket that needs a
+# person holds, and nothing is written.
+test_reapprove_semi_auto_stale_or_unbound_human_approval_holds() {
+  local out au how
+  for au in semi-auto manual; do
+    for how in rewrite unbound; do
+      out=$(_reapprove_stale_human complex "$au" "$how")
+      [ "$(head -1 <<<"$out")" = "1" ] && grep -qx 'prov=human' <<<"$out" && grep -qx 'flow=0' <<<"$out" &&
+        grep -q '|GATE|reapprove|fail|held: PLAN_CHANGED_SINCE_APPROVAL' <<<"$out" &&
+        grep -q 'gate-held|{"reason":"reapprove-plan-changed"}' <<<"$out" &&
+        ! grep -q 'gate-released' <<<"$out" || {
+        echo "reapprove, complex/$au, $how: expected a plan hold, got: $out"
+        return 1
+      }
+    done
+  done
+}
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Auto mode never holds for complexity (auto-mode-no-complexity-hold, D2–D4)
+# ═══════════════════════════════════════════════════════════════════════════════
+
+# _auto_entry <complexity> <approval> [question] [plan] [runs]
+#   approval: none (manifest, stage Approve) | nomanifest | human (bound, at
+#             Ready) | human-nostage | policy (at Ready)
+#   question: none | question (one open [needs-human]) | unreadable (the
+#             counter fails)
+#   plan:     none | edit (the plan is rewritten after the approval) |
+#             unbound (a person's approval with no plan record)
+#   runs:     1 | 2 (the gate is evaluated twice)
+# Runs the entry gate in auto mode against the scratch REPOS_ROOT of _setup.
+# Honours MOCK_FLOW_NO_WRITE / MOCK_FLOW_RC and AUTO_ENTRY_NO_ROOT=1 (the
+# gate runs with REPOS_ROOT unset). Prints "<rc>|<log>", the emit_event
+# calls, the flow.sh calls and one "MANIFEST=<json|none>" line.
+_auto_entry() {
+  _setup
+  local cx="$1" appr="${2:-none}" q="${3:-none}" edit="${4:-none}" runs="${5:-1}"
+  local plan="${_ws}/openspec/changes/cre-47-test/tasks.md" type="openspec"
+  [ "$cx" = "complex" ] || {
+    plan="${_ws}/${_tid}--test/simple-fix.md"
+    type="simple-fix"
+  }
+  _scaffold_exec_done "$cx" "auto" "$type" "$plan"
+  printf '# Plan\n- [ ] step one\n' >"$plan"
+  _fake_issue='{"id":"CRE-47","title":"Test","state":{"name":"Backlog"},"labels":{"nodes":[{"name":"bug"}]}}'
+  _fake_manifest_exists_override="false"
+  case "$q" in
+  question) printf '\n## Open Questions\n- [needs-human] Which currency applies?\n' >>"${_ws}/${_tid}--test/notes.md" ;;
+  unreadable)
+    get_open_needs_human_count() {
+      echo 0
+      return 1
+    }
+    ;;
+  esac
+  local root="$REPOS_ROOT" rc=0 rc2=0 mp
+  if [ "$appr" = "nomanifest" ]; then
+    # A hand-applied tracker label approves nothing.
+    _fake_issue='{"id":"CRE-47","title":"Test","state":{"name":"Ready"},"labels":{"nodes":[{"name":"approved"},{"name":"bug"}]}}'
+  else
+    write_ticket_manifest "$_tid" "INIT-1" "feature" '[]' >/dev/null
+  fi
+  case "$appr" in
+  none) set_ticket_stage "$_tid" "Approve" >/dev/null ;;
+  human | human-nostage)
+    set_ticket_approval "$_tid" "true" "human" >/dev/null
+    [ "$edit" = "unbound" ] || _bind_plan "$root"
+    [ "$appr" = "human-nostage" ] || set_ticket_stage "$_tid" "Ready" >/dev/null
+    ;;
+  policy)
+    set_ticket_approval "$_tid" "true" "policy" >/dev/null
+    set_ticket_stage "$_tid" "Ready" >/dev/null
+    mp=$(get_ticket_manifest_path "$_tid")
+    jq '.rev = 3' "$mp" >"$mp.tmp" && mv "$mp.tmp" "$mp"
+    ;;
+  esac
+  [ "$edit" != "edit" ] || printf '# Plan\n- [ ] step two\n' >"$plan"
+  [ "${AUTO_ENTRY_NO_ROOT:-}" != "1" ] || unset REPOS_ROOT
+  _gate_entry >/dev/null 2>&1 || rc=$?
+  if [ "$runs" = "2" ]; then
+    _gate_entry >/dev/null 2>&1 || rc2=$?
+    rc="$rc$rc2"
+  fi
+  printf '%s|%s\n' "$rc" "$(cat "$LOG_FILE")"
+  cat "${_ws}/emit-calls.log" 2>/dev/null || true
+  cat "$_flow_log" 2>/dev/null || true
+  mp=$(REPOS_ROOT="$root" get_ticket_manifest_path "$_tid" 2>/dev/null) || mp=""
+  if [ -n "$mp" ] && [ -f "$mp" ]; then
+    printf 'MANIFEST=%s\n' "$(jq -c . "$mp")"
+  else
+    echo "MANIFEST=none"
+  fi
+  _teardown
+}
+# _auto_passed <out> <class> <provenance> <open> — rc 0, the done line, one
+# release with that provenance, no hold of any kind.
+_auto_passed() {
+  [ "${1%%|*}" = "0" ] &&
+    [ "$(grep -c "|GATE|gate|done|auto-approved ($2 + auto, $3, open_human=$4)\$" <<<"$1")" = "1" ] &&
+    [ "$(grep -c '|gate-released|' <<<"$1")" = "1" ] &&
+    grep -q "^emit_event|CRE-47|gate-released|{\"provenance\":\"$3\"}|idem=CRE-47:gate-released:" <<<"$1" &&
+    ! grep -q '|GATE|gate|fail|' <<<"$1" &&
+    ! grep -q '|gate-held|' <<<"$1" &&
+    ! grep -q 'POLICY_APPROVAL_NOT_RECORDED' <<<"$1"
+}
+# _auto_held <out> <reason> <log text> — rc 1, that hold, no approval of any
+# kind written or logged.
+_auto_held() {
+  [ "${1%%|*}" = "1" ] &&
+    grep -qF "|GATE|gate|fail|held: $3" <<<"$1" &&
+    grep -q "^emit_event|CRE-47|gate-held|{\"reason\":\"$2\"}" <<<"$1" &&
+    ! grep -q '|GATE|gate|done|' <<<"$1" &&
+    ! grep -q 'auto-approved' <<<"$1" &&
+    ! grep -q '|gate-released|' <<<"$1"
+}
+_auto_flow_calls() { grep -c '^flow-sh-called|' <<<"$1" || true; }
+
+# Requirement "Auto mode approves by policy whatever the complexity class".
+test_auto_complex_no_question_policy_approves() {
+  local out
+  out=$(_auto_entry complex none)
+  _auto_passed "$out" complex policy 0 &&
+    [ "$(_auto_flow_calls "$out")" = "1" ] &&
+    grep -q '^flow-sh-called|CRE-47 human-approve --provenance policy$' <<<"$out" &&
+    grep -q 'idem=CRE-47:gate-released:rev[0-9][0-9]*$' <<<"$out" &&
+    grep -q '^MANIFEST=.*"approved":true' <<<"$out" &&
+    grep -q '^MANIFEST=.*"approval_provenance":"policy"' <<<"$out" &&
+    grep -q '^MANIFEST=.*"stage":"Ready"' <<<"$out" &&
+    ! grep -q '^MANIFEST=.*"approved_plan"' <<<"$out" || {
+    echo "complex/auto, no question: expected a policy approval and pass, got: $out"
+    return 1
+  }
+}
+test_auto_simple_no_question_policy_approves() {
+  local out
+  out=$(_auto_entry simple none)
+  _auto_passed "$out" simple policy 0 && [ "$(_auto_flow_calls "$out")" = "1" ] || {
+    echo "simple/auto, no question: expected a policy approval and pass, got: $out"
+    return 1
+  }
+}
+# A ticket with no manifest yet: flow.sh creates one, as the real one does.
+test_auto_complex_no_manifest_flow_creates_it() {
+  local out
+  out=$(_auto_entry complex nomanifest)
+  _auto_passed "$out" complex policy 0 &&
+    grep -q '^MANIFEST=.*"approval_provenance":"policy"' <<<"$out" || {
+    echo "complex/auto, no manifest: expected flow.sh to create it and the gate to pass, got: $out"
+    return 1
+  }
+}
+# Scenario "Gate re-run adds nothing": one approval, one release, two done lines.
+test_auto_gate_rerun_adds_no_second_release() {
+  local out cx
+  for cx in complex simple; do
+    out=$(_auto_entry "$cx" none none none 2)
+    [ "${out%%|*}" = "00" ] &&
+      [ "$(_auto_flow_calls "$out")" = "1" ] &&
+      [ "$(grep -c '|gate-released|' <<<"$out")" = "1" ] &&
+      [ "$(grep -c "|GATE|gate|done|auto-approved ($cx + auto, policy, open_human=0)\$" <<<"$out")" = "2" ] || {
+      echo "$cx/auto, two runs: expected one approval and one release, got: $out"
+      return 1
+    }
+  done
+}
+# Scenario "A ticket a person approved": the provenance is the manifest's.
+test_auto_complex_human_approval_passes_as_human() {
+  local out
+  out=$(_auto_entry complex human)
+  _auto_passed "$out" complex human 0 &&
+    [ "$(_auto_flow_calls "$out")" = "0" ] &&
+    grep -qE 'idem=CRE-47:gate-released:[0-9a-f]{12}:[0-9TZ:-]+$' <<<"$out" &&
+    grep -q '^MANIFEST=.*"approval_provenance":"human"' <<<"$out" &&
+    grep -q '^MANIFEST=.*"approved_plan"' <<<"$out" || {
+    echo "complex/auto, human approval: expected a human release and no flow.sh call, got: $out"
+    return 1
+  }
+}
+# The auto twins of test_check28b_emits_released_human_once_per_approval and
+# test_check28b_new_approval_emits_a_new_release.
+test_auto_human_approval_emits_released_once_per_approval() {
+  local out
+  out=$(_auto_entry complex human none none 2)
+  [ "${out%%|*}" = "00" ] &&
+    [ "$(grep -c '|gate-released|' <<<"$out")" = "1" ] &&
+    [ "$(grep -c '|GATE|gate|done|auto-approved (complex + auto, human, open_human=0)$' <<<"$out")" = "2" ] || {
+    echo "complex/auto, human approval, two runs: expected one release, got: $out"
+    return 1
+  }
+}
+test_auto_new_human_approval_emits_a_new_release() {
+  _setup
+  _scaffold_exec_done "complex" "auto" "openspec" "${_ws}/openspec/changes/cre-47-test/tasks.md"
+  _fake_issue='{"id":"CRE-47","title":"Test","state":{"name":"Backlog"},"labels":{"nodes":[{"name":"bug"}]}}'
+  _fake_manifest_exists_override="false"
+  local mp count
+  write_ticket_manifest "$_tid" "INIT-1" "feature" '[]' >/dev/null
+  set_ticket_approval "$_tid" "true" "human" >/dev/null
+  _bind_plan "$REPOS_ROOT"
+  set_ticket_stage "$_tid" "Ready" >/dev/null
+  _gate_entry >/dev/null 2>&1 || true
+  mp=$(get_ticket_manifest_path "$_tid")
+  jq '.approved_plan.recorded_at = "2030-01-02T03:04:05Z"' "$mp" >"$mp.tmp" && mv "$mp.tmp" "$mp"
+  _gate_entry >/dev/null 2>&1 || true
+  count=$(grep -c '|gate-released|{"provenance":"human"}' "${_ws}/emit-calls.log" 2>/dev/null || true)
+  _teardown
+  [ "$count" = "2" ] || {
+    echo "expected two human releases for two approvals, got $count"
+    return 1
+  }
+}
+# Scenario "A ticket the policy already approved": no second approval. The
+# auto twin of test_check28b_policy_approval_does_not_pass_complex.
+test_auto_policy_already_approved_writes_no_second_approval() {
+  local out cx
+  for cx in complex simple; do
+    out=$(_auto_entry "$cx" policy)
+    _auto_passed "$out" "$cx" policy 0 &&
+      [ "$(_auto_flow_calls "$out")" = "0" ] &&
+      grep -q 'idem=CRE-47:gate-released:rev3$' <<<"$out" || {
+      echo "$cx/auto, policy approval at Ready: expected a pass with no second approval, got: $out"
+      return 1
+    }
+  done
+}
+# Scenario "A person's approval of an older plan, no open question": the
+# stale approval does not count; a policy approval replaces it (and drops
+# approved_plan). The auto twins of test_plan_binding_edit_holds_naming_the_file
+# and test_plan_binding_legacy_unbound_approval_holds.
+test_auto_stale_human_approval_no_question_replaced_by_policy() {
+  local out cx edit
+  for cx in complex simple; do
+    for edit in edit unbound; do
+      out=$(_auto_entry "$cx" human none "$edit")
+      _auto_passed "$out" "$cx" policy 0 &&
+        [ "$(_auto_flow_calls "$out")" = "1" ] &&
+        grep -q '^MANIFEST=.*"approval_provenance":"policy"' <<<"$out" &&
+        ! grep -q '^MANIFEST=.*"approved_plan"' <<<"$out" &&
+        ! grep -q 'PLAN_CHANGED_SINCE_APPROVAL' <<<"$out" &&
+        ! grep -q '"provenance":"human"' <<<"$out" || {
+        echo "$cx/auto, human approval of an older plan ($edit), no question: expected a policy approval in its place, got: $out"
+        return 1
+      }
+    done
+  done
+}
+# The same, with an open question: the hold is PLAN_CHANGED_SINCE_APPROVAL as
+# before, and the person's approval is left as it is.
+test_auto_stale_human_approval_with_question_holds_plan_changed() {
+  local out cx
+  for cx in complex simple; do
+    out=$(_auto_entry "$cx" human question edit)
+    _auto_held "$out" plan-changed-since-approval "PLAN_CHANGED_SINCE_APPROVAL — the plan changed after a person approved it:" &&
+      [ "$(_auto_flow_calls "$out")" = "0" ] &&
+      grep -q 'approve.sh CRE-47' <<<"$out" &&
+      grep -q '^MANIFEST=.*"approval_provenance":"human"' <<<"$out" || {
+      echo "$cx/auto, human approval of an older plan, open question: expected a PLAN_CHANGED_SINCE_APPROVAL hold, got: $out"
+      return 1
+    }
+  done
+  out=$(_auto_entry complex human question unbound)
+  _auto_held "$out" plan-changed-since-approval "PLAN_CHANGED_SINCE_APPROVAL — the approval predates plan binding" || {
+    echo "complex/auto, unbound human approval, open question: expected a hold that names plan binding, got: $out"
+    return 1
+  }
+}
+# Task 1.7, against the real flow.sh: `human-approve --provenance policy`
+# replaces a person's approval and clears approved_plan, and the gate passes
+# on what the manifest then says.
+test_auto_stale_human_approval_replaced_by_real_flow_sh() {
+  _setup
+  _scaffold_exec_done "complex" "auto" "openspec" "${_ws}/openspec/changes/cre-47-test/tasks.md"
+  printf '# Plan\n- [ ] step one\n' >"${_ws}/openspec/changes/cre-47-test/tasks.md"
+  _fake_issue='{"id":"CRE-47","title":"Test","state":{"name":"Backlog"},"labels":{"nodes":[{"name":"bug"}]}}'
+  _fake_manifest_exists_override="false"
+  FLOW_SH="$LIB_DIR/../skills/ticket-flow/flow.sh"
+  local rc=0 mp before after ok=0
+  write_ticket_manifest "$_tid" "INIT-1" "feature" '[]' >/dev/null
+  set_ticket_approval "$_tid" "true" "human" >/dev/null
+  _bind_plan "$REPOS_ROOT"
+  set_ticket_stage "$_tid" "Ready" >/dev/null
+  mp=$(get_ticket_manifest_path "$_tid")
+  before=$(jq -c '[.approval_provenance, (.approved_plan | type)]' "$mp")
+  printf '# Plan\n- [ ] step two\n' >"${_ws}/openspec/changes/cre-47-test/tasks.md"
+  mkdir -p "${_ws}/flow-logs"
+  FLEET_FENCE_ENFORCE=false FLEET_BOARD_DRIVERS=none TICKET_FLOW_LOCK_DIR="${_ws}/flow-logs" \
+    FLEET_PIPELINE_LOG_DIR="${_ws}/flow-logs" _gate_entry >/dev/null 2>&1 || rc=$?
+  after=$(jq -c '[.approved, .approval_provenance, .stage, (.approved_plan | type)]' "$mp")
+  [ "$before" = '["human","object"]' ] && [ "$rc" -eq 0 ] &&
+    [ "$after" = '[true,"policy","Ready","null"]' ] &&
+    grep -q '|GATE|gate|done|auto-approved (complex + auto, policy, open_human=0)$' "$LOG_FILE" &&
+    grep -q '"event":"human-approved"' "${_ws}/flow-logs/${_tid}-outbox.jsonl" &&
+    grep -q '"provenance":"policy"' "${_ws}/flow-logs/${_tid}-outbox.jsonl" &&
+    grep -qE 'gate-released\|\{"provenance":"policy"\}\|idem=CRE-47:gate-released:rev[0-9]+$' "${_ws}/emit-calls.log" || {
+    echo "real flow.sh: expected the policy approval to replace the person's, got rc=$rc before=$before after=$after log=$(cat "$LOG_FILE")"
+    ok=1
+  }
+  _teardown
+  return $ok
+}
+# Scenario "The policy approval was not recorded": fail closed, for a ticket
+# of either class. A write that did not take is a hold, never a logged pass.
+_auto_not_recorded() { # <out> <cause pattern>
+  _auto_held "$1" default-fallback "default" &&
+    [ "$(grep -c '|META|gate-warn|warn|POLICY_APPROVAL_NOT_RECORDED — ' <<<"$1")" = "1" ] &&
+    grep -q "|META|gate-warn|warn|POLICY_APPROVAL_NOT_RECORDED — $2" <<<"$1" &&
+    ! grep -q '^MANIFEST=.*"approved":true' <<<"$1"
+}
+test_auto_policy_write_not_recorded_holds() {
+  local out cx
+  for cx in complex simple; do
+    out=$(MOCK_FLOW_NO_WRITE=1 _auto_entry "$cx" none)
+    _auto_not_recorded "$out" "the manifest does not record a policy approval at stage Ready" &&
+      [ "$(_auto_flow_calls "$out")" = "1" ] || {
+      echo "$cx/auto, flow.sh wrote nothing: expected a default hold with one gate-warn, got: $out"
+      return 1
+    }
+  done
+}
+test_auto_policy_write_flow_failed_holds() {
+  local out
+  out=$(MOCK_FLOW_NO_WRITE=1 MOCK_FLOW_RC=13 _auto_entry complex none)
+  _auto_not_recorded "$out" "flow.sh human-approve exit 13" || {
+    echo "complex/auto, flow.sh exit 13: expected a default hold naming the exit code, got: $out"
+    return 1
+  }
+}
+# The auto twin of test_check28b_live_label_ignored_manifest_missing_warns: a
+# live `approved` label with no manifest approves nothing.
+test_auto_missing_manifest_fails_closed() {
+  local out cx
+  for cx in complex simple; do
+    out=$(MOCK_FLOW_NO_WRITE=1 _auto_entry "$cx" nomanifest)
+    _auto_not_recorded "$out" "no local manifest for CRE-47" && grep -qx 'MANIFEST=none' <<<"$out" || {
+      echo "$cx/auto, no manifest: expected a default hold naming the missing manifest, got: $out"
+      return 1
+    }
+  done
+}
+test_auto_repos_root_unset_fails_closed() {
+  local out cx
+  for cx in complex simple; do
+    out=$(AUTO_ENTRY_NO_ROOT=1 _auto_entry "$cx" none)
+    _auto_held "$out" default-fallback "default" &&
+      [ "$(grep -c '|META|gate-warn|warn|POLICY_APPROVAL_NOT_RECORDED — REPOS_ROOT not set' <<<"$out")" = "1" ] || {
+      echo "$cx/auto, REPOS_ROOT unset: expected a default hold naming REPOS_ROOT, got: $out"
+      return 1
+    }
+  done
+}
+test_auto_flow_sh_missing_fails_closed() {
+  _setup
+  _scaffold_exec_done "complex" "auto" "openspec" "${_ws}/openspec-change.md"
+  write_ticket_manifest "$_tid" "INIT-1" "feature" '[]' >/dev/null
+  _fake_manifest_exists_override="false"
+  FLOW_SH="${_ws}/no-such-flow.sh"
+  local rc=0 ok=0
+  _gate_entry >/dev/null 2>&1 || rc=$?
+  [ "$rc" -eq 1 ] && grep -q '|META|gate-warn|warn|POLICY_APPROVAL_NOT_RECORDED — flow.sh not found$' "$LOG_FILE" &&
+    grep -q '|GATE|gate|fail|held: default$' "$LOG_FILE" && ! grep -q 'auto-approved' "$LOG_FILE" || ok=1
+  _teardown
+  return $ok
+}
+# The auto twin of test_check28b_approved_without_stage_holds: an approval
+# with no matching stage is not an approval; the gate writes its own.
+test_auto_human_approval_without_stage_gets_policy_approval() {
+  local out
+  out=$(_auto_entry complex human-nostage)
+  _auto_passed "$out" complex policy 0 && [ "$(_auto_flow_calls "$out")" = "1" ] &&
+    ! grep -q 'MANIFEST_MISSING' <<<"$out" || {
+    echo "complex/auto, approved without a stage: expected a policy approval, got: $out"
+    return 1
+  }
+  out=$(MOCK_FLOW_NO_WRITE=1 _auto_entry complex human-nostage)
+  _auto_held "$out" default-fallback "default" || {
+    echo "complex/auto, approved without a stage, write not taken: expected a hold, got: $out"
+    return 1
+  }
+}
+# Stage guard: flow.sh only warns on a `from` mismatch, so a policy approval
+# written for a ticket past the approval point would move it back to Ready
+# (seen with the real flow.sh on a manifest at Done). In auto mode the gate
+# writes nothing from such a stage and holds; the manifest is left as it is.
+# _auto_entry_at_stage <class> <stage> [real] — the entry gate in auto mode
+# for a ticket with no approval at <stage>; `real` uses the real flow.sh.
+_auto_entry_at_stage() {
+  _setup
+  local cx="$1" stage="$2" real="${3:-}" rc=0 mp
+  local plan="${_ws}/openspec/changes/cre-47-test/tasks.md" type="openspec"
+  [ "$cx" = "complex" ] || {
+    plan="${_ws}/${_tid}--test/simple-fix.md"
+    type="simple-fix"
+  }
+  _scaffold_exec_done "$cx" "auto" "$type" "$plan"
+  printf '# Plan\n- [ ] step one\n' >"$plan"
+  _fake_issue='{"id":"CRE-47","title":"Test","state":{"name":"Backlog"},"labels":{"nodes":[{"name":"bug"}]}}'
+  _fake_manifest_exists_override="false"
+  write_ticket_manifest "$_tid" "INIT-1" "feature" '[]' >/dev/null
+  set_ticket_stage "$_tid" "$stage" >/dev/null
+  mp=$(get_ticket_manifest_path "$_tid")
+  if [ "$real" = "real" ]; then
+    FLOW_SH="$LIB_DIR/../skills/ticket-flow/flow.sh"
+    mkdir -p "${_ws}/flow-logs"
+    FLEET_FENCE_ENFORCE=false FLEET_BOARD_DRIVERS=none TICKET_FLOW_LOCK_DIR="${_ws}/flow-logs" \
+      FLEET_PIPELINE_LOG_DIR="${_ws}/flow-logs" _gate_entry >/dev/null 2>&1 || rc=$?
+  else
+    _gate_entry >/dev/null 2>&1 || rc=$?
+  fi
+  printf '%s|%s\n' "$rc" "$(cat "$LOG_FILE")"
+  cat "${_ws}/emit-calls.log" 2>/dev/null || true
+  cat "$_flow_log" 2>/dev/null || true
+  [ ! -f "${_ws}/flow-logs/${_tid}-outbox.jsonl" ] || echo "REAL_OUTBOX=$(wc -l <"${_ws}/flow-logs/${_tid}-outbox.jsonl")"
+  printf 'MANIFEST=%s\n' "$(jq -c . "$mp")"
+  _teardown
+}
+test_auto_past_approval_stage_writes_nothing_and_holds() {
+  local out cx stage
+  for cx in complex simple; do
+    for stage in Review UAT Done Canceled; do
+      out=$(_auto_entry_at_stage "$cx" "$stage")
+      _auto_not_recorded "$out" "the ticket is at stage $stage, past the approval point; no approval was written\$" &&
+        [ "$(_auto_flow_calls "$out")" = "0" ] &&
+        grep -q "^MANIFEST=.*\"stage\":\"$stage\"" <<<"$out" || {
+        echo "$cx/auto at $stage: expected a hold, no flow.sh call and the stage kept, got: $out"
+        return 1
+      }
+    done
+  done
+}
+# The same against the real flow.sh, which would otherwise exit 0 and set
+# the stage back to Ready.
+test_auto_past_approval_stage_real_flow_sh_keeps_the_stage() {
+  local out stage
+  for stage in Review Done; do
+    out=$(_auto_entry_at_stage complex "$stage" real)
+    _auto_not_recorded "$out" "the ticket is at stage $stage, past the approval point" &&
+      grep -q "^MANIFEST=.*\"stage\":\"$stage\"" <<<"$out" &&
+      ! grep -q '^REAL_OUTBOX=' <<<"$out" || {
+      echo "complex/auto at $stage, real flow.sh: expected the stage kept and no event, got: $out"
+      return 1
+    }
+  done
+}
+# A stage that is not a plain word is not printed.
+test_auto_unknown_stage_writes_nothing_and_names_no_text() {
+  local out
+  out=$(_auto_entry_at_stage complex 'Re|view x')
+  _auto_held "$out" default-fallback "default" &&
+    [ "$(_auto_flow_calls "$out")" = "0" ] &&
+    grep -q 'POLICY_APPROVAL_NOT_RECORDED — the ticket is at stage not a known stage, past the approval point' <<<"$out" || {
+    echo "complex/auto at an unknown stage: expected a hold with no stage text, got: $out"
+    return 1
+  }
+}
+# The stages at or before the approval point still get the policy approval.
+test_auto_stage_at_or_before_approval_point_is_approved() {
+  local out cx stage
+  for cx in complex simple; do
+    for stage in Backlog Todo Approve Ready; do
+      out=$(_auto_entry_at_stage "$cx" "$stage")
+      _auto_passed "$out" "$cx" policy 0 && [ "$(_auto_flow_calls "$out")" = "1" ] &&
+        grep -q '^MANIFEST=.*"stage":"Ready"' <<<"$out" || {
+        echo "$cx/auto at $stage: expected a policy approval and pass, got: $out"
+        return 1
+      }
+    done
+  done
+}
+# semi-auto is not touched by the guard: Check 5 writes as before.
+test_semi_auto_simple_past_stage_unchanged_by_the_guard() {
+  _setup
+  _scaffold_exec_done "simple" "semi-auto" "simple-fix" "${_ws}/${_tid}--test/simple-fix.md"
+  _fake_issue='{"id":"CRE-47","title":"Test","state":{"name":"Backlog"},"labels":{"nodes":[{"name":"bug"}]}}'
+  _fake_manifest_exists_override="false"
+  write_ticket_manifest "$_tid" "INIT-1" "feature" '[]' >/dev/null
+  set_ticket_stage "$_tid" "Review" >/dev/null
+  local rc=0 ok=0
+  _gate_entry >/dev/null 2>&1 || rc=$?
+  [ "$rc" -eq 0 ] && grep -q '|GATE|gate|done|auto-approved$' "$LOG_FILE" &&
+    [ "$(grep -c '^flow-sh-called|CRE-47 human-approve --provenance policy$' "$_flow_log")" = "1" ] &&
+    ! grep -q 'POLICY_APPROVAL_NOT_RECORDED' "$LOG_FILE" || {
+    echo "simple/semi-auto at Review: expected the unchanged Check 5 pass, got rc=$rc log=$(cat "$LOG_FILE")"
+    ok=1
+  }
+  _teardown
+  return $ok
+}
+# Scenario "Complexity cannot be read": never a policy approval. A class that
+# is neither word (the coherence check accepts `openspec` as complex) is not
+# approved by policy either.
+test_auto_unreadable_complexity_never_policy_approved() {
+  _setup
+  _scaffold_exec_done "complex" "auto" "openspec" "${_ws}/openspec-change.md"
+  _fake_complexity=""
+  local rc=0 ok=0
+  _gate_entry >/dev/null 2>&1 || rc=$?
+  [ "$rc" -eq 2 ] && grep -q 'COMPLEXITY_MISSING' "$LOG_FILE" && [ ! -s "$_flow_log" ] &&
+    ! grep -q 'auto-approved' "$LOG_FILE" || ok=1
+  _teardown
+  [ "$ok" -eq 0 ] || {
+    echo "auto, complexity unreadable: expected COMPLEXITY_MISSING and no approval"
+    return 1
+  }
+  _setup
+  _scaffold_exec_done "openspec" "auto" "openspec" "${_ws}/openspec-change.md"
+  write_ticket_manifest "$_tid" "INIT-1" "feature" '[]' >/dev/null
+  _fake_manifest_exists_override="false"
+  rc=0
+  _gate_entry >/dev/null 2>&1 || rc=$?
+  [ "$rc" -eq 1 ] && grep -q '|GATE|gate|fail|held: default$' "$LOG_FILE" && [ ! -s "$_flow_log" ] &&
+    ! grep -q 'auto-approved' "$LOG_FILE" || ok=1
+  _teardown
+  [ "$ok" -eq 0 ] || {
+    echo "auto, class 'openspec': expected a default hold and no policy approval"
     return 1
   }
 }
 
+# Requirement "Semi-auto and manual modes keep the person's approval".
+test_semi_auto_complex_holds_with_reason_complex_ticket() {
+  _setup
+  _scaffold_exec_done "complex" "semi-auto" "openspec" "${_ws}/openspec-change.md"
+  write_ticket_manifest "$_tid" "INIT-1" "feature" '[]' >/dev/null
+  _fake_manifest_exists_override="false"
+  local rc=0 ok=0
+  _gate_entry >/dev/null 2>&1 || rc=$?
+  [ "$rc" -eq 1 ] && grep -q '|GATE|gate|fail|held: complex ticket$' "$LOG_FILE" &&
+    grep -q '^emit_event|CRE-47|gate-held|{"reason":"complex-ticket"}$' "${_ws}/emit-calls.log" &&
+    [ ! -s "$_flow_log" ] && ! jq -e '.approved == true' "$(get_ticket_manifest_path "$_tid")" >/dev/null 2>&1 || ok=1
+  _teardown
+  return $ok
+}
+test_manual_holds_with_reason_manual_mode() {
+  local cx
+  for cx in simple complex; do
+    _setup
+    if [ "$cx" = "simple" ]; then
+      _scaffold_exec_done "simple" "manual" "simple-fix" "${_ws}/simple-fix.md"
+    else
+      _scaffold_exec_done "complex" "manual" "openspec" "${_ws}/openspec-change.md"
+    fi
+    local rc=0 ok=0 reason="manual-mode" text="manual mode"
+    [ "$cx" = "simple" ] || { reason="complex-ticket" text="complex ticket"; }
+    _gate_entry >/dev/null 2>&1 || rc=$?
+    [ "$rc" -eq 1 ] && grep -q "|GATE|gate|fail|held: $text\$" "$LOG_FILE" &&
+      grep -q "^emit_event|CRE-47|gate-held|{\"reason\":\"$reason\"}\$" "${_ws}/emit-calls.log" &&
+      [ ! -s "$_flow_log" ] || ok=1
+    _teardown
+    [ "$ok" -eq 0 ] || {
+      echo "$cx/manual: expected a hold with reason $reason"
+      return 1
+    }
+  done
+}
+# The semi-auto pass of a simple ticket is the line and the event it was
+# before this change: no class, no provenance, no count, no idem key.
+test_semi_auto_simple_done_line_and_event_unchanged() {
+  _setup
+  _scaffold_exec_done "simple" "semi-auto" "simple-fix" "${_ws}/simple-fix.md"
+  local rc=0 ok=0
+  _gate_entry >/dev/null 2>&1 || rc=$?
+  [ "$rc" -eq 0 ] && grep -q '|GATE|gate|done|auto-approved$' "$LOG_FILE" &&
+    grep -qx 'emit_event|CRE-47|gate-released|{"provenance":"policy"}' "${_ws}/emit-calls.log" &&
+    grep -q '^flow-sh-called|CRE-47 human-approve --provenance policy$' "$_flow_log" || ok=1
+  _teardown
+  return $ok
+}
+# Semi-auto does not fail closed on the read-back: that is auto mode's rule,
+# and semi-auto is unchanged.
+test_semi_auto_simple_pass_unchanged_when_flow_writes_nothing() {
+  _setup
+  _scaffold_exec_done "simple" "semi-auto" "simple-fix" "${_ws}/simple-fix.md"
+  local rc=0 ok=0
+  MOCK_FLOW_NO_WRITE=1 _gate_entry >/dev/null 2>&1 || rc=$?
+  [ "$rc" -eq 0 ] && grep -q '|GATE|gate|done|auto-approved$' "$LOG_FILE" &&
+    ! grep -q 'POLICY_APPROVAL_NOT_RECORDED' "$LOG_FILE" || ok=1
+  _teardown
+  return $ok
+}
+
+# Requirement "An open question holds a ticket of any class".
+test_auto_open_question_holds_any_class() {
+  local out cx
+  for cx in complex simple; do
+    out=$(_auto_entry "$cx" none question)
+    _auto_held "$out" open-human-questions "open [needs-human] question(s) (1) in notes.md ## Open Questions" &&
+      [ "$(_auto_flow_calls "$out")" = "0" ] &&
+      grep -q 'approve.sh CRE-47' <<<"$out" &&
+      ! grep -q '^MANIFEST=.*"approved":true' <<<"$out" || {
+      echo "$cx/auto, one open question: expected an open-human-questions hold and no approval, got: $out"
+      return 1
+    }
+  done
+}
+# Scenario "The count cannot be read for a complex ticket": a hold, and no
+# policy approval. A simple ticket reads an unreadable count as 0, as before.
+test_auto_unreadable_question_count_holds_complex() {
+  local out
+  out=$(_auto_entry complex none unreadable)
+  _auto_held "$out" open-human-questions "open [needs-human] question(s) (unreadable)" &&
+    [ "$(_auto_flow_calls "$out")" = "0" ] &&
+    ! grep -q '^MANIFEST=.*"approved":true' <<<"$out" || {
+    echo "complex/auto, unreadable count: expected a hold and no policy approval, got: $out"
+    return 1
+  }
+  out=$(_auto_entry complex policy unreadable)
+  _auto_held "$out" open-human-questions "open [needs-human] question(s) (unreadable)" || {
+    echo "complex/auto, policy approval, unreadable count: expected a hold, got: $out"
+    return 1
+  }
+  out=$(_auto_entry simple none unreadable)
+  _auto_passed "$out" simple policy 0 || {
+    echo "simple/auto, unreadable count: expected it read as 0 and a policy pass, got: $out"
+    return 1
+  }
+}
+# Scenario "A policy approval does not cover an open question".
+test_auto_policy_approval_does_not_cover_open_question() {
+  local out cx
+  for cx in complex simple; do
+    out=$(_auto_entry "$cx" policy question)
+    _auto_held "$out" open-human-questions "open [needs-human] question(s) (1)" &&
+      [ "$(_auto_flow_calls "$out")" = "0" ] || {
+      echo "$cx/auto, policy approval + open question: expected an open-human-questions hold, got: $out"
+      return 1
+    }
+  done
+}
+# Scenario "The person answers": a person's approval of this plan passes over
+# the open question (gate-reconcile then decides on it), as provenance human,
+# and the done line carries the real count.
+test_auto_open_question_with_human_approval_passes_as_human() {
+  local out cx
+  for cx in complex simple; do
+    out=$(_auto_entry "$cx" human question)
+    _auto_passed "$out" "$cx" human 1 && [ "$(_auto_flow_calls "$out")" = "0" ] || {
+      echo "$cx/auto, open question + human approval: expected a human pass with open_human=1, got: $out"
+      return 1
+    }
+  done
+}
+# A complex ticket with no manifest and an open question warns MANIFEST_MISSING
+# (as Check 2.8b did) and holds for the question.
+test_auto_open_question_missing_manifest_warns() {
+  local out
+  out=$(_auto_entry complex nomanifest question)
+  _auto_held "$out" open-human-questions "open [needs-human] question(s) (1)" &&
+    grep -q '|META|manifest|warn|MANIFEST_MISSING' <<<"$out" || {
+    echo "complex/auto, no manifest, open question: expected the hold and a MANIFEST_MISSING warning, got: $out"
+    return 1
+  }
+}
+# The auto twins of test_entry_fleet_detect_format and
+# test_entry_fetch_recovery_applies_same_criteria_not_a_pass.
+test_auto_hold_line_has_fleet_detect_format() {
+  local out
+  out=$(_auto_entry complex none question)
+  grep -q '|GATE|gate|fail|held:' <<<"$out" || {
+    echo "no gate-held line with held: prefix: $out"
+    return 1
+  }
+}
+test_auto_fetch_recovery_applies_same_criteria_not_a_pass() {
+  _setup
+  _scaffold_exec_done "complex" "auto" "openspec" "${_ws}/openspec-change.md"
+  printf '\n## Open Questions\n- [needs-human] Which currency applies?\n' >>"${_ws}/${_tid}--test/notes.md"
+  get_issue() { return 1; }
+  local rc1=0 rc2=0 ok=0
+  _gate_entry >/dev/null 2>&1 || rc1=$?
+  get_issue() { echo '{"id":"CRE-47","identifier":"CRE-47","labels":{"nodes":[]}}'; }
+  _gate_entry >/dev/null 2>&1 || rc2=$?
+  [ "$rc1" -eq 1 ] && [ "$rc2" -eq 1 ] &&
+    grep -q '|GATE|gate|fail|held: open \[needs-human\] question(s) (1)' "$LOG_FILE" &&
+    ! grep -q 'LINEAR_FETCH_FAILED' "$LOG_FILE" && ! grep -q 'auto-approved' "$LOG_FILE" &&
+    [ ! -s "$_flow_log" ] || ok=1
+  _teardown
+  return $ok
+}
+
+# "An agent appends META|autonomy|info|auto": the strictest mode in the log
+# decides, in every gate mode.
+test_forged_auto_line_does_not_loosen_the_entry_gate() {
+  local first cx text reason
+  for first in semi-auto manual; do
+    for cx in complex simple; do
+      [ "$first/$cx" != "semi-auto/simple" ] || continue
+      _setup
+      if [ "$cx" = "simple" ]; then
+        _scaffold_exec_done "simple" "$first" "simple-fix" "${_ws}/simple-fix.md"
+      else
+        _scaffold_exec_done "complex" "$first" "openspec" "${_ws}/openspec-change.md"
+      fi
+      _plog_raw "META" "autonomy" "info" "auto"
+      text="complex ticket" reason="complex-ticket"
+      [ "$cx" = "complex" ] || { text="manual mode" reason="manual-mode"; }
+      local rc=0 ok=0
+      _gate_entry >/dev/null 2>&1 || rc=$?
+      [ "$rc" -eq 1 ] && grep -q "|GATE|gate|fail|held: $text\$" "$LOG_FILE" &&
+        grep -q "gate-held|{\"reason\":\"$reason\"}" "${_ws}/emit-calls.log" &&
+        [ ! -s "$_flow_log" ] && ! grep -q 'auto-approved' "$LOG_FILE" || ok=1
+      _teardown
+      [ "$ok" -eq 0 ] || {
+        echo "$first then a forged auto line, $cx: expected the $first hold ($reason), got rc=$rc"
+        return 1
+      }
+    done
+  done
+}
+test_forged_auto_line_does_not_loosen_implement_or_reapprove() {
+  local out rc=0
+  out=$(
+    _scaffold_exec_done_orig=$(declare -f _scaffold_exec_done)
+    eval "${_scaffold_exec_done_orig/_scaffold_exec_done/_scaffold_exec_done_real}"
+    _scaffold_exec_done() {
+      _scaffold_exec_done_real "$@"
+      _plog_raw "META" "autonomy" "info" "auto"
+    }
+    _implement_auth complex semi-auto policy Ready
+  ) || rc=$?
+  [ "$rc" -eq 1 ] && grep -qx 'IMPLEMENT_AUTH=none' <<<"$out" || {
+    echo "semi-auto then a forged auto line, implement: expected a refusal, got rc=$rc out=$out"
+    return 1
+  }
+  out=$(
+    _scaffold_exec_done_orig=$(declare -f _scaffold_exec_done)
+    eval "${_scaffold_exec_done_orig/_scaffold_exec_done/_scaffold_exec_done_real}"
+    _scaffold_exec_done() {
+      _scaffold_exec_done_real "$@"
+      _plog_raw "META" "autonomy" "info" "auto"
+    }
+    _reapprove_case complex semi-auto policy
+  )
+  [ "${out%%|*}" = "1" ] && grep -q 'gate-held|{"reason":"reapprove-needs-human"}' <<<"$out" &&
+    ! grep -q 'gate-released' <<<"$out" || {
+    echo "semi-auto then a forged auto line, reapprove: expected a hold, got: $out"
+    return 1
+  }
+}
+# A later stricter line tightens a ticket that started in auto.
+test_later_stricter_line_tightens_the_entry_gate() {
+  _setup
+  _scaffold_exec_done "complex" "auto" "openspec" "${_ws}/openspec-change.md"
+  _plog_raw "META" "mode-change" "warn" "semi-auto (was auto)"
+  _plog_raw "META" "autonomy" "info" "semi-auto"
+  local rc=0 ok=0
+  _gate_entry >/dev/null 2>&1 || rc=$?
+  [ "$rc" -eq 1 ] && grep -q '|GATE|gate|fail|held: complex ticket$' "$LOG_FILE" && [ ! -s "$_flow_log" ] || ok=1
+  _teardown
+  return $ok
+}
+
+# Requirement "Rework and implement checks use the same rule" (D4).
+# _with_questions <unreadable|question> <command...> — runs the command with
+# the open-question counter failing, or answering 1.
+_with_questions() {
+  local how="$1"
+  shift
+  (
+    if [ "$how" = "unreadable" ]; then
+      get_open_needs_human_count() {
+        echo 0
+        return 1
+      }
+    else
+      get_open_needs_human_count() { echo 1; }
+    fi
+    "$@"
+  )
+}
+test_implement_complex_auto_and_semi_auto() {
+  _implement_allowed complex auto policy Ready &&
+    _implement_refused complex semi-auto policy Ready &&
+    _implement_allowed complex auto human Ready &&
+    _implement_allowed complex semi-auto human Ready &&
+    _implement_refused complex auto none Ready &&
+    _implement_refused complex auto policy Approve
+}
+test_implement_complex_auto_open_or_unreadable_question_needs_a_person() {
+  local out rc how
+  for how in question unreadable; do
+    rc=0
+    out=$(_with_questions "$how" _implement_auth complex auto policy Ready) || rc=$?
+    [ "$rc" -eq 1 ] && grep -qx 'IMPLEMENT_AUTH=none' <<<"$out" && grep -q '^REASON=needs a person' <<<"$out" || {
+      echo "implement, complex/auto, policy, $how: expected a refusal, got rc=$rc out=$out"
+      return 1
+    }
+    rc=0
+    out=$(_with_questions "$how" _implement_auth complex auto human Ready) || rc=$?
+    [ "$rc" -eq 0 ] || {
+      echo "implement, complex/auto, human, $how: expected approved, got rc=$rc out=$out"
+      return 1
+    }
+  done
+  # A simple ticket reads an unreadable count as 0, as before.
+  rc=0
+  out=$(_with_questions unreadable _implement_auth simple auto policy Ready) || rc=$?
+  [ "$rc" -eq 0 ] || {
+    echo "implement, simple/auto, policy, unreadable count: expected approved, got rc=$rc out=$out"
+    return 1
+  }
+  rc=0
+  out=$(_with_questions unreadable _implement_auth simple semi-auto policy Ready) || rc=$?
+  [ "$rc" -eq 0 ] || {
+    echo "implement, simple/semi-auto, policy, unreadable count: expected approved, got rc=$rc out=$out"
+    return 1
+  }
+}
+# The auto twin of test_implement_mode_cli: the CLI, as its own process.
+test_implement_mode_cli_complex_auto_policy() {
+  _setup
+  _scaffold_exec_done "complex" "auto" "openspec" "${_ws}/openspec/changes/cre-47-test/tasks.md"
+  local rc=0 out td ok=0
+  td="${_ws}/${_tid}--test"
+  printf '## Complexity\n**Score:** complex\n' >"$td/notes.md"
+  write_ticket_manifest "$_tid" "INIT-1" "feature" '[]' >/dev/null
+  set_ticket_approval "$_tid" "true" "policy" >/dev/null
+  set_ticket_stage "$_tid" "Ready" >/dev/null
+  out=$(cd "$_ws" && CLAUDE_SKILLS_LIB="$LIB_DIR" TAP_LOG="$LOG_FILE" \
+    bash "$LIB_DIR/gate-check.sh" "$_tid" - - --mode implement 2>&1) || rc=$?
+  [ "$rc" -eq 0 ] && [ "$out" = "IMPLEMENT_AUTH=approved" ] || {
+    echo "cli, complex/auto + policy: expected exit 0 IMPLEMENT_AUTH=approved, got rc=$rc out=$out"
+    ok=1
+  }
+  # One open question: a person's again.
+  printf '\n## Open Questions\n- [needs-human] Which currency applies?\n' >>"$td/notes.md"
+  rc=0
+  out=$(cd "$_ws" && CLAUDE_SKILLS_LIB="$LIB_DIR" TAP_LOG="$LOG_FILE" \
+    bash "$LIB_DIR/gate-check.sh" "$_tid" - - --mode implement 2>&1) || rc=$?
+  [ "$rc" -eq 1 ] && grep -qx 'IMPLEMENT_AUTH=none' <<<"$out" || {
+    echo "cli, complex/auto + policy + open question: expected exit 1, got rc=$rc out=$out"
+    ok=1
+  }
+  # No log at all reads as manual: refused.
+  sed -i '$d' "$td/notes.md"
+  sed -i '$d' "$td/notes.md"
+  rc=0
+  out=$(cd "$_ws" && CLAUDE_SKILLS_LIB="$LIB_DIR" TAP_LOG="${_ws}/no-such.log" \
+    bash "$LIB_DIR/gate-check.sh" "$_tid" - - --mode implement 2>&1) || rc=$?
+  [ "$rc" -eq 1 ] && grep -qx 'IMPLEMENT_AUTH=none' <<<"$out" || {
+    echo "cli, complex + policy, no log: expected exit 1 (manual), got rc=$rc out=$out"
+    ok=1
+  }
+  _teardown
+  return $ok
+}
+# The auto twin of test_reapprove_policy_holds_ticket_that_needs_a_person.
+test_reapprove_policy_releases_complex_auto_as_policy() {
+  local out
+  out=$(_reapprove_case complex auto policy)
+  [ "${out%%|*}" = "0" ] &&
+    grep -q 'gate-released|{"provenance":"policy"}' <<<"$out" &&
+    ! grep -q '"provenance":"human"' <<<"$out" &&
+    grep -q '|GATE|reapprove|done|' <<<"$out" &&
+    ! grep -q 'gate-held' <<<"$out" &&
+    [ "${out##*|}" = "PASS" ] || {
+    echo "complex/auto policy: expected a policy release, got: $out"
+    return 1
+  }
+}
+test_reapprove_complex_semi_auto_policy_holds() {
+  local out
+  out=$(_reapprove_case complex semi-auto policy)
+  [ "${out%%|*}" = "1" ] &&
+    grep -q '|GATE|reapprove|fail|held: the amended plan needs a person' <<<"$out" &&
+    grep -q 'gate-held|{"reason":"reapprove-needs-human"}' <<<"$out" &&
+    ! grep -q 'gate-released' <<<"$out" || {
+    echo "complex/semi-auto policy: expected a reapprove-needs-human hold, got: $out"
+    return 1
+  }
+}
+test_reapprove_complex_auto_open_or_unreadable_question_holds() {
+  local out how
+  for how in question unreadable; do
+    out=$(_with_questions "$how" _reapprove_case complex auto policy)
+    [ "${out%%|*}" = "1" ] &&
+      grep -q 'gate-held|{"reason":"reapprove-needs-human"}' <<<"$out" &&
+      ! grep -q 'gate-released' <<<"$out" &&
+      ! grep -q '|GATE|reapprove|done|' <<<"$out" || {
+      echo "reapprove, complex/auto, policy, $how: expected a hold, got: $out"
+      return 1
+    }
+  done
+  # A simple ticket reads an unreadable count as 0, as before.
+  out=$(_with_questions unreadable _reapprove_case simple auto policy)
+  [ "${out%%|*}" = "0" ] || {
+    echo "reapprove, simple/auto, policy, unreadable count: expected a release, got: $out"
+    return 1
+  }
+}
+# The implement guard and the entry gate agree in auto mode with an open
+# question too: both refuse a policy approval.
+test_implement_agrees_with_entry_gate_on_open_question_in_auto() {
+  local out rc cx
+  for cx in complex simple; do
+    out=$(_auto_entry "$cx" policy question)
+    [ "${out%%|*}" = "1" ] || {
+      echo "$cx/auto, policy + question: entry gate did not hold: $out"
+      return 1
+    }
+    rc=0
+    out=$(_with_questions question _implement_auth "$cx" auto policy Ready) || rc=$?
+    [ "$rc" -eq 1 ] || {
+      echo "$cx/auto, policy + question: implement returned $rc"
+      return 1
+    }
+  done
+}
+
 for fn in \
+  test_auto_complex_no_question_policy_approves \
+  test_auto_simple_no_question_policy_approves \
+  test_auto_complex_no_manifest_flow_creates_it \
+  test_auto_gate_rerun_adds_no_second_release \
+  test_auto_complex_human_approval_passes_as_human \
+  test_auto_human_approval_emits_released_once_per_approval \
+  test_auto_new_human_approval_emits_a_new_release \
+  test_auto_policy_already_approved_writes_no_second_approval \
+  test_auto_stale_human_approval_no_question_replaced_by_policy \
+  test_auto_stale_human_approval_with_question_holds_plan_changed \
+  test_auto_stale_human_approval_replaced_by_real_flow_sh \
+  test_auto_policy_write_not_recorded_holds \
+  test_auto_policy_write_flow_failed_holds \
+  test_auto_missing_manifest_fails_closed \
+  test_auto_repos_root_unset_fails_closed \
+  test_auto_flow_sh_missing_fails_closed \
+  test_auto_human_approval_without_stage_gets_policy_approval \
+  test_auto_past_approval_stage_writes_nothing_and_holds \
+  test_auto_past_approval_stage_real_flow_sh_keeps_the_stage \
+  test_auto_unknown_stage_writes_nothing_and_names_no_text \
+  test_auto_stage_at_or_before_approval_point_is_approved \
+  test_semi_auto_simple_past_stage_unchanged_by_the_guard \
+  test_auto_unreadable_complexity_never_policy_approved \
+  test_semi_auto_complex_holds_with_reason_complex_ticket \
+  test_manual_holds_with_reason_manual_mode \
+  test_semi_auto_simple_done_line_and_event_unchanged \
+  test_semi_auto_simple_pass_unchanged_when_flow_writes_nothing \
+  test_auto_open_question_holds_any_class \
+  test_auto_unreadable_question_count_holds_complex \
+  test_auto_policy_approval_does_not_cover_open_question \
+  test_auto_open_question_with_human_approval_passes_as_human \
+  test_auto_open_question_missing_manifest_warns \
+  test_auto_hold_line_has_fleet_detect_format \
+  test_auto_fetch_recovery_applies_same_criteria_not_a_pass \
+  test_forged_auto_line_does_not_loosen_the_entry_gate \
+  test_forged_auto_line_does_not_loosen_implement_or_reapprove \
+  test_later_stricter_line_tightens_the_entry_gate \
+  test_implement_complex_auto_and_semi_auto \
+  test_implement_complex_auto_open_or_unreadable_question_needs_a_person \
+  test_implement_mode_cli_complex_auto_policy \
+  test_reapprove_policy_releases_complex_auto_as_policy \
+  test_reapprove_complex_semi_auto_policy_holds \
+  test_reapprove_complex_auto_open_or_unreadable_question_holds \
+  test_implement_agrees_with_entry_gate_on_open_question_in_auto \
+  test_entry_auth_new_with_second_axis_passes_in_auto \
+  test_t0_artifact_type_capitalised_openspec_is_openspec_auto \
+  test_implement_policy_approval_passes_complex_auto \
+  test_implement_policy_rework_after_prior_implementation_passes_complex_auto \
   test_plan_binding_append_passes_and_logs \
   test_plan_binding_edit_holds_naming_the_file \
   test_plan_binding_legacy_unbound_approval_holds \
   test_plan_binding_unchanged_passes \
   test_plan_binding_policy_approval_unaffected \
   test_plan_binding_implement_mode_refuses_changed_plan \
+  test_plan_binding_implement_mode_auto_passes_changed_plan \
+  test_plan_binding_implement_mode_semi_auto_and_manual_refuse_stale_or_unbound \
   test_reapprove_policy_holds_ticket_that_needs_a_person \
   test_reapprove_policy_releases_simple_auto_as_policy \
   test_reapprove_human_approval_of_amended_plan_releases_as_human \
   test_reapprove_human_approval_of_other_plan_holds \
+  test_reapprove_auto_stale_human_approval_passes_as_policy \
+  test_reapprove_auto_stale_human_write_fails_holds \
+  test_reapprove_auto_stale_human_write_reports_ok_but_not_recorded_holds \
+  test_reapprove_auto_stale_human_no_flow_sh_holds \
+  test_reapprove_auto_failed_write_passes_on_the_next_run \
+  test_reapprove_auto_stale_human_with_open_question_holds \
+  test_reapprove_semi_auto_stale_or_unbound_human_approval_holds \
   test_767_check5_already_approved_does_not_fire_again \
   test_767_check5_unapproved_still_fires_once \
   test_t0_critique_status_mixed_case_blocked_stops \
@@ -4090,7 +5367,7 @@ for fn in \
   test_entry_simple_semi_auto_calls_flow_human_approve \
   test_entry_simple_manual_held \
   test_entry_complex_held \
-  test_entry_auth_new_with_second_axis_held_in_auto \
+  test_entry_auth_new_with_second_axis_held_in_semi_auto \
   test_entry_gate_start_event_written \
   test_entry_autonomy_from_log \
   test_entry_complexity_from_notes \

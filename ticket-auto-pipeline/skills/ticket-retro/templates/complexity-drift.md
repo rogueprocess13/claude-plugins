@@ -12,7 +12,7 @@ Read `complexity_calibration` from `retro.sh` output:
 - `false_simple_rate` — false-simples over the `declared=simple` row. `null` when `suppressed` is `true` (the simple row holds fewer than `min_n` tickets) — do not report a pattern from a suppressed window.
 - `matrix` — the full declared × outcome counts.
 
-**Do not tune against the `declared=complex` row.** It is listed in `confounded_rows` for a reason: a `complex` ticket gets delegated investigation, an openspec plan, and human review, so a `complex` + `Smooth` outcome may be the treatment working, not a misprediction. Loosening the classifier to "fix" that cell pushes tickets toward `simple` — the expensive direction.
+**Do not tune against the `declared=complex` row.** It is listed in `confounded_rows` because a `complex` ticket gets delegated investigation, an openspec plan, and any human review, so a `complex` + `Smooth` outcome may be the treatment working, not a misprediction. Loosening the classifier to "fix" that cell pushes tickets toward `simple` — the expensive direction.
 
 ## What to Look For
 

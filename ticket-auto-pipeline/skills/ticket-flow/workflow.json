@@ -430,6 +430,11 @@
       "payload": { "provenance": "string" },
       "description": "A held gate was released and the ticket proceeded. provenance distinguishes human release from automatic re-evaluation. With data.gate = regression-risk (from regression-ack.sh, or from approve.sh with data.via = approve) a person acknowledged the regression risk named by data.risk. data.via = approve marks an acknowledgement recorded by the same confirmation as the plan approval, with no regression hold before it; it is evidence for reports, never a gate input."
     },
+    "regression-risk-recorded": {
+      "emitted_by": "regression-risk.sh check",
+      "payload": { "risk": "string" },
+      "description": "In auto mode ticket-implement's Regression Risk check saw a risk version no person acknowledged, recorded that, and let the ticket proceed. One record per risk version. Not a hold and not a release: no acknowledgement is written, and nothing waits on this event. Does not call flow.sh."
+    },
     "human-hold-requested": {
       "emitted_by": "human-hold-parse.sh",
       "payload": { "question": "string" },
@@ -509,6 +514,7 @@
         },
         "gate-held": null,
         "gate-released": null,
+        "regression-risk-recorded": null,
         "human-hold-requested": null,
         "human-hold-released": null,
         "pr-opened": null,

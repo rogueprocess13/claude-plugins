@@ -442,9 +442,9 @@
         {
           "kind": "auto_merge",
           "conditions": [
-            "AUTONOMY is auto or semi-auto (manual never merges)",
+            "AUTONOMY is auto or semi-auto (manual never merges); a stricter mode recorded in the log wins over AUTONOMY",
             "MERGE_POLICY is empty (any epic Merge Policy requires a human merge — merge_blocked_reason)",
-            "COMPLEXITY = simple",
+            "COMPLEXITY = simple; or COMPLEXITY = complex when the mode is exactly auto (AUTONOMY and the log's effective mode) and the outcome label reads Smooth — merge_complex_allowed",
             "META|outcome-label|info| reads Smooth",
             "the PR head is readable and is not INTEGRATION_BRANCH (an unreadable head ref never merges)"
           ],

@@ -346,7 +346,9 @@ emit_event() { :; }
 } >"$W/TD-1--seed/context.md"
 printf '## Complexity\n**Score:** simple\n' >"$W/TD-1--seed/notes.md"
 cp "$BODY" "$W/simple-fix.md"
-for l in "META|schema|info|1" "META|title|info|ID:TD-1 -- Seed" "META|autonomy|info|auto" \
+# semi-auto, not auto: this run checks readiness (Check 2.6/2.7), and in auto
+# the gate needs a flow.sh that records the policy approval; the stub does not.
+for l in "META|schema|info|1" "META|title|info|ID:TD-1 -- Seed" "META|autonomy|info|semi-auto" \
   "APPRAISE|appraise|done|complexity=simple" "META|artifact|info|plan:$W/simple-fix.md" \
   "EXEC|create-artifact|done|simple-fix"; do
   echo "2026-10-01T00:00:00Z|$l" >>"$LOG_FILE"

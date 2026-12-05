@@ -215,7 +215,10 @@ test_confounded_marker_present() {
   local out
   out=$(_retro_second_run_json)
   [ "$(echo "$out" | jq -c '.complexity_calibration.confounded_rows')" = '["declared=complex"]' ] &&
-    echo "$out" | jq -r '.complexity_calibration.confounded_reason' | grep -q "changes the treatment"
+    echo "$out" | jq -r '.complexity_calibration.confounded_reason' | grep -q "changes the treatment" &&
+    # auto-mode-no-complexity-hold D9: a person's approval is named only
+    # "where one is recorded"; the same sentence as human-cost-report.sh.
+    [ "$(echo "$out" | jq -r '.complexity_calibration.confounded_reason')" = "A complex classification changes the treatment applied (delegated investigation, openspec plan, and a person's approval where one is recorded), so a complex ticket outcome cannot be scored as an untreated observation. Excluded from every rate." ]
 }
 
 # ── False-simple list and unscoreable counts ───────────────────────────────

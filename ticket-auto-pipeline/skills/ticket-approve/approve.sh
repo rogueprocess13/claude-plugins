@@ -48,6 +48,13 @@
 # Output: regression_risk=none|acknowledged|outstanding|withheld,
 # regression_risk_versions=<n>, and regression_ack_event=written|failed when
 # an acknowledgement was attempted.
+# Wording only (auto-mode-no-complexity-hold D5): when the ticket's effective
+# mode is `auto` (lib/autonomy.sh over its pipeline log; no log, no mode line
+# or no autonomy.sh reads as manual), the closing line for `outstanding` or
+# `withheld` and the exit-20 message say the risk is recorded and does not
+# block the ticket, and name no acknowledgement command: in that mode the
+# Regression Risk check does not wait for one. Keys, values, exit codes and
+# what is written are the same in every mode.
 #
 # Who may run it (lib/human-terminal.sh), both refused with exit 4:
 #   1. CLAUDE_CODE_SESSION_ID, FLEET_WORKER_PID or FLEET_GENERATION is set
@@ -270,6 +277,17 @@ elif [ "$_cr" -ne 5 ]; then
   if [ "$_open" != "0" ]; then
     RISK_MODE="withheld"
     [[ ! "$_open" =~ ^[0-9]+$ ]] || RISK_N="$_open"
+  fi
+fi
+# The effective mode, for the closing text only (see the header). Read-only,
+# and never an input to what is asked, recorded or returned.
+RISK_TEXT_MODE="manual"
+if [ -f "$_plan_log" ]; then
+  declare -f autonomy_effective >/dev/null 2>&1 ||
+    source "$LIB_DIR/autonomy.sh" 2>/dev/null ||
+    source "$SCRIPT_DIR/../../lib/autonomy.sh" 2>/dev/null || true
+  if declare -f autonomy_effective >/dev/null 2>&1; then
+    RISK_TEXT_MODE=$(autonomy_effective "$_plan_log") || RISK_TEXT_MODE="manual"
   fi
 fi
 RISK_OUT="none"
@@ -516,12 +534,20 @@ fi
 echo "needs_info_cleared=${NEEDS_INFO_CLEARED}"
 case "$RISK_OUT" in
 outstanding | withheld)
-  echo "A Regression Risk for $TICKET_ID is not acknowledged. A person acknowledges it with: bash ~/.claude/skills/lib/regression-ack.sh $TICKET_ID"
+  if [ "$RISK_TEXT_MODE" = "auto" ]; then
+    echo "A Regression Risk for $TICKET_ID is recorded. In auto mode it does not block the ticket."
+  else
+    echo "A Regression Risk for $TICKET_ID is not acknowledged. A person acknowledges it with: bash ~/.claude/skills/lib/regression-ack.sh $TICKET_ID"
+  fi
   ;;
 esac
 echo "Re-run /ticket-auto $TICKET_ID to continue."
 
 if [ "$ACK_FAILED" = "true" ]; then
+  if [ "$RISK_TEXT_MODE" = "auto" ]; then
+    echo "ticket-approve: the plan for $TICKET_ID is approved. Its Regression Risk is recorded and, in auto mode, does not block the ticket; this run did not record it as read${ACK_FAILED_MSG:+ ($ACK_FAILED_MSG)}." >&2
+    exit 20
+  fi
   echo "ticket-approve: the plan for $TICKET_ID is approved, but its Regression Risk was not acknowledged${ACK_FAILED_MSG:+ ($ACK_FAILED_MSG)}. Run: bash ~/.claude/skills/lib/regression-ack.sh $TICKET_ID" >&2
   exit 20
 fi

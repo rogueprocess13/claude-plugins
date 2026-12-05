@@ -48,6 +48,7 @@ def tearDownModule():
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent.parent
+TICKET_AUTO_LIB = REPO_ROOT / 'ticket-auto-pipeline' / 'lib'
 TABLE_PATH = (
     REPO_ROOT / 'ticket-auto-pipeline' / 'skills' / 'ticket-flow'
     / 'dispatch-table.json'
@@ -1358,6 +1359,11 @@ class TestGateHoldReasonText(unittest.TestCase):
         self.assertIn('amended', text('reapprove-needs-human'))
         self.assertIn('changed after a person approved',
                       text('reapprove-plan-changed'))
+        # auto-mode-no-complexity-hold D8, the exact sentence.
+        self.assertEqual(
+            text('open-human-questions'),
+            'The plan has a question that only a person can answer, so the '
+            "ticket waits for a person's approval.")
 
     def test_unknown_reason_gets_fallback_not_raw_value(self):
         body = gate_hold.gate_hold_comment_body('TST-9', 'h', 'sk-secret-xyz')
@@ -1555,6 +1561,526 @@ class TestGateHoldIntakeNotify(_IntakeBase):
         self.assertEqual(self._row('TST-H1').get('hold_kind'), 'human')
         self.assertEqual([k for k, _ in self.human], ['comment', 'notify'])
         self.assertEqual((self.comments, self.notifies), ([], []))
+
+
+# ── auto mode: hold rows versus the gate's own rule ───────────────────────
+# (auto-mode-no-complexity-hold). A stand-in for `gate-check.sh` in effective
+# mode `auto`: an open question holds until a person approves, a policy
+# approval that is not recorded holds, anything else passes as policy.
+_FAKE_AUTO_GATE_SH = r"""#!/usr/bin/env bash
+TID="$1"; LOG="$2"; MODE="$5"
+echo "$MODE" >> "$FAKE_GATE_CALLS"
+approval=$(cat "$FAKE_APPROVAL" 2>/dev/null)
+question=$(cat "$FAKE_QUESTION" 2>/dev/null)
+write=$(cat "$FAKE_WRITE" 2>/dev/null)
+released() {
+  printf '%s\n' '{"seq":99,"tid":"'"$TID"'","ts":"2026-09-23T01:00:00Z","gen":0,"event":"gate-released","data":{"provenance":"'"$1"'"}}' >> "$FAKE_OUTBOX"
+}
+step=gate
+[ "$MODE" != "reapprove" ] || step=reapprove
+if [ "$approval" = "human" ]; then
+  echo "2026-09-23T01:00:00Z|GATE|$step|done|auto-approved (complex + auto, human, open_human=${question:-0})" >> "$LOG"
+  released human
+  exit 0
+fi
+if [ "$MODE" != "reapprove" ] && [ "${question:-0}" != "0" ]; then
+  echo "2026-09-23T01:00:00Z|GATE|gate|fail|held: open [needs-human] question(s) ($question) in notes.md ## Open Questions" >> "$LOG"
+  exit 1
+fi
+if [ "$write" = "fails" ]; then
+  echo "2026-09-23T01:00:00Z|META|gate-warn|warn|POLICY_APPROVAL_NOT_RECORDED — flow.sh human-approve exit 1" >> "$LOG"
+  if [ "$MODE" = "reapprove" ]; then
+    echo "2026-09-23T01:00:00Z|GATE|reapprove|fail|held: PLAN_CHANGED_SINCE_APPROVAL" >> "$LOG"
+  else
+    echo "2026-09-23T01:00:00Z|GATE|gate|fail|held: default" >> "$LOG"
+  fi
+  exit 1
+fi
+echo "2026-09-23T01:00:00Z|GATE|$step|done|auto-approved (complex + auto, policy, open_human=0)" >> "$LOG"
+released policy
+exit 0
+"""
+
+
+class TestAutoModeHoldRows(_IntakeBase):
+    """What fleetd does with each approval-type hold when the gate follows
+    the `auto` rule: a row never outlives its hold, and an open-question
+    row never closes before a person approves."""
+
+    def setUp(self):
+        super().setUp()
+        self.lib = self.workspace / 'lib'
+        self.lib.mkdir()
+        (self.lib / 'gate-check.sh').write_text(_FAKE_AUTO_GATE_SH)
+        self.calls = self.workspace / 'gate-calls.txt'
+        self.files = {name: self.workspace / f'fake-{name}.txt'
+                      for name in ('approval', 'question', 'write')}
+        self._auto_saved = {k: os.environ.get(k) for k in (
+            'CLAUDE_SKILLS_LIB', 'FAKE_GATE_CALLS', 'FAKE_APPROVAL',
+            'FAKE_QUESTION', 'FAKE_WRITE', 'FAKE_OUTBOX')}
+        os.environ['CLAUDE_SKILLS_LIB'] = str(self.lib)
+        os.environ['FAKE_GATE_CALLS'] = str(self.calls)
+        for name, path in self.files.items():
+            os.environ[f'FAKE_{name.upper()}'] = str(path)
+        # The manifest each ticket has (none unless a test sets one).
+        self.manifests = {}
+        self._real_manifest = gate_hold._read_ticket_manifest
+        gate_hold._read_ticket_manifest = (
+            lambda tid, lib_dir=None, **k: self.manifests.get(tid))
+
+    def tearDown(self):
+        gate_hold._read_ticket_manifest = self._real_manifest
+        for k, v in self._auto_saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        super().tearDown()
+
+    def _seed(self, tid, reason, held_msg, step='gate'):
+        log = self.workspace / f'{tid}-pipeline.log'
+        log.write_text(
+            '2026-09-23T00:00:00Z|META|schema|info|1\n'
+            '2026-09-23T00:00:00Z|META|autonomy|info|auto\n'
+            f'2026-09-23T00:01:00Z|GATE|{step}|fail|held: {held_msg}\n')
+        self._append_event(tid, 1, 'gate-held', {'reason': reason})
+        os.environ['FAKE_OUTBOX'] = str(
+            self.workspace / f'{tid}-outbox.jsonl')
+        return log
+
+    def _modes(self):
+        return self.calls.read_text().split() if self.calls.exists() else []
+
+    def _held(self, tid):
+        return self._row(tid).get('held')
+
+    def test_complex_and_plan_changed_rows_close_on_the_first_probe(self):
+        for i, (reason, msg) in enumerate((
+                ('complex-ticket', 'complex ticket'),
+                ('plan-changed-since-approval',
+                 'PLAN_CHANGED_SINCE_APPROVAL'))):
+            with self.subTest(reason=reason):
+                tid = f'TST-AM{i}'
+                log = self._seed(tid, reason, msg)
+                sup = self._sup()
+                sup._gate_hold_intake_pass()
+                self.assertEqual(self._held(tid), 1)
+                self.assertEqual(self._row(tid).get('hold_reason'), reason)
+                self.calls.write_text('')
+                sup._hold_reconcile_pass()
+                self.assertEqual(self._modes(), ['entry'])
+                self.assertEqual(self._held(tid), 0)
+                self.assertIn('|GATE|gate|done|auto-approved (complex + auto,'
+                              ' policy, open_human=0)', log.read_text())
+                # Not re-created, not probed again.
+                sup._gate_hold_intake_pass()
+                sup._hold_reconcile_pass()
+                self.assertEqual(self._held(tid), 0)
+                self.assertEqual(self._modes(), ['entry'])
+
+    def test_open_question_row_one_message_held_until_a_person_approves(self):
+        tid = 'TST-AQ1'
+        log = self._seed(tid, 'open-human-questions',
+                         'open [needs-human] question(s) (1) in notes.md '
+                         '## Open Questions')
+        self.files['question'].write_text('1')
+        sup = self._sup()
+        sup._gate_hold_intake_pass()
+        row = self._row(tid)
+        self.assertEqual((row.get('held'), row.get('hold_kind'),
+                          row.get('hold_reason')),
+                         (1, 'gate', 'open-human-questions'))
+        self.assertEqual(len(self.comments), 1)
+        self.assertEqual(self.comments[0][2], 'open-human-questions')
+        self.assertEqual(len(self.notifies), 1)
+        self.assertEqual(
+            self.notifies[0][4],
+            'The plan has a question that only a person can answer, so the '
+            "ticket waits for a person's approval.")
+
+        # Probed with the entry gate, still held, nothing written, and no
+        # second message on a later pass, a restart or a repeated event.
+        before = log.read_text()
+        for _ in range(3):
+            sup._hold_reconcile_pass()
+            sup._gate_hold_intake_pass()
+        self._append_event(tid, 2, 'gate-held',
+                           {'reason': 'open-human-questions'})
+        sup = self._sup()
+        sup._gate_hold_intake_pass()
+        sup._hold_reconcile_pass()
+        self.assertEqual(self._modes(), ['entry'] * 4)
+        self.assertEqual(self._held(tid), 1)
+        self.assertEqual(log.read_text(), before)
+        self.assertEqual((len(self.comments), len(self.notifies)), (1, 1))
+
+        # The question answered in notes.md is not an approval: the gate's
+        # rule decides, and here it passes as policy only once no question
+        # is open. A person's approval releases it with the question open.
+        self.files['approval'].write_text('human')
+        sup._hold_reconcile_pass()
+        self.assertEqual(self._held(tid), 0)
+        self.assertIn('|GATE|gate|done|auto-approved (complex + auto, human',
+                      log.read_text())
+        self.assertEqual((len(self.comments), len(self.notifies)), (1, 1))
+
+    def test_an_older_complex_hold_does_not_hide_the_open_question(self):
+        """The latest approval-type record names the row's reason."""
+        tid = 'TST-AQ2'
+        self._seed(tid, 'complex-ticket', 'complex ticket')
+        self._append_event(tid, 2, 'gate-held',
+                           {'reason': 'open-human-questions'})
+        self._sup()._gate_hold_intake_pass()
+        self.assertEqual(self._row(tid).get('hold_reason'),
+                         'open-human-questions')
+        self.assertEqual(self.comments[0][2], 'open-human-questions')
+
+    def test_failed_policy_write_row_closes_when_the_write_takes(self):
+        for tid, reason, msg, step, mode in (
+                ('TST-AW1', 'default-fallback', 'default', 'gate', 'entry'),
+                ('TST-AW2', 'reapprove-plan-changed',
+                 'PLAN_CHANGED_SINCE_APPROVAL', 'reapprove', 'reapprove')):
+            with self.subTest(reason=reason):
+                log = self._seed(tid, reason, msg, step=step)
+                self.files['write'].write_text('fails')
+                self.calls.write_text('')
+                sup = self._sup()
+                sup._gate_hold_intake_pass()
+                self.assertEqual(self._row(tid).get('hold_reason'), reason)
+                before = log.read_text()
+                sup._hold_reconcile_pass()
+                sup._hold_reconcile_pass()
+                self.assertEqual(self._modes(), [mode, mode])
+                self.assertEqual(self._held(tid), 1)
+                self.assertEqual(log.read_text(), before)
+                self.files['write'].write_text('ok')
+                sup._hold_reconcile_pass()
+                self.assertEqual(self._modes(), [mode] * 3)
+                self.assertEqual(self._held(tid), 0)
+                self.assertIn(f'|GATE|{step}|done|auto-approved',
+                              log.read_text())
+
+    def test_row_of_a_ticket_that_moved_on_closes_without_a_probe(self):
+        """A person resumed the held ticket by hand and its own run passed
+        the gate. The row closes; the gate is not run again, because in
+        `auto` a passing entry probe writes a policy approval."""
+        for tid, reason, msg, step in (
+                ('TST-MO1', 'complex-ticket', 'complex ticket', 'gate'),
+                ('TST-MO2', 'open-human-questions',
+                 'open [needs-human] question(s) (1)', 'gate'),
+                ('TST-MO3', 'reapprove-plan-changed',
+                 'PLAN_CHANGED_SINCE_APPROVAL', 'reapprove')):
+            with self.subTest(reason=reason):
+                log = self._seed(tid, reason, msg, step=step)
+                self.files['question'].write_text('1')
+                self.calls.write_text('')
+                sup = self._sup()
+                sup._gate_hold_intake_pass()
+                self.assertEqual(self._held(tid), 1)
+                # A fixed clock: a row of an earlier subtest that the
+                # intake pass makes again is then also after its pass line.
+                now = '2099-01-01T00:00:00Z'
+                real_now = gate_hold._iso_now
+                gate_hold._iso_now = lambda: now
+                self.addCleanup(setattr, gate_hold, '_iso_now', real_now)
+                with open(log, 'a') as fh:
+                    fh.write(f'{now}|GATE|{step}|done|auto-approved\n'
+                             f'{now}|IMPLEMENT|implement|done|Smooth\n')
+                before = log.read_text()
+                # The manifest agrees: a person approved after the hold and
+                # the ticket has moved on to Review.
+                self.manifests[tid] = {
+                    'stage': 'Review',
+                    'last_approval': {'provenance': 'human', 'at': now}}
+                sup._hold_reconcile_pass()
+                self.assertEqual(self._modes(), [])
+                self.assertEqual(self._held(tid), 0)
+                self.assertEqual(log.read_text(), before)
+
+    def test_appended_pass_line_alone_does_not_close_the_row(self):
+        """An agent can append `GATE|gate|done`. With no approval in the
+        manifest the probe decides, and an open question keeps the hold."""
+        tid = 'TST-FG1'
+        log = self._seed(tid, 'open-human-questions',
+                         'open [needs-human] question(s) (1)')
+        self.files['question'].write_text('1')
+        self.calls.write_text('')
+        sup = self._sup()
+        sup._gate_hold_intake_pass()
+        now = '2099-01-01T00:00:00Z'
+        real_now = gate_hold._iso_now
+        gate_hold._iso_now = lambda: now
+        self.addCleanup(setattr, gate_hold, '_iso_now', real_now)
+        with open(log, 'a') as fh:
+            fh.write(f'{now}|GATE|gate|done|auto-approved\n')
+        before = log.read_text()
+        sup._hold_reconcile_pass()
+        self.assertEqual(self._modes(), ['entry'])
+        self.assertEqual(self._held(tid), 1)
+        self.assertEqual(log.read_text(), before)
+        # A policy approval does not answer a question for a person either.
+        self.manifests[tid] = {
+            'stage': 'Ready', 'approved': True,
+            'approval_provenance': 'policy',
+            'last_approval': {'provenance': 'policy', 'at': now}}
+        sup._hold_reconcile_pass()
+        self.assertEqual(self._modes(), ['entry', 'entry'])
+        self.assertEqual(self._held(tid), 1)
+
+
+class TestGatePassedSinceHold(GateHoldTestBase):
+    """`_gate_passed_since_hold`: only a pass written after the row was
+    created, with no later hold line, ends a hold without a probe."""
+
+    HELD_AT = '2026-09-03T10:05:00Z'
+
+    def _write(self, *lines):
+        self.log.write_text('\n'.join(lines) + '\n')
+
+    def _passed(self, reapprove=False, held_at=None):
+        return gate_hold._gate_passed_since_hold(
+            str(self.log), self.HELD_AT if held_at is None else held_at,
+            reapprove)
+
+    def test_pass_after_the_hold_was_created(self):
+        self._write(HELD_LINE, '2026-09-03T10:06:00Z|GATE|gate|done|x')
+        self.assertTrue(self._passed())
+        self._write(HELD_LINE, f'{self.HELD_AT}|GATE|gate|done|x')
+        self.assertTrue(self._passed())
+
+    def test_pass_before_the_hold_or_a_later_hold_line(self):
+        self._write(PASS_LINE, HELD_LINE)
+        self.assertFalse(self._passed())
+        self._write(HELD_LINE, PASS_LINE)  # stamped before held_at
+        self.assertFalse(self._passed())
+        self._write('2026-09-03T10:06:00Z|GATE|gate|done|x',
+                    '2026-09-03T10:07:00Z|GATE|gate|fail|held: default')
+        self.assertFalse(self._passed())
+
+    def test_other_steps_and_missing_facts(self):
+        self._write(HELD_LINE, '2026-09-03T10:06:00Z|GATE|reapprove|done|x',
+                    '2026-09-03T10:06:00Z|GATE|reconcile|done|clean',
+                    '2026-09-03T10:06:00Z|IMPLEMENT|gate|done|x')
+        self.assertFalse(self._passed())
+        self.assertTrue(self._passed(reapprove=True))
+        self._write(HELD_LINE, '2026-09-03T10:06:00Z|GATE|gate|done|x')
+        self.assertFalse(self._passed(held_at=''))
+        self.assertFalse(gate_hold._gate_passed_since_hold(
+            str(self.log) + '.missing', self.HELD_AT))
+        self.assertFalse(gate_hold._gate_passed_since_hold('', self.HELD_AT))
+
+    def test_a_pass_line_stamped_in_the_future_is_ignored(self):
+        self._write(HELD_LINE, '2026-09-03T10:06:00Z|GATE|gate|done|x')
+        self.assertTrue(gate_hold._gate_passed_since_hold(
+            str(self.log), self.HELD_AT, now='2026-09-03T10:06:00Z'))
+        self.assertFalse(gate_hold._gate_passed_since_hold(
+            str(self.log), self.HELD_AT, now='2026-09-03T10:05:59Z'))
+        # Against the real clock too.
+        self._write(HELD_LINE, '2999-01-01T00:00:00Z|GATE|gate|done|x')
+        self.assertFalse(self._passed())
+        # A future pass does not hide a real hold line, nor replace a real
+        # pass that came before it.
+        self._write('2026-09-03T10:06:00Z|GATE|gate|done|x',
+                    '2999-01-01T00:00:00Z|GATE|gate|done|x')
+        self.assertTrue(self._passed())
+
+    # ── the manifest must agree (an agent can append the pass line) ────────
+
+    PASS_AFTER = '2026-09-03T10:06:00Z|GATE|gate|done|x'
+    APPROVED_AT = '2026-09-03T10:05:30Z'
+
+    def _manifest(self, provenance='human', stage='Ready', at=None,
+                  approved=True):
+        m = {'stage': stage,
+             'last_approval': {'provenance': provenance,
+                               'at': at or self.APPROVED_AT}}
+        if approved:
+            m.update(approved=True, approval_provenance=provenance)
+        return m
+
+    def _confirms(self, manifest, reason='complex-ticket', log_lines=None):
+        self._write(*(log_lines or [HELD_LINE, self.PASS_AFTER]))
+        return gate_hold._manifest_confirms_gate_pass(
+            'CRE-9', reason, self.HELD_AT, str(self.log),
+            lib_dir=TICKET_AUTO_LIB, manifest=manifest)
+
+    def _reconcile_with(self, manifest, reason, lines=None):
+        """reconcile_hold over a log with a pass line; returns (decision,
+        probe calls)."""
+        self._write(*(lines or [HELD_LINE, self.PASS_AFTER]))
+        ran = []
+
+        def probe(tid, hb_log_file='', lib_dir=None, log_file=''):
+            ran.append(tid)
+            return gate_hold.GATE_ENTRY_HELD, [HELD_LINE]
+
+        real = gate_hold._read_ticket_manifest
+        gate_hold._read_ticket_manifest = lambda *a, **k: manifest
+        try:
+            d = gate_hold.reconcile_hold(
+                self.table, 'CRE-9',
+                {'hold_kind': 'gate', 'hold_id': 'hold:CRE-9:g0:a0',
+                 'held_at': self.HELD_AT, 'reconcile_cycle': 1,
+                 'hold_reason': reason, 'position': 'STEP_2_5'},
+                str(self.log), entry_gate=probe, reapprove_gate=probe,
+                lib_dir=TICKET_AUTO_LIB)
+        finally:
+            gate_hold._read_ticket_manifest = real
+        return d, ran
+
+    def test_forged_pass_line_with_no_manifest_approval_is_probed(self):
+        for manifest in (None, {}, {'stage': 'Approve'},
+                         {'stage': 'Ready'},
+                         {'stage': 'Ready', 'approved': True,
+                          'approval_provenance': 'human'},
+                         self._manifest(stage='Canceled'),
+                         self._manifest(stage='Approve'),
+                         # Approved before this hold was created.
+                         self._manifest(at='2026-09-03T10:04:59Z'),
+                         # Stamped in the future.
+                         self._manifest(at='2999-01-01T00:00:00Z'),
+                         self._manifest(provenance='agent'),
+                         # Review with no record of any approval.
+                         {'stage': 'Review'}):
+            with self.subTest(manifest=manifest):
+                before_lines = [HELD_LINE, self.PASS_AFTER]
+                d, ran = self._reconcile_with(manifest, 'complex-ticket')
+                self.assertEqual(d.action, gate_hold.HOLD)
+                self.assertEqual(ran, ['CRE-9'])
+                self.assertEqual(self._log_lines(), before_lines)
+
+    def test_forged_pass_line_with_a_policy_approval_on_a_person_hold(self):
+        auto = '2026-09-03T09:00:01Z|META|autonomy|info|auto'
+        for reason in ('open-human-questions', 'manual-mode',
+                       'default-fallback', 'reapprove-needs-human',
+                       'reapprove-plan-changed', ''):
+            with self.subTest(reason=reason):
+                step = 'reapprove' if reason.startswith('reapprove') else 'gate'
+                d, ran = self._reconcile_with(
+                    self._manifest('policy'), reason,
+                    [auto, HELD_LINE,
+                     f'2026-09-03T10:06:00Z|GATE|{step}|done|x'])
+                self.assertNotEqual(d.action, gate_hold.RELEASE)
+                self.assertEqual(ran, ['CRE-9'])
+
+    def test_policy_approval_confirms_only_a_policy_hold_in_auto(self):
+        auto = '2026-09-03T09:00:01Z|META|autonomy|info|auto'
+        lines = [auto, HELD_LINE, self.PASS_AFTER]
+        policy = self._manifest('policy')
+        for reason in ('complex-ticket', 'plan-changed-since-approval'):
+            self.assertTrue(self._confirms(policy, reason, lines))
+        # No recorded mode, semi-auto, or a stricter line before an
+        # appended `auto`: a person is needed.
+        self.assertFalse(self._confirms(policy))
+        for mode_lines in (
+                ['2026-09-03T09:00:01Z|META|autonomy|info|semi-auto'],
+                ['2026-09-03T09:00:01Z|META|autonomy|info|manual', auto]):
+            self.assertFalse(self._confirms(
+                policy, 'complex-ticket',
+                mode_lines + [HELD_LINE, self.PASS_AFTER]))
+        # A person's approval confirms in every mode and for every reason.
+        for reason in ('complex-ticket', 'open-human-questions',
+                       'manual-mode', 'reapprove-needs-human'):
+            self.assertTrue(self._confirms(self._manifest('human'), reason))
+
+    def test_a_ticket_past_ready_is_confirmed_by_its_last_approval(self):
+        for stage in ('Review', 'UAT', 'Done'):
+            self.assertTrue(self._confirms(
+                self._manifest('human', stage=stage, approved=False),
+                'open-human-questions'))
+            self.assertFalse(self._confirms(
+                self._manifest('policy', stage=stage, approved=False),
+                'open-human-questions'))
+        # At Ready the cleared approval is no approval.
+        self.assertFalse(self._confirms(
+            self._manifest('human', approved=False)))
+
+    def test_genuine_pass_releases_without_a_probe_real_manifest(self):
+        """The manifest is read through the real manifest-read.sh."""
+        root = Path(self.tmp) / 'root'
+        init = root / '.ticket-auto' / 'initiatives'
+        (init / '_index').mkdir(parents=True)
+        (init / '_index' / 'CRE-9.initiative').write_text('_adhoc\n')
+        mdir = init / '_adhoc' / 'tickets' / 'CRE-9' / 'planner'
+        mdir.mkdir(parents=True)
+        manifest = mdir / 'manifest.json'
+        manifest.write_text(json.dumps(
+            self._manifest('human', stage='Review', approved=False)))
+        self._write(HELD_LINE, self.PASS_AFTER)
+        ran = []
+
+        def probe(tid, hb_log_file='', lib_dir=None, log_file=''):
+            ran.append(tid)
+            return gate_hold.GATE_ENTRY_HELD, [HELD_LINE]
+
+        row = {'hold_kind': 'gate', 'hold_id': 'hold:CRE-9:g0:a0',
+               'held_at': self.HELD_AT, 'reconcile_cycle': 1,
+               'hold_reason': 'open-human-questions',
+               'position': 'STEP_2_5'}
+        saved = os.environ.get('REPOS_ROOT')
+        os.environ['REPOS_ROOT'] = str(root)
+        try:
+            before = manifest.read_text()
+            d = gate_hold.reconcile_hold(
+                self.table, 'CRE-9', row, str(self.log), entry_gate=probe,
+                lib_dir=TICKET_AUTO_LIB)
+            self.assertEqual(d.action, gate_hold.RELEASE)
+            self.assertEqual(ran, [])
+            self.assertEqual(manifest.read_text(), before)
+            self.assertEqual(sorted(p.name for p in mdir.iterdir()),
+                             ['manifest.json'])
+            # The same log with no approval on record: the probe decides.
+            manifest.write_text(json.dumps({'stage': 'Approve'}))
+            d = gate_hold.reconcile_hold(
+                self.table, 'CRE-9', row, str(self.log), entry_gate=probe,
+                lib_dir=TICKET_AUTO_LIB)
+            self.assertEqual(d.action, gate_hold.HOLD)
+            self.assertEqual(ran, ['CRE-9'])
+            # Unparseable manifest, or no REPOS_ROOT: no fact, no release.
+            manifest.write_text('{not json')
+            self.assertIsNone(gate_hold._read_ticket_manifest(
+                'CRE-9', TICKET_AUTO_LIB))
+            os.environ.pop('REPOS_ROOT')
+            self.assertIsNone(gate_hold._read_ticket_manifest(
+                'CRE-9', TICKET_AUTO_LIB))
+        finally:
+            if saved is None:
+                os.environ.pop('REPOS_ROOT', None)
+            else:
+                os.environ['REPOS_ROOT'] = saved
+
+    def test_reconcile_releases_without_running_the_probe(self):
+        self._write(HELD_LINE, '2026-09-03T10:06:00Z|GATE|gate|done|x')
+        ran = []
+
+        def probe(tid, hb_log_file='', lib_dir=None, log_file=''):
+            ran.append(tid)
+            return gate_hold.GATE_ENTRY_HELD, [HELD_LINE]
+
+        real = gate_hold._read_ticket_manifest
+        gate_hold._read_ticket_manifest = (
+            lambda *a, **k: self._manifest('human'))
+        self.addCleanup(setattr, gate_hold, '_read_ticket_manifest', real)
+        before = self.log.read_text()
+        d = gate_hold.reconcile_hold(
+            self.table, 'CRE-9',
+            {'hold_kind': 'gate', 'hold_id': 'hold:CRE-9:g0:a0',
+             'held_at': self.HELD_AT, 'reconcile_cycle': 1,
+             'hold_reason': 'complex-ticket', 'position': 'STEP_2_5'},
+            str(self.log), entry_gate=probe)
+        self.assertEqual(d.action, gate_hold.RELEASE)
+        self.assertEqual((d.cycle, d.position, d.hold_id),
+                         (1, 'STEP_2_5', 'hold:CRE-9:g0:a0'))
+        self.assertEqual(ran, [])
+        self.assertEqual(self.log.read_text(), before)
+        # Without the pass line the probe decides, as before.
+        self._write(HELD_LINE)
+        d = gate_hold.reconcile_hold(
+            self.table, 'CRE-9',
+            {'hold_kind': 'gate', 'held_at': self.HELD_AT},
+            str(self.log), entry_gate=probe)
+        self.assertEqual(d.action, gate_hold.HOLD)
+        self.assertEqual(ran, ['CRE-9'])
 
 
 _STUB_CURL = r"""#!/usr/bin/env bash
@@ -1936,6 +2462,42 @@ class TestHoldQuestion(unittest.TestCase):
                 gate_hold.hold_question('TST-Q1', 'manual-mode', self.log),
                 '')
             self.assertFalse(manifest.exists())
+        finally:
+            shutil.rmtree(root / 'INIT-Q', ignore_errors=True)
+            (root / '_index' / 'TST-Q1.initiative').unlink()
+
+    def test_auto_mode_asks_for_no_acknowledgement(self):
+        """auto-mode-no-complexity-hold D5: in `auto` a risk is recorded,
+        never gated, so the question never names an acknowledgement."""
+        root = Path(os.environ['REPOS_ROOT']) / '.ticket-auto' / 'initiatives'
+        mdir = root / 'INIT-Q' / 'tickets' / 'TST-Q1' / 'planner'
+        mdir.mkdir(parents=True)
+        (root / '_index').mkdir(exist_ok=True)
+        (root / '_index' / 'TST-Q1.initiative').write_text('INIT-Q\n')
+        (mdir / 'manifest.json').write_text(json.dumps({
+            'stage': 'Approve',
+            'regression_risks': [{'risk': 'a' * 64, 'plain': True,
+                                  'recorded_at': '2026-09-23T00:00:00Z',
+                                  'body': '- src/A.java'}]}))
+
+        def ask(mode, reason):
+            mode_line = (f'2026-09-23T00:00:10Z|META|autonomy|info|{mode}\n'
+                         if mode else '')
+            self.log.write_text(mode_line + AXES_LINE + HELD_LINE + '\n')
+            return gate_hold.hold_question('TST-Q1', reason, self.log)
+
+        try:
+            for reason in ('open-human-questions', 'default-fallback',
+                           'plan-changed-since-approval', 'manual-mode'):
+                with self.subTest(reason=reason):
+                    self.assertEqual(ask('auto', reason), '')
+                    self.assertEqual(ask('semi-auto', reason), RISK_SENTENCE)
+                    self.assertEqual(ask('manual', reason), RISK_SENTENCE)
+                    # No mode line: the mode cannot be read, text as before.
+                    self.assertEqual(ask('', reason), RISK_SENTENCE)
+            self.assertEqual(ask('auto', 'complex-ticket'), AXES_SENTENCE)
+            self.assertEqual(ask('semi-auto', 'complex-ticket'),
+                             f'{AXES_SENTENCE} {RISK_SENTENCE}')
         finally:
             shutil.rmtree(root / 'INIT-Q', ignore_errors=True)
             (root / '_index' / 'TST-Q1.initiative').unlink()

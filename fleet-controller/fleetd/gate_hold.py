@@ -375,6 +375,25 @@ def _reconcile_gate_hold(table, tid, cycle, position, hold_id,
     else:
         probe = entry_gate or run_entry_gate
         gate_name = 'entry gate'
+
+    # The ticket's own run already passed this gate after the row was made
+    # (a person resumed it by hand): the hold is over and the gate's own
+    # line is the record. Not probed, because in `auto` mode a passing
+    # entry probe writes a policy approval through `flow.sh human-approve`,
+    # and on a ticket that has moved on that write would move its stage
+    # back to Ready (auto-mode-no-complexity-hold). Agents can append to the
+    # log, so the line alone releases nothing: the manifest must record the
+    # approval too (`_manifest_confirms_gate_pass`). Without that the probe
+    # decides, which is safe: the entry gate writes no approval past Ready.
+    if (_gate_passed_since_hold(log_file, held_at, reapprove)
+            and _manifest_confirms_gate_pass(tid, hold_reason, held_at,
+                                             log_file, lib_dir)):
+        return GateHoldDecision(
+            RELEASE, tid, cycle, None, '', position,
+            f'the {gate_name} already passed in the pipeline log after '
+            f'this hold was created and the manifest records the approval; '
+            f'not probed', hold_id, hold_generation)
+
     exit_code, lines = probe(tid, hb_log_file=hb_log_file, lib_dir=lib_dir,
                              log_file=log_file)
 
@@ -443,6 +462,143 @@ def _reconcile_gate_hold(table, tid, cycle, position, hold_id,
 
 def _iso_now():
     return datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+
+
+def _gate_passed_since_hold(log_file, held_at, reapprove=False, now=None):
+    """Whether the real pipeline log shows the held gate passing after the
+    hold row was created: the last `GATE|gate|done|` or `GATE|gate|fail|held:`
+    line (`GATE|reapprove|...` for a reapprove hold) is a `done` line stamped
+    at or after `held_at`. False with no `held_at`, no log, or a later hold
+    line: the probe then decides, as before. A `done` line stamped later
+    than `now` is ignored: no gate has passed in the future.
+
+    This is a hint, never a release by itself: the caller also asks
+    `_manifest_confirms_gate_pass`, because agents can append to the log.
+    """
+    if not log_file or not held_at:
+        return False
+    step = 'reapprove' if reapprove else 'gate'
+    now = now or _iso_now()
+    last = None
+    try:
+        with open(log_file, 'r') as fh:
+            for ln in fh:
+                parts = ln.rstrip('\n').split('|')
+                if len(parts) < 5 or parts[1] != 'GATE' or parts[2] != step:
+                    continue
+                if parts[3] == 'done':
+                    if parts[0] > now:
+                        continue
+                    last = (True, parts[0])
+                elif parts[3] == 'fail' and parts[4].startswith('held:'):
+                    last = (False, parts[0])
+    except OSError:
+        return False
+    return bool(last and last[0] and last[1] >= held_at)
+
+
+# Hold reasons the entry gate releases with a policy approval when the
+# ticket's effective mode is `auto` (gate-check.sh `_gate_entry_auto`). Every
+# other reason, and these two in any other mode, waits for a person.
+POLICY_RELEASED_IN_AUTO = frozenset({
+    'complex-ticket', 'plan-changed-since-approval'})
+# Stages after Ready that a ticket reaches only through an approved
+# implement. `implement-complete` clears `approved`; `last_approval` stays.
+_STAGES_PAST_READY = frozenset({'Review', 'UAT', 'Done'})
+MANIFEST_READ_TIMEOUT_SECS = 10
+# The only variables the manifest path lookup is given (as hold-question).
+_MANIFEST_ENV_KEYS = ('PATH', 'HOME', 'REPOS_ROOT', 'LANG', 'LC_ALL',
+                      'TMPDIR')
+
+
+def _read_ticket_manifest(tid, lib_dir=None,
+                          timeout=MANIFEST_READ_TIMEOUT_SECS):
+    """The ticket's local manifest as a dict, or None. Read-only.
+
+    The path comes from ticket-auto-pipeline's `manifest-read.sh`
+    (`get_ticket_manifest_path`, the one resolver; it creates nothing) and
+    needs `REPOS_ROOT` in fleetd's environment. None for a missing lib, no
+    `REPOS_ROOT`, no manifest, a timeout or anything that is not a JSON
+    object: the caller then lets the probe decide.
+    """
+    try:
+        lib = Path(lib_dir) if lib_dir else phase_dispatch.ticket_auto_lib_dir()
+        script = lib / 'manifest-read.sh'
+        if not script.is_file():
+            return None
+        env = {k: os.environ[k] for k in _MANIFEST_ENV_KEYS
+               if k in os.environ}
+        env.update({'MANIFEST_READ': str(script), 'TID': tid})
+        proc = subprocess.run(
+            ['bash', '-c', 'source "$MANIFEST_READ" >/dev/null 2>&1 || '
+             'exit 90; get_ticket_manifest_path "$TID"'],
+            env=env, capture_output=True, text=True, timeout=timeout)
+        path = (proc.stdout or '').strip()
+        if proc.returncode != 0 or not path or '\n' in path:
+            return None
+        with open(path, 'r') as fh:
+            data = json.load(fh)
+    except (subprocess.TimeoutExpired, OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _hold_needs_person(hold_reason, log_file, lib_dir=None):
+    """Whether only a person's approval ends this hold. False only for a
+    reason in `POLICY_RELEASED_IN_AUTO` on a ticket whose log is in
+    effective mode `auto` (the strictest mode it records, so an appended
+    `auto` line changes nothing; unreadable reads as `manual`)."""
+    if hold_reason not in POLICY_RELEASED_IN_AUTO:
+        return True
+    from fleetd import orchestration
+    return orchestration.effective_autonomy(log_file, lib_dir) != 'auto'
+
+
+def _manifest_confirms_gate_pass(tid, hold_reason, held_at, log_file,
+                                 lib_dir=None, now=None, manifest=None):
+    """Whether the ticket's local manifest agrees that the held gate passed
+    after the hold row was created. All of these must hold:
+
+    - the stage is `Ready` with `approved: true`, or `Review`, `UAT` or
+      `Done` (where the approval was cleared and `last_approval` remains);
+    - the approval's provenance (`approval_provenance` at Ready, else
+      `last_approval.provenance`) is `human` or `policy`, and `human` when
+      the hold needs a person (`_hold_needs_person`);
+    - `last_approval.at` is at or after `held_at` and not later than now,
+      so an approval from before this hold confirms nothing.
+
+    Anything else (no manifest, another stage, an approval with no
+    `last_approval`) is False and the probe decides.
+    """
+    if not held_at:
+        return False
+    if manifest is None:
+        manifest = _read_ticket_manifest(tid, lib_dir)
+    if not isinstance(manifest, dict):
+        return False
+    last = manifest.get('last_approval')
+    if not isinstance(last, dict):
+        return False
+    stage = manifest.get('stage')
+    if stage == 'Ready':
+        if manifest.get('approved') is not True:
+            return False
+        provenance = manifest.get('approval_provenance')
+        if last.get('provenance') != provenance:
+            return False
+    elif stage in _STAGES_PAST_READY:
+        provenance = last.get('provenance')
+    else:
+        return False
+    if provenance not in ('human', 'policy'):
+        return False
+    at = last.get('at')
+    if not isinstance(at, str) or not held_at <= at <= (now or _iso_now()):
+        return False
+    if provenance != 'human' and _hold_needs_person(hold_reason, log_file,
+                                                    lib_dir):
+        return False
+    return True
 
 
 def _is_gate_fetch_failure_hold(lines):
@@ -780,6 +936,11 @@ GATE_HOLD_REASON_TEXT = {
     'reapprove-plan-changed':
         "The plan changed after a person approved it, so a person must "
         'approve the current plan.',
+    # auto-mode-no-complexity-hold D8: in `auto` mode this is the one entry
+    # hold a ticket's own content causes, and only a person releases it.
+    'open-human-questions':
+        'The plan has a question that only a person can answer, so the '
+        "ticket waits for a person's approval.",
 }
 _GATE_HOLD_REASON_FALLBACK = "The ticket is waiting for a person's approval."
 
@@ -812,7 +973,9 @@ def hold_question(tid, reason, log_file, lib_dir=None,
     `lib/hold-question.sh text` (one-approval-action D9/D10): for a
     `complex-ticket` hold the complexity axes that fired, and for an entry
     hold with an unacknowledged Regression Risk the sentence that approving
-    also acknowledges it.
+    also acknowledges it. The script leaves that sentence out when the log's
+    effective mode is `auto` (auto-mode-no-complexity-hold D5): there a risk
+    is recorded and never gated, so nothing is asked for.
 
     The script is read-only and prints one line of fixed words. Returns ''
     when it is missing, exits non-zero, times out, or prints nothing or

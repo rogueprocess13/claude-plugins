@@ -195,9 +195,10 @@ Both commands need `REPOS_ROOT` set as an **environment variable** in the Claude
 | Mode | Simple ticket | Complex ticket | PR merge |
 |------|---------------|----------------|----------|
 | `--manual` (default) | ⛔ waits for you | ⛔ waits for you | you merge |
-| `--auto` / `--semi-auto` | ✅ proceeds | ⛔ waits for you | auto-merges if clean |
+| `--semi-auto` | ✅ proceeds | ⛔ waits for you | simple: auto-merges if clean; complex: you merge |
+| `--auto` | ✅ proceeds | ✅ proceeds | auto-merges if clean (Smooth outcome); else you merge |
 
-Complex tickets **always** wait for a human. Full detail: [autonomy modes](ticket-auto-pipeline/README.md#ticket-auto--autonomy-modes).
+In `--auto` the pipeline stops for a person only when it has a question it cannot answer: a complex ticket is approved by policy, a Regression Risk is recorded and not gated, and a Smooth complex pull request is merged by the pipeline. `--semi-auto` keeps a person's approval and merge for complex tickets. Read the limits before you choose `--auto`. Full detail: [autonomy modes](ticket-auto-pipeline/README.md#ticket-auto--autonomy-modes).
 
 ### Path B — you have an idea, not tickets
 

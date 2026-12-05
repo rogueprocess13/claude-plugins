@@ -167,7 +167,7 @@ OBSERVE (0) → WARN (1) → KILL (2) → KILL+RESTART (3)
 - **OBSERVE** — record only
 - **WARN** — surface on the dashboard, nothing destructive
 - **KILL** — verified escalation: stop-file → grace → `SIGTERM` → grace → `SIGKILL` → re-verify. The pipeline log is finalized **only after the PID is confirmed gone**, then a generation fence marker blocks any superseded zombie from mutating Linear.
-- **KILL+RESTART** — kill, then spawn a fresh `/ticket-auto {ID} --auto` (the autonomy flag is `FLEET_WORKER_AUTONOMY`, default `auto`; the ticket's earlier mode is not reused). Enabled unless `FLEET_AUTO_RESTART=false`, and restart count below `FLEET_MAX_RESTARTS`.
+- **KILL+RESTART** — kill, then spawn a fresh `/ticket-auto {ID} --auto` (the autonomy flag is `FLEET_WORKER_AUTONOMY`, default `auto`; a ticket whose log records a stricter mode keeps that stricter mode, and a restart never loosens it). Enabled unless `FLEET_AUTO_RESTART=false`, and restart count below `FLEET_MAX_RESTARTS`.
 
 ## fleetd — the supervisor daemon
 
@@ -303,7 +303,36 @@ All settings live in `lib/fleet-config.sh` using `${VAR:-default}` — override 
 | `EPIC_BRANCH_PUSH_VERIFY` | false | `true` runs the repo's pre-push hook when creating an epic branch. Default skips it: the pushed ref is identical to `origin/<base>` (zero new commits), so the hook has nothing to check and would run its preflight against whatever the shared clone has checked out. Commit pushes by implement agents are always verified. |
 | `FLEET_AUTO_DISPATCH` | false | `true` = global sweep of dispatch-eligible epics (manifest `dispatch=true`) on each cycle; `false` = idle until explicit dispatch (skill or `POST /dispatch`) |
 | `FLEETD_SPAWN_ENABLED` | unset | `1` enables fleetd worker spawning |
-| `FLEET_WORKER_AUTONOMY` | auto (whole-ticket) | Autonomy fleetd dispatches tickets with: `auto`, `semi-auto` or `manual`. Unset, whole-ticket spawn uses `auto` and phase dispatch uses `TICKET_AUTONOMY`, else `manual`. Under `auto`, simple tickets auto-approve and auto-merge (Smooth outcome) and complex tickets stop until a person runs `bash ~/.claude/skills/ticket-approve/approve.sh <ID>` in their own terminal, from the tickets root; `manual` stops every ticket. Any other value refuses fleetd startup |
+| `FLEET_WORKER_AUTONOMY` | auto (whole-ticket) | Autonomy fleetd dispatches tickets with: `auto`, `semi-auto` or `manual`. Unset, whole-ticket spawn uses `auto` and phase dispatch uses `TICKET_AUTONOMY`, else `manual`. Under `auto`, simple and complex tickets are approved by policy, a Regression Risk is recorded and not gated, and a pull request is merged on a Smooth outcome (a Rough or Hard complex pull request waits for a person's merge); a ticket stops only for an open question in its plan. Under `semi-auto`, simple tickets auto-approve and auto-merge and complex tickets stop until a person runs `bash ~/.claude/skills/ticket-approve/approve.sh <ID>` in their own terminal, from the tickets root, and a person merges them; `manual` stops every ticket. A ticket's mode is the strictest one its log records, so a restart can tighten it and never loosen it. Any other value refuses fleetd startup. See [Autonomy and the approval gate](#autonomy-and-the-approval-gate) |
+
+### Autonomy and the approval gate
+
+**Upgrade note (fleet-controller 0.72.0, ticket-auto-pipeline 0.185.0).** In `auto` mode a ticket no longer waits for a person because it is complex.
+
+- **Whole-ticket spawn** defaults to `auto` when `FLEET_WORKER_AUTONOMY` is unset. After the upgrade these workers stop holding for complexity with no setting change.
+- **Phase dispatch** (`FLEET_PHASE_DISPATCH_ENABLE`) passes `FLEET_WORKER_AUTONOMY` only when it is set. Unset, the mode is `TICKET_AUTONOMY`, else `manual`, so such a host sees no change until one of the two is set to `auto`.
+- **To keep the earlier behaviour** set `FLEET_WORKER_AUTONOMY=semi-auto`: complex tickets wait for `approve.sh`, a Regression Risk needs an acknowledgement, and a person merges a complex ticket's pull request.
+- **A ticket's mode is the strictest one its log records.** A restart can tighten a ticket and never loosen it.
+
+What fleet does with hold rows in `auto` mode:
+
+| Hold reason | What happens |
+|---|---|
+| `complex-ticket`, `plan-changed-since-approval` (from before the upgrade, or from a stricter run) | With no open question, the next reconcile probe (`FLEET_GATE_RECONCILE_INTERVAL`) writes the policy approval itself and the row closes. |
+| `open-human-questions` | One tracker comment and one Slack message. The row stays until a person answers and runs `approve.sh`. |
+| `default-fallback`, `reapprove-plan-changed` (a policy approval that could not be recorded) | Each probe tries the write again; the row closes when it is recorded. |
+
+The probe needs `REPOS_ROOT` and a resolvable `flow.sh` in the fleetd environment. A row whose gate already passed in the ticket's own log is closed without a probe when the ticket's manifest records the approval too; a log line alone closes nothing. A ticket stopped at `REGRESSION_RISK_UNACKNOWLEDGED` before the upgrade is not probed: it goes on at its next fleet resume or manual run.
+
+Limits:
+
+- Upgrade fleetd and the worker plugin cache together. A new fleetd with an old worker cache can close a hold row for a ticket the old gate still holds.
+- A Smooth complex pull request is merged by the pipeline with no person reading it. A project with no required checks has only agent review before that merge. A squash merge is undone with `git revert`; a migration that already ran is not. Rough and Hard pull requests still wait for a person's merge.
+- Workers must run with no production credentials.
+- A recorded Regression Risk is in the ticket's notes.md and plan, not in the tracker's appraisal comment. Fleet sends no message for it.
+- A tracker comment a person leaves on a policy-approved ticket is read by no one. To stop such a ticket, cancel it.
+
+Full detail: [ticket-auto autonomy modes](../ticket-auto-pipeline/README.md#ticket-auto--autonomy-modes).
 
 ## Where state lives
 

@@ -1113,6 +1113,123 @@ test_approve_ack_write_fails_exit_20() {
     _fail "approve.sh: a failed acknowledgement must leave the approval and exit 20"
 }
 
+# ── auto mode: the closing text names no acknowledgement
+#    (auto-mode-no-complexity-hold D5) ─────────────────────────────────────────
+_ACK_OWED='A Regression Risk for WIL-1 is not acknowledged. A person acknowledges it with: bash ~/.claude/skills/lib/regression-ack.sh WIL-1'
+_ACK_RECORDED='A Regression Risk for WIL-1 is recorded. In auto mode it does not block the ticket.'
+# _mode_log <tmp> <mode>... — one META|autonomy line per mode in the ticket's log.
+_mode_log() {
+  local t="$1" m
+  shift
+  for m in "$@"; do
+    echo "2026-01-01T00:00:00Z|META|autonomy|info|$m" >>"$t/logs/WIL-1-pipeline.log"
+  done
+}
+# _withheld_ticket [mode...] — a ticket whose risk cannot be shown.
+_withheld_ticket() {
+  local t
+  t=$(_mk_ticket)
+  _risk_notes "$t" $'removes the guard\e[2Khidden'
+  _risk_record "$t"
+  [ $# -eq 0 ] || _mode_log "$t" "$@"
+  echo "$t"
+}
+
+test_approve_auto_mode_closing_text_names_no_acknowledgement() {
+  local t ok=true keys_auto keys_semi
+  # withheld, auto
+  t=$(_withheld_ticket auto)
+  _approve "$t" WIL-1
+  { [ "$_RC" -eq 0 ] && grep -qx 'regression_risk=withheld' <<<"$_OUT" && grep -qxF "$_ACK_RECORDED" <<<"$_OUT" &&
+    ! grep -qF "$_ACK_OWED" <<<"$_OUT" && ! grep -q '^A Regression Risk.*regression-ack\.sh' <<<"$_OUT" &&
+    [ "$(_acks "$t")" = "[]" ] && [ "$(_events "$t" gate-released)" = "0" ]; } || {
+    ok=false
+    echo "  withheld, auto: rc=$_RC out=$(cat -v <<<"$_OUT")"
+  }
+  keys_auto=$(grep -E '^[a-z_]+=' <<<"$_OUT" | grep -v '^plan_id=' | tr '\n' ' ')
+  rm -rf "$t"
+  # withheld, semi-auto: the text and every key as before
+  t=$(_withheld_ticket semi-auto)
+  _approve "$t" WIL-1
+  { [ "$_RC" -eq 0 ] && grep -qxF "$_ACK_OWED" <<<"$_OUT" && ! grep -qF "$_ACK_RECORDED" <<<"$_OUT"; } || {
+    ok=false
+    echo "  withheld, semi-auto: rc=$_RC"
+  }
+  keys_semi=$(grep -E '^[a-z_]+=' <<<"$_OUT" | grep -v '^plan_id=' | tr '\n' ' ')
+  [ -n "$keys_auto" ] && [ "$keys_auto" = "$keys_semi" ] || {
+    ok=false
+    echo "  output keys differ by mode: auto='$keys_auto' semi-auto='$keys_semi'"
+  }
+  rm -rf "$t"
+  # outstanding on the already-approved path, auto
+  t=$(_mk_ticket)
+  _mode_log "$t" auto
+  _approve "$t" WIL-1
+  _risk_notes "$t" "prior fix guards the null case"
+  _risk_record "$t"
+  _approve "$t" WIL-1
+  { [ "$_RC" -eq 0 ] && grep -qx 'already_approved=true' <<<"$_OUT" && grep -qx 'regression_risk=outstanding' <<<"$_OUT" &&
+    grep -qx 'regression_risk_versions=1' <<<"$_OUT" && grep -qxF "$_ACK_RECORDED" <<<"$_OUT" &&
+    ! grep -q 'regression-ack\.sh' <<<"$_OUT" && [ "$(_acks "$t")" = "[]" ]; } || {
+    ok=false
+    echo "  outstanding, auto: rc=$_RC out=$_OUT"
+  }
+  rm -rf "$t"
+  $ok && _pass "approve.sh: in auto mode the closing line says the risk is recorded and names no acknowledgement command; keys unchanged" ||
+    _fail "approve.sh: auto-mode closing text"
+}
+
+test_approve_unreadable_or_stricter_mode_keeps_the_text() {
+  local t ok=true label
+  for label in "none" "manual" "semi-auto auto" "auto manual" "Auto" "auto bogus"; do
+    if [ "$label" = "none" ]; then
+      t=$(_withheld_ticket)
+    else
+      # shellcheck disable=SC2086
+      t=$(_withheld_ticket $label)
+    fi
+    _approve "$t" WIL-1
+    { [ "$_RC" -eq 0 ] && grep -qx 'regression_risk=withheld' <<<"$_OUT" && grep -qxF "$_ACK_OWED" <<<"$_OUT" &&
+      ! grep -qF "$_ACK_RECORDED" <<<"$_OUT"; } || {
+      ok=false
+      echo "  mode lines '$label': rc=$_RC"
+    }
+    rm -rf "$t"
+  done
+  # The environment is not the mode.
+  t=$(_withheld_ticket)
+  _RC=0
+  _OUT=$(AUTONOMY=auto TICKET_AUTONOMY=auto _tenv "$t" human_pty WIL-1 bash "$APPROVE_SH" WIL-1 2>&1) || _RC=$?
+  { [ "$_RC" -eq 0 ] && grep -qxF "$_ACK_OWED" <<<"$_OUT"; } || {
+    ok=false
+    echo "  AUTONOMY=auto in the environment changed the text"
+  }
+  rm -rf "$t"
+  $ok && _pass "approve.sh: no mode line, a stricter or unknown line, or the environment keep the acknowledgement text" ||
+    _fail "approve.sh: an unreadable mode must keep today's text"
+}
+
+test_approve_auto_mode_exit_20_message() {
+  local t sha ok=true
+  t=$(_mk_risk_ticket)
+  _mode_log "$t" auto
+  sha=$(_risk_sha "$t")
+  _flow_then "$t" "sed -i 's/guards the null case/is removed/' '$(_notes_file "$t")'"
+  _RC=0
+  _OUT=$(FLOW_SH_REAL="$t/flow-then.sh" _tenv "$t" human_pty "${sha:0:12}" bash "$APPROVE_SH" WIL-1 2>&1) || _RC=$?
+  { [ "$_RC" -eq 20 ] && [ "$(_mf "$t" approved)" = "true" ] && [ "$(_acks "$t")" = "[]" ] &&
+    grep -qx 'regression_risk=outstanding' <<<"$_OUT" && grep -qx 'regression_ack_event=failed' <<<"$_OUT" &&
+    grep -qxF "$_ACK_RECORDED" <<<"$_OUT" &&
+    grep -qF 'ticket-approve: the plan for WIL-1 is approved. Its Regression Risk is recorded and, in auto mode, does not block the ticket' <<<"$_OUT" &&
+    ! grep -q 'regression-ack\.sh' <<<"${_OUT##*needs_info_cleared=}" && ! grep -q 'was not acknowledged' <<<"$_OUT"; } || {
+    ok=false
+    echo "  auto: rc=$_RC out=$_OUT"
+  }
+  rm -rf "$t"
+  $ok && _pass "approve.sh: in auto mode exit 20 keeps its code and keys and names no acknowledgement command" ||
+    _fail "approve.sh: auto-mode exit-20 message"
+}
+
 test_approve_already_approved_with_outstanding_risk() {
   local t ok=true
   t=$(_mk_ticket)
@@ -1408,6 +1525,9 @@ test_approve_risk_recorded_but_notes_unreadable
 test_approve_ack_write_fails_exit_20
 test_approve_already_approved_with_outstanding_risk
 test_approve_already_approved_needs_info_with_outstanding_risk
+test_approve_auto_mode_closing_text_names_no_acknowledgement
+test_approve_unreadable_or_stricter_mode_keeps_the_text
+test_approve_auto_mode_exit_20_message
 test_approve_no_risk_prompt_is_unchanged
 test_approve_shows_tables_and_omits_missing_sections
 test_approve_table_rows_non_plain_long_and_thirteenth

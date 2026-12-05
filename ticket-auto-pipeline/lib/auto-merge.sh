@@ -19,9 +19,15 @@
 #      the same merge-authorization rule ticket-pr-review Step 6b applies:
 #      AUTONOMY other than auto/semi-auto, or any epic MERGE_POLICY, requires
 #      a human merge. AUTONOMY must additionally be auto or semi-auto here —
-#      an unset AUTONOMY never auto-merges from the router.
-#   2. COMPLEXITY must be `simple` (merge_blocked_reason applies the same
-#      rule for ticket-pr-review, #903; here it is checked directly).
+#      an unset AUTONOMY never auto-merges from the router. The log is passed
+#      to it, so a log that records a stricter mode than AUTONOMY wins
+#      (AUTONOMY in the env file is the requested mode, not the effective one).
+#   2. COMPLEXITY must be `simple`, in auto and semi-auto alike — or
+#      `complex` when merge_complex_allowed (lib/branch-resolve.sh) agrees:
+#      mode exactly `auto` (AUTONOMY and the log's effective mode) and the
+#      latest outcome label `Smooth` (auto-mode-no-complexity-hold, D6). It is
+#      the predicate merge_blocked_reason applies for ticket-pr-review (#903);
+#      here it is called directly, so the skip stays silent.
 #   3. The latest META|outcome-label|info| must read `Smooth`.
 #   3b. The latest PR-REVIEW|pr-review terminal must be done|OK, AND
 #      phase-route.sh, re-run here on the log, must route OK from a parsed
@@ -142,7 +148,7 @@ main() {
   local blocked
   # --skip-complexity: step 2 below checks complexity itself (a silent skip,
   # as fleetd's run_auto_merge does), so step 1 stays the policy rule only.
-  blocked=$(AUTONOMY="${AUTONOMY:-}" MERGE_POLICY="${MERGE_POLICY:-}" merge_blocked_reason --skip-complexity "$tid") || blocked=""
+  blocked=$(AUTONOMY="${AUTONOMY:-}" MERGE_POLICY="${MERGE_POLICY:-}" merge_blocked_reason --skip-complexity --log-file "$_AM_LOG" "$tid") || blocked=""
   if [ -n "$blocked" ]; then
     _am_log skip "MERGE_AUTHORIZATION: ${blocked}"
     _am_out skipped "$blocked"
@@ -156,11 +162,23 @@ main() {
     ;;
   esac
 
-  # 2. Complexity.
-  if [ "${COMPLEXITY:-}" != "simple" ]; then
+  # 2. Complexity. A complex ticket passes only on the shared predicate
+  # (mode exactly auto + every recorded outcome Smooth); anything else that is not `simple`
+  # skips, as before.
+  case "${COMPLEXITY:-}" in
+  simple) ;;
+  complex)
+    if ! declare -f merge_complex_allowed >/dev/null 2>&1 ||
+      ! merge_complex_allowed "${AUTONOMY:-}" "$_AM_LOG"; then
+      _am_out skipped "complexity=complex"
+      return 3
+    fi
+    ;;
+  *)
     _am_out skipped "complexity=${COMPLEXITY:-unset}"
     return 3
-  fi
+    ;;
+  esac
 
   # 3. Outcome label (never the IMPLEMENT terminal line).
   local outcome

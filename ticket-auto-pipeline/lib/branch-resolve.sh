@@ -22,6 +22,8 @@ source "$_BR_LIB_DIR/linear-api.sh" 2>/dev/null || true
 source "$_BR_LIB_DIR/planned-ticket-check.sh" 2>/dev/null || true
 source "$_BR_LIB_DIR/branch-directive-check.sh" 2>/dev/null || true
 source "$_BR_LIB_DIR/manifest-read.sh" 2>/dev/null || true
+# autonomy_effective / autonomy_stricter: the one mode reader (merge_blocked_reason).
+source "$_BR_LIB_DIR/autonomy.sh" 2>/dev/null || true
 
 #   resolve_branch_context "CRE-123"
 #   resolve_branch_context "CRE-123" --branch "epic/test-x"
@@ -277,7 +279,7 @@ resolve_merge_policy() {
   echo "${_EBD_MERGE_POLICY:-}"
 }
 
-# merge_blocked_reason <TICKET_ID>
+# merge_blocked_reason [--skip-complexity] [--log-file <LOG>] <TICKET_ID>
 # Echoes why this pipeline run must NOT merge a passing PR itself (a human
 # has to), or an empty string when the run may merge directly. Always
 # returns 0.
@@ -293,22 +295,43 @@ resolve_merge_policy() {
 # ticket's epic directive so a human-driven review still honours it; AUTONOMY
 # has no standalone meaning and stays empty.
 #
-# Complexity (GitHub #903): no Merge Policy value lets an agent merge a
-# complex ticket's PR, so after AUTONOMY and MERGE_POLICY the ticket must
-# resolve to `simple` (_merge_ticket_complexity). A complex ticket, or one
-# whose complexity cannot be read, is left for a human — the same rule
-# auto-merge.sh applies in its step 2. auto-merge.sh passes --skip-complexity
-# because it checks complexity itself, silently, as fleetd's mirror does.
+# The pipeline log (auto-mode-no-complexity-hold, design D6) is --log-file,
+# else $TAP_LOG. AUTONOMY in the env file is the mode the run asked for, not
+# the effective one, so when AUTONOMY is set and the log records a mode, the
+# mode judged here is the stricter of AUTONOMY and `autonomy_effective <log>`
+# (lib/autonomy.sh): a log that says `manual` blocks the merge whatever the
+# variable says. A log can tighten the mode and never loosen it.
+#
+# Complexity (GitHub #903): after AUTONOMY and MERGE_POLICY the ticket must
+# resolve to `simple` (_merge_ticket_complexity) for an agent to merge its
+# PR, in `auto` and `semi-auto` alike — with ONE exception: a `complex`
+# ticket may be merged when merge_complex_allowed says so (mode exactly
+# `auto` and every recorded outcome `Smooth`). Every other complex ticket, and one whose
+# complexity cannot be read, is left for a human with the same reason text
+# as before. auto-merge.sh passes --skip-complexity because it applies the
+# same two checks itself in its step 2, silently, as fleetd's mirror does.
 merge_blocked_reason() {
-  local skip_complexity=0
-  if [ "${1:-}" = "--skip-complexity" ]; then
-    skip_complexity=1
-    shift
-  fi
+  local skip_complexity=0 log_file="${TAP_LOG:-}"
+  while [ $# -gt 0 ]; do
+    case "$1" in
+    --skip-complexity)
+      skip_complexity=1
+      shift
+      ;;
+    --log-file)
+      log_file="${2:-}"
+      shift
+      [ $# -eq 0 ] || shift
+      ;;
+    *) break ;;
+    esac
+  done
   local ticket_id="${1:-}"
-  local autonomy="${AUTONOMY:-}"
+  local env_autonomy="${AUTONOMY:-}"
+  local autonomy
+  autonomy=$(merge_autonomy_mode "$env_autonomy" "$log_file")
   local merge_policy="${MERGE_POLICY:-}"
-  if [ -z "$autonomy" ] && [ -z "$merge_policy" ] && [ -n "$ticket_id" ]; then
+  if [ -z "$env_autonomy" ] && [ -z "$merge_policy" ] && [ -n "$ticket_id" ]; then
     merge_policy=$(resolve_merge_policy "$ticket_id" 2>/dev/null) || merge_policy=""
   fi
 
@@ -321,10 +344,92 @@ merge_blocked_reason() {
   else
     case "$(_merge_ticket_complexity "$ticket_id")" in
     simple) echo "" ;;
-    complex) echo "complex ticket (no merge policy) requires human merge" ;;
+    complex)
+      if merge_complex_allowed "$env_autonomy" "$log_file"; then
+        echo ""
+      else
+        echo "complex ticket (no merge policy) requires human merge"
+      fi
+      ;;
     *) echo "ticket complexity unknown requires human merge" ;;
     esac
   fi
+  return 0
+}
+
+# _merge_log_readable <LOG> — rc 0 when LOG names a readable regular file.
+_merge_log_readable() {
+  [ -n "${1:-}" ] && [ -f "$1" ] && [ -r "$1" ]
+}
+
+# merge_autonomy_mode <AUTONOMY> <LOG>
+# Prints the mode the merge rules judge. An empty AUTONOMY stays empty (a
+# standalone review has no mode). A set AUTONOMY is replaced by the log's
+# effective mode only when the log records a mode and that mode is stricter.
+# With no readable log, no recorded mode or no autonomy.sh, AUTONOMY is
+# printed as given — the behaviour before the log was read at all.
+merge_autonomy_mode() {
+  local mode="${1:-}" log="${2:-}" eff
+  if [ -n "$mode" ] && _merge_log_readable "$log" &&
+    declare -f autonomy_effective >/dev/null 2>&1 &&
+    autonomy_recorded "$log"; then
+    eff=$(autonomy_effective "$log")
+    if autonomy_stricter "$eff" "$mode"; then
+      mode="$eff"
+    fi
+  fi
+  printf '%s\n' "$mode"
+}
+
+# merge_outcome_label <LOG>
+# Prints the message of the latest `ISO|META|outcome-label|info|` line, or
+# nothing. The confirmed outcome (outcome-label-check.sh), never the
+# IMPLEMENT terminal line.
+merge_outcome_label() {
+  _merge_log_readable "${1:-}" || return 0
+  grep '^[^|]*|META|outcome-label|info|' "$1" 2>/dev/null | tail -1 |
+    awk -F'|' '{s=$5; for(i=6;i<=NF;i++) s=s"|"$i; print s}' || true
+}
+
+# merge_complex_allowed <AUTONOMY> <LOG>
+# rc 0 only when the pipeline may merge a COMPLEX ticket's PR
+# (auto-mode-no-complexity-hold, design D6). All of these must hold:
+#   - AUTONOMY (the env file's or the caller's flag) is exactly `auto`;
+#   - LOG is a readable file and `autonomy_effective <LOG>` is exactly `auto`
+#     (so a log with no mode line, an unknown value, or any stricter line
+#     anywhere reads as not allowed; a forged `auto` line cannot loosen);
+#   - LOG holds at least one META|outcome-label and every one is exactly
+#     `Smooth` (merge_outcome_all_smooth), not only the latest.
+# Everything else — semi-auto, manual, an empty or unknown mode, no log,
+# Rough, Hard, no label, autonomy.sh not loaded — is rc 1: the complexity
+# rule stands. The one predicate merge_blocked_reason and auto-merge.sh
+# share; fleetd's orchestration.merge_complex_allowed mirrors it.
+merge_complex_allowed() {
+  local mode="${1:-}" log="${2:-}"
+  [ "$mode" = "auto" ] || return 1
+  _merge_log_readable "$log" || return 1
+  declare -f autonomy_effective >/dev/null 2>&1 || return 1
+  [ "$(autonomy_effective "$log")" = "auto" ] || return 1
+  merge_outcome_all_smooth "$log" || return 1
+  return 0
+}
+
+# merge_outcome_all_smooth <LOG>
+# rc 0 only when LOG has at least one `ISO|META|outcome-label|info|` line and
+# the message of every one is exactly `Smooth`. Any Rough, Hard or other
+# value anywhere, no label, no log or a failing awk is rc 1.
+# Why the worst label and not the latest: agents can append to the log, so a
+# trailing `Smooth` after a real Rough or Hard must not allow the merge.
+merge_outcome_all_smooth() {
+  _merge_log_readable "${1:-}" || return 1
+  awk -F'|' '
+    NF >= 5 && $2 == "META" && $3 == "outcome-label" && $4 == "info" {
+      n++; s = $5
+      for (i = 6; i <= NF; i++) s = s "|" $i
+      if (s != "Smooth") bad = 1
+    }
+    END { exit (n > 0 && !bad) ? 0 : 1 }
+  ' "$1" 2>/dev/null || return 1
   return 0
 }
 

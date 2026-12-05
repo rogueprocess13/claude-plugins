@@ -1,6 +1,20 @@
 # ticket-auto
 
-> Fully autonomous ticket pipeline — appraise, exec, implement, PR review, merge. Thin stateless router that dispatches to per-phase agents. No inline LLM reasoning between phases. Requires zero user input beyond the ticket ID. Stops only for complex tickets at the approve gate. Use when the user says "/ticket-auto <ID>", "auto <ID>", "process ticket <ID>", or "run ticket <ID> end to end".
+> Fully autonomous ticket pipeline — appraise, exec, implement, PR review, merge. Thin stateless router that dispatches to per-phase agents. No inline LLM reasoning between phases. Requires zero user input beyond the ticket ID. In auto mode it stops only for an open question. Use when the user says "/ticket-auto <ID>", "auto <ID>", "process ticket <ID>", or "run ticket <ID> end to end".
+
+## Autonomy modes
+
+In `auto` mode the pipeline stops for a person only when it has a question it cannot answer.
+
+| | `manual` | `semi-auto` | `auto` |
+|---|---|---|---|
+| Simple ticket at the gate | waits for a person | approved by policy | approved by policy |
+| Complex ticket at the gate | waits for a person | waits for a person | approved by policy |
+| Open `[needs-human]` question | waits for a person | waits for a person | waits for a person |
+| Regression Risk | a person acknowledges it | a person acknowledges it | recorded, not gated |
+| Pull request of a complex ticket | a person merges | a person merges | merged by the pipeline when the outcome is Smooth; else a person merges |
+
+A ticket's mode is the strictest one its pipeline log records. A later run can tighten it and never loosen it. Limits of `auto` mode (a recorded risk is in notes.md and the plan, not in the tracker comment; a tracker comment on a policy-approved ticket is read by no one; a project with no required checks has only agent review before a pipeline merge; workers must run with no production credentials) are in the plugin [README](../../README.md#ticket-auto--autonomy-modes).
 
 ## What it does
 

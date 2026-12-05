@@ -85,7 +85,11 @@
 #   from the last `META|outcome-label` line, an incomplete pair counted as
 #   unscoreable, a declared-simple ticket that ran Rough or Hard an
 #   underestimate, and every declared-complex row confounded (never a miss,
-#   in no rate). This report adds the split by `source`.
+#   in no rate). This report adds the split by `source`, and
+#   `score.approvals_by_class` (auto-mode-no-complexity-hold D9): per declared
+#   class (`simple`, `complex`, `unclassified`) the tickets and their
+#   `human-approved` events by provenance (`human`, `policy`, `unknown`).
+#   Evidence only: it changes no verdict and no rate.
 
 set -uo pipefail
 
@@ -501,7 +505,7 @@ def analyze($runs; $now):
         wait_seconds: ([$holds[] | select(.status | IN("released", "rejected")) | .released_t - .held_t | [., 0] | max] | add // 0),
         still_held: ([$holds[] | select(.status == "held")] | length)
       },
-      score: {tid: $tid, class: $class, source: $source, outcome: $outcome},
+      score: {tid: $tid, class: $class, source: $source, outcome: $outcome, approvals: $approvals},
       releases_without_hold: $p.stray,
       bad: ((.outbox_bad // 0) + (.log_bad // 0) + (($raw | length) - ($events | length))),
       manifest_state: (.manifest_state // (if $ARGS.named.repos_root == "" then "unavailable" else "missing" end)),
@@ -548,8 +552,15 @@ def score_table:
       unscoreable: {
         missing_declared: ([$s[] | select(.class == null)] | length),
         missing_outcome: ([$s[] | select(.outcome == null)] | length)},
+      approvals_by_class: (
+        def tally($c): ([$s[] | select(.class == $c)]) as $r
+          | {tickets: ($r | length),
+             human: ([$r[].approvals.human] | add // 0),
+             policy: ([$r[].approvals.policy] | add // 0),
+             unknown: ([$r[].approvals.unknown] | add // 0)};
+        {simple: tally("simple"), complex: tally("complex"), unclassified: tally(null)}),
       confounded_rows: ["declared=complex"],
-      confounded_reason: "A complex classification changes the treatment applied (delegated investigation, openspec plan, human gate), so a complex ticket outcome cannot be scored as an untreated observation. Excluded from every rate."
+      confounded_reason: "A complex classification changes the treatment applied (delegated investigation, openspec plan, and a person'"'"'s approval where one is recorded), so a complex ticket outcome cannot be scored as an untreated observation. Excluded from every rate."
     };
 
 def LIMITS: [
@@ -561,7 +572,7 @@ def LIMITS: [
   "Data from before human-cost-evidence has no `gate-released` for an approved complex ticket, no approval provenance and no complexity source: those rows end at the approval (`approval` in the Release column) and their source is `unknown`.",
   "For that older data a plan amendment is read from a `## Amendment` heading in the plan artifact. The heading has no date, so it is attributed to the ticket'"'"'s last closed entry-gate hold.",
   "Tracker actions and comment words come from the runs.jsonl `human` record and are empty when the run had no tracker key.",
-  "A declared-complex ticket is confounded whatever its outcome (the same rule as /ticket-retro): complex changes the treatment, so Smooth may be the treatment working. Only declared-simple rows are scored.",
+  "A declared-complex ticket is confounded whatever its outcome (the same rule as /ticket-retro): complex changes the treatment, so Smooth may be the treatment working. Only declared-simple rows are scored. In `auto` mode a complex ticket is approved by policy, so the approvals by class show how many complex tickets a person approved.",
   "Only tickets with an outbox or a pipeline log in the log dir are seen. Rotated or deleted files, and holds that were never written to the outbox, are not."
 ];
 
@@ -669,6 +680,9 @@ def markdown:
       (if ($r.score.false_simple_tickets | length) == 0 then "none"
        else ($r.score.false_simple_tickets | map("\(.ticket) (\(.outcome), \(.source))") | join(", ")) end),
     "- Not scoreable: \($r.score.unscoreable.missing_declared) with no class, \($r.score.unscoreable.missing_outcome) with no outcome",
+    "- Approvals recorded, by class: " +
+      ([("simple", "complex", "unclassified") as $c | $r.score.approvals_by_class[$c]
+        | "\($c) \(.policy) by policy, \(.human) by a person, \(.unknown) unknown, \(.tickets) ticket(s)"] | join("; ")),
     "",
     "## Limits",
     "",

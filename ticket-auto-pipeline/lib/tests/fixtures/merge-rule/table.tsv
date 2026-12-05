@@ -1,0 +1,43 @@
+# merge-rule/table.tsv — one merge-or-not answer per row, asked of every copy
+# of the merge rule (auto-mode-no-complexity-hold, design D6):
+#   lib/pr-merge-gate.sh (merge_blocked_reason) and lib/auto-merge.sh, by
+#   lib/tests/test-pr-merge-gate.sh; fleetd's orchestration.run_auto_merge,
+#   by fleet-controller/fleetd/tests/test_orchestration.py.
+# Columns (tab-separated): complexity score (none = unreadable), requested
+# mode (AUTONOMY; - = empty), mode the log records (- = no META|autonomy
+# line), outcome label (- = none; A>B = label A recorded, then B), merge
+# (yes|no). A complex ticket needs every recorded label to be Smooth.
+# Every other condition (PR review OK, no Merge Policy, checks, branch) holds.
+# A simple ticket appears with a Smooth outcome and a non-empty requested
+# mode only: the outcome rule and the unset-mode rule for a simple ticket
+# belong to auto-merge.sh alone, as before this change.
+simple	auto	auto	Smooth	yes
+simple	semi-auto	semi-auto	Smooth	yes
+simple	auto	-	Smooth	yes
+simple	semi-auto	-	Smooth	yes
+simple	auto	semi-auto	Smooth	yes
+simple	manual	manual	Smooth	no
+simple	auto	manual	Smooth	no
+simple	semi-auto	manual	Smooth	no
+complex	auto	auto	Smooth	yes
+complex	auto	auto	Rough	no
+complex	auto	auto	Hard	no
+complex	auto	auto	-	no
+complex	auto	auto	smooth	no
+complex	auto	auto	Rough>Smooth	no
+complex	auto	auto	Hard>Smooth	no
+complex	auto	auto	Smooth>Smooth	yes
+complex	auto	auto	Smooth>Rough	no
+complex	auto	auto	Smoothish>Smooth	no
+complex	semi-auto	semi-auto	Smooth	no
+complex	semi-auto	semi-auto	Rough	no
+complex	semi-auto	auto	Smooth	no
+complex	auto	semi-auto	Smooth	no
+complex	manual	manual	Smooth	no
+complex	auto	manual	Smooth	no
+complex	auto	-	Smooth	no
+complex	-	auto	Smooth	no
+complex	auto	AUTO	Smooth	no
+complex	turbo	auto	Smooth	no
+none	auto	auto	Smooth	no
+none	semi-auto	semi-auto	Smooth	no

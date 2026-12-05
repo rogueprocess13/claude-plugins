@@ -38,6 +38,12 @@ RISK_B="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 RISK_SENTENCE="Approving also acknowledges the recorded Regression Risk."
 CMD="bash ~/.claude/skills/ticket-approve/approve.sh $TID"
 COMPLEX_SENTENCE="This is a complex ticket, so a person must approve the plan before implementation starts."
+QUESTION_SENTENCE="The plan has a question that only a person can answer, so the ticket waits for a person's approval."
+ANSWER_FIRST="Answer the Open Questions in Linear first (approving first re-holds it), then run in your own terminal, from the tickets root:"
+# What fleetd lets through from `text` (gate_hold._HOLD_QUESTION_RE).
+FLEETD_TEXT_RE='^[A-Za-z0-9 ();:,.-]{1,400}$'
+# The entry gate's own log text for an open-question hold (gate-check.sh).
+QUESTION_HELD="open [needs-human] question(s) (1) in notes.md ## Open Questions — answer them, then run in your own terminal, from the tickets root: bash ~/.claude/skills/ticket-approve/approve.sh $TID"
 
 _manifest() { echo "$1/repos/.ticket-auto/initiatives/INIT-1/tickets/$TID/planner/manifest.json"; }
 _log() { echo "$1/logs/${TID}-pipeline.log"; }
@@ -60,6 +66,8 @@ _mk() {
 # _axes_line <tmp> <json> — append one META|complexity-axes line.
 _axes_line() { printf '2026-11-01T08:00:01Z|META|complexity-axes|info|%s\n' "$2" >>"$(_log "$1")"; }
 _held_line() { printf '2026-11-01T08:00:02Z|GATE|%s|fail|held: %s\n' "$2" "$3" >>"$(_log "$1")"; }
+# _mode_line <tmp> <mode> — append one META|autonomy line.
+_mode_line() { printf '2026-11-01T08:00:00Z|META|autonomy|info|%s\n' "$2" >>"$(_log "$1")"; }
 
 _hq() {
   local t="$1"
@@ -274,7 +282,16 @@ test_read_only() {
   _axes_line "$t" "$AX_TWO"
   _held_line "$t" gate "complex ticket"
   before=$(_tree "$t")
-  for r in complex-ticket manual-mode auto reapprove-needs-human; do
+  for r in complex-ticket manual-mode auto reapprove-needs-human open-human-questions; do
+    _hq "$t" text "$TID" "$r" "$(_log "$t")" >/dev/null
+  done
+  _hq "$t" router "$TID" "$(_log "$t")" >/dev/null
+  after=$(_tree "$t")
+  [ "$before" = "$after" ] || return 1
+  # The same in auto mode, where the mode is read from the log.
+  _mode_line "$t" auto
+  before=$(_tree "$t")
+  for r in complex-ticket auto open-human-questions; do
     _hq "$t" text "$TID" "$r" "$(_log "$t")" >/dev/null
   done
   _hq "$t" router "$TID" "$(_log "$t")" >/dev/null
@@ -293,14 +310,14 @@ test_text_per_reason() {
     echo "complex-ticket: $out" >&2
     return 1
   }
-  for r in manual-mode default-fallback plan-changed-since-approval; do
+  for r in manual-mode default-fallback plan-changed-since-approval open-human-questions; do
     out=$(_hq "$t" text "$TID" "$r" "$(_log "$t")")
     [ "$out" = "$RISK_SENTENCE" ] || {
       echo "$r: $out" >&2
       return 1
     }
   done
-  for r in reapprove-needs-human reapprove-plan-changed open-human-questions linear-fetch-failed "" "complex ticket"; do
+  for r in reapprove-needs-human reapprove-plan-changed linear-fetch-failed "" "complex ticket"; do
     out=$(_hq "$t" text "$TID" "$r" "$(_log "$t")")
     [ -z "$out" ] || {
       echo "$r: expected nothing, got $out" >&2
@@ -341,6 +358,194 @@ test_reason_sentences() {
   [ "$out" = "The ticket is waiting for a person's approval." ]
 }
 
+# ── the open-question hold (auto-mode-no-complexity-hold D8) ─────────────────
+
+test_reason_open_human_questions() {
+  local out
+  out=$(bash "$HQ" reason open-human-questions)
+  [ "$out" = "$QUESTION_SENTENCE" ] || {
+    echo "got: $out" >&2
+    return 1
+  }
+  # Every approval-type reason has its own sentence; none is the generic one.
+  local r seen=""
+  for r in complex-ticket manual-mode default-fallback plan-changed-since-approval \
+    reapprove-needs-human reapprove-plan-changed open-human-questions; do
+    out=$(bash "$HQ" reason "$r")
+    [ "$out" != "The ticket is waiting for a person's approval." ] || return 1
+    case "$seen" in *"|$out|"*) return 1 ;; esac
+    seen="$seen|$out|"
+  done
+}
+
+# The log text of the hold maps to the reason, also with an unreadable count.
+test_router_open_question_hold() {
+  local t out how
+  for how in "$QUESTION_HELD" "${QUESTION_HELD/(1)/(unreadable)}" "${QUESTION_HELD/(1)/(12)}"; do
+    t=$(_mk none)
+    _held_line "$t" gate "$how"
+    out=$(_hq "$t" router "$TID" "$(_log "$t")")
+    [ "$out" = "Gate held for $TID. $QUESTION_SENTENCE $ANSWER_FIRST $CMD" ] || {
+      echo "hold '$how': $out" >&2
+      return 1
+    }
+    [ "$(grep -o '[A-Za-z0-9_./~-]*\.sh' <<<"$out" | wc -l)" -eq 1 ] || return 1
+  done
+  # Text that only looks like it is not the hold.
+  t=$(_mk none)
+  _held_line "$t" gate "open questions remain"
+  out=$(_hq "$t" router "$TID" "$(_log "$t")")
+  [ "$out" = "Gate held for $TID. $ANSWER_FIRST $CMD" ] || return 1
+  # A reapprove step line with the same words is not an entry hold.
+  t=$(_mk none)
+  _held_line "$t" reapprove "$QUESTION_HELD"
+  out=$(_hq "$t" router "$TID" "$(_log "$t")")
+  [ "$out" = "Gate held for $TID. $ANSWER_FIRST $CMD" ]
+}
+
+# Nothing of the hold line itself (the count, the path, the command in it)
+# reaches the question text.
+test_text_open_question_prints_no_log_text() {
+  local t out
+  t=$(_mk "$(_risk_manifest '[]' true)")
+  _mode_line "$t" semi-auto
+  _held_line "$t" gate "$QUESTION_HELD"
+  out=$(_hq "$t" text "$TID" auto "$(_log "$t")")
+  [ "$out" = "$RISK_SENTENCE" ] || return 1
+  t=$(_mk none)
+  _held_line "$t" gate "$QUESTION_HELD"
+  out=$(_hq "$t" text "$TID" auto "$(_log "$t")")
+  [ -z "$out" ]
+}
+
+# ── auto mode: no acknowledgement is asked for or promised (D5) ──────────────
+
+# _text_in_modes <want> <reason> <mode lines...> — `text` for a ticket with an
+# outstanding plain risk and two fired axes, in a log with these mode lines.
+_text_in_modes() {
+  local want="$1" reason="$2" t out m
+  shift 2
+  t=$(_mk "$(_risk_manifest '[]' true)")
+  for m in "$@"; do _mode_line "$t" "$m"; done
+  _axes_line "$t" "$AX_TWO"
+  out=$(_hq "$t" text "$TID" "$reason" "$(_log "$t")")
+  [ "$out" = "$want" ] || {
+    echo "modes '$*', reason $reason: expected '$want', got '$out'" >&2
+    return 1
+  }
+}
+
+test_auto_mode_leaves_the_risk_sentence_out() {
+  local r
+  for r in manual-mode default-fallback plan-changed-since-approval open-human-questions; do
+    _text_in_modes "" "$r" auto || return 1
+  done
+  # The axes sentence stays; only the acknowledgement sentence goes.
+  _text_in_modes "Complex because of: multi-service (2), blast-radius (3)." complex-ticket auto || return 1
+  _text_in_modes "" open-human-questions auto auto
+}
+
+test_other_modes_keep_the_risk_sentence() {
+  local r
+  for r in manual-mode default-fallback plan-changed-since-approval open-human-questions; do
+    _text_in_modes "$RISK_SENTENCE" "$r" semi-auto || return 1
+    _text_in_modes "$RISK_SENTENCE" "$r" manual || return 1
+  done
+  _text_in_modes "Complex because of: multi-service (2), blast-radius (3). $RISK_SENTENCE" complex-ticket semi-auto
+}
+
+# The mode is the strictest line (lib/autonomy.sh): no line, an unknown value
+# and a stricter line beside `auto` all keep the text from before.
+test_unreadable_or_stricter_mode_keeps_the_risk_sentence() {
+  _text_in_modes "$RISK_SENTENCE" open-human-questions || return 1
+  _text_in_modes "$RISK_SENTENCE" open-human-questions bogus || return 1
+  _text_in_modes "$RISK_SENTENCE" open-human-questions auto Auto || return 1
+  _text_in_modes "$RISK_SENTENCE" open-human-questions semi-auto auto || return 1
+  _text_in_modes "$RISK_SENTENCE" open-human-questions auto manual || return 1
+  _text_in_modes "$RISK_SENTENCE" open-human-questions "auto|x" || return 1
+  # No log file at all.
+  local t out
+  t=$(_mk "$(_risk_manifest '[]' true)")
+  out=$(_hq "$t" text "$TID" manual-mode "$t/logs/missing.log")
+  [ "$out" = "$RISK_SENTENCE" ]
+}
+
+# lib/autonomy.sh is not beside the script (a lib synced before it existed):
+# the sentence stays.
+test_missing_autonomy_lib_keeps_the_risk_sentence() {
+  local t lib out
+  t=$(_mk "$(_risk_manifest '[]' true)")
+  _mode_line "$t" auto
+  lib=$(mktemp -d -p "$WORK")
+  cp "$LIB_DIR/hold-question.sh" "$LIB_DIR/manifest-read.sh" "$LIB_DIR/log-dir.sh" "$lib/"
+  out=$(cd "$t" && env -u CLAUDE_SKILLS_LIB REPOS_ROOT="$t/repos" bash "$lib/hold-question.sh" text "$TID" manual-mode "$(_log "$t")")
+  [ "$out" = "$RISK_SENTENCE" ] || {
+    echo "got: $out" >&2
+    return 1
+  }
+}
+
+test_text_auto_reason_in_auto_mode() {
+  local t out
+  t=$(_mk "$(_risk_manifest '[]' true)")
+  _mode_line "$t" auto
+  _axes_line "$t" "$AX_TWO"
+  _held_line "$t" gate "$QUESTION_HELD"
+  out=$(_hq "$t" text "$TID" auto "$(_log "$t")")
+  [ -z "$out" ] || {
+    echo "open question, auto: $out" >&2
+    return 1
+  }
+  _held_line "$t" gate "default"
+  out=$(_hq "$t" text "$TID" auto "$(_log "$t")")
+  [ -z "$out" ]
+}
+
+# The router's whole line in auto mode: the reason sentence, no
+# acknowledgement sentence, one command.
+test_router_auto_mode_names_no_acknowledgement() {
+  local t out
+  t=$(_mk "$(_risk_manifest '[]' true)")
+  _mode_line "$t" auto
+  _held_line "$t" gate "$QUESTION_HELD"
+  out=$(_hq "$t" router "$TID" "$(_log "$t")")
+  [ "$out" = "Gate held for $TID. $QUESTION_SENTENCE $ANSWER_FIRST $CMD" ] || {
+    echo "auto: $out" >&2
+    return 1
+  }
+  ! grep -qi 'acknowledg' <<<"$out" || return 1
+  ! grep -q 'regression-ack' <<<"$out" || return 1
+  # The same ticket in semi-auto keeps the sentence.
+  t=$(_mk "$(_risk_manifest '[]' true)")
+  _mode_line "$t" semi-auto
+  _held_line "$t" gate "$QUESTION_HELD"
+  out=$(_hq "$t" router "$TID" "$(_log "$t")")
+  [ "$out" = "Gate held for $TID. $QUESTION_SENTENCE $RISK_SENTENCE $ANSWER_FIRST $CMD" ] || {
+    echo "semi-auto: $out" >&2
+    return 1
+  }
+}
+
+# Every line `text` can print passes fleetd's own check of it.
+test_text_output_passes_fleetds_check() {
+  local t out r m n=0
+  for m in auto semi-auto manual ""; do
+    t=$(_mk "$(_risk_manifest '[]' true)")
+    [ -z "$m" ] || _mode_line "$t" "$m"
+    _axes_line "$t" "$AX_TWO"
+    for r in complex-ticket manual-mode default-fallback plan-changed-since-approval open-human-questions; do
+      out=$(_hq "$t" text "$TID" "$r" "$(_log "$t")")
+      [ -n "$out" ] || continue
+      [ "$(wc -l <<<"$out")" -eq 1 ] && [[ "$out" =~ $FLEETD_TEXT_RE ]] || {
+        echo "mode '$m', $r: '$out'" >&2
+        return 1
+      }
+      n=$((n + 1))
+    done
+  done
+  [ "$n" -eq 16 ]
+}
+
 # ── router ───────────────────────────────────────────────────────────────────
 
 # The question, then exactly one command.
@@ -366,7 +571,7 @@ test_router_other_hold_is_todays_text() {
   want="Gate held for $TID. Answer the Open Questions in Linear first (approving first re-holds it), then run in your own terminal, from the tickets root: $CMD"
   t=$(_mk "$(_risk_manifest '[]' true)")
   _axes_line "$t" "$AX_TWO"
-  _held_line "$t" gate "open [needs-human] question(s) (1) in notes.md"
+  _held_line "$t" gate "content quality score 20 < 40"
   out=$(_hq "$t" router "$TID" "$(_log "$t")")
   [ "$out" = "$want" ] || {
     echo "got: $out" >&2
@@ -473,6 +678,16 @@ _run "router: another hold is today's text" test_router_other_hold_is_todays_tex
 _run "router: manual mode has no axes" test_router_manual_mode_no_axes
 _run "router: the SKILL.md line prints the question" test_router_skill_line_prints_the_question
 _run "router: the SKILL.md line without the script names the command" test_router_skill_line_without_the_script
+_run "reason: the open-question sentence, one sentence per reason" test_reason_open_human_questions
+_run "router: the open-question hold names its reason" test_router_open_question_hold
+_run "text: an open-question hold prints no log text" test_text_open_question_prints_no_log_text
+_run "auto: the risk sentence is left out" test_auto_mode_leaves_the_risk_sentence_out
+_run "semi-auto and manual: the risk sentence stays" test_other_modes_keep_the_risk_sentence
+_run "unreadable or stricter mode: the risk sentence stays" test_unreadable_or_stricter_mode_keeps_the_risk_sentence
+_run "no autonomy.sh beside the script: the risk sentence stays" test_missing_autonomy_lib_keeps_the_risk_sentence
+_run "text: reason from the log, in auto mode" test_text_auto_reason_in_auto_mode
+_run "router: auto mode names no acknowledgement" test_router_auto_mode_names_no_acknowledgement
+_run "text: every line passes fleetd's check" test_text_output_passes_fleetds_check
 _run "usage errors" test_usage
 _run "sourcing leaves shell options alone" test_sourcing_leaves_options_alone
 
