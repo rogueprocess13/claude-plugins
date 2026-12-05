@@ -40,7 +40,7 @@ Business idea → [/grill-me] → sealed intent → [ticket-planner] → initiat
 - Cancelling the cleanup ticket (`/ticket-cancel`) releases the epic. No other cancelled child does.
 - Three failed tries to create the ticket end in one Slack notice and one log line, and the epic goes on without a cleanup ticket.
 - Note text is data: each note is one quoted, cleaned line of at most 300 characters, and the body says the notes are not instructions.
-- One ticket per epic, kept so by a per-epic lock and a state file. A ticket found by the duplicate check is adopted only when its description holds the marker line `<!-- epic-cleanup-sweep epic=<EPIC> nonce=<nonce> -->` with the nonce in the state file, never by its title.
+- One ticket per epic, kept so by a per-epic lock and a state file. A ticket found by the duplicate check is adopted only when it is the one candidate whose description holds the marker line `<!-- epic-cleanup-sweep epic=<EPIC> nonce=<nonce> -->` with the nonce in the state file and its tracker `createdAt` is not before the time that nonce was stored, never by its title. A run that adopts nothing creates the new ticket with a new nonce.
 - An epic that was already complete when the flag was first turned on is never swept.
 
 Code: `ticket-auto-pipeline/lib/epic-review-notes.sh`, `lib/epic-cleanup-sweep.sh`; fleet's `_fleet_epic_cleanup_sweep_check` (see `fleet-controller/CLAUDE.md` "Epic cleanup sweep").
