@@ -96,6 +96,17 @@ planner_require_lib_root() {
       lib_sync_entry "${BASH_SOURCE[0]}" || true
     fi
   fi
+  # Minimum versions of the plugins the planner calls (requires.tsv): one
+  # stderr line per requirement that is not met. A warning only, never a
+  # failure, and nothing on stdout.
+  if [ -f "$_ls_dir/plugin-root.sh" ]; then
+    local _rq_line
+    while IFS= read -r _rq_line; do
+      if [ -n "$_rq_line" ]; then
+        echo "ticket-planner: warning: $_rq_line" >&2
+      fi
+    done < <(bash "$_ls_dir/plugin-root.sh" warnings ticket-planner 2>/dev/null || true)
+  fi
   root=$(planner_resolve_lib_root)
   if [ -z "$root" ]; then
     cat >&2 <<'MSG'

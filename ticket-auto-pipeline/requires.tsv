@@ -1,0 +1,5 @@
+# Minimum versions of the other plugins this plugin calls.
+# One line per plugin: <plugin><TAB><minimum version>. No data line: this
+# plugin calls no other plugin's code that it cannot run without.
+# Read by lib/plugin-root.sh (plugin_requires_report). A minimum that is not
+# met is a warning line and an env-check row, never a failure.

@@ -453,6 +453,48 @@ else
 fi
 rm -f "${h12}/.claude/skills/lib/.ticket-planner-dev-root"
 
+# ── Test 13: planner_require_lib_root warns about a minimum that is not met ──
+
+echo "--- Test 13: requires.tsv warning at the planner's entry ---"
+
+h13="${TMPDIR}/home13"
+c13="${h13}/.claude/plugins/cache/mkt"
+for p13 in ticket-planner ticket-auto-pipeline; do
+  mkdir -p "${c13}/${p13}/0.2.0/.claude-plugin" "${c13}/${p13}/0.2.0/lib"
+  printf '{"name":"%s","version":"0.2.0"}\n' "$p13" >"${c13}/${p13}/0.2.0/.claude-plugin/plugin.json"
+done
+touch "${c13}/ticket-planner/0.2.0/lib/planner-state.sh"
+printf '{"version":2,"plugins":{"ticket-planner@mkt":[{"installPath":"%s","version":"0.2.0"}],"ticket-auto-pipeline@mkt":[{"installPath":"%s","version":"0.2.0"}]}}\n' \
+  "${c13}/ticket-planner/0.2.0" "${c13}/ticket-auto-pipeline/0.2.0" >"${h13}/.claude/plugins/installed_plugins.json"
+run13() {
+  env -u CLAUDE_PLUGIN_ROOT -u PLUGIN_ROOT_FILE HOME="$h13" TICKET_LIB_SYNC_CHECK=off \
+    PLUGIN_ROOT_SELF="${c13}/ticket-planner/0.2.0" bash -c \
+    "source '${LIB_DIR}/planner-lib-root.sh'; planner_require_lib_root" 2>"${TMPDIR}/err13"
+}
+
+printf 'ticket-auto-pipeline\t0.3.0\n' >"${c13}/ticket-planner/0.2.0/requires.tsv"
+rc13=0
+got=$(run13) || rc13=$?
+if [ "$rc13" -eq 0 ] && [ "$got" = "${c13}/ticket-planner/0.2.0" ]; then
+  pass "a minimum that is not met never stops the planner"
+else
+  fail "a minimum that is not met never stops the planner" "rc=$rc13 got '$got'"
+fi
+want13="ticket-planner: warning: ticket-planner 0.2.0 needs ticket-auto-pipeline 0.3.0 or newer, but ticket-auto-pipeline 0.2.0 is installed; update ticket-auto-pipeline"
+if [ "$(cat "${TMPDIR}/err13")" = "$want13" ]; then
+  pass "one warning line on stderr"
+else
+  fail "one warning line on stderr" "got '$(cat "${TMPDIR}/err13")'"
+fi
+
+printf 'ticket-auto-pipeline\t0.2.0\n' >"${c13}/ticket-planner/0.2.0/requires.tsv"
+got=$(run13) || true
+if [ ! -s "${TMPDIR}/err13" ] && [ "$got" = "${c13}/ticket-planner/0.2.0" ]; then
+  pass "a minimum that is met prints nothing"
+else
+  fail "a minimum that is met prints nothing" "got '$(cat "${TMPDIR}/err13")'"
+fi
+
 echo ""
 echo "=== planner-lib-root.sh: ${PASS} passed, ${FAIL} failed ==="
 [ "$FAIL" -eq 0 ]

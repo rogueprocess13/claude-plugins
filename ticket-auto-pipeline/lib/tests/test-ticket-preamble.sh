@@ -20,7 +20,12 @@ LIB_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 # resolves (GitHub #619); point it at a dir this suite owns.
 TICKET_TMP_DIR=$(mktemp -d)
 export TICKET_TMP_DIR
-trap 'rm -rf "$TICKET_TMP_DIR"' EXIT
+# A temp HOME: the preamble reads the plugin install record (requires.tsv
+# check, plugin-root.sh), and no test may read the real ~/.claude.
+_TP_TEST_HOME=$(mktemp -d)
+export HOME="$_TP_TEST_HOME"
+unset PLUGIN_ROOT_SELF PLUGIN_ROOT_FILE
+trap 'rm -rf "$TICKET_TMP_DIR" "$_TP_TEST_HOME"' EXIT
 PREAMBLE_SH="$LIB_DIR/ticket-preamble.sh"
 # The preamble writes $REPOS_ROOT/.ticket-auto/log-dir when it is absent
 # (state-root-anchor): never let an operator's exported REPOS_ROOT or log dir
@@ -532,6 +537,51 @@ test_version_change_across_runs_is_logged() {
   return $ok
 }
 
+# ── META|plugin-requires (installed-root-resolution B5) ──────────────────────
+# A fake install under the sandbox: fleet-controller needs a newer pipeline
+# than the one installed. PLUGIN_ROOT_SELF makes the resolver read the record.
+_sandbox_requires() { # <minimum the fleet asks for>
+  local c="$_SANDBOX/home/.claude/plugins/cache/mkt" p
+  for p in fleet-controller ticket-auto-pipeline; do
+    mkdir -p "$c/$p/0.2.0/.claude-plugin"
+    printf '{"name":"%s","version":"0.2.0"}\n' "$p" >"$c/$p/0.2.0/.claude-plugin/plugin.json"
+  done
+  printf 'ticket-auto-pipeline\t%s\n' "$1" >"$c/fleet-controller/0.2.0/requires.tsv"
+  printf '{"version":2,"plugins":{"fleet-controller@mkt":[{"installPath":"%s","version":"0.2.0"}],"ticket-auto-pipeline@mkt":[{"installPath":"%s","version":"0.2.0"}]}}\n' \
+    "$c/fleet-controller/0.2.0" "$c/ticket-auto-pipeline/0.2.0" >"$_SANDBOX/home/.claude/plugins/installed_plugins.json"
+}
+_preamble_rq() { (
+  export HOME="$_SANDBOX/home"
+  export PLUGIN_ROOT_SELF="$_SANDBOX/home/.claude/plugins/cache/mkt/ticket-auto-pipeline/0.2.0"
+  _preamble "$@"
+); }
+
+test_requirement_not_met_is_one_warning_and_blocks_nothing() {
+  _sandbox_new
+  _sandbox_requires 0.3.0
+  local log="$_SANDBOX/logs/TEST-PRE-RQ1-pipeline.log" ok=0 rc=0 out
+  out=$(_preamble_rq TEST-PRE-RQ1) || rc=$?
+  [ "$rc" -eq 0 ] || ok=1
+  grep -q '^TICKET_PREAMBLE_RESULT' <<<"$out" || ok=1
+  [ "$(grep -c '|META|plugin-requires|warn|fleet-controller 0.2.0 needs ticket-auto-pipeline 0.3.0 or newer, but ticket-auto-pipeline 0.2.0 is installed; update ticket-auto-pipeline$' "$log")" -eq 1 ] || ok=1
+  # A second phase of the same ticket adds no second line.
+  _preamble_rq TEST-PRE-RQ1 >/dev/null || ok=1
+  [ "$(grep -c '|META|plugin-requires|' "$log")" -eq 1 ] || ok=1
+  _sandbox_rm
+  return $ok
+}
+
+test_requirement_met_writes_no_warning() {
+  _sandbox_new
+  _sandbox_requires 0.2.0
+  local log="$_SANDBOX/logs/TEST-PRE-RQ2-pipeline.log"
+  _preamble_rq TEST-PRE-RQ2 >/dev/null
+  ! grep -q '|META|plugin-requires|' "$log"
+  local ok=$?
+  _sandbox_rm
+  return $ok
+}
+
 test_version_unchanged_writes_no_version_change() {
   _sandbox_new
   _sandbox_version 0.186.0
@@ -914,6 +964,8 @@ _run "preamble starts a new run after an outcome" test_preamble_starts_a_new_run
 _run "version change between two phases is logged once and blocks nothing" test_version_change_is_logged_once_and_blocks_nothing
 _run "version change across two runs is logged after the new version line" test_version_change_across_runs_is_logged
 _run "unchanged version writes no version-change line" test_version_unchanged_writes_no_version_change
+_run "a minimum version that is not met is one warning line and blocks nothing" test_requirement_not_met_is_one_warning_and_blocks_nothing
+_run "a minimum version that is met writes no warning" test_requirement_met_writes_no_warning
 _run "first run of a ticket writes no version-change line" test_first_run_writes_no_version_change
 _run "NEW_RUN opens a run where the default rehydrates" test_new_run_opens_a_run_where_the_default_rehydrates
 _run "NEW_RUN after an outcome opens a new run" test_new_run_after_an_outcome_opens_a_new_run

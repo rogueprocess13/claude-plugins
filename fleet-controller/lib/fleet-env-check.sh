@@ -441,6 +441,22 @@ if [ -n "$_FEC_SELF_DIR" ] && [ -f "$_FEC_SELF_DIR/lib-sync-check.sh" ]; then
   done < <(sed -n '/^LIB_SYNC|/p' <<<"$_ls_out")
 fi
 
+# ── Minimum versions between plugins (requires.tsv, lib/plugin-root.sh) ──────
+# One PLUGIN_REQUIRES row per minimum version a plugin's requires.tsv names:
+# ok, or warn when the needed plugin is older than the minimum or not
+# installed. Never an issue, so never a reason for fleetd to refuse to start:
+# an update changes two plugins seconds apart. Reads only.
+if [ -n "$_FEC_SELF_DIR" ] && [ -f "$_FEC_SELF_DIR/plugin-root.sh" ]; then
+  _rq_out=$(bash "$_FEC_SELF_DIR/plugin-root.sh" requires 2>/dev/null) || _rq_out=""
+  while IFS='|' read -r _ _rq_plugin _rq_own _rq_needs _rq_min _rq_have _rq_state; do
+    case "$_rq_state" in
+    ok) _var "PLUGIN_REQUIRES" "ok" "$_rq_plugin needs $_rq_needs >= $_rq_min" "$_rq_needs $_rq_have" "" ;;
+    below) _var "PLUGIN_REQUIRES" "warn" "$_rq_plugin needs $_rq_needs >= $_rq_min" "$_rq_needs $_rq_have" "$_rq_needs $_rq_have is older than the minimum — update $_rq_needs (claude plugin update), then start a new session and restart fleetd" ;;
+    missing) _var "PLUGIN_REQUIRES" "warn" "$_rq_plugin needs $_rq_needs >= $_rq_min" "$_rq_needs not installed" "$_rq_needs is not installed — install it (claude plugin install), then start a new session" ;;
+    esac
+  done < <(sed -n '/^REQUIRES|/p' <<<"$_rq_out")
+fi
+
 # ── Emit ────────────────────────────────────────────────────────────────────
 
 emit_vars() {

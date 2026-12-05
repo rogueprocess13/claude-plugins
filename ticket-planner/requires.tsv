@@ -1,0 +1,10 @@
+# Minimum versions of the other plugins this plugin calls.
+# One line per plugin: <plugin><TAB><minimum version>.
+# Read by lib/plugin-root.sh (plugin_requires_report). A minimum that is not
+# met is a warning line and an env-check row, never a failure.
+#
+# ticket-auto-pipeline 0.179.0: the newest pipeline file the planner calls is
+# lib/design-ref.sh (Design reference section), added in that version.
+# grill-me has no line: it is an optional gate, and the intent gate names it
+# in its own message when it is needed and absent.
+ticket-auto-pipeline	0.179.0

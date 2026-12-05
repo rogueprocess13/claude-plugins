@@ -56,6 +56,11 @@
 #   plugin-root.sh file <plugin> <relpath>  a file inside it, when it exists
 #   plugin-root.sh records                  <plugin><TAB><version><TAB><folder>
 #                                           for every plugin with a record
+#   plugin-root.sh requires [plugin...]     one REQUIRES|... line per minimum
+#                                           version a plugin's requires.tsv
+#                                           names (plugin_requires_report)
+#   plugin-root.sh warnings [plugin...]     one text line per minimum that is
+#                                           not met; exit 0 always
 
 _PLUGIN_ROOT_SELF_FILE="${BASH_SOURCE[0]:-$0}"
 
@@ -244,11 +249,110 @@ plugin_root_file() {
   return 0
 }
 
+# ── Minimum versions between plugins (requires.tsv) ─────────────────────────
+#
+# Each plugin ships <folder>/requires.tsv: one line per other plugin it calls,
+# `plugin<TAB>minimum version`. Lines that start with `#` and blank lines are
+# ignored; a plugin that calls no other ships a file with no data line. A
+# requirement that is not met is a warning, never a failure and never a stop:
+# during an update two plugins change seconds apart.
+
+# The `version` of folder $1's plugin.json; prints nothing when unreadable.
+_plugin_root_folder_version() {
+  local f="${1%/}/.claude-plugin/plugin.json"
+  [ -f "$f" ] || return 0
+  sed -n '/"version"[[:space:]]*:/{
+s/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p
+q
+}' "$f" 2>/dev/null || true
+  return 0
+}
+
+# rc 0 when version $1 is $2 or newer. Compared field by field as numbers
+# (0.9.4 is older than 0.62.7); a field's text after its leading digits is
+# ignored, a field with no digit counts as 0.
+_plugin_root_version_ge() {
+  local a="$1." b="$2." i x y
+  for i in 1 2 3 4; do
+    x="${a%%.*}"
+    y="${b%%.*}"
+    a="${a#*.}"
+    b="${b#*.}"
+    x="${x%%[!0-9]*}"
+    y="${y%%[!0-9]*}"
+    x=$((10#${x:-0}))
+    y=$((10#${y:-0}))
+    if [ "$x" -gt "$y" ]; then return 0; fi
+    if [ "$x" -lt "$y" ]; then return 1; fi
+  done
+  return 0
+}
+
+# plugin_requires_report [plugin...]
+# One line per requirement of each plugin (default: all four) whose folder
+# resolves and holds requires.tsv:
+#   REQUIRES|<plugin>|<its version>|<needs>|<minimum>|<found version>|<state>
+# state: ok, below (found is older than the minimum), missing (the needed
+# plugin resolves to no folder; found is empty), unknown (its version could
+# not be read). Always returns 0.
+plugin_requires_report() {
+  local plugin root own needs minimum other have state
+  if [ $# -eq 0 ]; then
+    set -- ticket-auto-pipeline fleet-controller ticket-planner grill-me
+  fi
+  for plugin in "$@"; do
+    root=$(plugin_root "$plugin" 2>/dev/null) || continue
+    [ -f "$root/requires.tsv" ] || continue
+    own=$(_plugin_root_folder_version "$root")
+    while IFS=$'\t' read -r needs minimum _ || [ -n "$needs" ]; do
+      needs="${needs%$'\r'}"
+      minimum="${minimum%$'\r'}"
+      case "$needs" in "" | \#* | *[!a-z0-9-]*) continue ;; esac
+      case "$minimum" in "" | *[!0-9A-Za-z.+-]*) continue ;; esac
+      have=""
+      if other=$(plugin_root "$needs" 2>/dev/null); then
+        have=$(_plugin_root_folder_version "$other")
+        if [ -z "$have" ]; then
+          state="unknown"
+        elif _plugin_root_version_ge "$have" "$minimum"; then
+          state="ok"
+        else
+          state="below"
+        fi
+      else
+        state="missing"
+      fi
+      printf 'REQUIRES|%s|%s|%s|%s|%s|%s\n' "$plugin" "$own" "$needs" "$minimum" "$have" "$state"
+    done <"$root/requires.tsv"
+  done
+  return 0
+}
+
+# plugin_requires_warnings [plugin...]
+# One line of plain text per requirement that is not met (below or missing);
+# nothing when every requirement is met. Always returns 0.
+plugin_requires_warnings() {
+  local plugin own needs minimum have state
+  while IFS='|' read -r _ plugin own needs minimum have state; do
+    case "$state" in
+    below)
+      printf '%s %s needs %s %s or newer, but %s %s is installed; update %s\n' \
+        "$plugin" "${own:-?}" "$needs" "$minimum" "$needs" "$have" "$needs"
+      ;;
+    missing)
+      printf '%s %s needs %s %s or newer, but %s is not installed; install %s\n' \
+        "$plugin" "${own:-?}" "$needs" "$minimum" "$needs" "$needs"
+      ;;
+    esac
+  done < <(plugin_requires_report "$@")
+  return 0
+}
+
 _plugin_root_main() {
   local cmd="${1:-}" p v path recs
   case "$cmd" in
   "" | -h | --help)
-    echo "usage: plugin-root.sh <plugin> | root <plugin> | file <plugin> <relpath> | records" >&2
+    echo "usage: plugin-root.sh <plugin> | root <plugin> | file <plugin> <relpath> | records | requires [plugin...] | warnings [plugin...]" >&2
     return 2
     ;;
   root)
@@ -265,6 +369,14 @@ _plugin_root_main() {
     }
     plugin_root_file "$2" "$3"
     ;;
+  requires)
+    shift
+    plugin_requires_report "$@"
+    ;;
+  warnings)
+    shift
+    plugin_requires_warnings "$@"
+    ;;
   records)
     recs=$(plugin_root_records) || return 1
     while IFS=$'\037' read -r p v path; do
@@ -274,7 +386,7 @@ _plugin_root_main() {
     ;;
   *)
     [ $# -eq 1 ] || {
-      echo "usage: plugin-root.sh <plugin> | root <plugin> | file <plugin> <relpath> | records" >&2
+      echo "usage: plugin-root.sh <plugin> | root <plugin> | file <plugin> <relpath> | records | requires [plugin...] | warnings [plugin...]" >&2
       return 2
     }
     case "$cmd" in *[!a-z0-9-]*)
