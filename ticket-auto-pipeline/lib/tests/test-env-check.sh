@@ -625,12 +625,42 @@ test_full_mode_reports_stale_shared_scripts() {
     >"$tmpdir/.claude/skills/lib/.sync-ticket-auto-pipeline.json"
   output=$(HOME="$tmpdir" LINEAR_API_KEY=test GITHUB_PERSONAL_ACCESS_TOKEN=test \
     bash "$LIB_DIR/env-check.sh" --mode=full "$tmpdir" 2>/dev/null || true)
-  grep -q '^LIB_SYNC|warn|0.1.0|~/.claude/skills/lib|stale: 0.2.0 is installed — start a new session, or run the pipeline once: it re-syncs itself' <<<"$output" || rc=1
+  grep -q '^LIB_SYNC|warn|ticket-auto-pipeline 0.1.0|~/.claude/skills/lib|stale: 0.2.0 is installed — start a new session, or run the pipeline once: it re-syncs itself' <<<"$output" || rc=1
+  [ "$(grep -c '^LIB_SYNC|' <<<"$output")" = "1" ] || rc=1
+  # Validate mode says the same, as a warning and never a failure.
+  output=$(HOME="$tmpdir" LINEAR_API_KEY=test GITHUB_PERSONAL_ACCESS_TOKEN=test \
+    bash "$LIB_DIR/env-check.sh" --mode=validate "$tmpdir" 2>&1 || true)
+  grep -q 'shared scripts in ~/.claude/skills/lib (ticket-auto-pipeline 0.1.0)' <<<"$output" || rc=1
   printf '{"plugin":"ticket-auto-pipeline","version":"0.2.0","root":"%s","files":[]}\n' "$cache/0.2.0" \
     >"$tmpdir/.claude/skills/lib/.sync-ticket-auto-pipeline.json"
   output=$(HOME="$tmpdir" LINEAR_API_KEY=test GITHUB_PERSONAL_ACCESS_TOKEN=test \
     bash "$LIB_DIR/env-check.sh" --mode=full "$tmpdir" 2>/dev/null || true)
-  grep -q '^LIB_SYNC|ok|0.2.0|' <<<"$output" || rc=1
+  grep -q '^LIB_SYNC|ok|ticket-auto-pipeline 0.2.0|' <<<"$output" || rc=1
+  # One row per installed plugin: fleet-controller in sync, ticket-planner
+  # stale, grill-me not installed (no row).
+  local p pc
+  for p in fleet-controller ticket-planner; do
+    pc="$tmpdir/.claude/plugins/cache/mkt/$p"
+    mkdir -p "$pc/1.0.0/hooks" "$pc/1.1.0/hooks"
+    echo 'exit 0 # sync_contract_finish' >"$pc/1.0.0/hooks/lib-sync.sh"
+    echo 'exit 0 # sync_contract_finish' >"$pc/1.1.0/hooks/lib-sync.sh"
+    cp "$pc/1.1.0/hooks/lib-sync.sh" "$pc/1.1.0/hooks/planner-lib-sync.sh"
+  done
+  printf '{"plugins":{"ticket-auto-pipeline@mkt":[{"installPath": "%s"}],"fleet-controller@mkt":[{"installPath": "%s"}],"ticket-planner@mkt":[{"installPath": "%s"}]}}\n' \
+    "$cache/0.2.0" "$tmpdir/.claude/plugins/cache/mkt/fleet-controller/1.1.0" \
+    "$tmpdir/.claude/plugins/cache/mkt/ticket-planner/1.1.0" >"$tmpdir/.claude/plugins/installed_plugins.json"
+  printf '{"plugin":"fleet-controller","version":"1.1.0","root":"%s","files":[]}\n' \
+    "$tmpdir/.claude/plugins/cache/mkt/fleet-controller/1.1.0" >"$tmpdir/.claude/skills/lib/.sync-fleet-controller.json"
+  printf '{"plugin":"ticket-planner","version":"1.0.0","root":"%s","files":[]}\n' \
+    "$tmpdir/.claude/plugins/cache/mkt/ticket-planner/1.0.0" >"$tmpdir/.claude/skills/lib/.sync-ticket-planner.json"
+  output=$(HOME="$tmpdir" LINEAR_API_KEY=test GITHUB_PERSONAL_ACCESS_TOKEN=test \
+    bash "$LIB_DIR/env-check.sh" --mode=full "$tmpdir" 2>/dev/null || true)
+  grep -q '^LIB_SYNC|ok|ticket-auto-pipeline 0.2.0|' <<<"$output" || rc=1
+  grep -q '^LIB_SYNC|ok|fleet-controller 1.1.0|' <<<"$output" || rc=1
+  grep -q '^LIB_SYNC|warn|ticket-planner 1.0.0|~/.claude/skills/lib|stale: 1.1.0 is installed' <<<"$output" || rc=1
+  [ "$(grep -c '^LIB_SYNC|' <<<"$output")" = "3" ] || rc=1
+  # A stale row is never an issue.
+  if grep '^LIB_SYNC|' <<<"$output" | grep -q '|missing|\||fail|'; then rc=1; fi
   rm -rf "$tmpdir"
   return $rc
 }

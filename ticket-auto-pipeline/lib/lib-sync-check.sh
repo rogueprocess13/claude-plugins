@@ -43,6 +43,11 @@
 #   lib-sync-check.sh check  [plugin...]   LIB_SYNC|<plugin>|ok|stale|unknown|<stamp version>|<installed version>
 #   lib-sync-check.sh ensure [plugin...]   same after a sync when stale; the
 #                                          state is ok|synced|failed|unknown|off
+#   lib-sync-check.sh entry <caller file> [plugin...]
+#                                          `ensure` when <caller file> is an
+#                                          installed copy, else no output
+#
+# Entry points (bash) source this file and call lib_sync_entry; see below.
 
 _LSC_PLUGINS="ticket-auto-pipeline fleet-controller ticket-planner grill-me"
 
@@ -227,16 +232,76 @@ lib_sync_ensure() {
   return 0
 }
 
+# rc 0 when the file $1 lives under ~/.claude/skills or the plugin cache, by
+# its resolved folder. A repository checkout or a test fixture is neither.
+_lsc_caller_installed() {
+  local file="${1:-}" dir skills
+  [ -n "$file" ] && [ -n "${HOME:-}" ] || return 1
+  case "$file" in */*) dir="${file%/*}" ;; *) dir="." ;; esac
+  dir=$(cd "$dir" 2>/dev/null && pwd -P) || return 1
+  [ -n "$dir" ] || return 1
+  skills=$(cd "$HOME/.claude/skills" 2>/dev/null && pwd -P) || skills=""
+  if [ -n "$skills" ]; then
+    case "$dir/" in "$skills"/*) return 0 ;; esac
+  fi
+  _lsc_in_cache "$dir" && return 0
+  return 1
+}
+
+# The call of an entry point: lib_sync_entry "${BASH_SOURCE[0]}".
+# Runs lib_sync_ensure only when that file is an installed copy (under
+# ~/.claude/skills or the plugin cache); from a checkout or a test fixture it
+# does nothing. rc 0 only when the caller must run itself again: a sync hook
+# ran (its own file may have been rewritten), the caller was executed and not
+# sourced, and LIB_SYNC_REEXEC is not set yet. The caller then does
+#   export LIB_SYNC_REEXEC=1; exec bash "$0" "$@"
+# inside the same compound command as this call, so bash has read it already.
+# Sets and unsets no other variable of the environment. rc 1 otherwise.
+lib_sync_entry() {
+  local caller="${1:-}"
+  if [ $# -gt 0 ]; then shift; fi
+  [ -z "${LIB_SYNC_REEXEC:-}" ] || return 1
+  [ "${TICKET_LIB_SYNC_CHECK:-}" != "off" ] || return 1
+  _lsc_caller_installed "$caller" || return 1
+  # The check itself runs once per shell: an entry point that sourced a
+  # library which already checked (fleet-monitor.sh sources
+  # fleet-dashboard.sh) reuses that answer. Not exported, so a child process
+  # starts clean.
+  if [ -z "${_LSC_ENTRY_DONE:-}" ]; then
+    _LSC_ENTRY_DONE=1
+    _LSC_ENTRY_ATTEMPTED=""
+    lib_sync_ensure "$@" || true
+    _LSC_ENTRY_ATTEMPTED="${LIB_SYNC_ATTEMPTED:-}"
+  fi
+  [ -n "${_LSC_ENTRY_ATTEMPTED:-}" ] || return 1
+  [ "$caller" = "$0" ] || return 1
+  return 0
+}
+
 # One function, called and left on one line, so bash has read all of it before
 # a sync rewrites this file under it.
 _lsc_main() {
   local cmd="${1:-}" line
   if [ $# -gt 0 ]; then shift; fi
+  LIB_SYNC_REPORT=""
   case "$cmd" in
   check) lib_sync_state "$@" || true ;;
   ensure) lib_sync_ensure "$@" || true ;;
+  entry)
+    # entry <caller file> [plugin...]: `ensure`, but only for an installed
+    # caller. Prints nothing for a checkout. For callers that are not bash
+    # (fleetd).
+    if [ $# -eq 0 ]; then
+      echo "usage: lib-sync-check.sh entry <caller file> [plugin...]" >&2
+      return 2
+    fi
+    if [ "${TICKET_LIB_SYNC_CHECK:-}" != "off" ] && _lsc_caller_installed "$1"; then
+      shift
+      lib_sync_ensure "$@" || true
+    fi
+    ;;
   *)
-    echo "usage: lib-sync-check.sh check|ensure [plugin...]" >&2
+    echo "usage: lib-sync-check.sh check|ensure [plugin...] | entry <caller file> [plugin...]" >&2
     return 2
     ;;
   esac

@@ -70,6 +70,11 @@ except ImportError:  # pragma: no cover - phase dispatch unavailable
 # ticket that cannot be reconciled this cycle simply stays held and is
 # retried next pass — not a reason to take the supervisor down.
 try:
+    from fleetd import lib_sync as _lib_sync_mod
+except ImportError:  # pragma: no cover - lib sync check unavailable
+    _lib_sync_mod = None
+
+try:
     from fleetd import gate_hold as _gate_hold_mod
 except ImportError:  # pragma: no cover - gate hold unavailable
     _gate_hold_mod = None
@@ -3904,6 +3909,9 @@ class Supervisor:
         # "never run", so the first cycle always probes any held ticket
         # rather than waiting a full interval after a restart.
         self._hold_reconcile_last_run = None
+        # Last failure of the per-cycle shared-scripts check that was logged,
+        # so a failure that repeats every cycle is one line, not one per cycle.
+        self._lib_sync_last_problem = None
         # Human-hold intake pass's own cadence (#305) — the CREATE half of
         # the hold lifecycle, tracked independently of the RELEASE half's
         # timer above so either can be retuned without moving the other.
@@ -4149,6 +4157,50 @@ class Supervisor:
             )
 
     # ── detection cycle ──────────────────────────────────────────────────
+
+    def lib_sync_cycle(self):
+        """Bring ~/.claude/skills to the installed plugin versions.
+
+        Called once per cycle by `run_observe`, before the detection scan
+        (installed-root-resolution, A4.2): a plugin updated while fleetd runs
+        fires no SessionStart hook. Does nothing when fleetd runs from a
+        source checkout. Bounded by `lib_sync.DEFAULT_TIMEOUT_SECS`. Never
+        raises: a failure is logged once per distinct failure and the cycle
+        goes on.
+        """
+        try:
+            if _lib_sync_mod is None:
+                return None
+            status, rows, detail = _lib_sync_mod.check()
+            if status in ('timeout', 'error'):
+                problem = f'{status}: {detail}'
+                if problem != self._lib_sync_last_problem:
+                    self._lib_sync_last_problem = problem
+                    print(f"fleetd[{os.getpid()}]: shared-scripts check "
+                          f"failed ({problem}); continuing", file=sys.stderr)
+                return status
+            self._lib_sync_last_problem = None
+            for plugin, state, stamp, installed in rows:
+                if state == 'synced':
+                    # After a sync the report's stamp column is the new one.
+                    print(f"fleetd[{os.getpid()}]: shared scripts of {plugin} "
+                          f"re-synced to {installed}")
+                elif state == 'failed':
+                    print(f"fleetd[{os.getpid()}]: shared scripts of {plugin} "
+                          f"are {stamp or 'unknown'}, {installed} is "
+                          f"installed, and the re-sync failed",
+                          file=sys.stderr)
+            return status
+        except Exception as exc:  # noqa: BLE001 - never into the cycle
+            try:
+                problem = f'exception: {type(exc).__name__}: {exc}'
+                if problem != self._lib_sync_last_problem:
+                    self._lib_sync_last_problem = problem
+                    print(f"fleetd[{os.getpid()}]: shared-scripts check "
+                          f"failed ({problem}); continuing", file=sys.stderr)
+            except Exception:  # noqa: BLE001
+                pass
+            return 'error'
 
     def run_detection_cycle(self):
         """Run one detection pass and update health state.
@@ -6424,7 +6476,8 @@ class Supervisor:
         signal.signal(signal.SIGINT, _on_signal)
 
         try:
-            # Initial cycle: detect state immediately.
+            # Initial cycle: shared scripts first, then detect state.
+            self.lib_sync_cycle()
             self.run_detection_cycle()
 
             cycle_num = 0
@@ -6507,7 +6560,8 @@ class Supervisor:
                 if shutdown_event.wait(timeout=self._cycle_interval):
                     break
 
-                # 5. Run detection.
+                # 5. Shared scripts at the installed version, then detection.
+                self.lib_sync_cycle()
                 self.run_detection_cycle()
         finally:
             # Cooperative shutdown: stop health server, release lock.

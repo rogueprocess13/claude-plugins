@@ -28,6 +28,25 @@
 set -eo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# Shared scripts freshness (lib/lib-sync-check.sh): a plugin updated inside a
+# running session fires no SessionStart, so this entry point brings
+# ~/.claude/skills to the installed version itself. Acts only for an installed
+# copy (under ~/.claude/skills or the plugin cache); a checkout does nothing.
+# After a sync this file may have been rewritten under bash, so it runs itself
+# again once (LIB_SYNC_REEXEC stops a second time). One `if`, which bash reads
+# in full before it runs any of it. Fail-open; TICKET_LIB_SYNC_CHECK=off.
+if [ -z "${LIB_SYNC_REEXEC:-}" ]; then
+  _ls_f="$SCRIPT_DIR/lib-sync-check.sh"
+  if [ -f "$_ls_f" ]; then
+    # shellcheck source=/dev/null
+    source "$_ls_f" 2>/dev/null || true
+  fi
+  if declare -f lib_sync_entry >/dev/null 2>&1 && lib_sync_entry "${BASH_SOURCE[0]}"; then
+    export LIB_SYNC_REEXEC=1
+    exec bash "$0" "$@"
+  fi
+fi
 [ -f "$SCRIPT_DIR/error-handler.sh" ] && source "$SCRIPT_DIR/error-handler.sh"
 # resolve_uat_url lives in linear-api.sh (function definitions only — safe to
 # source here). Both UAT_URL sites below delegate to it so there is one
@@ -126,18 +145,21 @@ _ec_skill_shadows() {
   done
 }
 
-# Shared scripts against the installed plugin version (lib/lib-sync-check.sh):
-# prints "status|value|note" for ok and stale, nothing when no install is
-# recorded. Reads only; the pipeline's preamble does the re-sync.
-_ec_lib_sync_row() {
+# Shared scripts against the installed plugin versions (lib/lib-sync-check.sh):
+# one "status|plugin version|note" line per plugin of this marketplace that
+# has an install record and a sync hook with a stamp (ok or stale); nothing
+# for a plugin that is not installed. Reads only: the check at the top of
+# this script, the preamble and the other entry points do the re-sync.
+_ec_lib_sync_rows() {
   [ -f "$SCRIPT_DIR/lib-sync-check.sh" ] || return 0
-  local out state="" rec="" inst=""
-  out=$(bash "$SCRIPT_DIR/lib-sync-check.sh" check ticket-auto-pipeline 2>/dev/null) || return 0
-  IFS='|' read -r _ _ state rec inst < <(sed -n '/^LIB_SYNC|ticket-auto-pipeline|/p' <<<"$out") || true
-  case "$state" in
-  ok) printf 'ok|%s|\n' "${rec:-unknown}" ;;
-  stale) printf 'warn|%s|stale: %s is installed — start a new session, or run the pipeline once: it re-syncs itself\n' "${rec:-unknown}" "$inst" ;;
-  esac
+  local out plugin state rec inst
+  out=$(bash "$SCRIPT_DIR/lib-sync-check.sh" check 2>/dev/null) || return 0
+  while IFS='|' read -r _ plugin state rec inst; do
+    case "$state" in
+    ok) printf 'ok|%s %s|\n' "$plugin" "${rec:-unknown}" ;;
+    stale) printf 'warn|%s %s|stale: %s is installed — start a new session, or run the pipeline once: it re-syncs itself\n' "$plugin" "${rec:-unknown}" "$inst" ;;
+    esac
+  done < <(sed -n '/^LIB_SYNC|/p' <<<"$out")
   return 0
 }
 
@@ -471,11 +493,12 @@ if [ "${_MODE:-full}" = "validate" ]; then
   fi
 
   # Shared scripts against the installed plugin version: never a failure.
-  IFS='|' read -r _ls_status _ls_value _ls_note < <(_ec_lib_sync_row) || true
-  case "${_ls_status:-}" in
-  ok) pass "shared scripts in ~/.claude/skills/lib match the installed plugin ($_ls_value)" ;;
-  warn) warn "shared scripts in ~/.claude/skills/lib ($_ls_value)" "$_ls_note" ;;
-  esac
+  while IFS='|' read -r _ls_status _ls_value _ls_note; do
+    case "${_ls_status:-}" in
+    ok) pass "shared scripts in ~/.claude/skills/lib match the installed plugin ($_ls_value)" ;;
+    warn) warn "shared scripts in ~/.claude/skills/lib ($_ls_value)" "$_ls_note" ;;
+    esac
+  done < <(_ec_lib_sync_rows)
 
   echo ""
   say "check" "token tracker hooks"
@@ -893,11 +916,13 @@ else
 fi
 
 # ── Shared scripts ──────────────────────────────────────────────────────────
-# Never an issue: the next pipeline run re-syncs by itself.
-IFS='|' read -r _ls_status _ls_value _ls_note < <(_ec_lib_sync_row) || true
-if [ -n "${_ls_status:-}" ]; then
-  _var "LIB_SYNC" "$_ls_status" "$_ls_value" "~/.claude/skills/lib" "$_ls_note"
-fi
+# One LIB_SYNC row per installed plugin. Never an issue: the next entry point
+# re-syncs by itself.
+while IFS='|' read -r _ls_status _ls_value _ls_note; do
+  if [ -n "${_ls_status:-}" ]; then
+    _var "LIB_SYNC" "$_ls_status" "$_ls_value" "~/.claude/skills/lib" "$_ls_note"
+  fi
+done < <(_ec_lib_sync_rows)
 
 # ── Hooks ───────────────────────────────────────────────────────────────────
 

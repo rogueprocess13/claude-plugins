@@ -18,6 +18,8 @@ FLOW_SH_REAL="$PLUGIN_DIR/skills/ticket-flow/flow.sh"
 # A person runs these scripts at a terminal; so do the tests (human-pty.sh).
 # shellcheck source=/dev/null
 source "$SCRIPT_DIR/human-pty.sh"
+# shellcheck source=/dev/null
+source "$SCRIPT_DIR/lib-sync-fixture.sh"
 human_pty_init
 
 PASS=0
@@ -540,6 +542,96 @@ test_approve_shows_ticket_and_stage_before_asking() {
     _fail "approve.sh: prompt or record wrong (rc=$rc out=$out)"
   fi
   rm -rf "$t"
+}
+
+# ── through the shared-scripts check (installed-root-resolution, A4.4) ──────
+# approve.sh in ~/.claude/skills syncs the shared folder and runs itself again
+# when the plugin was updated with no new session. The person-only checks
+# must hold in that second run: the launcher changes no session marker and
+# keeps the terminal. A fake HOME with two installed versions (0.1.0 synced,
+# 0.2.0 recorded); nothing reads the real ~/.claude.
+_ls_home() {
+  local h
+  h=$(mktemp -d)
+  lsf_install "$h" ticket-auto-pipeline 0.1.0 >/dev/null
+  lsf_install "$h" ticket-auto-pipeline 0.2.0 >/dev/null
+  echo "$h"
+}
+# _ls_stale <home> — 0.1.0 in ~/.claude/skills, 0.2.0 recorded as installed.
+_ls_stale() {
+  local r1
+  r1=$(lsf_root "$1" ticket-auto-pipeline 0.1.0)
+  lsf_record "$1" ticket-auto-pipeline 0.1.0
+  lsf_env "$1" env TICKET_LIB_SYNC_FORCE=1 CLAUDE_PLUGIN_ROOT="$r1" bash "$r1/hooks/lib-sync.sh" >/dev/null 2>&1
+  lsf_record "$1" ticket-auto-pipeline 0.2.0 2026-02-01T00:00:00.000Z
+}
+# _ls_tenv <home> <tmp> <cmd...> — as _tenv, with the fake HOME and its synced
+# libs (no CLAUDE_SKILLS_LIB, no FLOW_SH: what a person's shell has).
+_ls_tenv() {
+  local h="$1" t="$2"
+  shift 2
+  (
+    cd "$t" || exit 1
+    unset FLOW_SH CLAUDE_PLUGIN_ROOT CLAUDE_SKILLS_LIB TICKET_LIB_SYNC_CHECK LIB_SYNC_REEXEC TICKET_LIB_SYNC_FORCE
+    export HOME="$h" PLANNER_DEV_SYNC=0 CLAUDE_PROJECT_DIR="$h/neutral"
+    FLEET_FENCE_ENFORCE=false FLEET_BOARD_DRIVERS=none \
+      LOG_FILE="$t/logs/WIL-1-pipeline.log" FLEET_PIPELINE_LOG_DIR="$t/logs" \
+      TICKET_FLOW_LOCK_DIR="$t/logs" REPOS_ROOT="$t/repos" "$@"
+  )
+}
+
+test_approve_after_resync_refused_in_agent_or_worker_session() {
+  local h var t rc ok=true synced
+  h=$(_ls_home)
+  synced="$h/.claude/skills/ticket-approve/approve.sh"
+  for var in CLAUDE_CODE_SESSION_ID FLEET_WORKER_PID FLEET_GENERATION; do
+    _ls_stale "$h"
+    t=$(_mk_ticket)
+    rc=0
+    _ls_tenv "$h" "$t" human_pty WIL-1 env "$var=1" bash "$synced" WIL-1 >"$t/out" 2>&1 || rc=$?
+    { [ "$rc" -eq 4 ] && _untouched "$t" && grep -q 'agent or fleetd-worker context' "$t/out" &&
+      [ "$(grep -c 'lib-sync: ticket-auto-pipeline re-synced 0.1.0 -> 0.2.0' "$t/out")" = "1" ] &&
+      [ "$(lsf_stamp "$h" ticket-auto-pipeline)" = "0.2.0" ]; } || {
+      ok=false
+      echo "  $var: rc=$rc stamp=$(lsf_stamp "$h" ticket-auto-pipeline) out=$(cat "$t/out")"
+    }
+    rm -rf "$t"
+  done
+  rm -rf "$h"
+  $ok && _pass "approve.sh: after a re-sync and re-exec, an agent or fleetd-worker session is still refused (exit 4)" ||
+    _fail "approve.sh: the re-exec after a re-sync must keep the agent-session refusal"
+}
+
+test_approve_after_resync_refused_without_terminal() {
+  local h t rc=0
+  h=$(_ls_home)
+  _ls_stale "$h"
+  t=$(_mk_ticket)
+  printf 'WIL-1\n' | _ls_tenv "$h" "$t" human_env setsid -w bash "$h/.claude/skills/ticket-approve/approve.sh" WIL-1 >"$t/out" 2>&1 || rc=$?
+  if [ "$rc" -eq 4 ] && _untouched "$t" && grep -q 'no terminal' "$t/out" &&
+    [ "$(lsf_stamp "$h" ticket-auto-pipeline)" = "0.2.0" ]; then
+    _pass "approve.sh: after a re-sync and re-exec, no terminal is still refused (exit 4)"
+  else
+    _fail "approve.sh: the re-exec after a re-sync must keep the terminal check (rc=$rc stamp=$(lsf_stamp "$h" ticket-auto-pipeline) out=$(cat "$t/out"))"
+  fi
+  rm -rf "$t" "$h"
+}
+
+test_approve_after_resync_person_approves_once() {
+  local h t out rc=0
+  h=$(_ls_home)
+  _ls_stale "$h"
+  t=$(_mk_ticket)
+  out=$(_ls_tenv "$h" "$t" human_pty WIL-1 bash "$h/.claude/skills/ticket-approve/approve.sh" WIL-1 2>&1) || rc=$?
+  if [ "$rc" -eq 0 ] && [ "$(lsf_stamp "$h" ticket-auto-pipeline)" = "0.2.0" ] &&
+    [ "$(grep -c 'Type WIL-1 to confirm (anything else aborts)' <<<"$out")" = "1" ] &&
+    [ "$(grep -c 're-synced 0.1.0 -> 0.2.0' <<<"$out")" = "1" ] &&
+    [ "$(_mf "$t" approval_provenance)" = "human" ] && [ "$(_events "$t" human-approved)" = "1" ]; then
+    _pass "approve.sh: after a re-sync and re-exec, a person at a terminal is asked once and approves once"
+  else
+    _fail "approve.sh: a person must still approve after a re-sync (rc=$rc stamp=$(lsf_stamp "$h" ticket-auto-pipeline) out=$out)"
+  fi
+  rm -rf "$t" "$h"
 }
 
 test_no_bypass_flag_or_variable() {
@@ -1500,6 +1592,9 @@ test_approve_refused_in_agent_or_worker_session
 test_approve_refused_without_terminal
 test_approve_refused_on_wrong_typed_id
 test_approve_shows_ticket_and_stage_before_asking
+test_approve_after_resync_refused_in_agent_or_worker_session
+test_approve_after_resync_refused_without_terminal
+test_approve_after_resync_person_approves_once
 test_no_bypass_flag_or_variable
 test_reject_refusals
 test_flow_direct_human_triggers_refused_for_agents
