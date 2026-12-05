@@ -1013,6 +1013,25 @@ test_review_phases_never_create_a_ticket() {
   [ "$bad" = 0 ]
 }
 
+# epic-cleanup-sweep: the reader of the review notes and the sweep that makes
+# the cleanup ticket live outside the review phase. review-notes.sh must not
+# reach them, and must hold no path to a new ticket of its own.
+test_review_notes_lib_does_not_reach_the_collector() {
+  local plugin f
+  plugin="$(cd "$LIB_DIR/.." && pwd)"
+  f="$plugin/lib/review-notes.sh"
+  [ -f "$f" ] || return 1
+  if grep -nE 'epic-review-notes|epic-cleanup-sweep|epic_review_notes|ticket-create|create\.sh|create_issue|issueCreate|save_issue' "$f"; then
+    echo "review-notes.sh names the collector, the sweep or a ticket creation path"
+    return 1
+  fi
+  # The collector does not pull the writer in either.
+  if grep -nE '^[^#]*(source|\.) .*review-notes\.sh' "$plugin/lib/epic-review-notes.sh" | grep -v 'epic-review-notes\.sh'; then
+    echo "epic-review-notes.sh sources review-notes.sh"
+    return 1
+  fi
+}
+
 # ── dispatcher ─────────────────────────────────────────────────────────────────
 
 filter="${1:-}"
