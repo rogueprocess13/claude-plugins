@@ -2871,7 +2871,7 @@ eval target (not tracker-free until it takes a body file); the seeded-defect ope
 `scripts/planner-halt-recall.sh` (they mutate files no reviewer reads); a git pre-push hook; review
 loops held only in prose; a PreToolUse Write hook as human sign-off.
 
-## Step 28 — Lessons from the first full project run: measure human cost, then aim the gates — added 2026-12-03; change 1 MERGED 2026-12-03 (PR #940, pipeline 0.181.0); change 2 MERGED 2026-12-04 (PR #950, pipeline 0.182.0, fleet 0.70.0); change 3 MERGED 2026-12-04 (PR #951, planner 0.91.0); change 4a `review-finding-rule` MERGED 2026-12-05 (PR #952, pipeline 0.183.0); change 4b `epic-walkthrough` MERGED 2026-12-05 (PR #953, pipeline 0.184.0, fleet 0.71.0); change 5 replaced by `auto-mode-no-complexity-hold`, BUILT 2026-12-05 (PR #954, pipeline 0.185.0, fleet 0.72.0), not merged; change 6 `epic cleanup sweep` queued
+## Step 28 — Lessons from the first full project run: measure human cost, then aim the gates — added 2026-12-03; change 1 MERGED 2026-12-03 (PR #940, pipeline 0.181.0); change 2 MERGED 2026-12-04 (PR #950, pipeline 0.182.0, fleet 0.70.0); change 3 MERGED 2026-12-04 (PR #951, planner 0.91.0); change 4a `review-finding-rule` MERGED 2026-12-05 (PR #952, pipeline 0.183.0); change 4b `epic-walkthrough` MERGED 2026-12-05 (PR #953, pipeline 0.184.0, fleet 0.71.0); change 5 replaced by `auto-mode-no-complexity-hold`, BUILT 2026-12-05 (PR #954, pipeline 0.185.0, fleet 0.72.0), not merged; change 6 `epic-cleanup-sweep` BUILT 2026-12-05 (PR #TBD, pipeline 0.186.0, fleet 0.73.0), not merged
 
 Why: one real project (17 planned tickets growing to 44) showed that a person's attention, not agent
 time, was the scarce resource. Every plan that reached the gate was approved unchanged, and nothing
@@ -3048,12 +3048,34 @@ produces the data that changes 2 and 5 are judged by.
           comment. Not decided whether it should be posted.
         - Whether a `held: default` hold in `auto` mode should also route back to the entry gate
           on resume.
-- [ ] 6. **Epic cleanup sweep — QUEUED, to be proposed after change 5 merges** (owner agreed
-      2026-12-05). When an epic's last child is done and before UAT acceptance: collect the
-      `## Review Notes` of all its tickets; have an agent re-check each note against the
-      integrated branch and drop the stale ones; raise ONE cleanup ticket per epic through the
-      sanctioned ticket-creation path (`/ticket-create`); feed recurring notes to the implement
-      agent's guidance. Follows change 4a, which records the notes and creates no ticket.
+- [ ] 6. **Epic cleanup sweep — BUILT 2026-12-05** (change `epic-cleanup-sweep`, PR #TBD,
+      pipeline 0.186.0, fleet 0.73.0; not merged). Follows change 4a, which records the notes
+      and creates no ticket.
+      - **What it does.** When every ticket of an epic is Done, fleetd collects the
+        `## Review Notes` of all its tickets into ONE cleanup ticket, created through the
+        sanctioned path (`ticket-create/create.sh`) and attached to the epic.
+        The epic is not ready to integrate until that ticket is Done or cancelled.
+        The ticket's own appraisal checks each note against the current code, then fixes it or
+        dismisses it with a reason; no new agent.
+      - **Flag.** `FLEET_EPIC_CLEANUP_SWEEP`, default `false`. Epics already complete at the
+        first enabled scan are never swept.
+      - **Owner decisions, 2026-12-05.** The flag defaults to off. The epic waits for the
+        cleanup ticket.
+      - **Safety rules built.** Only fleetd creates the ticket; a per-epic lock and a state
+        file keep it to one; an interrupted create is found again by a random marker line in
+        the ticket description, never by its title; note text is data; three failed tries end
+        in one notice and the epic is released.
+      - [ ] Live check on a real epic with review notes (tasks.md 6.1): exactly one cleanup
+            ticket, attached, the epic waits, the epic is ready after it is Done, no second
+            ticket on later scans. Also confirm the tracker returns the marker line as sent.
+      - [ ] Archive the openspec change after the live check.
+      - **Open items.**
+        - Notes carry no file location, so some will be dismissed wrongly or fixed in the
+          wrong place.
+        - Recurring notes do not yet feed the implement agent's guidance.
+        - On a `semi-auto` host a complex cleanup ticket needs a person's approval.
+        - A cleanup pull request with a Rough or Hard outcome waits for a person's merge.
+        - Whether the flag should default to `true` after the live check.
 
 Deferred, not placed: an exploratory run after a milestone (needs an epic-branch bring-up and a
 dispatch path for ad-hoc tickets); merge with Step 24 when it is taken up.
