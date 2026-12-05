@@ -127,6 +127,17 @@ _TP_CONTEXT_FIELDS="REPOS_ROOT ISSUE_PREFIX BE_SERVICES WIKI_ROOT BE_TEST_CMD BE
 # side optionally backticked) is lib/claude-md-field.sh's claude_md_field —
 # the same function env-check.sh and resolve_uat_url call, so /ticket-env-check
 # and the preamble cannot disagree about what a project declares.
+# _tp_last_version_field <log> — the ticket_auto value of the log's last
+# META|version line, or nothing (no log, no such line, null, not JSON).
+_tp_last_version_field() {
+  local _line=""
+  [ -f "${1:-}" ] || return 0
+  _line=$(grep '^[^|]*|META|version|info|' "$1" 2>/dev/null | tail -1) || _line=""
+  [ -n "$_line" ] || return 0
+  printf '%s\n' "${_line#*|META|version|info|}" | jq -r '.ticket_auto // empty' 2>/dev/null || true
+  return 0
+}
+
 _tp_context_field() {
   local varname="$1" project_dir="${2:-$PWD}"
 
@@ -626,10 +637,24 @@ ticket_preamble_run() {
   # (run_identity_stamp's own guard makes every call but the first a no-op).
   # NEW_RUN=true is that router, and the one caller allowed to open a run.
   source "$_TP_LIB_DIR/run-identity.sh"
+  # A plugin update between two phases of one ticket (installed-root-resolution
+  # A5.2): the last META|version line of this ticket is read before the stamp
+  # below can write a new one. Evidence only, nothing is blocked.
+  local _tp_vc_prev="" _tp_vc_now="" _tp_vc_msg=""
+  _tp_vc_prev=$(_tp_last_version_field "$LOG_FILE") || _tp_vc_prev=""
   if [ "$NEW_RUN" = "true" ]; then
     run_identity_stamp "$TICKET_ID" "$LOG_FILE" --new || true
   else
     run_identity_stamp "$TICKET_ID" "$LOG_FILE" || true
+  fi
+  _tp_vc_now=$(_run_identity_ticket_auto_version 2>/dev/null) || _tp_vc_now=""
+  if [ -n "$_tp_vc_prev" ] && [ -n "$_tp_vc_now" ] && [ "$_tp_vc_prev" != "$_tp_vc_now" ]; then
+    _tp_vc_msg="$_tp_vc_prev -> $_tp_vc_now"
+    # Once per change: a re-entry into an open run writes no new META|version
+    # line, so the same pair would otherwise be logged at every phase.
+    if ! grep -qF "|META|version-change|warn|$_tp_vc_msg" "$LOG_FILE" 2>/dev/null; then
+      _plog "$LOG_FILE" "META" "version-change" "warn" "$_tp_vc_msg"
+    fi
   fi
   if [ "$SKIP_PREFLIGHT" != "true" ]; then
     run_identity_ticket_meta "$TICKET_ID" "$LOG_FILE" || true

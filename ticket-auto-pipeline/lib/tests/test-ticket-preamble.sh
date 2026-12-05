@@ -483,6 +483,87 @@ test_preamble_starts_a_new_run_after_an_outcome() {
   return $ok
 }
 
+# ── META|version-change (installed-root-resolution A5.2) ─────────────────────
+# The sandbox's own plugin.json is the pipeline version (run-identity.sh reads
+# <lib>/../.claude-plugin/plugin.json when CLAUDE_PLUGIN_ROOT is unset).
+_sandbox_version() {
+  mkdir -p "$_SANDBOX/.claude-plugin"
+  printf '{"name":"ticket-auto-pipeline","version":"%s"}\n' "$1" >"$_SANDBOX/.claude-plugin/plugin.json"
+}
+_preamble_v() { (
+  unset CLAUDE_PLUGIN_ROOT
+  _preamble "$@"
+); }
+
+test_version_change_is_logged_once_and_blocks_nothing() {
+  _sandbox_new
+  _sandbox_version 0.186.0
+  _preamble_v TEST-PRE-VC1 >/dev/null
+  local log="$_SANDBOX/logs/TEST-PRE-VC1-pipeline.log" ok=0 rc=0
+  # The plugin is updated between two phases of the open run.
+  _sandbox_version 0.188.0
+  _preamble_v TEST-PRE-VC1 >/dev/null || rc=$?
+  [ "$rc" -eq 0 ] || ok=1
+  [ "$(grep -c '|META|version-change|warn|0.186.0 -> 0.188.0$' "$log")" -eq 1 ] || ok=1
+  # A third phase on the same version adds no second line.
+  _preamble_v TEST-PRE-VC1 >/dev/null
+  [ "$(grep -c '|META|version-change|' "$log")" -eq 1 ] || ok=1
+  # A new run on the new version stamps it; nothing more to report.
+  echo '2026-01-01T00:00:00Z|META|outcome|info|completed: ok' >>"$log"
+  _preamble_v TEST-PRE-VC1 >/dev/null
+  [ "$(grep -c '|META|version-change|' "$log")" -eq 1 ] || ok=1
+  _sandbox_rm
+  return $ok
+}
+
+test_version_change_across_runs_is_logged() {
+  _sandbox_new
+  _sandbox_version 0.186.0
+  _preamble_v TEST-PRE-VC2 >/dev/null
+  local log="$_SANDBOX/logs/TEST-PRE-VC2-pipeline.log" ok=0
+  echo '2026-01-01T00:00:00Z|META|outcome|info|held: gate' >>"$log"
+  _sandbox_version 0.188.0
+  _preamble_v TEST-PRE-VC2 >/dev/null
+  [ "$(grep -c '|META|version-change|warn|0.186.0 -> 0.188.0$' "$log")" -eq 1 ] || ok=1
+  # The line follows the new run's own META|version line.
+  [ "$(grep -n '|META|version-change|' "$log" | cut -d: -f1)" -gt \
+    "$(grep -n '|META|version|info|' "$log" | tail -1 | cut -d: -f1)" ] || ok=1
+  _sandbox_rm
+  return $ok
+}
+
+test_version_unchanged_writes_no_version_change() {
+  _sandbox_new
+  _sandbox_version 0.186.0
+  _preamble_v TEST-PRE-VC3 >/dev/null
+  local log="$_SANDBOX/logs/TEST-PRE-VC3-pipeline.log"
+  _preamble_v TEST-PRE-VC3 >/dev/null
+  echo '2026-01-01T00:00:00Z|META|outcome|info|completed: ok' >>"$log"
+  _preamble_v TEST-PRE-VC3 >/dev/null
+  ! grep -q '|META|version-change|' "$log"
+  local ok=$?
+  _sandbox_rm
+  return $ok
+}
+
+test_first_run_writes_no_version_change() {
+  _sandbox_new
+  _sandbox_version 0.188.0
+  _preamble_v TEST-PRE-VC4 >/dev/null
+  local log="$_SANDBOX/logs/TEST-PRE-VC4-pipeline.log" ok=0
+  grep -q '|META|version|info|.*"ticket_auto":"0.188.0"' "$log" || ok=1
+  if grep -q '|META|version-change|' "$log"; then ok=1; fi
+  # A last version line with no pipeline version (null) is not a change either.
+  _sandbox_rm
+  _sandbox_new
+  _preamble_v TEST-PRE-VC5 >/dev/null
+  _sandbox_version 0.188.0
+  _preamble_v TEST-PRE-VC5 >/dev/null
+  if grep -q '|META|version-change|' "$_SANDBOX/logs/TEST-PRE-VC5-pipeline.log"; then ok=1; fi
+  _sandbox_rm
+  return $ok
+}
+
 # ── Manual-router mode (skill-glue-collapse) ──────────────────────────────────
 #
 # ticket-auto SKILL.md Step 0.1 calls the preamble with TICKET_ARG,
@@ -830,6 +911,10 @@ _run "unknown parameter fails with the usage code" test_unknown_parameter_fails_
 _run "unrecognised autonomy falls back to manual" test_unrecognised_autonomy_falls_back_to_manual
 _run "two preamble calls in one run write one run-id line" test_two_preamble_calls_in_one_run_write_one_run_id_line
 _run "preamble starts a new run after an outcome" test_preamble_starts_a_new_run_after_an_outcome
+_run "version change between two phases is logged once and blocks nothing" test_version_change_is_logged_once_and_blocks_nothing
+_run "version change across two runs is logged after the new version line" test_version_change_across_runs_is_logged
+_run "unchanged version writes no version-change line" test_version_unchanged_writes_no_version_change
+_run "first run of a ticket writes no version-change line" test_first_run_writes_no_version_change
 _run "NEW_RUN opens a run where the default rehydrates" test_new_run_opens_a_run_where_the_default_rehydrates
 _run "NEW_RUN after an outcome opens a new run" test_new_run_after_an_outcome_opens_a_new_run
 _run "TICKET_ARG strips every flag" test_ticket_arg_strips_every_flag
