@@ -903,6 +903,320 @@ test_unreadable_inputs_never_pass() {
   PATH="$t/bin:$PATH" _expect_rc 2 _check "$t"
 }
 
+# ── auto mode: recorded, never gated (auto-mode-no-complexity-hold D5) ───────
+
+_log() { echo "$1/logs/${TID}-pipeline.log"; }
+# _mode <tmp> <mode>... — one META|autonomy line per mode, in order.
+_mode() {
+  local t="$1" m
+  shift
+  for m in "$@"; do
+    echo "2026-01-01T00:00:00Z|META|autonomy|info|$m" >>"$(_log "$t")"
+  done
+}
+# _check_log <tmp> [log] — check with --log-file (the ticket's log by default).
+_check_log() { _env "$1" bash "$RISK_SH" check "$TID" "$(_notes "$1")" --log-file "${2-$(_log "$1")}"; }
+_acks() { jq -r '(.regression_acks // []) | length' "$(_manifest "$1")"; }
+_log_count() { grep -c -- "$2" "$(_log "$1")" || true; }
+# _human_ack <tmp> <sha> — a person's acknowledgement, written as the manifest
+# holds it (the actuator itself is tested above).
+_human_ack() {
+  jq -c --arg r "$2" '.regression_acks = ((.regression_acks // []) + [{risk: $r, provenance: "human", by: "Test Operator", at: "2026-01-01T00:00:00Z", note: ""}])' \
+    "$(_manifest "$1")" >"$1/m" && mv "$1/m" "$(_manifest "$1")"
+}
+# _expect_hold <tmp> <reason> <out> <rc> — a stop exactly as before the change.
+_expect_hold() {
+  local t="$1" reason="$2" out="$3" rc="$4"
+  [ "$rc" -eq 1 ] || {
+    echo "expected a hold (exit 1), got $rc: $out" >&2
+    return 1
+  }
+  grep -qx 'REGRESSION_RISK_GATE=hold' <<<"$out" || return 1
+  grep -qx "REGRESSION_RISK_REASON=$reason" <<<"$out" || return 1
+  grep -q "|META|gate-stop|fail|REGRESSION_RISK_UNACKNOWLEDGED — reason=$reason; risk=" "$(_log "$t")" || return 1
+  [ "$(_log_count "$t" '|IMPLEMENT|regression-risk|done|recorded')" = "0" ] || return 1
+  [ "$(_events "$t" regression-risk-recorded)" = "0" ]
+}
+
+test_auto_unacknowledged_is_recorded_not_gated() {
+  local t out rc=0 sha
+  t=$(_mk)
+  _write_notes "$t" UNACKNOWLEDGED
+  _mode "$t" auto
+  sha=$(_sha "$t")
+  out=$(_check_log "$t") || rc=$?
+  [ "$rc" -eq 0 ] || {
+    echo "rc=$rc: $out" >&2
+    return 1
+  }
+  grep -qx 'REGRESSION_RISK_GATE=recorded' <<<"$out" || return 1
+  grep -qx "REGRESSION_RISK_ID=${sha:0:12}" <<<"$out" || return 1
+  ! grep -q 'regression-ack.sh' <<<"$out" || return 1
+  [ "$(_log_count "$t" "|IMPLEMENT|regression-risk|done|recorded, not gated (auto): risk=${sha:0:12}\$")" = "1" ] || return 1
+  [ "$(_log_count "$t" 'gate-stop')" = "0" ] || return 1
+  [ "$(_events "$t" regression-risk-recorded)" = "1" ] || return 1
+  [ "$(_events "$t" gate-held)" = "0" ] || return 1
+  [ "$(_events "$t" gate-released)" = "0" ] || return 1
+  # The event is its own name and carries the risk and nothing else: no
+  # provenance, no gate, so no reader of holds and releases can pair it.
+  [ "$(jq -c 'select(.event == "regression-risk-recorded") | [.data, .idem]' "$t/logs/${TID}-outbox.jsonl")" = \
+    "[{\"risk\":\"$sha\"},\"${TID}:regression-recorded:${sha:0:12}\"]" ] || return 1
+  # The version is on record, and still has no acknowledgement.
+  [ "$(_recorded "$t")" = "$sha" ] || return 1
+  [ "$(_acks "$t")" = "0" ]
+}
+
+test_auto_rerun_adds_no_second_record() {
+  local t
+  t=$(_mk)
+  _write_notes "$t" UNACKNOWLEDGED
+  _mode "$t" auto
+  _check_log "$t" >/dev/null || return 1
+  _check_log "$t" >/dev/null || return 1
+  [ "$(_events "$t" regression-risk-recorded)" = "1" ] || return 1
+  [ "$(jq -r '(.regression_risks // []) | length' "$(_manifest "$t")")" = "1" ] || return 1
+  [ "$(_acks "$t")" = "0" ]
+}
+
+# No acknowledgement by any path: not in an agent session, not for a fleetd
+# worker, and the manifest writer still refuses both.
+test_auto_writes_no_acknowledgement_in_any_context() {
+  local t ctx rc out
+  for ctx in "CLAUDE_CODE_SESSION_ID=s-1" "FLEET_WORKER_PID=4242" "FLEET_GENERATION=3"; do
+    t=$(_mk)
+    _write_notes "$t" UNACKNOWLEDGED
+    _mode "$t" auto
+    rc=0
+    out=$(_env "$t" env "$ctx" bash "$RISK_SH" check "$TID" "$(_notes "$t")" --log-file "$(_log "$t")") || rc=$?
+    [ "$rc" -eq 0 ] && grep -qx 'REGRESSION_RISK_GATE=recorded' <<<"$out" || {
+      echo "$ctx: rc=$rc $out" >&2
+      return 1
+    }
+    [ "$(_acks "$t")" = "0" ] || return 1
+    jq -e 'has("regression_acks") | not' "$(_manifest "$t")" >/dev/null || return 1
+    rc=0
+    _env "$t" env "$ctx" bash -c "source '$LIB_DIR/manifest-write.sh'; set_ticket_regression_ack '$TID' '$(_sha "$t")' human x ''" >/dev/null 2>&1 || rc=$?
+    [ "$rc" -ne 0 ] || {
+      echo "$ctx: the acknowledgement writer accepted an agent context" >&2
+      return 1
+    }
+    [ "$(_acks "$t")" = "0" ] || return 1
+  done
+  # Recorded is not acknowledged: the same ticket, tightened, holds.
+  _mode "$t" semi-auto
+  rc=0
+  out=$(_check_log "$t") || rc=$?
+  [ "$rc" -eq 1 ] && grep -qx 'REGRESSION_RISK_REASON=unacknowledged' <<<"$out"
+}
+
+test_semi_auto_and_manual_hold_as_before() {
+  local t out rc m
+  for m in semi-auto manual; do
+    t=$(_mk)
+    _write_notes "$t" UNACKNOWLEDGED
+    _mode "$t" "$m"
+    rc=0
+    out=$(_check_log "$t") || rc=$?
+    _expect_hold "$t" unacknowledged "$out" "$rc" || {
+      echo "mode $m" >&2
+      return 1
+    }
+    grep -q 'regression-ack.sh TEST-7' <<<"$out" || return 1
+    [ "$(_events "$t" gate-held)" = "1" ] || return 1
+  done
+}
+
+# The mode comes from the named log and from nothing else.
+test_unreadable_mode_gates() {
+  local t out rc
+  # No --log-file, though the environment's LOG_FILE says auto.
+  t=$(_mk)
+  _write_notes "$t" UNACKNOWLEDGED
+  _mode "$t" auto
+  rc=0
+  out=$(_check "$t") || rc=$?
+  _expect_hold "$t" unacknowledged "$out" "$rc" || return 1
+  # AUTONOMY / TICKET_AUTONOMY in the environment change nothing.
+  rc=0
+  out=$(AUTONOMY=auto TICKET_AUTONOMY=auto _check "$t") || rc=$?
+  [ "$rc" -eq 1 ] || return 1
+  # An empty --log-file value.
+  rc=0
+  out=$(_check_log "$t" "") || rc=$?
+  [ "$rc" -eq 1 ] || return 1
+  # A log with no META|autonomy line.
+  t=$(_mk)
+  _write_notes "$t" UNACKNOWLEDGED
+  rc=0
+  out=$(_check_log "$t") || rc=$?
+  _expect_hold "$t" unacknowledged "$out" "$rc" || return 1
+  # A log that does not exist, and one that is a directory.
+  rc=0
+  out=$(_check_log "$t" "$t/logs/absent.log") || rc=$?
+  [ "$rc" -eq 1 ] || return 1
+  rc=0
+  out=$(_check_log "$t" "$t/logs") || rc=$?
+  [ "$rc" -eq 1 ] || return 1
+  # An unknown value.
+  t=$(_mk)
+  _write_notes "$t" UNACKNOWLEDGED
+  _mode "$t" "Auto"
+  rc=0
+  out=$(_check_log "$t") || rc=$?
+  _expect_hold "$t" unacknowledged "$out" "$rc" || return 1
+  # --log-file with no value, and --log-file on record: usage errors.
+  _expect_rc 2 _env "$t" bash "$RISK_SH" check "$TID" "$(_notes "$t")" --log-file || return 1
+  _expect_rc 2 _env "$t" bash "$RISK_SH" record "$TID" "$(_notes "$t")" --log-file "$(_log "$t")"
+}
+
+# The strictest line wins: a line an agent appends cannot loosen the gate.
+test_appended_auto_line_does_not_loosen() {
+  local t out rc
+  t=$(_mk)
+  _write_notes "$t" UNACKNOWLEDGED
+  _mode "$t" semi-auto auto
+  rc=0
+  out=$(_check_log "$t") || rc=$?
+  _expect_hold "$t" unacknowledged "$out" "$rc" || return 1
+  t=$(_mk)
+  _write_notes "$t" UNACKNOWLEDGED
+  _mode "$t" auto manual
+  rc=0
+  out=$(_check_log "$t") || rc=$?
+  _expect_hold "$t" unacknowledged "$out" "$rc"
+}
+
+# The reasons that say the record cannot be trusted stop in every mode.
+test_auto_integrity_reasons_still_stop() {
+  local t out rc sha dir
+  # hand-edit
+  t=$(_mk)
+  _write_notes "$t" ACKNOWLEDGED
+  _mode "$t" auto
+  rc=0
+  out=$(_check_log "$t") || rc=$?
+  _expect_hold "$t" hand-edit "$out" "$rc" || return 1
+  [ "$(_acks "$t")" = "0" ] || return 1
+  # section-removed
+  t=$(_mk)
+  _write_notes "$t" UNACKNOWLEDGED
+  _mode "$t" auto
+  _record "$t" >/dev/null || return 1
+  _write_notes "$t" none
+  rc=0
+  out=$(_check_log "$t") || rc=$?
+  _expect_hold "$t" section-removed "$out" "$rc" || return 1
+  # provenance: an acknowledgement that is not a person's
+  t=$(_mk)
+  _write_notes "$t" UNACKNOWLEDGED
+  _mode "$t" auto
+  sha=$(_sha "$t")
+  jq -c --arg r "$sha" '.regression_acks = [{risk: $r, provenance: "policy", by: "x", at: "2026-01-01T00:00:00Z"}]' \
+    "$(_manifest "$t")" >"$t/m" && mv "$t/m" "$(_manifest "$t")"
+  rc=0
+  out=$(_check_log "$t") || rc=$?
+  _expect_hold "$t" provenance "$out" "$rc" || return 1
+  # record-failed
+  [ "$(id -u)" != "0" ] || {
+    echo "record-failed skipped as root" >&2
+    return 0
+  }
+  t=$(_mk)
+  _write_notes "$t" UNACKNOWLEDGED
+  _mode "$t" auto
+  dir=$(dirname "$(_manifest "$t")")
+  chmod 444 "$(_manifest "$t")"
+  chmod 555 "$dir"
+  rc=0
+  out=$(_check_log "$t" 2>/dev/null) || rc=$?
+  chmod 755 "$dir"
+  chmod 644 "$(_manifest "$t")"
+  _expect_hold "$t" record-failed "$out" "$rc"
+}
+
+# A changed risk and an earlier unacknowledged version are about the
+# acknowledgement, so auto records them; a hand edit beside them still stops.
+test_auto_changed_and_earlier_risk_are_recorded() {
+  local t out rc first second
+  t=$(_mk)
+  _write_notes "$t" UNACKNOWLEDGED
+  _mode "$t" auto
+  first=$(_sha "$t")
+  _record "$t" >/dev/null || return 1
+  _human_ack "$t" "$first"
+  out=$(_check_log "$t") || return 1
+  grep -qx 'REGRESSION_RISK_GATE=pass' <<<"$out" || return 1
+  [ "$(_events "$t" regression-risk-recorded)" = "0" ] || return 1
+  # risk-changed
+  _write_notes "$t" UNACKNOWLEDGED "the prior fix is replaced outright"
+  second=$(_sha "$t")
+  rc=0
+  out=$(_check_log "$t") || rc=$?
+  [ "$rc" -eq 0 ] || return 1
+  grep -qx 'REGRESSION_RISK_GATE=recorded' <<<"$out" || return 1
+  grep -qx 'REGRESSION_RISK_REASON=risk-changed' <<<"$out" || return 1
+  [ "$(jq -r 'select(.event == "regression-risk-recorded") | .data.risk' "$t/logs/${TID}-outbox.jsonl")" = "$second" ] || return 1
+  # earlier-risk: the acknowledged text is put back
+  _write_notes "$t" UNACKNOWLEDGED
+  rc=0
+  out=$(_check_log "$t") || rc=$?
+  [ "$rc" -eq 0 ] || return 1
+  grep -qx 'REGRESSION_RISK_REASON=earlier-risk' <<<"$out" || return 1
+  grep -qx "REGRESSION_RISK_ID=${second:0:12}" <<<"$out" || return 1
+  [ "$(_events "$t" regression-risk-recorded)" = "1" ] || return 1
+  [ "$(_acks "$t")" = "1" ] || return 1
+  # The same in semi-auto holds, as before.
+  local u
+  u=$(_mk)
+  cp "$(_manifest "$t")" "$(_manifest "$u")"
+  cp "$(_notes "$t")" "$(_notes "$u")"
+  _mode "$u" semi-auto
+  rc=0
+  out=$(_check_log "$u") || rc=$?
+  _expect_hold "$u" earlier-risk "$out" "$rc" || return 1
+  # A hand-edited status beside a changed risk stops in auto too.
+  _write_notes "$t" ACKNOWLEDGED "a third version of the risk"
+  rc=0
+  out=$(_check_log "$t") || rc=$?
+  [ "$rc" -eq 1 ] || return 1
+  grep -qx 'REGRESSION_RISK_REASON=hand-edit' <<<"$out" || return 1
+  [ "$(_events "$t" regression-risk-recorded)" = "1" ]
+}
+
+# What cannot be evaluated is still exit 2 in auto mode.
+test_auto_unreadable_inputs_never_pass() {
+  local t
+  t=$(_mk)
+  _write_notes "$t" UNACKNOWLEDGED
+  _mode "$t" auto
+  echo 'not json' >"$(_manifest "$t")"
+  _expect_rc 2 _check_log "$t" || return 1
+  t=$(_mk)
+  _write_notes "$t" UNACKNOWLEDGED
+  _mode "$t" auto
+  _expect_rc 2 env -u REPOS_ROOT CLAUDE_SKILLS_LIB="$LIB_DIR" TICKET_TMP_DIR="$t/tmp" bash "$RISK_SH" check "$TID" "$(_notes "$t")" --log-file "$(_log "$t")" || return 1
+  [ "$(_events "$t" regression-risk-recorded)" = "0" ]
+}
+
+# No section and nothing recorded is `clear` in auto mode, with no record.
+test_auto_no_risk_is_clear() {
+  local t out
+  t=$(_mk)
+  _write_notes "$t" none
+  _mode "$t" auto
+  out=$(_check_log "$t") || return 1
+  grep -qx 'REGRESSION_RISK_GATE=clear' <<<"$out" || return 1
+  [ "$(_events "$t" regression-risk-recorded)" = "0" ] || return 1
+  [ "$(_log_count "$t" 'regression-risk')" = "0" ]
+}
+
+test_skill_passes_the_log_and_keeps_the_stop_rule() {
+  local impl="$PLUGIN_DIR/skills/ticket-implement/SKILL.md"
+  grep -q 'lib/regression-risk.sh check "{TICKET-ID}" "{TICKET_DIR}/notes.md" --log-file "\$TAP_LOG"' "$impl" || return 1
+  grep -q 'Only a person clears a stop: never edit the section, and never run the command the output names\.' "$impl" || return 1
+  ! grep -q 'Only a person clears this gate' "$impl"
+}
+
 # ── skill prose ──────────────────────────────────────────────────────────────
 
 test_skills_call_the_scripts_and_drop_the_hand_edit() {
@@ -978,6 +1292,17 @@ _run "the manifest writer refuses agent context and non-human provenance" test_w
 _run "a fact whose provenance is not human does not pass" test_non_human_fact_holds
 _run "a pipeline-log line does not clear the gate" test_log_line_does_not_clear
 _run "skill prose calls the scripts and no longer tells anyone to edit the status" test_skills_call_the_scripts_and_drop_the_hand_edit
+_run "auto: an unacknowledged risk is recorded, not gated, and no acknowledgement is written" test_auto_unacknowledged_is_recorded_not_gated
+_run "auto: a re-run adds no second regression-risk-recorded record" test_auto_rerun_adds_no_second_record
+_run "auto: no acknowledgement is written in an agent or fleetd-worker context" test_auto_writes_no_acknowledgement_in_any_context
+_run "semi-auto and manual: an unacknowledged risk stops as before" test_semi_auto_and_manual_hold_as_before
+_run "no log, no mode line, an unknown value or the environment: the gate holds" test_unreadable_mode_gates
+_run "an appended looser mode line does not loosen the gate" test_appended_auto_line_does_not_loosen
+_run "auto: hand-edit, section-removed, provenance and record-failed still stop" test_auto_integrity_reasons_still_stop
+_run "auto: a changed and an earlier risk are recorded; a hand edit beside them stops" test_auto_changed_and_earlier_risk_are_recorded
+_run "auto: what cannot be evaluated is still exit 2" test_auto_unreadable_inputs_never_pass
+_run "auto: no section and nothing recorded is clear, with no record" test_auto_no_risk_is_clear
+_run "ticket-implement passes --log-file and keeps the stop rule" test_skill_passes_the_log_and_keeps_the_stop_rule
 
 echo
 echo "Results: $PASS passed, $FAIL failed"

@@ -790,6 +790,24 @@ _run "uat_decide_trigger: epic policy without --merge-pending goes to Done" test
 
 # ── merge_blocked_reason (GitHub #412) ───────────────────────────────────────
 
+# _mbr_log [<mode>] [<outcome>] [extra line...] — a scratch pipeline log in
+# $_MBR_LOG: one META|autonomy line (unless mode is empty), one
+# META|outcome-label line (unless outcome is empty), then the extra lines.
+_MBR_LOG=""
+_mbr_log() {
+  local mode="${1:-}" outcome="${2:-}"
+  [ $# -le 2 ] || shift 2
+  [ -n "$_MBR_LOG" ] && [ -f "$_MBR_LOG" ] || _MBR_LOG=$(mktemp)
+  : >"$_MBR_LOG"
+  [ -z "$mode" ] || echo "2026-10-01T00:00:00Z|META|autonomy|info|$mode" >>"$_MBR_LOG"
+  [ -z "$outcome" ] || echo "2026-10-01T00:00:01Z|META|outcome-label|info|$outcome" >>"$_MBR_LOG"
+  if [ $# -gt 0 ] && [ "$1" != "$mode" ]; then
+    printf '%s\n' "$@" >>"$_MBR_LOG"
+  fi
+  return 0
+}
+_MBR_COMPLEX="complex ticket (no merge policy) requires human merge"
+
 test_merge_blocked_reason_manual_autonomy() {
   local got
   got=$(AUTONOMY=manual MERGE_POLICY="" merge_blocked_reason T-601)
@@ -811,35 +829,189 @@ test_merge_blocked_reason_merge_policy() {
 _run "merge_blocked_reason: an epic Merge Policy blocks the merge" test_merge_blocked_reason_merge_policy
 
 test_merge_blocked_reason_auto_no_policy_empty() {
-  local got a b
-  a=$(AUTONOMY=auto MERGE_POLICY="" COMPLEXITY=simple merge_blocked_reason T-603)
-  b=$(AUTONOMY=semi-auto MERGE_POLICY="" COMPLEXITY=simple merge_blocked_reason T-603)
-  [ -z "$a" ] && [ -z "$b" ] || {
-    echo "  expected empty reason, got '$a' / '$b'" >&2
+  # A simple ticket: both modes may merge, with no log and with a log that
+  # records the same mode (and any outcome — the outcome rule is the
+  # callers', not this function's, for a simple ticket).
+  local got a b c d
+  a=$(AUTONOMY=auto MERGE_POLICY="" COMPLEXITY=simple TAP_LOG="" merge_blocked_reason T-603)
+  b=$(AUTONOMY=semi-auto MERGE_POLICY="" COMPLEXITY=simple TAP_LOG="" merge_blocked_reason T-603)
+  _mbr_log auto Rough
+  c=$(AUTONOMY=auto MERGE_POLICY="" COMPLEXITY=simple merge_blocked_reason --log-file "$_MBR_LOG" T-603)
+  _mbr_log semi-auto Smooth
+  d=$(AUTONOMY=semi-auto MERGE_POLICY="" COMPLEXITY=simple merge_blocked_reason --log-file "$_MBR_LOG" T-603)
+  rm -f "$_MBR_LOG"
+  [ -z "$a" ] && [ -z "$b" ] && [ -z "$c" ] && [ -z "$d" ] || {
+    echo "  expected empty reason, got '$a' / '$b' / '$c' / '$d'" >&2
     return 1
   }
 }
 _run "merge_blocked_reason: auto/semi-auto with no Merge Policy may merge" test_merge_blocked_reason_auto_no_policy_empty
 
 # GitHub #903: with no Merge Policy, only a simple ticket may be merged by
-# an agent — the rule auto-merge.sh applies in its step 2.
+# an agent — the rule auto-merge.sh applies in its step 2. Re-scoped to
+# semi-auto (auto-mode-no-complexity-hold): the assertion is unchanged, and
+# it holds whatever the outcome.
 test_merge_blocked_reason_complex_no_policy() {
+  local got o
+  for o in Smooth Rough ""; do
+    _mbr_log semi-auto "$o"
+    got=$(AUTONOMY=semi-auto MERGE_POLICY="" COMPLEXITY=complex TICKET_DIR="" REPOS_ROOT="" merge_blocked_reason --log-file "$_MBR_LOG" T-605)
+    [ "$got" = "$_MBR_COMPLEX" ] || {
+      echo "  outcome '$o': got '$got'" >&2
+      return 1
+    }
+  done
+  rm -f "$_MBR_LOG"
+}
+_run "merge_blocked_reason: a complex ticket in semi-auto blocks the merge (#903)" test_merge_blocked_reason_complex_no_policy
+
+# auto-mode-no-complexity-hold D6: the one exception.
+test_merge_blocked_reason_complex_auto_smooth_empty() {
   local got
-  got=$(AUTONOMY=auto MERGE_POLICY="" COMPLEXITY=complex TICKET_DIR="" REPOS_ROOT="" merge_blocked_reason T-605)
-  [ "$got" = "complex ticket (no merge policy) requires human merge" ] || {
-    echo "  got '$got'" >&2
+  _mbr_log auto Smooth
+  got=$(AUTONOMY=auto MERGE_POLICY="" COMPLEXITY=complex TICKET_DIR="" REPOS_ROOT="" merge_blocked_reason --log-file "$_MBR_LOG" T-605)
+  [ -z "$got" ] || {
+    echo "  --log-file: got '$got'" >&2
+    return 1
+  }
+  got=$(AUTONOMY=auto MERGE_POLICY="" COMPLEXITY=complex TICKET_DIR="" REPOS_ROOT="" TAP_LOG="$_MBR_LOG" merge_blocked_reason T-605)
+  rm -f "$_MBR_LOG"
+  [ -z "$got" ] || {
+    echo "  TAP_LOG: got '$got'" >&2
     return 1
   }
 }
-_run "merge_blocked_reason: a complex ticket with no Merge Policy blocks the merge (#903)" test_merge_blocked_reason_complex_no_policy
+_run "merge_blocked_reason: complex + auto + Smooth may merge (log from --log-file or TAP_LOG)" test_merge_blocked_reason_complex_auto_smooth_empty
+
+test_merge_blocked_reason_complex_auto_not_smooth() {
+  local got o
+  for o in Rough Hard "" smooth "Smooth " "Smooth|x"; do
+    _mbr_log auto "$o"
+    got=$(AUTONOMY=auto MERGE_POLICY="" COMPLEXITY=complex TICKET_DIR="" REPOS_ROOT="" merge_blocked_reason --log-file "$_MBR_LOG" T-605)
+    [ "$got" = "$_MBR_COMPLEX" ] || {
+      echo "  outcome '$o': got '$got'" >&2
+      return 1
+    }
+  done
+  # The LATEST label decides: Smooth then Rough blocks, Rough then Smooth merges.
+  _mbr_log auto Smooth '2026-10-01T00:00:05Z|META|outcome-label|info|Rough'
+  got=$(AUTONOMY=auto MERGE_POLICY="" COMPLEXITY=complex TICKET_DIR="" REPOS_ROOT="" merge_blocked_reason --log-file "$_MBR_LOG" T-605)
+  [ "$got" = "$_MBR_COMPLEX" ] || return 1
+  _mbr_log auto Rough '2026-10-01T00:00:05Z|META|outcome-label|info|Smooth'
+  got=$(AUTONOMY=auto MERGE_POLICY="" COMPLEXITY=complex TICKET_DIR="" REPOS_ROOT="" merge_blocked_reason --log-file "$_MBR_LOG" T-605)
+  rm -f "$_MBR_LOG"
+  [ -z "$got" ]
+}
+_run "merge_blocked_reason: complex + auto + Rough, Hard or no label blocks the merge" test_merge_blocked_reason_complex_auto_not_smooth
+
+test_merge_blocked_reason_complex_no_log_blocks() {
+  # An env value alone never skips the rule: no log, a missing file, a directory.
+  local got tmp
+  tmp=$(mktemp -d)
+  got=$(AUTONOMY=auto MERGE_POLICY="" COMPLEXITY=complex TICKET_DIR="" REPOS_ROOT="" TAP_LOG="" merge_blocked_reason T-605)
+  [ "$got" = "$_MBR_COMPLEX" ] || return 1
+  got=$(AUTONOMY=auto MERGE_POLICY="" COMPLEXITY=complex TICKET_DIR="" REPOS_ROOT="" merge_blocked_reason --log-file "$tmp/none.log" T-605)
+  [ "$got" = "$_MBR_COMPLEX" ] || return 1
+  got=$(AUTONOMY=auto MERGE_POLICY="" COMPLEXITY=complex TICKET_DIR="" REPOS_ROOT="" merge_blocked_reason --log-file "$tmp" T-605)
+  rm -rf "$tmp"
+  [ "$got" = "$_MBR_COMPLEX" ]
+}
+_run "merge_blocked_reason: complex + auto with no readable log blocks the merge" test_merge_blocked_reason_complex_no_log_blocks
+
+test_merge_blocked_reason_complex_mode_not_auto() {
+  local got
+  # The log records no mode: effective mode is manual, the rule stands.
+  _mbr_log "" Smooth
+  got=$(AUTONOMY=auto MERGE_POLICY="" COMPLEXITY=complex TICKET_DIR="" REPOS_ROOT="" merge_blocked_reason --log-file "$_MBR_LOG" T-605)
+  [ "$got" = "$_MBR_COMPLEX" ] || {
+    echo "  no mode line: got '$got'" >&2
+    return 1
+  }
+  # An unknown value in the log.
+  _mbr_log AUTO Smooth
+  got=$(AUTONOMY=auto MERGE_POLICY="" COMPLEXITY=complex TICKET_DIR="" REPOS_ROOT="" merge_blocked_reason --log-file "$_MBR_LOG" T-605)
+  [ -n "$got" ] || {
+    echo "  unknown log mode merged" >&2
+    return 1
+  }
+  # An empty AUTONOMY (standalone review): the log alone is not enough.
+  _mbr_log auto Smooth
+  got=$(AUTONOMY="" MERGE_POLICY="" COMPLEXITY=complex TICKET_DIR="" REPOS_ROOT="" merge_blocked_reason --log-file "$_MBR_LOG" T-605)
+  [ "$got" = "$_MBR_COMPLEX" ] || {
+    echo "  empty AUTONOMY: got '$got'" >&2
+    return 1
+  }
+  # semi-auto in the variable, auto in the log.
+  got=$(AUTONOMY=semi-auto MERGE_POLICY="" COMPLEXITY=complex TICKET_DIR="" REPOS_ROOT="" merge_blocked_reason --log-file "$_MBR_LOG" T-605)
+  rm -f "$_MBR_LOG"
+  [ "$got" = "$_MBR_COMPLEX" ] || {
+    echo "  semi-auto variable: got '$got'" >&2
+    return 1
+  }
+}
+_run "merge_blocked_reason: complex + Smooth with an empty, unknown or semi-auto mode blocks the merge" test_merge_blocked_reason_complex_mode_not_auto
+
+test_merge_blocked_reason_forged_auto_line_does_not_loosen() {
+  # The ticket runs in semi-auto (or manual); an agent appends an `auto` line
+  # and the run is restarted with AUTONOMY=auto. The strictest line wins.
+  local got
+  _mbr_log semi-auto Smooth '2026-10-01T00:00:09Z|META|autonomy|info|auto'
+  got=$(AUTONOMY=auto MERGE_POLICY="" COMPLEXITY=complex TICKET_DIR="" REPOS_ROOT="" merge_blocked_reason --log-file "$_MBR_LOG" T-605)
+  [ "$got" = "$_MBR_COMPLEX" ] || {
+    echo "  semi-auto + forged auto: got '$got'" >&2
+    return 1
+  }
+  _mbr_log manual Smooth '2026-10-01T00:00:09Z|META|autonomy|info|auto'
+  got=$(AUTONOMY=auto MERGE_POLICY="" COMPLEXITY=complex TICKET_DIR="" REPOS_ROOT="" merge_blocked_reason --log-file "$_MBR_LOG" T-605)
+  [ "$got" = "pipeline autonomy=manual requires human merge" ] || {
+    echo "  manual + forged auto: got '$got'" >&2
+    return 1
+  }
+  # The same log blocks a simple ticket too: the recorded mode is manual.
+  got=$(AUTONOMY=auto MERGE_POLICY="" COMPLEXITY=simple merge_blocked_reason --log-file "$_MBR_LOG" T-605)
+  rm -f "$_MBR_LOG"
+  [ "$got" = "pipeline autonomy=manual requires human merge" ] || {
+    echo "  simple, manual log: got '$got'" >&2
+    return 1
+  }
+}
+_run "merge_blocked_reason: a looser mode line in the log does not loosen the merge rule" test_merge_blocked_reason_forged_auto_line_does_not_loosen
+
+test_merge_blocked_reason_simple_log_without_mode_unchanged() {
+  # A log that records no mode leaves a simple ticket exactly as before.
+  local a b
+  _mbr_log "" Smooth
+  a=$(AUTONOMY=auto MERGE_POLICY="" COMPLEXITY=simple merge_blocked_reason --log-file "$_MBR_LOG" T-603)
+  b=$(AUTONOMY="" MERGE_POLICY="" COMPLEXITY=simple merge_blocked_reason --log-file "$_MBR_LOG" T-603)
+  rm -f "$_MBR_LOG"
+  [ -z "$a" ] && [ -z "$b" ]
+}
+_run "merge_blocked_reason: a simple ticket is unchanged by a log with no mode line" test_merge_blocked_reason_simple_log_without_mode_unchanged
+
+test_merge_blocked_reason_merge_policy_beats_auto_smooth() {
+  local got
+  _mbr_log auto Smooth
+  got=$(AUTONOMY=auto MERGE_POLICY=manual COMPLEXITY=complex merge_blocked_reason --log-file "$_MBR_LOG" T-605)
+  rm -f "$_MBR_LOG"
+  [ "$got" = "epic Branch Directive Merge Policy: manual requires human merge" ]
+}
+_run "merge_blocked_reason: an epic Merge Policy still blocks complex + auto + Smooth" test_merge_blocked_reason_merge_policy_beats_auto_smooth
 
 test_merge_blocked_reason_unknown_complexity() {
   local got tmp
   tmp=$(mktemp -d)
   got=$(cd "$tmp" && AUTONOMY=auto MERGE_POLICY="" COMPLEXITY="" TICKET_DIR="" REPOS_ROOT="$tmp" merge_blocked_reason T-606)
-  rm -rf "$tmp"
   [ "$got" = "ticket complexity unknown requires human merge" ] || {
     echo "  got '$got'" >&2
+    rm -rf "$tmp"
+    return 1
+  }
+  # auto + Smooth does not help a ticket whose complexity cannot be read.
+  _mbr_log auto Smooth
+  got=$(cd "$tmp" && AUTONOMY=auto MERGE_POLICY="" COMPLEXITY="" TICKET_DIR="" REPOS_ROOT="$tmp" merge_blocked_reason --log-file "$_MBR_LOG" T-606)
+  rm -rf "$tmp" "$_MBR_LOG"
+  [ "$got" = "ticket complexity unknown requires human merge" ] || {
+    echo "  auto + Smooth: got '$got'" >&2
     return 1
   }
 }
@@ -863,9 +1035,23 @@ _run "merge_blocked_reason: complexity read from the ticket's notes.md (#903)" t
 
 test_merge_blocked_reason_skip_complexity() {
   local got
-  got=$(AUTONOMY=auto MERGE_POLICY="" COMPLEXITY=complex merge_blocked_reason --skip-complexity T-608)
+  got=$(AUTONOMY=auto MERGE_POLICY="" COMPLEXITY=complex TAP_LOG="" merge_blocked_reason --skip-complexity T-608)
   [ -z "$got" ] || {
     echo "  got '$got'" >&2
+    return 1
+  }
+  # Flags in either order; the mode rule still reads the log.
+  _mbr_log semi-auto Rough
+  got=$(AUTONOMY=semi-auto MERGE_POLICY="" COMPLEXITY=complex merge_blocked_reason --skip-complexity --log-file "$_MBR_LOG" T-608)
+  [ -z "$got" ] || {
+    echo "  semi-auto: got '$got'" >&2
+    return 1
+  }
+  _mbr_log manual Smooth
+  got=$(AUTONOMY=auto MERGE_POLICY="" COMPLEXITY=complex merge_blocked_reason --log-file "$_MBR_LOG" --skip-complexity T-608)
+  rm -f "$_MBR_LOG"
+  [ "$got" = "pipeline autonomy=manual requires human merge" ] || {
+    echo "  manual log: got '$got'" >&2
     return 1
   }
 }

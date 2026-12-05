@@ -136,20 +136,126 @@ test_per_ticket_self_merge_goes_done() {
   [ "$ok" = 1 ]
 }
 
-# GitHub #903: Step 6b never merges a complex ticket, so Step 6a must treat
+# _mlog <mode> <outcome> — the ticket's log records this mode and outcome
+# label (either may be empty: no such line).
+_mlog() {
+  [ -z "$1" ] || echo "2026-10-01T00:00:00Z|META|autonomy|info|$1" >>"$_ws/log"
+  [ -z "$2" ] || echo "2026-10-01T00:00:01Z|META|outcome-label|info|$2" >>"$_ws/log"
+}
+_PRT_PENDING='|META|uat-decision|info|trigger=pr-review-pass-uat; merge pending: complex ticket (no merge policy) requires human merge'
+
+# GitHub #903: Step 6b does not merge a complex ticket, so Step 6a must treat
 # its PR as left for a human (#412) — a per-ticket ticket parks in UAT, an
 # epic child stays in Review; neither closes to Done with its PR open.
+# Re-scoped to semi-auto (auto-mode-no-complexity-hold), assertion unchanged.
 test_complex_ticket_is_merge_pending() {
   _setup
-  _prt UAT_POLICY=per-ticket AUTONOMY=auto COMPLEXITY=complex -- --verdict pass
+  _mlog semi-auto Smooth
+  _prt UAT_POLICY=per-ticket AUTONOMY=semi-auto COMPLEXITY=complex -- --verdict pass
   local ok=1
-  [ "$_rc" = 0 ] && _flow_once pr-review-pass-uat &&
-    grep -q '|META|uat-decision|info|trigger=pr-review-pass-uat; merge pending: complex ticket (no merge policy) requires human merge' "$_ws/log" || ok=0
+  [ "$_rc" = 0 ] && _flow_once pr-review-pass-uat && grep -qF "$_PRT_PENDING" "$_ws/log" || ok=0
   _teardown
   _setup
-  _prt UAT_POLICY=epic AUTONOMY=auto COMPLEXITY=complex -- --verdict pass
+  _mlog semi-auto Smooth
+  _prt UAT_POLICY=epic AUTONOMY=semi-auto COMPLEXITY=complex -- --verdict pass
   _flow_once pr-review-pass-merge-pending || ok=0
   _teardown
+  [ "$ok" = 1 ]
+}
+
+# auto-mode-no-complexity-hold D6: in auto a complex ticket is merge pending
+# unless its outcome is Smooth — a Rough one must not reach Done with an
+# open PR.
+test_complex_auto_not_smooth_is_merge_pending() {
+  local ok=1 o
+  for o in Rough Hard ""; do
+    _setup
+    _mlog auto "$o"
+    _prt UAT_POLICY=per-ticket AUTONOMY=auto COMPLEXITY=complex -- --verdict pass
+    [ "$_rc" = 0 ] && _flow_once pr-review-pass-uat && grep -qF "$_PRT_PENDING" "$_ws/log" || ok=0
+    _teardown
+    _setup
+    _mlog auto "$o"
+    _prt UAT_POLICY=epic AUTONOMY=auto COMPLEXITY=complex -- --verdict pass
+    _flow_once pr-review-pass-merge-pending || ok=0
+    _teardown
+  done
+  [ "$ok" = 1 ]
+}
+
+test_complex_auto_smooth_goes_done() {
+  _setup
+  _mlog auto Smooth
+  _prt UAT_POLICY=per-ticket AUTONOMY=auto COMPLEXITY=complex -- --verdict pass
+  local ok=1
+  [ "$_rc" = 0 ] && _flow_once pr-review-pass-done && ! grep -q 'uat-decision' "$_ws/log" || ok=0
+  _teardown
+  _setup
+  _mlog auto Smooth
+  _prt UAT_POLICY=epic AUTONOMY=auto COMPLEXITY=complex -- --verdict pass
+  _flow_once pr-review-pass-done || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+test_complex_auto_smooth_log_from_environment() {
+  # No --log-file value: the script's own LOG_FILE / TAP_LOG is what it passes on.
+  _setup
+  _mlog auto Smooth
+  local ok=1 rc=0
+  (cd "$_ws" && env FLOW_RUN_FLOW_SH="$_ws/flow.sh" UAT_POLICY=per-ticket AUTONOMY=auto \
+    COMPLEXITY=complex TAP_LOG="$_ws/log" bash "$PRT" --verdict pass TEST-7 >/dev/null 2>&1) || rc=$?
+  [ "$rc" = 0 ] && _flow_once pr-review-pass-done || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+test_complex_mode_not_auto_is_merge_pending() {
+  local ok=1
+  # The log records no mode (the empty log _setup makes).
+  _setup
+  _mlog "" Smooth
+  _prt UAT_POLICY=per-ticket AUTONOMY=auto COMPLEXITY=complex -- --verdict pass
+  _flow_once pr-review-pass-uat && grep -qF "$_PRT_PENDING" "$_ws/log" || ok=0
+  _teardown
+  # An empty AUTONOMY with an auto + Smooth log.
+  _setup
+  _mlog auto Smooth
+  _prt UAT_POLICY=per-ticket AUTONOMY= COMPLEXITY=complex -- --verdict pass
+  _flow_once pr-review-pass-uat && grep -qF "$_PRT_PENDING" "$_ws/log" || ok=0
+  _teardown
+  # A semi-auto ticket with a forged auto line, restarted with AUTONOMY=auto.
+  _setup
+  _mlog semi-auto Smooth
+  _mlog auto ""
+  _prt UAT_POLICY=per-ticket AUTONOMY=auto COMPLEXITY=complex -- --verdict pass
+  _flow_once pr-review-pass-uat && grep -qF "$_PRT_PENDING" "$_ws/log" || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+test_unknown_complexity_auto_smooth_is_merge_pending() {
+  _setup
+  _mlog auto Smooth
+  _prt UAT_POLICY=per-ticket AUTONOMY=auto COMPLEXITY= -- --verdict pass
+  local ok=1
+  _flow_once pr-review-pass-uat &&
+    grep -q 'merge pending: ticket complexity unknown requires human merge' "$_ws/log" || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+test_simple_ticket_unchanged_by_recorded_mode() {
+  local ok=1 m o
+  for m in auto semi-auto; do
+    for o in Smooth Rough; do
+      _setup
+      _mlog "$m" "$o"
+      _prt UAT_POLICY=per-ticket AUTONOMY="$m" COMPLEXITY=simple -- --verdict pass
+      [ "$_rc" = 0 ] && _flow_once pr-review-pass-done && ! grep -q 'uat-decision' "$_ws/log" || ok=0
+      _teardown
+    done
+  done
   [ "$ok" = 1 ]
 }
 

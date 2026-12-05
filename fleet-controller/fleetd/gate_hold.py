@@ -375,6 +375,19 @@ def _reconcile_gate_hold(table, tid, cycle, position, hold_id,
     else:
         probe = entry_gate or run_entry_gate
         gate_name = 'entry gate'
+
+    # The ticket's own run already passed this gate after the row was made
+    # (a person resumed it by hand): the hold is over and the gate's own
+    # line is the record. Not probed, because in `auto` mode a passing
+    # entry probe writes a policy approval through `flow.sh human-approve`,
+    # and on a ticket that has moved on that write would move its stage
+    # back to Ready (auto-mode-no-complexity-hold).
+    if _gate_passed_since_hold(log_file, held_at, reapprove):
+        return GateHoldDecision(
+            RELEASE, tid, cycle, None, '', position,
+            f'the {gate_name} already passed in the pipeline log after '
+            f'this hold was created; not probed', hold_id, hold_generation)
+
     exit_code, lines = probe(tid, hb_log_file=hb_log_file, lib_dir=lib_dir,
                              log_file=log_file)
 
@@ -443,6 +456,32 @@ def _reconcile_gate_hold(table, tid, cycle, position, hold_id,
 
 def _iso_now():
     return datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+
+
+def _gate_passed_since_hold(log_file, held_at, reapprove=False):
+    """Whether the real pipeline log shows the held gate passing after the
+    hold row was created: the last `GATE|gate|done|` or `GATE|gate|fail|held:`
+    line (`GATE|reapprove|...` for a reapprove hold) is a `done` line stamped
+    at or after `held_at`. False with no `held_at`, no log, or a later hold
+    line: the probe then decides, as before.
+    """
+    if not log_file or not held_at:
+        return False
+    step = 'reapprove' if reapprove else 'gate'
+    last = None
+    try:
+        with open(log_file, 'r') as fh:
+            for ln in fh:
+                parts = ln.rstrip('\n').split('|')
+                if len(parts) < 5 or parts[1] != 'GATE' or parts[2] != step:
+                    continue
+                if parts[3] == 'done':
+                    last = (True, parts[0])
+                elif parts[3] == 'fail' and parts[4].startswith('held:'):
+                    last = (False, parts[0])
+    except OSError:
+        return False
+    return bool(last and last[0] and last[1] >= held_at)
 
 
 def _is_gate_fetch_failure_hold(lines):
@@ -780,6 +819,11 @@ GATE_HOLD_REASON_TEXT = {
     'reapprove-plan-changed':
         "The plan changed after a person approved it, so a person must "
         'approve the current plan.',
+    # auto-mode-no-complexity-hold D8: in `auto` mode this is the one entry
+    # hold a ticket's own content causes, and only a person releases it.
+    'open-human-questions':
+        'The plan has a question that only a person can answer, so the '
+        "ticket waits for a person's approval.",
 }
 _GATE_HOLD_REASON_FALLBACK = "The ticket is waiting for a person's approval."
 
@@ -812,7 +856,9 @@ def hold_question(tid, reason, log_file, lib_dir=None,
     `lib/hold-question.sh text` (one-approval-action D9/D10): for a
     `complex-ticket` hold the complexity axes that fired, and for an entry
     hold with an unacknowledged Regression Risk the sentence that approving
-    also acknowledges it.
+    also acknowledges it. The script leaves that sentence out when the log's
+    effective mode is `auto` (auto-mode-no-complexity-hold D5): there a risk
+    is recorded and never gated, so nothing is asked for.
 
     The script is read-only and prints one line of fixed words. Returns ''
     when it is missing, exits non-zero, times out, or prints nothing or

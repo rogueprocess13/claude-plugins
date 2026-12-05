@@ -30,6 +30,12 @@ from fleetd.phase_dispatch import DispatchTable  # noqa: E402
 
 from fleetd.tests import _hermetic  # noqa: E402
 
+# This checkout's ticket-auto-pipeline/lib: where `autonomy.sh` and the
+# merge-rule table shared with the bash tests live.
+TICKET_AUTO_LIB = (Path(__file__).resolve().parents[3]
+                   / 'ticket-auto-pipeline' / 'lib')
+MERGE_RULE_TABLE = TICKET_AUTO_LIB / 'tests' / 'fixtures' / 'merge-rule' / 'table.tsv'
+
 
 def setUpModule():
     # GitHub #648: never run the installed ~/.claude/skills copy of flow.sh
@@ -252,10 +258,109 @@ class TestAutoMerge(unittest.TestCase):
                                               self._ctx(merge_policy=''))
         self.assertEqual(result.status, orchestration.OK)
 
+    def _mode_log(self, *modes, outcome='Smooth', tail=()):
+        """Rewrite the log with these recorded modes, in order."""
+        lines = [f'2026-09-03T08:59:00Z|META|autonomy|info|{m}' for m in modes]
+        lines.append(self.BRANCH)
+        if outcome is not None:
+            lines.append(
+                f'2026-09-03T10:00:00Z|META|outcome-label|info|{outcome}')
+        lines.append(self.PR)
+        lines.extend(tail)
+        self.log.write_text('\n'.join(lines) + '\n')
+
+    def _merge(self, **over):
+        return orchestration.run_auto_merge(
+            {'kind': 'auto_merge'}, self._ctx(**over),
+            lib_dir=TICKET_AUTO_LIB)
+
     def test_a_complex_ticket_never_merges(self):
-        result = orchestration.run_auto_merge({'kind': 'auto_merge'},
-                                              self._ctx(complexity='complex'))
+        # Re-scoped to semi-auto (auto-mode-no-complexity-hold, D6): outside
+        # mode `auto` a complex ticket is a person's to merge, Smooth or not.
+        self._mode_log('semi-auto')
+        result = self._merge(autonomy='semi-auto', complexity='complex')
         self.assertEqual(result.status, orchestration.SKIPPED)
+        self.assertEqual(result.detail, 'complexity=complex')
+        self.assertFalse(self._merge_called())
+
+    def test_a_complex_ticket_with_no_recorded_mode_never_merges(self):
+        # The log this class sets up records no mode: effective mode manual.
+        result = self._merge(complexity='complex')
+        self.assertEqual(result.status, orchestration.SKIPPED)
+        self.assertFalse(self._merge_called())
+
+    def test_a_smooth_complex_ticket_merges_in_auto(self):
+        self._mode_log('auto')
+        result = self._merge(complexity='complex')
+        self.assertEqual(result.status, orchestration.OK)
+        self.assertIn(['pr', 'merge', '412', '--squash', '--auto'], self.calls)
+
+    def test_a_rough_complex_ticket_never_merges_in_auto(self):
+        for outcome in ('Rough', 'Hard', None, 'smooth'):
+            with self.subTest(outcome=outcome):
+                self.calls = []
+                self._mode_log('auto', outcome=outcome)
+                result = self._merge(complexity='complex')
+                self.assertEqual(result.status, orchestration.SKIPPED)
+                self.assertFalse(self._merge_called())
+
+    def test_a_forged_auto_line_does_not_loosen(self):
+        # A semi-auto ticket whose log later gains an `auto` line, restarted
+        # with autonomy=auto: the strictest line is the mode.
+        self._mode_log('semi-auto', tail=(
+            '2026-09-03T10:06:00Z|META|autonomy|info|auto',))
+        result = self._merge(complexity='complex')
+        self.assertEqual(result.status, orchestration.SKIPPED)
+        self.assertFalse(self._merge_called())
+
+    def test_a_recorded_manual_mode_beats_the_requested_one(self):
+        self._mode_log('manual', 'auto')
+        for complexity in ('simple', 'complex'):
+            with self.subTest(complexity=complexity):
+                result = self._merge(complexity=complexity)
+                self.assertEqual(result.status, orchestration.SKIPPED)
+                self.assertEqual(result.detail, 'autonomy=manual')
+        self.assertFalse(self._merge_called())
+
+    def test_unknown_complexity_never_merges_in_auto(self):
+        self._mode_log('auto')
+        for complexity in ('', 'openspec', 'Complex'):
+            with self.subTest(complexity=complexity):
+                result = self._merge(complexity=complexity)
+                self.assertEqual(result.status, orchestration.SKIPPED)
+        self.assertFalse(self._merge_called())
+
+    def test_a_failed_autonomy_call_reads_as_manual(self):
+        # No autonomy.sh in the lib dir: the complex rule stands, and a
+        # recorded mode that cannot be read stops a simple ticket too.
+        self._mode_log('auto')
+        with tempfile.TemporaryDirectory() as empty:
+            self.assertEqual(
+                orchestration.effective_autonomy(self.log, empty), 'manual')
+            for complexity in ('simple', 'complex'):
+                with self.subTest(complexity=complexity):
+                    result = orchestration.run_auto_merge(
+                        {'kind': 'auto_merge'},
+                        self._ctx(complexity=complexity), lib_dir=empty)
+                    self.assertEqual(result.status, orchestration.SKIPPED)
+        self.assertFalse(self._merge_called())
+
+    def test_effective_autonomy_reads_the_strictest_line(self):
+        self._mode_log('auto', 'semi-auto', 'auto')
+        self.assertEqual(
+            orchestration.effective_autonomy(self.log, TICKET_AUTO_LIB),
+            'semi-auto')
+        self.assertEqual(
+            orchestration.effective_autonomy('/nope/x.log', TICKET_AUTO_LIB),
+            'manual')
+
+    def test_a_simple_ticket_merges_in_both_recorded_modes(self):
+        for mode in ('auto', 'semi-auto'):
+            with self.subTest(mode=mode):
+                self.calls = []
+                self._mode_log(mode)
+                result = self._merge(autonomy=mode)
+                self.assertEqual(result.status, orchestration.OK)
 
     def test_the_outcome_comes_from_the_label_line_not_the_terminal(self):
         # The IMPLEMENT terminal does not carry Smooth/Rough/Hard, so a
@@ -380,6 +485,73 @@ class TestAutoMerge(unittest.TestCase):
                                               self._ctx())
         self.assertEqual(result.status, orchestration.FAILED)
         self.assertFalse(result.blocking)
+
+
+class TestMergeRuleParity(unittest.TestCase):
+    """One table, three copies of the merge rule (task 3.5).
+
+    `ticket-auto-pipeline/lib/tests/fixtures/merge-rule/table.tsv` is asked
+    of `pr-merge-gate.sh` and `auto-merge.sh` by `test-pr-merge-gate.sh`
+    (`test_merge_rule_table_both_bash_paths`) and of `run_auto_merge` here.
+    A row that one copy answers differently fails one of the two tests.
+    """
+
+    def _rows(self):
+        rows = []
+        for line in MERGE_RULE_TABLE.read_text().splitlines():
+            if not line or line.startswith('#'):
+                continue
+            score, req, logmode, outcome, want = line.split('\t')
+            rows.append(tuple('' if v == '-' else v
+                              for v in (score, req, logmode, outcome))
+                        + (want,))
+        return rows
+
+    def test_run_auto_merge_answers_every_row_as_the_table_says(self):
+        rows = self._rows()
+        self.assertGreaterEqual(len(rows), 20)
+        real_gh = orchestration._gh
+        calls = []
+
+        def fake_gh(args, timeout):
+            calls.append(args)
+            return 'feat' if 'headRefName' in args else ''
+
+        orchestration._gh = fake_gh
+        try:
+            for score, req, logmode, outcome, want in rows:
+                with self.subTest(score=score, requested=req, log=logmode,
+                                  outcome=outcome), \
+                        tempfile.TemporaryDirectory() as tmp:
+                    del calls[:]
+                    lines = []
+                    if logmode:
+                        lines.append('2026-10-01T00:00:00Z|META|autonomy|'
+                                     f'info|{logmode}')
+                    if outcome:
+                        lines.append('2026-10-01T00:00:00Z|META|'
+                                     f'outcome-label|info|{outcome}')
+                    lines.append(
+                        '2026-10-01T00:00:00Z|META|branch-context|info|'
+                        'base=main;integration=;source=default;ticket=feat;'
+                        'uat-policy=per-ticket;merge-policy=')
+                    lines.append(
+                        '2026-10-01T00:00:01Z|PR-REVIEW|checkout-pr|done|12')
+                    log = Path(tmp) / 'TEST-7-pipeline.log'
+                    log.write_text('\n'.join(lines) + '\n')
+                    result = orchestration.run_auto_merge(
+                        {'kind': 'auto_merge'},
+                        {'tid': 'TEST-7', 'LOG_FILE': str(log),
+                         'autonomy': req,
+                         'complexity': '' if score == 'none' else score,
+                         'integration_branch': '', 'merge_policy': ''},
+                        lib_dir=TICKET_AUTO_LIB)
+                    merged = any(a[:2] == ['pr', 'merge'] for a in calls)
+                    self.assertEqual(merged, want == 'yes')
+                    self.assertEqual(result.status == orchestration.OK,
+                                     want == 'yes')
+        finally:
+            orchestration._gh = real_gh
 
 
 class TestLastLogMsg(unittest.TestCase):

@@ -277,9 +277,19 @@ _notes() {
     >"$_ws/root/TEST-7--fix-thing/notes.md"
 }
 
+# _mlog <mode> <outcome> — the ticket's log records this mode and outcome
+# label (either may be empty: no such line).
+_mlog() {
+  [ -z "$1" ] || echo "2026-10-01T00:00:00Z|META|autonomy|info|$1" >>"$_ws/log"
+  [ -z "$2" ] || echo "2026-10-01T00:00:01Z|META|outcome-label|info|$2" >>"$_ws/log"
+}
+_PMG_COMPLEX='merge-decision|done|skipped: complex ticket (no merge policy) requires human merge'
+
+# Re-scoped to semi-auto (auto-mode-no-complexity-hold), assertion unchanged.
 test_complex_ticket_no_policy_skips() {
   _setup
-  _COMPLEXITY=complex _pmg
+  _mlog semi-auto Smooth
+  _AUTONOMY=semi-auto _COMPLEXITY=complex _pmg
   local ok=1
   [ "$_rc" = 3 ] && ! _merge_called && ! grep -q 'pr checks' "$_ws/gh.calls" && _comment_posted &&
     grep -q '^MERGE_RESULT=skipped' <<<"$_out" &&
@@ -288,11 +298,136 @@ test_complex_ticket_no_policy_skips() {
   [ "$ok" = 1 ]
 }
 
+# auto-mode-no-complexity-hold D6: the one complex ticket Step 6b merges.
+test_complex_auto_smooth_merges() {
+  _setup
+  _mlog auto Smooth
+  _COMPLEXITY=complex _pmg
+  local ok=1
+  [ "$_rc" = 0 ] && _merge_called && grep -q 'pr checks' "$_ws/gh.calls" &&
+    grep -q '^MERGE_RESULT=merged' <<<"$_out" && grep -q '|PR-REVIEW|merge-decision|done|merged$' "$_ws/log" || ok=0
+  _teardown
+  # The score read from notes.md, not the environment.
+  _setup
+  _notes complex
+  _mlog auto Smooth
+  _COMPLEXITY="" _REPOS_ROOT="$_ws/root" _pmg
+  [ "$_rc" = 0 ] && _merge_called || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+test_complex_auto_smooth_log_from_environment() {
+  # No --log-file: LOG_FILE is the log the gate writes and the one it passes on.
+  _setup
+  _mlog auto Smooth
+  local ok=1 rc=0
+  (cd "$_ws" && PATH="$_ws/bin:$PATH" AUTONOMY=auto MERGE_POLICY="" COMPLEXITY=complex \
+    REPOS_ROOT="" TICKET_DIR="" LOG_FILE="$_ws/log" bash "$PMG" --repo acme/app --pr 12 \
+    --base main --head feat --worktree "$_ws/wt" TEST-7 >/dev/null 2>&1) || rc=$?
+  [ "$rc" = 0 ] && _merge_called || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+test_complex_auto_smooth_still_needs_green_checks() {
+  _setup
+  _mlog auto Smooth
+  _stub_gh 0 '[{"name":"build","state":"FAILURE","bucket":"fail"}]' 0
+  _COMPLEXITY=complex _pmg
+  local ok=1
+  [ "$_rc" = 3 ] && ! _merge_called && grep -q 'merge-decision|done|blocked: failing checks' "$_ws/log" || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+test_complex_auto_not_smooth_skips() {
+  local ok=1 o
+  for o in Rough Hard ""; do
+    _setup
+    _mlog auto "$o"
+    _COMPLEXITY=complex _pmg
+    [ "$_rc" = 3 ] && ! _merge_called && ! grep -q 'pr checks' "$_ws/gh.calls" && _comment_posted &&
+      grep -qF "$_PMG_COMPLEX" "$_ws/log" || ok=0
+    _teardown
+  done
+  [ "$ok" = 1 ]
+}
+
+test_complex_mode_not_auto_skips() {
+  local ok=1
+  # The log records no mode.
+  _setup
+  _mlog "" Smooth
+  _COMPLEXITY=complex _pmg
+  [ "$_rc" = 3 ] && ! _merge_called && grep -qF "$_PMG_COMPLEX" "$_ws/log" || ok=0
+  _teardown
+  # An empty AUTONOMY with an auto + Smooth log.
+  _setup
+  _mlog auto Smooth
+  _AUTONOMY="" _COMPLEXITY=complex _pmg
+  [ "$_rc" = 3 ] && ! _merge_called && grep -qF "$_PMG_COMPLEX" "$_ws/log" || ok=0
+  _teardown
+  # semi-auto in the variable, auto + Smooth in the log.
+  _setup
+  _mlog auto Smooth
+  _AUTONOMY=semi-auto _COMPLEXITY=complex _pmg
+  [ "$_rc" = 3 ] && ! _merge_called && grep -qF "$_PMG_COMPLEX" "$_ws/log" || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+test_complex_forged_auto_line_skips() {
+  local ok=1
+  # A semi-auto ticket, an `auto` line appended, restarted with AUTONOMY=auto.
+  _setup
+  _mlog semi-auto Smooth
+  _mlog auto ""
+  _COMPLEXITY=complex _pmg
+  [ "$_rc" = 3 ] && ! _merge_called && grep -qF "$_PMG_COMPLEX" "$_ws/log" || ok=0
+  _teardown
+  # A manual ticket: the mode rule answers, for a simple ticket as well.
+  _setup
+  _mlog manual Smooth
+  _mlog auto ""
+  _COMPLEXITY=simple _pmg
+  [ "$_rc" = 3 ] && ! _merge_called &&
+    grep -q 'merge-decision|done|skipped: pipeline autonomy=manual requires human merge' "$_ws/log" || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+test_unknown_complexity_auto_smooth_skips() {
+  _setup
+  _mlog auto Smooth
+  _COMPLEXITY="" _pmg
+  local ok=1
+  [ "$_rc" = 3 ] && ! _merge_called &&
+    grep -q 'skipped: ticket complexity unknown requires human merge' "$_ws/log" || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+test_simple_ticket_unchanged_by_recorded_mode() {
+  local ok=1 m o
+  for m in auto semi-auto; do
+    for o in Smooth Rough ""; do
+      _setup
+      _mlog "$m" "$o"
+      _AUTONOMY="$m" _pmg
+      [ "$_rc" = 0 ] && _merge_called || ok=0
+      _teardown
+    done
+  done
+  [ "$ok" = 1 ]
+}
+
 test_complex_from_notes_skips() {
   # The review agent's env file carries no COMPLEXITY: notes.md decides.
   _setup
   _notes complex
-  _COMPLEXITY="" _REPOS_ROOT="$_ws/root" _pmg
+  _mlog semi-auto Smooth
+  _AUTONOMY=semi-auto _COMPLEXITY="" _REPOS_ROOT="$_ws/root" _pmg
   local ok=1
   [ "$_rc" = 3 ] && ! _merge_called &&
     grep -q 'skipped: complex ticket (no merge policy)' "$_ws/log" || ok=0
@@ -303,7 +438,8 @@ test_complex_from_notes_skips() {
 test_complex_notes_beat_simple_env() {
   _setup
   _notes complex
-  _COMPLEXITY=simple _REPOS_ROOT="$_ws/root" _pmg
+  _mlog semi-auto Smooth
+  _AUTONOMY=semi-auto _COMPLEXITY=simple _REPOS_ROOT="$_ws/root" _pmg
   local ok=1
   [ "$_rc" = 3 ] && ! _merge_called || ok=0
   _teardown
@@ -330,44 +466,87 @@ test_simple_from_notes_merges() {
   [ "$ok" = 1 ]
 }
 
-# Both merge paths, same inputs (auto, no Merge Policy, a ticket workspace
-# whose notes.md carries the score): the router's auto-merge.sh and the
-# review's pr-merge-gate.sh must give the same answer for simple and complex.
+# Both merge paths, same inputs (no Merge Policy, a ticket workspace whose
+# notes.md carries the score, one log that records the mode and the outcome):
+# the router's auto-merge.sh and the review's pr-merge-gate.sh must give the
+# same answer. _both_paths <score> <mode> <outcome> [extra log line]
+# <score> `none` writes no notes.md (unknown complexity).
 _both_paths() {
-  local score="$1" am_rc=0 log="$_ws/am.log"
-  _notes "$score"
-  cat >"$log" <<'LOG'
+  local score="$1" mode="$2" outcome="$3" extra="${4:-}" am_rc=0 log="$_ws/am.log"
+  [ "$score" = none ] || _notes "$score"
+  : >"$log"
+  [ -z "$mode" ] || echo "2026-10-01T00:00:00Z|META|autonomy|info|$mode" >>"$log"
+  [ -z "$outcome" ] || echo "2026-10-01T00:00:00Z|META|outcome-label|info|$outcome" >>"$log"
+  [ -z "$extra" ] || echo "$extra" >>"$log"
+  cat >>"$log" <<'LOG'
 2026-10-01T00:00:00Z|META|branch-context|info|base=main;integration=;source=default;ticket=feat;uat-policy=per-ticket;merge-policy=
-2026-10-01T00:00:00Z|META|outcome-label|info|Smooth
 2026-10-01T00:00:01Z|PR-REVIEW|pr-review|waiting|Agent launched — Review the PR
 2026-10-01T00:00:01Z|PR-REVIEW|checkout-pr|done|12
 2026-10-01T00:00:02Z|META|phase-route-anchor|info|PR-REVIEW attempt=1
 2026-10-01T00:00:02Z|META|phase-result|info|{"phase":"PR-REVIEW","claimed_verdict":"PASS","parse_status":"ok"}
 2026-10-01T00:00:02Z|PR-REVIEW|pr-review|done|OK — Verdict: all requirements addressed
 LOG
+  cp "$log" "$_ws/log"
   : >"$_ws/env.sh"
+  local am_score="$score"
+  [ "$score" != none ] || am_score=""
   (cd "$_ws" && PATH="$_ws/bin:$PATH" AUTONOMY="" MERGE_POLICY="" INTEGRATION_BRANCH="" \
-    REPOS_ROOT="$_ws/root" bash "$LIB_DIR/auto-merge.sh" --env-file "$_ws/env.sh" --autonomy auto \
-    --complexity "$score" --dry-run TEST-7 "$log" >/dev/null 2>&1) || am_rc=$?
-  _COMPLEXITY="" _REPOS_ROOT="$_ws/root" _pmg
+    REPOS_ROOT="$_ws/root" bash "$LIB_DIR/auto-merge.sh" --env-file "$_ws/env.sh" --autonomy "${_BP_AUTONOMY-auto}" \
+    --complexity "$am_score" --dry-run TEST-7 "$log" >/dev/null 2>&1) || am_rc=$?
+  _AUTONOMY="${_BP_AUTONOMY-auto}" _COMPLEXITY="" _REPOS_ROOT="$_ws/root" _pmg
   echo "$am_rc $_rc"
 }
 
 test_both_merge_paths_agree() {
   local ok=1 got
   _setup
-  got=$(_both_paths complex)
+  got=$(_BP_AUTONOMY=semi-auto _both_paths complex semi-auto Smooth)
   [ "$got" = "3 3" ] || ok=0
   _teardown
   _setup
-  got=$(_both_paths simple)
+  got=$(_both_paths simple auto Smooth)
   [ "$got" = "0 0" ] || ok=0
   _teardown
   [ "$ok" = 1 ]
 }
 
+# The table (task 3.5, bash half; fleetd's half is TestMergeRuleParity in
+# fleetd/tests/test_orchestration.py, which reads the same rows). One row:
+# score, requested mode (AUTONOMY), mode the log records, outcome, expected
+# merge (yes|no). A simple ticket is given a Smooth outcome only, because the
+# outcome rule for a simple ticket is auto-merge.sh's alone (Step 6b has
+# none), as before this change.
+_MERGE_RULE_TABLE="$SCRIPT_DIR/fixtures/merge-rule/table.tsv"
+
+test_merge_rule_table_both_bash_paths() {
+  local ok=1 n=0 score req logmode outcome want got exp
+  [ -f "$_MERGE_RULE_TABLE" ] || return 1
+  while IFS=$'\t' read -r score req logmode outcome want; do
+    case "$score" in "" | "#"*) continue ;; esac
+    [ "$req" != - ] || req=""
+    [ "$logmode" != - ] || logmode=""
+    [ "$outcome" != - ] || outcome=""
+    _setup
+    got=$(_BP_AUTONOMY="$req" _both_paths "$score" "$logmode" "$outcome")
+    _teardown
+    exp="3 3"
+    [ "$want" != yes ] || exp="0 0"
+    if [ "$got" != "$exp" ]; then
+      echo "  $score req=$req log=$logmode outcome=$outcome: want $want, got '$got'" >&2
+      ok=0
+    fi
+    n=$((n + 1))
+  done <"$_MERGE_RULE_TABLE"
+  [ "$n" -ge 20 ] || ok=0
+  [ "$ok" = 1 ]
+}
+
 test_script_uses_shared_rule_and_scanner() {
-  grep -q 'merge_blocked_reason "\$_pmg_tid"' "$PMG" && grep -q 'conflict-marker-scan.sh' "$PMG"
+  # The call names the function and the ticket; the only other argument it
+  # may carry is the log (--log-file), never a complexity or mode override.
+  grep -q 'merge_blocked_reason "\${_pmg_mbr_args\[@\]}" "\$_pmg_tid"' "$PMG" &&
+    grep -q '_pmg_mbr_args=(--log-file "\$_pmg_log_file")' "$PMG" &&
+    ! grep -q 'skip-complexity' "$PMG" && grep -q 'conflict-marker-scan.sh' "$PMG"
 }
 
 test_usage_errors_log_nothing() {

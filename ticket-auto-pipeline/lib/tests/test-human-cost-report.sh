@@ -406,6 +406,67 @@ EOF
     [ "$(jq -r '[.score.rows[] | select(.class == "complex") | select(.verdict != "confounded")] | length' <<<"$mine")" = "0" ]
 }
 
+# ── Approvals by class (auto-mode-no-complexity-hold D9) ─────────────────────
+
+CONFOUNDED_REASON="A complex classification changes the treatment applied (delegated investigation, openspec plan, and a person's approval where one is recorded), so a complex ticket outcome cannot be scored as an untreated observation. Excluded from every rate."
+
+test_confounded_reason_is_conditional_on_a_recorded_approval() {
+  [ "$(_q '.score.confounded_reason')" = "$CONFOUNDED_REASON" ] &&
+    [ "$(_q '.score.confounded_reason' | grep -c 'human gate')" = "0" ] &&
+    [ "$(_q '.score.confounded_reason' | grep -c 'changes the treatment')" = "1" ]
+}
+
+test_approvals_by_class_fixture() {
+  [ "$(_q '.score.approvals_by_class | tojson')" = '{"simple":{"tickets":4,"human":1,"policy":1,"unknown":2},"complex":{"tickets":7,"human":6,"policy":0,"unknown":1},"unclassified":{"tickets":1,"human":0,"policy":0,"unknown":0}}' ] &&
+    _md_has '^- Approvals recorded, by class: simple 1 by policy, 1 by a person, 2 unknown, 4 ticket(s); complex 0 by policy, 6 by a person, 1 unknown, 7 ticket(s); unclassified 0 by policy, 0 by a person, 0 unknown, 1 ticket(s)$'
+}
+
+# A complex ticket in auto mode: approved by policy, no hold. It is counted
+# under policy, stays confounded and adds no human action.
+test_approvals_by_class_counts_policy_for_complex() {
+  local d out t cls
+  d=$(_mktemp_test_dir)
+  mkdir -p "$d/state"
+  for t in TKT-1 TKT-2 TKT-3; do
+    cls=complex
+    [ "$t" != "TKT-3" ] || cls=simple
+    {
+      echo "2026-11-01T07:00:00Z|META|schema|info|1"
+      echo "2026-11-01T07:00:00Z|META|autonomy|info|auto"
+      echo "2026-11-01T07:00:30Z|META|complexity|info|$cls"
+      echo "2026-11-01T09:00:00Z|META|outcome-label|info|Smooth"
+    } >"$d/state/$t-pipeline.log"
+  done
+  cat >"$d/state/TKT-1-outbox.jsonl" <<'OUTBOX'
+{"seq":1,"tid":"TKT-1","ts":"2026-11-01T08:00:00Z","event":"human-approved","data":{"provenance":"policy"}}
+{"seq":2,"tid":"TKT-1","ts":"2026-11-01T08:00:01Z","event":"gate-released","data":{"provenance":"policy"}}
+OUTBOX
+  cat >"$d/state/TKT-2-outbox.jsonl" <<'OUTBOX'
+{"seq":1,"tid":"TKT-2","ts":"2026-11-01T08:00:00Z","event":"gate-held","data":{"reason":"open-human-questions"}}
+{"seq":2,"tid":"TKT-2","ts":"2026-11-01T08:30:00Z","event":"human-approved","data":{"provenance":"human"}}
+{"seq":3,"tid":"TKT-2","ts":"2026-11-01T08:31:00Z","event":"gate-released","data":{"provenance":"human"}}
+{"seq":4,"tid":"TKT-2","ts":"2026-11-01T08:40:00Z","event":"human-approved","data":{"provenance":"policy"}}
+OUTBOX
+  cat >"$d/state/TKT-3-outbox.jsonl" <<'OUTBOX'
+{"seq":1,"tid":"TKT-3","ts":"2026-11-01T08:00:00Z","event":"human-approved","data":{"provenance":"policy"}}
+OUTBOX
+  out=$(_bare "$d" --json --log-dir "$d/state" --now "$NOW")
+  [ "$(jq -c '.score.approvals_by_class' <<<"$out")" = '{"simple":{"tickets":1,"human":0,"policy":1,"unknown":0},"complex":{"tickets":2,"human":1,"policy":2,"unknown":0},"unclassified":{"tickets":0,"human":0,"policy":0,"unknown":0}}' ] &&
+    [ "$(jq -r '[.score.rows[] | select(.class == "complex") | .verdict] | unique | join(",")' <<<"$out")" = "confounded" ] &&
+    [ "$(jq -r '.tickets[] | select(.tid == "TKT-1") | "\(.approvals.policy) \(.local_actions)"' <<<"$out")" = "1 0" ] &&
+    [ "$(jq -r '[.holds[] | select(.tid == "TKT-1")] | length' <<<"$out")" = "0" ] &&
+    [ "$(jq -r '.score.confounded_reason' <<<"$out")" = "$CONFOUNDED_REASON" ]
+}
+
+test_approvals_by_class_empty_report() {
+  local d out
+  d=$(_mktemp_test_dir)
+  mkdir -p "$d/state"
+  out=$(_bare "$d" --json --log-dir "$d/state" --now "$NOW")
+  [ "$(jq -c '.score.approvals_by_class.complex' <<<"$out")" = '{"tickets":0,"human":0,"policy":0,"unknown":0}' ] &&
+    _bare "$d" --log-dir "$d/state" --now "$NOW" | grep -q '^- Approvals recorded, by class: simple 0 by policy, 0 by a person, 0 unknown, 0 ticket(s); '
+}
+
 # ── Human actions and merges ─────────────────────────────────────────────────
 
 test_ticket_summary_actions() {

@@ -177,6 +177,12 @@ def run_flow_trigger(item, ctx, lib_dir=None, timeout=180):
 AUTO_MERGE_MODES = ('auto', 'semi-auto')
 SMOOTH = 'Smooth'
 
+# Strictness order of the autonomy modes (lib/autonomy.sh `autonomy_rank`):
+# anything that is not one of the first two words ranks as `manual`.
+_AUTONOMY_RANK = {'auto': 0, 'semi-auto': 1}
+_AUTONOMY_LINE_RE = re.compile(r'^[^|]*\|META\|autonomy\|info\|', re.M)
+_OUTCOME_LINE_RE = re.compile(r'^[^|]*\|META\|outcome-label\|info\|')
+
 
 def _last_log_msg(log_file, needle):
     """Field 5+ of the last line containing `needle`, or ''.
@@ -195,12 +201,108 @@ def _last_log_msg(log_file, needle):
     return ''
 
 
+def _autonomy_rank(mode):
+    return _AUTONOMY_RANK.get(mode, 2)
+
+
+def _log_text(log_file):
+    """The pipeline log's text, or None when it cannot be read."""
+    try:
+        path = Path(log_file)
+        if not log_file or not path.is_file():
+            return None
+        # newline='' keeps a CR: bash reads `Smooth\r` as not Smooth.
+        with open(path, newline='') as fh:
+            return fh.read()
+    except (OSError, TypeError, ValueError):
+        return None
+
+
+def effective_autonomy(log_file, lib_dir=None, timeout=15):
+    """The log's effective autonomy mode: `autonomy.sh effective <log>`.
+
+    The strictest `META|autonomy|info|<mode>` line wins there, so a line
+    appended later can tighten a ticket and never loosen it. The script is
+    the one reader (auto-mode-no-complexity-hold, design D1); this only calls
+    it. Fail closed: no log, a missing script, a timeout, a non-zero exit or
+    any output that is not one of the three words reads as `manual`.
+    """
+    if _log_text(log_file) is None:
+        return 'manual'
+    lib = Path(lib_dir) if lib_dir else phase_dispatch.ticket_auto_lib_dir()
+    script = lib / 'autonomy.sh'
+    if not script.is_file():
+        return 'manual'
+    try:
+        proc = subprocess.run(['bash', str(script), 'effective',
+                               str(log_file)], capture_output=True, text=True,
+                              timeout=timeout, env={**os.environ})
+    except (subprocess.TimeoutExpired, OSError):
+        return 'manual'
+    mode = (proc.stdout or '').strip()
+    if proc.returncode != 0 or mode not in ('auto', 'semi-auto', 'manual'):
+        return 'manual'
+    return mode
+
+
+def merge_autonomy_mode(autonomy, log_file, lib_dir=None):
+    """The mode the merge rules judge (`merge_autonomy_mode`, branch-resolve.sh).
+
+    `autonomy` is the preamble's `AUTONOMY` field: the mode this run asked
+    for, not the effective one. When it is set and the log records a mode,
+    the stricter of the two is returned. With no readable log or no recorded
+    mode it is returned as given.
+    """
+    text = _log_text(log_file)
+    if not autonomy or text is None or not _AUTONOMY_LINE_RE.search(text):
+        return autonomy
+    effective = effective_autonomy(log_file, lib_dir)
+    if _autonomy_rank(effective) > _autonomy_rank(autonomy):
+        return effective
+    return autonomy
+
+
+def merge_outcome_label(log_file):
+    """The latest `META|outcome-label|info|` message, exactly as written.
+
+    Not stripped: bash's `merge_outcome_label` compares the raw message with
+    `Smooth`, and the complex-ticket rule must give one answer in both.
+    """
+    text = _log_text(log_file)
+    if text is None:
+        return ''
+    for line in reversed(text.split('\n')):
+        if _OUTCOME_LINE_RE.match(line):
+            return '|'.join(line.split('|')[4:])
+    return ''
+
+
+def merge_complex_allowed(autonomy, log_file, lib_dir=None):
+    """Whether the pipeline may merge a COMPLEX ticket's pull request.
+
+    The Python copy of `merge_complex_allowed` (lib/branch-resolve.sh;
+    auto-mode-no-complexity-hold, design D6). True only when the requested
+    mode is exactly `auto`, the log is readable and its effective mode is
+    exactly `auto`, and the latest outcome label is exactly `Smooth`.
+    Everything else (semi-auto, manual, an empty or unknown mode, no log,
+    Rough, Hard, no label, a failed `autonomy.sh` call) is False: the
+    complexity rule stands. `test_orchestration.TestMergeRuleParity` asks
+    this copy and the two bash ones the same table of questions.
+    """
+    if autonomy != 'auto':
+        return False
+    if effective_autonomy(log_file, lib_dir) != 'auto':
+        return False
+    return merge_outcome_label(log_file) == SMOOTH
+
+
 def run_auto_merge(item, ctx, lib_dir=None, timeout=120):
     """Merge a passing PR, when every declared condition holds.
 
     Five conditions, all from the table: autonomy is `auto` or `semi-auto`
     (`manual` never merges), the epic declares no Merge Policy, complexity is
-    simple, the confirmed outcome label is `Smooth`, and the PR is not an epic
+    simple (or complex in mode exactly `auto` with outcome `Smooth`), the
+    confirmed outcome label is `Smooth`, and the PR is not an epic
     integration PR.
 
     Mirrors `ticket-auto-pipeline/lib/auto-merge.sh` (the router's copy of
@@ -209,6 +311,14 @@ def run_auto_merge(item, ctx, lib_dir=None, timeout=120):
     `MERGE_POLICY` (`manual`, `on-all-children-done`) means a human merges.
     Both copies used to ignore it (review finding DET-RV-4).
     `ctx['merge_policy']` is the preamble's `MERGE_POLICY` field.
+
+    The mode (auto-mode-no-complexity-hold, design D6): `ctx['autonomy']` is
+    the mode the run asked for. A log that records a stricter mode wins
+    (`merge_autonomy_mode`), so a ticket started in `manual` and restarted
+    in `auto` is not merged. A complex ticket is merged only when
+    `merge_complex_allowed` agrees; a class that is neither word never is.
+    `lib_dir` (else `phase_dispatch.ticket_auto_lib_dir()`) is where
+    `autonomy.sh` is found.
 
     Two orderings are load-bearing and both were wrong somewhere before:
 
@@ -241,6 +351,8 @@ def run_auto_merge(item, ctx, lib_dir=None, timeout=120):
     integration = (ctx.get('integration_branch') or '').strip()
     merge_policy = (ctx.get('merge_policy') or '').strip()
 
+    requested = autonomy
+    autonomy = merge_autonomy_mode(requested, log_file, lib_dir)
     if autonomy not in AUTO_MERGE_MODES:
         return StepResult('auto_merge', SKIPPED,
                           f'autonomy={autonomy or "unset"}', False, None)
@@ -250,7 +362,9 @@ def run_auto_merge(item, ctx, lib_dir=None, timeout=120):
         _append(log_file, f'|META|pr-auto-merge|skip|MERGE_AUTHORIZATION: '
                           f'{reason}')
         return StepResult('auto_merge', SKIPPED, reason, False, None)
-    if complexity != 'simple':
+    if complexity != 'simple' and not (
+            complexity == 'complex'
+            and merge_complex_allowed(requested, log_file, lib_dir)):
         return StepResult('auto_merge', SKIPPED,
                           f'complexity={complexity or "unset"}', False, None)
 

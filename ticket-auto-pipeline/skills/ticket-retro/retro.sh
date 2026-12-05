@@ -534,7 +534,9 @@ PRED_FIRST=1
 # Complexity calibration (complexity-classifier-calibration): declared x
 # actual confusion matrix. Only the declared=simple row yields a rate — a
 # complex classification changes the treatment (delegated investigation,
-# openspec plan, human gate), so a complex ticket's outcome is confounded.
+# openspec plan, and a person's approval where one is recorded: in `auto`
+# mode a complex ticket is approved by policy), so a complex ticket's outcome
+# is confounded.
 declare -A CAL_MATRIX=(
   [simple_Smooth]=0 [simple_Rough]=0 [simple_Hard]=0
   [complex_Smooth]=0 [complex_Rough]=0 [complex_Hard]=0
@@ -977,7 +979,7 @@ CALIBRATION_JSON=$(jq -n \
     false_simple_tickets: ($false_simple_str | fromjson),
     unscoreable: {missing_declared: $missing_declared, missing_outcome: $missing_outcome},
     confounded_rows: ["declared=complex"],
-    confounded_reason: "A complex classification changes the treatment applied (delegated investigation, openspec plan, human gate), so a complex ticket outcome cannot be scored as an untreated observation. Excluded from every rate."
+    confounded_reason: "A complex classification changes the treatment applied (delegated investigation, openspec plan, and a person'"'"'s approval where one is recorded), so a complex ticket outcome cannot be scored as an untreated observation. Excluded from every rate."
   }')
 
 # ── Build per-source counts (#177 AC1) ────────────────────────────────────

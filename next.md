@@ -2871,7 +2871,7 @@ eval target (not tracker-free until it takes a body file); the seeded-defect ope
 `scripts/planner-halt-recall.sh` (they mutate files no reviewer reads); a git pre-push hook; review
 loops held only in prose; a PreToolUse Write hook as human sign-off.
 
-## Step 28 — Lessons from the first full project run: measure human cost, then aim the gates — added 2026-12-03; change 1 MERGED 2026-12-03 (PR #940, pipeline 0.181.0); change 2 MERGED 2026-12-04 (PR #950, pipeline 0.182.0, fleet 0.70.0); change 3 MERGED 2026-12-04 (PR #951, planner 0.91.0); change 4a `review-finding-rule` MERGED 2026-12-05 (PR #952, pipeline 0.183.0); change 4b `epic-walkthrough` BUILT 2026-12-05 (PR #953, pipeline 0.184.0, fleet 0.71.0), not merged; change 5 not started
+## Step 28 — Lessons from the first full project run: measure human cost, then aim the gates — added 2026-12-03; change 1 MERGED 2026-12-03 (PR #940, pipeline 0.181.0); change 2 MERGED 2026-12-04 (PR #950, pipeline 0.182.0, fleet 0.70.0); change 3 MERGED 2026-12-04 (PR #951, planner 0.91.0); change 4a `review-finding-rule` MERGED 2026-12-05 (PR #952, pipeline 0.183.0); change 4b `epic-walkthrough` MERGED 2026-12-05 (PR #953, pipeline 0.184.0, fleet 0.71.0); change 5 replaced by `auto-mode-no-complexity-hold`, BUILT 2026-12-05 (PR #PRNUM, pipeline 0.185.0, fleet 0.72.0), not merged; change 6 `epic cleanup sweep` queued
 
 Why: one real project (17 planned tickets growing to 44) showed that a person's attention, not agent
 time, was the scarce resource. Every plan that reached the gate was approved unchanged, and nothing
@@ -2959,7 +2959,7 @@ produces the data that changes 2 and 5 are judged by.
       `ticket-pr-iterate` fixes blocker and major, minor and nit go to notes. No phase creates tickets.
       `record-stitch.sh video --epic <EPIC>` builds one walkthrough per epic.
       Proposed 2026-12-04 as two changes, because they touch different files and carry different
-      risk. 4a is merged; 4b is built, not merged.
+      risk. Both are merged.
       - [ ] 4a. `review-finding-rule` (pipeline 0.183.0). MERGED 2026-12-05 (PR #952, squash
             `dfb997e9`). A severity on each coverage row
             that is not addressed, floored by bash (a missing requirement and a design row are at
@@ -2986,8 +2986,8 @@ produces the data that changes 2 and 5 are judged by.
                   `review_rule: 2` are as specified; `pr-review-comment.md` equals the posted
                   comment.
             - [ ] Archive the openspec change after the live check.
-      - [ ] 4b. `epic-walkthrough` (pipeline 0.184.0, fleet-controller 0.71.0). BUILT 2026-12-05 on
-            `feat/epic-walkthrough`, PR #953 open, not merged. `record-stitch.sh video --epic`
+      - [ ] 4b. `epic-walkthrough` (pipeline 0.184.0, fleet-controller 0.71.0). MERGED 2026-12-05
+            (PR #953, squash `e0ea7f07`). `record-stitch.sh video --epic`
             reads the epic manifest's children and writes `./recording-<EPIC>-epic.mp4`. Fleet
             posts one Slack message per epic when every child is Done and at least one has
             recordings (`FLEET_EPIC_WALKTHROUGH_NOTIFY`, default true). Fleet renders nothing.
@@ -2996,17 +2996,64 @@ produces the data that changes 2 and 5 are judged by.
             mark, epic first seen at Done, child added later, cancelled child).
             - [ ] Owner decision, reviewer recommendation not taken: the fleet walkthrough
                   message off by default. Built with default true.
-            - [ ] Merge the PR.
+            - [x] Merge the PR (PR #953, squash `e0ea7f07`, 2026-12-05).
             - [ ] Live (task 4.1): on the next real epic run with `--record`, one Slack message
                   when the last child is Done and none on later scans; the command from the
                   message renders one film named `recording-<EPIC>-epic.mp4`.
             - [ ] Archive the openspec change after the live check.
-- [ ] 5. **Decision-triggered gate — design only now, build after data.** Split "needs a person at the
-      gate" from the complexity class in `_gate_approval_need`. A complex class that comes from
-      planner strategy alone, with no axis fired, is the first candidate to stop gating. Every repeat
-      of the rule moves together (the entry-gate checks, reapprove, implement, `detect-resume.sh`,
-      fleetd reason tables, the docs). Approve-by-exception stays out until the report shows gates
-      that never change an outcome. Write the proposal only after item 1's live numbers exist.
+- [ ] 5. **`auto-mode-no-complexity-hold` — replaces "Decision-triggered gate".** The plan here was to
+      design a narrower gate and build it after more data. The run data and the owner's decisions
+      made that design unnecessary: in `auto` mode the complexity class no longer stops a ticket at
+      all. BUILT 2026-12-05 on `feat/auto-mode-no-complexity-hold` (pipeline 0.185.0,
+      fleet-controller 0.72.0), PR #PRNUM open, not merged.
+      - **Run evidence** (the first full project run): 37 holds, about 113 ticket-hours of waiting
+        (30 entry holds, about 99 hours; 7 Regression Risk holds, about 14 hours). The person's
+        input changed nothing in any hold made for complexity. The one useful stop was an open
+        question that only a person could answer, on a simple ticket. No Regression Risk
+        acknowledgement led to a change.
+      - **Owner's decisions, 2026-12-05:** (1) no complexity hold in `auto` mode; (2) a Regression
+        Risk is recorded, not gated; (3) the pipeline merges Smooth complex pull requests.
+        `semi-auto` keeps the earlier behaviour of all three, with no new flag.
+      - **What it does.** In `auto` mode the pipeline stops for a person only when it has a
+        question it cannot answer: an open `[needs-human]` question holds a ticket of any class
+        and now shows in fleet. New `lib/autonomy.sh`: a ticket's mode is the strictest one its log
+        records, so it can be tightened after it starts and never loosened.
+      - [x] Three-reviewer pass on the proposal, then build. The pass changed: one trusted mode
+            reader (readers took the last log line, so an agent could loosen a ticket by appending
+            one); the entry-gate order (count open questions first, pass on the provenance read
+            from the manifest, fail closed when the policy write does not take, `open_human=<n>`
+            on the done line); the merge rule skips the complexity rule only for `auto` plus
+            `Smooth`, inside the one shared function and its two copies (dropping the rule alone
+            would have merged Rough and Hard complex pull requests); the fleet note for a recorded
+            risk was cut (no fleet pass reads the outbox for it); `detect-resume.sh` routes a
+            ticket held for complexity back to the entry gate and leaves open-question holds
+            held; the open-question hold became visible to fleet; the limits were written down.
+      - [x] Found while building: a policy approval written for a ticket already at `Done` moved it
+            back to `Ready` (`flow.sh` only warns on a `from` mismatch). Guarded in two places:
+            fleetd closes a hold row without probing when the gate already passed, and the `auto`
+            gate writes an approval only from a stage at or before the approval point.
+      - [ ] Merge the PR (#PRNUM).
+      - [ ] Live (task 6.1): on a real project in `auto` mode, one complex ticket passes the gate
+            with no person and, when Smooth, is merged by the pipeline; one ticket with a
+            Regression Risk proceeds with a `recorded` line and no message to anyone; one ticket
+            with an open question holds and shows in fleet with its own sentence; one ticket
+            started in `semi-auto` stays held when resumed with `--auto`.
+      - [ ] Archive the openspec change after the live check.
+      - **Open items.**
+        - Rough and Hard pull requests of complex tickets still wait for a person's merge (most
+          complex tickets on the run were Rough). Not decided whether that stays.
+        - The planned-ticket fast path was skipped on one run with `malformed_block — Planner
+          Context missing/invalid`. Not investigated.
+        - A recorded Regression Risk is in notes.md and the plan, not in the tracker's appraisal
+          comment. Not decided whether it should be posted.
+        - Whether a `held: default` hold in `auto` mode should also route back to the entry gate
+          on resume.
+- [ ] 6. **Epic cleanup sweep — QUEUED, to be proposed after change 5 merges** (owner agreed
+      2026-12-05). When an epic's last child is done and before UAT acceptance: collect the
+      `## Review Notes` of all its tickets; have an agent re-check each note against the
+      integrated branch and drop the stale ones; raise ONE cleanup ticket per epic through the
+      sanctioned ticket-creation path (`/ticket-create`); feed recurring notes to the implement
+      agent's guidance. Follows change 4a, which records the notes and creates no ticket.
 
 Deferred, not placed: an exploratory run after a milestone (needs an epic-branch bring-up and a
 dispatch path for ad-hoc tickets); merge with Step 24 when it is taken up.

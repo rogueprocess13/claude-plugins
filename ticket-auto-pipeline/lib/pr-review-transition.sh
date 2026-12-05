@@ -13,6 +13,10 @@
 #          and merge authorization is checked BEFORE the transition (#412): a
 #          non-empty merge_blocked_reason passes --merge-pending, so a PR left
 #          for a human merge never closes a per-ticket ticket to Done.
+#          The log is passed to merge_blocked_reason (--log-file), the same
+#          way pr-merge-gate.sh passes it, so Step 6a and Step 6b give one
+#          answer for a complex ticket (mergeable only in effective mode
+#          `auto` with outcome `Smooth`; otherwise merge pending).
 #          Under `epic` a pending merge selects pr-review-pass-merge-pending
 #          (stay in Review; merge-poll.sh fires merge-observed later, #765),
 #          otherwise pr-review-pass-done.
@@ -88,7 +92,9 @@ else
   _prt_policy="${_prt_policy:-per-ticket}"
 
   _prt_pending=()
-  _prt_reason=$(merge_blocked_reason "$_prt_tid") || _prt_reason=""
+  _prt_mbr_args=()
+  [ -z "$_prt_log_file" ] || _prt_mbr_args=(--log-file "$_prt_log_file")
+  _prt_reason=$(merge_blocked_reason "${_prt_mbr_args[@]}" "$_prt_tid") || _prt_reason=""
   [ -z "$_prt_reason" ] || _prt_pending=(--merge-pending)
 
   _prt_trigger=$(uat_decide_trigger --policy "$_prt_policy" "${_prt_pending[@]}")

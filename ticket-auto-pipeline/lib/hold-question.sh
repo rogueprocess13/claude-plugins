@@ -22,10 +22,19 @@
 #                                     reason; the generic sentence for any other
 #   hold_question_axes <log-file>     "Complex because of: …" from the FIRST
 #                                     META|complexity-axes line, or nothing
-#   hold_question_risk <TID>          the acknowledgement sentence when a
+#   hold_question_risk <TID> [<log-file>]
+#                                     the acknowledgement sentence when a
 #                                     recorded risk has no human
 #                                     acknowledgement and every such version
-#                                     is stored as plain text, else nothing
+#                                     is stored as plain text, else nothing.
+#                                     Nothing either when <log-file> is given
+#                                     and its effective mode
+#                                     (lib/autonomy.sh) is `auto`: there a
+#                                     risk is recorded and never gated, so no
+#                                     acknowledgement is asked for or promised
+#                                     (auto-mode-no-complexity-hold D5). No
+#                                     log, or a mode that cannot be read,
+#                                     keeps the sentence.
 #   hold_question_log_reason <log>    the hold reason of the last
 #                                     GATE|gate|fail|held: line, when it is an
 #                                     approval-type entry hold; else nothing
@@ -39,7 +48,8 @@
 #     The question for fleetd and Slack, without the reason sentence (the
 #     caller has it): the axes sentence for `complex-ticket`, the risk
 #     sentence for an entry-gate reason (complex-ticket, manual-mode,
-#     default-fallback, plan-changed-since-approval), nothing for any other
+#     default-fallback, plan-changed-since-approval, open-human-questions)
+#     unless the log's effective mode is `auto`, nothing for any other
 #     reason. `auto` takes the reason from the log (hold_question_log_reason).
 #   hold-question.sh router <TID> <log-file>
 #     The router's whole gate-held text: "Gate held for <TID>.", the reason
@@ -59,7 +69,7 @@ _HQ_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 HOLD_QUESTION_AXES="multi-service cross-layer reversibility prior-rejection blast-radius"
 
 # The entry gate's approval-type hold reasons (gate-check.sh _gate_emit_held).
-_HQ_ENTRY_REASONS="complex-ticket manual-mode default-fallback plan-changed-since-approval"
+_HQ_ENTRY_REASONS="complex-ticket manual-mode default-fallback plan-changed-since-approval open-human-questions"
 
 _HQ_ID_RE='^[A-Za-z0-9][-A-Za-z0-9]*$'
 
@@ -73,6 +83,7 @@ hold_question_reason() {
   plan-changed-since-approval) echo "The plan changed after it was approved, so a person must approve the current plan." ;;
   reapprove-needs-human) echo "The plan was amended after review, and only an automatic approval covers it. A person must approve the amended plan." ;;
   reapprove-plan-changed) echo "The plan changed after a person approved it, so a person must approve the current plan." ;;
+  open-human-questions) echo "The plan has a question that only a person can answer, so the ticket waits for a person's approval." ;;
   *) echo "The ticket is waiting for a person's approval." ;;
   esac
   return 0
@@ -115,9 +126,22 @@ hold_question_axes() {
   return 0
 }
 
+# 0 when <log-file> is a readable log whose effective mode is exactly `auto`.
+# Anything else is 1, also a missing lib/autonomy.sh: the caller then keeps
+# the text it had before auto-mode-no-complexity-hold.
+_hq_mode_is_auto() {
+  local log="${1:-}"
+  [ -n "$log" ] && [ -f "$log" ] && [ -r "$log" ] || return 1
+  declare -f autonomy_effective >/dev/null 2>&1 ||
+    source "$_HQ_LIB_DIR/autonomy.sh" 2>/dev/null || return 1
+  declare -f autonomy_effective >/dev/null 2>&1 || return 1
+  [ "$(autonomy_effective "$log" 2>/dev/null)" = "auto" ]
+}
+
 hold_question_risk() {
-  local tid="${1:-}" path="" n=""
+  local tid="${1:-}" log="${2:-}" path="" n=""
   [[ "$tid" =~ $_HQ_ID_RE ]] || return 0
+  ! _hq_mode_is_auto "$log" || return 0
   command -v jq >/dev/null 2>&1 || return 0
   declare -f get_ticket_manifest_path >/dev/null 2>&1 ||
     source "$_HQ_LIB_DIR/manifest-read.sh" 2>/dev/null || return 0
@@ -154,6 +178,8 @@ hold_question_log_reason() {
   "held: manual mode") echo "manual-mode" ;;
   "held: default") echo "default-fallback" ;;
   "held: PLAN_CHANGED_SINCE_APPROVAL"*) echo "plan-changed-since-approval" ;;
+  # The count in the parentheses is an integer or `unreadable`.
+  "held: open [needs-human] question(s) ("*) echo "open-human-questions" ;;
   esac
   return 0
 }
@@ -167,7 +193,7 @@ hold_question_text() {
   [ "$reason" != "auto" ] || reason=$(hold_question_log_reason "$log")
   _hq_is_entry_reason "$reason" || return 0
   [ "$reason" != "complex-ticket" ] || axes=$(hold_question_axes "$log")
-  risk=$(hold_question_risk "$tid")
+  risk=$(hold_question_risk "$tid" "$log")
   if [ -n "$axes" ] && [ -n "$risk" ]; then
     printf '%s %s\n' "$axes" "$risk"
   elif [ -n "$axes$risk" ]; then

@@ -91,11 +91,11 @@ If not found → tell the user to run `/ticket-appraise {TICKET-ID}` first. Stop
 
 Read `context.md` and `notes.md`.
 
-**Regression Risk gate** (the ticket dir's notes.md):
+**Regression Risk gate:**
 ```bash
-bash ~/.claude/skills/lib/regression-risk.sh check "{TICKET-ID}" "{TICKET_DIR}/notes.md"
+bash ~/.claude/skills/lib/regression-risk.sh check "{TICKET-ID}" "{TICKET_DIR}/notes.md" --log-file "$TAP_LOG"
 ```
-Exit 0 → proceed. Any other exit → stop immediately and show its output. Only a person clears this gate: never edit the section, and never run the command the output names.
+Exit 0 → proceed. Any other exit → stop immediately and show its output. Only a person clears a stop: never edit the section, and never run the command the output names.
 
 Append a session checkpoint:
 ```markdown

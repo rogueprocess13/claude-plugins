@@ -211,6 +211,18 @@ last-wins:
 echo "$(date -u +%Y-%m-%dT%H:%M:%SZ)|META|mode-change|warn|auto (was semi-auto)" >> "$LOG_FILE"
 ```
 
+The mode is the strictest `META|autonomy` line (`lib/autonomy.sh`; none is `manual`). A
+stricter new mode also appends `META|autonomy|info|<new>` after `mode-change`.
+
+### Auto-mode entries (auto-mode-no-complexity-hold)
+
+- `GATE|gate|done|auto-approved (<class> + auto, <human|policy>, open_human=<n>)`: entry-gate
+  pass in `auto`.
+- `META|gate-warn|warn|POLICY_APPROVAL_NOT_RECORDED — <cause>`: the policy approval was not
+  read back; a hold line follows (`held: default`, or `PLAN_CHANGED_SINCE_APPROVAL` at reapprove).
+- `IMPLEMENT|regression-risk|done|recorded, not gated (auto): risk=<id12>`: the check printed
+  `REGRESSION_RISK_GATE=recorded` and emitted outbox event `regression-risk-recorded {risk}`.
+
 ### Corrections entries
 
 When `ticket-implement` Step 4c Part 4 fails to write a CORRECTIONS block to notes.md, it emits a non-blocking warning:
@@ -1013,7 +1025,7 @@ echo "$(date -u +%Y-%m-%dT%H:%M:%SZ)|META|gate-stop|fail|<CODE>" >> "$LOG_FILE"
 | `CRITIQUE_NOT_RUN` | Check 2.5: `APPRAISE\|critique\|start` logged but notes.md has no `## Readiness Critique` (the critique died) |
 | `LINEAR_FETCH_FAILED` | Entry-gate `get_issue` failed or returned an unparseable payload. Reached only after `GATE_FETCH_MAX_ATTEMPTS` (default 3) consecutive holds (see "Gate fetch-attempt entries"); earlier attempts hold. `_gate_reapprove` still gate-stops on the first failure, never conflated with `APPROVAL_REVOKED` |
 | `APPROVAL_REVOKED` | The local manifest records no approval at re-approve time — approval was never granted, or was cleared by `re-claim` / `/ticket-reject` (tracker-approval-by-script; the Linear `approved` label is no longer read) |
-| `REGRESSION_RISK_UNACKNOWLEDGED` | ticket-implement Step 1 (`regression-risk.sh check`, #771): no human `regression_ack` in the manifest for the notes.md Regression Risk section as it stands. Only a person clears it |
+| `REGRESSION_RISK_UNACKNOWLEDGED` | ticket-implement Step 1 (`regression-risk.sh check`, #771): no human `regression_ack` in the manifest for the notes.md Regression Risk section as it stands. Only a person clears it; in `auto` a readable risk is recorded instead |
 | `PLAN_CHANGED_SINCE_APPROVAL` | A `held:` line, not a gate-stop: the plan is not the one a person approved (`lib/plan-binding.sh`) |
 | `REMEDIATION_BRIEF_TRUNCATED` | REMEDIATION_BRIEF from verify exceeded length limit (Phase 2) |
 | `PR_REVIEW_VERDICT_UNPARSEABLE` | PR review returned no parseable ✅/⚠️/❌ verdict line (Phase 2) |

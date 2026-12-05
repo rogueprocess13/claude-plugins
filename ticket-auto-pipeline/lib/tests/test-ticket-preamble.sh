@@ -277,6 +277,98 @@ test_autonomy_change_is_logged_not_overwritten() {
   return $ok
 }
 
+# auto-mode-no-complexity-hold D1: the gates read the strictest META|autonomy
+# line (lib/autonomy.sh). A run in a looser mode writes the mode-change line
+# only, so it loosens nothing.
+test_looser_restart_does_not_loosen_the_ticket() {
+  local first second
+  for first in manual semi-auto; do
+    for second in semi-auto auto; do
+      [ "$first" != "$second" ] || continue
+      _sandbox_new
+      _preamble TEST-PRE-6 AUTONOMY="$first" >/dev/null
+      _preamble TEST-PRE-6 AUTONOMY="$second" >/dev/null
+      local log="$_SANDBOX/logs/TEST-PRE-6-pipeline.log" ok=0
+      [ "$(grep -c '|META|autonomy|info|' "$log")" -eq 1 ] &&
+        grep -q "|META|autonomy|info|$first\$" "$log" &&
+        [ "$(grep -c "|META|mode-change|warn|$second (was $first)\$" "$log")" -eq 1 ] &&
+        [ "$(bash "$LIB_DIR/autonomy.sh" effective "$log")" = "$first" ] || ok=1
+      _sandbox_rm
+      [ "$ok" -eq 0 ] || {
+        echo "$first then $second: expected one autonomy line and effective mode $first"
+        return 1
+      }
+    done
+  done
+}
+
+# A run in a stricter mode writes the mode-change line as before and also
+# appends its own META|autonomy line: the ticket is stricter from here on.
+test_stricter_restart_is_recorded_and_tightens() {
+  local first second
+  for first in auto semi-auto; do
+    for second in semi-auto manual; do
+      [ "$first" != "$second" ] || continue
+      _sandbox_new
+      _preamble TEST-PRE-6 AUTONOMY="$first" >/dev/null
+      _preamble TEST-PRE-6 AUTONOMY="$second" >/dev/null
+      local log="$_SANDBOX/logs/TEST-PRE-6-pipeline.log" ok=0
+      [ "$(grep -c '|META|autonomy|info|' "$log")" -eq 2 ] &&
+        [ "$(grep '|META|autonomy|info|' "$log" | tail -1 | cut -d'|' -f5)" = "$second" ] &&
+        [ "$(grep -c "|META|mode-change|warn|$second (was $first)\$" "$log")" -eq 1 ] &&
+        [ "$(bash "$LIB_DIR/autonomy.sh" effective "$log")" = "$second" ] || ok=1
+      # The mode-change line comes first, then the new autonomy line.
+      [ "$(grep -n '|META|mode-change|' "$log" | head -1 | cut -d: -f1)" -lt \
+        "$(grep -n '|META|autonomy|info|' "$log" | tail -1 | cut -d: -f1)" ] || ok=1
+      _sandbox_rm
+      [ "$ok" -eq 0 ] || {
+        echo "$first then $second: expected a second autonomy line and effective mode $second"
+        return 1
+      }
+    done
+  done
+}
+
+# The way back: auto, then semi-auto, then auto again. The ticket stays
+# semi-auto, and the third run adds no autonomy line.
+test_ticket_tightened_once_stays_tight() {
+  _sandbox_new
+  _preamble TEST-PRE-6 AUTONOMY=auto >/dev/null
+  _preamble TEST-PRE-6 AUTONOMY=semi-auto >/dev/null
+  _preamble TEST-PRE-6 AUTONOMY=auto >/dev/null
+  _preamble TEST-PRE-6 AUTONOMY=semi-auto >/dev/null
+  local log="$_SANDBOX/logs/TEST-PRE-6-pipeline.log"
+
+  [ "$(grep -c '|META|autonomy|info|' "$log")" -eq 2 ] &&
+    [ "$(grep -c '|META|mode-change|warn|semi-auto (was auto)$' "$log")" -eq 1 ] &&
+    [ "$(grep -c '|META|mode-change|warn|auto (was semi-auto)$' "$log")" -eq 1 ] &&
+    [ "$(grep -c '|META|mode-change|' "$log")" -eq 2 ] &&
+    [ "$(bash "$LIB_DIR/autonomy.sh" effective "$log")" = "semi-auto" ]
+  local ok=$?
+  _sandbox_rm
+  return $ok
+}
+
+# A forged looser line in the log is not what the guard compares with: the
+# effective mode is, so a real run in the stricter mode adds nothing and a
+# run in auto is still reported as a change from the stricter mode.
+test_mode_guard_compares_with_the_effective_mode() {
+  _sandbox_new
+  _preamble TEST-PRE-6 AUTONOMY=semi-auto >/dev/null
+  local log="$_SANDBOX/logs/TEST-PRE-6-pipeline.log"
+  echo '2026-01-01T00:00:00Z|META|autonomy|info|auto' >>"$log"
+  _preamble TEST-PRE-6 AUTONOMY=semi-auto >/dev/null
+  local ok=0
+  [ "$(grep -c '|META|mode-change|' "$log")" -eq 0 ] &&
+    [ "$(grep -c '|META|autonomy|info|' "$log")" -eq 2 ] || ok=1
+  _preamble TEST-PRE-6 AUTONOMY=auto >/dev/null
+  [ "$(grep -c '|META|mode-change|warn|auto (was semi-auto)$' "$log")" -eq 1 ] &&
+    [ "$(grep -c '|META|autonomy|info|' "$log")" -eq 2 ] &&
+    [ "$(bash "$LIB_DIR/autonomy.sh" effective "$log")" = "semi-auto" ] || ok=1
+  _sandbox_rm
+  return $ok
+}
+
 # The env file is rewritten on a rehydrated entry too — a tmp sweep can remove
 # it between two phases of one ticket, and the next phase would source
 # nothing (the preamble in skill-preamble-auto.md sources it with `|| true`,
@@ -726,6 +818,10 @@ _run "non-directive branch failure is not a gate-stop" test_non_directive_branch
 _run "re-entry rehydrates and does not re-resolve" test_reentry_rehydrates_and_does_not_re_resolve
 _run "re-entry appends no duplicate META lines" test_reentry_appends_no_duplicate_meta_lines
 _run "autonomy change is logged not overwritten" test_autonomy_change_is_logged_not_overwritten
+_run "looser restart does not loosen the ticket" test_looser_restart_does_not_loosen_the_ticket
+_run "stricter restart is recorded and tightens" test_stricter_restart_is_recorded_and_tightens
+_run "ticket tightened once stays tight" test_ticket_tightened_once_stays_tight
+_run "mode guard compares with the effective mode" test_mode_guard_compares_with_the_effective_mode
 _run "re-entry repairs a swept env file" test_reentry_repairs_a_swept_env_file
 _run "context reads CLAUDE.md and env wins" test_context_reads_claude_md_and_env_wins
 _run "context emits every field for a bare project" test_context_emits_every_field_for_a_bare_project

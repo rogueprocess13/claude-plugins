@@ -19,7 +19,12 @@
 #      ticket env file first); an empty AUTONOMY does not block (unchanged).
 #      The ticket must also be `simple` (#903): a complex ticket, or one whose
 #      complexity notes.md / $COMPLEXITY cannot tell, is left for a human —
-#      the rule auto-merge.sh applies, so the two merge paths agree.
+#      the rule auto-merge.sh applies, so the two merge paths agree. The one
+#      exception is merge_blocked_reason's own (auto-mode-no-complexity-hold):
+#      a complex ticket in effective mode `auto` whose outcome label is
+#      `Smooth`. This script adds no rule for it; it only passes its log
+#      (--log-file, else LOG_FILE / TAP_LOG) so the function can read the
+#      mode and the outcome. With no log the complexity rule stands.
 #   2. `gh pr checks --json name,state,bucket` (#365: there is no status or
 #      conclusion field). A checkless PR exits non-zero with "no checks
 #      reported" — that alone is not a failure. Any other non-zero exit, output
@@ -148,7 +153,9 @@ if ! declare -f merge_blocked_reason >/dev/null 2>&1; then
   _pmg_finish skipped "merge_blocked_reason unavailable" done \
     "skipped: merge_blocked_reason unavailable" 3
 fi
-_pmg_reason=$(merge_blocked_reason "$_pmg_tid") || _pmg_reason="merge authorization could not be determined"
+_pmg_mbr_args=()
+[ -z "$_pmg_log_file" ] || _pmg_mbr_args=(--log-file "$_pmg_log_file")
+_pmg_reason=$(merge_blocked_reason "${_pmg_mbr_args[@]}" "$_pmg_tid") || _pmg_reason="merge authorization could not be determined"
 if [ -n "$_pmg_reason" ]; then
   _pmg_finish skipped "$_pmg_reason" done "skipped: $_pmg_reason" 3 \
     "✅ PR #${_pmg_pr} passed review and is ready to merge, but requires a human: ${_pmg_reason}.

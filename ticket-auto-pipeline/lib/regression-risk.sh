@@ -5,7 +5,9 @@
 # ticket-appraise-exec Step 3.5 writes a `## ⚠️ Regression Risk` section into
 # notes.md (through lib/regression-guard.sh, GitHub #823) when the plan
 # conflicts with, or replaces without depending on, a file a prior fix
-# touched. A person must acknowledge that risk before implementation starts.
+# touched. In semi-auto and manual mode a person must acknowledge that risk
+# before implementation starts. In auto mode the risk is recorded and the
+# ticket proceeds (auto-mode-no-complexity-hold D5); see `check` below.
 #
 # Two append-only lists in the ticket's local manifest carry the gate.
 # notes.md is only where the risk is described:
@@ -22,8 +24,8 @@
 #       regression_ack_record below, which the two operator scripts call:
 #       lib/regression-ack.sh and skills/ticket-approve/approve.sh.
 #
-# The gate passes only when EVERY recorded risk has a human acknowledgement.
-# So none of these clears it: changing `**Status:** UNACKNOWLEDGED` to
+# Outside auto mode the gate passes only when EVERY recorded risk has a human
+# acknowledgement. So none of these clears it: changing `**Status:** UNACKNOWLEDGED` to
 # `ACKNOWLEDGED` by hand, deleting or renaming the section, or putting an
 # earlier, already acknowledged text back while a later version was never
 # acknowledged.
@@ -57,15 +59,33 @@
 #     Records the section's fingerprint. Prints
 #     REGRESSION_RISK_RECORDED=<12 hex>|none. Exit 0, 1 the manifest write
 #     failed (the caller stops), 2 could not evaluate.
-#   regression-risk.sh check <TID> [<notes.md>]
-#     Prints REGRESSION_RISK_GATE=clear|pass|hold and REGRESSION_RISK_ID=<12 hex>.
-#     clear  no section and nothing ever recorded                     exit 0
-#     pass   every recorded risk has a human acknowledgement          exit 0
-#            log: IMPLEMENT|regression-risk|done|acknowledged: risk=…; provenance=human; by=…; at=…
-#     hold   anything else                                            exit 1
-#            log: META|gate-stop|fail|REGRESSION_RISK_UNACKNOWLEDGED — reason=…; risk=…
-#            outbox: gate-held, once per risk
+#   regression-risk.sh check <TID> [<notes.md>] [--log-file <pipeline log>]
+#     Prints REGRESSION_RISK_GATE=clear|pass|recorded|hold and
+#     REGRESSION_RISK_ID=<12 hex>.
+#     clear    no section and nothing ever recorded                   exit 0
+#     pass     every recorded risk has a human acknowledgement        exit 0
+#              log: IMPLEMENT|regression-risk|done|acknowledged: risk=…; provenance=human; by=…; at=…
+#     recorded auto mode only: a risk no person acknowledged, and the
+#              record can be trusted (reason unacknowledged,
+#              risk-changed or earlier-risk)                          exit 0
+#              log: IMPLEMENT|regression-risk|done|recorded, not gated (auto): risk=…
+#              outbox: regression-risk-recorded {risk}, once per risk
+#              version (idem <TID>:regression-recorded:<12 hex>)
+#              No acknowledgement is written, by anyone: the manifest
+#              keeps the version as unacknowledged.
+#     hold     anything else                                          exit 1
+#              log: META|gate-stop|fail|REGRESSION_RISK_UNACKNOWLEDGED — reason=…; risk=…
+#              outbox: gate-held, once per risk
 #     could not evaluate (see the rule above)                         exit 2
+#     The mode is the effective mode of the log named by --log-file
+#     (lib/autonomy.sh autonomy_effective: the strictest META|autonomy
+#     line). No --log-file, a log that cannot be read, a log with no such
+#     line, or autonomy.sh missing all read as manual, so the gate holds as
+#     it always did. The mode never comes from the environment. The reasons
+#     section-removed, record-failed, hand-edit and provenance mean the
+#     record itself cannot be trusted and hold in every mode. In auto mode a
+#     `**Status:** ACKNOWLEDGED` line in notes.md always holds as hand-edit,
+#     also beside a changed or an earlier risk.
 #     Hold reasons: unacknowledged, risk-changed (the section differs from
 #     what was acknowledged), earlier-risk (the section as it stands is
 #     acknowledged, another recorded version is not), section-removed,
@@ -622,8 +642,26 @@ _rr_record_cli() {
   echo "REGRESSION_RISK_RECORDED=${RR_SHA:0:12}"
 }
 
+# _rr_mode <log-file> — the ticket's effective autonomy mode, for `check`
+# only. Anything that cannot be read is `manual` (the gate holds).
+_rr_mode() {
+  local log="${1:-}"
+  [ -n "$log" ] || {
+    echo "manual"
+    return 0
+  }
+  declare -f autonomy_effective >/dev/null 2>&1 ||
+    source "$_RR_LIB_DIR/autonomy.sh" 2>/dev/null || true
+  if declare -f autonomy_effective >/dev/null 2>&1; then
+    autonomy_effective "$log"
+  else
+    echo "manual"
+  fi
+}
+
+# _rr_check <TID> [<notes.md>] [<log-file>]
 _rr_check() {
-  local tid="$1" notes cur record_failed=false
+  local tid="$1" notes cur record_failed=false log="${3:-}"
   _rr_resolve "$1" "${2:-}" || return 2
   notes="$RR_NOTES"
   _rr_section "$notes" || return 2
@@ -685,6 +723,41 @@ _rr_check() {
     reason="hand-edit"
   fi
 
+  # Auto mode (auto-mode-no-complexity-hold D5): a risk no person
+  # acknowledged is recorded and the ticket proceeds. Only for the three
+  # reasons that are about the acknowledgement; the four that say the record
+  # cannot be trusted hold below, in every mode. Nothing here writes an
+  # acknowledgement: the manifest keeps every version as unacknowledged.
+  case "$reason" in
+  unacknowledged | risk-changed | earlier-risk)
+    if [ "$(_rr_mode "$log")" != "auto" ]; then
+      :
+    elif regression_risk_hand_edited "$notes"; then
+      # notes.md claims an acknowledgement the manifest does not hold. In the
+      # other modes the reason above already holds; in auto it must not be
+      # passed over as "recorded".
+      reason="hand-edit"
+    else
+      bash "$_RR_LIB_DIR/plog.sh" --log-file "$log" IMPLEMENT regression-risk done \
+        "recorded, not gated (auto): risk=${id}" 2>/dev/null || true
+      # One record per risk version still waiting (the idem key), fail-soft.
+      local r
+      while IFS= read -r r; do
+        [ -n "$r" ] || continue
+        (
+          source "$_RR_LIB_DIR/events.sh" 2>/dev/null || exit 0
+          emit_event --idem "${tid}:regression-recorded:${r:0:12}" "$tid" regression-risk-recorded \
+            "$(jq -nc --arg r "$r" '{risk: $r}')"
+        ) >/dev/null 2>&1 || true
+      done <<<"$outstanding"
+      echo "REGRESSION_RISK_GATE=recorded"
+      echo "REGRESSION_RISK_REASON=$reason"
+      echo "Regression risk ${id} is recorded and not gated (auto mode). It stays in the Regression Risk section of notes.md."
+      return 0
+    fi
+    ;;
+  esac
+
   bash "$_RR_LIB_DIR/plog.sh" META gate-stop fail \
     "REGRESSION_RISK_UNACKNOWLEDGED — reason=${reason}; risk=${id}" 2>/dev/null || true
   # One gate-held record per risk (the idem key), fail-soft: the gate's
@@ -726,14 +799,44 @@ EOF
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
   case "${1:-}" in
   check | record)
-    [ -n "${2:-}" ] || {
-      echo "usage: regression-risk.sh $1 <TICKET-ID> [<notes.md>]" >&2
+    _rr_cmd="$1"
+    shift
+    _rr_tid="" _rr_notes_arg="" _rr_log="" _rr_pos=0 _rr_bad=false
+    while [ $# -gt 0 ]; do
+      case "$1" in
+      --log-file)
+        # check only. An empty value (an unset $TAP_LOG in the caller) is
+        # "no log", which gates as manual.
+        if [ "$_rr_cmd" != "check" ] || [ $# -lt 2 ]; then
+          _rr_bad=true
+          break
+        fi
+        _rr_log="$2"
+        shift 2
+        ;;
+      *)
+        _rr_pos=$((_rr_pos + 1))
+        case "$_rr_pos" in
+        1) _rr_tid="$1" ;;
+        2) _rr_notes_arg="$1" ;;
+        *) _rr_bad=true ;;
+        esac
+        shift
+        ;;
+      esac
+    done
+    if $_rr_bad || [ -z "$_rr_tid" ]; then
+      if [ "$_rr_cmd" = "check" ]; then
+        echo "usage: regression-risk.sh check <TICKET-ID> [<notes.md>] [--log-file <pipeline log>]" >&2
+      else
+        echo "usage: regression-risk.sh record <TICKET-ID> [<notes.md>]" >&2
+      fi
       exit 2
-    }
-    if [ "$1" = "check" ]; then
-      _rr_check "$2" "${3:-}"
+    fi
+    if [ "$_rr_cmd" = "check" ]; then
+      _rr_check "$_rr_tid" "$_rr_notes_arg" "$_rr_log"
     else
-      _rr_record_cli "$2" "${3:-}"
+      _rr_record_cli "$_rr_tid" "$_rr_notes_arg"
     fi
     exit $?
     ;;
@@ -746,7 +849,7 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
     exit $?
     ;;
   *)
-    echo "usage: regression-risk.sh check|record <TICKET-ID> [<notes.md>] | fingerprint <notes.md>" >&2
+    echo "usage: regression-risk.sh check <TICKET-ID> [<notes.md>] [--log-file <pipeline log>] | record <TICKET-ID> [<notes.md>] | fingerprint <notes.md>" >&2
     exit 2
     ;;
   esac

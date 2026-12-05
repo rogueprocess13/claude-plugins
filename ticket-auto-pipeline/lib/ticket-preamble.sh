@@ -57,6 +57,8 @@ source "$_TP_LIB_DIR/record.sh"
 
 # session_single_flight_claim — one ticket run per Claude Code session (#904).
 source "$_TP_LIB_DIR/session-single-flight.sh"
+# autonomy.sh: the one mode reader (the 0.6 tail compares against it).
+source "$_TP_LIB_DIR/autonomy.sh"
 
 # ── Exit codes ────────────────────────────────────────────────────────────────
 # Distinct per failure so fleetd routes on the code rather than on stderr text.
@@ -695,12 +697,23 @@ ticket_preamble_run() {
   # 0.6 tail — autonomy and provenance. A mode that differs from the recorded
   # one is logged as a change rather than overwritten: gate decisions already
   # taken under the old mode stay explicable.
+  #
+  # The mode the gates use is the strictest META|autonomy line in the log
+  # (lib/autonomy.sh, auto-mode-no-complexity-hold D1). So a run in a
+  # stricter mode also appends its own META|autonomy line, which tightens the
+  # ticket from here on; a run in a looser mode writes the mode-change line
+  # only and loosens nothing. A ticket is never loosened after it starts.
   local _recorded
-  _recorded="$(grep '^[^|]*|META|autonomy|info|' "$LOG_FILE" 2>/dev/null | tail -1 | cut -d'|' -f5- || true)"
-  if [ -z "$_recorded" ]; then
+  if ! autonomy_recorded "$LOG_FILE"; then
     _plog "$LOG_FILE" "META" "autonomy" "info" "$AUTONOMY"
-  elif [ "$_recorded" != "$AUTONOMY" ]; then
-    _plog "$LOG_FILE" "META" "mode-change" "warn" "$AUTONOMY (was $_recorded)"
+  else
+    _recorded="$(autonomy_effective "$LOG_FILE")"
+    if [ "$_recorded" != "$AUTONOMY" ]; then
+      _plog "$LOG_FILE" "META" "mode-change" "warn" "$AUTONOMY (was $_recorded)"
+      if autonomy_stricter "$AUTONOMY" "$_recorded"; then
+        _plog "$LOG_FILE" "META" "autonomy" "info" "$AUTONOMY"
+      fi
+    fi
   fi
   if ! grep -q '^[^|]*|META|from-planned|' "$LOG_FILE" 2>/dev/null; then
     _plog "$LOG_FILE" "META" "from-planned" "info" "$FROM_PLANNED"

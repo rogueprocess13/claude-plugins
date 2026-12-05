@@ -2516,8 +2516,10 @@ FLEET_WORKER_DISALLOWED_TOOLS = os.environ.get('FLEET_WORKER_DISALLOWED_TOOLS', 
 
 # Autonomy every fleetd-dispatched ticket runs under (review finding PO-9).
 # The whole-ticket spawn passes it as `--{mode}` to `/ticket-auto`, default
-# `auto` (the behaviour that path always had: simple tickets auto-approve and
-# auto-merge, complex tickets still gate). The phase-dispatch path passes it to
+# `auto` (the default that path always had). Since auto-mode-no-complexity-hold
+# `auto` approves simple and complex tickets by policy and merges a Smooth pull
+# request; `semi-auto` keeps a person's approval and merge for complex tickets.
+# The phase-dispatch path passes it to
 # `preamble.run_preamble` as AUTONOMY only when it is set explicitly. `fleet-env-check.sh`
 # (fleetd's startup gate) refuses any other value; the fallback below only
 # matters when that gate is off (FLEET_STARTUP_ENV_CHECK=false).
@@ -3648,11 +3650,16 @@ def _find_unreleased_human_hold(state_dir, tid):
 #: `reapprove-needs-human` (an amended plan only a policy approval covers)
 #: and `reapprove-plan-changed`. The reconcile pass probes those with
 #: `gate-check.sh --mode reapprove`, not `--mode entry`, keyed on the row's
-#: `hold_reason`.
+#: `hold_reason`. `open-human-questions` (auto-mode-no-complexity-hold D8)
+#: is the entry gate's hold for an open `[needs-human]` question: in `auto`
+#: mode it is the one hold a ticket's own content causes, a person's
+#: approval is the only thing that releases it, and the entry probe keeps
+#: holding until then.
 _GATE_HOLD_APPROVAL_REASONS = frozenset(
     {'complex-ticket', 'manual-mode', 'default-fallback',
      'plan-changed-since-approval',
-     'reapprove-needs-human', 'reapprove-plan-changed'})
+     'reapprove-needs-human', 'reapprove-plan-changed',
+     'open-human-questions'})
 
 
 def _find_unreleased_gate_hold(state_dir, tid):

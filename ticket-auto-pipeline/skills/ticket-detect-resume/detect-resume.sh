@@ -53,6 +53,15 @@ elif [ -f "$(dirname "${BASH_SOURCE[0]}")/../../lib/plan-binding.sh" ]; then
   source "$(dirname "${BASH_SOURCE[0]}")/../../lib/plan-binding.sh"
 fi
 
+# autonomy.sh — the one reader of the ticket's mode (auto-mode-no-complexity-
+# hold D1): the strictest META|autonomy line. Same two-location lookup;
+# without it the mode reads as manual, so nothing below is loosened.
+if [ -f "$LIB_DIR/autonomy.sh" ]; then
+  source "$LIB_DIR/autonomy.sh"
+elif [ -f "$(dirname "${BASH_SOURCE[0]}")/../../lib/autonomy.sh" ]; then
+  source "$(dirname "${BASH_SOURCE[0]}")/../../lib/autonomy.sh"
+fi
+
 CURRENT_SCHEMA_VERSION=1
 
 # Trailing META subtypes that never invalidate a completed run when they
@@ -246,6 +255,44 @@ _reapprove_since_review() {
   return 0
 }
 
+# The ticket's effective mode (lib/autonomy.sh): the strictest META|autonomy
+# line, `manual` for no log, no line, an unknown value or a missing reader.
+# It is the AUTONOMY this script reports, and what decides the auto-mode
+# routes of a held gate below.
+_DR_MODE="manual"
+if [ -s "$LOG_FILE" ] && declare -f autonomy_effective >/dev/null 2>&1; then
+  _DR_MODE=$(autonomy_effective "$LOG_FILE") || _DR_MODE="manual"
+fi
+
+# _entry_hold_after_pass <LOG> — rc 0 when the log's last entry-gate hold
+# (GATE|gate|fail|held…) comes after its last gate pass (GATE|gate|done| or
+# GATE|reconcile|done|clean). Line numbers decide, so an earlier pass does
+# not hide a later hold and an earlier hold does not undo a later pass.
+# rc 1 when there is no pass, no hold, or the pass is the later one.
+_entry_hold_after_pass() {
+  local log="$1" ln_pass ln_hold
+  ln_pass=$(grep -nE '^[^|]*\|GATE\|(gate\|done\||reconcile\|done\|clean)' "$log" 2>/dev/null | tail -1 | cut -d: -f1 || true)
+  ln_hold=$(grep -n '^[^|]*|GATE|gate|fail|held' "$log" 2>/dev/null | tail -1 | cut -d: -f1 || true)
+  [ -n "$ln_pass" ] && [ -n "$ln_hold" ] && [ "$ln_hold" -gt "$ln_pass" ]
+}
+
+# _last_entry_hold_text <LOG> — the message of the log's last entry-gate
+# hold line (`held: …`), or nothing when a gate-reconcile hold
+# (GATE|reconcile|done|…held:) comes after it: that hold is a person's to
+# lift. Never fails.
+_last_entry_hold_text() {
+  local log="$1" ln_hold ln_rec
+  ln_hold=$(grep -n '^[^|]*|GATE|gate|fail|held' "$log" 2>/dev/null | tail -1 | cut -d: -f1 || true)
+  [ -n "$ln_hold" ] || return 0
+  ln_rec=$(grep -nE '^[^|]*\|GATE\|reconcile\|done\|.*held:' "$log" 2>/dev/null | tail -1 | cut -d: -f1 || true)
+  if [ -n "$ln_rec" ] && [ "$ln_rec" -gt "$ln_hold" ]; then
+    return 0
+  fi
+  sed -n "${ln_hold}p" "$log" 2>/dev/null |
+    awk -F'|' '{for(i=5;i<=NF;i++) printf "%s%s", (i>5?"|":""), $i; print ""}' || true
+  return 0
+}
+
 if [ ! -s "$LOG_FILE" ]; then
   RESUME_STEP="STEP_1"
 else
@@ -351,6 +398,12 @@ else
     RESUME_STEP="STEP_4_5"
   elif grep -q '^[^|]*|IMPLEMENT|implement|done|' "$LOG_FILE"; then
     RESUME_STEP="STEP_4_5"
+  elif [ "$_DR_MODE" = "auto" ] && _entry_hold_after_pass "$LOG_FILE"; then
+    # auto-mode-no-complexity-hold D7, auto mode only: the entry gate held
+    # after an earlier pass and nothing was implemented since. The branch
+    # below would match the earlier pass and skip the hold; here the later
+    # line decides. semi-auto and manual keep the order below.
+    RESUME_STEP="GATE_HELD"
   elif grep -qE '^[^|]*\|GATE\|(gate\|done\||reconcile\|done\|clean)' "$LOG_FILE"; then
     # Accept both the original gate-check completion marker (GATE|gate|done|)
     # and ticket-gate-reconcile's clean completion marker
@@ -722,14 +775,56 @@ if [ "$RESUME_STEP" = "GATE_HELD" ]; then
     _plog "$LOG_FILE" "META" "manifest" "warn" "REPOS_ROOT_UNRESOLVED — manifest for $TICKET_ID not readable at resume (resolve rc=${_DR_ROOT_RC})"
     hb_gate "resume-point" "fail" "gate state unknown — REPOS_ROOT unresolved"
   else
-    RESUME_STEP="GATE_STILL_HELD"
-    if [ "$GATE_HELD_APPROVED_RC" -ne 0 ]; then
-      _plog "$LOG_FILE" "META" "manifest" "warn" "MANIFEST_MISSING — no local manifest for $TICKET_ID at resume"
+    # No person released this hold. In effective mode `auto` the gate itself
+    # may (auto-mode-no-complexity-hold D7); it decides, never this script:
+    #   - reapprove hold: the reapprove gate is run again. Exit 0 resumes at
+    #     STEP_4 (it writes its own GATE|reapprove|done| line and release);
+    #     any other result leaves the ticket held. The read-only
+    #     `--mode implement` check runs first, with the same rule, so a
+    #     ticket that would hold again gets no second hold line or event.
+    #   - entry hold whose last text is exactly `held: complex ticket`, or
+    #     starts with `held: PLAN_CHANGED_SINCE_APPROVAL`: back to the entry
+    #     gate, STEP_2_5.
+    #   - any other entry hold (an open [needs-human] question, `held:
+    #     default`, a readiness hold), a gate-reconcile hold, and every hold
+    #     in semi-auto or manual mode: still held, as before.
+    _DR_AUTO_ROUTE=""
+    if [ "$_DR_MODE" = "auto" ]; then
+      if [ "$_REAPPROVE_HELD" = "1" ]; then
+        _dr_gate_sh=""
+        if [ -f "$LIB_DIR/gate-check.sh" ]; then
+          _dr_gate_sh="$LIB_DIR/gate-check.sh"
+        elif [ -f "$(dirname "${BASH_SOURCE[0]}")/../../lib/gate-check.sh" ]; then
+          _dr_gate_sh="$(dirname "${BASH_SOURCE[0]}")/../../lib/gate-check.sh"
+        fi
+        if [ -n "$_dr_gate_sh" ] &&
+          bash "$_dr_gate_sh" "$TICKET_ID" "$LOG_FILE" - --mode implement >/dev/null 2>&1 &&
+          bash "$_dr_gate_sh" "$TICKET_ID" "$LOG_FILE" "$HB_LOG_FILE" --mode reapprove >/dev/null 2>&1; then
+          _DR_AUTO_ROUTE="STEP_4"
+        fi
+      else
+        _dr_hold_text=$(_last_entry_hold_text "$LOG_FILE")
+        case "$_dr_hold_text" in
+        "held: complex ticket" | "held: PLAN_CHANGED_SINCE_APPROVAL"*) _DR_AUTO_ROUTE="STEP_2_5" ;;
+        esac
+      fi
     fi
-    if [ "$GATE_HELD_PLAN" = "changed" ]; then
-      hb_gate "resume-point" "fail" "gate still held — PLAN_CHANGED_SINCE_APPROVAL: run approve.sh again"
+    if [ "$_DR_AUTO_ROUTE" = "STEP_4" ]; then
+      RESUME_STEP="STEP_4"
+      hb_gate "resume-point" "ok" "reapprove gate was held; in auto mode it passed when run again — resuming at STEP_4 (re-implement)"
+    elif [ "$_DR_AUTO_ROUTE" = "STEP_2_5" ]; then
+      RESUME_STEP="STEP_2_5"
+      hb_gate "resume-point" "ok" "entry gate was held for complexity or a changed plan; auto mode — resuming at STEP_2_5 (entry gate)"
     else
-      hb_gate "resume-point" "fail" "gate still held — requires approval"
+      RESUME_STEP="GATE_STILL_HELD"
+      if [ "$GATE_HELD_APPROVED_RC" -ne 0 ]; then
+        _plog "$LOG_FILE" "META" "manifest" "warn" "MANIFEST_MISSING — no local manifest for $TICKET_ID at resume"
+      fi
+      if [ "$GATE_HELD_PLAN" = "changed" ]; then
+        hb_gate "resume-point" "fail" "gate still held — PLAN_CHANGED_SINCE_APPROVAL: run approve.sh again"
+      else
+        hb_gate "resume-point" "fail" "gate still held — requires approval"
+      fi
     fi
   fi
 fi
@@ -889,10 +984,10 @@ fi
 # Autonomy is likewise independent of RESUME_STEP: the router writes
 # META|autonomy in its preamble, before the first dispatch, so a fresh STEP_1 run
 # already has it on the log and must report it rather than defaulting to manual.
-if [ -s "$LOG_FILE" ]; then
-  AUTONOMY=$(grep '^[^|]*|META|autonomy|info|' "$LOG_FILE" 2>/dev/null | tail -1 | awk -F'|' '{for(i=5;i<=NF;i++) printf "%s%s", (i>5?"|":""), $i; print ""}' || true)
-fi
-AUTONOMY=${AUTONOMY:-manual}
+# It is the effective mode (lib/autonomy.sh, the strictest line), read above:
+# the router writes this value back to the ticket env file, so a later, looser
+# line in the log must not reach it.
+AUTONOMY="$_DR_MODE"
 
 if [ "$RESUME_STEP" != "STEP_1" ] && [ "$RESUME_STEP" != "GATE_STILL_HELD" ] &&
   [ "$RESUME_STEP" != "REPOS_ROOT_UNRESOLVED" ]; then
@@ -995,7 +1090,7 @@ fi
 #   PR_ITERATE_FROM   — sub-step within PR-ITERATE phase (or empty)
 #   TICKET_DIR        — workspace directory for the ticket (or empty)
 #   COMPLEXITY        — simple|complex (from notes.md)
-#   AUTONOMY          — auto|semi-auto|manual (from pipeline log META|autonomy, defaults to manual)
+#   AUTONOMY          — auto|semi-auto|manual (the strictest pipeline log META|autonomy line, lib/autonomy.sh; defaults to manual)
 #   ARTIFACT_TYPE     — simple-fix|openspec (from EXEC phase completion line)
 #   BRANCH            — git branch name (from IMPLEMENT checkout)
 #   BASE_BRANCH       — base branch resolved by the preamble (from META|branch-context)

@@ -147,12 +147,110 @@ test_unset_autonomy_never_merges() {
   [ "$ok" = 1 ]
 }
 
+# _mode <mode> — record the ticket's autonomy mode at the top of the log.
+_mode() {
+  { echo "2026-10-01T00:00:00Z|META|autonomy|info|$1" && cat "$_ws/log"; } >"$_ws/log.new"
+  mv "$_ws/log.new" "$_ws/log"
+}
+
+# Re-scoped to semi-auto (auto-mode-no-complexity-hold): a complex ticket is
+# not auto-merged there, Smooth or not.
 test_complex_skips() {
+  _setup
+  _mode semi-auto
+  _am --autonomy semi-auto --complexity complex
+  local ok=1
+  [ "$_rc" = 3 ] && ! _merged && grep -q '^AUTO_MERGE_REASON=complexity=complex$' <<<"$_out" || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+test_complex_auto_smooth_merges() {
+  _setup
+  _mode auto
+  _am --complexity complex
+  local ok=1
+  [ "$_rc" = 0 ] && _merged && grep -q '|META|pr-auto-merge|done|12$' "$_ws/log" || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+test_complex_auto_rough_skips() {
+  local ok=1 o
+  for o in Rough Hard; do
+    _setup
+    _mode auto
+    echo "2026-10-01T00:00:03Z|META|outcome-label|info|$o" >>"$_ws/log"
+    _am --complexity complex
+    [ "$_rc" = 3 ] && ! _merged || ok=0
+    _teardown
+  done
+  # No label at all.
+  _setup
+  _mode auto
+  grep -v 'outcome-label' "$_ws/log" >"$_ws/log.new" && mv "$_ws/log.new" "$_ws/log"
+  _am --complexity complex
+  [ "$_rc" = 3 ] && ! _merged || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+test_complex_auto_flag_without_recorded_mode_skips() {
+  # --autonomy auto alone is not enough: the log must say auto as well.
   _setup
   _am --complexity complex
   local ok=1
   [ "$_rc" = 3 ] && ! _merged || ok=0
   _teardown
+  [ "$ok" = 1 ]
+}
+
+test_complex_forged_auto_line_skips() {
+  # semi-auto ticket, an `auto` line appended later, restarted with --auto.
+  _setup
+  _mode semi-auto
+  echo '2026-10-01T00:00:03Z|META|autonomy|info|auto' >>"$_ws/log"
+  _am --complexity complex
+  local ok=1
+  [ "$_rc" = 3 ] && ! _merged || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+test_unknown_complexity_skips() {
+  local ok=1 c
+  for c in "" openspec Complex; do
+    _setup
+    _mode auto
+    _am --complexity "$c"
+    [ "$_rc" = 3 ] && ! _merged || ok=0
+    _teardown
+  done
+  [ "$ok" = 1 ]
+}
+
+test_recorded_manual_mode_beats_auto_flag() {
+  # The env file's AUTONOMY is the requested mode. A log that records
+  # `manual` never auto-merges, simple ticket included.
+  _setup
+  _mode manual
+  _am
+  local ok=1
+  [ "$_rc" = 3 ] && ! _merged &&
+    grep -q 'pr-auto-merge|skip|MERGE_AUTHORIZATION: pipeline autonomy=manual requires human merge' "$_ws/log" || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+test_simple_merges_in_both_recorded_modes() {
+  local ok=1 m
+  for m in auto semi-auto; do
+    _setup
+    _mode "$m"
+    _am --autonomy "$m"
+    [ "$_rc" = 0 ] && _merged || ok=0
+    _teardown
+  done
   [ "$ok" = 1 ]
 }
 
@@ -390,7 +488,14 @@ _run "MERGE_POLICY=on-all-children-done skips" test_merge_policy_on_all_children
 _run "MERGE_POLICY from env file skips" test_merge_policy_from_env_file_skips
 _run "manual autonomy never merges" test_manual_autonomy_never_merges
 _run "unset autonomy never merges" test_unset_autonomy_never_merges
-_run "complex skips" test_complex_skips
+_run "complex in semi-auto skips" test_complex_skips
+_run "complex + auto + Smooth merges" test_complex_auto_smooth_merges
+_run "complex + auto + Rough, Hard or no label skips" test_complex_auto_rough_skips
+_run "complex + --autonomy auto with no mode in the log skips" test_complex_auto_flag_without_recorded_mode_skips
+_run "complex + a forged auto line skips" test_complex_forged_auto_line_skips
+_run "unknown complexity skips" test_unknown_complexity_skips
+_run "a recorded manual mode beats --autonomy auto" test_recorded_manual_mode_beats_auto_flag
+_run "simple merges with auto and semi-auto recorded" test_simple_merges_in_both_recorded_modes
 _run "Rough outcome skips" test_rough_outcome_skips
 _run "no PR number skips" test_no_pr_number_skips
 _run "integration PR guarded" test_integration_pr_guarded

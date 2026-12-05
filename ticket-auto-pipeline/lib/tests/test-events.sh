@@ -163,6 +163,22 @@ test_idem_same_key_appends_once() {
   [ "$rc1" -eq 0 ] && [ "$rc2" -eq 0 ] && [ "$count" -eq 1 ]
 }
 
+# auto-mode-no-complexity-hold D5: the recorded-risk event is in the
+# vocabulary, and its idem key keeps one record per risk version.
+test_regression_risk_recorded_accepted_once_per_version() {
+  _setup
+  local risk_a risk_b rc1=0 rc2=0 rc3=0 got
+  risk_a=$(printf 'a%.0s' {1..64})
+  risk_b=$(printf 'b%.0s' {1..64})
+  emit_event --idem "T-12:regression-recorded:${risk_a:0:12}" "T-12" regression-risk-recorded "{\"risk\":\"$risk_a\"}" >/dev/null || rc1=$?
+  emit_event --idem "T-12:regression-recorded:${risk_a:0:12}" "T-12" regression-risk-recorded "{\"risk\":\"$risk_a\"}" >/dev/null || rc2=$?
+  emit_event --idem "T-12:regression-recorded:${risk_b:0:12}" "T-12" regression-risk-recorded "{\"risk\":\"$risk_b\"}" >/dev/null || rc3=$?
+  got=$(jq -c '[.event, .data]' "$(_outbox T-12)" | tr '\n' ' ')
+  _teardown
+  [ "$rc1" -eq 0 ] && [ "$rc2" -eq 0 ] && [ "$rc3" -eq 0 ] &&
+    [ "$got" = "[\"regression-risk-recorded\",{\"risk\":\"$risk_a\"}] [\"regression-risk-recorded\",{\"risk\":\"$risk_b\"}] " ]
+}
+
 test_idem_distinct_keys_append_two_consecutive_seqs() {
   _setup
   emit_event --idem "T-11:1" "T-11" gate-held '{"reason":"a"}' >/dev/null
@@ -283,6 +299,7 @@ _run "record shape is exactly the 8 declared keys" test_record_shape_is_closed
 _run "usage errors reject without writing" test_usage_errors
 _run "idem: same key appends once, both calls exit 0" test_idem_same_key_appends_once
 _run "idem: distinct keys append two consecutive seqs" test_idem_distinct_keys_append_two_consecutive_seqs
+_run "regression-risk-recorded: accepted, one record per risk version" test_regression_risk_recorded_accepted_once_per_version
 _run "idem: suppressed append does not advance seq" test_idem_suppressed_append_does_not_advance_seq
 _run "idem: concurrent same-key emission appends exactly once" test_idem_concurrent_same_key_appends_exactly_once
 

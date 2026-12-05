@@ -40,10 +40,10 @@
       "on_value": "auto",
       "values": ["auto", "semi-auto", "manual"],
       "category": "safety",
-      "summary": "Autonomy fleetd dispatches every ticket with (/ticket-auto --auto, --semi-auto or --manual), Unset, whole-ticket spawn uses auto and phase dispatch keeps the preamble's TICKET_AUTONOMY, else manual. Shown as on when it is auto: simple tickets auto-approve and auto-merge.",
+      "summary": "Autonomy fleetd dispatches every ticket with (/ticket-auto --auto, --semi-auto or --manual), Unset, whole-ticket spawn uses auto and phase dispatch keeps the preamble's TICKET_AUTONOMY, else manual. Shown as on when it is auto: no ticket waits for a person because of its complexity. A ticket's mode is the strictest one its pipeline log records, so a restart can tighten it and never loosen it.",
       "requires": [],
       "recommend": "situational",
-      "why": "auto is the old fixed behaviour and keeps a fleet hands-off; complex tickets still stop at the approval gate until a person runs bash ~/.claude/skills/ticket-approve/approve.sh <ID> in their own terminal, from the tickets root. Use manual to hold every ticket at that gate and leave every PR merge to a person. semi-auto currently gates and merges exactly like auto. fleet-env-check refuses any other value at fleetd startup.",
+      "why": "auto keeps a fleet hands-off: simple and complex tickets are approved by policy, a Regression Risk is recorded and not gated, and a pull request merges on a Smooth outcome (Rough or Hard waits for a person's merge). In auto a ticket still stops at the approval gate when its plan has an open question that only a person can answer, or when the policy approval could not be recorded. semi-auto is the mode before this rule: simple tickets auto-approve and auto-merge, a complex ticket stops until a person runs bash ~/.claude/skills/ticket-approve/approve.sh <ID> in their own terminal, from the tickets root, its pull request waits for a person's merge, and a Regression Risk needs a person's acknowledgement. Use manual to hold every ticket at that gate and leave every PR merge to a person. Unset, the two dispatch paths differ: whole-ticket spawn runs auto, phase dispatch runs TICKET_AUTONOMY, else manual. fleet-env-check refuses any other value at fleetd startup.",
       "docs": "fleet-controller/CLAUDE.md#configuration"
     },
     {
@@ -57,7 +57,7 @@
         { "flag": "FLEETD_SPAWN_ENABLED" }
       ],
       "recommend": "situational",
-      "why": "Turn on once you trust planner output to start work unattended. Off, every epic waits for an explicit /fleet-controller dispatch or POST /dispatch. The approval gate still stops complex tickets either way.",
+      "why": "Turn on once you trust planner output to start work unattended. Off, every epic waits for an explicit /fleet-controller dispatch or POST /dispatch. The approval gate still applies either way: under FLEET_WORKER_AUTONOMY=auto it stops only a ticket whose plan has an open question for a person, under semi-auto every complex ticket, under manual every ticket.",
       "docs": "fleet-controller/CLAUDE.md#configuration"
     },
     {

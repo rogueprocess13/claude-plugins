@@ -868,7 +868,7 @@
       "diagram": {
         "kind": "human",
         "phase": "GATE",
-        "note": "A person running approve.sh in their own terminal (provenance human; /ticket-approve prints the command), or gate-check.sh auto-approving a simple ticket in auto/semi-auto mode (provenance policy). Writes manifest approved / approval_provenance, not a tracker label. When approve.sh shows a Regression Risk the person types the risk id, and the same answer acknowledges the versions shown (gate-released, via approve); it never acknowledges a risk it could not show."
+        "note": "A person running approve.sh in their own terminal (provenance human; /ticket-approve prints the command), or gate-check.sh approving by policy (provenance policy): a simple ticket in semi-auto mode, a simple or complex ticket in auto mode. Writes manifest approved / approval_provenance, not a tracker label. When approve.sh shows a Regression Risk the person types the risk id, and the same answer acknowledges the versions shown (gate-released, via approve); it never acknowledges a risk it could not show."
       }
     },
     "human-reject": {
@@ -1281,15 +1281,15 @@ const DATA = {
       ],
       steps: [
         { name: "gate-check",         desc: "Bash-only gate (gate-check.sh --mode entry). Five layered checks: (2.5) content quality score from critique — BLOCKED status or score <40 holds; (2.5a) ZERO_AC gate-stop if ticket has no ACs; (2.5b) BUG_NO_REPRO gate-stop if bug ticket lacks repro steps; (2.6) verification readiness — holds if 2+ of 4 prerequisites missing in plan artifact. No LLM involved." },
-        { name: "complexity-routing", desc: "Tickets that clear all content checks: simple + auto|semi-auto → auto-approve immediately. complex OR manual mode → hold in Approve until a person runs approve.sh (or reject.sh) in their own terminal; /ticket-approve and /ticket-reject print the command. Autonomy resolved once at startup." },
+        { name: "complexity-routing", desc: "Tickets that clear all content checks: auto mode → simple and complex tickets are approved by policy; only an open [needs-human] question holds. semi-auto → simple auto-approves, complex holds. manual → every ticket holds. A hold stays in Approve until a person runs approve.sh (or reject.sh) in their own terminal; /ticket-approve and /ticket-reject print the command. The mode is the strictest one the pipeline log records: a later run can tighten it, never loosen it." },
         { name: "gate-reconcile",     desc: "When a person approves a held ticket (approve.sh in their own terminal), a gate-reconcile agent (STEP_3_5) fetches Linear comments, evaluates open questions, and either passes clean or re-holds with an amendment cycle." },
       ],
       gateText: {
         title: "Multi-layer content gate",
-        body: "Checks run in order before complexity routing: <code>CRITIQUE_BLOCKED</code> or score &lt;40 holds the ticket; <code>ZERO_AC</code> and <code>BUG_NO_REPRO</code> are hard stops; verification readiness (2+ prerequisites missing) holds. Only tickets that clear all structural checks proceed to complexity routing — <code>simple</code> auto-approves in auto mode, <code>complex</code> waits for a person to run <code>bash ~/.claude/skills/ticket-approve/approve.sh &lt;ID&gt;</code> in their own terminal, from the tickets root. Approval is a local manifest fact: an <code>approved</code> label added in Linear does nothing."
+        body: "Checks run in order before complexity routing: <code>CRITIQUE_BLOCKED</code> or score &lt;40 holds the ticket; <code>ZERO_AC</code> and <code>BUG_NO_REPRO</code> are hard stops; verification readiness (2+ prerequisites missing) holds. Only tickets that clear all structural checks proceed to complexity routing — in auto mode the pipeline stops for a person only when it has a question it cannot answer, so <code>simple</code> and <code>complex</code> tickets are approved by policy; in semi-auto mode <code>simple</code> auto-approves and <code>complex</code> waits for a person to run <code>bash ~/.claude/skills/ticket-approve/approve.sh &lt;ID&gt;</code> in their own terminal, from the tickets root. Approval is a local manifest fact: an <code>approved</code> label added in Linear does nothing."
       },
       outcomes: [
-        { verdict: "auto",  label: "simple",        desc: "Cleared all content gates + auto/semi-auto mode. gate-check.sh fires human-approve with provenance policy: manifest approved, Approve → Ready." },
+        { verdict: "auto",  label: "policy",        desc: "Cleared all content gates, no open question, and the mode allows it (auto: simple or complex; semi-auto: simple). gate-check.sh fires human-approve with provenance policy: manifest approved, Approve → Ready." },
         { verdict: "pass",  label: "human-approve", desc: "A person runs approve.sh in a terminal and types one id back (the risk id when a Regression Risk is shown, else the ticket id): manifest approved (provenance human), Approve → Ready; the risk versions shown are acknowledged by the same answer." },
         { verdict: "fail",  label: "human-reject",  desc: "A person runs reject.sh in a terminal: approval cleared, loops back to Todo for re-appraisal." },
       ],
@@ -1343,8 +1343,8 @@ const DATA = {
       ],
       outcomes: [
         { verdict: "pass", label: "✅ pass → Done",  desc: "uat_decide_trigger picks pr-review-pass-done when this run may merge: UAT Policy epic, or per-ticket with no UAT target. Review → Done." },
-        { verdict: "pass", label: "✅ pass → await merge", desc: "UAT Policy epic and the PR is left for a human merge (manual autonomy / epic Merge Policy): pr-review-pass-merge-pending adds reviewed and the ticket stays in Review. merge-poll.sh fires merge-observed (Review → Done) once the merge is seen." },
-        { verdict: "pass", label: "✅ pass → UAT",   desc: "uat_decide_trigger picks pr-review-pass-uat: per-ticket policy with a UAT target, or, under per-ticket policy, the PR is left for a human merge (manual autonomy / epic Merge Policy). Review → UAT; a person later fires uat-pass." },
+        { verdict: "pass", label: "✅ pass → await merge", desc: "UAT Policy epic and the PR is left for a human merge (manual autonomy, an epic Merge Policy, or a complex ticket outside auto mode with a Smooth outcome): pr-review-pass-merge-pending adds reviewed and the ticket stays in Review. merge-poll.sh fires merge-observed (Review → Done) once the merge is seen." },
+        { verdict: "pass", label: "✅ pass → UAT",   desc: "uat_decide_trigger picks pr-review-pass-uat: per-ticket policy with a UAT target, or, under per-ticket policy, the PR is left for a human merge (manual autonomy, an epic Merge Policy, or a complex ticket outside auto mode with a Smooth outcome). Review → UAT; a person later fires uat-pass." },
         { verdict: "fail", label: "⚠ warn → iterate", desc: "Requirements unmet. pr-review-fail adds rejected (no state change), then pr-iterate loops Review → Ready → IMPLEMENT → VERIFY → PR-REVIEW. Max 3 ITERATION cycles, then PR_REVIEW_EXHAUSTED." },
       ],
       stopCodes: [
