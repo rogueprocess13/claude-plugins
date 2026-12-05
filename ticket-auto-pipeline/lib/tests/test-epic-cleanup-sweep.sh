@@ -1,0 +1,483 @@
+#!/usr/bin/env bash
+# test-epic-cleanup-sweep.sh — lib/epic-cleanup-sweep.sh (epic-cleanup-sweep):
+# the one cleanup ticket of an epic. One case per scenario of the spec
+# requirement "The sweep creates exactly one cleanup ticket per epic", plus
+# the resume, backoff and working-directory rules. create.sh is a stub: no
+# network and no tracker call.
+# Usage: bash test-epic-cleanup-sweep.sh [test_name_filter]
+# -u (nounset) intentionally omitted: Claude Code shell snapshots inject
+# ZSH_VERSION references that trigger false-positive "unbound variable"
+# errors in this bash version when nounset is active.
+set -eo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+LIB_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+SWEEP_SH="$LIB_DIR/epic-cleanup-sweep.sh"
+
+exec </dev/null
+
+unset REPOS_ROOT FLEET_PIPELINE_LOG_DIR LOG_FILE TAP_LOG TICKET_ID LINEAR_API_KEY
+unset EPIC_CLEANUP_SWEEP_NOW EPIC_CLEANUP_SWEEP_CREATE_SH
+
+source "$LIB_DIR/manifest-write.sh"
+
+T=$(mktemp -d)
+trap 'rm -rf "$T"' EXIT
+
+PASS=0
+FAIL=0
+FILTER="${1:-}"
+NOW=1800000000
+
+_run() {
+  local name="$1"
+  shift
+  [ -n "$FILTER" ] && [[ "$name" != *"$FILTER"* ]] && return 0
+  if "$@"; then
+    echo "PASS: $name"
+    ((PASS++)) || true
+  else
+    echo "FAIL: $name"
+    ((FAIL++)) || true
+  fi
+}
+
+# _root <name> — a fresh tickets root that is also REPOS_ROOT, epic TST-100
+# with children TST-1 and TST-2, a state dir and a create.sh stub.
+# The stub reads, for its Nth call: rc.N (exit code, default 0), out.N
+# (stdout) and manifest.N (a ticket id whose _adhoc manifest it writes, as
+# the real create.sh does on exit 0). It records args.N (one argument per
+# line), body.N, env.N (the DOR_STRICT_ variables it saw) and the call count.
+_root() {
+  ROOT="$T/$1"
+  STUB="$ROOT/.stub"
+  STATE="$ROOT/.state/TST-100-cleanup-sweep.json"
+  mkdir -p "$ROOT/logs" "$STUB" "$ROOT/.state"
+  export REPOS_ROOT="$ROOT" FLEET_PIPELINE_LOG_DIR="$ROOT/logs"
+  write_epic_manifest "TST-100" "epic/tst-100" "per-ticket" "manual" '["TST-1","TST-2"]' >/dev/null
+  cat >"$STUB/create.sh" <<STUBEOF
+#!/usr/bin/env bash
+n=\$((\$(cat "$STUB/count" 2>/dev/null || echo 0) + 1))
+echo "\$n" >"$STUB/count"
+printf '%s\n' "\$@" >"$STUB/args.\$n"
+env | grep '^DOR_STRICT_' >"$STUB/env.\$n" || true
+prev=""
+for a in "\$@"; do
+  if [ "\$prev" = "--body-file" ]; then cp "\$a" "$STUB/body.\$n"; fi
+  prev="\$a"
+done
+if [ -f "$STUB/manifest.\$n" ]; then
+  (
+    source "$LIB_DIR/manifest-write.sh"
+    write_ticket_manifest "\$(cat "$STUB/manifest.\$n")" _adhoc chore
+  ) >/dev/null
+fi
+if [ -f "$STUB/out.\$n" ]; then cat "$STUB/out.\$n"; fi
+echo "ticket-create: stub message \$n" >&2
+exit "\$(cat "$STUB/rc.\$n" 2>/dev/null || echo 0)"
+STUBEOF
+}
+
+# _notes <TID> <pr> <note-line>... — a notes.md with one review block.
+_notes() {
+  local tid="$1" pr="$2" dir line
+  shift 2
+  dir="$ROOT/${tid}--some-ticket"
+  mkdir -p "$dir"
+  {
+    printf '# Notes\n\n## Review Notes\n\n<!-- REVIEW-NOTES pr=%s -->\n' "$pr"
+    printf '### PR #%s — 2026-01-01 (fix threshold: major)\n' "$pr"
+    for line in "$@"; do
+      printf '%s\n' "$line"
+    done
+    printf '<!-- /REVIEW-NOTES pr=%s -->\n' "$pr"
+  } >"$dir/notes.md"
+}
+
+_three_notes() {
+  _notes TST-1 12 '- #2 partial minor — Error text is translated' '- #3 partial nit — Spacing'
+  _notes TST-2 7 '- #5 missing nit — Button label casing'
+}
+
+# _stub <n> <rc> [<stdout>] — what the stub's Nth call does.
+_stub() {
+  echo "$2" >"$STUB/rc.$1"
+  if [ -n "${3:-}" ]; then
+    printf '%s\n' "$3" >"$STUB/out.$1"
+  fi
+}
+
+_json() {
+  printf '{"identifier":"%s","id":"uuid-%s","url":"https://example.invalid/%s","type":"chore","kind":"enabler","manifest":%s}\n' \
+    "$1" "$1" "$1" "${2:-true}"
+}
+
+# _sweep [args...] — runs the sweep for TST-100 from another directory.
+# Sets OUT, RC.
+_sweep() {
+  RC=0
+  OUT=$(cd "$T" && LINEAR_API_KEY=test EPIC_CLEANUP_SWEEP_CREATE_SH="$STUB/create.sh" \
+    EPIC_CLEANUP_SWEEP_NOW="$NOW" bash "$SWEEP_SH" TST-100 --state-file "$STATE" "$@" \
+    2>"$ROOT/stderr") || RC=$?
+}
+
+_calls() { cat "$STUB/count" 2>/dev/null || echo 0; }
+_st() { jq -r --arg f "$1" '.[$f] | tostring' "$STATE"; }
+_arg_after() { awk -v want="$2" 'prev == want { print; exit } { prev = $0 }' "$STUB/args.$1"; }
+_out_is() { [ "$OUT" = "SWEEP=$1"$'\n'"TID=$2" ]; }
+_has_child() {
+  get_epic_manifest_field TST-100 children | jq -e --arg c "$1" 'index($c) != null' >/dev/null
+}
+_state() {
+  jq -n --arg s "$1" --arg t "${2:-}" --argjson a "${3:-0}" --argjson n "${4:-0}" \
+    '{state: $s, tid: $t, attempts: $a, next_try_at: $n, last_error: "", at: "2026-01-01T00:00:00Z"}' \
+    >"$STATE"
+}
+_marked() {
+  [ "$(get_epic_manifest_field TST-100 cleanup_ticket)" = "$1" ] &&
+    [ "$(get_ticket_manifest_field "$1" cleanup)" = "true" ] && _has_child "$1"
+}
+
+# ── spec scenarios ───────────────────────────────────────────────────────────
+
+test_epic_with_notes() {
+  _root notes
+  _three_notes
+  _stub 1 0 "$(_json TST-9)"
+  echo TST-9 >"$STUB/manifest.1"
+  _sweep
+  [ "$RC" -eq 0 ] && _out_is created TST-9 || {
+    echo "  rc=$RC out=$OUT"
+    cat "$ROOT/stderr"
+    return 1
+  }
+  [ "$(_st state)" = "done" ] && [ "$(_st tid)" = "TST-9" ] || return 1
+  _marked TST-9 || return 1
+  [ "$(_calls)" -eq 1 ] || return 1
+  [ "$(_arg_after 1 --type)" = "chore" ] && [ "$(_arg_after 1 --kind)" = "enabler" ] &&
+    [ "$(_arg_after 1 --parent)" = "TST-100" ] || return 1
+  ! grep -qx -- '--duplicate-ok' "$STUB/args.1" || return 1
+  grep -q '^## Review Notes to verify$' "$STUB/body.1" &&
+    grep -qx '> #5 missing nit — Button label casing' "$STUB/body.1"
+}
+
+test_title_names_the_epic() {
+  _root title
+  _three_notes
+  _stub 1 0 "$(_json TST-9)"
+  _sweep --epic-title "Billing export"
+  [ "$(_arg_after 1 --title)" = "Cleanup: review notes for TST-100 — Billing export" ] || return 1
+  # The epic manifest's own title field is used when no flag is given.
+  _root title2
+  _three_notes
+  _manifest_update "$(get_epic_manifest_path TST-100)" '.title = "Billing export"' >/dev/null
+  _stub 1 0 "$(_json TST-9)"
+  _sweep
+  [ "$(_arg_after 1 --title)" = "Cleanup: review notes for TST-100 — Billing export" ]
+}
+
+test_title_ends_at_the_epic_id_without_a_title() {
+  _root notitle
+  _three_notes
+  _stub 1 0 "$(_json TST-9)"
+  _sweep
+  [ "$(_arg_after 1 --title)" = "Cleanup: review notes for TST-100" ]
+}
+
+test_epic_with_no_notes() {
+  _root nonotes
+  _sweep
+  [ "$RC" -eq 0 ] && _out_is none "" || return 1
+  [ "$(_calls)" -eq 0 ] && [ "$(_st state)" = "none" ] || return 1
+  # Final: notes that appear later change nothing.
+  _three_notes
+  _sweep
+  _out_is none "" && [ "$(_calls)" -eq 0 ]
+}
+
+test_another_epics_cleanup_ticket_is_open() {
+  _root other
+  _three_notes
+  # Without an epic title the two titles differ only by the epic id, and
+  # TST-100 is a prefix of TST-1000: neither line may be adopted.
+  _stub 1 3 "DUPLICATE|TST-50|100|Cleanup: review notes for TST-200
+DUPLICATE|TST-51|100|Cleanup: review notes for TST-1000 — Other"
+  _stub 2 0 "DUPLICATE|TST-50|100|Cleanup: review notes for TST-200
+$(_json TST-9)"
+  _sweep
+  _out_is created TST-9 || {
+    echo "  out=$OUT"
+    return 1
+  }
+  [ "$(_calls)" -eq 2 ] || return 1
+  ! grep -qx -- '--duplicate-ok' "$STUB/args.1" || return 1
+  [ "$(_arg_after 2 --duplicate-ok)" = "automatic sweep for TST-100" ] || return 1
+  [ "$(_st state)" = "done" ] && _marked TST-9
+}
+
+test_this_epics_cleanup_ticket_already_exists() {
+  _root adopt
+  _three_notes
+  _stub 1 3 "DUPLICATE|TST-50|100|Cleanup: review notes for TST-200 — Other
+DUPLICATE|TST-9|100|Cleanup: review notes for TST-100 — Billing | export"
+  _sweep --epic-title "Billing | export"
+  _out_is created TST-9 || return 1
+  [ "$(_calls)" -eq 1 ] || return 1
+  # The adopted ticket had no manifest: the sweep wrote it.
+  [ "$(get_ticket_manifest_field TST-9 initiative)" = "_adhoc" ] || return 1
+  [ "$(_st state)" = "done" ] && _marked TST-9
+}
+
+test_adopts_a_ticket_whose_title_ends_at_the_epic_id() {
+  _root adoptbare
+  _three_notes
+  _stub 1 3 "DUPLICATE|TST-9|100|Cleanup: review notes for TST-100"
+  _sweep
+  _out_is created TST-9 && [ "$(_calls)" -eq 1 ] && _marked TST-9
+}
+
+test_created_but_manifest_write_failed() {
+  _root exit5
+  _three_notes
+  _stub 1 5 "$(_json TST-9 false)"
+  _sweep
+  _out_is created TST-9 || return 1
+  [ "$(_calls)" -eq 1 ] || return 1
+  [ "$(get_ticket_manifest_field TST-9 type)" = "chore" ] &&
+    [ "$(get_ticket_manifest_field TST-9 initiative)" = "_adhoc" ] || return 1
+  [ "$(_st state)" = "done" ] && _marked TST-9 || return 1
+  _sweep
+  _out_is created TST-9 && [ "$(_calls)" -eq 1 ]
+}
+
+test_failure_after_create() {
+  _root resume
+  _three_notes
+  _state created TST-9
+  _sweep
+  _out_is created TST-9 || return 1
+  [ "$(_calls)" -eq 0 ] || return 1
+  [ "$(_st state)" = "done" ] && [ "$(_st tid)" = "TST-9" ] && _marked TST-9
+}
+
+test_epic_names_another_cleanup_ticket() {
+  _root markfail
+  _three_notes
+  # State `created` for TST-9 against an epic that already names TST-8: the
+  # writer refuses a second cleanup ticket, and the sweep gives up.
+  write_ticket_manifest TST-8 _adhoc chore >/dev/null
+  set_epic_cleanup_ticket TST-100 TST-8 >/dev/null
+  _state created TST-9
+  _sweep
+  _out_is failed-final TST-9 || return 1
+  [ "$(_st state)" = "failed-final" ] && [[ "$(_st last_error)" == *"TST-8"* ]] || return 1
+  [ "$(get_epic_manifest_field TST-100 cleanup_ticket)" = "TST-8" ] && ! _has_child TST-9
+}
+
+test_state_creating_found_on_a_later_run() {
+  _root creating
+  _three_notes
+  _state creating ""
+  _stub 1 3 "DUPLICATE|TST-9|100|Cleanup: review notes for TST-100 — Billing export"
+  _sweep --epic-title "Billing export"
+  _out_is created TST-9 || return 1
+  [ "$(_calls)" -eq 1 ] || return 1
+  ! grep -qx -- '--duplicate-ok' "$STUB/args.1" || return 1
+  [ "$(_st state)" = "done" ] && _marked TST-9
+}
+
+test_body_or_usage_failure() {
+  local code
+  for code in 1 2; do
+    _root "final$code"
+    _three_notes
+    _stub 1 "$code"
+    _sweep
+    _out_is failed-final "" || return 1
+    [ "$(_st state)" = "failed-final" ] || return 1
+    [[ "$(_st last_error)" == "create.sh exit $code: ticket-create: stub message 1" ]] || return 1
+    _sweep
+    _out_is failed-final "" && [ "$(_calls)" -eq 1 ] || return 1
+    [ -z "$(get_epic_manifest_field TST-100 cleanup_ticket)" ] || return 1
+  done
+}
+
+test_tracker_failure() {
+  _root fail4
+  _three_notes
+  _stub 1 4
+  _sweep
+  _out_is failed "" || return 1
+  [ "$(_st state)" = "failed" ] && [ "$(_st attempts)" = "1" ] &&
+    [ "$(_st next_try_at)" = "$((NOW + 300))" ] || return 1
+  # Before next_try_at: create is not called and nothing is counted.
+  NOW=$((NOW + 299)) _sweep
+  _out_is failed "" && [ "$(_calls)" -eq 1 ] && [ "$(_st attempts)" = "1" ]
+}
+
+test_tracker_failure_three_times() {
+  _root fail3
+  _three_notes
+  _stub 1 4
+  _stub 2 4
+  _stub 3 4
+  _sweep
+  NOW=$((NOW + 300)) _sweep
+  _out_is failed "" && [ "$(_st attempts)" = "2" ] &&
+    [ "$(_st next_try_at)" = "$((NOW + 300 + 1800))" ] || return 1
+  NOW=$((NOW + 300 + 1800)) _sweep
+  _out_is failed-final "" || return 1
+  [ "$(_st state)" = "failed-final" ] && [ "$(_st attempts)" = "3" ] && [ "$(_calls)" -eq 3 ] || return 1
+  NOW=$((NOW + 999999)) _sweep
+  _out_is failed-final "" && [ "$(_calls)" -eq 3 ]
+}
+
+test_retry_after_failure_creates() {
+  _root retry
+  _three_notes
+  _stub 1 4
+  _stub 2 0 "$(_json TST-9)"
+  _sweep
+  NOW=$((NOW + 300)) _sweep
+  _out_is created TST-9 && [ "$(_st state)" = "done" ] && [ "$(_calls)" -eq 2 ] && _marked TST-9
+}
+
+test_second_duplicate_counts_as_a_tracker_failure() {
+  _root dup2
+  _three_notes
+  _stub 1 3 "DUPLICATE|TST-50|100|Cleanup: review notes for TST-200"
+  _stub 2 3 "DUPLICATE|TST-50|100|Cleanup: review notes for TST-200"
+  _sweep
+  _out_is failed "" && [ "$(_calls)" -eq 2 ] && [ "$(_st attempts)" = "1" ]
+}
+
+test_no_id_on_stdout_is_a_tracker_failure() {
+  _root noid
+  _three_notes
+  _stub 1 0 "DOR_ADVISORY=[\"VPLAN_MISSING\"]"
+  _sweep
+  _out_is failed "" && [ "$(_st state)" = "failed" ] && [ "$(_st tid)" = "" ]
+}
+
+test_state_dir_was_wiped() {
+  # The epic manifest already names a cleanup ticket.
+  _root wiped1
+  _three_notes
+  write_ticket_manifest TST-9 _adhoc chore >/dev/null
+  set_epic_cleanup_ticket TST-100 TST-9 >/dev/null
+  _sweep
+  _out_is created TST-9 && [ "$(_calls)" -eq 0 ] && [ "$(_st state)" = "done" ] && _marked TST-9 || return 1
+  # A child is marked `cleanup`, the epic names none.
+  _root wiped2
+  _three_notes
+  write_ticket_manifest TST-2 TST-100 chore >/dev/null
+  _manifest_update "$(get_ticket_manifest_path TST-2)" '.cleanup = true' >/dev/null
+  _sweep
+  _out_is created TST-2 && [ "$(_calls)" -eq 0 ] && [ "$(_st state)" = "done" ] || return 1
+  [ -z "$(get_epic_manifest_field TST-100 cleanup_ticket)" ]
+}
+
+test_only_two_output_lines() {
+  _root lines
+  _three_notes
+  _stub 1 0 "DOR_ADVISORY=[\"VPLAN_MISSING\",\"AC_UNTAGGED\"]
+$(_json TST-9)"
+  _sweep
+  [ "$(printf '%s\n' "$OUT" | wc -l)" -eq 2 ] && _out_is created TST-9
+}
+
+# ── beyond the spec scenarios ────────────────────────────────────────────────
+
+test_final_states_do_nothing() {
+  _root finals
+  _three_notes
+  _state baseline
+  _sweep
+  _out_is none "" && [ "$(_calls)" -eq 0 ] || return 1
+  _state "done" TST-9
+  _sweep
+  _out_is created TST-9 && [ "$(_calls)" -eq 0 ] || return 1
+  # `done` is final: nothing is marked again.
+  [ -z "$(get_epic_manifest_field TST-100 cleanup_ticket)" ]
+}
+
+test_runs_from_any_directory() {
+  _root cwd
+  _three_notes
+  _stub 1 0 "$(_json TST-9)"
+  # A relative state file is relative to the caller's directory, and an
+  # explicit tickets root differs from REPOS_ROOT.
+  mkdir -p "$ROOT/elsewhere" "$ROOT/repos"
+  mv "$ROOT/.ticket-auto" "$ROOT/repos/.ticket-auto"
+  RC=0
+  OUT=$(cd "$ROOT/elsewhere" && REPOS_ROOT="$ROOT/repos" LINEAR_API_KEY=test \
+    EPIC_CLEANUP_SWEEP_CREATE_SH="$STUB/create.sh" bash "$SWEEP_SH" TST-100 \
+    --state-file sweep.json --tickets-root "$ROOT" 2>"$ROOT/stderr") || RC=$?
+  _out_is created TST-9 || {
+    echo "  rc=$RC out=$OUT"
+    return 1
+  }
+  [ "$(jq -r .state "$ROOT/elsewhere/sweep.json")" = "done" ] || return 1
+  grep -qx '> #5 missing nit — Button label casing' "$STUB/body.1"
+}
+
+test_strict_readiness_switches_are_not_passed_on() {
+  _root strict
+  _three_notes
+  _stub 1 0 "$(_json TST-9)"
+  export DOR_STRICT_VPLAN=true DOR_STRICT_TEST_DATA=true
+  _sweep
+  unset DOR_STRICT_VPLAN DOR_STRICT_TEST_DATA
+  _out_is created TST-9 && [ ! -s "$STUB/env.1" ]
+}
+
+test_state_file_is_complete_and_leaves_no_temp_file() {
+  _root shape
+  _three_notes
+  _stub 1 4
+  _sweep
+  [ "$(jq -r 'keys | join(",")' "$STATE")" = "at,attempts,last_error,next_try_at,state,tid" ] || return 1
+  [ "$(find "$ROOT/.state" -type f | wc -l)" -eq 1 ] || return 1
+  [[ "$(_st last_error)" == "create.sh exit 4: ticket-create: stub message 1" ]]
+}
+
+test_refusals_print_nothing_and_write_no_state() {
+  _root refuse
+  _three_notes
+  local rc=0 out
+  out=$(cd "$T" && EPIC_CLEANUP_SWEEP_CREATE_SH="$STUB/create.sh" bash "$SWEEP_SH" TST-100 \
+    --state-file "$STATE" 2>/dev/null) || rc=$?
+  [ "$rc" -eq 2 ] && [ -z "$out" ] && [ ! -e "$STATE" ] || return 1
+  rc=0
+  out=$(cd "$T" && LINEAR_API_KEY=test bash "$SWEEP_SH" 'TST 100' --state-file "$STATE" 2>/dev/null) || rc=$?
+  [ "$rc" -eq 2 ] && [ -z "$out" ] || return 1
+  rc=0
+  out=$(cd "$T" && LINEAR_API_KEY=test bash "$SWEEP_SH" TST-100 2>/dev/null) || rc=$?
+  [ "$rc" -eq 2 ] && [ -z "$out" ] || return 1
+  rc=0
+  out=$(cd "$T" && LINEAR_API_KEY=test bash "$SWEEP_SH" TST-404 --state-file "$STATE" 2>/dev/null) || rc=$?
+  [ "$rc" -eq 1 ] && [ -z "$out" ] && [ ! -e "$STATE" ] || return 1
+  # A state file that cannot be read stops the run before any create.
+  echo 'not json' >"$STATE"
+  _sweep
+  [ "$RC" -eq 1 ] && [ -z "$OUT" ] && [ "$(_calls)" -eq 0 ]
+}
+
+test_unwritable_state_never_calls_create() {
+  _root rostate
+  _three_notes
+  STATE="$ROOT/.state/file-not-dir/TST-100-cleanup-sweep.json"
+  : >"$ROOT/.state/file-not-dir"
+  _sweep
+  [ "$RC" -eq 1 ] && [ -z "$OUT" ] && [ "$(_calls)" -eq 0 ]
+}
+
+# ── dispatcher ───────────────────────────────────────────────────────────────
+
+for func in $(declare -F | grep '^declare -f test_' | sed 's/declare -f //'); do
+  _run "$func" "$func"
+done
+
+echo "---"
+echo "Results: $PASS passed, $FAIL failed"
+[ "$FAIL" -eq 0 ] || exit 1

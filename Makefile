@@ -134,6 +134,7 @@ test-lib:
 	bash ticket-auto-pipeline/lib/tests/test-pr-review-severity.sh
 	bash ticket-auto-pipeline/lib/tests/test-review-notes.sh
 	bash ticket-auto-pipeline/lib/tests/test-epic-review-notes.sh
+	bash ticket-auto-pipeline/lib/tests/test-epic-cleanup-sweep.sh
 	bash ticket-auto-pipeline/lib/tests/test-plan-append-review.sh
 	bash ticket-auto-pipeline/lib/tests/test-router-step.sh
 	bash ticket-auto-pipeline/lib/tests/test-plan-review.sh
