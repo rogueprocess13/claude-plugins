@@ -32,9 +32,15 @@
 #            lib-sync-check.sh reads the plugin as stale and tries again:
 #              - <root>/.claude-plugin/plugin.json names this plugin (a folder
 #                still being extracted, or a wiped cache, has none),
-#              - with a previous stamp, the copy list is not smaller than half
-#                of the previous one (one stderr line says so). A version that
-#                really ships less than half: delete the stamp file once.
+#              - the copy list is not empty.
+#   shrunk   A whole folder whose copy list is smaller than half of the
+#            previous stamp's list is in doubt: a version may really ship that
+#            little. The run writes the new stamp (new version and root) with
+#            the union of the previous and the new list, removes nothing, and
+#            says so in one stderr line. The stamp then matches the installed
+#            version, so nothing retries. A later sync whose list is at least
+#            half of that union removes what it dropped, as usual. Until then
+#            a person may delete the leftover files by hand.
 #
 # Use
 #   sync_contract_begin <plugin> [<skills dir>]   reads the previous stamp
@@ -153,13 +159,19 @@ sync_contract_finish() {
     echo "sync-contract: $_SC_PLUGIN: ${root%/} has no .claude-plugin/plugin.json naming it; previous stamp kept, nothing removed" >&2
     return 0
   fi
+  # A whole folder whose list shrank by more than half: the stamp is written
+  # with both lists, so the version settles and no file is removed on doubt.
+  local stamp_list="$list" shrunk="" n_new n_prev prev_ok="" rel
   if [ -n "$_SC_PREV" ]; then
-    local n_new n_prev
     n_new=$(printf '%s\n' "$list" | awk 'length($0) { n++ } END { print n + 0 }') || n_new=0
     n_prev=$(printf '%s\n' "$_SC_PREV" | awk 'length($0) { n++ } END { print n + 0 }') || n_prev=0
     if [ $((n_new * 2)) -lt "$n_prev" ]; then
-      echo "sync-contract: $_SC_PLUGIN: copy list fell from $n_prev to $n_new files; previous stamp kept, nothing removed" >&2
-      return 0
+      shrunk=1
+      while IFS= read -r rel; do
+        if _sc_rel_ok "$rel"; then prev_ok="${prev_ok}${rel}"$'\n'; fi
+      done <<<"$_SC_PREV"
+      stamp_list=$(printf '%s\n%s' "$list" "$prev_ok" | LC_ALL=C sort -u) || return 0
+      echo "sync-contract: $_SC_PLUGIN: copy list fell from $n_prev to $n_new files; stamp lists the old and new files, nothing removed" >&2
     fi
   fi
 
@@ -168,7 +180,7 @@ sync_contract_finish() {
   if ! {
     printf '{\n  "plugin": "%s",\n  "version": "%s",\n  "root": "%s",\n  "files": [\n' \
       "$(_sc_json_str "$_SC_PLUGIN")" "$(_sc_json_str "$version")" "$(_sc_json_str "${root%/}")"
-    printf '%s\n' "$list" | awk 'length($0) { if (n++) printf ",\n"; printf "    \"%s\"", $0 } END { if (n) printf "\n" }'
+    printf '%s\n' "$stamp_list" | awk 'length($0) { if (n++) printf ",\n"; printf "    \"%s\"", $0 } END { if (n) printf "\n" }'
     printf '  ],\n  "at": "%s"\n}\n' "$at"
   } >"$tmp" 2>/dev/null; then
     rm -f -- "$tmp" 2>/dev/null
@@ -179,9 +191,11 @@ sync_contract_finish() {
     return 0
   fi
 
-  # Removal. Only with a previous stamp of this plugin.
+  # Removal. Only with a previous stamp of this plugin, and never in a run
+  # whose list shrank by more than half.
   [ -n "$_SC_PREV" ] || return 0
-  local keep s other rel target dir skills_real dir_real
+  [ -z "$shrunk" ] || return 0
+  local keep s other target dir skills_real dir_real
   keep=$'\n'"$list"$'\n'
   for s in "$_SC_SKILLS"/lib/.sync-*.json; do
     [ -f "$s" ] || continue

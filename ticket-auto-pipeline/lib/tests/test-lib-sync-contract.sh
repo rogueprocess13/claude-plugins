@@ -201,7 +201,7 @@ _write_stamp "$H" ticket-auto-pipeline \
   "lib/not-there.sh" \
   "lib/plain-dropped.sh"
 # Ten files: the stamp above has 18 entries, and a copy list under half of the
-# previous one removes nothing (the completeness rule, case 16).
+# previous one removes nothing (case 17).
 R=$(_mk_root "$H" ticket-auto-pipeline 0.2.0 a.sh b.sh c.sh d.sh e.sh f.sh g.sh h.sh i.sh j.sh)
 rc=0
 _sync "$H" "$R" >/dev/null || rc=$?
@@ -414,24 +414,73 @@ _sync "$H" "$R" >/dev/null
 absent "half-extracted first run: no stamp" "$(_stamp "$H" ticket-auto-pipeline)"
 present "half-extracted first run: file copied" "$H/.claude/skills/lib/a.sh"
 
-# 17. A copy list that shrank by more than half removes nothing and says so
-#     once on stderr.
+# 17. A whole folder whose copy list shrank by more than half: the new stamp is
+#     written with the new version and both lists, nothing is removed, and one
+#     stderr line says so. A second run of the same version changes nothing,
+#     so no entry point retries for ever.
+H=$(_home)
+SK="$H/.claude/skills"
+R1=$(_mk_root "$H" ticket-auto-pipeline 0.1.0 a.sh b.sh c.sh d.sh e.sh)
+_sync "$H" "$R1" >/dev/null
+R2=$(_mk_root "$H" ticket-auto-pipeline 0.2.0 a.sh b.sh)
+echo "mine" >"$SK/lib/my-notes.sh"
+rc=0
+out=$(_sync "$H" "$R2") || rc=$?
+S=$(_stamp "$H" ticket-auto-pipeline)
+expect "shrunk list: hook exits 0" "0" "$rc"
+for f in c.sh d.sh e.sh; do present "shrunk list: $f kept" "$SK/lib/$f"; done
+expect "shrunk list: the stamp has the new version" "0.2.0" "$(jq -r .version "$S")"
+expect "shrunk list: the stamp has the new root" "$R2" "$(jq -r .root "$S")"
+expect "shrunk list: the stamp lists the old and the new files" \
+  "lib/a.sh lib/b.sh lib/c.sh lib/d.sh lib/e.sh " "$(_files "$H" ticket-auto-pipeline)"
+expect "shrunk list: the new files were copied" "echo ticket-auto-pipeline 0.2.0" "$(cat "$SK/lib/a.sh")"
+expect "shrunk list: one stderr line" "1" "$(printf '%s\n' "$out" | grep -c .)"
+case "$out" in
+*"copy list fell from 5 to 2"*"nothing removed"*) pass "shrunk list: the line names both counts" ;;
+*) fail "shrunk list: the line names both counts" "got: $out" ;;
+esac
+# The check reads the plugin as in step: stamp version equals the record's.
+_record "$H" ticket-auto-pipeline 0.2.0
+expect "shrunk list: the freshness check reads ok" "LIB_SYNC|ticket-auto-pipeline|ok|0.2.0|0.2.0" \
+  "$(HOME="$H" bash "$LIB_DIR/lib-sync-check.sh" check ticket-auto-pipeline 2>/dev/null)"
+_sync "$H" "$R2" >/dev/null 2>&1
+for f in c.sh d.sh e.sh; do present "shrunk list, second run: $f kept" "$SK/lib/$f"; done
+expect "shrunk list, second run: the stamp still lists both" \
+  "lib/a.sh lib/b.sh lib/c.sh lib/d.sh lib/e.sh " "$(_files "$H" ticket-auto-pipeline)"
+# A later normal sync (its list is at least half of the stamp's) removes what
+# that stamp listed and the new version dropped, and nothing else.
+R3=$(_mk_root "$H" ticket-auto-pipeline 0.3.0 a.sh c.sh f.sh)
+_record "$H" ticket-auto-pipeline 0.3.0
+out=$(_sync "$H" "$R3")
+expect "after a shrunk run: the normal sync is silent" "" "$out"
+for f in b.sh d.sh e.sh; do absent "after a shrunk run: dropped $f removed" "$SK/lib/$f"; done
+for f in a.sh c.sh f.sh; do present "after a shrunk run: shipped $f kept" "$SK/lib/$f"; done
+present "after a shrunk run: a person's file kept" "$SK/lib/my-notes.sh"
+expect "after a shrunk run: the stamp lists only the new version's files" \
+  "lib/a.sh lib/c.sh lib/f.sh " "$(_files "$H" ticket-auto-pipeline)"
+expect "after a shrunk run: stamp version" "0.3.0" "$(jq -r .version "$(_stamp "$H" ticket-auto-pipeline)")"
+# An unsafe entry of the previous stamp is not carried into the new one.
+H=$(_home)
+SK="$H/.claude/skills"
+mkdir -p "$SK/lib"
+_write_stamp "$H" ticket-auto-pipeline "lib/a.sh" "lib/b.sh" "lib/c.sh" "../outside.txt" "lib/.hidden.sh"
+echo "keep" >"$H/.claude/outside.txt"
+R=$(_mk_root "$H" ticket-auto-pipeline 0.2.0 a.sh)
+_sync "$H" "$R" >/dev/null 2>&1
+expect "shrunk list: unsafe old entries are not written again" \
+  "lib/a.sh lib/b.sh lib/c.sh " "$(_files "$H" ticket-auto-pipeline)"
+present "shrunk list: file above the folder kept" "$H/.claude/outside.txt"
+# An incomplete folder with a shrunk list is the incomplete case: no stamp.
 H=$(_home)
 SK="$H/.claude/skills"
 R1=$(_mk_root "$H" ticket-auto-pipeline 0.1.0 a.sh b.sh c.sh d.sh e.sh)
 _sync "$H" "$R1" >/dev/null
 before=$(cat "$(_stamp "$H" ticket-auto-pipeline)")
-R2=$(_mk_root "$H" ticket-auto-pipeline 0.2.0 a.sh b.sh)
-rc=0
-out=$(_sync "$H" "$R2") || rc=$?
-expect "shrunk list: hook exits 0" "0" "$rc"
-for f in c.sh d.sh e.sh; do present "shrunk list: $f kept" "$SK/lib/$f"; done
-expect "shrunk list: the previous stamp is unchanged" "$before" "$(cat "$(_stamp "$H" ticket-auto-pipeline)")"
-expect "shrunk list: one stderr line" "1" "$(printf '%s\n' "$out" | grep -c .)"
-case "$out" in
-*"copy list fell from 5 to 2"*) pass "shrunk list: the line names both counts" ;;
-*) fail "shrunk list: the line names both counts" "got: $out" ;;
-esac
+R2=$(_mk_root "$H" ticket-auto-pipeline 0.2.0 a.sh)
+rm -f "$R2/.claude-plugin/plugin.json"
+_sync "$H" "$R2" >/dev/null 2>&1
+expect "incomplete and shrunk: the previous stamp is unchanged" "$before" "$(cat "$(_stamp "$H" ticket-auto-pipeline)")"
+for f in b.sh c.sh d.sh e.sh; do present "incomplete and shrunk: $f kept" "$SK/lib/$f"; done
 
 # 18. A normal update (the list is at least half of the previous one) still
 #     removes the dropped file. Exactly half is allowed.
