@@ -49,6 +49,11 @@ trap 'rm -rf "$TMP"' EXIT
 export HOME="${TMP}/home"
 mkdir -p "$HOME"
 unset LOG_FILE HB_LOG_FILE FLOW_RUN_FLOW_SH
+# flow-run.sh is this checkout's, and plugin_root (lib/plugin-root.sh) would
+# resolve the checkout's own flow.sh first. Name a folder that is no plugin as
+# its own, as when it runs from the synced ~/.claude/skills/lib; section 6
+# checks the checkout case.
+export PLUGIN_ROOT_SELF="${TMP}/no-plugin"
 
 # Stub flow.sh: writes each argv element on its own line, plus the LOG_FILE it
 # saw, then exits with $STUB_RC.
@@ -265,8 +270,20 @@ mkstub() {
 CACHE="${HOME}/.claude/plugins/cache/willard-pro-claude-plugins/ticket-auto-pipeline"
 mkstub "${CACHE}/0.9.4/skills/ticket-flow/flow.sh" cache-0.9.4
 mkstub "${CACHE}/0.62.7/skills/ticket-flow/flow.sh" cache-0.62.7
+for v in 0.9.4 0.62.7; do
+  mkdir -p "${CACHE}/${v}/.claude-plugin"
+  printf '{"name": "ticket-auto-pipeline", "version": "%s"}\n' "$v" >"${CACHE}/${v}/.claude-plugin/plugin.json"
+done
+RC=0
+bash "$FLOW_RUN" TEST-1 needs-info >/dev/null 2>&1 || RC=$?
+expect "6: a cached version with no install record is not used (127)" 127 "$RC"
+printf '{"version": 2, "plugins": {"ticket-auto-pipeline@willard-pro-claude-plugins": [{"installPath": "%s", "version": "0.62.7"}]}}\n' \
+  "${CACHE}/0.62.7" >"${HOME}/.claude/plugins/installed_plugins.json"
 got=$(bash "$FLOW_RUN" TEST-1 needs-info 2>/dev/null | sed -n 's/^TAG=//p')
-expect "6: cache picks 0.62.7 over 0.9.4" cache-0.62.7 "$got"
+expect "6: the recorded install is used (0.62.7, not 0.9.4)" cache-0.62.7 "$got"
+# A checkout on a host with an install runs its own flow.sh.
+got=$(env -u PLUGIN_ROOT_SELF bash -c 'source "$1"; tap_cache_find ticket-auto-pipeline skills/ticket-flow/flow.sh' _ "${LIB_DIR}/plugin-cache.sh")
+expect "6: from a checkout the lookup gives the checkout's flow.sh" "${PLUGIN_ROOT}/skills/ticket-flow/flow.sh" "$got"
 mkstub "${HOME}/.claude/skills/ticket-flow/flow.sh" home
 got=$(bash "$FLOW_RUN" TEST-1 needs-info 2>/dev/null | sed -n 's/^TAG=//p')
 expect "6: ~/.claude/skills copy beats the cache" home "$got"

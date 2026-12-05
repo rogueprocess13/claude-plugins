@@ -74,7 +74,7 @@ _mk_version() { # <home> <plugin> <version> [<extra lib file>...]
   echo "echo $v" >"$root/lib/$plugin-marker.sh"
   for f in "$@"; do echo "echo $v" >"$root/lib/$f"; done
   if [ "$plugin" = "$PIPE" ]; then
-    cp "$LIB_DIR/lib-sync-check.sh" "$root/lib/"
+    cp "$LIB_DIR/lib-sync-check.sh" "$LIB_DIR/plugin-root.sh" "$root/lib/"
     _preamble_stub "$v" >"$root/lib/ticket-preamble.sh"
   fi
   echo "$root"
@@ -465,7 +465,7 @@ expect "preamble no install: plain run" "body 0.9.0 executed reexec= note= args=
 H=$(_mk_home)
 _install "$H" "$PIPE=0.10.0"
 mkdir -p "$TMP/co/lib"
-cp "$LIB_DIR/lib-sync-check.sh" "$TMP/co/lib/"
+cp "$LIB_DIR/lib-sync-check.sh" "$LIB_DIR/plugin-root.sh" "$TMP/co/lib/"
 _preamble_stub checkout >"$TMP/co/lib/ticket-preamble.sh"
 out=$(HOME="$H" bash "$TMP/co/lib/ticket-preamble.sh" 2>/dev/null)
 expect "checkout preamble: plain run" "body checkout executed reexec= note= args=" "$out"

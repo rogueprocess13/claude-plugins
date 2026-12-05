@@ -76,14 +76,38 @@ _run "shipped mcp/playwright.json is found and pinned; add-command is built from
 test_plugin_root_fallback() {
   # Installed layout: lib synced to ~/.claude/skills/lib, no ../mcp beside it.
   local lib="$T/synced/lib" root="$T/plugin"
-  mkdir -p "$lib" "$root/mcp"
-  cp "$SETUP" "$lib/"
+  mkdir -p "$lib" "$root/mcp" "$root/.claude-plugin" "$T/home-dev"
+  cp "$SETUP" "$(dirname "$SETUP")/plugin-root.sh" "$lib/"
   echo '{"mcpServers":{"playwright":{"command":"npx","args":["-y","@playwright/mcp@9.9.9"]}}}' >"$root/mcp/playwright.json"
+  echo '{"name": "ticket-auto-pipeline"}' >"$root/.claude-plugin/plugin.json"
   echo "$root" >"$lib/.plugin-root"
-  [ "$(bash "$lib/playwright-setup.sh" config)" = "$root/mcp/playwright.json" ] &&
-    [ "$(bash "$lib/playwright-setup.sh" package)" = "@playwright/mcp@9.9.9" ]
+  [ "$(HOME="$T/home-dev" bash "$lib/playwright-setup.sh" config)" = "$root/mcp/playwright.json" ] &&
+    [ "$(HOME="$T/home-dev" bash "$lib/playwright-setup.sh" package)" = "@playwright/mcp@9.9.9" ]
 }
-_run "installed layout resolves the definition through lib/.plugin-root" test_plugin_root_fallback
+_run "installed layout resolves a development root through lib/.plugin-root" test_plugin_root_fallback
+
+test_recorded_install_fallback() {
+  # Installed layout, .plugin-root naming an older cached version: the install
+  # record decides (plugin_root), never the stale root.
+  local h="$T/home-rec" lib cache v
+  lib="$h/.claude/skills/lib"
+  cache="$h/.claude/plugins/cache/mkt/ticket-auto-pipeline"
+  mkdir -p "$lib"
+  cp "$SETUP" "$(dirname "$SETUP")/plugin-root.sh" "$lib/"
+  for v in 1.0.0 2.0.0; do
+    mkdir -p "$cache/$v/mcp" "$cache/$v/.claude-plugin"
+    echo '{"name": "ticket-auto-pipeline"}' >"$cache/$v/.claude-plugin/plugin.json"
+    echo "{\"mcpServers\":{\"playwright\":{\"command\":\"npx\",\"args\":[\"-y\",\"@playwright/mcp@$v\"]}}}" >"$cache/$v/mcp/playwright.json"
+  done
+  printf '{"version": 2, "plugins": {"ticket-auto-pipeline@mkt": [{"installPath": "%s", "version": "2.0.0"}]}}\n' \
+    "$cache/2.0.0" >"$h/.claude/plugins/installed_plugins.json"
+  echo "$cache/1.0.0" >"$lib/.plugin-root"
+  [ "$(HOME="$h" bash "$lib/playwright-setup.sh" config)" = "$cache/2.0.0/mcp/playwright.json" ] || return 1
+  # No record at all: nothing resolves, and no cached folder is picked.
+  rm -f "$h/.claude/plugins/installed_plugins.json"
+  ! HOME="$h" bash "$lib/playwright-setup.sh" config >/dev/null 2>&1
+}
+_run "installed layout follows the install record, not a stale lib/.plugin-root" test_recorded_install_fallback
 
 test_install_uses_the_pin() {
   mkdir -p "$T/bin"

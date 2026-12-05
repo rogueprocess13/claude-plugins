@@ -12,70 +12,32 @@
 # 0.9.0 0.14.0 0.15.0 0.15.1 resolved to the stale 0.9.0 — silently, for every
 # phase of a run, even though installed_plugins.json recorded 0.15.1.
 #
-# Lookup order:
-#   1. The installPath(s) recorded in ~/.claude/plugins/installed_plugins.json
-#      for <plugin>. This is the version Claude Code actually installed.
-#   2. A scan of ~/.claude/plugins/cache/{marketplace}/<plugin>/{version}/,
-#      ordered by the numeric value of each version segment (0.15.1 > 0.9.0).
+# Since installed-root-resolution (PR B) planner_cache_find is a thin wrapper
+# over the one resolver, lib/plugin-root.sh (plugin_root; ticket-planner ships
+# a byte-identical copy): this checkout (or its sibling plugin) when it is a
+# checkout, the recorded development root, else the install
+# installed_plugins.json records with the newest `lastUpdated`. The cache scan
+# is gone: a cached folder the record does not list is never returned.
 #
-# Both steps only return a path whose <relpath> file exists.
+# It only returns a path whose <relpath> file exists.
 #
-# Sourceable library — no set -euo pipefail. No jq dependency.
+# Sourceable library — no set -euo pipefail.
 
-# Read lines of "<path>" on stdin, each of the form
-# {anything}/<plugin>/{version}/{rest}, and print the one with the highest
-# version. Ordering is numeric per dot-separated segment (major.minor.patch);
-# any pre-release suffix on a segment is ignored. Ties break on the path text,
-# so the result is deterministic.
-# Usage: ... | _planner_pick_newest_version <plugin>
-_planner_pick_newest_version() {
-  local plugin="$1"
-  awk -v plg="$plugin" '
-    {
-      n = split($0, c, "/")
-      ver = ""
-      # Last "<plugin>/<version>" pair in the path wins, so a HOME that happens
-      # to contain the plugin name cannot shift the version segment.
-      for (i = 1; i < n; i++) if (c[i] == plg) ver = c[i + 1]
-      if (ver == "") next
-      split(ver, v, ".")
-      printf "%010d.%010d.%010d\t%s\n", v[1] + 0, v[2] + 0, v[3] + 0, $0
-    }' | LC_ALL=C sort | tail -1 | cut -f2-
-}
-
-# Find <relpath> inside the newest installed copy of <plugin>.
+# Find <relpath> inside the folder plugin_root names for <plugin>.
 # Usage: planner_cache_find <plugin> <relpath>
 #   e.g. planner_cache_find ticket-auto-pipeline lib/manifest-write.sh
-# Output: absolute file path on stdout, or nothing when no copy exists.
-# Returns: always 0, like the `find | sort | tail -1` it replaces — callers test
-# the output, and a non-zero status would abort a `var=$(...)` under set -e.
+# Output: absolute file path on stdout, or nothing when the plugin does not
+# resolve or the file is not in it.
+# Returns: always 0 — callers test the output, and a non-zero status would
+# abort a `var=$(...)` under set -e.
 planner_cache_find() {
-  local plugin="$1" rel="${2#/}" found p
-  local cache="${HOME}/.claude/plugins/cache"
-  local installed="${HOME}/.claude/plugins/installed_plugins.json"
-
-  # 1. installed_plugins.json — the authoritative installed version(s).
-  if [ -f "$installed" ]; then
-    found=$(
-      sed -n 's/.*"installPath"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$installed" 2>/dev/null |
-        while IFS= read -r p; do
-          p="${p%/}"
-          case "$p" in */"${plugin}"/*) ;; *) continue ;; esac
-          if [ -f "${p}/${rel}" ]; then echo "${p}/${rel}"; fi
-        done | _planner_pick_newest_version "$plugin"
-    ) || true
-    if [ -n "$found" ]; then
-      echo "$found"
-      return 0
-    fi
+  if ! declare -f plugin_root_file >/dev/null 2>&1; then
+    local _pr="${BASH_SOURCE[0]%/*}/plugin-root.sh"
+    [ -f "$_pr" ] || return 0
+    # shellcheck source=plugin-root.sh
+    source "$_pr"
   fi
-
-  # 2. Version-aware cache scan.
-  found=$(find "$cache" -path "*/${plugin}/*/${rel}" -type f 2>/dev/null |
-    _planner_pick_newest_version "$plugin") || true
-  if [ -n "$found" ] && [ -f "$found" ]; then
-    echo "$found"
-  fi
+  plugin_root_file "${1:-}" "${2:-}" || true
   return 0
 }
 
@@ -86,7 +48,8 @@ planner_cache_find() {
 
 # Find one file of ticket-auto-pipeline's lib/ (planner-ui-foundation-and-
 # design-map). Three steps, the same order as _planner_refinement_resolve:
-# the installed plugin cache, ~/.claude/skills/lib, the sibling checkout.
+# the folder plugin_root names (planner_cache_find), ~/.claude/skills/lib, the
+# sibling checkout.
 # Usage: planner_pipeline_lib_path <file>
 #   e.g. planner_pipeline_lib_path design-ref.sh
 # Output: the file's path on stdout. Returns 1 with no output when no copy

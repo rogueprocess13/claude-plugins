@@ -35,8 +35,8 @@
 _PWS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # playwright_setup_config — the shipped definition: the override, this
-# checkout's mcp/ dir, the plugin root the SessionStart sync recorded in
-# lib/.plugin-root, else the installed plugin cache.
+# checkout's mcp/ dir, else the folder plugin_root names (plugin-root.sh: a
+# development root recorded in lib/.plugin-root, else the recorded install).
 playwright_setup_config() {
   local f root
   if [ -n "${TICKET_PLAYWRIGHT_MCP_CONFIG:-}" ]; then
@@ -48,14 +48,10 @@ playwright_setup_config() {
     (cd "$(dirname "$f")" && echo "$PWD/playwright.json")
     return 0
   fi
-  if [ -f "$_PWS_DIR/.plugin-root" ]; then
-    root=$(head -n 1 "$_PWS_DIR/.plugin-root" 2>/dev/null)
-    [ -n "$root" ] && [ -f "$root/mcp/playwright.json" ] && echo "$root/mcp/playwright.json" && return 0
-  fi
-  if [ -f "$_PWS_DIR/plugin-cache.sh" ]; then
-    # shellcheck source=/dev/null
-    source "$_PWS_DIR/plugin-cache.sh"
-    f=$(tap_cache_find ticket-auto-pipeline mcp/playwright.json 2>/dev/null)
+  if [ -f "$_PWS_DIR/plugin-root.sh" ]; then
+    # shellcheck source=plugin-root.sh
+    source "$_PWS_DIR/plugin-root.sh"
+    f=$(plugin_root_file ticket-auto-pipeline mcp/playwright.json "$_PWS_DIR/.plugin-root" 2>/dev/null) || f=""
     [ -n "$f" ] && echo "$f" && return 0
   fi
   return 1

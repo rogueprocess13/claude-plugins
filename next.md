@@ -3100,7 +3100,7 @@ change 1. All nine are open.
 - [x] #948. A human hold's release event and its log marker are written by different code and can disagree.
 - [x] #949. ticket-gate-reconcile Step 8 calls `clean` for a `clean-recorded` decision (one SKILL.md line).
 
-## Step 29 — Clean plugin updates: shared scripts stay in step with the installed plugins — added 2026-12-05; stopgap MERGED (PR #957, pipeline 0.187.0); PR A open (#958, pipeline 0.188.0, fleet 0.74.0, planner 0.92.0, grill-me 0.8.0); PR B queued
+## Step 29 — Clean plugin updates: shared scripts stay in step with the installed plugins — added 2026-12-05; stopgap MERGED (PR #957); PR A MERGED (PR #958, pipeline 0.188.0, fleet 0.74.0, planner 0.92.0, grill-me 0.8.0); PR B open (pipeline 0.189.0, fleet 0.75.0, planner 0.93.0, grill-me 0.9.0)
 
 **The problem.** The plugins copy their shared scripts into `~/.claude/skills/` only when a session
 starts, and no hook fires when a plugin is updated or reloaded. A long-lived supervisor (fleetd)
@@ -3115,7 +3115,7 @@ Openspec change: `installed-root-resolution` (PR A and PR B). Later change: `sha
 - [x] **Stopgap, MERGED 2026-12-05 (PR #957, pipeline 0.187.0).** The router preamble compares the
       recorded root with the installed pipeline version and re-runs the installed sync hook. Pipeline
       only, ticket runs only.
-- [ ] **PR A "safe copy", open (#958), branch `feat/safe-shared-copy`.** All four plugins.
+- [x] **PR A "safe copy", MERGED 2026-12-05 (PR #958).** All four plugins.
   - One sync contract (`hooks/sync-contract.sh`, four identical copies): each hook writes a stamp
     `~/.claude/skills/lib/.sync-<plugin>.json` (version, root, files) and removes the files its own
     previous stamp listed and the new version dropped. Two safety limits: a source folder that is
@@ -3130,13 +3130,17 @@ Openspec change: `installed-root-resolution` (PR A and PR B). Later change: `sha
     `META|version-change|warn|<old> -> <new>` line. Nothing is blocked.
   - Upgrade note: after upgrading to these versions start one new session and restart fleetd.
     Leftovers from before these versions are not removed automatically.
-- [ ] **PR B "one resolver, fleetd notices it is behind", queued**, branch
-      `feat/plugin-root-resolver`. One resolver `plugin_root <plugin>` in bash and Python with a
-      parity test, and every existing lookup becomes a wrapper over it. fleetd compares its own
-      version with the installed one: it warns by default, and under a service manager it exits at a
-      cycle boundary to be restarted. A start script (`fleet-controller/bin/fleetd-start.sh`)
-      resolves the installed folder on every start. Each plugin ships `requires.tsv` with the minimum
-      version of the plugins it calls; a miss is a warning and an env-check row, never a failure.
+- [ ] **PR B "one resolver, fleetd notices it is behind", open**, branch
+      `feat/plugin-root-resolver`.
+  - One resolver `plugin_root <plugin>` in bash and Python with a parity test; every older lookup
+    is a wrapper over it. It never returns a cache folder the install record does not list.
+  - fleetd compares its own version with the installed one (`FLEETD_VERSION_CHECK`, default
+    `auto`): it warns by default; under a service manager it starts no new worker, exits with
+    code 75 when no worker runs, and is restarted on the new version.
+  - Start script `fleet-controller/bin/fleetd-start.sh` resolves the installed folder on every
+    start. Upgrade note: point the service unit or watchdog at it once.
+  - Each plugin ships `requires.tsv` with the minimum version of the plugins it calls; a miss is a
+    warning and an env-check row, never a failure.
 - [ ] **Later: `shared-folder-launchers`, not started.** Launchers at the shared paths, so a run is
       pinned to one version from start to end. It needs a proof on a cache-installed plugin first
       (a sourced launcher must find its own path, and the cost per call of the hot scripts).
@@ -3149,11 +3153,33 @@ Openspec change: `installed-root-resolution` (PR A and PR B). Later change: `sha
       sync removes nothing. A person deletes them by hand, once.
 - [ ] Copying is not guarded against a half-extracted install; only removal is. The next sync from
       the whole folder overwrites what was copied.
-- [ ] The fleetd service unit pins an old folder until PR B's start script is used. Until then
-      restart fleetd from the new folder by hand after an update.
+- [ ] After PR B: on each host install the start script once and point the unit or watchdog at
+      it. Until then restart fleetd from the new folder by hand after an update.
+- [ ] With phase dispatch the drain before a version exit lasts until the running tickets finish
+      or hold. `KillMode=process` in the unit would let workers outlive fleetd and make the drain
+      unnecessary, but it changes what a service stop does. Owner's decision.
+- [ ] Owner's decision: should `ticket-planner/requires.tsv` name a grill-me minimum (0.4.0)? It
+      would print a "missing" warning at every planner entry on a host without grill-me.
+- [ ] A session started from a development checkout overwrites the shared folder with the
+      checkout's scripts. Belongs to the launchers change.
 - [ ] A ticket that is mid-run when an update lands switches scripts at its next entry point. This
       is recorded (`META|version-change`), not prevented, until the launchers change.
 - [ ] `skill-fingerprints.json` is still refreshed only at session start.
+
+## Step 30 — Trusted control plane (plan drafted, awaiting owner decisions) — added 2026-12-05
+
+**The problem.** The supervisor, the dashboard, the chat bridge and every worker run as one user,
+so a worker can write a person's approval itself. Every gate reads files the worker owns.
+
+**The plan** (local, under `openspec/changes/trusted-control-plane/`; 16 phases; nothing built):
+
+- A control user and a worker user, with a root-owned spawner between them.
+- A decision ledger in fleetd, owned by the control user, as the one source of approval.
+- Enforcement at dispatch: every phase transition checks the ledger and the current content hash.
+- Merge enforced by GitHub: a required status from one control identity, and only it merges.
+- Chat cards for a person's decisions, answered by verified operators.
+
+Starts after Step 29's PR B merges. Open: five owner decisions listed at the end of the plan.
 
 ## Ordering rationale
 

@@ -126,16 +126,18 @@ echo "--- 3. one DESIGN_ROOT for planner and pipeline (GitHub #943) ---"
 # design-ref.sh itself. HOME is the scratch one, so the plugin cache and
 # ~/.claude/skills/lib are empty and step 3 (the sibling checkout) answers.
 # `_PLANNER_PIPELINE_LIB_SIBLING_DIR` moves step 3 to a missing directory.
+# `PLUGIN_ROOT_SELF` does the same for plugin_root (lib/plugin-root.sh), which
+# would otherwise resolve this checkout's sibling pipeline in step 1.
 root_in() { # <sibling-dir|""> <DESIGN_ROOT|""> -> _planner_design_root
   env -u DESIGN_ROOT HOME="$HOME" REPOS_ROOT="$REPOS_ROOT" LIB_DIR="$LIB_DIR" SIB="$1" DR="$2" bash -c '
-    [ -n "$SIB" ] && export _PLANNER_PIPELINE_LIB_SIBLING_DIR="$SIB"
+    [ -n "$SIB" ] && export _PLANNER_PIPELINE_LIB_SIBLING_DIR="$SIB" PLUGIN_ROOT_SELF="$SIB"
     [ -n "$DR" ] && export DESIGN_ROOT="$DR"
     source "$LIB_DIR/planner-phase-prompts.sh"
     _planner_design_root'
 }
 rules_in() { # <sibling-dir|""> <DESIGN_ROOT|""> -> _planner_design_prompt_rules
   env -u DESIGN_ROOT HOME="$HOME" REPOS_ROOT="$REPOS_ROOT" LIB_DIR="$LIB_DIR" SIB="$1" DR="$2" bash -c '
-    [ -n "$SIB" ] && export _PLANNER_PIPELINE_LIB_SIBLING_DIR="$SIB"
+    [ -n "$SIB" ] && export _PLANNER_PIPELINE_LIB_SIBLING_DIR="$SIB" PLUGIN_ROOT_SELF="$SIB"
     [ -n "$DR" ] && export DESIGN_ROOT="$DR"
     source "$LIB_DIR/planner-phase-prompts.sh"
     _planner_design_prompt_rules'
@@ -149,7 +151,7 @@ ABS_NOTE='Write each design path relative to the design root, never as an absolu
 assert_eq "the lookup finds the sibling checkout's design-ref.sh" \
   "$(HOME="$HOME" LIB_DIR="$LIB_DIR" bash -c 'source "$LIB_DIR/planner-plugin-cache.sh"; cd "$(dirname "$(planner_pipeline_lib_path design-ref.sh)")" && pwd')" "$TAP_LIB_DIR"
 assert_eq "the lookup returns 1 and prints nothing when no copy exists" \
-  "$(HOME="$HOME" LIB_DIR="$LIB_DIR" _PLANNER_PIPELINE_LIB_SIBLING_DIR="$NO_LIB" bash -c 'source "$LIB_DIR/planner-plugin-cache.sh"; planner_pipeline_lib_path design-ref.sh; echo "rc=$?"')" "rc=1"
+  "$(HOME="$HOME" LIB_DIR="$LIB_DIR" _PLANNER_PIPELINE_LIB_SIBLING_DIR="$NO_LIB" PLUGIN_ROOT_SELF="$NO_LIB" bash -c 'source "$LIB_DIR/planner-plugin-cache.sh"; planner_pipeline_lib_path design-ref.sh; echo "rc=$?"')" "rc=1"
 
 # CLAUDE.md still says `design/wireframes` (relative).
 assert_eq "relative root: resolved under REPOS_ROOT" "$(root_in "" "")" "${REPOS_ROOT}/design/wireframes"

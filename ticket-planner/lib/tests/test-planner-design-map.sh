@@ -301,7 +301,7 @@ printf '# Index\n' >"${SPECS}/INDEX.md"
 cp "${SPECS}/INDEX.md" "${TMPDIR}/index.nolib"
 # A fresh shell: a pipeline function already declared here is not looked up again.
 missing_run() {
-  _PLANNER_PIPELINE_LIB_SIBLING_DIR="${TMPDIR}/no-such-dir" bash -c '
+  _PLANNER_PIPELINE_LIB_SIBLING_DIR="${TMPDIR}/no-such-dir" PLUGIN_ROOT_SELF="${TMPDIR}/no-such-dir" bash -c '
     source "$1/planner-state.sh"; source "$1/planner-router.sh"; source "$1/planner-crosscheck.sh"
     '"$1" _ "$LIB_DIR" "$INIT" "$SPECS"
 }

@@ -29,7 +29,8 @@ expect() {
 }
 
 FF=fleet-controller/lib/tests/test-fleet-features.sh
-DD=ticket-auto-pipeline/lib/tests/test-diagram-drift.sh
+# DD also carries test-plugin-requires.sh, which sorts directly after it.
+DD="ticket-auto-pipeline/lib/tests/test-diagram-drift.sh ticket-auto-pipeline/lib/tests/test-plugin-requires.sh"
 SR=ticket-auto-pipeline/lib/tests/test-skill-references.sh
 TC=ticket-auto-pipeline/lib/tests/test-ticket-create.sh
 EG=scripts/tests/test-eval-grade.sh
@@ -116,7 +117,7 @@ plugins_script=$(sed -n 's/^PLUGINS=(\(.*\))$/\1/p' "$SEL" | tr ' ' '\n' | sort)
 plugins_disk=$(cd "$ROOT" && for d in */.claude-plugin/plugin.json; do echo "${d%%/*}"; done | sort)
 [ "$plugins_script" = "$plugins_disk" ] && ok "PLUGINS is every directory with a .claude-plugin/plugin.json" ||
   bad "PLUGINS [$(echo $plugins_script)] vs disk [$(echo $plugins_disk)]"
-for f in "$FF" "$DD" "$SR" "$TC" $ER; do
+for f in "$FF" $DD "$SR" "$TC" $ER; do
   if [ -f "$ROOT/$f" ] && grep -qF "$f" "$ROOT/Makefile"; then
     ok "$f exists and is a Makefile test"
   else

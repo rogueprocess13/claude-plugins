@@ -215,6 +215,7 @@ test-lib:
 	bash fleet-controller/lib/tests/test-fleet-monitor-dispatch.sh
 	bash fleet-controller/lib/tests/test-plugin-structure.sh
 	bash fleet-controller/lib/tests/test-fleet-env-check.sh
+	bash fleet-controller/lib/tests/test-fleetd-start.sh
 	bash fleet-controller/lib/tests/test-fleet-log-dir.sh
 	bash fleet-controller/lib/tests/test-fleet-features.sh
 	bash fleet-controller/lib/tests/test-fleet-notify.sh
@@ -368,6 +369,9 @@ test-lib:
 	bash ticket-auto-pipeline/lib/tests/test-verify-agent-guard.sh
 	# version-aware plugin-cache lookup (#468)
 	bash ticket-auto-pipeline/lib/tests/test-plugin-cache.sh
+	# the one resolver of a plugin's folder (installed-root-resolution PR B)
+	bash ticket-auto-pipeline/lib/tests/test-plugin-root.sh
+	bash ticket-auto-pipeline/lib/tests/test-plugin-requires.sh
 	# shared scripts re-sync when the plugin was updated in a running session
 	bash ticket-auto-pipeline/lib/tests/test-lib-sync-check.sh
 	# sync contract of the SessionStart sync hooks: stamp file, removal of dropped files
@@ -408,6 +412,8 @@ test-fleetd:
 	python3 -m pytest fleet-controller/fleetd/tests/test_worker_playwright_mcp.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_detection_scan_env.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_lib_sync_cycle.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_plugin_root_parity.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_version_drift.py -v
 	python3 -m pytest ticket-auto-pipeline/skills/ticket-auto/tests/test_dashboard_fleet.py -v
 
 test-planner:

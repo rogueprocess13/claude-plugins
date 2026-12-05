@@ -456,14 +456,11 @@ spawn_write_env() {
   # fallback branches then resolve under the wrong tree (2026-09-10 retro:
   # every APPRAISE/PR-REVIEW agent that run had zero persona injection).
   #
-  # Order (installed-root-resolution A5.1). This file usually runs from the
-  # shared ~/.claude/skills/lib, whose parent holds no personas/ or config/:
-  #   1. the development root: .plugin-root beside this file, when it names a
-  #      folder outside the plugin cache (a --plugin-dir checkout synced last);
-  #   2. the recorded install (installed_plugins.json), only when this file is
-  #      itself an installed copy (under ~/.claude/skills or the plugin
-  #      cache), so a checkout on a host with an install keeps its own tree;
-  #   3. the parent of this file's own directory, as before.
+  # The one resolver decides (lib/plugin-root.sh, installed-root-resolution
+  # PR B): this file's own tree when it is a checkout, the development root in
+  # .plugin-root, else the recorded install. This file usually runs from the
+  # shared ~/.claude/skills/lib, whose parent holds no personas/ or config/,
+  # so the parent of this file's directory is only the last resort.
   local _plugin_root
   _plugin_root=$(_spawn_env_plugin_root) || _plugin_root=""
   if [ -z "$_plugin_root" ]; then
@@ -601,12 +598,19 @@ spawn_qualify_skill() {
   printf '%s\n' "$s"
 }
 
-# _spawn_plugin_root — the plugin root the SessionStart sync recorded in
-# ~/.claude/skills/lib/.plugin-root (SPAWN_PLUGIN_ROOT_FILE overrides), or
-# nothing. A symlinked record is ignored.
+# _spawn_plugin_root_file — the recorded-root file: SPAWN_PLUGIN_ROOT_FILE,
+# else .plugin-root beside this file.
+_spawn_plugin_root_file() {
+  printf '%s\n' "${SPAWN_PLUGIN_ROOT_FILE:-$(dirname "${BASH_SOURCE[0]}")/.plugin-root}"
+}
+
+# _spawn_plugin_root — the root the SessionStart sync recorded in that file,
+# or nothing. A symlinked record is ignored. This is where the shared libs
+# were synced from, not where the plugin is: only the skill-drift warning
+# reads it. Every lookup goes through plugin_root.
 _spawn_plugin_root() {
   local _rf _root=""
-  _rf="${SPAWN_PLUGIN_ROOT_FILE:-$(dirname "${BASH_SOURCE[0]}")/.plugin-root}"
+  _rf=$(_spawn_plugin_root_file)
   if [ -f "$_rf" ] && [ ! -L "$_rf" ]; then
     IFS= read -r _root <"$_rf" 2>/dev/null || true
   fi
@@ -614,94 +618,51 @@ _spawn_plugin_root() {
   return 0
 }
 
+# Load plugin_root from the plugin-root.sh beside this file; rc 1 without it.
+_spawn_load_plugin_root() {
+  if declare -f plugin_root_file >/dev/null 2>&1; then return 0; fi
+  local _pr
+  _pr="$(dirname "${BASH_SOURCE[0]}")/plugin-root.sh"
+  [ -f "$_pr" ] || return 1
+  # shellcheck source=plugin-root.sh
+  source "$_pr"
+}
+
 # _spawn_env_plugin_root — the plugin folder spawn_write_env hands to a worker
-# as CLAUDE_PLUGIN_ROOT, or nothing when only the caller's own parent is left
-# (see the order at its call site). Always returns 0.
+# as CLAUDE_PLUGIN_ROOT: plugin_root's answer, or nothing when the plugin does
+# not resolve (the call site then uses this file's own parent). Always
+# returns 0.
 _spawn_env_plugin_root() {
-  local _own _dev _cache _skills _own_real _inst="" _installed_copy=""
-  _own="$(dirname "${BASH_SOURCE[0]}")"
-  _cache="${HOME:-}/.claude/plugins/cache"
-  _dev=$(_spawn_plugin_root) || _dev=""
-  if [ -n "$_dev" ] && [ -d "$_dev" ]; then
-    case "$_dev/" in
-    "$_cache"/*) ;;
-    *)
-      printf '%s\n' "$_dev"
-      return 0
-      ;;
-    esac
-  fi
-  [ -n "${HOME:-}" ] || return 0
-  _own_real=$(cd "$_own" 2>/dev/null && pwd -P) || return 0
-  _skills=$(cd "$HOME/.claude/skills" 2>/dev/null && pwd -P) || _skills=""
-  if [ -n "$_skills" ]; then
-    case "$_own_real/" in "$_skills"/*) _installed_copy=1 ;; esac
-  fi
-  case "$_own_real/" in "$_cache"/*) _installed_copy=1 ;; esac
-  _cache=$(cd "$_cache" 2>/dev/null && pwd -P) || _cache=""
-  if [ -n "$_cache" ]; then
-    case "$_own_real/" in "$_cache"/*) _installed_copy=1 ;; esac
-  fi
-  [ -n "$_installed_copy" ] || return 0
-  _spawn_load_plugin_cache || return 0
-  _inst=$(tap_installed_find ticket-auto-pipeline .claude-plugin/plugin.json) || _inst=""
-  _inst="${_inst%/.claude-plugin/plugin.json}"
-  if [ -n "$_inst" ] && [ -d "$_inst" ]; then printf '%s\n' "$_inst"; fi
+  _spawn_load_plugin_root || return 0
+  plugin_root ticket-auto-pipeline "$(_spawn_plugin_root_file)" || true
   return 0
 }
 
-_spawn_load_plugin_cache() {
-  declare -f tap_installed_find >/dev/null 2>&1 && return 0
-  local _pc
-  _pc="$(dirname "${BASH_SOURCE[0]}")/plugin-cache.sh"
-  [ -f "$_pc" ] || return 1
-  # shellcheck source=plugin-cache.sh
-  source "$_pc"
-}
-
 spawn_skill_file() {
-  # Absolute path of the installed plugin's SKILL.md for a
-  # /ticket-auto-pipeline:<name> skill, or nothing (GitHub #602). Phase agent
-  # types have no Skill tool, so they find a skill's SKILL.md on disk — and a
-  # search by name can land on a stale personal ~/.claude/skills/<name>/ copy
-  # even when the prompt names the qualified skill. Naming the exact file the
-  # plugin ships removes the search.
+  # Absolute path of the plugin's SKILL.md for a /ticket-auto-pipeline:<name>
+  # skill, or nothing (GitHub #602). Phase agent types have no Skill tool, so
+  # they find a skill's SKILL.md on disk — and a search by name can land on a
+  # stale personal ~/.claude/skills/<name>/ copy even when the prompt names
+  # the qualified skill. Naming the exact file the plugin ships removes the
+  # search.
   #
-  # Order (GitHub #915):
-  #   1. The plugin root the SessionStart sync recorded (.plugin-root), when it
-  #      is a development checkout (--plugin-dir, anything outside
-  #      ~/.claude/plugins/cache) or IS the version installed_plugins.json
-  #      records. That keeps the skill and the synced libs one version.
-  #   2. The install installed_plugins.json records. Any session start, an
-  #      older session resuming or compacting included, rewrites .plugin-root
-  #      with its own CLAUDE_PLUGIN_ROOT, so a cached root that is not the
-  #      installed version is a stale one and loses (a 0.140.0 skill was pinned
-  #      while 0.142.0 was installed).
-  #   3. tap_cache_find (newest cached version).
-  # CLAUDE_PLUGIN_ROOT itself is unset in Bash-tool context.
+  # The folder is plugin_root's (lib/plugin-root.sh): this checkout, the
+  # development root in .plugin-root, else the recorded install. A .plugin-root
+  # that names a cached version is never used (GitHub #915: any session start
+  # rewrites it, so a 0.140.0 skill was pinned while 0.142.0 was installed),
+  # and neither is a cached folder the install record does not list.
+  # skill-ref.sh resolves through the same function, so a skill and its
+  # references are one version. CLAUDE_PLUGIN_ROOT itself is unset in
+  # Bash-tool context.
   local s="$1" name
   case "$s" in
   /ticket-auto-pipeline:*) name="${s#/ticket-auto-pipeline:}" ;;
   *) return 0 ;;
   esac
   case "$name" in "" | */* | *..*) return 0 ;; esac
-  local _rel="skills/${name}/SKILL.md" _root _inst=""
-  _root=$(_spawn_plugin_root)
-  _spawn_load_plugin_cache || return 0
-  if [ -n "$_root" ] && [ -f "${_root}/${_rel}" ]; then
-    case "$_root" in
-    "${HOME}/.claude/plugins/cache/"*)
-      _inst=$(tap_installed_find ticket-auto-pipeline "$_rel") || _inst=""
-      ;;
-    esac
-    if [ -z "$_inst" ] || [ "$_inst" = "${_root}/${_rel}" ]; then
-      printf '%s\n' "${_root}/${_rel}"
-      return 0
-    fi
-    printf '%s\n' "$_inst"
-    return 0
-  fi
-  tap_cache_find ticket-auto-pipeline "$_rel" || true
+  _spawn_load_plugin_root || return 0
+  plugin_root_file ticket-auto-pipeline "skills/${name}/SKILL.md" "$(_spawn_plugin_root_file)" || true
+  return 0
 }
 
 spawn_agent_pre() {
