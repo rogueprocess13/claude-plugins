@@ -14,6 +14,13 @@
 # installed_plugins.json is parsed here with sed, never through a library from
 # $CLAUDE_PLUGIN_ROOT: the guard must not depend on the version it judges.
 #
+# Sync contract (hooks/sync-contract.sh, the same in all four plugins): after
+# the copy it writes ~/.claude/skills/lib/.sync-fleet-controller.json (plugin,
+# version, root, the files this version ships, time). A file the previous
+# stamp of this plugin listed and this version no longer ships is removed,
+# unless another plugin's stamp lists it. Never a directory; a first run with
+# no stamp removes nothing.
+#
 # Fail-open: exits 0 on every path.
 
 _root="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." 2>/dev/null && pwd)}"
@@ -57,6 +64,27 @@ if [ "${FLEET_LIB_SYNC_FORCE:-}" != "1" ]; then
   esac
 fi
 
-mkdir -p "$HOME/.claude/skills/lib" 2>/dev/null || exit 0
-cp "$_root/lib/"*.sh "$HOME/.claude/skills/lib/" 2>/dev/null || true
+_skills="$HOME/.claude/skills"
+mkdir -p "$_skills/lib" 2>/dev/null || exit 0
+
+# Sync contract (hooks/sync-contract.sh): a stamp of what this version ships,
+# and removal of files this plugin's previous stamp listed and this version
+# dropped. Without the file the copy below still runs; no stamp, no removal.
+_hook_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)"
+if [ -n "$_hook_dir" ] && [ -f "$_hook_dir/sync-contract.sh" ]; then
+  # shellcheck source=/dev/null
+  source "$_hook_dir/sync-contract.sh" 2>/dev/null || true
+fi
+if ! declare -f sync_contract_finish >/dev/null 2>&1; then
+  sync_contract_begin() { return 0; }
+  sync_contract_add() { return 0; }
+  sync_contract_finish() { return 0; }
+  sync_contract_version() { return 0; }
+fi
+sync_contract_begin "$_plugin" "$_skills"
+
+cp "$_root/lib/"*.sh "$_skills/lib/" 2>/dev/null || true
+sync_contract_add lib "$_root/lib/"*.sh
+
+sync_contract_finish "$(sync_contract_version "$_root")" "$_root"
 exit 0

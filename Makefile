@@ -517,6 +517,7 @@ test-grill:
 	bash grill-me/lib/tests/test-grill-hold.sh
 	bash grill-me/lib/tests/test-grill-telemetry.sh
 	bash grill-me/lib/tests/test-grill-skill-sources.sh
+	bash grill-me/lib/tests/test-grill-lib-sync.sh
 
 test-flow:
 	@echo "=== ticket-flow tests ==="

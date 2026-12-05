@@ -21,7 +21,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash -c 'mkdir -p ~/.claude/skills/lib && cp \"${CLAUDE_PLUGIN_ROOT}/lib/\"*.sh ~/.claude/skills/lib/'",
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/lib-sync.sh",
             "timeout": 10,
             "statusMessage": "Syncing grill-me lib scripts..."
           }
