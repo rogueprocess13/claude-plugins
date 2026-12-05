@@ -2871,7 +2871,7 @@ eval target (not tracker-free until it takes a body file); the seeded-defect ope
 `scripts/planner-halt-recall.sh` (they mutate files no reviewer reads); a git pre-push hook; review
 loops held only in prose; a PreToolUse Write hook as human sign-off.
 
-## Step 28 — Lessons from the first full project run: measure human cost, then aim the gates — added 2026-12-03; change 1 MERGED 2026-12-03 (PR #940, pipeline 0.181.0); change 2 MERGED 2026-12-04 (PR #950, pipeline 0.182.0, fleet 0.70.0); change 3 MERGED 2026-12-04 (PR #951, planner 0.91.0); change 4a `review-finding-rule` MERGED 2026-12-05 (PR #952, pipeline 0.183.0); change 4b `epic-walkthrough` MERGED 2026-12-05 (PR #953, pipeline 0.184.0, fleet 0.71.0); change 5 replaced by `auto-mode-no-complexity-hold`, BUILT 2026-12-05 (PR #954, pipeline 0.185.0, fleet 0.72.0), not merged; change 6 `epic-cleanup-sweep` BUILT 2026-12-05 (PR #TBD, pipeline 0.186.0, fleet 0.73.0), not merged
+## Step 28 — Lessons from the first full project run: measure human cost, then aim the gates — added 2026-12-03; change 1 MERGED 2026-12-03 (PR #940, pipeline 0.181.0); change 2 MERGED 2026-12-04 (PR #950, pipeline 0.182.0, fleet 0.70.0); change 3 MERGED 2026-12-04 (PR #951, planner 0.91.0); change 4a `review-finding-rule` MERGED 2026-12-05 (PR #952, pipeline 0.183.0); change 4b `epic-walkthrough` MERGED 2026-12-05 (PR #953, pipeline 0.184.0, fleet 0.71.0); change 5 replaced by `auto-mode-no-complexity-hold`, BUILT 2026-12-05 (PR #954, pipeline 0.185.0, fleet 0.72.0), not merged; change 6 `epic-cleanup-sweep` BUILT 2026-12-05 (PR #955, pipeline 0.186.0, fleet 0.73.0), not merged
 
 Why: one real project (17 planned tickets growing to 44) showed that a person's attention, not agent
 time, was the scarce resource. Every plan that reached the gate was approved unchanged, and nothing
@@ -3048,7 +3048,7 @@ produces the data that changes 2 and 5 are judged by.
           comment. Not decided whether it should be posted.
         - Whether a `held: default` hold in `auto` mode should also route back to the entry gate
           on resume.
-- [ ] 6. **Epic cleanup sweep — BUILT 2026-12-05** (change `epic-cleanup-sweep`, PR #TBD,
+- [ ] 6. **Epic cleanup sweep — BUILT 2026-12-05** (change `epic-cleanup-sweep`, PR #955,
       pipeline 0.186.0, fleet 0.73.0; not merged). Follows change 4a, which records the notes
       and creates no ticket.
       - **What it does.** When every ticket of an epic is Done, fleetd collects the
