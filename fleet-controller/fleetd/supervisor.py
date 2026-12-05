@@ -70,6 +70,14 @@ except ImportError:  # pragma: no cover - phase dispatch unavailable
 # ticket that cannot be reconciled this cycle simply stays held and is
 # retried next pass — not a reason to take the supervisor down.
 try:
+    from fleetd import version_drift as _version_drift_mod
+except ImportError:
+    try:
+        import version_drift as _version_drift_mod
+    except ImportError:
+        _version_drift_mod = None
+
+try:
     from fleetd import lib_sync as _lib_sync_mod
 except ImportError:  # pragma: no cover - lib sync check unavailable
     _lib_sync_mod = None
@@ -236,8 +244,11 @@ class InstanceLock:
     instance can report which process holds the lock.
     """
 
-    def __init__(self, pidfile_path, legacy_path=None):
+    def __init__(self, pidfile_path, legacy_path=None, version=''):
         self._path = Path(pidfile_path)
+        # Line 2 of the pidfile (installed-root-resolution): the version this
+        # fleetd runs. Line 1 stays the PID alone.
+        self._version = re.sub(r'[^A-Za-z0-9._+-]', '', str(version or ''))[:64]
         self._legacy = Path(legacy_path) if legacy_path else None
         self._fd = None
 
@@ -296,7 +307,8 @@ class InstanceLock:
         except OSError:
             # Another instance holds the lock — report who and exit.
             try:
-                holder_pid = os.pread(self._fd, 32, 0).decode().strip() or 'unknown'
+                holder_pid = (os.pread(self._fd, 32, 0).decode().split('\n')[0].strip()
+                              or 'unknown')
             except Exception:
                 holder_pid = 'unknown'
             print(
@@ -320,7 +332,10 @@ class InstanceLock:
         # Truncate and write our PID so others can identify us.
         os.ftruncate(self._fd, 0)
         os.lseek(self._fd, 0, os.SEEK_SET)
-        os.write(self._fd, str(os.getpid()).encode())
+        content = str(os.getpid())
+        if self._version:
+            content += f'\n{self._version}\n'
+        os.write(self._fd, content.encode())
         os.fsync(self._fd)
 
     def release(self):
@@ -964,6 +979,9 @@ class HealthHandler(http.server.BaseHTTPRequestHandler):
             'last_summary': state.get('last_summary'),
             'pipeline_count': state.get('pipeline_count', 0),
             'observer_findings': state.get('observer_findings', {}),
+            'version': state.get('version', ''),
+            'installed_version': state.get('installed_version'),
+            'version_drift': state.get('version_drift'),
         }
         self._send_json(200, payload)
 
@@ -3869,7 +3887,22 @@ class Supervisor:
         self._lock = InstanceLock(
             self._pidfile,
             legacy_path=LEGACY_PIDFILE if self._pidfile_is_default else None,
+            version=_fleet_plugin_version(),
         )
+        # Version check (installed-root-resolution, PR B). `exit_code` is
+        # what `__main__.main` exits with after `run_observe` returns; 0 means
+        # an ordinary stop. `_version_drain` stops new queue spawns while
+        # fleetd waits to exit for a restart.
+        self._version_drift = None
+        if _version_drift_mod is not None:
+            try:
+                self._version_drift = _version_drift_mod.VersionDrift(
+                    self._state_dir)
+            except Exception:  # noqa: BLE001 - the check is optional
+                self._version_drift = None
+        self.exit_code = 0
+        self._version_drain = False
+        self._version_noticed = set()
         # RLock (not plain Lock): dispatch_epic/stop_epic hold the lock while
         # calling helpers (_consume_queue) that also acquire it.
         self._state_lock = threading.RLock()
@@ -3950,6 +3983,11 @@ class Supervisor:
             # findings, or {} when the store is disabled/unavailable — same
             # fail-soft posture as every other store-backed health field.
             'observer_findings': {},
+            # Version check: what this fleetd runs, what the install record
+            # names (None until read), and the confirmed pair or None.
+            'version': _fleet_plugin_version(),
+            'installed_version': None,
+            'version_drift': None,
         }
 
     # ── lock ────────────────────────────────────────────────────────────────
@@ -4196,6 +4234,132 @@ class Supervisor:
             except Exception:  # noqa: BLE001
                 pass
             return 'error'
+
+    # ── version check (installed-root-resolution, PR B) ──────────────────
+
+    def _version_exit_blocker(self):
+        """Why fleetd must not exit for a restart at this cycle boundary, or ''.
+
+        Spawns run under `_state_lock`, on the main loop or on the HTTP
+        thread (`POST /dispatch`), so a lock that cannot be taken is a spawn
+        or a dispatch in flight. An inspector or prescan worker carries a
+        parked decision that lives only in this process. Under a service
+        manager every worker counts: the manager stops the unit's remaining
+        processes when its main process exits (systemd's default
+        `KillMode=control-group`), so no worker would be left to adopt.
+        """
+        if not self._state_lock.acquire(blocking=False):
+            return 'a spawn or a dispatch is in flight'
+        try:
+            sidecars = {otel_service_id(), observer_service_id()}
+            workers = [w for w in self._children if w['tid'] not in sidecars]
+            if any(w.get('aux') is not None for w in workers):
+                return 'an inspector or prescan worker is running'
+            managed = (self._version_drift is not None
+                       and self._version_drift.managed())
+            if managed and workers:
+                return (f'{len(workers)} worker(s) still running; the '
+                        f'service manager would stop them with fleetd')
+            # From here no dispatch may spawn: `POST /dispatch` consumes the
+            # queue through the same check.
+            self._version_drain = True
+            return ''
+        finally:
+            self._state_lock.release()
+
+    def _notify_version_drift(self, text):
+        """One Slack message through `fleet_slack_post` (fleet-notify.sh),
+        under a fixed pseudo-tid. Log-only when Slack is not configured.
+        Never raises."""
+        notify_script = Path(self._fleet_lib_dir) / 'fleet-notify.sh'
+        if not notify_script.is_file():
+            return
+        try:
+            subprocess.run(
+                ['bash', '-c',
+                 'source "$1" && fleet_slack_post "$2" "$3" "$4"',
+                 '_', str(notify_script), 'fleetd-version',
+                 str(self._state_dir), text],
+                capture_output=True, text=True, timeout=30,
+            )
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+    def version_check_cycle(self):
+        """Compare fleetd's version with the installed one. Returns 'exit'
+        when `run_observe` must leave its loop, else None.
+
+        Called at each cycle boundary: after the detection cycle (and its
+        store sync) and before the next reap and queue pass. Never raises.
+        A confirmed drift writes one log line per cycle, sends one notice per
+        version pair, and keeps `<state_dir>/fleetd-version.json` for the
+        dashboard, the monitor and the overseer. Action `exit` also stops
+        new queue spawns and, once `_version_exit_blocker` has nothing left,
+        writes the loop guard and sets `exit_code`.
+        """
+        try:
+            drift = self._version_drift
+            if drift is None:
+                return None
+            status = drift.check()
+            if status == 'unreadable':
+                # No reading: what the last reading decided stands.
+                return None
+            self._health_state['installed_version'] = (
+                drift.running if status == 'same' else drift.installed)
+            if status != 'drift':
+                self._health_state['version_drift'] = None
+                self._version_drain = False
+                return None
+
+            pair = (drift.running, drift.installed)
+            action = drift.action()
+            self._health_state['version_drift'] = {
+                'running': pair[0], 'installed': pair[1], 'action': action}
+
+            noticed = pair in self._version_noticed or drift.noticed()
+            if not noticed:
+                if action == 'exit':
+                    step = ('fleetd exits with code '
+                            f'{_version_drift_mod.EXIT_CODE} at the next '
+                            'idle cycle boundary, for its service manager '
+                            'to restart it')
+                else:
+                    step = 'restart fleetd to run the installed version'
+                self._notify_version_drift(
+                    f':warning: {drift.text()}. {step[0].upper()}{step[1:]}.')
+            self._version_noticed.add(pair)
+            drift.write_state(action, True)
+
+            if action != 'exit':
+                self._version_drain = False
+                why = (' (it already exited once for this pair and came '
+                       'back on the same version: check the start command)'
+                       if drift.guarded() else '')
+                print(f"fleetd[{os.getpid()}]: {drift.text()}; restart "
+                      f"fleetd to run it{why}", file=sys.stderr)
+                return None
+
+            self._version_drain = True
+            blocker = self._version_exit_blocker()
+            if blocker:
+                print(f"fleetd[{os.getpid()}]: {drift.text()}; no new "
+                      f"worker is started; exit waits: {blocker}",
+                      file=sys.stderr)
+                return None
+            drift.write_guard()
+            self.exit_code = _version_drift_mod.EXIT_CODE
+            print(f"fleetd[{os.getpid()}]: {drift.text()}; exiting with "
+                  f"code {self.exit_code} to be restarted", file=sys.stderr)
+            return 'exit'
+        except Exception as exc:  # noqa: BLE001 - never into the cycle
+            try:
+                print(f"fleetd[{os.getpid()}]: version check failed "
+                      f"({type(exc).__name__}: {exc}); continuing",
+                      file=sys.stderr)
+            except Exception:  # noqa: BLE001
+                pass
+            return None
 
     def run_detection_cycle(self):
         """Run one detection pass and update health state.
@@ -4826,6 +4990,10 @@ class Supervisor:
 
     def _consume_queue_locked(self, cmd_override=None):
         if not self._spawn_enabled:
+            return set()
+        if self._version_drain:
+            # fleetd is waiting to exit for a restart on the installed
+            # version: the queue stays for the next fleetd.
             return set()
 
         active_count = len(self._children)
@@ -6474,9 +6642,11 @@ class Supervisor:
             # Initial cycle: shared scripts first, then detect state.
             self.lib_sync_cycle()
             self.run_detection_cycle()
+            # The first of the two reads the version check needs.
+            leave = self.version_check_cycle() == 'exit'
 
             cycle_num = 0
-            while not shutdown_event.is_set():
+            while not leave and not shutdown_event.is_set():
                 # 1. Reap any exited children (always, even in observe mode).
                 self._reap_children()
 
@@ -6558,6 +6728,10 @@ class Supervisor:
                 # 5. Shared scripts at the installed version, then detection.
                 self.lib_sync_cycle()
                 self.run_detection_cycle()
+
+                # 6. Cycle boundary: fleetd behind the installed version?
+                if self.version_check_cycle() == 'exit':
+                    break
         finally:
             # Cooperative shutdown: stop health server, release lock.
             # In future groups we'll also attempt cooperative stop of all

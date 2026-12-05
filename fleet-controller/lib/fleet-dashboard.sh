@@ -223,6 +223,11 @@ fleet_render_dashboard_from_data() {
   echo "=== Fleet Controller Dashboard ==="
   echo "Time: $(_iso_now)"
   echo "Workspace: ${workspace}"
+  local version_line
+  version_line=$(fleet_version_drift_line "$workspace" 2>/dev/null) || version_line=""
+  if [ -n "$version_line" ]; then
+    echo "Version: ${version_line}"
+  fi
   echo ""
 
   if [ "$total" -eq 0 ]; then
@@ -295,6 +300,41 @@ fleet_render_dashboard_from_data() {
   fi
 }
 
+# fleet_version_drift_line <workspace> — one line when a live fleetd runs
+# another fleet-controller version than the installed one, else nothing
+# (installed-root-resolution). fleetd writes <state_dir>/fleetd-version.json
+# while the drift is confirmed; a file whose pid is gone is a stopped fleetd
+# and prints nothing. Always returns 0.
+fleet_version_drift_line() {
+  local workspace="${1:-.}" dir file fields running installed action pid
+  command -v jq >/dev/null 2>&1 || return 0
+  for dir in "${FLEET_STATE_DIR:-}" "$workspace"; do
+    if [ -n "$dir" ] && [ -f "$dir/fleetd-version.json" ]; then
+      file="$dir/fleetd-version.json"
+      break
+    fi
+  done
+  if [ -z "${file:-}" ]; then
+    return 0
+  fi
+  fields=$(jq -r '[.running // "", .installed // "", .action // "", (.pid // "" | tostring)] | join("\u001f")' "$file" 2>/dev/null) || return 0
+  IFS=$'\x1f' read -r running installed action pid <<<"$fields"
+  case "$pid" in '' | *[!0-9]*) return 0 ;; esac
+  case "${running}${installed}" in '' | *[!A-Za-z0-9._+-]*) return 0 ;; esac
+  if [ -z "$running" ] || [ -z "$installed" ] || [ "$running" = "$installed" ]; then
+    return 0
+  fi
+  if [ ! -d "/proc/$pid" ] && ! kill -0 "$pid" 2>/dev/null; then
+    return 0
+  fi
+  if [ "$action" = "exit" ]; then
+    echo "fleetd runs fleet-controller ${running}, ${installed} is installed: fleetd exits for a restart once its workers are done"
+  else
+    echo "fleetd runs fleet-controller ${running}, ${installed} is installed: restart fleetd to run it"
+  fi
+  return 0
+}
+
 # _fleet_dashboard_age <secs> — compact human age: 45s, 12m, 3h4m, 2d5h.
 _fleet_dashboard_age() {
   local s="${1:-0}"
@@ -334,6 +374,11 @@ fleet_write_report_from_data() {
     echo ""
     echo "**Time:** $(_iso_now)"
     echo "**Workspace:** \`${workspace}\`"
+    local version_line
+    version_line=$(fleet_version_drift_line "$workspace" 2>/dev/null) || version_line=""
+    if [ -n "$version_line" ]; then
+      echo "**Version:** ${version_line}"
+    fi
     echo ""
 
     if [ "$total" -eq 0 ]; then

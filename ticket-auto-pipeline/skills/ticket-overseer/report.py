@@ -537,6 +537,10 @@ def generate_status(workspace: str, stale_minutes: int = 30,
     for ts in failed_tickets:
         alerts.append(f"- ✗ **{ts.ticket_id}** failed — {ts.outcome}")
 
+    version_alert = fleetd_version_alert(workspace)
+    if version_alert:
+        alerts.append(version_alert)
+
     if alerts:
         lines.append("## Alerts")
         lines.extend(alerts)
@@ -550,6 +554,43 @@ def generate_status(workspace: str, stale_minutes: int = 30,
     lines.append(f"_Generated {now.strftime('%Y-%m-%d %H:%M UTC')}_")
 
     return "\n".join(lines)
+
+
+def fleetd_version_alert(workspace: str) -> Optional[str]:
+    """One alert line when a live fleetd runs another fleet-controller
+    version than the installed one, else None.
+
+    fleetd writes logs/fleetd-version.json while it has confirmed the
+    difference (installed-root-resolution). A file whose pid is gone belongs
+    to a stopped fleetd and is ignored. Never raises.
+    """
+    try:
+        path = os.path.join(workspace, "logs", "fleetd-version.json")
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        running = str(data.get("running") or "")
+        installed = str(data.get("installed") or "")
+        pid = data.get("pid")
+        ok = re.compile(r"^[A-Za-z0-9._+-]+$")
+        if not (ok.match(running) and ok.match(installed)) or running == installed:
+            return None
+        if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+            return None
+        if not os.path.isdir(f"/proc/{pid}"):
+            try:
+                os.kill(pid, 0)
+            except PermissionError:
+                pass
+            except OSError:
+                return None
+        if data.get("action") == "exit":
+            step = "fleetd exits for a restart once its workers are done"
+        else:
+            step = "restart fleetd to run it"
+        return (f"- ⚠️ fleetd runs fleet-controller {running}, "
+                f"{installed} is installed — {step}")
+    except (OSError, ValueError, TypeError, AttributeError):
+        return None
 
 
 # ── formatting helpers ──────────────────────────────────────────────────────

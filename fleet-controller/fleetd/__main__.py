@@ -21,6 +21,13 @@ Environment variables (all optional):
                           e.g. "claude-deepseek 2 --bypass"
     FLEET_STARTUP_ENV_CHECK — set "false" to skip the startup env-check gate
                               (default: enabled — see _run_startup_env_check)
+    FLEETD_VERSION_CHECK — auto (default), warn, exit or off: what fleetd does
+                           when the installed fleet-controller is another
+                           version than the one it runs (see version_drift.py)
+
+Installed from the plugin cache, start it with `bin/fleetd-start.sh`, which
+runs `python3 <installed root>/fleetd/__main__.py`: the `-m` form cannot
+resolve from a folder named by version.
 
 fleetd refuses to start with FLEET_PHASE_DISPATCH_ENABLE=true unless
 FLEET_ROUTER_STEP_SHELL=true too (see phase_dispatch_refusal).
@@ -31,10 +38,14 @@ import subprocess
 import sys
 from pathlib import Path
 
-# Allow running from the fleet-controller directory directly:
-#   python fleetd/__main__.py
+# Allow running by file path, from any folder:
+#   python3 <fleet-controller>/fleetd/__main__.py
+# The plugin folder goes first on sys.path so `fleetd` is importable as a
+# package. Run this way Python has put fleetd/ itself there, which is no
+# reason to skip it (the test this replaced did, so the file-path form
+# failed with "No module named 'fleetd'").
 _fleetd_dir = Path(__file__).resolve().parent
-if str(_fleetd_dir) not in sys.path:
+if str(_fleetd_dir.parent) not in sys.path:
     sys.path.insert(0, str(_fleetd_dir.parent))
 
 from fleetd.supervisor import (  # noqa: E402
@@ -209,6 +220,13 @@ def main():
         bind=bind,
     )
     supervisor.run_observe()
+    # After the run loop's `finally` (lock released, health server down): a
+    # supervisor that found itself behind the installed version asks for a
+    # distinct exit code, so a service manager restarts it on that version
+    # (installed-root-resolution; `version_drift.EXIT_CODE`, 75).
+    code = getattr(supervisor, 'exit_code', 0)
+    if isinstance(code, int) and not isinstance(code, bool) and code:
+        sys.exit(code)
 
 
 if __name__ == '__main__':

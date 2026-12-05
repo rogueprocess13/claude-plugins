@@ -47,6 +47,19 @@
       "docs": "fleet-controller/CLAUDE.md#configuration"
     },
     {
+      "name": "FLEETD_VERSION_CHECK",
+      "plugin": "fleet-controller",
+      "default": "auto",
+      "on_value": "auto",
+      "values": ["auto", "warn", "exit", "off"],
+      "category": "safety",
+      "summary": "What a running fleetd does when the installed fleet-controller is another version than the one it runs. auto exits for a restart when a service manager started fleetd (INVOCATION_ID is set) and warns otherwise. Only a fleetd started from the plugin cache compares; a source checkout never does.",
+      "requires": [],
+      "recommend": "on",
+      "why": "A plugin update does not restart fleetd, so without the check it keeps the old code until a person restarts it. warn: one log line each cycle, one Slack notice per version pair, and a line on the dashboard, the monitor and the overseer. exit: fleetd starts no new worker from the queue and exits with code 75 at a cycle boundary with no spawn in flight, for a service manager or a watchdog to start it again through bin/fleetd-start.sh. Under a service manager it first waits until no worker is running, because the manager stops the unit's remaining processes with fleetd. A fleetd that comes back on the same old version warns and stays up (loop guard fleetd-version-exit.json in the state dir). off disables the check.",
+      "docs": "fleet-controller/CLAUDE.md#configuration"
+    },
+    {
       "name": "FLEET_AUTO_DISPATCH",
       "plugin": "fleet-controller",
       "default": "false",

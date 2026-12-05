@@ -4869,6 +4869,82 @@ class CrashRecoveryTest(unittest.TestCase):
             sleeper.terminate()
             sleeper.wait(timeout=5)
 
+    def test_worker_left_by_a_version_exit_is_adopted_by_the_next_fleetd(self):
+        """installed-root-resolution B3.6: a fleetd that exits with code 75
+        because it is behind the installed version leaves its worker running,
+        and the fleetd that starts next adopts it."""
+        import contextlib
+        import io
+        from fleetd import version_drift as vd
+        from fleetd.supervisor import Supervisor
+
+        home = self.workspace / 'home'
+        own = (home / '.claude' / 'plugins' / 'cache' / 'test-marketplace'
+               / 'fleet-controller' / '0.8.0')
+        new = own.parent / '0.9.0'
+        for root, version in ((own, '0.8.0'), (new, '0.9.0')):
+            (root / '.claude-plugin').mkdir(parents=True)
+            (root / '.claude-plugin' / 'plugin.json').write_text(json.dumps(
+                {'name': 'fleet-controller', 'version': version}))
+        (home / '.claude' / 'plugins' / 'installed_plugins.json').write_text(
+            json.dumps({'version': 2, 'plugins': {
+                'fleet-controller@test-marketplace': [{
+                    'scope': 'user', 'installPath': str(new),
+                    'version': '0.9.0',
+                    'lastUpdated': '2026-01-02T00:00:00.000Z'}]}}))
+        state = self.workspace / 'state'
+        state.mkdir()
+
+        def _supervisor():
+            sup = Supervisor(state_dir=str(state),
+                             pidfile=str(state / 'test.pid'),
+                             spawn_enabled=True, max_concurrent=3)
+            # No service manager: a watchdog restarts this fleetd, so a
+            # running worker does not hold the exit.
+            sup._version_drift = vd.VersionDrift(
+                state, own_root=own, home=str(home),
+                env={'FLEETD_VERSION_CHECK': 'exit'})
+            sup._notify_version_drift = lambda text: None
+            return sup
+
+        sleeper = self._spawn_sleeper(tid_marker='TST-V1')
+        started_at = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+        (state / 'TST-V1-run.json').write_text(json.dumps({
+            'tid': 'TST-V1', 'pid': str(sleeper.pid), 'generation': 2,
+            'started_at': started_at, 'reason': 'test'}))
+        try:
+            old = _supervisor()
+            old.acquire_lock()
+            try:
+                # The old fleetd forked this worker itself.
+                old._children.add('TST-V1', sleeper.pid, generation=2,
+                                  adopted=False)
+                with contextlib.redirect_stderr(io.StringIO()):
+                    self.assertIsNone(old.version_check_cycle())
+                    self.assertEqual(old.version_check_cycle(), 'exit')
+                self.assertEqual(old.exit_code, 75)
+            finally:
+                old.release_lock()
+            self.assertIsNone(sleeper.poll(),
+                              "the exit must leave the worker running")
+            self.assertTrue((state / 'TST-V1-run.json').exists())
+
+            fresh = _supervisor()
+            fresh.acquire_lock()
+            try:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    fresh.scan_workers(verify_ownership=True)
+                child = fresh._children.get('TST-V1')
+                self.assertIsNotNone(child, "the next fleetd adopts the worker")
+                self.assertTrue(child['adopted'])
+                self.assertEqual(child['pid'], sleeper.pid)
+                self.assertEqual(child['generation'], 2)
+            finally:
+                fresh.release_lock()
+        finally:
+            sleeper.terminate()
+            sleeper.wait(timeout=5)
+
     def test_reused_pid_is_not_adopted(self):
         """A registry entry whose PID started before the registry timestamp
         is NOT adopted — it's a reused PID."""
