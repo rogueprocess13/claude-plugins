@@ -55,6 +55,35 @@ _PLANNER_LIB_MARKER="planner-state.sh"
 
 mkdir -p "$SKILLS_LIB" 2>/dev/null || exit 0
 
+# Sync contract (hooks/sync-contract.sh, the same in all four plugins): a stamp
+# ~/.claude/skills/lib/.sync-ticket-planner.json of what was synced (plugin,
+# version, root, files, time), and removal of files this plugin's previous
+# stamp listed and this run's sources no longer hold, unless another plugin's
+# stamp lists them. The stamp's root is the source checkout when the dev
+# overlay ran, else CLAUDE_PLUGIN_ROOT. A run that copied from nowhere (a stale
+# session with no overlay) writes no stamp. Without the file the copies below
+# still run; no stamp, no removal.
+_PLANNER_HOOK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)"
+if [ -f "${_PLANNER_HOOK_DIR}/sync-contract.sh" ]; then
+  # shellcheck source=/dev/null
+  source "${_PLANNER_HOOK_DIR}/sync-contract.sh" 2>/dev/null || true
+fi
+if ! declare -f sync_contract_finish >/dev/null 2>&1; then
+  sync_contract_begin() { return 0; }
+  sync_contract_add() { return 0; }
+  sync_contract_finish() { return 0; }
+  sync_contract_version() { return 0; }
+fi
+sync_contract_begin ticket-planner "${HOME}/.claude/skills"
+_PLANNER_STAMP_ROOT=""
+
+# Write the stamp for what this run synced, when it synced anything.
+_planner_stamp() {
+  [ -n "$_PLANNER_STAMP_ROOT" ] || return 0
+  sync_contract_finish "$(sync_contract_version "$_PLANNER_STAMP_ROOT")" "$_PLANNER_STAMP_ROOT"
+  return 0
+}
+
 # Copy src → dst only when the contents differ. Echoes nothing; returns 0 when
 # a copy happened, 1 when the files already matched or the copy failed.
 _sync_file() {
@@ -244,13 +273,21 @@ fi
 # ── 1. Baseline: installed cache → skills lib (the pre-#234 behaviour) ──────────
 if [ -n "$CACHE_LIB" ] && [ -z "$STALE_ROOT" ]; then
   _sync_lib_dir "$CACHE_LIB" "$SKILLS_LIB" >/dev/null
+  sync_contract_add lib "$CACHE_LIB"/*.sh
+  _PLANNER_STAMP_ROOT="${CLAUDE_PLUGIN_ROOT%/}"
 fi
 
 # ── 2. Dev overlay: source checkout → cache lib + skills lib ────────────────────
-[ "${PLANNER_DEV_SYNC:-1}" = "0" ] && exit 0
+if [ "${PLANNER_DEV_SYNC:-1}" = "0" ]; then
+  _planner_stamp
+  exit 0
+fi
 
 DEV_DIR="$(_resolve_dev_plugin_dir)"
-[ -n "$DEV_DIR" ] || exit 0
+if [ -z "$DEV_DIR" ]; then
+  _planner_stamp
+  exit 0
+fi
 
 if [ -n "$CACHE_LIB" ]; then
   # Against the installed version, not a stale session's own (section 0).
@@ -258,6 +295,7 @@ if [ -n "$CACHE_LIB" ]; then
     "$(_manifest_version "${DEV_DIR}/.claude-plugin/plugin.json")" \
     "$(_manifest_version "${VERSION_REF}/.claude-plugin/plugin.json")"; then
     # Older checkout than what is installed — syncing it would be a downgrade.
+    _planner_stamp
     exit 0
   fi
 fi
@@ -275,6 +313,11 @@ if [ -n "$CACHE_LIB" ]; then
   copied=$((copied + $(_sync_lib_dir "${DEV_DIR}/lib" "$CACHE_LIB")))
 fi
 copied=$((copied + $(_sync_lib_dir "${DEV_DIR}/lib" "$SKILLS_LIB")))
+
+# The checkout is now what the skills lib holds: it is the stamp's root.
+sync_contract_add lib "${DEV_DIR}/lib"/*.sh
+_PLANNER_STAMP_ROOT="$DEV_DIR"
+_planner_stamp
 
 if [ "$copied" -gt 0 ]; then
   echo "ticket-planner: synced ${copied} lib file(s) from the source checkout at ${DEV_DIR} — this session runs that working tree, not the installed release."

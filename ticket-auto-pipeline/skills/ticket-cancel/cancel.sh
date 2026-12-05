@@ -39,6 +39,27 @@
 set -eo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# Shared scripts freshness (lib/lib-sync-check.sh): a plugin updated inside a
+# running session fires no SessionStart, so this entry point brings
+# ~/.claude/skills to the installed version itself. Acts only for an installed
+# copy (under ~/.claude/skills or the plugin cache); a checkout does nothing.
+# After a sync this file may have been rewritten under bash, so it runs itself
+# again once (LIB_SYNC_REEXEC stops a second time). One `if`, which bash reads
+# in full before it runs any of it. Fail-open; TICKET_LIB_SYNC_CHECK=off.
+if [ -z "${LIB_SYNC_REEXEC:-}" ]; then
+  for _ls_f in "$SCRIPT_DIR/../lib/lib-sync-check.sh" "$SCRIPT_DIR/../../lib/lib-sync-check.sh"; do
+    if [ -f "$_ls_f" ]; then
+      # shellcheck source=/dev/null
+      source "$_ls_f" 2>/dev/null || true
+      break
+    fi
+  done
+  if declare -f lib_sync_entry >/dev/null 2>&1 && lib_sync_entry "${BASH_SOURCE[0]}"; then
+    export LIB_SYNC_REEXEC=1
+    exec bash "$0" "$@"
+  fi
+fi
 LIB_DIR="${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}"
 source "$LIB_DIR/manifest-write.sh"
 _tc_source() {

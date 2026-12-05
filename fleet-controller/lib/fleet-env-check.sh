@@ -22,6 +22,26 @@
 # for the harness shell-snapshot rationale.
 set -eo pipefail
 
+_FEC_SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)" || _FEC_SELF_DIR=""
+# Shared scripts freshness (lib/lib-sync-check.sh): a plugin updated inside a
+# running session fires no SessionStart, so this entry point brings
+# ~/.claude/skills to the installed version itself. Acts only for an installed
+# copy (under ~/.claude/skills or the plugin cache); a checkout does nothing.
+# After a sync this file may have been rewritten under bash, so it runs itself
+# again once (LIB_SYNC_REEXEC stops a second time). One `if`, which bash reads
+# in full before it runs any of it. Fail-open; TICKET_LIB_SYNC_CHECK=off.
+if [ -z "${LIB_SYNC_REEXEC:-}" ]; then
+  _ls_f="$_FEC_SELF_DIR/lib-sync-check.sh"
+  if [ -f "$_ls_f" ]; then
+    # shellcheck source=/dev/null
+    source "$_ls_f" 2>/dev/null || true
+  fi
+  if declare -f lib_sync_entry >/dev/null 2>&1 && lib_sync_entry "${BASH_SOURCE[0]}"; then
+    export LIB_SYNC_REEXEC=1
+    exec bash "$0" "$@"
+  fi
+fi
+
 SUMMARY_FILE=""
 SHOW=""
 PROJECT_DIR=""
@@ -404,6 +424,21 @@ elif command -v gh &>/dev/null; then
   _var "gh" "ok" "$(command -v gh)" "PATH" "only needed when FLEET_EPIC_AUTO_PR=true"
 else
   _var "gh" "warn" "" "PATH" "only needed when FLEET_EPIC_AUTO_PR=true"
+fi
+
+# ── Shared scripts (lib/lib-sync-check.sh) ───────────────────────────────────
+# One LIB_SYNC row per plugin of this marketplace that has an install record
+# and a sync hook with a stamp: ok, or warn when ~/.claude/skills holds another
+# version than the installed one. Never an issue, so never a reason for fleetd
+# to refuse to start: fleetd re-syncs each cycle. Reads only.
+if [ -n "$_FEC_SELF_DIR" ] && [ -f "$_FEC_SELF_DIR/lib-sync-check.sh" ]; then
+  _ls_out=$(bash "$_FEC_SELF_DIR/lib-sync-check.sh" check 2>/dev/null) || _ls_out=""
+  while IFS='|' read -r _ _ls_plugin _ls_state _ls_rec _ls_inst; do
+    case "$_ls_state" in
+    ok) _var "LIB_SYNC" "ok" "$_ls_plugin ${_ls_rec:-unknown}" "~/.claude/skills/lib" "" ;;
+    stale) _var "LIB_SYNC" "warn" "$_ls_plugin ${_ls_rec:-unknown}" "~/.claude/skills/lib" "stale: $_ls_inst is installed — start a new session, or let fleetd run one cycle: it re-syncs itself" ;;
+    esac
+  done < <(sed -n '/^LIB_SYNC|/p' <<<"$_ls_out")
 fi
 
 # ── Emit ────────────────────────────────────────────────────────────────────

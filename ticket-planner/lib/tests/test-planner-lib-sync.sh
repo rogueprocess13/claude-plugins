@@ -330,6 +330,161 @@ else
   fail "force" "skills lib holds: $(cat "${H}/.claude/skills/lib/planner-state.sh")"
 fi
 
+# ── Sync contract: stamp and removal (hooks/sync-contract.sh) ───────────────────
+
+stamp_of() { echo "${1}/.claude/skills/lib/.sync-ticket-planner.json"; }
+stamp_files() { jq -r '.files[]' "$(stamp_of "$1")" 2>/dev/null | tr '\n' ' '; }
+
+echo "--- Test 15: the baseline copy writes a stamp ---"
+H="${TMPROOT}/t15/home"
+NEUTRAL="${TMPROOT}/t15/elsewhere"
+mkdir -p "$NEUTRAL"
+CACHE=$(make_cache "$H" 0.8.18 "# installed")
+echo "# helper" >"${CACHE}/lib/planner-helper.sh"
+record_install "$H" "$CACHE"
+run_hook "$H" "$CACHE" "$NEUTRAL" >/dev/null
+ST=$(stamp_of "$H")
+if [ "$(jq -r .plugin "$ST")" = "ticket-planner" ] && [ "$(jq -r .version "$ST")" = "0.8.18" ] &&
+  [ "$(jq -r .root "$ST")" = "$CACHE" ] && [ -n "$(jq -r .at "$ST")" ] &&
+  [ "$(stamp_files "$H")" = "lib/planner-helper.sh lib/planner-state.sh " ]; then
+  pass "stamp holds plugin, version, root, files and time"
+else
+  fail "baseline stamp" "$(cat "$ST" 2>/dev/null)"
+fi
+if [ -z "$(find "${H}/.claude/skills/lib" -name '.sync-*.tmp.*')" ]; then
+  pass "no temp stamp file is left"
+else
+  fail "temp stamp" "a .tmp file was left behind"
+fi
+
+echo "--- Test 16: a version that drops a file removes it, and only it ---"
+H="${TMPROOT}/t16/home"
+NEUTRAL="${TMPROOT}/t16/elsewhere"
+mkdir -p "$NEUTRAL" "${H}/.claude/skills/lib"
+echo "# leftover" >"${H}/.claude/skills/lib/planner-leftover.sh"
+OLD=$(make_cache "$H" 0.8.17 "# old")
+echo "# dropped" >"${OLD}/lib/planner-dropped.sh"
+echo "# shared" >"${OLD}/lib/shared-name.sh"
+record_install "$H" "$OLD"
+run_hook "$H" "$OLD" "$NEUTRAL" >/dev/null
+if [ -f "${H}/.claude/skills/lib/planner-leftover.sh" ]; then
+  pass "the first run, with no previous stamp, removes nothing"
+else
+  fail "first run" "a file from before any stamp was removed"
+fi
+echo "# mine" >"${H}/.claude/skills/lib/my-notes.sh"
+echo "# mine" >"${H}/.claude/skills/lib/planner-dropped.sh.bak"
+mkdir -p "${H}/.claude/skills/lib/keep-dir"
+cat >"${H}/.claude/skills/lib/.sync-grill-me.json" <<JSON
+{
+  "plugin": "grill-me",
+  "version": "1.0.0",
+  "root": "/nowhere",
+  "files": [
+    "lib/shared-name.sh"
+  ],
+  "at": ""
+}
+JSON
+NEW=$(make_cache "$H" 0.8.18 "# installed")
+# A second file, so the copy list is not under half of the previous one (the
+# contract's completeness rule would then keep the previous stamp).
+echo "# new" >"${NEW}/lib/planner-new.sh"
+record_install "$H" "$NEW"
+touch -d '2020-01-01 00:00:00' "${H}/.claude/skills/lib/planner-state.sh"
+printf '%s\n' "# installed" >"${H}/.claude/skills/lib/planner-state.sh"
+touch -d '2020-01-01 00:00:00' "${H}/.claude/skills/lib/planner-state.sh"
+run_hook "$H" "$NEW" "$NEUTRAL" >/dev/null
+if [ ! -e "${H}/.claude/skills/lib/planner-dropped.sh" ] && [ "$(stamp_files "$H")" = "lib/planner-new.sh lib/planner-state.sh " ]; then
+  pass "the dropped file is removed and the new stamp does not list it"
+else
+  fail "dropped file" "files: $(stamp_files "$H")"
+fi
+if [ -f "${H}/.claude/skills/lib/shared-name.sh" ]; then
+  pass "a dropped file another plugin's stamp lists is kept"
+else
+  fail "other plugin's file" "shared-name.sh was removed"
+fi
+if [ -f "${H}/.claude/skills/lib/my-notes.sh" ] && [ -f "${H}/.claude/skills/lib/planner-dropped.sh.bak" ] &&
+  [ -f "${H}/.claude/skills/lib/planner-leftover.sh" ] && [ -d "${H}/.claude/skills/lib/keep-dir" ]; then
+  pass "a person's file, a .bak, an unlisted leftover and a directory are kept"
+else
+  fail "person's files" "something no stamp listed was removed"
+fi
+if [ "$(date -r "${H}/.claude/skills/lib/planner-state.sh" +%Y)" = "2020" ]; then
+  pass "an identical file is still not copied again (mtime unchanged)"
+else
+  fail "copy only when different" "planner-state.sh was rewritten"
+fi
+
+echo "--- Test 17: unsafe stamp entries are ignored ---"
+H="${TMPROOT}/t17/home"
+NEUTRAL="${TMPROOT}/t17/elsewhere"
+mkdir -p "$NEUTRAL" "${H}/.claude/skills/lib" "${H}/.claude/skills/old-dir" "${TMPROOT}/t17/outside"
+echo x >"${TMPROOT}/t17/outside/file.txt"
+echo x >"${H}/.claude/outside.txt"
+echo x >"${H}/.claude/skills/old-dir/file.sh"
+cat >"$(stamp_of "$H")" <<JSON
+{
+  "plugin": "ticket-planner",
+  "version": "0.8.17",
+  "root": "/nowhere",
+  "files": [
+    "../outside.txt",
+    "lib/../../outside.txt",
+    "${TMPROOT}/t17/outside/file.txt",
+    "old-dir",
+    "lib"
+  ],
+  "at": ""
+}
+JSON
+CACHE=$(make_cache "$H" 0.8.18 "# installed")
+run_hook "$H" "$CACHE" "$NEUTRAL" >/dev/null
+if [ -f "${TMPROOT}/t17/outside/file.txt" ] && [ -f "${H}/.claude/outside.txt" ] &&
+  [ -f "${H}/.claude/skills/old-dir/file.sh" ] && [ -f "${H}/.claude/skills/lib/planner-state.sh" ]; then
+  pass "entries with .., an absolute path and a directory remove nothing"
+else
+  fail "unsafe entries" "a file outside the contract was removed"
+fi
+
+echo "--- Test 18: the stamp's root is the checkout when the overlay ran ---"
+H="${TMPROOT}/t18/home"
+CACHE=$(make_cache "$H" 0.8.18 "# installed")
+echo "# cache only" >"${CACHE}/lib/planner-cache-only.sh"
+make_checkout "${TMPROOT}/t18/src" 0.8.19 "# checkout"
+echo "# dev only" >"${TMPROOT}/t18/src/ticket-planner/lib/planner-dev-only.sh"
+run_hook "$H" "$CACHE" "${TMPROOT}/t18/elsewhere" PLANNER_DEV_ROOT="${TMPROOT}/t18/src" >/dev/null
+ST=$(stamp_of "$H")
+DEV_REAL="$(cd "${TMPROOT}/t18/src/ticket-planner" && pwd -P)"
+if [ "$(jq -r .root "$ST")" = "$DEV_REAL" ] && [ "$(jq -r .version "$ST")" = "0.8.19" ]; then
+  pass "root and version are the checkout's"
+else
+  fail "overlay stamp" "root=$(jq -r .root "$ST") version=$(jq -r .version "$ST")"
+fi
+if [ "$(stamp_files "$H")" = "lib/planner-cache-only.sh lib/planner-dev-only.sh lib/planner-state.sh " ]; then
+  pass "the stamp lists the cache's and the checkout's files"
+else
+  fail "overlay files" "files: $(stamp_files "$H")"
+fi
+
+echo "--- Test 19: a stale session leaves the stamp alone ---"
+H="${TMPROOT}/t19/home"
+NEUTRAL="${TMPROOT}/t19/elsewhere"
+mkdir -p "$NEUTRAL"
+OLD=$(make_cache "$H" 0.8.17 "# old")
+NEW=$(make_cache "$H" 0.8.18 "# installed")
+echo "# new only" >"${NEW}/lib/planner-new-only.sh"
+record_install "$H" "$NEW"
+run_hook "$H" "$NEW" "$NEUTRAL" >/dev/null
+before=$(cat "$(stamp_of "$H")")
+run_hook "$H" "$OLD" "$NEUTRAL" >/dev/null
+if [ "$before" = "$(cat "$(stamp_of "$H")")" ] && [ -f "${H}/.claude/skills/lib/planner-new-only.sh" ]; then
+  pass "no stamp is written and nothing is removed from 0.8.17"
+else
+  fail "stale stamp" "the stamp or a file changed"
+fi
+
 echo ""
 echo "=== Results ==="
 echo "PASS: $PASS | FAIL: $FAIL"

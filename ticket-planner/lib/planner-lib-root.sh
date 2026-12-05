@@ -83,7 +83,18 @@ planner_resolve_lib_root() {
 # Usage: root=$(planner_require_lib_root) || exit $?
 # Returns: 0 on success; 5 when no candidate resolved.
 planner_require_lib_root() {
-  local root
+  local root _ls_dir="${BASH_SOURCE[0]%/*}"
+  # Shared scripts freshness (lib/lib-sync-check.sh), before the root is
+  # resolved: a plugin updated inside a running session fires no SessionStart.
+  # Acts only when this file is an installed copy (under ~/.claude/skills or
+  # the plugin cache). Sync only, nothing on stdout, never a failure.
+  if [ -f "$_ls_dir/lib-sync-check.sh" ]; then
+    # shellcheck source=/dev/null
+    source "$_ls_dir/lib-sync-check.sh" 2>/dev/null || true
+    if declare -f lib_sync_entry >/dev/null 2>&1; then
+      lib_sync_entry "${BASH_SOURCE[0]}" || true
+    fi
+  fi
   root=$(planner_resolve_lib_root)
   if [ -z "$root" ]; then
     cat >&2 <<'MSG'

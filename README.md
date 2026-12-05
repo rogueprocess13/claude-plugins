@@ -319,7 +319,7 @@ rm -rf ~/.claude/plugins/cache/willard-pro-claude-plugins/ticket-auto-pipeline
 claude plugin install ticket-auto-pipeline@willard-pro-claude-plugins
 ```
 
-The SessionStart hook re-syncs shared libraries on next launch. Your Linear config, credentials, and ticket workspaces are untouched. Check the [CHANGELOG](CHANGELOG.md) for breaking changes.
+The SessionStart hook re-syncs the shared scripts on next launch, and removes the ones a version dropped. After an update inside a running session, the next command of any plugin (a ticket run, an operator script, an env check, a fleetd cycle) re-syncs them itself (`TICKET_LIB_SYNC_CHECK=off` disables this). **Upgrade note:** after upgrading to these versions (ticket-auto-pipeline 0.188.0, fleet-controller 0.74.0, ticket-planner 0.92.0, grill-me 0.8.0) start one new session and restart fleetd. Leftovers from before these versions are not removed automatically. Your Linear config, credentials, and ticket workspaces are untouched. Check the [CHANGELOG](CHANGELOG.md) for breaking changes.
 
 ---
 

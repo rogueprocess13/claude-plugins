@@ -57,6 +57,8 @@ trap _cleanup_test_exit EXIT
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LIB_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+# shellcheck source=/dev/null
+source "$SCRIPT_DIR/lib-sync-fixture.sh"
 
 PASS=0
 FAIL=0
@@ -108,6 +110,92 @@ _spy_reset() { : >"$_CAPTURE_SPY"; }
 _spy_last() { tail -1 "$_CAPTURE_SPY" 2>/dev/null; }
 
 # ── spawn_write_env tests ──────────────────────────────────────────────────────
+
+# ── spawn_write_env: the worker's plugin root (installed-root-resolution A5.1) ─
+# Order: the development root (.plugin-root outside the plugin cache), the
+# recorded install (only for an installed copy of spawn-helper.sh), the parent
+# of its own directory. A fake HOME with two installed versions; nothing reads
+# the real ~/.claude.
+
+_WENV_BASE=$(mktemp -d)
+_TEST_TMPDIRS+=("$_WENV_BASE")
+
+# _wenv_home — 0.1.0 synced into ~/.claude/skills by a session, 0.2.0
+# installed since with no new session. 0.1.0 ships no debugger persona.
+_wenv_home() {
+  local h
+  h=$(mktemp -d "$_WENV_BASE/home.XXXXXX")
+  lsf_install "$h" ticket-auto-pipeline 0.1.0 >/dev/null
+  lsf_install "$h" ticket-auto-pipeline 0.2.0 >/dev/null
+  rm -f "$(lsf_root "$h" ticket-auto-pipeline 0.1.0)/personas/base/debugger.md"
+  lsf_record "$h" ticket-auto-pipeline 0.1.0
+  lsf_session "$h" ticket-auto-pipeline 0.1.0
+  lsf_record "$h" ticket-auto-pipeline 0.2.0 2026-02-01T00:00:00.000Z
+  mkdir -m 700 "$h/tmp"
+  echo "$h"
+}
+# _wenv_root <home> <spawn-helper.sh> — CLAUDE_PLUGIN_ROOT of the env file
+# spawn_write_env writes when that copy of the helper is sourced.
+_wenv_root() {
+  lsf_env "$1" env TICKET_TMP_DIR="$1/tmp" TICKET_TMP_LEGACY_DIR="$1/tmp" bash -c '
+    source "$1" || exit 1
+    spawn_write_env TICKET_ID=TST-7 REPOS_ROOT=/tmp/tst ISSUE_PREFIX=TST BE_SERVICES=svc1 >/dev/null 2>&1 || exit 1
+    sed -n "s/^export CLAUDE_PLUGIN_ROOT=\"\(.*\)\"\$/\1/p" "$TICKET_TMP_DIR/ticket-auto-TST-7-env.sh"
+  ' _ "$2"
+}
+
+test_write_env_plugin_root_is_installed_folder_after_update() {
+  local h root out
+  h=$(_wenv_home)
+  root=$(_wenv_root "$h" "$h/.claude/skills/lib/spawn-helper.sh")
+  [ "$root" = "$(lsf_root "$h" ticket-auto-pipeline 0.2.0)" ] || {
+    echo "  root=$root"
+    return 1
+  }
+  # Persona selection, run as a worker runs it, finds the installed persona.
+  mkdir -p "$h/repo"
+  out=$(lsf_env "$h" env CLAUDE_PLUGIN_ROOT="$root" bash "$h/.claude/skills/lib/persona-select.sh" \
+    --repo "$h/repo" --phase implement --type bug 2>/dev/null)
+  [ "$(sed -n 's/^PERSONA_DEBUG=//p' <<<"$out")" = "$root/personas/base/debugger.md" ] &&
+    [ -f "$root/personas/base/debugger.md" ]
+}
+
+test_write_env_plugin_root_is_development_checkout() {
+  local h root
+  h=$(_wenv_home)
+  mkdir -p "$h/src/ticket-auto-pipeline/personas"
+  echo "$h/src/ticket-auto-pipeline" >"$h/.claude/skills/lib/.plugin-root"
+  root=$(_wenv_root "$h" "$h/.claude/skills/lib/spawn-helper.sh")
+  [ "$root" = "$h/src/ticket-auto-pipeline" ]
+}
+
+test_write_env_plugin_root_without_install_record_is_own_parent() {
+  local h root
+  h=$(_wenv_home)
+  rm -f "$h/.claude/plugins/installed_plugins.json"
+  root=$(_wenv_root "$h" "$h/.claude/skills/lib/spawn-helper.sh")
+  [ "$root" = "$h/.claude/skills" ] || return 1
+  # A recorded folder that is gone counts as no record.
+  lsf_record "$h" ticket-auto-pipeline 0.3.0
+  root=$(_wenv_root "$h" "$h/.claude/skills/lib/spawn-helper.sh")
+  [ "$root" = "$h/.claude/skills" ]
+}
+
+test_write_env_plugin_root_of_a_checkout_ignores_the_install() {
+  # This repository's own copy, on a host (HOME) that has an install: the
+  # checkout keeps its own tree.
+  local h root
+  h=$(_wenv_home)
+  root=$(_wenv_root "$h" "$LIB_DIR/spawn-helper.sh")
+  [ "$root" = "$(cd "$LIB_DIR/.." && pwd)" ]
+}
+
+test_write_env_plugin_root_from_an_older_cached_copy_is_the_install() {
+  local h root
+  h=$(_wenv_home)
+  root=$(_wenv_root "$h" "$(lsf_root "$h" ticket-auto-pipeline 0.1.0)/lib/spawn-helper.sh")
+  [ "$root" = "$(lsf_root "$h" ticket-auto-pipeline 0.2.0)" ]
+}
 
 test_write_env_creates_file() {
   local tmpdir
@@ -2842,6 +2930,11 @@ for fn in \
   test_token_tracker_dedupes_streamed_message_by_id \
   test_token_tracker_start_writes_timestamp_on_session_match \
   test_token_tracker_start_ignores_session_mismatch \
+  test_write_env_plugin_root_is_installed_folder_after_update \
+  test_write_env_plugin_root_is_development_checkout \
+  test_write_env_plugin_root_without_install_record_is_own_parent \
+  test_write_env_plugin_root_of_a_checkout_ignores_the_install \
+  test_write_env_plugin_root_from_an_older_cached_copy_is_the_install \
   test_write_env_creates_file \
   test_write_env_exports_ticket_id \
   test_write_env_exports_repos_root \

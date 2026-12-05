@@ -698,7 +698,9 @@ rm -rf ~/.claude/plugins/cache/willard-pro-claude-plugins/ticket-auto-pipeline
 claude plugin install ticket-auto-pipeline@willard-pro-claude-plugins
 ```
 
-The SessionStart hook re-syncs `lib/*.sh` on next launch. If you update and reload the plugin inside a running session instead, the next pipeline run re-syncs them itself (0.187.0 and later; `TICKET_LIB_SYNC_CHECK=off` disables this). The first run after upgrading from an older version still needs one new session. Your Linear config, env vars, and state files are untouched.
+The SessionStart hook re-syncs the shared scripts on next launch. It records what it wrote in `~/.claude/skills/lib/.sync-ticket-auto-pipeline.json` and removes the files the previous version listed there and the new one no longer ships. If you update and reload the plugin inside a running session instead, the next ticket run, operator script (`approve.sh`, `reject.sh`, `cancel.sh`, `create.sh`, `retro.sh`, `regression-ack.sh`, `human-cost-report.sh`) or env check re-syncs them itself, for all four plugins: it prints `lib-sync: <plugin> re-synced <old> -> <new>` on stderr and runs itself again once (`TICKET_LIB_SYNC_CHECK=off` disables this). A ticket that is mid-run switches to the new scripts at its next phase; its log then holds one `META|version-change|warn|<old> -> <new>` line.
+
+**Upgrade note:** after upgrading to these versions (ticket-auto-pipeline 0.188.0, fleet-controller 0.74.0, ticket-planner 0.92.0, grill-me 0.8.0) start one new session and restart fleetd. Leftovers from before these versions are not removed automatically. These are files that versions before 0.188.0 copied and later versions dropped; a file in `~/.claude/skills/lib` that no `.sync-*.json` there lists and that is not your own may be deleted by hand. Your Linear config, env vars, and state files are untouched.
 
 Check the [CHANGELOG](../CHANGELOG.md) for what changed between versions.
 

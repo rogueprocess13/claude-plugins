@@ -380,6 +380,8 @@ Fleet controller depends on two libraries owned by `ticket-auto-pipeline`:
 
 Both are sourced from `~/.claude/skills/lib/` (synced by the ticket-auto-pipeline SessionStart hook). Fleet controller deliberately keeps **no copies** — a drifting duplicate would silently break dispatch.
 
+**After a plugin update.** fleetd checks the shared scripts once per cycle and re-syncs them to the installed versions (`TICKET_LIB_SYNC_CHECK=off` disables this); `fleet-env-check.sh` shows one `LIB_SYNC` row per plugin. fleetd itself keeps the code it loaded at start, so restart it after an update. **Upgrade note:** after upgrading to these versions (ticket-auto-pipeline 0.188.0, fleet-controller 0.74.0, ticket-planner 0.92.0, grill-me 0.8.0) start one new session and restart fleetd. Leftovers from before these versions are not removed automatically.
+
 **If dispatch fails to find Linear:** launch Claude Code once with `ticket-auto-pipeline` installed so the hook syncs the shared libraries.
 
 ## Migrating to board projection (tracker-flow-projection-cutover)

@@ -31,8 +31,72 @@ REPOS_ROOT=$dir
 EOF
 }
 
+# A temp HOME for every run: the LIB_SYNC rows read ~/.claude, and no test may
+# read the real one.
+_FEC_TEST_HOME=$(mktemp -d)
+trap 'rm -rf "$_FEC_TEST_HOME"' EXIT
+
 _env_vars() {
-  bash "$LIB_DIR/fleet-env-check.sh" "$@" 2>/dev/null
+  HOME="${FEC_HOME:-$_FEC_TEST_HOME}" bash "$LIB_DIR/fleet-env-check.sh" "$@" 2>/dev/null
+}
+
+# ── LIB_SYNC rows (installed-root-resolution, A4.5) ───────────────────────────
+
+# A fake HOME with fleet-controller and ticket-auto-pipeline installed; the
+# hooks only need to name the sync contract for the check to compare stamps.
+_mk_lib_sync_home() { # <home> <fleet stamp version> <pipeline stamp version>
+  local h="$1" p v c
+  mkdir -p "$h/.claude/skills/lib"
+  for p in fleet-controller ticket-auto-pipeline; do
+    c="$h/.claude/plugins/cache/mkt/$p"
+    for v in 0.1.0 0.2.0; do
+      mkdir -p "$c/$v/hooks"
+      echo 'exit 0 # sync_contract_finish' >"$c/$v/hooks/lib-sync.sh"
+    done
+  done
+  printf '{"version":2,"plugins":{"fleet-controller@mkt":[{"installPath":"%s","version":"0.2.0"}],"ticket-auto-pipeline@mkt":[{"installPath":"%s","version":"0.2.0"}]}}\n' \
+    "$h/.claude/plugins/cache/mkt/fleet-controller/0.2.0" "$h/.claude/plugins/cache/mkt/ticket-auto-pipeline/0.2.0" \
+    >"$h/.claude/plugins/installed_plugins.json"
+  printf '{"plugin":"fleet-controller","version":"%s","root":"%s","files":[]}\n' "$2" \
+    "$h/.claude/plugins/cache/mkt/fleet-controller/$2" >"$h/.claude/skills/lib/.sync-fleet-controller.json"
+  printf '{"plugin":"ticket-auto-pipeline","version":"%s","root":"%s","files":[]}\n' "$3" \
+    "$h/.claude/plugins/cache/mkt/ticket-auto-pipeline/$3" >"$h/.claude/skills/lib/.sync-ticket-auto-pipeline.json"
+}
+
+test_lib_sync_no_rows_without_install() {
+  local tmpdir out
+  tmpdir=$(mktemp -d)
+  _mk_project_dir "$tmpdir"
+  out=$(LINEAR_API_KEY=x _env_vars "$tmpdir")
+  rm -rf "$tmpdir"
+  ! grep -q '^LIB_SYNC|' <<<"$out"
+}
+
+test_lib_sync_one_ok_row_per_installed_plugin() {
+  local tmpdir out
+  tmpdir=$(mktemp -d)
+  _mk_project_dir "$tmpdir"
+  _mk_lib_sync_home "$tmpdir/home" 0.2.0 0.2.0
+  out=$(FEC_HOME="$tmpdir/home" LINEAR_API_KEY=x _env_vars "$tmpdir")
+  rm -rf "$tmpdir"
+  grep -q '^LIB_SYNC|ok|fleet-controller 0.2.0|~/.claude/skills/lib|' <<<"$out" &&
+    grep -q '^LIB_SYNC|ok|ticket-auto-pipeline 0.2.0|' <<<"$out" &&
+    [ "$(grep -c '^LIB_SYNC|' <<<"$out")" = "2" ]
+}
+
+test_lib_sync_stale_is_a_warning_never_an_issue() {
+  local tmpdir out rc=0 base
+  tmpdir=$(mktemp -d)
+  _mk_project_dir "$tmpdir"
+  LINEAR_API_KEY=x _env_vars "$tmpdir" >/dev/null || rc=$?
+  base=$rc
+  rc=0
+  _mk_lib_sync_home "$tmpdir/home" 0.1.0 0.2.0
+  out=$(FEC_HOME="$tmpdir/home" LINEAR_API_KEY=x _env_vars "$tmpdir") || rc=$?
+  rm -rf "$tmpdir"
+  grep -q '^LIB_SYNC|warn|fleet-controller 0.1.0|~/.claude/skills/lib|stale: 0.2.0 is installed' <<<"$out" &&
+    grep -q '^LIB_SYNC|ok|ticket-auto-pipeline 0.2.0|' <<<"$out" &&
+    [ "$rc" -eq "$base" ]
 }
 
 _row() {
@@ -521,7 +585,10 @@ for fn in \
   test_log_dir_anchor_flag_and_state_dir_sources \
   test_log_dir_anchor_unknown_fleetd_dir_is_info \
   test_log_dir_anchor_env_repos_root_wins \
-  test_log_dir_anchor_tickets_host_layout_passes; do
+  test_log_dir_anchor_tickets_host_layout_passes \
+  test_lib_sync_no_rows_without_install \
+  test_lib_sync_one_ok_row_per_installed_plugin \
+  test_lib_sync_stale_is_a_warning_never_an_issue; do
   [ -z "$FILTER" ] || [[ "$fn" == *"$FILTER"* ]] || continue
   _run "$fn" "$fn"
 done

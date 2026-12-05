@@ -296,6 +296,10 @@ test-lib:
 	bash scripts/tests/test-check-eval-stamp.sh
 	bash scripts/tests/test-eval-stamp-guard.sh
 	bash scripts/tests/test-eval-recall-report.sh
+	# lib-sync-check.sh and hooks/sync-contract.sh are byte-identical in every plugin that ships them
+	bash scripts/tests/test-shared-copies.sh
+	# a plugin update end to end, all four plugins, in a fake HOME (installed-root-resolution A6)
+	bash scripts/tests/test-plugin-update-e2e.sh
 	CLAUDE_SKILLS_LIB="$(CURDIR)/ticket-auto-pipeline/lib" \
 	bash ticket-auto-pipeline/lib/tests/test-gate-check.sh
 	bash ticket-auto-pipeline/lib/tests/test-autonomy.sh
@@ -366,6 +370,9 @@ test-lib:
 	bash ticket-auto-pipeline/lib/tests/test-plugin-cache.sh
 	# shared scripts re-sync when the plugin was updated in a running session
 	bash ticket-auto-pipeline/lib/tests/test-lib-sync-check.sh
+	# sync contract of the SessionStart sync hooks: stamp file, removal of dropped files
+	bash ticket-auto-pipeline/lib/tests/test-lib-sync-contract.sh
+	bash ticket-auto-pipeline/lib/tests/test-lib-sync-callers.sh
 	bash ticket-auto-pipeline/lib/tests/test-flow-run.sh
 	bash ticket-auto-pipeline/lib/tests/test-plog.sh
 	bash ticket-auto-pipeline/lib/tests/test-log-route.sh
@@ -400,6 +407,7 @@ test-fleetd:
 	python3 -m pytest fleet-controller/fleetd/tests/test_plan_review.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_worker_playwright_mcp.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_detection_scan_env.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_lib_sync_cycle.py -v
 	python3 -m pytest ticket-auto-pipeline/skills/ticket-auto/tests/test_dashboard_fleet.py -v
 
 test-planner:
@@ -517,6 +525,7 @@ test-grill:
 	bash grill-me/lib/tests/test-grill-hold.sh
 	bash grill-me/lib/tests/test-grill-telemetry.sh
 	bash grill-me/lib/tests/test-grill-skill-sources.sh
+	bash grill-me/lib/tests/test-grill-lib-sync.sh
 
 test-flow:
 	@echo "=== ticket-flow tests ==="

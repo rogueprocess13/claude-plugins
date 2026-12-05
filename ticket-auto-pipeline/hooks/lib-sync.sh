@@ -3,6 +3,15 @@
 # ~/.claude/skills/ (lib/, ticket-flow/, the operator scripts) and records the
 # plugin root in ~/.claude/skills/lib/.plugin-root.
 #
+# Sync contract (hooks/sync-contract.sh, the same in all four plugins)
+# ────────────────────────────────────────────────────────────────────
+# After the copy it writes ~/.claude/skills/lib/.sync-ticket-auto-pipeline.json
+# (plugin, version, root, the files this version ships, time). A file the
+# previous stamp of this plugin listed and this version no longer ships is
+# removed, unless another plugin's stamp lists it. Never a directory, never a
+# file no stamp of this plugin listed; a first run with no stamp removes
+# nothing. lib/lib-sync-check.sh compares the stamp with the install record.
+#
 # Installed-version guard (GitHub #915)
 # ─────────────────────────────────────
 # The copy used to run unconditionally from whatever CLAUDE_PLUGIN_ROOT the
@@ -75,27 +84,48 @@ for _d in lib lib/record-assets ticket-flow ticket-setup ticket-detect-resume ti
   mkdir -p "$_skills/$_d" 2>/dev/null || exit 0
 done
 
-# Copy <src glob...> into <dst dir>; missing sources are ignored.
-_cp() {
-  local dst="${!#}" n=$(($# - 1))
-  cp -p "${@:1:n}" "$dst/" 2>/dev/null || true
+# Sync contract (hooks/sync-contract.sh): a stamp of what this version ships,
+# and removal of files this plugin's previous stamp listed and this version
+# dropped. Without the file the copy below still runs; no stamp, no removal.
+_hook_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)"
+if [ -n "$_hook_dir" ] && [ -f "$_hook_dir/sync-contract.sh" ]; then
+  # shellcheck source=/dev/null
+  source "$_hook_dir/sync-contract.sh" 2>/dev/null || true
+fi
+if ! declare -f sync_contract_finish >/dev/null 2>&1; then
+  sync_contract_begin() { return 0; }
+  sync_contract_add() { return 0; }
+  sync_contract_finish() { return 0; }
+  sync_contract_version() { return 0; }
+fi
+sync_contract_begin "$_plugin" "$_skills"
+
+# Copy <src glob...> into <dir under ~/.claude/skills, "" for the top> and
+# list them for the stamp; missing sources are ignored.
+_put() {
+  local rel="$1"
+  shift
+  cp -p "$@" "$_skills/${rel}${rel:+/}" 2>/dev/null || true
+  sync_contract_add "$rel" "$@"
 }
 
-_cp "$_root/lib/"*.sh "$_skills/lib"
-_cp "$_root/lib/"*.md "$_skills/lib"
-_cp "$_root/lib/record-assets/"*.png "$_skills/lib/record-assets"
-_cp "$_root/pipeline-log-format.md" "$_skills"
-_cp "$_root/skills/ticket-flow/"*.sh "$_root/skills/ticket-flow/"*.json "$_skills/ticket-flow"
-_cp "$_root/skills/ticket-setup/setup.sh" "$_skills/ticket-setup"
-_cp "$_root/skills/ticket-detect-resume/detect-resume.sh" "$_skills/ticket-detect-resume"
-_cp "$_root/skills/ticket-retro/retro.sh" "$_skills/ticket-retro"
-_cp "$_root/skills/ticket-overseer/"*.py "$_skills/ticket-overseer"
-_cp "$_root/skills/ticket-auto/dashboard.py" "$_skills/ticket-auto"
-_cp "$_root/skills/ticket-approve/approve.sh" "$_skills/ticket-approve"
-_cp "$_root/skills/ticket-reject/reject.sh" "$_skills/ticket-reject"
-_cp "$_root/skills/ticket-cancel/cancel.sh" "$_skills/ticket-cancel"
-_cp "$_root/skills/ticket-create/create.sh" "$_skills/ticket-create"
-_cp "$_root/templates/"*.md "$_skills/ticket-create/templates"
+_put lib "$_root/lib/"*.sh
+_put lib "$_root/lib/"*.md
+_put lib/record-assets "$_root/lib/record-assets/"*.png
+_put "" "$_root/pipeline-log-format.md"
+_put ticket-flow "$_root/skills/ticket-flow/"*.sh "$_root/skills/ticket-flow/"*.json
+_put ticket-setup "$_root/skills/ticket-setup/setup.sh"
+_put ticket-detect-resume "$_root/skills/ticket-detect-resume/detect-resume.sh"
+_put ticket-retro "$_root/skills/ticket-retro/retro.sh"
+_put ticket-overseer "$_root/skills/ticket-overseer/"*.py
+_put ticket-auto "$_root/skills/ticket-auto/dashboard.py"
+_put ticket-approve "$_root/skills/ticket-approve/approve.sh"
+_put ticket-reject "$_root/skills/ticket-reject/reject.sh"
+_put ticket-cancel "$_root/skills/ticket-cancel/cancel.sh"
+_put ticket-create "$_root/skills/ticket-create/create.sh"
+_put ticket-create/templates "$_root/templates/"*.md
+
+sync_contract_finish "$(sync_contract_version "$_root")" "$_root"
 
 # This root is now the one in use: drop the in-use marker of every other
 # cached version. Only a plain-file marker (older Claude Code); a directory

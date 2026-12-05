@@ -6,6 +6,19 @@
 
 _DASH_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
+# Shared scripts freshness (lib/lib-sync-check.sh): a plugin updated inside a
+# running session fires no SessionStart, so loading the dashboard brings
+# ~/.claude/skills to the installed version first. Acts only for an installed
+# copy (under ~/.claude/skills or the plugin cache), once per shell. This file
+# is a sourced library: it syncs and never runs itself again. Fail-open.
+if [ -z "${LIB_SYNC_REEXEC:-}" ] && [ -f "$_DASH_DIR/lib-sync-check.sh" ]; then
+  # shellcheck source=/dev/null
+  source "$_DASH_DIR/lib-sync-check.sh" 2>/dev/null || true
+  if declare -f lib_sync_entry >/dev/null 2>&1; then
+    lib_sync_entry "${BASH_SOURCE[0]}" || true
+  fi
+fi
+
 # Per-ticket log-dir resolver (state-root-anchor): fleet_log_dir_or.
 if ! declare -f fleet_log_dir_or >/dev/null 2>&1; then
   if [ -f "$_DASH_DIR/fleet-log-dir.sh" ]; then

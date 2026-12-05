@@ -455,8 +455,20 @@ spawn_write_env() {
   # CLAUDE_PLUGIN_ROOT unset otherwise, and both of persona-select.sh's own
   # fallback branches then resolve under the wrong tree (2026-09-10 retro:
   # every APPRAISE/PR-REVIEW agent that run had zero persona injection).
+  #
+  # Order (installed-root-resolution A5.1). This file usually runs from the
+  # shared ~/.claude/skills/lib, whose parent holds no personas/ or config/:
+  #   1. the development root: .plugin-root beside this file, when it names a
+  #      folder outside the plugin cache (a --plugin-dir checkout synced last);
+  #   2. the recorded install (installed_plugins.json), only when this file is
+  #      itself an installed copy (under ~/.claude/skills or the plugin
+  #      cache), so a checkout on a host with an install keeps its own tree;
+  #   3. the parent of this file's own directory, as before.
   local _plugin_root
-  _plugin_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+  _plugin_root=$(_spawn_env_plugin_root) || _plugin_root=""
+  if [ -z "$_plugin_root" ]; then
+    _plugin_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+  fi
 
   # Every value is written as `export NAME="<escaped>"`, escaped for a
   # double-quoted context by _spawn_env_quote (\ " $ ` are backslashed), so
@@ -599,6 +611,42 @@ _spawn_plugin_root() {
     IFS= read -r _root <"$_rf" 2>/dev/null || true
   fi
   case "$_root" in /*) printf '%s\n' "${_root%/}" ;; esac
+  return 0
+}
+
+# _spawn_env_plugin_root — the plugin folder spawn_write_env hands to a worker
+# as CLAUDE_PLUGIN_ROOT, or nothing when only the caller's own parent is left
+# (see the order at its call site). Always returns 0.
+_spawn_env_plugin_root() {
+  local _own _dev _cache _skills _own_real _inst="" _installed_copy=""
+  _own="$(dirname "${BASH_SOURCE[0]}")"
+  _cache="${HOME:-}/.claude/plugins/cache"
+  _dev=$(_spawn_plugin_root) || _dev=""
+  if [ -n "$_dev" ] && [ -d "$_dev" ]; then
+    case "$_dev/" in
+    "$_cache"/*) ;;
+    *)
+      printf '%s\n' "$_dev"
+      return 0
+      ;;
+    esac
+  fi
+  [ -n "${HOME:-}" ] || return 0
+  _own_real=$(cd "$_own" 2>/dev/null && pwd -P) || return 0
+  _skills=$(cd "$HOME/.claude/skills" 2>/dev/null && pwd -P) || _skills=""
+  if [ -n "$_skills" ]; then
+    case "$_own_real/" in "$_skills"/*) _installed_copy=1 ;; esac
+  fi
+  case "$_own_real/" in "$_cache"/*) _installed_copy=1 ;; esac
+  _cache=$(cd "$_cache" 2>/dev/null && pwd -P) || _cache=""
+  if [ -n "$_cache" ]; then
+    case "$_own_real/" in "$_cache"/*) _installed_copy=1 ;; esac
+  fi
+  [ -n "$_installed_copy" ] || return 0
+  _spawn_load_plugin_cache || return 0
+  _inst=$(tap_installed_find ticket-auto-pipeline .claude-plugin/plugin.json) || _inst=""
+  _inst="${_inst%/.claude-plugin/plugin.json}"
+  if [ -n "$_inst" ] && [ -d "$_inst" ]; then printf '%s\n' "$_inst"; fi
   return 0
 }
 
