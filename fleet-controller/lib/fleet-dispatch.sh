@@ -667,8 +667,15 @@ _fleet_dispatch_initiative_locked() {
     # #770) is never dispatched, whatever its dispatch flag says. It is named
     # on every pass: the epic cannot reach "all children Done" while it is
     # listed, and that needs a person's decision, not a silent skip.
+    # One exception to the message (epic-cleanup-sweep): the epic's own
+    # cleanup ticket. Cancelled, it counts as done for the epic
+    # (epic_branch_children_done), so the epic can still integrate.
     if declare -f ticket_is_cancelled >/dev/null 2>&1 && ticket_is_cancelled "$child_id"; then
-      echo "  cancelled ${child_id} — not dispatched; ${initiative_id} cannot integrate while it lists a cancelled child (re-plan, or remove it from the epic)"
+      if [ "$(get_epic_manifest_field "$initiative_id" cleanup_ticket 2>/dev/null)" = "$child_id" ]; then
+        echo "  cancelled ${child_id} — not dispatched; it is the cleanup ticket of ${initiative_id} and does not hold the epic"
+      else
+        echo "  cancelled ${child_id} — not dispatched; ${initiative_id} cannot integrate while it lists a cancelled child (re-plan, or remove it from the epic)"
+      fi
       continue
     fi
 

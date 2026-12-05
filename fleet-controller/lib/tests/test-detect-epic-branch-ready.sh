@@ -882,6 +882,536 @@ test_walk_scan_result_unchanged() {
   [ "$on" = "$off" ] && [ "$again" = "$off" ]
 }
 
+# ── Epic cleanup sweep (epic-cleanup-sweep) ─────────────────────────────────────
+# _fleet_epic_cleanup_sweep_check runs inside the scan, right after the
+# walkthrough check. The sweep script and create.sh are stubs, Slack is a
+# stub, and nothing reaches a network. The stub sweep does not attach a
+# ticket, so the epic stays ready and the tests can see the hold by itself.
+
+# Writes the stub sweep and the stub create.sh into the workspace. The stub
+# sweep appends one line per call to sweep-calls.log and acts by the word in
+# sweep-mode:
+#   done | none | created | failed-final   write that state, print the lines
+#   slow-done   sleep, then `done` (for the two-scans-at-once case)
+#   fail-seq    one more failed attempt: `failed` with next_try_at 300 s
+#               later, `failed-final` on the third
+#   broken      exit 1, nothing printed, nothing written
+#   noisy-done  `done`, with extra text on stdout
+_sweep_stubs() {
+  local ws="$1"
+  cat >"$ws/stub-sweep.sh" <<'STUB'
+#!/usr/bin/env bash
+here="$(cd "$(dirname "$0")" && pwd)"
+epic="$1"
+state_file=""
+while [ $# -gt 0 ]; do
+  if [ "$1" = "--state-file" ]; then
+    state_file="$2"
+  fi
+  shift
+done
+echo "$epic create=${EPIC_CLEANUP_SWEEP_CREATE_SH:-}" >>"$here/sweep-calls.log"
+mode=$(cat "$here/sweep-mode" 2>/dev/null || echo done)
+now="${EPIC_CLEANUP_SWEEP_NOW:-1000}"
+write() {
+  jq -n --arg s "$1" --arg t "$2" --argjson a "$3" --argjson n "$4" --arg e "$5" \
+    '{state: $s, tid: $t, attempts: $a, next_try_at: $n, last_error: $e, at: "2026-01-01T00:00:00Z"}' \
+    >"$state_file.tmp" && mv -f "$state_file.tmp" "$state_file"
+}
+case "$mode" in
+broken) exit 1 ;;
+none)
+  write none "" 0 0 ""
+  printf 'SWEEP=none\nTID=\n'
+  ;;
+created)
+  write created "TST-950" 0 0 ""
+  printf 'SWEEP=created\nTID=TST-950\n'
+  ;;
+failed-final)
+  write failed-final "" 1 0 "create.sh exit 2: body <!here> not | ready"
+  printf 'SWEEP=failed-final\nTID=\n'
+  ;;
+fail-seq)
+  attempts=$(jq -r '.attempts // 0' "$state_file" 2>/dev/null || echo 0)
+  attempts=$((attempts + 1))
+  if [ "$attempts" -ge 3 ]; then
+    write failed-final "" "$attempts" 0 "create.sh exit 4: tracker down"
+    printf 'SWEEP=failed-final\nTID=\n'
+  else
+    write failed "" "$attempts" "$((now + 300))" "create.sh exit 4: tracker down"
+    printf 'SWEEP=failed\nTID=\n'
+  fi
+  ;;
+slow-done)
+  sleep 2
+  write done "TST-950" 0 0 ""
+  printf 'SWEEP=created\nTID=TST-950\n'
+  ;;
+noisy-done)
+  write done "TST-950" 0 0 ""
+  printf 'some text\n{"id":"TST-950"}\nSWEEP=created\nTID=TST-950\n'
+  ;;
+*)
+  write done "TST-950" 0 0 ""
+  printf 'SWEEP=created\nTID=TST-950\n'
+  ;;
+esac
+exit 0
+STUB
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$ws/stub-create.sh"
+}
+
+# _run_sweep_scan <ws> [flag] [fleetd] [auto_pr] [key] [now]
+# One scan in a new process; prints the scan's stdout. Defaults: flag true,
+# FLEETD_SCAN=1, FLEET_EPIC_AUTO_PR false, LINEAR_API_KEY set. An argument
+# given as "-" leaves that variable unset. Records: pr-calls.log (repos the
+# integration PR helper was called for), advance.log (epic state advances),
+# posts.log (Slack texts), stderr.log.
+_run_sweep_scan() {
+  local ws="$1" flag="${2:-true}" fleetd="${3:-1}" auto_pr="${4:-false}" key="${5:-tst-key}" now="${6:-}"
+  bash -c "
+    cd '$ws/tickets' || exit 1
+    unset FLEET_STATE_DIR SLACK_BOT_TOKEN SLACK_CHANNEL FLEET_EPIC_CLEANUP_SWEEP FLEETD_SCAN
+    unset LINEAR_API_KEY EPIC_CLEANUP_SWEEP_NOW EPIC_CLEANUP_SWEEP_CREATE_SH
+    get_issue() { echo '{\"identifier\":\"STUB\",\"description\":\"\"}'; }
+    source '$TAP_LIB_DIR/planned-ticket-check.sh' 2>/dev/null || true
+    source '$TAP_LIB_DIR/branch-directive-check.sh' 2>/dev/null || true
+    source '$TAP_LIB_DIR/manifest-write.sh' 2>/dev/null || true
+    source '$TAP_LIB_DIR/epic-branch.sh' 2>/dev/null || true
+    $(declare -f _mock_open_pr_recorder)
+    _mock_open_pr_recorder '$ws/pr-calls.log'
+    export REPOS_ROOT='$ws/repos'
+    FLEET_EPIC_AUTO_PR='$auto_pr'
+    export FLEET_PIPELINE_LOG_DIR='$ws'
+    [ '$flag' = '-' ] || export FLEET_EPIC_CLEANUP_SWEEP='$flag'
+    [ '$fleetd' = '-' ] || export FLEETD_SCAN='$fleetd'
+    [ '$key' = '-' ] || export LINEAR_API_KEY='$key'
+    [ -z '$now' ] || export EPIC_CLEANUP_SWEEP_NOW='$now'
+    source '$LIB_DIR/fleet-detect.sh'
+    source '$LIB_DIR/fleet-notify.sh'
+    fleet_slack_post() { printf '%s\n' \"\$3\" >>'$ws/posts.log'; return 0; }
+    _fleet_advance_epic_state() { echo \"\$1\" >>'$ws/advance.log'; return 0; }
+    if [ ! -e '$ws/no-stub-sweep' ]; then
+      _fleet_epic_cleanup_sweep_script() { echo '$ws/stub-sweep.sh'; }
+    fi
+    if [ -e '$ws/no-create' ]; then
+      _fleet_epic_cleanup_sweep_create_sh() { return 1; }
+    else
+      _fleet_epic_cleanup_sweep_create_sh() { echo '$ws/stub-create.sh'; }
+    fi
+    _fleet_scan_epic_branch_ready '$ws' 2>>'$ws/stderr.log'
+  " 2>/dev/null || true
+}
+
+_lines() {
+  local n=0
+  [ -f "$1" ] && n=$(wc -l <"$1" | tr -d ' ')
+  echo "$n"
+}
+
+_sweep_state() {
+  jq -r '.state // "unreadable"' "$1/$2-cleanup-sweep.json" 2>/dev/null || echo "missing"
+}
+
+# A workspace past its first-enable scan, with epic TST-900 (children
+# TST-901 and TST-902, both Done) and the stubs. STAGE and BRANCH as in
+# _seed_epic.
+_sweep_ws() {
+  local ws branch="${1-epic/tst-900}" stage="${2:-}"
+  ws=$(_walk_ws)
+  _make_repos_root "$ws/repos"
+  _sweep_stubs "$ws"
+  date -u +%Y-%m-%dT%H:%M:%SZ >"$ws/cleanup-sweep-enabled-at"
+  _seed_epic "$ws/repos" "TST-900" "$branch" '["TST-901","TST-902"]' "$stage"
+  _seed_child_done "$ws" "TST-901"
+  _seed_child_done "$ws" "TST-902"
+  echo "$ws"
+}
+
+# One review note in TST-901's notes.md, where the real collector finds it.
+_seed_review_note() {
+  local ws="$1" dir="$1/tickets/TST-901--made-up-slug"
+  mkdir -p "$dir"
+  {
+    printf '# Notes\n\n## Review Notes\n\n'
+    printf '<!-- REVIEW-NOTES pr=12 -->\n'
+    printf '### PR #12 — 2026-01-01 (fix threshold: major)\n'
+    printf '%s\n' '- #2 partial minor — Error text is translated'
+    printf '<!-- /REVIEW-NOTES pr=12 -->\n'
+  } >"$dir/notes.md"
+}
+
+_sweep_untouched() {
+  local ws="$1"
+  [ "$(_lines "$ws/sweep-calls.log")" = "0" ] &&
+    [ ! -e "$ws/TST-900-cleanup-sweep.json" ] &&
+    [ ! -e "$ws/TST-900-cleanup-sweep.lock" ]
+}
+
+test_sweep_flag_off_does_nothing() {
+  local ws
+  ws=$(_sweep_ws)
+  rm -f "$ws/cleanup-sweep-enabled-at"
+  _run_sweep_scan "$ws" "false" >/dev/null
+  _run_sweep_scan "$ws" "-" >/dev/null
+  _sweep_untouched "$ws" && [ ! -e "$ws/cleanup-sweep-enabled-at" ]
+}
+
+test_sweep_without_fleetd_marker_does_nothing() {
+  local ws
+  ws=$(_sweep_ws)
+  rm -f "$ws/cleanup-sweep-enabled-at"
+  _run_sweep_scan "$ws" "true" "-" >/dev/null
+  _run_sweep_scan "$ws" "true" "0" >/dev/null
+  _sweep_untouched "$ws" && [ ! -e "$ws/cleanup-sweep-enabled-at" ]
+}
+
+test_sweep_env_missing_one_stderr_line_no_state() {
+  local ws
+  ws=$(_sweep_ws)
+  _run_sweep_scan "$ws" "true" "1" "false" "-" >/dev/null
+  _sweep_untouched "$ws" || return 1
+  [ "$(grep -c 'LINEAR_API_KEY' "$ws/stderr.log")" = "1" ]
+}
+
+test_sweep_first_enable_writes_baseline() {
+  local ws
+  ws=$(_sweep_ws)
+  rm -f "$ws/cleanup-sweep-enabled-at"
+  _seed_epic "$ws/repos" "TST-800" "" '["TST-801"]'
+  _seed_child_done "$ws" "TST-801"
+  _seed_epic "$ws/repos" "TST-700" "epic/tst-700" '["TST-701"]'
+  _seed_child_in_progress "$ws" "TST-701"
+  _run_sweep_scan "$ws" >/dev/null
+  [ -s "$ws/cleanup-sweep-enabled-at" ] || return 1
+  [ "$(_sweep_state "$ws" TST-900)" = "baseline" ] || return 1
+  [ "$(_sweep_state "$ws" TST-800)" = "baseline" ] || return 1
+  jq -e '.tid == "" and .attempts == 0 and .next_try_at == 0 and .last_error == "" and (.at | length > 0)' \
+    "$ws/TST-900-cleanup-sweep.json" >/dev/null || return 1
+  # The epic that was not complete got no state, and is swept when it is.
+  [ ! -e "$ws/TST-700-cleanup-sweep.json" ] || return 1
+  _run_sweep_scan "$ws" >/dev/null
+  _run_sweep_scan "$ws" >/dev/null
+  [ "$(_lines "$ws/sweep-calls.log")" = "0" ] || return 1
+  _seed_child_done "$ws" "TST-701"
+  _run_sweep_scan "$ws" >/dev/null
+  [ "$(cat "$ws/sweep-calls.log")" = "TST-700 create=$ws/stub-create.sh" ] &&
+    [ "$(_sweep_state "$ws" TST-900)" = "baseline" ]
+}
+
+test_sweep_runs_for_epic_completed_after_enable() {
+  local ws
+  ws=$(_sweep_ws "")
+  _run_sweep_scan "$ws" >/dev/null
+  [ "$(cat "$ws/sweep-calls.log")" = "TST-900 create=$ws/stub-create.sh" ] || return 1
+  [ "$(_sweep_state "$ws" TST-900)" = "done" ]
+}
+
+test_sweep_second_scan_does_not_call_again() {
+  local ws
+  ws=$(_sweep_ws)
+  _run_sweep_scan "$ws" >/dev/null
+  _run_sweep_scan "$ws" >/dev/null
+  _run_sweep_scan "$ws" >/dev/null
+  [ "$(_lines "$ws/sweep-calls.log")" = "1" ] && [ "$(_sweep_state "$ws" TST-900)" = "done" ]
+}
+
+test_sweep_no_notes_is_final() {
+  local ws
+  ws=$(_sweep_ws)
+  echo none >"$ws/sweep-mode"
+  _run_sweep_scan "$ws" "true" "1" "true" >/dev/null
+  [ "$(_sweep_state "$ws" TST-900)" = "none" ] || return 1
+  # `none` does not hold the epic: the integration PR step ran in that scan.
+  [ "$(_lines "$ws/pr-calls.log")" = "2" ] || return 1
+  _run_sweep_scan "$ws" >/dev/null
+  [ "$(_lines "$ws/sweep-calls.log")" = "1" ]
+}
+
+test_sweep_two_scans_at_once_call_once() {
+  local ws
+  ws=$(_sweep_ws)
+  echo slow-done >"$ws/sweep-mode"
+  _run_sweep_scan "$ws" >/dev/null &
+  sleep 0.5
+  _run_sweep_scan "$ws" >/dev/null
+  # The second scan could not take the lock: it returned while the first
+  # was still inside the sweep.
+  [ "$(_sweep_state "$ws" TST-900)" != "done" ] || {
+    echo "  the second scan waited for the first" >&2
+    wait
+    return 1
+  }
+  wait
+  [ "$(_lines "$ws/sweep-calls.log")" = "1" ] && [ "$(_sweep_state "$ws" TST-900)" = "done" ]
+}
+
+test_sweep_epic_at_review_with_notes_warns_once() {
+  local ws
+  ws=$(_sweep_ws "epic/tst-900" "Review")
+  _seed_review_note "$ws"
+  _run_sweep_scan "$ws" >/dev/null
+  [ "$(_sweep_state "$ws" TST-900)" = "none" ] || return 1
+  [ "$(_lines "$ws/sweep-calls.log")" = "0" ] || return 1
+  [ "$(_lines "$ws/cleanup-sweep.log")" = "1" ] || return 1
+  grep -q '|META|cleanup-sweep|warn|skipped TST-900: stage Review, 1 review note' "$ws/cleanup-sweep.log" || return 1
+  _run_sweep_scan "$ws" >/dev/null
+  [ "$(_lines "$ws/cleanup-sweep.log")" = "1" ] && [ "$(_lines "$ws/posts.log")" = "0" ]
+}
+
+test_sweep_epic_at_uat_with_notes_warns() {
+  local ws
+  ws=$(_sweep_ws "" "UAT")
+  _seed_review_note "$ws"
+  _run_sweep_scan "$ws" >/dev/null
+  [ "$(_sweep_state "$ws" TST-900)" = "none" ] &&
+    [ "$(_lines "$ws/sweep-calls.log")" = "0" ] &&
+    grep -q 'skipped TST-900: stage UAT' "$ws/cleanup-sweep.log"
+}
+
+test_sweep_epic_at_done_writes_nothing() {
+  local ws
+  ws=$(_sweep_ws "epic/tst-900" "Done")
+  _seed_review_note "$ws"
+  _run_sweep_scan "$ws" >/dev/null
+  [ "$(_lines "$ws/sweep-calls.log")" = "0" ] &&
+    [ ! -e "$ws/TST-900-cleanup-sweep.json" ] &&
+    [ ! -e "$ws/cleanup-sweep.log" ]
+}
+
+test_sweep_not_dispatching_or_incomplete_does_not_run() {
+  local ws
+  ws=$(_sweep_ws)
+  # TST-800: complete, but its manifest has no dispatch=true.
+  REPOS_ROOT="$ws/repos" write_epic_manifest "TST-800" "epic/tst-800" "per-ticket" "manual" '["TST-801"]' >/dev/null
+  _seed_child_done "$ws" "TST-801"
+  # TST-700: dispatching, one child still running.
+  _seed_epic "$ws/repos" "TST-700" "epic/tst-700" '["TST-701","TST-702"]'
+  _seed_child_done "$ws" "TST-701"
+  _seed_child_in_progress "$ws" "TST-702"
+  _run_sweep_scan "$ws" >/dev/null
+  [ "$(cat "$ws/sweep-calls.log")" = "TST-900 create=$ws/stub-create.sh" ] &&
+    [ ! -e "$ws/TST-800-cleanup-sweep.json" ] &&
+    [ ! -e "$ws/TST-700-cleanup-sweep.json" ]
+}
+
+test_sweep_failure_waits_for_next_try_at() {
+  local ws
+  ws=$(_sweep_ws)
+  echo fail-seq >"$ws/sweep-mode"
+  _run_sweep_scan "$ws" "true" "1" "true" "tst-key" "1000" >/dev/null
+  [ "$(_sweep_state "$ws" TST-900)" = "failed" ] || return 1
+  [ "$(jq -r '.next_try_at' "$ws/TST-900-cleanup-sweep.json")" = "1300" ] || return 1
+  # Create failed in this scan: no integration PR, no advance, no notice.
+  [ "$(_lines "$ws/pr-calls.log")" = "0" ] && [ "$(_lines "$ws/advance.log")" = "0" ] || return 1
+  # Before next_try_at the sweep is not called, and the epic is still held.
+  _run_sweep_scan "$ws" "true" "1" "true" "tst-key" "1299" >/dev/null
+  [ "$(_lines "$ws/sweep-calls.log")" = "1" ] || return 1
+  [ "$(_lines "$ws/pr-calls.log")" = "0" ] || return 1
+  # At next_try_at it is called again.
+  _run_sweep_scan "$ws" "true" "1" "true" "tst-key" "1300" >/dev/null
+  [ "$(_lines "$ws/sweep-calls.log")" = "2" ] || return 1
+  [ "$(jq -r '.attempts' "$ws/TST-900-cleanup-sweep.json")" = "2" ] || return 1
+  [ "$(_lines "$ws/posts.log")" = "0" ] && [ "$(_lines "$ws/pr-calls.log")" = "0" ]
+}
+
+test_sweep_three_failures_one_notice_epic_released() {
+  local ws
+  ws=$(_sweep_ws)
+  echo fail-seq >"$ws/sweep-mode"
+  _run_sweep_scan "$ws" "true" "1" "true" "tst-key" "1000" >/dev/null
+  _run_sweep_scan "$ws" "true" "1" "true" "tst-key" "2000" >/dev/null
+  [ "$(_lines "$ws/posts.log")" = "0" ] && [ "$(_lines "$ws/pr-calls.log")" = "0" ] || return 1
+  _run_sweep_scan "$ws" "true" "1" "true" "tst-key" "3000" >/dev/null
+  [ "$(_sweep_state "$ws" TST-900)" = "failed-final" ] || return 1
+  [ "$(_lines "$ws/posts.log")" = "1" ] || {
+    echo "  expected 1 notice, got $(_lines "$ws/posts.log")" >&2
+    return 1
+  }
+  grep -q 'TST-900' "$ws/posts.log" && grep -q 'create.sh exit 4: tracker down' "$ws/posts.log" || return 1
+  [ "$(_lines "$ws/cleanup-sweep.log")" = "1" ] || return 1
+  grep -q '|META|cleanup-sweep|warn|failed-final TST-900: .*create.sh exit 4: tracker down' "$ws/cleanup-sweep.log" || return 1
+  # Released in the scan that gave up: the integration PR step ran.
+  [ "$(_lines "$ws/pr-calls.log")" = "2" ] && [ "$(_lines "$ws/advance.log")" = "1" ] || return 1
+  # Later scans: no call, no second notice, no second log line.
+  _run_sweep_scan "$ws" "true" "1" "true" "tst-key" "9000" >/dev/null
+  _run_sweep_scan "$ws" "true" "1" "true" "tst-key" "9999" >/dev/null
+  [ "$(_lines "$ws/sweep-calls.log")" = "3" ] &&
+    [ "$(_lines "$ws/posts.log")" = "1" ] &&
+    [ "$(_lines "$ws/cleanup-sweep.log")" = "1" ] &&
+    [ "$(_lines "$ws/pr-calls.log")" = "6" ]
+}
+
+test_sweep_final_failure_text_is_cleaned() {
+  local ws
+  ws=$(_sweep_ws)
+  echo failed-final >"$ws/sweep-mode"
+  _run_sweep_scan "$ws" >/dev/null
+  [ "$(_lines "$ws/posts.log")" = "1" ] || return 1
+  ! grep -q '[<>|]' "$ws/posts.log" || return 1
+  # Five fields: the error text added no pipe to the log line.
+  [ "$(awk -F'|' '{ print NF }' "$ws/cleanup-sweep.log")" = "5" ]
+}
+
+test_sweep_state_created_holds_integration_pr() {
+  local ws
+  ws=$(_sweep_ws)
+  echo created >"$ws/sweep-mode"
+  printf '{"state":"created","tid":"TST-950","attempts":0,"next_try_at":0,"last_error":"","at":"2026-01-01T00:00:00Z"}\n' \
+    >"$ws/TST-900-cleanup-sweep.json"
+  local out
+  out=$(_run_sweep_scan "$ws" "true" "1" "true")
+  # Resumed (the sweep was called), still `created`, so held.
+  [ "$(_lines "$ws/sweep-calls.log")" = "1" ] || return 1
+  [ "$(_lines "$ws/pr-calls.log")" = "0" ] && [ "$(_lines "$ws/advance.log")" = "0" ] || {
+    echo "  integration step ran while the sweep state was created" >&2
+    return 1
+  }
+  # The finding itself is not changed by the hold.
+  [ "$out" = '{"severity":1,"findings":"1 epic(s) ready for integration PR: TST-900"}' ] || return 1
+  # A dashboard scan (no fleetd marker) is held too, and calls nothing.
+  _run_sweep_scan "$ws" "true" "-" "true" >/dev/null
+  [ "$(_lines "$ws/sweep-calls.log")" = "1" ] && [ "$(_lines "$ws/pr-calls.log")" = "0" ] || return 1
+  # `creating` holds as well.
+  printf '{"state":"creating","tid":"","attempts":0,"next_try_at":0,"last_error":"","at":"2026-01-01T00:00:00Z"}\n' \
+    >"$ws/TST-900-cleanup-sweep.json"
+  _run_sweep_scan "$ws" "true" "-" "true" >/dev/null
+  [ "$(_lines "$ws/pr-calls.log")" = "0" ] || return 1
+  # Settled: the next fleetd scan reaches `done` and opens the PR.
+  echo done >"$ws/sweep-mode"
+  _run_sweep_scan "$ws" "true" "1" "true" >/dev/null
+  [ "$(_sweep_state "$ws" TST-900)" = "done" ] &&
+    [ "$(_lines "$ws/pr-calls.log")" = "2" ] &&
+    [ "$(_lines "$ws/advance.log")" = "1" ]
+}
+
+test_sweep_hold_needs_the_flag() {
+  local ws
+  ws=$(_sweep_ws)
+  printf '{"state":"failed","tid":"","attempts":1,"next_try_at":99999999999,"last_error":"x","at":"2026-01-01T00:00:00Z"}\n' \
+    >"$ws/TST-900-cleanup-sweep.json"
+  _run_sweep_scan "$ws" "true" "1" "true" >/dev/null
+  [ "$(_lines "$ws/pr-calls.log")" = "0" ] || return 1
+  # Flag off: the state would never settle, so it holds nothing.
+  _run_sweep_scan "$ws" "false" "1" "true" >/dev/null
+  [ "$(_lines "$ws/pr-calls.log")" = "2" ] && [ "$(_lines "$ws/sweep-calls.log")" = "0" ]
+}
+
+test_sweep_broken_run_changes_nothing() {
+  local ws
+  ws=$(_sweep_ws)
+  echo broken >"$ws/sweep-mode"
+  _run_sweep_scan "$ws" >/dev/null
+  [ "$(_lines "$ws/sweep-calls.log")" = "1" ] || return 1
+  [ ! -e "$ws/TST-900-cleanup-sweep.json" ] && [ "$(_lines "$ws/posts.log")" = "0" ] || return 1
+  grep -q 'gave no result (exit 1)' "$ws/stderr.log" || return 1
+  # An unreadable state file is never read as "no state".
+  echo done >"$ws/sweep-mode"
+  echo 'not json' >"$ws/TST-900-cleanup-sweep.json"
+  _run_sweep_scan "$ws" >/dev/null
+  [ "$(_lines "$ws/sweep-calls.log")" = "1" ] && [ "$(cat "$ws/TST-900-cleanup-sweep.json")" = "not json" ]
+}
+
+test_sweep_not_called_without_create_sh() {
+  local ws
+  ws=$(_sweep_ws)
+  : >"$ws/no-create"
+  _run_sweep_scan "$ws" >/dev/null
+  [ "$(_lines "$ws/sweep-calls.log")" = "0" ] &&
+    [ ! -e "$ws/TST-900-cleanup-sweep.json" ] &&
+    grep -q 'create.sh not found' "$ws/stderr.log"
+}
+
+# The real sweep script behind the check, with only create.sh a stub: the
+# arguments fleet passes are the ones the script takes, the ticket is attached,
+# and the epic is then not ready until that ticket is done.
+test_sweep_real_script_attaches_ticket_and_epic_waits() {
+  local ws out
+  ws=$(_sweep_ws)
+  _seed_review_note "$ws"
+  : >"$ws/no-stub-sweep"
+  cat >"$ws/stub-create.sh" <<'STUB'
+#!/usr/bin/env bash
+echo "$*" >>"$(dirname "$0")/create-calls.log"
+printf '{"identifier":"TST-950"}\n'
+exit 5
+STUB
+  out=$(_run_sweep_scan "$ws" "true" "1" "true")
+  [ "$(_lines "$ws/create-calls.log")" = "1" ] || {
+    echo "  create.sh calls: $(_lines "$ws/create-calls.log"); stderr: $(cat "$ws/stderr.log" 2>/dev/null)" >&2
+    return 1
+  }
+  grep -q -- '--parent TST-900' "$ws/create-calls.log" || return 1
+  [ "$(_sweep_state "$ws" TST-900)" = "done" ] || return 1
+  [ "$(REPOS_ROOT="$ws/repos" get_epic_manifest_field TST-900 cleanup_ticket)" = "TST-950" ] || return 1
+  REPOS_ROOT="$ws/repos" get_epic_manifest_field TST-900 children | jq -e 'index("TST-950") != null' >/dev/null || return 1
+  # Attached in this scan, so the epic is not ready: no finding, no PR.
+  [ "$out" = '{"severity":0,"findings":""}' ] || {
+    echo "  scan result: $out" >&2
+    return 1
+  }
+  [ "$(_lines "$ws/pr-calls.log")" = "0" ] || return 1
+  # The cleanup ticket is done: ready again, and no second ticket.
+  _seed_child_done "$ws" "TST-950"
+  out=$(_run_sweep_scan "$ws" "true" "1" "true")
+  [ "$out" = '{"severity":1,"findings":"1 epic(s) ready for integration PR: TST-900"}' ] &&
+    [ "$(_lines "$ws/create-calls.log")" = "1" ] &&
+    [ "$(_lines "$ws/pr-calls.log")" = "2" ]
+}
+
+# The check adds nothing to the scan's stdout, although the sweep prints.
+test_sweep_scan_stdout_unchanged() {
+  local ws off on again
+  ws=$(_sweep_ws)
+  echo noisy-done >"$ws/sweep-mode"
+  off=$(_run_sweep_scan "$ws" "false")
+  [ "$(_lines "$ws/sweep-calls.log")" = "0" ] || return 1
+  on=$(_run_sweep_scan "$ws")
+  [ "$(_lines "$ws/sweep-calls.log")" = "1" ] || return 1
+  again=$(_run_sweep_scan "$ws")
+  [ "$off" = '{"severity":1,"findings":"1 epic(s) ready for integration PR: TST-900"}' ] || {
+    echo "  scan result with flag off: $off" >&2
+    return 1
+  }
+  [ "$on" = "$off" ] && [ "$again" = "$off" ]
+}
+
+# Fleet finds the pipeline's files in the checkout first, then in the synced
+# install under ~/.claude/skills.
+test_sweep_resolves_pipeline_files() {
+  local tmp out
+  tmp=$(mktemp -d)
+  # 1. This checkout: the real files.
+  out=$(bash -c "
+    source '$LIB_DIR/fleet-detect.sh'
+    HOME='$tmp/home'
+    _fleet_epic_cleanup_sweep_create_sh
+    _fleet_epic_cleanup_sweep_script
+    _fleet_epic_cleanup_sweep_notes_script
+  " 2>/dev/null) || return 1
+  [ "$(sed -n 1p <<<"$out")" -ef "$TAP_LIB_DIR/../skills/ticket-create/create.sh" ] || return 1
+  [ "$(sed -n 2p <<<"$out")" -ef "$TAP_LIB_DIR/epic-cleanup-sweep.sh" ] || return 1
+  [ "$(sed -n 3p <<<"$out")" -ef "$TAP_LIB_DIR/epic-review-notes.sh" ] || return 1
+  # 2. An install with no sibling plugin: the synced copies.
+  mkdir -p "$tmp/home/.claude/skills/ticket-create" "$tmp/home/.claude/skills/lib" "$tmp/plugin/lib"
+  : >"$tmp/home/.claude/skills/ticket-create/create.sh"
+  : >"$tmp/home/.claude/skills/lib/epic-cleanup-sweep.sh"
+  out=$(bash -c "
+    source '$LIB_DIR/fleet-detect.sh'
+    HOME='$tmp/home'
+    _CONFIG_DIR='$tmp/plugin/lib'
+    _fleet_epic_cleanup_sweep_create_sh
+    _fleet_epic_cleanup_sweep_script
+    _fleet_epic_cleanup_sweep_notes_script || echo 'none'
+  " 2>/dev/null) || return 1
+  [ "$(sed -n 1p <<<"$out")" = "$tmp/home/.claude/skills/ticket-create/create.sh" ] || return 1
+  [ "$(sed -n 2p <<<"$out")" = "$tmp/home/.claude/skills/lib/epic-cleanup-sweep.sh" ] || return 1
+  # 3. Found nowhere: return 1, nothing printed.
+  [ "$(sed -n 3p <<<"$out")" = "none" ] || return 1
+  rm -rf "$tmp"
+}
+
 # ── Run all tests ────────────────────────────────────────────────────────────────
 
 _run "opens_pr_once_per_tracked_repo_when_ready" test_opens_pr_once_per_tracked_repo_when_ready
@@ -909,6 +1439,28 @@ _run "walkthrough: mark present after a restart, no post" test_walk_mark_present
 _run "walkthrough: two scans at once post once" test_walk_two_scans_at_once_post_once
 _run "walkthrough: flag off, no post, no mark" test_walk_flag_off_no_post_no_mark
 _run "walkthrough: scan result unchanged" test_walk_scan_result_unchanged
+_run "sweep: flag off does nothing" test_sweep_flag_off_does_nothing
+_run "sweep: no fleetd marker, nothing written" test_sweep_without_fleetd_marker_does_nothing
+_run "sweep: environment missing, one stderr line, no state" test_sweep_env_missing_one_stderr_line_no_state
+_run "sweep: first enable writes baseline, no ticket later" test_sweep_first_enable_writes_baseline
+_run "sweep: runs for an epic complete after enable" test_sweep_runs_for_epic_completed_after_enable
+_run "sweep: second scan does not call again" test_sweep_second_scan_does_not_call_again
+_run "sweep: no notes is final" test_sweep_no_notes_is_final
+_run "sweep: two scans at once call once" test_sweep_two_scans_at_once_call_once
+_run "sweep: epic at Review with notes, one warn line, state none" test_sweep_epic_at_review_with_notes_warns_once
+_run "sweep: epic at UAT with notes warns" test_sweep_epic_at_uat_with_notes_warns
+_run "sweep: epic at Done, nothing written" test_sweep_epic_at_done_writes_nothing
+_run "sweep: not dispatching or not complete, no run" test_sweep_not_dispatching_or_incomplete_does_not_run
+_run "sweep: a failure waits for next_try_at and holds the PR" test_sweep_failure_waits_for_next_try_at
+_run "sweep: three failures, one notice, epic released" test_sweep_three_failures_one_notice_epic_released
+_run "sweep: final failure text is cleaned" test_sweep_final_failure_text_is_cleaned
+_run "sweep: state created holds the integration PR" test_sweep_state_created_holds_integration_pr
+_run "sweep: the hold needs the flag" test_sweep_hold_needs_the_flag
+_run "sweep: a broken run changes nothing" test_sweep_broken_run_changes_nothing
+_run "sweep: not called without create.sh" test_sweep_not_called_without_create_sh
+_run "sweep: real script attaches the ticket and the epic waits" test_sweep_real_script_attaches_ticket_and_epic_waits
+_run "sweep: scan stdout unchanged" test_sweep_scan_stdout_unchanged
+_run "sweep: pipeline files resolved, checkout then install" test_sweep_resolves_pipeline_files
 
 echo ""
 echo "=== Results ==="
