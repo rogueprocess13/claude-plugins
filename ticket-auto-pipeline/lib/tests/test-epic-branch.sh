@@ -1255,6 +1255,169 @@ test_epic_branch_children_done_waits_for_child_pr_merge() {
 }
 _run "epic_branch_children_done: waits for child PRs to merge into the epic branch (#412)" test_epic_branch_children_done_waits_for_child_pr_merge
 
+# ── epic-cleanup-sweep (D7): the cleanup ticket and readiness ────────────────
+# The cleanup ticket is the child the epic manifest names in `cleanup_ticket`.
+# Cancelled, it counts as done in epic_branch_children_done and nowhere else.
+
+# _cleanup_fixture <repos_root> <log_dir>
+# Epic TST-100 with children TST-1 and TST-2 (both done) and TST-9, which has
+# a manifest and no pipeline log.
+_cleanup_fixture() {
+  local repos_root="$1" log_dir="$2" c
+  REPOS_ROOT="$repos_root" write_epic_manifest "TST-100" "epic/x" "per-ticket" "manual" \
+    '["TST-1","TST-2","TST-9"]' >/dev/null || return 1
+  for c in TST-1 TST-2 TST-9; do
+    REPOS_ROOT="$repos_root" write_ticket_manifest "$c" "TST-100" "chore" >/dev/null || return 1
+  done
+  for c in TST-1 TST-2; do
+    echo "2026-01-01T00:00:09Z|META|outcome|info|completed: STEP_6" >"$log_dir/${c}-pipeline.log"
+  done
+}
+
+# _cleanup_ready <repos_root> <log_dir> — prints the helper's exit code.
+_cleanup_ready() {
+  local rc=0
+  REPOS_ROOT="$1" FLEET_PIPELINE_LOG_DIR="$2" epic_branch_children_done "TST-100" 2>/dev/null || rc=$?
+  echo "$rc"
+}
+
+test_cleanup_ticket_in_progress_holds_the_epic() {
+  local repos_root log_dir rc
+  repos_root=$(mktemp -d)
+  log_dir=$(mktemp -d)
+  _cleanup_fixture "$repos_root" "$log_dir" || return 1
+  REPOS_ROOT="$repos_root" set_epic_cleanup_ticket "TST-100" "TST-9" || return 1
+  echo "2026-01-01T00:00:01Z|IMPLEMENT|branch|start|working" >"$log_dir/TST-9-pipeline.log"
+  rc=$(_cleanup_ready "$repos_root" "$log_dir")
+  rm -rf "$repos_root" "$log_dir"
+  [ "$rc" -ne 0 ] || {
+    echo "  expected not-ready while the cleanup ticket runs" >&2
+    return 1
+  }
+}
+_run "epic_branch_children_done: a cleanup ticket in progress holds the epic" test_cleanup_ticket_in_progress_holds_the_epic
+
+test_cleanup_ticket_done_releases_the_epic() {
+  local repos_root log_dir rc
+  repos_root=$(mktemp -d)
+  log_dir=$(mktemp -d)
+  _cleanup_fixture "$repos_root" "$log_dir" || return 1
+  REPOS_ROOT="$repos_root" set_epic_cleanup_ticket "TST-100" "TST-9" || return 1
+  echo "2026-01-01T00:00:09Z|META|outcome|info|completed: STEP_6" >"$log_dir/TST-9-pipeline.log"
+  rc=$(_cleanup_ready "$repos_root" "$log_dir")
+  rm -rf "$repos_root" "$log_dir"
+  [ "$rc" -eq 0 ] || {
+    echo "  expected ready once the cleanup ticket is done, got $rc" >&2
+    return 1
+  }
+}
+_run "epic_branch_children_done: a done cleanup ticket releases the epic" test_cleanup_ticket_done_releases_the_epic
+
+test_cleanup_ticket_cancelled_counts_as_done() {
+  local repos_root log_dir rc
+  repos_root=$(mktemp -d)
+  log_dir=$(mktemp -d)
+  _cleanup_fixture "$repos_root" "$log_dir" || return 1
+  REPOS_ROOT="$repos_root" set_epic_cleanup_ticket "TST-100" "TST-9" || return 1
+  REPOS_ROOT="$repos_root" set_ticket_stage "TST-9" "Canceled" || return 1
+  rc=$(_cleanup_ready "$repos_root" "$log_dir")
+  rm -rf "$repos_root" "$log_dir"
+  [ "$rc" -eq 0 ] || {
+    echo "  expected ready with the cleanup ticket cancelled, got $rc" >&2
+    return 1
+  }
+}
+_run "epic_branch_children_done: a cancelled cleanup ticket counts as done" test_cleanup_ticket_cancelled_counts_as_done
+
+test_cleanup_ticket_cancelled_with_unfinished_child() {
+  local repos_root log_dir rc
+  repos_root=$(mktemp -d)
+  log_dir=$(mktemp -d)
+  _cleanup_fixture "$repos_root" "$log_dir" || return 1
+  REPOS_ROOT="$repos_root" set_epic_cleanup_ticket "TST-100" "TST-9" || return 1
+  REPOS_ROOT="$repos_root" set_ticket_stage "TST-9" "Canceled" || return 1
+  rm -f "$log_dir/TST-2-pipeline.log"
+  rc=$(_cleanup_ready "$repos_root" "$log_dir")
+  rm -rf "$repos_root" "$log_dir"
+  [ "$rc" -ne 0 ] || {
+    echo "  expected not-ready: another child is unfinished" >&2
+    return 1
+  }
+}
+_run "epic_branch_children_done: a cancelled cleanup ticket does not cover an unfinished child" test_cleanup_ticket_cancelled_with_unfinished_child
+
+test_other_cancelled_child_still_holds_the_epic() {
+  local repos_root log_dir rc
+  repos_root=$(mktemp -d)
+  log_dir=$(mktemp -d)
+  _cleanup_fixture "$repos_root" "$log_dir" || return 1
+  REPOS_ROOT="$repos_root" set_epic_cleanup_ticket "TST-100" "TST-9" || return 1
+  echo "2026-01-01T00:00:09Z|META|outcome|info|completed: STEP_6" >"$log_dir/TST-9-pipeline.log"
+  # TST-2 is cancelled and is not the cleanup ticket.
+  REPOS_ROOT="$repos_root" set_ticket_stage "TST-2" "Canceled" || return 1
+  rc=$(_cleanup_ready "$repos_root" "$log_dir")
+  rm -rf "$repos_root" "$log_dir"
+  [ "$rc" -ne 0 ] || {
+    echo "  expected not-ready: a cancelled child that is not the cleanup ticket" >&2
+    return 1
+  }
+}
+_run "epic_branch_children_done: another cancelled child still holds the epic" test_other_cancelled_child_still_holds_the_epic
+
+test_cleanup_mark_alone_releases_nothing() {
+  local repos_root log_dir rc_none rc_other manifest
+  repos_root=$(mktemp -d)
+  log_dir=$(mktemp -d)
+  _cleanup_fixture "$repos_root" "$log_dir" || return 1
+  # The mark on the ticket only, written by hand: the epic names no ticket.
+  manifest="$repos_root/.ticket-auto/initiatives/TST-100/tickets/TST-9/planner/manifest.json"
+  jq -c '.cleanup = true | .stage = "Canceled"' "$manifest" >"$manifest.new" && mv "$manifest.new" "$manifest"
+  rc_none=$(_cleanup_ready "$repos_root" "$log_dir")
+  # The epic names another ticket.
+  manifest="$repos_root/.ticket-auto/initiatives/TST-100/epic/manifest.json"
+  jq -c '.cleanup_ticket = "TST-1"' "$manifest" >"$manifest.new" && mv "$manifest.new" "$manifest"
+  rc_other=$(_cleanup_ready "$repos_root" "$log_dir")
+  rm -rf "$repos_root" "$log_dir"
+  [ "$rc_none" -ne 0 ] || {
+    echo "  expected not-ready: mark with no cleanup_ticket on the epic" >&2
+    return 1
+  }
+  [ "$rc_other" -ne 0 ] || {
+    echo "  expected not-ready: the epic names another ticket" >&2
+    return 1
+  }
+}
+_run "epic_branch_children_done: a cleanup mark alone releases nothing" test_cleanup_mark_alone_releases_nothing
+
+test_cancelled_cleanup_ticket_still_blocks_its_dependents() {
+  local repos_root log_dir rc_epic rc_done=0 state=""
+  repos_root=$(mktemp -d)
+  log_dir=$(mktemp -d)
+  _cleanup_fixture "$repos_root" "$log_dir" || return 1
+  REPOS_ROOT="$repos_root" set_epic_cleanup_ticket "TST-100" "TST-9" || return 1
+  REPOS_ROOT="$repos_root" set_ticket_stage "TST-9" "Canceled" || return 1
+  # TST-3 is blocked by the cleanup ticket. Blocked-by resolution asks the
+  # shared terminal-state helpers about the blocker.
+  REPOS_ROOT="$repos_root" write_ticket_manifest "TST-3" "TST-100" "chore" '["TST-9"]' >/dev/null || return 1
+  rc_epic=$(_cleanup_ready "$repos_root" "$log_dir")
+  REPOS_ROOT="$repos_root" ticket_pipeline_terminal_done "TST-9" "$log_dir" || rc_done=$?
+  state=$(REPOS_ROOT="$repos_root" ticket_pipeline_merge_state "TST-9" "$log_dir") || true
+  rm -rf "$repos_root" "$log_dir"
+  [ "$rc_epic" -eq 0 ] || {
+    echo "  expected the epic ready, got $rc_epic" >&2
+    return 1
+  }
+  [ "$rc_done" -ne 0 ] || {
+    echo "  expected the cancelled cleanup ticket to read as not Done for a dependent" >&2
+    return 1
+  }
+  [ "$state" = "cancelled" ] || {
+    echo "  expected merge state 'cancelled', got '$state'" >&2
+    return 1
+  }
+}
+_run "epic_branch_children_done: a cancelled cleanup ticket still blocks its dependents" test_cancelled_cleanup_ticket_still_blocks_its_dependents
+
 # tracker-planner-and-fallback-cutover (3.4, 3.12): the
 # TICKET_LOCAL_MANIFEST_DISABLE kill switch itself is retired — with no live
 # fallback left anywhere, it could only make every manifest read report
