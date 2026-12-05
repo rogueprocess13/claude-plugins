@@ -126,6 +126,23 @@ _ec_skill_shadows() {
   done
 }
 
+# Shared scripts against the installed plugin version (lib/lib-sync-check.sh):
+# prints "status|value|note" for ok and stale, nothing when no install is
+# recorded. Reads only; the pipeline's preamble does the re-sync.
+_ec_lib_sync_row() {
+  [ -f "$SCRIPT_DIR/lib-sync-check.sh" ] || return 0
+  local out state rec inst
+  out=$(bash "$SCRIPT_DIR/lib-sync-check.sh" check 2>/dev/null) || return 0
+  state=$(sed -n 's/^LIB_SYNC=//p' <<<"$out")
+  rec=$(sed -n 's/^RECORDED=//p' <<<"$out")
+  inst=$(sed -n 's/^INSTALLED=//p' <<<"$out")
+  case "$state" in
+  ok) printf 'ok|%s|\n' "${rec##*/}" ;;
+  stale) printf 'warn|%s|stale: %s is installed — start a new session, or run the pipeline once: it re-syncs itself\n' "${rec##*/}" "${inst##*/}" ;;
+  esac
+  return 0
+}
+
 # REPOS_ROOT for the anchor: env first, then the project's CLAUDE.md (the same
 # order ticket-preamble.sh uses).
 _env_check_repos_root() {
@@ -454,6 +471,13 @@ if [ "${_MODE:-full}" = "validate" ]; then
       failures=$((failures + 1))
     done <<<"$_shadows"
   fi
+
+  # Shared scripts against the installed plugin version: never a failure.
+  IFS='|' read -r _ls_status _ls_value _ls_note < <(_ec_lib_sync_row) || true
+  case "${_ls_status:-}" in
+  ok) pass "shared scripts in ~/.claude/skills/lib match the installed plugin ($_ls_value)" ;;
+  warn) warn "shared scripts in ~/.claude/skills/lib ($_ls_value)" "$_ls_note" ;;
+  esac
 
   echo ""
   say "check" "token tracker hooks"
@@ -868,6 +892,13 @@ else
       issues=$((issues + 1))
     done <<<"$_shadows"
   fi
+fi
+
+# ── Shared scripts ──────────────────────────────────────────────────────────
+# Never an issue: the next pipeline run re-syncs by itself.
+IFS='|' read -r _ls_status _ls_value _ls_note < <(_ec_lib_sync_row) || true
+if [ -n "${_ls_status:-}" ]; then
+  _var "LIB_SYNC" "$_ls_status" "$_ls_value" "~/.claude/skills/lib" "$_ls_note"
 fi
 
 # ── Hooks ───────────────────────────────────────────────────────────────────

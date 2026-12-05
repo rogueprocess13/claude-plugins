@@ -603,6 +603,35 @@ test_hooks_ok_when_plugin_registers_them() {
   return $rc
 }
 
+# Shared scripts older than the installed plugin (lib/lib-sync-check.sh): a
+# LIB_SYNC warn row with the fix, never an issue; no row with no install.
+test_full_mode_reports_stale_shared_scripts() {
+  local tmpdir output rc=0 cache v
+  tmpdir=$(mktemp -d)
+  _mk_project_dir "$tmpdir"
+  cache="$tmpdir/.claude/plugins/cache/mkt/ticket-auto-pipeline"
+  for v in 0.1.0 0.2.0; do
+    mkdir -p "$cache/$v/hooks" "$cache/$v/lib"
+    echo 'exit 0' >"$cache/$v/hooks/lib-sync.sh"
+  done
+  mkdir -p "$tmpdir/.claude/skills/lib"
+  output=$(HOME="$tmpdir" LINEAR_API_KEY=test GITHUB_PERSONAL_ACCESS_TOKEN=test \
+    bash "$LIB_DIR/env-check.sh" --mode=full "$tmpdir" 2>/dev/null || true)
+  if grep -q '^LIB_SYNC|' <<<"$output"; then rc=1; fi
+  printf '{"plugins":{"ticket-auto-pipeline@mkt":[{"installPath": "%s"}]}}\n' "$cache/0.2.0" \
+    >"$tmpdir/.claude/plugins/installed_plugins.json"
+  echo "$cache/0.1.0" >"$tmpdir/.claude/skills/lib/.plugin-root"
+  output=$(HOME="$tmpdir" LINEAR_API_KEY=test GITHUB_PERSONAL_ACCESS_TOKEN=test \
+    bash "$LIB_DIR/env-check.sh" --mode=full "$tmpdir" 2>/dev/null || true)
+  grep -q '^LIB_SYNC|warn|0.1.0|~/.claude/skills/lib|stale: 0.2.0 is installed — start a new session, or run the pipeline once: it re-syncs itself' <<<"$output" || rc=1
+  echo "$cache/0.2.0" >"$tmpdir/.claude/skills/lib/.plugin-root"
+  output=$(HOME="$tmpdir" LINEAR_API_KEY=test GITHUB_PERSONAL_ACCESS_TOKEN=test \
+    bash "$LIB_DIR/env-check.sh" --mode=full "$tmpdir" 2>/dev/null || true)
+  grep -q '^LIB_SYNC|ok|0.2.0|' <<<"$output" || rc=1
+  rm -rf "$tmpdir"
+  return $rc
+}
+
 # Issue #763: env-check names the tickets-root layout and says when it is
 # the unsupported one (a tickets root inside another repo's work tree).
 _layout_row() { # project-dir -> the TICKETS_LAYOUT row
@@ -746,6 +775,7 @@ for fn in \
   test_full_mode_shadow_ok_when_clean \
   test_validate_fails_on_shadowing_skill \
   test_hooks_ok_when_plugin_registers_them \
+  test_full_mode_reports_stale_shared_scripts \
   test_full_mode_reports_tickets_layout \
   test_validate_reports_tickets_layout; do
   [ -z "$FILTER" ] || [[ "$fn" == *"$FILTER"* ]] || continue

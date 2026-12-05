@@ -42,6 +42,42 @@ set -eo pipefail
 
 _TP_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
+# Shared scripts re-sync (lib/lib-sync-check.sh), before any other lib is
+# sourced. A plugin updated and reloaded inside a running session fires no
+# SessionStart, so ~/.claude/skills/lib can still hold the old version's
+# scripts. Only for a preamble that runs from the synced dir or the plugin
+# cache: a checkout (a developer, the test suite) never syncs anything.
+# Executed: after a sync attempt this file may have been rewritten under bash,
+# so it re-execs itself once (_TP_LIB_SYNC_REEXEC stops a second time) and the
+# run goes on with the fresh scripts. Sourced: sync only, never exec. The whole
+# block is one `if`, which bash reads in full before it runs any of it.
+# Fail-open; TICKET_LIB_SYNC_CHECK=off disables it.
+if [ "${TICKET_LIB_SYNC_CHECK:-}" != "off" ] && [ -z "${_TP_LIB_SYNC_REEXEC:-}" ] &&
+  [ -f "$_TP_LIB_DIR/lib-sync-check.sh" ]; then
+  _tp_ls_here="$(cd "$_TP_LIB_DIR" 2>/dev/null && pwd -P || true)"
+  _tp_ls_synced="$(cd "$HOME/.claude/skills/lib" 2>/dev/null && pwd -P || true)"
+  _tp_ls_cache="$(cd "$HOME/.claude/plugins/cache" 2>/dev/null && pwd -P || true)"
+  _tp_ls_run=""
+  if [ -n "$_tp_ls_here" ] && [ "$_tp_ls_here" = "$_tp_ls_synced" ]; then _tp_ls_run=1; fi
+  if [ -n "$_tp_ls_cache" ]; then
+    case "$_tp_ls_here/" in "$_tp_ls_cache"/*) _tp_ls_run=1 ;; esac
+  fi
+  if [ -n "$_tp_ls_run" ]; then
+    # shellcheck source=/dev/null
+    source "$_TP_LIB_DIR/lib-sync-check.sh" 2>/dev/null || true
+    if declare -f lib_sync_ensure >/dev/null 2>&1; then
+      lib_sync_ensure || true
+      if [ "${LIB_SYNC_RESULT:-}" = "synced" ]; then
+        export _TP_LIB_SYNC_NOTE="re-synced shared scripts ${LIB_SYNC_FROM} -> ${LIB_SYNC_TO}"
+      fi
+      if [ -n "${LIB_SYNC_ATTEMPTED:-}" ] && [ "${BASH_SOURCE[0]}" = "${0}" ]; then
+        export _TP_LIB_SYNC_REEXEC=1
+        exec bash "$0" "$@"
+      fi
+    fi
+  fi
+fi
+
 # heartbeat.sh provides _plog, _iso_now, hb_* and cl_init. Guarded so a test
 # harness can pre-load mocks.
 if ! declare -f _plog >/dev/null 2>&1; then
@@ -531,6 +567,12 @@ ticket_preamble_run() {
   touch "$LOG_FILE"
   if ! grep -q '^[^|]*|META|schema|info|' "$LOG_FILE" 2>/dev/null; then
     _plog "$LOG_FILE" "META" "schema" "info" "1"
+  fi
+
+  # A re-sync at the top of this file happened before the log was known.
+  if [ -n "${_TP_LIB_SYNC_NOTE:-}" ]; then
+    _plog "$LOG_FILE" "META" "lib-sync" "info" "$_TP_LIB_SYNC_NOTE"
+    unset _TP_LIB_SYNC_NOTE
   fi
 
   # Recording: the line is the record, written once and never removed; every

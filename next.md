@@ -3076,6 +3076,10 @@ produces the data that changes 2 and 5 are judged by.
         - On a `semi-auto` host a complex cleanup ticket needs a person's approval.
         - A cleanup pull request with a Rough or Hard outcome waits for a person's merge.
         - Whether the flag should default to `true` after the live check.
+        - 2026-12-05: bug found on the first run after upgrading. The shared scripts in
+          `~/.claude/skills/lib` stayed at the old version after a plugin reload in a running
+          session (no SessionStart fires), and a ticket ran on them. Fixed by
+          `lib/lib-sync-check.sh`, called first by the preamble (pipeline 0.187.0, PR #957).
 
 Deferred, not placed: an exploratory run after a milestone (needs an epic-branch bring-up and a
 dispatch path for ad-hoc tickets); merge with Step 24 when it is taken up.
