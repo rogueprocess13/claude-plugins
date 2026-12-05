@@ -298,6 +298,8 @@ test-lib:
 	bash scripts/tests/test-eval-recall-report.sh
 	# lib-sync-check.sh and hooks/sync-contract.sh are byte-identical in every plugin that ships them
 	bash scripts/tests/test-shared-copies.sh
+	# a plugin update end to end, all four plugins, in a fake HOME (installed-root-resolution A6)
+	bash scripts/tests/test-plugin-update-e2e.sh
 	CLAUDE_SKILLS_LIB="$(CURDIR)/ticket-auto-pipeline/lib" \
 	bash ticket-auto-pipeline/lib/tests/test-gate-check.sh
 	bash ticket-auto-pipeline/lib/tests/test-autonomy.sh

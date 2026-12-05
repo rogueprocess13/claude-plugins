@@ -66,7 +66,9 @@
 # evals/ case prompts, re-rendered by that plugin's prompt builders),
 # test-eval-grade.sh (every plugin's evals/ reference results, graded by that
 # plugin's parser) and test-check-eval-stamp.sh (every plugin's agents/ are
-# owned by an eval group or listed in scripts/eval-unowned.tsv).
+# owned by an eval group or listed in scripts/eval-unowned.tsv),
+# test-shared-copies.sh and test-plugin-update-e2e.sh (every plugin's sync
+# hook and shared scripts).
 set -euo pipefail
 
 PLUGINS=(ticket-auto-pipeline fleet-controller ticket-planner grill-me)
@@ -86,6 +88,7 @@ ANY_PLUGIN=(
   scripts/tests/test-check-eval-stamp.sh
   scripts/tests/test-eval-grade.sh
   scripts/tests/test-eval-render.sh
+  scripts/tests/test-plugin-update-e2e.sh
   scripts/tests/test-shared-copies.sh
 )
 
