@@ -623,6 +623,73 @@ set_ticket_readiness "LIN-1" "ready" '[]' '[]'
   _pass "set_ticket_readiness: ready.lineage survives a 4-arg rewrite" ||
   _fail "set_ticket_readiness: lineage should survive a 4-arg rewrite"
 
+# ── set_epic_cleanup_ticket (epic-cleanup-sweep) ────────────────────────────
+
+write_epic_manifest "TST-100" "epic/tst-100" "per-ticket" "manual" '["TST-1"]'
+write_ticket_manifest "TST-1" "TST-100" "feature"
+ensure_ticket_manifest "TST-9"
+
+[ -z "$(get_epic_manifest_field TST-100 cleanup_ticket)" ] && [ "$(get_ticket_manifest_field TST-9 cleanup)" != "true" ] &&
+  _pass "cleanup: manifests without the fields read as no cleanup ticket" ||
+  _fail "cleanup: fields should be absent before the writer runs"
+
+rc=0
+set_epic_cleanup_ticket "TST-100" "TST-9" || rc=$?
+[ "$rc" = "0" ] && [ "$(get_epic_manifest_field TST-100 cleanup_ticket)" = "TST-9" ] &&
+  [ "$(get_ticket_manifest_field TST-9 cleanup)" = "true" ] &&
+  _pass "set_epic_cleanup_ticket: sets cleanup_ticket and cleanup" ||
+  _fail "set_epic_cleanup_ticket: should set both fields (rc $rc)"
+[ "$(get_epic_manifest_field TST-100 children)" = '["TST-1"]' ] &&
+  _pass "set_epic_cleanup_ticket: does not attach the child" ||
+  _fail "set_epic_cleanup_ticket: children should be untouched (got $(get_epic_manifest_field TST-100 children))"
+
+cu_epic_path=$(get_epic_manifest_path TST-100)
+cu_ticket_path=$(get_ticket_manifest_path TST-9)
+cu_epic_before=$(cat "$cu_epic_path")
+cu_ticket_before=$(cat "$cu_ticket_path")
+rc=0
+set_epic_cleanup_ticket "TST-100" "TST-9" || rc=$?
+[ "$rc" = "0" ] && [ "$(cat "$cu_epic_path")" = "$cu_epic_before" ] && [ "$(cat "$cu_ticket_path")" = "$cu_ticket_before" ] &&
+  _pass "set_epic_cleanup_ticket: idempotent" ||
+  _fail "set_epic_cleanup_ticket: a second call should change nothing (rc $rc)"
+
+write_epic_manifest "TST-100" "epic/tst-100-renamed" "epic" "manual"
+write_ticket_manifest "TST-9" "_adhoc" "chore"
+add_epic_manifest_child "TST-100" "TST-9"
+[ "$(get_epic_manifest_field TST-100 cleanup_ticket)" = "TST-9" ] && [ "$(get_ticket_manifest_field TST-9 cleanup)" = "true" ] &&
+  _pass "cleanup: both fields survive a refresh by the existing writers" ||
+  _fail "cleanup: fields should survive a refresh"
+
+ensure_ticket_manifest "TST-8"
+rc=0
+set_epic_cleanup_ticket "TST-100" "TST-8" 2>/dev/null || rc=$?
+[ "$rc" = "4" ] && [ "$(get_epic_manifest_field TST-100 cleanup_ticket)" = "TST-9" ] &&
+  [ "$(get_ticket_manifest_field TST-8 cleanup)" != "true" ] &&
+  _pass "set_epic_cleanup_ticket: refuses a second cleanup ticket for the epic" ||
+  _fail "set_epic_cleanup_ticket: a second ticket should be refused with 4 (rc $rc)"
+
+rc=0
+set_epic_cleanup_ticket "TST-404" "TST-9" 2>/dev/null || rc=$?
+[ "$rc" = "1" ] && _pass "set_epic_cleanup_ticket: no epic manifest is exit 1" ||
+  _fail "set_epic_cleanup_ticket: no epic manifest should be exit 1 (rc $rc)"
+
+write_epic_manifest "TST-200" "epic/tst-200" "per-ticket" "manual" '[]'
+rc=0
+set_epic_cleanup_ticket "TST-200" "TST-77" 2>/dev/null || rc=$?
+[ "$rc" = "1" ] && [ -z "$(get_epic_manifest_field TST-200 cleanup_ticket)" ] &&
+  _pass "set_epic_cleanup_ticket: no ticket manifest is exit 1 and writes nothing" ||
+  _fail "set_epic_cleanup_ticket: no ticket manifest should be exit 1 with the epic untouched (rc $rc)"
+
+rc=0
+set_epic_cleanup_ticket "TST-200" "bad id" 2>/dev/null || rc=$?
+[ "$rc" = "3" ] && _pass "set_epic_cleanup_ticket: rejects an invalid id" ||
+  _fail "set_epic_cleanup_ticket: an invalid id should be exit 3 (rc $rc)"
+
+cu_mark=""
+cu_mark=$(get_ticket_manifest_field "TST-77" cleanup 2>/dev/null) || cu_mark=""
+[ "$cu_mark" != "true" ] && _pass "cleanup: a ticket with no manifest reads as not a cleanup ticket" ||
+  _fail "cleanup: a missing manifest should not read as a cleanup ticket"
+
 # ── atomic write leaves no .tmp artifacts ────────────────────────────────────
 
 leftover=$(find "$REPOS_ROOT/.ticket-auto" -name '*.tmp.*' 2>/dev/null | wc -l | tr -d ' ')

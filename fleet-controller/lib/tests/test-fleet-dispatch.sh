@@ -387,6 +387,68 @@ test_dispatch_skips_cancelled_child() {
   }
 }
 
+# epic-cleanup-sweep: the cleanup ticket is created by create.sh, so its own
+# manifest says initiative `_adhoc`, dispatch false. It is dispatched because
+# the epic's children[] lists it, not because of its own initiative field.
+test_dispatch_enqueues_adhoc_child_listed_in_children() {
+  local ws repos_root
+  ws=$(_setup_workspace)
+  repos_root=$(mktemp -d)
+
+  local output
+  output=$(bash -c "
+    FLEET_DRY_RUN=true FLEET_INSTANCE_ID=test-adhoc-child REPOS_ROOT='$repos_root'
+    source '$LIB_DIR/fleet-dispatch.sh'
+    $(declare -f _seed_epic _seed_readiness _seed_child)
+    _seed_epic '$repos_root' TST-40 true TST-41 TST-42
+    _seed_child '$repos_root' TST-41 TST-40 true
+    _seed_child '$repos_root' TST-42 _adhoc false
+    [ \"\$(get_ticket_manifest_field TST-42 initiative)\" = '_adhoc' ] || echo 'FIXTURE: not _adhoc'
+    fleet_dispatch_initiative 'TST-40' '$ws' 2>&1
+  " 2>/dev/null || true)
+  rm -rf "$repos_root" "$ws"
+  ! grep -q 'FIXTURE' <<<"$output" &&
+    grep -q 'would enqueue: .*TST-42' <<<"$output" &&
+    ! grep -q 'would enqueue: .*TST-41' <<<"$output" || {
+    echo "output: $output"
+    return 1
+  }
+}
+
+# epic-cleanup-sweep: a cancelled cleanup ticket does not hold its epic, so
+# the dispatch pass does not say the epic cannot integrate. Any other
+# cancelled child of the same epic still gets that message.
+test_dispatch_cancelled_cleanup_ticket_has_no_cannot_integrate_message() {
+  local ws repos_root
+  ws=$(_setup_workspace)
+  repos_root=$(mktemp -d)
+
+  local output
+  output=$(bash -c "
+    FLEET_DRY_RUN=true FLEET_INSTANCE_ID=test-cancel-cleanup REPOS_ROOT='$repos_root'
+    source '$LIB_DIR/fleet-dispatch.sh'
+    $(declare -f _seed_epic _seed_readiness _seed_child _seed_cancelled)
+    _seed_epic '$repos_root' TST-40 true TST-41 TST-42 TST-43
+    _seed_child '$repos_root' TST-41 TST-40 false
+    _seed_child '$repos_root' TST-42 _adhoc false
+    _seed_child '$repos_root' TST-43 TST-40 false
+    set_epic_cleanup_ticket TST-40 TST-42 >/dev/null || echo 'FIXTURE: mark failed'
+    _seed_cancelled '$repos_root' TST-42
+    _seed_cancelled '$repos_root' TST-43
+    fleet_dispatch_initiative 'TST-40' '$ws' 2>&1
+  " 2>/dev/null || true)
+  rm -rf "$repos_root" "$ws"
+  ! grep -q 'FIXTURE' <<<"$output" &&
+    grep -q '^  cancelled TST-42 ' <<<"$output" &&
+    ! grep -q 'TST-42.*cannot integrate' <<<"$output" &&
+    grep -q '^  cancelled TST-43 .*cannot integrate' <<<"$output" &&
+    ! grep -q 'would enqueue: .*TST-42' <<<"$output" &&
+    grep -q 'would enqueue: .*TST-41' <<<"$output" || {
+    echo "output: $output"
+    return 1
+  }
+}
+
 # The log record /ticket-cancel writes is terminal for every fleet reader:
 # no resume, no detector, no "needs attention" entry.
 test_cancelled_outcome_is_terminal_for_fleet() {
@@ -1656,6 +1718,8 @@ _run "dispatch_epics_by_label_non_empty" test_dispatch_epics_by_label_site_yield
 _run "dispatch_blocker_done_unblocks" test_dispatch_blocker_done_unblocks
 _run "dispatch_cancelled_blocker_keeps_dependent_blocked" test_dispatch_cancelled_blocker_keeps_dependent_blocked
 _run "dispatch_skips_cancelled_child" test_dispatch_skips_cancelled_child
+_run "dispatch enqueues an _adhoc child listed in children[]" test_dispatch_enqueues_adhoc_child_listed_in_children
+_run "cancelled cleanup ticket: no cannot-integrate message" test_dispatch_cancelled_cleanup_ticket_has_no_cannot_integrate_message
 _run "cancelled_outcome_is_terminal_for_fleet" test_cancelled_outcome_is_terminal_for_fleet
 _run "dispatch_dry_run" test_dispatch_dry_run_no_write
 _run "dispatch_queue_idempotent" test_dispatch_queue_idempotent

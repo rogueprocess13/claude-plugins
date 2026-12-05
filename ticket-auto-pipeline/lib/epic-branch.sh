@@ -451,6 +451,10 @@ epic_branch_sync() {
 # not-ready (exit 1), same as "some children not Done" — a missing
 # manifest is never silently treated as "nothing to block on".
 #
+# One exception (epic-cleanup-sweep, D7): a cancelled child whose id equals
+# the epic manifest's `cleanup_ticket` counts as done. Any other cancelled
+# child still holds the epic.
+#
 # Exit codes:
 #   0 — all children are Done
 #   1 — not ready (no manifest, some children not Done, or zero children)
@@ -463,10 +467,26 @@ epic_branch_children_done() {
   manifest_children=$(get_epic_manifest_field "$epic_id" children 2>/dev/null)
   [ -z "$manifest_children" ] && manifest_children='[]'
 
+  # epic-cleanup-sweep (D7): the epic's one cleanup ticket, named by the epic
+  # manifest's `cleanup_ticket`. A missing or null field is "none".
+  local cleanup_tid=""
+  cleanup_tid=$(get_epic_manifest_field "$epic_id" cleanup_ticket 2>/dev/null) || cleanup_tid=""
+  if [ "$cleanup_tid" = "null" ]; then
+    cleanup_tid=""
+  fi
+
   while IFS= read -r child; do
     [ -z "$child" ] && continue
     child_count=$((child_count + 1))
-    ticket_pipeline_terminal_done "$child" && done_count=$((done_count + 1))
+    if ticket_pipeline_terminal_done "$child"; then
+      done_count=$((done_count + 1))
+    elif [ -n "$cleanup_tid" ] && [ "$child" = "$cleanup_tid" ] && ticket_is_cancelled "$child"; then
+      # A cancelled cleanup ticket does not hold its epic. The exception is
+      # here only: ticket_pipeline_terminal_done and the merge state still
+      # report it as not Done, so it never releases a ticket it blocks, and
+      # the ticket's own `cleanup` mark alone releases nothing.
+      done_count=$((done_count + 1))
+    fi
   done < <(echo "$manifest_children" | jq -r '.[]?' 2>/dev/null)
 
   [ "$child_count" -eq 0 ] && return 1

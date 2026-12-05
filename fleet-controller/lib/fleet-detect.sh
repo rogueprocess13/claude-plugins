@@ -1528,6 +1528,394 @@ _fleet_epic_walkthrough_check() {
   return 0
 }
 
+# ── Epic cleanup sweep (epic-cleanup-sweep) ────────────────────────────────────
+# Fleet decides when an epic's review notes are swept into one cleanup ticket.
+# The work itself is ticket-auto-pipeline's lib/epic-cleanup-sweep.sh. Fleet
+# owns the flag, the guards, the per-epic lock, the one call and the notice.
+#
+# Files, all in the fleet state dir:
+#   <EPIC>-cleanup-sweep.json      the sweep's state (written by the sweep;
+#                                  fleet writes only `baseline` and `none`)
+#   <EPIC>-cleanup-sweep.lock      flock target, one per epic
+#   <EPIC>-cleanup-sweep-notified  the "gave up" notice was sent
+#   cleanup-sweep-enabled-at       the first scan with the flag on has run
+#   cleanup-sweep.log              one line per warning (the scan's stderr is
+#                                  hidden by fleet_detect_all)
+
+# _fleet_pipeline_file <path in the plugin> <path under ~/.claude/skills>
+# Prints the first that exists: the monorepo sibling checkout, then the synced
+# install. Returns 1 when neither does.
+_fleet_pipeline_file() {
+  local _pf_cand
+  for _pf_cand in \
+    "${_CONFIG_DIR}/../../ticket-auto-pipeline/${1:-}" \
+    "$HOME/.claude/skills/${2:-}"; do
+    if [ -f "$_pf_cand" ]; then
+      printf '%s\n' "$_pf_cand"
+      return 0
+    fi
+  done
+  return 1
+}
+
+_fleet_epic_cleanup_sweep_script() {
+  _fleet_pipeline_file "lib/epic-cleanup-sweep.sh" "lib/epic-cleanup-sweep.sh"
+}
+
+# The real create.sh. Fleet resolves it and hands it to the sweep, and does
+# not call the sweep without it: the sweep would record a final failure for
+# what is an install problem.
+_fleet_epic_cleanup_sweep_create_sh() {
+  _fleet_pipeline_file "skills/ticket-create/create.sh" "ticket-create/create.sh"
+}
+
+_fleet_epic_cleanup_sweep_notes_script() {
+  _fleet_pipeline_file "lib/epic-review-notes.sh" "lib/epic-review-notes.sh"
+}
+
+_fleet_ecs_state_file() {
+  printf '%s/%s-cleanup-sweep.json\n' "$2" "$1"
+}
+
+# Prints the state name. Empty and return 1 when the file is not readable.
+_fleet_ecs_state_read() {
+  local _sr_state=""
+  _sr_state=$(jq -r '.state // empty' "$1" 2>/dev/null) || _sr_state=""
+  [ -n "$_sr_state" ] || return 1
+  printf '%s\n' "$_sr_state"
+}
+
+# _fleet_ecs_state_write <file> <state>
+# For the two states fleet writes itself (`baseline`, `none`). Same six
+# fields as the sweep writes, through a temp file and a move.
+_fleet_ecs_state_write() {
+  local _sw_file="$1" _sw_state="$2" _sw_tmp="" _sw_at=""
+  _sw_tmp="$(dirname "$_sw_file")/.$(basename "$_sw_file").tmp.$$"
+  _sw_at=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null) || _sw_at=""
+  if ! jq -n --arg state "$_sw_state" --arg at "$_sw_at" \
+    '{state: $state, tid: "", attempts: 0, next_try_at: 0, last_error: "", at: $at}' \
+    >"$_sw_tmp" 2>/dev/null; then
+    rm -f "$_sw_tmp"
+    return 1
+  fi
+  if ! mv -f "$_sw_tmp" "$_sw_file" 2>/dev/null; then
+    rm -f "$_sw_tmp"
+    return 1
+  fi
+  return 0
+}
+
+# _fleet_ecs_log <state_dir> <message>
+# One warn line in <state_dir>/cleanup-sweep.log and a copy on stderr.
+_fleet_ecs_log() {
+  local _el_ts=""
+  _el_ts=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null) || _el_ts=""
+  printf '%s|META|cleanup-sweep|warn|%s\n' "$_el_ts" "$2" >>"$1/cleanup-sweep.log" 2>/dev/null || true
+  echo "fleet: epic cleanup sweep: $2" >&2
+  return 0
+}
+
+# True when this process may run the sweep: the flag, the fleetd marker and
+# the environment create.sh needs. Silent.
+_fleet_ecs_may_actuate() {
+  [ "${FLEET_EPIC_CLEANUP_SWEEP:-false}" = "true" ] || return 1
+  [ "${FLEETD_SCAN:-}" = "1" ] || return 1
+  [ -n "${LINEAR_API_KEY:-}" ] && [ -n "${REPOS_ROOT:-}" ]
+}
+
+# _fleet_epic_cleanup_sweep_scan_begin <workspace>
+# _fleet_epic_cleanup_sweep_scan_end <workspace>
+# First enable (design D8). The first fleetd scan with the flag on is the
+# baseline scan: every epic that is already complete gets the state
+# `baseline` and is never swept. The marker is written when that scan has
+# seen every epic, so a scan that dies half way is a baseline scan again.
+# Before the marker, the end of that scan also gives `baseline` to complete
+# epics the scan does not list (dispatch is not true), whatever their flag.
+_fleet_epic_cleanup_sweep_scan_begin() {
+  _FLEET_ECS_BASELINE_SCAN=0
+  _fleet_ecs_may_actuate || return 0
+  local _sb_dir=""
+  _sb_dir=$(_fleet_state_dir "${1:-}" 2>/dev/null) || _sb_dir=""
+  if [ -n "$_sb_dir" ] && [ -d "$_sb_dir" ] && [ ! -e "$_sb_dir/cleanup-sweep-enabled-at" ]; then
+    _FLEET_ECS_BASELINE_SCAN=1
+  fi
+  return 0
+}
+
+# _fleet_ecs_baseline_all <state_dir>
+# The baseline scan covers every local epic, not only the ones the scan
+# lists (dispatch=true): an epic that is complete today and gets
+# dispatch=true later must not be swept either. Each epic is handled under
+# its own lock; one with a state file is left alone.
+_fleet_ecs_baseline_all() {
+  local _ba_dir="$1" _ba_manifest="" _ba_epic="" _ba_file=""
+  [ -n "${REPOS_ROOT:-}" ] && [ -d "$REPOS_ROOT/.ticket-auto/initiatives" ] || return 0
+  declare -f epic_branch_children_done >/dev/null 2>&1 || return 0
+  command -v flock >/dev/null 2>&1 || return 0
+  command -v jq >/dev/null 2>&1 || return 0
+  while IFS= read -r _ba_manifest; do
+    [ -n "$_ba_manifest" ] || continue
+    _ba_epic=$(basename "$(dirname "$(dirname "$_ba_manifest")")")
+    case "$_ba_epic" in '' | _* | *[!A-Za-z0-9_-]*) continue ;; esac
+    _ba_file=$(_fleet_ecs_state_file "$_ba_epic" "$_ba_dir")
+    (
+      flock -n 9 || exit 0
+      [ ! -e "$_ba_file" ] || exit 0
+      if epic_branch_children_done "$_ba_epic" >/dev/null 2>&1; then
+        _fleet_ecs_state_write "$_ba_file" baseline || true
+      fi
+    ) 9>"$_ba_dir/${_ba_epic}-cleanup-sweep.lock" >/dev/null 2>&1 || true
+  done < <(find "$REPOS_ROOT/.ticket-auto/initiatives" -mindepth 3 -maxdepth 3 \
+    -path '*/epic/manifest.json' 2>/dev/null)
+  return 0
+}
+
+_fleet_epic_cleanup_sweep_scan_end() {
+  if [ "${_FLEET_ECS_BASELINE_SCAN:-0}" != "1" ]; then
+    return 0
+  fi
+  _FLEET_ECS_BASELINE_SCAN=0
+  local _se_dir=""
+  _se_dir=$(_fleet_state_dir "${1:-}" 2>/dev/null) || _se_dir=""
+  [ -n "$_se_dir" ] || return 0
+  _fleet_ecs_baseline_all "$_se_dir"
+  (
+    set -o noclobber
+    date -u +%Y-%m-%dT%H:%M:%SZ >"$_se_dir/cleanup-sweep-enabled-at"
+  ) 2>/dev/null || true
+  return 0
+}
+
+# _fleet_epic_cleanup_sweep_holds <EPIC_ID> [workspace]
+# True while the epic's sweep is not settled: the state file says `creating`,
+# `created` or `failed`. The scan then skips the integration PR and the epic
+# state advance (design D6), because the cleanup ticket is not attached yet
+# and readiness alone does not show it. Decided from the state file only, for
+# every caller of the scan. With the flag off nothing holds: the sweep would
+# never settle the state.
+_fleet_epic_cleanup_sweep_holds() {
+  local epic_id="${1:-}" workspace="${2:-}"
+  [ "${FLEET_EPIC_CLEANUP_SWEEP:-false}" = "true" ] || return 1
+  [ -n "$epic_id" ] || return 1
+  case "$epic_id" in *[!A-Za-z0-9_-]*) return 1 ;; esac
+  [ -n "$workspace" ] || workspace=$(fleet_log_dir_or "${FLEET_PIPELINE_LOG_DIR:-./logs}" 2>/dev/null) || workspace=""
+  local _eh_dir="" _eh_file="" _eh_state=""
+  _eh_dir=$(_fleet_state_dir "$workspace" 2>/dev/null) || _eh_dir=""
+  [ -n "$_eh_dir" ] || return 1
+  _eh_file=$(_fleet_ecs_state_file "$epic_id" "$_eh_dir")
+  [ -f "$_eh_file" ] || return 1
+  _eh_state=$(_fleet_ecs_state_read "$_eh_file") || return 1
+  case "$_eh_state" in
+  creating | created | failed) return 0 ;;
+  esac
+  return 1
+}
+
+# _fleet_ecs_notify_final <EPIC_ID> <state_dir> <state_file>
+# The sweep gave up. One Slack message and one log line, once per epic: the
+# mark is claimed first, as the walkthrough message does. The epic is not
+# held by this state, so nothing waits for a person.
+_fleet_ecs_notify_final() {
+  local epic_id="$1" state_dir="$2" file="$3"
+  local _nf_mark="$state_dir/${epic_id}-cleanup-sweep-notified"
+  [ ! -e "$_nf_mark" ] || return 0
+  (
+    set -o noclobber
+    date -u +%Y-%m-%dT%H:%M:%SZ >"$_nf_mark"
+  ) 2>/dev/null || return 0
+
+  local _nf_err=""
+  _nf_err=$(jq -r '.last_error // ""' "$file" 2>/dev/null) || _nf_err=""
+  # The error text is data from another program: no pipes in the log line,
+  # no markup in the message.
+  _nf_err="${_nf_err//|/ }"
+  _nf_err="${_nf_err//</ }"
+  _nf_err="${_nf_err//>/ }"
+  [ -n "$_nf_err" ] || _nf_err="not recorded"
+  local _nf_text="The cleanup ticket for ${epic_id} could not be created. ${epic_id} goes on without one, and nobody has to act. Last error: ${_nf_err}"
+  _fleet_ecs_log "$state_dir" "failed-final ${epic_id}: no cleanup ticket was created, the epic is released. Last error: ${_nf_err}"
+  if ! declare -f fleet_slack_post >/dev/null 2>&1; then
+    if [ -f "${_CONFIG_DIR}/fleet-notify.sh" ]; then
+      source "${_CONFIG_DIR}/fleet-notify.sh" >/dev/null 2>&1 || true
+    fi
+  fi
+  if declare -f fleet_slack_post >/dev/null 2>&1; then
+    fleet_slack_post "$epic_id" "$state_dir" "$_nf_text" >&2 || true
+  fi
+  return 0
+}
+
+# Number of review notes of the epic, from the collector's status line.
+# Return 1 when it cannot be read.
+_fleet_ecs_note_count() {
+  local _nc_script="" _nc_out="" _nc_last="" _nc_n=""
+  _nc_script=$(_fleet_epic_cleanup_sweep_notes_script) || return 1
+  _nc_out=$(bash "$_nc_script" collect "$1" 2>/dev/null) || return 1
+  _nc_last="${_nc_out##*$'\n'}"
+  case "$_nc_last" in
+  NOTES=*) ;;
+  *) return 1 ;;
+  esac
+  _nc_n="${_nc_last#NOTES=}"
+  _nc_n="${_nc_n%% *}"
+  case "$_nc_n" in '' | *[!0-9]*) return 1 ;; esac
+  printf '%s\n' "$_nc_n"
+}
+
+# The part of the check that runs under the epic's lock (guards 5 to 9 of
+# design D2, then the one call).
+_fleet_ecs_locked() {
+  local epic_id="$1" state_dir="$2"
+  local _lk_file="" _lk_state=""
+  _lk_file=$(_fleet_ecs_state_file "$epic_id" "$state_dir")
+  if [ -e "$_lk_file" ]; then
+    _lk_state=$(_fleet_ecs_state_read "$_lk_file") || _lk_state=""
+    if [ -z "$_lk_state" ]; then
+      # Never read as "no state": that could create a second ticket.
+      echo "fleet: epic cleanup sweep: the state file of ${epic_id} is not readable, nothing done" >&2
+      return 0
+    fi
+  fi
+
+  # 5. First enable: an epic complete before the flag was on is never swept.
+  if [ -z "$_lk_state" ]; then
+    if [ "${_FLEET_ECS_BASELINE_SCAN:-0}" = "1" ] || [ ! -e "$state_dir/cleanup-sweep-enabled-at" ]; then
+      if declare -f epic_branch_children_done >/dev/null 2>&1 &&
+        epic_branch_children_done "$epic_id" >/dev/null 2>&1; then
+        _fleet_ecs_state_write "$_lk_file" baseline || true
+      fi
+      return 0
+    fi
+  fi
+
+  # 6. A final state. `creating`, `created` and `failed` resume, and skip
+  #    guards 7 to 9.
+  case "$_lk_state" in
+  baseline | none | done) return 0 ;;
+  failed-final)
+    _fleet_ecs_notify_final "$epic_id" "$state_dir" "$_lk_file"
+    return 0
+    ;;
+  creating | created | failed) ;;
+  "")
+    # 7. The epic is dispatching.
+    if [ "$(get_epic_manifest_field "$epic_id" dispatch 2>/dev/null)" != "true" ]; then
+      return 0
+    fi
+    # 9a. An epic at Done gets nothing (read here because it is cheap).
+    local _lk_stage=""
+    _lk_stage=$(get_epic_manifest_field "$epic_id" stage 2>/dev/null) || _lk_stage=""
+    if [ "$_lk_stage" = "Done" ]; then
+      return 0
+    fi
+    # 8. Every child is done.
+    declare -f epic_branch_children_done >/dev/null 2>&1 || return 0
+    epic_branch_children_done "$epic_id" >/dev/null 2>&1 || return 0
+    # 9b. Already in acceptance: a person moved the epic on before the sweep.
+    case "$_lk_stage" in
+    Review | UAT)
+      local _lk_notes=""
+      _lk_notes=$(_fleet_ecs_note_count "$epic_id") || return 0
+      if [ "$_lk_notes" -gt 0 ]; then
+        _fleet_ecs_log "$state_dir" "skipped ${epic_id}: stage ${_lk_stage}, ${_lk_notes} review note(s), no cleanup ticket was created"
+      fi
+      _fleet_ecs_state_write "$_lk_file" none || true
+      return 0
+      ;;
+    esac
+    ;;
+  *)
+    echo "fleet: epic cleanup sweep: unknown state '${_lk_state}' for ${epic_id}, nothing done" >&2
+    return 0
+    ;;
+  esac
+
+  # A failed create waits until next_try_at (epoch seconds).
+  if [ "$_lk_state" = "failed" ]; then
+    local _lk_next="" _lk_now=""
+    _lk_next=$(jq -r '.next_try_at // 0' "$_lk_file" 2>/dev/null) || _lk_next=0
+    case "$_lk_next" in '' | *[!0-9]*) _lk_next=0 ;; esac
+    _lk_now="${EPIC_CLEANUP_SWEEP_NOW:-}"
+    case "$_lk_now" in '' | *[!0-9]*) _lk_now=$(date +%s) ;; esac
+    if [ "$_lk_now" -lt "$_lk_next" ]; then
+      return 0
+    fi
+  fi
+
+  local _lk_sweep="" _lk_create=""
+  _lk_sweep=$(_fleet_epic_cleanup_sweep_script) || _lk_sweep=""
+  _lk_create=$(_fleet_epic_cleanup_sweep_create_sh) || _lk_create=""
+  if [ -z "$_lk_sweep" ] || [ -z "$_lk_create" ]; then
+    echo "fleet: epic cleanup sweep: epic-cleanup-sweep.sh or create.sh not found, nothing done for ${epic_id}" >&2
+    return 0
+  fi
+
+  # The one call. Ticket dirs are looked up from the scanner's directory and
+  # then REPOS_ROOT, as the walkthrough check does. Stdout is captured: the
+  # scan's own stdout is the detector's JSON.
+  local _lk_out="" _lk_rc=0
+  _lk_out=$(EPIC_CLEANUP_SWEEP_CREATE_SH="${EPIC_CLEANUP_SWEEP_CREATE_SH:-$_lk_create}" \
+    bash "$_lk_sweep" "$epic_id" --state-file "$_lk_file" --tickets-root "$PWD") || _lk_rc=$?
+  if [ "$_lk_rc" -ne 0 ] || ! grep -q '^SWEEP=' <<<"$_lk_out"; then
+    echo "fleet: epic cleanup sweep: the sweep for ${epic_id} gave no result (exit ${_lk_rc}), the next scan tries again" >&2
+    return 0
+  fi
+
+  # The state file is the authority, not the SWEEP= line.
+  _lk_state=$(_fleet_ecs_state_read "$_lk_file") || _lk_state=""
+  if [ "$_lk_state" = "failed-final" ]; then
+    _fleet_ecs_notify_final "$epic_id" "$state_dir" "$_lk_file"
+  fi
+  return 0
+}
+
+# _fleet_epic_cleanup_sweep_check <EPIC_ID> [workspace]  (epic-cleanup-sweep)
+# Runs the cleanup sweep for one epic when it is due. Guards, in order
+# (design D2): 1 the flag; 2 the caller is fleetd; 3 the epic id; 4 the
+# environment; then, under the epic's lock: 5 first-enable baseline; 6 a
+# final state; 7 dispatch=true; 8 every child done; 9 the stage.
+#
+# Called from _fleet_scan_epic_branch_ready right after the walkthrough
+# check. Like it, this function prints nothing on stdout, always returns 0
+# and never changes the scan's result.
+_fleet_epic_cleanup_sweep_check() {
+  local epic_id="${1:-}" workspace="${2:-}"
+  [ -n "$epic_id" ] || return 0
+
+  # 1. The flag.
+  if [ "${FLEET_EPIC_CLEANUP_SWEEP:-false}" != "true" ]; then
+    return 0
+  fi
+  # 2. Only fleetd's own scan creates a ticket or writes sweep state.
+  if [ "${FLEETD_SCAN:-}" != "1" ]; then
+    return 0
+  fi
+  # 3. The id goes into file names.
+  case "$epic_id" in *[!A-Za-z0-9_-]*) return 0 ;; esac
+  # 4. What create.sh needs. No state written, no attempt counted.
+  if [ -z "${LINEAR_API_KEY:-}" ] || [ -z "${REPOS_ROOT:-}" ]; then
+    echo "fleet: epic cleanup sweep: skipped for ${epic_id}, LINEAR_API_KEY and REPOS_ROOT must be set" >&2
+    return 0
+  fi
+
+  [ -n "$workspace" ] || workspace=$(fleet_log_dir_or "${FLEET_PIPELINE_LOG_DIR:-./logs}" 2>/dev/null) || workspace=""
+  local _ec_state_dir=""
+  _ec_state_dir=$(_fleet_state_dir "$workspace" 2>/dev/null) || _ec_state_dir=""
+  if [ -z "$_ec_state_dir" ] || [ ! -d "$_ec_state_dir" ]; then
+    return 0
+  fi
+  command -v flock >/dev/null 2>&1 || return 0
+  command -v jq >/dev/null 2>&1 || return 0
+
+  # The lock covers everything from guard 5 on. A scan that cannot take it
+  # skips the epic; the sweep script takes no lock of its own.
+  (
+    flock -n 9 || exit 0
+    _fleet_ecs_locked "$epic_id" "$_ec_state_dir"
+  ) 9>"$_ec_state_dir/${epic_id}-cleanup-sweep.lock" >&2 || true
+  return 0
+}
+
 # Fleet-wide epic branch readiness scan. Runs once per fleet_detect_all call.
 # Checks state:execution epics with Branch Directives: are all children Done?
 # Usage: _fleet_scan_epic_branch_ready <workspace>
@@ -1579,8 +1967,11 @@ _fleet_scan_epic_branch_ready() {
   # tracker-planner-and-fallback-cutover (1.3, 3.11): manifest-only. No epic
   # manifests at all reads as a genuinely idle fleet, not a reason to fall
   # back to a live query.
+  _fleet_epic_cleanup_sweep_scan_begin "$workspace"
+
   local _epic_ids
   _epic_ids=$(fleet_local_epics) || {
+    _fleet_epic_cleanup_sweep_scan_end "$workspace"
     echo '{"severity":0,"findings":""}'
     return
   }
@@ -1594,6 +1985,11 @@ _fleet_scan_epic_branch_ready() {
     # epic-walkthrough: before the stage and branch skips below, so it also
     # covers an epic at Review or UAT and an epic with no Branch Directive.
     _fleet_epic_walkthrough_check "$epic_id" "$workspace" >/dev/null || true
+
+    # epic-cleanup-sweep: same place, so it also runs for an epic with no
+    # Branch Directive. It may attach a cleanup ticket, which makes the
+    # readiness check below false until that ticket is done.
+    _fleet_epic_cleanup_sweep_check "$epic_id" "$workspace" >/dev/null || true
 
     # Never-regress short-circuit — manifest `stage` (tracker-approval-by-
     # script). An epic already past integration is never rescanned,
@@ -1627,7 +2023,12 @@ _fleet_scan_epic_branch_ready() {
       ready_count=$((ready_count + 1))
       ready_ids="${ready_ids} ${epic_id}"
 
-      if [ "${FLEET_EPIC_AUTO_PR:-false}" = "true" ] && declare -f epic_branch_open_pr >/dev/null 2>&1; then
+      # An unsettled cleanup sweep (state creating, created or failed) holds
+      # the integration PR and the epic state advance: its ticket is not
+      # attached yet, so readiness does not show it.
+      if _fleet_epic_cleanup_sweep_holds "$epic_id" "$workspace"; then
+        :
+      elif [ "${FLEET_EPIC_AUTO_PR:-false}" = "true" ] && declare -f epic_branch_open_pr >/dev/null 2>&1; then
         local _ebr_repo
         local _ebr_pr_open=false
         while IFS= read -r _ebr_repo; do
@@ -1647,6 +2048,8 @@ _fleet_scan_epic_branch_ready() {
       fi
     fi
   done <<<"$_epic_ids"
+
+  _fleet_epic_cleanup_sweep_scan_end "$workspace"
 
   local findings
   findings=$(echo "$ready_ids" | sed 's/^ //')

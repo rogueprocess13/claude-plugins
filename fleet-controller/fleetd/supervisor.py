@@ -1140,6 +1140,21 @@ class CycleCache:
         self._subprocess_count = 0
 
 
+def _detection_scan_env(workspace):
+    """Environment of fleetd's own detection scan subprocess.
+
+    `FLEETD_SCAN=1` marks the scan as started by fleetd (epic-cleanup-sweep,
+    design D3). The dashboard and the monitor run the same bash scan without
+    it, so a step that must be done by one process only (creating an epic's
+    cleanup ticket) checks for the marker and they never do it.
+    """
+    return {
+        **os.environ,
+        'FLEET_PIPELINE_LOG_DIR': _resolved_log_dir(workspace),
+        'FLEETD_SCAN': '1',
+    }
+
+
 class DetectionCycle:
     """Runs one fleet-detection pass over a workspace.
 
@@ -1196,7 +1211,7 @@ class DetectionCycle:
                 capture_output=True,
                 text=True,
                 timeout=self._timeout,
-                env={**os.environ, 'FLEET_PIPELINE_LOG_DIR': _resolved_log_dir(ws)},
+                env=_detection_scan_env(ws),
             )
         except subprocess.TimeoutExpired:
             self._last_error = f"detection cycle timed out after {self._timeout}s"

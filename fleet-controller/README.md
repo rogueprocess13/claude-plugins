@@ -158,6 +158,29 @@ What to know:
 - The message is a hint and can be missed. It is lost when Slack fails after the mark is written. A wiped state dir lets it be sent again. There is no message for an epic that is already at stage Done when fleet first sees it, for a ticket added to the epic after the message, or for an epic with a cancelled ticket.
 - The command works without the message.
 
+### Epic cleanup ticket
+
+A PR review writes a finding below the fix threshold as a note and does not fix it. With `FLEET_EPIC_CLEANUP_SWEEP=true` (default `false`), fleetd turns the notes of an epic into one ticket:
+
+1. A fleetd scan finds every ticket of the epic Done.
+2. It collects the review notes of those tickets. With no note, nothing is created.
+3. It creates one `chore` ticket, "Cleanup: review notes for `<EPIC>`", and attaches it to the epic.
+4. The epic is not ready to integrate until that ticket is Done.
+
+What to know:
+
+- Only fleetd creates the ticket. The dashboard and `fleet-monitor.sh` run the same scan and create nothing. fleetd marks its own scan with `FLEETD_SCAN=1`; do not set that variable yourself.
+- It needs `LINEAR_API_KEY` and `REPOS_ROOT`. The ticket starts by itself only with `FLEET_AUTO_DISPATCH=true`; otherwise dispatch it yourself. The epic waits either way.
+- The ticket runs like any other. In `semi-auto` mode a complex cleanup ticket waits for a person's approval. A pull request with a Rough or Hard outcome waits for a person's merge.
+- To let the epic go on without it, cancel the cleanup ticket (`/ticket-cancel`). Only the cleanup ticket releases its epic this way.
+- When the ticket cannot be created, fleet tries again after 5 minutes and after 30 minutes. After the third failure it sends one Slack message, writes one line to `cleanup-sweep.log` in the state dir, and the epic goes on without a cleanup ticket. Nobody has to act.
+- While a create is unsettled, fleet opens no integration PR for that epic. This hold applies only while the flag is on.
+- The first fleetd scan with the flag on marks every epic that is already complete, whatever its dispatch setting. Those epics never get a cleanup ticket.
+- An epic that a person already moved to Review or UAT gets no cleanup ticket. When it has notes, `cleanup-sweep.log` has one line that says so.
+- Turning the flag off stops new cleanup tickets. One that is already attached still holds its epic.
+- One ticket per epic. Fleet takes a lock per epic and keeps a state file. If a create is interrupted, the next scan finds the ticket again by a random marker line in its description, never by its title, so a ticket someone else creates with the same title is not picked up. If the state dir is also wiped at that moment, the first ticket is left unattached and a second one is created; close the first by hand.
+- Files in the state dir: `<EPIC>-cleanup-sweep.json` (state), `<EPIC>-cleanup-sweep.lock`, `<EPIC>-cleanup-sweep-notified` (the notice was sent), `cleanup-sweep-enabled-at` (the first scan with the flag on has run), `cleanup-sweep.log`. Do not delete a state file to retry.
+
 ### Escalation
 
 ```
@@ -300,6 +323,7 @@ All settings live in `lib/fleet-config.sh` using `${VAR:-default}` — override 
 | `FLEET_EPIC_BRANCH_SYNC` | — | Epic branch sync behaviour |
 | `FLEET_EPIC_AUTO_PR` | — | Auto-open epic integration PRs |
 | `FLEET_EPIC_WALKTHROUGH_NOTIFY` | true | One Slack message per epic when every ticket is Done and at least one has recordings; it names the `record-stitch.sh video --epic` command. `false` sends nothing and marks nothing. See [Epic walkthrough message](#epic-walkthrough-message) |
+| `FLEET_EPIC_CLEANUP_SWEEP` | false | `true` = fleetd collects an epic's PR review notes into one cleanup ticket when every ticket is Done, and the epic waits for it. See [Epic cleanup ticket](#epic-cleanup-ticket) |
 | `EPIC_BRANCH_PUSH_VERIFY` | false | `true` runs the repo's pre-push hook when creating an epic branch. Default skips it: the pushed ref is identical to `origin/<base>` (zero new commits), so the hook has nothing to check and would run its preflight against whatever the shared clone has checked out. Commit pushes by implement agents are always verified. |
 | `FLEET_AUTO_DISPATCH` | false | `true` = global sweep of dispatch-eligible epics (manifest `dispatch=true`) on each cycle; `false` = idle until explicit dispatch (skill or `POST /dispatch`) |
 | `FLEETD_SPAWN_ENABLED` | unset | `1` enables fleetd worker spawning |

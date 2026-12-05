@@ -133,6 +133,8 @@ test-lib:
 	bash ticket-auto-pipeline/lib/tests/test-pr-review-comment.sh
 	bash ticket-auto-pipeline/lib/tests/test-pr-review-severity.sh
 	bash ticket-auto-pipeline/lib/tests/test-review-notes.sh
+	bash ticket-auto-pipeline/lib/tests/test-epic-review-notes.sh
+	bash ticket-auto-pipeline/lib/tests/test-epic-cleanup-sweep.sh
 	bash ticket-auto-pipeline/lib/tests/test-plan-append-review.sh
 	bash ticket-auto-pipeline/lib/tests/test-router-step.sh
 	bash ticket-auto-pipeline/lib/tests/test-plan-review.sh
@@ -395,6 +397,7 @@ test-fleetd:
 	python3 -m pytest fleet-controller/fleetd/tests/test_router_step_supervisor.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_plan_review.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_worker_playwright_mcp.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_detection_scan_env.py -v
 	python3 -m pytest ticket-auto-pipeline/skills/ticket-auto/tests/test_dashboard_fleet.py -v
 
 test-planner:

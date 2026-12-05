@@ -176,6 +176,71 @@ add_epic_manifest_child() {
     --arg child "$child"
 }
 
+# set_epic_cleanup_ticket <EPIC> <TID>
+# The one writer of the cleanup ticket's identity (epic-cleanup-sweep, D7):
+# `cleanup_ticket: <TID>` on the epic manifest and `cleanup: true` on the
+# ticket manifest. Both are plain fields that a refresh by
+# write_epic_manifest / write_ticket_manifest keeps. There is no reader of
+# its own: get_epic_manifest_field <EPIC> cleanup_ticket and
+# get_ticket_manifest_field <TID> cleanup read them, and a missing manifest
+# or field reads as "no cleanup ticket".
+#
+# Idempotent: a field that already holds the value is not written again.
+# Both manifests must exist before anything is written, so the epic never
+# names a ticket that cannot carry the mark (the caller makes the ticket
+# manifest first, with write_ticket_manifest or ensure_ticket_manifest).
+# The epic field is written first; a failure after it leaves the epic field
+# set, and a second call finishes the mark.
+#
+# Returns 0 both fields hold the values; 1 a manifest is missing or a write
+# failed; 3 invalid id or REPOS_ROOT unset; 4 the epic already names another
+# cleanup ticket (nothing is written — one cleanup ticket per epic).
+set_epic_cleanup_ticket() {
+  local epic="${1:-}" tid="${2:-}"
+  local repos_root
+  repos_root=$(_manifest_repos_root) || return 3
+  [[ "$epic" =~ $_MANIFEST_ID_RE ]] || {
+    echo "manifest-write: invalid epic ID '$epic'" >&2
+    return 3
+  }
+  [[ "$tid" =~ $_MANIFEST_ID_RE ]] || {
+    echo "manifest-write: invalid ticket ID '$tid'" >&2
+    return 3
+  }
+
+  local epic_path="$repos_root/.ticket-auto/initiatives/$epic/epic/manifest.json"
+  local ticket_path=""
+  if [ ! -f "$epic_path" ]; then
+    echo "manifest-write: no epic manifest for $epic" >&2
+    return 1
+  fi
+  ticket_path=$(get_ticket_manifest_path "$tid" 2>/dev/null) || ticket_path=""
+  if [ -z "$ticket_path" ] || [ ! -f "$ticket_path" ]; then
+    echo "manifest-write: no ticket manifest for $tid" >&2
+    return 1
+  fi
+
+  local current=""
+  current=$(get_epic_manifest_field "$epic" cleanup_ticket 2>/dev/null) || current=""
+  if [ "$current" = "null" ]; then
+    current=""
+  fi
+  if [ -n "$current" ] && [ "$current" != "$tid" ]; then
+    echo "manifest-write: epic $epic already names cleanup ticket $current" >&2
+    return 4
+  fi
+  if [ "$current" != "$tid" ]; then
+    _manifest_update "$epic_path" '.cleanup_ticket = $tid' --arg tid "$tid" || return 1
+  fi
+
+  local mark=""
+  mark=$(get_ticket_manifest_field "$tid" cleanup 2>/dev/null) || mark=""
+  if [ "$mark" != "true" ]; then
+    _manifest_update "$ticket_path" '.cleanup = true' || return 1
+  fi
+  return 0
+}
+
 # stamp_ticket_dispatch <TID>
 # One-way false→true stamp (ticket-local-manifest spec: "dispatch does not
 # revert"). No-op if already true or if no manifest exists yet (the missing-

@@ -122,6 +122,25 @@
       "docs": "fleet-controller/CLAUDE.md#configuration"
     },
     {
+      "name": "FLEET_EPIC_CLEANUP_SWEEP",
+      "plugin": "fleet-controller",
+      "default": "false",
+      "on_value": "true",
+      "category": "feature",
+      "summary": "When every child of an epic is Done, fleetd collects the epic's PR review notes into one cleanup ticket, attaches it to the epic, and the epic waits for that ticket before it integrates.",
+      "requires": [
+        {
+          "flag": "FLEET_AUTO_DISPATCH"
+        },
+        {
+          "env": "LINEAR_API_KEY"
+        }
+      ],
+      "recommend": "situational",
+      "why": "Review findings below the fix threshold are written down and not fixed; this turns an epic's notes into one ticket the normal pipeline works through. Only fleetd creates the ticket: a dashboard or monitor scan never does. One ticket per epic, none for an epic with no notes, and none for an epic that was already complete when the flag was first turned on. Without FLEET_AUTO_DISPATCH the cleanup ticket waits for a person to dispatch it, and the epic waits with it. If the ticket cannot be created after three tries, fleet sends one Slack message and the epic goes on without one.",
+      "docs": "fleet-controller/CLAUDE.md#configuration"
+    },
+    {
       "name": "FLEET_BOARD_PUSHER_ENABLE",
       "plugin": "fleet-controller",
       "default": "true",
