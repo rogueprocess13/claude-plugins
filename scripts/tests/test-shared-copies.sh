@@ -3,9 +3,10 @@
 # plugins are still identical.
 #
 # A plugin cannot source another plugin's files at session start, and all of
-# them write into one ~/.claude/skills/lib, so two files are shipped as copies:
+# them write into one ~/.claude/skills/lib, so three files are shipped as copies:
 #
 #   lib/lib-sync-check.sh     ticket-auto-pipeline, fleet-controller, ticket-planner
+#   lib/plugin-root.sh        ticket-auto-pipeline, fleet-controller, ticket-planner
 #   hooks/sync-contract.sh    ticket-auto-pipeline, fleet-controller, ticket-planner, grill-me
 #
 # The first copy of each line below is the one to edit; then copy it over the
@@ -51,6 +52,7 @@ check_copies() {
 
 echo "shared copies"
 check_copies lib/lib-sync-check.sh ticket-auto-pipeline fleet-controller ticket-planner
+check_copies lib/plugin-root.sh ticket-auto-pipeline fleet-controller ticket-planner
 check_copies hooks/sync-contract.sh ticket-auto-pipeline fleet-controller ticket-planner grill-me
 
 # grill-me has no entry script, so it ships no lib-sync-check.sh: the other
@@ -93,7 +95,9 @@ if [ "${SHARED_COPIES_SELF_TEST:-}" != "1" ]; then
   for plugin in ticket-auto-pipeline fleet-controller ticket-planner grill-me; do
     mkdir -p "$TMP/$plugin/lib" "$TMP/$plugin/hooks"
     cp -p "$ROOT/$plugin/hooks/"*.sh "$TMP/$plugin/hooks/"
-    if [ -f "$ROOT/$plugin/lib/lib-sync-check.sh" ]; then cp -p "$ROOT/$plugin/lib/lib-sync-check.sh" "$TMP/$plugin/lib/"; fi
+    for f in lib-sync-check.sh plugin-root.sh; do
+      if [ -f "$ROOT/$plugin/lib/$f" ]; then cp -p "$ROOT/$plugin/lib/$f" "$TMP/$plugin/lib/"; fi
+    done
   done
   echo "# edited" >>"$TMP/ticket-planner/lib/lib-sync-check.sh"
   rc=0
