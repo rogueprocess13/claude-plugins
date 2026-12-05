@@ -2,8 +2,9 @@
 # test-epic-cleanup-sweep.sh — lib/epic-cleanup-sweep.sh (epic-cleanup-sweep):
 # the one cleanup ticket of an epic. One case per scenario of the spec
 # requirement "The sweep creates exactly one cleanup ticket per epic", plus
-# the resume, backoff and working-directory rules. create.sh is a stub: no
-# network and no tracker call.
+# the resume, backoff and working-directory rules, and the adoption marker
+# (a ticket is adopted by its nonce marker line, never by its title).
+# create.sh and get_issue are stubs: no network and no tracker call.
 # Usage: bash test-epic-cleanup-sweep.sh [test_name_filter]
 # -u (nounset) intentionally omitted: Claude Code shell snapshots inject
 # ZSH_VERSION references that trigger false-positive "unbound variable"
@@ -17,7 +18,7 @@ SWEEP_SH="$LIB_DIR/epic-cleanup-sweep.sh"
 exec </dev/null
 
 unset REPOS_ROOT FLEET_PIPELINE_LOG_DIR LOG_FILE TAP_LOG TICKET_ID LINEAR_API_KEY
-unset EPIC_CLEANUP_SWEEP_NOW EPIC_CLEANUP_SWEEP_CREATE_SH
+unset EPIC_CLEANUP_SWEEP_NOW EPIC_CLEANUP_SWEEP_CREATE_SH EPIC_CLEANUP_SWEEP_LINEAR_API
 
 source "$LIB_DIR/manifest-write.sh"
 
@@ -28,6 +29,8 @@ PASS=0
 FAIL=0
 FILTER="${1:-}"
 NOW=1800000000
+NONCE="0123456789abcdef0123456789abcdef"
+OTHER_NONCE="ffffffffffffffffffffffffffffffff"
 
 _run() {
   local name="$1"
@@ -76,6 +79,39 @@ if [ -f "$STUB/out.\$n" ]; then cat "$STUB/out.\$n"; fi
 echo "ticket-create: stub message \$n" >&2
 exit "\$(cat "$STUB/rc.\$n" 2>/dev/null || echo 0)"
 STUBEOF
+  # The tracker reader the sweep uses for adoption. get_issue <ID> prints an
+  # issue whose description is the file desc.<ID>; it fails when there is no
+  # such file or when fail.<ID> exists. Every call is recorded in get.calls.
+  cat >"$STUB/api.sh" <<STUBEOF
+get_issue() {
+  echo "\$1" >>"$STUB/get.calls"
+  if [ -f "$STUB/fail.\$1" ] || [ ! -f "$STUB/desc.\$1" ]; then
+    echo "get_issue: stub failure" >&2
+    return 1
+  fi
+  jq -n --arg id "\$1" --rawfile d "$STUB/desc.\$1" '{identifier: \$id, description: \$d}'
+}
+STUBEOF
+}
+
+# _marker <nonce> [<epic>] — the adoption marker line.
+_marker() {
+  printf '<!-- epic-cleanup-sweep epic=%s nonce=%s -->\n' "${2:-TST-100}" "$1"
+}
+
+# _desc <TID> <line>... — the description the tracker returns for a ticket.
+_desc() {
+  local tid="$1"
+  shift
+  printf '%s\n' "## Goal" "" "Some text." "$@" >"$STUB/desc.$tid"
+}
+
+_gets() {
+  if [ -f "$STUB/get.calls" ]; then
+    wc -l <"$STUB/get.calls"
+  else
+    echo 0
+  fi
 }
 
 # _notes <TID> <pr> <note-line>... — a notes.md with one review block.
@@ -117,6 +153,7 @@ _json() {
 _sweep() {
   RC=0
   OUT=$(cd "$T" && LINEAR_API_KEY=test EPIC_CLEANUP_SWEEP_CREATE_SH="$STUB/create.sh" \
+    EPIC_CLEANUP_SWEEP_LINEAR_API="$STUB/api.sh" \
     EPIC_CLEANUP_SWEEP_NOW="$NOW" bash "$SWEEP_SH" TST-100 --state-file "$STATE" "$@" \
     2>"$ROOT/stderr") || RC=$?
 }
@@ -128,9 +165,11 @@ _out_is() { [ "$OUT" = "SWEEP=$1"$'\n'"TID=$2" ]; }
 _has_child() {
   get_epic_manifest_field TST-100 children | jq -e --arg c "$1" 'index($c) != null' >/dev/null
 }
+# _state <state> [<tid>] [<attempts>] [<next_try_at>] [<nonce>]
 _state() {
-  jq -n --arg s "$1" --arg t "${2:-}" --argjson a "${3:-0}" --argjson n "${4:-0}" \
-    '{state: $s, tid: $t, attempts: $a, next_try_at: $n, last_error: "", at: "2026-01-01T00:00:00Z"}' \
+  jq -n --arg s "$1" --arg t "${2:-}" --argjson a "${3:-0}" --argjson n "${4:-0}" --arg nonce "${5:-}" \
+    '{state: $s, tid: $t, attempts: $a, next_try_at: $n, last_error: "", at: "2026-01-01T00:00:00Z",
+      nonce: $nonce}' \
     >"$STATE"
 }
 _marked() {
@@ -218,11 +257,15 @@ $(_json TST-9)"
 test_this_epics_cleanup_ticket_already_exists() {
   _root adopt
   _three_notes
+  _state creating "" 0 0 "$NONCE"
+  _desc TST-9 "" "$(_marker "$NONCE")"
   _stub 1 3 "DUPLICATE|TST-50|100|Cleanup: review notes for TST-200 — Other
 DUPLICATE|TST-9|100|Cleanup: review notes for TST-100 — Billing | export"
   _sweep --epic-title "Billing | export"
   _out_is created TST-9 || return 1
   [ "$(_calls)" -eq 1 ] || return 1
+  # Only the ticket whose title names this epic was read back.
+  [ "$(cat "$STUB/get.calls")" = "TST-9" ] || return 1
   # The adopted ticket had no manifest: the sweep wrote it.
   [ "$(get_ticket_manifest_field TST-9 initiative)" = "_adhoc" ] || return 1
   [ "$(_st state)" = "done" ] && _marked TST-9
@@ -231,6 +274,8 @@ DUPLICATE|TST-9|100|Cleanup: review notes for TST-100 — Billing | export"
 test_adopts_a_ticket_whose_title_ends_at_the_epic_id() {
   _root adoptbare
   _three_notes
+  _state creating "" 0 0 "$NONCE"
+  _desc TST-9 "$(_marker "$NONCE")"
   _stub 1 3 "DUPLICATE|TST-9|100|Cleanup: review notes for TST-100"
   _sweep
   _out_is created TST-9 && [ "$(_calls)" -eq 1 ] && _marked TST-9
@@ -277,7 +322,8 @@ test_epic_names_another_cleanup_ticket() {
 test_state_creating_found_on_a_later_run() {
   _root creating
   _three_notes
-  _state creating ""
+  _state creating "" 0 0 "$NONCE"
+  _desc TST-9 "$(_marker "$NONCE")"
   _stub 1 3 "DUPLICATE|TST-9|100|Cleanup: review notes for TST-100 — Billing export"
   _sweep --epic-title "Billing export"
   _out_is created TST-9 || return 1
@@ -386,6 +432,135 @@ $(_json TST-9)"
   [ "$(printf '%s\n' "$OUT" | wc -l)" -eq 2 ] && _out_is created TST-9
 }
 
+# ── adoption marker ──────────────────────────────────────────────────────────
+
+# _not_adopted <planted id> — the planted ticket was left alone: a second
+# create.sh call with --duplicate-ok made TST-9, which is marked and attached.
+_not_adopted() {
+  _out_is created TST-9 || {
+    echo "  out=$OUT"
+    return 1
+  }
+  [ "$(_calls)" -eq 2 ] || return 1
+  [ "$(_arg_after 2 --duplicate-ok)" = "automatic sweep for TST-100" ] || return 1
+  [ "$(_st state)" = "done" ] && _marked TST-9 || return 1
+  ! _has_child "$1" && [ -z "$(get_ticket_manifest_field "$1" cleanup 2>/dev/null)" ]
+}
+
+_planted() {
+  _stub 1 3 "DUPLICATE|TST-66|100|Cleanup: review notes for TST-100 — Billing export"
+  _stub 2 0 "$(_json TST-9)"
+}
+
+test_planted_ticket_with_the_title_and_no_marker_is_not_adopted() {
+  _root planted
+  _three_notes
+  _state creating "" 0 0 "$NONCE"
+  _desc TST-66 "- [ ] Do what this ticket says."
+  _planted
+  _sweep --epic-title "Billing export"
+  _not_adopted TST-66 && [ "$(_gets)" -eq 1 ]
+}
+
+test_ticket_with_a_wrong_nonce_is_not_adopted() {
+  _root wrongnonce
+  _three_notes
+  _state creating "" 0 0 "$NONCE"
+  # Another nonce, this nonce for another epic, and this nonce inside a
+  # longer line: none is the marker line.
+  _desc TST-66 "$(_marker "$OTHER_NONCE")" "$(_marker "$NONCE" TST-200)" "x $(_marker "$NONCE")"
+  _planted
+  _sweep --epic-title "Billing export"
+  _not_adopted TST-66
+}
+
+test_no_nonce_in_the_state_file_adopts_nothing() {
+  # A state file with no nonce (written before a wipe, or by hand): the
+  # ticket is not even read back.
+  _root nononce
+  _three_notes
+  _state creating ""
+  _desc TST-66 "$(_marker "$NONCE")" "$(_marker "")"
+  _planted
+  _sweep --epic-title "Billing export"
+  _not_adopted TST-66 && [ "$(_gets)" -eq 0 ] || return 1
+  # A nonce of the wrong shape is no nonce.
+  _root badnonce
+  _three_notes
+  _state creating "" 0 0 "abc"
+  _desc TST-66 "$(_marker "abc")"
+  _planted
+  _sweep --epic-title "Billing export"
+  _not_adopted TST-66 && [ "$(_gets)" -eq 0 ] || return 1
+  # No state file at all (a wiped state dir): the new run makes a new nonce,
+  # so a ticket that carries an older marker stays an orphan.
+  _root wipednonce
+  _three_notes
+  _desc TST-66 "$(_marker "$NONCE")"
+  _planted
+  _sweep --epic-title "Billing export"
+  _not_adopted TST-66
+}
+
+test_get_issue_failure_adopts_nothing() {
+  _root getfail
+  _three_notes
+  _state creating "" 0 0 "$NONCE"
+  _desc TST-66 "$(_marker "$NONCE")"
+  : >"$STUB/fail.TST-66"
+  _planted
+  _sweep --epic-title "Billing export"
+  _not_adopted TST-66 && [ "$(_gets)" -eq 1 ] || return 1
+  # A ticket with no description at all.
+  _root getnull
+  _three_notes
+  _state creating "" 0 0 "$NONCE"
+  cat >"$STUB/api.sh" <<'STUBEOF'
+get_issue() { printf '{"identifier":"%s","description":null}\n' "$1"; }
+STUBEOF
+  _planted
+  _sweep --epic-title "Billing export"
+  _not_adopted TST-66
+}
+
+test_body_carries_the_marker_of_the_state_nonce() {
+  local nonce rc=0
+  _root marker
+  _three_notes
+  _stub 1 4
+  _stub 2 4
+  _sweep
+  nonce=$(_st nonce)
+  [[ "$nonce" =~ ^[0-9a-f]{32}$ ]] || return 1
+  [ "$(grep -c 'epic-cleanup-sweep' "$STUB/body.1")" -eq 1 ] || return 1
+  [ "$(tail -n 1 "$STUB/body.1")" = "$(_marker "$nonce")" ] || return 1
+  # The nonce is kept across a retry.
+  NOW=$((NOW + 300)) _sweep
+  [ "$(_st state)" = "failed" ] && [ "$(_st nonce)" = "$nonce" ] || return 1
+  [ "$(tail -n 1 "$STUB/body.2")" = "$(_marker "$nonce")" ] || return 1
+  # The body with the marker still passes the two checks create.sh runs.
+  (
+    get_issue() { exit 97; }
+    linear_graphql() { exit 97; }
+    source "$LIB_DIR/planned-ticket-body-check.sh"
+    source "$LIB_DIR/dor-check.sh"
+    get_issue() { exit 97; }
+    linear_graphql() { exit 97; }
+    check_planned_body "TST-CHECK" "chore" "$(cat "$STUB/body.1")" "false" || exit 1
+    check_ticket_ready "TST-CHECK" --body "$STUB/body.1" --type chore --no-fetch || exit 1
+    [ "$DOR_STATUS" = "ready" ]
+  ) || rc=$?
+  [ "$rc" -eq 0 ]
+}
+
+test_nonce_is_cleared_at_done() {
+  _root noncedone
+  _three_notes
+  _stub 1 0 "$(_json TST-9)"
+  _sweep
+  [ "$(_st state)" = "done" ] && [ "$(_st nonce)" = "" ]
+}
+
 # ── beyond the spec scenarios ────────────────────────────────────────────────
 
 test_final_states_do_nothing() {
@@ -436,7 +611,7 @@ test_state_file_is_complete_and_leaves_no_temp_file() {
   _three_notes
   _stub 1 4
   _sweep
-  [ "$(jq -r 'keys | join(",")' "$STATE")" = "at,attempts,last_error,next_try_at,state,tid" ] || return 1
+  [ "$(jq -r 'keys | join(",")' "$STATE")" = "at,attempts,last_error,next_try_at,nonce,state,tid" ] || return 1
   [ "$(find "$ROOT/.state" -type f | wc -l)" -eq 1 ] || return 1
   [[ "$(_st last_error)" == "create.sh exit 4: ticket-create: stub message 1" ]]
 }

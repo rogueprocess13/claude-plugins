@@ -21,8 +21,11 @@
 #                   neither, the ticket title ends at the epic id.
 #
 # Environment: REPOS_ROOT and LINEAR_API_KEY must be set (create.sh needs
-# both). EPIC_CLEANUP_SWEEP_CREATE_SH names another create.sh and
-# EPIC_CLEANUP_SWEEP_NOW another clock (epoch seconds); both are for tests.
+# both). EPIC_CLEANUP_SWEEP_CREATE_SH names the create.sh to run: fleet sets
+# it to the one it resolved, and tests set it to a stub.
+# EPIC_CLEANUP_SWEEP_NOW (another clock, epoch seconds) and
+# EPIC_CLEANUP_SWEEP_LINEAR_API (a file that defines get_issue, sourced in
+# place of linear-api.sh) are for tests.
 #
 # Stdout is exactly two lines, and only on exit 0:
 #   SWEEP=none|created|failed|failed-final
@@ -35,7 +38,18 @@
 #   next_try_at  epoch seconds of the earliest next attempt, 0 when none
 #   last_error   one line, or ""
 #   at           when this state was written (UTC)
+#   nonce        32 hex characters, or "". Made when the state first becomes
+#                `creating`, kept across retries, cleared at `done`.
 # `created` and `done` are never written without a ticket id.
+#
+# Adoption marker. The ticket body ends with the line
+#   <!-- epic-cleanup-sweep epic=<EPIC> nonce=<nonce> -->
+# A ticket the duplicate check reports is adopted only when its description,
+# read back from the tracker, holds that exact line with the nonce of this
+# state file. A title alone never adopts a ticket: anyone who can create a
+# tracker ticket can choose its title, and an adopted ticket is run by the
+# pipeline. No nonce in the state file, a failed read or no match: the
+# ticket is not adopted and a new one is created.
 #
 # What a run does, by the state it finds:
 #   no file       epic names a cleanup ticket: mark and attach it, `done`.
@@ -49,7 +63,8 @@
 #
 # create.sh exit codes:
 #   0, 5   the id is read from the JSON on stdout -> `created`, mark, attach
-#   3      a DUPLICATE line whose title names this epic -> adopt that id.
+#   3      a DUPLICATE line whose title names this epic and whose
+#          description holds this run's marker line -> adopt that id.
 #          Else one more call with --duplicate-ok; a second 3 counts as 4.
 #   1, 2   `failed-final`
 #   4, any other code, or no id on stdout -> `failed`; the third failure
@@ -153,7 +168,7 @@ fi
 
 # ── State file ───────────────────────────────────────────────────────────────
 
-ST_STATE="" ST_TID="" ST_ATTEMPTS=0 ST_NEXT=0 ST_ERROR=""
+ST_STATE="" ST_TID="" ST_ATTEMPTS=0 ST_NEXT=0 ST_ERROR="" ST_NONCE=""
 
 _ecs_now() {
   case "${EPIC_CLEANUP_SWEEP_NOW:-}" in
@@ -171,9 +186,14 @@ _ecs_state_read() {
   fi
   line=$(jq -r 'if type == "object" then
       [(.state // "" | tostring), (.tid // "" | tostring),
-       (.attempts // 0 | tostring), (.next_try_at // 0 | tostring)] | join("\u001f")
+       (.attempts // 0 | tostring), (.next_try_at // 0 | tostring),
+       (.nonce // "" | tostring)] | join("\u001f")
     else error("not an object") end' "$STATE_FILE" 2>/dev/null) || return 1
-  IFS=$'\037' read -r ST_STATE ST_TID ST_ATTEMPTS ST_NEXT <<<"$line"
+  IFS=$'\037' read -r ST_STATE ST_TID ST_ATTEMPTS ST_NEXT ST_NONCE <<<"$line"
+  # A nonce of any other shape is no nonce: nothing is adopted with it.
+  if ! [[ "$ST_NONCE" =~ ^[0-9a-f]{32}$ ]]; then
+    ST_NONCE=""
+  fi
   ST_ERROR=$(jq -r '.last_error // "" | tostring' "$STATE_FILE" 2>/dev/null) || ST_ERROR=""
   case "$ST_ATTEMPTS" in
   "" | *[!0-9]*) ST_ATTEMPTS=0 ;;
@@ -193,10 +213,13 @@ _ecs_state_read() {
 
 # _ecs_state_write <state> <tid> <attempts> <next_try_at> <last_error>
 # Temp file in the state file's directory, then a move. `created` and `done`
-# are refused without a ticket id.
+# are refused without a ticket id. The nonce is ST_NONCE, and "" at `done`.
 _ecs_state_write() {
   local state="$1" tid="$2" attempts="$3" next="$4" error="$5"
-  local dir="" tmp="" at=""
+  local dir="" tmp="" at="" nonce="$ST_NONCE"
+  if [ "$state" = "done" ]; then
+    nonce=""
+  fi
   case "$state" in
   created | done)
     if [ -z "$tid" ]; then
@@ -210,9 +233,9 @@ _ecs_state_write() {
   tmp="$dir/.$(basename "$STATE_FILE").tmp.$$"
   at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   if ! jq -n --arg state "$state" --arg tid "$tid" --argjson attempts "$attempts" \
-    --argjson next "$next" --arg error "$error" --arg at "$at" \
+    --argjson next "$next" --arg error "$error" --arg at "$at" --arg nonce "$nonce" \
     '{state: $state, tid: $tid, attempts: $attempts, next_try_at: $next,
-      last_error: $error, at: $at}' >"$tmp" 2>/dev/null; then
+      last_error: $error, at: $at, nonce: $nonce}' >"$tmp" 2>/dev/null; then
     rm -f "$tmp"
     return 1
   fi
@@ -221,6 +244,7 @@ _ecs_state_write() {
     return 1
   fi
   ST_STATE="$state" ST_TID="$tid" ST_ATTEMPTS="$attempts" ST_NEXT="$next" ST_ERROR="$error"
+  ST_NONCE="$nonce"
   return 0
 }
 
@@ -280,6 +304,7 @@ _ecs_mark_attach() {
 # ── Create (design D5 steps 1 and 2) ─────────────────────────────────────────
 
 _ECS_TMP=""
+_ECS_MAY_ADOPT=0
 _ecs_cleanup() {
   if [ -n "$_ECS_TMP" ]; then
     rm -rf "$_ECS_TMP"
@@ -347,24 +372,64 @@ _ecs_created() {
   local tid="$1"
   if ! _ecs_state_write created "$tid" "$ST_ATTEMPTS" 0 ""; then
     # The state stays `creating`: the next run finds the ticket through the
-    # duplicate check and adopts it.
+    # duplicate check and adopts it by its marker.
     _ecs_err "ticket $tid exists but the state file $STATE_FILE cannot be written"
     exit 1
   fi
   _ecs_mark_attach "$tid"
 }
 
+# _ecs_new_nonce — 128 random bits as 32 hex characters. Prints nothing and
+# returns 1 when the system gives none.
+_ecs_new_nonce() {
+  local nonce=""
+  nonce=$(od -An -N16 -tx1 /dev/urandom 2>/dev/null | LC_ALL=C tr -d ' \n') || nonce=""
+  if [[ "$nonce" =~ ^[0-9a-f]{32}$ ]]; then
+    printf '%s\n' "$nonce"
+    return 0
+  fi
+  return 1
+}
+
+# _ecs_marker — the adoption marker line for this epic and the state's nonce.
+_ecs_marker() {
+  printf '<!-- epic-cleanup-sweep epic=%s nonce=%s -->\n' "$EPIC" "$ST_NONCE"
+}
+
+# _ecs_description_has_marker <TID> — true only when the tracker returns the
+# ticket's description and one of its lines is exactly this run's marker.
+# The reader runs in a subshell: linear-api.sh turns on `set -e`.
+_ecs_description_has_marker() {
+  local tid="$1" description="" api="${EPIC_CLEANUP_SWEEP_LINEAR_API:-$_ECS_LIB_DIR/linear-api.sh}"
+  if [ -z "$ST_NONCE" ] || [ ! -f "$api" ]; then
+    return 1
+  fi
+  description=$(
+    source "$api" >/dev/null 2>&1 || exit 1
+    get_issue "$tid" 2>/dev/null | jq -er '.description | strings'
+  ) 2>/dev/null || return 1
+  printf '%s\n' "$description" | LC_ALL=C tr -d '\r' | grep -qxF -- "$(_ecs_marker)"
+}
+
 # _ecs_adoptable <create.sh stdout> <title prefix>
-# Prints the id of the first DUPLICATE line whose title is the prefix, or
-# starts with the prefix and a space. `TST-1` therefore never adopts the
-# ticket of `TST-10`.
+# Prints the id of the first DUPLICATE line that is this epic's own cleanup
+# ticket: its title is the prefix, or starts with the prefix and a space
+# (`TST-1` therefore never looks at the ticket of `TST-10`), and its
+# description holds this run's marker line. The title only selects which
+# tickets are read back; it never adopts one.
 _ecs_adoptable() {
   local out="$1" prefix="$2" tag="" id="" score="" title=""
+  if [ "$_ECS_MAY_ADOPT" != "1" ] || [ -z "$ST_NONCE" ]; then
+    return 1
+  fi
   while IFS='|' read -r tag id score title; do
     if [ "$tag" != "DUPLICATE" ] || ! [[ "$id" =~ $_MANIFEST_ID_RE ]]; then
       continue
     fi
-    if [ "$title" = "$prefix" ] || [ "${title#"$prefix "}" != "$title" ]; then
+    if [ "$title" != "$prefix" ] && [ "${title#"$prefix "}" = "$title" ]; then
+      continue
+    fi
+    if _ecs_description_has_marker "$id"; then
       printf '%s\n' "$id"
       return 0
     fi
@@ -422,7 +487,21 @@ _ecs_create() {
     exit 1
   fi
 
-  # `creating` is on disk before create.sh runs.
+  # The nonce is made once and kept across retries. Without one the body
+  # carries no marker, and no ticket is ever adopted.
+  # A nonce made by this run cannot be on a ticket yet, so only a nonce read
+  # from the state file allows adoption.
+  _ECS_MAY_ADOPT=0
+  if [ -n "$ST_NONCE" ]; then
+    _ECS_MAY_ADOPT=1
+  else
+    ST_NONCE=$(_ecs_new_nonce) || ST_NONCE=""
+  fi
+  if [ -n "$ST_NONCE" ]; then
+    printf '\n%s\n' "$(_ecs_marker)" >>"$_ECS_TMP/body.md"
+  fi
+
+  # `creating`, with the nonce, is on disk before create.sh runs.
   _ecs_state_write_or_die creating "" "$ST_ATTEMPTS" 0 "$ST_ERROR"
 
   create_sh=$(_ecs_create_sh) || _ecs_fail_final "create.sh was not found"
@@ -446,8 +525,9 @@ _ecs_create() {
       if [ -n "$second" ]; then
         _ecs_fail_retry "create.sh exit 3 again with --duplicate-ok"
       fi
-      # No title names this epic: the duplicates are other epics' cleanup
-      # tickets. One more call, with --duplicate-ok.
+      # No duplicate carries this run's marker: they are other epics'
+      # cleanup tickets, or tickets this sweep did not make. One more call,
+      # with --duplicate-ok.
       ;;
     *)
       _ecs_fail_retry "create.sh exit $CR_RC: ${CR_ERR:-no message}"
