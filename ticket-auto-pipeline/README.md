@@ -698,7 +698,7 @@ rm -rf ~/.claude/plugins/cache/willard-pro-claude-plugins/ticket-auto-pipeline
 claude plugin install ticket-auto-pipeline@willard-pro-claude-plugins
 ```
 
-The SessionStart hook re-syncs `lib/*.sh` on next launch. Your Linear config, env vars, and state files are untouched.
+The SessionStart hook re-syncs `lib/*.sh` on next launch. If you update and reload the plugin inside a running session instead, the next pipeline run re-syncs them itself (0.187.0 and later; `TICKET_LIB_SYNC_CHECK=off` disables this). The first run after upgrading from an older version still needs one new session. Your Linear config, env vars, and state files are untouched.
 
 Check the [CHANGELOG](../CHANGELOG.md) for what changed between versions.
 

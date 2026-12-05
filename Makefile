@@ -364,6 +364,8 @@ test-lib:
 	bash ticket-auto-pipeline/lib/tests/test-verify-agent-guard.sh
 	# version-aware plugin-cache lookup (#468)
 	bash ticket-auto-pipeline/lib/tests/test-plugin-cache.sh
+	# shared scripts re-sync when the plugin was updated in a running session
+	bash ticket-auto-pipeline/lib/tests/test-lib-sync-check.sh
 	bash ticket-auto-pipeline/lib/tests/test-flow-run.sh
 	bash ticket-auto-pipeline/lib/tests/test-plog.sh
 	bash ticket-auto-pipeline/lib/tests/test-log-route.sh
