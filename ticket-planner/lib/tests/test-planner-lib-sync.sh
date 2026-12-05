@@ -387,12 +387,15 @@ cat >"${H}/.claude/skills/lib/.sync-grill-me.json" <<JSON
 }
 JSON
 NEW=$(make_cache "$H" 0.8.18 "# installed")
+# A second file, so the copy list is not under half of the previous one (the
+# contract's completeness rule would then keep the previous stamp).
+echo "# new" >"${NEW}/lib/planner-new.sh"
 record_install "$H" "$NEW"
 touch -d '2020-01-01 00:00:00' "${H}/.claude/skills/lib/planner-state.sh"
 printf '%s\n' "# installed" >"${H}/.claude/skills/lib/planner-state.sh"
 touch -d '2020-01-01 00:00:00' "${H}/.claude/skills/lib/planner-state.sh"
 run_hook "$H" "$NEW" "$NEUTRAL" >/dev/null
-if [ ! -e "${H}/.claude/skills/lib/planner-dropped.sh" ] && [ "$(stamp_files "$H")" = "lib/planner-state.sh " ]; then
+if [ ! -e "${H}/.claude/skills/lib/planner-dropped.sh" ] && [ "$(stamp_files "$H")" = "lib/planner-new.sh lib/planner-state.sh " ]; then
   pass "the dropped file is removed and the new stamp does not list it"
 else
   fail "dropped file" "files: $(stamp_files "$H")"

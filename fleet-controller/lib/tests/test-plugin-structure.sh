@@ -118,8 +118,9 @@ _sync_home() {
   local h="$1" v c
   c="$h/.claude/plugins/cache/willard-pro-claude-plugins/fleet-controller"
   for v in 0.1.0 0.2.0; do
-    mkdir -p "$c/$v/lib"
+    mkdir -p "$c/$v/lib" "$c/$v/.claude-plugin"
     : >"$c/$v/lib/only-$v.sh"
+    printf '{"name":"fleet-controller","version":"%s"}\n' "$v" >"$c/$v/.claude-plugin/plugin.json"
   done
   printf '{"version":2,"plugins":{"fleet-controller@willard-pro-claude-plugins":[{"scope":"user","installPath":"%s","version":"0.2.0"}]}}\n' \
     "$c/0.2.0" >"$h/.claude/plugins/installed_plugins.json"

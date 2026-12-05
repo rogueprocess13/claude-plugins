@@ -200,7 +200,9 @@ _write_stamp "$H" ticket-auto-pipeline \
   "" \
   "lib/not-there.sh" \
   "lib/plain-dropped.sh"
-R=$(_mk_root "$H" ticket-auto-pipeline 0.2.0 a.sh)
+# Ten files: the stamp above has 18 entries, and a copy list under half of the
+# previous one removes nothing (the completeness rule, case 16).
+R=$(_mk_root "$H" ticket-auto-pipeline 0.2.0 a.sh b.sh c.sh d.sh e.sh f.sh g.sh h.sh i.sh j.sh)
 rc=0
 _sync "$H" "$R" >/dev/null || rc=$?
 expect "unsafe entries: hook exits 0" "0" "$rc"
@@ -374,11 +376,76 @@ absent "collision: fleet's own dropped file removed" "$SK/lib/fleet-old.sh"
 expect "collision: fleet's new stamp" "lib/fleet-a.sh lib/fleet-config.sh " "$(_files "$H" fleet-controller)"
 expect "collision: the pipeline's stamp is untouched" "lib/a.sh lib/config.sh " "$(_files "$H" ticket-auto-pipeline)"
 # The other way round: the pipeline drops a name fleet still ships.
-P3=$(_mk_root "$H" ticket-auto-pipeline 0.3.0 config.sh)
+P3=$(_mk_root "$H" ticket-auto-pipeline 0.3.0 config.sh b.sh)
 _write_stamp "$H" ticket-auto-pipeline "lib/a.sh" "lib/config.sh" "lib/fleet-a.sh"
 _sync "$H" "$P3" >/dev/null
 present "collision: the pipeline leaves a file fleet's stamp lists" "$SK/lib/fleet-a.sh"
 absent "collision: the pipeline's own dropped file removed" "$SK/lib/a.sh"
+
+echo ""
+echo "incomplete source folder"
+
+# 16. A half-extracted root (no plugin.json): the copy runs, the previous
+#     stamp stays as it was, and nothing is removed.
+H=$(_home)
+SK="$H/.claude/skills"
+R1=$(_mk_root "$H" ticket-auto-pipeline 0.1.0 a.sh b.sh c.sh d.sh)
+_sync "$H" "$R1" >/dev/null
+before=$(cat "$(_stamp "$H" ticket-auto-pipeline)")
+R2=$(_mk_root "$H" ticket-auto-pipeline 0.2.0 a.sh b.sh c.sh)
+rm -f "$R2/.claude-plugin/plugin.json"
+rc=0
+out=$(_sync "$H" "$R2") || rc=$?
+expect "half-extracted: hook exits 0" "0" "$rc"
+present "half-extracted: the file the new folder lacks is kept" "$SK/lib/d.sh"
+expect "half-extracted: the previous stamp is unchanged" "$before" "$(cat "$(_stamp "$H" ticket-auto-pipeline)")"
+expect "half-extracted: the files found were still copied" "echo ticket-auto-pipeline 0.2.0" "$(cat "$SK/lib/a.sh")"
+expect "half-extracted: one stderr line" "1" "$(printf '%s\n' "$out" | grep -c 'sync-contract:')"
+# A plugin.json that names another plugin is not this plugin's folder either.
+printf '{"name":"fleet-controller","version":"0.2.0"}\n' >"$R2/.claude-plugin/plugin.json"
+_sync "$H" "$R2" >/dev/null
+present "wrong plugin name: nothing removed" "$SK/lib/d.sh"
+expect "wrong plugin name: the previous stamp is unchanged" "$before" "$(cat "$(_stamp "$H" ticket-auto-pipeline)")"
+# First run (no previous stamp) from a half-extracted root writes no stamp.
+H=$(_home)
+R=$(_mk_root "$H" ticket-auto-pipeline 0.2.0 a.sh)
+rm -f "$R/.claude-plugin/plugin.json"
+_sync "$H" "$R" >/dev/null
+absent "half-extracted first run: no stamp" "$(_stamp "$H" ticket-auto-pipeline)"
+present "half-extracted first run: file copied" "$H/.claude/skills/lib/a.sh"
+
+# 17. A copy list that shrank by more than half removes nothing and says so
+#     once on stderr.
+H=$(_home)
+SK="$H/.claude/skills"
+R1=$(_mk_root "$H" ticket-auto-pipeline 0.1.0 a.sh b.sh c.sh d.sh e.sh)
+_sync "$H" "$R1" >/dev/null
+before=$(cat "$(_stamp "$H" ticket-auto-pipeline)")
+R2=$(_mk_root "$H" ticket-auto-pipeline 0.2.0 a.sh b.sh)
+rc=0
+out=$(_sync "$H" "$R2") || rc=$?
+expect "shrunk list: hook exits 0" "0" "$rc"
+for f in c.sh d.sh e.sh; do present "shrunk list: $f kept" "$SK/lib/$f"; done
+expect "shrunk list: the previous stamp is unchanged" "$before" "$(cat "$(_stamp "$H" ticket-auto-pipeline)")"
+expect "shrunk list: one stderr line" "1" "$(printf '%s\n' "$out" | grep -c .)"
+case "$out" in
+*"copy list fell from 5 to 2"*) pass "shrunk list: the line names both counts" ;;
+*) fail "shrunk list: the line names both counts" "got: $out" ;;
+esac
+
+# 18. A normal update (the list is at least half of the previous one) still
+#     removes the dropped file. Exactly half is allowed.
+H=$(_home)
+SK="$H/.claude/skills"
+R1=$(_mk_root "$H" ticket-auto-pipeline 0.1.0 a.sh b.sh c.sh d.sh)
+_sync "$H" "$R1" >/dev/null
+R2=$(_mk_root "$H" ticket-auto-pipeline 0.2.0 a.sh b.sh)
+out=$(_sync "$H" "$R2")
+expect "normal update: hook is silent" "" "$out"
+absent "normal update: dropped file removed" "$SK/lib/c.sh"
+absent "normal update: second dropped file removed" "$SK/lib/d.sh"
+expect "normal update: new stamp" "lib/a.sh lib/b.sh " "$(_files "$H" ticket-auto-pipeline)"
+expect "normal update: stamp version" "0.2.0" "$(jq -r .version "$(_stamp "$H" ticket-auto-pipeline)")"
 
 echo ""
 echo "sync-contract.sh"

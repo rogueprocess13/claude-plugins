@@ -27,6 +27,14 @@
 #            No previous stamp: nothing is removed. A stamp that cannot be
 #            written, an empty copy list, or another plugin's stamp that cannot
 #            be read: nothing is removed.
+#   complete The source folder must look whole, or the run writes no stamp and
+#            removes nothing, so the previous stamp stays in force and
+#            lib-sync-check.sh reads the plugin as stale and tries again:
+#              - <root>/.claude-plugin/plugin.json names this plugin (a folder
+#                still being extracted, or a wiped cache, has none),
+#              - with a previous stamp, the copy list is not smaller than half
+#                of the previous one (one stderr line says so). A version that
+#                really ships less than half: delete the stamp file once.
 #
 # Use
 #   sync_contract_begin <plugin> [<skills dir>]   reads the previous stamp
@@ -91,6 +99,15 @@ sync_contract_version() {
   return 0
 }
 
+# rc 0 when the folder $1 holds .claude-plugin/plugin.json naming this plugin.
+_sc_root_complete() {
+  local root="${1%/}"
+  [ -n "$root" ] && [ -f "$root/.claude-plugin/plugin.json" ] || return 1
+  grep -q "\"name\"[[:space:]]*:[[:space:]]*\"$_SC_PLUGIN\"" \
+    "$root/.claude-plugin/plugin.json" 2>/dev/null || return 1
+  return 0
+}
+
 sync_contract_begin() {
   _SC_PLUGIN="${1:-}"
   _SC_SKILLS="${2:-${HOME:-}/.claude/skills}"
@@ -129,6 +146,22 @@ sync_contract_finish() {
   # Nothing listed means nothing was found to copy: not a version that ships
   # nothing. Keep the previous stamp and remove nothing.
   [ -n "$list" ] || return 0
+
+  # An incomplete source folder (an update being extracted, a wiped cache)
+  # must not read as "this version dropped those files".
+  if ! _sc_root_complete "$root"; then
+    echo "sync-contract: $_SC_PLUGIN: ${root%/} has no .claude-plugin/plugin.json naming it; previous stamp kept, nothing removed" >&2
+    return 0
+  fi
+  if [ -n "$_SC_PREV" ]; then
+    local n_new n_prev
+    n_new=$(printf '%s\n' "$list" | awk 'length($0) { n++ } END { print n + 0 }') || n_new=0
+    n_prev=$(printf '%s\n' "$_SC_PREV" | awk 'length($0) { n++ } END { print n + 0 }') || n_prev=0
+    if [ $((n_new * 2)) -lt "$n_prev" ]; then
+      echo "sync-contract: $_SC_PLUGIN: copy list fell from $n_prev to $n_new files; previous stamp kept, nothing removed" >&2
+      return 0
+    fi
+  fi
 
   at=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null) || at=""
   tmp="$stamp.tmp.$$"
