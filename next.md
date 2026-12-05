@@ -3100,7 +3100,7 @@ change 1. All nine are open.
 - [x] #948. A human hold's release event and its log marker are written by different code and can disagree.
 - [x] #949. ticket-gate-reconcile Step 8 calls `clean` for a `clean-recorded` decision (one SKILL.md line).
 
-## Step 29 — Clean plugin updates: shared scripts stay in step with the installed plugins — added 2026-12-05; stopgap MERGED (PR #957, pipeline 0.187.0); PR A open (#TBD, pipeline 0.188.0, fleet 0.74.0, planner 0.92.0, grill-me 0.8.0); PR B queued
+## Step 29 — Clean plugin updates: shared scripts stay in step with the installed plugins — added 2026-12-05; stopgap MERGED (PR #957, pipeline 0.187.0); PR A open (#958, pipeline 0.188.0, fleet 0.74.0, planner 0.92.0, grill-me 0.8.0); PR B queued
 
 **The problem.** The plugins copy their shared scripts into `~/.claude/skills/` only when a session
 starts, and no hook fires when a plugin is updated or reloaded. A long-lived supervisor (fleetd)
@@ -3115,7 +3115,7 @@ Openspec change: `installed-root-resolution` (PR A and PR B). Later change: `sha
 - [x] **Stopgap, MERGED 2026-12-05 (PR #957, pipeline 0.187.0).** The router preamble compares the
       recorded root with the installed pipeline version and re-runs the installed sync hook. Pipeline
       only, ticket runs only.
-- [ ] **PR A "safe copy", open (#TBD), branch `feat/safe-shared-copy`.** All four plugins.
+- [ ] **PR A "safe copy", open (#958), branch `feat/safe-shared-copy`.** All four plugins.
   - One sync contract (`hooks/sync-contract.sh`, four identical copies): each hook writes a stamp
     `~/.claude/skills/lib/.sync-<plugin>.json` (version, root, files) and removes the files its own
     previous stamp listed and the new version dropped. Two safety limits: a source folder that is
