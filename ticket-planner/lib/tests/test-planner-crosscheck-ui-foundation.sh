@@ -258,7 +258,7 @@ mk_spec page-c "feature" nav fe
 out=$(bash -c '
   export REPOS_ROOT="$1" HOME="$2"
   source "$3/planner-crosscheck-ui-foundation.sh"
-  _PLANNER_PIPELINE_LIB_SIBLING_DIR="$1/no-such-dir"
+  export _PLANNER_PIPELINE_LIB_SIBLING_DIR="$1/no-such-dir" PLUGIN_ROOT_SELF="$1/no-such-dir"
   planner_crosscheck_ui_foundation "$4"
   echo "rc=$?"
 ' _ "$REPOS_ROOT" "$HOME" "$LIB_DIR" "$INIT" 2>&1)
@@ -275,7 +275,7 @@ mk_spec page-a "feature" nav fe
 out=$(bash -c '
   export REPOS_ROOT="$1" HOME="$2"
   source "$3/planner-crosscheck-ui-foundation.sh"
-  _PLANNER_PIPELINE_LIB_SIBLING_DIR="$1/no-such-dir"
+  export _PLANNER_PIPELINE_LIB_SIBLING_DIR="$1/no-such-dir" PLUGIN_ROOT_SELF="$1/no-such-dir"
   planner_crosscheck_ui_foundation "$4"
 ' _ "$REPOS_ROOT" "$HOME" "$LIB_DIR" "$INIT" 2>&1)
 assert_eq "one UI spec, library missing: no output" "$out" ""
