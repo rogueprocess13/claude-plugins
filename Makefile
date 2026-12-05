@@ -296,6 +296,8 @@ test-lib:
 	bash scripts/tests/test-check-eval-stamp.sh
 	bash scripts/tests/test-eval-stamp-guard.sh
 	bash scripts/tests/test-eval-recall-report.sh
+	# lib-sync-check.sh and hooks/sync-contract.sh are byte-identical in every plugin that ships them
+	bash scripts/tests/test-shared-copies.sh
 	CLAUDE_SKILLS_LIB="$(CURDIR)/ticket-auto-pipeline/lib" \
 	bash ticket-auto-pipeline/lib/tests/test-gate-check.sh
 	bash ticket-auto-pipeline/lib/tests/test-autonomy.sh

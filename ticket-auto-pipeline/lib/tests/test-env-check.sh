@@ -612,7 +612,8 @@ test_full_mode_reports_stale_shared_scripts() {
   cache="$tmpdir/.claude/plugins/cache/mkt/ticket-auto-pipeline"
   for v in 0.1.0 0.2.0; do
     mkdir -p "$cache/$v/hooks" "$cache/$v/lib"
-    echo 'exit 0' >"$cache/$v/hooks/lib-sync.sh"
+    # A hook that follows the sync contract (the check looks for the call).
+    echo 'exit 0 # sync_contract_finish' >"$cache/$v/hooks/lib-sync.sh"
   done
   mkdir -p "$tmpdir/.claude/skills/lib"
   output=$(HOME="$tmpdir" LINEAR_API_KEY=test GITHUB_PERSONAL_ACCESS_TOKEN=test \
@@ -620,11 +621,13 @@ test_full_mode_reports_stale_shared_scripts() {
   if grep -q '^LIB_SYNC|' <<<"$output"; then rc=1; fi
   printf '{"plugins":{"ticket-auto-pipeline@mkt":[{"installPath": "%s"}]}}\n' "$cache/0.2.0" \
     >"$tmpdir/.claude/plugins/installed_plugins.json"
-  echo "$cache/0.1.0" >"$tmpdir/.claude/skills/lib/.plugin-root"
+  printf '{"plugin":"ticket-auto-pipeline","version":"0.1.0","root":"%s","files":[]}\n' "$cache/0.1.0" \
+    >"$tmpdir/.claude/skills/lib/.sync-ticket-auto-pipeline.json"
   output=$(HOME="$tmpdir" LINEAR_API_KEY=test GITHUB_PERSONAL_ACCESS_TOKEN=test \
     bash "$LIB_DIR/env-check.sh" --mode=full "$tmpdir" 2>/dev/null || true)
   grep -q '^LIB_SYNC|warn|0.1.0|~/.claude/skills/lib|stale: 0.2.0 is installed — start a new session, or run the pipeline once: it re-syncs itself' <<<"$output" || rc=1
-  echo "$cache/0.2.0" >"$tmpdir/.claude/skills/lib/.plugin-root"
+  printf '{"plugin":"ticket-auto-pipeline","version":"0.2.0","root":"%s","files":[]}\n' "$cache/0.2.0" \
+    >"$tmpdir/.claude/skills/lib/.sync-ticket-auto-pipeline.json"
   output=$(HOME="$tmpdir" LINEAR_API_KEY=test GITHUB_PERSONAL_ACCESS_TOKEN=test \
     bash "$LIB_DIR/env-check.sh" --mode=full "$tmpdir" 2>/dev/null || true)
   grep -q '^LIB_SYNC|ok|0.2.0|' <<<"$output" || rc=1

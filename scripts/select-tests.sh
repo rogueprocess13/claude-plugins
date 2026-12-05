@@ -86,6 +86,7 @@ ANY_PLUGIN=(
   scripts/tests/test-check-eval-stamp.sh
   scripts/tests/test-eval-grade.sh
   scripts/tests/test-eval-render.sh
+  scripts/tests/test-shared-copies.sh
 )
 
 usage() {

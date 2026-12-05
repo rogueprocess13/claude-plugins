@@ -131,14 +131,12 @@ _ec_skill_shadows() {
 # recorded. Reads only; the pipeline's preamble does the re-sync.
 _ec_lib_sync_row() {
   [ -f "$SCRIPT_DIR/lib-sync-check.sh" ] || return 0
-  local out state rec inst
-  out=$(bash "$SCRIPT_DIR/lib-sync-check.sh" check 2>/dev/null) || return 0
-  state=$(sed -n 's/^LIB_SYNC=//p' <<<"$out")
-  rec=$(sed -n 's/^RECORDED=//p' <<<"$out")
-  inst=$(sed -n 's/^INSTALLED=//p' <<<"$out")
+  local out state="" rec="" inst=""
+  out=$(bash "$SCRIPT_DIR/lib-sync-check.sh" check ticket-auto-pipeline 2>/dev/null) || return 0
+  IFS='|' read -r _ _ state rec inst < <(sed -n '/^LIB_SYNC|ticket-auto-pipeline|/p' <<<"$out") || true
   case "$state" in
-  ok) printf 'ok|%s|\n' "${rec##*/}" ;;
-  stale) printf 'warn|%s|stale: %s is installed — start a new session, or run the pipeline once: it re-syncs itself\n' "${rec##*/}" "${inst##*/}" ;;
+  ok) printf 'ok|%s|\n' "${rec:-unknown}" ;;
+  stale) printf 'warn|%s|stale: %s is installed — start a new session, or run the pipeline once: it re-syncs itself\n' "${rec:-unknown}" "$inst" ;;
   esac
   return 0
 }
