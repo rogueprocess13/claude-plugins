@@ -893,14 +893,15 @@ test_merge_blocked_reason_complex_auto_not_smooth() {
       return 1
     }
   done
-  # The LATEST label decides: Smooth then Rough blocks, Rough then Smooth merges.
+  # The WORST label decides: Smooth then Rough blocks, and so does Rough then
+  # Smooth (a line appended to the log must not allow the merge).
   _mbr_log auto Smooth '2026-10-01T00:00:05Z|META|outcome-label|info|Rough'
   got=$(AUTONOMY=auto MERGE_POLICY="" COMPLEXITY=complex TICKET_DIR="" REPOS_ROOT="" merge_blocked_reason --log-file "$_MBR_LOG" T-605)
   [ "$got" = "$_MBR_COMPLEX" ] || return 1
   _mbr_log auto Rough '2026-10-01T00:00:05Z|META|outcome-label|info|Smooth'
   got=$(AUTONOMY=auto MERGE_POLICY="" COMPLEXITY=complex TICKET_DIR="" REPOS_ROOT="" merge_blocked_reason --log-file "$_MBR_LOG" T-605)
   rm -f "$_MBR_LOG"
-  [ -z "$got" ]
+  [ "$got" = "$_MBR_COMPLEX" ]
 }
 _run "merge_blocked_reason: complex + auto + Rough, Hard or no label blocks the merge" test_merge_blocked_reason_complex_auto_not_smooth
 
@@ -1301,6 +1302,50 @@ test_planner_layout_warns_on_unresolved_directive() {
   }
 }
 _run "resolve_branch_context: WARN when parent has a directive but no epic manifest (#524)" test_planner_layout_warns_on_unresolved_directive
+
+# ── complex merge: the worst recorded outcome label decides ────────────────
+# An agent can append to the log, so a trailing Smooth must not hide an
+# earlier Rough or Hard (merge_outcome_all_smooth).
+_mos_log() {
+  local log="$1" label
+  shift
+  echo "2026-10-01T00:00:00Z|META|autonomy|info|auto" >"$log"
+  for label in "$@"; do
+    echo "2026-10-01T00:00:01Z|META|outcome-label|info|$label" >>"$log"
+  done
+}
+
+test_complex_merge_judges_every_outcome_label() {
+  declare -f autonomy_effective >/dev/null 2>&1 || source "$LIB_DIR/autonomy.sh"
+  local tmp ok=1 log
+  tmp=$(mktemp -d)
+  log="$tmp/TEST-7-pipeline.log"
+  _mos_log "$log" Smooth
+  merge_complex_allowed auto "$log" || ok=0
+  _mos_log "$log" Smooth Smooth
+  merge_complex_allowed auto "$log" || ok=0
+  _mos_log "$log" Rough Smooth
+  ! merge_complex_allowed auto "$log" || ok=0
+  [ "$(merge_outcome_label "$log")" = "Smooth" ] || ok=0
+  _mos_log "$log" Hard Smooth
+  ! merge_complex_allowed auto "$log" || ok=0
+  _mos_log "$log" Smooth Rough
+  ! merge_complex_allowed auto "$log" || ok=0
+  _mos_log "$log" Smoothish Smooth
+  ! merge_complex_allowed auto "$log" || ok=0
+  _mos_log "$log" "" Smooth
+  ! merge_complex_allowed auto "$log" || ok=0
+  _mos_log "$log" "Smooth|x" Smooth
+  ! merge_complex_allowed auto "$log" || ok=0
+  _mos_log "$log"
+  ! merge_complex_allowed auto "$log" || ok=0
+  ! merge_outcome_all_smooth "$log" || ok=0
+  ! merge_outcome_all_smooth "$tmp/missing.log" || ok=0
+  ! merge_outcome_all_smooth "" || ok=0
+  rm -rf "$tmp"
+  [ "$ok" = 1 ]
+}
+_run "merge_complex_allowed: any Rough, Hard or unknown outcome label blocks, also before a later Smooth" test_complex_merge_judges_every_outcome_label
 
 echo ""
 echo "=== Results: $((PASS + FAIL)) tests, $PASS passed, $FAIL failed ==="

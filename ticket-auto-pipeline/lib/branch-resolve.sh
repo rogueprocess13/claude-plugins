@@ -306,7 +306,7 @@ resolve_merge_policy() {
 # resolve to `simple` (_merge_ticket_complexity) for an agent to merge its
 # PR, in `auto` and `semi-auto` alike — with ONE exception: a `complex`
 # ticket may be merged when merge_complex_allowed says so (mode exactly
-# `auto` and outcome `Smooth`). Every other complex ticket, and one whose
+# `auto` and every recorded outcome `Smooth`). Every other complex ticket, and one whose
 # complexity cannot be read, is left for a human with the same reason text
 # as before. auto-merge.sh passes --skip-complexity because it applies the
 # same two checks itself in its step 2, silently, as fleetd's mirror does.
@@ -398,7 +398,8 @@ merge_outcome_label() {
 #   - LOG is a readable file and `autonomy_effective <LOG>` is exactly `auto`
 #     (so a log with no mode line, an unknown value, or any stricter line
 #     anywhere reads as not allowed; a forged `auto` line cannot loosen);
-#   - the latest META|outcome-label in LOG is exactly `Smooth`.
+#   - LOG holds at least one META|outcome-label and every one is exactly
+#     `Smooth` (merge_outcome_all_smooth), not only the latest.
 # Everything else — semi-auto, manual, an empty or unknown mode, no log,
 # Rough, Hard, no label, autonomy.sh not loaded — is rc 1: the complexity
 # rule stands. The one predicate merge_blocked_reason and auto-merge.sh
@@ -409,7 +410,26 @@ merge_complex_allowed() {
   _merge_log_readable "$log" || return 1
   declare -f autonomy_effective >/dev/null 2>&1 || return 1
   [ "$(autonomy_effective "$log")" = "auto" ] || return 1
-  [ "$(merge_outcome_label "$log")" = "Smooth" ] || return 1
+  merge_outcome_all_smooth "$log" || return 1
+  return 0
+}
+
+# merge_outcome_all_smooth <LOG>
+# rc 0 only when LOG has at least one `ISO|META|outcome-label|info|` line and
+# the message of every one is exactly `Smooth`. Any Rough, Hard or other
+# value anywhere, no label, no log or a failing awk is rc 1.
+# Why the worst label and not the latest: agents can append to the log, so a
+# trailing `Smooth` after a real Rough or Hard must not allow the merge.
+merge_outcome_all_smooth() {
+  _merge_log_readable "${1:-}" || return 1
+  awk -F'|' '
+    NF >= 5 && $2 == "META" && $3 == "outcome-label" && $4 == "info" {
+      n++; s = $5
+      for (i = 6; i <= NF; i++) s = s "|" $i
+      if (s != "Smooth") bad = 1
+    }
+    END { exit (n > 0 && !bad) ? 0 : 1 }
+  ' "$1" 2>/dev/null || return 1
   return 0
 }
 

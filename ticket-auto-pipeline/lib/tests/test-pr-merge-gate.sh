@@ -476,7 +476,12 @@ _both_paths() {
   [ "$score" = none ] || _notes "$score"
   : >"$log"
   [ -z "$mode" ] || echo "2026-10-01T00:00:00Z|META|autonomy|info|$mode" >>"$log"
-  [ -z "$outcome" ] || echo "2026-10-01T00:00:00Z|META|outcome-label|info|$outcome" >>"$log"
+  # `A>B` in the table: label A, then label B.
+  local _bp_label _bp_labels=()
+  IFS='>' read -ra _bp_labels <<<"$outcome"
+  for _bp_label in "${_bp_labels[@]}"; do
+    [ -z "$_bp_label" ] || echo "2026-10-01T00:00:00Z|META|outcome-label|info|$_bp_label" >>"$log"
+  done
   [ -z "$extra" ] || echo "$extra" >>"$log"
   cat >>"$log" <<'LOG'
 2026-10-01T00:00:00Z|META|branch-context|info|base=main;integration=;source=default;ticket=feat;uat-policy=per-ticket;merge-policy=

@@ -5,7 +5,8 @@
 #   by fleet-controller/fleetd/tests/test_orchestration.py.
 # Columns (tab-separated): complexity score (none = unreadable), requested
 # mode (AUTONOMY; - = empty), mode the log records (- = no META|autonomy
-# line), latest outcome label (- = none), merge (yes|no).
+# line), outcome label (- = none; A>B = label A recorded, then B), merge
+# (yes|no). A complex ticket needs every recorded label to be Smooth.
 # Every other condition (PR review OK, no Merge Policy, checks, branch) holds.
 # A simple ticket appears with a Smooth outcome and a non-empty requested
 # mode only: the outcome rule and the unset-mode rule for a simple ticket
@@ -23,6 +24,11 @@ complex	auto	auto	Rough	no
 complex	auto	auto	Hard	no
 complex	auto	auto	-	no
 complex	auto	auto	smooth	no
+complex	auto	auto	Rough>Smooth	no
+complex	auto	auto	Hard>Smooth	no
+complex	auto	auto	Smooth>Smooth	yes
+complex	auto	auto	Smooth>Rough	no
+complex	auto	auto	Smoothish>Smooth	no
 complex	semi-auto	semi-auto	Smooth	no
 complex	semi-auto	semi-auto	Rough	no
 complex	semi-auto	auto	Smooth	no

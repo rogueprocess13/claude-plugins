@@ -163,7 +163,7 @@ main() {
   esac
 
   # 2. Complexity. A complex ticket passes only on the shared predicate
-  # (mode exactly auto + outcome Smooth); anything else that is not `simple`
+  # (mode exactly auto + every recorded outcome Smooth); anything else that is not `simple`
   # skips, as before.
   case "${COMPLEXITY:-}" in
   simple) ;;

@@ -277,13 +277,29 @@ def merge_outcome_label(log_file):
     return ''
 
 
+def merge_outcome_all_smooth(log_file):
+    """Whether the log has an outcome label and every one is exactly `Smooth`.
+
+    `merge_outcome_all_smooth` (lib/branch-resolve.sh). The worst label and
+    not the latest: agents can append to the log, so a trailing `Smooth`
+    after a real Rough or Hard must not allow a complex merge.
+    """
+    text = _log_text(log_file)
+    if text is None:
+        return False
+    labels = ['|'.join(line.split('|')[4:]) for line in text.split('\n')
+              if _OUTCOME_LINE_RE.match(line)]
+    return bool(labels) and all(label == SMOOTH for label in labels)
+
+
 def merge_complex_allowed(autonomy, log_file, lib_dir=None):
     """Whether the pipeline may merge a COMPLEX ticket's pull request.
 
     The Python copy of `merge_complex_allowed` (lib/branch-resolve.sh;
     auto-mode-no-complexity-hold, design D6). True only when the requested
     mode is exactly `auto`, the log is readable and its effective mode is
-    exactly `auto`, and the latest outcome label is exactly `Smooth`.
+    exactly `auto`, and at least one outcome label is recorded and every
+    one is exactly `Smooth` (`merge_outcome_all_smooth`).
     Everything else (semi-auto, manual, an empty or unknown mode, no log,
     Rough, Hard, no label, a failed `autonomy.sh` call) is False: the
     complexity rule stands. `test_orchestration.TestMergeRuleParity` asks
@@ -293,7 +309,7 @@ def merge_complex_allowed(autonomy, log_file, lib_dir=None):
         return False
     if effective_autonomy(log_file, lib_dir) != 'auto':
         return False
-    return merge_outcome_label(log_file) == SMOOTH
+    return merge_outcome_all_smooth(log_file)
 
 
 def run_auto_merge(item, ctx, lib_dir=None, timeout=120):

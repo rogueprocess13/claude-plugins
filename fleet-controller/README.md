@@ -322,7 +322,7 @@ What fleet does with hold rows in `auto` mode:
 | `open-human-questions` | One tracker comment and one Slack message. The row stays until a person answers and runs `approve.sh`. |
 | `default-fallback`, `reapprove-plan-changed` (a policy approval that could not be recorded) | Each probe tries the write again; the row closes when it is recorded. |
 
-The probe needs `REPOS_ROOT` and a resolvable `flow.sh` in the fleetd environment. A row whose gate already passed in the ticket's own log is closed without a probe. A ticket stopped at `REGRESSION_RISK_UNACKNOWLEDGED` before the upgrade is not probed: it goes on at its next fleet resume or manual run.
+The probe needs `REPOS_ROOT` and a resolvable `flow.sh` in the fleetd environment. A row whose gate already passed in the ticket's own log is closed without a probe when the ticket's manifest records the approval too; a log line alone closes nothing. A ticket stopped at `REGRESSION_RISK_UNACKNOWLEDGED` before the upgrade is not probed: it goes on at its next fleet resume or manual run.
 
 Limits:
 

@@ -528,9 +528,10 @@ class TestMergeRuleParity(unittest.TestCase):
                     if logmode:
                         lines.append('2026-10-01T00:00:00Z|META|autonomy|'
                                      f'info|{logmode}')
-                    if outcome:
+                    # `A>B` in the table: label A, then label B.
+                    for label in filter(None, outcome.split('>')):
                         lines.append('2026-10-01T00:00:00Z|META|'
-                                     f'outcome-label|info|{outcome}')
+                                     f'outcome-label|info|{label}')
                     lines.append(
                         '2026-10-01T00:00:00Z|META|branch-context|info|'
                         'base=main;integration=;source=default;ticket=feat;'
@@ -552,6 +553,49 @@ class TestMergeRuleParity(unittest.TestCase):
                                      want == 'yes')
         finally:
             orchestration._gh = real_gh
+
+
+class TestComplexMergeOutcomeLabels(unittest.TestCase):
+    """An agent can append to the log: a trailing Smooth must not hide an
+    earlier Rough or Hard from the complex-ticket merge rule."""
+
+    def _log(self, tmp, *labels):
+        log = Path(tmp) / 'TEST-7-pipeline.log'
+        lines = ['2026-10-01T00:00:00Z|META|autonomy|info|auto']
+        lines += [f'2026-10-01T00:00:01Z|META|outcome-label|info|{label}'
+                  for label in labels]
+        log.write_text('\n'.join(lines) + '\n')
+        return str(log)
+
+    def test_every_label_must_be_smooth(self):
+        cases = (
+            (('Smooth',), True),
+            (('Smooth', 'Smooth'), True),
+            (('Rough', 'Smooth'), False),
+            (('Hard', 'Smooth'), False),
+            (('Smooth', 'Rough'), False),
+            (('Smoothish', 'Smooth'), False),
+            (('', 'Smooth'), False),
+            (('Smooth|x', 'Smooth'), False),
+            ((), False),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            for labels, want in cases:
+                with self.subTest(labels=labels):
+                    log = self._log(tmp, *labels)
+                    self.assertEqual(
+                        orchestration.merge_outcome_all_smooth(log), want)
+                    self.assertEqual(
+                        orchestration.merge_complex_allowed(
+                            'auto', log, lib_dir=TICKET_AUTO_LIB), want)
+            self.assertFalse(orchestration.merge_outcome_all_smooth(
+                str(Path(tmp) / 'missing.log')))
+            self.assertFalse(orchestration.merge_outcome_all_smooth(''))
+
+    def test_the_latest_label_is_still_what_the_simple_rule_reads(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = self._log(tmp, 'Rough', 'Smooth')
+            self.assertEqual(orchestration.merge_outcome_label(log), 'Smooth')
 
 
 class TestLastLogMsg(unittest.TestCase):
