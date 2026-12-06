@@ -23,6 +23,15 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 - **Fix.** `verifier_latest_verdict` in `lib/verifier-result.sh` treats a `return_completeness|IMPLEMENT` FAIL as superseded when the latest `playwright_uat|VERIFY` verdict is PASS and a `pr_review|PR-REVIEW` PASS was recorded after the FAIL. A FAIL written after that review still blocks, and a `return_completeness` BLOCK (malformed plan) never clears this way.
 - **Tests.** Four new cases in `lib/tests/test-verifier-result.sh`: cleared by VERIFY + later review PASS; a FAIL after the review still blocks; no VERIFY PASS still blocks; a BLOCK stays.
 
+### Also in 0.189.0 — an EXEC self-review no longer stands in for the router's plan review
+
+- **Why.** On 2026-12-06 a complex ticket's EXEC agent ran `plan-review.sh mode` in a Bash call that had lost `TAP_LOG` (shell variables do not survive between a subagent's Bash calls). With no log path, `mode` fell back to `inline` without a word, so the agent ran the Step 3.6 self-review. `plan_review_state` then read its `WARNINGS — self-review` line as `resolved`, and STEP_2_2's independent review would have been skipped. The router caught it by hand; the independent review then found 8 issues.
+- **Fix.**
+  - `plan-review.sh mode` with no log path from `--log-file`, `TAP_LOG` or `LOG_FILE` prints `unknown` and exits 3 instead of `inline`. A path to a log that does not exist yet (a manual run) still prints `inline`.
+  - `ticket-appraise-exec` Step 3.6 passes `--log-file "$PWD/logs/{TICKET-ID}-pipeline.log"`, runs the check before reading `references/adversarial-review.md`, and stops on `unknown` rather than self-reviewing.
+  - `plan_review_state`, `plan_review_blocked_count` and `plan_review_round` skip `adversarial-review|done|… — self-review` lines, so in router mode a self-review neither resolves STEP_2_2 nor counts as a round. `plan-review.sh prepare` logs `META|gate-warn|warn|PLAN_REVIEW_SELF_REVIEW_IGNORED` once when it sees one.
+- **Tests.** `lib/tests/test-plan-review.sh`: `mode` with no path is `unknown`/exit 3 and with a missing log is `inline`; a router-mode self-review keeps the state at `review` and leaves the blocked count and round alone; the Step 3.6 text check follows the new wording.
+
 ## 0.188.0 / fleet-controller 0.74.0 / ticket-planner 0.92.0 / grill-me 0.8.0 (2026-12-05) — shared scripts stay in step with the installed plugins
 
 - **Why.** 0.187.0 closed the gap for the pipeline's scripts at the start of a ticket run. Three gaps stayed: the other three plugins, every command that is not a ticket run, and files a version dropped, which stayed in `~/.claude/skills` for ever and could still be run. On one host the fleet scripts, the pipeline scripts and the supervisor were each a different number of releases behind the installed plugins.

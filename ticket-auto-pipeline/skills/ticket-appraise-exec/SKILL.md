@@ -218,7 +218,7 @@ Map: clear → PASS, CONFLICT → WARN, ADJACENT → WARN, SUPERSEDES → PASS.
 
 ## Step 3.6 — Adversarial Review (complex tickets only)
 
-**Only run this step if `{COMPLEXITY}` = complex.** If simple, skip to Step 4. If `bash ~/.claude/skills/lib/plan-review.sh mode` prints `router`, skip to Step 3.7 without reading `references/adversarial-review.md`: the router reviews the plan next (STEP_2_2).
+**Only run this step if `{COMPLEXITY}` = complex.** If simple, skip to Step 4. Before reading `references/adversarial-review.md`, run `bash ~/.claude/skills/lib/plan-review.sh mode --log-file "$PWD/logs/{TICKET-ID}-pipeline.log"` in a Bash call of its own (shell variables do not survive between Bash calls, so never rely on `TAP_LOG` here). If it prints `router`, skip to Step 3.7 without reading the reference: the router reviews the plan next (STEP_2_2). If it prints `unknown` (exit 3), stop and report: never self-review on an unresolved mode. Only `inline` runs the review below.
 
 **Round awareness (GitHub #203).** First count how many consecutive prior rounds of this review came back BLOCKED for this ticket. The count is deterministic bash — never estimate it yourself:
 

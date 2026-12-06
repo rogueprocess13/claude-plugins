@@ -158,7 +158,27 @@ test_mode_reads_the_log_not_the_env() {
   [ "$(TICKET_ROUTER_PLAN_REVIEW=true bash "$PR" mode --log-file "$LOG")" = inline ] || ok=1
   _log 'META|plan-review|info|router'
   [ "$(TAP_LOG="$LOG" bash "$PR" mode)" = router ] || ok=1
-  [ "$(bash "$PR" mode)" = inline ] || ok=1
+  # No log path at all: unknown, exit 3, never inline.
+  local out rc=0
+  out=$(env -u TAP_LOG -u LOG_FILE bash "$PR" mode 2>/dev/null) || rc=$?
+  [ "$out" = unknown ] && [ "$rc" -eq 3 ] || ok=1
+  # A path to a log that does not exist yet (a manual run): inline.
+  [ "$(env -u TAP_LOG -u LOG_FILE bash "$PR" mode --log-file "$WS/logs/none.log")" = inline ] || ok=1
+  _ws_rm
+  return $ok
+}
+
+test_self_review_is_ignored_in_router_mode() {
+  _ws_new
+  local ok=0
+  _log 'META|plan-review|info|router' \
+    'EXEC|adversarial-review|start|Adversarial review (round 1)' \
+    'EXEC|adversarial-review|done|WARNINGS — self-review' \
+    'EXEC|exec|done|agent done'
+  [ "$(_state)" = review ] || ok=1
+  _log 'EXEC|adversarial-review|done|BLOCKED — self-review'
+  [ "$(bash -c 'source "$1"; plan_review_blocked_count "$2"' _ "$PR" "$LOG")" = 0 ] || ok=1
+  [ "$(bash -c 'source "$1"; plan_review_round "$2"' _ "$PR" "$LOG")" = 1 ] || ok=1
   _ws_rm
   return $ok
 }
@@ -496,7 +516,9 @@ test_skill_text_turns_the_inline_review_off() {
   source "$PR_TEST_DIR/skill-text.sh"
   sec=$(_section "$exec_md" '^## Step 3[.]6 ' '^## Step 3[.]7 ')
   # The skip condition is read before the round count and the spawn.
-  grep -n 'plan-review.sh mode` prints `router`, skip to Step 3.7' <<<"$sec" | head -1 | grep -q '^[1-4]:' || return 1
+  grep -n 'plan-review.sh mode --log-file' <<<"$sec" | head -1 | grep -q '^[1-4]:' || return 1
+  grep -qF 'prints `router`, skip to Step 3.7' <<<"$sec" || return 1
+  grep -qF 'prints `unknown` (exit 3), stop and report' <<<"$sec" || return 1
   # The inline review is still there for flag off.
   grep -qF 'run the reviewer prompt yourself' <<<"$sec" || return 1
   grep -qF 'ADVERSARIAL_BLOCKED — round {ADV_ROUND}' <<<"$sec" || return 1
@@ -513,6 +535,7 @@ test_skill_text_turns_the_inline_review_off() {
 
 _run "state: off, review, revise, stopped, resolved" test_state_table
 _run "mode reads the log, not the env" test_mode_reads_the_log_not_the_env
+_run "router mode: an EXEC self-review never resolves STEP_2_2" test_self_review_is_ignored_in_router_mode
 _run "flag off: prepare skips and writes nothing" test_flag_off_prepare_skips_and_writes_nothing
 _run "flag off: detect-resume goes to the gate" test_flag_off_detect_resume_goes_to_the_gate
 _run "flag on: detect-resume routes to STEP_2_2 after EXEC" test_router_mode_detect_resume_routes_to_step_2_2
