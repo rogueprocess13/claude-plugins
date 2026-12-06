@@ -72,7 +72,7 @@ A ticket-level fleetd worker is the router, so it runs STEP_2_2. fleetd **phase 
 
 ## Step 3.6 and ADVERSARIAL_SELF_REVIEW
 
-STEP_2_2 runs after EXEC, so Step 3.6 can never see a finished independent review. It does not need to: in router mode it is skipped (it reads `plan-review.sh mode`), and its self-review, with `META|gate-warn|warn|ADVERSARIAL_SELF_REVIEW`, runs only when no independent review will follow: flag `false`, or fleetd phase dispatch (`inline`). A simple ticket never runs Step 3.6. So `ADVERSARIAL_SELF_REVIEW` in a log still means no independent reviewer saw that plan.
+STEP_2_2 runs after EXEC, so Step 3.6 can never see a finished independent review. It does not need to: in router mode it is skipped (it reads `plan-review.sh mode --log-file …`, which prints `unknown` and exits 3 when given no log path, never `inline`; and a stray `— self-review` verdict is ignored by `plan_review_state` in router mode), and its self-review, with `META|gate-warn|warn|ADVERSARIAL_SELF_REVIEW`, runs only when no independent review will follow: flag `false`, or fleetd phase dispatch (`inline`). A simple ticket never runs Step 3.6. So `ADVERSARIAL_SELF_REVIEW` in a log still means no independent reviewer saw that plan.
 
 ## Not covered
 

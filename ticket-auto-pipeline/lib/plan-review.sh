@@ -29,7 +29,8 @@
 # simple ticket gets EXEC|plan-review|skip|.
 #
 # Usage:
-#   plan-review.sh mode [--log-file F]        router | inline   (F, else TAP_LOG/LOG_FILE)
+#   plan-review.sh mode [--log-file F]        router | inline   (F, else TAP_LOG/LOG_FILE);
+#                                             no log path at all: `unknown`, exit 3
 #   plan-review.sh state <LOG>                off | review | revise | resolved | stopped
 #   plan-review.sh scope <LOG>                complex | every   (which tickets are reviewed)
 #   plan-review.sh prepare <TID> --log-file F [--ticket-dir D] [--repos-root R] [--out P]
@@ -121,6 +122,9 @@ plan_review_state() {
   fi
   awk -F'|' '
     { sub(/\r$/, "") }
+    # Router mode: an inline self-review (Step 3.6 misread the mode) is not
+    # the independent review, so it neither resolves nor counts.
+    $2 == "EXEC" && $3 == "adversarial-review" && $4 == "done" && $5 ~ / — self-review$/ { next }
     $2 == "EXEC" && $3 == "adversarial-review" && $4 == "done" {
       v = $5; sub(/[^A-Z].*$/, "", v); redone = 0; stop = 0; next
     }
@@ -148,6 +152,9 @@ plan_review_blocked_count() {
   fi
   awk -F'|' '
     { sub(/\r$/, "") }
+    # Router mode: an inline self-review (Step 3.6 misread the mode) is not
+    # the independent review, so it neither resolves nor counts.
+    $2 == "EXEC" && $3 == "adversarial-review" && $4 == "done" && $5 ~ / — self-review$/ { next }
     $2 == "EXEC" && $3 == "adversarial-review" && $4 == "done" && $5 ~ /^BLOCKED([^A-Za-z0-9_]|$)/ { n++; next }
     $2 == "EXEC" && $3 == "adversarial-review" && $4 == "done" { n = 0; next }
     $2 == "META" && $3 == "gate-stop" && $4 == "fail" && $5 ~ /^ADVERSARIAL_BLOCKED([^A-Za-z0-9_]|$)/ { n = 0 }
@@ -163,6 +170,7 @@ plan_review_round() {
   if [ -n "$log" ] && [ -r "$log" ]; then
     n=$(awk -F'|' '
       { sub(/\r$/, "") }
+      $2 == "EXEC" && $3 == "adversarial-review" && $4 == "done" && $5 ~ / — self-review$/ { next }
       $2 == "EXEC" && $3 == "adversarial-review" && $4 == "done" && $5 ~ /^BLOCKED([^A-Za-z0-9_]|$)/ { n++; next }
       $2 == "EXEC" && $3 == "adversarial-review" && $4 == "done" { n = 0 }
       END { print n + 0 }
@@ -296,6 +304,10 @@ _prv_prepare() {
     _prv_plog EXEC plan-review skip "no plan artifact resolved — the entry gate reports it"
     echo "PLAN_REVIEW_READY=skip"
     return 0
+  fi
+  if grep -q '^[^|]*|EXEC|adversarial-review|done|.* — self-review$' "$_prv_log" 2>/dev/null &&
+    ! grep -q '|META|gate-warn|warn|PLAN_REVIEW_SELF_REVIEW_IGNORED' "$_prv_log" 2>/dev/null; then
+    _prv_plog META gate-warn warn "PLAN_REVIEW_SELF_REVIEW_IGNORED — EXEC self-reviewed in router mode; the independent review runs anyway"
   fi
   local round result out repos
   round=$(plan_review_round "$_prv_log")
@@ -471,7 +483,16 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
     if [ "${1:-}" = "--log-file" ]; then
       _prv_log="${2:-}"
     fi
-    plan_review_mode "${_prv_log:-${TAP_LOG:-${LOG_FILE:-}}}"
+    # No log path from any source: the caller lost its env between Bash
+    # calls. Fail loudly, never fall back to inline (an EXEC agent would then
+    # self-review a plan the router is about to review).
+    _prv_mode_log="${_prv_log:-${TAP_LOG:-${LOG_FILE:-}}}"
+    if [ -z "$_prv_mode_log" ]; then
+      echo "plan-review.sh mode: no pipeline log path (pass --log-file, or export TAP_LOG in this same Bash call)" >&2
+      echo unknown
+      exit 3
+    fi
+    plan_review_mode "$_prv_mode_log"
     exit 0
     ;;
   state)

@@ -216,7 +216,11 @@ verify_record_verdict() {
 #
 # A stale return_completeness FAIL (GitHub #598) clears the same way: the
 # post-VERIFY `return-completeness-check.sh --refresh` writes a later
-# verifier-result for the same pair.
+# verifier-result for the same pair. A return_completeness|IMPLEMENT FAIL
+# also stops blocking once the latest playwright_uat|VERIFY is PASS and a
+# pr_review|PR-REVIEW PASS was recorded after it: the unticked boxes it counts
+# belong to later phases (wiki docs, PR description, seed/verify). A FAIL
+# written after that review, or a BLOCK, still blocks.
 #
 # Prints one line per pair whose latest verdict is FAIL or BLOCK, in the
 # form:
@@ -243,9 +247,18 @@ verifier_latest_verdict() {
     $2=="META" && $3=="adversarial-override" && $4=="info" && $5 ~ /^reason=./ {
       print "{\"verifier\":\"adversarial_review\",\"phase\":\"EXEC\",\"verdict\":\"WARN\"}"
     }' "$log_file" 2>/dev/null | jq -s -r '
-    reduce .[] as $e ({}; .[(($e.verifier // "")) + "|" + ($e.phase // "")] = ($e.verdict // ""))
+    reduce to_entries[] as $p ({};
+      .[(($p.value.verifier // "")) + "|" + ($p.value.phase // "")] = {v: ($p.value.verdict // ""), i: $p.key})
+    | . as $m
     | to_entries[]
-    | select(.value == "FAIL" or .value == "BLOCK")
-    | .key + "|" + .value
+    | select(.value.v == "FAIL" or .value.v == "BLOCK")
+    # A return_completeness FAIL counts boxes that later phases own (wiki docs,
+    # PR description, seed/verify). VERIFY PASS plus a later PR-REVIEW PASS
+    # supersede it; a BLOCK (malformed plan) never is.
+    | select((.key == "return_completeness|IMPLEMENT" and .value.v == "FAIL"
+        and ($m["playwright_uat|VERIFY"].v // "") == "PASS"
+        and ($m["pr_review|PR-REVIEW"].v // "") == "PASS"
+        and ($m["pr_review|PR-REVIEW"].i // -1) > .value.i) | not)
+    | .key + "|" + .value.v
   ' 2>/dev/null || true
 }
