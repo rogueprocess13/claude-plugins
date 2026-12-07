@@ -18,10 +18,13 @@ nothing), and the outcome must come from `META|outcome-label|info|` and not
 from the IMPLEMENT terminal, which does not carry Smooth/Rough/Hard at all.
 """
 
+import json
+import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
@@ -29,6 +32,7 @@ from fleetd import orchestration  # noqa: E402
 from fleetd.phase_dispatch import DispatchTable  # noqa: E402
 
 from fleetd.tests import _hermetic  # noqa: E402
+from fleetd.tests import _merge_rule  # noqa: E402
 
 # This checkout's ticket-auto-pipeline/lib: where `autonomy.sh` and the
 # merge-rule table shared with the bash tests live.
@@ -188,13 +192,29 @@ class TestAutoMerge(unittest.TestCase):
               'integration=;source=default;ticket=feat/cre-2;'
               'uat-policy=per-ticket;merge-policy=')
     OUTCOME = '2026-09-03T10:00:00Z|META|outcome-label|info|Smooth'
-    PR = '2026-09-03T10:05:00Z|PR-REVIEW|checkout-pr|done|412'
+    PR_LINE = '2026-09-03T10:05:00Z|PR-REVIEW|checkout-pr|done|412'
+    # A passed review as `router-step.sh post-spawn` and the bracket close
+    # leave it: the anchor, the parsed result, the `done|OK` terminal.
+    REVIEW_OPEN = ('2026-09-03T10:04:00Z|PR-REVIEW|pr-review|waiting|'
+                   'Agent launched')
+    REVIEW_OK = (
+        '2026-09-03T10:06:00Z|META|phase-route-anchor|info|PR-REVIEW '
+        'attempt=1\n'
+        '2026-09-03T10:06:00Z|META|phase-result|info|{"phase":"PR-REVIEW",'
+        '"claimed_verdict":"PASS","parse_status":"ok"}\n'
+        '2026-09-03T10:06:01Z|PR-REVIEW|pr-review|done|OK — Verdict: fine')
+    # What a test's log ends with: the recorded PR inside a passed review.
+    PR = REVIEW_OPEN + '\n' + PR_LINE + '\n' + REVIEW_OK
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.log = Path(self._tmp.name) / 'CRE-2-pipeline.log'
-        self.log.write_text(
-            self.BRANCH + '\n' + self.OUTCOME + '\n' + self.PR + '\n')
+        self.log.write_text('\n'.join([
+            self.BRANCH, self.OUTCOME, self.PR]) + '\n')
+        lib = mock.patch.dict(os.environ,
+                              {'CLAUDE_SKILLS_LIB': str(TICKET_AUTO_LIB)})
+        lib.start()
+        self.addCleanup(lib.stop)
         self.calls = []
         self._real_gh = orchestration._gh
         orchestration._gh = self._fake_gh
@@ -206,8 +226,15 @@ class TestAutoMerge(unittest.TestCase):
         orchestration._gh = self._real_gh
         self._tmp.cleanup()
 
-    def _fake_gh(self, args, timeout):
+    def _fake_gh(self, args, timeout, env=None):
         self.calls.append(args)
+        if args[:2] == ['pr', 'view']:
+            # The head ref and the state are read in one call.
+            head = self.gh_returns.get('headRefName')
+            if head is None:
+                return None
+            return json.dumps({'headRefName': head,
+                               'state': self.gh_returns.get('state', 'OPEN')})
         for key, value in self.gh_returns.items():
             if key in args:
                 return value
@@ -418,9 +445,10 @@ class TestAutoMerge(unittest.TestCase):
         for bad in ('#412', 'PR 412', '412a', '-1', '412 413', '0x1f'):
             with self.subTest(pr=bad):
                 self.calls = []
-                self.log.write_text(
-                    self.BRANCH + '\n' + self.OUTCOME + '\n'
-                    + f'2026-09-03T10:05:00Z|PR-REVIEW|checkout-pr|done|{bad}\n')
+                self.log.write_text('\n'.join([
+                    self.BRANCH, self.OUTCOME, self.REVIEW_OPEN,
+                    f'2026-09-03T10:05:00Z|PR-REVIEW|checkout-pr|done|{bad}',
+                    self.REVIEW_OK]) + '\n')
                 result = orchestration.run_auto_merge(
                     {'kind': 'auto_merge'}, self._ctx())
                 self.assertEqual(result.status, orchestration.SKIPPED)
@@ -477,10 +505,13 @@ class TestAutoMerge(unittest.TestCase):
                       self.calls)
 
     def test_no_pr_number_is_a_skip_not_a_failure(self):
-        self.log.write_text(self.OUTCOME + '\n')
+        self.log.write_text('\n'.join([
+            self.BRANCH, self.OUTCOME, self.REVIEW_OPEN, self.REVIEW_OK])
+            + '\n')
         result = orchestration.run_auto_merge({'kind': 'auto_merge'},
                                               self._ctx())
         self.assertEqual(result.status, orchestration.SKIPPED)
+        self.assertIn('MERGE_INPUT_MISSING: PR number', self.log.read_text())
 
     def test_a_failed_merge_never_blocks(self):
         self.gh_returns = {'headRefName': 'feat/cre-2', 'merge': None}
@@ -499,50 +530,31 @@ class TestMergeRuleParity(unittest.TestCase):
     A row that one copy answers differently fails one of the two tests.
     """
 
-    def _rows(self):
-        rows = []
-        for line in MERGE_RULE_TABLE.read_text().splitlines():
-            if not line or line.startswith('#'):
-                continue
-            score, req, logmode, outcome, want = line.split('\t')
-            rows.append(tuple('' if v == '-' else v
-                              for v in (score, req, logmode, outcome))
-                        + (want,))
-        return rows
-
     def test_run_auto_merge_answers_every_row_as_the_table_says(self):
-        rows = self._rows()
-        self.assertGreaterEqual(len(rows), 20)
+        rows = _merge_rule.rows()
+        self.assertGreaterEqual(len(rows), 30)
+        self.assertGreaterEqual(len([r for r in rows if r[5]]), 8)
         real_gh = orchestration._gh
         calls = []
+        case_now = ['']
 
-        def fake_gh(args, timeout):
+        def fake_gh(args, timeout, env=None):
             calls.append(args)
-            return 'feat' if 'headRefName' in args else ''
+            if args[:2] == ['pr', 'view']:
+                return _merge_rule.pr_view_json(case_now[0])
+            return ''
 
         orchestration._gh = fake_gh
         try:
-            for score, req, logmode, outcome, want in rows:
+            for score, req, logmode, outcome, want, case in rows:
                 with self.subTest(score=score, requested=req, log=logmode,
-                                  outcome=outcome), \
+                                  outcome=outcome, case=case), \
                         tempfile.TemporaryDirectory() as tmp:
                     del calls[:]
-                    lines = []
-                    if logmode:
-                        lines.append('2026-10-01T00:00:00Z|META|autonomy|'
-                                     f'info|{logmode}')
-                    # `A>B` in the table: label A, then label B.
-                    for label in filter(None, outcome.split('>')):
-                        lines.append('2026-10-01T00:00:00Z|META|'
-                                     f'outcome-label|info|{label}')
-                    lines.append(
-                        '2026-10-01T00:00:00Z|META|branch-context|info|'
-                        'base=main;integration=;source=default;ticket=feat;'
-                        'uat-policy=per-ticket;merge-policy=')
-                    lines.append(
-                        '2026-10-01T00:00:01Z|PR-REVIEW|checkout-pr|done|12')
+                    case_now[0] = case
                     log = Path(tmp) / 'TEST-7-pipeline.log'
-                    log.write_text('\n'.join(lines) + '\n')
+                    log.write_text('\n'.join(_merge_rule.log_lines(
+                        logmode, outcome, case)) + '\n')
                     result = orchestration.run_auto_merge(
                         {'kind': 'auto_merge'},
                         {'tid': 'TEST-7', 'LOG_FILE': str(log),
@@ -550,10 +562,21 @@ class TestMergeRuleParity(unittest.TestCase):
                          'complexity': '' if score == 'none' else score,
                          'integration_branch': '', 'merge_policy': ''},
                         lib_dir=TICKET_AUTO_LIB)
-                    merged = any(a[:2] == ['pr', 'merge'] for a in calls)
-                    self.assertEqual(merged, want == 'yes')
+                    merges = [a for a in calls if a[:2] == ['pr', 'merge']]
+                    self.assertEqual(bool(merges), want == 'yes')
                     self.assertEqual(result.status == orchestration.OK,
-                                     want == 'yes')
+                                     want in ('yes', 'observed'))
+                    text = log.read_text()
+                    self.assertEqual(
+                        '|META|auto-merge|info|observed: merged by worker'
+                        in text, want == 'observed')
+                    if want == 'no':
+                        # Never silent: every skip names its reason.
+                        self.assertIn('|META|pr-auto-merge|skip|', text)
+                    if case == 'multi-repo':
+                        self.assertEqual(
+                            merges, [['pr', 'merge', '12', '--repo',
+                                      'acme/web', '--squash', '--auto']])
         finally:
             orchestration._gh = real_gh
 

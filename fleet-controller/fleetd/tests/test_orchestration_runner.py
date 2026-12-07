@@ -161,11 +161,50 @@ class ItemEnvTest(_Tmp):
         env = orchestration.build_item_env({'tid': TID}, environ=self.SOURCE)
         self.assertEqual(env['PATH'], '/usr/bin:/bin')
         self.assertEqual(env['HOME'], '/home/x')
-        self.assertEqual(env['LINEAR_API_KEY'], 'k')
         self.assertEqual(env['FLEET_STATE_DIR'], '/state')
         self.assertEqual(env['TICKET_TMP_DIR'], '/scratch')
         self.assertNotIn('SOME_OTHER_SECRET', env)
         self.assertNotIn('AWS_SECRET_ACCESS_KEY', env)
+
+    def test_the_base_environment_carries_no_credential(self):
+        env = orchestration.build_item_env({'tid': TID}, environ=self.SOURCE)
+        self.assertNotIn('LINEAR_API_KEY', env)
+        self.assertNotIn('GITHUB_PERSONAL_ACCESS_TOKEN', env)
+
+    def _ctx(self):
+        ctx = {'tid': TID}
+        ctx['env'] = orchestration.build_item_env(ctx, environ=self.SOURCE)
+        ctx['secret_env'] = orchestration.secret_env(environ=self.SOURCE)
+        return ctx
+
+    def test_an_item_gets_only_the_credentials_its_kind_needs(self):
+        ctx = self._ctx()
+        cases = (
+            ({'kind': 'bash', 'script': 'x.sh'}, set()),
+            ({'kind': 'flow_trigger', 'trigger': 't'}, {'LINEAR_API_KEY'}),
+            ({'kind': 'auto_merge'}, {'GITHUB_PERSONAL_ACCESS_TOKEN'}),
+            ({'kind': 'pr_feedback_check'},
+             {'GITHUB_PERSONAL_ACCESS_TOKEN'}),
+        )
+        secrets = {'LINEAR_API_KEY', 'GITHUB_PERSONAL_ACCESS_TOKEN'}
+        for item, want in cases:
+            with self.subTest(kind=item['kind']):
+                env = orchestration._item_env(ctx, item)
+                self.assertEqual(secrets & set(env), want)
+
+    def test_an_item_may_name_its_own_groups(self):
+        env = orchestration._item_env(
+            self._ctx(), {'kind': 'bash', 'script': 'x.sh',
+                          'secrets': ['github']})
+        self.assertIn('GITHUB_PERSONAL_ACCESS_TOKEN', env)
+        self.assertNotIn('LINEAR_API_KEY', env)
+
+    def test_an_unknown_group_adds_nothing(self):
+        env = orchestration._item_env(
+            self._ctx(), {'kind': 'bash', 'script': 'x.sh',
+                          'secrets': ['aws', 7]})
+        self.assertNotIn('AWS_SECRET_ACCESS_KEY', env)
+        self.assertNotIn('LINEAR_API_KEY', env)
 
     def test_fleetd_is_not_a_worker(self):
         env = orchestration.build_item_env({'tid': TID}, environ=self.SOURCE)

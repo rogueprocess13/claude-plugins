@@ -129,9 +129,13 @@ class RecordTest(_Module):
             {'kind': 'auto_merge', 'fleetd': 'run'},
             _bash('later.sh', fleetd='post-spawn')])
         record = self._open(table)
-        self.assertEqual([i['name'] for i in record['items']], NAMES)
+        self.assertEqual([i['name'] for i in record['items']],
+                         NAMES + ['auto-merge'])
         self.assertEqual([i['after_inspector'] for i in record['items']],
-                         [False, False, True, True])
+                         [False, False, True, True, True])
+        # What talks to the network never runs under the lock.
+        self.assertEqual([i['off_lock'] for i in record['items']],
+                         [False, False, True, False, True])
         self.assertEqual(
             (record['tid'], record['step'], record['generation'],
              record['next_step']), (TID, 'STEP_4', 7, 'STEP_4_5'))
@@ -417,10 +421,13 @@ class TimeoutTest(unittest.TestCase):
         self.assertEqual(self._seen({router_step.TIMEOUT_ENV: '7'}),
                          {'bash': 7, 'flow': 7})
 
-    def test_only_local_kinds_are_run_here(self):
+    def test_every_kind_has_a_runner_and_only_bash_is_local(self):
         self.assertEqual(set(post_dispatch._bounded_runners()),
-                         set(post_dispatch.LOCAL_KINDS))
-        self.assertNotIn('auto_merge', post_dispatch.LOCAL_KINDS)
+                         set(post_dispatch.RUN_KINDS))
+        self.assertEqual(set(post_dispatch.LOCAL_KINDS), {'bash'})
+        for kind in ('flow_trigger', 'auto_merge',
+                     post_dispatch.FEEDBACK_KIND):
+            self.assertIn(kind, post_dispatch.OFF_LOCK_KINDS)
 
 
 # ── The supervisor's call sites ─────────────────────────────────────────────
@@ -487,10 +494,18 @@ class ReapTest(_Base):
         self.assertIsNone(post_dispatch.open_for(self.state_dir, TID))
 
     def test_a_step_outside_the_list_runs_no_item(self):
-        # STEP_4_6's `auto_merge` talks to the network: not run here.
-        self._reap(self._sup(), 'STEP_4_6', 'PR-REVIEW')
+        self._reap(self._sup(), 'STEP_1', 'APPRAISE')
         self.assertEqual(self._ran(), [])
-        self.assertNotIn('STEP_4_6', post_dispatch.STEPS)
+        self.assertNotIn('STEP_1', post_dispatch.STEPS)
+        self.assertIsNone(post_dispatch.open_for(self.state_dir, TID))
+
+    def test_a_review_that_did_not_pass_opens_no_record(self):
+        # The merge and the feedback check follow a passed review only.
+        _phase, spawn_iter, _fin = self._reap(
+            self._sup(), 'STEP_4_6', 'PR-REVIEW', verdict='WARN')
+        self.assertEqual(self._ran(), [])
+        spawn_iter.assert_called_once()
+        self.assertIsNone(post_dispatch.open_for(self.state_dir, TID))
 
     def test_a_blocking_failure_makes_the_step_a_fail_for_the_decision(self):
         sup = self._sup()
@@ -607,6 +622,12 @@ class InspectorOrderTest(_Base):
             sup._advance_phase_dispatch_locked(
                 TID, self._entry('INSPECTOR', 'IMPLEMENT',
                                  aux=aux_seen['aux']), 0, 'exit')
+            # The trigger talks to the tracker: parked, not run under the
+            # lock.
+            self.assertFalse(any('implement-complete' in line
+                                 for line in self._ran()))
+            spawn_phase.assert_not_called()
+            sup._drain_offlock()
         self.assertTrue(self._ran()[-1].startswith('flow-run.sh '))
         self.assertEqual(spawn_phase.call_args[0][1], 'STEP_4_5')
         self.assertIsNone(post_dispatch.open_for(self.state_dir, TID))
@@ -632,6 +653,7 @@ class FleetdStartsAgainTest(_Base):
                 mock.patch.object(sup_mod._orchestration_mod,
                                   'finalize_terminal') as finalize:
             sup._dispatch_phase_locked(TID, 'orphan-reconcile')
+            sup._drain_offlock()
         return spawn_phase, finalize
 
     def _open_after(self, done):

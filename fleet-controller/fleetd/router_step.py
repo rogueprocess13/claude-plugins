@@ -58,6 +58,8 @@ TIMEOUT_INSPECTOR = 60
 TIMEOUT_INSPECTOR_DONE = 30
 TIMEOUT_PRESCAN_GATE = 180
 TIMEOUT_PRESCAN_DONE = 30
+# Four `gh` calls over the network; run outside the supervisor's lock.
+TIMEOUT_PR_FEEDBACK = 90
 
 # The three phases the router runs post-spawn and the inspector after.
 INSPECTED_PHASES = frozenset({'IMPLEMENT', 'VERIFY', 'PR-REVIEW'})
@@ -291,6 +293,57 @@ def retro_check(log_file, hb_log_file='', lib_dir=None, timeout=None):
                       fields['DRIFT'] == 'true', True, '')
 
 
+# ── pr-feedback-check ───────────────────────────────────────────────────────
+
+PR_FEEDBACK_ROUTES = ('STEP_5', 'STEP_5_5', 'STEP_6')
+
+PrFeedback = namedtuple('PrFeedback', 'ok next detail')
+PrFeedback.__doc__ = """`router-step.sh pr-feedback-check`'s answer.
+
+next — `STEP_6` (the pull request is merged or closed), `STEP_5_5` (a person
+       commented after the bot's last comment) or `STEP_5`. `ok=False` means
+       the script gave no answer (not there, an older script with no such
+       subcommand, a timeout): `next` is then '' and is never a route.
+"""
+
+
+def pr_feedback_check(tid, log_file, env, cwd=None, lib_dir=None,
+                      timeout=None):
+    """Ask `router-step.sh pr-feedback-check <tid> --log-file F` where a
+    passed PR review goes (phase-dispatch-complete, design D10).
+
+    `env` is the caller's explicit environment (`orchestration._item_env`):
+    this call is given the GitHub credentials and nothing of fleetd's own
+    environment beyond what that names. The script owns the check and its
+    fallback: a failed `gh` call is `NEXT=STEP_5` plus its own warn line.
+    """
+    script = lib_dir_path(lib_dir) / 'router-step.sh'
+    if not script.is_file():
+        return PrFeedback(False, '', f'router-step.sh not found at {script}')
+    env = dict(env or {})
+    env.setdefault('CLAUDE_SKILLS_LIB', str(lib_dir_path(lib_dir)))
+    env['TICKET_RUN_TRIGGER'] = 'fleetd'
+    bound = timeout or _timeout(TIMEOUT_PR_FEEDBACK)
+    try:
+        run = run_group(['bash', str(script), 'pr-feedback-check', str(tid),
+                         '--log-file', str(log_file or '')], bound, cwd=cwd,
+                        env=env)
+    except OSError as exc:
+        return PrFeedback(False, '', f'could not run router-step.sh: {exc}')
+    except subprocess.TimeoutExpired:
+        return PrFeedback(
+            False, '', f'router-step.sh pr-feedback-check timed out after '
+                       f'{bound}s')
+    nxt = parse_assignments(run.stdout).get('NEXT', '')
+    if run.returncode != 0 or nxt not in PR_FEEDBACK_ROUTES:
+        tail = (run.stderr.strip().splitlines() or [''])[-1]
+        return PrFeedback(
+            False, '', f'router-step.sh pr-feedback-check exited '
+                       f'{run.returncode} with no NEXT'
+                       + (f': {tail}' if tail else ''))
+    return PrFeedback(True, nxt, '')
+
+
 # ── post-spawn ──────────────────────────────────────────────────────────────
 
 def post_spawn(phase, tid, log_file, return_text, attempt=None,
@@ -484,7 +537,7 @@ def prescan_done(tid, slug, status, log_file, return_text, lib_dir=None,
 #
 # The router spawns the guidance-extractor and ticket-prescan agents itself;
 # under fleetd the dispatch loop owns spawning, so these build a
-# `PhaseSpawn` the supervisor forks exactly like `build_pr_iterate_spawn`'s.
+# `PhaseSpawn` the supervisor forks exactly like a table row's.
 
 INSPECTOR_STEP_ID = 'INSPECTOR'
 PRESCAN_STEP_ID = 'PRESCAN'
