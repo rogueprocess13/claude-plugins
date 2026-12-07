@@ -592,6 +592,52 @@ test_latest_verdict_return_completeness_fail_cleared_by_verify_and_review() {
   }
 }
 
+test_latest_verdict_return_completeness_fail_cleared_by_live_backend_verify() {
+  # SUN-57: an API-only ticket verifies as live_backend, not playwright_uat.
+  _setup
+  write_verifier_result verifier=return_completeness verdict=FAIL criteria_met=17 criteria_total=20 phase=IMPLEMENT attempt=1
+  write_verifier_result verifier=live_backend verdict=PASS criteria_met=9 criteria_total=9 phase=VERIFY attempt=1
+  write_verifier_result verifier=return_completeness verdict=FAIL criteria_met=17 criteria_total=20 phase=IMPLEMENT attempt=2
+  write_verifier_result verifier=pr_review verdict=PASS criteria_met=9 criteria_total=9 phase=PR-REVIEW attempt=1
+  local out
+  out=$(verifier_latest_verdict "$_log")
+  _teardown
+  [ -z "$out" ] || {
+    echo "expected a live_backend VERIFY PASS to clear it, got '$out'" >&2
+    return 1
+  }
+}
+
+test_latest_verdict_return_completeness_fail_cleared_by_build_only_verify() {
+  _setup
+  write_verifier_result verifier=return_completeness verdict=FAIL criteria_met=5 criteria_total=7 phase=IMPLEMENT attempt=1
+  write_verifier_result verifier=build_only verdict=PASS criteria_met=4 criteria_total=4 phase=VERIFY attempt=1
+  write_verifier_result verifier=pr_review verdict=PASS criteria_met=4 criteria_total=4 phase=PR-REVIEW attempt=1
+  local out
+  out=$(verifier_latest_verdict "$_log")
+  _teardown
+  [ -z "$out" ] || {
+    echo "expected a build_only VERIFY PASS to clear it, got '$out'" >&2
+    return 1
+  }
+}
+
+test_latest_verdict_return_completeness_fail_not_cleared_when_a_verify_fails() {
+  # One VERIFY verifier PASS does not clear it while another's latest is FAIL.
+  _setup
+  write_verifier_result verifier=return_completeness verdict=FAIL criteria_met=17 criteria_total=20 phase=IMPLEMENT attempt=1
+  write_verifier_result verifier=live_backend verdict=PASS criteria_met=9 criteria_total=9 phase=VERIFY attempt=1
+  write_verifier_result verifier=playwright_uat verdict=FAIL criteria_met=3 criteria_total=4 phase=VERIFY attempt=1
+  write_verifier_result verifier=pr_review verdict=PASS criteria_met=9 criteria_total=9 phase=PR-REVIEW attempt=1
+  local out
+  out=$(verifier_latest_verdict "$_log" | sort | tr '\n' ' ')
+  _teardown
+  [ "$out" = "playwright_uat|VERIFY|FAIL return_completeness|IMPLEMENT|FAIL " ] || {
+    echo "expected both FAILs to block, got '$out'" >&2
+    return 1
+  }
+}
+
 test_latest_verdict_return_completeness_fail_after_review_still_blocks() {
   _setup
   write_verifier_result verifier=playwright_uat verdict=PASS criteria_met=10 criteria_total=10 phase=VERIFY attempt=1
@@ -754,6 +800,9 @@ _run "verifier_latest_verdict: reports trailing BLOCK" test_latest_verdict_repor
 _run "verifier_latest_verdict: PASS clears no findings" test_latest_verdict_pass_clears_no_findings
 _run "verifier_latest_verdict: later PASS supersedes earlier FAIL" test_latest_verdict_later_pass_supersedes_earlier_fail
 _run "verifier_latest_verdict: return_completeness FAIL cleared by VERIFY PASS + later PR-REVIEW PASS" test_latest_verdict_return_completeness_fail_cleared_by_verify_and_review
+_run "verifier_latest_verdict: return_completeness FAIL cleared by a live_backend VERIFY PASS (SUN-57)" test_latest_verdict_return_completeness_fail_cleared_by_live_backend_verify
+_run "verifier_latest_verdict: return_completeness FAIL cleared by a build_only VERIFY PASS" test_latest_verdict_return_completeness_fail_cleared_by_build_only_verify
+_run "verifier_latest_verdict: a failing VERIFY verifier keeps return_completeness FAIL blocking" test_latest_verdict_return_completeness_fail_not_cleared_when_a_verify_fails
 _run "verifier_latest_verdict: return_completeness FAIL after review still blocks" test_latest_verdict_return_completeness_fail_after_review_still_blocks
 _run "verifier_latest_verdict: return_completeness FAIL without VERIFY PASS blocks" test_latest_verdict_return_completeness_fail_without_verify_pass_blocks
 _run "verifier_latest_verdict: return_completeness BLOCK never cleared" test_latest_verdict_return_completeness_block_never_cleared

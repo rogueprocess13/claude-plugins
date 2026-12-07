@@ -32,6 +32,11 @@ Trusted control plane, Phase 2, pull request 1. fleet-controller only. This is s
 - **Tests.** `fleetd/tests/test_spawn_backend.py` (real children: command, output files, registry record, kill ladder, exit codes, the default worker environment against two golden files, a forged run record, a reused process id, a helper and a worker that exit together) and `fleetd/tests/test_spawn_bypass.py` (static: no worker process primitive outside the backend module; `subprocess` uses per module may not grow).
 - **`FLEET_WORKER_NEW_SESSION`** (default `false`). `true`: each worker leads its own session and has no controlling terminal. Sidecars are not affected. Under a service manager nothing changes; for a fleetd run in a terminal, a tool in a worker cannot open `/dev/tty` and closing the terminal sends the worker no hangup. Ctrl-C at fleetd's terminal leaves workers running, flag on or off, as before. The default flips with the phase dispatch defaults after the owner's live check.
 - With the flag unset, a worker's environment and process group are unchanged.
+## 0.194.1 (2026-12-07) — the later-phase checkbox rule also holds after a live-backend or build-only verify
+
+- **Why.** 0.190.0 let a stale `return_completeness|IMPLEMENT` FAIL stop blocking once VERIFY and a later PR review both passed, but it only read `playwright_uat|VERIFY`. An API-only ticket (SUN-57) verifies as `live_backend`, so its PR-review transition (`pr-review-pass-uat`) was refused with `VERDICT_GATE_BLOCKED` on three docs-phase wiki boxes, after a 9/9 verify and a 9/9 review.
+- **Fix.** `verifier_latest_verdict` (`lib/verifier-result.sh`) now takes the latest verdict of every `*|VERIFY` verifier (`playwright_uat`, `live_backend`, `build_only`). The FAIL is superseded only when there is at least one and every one is PASS, and a `pr_review|PR-REVIEW` PASS follows the FAIL. A BLOCK, or a FAIL written after the review, still blocks.
+- **Tests.** `lib/tests/test-verifier-result.sh`: a live-backend PASS clears it, a build-only PASS clears it, and a failing VERIFY verifier keeps it blocking (46 passed).
 
 ## 0.194.0 / fleet-controller 0.79.0 (2026-12-07) — phase dispatch: the transition table and the control-trust debt list
 
