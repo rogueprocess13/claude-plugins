@@ -727,7 +727,7 @@ class GeneratorIgnoresExecutorFieldsTest(unittest.TestCase):
             for when in ('pre_dispatch', 'post_dispatch'):
                 for item in step.get(when) or []:
                     for key in ('fleetd', 'fleetd_reason', 'fleetd_takeover',
-                                'tid_first', 'render'):
+                                'tid_first', 'render', 'fail_log'):
                         item.pop(key, None)
         with tempfile.TemporaryDirectory() as tmp:
             stripped = Path(tmp) / 'table.json'

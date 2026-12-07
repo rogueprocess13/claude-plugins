@@ -20,14 +20,30 @@ on every call, so a repeat after a crash is not harmless. This module keeps a
   skipped). A crash between an item and its mark runs that one item once
   more; that window is one file write wide.
 - The record is removed when the last item is marked.
+- The record stays open, and the item that stopped the sequence stays
+  unmarked, when a script entry is not there (`UNAVAILABLE`) or a blocking
+  item failed. The step ends in a stop a person sees; when the ticket is
+  dispatched again the stopping item runs again and the remaining items
+  (`implement-complete` among them) run after it.
+- A record is **stale** (`stale_reason`) when the fence has superseded its
+  generation, when the ticket's stored position is no longer the step the
+  record names, or when it is older than `MAX_AGE_S`. A stale record is
+  closed with one `META|post-dispatch|warn` line that names its unrun items
+  (`drop_stale`). Those items belong to a superseded attempt and are not
+  run: a trigger is never fired with a generation the fence refuses, nor on
+  a ticket that has moved on.
 
 The record is a file beside fleetd's exit records and not a table in
 `fleet-state.db`: a new table needs a schema version, and a fleetd rolled
 back to the version before it refuses a store with a newer one.
 
-Which items: `kind` `bash` and `flow_trigger` only (`LOCAL_KINDS`). They are
-local scripts, run under the supervisor's lock with a short timeout
-(`TIMEOUT_BASH`, `TIMEOUT_FLOW`; `FLEET_ROUTER_STEP_TIMEOUT` overrides both).
+Which items: `kind` `bash` and `flow_trigger` only (`LOCAL_KINDS`). They run
+under the supervisor's lock with a short timeout (`TIMEOUT_BASH`,
+`TIMEOUT_FLOW`; `FLEET_ROUTER_STEP_TIMEOUT` overrides both), each in its own
+process group, which is killed whole on a timeout. They are not all local:
+`flow.sh` drains the ticket's outbox to the tracker at its exit, so a
+trigger item can wait on the network while the lock is held. Moving the
+trigger off the lock is a task of the next pull request (handoff.md).
 `auto_merge` talks to the network and is run off the lock by a later slice.
 Which steps: `STEPS`.
 
@@ -37,6 +53,7 @@ the inspector (`after_inspector`), as the manual router does.
 No function here raises into the supervisor's cycle.
 """
 
+import calendar
 import json
 import os
 import sys
@@ -58,6 +75,9 @@ LOCAL_KINDS = frozenset({'bash', 'flow_trigger'})
 
 TIMEOUT_BASH = 30
 TIMEOUT_FLOW = 60
+
+# An open record older than this is never resumed (`stale_reason`).
+MAX_AGE_S = 7 * 24 * 3600
 
 STAGE_BEFORE_INSPECTOR = 'before-inspector'
 STAGE_ALL = 'all'
@@ -219,6 +239,74 @@ def _bounded_runners():
     return {'bash': _bash, 'flow_trigger': _flow}
 
 
+def _opened_epoch(record):
+    try:
+        return calendar.timegm(time.strptime(
+            str(record.get('opened_at') or ''), '%Y-%m-%dT%H:%M:%SZ'))
+    except (ValueError, OverflowError):
+        return None
+
+
+def stale_reason(record, fenced_generation=0, position='', now=None):
+    """Why an open record must not be resumed, or ''.
+
+    - The fence has superseded the record's generation (`flow.sh` refuses a
+      caller whose generation is at or below the fenced one, so the trigger
+      would be refused and its item lost without a word).
+    - The ticket's stored position is not the step the record names as
+      next: something moved the ticket on after the record was opened.
+    - The record is older than `MAX_AGE_S`, or its age cannot be read.
+    """
+    try:
+        generation = int(record.get('generation') or 0)
+        fenced = int(fenced_generation or 0)
+    except (TypeError, ValueError):
+        return 'its generation is not a number'
+    if generation and fenced and generation <= fenced:
+        return (f'generation {generation} is superseded '
+                f'(fence at {fenced})')
+    next_step = str(record.get('next_step') or '')
+    # The record is opened first and the position moved second, so a stop
+    # between the two leaves the position at the finished step.
+    if (position and next_step
+            and position not in (next_step, str(record.get('step') or ''))):
+        return (f'the ticket is at {position}, the record names '
+                f'{next_step}')
+    opened = _opened_epoch(record)
+    if opened is None:
+        return 'its opening time cannot be read'
+    age = (time.time() if now is None else now) - opened
+    if age > MAX_AGE_S:
+        return f'it was opened {int(age // 3600)}h ago'
+    return ''
+
+
+def drop_stale(state_dir, record, log_file, reason):
+    """Close a stale record, naming what was not run. Its unrun items
+    belong to the superseded attempt and are not run by anyone."""
+    tid = record.get('tid', '')
+    names = [str(e.get('name') or '') for e in pending(record, STAGE_ALL)]
+    _log(log_file or record.get('log_file'), 'warn',
+         f'stale record of {record.get("step", "")} '
+         f'gen={record.get("generation", 0)} closed: {reason}; not run: '
+         + (', '.join(names) if names else 'nothing'))
+    close(state_dir, tid)
+    return names
+
+
+def _log_once(log_file, status, text):
+    """`_log`, unless the log already holds this exact message."""
+    text = str(text).replace('|', '/').replace('\n', ' ')
+    tail = f'|META|post-dispatch|{status}|{text}'
+    try:
+        with open(log_file, errors='replace') as fh:
+            if any(line.rstrip('\n').endswith(tail) for line in fh):
+                return
+    except (OSError, TypeError):
+        pass
+    _log(log_file, status, text)
+
+
 def _log(log_file, status, text):
     # `info` and `warn` only: a META line with `done` or `fail` in the status
     # field could be read as a phase terminal by a log reader.
@@ -231,10 +319,13 @@ def run_pending(state_dir, record, table, ctx, stage=STAGE_ALL, lib_dir=None,
     """Run the record's items that are not done, in order, marking each.
 
     Returns the `StepResult` list of what ran. Stops at an item whose script
-    entry is not there (`UNAVAILABLE`) and at a blocking failure; the items
-    after it stay unmarked for the caller to drop (`close`). A failed item
-    that does not block is logged and the sequence goes on. The record is
-    closed here when no item is left.
+    entry is not there (`UNAVAILABLE`) and at a blocking failure. The item
+    that stopped the sequence is not marked and the record stays open: when
+    the ticket is dispatched again, that item runs again and the items after
+    it follow. A failed item that does not block is logged and the sequence
+    goes on; an item that declares `"fail_log": "info-once"` (a re-check
+    whose "not yet" is an answer, not a fault) is logged once per log as
+    `info`. The record is closed here when no item is left.
     """
     tid = record.get('tid', '')
     step_id = record.get('step', '')
@@ -264,20 +355,30 @@ def run_pending(state_dir, record, table, ctx, stage=STAGE_ALL, lib_dir=None,
             orchestration._is_blocking(item), None)
         results.append(result)
         if result.status == orchestration.UNAVAILABLE:
+            _log(ctx.get('LOG_FILE'), 'warn',
+                 f'{step_id} {entry.get("name")} has no usable entry; the '
+                 f'record stays open: {result.detail}')
+            stopped = True
+            break
+        if result.status == orchestration.FAILED and result.blocking:
+            _log(ctx.get('LOG_FILE'), 'warn',
+                 f'{step_id} {entry.get("name")} failed (blocking); the '
+                 f'record stays open: {result.detail}')
             stopped = True
             break
         mark(state_dir, tid, record, entry['key'], result.status)
         if result.status == orchestration.FAILED:
-            _log(ctx.get('LOG_FILE'), 'warn',
-                 f'{step_id} {entry.get("name")} failed'
-                 + (' (blocking)' if result.blocking else ' (continuing)')
-                 + f': {result.detail}')
-            if result.blocking:
-                stopped = True
-                break
+            if item.get('fail_log') == 'info-once':
+                _log_once(ctx.get('LOG_FILE'), 'info',
+                          f'{step_id} {entry.get("name")}: not ok yet '
+                          f'(continuing)')
+            else:
+                _log(ctx.get('LOG_FILE'), 'warn',
+                     f'{step_id} {entry.get("name")} failed (continuing): '
+                     f'{result.detail}')
     if stopped:
-        close(state_dir, tid)
-    elif not pending(record, STAGE_ALL):
+        return results
+    if not pending(record, STAGE_ALL):
         _log(ctx.get('LOG_FILE'), 'info',
              f'done {step_id} gen={record.get("generation", 0)}')
         close(state_dir, tid)

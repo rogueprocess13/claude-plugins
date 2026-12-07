@@ -396,6 +396,7 @@
             "--refresh"
           ],
           "blocking": false,
+          "fail_log": "info-once",
           "description": "GitHub #598: verify may tick tasks implement deferred. Re-counts only when the latest return_completeness verifier-result is FAIL/BLOCK, so a fresh result supersedes the stale IMPLEMENT one before pr-review-pass-* reaches the verdict gate. Writes nothing otherwise.",
           "fleetd": "run"
         },

@@ -22,6 +22,7 @@ os.environ.setdefault('FLEET_STARTUP_ENV_CHECK', 'false')
 
 from fleetd import orchestration  # noqa: E402
 from fleetd import phase_dispatch as phase_mod  # noqa: E402
+from fleetd import router_step  # noqa: E402
 from fleetd import supervisor as sup_mod  # noqa: E402
 from fleetd.tests import _hermetic  # noqa: E402
 
@@ -237,16 +238,15 @@ class FlowTriggerTest(_Tmp):
         return list(self.repos.rglob('manifest.json'))
 
     def test_the_trigger_goes_through_flow_run_with_the_log_file(self):
-        import subprocess as sp
         seen = {}
-        real = sp.run
+        real = orchestration._run_script
 
-        def spy(args, **kw):
+        def spy(args, timeout, env, cwd=None):
             seen['args'] = list(args)
-            seen['env'] = dict(kw.get('env') or {})
-            return real(args, **kw)
+            seen['env'] = dict(env or {})
+            return real(args, timeout, env, cwd=cwd)
 
-        with mock.patch.object(orchestration.subprocess, 'run',
+        with mock.patch.object(orchestration, '_run_script',
                                side_effect=spy):
             result = orchestration.run_flow_trigger(
                 self.ITEM, self._ctx(generation=3), lib_dir=TICKET_AUTO_LIB)
@@ -344,6 +344,17 @@ class MixedVersionTest(_Tmp):
             {'kind': 'bash', 'script': 'old.sh'}, self.ctx, lib_dir=self.lib)
         self.assertEqual(result.status, orchestration.UNAVAILABLE)
 
+    def test_usage_words_on_stdout_are_a_result_not_a_missing_entry(self):
+        # A script's stdout carries its results, which may quote ticket
+        # text. Only its stderr says anything about its own interface.
+        self._script('recount.sh', '#!/usr/bin/env bash\n'
+                     'echo "UNCHECKED_ITEMS=- [ ] reject an unknown option"'
+                     '\nexit 1\n')
+        result = orchestration.run_bash_item(
+            {'kind': 'bash', 'script': 'recount.sh', 'blocking': False},
+            self.ctx, lib_dir=self.lib)
+        self.assertEqual(result.status, orchestration.FAILED)
+
     def test_an_ordinary_failure_is_not_unavailable(self):
         self._script('gate.sh', '#!/usr/bin/env bash\n'
                      'echo "REASON=incomplete"\nexit 1\n')
@@ -416,6 +427,127 @@ class UnavailableStopsTheStepTest(_Tmp):
         self.assertEqual(
             finalize.call_args[0][3],
             orchestration.GATE_STOP_ROUTER_STEP_UNAVAILABLE)
+
+
+
+
+class ProcessGroupKillTest(unittest.TestCase):
+    """An item that outlives its timeout takes its children with it: the
+    item runs in its own session and the whole group is killed."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+        self.lib = self.root / 'lib'
+        self.lib.mkdir()
+        self.pid_file = self.root / 'child.pid'
+
+    def _alive(self, pid):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        # A killed, not yet reaped child of init still answers kill -0.
+        try:
+            state = Path(f'/proc/{pid}/stat').read_text().split()[2]
+        except OSError:
+            return False
+        return state != 'Z'
+
+    def _child_gone(self):
+        import time
+        pid = int(self.pid_file.read_text().strip())
+        for _ in range(50):
+            if not self._alive(pid):
+                return True
+            time.sleep(0.1)
+        os.kill(pid, 9)
+        return False
+
+    def _slow(self, name):
+        script = self.lib / name
+        script.write_text(
+            '#!/usr/bin/env bash\n'
+            f'sleep 60 &\necho $! > {self.pid_file}\nwait\n')
+        return script
+
+    def test_a_bash_item_s_child_does_not_outlive_the_timeout(self):
+        self._slow('slow.sh')
+        result = orchestration.run_bash_item(
+            {'kind': 'bash', 'script': 'slow.sh', 'blocking': False},
+            {'tid': TID, 'env': {'PATH': os.environ['PATH']}},
+            lib_dir=self.lib, timeout=1)
+        self.assertEqual(result.status, orchestration.FAILED)
+        self.assertIn('timed out after 1s', result.detail)
+        self.assertTrue(self._child_gone(), 'the child outlived the item')
+
+    def test_a_trigger_s_flow_sh_does_not_outlive_the_timeout(self):
+        self._slow('flow-run.sh')
+        flow = self.root / 'flow.sh'
+        flow.write_text('#!/usr/bin/env bash\n')
+        with mock.patch.object(orchestration, '_flow_script',
+                               return_value=flow):
+            result = orchestration.run_flow_trigger(
+                {'kind': 'flow_trigger', 'trigger': 'implement-complete'},
+                {'tid': TID, 'env': {'PATH': os.environ['PATH']}},
+                lib_dir=self.lib, timeout=1)
+        self.assertEqual(result.status, orchestration.FAILED)
+        self.assertIn('timed out after 1s', result.detail)
+        self.assertTrue(self._child_gone(), 'flow.sh outlived the trigger')
+
+    def test_the_runner_is_router_step_s_own(self):
+        # One process-group runner, not a second copy of it.
+        seen = []
+        real = router_step.run_group
+
+        def spy(argv, timeout, cwd=None, env=None):
+            seen.append(Path(argv[1]).name)
+            return real(argv, timeout, cwd=cwd, env=env)
+        (self.lib / 'ok.sh').write_text('#!/usr/bin/env bash\nexit 0\n')
+        with mock.patch.object(router_step, 'run_group', side_effect=spy):
+            orchestration.run_bash_item(
+                {'kind': 'bash', 'script': 'ok.sh'},
+                {'tid': TID, 'env': {'PATH': os.environ['PATH']}},
+                lib_dir=self.lib)
+        self.assertEqual(seen, ['ok.sh'])
+
+
+class FenceDirectoryTest(unittest.TestCase):
+    """The item environment names the state dir and the log dir the way
+    `spawn_worker` does, and the trigger carries `--state-dir`."""
+
+    def test_ctx_values_win_over_fleetd_s_own_environment(self):
+        env = orchestration.build_item_env(
+            {'tid': TID, 'FLEET_STATE_DIR': '/s/state',
+             'FLEET_PIPELINE_LOG_DIR': '/s/logs'},
+            environ={'PATH': '/bin', 'FLEET_STATE_DIR': '/elsewhere'})
+        self.assertEqual(env['FLEET_STATE_DIR'], '/s/state')
+        self.assertEqual(env['FLEET_PIPELINE_LOG_DIR'], '/s/logs')
+
+    def test_the_trigger_names_the_state_dir(self):
+        seen = {}
+
+        def fake(args, timeout, env, cwd=None):
+            seen['args'] = list(args)
+            return router_step.StepRun(0, 'FLOW_RC=0\n', '')
+        with tempfile.TemporaryDirectory() as tmp:
+            lib = Path(tmp)
+            (lib / 'flow-run.sh').write_text('#!/usr/bin/env bash\n')
+            flow = lib / 'flow.sh'
+            flow.write_text('#!/usr/bin/env bash\n')
+            with mock.patch.object(orchestration, '_flow_script',
+                                   return_value=flow), \
+                    mock.patch.object(orchestration, '_run_script', fake):
+                orchestration.run_flow_trigger(
+                    {'kind': 'flow_trigger', 'trigger': 'implement-complete'},
+                    {'tid': TID, 'generation': 3,
+                     'FLEET_STATE_DIR': '/s/state'}, lib_dir=lib)
+        self.assertEqual(seen['args'][-5:],
+                         ['implement-complete', '--generation', '3',
+                          '--state-dir', '/s/state'])
 
 
 if __name__ == '__main__':

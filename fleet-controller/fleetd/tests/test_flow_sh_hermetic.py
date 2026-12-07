@@ -64,8 +64,20 @@ class TestFlowPathWithEmptyHome(unittest.TestCase):
         self._run = mock.patch.object(subprocess, 'run', fake_run)
         self._run.start()
 
+        # Table items go through the process-group runner, not
+        # `subprocess.run`.
+        def fake_script(argv, timeout, env, cwd=None):
+            self.calls.append(list(argv))
+            self.envs.append(dict(env or {}))
+            return _Proc(0)
+
+        self._script = mock.patch.object(orchestration, '_run_script',
+                                         fake_script)
+        self._script.start()
+
     def tearDown(self):
         self._run.stop()
+        self._script.stop()
         self._env.stop()
         self._tmp.cleanup()
 

@@ -91,7 +91,7 @@ class _Module(unittest.TestCase):
         self.log.write_text('')
         self.addCleanup(self._tmp.cleanup)
         self.calls = []
-        self.fail = {}
+        self.failing = {}
         self.stop_before = None
         self.stop_after = None
 
@@ -102,7 +102,7 @@ class _Module(unittest.TestCase):
         self.calls.append(name)
         if self.stop_after == name:
             raise _Stop(name)
-        status = self.fail.get(name, OK)
+        status = self.failing.get(name, OK)
         return orchestration.StepResult(
             item['kind'], status, f'{name} detail',
             orchestration._is_blocking(item), 0 if status == OK else 1)
@@ -192,7 +192,7 @@ class RunTest(_Module):
 
     def test_a_failure_that_does_not_block_is_logged_and_the_rest_runs(self):
         table = _table(FOUR)
-        self.fail['b.sh'] = FAILED
+        self.failing['b.sh'] = FAILED
         results = self._run(self._open(table), table)
         self.assertEqual(self.calls, NAMES)
         self.assertIsNone(post_dispatch.blocking_failure(results))
@@ -205,27 +205,118 @@ class RunTest(_Module):
         items = copy.deepcopy(FOUR)
         del items[1]['blocking']        # a bash item blocks unless it says no
         table = _table(items)
-        self.fail['b.sh'] = FAILED
+        self.failing['b.sh'] = FAILED
         results = self._run(self._open(table), table)
         self.assertEqual(self.calls, ['a.sh', 'b.sh'])
         self.assertEqual(post_dispatch.blocking_failure(results).detail,
                          'b.sh detail')
-        self.assertIsNone(post_dispatch.open_for(self.state, TID))
         self.assertIn('STEP_4 b.sh failed (blocking)', self.log.read_text())
+        # The record stays open and the gate is not marked: when the ticket
+        # is dispatched again the gate runs again, then the rest.
+        record = post_dispatch.open_for(self.state, TID)
+        self.assertEqual([e['name'] for e in post_dispatch.pending(record)],
+                         ['b.sh', 'implement-complete', 'd.sh'])
+        self.failing = {}
+        self.calls = []
+        self._run(record, table)
+        self.assertEqual(self.calls, ['b.sh', 'implement-complete', 'd.sh'])
+        self.assertIsNone(post_dispatch.open_for(self.state, TID))
 
     def test_a_missing_script_entry_stops_the_sequence(self):
         table = _table(FOUR)
-        self.fail['b.sh'] = orchestration.UNAVAILABLE
+        self.failing['b.sh'] = orchestration.UNAVAILABLE
         results = self._run(self._open(table), table)
         self.assertEqual(self.calls, ['a.sh', 'b.sh'])
         self.assertIsNotNone(orchestration.unavailable_result(results))
-        self.assertIsNone(post_dispatch.open_for(self.state, TID))
         self.assertIn('|META|router-step|fail|ROUTER_STEP_UNAVAILABLE',
                       self.log.read_text())
+        # Nothing is lost: the record stays open with the missing entry and
+        # everything after it, `implement-complete` among them.
+        record = post_dispatch.open_for(self.state, TID)
+        self.assertEqual([e['name'] for e in post_dispatch.pending(record)],
+                         ['b.sh', 'implement-complete', 'd.sh'])
+        self.failing = {}
+        self.calls = []
+        self._run(record, table)
+        self.assertEqual(self.calls, ['b.sh', 'implement-complete', 'd.sh'])
+        self.assertIsNone(post_dispatch.open_for(self.state, TID))
+
+    def test_a_not_yet_answer_is_logged_once_as_info(self):
+        items = copy.deepcopy(FOUR)
+        items[1]['fail_log'] = 'info-once'
+        table = _table(items)
+        self.failing['b.sh'] = FAILED
+        for _attempt in range(3):
+            self._run(self._open(table), table)
+        text = self.log.read_text()
+        self.assertEqual(text.count(
+            '|META|post-dispatch|info|STEP_4 b.sh: not ok yet (continuing)'),
+            1, text)
+        self.assertNotIn('b.sh failed', text)
+
+    def test_the_shipped_verify_refresh_is_the_info_once_item(self):
+        table = phase_mod.DispatchTable.load(TABLE_PATH)
+        marked = [i.get('script') + ' ' + ' '.join(i.get('args') or [])
+                  for step in ('STEP_4', 'STEP_4_5')
+                  for i in orchestration.orchestration_items(
+                      table, step, 'post_dispatch')
+                  if i.get('fail_log') == 'info-once']
+        self.assertEqual(marked, ['return-completeness-check.sh --refresh'])
+
+
+class StaleRecordTest(_Module):
+    """A record that must not be resumed is closed, and says what it
+    did not run."""
+
+    def _record(self):
+        return self._open(_table(FOUR))
+
+    def test_a_fresh_record_is_not_stale(self):
+        record = self._record()
+        self.assertEqual(post_dispatch.stale_reason(record), '')
+        self.assertEqual(post_dispatch.stale_reason(
+            record, fenced_generation=6, position='STEP_4_5'), '')
+        # A stop between opening the record and moving the position.
+        self.assertEqual(post_dispatch.stale_reason(
+            record, position='STEP_4'), '')
+
+    def test_a_generation_the_fence_supersedes_is_stale(self):
+        record = self._record()                 # generation 7
+        for fenced in (7, 8):
+            self.assertIn('superseded', post_dispatch.stale_reason(
+                record, fenced_generation=fenced))
+
+    def test_a_ticket_that_moved_on_is_stale(self):
+        self.assertIn('STEP_6', post_dispatch.stale_reason(
+            self._record(), position='STEP_6'))
+
+    def test_an_old_or_undated_record_is_stale(self):
+        import time
+        record = self._record()
+        late = time.time() + post_dispatch.MAX_AGE_S + 3600
+        self.assertIn('ago', post_dispatch.stale_reason(record, now=late))
+        record['opened_at'] = 'yesterday'
+        self.assertIn('cannot be read', post_dispatch.stale_reason(record))
+
+    def test_dropping_it_names_the_items_that_did_not_run(self):
+        record = self._record()
+        post_dispatch.mark(str(self.state), TID, record,
+                           record['items'][0]['key'], OK)
+        names = post_dispatch.drop_stale(str(self.state), record,
+                                         str(self.log), 'generation 7 is '
+                                         'superseded (fence at 8)')
+        self.assertEqual(names, ['b.sh', 'implement-complete', 'd.sh'])
+        self.assertIsNone(post_dispatch.open_for(self.state, TID))
+        self.assertRegex(
+            self.log.read_text(),
+            r'\|META\|post-dispatch\|warn\|stale record of STEP_4 gen=7 '
+            r'closed: generation 7 is superseded \(fence at 8\); not run: '
+            r'b\.sh, implement-complete, d\.sh\n')
+        self.assertEqual(self.calls, [])
 
     def test_a_pipe_in_a_detail_does_not_split_the_log_line(self):
         table = _table(FOUR)
-        self.fail['a.sh'] = FAILED
+        self.failing['a.sh'] = FAILED
         runner = self._runner
 
         def piped(item, ctx, lib_dir=None):
@@ -357,7 +448,8 @@ class ReapTest(_Base):
                 if line.startswith('flow-run.sh ')]
         self.assertEqual(flow, [
             f'flow-run.sh --log-file {self.log_file} {TID} '
-            f'implement-complete --generation 1'])
+            f'implement-complete --generation 1 '
+            f'--state-dir {self.state_dir}'])
 
     def test_the_record_and_the_next_position_exist_before_the_first_item(
             self):
@@ -382,6 +474,11 @@ class ReapTest(_Base):
         self.assertIsInstance(seen['env'], dict)
         self.assertNotIn('FLEET_STARTUP_ENV_CHECK_PROBE', seen['env'])
         self.assertEqual(seen['env']['FLEET_GENERATION'], '1')
+        # As `spawn_worker` sets them, whatever fleetd's own environment
+        # holds: the fence check must read this state dir.
+        self.assertEqual(seen['env']['FLEET_STATE_DIR'], str(self.state_dir))
+        self.assertEqual(seen['env']['FLEET_PIPELINE_LOG_DIR'],
+                         sup_mod._resolved_log_dir(self.state_dir))
 
     def test_a_failed_phase_runs_no_item(self):
         self._reap(self._sup(), 'STEP_4', 'IMPLEMENT', verdict='FAIL',
@@ -419,9 +516,26 @@ class ReapTest(_Base):
         self.assertEqual(
             finalize.call_args[0][3],
             orchestration.GATE_STOP_ROUTER_STEP_UNAVAILABLE)
-        self.assertIsNone(post_dispatch.open_for(self.state_dir, TID))
         self.assertEqual([line for line in self._ran()
                           if 'implement-complete' in line], [])
+        # The record outlives the stop, with every item still to run.
+        record = post_dispatch.open_for(self.state_dir, TID)
+        self.assertEqual(
+            [e['name'] for e in post_dispatch.pending(record)],
+            [i['name'] for i in post_dispatch.plan_items(self._table(),
+                                                         'STEP_4')])
+
+    def test_a_blocking_failure_that_ends_the_step_keeps_the_record(self):
+        sup = self._sup()
+        blocked = orchestration.StepResult('bash', FAILED, 'no', True, 1)
+        with mock.patch.object(post_dispatch, 'run_pending',
+                               return_value=[blocked]):
+            spawn_phase, _iter, _fin = self._reap(sup, 'STEP_4', 'IMPLEMENT')
+        if spawn_phase.called:
+            # The failed step is spawned again: that attempt opens its own.
+            self.assertIsNone(post_dispatch.open_for(self.state_dir, TID))
+        else:
+            self.assertIsNotNone(post_dispatch.open_for(self.state_dir, TID))
 
     def test_an_error_inside_the_items_never_stops_the_transition(self):
         sup = self._sup()
@@ -566,6 +680,97 @@ class FleetdStartsAgainTest(_Base):
         self.assertEqual(
             finalize.call_args[0][3],
             orchestration.GATE_STOP_ROUTER_STEP_UNAVAILABLE)
+        self.assertIsNotNone(post_dispatch.open_for(self.state_dir, TID))
+
+    def test_once_the_entry_is_there_the_stopped_ticket_runs_every_item(self):
+        # M1: a stop at a missing entry loses nothing. The scripts are
+        # updated, the ticket is dispatched again, and `implement-complete`
+        # fires before verify is spawned.
+        good = (self.stub_lib / 'outcome-label-check.sh').read_text()
+        (self.stub_lib / 'outcome-label-check.sh').write_text(
+            '#!/usr/bin/env bash\necho "usage: old <tid>" >&2\nexit 2\n')
+        with mock.patch.object(sup_mod, '_notify_gate_stop'):
+            spawn_phase, _i, _f = self._reap(self._sup(), 'STEP_4',
+                                             'IMPLEMENT')
+        spawn_phase.assert_not_called()
+        (self.stub_lib / 'outcome-label-check.sh').write_text(good)
+        spawn_phase, _fin = self._dispatch(self._sup())
+        names = [line.split()[0] for line in self._ran()]
+        self.assertEqual(names, [
+            'flow-run.sh' if i['kind'] == 'flow_trigger' else i['name']
+            for i in post_dispatch.plan_items(self._table(), 'STEP_4')])
+        self.assertEqual([c[0][1] for c in spawn_phase.call_args_list],
+                         ['STEP_4_5'])
+        self.assertIsNone(post_dispatch.open_for(self.state_dir, TID))
+
+    def test_a_blocking_failure_on_restart_stops_and_keeps_the_record(self):
+        self._open_after(0)
+        sup_mod._store_record_position(str(self.state_dir), TID, 'STEP_4_5')
+        blocked = orchestration.StepResult('bash', FAILED, 'no', True, 1)
+        with mock.patch.object(post_dispatch, 'run_pending',
+                               return_value=[blocked]), \
+                mock.patch.object(sup_mod, '_notify_gate_stop'):
+            spawn_phase, finalize = self._dispatch(self._sup())
+        spawn_phase.assert_not_called()
+        self.assertEqual(finalize.call_args[0][3],
+                         orchestration.GATE_STOP_POST_DISPATCH_BLOCKED)
+        self.assertIsNotNone(post_dispatch.open_for(self.state_dir, TID))
+
+    def _fence(self, generation):
+        (self.state_dir / f'{TID}-fence').write_text(
+            json.dumps({'fenced_generation': generation}))
+
+    def test_a_record_the_fence_supersedes_fires_nothing(self):
+        # M2: an inspector worker (a later generation) was killed, so the
+        # fence now supersedes the record's generation. `flow.sh` would
+        # refuse the trigger; the record is closed and says so instead.
+        self._open_after(2)                     # generation 1
+        sup_mod._store_record_position(str(self.state_dir), TID, 'STEP_4_5')
+        self._fence(2)
+        spawn_phase, _fin = self._dispatch(self._sup())
+        self.assertEqual(self._ran(), [])
+        self.assertIsNone(post_dispatch.open_for(self.state_dir, TID))
+        self.assertRegex(
+            self.log_file.read_text(),
+            r'\|META\|post-dispatch\|warn\|stale record of STEP_4 gen=1 '
+            r'closed: generation 1 is superseded \(fence at 2\); not run: '
+            r'.*implement-complete')
+        # The stored position is dispatched; the phase is not run again.
+        self.assertEqual([c[0][1] for c in spawn_phase.call_args_list],
+                         ['STEP_4_5'])
+
+    def test_an_older_fence_does_not_make_a_record_stale(self):
+        self._open_after(0)                     # generation 1
+        sup_mod._store_record_position(str(self.state_dir), TID, 'STEP_4_5')
+        self._fence(0)
+        self._dispatch(self._sup())
+        self.assertTrue(any('implement-complete' in line
+                            for line in self._ran()))
+
+    def test_an_unreadable_fence_fires_nothing(self):
+        self._open_after(0)
+        sup_mod._store_record_position(str(self.state_dir), TID, 'STEP_4_5')
+        (self.state_dir / f'{TID}-fence').write_text('{not json')
+        self._dispatch(self._sup())
+        self.assertEqual(self._ran(), [])
+        self.assertIsNone(post_dispatch.open_for(self.state_dir, TID))
+
+    def test_a_record_of_a_ticket_that_moved_on_fires_nothing(self):
+        self._open_after(0)
+        sup_mod._store_record_position(str(self.state_dir), TID, 'STEP_5')
+        spawn_phase, _fin = self._dispatch(self._sup())
+        self.assertEqual(self._ran(), [])
+        self.assertIn('the ticket is at STEP_5', self.log_file.read_text())
+        self.assertIsNone(post_dispatch.open_for(self.state_dir, TID))
+
+    def test_an_old_record_fires_nothing(self):
+        record = self._open_after(0)
+        record['opened_at'] = '2020-01-01T00:00:00Z'
+        post_dispatch._write(str(self.state_dir), TID, record)
+        sup_mod._store_record_position(str(self.state_dir), TID, 'STEP_4_5')
+        self._dispatch(self._sup())
+        self.assertEqual(self._ran(), [])
+        self.assertIsNone(post_dispatch.open_for(self.state_dir, TID))
 
 
 # ── Slice 4: the manual router's order, and the verify refresh ──────────────

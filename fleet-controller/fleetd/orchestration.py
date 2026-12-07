@@ -46,6 +46,7 @@ from collections import namedtuple
 from pathlib import Path
 
 from fleetd import phase_dispatch
+from fleetd import router_step as _router_step
 
 # What an item's failure means. `blocking` is the table's own word for it.
 FAIL_STOP = 'gate_stop'
@@ -134,6 +135,12 @@ def orchestration_items(table, step_id, when):
 # a route; the step ends in this gate-stop.
 GATE_STOP_ROUTER_STEP_UNAVAILABLE = 'ROUTER_STEP_UNAVAILABLE'
 
+# A blocking post-dispatch item failed where no phase result is at hand to
+# turn into a step failure (after the inspector, or when fleetd starts
+# again). The pending record stays open; the item runs again when the
+# ticket is next dispatched.
+GATE_STOP_POST_DISPATCH_BLOCKED = 'POST_DISPATCH_BLOCKED'
+
 _PLACEHOLDER_RE = re.compile(r'\{([A-Za-z_][A-Za-z0-9_]*)\}')
 _USAGE_RE = re.compile(
     r'^\s*(usage:|.*\bunknown (sub)?command\b|.*\bunknown (argument|option)\b)',
@@ -154,7 +161,7 @@ _ENV_PASS_PREFIXES = ('FLEET_', 'TICKET_')
 _ENV_NEVER = frozenset({'FLEET_GENERATION', 'FLEET_WORKER_PID',
                         'FLEET_WORKER_START_TICKS'})
 _ENV_CTX_KEYS = ('LOG_FILE', 'HB_LOG_FILE', 'CLAUDE_LOG_FILE', 'TICKET_DIR',
-                 'REPOS_ROOT')
+                 'REPOS_ROOT', 'FLEET_STATE_DIR', 'FLEET_PIPELINE_LOG_DIR')
 
 
 def build_item_env(ctx, environ=None):
@@ -166,6 +173,10 @@ def build_item_env(ctx, environ=None):
     `FLEET_GENERATION`, so `flow.sh` and `emit_event` fence on the reaped
     worker's generation. `REPOS_ROOT` is left out when nothing names it;
     `flow.sh` then refuses with exit 13, which is a visible failed item.
+    `FLEET_STATE_DIR` and `FLEET_PIPELINE_LOG_DIR` come from `ctx` as
+    `spawn_worker` sets them for a worker: fleetd's own process may have
+    resolved its state dir without either variable set, and the fence check
+    would then read the wrong directory and find no fence.
     """
     source = os.environ if environ is None else environ
     env = {}
@@ -223,8 +234,10 @@ def substitute_args(args, ctx):
 
 def _unavailable_reason(item, returncode, stdout, stderr):
     """Why a script's answer means "this entry does not exist", or ''."""
-    text = f'{stderr or ""}\n{stdout or ""}'
-    if returncode != 0 and _USAGE_RE.search(text):
+    # stderr only: a script's stdout carries its results, and a result may
+    # quote ticket text ("... unknown option ...") that says nothing about
+    # the script's own interface.
+    if returncode != 0 and _USAGE_RE.search(stderr or ''):
         return 'answered with usage'
     expects = [str(k) for k in (item.get('expects') or [])]
     if expects and returncode == 0 and not any(
@@ -232,6 +245,13 @@ def _unavailable_reason(item, returncode, stdout, stderr):
             for key in expects):
         return f'printed none of {", ".join(expects)}'
     return ''
+
+
+def _run_script(args, timeout, env, cwd=None):
+    """Run one between-phase script through `router_step.run_group`: its
+    own session, the whole process group killed on a timeout, so a script's
+    children (`flow.sh` under `flow-run.sh`) never outlive the item."""
+    return _router_step.run_group(args, timeout, cwd=cwd, env=env)
 
 
 def run_bash_item(item, ctx, lib_dir=None, timeout=600):
@@ -266,10 +286,14 @@ def run_bash_item(item, ctx, lib_dir=None, timeout=600):
         args.append(ctx['tid'])
     args += extra
     try:
-        proc = subprocess.run(args, capture_output=True, text=True,
-                              timeout=timeout, env=_item_env(ctx),
-                              cwd=ctx.get('cwd') or None)
-    except (subprocess.TimeoutExpired, OSError) as exc:
+        proc = _run_script(args, timeout, _item_env(ctx),
+                           cwd=ctx.get('cwd') or None)
+    except subprocess.TimeoutExpired:
+        return StepResult(
+            'bash', FAILED,
+            f'{script.name}: timed out after {timeout}s, process group '
+            f'killed', blocking, None)
+    except OSError as exc:
         return StepResult('bash', FAILED, f'{script.name}: {exc}', blocking,
                           None)
     reason = _unavailable_reason(item, proc.returncode, proc.stdout,
@@ -321,6 +345,9 @@ def run_flow_trigger(item, ctx, lib_dir=None, timeout=180):
     args += [ctx['tid'], trigger]
     if ctx.get('generation'):
         args += ['--generation', str(ctx['generation'])]
+    if ctx.get('FLEET_STATE_DIR'):
+        # The fence marker's directory, named and not left to a fallback.
+        args += ['--state-dir', str(ctx['FLEET_STATE_DIR'])]
     # flow.sh reads trigger data only from `--data key=value`; a bare
     # `key=value` positional used to be ignored, and is now a usage error.
     for key, value in (item.get('data') or {}).items():
@@ -328,10 +355,13 @@ def run_flow_trigger(item, ctx, lib_dir=None, timeout=180):
     env = _item_env(ctx)
     env['FLOW_RUN_FLOW_SH'] = str(flow)
     try:
-        proc = subprocess.run(args, capture_output=True, text=True,
-                              timeout=timeout, env=env,
-                              cwd=ctx.get('cwd') or None)
-    except (subprocess.TimeoutExpired, OSError) as exc:
+        proc = _run_script(args, timeout, env, cwd=ctx.get('cwd') or None)
+    except subprocess.TimeoutExpired:
+        return StepResult(
+            'flow_trigger', FAILED,
+            f'{trigger}: timed out after {timeout}s, process group killed',
+            blocking, None)
+    except OSError as exc:
         return StepResult('flow_trigger', FAILED, f'{trigger}: {exc}',
                           blocking, None)
     if proc.returncode in _FLOW_UNAVAILABLE_CODES:

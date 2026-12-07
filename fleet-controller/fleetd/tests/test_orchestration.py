@@ -718,14 +718,16 @@ class TestBashAndFlowItems(unittest.TestCase):
             lib = Path(tmp) / 'lib'
             lib.mkdir()
             (lib / 'flow-run.sh').write_text('#!/usr/bin/env bash\n')
-            sp.run = fake
+            real = orchestration._run_script
+            orchestration._run_script = (
+                lambda args, timeout, env, cwd=None: fake(args))
             try:
                 result = orchestration.run_flow_trigger(
                     {'kind': 'flow_trigger', 'trigger': 'implement-complete',
                      'on_failure': 'log_and_continue'},
                     {'tid': 'CRE-5'}, lib_dir=lib)
             finally:
-                sp.run = real
+                orchestration._run_script = real
         self.assertFalse(result.blocking)
         self.assertEqual(result.status, orchestration.FAILED)
 
@@ -749,14 +751,16 @@ class TestBashAndFlowItems(unittest.TestCase):
             lib = Path(tmp) / 'lib'
             lib.mkdir()
             (lib / 'flow-run.sh').write_text('#!/usr/bin/env bash\n')
-            sp.run = fake
+            real = orchestration._run_script
+            orchestration._run_script = (
+                lambda args, timeout, env, cwd=None: fake(args))
             try:
                 result = orchestration.run_flow_trigger(
                     {'kind': 'flow_trigger', 'trigger': 'implement-outcome',
                      'data': {'outcome': 'Hard'}},
                     {'tid': 'CRE-5'}, lib_dir=lib)
             finally:
-                sp.run = real
+                orchestration._run_script = real
         self.assertEqual(result.status, orchestration.OK)
         self.assertEqual(seen['args'][-4:],
                          ['CRE-5', 'implement-outcome', '--data', 'outcome=Hard'])

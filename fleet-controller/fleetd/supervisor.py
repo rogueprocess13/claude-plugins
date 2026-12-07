@@ -5260,7 +5260,7 @@ class Supervisor:
         # next spawn: finish its items, then go to the step it names. The
         # finished phase is never spawned again.
         resumed_step, resumed_terminal = self._resume_post_dispatch_locked(
-            tid, table)
+            tid, table, position=step_id, log_file=log_file)
         if resumed_terminal is not None:
             return self._act_on_next_step_locked(
                 tid, resumed_terminal, table, log_file, hb_log_file,
@@ -5650,6 +5650,11 @@ class Supervisor:
                 decision = _phase_mod.next_step(
                     table, step_id, result._replace(result='fail'), counters,
                     log_lines=bracket_lines, is_bug=is_bug)
+                if decision.kind == _phase_mod.NEXT_ADVANCE:
+                    # The failed step is spawned again (a retry); that
+                    # attempt opens its own record. A stop keeps this one
+                    # open, so the blocking item runs again on resume.
+                    _post_dispatch_mod.close(str(self._state_dir), tid)
             elif outcome is not None:
                 decision = outcome
         if router_steps and self._router_step_inspect_locked(
@@ -5679,12 +5684,36 @@ class Supervisor:
         parent = Path(log_file).parent if log_file else None
         cwd = (str(parent.parent) if parent is not None
                and parent.name == 'logs' else None)
+        # The state dir and the log dir exactly as `spawn_worker` gives them
+        # to a worker: fleetd may have resolved its state dir with neither
+        # variable set, and the fence check would then look elsewhere.
         ctx = {'tid': tid, 'LOG_FILE': log_file,
                'HB_LOG_FILE': record.get('hb_log_file', ''),
                'REPOS_ROOT': repos_root,
+               'FLEET_STATE_DIR': str(self._state_dir),
+               'FLEET_PIPELINE_LOG_DIR': _resolved_log_dir(self._state_dir),
                'generation': record.get('generation') or '', 'cwd': cwd}
         ctx['env'] = _orchestration_mod.build_item_env(ctx)
         return ctx
+
+    def _fenced_generation(self, tid):
+        """The generation the ticket's fence marker supersedes, 0 when
+        there is no marker. An unreadable marker counts as fencing every
+        generation: `flow.sh` refuses on it too."""
+        fence_file = self._state_dir / f'{tid}-fence'
+        try:
+            if not fence_file.is_file():
+                return 0
+            return int(json.loads(fence_file.read_text()).get(
+                'fenced_generation', 0) or 0)
+        except (OSError, ValueError, TypeError, AttributeError):
+            return sys.maxsize
+
+    def _post_dispatch_blocked_terminal(self, record):
+        return _phase_mod._terminal(
+            1, _orchestration_mod.GATE_STOP_POST_DISPATCH_BLOCKED,
+            f"a blocking item of {record.get('step', '')} failed; it runs "
+            f"again when the ticket is next dispatched")
 
     def _run_post_dispatch_locked(self, tid, record, table, stage):
         """Run the open record's remaining items of `stage`.
@@ -5752,32 +5781,55 @@ class Supervisor:
         if record is None:
             return decision
         if decision.kind != _phase_mod.NEXT_ADVANCE:
-            # The step ended some other way; its later items do not run.
-            _post_dispatch_mod.close(str(self._state_dir), tid)
+            # The step stopped at one of its own items (a script entry that
+            # is not there, a blocking failure). The record stays open: its
+            # remaining items run when the ticket is dispatched again.
             return decision
         outcome = self._run_post_dispatch_locked(
             tid, record, table, _post_dispatch_mod.STAGE_ALL)
-        if outcome is not None and outcome != 'blocked':
+        if outcome == 'blocked':
+            return self._post_dispatch_blocked_terminal(record)
+        if outcome is not None:
             return outcome
         return decision
 
-    def _resume_post_dispatch_locked(self, tid, table):
-        """A fleetd that starts again with a record open: finish it.
+    def _resume_post_dispatch_locked(self, tid, table, position='',
+                                     log_file=''):
+        """A ticket dispatched with a record open: finish the record.
+
+        This is how a fleetd that stopped between a reap and the next spawn
+        carries on (the startup `reconcile_orphaned_tickets` queues the
+        ticket as incomplete, and the queue leads here), and how a ticket
+        that stopped at one of its items is taken up again.
 
         Returns `(step_id, terminal)`: the step the record names as next
-        (or '' when there is no open record) and a terminal `NextStep` when
-        a script entry is not there.
+        (or '' when there is no usable record) and a terminal `NextStep`
+        when an item stops the sequence again. A stale record
+        (`post_dispatch.stale_reason`) is closed with a warn line and
+        nothing of it runs: the caller dispatches the stored position.
         """
         if _post_dispatch_mod is None:
             return '', None
         record = _post_dispatch_mod.open_for(str(self._state_dir), tid)
         if record is None:
             return '', None
+        stale = _post_dispatch_mod.stale_reason(
+            record, fenced_generation=self._fenced_generation(tid),
+            position=position)
+        if stale:
+            dropped = _post_dispatch_mod.drop_stale(
+                str(self._state_dir), record,
+                log_file or record.get('log_file', ''), stale)
+            print(f"fleetd[{os.getpid()}]: {tid} stale post-dispatch record "
+                  f"of {record.get('step')} closed ({stale}); not run: "
+                  f"{', '.join(dropped) or 'nothing'}", file=sys.stderr)
+            return '', None
         next_step = record.get('next_step', '')
         outcome = self._run_post_dispatch_locked(
             tid, record, table, _post_dispatch_mod.STAGE_ALL)
-        _post_dispatch_mod.close(str(self._state_dir), tid)
-        if outcome is not None and outcome != 'blocked':
+        if outcome == 'blocked':
+            return next_step, self._post_dispatch_blocked_terminal(record)
+        if outcome is not None:
             return next_step, outcome
         return next_step, None
 
