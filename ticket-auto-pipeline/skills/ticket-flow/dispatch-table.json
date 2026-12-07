@@ -277,6 +277,7 @@
           "args": [
             "{LOG_FILE}"
           ],
+          "blocking": false,
           "description": "Always runs after implement. Writes META|outcome-label|info|<Smooth|Rough|Hard>, which the auto-merge check reads.",
           "fleetd": "run"
         },
@@ -299,6 +300,7 @@
           "expects": [
             "PLANNED_FEEDBACK"
           ],
+          "blocking": false,
           "function": "planned_feedback_write",
           "description": "Emits planner feedback for planned tickets; no-op for unplanned.",
           "fleetd": "run"

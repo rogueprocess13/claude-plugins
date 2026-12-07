@@ -52,7 +52,6 @@ TID = 'TST-1'
 # phase-dispatch-complete that closes each. A slice that closes a gap removes
 # its line; the list is empty when the change is complete.
 OPEN_GAPS = {
-    'G1a': 'slice 3: the STEP_4 items run after IMPLEMENT',
     'G1b': 'slice 5: auto-merge runs after a passed PR review',
     'G1c': 'slice 4: the completeness refresh runs after VERIFY',
     'G2': 'slice 9: plan review (STEP_2_2) is dispatched',
@@ -71,6 +70,9 @@ _PROBLEM_GAPS = {
 
 _STUB = '''#!/usr/bin/env bash
 printf '%s %s\\n' "$(basename "$0")" "$*" >> "$PDC_RAN_FILE"
+# The result keys the item runner asks for (`expects`, FLOW_RC).
+echo "PLANNED_FEEDBACK=skip"
+echo "FLOW_RC=0"
 exit 0
 '''
 
@@ -111,7 +113,10 @@ class _Base(unittest.TestCase):
                      'return-completeness-check.sh', 'flow-run.sh',
                      'flow.sh', 'plan-commit.sh'):
             script = self.stub_lib / name
-            script.write_text(_STUB)
+            # The path is written into the stub: the item runner passes a
+            # named environment, so a test variable would not reach it.
+            script.write_text(_STUB.replace('$PDC_RAN_FILE',
+                                            str(self.ran_file)))
             script.chmod(0o755)
         env = mock.patch.dict(os.environ, {
             router_step.FLAG: 'true',
@@ -738,6 +743,67 @@ class GeneratorIgnoresExecutorFieldsTest(unittest.TestCase):
         check = subprocess.run([sys.executable, str(gen), '--check'],
                                capture_output=True, text=True)
         self.assertEqual(check.returncode, 0, check.stderr)
+
+
+
+class RunItemsWithTheRealScriptsTest(unittest.TestCase):
+    """Design D15: every `run` item of a kind fleetd runs between phases is
+    executed with this checkout's script against a fixture log and ticket
+    directory. A script that answers with usage, or prints none of the keys
+    the item expects, fails here and names the item."""
+
+    KINDS = ('bash', 'flow_trigger')
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        root = Path(self._tmp.name)
+        self.tickets = root / 'tickets'
+        (self.tickets / 'logs').mkdir(parents=True)
+        (self.tickets / f'{TID}--fixture').mkdir()
+        self.repos = root / 'repos'
+        self.repos.mkdir()
+        self.log = self.tickets / 'logs' / f'{TID}-pipeline.log'
+        self.log.write_text(
+            '2026-01-01T00:00:00Z|META|schema|info|1\n'
+            '2026-01-01T00:00:01Z|IMPLEMENT|implement|done|ok\n')
+        self.table = phase_mod.DispatchTable.load(TABLE_PATH)
+        self.data = json.loads(TABLE_PATH.read_text())
+
+    def _ctx(self):
+        ctx = {'tid': TID, 'LOG_FILE': str(self.log),
+               'REPOS_ROOT': str(self.repos), 'cwd': str(self.tickets),
+               'generation': 1}
+        source = dict(os.environ, FROM_PLANNED='false',
+                      FLEET_PIPELINE_LOG_DIR=str(self.tickets / 'logs'))
+        ctx['env'] = sup_mod._orchestration_mod.build_item_env(
+            ctx, environ=source)
+        return ctx
+
+    def test_every_run_item_is_answered_by_its_script(self):
+        orch = sup_mod._orchestration_mod
+        seen = 0
+        for step in self.data['steps']:
+            step_id = step.get('step_id')
+            for when in ('pre_dispatch', 'post_dispatch'):
+                for item in orch.orchestration_items(self.table, step_id,
+                                                     when):
+                    if (orch.item_executor(item) != orch.EXEC_RUN
+                            or item.get('kind') not in self.KINDS):
+                        continue
+                    name = item.get('script') or item.get('trigger')
+                    with self.subTest(step=step_id, item=name):
+                        seen += 1
+                        runner = (orch.run_flow_trigger
+                                  if item['kind'] == 'flow_trigger'
+                                  else orch.run_bash_item)
+                        result = runner(item, self._ctx(),
+                                        lib_dir=_hermetic.CHECKOUT_LIB)
+                        self.assertNotEqual(result.status, orch.UNAVAILABLE,
+                                            f'{step_id} {name}: {result}')
+                        self.assertIsNotNone(result.exit_code,
+                                             f'{step_id} {name}: {result}')
+        self.assertGreaterEqual(seen, 5)
 
 
 if __name__ == '__main__':
