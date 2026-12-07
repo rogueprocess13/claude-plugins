@@ -256,6 +256,12 @@ _rs_post_spawn() {
     _route=$(bash "$_RS_DIR/phase-route.sh" "$_rs_phase" "$_rs_log_file" 2>/dev/null) || _route=""
     if [ -n "$_route" ]; then
       printf '%s\n' "$_route"
+      # A VERIFY PASS records the worktree heads it saw, so a later docs-only
+      # PR iteration can carry it (verify-carry.sh check, SUN-54 retro).
+      if [ "$_rs_phase" = VERIFY ] && grep -qx 'ROUTE_VERDICT=PASS' <<<"$_route"; then
+        bash "$_RS_DIR/verify-carry.sh" record "$_rs_tid" --log-file "$_rs_log_file" \
+          ${_rs_repos_root:+--repos-root "$_rs_repos_root"} >/dev/null 2>&1 || true
+      fi
     elif [ "$_rs_phase" = VERIFY ]; then
       printf 'ROUTE_RESULT=fail\nROUTE_VERDICT=FAIL\nROUTE_SOURCE=route-unavailable\n'
     else
@@ -292,6 +298,16 @@ _rs_extra_phases() {
 
 _rs_inspector() {
   [ -n "$_rs_log_file" ] || _rs_usage
+  # STEP_4's outcome-label-check is the call a hand-driven router skips most
+  # often (SUN-51..54 all lacked META|outcome-label); this inspector call is
+  # never skipped. Run it here when no META|outcome-label line follows the
+  # latest IMPLEMENT|implement|done. outcome-label-check.sh is idempotent.
+  if [ "$_rs_phase" = "IMPLEMENT" ] && [ -f "$_rs_log_file" ] &&
+    grep -q '^[^|]*|IMPLEMENT|implement|done|' "$_rs_log_file" &&
+    ! awk -F'|' '$2=="IMPLEMENT"&&$3=="implement"&&$4=="done"{d=NR} $2=="META"&&$3=="outcome-label"{o=NR} END{exit !(o>d)}' "$_rs_log_file"; then
+    echo "router-step: outcome-label-check run from the inspector (the STEP_4 call was missing)" >&2
+    bash "$_RS_DIR/outcome-label-check.sh" "$_rs_tid" "$_rs_log_file" >&2 || true
+  fi
   local _extra=""
   _extra=$(_rs_extra_phases)
   local _pi_out=""

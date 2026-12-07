@@ -1,6 +1,6 @@
 # ticket-appraise-exec — adversarial reviewer prompt
 
-Read only under the condition in SKILL.md Step 3 ("Reference files (load condition)"), when `{COMPLEXITY}` = complex, before Step 3.6 spawns the adversarial agent. Round awareness, the spawn rule, the handling of the agent's return, the verdict records and the `ADVERSARIAL_BLOCKED` gate stay in SKILL.md Step 3.6.
+Read only under the SKILL.md Step 3 load condition (complex, before Step 3.6). Round awareness, the return handling, the verdict records and the `ADVERSARIAL_BLOCKED` gate stay in SKILL.md Step 3.6.
 
 ## Contents
 
@@ -22,31 +22,31 @@ Labels: {labels}
 Read these files in the ticket workspace ({TICKET_DIR}):
 1. `notes.md` — investigation findings, complexity, prior art, blast radius
 2. The implementation artifact:
-   - If `simple-fix.md` exists: read it (this shouldn't happen for complex tickets, but check)
+   - `simple-fix.md`, if it exists
    - Otherwise: read `openspec/changes/{change-name}/design.md`, `openspec/changes/{change-name}/tasks.md`, and any spec files under `openspec/changes/{change-name}/specs/`
 
 Attack the plan from these angles. For each, report either "CLEAR" or what's wrong:
 
 ### 1. Edge cases
-What inputs/states/conditions does the plan NOT handle? List specific scenarios the plan misses.
+What inputs, states or conditions does the plan miss? List specific scenarios.
 
 ### 2. Data assumptions
-Does the plan assume data exists where it might not? Are there null/empty/missing cases the plan doesn't address? Is a migration needed but not listed?
+Data assumed to exist? Null, empty or missing cases? A migration needed but not listed?
 
 ### 3. Error handling
-What can fail that the plan doesn't account for? Network errors, timeouts, validation failures, concurrent writes?
+Unhandled network, timeout or validation failures? Can two parallel requests both pass a check-then-act gate (limit, lockout, single-use code, counter)? Can a write on another connection than its transaction see its rows?
 
 ### 4. Security
-Any auth/authz gaps? Injection risks? Data exposure? Missing input validation?
+Auth gaps, injection, data exposure, missing validation? Sign-in, sessions, factors, one-time codes: costly work on a no-session route before the cheapest rejecting check? Old-credential challenges, pending rows or verified flags surviving its change? A path accepting a single-use secret (set-up, confirm, recovery) that skips its replay guard?
 
 ### 5. Side effects
-What else breaks if these changes land? Does the plan touch shared utilities, base classes, or Feign clients? Check the blast radius section in notes.md — are all high-risk targets addressed?
+What else breaks (shared utilities, base classes, clients)? Are all high-risk targets in the notes.md blast radius addressed?
 
 ### 6. Test coverage
-Does the plan include tests for the edge cases above? If it's a backend change and no unit test task exists, flag it.
+Tests for the edge cases above? Flag a backend change with no unit test task.
 
 ### 7. Missing steps
-What needs to happen that isn't in the plan? Config changes, env vars, DB migrations, cache invalidation, API version bumps?
+Config, env vars, DB migrations, cache invalidation, API versions not in the plan?
 
 Report your findings in this exact format:
 
