@@ -192,20 +192,23 @@ class ScriptCallsTest(_WsCase):
         self.assertIn('BLOCKED this plan', text)
         self.assertTrue(ws.has('|META|plan-revise|info|round#1'))
 
-    def test_exhausted_at_the_cap_of_two(self):
-        cap = phase_mod.DispatchTable.load(TABLE_PATH).get(
-            'STEP_2_2')['revise_loop']['max_iterations']
-        self.assertEqual(cap, 2)
+    def test_exhausted_at_the_tables_cap(self):
+        cap = int(phase_mod.DispatchTable.load(TABLE_PATH).get(
+            'STEP_2_2')['revise_loop']['max_iterations'])
+        self.assertGreaterEqual(cap, 2)
         ws = self.ws()
         ws.exec_done()
-        _prepared, first = ws.review('block')
-        self.assertEqual(first.decision, 'retry')
-        # The revised plan: EXEC ran again.
-        ws.add('EXEC|exec|done|revised')
-        prepared, second = ws.review('block')
-        self.assertEqual(prepared.round, 2)
-        self.assertEqual((second.verdict, second.decision, second.round),
-                         ('BLOCKED', 'exhausted', 2))
+        for round_no in range(1, cap):
+            prepared, done = ws.review('block')
+            self.assertEqual((prepared.round, done.decision),
+                             (round_no, 'retry'))
+            # The revised plan: EXEC ran again.
+            ws.add('EXEC|exec|done|revised')
+        self.assertFalse(ws.has('|META|gate-stop|fail|ADVERSARIAL_BLOCKED'))
+        prepared, last = ws.review('block')
+        self.assertEqual(prepared.round, cap)
+        self.assertEqual((last.verdict, last.decision, last.round),
+                         ('BLOCKED', 'exhausted', cap))
         self.assertTrue(ws.has('|META|gate-stop|fail|ADVERSARIAL_BLOCKED'))
 
     def test_invalid_when_the_reviewer_wrote_no_result(self):

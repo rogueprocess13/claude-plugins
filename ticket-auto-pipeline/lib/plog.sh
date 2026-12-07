@@ -3,6 +3,7 @@
 #
 # Usage:
 #   bash ~/.claude/skills/lib/plog.sh [--log-file PATH] PHASE STEP STATUS [MSG]
+#   (--log-file may also come after the other arguments)
 #
 # Appends `ISO|PHASE|STEP|STATUS|MSG` to "$LOG_FILE" (or PATH). This is a
 # wrapper, never a second writer: the line is whatever `_plog` writes, so the
@@ -38,10 +39,22 @@ _plog_usage() {
   exit 2
 }
 
-if [ "${1:-}" = "--log-file" ]; then
-  [ "$#" -ge 2 ] || _plog_usage
-  LOG_FILE="$2"
-  shift 2
+# --log-file PATH is accepted in any position. Agents often append it after
+# MSG (SUN-54); a trailing flag used to be ignored and the line dropped.
+_plog_args=()
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = "--log-file" ]; then
+    [ "$#" -ge 2 ] || _plog_usage
+    LOG_FILE="$2"
+    shift 2
+    continue
+  fi
+  _plog_args+=("$1")
+  shift
+done
+set -- "${_plog_args[@]+"${_plog_args[@]}"}"
+if [ "$#" -gt 4 ]; then
+  echo "plog.sh: more than PHASE STEP STATUS MSG given (quote MSG); extra arguments ignored" >&2
 fi
 
 [ "$#" -ge 3 ] || _plog_usage

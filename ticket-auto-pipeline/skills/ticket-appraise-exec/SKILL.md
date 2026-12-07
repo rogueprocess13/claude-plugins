@@ -5,7 +5,7 @@ description: Artifact executor for a Linear ticket that has already been investi
 
 # Ticket Appraise — Executor
 
-You have been given a ticket ID as the argument (e.g. `WIL-42`). The investigation phase (`/ticket-appraise`) must already be complete — notes.md must contain a `## Complexity` section and a populated `## Initial Investigation` section. Execute the steps below in order.
+The argument is a ticket ID (e.g. `WIL-42`). `/ticket-appraise` must be complete: notes.md has `## Complexity` and a populated `## Initial Investigation`. Run the steps below in order.
 
 ## Pipeline Preamble
 
@@ -85,7 +85,7 @@ Branch on `{COMPLEXITY}` extracted from notes.md:
 
 ### Reference files (load condition)
 
-**If `{COMPLEXITY}` = simple**, run `bash ~/.claude/skills/lib/skill-ref.sh ticket-appraise-exec references/simple-fix-template.md` before Step 3-Simple writes `simple-fix.md`. **If `{COMPLEXITY}` = complex**, run `bash ~/.claude/skills/lib/skill-ref.sh ticket-appraise-exec references/adversarial-review.md` before Step 3.6 runs the review (not when Step 3.6 is skipped) and `bash ~/.claude/skills/lib/skill-ref.sh ticket-appraise-exec references/verification-plan.md` before Step 3.7 derives the plan, including on a `--from-step` resume (`create-artifact`, `verify-plan-derived`) that skips this step. Read each printed path in full and do not continue until you have read it. If `skill-ref.sh` exits non-zero, run `bash ~/.claude/skills/lib/plog.sh META reference-missing fail "references/<file>.md"` with the file that failed and stop: never write `simple-fix.md`, the reviewer prompt or the verification plan from memory. A simple ticket reads neither complex file; a complex ticket does not read the simple-fix template.
+**If `{COMPLEXITY}` = simple**, run `bash ~/.claude/skills/lib/skill-ref.sh ticket-appraise-exec references/simple-fix-template.md` before Step 3-Simple writes `simple-fix.md`. **If `{COMPLEXITY}` = complex**, run `bash ~/.claude/skills/lib/skill-ref.sh ticket-appraise-exec references/adversarial-review.md` before Step 3.6 runs the review (not when Step 3.6 is skipped) and `bash ~/.claude/skills/lib/skill-ref.sh ticket-appraise-exec references/verification-plan.md` before Step 3.7 derives the plan, including on a `--from-step` resume (`create-artifact`, `verify-plan-derived`) that skips this step. Read each printed path in full and do not continue until you have read it. If `skill-ref.sh` exits non-zero, run `bash ~/.claude/skills/lib/plog.sh META reference-missing fail "references/<file>.md"` with the file that failed and stop: never write `simple-fix.md`, the reviewer prompt or the verification plan from memory.
 
 A `--from-step` resume skips Step 1, so take `{COMPLEXITY}` from notes.md `## Complexity` with the Step 3.4 `get_complexity` call. After a context compaction, read the reference again before continuing the step it covers.
 
@@ -126,6 +126,8 @@ Use as context:
 - Whether any **backend (BE) repos** are involved — use `{BE_SERVICES}` resolved in Step 0.5
 - {If BLAST_RADIUS is not "none":} The blast radius table from notes.md — affected communities, execution flows, and high-risk targets
 
+**Concurrency and auth state:** for a database write on an auth, session, limit, one-time-code, counter or balance path, `design.md` states each write's connection or transaction and the committed rows it must see (an auth library's own pool cannot see the caller's open transaction), how each check-then-act gate holds under parallel requests (row lock, atomic `INSERT … ON CONFLICT … RETURNING`, or count then refund), each no-session route's check order (cheapest rejection first, hashing and outbound calls last), what each credential or factor change removes in the same transaction (sessions, challenges, pending rows, verified flags), and every path that accepts a single-use secret and writes its replay guard. tasks.md tests each, parallel requests included.
+
 **Unit test requirement (BE only):** After `tasks.md` is generated, check whether it contains a task for writing or updating unit tests. If the ticket touches any BE repo and no such task exists, add one explicitly:
 
 ```markdown
@@ -135,7 +137,7 @@ Use as context:
 - Run `{BE_TEST_CMD}` in the affected repo and confirm all tests pass
 ```
 
-Insert this task after the main implementation tasks and before any commit/push tasks. **Human-only steps (#919):** a step an agent may not run (a database reset or drop such as `make reset-…`, any destructive data command, production access) is never an agent task: write it as `- [ ] [human] <exact command and why>`, in tasks.md or simple-fix.md's Completion Checklist. The box still counts as open until a person ticks it.
+Insert it after the main implementation tasks, before any commit/push tasks. **Human-only steps (#919):** a step an agent may not run (a database reset or drop such as `make reset-…`, any destructive data command, production access) is never an agent task: write it as `- [ ] [human] <exact command and why>`, in tasks.md or simple-fix.md's Completion Checklist. The box still counts as open until a person ticks it.
 
 **After writing the artifact, immediately verify the file exists on disk before logging done:**
 ```bash
@@ -160,7 +162,7 @@ After writing the artifact, check that the declared complexity matches what was 
 bash ~/.claude/skills/lib/appraise-exec-coherence.sh "{TICKET-ID}" "{TICKET_DIR}"
 ```
 
-It reads `**Score:**` under `## Complexity` (`notes-parse.sh`), tests `simple-fix.md` and the openspec change dir (`ticket-dir.sh change-dir`, whole-ID match) on disk, and writes the coherence-check heartbeat. A mismatch is several matching change dirs, no score, `simple` with no `simple-fix.md`, or `complex` with no change dir `tasks.md`: it writes `META|gate-stop|fail|COMPLEXITY_ARTIFACT_MISMATCH — declared=… artifact=…` and exits 1. Then stop with non-zero exit so `ticket-auto` halts the pipeline.
+It reads `**Score:**` under `## Complexity` (`notes-parse.sh`), tests `simple-fix.md` and the openspec change dir (`ticket-dir.sh change-dir`, whole-ID match) on disk, and writes the coherence-check heartbeat. A mismatch is several matching change dirs, no score, `simple` with no `simple-fix.md`, or `complex` with no change dir `tasks.md`: it writes `META|gate-stop|fail|COMPLEXITY_ARTIFACT_MISMATCH — declared=… artifact=…` and exits 1. Then stop with a non-zero exit.
 
 It commits nothing; do not commit the plan yourself: the router commits the change dir before the entry gate (`plan-commit.sh`, #912). Exit 0 → proceed to Step 3.5.
 
@@ -170,7 +172,7 @@ It commits nothing; do not commit the plan yourself: the router commits the chan
 
 bash ~/.claude/skills/lib/plog.sh EXEC regression-guard start "Checking plan against prior art"
 
-Read the `## Prior Art` section of notes.md. If it says "No relevant prior art found." and there are no `[local-ticket]` entries → skip this step entirely, proceed to Step 4.
+If notes.md `## Prior Art` says "No relevant prior art found." and has no `[local-ticket]` entries, skip to Step 4.
 
 Otherwise:
 
@@ -182,7 +184,7 @@ Otherwise:
 ```bash
 bash ~/.claude/skills/lib/regression-guard.sh overlap "{TICKET_DIR}/plan-files.txt" "{PRIOR_DIR}"
 ```
-Exit 0: the printed paths (from its ai-context.md) are the overlaps, nothing else. Exit 1 or no dir: a token in both the plan files and the hit's **Key finding**/**Incorporate** lines.
+Exit 0: the printed paths (from its ai-context.md) are the overlaps. Exit 1 or no dir: a token in both the plan files and the hit's **Key finding**/**Incorporate** lines.
 
 **C. For each overlapping file, perform conflict reasoning:**
 
@@ -218,9 +220,9 @@ Map: clear → PASS, CONFLICT → WARN, ADJACENT → WARN, SUPERSEDES → PASS.
 
 ## Step 3.6 — Adversarial Review (complex tickets only)
 
-**Only run this step if `{COMPLEXITY}` = complex.** If simple, skip to Step 4. If `bash ~/.claude/skills/lib/plan-review.sh mode` prints `router`, skip to Step 3.7 without reading `references/adversarial-review.md`: the router reviews the plan next (STEP_2_2).
+**Complex tickets only** (simple: skip to Step 4). Before reading `references/adversarial-review.md`, run `bash ~/.claude/skills/lib/plan-review.sh mode --log-file "$PWD/logs/{TICKET-ID}-pipeline.log"` in its own Bash call (never rely on `TAP_LOG`). If it prints `router`, skip to Step 3.7: the router reviews it. If it prints `unknown` (exit 3), stop and report, never self-review. Only `inline` runs the review below.
 
-**Round awareness (GitHub #203).** First count how many consecutive prior rounds of this review came back BLOCKED for this ticket. The count is deterministic bash — never estimate it yourself:
+**Round awareness (GitHub #203).** Count the prior consecutive BLOCKED rounds in bash, never estimate:
 
 ```bash
 source ~/.claude/skills/lib/adversarial-rounds.sh
@@ -232,11 +234,9 @@ bash ~/.claude/skills/lib/plog.sh EXEC adversarial-review start "Adversarial rev
 
 `ADV_PRIOR_BLOCKS` counts `ADVERSARIAL_BLOCKED` gate-stops since the last PASS/WARNINGS verdict (see `lib/adversarial-rounds.sh`). Shell variables do not survive between Bash calls: note the two printed values and substitute them wherever `{ADV_PRIOR_BLOCKS}` and `{ADV_ROUND}` appear below.
 
-No phase agent holds the Agent tool (#667): run the reviewer prompt yourself, to find what's wrong, missing or under-specified, not to confirm. End the `done` line below with ` — self-review`, and log `plog.sh META gate-warn warn "ADVERSARIAL_SELF_REVIEW — no independent reviewer"`.
+No phase agent holds the Agent tool (#667): run the reviewer prompt yourself, to find what's wrong, missing or under-specified, not to confirm. End the `done` line below with ` — self-review`, and log `plog.sh META gate-warn warn "ADVERSARIAL_SELF_REVIEW — no independent reviewer"`. **⚠️ MANDATORY:** the review is not the end of this skill: continue in the same turn through Steps 3.7 → 3.8 → 4 → 5 → 6 → 7; stopping here leaves the ticket with no Linear comment.
 
-**⚠️ MANDATORY:** the review is not the end of this skill: continue in the same turn through Steps 3.7 → 3.8 → 4 → 5 → 6 → 7; stopping here leaves the ticket with no Linear comment.
-
-Moved to `references/adversarial-review.md` (the reviewer prompt, plus the Approach review block appended from round 3 on, when `{ADV_PRIOR_BLOCKS}` ≥ 2), read per the Step 3 condition.
+Moved to `references/adversarial-review.md` (the prompt, plus the Approach review from round 3 on, when `{ADV_PRIOR_BLOCKS}` ≥ 2), read per the Step 3 condition.
 
 **When the review is done:**
 
@@ -286,13 +286,13 @@ bash ~/.claude/skills/lib/plog.sh EXEC verify-plan-derived start "Deriving verif
 
 **Only run this step if `{COMPLEXITY}` = complex.** If simple, skip to Step 3.8.
 
-Derive a structured verification plan from the ticket and plan artifact. This step produces the `## Verification Plan` section in notes.md that tells `ticket-verify` exactly what to test, who tests it, and how to navigate there. If derivation fails, the ticket has insufficient information — push back before implementation.
+Derive the notes.md `## Verification Plan` from the ticket and plan: what `ticket-verify` tests, as whom, and how to get there. If derivation fails, the ticket lacks information: push back before implementation.
 
-Moved to `references/verification-plan.md` (inputs to read, derivation steps A–E for each criterion, and the push-back triggers with their gate-stop codes and the interactive override), read per the Step 3 condition. Then write the plan below.
+Moved to `references/verification-plan.md` (inputs, derivation steps A–E per criterion, push-back triggers and their gate-stop codes, the interactive override), read per the Step 3 condition. Then write the plan below.
 
 ### Write verification plan to notes.md
 
-After derivation (full success or partial with override), append a `## Verification Plan` section to notes.md. If a `## Verification Plan` section already exists from a prior run, replace it.
+After derivation (full, or partial with override), write the notes.md `## Verification Plan` section, replacing one from a prior run.
 
 ```markdown
 ## Verification Plan
@@ -314,11 +314,11 @@ After derivation (full success or partial with override), append a `## Verificat
 | 2 | ... | ... | ... | ... | ... | ... |
 ```
 
-**Verifiable column:** `✓` if all four dimensions (role scope, nav path, expected behavior, test data) are populated. `✗` if any is missing — but note that missing dimensions trigger push-back above, so this should only appear in interactive override mode.
+**Verifiable column:** `✓` if role scope, nav path, expected behavior and test data are all set; `✗` otherwise (only in interactive override mode, since a gap triggers push-back).
 
 ### Wiki ingestion — Role Scope Registry
 
-After writing the verification plan, append role scope findings to `{TICKETS_ROOT}/app-knowledge.md` under a `## Role Scope Registry` section. This builds a cumulative knowledge base for future appraisals.
+Then append role scope findings to `{TICKETS_ROOT}/app-knowledge.md` under `## Role Scope Registry`, for future appraisals.
 
 **Entry format:**
 ```markdown
@@ -358,15 +358,15 @@ Score the plan against the verify phase's prerequisites. Run it from the tickets
 bash ~/.claude/skills/lib/verify-readiness.sh "{TICKET-ID}" --ticket-dir "{TICKET_DIR}" --artifact "{ARTIFACT}"
 ```
 
-It is the same scorer as the entry gate (`gate-check.sh` Check 2.6, with the same mode classifier as ticket-verify). It logs `EXEC|verify-readiness|start` and `done|{CLEAR|WARNINGS|INCOMPLETE} — advisory, …`, writes the `verify-readiness` heartbeat, replaces the notes.md `## Verification Readiness` section (a prerequisite table whose Source cell is the matching plan line), and prints `VR_STATUS=`, `VR_MODE=`, `VR_MISSING=`, `VR_MISSING_LIST=`. It always exits 0.
+It is the entry gate's scorer (`gate-check.sh` Check 2.6). It logs `EXEC|verify-readiness|start` and `done|{CLEAR|WARNINGS|INCOMPLETE} — advisory, …`, writes the `verify-readiness` heartbeat, replaces the notes.md `## Verification Readiness` section (a prerequisite table whose Source cell is the matching plan line), and prints `VR_STATUS=`, `VR_MODE=`, `VR_MISSING=`, `VR_MISSING_LIST=`. It always exits 0.
 
-**This step never stops the pipeline.** The entry gate alone decides whether a gap holds the ticket. Whatever the status, proceed to Step 4. If `VR_STATUS=INCOMPLETE` and you are interactive (no `--from-auto`), tell the user which prerequisites are missing (`VR_MISSING_LIST`) and that the entry gate will hold the ticket unless the plan supplies them.
+**This step never stops the pipeline** (the entry gate decides): proceed to Step 4. If `VR_STATUS=INCOMPLETE` and you are interactive (no `--from-auto`), tell the user which prerequisites are missing (`VR_MISSING_LIST`) and that the entry gate will hold the ticket unless the plan supplies them.
 
 ---
 
 ## Step 4 — Check for re-appraisal skip (after Step 3.8)
 
-Read notes.md and look for a `## Re-appraisal` section. If it contains `**Changes detected:** no`, skip Steps 5 and 6 — no new comment or state change needed. Proceed directly to Step 7 (Report).
+If notes.md `## Re-appraisal` says `**Changes detected:** no`, skip Steps 5 and 6 (no new comment or state change) and go to Step 7 (Report).
 
 If no `## Re-appraisal` section exists (first run), or `**Changes detected:** yes`, continue to Step 5.
 

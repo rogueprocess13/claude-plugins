@@ -368,6 +368,33 @@ $(cd "$WS" && bash "$d/router-step.sh" inspector VERIFY $TID --log-file "$LOG")"
   [ $rc -eq 0 ] && [ "$(grep -c '^PHASE_INSPECTOR_READY=skip$' <<<"$out")" = 2 ]
 }
 
+# SUN-54 retro: the inspector runs outcome-label-check when the STEP_4 call
+# was skipped (no META|outcome-label after the latest implement done), and
+# only then. The stub records each call instead of touching a manifest.
+test_inspector_runs_missing_outcome_label_check() {
+  _ws_new
+  local d="$WS/lib" rc=0 out
+  cp -r "$RS_LIB_DIR/." "$d"
+  printf '#!/usr/bin/env bash\necho "$1 $2" >>"%s/olc-calls"\nexit 3\n' "$WS" >"$d/outcome-label-check.sh"
+  printf '%s\n' '2026-11-10T10:01:00Z|IMPLEMENT|implement|done|pushed' >>"$LOG"
+  out=$(cd "$WS" && bash "$d/router-step.sh" inspector IMPLEMENT $TID --log-file "$LOG" 2>/dev/null) || rc=1
+  [ "$(cat "$WS/olc-calls" 2>/dev/null)" = "$TID $LOG" ] || rc=1
+  grep -q '^PHASE_INSPECTOR_READY=' <<<"$out" || rc=1
+  # An outcome line after the implement done: no second call.
+  printf '%s\n' '2026-11-10T10:02:00Z|META|outcome-label|info|Rough' >>"$LOG"
+  (cd "$WS" && bash "$d/router-step.sh" inspector IMPLEMENT $TID --log-file "$LOG" >/dev/null 2>&1) || rc=1
+  [ "$(wc -l <"$WS/olc-calls")" -eq 1 ] || rc=1
+  # A later implement (PR iteration) with no new outcome line: called again.
+  printf '%s\n' '2026-11-10T10:03:00Z|IMPLEMENT|implement|done|iteration 1' >>"$LOG"
+  (cd "$WS" && bash "$d/router-step.sh" inspector IMPLEMENT $TID --log-file "$LOG" >/dev/null 2>&1) || rc=1
+  [ "$(wc -l <"$WS/olc-calls")" -eq 2 ] || rc=1
+  # Another phase never calls it.
+  (cd "$WS" && bash "$d/router-step.sh" inspector VERIFY $TID --log-file "$LOG" >/dev/null 2>&1) || rc=1
+  [ "$(wc -l <"$WS/olc-calls")" -eq 2 ] || rc=1
+  _ws_rm
+  return $rc
+}
+
 test_post_spawn_tolerates_missing_return_file() {
   _ws_new
   local rc=0
@@ -678,6 +705,7 @@ _run "#907: designed-path heartbeat fallbacks are not drift" test_retro_designed
 _run "retro-check reasons, drift flag, --no-drift-log" test_retro_reasons_and_drift
 _run "retro-check: missing log, unfilled HB placeholder" test_retro_missing_log_and_unfilled_hb
 _run "inspector failure is non-blocking (exit 0, skip)" test_inspector_failure_is_non_blocking
+_run "inspector IMPLEMENT runs a missing outcome-label-check once" test_inspector_runs_missing_outcome_label_check
 _run "post-spawn tolerates a missing return file" test_post_spawn_tolerates_missing_return_file
 _run "usage errors exit 2" test_usage
 _run "#764 a fresh return wins over the previous phase's file" test_764_fresh_return_wins_over_previous_phase

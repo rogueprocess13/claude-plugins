@@ -162,13 +162,17 @@ class DispatchTest(_Case):
                          phase_mod.PLAN_REVISE_FROM_STEP)
 
     def test_blocked_at_the_cap_stops_with_the_scripts_own_stop(self):
+        cap = int(self.table.get('STEP_2_2')['revise_loop']['max_iterations'])
         self.ws.exec_done()
+        for _round in range(cap - 1):
+            self.dispatch('STEP_2_2')
+            self.reap_review('block')
+            self.ws.add('EXEC|exec|done|revised')
+        self.assertEqual(self.finalized, [])
         self.dispatch('STEP_2_2')
         self.reap_review('block')
-        self.ws.add('EXEC|exec|done|revised')
-        self.dispatch('STEP_2_2')
-        self.reap_review('block')
-        self.assertEqual(self.steps(), ['STEP_2_2', 'STEP_2', 'STEP_2_2'])
+        self.assertEqual(self.steps(),
+                         ['STEP_2_2', 'STEP_2'] * (cap - 1) + ['STEP_2_2'])
         self.assertEqual(
             self.finalized,
             [(1, phase_mod.GATE_STOP_PLAN_REVIEW_BLOCKED, True)])
@@ -176,8 +180,9 @@ class DispatchTest(_Case):
             '|META|gate-stop|fail|ADVERSARIAL_BLOCKED' in line
             for line in self.ws.lines()), 1)
         # A later pass finds the stop, spawns nothing, never the gate.
+        spawned = len(self.spawned)
         self.dispatch('STEP_2_2')
-        self.assertEqual(len(self.spawned), 3)
+        self.assertEqual(len(self.spawned), spawned)
         self.assertEqual(self.finalized[-1][1],
                          phase_mod.GATE_STOP_PLAN_REVIEW_BLOCKED)
 

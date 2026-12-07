@@ -36,9 +36,9 @@ ticket-appraise	157877
 # allow-growth: human-cost-evidence — the complexity-axes and gate reconcile result entry, and the manifest-first human record, in pipeline-log-format.md (+715 bytes, 0.181.0)
 # allow-growth: review-finding-rule — the pr-review-severity and review-notes entry and the two runs.jsonl keys in pipeline-log-format.md (+927 bytes, 0.183.0)
 # allow-growth: auto-mode-no-complexity-hold — the Auto-mode entries section (auto gate done line, POLICY_APPROVAL_NOT_RECORDED, recorded risk line) and the strictest-mode sentence in pipeline-log-format.md (+763 bytes, 0.185.0)
-ticket-appraise-exec	125248
+ticket-appraise-exec	125226
 # allow-growth: adr-gate/references/gate.md (the ADR gate, moved out of adr-gate/SKILL.md) listed so the fingerprint covers the gate a phase follows inline from preamble § 8; read only when the phase composes an ADR request (+11,566 bytes, 0.137.1)
-ticket-appraise-exec:conditional	25886
+ticket-appraise-exec:conditional	25852
 # allow-growth: ticket-setup/references/project-init.md (Step 0.4, read only when CLAUDE.md is missing) registered in the ticket-appraise manifest; the always-loaded row drops by 2,042
 # allow-growth: adr-gate/references/gate.md (the ADR gate, moved out of adr-gate/SKILL.md) listed so the fingerprint covers the gate a phase follows inline from preamble § 8; read only when the phase composes an ADR request (+11,566 bytes, 0.137.1)
 ticket-appraise:conditional	46782
@@ -62,7 +62,7 @@ ticket-implement	147674
 # allow-growth: adr-gate/references/gate.md (the ADR gate, moved out of adr-gate/SKILL.md) listed so the fingerprint covers the gate a phase follows inline from preamble § 8; read only when the phase composes an ADR request (+11,566 bytes, 0.137.1)
 # allow-growth: pre-fix-fails-gate — references/pre-fix-fails.md, read only on a bug ticket with PRE_FIX_FAILS not off (+2,484 bytes, 0.143.0)
 ticket-implement:conditional	23999
-ticket-plan-review	5459
+ticket-plan-review	5431
 # allow-growth: cancel transition (#770) — the Cancel entries section in pipeline-log-format.md and the exit-14 row in ticket-flow/SKILL.md (+659 bytes, 0.129.0)
 # allow-growth: Regression Risk gate (#771) — the REGRESSION_RISK_UNACKNOWLEDGED gate-stop row in pipeline-log-format.md (+220 bytes, 0.132.0)
 # allow-growth: pre-fix-fails-gate — the META|pre-fix-fails entry in pipeline-log-format.md, less SKILL.md trims (+389 bytes, 0.143.0)
@@ -101,7 +101,7 @@ ticket-retro:conditional	4179
 # allow-growth: human-cost-evidence — the complexity-axes and gate reconcile result entry, and the manifest-first human record, in pipeline-log-format.md (+715 bytes, 0.181.0)
 # allow-growth: review-finding-rule — the pr-review-severity and review-notes entry and the two runs.jsonl keys in pipeline-log-format.md (+927 bytes, 0.183.0)
 # allow-growth: auto-mode-no-complexity-hold — the Auto-mode entries section (auto gate done line, POLICY_APPROVAL_NOT_RECORDED, recorded risk line) and the strictest-mode sentence in pipeline-log-format.md (+763 bytes, 0.185.0)
-ticket-verify	178183
+ticket-verify	178136
 # allow-growth: ticket-auto-record — references/record.md (fixed viewport, one frame per settled step, the record.sh append call, password rule, failures ignored), read only when recording is on and VERIFY_MODE=browser (+3,984 bytes, 0.126.0)
 # allow-growth: #761 — one paragraph each in references/build-only.md (diff-only tickets: file and diff checks, no build tool) and references/live-backend.md (api-only tickets: curl and the test command, never a browser), read only in those modes (+917 bytes, 0.126.1)
 # allow-growth: #773 — references/ac-tags.md (guard, tag kept per item, the named test, one verify-ac-tags.sh run per repository, counting and reports), read only when VERIFY_AC_TAGS=true and the ticket has a [unit] criterion (+5,863 bytes, 0.137.0)

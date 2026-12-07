@@ -35,7 +35,7 @@ Event catalogue: [pipeline-heartbeat-format.md](../../pipeline-heartbeat-format.
 - after the verdict: `decision "verification-verdict" "fired" "PASS|FAIL" '{"verdict":"PASS|FAIL","criteria_met":"N","criteria_total":"M"}'`
 
 ### Step dispatch
-**Important:** `browser-session`, `navigate` and `execute-steps` need a live browser session, lost on a crash. If `--from-step` is one of these values, fall back to `build-plan` instead — browser steps always re-run from scratch. In build-only and live-backend mode an `execute-steps` resume re-enters Step 4c / 4c-live at the next unchecked criterion. Any other value (e.g. `seed-apply`) means start at Step 1. Any resume past Step 1.6 (`build-plan`, or a 4c/4c-live `execute-steps` re-entry) first takes the lock alone (Step 1.6a3, `verify-env-up.sh lock`) unless this run skips 1.6; a dead attempt's orphaned lock for this ticket is taken over.
+**Important:** `browser-session`, `navigate` and `execute-steps` need a live browser session, lost on a crash. A `--from-step` with one of them resumes at `build-plan`: browser steps always re-run. In build-only and live-backend mode an `execute-steps` resume re-enters Step 4c / 4c-live at the next unchecked criterion. Any other value (e.g. `seed-apply`) means start at Step 1. Any resume past Step 1.6 (`build-plan`, or a 4c/4c-live `execute-steps` re-entry) first takes the lock alone (Step 1.6a3, `verify-env-up.sh lock`) unless this run skips 1.6; a dead attempt's orphaned lock for this ticket is taken over.
 
 | `--from-step` value | Effective skip to | Restore from |
 |---------------------|-------------------|--------------|
@@ -157,7 +157,7 @@ Some tickets are verified with build tooling or file checks (a parent-POM, a doc
 bash ~/.claude/skills/lib/verify-mode.sh "{TICKET-ID}" --ticket-dir "{ticket-dir}" --root "$TICKETS_ROOT" --env {env}
 ```
 
-Record the printed `VERIFY_MODE` for the rest of this skill. `browser` (the default) runs every step. `build-only` skips Step 1.6, 1.7a/1.7b and Steps 3, 4 and 4b, and runs Step 4c instead. `live-backend` runs Step 1.6 (a real system must be up) but skips 1.7a/1.7b and Steps 3, 4 and 4b, and runs Step 4c-live instead. Step 1g runs in every mode. Steps 2, 6 and 7 carry per-mode variants. The REMEDIATION_BRIEF and reports keep their field names in every mode (Step 7a maps the diagnostics).
+Record the printed `VERIFY_MODE`. `browser` (the default) runs every step. `build-only` skips Step 1.6, 1.7a/1.7b and Steps 3, 4 and 4b, and runs Step 4c instead. `live-backend` runs Step 1.6 (a real system must be up) but skips 1.7a/1.7b and Steps 3, 4 and 4b, and runs Step 4c-live instead. Step 1g runs in every mode. Steps 2, 6 and 7 carry per-mode variants.
 
 ### 1f — Mode reference (load condition)
 
@@ -258,7 +258,7 @@ Only one verify app stack is ever up at a time; a concurrent request queues. One
 bash ~/.claude/skills/lib/verify-env-up.sh up "{TICKET-ID}" --branch "{branch}" --services "{services}" --tickets-root "{TICKETS_ROOT}" --local-url "{LOCAL_URL}"
 ```
 
-`{branch}` is the ticket's branch (`notes-field.sh branch {ticket-dir}`, or `branch-resolve.sh`'s `BRANCH_CONTEXT_RESULT`). `{services}` is the 1.6a list, empty when 1.6a found none or the ticket dir is missing. Exit 0: the stack is up, serves this ticket's code and holds its seed data, and the lock stays held for the criteria. **Any non-zero exit: stop here.** The script has logged a gate-stop and released the lock: exit 1 is `VERIFY_LOCK_TIMEOUT` or one of the gate-stops below; any other code is `env-start.sh`'s own failure, so abort with its error and do not proceed to the browser.
+`{branch}` is the ticket's branch (`notes-field.sh branch {ticket-dir}`, or `branch-resolve.sh`'s `BRANCH_CONTEXT_RESULT`). `{services}` is the 1.6a list, empty when 1.6a found none or the ticket dir is missing. Exit 0: the stack is up, serves this ticket's code and holds its seed data, and the lock stays held for the criteria. **Any non-zero exit: stop here.** The script has logged a gate-stop and released the lock: exit 1 is `VERIFY_LOCK_TIMEOUT` or one of the gate-stops below; any other code is `env-start.sh`'s own failure: abort with its error.
 
 On a resume past Step 1.6 (see Step dispatch), take the lock alone: `bash ~/.claude/skills/lib/verify-env-up.sh lock "{TICKET-ID}"` (exit 1: timed out; stop).
 
@@ -270,11 +270,11 @@ Under the lock, `up` resolves or resyncs this run's own worktree per affected re
 
 ### 1.6b — Run env-start.sh (BE + FE)
 
-`up` then runs `env-start.sh` with `VERIFY_TICKET_ID` and each worktree's `VERIFY_REPO_PATH_<REPO>` exported: `--restart {services} gateway-fe` when 1.6a found services, otherwise everything. `env-start.sh` skips anything already running. No `env-start.sh`: the stack must be pre-started; nothing at `LOCAL_URL` is a `VERIFY_ENV_NOT_STARTED` gate-stop.
+`up` then runs `env-start.sh` with `VERIFY_TICKET_ID` and each worktree's `VERIFY_REPO_PATH_<REPO>` exported: `--restart {services} gateway-fe` when 1.6a found services, otherwise everything. `env-start.sh` skips anything already running. No `env-start.sh`: the stack must be pre-started; nothing at `LOCAL_URL` is a `VERIFY_ENV_NOT_STARTED` gate-stop. If you start it yourself, use `setsid` and write its process-group id to `$(bash ~/.claude/skills/lib/ticket-tmp.sh {TICKET-ID} verify-stack.pgid)`: Step 5 stops the whole group (a `node --watch` or `vite` parent restarts a killed listener). Never stop a server this run did not start.
 
 **env-start.sh contract** (implemented in the consuming workspace, not this plugin): when `VERIFY_REPO_PATH_<REPO>` is set, build and serve that repo from that path instead of `REPOS_ROOT/<repo>` (every path the script derives from the repo dir, such as a worker dir or an env file, follows it), and restart a service that is already running from a different directory rather than skipping it.
 
-**Check what is actually served.** `env-status.sh` reports only up/down, so a stack serving the primary clone reads green: a silent false verdict. Once `env-start.sh` succeeds, `up` compares the checkout behind `LOCAL_URL`'s port, and every port in the project's optional `VERIFY_SERVED_PORTS` CLAUDE.md field, with this ticket's verify worktrees (`verify-env-up.sh served-check`, also in `live-backend` mode). This ticket's code (`served-worktree|done`) continues. An undecided port (no worktree to compare, an unreadable or container-served port) is a visible `VERIFY_SERVED_UNVERIFIED` gate-warn and continues. A port serving a different commit or a dirty checkout of a repo under test is a `VERIFY_SERVED_WRONG_WORKTREE` gate-stop with recovery steps. `VERIFY_SERVED_WORKTREE_ENFORCE=false` downgrades that stop to a gate-warn; `VERIFY_SERVED_WORKTREE_STRICT=true` turns every undecided case into a `VERIFY_SERVED_UNVERIFIED` gate-stop.
+**Check what is actually served.** `env-status.sh` reports only up/down, so a stack serving the primary clone would read green. Once `env-start.sh` succeeds, `up` compares the checkout behind `LOCAL_URL`'s port, and every port in the optional `VERIFY_SERVED_PORTS` CLAUDE.md field, with this ticket's verify worktrees (`verify-env-up.sh served-check`, also in `live-backend` mode). A different commit or a dirty checkout of a repo under test is a `VERIFY_SERVED_WRONG_WORKTREE` gate-stop with recovery steps (a gate-warn under `VERIFY_SERVED_WORKTREE_ENFORCE=false`). An undecided port is a `VERIFY_SERVED_UNVERIFIED` gate-warn (a gate-stop under `VERIFY_SERVED_WORKTREE_STRICT=true`).
 
 ### 1.6c — Apply seeds from merged test-data blockers
 
@@ -615,7 +615,7 @@ Moved to `references/live-backend.md` (run each live check, checkpoint each pass
 
 ## Step 5 — Evaluate pass/fail
 
-Release the verify lock now, before evaluating, so the next queued verify run can start. Idempotent no-op when the lock was never acquired (`--env uat`, `--no-env-start`, or `VERIFY_MODE=build-only`):
+If this run started the stack (Step 1.6b), stop it: `kill -TERM -- -"$(cat <its pgid file>)"`, log `VERIFY|stack-stop|done|pgid=<n>`. Then release the verify lock, before evaluating, so the next queued verify run can start (a no-op when the lock was never acquired: `--env uat`, `--no-env-start`, `VERIFY_MODE=build-only`):
 
 ```bash
 source "$HOME/.claude/skills/lib/verify-lock.sh" 2>/dev/null || true

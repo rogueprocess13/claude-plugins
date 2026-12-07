@@ -576,6 +576,63 @@ test_latest_verdict_later_pass_supersedes_earlier_fail() {
   }
 }
 
+test_latest_verdict_return_completeness_fail_cleared_by_verify_and_review() {
+  # Unticked boxes owned by later phases (wiki docs, PR description, verify)
+  # must not block once VERIFY and a later PR-REVIEW both PASS.
+  _setup
+  write_verifier_result verifier=return_completeness verdict=FAIL criteria_met=36 criteria_total=42 phase=IMPLEMENT attempt=1
+  write_verifier_result verifier=playwright_uat verdict=PASS criteria_met=10 criteria_total=10 phase=VERIFY attempt=1
+  write_verifier_result verifier=pr_review verdict=PASS criteria_met=10 criteria_total=10 phase=PR-REVIEW attempt=1
+  local out
+  out=$(verifier_latest_verdict "$_log")
+  _teardown
+  [ -z "$out" ] || {
+    echo "expected no findings once VERIFY and PR-REVIEW pass, got '$out'" >&2
+    return 1
+  }
+}
+
+test_latest_verdict_return_completeness_fail_after_review_still_blocks() {
+  _setup
+  write_verifier_result verifier=playwright_uat verdict=PASS criteria_met=10 criteria_total=10 phase=VERIFY attempt=1
+  write_verifier_result verifier=pr_review verdict=PASS criteria_met=10 criteria_total=10 phase=PR-REVIEW attempt=1
+  write_verifier_result verifier=return_completeness verdict=FAIL criteria_met=36 criteria_total=42 phase=IMPLEMENT attempt=2
+  local out
+  out=$(verifier_latest_verdict "$_log")
+  _teardown
+  [ "$out" = "return_completeness|IMPLEMENT|FAIL" ] || {
+    echo "expected a FAIL written after the review to block, got '$out'" >&2
+    return 1
+  }
+}
+
+test_latest_verdict_return_completeness_fail_without_verify_pass_blocks() {
+  _setup
+  write_verifier_result verifier=return_completeness verdict=FAIL criteria_met=36 criteria_total=42 phase=IMPLEMENT attempt=1
+  write_verifier_result verifier=pr_review verdict=PASS criteria_met=10 criteria_total=10 phase=PR-REVIEW attempt=1
+  local out
+  out=$(verifier_latest_verdict "$_log")
+  _teardown
+  [ "$out" = "return_completeness|IMPLEMENT|FAIL" ] || {
+    echo "expected FAIL to block without a VERIFY PASS, got '$out'" >&2
+    return 1
+  }
+}
+
+test_latest_verdict_return_completeness_block_never_cleared() {
+  _setup
+  write_verifier_result verifier=return_completeness verdict=BLOCK criteria_met=0 criteria_total=0 phase=IMPLEMENT attempt=1
+  write_verifier_result verifier=playwright_uat verdict=PASS criteria_met=10 criteria_total=10 phase=VERIFY attempt=1
+  write_verifier_result verifier=pr_review verdict=PASS criteria_met=10 criteria_total=10 phase=PR-REVIEW attempt=1
+  local out
+  out=$(verifier_latest_verdict "$_log")
+  _teardown
+  [ "$out" = "return_completeness|IMPLEMENT|BLOCK" ] || {
+    echo "expected BLOCK to stay blocking, got '$out'" >&2
+    return 1
+  }
+}
+
 test_latest_verdict_tracks_per_verifier_phase_pair() {
   # A FAIL for one verifier/phase must not be cleared by a PASS recorded
   # under a different verifier or phase.
@@ -696,6 +753,10 @@ _run "verifier_latest_verdict: reports trailing FAIL" test_latest_verdict_report
 _run "verifier_latest_verdict: reports trailing BLOCK" test_latest_verdict_reports_trailing_block
 _run "verifier_latest_verdict: PASS clears no findings" test_latest_verdict_pass_clears_no_findings
 _run "verifier_latest_verdict: later PASS supersedes earlier FAIL" test_latest_verdict_later_pass_supersedes_earlier_fail
+_run "verifier_latest_verdict: return_completeness FAIL cleared by VERIFY PASS + later PR-REVIEW PASS" test_latest_verdict_return_completeness_fail_cleared_by_verify_and_review
+_run "verifier_latest_verdict: return_completeness FAIL after review still blocks" test_latest_verdict_return_completeness_fail_after_review_still_blocks
+_run "verifier_latest_verdict: return_completeness FAIL without VERIFY PASS blocks" test_latest_verdict_return_completeness_fail_without_verify_pass_blocks
+_run "verifier_latest_verdict: return_completeness BLOCK never cleared" test_latest_verdict_return_completeness_block_never_cleared
 _run "verifier_latest_verdict: tracks per (verifier, phase) pair independently" test_latest_verdict_tracks_per_verifier_phase_pair
 _run "verifier_latest_verdict: ignores non verifier-result log lines" test_latest_verdict_ignores_non_verifier_result_lines
 _run "verifier_latest_verdict: #610 override marker supersedes adversarial BLOCK" test_latest_verdict_override_marker_supersedes_block
