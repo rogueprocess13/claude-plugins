@@ -107,11 +107,11 @@
       "phase_dispatch": "manual-pickup",
       "revise_loop": {
         "counter": "consecutive EXEC|adversarial-review|done|BLOCKED verdicts since the last pass or ADVERSARIAL_BLOCKED gate-stop",
-        "max_iterations": 2,
+        "max_iterations": 3,
         "gate_stop_code": "ADVERSARIAL_BLOCKED",
         "checked": "post_dispatch",
         "body": "plan review -> (on BLOCKED) STEP_2 with --from-step create-artifact and plan-review.md as input -> plan review",
-        "description": "Hard cap of 2 reviews (1 review + 1 revise + 1 re-review). Counted by lib/plan-review.sh from the pipeline log, not by fleetd's evaluate_loop: fleetd does not dispatch this step."
+        "description": "Hard cap of 3 reviews (1 review + up to 2 revise/re-review cycles). Counted by lib/plan-review.sh from the pipeline log, not by fleetd's evaluate_loop: fleetd does not dispatch this step."
       },
       "spawn": {
         "step": "plan-review",

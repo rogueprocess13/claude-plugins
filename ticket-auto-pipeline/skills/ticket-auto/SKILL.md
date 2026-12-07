@@ -527,10 +527,8 @@ stops with VERIFY_EXHAUSTED.
 **Before dispatching**, run a pre-spawn health check and export CLAUDE_LOG_FILE:
 
 ```bash
-# Pre-spawn Playwright MCP config check. MCP tools are not shell commands, so
-# bash cannot probe their reachability; this checks the one thing bash can
-# answer — that an MCP server named `playwright` (the source of the verify
-# agent's mcp__playwright__* tools) is configured. Logs exactly one
+# Pre-spawn check that an MCP server named `playwright` is configured (bash
+# cannot probe MCP reachability). Logs exactly one
 # META|preflight line (done / fail VERIFY_PREFLIGHT_FAILED / skip) and always
 # exits 0. Advisory: proceed either way — a real outage still surfaces as a
 # counted verify attempt. Linear is not checked: verify reaches it through
@@ -541,10 +539,7 @@ bash ~/.claude/skills/lib/verify-preflight.sh "{LOG_FILE}" "$(pwd)" || true
 export CLAUDE_LOG_FILE="./logs/{TICKET-ID}-verify-$(date +%s).log"
 ```
 
-**Before dispatching**, check `VERIFY_LAST` from `detect-resume.sh`. `VERIFY_LAST=fail` means
-the pipeline crashed after a terminal verify FAIL but before the re-implement step ran —
-resuming straight into verify would re-run against the same unfixed code. Dispatch
-re-implement first in that case, not verify:
+**Before dispatching**, run `bash ~/.claude/skills/lib/verify-carry.sh check {TICKET_ID} --log-file "{LOG_FILE}"`: on `VERIFY_CARRY=yes` it logged the last PASS as carried (only docs moved since), so skip the spawn and go to STEP_4_6. Then check `VERIFY_LAST` from `detect-resume.sh`: `fail` means a crash after a terminal verify FAIL, before re-implement ran. Dispatch re-implement first then, not verify:
 
 ```bash
 if [ "{VERIFY_LAST}" = "fail" ]; then

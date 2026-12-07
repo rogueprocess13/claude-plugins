@@ -44,11 +44,11 @@ The result file lists findings as `### F<n> — <blocker|major|minor|nit> — <t
 |---|---|---|
 | `None.` | PASS | Advance to the entry gate (STEP_2_5). |
 | Findings, no `blocker` | WARNINGS | Advance. The findings are appended to `notes.md` under `## Adversarial Review` and recorded as a WARN verifier result, so they travel with the ticket. |
-| At least one `blocker`, first time | BLOCKED | One loop back: STEP_2 re-runs from `create-artifact` with `plan-review.md` as input, revises the plan, and STEP_2_2 reviews again. |
-| At least one `blocker`, second time | BLOCKED | `META\|gate-stop\|fail\|ADVERSARIAL_BLOCKED — round N — …`. The pipeline stops. |
+| At least one `blocker`, under the cap | BLOCKED | One loop back: STEP_2 re-runs from `create-artifact` with `plan-review.md` as input, revises the plan, and STEP_2_2 reviews again. |
+| At least one `blocker`, cap reached (third BLOCKED in a row) | BLOCKED | `META\|gate-stop\|fail\|ADVERSARIAL_BLOCKED — round N — …`. The pipeline stops. |
 | File missing or malformed | none | `META\|gate-stop\|fail\|PLAN_REVIEW_NO_VERDICT`. The next run reviews again. Never a pass. |
 
-The cap is `revise_loop.max_iterations` (2) on STEP_2_2 in `dispatch-table.json`: the number of BLOCKED verdicts since the last passing verdict or `ADVERSARIAL_BLOCKED` gate-stop, counted from the pipeline log. This is the verify retry's shape (two attempts, then a named gate-stop).
+The cap is `revise_loop.max_iterations` (3) on STEP_2_2 in `dispatch-table.json`: the number of BLOCKED verdicts since the last passing verdict or `ADVERSARIAL_BLOCKED` gate-stop, counted from the pipeline log. It was 2 until 0.189.0. On SUN-53 and SUN-54 (complex auth tickets) round 2 blocked on a new blocker, not a carried one, and round 3 passed both times, so a cap of 2 stopped plans that were converging.
 
 The verdict records are the ones Step 3.6 writes inline (`EXEC|adversarial-review|done|<VERDICT>`, the `adversarial_review` verifier result, the `ADVERSARIAL_BLOCKED` gate-stop). So the verdict gate in `flow.sh`, `adversarial-override.sh`, `adversarial-rounds.sh` and the failure classification work unchanged. After a stop a person revises the plan and re-runs `/ticket-auto`, or accepts it with `adversarial-override.sh`.
 
@@ -72,7 +72,7 @@ A ticket-level fleetd worker is the router, so it runs STEP_2_2. fleetd **phase 
 
 ## Step 3.6 and ADVERSARIAL_SELF_REVIEW
 
-STEP_2_2 runs after EXEC, so Step 3.6 can never see a finished independent review. It does not need to: in router mode it is skipped (it reads `plan-review.sh mode`), and its self-review, with `META|gate-warn|warn|ADVERSARIAL_SELF_REVIEW`, runs only when no independent review will follow: flag `false`, or fleetd phase dispatch (`inline`). A simple ticket never runs Step 3.6. So `ADVERSARIAL_SELF_REVIEW` in a log still means no independent reviewer saw that plan.
+STEP_2_2 runs after EXEC, so Step 3.6 can never see a finished independent review. It does not need to: in router mode it is skipped (it reads `plan-review.sh mode --log-file …`, which prints `unknown` and exits 3 when given no log path, never `inline`; and a stray `— self-review` verdict is ignored by `plan_review_state` in router mode), and its self-review, with `META|gate-warn|warn|ADVERSARIAL_SELF_REVIEW`, runs only when no independent review will follow: flag `false`, or fleetd phase dispatch (`inline`). A simple ticket never runs Step 3.6. So `ADVERSARIAL_SELF_REVIEW` in a log still means no independent reviewer saw that plan.
 
 ## Not covered
 

@@ -17,6 +17,42 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.192.0 (2026-12-07) — a later-phase checkbox no longer blocks a reviewed, verified ticket
+
+- **Why.** `return-completeness-check.sh` counts every box in tasks.md, including the ones later phases own (wiki branch and docs, PR description, seed and Playwright run). IMPLEMENT records that as a `return_completeness|IMPLEMENT` FAIL, which is only a warning there. The `flow.sh` verdict gate then read the same FAIL at `pr-review-pass-uat` and refused the move to UAT (`VERDICT_GATE_BLOCKED`, exit 11), although VERIFY and PR review had both passed. The post-VERIFY `--refresh` from #598 re-counts the same unticked boxes, so it re-armed the gate instead of clearing it. Seen twice on 2026-12-05 (two tickets, each 10/10 in VERIFY and PR review); same root as the 2026-12-02 retro item 18.
+- **Fix.** `verifier_latest_verdict` in `lib/verifier-result.sh` treats a `return_completeness|IMPLEMENT` FAIL as superseded when the latest `playwright_uat|VERIFY` verdict is PASS and a `pr_review|PR-REVIEW` PASS was recorded after the FAIL. A FAIL written after that review still blocks, and a `return_completeness` BLOCK (malformed plan) never clears this way.
+- **Tests.** Four new cases in `lib/tests/test-verifier-result.sh`: cleared by VERIFY + later review PASS; a FAIL after the review still blocks; no VERIFY PASS still blocks; a BLOCK stays.
+### Also in 0.192.0 — an EXEC self-review no longer stands in for the router's plan review
+
+- **Why.** On 2026-12-06 a complex ticket's EXEC agent ran `plan-review.sh mode` in a Bash call that had lost `TAP_LOG` (shell variables do not survive between a subagent's Bash calls). With no log path, `mode` fell back to `inline` without a word, so the agent ran the Step 3.6 self-review. `plan_review_state` then read its `WARNINGS — self-review` line as `resolved`, and STEP_2_2's independent review would have been skipped. The router caught it by hand; the independent review then found 8 issues.
+- **Fix.**
+  - `plan-review.sh mode` with no log path from `--log-file`, `TAP_LOG` or `LOG_FILE` prints `unknown` and exits 3 instead of `inline`. A path to a log that does not exist yet (a manual run) still prints `inline`.
+  - `ticket-appraise-exec` Step 3.6 passes `--log-file "$PWD/logs/{TICKET-ID}-pipeline.log"`, runs the check before reading `references/adversarial-review.md`, and stops on `unknown` rather than self-reviewing.
+  - `plan_review_state`, `plan_review_blocked_count` and `plan_review_round` skip `adversarial-review|done|… — self-review` lines, so in router mode a self-review neither resolves STEP_2_2 nor counts as a round. `plan-review.sh prepare` logs `META|gate-warn|warn|PLAN_REVIEW_SELF_REVIEW_IGNORED` once when it sees one.
+- **Tests.** `lib/tests/test-plan-review.sh`: `mode` with no path is `unknown`/exit 3 and with a missing log is `inline`; a router-mode self-review keeps the state at `review` and leaves the blocked count and round alone; the Step 3.6 text check follows the new wording.
+
+### Also in 0.192.0 — plan reviews catch concurrency gaps in one round, and the cap is 3
+
+- **Why.** On 2026-12-06 two complex auth tickets were blocked by the independent plan review in rounds 1 and 2. Each round found one new concurrency or transaction-boundary blocker that had been in the plan from the start (an auth-library write on a pool connection that cannot see the caller's open transaction; a limit read with no lock before a slow hash check; a confirm path that never set the replay guard). Round 3 passed on both, but only after a person re-ran the revise past the `ADVERSARIAL_BLOCKED` gate-stop. Separately, a verify run that started its own dev stack (no `env-start.sh`) left `node --watch` servers running, which held the port for the next ticket's verify.
+- **Fix.**
+  - `ticket-appraise-exec` (plan writer): for a database write on an auth, session, limit, one-time-code, counter or balance path, `design.md` states the connection or transaction of each write and the committed rows it must see, how every check-then-act gate holds under parallel requests, and a tasks.md test that fires parallel requests.
+  - `ticket-plan-review` and the inline reviewer prompt (`references/adversarial-review.md`): list every check-then-act gate and every write on another connection than its transaction, ask whether two parallel requests both pass and whether the connection sees its rows, and report all of them in one round.
+  - The STEP_2_2 cap (`revise_loop.max_iterations` in `dispatch-table.json`, and the `plan_review_cap` fallback) is 3 instead of 2: one review and up to two revise/re-review cycles.
+  - `ticket-verify`: a run that starts the stack itself starts it under `setsid` and records the process-group id; Step 5 stops that whole group (a watcher parent restarts a killed listener) and logs `VERIFY|stack-stop|done`. It never stops a server it did not start.
+- **Size.** The skills stay inside the prompt-size baseline: the new text is offset by tighter wording in the same files, and `make skill-baseline` lowers the entries.
+- **Tests.** `lib/tests/test-plan-review.sh`: the cap test now loops back twice and gate-stops at round 3; the dispatch-table test pins `max_iterations == 3`.
+
+### Also in 0.192.0 — auth-state lifecycle checks, a carried verify PASS, and two log fixes (SUN-54 retro)
+
+- **Why.** On 2026-12-06 one admin sign-in ticket took three plan-review rounds. Each found an auth-state gap the plan had from the start: a costly hash on a no-session route before the cheap rejection, a pending challenge that survived a factor change, and a recovery path that skipped the replay guard. After a PR review, a docs-only fix to the wiki PR still re-ran the whole browser verify on the unchanged app commit (about 13 minutes). The verify agent also wrote `plog.sh … MSG --log-file F`, and the trailing flag was ignored, so those lines never reached the log. The STEP_4 `outcome-label-check.sh` call was skipped once, so the ticket had no outcome label.
+- **Fix.**
+  - `ticket-appraise-exec`, `ticket-plan-review` and `references/adversarial-review.md`: for sign-in, session, factor or one-time-code work, the plan states and the reviewer checks each no-session route's check order (cheapest rejection first), what each credential or factor change removes in the same transaction, and that every path accepting a single-use secret writes its replay guard. The writer guidance is now one "Concurrency and auth state" paragraph.
+  - New `lib/verify-carry.sh`. `router-step.sh post-spawn VERIFY` runs `record` after a PASS route: `META|verify-heads|info|<repo>=<sha>;…`. At STEP_4_5 the router runs `check` first. It carries the last PASS only when that PASS left nothing `UNADDRESSED`, its heads record is present, no new worktree appeared, and every moved worktree is the wiki repo or changed only `*.md` files or files under the repo-root `docs/` or `openspec/` (renames count both paths). A carry writes a new heads line, a `playwright_uat` verifier-result PASS and `VERIFY|verify|done|PASS — carried …`, so detect-resume routes to STEP_4_6 as after a real PASS.
+  - `lib/plog.sh`: `--log-file PATH` is accepted in any position. More than four positional arguments (an unquoted MSG) prints a warning on stderr. `--log-file ""` is still a no-op.
+  - `router-step.sh inspector IMPLEMENT` runs `outcome-label-check.sh` when no `META|outcome-label` line follows the latest `IMPLEMENT|implement|done`.
+- **Size.** The skills stay inside the prompt-size baseline: the new text is offset by tighter wording in the same files.
+- **Tests.** New `lib/tests/test-verify-carry.sh` (13 cases: carry on a wiki-only or docs-only move; no carry on a code move, a nested `docs/` dir, a code file renamed to `.md`, `UNADDRESSED`, no record, a later FAIL or a new worktree; detect-resume routes a carried PASS to STEP_4_6). `test-plog.sh` 7d–7f (trailing flag, flag between arguments, unquoted MSG warning). `test-router-step.sh`: the inspector's outcome-label fallback runs once per implement and never for another phase.
+
 ## 0.191.0 / fleet-controller 0.77.0 (2026-12-07) — phase dispatch: auto-merge, the review-feedback step and the reapprove gate
 
 Changes fleetd only with `FLEET_PHASE_DISPATCH_ENABLE=true` (default `false`). The manual router routes as before; a fleetd with the flag off is unchanged.

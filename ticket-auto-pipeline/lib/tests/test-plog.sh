@@ -10,7 +10,8 @@
 #   4. A `set -e` caller survives the call as its last statement.
 #   5. Missing parent directory is created.
 #   6. `|`, CR and LF in MSG are sanitised to spaces: one 5-field line.
-#   7. --log-file PATH overrides LOG_FILE; --log-file "" is a no-op.
+#   7. --log-file PATH overrides LOG_FILE; --log-file "" is a no-op; the flag
+#      works in any position (after MSG, between STATUS and MSG).
 #   8. MSG is optional (empty 5th field).
 #   9. Usage errors exit 2 and write nothing.
 #  10. Unwritable target exits 1.
@@ -113,6 +114,23 @@ if [ ! -e "$TMP/t7-env.log" ]; then pass "7b: LOG_FILE untouched"; else fail "7b
 rc=0
 bash "$PLOG" --log-file "" VERIFY v "done" ok || rc=$?
 expect "7c: --log-file \"\" is a no-op exit 0" "0" "$rc"
+# SUN-54: agents append the flag after MSG; it used to be ignored and the line dropped.
+(
+  unset LOG_FILE TAP_LOG
+  bash "$PLOG" PR-REVIEW find-pr done "PR #50" --log-file "$TMP/t7d.log"
+)
+expect "7d: trailing --log-file writes there" "ISO|PR-REVIEW|find-pr|done|PR #50" "$(mask "$TMP/t7d.log")"
+(
+  unset LOG_FILE TAP_LOG
+  bash "$PLOG" VERIFY v done --log-file "$TMP/t7e.log" "msg here"
+)
+expect "7e: --log-file between STATUS and MSG" "ISO|VERIFY|v|done|msg here" "$(mask "$TMP/t7e.log")"
+err=$(
+  unset LOG_FILE TAP_LOG
+  bash "$PLOG" --log-file "$TMP/t7f.log" VERIFY v done two words 2>&1 >/dev/null
+)
+expect "7f: unquoted MSG warns" "1" "$(grep -c 'quote MSG' <<<"$err")"
+expect "7f: first word still written" "ISO|VERIFY|v|done|two" "$(mask "$TMP/t7f.log")"
 
 # ── 8. MSG optional ──────────────────────────────────────────────────────────
 LOG_FILE="$TMP/t8.log" bash "$PLOG" MAINTENANCE m start
