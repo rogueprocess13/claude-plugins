@@ -12,6 +12,7 @@ one Linux user, a worker can read fleetd's environment and state directly.
 Pure stdlib. This module must not import `fleetd.supervisor`.
 """
 import os
+import sys
 import threading
 from collections import namedtuple
 
@@ -93,6 +94,18 @@ class SpawnBackend:
         """Exits of processes this backend started. A list of ExitInfo."""
         raise NotImplementedError
 
+    def handle_for(self, pid, start_ticks=None):
+        """The Handle for `pid`: the backend's own when it started the
+        process, else a handle for a process it did not start, carrying the
+        start ticks the caller read from a record (or None)."""
+        return Handle(pid, start_ticks, KIND_WORKER, False)
+
+    def reap(self, handle):
+        """True when the handle's process is known to be gone after an
+        attempt to take its exit. Used between the rungs of a kill; the exit
+        status is dropped, because the caller writes the kill's own record."""
+        raise NotImplementedError
+
     def held(self):
         """Processes the backend still holds from an earlier fleetd life.
 
@@ -144,12 +157,53 @@ def read_start_ticks(pid):
         return None
 
 
+def parse_start_ticks(value):
+    """Start ticks from a record (a string, an int or nothing) as an int, or
+    None when the record holds none."""
+    try:
+        ticks = int(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+    return ticks if ticks > 0 else None
+
+
+def kill_group(pgid, sig):
+    """Signal the process group `pgid`, for a helper process the caller
+    started itself in its own session and still holds (a timeout kill).
+
+    Not for workers: a worker is signalled through `signal(handle, sig)`,
+    which checks the target first. Returns True when the signal was sent.
+    """
+    try:
+        pgid = int(pgid)
+    except (TypeError, ValueError):
+        return False
+    if pgid <= 1 or pgid == os.getpgrp():
+        return False
+    try:
+        os.killpg(pgid, sig)
+    except OSError:
+        return False
+    return True
+
+
+def _exit_info(pid, status):
+    if os.WIFEXITED(status):
+        return ExitInfo(pid, True, 'exit', os.WEXITSTATUS(status))
+    if os.WIFSIGNALED(status):
+        return ExitInfo(pid, True, 'signal', -os.WTERMSIG(status))
+    return ExitInfo(pid, True, 'unknown', status)
+
+
 class LocalBackend(SpawnBackend):
     """Starts the process as a direct child of fleetd, as the same user."""
 
     def __init__(self):
         self._lock = threading.Lock()
-        self._started = {}  # pid -> Handle, every process this backend forked
+        # pid -> Handle, every process this backend forked and has not yet
+        # reaped. `collect` and `reap` remove an entry when they take the
+        # exit.
+        self._started = {}
 
     def start(self, spec):
         # Never trust a copy of the identity pair that came with the spec.
@@ -166,9 +220,108 @@ class LocalBackend(SpawnBackend):
         return handle
 
     def started(self):
-        """Handles of the processes this backend forked (a copy)."""
+        """Handles of the processes this backend forked and has not reaped
+        (a copy)."""
         with self._lock:
             return list(self._started.values())
+
+    def handle_for(self, pid, start_ticks=None):
+        try:
+            pid = int(pid)
+        except (TypeError, ValueError):
+            return Handle(0, None, KIND_WORKER, False)
+        with self._lock:
+            own = self._started.get(pid)
+        if own is not None:
+            return own
+        return Handle(pid, parse_start_ticks(start_ticks), KIND_WORKER, False)
+
+    @staticmethod
+    def _same_process(handle):
+        """False when the pid now names another process than the handle's.
+
+        Only a handle that carries start ticks can be checked. An unreadable
+        /proc entry is not proof of a reuse: the process may have just gone,
+        and the signal call that follows then finds nothing.
+        """
+        if handle.start_ticks is None:
+            return True
+        now = read_start_ticks(handle.pid)
+        return now is None or now == handle.start_ticks
+
+    def signal(self, handle, sig):
+        pid = handle.pid
+        if pid <= 1 or pid == os.getpid():
+            return False
+        try:
+            if os.getpgid(pid) == os.getpgrp():
+                # fleetd's own group. A worker leads its own group; a pid in
+                # ours is not one (or has not reached its own group yet).
+                return False
+        except ProcessLookupError:
+            return False
+        except OSError:
+            pass
+        if not self._same_process(handle):
+            print(f'spawn_backend: pid {pid} is not the process that was '
+                  f'started (start time differs); signal {int(sig)} not sent',
+                  file=sys.stderr)
+            return False
+        try:
+            os.killpg(pid, sig)
+        except ProcessLookupError:
+            return False  # already gone
+        except PermissionError:
+            print(f'spawn_backend: not permitted to signal group {pid}; '
+                  f'signal {int(sig)} not sent', file=sys.stderr)
+            return False
+        return True
+
+    def alive(self, handle):
+        pid = handle.pid
+        if pid <= 1:
+            return False
+        try:
+            os.kill(pid, 0)
+        except OSError:
+            return False
+        return self._same_process(handle)
+
+    def collect(self):
+        """Exits of the processes this backend forked, each taken with its
+        own `waitpid(pid)`. Never `waitpid(-1)`: a helper that another thread
+        started keeps its exit status for the code that waits for it."""
+        out = []
+        with self._lock:
+            for pid in list(self._started):
+                try:
+                    wpid, status = os.waitpid(pid, os.WNOHANG)
+                except ChildProcessError:
+                    # Taken elsewhere (a kill's own reap). Nothing to report.
+                    del self._started[pid]
+                    continue
+                if wpid != pid:
+                    continue
+                del self._started[pid]
+                out.append(_exit_info(pid, status))
+        return out
+
+    def reap(self, handle):
+        pid = handle.pid
+        if pid <= 0:
+            return True
+        with self._lock:
+            try:
+                wpid, _status = os.waitpid(pid, os.WNOHANG)
+            except ChildProcessError:
+                # Not a child of this process (adopted, or already reaped):
+                # there is no exit to take.
+                self._started.pop(pid, None)
+                return True
+            if wpid == pid:
+                self._started.pop(pid, None)
+                return True
+        return False
 
     @staticmethod
     def _child(spec, env):

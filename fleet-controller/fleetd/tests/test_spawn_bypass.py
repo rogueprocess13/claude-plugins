@@ -37,14 +37,9 @@ SUBPROCESS_CALLS = {
     'getstatusoutput',
 }
 
-# module -> primitives it may still hold until its slice moves them.
-PENDING = {
-    'supervisor.py': {'os.kill', 'os.killpg', 'os.waitpid'},
-    'store.py': {'os.kill'},
-    'phase_dispatch.py': {'os.kill'},
-    'router_step.py': {'os.killpg'},
-    'lib_sync.py': {'os.killpg'},
-}
+# module -> primitives it may still hold until its slice moves them. Empty:
+# the move is done. Do not add to it; put the call in the backend.
+PENDING = {}
 
 
 def _os_forbidden(name):

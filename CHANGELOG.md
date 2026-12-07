@@ -21,12 +21,16 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 
 Trusted control plane, Phase 2, pull request 1. fleet-controller only. This is structure for a later phase, not a security boundary: fleetd and its workers are still one Linux user.
 
-- **`fleetd/spawn_backend.py`.** The one module where fleetd starts a worker or a sidecar. `spawn_worker` builds a `LaunchSpec` and calls the backend's `start`; the fork is nowhere else.
+- **`fleetd/spawn_backend.py`.** The one module where fleetd starts, signals, checks and reaps a worker or a sidecar. `spawn_worker` builds a `LaunchSpec` and calls the backend's `start`; no other fleetd module forks, signals a group or waits for a child.
 - **Two kinds of process.** `worker` (a ticket's agent) and `sidecar` (fleetd's own telemetry exporter and observer).
 - **Output files.** fleetd opens a worker's two output files itself, with `O_NOFOLLOW`, and passes the descriptors. A symbolic link at the path is refused: the worker then runs without that captured stream and fleetd prints one line. Before, the link was followed and a failure was silent.
 - **Identity pair.** `FLEET_WORKER_PID` and `FLEET_WORKER_START_TICKS` are set by the backend from inside the child and by nothing else. A copy in fleetd's own environment or in a phase's extra values no longer reaches the worker (before, a phase value won).
-- **Tests.** `fleetd/tests/test_spawn_backend.py` (real children: command, output files, registry record, kill ladder, exit codes, the default worker environment against two golden files) and `fleetd/tests/test_spawn_bypass.py` (static: worker process primitives stay in the backend module; `subprocess` uses per module may not grow).
-- No setting is added. A worker's environment and process group are unchanged.
+- **A signal is checked.** Before fleetd signals a worker's group it compares the process's start time with the one it read at the fork (for an adopted worker: the one in its run record). A different start time means the process id was reused: nothing is sent, and the id reads as not alive. Process id 1 and fleetd's own group are never signalled. When the group signal is refused, fleetd prints one line and no longer signals the single process instead.
+- **The reaper takes only its own.** Exits are collected with one `waitpid(pid)` per process the backend started, no longer `waitpid(-1)`. A helper script that another thread started keeps its exit status (before, the reaper could take it, and the failed helper then read as exit 0).
+- **A child that cannot start exits 127** on any error, so no forked copy of fleetd goes on running supervisor code.
+- **Helpers.** The two timeout kills of a helper's process group (`router_step.run_group`, `lib_sync`) call `spawn_backend.kill_group`. Nothing else about helper processes changes.
+- **Tests.** `fleetd/tests/test_spawn_backend.py` (real children: command, output files, registry record, kill ladder, exit codes, the default worker environment against two golden files, a forged run record, a reused process id, a helper and a worker that exit together) and `fleetd/tests/test_spawn_bypass.py` (static: no worker process primitive outside the backend module; `subprocess` uses per module may not grow).
+- A worker's environment and process group are unchanged.
 
 ## 0.194.0 / fleet-controller 0.79.0 (2026-12-07) — phase dispatch: the transition table and the control-trust debt list
 

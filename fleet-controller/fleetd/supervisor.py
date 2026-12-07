@@ -562,12 +562,18 @@ def scan_registry(state_dir, verify_ownership=False):
     return entries
 
 
-def _pid_is_alive(pid):
-    """Check whether a PID exists in /proc. Best-effort, not authoritative."""
+def _pid_is_alive(pid, start_ticks=None):
+    """Whether `pid` exists. Best-effort, not authoritative.
+
+    A delegate: the check is the spawn backend's `alive`. For a process this
+    fleetd started, the backend also compares the start time it read at the
+    fork, so a reused pid reads as gone. `start_ticks` is what a caller read
+    from a run record, for a process this fleetd did not start.
+    """
     try:
-        os.kill(pid, 0)
-        return True
-    except (OSError, ProcessLookupError):
+        backend = _spawn_backend.get()
+        return backend.alive(backend.handle_for(pid, start_ticks))
+    except (OSError, TypeError, ValueError):
         return False
 
 
@@ -2256,11 +2262,10 @@ def _try_reap(pid):
     zombie until the parent calls waitpid. A zombie responds to kill(pid, 0)
     as "alive", so we must reap before checking liveness.
     """
-    try:
-        wpid, _status = os.waitpid(pid, os.WNOHANG)
-        return wpid == pid
-    except ChildProcessError:
-        return True  # No such child — definitely dead
+    backend = _spawn_backend.get()
+    # Not a child of this fleetd (adopted): there is no exit to take, and
+    # the backend answers True, as `ChildProcessError` did here before.
+    return backend.reap(backend.handle_for(pid))
 
 
 # Wait after the final SIGKILL before checking the worker is gone. A module
@@ -2305,6 +2310,9 @@ def kill_worker(tid, pid, generation, state_dir, reason='fleet-kill',
     reap-time recovery. See Supervisor._record_fleet_kill_exit.
     """
     grace = grace_secs if grace_secs is not None else _env_int('FLEET_KILL_GRACE_SECS', 10)
+    # For a worker this fleetd did not start (adopted), the run record's
+    # start ticks are what the backend compares before it signals.
+    record_ticks = _record_start_ticks(tid, state_dir, pid)
 
     def _is_dead():
         """Check whether the worker is dead, reaping first to catch zombies."""
@@ -2321,7 +2329,7 @@ def kill_worker(tid, pid, generation, state_dir, reason='fleet-kill',
         return KillResult(True, 'cooperative', None)
 
     # ── Step 2: SIGINT to process group ─────────────────────────────────────
-    _signal_process_group(pid, signal.SIGINT)
+    _signal_process_group(pid, signal.SIGINT, record_ticks)
     time.sleep(grace)
 
     if _is_dead():
@@ -2329,7 +2337,7 @@ def kill_worker(tid, pid, generation, state_dir, reason='fleet-kill',
         return KillResult(True, 'SIGINT', None)
 
     # ── Step 3: SIGTERM to process group ──────────────────────────────────
-    _signal_process_group(pid, signal.SIGTERM)
+    _signal_process_group(pid, signal.SIGTERM, record_ticks)
     time.sleep(grace)
 
     if _is_dead():
@@ -2337,7 +2345,7 @@ def kill_worker(tid, pid, generation, state_dir, reason='fleet-kill',
         return KillResult(True, 'SIGTERM', None)
 
     # ── Step 4: SIGKILL to process group ──────────────────────────────────
-    _signal_process_group(pid, signal.SIGKILL)
+    _signal_process_group(pid, signal.SIGKILL, record_ticks)
     time.sleep(KILL_SIGKILL_WAIT_SECS)  # Brief wait for kernel to reap
 
     if _is_dead():
@@ -2362,23 +2370,28 @@ class KillResult:
         return f'KillResult(success={self.success}, method={self.method!r}, error={self.error!r})'
 
 
-def _signal_process_group(pid, sig):
+def _record_start_ticks(tid, state_dir, pid):
+    """Start ticks from the ticket's run record, when that record names
+    `pid`. None when there is no record, another pid, or no ticks in it."""
+    try:
+        data = json.loads((Path(state_dir) / f'{tid}-run.json').read_text())
+        if int(data.get('pid', 0)) != int(pid):
+            return None
+    except (OSError, ValueError, TypeError, AttributeError):
+        return None
+    return _spawn_backend.parse_start_ticks(data.get('start_ticks'))
+
+
+def _signal_process_group(pid, sig, start_ticks=None):
     """Send a signal to the process group whose leader is `pid`.
 
-    Falls back to signalling the process directly if the process group
-    doesn't exist (e.g., the worker already exited between the liveness
-    check and this call).
+    A delegate: the spawn backend sends it, after its checks (never pid 1,
+    never fleetd's own group, never a pid whose start time differs from the
+    one on record). A group that is already gone is fine. There is no
+    fallback to a signal for the single process.
     """
-    try:
-        os.killpg(pid, sig)
-    except ProcessLookupError:
-        pass  # Already dead — that's fine.
-    except PermissionError:
-        # Process group exists but we can't signal it — try direct signal.
-        try:
-            os.kill(pid, sig)
-        except ProcessLookupError:
-            pass
+    backend = _spawn_backend.get()
+    return backend.signal(backend.handle_for(pid, start_ticks), sig)
 
 
 # ── Spawn configuration ────────────────────────────────────────────────────
@@ -3401,7 +3414,9 @@ class ChildReaper:
 
     1. SIGCHLD handler writes a single byte to a pipe.
     2. The main loop sees the pipe is readable and calls reap().
-    3. reap() calls os.waitpid(-1, os.WNOHANG) until no more children.
+    3. reap() asks the spawn backend for the exits of the processes it
+       started (`collect()`, one `waitpid(pid)` each, never `waitpid(-1)`),
+       so a helper started with `subprocess` keeps its own exit status.
 
     This is the standard pattern for integrating signal-driven events
     with an event loop without race conditions or unsafe signal-context
@@ -3446,24 +3461,9 @@ class ChildReaper:
         except (OSError, BlockingIOError):
             pass
 
-        while True:
-            try:
-                wpid, status = os.waitpid(-1, os.WNOHANG)
-            except ChildProcessError:
-                break
-            if wpid == 0:
-                break
-
-            if os.WIFEXITED(status):
-                exit_type = 'exit'
-                exit_code = os.WEXITSTATUS(status)
-            elif os.WIFSIGNALED(status):
-                exit_type = 'signal'
-                exit_code = -os.WTERMSIG(status)
-            else:
-                exit_type = 'unknown'
-                exit_code = status
-
+        for info in _spawn_backend.get().collect():
+            wpid, exit_type, exit_code = (
+                info.pid, info.exit_type, info.exit_code)
             self._exited[wpid] = {
                 'exit_code': exit_code,
                 'exit_type': exit_type,
@@ -4234,7 +4234,11 @@ class Supervisor:
         for entry in list(self._children._workers.values()):
             if not entry.get('adopted'):
                 continue
-            if not _pid_is_alive(entry['pid']):
+            # An adopted worker is not this fleetd's child: its handle comes
+            # from the run record, start ticks included when the record has
+            # them, so a reused pid reads as gone.
+            if not _pid_is_alive(entry['pid'], _record_start_ticks(
+                    entry['tid'], self._state_dir, entry['pid'])):
                 # Preserve the last-known generation before deleting the
                 # registry entry — same continuity contract as scan_registry's
                 # stale-deletion path (see _write_last_generation). Without

@@ -540,6 +540,261 @@ class LocalBackendStart(_Base):
             spawn_backend.set_for_test(previous)
 
 
+class _Unrelated:
+    """A live process that is not a worker: a `sleep` in its own session, as
+    another program of the same user would be."""
+
+    def __init__(self, testcase, new_session=True):
+        import subprocess
+        self.proc = subprocess.Popen(['sleep', '60'],
+                                     start_new_session=new_session)
+        testcase.addCleanup(self._stop)
+
+    @property
+    def pid(self):
+        return self.proc.pid
+
+    def running(self):
+        return self.proc.poll() is None
+
+    def _stop(self):
+        if self.proc.poll() is None:
+            self.proc.kill()
+        self.proc.wait()
+
+
+class CheckedSignal(_Base):
+    """A signal is sent only to a process the backend can stand behind."""
+
+    def setUp(self):
+        super().setUp()
+        self.backend = spawn_backend.get()
+
+    def test_a_forged_run_record_does_not_get_a_stranger_signalled(self):
+        # A run record that names a live process which is not the worker,
+        # with start ticks that are not that process's own.
+        victim = _Unrelated(self)
+        real = spawn_backend.read_start_ticks(victim.pid)
+        (self.state_dir / 'T-9-run.json').write_text(json.dumps({
+            'tid': 'T-9', 'pid': str(victim.pid), 'generation': 1,
+            'started_at': '2000-01-01T00:00:00+00:00',
+            'start_ticks': str(real + 1)}))
+        with mock.patch.object(sup_mod, 'KILL_SIGKILL_WAIT_SECS', 0.05):
+            result = sup_mod.kill_worker('T-9', victim.pid, 1, self.state_dir,
+                                         grace_secs=0.05)
+        self.assertFalse(result.success)
+        self.assertTrue(victim.running())
+
+    def test_a_record_for_another_pid_lends_no_start_ticks(self):
+        (self.state_dir / 'T-9-run.json').write_text(json.dumps({
+            'tid': 'T-9', 'pid': '4000001', 'start_ticks': '77'}))
+        self.assertIsNone(
+            sup_mod._record_start_ticks('T-9', self.state_dir, 4000002))
+        self.assertEqual(
+            sup_mod._record_start_ticks('T-9', self.state_dir, 4000001), 77)
+        self.assertIsNone(
+            sup_mod._record_start_ticks('T-none', self.state_dir, 4000001))
+
+    def test_a_reused_pid_is_not_alive_and_gets_no_signal(self):
+        victim = _Unrelated(self)
+        real = spawn_backend.read_start_ticks(victim.pid)
+        stale = spawn_backend.Handle(victim.pid, real + 1, child=False)
+        self.assertFalse(self.backend.alive(stale))
+        self.assertFalse(self.backend.signal(stale, signal.SIGKILL))
+        self.assertTrue(victim.running())
+        # The same pid with its own start ticks is that process.
+        own = spawn_backend.Handle(victim.pid, real, child=False)
+        self.assertTrue(self.backend.alive(own))
+
+    def test_an_adopted_worker_whose_pid_was_reused_reads_as_gone(self):
+        victim = _Unrelated(self)
+        real = spawn_backend.read_start_ticks(victim.pid)
+        record = self.state_dir / 'T-7-run.json'
+        sup = sup_mod.Supervisor(state_dir=str(self.state_dir),
+                                 pidfile=str(self.state_dir / 'test.pid'))
+        sup._children.add('T-7', pid=victim.pid, generation=1, adopted=True)
+        # The record's own start ticks: the worker is still there.
+        record.write_text(json.dumps({
+            'tid': 'T-7', 'pid': str(victim.pid), 'start_ticks': str(real)}))
+        sup.poll_adopted_workers()
+        self.assertIsNotNone(sup._children.get('T-7'))
+        # Other start ticks: the pid now names another process.
+        record.write_text(json.dumps({
+            'tid': 'T-7', 'pid': str(victim.pid),
+            'start_ticks': str(real + 1)}))
+        sup.poll_adopted_workers()
+        self.assertIsNone(sup._children.get('T-7'))
+        self.assertTrue(victim.running())
+
+    def test_pid_one_is_never_signalled(self):
+        with mock.patch.object(spawn_backend.os, 'killpg') as killpg:
+            for pid in (1, 0, -1):
+                handle = spawn_backend.Handle(pid, None, child=False)
+                self.assertFalse(self.backend.signal(handle, signal.SIGTERM))
+                self.assertFalse(self.backend.alive(handle))
+        killpg.assert_not_called()
+
+    def test_fleetds_own_group_is_never_signalled(self):
+        # A process in the caller's own group, and the caller itself.
+        sibling = _Unrelated(self, new_session=False)
+        self.assertEqual(os.getpgid(sibling.pid), os.getpgrp())
+        for pid in (sibling.pid, os.getpid()):
+            handle = spawn_backend.Handle(pid, None, child=False)
+            self.assertFalse(self.backend.signal(handle, signal.SIGKILL))
+        self.assertTrue(sibling.running())
+
+    def test_no_single_process_signal_when_the_group_signal_is_refused(self):
+        victim = _Unrelated(self)
+        handle = spawn_backend.Handle(victim.pid, None, child=False)
+        with mock.patch.object(spawn_backend.os, 'killpg',
+                               side_effect=PermissionError), \
+                mock.patch.object(spawn_backend.os, 'kill') as kill:
+            self.assertFalse(self.backend.signal(handle, signal.SIGTERM))
+        kill.assert_not_called()
+        self.assertTrue(victim.running())
+
+    def test_a_started_worker_is_alive_and_takes_the_groups_signal(self):
+        pid, _ = self.spawn([PY, '-c', 'import time; print("up", flush=True); '
+                             'time.sleep(60)'])
+        _read_when_ready(self.state_dir / 'T-1-gen1.json')
+        handle = self.backend.handle_for(pid)
+        self.assertTrue(handle.child)
+        self.assertIsNotNone(handle.start_ticks)
+        self.assertTrue(self.backend.alive(handle))
+        self.assertTrue(self.backend.signal(handle, signal.SIGKILL))
+        self.assertTrue(_gone(pid))
+
+    def test_handle_for_a_pid_the_backend_did_not_start(self):
+        handle = self.backend.handle_for(4000003, '55')
+        self.assertEqual((handle.pid, handle.start_ticks, handle.child),
+                         (4000003, 55, False))
+        self.assertIsNone(self.backend.handle_for(4000003, '').start_ticks)
+
+    def test_a_mock_of_pid_is_alive_is_still_what_the_supervisor_reaches(self):
+        (self.state_dir / 'T-8-run.json').write_text(json.dumps({
+            'tid': 'T-8', 'pid': str(os.getpid()), 'generation': 2}))
+        with mock.patch.object(sup_mod, '_pid_is_alive',
+                               return_value=False) as alive:
+            self.assertEqual(sup_mod.scan_registry(self.state_dir), [])
+        alive.assert_called_once_with(os.getpid())
+        self.assertFalse((self.state_dir / 'T-8-run.json').exists())
+
+
+class _AnsweringBackend(spawn_backend.SpawnBackend):
+    """Starts nothing. Records every liveness question and says no."""
+
+    def __init__(self):
+        self.asked = []
+
+    def alive(self, handle):
+        self.asked.append(handle.pid)
+        return False
+
+
+class LivenessGoesThroughTheBackend(_Base):
+
+    def setUp(self):
+        super().setUp()
+        self.backend = _AnsweringBackend()
+        previous = spawn_backend.set_for_test(self.backend)
+        self.addCleanup(spawn_backend.set_for_test, previous)
+
+    def test_supervisor_store_and_phase_dispatch(self):
+        from fleetd import phase_dispatch, store
+        me = os.getpid()
+        self.assertFalse(sup_mod._pid_is_alive(me))
+        self.assertFalse(store._pid_alive(me))
+        self.assertFalse(phase_dispatch._pid_alive(me))
+        self.assertEqual(self.backend.asked, [me, me, me])
+
+
+class Collect(_Base):
+    """The reaper takes the exits of the backend's own processes only."""
+
+    def setUp(self):
+        super().setUp()
+        previous = signal.getsignal(signal.SIGCHLD)
+        self.reaper = sup_mod.ChildReaper()
+        self.addCleanup(signal.signal, signal.SIGCHLD, previous)
+        self.addCleanup(self.reaper.close)
+
+    def test_a_helper_keeps_its_own_exit_status(self):
+        import subprocess
+        import threading
+        codes = []
+
+        def helper():
+            for _ in range(20):
+                codes.append(subprocess.run(
+                    [PY, '-c', 'import sys; sys.exit(3)']).returncode)
+
+        pid, _ = self.spawn([PY, '-c', 'import sys, time; time.sleep(0.5); '
+                             'sys.exit(5)'])
+        thread = threading.Thread(target=helper)
+        thread.start()
+        seen = None
+        deadline = time.monotonic() + 30
+        while (seen is None or thread.is_alive()) \
+                and time.monotonic() < deadline:
+            for entry in self.reaper.reap():
+                if entry[0] == pid:
+                    seen = entry
+        thread.join(30)
+        self.assertEqual(seen, (pid, 5, 'exit'))
+        self.assertEqual(codes, [3] * 20)
+
+    def test_a_reaped_pid_leaves_the_backends_table(self):
+        backend = spawn_backend.get()
+        pid, _ = self.spawn([PY, '-c', 'pass'])
+        self.assertIn(pid, [h.pid for h in backend.started()])
+        deadline = time.monotonic() + 10
+        reaped = []
+        while not reaped and time.monotonic() < deadline:
+            reaped = [e for e in self.reaper.reap() if e[0] == pid]
+            time.sleep(0.02)
+        self.assertEqual(reaped, [(pid, 0, 'exit')])
+        self.assertNotIn(pid, [h.pid for h in backend.started()])
+        self.assertEqual(self.reaper.reap(), [])
+
+    def test_a_kills_own_reap_leaves_nothing_for_the_reaper(self):
+        backend = spawn_backend.get()
+        pid, _ = self.spawn([PY, '-c', 'pass'])
+        deadline = time.monotonic() + 10
+        while not sup_mod._try_reap(pid) and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertNotIn(pid, [h.pid for h in backend.started()])
+        self.assertEqual([e for e in self.reaper.reap() if e[0] == pid], [])
+
+    def test_a_process_that_is_not_a_child_has_no_exit_to_take(self):
+        backend = spawn_backend.get()
+        handle = spawn_backend.Handle(1, None, child=False)
+        self.assertTrue(backend.reap(handle))
+
+
+class HelperGroupKill(unittest.TestCase):
+
+    def test_kill_group_ends_a_helpers_whole_session(self):
+        import subprocess
+        proc = subprocess.Popen(['sleep', '60'], start_new_session=True)
+        try:
+            self.assertTrue(spawn_backend.kill_group(proc.pid,
+                                                     signal.SIGKILL))
+            self.assertEqual(proc.wait(10), -signal.SIGKILL)
+            self.assertFalse(spawn_backend.kill_group(proc.pid,
+                                                      signal.SIGKILL))
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+
+    def test_kill_group_refuses_pid_one_and_the_callers_own_group(self):
+        with mock.patch.object(spawn_backend.os, 'killpg') as killpg:
+            for pgid in (1, 0, os.getpgrp(), 'x', None):
+                self.assertFalse(spawn_backend.kill_group(pgid,
+                                                          signal.SIGKILL))
+        killpg.assert_not_called()
+
+
 class Types(unittest.TestCase):
 
     def test_launch_spec_refuses_an_unknown_kind(self):

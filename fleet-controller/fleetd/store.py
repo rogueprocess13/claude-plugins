@@ -35,6 +35,8 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+from fleetd import spawn_backend
+
 # Bumped when the schema changes shape. fleetd refuses to operate against a
 # version it does not recognise rather than misreading tables that moved.
 SCHEMA_VERSION = 3
@@ -937,8 +939,8 @@ class FleetStore:
 
 def _pid_alive(pid):
     try:
-        os.kill(int(pid), 0)
-        return True
+        backend = spawn_backend.get()
+        return backend.alive(backend.handle_for(int(pid)))
     except (OSError, ValueError, TypeError):
         return False
 
