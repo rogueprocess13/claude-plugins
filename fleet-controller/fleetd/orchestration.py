@@ -58,6 +58,29 @@ FAILED = 'failed'
 SKIPPED = 'skipped'
 UNSUPPORTED = 'unsupported'
 
+# Who executes a declared item under phase dispatch: the item's `fleetd`
+# field in dispatch-table.json (phase-dispatch-complete, design D1).
+#   run          fleetd executes it through this module.
+#   post-spawn   the router-step tail does (`router-step.sh post-spawn` and
+#                `inspector`), called by the supervisor's reap path.
+#   in-phase     the phase skill does it inside the worker.
+#   spawn        fleetd's spawn construction does it (`build_phase_spawn`).
+#   router-only  only the manual router does it; needs `fleetd_reason` and
+#                `fleetd_takeover` (the later slice or phase that takes it).
+EXEC_RUN = 'run'
+EXEC_POST_SPAWN = 'post-spawn'
+EXEC_IN_PHASE = 'in-phase'
+EXEC_SPAWN = 'spawn'
+EXEC_ROUTER_ONLY = 'router-only'
+FLEETD_EXECUTORS = frozenset({EXEC_RUN, EXEC_POST_SPAWN, EXEC_IN_PHASE,
+                              EXEC_SPAWN, EXEC_ROUTER_ONLY})
+
+
+def item_executor(item):
+    """The item's declared executor, or '' when the table names none."""
+    return str(item.get('fleetd') or '')
+
+
 StepResult = namedtuple('StepResult', 'kind status detail blocking exit_code')
 StepResult.__doc__ = """The outcome of one declared orchestration item.
 
@@ -566,6 +589,55 @@ def run_env(item, ctx, lib_dir=None, timeout=None):
 def _flow_script(lib_dir=None):
     """Locate `flow.sh` (see `phase_dispatch.ticket_flow_script`)."""
     return phase_dispatch.ticket_flow_script(lib_dir)
+
+
+CoverageProblem = namedtuple('CoverageProblem', 'code step_id detail')
+
+# Table rows that are exits, not steps fleetd dispatches.
+_EXIT_ACTIONS = frozenset({'terminal', 'error'})
+
+
+def coverage_problems(table):
+    """Every place the table declares work phase dispatch has no owner for.
+
+    The acceptance check of phase-dispatch-complete (design D15), kept here
+    so a test, and later a boot check, ask one function. Codes:
+
+    - `action`: the step's `action` has no supervisor branch.
+    - `unrouted`: `next_step` has no case for the step.
+    - `manual-pickup`: the table says fleetd does not dispatch the step.
+    - `executor`: an item has no valid `fleetd` value.
+    - `router-only`: a `router-only` item lacks its reason or its takeover.
+    """
+    problems = []
+    for step in table.steps:
+        step_id = step.get('step_id', '')
+        action = step.get('action')
+        if action not in phase_dispatch.HANDLED_ACTIONS:
+            problems.append(CoverageProblem(
+                'action', step_id, f'no supervisor branch for {action!r}'))
+        if action not in _EXIT_ACTIONS and action != 'alias':
+            if step_id not in phase_dispatch.ROUTED_STEPS:
+                problems.append(CoverageProblem(
+                    'unrouted', step_id, 'next_step has no case'))
+            if step.get('phase_dispatch') == 'manual-pickup':
+                problems.append(CoverageProblem(
+                    'manual-pickup', step_id, 'not dispatched by fleetd'))
+        for when in ('pre_dispatch', 'post_dispatch'):
+            for index, item in enumerate(step.get(when) or []):
+                where = f'{when}[{index}] {item.get("kind")}'
+                executor = item_executor(item)
+                if executor not in FLEETD_EXECUTORS:
+                    problems.append(CoverageProblem(
+                        'executor', step_id,
+                        f'{where}: fleetd={executor!r}'))
+                elif executor == EXEC_ROUTER_ONLY and not (
+                        item.get('fleetd_reason')
+                        and item.get('fleetd_takeover')):
+                    problems.append(CoverageProblem(
+                        'router-only', step_id,
+                        f'{where}: needs fleetd_reason and fleetd_takeover'))
+    return problems
 
 
 def plan_step(table, step_id, when, ctx):

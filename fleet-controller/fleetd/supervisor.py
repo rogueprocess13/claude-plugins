@@ -3025,6 +3025,28 @@ def _fleet_plugin_version():
     return _FLEET_PLUGIN_VERSION
 
 
+class WholeTicketSpawnRefused(Exception):
+    """A whole-ticket run was asked for while phase dispatch is on."""
+
+
+def spawn_whole_ticket(tid, generation, state_dir, reason='dispatched',
+                       cmd_override=None, claude_bin=None, claude_cmd=None):
+    """Start one worker that runs a whole ticket (`/ticket-auto <tid>`).
+
+    The one builder of a whole-ticket run (phase-dispatch-complete, design
+    D13). With phase dispatch on, every ticket goes step by step through
+    fleetd, so this refuses: a whole-ticket worker would decide its own
+    transitions. Returns `spawn_worker`'s `(pid, session_id)`.
+    """
+    if FLEET_PHASE_DISPATCH_ENABLE:
+        raise WholeTicketSpawnRefused(
+            f'{tid}: whole-ticket spawn refused, phase dispatch is on')
+    return spawn_worker(
+        tid=tid, generation=generation, state_dir=state_dir, reason=reason,
+        cmd_override=cmd_override, claude_bin=claude_bin,
+        claude_cmd=claude_cmd)
+
+
 class SpawnError(Exception):
     """Raised when a worker cannot be spawned."""
 
@@ -5095,7 +5117,7 @@ class Supervisor:
             generation = self._resolve_generation(tid)
 
             try:
-                pid, session_id = spawn_worker(
+                pid, session_id = spawn_whole_ticket(
                     tid=tid,
                     generation=generation,
                     state_dir=str(self._state_dir),
@@ -5104,7 +5126,7 @@ class Supervisor:
                     claude_bin=self._claude_bin,
                     claude_cmd=self._claude_cmd,
                 )
-            except OSError as exc:
+            except (OSError, WholeTicketSpawnRefused) as exc:
                 print(
                     f"fleetd[{os.getpid()}]: failed to spawn {tid}: {exc}",
                     file=sys.stderr,
@@ -5200,6 +5222,9 @@ class Supervisor:
             # SKILL.md's "every exit path calls pipeline-finalize.sh" rule.
             log_file = (result.fields.get('LOG_FILE')
                        or str(self._state_dir / f'{tid}-pipeline.log'))
+            if not self._transition_allowed_locked(
+                    tid, '', _phase_mod.TRANSITION_TERMINAL):
+                return False
             _orchestration_mod.finalize_terminal(table, tid, 1, '', log_file)
             _notify_gate_stop(
                 self._fleet_lib_dir, self._state_dir, tid,
@@ -5242,8 +5267,33 @@ class Supervisor:
             )
         return dispatched
 
+    def _transition_allowed_locked(self, tid, step_from, step_to):
+        """Ask `phase_dispatch.transition_hook` before a spawn or terminal.
+
+        `position` is what fleetd's own store records for the ticket, never
+        the log (phase-dispatch-complete, design D13). The hook allows
+        everything today. A hook that raises refuses the transition: the
+        ticket stays where it is and the error is printed.
+        """
+        recorded = _store_get_position(str(self._state_dir), tid)
+        position = (recorded or {}).get('position', '') if isinstance(
+            recorded, dict) else ''
+        try:
+            verdict = _phase_mod.transition_hook(
+                tid, step_from or position, step_to, position)
+        except Exception as exc:
+            print(f"fleetd[{os.getpid()}]: {tid} transition hook failed "
+                  f"before {step_to}: {exc}", file=sys.stderr)
+            return False
+        if verdict != _phase_mod.TRANSITION_ALLOW:
+            print(f"fleetd[{os.getpid()}]: {tid} transition to {step_to} "
+                  f"not allowed ({verdict})", file=sys.stderr)
+            return False
+        return True
+
     def _dispatch_step_locked(self, tid, step_id, table, log_file,
-                              hb_log_file, env_file, reason, counters=None):
+                              hb_log_file, env_file, reason, counters=None,
+                              step_from=''):
         """Make `step_id` happen, however that step's `action` requires
         (task 10.1.9, design.md D22).
 
@@ -5284,6 +5334,10 @@ class Supervisor:
             counters = _phase_mod.resolve_loop_counters(
                 log_lines, _phase_mod.read_verify_ctl(log_file))
 
+        # The one seam every step passes before anything is spawned or run.
+        if not self._transition_allowed_locked(tid, step_from, step_id):
+            return False
+
         if step_id == _phase_mod.PR_ITERATE:
             try:
                 self.spawn_pr_iterate(
@@ -5323,7 +5377,7 @@ class Supervisor:
             decision = _phase_mod.next_step(table, step_id, exit_code, counters)
             return self._act_on_next_step_locked(
                 tid, decision, table, log_file, hb_log_file, env_file,
-                reason, counters)
+                reason, counters, step_from=step_id)
 
         if action == 'bash_then_optional_agent':
             if _router_step_on():
@@ -5355,7 +5409,7 @@ class Supervisor:
             decision = _phase_mod.next_step(table, step_id, None, counters)
             return self._act_on_next_step_locked(
                 tid, decision, table, log_file, hb_log_file, env_file,
-                reason, counters)
+                reason, counters, step_from=step_id)
 
         if action == 'agent_sequence':
             # STEP_5 spawns two agents in sequence with no per-sub-step
@@ -5410,7 +5464,8 @@ class Supervisor:
                 f'/ticket-auto {tid} to continue')
 
     def _act_on_next_step_locked(self, tid, decision, table, log_file,
-                                 hb_log_file, env_file, reason, counters):
+                                 hb_log_file, env_file, reason, counters,
+                                 step_from=''):
         """Act on one `phase_dispatch.next_step` decision (task 10.1.9).
 
         `counters` is passed through unchanged, never re-derived: a
@@ -5419,6 +5474,9 @@ class Supervisor:
         current as of the phase that just finished — still is.
         """
         if decision.kind == _phase_mod.NEXT_TERMINAL:
+            if not self._transition_allowed_locked(
+                    tid, step_from, _phase_mod.TRANSITION_TERMINAL):
+                return False
             _orchestration_mod.finalize_terminal(
                 table, tid, decision.exit_code, decision.gate_stop_code,
                 log_file, already_logged=decision.already_logged)
@@ -5453,7 +5511,7 @@ class Supervisor:
 
         return self._dispatch_step_locked(
             tid, decision.step_id, table, log_file, hb_log_file, env_file,
-            reason, counters=counters)
+            reason, counters=counters, step_from=step_from)
 
     def _advance_phase_dispatch_locked(self, tid, entry, exit_code, exit_type):
         """Decide and act on what comes after one reaped phase worker
@@ -5549,12 +5607,12 @@ class Supervisor:
                          and _phase_mod.plan_review_router(all_lines)))
         if router_steps and self._router_step_inspect_locked(
                 tid, phase_token, decision, log_file, hb_log_file, env_file,
-                reason, counters):
+                reason, counters, step_from=step_id):
             # The inspector worker is running; its reap acts on `decision`.
             return
         self._act_on_next_step_locked(
             tid, decision, table, log_file, hb_log_file, env_file, reason,
-            counters)
+            counters, step_from=step_id)
 
     def _run_pre_dispatch_locked(self, tid, step_id, table, log_file,
                                  hb_log_file):
@@ -5642,7 +5700,7 @@ class Supervisor:
 
     def _router_step_inspect_locked(self, tid, phase_token, decision,
                                     log_file, hb_log_file, env_file, reason,
-                                    counters):
+                                    counters, step_from=''):
         """Run the inspector prelude; spawn the inspector agent if it asks.
 
         Returns True when an inspector worker was spawned — the caller must
@@ -5665,7 +5723,7 @@ class Supervisor:
             tid, phase, instructions, log_file, hb_log_file=hb_log_file,
             env_file=env_file)
         aux = {'kind': 'inspector', 'phase': phase, 'decision': decision,
-               'counters': dict(counters or {})}
+               'counters': dict(counters or {}), 'step_from': step_from}
         try:
             self.spawn_router_aux(tid, spawn, log_file,
                                   hb_log_file=hb_log_file, env_file=env_file,
@@ -5733,7 +5791,8 @@ class Supervisor:
             _router_step_mod.inspector_done(aux['phase'], tid, log_file, text)
             self._act_on_next_step_locked(
                 tid, aux['decision'], table, log_file, hb_log_file, env_file,
-                reason, aux.get('counters') or {})
+                reason, aux.get('counters') or {},
+                step_from=aux.get('step_from', ''))
             return
 
         if aux.get('kind') == 'prescan':
