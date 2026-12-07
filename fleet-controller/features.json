@@ -280,7 +280,7 @@
         { "flag": "FLEET_ROUTER_STEP_SHELL", "note": "fleetd refuses to start phase dispatch without it: only router-step.sh post-spawn records the phase verdict, and a loop-bearing phase with no verdict fails closed" }
       ],
       "recommend": "situational",
-      "why": "Its rollout is not switched on: trial it on one fleetd instance and compare outcomes before relying on it. fleetd runs the items after implement and verify (outcome label, planner feedback, implement-complete, completeness refresh) from 0.76.0, and the auto-merge, the review-feedback step and the reapprove gate from 0.77.0; the plan review and the maintenance sequence from 0.78.0, so no step is left to the manual router. Enable it together with FLEET_ROUTER_STEP_SHELL (see the checklist in fleet-controller/CLAUDE.md).",
+      "why": "Its rollout is not switched on. fleetd runs every step of the dispatch table under this flag since 0.78.0, so no step is left to the manual router; the default stays false until the owner's live check passes (fleet-controller/CLAUDE.md, 'Before the defaults change'). Trial it on one fleetd instance together with FLEET_ROUTER_STEP_SHELL and work through the checklist there. Who makes each transition: fleet-controller/docs/phase-transitions.md. What the control side still trusts: fleet-controller/docs/control-trust-debt.md.",
       "docs": "fleet-controller/CLAUDE.md#phase-level-dispatch-two-invocation-modes"
     },
     {

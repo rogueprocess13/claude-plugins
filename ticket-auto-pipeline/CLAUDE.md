@@ -315,7 +315,7 @@ The `personas/` directory provides in-house role guidance as plain markdown refe
 
 ## State machine
 
-Defined in `skills/ticket-flow/workflow.json`. 22 triggers across 8 states: the 11 state-changing child triggers below, the 3 epic triggers, and 8 that change flags or facts only (`implement-outcome`, `pr-review-pass-merge-pending`, `pr-review-fail`, `needs-info`/`-resolved`, `needs-adr`/`-resolved`, `re-claim`). The public diagram (`docs/ticket-auto-pipeline-diagram.html`) is held to this file by `check-diagram-drift.py`:
+Defined in `skills/ticket-flow/workflow.json`. 22 triggers across 8 states: the 11 state-changing child triggers below, the 3 epic triggers, and 8 that change flags or facts only (`implement-outcome`, `pr-review-pass-merge-pending`, `pr-review-fail`, `needs-info`/`-resolved`, `needs-adr`/`-resolved`, `re-claim`). A new trigger also needs a row in `fleet-controller/docs/phase-transitions.md` (who fires it, and whether inside a worker); fleet's `test_phase_transitions_doc.py` fails without it. The public diagram (`docs/ticket-auto-pipeline-diagram.html`) is held to this file by `check-diagram-drift.py`:
 
 ```
 Backlog → Todo (appraise-start)

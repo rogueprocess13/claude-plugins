@@ -166,11 +166,19 @@ call stubbed, no worker forked) and `tests/test_router_step_parity.py`
 (the bash scripts against the retained Python port; deleted with the port).
 `test_supervisor.py` is not to grow.
 
-**Rollout is not yet switched on.** Both paths are fully implemented and
-tested; fleetd still dispatches every ticket through the ticket-level path
-by default. Moving the default to phase-level is a separate, later step —
-feature-flag first, compare outcomes on a subset, then promote — tracked
-outside this file.
+**Rollout is not switched on.** Every step of the table has an owner under
+phase dispatch since 0.78.0, and both flags still default to `false`
+(`fleetd/tests/test_phase_transitions_doc.py` fails when a catalog default
+changes). Two reference pages, kept out of this file:
+
+- `docs/phase-transitions.md`: every stage and step transition, who makes it,
+  whether it fires inside a worker, the next fleetd boundary and where its
+  inputs come from; also the paths where one process still runs several
+  phases. The same test fails when a `workflow.json` trigger, a table step or
+  a route function is not on the page.
+- `docs/control-trust-debt.md`: every control-side place that runs a script
+  with the whole environment, runs git in a worker repository, or decides on
+  worker-written content.
 
 **Before enabling `FLEET_PHASE_DISPATCH_ENABLE`** (checklist; every item must
 hold on the host):
@@ -178,15 +186,34 @@ hold on the host):
 - [ ] `FLEET_ROUTER_STEP_SHELL=true` on the same fleetd (enforced at boot).
 - [ ] One real ticket run with both flags on shows a `META|phase-result` line
       after every IMPLEMENT, VERIFY and PR-REVIEW bracket, and a
-      `META|claim-delta` after every VERIFY. A VERIFY with no verdict now
+      `META|claim-delta` after every VERIFY. A VERIFY with no verdict
       retries implement (Track 0.5), so a missing record shows up as a
       `VERIFY_EXHAUSTED` gate-stop, not as a passed ticket.
-- [ ] `run_auto_merge` (STEP_4_6 `post_dispatch`) is executed by fleetd
-      (fleet-controller 0.77.0). It refuses any PR whose number is not numeric
-      or whose head is not the ticket's `META|branch-context` `ticket=` branch
-      (Track 0.1). Confirm a real ticket's `branch-context` line carries
-      `ticket=`, and that a passed review leaves a
-      `PR-REVIEW|pr-review|done|OK` line followed by `META|pr-auto-merge|…`.
+- [ ] A real ticket's `META|branch-context` line carries `ticket=`, and a
+      passed review leaves `PR-REVIEW|pr-review|done|OK` followed by
+      `META|pr-auto-merge|…` (`run_auto_merge` refuses a PR whose number is
+      not numeric or whose head is not that branch).
+- [ ] A complex ticket with plan review on shows `EXEC|plan-review|waiting`,
+      one reviewer worker and the bracket's `done` or `fail` line before the gate.
+- [ ] STEP_5 shows one worker per sub-step and one
+      `MAINTENANCE|maintenance|done|clean` line.
+
+**Before the defaults change (owner-gated).** Only the owner runs this check
+and decides the flip; no agent ticks these. On one fleetd with both flags on
+and no manual router run:
+
+- [ ] Three real tickets from dispatch to merge: one simple, one complex with
+      plan review on, one whose pull request got a person's comment (so
+      STEP_5_5 is seen).
+- [ ] One verify retry or one PR iteration.
+- [ ] One fleetd restart in the middle of a ticket.
+- [ ] Each post-dispatch item ran exactly once per ticket, and no outbox
+      event is duplicated.
+- [ ] The reviewer worker wrote nothing outside its result file.
+- [ ] Every item of the checklist above ticked, with the log lines quoted.
+
+The flip and the removal of the Python `needs_retro` port are a separate
+change.
 
 ### Table items: who runs each one (phase-dispatch-complete)
 
@@ -249,7 +276,7 @@ Tests: `fleetd/tests/test_post_dispatch.py`, `fleetd/tests/test_auto_merge_super
 - A worker adopted after a fleetd restart has no step or sub-step in its child entry (true of every phase worker); the stored position resumes the ticket at the same sub-step, which runs again.
 - Rollback: roll back both plugins together or turn phase dispatch off (an older fleetd raises at STEP_2_2 on this table), and clear any `STEP_5#<n>` position (CHANGELOG 0.193.0).
 
-Two seams for the control-plane phases: `spawn_whole_ticket` (`supervisor.py`) is the one builder of a whole-ticket run and refuses when phase dispatch is on; `phase_dispatch.transition_hook(tid, step_from, step_to, position)` is asked before every phase spawn and every terminal, with `position` read from fleetd's store. It allows everything today.
+Two seams for the control-plane phases: `spawn_whole_ticket` (`supervisor.py`) is the one builder of a whole-ticket run and refuses when phase dispatch is on; `phase_dispatch.transition_hook(tid, step_from, step_to, position)` is asked before every phase spawn and every terminal, with `position` as stored (`STEP_5#1`; parse it with `parse_position`). It allows everything today. Most triggers fire inside a worker and reach the hook only at the next boundary (`docs/phase-transitions.md`, section 3).
 
 ## Worker exit records & recovery
 
