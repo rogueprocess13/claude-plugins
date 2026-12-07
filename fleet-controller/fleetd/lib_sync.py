@@ -24,6 +24,8 @@ import signal
 import subprocess
 from pathlib import Path
 
+from fleetd import spawn_backend
+
 DEFAULT_TIMEOUT_SECS = 10.0
 
 _OWN_ROOT = Path(__file__).resolve().parent.parent
@@ -95,10 +97,7 @@ def _check(root, timeout, home, env):
     try:
         out, _ = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except OSError:
-            pass
+        spawn_backend.kill_group(proc.pid, signal.SIGKILL)
         try:
             proc.communicate(timeout=2)
         except Exception:  # noqa: BLE001

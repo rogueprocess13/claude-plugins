@@ -17,6 +17,23 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## fleet-controller 0.80.0 (2026-12-07) — one spawn interface for workers and sidecars
+
+Trusted control plane, Phase 2, pull request 1. fleet-controller only. This is structure for a later phase, not a security boundary: fleetd and its workers are still one Linux user.
+
+- **`fleetd/spawn_backend.py`.** The one module where fleetd starts, signals, checks and reaps a worker or a sidecar. `spawn_worker` builds a `LaunchSpec` and calls the backend's `start`; no other fleetd module forks, signals a group or waits for a child.
+- **Two kinds of process.** `worker` (a ticket's agent) and `sidecar` (fleetd's own telemetry exporter and observer).
+- **Output files.** fleetd opens a worker's two output files itself, with `O_NOFOLLOW`, and passes the descriptors. A symbolic link at the path is refused: the worker then runs without that captured stream and fleetd prints one line. Before, the link was followed and a failure was silent.
+- **Identity pair.** `FLEET_WORKER_PID` and `FLEET_WORKER_START_TICKS` are set by the backend from inside the child and by nothing else. A copy in fleetd's own environment or in a phase's extra values no longer reaches the worker (before, a phase value won).
+- **A signal is checked.** Before fleetd signals a worker's group it compares the process's start time with the one it read at the fork (for an adopted worker: the one in its run record). A different start time means the process id was reused: nothing is sent, and the id reads as not alive. Process id 1 and fleetd's own group are never signalled. When the group signal is refused, fleetd prints one line and no longer signals the single process instead.
+- **The kill ladder no longer treats a process that is not fleetd's child as dead without checking.** Before, "no exit to take" was read as "dead", so such a process was reported killed after the first wait, alive or not, and no signal was sent. The ladder now checks that the process is gone. A process that exited and waits for its own parent counts as gone. Limit, unchanged and for a follow-up: a worker adopted after a fleetd restart still gets the cooperative stop only, because its ownership check fails on the time stamp set at adoption, so the ladder is not reached for it.
+- **Output descriptors.** A fleetd started with a standard stream closed no longer hands a worker an output file on descriptor 0, 1 or 2; it moves it above them first.
+- **The reaper takes only its own.** Exits are collected with one `waitpid(pid)` per process the backend started, no longer `waitpid(-1)`. A helper script that another thread started keeps its exit status (before, the reaper could take it, and the failed helper then read as exit 0).
+- **A child that cannot start exits 127** on any error, so no forked copy of fleetd goes on running supervisor code.
+- **Helpers.** The two timeout kills of a helper's process group (`router_step.run_group`, `lib_sync`) call `spawn_backend.kill_group`. Nothing else about helper processes changes.
+- **Tests.** `fleetd/tests/test_spawn_backend.py` (real children: command, output files, registry record, kill ladder, exit codes, the default worker environment against two golden files, a forged run record, a reused process id, a helper and a worker that exit together) and `fleetd/tests/test_spawn_bypass.py` (static: no worker process primitive outside the backend module; `subprocess` uses per module may not grow).
+- **`FLEET_WORKER_NEW_SESSION`** (default `false`). `true`: each worker leads its own session and has no controlling terminal. Sidecars are not affected. Under a service manager nothing changes; for a fleetd run in a terminal, a tool in a worker cannot open `/dev/tty` and closing the terminal sends the worker no hangup. Ctrl-C at fleetd's terminal leaves workers running, flag on or off, as before. The default flips with the phase dispatch defaults after the owner's live check.
+- With the flag unset, a worker's environment and process group are unchanged.
 ## 0.194.1 (2026-12-07) — the later-phase checkbox rule also holds after a live-backend or build-only verify
 
 - **Why.** 0.190.0 let a stale `return_completeness|IMPLEMENT` FAIL stop blocking once VERIFY and a later PR review both passed, but it only read `playwright_uat|VERIFY`. An API-only ticket (SUN-57) verifies as `live_backend`, so its PR-review transition (`pr-review-pass-uat`) was refused with `VERDICT_GATE_BLOCKED` on three docs-phase wiki boxes, after a 9/9 verify and a 9/9 review.

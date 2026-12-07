@@ -48,6 +48,7 @@ from pathlib import Path
 
 from fleetd import log_dir as _log_dir_mod
 from fleetd import phase_dispatch
+from fleetd import spawn_backend
 
 FLAG = 'FLEET_ROUTER_STEP_SHELL'
 TIMEOUT_ENV = 'FLEET_ROUTER_STEP_TIMEOUT'
@@ -173,10 +174,7 @@ def run_group(argv, timeout, cwd=None, env=None):
     try:
         out, err = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except OSError:
-            pass
+        spawn_backend.kill_group(proc.pid, signal.SIGKILL)
         try:
             proc.communicate(timeout=5)
         except (subprocess.TimeoutExpired, OSError):

@@ -42,6 +42,8 @@ from collections import namedtuple
 from datetime import datetime, timezone
 from pathlib import Path
 
+from fleetd import spawn_backend
+
 # ── Paths ───────────────────────────────────────────────────────────────────
 
 _PLUGIN_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -796,9 +798,8 @@ def _pid_alive(pid, start_ticks=None):
         return False
     if pid <= 0:
         return False
-    try:
-        os.kill(pid, 0)
-    except (OSError, ProcessLookupError):
+    backend = spawn_backend.get()
+    if not backend.alive(backend.handle_for(pid)):
         return False
     if not start_ticks:
         return True

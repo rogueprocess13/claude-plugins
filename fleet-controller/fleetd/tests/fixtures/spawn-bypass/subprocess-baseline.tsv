@@ -1,0 +1,11 @@
+# module<TAB>count of subprocess uses (run, Popen, call, ...). Helper processes;
+# programme Phase 4 narrows them. A count above its line fails the test.
+__main__.py	1
+gate_hold.py	9
+lib_sync.py	1
+orchestration.py	5
+phase_dispatch.py	7
+preamble.py	1
+pusher.py	6
+router_step.py	1
+supervisor.py	12
