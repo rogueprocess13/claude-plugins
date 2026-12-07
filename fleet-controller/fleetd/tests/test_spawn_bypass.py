@@ -39,8 +39,7 @@ SUBPROCESS_CALLS = {
 
 # module -> primitives it may still hold until its slice moves them.
 PENDING = {
-    'supervisor.py': {'os.fork', 'os.setpgid', 'os.execvpe', 'os.kill',
-                      'os.killpg', 'os.waitpid'},
+    'supervisor.py': {'os.kill', 'os.killpg', 'os.waitpid'},
     'store.py': {'os.kill'},
     'phase_dispatch.py': {'os.kill'},
     'router_step.py': {'os.killpg'},
@@ -167,9 +166,11 @@ class ScannerSelfCheck(unittest.TestCase):
         self.assertIn(BACKEND, tree)
         self.assertIn('supervisor.py', tree)
         everything = set().union(*(p for p, _ in tree.values()))
-        # The backend (or, until it moves, the supervisor) forks. A scan that
-        # finds no fork anywhere is a scan that sees nothing.
-        self.assertIn('os.fork', everything)
+        # The backend forks. A scan that finds no fork there is a scan that
+        # sees nothing.
+        self.assertIn('os.fork', tree[BACKEND][0])
+        self.assertIn('os.execvpe', tree[BACKEND][0])
+        self.assertIn('os.kill', everything)
 
 
 class WorkerPrimitives(unittest.TestCase):

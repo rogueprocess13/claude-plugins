@@ -41,6 +41,10 @@ except ImportError:  # pragma: no cover - store unavailable
 # is a broken install, not a degraded mode: imported plainly.
 from fleetd import log_dir as _log_dir_mod  # noqa: E402
 
+# The one module that starts, signals, checks and reaps a worker or a sidecar
+# process. Pure stdlib; a missing file is a broken install.
+from fleetd import spawn_backend as _spawn_backend  # noqa: E402
+
 # The OTel exporter module. otel.py is pure stdlib at import time — its
 # opentelemetry dependency is imported lazily inside the exporter *process*,
 # never here — so this only fails when the file itself is missing.
@@ -2999,25 +3003,6 @@ def _worker_otel_resource_attributes(run_id, tid, phase=None,
     return ','.join(pairs)
 
 
-def _read_own_start_ticks():
-    """Read this process's own /proc/self/stat field-22 start ticks.
-
-    Stamped into the worker's environment (as FLEET_WORKER_START_TICKS)
-    alongside FLEET_WORKER_PID so the watchdog can detect PID reuse:
-    `kill -0` succeeds for any live process occupying a recycled pid, but
-    its start ticks will not match. Mirrors the existing
-    `awk '{print $22}' /proc/$pid/stat` convention already used elsewhere
-    in this codebase (fleet-dispatch.sh) rather than introducing a new one.
-    Returns '' when /proc is unavailable (non-Linux) or unreadable.
-    """
-    try:
-        with open('/proc/self/stat') as f:
-            fields = f.read().split()
-        return fields[21]
-    except (OSError, IndexError):
-        return ''
-
-
 _FLEET_PLUGIN_VERSION = None
 
 
@@ -3068,14 +3053,94 @@ class SpawnError(Exception):
     """Raised when a worker cannot be spawned."""
 
 
+def _open_worker_output(path):
+    """Open one worker output file for append. Returns a descriptor, or None.
+
+    `O_NOFOLLOW`: a symbolic link at the path is refused, so a link planted
+    in the state directory cannot point the output at another file. The
+    descriptor is close-on-exec; the backend duplicates it onto the child's
+    stdout or stderr. A failure is printed once and never stops the spawn.
+    """
+    flags = (os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW
+             | os.O_CLOEXEC)
+    try:
+        return os.open(str(path), flags, 0o644)
+    except OSError as exc:
+        print(f'fleetd: worker output file not opened, the worker runs '
+              f'without it: {path}: {exc.strerror or exc}', file=sys.stderr)
+        return None
+
+
+def _build_worker_env(cmd, tid, generation, state_dir, worker_log_dir,
+                      run_id, phase, extra_env):
+    """The environment a started process gets, less the identity pair.
+
+    `FLEET_WORKER_PID` and `FLEET_WORKER_START_TICKS` are not set here: only
+    the spawn backend knows them, and it removes any copy that came in with
+    fleetd's own environment or with `extra_env` before it sets its own.
+    """
+    worker_env = dict(os.environ)
+    # What the worker was actually started with, read back by
+    # lib/verify-preflight.sh — never an inherited value.
+    worker_env.pop('FLEET_PLAYWRIGHT_MCP_CONFIG', None)
+    worker_env.pop('FLEET_WORKER_SETTING_SOURCES', None)
+    worker_env.update(_worker_env_from_argv(cmd))
+    worker_env['FLEET_GENERATION'] = str(generation)
+    worker_env['FLEET_VERSION'] = _fleet_plugin_version()
+    # Explicit, not inherited: the hooks (stop-capture.sh, stop-failure.sh)
+    # need to resolve their own tid/generation by scanning run-registry
+    # files for their session_id, and must not depend on fleetd's own
+    # process having FLEET_STATE_DIR set — it may have resolved state_dir
+    # via the DEFAULT_WORKSPACE fallback instead.
+    worker_env['FLEET_STATE_DIR'] = str(state_dir)
+    # state-root-anchor D6: the resolved, absolute per-ticket log dir, so a
+    # worker never falls back to its own cwd's ./logs.
+    worker_env['FLEET_PIPELINE_LOG_DIR'] = worker_log_dir
+    if run_id:
+        worker_env['TICKET_RUN_ID'] = run_id
+    # Worker telemetry env (WE1-WE5) — best-effort, never blocks a spawn.
+    try:
+        attrs = _worker_otel_resource_attributes(run_id, tid, phase=phase)
+        if attrs:
+            worker_env['OTEL_RESOURCE_ATTRIBUTES'] = attrs
+            worker_env['OTEL_BSP_SCHEDULE_DELAY'] = str(FLEET_OTEL_WORKER_EXPORT_MS)
+            if FLEET_OTEL_HEADERS:
+                worker_env['OTEL_EXPORTER_OTLP_HEADERS'] = FLEET_OTEL_HEADERS
+    except Exception as exc:
+        print(f'fleetd: worker telemetry env failed for {tid}: {exc}',
+              file=sys.stderr)
+    worker_env.update(_NON_INTERACTIVE_ENV)
+    # Never hand a worker a bare LOG_FILE inherited from fleetd's own
+    # environment (GitHub #575): Spring Boot reads it as its log file, so
+    # a `mvn test` in the worker would append to that path. Phases get
+    # their pipeline log as TAP_LOG via extra_env below.
+    worker_env.pop('LOG_FILE', None)
+    # Last, so a phase's own TAP_LOG/HB_LOG_FILE win over anything
+    # inherited from the daemon's environment — fleetd may itself have
+    # been started with one set, and a phase writing its bracket
+    # into the wrong log is silent and unrecoverable.
+    if extra_env:
+        worker_env.update({k: str(v) for k, v in extra_env.items()})
+    for name in _spawn_backend.BACKEND_INJECTED:
+        worker_env.pop(name, None)
+    return worker_env
+
+
 def spawn_worker(tid, generation, state_dir, reason='dispatched',
                  cmd_override=None, claude_bin=None, claude_cmd=None,
                  prompt=None, phase='', extra_env=None, session_id=None,
-                 agent=None, run_id=None):
-    """Fork and exec a worker for `tid`. Returns the child PID.
+                 agent=None, run_id=None, kind=_spawn_backend.KIND_WORKER):
+    """Start a worker for `tid` through the spawn backend. Returns
+    `(pid, session_id)`.
 
     The child is placed in its own process group so that kill escalation
     (group 7) can signal the entire worker subtree.
+
+    kind: `worker` (a ticket's agent) or `sidecar` (fleetd's own telemetry
+    exporter and observer). The fork itself is `fleetd/spawn_backend.py`'s;
+    this function builds what to start: the command, the environment, and
+    the two output files, which it opens itself and hands over as
+    descriptors (a symbolic link at either path is refused).
 
     Worker stdout/stderr are redirected to per-generation files
     (`{tid}-gen{N}.json` / `.stderr`) — never merged. Hook execution
@@ -3118,8 +3183,8 @@ def spawn_worker(tid, generation, state_dir, reason='dispatched',
     stdout_path = Path(state_dir) / f'{slug}-gen{generation}{stdout_ext}'
     stderr_path = Path(state_dir) / f'{slug}-gen{generation}.stderr'
 
-    # Resolved before the fork (RI1) so parent and child agree on one value —
-    # the child stamps it into the worker's environment, the parent (via
+    # Resolved before the start (RI1) so there is one value — it goes into
+    # the worker's environment, and the caller (via
     # `spawn_phase_worker`) uses the same value to record `META|trace-context`.
     # Best-effort: a failure here costs telemetry attribution, never the
     # spawn — run-identity.sh mints its own id exactly as it does today when
@@ -3134,95 +3199,28 @@ def spawn_worker(tid, generation, state_dir, reason='dispatched',
 
     worker_log_dir = _resolved_log_dir(state_dir)
 
-    pid = os.fork()
-    if pid == 0:
-        # Child: create new process group, exec the worker.
-        try:
-            os.setpgid(0, 0)
-        except OSError:
-            pass  # best-effort — we may already be the group leader
+    worker_env = _build_worker_env(
+        cmd, tid, generation, state_dir, worker_log_dir, run_id, phase,
+        extra_env)
 
-        # Ensure stdin is detached so the worker does not compete for the
-        # terminal with the daemon. This is also the documented remedy for
-        # a 3-second per-worker startup stall waiting on stdin.
-        try:
-            fd = os.open(os.devnull, os.O_RDONLY)
-            os.dup2(fd, 0)
-            os.close(fd)
-        except OSError:
-            pass
-
-        # Two separate files, never merged — see docstring. A redirection
-        # failure here must not abort the spawn: the worker still runs,
-        # just without captured output, which is strictly better than not
-        # spawning at all.
-        try:
-            out_fd = os.open(str(stdout_path),
-                             os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
-            os.dup2(out_fd, 1)
-            os.close(out_fd)
-            err_fd = os.open(str(stderr_path),
-                             os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
-            os.dup2(err_fd, 2)
-            os.close(err_fd)
-        except OSError:
-            pass
-
-        worker_env = dict(os.environ)
-        # What the worker was actually started with, read back by
-        # lib/verify-preflight.sh — never an inherited value.
-        worker_env.pop('FLEET_PLAYWRIGHT_MCP_CONFIG', None)
-        worker_env.pop('FLEET_WORKER_SETTING_SOURCES', None)
-        worker_env.update(_worker_env_from_argv(cmd))
-        worker_env['FLEET_WORKER_PID'] = str(os.getpid())
-        worker_env['FLEET_GENERATION'] = str(generation)
-        worker_env['FLEET_VERSION'] = _fleet_plugin_version()
-        # Explicit, not inherited: the hooks (stop-capture.sh, stop-failure.sh)
-        # need to resolve their own tid/generation by scanning run-registry
-        # files for their session_id, and must not depend on fleetd's own
-        # process having FLEET_STATE_DIR set — it may have resolved state_dir
-        # via the DEFAULT_WORKSPACE fallback instead.
-        worker_env['FLEET_STATE_DIR'] = str(state_dir)
-        # state-root-anchor D6: the resolved, absolute per-ticket log dir,
-        # computed in the parent before the fork (see `worker_log_dir`), so
-        # a worker never falls back to its own cwd's ./logs.
-        worker_env['FLEET_PIPELINE_LOG_DIR'] = worker_log_dir
-        if run_id:
-            worker_env['TICKET_RUN_ID'] = run_id
-        # Worker telemetry env (WE1-WE5) — best-effort, never blocks a spawn.
-        try:
-            attrs = _worker_otel_resource_attributes(run_id, tid, phase=phase)
-            if attrs:
-                worker_env['OTEL_RESOURCE_ATTRIBUTES'] = attrs
-                worker_env['OTEL_BSP_SCHEDULE_DELAY'] = str(FLEET_OTEL_WORKER_EXPORT_MS)
-                if FLEET_OTEL_HEADERS:
-                    worker_env['OTEL_EXPORTER_OTLP_HEADERS'] = FLEET_OTEL_HEADERS
-        except Exception as exc:
-            print(f'fleetd: worker telemetry env failed for {tid}: {exc}',
-                  file=sys.stderr)
-        start_ticks = _read_own_start_ticks()
-        if start_ticks:
-            worker_env['FLEET_WORKER_START_TICKS'] = start_ticks
-        worker_env.update(_NON_INTERACTIVE_ENV)
-        # Never hand a worker a bare LOG_FILE inherited from fleetd's own
-        # environment (GitHub #575): Spring Boot reads it as its log file, so
-        # a `mvn test` in the worker would append to that path. Phases get
-        # their pipeline log as TAP_LOG via extra_env below.
-        worker_env.pop('LOG_FILE', None)
-        # Last, so a phase's own TAP_LOG/HB_LOG_FILE win over anything
-        # inherited from the daemon's environment — fleetd may itself have
-        # been started with one set, and a phase writing its bracket
-        # into the wrong log is silent and unrecoverable.
-        if extra_env:
-            worker_env.update({k: str(v) for k, v in extra_env.items()})
-
-        try:
-            os.execvpe(cmd[0], cmd, worker_env)
-        except OSError:
-            # exec failed — exit so the parent's SIGCHLD handler can record
-            # the failure rather than having a forked Python interpreter
-            # running supervisor code in the child.
-            os._exit(127)
+    # Two separate files, never merged — see docstring. fleetd opens them and
+    # passes descriptors, so the backend opens nothing by path. A failure
+    # here must not abort the spawn: the worker still runs, just without that
+    # captured stream, which is strictly better than not spawning at all.
+    out_fd = _open_worker_output(stdout_path)
+    err_fd = _open_worker_output(stderr_path)
+    try:
+        handle = _spawn_backend.get().start(_spawn_backend.LaunchSpec(
+            kind=kind, argv=cmd, env=worker_env,
+            stdout_fd=out_fd, stderr_fd=err_fd))
+    finally:
+        for fd in (out_fd, err_fd):
+            if fd is not None:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+    pid = handle.pid
 
     # Parent: record the real PID (and session id) in the run registry.
     # Read the child's start ticks here rather than in the child before exec:
@@ -7548,6 +7546,7 @@ class Supervisor:
             pid, session_id = spawn_worker(
                 sid, 0, str(self._state_dir), reason='otel-exporter',
                 cmd_override=_otel_cmd(self._otel_log_dir()),
+                kind=_spawn_backend.KIND_SIDECAR,
             )
         except Exception as exc:
             # Never fatal: telemetry failing to start must not stop fleetd
@@ -7629,6 +7628,7 @@ class Supervisor:
             pid, session_id = spawn_worker(
                 sid, 0, str(self._state_dir), reason='agent-observer',
                 cmd_override=_observer_cmd(self._observer_log_dir()),
+                kind=_spawn_backend.KIND_SIDECAR,
             )
         except Exception as exc:
             # Never fatal: the observer failing to start must not stop

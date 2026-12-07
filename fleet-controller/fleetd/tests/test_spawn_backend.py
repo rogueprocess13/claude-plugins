@@ -322,6 +322,224 @@ class GoldenEnvironment(_Base):
                        'MADE_UP_PHASE_NUMBER': 7}))
 
 
+class RecordingBackend(spawn_backend.SpawnBackend):
+    """Starts nothing. Keeps every LaunchSpec it was asked to start."""
+
+    def __init__(self):
+        self.specs = []
+
+    def start(self, spec):
+        self.specs.append(spec)
+        return spawn_backend.Handle(4000000 + len(self.specs), None,
+                                    spec.kind, True)
+
+
+class EveryStartGoesThroughTheBackend(_Base):
+    """Four ticket spawn kinds and the two sidecars, with `fork` refused."""
+
+    def setUp(self):
+        super().setUp()
+        self.backend = RecordingBackend()
+        previous = spawn_backend.set_for_test(self.backend)
+        self.addCleanup(spawn_backend.set_for_test, previous)
+        no_fork = mock.patch('os.fork', side_effect=AssertionError(
+            'a fork outside the backend'))
+        no_fork.start()
+        self.addCleanup(no_fork.stop)
+        env = mock.patch.dict(os.environ, {
+            'TICKET_TMP_DIR': str(self.state_dir / 'tmp'),
+            'FLEET_OTEL_ENABLE': 'true',
+            'FLEET_OBSERVER_ENABLE': 'true',
+        })
+        env.start()
+        self.addCleanup(env.stop)
+
+    def _sup(self):
+        return sup_mod.Supervisor(state_dir=str(self.state_dir),
+                                  pidfile=str(self.state_dir / 'test.pid'))
+
+    def _one(self, kind):
+        self.assertEqual(len(self.backend.specs), 1)
+        spec = self.backend.specs[0]
+        self.assertEqual(spec.kind, kind)
+        for name in spawn_backend.BACKEND_INJECTED:
+            self.assertNotIn(name, spec.env)
+        self.assertIsInstance(spec.stdout_fd, int)
+        self.assertIsInstance(spec.stderr_fd, int)
+        # fleetd closed its copies once the backend returned.
+        for fd in (spec.stdout_fd, spec.stderr_fd):
+            with self.assertRaises(OSError):
+                os.fstat(fd)
+        return spec
+
+    def test_whole_ticket(self):
+        with mock.patch.object(sup_mod, 'FLEET_PHASE_DISPATCH_ENABLE', False):
+            sup_mod.spawn_whole_ticket('T-1', 1, self.state_dir,
+                                       cmd_override=['true'])
+        self.assertEqual(self._one('worker').argv, ['true'])
+
+    def test_plain_spawn_worker_builds_the_worker_command(self):
+        sup_mod.spawn_worker('T-1', 1, self.state_dir, claude_bin='made-up-bin')
+        self.assertEqual(self._one('worker').argv[0], 'made-up-bin')
+
+    def test_phase_worker(self):
+        from fleetd import phase_dispatch as phase_mod
+        table = phase_mod.DispatchTable.load(
+            Path(__file__).resolve().parents[3] / 'ticket-auto-pipeline'
+            / 'skills' / 'ticket-flow' / 'dispatch-table.json')
+        sup_mod.spawn_phase_worker(
+            'T-1', 'STEP_4_5', 1, str(self.state_dir),
+            log_file=str(self.state_dir / 'T-1-pipeline.log'), table=table,
+            counters={'VERIFY_ATTEMPTS': 0}, attempt=1, cmd_override=['true'])
+        spec = self._one('worker')
+        self.assertIn('TAP_LOG', spec.env)
+
+    def test_router_helper_worker(self):
+        from fleetd import router_step
+        log_file = str(self.state_dir / 'T-1-pipeline.log')
+        spawn = router_step.build_inspector_spawn(
+            'T-1', 'VERIFY', 'made-up instructions', log_file)
+        self._sup().spawn_router_aux('T-1', spawn, log_file,
+                                     cmd_override=['true'])
+        self._one('worker')
+
+    def test_telemetry_exporter_is_a_sidecar(self):
+        if not sup_mod.otel_enabled():
+            self.skipTest('exporter module not importable')
+        self.assertIsNotNone(self._sup().maybe_spawn_otel())
+        self._one('sidecar')
+
+    def test_observer_is_a_sidecar(self):
+        if not sup_mod.observer_enabled_for_sidecar():
+            self.skipTest('observer module not importable')
+        self.assertIsNotNone(self._sup().maybe_spawn_observer())
+        self._one('sidecar')
+
+    def test_a_mock_of_spawn_worker_is_still_what_callers_reach(self):
+        # Canary for the tests that patch `supervisor.spawn_worker`.
+        with mock.patch.object(sup_mod, 'spawn_worker',
+                               return_value=(1, 'made-up')) as fake, \
+                mock.patch.object(sup_mod, 'FLEET_PHASE_DISPATCH_ENABLE',
+                                  False):
+            self.assertEqual(
+                sup_mod.spawn_whole_ticket('T-1', 1, self.state_dir),
+                (1, 'made-up'))
+        fake.assert_called_once()
+        self.assertEqual(self.backend.specs, [])
+
+
+class OutputDescriptors(_Base):
+
+    def test_a_symbolic_link_at_the_output_path_is_not_followed(self):
+        import contextlib
+        import io
+        outside = self.state_dir / 'outside-target.txt'
+        outside.write_text('untouched\n')
+        (self.state_dir / 'T-1-gen1.json').symlink_to(outside)
+        said = io.StringIO()
+        with contextlib.redirect_stderr(said):
+            pid, _ = self.spawn([PY, '-c', 'import sys; print("to-out"); '
+                                 'print("to-err", file=sys.stderr)'])
+        self.assertEqual(os.waitstatus_to_exitcode(_wait_exit(pid)), 0)
+        self.assertEqual(outside.read_text(), 'untouched\n')
+        # The other stream is still captured, and fleetd said what happened.
+        self.assertEqual((self.state_dir / 'T-1-gen1.stderr').read_text(),
+                         'to-err\n')
+        self.assertIn('worker output file not opened', said.getvalue())
+        self.assertIn('T-1-gen1.json', said.getvalue())
+
+    def test_a_dangling_link_creates_nothing(self):
+        target = self.state_dir / 'never-created.txt'
+        (self.state_dir / 'T-1-gen1.stderr').symlink_to(target)
+        import contextlib
+        import io
+        with contextlib.redirect_stderr(io.StringIO()):
+            pid, _ = self.spawn([PY, '-c', 'import sys; '
+                                 'print("x", file=sys.stderr)'])
+        _wait_exit(pid)
+        self.assertFalse(target.exists())
+
+
+class IdentityPair(_Base):
+
+    def test_a_forged_pair_in_extra_env_does_not_survive(self):
+        pid, _ = self.spawn(DUMP_ENV, extra_env={
+            'FLEET_WORKER_PID': '1', 'FLEET_WORKER_START_TICKS': '1',
+            'MADE_UP_PHASE_VALUE': 'kept'})
+        record = json.loads((self.state_dir / 'T-1-run.json').read_text())
+        _wait_exit(pid)
+        env = json.loads((self.state_dir / 'T-1-gen1.json').read_text())
+        self.assertEqual(env['FLEET_WORKER_PID'], str(pid))
+        self.assertEqual(env['FLEET_WORKER_START_TICKS'],
+                         record['start_ticks'])
+        self.assertEqual(env['MADE_UP_PHASE_VALUE'], 'kept')
+
+    def test_a_forged_pair_in_fleetds_environment_does_not_survive(self):
+        with mock.patch.dict(os.environ, {'FLEET_WORKER_PID': '1',
+                                          'FLEET_WORKER_START_TICKS': '1'}):
+            pid, _ = self.spawn(DUMP_ENV)
+        _wait_exit(pid)
+        env = json.loads((self.state_dir / 'T-1-gen1.json').read_text())
+        self.assertEqual(env['FLEET_WORKER_PID'], str(pid))
+        self.assertNotEqual(env['FLEET_WORKER_START_TICKS'], '1')
+
+
+class LocalBackendStart(_Base):
+
+    def _start(self, env, **kw):
+        r_fd, w_fd = os.pipe()
+        backend = spawn_backend.LocalBackend()
+        try:
+            handle = backend.start(spawn_backend.LaunchSpec(
+                'worker', DUMP_ENV, env, stdout_fd=w_fd, **kw))
+        finally:
+            os.close(w_fd)
+        self._pids.append(handle.pid)
+        with os.fdopen(r_fd) as out:
+            text = out.read()
+        _wait_exit(handle.pid)
+        return backend, handle, json.loads(text)
+
+    def test_the_backend_adds_the_identity_pair_and_nothing_else(self):
+        given = {'PATH': '/usr/bin:/bin', 'LC_ALL': 'C.UTF-8',
+                 'MADE_UP_NAME': 'v', 'FLEET_WORKER_PID': '1'}
+        backend, handle, env = self._start(given)
+        self.assertEqual(sorted(env), sorted(
+            ['PATH', 'LC_ALL', 'MADE_UP_NAME', 'FLEET_WORKER_PID',
+             'FLEET_WORKER_START_TICKS']))
+        self.assertEqual(env['FLEET_WORKER_PID'], str(handle.pid))
+        self.assertEqual(env['FLEET_WORKER_START_TICKS'],
+                         str(handle.start_ticks))
+        self.assertEqual(env['MADE_UP_NAME'], 'v')
+
+    def test_the_handle_and_the_backends_own_table(self):
+        backend, handle, _ = self._start({'PATH': '/usr/bin:/bin'})
+        self.assertTrue(handle.child)
+        self.assertEqual(handle.kind, 'worker')
+        self.assertIsInstance(handle.start_ticks, int)
+        self.assertEqual(backend.started(), [handle])
+
+    def test_cwd(self):
+        r_fd, w_fd = os.pipe()
+        handle = spawn_backend.LocalBackend().start(spawn_backend.LaunchSpec(
+            'sidecar', [PY, '-c', 'import os; print(os.getcwd())'],
+            {'PATH': '/usr/bin:/bin'}, stdout_fd=w_fd,
+            cwd=str(self.state_dir)))
+        os.close(w_fd)
+        self._pids.append(handle.pid)
+        with os.fdopen(r_fd) as out:
+            self.assertEqual(out.read().strip(), str(self.state_dir))
+        self.assertEqual(handle.kind, 'sidecar')
+
+    def test_the_default_backend_is_the_local_one(self):
+        previous = spawn_backend.set_for_test(None)
+        try:
+            self.assertIsInstance(spawn_backend.get(),
+                                  spawn_backend.LocalBackend)
+        finally:
+            spawn_backend.set_for_test(previous)
+
+
 class Types(unittest.TestCase):
 
     def test_launch_spec_refuses_an_unknown_kind(self):
@@ -342,6 +560,8 @@ class Types(unittest.TestCase):
     def test_held_is_not_implemented(self):
         with self.assertRaises(NotImplementedError):
             spawn_backend.SpawnBackend().held()
+        with self.assertRaises(NotImplementedError):
+            spawn_backend.LocalBackend().held()
 
     def test_set_for_test_returns_the_previous_backend(self):
         marker = object()

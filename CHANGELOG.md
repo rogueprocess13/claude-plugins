@@ -17,6 +17,17 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## fleet-controller 0.80.0 (2026-12-07) — one spawn interface for workers and sidecars
+
+Trusted control plane, Phase 2, pull request 1. fleet-controller only. This is structure for a later phase, not a security boundary: fleetd and its workers are still one Linux user.
+
+- **`fleetd/spawn_backend.py`.** The one module where fleetd starts a worker or a sidecar. `spawn_worker` builds a `LaunchSpec` and calls the backend's `start`; the fork is nowhere else.
+- **Two kinds of process.** `worker` (a ticket's agent) and `sidecar` (fleetd's own telemetry exporter and observer).
+- **Output files.** fleetd opens a worker's two output files itself, with `O_NOFOLLOW`, and passes the descriptors. A symbolic link at the path is refused: the worker then runs without that captured stream and fleetd prints one line. Before, the link was followed and a failure was silent.
+- **Identity pair.** `FLEET_WORKER_PID` and `FLEET_WORKER_START_TICKS` are set by the backend from inside the child and by nothing else. A copy in fleetd's own environment or in a phase's extra values no longer reaches the worker (before, a phase value won).
+- **Tests.** `fleetd/tests/test_spawn_backend.py` (real children: command, output files, registry record, kill ladder, exit codes, the default worker environment against two golden files) and `fleetd/tests/test_spawn_bypass.py` (static: worker process primitives stay in the backend module; `subprocess` uses per module may not grow).
+- No setting is added. A worker's environment and process group are unchanged.
+
 ## 0.194.0 / fleet-controller 0.79.0 (2026-12-07) — phase dispatch: the transition table and the control-trust debt list
 
 Documents and one test. No behaviour change: no script, skill or fleetd module is changed, and `FLEET_PHASE_DISPATCH_ENABLE` and `FLEET_ROUTER_STEP_SHELL` still default to `false`.
