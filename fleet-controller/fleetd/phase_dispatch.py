@@ -2201,6 +2201,38 @@ def run_gate_check(tid, log_file, hb_log_file='', mode='entry', lib_dir=None,
 # requires a real table entry.
 PR_ITERATE = 'PR_ITERATE'
 
+# Every `action` the supervisor's `_dispatch_step_locked` has a branch for
+# (phase-dispatch-complete, design D15). `alias` rows are folded by
+# `DispatchTable`; `terminal` and `error` are the table's exit rows.
+HANDLED_ACTIONS = frozenset({
+    'agent', 'loop', 'bash', 'bash_then_optional_agent', 'agent_sequence',
+    'alias', 'terminal', 'error',
+})
+
+# Every step id `next_step` routes. A table step outside this set has no
+# transition under phase dispatch (`orchestration.coverage_problems`).
+ROUTED_STEPS = frozenset({
+    'STEP_1', 'STEP_1_5', 'STEP_2', 'STEP_2_5', 'STEP_3', 'STEP_3_5',
+    'STEP_4', 'STEP_4_5', 'STEP_4_6', 'STEP_5', 'STEP_6',
+})
+
+# The `step_to` a terminal transition is reported under.
+TRANSITION_TERMINAL = 'TERMINAL'
+TRANSITION_ALLOW = 'allow'
+
+
+def transition_hook(tid, step_from, step_to, position):
+    """The one place a phase transition is judged before it happens.
+
+    Called by the supervisor before every phase spawn and every terminal
+    (phase-dispatch-complete, design D13). `position` is the ticket's
+    position as fleetd's own store records it, never a value read from the
+    worker-written log. Today this allows everything: it is the seam where
+    the control plane's approval check will sit, so that check has one call
+    site and not one per path.
+    """
+    return TRANSITION_ALLOW
+
 NEXT_ADVANCE = 'advance'
 NEXT_TERMINAL = 'terminal'
 NEXT_HOLD = 'hold'

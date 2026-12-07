@@ -155,28 +155,22 @@ def project_dir_for(log_file):
     return None
 
 
-def _run(argv, timeout, cwd=None, lib_dir=None):
-    """Run one script call. Raises RouterStepError on anything but an exit.
+def run_group(argv, timeout, cwd=None, env=None):
+    """Run `argv` in its own session and return a `StepRun`.
 
     `start_new_session=True` puts the child in its own process group; a
     timeout SIGKILLs that whole group and reaps the child, so nothing the
-    script started is left behind.
+    script started is left behind. Raises `subprocess.TimeoutExpired` after
+    that kill, and `OSError` when the child cannot be started. The one
+    runner for every between-phase script fleetd calls (`_run` below,
+    `orchestration.run_bash_item`, `orchestration.run_flow_trigger`).
     """
-    env = {
-        **os.environ,
-        'CLAUDE_SKILLS_LIB': os.environ.get('CLAUDE_SKILLS_LIB',
-                                            str(lib_dir_path(lib_dir))),
-        'TICKET_RUN_TRIGGER': 'fleetd',
-    }
-    try:
-        proc = subprocess.Popen(
-            argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-            cwd=cwd, env=env, start_new_session=True)
-    except OSError as exc:
-        raise RouterStepError(f'could not run {argv[1]}: {exc}') from exc
+    proc = subprocess.Popen(
+        argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        cwd=cwd, env=env, start_new_session=True)
     try:
         out, err = proc.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired as exc:
+    except subprocess.TimeoutExpired:
         try:
             os.killpg(proc.pid, signal.SIGKILL)
         except OSError:
@@ -185,10 +179,30 @@ def _run(argv, timeout, cwd=None, lib_dir=None):
             proc.communicate(timeout=5)
         except (subprocess.TimeoutExpired, OSError):
             pass
+        raise
+    return StepRun(proc.returncode, out or '', err or '')
+
+
+def _run(argv, timeout, cwd=None, lib_dir=None):
+    """Run one script call. Raises RouterStepError on anything but an exit.
+
+    The child runs through `run_group`: its own process group, killed whole
+    on a timeout.
+    """
+    env = {
+        **os.environ,
+        'CLAUDE_SKILLS_LIB': os.environ.get('CLAUDE_SKILLS_LIB',
+                                            str(lib_dir_path(lib_dir))),
+        'TICKET_RUN_TRIGGER': 'fleetd',
+    }
+    try:
+        return run_group(argv, timeout, cwd=cwd, env=env)
+    except OSError as exc:
+        raise RouterStepError(f'could not run {argv[1]}: {exc}') from exc
+    except subprocess.TimeoutExpired as exc:
         raise RouterStepError(
             f'{Path(argv[1]).name} {argv[2]} timed out after {timeout}s'
         ) from exc
-    return StepRun(proc.returncode, out or '', err or '')
 
 
 def parse_assignments(text):

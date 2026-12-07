@@ -391,6 +391,72 @@ else
   fail "tracker failure fallback" "got $got"
 fi
 
+# --- Test 14: the `run` entry point (phase-dispatch-complete) ---
+echo "--- Test 14: run <TID> <LOG> CLI ---"
+PFW_SH="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../planned-feedback-write.sh"
+
+log="${TMPDIR}/t14-pipeline.log"
+{
+  echo "2026-07-21T00:00:00Z|META|outcome-label|info|Smooth"
+  echo "2026-07-21T00:00:01Z|IMPLEMENT|implement|done|ok"
+} >"$log"
+out=$(cd "$TMPDIR" && FROM_PLANNED=true REPOS_ROOT="" bash "$PFW_SH" run TEST-14 "$log")
+rc=$?
+if [ "$rc" -eq 0 ] && [ "$out" = "PLANNED_FEEDBACK=written" ] &&
+  [ "$(grep -c '|META|planner-feedback|info|' "$log")" = "1" ]; then
+  pass "run: a planned ticket writes one feedback line"
+else
+  fail "run: planned ticket" "rc=$rc out=$out"
+fi
+
+sum_before=$(cksum <"$log")
+out=$(cd "$TMPDIR" && FROM_PLANNED=true REPOS_ROOT="" bash "$PFW_SH" run TEST-14 "$log")
+rc=$?
+if [ "$rc" -eq 0 ] && [ "$out" = "PLANNED_FEEDBACK=already-written" ] &&
+  [ "$(cksum <"$log")" = "$sum_before" ]; then
+  pass "run: a second run leaves the file as it was"
+else
+  fail "run: second run" "rc=$rc out=$out"
+fi
+
+echo "2026-07-21T00:01:00Z|IMPLEMENT|implement|done|second attempt" >>"$log"
+out=$(cd "$TMPDIR" && FROM_PLANNED=true REPOS_ROOT="" bash "$PFW_SH" run TEST-14 "$log")
+if [ "$out" = "PLANNED_FEEDBACK=written" ] &&
+  [ "$(grep -c '|META|planner-feedback|info|' "$log")" = "2" ]; then
+  pass "run: a new implement attempt writes again"
+else
+  fail "run: new attempt" "out=$out"
+fi
+
+log="${TMPDIR}/t14b-pipeline.log"
+echo "2026-07-21T00:00:01Z|IMPLEMENT|implement|done|ok" >"$log"
+sum_before=$(cksum <"$log")
+out=$(cd "$TMPDIR" && FROM_PLANNED=false REPOS_ROOT="" bash "$PFW_SH" run TEST-14B "$log")
+rc=$?
+if [ "$rc" -eq 0 ] && [ "$out" = "PLANNED_FEEDBACK=not-planned" ] &&
+  [ "$(cksum <"$log")" = "$sum_before" ]; then
+  pass "run: an unplanned ticket is a no-op"
+else
+  fail "run: unplanned" "rc=$rc out=$out"
+fi
+
+bash "$PFW_SH" run TEST-14 >/dev/null 2>&1
+rc_missing=$?
+bash "$PFW_SH" frobnicate TEST-14 "$log" >/dev/null 2>&1
+rc_unknown=$?
+if [ "$rc_missing" -eq 2 ] && [ "$rc_unknown" -eq 2 ]; then
+  pass "run: a bad call is a usage error (exit 2)"
+else
+  fail "run: usage" "missing=$rc_missing unknown=$rc_unknown"
+fi
+
+# Sourcing still runs nothing and does not exit the caller.
+if (source "$PFW_SH" && declare -f planned_feedback_write >/dev/null); then
+  pass "sourcing is unchanged"
+else
+  fail "sourcing" "source failed or exited"
+fi
+
 echo ""
 echo "=== Results: $PASS passed, $FAIL failed ==="
 [ "$FAIL" -gt 0 ] && exit 1 || exit 0

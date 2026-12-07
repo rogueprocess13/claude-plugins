@@ -86,18 +86,20 @@ class TestTableCoverage(unittest.TestCase):
         self.assertEqual(gap, {'inspector', 'preflight'})
 
     def test_the_implement_step_still_declares_its_four_effects(self):
-        # Order is significant and asserted: outcome-label-check.sh writes the
-        # label the auto-merge check later reads, and must precede the flow
-        # trigger that moves the ticket out of Ready.
+        # Order is significant and asserted: it is the manual router's
+        # (phase-dispatch-complete, design D5). outcome-label-check.sh writes
+        # the label the auto-merge check later reads, and the flow trigger
+        # that moves the ticket out of Ready comes last, after the inspector.
         items = orchestration.orchestration_items(
             self.table, 'STEP_4', 'post_dispatch')
         names = [i.get('script') or i.get('trigger') or i['kind']
                  for i in items]
-        self.assertEqual(names[:4], [
+        self.assertEqual(names, [
             'return-completeness-check.sh',
             'outcome-label-check.sh',
-            'implement-complete',
             'planned-feedback-write.sh',
+            'inspector',
+            'implement-complete',
         ])
 
     def test_an_unknown_step_yields_no_items_rather_than_raising(self):
@@ -150,7 +152,8 @@ class TestSequencing(unittest.TestCase):
             runners=runners)
         self.assertEqual(self.ran[:3], ['return-completeness-check.sh',
                                         'outcome-label-check.sh',
-                                        'implement-complete'])
+                                        'planned-feedback-write.sh'])
+        self.assertEqual(self.ran[-1], 'implement-complete')
 
     def test_a_blocking_failure_stops_the_sequence(self):
         runners = {k: self._runner(orchestration.FAILED, True)
@@ -706,7 +709,7 @@ class TestBashAndFlowItems(unittest.TestCase):
         real = sp.run
 
         def fake(args, **kw):
-            return sp.CompletedProcess(args, 1, '', '')
+            return sp.CompletedProcess(args, 1, 'FLOW_RC=1\n', '')
 
         with tempfile.TemporaryDirectory() as tmp:
             flow_dir = Path(tmp) / 'skills' / 'ticket-flow'
@@ -714,14 +717,17 @@ class TestBashAndFlowItems(unittest.TestCase):
             (flow_dir / 'flow.sh').write_text('#!/usr/bin/env bash\nexit 1\n')
             lib = Path(tmp) / 'lib'
             lib.mkdir()
-            sp.run = fake
+            (lib / 'flow-run.sh').write_text('#!/usr/bin/env bash\n')
+            real = orchestration._run_script
+            orchestration._run_script = (
+                lambda args, timeout, env, cwd=None: fake(args))
             try:
                 result = orchestration.run_flow_trigger(
                     {'kind': 'flow_trigger', 'trigger': 'implement-complete',
                      'on_failure': 'log_and_continue'},
                     {'tid': 'CRE-5'}, lib_dir=lib)
             finally:
-                sp.run = real
+                orchestration._run_script = real
         self.assertFalse(result.blocking)
         self.assertEqual(result.status, orchestration.FAILED)
 
@@ -736,7 +742,7 @@ class TestBashAndFlowItems(unittest.TestCase):
 
         def fake(args, **kw):
             seen['args'] = list(args)
-            return sp.CompletedProcess(args, 0, '', '')
+            return sp.CompletedProcess(args, 0, 'FLOW_RC=0\n', '')
 
         with tempfile.TemporaryDirectory() as tmp:
             flow_dir = Path(tmp) / 'skills' / 'ticket-flow'
@@ -744,14 +750,17 @@ class TestBashAndFlowItems(unittest.TestCase):
             (flow_dir / 'flow.sh').write_text('#!/usr/bin/env bash\nexit 0\n')
             lib = Path(tmp) / 'lib'
             lib.mkdir()
-            sp.run = fake
+            (lib / 'flow-run.sh').write_text('#!/usr/bin/env bash\n')
+            real = orchestration._run_script
+            orchestration._run_script = (
+                lambda args, timeout, env, cwd=None: fake(args))
             try:
                 result = orchestration.run_flow_trigger(
                     {'kind': 'flow_trigger', 'trigger': 'implement-outcome',
                      'data': {'outcome': 'Hard'}},
                     {'tid': 'CRE-5'}, lib_dir=lib)
             finally:
-                sp.run = real
+                orchestration._run_script = real
         self.assertEqual(result.status, orchestration.OK)
         self.assertEqual(seen['args'][-4:],
                          ['CRE-5', 'implement-outcome', '--data', 'outcome=Hard'])

@@ -54,16 +54,30 @@ class TestFlowPathWithEmptyHome(unittest.TestCase):
         })
         self._env.start()
         self.calls = []
+        self.envs = []
 
         def fake_run(argv, **kwargs):
             self.calls.append(list(argv))
+            self.envs.append(dict(kwargs.get('env') or {}))
             return _Proc(0)
 
         self._run = mock.patch.object(subprocess, 'run', fake_run)
         self._run.start()
 
+        # Table items go through the process-group runner, not
+        # `subprocess.run`.
+        def fake_script(argv, timeout, env, cwd=None):
+            self.calls.append(list(argv))
+            self.envs.append(dict(env or {}))
+            return _Proc(0)
+
+        self._script = mock.patch.object(orchestration, '_run_script',
+                                         fake_script)
+        self._script.start()
+
     def tearDown(self):
         self._run.stop()
+        self._script.stop()
         self._env.stop()
         self._tmp.cleanup()
 
@@ -86,10 +100,16 @@ class TestFlowPathWithEmptyHome(unittest.TestCase):
         self._assert_checkout(self._flow_paths())
 
     def test_flow_trigger_runs_the_checkout_flow_sh(self):
+        # A trigger goes through the lib's flow-run.sh, which runs the
+        # flow.sh named in FLOW_RUN_FLOW_SH (phase-dispatch-complete D4).
+        (self.lib / 'flow-run.sh').write_text('#!/usr/bin/env bash\n')
         orchestration.run_flow_trigger(
             {'kind': 'flow_trigger', 'trigger': 'implement-outcome'},
             {'tid': 'CRE-5'}, lib_dir=self.lib)
-        self._assert_checkout(self._flow_paths())
+        named = [Path(env['FLOW_RUN_FLOW_SH']) for argv, env
+                 in zip(self.calls, self.envs)
+                 if len(argv) > 1 and argv[1].endswith('flow-run.sh')]
+        self._assert_checkout(named)
 
 
 class TestNothingWrittenUnderRealSkills(unittest.TestCase):

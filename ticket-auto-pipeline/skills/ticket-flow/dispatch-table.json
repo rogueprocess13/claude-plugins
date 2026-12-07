@@ -44,7 +44,8 @@
             "complexity": "simple"
           },
           "on_failure": "gate_stop",
-          "description": "Claim the ticket before the spawn so Linear reflects that work has started. Idempotent; complexity defaults to simple and is corrected in STEP_4."
+          "description": "Claim the ticket before the spawn so Linear reflects that work has started. Idempotent; complexity defaults to simple and is corrected in STEP_4.",
+          "fleetd": "in-phase"
         }
       ],
       "post_dispatch": [],
@@ -136,7 +137,11 @@
             "--log-file",
             "{LOG_FILE}"
           ],
-          "description": "PLAN_REVIEW_READY=skip (simple ticket, no plan, already reviewed) means no spawn: re-run state detection."
+          "tid_first": false,
+          "description": "PLAN_REVIEW_READY=skip (simple ticket, no plan, already reviewed) means no spawn: re-run state detection.",
+          "fleetd": "router-only",
+          "fleetd_reason": "Plan review is not dispatched by fleetd yet (the step is marked manual-pickup); the manual router runs plan-review.sh.",
+          "fleetd_takeover": "phase-dispatch-complete slice 9 (plan review dispatched)"
         }
       ],
       "post_dispatch": [
@@ -149,7 +154,11 @@
             "--log-file",
             "{LOG_FILE}"
           ],
-          "description": "Reads plan-review.md, writes the verdict records Step 3.6 wrote inline (EXEC|adversarial-review|done, adversarial_review verifier-result), appends the findings to notes.md, closes the bracket and prints PLAN_REVIEW_DECISION=advance|retry|exhausted|invalid."
+          "tid_first": false,
+          "description": "Reads plan-review.md, writes the verdict records Step 3.6 wrote inline (EXEC|adversarial-review|done, adversarial_review verifier-result), appends the findings to notes.md, closes the bracket and prints PLAN_REVIEW_DECISION=advance|retry|exhausted|invalid.",
+          "fleetd": "router-only",
+          "fleetd_reason": "Plan review is not dispatched by fleetd yet (the step is marked manual-pickup); the manual router runs plan-review.sh.",
+          "fleetd_takeover": "phase-dispatch-complete slice 9 (plan review dispatched)"
         }
       ],
       "description": "Plan review: the independent adversarial review of the plan artifact, run by the router because a phase agent cannot spawn one (GitHub #667). Off unless the preamble recorded META|plan-review|info|router; then ticket-appraise-exec skips its inline Step 3.6. fleetd phase dispatch does not run it (phase_dispatch: manual-pickup): its preamble records inline instead, and a router-marked ticket it adopts is left at this step for the router."
@@ -186,7 +195,8 @@
             "{LOG_FILE}"
           ],
           "blocking": false,
-          "description": "Commits the ticket's OpenSpec change dir into the tickets repo (GitHub #912; the durability rule is #363). Run from the tickets root. The EXEC agent may not commit, so the commit is the router's. Changes no plan file, so plan binding is unaffected. No change dir is a silent no-op; a failed commit is a gate-warn, never a stop."
+          "description": "Commits the ticket's OpenSpec change dir into the tickets repo (GitHub #912; the durability rule is #363). Run from the tickets root. The EXEC agent may not commit, so the commit is the router's. Changes no plan file, so plan binding is unaffected. No change dir is a silent no-op; a failed commit is a gate-warn, never a stop.",
+          "fleetd": "run"
         }
       ],
       "post_dispatch": [],
@@ -258,24 +268,35 @@
           "script": "return-completeness-check.sh",
           "order": "between spawn_capture and spawn_agent_post",
           "enforcement": "warn-only",
-          "description": "Openspec tickets only. Phase 1 logs META|gate-warn|info|RETURN_INCOMPLETE and never flips done to fail. Phase 2+ (enforce mode) MUST map a non-zero exit to spawn_agent_post RESULT=fail."
+          "description": "Openspec tickets only. Phase 1 logs META|gate-warn|info|RETURN_INCOMPLETE and never flips done to fail. Phase 2+ (enforce mode) MUST map a non-zero exit to spawn_agent_post RESULT=fail.",
+          "fleetd": "post-spawn"
         },
         {
           "kind": "bash",
           "script": "outcome-label-check.sh",
-          "description": "Always runs after implement. Writes META|outcome-label|info|<Smooth|Rough|Hard>, which the auto-merge check reads."
-        },
-        {
-          "kind": "flow_trigger",
-          "trigger": "implement-complete",
-          "on_failure": "log_and_continue",
-          "description": "Ready → Review once implementation is committed and pushed. The router fires this one itself (SKILL.md STEP_4); every other lifecycle trigger (human-approve, pr-review-pass-done/uat, uat-pass) is fired by the phase skill that earns it, so it travels with the phase and needs no owner in the dispatch layer."
+          "args": [
+            "{LOG_FILE}"
+          ],
+          "blocking": false,
+          "description": "Always runs after implement. Writes META|outcome-label|info|<Smooth|Rough|Hard>, which the auto-merge check reads.",
+          "fleetd": "run"
         },
         {
           "kind": "bash",
           "script": "planned-feedback-write.sh",
+          "args": [
+            "run",
+            "{TICKET_ID}",
+            "{LOG_FILE}"
+          ],
+          "tid_first": false,
+          "expects": [
+            "PLANNED_FEEDBACK"
+          ],
+          "blocking": false,
           "function": "planned_feedback_write",
-          "description": "Emits planner feedback for planned tickets; no-op for unplanned."
+          "description": "Emits planner feedback for planned tickets; no-op for unplanned.",
+          "fleetd": "run"
         },
         {
           "kind": "inspector",
@@ -284,7 +305,15 @@
           "skill": "/ticket-auto-pipeline:guidance-extractor",
           "blocking": false,
           "description": "RLVR Phase 1 advisory inspection. Spawned only when assemble_inspector_context yields INSPECTOR_INSTRUCTIONS. Captured with ATTEMPT=inspector so it appends rather than overwriting the implement agent's own capture.",
-          "agent": "ticket-auto-pipeline:guidance-extractor-agent"
+          "agent": "ticket-auto-pipeline:guidance-extractor-agent",
+          "fleetd": "post-spawn"
+        },
+        {
+          "kind": "flow_trigger",
+          "trigger": "implement-complete",
+          "on_failure": "log_and_continue",
+          "description": "Ready → Review once implementation is committed and pushed. The router fires this one itself (SKILL.md STEP_4); every other lifecycle trigger (human-approve, pr-review-pass-done/uat, uat-pass) is fired by the phase skill that earns it, so it travels with the phase and needs no owner in the dispatch layer.",
+          "fleetd": "run"
         }
       ],
       "description": "Implement. The one phase that overrides the generic post-spawn ordering: the completeness gate must see the agent's return before the router commits the phase as done."
@@ -337,13 +366,15 @@
             "playwright MCP server configured"
           ],
           "on_failure": "verify-preflight.sh logs META|preflight|fail|VERIFY_PREFLIGHT_FAILED; proceed — the failure still counts as an attempt",
-          "description": "Deterministic config check that an MCP server named playwright (source of the verify agent's mcp__playwright__* tools) is configured. MCP reachability cannot be probed from bash; the agent's own session tests it."
+          "description": "Deterministic config check that an MCP server named playwright (source of the verify agent's mcp__playwright__* tools) is configured. MCP reachability cannot be probed from bash; the agent's own session tests it.",
+          "fleetd": "in-phase"
         },
         {
           "kind": "env",
           "export": "CLAUDE_LOG_FILE",
           "value": "./logs/{TICKET-ID}-verify-$(date +%s).log",
-          "description": "Crash diagnostics path that survives agent crashes."
+          "description": "Crash diagnostics path that survives agent crashes.",
+          "fleetd": "spawn"
         }
       ],
       "post_dispatch": [
@@ -355,7 +386,8 @@
             "VERIFY"
           ],
           "blocking": false,
-          "description": "Advisory, observe-only. Takes the LAST block in the capture file, which is this attempt's."
+          "description": "Advisory, observe-only. Takes the LAST block in the capture file, which is this attempt's.",
+          "fleetd": "post-spawn"
         },
         {
           "kind": "bash",
@@ -364,7 +396,9 @@
             "--refresh"
           ],
           "blocking": false,
-          "description": "GitHub #598: verify may tick tasks implement deferred. Re-counts only when the latest return_completeness verifier-result is FAIL/BLOCK, so a fresh result supersedes the stale IMPLEMENT one before pr-review-pass-* reaches the verdict gate. Writes nothing otherwise."
+          "fail_log": "info-once",
+          "description": "GitHub #598: verify may tick tasks implement deferred. Re-counts only when the latest return_completeness verifier-result is FAIL/BLOCK, so a fresh result supersedes the stale IMPLEMENT one before pr-review-pass-* reaches the verdict gate. Writes nothing otherwise.",
+          "fleetd": "run"
         },
         {
           "kind": "inspector",
@@ -373,7 +407,8 @@
           "skill": "/ticket-auto-pipeline:guidance-extractor",
           "blocking": false,
           "description": "Runs before the retry/advance decision but does not affect it.",
-          "agent": "ticket-auto-pipeline:guidance-extractor-agent"
+          "agent": "ticket-auto-pipeline:guidance-extractor-agent",
+          "fleetd": "post-spawn"
         }
       ],
       "description": "Verify with router-managed retry. On PASS the pipeline advances to STEP_4_6."
@@ -437,7 +472,8 @@
           "skill": "/ticket-auto-pipeline:guidance-extractor",
           "blocking": false,
           "description": "Advisory inspection; does not affect the verdict routing.",
-          "agent": "ticket-auto-pipeline:guidance-extractor-agent"
+          "agent": "ticket-auto-pipeline:guidance-extractor-agent",
+          "fleetd": "post-spawn"
         },
         {
           "kind": "auto_merge",
@@ -449,7 +485,8 @@
             "the PR head is readable and is not INTEGRATION_BRANCH (an unreadable head ref never merges)"
           ],
           "command": "lib/auto-merge.sh --complexity <COMPLEXITY> <TID> <LOG_FILE> (gh pr merge <pr> --squash --auto)",
-          "description": "Runs after an OK verdict. The decision lives in lib/auto-merge.sh (router) and orchestration.run_auto_merge (fleetd), which mirror each other. The outcome is read from the META|outcome-label|info| line — the confirmed outcome (manifest-recorded, not a tracker label) — never from the IMPLEMENT terminal line, which does not carry Smooth/Rough/Hard."
+          "description": "Runs after an OK verdict. The decision lives in lib/auto-merge.sh (router) and orchestration.run_auto_merge (fleetd), which mirror each other. The outcome is read from the META|outcome-label|info| line — the confirmed outcome (manifest-recorded, not a tracker label) — never from the IMPLEMENT terminal line, which does not carry Smooth/Rough/Hard.",
+          "fleetd": "run"
         }
       ],
       "description": "PR review with router-managed iteration."
@@ -541,12 +578,14 @@
           "kind": "worktree",
           "function": "release_worktree",
           "blocking": false,
-          "description": "Ordered after STEP_5 so the document agents still have worktree access for git diff/log."
+          "description": "Ordered after STEP_5 so the document agents still have worktree access for git diff/log.",
+          "fleetd": "run"
         },
         {
           "kind": "finalize",
           "script": "pipeline-finalize.sh",
-          "description": "Writes META|outcome. Called at every exit point, not only here; a tail-check idempotency guard prevents double-writing on crash-resume."
+          "description": "Writes META|outcome. Called at every exit point, not only here; a tail-check idempotency guard prevents double-writing on crash-resume.",
+          "fleetd": "run"
         }
       ],
       "description": "Report: retro auto-trigger evaluation, worktree release, outcome write."

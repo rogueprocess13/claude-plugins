@@ -46,6 +46,7 @@ from collections import namedtuple
 from pathlib import Path
 
 from fleetd import phase_dispatch
+from fleetd import router_step as _router_step
 
 # What an item's failure means. `blocking` is the table's own word for it.
 FAIL_STOP = 'gate_stop'
@@ -57,6 +58,32 @@ OK = 'ok'
 FAILED = 'failed'
 SKIPPED = 'skipped'
 UNSUPPORTED = 'unsupported'
+# The script entry is not there (older synced scripts). Always stops the
+# step; see GATE_STOP_ROUTER_STEP_UNAVAILABLE.
+UNAVAILABLE = 'unavailable'
+
+# Who executes a declared item under phase dispatch: the item's `fleetd`
+# field in dispatch-table.json (phase-dispatch-complete, design D1).
+#   run          fleetd executes it through this module.
+#   post-spawn   the router-step tail does (`router-step.sh post-spawn` and
+#                `inspector`), called by the supervisor's reap path.
+#   in-phase     the phase skill does it inside the worker.
+#   spawn        fleetd's spawn construction does it (`build_phase_spawn`).
+#   router-only  only the manual router does it; needs `fleetd_reason` and
+#                `fleetd_takeover` (the later slice or phase that takes it).
+EXEC_RUN = 'run'
+EXEC_POST_SPAWN = 'post-spawn'
+EXEC_IN_PHASE = 'in-phase'
+EXEC_SPAWN = 'spawn'
+EXEC_ROUTER_ONLY = 'router-only'
+FLEETD_EXECUTORS = frozenset({EXEC_RUN, EXEC_POST_SPAWN, EXEC_IN_PHASE,
+                              EXEC_SPAWN, EXEC_ROUTER_ONLY})
+
+
+def item_executor(item):
+    """The item's declared executor, or '' when the table names none."""
+    return str(item.get('fleetd') or '')
+
 
 StepResult = namedtuple('StepResult', 'kind status detail blocking exit_code')
 StepResult.__doc__ = """The outcome of one declared orchestration item.
@@ -103,6 +130,130 @@ def orchestration_items(table, step_id, when):
     return list(step.get(when) or [])
 
 
+# A script entry fleetd called is not there: the synced router scripts are
+# older than this fleetd (phase-dispatch-complete, design D14). Never read as
+# a route; the step ends in this gate-stop.
+GATE_STOP_ROUTER_STEP_UNAVAILABLE = 'ROUTER_STEP_UNAVAILABLE'
+
+# A blocking post-dispatch item failed where no phase result is at hand to
+# turn into a step failure (after the inspector, or when fleetd starts
+# again). The pending record stays open; the item runs again when the
+# ticket is next dispatched.
+GATE_STOP_POST_DISPATCH_BLOCKED = 'POST_DISPATCH_BLOCKED'
+
+_PLACEHOLDER_RE = re.compile(r'\{([A-Za-z_][A-Za-z0-9_]*)\}')
+_USAGE_RE = re.compile(
+    r'^\s*(usage:|.*\bunknown (sub)?command\b|.*\bunknown (argument|option)\b)',
+    re.I | re.M)
+
+# What a between-phase script may read from fleetd's own environment, by
+# name. Everything else comes from `ctx`. `FLEET_GENERATION` and
+# `FLEET_WORKER_PID` are never passed on: fleetd is not a worker, and the
+# generation a script is fenced on is the reaped worker's, from `ctx`.
+_ENV_PASS = (
+    'PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', 'TZ',
+    'TMPDIR', 'XDG_RUNTIME_DIR',
+    'CLAUDE_SKILLS_LIB', 'REPOS_ROOT', 'STATE_ROOT_STRICT',
+    'LINEAR_API_KEY', 'LINEAR_TEAM_ID',
+    'GITHUB_PERSONAL_ACCESS_TOKEN', 'GH_TOKEN', 'GITHUB_TOKEN',
+)
+_ENV_PASS_PREFIXES = ('FLEET_', 'TICKET_')
+_ENV_NEVER = frozenset({'FLEET_GENERATION', 'FLEET_WORKER_PID',
+                        'FLEET_WORKER_START_TICKS'})
+_ENV_CTX_KEYS = ('LOG_FILE', 'HB_LOG_FILE', 'CLAUDE_LOG_FILE', 'TICKET_DIR',
+                 'REPOS_ROOT', 'FLEET_STATE_DIR', 'FLEET_PIPELINE_LOG_DIR')
+
+
+def build_item_env(ctx, environ=None):
+    """The explicit environment of one between-phase script (design D2).
+
+    Named variables only, never the whole of fleetd's environment: the
+    allow-list above, every `FLEET_`/`TICKET_` setting, then the ticket's
+    own values from `ctx`, which win. `ctx['generation']` becomes
+    `FLEET_GENERATION`, so `flow.sh` and `emit_event` fence on the reaped
+    worker's generation. `REPOS_ROOT` is left out when nothing names it;
+    `flow.sh` then refuses with exit 13, which is a visible failed item.
+    `FLEET_STATE_DIR` and `FLEET_PIPELINE_LOG_DIR` come from `ctx` as
+    `spawn_worker` sets them for a worker: fleetd's own process may have
+    resolved its state dir without either variable set, and the fence check
+    would then read the wrong directory and find no fence.
+    """
+    source = os.environ if environ is None else environ
+    env = {}
+    for key in _ENV_PASS:
+        if source.get(key):
+            env[key] = source[key]
+    for key, value in source.items():
+        if key.startswith(_ENV_PASS_PREFIXES) and key not in _ENV_NEVER:
+            env[key] = value
+    if not env.get('PATH'):
+        env['PATH'] = os.defpath
+    for key in _ENV_CTX_KEYS:
+        if key in ctx:
+            if ctx[key]:
+                env[key] = str(ctx[key])
+            else:
+                env.pop(key, None)
+    if ctx.get('generation'):
+        env['FLEET_GENERATION'] = str(ctx['generation'])
+    return env
+
+
+def _item_env(ctx):
+    """`ctx['env']` when the caller built one (`build_item_env`), else the
+    environment the pre-dispatch path has always used."""
+    if isinstance(ctx.get('env'), dict):
+        return dict(ctx['env'])
+    env = {**os.environ}
+    for key in ('LOG_FILE', 'HB_LOG_FILE', 'CLAUDE_LOG_FILE', 'TICKET_DIR'):
+        if ctx.get(key):
+            env[key] = str(ctx[key])
+    return env
+
+
+class PlaceholderError(ValueError):
+    """An item argument names a placeholder `ctx` cannot fill."""
+
+
+def substitute_args(args, ctx):
+    """Fill `{TICKET_ID}` and `{LOG_FILE}` in an item's arguments.
+
+    A placeholder with no value, or one this runner does not know, raises:
+    the item fails, and the literal text never reaches a script.
+    """
+    values = {'TICKET_ID': ctx.get('tid'), 'LOG_FILE': ctx.get('LOG_FILE')}
+
+    def _fill(match):
+        value = values.get(match.group(1))
+        if not value:
+            raise PlaceholderError(match.group(0))
+        return str(value)
+
+    return [_PLACEHOLDER_RE.sub(_fill, str(arg)) for arg in (args or [])]
+
+
+def _unavailable_reason(item, returncode, stdout, stderr):
+    """Why a script's answer means "this entry does not exist", or ''."""
+    # stderr only: a script's stdout carries its results, and a result may
+    # quote ticket text ("... unknown option ...") that says nothing about
+    # the script's own interface.
+    if returncode != 0 and _USAGE_RE.search(stderr or ''):
+        return 'answered with usage'
+    expects = [str(k) for k in (item.get('expects') or [])]
+    if expects and returncode == 0 and not any(
+            re.search(rf'^{re.escape(key)}=', stdout or '', re.M)
+            for key in expects):
+        return f'printed none of {", ".join(expects)}'
+    return ''
+
+
+def _run_script(args, timeout, env, cwd=None):
+    """Run one between-phase script through `router_step.run_group`: its
+    own session, the whole process group killed on a timeout, so a script's
+    children (`flow.sh` under `flow-run.sh`) never outlive the item."""
+    return _router_step.run_group(args, timeout, cwd=cwd, env=env)
+
+
 def run_bash_item(item, ctx, lib_dir=None, timeout=600):
     """Run a `kind: bash` item — one of the deterministic between-phase gates.
 
@@ -111,6 +262,11 @@ def run_bash_item(item, ctx, lib_dir=None, timeout=600):
     are passed as a list. `ctx['cwd']`, when set, is the working directory:
     a script that resolves the ticket's files from the tickets root
     (`plan-commit.sh`) needs it, and fleetd's own cwd is not that root.
+
+    The ticket id is the first argument unless the item says
+    `"tid_first": false`; `{TICKET_ID}` and `{LOG_FILE}` in `args` are filled
+    from `ctx`. An item may list `expects`, result keys of which the script
+    prints at least one (`KEY=value`) on success.
     """
     lib = Path(lib_dir) if lib_dir else phase_dispatch.ticket_auto_lib_dir()
     script = lib / str(item.get('script') or '')
@@ -119,59 +275,116 @@ def run_bash_item(item, ctx, lib_dir=None, timeout=600):
         return StepResult('bash', FAILED, f'script not found: {script}',
                           blocking, None)
 
-    args = ['bash', str(script), ctx['tid']] + [str(a) for a in
-                                                (item.get('args') or [])]
-    env = {**os.environ}
-    for key in ('LOG_FILE', 'HB_LOG_FILE', 'CLAUDE_LOG_FILE', 'TICKET_DIR'):
-        if ctx.get(key):
-            env[key] = str(ctx[key])
     try:
-        proc = subprocess.run(args, capture_output=True, text=True,
-                              timeout=timeout, env=env,
-                              cwd=ctx.get('cwd') or None)
-    except (subprocess.TimeoutExpired, OSError) as exc:
+        extra = substitute_args(item.get('args'), ctx)
+    except PlaceholderError as exc:
+        return StepResult('bash', FAILED,
+                          f'{script.name}: no value for placeholder {exc}',
+                          blocking, None)
+    args = ['bash', str(script)]
+    if item.get('tid_first', True):
+        args.append(ctx['tid'])
+    args += extra
+    try:
+        proc = _run_script(args, timeout, _item_env(ctx),
+                           cwd=ctx.get('cwd') or None)
+    except subprocess.TimeoutExpired:
+        return StepResult(
+            'bash', FAILED,
+            f'{script.name}: timed out after {timeout}s, process group '
+            f'killed', blocking, None)
+    except OSError as exc:
         return StepResult('bash', FAILED, f'{script.name}: {exc}', blocking,
                           None)
+    reason = _unavailable_reason(item, proc.returncode, proc.stdout,
+                                 proc.stderr)
+    if reason:
+        return StepResult('bash', UNAVAILABLE, f'{script.name}: {reason}',
+                          True, proc.returncode)
     status = OK if proc.returncode == 0 else FAILED
     detail = (proc.stderr or proc.stdout or '').strip().splitlines()[-1:]
     return StepResult('bash', status, detail[0] if detail else script.name,
                       blocking, proc.returncode)
 
 
+# flow-run.sh exit codes that mean the trigger or flow.sh itself is not
+# there, as opposed to a transition that was refused.
+_FLOW_UNAVAILABLE_CODES = {3: 'unknown trigger', 127: 'flow.sh not found'}
+
+
 def run_flow_trigger(item, ctx, lib_dir=None, timeout=180):
-    """Fire one `flow.sh` trigger.
+    """Fire one `flow.sh` trigger, through `flow-run.sh` (design D4).
 
     `flow.sh` is the only party that mutates the ticket's local manifest and
     emits its outbox event (the repository's determinism boundary), so this
-    shells out to it rather than reimplementing the transition. It performs
-    no tracker I/O (tracker-flow-projection-cutover) and no longer exits 7 —
-    that code, and the STATE_ASSERTION_FAILED condition it reported, no
-    longer exist.
+    shells out rather than reimplementing the transition. `flow-run.sh` is
+    the one entry point every other caller uses: it records a failure in the
+    pipeline log itself and passes `flow.sh`'s exit code through. The call
+    carries `--log-file` and, when `ctx` names one, `--generation`, so a late
+    reap of a superseded generation is fenced (exit 10) like any caller. An
+    unset `REPOS_ROOT` is exit 13: a failed item, never a silent one.
     """
     flow = _flow_script(lib_dir)
     trigger = str(item.get('trigger') or '')
     blocking = _is_blocking(item)
-    if flow is None:
-        return StepResult('flow_trigger', FAILED, 'flow.sh not found',
-                          blocking, None)
     if not trigger:
         return StepResult('flow_trigger', FAILED, 'no trigger named', blocking,
                           None)
+    if flow is None:
+        return StepResult('flow_trigger', FAILED, 'flow.sh not found',
+                          blocking, None)
+    lib = Path(lib_dir) if lib_dir else phase_dispatch.ticket_auto_lib_dir()
+    flow_run = lib / 'flow-run.sh'
+    if not flow_run.is_file():
+        return StepResult('flow_trigger', UNAVAILABLE,
+                          f'flow-run.sh not found in {lib}', True, None)
 
-    args = ['bash', str(flow), ctx['tid'], trigger]
+    args = ['bash', str(flow_run)]
+    if ctx.get('LOG_FILE'):
+        args += ['--log-file', str(ctx['LOG_FILE'])]
+    args += [ctx['tid'], trigger]
+    if ctx.get('generation'):
+        args += ['--generation', str(ctx['generation'])]
+    if ctx.get('FLEET_STATE_DIR'):
+        # The fence marker's directory, named and not left to a fallback.
+        args += ['--state-dir', str(ctx['FLEET_STATE_DIR'])]
     # flow.sh reads trigger data only from `--data key=value`; a bare
     # `key=value` positional used to be ignored, and is now a usage error.
     for key, value in (item.get('data') or {}).items():
         args.extend(['--data', f'{key}={value}'])
+    env = _item_env(ctx)
+    env['FLOW_RUN_FLOW_SH'] = str(flow)
     try:
-        proc = subprocess.run(args, capture_output=True, text=True,
-                              timeout=timeout, env={**os.environ})
-    except (subprocess.TimeoutExpired, OSError) as exc:
+        proc = _run_script(args, timeout, env, cwd=ctx.get('cwd') or None)
+    except subprocess.TimeoutExpired:
+        return StepResult(
+            'flow_trigger', FAILED,
+            f'{trigger}: timed out after {timeout}s, process group killed',
+            blocking, None)
+    except OSError as exc:
         return StepResult('flow_trigger', FAILED, f'{trigger}: {exc}',
                           blocking, None)
+    if proc.returncode in _FLOW_UNAVAILABLE_CODES:
+        return StepResult(
+            'flow_trigger', UNAVAILABLE,
+            f'{trigger}: {_FLOW_UNAVAILABLE_CODES[proc.returncode]}', True,
+            proc.returncode)
+    if not re.search(r'^FLOW_RC=', proc.stdout or '', re.M):
+        return StepResult('flow_trigger', UNAVAILABLE,
+                          f'{trigger}: flow-run.sh printed no FLOW_RC', True,
+                          proc.returncode)
     status = OK if proc.returncode == 0 else FAILED
-    return StepResult('flow_trigger', status, trigger, blocking,
+    detail = trigger if status == OK else f'{trigger}: exit {proc.returncode}'
+    return StepResult('flow_trigger', status, detail, blocking,
                       proc.returncode)
+
+
+def unavailable_result(results):
+    """The first result that says a script entry is not there, or None."""
+    for result in results or []:
+        if result.status == UNAVAILABLE:
+            return result
+    return None
 
 
 AUTO_MERGE_MODES = ('auto', 'semi-auto')
@@ -568,6 +781,55 @@ def _flow_script(lib_dir=None):
     return phase_dispatch.ticket_flow_script(lib_dir)
 
 
+CoverageProblem = namedtuple('CoverageProblem', 'code step_id detail')
+
+# Table rows that are exits, not steps fleetd dispatches.
+_EXIT_ACTIONS = frozenset({'terminal', 'error'})
+
+
+def coverage_problems(table):
+    """Every place the table declares work phase dispatch has no owner for.
+
+    The acceptance check of phase-dispatch-complete (design D15), kept here
+    so a test, and later a boot check, ask one function. Codes:
+
+    - `action`: the step's `action` has no supervisor branch.
+    - `unrouted`: `next_step` has no case for the step.
+    - `manual-pickup`: the table says fleetd does not dispatch the step.
+    - `executor`: an item has no valid `fleetd` value.
+    - `router-only`: a `router-only` item lacks its reason or its takeover.
+    """
+    problems = []
+    for step in table.steps:
+        step_id = step.get('step_id', '')
+        action = step.get('action')
+        if action not in phase_dispatch.HANDLED_ACTIONS:
+            problems.append(CoverageProblem(
+                'action', step_id, f'no supervisor branch for {action!r}'))
+        if action not in _EXIT_ACTIONS and action != 'alias':
+            if step_id not in phase_dispatch.ROUTED_STEPS:
+                problems.append(CoverageProblem(
+                    'unrouted', step_id, 'next_step has no case'))
+            if step.get('phase_dispatch') == 'manual-pickup':
+                problems.append(CoverageProblem(
+                    'manual-pickup', step_id, 'not dispatched by fleetd'))
+        for when in ('pre_dispatch', 'post_dispatch'):
+            for index, item in enumerate(step.get(when) or []):
+                where = f'{when}[{index}] {item.get("kind")}'
+                executor = item_executor(item)
+                if executor not in FLEETD_EXECUTORS:
+                    problems.append(CoverageProblem(
+                        'executor', step_id,
+                        f'{where}: fleetd={executor!r}'))
+                elif executor == EXEC_ROUTER_ONLY and not (
+                        item.get('fleetd_reason')
+                        and item.get('fleetd_takeover')):
+                    problems.append(CoverageProblem(
+                        'router-only', step_id,
+                        f'{where}: needs fleetd_reason and fleetd_takeover'))
+    return problems
+
+
 def plan_step(table, step_id, when, ctx):
     """Classify a step's declared items without running any of them.
 
@@ -610,6 +872,13 @@ def _run_items(items, ctx, lib_dir=None, runners=None):
             continue
         result = runner(item, ctx, lib_dir=lib_dir)
         results.append(result)
+        if result.status == UNAVAILABLE:
+            # Mixed versions (design D14): say so in the ticket's log and run
+            # nothing after it. The caller ends the step in the gate-stop.
+            _append(ctx.get('LOG_FILE'),
+                    f'|META|router-step|fail|{GATE_STOP_ROUTER_STEP_UNAVAILABLE}'
+                    f' — {result.detail}')
+            break
         if result.status == FAILED and result.blocking:
             break
     return results

@@ -187,6 +187,41 @@ hold on the host):
       (Track 0.1). Confirm a real ticket's `branch-context` line carries
       `ticket=`.
 
+### Table items: who runs each one (phase-dispatch-complete)
+
+Every `pre_dispatch` and `post_dispatch` item in `dispatch-table.json` has a `fleetd` field that names its executor under phase dispatch. `orchestration.coverage_problems(table)` lists what has no owner, and `fleetd/tests/test_phase_dispatch_coverage.py` holds the list of gaps still open (`OPEN_GAPS`, each with the slice that closes it).
+
+| `fleetd` | Who runs the item |
+|---|---|
+| `run` | fleetd, through `fleetd/orchestration.py` |
+| `post-spawn` | `router-step.sh post-spawn` or `inspector`, called on the reap path |
+| `in-phase` | the phase skill, inside the worker |
+| `spawn` | fleetd's spawn construction (`build_phase_spawn`) |
+| `router-only` | the manual router only; the item also needs `fleetd_reason` and `fleetd_takeover` |
+
+Rules of the item runner (`run_bash_item`, `run_flow_trigger`):
+
+- `{TICKET_ID}` and `{LOG_FILE}` in `args` are filled from the caller's `ctx`. A placeholder with no value, or any other name, fails the item; the literal text never reaches a script.
+- The ticket id is the first argument unless the item says `"tid_first": false`.
+- `build_item_env(ctx)` builds the script's environment by name (`PATH`, `HOME`, `REPOS_ROOT`, the log variables, the tracker and GitHub variables, every `FLEET_`/`TICKET_` setting). A caller passes it as `ctx['env']`. New code does not copy fleetd's whole environment; the copies that exist are counted by a test and may only go down.
+- A `flow_trigger` item calls `lib/flow-run.sh --log-file <log> <TID> <trigger> [--generation N] [--state-dir D]`. The item environment sets `FLEET_STATE_DIR` and `FLEET_PIPELINE_LOG_DIR` as `spawn_worker` does, so the fence check reads fleetd's own state dir. With `ctx['generation']` set, a superseded generation is refused by the fence (exit 10). An unset `REPOS_ROOT` is exit 13, a failed item.
+- **`ROUTER_STEP_UNAVAILABLE`** (gate-stop code, written by fleetd). The synced router scripts can be older than fleetd. An item whose script answers with usage or an unknown subcommand on stderr (stdout carries results and is never searched), prints none of the item's `expects` result keys, or (for a trigger) reports an unknown trigger, a missing `flow.sh` or no `FLOW_RC` line has status `unavailable`. The runner stops the sequence and writes `META|router-step|fail|ROUTER_STEP_UNAVAILABLE — <script>: <reason>`; the supervisor ends the step with `META|gate-stop|fail|ROUTER_STEP_UNAVAILABLE`. It is never read as a route. Fix: update ticket-auto-pipeline, start one new session so the scripts sync, restart fleetd.
+
+**Post-dispatch items are executed** (`fleetd/post_dispatch.py`, fleet-controller 0.76.0). When a phase worker is reaped with a done result and the decision is an advance, fleetd runs the step's `post_dispatch` items marked `run`, for the steps in `post_dispatch.STEPS` (STEP_4 and STEP_4_5) and the kinds in `LOCAL_KINDS` (`bash`, `flow_trigger`). `auto_merge` is not run yet.
+
+- **Order.** The table's, which is the manual router's: for STEP_4 `outcome-label-check.sh`, `planned-feedback-write.sh run`, the inspector, `implement-complete`. Items listed after the `inspector` item run when the inspector worker is reaped (or at once when no inspector is spawned). For STEP_4_5: `return-completeness-check.sh --refresh`.
+- **Pending record.** `<state dir>/<tid>-post-dispatch.json`, written by fleetd before the first item: ticket, step, generation, the next step, and a done mark per item. The store position is moved to the next step at the same point. `_dispatch_phase_locked` finishes an open record first and then dispatches the step it names, so a restart never spawns the finished phase again. An item whose mark was not written runs once more (one file write wide). It is a file and not a store table, so a rolled-back fleetd does not meet a newer store schema.
+- **Failures.** A failed item that does not block writes `META|post-dispatch|warn|<step> <item> failed (continuing): …` and the transition goes on. A blocking failure makes the step a `fail` for `next_step`; `ROUTER_STEP_UNAVAILABLE` ends the step. In both cases the record stays open and the stopping item is not marked: when the ticket is dispatched again that item runs again and the rest (`implement-complete` among them) follow. A retry spawn of the failed step closes the record, since the new attempt opens its own. A blocking failure after the inspector or on resume, where no phase result is at hand, ends in gate-stop `POST_DISPATCH_BLOCKED`. An item with `"fail_log": "info-once"` (the verify refresh, whose "not complete yet" is an answer) is logged once per log as `info`, not as a warn each time. An error in the runner itself is printed and the next step is still spawned.
+- **Stale record.** On resume a record is not run when the fence supersedes its generation (`fenced_generation` at or above it, or an unreadable fence), when the stored position is neither the record's step nor its next step, or when it is older than 7 days (`post_dispatch.MAX_AGE_S`). It is closed with `META|post-dispatch|warn|stale record of <step> gen=N closed: <reason>; not run: <items>` and the stored position is dispatched. Its unrun items belong to the superseded attempt and are dropped.
+- **Restart.** The startup orphan reconcile queues a ticket whose log has no outcome as incomplete; the queue leads to `_dispatch_phase_locked`, which finishes the record. A gate-stopped ticket comes back only by a person's resume.
+- **Bounds.** Items run under the supervisor's lock: 30 s for a script, 60 s for a trigger, `FLEET_ROUTER_STEP_TIMEOUT` overrides both. Each runs in its own session through `router_step.run_group`, and the whole process group is killed on a timeout. A trigger can wait on the network under the lock (`flow.sh` drains the outbox at exit); moving it off the lock is planned.
+- **Not after a failed phase.** The manual router runs the verify refresh after every verify; fleetd runs it after the verify that passes, which is the one a review follows.
+- `requires.tsv` names ticket-auto-pipeline 0.190.0: older scripts lack `planned-feedback-write.sh run`.
+
+Tests: `fleetd/tests/test_post_dispatch.py`.
+
+Two seams for the control-plane phases: `spawn_whole_ticket` (`supervisor.py`) is the one builder of a whole-ticket run and refuses when phase dispatch is on; `phase_dispatch.transition_hook(tid, step_from, step_to, position)` is asked before every phase spawn and every terminal, with `position` read from fleetd's store. It allows everything today.
+
 ## Worker exit records & recovery
 
 Every worker exit — natural or fleet-killed — is persisted per-generation, never overwriting a prior generation's record:

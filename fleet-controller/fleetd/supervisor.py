@@ -114,6 +114,13 @@ try:
 except ImportError:  # pragma: no cover - router_step unavailable
     _router_step_mod = None
 
+# The pending record of a finished phase's post-dispatch items
+# (phase-dispatch-complete, design D3).
+try:
+    from fleetd import post_dispatch as _post_dispatch_mod
+except ImportError:  # pragma: no cover - post_dispatch unavailable
+    _post_dispatch_mod = None
+
 # The `META|drift|warn` message the router's retro-check writes for a
 # heartbeat fallback event. The supervisor writes the same text when it owns
 # the write (`--no-drift-log`, or the Python port), so the line does not
@@ -3025,6 +3032,28 @@ def _fleet_plugin_version():
     return _FLEET_PLUGIN_VERSION
 
 
+class WholeTicketSpawnRefused(Exception):
+    """A whole-ticket run was asked for while phase dispatch is on."""
+
+
+def spawn_whole_ticket(tid, generation, state_dir, reason='dispatched',
+                       cmd_override=None, claude_bin=None, claude_cmd=None):
+    """Start one worker that runs a whole ticket (`/ticket-auto <tid>`).
+
+    The one builder of a whole-ticket run (phase-dispatch-complete, design
+    D13). With phase dispatch on, every ticket goes step by step through
+    fleetd, so this refuses: a whole-ticket worker would decide its own
+    transitions. Returns `spawn_worker`'s `(pid, session_id)`.
+    """
+    if FLEET_PHASE_DISPATCH_ENABLE:
+        raise WholeTicketSpawnRefused(
+            f'{tid}: whole-ticket spawn refused, phase dispatch is on')
+    return spawn_worker(
+        tid=tid, generation=generation, state_dir=state_dir, reason=reason,
+        cmd_override=cmd_override, claude_bin=claude_bin,
+        claude_cmd=claude_cmd)
+
+
 class SpawnError(Exception):
     """Raised when a worker cannot be spawned."""
 
@@ -5095,7 +5124,7 @@ class Supervisor:
             generation = self._resolve_generation(tid)
 
             try:
-                pid, session_id = spawn_worker(
+                pid, session_id = spawn_whole_ticket(
                     tid=tid,
                     generation=generation,
                     state_dir=str(self._state_dir),
@@ -5104,7 +5133,7 @@ class Supervisor:
                     claude_bin=self._claude_bin,
                     claude_cmd=self._claude_cmd,
                 )
-            except OSError as exc:
+            except (OSError, WholeTicketSpawnRefused) as exc:
                 print(
                     f"fleetd[{os.getpid()}]: failed to spawn {tid}: {exc}",
                     file=sys.stderr,
@@ -5200,6 +5229,9 @@ class Supervisor:
             # SKILL.md's "every exit path calls pipeline-finalize.sh" rule.
             log_file = (result.fields.get('LOG_FILE')
                        or str(self._state_dir / f'{tid}-pipeline.log'))
+            if not self._transition_allowed_locked(
+                    tid, '', _phase_mod.TRANSITION_TERMINAL):
+                return False
             _orchestration_mod.finalize_terminal(table, tid, 1, '', log_file)
             _notify_gate_stop(
                 self._fleet_lib_dir, self._state_dir, tid,
@@ -5224,6 +5256,20 @@ class Supervisor:
             return False
         step_id, source, _adopted_fields = position
 
+        # A record left open by a fleetd that stopped between a reap and the
+        # next spawn: finish its items, then go to the step it names. The
+        # finished phase is never spawned again.
+        resumed_step, resumed_terminal = self._resume_post_dispatch_locked(
+            tid, table, position=step_id, log_file=log_file)
+        if resumed_terminal is not None:
+            return self._act_on_next_step_locked(
+                tid, resumed_terminal, table, log_file, hb_log_file,
+                env_file, reason, None)
+        if resumed_step:
+            step_id, source = resumed_step, 'post-dispatch'
+            _store_record_position(str(self._state_dir), tid, step_id,
+                                   source='dispatch')
+
         if _router_step_on() and self._router_step_prescan_locked(
                 tid, step_id, table, log_file, hb_log_file, env_file, reason,
                 fields.get('REPOS_ROOT', ''), fields.get('BASE_BRANCH', '')):
@@ -5242,8 +5288,33 @@ class Supervisor:
             )
         return dispatched
 
+    def _transition_allowed_locked(self, tid, step_from, step_to):
+        """Ask `phase_dispatch.transition_hook` before a spawn or terminal.
+
+        `position` is what fleetd's own store records for the ticket, never
+        the log (phase-dispatch-complete, design D13). The hook allows
+        everything today. A hook that raises refuses the transition: the
+        ticket stays where it is and the error is printed.
+        """
+        recorded = _store_get_position(str(self._state_dir), tid)
+        position = (recorded or {}).get('position', '') if isinstance(
+            recorded, dict) else ''
+        try:
+            verdict = _phase_mod.transition_hook(
+                tid, step_from or position, step_to, position)
+        except Exception as exc:
+            print(f"fleetd[{os.getpid()}]: {tid} transition hook failed "
+                  f"before {step_to}: {exc}", file=sys.stderr)
+            return False
+        if verdict != _phase_mod.TRANSITION_ALLOW:
+            print(f"fleetd[{os.getpid()}]: {tid} transition to {step_to} "
+                  f"not allowed ({verdict})", file=sys.stderr)
+            return False
+        return True
+
     def _dispatch_step_locked(self, tid, step_id, table, log_file,
-                              hb_log_file, env_file, reason, counters=None):
+                              hb_log_file, env_file, reason, counters=None,
+                              step_from=''):
         """Make `step_id` happen, however that step's `action` requires
         (task 10.1.9, design.md D22).
 
@@ -5284,6 +5355,10 @@ class Supervisor:
             counters = _phase_mod.resolve_loop_counters(
                 log_lines, _phase_mod.read_verify_ctl(log_file))
 
+        # The one seam every step passes before anything is spawned or run.
+        if not self._transition_allowed_locked(tid, step_from, step_id):
+            return False
+
         if step_id == _phase_mod.PR_ITERATE:
             try:
                 self.spawn_pr_iterate(
@@ -5316,14 +5391,26 @@ class Supervisor:
             # The step's declared pre_dispatch first: plan-commit.sh commits
             # the plan EXEC wrote (GitHub #912). Advisory (`blocking: false`),
             # so its result never changes the gate's routing.
-            self._run_pre_dispatch_locked(tid, step_id, table, log_file,
-                                          hb_log_file)
+            pre = self._run_pre_dispatch_locked(tid, step_id, table,
+                                                log_file, hb_log_file)
+            missing = (_orchestration_mod.unavailable_result(pre)
+                       if _orchestration_mod is not None else None)
+            if missing is not None:
+                # Mixed versions (phase-dispatch-complete, design D14): a
+                # script entry this fleetd calls is not in the synced
+                # scripts. A visible stop, never a route.
+                decision = _phase_mod._terminal(
+                    1, _orchestration_mod.GATE_STOP_ROUTER_STEP_UNAVAILABLE,
+                    missing.detail)
+                return self._act_on_next_step_locked(
+                    tid, decision, table, log_file, hb_log_file, env_file,
+                    reason, counters, step_from=step_id)
             exit_code = _phase_mod.run_gate_check(
                 tid, log_file, hb_log_file=hb_log_file)
             decision = _phase_mod.next_step(table, step_id, exit_code, counters)
             return self._act_on_next_step_locked(
                 tid, decision, table, log_file, hb_log_file, env_file,
-                reason, counters)
+                reason, counters, step_from=step_id)
 
         if action == 'bash_then_optional_agent':
             if _router_step_on():
@@ -5355,7 +5442,7 @@ class Supervisor:
             decision = _phase_mod.next_step(table, step_id, None, counters)
             return self._act_on_next_step_locked(
                 tid, decision, table, log_file, hb_log_file, env_file,
-                reason, counters)
+                reason, counters, step_from=step_id)
 
         if action == 'agent_sequence':
             # STEP_5 spawns two agents in sequence with no per-sub-step
@@ -5410,7 +5497,8 @@ class Supervisor:
                 f'/ticket-auto {tid} to continue')
 
     def _act_on_next_step_locked(self, tid, decision, table, log_file,
-                                 hb_log_file, env_file, reason, counters):
+                                 hb_log_file, env_file, reason, counters,
+                                 step_from=''):
         """Act on one `phase_dispatch.next_step` decision (task 10.1.9).
 
         `counters` is passed through unchanged, never re-derived: a
@@ -5419,6 +5507,9 @@ class Supervisor:
         current as of the phase that just finished — still is.
         """
         if decision.kind == _phase_mod.NEXT_TERMINAL:
+            if not self._transition_allowed_locked(
+                    tid, step_from, _phase_mod.TRANSITION_TERMINAL):
+                return False
             _orchestration_mod.finalize_terminal(
                 table, tid, decision.exit_code, decision.gate_stop_code,
                 log_file, already_logged=decision.already_logged)
@@ -5453,7 +5544,7 @@ class Supervisor:
 
         return self._dispatch_step_locked(
             tid, decision.step_id, table, log_file, hb_log_file, env_file,
-            reason, counters=counters)
+            reason, counters=counters, step_from=step_from)
 
     def _advance_phase_dispatch_locked(self, tid, entry, exit_code, exit_type):
         """Decide and act on what comes after one reaped phase worker
@@ -5547,14 +5638,200 @@ class Supervisor:
             is_bug=is_bug,
             plan_review=(step_id == 'STEP_2'
                          and _phase_mod.plan_review_router(all_lines)))
+        if (result.result == 'done'
+                and decision.kind == _phase_mod.NEXT_ADVANCE):
+            # The step's own `run` items, before the next step is spawned
+            # (phase-dispatch-complete). A blocking failure makes the step a
+            # fail for the decision; a missing script entry ends it.
+            outcome = self._begin_post_dispatch_locked(
+                tid, entry, step_id, table, decision, log_file, hb_log_file,
+                env_file, reason)
+            if outcome == 'blocked':
+                decision = _phase_mod.next_step(
+                    table, step_id, result._replace(result='fail'), counters,
+                    log_lines=bracket_lines, is_bug=is_bug)
+                if decision.kind == _phase_mod.NEXT_ADVANCE:
+                    # The failed step is spawned again (a retry); that
+                    # attempt opens its own record. A stop keeps this one
+                    # open, so the blocking item runs again on resume.
+                    _post_dispatch_mod.close(str(self._state_dir), tid)
+            elif outcome is not None:
+                decision = outcome
         if router_steps and self._router_step_inspect_locked(
                 tid, phase_token, decision, log_file, hb_log_file, env_file,
-                reason, counters):
+                reason, counters, step_from=step_id):
             # The inspector worker is running; its reap acts on `decision`.
             return
+        decision = self._finish_post_dispatch_locked(tid, table, decision)
         self._act_on_next_step_locked(
             tid, decision, table, log_file, hb_log_file, env_file, reason,
-            counters)
+            counters, step_from=step_id)
+
+    # ── Post-dispatch items (phase-dispatch-complete, design D3/D12) ────────
+
+    def _post_dispatch_ctx(self, tid, record):
+        """The explicit `ctx` of a record's items: the ticket's own values
+        and an environment built by name, never fleetd's whole one."""
+        log_file = record.get('log_file', '')
+        env_file = record.get('env_file', '')
+        repos_root = ''
+        try:
+            repos_root = _phase_mod._parse_env_file(env_file).get(
+                'REPOS_ROOT', '') if env_file else ''
+        except Exception:  # an unreadable env file names no root
+            repos_root = ''
+        repos_root = repos_root or os.environ.get('REPOS_ROOT', '')
+        parent = Path(log_file).parent if log_file else None
+        cwd = (str(parent.parent) if parent is not None
+               and parent.name == 'logs' else None)
+        # The state dir and the log dir exactly as `spawn_worker` gives them
+        # to a worker: fleetd may have resolved its state dir with neither
+        # variable set, and the fence check would then look elsewhere.
+        ctx = {'tid': tid, 'LOG_FILE': log_file,
+               'HB_LOG_FILE': record.get('hb_log_file', ''),
+               'REPOS_ROOT': repos_root,
+               'FLEET_STATE_DIR': str(self._state_dir),
+               'FLEET_PIPELINE_LOG_DIR': _resolved_log_dir(self._state_dir),
+               'generation': record.get('generation') or '', 'cwd': cwd}
+        ctx['env'] = _orchestration_mod.build_item_env(ctx)
+        return ctx
+
+    def _fenced_generation(self, tid):
+        """The generation the ticket's fence marker supersedes, 0 when
+        there is no marker. An unreadable marker counts as fencing every
+        generation: `flow.sh` refuses on it too."""
+        fence_file = self._state_dir / f'{tid}-fence'
+        try:
+            if not fence_file.is_file():
+                return 0
+            return int(json.loads(fence_file.read_text()).get(
+                'fenced_generation', 0) or 0)
+        except (OSError, ValueError, TypeError, AttributeError):
+            return sys.maxsize
+
+    def _post_dispatch_blocked_terminal(self, record):
+        return _phase_mod._terminal(
+            1, _orchestration_mod.GATE_STOP_POST_DISPATCH_BLOCKED,
+            f"a blocking item of {record.get('step', '')} failed; it runs "
+            f"again when the ticket is next dispatched")
+
+    def _run_post_dispatch_locked(self, tid, record, table, stage):
+        """Run the open record's remaining items of `stage`.
+
+        Returns None (go on), 'blocked' (a blocking item failed) or a
+        terminal `NextStep` (a script entry is not there). Never raises.
+        """
+        try:
+            results = _post_dispatch_mod.run_pending(
+                str(self._state_dir), record, table,
+                self._post_dispatch_ctx(tid, record), stage=stage)
+        except Exception as exc:  # the transition must still happen
+            print(f"fleetd[{os.getpid()}]: {tid} post-dispatch of "
+                  f"{record.get('step')} failed: {exc}", file=sys.stderr)
+            _post_dispatch_mod.close(str(self._state_dir), tid)
+            return None
+        for res in results:
+            if res.status != _orchestration_mod.OK:
+                print(f"fleetd[{os.getpid()}]: {tid} {record.get('step')} "
+                      f"post_dispatch {res.kind}: {res.status} "
+                      f"({res.detail})", file=sys.stderr)
+        missing = _orchestration_mod.unavailable_result(results)
+        if missing is not None:
+            return _phase_mod._terminal(
+                1, _orchestration_mod.GATE_STOP_ROUTER_STEP_UNAVAILABLE,
+                missing.detail)
+        if _post_dispatch_mod.blocking_failure(results) is not None:
+            return 'blocked'
+        return None
+
+    def _begin_post_dispatch_locked(self, tid, entry, step_id, table,
+                                    decision, log_file, hb_log_file,
+                                    env_file, reason):
+        """Open the pending record of a finished phase and run the items
+        that come before the inspector.
+
+        The record names `decision.step_id` and is written before any item
+        runs; the store position is moved to that step next. So a fleetd
+        that stops anywhere after this finishes the items and dispatches
+        the next step, and never spawns the finished phase again.
+        """
+        if _post_dispatch_mod is None or not _post_dispatch_mod.has_items(
+                table, step_id):
+            return None
+        record = _post_dispatch_mod.open_record(
+            str(self._state_dir), tid, step_id, entry.get('generation', 0),
+            decision.step_id, table, log_file=log_file,
+            hb_log_file=hb_log_file, env_file=env_file, reason=reason)
+        if record is None:
+            print(f"fleetd[{os.getpid()}]: {tid} {step_id} post-dispatch "
+                  f"record not written; items not run", file=sys.stderr)
+            return None
+        if decision.step_id:
+            _store_record_position(str(self._state_dir), tid,
+                                   decision.step_id, source='dispatch')
+        return self._run_post_dispatch_locked(
+            tid, record, table, _post_dispatch_mod.STAGE_BEFORE_INSPECTOR)
+
+    def _finish_post_dispatch_locked(self, tid, table, decision):
+        """Run what is left of the ticket's open record (the items after
+        the inspector) and return the decision to act on."""
+        if _post_dispatch_mod is None:
+            return decision
+        record = _post_dispatch_mod.open_for(str(self._state_dir), tid)
+        if record is None:
+            return decision
+        if decision.kind != _phase_mod.NEXT_ADVANCE:
+            # The step stopped at one of its own items (a script entry that
+            # is not there, a blocking failure). The record stays open: its
+            # remaining items run when the ticket is dispatched again.
+            return decision
+        outcome = self._run_post_dispatch_locked(
+            tid, record, table, _post_dispatch_mod.STAGE_ALL)
+        if outcome == 'blocked':
+            return self._post_dispatch_blocked_terminal(record)
+        if outcome is not None:
+            return outcome
+        return decision
+
+    def _resume_post_dispatch_locked(self, tid, table, position='',
+                                     log_file=''):
+        """A ticket dispatched with a record open: finish the record.
+
+        This is how a fleetd that stopped between a reap and the next spawn
+        carries on (the startup `reconcile_orphaned_tickets` queues the
+        ticket as incomplete, and the queue leads here), and how a ticket
+        that stopped at one of its items is taken up again.
+
+        Returns `(step_id, terminal)`: the step the record names as next
+        (or '' when there is no usable record) and a terminal `NextStep`
+        when an item stops the sequence again. A stale record
+        (`post_dispatch.stale_reason`) is closed with a warn line and
+        nothing of it runs: the caller dispatches the stored position.
+        """
+        if _post_dispatch_mod is None:
+            return '', None
+        record = _post_dispatch_mod.open_for(str(self._state_dir), tid)
+        if record is None:
+            return '', None
+        stale = _post_dispatch_mod.stale_reason(
+            record, fenced_generation=self._fenced_generation(tid),
+            position=position)
+        if stale:
+            dropped = _post_dispatch_mod.drop_stale(
+                str(self._state_dir), record,
+                log_file or record.get('log_file', ''), stale)
+            print(f"fleetd[{os.getpid()}]: {tid} stale post-dispatch record "
+                  f"of {record.get('step')} closed ({stale}); not run: "
+                  f"{', '.join(dropped) or 'nothing'}", file=sys.stderr)
+            return '', None
+        next_step = record.get('next_step', '')
+        outcome = self._run_post_dispatch_locked(
+            tid, record, table, _post_dispatch_mod.STAGE_ALL)
+        if outcome == 'blocked':
+            return next_step, self._post_dispatch_blocked_terminal(record)
+        if outcome is not None:
+            return next_step, outcome
+        return next_step, None
 
     def _run_pre_dispatch_locked(self, tid, step_id, table, log_file,
                                  hb_log_file):
@@ -5642,7 +5919,7 @@ class Supervisor:
 
     def _router_step_inspect_locked(self, tid, phase_token, decision,
                                     log_file, hb_log_file, env_file, reason,
-                                    counters):
+                                    counters, step_from=''):
         """Run the inspector prelude; spawn the inspector agent if it asks.
 
         Returns True when an inspector worker was spawned — the caller must
@@ -5665,7 +5942,7 @@ class Supervisor:
             tid, phase, instructions, log_file, hb_log_file=hb_log_file,
             env_file=env_file)
         aux = {'kind': 'inspector', 'phase': phase, 'decision': decision,
-               'counters': dict(counters or {})}
+               'counters': dict(counters or {}), 'step_from': step_from}
         try:
             self.spawn_router_aux(tid, spawn, log_file,
                                   hb_log_file=hb_log_file, env_file=env_file,
@@ -5732,8 +6009,11 @@ class Supervisor:
         if aux.get('kind') == 'inspector':
             _router_step_mod.inspector_done(aux['phase'], tid, log_file, text)
             self._act_on_next_step_locked(
-                tid, aux['decision'], table, log_file, hb_log_file, env_file,
-                reason, aux.get('counters') or {})
+                tid, self._finish_post_dispatch_locked(
+                    tid, table, aux['decision']),
+                table, log_file, hb_log_file, env_file,
+                reason, aux.get('counters') or {},
+                step_from=aux.get('step_from', ''))
             return
 
         if aux.get('kind') == 'prescan':
