@@ -2371,6 +2371,52 @@ def route_pr_feedback(table, feedback, counters, detail='pr-review passed'):
     return _advance('STEP_5', detail)
 
 
+# The table's mark for a step phase dispatch leaves to the manual router.
+MANUAL_PICKUP = 'manual-pickup'
+
+# `plan-review.sh`'s answers (`PLAN_REVIEW_READY=skip` from `prepare`,
+# `PLAN_REVIEW_DECISION` from `done`) and the two gate-stop codes it writes.
+PLAN_REVIEW_SKIP = 'skip'
+PLAN_REVIEW_ADVANCE = 'advance'
+PLAN_REVIEW_RETRY = 'retry'
+PLAN_REVIEW_EXHAUSTED = 'exhausted'
+PLAN_REVIEW_INVALID = 'invalid'
+GATE_STOP_PLAN_REVIEW_BLOCKED = 'ADVERSARIAL_BLOCKED'
+GATE_STOP_PLAN_REVIEW_NO_VERDICT = 'PLAN_REVIEW_NO_VERDICT'
+PLAN_REVISE_DETAIL = 'plan review blocked, revise the plan'
+PLAN_REVISE_FROM_STEP = 'create-artifact'
+
+
+def route_plan_review(decision):
+    """Where STEP_2_2 goes, given `plan-review.sh`'s answer (design D8). Pure.
+
+    `skip` (nothing to review) and `advance` (PASS or WARNINGS) go to the
+    entry gate. `retry` (BLOCKED, under the cap) goes back to STEP_2, which
+    the supervisor spawns from `create-artifact` with the script's revise
+    instructions. `exhausted` and `invalid` end the run; the script already
+    wrote their gate-stop lines. Any other value, the empty string of a
+    script that gave no answer included, ends the run with
+    `PLAN_REVIEW_NO_VERDICT`, written by the caller: an unreviewed plan
+    never reaches the gate.
+    """
+    if decision == PLAN_REVIEW_SKIP:
+        return _advance('STEP_2_5', 'plan review skipped')
+    if decision == PLAN_REVIEW_ADVANCE:
+        return _advance('STEP_2_5', 'plan review passed')
+    if decision == PLAN_REVIEW_RETRY:
+        return _advance('STEP_2', PLAN_REVISE_DETAIL)
+    if decision == PLAN_REVIEW_EXHAUSTED:
+        return _terminal(1, GATE_STOP_PLAN_REVIEW_BLOCKED,
+                         'plan review blocked at the cap',
+                         already_logged=True)
+    if decision == PLAN_REVIEW_INVALID:
+        return _terminal(1, GATE_STOP_PLAN_REVIEW_NO_VERDICT,
+                         'plan review gave no verdict', already_logged=True)
+    return _terminal(1, GATE_STOP_PLAN_REVIEW_NO_VERDICT,
+                     'plan review could not be judged '
+                     f'(decision={decision!r})')
+
+
 def _gate_reconcile_held(log_lines):
     """Did the most recent GATE-reconcile completion hold again?
 
@@ -2407,7 +2453,8 @@ def plan_review_router(log_lines):
 
 
 def next_step(table, step_id, result, counters, log_lines=(), is_bug=False,
-              plan_review=False, pr_feedback='', reapprove_exit=None):
+              plan_review=False, pr_feedback='', reapprove_exit=None,
+              plan_review_decision=''):
     """Given the step that just finished and its result, what happens next.
 
     `result` is a `PhaseOutcome` (from `classify_phase`) for every agent-
@@ -2421,8 +2468,10 @@ def next_step(table, step_id, result, counters, log_lines=(), is_bug=False,
     not re-fetching per step. `plan_review` is `plan_review_router` of the
     whole log: True sends STEP_2 to STEP_2_2 (the router's independent plan
     review, GitHub #667) instead of the gate, because EXEC skipped its inline
-    review. fleetd does not run STEP_2_2 (`phase_dispatch: manual-pickup` in
-    the table; the supervisor leaves the ticket there), so STEP_2_2 itself has
+    review. `plan_review_decision` routes STEP_2_2 itself
+    (`route_plan_review`): `plan-review.sh`'s own answer, which the
+    supervisor reads through `router_step`. While the table marks the step
+    `phase_dispatch: manual-pickup`, fleetd does not run it and STEP_2_2 has
     no transition here.
 
     `pr_feedback` is the feedback check's answer for a passed PR review and
@@ -2464,9 +2513,11 @@ def next_step(table, step_id, result, counters, log_lines=(), is_bug=False,
         return _advance('STEP_2_5', 'exec done')
 
     if step_id == 'STEP_2_2':
-        raise DispatchTableError(
-            'next_step: STEP_2_2 (plan review) is not dispatched under '
-            'phase dispatch; lib/plan-review.sh decides its transition')
+        if table.get(step_id).get('phase_dispatch') == MANUAL_PICKUP:
+            raise DispatchTableError(
+                'next_step: STEP_2_2 (plan review) is not dispatched under '
+                'phase dispatch; lib/plan-review.sh decides its transition')
+        return route_plan_review(plan_review_decision)
 
     if step_id in ('STEP_2_5', 'STEP_3'):
         exit_code = int(result)
