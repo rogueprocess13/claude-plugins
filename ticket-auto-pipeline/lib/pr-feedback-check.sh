@@ -11,8 +11,8 @@
 #
 # Output (stdout, always one line, eval-safe):
 #   NEXT=STEP_6     the pull request is MERGED or CLOSED
-#   NEXT=STEP_5_5   it is open and an account with write access (GitHub
-#                   authorAssociation OWNER, MEMBER or COLLABORATOR)
+#   NEXT=STEP_5_5   it is open and an account whose GitHub authorAssociation
+#                   on the repository is OWNER, MEMBER or COLLABORATOR
 #                   commented after the last comment of the bot account (or
 #                   of github-actions[bot])
 #   NEXT=STEP_5     anything else: no new comment, no recorded PR number, or
@@ -29,7 +29,7 @@
 # A newer comment from any other account is not feedback: on a public
 # repository anyone can comment, and the comment text is what the reconcile
 # agent reads. Such comments are counted in one line, without their text:
-#   META|pr-feedback-check|info|ignored <n> comment(s) from accounts without write access
+#   META|pr-feedback-check|info|ignored <n> comment(s) whose author is not OWNER, MEMBER or COLLABORATOR
 # Nothing else is written. Always returns 0.
 #
 # -u and -e intentionally omitted (sourceable lib; repo convention).
@@ -70,15 +70,30 @@ pr_feedback_check() {
     echo "NEXT=STEP_5"
     return 0
   fi
-  if ! declare -f ticket_pipeline_pr_ref >/dev/null 2>&1; then
+  # The line is agent-written: its whole message must be the number (an
+  # optional leading # and surrounding blanks tolerated, as in auto-merge.sh).
+  pr=$(printf '%s' "$pr" | sed -E 's/^[[:space:]]*#?//; s/[[:space:]]+$//')
+  if ! [[ "$pr" =~ ^[0-9]+$ ]]; then
+    _pfc_warn "$log" "recorded PR number is not a number — falling back to STEP_5"
+    echo "NEXT=STEP_5"
+    return 0
+  fi
+  if ! declare -f ticket_pipeline_pr_repo >/dev/null 2>&1; then
     # shellcheck source=manifest-read.sh
     source "$_PFC_DIR/manifest-read.sh" 2>/dev/null || true
   fi
-  if declare -f ticket_pipeline_pr_ref >/dev/null 2>&1; then
-    ref=$(ticket_pipeline_pr_ref "$log" 2>/dev/null) || ref=""
-    if [ -n "$(printf '%s\n' "$ref" | cut -f3)" ] && [ "$(printf '%s\n' "$ref" | cut -f2)" = "$pr" ]; then
-      repo_args=(--repo "$(printf '%s\n' "$ref" | cut -f3)")
-    fi
+  # The repository the log records for this pull request, by the rule the
+  # merge uses (ticket_pipeline_pr_repo). Not known among several: no call.
+  if declare -f ticket_pipeline_pr_repo >/dev/null 2>&1; then
+    ref=$(ticket_pipeline_pr_repo "$log" "$pr" 2>/dev/null) || ref=""
+    case "${ref%%$'\t'*}" in
+    one) repo_args=(--repo "${ref#*$'\t'}") ;;
+    ambiguous)
+      _pfc_warn "$log" "repository of PR $pr not recorded — falling back to STEP_5"
+      echo "NEXT=STEP_5"
+      return 0
+      ;;
+    esac
   fi
 
   state=$(gh pr view "$pr" "${repo_args[@]}" --json state --jq '.state' 2>/dev/null) || state=""
@@ -92,8 +107,9 @@ pr_feedback_check() {
     return 0
   fi
 
-  # Open: a comment newer than the bot's last, by an account with write
-  # access. The login and the timestamp reach jq as --arg values, never as
+  # Open: a comment newer than the bot's last, by an OWNER, MEMBER or
+  # COLLABORATOR (an association, not a permission: a MEMBER may be
+  # read-only). The login and the timestamp reach jq as --arg values, never as
   # filter text, and the comments are filtered here, not by gh.
   bot=$(gh api user --jq '.login' 2>/dev/null || echo "")
   if ! comments=$(gh pr view "$pr" "${repo_args[@]}" --json comments 2>/dev/null); then
@@ -118,7 +134,7 @@ pr_feedback_check() {
   trusted="${counts%% *}"
   ignored="${counts##* }"
   if [[ "$ignored" =~ ^[0-9]+$ ]] && [ "$ignored" -gt 0 ]; then
-    _pfc_info_once "$log" "ignored $ignored comment(s) from accounts without write access"
+    _pfc_info_once "$log" "ignored $ignored comment(s) whose author is not OWNER, MEMBER or COLLABORATOR"
   fi
   [[ "$trusted" =~ ^[0-9]+$ ]] && [ "$trusted" -gt 0 ] && has_new=true || has_new=false
   if [ "$has_new" = "true" ]; then

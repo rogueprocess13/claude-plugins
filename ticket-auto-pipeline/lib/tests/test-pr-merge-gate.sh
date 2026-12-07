@@ -475,10 +475,18 @@ _bp_review_lines() {
   local c="${1:-}" verdict=PASS terminal="OK — Verdict: all requirements addressed"
   [ "$c" = no-branch ] ||
     echo '2026-10-01T00:00:00Z|META|branch-context|info|base=main;integration=;source=default;ticket=feat;uat-policy=per-ticket;merge-policy='
-  if [ "$c" = multi-repo ]; then
-    echo '2026-10-01T00:00:00Z|META|pr-created|info|{"pr":7,"url":"https://github.com/acme/api/pull/7","repo":"acme/api"}'
-    echo '2026-10-01T00:00:00Z|META|pr-created|info|{"pr":12,"url":"https://github.com/acme/web/pull/12","repo":"acme/web"}'
-  fi
+  local pair
+  case "$c" in
+  multi-repo) set -- 7:acme/api 12:acme/web ;;
+  multi-repo-older) set -- 12:acme/web 7:acme/api ;;
+  multi-repo-none) set -- 7:acme/api 9:acme/web ;;
+  multi-repo-same-number) set -- 12:acme/api 12:acme/web ;;
+  *) set -- ;;
+  esac
+  for pair in "$@"; do
+    printf '2026-10-01T00:00:00Z|META|pr-created|info|{"pr":%s,"url":"https://github.com/%s/pull/%s","repo":"%s"}\n' \
+      "${pair%%:*}" "${pair#*:}" "${pair%%:*}" "${pair#*:}"
+  done
   echo '2026-10-01T00:00:01Z|PR-REVIEW|pr-review|waiting|Agent launched — Review the PR'
   [ "$c" = no-pr ] || echo '2026-10-01T00:00:01Z|PR-REVIEW|checkout-pr|done|12'
   if [ "$c" = review-warn ]; then
@@ -560,10 +568,22 @@ test_merge_rule_table_both_bash_paths() {
       # A case row: auto-merge.sh alone.
       exp="3"
       [ "$want" != yes ] || exp="0"
-      if [ "$tcase" = multi-repo ] && ! grep -q '^pr view 12 --repo acme/web ' "$_ws/gh.calls"; then
-        echo "  multi-repo: the head was not read from acme/web" >&2
-        ok=0
-      fi
+      case "$tcase" in
+      multi-repo | multi-repo-older)
+        # A dry run: the merge call would carry the same --repo arguments.
+        if ! grep -q '^pr view 12 --repo acme/web ' "$_ws/gh.calls"; then
+          echo "  $tcase: the head was not read from acme/web" >&2
+          ok=0
+        fi
+        ;;
+      multi-repo-none | multi-repo-same-number)
+        if grep -q '^pr ' "$_ws/gh.calls" 2>/dev/null ||
+          ! grep -q '|META|pr-auto-merge|skip|MERGE_INPUT_MISSING: repo, not auto-merging' "$_ws/am.log"; then
+          echo "  $tcase: gh was called, or the skip names no repo" >&2
+          ok=0
+        fi
+        ;;
+      esac
     else
       exp="3 3"
       [ "$want" != yes ] || exp="0 0"

@@ -247,15 +247,21 @@ main() {
     return 3
   fi
 
-  # Repo scope: the META|pr-created record for this same PR, when there is one.
-  local repo_args=() ref ref_pr ref_repo
-  if declare -f ticket_pipeline_pr_ref >/dev/null 2>&1; then
-    ref=$(ticket_pipeline_pr_ref "$_AM_LOG") || ref=""
-    ref_pr=$(printf '%s\n' "$ref" | cut -f2)
-    ref_repo=$(printf '%s\n' "$ref" | cut -f3)
-    if [ -n "$ref_repo" ] && [ "$ref_pr" = "$pr_num" ]; then
-      repo_args=(--repo "$ref_repo")
-    fi
+  # Repo scope: the repository the log records for this same PR
+  # (ticket_pipeline_pr_repo). A log that names more than one repository and
+  # does not say which one holds this PR is a missing input: with no --repo,
+  # gh would merge in whichever repository this process stands in.
+  local repo_args=() ref=""
+  if declare -f ticket_pipeline_pr_repo >/dev/null 2>&1; then
+    ref=$(ticket_pipeline_pr_repo "$_AM_LOG" "$pr_num") || ref=""
+    case "${ref%%$'\t'*}" in
+    one) repo_args=(--repo "${ref#*$'\t'}") ;;
+    ambiguous)
+      _am_log skip "MERGE_INPUT_MISSING: repo, not auto-merging"
+      _am_out skipped "repository of PR ${pr_num} not recorded"
+      return 3
+      ;;
+    esac
   fi
 
   # 5. Head ref — always read, fail closed. First the integration-PR guard,

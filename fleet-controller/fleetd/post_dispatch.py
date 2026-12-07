@@ -391,6 +391,21 @@ def _log(log_file, status, text):
     orchestration._append(log_file, f'|META|post-dispatch|{status}|{text}')
 
 
+def _shutting_down(ctx):
+    check = (ctx or {}).get('shutdown')
+    try:
+        return bool(check()) if check is not None else False
+    except Exception:  # noqa: BLE001 - a broken check stops nothing
+        return False
+
+
+def superseded_result(results):
+    for result in results or []:
+        if result.status == orchestration.SUPERSEDED:
+            return result
+    return None
+
+
 def run_pending(state_dir, record, table, ctx, stage=STAGE_ALL, lib_dir=None,
                 runners=None, locked=False, keep_open=False):
     """Run the record's items that are not done, in order, marking each.
@@ -406,8 +421,11 @@ def run_pending(state_dir, record, table, ctx, stage=STAGE_ALL, lib_dir=None,
     before each off-lock item whether it was restarted or stopped since
     (`orchestration.superseded_reason`). If so, that item and every later
     one do not run, nothing is marked and the record stays open for the
-    caller to close as stale. An item that answers `SUPERSEDED` itself stops
-    the sequence the same way.
+    caller to close as stale; the results end with a `SUPERSEDED` entry
+    either way (`superseded_result`). An item that answers `SUPERSEDED`
+    itself stops the sequence the same way. With `ctx['shutdown']` set and
+    true, the run stops in front of the next off-lock item with nothing
+    added: the open record is what the next start finishes.
 
     Returns the `StepResult` list of what ran. Stops at an item whose script
     entry is not there (`UNAVAILABLE`) and at a blocking failure. The item
@@ -443,9 +461,20 @@ def run_pending(state_dir, record, table, ctx, stage=STAGE_ALL, lib_dir=None,
                  f'any more, skipped')
             mark(state_dir, tid, record, entry['key'], orchestration.SKIPPED)
             continue
-        if is_off_lock(entry) and orchestration.superseded_reason(ctx):
-            # Restarted or stopped since the last item: nothing more of
-            # this record runs. The caller closes it, naming what is left.
+        if is_off_lock(entry) and _shutting_down(ctx):
+            # fleetd is stopping: the rest waits, in the open record, for
+            # the next start.
+            stopped = True
+            break
+        stale = (orchestration.superseded_reason(ctx)
+                 if is_off_lock(entry) else '')
+        if stale:
+            # Restarted, stopped or cancelled since the last item: nothing
+            # more of this record runs. The answer is in the results, so
+            # the caller cannot take a half-run record for a finished one.
+            results.append(orchestration.StepResult(
+                entry.get('kind'), orchestration.SUPERSEDED, stale,
+                False, None))
             stopped = True
             break
         ran = orchestration._run_items([item], ctx, lib_dir=lib_dir,

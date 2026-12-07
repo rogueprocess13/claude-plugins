@@ -326,6 +326,40 @@ ticket_pipeline_pr_ref() {
   return 0
 }
 
+# ticket_pipeline_pr_repo <LOG_FILE> <PR_NUMBER>
+# The repository of pull request <PR_NUMBER>, from every `META|pr-created`
+# record of the log. Prints one line, "<status>\t<repo>":
+#   one        exactly one repository is recorded for this number
+#   none       no record names a repository for it, and the records name at
+#              most one repository in all (a single-repository ticket: the
+#              caller may leave --repo out)
+#   ambiguous  the number is recorded in two repositories, or it is recorded
+#              in none while the log names more than one. The caller must not
+#              act on the pull request: with no --repo, gh would pick
+#              whichever repository the process stands in.
+# Always returns 0.
+ticket_pipeline_pr_repo() {
+  local log_file="$1" pr="$2" rows="" matched="" n_all=0 n_match=0
+  if [ -f "$log_file" ]; then
+    rows=$(grep '|META|pr-created|info|' "$log_file" 2>/dev/null | _mr_field5 |
+      jq -Rr 'fromjson? | select(type == "object") | select((.repo // "") != "")
+              | [((.pr // "") | tostring), .repo] | @tsv' 2>/dev/null) || rows=""
+  fi
+  if [ -n "$rows" ]; then
+    n_all=$(printf '%s\n' "$rows" | cut -f2 | sort -u | grep -c .) || n_all=0
+    matched=$(printf '%s\n' "$rows" | awk -F'\t' -v n="$pr" '$1 == n { print $2 }' | sort -u) || matched=""
+    [ -z "$matched" ] || n_match=$(printf '%s\n' "$matched" | grep -c .) || n_match=0
+  fi
+  if [ "$n_match" -eq 1 ]; then
+    printf 'one\t%s\n' "$matched"
+  elif [ "$n_match" -gt 1 ] || [ "$n_all" -gt 1 ]; then
+    printf 'ambiguous\t\n'
+  else
+    printf 'none\t\n'
+  fi
+  return 0
+}
+
 # ticket_pipeline_merge_state <TID> [workspace]
 # The single merge-aware terminal check (GitHub #412). Prints one state word
 # and returns 0 when TID counts as finished for anything that waits on it

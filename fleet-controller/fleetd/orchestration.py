@@ -165,7 +165,12 @@ _ENV_PASS = (
 _ENV_SECRETS = {
     'tracker': ('LINEAR_API_KEY', 'LINEAR_TEAM_ID'),
     'github': ('GITHUB_PERSONAL_ACCESS_TOKEN', 'GH_TOKEN', 'GITHUB_TOKEN',
-               'GH_HOST', 'GH_CONFIG_DIR'),
+               'GH_ENTERPRISE_TOKEN', 'GH_HOST', 'GH_CONFIG_DIR',
+               # Not credentials, but what `gh` needs to reach GitHub from
+               # a host with a proxy, its own CA or a moved config dir.
+               # Given with the group, so only a `gh` item has them.
+               'XDG_CONFIG_HOME', 'HTTPS_PROXY', 'HTTP_PROXY', 'NO_PROXY',
+               'SSL_CERT_FILE', 'SSL_CERT_DIR'),
 }
 # `flow.sh` drains the ticket's outbox to the tracker at its exit; the merge
 # and the feedback check call `gh`.
@@ -632,21 +637,24 @@ def _review_route(log_file, lib, env):
     return found.get('ROUTE_VERDICT', ''), found.get('ROUTE_SOURCE', '')
 
 
-def _pr_created_ref(log_file, lib, env):
-    """`ticket_pipeline_pr_ref <log>` (manifest-read.sh): `(pr, repo)` of the
-    pull request the log's `META|pr-created` record names, or `('', '')`."""
+def _pr_repo(log_file, pr, lib, env):
+    """`ticket_pipeline_pr_repo <log> <pr>` (manifest-read.sh): `(status,
+    repo)`. `one` names the repository the log records for the pull request,
+    `none` is a log with at most one repository and no record of this
+    number, `ambiguous` is a log that names more than one repository and
+    does not say which holds it. A script that cannot answer is `none`."""
     script = lib / 'manifest-read.sh'
-    if not script.is_file() or not log_file:
-        return '', ''
-    env = dict(env, MR_LIB=str(script), MR_LOG=str(log_file))
+    if not script.is_file() or not log_file or not _PR_NUMBER_RE.fullmatch(
+            pr or ''):
+        return 'none', ''
+    env = dict(env, MR_LIB=str(script), MR_LOG=str(log_file), MR_PR=pr)
     out = _lib_script(
-        ['bash', '-c',
-         'source "$MR_LIB" >/dev/null 2>&1 && ticket_pipeline_pr_ref "$MR_LOG"'],
-        env)
-    parts = out.strip('\n').split('\t')
-    if len(parts) < 3:
-        return '', ''
-    return parts[1].strip(), parts[2].strip()
+        ['bash', '-c', 'source "$MR_LIB" >/dev/null 2>&1 && '
+         'ticket_pipeline_pr_repo "$MR_LOG" "$MR_PR"'], env)
+    status, _, repo = out.strip('\n').partition('\t')
+    if status == 'one' and repo.strip():
+        return 'one', repo.strip()
+    return ('ambiguous', '') if status == 'ambiguous' else ('none', '')
 
 
 def gather_merge_inputs(ctx, lib_dir=None):
@@ -703,9 +711,9 @@ def gather_merge_inputs(ctx, lib_dir=None):
     sources['ticket_branch'] = 'log' if ticket_branch else 'missing'
     verdict, route_source = _review_route(log_file, lib, env)
     sources['review_route'] = 'script'
-    ref_pr, ref_repo = _pr_created_ref(log_file, lib, env)
-    repo = ref_repo if ref_repo and ref_pr == pr_raw else ''
-    sources['repo'] = 'log' if repo else 'missing'
+    repo_status, repo = _pr_repo(log_file, pr_raw, lib, env)
+    sources['repo'] = {'one': 'log', 'ambiguous': 'ambiguous'}.get(
+        repo_status, 'missing')
     return MergeInputs(
         tid=tid, log_file=log_file, requested=requested, mode=mode,
         merge_policy=merge_policy, integration_branch=integration,
@@ -774,6 +782,11 @@ def decide_merge(inputs):
         return _skip('PR_BRANCH_UNRECORDED',
                      f'no ticket branch in META|branch-context to check PR '
                      f'{inputs.pr_raw} against')
+    if (inputs.sources or {}).get('repo') == 'ambiguous':
+        # More than one repository in the log and none of them recorded for
+        # this pull request: with no --repo, gh would pick the repository
+        # the process stands in.
+        return _skip(MERGE_INPUT_MISSING, 'repo')
     if inputs.live is None:
         return MergeDecision(MERGE_LIVE, '', '')
     head = inputs.live.get('head') or ''

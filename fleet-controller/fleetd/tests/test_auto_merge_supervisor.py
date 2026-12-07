@@ -246,7 +246,13 @@ class MergeRuleTableTest(_Base):
                     # A review that did not pass never reaches the merge.
                     self.assertNotIn('pr-auto-merge', log)
                     self.assertEqual(self._gh_calls(), [])
-                if case == 'multi-repo':
+                if case in _merge_rule.REPO_UNKNOWN:
+                    self.assertIn('|META|pr-auto-merge|skip|'
+                                  'MERGE_INPUT_MISSING: repo, ', log)
+                    # Nor does the feedback check ask GitHub about it.
+                    self.assertEqual(self._gh_calls('pr '), [])
+                    self.assertIn('|META|pr-feedback-check|warn|', log)
+                if case in ('multi-repo', 'multi-repo-older'):
                     self.assertEqual(
                         merges, ['pr merge 12 --repo acme/web --squash '
                                  '--auto'])
@@ -720,6 +726,187 @@ class OffLockTest(_Base):
         self.assertEqual(self._gh_calls('api user'), [])
         self.assertEqual(self._gh_calls('auth status'), [])
         self.assertRegex(self._log(), r'not run: [^\n]*pr-feedback')
+        act.assert_not_called()
+
+    # ── a stop or a cancel during the off-lock window ───────────────────────
+
+    def _stop(self):
+        (self.state_dir / 'stop-TEST-1.json').write_text(
+            json.dumps({'tickets': [TID]}))
+
+    def test_a_stop_while_the_job_is_parked_calls_nothing(self):
+        self._ticket()
+        with mock.patch.object(self.sup, '_act_on_next_step_locked') as act:
+            self._reap(drain=False)
+            self._stop()
+            self.sup._drain_offlock()
+        self.assertEqual(self._gh_calls(), [])
+        self.assertRegex(self._log(), r'stale record of STEP_4_6 [^\n]*'
+                         r'the ticket is stopped[^\n]*not run: auto-merge')
+        self.assertIsNone(post_dispatch.open_for(self.state_dir, TID))
+        act.assert_not_called()
+
+    def test_a_stop_while_the_merge_item_runs_stops_the_merge(self):
+        self._ticket()
+        real = orchestration.read_pr_live
+
+        def _live(*args, **kwargs):
+            answer = real(*args, **kwargs)
+            self._stop()
+            return answer
+
+        with mock.patch.object(orchestration, 'read_pr_live', _live), \
+                mock.patch.object(self.sup, '_act_on_next_step_locked') as act:
+            self._reap(drain=False)
+            self.sup._drain_offlock()
+        self.assertEqual(self._gh_calls('pr merge'), [])
+        self.assertEqual(self._gh_calls('api user'), [])
+        self.assertRegex(self._log(), r'\|META\|pr-auto-merge\|warn\|'
+                         r'superseded: the ticket is stopped[^\n]*, '
+                         r'not merging 12\n')
+        act.assert_not_called()
+
+    def _cancelled(self, seen):
+        def _manifest(tid, **kwargs):
+            seen.append(kwargs.get('repos_root'))
+            return {'stage': 'Canceled'}
+        return _manifest
+
+    def test_a_cancel_while_the_job_is_parked_calls_nothing(self):
+        self._ticket()
+        seen = []
+        with mock.patch.object(self.sup, '_act_on_next_step_locked') as act:
+            self._reap(drain=False)
+            with mock.patch.object(sup_mod._gate_hold_mod,
+                                   '_read_ticket_manifest',
+                                   self._cancelled(seen)):
+                self.sup._drain_offlock()
+        self.assertEqual(self._gh_calls(), [])
+        self.assertIn('the ticket is cancelled', self._log())
+        # The manifest is looked up under the ticket's own root.
+        self.assertEqual(set(seen), {str(self.tickets)})
+        act.assert_not_called()
+
+    def test_a_cancel_while_the_merge_item_runs_stops_the_merge(self):
+        self._ticket()
+        real = orchestration.read_pr_live
+        patches = []
+
+        def _live(*args, **kwargs):
+            answer = real(*args, **kwargs)
+            patch = mock.patch.object(
+                sup_mod._gate_hold_mod, '_read_ticket_manifest',
+                self._cancelled([]))
+            patch.start()
+            patches.append(patch)
+            return answer
+
+        try:
+            with mock.patch.object(orchestration, 'read_pr_live', _live), \
+                    mock.patch.object(self.sup,
+                                      '_act_on_next_step_locked') as act:
+                self._reap(drain=False)
+                self.sup._drain_offlock()
+        finally:
+            for patch in patches:
+                patch.stop()
+        self.assertEqual(self._gh_calls('pr merge'), [])
+        self.assertIn('superseded: the ticket is cancelled', self._log())
+        act.assert_not_called()
+
+    # ── a job that failed, or stopped with nothing stale, spawns nothing ────
+
+    def _blocked(self, act):
+        act.assert_called_once()
+        decision = act.call_args[0][1]
+        self.assertEqual(decision.kind, phase_mod.NEXT_TERMINAL)
+        self.assertEqual(decision.gate_stop_code,
+                         orchestration.GATE_STOP_POST_DISPATCH_BLOCKED)
+
+    def test_a_job_that_raises_is_logged_and_spawns_nothing(self):
+        self._ticket()
+
+        def _boom(*args, **kwargs):
+            raise RuntimeError('made-up failure with a /private/path')
+
+        with mock.patch.object(self.sup, '_act_on_next_step_locked') as act:
+            self._reap(drain=False)
+            with mock.patch.object(post_dispatch, 'run_pending', _boom):
+                self.sup._drain_offlock()
+        self.assertRegex(self._log(), r'\|META\|post-dispatch\|warn\|'
+                         r'off-lock items not run: RuntimeError\n')
+        self.assertNotIn('/private/path', self._log())
+        self._blocked(act)
+        # The record is still there: the items run at the next dispatch.
+        self.assertIsNotNone(post_dispatch.open_for(self.state_dir, TID))
+        self.assertNotIn(TID, self.sup._offlock_busy)
+
+    def test_a_job_whose_record_is_gone_after_a_failure_spawns_nothing(self):
+        self._ticket()
+
+        def _boom(*args, **kwargs):
+            post_dispatch.close(str(self.state_dir), TID)
+            raise OSError('made-up')
+
+        with mock.patch.object(self.sup, '_act_on_next_step_locked') as act:
+            self._reap(drain=False)
+            with mock.patch.object(post_dispatch, 'run_pending', _boom):
+                self.sup._drain_offlock()
+        self.assertIn('off-lock items not run: OSError', self._log())
+        self._blocked(act)
+
+    def test_an_item_that_says_superseded_with_nothing_stale_blocks(self):
+        # The item saw a supersede the re-check under the lock does not
+        # (a stop that was lifted again): no next step on a half-run record.
+        self._ticket()
+
+        def _merge(item, ctx, *a, **kw):
+            return orchestration.StepResult(
+                'auto_merge', orchestration.SUPERSEDED, 'made-up reason',
+                False, None)
+
+        with mock.patch.object(orchestration, 'run_auto_merge', _merge), \
+                mock.patch.object(self.sup, '_act_on_next_step_locked') as act:
+            self._reap(drain=False)
+            self.sup._drain_offlock()
+        self.assertRegex(self._log(), r'\|META\|post-dispatch\|warn\|'
+                         r'STEP_4_6 auto_merge: stopped as superseded '
+                         r'\(made-up reason\)')
+        self._blocked(act)
+        self.assertEqual(self._gh_calls('api user'), [])
+        self.assertIsNotNone(post_dispatch.open_for(self.state_dir, TID))
+
+    # ── shutdown ────────────────────────────────────────────────────────────
+
+    def test_a_shutdown_between_items_leaves_the_rest_for_the_next_start(self):
+        self._ticket()
+        real = orchestration.run_auto_merge
+
+        def _merge(*args, **kwargs):
+            answer = real(*args, **kwargs)
+            self.sup._shutdown_event.set()
+            return answer
+
+        with mock.patch.object(orchestration, 'run_auto_merge', _merge), \
+                mock.patch.object(self.sup, '_act_on_next_step_locked') as act:
+            self._reap(drain=False)
+            self.sup._drain_offlock()
+        self.assertEqual(len(self._gh_calls('pr merge')), 1)
+        self.assertEqual(self._gh_calls('api user'), [])
+        record = post_dispatch.open_for(self.state_dir, TID)
+        self.assertEqual([i['name'] for i in post_dispatch.pending(record)],
+                         [post_dispatch.FEEDBACK_NAME])
+        act.assert_not_called()
+        self.assertNotIn('stale record', self._log())
+
+    def test_a_shutdown_before_the_drain_runs_no_job(self):
+        self._ticket()
+        with mock.patch.object(self.sup, '_act_on_next_step_locked') as act:
+            self._reap(drain=False)
+            self.sup._shutdown_event.set()
+            self.sup._drain_offlock()
+        self.assertEqual(self._gh_calls(), [])
+        self.assertIsNotNone(post_dispatch.open_for(self.state_dir, TID))
         act.assert_not_called()
 
     def test_the_merge_path_refuses_on_its_own_when_told_it_is_stale(self):

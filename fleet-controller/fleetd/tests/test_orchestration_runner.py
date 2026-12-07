@@ -192,6 +192,29 @@ class ItemEnvTest(_Tmp):
                 env = orchestration._item_env(ctx, item)
                 self.assertEqual(secrets & set(env), want)
 
+    def test_a_gh_item_gets_what_gh_needs_to_reach_github(self):
+        # A proxy, a private CA, an enterprise host, a config dir: without
+        # them `gh` fails on such a host. By name; nothing else of fleetd's.
+        names = ('XDG_CONFIG_HOME', 'HTTPS_PROXY', 'HTTP_PROXY', 'NO_PROXY',
+                 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'GH_ENTERPRISE_TOKEN',
+                 'GH_HOST')
+        source = dict(self.SOURCE, **{name: f'v-{name}' for name in names})
+        ctx = {'tid': TID}
+        ctx['env'] = orchestration.build_item_env(ctx, environ=source)
+        ctx['secret_env'] = orchestration.secret_env(environ=source)
+        for kind in ('auto_merge', 'pr_feedback_check'):
+            env = orchestration._item_env(ctx, {'kind': kind})
+            for name in names:
+                self.assertEqual(env.get(name), f'v-{name}', (kind, name))
+            self.assertNotIn('SOME_OTHER_SECRET', env)
+            self.assertNotIn('AWS_SECRET_ACCESS_KEY', env)
+            self.assertNotIn('LINEAR_API_KEY', env)
+        for item in ({'kind': 'bash', 'script': 'x.sh'},
+                     {'kind': 'flow_trigger', 'trigger': 't'}):
+            env = orchestration._item_env(ctx, item)
+            for name in names:
+                self.assertNotIn(name, env, (item['kind'], name))
+
     def test_an_item_may_name_its_own_groups(self):
         env = orchestration._item_env(
             self._ctx(), {'kind': 'bash', 'script': 'x.sh',

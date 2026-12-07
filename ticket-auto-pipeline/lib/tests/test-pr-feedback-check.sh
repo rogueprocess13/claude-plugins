@@ -147,7 +147,7 @@ test_a_failed_comment_read_falls_back_with_a_warning() { _route_is comments-fail
 test_gh_not_signed_in_falls_back_with_a_warning() { _route_is no-auth STEP_5 1; }
 test_no_gh_falls_back_with_a_warning() { _route_is no-gh STEP_5 1; }
 
-# A comment counts only from an account with write access (OWNER, MEMBER,
+# A comment counts only from an associated account (OWNER, MEMBER,
 # COLLABORATOR). On a public repository anyone can comment, and the comment
 # text is what the reconcile agent reads.
 # As before the move: with no comment of the bot on the pull request, no
@@ -162,13 +162,13 @@ test_ignored_comments_are_counted_in_one_line_without_their_text() {
   _cli
   _cli
   local ok=0
-  [ "$(grep -c '|META|pr-feedback-check|info|ignored 2 comment(s) from accounts without write access$' "$LOG")" -eq 1 ] || ok=1
+  [ "$(grep -c '|META|pr-feedback-check|info|ignored 2 comment(s) whose author is not OWNER, MEMBER or COLLABORATOR$' "$LOG")" -eq 1 ] || ok=1
   ! grep -q 'SECRET-MARKER\|a-stranger\|first-timer' "$LOG" || ok=1
   _ws_rm
   [ "$ok" -eq 0 ] || return 1
   _ws mixed
   _cli
-  grep -q '|META|pr-feedback-check|info|ignored 1 comment(s) from accounts without write access$' "$LOG" || ok=1
+  grep -q '|META|pr-feedback-check|info|ignored 1 comment(s) whose author is not OWNER, MEMBER or COLLABORATOR$' "$LOG" || ok=1
   _ws_rm
   return $ok
 }
@@ -182,6 +182,83 @@ test_no_filter_is_built_from_the_login() {
   _cli
   local ok=0
   ! grep -q 'pipeline-bot' "$WS/gh.calls" || ok=1
+  _ws_rm
+  return $ok
+}
+
+# The number is agent-written. Anything but a number (an optional leading #
+# is tolerated, as in auto-merge.sh) is never handed to gh.
+_pr_line_is() { # <message of the checkout-pr line>
+  sed -i "s/^\\(.*|PR-REVIEW|checkout-pr|done|\\).*/\\1$1/" "$LOG"
+}
+test_a_pr_number_that_is_not_a_number_is_never_given_to_gh() {
+  local msg ok=0
+  for msg in '12 (see also #34)' '--repo acme\/other 12' 'abc' '12;id'; do
+    _ws human
+    _pr_line_is "$msg"
+    _cli
+    [ "$OUT" = "NEXT=STEP_5" ] || ok=1
+    [ "$(grep -c '|META|pr-feedback-check|warn|recorded PR number is not a number — falling back to STEP_5$' "$LOG")" -eq 1 ] || ok=1
+    ! grep -q '^pr \|^api ' "$WS/gh.calls" 2>/dev/null || ok=1
+    _ws_rm
+  done
+  _ws human
+  _pr_line_is ' #12 '
+  _cli
+  [ "$OUT" = "NEXT=STEP_5_5" ] && grep -q '^pr view 12 --json state' "$WS/gh.calls" || ok=1
+  _ws_rm
+  return $ok
+}
+
+# Two repositories in the log and no record of this pull request in either:
+# with no --repo, gh would answer for whichever repository it stands in.
+test_an_unknown_repository_is_never_asked_without_repo() {
+  _ws human
+  {
+    echo '2026-11-10T10:00:00Z|META|pr-created|info|{"pr":7,"url":"https://github.com/acme/api/pull/7","repo":"acme/api"}'
+    echo '2026-11-10T10:00:00Z|META|pr-created|info|{"pr":9,"url":"https://github.com/acme/web/pull/9","repo":"acme/web"}'
+  } >>"$LOG"
+  _cli
+  local ok=0
+  [ "$OUT" = "NEXT=STEP_5" ] || ok=1
+  grep -q '|META|pr-feedback-check|warn|repository of PR 12 not recorded — falling back to STEP_5$' "$LOG" || ok=1
+  ! grep -q '^pr ' "$WS/gh.calls" 2>/dev/null || ok=1
+  _ws_rm
+  return $ok
+}
+
+test_the_older_record_s_repository_is_used() {
+  _ws human
+  {
+    echo '2026-11-10T10:00:00Z|META|pr-created|info|{"pr":12,"url":"https://github.com/acme/web/pull/12","repo":"acme/web"}'
+    echo '2026-11-10T10:00:00Z|META|pr-created|info|{"pr":7,"url":"https://github.com/acme/api/pull/7","repo":"acme/api"}'
+  } >>"$LOG"
+  _cli
+  local ok=0
+  [ "$OUT" = "NEXT=STEP_5_5" ] || ok=1
+  grep -q '^pr view 12 --repo acme/web --json state' "$WS/gh.calls" || ok=1
+  grep -q '^pr view 12 --repo acme/web --json comments' "$WS/gh.calls" || ok=1
+  _ws_rm
+  return $ok
+}
+
+# A synced lib dir from before this file existed: detect-resume.sh says so,
+# once per log, instead of routing to STEP_5 without a word.
+test_detect_resume_says_when_the_check_is_not_there() {
+  _ws human
+  local f old_lib="$WS/oldlib" dr="$WS/a/b/detect-resume.sh" step ok=0
+  mkdir -p "$old_lib" "$WS/a/b"
+  for f in "$PFC_LIB_DIR"/*; do
+    [ "$(basename "$f")" = pr-feedback-check.sh ] || ln -s "$f" "$old_lib/$(basename "$f")"
+  done
+  cp "$DETECT_SH" "$dr"
+  for _ in 1 2; do
+    step=$(cd "$WS" && HOME="$WS/home" TICKET_TMP_DIR="$WS/scratch" CLAUDE_SKILLS_LIB="$old_lib" \
+      PATH="$(_path)" bash "$dr" "$TID" 2>/dev/null | sed -n 's/^ *RESUME_STEP: *//p' | tail -1)
+    [ "$step" = STEP_5 ] || ok=1
+  done
+  [ "$(grep -c '|META|pr-feedback-check|warn|pr-feedback-check.sh not found — falling back to STEP_5$' "$LOG")" -eq 1 ] || ok=1
+  ! grep -q '^pr ' "$WS/gh.calls" 2>/dev/null || ok=1
   _ws_rm
   return $ok
 }
@@ -249,7 +326,7 @@ test_the_check_writes_one_line_and_nothing_else() {
 
 # The pre-move block, verbatim but for the variable it sets and the log line.
 # It had no author filter: any account's comment was feedback. The cases
-# compared below are those where every commenter has write access; the
+# compared below are those where every commenter is an OWNER, MEMBER or COLLABORATOR; the
 # stranger cases above are the deliberate tightening, for both paths.
 _old_route() {
   local LOG_FILE="$1" RESUME_STEP
@@ -328,6 +405,10 @@ TESTS=(
   test_ignored_comments_are_counted_in_one_line_without_their_text
   test_a_bot_login_with_jq_syntax_is_only_a_name
   test_no_filter_is_built_from_the_login
+  test_a_pr_number_that_is_not_a_number_is_never_given_to_gh
+  test_an_unknown_repository_is_never_asked_without_repo
+  test_the_older_record_s_repository_is_used
+  test_detect_resume_says_when_the_check_is_not_there
   test_the_warning_names_the_fallback
   test_no_recorded_pr_number_is_document_and_no_pr_call
   test_the_repository_of_the_recorded_pr_is_named

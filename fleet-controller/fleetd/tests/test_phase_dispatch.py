@@ -913,14 +913,12 @@ class TestPhaseSpawnConstruction(unittest.TestCase):
         """GitHub #575 — Spring Boot maps a LOG_FILE env var to
         logging.file.name, so a worker's `mvn test` appended its application
         log to the pipeline log. Neither spawn builder may set it."""
+        log = '/w/logs/TST-9-pipeline.log'
         for spawn in (
-                build_phase_spawn(self.table, 'STEP_1', 'CRE-9',
-                                  '/w/logs/CRE-9-pipeline.log'),
-                build_phase_spawn(self.table, PR_ITERATE, 'CRE-9',
-                                  '/w/logs/CRE-9-pipeline.log')):
+                build_phase_spawn(self.table, 'STEP_1', 'TST-9', log),
+                build_phase_spawn(self.table, PR_ITERATE, 'TST-9', log)):
             self.assertNotIn('LOG_FILE', spawn.env)
-            self.assertEqual(spawn.env['TAP_LOG'],
-                             '/w/logs/CRE-9-pipeline.log')
+            self.assertEqual(spawn.env['TAP_LOG'], log)
 
     def test_phase_identity_is_in_the_environment(self):
         spawn = build_phase_spawn(self.table, 'STEP_4_5', 'CRE-9', '/w/log')
@@ -2097,7 +2095,7 @@ class TestNextStep(unittest.TestCase):
 class TestPrIterateRow(unittest.TestCase):
     """`PR_ITERATE` is a table row (phase-dispatch-complete, design D11)."""
 
-    # What the removed `build_pr_iterate_spawn('CRE-9', LOG, env_file=ENV,
+    # What the removed `build_pr_iterate_spawn('TST-9', LOG, env_file=ENV,
     # extra_env={'FLEET_GENERATION': '3'})` returned, frozen here. The row
     # must build the same spawn.
     LOG = '/tmp/x-pipeline.log'
@@ -2105,10 +2103,10 @@ class TestPrIterateRow(unittest.TestCase):
     OLD = {
         'step_id': 'PR_ITERATE', 'step': 'pr-iterate', 'phase': 'PR-REVIEW',
         'skill': '/ticket-auto-pipeline:ticket-pr-iterate',
-        'prompt': '/ticket-auto-pipeline:ticket-pr-iterate CRE-9. '
+        'prompt': '/ticket-auto-pipeline:ticket-pr-iterate TST-9. '
                   'Apply the requested changes from the PR review.',
         'env': {'TAP_LOG': LOG, 'HB_LOG_FILE': '', 'HUSKY': '0',
-                'FLEET_TICKET_ID': 'CRE-9', 'FLEET_PHASE': 'PR-REVIEW',
+                'FLEET_TICKET_ID': 'TST-9', 'FLEET_PHASE': 'PR-REVIEW',
                 'FLEET_STEP': 'pr-iterate',
                 'FLEET_DISPATCH_STEP_ID': 'PR_ITERATE',
                 'FLEET_TICKET_ENV_FILE': ENV, 'FLEET_GENERATION': '3'},
@@ -2121,7 +2119,7 @@ class TestPrIterateRow(unittest.TestCase):
 
     def test_the_row_builds_the_spawn_the_old_builder_built(self):
         spawn = build_phase_spawn(
-            self.table, PR_ITERATE, 'CRE-9', self.LOG, env_file=self.ENV,
+            self.table, PR_ITERATE, 'TST-9', self.LOG, env_file=self.ENV,
             extra_env={'FLEET_GENERATION': '3'})
         got = spawn._asdict()
         # The one difference: every row-built spawn names the claude log,
@@ -2140,7 +2138,7 @@ class TestPrIterateRow(unittest.TestCase):
         self.assertFalse(hasattr(mod, 'build_pr_iterate_spawn'))
 
     def test_a_null_extra_flags_still_means_the_default_flags(self):
-        spawn = build_phase_spawn(self.table, 'STEP_4_6', 'CRE-9', self.LOG)
+        spawn = build_phase_spawn(self.table, 'STEP_4_6', 'TST-9', self.LOG)
         self.assertIn('--from-auto', spawn.prompt)
 
 

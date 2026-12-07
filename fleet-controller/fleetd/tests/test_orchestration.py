@@ -573,7 +573,10 @@ class TestMergeRuleParity(unittest.TestCase):
                     if want == 'no':
                         # Never silent: every skip names its reason.
                         self.assertIn('|META|pr-auto-merge|skip|', text)
-                    if case == 'multi-repo':
+                    if case in _merge_rule.REPO_UNKNOWN:
+                        self.assertIn('|META|pr-auto-merge|skip|'
+                                      'MERGE_INPUT_MISSING: repo, ', text)
+                    if case in ('multi-repo', 'multi-repo-older'):
                         self.assertEqual(
                             merges, [['pr', 'merge', '12', '--repo',
                                       'acme/web', '--squash', '--auto']])

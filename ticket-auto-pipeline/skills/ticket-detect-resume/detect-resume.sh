@@ -374,6 +374,10 @@ else
     if declare -f pr_feedback_check >/dev/null 2>&1; then
       _pfc_next=$(pr_feedback_check "$LOG_FILE" | sed -n 's/^NEXT=//p' | tail -1) || _pfc_next=""
       case "$_pfc_next" in STEP_5 | STEP_5_5 | STEP_6) RESUME_STEP="$_pfc_next" ;; esac
+    elif ! grep -q '|META|pr-feedback-check|warn|pr-feedback-check.sh not found' "$LOG_FILE" 2>/dev/null; then
+      # A lib dir synced before the check moved out of this script: say so
+      # once per log, never route to STEP_5 without a word.
+      _plog "$LOG_FILE" "META" "pr-feedback-check" "warn" "pr-feedback-check.sh not found — falling back to STEP_5" || true
     fi
   elif grep -q '^[^|]*|VERIFY|verify|done|PASS' "$LOG_FILE"; then
     RESUME_STEP="STEP_4_6"

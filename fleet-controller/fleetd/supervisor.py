@@ -3948,6 +3948,9 @@ class Supervisor:
         # holds the tickets with such work in flight: none is dispatched.
         self._offlock_jobs = []
         self._offlock_busy = set()
+        # Set by SIGTERM/SIGINT in `run`. `_drain_offlock` reads it between
+        # jobs and between the items of one job.
+        self._shutdown_event = threading.Event()
         self._children = ChildTable()
         self._reaper = ChildReaper()
         self._detection = DetectionCycle(fleet_lib_dir=fleet_lib_dir)
@@ -5842,6 +5845,15 @@ class Supervisor:
                 print(f"fleetd[{os.getpid()}]: {tid} {record.get('step')} "
                       f"post_dispatch {res.kind}: {res.status} "
                       f"({res.detail})", file=sys.stderr)
+        stopped = _post_dispatch_mod.superseded_result(results)
+        if stopped is not None:
+            # Seen as superseded while it ran, yet not stale now (the caller
+            # checked): a half-run record is never taken for a finished one.
+            _post_dispatch_mod._log(
+                record.get('log_file'), 'warn',
+                f"{record.get('step', '')} {stopped.kind}: stopped as "
+                f"superseded ({stopped.detail}); the record stays open")
+            return 'blocked'
         missing = _orchestration_mod.unavailable_result(results)
         if missing is not None:
             return _phase_mod._terminal(
@@ -5991,6 +6003,13 @@ class Supervisor:
             with self._state_lock:
                 if not self._offlock_jobs:
                     return
+                if self._shutdown_event.is_set():
+                    # Stopping: every parked job stays in its open record
+                    # and is finished by the next start.
+                    for parked in self._offlock_jobs:
+                        self._offlock_busy.discard(parked['tid'])
+                    self._offlock_jobs = []
+                    return
                 job = self._offlock_jobs.pop(0)
                 # Parked a moment ago, or a queue pass ago: the ticket may
                 # have been restarted or stopped since. Asked here, under
@@ -6011,6 +6030,23 @@ class Supervisor:
             except Exception as exc:  # noqa: BLE001 - never stop the loop
                 print(f"fleetd[{os.getpid()}]: {tid} off-lock post-dispatch "
                       f"failed: {exc}", file=sys.stderr)
+                # In the ticket's log by type only: the message may hold a
+                # path. The result is applied as a blocked record, never as
+                # a finished one.
+                record, results = None, []
+                job['failed'] = type(exc).__name__
+                _post_dispatch_mod._log(
+                    job['log_file'], 'warn',
+                    f'off-lock items not run: {type(exc).__name__}')
+            if (self._shutdown_event.is_set() and record is not None
+                    and not job.get('failed')
+                    and _post_dispatch_mod.superseded_result(results) is None
+                    and _post_dispatch_mod.pending(record)):
+                # Stopped between two items: nothing is decided on a
+                # half-run record. It stays open for the next start.
+                with self._state_lock:
+                    self._offlock_busy.discard(tid)
+                continue
             with self._state_lock:
                 try:
                     self._apply_offlock_locked(job, record, results)
@@ -6027,9 +6063,31 @@ class Supervisor:
         stored = _store_get_position(str(self._state_dir), tid)
         position = (str(stored.get('position') or '')
                     if isinstance(stored, dict) else '')
-        return _post_dispatch_mod.stale_reason(
+        stale = _post_dispatch_mod.stale_reason(
             record, fenced_generation=self._fenced_generation(tid),
             position=position)
+        if stale:
+            return stale
+        # A stop or a cancel writes no fence and moves no position, and its
+        # kill finds no worker here: the worker was reaped already.
+        if tid in _collect_stop_pinned_tids(self._state_dir):
+            return 'the ticket is stopped (stop pin)'
+        if _gate_hold_mod is not None:
+            manifest = _gate_hold_mod._read_ticket_manifest(
+                tid, repos_root=self._record_repos_root(record))
+            if isinstance(manifest, dict) and manifest.get(
+                    'stage') == 'Canceled':
+                return 'the ticket is cancelled'
+        return ''
+
+    def _record_repos_root(self, record):
+        env_file = record.get('env_file', '')
+        try:
+            root = (_phase_mod._parse_env_file(env_file).get('REPOS_ROOT', '')
+                    if env_file else '')
+        except Exception:  # an unreadable env file names no root
+            root = ''
+        return root or os.environ.get('REPOS_ROOT', '')
 
     def _drop_superseded_job_locked(self, job):
         """Close a parked job's record when the ticket was superseded
@@ -6062,6 +6120,7 @@ class Supervisor:
             return None, []
         ctx = self._post_dispatch_ctx(tid, record)
         ctx['superseded'] = lambda: self._record_stale_reason(tid, record)
+        ctx['shutdown'] = self._shutdown_event.is_set
         results = _post_dispatch_mod.run_pending(
             str(self._state_dir), record, job['table'], ctx,
             stage=_post_dispatch_mod.STAGE_ALL, keep_open=True)
@@ -6072,6 +6131,13 @@ class Supervisor:
         would have."""
         tid, table = job['tid'], job['table']
         decision = job['decision']
+        if job.get('failed'):
+            # The run raised. Whatever is left of the record stays for the
+            # next dispatch; no next step is taken on it, record or none.
+            left = _post_dispatch_mod.open_for(str(self._state_dir), tid)
+            decision = self._post_dispatch_blocked_terminal(
+                left or {'step': job.get('step_from', '')})
+            record = None
         if record is not None:
             stale = self._record_stale_reason(tid, record)
             if stale:
@@ -7222,7 +7288,7 @@ class Supervisor:
         self.maybe_spawn_otel()
         self.maybe_spawn_observer()
 
-        shutdown_event = threading.Event()
+        shutdown_event = self._shutdown_event
 
         def _on_signal(signum, frame):
             shutdown_event.set()

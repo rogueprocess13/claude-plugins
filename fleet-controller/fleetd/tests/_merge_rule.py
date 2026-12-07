@@ -33,6 +33,16 @@ def rows():
     return out
 
 
+# The `META|pr-created` records of the multi-repository cases, in log order.
+PR_CREATED = {
+    'multi-repo': ((7, 'acme/api'), (12, 'acme/web')),
+    'multi-repo-older': ((12, 'acme/web'), (7, 'acme/api')),
+    'multi-repo-none': ((7, 'acme/api'), (9, 'acme/web')),
+    'multi-repo-same-number': ((12, 'acme/api'), (12, 'acme/web')),
+}
+REPO_UNKNOWN = ('multi-repo-none', 'multi-repo-same-number')
+
+
 def log_lines(logmode, outcome, case='', review=True):
     """The fixture log of one row, as a list of lines. With `review=False`
     it ends where the review agent returned: no anchor, result or terminal."""
@@ -46,8 +56,8 @@ def log_lines(logmode, outcome, case='', review=True):
         lines.append(
             f'{TS}0Z|META|branch-context|info|base=main;integration=;'
             f'source=default;ticket=feat;uat-policy=per-ticket;merge-policy=')
-    if case == 'multi-repo':
-        for number, repo in ((7, 'acme/api'), (12, 'acme/web')):
+    for number, repo in PR_CREATED.get(case, ()):
+        if True:
             lines.append(f'{TS}0Z|META|pr-created|info|' + json.dumps(
                 {'pr': number,
                  'url': f'https://github.com/{repo}/pull/{number}',

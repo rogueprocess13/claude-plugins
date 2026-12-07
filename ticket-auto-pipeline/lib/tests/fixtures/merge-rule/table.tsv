@@ -22,6 +22,14 @@
 #   no-branch        no META|branch-context line (a missing input)
 #   multi-repo       two META|pr-created records, two repositories; the merge
 #                    names the repository of the reviewed pull request
+#   multi-repo-older        the reviewed pull request is the older of the two
+#                           records; the merge still names its repository
+#   multi-repo-none         two repositories, neither record is the reviewed
+#                           pull request: MERGE_INPUT_MISSING: repo, no merge
+#                           (a merge with no --repo would go to whichever
+#                           repository the process stands in)
+#   multi-repo-same-number  the reviewed number is recorded in both
+#                           repositories: MERGE_INPUT_MISSING: repo, no merge
 #   already-merged   GitHub says the pull request is MERGED. fleetd logs
 #                    `observed: merged by worker` and does not call the merge;
 #                    auto-merge.sh has no such rule and is not asked this row
@@ -64,5 +72,9 @@ simple	auto	auto	-	no	no-outcome
 simple	-	auto	Smooth	no	no-mode
 simple	auto	auto	Smooth	yes	multi-repo
 complex	auto	auto	Smooth	yes	multi-repo
+simple	auto	auto	Smooth	yes	multi-repo-older
+simple	auto	auto	Smooth	no	multi-repo-none
+complex	auto	auto	Smooth	no	multi-repo-none
+simple	auto	auto	Smooth	no	multi-repo-same-number
 simple	auto	auto	Smooth	observed	already-merged
 simple	manual	manual	Smooth	no	already-merged
