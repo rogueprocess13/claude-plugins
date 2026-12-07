@@ -344,6 +344,236 @@ def pr_feedback_check(tid, log_file, env, cwd=None, lib_dir=None,
     return PrFeedback(True, nxt, '')
 
 
+# ── plan review (STEP_2_2) ──────────────────────────────────────────────────
+#
+# The router's independent plan review (GitHub #667), run through the script
+# the manual router runs: `plan-review.sh prepare|done|revise`
+# (phase-dispatch-complete, design D8). No decision is made here: each
+# wrapper runs one subcommand with the caller's explicit environment and
+# reads the script's own `KEY=value` output. `ok=False` means the script gave
+# no answer; a caller must never read that as a passed review.
+
+TIMEOUT_PLAN_REVIEW = 60
+
+PLAN_REVIEW_SCRIPT = 'plan-review.sh'
+PLAN_REVIEW_SPAWN = 'spawn'
+PLAN_REVIEW_SKIP = 'skip'
+PLAN_REVIEW_DECISIONS = ('advance', 'retry', 'exhausted', 'invalid')
+PLAN_REVIEW_STATES = ('off', 'review', 'revise', 'resolved', 'stopped')
+
+PlanReviewPrepare = namedtuple(
+    'PlanReviewPrepare',
+    'ok ready round instructions_file result_file detail unavailable')
+PlanReviewPrepare.__doc__ = """`plan-review.sh prepare`'s answer.
+
+ready — `spawn` (run the reviewer with the contents of `instructions_file`)
+        or `skip` (a simple ticket, no plan, or already reviewed: the script
+        wrote its own skip line and the gate comes next).
+unavailable — the script is not there (older synced scripts).
+"""
+
+PlanReviewDone = namedtuple(
+    'PlanReviewDone',
+    'ok verdict decision round blockers findings detail unavailable')
+PlanReviewDone.__doc__ = """`plan-review.sh done`'s answer.
+
+decision — `advance`, `retry`, `exhausted` or `invalid`, the script's
+           `PLAN_REVIEW_DECISION`; '' when `ok=False`. The script wrote the
+           verdict records, any gate-stop and the bracket's terminal line.
+"""
+
+PlanReviewRevise = namedtuple(
+    'PlanReviewRevise', 'ok instructions_file round detail unavailable')
+PlanReviewRevise.__doc__ = """`plan-review.sh revise`'s answer: the file whose
+contents are the instructions of the EXEC re-run."""
+
+
+def plan_review_out_path(tid, log_file, name):
+    """`<log dir>/<tid>-<name>`: where the manual router's cwd-relative
+    `./logs/<tid>-<name>` default lands, given as an absolute path."""
+    return str(Path(log_file).parent / f'{tid}-{name}')
+
+
+def _plan_review_call(sub, tid, log_file, env, extra, required, lib_dir,
+                      timeout):
+    """Run `plan-review.sh <sub>` with the explicit `env`. Returns
+    `(fields, failure, unavailable)`."""
+    script = lib_dir_path(lib_dir) / PLAN_REVIEW_SCRIPT
+    if not script.is_file():
+        return None, f'{PLAN_REVIEW_SCRIPT} not found at {script}', True
+    env = dict(env or {})
+    env.setdefault('CLAUDE_SKILLS_LIB', str(lib_dir_path(lib_dir)))
+    env['TICKET_RUN_TRIGGER'] = 'fleetd'
+    bound = timeout or _timeout(TIMEOUT_PLAN_REVIEW)
+    argv = ['bash', str(script), sub, str(tid), '--log-file',
+            str(log_file or ''), *extra]
+    try:
+        run = run_group(argv, bound, cwd=project_dir_for(log_file), env=env)
+    except OSError as exc:
+        return None, f'could not run {PLAN_REVIEW_SCRIPT}: {exc}', False
+    except subprocess.TimeoutExpired:
+        return None, f'{PLAN_REVIEW_SCRIPT} {sub} timed out after {bound}s', \
+            False
+    if run.returncode != 0:
+        tail = (run.stderr.strip().splitlines() or [''])[-1]
+        return None, (f'{PLAN_REVIEW_SCRIPT} {sub} exited {run.returncode}'
+                      + (f': {tail}' if tail else '')), False
+    fields = parse_assignments(run.stdout)
+    missing = [k for k in required if not fields.get(k)]
+    if missing:
+        return None, (f'{PLAN_REVIEW_SCRIPT} {sub} printed no '
+                      f'{", ".join(missing)}'), False
+    return fields, None, False
+
+
+def _plan_review_dirs(ticket_dir, repos_root):
+    extra = []
+    if ticket_dir:
+        extra += ['--ticket-dir', str(ticket_dir)]
+    if repos_root:
+        extra += ['--repos-root', str(repos_root)]
+    return extra
+
+
+def plan_review_prepare(tid, log_file, env, ticket_dir='', repos_root='',
+                        lib_dir=None, timeout=None):
+    """`plan-review.sh prepare`: whether the reviewer runs, and on what."""
+    extra = _plan_review_dirs(ticket_dir, repos_root) + [
+        '--out', plan_review_out_path(tid, log_file,
+                                      'plan-review-instructions.txt')]
+    fields, failure, unavailable = _plan_review_call(
+        'prepare', tid, log_file, env, extra, ('PLAN_REVIEW_READY',),
+        lib_dir, timeout)
+    if failure:
+        return PlanReviewPrepare(False, '', 0, '', '', failure, unavailable)
+    ready = fields['PLAN_REVIEW_READY']
+    if ready == PLAN_REVIEW_SKIP:
+        return PlanReviewPrepare(True, PLAN_REVIEW_SKIP, 0, '', '', '', False)
+    instructions = fields.get('PLAN_REVIEW_INSTRUCTIONS_FILE', '')
+    if ready != PLAN_REVIEW_SPAWN or not instructions:
+        return PlanReviewPrepare(
+            False, '', 0, '', '',
+            f'{PLAN_REVIEW_SCRIPT} prepare: PLAN_REVIEW_READY={ready!r} '
+            f'with no usable instructions file', False)
+    return PlanReviewPrepare(
+        True, PLAN_REVIEW_SPAWN, _int(fields.get('PLAN_REVIEW_ROUND')),
+        instructions, fields.get('PLAN_REVIEW_RESULT_FILE', ''), '', False)
+
+
+def plan_review_done(tid, log_file, return_text, env, ticket_dir='',
+                     lib_dir=None, timeout=None):
+    """`plan-review.sh done --return-file F`: capture the reviewer's return,
+    judge `plan-review.md`, write the verdict records and close the bracket.
+    Runs before any classification of the reviewer's exit."""
+
+    def _go(return_file):
+        extra = _plan_review_dirs(ticket_dir, '') + [
+            '--return-file', return_file]
+        return _plan_review_call(
+            'done', tid, log_file, env, extra, ('PLAN_REVIEW_DECISION',),
+            lib_dir, timeout)
+
+    fields, failure, unavailable = _with_return_file(tid, return_text, _go)
+    if not failure and fields['PLAN_REVIEW_DECISION'] not in \
+            PLAN_REVIEW_DECISIONS:
+        failure = (f'{PLAN_REVIEW_SCRIPT} done: unknown decision '
+                   f'{fields["PLAN_REVIEW_DECISION"]!r}')
+    if failure:
+        return PlanReviewDone(False, '', '', 0, 0, 0, failure, unavailable)
+    return PlanReviewDone(
+        True, fields.get('PLAN_REVIEW_VERDICT', ''),
+        fields['PLAN_REVIEW_DECISION'],
+        _int(fields.get('PLAN_REVIEW_ROUND')),
+        _int(fields.get('PLAN_REVIEW_BLOCKERS')),
+        _int(fields.get('PLAN_REVIEW_FINDINGS')), '', False)
+
+
+def plan_review_revise(tid, log_file, env, ticket_dir='', lib_dir=None,
+                       timeout=None):
+    """`plan-review.sh revise`: the instructions of the EXEC re-run that
+    answers a BLOCKED review."""
+    extra = _plan_review_dirs(ticket_dir, '') + [
+        '--out', plan_review_out_path(tid, log_file,
+                                      'plan-revise-instructions.txt')]
+    fields, failure, unavailable = _plan_review_call(
+        'revise', tid, log_file, env, extra,
+        ('PLAN_REVISE_INSTRUCTIONS_FILE',), lib_dir, timeout)
+    if failure:
+        return PlanReviewRevise(False, '', 0, failure, unavailable)
+    return PlanReviewRevise(
+        True, fields['PLAN_REVISE_INSTRUCTIONS_FILE'],
+        _int(fields.get('PLAN_REVISE_ROUND')), '', False)
+
+
+def plan_review_state(log_file, env, lib_dir=None, timeout=None):
+    """`plan-review.sh state <log>`: `off`, `review`, `revise`, `resolved`
+    or `stopped`; '' when the script gave no answer."""
+    script = lib_dir_path(lib_dir) / PLAN_REVIEW_SCRIPT
+    if not script.is_file() or not log_file:
+        return ''
+    env = dict(env or {})
+    env.setdefault('CLAUDE_SKILLS_LIB', str(lib_dir_path(lib_dir)))
+    try:
+        run = run_group(['bash', str(script), 'state', str(log_file)],
+                        timeout or _timeout(TIMEOUT_PLAN_REVIEW),
+                        cwd=project_dir_for(log_file), env=env)
+    except (OSError, subprocess.TimeoutExpired):
+        return ''
+    word = run.stdout.strip()
+    if run.returncode != 0 or word not in PLAN_REVIEW_STATES:
+        return ''
+    return word
+
+
+TIMEOUT_GITNEXUS_REFRESH = 60
+GITNEXUS_REFRESH_SCRIPT = 'gitnexus-refresh.sh'
+
+
+def gitnexus_refresh(tid, log_file, env, lib_dir=None, timeout=None):
+    """Start the GitNexus refresh the manual router starts after the last
+    maintenance sub-step: `gitnexus-refresh.sh <tid> <log>`. Returns
+    `(ok, detail)` and never raises. The script reaches the network (`gh`,
+    `git fetch`), so the caller holds no lock; `env` is the whole
+    environment of the call."""
+    script = lib_dir_path(lib_dir) / GITNEXUS_REFRESH_SCRIPT
+    if not script.is_file():
+        return False, f'{GITNEXUS_REFRESH_SCRIPT} not found'
+    env = dict(env or {})
+    env.setdefault('CLAUDE_SKILLS_LIB', str(lib_dir_path(lib_dir)))
+    try:
+        run = run_group(['bash', str(script), str(tid), str(log_file)],
+                        timeout or _timeout(TIMEOUT_GITNEXUS_REFRESH),
+                        cwd=project_dir_for(log_file), env=env)
+    except subprocess.TimeoutExpired:
+        return False, 'timed out'
+    except OSError as exc:
+        return False, type(exc).__name__
+    if run.returncode != 0:
+        return False, f'exit {run.returncode}'
+    return True, ''
+
+
+def read_instructions(path, cwd=None, limit=16384):
+    """The text of an instructions file a script named, or '' when it cannot
+    be read. A relative path is read against `cwd`."""
+    if not path:
+        return ''
+    target = Path(path)
+    if not target.is_absolute() and cwd:
+        target = Path(cwd) / target
+    try:
+        return target.read_text(errors='replace')[:limit].strip()
+    except OSError:
+        return ''
+
+
+def _int(value):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return 0
+
+
 # ── post-spawn ──────────────────────────────────────────────────────────────
 
 def post_spawn(phase, tid, log_file, return_text, attempt=None,

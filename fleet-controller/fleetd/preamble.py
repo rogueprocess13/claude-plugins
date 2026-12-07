@@ -142,6 +142,13 @@ def parse_result_block(text):
     return fields
 
 
+# Tells ticket-preamble.sh that this caller runs STEP_2_2, the router's
+# independent plan review, so a new ticket's log records `router` and
+# ticket-appraise-exec skips its inline review (phase-dispatch-complete). The
+# mark is written once: a ticket whose log already says `inline` keeps it.
+PLAN_REVIEW_DISPATCH_ENV = 'TICKET_PLAN_REVIEW_DISPATCH'
+
+
 def run_preamble(tid, project_dir=None, logs_dir=None, autonomy='',
                  from_planned=False, branch_flag='', skip_preflight=False,
                  lib_dir=None, timeout=180):
@@ -178,7 +185,8 @@ def run_preamble(tid, project_dir=None, logs_dir=None, autonomy='',
     try:
         proc = subprocess.run(
             args, capture_output=True, text=True, timeout=timeout,
-            env={**os.environ, 'TICKET_RUN_TRIGGER': 'fleetd'})
+            env={**os.environ, 'TICKET_RUN_TRIGGER': 'fleetd',
+                 PLAN_REVIEW_DISPATCH_ENV: 'fleetd'})
     except (subprocess.TimeoutExpired, OSError) as exc:
         raise PreambleError(f'preamble failed for {tid}: {exc}') from exc
 

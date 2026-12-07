@@ -49,7 +49,10 @@ _MODE_CASES = [
     ('router', ['META|schema|info|1', 'META|plan-review|info|router'], True),
     ('router, every ticket (flag true)',
      ['META|plan-review|info|router — every ticket'], True),
-    ('inline, fleetd phase dispatch',
+    ('inline, a caller that does not run the step',
+     ['META|plan-review|info|inline — this caller does not run '
+      'STEP_2_2; the review stays in ticket-appraise-exec Step 3.6'], False),
+    ('inline, the text an older preamble wrote',
      ['META|plan-review|info|inline — fleetd phase dispatch does not run '
       'STEP_2_2; the review stays in ticket-appraise-exec Step 3.6'], False),
     ('the last line decides',
@@ -100,20 +103,29 @@ class NextStepTest(unittest.TestCase):
         r = next_step(self.table, 'STEP_2', self.done, {}, plan_review=True)
         self.assertEqual((r.kind, r.step_id), (NEXT_ADVANCE, 'STEP_2_2'))
 
-    def test_step_2_2_has_no_transition_under_phase_dispatch(self):
-        with self.assertRaises(DispatchTableError):
-            next_step(self.table, 'STEP_2_2', self.done, {})
+    def test_step_2_2_routes_on_the_script_decision(self):
+        r = next_step(self.table, 'STEP_2_2', None, {},
+                      plan_review_decision='advance')
+        self.assertEqual((r.kind, r.step_id), (NEXT_ADVANCE, 'STEP_2_5'))
+        r = next_step(self.table, 'STEP_2_2', None, {},
+                      plan_review_decision='retry')
+        self.assertEqual((r.kind, r.step_id), (NEXT_ADVANCE, 'STEP_2'))
+        # No decision is never the gate.
+        r = next_step(self.table, 'STEP_2_2', None, {})
+        self.assertNotEqual(r.kind, NEXT_ADVANCE)
 
-    def test_the_table_says_phase_dispatch_does_not_run_it(self):
+    def test_the_table_lets_phase_dispatch_run_it(self):
         step = self.table.get('STEP_2_2')
-        self.assertEqual(step.get('phase_dispatch'), 'manual-pickup')
         self.assertEqual(self.table.phase_of('STEP_2_2'), 'EXEC')
         # Not one of evaluate_loop's loops: plan-review.sh counts its cap.
         self.assertNotIn('STEP_2_2', self.table.loop_steps())
-        # No other step is marked: the skip is this step's alone.
+        # No step is left to the manual router.
         marked = [s for s in self.table.step_ids()
                   if self.table.get(s).get('phase_dispatch')]
-        self.assertEqual(marked, ['STEP_2_2'])
+        self.assertEqual(marked, [])
+        for when in ('pre_dispatch', 'post_dispatch'):
+            for item in step.get(when) or []:
+                self.assertEqual(item.get('fleetd'), 'post-spawn')
 
 
 class SupervisorTest(unittest.TestCase):
@@ -137,26 +149,18 @@ class SupervisorTest(unittest.TestCase):
         return sup_mod.Supervisor(state_dir=str(self.state_dir),
                                   pidfile=str(self.state_dir / 'test.pid'))
 
-    def test_step_2_2_is_left_for_the_router_with_a_logged_reason(self):
+    def test_step_2_2_is_dispatched_through_the_plan_review_step(self):
         sup = self._sup()
         table = phase_mod.DispatchTable.load(TABLE_PATH)
-        with mock.patch.object(sup, 'spawn_phase') as spawn_phase, \
-                mock.patch.object(phase_mod, 'run_gate_check') as gate:
-            first = sup._dispatch_step_locked(
+        with mock.patch.object(sup, '_dispatch_plan_review_locked',
+                               return_value=True) as plan_review, \
+                mock.patch.object(sup, 'spawn_phase') as spawn_phase:
+            result = sup._dispatch_step_locked(
                 'T-1', 'STEP_2_2', table, str(self.log_file), '', '', 'd')
-            second = sup._dispatch_step_locked(
-                'T-1', 'STEP_2_2', table, str(self.log_file), '', '', 'd')
-        self.assertFalse(first)
-        self.assertFalse(second)
+        self.assertTrue(result)
+        plan_review.assert_called_once()
         spawn_phase.assert_not_called()
-        gate.assert_not_called()
-        text = self.log_file.read_text()
-        # Said once, however many passes find the ticket there.
-        self.assertEqual(
-            text.count('|META|phase-dispatch-skip|warn|STEP_2_2 is not run '
-                       'by fleetd phase dispatch'), 1)
-        position = sup_mod._store_get_position(str(self.state_dir), 'T-1')
-        self.assertEqual(position['position'], 'STEP_2_2')
+        self.assertNotIn('phase-dispatch-skip', self.log_file.read_text())
 
     def test_a_reaped_exec_advances_to_step_2_2_not_the_gate(self):
         sup = self._sup()
@@ -164,7 +168,9 @@ class SupervisorTest(unittest.TestCase):
                  'log_file': str(self.log_file), 'hb_log_file': '',
                  'env_file': '', 'reason': 'd', 'log_line_offset': 0,
                  'generation': 1}
-        with mock.patch.object(sup, '_dispatch_step_locked') as dispatch:
+        with mock.patch.object(sup, '_dispatch_step_locked') as dispatch, \
+                mock.patch.object(sup, '_write_exec_terminal_locked',
+                                  return_value=True):
             sup._advance_phase_dispatch_locked('T-1', entry, 0, 'exit')
         self.assertEqual(dispatch.call_args[0][1], 'STEP_2_2')
 

@@ -1062,7 +1062,8 @@ def coverage_problems(table):
 
     - `action`: the step's `action` has no supervisor branch.
     - `unrouted`: `next_step` has no case for the step.
-    - `manual-pickup`: the table says fleetd does not dispatch the step.
+    - `manual-pickup`: a step carries a `phase_dispatch` mark, which no
+      step may: fleetd dispatches every step.
     - `executor`: an item has no valid `fleetd` value.
     - `router-only`: a `router-only` item lacks its reason or its takeover.
     """
@@ -1077,7 +1078,7 @@ def coverage_problems(table):
             if step_id not in phase_dispatch.ROUTED_STEPS:
                 problems.append(CoverageProblem(
                     'unrouted', step_id, 'next_step has no case'))
-            if step.get('phase_dispatch') == 'manual-pickup':
+            if step.get('phase_dispatch'):
                 problems.append(CoverageProblem(
                     'manual-pickup', step_id, 'not dispatched by fleetd'))
         for when in ('pre_dispatch', 'post_dispatch'):

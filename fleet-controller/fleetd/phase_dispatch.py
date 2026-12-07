@@ -739,7 +739,7 @@ class BracketOpenError(RuntimeError):
 
 
 def phase_bracket_open(phase, step, tid, log_file, description='', model='',
-                       lib_dir=None, timeout=30):
+                       lib_dir=None, timeout=30, env=None):
     """Open a phase's bracket: the `|waiting|` line and `META|model`.
 
     Delegates to the bash helper of the same name so the line grammar keeps
@@ -757,8 +757,10 @@ def phase_bracket_open(phase, step, tid, log_file, description='', model='',
         'PHASE="$PBO_PHASE" STEP="$PBO_STEP" TICKET_ID="$PBO_TID" '
         'DESCRIPTION="$PBO_DESC" LOG_FILE="$PBO_LOG_FILE" MODEL="$PBO_MODEL"'
     )
+    # `env` is the caller's explicit environment; without one the helper
+    # runs in fleetd's own, as before.
     env = {
-        **os.environ,
+        **(env if env is not None else os.environ),
         'PBO_HELPER': str(helper),
         'PBO_PHASE': str(phase or ''),
         'PBO_STEP': str(step or ''),
@@ -1081,6 +1083,77 @@ def _spawn_spec(table, step_id):
     return step, spawn
 
 
+# ── Sequence steps (phase-dispatch-complete, design D9) ─────────────────────
+#
+# A step with `action: agent_sequence` (STEP_5) spawns its `sequence` entries
+# one after the other. The stored position of such a step carries the index
+# of the sub-step: `STEP_5#0`, `STEP_5#1`, and `STEP_5#<count>` once every
+# sub-step has finished and only the step's closing work is left. This
+# module owns the format: `sequence_position` is the one writer and
+# `parse_position` the one parser. A position with no index (what older
+# code stored, and what detect-resume.sh reports) is sub-step 0.
+
+SEQUENCE_ACTION = 'agent_sequence'
+POSITION_INDEX_SEP = '#'
+# The line the manual router writes after the last sub-step;
+# detect-resume.sh routes STEP_5 to STEP_6 on it.
+SEQUENCE_DONE_LINE = '|MAINTENANCE|maintenance|done|clean'
+
+
+def sequence_position(step_id, index):
+    """The stored position of sub-step `index` of a sequence step."""
+    return f'{step_id}{POSITION_INDEX_SEP}{max(0, int(index))}'
+
+
+def parse_position(position):
+    """`(step_id, index)` of a stored position. A position with no index,
+    or with one that is not a whole number, is sub-step 0."""
+    step_id, sep, raw = str(position or '').partition(POSITION_INDEX_SEP)
+    if not sep:
+        return step_id, 0
+    try:
+        index = int(raw)
+    except ValueError:
+        return step_id, 0
+    return step_id, max(0, index)
+
+
+def sequence_entries(table, step_id):
+    """The `sequence` entries of a step, [] for a step that has none."""
+    step = table.get(step_id)
+    if step.get('action') != SEQUENCE_ACTION:
+        return []
+    return [entry for entry in (step.get('sequence') or [])
+            if isinstance(entry, dict)]
+
+
+def sequence_closed(log_lines):
+    """Whether the log already holds the sequence's closing line, with no
+    sub-step line after it."""
+    closed = False
+    for line in log_lines:
+        if SEQUENCE_DONE_LINE in line:
+            closed = True
+        elif '|MAINTENANCE|' in line and '|MAINTENANCE|maintenance|' not in line:
+            closed = False
+    return closed
+
+
+def build_sequence_spawn(table, step_id, index, tid, log_file,
+                         hb_log_file='', claude_log_file='', env_file='',
+                         extra_env=None):
+    """The spawn of sub-step `index` of a sequence step, built as
+    `build_phase_spawn` builds a step's own."""
+    entries = sequence_entries(table, step_id)
+    if not 0 <= index < len(entries) or not entries[index].get('skill'):
+        raise PhaseSpawnError(
+            f'step {step_id!r} has no sub-step {index} to spawn')
+    return build_phase_spawn(
+        table, step_id, tid, log_file, hb_log_file=hb_log_file,
+        claude_log_file=claude_log_file, env_file=env_file,
+        extra_env=extra_env, spawn_spec=entries[index])
+
+
 def _render_instructions(text, counters):
     """Substitute `{COUNTER}` and the table's `$((… + 1))` attempt idiom.
 
@@ -1101,15 +1174,26 @@ def _render_instructions(text, counters):
 
 def build_phase_spawn(table, step_id, tid, log_file, hb_log_file='',
                       claude_log_file='', from_step='', attempt=None,
-                      counters=None, env_file='', extra_env=None):
+                      counters=None, env_file='', extra_env=None,
+                      instructions=None, spawn_spec=None):
     """Build the prompt and environment for one phase worker.
+
+    `spawn_spec` is the spawn block to build from in place of the step's own
+    (`build_sequence_spawn` passes one `sequence` entry).
+
+    `instructions`, when given, replaces the table's own text verbatim (no
+    counter substitution): plan review and its plan revision take theirs
+    from the file `plan-review.sh` wrote.
 
     `counters` supplies the loop counters the table's instructions interpolate
     (`VERIFY_ATTEMPTS`, `ITERATION`); `attempt` is the 1-based attempt number
     stamped into the environment so the agent reads it rather than guessing —
     the same contract `spawn_agent_pre`'s `ATTEMPT` spawn-meta field carries.
     """
-    step, spawn = _spawn_spec(table, step_id)
+    if spawn_spec is not None:
+        spawn = spawn_spec
+    else:
+        _step, spawn = _spawn_spec(table, step_id)
     phase = (spawn.get('phase') or '').upper()
     skill = spawn['skill']
 
@@ -1122,7 +1206,9 @@ def build_phase_spawn(table, step_id, tid, log_file, hb_log_file='',
         flags = f'{flags} --from-step {from_step}'
 
     counters = dict(counters or {})
-    instructions = _render_instructions(spawn.get('instructions', ''), counters)
+    if instructions is None:
+        instructions = _render_instructions(
+            spawn.get('instructions', ''), counters)
 
     prompt = f'{skill} {tid} {flags}'.strip()
     if instructions:
@@ -1479,7 +1565,7 @@ def spawn_meta_path(tid):
 
 
 def write_spawn_meta(tid, spawn, session_id, pinger_pid='', watchdog_pid='',
-                     model=None, meta_dir=None):
+                     model=None, meta_dir=None, bracket_open=False):
     """Write the spawn-meta file for a fleetd-dispatched phase, before exec.
 
     `agent-activity.sh`, `tool-error-capture.sh` and `token-tracker.sh` all
@@ -1498,6 +1584,10 @@ def write_spawn_meta(tid, spawn, session_id, pinger_pid='', watchdog_pid='',
     event is the real one for this spawn.
 
     Written before `execvpe` so no hook can fire against a missing file.
+
+    `bracket_open` adds `CLOSED=0`, `spawn_agent_pre`'s mark of an open
+    bracket: the script that closes this spawn's bracket
+    (`plan-review.sh done`) then pairs its terminal line with it.
     """
     meta_dir = Path(meta_dir) if meta_dir else ticket_tmp_dir()
     path = meta_dir / f'ticket-auto-{_scratch_tid(tid)}-spawn-meta.txt'
@@ -1519,6 +1609,8 @@ def write_spawn_meta(tid, spawn, session_id, pinger_pid='', watchdog_pid='',
     if model is None:
         model = os.environ.get('ANTHROPIC_MODEL', 'unknown')
     lines.append(f'MODEL={model}')
+    if bracket_open:
+        lines.append('CLOSED=0')
     path.write_text('\n'.join(lines) + '\n')
     # 0600 whatever the umask: plog.sh trusts this file to name its log only
     # when nobody else can write it (GitHub #619).
@@ -2251,7 +2343,8 @@ HANDLED_ACTIONS = frozenset({
 # Every step id `next_step` routes. A table step outside this set has no
 # transition under phase dispatch (`orchestration.coverage_problems`).
 ROUTED_STEPS = frozenset({
-    'STEP_1', 'STEP_1_5', 'STEP_2', 'STEP_2_5', 'STEP_3', 'STEP_3_5',
+    'STEP_1', 'STEP_1_5', 'STEP_2', 'STEP_2_2', 'STEP_2_5', 'STEP_3',
+    'STEP_3_5',
     'STEP_4', 'STEP_4_5', 'STEP_4_6', 'STEP_5', 'STEP_5_5', 'STEP_6',
     PR_ITERATE,
 })
@@ -2371,6 +2464,77 @@ def route_pr_feedback(table, feedback, counters, detail='pr-review passed'):
     return _advance('STEP_5', detail)
 
 
+# `plan-review.sh`'s answers (`PLAN_REVIEW_READY=skip` from `prepare`,
+# `PLAN_REVIEW_DECISION` from `done`) and the two gate-stop codes it writes.
+PLAN_REVIEW_SKIP = 'skip'
+PLAN_REVIEW_ADVANCE = 'advance'
+PLAN_REVIEW_RETRY = 'retry'
+PLAN_REVIEW_EXHAUSTED = 'exhausted'
+PLAN_REVIEW_INVALID = 'invalid'
+GATE_STOP_PLAN_REVIEW_BLOCKED = 'ADVERSARIAL_BLOCKED'
+GATE_STOP_PLAN_REVIEW_NO_VERDICT = 'PLAN_REVIEW_NO_VERDICT'
+PLAN_REVISE_DETAIL = 'plan review blocked, revise the plan'
+PLAN_REVISE_FROM_STEP = 'create-artifact'
+
+
+def route_plan_review(decision):
+    """Where STEP_2_2 goes, given `plan-review.sh`'s answer (design D8). Pure.
+
+    `skip` (nothing to review) and `advance` (PASS or WARNINGS) go to the
+    entry gate. `retry` (BLOCKED, under the cap) goes back to STEP_2, which
+    the supervisor spawns from `create-artifact` with the script's revise
+    instructions. `exhausted` and `invalid` end the run; the script already
+    wrote their gate-stop lines. Any other value, the empty string of a
+    script that gave no answer included, ends the run with
+    `PLAN_REVIEW_NO_VERDICT`, written by the caller: an unreviewed plan
+    never reaches the gate.
+    """
+    if decision == PLAN_REVIEW_SKIP:
+        return _advance('STEP_2_5', 'plan review skipped')
+    if decision == PLAN_REVIEW_ADVANCE:
+        return _advance('STEP_2_5', 'plan review passed')
+    if decision == PLAN_REVIEW_RETRY:
+        return _advance('STEP_2', PLAN_REVISE_DETAIL)
+    if decision == PLAN_REVIEW_EXHAUSTED:
+        return _terminal(1, GATE_STOP_PLAN_REVIEW_BLOCKED,
+                         'plan review blocked at the cap',
+                         already_logged=True)
+    if decision == PLAN_REVIEW_INVALID:
+        return _terminal(1, GATE_STOP_PLAN_REVIEW_NO_VERDICT,
+                         'plan review gave no verdict', already_logged=True)
+    return _terminal(1, GATE_STOP_PLAN_REVIEW_NO_VERDICT,
+                     'plan review could not be judged '
+                     f'(decision={decision!r})')
+
+
+# The states in which EXEC runs again from `create-artifact`: a BLOCKED plan
+# under the cap, and a plan the review stopped at the cap that is dispatched
+# again.
+PLAN_REVIEW_REDO_STATES = ('revise', 'stopped')
+
+
+def plan_review_skip_decision(state):
+    """The decision for a `PLAN_REVIEW_READY=skip`, given `plan-review.sh
+    state`'s word. Pure.
+
+    `prepare` answers skip for every state but `review`, and also when it
+    could not write its instructions file. Only a plan with a verdict
+    (`resolved`, which a logged skip is too) or a ticket whose review ran
+    inline (`off`) may go to the gate. `revise` goes back to STEP_2. So
+    does `stopped`: this is a later dispatch of a plan the review stopped
+    at its cap (the stop itself ended the run when `done` answered
+    `exhausted`), and `detect-resume.sh` resumes such a ticket at STEP_2
+    from `create-artifact`, followed by a new review. Anything else
+    (`review`, an unreadable state) ends the run with
+    `PLAN_REVIEW_NO_VERDICT`.
+    """
+    if state in ('resolved', 'off'):
+        return PLAN_REVIEW_SKIP
+    if state in PLAN_REVIEW_REDO_STATES:
+        return PLAN_REVIEW_RETRY
+    return ''
+
+
 def _gate_reconcile_held(log_lines):
     """Did the most recent GATE-reconcile completion hold again?
 
@@ -2407,7 +2571,8 @@ def plan_review_router(log_lines):
 
 
 def next_step(table, step_id, result, counters, log_lines=(), is_bug=False,
-              plan_review=False, pr_feedback='', reapprove_exit=None):
+              plan_review=False, pr_feedback='', reapprove_exit=None,
+              plan_review_decision=''):
     """Given the step that just finished and its result, what happens next.
 
     `result` is a `PhaseOutcome` (from `classify_phase`) for every agent-
@@ -2421,9 +2586,9 @@ def next_step(table, step_id, result, counters, log_lines=(), is_bug=False,
     not re-fetching per step. `plan_review` is `plan_review_router` of the
     whole log: True sends STEP_2 to STEP_2_2 (the router's independent plan
     review, GitHub #667) instead of the gate, because EXEC skipped its inline
-    review. fleetd does not run STEP_2_2 (`phase_dispatch: manual-pickup` in
-    the table; the supervisor leaves the ticket there), so STEP_2_2 itself has
-    no transition here.
+    review. `plan_review_decision` routes STEP_2_2 itself
+    (`route_plan_review`): `plan-review.sh`'s own answer, which the
+    supervisor reads through `router_step`.
 
     `pr_feedback` is the feedback check's answer for a passed PR review and
     for a finished STEP_5_5 (`route_pr_feedback`); `reapprove_exit` is
@@ -2464,9 +2629,7 @@ def next_step(table, step_id, result, counters, log_lines=(), is_bug=False,
         return _advance('STEP_2_5', 'exec done')
 
     if step_id == 'STEP_2_2':
-        raise DispatchTableError(
-            'next_step: STEP_2_2 (plan review) is not dispatched under '
-            'phase dispatch; lib/plan-review.sh decides its transition')
+        return route_plan_review(plan_review_decision)
 
     if step_id in ('STEP_2_5', 'STEP_3'):
         exit_code = int(result)

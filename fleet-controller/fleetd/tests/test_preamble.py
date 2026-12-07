@@ -212,6 +212,9 @@ class TestRouting(unittest.TestCase):
             preamble.run_preamble('CRE-9', lib_dir=self.lib)
         _, kwargs = mock_run.call_args
         self.assertEqual(kwargs['env']['TICKET_RUN_TRIGGER'], 'fleetd')
+        # fleetd's phase dispatch runs STEP_2_2, and says so.
+        self.assertEqual(
+            kwargs['env']['TICKET_PLAN_REVIEW_DISPATCH'], 'fleetd')
         # The rest of the caller's environment must still be present —
         # this passes the whole environment through, not a replacement.
         self.assertEqual(kwargs['env']['PATH'], os.environ['PATH'])
