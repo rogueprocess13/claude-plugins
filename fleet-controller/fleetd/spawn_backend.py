@@ -329,15 +329,31 @@ class LocalBackend(SpawnBackend):
         returns into the caller's code."""
         try:
             # Own process group, so a kill can signal the whole subtree.
-            try:
-                os.setpgid(0, 0)
-            except OSError:
-                pass  # best-effort: already the group leader
+            # With `new_session` the process leads a new session as well: a
+            # session leader leads its group, so the kill is the same, and
+            # the process has no controlling terminal.
+            in_new_session = False
+            if spec.new_session:
+                try:
+                    os.setsid()
+                    in_new_session = True
+                except OSError:
+                    pass  # falls back to the group below
+            if not in_new_session:
+                try:
+                    os.setpgid(0, 0)
+                except OSError:
+                    pass  # best-effort: already the group leader
 
             # Detached stdin: the process must not compete for a terminal,
             # and a worker otherwise stalls for seconds waiting on stdin.
+            # O_NOCTTY: a session leader must not gain a controlling terminal
+            # from what it opens here.
             try:
-                fd = os.open(os.devnull, os.O_RDONLY)
+                flags = os.O_RDONLY
+                if spec.new_session:
+                    flags |= os.O_NOCTTY
+                fd = os.open(os.devnull, flags)
                 os.dup2(fd, 0)
                 os.close(fd)
             except OSError:

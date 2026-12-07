@@ -3139,6 +3139,17 @@ def _build_worker_env(cmd, tid, generation, state_dir, worker_log_dir,
     return worker_env
 
 
+def _worker_new_session():
+    """`FLEET_WORKER_NEW_SESSION` (default false), read at every spawn.
+
+    On: a worker leads its own session and has no controlling terminal. Off:
+    its own process group in fleetd's session, as before. Sidecars are not
+    affected. Structure for the later spawner, not a security boundary: the
+    worker is still the same Linux user as fleetd.
+    """
+    return os.environ.get('FLEET_WORKER_NEW_SESSION', 'false') == 'true'
+
+
 def spawn_worker(tid, generation, state_dir, reason='dispatched',
                  cmd_override=None, claude_bin=None, claude_cmd=None,
                  prompt=None, phase='', extra_env=None, session_id=None,
@@ -3225,7 +3236,9 @@ def spawn_worker(tid, generation, state_dir, reason='dispatched',
     try:
         handle = _spawn_backend.get().start(_spawn_backend.LaunchSpec(
             kind=kind, argv=cmd, env=worker_env,
-            stdout_fd=out_fd, stderr_fd=err_fd))
+            stdout_fd=out_fd, stderr_fd=err_fd,
+            new_session=(kind == _spawn_backend.KIND_WORKER
+                         and _worker_new_session())))
     finally:
         for fd in (out_fd, err_fd):
             if fd is not None:

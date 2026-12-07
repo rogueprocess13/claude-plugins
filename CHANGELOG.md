@@ -30,7 +30,8 @@ Trusted control plane, Phase 2, pull request 1. fleet-controller only. This is s
 - **A child that cannot start exits 127** on any error, so no forked copy of fleetd goes on running supervisor code.
 - **Helpers.** The two timeout kills of a helper's process group (`router_step.run_group`, `lib_sync`) call `spawn_backend.kill_group`. Nothing else about helper processes changes.
 - **Tests.** `fleetd/tests/test_spawn_backend.py` (real children: command, output files, registry record, kill ladder, exit codes, the default worker environment against two golden files, a forged run record, a reused process id, a helper and a worker that exit together) and `fleetd/tests/test_spawn_bypass.py` (static: no worker process primitive outside the backend module; `subprocess` uses per module may not grow).
-- A worker's environment and process group are unchanged.
+- **`FLEET_WORKER_NEW_SESSION`** (default `false`). `true`: each worker leads its own session and has no controlling terminal. Sidecars are not affected. Under a service manager nothing changes; for a fleetd run in a terminal, a tool in a worker cannot open `/dev/tty` and closing the terminal sends the worker no hangup. Ctrl-C at fleetd's terminal leaves workers running, flag on or off, as before. The default flips with the phase dispatch defaults after the owner's live check.
+- With the flag unset, a worker's environment and process group are unchanged.
 
 ## 0.194.0 / fleet-controller 0.79.0 (2026-12-07) — phase dispatch: the transition table and the control-trust debt list
 

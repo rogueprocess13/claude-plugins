@@ -795,6 +795,205 @@ class HelperGroupKill(unittest.TestCase):
         killpg.assert_not_called()
 
 
+class NewSessionFlag(_Base):
+    """`FLEET_WORKER_NEW_SESSION`: a worker in its own session.
+
+    The real-terminal tests run a small stand-in for fleetd under a
+    pseudo-terminal: it handles SIGINT as fleetd does (it notes it and goes
+    on), and starts one worker through `spawn_worker`.
+    """
+
+    ROOT = str(Path(__file__).resolve().parent.parent.parent)
+
+    DRIVER = (
+        'import json, os, signal, sys, time\n'
+        'sys.path.insert(0, sys.argv[1])\n'
+        'from fleetd import supervisor\n'
+        'state, out = sys.argv[2], sys.argv[3]\n'
+        'seen = []\n'
+        'signal.signal(signal.SIGINT, lambda *a: seen.append(1))\n'
+        'pid, _ = supervisor.spawn_worker(\n'
+        '    "T-1", 1, state, cmd_override=[sys.executable, "-c",\n'
+        '                                   sys.argv[4], out])\n'
+        'with open(state + "/driver.tmp", "w") as f:\n'
+        '    json.dump({"worker": pid, "sid": os.getsid(0),\n'
+        '               "pgrp": os.getpgrp()}, f)\n'
+        'os.rename(state + "/driver.tmp", state + "/driver.json")\n'
+        'while not seen:\n'
+        '    time.sleep(0.02)\n'
+        'open(state + "/driver-int", "w").close()\n'
+        'while True:\n'
+        '    time.sleep(0.02)\n'
+    )
+
+    WORKER = (
+        'import json, os, signal, sys, time\n'
+        'out = sys.argv[1]\n'
+        'signal.signal(signal.SIGHUP,\n'
+        '              lambda *a: open(out + ".hup", "w").close())\n'
+        'signal.signal(signal.SIGINT,\n'
+        '              lambda *a: open(out + ".int", "w").close())\n'
+        'try:\n'
+        '    os.close(os.open("/dev/tty", os.O_RDWR))\n'
+        '    tty = "opened"\n'
+        'except OSError:\n'
+        '    tty = "refused"\n'
+        'with open(out + ".tmp", "w") as f:\n'
+        '    json.dump({"pid": os.getpid(), "sid": os.getsid(0),\n'
+        '               "pgid": os.getpgrp(), "tty": tty}, f)\n'
+        'os.rename(out + ".tmp", out)\n'
+        'while True:\n'
+        '    time.sleep(0.02)\n'
+    )
+
+    def _under_a_terminal(self, flag):
+        """Run the stand-in under a pseudo-terminal. Returns
+        (driver pid, terminal descriptor, driver facts, worker facts)."""
+        import pty
+        env = dict(os.environ)
+        env.pop('FLEET_WORKER_NEW_SESSION', None)
+        if flag is not None:
+            env['FLEET_WORKER_NEW_SESSION'] = flag
+        out = self.state_dir / 'worker.json'
+        argv = [PY, '-c', self.DRIVER, self.ROOT, str(self.state_dir),
+                str(out), self.WORKER]
+        try:
+            driver, master = pty.fork()
+        except OSError as exc:
+            self.skipTest(f'no pseudo-terminal here: {exc}')
+        if driver == 0:
+            try:
+                os.execve(PY, argv, env)
+            finally:
+                os._exit(126)
+        self.addCleanup(self._end, driver, master)
+        facts = json.loads(_read_when_ready(self.state_dir / 'driver.json'))
+        worker = json.loads(_read_when_ready(out))
+        self._pids.append(worker['pid'])
+        self.assertEqual(worker['pid'], facts['worker'])
+        return driver, master, facts, worker
+
+    def _end(self, driver, master):
+        try:
+            os.kill(driver, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        try:
+            os.close(master)
+        except OSError:
+            pass
+        try:
+            os.waitpid(driver, 0)
+        except ChildProcessError:
+            pass
+
+    def _ctrl_c(self, master):
+        """Type Ctrl-C at the terminal: the terminal's own SIGINT, to its
+        foreground group."""
+        os.write(master, b'\x03')
+        deadline = time.monotonic() + 10
+        marker = self.state_dir / 'driver-int'
+        while not marker.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertTrue(marker.exists(), 'the stand-in got no SIGINT')
+        time.sleep(0.3)  # time for a signal to reach the worker, if one will
+
+    def test_unset_is_todays_group_in_fleetds_session(self):
+        _driver, master, facts, worker = self._under_a_terminal(None)
+        self.assertEqual(worker['sid'], facts['sid'])
+        self.assertEqual(worker['pgid'], worker['pid'])
+        self.assertNotEqual(worker['pgid'], facts['pgrp'])
+        self.assertEqual(worker['tty'], 'opened')
+
+    def test_false_is_the_same_as_unset(self):
+        _driver, _master, facts, worker = self._under_a_terminal('false')
+        self.assertEqual(worker['sid'], facts['sid'])
+        self.assertEqual(worker['tty'], 'opened')
+
+    def test_on_gives_a_session_with_no_terminal(self):
+        _driver, _master, facts, worker = self._under_a_terminal('true')
+        self.assertEqual(worker['sid'], worker['pid'])
+        self.assertEqual(worker['pgid'], worker['pid'])
+        self.assertNotEqual(worker['sid'], facts['sid'])
+        self.assertEqual(worker['tty'], 'refused')
+
+    def test_on_the_worker_outlives_the_terminal(self):
+        driver, master, _facts, worker = self._under_a_terminal('true')
+        out = self.state_dir / 'worker.json'
+        os.kill(driver, signal.SIGKILL)
+        os.waitpid(driver, 0)
+        os.close(master)
+        time.sleep(0.5)
+        self.assertFalse(Path(str(out) + '.hup').exists())
+        self.assertFalse(_gone(worker['pid'], timeout=0.2))
+
+    def _ctrl_c_leaves_the_worker(self, flag):
+        _driver, master, _facts, worker = self._under_a_terminal(flag)
+        self._ctrl_c(master)
+        out = self.state_dir / 'worker.json'
+        self.assertFalse(Path(str(out) + '.int').exists())
+        self.assertFalse(_gone(worker['pid'], timeout=0.2))
+
+    def test_ctrl_c_at_fleetds_terminal_leaves_the_worker_flag_unset(self):
+        self._ctrl_c_leaves_the_worker(None)
+
+    def test_ctrl_c_at_fleetds_terminal_leaves_the_worker_flag_on(self):
+        self._ctrl_c_leaves_the_worker('true')
+
+    def test_the_backend_child_with_and_without_a_new_session(self):
+        backend = spawn_backend.LocalBackend()
+        show = [PY, '-c', 'import os; print(os.getsid(0), os.getpgrp(), '
+                'os.getpid())']
+        for new_session in (False, True):
+            path = self.state_dir / f'sid-{new_session}.txt'
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT)
+            try:
+                handle = backend.start(spawn_backend.LaunchSpec(
+                    'worker', show, dict(os.environ), stdout_fd=fd,
+                    new_session=new_session))
+            finally:
+                os.close(fd)
+            self._pids.append(handle.pid)
+            _wait_exit(handle.pid)
+            sid, pgid, pid = (int(x) for x in path.read_text().split())
+            self.assertEqual(pid, handle.pid)
+            self.assertEqual(pgid, pid)
+            self.assertEqual(sid, pid if new_session else os.getsid(0))
+
+
+class NewSessionIsForWorkersOnly(EveryStartGoesThroughTheBackend):
+    """The flag reaches a worker's LaunchSpec and never a sidecar's."""
+
+    # Only the tests below; the parent's own tests run in the parent.
+    test_whole_ticket = None
+    test_plain_spawn_worker_builds_the_worker_command = None
+    test_phase_worker = None
+    test_router_helper_worker = None
+    test_telemetry_exporter_is_a_sidecar = None
+    test_observer_is_a_sidecar = None
+    test_a_mock_of_spawn_worker_is_still_what_callers_reach = None
+
+    def _spec(self, flag, **kw):
+        self.backend.specs.clear()
+        env = {} if flag is None else {'FLEET_WORKER_NEW_SESSION': flag}
+        with mock.patch.dict(os.environ, env):
+            if flag is None:
+                os.environ.pop('FLEET_WORKER_NEW_SESSION', None)
+            sup_mod.spawn_worker('T-1', 1, self.state_dir,
+                                 cmd_override=['true'], **kw)
+        return self.backend.specs[0]
+
+    def test_a_worker_follows_the_flag(self):
+        self.assertFalse(self._spec(None).new_session)
+        self.assertFalse(self._spec('false').new_session)
+        self.assertFalse(self._spec('1').new_session)
+        self.assertTrue(self._spec('true').new_session)
+
+    def test_a_sidecar_never_gets_a_new_session(self):
+        spec = self._spec('true', kind=spawn_backend.KIND_SIDECAR)
+        self.assertFalse(spec.new_session)
+
+
 class Types(unittest.TestCase):
 
     def test_launch_spec_refuses_an_unknown_kind(self):

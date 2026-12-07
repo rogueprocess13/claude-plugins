@@ -370,6 +370,18 @@
       "docs": "fleet-controller/CLAUDE.md#fleetd-supervisor-daemon"
     },
     {
+      "name": "FLEET_WORKER_NEW_SESSION",
+      "plugin": "fleet-controller",
+      "default": "false",
+      "on_value": "true",
+      "category": "safety",
+      "summary": "Each worker fleetd starts leads its own session and has no controlling terminal (setsid in place of its own process group in fleetd's session). Sidecars are not affected.",
+      "requires": [],
+      "recommend": "situational",
+      "why": "Structure for the later control and worker separation, not a security boundary: a worker is still the same Linux user as fleetd and can read fleetd's environment and state directly. Under a service manager fleetd has no terminal, so nothing changes there. For a fleetd run in a terminal, a tool inside a worker can no longer open /dev/tty, and closing the terminal sends the worker no hangup. Kill, adoption and Ctrl-C at fleetd's terminal are unchanged (a worker leads its own group either way, and fleetd never signals a worker when it stops). The default flips with the phase dispatch defaults after the owner's live check.",
+      "docs": "fleet-controller/CLAUDE.md#configuration"
+    },
+    {
       "name": "FLEET_WORKER_PLAYWRIGHT_MCP",
       "plugin": "fleet-controller",
       "default": "true",
