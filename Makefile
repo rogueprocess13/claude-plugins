@@ -424,6 +424,8 @@ test-fleetd:
 	python3 -m pytest fleet-controller/fleetd/tests/test_lib_sync_cycle.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_plugin_root_parity.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_version_drift.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_spawn_backend.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_spawn_bypass.py -v
 	python3 -m pytest ticket-auto-pipeline/skills/ticket-auto/tests/test_dashboard_fleet.py -v
 
 test-planner:
