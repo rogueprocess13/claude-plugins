@@ -2507,6 +2507,12 @@ def route_plan_review(decision):
                      f'(decision={decision!r})')
 
 
+# The states in which EXEC runs again from `create-artifact`: a BLOCKED plan
+# under the cap, and a plan the review stopped at the cap that is dispatched
+# again.
+PLAN_REVIEW_REDO_STATES = ('revise', 'stopped')
+
+
 def plan_review_skip_decision(state):
     """The decision for a `PLAN_REVIEW_READY=skip`, given `plan-review.sh
     state`'s word. Pure.
@@ -2514,17 +2520,18 @@ def plan_review_skip_decision(state):
     `prepare` answers skip for every state but `review`, and also when it
     could not write its instructions file. Only a plan with a verdict
     (`resolved`, which a logged skip is too) or a ticket whose review ran
-    inline (`off`) may go to the gate. `revise` goes back to STEP_2,
-    `stopped` ends the run on the stop already in the log, and anything
-    else (`review`, an unreadable state) ends it with
+    inline (`off`) may go to the gate. `revise` goes back to STEP_2. So
+    does `stopped`: this is a later dispatch of a plan the review stopped
+    at its cap (the stop itself ended the run when `done` answered
+    `exhausted`), and `detect-resume.sh` resumes such a ticket at STEP_2
+    from `create-artifact`, followed by a new review. Anything else
+    (`review`, an unreadable state) ends the run with
     `PLAN_REVIEW_NO_VERDICT`.
     """
     if state in ('resolved', 'off'):
         return PLAN_REVIEW_SKIP
-    if state == 'revise':
+    if state in PLAN_REVIEW_REDO_STATES:
         return PLAN_REVIEW_RETRY
-    if state == 'stopped':
-        return PLAN_REVIEW_EXHAUSTED
     return ''
 
 

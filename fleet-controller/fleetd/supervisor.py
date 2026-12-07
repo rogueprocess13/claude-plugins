@@ -5529,9 +5529,10 @@ class Supervisor:
             spawn_kwargs = self._plan_revise_kwargs_locked(
                 tid, log_file, hb_log_file, env_file)
             if spawn_kwargs is None:
+                # The reason is in the log; the stop gets a code, so the
+                # outcome names it.
                 return self._act_on_next_step_locked(
-                    tid, _phase_mod._terminal(
-                        1, '', 'plan revise instructions not written'),
+                    tid, _phase_mod.route_plan_review(''),
                     table, log_file, hb_log_file, env_file, reason, counters,
                     step_from=step_id)
         try:
@@ -5556,9 +5557,24 @@ class Supervisor:
 
     def _plan_review_ctx(self, tid, log_file, hb_log_file, env_file,
                          generation=''):
-        return self._post_dispatch_ctx(
+        ctx = self._post_dispatch_ctx(
             tid, {'log_file': log_file, 'hb_log_file': hb_log_file,
                   'env_file': env_file, 'generation': generation})
+        # The ticket's workspace, resolved here and passed to every
+        # plan-review.sh call: the script's own lookup is under its cwd,
+        # and with no workspace it reads a complex ticket as not complex.
+        ctx['ticket_dir'] = _phase_mod._resolve_ticket_dir(
+            tid, ctx['REPOS_ROOT']) or ''
+        return ctx
+
+    def _plan_review_no_workspace(self, tid, log_file):
+        """The stop for a ticket whose workspace cannot be found: the plan
+        was not reviewed, so it never goes on to the gate."""
+        self._plan_review_note(
+            tid, log_file, 'fail',
+            'ticket workspace not resolved under REPOS_ROOT; the plan was '
+            'not reviewed')
+        return _phase_mod.route_plan_review('')
 
     def _plan_review_note(self, tid, log_file, status, msg):
         print(f"fleetd[{os.getpid()}]: {tid} plan review: {msg}",
@@ -5585,10 +5601,17 @@ class Supervisor:
                 tid, log_file, 'fleetd.router_step is unavailable')
         else:
             ctx = self._plan_review_ctx(tid, log_file, hb_log_file, env_file)
-            prepared = _router_step_mod.plan_review_prepare(
-                tid, log_file, ctx['env'], repos_root=ctx['REPOS_ROOT'])
             text = ''
-            if prepared.unavailable:
+            if not ctx['ticket_dir']:
+                decision = self._plan_review_no_workspace(tid, log_file)
+                prepared = None
+            else:
+                prepared = _router_step_mod.plan_review_prepare(
+                    tid, log_file, ctx['env'], ticket_dir=ctx['ticket_dir'],
+                    repos_root=ctx['REPOS_ROOT'])
+            if prepared is None:
+                pass
+            elif prepared.unavailable:
                 decision = self._plan_review_unavailable(
                     tid, log_file, prepared.detail)
             elif not prepared.ok:
@@ -5615,6 +5638,10 @@ class Supervisor:
                         'the reviewer instructions file is empty or '
                         'unreadable')
             if decision is None and text:
+                # The bracket first, then the fork, as the manual router's
+                # spawn_agent_pre does.
+                self._plan_review_open_bracket(
+                    tid, table, log_file, prepared.round, ctx['env'])
                 try:
                     self.spawn_phase(
                         tid, step_id, log_file, table=table,
@@ -5626,8 +5653,6 @@ class Supervisor:
                     print(f"fleetd[{os.getpid()}]: failed to phase-spawn "
                           f"{tid}/{step_id}: {exc}", file=sys.stderr)
                     return False
-                self._plan_review_open_bracket(
-                    tid, table, log_file, prepared.round, ctx['env'])
                 return True
             if decision is None:
                 decision = _phase_mod.next_step(
@@ -5672,6 +5697,11 @@ class Supervisor:
             return {}
         ctx = self._plan_review_ctx(tid, log_file, hb_log_file, env_file)
         state = _router_step_mod.plan_review_state(log_file, ctx['env'])
+        if state == 'stopped':
+            # A plan the review stopped at its cap, dispatched again: EXEC
+            # runs from create-artifact with its own instructions, as
+            # detect-resume.sh resumes it, and a new review follows.
+            return {'from_step': _phase_mod.PLAN_REVISE_FROM_STEP}
         if state != 'revise':
             if not state:
                 self._plan_review_note(
@@ -5679,8 +5709,11 @@ class Supervisor:
                     'state unreadable before EXEC; EXEC runs without revise '
                     'instructions and the plan is reviewed after it')
             return {}
+        if not ctx['ticket_dir']:
+            self._plan_review_no_workspace(tid, log_file)
+            return None
         revise = _router_step_mod.plan_review_revise(
-            tid, log_file, ctx['env'])
+            tid, log_file, ctx['env'], ticket_dir=ctx['ticket_dir'])
         text = (_router_step_mod.read_instructions(
             revise.instructions_file, cwd=ctx.get('cwd'))
             if revise.ok else '')
@@ -5719,9 +5752,14 @@ class Supervisor:
             text = _phase_mod.worker_return_text(gen_file) or ''
             ctx = self._plan_review_ctx(tid, log_file, hb_log_file, env_file,
                                         entry.get('generation') or '')
-            done = _router_step_mod.plan_review_done(
-                tid, log_file, text, ctx['env'])
-            if done.unavailable:
+            done = None
+            if ctx['ticket_dir']:
+                done = _router_step_mod.plan_review_done(
+                    tid, log_file, text, ctx['env'],
+                    ticket_dir=ctx['ticket_dir'])
+            if done is None:
+                decision = self._plan_review_no_workspace(tid, log_file)
+            elif done.unavailable:
                 decision = self._plan_review_unavailable(
                     tid, log_file, done.detail)
             else:
@@ -5804,7 +5842,10 @@ class Supervisor:
             'kind': _SEQUENCE_CLOSE_JOB, 'tid': tid, 'table': table,
             'step_id': step_id, 'log_file': log_file,
             'hb_log_file': hb_log_file, 'env_file': env_file,
-            'reason': reason, 'generation': generation})
+            # A close reached with no reaped worker (a restart) belongs to
+            # the run a spawn would open now; never 0, which no fence stops.
+            'reason': reason,
+            'generation': generation or self._resolve_generation(tid)})
         return True
 
     def _advance_sequence_locked(self, tid, entry, table, exit_code):

@@ -347,6 +347,17 @@ class StaleCloseTest(_Case):
         self.drain()
         self._closed_nothing('generation 1 is superseded')
 
+    def test_a_close_parked_by_a_restart_is_fenced_too(self):
+        # No reaped worker names a generation here; the close still has
+        # one, so a kill between the park and the drain stops it.
+        self.dispatch(2)
+        generation = self.sup._offlock_jobs[0]['generation']
+        self.assertGreater(generation, 0)
+        (self.state_dir / f'{TID}-fence').write_text(
+            '{"fenced_generation": %d}' % generation)
+        self.drain()
+        self._closed_nothing(f'generation {generation} is superseded')
+
     def test_a_stop_during_the_refresh_writes_no_closing_line(self):
         self.dispatch(2)
         pinned = iter([set(), {TID}])

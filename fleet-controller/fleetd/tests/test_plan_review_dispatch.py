@@ -51,7 +51,8 @@ class _Case(unittest.TestCase):
         env = mock.patch.dict(os.environ, {
             'CLAUDE_SKILLS_LIB': str(LIB),
             'FLEET_DISPATCH_TABLE': str(TABLE_PATH),
-            'REPOS_ROOT': str(self.ws.root / 'repos'),
+            # The tickets root: the ticket's workspace is found under it.
+            'REPOS_ROOT': str(self.ws.root),
             'HOME': str(self.ws.root / 'home'),
             'TICKET_TMP_DIR': str(self.ws.root / 'scratch'),
         })
@@ -75,6 +76,7 @@ class _Case(unittest.TestCase):
 
     def _spawn_phase(self, tid, step_id, log_file, table=None, **kwargs):
         self.spawned.append((step_id, kwargs))
+        self.bracket_at_fork = self.ws.has('|EXEC|plan-review|waiting|')
         # What the real spawn writes before the worker starts.
         spawn = phase_mod.build_phase_spawn(
             table, step_id, tid, log_file,
@@ -120,8 +122,11 @@ class DispatchTest(_Case):
         self.assertIn(f'Ticket: {TID}. Review round: 1.',
                       kwargs['instructions'])
         self.assertTrue(kwargs['bracket_open'])
-        # The bracket the script closes.
-        self.assertTrue(self.ws.has('|EXEC|plan-review|waiting|'))
+        # The bracket the script closes, opened before the fork.
+        self.assertTrue(self.bracket_at_fork)
+        # The script got the workspace by path, not by its own lookup.
+        self.assertIn(str(self.ws.ticket_dir / 'plan-review.md'),
+                      kwargs['instructions'])
         with mock.patch.object(self.sup, '_dispatch_step_locked') as nxt:
             self.reap_review('pass')
         self.assertEqual(nxt.call_args[0][1], 'STEP_2_5')
@@ -179,12 +184,42 @@ class DispatchTest(_Case):
         self.assertEqual(sum(
             '|META|gate-stop|fail|ADVERSARIAL_BLOCKED' in line
             for line in self.ws.lines()), 1)
-        # A later pass finds the stop, spawns nothing, never the gate.
-        spawned = len(self.spawned)
+
+    def test_a_stopped_plan_dispatched_again_is_redone_then_reviewed(self):
+        # What detect-resume.sh does for the manual router: EXEC again from
+        # create-artifact, then a new review. Never the gate, never a
+        # second stop with nothing run.
+        cap = int(self.table.get('STEP_2_2')['revise_loop']['max_iterations'])
+        self.ws.exec_done()
+        for _round in range(cap - 1):
+            self.dispatch('STEP_2_2')
+            self.reap_review('block')
+            self.ws.add('EXEC|exec|done|revised')
         self.dispatch('STEP_2_2')
-        self.assertEqual(len(self.spawned), spawned)
-        self.assertEqual(self.finalized[-1][1],
-                         phase_mod.GATE_STOP_PLAN_REVIEW_BLOCKED)
+        self.reap_review('block')
+        self.assertEqual(len(self.finalized), 1)
+        self.spawned = []
+        with mock.patch.object(phase_mod, 'run_gate_check',
+                               side_effect=AssertionError('gate ran')):
+            self.assertTrue(self.dispatch('STEP_2_2'))
+        self.assertEqual(self.steps(), ['STEP_2'])
+        kwargs = self.spawned[0][1]
+        self.assertEqual(kwargs['from_step'],
+                         phase_mod.PLAN_REVISE_FROM_STEP)
+        self.assertNotIn('instructions', kwargs)
+        self.assertEqual(len(self.finalized), 1)
+        # The same when the ticket is found at STEP_2.
+        self.dispatch('STEP_2')
+        self.assertEqual(self.spawned[-1][1]['from_step'],
+                         phase_mod.PLAN_REVISE_FROM_STEP)
+        # EXEC ran again: a new review, round 1 of a new count.
+        self.ws.add('EXEC|exec|done|redone')
+        self.dispatch('STEP_2_2')
+        self.assertEqual(self.steps()[-1], 'STEP_2_2')
+        self.assertIn('Review round: ', self.spawned[-1][1]['instructions'])
+        with mock.patch.object(self.sup, '_dispatch_step_locked') as nxt:
+            self.reap_review('pass')
+        self.assertEqual(nxt.call_args[0][1], 'STEP_2_5')
 
     def test_no_verdict_stops_and_never_reaches_the_gate(self):
         self.ws.exec_done()
@@ -214,6 +249,52 @@ class DispatchTest(_Case):
         self.assertEqual(self.steps(), ['STEP_2_2'])
         self.assertEqual([c[0][1] for c in nxt.call_args_list][:2],
                          ['STEP_2_2', 'STEP_2_5'])
+
+    def _no_workspace(self):
+        empty = self.ws.root / 'elsewhere'
+        empty.mkdir(exist_ok=True)
+        return mock.patch.dict(os.environ, {'REPOS_ROOT': str(empty)})
+
+    def _stopped_unreviewed(self):
+        self.assertTrue(self.ws.has(
+            '|META|plan-review|fail|ticket workspace not resolved'))
+        self.assertEqual(
+            self.finalized,
+            [(1, phase_mod.GATE_STOP_PLAN_REVIEW_NO_VERDICT, False)])
+
+    def test_an_unresolved_workspace_is_a_stop_never_a_skip(self):
+        # Without the workspace plan-review.sh reads a complex ticket as
+        # not complex and answers skip.
+        self.ws.exec_done()
+        with self._no_workspace(), \
+                mock.patch.object(self.sup, '_dispatch_step_locked',
+                                  wraps=self.sup._dispatch_step_locked) as nxt:
+            self.dispatch('STEP_2_2')
+        self.assertEqual([c[0][1] for c in nxt.call_args_list], ['STEP_2_2'])
+        self.assertEqual(self.spawned, [])
+        self.assertFalse(self.ws.has('|EXEC|plan-review|skip|'))
+        self._stopped_unreviewed()
+
+    def test_an_unresolved_workspace_at_reap_is_a_stop(self):
+        self.ws.exec_done()
+        self.dispatch('STEP_2_2')
+        with self._no_workspace(), \
+                mock.patch.object(self.sup, '_dispatch_step_locked') as nxt:
+            self.reap_review('pass')
+        nxt.assert_not_called()
+        self.assertFalse(self.ws.has('|EXEC|plan-review|done|'))
+        self._stopped_unreviewed()
+
+    def test_an_unresolved_workspace_before_a_revision_is_a_stop(self):
+        self.ws.exec_done()
+        self.dispatch('STEP_2_2')
+        with mock.patch.object(self.sup, '_dispatch_step_locked'):
+            self.reap_review('block')
+        self.spawned = []
+        with self._no_workspace():
+            self.dispatch('STEP_2')
+        self.assertEqual(self.spawned, [])
+        self._stopped_unreviewed()
 
     def test_a_missing_script_stops_with_router_step_unavailable(self):
         self.ws.exec_done()
@@ -326,8 +407,9 @@ class ExecTerminalTest(_Case):
 class SkipDecisionTest(unittest.TestCase):
 
     def test_only_a_verdict_or_an_inline_review_reaches_the_gate(self):
+        # `stopped` is a plan dispatched again after its stop: EXEC again.
         cases = {'resolved': 'skip', 'off': 'skip', 'revise': 'retry',
-                 'stopped': 'exhausted', 'review': '', '': '', 'x': ''}
+                 'stopped': 'retry', 'review': '', '': '', 'x': ''}
         for state, word in cases.items():
             with self.subTest(state=state):
                 self.assertEqual(
