@@ -1175,7 +1175,7 @@ class PhaseDispatchStepLockedTest(unittest.TestCase):
 
         self.assertIn('META|drift|warn|', self.log_file.read_text())
 
-    def test_agent_sequence_defers_and_records_position(self):
+    def test_agent_sequence_spawns_its_first_sub_step(self):
         from unittest import mock
         from fleetd import supervisor as sup_mod
 
@@ -1185,10 +1185,10 @@ class PhaseDispatchStepLockedTest(unittest.TestCase):
                 'CRE-30', 'STEP_5', self._table(), str(self.log_file),
                 '', '', 'dispatched')
 
-        self.assertFalse(dispatched)
-        spawn_phase.assert_not_called()
+        self.assertTrue(dispatched)
+        self.assertEqual(spawn_phase.call_args.kwargs['sequence_index'], 0)
         position = sup_mod._store_get_position(str(self.state_dir), 'CRE-30')
-        self.assertEqual(position['position'], 'STEP_5')
+        self.assertEqual(position['position'], 'STEP_5#0')
 
     def test_pr_iterate_dispatches_via_spawn_pr_iterate(self):
         from unittest import mock

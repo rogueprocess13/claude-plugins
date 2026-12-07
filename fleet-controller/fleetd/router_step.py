@@ -525,6 +525,34 @@ def plan_review_state(log_file, env, lib_dir=None, timeout=None):
     return word
 
 
+TIMEOUT_GITNEXUS_REFRESH = 60
+GITNEXUS_REFRESH_SCRIPT = 'gitnexus-refresh.sh'
+
+
+def gitnexus_refresh(tid, log_file, env, lib_dir=None, timeout=None):
+    """Start the GitNexus refresh the manual router starts after the last
+    maintenance sub-step: `gitnexus-refresh.sh <tid> <log>`. Returns
+    `(ok, detail)` and never raises. The script reaches the network (`gh`,
+    `git fetch`), so the caller holds no lock; `env` is the whole
+    environment of the call."""
+    script = lib_dir_path(lib_dir) / GITNEXUS_REFRESH_SCRIPT
+    if not script.is_file():
+        return False, f'{GITNEXUS_REFRESH_SCRIPT} not found'
+    env = dict(env or {})
+    env.setdefault('CLAUDE_SKILLS_LIB', str(lib_dir_path(lib_dir)))
+    try:
+        run = run_group(['bash', str(script), str(tid), str(log_file)],
+                        timeout or _timeout(TIMEOUT_GITNEXUS_REFRESH),
+                        cwd=project_dir_for(log_file), env=env)
+    except subprocess.TimeoutExpired:
+        return False, 'timed out'
+    except OSError as exc:
+        return False, type(exc).__name__
+    if run.returncode != 0:
+        return False, f'exit {run.returncode}'
+    return True, ''
+
+
 def read_instructions(path, cwd=None, limit=16384):
     """The text of an instructions file a script named, or '' when it cannot
     be read. A relative path is read against `cwd`."""

@@ -383,7 +383,7 @@ class ChildTable:
     def add(self, tid, pid, generation=0, reason='', adopted=False, phase='',
             anomalies='', session_id=None, start_ticks=None, hb_log_file='',
             step_id='', log_file='', env_file='', log_line_offset=0,
-            aux=None):
+            aux=None, sequence_index=0):
         self._workers[tid] = {
             'tid': tid,
             'pid': pid,
@@ -404,6 +404,8 @@ class ChildTable:
             # ticket-level spawn, which never reaches _advance_phase_dispatch_
             # locked (that path only runs when `phase` is truthy).
             'step_id': step_id,
+            # The sub-step of a sequence step (STEP_5); 0 for every other.
+            'sequence_index': sequence_index,
             'log_file': log_file,
             'env_file': env_file,
             'log_line_offset': log_line_offset,
@@ -3233,6 +3235,10 @@ def spawn_worker(tid, generation, state_dir, reason='dispatched',
     return pid, session_id
 
 
+# A parked job that closes a sequence step (see `_close_sequence_offlock`).
+_SEQUENCE_CLOSE_JOB = 'sequence-close'
+
+
 def _phase_write_identity(tid, spawn, session_id, bracket_open=False):
     """Write the phase's spawn-meta and start stamp. Never blocks a spawn.
 
@@ -3255,8 +3261,13 @@ def spawn_phase_worker(tid, step_id, generation, state_dir, log_file,
                        from_step='', attempt=None, counters=None,
                        env_file='', extra_env=None, reason='phase-dispatch',
                        claude_bin=None, claude_cmd=None, cmd_override=None,
-                       instructions=None, bracket_open=False):
+                       instructions=None, bracket_open=False,
+                       sequence_index=None):
     """Fork one worker for a single dispatch-table phase (tasks 4.4, 4.5).
+
+    `sequence_index` names one sub-step of a sequence step (STEP_5): the
+    worker is that `sequence` entry's, and the stored position carries the
+    index.
 
     `instructions` replaces the table's instructions text and `bracket_open`
     marks the spawn-meta as an open bracket; both are for plan review, whose
@@ -3275,12 +3286,18 @@ def spawn_phase_worker(tid, step_id, generation, state_dir, log_file,
     if _phase_mod is None:  # pragma: no cover - import guard
         raise SpawnError('fleetd.phase_dispatch is unavailable')
     table = table or _phase_mod.DispatchTable.load()
-    spawn = _phase_mod.build_phase_spawn(
-        table, step_id, tid, log_file, hb_log_file=hb_log_file,
-        claude_log_file=claude_log_file, from_step=from_step, attempt=attempt,
-        counters=counters, env_file=env_file, extra_env=extra_env,
-        instructions=instructions,
-    )
+    if sequence_index is not None:
+        spawn = _phase_mod.build_sequence_spawn(
+            table, step_id, sequence_index, tid, log_file,
+            hb_log_file=hb_log_file, claude_log_file=claude_log_file,
+            env_file=env_file, extra_env=extra_env)
+    else:
+        spawn = _phase_mod.build_phase_spawn(
+            table, step_id, tid, log_file, hb_log_file=hb_log_file,
+            claude_log_file=claude_log_file, from_step=from_step,
+            attempt=attempt, counters=counters, env_file=env_file,
+            extra_env=extra_env, instructions=instructions,
+        )
     # Identity before exec (D15). Both files are written by the router's
     # `spawn_agent_pre`/`SubagentStart` on the manual path; neither of those
     # runs here, and every hook that resolves "which ticket and phase am I"
@@ -3368,7 +3385,9 @@ def spawn_phase_worker(tid, step_id, generation, state_dir, log_file,
                         phase=spawn.phase)
     # Position is recorded here, not inferred afterwards — this dispatch
     # call is the one place fleetd knows it for certain (design.md D7).
-    _store_record_position(state_dir, tid, step_id, source='dispatch')
+    position = (step_id if sequence_index is None
+                else _phase_mod.sequence_position(step_id, sequence_index))
+    _store_record_position(state_dir, tid, position, source='dispatch')
     return pid, session_id, spawn
 
 
@@ -5286,6 +5305,9 @@ class Supervisor:
             )
             return False
         step_id, source, _adopted_fields = position
+        # A sequence step's position carries its sub-step; one with no
+        # index (older code, or detect-resume.sh) is sub-step 0.
+        step_id, sequence_index = _phase_mod.parse_position(step_id)
 
         # A record left open by a fleetd that stopped between a reap and the
         # next spawn: finish its items, then go to the step it names. The
@@ -5294,7 +5316,8 @@ class Supervisor:
             'log_file': log_file, 'hb_log_file': hb_log_file,
             'env_file': env_file, 'reason': reason,
             'repos_root': fields.get('REPOS_ROOT', ''),
-            'branch': fields.get('BASE_BRANCH', '')}
+            'branch': fields.get('BASE_BRANCH', ''),
+            'sequence_index': sequence_index}
         resumed_step, resumed_terminal = self._resume_post_dispatch_locked(
             tid, table, position=step_id, log_file=log_file,
             resume_ctx=resume_ctx)
@@ -5308,6 +5331,7 @@ class Supervisor:
                 env_file, reason, None)
         if resumed_step:
             step_id, source = resumed_step, 'post-dispatch'
+            resume_ctx['sequence_index'] = 0
             _store_record_position(str(self._state_dir), tid, step_id,
                                    source='dispatch')
         return self._dispatch_from_locked(tid, step_id, source, table,
@@ -5328,7 +5352,8 @@ class Supervisor:
             return True
 
         dispatched = self._dispatch_step_locked(
-            tid, step_id, table, log_file, hb_log_file, env_file, reason)
+            tid, step_id, table, log_file, hb_log_file, env_file, reason,
+            sequence_index=rctx.get('sequence_index') or 0)
         if dispatched:
             print(
                 f"fleetd[{os.getpid()}]: phase-dispatched {tid} at {step_id} "
@@ -5362,7 +5387,7 @@ class Supervisor:
 
     def _dispatch_step_locked(self, tid, step_id, table, log_file,
                               hb_log_file, env_file, reason, counters=None,
-                              step_from=''):
+                              step_from='', sequence_index=0):
         """Make `step_id` happen, however that step's `action` requires
         (task 10.1.9, design.md D22).
 
@@ -5491,24 +5516,11 @@ class Supervisor:
                 tid, decision, table, log_file, hb_log_file, env_file,
                 reason, counters, step_from=step_id)
 
-        if action == 'agent_sequence':
-            # STEP_5 spawns two agents in sequence with no per-sub-step
-            # next_step case — advancing it needs a sub-step position
-            # concept this session's scope does not add. Recording the
-            # true position (not dispatching further) is still safe: a
-            # human running /ticket-auto by hand resolves position from
-            # the log via detect-resume.sh, never from this store value,
-            # and the ticket's stall is exactly what the existing
-            # detect_abandoned/detect_stalls engines already watch for —
-            # no new detection gap, just an accepted dispatch gap.
-            print(
-                f"fleetd[{os.getpid()}]: {tid} reached {step_id} "
-                f"(agent_sequence) — not yet dispatched under phase-dispatch "
-                f"(task 10.1.9 scope cut); leaving for manual pickup"
-            )
-            _store_record_position(
-                str(self._state_dir), tid, step_id, source='dispatch')
-            return False
+        if action == _phase_mod.SEQUENCE_ACTION:
+            # STEP_5: one worker per `sequence` entry, in order.
+            return self._dispatch_sequence_locked(
+                tid, step_id, table, log_file, hb_log_file, env_file,
+                reason, sequence_index)
 
         # A plain agent/loop step — the common case.
         spawn_kwargs = {}
@@ -5745,6 +5757,176 @@ class Supervisor:
             return False
         return True
 
+    # ── Sequence steps (STEP_5; phase-dispatch-complete, design D9) ─────────
+    #
+    # One worker per `sequence` entry. The stored position carries the
+    # sub-step (`phase_dispatch.sequence_position`), so a fleetd started in
+    # the middle goes on at the sub-step it left. A failed sub-step warns
+    # and the next one runs (`fail_action: warn-continue`). After the last
+    # one the step is closed as the manual router closes it: the GitNexus
+    # refresh, then the `MAINTENANCE|maintenance|done|clean` line that
+    # detect-resume.sh routes to STEP_6 on.
+
+    def _sequence_note(self, tid, log_file, status, msg):
+        print(f"fleetd[{os.getpid()}]: {tid} maintenance: {msg}",
+              file=sys.stderr)
+        _orchestration_mod._append(
+            log_file, f'|META|sequence|{status}|{msg.replace("|", "/")}')
+
+    def _dispatch_sequence_locked(self, tid, step_id, table, log_file,
+                                  hb_log_file, env_file, reason, index,
+                                  generation=0):
+        """Spawn sub-step `index`, or park the step's closing work when
+        every sub-step has run. Returns as `_dispatch_step_locked` does."""
+        entries = _phase_mod.sequence_entries(table, step_id)
+        index = max(0, int(index or 0))
+        # Stored before the spawn: a spawn that fails leaves the ticket at
+        # this sub-step, never at an earlier one.
+        _store_record_position(
+            str(self._state_dir), tid,
+            _phase_mod.sequence_position(step_id, min(index, len(entries))),
+            source='dispatch')
+        if index < len(entries):
+            try:
+                self.spawn_phase(
+                    tid, step_id, log_file, table=table,
+                    hb_log_file=hb_log_file, env_file=env_file,
+                    reason=reason, sequence_index=index)
+            except (OSError, SpawnError, _phase_mod.PhaseSpawnError) as exc:
+                print(f"fleetd[{os.getpid()}]: failed to phase-spawn "
+                      f"{tid}/{step_id} sub-step {index}: {exc}",
+                      file=sys.stderr)
+                return False
+            return True
+        # The refresh reaches the network, so it runs with no lock held.
+        self._offlock_busy.add(tid)
+        self._offlock_jobs.append({
+            'kind': _SEQUENCE_CLOSE_JOB, 'tid': tid, 'table': table,
+            'step_id': step_id, 'log_file': log_file,
+            'hb_log_file': hb_log_file, 'env_file': env_file,
+            'reason': reason, 'generation': generation})
+        return True
+
+    def _advance_sequence_locked(self, tid, entry, table, exit_code):
+        """A reaped sub-step: warn when it failed, then the next one."""
+        step_id = entry.get('step_id', '')
+        log_file = entry.get('log_file', '')
+        index = int(entry.get('sequence_index') or 0)
+        entries = _phase_mod.sequence_entries(table, step_id)
+        name = (entries[index].get('step') if index < len(entries)
+                else '') or f'sub-step {index}'
+        try:
+            lines = (Path(log_file).read_text().splitlines()
+                     if log_file else [])
+        except OSError:
+            lines = []
+        result = _phase_mod.classify_phase(
+            entry.get('phase', ''), lines[entry.get('log_line_offset', 0):],
+            exit_code=exit_code)
+        if result.result != 'done':
+            fail_action = table.get(step_id).get('fail_action') or 'stop'
+            self._sequence_note(
+                tid, log_file, 'warn',
+                f'{name} failed (exit {exit_code}, {result.source}); '
+                f'{fail_action}')
+            if fail_action != 'warn-continue':
+                self._act_on_next_step_locked(
+                    tid, _phase_mod._terminal(1, '', f'{name} failed'),
+                    table, log_file, entry.get('hb_log_file', ''),
+                    entry.get('env_file', ''),
+                    entry.get('reason', 'phase-dispatch'), None,
+                    step_from=step_id)
+                return
+        if not self._transition_allowed_locked(tid, step_id, step_id):
+            return
+        self._dispatch_sequence_locked(
+            tid, step_id, table, log_file, entry.get('hb_log_file', ''),
+            entry.get('env_file', ''), entry.get('reason', 'phase-dispatch'),
+            index + 1, generation=entry.get('generation') or 0)
+
+    def _sequence_stale_reason_locked(self, job):
+        """Why a parked close must not run, or ''. Asked under the lock,
+        directly before it is released."""
+        if _post_dispatch_mod is None:
+            return ''
+        try:
+            return self._record_stale_reason(job['tid'], {
+                'generation': job.get('generation') or 0,
+                'step': job['step_id'], 'next_step': job['step_id'],
+                'env_file': job.get('env_file', ''),
+                'opened_at': datetime.now(timezone.utc).strftime(
+                    '%Y-%m-%dT%H:%M:%SZ')})
+        except Exception as exc:  # noqa: BLE001 - run nothing
+            return f'staleness not readable ({type(exc).__name__})'
+
+    def _close_sequence_offlock(self, job):
+        """Close a sequence step: the refresh with no lock held, then the
+        closing line and the next step under the lock. Never raises."""
+        tid, log_file = job['tid'], job['log_file']
+        try:
+            if job.get('stale'):
+                # Stopped, cancelled or restarted since the last sub-step:
+                # no network call, no closing line, no next step.
+                self._sequence_note(
+                    tid, log_file, 'warn',
+                    f'close skipped: {job["stale"]}')
+                return
+            try:
+                lines = (Path(log_file).read_text().splitlines()
+                         if log_file else [])
+            except OSError:
+                lines = []
+            closed = _phase_mod.sequence_closed(lines)
+            if not closed:
+                self._sequence_refresh(job)
+            with self._state_lock:
+                self._finish_sequence_locked(job, closed)
+        except Exception as exc:  # noqa: BLE001 - never stop the loop
+            # By type only: the message may hold a path.
+            self._sequence_note(
+                tid, log_file, 'fail',
+                f'close failed: {type(exc).__name__}')
+        finally:
+            with self._state_lock:
+                self._offlock_busy.discard(tid)
+
+    def _sequence_refresh(self, job):
+        """The GitNexus refresh. A refresh that does not run is a logged
+        warning: the manual router ignores its exit too."""
+        tid, log_file = job['tid'], job['log_file']
+        if _router_step_mod is None:
+            self._sequence_note(tid, log_file, 'warn',
+                                'gitnexus refresh not run: no router_step')
+            return
+        ctx = self._post_dispatch_ctx(tid, job)
+        env = dict(ctx['env'])
+        env.update(ctx['secret_env'].get('github') or {})
+        ok, detail = _router_step_mod.gitnexus_refresh(tid, log_file, env)
+        if not ok:
+            self._sequence_note(tid, log_file, 'warn',
+                                f'gitnexus refresh not run: {detail}')
+
+    def _finish_sequence_locked(self, job, closed):
+        tid, log_file, step_id = job['tid'], job['log_file'], job['step_id']
+        stale = self._sequence_stale_reason_locked(job)
+        if stale:
+            self._sequence_note(tid, log_file, 'warn',
+                                f'close skipped: {stale}')
+            return
+        if not closed:
+            _orchestration_mod._append(
+                log_file, _phase_mod.SEQUENCE_DONE_LINE)
+        try:
+            lines = Path(log_file).read_text().splitlines()
+        except OSError:
+            lines = []
+        counters = _phase_mod.resolve_loop_counters(
+            lines, _phase_mod.read_verify_ctl(log_file))
+        decision = _phase_mod.next_step(job['table'], step_id, None, counters)
+        self._act_on_next_step_locked(
+            tid, decision, job['table'], log_file, job['hb_log_file'],
+            job['env_file'], job['reason'], counters, step_from=step_id)
+
     def _act_on_next_step_locked(self, tid, decision, table, log_file,
                                  hb_log_file, env_file, reason, counters,
                                  step_from=''):
@@ -5849,6 +6031,10 @@ class Supervisor:
 
         if step_id == 'STEP_2_2':
             self._advance_plan_review_locked(tid, entry, table, exit_code)
+            return
+
+        if _phase_mod.sequence_entries(table, step_id):
+            self._advance_sequence_locked(tid, entry, table, exit_code)
             return
 
         def _read_lines():
@@ -6237,6 +6423,15 @@ class Supervisor:
                     self._offlock_jobs = []
                     return
                 job = self._offlock_jobs.pop(0)
+                if job.get('kind') == _SEQUENCE_CLOSE_JOB:
+                    job['stale'] = self._sequence_stale_reason_locked(job)
+                    sequence_job = job
+                else:
+                    sequence_job = None
+            if sequence_job is not None:
+                self._close_sequence_offlock(sequence_job)
+                continue
+            with self._state_lock:
                 # Parked a moment ago, or a queue pass ago: the ticket may
                 # have been restarted or stopped since. Asked here, under
                 # the lock, directly before it is released.
@@ -6289,6 +6484,9 @@ class Supervisor:
         stored = _store_get_position(str(self._state_dir), tid)
         position = (str(stored.get('position') or '')
                     if isinstance(stored, dict) else '')
+        if _phase_mod is not None:
+            # A record names steps, never a sub-step.
+            position = _phase_mod.parse_position(position)[0]
         stale = _post_dispatch_mod.stale_reason(
             record, fenced_generation=self._fenced_generation(tid),
             position=position)
@@ -6764,6 +6962,7 @@ class Supervisor:
             start_ticks=_pid_start_time(pid), hb_log_file=hb_log_file,
             step_id=step_id, log_file=log_file, env_file=env_file,
             log_line_offset=log_line_offset,
+            sequence_index=kwargs.get('sequence_index') or 0,
         )
         return pid, session_id, spawn
 

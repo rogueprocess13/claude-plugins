@@ -1083,6 +1083,77 @@ def _spawn_spec(table, step_id):
     return step, spawn
 
 
+# ── Sequence steps (phase-dispatch-complete, design D9) ─────────────────────
+#
+# A step with `action: agent_sequence` (STEP_5) spawns its `sequence` entries
+# one after the other. The stored position of such a step carries the index
+# of the sub-step: `STEP_5#0`, `STEP_5#1`, and `STEP_5#<count>` once every
+# sub-step has finished and only the step's closing work is left. This
+# module owns the format: `sequence_position` is the one writer and
+# `parse_position` the one parser. A position with no index (what older
+# code stored, and what detect-resume.sh reports) is sub-step 0.
+
+SEQUENCE_ACTION = 'agent_sequence'
+POSITION_INDEX_SEP = '#'
+# The line the manual router writes after the last sub-step;
+# detect-resume.sh routes STEP_5 to STEP_6 on it.
+SEQUENCE_DONE_LINE = '|MAINTENANCE|maintenance|done|clean'
+
+
+def sequence_position(step_id, index):
+    """The stored position of sub-step `index` of a sequence step."""
+    return f'{step_id}{POSITION_INDEX_SEP}{max(0, int(index))}'
+
+
+def parse_position(position):
+    """`(step_id, index)` of a stored position. A position with no index,
+    or with one that is not a whole number, is sub-step 0."""
+    step_id, sep, raw = str(position or '').partition(POSITION_INDEX_SEP)
+    if not sep:
+        return step_id, 0
+    try:
+        index = int(raw)
+    except ValueError:
+        return step_id, 0
+    return step_id, max(0, index)
+
+
+def sequence_entries(table, step_id):
+    """The `sequence` entries of a step, [] for a step that has none."""
+    step = table.get(step_id)
+    if step.get('action') != SEQUENCE_ACTION:
+        return []
+    return [entry for entry in (step.get('sequence') or [])
+            if isinstance(entry, dict)]
+
+
+def sequence_closed(log_lines):
+    """Whether the log already holds the sequence's closing line, with no
+    sub-step line after it."""
+    closed = False
+    for line in log_lines:
+        if SEQUENCE_DONE_LINE in line:
+            closed = True
+        elif '|MAINTENANCE|' in line and '|MAINTENANCE|maintenance|' not in line:
+            closed = False
+    return closed
+
+
+def build_sequence_spawn(table, step_id, index, tid, log_file,
+                         hb_log_file='', claude_log_file='', env_file='',
+                         extra_env=None):
+    """The spawn of sub-step `index` of a sequence step, built as
+    `build_phase_spawn` builds a step's own."""
+    entries = sequence_entries(table, step_id)
+    if not 0 <= index < len(entries) or not entries[index].get('skill'):
+        raise PhaseSpawnError(
+            f'step {step_id!r} has no sub-step {index} to spawn')
+    return build_phase_spawn(
+        table, step_id, tid, log_file, hb_log_file=hb_log_file,
+        claude_log_file=claude_log_file, env_file=env_file,
+        extra_env=extra_env, spawn_spec=entries[index])
+
+
 def _render_instructions(text, counters):
     """Substitute `{COUNTER}` and the table's `$((… + 1))` attempt idiom.
 
@@ -1104,8 +1175,11 @@ def _render_instructions(text, counters):
 def build_phase_spawn(table, step_id, tid, log_file, hb_log_file='',
                       claude_log_file='', from_step='', attempt=None,
                       counters=None, env_file='', extra_env=None,
-                      instructions=None):
+                      instructions=None, spawn_spec=None):
     """Build the prompt and environment for one phase worker.
+
+    `spawn_spec` is the spawn block to build from in place of the step's own
+    (`build_sequence_spawn` passes one `sequence` entry).
 
     `instructions`, when given, replaces the table's own text verbatim (no
     counter substitution): plan review and its plan revision take theirs
@@ -1116,7 +1190,10 @@ def build_phase_spawn(table, step_id, tid, log_file, hb_log_file='',
     stamped into the environment so the agent reads it rather than guessing —
     the same contract `spawn_agent_pre`'s `ATTEMPT` spawn-meta field carries.
     """
-    step, spawn = _spawn_spec(table, step_id)
+    if spawn_spec is not None:
+        spawn = spawn_spec
+    else:
+        _step, spawn = _spawn_spec(table, step_id)
     phase = (spawn.get('phase') or '').upper()
     skill = spawn['skill']
 

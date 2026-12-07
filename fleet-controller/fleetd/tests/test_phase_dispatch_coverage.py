@@ -52,7 +52,6 @@ TID = 'TST-1'
 # phase-dispatch-complete that closes each. A slice that closes a gap removes
 # its line; the list is empty when the change is complete.
 OPEN_GAPS = {
-    'G3': 'slice 10: the maintenance sequence (STEP_5) is dispatched',
 }
 
 # A coverage problem of the table maps to the gap that explains it.
@@ -269,6 +268,9 @@ class OpenGapTest(_Base):
                            ('G5', self._g5_open), ('G6', self._g6_open)):
             if probe():
                 open_now.add(gap)
+        # Every gap is closed: nothing is left for the manual router.
+        self.assertEqual(OPEN_GAPS, {})
+        self.assertEqual(_PROBLEM_GAPS, {})
         self.assertEqual(
             open_now, set(OPEN_GAPS),
             'covered but still listed: '
