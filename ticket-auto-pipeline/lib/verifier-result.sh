@@ -217,8 +217,9 @@ verify_record_verdict() {
 # A stale return_completeness FAIL (GitHub #598) clears the same way: the
 # post-VERIFY `return-completeness-check.sh --refresh` writes a later
 # verifier-result for the same pair. A return_completeness|IMPLEMENT FAIL
-# also stops blocking once the latest playwright_uat|VERIFY is PASS and a
-# pr_review|PR-REVIEW PASS was recorded after it: the unticked boxes it counts
+# also stops blocking once every VERIFY verifier's latest verdict is PASS
+# (playwright_uat, live_backend or build_only: at least one) and a
+# pr_review|PR-REVIEW PASS was recorded after the FAIL: the unticked boxes it counts
 # belong to later phases (wiki docs, PR description, seed/verify). A FAIL
 # written after that review, or a BLOCK, still blocks.
 #
@@ -250,13 +251,15 @@ verifier_latest_verdict() {
     reduce to_entries[] as $p ({};
       .[(($p.value.verifier // "")) + "|" + ($p.value.phase // "")] = {v: ($p.value.verdict // ""), i: $p.key})
     | . as $m
+    # Latest verdict of every VERIFY verifier: browser, live-backend or build-only (SUN-57).
+    | ([$m | to_entries[] | select(.key | endswith("|VERIFY")) | .value.v]) as $vv
     | to_entries[]
     | select(.value.v == "FAIL" or .value.v == "BLOCK")
     # A return_completeness FAIL counts boxes that later phases own (wiki docs,
     # PR description, seed/verify). VERIFY PASS plus a later PR-REVIEW PASS
     # supersede it; a BLOCK (malformed plan) never is.
     | select((.key == "return_completeness|IMPLEMENT" and .value.v == "FAIL"
-        and ($m["playwright_uat|VERIFY"].v // "") == "PASS"
+        and ($vv | length) > 0 and all($vv[]; . == "PASS")
         and ($m["pr_review|PR-REVIEW"].v // "") == "PASS"
         and ($m["pr_review|PR-REVIEW"].i // -1) > .value.i) | not)
     | .key + "|" + .value.v
