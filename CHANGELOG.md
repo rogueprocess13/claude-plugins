@@ -17,6 +17,21 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.191.0 / fleet-controller 0.77.0 (2026-12-07) — phase dispatch: auto-merge, the review-feedback step and the reapprove gate
+
+Changes fleetd only with `FLEET_PHASE_DISPATCH_ENABLE=true` (default `false`). The manual router routes as before; a fleetd with the flag off is unchanged.
+
+- **Why.** Under phase dispatch a passed PR review went straight to the documentation step: nothing merged, a person's comment on the pull request was never answered, and a plan amended by a PR iteration was re-implemented without the reapprove gate.
+- **Auto-merge after a passed review.** fleetd runs the table's `auto_merge` item. The rule is `auto-merge.sh`'s, with the two checks fleetd lacked: the `done|OK` review terminal confirmed by a `phase-route.sh` run, and the repository from `META|pr-created` (so a ticket with pull requests in two repositories merges the reviewed one). `gather_merge_inputs` is the only reader of the inputs (the worker's env file, `notes.md`, the log) and `decide_merge` is a pure function of them. Every skip writes `META|pr-auto-merge|skip|<CODE>: <reason>`; a value that could not be read is `MERGE_INPUT_MISSING` and names the input. A pull request that is already merged is `META|auto-merge|info|observed: merged by worker`. The merge-rule table has ten more rows for these cases and is now asked of fleetd's reap path as well.
+- **Review-feedback step.** `router-step.sh pr-feedback-check <TID> --log-file F` (ticket-auto-pipeline 0.191.0) prints `NEXT=STEP_5|STEP_5_5|STEP_6`. It is the check `detect-resume.sh` made inline, moved into `lib/pr-feedback-check.sh`; both call the one function. fleetd runs it after the merge and passes the answer into `next_step`, which stays pure. STEP_5_5 (the reconcile agent) is now dispatched, runs the check again when it ends, and stops at the table's cap with `PR_FEEDBACK_EXHAUSTED`.
+- **A failed lookup is visible.** When `gh` is missing, not signed in, or its call fails, the check answers `STEP_5` and writes `META|pr-feedback-check|warn|… — falling back to STEP_5`. The manual router wrote this line only for a missing `gh`, under the step name `pr-comment-check`; a failed `gh pr view` was silent. The route is the same as before in every case. The check now names the repository of the recorded pull request when the log has it.
+- **`PR_ITERATE` is a table row** with `"render": false`: the generator leaves it out of the router's SKILL.md, which is unchanged, and fleetd builds its spawn from the row like every other step. After it fleetd runs `gate-check.sh --mode reapprove`: a hold is a gate hold that resumes at the re-implement, a stop ends the ticket.
+- **fleetd writes two terminal lines.** `PR-REVIEW|pr-review|done|…` and `PR-REVIEW|pr-reconcile|done|cycle#N reconciled`, through `spawn-helper.sh`'s own writer. Under phase dispatch nothing wrote them, so the PR-iterate cap and the feedback cap never advanced. Both loops now end at their cap.
+- **Nothing that waits on the network runs under the supervisor's lock.** Triggers, the merge and the feedback check are parked at reap and run on the main loop after the lock is released; the result is applied under the lock. The pending record is the state, so a fleetd that stops in between runs what is left once.
+- **Credentials per item.** A script fleetd runs gets no tracker or GitHub token unless its kind needs one: a trigger gets the tracker group, the merge and the feedback check get the GitHub group, a local script gets neither.
+- `fleet-controller/requires.tsv` names 0.191.0 as the minimum.
+- **Not yet run by fleetd:** plan review and the maintenance sequence. fleetd still opens no phase bracket and closes only the two above. The checklist in `fleet-controller/CLAUDE.md` stays unticked.
+
 ## 0.190.0 / fleet-controller 0.76.0 (2026-12-07) — phase dispatch: fleetd runs the items after implement and verify
 
 Changes fleetd only with `FLEET_PHASE_DISPATCH_ENABLE=true` (default `false`). The manual router and a fleetd with the flag off are unchanged.
