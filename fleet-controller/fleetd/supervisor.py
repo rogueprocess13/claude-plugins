@@ -226,6 +226,50 @@ def _resolved_log_dir(state_dir):
     return _abs_log_dir(_log_dir_mod.resolve_log_dir(fallback=today))
 
 
+def _pipeline_log_dir(state_dir):
+    """The directory that holds the pipeline logs fleetd reads and writes.
+
+    The resolved log dir (`_resolved_log_dir`). When that is the state dir,
+    which is the normal deployment, `state_dir` is returned as given, so
+    every path built from it is the one built before this helper existed.
+    """
+    resolved = _resolved_log_dir(state_dir)
+    if resolved == _abs_log_dir(state_dir):
+        return Path(state_dir)
+    return Path(resolved)
+
+
+def _pipeline_log_path(state_dir, tid):
+    """Path of `{tid}-pipeline.log`: the one place fleetd builds it.
+
+    A `{tid}-pipeline.log` in the state dir, when the log dir is another
+    directory, is a stray file: never read, appended to, adopted or deleted.
+    """
+    return _pipeline_log_dir(state_dir) / f'{tid}-pipeline.log'
+
+
+def _pipeline_log_tids(state_dir):
+    """Ticket ids that have a pipeline log in the log dir, sorted by file."""
+    suffix = '-pipeline.log'
+    tids = []
+    for log_file in sorted(_pipeline_log_dir(state_dir).glob('*' + suffix)):
+        tid = log_file.name[:-len(suffix)]
+        if tid:
+            tids.append(tid)
+    return tids
+
+
+def _count_stray_pipeline_logs(state_dir):
+    """How many `*-pipeline.log` files sit in the state dir while the log
+    dir is another directory. 0 when the two are one directory."""
+    if _resolved_log_dir(state_dir) == _abs_log_dir(state_dir):
+        return 0
+    try:
+        return sum(1 for _ in Path(state_dir).glob('*-pipeline.log'))
+    except OSError:
+        return 0
+
+
 def fleetd_own_log_dir(state_dir=None):
     """fleetd's *own* log dir (design D3), absolute: `FLEET_PIPELINE_LOG_DIR`,
     else the state dir (`--state-dir`, else `_resolve_state_dir`), resolved
@@ -1701,7 +1745,7 @@ def _append_pipeline_log_line(state_dir, tid, phase, step, status, msg):
     like any other pipeline-log entry. Fail-soft: a logging failure must
     never interrupt reap-time recovery.
     """
-    log_file = Path(state_dir) / f'{tid}-pipeline.log'
+    log_file = _pipeline_log_path(state_dir, tid)
     iso = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
     # MSG must not contain '|' — would corrupt the pipe-delimited format,
     # mirroring _plog's own guard.
@@ -1781,7 +1825,7 @@ def _last_run_id_for_generation(state_dir, tid, generation):
     still sitting as "last" due to a race) yields `None` rather than
     mis-attributing a cost event to the wrong run (design.md Decision 3).
     """
-    log_file = Path(state_dir) / f'{tid}-pipeline.log'
+    log_file = _pipeline_log_path(state_dir, tid)
     try:
         lines = log_file.read_text().splitlines()
     except OSError:
@@ -1812,7 +1856,7 @@ def _open_run_id(state_dir, tid, generation):
     `run-identity.sh` mints, using fleetd's own pid since the worker's pid
     does not exist yet at this point.
     """
-    log_file = Path(state_dir) / f'{tid}-pipeline.log'
+    log_file = _pipeline_log_path(state_dir, tid)
     try:
         lines = log_file.read_text().splitlines()
     except OSError:
@@ -2137,7 +2181,7 @@ def _notify_gate_held(fleet_lib_dir, state_dir, tid, hold_id, why,
         return
     if question:
         why = f'{why} {question}'
-    log_file = Path(state_dir) / f'{tid}-pipeline.log'
+    log_file = _pipeline_log_path(state_dir, tid)
     outbox = Path(_resolved_log_dir(state_dir)) / f'{tid}-outbox.jsonl'
     try:
         subprocess.run(
@@ -2192,7 +2236,7 @@ def _gate_hold_question(state_dir, tid, reason):
     the comment and the notification. The pipeline log is read from fleetd's
     resolved log dir. Any failure is '' (today's text)."""
     try:
-        log_file = Path(_resolved_log_dir(state_dir)) / f'{tid}-pipeline.log'
+        log_file = _pipeline_log_path(state_dir, tid)
         return _gate_hold_mod.hold_question(tid, reason, log_file) or ''
     except Exception:
         return ''
@@ -3643,7 +3687,7 @@ def _log_reached_terminal(state_dir, tid):
     silently defeating campaign resume at the last step. Only a true `done`
     — genuine completion or a dead-letter — is terminal.
     """
-    log_file = Path(state_dir) / f'{tid}-pipeline.log'
+    log_file = _pipeline_log_path(state_dir, tid)
     try:
         lines = [ln for ln in log_file.read_text().splitlines() if ln]
     except OSError:
@@ -3731,7 +3775,7 @@ def _find_unreleased_human_hold(state_dir, tid):
     Returns `None` on a missing/unreadable log, no valid record at all, or
     a valid record already superseded by a later release marker.
     """
-    log_file = Path(state_dir) / f'{tid}-pipeline.log'
+    log_file = _pipeline_log_path(state_dir, tid)
     try:
         lines = [ln for ln in log_file.read_text().splitlines() if ln]
     except OSError:
@@ -3864,7 +3908,7 @@ def _foreign_run_for_tid(state_dir, tid):
     """
     if _phase_mod is None:  # pragma: no cover - import guard
         return None
-    log_file = Path(state_dir) / f'{tid}-pipeline.log'
+    log_file = _pipeline_log_path(state_dir, tid)
     try:
         log_lines = [ln for ln in log_file.read_text().splitlines() if ln]
     except OSError:
@@ -4843,7 +4887,7 @@ class Supervisor:
         `confidence_predicted` is parsed once from the ticket's Planner
         Context block and cached for the daemon's lifetime.
         """
-        log_file = self._state_dir / f'{tid}-pipeline.log'
+        log_file = _pipeline_log_path(self._state_dir, tid)
         # Child-table snapshot under _state_lock — the table is mutated by
         # the main loop every cycle; a lock-free read races those mutations.
         # File reads and the confidence subprocess run OUTSIDE the lock:
@@ -5311,7 +5355,7 @@ class Supervisor:
             # finalize.sh, no worktree release) still needs to run, matching
             # SKILL.md's "every exit path calls pipeline-finalize.sh" rule.
             log_file = (result.fields.get('LOG_FILE')
-                       or str(self._state_dir / f'{tid}-pipeline.log'))
+                       or str(_pipeline_log_path(self._state_dir, tid)))
             if not self._transition_allowed_locked(
                     tid, '', _phase_mod.TRANSITION_TERMINAL):
                 return False
@@ -7319,7 +7363,7 @@ class Supervisor:
             tid = row.get('tid')
             if not tid:
                 continue
-            log_file = self._state_dir / f'{tid}-pipeline.log'
+            log_file = _pipeline_log_path(self._state_dir, tid)
             try:
                 decision = _gate_hold_mod.reconcile_hold(
                     table, tid, row, str(log_file))
@@ -7381,7 +7425,7 @@ class Supervisor:
         creation half for `'human'`; `_gate_hold_intake_pass` below is the
         one for `'gate'`.
 
-        For every ticket with a pipeline log in this state dir, skips one
+        For every ticket with a pipeline log in the log dir, skips one
         already held (`_store_ticket_is_held`) or genuinely terminal
         (`_log_reached_terminal` — a completed or dead-lettered ticket is
         never converted into a hold no matter what its last human-hold
@@ -7412,10 +7456,7 @@ class Supervisor:
         """
         if _gate_hold_mod is None:
             return
-        for log_file in sorted(self._state_dir.glob('*-pipeline.log')):
-            tid = log_file.name[:-len('-pipeline.log')]
-            if not tid:
-                continue
+        for tid in _pipeline_log_tids(self._state_dir):
             if _store_ticket_is_held(self._state_dir, tid):
                 continue
             if _log_reached_terminal(self._state_dir, tid):
@@ -7523,10 +7564,7 @@ class Supervisor:
         """
         if _gate_hold_mod is None:
             return
-        for log_file in sorted(self._state_dir.glob('*-pipeline.log')):
-            tid = log_file.name[:-len('-pipeline.log')]
-            if not tid:
-                continue
+        for tid in _pipeline_log_tids(self._state_dir):
             if _store_ticket_is_held(self._state_dir, tid):
                 continue
             if _log_reached_terminal(self._state_dir, tid):
@@ -7756,6 +7794,17 @@ class Supervisor:
             print(f"fleetd[{os.getpid()}]: log dir {value} (anchored)")
         return value
 
+    def report_stray_pipeline_logs(self):
+        """One line at start-up when the state dir holds pipeline logs and
+        the log dir is another directory. They are left as they are: fleetd
+        reads and writes the log dir only. Prints nothing otherwise."""
+        count = _count_stray_pipeline_logs(self._state_dir)
+        if count:
+            print(f"fleetd[{os.getpid()}]: {count} pipeline log(s) in the "
+                  f"state dir {self._state_dir} are not used; the log dir is "
+                  f"{_resolved_log_dir(self._state_dir)}")
+        return count
+
     def run_observe(self, cmd_override=None):
         """Daemon main loop: detect, reap, spawn (if enabled), repeat.
 
@@ -7768,6 +7817,7 @@ class Supervisor:
         """
         self.acquire_lock()
         self.ensure_log_dir_anchor()
+        self.report_stray_pipeline_logs()
         mode = 'spawn' if self._spawn_enabled else 'observe'
         print(
             f"fleetd[{os.getpid()}]: lock acquired, state_dir={self._state_dir}, "
