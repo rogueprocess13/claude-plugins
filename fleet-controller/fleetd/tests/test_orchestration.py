@@ -706,7 +706,7 @@ class TestBashAndFlowItems(unittest.TestCase):
         real = sp.run
 
         def fake(args, **kw):
-            return sp.CompletedProcess(args, 1, '', '')
+            return sp.CompletedProcess(args, 1, 'FLOW_RC=1\n', '')
 
         with tempfile.TemporaryDirectory() as tmp:
             flow_dir = Path(tmp) / 'skills' / 'ticket-flow'
@@ -714,6 +714,7 @@ class TestBashAndFlowItems(unittest.TestCase):
             (flow_dir / 'flow.sh').write_text('#!/usr/bin/env bash\nexit 1\n')
             lib = Path(tmp) / 'lib'
             lib.mkdir()
+            (lib / 'flow-run.sh').write_text('#!/usr/bin/env bash\n')
             sp.run = fake
             try:
                 result = orchestration.run_flow_trigger(
@@ -736,7 +737,7 @@ class TestBashAndFlowItems(unittest.TestCase):
 
         def fake(args, **kw):
             seen['args'] = list(args)
-            return sp.CompletedProcess(args, 0, '', '')
+            return sp.CompletedProcess(args, 0, 'FLOW_RC=0\n', '')
 
         with tempfile.TemporaryDirectory() as tmp:
             flow_dir = Path(tmp) / 'skills' / 'ticket-flow'
@@ -744,6 +745,7 @@ class TestBashAndFlowItems(unittest.TestCase):
             (flow_dir / 'flow.sh').write_text('#!/usr/bin/env bash\nexit 0\n')
             lib = Path(tmp) / 'lib'
             lib.mkdir()
+            (lib / 'flow-run.sh').write_text('#!/usr/bin/env bash\n')
             sp.run = fake
             try:
                 result = orchestration.run_flow_trigger(

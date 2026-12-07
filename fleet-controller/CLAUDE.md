@@ -187,6 +187,28 @@ hold on the host):
       (Track 0.1). Confirm a real ticket's `branch-context` line carries
       `ticket=`.
 
+### Table items: who runs each one (phase-dispatch-complete)
+
+Every `pre_dispatch` and `post_dispatch` item in `dispatch-table.json` has a `fleetd` field that names its executor under phase dispatch. `orchestration.coverage_problems(table)` lists what has no owner, and `fleetd/tests/test_phase_dispatch_coverage.py` holds the list of gaps still open (`OPEN_GAPS`, each with the slice that closes it).
+
+| `fleetd` | Who runs the item |
+|---|---|
+| `run` | fleetd, through `fleetd/orchestration.py` |
+| `post-spawn` | `router-step.sh post-spawn` or `inspector`, called on the reap path |
+| `in-phase` | the phase skill, inside the worker |
+| `spawn` | fleetd's spawn construction (`build_phase_spawn`) |
+| `router-only` | the manual router only; the item also needs `fleetd_reason` and `fleetd_takeover` |
+
+Rules of the item runner (`run_bash_item`, `run_flow_trigger`):
+
+- `{TICKET_ID}` and `{LOG_FILE}` in `args` are filled from the caller's `ctx`. A placeholder with no value, or any other name, fails the item; the literal text never reaches a script.
+- The ticket id is the first argument unless the item says `"tid_first": false`.
+- `build_item_env(ctx)` builds the script's environment by name (`PATH`, `HOME`, `REPOS_ROOT`, the log variables, the tracker and GitHub variables, every `FLEET_`/`TICKET_` setting). A caller passes it as `ctx['env']`. New code does not copy fleetd's whole environment; the copies that exist are counted by a test and may only go down.
+- A `flow_trigger` item calls `lib/flow-run.sh --log-file <log> <TID> <trigger> [--generation N]`. With `ctx['generation']` set, a superseded generation is refused by the fence (exit 10). An unset `REPOS_ROOT` is exit 13, a failed item.
+- **`ROUTER_STEP_UNAVAILABLE`** (gate-stop code, written by fleetd). The synced router scripts can be older than fleetd. An item whose script answers with usage or an unknown subcommand, prints none of the item's `expects` result keys, or (for a trigger) reports an unknown trigger, a missing `flow.sh` or no `FLOW_RC` line has status `unavailable`. The runner stops the sequence and writes `META|router-step|fail|ROUTER_STEP_UNAVAILABLE — <script>: <reason>`; the supervisor ends the step with `META|gate-stop|fail|ROUTER_STEP_UNAVAILABLE`. It is never read as a route. Fix: update ticket-auto-pipeline, start one new session so the scripts sync, restart fleetd.
+
+Two seams for the control-plane phases: `spawn_whole_ticket` (`supervisor.py`) is the one builder of a whole-ticket run and refuses when phase dispatch is on; `phase_dispatch.transition_hook(tid, step_from, step_to, position)` is asked before every phase spawn and every terminal, with `position` read from fleetd's store. It allows everything today.
+
 ## Worker exit records & recovery
 
 Every worker exit — natural or fleet-killed — is persisted per-generation, never overwriting a prior generation's record:

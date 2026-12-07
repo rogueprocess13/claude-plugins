@@ -402,3 +402,51 @@ _compute_decision_drift() {
   *) echo "major" ;;
   esac
 }
+
+# ── CLI ─────────────────────────────────────────────────────────────────────────
+#
+#   bash planned-feedback-write.sh run <TICKET-ID> <LOG-FILE>
+#
+# The entry point for a caller that cannot source this file (fleetd's
+# post-dispatch runner, phase-dispatch-complete). Same work as
+# planned_feedback_write, plus one rule the sourced function does not have: a
+# repeat for the same implement attempt writes nothing, so a replay after a
+# crash leaves the log as it was. An attempt is everything after the log's
+# last `IMPLEMENT|implement|done|` line. Prints one line,
+# PLANNED_FEEDBACK=written|already-written|not-planned.
+# Exit 0 (also a no-op), 1 the write failed, 2 usage.
+_pfw_already_written() {
+  local log_file="$1" last_impl last_fb
+  last_fb=$(grep -n '^[^|]*|META|planner-feedback|info|' "$log_file" 2>/dev/null | tail -1 | cut -d: -f1)
+  [ -n "$last_fb" ] || return 1
+  last_impl=$(grep -n '^[^|]*|IMPLEMENT|implement|done|' "$log_file" 2>/dev/null | tail -1 | cut -d: -f1)
+  [ "$last_fb" -gt "${last_impl:-0}" ]
+}
+
+_pfw_main() {
+  local tid log_file before after
+  if [ "${1:-}" != "run" ] || [ $# -ne 3 ] || [ -z "$2" ] || [ -z "$3" ]; then
+    echo "Usage: planned-feedback-write.sh run <TICKET-ID> <LOG-FILE>" >&2
+    return 2
+  fi
+  tid="$2"
+  log_file="$3"
+  if [ -f "$log_file" ] && _pfw_already_written "$log_file"; then
+    echo "PLANNED_FEEDBACK=already-written"
+    return 0
+  fi
+  before=$(grep -c '^[^|]*|META|planner-feedback|info|' "$log_file" 2>/dev/null || true)
+  planned_feedback_write "$tid" "$log_file" || return 1
+  after=$(grep -c '^[^|]*|META|planner-feedback|info|' "$log_file" 2>/dev/null || true)
+  if [ "${after:-0}" -gt "${before:-0}" ]; then
+    echo "PLANNED_FEEDBACK=written"
+  else
+    echo "PLANNED_FEEDBACK=not-planned"
+  fi
+  return 0
+}
+
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+  _pfw_main "$@"
+  exit $?
+fi

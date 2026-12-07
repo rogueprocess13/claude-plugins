@@ -5370,8 +5370,20 @@ class Supervisor:
             # The step's declared pre_dispatch first: plan-commit.sh commits
             # the plan EXEC wrote (GitHub #912). Advisory (`blocking: false`),
             # so its result never changes the gate's routing.
-            self._run_pre_dispatch_locked(tid, step_id, table, log_file,
-                                          hb_log_file)
+            pre = self._run_pre_dispatch_locked(tid, step_id, table,
+                                                log_file, hb_log_file)
+            missing = (_orchestration_mod.unavailable_result(pre)
+                       if _orchestration_mod is not None else None)
+            if missing is not None:
+                # Mixed versions (phase-dispatch-complete, design D14): a
+                # script entry this fleetd calls is not in the synced
+                # scripts. A visible stop, never a route.
+                decision = _phase_mod._terminal(
+                    1, _orchestration_mod.GATE_STOP_ROUTER_STEP_UNAVAILABLE,
+                    missing.detail)
+                return self._act_on_next_step_locked(
+                    tid, decision, table, log_file, hb_log_file, env_file,
+                    reason, counters, step_from=step_id)
             exit_code = _phase_mod.run_gate_check(
                 tid, log_file, hb_log_file=hb_log_file)
             decision = _phase_mod.next_step(table, step_id, exit_code, counters)

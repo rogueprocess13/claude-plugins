@@ -137,6 +137,7 @@
             "--log-file",
             "{LOG_FILE}"
           ],
+          "tid_first": false,
           "description": "PLAN_REVIEW_READY=skip (simple ticket, no plan, already reviewed) means no spawn: re-run state detection.",
           "fleetd": "router-only",
           "fleetd_reason": "Plan review is not dispatched by fleetd yet (the step is marked manual-pickup); the manual router runs plan-review.sh.",
@@ -153,6 +154,7 @@
             "--log-file",
             "{LOG_FILE}"
           ],
+          "tid_first": false,
           "description": "Reads plan-review.md, writes the verdict records Step 3.6 wrote inline (EXEC|adversarial-review|done, adversarial_review verifier-result), appends the findings to notes.md, closes the bracket and prints PLAN_REVIEW_DECISION=advance|retry|exhausted|invalid.",
           "fleetd": "router-only",
           "fleetd_reason": "Plan review is not dispatched by fleetd yet (the step is marked manual-pickup); the manual router runs plan-review.sh.",
@@ -272,6 +274,9 @@
         {
           "kind": "bash",
           "script": "outcome-label-check.sh",
+          "args": [
+            "{LOG_FILE}"
+          ],
           "description": "Always runs after implement. Writes META|outcome-label|info|<Smooth|Rough|Hard>, which the auto-merge check reads.",
           "fleetd": "run"
         },
@@ -285,6 +290,15 @@
         {
           "kind": "bash",
           "script": "planned-feedback-write.sh",
+          "args": [
+            "run",
+            "{TICKET_ID}",
+            "{LOG_FILE}"
+          ],
+          "tid_first": false,
+          "expects": [
+            "PLANNED_FEEDBACK"
+          ],
           "function": "planned_feedback_write",
           "description": "Emits planner feedback for planned tickets; no-op for unplanned.",
           "fleetd": "run"
