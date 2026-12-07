@@ -15,4 +15,10 @@
 # ticket-auto-pipeline 0.191.0: fleetd (0.77.0) calls `router-step.sh
 # pr-feedback-check` after a passed PR review and reads the `PR_ITERATE` row
 # of the dispatch table; an older pipeline has neither.
-ticket-auto-pipeline	0.191.0
+#
+# ticket-auto-pipeline 0.192.0: fleetd (0.78.0) runs the plan review. Its
+# preamble call sets TICKET_PLAN_REVIEW_DISPATCH=fleetd, which only a 0.192.0
+# preamble reads (an older one records `inline`, and the review then stays
+# inside the EXEC worker), and it reads a dispatch table whose STEP_2_2 row
+# no longer carries the manual-pickup mark.
+ticket-auto-pipeline	0.192.0
