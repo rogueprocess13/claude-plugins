@@ -2314,11 +2314,18 @@ def kill_worker(tid, pid, generation, state_dir, reason='fleet-kill',
     # start ticks are what the backend compares before it signals.
     record_ticks = _record_start_ticks(tid, state_dir, pid)
 
+    is_child = _spawn_backend.get().handle_for(pid, record_ticks).child
+
     def _is_dead():
-        """Check whether the worker is dead, reaping first to catch zombies."""
-        if _try_reap(pid):
+        """Check whether the worker is dead, reaping first to catch zombies.
+
+        Only a child of this fleetd can be reaped. For a worker this fleetd
+        did not start (adopted), "no exit to take" says nothing about the
+        process: it is dead when it no longer exists, and not before.
+        """
+        if is_child and _try_reap(pid):
             return True
-        return not _pid_is_alive(pid)
+        return not _pid_is_alive(pid, record_ticks)
 
     # ── Step 1: cooperative stop ──────────────────────────────────────────
     _write_stop_files(tid, state_dir)
@@ -3077,7 +3084,18 @@ def _open_worker_output(path):
     flags = (os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW
              | os.O_CLOEXEC)
     try:
-        return os.open(str(path), flags, 0o644)
+        fd = os.open(str(path), flags, 0o644)
+        if fd < 3:
+            # fleetd was started with a standard stream closed, so the open
+            # took its number. The child duplicates this descriptor onto its
+            # stdout or stderr; one that already sits at 0, 1 or 2 would be
+            # overwritten on the way. Move it above them.
+            low = fd
+            try:
+                fd = fcntl.fcntl(low, fcntl.F_DUPFD_CLOEXEC, 3)
+            finally:
+                os.close(low)
+        return fd
     except OSError as exc:
         print(f'fleetd: worker output file not opened, the worker runs '
               f'without it: {path}: {exc.strerror or exc}', file=sys.stderr)

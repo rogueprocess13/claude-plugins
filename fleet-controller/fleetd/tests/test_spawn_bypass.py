@@ -10,6 +10,10 @@ A static check (AST, no import of the scanned modules). Two parts:
 2. `subprocess` uses (helper processes) are counted per module against
    `fixtures/spawn-bypass/subprocess-baseline.tsv`. A count above its line
    fails. A count below passes and prints a note to lower the line.
+3. A `subprocess` call that makes its own session or runs code in the child
+   (`start_new_session=True`, `preexec_fn=`) is a process-group decision. The
+   sites that have one today are listed by module in `SESSION_HELPERS`; a new
+   one fails.
 
 Out of scope, on purpose: a name built at run time (`getattr(os, n)` with a
 computed `n`), and whatever a shell script that fleetd runs starts itself
@@ -27,9 +31,20 @@ BASELINE = (Path(__file__).resolve().parent / 'fixtures' / 'spawn-bypass'
             / 'subprocess-baseline.tsv')
 
 OS_EXACT = {
-    'fork', 'forkpty', 'system', 'popen', 'setsid', 'setpgid', 'kill',
-    'killpg', 'wait', 'wait3', 'wait4', 'waitid', 'waitpid', 'pidfd_open',
+    'fork', 'forkpty', 'system', 'popen', 'setsid', 'setpgid', 'setpgrp',
+    'tcsetpgrp', 'kill', 'killpg', 'wait', 'wait3', 'wait4', 'waitid',
+    'waitpid', 'pidfd_open',
 }
+# Modules that start or steer processes by another road.
+FORBIDDEN_MODULES = {'ctypes', 'multiprocessing', 'pty', '_posixsubprocess'}
+FORBIDDEN_DOTTED = {'asyncio.subprocess'}
+SESSION_KEYWORDS = {'start_new_session', 'preexec_fn'}
+
+# module -> how many `subprocess` calls there make their own session. Both
+# are helper runners that kill the helper's group on a timeout, through
+# `spawn_backend.kill_group`. A new site fails; a helper's process handling
+# belongs to a later phase.
+SESSION_HELPERS = {'router_step.py': 1, 'lib_sync.py': 1}
 OS_PREFIXES = ('exec', 'spawn', 'posix_spawn')
 SIGNAL_EXACT = {'pidfd_send_signal', 'pthread_kill', 'raise_signal'}
 SUBPROCESS_CALLS = {
@@ -46,42 +61,103 @@ def _os_forbidden(name):
     return name in OS_EXACT or name.startswith(OS_PREFIXES)
 
 
+def _forbidden_import(name):
+    """The finding for an imported module name, or None."""
+    top = name.split('.')[0]
+    if top in FORBIDDEN_MODULES:
+        return f'import {top}'
+    for dotted in FORBIDDEN_DOTTED:
+        if name == dotted or name.startswith(dotted + '.'):
+            return f'import {dotted}'
+    return None
+
+
+def _session_keyword(call):
+    """True when a call asks for its own session or a child-side hook.
+    `start_new_session=False` and `preexec_fn=None` ask for nothing."""
+    for kw in call.keywords:
+        if kw.arg not in SESSION_KEYWORDS:
+            continue
+        if isinstance(kw.value, ast.Constant) and kw.value.value in (
+                False, None):
+            continue
+        return True
+    return False
+
+
 def scan(source):
-    """Return (primitives, subprocess_count) for one module's source.
+    """Return (primitives, subprocess_count, session_count) for one module.
 
     `primitives` is a sorted list of names such as 'os.fork', 'import ctypes'.
+    `session_count` is the number of `subprocess` calls that make their own
+    session or pass `preexec_fn`.
     """
     tree = ast.parse(source)
     os_names, signal_names, sub_names = set(), set(), set()
+    sub_funcs = set()
     found = []
     sub_count = 0
+    session_count = 0
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
                 top = alias.name.split('.')[0]
                 bound = alias.asname or top
-                if alias.name == 'os':
+                hit = _forbidden_import(alias.name)
+                if hit:
+                    found.append(hit)
+                elif alias.name == 'os':
                     os_names.add(bound)
                 elif alias.name == 'signal':
                     signal_names.add(bound)
                 elif alias.name == 'subprocess':
                     sub_names.add(bound)
-                elif top == 'ctypes':
-                    found.append('import ctypes')
         elif isinstance(node, ast.ImportFrom):
             mod = node.module or ''
-            if mod.split('.')[0] == 'ctypes':
-                found.append('import ctypes')
+            hit = _forbidden_import(mod)
+            if hit:
+                found.append(hit)
             for alias in node.names:
-                if mod == 'os' and _os_forbidden(alias.name):
+                if mod == 'os' and alias.name == '*':
+                    found.append('from os import *')
+                elif mod == 'os' and _os_forbidden(alias.name):
                     found.append(f'os.{alias.name}')
                 elif mod == 'signal' and alias.name in SIGNAL_EXACT:
                     found.append(f'signal.{alias.name}')
                 elif mod == 'subprocess' and alias.name in SUBPROCESS_CALLS:
                     sub_count += 1
+                    sub_funcs.add(alias.asname or alias.name)
+                elif mod == 'asyncio' and alias.name == 'subprocess':
+                    found.append('import asyncio.subprocess')
     for node in ast.walk(tree):
-        if not (isinstance(node, ast.Attribute)
-                and isinstance(node.value, ast.Name)):
+        if isinstance(node, ast.Call):
+            func = node.func
+            # getattr(os, 'fork'): the name is a literal, so it can be read.
+            if (isinstance(func, ast.Name) and func.id == 'getattr'
+                    and len(node.args) >= 2
+                    and isinstance(node.args[0], ast.Name)
+                    and node.args[0].id in os_names
+                    and isinstance(node.args[1], ast.Constant)
+                    and isinstance(node.args[1].value, str)
+                    and _os_forbidden(node.args[1].value)):
+                found.append(f'os.{node.args[1].value}')
+            is_sub = ((isinstance(func, ast.Attribute)
+                       and isinstance(func.value, ast.Name)
+                       and func.value.id in sub_names
+                       and func.attr in SUBPROCESS_CALLS)
+                      or (isinstance(func, ast.Name)
+                          and func.id in sub_funcs))
+            if is_sub and _session_keyword(node):
+                session_count += 1
+        if not isinstance(node, ast.Attribute):
+            continue
+        # <anything>.os.<primitive>: the os module reached through another
+        # module's attribute.
+        if (isinstance(node.value, ast.Attribute) and node.value.attr == 'os'
+                and _os_forbidden(node.attr)):
+            found.append(f'os.{node.attr}')
+            continue
+        if not isinstance(node.value, ast.Name):
             continue
         base = node.value.id
         if base in os_names and _os_forbidden(node.attr):
@@ -90,15 +166,32 @@ def scan(source):
             found.append(f'signal.{node.attr}')
         elif base in sub_names and node.attr in SUBPROCESS_CALLS:
             sub_count += 1
-    return sorted(found), sub_count
+    return sorted(found), sub_count, session_count
+
+
+def compare_baseline(counts, baseline):
+    """(over, under): messages for modules above and below their line.
+    `counts` and `baseline` are {module: number}; no line means zero."""
+    over, under = [], []
+    for module in sorted(counts):
+        count, line = counts[module], baseline.get(module, 0)
+        if count > line:
+            over.append(f'{module}: {count} subprocess uses, baseline '
+                        f'{line}. A new helper process needs a reason; '
+                        f'see docs/control-trust-debt.md')
+        elif count < line:
+            under.append(f'{module}: {count} subprocess uses, baseline '
+                         f'{line}; lower the line')
+    return over, under
 
 
 def scan_tree():
-    """{module name: (set of primitives, subprocess count)} for fleetd/*.py."""
+    """{module name: (set of primitives, subprocess count, session count)}
+    for fleetd/*.py."""
     out = {}
     for path in sorted(FLEETD.glob('*.py')):
-        prims, subs = scan(path.read_text())
-        out[path.name] = (set(prims), subs)
+        prims, subs, sessions = scan(path.read_text())
+        out[path.name] = (set(prims), subs, sessions)
     return out
 
 
@@ -147,7 +240,7 @@ class ScannerSelfCheck(unittest.TestCase):
         src = ('import os, signal\n'
                'os.WNOHANG; os.getpid(); os.environ; signal.SIGTERM\n'
                'signal.signal(signal.SIGCHLD, None)\n')
-        self.assertEqual(scan(src), ([], 0))
+        self.assertEqual(scan(src), ([], 0, 0))
 
     def test_subprocess_uses_are_counted(self):
         src = ('import subprocess\nfrom subprocess import run\n'
@@ -160,19 +253,70 @@ class ScannerSelfCheck(unittest.TestCase):
         self.assertGreater(len(tree), 10)
         self.assertIn(BACKEND, tree)
         self.assertIn('supervisor.py', tree)
-        everything = set().union(*(p for p, _ in tree.values()))
+        everything = set().union(*(v[0] for v in tree.values()))
         # The backend forks. A scan that finds no fork there is a scan that
         # sees nothing.
         self.assertIn('os.fork', tree[BACKEND][0])
         self.assertIn('os.execvpe', tree[BACKEND][0])
         self.assertIn('os.kill', everything)
 
+    def test_other_process_modules_are_seen(self):
+        for src, want in (
+                ('import multiprocessing\n', 'import multiprocessing'),
+                ('from multiprocessing import Process\n',
+                 'import multiprocessing'),
+                ('import pty\n', 'import pty'),
+                ('import _posixsubprocess\n', 'import _posixsubprocess'),
+                ('import asyncio.subprocess\n', 'import asyncio.subprocess'),
+                ('from asyncio import subprocess\n',
+                 'import asyncio.subprocess'),
+                ('from asyncio.subprocess import PIPE\n',
+                 'import asyncio.subprocess')):
+            with self.subTest(src=src):
+                self.assertEqual(scan(src)[0], [want])
+        self.assertEqual(scan('import asyncio\n')[0], [])
+
+    def test_star_import_from_os_is_seen(self):
+        self.assertEqual(scan('from os import *\nfork()\n')[0],
+                         ['from os import *'])
+
+    def test_os_reached_through_another_module_is_seen(self):
+        src = 'from fleetd import store\nstore.os.killpg(1, 9)\n'
+        self.assertEqual(scan(src)[0], ['os.killpg'])
+        self.assertEqual(scan('import a\na.b.os.fork()\n')[0], ['os.fork'])
+        self.assertEqual(scan('import a\na.os.getpid()\n')[0], [])
+
+    def test_getattr_with_a_literal_name_is_seen(self):
+        self.assertEqual(scan('import os\ngetattr(os, "fork")()\n')[0],
+                         ['os.fork'])
+        self.assertEqual(scan('import os\ngetattr(os, "getpid")()\n')[0],
+                         [])
+
+    def test_group_and_terminal_calls_are_seen(self):
+        src = 'import os\nos.setpgrp()\nos.tcsetpgrp(0, 1)\n'
+        self.assertEqual(scan(src)[0], ['os.setpgrp', 'os.tcsetpgrp'])
+
+    def test_a_subprocess_with_its_own_session_is_counted(self):
+        for src, want in (
+                ('import subprocess\n'
+                 'subprocess.run(["true"], start_new_session=True)\n', 1),
+                ('import subprocess as sp\n'
+                 'sp.Popen(["true"], preexec_fn=lambda: None)\n', 1),
+                ('from subprocess import Popen\n'
+                 'Popen(["true"], start_new_session=True)\n', 1),
+                ('import subprocess\n'
+                 'subprocess.run(["true"], start_new_session=False,\n'
+                 '               preexec_fn=None)\n', 0),
+                ('import subprocess\nsubprocess.run(["true"])\n', 0)):
+            with self.subTest(src=src):
+                self.assertEqual(scan(src)[2], want)
+
 
 class WorkerPrimitives(unittest.TestCase):
 
     def test_no_primitive_outside_the_backend(self):
         problems = []
-        for module, (prims, _) in scan_tree().items():
+        for module, (prims, _, _) in scan_tree().items():
             if module == BACKEND:
                 continue
             extra = prims - PENDING.get(module, set())
@@ -186,7 +330,7 @@ class WorkerPrimitives(unittest.TestCase):
         tree = scan_tree()
         stale = []
         for module, allowed in PENDING.items():
-            used = tree.get(module, (set(), 0))[0]
+            used = tree.get(module, (set(), 0, 0))[0]
             gone = allowed - used
             if gone:
                 stale.append(f'{module}: {", ".join(sorted(gone))} is no '
@@ -197,17 +341,8 @@ class WorkerPrimitives(unittest.TestCase):
 class SubprocessBaseline(unittest.TestCase):
 
     def test_no_module_is_above_its_line(self):
-        baseline = read_baseline()
-        over, under = [], []
-        for module, (_, count) in scan_tree().items():
-            line = baseline.get(module, 0)
-            if count > line:
-                over.append(f'{module}: {count} subprocess uses, baseline '
-                            f'{line}. A new helper process needs a reason; '
-                            f'see docs/control-trust-debt.md')
-            elif count < line:
-                under.append(f'{module}: {count} subprocess uses, baseline '
-                             f'{line}; lower the line')
+        counts = {module: v[1] for module, v in scan_tree().items()}
+        over, under = compare_baseline(counts, read_baseline())
         for note in under:
             print(f'NOTE subprocess baseline: {note}', file=sys.stderr)
         self.assertEqual(over, [])
@@ -217,9 +352,38 @@ class SubprocessBaseline(unittest.TestCase):
         self.assertEqual(sorted(set(read_baseline()) - names), [])
 
     def test_above_fails_and_below_passes(self):
-        # The comparison itself, on made-up numbers.
-        self.assertGreater(3, {'m.py': 2}.get('m.py', 0))
-        self.assertLess(1, {'m.py': 2}.get('m.py', 0))
+        # The real comparison, on a made-up tree.
+        counts = {'grew.py': 3, 'same.py': 2, 'shrank.py': 1, 'new.py': 1,
+                  'none.py': 0}
+        baseline = {'grew.py': 2, 'same.py': 2, 'shrank.py': 4}
+        over, under = compare_baseline(counts, baseline)
+        self.assertEqual([m.split(':')[0] for m in over],
+                         ['grew.py', 'new.py'])
+        self.assertEqual([m.split(':')[0] for m in under], ['shrank.py'])
+
+
+class SessionHelpers(unittest.TestCase):
+
+    def test_no_new_subprocess_makes_its_own_session(self):
+        problems = []
+        for module, (_, _, sessions) in scan_tree().items():
+            if module == BACKEND:
+                continue
+            allowed = SESSION_HELPERS.get(module, 0)
+            if sessions > allowed:
+                problems.append(
+                    f'{module}: {sessions} subprocess call(s) with '
+                    f'start_new_session or preexec_fn, {allowed} allowed. '
+                    f'A process group decision belongs in fleetd/{BACKEND}')
+        self.assertEqual(problems, [])
+
+    def test_the_allowed_list_has_no_stale_entry(self):
+        tree = scan_tree()
+        stale = [f'{module}: {allowed} allowed, '
+                 f'{tree.get(module, (set(), 0, 0))[2]} found'
+                 for module, allowed in SESSION_HELPERS.items()
+                 if tree.get(module, (set(), 0, 0))[2] != allowed]
+        self.assertEqual(stale, [])
 
 
 if __name__ == '__main__':

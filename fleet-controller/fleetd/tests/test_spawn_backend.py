@@ -582,7 +582,10 @@ class CheckedSignal(_Base):
         with mock.patch.object(sup_mod, 'KILL_SIGKILL_WAIT_SECS', 0.05):
             result = sup_mod.kill_worker('T-9', victim.pid, 1, self.state_dir,
                                          grace_secs=0.05)
-        self.assertFalse(result.success)
+        # The pid on record names another process now. The worker reads as
+        # gone, and the stranger that has its number gets no signal.
+        self.assertTrue(result.success)
+        self.assertEqual(result.method, 'cooperative')
         self.assertTrue(victim.running())
 
     def test_a_record_for_another_pid_lends_no_start_ticks(self):
@@ -678,6 +681,136 @@ class CheckedSignal(_Base):
             self.assertEqual(sup_mod.scan_registry(self.state_dir), [])
         alive.assert_called_once_with(os.getpid())
         self.assertFalse((self.state_dir / 'T-8-run.json').exists())
+
+
+def _grandchild(testcase, script):
+    """Start `script` as a process that is NOT a child of this test: a
+    middle process starts it in its own session and exits. This is what an
+    adopted worker is to fleetd. Returns its pid."""
+    import subprocess
+    middle = ('import subprocess, sys\n'
+              'p = subprocess.Popen([sys.executable, "-c", sys.argv[1]],\n'
+              '                     stdin=subprocess.DEVNULL,\n'
+              '                     stdout=subprocess.DEVNULL,\n'
+              '                     stderr=subprocess.DEVNULL,\n'
+              '                     start_new_session=True)\n'
+              'print(p.pid, flush=True)\n')
+    out = subprocess.run([PY, '-c', middle, script], capture_output=True,
+                         text=True, timeout=30)
+    pid = int(out.stdout.strip())
+
+    def stop():
+        for send in (os.killpg, os.kill):
+            try:
+                send(pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+    testcase.addCleanup(stop)
+    with testcase.assertRaises(ChildProcessError):
+        os.waitpid(pid, os.WNOHANG)
+    return pid
+
+
+class AdoptedWorkerKill(_Base):
+    """A worker this fleetd did not start is dead when it is gone, not when
+    there is no exit to take."""
+
+    SLEEPER = 'import time\nwhile True:\n    time.sleep(0.05)\n'
+    STUBBORN = ('import signal, time\n'
+                'signal.signal(signal.SIGINT, signal.SIG_IGN)\n'
+                'signal.signal(signal.SIGTERM, signal.SIG_IGN)\n'
+                'while True:\n    time.sleep(0.05)\n')
+
+    def _record(self, pid, **extra):
+        data = {'tid': 'T-5', 'pid': str(pid), 'generation': 1}
+        data.update(extra)
+        (self.state_dir / 'T-5-run.json').write_text(json.dumps(data))
+
+    def test_the_ladder_really_stops_a_live_non_child(self):
+        pid = _grandchild(self, self.STUBBORN)
+        self._record(pid, start_ticks=str(spawn_backend.read_start_ticks(pid)))
+        with mock.patch.object(sup_mod, 'KILL_SIGKILL_WAIT_SECS', 0.5):
+            result = sup_mod.kill_worker('T-5', pid, 1, self.state_dir,
+                                         grace_secs=0.2)
+        # It ignored the stop files, SIGINT and SIGTERM, so every earlier
+        # rung found it alive and said so.
+        self.assertTrue(result.success)
+        self.assertEqual(result.method, 'SIGKILL')
+        self.assertTrue(_gone(pid))
+
+    def test_a_live_non_child_is_not_reported_dead_at_the_first_check(self):
+        pid = _grandchild(self, self.SLEEPER)
+        self._record(pid)
+        result = sup_mod.kill_worker('T-5', pid, 1, self.state_dir,
+                                     grace_secs=0.2)
+        self.assertTrue(result.success)
+        self.assertNotEqual(result.method, 'cooperative')
+        self.assertTrue(_gone(pid))
+
+    def test_a_non_child_whose_record_has_other_ticks_is_left_alone(self):
+        pid = _grandchild(self, self.SLEEPER)
+        self._record(pid,
+                     start_ticks=str(spawn_backend.read_start_ticks(pid) + 1))
+        with mock.patch.object(sup_mod, 'KILL_SIGKILL_WAIT_SECS', 0.05):
+            result = sup_mod.kill_worker('T-5', pid, 1, self.state_dir,
+                                         grace_secs=0.05)
+        # The pid on record is another process now: the worker is gone, and
+        # the process that has its number gets no signal.
+        self.assertTrue(result.success)
+        self.assertEqual(result.method, 'cooperative')
+        self.assertFalse(_gone(pid, timeout=0.3))
+
+
+class RecordWithoutStartTicks(_Base):
+    """A run record written before start ticks were recorded: allowed, not
+    refused, and not checked."""
+
+    def test_poll_keeps_a_live_adopted_worker(self):
+        victim = _Unrelated(self)
+        (self.state_dir / 'T-6-run.json').write_text(json.dumps({
+            'tid': 'T-6', 'pid': str(victim.pid), 'generation': 1}))
+        sup = sup_mod.Supervisor(state_dir=str(self.state_dir),
+                                 pidfile=str(self.state_dir / 'test.pid'))
+        sup._children.add('T-6', pid=victim.pid, generation=1, adopted=True)
+        sup.poll_adopted_workers()
+        self.assertIsNotNone(sup._children.get('T-6'))
+
+    def test_signal_is_sent(self):
+        pid = _grandchild(self, AdoptedWorkerKill.SLEEPER)
+        (self.state_dir / 'T-6-run.json').write_text(json.dumps({
+            'tid': 'T-6', 'pid': str(pid), 'generation': 1,
+            'start_ticks': ''}))
+        self.assertIsNone(
+            sup_mod._record_start_ticks('T-6', self.state_dir, pid))
+        backend = spawn_backend.get()
+        handle = backend.handle_for(pid, None)
+        self.assertTrue(backend.alive(handle))
+        self.assertTrue(backend.signal(handle, signal.SIGKILL))
+        self.assertTrue(_gone(pid))
+
+
+class LowDescriptor(_Base):
+
+    def test_an_output_file_never_sits_on_a_standard_stream_number(self):
+        # A fleetd started with stdin closed: the first open would get 0.
+        import subprocess
+        root = str(Path(__file__).resolve().parent.parent.parent)
+        script = ('import os, sys\n'
+                  'sys.path.insert(0, sys.argv[1])\n'
+                  'from fleetd import supervisor\n'
+                  'os.close(0)\n'
+                  'fd = supervisor._open_worker_output(sys.argv[2])\n'
+                  'free = os.open(os.devnull, os.O_RDONLY)\n'
+                  'print(fd, free, os.get_inheritable(fd))\n')
+        path = self.state_dir / 'out.json'
+        out = subprocess.run([PY, '-c', script, root, str(path)],
+                             capture_output=True, text=True, timeout=60)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        fd, free, inheritable = out.stdout.split()
+        self.assertGreaterEqual(int(fd), 3)
+        self.assertEqual(int(free), 0)  # the low number was given back
+        self.assertEqual(inheritable, 'False')
+        self.assertTrue(path.exists())
 
 
 class _AnsweringBackend(spawn_backend.SpawnBackend):

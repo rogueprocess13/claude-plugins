@@ -157,6 +157,16 @@ def read_start_ticks(pid):
         return None
 
 
+def _is_zombie(pid):
+    try:
+        with open(f'/proc/{pid}/stat') as f:
+            stat = f.read()
+    except OSError:
+        return False
+    fields = stat[stat.rfind(')') + 2:].split()
+    return bool(fields) and fields[0] == 'Z'
+
+
 def parse_start_ticks(value):
     """Start ticks from a record (a string, an int or nothing) as an int, or
     None when the record holds none."""
@@ -284,6 +294,10 @@ class LocalBackend(SpawnBackend):
         try:
             os.kill(pid, 0)
         except OSError:
+            return False
+        if not handle.child and _is_zombie(pid):
+            # Exited, waiting for its own parent to take the exit. For a
+            # process this fleetd cannot reap, that is gone.
             return False
         return self._same_process(handle)
 
