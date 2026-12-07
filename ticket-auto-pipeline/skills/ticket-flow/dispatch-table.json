@@ -104,14 +104,13 @@
       "action": "agent",
       "aliases": [],
       "condition": "TICKET_ROUTER_PLAN_REVIEW=complex (default; META|plan-review|info|router) and a complex ticket, or =true (router — every ticket) and any ticket",
-      "phase_dispatch": "manual-pickup",
       "revise_loop": {
         "counter": "consecutive EXEC|adversarial-review|done|BLOCKED verdicts since the last pass or ADVERSARIAL_BLOCKED gate-stop",
         "max_iterations": 2,
         "gate_stop_code": "ADVERSARIAL_BLOCKED",
         "checked": "post_dispatch",
         "body": "plan review -> (on BLOCKED) STEP_2 with --from-step create-artifact and plan-review.md as input -> plan review",
-        "description": "Hard cap of 2 reviews (1 review + 1 revise + 1 re-review). Counted by lib/plan-review.sh from the pipeline log, not by fleetd's evaluate_loop: fleetd does not dispatch this step."
+        "description": "Hard cap of 2 reviews (1 review + 1 revise + 1 re-review). Counted by lib/plan-review.sh from the pipeline log, not by fleetd's evaluate_loop: fleetd routes on the script's answer."
       },
       "spawn": {
         "step": "plan-review",
@@ -139,9 +138,7 @@
           ],
           "tid_first": false,
           "description": "PLAN_REVIEW_READY=skip (simple ticket, no plan, already reviewed) means no spawn: re-run state detection.",
-          "fleetd": "router-only",
-          "fleetd_reason": "Plan review is not dispatched by fleetd yet (the step is marked manual-pickup); the manual router runs plan-review.sh.",
-          "fleetd_takeover": "phase-dispatch-complete slice 9 (plan review dispatched)"
+          "fleetd": "post-spawn"
         }
       ],
       "post_dispatch": [
@@ -156,12 +153,10 @@
           ],
           "tid_first": false,
           "description": "Reads plan-review.md, writes the verdict records Step 3.6 wrote inline (EXEC|adversarial-review|done, adversarial_review verifier-result), appends the findings to notes.md, closes the bracket and prints PLAN_REVIEW_DECISION=advance|retry|exhausted|invalid.",
-          "fleetd": "router-only",
-          "fleetd_reason": "Plan review is not dispatched by fleetd yet (the step is marked manual-pickup); the manual router runs plan-review.sh.",
-          "fleetd_takeover": "phase-dispatch-complete slice 9 (plan review dispatched)"
+          "fleetd": "post-spawn"
         }
       ],
-      "description": "Plan review: the independent adversarial review of the plan artifact, run by the router because a phase agent cannot spawn one (GitHub #667). Off unless the preamble recorded META|plan-review|info|router; then ticket-appraise-exec skips its inline Step 3.6. fleetd phase dispatch does not run it (phase_dispatch: manual-pickup): its preamble records inline instead, and a router-marked ticket it adopts is left at this step for the router."
+      "description": "Plan review: the independent adversarial review of the plan artifact, run by the router because a phase agent cannot spawn one (GitHub #667). Off unless the preamble recorded META|plan-review|info|router; then ticket-appraise-exec skips its inline Step 3.6. fleetd phase dispatch runs it through the same plan-review.sh calls."
     },
     {
       "step_id": "STEP_2_5",

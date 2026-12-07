@@ -123,7 +123,7 @@ test_state_table() {
   _ws_new
   local ok=0
   [ "$(_state)" = off ] || ok=1
-  _log 'META|plan-review|info|inline — fleetd phase dispatch does not run STEP_2_2'
+  _log 'META|plan-review|info|inline — this caller does not run STEP_2_2'
   [ "$(_state)" = off ] || ok=1
   _ws_rm
   _ws_new
@@ -456,7 +456,7 @@ test_dispatch_table_step() {
     | ($ids | index("STEP_2_2")) == (($ids | index("STEP_2")) + 1)
     and (($ids | index("STEP_2_5")) == (($ids | index("STEP_2_2")) + 1))
     and (.steps[] | select(.step_id == "STEP_2_2")
-         | .action == "agent" and .phase_dispatch == "manual-pickup"
+         | .action == "agent" and (has("phase_dispatch") | not)
            and .spawn.phase == "EXEC" and .spawn.step == "plan-review"
            and .spawn.skill == "/ticket-auto-pipeline:ticket-plan-review"
            and .spawn.agent == "ticket-auto-pipeline:ticket-plan-review-agent"

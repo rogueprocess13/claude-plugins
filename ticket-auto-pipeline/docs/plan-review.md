@@ -23,7 +23,7 @@ The flag is read once per ticket, by `ticket-preamble.sh`, and recorded in the p
 |---|---|
 | `META\|plan-review\|info\|router` | `complex`: the router runs STEP_2_2 and reviews a complex ticket. `ticket-appraise-exec` skips Step 3.6. |
 | `META\|plan-review\|info\|router — every ticket` | `true`: the same, for every ticket. |
-| `META\|plan-review\|info\|inline — …` | The flag was not `false`, but the caller was fleetd phase dispatch, which does not run STEP_2_2. Step 3.6 runs inline as before. |
+| `META\|plan-review\|info\|inline — …` | The flag was not `false`, but the caller does not run STEP_2_2 (a fleetd older than 0.78.0 under phase dispatch). Step 3.6 runs inline as before. |
 | no line | `false`. Nothing changes. |
 
 Every later reader asks `lib/plan-review.sh` (`mode`, `scope`), never the environment variable, so a ticket keeps one mode from start to finish. A ticket whose log already has a line keeps it when the default changes.
@@ -68,7 +68,7 @@ A review agent that died leaves `EXEC|plan-review|waiting|` open; zombie detecti
 
 ## fleetd
 
-A ticket-level fleetd worker is the router, so it runs STEP_2_2. fleetd **phase dispatch** does not: its preamble records `inline`, so the review stays in Step 3.6. If phase dispatch adopts a ticket a router marked `router`, `next_step` sends STEP_2 to STEP_2_2 and the supervisor leaves the ticket there with `META|phase-dispatch-skip|warn|STEP_2_2 …` for `/ticket-auto` to continue; it never passes an unreviewed plan to the gate.
+A ticket-level fleetd worker is the router, so it runs STEP_2_2. fleetd **phase dispatch** runs it too (fleet-controller 0.78.0, pipeline 0.192.0): its preamble call sets `TICKET_PLAN_REVIEW_DISPATCH=fleetd`, so a new ticket's log records `router`, and the supervisor makes the same `plan-review.sh` calls as the router: `prepare` before the reviewer, `done` after it (which judges the result file and closes the bracket), and `revise` before the EXEC re-run of a BLOCKED plan. fleetd routes on the script's answer and never passes a plan with no verdict to the gate: a script that gives no answer ends the run (`PLAN_REVIEW_NO_VERDICT`, or `ROUTER_STEP_UNAVAILABLE` when the script is missing), with the reason in a `META|plan-review|fail|…` line. For a router-marked ticket fleetd also writes EXEC's `EXEC|exec|done` terminal line, which the script reads to tell a revised plan from the one it blocked. The mark is written once: a ticket whose log already says `inline` keeps its inline review. An older fleetd sets no variable and still records `inline`.
 
 ## Step 3.6 and ADVERSARIAL_SELF_REVIEW
 

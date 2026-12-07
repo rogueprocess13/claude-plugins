@@ -3233,7 +3233,7 @@ def spawn_worker(tid, generation, state_dir, reason='dispatched',
     return pid, session_id
 
 
-def _phase_write_identity(tid, spawn, session_id):
+def _phase_write_identity(tid, spawn, session_id, bracket_open=False):
     """Write the phase's spawn-meta and start stamp. Never blocks a spawn.
 
     These files drive token accounting and activity attribution. Losing them
@@ -3242,7 +3242,8 @@ def _phase_write_identity(tid, spawn, session_id):
     reason `_store_do` swallows store failures.
     """
     try:
-        _phase_mod.write_spawn_meta(tid, spawn, session_id)
+        _phase_mod.write_spawn_meta(tid, spawn, session_id,
+                                    bracket_open=bracket_open)
         _phase_mod.write_phase_start_marker(tid, spawn.phase)
     except OSError as exc:
         print(f'fleetd: spawn-meta write failed for {tid}/{spawn.phase}: '
@@ -3253,8 +3254,13 @@ def spawn_phase_worker(tid, step_id, generation, state_dir, log_file,
                        table=None, hb_log_file='', claude_log_file='',
                        from_step='', attempt=None, counters=None,
                        env_file='', extra_env=None, reason='phase-dispatch',
-                       claude_bin=None, claude_cmd=None, cmd_override=None):
+                       claude_bin=None, claude_cmd=None, cmd_override=None,
+                       instructions=None, bracket_open=False):
     """Fork one worker for a single dispatch-table phase (tasks 4.4, 4.5).
+
+    `instructions` replaces the table's instructions text and `bracket_open`
+    marks the spawn-meta as an open bracket; both are for plan review, whose
+    script writes the instructions and closes the bracket itself.
 
     Returns `(pid, session_id, spawn)` where `spawn` is the `PhaseSpawn` that
     produced the invocation — callers need its `phase`/`next_phase` to resolve
@@ -3273,13 +3279,14 @@ def spawn_phase_worker(tid, step_id, generation, state_dir, log_file,
         table, step_id, tid, log_file, hb_log_file=hb_log_file,
         claude_log_file=claude_log_file, from_step=from_step, attempt=attempt,
         counters=counters, env_file=env_file, extra_env=extra_env,
+        instructions=instructions,
     )
     # Identity before exec (D15). Both files are written by the router's
     # `spawn_agent_pre`/`SubagentStart` on the manual path; neither of those
     # runs here, and every hook that resolves "which ticket and phase am I"
     # reads them.
     session_id = str(uuid.uuid4())
-    _phase_write_identity(tid, spawn, session_id)
+    _phase_write_identity(tid, spawn, session_id, bracket_open=bracket_open)
     if FLEET_OBSERVER_ENABLE:
         # Only under the flag — byte-identical to today otherwise (design.md
         # Goals). Fail-soft: a contract write failure costs this
@@ -5420,14 +5427,12 @@ class Supervisor:
             return False
         action = step.get('action')
 
-        if step.get('phase_dispatch') == 'manual-pickup':
-            # A step the table says phase dispatch does not run (STEP_2_2,
-            # the router's independent plan review, GitHub #667). fleetd's
-            # own preamble records the review as inline, so only a ticket a
-            # router started reaches this. The plan is unreviewed: never
-            # advance to the gate; record the position and say why, once.
-            self._note_manual_pickup_locked(tid, step_id, log_file)
-            return False
+        if step_id == 'STEP_2_2':
+            # The router's independent plan review (GitHub #667), run
+            # through plan-review.sh as the manual router runs it.
+            return self._dispatch_plan_review_locked(
+                tid, table, log_file, hb_log_file, env_file, reason,
+                counters)
 
         if action == 'bash':
             # The step's declared pre_dispatch first: plan-commit.sh commits
@@ -5506,37 +5511,239 @@ class Supervisor:
             return False
 
         # A plain agent/loop step — the common case.
+        spawn_kwargs = {}
+        if step_id == 'STEP_2':
+            # EXEC after a BLOCKED plan review is the plan revision.
+            spawn_kwargs = self._plan_revise_kwargs_locked(
+                tid, log_file, hb_log_file, env_file)
+            if spawn_kwargs is None:
+                return self._act_on_next_step_locked(
+                    tid, _phase_mod._terminal(
+                        1, '', 'plan revise instructions not written'),
+                    table, log_file, hb_log_file, env_file, reason, counters,
+                    step_from=step_id)
         try:
             self.spawn_phase(
                 tid, step_id, log_file, table=table, hb_log_file=hb_log_file,
-                env_file=env_file, counters=counters, reason=reason)
+                env_file=env_file, counters=counters, reason=reason,
+                **spawn_kwargs)
         except (OSError, SpawnError, _phase_mod.PhaseSpawnError) as exc:
             print(f"fleetd[{os.getpid()}]: failed to phase-spawn "
                   f"{tid}/{step_id}: {exc}", file=sys.stderr)
             return False
         return True
 
-    def _note_manual_pickup_locked(self, tid, step_id, log_file):
-        """Leave `tid` at a step phase dispatch does not run, visibly."""
-        print(
-            f"fleetd[{os.getpid()}]: {tid} reached {step_id} — not "
-            f"dispatched under phase-dispatch; leaving for the router "
-            f"(/ticket-auto {tid})"
-        )
-        _store_record_position(
-            str(self._state_dir), tid, step_id, source='dispatch')
-        marker = f'|META|phase-dispatch-skip|warn|{step_id} '
+    # ── Plan review (STEP_2_2; phase-dispatch-complete, design D8) ──────────
+    #
+    # `plan-review.sh` decides everything, as on the manual path: `prepare`
+    # says whether the reviewer runs and on what, `done` judges the result
+    # file, writes the verdict records and closes the bracket, `revise`
+    # writes the instructions of the EXEC re-run. All three are local and
+    # run under the lock, with the explicit item environment. A script that
+    # gives no answer never sends the plan on to the gate.
+
+    def _plan_review_ctx(self, tid, log_file, hb_log_file, env_file,
+                         generation=''):
+        return self._post_dispatch_ctx(
+            tid, {'log_file': log_file, 'hb_log_file': hb_log_file,
+                  'env_file': env_file, 'generation': generation})
+
+    def _plan_review_note(self, tid, log_file, status, msg):
+        print(f"fleetd[{os.getpid()}]: {tid} plan review: {msg}",
+              file=sys.stderr)
+        _orchestration_mod._append(
+            log_file, f'|META|plan-review|{status}|{msg.replace("|", "/")}')
+
+    def _plan_review_unavailable(self, tid, log_file, detail):
+        """The stop for a plan-review script that is not there."""
+        code = _orchestration_mod.GATE_STOP_ROUTER_STEP_UNAVAILABLE
+        _orchestration_mod._append(
+            log_file, f'|META|router-step|fail|{code} — '
+                      f'{str(detail).replace("|", "/")}')
+        return _phase_mod._terminal(1, code, detail)
+
+    def _dispatch_plan_review_locked(self, tid, table, log_file, hb_log_file,
+                                     env_file, reason, counters):
+        """Run `plan-review.sh prepare` and spawn the reviewer, or act on a
+        skip. Returns as `_dispatch_step_locked` does."""
+        step_id = 'STEP_2_2'
+        decision = None
+        if _router_step_mod is None:
+            decision = self._plan_review_unavailable(
+                tid, log_file, 'fleetd.router_step is unavailable')
+        else:
+            ctx = self._plan_review_ctx(tid, log_file, hb_log_file, env_file)
+            prepared = _router_step_mod.plan_review_prepare(
+                tid, log_file, ctx['env'], repos_root=ctx['REPOS_ROOT'])
+            text = ''
+            if prepared.unavailable:
+                decision = self._plan_review_unavailable(
+                    tid, log_file, prepared.detail)
+            elif not prepared.ok:
+                self._plan_review_note(
+                    tid, log_file, 'fail',
+                    f'prepare gave no answer: {prepared.detail}')
+                word = ''
+            elif prepared.ready == _router_step_mod.PLAN_REVIEW_SKIP:
+                state = _router_step_mod.plan_review_state(
+                    log_file, ctx['env'])
+                word = _phase_mod.plan_review_skip_decision(state)
+                if not word:
+                    self._plan_review_note(
+                        tid, log_file, 'fail',
+                        'nothing to spawn, but the plan has no verdict '
+                        f'(state={state or "unreadable"})')
+            else:
+                text = _router_step_mod.read_instructions(
+                    prepared.instructions_file, cwd=ctx.get('cwd'))
+                word = ''
+                if not text:
+                    self._plan_review_note(
+                        tid, log_file, 'fail',
+                        'the reviewer instructions file is empty or '
+                        'unreadable')
+            if decision is None and text:
+                try:
+                    self.spawn_phase(
+                        tid, step_id, log_file, table=table,
+                        hb_log_file=hb_log_file, env_file=env_file,
+                        counters=counters, reason=reason, instructions=text,
+                        bracket_open=True)
+                except (OSError, SpawnError,
+                        _phase_mod.PhaseSpawnError) as exc:
+                    print(f"fleetd[{os.getpid()}]: failed to phase-spawn "
+                          f"{tid}/{step_id}: {exc}", file=sys.stderr)
+                    return False
+                self._plan_review_open_bracket(
+                    tid, table, log_file, prepared.round, ctx['env'])
+                return True
+            if decision is None:
+                decision = _phase_mod.next_step(
+                    table, step_id, None, counters,
+                    plan_review_decision=word)
+        return self._act_on_next_step_locked(
+            tid, decision, table, log_file, hb_log_file, env_file, reason,
+            counters, step_from=step_id)
+
+    def _plan_review_open_bracket(self, tid, table, log_file, round_no, env):
+        """Write the reviewer's `|waiting|` line, the bracket `plan-review.sh
+        done` closes. The one bracket fleetd opens. A failed write is a
+        warning: `done` then opens the bracket late itself."""
+        spawn = (table.get('STEP_2_2') or {}).get('spawn') or {}
+        try:
+            _phase_mod.phase_bracket_open(
+                spawn.get('phase') or 'EXEC',
+                spawn.get('step') or 'plan-review', tid, log_file,
+                description=f'Independent plan review (round {round_no})',
+                env=env)
+        except Exception as exc:
+            self._plan_review_note(
+                tid, log_file, 'warn',
+                f'bracket not opened: {type(exc).__name__}')
+
+    def _plan_revise_kwargs_locked(self, tid, log_file, hb_log_file,
+                                   env_file):
+        """Spawn arguments for STEP_2: `{}` for a plain EXEC, the revise
+        `from_step` and instructions when the last plan review BLOCKED the
+        plan (`plan-review.sh state` says `revise`), None when those
+        instructions could not be written (the reason is in the log).
+
+        Read from the log each time, so a fleetd started between the review
+        and the revision spawns the revision all the same."""
         try:
             lines = (Path(log_file).read_text().splitlines()
                      if log_file else [])
         except OSError:
             lines = []
-        if not any(marker in line for line in lines):
-            _append_pipeline_log_line(
-                str(self._state_dir), tid, 'META', 'phase-dispatch-skip',
-                'warn',
-                f'{step_id} is not run by fleetd phase dispatch — run '
-                f'/ticket-auto {tid} to continue')
+        if (_router_step_mod is None
+                or not _phase_mod.plan_review_router(lines)):
+            return {}
+        ctx = self._plan_review_ctx(tid, log_file, hb_log_file, env_file)
+        state = _router_step_mod.plan_review_state(log_file, ctx['env'])
+        if state != 'revise':
+            if not state:
+                self._plan_review_note(
+                    tid, log_file, 'warn',
+                    'state unreadable before EXEC; EXEC runs without revise '
+                    'instructions and the plan is reviewed after it')
+            return {}
+        revise = _router_step_mod.plan_review_revise(
+            tid, log_file, ctx['env'])
+        text = (_router_step_mod.read_instructions(
+            revise.instructions_file, cwd=ctx.get('cwd'))
+            if revise.ok else '')
+        if not text:
+            self._plan_review_note(
+                tid, log_file, 'fail',
+                'revise instructions not written: '
+                f'{revise.detail or "empty file"}')
+            return None
+        return {'from_step': _phase_mod.PLAN_REVISE_FROM_STEP,
+                'instructions': text}
+
+    def _advance_plan_review_locked(self, tid, entry, table, exit_code):
+        """A reaped reviewer: `plan-review.sh done` first, whatever the
+        exit, then the route it names. The script judges the result file
+        and closes the bracket; the worker's exit is not classified."""
+        step_id = 'STEP_2_2'
+        log_file = entry.get('log_file', '')
+        hb_log_file = entry.get('hb_log_file', '')
+        env_file = entry.get('env_file', '')
+        reason = entry.get('reason', 'phase-dispatch')
+        try:
+            lines = (Path(log_file).read_text().splitlines()
+                     if log_file else [])
+        except OSError:
+            lines = []
+        counters = _phase_mod.resolve_loop_counters(
+            lines, _phase_mod.read_verify_ctl(log_file))
+        if _router_step_mod is None:
+            decision = self._plan_review_unavailable(
+                tid, log_file, 'fleetd.router_step is unavailable')
+        else:
+            gen_file = _worker_gen_file(
+                str(self._state_dir), tid, entry.get('phase', ''),
+                entry.get('generation', 0))
+            text = _phase_mod.worker_return_text(gen_file) or ''
+            ctx = self._plan_review_ctx(tid, log_file, hb_log_file, env_file,
+                                        entry.get('generation') or '')
+            done = _router_step_mod.plan_review_done(
+                tid, log_file, text, ctx['env'])
+            if done.unavailable:
+                decision = self._plan_review_unavailable(
+                    tid, log_file, done.detail)
+            else:
+                if not done.ok:
+                    self._plan_review_note(
+                        tid, log_file, 'fail',
+                        f'verdict not read (reviewer exit {exit_code}): '
+                        f'{done.detail}')
+                decision = _phase_mod.next_step(
+                    table, step_id, None, counters,
+                    plan_review_decision=done.decision)
+        self._act_on_next_step_locked(
+            tid, decision, table, log_file, hb_log_file, env_file, reason,
+            counters, step_from=step_id)
+
+    def _write_exec_terminal_locked(self, tid, table, result, log_file,
+                                    hb_log_file, env_file):
+        """Write `EXEC|exec|done` for a finished EXEC of a ticket whose plan
+        the router reviews. `plan-review.sh` reads that line to tell a
+        revised plan from the one it blocked. Returns False when the line
+        was not written."""
+        try:
+            spawn = (table.get('STEP_2') or {}).get('spawn') or {}
+            ctx = self._plan_review_ctx(tid, log_file, hb_log_file, env_file)
+            _phase_mod.phase_terminal_write(
+                spawn.get('phase') or 'EXEC', spawn.get('step') or 'exec',
+                result, log_file, hb_log_file=hb_log_file,
+                next_phase=spawn.get('next_phase') or '', env=ctx['env'])
+        except Exception as exc:
+            self._plan_review_note(
+                tid, log_file, 'fail',
+                f'EXEC terminal line not written: {type(exc).__name__}')
+            return False
+        return True
 
     def _act_on_next_step_locked(self, tid, decision, table, log_file,
                                  hb_log_file, env_file, reason, counters,
@@ -5640,6 +5847,10 @@ class Supervisor:
             self._advance_router_aux_locked(tid, entry, table)
             return
 
+        if step_id == 'STEP_2_2':
+            self._advance_plan_review_locked(tid, entry, table, exit_code)
+            return
+
         def _read_lines():
             try:
                 return (Path(log_file).read_text().splitlines()
@@ -5687,6 +5898,21 @@ class Supervisor:
             all_lines = _read_lines()
             counters = _phase_mod.resolve_loop_counters(
                 all_lines, _phase_mod.read_verify_ctl(log_file))
+
+        if (step_id == 'STEP_2' and result.result == 'done'
+                and _phase_mod.plan_review_router(all_lines)
+                and not any('|EXEC|exec|done|' in line
+                            for line in bracket_lines)
+                and not self._write_exec_terminal_locked(
+                    tid, table, result, log_file, hb_log_file, env_file)):
+            # Without the line a revised plan reads as not revised, and the
+            # review would send it back to EXEC again and again.
+            self._act_on_next_step_locked(
+                tid, _phase_mod._terminal(
+                    1, '', 'EXEC terminal line not written'),
+                table, log_file, hb_log_file, env_file, reason, counters,
+                step_from=step_id)
+            return
 
         is_bug = False
         if step_id == 'STEP_1':

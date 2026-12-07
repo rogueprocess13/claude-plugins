@@ -739,7 +739,7 @@ class BracketOpenError(RuntimeError):
 
 
 def phase_bracket_open(phase, step, tid, log_file, description='', model='',
-                       lib_dir=None, timeout=30):
+                       lib_dir=None, timeout=30, env=None):
     """Open a phase's bracket: the `|waiting|` line and `META|model`.
 
     Delegates to the bash helper of the same name so the line grammar keeps
@@ -757,8 +757,10 @@ def phase_bracket_open(phase, step, tid, log_file, description='', model='',
         'PHASE="$PBO_PHASE" STEP="$PBO_STEP" TICKET_ID="$PBO_TID" '
         'DESCRIPTION="$PBO_DESC" LOG_FILE="$PBO_LOG_FILE" MODEL="$PBO_MODEL"'
     )
+    # `env` is the caller's explicit environment; without one the helper
+    # runs in fleetd's own, as before.
     env = {
-        **os.environ,
+        **(env if env is not None else os.environ),
         'PBO_HELPER': str(helper),
         'PBO_PHASE': str(phase or ''),
         'PBO_STEP': str(step or ''),
@@ -1101,8 +1103,13 @@ def _render_instructions(text, counters):
 
 def build_phase_spawn(table, step_id, tid, log_file, hb_log_file='',
                       claude_log_file='', from_step='', attempt=None,
-                      counters=None, env_file='', extra_env=None):
+                      counters=None, env_file='', extra_env=None,
+                      instructions=None):
     """Build the prompt and environment for one phase worker.
+
+    `instructions`, when given, replaces the table's own text verbatim (no
+    counter substitution): plan review and its plan revision take theirs
+    from the file `plan-review.sh` wrote.
 
     `counters` supplies the loop counters the table's instructions interpolate
     (`VERIFY_ATTEMPTS`, `ITERATION`); `attempt` is the 1-based attempt number
@@ -1122,7 +1129,9 @@ def build_phase_spawn(table, step_id, tid, log_file, hb_log_file='',
         flags = f'{flags} --from-step {from_step}'
 
     counters = dict(counters or {})
-    instructions = _render_instructions(spawn.get('instructions', ''), counters)
+    if instructions is None:
+        instructions = _render_instructions(
+            spawn.get('instructions', ''), counters)
 
     prompt = f'{skill} {tid} {flags}'.strip()
     if instructions:
@@ -1479,7 +1488,7 @@ def spawn_meta_path(tid):
 
 
 def write_spawn_meta(tid, spawn, session_id, pinger_pid='', watchdog_pid='',
-                     model=None, meta_dir=None):
+                     model=None, meta_dir=None, bracket_open=False):
     """Write the spawn-meta file for a fleetd-dispatched phase, before exec.
 
     `agent-activity.sh`, `tool-error-capture.sh` and `token-tracker.sh` all
@@ -1498,6 +1507,10 @@ def write_spawn_meta(tid, spawn, session_id, pinger_pid='', watchdog_pid='',
     event is the real one for this spawn.
 
     Written before `execvpe` so no hook can fire against a missing file.
+
+    `bracket_open` adds `CLOSED=0`, `spawn_agent_pre`'s mark of an open
+    bracket: the script that closes this spawn's bracket
+    (`plan-review.sh done`) then pairs its terminal line with it.
     """
     meta_dir = Path(meta_dir) if meta_dir else ticket_tmp_dir()
     path = meta_dir / f'ticket-auto-{_scratch_tid(tid)}-spawn-meta.txt'
@@ -1519,6 +1532,8 @@ def write_spawn_meta(tid, spawn, session_id, pinger_pid='', watchdog_pid='',
     if model is None:
         model = os.environ.get('ANTHROPIC_MODEL', 'unknown')
     lines.append(f'MODEL={model}')
+    if bracket_open:
+        lines.append('CLOSED=0')
     path.write_text('\n'.join(lines) + '\n')
     # 0600 whatever the umask: plog.sh trusts this file to name its log only
     # when nobody else can write it (GitHub #619).
@@ -2251,7 +2266,8 @@ HANDLED_ACTIONS = frozenset({
 # Every step id `next_step` routes. A table step outside this set has no
 # transition under phase dispatch (`orchestration.coverage_problems`).
 ROUTED_STEPS = frozenset({
-    'STEP_1', 'STEP_1_5', 'STEP_2', 'STEP_2_5', 'STEP_3', 'STEP_3_5',
+    'STEP_1', 'STEP_1_5', 'STEP_2', 'STEP_2_2', 'STEP_2_5', 'STEP_3',
+    'STEP_3_5',
     'STEP_4', 'STEP_4_5', 'STEP_4_6', 'STEP_5', 'STEP_5_5', 'STEP_6',
     PR_ITERATE,
 })
@@ -2371,9 +2387,6 @@ def route_pr_feedback(table, feedback, counters, detail='pr-review passed'):
     return _advance('STEP_5', detail)
 
 
-# The table's mark for a step phase dispatch leaves to the manual router.
-MANUAL_PICKUP = 'manual-pickup'
-
 # `plan-review.sh`'s answers (`PLAN_REVIEW_READY=skip` from `prepare`,
 # `PLAN_REVIEW_DECISION` from `done`) and the two gate-stop codes it writes.
 PLAN_REVIEW_SKIP = 'skip'
@@ -2415,6 +2428,27 @@ def route_plan_review(decision):
     return _terminal(1, GATE_STOP_PLAN_REVIEW_NO_VERDICT,
                      'plan review could not be judged '
                      f'(decision={decision!r})')
+
+
+def plan_review_skip_decision(state):
+    """The decision for a `PLAN_REVIEW_READY=skip`, given `plan-review.sh
+    state`'s word. Pure.
+
+    `prepare` answers skip for every state but `review`, and also when it
+    could not write its instructions file. Only a plan with a verdict
+    (`resolved`, which a logged skip is too) or a ticket whose review ran
+    inline (`off`) may go to the gate. `revise` goes back to STEP_2,
+    `stopped` ends the run on the stop already in the log, and anything
+    else (`review`, an unreadable state) ends it with
+    `PLAN_REVIEW_NO_VERDICT`.
+    """
+    if state in ('resolved', 'off'):
+        return PLAN_REVIEW_SKIP
+    if state == 'revise':
+        return PLAN_REVIEW_RETRY
+    if state == 'stopped':
+        return PLAN_REVIEW_EXHAUSTED
+    return ''
 
 
 def _gate_reconcile_held(log_lines):
@@ -2470,9 +2504,7 @@ def next_step(table, step_id, result, counters, log_lines=(), is_bug=False,
     review, GitHub #667) instead of the gate, because EXEC skipped its inline
     review. `plan_review_decision` routes STEP_2_2 itself
     (`route_plan_review`): `plan-review.sh`'s own answer, which the
-    supervisor reads through `router_step`. While the table marks the step
-    `phase_dispatch: manual-pickup`, fleetd does not run it and STEP_2_2 has
-    no transition here.
+    supervisor reads through `router_step`.
 
     `pr_feedback` is the feedback check's answer for a passed PR review and
     for a finished STEP_5_5 (`route_pr_feedback`); `reapprove_exit` is
@@ -2513,10 +2545,6 @@ def next_step(table, step_id, result, counters, log_lines=(), is_bug=False,
         return _advance('STEP_2_5', 'exec done')
 
     if step_id == 'STEP_2_2':
-        if table.get(step_id).get('phase_dispatch') == MANUAL_PICKUP:
-            raise DispatchTableError(
-                'next_step: STEP_2_2 (plan review) is not dispatched under '
-                'phase dispatch; lib/plan-review.sh decides its transition')
         return route_plan_review(plan_review_decision)
 
     if step_id in ('STEP_2_5', 'STEP_3'):

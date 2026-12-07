@@ -605,11 +605,14 @@ ticket_preamble_run() {
   fi
 
   # Independent plan review (GitHub #667, lib/plan-review.sh). The line is the
-  # per-ticket decision, written once: `router` when the manual router
-  # (NEW_RUN=true, which is also a ticket-level fleetd worker) will run
-  # STEP_2_2, `inline …` when the flag is on but this caller is fleetd's phase
-  # dispatch, which does not run that step, so ticket-appraise-exec keeps its
-  # inline Step 3.6. TICKET_ROUTER_PLAN_REVIEW: `complex` (the default) reviews
+  # per-ticket decision, written once: `router` when the caller runs
+  # STEP_2_2, `inline …` when it does not, so ticket-appraise-exec keeps its
+  # inline Step 3.6. The manual router (NEW_RUN=true, which is also a
+  # ticket-level fleetd worker) runs it. fleetd's phase dispatch runs it when
+  # it says so with TICKET_PLAN_REVIEW_DISPATCH=fleetd in the environment (an
+  # environment value, so an older fleetd that does not run the step never
+  # sets it and an older preamble ignores it). TICKET_ROUTER_PLAN_REVIEW:
+  # `complex` (the default) reviews
   # complex tickets (`router`; plan-review.sh prepare skips a simple one),
   # `true` every ticket (`router — every ticket`), `false` none (no line). Any
   # other value warns and counts as `complex`.
@@ -624,10 +627,10 @@ ticket_preamble_run() {
   esac
   if [ "$_tp_prv" != "false" ] &&
     ! grep -q '^[^|]*|META|plan-review|info|' "$LOG_FILE" 2>/dev/null; then
-    if [ "$NEW_RUN" = "true" ]; then
+    if [ "$NEW_RUN" = "true" ] || [ "${TICKET_PLAN_REVIEW_DISPATCH:-}" = "fleetd" ]; then
       _plog "$LOG_FILE" "META" "plan-review" "info" "$_tp_prv_mark"
     else
-      _plog "$LOG_FILE" "META" "plan-review" "info" "inline — fleetd phase dispatch does not run STEP_2_2; the review stays in ticket-appraise-exec Step 3.6"
+      _plog "$LOG_FILE" "META" "plan-review" "info" "inline — this caller does not run STEP_2_2; the review stays in ticket-appraise-exec Step 3.6"
     fi
   fi
 

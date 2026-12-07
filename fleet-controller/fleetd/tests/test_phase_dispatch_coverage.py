@@ -52,14 +52,11 @@ TID = 'TST-1'
 # phase-dispatch-complete that closes each. A slice that closes a gap removes
 # its line; the list is empty when the change is complete.
 OPEN_GAPS = {
-    'G2': 'slice 9: plan review (STEP_2_2) is dispatched',
     'G3': 'slice 10: the maintenance sequence (STEP_5) is dispatched',
 }
 
 # A coverage problem of the table maps to the gap that explains it.
 _PROBLEM_GAPS = {
-    ('unrouted', 'STEP_2_2'): 'G2',
-    ('manual-pickup', 'STEP_2_2'): 'G2',
 }
 
 _STUB = '''#!/usr/bin/env bash

@@ -802,8 +802,9 @@ test_dashboard_fields_only_in_new_run_mode() {
 # Independent plan review (#667): the flag is read once and recorded.
 # `false` writes nothing; unset is `complex` (the default) and the router
 # (NEW_RUN=true) records `router`; `true` records `router — every ticket`; an
-# invalid value warns and counts as `complex`; fleetd's phase dispatch (no
-# NEW_RUN) records `inline`, because it does not run STEP_2_2.
+# invalid value warns and counts as `complex`; a caller with no NEW_RUN
+# records `inline`, because it does not run STEP_2_2, unless it says it does
+# with TICKET_PLAN_REVIEW_DISPATCH=fleetd (fleetd's phase dispatch).
 test_plan_review_marker_off_router_and_fleetd() {
   _sandbox_new
   local log
@@ -823,12 +824,22 @@ test_plan_review_marker_off_router_and_fleetd() {
   local err="$_SANDBOX/prv-invalid.err"
   TICKET_ROUTER_PLAN_REVIEW=yes _preamble TEST-PRE-34 NEW_RUN=true >/dev/null 2>"$err"
   local ilog="$_SANDBOX/logs/TEST-PRE-34-pipeline.log"
+  (unset TICKET_ROUTER_PLAN_REVIEW && TICKET_PLAN_REVIEW_DISPATCH=fleetd _preamble TEST-PRE-35 >/dev/null)
+  local dlog="$_SANDBOX/logs/TEST-PRE-35-pipeline.log"
+  TICKET_ROUTER_PLAN_REVIEW=false TICKET_PLAN_REVIEW_DISPATCH=fleetd _preamble TEST-PRE-36 >/dev/null
+  local dofflog="$_SANDBOX/logs/TEST-PRE-36-pipeline.log"
+  # Any other value is not the fleetd mark.
+  (unset TICKET_ROUTER_PLAN_REVIEW && TICKET_PLAN_REVIEW_DISPATCH=yes _preamble TEST-PRE-37 >/dev/null)
+  local dbadlog="$_SANDBOX/logs/TEST-PRE-37-pipeline.log"
   [ "$off_n" -eq 0 ] &&
     [ "$(grep -c '|META|plan-review|info|router$' "$rlog")" -eq 1 ] &&
     [ "$(grep -c '|META|plan-review|' "$rlog")" -eq 1 ] &&
     [ "$(bash "$_SANDBOX/lib/plan-review.sh" mode --log-file "$rlog")" = router ] &&
     [ "$(grep -c '|META|plan-review|info|' "$flog")" -eq 1 ] &&
-    grep -q '|META|plan-review|info|inline — fleetd phase dispatch does not run STEP_2_2' "$flog" &&
+    grep -q '|META|plan-review|info|inline — this caller does not run STEP_2_2' "$flog" &&
+    [ "$(grep -c '|META|plan-review|info|router$' "$dlog")" -eq 1 ] &&
+    [ "$(grep -c '|META|plan-review|' "$dofflog")" -eq 0 ] &&
+    grep -q '|META|plan-review|info|inline — ' "$dbadlog" &&
     [ "$(bash "$_SANDBOX/lib/plan-review.sh" mode --log-file "$flog")" = inline ] &&
     [ "$(bash "$_SANDBOX/lib/plan-review.sh" mode --log-file "$log")" = inline ] &&
     [ "$(grep -c '|META|plan-review|info|router — every ticket$' "$alog")" -eq 1 ] &&

@@ -359,6 +359,7 @@ PLAN_REVIEW_SCRIPT = 'plan-review.sh'
 PLAN_REVIEW_SPAWN = 'spawn'
 PLAN_REVIEW_SKIP = 'skip'
 PLAN_REVIEW_DECISIONS = ('advance', 'retry', 'exhausted', 'invalid')
+PLAN_REVIEW_STATES = ('off', 'review', 'revise', 'resolved', 'stopped')
 
 PlanReviewPrepare = namedtuple(
     'PlanReviewPrepare',
@@ -502,6 +503,26 @@ def plan_review_revise(tid, log_file, env, ticket_dir='', lib_dir=None,
     return PlanReviewRevise(
         True, fields['PLAN_REVISE_INSTRUCTIONS_FILE'],
         _int(fields.get('PLAN_REVISE_ROUND')), '', False)
+
+
+def plan_review_state(log_file, env, lib_dir=None, timeout=None):
+    """`plan-review.sh state <log>`: `off`, `review`, `revise`, `resolved`
+    or `stopped`; '' when the script gave no answer."""
+    script = lib_dir_path(lib_dir) / PLAN_REVIEW_SCRIPT
+    if not script.is_file() or not log_file:
+        return ''
+    env = dict(env or {})
+    env.setdefault('CLAUDE_SKILLS_LIB', str(lib_dir_path(lib_dir)))
+    try:
+        run = run_group(['bash', str(script), 'state', str(log_file)],
+                        timeout or _timeout(TIMEOUT_PLAN_REVIEW),
+                        cwd=project_dir_for(log_file), env=env)
+    except (OSError, subprocess.TimeoutExpired):
+        return ''
+    word = run.stdout.strip()
+    if run.returncode != 0 or word not in PLAN_REVIEW_STATES:
+        return ''
+    return word
 
 
 def read_instructions(path, cwd=None, limit=16384):
