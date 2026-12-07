@@ -10,6 +10,7 @@
 #                  [--hb-log-file H] [--out P]
 #   router-step.sh inspector-done <PHASE> <TICKET-ID> [--result-file P] [--log-file F]
 #   router-step.sh retro-check --log-file F [--hb-log-file H] [--no-drift-log]
+#   router-step.sh pr-feedback-check <TICKET-ID> --log-file F
 #
 # Every option value that is still an unfilled `{PLACEHOLDER}` reads as empty.
 # --result-file defaults to ./logs/<TICKET-ID>-agent-return.txt, the file the
@@ -81,6 +82,13 @@
 #   Prints NEEDS_RETRO=true|false, DRIFT=true|false and RETRO_REASONS=<list>
 #   (comma-separated, shell-quoted), all eval-safe.
 #
+# pr-feedback-check — after a passed PR review: prints NEXT=STEP_6 (the pull
+# request is merged or closed), NEXT=STEP_5_5 (a person commented after the
+# bot's last comment) or NEXT=STEP_5. A `gh` that is unavailable or fails
+# prints NEXT=STEP_5 and writes META|pr-feedback-check|warn|. The check is
+# pr_feedback_check (lib/pr-feedback-check.sh), which detect-resume.sh calls
+# too.
+#
 # No subcommand changes a log step name, a phase name or the grammar
 # detect-resume.sh parses, and none writes META|outcome.
 #
@@ -103,7 +111,7 @@ _RS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 RS_DESIGNED_FALLBACKS="worktree-env impact-data"
 
 _rs_usage() {
-  sed -n '4,12p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
+  sed -n '4,13p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
   exit 2
 }
 
@@ -137,6 +145,12 @@ post-spawn | inspector | inspector-done)
   case "$_rs_tid" in "" | -* | "{"*"}") _rs_usage ;; esac
   ;;
 retro-check) ;;
+pr-feedback-check)
+  [ $# -ge 1 ] || _rs_usage
+  _rs_tid="$1"
+  shift
+  case "$_rs_tid" in "" | -* | "{"*"}") _rs_usage ;; esac
+  ;;
 *) _rs_usage ;;
 esac
 
@@ -424,7 +438,16 @@ _rs_retro_check() {
   return 0
 }
 
+# ── pr-feedback-check ─────────────────────────────────────────────────────────
+_rs_pr_feedback_check() {
+  [ -n "$_rs_log_file" ] || _rs_usage
+  # shellcheck source=pr-feedback-check.sh
+  source "$_RS_DIR/pr-feedback-check.sh"
+  pr_feedback_check "$_rs_log_file"
+}
+
 case "$_rs_cmd" in
+pr-feedback-check) _rs_pr_feedback_check ;;
 post-spawn) _rs_post_spawn ;;
 inspector) _rs_inspector ;;
 inspector-done) _rs_inspector_done ;;

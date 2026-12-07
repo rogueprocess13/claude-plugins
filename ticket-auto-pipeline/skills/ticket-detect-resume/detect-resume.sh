@@ -19,6 +19,13 @@ if [ -f "$LIB_DIR/manifest-read.sh" ]; then
 elif [ -f "$SCRIPT_DIR/../../lib/manifest-read.sh" ]; then
   source "$SCRIPT_DIR/../../lib/manifest-read.sh"
 fi
+# pr-feedback-check.sh — the merged / human-comment check after a passed PR
+# review (shared with fleetd through router-step.sh).
+if [ -f "$LIB_DIR/pr-feedback-check.sh" ]; then
+  source "$LIB_DIR/pr-feedback-check.sh"
+elif [ -f "$SCRIPT_DIR/../../lib/pr-feedback-check.sh" ]; then
+  source "$SCRIPT_DIR/../../lib/pr-feedback-check.sh"
+fi
 # verify-checkpoint.sh — attempt-scoped VERIFY_FROM / VERIFY_CHECKPOINT
 # (DET-RV-16). Same two-location lookup as manifest-read.sh above, but the
 # fallback is resolved from BASH_SOURCE: a sourced lib may reassign
@@ -360,37 +367,13 @@ else
     # skipping straight to Document + merge on an unresolved WARN (#407).
     RESUME_STEP="STEP_4_6"
   elif grep -q '^[^|]*|PR-REVIEW|pr-review|done|' "$LOG_FILE"; then
-    # PR merge-status check: merged → STEP_6, open with human comments → STEP_5_5, else → STEP_5
-    _pr_number=$(grep '^[^|]*|PR-REVIEW|checkout-pr|done|' "$LOG_FILE" 2>/dev/null | tail -1 | awk -F'|' '{print $5}' || true)
-    _gh_available=false
-    if command -v gh &>/dev/null && gh auth status &>/dev/null 2>&1; then
-      _gh_available=true
-    fi
-    if $_gh_available && [ -n "$_pr_number" ]; then
-      _pr_state=$(gh pr view "$_pr_number" --json state --jq '.state' 2>/dev/null || echo "unknown")
-      if [ "$_pr_state" = "MERGED" ] || [ "$_pr_state" = "CLOSED" ]; then
-        RESUME_STEP="STEP_6"
-      else
-        # PR is open — resolve bot identity and check for human comments
-        _bot_user=$(gh api user --jq '.login' 2>/dev/null || echo "")
-        _pr_comments=$(gh pr view "$_pr_number" --json comments --jq '.comments[] | select(.author.login != "'"$_bot_user"'" and .author.login != "github-actions[bot]") | {createdAt: .createdAt, author: .author.login, body: .body}' 2>/dev/null || echo "[]")
-        # Find last bot comment timestamp as boundary
-        _last_bot_ts=$(gh pr view "$_pr_number" --json comments --jq '[.comments[] | select(.author.login == "'"$_bot_user"'" or .author.login == "github-actions[bot]")] | last | .createdAt' 2>/dev/null || echo "")
-        _has_new_human=$(echo "$_pr_comments" |
-          jq -e --arg ts "$_last_bot_ts" 'select(.createdAt > $ts)' >/dev/null 2>&1 &&
-          echo true || echo false)
-        if [ "$_has_new_human" = "true" ]; then
-          RESUME_STEP="STEP_5_5"
-        else
-          RESUME_STEP="STEP_5"
-        fi
-      fi
-    else
-      # gh unavailable or no PR number found — fall back to STEP_5 (Document + Wiki)
-      RESUME_STEP="STEP_5"
-      if ! $_gh_available; then
-        _plog "$LOG_FILE" "META" "pr-comment-check" "warn" "gh unavailable — falling back to STEP_5"
-      fi
+    # PR merge-status check: merged → STEP_6, open with human comments →
+    # STEP_5_5, else → STEP_5. One copy, shared with fleetd
+    # (lib/pr-feedback-check.sh, `router-step.sh pr-feedback-check`).
+    RESUME_STEP="STEP_5"
+    if declare -f pr_feedback_check >/dev/null 2>&1; then
+      _pfc_next=$(pr_feedback_check "$LOG_FILE" | sed -n 's/^NEXT=//p' | tail -1) || _pfc_next=""
+      case "$_pfc_next" in STEP_5 | STEP_5_5 | STEP_6) RESUME_STEP="$_pfc_next" ;; esac
     fi
   elif grep -q '^[^|]*|VERIFY|verify|done|PASS' "$LOG_FILE"; then
     RESUME_STEP="STEP_4_6"

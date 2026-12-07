@@ -469,7 +469,30 @@ test_simple_from_notes_merges() {
 # Both merge paths, same inputs (no Merge Policy, a ticket workspace whose
 # notes.md carries the score, one log that records the mode and the outcome):
 # the router's auto-merge.sh and the review's pr-merge-gate.sh must give the
+# _bp_review_lines [case] — the branch record and the PR review of one
+# fixture log. `case` is the table's sixth column (empty: a passed review).
+_bp_review_lines() {
+  local c="${1:-}" verdict=PASS terminal="OK — Verdict: all requirements addressed"
+  [ "$c" = no-branch ] ||
+    echo '2026-10-01T00:00:00Z|META|branch-context|info|base=main;integration=;source=default;ticket=feat;uat-policy=per-ticket;merge-policy='
+  if [ "$c" = multi-repo ]; then
+    echo '2026-10-01T00:00:00Z|META|pr-created|info|{"pr":7,"url":"https://github.com/acme/api/pull/7","repo":"acme/api"}'
+    echo '2026-10-01T00:00:00Z|META|pr-created|info|{"pr":12,"url":"https://github.com/acme/web/pull/12","repo":"acme/web"}'
+  fi
+  echo '2026-10-01T00:00:01Z|PR-REVIEW|pr-review|waiting|Agent launched — Review the PR'
+  [ "$c" = no-pr ] || echo '2026-10-01T00:00:01Z|PR-REVIEW|checkout-pr|done|12'
+  if [ "$c" = review-warn ]; then
+    verdict=WARN terminal="WARN — Verdict: changes requested"
+  fi
+  if [ "$c" != review-unparsed ]; then
+    echo '2026-10-01T00:00:02Z|META|phase-route-anchor|info|PR-REVIEW attempt=1'
+    echo '2026-10-01T00:00:02Z|META|phase-result|info|{"phase":"PR-REVIEW","claimed_verdict":"'"$verdict"'","parse_status":"ok"}'
+  fi
+  echo "2026-10-01T00:00:02Z|PR-REVIEW|pr-review|done|$terminal"
+}
+
 # same answer. _both_paths <score> <mode> <outcome> [extra log line]
+# With _BP_CASE set, only auto-merge.sh is asked and one number is printed.
 # <score> `none` writes no notes.md (unknown complexity).
 _both_paths() {
   local score="$1" mode="$2" outcome="$3" extra="${4:-}" am_rc=0 log="$_ws/am.log"
@@ -483,14 +506,7 @@ _both_paths() {
     [ -z "$_bp_label" ] || echo "2026-10-01T00:00:00Z|META|outcome-label|info|$_bp_label" >>"$log"
   done
   [ -z "$extra" ] || echo "$extra" >>"$log"
-  cat >>"$log" <<'LOG'
-2026-10-01T00:00:00Z|META|branch-context|info|base=main;integration=;source=default;ticket=feat;uat-policy=per-ticket;merge-policy=
-2026-10-01T00:00:01Z|PR-REVIEW|pr-review|waiting|Agent launched — Review the PR
-2026-10-01T00:00:01Z|PR-REVIEW|checkout-pr|done|12
-2026-10-01T00:00:02Z|META|phase-route-anchor|info|PR-REVIEW attempt=1
-2026-10-01T00:00:02Z|META|phase-result|info|{"phase":"PR-REVIEW","claimed_verdict":"PASS","parse_status":"ok"}
-2026-10-01T00:00:02Z|PR-REVIEW|pr-review|done|OK — Verdict: all requirements addressed
-LOG
+  _bp_review_lines "${_BP_CASE:-}" >>"$log"
   cp "$log" "$_ws/log"
   : >"$_ws/env.sh"
   local am_score="$score"
@@ -498,6 +514,10 @@ LOG
   (cd "$_ws" && PATH="$_ws/bin:$PATH" AUTONOMY="" MERGE_POLICY="" INTEGRATION_BRANCH="" \
     REPOS_ROOT="$_ws/root" bash "$LIB_DIR/auto-merge.sh" --env-file "$_ws/env.sh" --autonomy "${_BP_AUTONOMY-auto}" \
     --complexity "$am_score" --dry-run TEST-7 "$log" >/dev/null 2>&1) || am_rc=$?
+  if [ -n "${_BP_CASE:-}" ]; then
+    echo "$am_rc"
+    return 0
+  fi
   _AUTONOMY="${_BP_AUTONOMY-auto}" _COMPLEXITY="" _REPOS_ROOT="$_ws/root" _pmg
   echo "$am_rc $_rc"
 }
@@ -524,20 +544,33 @@ test_both_merge_paths_agree() {
 _MERGE_RULE_TABLE="$SCRIPT_DIR/fixtures/merge-rule/table.tsv"
 
 test_merge_rule_table_both_bash_paths() {
-  local ok=1 n=0 score req logmode outcome want got exp
+  local ok=1 n=0 score req logmode outcome want tcase got exp
   [ -f "$_MERGE_RULE_TABLE" ] || return 1
-  while IFS=$'\t' read -r score req logmode outcome want; do
+  while IFS=$'\t' read -r score req logmode outcome want tcase; do
     case "$score" in "" | "#"*) continue ;; esac
     [ "$req" != - ] || req=""
     [ "$logmode" != - ] || logmode=""
     [ "$outcome" != - ] || outcome=""
+    [ "$tcase" != - ] || tcase=""
+    # auto-merge.sh has no already-merged rule (see the table's header).
+    [ "$tcase" != already-merged ] || continue
     _setup
-    got=$(_BP_AUTONOMY="$req" _both_paths "$score" "$logmode" "$outcome")
+    got=$(_BP_AUTONOMY="$req" _BP_CASE="$tcase" _both_paths "$score" "$logmode" "$outcome")
+    if [ -n "$tcase" ]; then
+      # A case row: auto-merge.sh alone.
+      exp="3"
+      [ "$want" != yes ] || exp="0"
+      if [ "$tcase" = multi-repo ] && ! grep -q '^pr view 12 --repo acme/web ' "$_ws/gh.calls"; then
+        echo "  multi-repo: the head was not read from acme/web" >&2
+        ok=0
+      fi
+    else
+      exp="3 3"
+      [ "$want" != yes ] || exp="0 0"
+    fi
     _teardown
-    exp="3 3"
-    [ "$want" != yes ] || exp="0 0"
     if [ "$got" != "$exp" ]; then
-      echo "  $score req=$req log=$logmode outcome=$outcome: want $want, got '$got'" >&2
+      echo "  $score req=$req log=$logmode outcome=$outcome case=$tcase: want $want, got '$got'" >&2
       ok=0
     fi
     n=$((n + 1))

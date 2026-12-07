@@ -492,6 +492,29 @@
       "description": "PR review with router-managed iteration."
     },
     {
+      "step_id": "PR_ITERATE",
+      "render": false,
+      "table_label": "`PR_ITERATE`",
+      "table_action": "Spawn `ticket-pr-iterate` (PR iteration loop body)",
+      "action": "agent",
+      "aliases": [],
+      "spawn": {
+        "step": "pr-iterate",
+        "phase": "PR-REVIEW",
+        "skill": "/ticket-auto-pipeline:ticket-pr-iterate",
+        "from_step_var": null,
+        "extra_flags": "",
+        "next_phase": "PR-REVIEW",
+        "description": "Iterate on PR feedback",
+        "instructions": "Apply the requested changes from the PR review.",
+        "loop_bearing": true,
+        "agent": null
+      },
+      "pre_dispatch": [],
+      "post_dispatch": [],
+      "description": "The STEP_4_6 loop body, as a row for fleetd phase dispatch only (render: false keeps it out of the router's rendered table; the router spawns it from the STEP_4_6 prose). After it fleetd runs gate-check.sh --mode reapprove, then STEP_4."
+    },
+    {
       "step_id": "STEP_5",
       "table_label": "`STEP_5`",
       "table_action": "Spawn `ticket-document`, then `wiki-maintenance` (sequential)",

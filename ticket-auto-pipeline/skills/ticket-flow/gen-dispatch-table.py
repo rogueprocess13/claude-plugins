@@ -51,7 +51,10 @@ def load_steps(table_path):
         for field in ("step_id", "table_label", "table_action"):
             if field not in step:
                 die(f"steps[{i}] is missing required field '{field}'")
-    return steps
+    # A step with `"render": false` is one fleetd dispatches from the table
+    # while the router keeps its own prose for it (`PR_ITERATE`): it has no
+    # table row and names no agent in the rendered block.
+    return [step for step in steps if step.get("render") is not False]
 
 
 def _step_agents(step):
