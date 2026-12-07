@@ -163,6 +163,24 @@ _ec_lib_sync_rows() {
   return 0
 }
 
+# Minimum versions between plugins (requires.tsv, read by lib/plugin-root.sh):
+# one "status|<plugin> needs <other> >= <minimum>|<other> <found>|note" line
+# per requirement. ok, or warn when the other plugin is older than the minimum
+# or not installed. Reads only; never an issue.
+_ec_requires_rows() {
+  [ -f "$SCRIPT_DIR/plugin-root.sh" ] || return 0
+  local out plugin own needs minimum have state
+  out=$(bash "$SCRIPT_DIR/plugin-root.sh" requires 2>/dev/null) || return 0
+  while IFS='|' read -r _ plugin own needs minimum have state; do
+    case "$state" in
+    ok) printf 'ok|%s needs %s >= %s|%s %s|\n' "$plugin" "$needs" "$minimum" "$needs" "$have" ;;
+    below) printf 'warn|%s needs %s >= %s|%s %s|%s %s is older than the minimum — update %s (claude plugin update), then start a new session and restart fleetd\n' "$plugin" "$needs" "$minimum" "$needs" "$have" "$needs" "$have" "$needs" ;;
+    missing) printf 'warn|%s needs %s >= %s|%s not installed|%s is not installed — install it (claude plugin install), then start a new session\n' "$plugin" "$needs" "$minimum" "$needs" "$needs" ;;
+    esac
+  done < <(sed -n '/^REQUIRES|/p' <<<"$out")
+  return 0
+}
+
 # REPOS_ROOT for the anchor: env first, then the project's CLAUDE.md (the same
 # order ticket-preamble.sh uses).
 _env_check_repos_root() {
@@ -499,6 +517,14 @@ if [ "${_MODE:-full}" = "validate" ]; then
     warn) warn "shared scripts in ~/.claude/skills/lib ($_ls_value)" "$_ls_note" ;;
     esac
   done < <(_ec_lib_sync_rows)
+
+  # Minimum versions between plugins: never a failure.
+  while IFS='|' read -r _rq_status _rq_value _rq_found _rq_note; do
+    case "${_rq_status:-}" in
+    ok) pass "$_rq_value ($_rq_found)" ;;
+    warn) warn "$_rq_value ($_rq_found)" "$_rq_note" ;;
+    esac
+  done < <(_ec_requires_rows)
 
   echo ""
   say "check" "token tracker hooks"
@@ -923,6 +949,14 @@ while IFS='|' read -r _ls_status _ls_value _ls_note; do
     _var "LIB_SYNC" "$_ls_status" "$_ls_value" "~/.claude/skills/lib" "$_ls_note"
   fi
 done < <(_ec_lib_sync_rows)
+
+# One PLUGIN_REQUIRES row per minimum version a plugin's requires.tsv names.
+# Never an issue: an update changes two plugins seconds apart.
+while IFS='|' read -r _rq_status _rq_value _rq_found _rq_note; do
+  if [ -n "${_rq_status:-}" ]; then
+    _var "PLUGIN_REQUIRES" "$_rq_status" "$_rq_value" "$_rq_found" "$_rq_note"
+  fi
+done < <(_ec_requires_rows)
 
 # ── Hooks ───────────────────────────────────────────────────────────────────
 

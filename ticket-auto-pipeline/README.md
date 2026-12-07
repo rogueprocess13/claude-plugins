@@ -702,6 +702,8 @@ The SessionStart hook re-syncs the shared scripts on next launch. It records wha
 
 **Upgrade note:** after upgrading to these versions (ticket-auto-pipeline 0.188.0, fleet-controller 0.74.0, ticket-planner 0.92.0, grill-me 0.8.0) start one new session and restart fleetd. Leftovers from before these versions are not removed automatically. These are files that versions before 0.188.0 copied and later versions dropped; a file in `~/.claude/skills/lib` that no `.sync-*.json` there lists and that is not your own may be deleted by hand. Your Linear config, env vars, and state files are untouched.
 
+**Upgrade note (ticket-auto-pipeline 0.189.0, fleet-controller 0.75.0, ticket-planner 0.93.0, grill-me 0.9.0):** point the fleetd service unit or watchdog at `fleet-controller/bin/fleetd-start.sh` once (install a stable copy, for example `sudo install -m 0755 <fleet-controller folder>/bin/fleetd-start.sh /usr/local/bin/`, and remove any `PYTHONPATH` line). It finds the installed version on every start, so later updates need no edit. A watchdog matches the process with `pgrep -f 'fleetd/__main__.py'`, and a script that reads the pidfile takes line 1 only (line 2 is the version). Each plugin also ships `requires.tsv` with the minimum version of the plugins it calls; a plugin below its minimum is a `PLUGIN_REQUIRES` warning row in `/ticket-env-check` and one `META|plugin-requires|warn` log line, never a failure.
+
 Check the [CHANGELOG](../CHANGELOG.md) for what changed between versions.
 
 ## State

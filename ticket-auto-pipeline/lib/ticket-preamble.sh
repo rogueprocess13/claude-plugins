@@ -656,6 +656,18 @@ ticket_preamble_run() {
       _plog "$LOG_FILE" "META" "version-change" "warn" "$_tp_vc_msg"
     fi
   fi
+  # Minimum versions between plugins (requires.tsv, installed-root-resolution
+  # B5): one META|plugin-requires|warn line per requirement that is not met,
+  # once per message per log. A warning only: nothing is blocked.
+  local _tp_rq_line=""
+  if [ -f "$_TP_LIB_DIR/plugin-root.sh" ]; then
+    while IFS= read -r _tp_rq_line; do
+      _tp_rq_line="${_tp_rq_line//|/ }"
+      if [ -n "$_tp_rq_line" ] && ! grep -qF "|META|plugin-requires|warn|$_tp_rq_line" "$LOG_FILE" 2>/dev/null; then
+        _plog "$LOG_FILE" "META" "plugin-requires" "warn" "$_tp_rq_line"
+      fi
+    done < <(bash "$_TP_LIB_DIR/plugin-root.sh" warnings 2>/dev/null || true)
+  fi
   if [ "$SKIP_PREFLIGHT" != "true" ]; then
     run_identity_ticket_meta "$TICKET_ID" "$LOG_FILE" || true
   fi

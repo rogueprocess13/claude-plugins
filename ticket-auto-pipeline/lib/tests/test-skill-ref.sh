@@ -45,8 +45,17 @@ REF="references/x.md"
 for v in 0.9.4 0.62.7; do
   mkdir -p "${CACHE}/ticket-auto-pipeline/${v}/skills/ticket-verify/references"
   echo "$v" >"${CACHE}/ticket-auto-pipeline/${v}/skills/ticket-verify/${REF}"
+  # A recorded folder counts only when it holds .claude-plugin/plugin.json.
+  mkdir -p "${CACHE}/ticket-auto-pipeline/${v}/.claude-plugin"
+  printf '{"name": "ticket-auto-pipeline", "version": "%s"}\n' "$v" \
+    >"${CACHE}/ticket-auto-pipeline/${v}/.claude-plugin/plugin.json"
 done
-# Only in the old version: proves a stale installPath falls back.
+# skill-ref.sh is this checkout's, and plugin_root (lib/plugin-root.sh) would
+# resolve the checkout first. Name a folder that is no plugin as its own, as
+# when it runs from the synced ~/.claude/skills/lib; section 8 checks the
+# checkout.
+export PLUGIN_ROOT_SELF="${TMP}/no-plugin"
+# Only in the old version: the installed version does not ship it.
 mkdir -p "${CACHE}/ticket-auto-pipeline/0.9.4/skills/ticket-verify/references"
 echo old >"${CACHE}/ticket-auto-pipeline/0.9.4/skills/ticket-verify/references/old-only.md"
 
@@ -77,17 +86,18 @@ run ticket-verify "$REF"
 expect "1: installed 0.9.4 wins over cached 0.62.7" \
   "0:${CACHE}/ticket-auto-pipeline/0.9.4/skills/ticket-verify/${REF}" "${RC}:${OUT}"
 
-# ── 2. Numeric order without installed_plugins.json ──────────────────────────
+# ── 2. No install record: no cached folder is picked ─────────────────────────
 rm -f "$INSTALLED"
 run ticket-verify "$REF"
-expect "2: numeric order picks 0.62.7 over 0.9.4" \
-  "0:${CACHE}/ticket-auto-pipeline/0.62.7/skills/ticket-verify/${REF}" "${RC}:${OUT}"
+expect "2: no install record finds nothing (no cache scan)" "1:" "${RC}:${OUT}"
 
-# ── 3. Stale installPath falls back ──────────────────────────────────────────
+# ── 3. A file only an older cached version ships ─────────────────────────────
 write_installed 0.62.7
+run ticket-verify "$REF"
+expect "3a: the recorded 0.62.7 is used, not 0.9.4" \
+  "0:${CACHE}/ticket-auto-pipeline/0.62.7/skills/ticket-verify/${REF}" "${RC}:${OUT}"
 run ticket-verify references/old-only.md
-expect "3: file absent at installPath falls back to the scan" \
-  "0:${CACHE}/ticket-auto-pipeline/0.9.4/skills/ticket-verify/references/old-only.md" "${RC}:${OUT}"
+expect "3b: a file only an older cached version ships is not found" "1:" "${RC}:${OUT}"
 
 # ── 4. Missing file ──────────────────────────────────────────────────────────
 run ticket-verify references/none.md
@@ -132,6 +142,11 @@ expect "7a: a skill's SKILL.md resolves from the installed version" \
 rm -f "${CACHE}/ticket-auto-pipeline/0.62.7/skills/adr-gate/SKILL.md"
 run adr-gate SKILL.md
 expect "7b: a missing SKILL.md exits 1 with empty stdout" "1:" "${RC}:${OUT}"
+
+# ── 8. A checkout on a host with an install ──────────────────────────────────
+OUT=$(env -u PLUGIN_ROOT_SELF bash "$SKILL_REF" adr-gate SKILL.md 2>/dev/null) || true
+expect "8: a checkout's skill-ref.sh names the checkout's file" \
+  "$(cd "${LIB_DIR}/.." && pwd)/skills/adr-gate/SKILL.md" "$OUT"
 
 echo ""
 echo "skill-ref:${PASS} passed, ${FAIL} failed"

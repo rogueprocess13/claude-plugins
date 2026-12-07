@@ -1,0 +1,9 @@
+# Minimum versions of the other plugins this plugin calls.
+# One line per plugin: <plugin><TAB><minimum version>.
+# Read by lib/plugin-root.sh (plugin_requires_report). A minimum that is not
+# met is a warning line and an env-check row, never a failure.
+#
+# ticket-auto-pipeline 0.185.0: the entry gate approves by policy in auto mode
+# and fleetd closes its hold rows on that rule (fleet-controller 0.72.0); an
+# older gate would still hold a ticket whose row fleetd closed.
+ticket-auto-pipeline	0.185.0

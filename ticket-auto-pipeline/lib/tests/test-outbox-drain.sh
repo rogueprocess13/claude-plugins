@@ -206,8 +206,10 @@ _synced_home() {
   if [ "$with_cache" = cache ] || [ "$with_cache" = installed ]; then
     local v
     for v in 0.9.4 0.62.12; do
-      mkdir -p "$h/.claude/plugins/cache/mkt/ticket-auto-pipeline/$v"
+      mkdir -p "$h/.claude/plugins/cache/mkt/ticket-auto-pipeline/$v/.claude-plugin"
       cp -r "$LIB_DIR" "$h/.claude/plugins/cache/mkt/ticket-auto-pipeline/$v/lib"
+      printf '{"name": "ticket-auto-pipeline", "version": "%s"}\n' "$v" \
+        >"$h/.claude/plugins/cache/mkt/ticket-auto-pipeline/$v/.claude-plugin/plugin.json"
     done
   fi
   if [ "$with_cache" = installed ]; then
@@ -217,23 +219,32 @@ _synced_home() {
 }
 
 # The synced copy must find a complete lib and reach its own usage check (exit 2)
-# instead of dying on the missing ../../lib (exit 1).
+# instead of dying on the missing ../../lib (exit 1). The lib is the recorded
+# install's (plugin_root, lib/plugin-root.sh).
 test_synced_copy_resolves_cache_lib() {
   local h rc out
   h=$(mktemp -d)
-  _synced_home "$h" cache
+  _synced_home "$h" installed
   rc=0
   out=$(HOME="$h" CLAUDE_SKILLS_LIB="" bash "$h/.claude/skills/ticket-flow/outbox-drain.sh" 2>&1) || rc=$?
-  local lib
-  lib=$(HOME="$h" CLAUDE_SKILLS_LIB="" bash -c "source '$h/.claude/skills/ticket-flow/outbox-drain.sh' && echo \"\$_OD_LIB_DIR\"" 2>/dev/null) || true
   rm -rf "$h"
   [ "$rc" -eq 2 ] || {
     echo "  rc=$rc out=$out" >&2
     return 1
   }
-  # newest by version order, not text order (0.9.4 sorts after 0.62.12 as text)
-  [ "$lib" = "$h/.claude/plugins/cache/mkt/ticket-auto-pipeline/0.62.12/lib" ] || {
-    echo "  resolved '$lib'" >&2
+}
+
+# A cached version the install record does not list is never used: with no
+# record the synced copy fails clearly instead of picking the newest folder.
+test_synced_copy_ignores_unrecorded_cache() {
+  local h rc out
+  h=$(mktemp -d)
+  _synced_home "$h" cache
+  rc=0
+  out=$(HOME="$h" CLAUDE_SKILLS_LIB="" bash "$h/.claude/skills/ticket-flow/outbox-drain.sh" 2>&1) || rc=$?
+  rm -rf "$h"
+  [ "$rc" -eq 1 ] && [[ "$out" == *"no complete ticket-auto-pipeline lib dir"* ]] || {
+    echo "  rc=$rc out=$out" >&2
     return 1
   }
 }
@@ -257,7 +268,7 @@ test_synced_copy_drains() {
   _setup
   local h
   h=$(mktemp -d)
-  _synced_home "$h" cache
+  _synced_home "$h" installed
   emit_event T-477 gate-held '{"reason":"a"}' >/dev/null
   HOME="$h" CLAUDE_SKILLS_LIB="" FLEET_BOARD_DRIVERS=jsonl-audit \
     OUTBOX_DRAIN_DRIVER_DIR_OVERRIDE="$TEST_DIR/fixtures/board-drivers" \
@@ -283,7 +294,8 @@ test_no_complete_lib_fails_clearly() {
   }
 }
 
-_run "#477 synced copy resolves the plugin-cache lib (version order)" test_synced_copy_resolves_cache_lib
+_run "#477 synced copy resolves the recorded install's lib" test_synced_copy_resolves_cache_lib
+_run "#477 synced copy never picks a cached version with no install record" test_synced_copy_ignores_unrecorded_cache
 _run "#477 synced copy prefers installed_plugins.json installPath" test_synced_copy_prefers_installed_path
 _run "#477 synced copy drains and advances the cursor" test_synced_copy_drains
 _run "#477 no complete lib anywhere fails with a clear message" test_no_complete_lib_fails_clearly

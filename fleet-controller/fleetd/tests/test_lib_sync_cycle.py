@@ -51,6 +51,8 @@ class _HomeTest(unittest.TestCase):
         for name in ('lib-sync.sh', 'sync-contract.sh'):
             shutil.copy(FLEET / 'hooks' / name, root / 'hooks' / name)
         shutil.copy(FLEET / 'lib' / 'lib-sync-check.sh', root / 'lib')
+        # The check reads the install record through plugin-root.sh beside it.
+        shutil.copy(FLEET / 'lib' / 'plugin-root.sh', root / 'lib')
         (root / 'fleetd' / '__main__.py').write_text('')
         (root / '.claude-plugin' / 'plugin.json').write_text(
             json.dumps({'name': 'fleet-controller', 'version': version}))

@@ -149,18 +149,77 @@ class TestShippedDefinition(unittest.TestCase):
         finally:
             empty.rmdir()
 
-    def test_resolver_prefers_the_synced_plugin_root(self):
+    def _plugin(self, root):
+        (root / 'mcp').mkdir(parents=True)
+        (root / '.claude-plugin').mkdir()
+        (root / 'mcp' / 'playwright.json').write_text('{}')
+        (root / '.claude-plugin' / 'plugin.json').write_text(
+            '{"name": "ticket-auto-pipeline"}')
+
+    def test_resolver_prefers_the_recorded_development_root(self):
+        """A development root in <skills lib>/.plugin-root, for a fleetd that
+        is not itself a checkout (PLUGIN_ROOT_SELF names a folder that is no
+        plugin, as an installed fleetd's own tree has no sibling plugin)."""
         tmp = Path(tempfile.mkdtemp())
         lib = tmp / 'lib'
         root = tmp / 'plugin'
-        (root / 'mcp').mkdir(parents=True)
+        home = tmp / 'home'
+        self._plugin(root)
         lib.mkdir()
-        (root / 'mcp' / 'playwright.json').write_text('{}')
+        home.mkdir()
         (lib / '.plugin-root').write_text(f'{root}\n')
-        with mock.patch.dict(os.environ, {'CLAUDE_SKILLS_LIB': str(lib)}):
+        with mock.patch.dict(os.environ, {
+                'CLAUDE_SKILLS_LIB': str(lib), 'HOME': str(home),
+                'PLUGIN_ROOT_SELF': str(tmp / 'no-plugin')}):
             os.environ.pop('FLEET_WORKER_PLAYWRIGHT_MCP_CONFIG', None)
+            os.environ.pop('FLEET_GENERATION', None)
+            os.environ.pop('FLEET_WORKER_PID', None)
             self.assertEqual(sup._playwright_mcp_config_path(),
                              root / 'mcp' / 'playwright.json')
+
+    def test_resolver_follows_the_install_record_not_a_newer_folder(self):
+        """.plugin-root names an older cached version and the cache holds a
+        newer unrecorded one: the recorded install's file is used."""
+        tmp = Path(tempfile.mkdtemp())
+        home = tmp / 'home'
+        lib = home / '.claude' / 'skills' / 'lib'
+        cache = (home / '.claude' / 'plugins' / 'cache' / 'mkt'
+                 / 'ticket-auto-pipeline')
+        lib.mkdir(parents=True)
+        for version in ('1.0.0', '2.0.0', '3.0.0'):
+            self._plugin(cache / version)
+        (home / '.claude' / 'plugins' / 'installed_plugins.json').write_text(
+            json.dumps({'version': 2, 'plugins': {
+                'ticket-auto-pipeline@mkt': [
+                    {'installPath': str(cache / '2.0.0'), 'version': '2.0.0'}]}}))
+        (lib / '.plugin-root').write_text(f"{cache / '1.0.0'}\n")
+        with mock.patch.dict(os.environ, {
+                'CLAUDE_SKILLS_LIB': str(lib), 'HOME': str(home),
+                'PLUGIN_ROOT_SELF': str(tmp / 'no-plugin')}):
+            os.environ.pop('FLEET_WORKER_PLAYWRIGHT_MCP_CONFIG', None)
+            os.environ.pop('FLEET_GENERATION', None)
+            os.environ.pop('FLEET_WORKER_PID', None)
+            self.assertEqual(sup._playwright_mcp_config_path(),
+                             cache / '2.0.0' / 'mcp' / 'playwright.json')
+
+    def test_a_checkout_fleetd_uses_the_checkout(self):
+        """No override: fleetd from this checkout on a host with an install
+        runs the checkout's definition."""
+        tmp = Path(tempfile.mkdtemp())
+        home = tmp / 'home'
+        cache = (home / '.claude' / 'plugins' / 'cache' / 'mkt'
+                 / 'ticket-auto-pipeline')
+        self._plugin(cache / '2.0.0')
+        (home / '.claude' / 'plugins' / 'installed_plugins.json').write_text(
+            json.dumps({'version': 2, 'plugins': {
+                'ticket-auto-pipeline@mkt': [
+                    {'installPath': str(cache / '2.0.0'), 'version': '2.0.0'}]}}))
+        with mock.patch.dict(os.environ, {'HOME': str(home)}):
+            for name in ('FLEET_WORKER_PLAYWRIGHT_MCP_CONFIG', 'CLAUDE_SKILLS_LIB',
+                         'PLUGIN_ROOT_SELF', 'PLUGIN_ROOT_FILE',
+                         'FLEET_GENERATION', 'FLEET_WORKER_PID'):
+                os.environ.pop(name, None)
+            self.assertEqual(sup._playwright_mcp_config_path(), SHIPPED)
 
 
 if __name__ == '__main__':

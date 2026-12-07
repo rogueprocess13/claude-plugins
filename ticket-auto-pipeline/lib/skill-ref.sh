@@ -6,15 +6,17 @@
 #   bash ~/.claude/skills/lib/skill-ref.sh <skill> <file>
 #   e.g. skill-ref.sh ticket-verify references/build-only.md
 #
-# Resolves `skills/<skill>/<file>` through `tap_cache_find` (plugin-cache.sh):
-# the installPath recorded in installed_plugins.json first, else the newest
-# cached version by numeric order. Deliberately never CLAUDE_PLUGIN_ROOT (unset
-# in Bash-tool context) and never a hard-coded ~/.claude/skills/<skill>/ path
+# Resolves `skills/<skill>/<file>` through `tap_cache_find` (plugin-cache.sh),
+# a wrapper over the one resolver, plugin_root (plugin-root.sh): this checkout,
+# the recorded development root, else the install installed_plugins.json
+# records. spawn_skill_file uses the same resolver, so a skill and its
+# references are one version. Deliberately never CLAUDE_PLUGIN_ROOT (unset in
+# Bash-tool context) and never a hard-coded ~/.claude/skills/<skill>/ path
 # (the SessionStart sync copies only selected skill files there).
 #
 # Exit codes:
 #   0  path printed on stdout
-#   1  no cached copy of the file (message on stderr, stdout empty)
+#   1  the plugin does not resolve or has no such file (message on stderr, stdout empty)
 #   2  usage: fewer than two arguments, an empty one, or an absolute path or
 #      `..` component in either (a caller cannot escape the skill directory)
 

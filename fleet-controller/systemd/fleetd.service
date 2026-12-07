@@ -4,6 +4,13 @@
 # fencing, startup orphan reconciliation) only takes effect once fleetd's own
 # process comes back up. This unit makes that automatic.
 #
+# The unit starts fleetd through bin/fleetd-start.sh. Copy that script once
+# to a stable place; it finds the installed fleet-controller each time it
+# runs, so a plugin update needs no change here:
+#   sudo install -m 0755 fleet-controller/bin/fleetd-start.sh /usr/local/bin/
+# Do not point ExecStart at a versioned folder of the plugin cache: Claude
+# Code removes an old version's folder some days after an update.
+#
 # Install (system unit, as root):
 #   sudo cp fleet-controller/systemd/fleetd.service /etc/systemd/system/
 #   sudo systemctl daemon-reload
@@ -12,15 +19,26 @@
 # Install (user unit, no root):
 #   mkdir -p ~/.config/systemd/user
 #   cp fleet-controller/systemd/fleetd.service ~/.config/systemd/user/
-#   # Adjust ExecStart below: user units cannot set User=/Group=.
+#   # Remove User=/Group= below: user units cannot set them. ExecStart may
+#   # then be %h/.local/bin/fleetd-start.sh (in a system unit %h is root's
+#   # home, so write an absolute path there).
 #   systemctl --user daemon-reload
 #   systemctl --user enable --now fleetd
 #
 # Non-systemd hosts: see docs/process-supervision.md for the cron watchdog
 # fallback.
 #
-# A clean, intentional stop (systemctl stop fleetd) is NOT restarted —
-# Restart=always only fires on a non-clean exit.
+# Restart=always restarts fleetd after every exit of its process, clean or
+# not, up to the start limit below. Only a stop asked for through systemd
+# (systemctl stop fleetd) stays stopped.
+#
+# fleetd exits by itself with code 75 when the installed fleet-controller is
+# another version than the one it runs (FLEETD_VERSION_CHECK, default auto);
+# this restart then starts the installed version. With systemd's default
+# KillMode=control-group the unit's remaining processes, the ticket workers,
+# are stopped when fleetd's process exits, so fleetd waits for its workers to
+# finish before it exits for that reason. A crash or `systemctl restart`
+# still stops them; startup reconciliation queues those tickets again.
 
 [Unit]
 Description=Fleet controller supervisor daemon (fleetd)
@@ -35,11 +53,10 @@ StartLimitBurst=10
 [Service]
 Type=simple
 # Adjust these paths and the user to your deployment.
-# Module resolution: `python -m fleet-controller.fleetd` needs the
-# claude-plugins checkout (the parent of fleet-controller/) on sys.path.
-# Either install the package or set e.g.
-#   Environment=PYTHONPATH=/path/to/claude-plugins
-ExecStart=/usr/bin/python3 -m fleet-controller.fleetd
+# The start script runs `python3 <installed fleet-controller>/fleetd/__main__.py`
+# for the user below (it reads that user's ~/.claude/plugins), so python3
+# must be on the unit's PATH. Arguments after the script go to fleetd.
+ExecStart=/usr/local/bin/fleetd-start.sh
 WorkingDirectory=/path/to/tickets-workspace
 # Spawned workers inherit fleetd's environment, so Linear/GitHub tokens must
 # be present HERE for ticket-auto to run (e.g. via Environment= or an
@@ -58,7 +75,7 @@ Environment=FLEETD_WORKSPACE=/path/to/tickets-workspace
 User=CHANGE_ME
 Group=CHANGE_ME
 
-# Restart on any non-clean exit (crash, unhandled exception, OOM kill).
+# Restart after every exit: a crash, an OOM kill, and fleetd's own exit 75.
 Restart=always
 # Bounded restart delay — prevents a tight crashloop while still converging
 # on automatic recovery.

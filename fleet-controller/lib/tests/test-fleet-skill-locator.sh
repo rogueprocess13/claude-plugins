@@ -35,11 +35,12 @@ FX_HOME="$TMP/home"
 CACHE="$FX_HOME/.claude/plugins/cache/willard-pro-claude-plugins/fleet-controller"
 INSTALLED="$FX_HOME/.claude/plugins/installed_plugins.json"
 mkdir -p "$FX_HOME/.claude/skills/lib" "$FX_HOME/.claude/plugins"
-cp "$LIB_DIR/fleet-plugin-cache.sh" "$FX_HOME/.claude/skills/lib/"
+cp "$LIB_DIR/fleet-plugin-cache.sh" "$LIB_DIR/plugin-root.sh" "$FX_HOME/.claude/skills/lib/"
 
 # Fake scripts that say which copy ran and with what arguments.
 fake_scripts() { # fake_scripts DIR LABEL
-  mkdir -p "$1/lib"
+  mkdir -p "$1/lib" "$1/.claude-plugin"
+  echo '{"name": "fleet-controller"}' >"$1/.claude-plugin/plugin.json"
   cat >"$1/lib/fleet-env-check.sh" <<EOF
 #!/usr/bin/env bash
 sf=""
@@ -136,7 +137,15 @@ both() { # both LABEL — compares env-check and features, old vs new
 
 echo "=== fleet skill locator (fleet-plugin-cache.sh run) ==="
 
-CPR="" FAKE_ENV="" both "no installed_plugins.json → newest cache by version"
+# The locator resolves through plugin_root (lib/plugin-root.sh): the install
+# record, never a cached folder the record does not list. The oracles above
+# still scan the cache, so they are compared only where a record exists.
+NOT_FOUND=$'fleet-features.sh not found — reinstall the fleet-controller plugin\nOUTPUT_FILE_MISSING'
+expect "no installed_plugins.json → no cached folder is picked" "$NOT_FOUND" \
+  "$(CPR="" run_new lib/fleet-features.sh --json)"
+
+installed 0.46.8
+CPR="" FAKE_ENV="" both "the recorded install is run"
 expect "  … and it is 0.46.8, not 0.9.4" '{"from":"0.46.8","args":"--json"}' "$(CPR="" run_new lib/fleet-features.sh --json)"
 
 installed 0.9.4
@@ -144,8 +153,12 @@ CPR="" FAKE_ENV="" both "installPath wins over a newer cache dir"
 expect "  … and it is 0.9.4" '{"from":"0.9.4","args":"--json"}' "$(CPR="" run_new lib/fleet-features.sh --json)"
 
 installed 9.9.9
-CPR="" FAKE_ENV="" both "stale installPath falls back to the cache scan"
+expect "a record naming a folder that is gone → not found, no cache scan" "$NOT_FOUND" \
+  "$(CPR="" run_new lib/fleet-features.sh --json)"
+expect "  … and CLAUDE_PLUGIN_ROOT is the fallback" '{"from":"plugin-root","args":"--json"}' \
+  "$(CPR="$TMP/root" run_new lib/fleet-features.sh --json)"
 
+installed 0.46.8
 FAKE_ENV="FAKE_RC=3" CPR="" both "script exits non-zero"
 FAKE_ENV="FAKE_EMPTY=1" CPR="" both "script writes nothing → OUTPUT_FILE_MISSING"
 FAKE_ENV="FAKE_EMPTY=1 FAKE_RC=4" CPR="" both "fails and writes nothing"

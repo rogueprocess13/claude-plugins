@@ -56,10 +56,11 @@ def ticket_auto_lib_dir():
 
     Honours `CLAUDE_SKILLS_LIB` — the convention every consumer in the
     pipeline already uses (`gate-check.sh`, `detect-resume.sh`, ...) — and
-    falls back to the installed location. The repo checkout is tried last, so
+    falls back to the installed location. With no synced lib it is the `lib`
+    of the folder `plugin_root.plugin_root('ticket-auto-pipeline')` names, so
     a developer running out of a working tree gets the tree's copy without
-    needing to export anything, while an installed fleetd never silently
-    prefers a stale checkout over the installed libs.
+    needing to export anything, and an installed fleetd gets the recorded
+    install's.
     """
     env = os.environ.get('CLAUDE_SKILLS_LIB')
     if env:
@@ -67,6 +68,16 @@ def ticket_auto_lib_dir():
     installed = Path.home() / '.claude' / 'skills' / 'lib'
     if installed.is_dir():
         return installed
+    # No synced lib: the plugin folder the one resolver names
+    # (`plugin_root.py`: this checkout's sibling, a recorded development
+    # root, else the recorded install), then the checkout layout as before.
+    try:
+        from fleetd import plugin_root as _plugin_root_mod
+        root = _plugin_root_mod.plugin_root('ticket-auto-pipeline')
+    except Exception:
+        root = None
+    if root and (Path(root) / 'lib').is_dir():
+        return Path(root) / 'lib'
     return _REPO_TICKET_AUTO_LIB
 
 
@@ -1150,33 +1161,24 @@ def build_phase_spawn(table, step_id, tid, log_file, hb_log_file='',
 # from sources that already exist elsewhere in this codebase rather than a
 # new authoring surface — the one new thing is `allowed_paths` templating.
 
-_PLUGIN_CACHE_ROOT = Path.home() / '.claude' / 'plugins' / 'cache'
-
-
 def _newest_installed_ticket_auto_pipeline_root():
-    """Newest versioned `ticket-auto-pipeline` plugin-cache install, or None.
+    """The `ticket-auto-pipeline` plugin folder, or None.
 
-    Mirrors `grill-seal.sh`'s "Level 1: newest version in a versioned plugin
-    cache" resolution for the same class of problem: an agent `.md`'s tools
-    allowlist must reflect what a real `--agent` spawn actually binds, which
-    is whatever the CLI resolves from its plugin cache — not necessarily
-    this git checkout, which may be a stale or in-progress working tree.
+    A wrapper over the one resolver (`plugin_root.py`, installed-root-
+    resolution): this checkout's sibling when fleetd runs from a checkout, the
+    development root recorded in `<skills lib>/.plugin-root`, else the install
+    `installed_plugins.json` records. It used to pick the highest version
+    folder in the plugin cache, which could be one the record does not list.
+    The name is kept for its callers.
     """
     try:
-        candidates = list(_PLUGIN_CACHE_ROOT.glob('*/ticket-auto-pipeline/*'))
-    except OSError:
+        from fleetd import plugin_root as _plugin_root_mod
+        marker = ticket_auto_lib_dir() / '.plugin-root'
+        root = _plugin_root_mod.plugin_root(
+            'ticket-auto-pipeline', marker=str(marker))
+    except Exception:
         return None
-    versioned = []
-    for path in candidates:
-        if not path.is_dir():
-            continue
-        parts = path.name.split('.')
-        if not parts or not all(p.isdigit() for p in parts):
-            continue
-        versioned.append((tuple(int(p) for p in parts), path))
-    if not versioned:
-        return None
-    return max(versioned, key=lambda pair: pair[0])[1]
+    return Path(root) if root else None
 
 
 def _agent_md_path(agent_ref, ticket_auto_root=None):
@@ -1185,7 +1187,7 @@ def _agent_md_path(agent_ref, ticket_auto_root=None):
     None for a step with no dedicated agent type (the worker runs
     unrestricted — same as `PhaseSpawn.agent`'s own None case).
 
-    `ticket_auto_root` overrides ambient plugin-cache resolution — tests
+    `ticket_auto_root` overrides ambient plugin resolution — tests
     inject a controlled directory rather than depending on whatever happens
     to be installed on the machine running them, which (a stale plugin
     cache missing a newly-added agent file, observed during this change's

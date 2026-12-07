@@ -102,8 +102,10 @@ if [ -z "$CATALOG" ]; then
   if [ -z "$CATALOG" ]; then
     # The SessionStart hook syncs lib/*.sh (not the catalog) to
     # ~/.claude/skills/lib/, so a synced copy finds the catalog in the cache.
-    CATALOG=$(find "${HOME}/.claude/plugins/cache" -path "*/fleet-controller/*/features.json" 2>/dev/null |
-      sort -V | tail -1) || true
+    # Through the one resolver (plugin-root.sh), never a cache scan.
+    if [ -f "$_self_dir/plugin-root.sh" ]; then
+      CATALOG=$(bash "$_self_dir/plugin-root.sh" file fleet-controller features.json 2>/dev/null) || CATALOG=""
+    fi
   fi
 fi
 [ -n "$CATALOG" ] && [ -f "$CATALOG" ] || {

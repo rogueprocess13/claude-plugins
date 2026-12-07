@@ -68,7 +68,8 @@
 # plugin's parser) and test-check-eval-stamp.sh (every plugin's agents/ are
 # owned by an eval group or listed in scripts/eval-unowned.tsv),
 # test-shared-copies.sh and test-plugin-update-e2e.sh (every plugin's sync
-# hook and shared scripts).
+# hook and shared scripts), test-plugin-requires.sh (every plugin's
+# requires.tsv against every plugin's version).
 set -euo pipefail
 
 PLUGINS=(ticket-auto-pipeline fleet-controller ticket-planner grill-me)
@@ -84,6 +85,7 @@ declare -A DEPENDENTS=(
 ANY_PLUGIN=(
   fleet-controller/lib/tests/test-fleet-features.sh
   ticket-auto-pipeline/lib/tests/test-diagram-drift.sh
+  ticket-auto-pipeline/lib/tests/test-plugin-requires.sh
   ticket-auto-pipeline/lib/tests/test-skill-references.sh
   scripts/tests/test-check-eval-stamp.sh
   scripts/tests/test-eval-grade.sh

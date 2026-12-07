@@ -184,7 +184,7 @@ fi
 name="personas not available: rc 1"
 if need "$name" planner_panel_seats; then
   new_init
-  PLANNER_PERSONA_OWN_ROOT="$ALONE" planner_panel_seats "$INIT" >/dev/null &&
+  PLANNER_PERSONA_OWN_ROOT="$ALONE" PLUGIN_ROOT_SELF="$ALONE" planner_panel_seats "$INIT" >/dev/null &&
     fail "$name" "rc 0" || pass "$name"
 fi
 
@@ -292,7 +292,7 @@ name="personas not available: skip NOT_AVAILABLE and the persona line"
 if need "$name" planner_panel_next; then
   new_init
   sha=$(planner_panel_sha12 "$INIT")
-  out=$(PLANNER_PERSONA_PANEL=true PLANNER_PERSONA_OWN_ROOT="$ALONE" planner_panel_next "$INIT")
+  out=$(PLANNER_PERSONA_PANEL=true PLANNER_PERSONA_OWN_ROOT="$ALONE" PLUGIN_ROOT_SELF="$ALONE" planner_panel_next "$INIT")
   check "$name: next" "$out" "done 0"
   check "$name: line" "$(pn_lines)" "skip|${sha} NOT_AVAILABLE"
   check "$name: persona line" "$(grep -c '|META|persona|skip|NOT_AVAILABLE' "$LOG")" "1"
@@ -462,7 +462,7 @@ if need "status" planner_panel_status planner_panel_results; then
   planner_panel_next "$INIT" >/dev/null
   check "disabled" "$(planner_panel_status "$INIT")" "Panel: disabled"
   new_init
-  PLANNER_PERSONA_PANEL=true PLANNER_PERSONA_OWN_ROOT="$ALONE" planner_panel_next "$INIT" >/dev/null
+  PLANNER_PERSONA_PANEL=true PLANNER_PERSONA_OWN_ROOT="$ALONE" PLUGIN_ROOT_SELF="$ALONE" planner_panel_next "$INIT" >/dev/null
   check "not available" "$(planner_panel_status "$INIT")" \
     "Panel: NOT RUN — persona files not found. Its findings are unknown, not zero."
 fi

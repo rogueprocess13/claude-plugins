@@ -144,18 +144,30 @@ fi
 
 # Level 1 (plugin cache) must match the real installed layout: versioned
 # directories, e.g. .../grill-me/0.2.0/lib/grill-seal.sh — and resolve to the
-# newest version when more than one is cached.
+# recorded install (plugin_root, lib/plugin-root.sh), never a cached folder
+# the install record does not list. PLUGIN_ROOT_SELF names a folder that is no
+# plugin, as when the lib runs from the synced ~/.claude/skills/lib; from this
+# checkout the sibling grill-me would answer first.
 FAKE_HOME="$SCRATCH/fake-home"
 mkdir -p "$FAKE_HOME/.claude/plugins/cache/willard-pro-claude-plugins/grill-me/0.1.0/lib"
 mkdir -p "$FAKE_HOME/.claude/plugins/cache/willard-pro-claude-plugins/grill-me/0.2.0/lib"
 echo "# old" >"$FAKE_HOME/.claude/plugins/cache/willard-pro-claude-plugins/grill-me/0.1.0/lib/grill-seal.sh"
 echo "# new" >"$FAKE_HOME/.claude/plugins/cache/willard-pro-claude-plugins/grill-me/0.2.0/lib/grill-seal.sh"
 
-FAKE_RESOLVED=$(HOME="$FAKE_HOME" _resolve_grill_seal)
-if [ "$FAKE_RESOLVED" = "$FAKE_HOME/.claude/plugins/cache/willard-pro-claude-plugins/grill-me/0.2.0/lib/grill-seal.sh" ]; then
-  pass "Level 1 resolves to newest version in a versioned plugin cache"
+for v in 0.1.0 0.2.0; do
+  mkdir -p "$FAKE_HOME/.claude/plugins/cache/willard-pro-claude-plugins/grill-me/$v/.claude-plugin"
+  printf '{"name": "grill-me"}\n' \
+    >"$FAKE_HOME/.claude/plugins/cache/willard-pro-claude-plugins/grill-me/$v/.claude-plugin/plugin.json"
+done
+printf '{"version": 2, "plugins": {"grill-me@willard-pro-claude-plugins": [{"installPath": "%s", "version": "0.1.0"}]}}\n' \
+  "$FAKE_HOME/.claude/plugins/cache/willard-pro-claude-plugins/grill-me/0.1.0" \
+  >"$FAKE_HOME/.claude/plugins/installed_plugins.json"
+
+FAKE_RESOLVED=$(HOME="$FAKE_HOME" PLUGIN_ROOT_SELF="$SCRATCH/no-plugin" _resolve_grill_seal)
+if [ "$FAKE_RESOLVED" = "$FAKE_HOME/.claude/plugins/cache/willard-pro-claude-plugins/grill-me/0.1.0/lib/grill-seal.sh" ]; then
+  pass "Level 1 resolves the recorded install in a versioned plugin cache, not a newer folder"
 else
-  fail "Level 1 versioned plugin cache" "expected 0.2.0 path, got: ${FAKE_RESOLVED}"
+  fail "Level 1 versioned plugin cache" "expected the recorded 0.1.0 path, got: ${FAKE_RESOLVED}"
 fi
 
 # ── PLANNER_REQUIRE_INTENT tests ──────────────────────────────────────────────
