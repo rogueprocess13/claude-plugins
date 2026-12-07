@@ -5992,6 +5992,18 @@ class Supervisor:
                 if not self._offlock_jobs:
                     return
                 job = self._offlock_jobs.pop(0)
+                # Parked a moment ago, or a queue pass ago: the ticket may
+                # have been restarted or stopped since. Asked here, under
+                # the lock, directly before it is released.
+                try:
+                    dropped = self._drop_superseded_job_locked(job)
+                except Exception as exc:  # noqa: BLE001 - run nothing
+                    print(f"fleetd[{os.getpid()}]: {job['tid']} off-lock "
+                          f"post-dispatch not run: {exc}", file=sys.stderr)
+                    dropped = True
+                if dropped:
+                    self._offlock_busy.discard(job['tid'])
+                    continue
             tid = job['tid']
             record, results = None, []
             try:
@@ -6008,16 +6020,50 @@ class Supervisor:
                 finally:
                     self._offlock_busy.discard(tid)
 
+    def _record_stale_reason(self, tid, record):
+        """Why `record` must not run (or go on running), or ''. The fence
+        marker and the stored position are read fresh on every call, so the
+        answer is right with or without the lock."""
+        stored = _store_get_position(str(self._state_dir), tid)
+        position = (str(stored.get('position') or '')
+                    if isinstance(stored, dict) else '')
+        return _post_dispatch_mod.stale_reason(
+            record, fenced_generation=self._fenced_generation(tid),
+            position=position)
+
+    def _drop_superseded_job_locked(self, job):
+        """Close a parked job's record when the ticket was superseded
+        before the job ran. True when it was: nothing of it runs."""
+        tid = job['tid']
+        record = _post_dispatch_mod.open_for(str(self._state_dir), tid)
+        if record is None:
+            return False
+        stale = self._record_stale_reason(tid, record)
+        if not stale:
+            return False
+        dropped = _post_dispatch_mod.drop_stale(
+            str(self._state_dir), record, job['log_file'], stale)
+        print(f"fleetd[{os.getpid()}]: {tid} parked post-dispatch items "
+              f"not run ({stale}): {', '.join(dropped) or 'nothing'}",
+              file=sys.stderr)
+        return True
+
     def _run_offlock_job(self, job):
         """The part of a parked job that runs with no lock held: the
-        record's remaining items, in order. Returns `(record, results)`."""
+        record's remaining items, in order. Returns `(record, results)`.
+
+        The items get `ctx['superseded']`, the same question
+        `_drop_superseded_job_locked` asked: it is asked again before each
+        item and directly before the merge call, because the lock is not
+        held and the ticket can be restarted at any moment."""
         tid = job['tid']
         record = _post_dispatch_mod.open_for(str(self._state_dir), tid)
         if record is None:
             return None, []
+        ctx = self._post_dispatch_ctx(tid, record)
+        ctx['superseded'] = lambda: self._record_stale_reason(tid, record)
         results = _post_dispatch_mod.run_pending(
-            str(self._state_dir), record, job['table'],
-            self._post_dispatch_ctx(tid, record),
+            str(self._state_dir), record, job['table'], ctx,
             stage=_post_dispatch_mod.STAGE_ALL, keep_open=True)
         return record, results
 
@@ -6027,9 +6073,7 @@ class Supervisor:
         tid, table = job['tid'], job['table']
         decision = job['decision']
         if record is not None:
-            fenced = self._fenced_generation(tid)
-            stale = _post_dispatch_mod.stale_reason(
-                record, fenced_generation=fenced)
+            stale = self._record_stale_reason(tid, record)
             if stale:
                 # The ticket was restarted or stopped while its items ran.
                 dropped = _post_dispatch_mod.drop_stale(

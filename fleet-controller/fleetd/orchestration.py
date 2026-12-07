@@ -62,6 +62,9 @@ UNSUPPORTED = 'unsupported'
 # The script entry is not there (older synced scripts). Always stops the
 # step; see GATE_STOP_ROUTER_STEP_UNAVAILABLE.
 UNAVAILABLE = 'unavailable'
+# The ticket was restarted or stopped while its items ran off the lock: the
+# item did not make its call, and nothing after it may run.
+SUPERSEDED = 'superseded'
 
 # Who executes a declared item under phase dispatch: the item's `fleetd`
 # field in dispatch-table.json (phase-dispatch-complete, design D1).
@@ -813,6 +816,23 @@ def read_pr_live(inputs, ctx, timeout=120):
             'state': str(data.get('state') or '')}
 
 
+def superseded_reason(ctx):
+    """Why the ticket's open record no longer counts, or ''.
+
+    `ctx['superseded']` is the supervisor's own check (fence generation and
+    stored position), callable with no lock held. Items that run off the
+    lock ask it just before a call that changes something outside fleetd. A
+    check that cannot answer counts as superseded: no call is made.
+    """
+    check = (ctx or {}).get('superseded')
+    if check is None:
+        return ''
+    try:
+        return str(check() or '')
+    except Exception as exc:  # noqa: BLE001 - fail closed
+        return f'the supersede check failed ({type(exc).__name__})'
+
+
 def run_auto_merge(item, ctx, lib_dir=None, timeout=120):
     """Merge a passing pull request when the merge rule says so.
 
@@ -823,6 +843,12 @@ def run_auto_merge(item, ctx, lib_dir=None, timeout=120):
     `META|auto-merge|info|observed: merged by worker` and counts as done. A
     failed merge call is soft: an unmergeable pull request is a person's to
     look at, not a reason to fail a finished ticket.
+
+    Directly before the merge call the ticket is asked once more whether it
+    was superseded (`superseded_reason`): the reads above take seconds, and
+    a restart or a stop in that time must not be followed by a merge. The
+    answer is `SUPERSEDED` and `META|pr-auto-merge|warn|superseded: <why>,
+    not merging <n>`.
     """
     inputs = gather_merge_inputs(ctx, lib_dir)
     decision = decide_merge(inputs)
@@ -844,6 +870,11 @@ def run_auto_merge(item, ctx, lib_dir=None, timeout=120):
         _append(log_file, '|META|auto-merge|info|observed: merged by worker')
         return StepResult('auto_merge', OK,
                           f'{decision.reason} already merged', False, 0)
+    stale = superseded_reason(ctx)
+    if stale:
+        _append(log_file, f'|META|pr-auto-merge|warn|superseded: '
+                          f'{_one_line(stale)}, not merging {inputs.pr_raw}')
+        return StepResult('auto_merge', SUPERSEDED, stale, False, None)
     merged = _gh(['pr', 'merge', inputs.pr_raw] + _repo_args(inputs)
                  + ['--squash', '--auto'], timeout,
                  _item_env(ctx, {'kind': 'auto_merge'}))

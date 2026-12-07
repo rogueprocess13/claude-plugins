@@ -1447,7 +1447,7 @@ class PhaseDispatchReapWiringTest(unittest.TestCase):
                 'CRE-41', str(log_file),
                 cmd_override=_make_ignoring_worker(sleep_secs=30),
                 table=phase_mod.DispatchTable.load(TABLE_PATH))
-            child = sup._children['CRE-41']
+            child = sup._children.get('CRE-41')
             self.assertEqual(child['pid'], pid)
             self.assertEqual(child['phase'], 'PR-REVIEW')
             self.assertEqual(child['step_id'], phase_mod.PR_ITERATE)

@@ -65,9 +65,9 @@ exit 0
 
 HUMAN = [
     {'createdAt': '2026-10-01T09:00:00Z', 'author': {'login': 'pipeline-bot'},
-     'body': 'review'},
+     'authorAssociation': 'MEMBER', 'body': 'review'},
     {'createdAt': '2026-10-01T11:00:00Z', 'author': {'login': 'a-person'},
-     'body': 'please rename'},
+     'authorAssociation': 'COLLABORATOR', 'body': 'please rename'},
 ]
 
 
@@ -639,6 +639,100 @@ class OffLockTest(_Base):
         # The check still ran, and decided the route.
         self.assertTrue(self._gh_calls('pr view 12 --json state'))
         self.assertIsNone(post_dispatch.open_for(self.state_dir, TID))
+
+    # ── a superseded ticket runs no network item ────────────────────────────
+
+    def _supersede(self):
+        """What a restart or a stop of the ticket leaves: a fence at the
+        record's generation."""
+        (self.state_dir / f'{TID}-fence').write_text(
+            json.dumps({'fenced_generation': 1}))
+
+    def test_a_ticket_superseded_before_the_run_calls_nothing(self):
+        self._ticket()
+        with mock.patch.object(self.sup, '_act_on_next_step_locked') as act:
+            self._reap(drain=False)
+            self._supersede()
+            self.sup._drain_offlock()
+        self.assertEqual(self._gh_calls(), [])
+        self.assertNotIn('|META|pr-auto-merge|', self._log())
+        self.assertRegex(
+            self._log(), r'\|META\|post-dispatch\|warn\|stale record of '
+            r'STEP_4_6 gen=1 closed: generation 1 is superseded '
+            r'\(fence at 1\); not run: auto-merge, ')
+        self.assertIsNone(post_dispatch.open_for(self.state_dir, TID))
+        self.assertNotIn(TID, self.sup._offlock_busy)
+        act.assert_not_called()
+
+    def test_a_ticket_moved_on_before_the_run_calls_nothing(self):
+        self._ticket()
+        with mock.patch.object(self.sup, '_act_on_next_step_locked') as act:
+            self._reap(drain=False)
+            sup_mod._store_record_position(str(self.state_dir), TID, 'STEP_2')
+            self.sup._drain_offlock()
+        self.assertEqual(self._gh_calls(), [])
+        self.assertIn('the ticket is at STEP_2', self._log())
+        self.assertIsNone(post_dispatch.open_for(self.state_dir, TID))
+        act.assert_not_called()
+
+    def test_a_ticket_superseded_inside_the_merge_item_is_not_merged(self):
+        # The item's own first call (the live look at the pull request) is
+        # under way when the ticket is restarted.
+        self._ticket()
+        real = orchestration.read_pr_live
+
+        def _live(*args, **kwargs):
+            answer = real(*args, **kwargs)
+            self._supersede()
+            return answer
+
+        with mock.patch.object(orchestration, 'read_pr_live', _live), \
+                mock.patch.object(self.sup, '_act_on_next_step_locked') as act:
+            self._reap(drain=False)
+            self.sup._drain_offlock()
+        self.assertTrue(self._gh_calls('pr view 12'))
+        self.assertEqual(self._gh_calls('pr merge'), [])
+        self.assertEqual(self._gh_calls('api user'), [])
+        log = self._log()
+        self.assertRegex(
+            log, r'\|META\|pr-auto-merge\|warn\|superseded: generation 1 is '
+            r'superseded \(fence at 1\), not merging 12\n')
+        self.assertNotIn('|META|pr-auto-merge|done|', log)
+        self.assertIn('stale record of STEP_4_6', log)
+        self.assertIsNone(post_dispatch.open_for(self.state_dir, TID))
+        act.assert_not_called()
+
+    def test_a_ticket_superseded_after_the_merge_runs_no_later_item(self):
+        self._ticket()
+        real = orchestration.run_auto_merge
+
+        def _merge(*args, **kwargs):
+            answer = real(*args, **kwargs)
+            self._supersede()
+            return answer
+
+        with mock.patch.object(orchestration, 'run_auto_merge', _merge), \
+                mock.patch.object(self.sup, '_act_on_next_step_locked') as act:
+            self._reap(drain=False)
+            self.sup._drain_offlock()
+        self.assertEqual(len(self._gh_calls('pr merge')), 1)
+        # The feedback check did not go to the network.
+        self.assertEqual(self._gh_calls('api user'), [])
+        self.assertEqual(self._gh_calls('auth status'), [])
+        self.assertRegex(self._log(), r'not run: [^\n]*pr-feedback')
+        act.assert_not_called()
+
+    def test_the_merge_path_refuses_on_its_own_when_told_it_is_stale(self):
+        # The check is in the merge path, not only in its caller.
+        self._ticket()
+        with self.sup._state_lock:
+            self._reap(drain=False)
+        record = post_dispatch.open_for(self.state_dir, TID)
+        ctx = self.sup._post_dispatch_ctx(TID, record)
+        ctx['superseded'] = lambda: 'generation 1 is superseded (fence at 9)'
+        result = orchestration.run_auto_merge({'kind': 'auto_merge'}, ctx)
+        self.assertEqual(result.status, orchestration.SUPERSEDED)
+        self.assertEqual(self._gh_calls('pr merge'), [])
 
     def _resume(self):
         preamble = mock.Mock()

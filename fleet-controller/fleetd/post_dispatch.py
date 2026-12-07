@@ -402,6 +402,13 @@ def run_pending(state_dir, record, table, ctx, stage=STAGE_ALL, lib_dir=None,
     applied the result (the off-lock path: the decision is applied under the
     lock afterwards, and a stop in between must still find the record).
 
+    With `ctx['superseded']` set (the off-lock path), the ticket is asked
+    before each off-lock item whether it was restarted or stopped since
+    (`orchestration.superseded_reason`). If so, that item and every later
+    one do not run, nothing is marked and the record stays open for the
+    caller to close as stale. An item that answers `SUPERSEDED` itself stops
+    the sequence the same way.
+
     Returns the `StepResult` list of what ran. Stops at an item whose script
     entry is not there (`UNAVAILABLE`) and at a blocking failure. The item
     that stopped the sequence is not marked and the record stays open: when
@@ -436,12 +443,20 @@ def run_pending(state_dir, record, table, ctx, stage=STAGE_ALL, lib_dir=None,
                  f'any more, skipped')
             mark(state_dir, tid, record, entry['key'], orchestration.SKIPPED)
             continue
+        if is_off_lock(entry) and orchestration.superseded_reason(ctx):
+            # Restarted or stopped since the last item: nothing more of
+            # this record runs. The caller closes it, naming what is left.
+            stopped = True
+            break
         ran = orchestration._run_items([item], ctx, lib_dir=lib_dir,
                                        runners=runners)
         result = ran[0] if ran else orchestration.StepResult(
             item.get('kind'), orchestration.FAILED, 'did not run',
             orchestration._is_blocking(item), None)
         results.append(result)
+        if result.status == orchestration.SUPERSEDED:
+            stopped = True
+            break
         if result.status == orchestration.UNAVAILABLE:
             _log(ctx.get('LOG_FILE'), 'warn',
                  f'{step_id} {entry.get("name")} has no usable entry; the '
