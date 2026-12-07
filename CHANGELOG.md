@@ -17,6 +17,12 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.194.1 (2026-12-07) — the later-phase checkbox rule also holds after a live-backend or build-only verify
+
+- **Why.** 0.190.0 let a stale `return_completeness|IMPLEMENT` FAIL stop blocking once VERIFY and a later PR review both passed, but it only read `playwright_uat|VERIFY`. An API-only ticket (SUN-57) verifies as `live_backend`, so its PR-review transition (`pr-review-pass-uat`) was refused with `VERDICT_GATE_BLOCKED` on three docs-phase wiki boxes, after a 9/9 verify and a 9/9 review.
+- **Fix.** `verifier_latest_verdict` (`lib/verifier-result.sh`) now takes the latest verdict of every `*|VERIFY` verifier (`playwright_uat`, `live_backend`, `build_only`). The FAIL is superseded only when there is at least one and every one is PASS, and a `pr_review|PR-REVIEW` PASS follows the FAIL. A BLOCK, or a FAIL written after the review, still blocks.
+- **Tests.** `lib/tests/test-verifier-result.sh`: a live-backend PASS clears it, a build-only PASS clears it, and a failing VERIFY verifier keeps it blocking (46 passed).
+
 ## 0.194.0 / fleet-controller 0.79.0 (2026-12-07) — phase dispatch: the transition table and the control-trust debt list
 
 Documents and one test. No behaviour change: no script, skill or fleetd module is changed, and `FLEET_PHASE_DISPATCH_ENABLE` and `FLEET_ROUTER_STEP_SHELL` still default to `false`.
