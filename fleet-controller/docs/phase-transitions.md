@@ -1,0 +1,131 @@
+# Phase transitions under phase-level dispatch
+
+This page lists every transition of a ticket and says who makes it. It covers fleetd with `FLEET_PHASE_DISPATCH_ENABLE=true`. The manual router (`/ticket-auto`) makes the same transitions inside one session.
+
+Two kinds of transition exist:
+
+- A **stage transition** changes the ticket's manifest. Only `flow.sh` makes one, when a trigger from `workflow.json` is fired.
+- A **step transition** is the choice of the next step of `dispatch-table.json`. Under phase dispatch fleetd makes it.
+
+A test keeps the page in step with the code: `fleetd/tests/test_phase_transitions_doc.py` fails when a `workflow.json` trigger, a dispatch-table step, a routed step or a route function is not named here, and when the page names a trigger that no longer exists.
+
+Words used below:
+
+- **Control**: the fleetd process and what it runs between phases.
+- **Worker**: one `claude -p` phase process that fleetd forks.
+- **fleetd boundary**: a point where the worker has exited and fleetd decides what runs next. `phase_dispatch.transition_hook` is asked at every boundary, before each phase spawn and before each terminal. It allows everything today.
+
+## 1. Stage transitions (`workflow.json` triggers)
+
+"Inside worker" means a worker fires the trigger with no fleetd boundary before it. The last column says where the inputs of the decision come from.
+
+| Trigger | Fired by | Process | Inside worker | Next fleetd boundary | Inputs of the decision |
+|---|---|---|---|---|---|
+| `appraise-start` | `lib/appraise-claim.sh` (ticket-appraise Step 4) | worker (STEP_1) | yes | reap of STEP_1 | class from the worker's own sweep |
+| `appraise-complete` | ticket-appraise-exec | worker (STEP_2) | yes | reap of STEP_2 | worker-written plan artifact |
+| `human-approve` (provenance `policy`) | `lib/gate-check.sh` | control (`run_gate_check`, STEP_2_5, STEP_3) | no | the gate step itself | mode from the log, class and open questions from `notes.md`, approval from the manifest |
+| `human-approve` (provenance `human`) | `skills/ticket-approve/approve.sh` | a person's terminal | no | next gate probe (`gate_hold.py`) | the person's answer, plan binding from the plan files |
+| `human-reject` | `skills/ticket-reject/reject.sh` | a person's terminal | no | next gate probe | the person's answer |
+| `implement-outcome` | `lib/implement-feedback.sh` (ticket-implement Step 4c) | worker (STEP_4) | yes | reap of STEP_4 | the worker's own outcome |
+| `implement-complete` | fleetd post-dispatch item of STEP_4 (`run_flow_trigger`) | control, off the lock | no | the item runs at the boundary | step result of the reaped worker |
+| `pr-review-pass-done` | `lib/pr-review-transition.sh` (ticket-pr-review) | worker (STEP_4_6) | yes | reap of STEP_4_6 | the reviewer's verdict, UAT target and Branch Directive |
+| `pr-review-pass-uat` | `lib/pr-review-transition.sh` | worker (STEP_4_6) | yes | reap of STEP_4_6 | as above |
+| `pr-review-pass-merge-pending` | `lib/pr-review-transition.sh` | worker (STEP_4_6) | yes | reap of STEP_4_6 | as above, plus the merge rule |
+| `pr-review-fail` | `lib/pr-review-transition.sh` | worker (STEP_4_6) | yes | reap of STEP_4_6 | the reviewer's verdict |
+| `merge-observed` | `lib/merge-poll.sh` | control (fleetd cycle) | no | none needed | pull request state read from GitHub |
+| `pr-iterate` (provenance `policy`) | ticket-pr-iterate | worker (`PR_ITERATE`) | yes | reap of `PR_ITERATE`, then the reapprove gate | review findings in the log |
+| `uat-pass` | ticket-verify, ticket-batch-verify | worker (STEP_4_5) | yes | reap of STEP_4_5 | the worker's own verify result |
+| `uat-fail` | ticket-verify, ticket-batch-verify | worker (STEP_4_5) | yes | reap of STEP_4_5 | the worker's own verify result |
+| `needs-info` | ticket-critique; `gate_hold.py` for a human hold | worker, or control | yes for the worker | reap of the phase | critique score; the hold block in the log |
+| `needs-info-resolved` | `approve.sh`; `gate_hold.clear_needs_info_on_release` | a person's terminal, or control | no | hold release | the hold's release |
+| `needs-adr` | the shared phase preamble, on an ADR verdict | worker (any phase) | yes | reap of the phase | ADR store in the wiki |
+| `needs-adr-resolved` | the shared phase preamble | worker (any phase) | yes | reap of the phase | ADR store in the wiki |
+| `re-claim` | `lib/gate-reconcile-finish.sh` | worker (STEP_3_5) | yes | reap of STEP_3_5 | tracker comments read by the worker |
+| `cancel` | `skills/ticket-cancel/cancel.sh` | a person's terminal | no | next dispatch or off-lock check (`_record_stale_reason`) | the person's command |
+| `epic-integration-open` | `fleet-detect.sh` (epic readiness) | control (fleetd scan) | no | none needed | children's stages in the manifests |
+| `epic-uat-start` | a person, through `flow.sh` | a person's terminal | no | none | the person's decision |
+| `epic-uat-pass` | a person, through `flow.sh` | a person's terminal | no | none | the person's decision |
+
+Two actions change the outside world and are not `flow.sh` triggers:
+
+| Action | Done by | Process | Inside worker | Next fleetd boundary | Inputs |
+|---|---|---|---|---|---|
+| Pull request opened (`gh pr create`, `META\|pr-created`) | ticket-verify Step 6 | worker (STEP_4_5) | yes | reap of STEP_4_5 | the worker's branch |
+| Pull request merged | the review agent's merge tool (ticket-pr-review Step 6b) | worker (STEP_4_6) | yes | reap of STEP_4_6 | the merge rule, read by the worker |
+| Pull request merged | `orchestration.run_auto_merge` | control, off the lock | no | the item runs at the boundary | `gather_merge_inputs`: mode, Merge Policy and integration branch from the worker's env file; class from `notes.md`; outcome, pull request number and branch from the log; the repository from `META\|pr-created`; the pull request's head and state from GitHub |
+
+When the worker has already merged, fleetd writes `META|auto-merge|info|observed: merged by worker` and merges nothing.
+
+## 2. Step transitions (fleetd)
+
+fleetd stores the position of a ticket in its own store before it spawns a step. The next step is computed from the reaped worker's result and the ticket's log.
+
+| Step | Run as | Next step decided by | Routes |
+|---|---|---|---|
+| (before the first step) | control: preamble, then the prescan gate (`router_step.prescan_gate`) | supervisor | the stored position, else STEP_1 |
+| `STEP_1` | worker (appraise) | `next_step` | STEP_1_5 for a bug, else STEP_2 |
+| `STEP_1_5` | worker (reproduce) | `next_step` | STEP_2 |
+| `STEP_2` | worker (exec) | `next_step`; revise read from the log | STEP_2_2 when plan review is on, else STEP_2_5 |
+| `STEP_2_2` | control (`plan-review.sh`), then a reviewer worker | `route_plan_review`, `plan_review_skip_decision` | STEP_2_5, STEP_2 (retry), gate-stop |
+| `STEP_2_5` | control: `plan-commit.sh`, then the entry gate | `next_step` on the gate's exit code | STEP_4, gate hold, terminal |
+| `STEP_3` | control: entry gate (`run_gate_check`) | `next_step` on the gate's exit code | STEP_4, gate hold, terminal |
+| `STEP_3_5` | worker (gate reconcile) | `next_step`, loop cap | STEP_4, gate hold, gate-stop |
+| `STEP_4` | worker (implement), then post-dispatch items | `next_step` | STEP_4_5 |
+| `STEP_4_5` | worker (verify), then post-dispatch items | `next_step`, loop cap | STEP_4_6, STEP_4 (retry), gate-stop |
+| `STEP_4_6` | worker (PR review), then merge and feedback check | `next_step`, `route_pr_feedback` | STEP_5, STEP_5_5, STEP_6, `PR_ITERATE`, terminal |
+| `PR_ITERATE` | worker (PR iterate), then the reapprove gate | `next_step` on the gate's exit code | STEP_4, gate hold, terminal |
+| `STEP_5_5` | worker (PR comment reconcile), then the feedback check | `route_pr_feedback`, loop cap | STEP_5, STEP_5_5, STEP_6, gate-stop |
+| `STEP_5` | two workers in sequence, then the closing work | `_advance_sequence_locked`, `_close_sequence_offlock` | next sub-step (`STEP_5#<i>`), then STEP_6 |
+| `STEP_6` | control: worktree release, finalize | `next_step` | terminal |
+
+Paths that are not a `next_step` result:
+
+- **Plan review.** `route_plan_review` maps the script's decision. `plan_review_skip_decision` maps the script's state when no reviewer is spawned.
+- **Sequence sub-steps.** `_advance_sequence_locked` moves from one sub-step to the next. The stored position is `STEP_5#<i>`; `phase_dispatch.parse_position` is the only parser.
+- **Off-lock close.** Items that reach the network run after the lock is released. `_record_stale_reason` is asked before the job, before each item and before the merge call.
+- **Reapprove gate.** After `PR_ITERATE`, fleetd runs `gate-check.sh --mode reapprove`.
+- **Gate hold and release.** `gate_hold.py` holds a ticket as a store row and resumes it at the recorded step.
+
+### Where the routing inputs come from
+
+| Input | Source | Written by |
+|---|---|---|
+| Stored position | fleetd's store | control |
+| Pending post-dispatch record | `<state dir>/<tid>-post-dispatch.json` | control |
+| Generation and fence | fleetd's state dir | control |
+| Phase result, verdict, gate-stop code | pipeline log | worker (and control for the lines named in `fleet-controller/CLAUDE.md`) |
+| Loop counters | pipeline log | worker and control |
+| Mode | pipeline log (`META\|autonomy`) | worker preamble |
+| Class, open questions | `notes.md` | worker |
+| Approval | ticket manifest | `flow.sh`, run by control, a worker or a person |
+| Plan review decision | `plan-review.sh` over the reviewer's result file | worker-written file, script run by control |
+| Pull request feedback | GitHub, through `pr-feedback-check.sh` | outside accounts, filtered by association |
+
+Most decisions still rest on files a worker can write. `control-trust-debt.md` lists each such place.
+
+## 3. Transitions that stay inside one worker
+
+These happen with no fleetd boundary between them. A later check at "every transition" has to sit at the next boundary named in section 1, or the trigger has to move into fleetd.
+
+- Appraise and the `appraise-start` trigger (STEP_1).
+- Exec, the plan artifact and `appraise-complete` (STEP_2).
+- Implement and `implement-outcome` (STEP_4).
+- Verify, pull request creation, `uat-pass` and `uat-fail` (STEP_4_5).
+- PR review, the `pr-review-*` triggers and the review agent's own merge (STEP_4_6).
+- PR iterate and `pr-iterate` (`PR_ITERATE`).
+- Gate reconcile and `re-claim` (STEP_3_5).
+- `needs-info`, `needs-adr` and `needs-adr-resolved`, from any phase.
+
+## 4. Paths where one process still runs several phases
+
+- A person who starts `/ticket-auto` by hand. fleetd defers to a foreign run it sees at dispatch time; it does not stop one started later.
+- Every run with `FLEET_PHASE_DISPATCH_ENABLE` off: one worker runs the whole ticket.
+- `ticket-batch-appraise` and `ticket-batch-verify`.
+- The STEP_2 worker, which appraises the plan's inputs and writes the artifact in one session.
+- The STEP_4_5 worker, which verifies, opens the pull request and fires the UAT triggers.
+
+`supervisor.spawn_whole_ticket` is the one builder of a whole-ticket run. It refuses when phase dispatch is on.
+
+## 5. One difference from the manual router
+
+The manual router runs `verify-carry.sh check` before it dispatches STEP_4_5 and skips the verify when the script answers `VERIFY_CARRY=yes`. That call is prose in the router's skill, not a table item, so fleetd does not make it: under phase dispatch the verify always runs. The difference adds a verify and never removes one.

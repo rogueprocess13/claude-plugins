@@ -418,6 +418,7 @@ test-fleetd:
 	python3 -m pytest fleet-controller/fleetd/tests/test_plan_review_steps.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_plan_review_dispatch.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_sequence_dispatch.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_phase_transitions_doc.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_worker_playwright_mcp.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_detection_scan_env.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_lib_sync_cycle.py -v

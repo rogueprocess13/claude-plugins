@@ -335,6 +335,7 @@ All settings live in `lib/fleet-config.sh` using `${VAR:-default}` — override 
 
 - **Whole-ticket spawn** defaults to `auto` when `FLEET_WORKER_AUTONOMY` is unset. After the upgrade these workers stop holding for complexity with no setting change.
 - **Phase dispatch** (`FLEET_PHASE_DISPATCH_ENABLE`) passes `FLEET_WORKER_AUTONOMY` only when it is set. Unset, the mode is `TICKET_AUTONOMY`, else `manual`, so such a host sees no change until one of the two is set to `auto`.
+- **Reference pages for phase dispatch**: [`docs/phase-transitions.md`](docs/phase-transitions.md) (who makes each transition) and [`docs/control-trust-debt.md`](docs/control-trust-debt.md) (where fleetd still trusts what a worker can write). Both flags default to `false`.
 - **To keep the earlier behaviour** set `FLEET_WORKER_AUTONOMY=semi-auto`: complex tickets wait for `approve.sh`, a Regression Risk needs an acknowledgement, and a person merges a complex ticket's pull request.
 - **A ticket's mode is the strictest one its log records.** A restart can tighten a ticket and never loosen it.
 

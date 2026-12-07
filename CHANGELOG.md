@@ -17,6 +17,17 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.194.0 / fleet-controller 0.79.0 (2026-12-07) — phase dispatch: the transition table and the control-trust debt list
+
+Documents and one test. No behaviour change: no script, skill or fleetd module is changed, and `FLEET_PHASE_DISPATCH_ENABLE` and `FLEET_ROUTER_STEP_SHELL` still default to `false`.
+
+- **`fleet-controller/docs/phase-transitions.md`.** Every `workflow.json` trigger and every dispatch-table step: who fires or decides it, in which process, whether it fires inside a worker, the next fleetd boundary, and where the inputs of the decision come from. It also lists the transitions that stay inside one worker and the paths where one process still runs several phases.
+- **`fleet-controller/docs/control-trust-debt.md`.** Every control-side place that runs a script with fleetd's whole environment, runs a script from a shared folder, runs git or `gh` in a repository a worker wrote, or decides on worker-written content. It is the input list for the later separation of control and workers; it fixes nothing.
+- **`fleet-controller/fleetd/tests/test_phase_transitions_doc.py`.** Fails when a trigger, a table step, a routed step or a route function is not on the transition page, when the page names a trigger or step that is gone, and when a catalog default of one of the two flags is no longer `false`.
+- **Checklists.** `fleet-controller/CLAUDE.md` has the host checklist for a trial and a second, owner-gated list for the change of the defaults (three real tickets from dispatch to merge, a retry, a fleetd restart in the middle of a ticket, each post-dispatch item exactly once). The flip is a separate change.
+- **Known difference, recorded and not changed.** The manual router can skip a verify through `verify-carry.sh`; fleetd always runs the verify.
+- ticket-auto-pipeline 0.194.0 changes its `CLAUDE.md` only (a pointer to the transition page).
+
 ## 0.193.0 / fleet-controller 0.78.0 (2026-12-07) — phase dispatch: the plan review and the maintenance sequence
 
 Changes fleetd only with `FLEET_PHASE_DISPATCH_ENABLE=true` (default `false`). A fleetd with the flag off is unchanged. The manual router makes the same calls as before; the one change on its path is the wording of a log line, named below.

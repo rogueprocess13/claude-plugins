@@ -3166,12 +3166,14 @@ Openspec change: `installed-root-resolution` (PR A and PR B). Later change: `sha
       is recorded (`META|version-change`), not prevented, until the launchers change.
 - [ ] `skill-fingerprints.json` is still refreshed only at session start.
 
-## Step 30 — Trusted control plane (plan drafted, awaiting owner decisions) — added 2026-12-05
+## Step 30 — Trusted control plane (Phase 1 code merged; live check open) — added 2026-12-05, updated 2026-12-07
 
 **The problem.** The supervisor, the dashboard, the chat bridge and every worker run as one user,
 so a worker can write a person's approval itself. Every gate reads files the worker owns.
 
-**The plan** (local, under `openspec/changes/trusted-control-plane/`; 16 phases; nothing built):
+**The plan** (local, under `openspec/changes/trusted-control-plane/`; 16 phases). The owner's
+decisions are settled. The rule: the control plane owns authority, state, approvals and
+enforcement; workers own execution.
 
 - A control user and a worker user, with a root-owned spawner between them.
 - A decision ledger in fleetd, owned by the control user, as the one source of approval.
@@ -3179,7 +3181,20 @@ so a worker can write a person's approval itself. Every gate reads files the wor
 - Merge enforced by GitHub: a required status from one control identity, and only it merges.
 - Chat cards for a person's decisions, answered by verified operators.
 
-Starts after Step 29's PR B merges. Open: five owner decisions listed at the end of the plan.
+**Phase 1, phase dispatch complete (`phase-dispatch-complete`): code merged.** PRs #961, #962
+and #963, plus the documents PR (pipeline 0.194.0, fleet 0.79.0). fleetd runs every step of the
+dispatch table; `FLEET_PHASE_DISPATCH_ENABLE` and `FLEET_ROUTER_STEP_SHELL` still default to
+`false`. Reference pages: `fleet-controller/docs/phase-transitions.md` and
+`fleet-controller/docs/control-trust-debt.md`.
+
+**Open: the owner's live check.** The defaults change only after it (`fleet-controller/CLAUDE.md`,
+"Before the defaults change"): three real tickets from dispatch to merge on one fleetd with both
+flags on, a retry, a restart in the middle of a ticket, each post-dispatch item exactly once. The
+flip and the removal of the Python `needs_retro` port are a separate change.
+
+**Next.** Phases 2 to 4 of the plan, in its order. The debt page is their input list. Known
+flake to triage separately: `ticket-auto-pipeline/lib/tests/test-verify-mode.sh` exited 141 once
+in a full local run and passes alone.
 
 ## Ordering rationale
 
