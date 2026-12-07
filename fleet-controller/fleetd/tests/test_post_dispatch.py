@@ -390,8 +390,10 @@ class ReapTest(_Base):
         self.assertIsNone(post_dispatch.open_for(self.state_dir, TID))
 
     def test_a_step_outside_the_list_runs_no_item(self):
+        # STEP_4_6's `auto_merge` talks to the network: not run here.
         self._reap(self._sup(), 'STEP_4_6', 'PR-REVIEW')
         self.assertEqual(self._ran(), [])
+        self.assertNotIn('STEP_4_6', post_dispatch.STEPS)
 
     def test_a_blocking_failure_makes_the_step_a_fail_for_the_decision(self):
         sup = self._sup()
@@ -564,6 +566,171 @@ class FleetdStartsAgainTest(_Base):
         self.assertEqual(
             finalize.call_args[0][3],
             orchestration.GATE_STOP_ROUTER_STEP_UNAVAILABLE)
+
+
+# ── Slice 4: the manual router's order, and the verify refresh ──────────────
+
+SKILL_PATH = (REPO_ROOT / 'ticket-auto-pipeline' / 'skills' / 'ticket-auto'
+              / 'SKILL.md')
+
+# What each STEP_4 item looks like in the manual router's text.
+_ROUTER_TEXT = {
+    'outcome-label-check.sh': 'outcome-label-check.sh',
+    'planned-feedback-write.sh': 'planned-feedback-write.sh',
+    'inspector': 'router-step.sh inspector IMPLEMENT',
+    'implement-complete': '" implement-complete',
+}
+
+
+class ManualRouterOrderTest(_Base):
+    """Design D5: fleetd runs STEP_4's items in the manual router's order."""
+
+    def _router_order(self):
+        text = SKILL_PATH.read_text()
+        start = text.index('\n### STEP_4 ')
+        section = text[start:text.index('\n### STEP_4_5 ', start)]
+        section = section[section.index('After implement completes'):]
+        found = {name: section.index(needle)
+                 for name, needle in _ROUTER_TEXT.items()}
+        return sorted(found, key=found.get)
+
+    def _table_order(self):
+        names = []
+        for item in orchestration.orchestration_items(
+                self._table(), 'STEP_4', 'post_dispatch'):
+            name = (item.get('script') or item.get('trigger')
+                    or item.get('kind'))
+            if name in _ROUTER_TEXT:
+                names.append(name)
+        return names
+
+    def test_the_table_lists_the_items_in_the_router_s_order(self):
+        self.assertEqual(self._router_order(),
+                         ['outcome-label-check.sh',
+                          'planned-feedback-write.sh', 'inspector',
+                          'implement-complete'])
+        self.assertEqual(self._table_order(), self._router_order())
+
+    def test_the_trigger_is_the_one_item_after_the_inspector(self):
+        after = [i['name'] for i in post_dispatch.plan_items(
+            self._table(), 'STEP_4') if i['after_inspector']]
+        self.assertEqual(after, ['implement-complete'])
+
+    def test_one_reap_runs_them_in_that_order(self):
+        self._reap(self._sup(), 'STEP_4', 'IMPLEMENT')
+        self.assertEqual([line.split()[0] for line in self._ran()],
+                         ['outcome-label-check.sh',
+                          'planned-feedback-write.sh', 'flow-run.sh'])
+
+
+class VerifyRefreshTest(_Base):
+    """Task 4.2: `return-completeness-check.sh --refresh` after VERIFY."""
+
+    def test_the_refresh_runs_before_the_review_is_spawned(self):
+        sup = self._sup()
+        seen = {}
+        real = sup._dispatch_step_locked
+
+        def spy(tid, step_id, *a, **kw):
+            seen.setdefault(step_id, list(self._ran()))
+            return real(tid, step_id, *a, **kw)
+        with mock.patch.object(sup, '_dispatch_step_locked',
+                               side_effect=spy):
+            spawn_phase, _iter, _fin = self._reap(sup, 'STEP_4_5', 'VERIFY')
+        self.assertEqual(spawn_phase.call_args[0][1], 'STEP_4_6')
+        self.assertEqual(seen['STEP_4_6'],
+                         [f'return-completeness-check.sh {TID} --refresh'])
+        self.assertIsNone(post_dispatch.open_for(self.state_dir, TID))
+
+    def test_a_failed_verify_runs_no_refresh(self):
+        # The retry goes back to implement; the refresh follows the verify
+        # that passes.
+        self._reap(self._sup(), 'STEP_4_5', 'VERIFY', verdict='FAIL',
+                   exit_code=1)
+        self.assertEqual(self._ran(), [])
+
+
+class StaleFailIsRefreshedTest(unittest.TestCase):
+    """The real script: implement left two boxes for verify (FAIL); verify
+    ticked them; the item fleetd runs writes the PASS that supersedes it."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        root = Path(self._tmp.name)
+        self.state = root / 'state'
+        self.state.mkdir()
+        self.repos = root / 'repos'
+        self.change = (self.repos / 'app' / 'openspec' / 'changes'
+                       / f'{TID.lower()}--fix-thing')
+        self.change.mkdir(parents=True)
+        self.log = root / 'logs' / f'{TID}-pipeline.log'
+        self.log.parent.mkdir()
+        self.log.write_text('')
+        self.lib = _hermetic.CHECKOUT_LIB
+
+    def _tasks(self, *boxes):
+        (self.change / 'tasks.md').write_text(
+            ''.join(f'- [{b}] 1.{n} task\n' for n, b in enumerate(boxes)))
+
+    def _ctx(self):
+        ctx = {'tid': TID, 'LOG_FILE': str(self.log),
+               'REPOS_ROOT': str(self.repos),
+               'cwd': str(self.log.parent.parent)}
+        source = dict(os.environ)
+        source.pop('HB_LOG_FILE', None)
+        ctx['env'] = orchestration.build_item_env(ctx, environ=source)
+        return ctx
+
+    def _verdicts(self):
+        out = []
+        for line in self.log.read_text().splitlines():
+            if '"verifier":"return_completeness"' in line:
+                out.append(json.loads(line[line.index('{'):])['verdict'])
+        return out
+
+    def _run_item(self):
+        table = phase_mod.DispatchTable.load(TABLE_PATH)
+        record = post_dispatch.open_record(
+            str(self.state), TID, 'STEP_4_5', 1, 'STEP_4_6', table,
+            log_file=str(self.log))
+        self.assertEqual([i['name'] for i in record['items']],
+                         ['return-completeness-check.sh'])
+        return post_dispatch.run_pending(
+            str(self.state), record, table, self._ctx(), lib_dir=self.lib)
+
+    def test_a_stale_fail_becomes_a_pass_before_pr_review(self):
+        import subprocess
+        self._tasks('x', 'x', ' ', ' ')
+        first = subprocess.run(
+            ['bash', str(self.lib / 'return-completeness-check.sh'), TID,
+             '--repos-root', str(self.repos), '--log-file', str(self.log)],
+            capture_output=True, text=True, env=self._ctx()['env'])
+        self.assertEqual(first.returncode, 1, first.stderr)
+        self.assertEqual(self._verdicts(), ['FAIL'])
+        self._tasks('x', 'x', 'x', 'x')         # verify ticked them
+        results = self._run_item()
+        self.assertEqual([r.status for r in results], [OK], results)
+        self.assertEqual(self._verdicts(), ['FAIL', 'PASS'])
+        self.assertIsNone(post_dispatch.open_for(self.state, TID))
+
+    def test_boxes_still_open_keep_the_fail_and_the_step_goes_on(self):
+        import subprocess
+        self._tasks('x', ' ')
+        subprocess.run(
+            ['bash', str(self.lib / 'return-completeness-check.sh'), TID,
+             '--repos-root', str(self.repos), '--log-file', str(self.log)],
+            capture_output=True, text=True, env=self._ctx()['env'])
+        results = self._run_item()
+        self.assertEqual(self._verdicts(), ['FAIL', 'FAIL'])
+        # Not blocking: the verdict gate at PR review is what stops it.
+        self.assertIsNone(post_dispatch.blocking_failure(results))
+
+    def test_nothing_is_written_when_the_latest_result_passes(self):
+        self._tasks('x')
+        results = self._run_item()
+        self.assertEqual([r.status for r in results], [OK], results)
+        self.assertEqual(self._verdicts(), [])
 
 
 if __name__ == '__main__':

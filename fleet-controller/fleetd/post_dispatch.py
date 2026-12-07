@@ -51,7 +51,7 @@ except ImportError:  # pragma: no cover - router_step unavailable
     _router_step_mod = None
 
 # Steps whose `run` post-dispatch items fleetd executes on the reap path.
-STEPS = frozenset({'STEP_4'})
+STEPS = frozenset({'STEP_4', 'STEP_4_5'})
 
 # Item kinds run here, under the lock.
 LOCAL_KINDS = frozenset({'bash', 'flow_trigger'})

@@ -86,18 +86,20 @@ class TestTableCoverage(unittest.TestCase):
         self.assertEqual(gap, {'inspector', 'preflight'})
 
     def test_the_implement_step_still_declares_its_four_effects(self):
-        # Order is significant and asserted: outcome-label-check.sh writes the
-        # label the auto-merge check later reads, and must precede the flow
-        # trigger that moves the ticket out of Ready.
+        # Order is significant and asserted: it is the manual router's
+        # (phase-dispatch-complete, design D5). outcome-label-check.sh writes
+        # the label the auto-merge check later reads, and the flow trigger
+        # that moves the ticket out of Ready comes last, after the inspector.
         items = orchestration.orchestration_items(
             self.table, 'STEP_4', 'post_dispatch')
         names = [i.get('script') or i.get('trigger') or i['kind']
                  for i in items]
-        self.assertEqual(names[:4], [
+        self.assertEqual(names, [
             'return-completeness-check.sh',
             'outcome-label-check.sh',
-            'implement-complete',
             'planned-feedback-write.sh',
+            'inspector',
+            'implement-complete',
         ])
 
     def test_an_unknown_step_yields_no_items_rather_than_raising(self):
@@ -150,7 +152,8 @@ class TestSequencing(unittest.TestCase):
             runners=runners)
         self.assertEqual(self.ran[:3], ['return-completeness-check.sh',
                                         'outcome-label-check.sh',
-                                        'implement-complete'])
+                                        'planned-feedback-write.sh'])
+        self.assertEqual(self.ran[-1], 'implement-complete')
 
     def test_a_blocking_failure_stops_the_sequence(self):
         runners = {k: self._runner(orchestration.FAILED, True)

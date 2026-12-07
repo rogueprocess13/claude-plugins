@@ -6,4 +6,9 @@
 # ticket-auto-pipeline 0.185.0: the entry gate approves by policy in auto mode
 # and fleetd closes its hold rows on that rule (fleet-controller 0.72.0); an
 # older gate would still hold a ticket whose row fleetd closed.
-ticket-auto-pipeline	0.185.0
+#
+# ticket-auto-pipeline 0.190.0: with phase dispatch on, fleetd (0.76.0) calls
+# `planned-feedback-write.sh run` and fires triggers through `flow-run.sh
+# --log-file`; an older pipeline has neither entry, and the step then ends
+# with ROUTER_STEP_UNAVAILABLE.
+ticket-auto-pipeline	0.190.0

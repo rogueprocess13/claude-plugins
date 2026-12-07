@@ -282,13 +282,6 @@
           "fleetd": "run"
         },
         {
-          "kind": "flow_trigger",
-          "trigger": "implement-complete",
-          "on_failure": "log_and_continue",
-          "description": "Ready → Review once implementation is committed and pushed. The router fires this one itself (SKILL.md STEP_4); every other lifecycle trigger (human-approve, pr-review-pass-done/uat, uat-pass) is fired by the phase skill that earns it, so it travels with the phase and needs no owner in the dispatch layer.",
-          "fleetd": "run"
-        },
-        {
           "kind": "bash",
           "script": "planned-feedback-write.sh",
           "args": [
@@ -314,6 +307,13 @@
           "description": "RLVR Phase 1 advisory inspection. Spawned only when assemble_inspector_context yields INSPECTOR_INSTRUCTIONS. Captured with ATTEMPT=inspector so it appends rather than overwriting the implement agent's own capture.",
           "agent": "ticket-auto-pipeline:guidance-extractor-agent",
           "fleetd": "post-spawn"
+        },
+        {
+          "kind": "flow_trigger",
+          "trigger": "implement-complete",
+          "on_failure": "log_and_continue",
+          "description": "Ready → Review once implementation is committed and pushed. The router fires this one itself (SKILL.md STEP_4); every other lifecycle trigger (human-approve, pr-review-pass-done/uat, uat-pass) is fired by the phase skill that earns it, so it travels with the phase and needs no owner in the dispatch layer.",
+          "fleetd": "run"
         }
       ],
       "description": "Implement. The one phase that overrides the generic post-spawn ordering: the completeness gate must see the agent's return before the router commits the phase as done."

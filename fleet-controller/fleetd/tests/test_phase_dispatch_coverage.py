@@ -53,7 +53,6 @@ TID = 'TST-1'
 # its line; the list is empty when the change is complete.
 OPEN_GAPS = {
     'G1b': 'slice 5: auto-merge runs after a passed PR review',
-    'G1c': 'slice 4: the completeness refresh runs after VERIFY',
     'G2': 'slice 9: plan review (STEP_2_2) is dispatched',
     'G3': 'slice 10: the maintenance sequence (STEP_5) is dispatched',
     'G4': 'slice 6: STEP_5_5 is chosen and routed',
