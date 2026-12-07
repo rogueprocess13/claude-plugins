@@ -11,4 +11,8 @@
 # `planned-feedback-write.sh run` and fires triggers through `flow-run.sh
 # --log-file`; an older pipeline has neither entry, and the step then ends
 # with ROUTER_STEP_UNAVAILABLE.
-ticket-auto-pipeline	0.190.0
+#
+# ticket-auto-pipeline 0.191.0: fleetd (0.77.0) calls `router-step.sh
+# pr-feedback-check` after a passed PR review and reads the `PR_ITERATE` row
+# of the dispatch table; an older pipeline has neither.
+ticket-auto-pipeline	0.191.0

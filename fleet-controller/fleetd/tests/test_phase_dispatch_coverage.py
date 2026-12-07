@@ -52,19 +52,14 @@ TID = 'TST-1'
 # phase-dispatch-complete that closes each. A slice that closes a gap removes
 # its line; the list is empty when the change is complete.
 OPEN_GAPS = {
-    'G1b': 'slice 5: auto-merge runs after a passed PR review',
     'G2': 'slice 9: plan review (STEP_2_2) is dispatched',
     'G3': 'slice 10: the maintenance sequence (STEP_5) is dispatched',
-    'G4': 'slice 6: STEP_5_5 is chosen and routed',
-    'G5': 'slice 7: PR_ITERATE is a table row',
-    'G6': 'slice 7: the reapprove gate runs after PR_ITERATE',
 }
 
 # A coverage problem of the table maps to the gap that explains it.
 _PROBLEM_GAPS = {
     ('unrouted', 'STEP_2_2'): 'G2',
     ('manual-pickup', 'STEP_2_2'): 'G2',
-    ('unrouted', 'STEP_5_5'): 'G4',
 }
 
 _STUB = '''#!/usr/bin/env bash
@@ -72,6 +67,7 @@ printf '%s %s\\n' "$(basename "$0")" "$*" >> "$PDC_RAN_FILE"
 # The result keys the item runner asks for (`expects`, FLOW_RC).
 echo "PLANNED_FEEDBACK=skip"
 echo "FLOW_RC=0"
+echo "NEXT=${PDC_NEXT:-STEP_5}"
 exit 0
 '''
 
@@ -110,7 +106,7 @@ class _Base(unittest.TestCase):
         self.ran_file.write_text('')
         for name in ('outcome-label-check.sh', 'planned-feedback-write.sh',
                      'return-completeness-check.sh', 'flow-run.sh',
-                     'flow.sh', 'plan-commit.sh'):
+                     'flow.sh', 'plan-commit.sh', 'router-step.sh'):
             script = self.stub_lib / name
             # The path is written into the stub: the item runner passes a
             # named environment, so a test variable would not reach it.
@@ -168,6 +164,9 @@ class _Base(unittest.TestCase):
                                   'finalize_terminal') as finalize:
             sup._advance_phase_dispatch_locked(
                 TID, self._entry(step_id, phase), exit_code, 'exit')
+            # The items that talk to the network run after the lock is
+            # released; their result is applied here, as the main loop does.
+            sup._drain_offlock()
         return spawn_phase, spawn_iter, finalize
 
 
@@ -208,10 +207,26 @@ class OpenGapTest(_Base):
     def _g1b_open(self):
         runner = mock.Mock(return_value=orchestration.StepResult(
             'auto_merge', orchestration.SKIPPED, 'probe', False, None))
-        with mock.patch.dict(orchestration._RUNNERS,
-                             {'auto_merge': runner}):
+        with mock.patch.object(orchestration, 'run_auto_merge', runner):
             self._reap(self._sup(), 'STEP_4_6', 'PR-REVIEW')
         return not runner.called
+
+    def _g4_open(self):
+        # STEP_5_5 is chosen by the feedback check and spawned.
+        self.ran_file.write_text('')
+        with mock.patch.dict(os.environ, {'FLEET_ROUTER_STEP_TIMEOUT': '20'}), \
+                mock.patch.object(orchestration, 'run_auto_merge',
+                                  return_value=orchestration.StepResult(
+                                      'auto_merge', orchestration.SKIPPED,
+                                      'probe', False, None)), \
+                mock.patch.object(
+                    orchestration, 'run_pr_feedback_check',
+                    return_value=orchestration.StepResult(
+                        'pr_feedback_check', orchestration.OK, 'STEP_5_5',
+                        False, 0)):
+            spawn_phase, _iter, _fin = self._reap(
+                self._sup(), 'STEP_4_6', 'PR-REVIEW')
+        return [c[0][1] for c in spawn_phase.call_args_list] != ['STEP_5_5']
 
     def _g1c_open(self):
         self.ran_file.write_text('')
@@ -253,6 +268,7 @@ class OpenGapTest(_Base):
         self.assertEqual(unexplained, [])
         for gap, probe in (('G1a', self._g1a_open), ('G1b', self._g1b_open),
                            ('G1c', self._g1c_open), ('G3', self._g3_open),
+                           ('G4', self._g4_open),
                            ('G5', self._g5_open), ('G6', self._g6_open)):
             if probe():
                 open_now.add(gap)
@@ -513,6 +529,72 @@ class TransitionHookTest(_Base):
                                side_effect=_post_spawn):
             self.sup._advance_phase_dispatch_locked(
                 TID, self._entry(step_id, phase), exit_code, 'exit')
+            self.sup._drain_offlock()
+
+    def _feedback(self, route):
+        """A passed review whose feedback check answers `route`."""
+        skipped = orchestration.StepResult(
+            'auto_merge', orchestration.SKIPPED, 'probe', False, None)
+        answer = orchestration.StepResult(
+            'pr_feedback_check', orchestration.OK, route, False, 0)
+        return (mock.patch.object(orchestration, 'run_auto_merge',
+                                  return_value=skipped),
+                mock.patch.object(orchestration, 'run_pr_feedback_check',
+                                  return_value=answer))
+
+    def test_a_passed_review_is_asked_after_the_work_off_the_lock(self):
+        # The merge and the feedback check run with the lock released; the
+        # hook is asked when their result is applied, before the spawn.
+        merge, check = self._feedback('STEP_5_5')
+        with merge, check:
+            self._advance('STEP_4_6', 'PR-REVIEW')
+        self._assert_every_action_was_asked([('spawn', 'STEP_5_5')])
+        self.assertEqual(self.events[0][2], 'STEP_4_6')
+
+    def test_a_merged_pull_request_goes_to_the_report_step(self):
+        merge, check = self._feedback('STEP_6')
+        not_needed = router_step.RetroCheck(False, (), False, True, '')
+        with merge, check, mock.patch.object(
+                router_step, 'retro_check', return_value=not_needed):
+            self._advance('STEP_4_6', 'PR-REVIEW')
+        self._assert_every_action_was_asked([('terminal',)])
+
+    def test_the_feedback_cap_is_a_terminal(self):
+        with open(self.log_file, 'a') as fh:
+            for n in (1, 2, 3):
+                fh.write(f'2026-11-11T09:0{n}:00Z|PR-REVIEW|pr-reconcile|'
+                         f'done|cycle#{n} reconciled\n')
+        merge, check = self._feedback('STEP_5_5')
+        with merge, check:
+            self._advance('STEP_4_6', 'PR-REVIEW')
+        self._assert_every_action_was_asked([('terminal',)])
+
+    def test_after_the_reconcile_agent_the_check_runs_again(self):
+        _merge, check = self._feedback('STEP_5_5')
+        with check as runner:
+            self._advance('STEP_5_5', 'PR-REVIEW', verdict='')
+        runner.assert_called_once()
+        self._assert_every_action_was_asked([('spawn', 'STEP_5_5')])
+
+    def test_the_reapprove_gate_passes_to_the_re_implement(self):
+        with mock.patch.object(phase_mod, 'run_gate_check',
+                               return_value=0) as gate:
+            self._advance(phase_mod.PR_ITERATE, 'PR-REVIEW', verdict='')
+        self.assertEqual(gate.call_args.kwargs['mode'], 'reapprove')
+        self._assert_every_action_was_asked([('spawn', 'STEP_4')])
+
+    def test_a_reapprove_hold_spawns_nothing(self):
+        with mock.patch.object(phase_mod, 'run_gate_check', return_value=1), \
+                mock.patch.object(sup_mod, '_create_phase_dispatch_hold',
+                                  return_value='hold:x') as hold:
+            self._advance(phase_mod.PR_ITERATE, 'PR-REVIEW', verdict='')
+        self._assert_every_action_was_asked([])
+        self.assertEqual(hold.call_args.kwargs['resume_step'], 'STEP_4')
+
+    def test_a_reapprove_stop_is_a_terminal(self):
+        with mock.patch.object(phase_mod, 'run_gate_check', return_value=2):
+            self._advance(phase_mod.PR_ITERATE, 'PR-REVIEW', verdict='')
+        self._assert_every_action_was_asked([('terminal',)])
 
     def test_first_dispatch_of_an_agent_step(self):
         self.assertTrue(self._dispatch('STEP_1'))
@@ -572,6 +654,7 @@ class TransitionHookTest(_Base):
             'counters': {}, 'step_from': 'STEP_4'})
         with mock.patch.object(router_step, 'inspector_done'):
             self.sup._advance_phase_dispatch_locked(TID, entry, 0, 'exit')
+            self.sup._drain_offlock()
         self._assert_every_action_was_asked([('spawn', 'STEP_4_5')])
         self.assertEqual(self.events[0][2], 'STEP_4')
 

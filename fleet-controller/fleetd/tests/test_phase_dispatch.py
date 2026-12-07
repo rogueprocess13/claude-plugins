@@ -75,7 +75,6 @@ from fleetd.phase_dispatch import (  # noqa: E402
     NEXT_TERMINAL,
     NEXT_HOLD,
     PR_ITERATE,
-    build_pr_iterate_spawn,
     resolve_ticket_type,
     resolve_ticket_complexity,
     resolve_loop_counters,
@@ -914,13 +913,12 @@ class TestPhaseSpawnConstruction(unittest.TestCase):
         """GitHub #575 — Spring Boot maps a LOG_FILE env var to
         logging.file.name, so a worker's `mvn test` appended its application
         log to the pipeline log. Neither spawn builder may set it."""
+        log = '/w/logs/TST-9-pipeline.log'
         for spawn in (
-                build_phase_spawn(self.table, 'STEP_1', 'CRE-9',
-                                  '/w/logs/CRE-9-pipeline.log'),
-                build_pr_iterate_spawn('CRE-9', '/w/logs/CRE-9-pipeline.log')):
+                build_phase_spawn(self.table, 'STEP_1', 'TST-9', log),
+                build_phase_spawn(self.table, PR_ITERATE, 'TST-9', log)):
             self.assertNotIn('LOG_FILE', spawn.env)
-            self.assertEqual(spawn.env['TAP_LOG'],
-                             '/w/logs/CRE-9-pipeline.log')
+            self.assertEqual(spawn.env['TAP_LOG'], log)
 
     def test_phase_identity_is_in_the_environment(self):
         spawn = build_phase_spawn(self.table, 'STEP_4_5', 'CRE-9', '/w/log')
@@ -2094,29 +2092,54 @@ class TestNextStep(unittest.TestCase):
             next_step(self.table, 'STEP_NOPE', self._done(), {})
 
 
-class TestBuildPrIterateSpawn(unittest.TestCase):
-    """The one spawn with no dispatch-table entry (PR_ITERATE)."""
+class TestPrIterateRow(unittest.TestCase):
+    """`PR_ITERATE` is a table row (phase-dispatch-complete, design D11)."""
 
-    def test_shape_matches_a_real_phase_spawn(self):
-        spawn = build_pr_iterate_spawn('CRE-9', '/tmp/x-pipeline.log')
-        self.assertEqual(spawn.step_id, PR_ITERATE)
-        self.assertEqual(spawn.phase, 'PR-REVIEW')
-        self.assertEqual(spawn.skill, '/ticket-auto-pipeline:ticket-pr-iterate')
-        self.assertIn('CRE-9', spawn.prompt)
-        self.assertEqual(spawn.env['FLEET_TICKET_ID'], 'CRE-9')
-        self.assertEqual(spawn.env['FLEET_DISPATCH_STEP_ID'], PR_ITERATE)
-        self.assertTrue(spawn.loop_bearing)
-        self.assertIsNone(spawn.agent)
+    # What the removed `build_pr_iterate_spawn('TST-9', LOG, env_file=ENV,
+    # extra_env={'FLEET_GENERATION': '3'})` returned, frozen here. The row
+    # must build the same spawn.
+    LOG = '/tmp/x-pipeline.log'
+    ENV = '/tmp/x-env.sh'
+    OLD = {
+        'step_id': 'PR_ITERATE', 'step': 'pr-iterate', 'phase': 'PR-REVIEW',
+        'skill': '/ticket-auto-pipeline:ticket-pr-iterate',
+        'prompt': '/ticket-auto-pipeline:ticket-pr-iterate TST-9. '
+                  'Apply the requested changes from the PR review.',
+        'env': {'TAP_LOG': LOG, 'HB_LOG_FILE': '', 'HUSKY': '0',
+                'FLEET_TICKET_ID': 'TST-9', 'FLEET_PHASE': 'PR-REVIEW',
+                'FLEET_STEP': 'pr-iterate',
+                'FLEET_DISPATCH_STEP_ID': 'PR_ITERATE',
+                'FLEET_TICKET_ENV_FILE': ENV, 'FLEET_GENERATION': '3'},
+        'attempt': None, 'loop_bearing': True, 'next_phase': 'PR-REVIEW',
+        'agent': None,
+    }
 
-    def test_env_file_is_threaded_through(self):
-        spawn = build_pr_iterate_spawn(
-            'CRE-9', '/tmp/x-pipeline.log', env_file='/tmp/x-env.sh')
-        self.assertEqual(spawn.env['FLEET_TICKET_ENV_FILE'], '/tmp/x-env.sh')
+    def setUp(self):
+        self.table = DispatchTable.load(TABLE_PATH)
 
-    def test_extra_env_is_merged(self):
-        spawn = build_pr_iterate_spawn(
-            'CRE-9', '/tmp/x-pipeline.log', extra_env={'FLEET_GENERATION': '3'})
-        self.assertEqual(spawn.env['FLEET_GENERATION'], '3')
+    def test_the_row_builds_the_spawn_the_old_builder_built(self):
+        spawn = build_phase_spawn(
+            self.table, PR_ITERATE, 'TST-9', self.LOG, env_file=self.ENV,
+            extra_env={'FLEET_GENERATION': '3'})
+        got = spawn._asdict()
+        # The one difference: every row-built spawn names the claude log,
+        # empty when there is none.
+        self.assertEqual(got['env'].pop('CLAUDE_LOG_FILE'), '')
+        self.assertEqual(got, self.OLD)
+
+    def test_the_row_is_not_rendered_and_not_a_resume_target(self):
+        row = self.table.get(PR_ITERATE)
+        self.assertIs(row['render'], False)
+        self.assertEqual(row['aliases'], [])
+        self.assertEqual(row['spawn']['extra_flags'], '')
+
+    def test_the_old_builder_is_gone(self):
+        import fleetd.phase_dispatch as mod
+        self.assertFalse(hasattr(mod, 'build_pr_iterate_spawn'))
+
+    def test_a_null_extra_flags_still_means_the_default_flags(self):
+        spawn = build_phase_spawn(self.table, 'STEP_4_6', 'TST-9', self.LOG)
+        self.assertIn('--from-auto', spawn.prompt)
 
 
 class TestResolveTicketType(unittest.TestCase):

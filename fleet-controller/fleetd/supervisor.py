@@ -127,6 +127,10 @@ except ImportError:  # pragma: no cover - post_dispatch unavailable
 # depend on which implementation ran (test_router_step_parity.py).
 RETRO_DRIFT_MSG = 'drift detected — heartbeat fallback events present'
 
+# `_resume_post_dispatch_locked`'s answer when the record's remaining items
+# were parked to run outside the lock.
+_PARKED = object()
+
 
 def _router_step_on():
     """FLEET_ROUTER_STEP_SHELL, read per call (rollback is unsetting it)."""
@@ -1494,7 +1498,8 @@ def _store_set_hold(state_dir, tid, kind, hold_id, reason='', generation=0):
 
 
 def _create_phase_dispatch_hold(state_dir, tid, generation, reconcile_cycle,
-                                reason='', fleet_lib_dir=None):
+                                reason='', fleet_lib_dir=None,
+                                resume_step='STEP_3_5'):
     """Park a phase-dispatched ticket at a `gate` hold (task 10.1.4, D22).
 
     The one live caller of `store.set_hold` for `hold_kind='gate'` —
@@ -1513,7 +1518,9 @@ def _create_phase_dispatch_hold(state_dir, tid, generation, reconcile_cycle,
     never touches position, so this is the only place that decides what a
     plain release resumes at. Both hold sites (a fresh hold from `STEP_2_5`
     and a re-hold from `STEP_3_5` itself) resume at the reconcile agent,
-    never straight back to the bash gate.
+    never straight back to the bash gate. A hold the reapprove gate set
+    after `PR_ITERATE` passes `resume_step='STEP_4'`: its release goes to
+    the re-implement, as `detect-resume.sh` routes it (GitHub #820).
 
     A row this call creates (a `set_hold` rowcount) is announced through
     `_announce_gate_hold_created`, the same helper `_gate_hold_intake_pass`
@@ -1531,7 +1538,8 @@ def _create_phase_dispatch_hold(state_dir, tid, generation, reconcile_cycle,
     rowcount = _store_set_hold(
         state_dir, tid, 'gate', hold_id, reason=reason, generation=generation)
     if rowcount:
-        _store_record_position(state_dir, tid, 'STEP_3_5', source='dispatch')
+        _store_record_position(state_dir, tid, resume_step or 'STEP_3_5',
+                               source='dispatch')
         if fleet_lib_dir is not None:
             record = _find_unreleased_gate_hold(state_dir, tid)
             announce_reason = (
@@ -3935,6 +3943,14 @@ class Supervisor:
         # RLock (not plain Lock): dispatch_epic/stop_epic hold the lock while
         # calling helpers (_consume_queue) that also acquire it.
         self._state_lock = threading.RLock()
+        # Post-dispatch work that talks to the network, parked under the
+        # lock and run after it is released (`_drain_offlock`). `_busy`
+        # holds the tickets with such work in flight: none is dispatched.
+        self._offlock_jobs = []
+        self._offlock_busy = set()
+        # Set by SIGTERM/SIGINT in `run`. `_drain_offlock` reads it between
+        # jobs and between the items of one job.
+        self._shutdown_event = threading.Event()
         self._children = ChildTable()
         self._reaper = ChildReaper()
         self._detection = DetectionCycle(fleet_lib_dir=fleet_lib_dir)
@@ -4284,6 +4300,8 @@ class Supervisor:
             workers = [w for w in self._children if w['tid'] not in sidecars]
             if any(w.get('aux') is not None for w in workers):
                 return 'an inspector or prescan worker is running'
+            if self._offlock_jobs or self._offlock_busy:
+                return 'post-dispatch work is in flight'
             managed = (self._version_drift is not None
                        and self._version_drift.managed())
             if managed and workers:
@@ -4840,6 +4858,7 @@ class Supervisor:
         """
         with self._state_lock:
             non_terminal_tids = self._reap_children_locked()
+        self._drain_offlock()
         for tid in non_terminal_tids:
             _notify_worker_event(
                 self._fleet_lib_dir, str(self._state_dir), tid, 'non-terminal-exit',
@@ -5193,6 +5212,11 @@ class Supervisor:
             )
             return False
 
+        if tid in self._offlock_busy:
+            # Its post-dispatch work is running outside the lock; the result
+            # dispatches the next step.
+            return False
+
         from_planned = reason.startswith('planned-dispatch')
         try:
             result = _preamble_mod.run_preamble(
@@ -5259,8 +5283,18 @@ class Supervisor:
         # A record left open by a fleetd that stopped between a reap and the
         # next spawn: finish its items, then go to the step it names. The
         # finished phase is never spawned again.
+        resume_ctx = {
+            'log_file': log_file, 'hb_log_file': hb_log_file,
+            'env_file': env_file, 'reason': reason,
+            'repos_root': fields.get('REPOS_ROOT', ''),
+            'branch': fields.get('BASE_BRANCH', '')}
         resumed_step, resumed_terminal = self._resume_post_dispatch_locked(
-            tid, table, position=step_id, log_file=log_file)
+            tid, table, position=step_id, log_file=log_file,
+            resume_ctx=resume_ctx)
+        if resumed_step is _PARKED:
+            # The record's remaining items talk to the network: they run
+            # outside the lock, and their result dispatches the next step.
+            return True
         if resumed_terminal is not None:
             return self._act_on_next_step_locked(
                 tid, resumed_terminal, table, log_file, hb_log_file,
@@ -5269,10 +5303,17 @@ class Supervisor:
             step_id, source = resumed_step, 'post-dispatch'
             _store_record_position(str(self._state_dir), tid, step_id,
                                    source='dispatch')
+        return self._dispatch_from_locked(tid, step_id, source, table,
+                                          resume_ctx)
 
+    def _dispatch_from_locked(self, tid, step_id, source, table, rctx):
+        """Dispatch `step_id` as a first dispatch does: the router's prescan
+        gate, then the step. `rctx` holds the preamble's values."""
+        log_file, hb_log_file = rctx['log_file'], rctx['hb_log_file']
+        env_file, reason = rctx['env_file'], rctx['reason']
         if _router_step_on() and self._router_step_prescan_locked(
                 tid, step_id, table, log_file, hb_log_file, env_file, reason,
-                fields.get('REPOS_ROOT', ''), fields.get('BASE_BRANCH', '')):
+                rctx.get('repos_root', ''), rctx.get('branch', '')):
             # The router's prescan gate runs before its dispatch loop. A
             # stale repo's prescan worker goes first; its reap dispatches
             # step_id.
@@ -5328,8 +5369,8 @@ class Supervisor:
         bash_then_optional_agent` — `router-step.sh retro-check`, or the
         `needs_retro` port with FLEET_ROUTER_STEP_SHELL off, decides whether
         `/ticket-retro` runs at all before the unconditional finalize), and the
-        synthetic `PR_ITERATE` (no table row — `build_pr_iterate_spawn`
-        instead of `build_phase_spawn`). `STEP_5` (`action: agent_sequence`
+`PR_ITERATE` (a `render: false` table row, spawned through
+        `spawn_pr_iterate`). `STEP_5` (`action: agent_sequence`
         — two sequential agents with no per-sub-step `next_step` case) is a
         deliberate scope cut: recorded, not dispatched — see the method
         body for why leaving it there is safe.
@@ -5363,8 +5404,9 @@ class Supervisor:
             try:
                 self.spawn_pr_iterate(
                     tid, log_file, hb_log_file=hb_log_file,
-                    env_file=env_file, reason=reason)
-            except (OSError, SpawnError) as exc:
+                    env_file=env_file, reason=reason, table=table)
+            except (OSError, SpawnError, _phase_mod.PhaseSpawnError,
+                    _phase_mod.DispatchTableError) as exc:
                 print(f"fleetd[{os.getpid()}]: failed to phase-spawn "
                       f"{tid}/{step_id}: {exc}", file=sys.stderr)
                 return False
@@ -5522,9 +5564,16 @@ class Supervisor:
         if decision.kind == _phase_mod.NEXT_HOLD:
             generation = self._resolve_generation(tid)
             reconcile_cycle = int((counters or {}).get('RECONCILE_CYCLE', 0))
+            resume_step = decision.resume_step_id or 'STEP_3_5'
+            if resume_step != 'STEP_3_5':
+                # A reapprove hold: one id per review iteration, never the
+                # id of the entry-gate hold of the same generation.
+                reconcile_cycle = 100 + int(
+                    (counters or {}).get('ITERATION', 0))
             hold_id = _create_phase_dispatch_hold(
                 str(self._state_dir), tid, generation, reconcile_cycle,
-                reason=decision.detail, fleet_lib_dir=self._fleet_lib_dir)
+                reason=decision.detail, fleet_lib_dir=self._fleet_lib_dir,
+                resume_step=resume_step)
             print(
                 f"fleetd[{os.getpid()}]: {tid} held ({decision.detail}, "
                 f"hold_id={hold_id})"
@@ -5629,15 +5678,37 @@ class Supervisor:
             overrides=_phase_mod.verifier_overrides(
                 phase_token, bracket_lines))
 
+        if step_id in _phase_mod.REVIEW_TERMINAL_STEPS:
+            # fleetd writes these two terminals itself; the merge check and
+            # the two loop caps read them, so count again afterwards.
+            result = self._write_review_terminal_locked(
+                tid, step_id, table, result, exit_code, counters, log_file,
+                hb_log_file, env_file)
+            all_lines = _read_lines()
+            counters = _phase_mod.resolve_loop_counters(
+                all_lines, _phase_mod.read_verify_ctl(log_file))
+
         is_bug = False
         if step_id == 'STEP_1':
             is_bug = self._resolve_is_bug_locked(tid)
 
+        reapprove_exit = None
+        if (step_id == _phase_mod.PR_ITERATE
+                and result.source != 'gate-stop'):
+            # The reapprove gate, run the way the entry gate is: the amended
+            # plan holds for a person's approval (exit 1) or stops (exit 2).
+            reapprove_exit = _phase_mod.run_gate_check(
+                tid, log_file, hb_log_file=hb_log_file, mode='reapprove')
         decision = _phase_mod.next_step(
             table, step_id, result, counters, log_lines=bracket_lines,
             is_bug=is_bug,
             plan_review=(step_id == 'STEP_2'
-                         and _phase_mod.plan_review_router(all_lines)))
+                         and _phase_mod.plan_review_router(all_lines)),
+            reapprove_exit=reapprove_exit)
+        if (step_id == _phase_mod.PR_ITERATE
+                and decision.kind == _phase_mod.NEXT_HOLD):
+            decision = decision._replace(
+                detail=self._reapprove_hold_reason(tid, decision.detail))
         if (result.result == 'done'
                 and decision.kind == _phase_mod.NEXT_ADVANCE):
             # The step's own `run` items, before the next step is spawned
@@ -5662,12 +5733,58 @@ class Supervisor:
                 reason, counters, step_from=step_id):
             # The inspector worker is running; its reap acts on `decision`.
             return
-        decision = self._finish_post_dispatch_locked(tid, table, decision)
+        if self._park_offlock_locked(
+                tid, table, decision, log_file, hb_log_file, env_file,
+                reason, counters, step_from=step_id):
+            return
+        decision = self._finish_post_dispatch_locked(tid, table, decision,
+                                                     counters)
         self._act_on_next_step_locked(
             tid, decision, table, log_file, hb_log_file, env_file, reason,
             counters, step_from=step_id)
 
+    def _reapprove_hold_reason(self, tid, default):
+        """The reason of the hold the reapprove gate just set: the ticket's
+        unreleased `gate-held` outbox record's, when it is one of the
+        reapprove reasons (the hold is then probed with `--mode reapprove`)."""
+        reasons = getattr(_gate_hold_mod, 'REAPPROVE_HOLD_REASONS', ())
+        try:
+            record = _find_unreleased_gate_hold(str(self._state_dir), tid)
+        except Exception:  # noqa: BLE001 - the default reason stands
+            record = None
+        reason = ((record or {}).get('data') or {}).get('reason', '')
+        return reason if reason in reasons else default
+
     # ── Post-dispatch items (phase-dispatch-complete, design D3/D12) ────────
+
+    def _write_review_terminal_locked(self, tid, step_id, table, result,
+                                      exit_code, counters, log_file,
+                                      hb_log_file, env_file):
+        """Write the terminal line of a finished STEP_4_6 or STEP_5_5 and
+        return the classification the transition uses. A failed write is a
+        warning: the merge then skips with `PR_REVIEW_NOT_OK`, and the cap
+        does not advance for this round."""
+        result, outcome = _phase_mod.review_terminal_outcome(
+            step_id, result, exit_code, counters)
+        try:
+            spawn = (table.get(step_id) or {}).get('spawn') or {}
+            ctx = self._post_dispatch_ctx(
+                tid, {'log_file': log_file, 'hb_log_file': hb_log_file,
+                      'env_file': env_file})
+            _phase_mod.phase_terminal_write(
+                spawn.get('phase') or 'PR-REVIEW', spawn.get('step') or '',
+                outcome, log_file, hb_log_file=hb_log_file,
+                next_phase=spawn.get('next_phase') or '', env=ctx['env'])
+        except Exception as exc:
+            print(f'fleetd[{os.getpid()}]: review terminal not written for '
+                  f'{tid}/{step_id}: {exc}', file=sys.stderr)
+            try:
+                _orchestration_mod._append(
+                    log_file, f'|META|review-terminal|warn|{step_id} '
+                              f'terminal line not written')
+            except Exception:
+                pass
+        return result
 
     def _post_dispatch_ctx(self, tid, record):
         """The explicit `ctx` of a record's items: the ticket's own values
@@ -5689,11 +5806,14 @@ class Supervisor:
         # variable set, and the fence check would then look elsewhere.
         ctx = {'tid': tid, 'LOG_FILE': log_file,
                'HB_LOG_FILE': record.get('hb_log_file', ''),
+               'ENV_FILE': env_file,
                'REPOS_ROOT': repos_root,
                'FLEET_STATE_DIR': str(self._state_dir),
                'FLEET_PIPELINE_LOG_DIR': _resolved_log_dir(self._state_dir),
                'generation': record.get('generation') or '', 'cwd': cwd}
         ctx['env'] = _orchestration_mod.build_item_env(ctx)
+        # Credentials by group; an item gets a group only when it needs it.
+        ctx['secret_env'] = _orchestration_mod.secret_env()
         return ctx
 
     def _fenced_generation(self, tid):
@@ -5715,26 +5835,25 @@ class Supervisor:
             f"a blocking item of {record.get('step', '')} failed; it runs "
             f"again when the ticket is next dispatched")
 
-    def _run_post_dispatch_locked(self, tid, record, table, stage):
-        """Run the open record's remaining items of `stage`.
-
-        Returns None (go on), 'blocked' (a blocking item failed) or a
-        terminal `NextStep` (a script entry is not there). Never raises.
-        """
-        try:
-            results = _post_dispatch_mod.run_pending(
-                str(self._state_dir), record, table,
-                self._post_dispatch_ctx(tid, record), stage=stage)
-        except Exception as exc:  # the transition must still happen
-            print(f"fleetd[{os.getpid()}]: {tid} post-dispatch of "
-                  f"{record.get('step')} failed: {exc}", file=sys.stderr)
-            _post_dispatch_mod.close(str(self._state_dir), tid)
-            return None
+    def _post_dispatch_outcome(self, tid, record, results):
+        """What a run of post-dispatch items means for the transition: None
+        (go on), 'blocked' (a blocking item failed) or a terminal `NextStep`
+        (a script entry is not there)."""
         for res in results:
-            if res.status != _orchestration_mod.OK:
+            if res.status not in (_orchestration_mod.OK,
+                                  _orchestration_mod.SKIPPED):
                 print(f"fleetd[{os.getpid()}]: {tid} {record.get('step')} "
                       f"post_dispatch {res.kind}: {res.status} "
                       f"({res.detail})", file=sys.stderr)
+        stopped = _post_dispatch_mod.superseded_result(results)
+        if stopped is not None:
+            # Seen as superseded while it ran, yet not stale now (the caller
+            # checked): a half-run record is never taken for a finished one.
+            _post_dispatch_mod._log(
+                record.get('log_file'), 'warn',
+                f"{record.get('step', '')} {stopped.kind}: stopped as "
+                f"superseded ({stopped.detail}); the record stays open")
+            return 'blocked'
         missing = _orchestration_mod.unavailable_result(results)
         if missing is not None:
             return _phase_mod._terminal(
@@ -5743,6 +5862,26 @@ class Supervisor:
         if _post_dispatch_mod.blocking_failure(results) is not None:
             return 'blocked'
         return None
+
+    def _run_post_dispatch_locked(self, tid, record, table, stage):
+        """Run the open record's remaining items of `stage` that may run
+        under the lock; the run stops in front of the first item that talks
+        to the network (`post_dispatch.is_off_lock`).
+
+        Returns None (go on), 'blocked' (a blocking item failed) or a
+        terminal `NextStep` (a script entry is not there). Never raises.
+        """
+        try:
+            results = _post_dispatch_mod.run_pending(
+                str(self._state_dir), record, table,
+                self._post_dispatch_ctx(tid, record), stage=stage,
+                locked=True)
+        except Exception as exc:  # the transition must still happen
+            print(f"fleetd[{os.getpid()}]: {tid} post-dispatch of "
+                  f"{record.get('step')} failed: {exc}", file=sys.stderr)
+            _post_dispatch_mod.close(str(self._state_dir), tid)
+            return None
+        return self._post_dispatch_outcome(tid, record, results)
 
     def _begin_post_dispatch_locked(self, tid, entry, step_id, table,
                                     decision, log_file, hb_log_file,
@@ -5756,7 +5895,7 @@ class Supervisor:
         the next step, and never spawns the finished phase again.
         """
         if _post_dispatch_mod is None or not _post_dispatch_mod.has_items(
-                table, step_id):
+                table, step_id, decision.step_id):
             return None
         record = _post_dispatch_mod.open_record(
             str(self._state_dir), tid, step_id, entry.get('generation', 0),
@@ -5772,9 +5911,36 @@ class Supervisor:
         return self._run_post_dispatch_locked(
             tid, record, table, _post_dispatch_mod.STAGE_BEFORE_INSPECTOR)
 
-    def _finish_post_dispatch_locked(self, tid, table, decision):
-        """Run what is left of the ticket's open record (the items after
-        the inspector) and return the decision to act on."""
+    def _settle_record_locked(self, tid, table, record, decision, counters):
+        """A record with no item left: apply the feedback check's answer to
+        `decision`, move the stored position, close the record. Returns the
+        decision to act on."""
+        feedback = _post_dispatch_mod.feedback(record)
+        if (feedback and decision.kind == _phase_mod.NEXT_ADVANCE
+                and record.get('step') in _post_dispatch_mod.FEEDBACK_STEPS):
+            if counters is None:
+                log_file = record.get('log_file', '')
+                try:
+                    lines = Path(log_file).read_text().splitlines()
+                except (OSError, TypeError, ValueError):
+                    lines = []
+                counters = _phase_mod.resolve_loop_counters(
+                    lines, _phase_mod.read_verify_ctl(log_file))
+            decision = _phase_mod.route_pr_feedback(
+                table, feedback, counters, detail=decision.detail)
+            if (decision.kind == _phase_mod.NEXT_ADVANCE
+                    and decision.step_id):
+                _store_record_position(str(self._state_dir), tid,
+                                       decision.step_id, source='dispatch')
+        _post_dispatch_mod.finish(str(self._state_dir), record)
+        return decision
+
+    def _finish_post_dispatch_locked(self, tid, table, decision,
+                                     counters=None):
+        """Run what is left of the ticket's open record under the lock (the
+        local items after the inspector) and return the decision to act on.
+        A record with an item that talks to the network never reaches this:
+        `_park_offlock_locked` takes it first."""
         if _post_dispatch_mod is None:
             return decision
         record = _post_dispatch_mod.open_for(str(self._state_dir), tid)
@@ -5791,10 +5957,220 @@ class Supervisor:
             return self._post_dispatch_blocked_terminal(record)
         if outcome is not None:
             return outcome
+        record = _post_dispatch_mod.open_for(str(self._state_dir), tid)
+        if record is not None and not _post_dispatch_mod.pending(record):
+            return self._settle_record_locked(tid, table, record, decision,
+                                              counters)
         return decision
 
+    # ── Off the lock (phase-dispatch-complete, design D12) ──────────────────
+    #
+    # An item that talks to the network (`flow.sh` draining the outbox, the
+    # merge, the feedback check) is never run with `_state_lock` held. The
+    # supervisor's own way of doing such work is used: collect under the
+    # lock, run after the lock is released on the main loop's thread, take
+    # the lock again to apply (`_reap_children` and scoped reconcile,
+    # `dispatch_epic`). The ticket's open pending record marks it busy and
+    # is what a fleetd that starts again resumes from.
+
+    def _park_offlock_locked(self, tid, table, decision, log_file,
+                             hb_log_file, env_file, reason, counters,
+                             step_from='', resume_ctx=None):
+        """Park the rest of the ticket's open record for `_drain_offlock`
+        when an item that must run off the lock is left. Returns True when
+        parked: the caller must then not act on `decision`; the drain does.
+        """
+        if _post_dispatch_mod is None:
+            return False
+        if decision.kind != _phase_mod.NEXT_ADVANCE:
+            return False
+        record = _post_dispatch_mod.open_for(str(self._state_dir), tid)
+        if record is None or not _post_dispatch_mod.off_lock_pending(record):
+            return False
+        self._offlock_busy.add(tid)
+        self._offlock_jobs.append({
+            'tid': tid, 'table': table, 'decision': decision,
+            'log_file': log_file, 'hb_log_file': hb_log_file,
+            'env_file': env_file, 'reason': reason, 'counters': counters,
+            'step_from': step_from, 'resume_ctx': resume_ctx})
+        return True
+
+    def _drain_offlock(self):
+        """Run every parked post-dispatch job with the lock released, then
+        apply each result under the lock. Called on the main loop's thread
+        after a reap and after a queue pass. Never raises."""
+        while True:
+            with self._state_lock:
+                if not self._offlock_jobs:
+                    return
+                if self._shutdown_event.is_set():
+                    # Stopping: every parked job stays in its open record
+                    # and is finished by the next start.
+                    for parked in self._offlock_jobs:
+                        self._offlock_busy.discard(parked['tid'])
+                    self._offlock_jobs = []
+                    return
+                job = self._offlock_jobs.pop(0)
+                # Parked a moment ago, or a queue pass ago: the ticket may
+                # have been restarted or stopped since. Asked here, under
+                # the lock, directly before it is released.
+                try:
+                    dropped = self._drop_superseded_job_locked(job)
+                except Exception as exc:  # noqa: BLE001 - run nothing
+                    print(f"fleetd[{os.getpid()}]: {job['tid']} off-lock "
+                          f"post-dispatch not run: {exc}", file=sys.stderr)
+                    dropped = True
+                if dropped:
+                    self._offlock_busy.discard(job['tid'])
+                    continue
+            tid = job['tid']
+            record, results = None, []
+            try:
+                record, results = self._run_offlock_job(job)
+            except Exception as exc:  # noqa: BLE001 - never stop the loop
+                print(f"fleetd[{os.getpid()}]: {tid} off-lock post-dispatch "
+                      f"failed: {exc}", file=sys.stderr)
+                # In the ticket's log by type only: the message may hold a
+                # path. The result is applied as a blocked record, never as
+                # a finished one.
+                record, results = None, []
+                job['failed'] = type(exc).__name__
+                _post_dispatch_mod._log(
+                    job['log_file'], 'warn',
+                    f'off-lock items not run: {type(exc).__name__}')
+            if (self._shutdown_event.is_set() and record is not None
+                    and not job.get('failed')
+                    and _post_dispatch_mod.superseded_result(results) is None
+                    and _post_dispatch_mod.pending(record)):
+                # Stopped between two items: nothing is decided on a
+                # half-run record. It stays open for the next start.
+                with self._state_lock:
+                    self._offlock_busy.discard(tid)
+                continue
+            with self._state_lock:
+                try:
+                    self._apply_offlock_locked(job, record, results)
+                except Exception as exc:  # noqa: BLE001
+                    print(f"fleetd[{os.getpid()}]: {tid} could not apply "
+                          f"its post-dispatch result: {exc}", file=sys.stderr)
+                finally:
+                    self._offlock_busy.discard(tid)
+
+    def _record_stale_reason(self, tid, record):
+        """Why `record` must not run (or go on running), or ''. The fence
+        marker and the stored position are read fresh on every call, so the
+        answer is right with or without the lock."""
+        stored = _store_get_position(str(self._state_dir), tid)
+        position = (str(stored.get('position') or '')
+                    if isinstance(stored, dict) else '')
+        stale = _post_dispatch_mod.stale_reason(
+            record, fenced_generation=self._fenced_generation(tid),
+            position=position)
+        if stale:
+            return stale
+        # A stop or a cancel writes no fence and moves no position, and its
+        # kill finds no worker here: the worker was reaped already.
+        if tid in _collect_stop_pinned_tids(self._state_dir):
+            return 'the ticket is stopped (stop pin)'
+        if _gate_hold_mod is not None:
+            manifest = _gate_hold_mod._read_ticket_manifest(
+                tid, repos_root=self._record_repos_root(record))
+            if isinstance(manifest, dict) and manifest.get(
+                    'stage') == 'Canceled':
+                return 'the ticket is cancelled'
+        return ''
+
+    def _record_repos_root(self, record):
+        env_file = record.get('env_file', '')
+        try:
+            root = (_phase_mod._parse_env_file(env_file).get('REPOS_ROOT', '')
+                    if env_file else '')
+        except Exception:  # an unreadable env file names no root
+            root = ''
+        return root or os.environ.get('REPOS_ROOT', '')
+
+    def _drop_superseded_job_locked(self, job):
+        """Close a parked job's record when the ticket was superseded
+        before the job ran. True when it was: nothing of it runs."""
+        tid = job['tid']
+        record = _post_dispatch_mod.open_for(str(self._state_dir), tid)
+        if record is None:
+            return False
+        stale = self._record_stale_reason(tid, record)
+        if not stale:
+            return False
+        dropped = _post_dispatch_mod.drop_stale(
+            str(self._state_dir), record, job['log_file'], stale)
+        print(f"fleetd[{os.getpid()}]: {tid} parked post-dispatch items "
+              f"not run ({stale}): {', '.join(dropped) or 'nothing'}",
+              file=sys.stderr)
+        return True
+
+    def _run_offlock_job(self, job):
+        """The part of a parked job that runs with no lock held: the
+        record's remaining items, in order. Returns `(record, results)`.
+
+        The items get `ctx['superseded']`, the same question
+        `_drop_superseded_job_locked` asked: it is asked again before each
+        item and directly before the merge call, because the lock is not
+        held and the ticket can be restarted at any moment."""
+        tid = job['tid']
+        record = _post_dispatch_mod.open_for(str(self._state_dir), tid)
+        if record is None:
+            return None, []
+        ctx = self._post_dispatch_ctx(tid, record)
+        ctx['superseded'] = lambda: self._record_stale_reason(tid, record)
+        ctx['shutdown'] = self._shutdown_event.is_set
+        results = _post_dispatch_mod.run_pending(
+            str(self._state_dir), record, job['table'], ctx,
+            stage=_post_dispatch_mod.STAGE_ALL, keep_open=True)
+        return record, results
+
+    def _apply_offlock_locked(self, job, record, results):
+        """Apply a finished off-lock job: decide, then act as the reap path
+        would have."""
+        tid, table = job['tid'], job['table']
+        decision = job['decision']
+        if job.get('failed'):
+            # The run raised. Whatever is left of the record stays for the
+            # next dispatch; no next step is taken on it, record or none.
+            left = _post_dispatch_mod.open_for(str(self._state_dir), tid)
+            decision = self._post_dispatch_blocked_terminal(
+                left or {'step': job.get('step_from', '')})
+            record = None
+        if record is not None:
+            stale = self._record_stale_reason(tid, record)
+            if stale:
+                # The ticket was restarted or stopped while its items ran.
+                dropped = _post_dispatch_mod.drop_stale(
+                    str(self._state_dir), record, job['log_file'], stale)
+                print(f"fleetd[{os.getpid()}]: {tid} post-dispatch result "
+                      f"dropped ({stale}); not run: "
+                      f"{', '.join(dropped) or 'nothing'}", file=sys.stderr)
+                return
+            outcome = self._post_dispatch_outcome(tid, record, results)
+            if outcome == 'blocked':
+                decision = self._post_dispatch_blocked_terminal(record)
+            elif outcome is not None:
+                decision = outcome
+            elif not _post_dispatch_mod.pending(record):
+                decision = self._settle_record_locked(
+                    tid, table, record, decision, job['counters'])
+        rctx = job.get('resume_ctx')
+        if rctx is not None and decision.kind == _phase_mod.NEXT_ADVANCE:
+            # A record resumed at dispatch: go on as a first dispatch does.
+            _store_record_position(str(self._state_dir), tid,
+                                   decision.step_id, source='dispatch')
+            self._dispatch_from_locked(tid, decision.step_id,
+                                       'post-dispatch', table, rctx)
+            return
+        self._act_on_next_step_locked(
+            tid, decision, table, job['log_file'], job['hb_log_file'],
+            job['env_file'], job['reason'], job['counters'],
+            step_from=job['step_from'])
+
     def _resume_post_dispatch_locked(self, tid, table, position='',
-                                     log_file=''):
+                                     log_file='', resume_ctx=None):
         """A ticket dispatched with a record open: finish the record.
 
         This is how a fleetd that stopped between a reap and the next spawn
@@ -5804,9 +6180,12 @@ class Supervisor:
 
         Returns `(step_id, terminal)`: the step the record names as next
         (or '' when there is no usable record) and a terminal `NextStep`
-        when an item stops the sequence again. A stale record
-        (`post_dispatch.stale_reason`) is closed with a warn line and
-        nothing of it runs: the caller dispatches the stored position.
+        when an item stops the sequence again. `step_id` is `_PARKED` when
+        the record's remaining items must run off the lock: they were
+        parked with `resume_ctx`, and their result dispatches the next
+        step. A stale record (`post_dispatch.stale_reason`) is closed with a
+        warn line and nothing of it runs: the caller dispatches the stored
+        position.
         """
         if _post_dispatch_mod is None:
             return '', None
@@ -5831,7 +6210,25 @@ class Supervisor:
             return next_step, self._post_dispatch_blocked_terminal(record)
         if outcome is not None:
             return next_step, outcome
-        return next_step, None
+        record = _post_dispatch_mod.open_for(str(self._state_dir), tid)
+        if record is None:
+            return next_step, None
+        decision = _phase_mod._advance(next_step, 'post-dispatch resumed')
+        rctx = resume_ctx or {}
+        if resume_ctx is not None and self._park_offlock_locked(
+                tid, table, decision, rctx.get('log_file', log_file),
+                rctx.get('hb_log_file', ''), rctx.get('env_file', ''),
+                rctx.get('reason', 'phase-dispatch'), None,
+                step_from=record.get('step', ''), resume_ctx=resume_ctx):
+            return _PARKED, None
+        if _post_dispatch_mod.pending(record):
+            # Items that talk to the network and no way to park them.
+            return '', None
+        decision = self._settle_record_locked(tid, table, record, decision,
+                                              None)
+        if decision.kind != _phase_mod.NEXT_ADVANCE:
+            return next_step, decision
+        return decision.step_id, None
 
     def _run_pre_dispatch_locked(self, tid, step_id, table, log_file,
                                  hb_log_file):
@@ -6008,12 +6405,17 @@ class Supervisor:
 
         if aux.get('kind') == 'inspector':
             _router_step_mod.inspector_done(aux['phase'], tid, log_file, text)
+            counters = aux.get('counters') or {}
+            step_from = aux.get('step_from', '')
+            if self._park_offlock_locked(
+                    tid, table, aux['decision'], log_file, hb_log_file,
+                    env_file, reason, counters, step_from=step_from):
+                return
             self._act_on_next_step_locked(
                 tid, self._finish_post_dispatch_locked(
-                    tid, table, aux['decision']),
+                    tid, table, aux['decision'], counters),
                 table, log_file, hb_log_file, env_file,
-                reason, aux.get('counters') or {},
-                step_from=aux.get('step_from', ''))
+                reason, counters, step_from=step_from)
             return
 
         if aux.get('kind') == 'prescan':
@@ -6037,8 +6439,8 @@ class Supervisor:
                          env_file='', reason='phase-dispatch', aux=None,
                          cmd_override=None):
         """Fork an inspector or prescan agent worker (`router_step.build_*_
-        spawn`). The `spawn_pr_iterate` shape: no dispatch-table row, so no
-        phase contract, and the position is left where the caller put it."""
+        spawn`). No dispatch-table row, so no phase contract, and the
+        position is left where the caller put it."""
         generation = self._resolve_generation(tid)
         log_line_offset = _count_log_lines(log_file)
         session_id = str(uuid.uuid4())
@@ -6077,45 +6479,21 @@ class Supervisor:
 
     def spawn_pr_iterate(self, tid, log_file, hb_log_file='', env_file='',
                          extra_env=None, reason='phase-dispatch',
-                         cmd_override=None):
-        """Spawn `/ticket-pr-iterate` — the one loop body `next_step` can
-        return with no dispatch-table row of its own (task 10.1.9,
-        `PR_ITERATE`). Mirrors `spawn_phase`/`spawn_phase_worker`, but
-        builds the spawn via `build_pr_iterate_spawn` instead of
-        `build_phase_spawn`, since `PR_ITERATE` has no table entry to load
-        a spawn spec from — and so writes no phase contract:
-        `build_phase_contract` needs a real table step too, so this
-        synthetic step runs without agent-observer coverage, an accepted,
-        documented gap rather than a second contract-shape special case.
+                         cmd_override=None, table=None):
+        """Spawn `/ticket-pr-iterate`, the loop body `next_step` returns as
+        `PR_ITERATE`. The step is a `render: false` row of the dispatch
+        table (phase-dispatch-complete, design D11), so this is
+        `spawn_phase` on that row: the same spawn construction, phase
+        contract and child record as every other step.
         """
         if _phase_mod is None:
             raise SpawnError('fleetd.phase_dispatch is unavailable')
-        generation = self._resolve_generation(tid)
-        log_line_offset = _count_log_lines(log_file)
-        spawn = _phase_mod.build_pr_iterate_spawn(
-            tid, log_file, hb_log_file=hb_log_file, env_file=env_file,
-            extra_env=extra_env)
-        session_id = str(uuid.uuid4())
-        _phase_write_identity(tid, spawn, session_id)
-        pid, session_id = spawn_worker(
-            tid, generation, str(self._state_dir), reason=reason,
-            cmd_override=cmd_override, claude_bin=self._claude_bin,
-            claude_cmd=self._claude_cmd, prompt=spawn.prompt,
-            phase=spawn.phase, extra_env=spawn.env, session_id=session_id,
-            agent=spawn.agent,
-        )
-        _store_record_spawn(str(self._state_dir), tid, pid, generation,
-                            reason, session_id, phase=spawn.phase)
-        _store_record_position(str(self._state_dir), tid,
-                               _phase_mod.PR_ITERATE, source='dispatch')
-        self._children.add(
-            tid=tid, pid=pid, generation=generation, reason=reason,
-            adopted=False, phase=spawn.phase, session_id=session_id,
-            start_ticks=_pid_start_time(pid), hb_log_file=hb_log_file,
-            step_id=_phase_mod.PR_ITERATE, log_file=log_file,
-            env_file=env_file, log_line_offset=log_line_offset,
-        )
-        return pid, session_id, spawn
+        if table is None:
+            table = _phase_mod.DispatchTable.load()
+        return self.spawn_phase(
+            tid, _phase_mod.PR_ITERATE, log_file, table=table,
+            hb_log_file=hb_log_file, env_file=env_file, extra_env=extra_env,
+            reason=reason, cmd_override=cmd_override)
 
     def spawn_phase(self, tid, step_id, log_file, table=None, **kwargs):
         """Spawn one phase worker and register it as a killable child.
@@ -6910,7 +7288,7 @@ class Supervisor:
         self.maybe_spawn_otel()
         self.maybe_spawn_observer()
 
-        shutdown_event = threading.Event()
+        shutdown_event = self._shutdown_event
 
         def _on_signal(signum, frame):
             shutdown_event.set()
@@ -6950,6 +7328,9 @@ class Supervisor:
 
                 # 4. Consume spawn queue (no-op when spawn is disabled).
                 self._consume_queue(cmd_override=cmd_override)
+                # 4-1. Post-dispatch work a dispatch parked (a record resumed
+                # after a restart): run it with the lock released.
+                self._drain_offlock()
 
                 # 4a. Hold-reconciliation pass, on its own cadence — a Linear
                 # round trip per held ticket, not the 30s detection interval

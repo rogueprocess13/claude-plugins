@@ -1,0 +1,146 @@
+#!/usr/bin/env bash
+# pr-feedback-check.sh — after a passed PR review: is the pull request merged,
+# or did a person comment on it?
+#
+# Usage (sourced):  pr_feedback_check <LOG_FILE>
+# CLI:              router-step.sh pr-feedback-check <TICKET-ID> --log-file F
+#
+# The one copy of the check `detect-resume.sh` makes for a log whose last
+# PR-REVIEW terminal is done (phase-dispatch-complete, design D10). fleetd
+# calls it through `router-step.sh` after its merge step.
+#
+# Output (stdout, always one line, eval-safe):
+#   NEXT=STEP_6     the pull request is MERGED or CLOSED
+#   NEXT=STEP_5_5   it is open and an account whose GitHub authorAssociation
+#                   on the repository is OWNER, MEMBER or COLLABORATOR
+#                   commented after the last comment of the bot account (or
+#                   of github-actions[bot])
+#   NEXT=STEP_5     anything else: no new comment, no recorded PR number, or
+#                   `gh` is not there, not signed in, or its call failed
+#
+# The PR number is the last `PR-REVIEW|checkout-pr|done|<n>` message. The
+# repository is the `META|pr-created` record's, when that record names the
+# same number (lib/manifest-read.sh); else `gh` uses the current directory.
+#
+# Log lines: a `gh` that is unavailable or fails writes
+#   META|pr-feedback-check|warn|<what failed> — falling back to STEP_5
+# With no comment of the bot account on the pull request nothing is "newer
+# than the review", so nothing is feedback (as before this file existed).
+# A newer comment from any other account is not feedback: on a public
+# repository anyone can comment, and the comment text is what the reconcile
+# agent reads. Such comments are counted in one line, without their text:
+#   META|pr-feedback-check|info|ignored <n> comment(s) whose author is not OWNER, MEMBER or COLLABORATOR
+# Nothing else is written. Always returns 0.
+#
+# -u and -e intentionally omitted (sourceable lib; repo convention).
+
+_PFC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+_pfc_warn() {
+  local log="$1" msg="$2"
+  if declare -f _plog >/dev/null 2>&1; then
+    _plog "$log" "META" "pr-feedback-check" "warn" "$msg" || true
+  else
+    bash "$_PFC_DIR/plog.sh" --log-file "$log" META pr-feedback-check warn "$msg" || true
+  fi
+}
+
+# One info line per distinct message per log: the check runs at every resume.
+_pfc_info_once() {
+  local log="$1" msg="$2"
+  if grep -qF "|META|pr-feedback-check|info|$msg" "$log" 2>/dev/null; then
+    return 0
+  fi
+  if declare -f _plog >/dev/null 2>&1; then
+    _plog "$log" "META" "pr-feedback-check" "info" "$msg" || true
+  else
+    bash "$_PFC_DIR/plog.sh" --log-file "$log" META pr-feedback-check info "$msg" || true
+  fi
+}
+
+pr_feedback_check() {
+  local log="$1" pr="" state="" bot="" comments="" counts="" trusted="" ignored="" has_new="" ref="" repo_args=()
+  pr=$(grep '^[^|]*|PR-REVIEW|checkout-pr|done|' "$log" 2>/dev/null | tail -1 | awk -F'|' '{print $5}' || true)
+  if ! command -v gh >/dev/null 2>&1 || ! gh auth status >/dev/null 2>&1; then
+    _pfc_warn "$log" "gh unavailable — falling back to STEP_5"
+    echo "NEXT=STEP_5"
+    return 0
+  fi
+  if [ -z "$pr" ]; then
+    echo "NEXT=STEP_5"
+    return 0
+  fi
+  # The line is agent-written: its whole message must be the number (an
+  # optional leading # and surrounding blanks tolerated, as in auto-merge.sh).
+  pr=$(printf '%s' "$pr" | sed -E 's/^[[:space:]]*#?//; s/[[:space:]]+$//')
+  if ! [[ "$pr" =~ ^[0-9]+$ ]]; then
+    _pfc_warn "$log" "recorded PR number is not a number — falling back to STEP_5"
+    echo "NEXT=STEP_5"
+    return 0
+  fi
+  if ! declare -f ticket_pipeline_pr_repo >/dev/null 2>&1; then
+    # shellcheck source=manifest-read.sh
+    source "$_PFC_DIR/manifest-read.sh" 2>/dev/null || true
+  fi
+  # The repository the log records for this pull request, by the rule the
+  # merge uses (ticket_pipeline_pr_repo). Not known among several: no call.
+  if declare -f ticket_pipeline_pr_repo >/dev/null 2>&1; then
+    ref=$(ticket_pipeline_pr_repo "$log" "$pr" 2>/dev/null) || ref=""
+    case "${ref%%$'\t'*}" in
+    one) repo_args=(--repo "${ref#*$'\t'}") ;;
+    ambiguous)
+      _pfc_warn "$log" "repository of PR $pr not recorded — falling back to STEP_5"
+      echo "NEXT=STEP_5"
+      return 0
+      ;;
+    esac
+  fi
+
+  state=$(gh pr view "$pr" "${repo_args[@]}" --json state --jq '.state' 2>/dev/null) || state=""
+  if [ -z "$state" ]; then
+    _pfc_warn "$log" "gh pr view failed — falling back to STEP_5"
+    echo "NEXT=STEP_5"
+    return 0
+  fi
+  if [ "$state" = "MERGED" ] || [ "$state" = "CLOSED" ]; then
+    echo "NEXT=STEP_6"
+    return 0
+  fi
+
+  # Open: a comment newer than the bot's last, by an OWNER, MEMBER or
+  # COLLABORATOR (an association, not a permission: a MEMBER may be
+  # read-only). The login and the timestamp reach jq as --arg values, never as
+  # filter text, and the comments are filtered here, not by gh.
+  bot=$(gh api user --jq '.login' 2>/dev/null || echo "")
+  if ! comments=$(gh pr view "$pr" "${repo_args[@]}" --json comments 2>/dev/null); then
+    _pfc_warn "$log" "gh pr view comments failed — falling back to STEP_5"
+    echo "NEXT=STEP_5"
+    return 0
+  fi
+  if ! counts=$(printf '%s' "$comments" | jq -r --arg bot "$bot" '
+      def is_bot: (.author.login == $bot) or (.author.login == "github-actions[bot]");
+      ([.comments[]? | select(is_bot) | .createdAt] | last // "") as $ts
+      | (if $ts == "" then [] else
+          [.comments[]? | select(is_bot | not) | select((.createdAt // "") > $ts)]
+         end) as $new
+      | ($new | map(select(.authorAssociation == "OWNER"
+                           or .authorAssociation == "MEMBER"
+                           or .authorAssociation == "COLLABORATOR")) | length) as $trusted
+      | "\($trusted) \(($new | length) - $trusted)"' 2>/dev/null); then
+    _pfc_warn "$log" "gh pr view comments unreadable — falling back to STEP_5"
+    echo "NEXT=STEP_5"
+    return 0
+  fi
+  trusted="${counts%% *}"
+  ignored="${counts##* }"
+  if [[ "$ignored" =~ ^[0-9]+$ ]] && [ "$ignored" -gt 0 ]; then
+    _pfc_info_once "$log" "ignored $ignored comment(s) whose author is not OWNER, MEMBER or COLLABORATOR"
+  fi
+  [[ "$trusted" =~ ^[0-9]+$ ]] && [ "$trusted" -gt 0 ] && has_new=true || has_new=false
+  if [ "$has_new" = "true" ]; then
+    echo "NEXT=STEP_5_5"
+  else
+    echo "NEXT=STEP_5"
+  fi
+  return 0
+}

@@ -37,6 +37,7 @@ having been instrumented.
 Stdlib only.
 """
 
+import json
 import os
 import re
 import sys
@@ -61,6 +62,9 @@ UNSUPPORTED = 'unsupported'
 # The script entry is not there (older synced scripts). Always stops the
 # step; see GATE_STOP_ROUTER_STEP_UNAVAILABLE.
 UNAVAILABLE = 'unavailable'
+# The ticket was restarted or stopped while its items ran off the lock: the
+# item did not make its call, and nothing after it may run.
+SUPERSEDED = 'superseded'
 
 # Who executes a declared item under phase dispatch: the item's `fleetd`
 # field in dispatch-table.json (phase-dispatch-complete, design D1).
@@ -154,9 +158,27 @@ _ENV_PASS = (
     'PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', 'TZ',
     'TMPDIR', 'XDG_RUNTIME_DIR',
     'CLAUDE_SKILLS_LIB', 'REPOS_ROOT', 'STATE_ROOT_STRICT',
-    'LINEAR_API_KEY', 'LINEAR_TEAM_ID',
-    'GITHUB_PERSONAL_ACCESS_TOKEN', 'GH_TOKEN', 'GITHUB_TOKEN',
 )
+# Credentials, by group. No item gets one unless its kind is listed in
+# `ITEM_SECRETS` (or the item names the group in `"secrets"`): a script that
+# only reads the ticket's files runs with no tracker and no GitHub token.
+_ENV_SECRETS = {
+    'tracker': ('LINEAR_API_KEY', 'LINEAR_TEAM_ID'),
+    'github': ('GITHUB_PERSONAL_ACCESS_TOKEN', 'GH_TOKEN', 'GITHUB_TOKEN',
+               'GH_ENTERPRISE_TOKEN', 'GH_HOST', 'GH_CONFIG_DIR',
+               # Not credentials, but what `gh` needs to reach GitHub from
+               # a host with a proxy, its own CA or a moved config dir.
+               # Given with the group, so only a `gh` item has them.
+               'XDG_CONFIG_HOME', 'HTTPS_PROXY', 'HTTP_PROXY', 'NO_PROXY',
+               'SSL_CERT_FILE', 'SSL_CERT_DIR'),
+}
+# `flow.sh` drains the ticket's outbox to the tracker at its exit; the merge
+# and the feedback check call `gh`.
+ITEM_SECRETS = {
+    'flow_trigger': ('tracker',),
+    'auto_merge': ('github',),
+    'pr_feedback_check': ('github',),
+}
 _ENV_PASS_PREFIXES = ('FLEET_', 'TICKET_')
 _ENV_NEVER = frozenset({'FLEET_GENERATION', 'FLEET_WORKER_PID',
                         'FLEET_WORKER_START_TICKS'})
@@ -169,7 +191,8 @@ def build_item_env(ctx, environ=None):
 
     Named variables only, never the whole of fleetd's environment: the
     allow-list above, every `FLEET_`/`TICKET_` setting, then the ticket's
-    own values from `ctx`, which win. `ctx['generation']` becomes
+    own values from `ctx`, which win. No credential is in it: `secret_env`
+    holds those, and `_item_env` adds a group only for an item that needs it. `ctx['generation']` becomes
     `FLEET_GENERATION`, so `flow.sh` and `emit_event` fence on the reaped
     worker's generation. `REPOS_ROOT` is left out when nothing names it;
     `flow.sh` then refuses with exit 13, which is a visible failed item.
@@ -199,11 +222,34 @@ def build_item_env(ctx, environ=None):
     return env
 
 
-def _item_env(ctx):
-    """`ctx['env']` when the caller built one (`build_item_env`), else the
+def secret_env(environ=None):
+    """fleetd's credentials by group (`_ENV_SECRETS`), for `ctx['secret_env']`."""
+    source = os.environ if environ is None else environ
+    return {group: {key: source[key] for key in names if source.get(key)}
+            for group, names in _ENV_SECRETS.items()}
+
+
+def item_secret_groups(item):
+    """The credential groups one item is given: its kind's, plus any the
+    table names for it (`"secrets": ["tracker"]`)."""
+    item = item or {}
+    groups = list(ITEM_SECRETS.get(item.get('kind'), ()))
+    for group in item.get('secrets') or []:
+        if group in _ENV_SECRETS and group not in groups:
+            groups.append(group)
+    return tuple(groups)
+
+
+def _item_env(ctx, item=None):
+    """`ctx['env']` when the caller built one (`build_item_env`), plus the
+    credential groups `item` needs from `ctx['secret_env']`; else the
     environment the pre-dispatch path has always used."""
     if isinstance(ctx.get('env'), dict):
-        return dict(ctx['env'])
+        env = dict(ctx['env'])
+        secrets = ctx.get('secret_env') or {}
+        for group in item_secret_groups(item):
+            env.update(secrets.get(group) or {})
+        return env
     env = {**os.environ}
     for key in ('LOG_FILE', 'HB_LOG_FILE', 'CLAUDE_LOG_FILE', 'TICKET_DIR'):
         if ctx.get(key):
@@ -286,7 +332,7 @@ def run_bash_item(item, ctx, lib_dir=None, timeout=600):
         args.append(ctx['tid'])
     args += extra
     try:
-        proc = _run_script(args, timeout, _item_env(ctx),
+        proc = _run_script(args, timeout, _item_env(ctx, item),
                            cwd=ctx.get('cwd') or None)
     except subprocess.TimeoutExpired:
         return StepResult(
@@ -352,7 +398,8 @@ def run_flow_trigger(item, ctx, lib_dir=None, timeout=180):
     # `key=value` positional used to be ignored, and is now a usage error.
     for key, value in (item.get('data') or {}).items():
         args.extend(['--data', f'{key}={value}'])
-    env = _item_env(ctx)
+    env = _item_env(ctx, item or {'kind': 'flow_trigger'})
+    env.update((ctx.get('secret_env') or {}).get('tracker') or {})
     env['FLOW_RUN_FLOW_SH'] = str(flow)
     try:
         proc = _run_script(args, timeout, env, cwd=ctx.get('cwd') or None)
@@ -431,7 +478,7 @@ def _log_text(log_file):
         return None
 
 
-def effective_autonomy(log_file, lib_dir=None, timeout=15):
+def effective_autonomy(log_file, lib_dir=None, timeout=15, env=None):
     """The log's effective autonomy mode: `autonomy.sh effective <log>`.
 
     The strictest `META|autonomy|info|<mode>` line wins there, so a line
@@ -449,7 +496,8 @@ def effective_autonomy(log_file, lib_dir=None, timeout=15):
     try:
         proc = subprocess.run(['bash', str(script), 'effective',
                                str(log_file)], capture_output=True, text=True,
-                              timeout=timeout, env={**os.environ})
+                              timeout=timeout,
+                              env={**os.environ} if env is None else env)
     except (subprocess.TimeoutExpired, OSError):
         return 'manual'
     mode = (proc.stdout or '').strip()
@@ -458,7 +506,7 @@ def effective_autonomy(log_file, lib_dir=None, timeout=15):
     return mode
 
 
-def merge_autonomy_mode(autonomy, log_file, lib_dir=None):
+def merge_autonomy_mode(autonomy, log_file, lib_dir=None, env=None):
     """The mode the merge rules judge (`merge_autonomy_mode`, branch-resolve.sh).
 
     `autonomy` is the preamble's `AUTONOMY` field: the mode this run asked
@@ -469,7 +517,7 @@ def merge_autonomy_mode(autonomy, log_file, lib_dir=None):
     text = _log_text(log_file)
     if not autonomy or text is None or not _AUTONOMY_LINE_RE.search(text):
         return autonomy
-    effective = effective_autonomy(log_file, lib_dir)
+    effective = effective_autonomy(log_file, lib_dir, env=env)
     if _autonomy_rank(effective) > _autonomy_rank(autonomy):
         return effective
     return autonomy
@@ -505,7 +553,7 @@ def merge_outcome_all_smooth(log_file):
     return bool(labels) and all(label == SMOOTH for label in labels)
 
 
-def merge_complex_allowed(autonomy, log_file, lib_dir=None):
+def merge_complex_allowed(autonomy, log_file, lib_dir=None, env=None):
     """Whether the pipeline may merge a COMPLEX ticket's pull request.
 
     The Python copy of `merge_complex_allowed` (lib/branch-resolve.sh;
@@ -520,136 +568,340 @@ def merge_complex_allowed(autonomy, log_file, lib_dir=None):
     """
     if autonomy != 'auto':
         return False
-    if effective_autonomy(log_file, lib_dir) != 'auto':
+    if effective_autonomy(log_file, lib_dir, env=env) != 'auto':
         return False
     return merge_outcome_all_smooth(log_file)
 
 
-def run_auto_merge(item, ctx, lib_dir=None, timeout=120):
-    """Merge a passing PR, when every declared condition holds.
+MergeInputs = namedtuple(
+    'MergeInputs',
+    'tid log_file requested mode merge_policy integration_branch complexity '
+    'complex_allowed outcome review_terminal route_verdict route_source '
+    'pr_raw ticket_branch repo live sources')
+MergeInputs.__doc__ = """Everything the merge rule reads, gathered once.
 
-    Five conditions, all from the table: autonomy is `auto` or `semi-auto`
-    (`manual` never merges), the epic declares no Merge Policy, complexity is
-    simple (or complex in mode exactly `auto` with outcome `Smooth`), the
-    confirmed outcome label is `Smooth`, and the PR is not an epic
-    integration PR.
+`sources` names where each value came from (`ctx`, `env-file`, `notes`,
+`log`, `script`, or `missing`). `live` is None until the pull request was
+read from GitHub, then `{'head': ..., 'state': ...}` (empty strings when the
+read failed). `decide_merge` reads this record and nothing else.
+"""
 
-    Mirrors `ticket-auto-pipeline/lib/auto-merge.sh` (the router's copy of
-    this decision) rule for rule. The Merge Policy rule is
-    `merge_blocked_reason`'s (lib/branch-resolve.sh): ANY non-empty
-    `MERGE_POLICY` (`manual`, `on-all-children-done`) means a human merges.
-    Both copies used to ignore it (review finding DET-RV-4).
-    `ctx['merge_policy']` is the preamble's `MERGE_POLICY` field.
+MergeDecision = namedtuple('MergeDecision', 'action code reason')
+MERGE = 'merge'
+MERGE_SKIP = 'skip'
+MERGE_OBSERVED = 'observed'
+MERGE_LIVE = 'live'
 
-    The mode (auto-mode-no-complexity-hold, design D6): `ctx['autonomy']` is
-    the mode the run asked for. A log that records a stricter mode wins
-    (`merge_autonomy_mode`), so a ticket started in `manual` and restarted
-    in `auto` is not merged. A complex ticket is merged only when
-    `merge_complex_allowed` agrees; a class that is neither word never is.
-    `lib_dir` (else `phase_dispatch.ticket_auto_lib_dir()`) is where
-    `autonomy.sh` is found.
+# Skip codes this rule adds to the ones `auto-merge.sh` writes.
+MERGE_INPUT_MISSING = 'MERGE_INPUT_MISSING'
+MERGE_NOT_ELIGIBLE = 'NOT_ELIGIBLE'
+PR_REVIEW_NOT_OK = 'PR_REVIEW_NOT_OK'
 
-    Two orderings are load-bearing and both were wrong somewhere before:
-
-    * **The PR number is resolved before the integration guard, not after.**
-      In `SKILL.md` the guard read `$_pr_num` above the line that assigned it,
-      so it ran `gh pr view ""`, got an empty head ref, never matched, and
-      guarded nothing — an integration PR could be auto-merged by the code
-      written to prevent exactly that. Fixed there too.
-    * **The outcome is read from `META|outcome-label|info|`, never from the
-      IMPLEMENT terminal line**, which does not carry Smooth/Rough/Hard at
-      all. That is why `outcome-label-check.sh` is ordered before this item in
-      the table: it writes the label this reads.
-
-    An integration PR is one whose *head* is the epic branch. A ticket PR
-    merely targets it as a base, which is the ordinary case and must still
-    merge.
-
-    The PR number is agent-written, so it is checked before any merge
-    (Track 0.1, fail closed): it must be a bare number, and the PR's live
-    `headRefName` must equal the ticket's recorded branch (`ticket=` in the
-    last `META|branch-context`). A malformed number, no recorded branch, an
-    unreadable head or a different head each skip the merge with a
-    `META|pr-auto-merge|skip|<CODE>` line (`PR_NUMBER_INVALID`,
-    `PR_BRANCH_UNRECORDED`, `PR_HEAD_UNREADABLE`, `PR_HEAD_MISMATCH`). This is
-    stricter than `auto-merge.sh`, which still takes the first digits it finds.
-    """
-    log_file = ctx.get('LOG_FILE') or ''
-    autonomy = (ctx.get('autonomy') or '').strip()
-    complexity = (ctx.get('complexity') or '').strip()
-    integration = (ctx.get('integration_branch') or '').strip()
-    merge_policy = (ctx.get('merge_policy') or '').strip()
-
-    requested = autonomy
-    autonomy = merge_autonomy_mode(requested, log_file, lib_dir)
-    if autonomy not in AUTO_MERGE_MODES:
-        return StepResult('auto_merge', SKIPPED,
-                          f'autonomy={autonomy or "unset"}', False, None)
-    if merge_policy:
-        reason = (f'epic Branch Directive Merge Policy: {merge_policy} '
-                  f'requires human merge')
-        _append(log_file, f'|META|pr-auto-merge|skip|MERGE_AUTHORIZATION: '
-                          f'{reason}')
-        return StepResult('auto_merge', SKIPPED, reason, False, None)
-    if complexity != 'simple' and not (
-            complexity == 'complex'
-            and merge_complex_allowed(requested, log_file, lib_dir)):
-        return StepResult('auto_merge', SKIPPED,
-                          f'complexity={complexity or "unset"}', False, None)
-
-    outcome = _last_log_msg(log_file, '|META|outcome-label|info|')
-    if outcome != SMOOTH:
-        return StepResult('auto_merge', SKIPPED,
-                          f'outcome={outcome or "unrecorded"}', False, None)
-
-    pr_num = _last_log_msg(log_file, '|PR-REVIEW|checkout-pr|done|')
-    if not pr_num:
-        return StepResult('auto_merge', SKIPPED, 'no PR number recorded',
-                          False, None)
-    # Track 0.1: the number is agent-written text (`plog ... checkout-pr done
-    # "{number}"`). Only a bare number is a PR number; anything else is
-    # refused before `gh` sees it, never mined for digits.
-    if not _PR_NUMBER_RE.fullmatch(pr_num):
-        return _refuse_merge(log_file, 'PR_NUMBER_INVALID',
-                             f'recorded PR number {pr_num!r} is not numeric')
-
-    # Track 0.1: a valid number from another ticket (a stale context, a copied
-    # line) would merge that ticket's PR. The PR's head must be this ticket's
-    # own branch as the preamble recorded it, read live, before any merge.
-    ticket_branch = _recorded_ticket_branch(log_file)
-    if not ticket_branch:
-        return _refuse_merge(log_file, 'PR_BRANCH_UNRECORDED',
-                             f'no ticket branch in META|branch-context to '
-                             f'check PR {pr_num} against')
-    head = _gh(['pr', 'view', pr_num, '--json', 'headRefName', '--jq',
-                '.headRefName'], timeout)
-    if not head:
-        # Cannot establish whose PR this is, nor that it is not an
-        # integration PR. Refusing is the only safe reading: a merge is not
-        # undoable by the pipeline.
-        return _refuse_merge(log_file, 'PR_HEAD_UNREADABLE',
-                             f'could not read PR {pr_num} head ref')
-    if integration and head == integration:
-        _append(log_file, f'|META|pr-auto-merge|skip|INTEGRATION_PR_GUARD: '
-                          f'{pr_num} is an integration PR, not '
-                          f'auto-merging')
-        return StepResult('auto_merge', SKIPPED,
-                          f'{pr_num} is an integration PR', False, None)
-    if head != ticket_branch:
-        return _refuse_merge(log_file, 'PR_HEAD_MISMATCH',
-                             f'PR {pr_num} head {head!r} is not this '
-                             f'ticket\'s branch {ticket_branch!r}')
-
-    merged = _gh(['pr', 'merge', pr_num, '--squash', '--auto'], timeout)
-    if merged is None:
-        # Fail-soft, matching the router's `|| true`: an unmergeable PR is a
-        # human's to look at, not a reason to fail a finished ticket.
-        return StepResult('auto_merge', FAILED, f'gh pr merge {pr_num} failed',
-                          False, None)
-    return StepResult('auto_merge', OK, f'merged {pr_num}', False, 0)
-
-
+_REVIEW_TERMINAL_RE = re.compile(
+    r'^[^|]*\|PR-REVIEW\|pr-review\|(done|fail)\|')
 _PR_NUMBER_RE = re.compile(r'[0-9]+')
+
+
+def _review_terminal(log_file):
+    """Fields 4+ of the last PR-REVIEW terminal line (`done|OK ...`), or ''."""
+    text = _log_text(log_file)
+    if text is None:
+        return ''
+    for line in reversed(text.split('\n')):
+        if _REVIEW_TERMINAL_RE.match(line):
+            return '|'.join(line.rstrip('\r').split('|')[3:])
+    return ''
+
+
+def _lib_script(args, env, timeout=30):
+    """Run one read-only lib script; its stdout, or '' on any failure."""
+    try:
+        proc = subprocess.run(args, capture_output=True, text=True,
+                              timeout=timeout, env=env)
+    except (subprocess.TimeoutExpired, OSError):
+        return ''
+    return proc.stdout or ''
+
+
+def _review_route(log_file, lib, env):
+    """`phase-route.sh PR-REVIEW <log>`: `(ROUTE_VERDICT, ROUTE_SOURCE)`.
+
+    The route is derived again here and not trusted from the terminal line
+    (`auto-merge.sh` step 3b). A missing script reads as no verdict.
+    """
+    script = lib / 'phase-route.sh'
+    if not script.is_file() or not log_file:
+        return '', ''
+    out = _lib_script(['bash', str(script), 'PR-REVIEW', str(log_file)], env)
+    found = dict(re.findall(r'^(ROUTE_[A-Z]+)=(.*)$', out, re.M))
+    return found.get('ROUTE_VERDICT', ''), found.get('ROUTE_SOURCE', '')
+
+
+def _pr_repo(log_file, pr, lib, env):
+    """`ticket_pipeline_pr_repo <log> <pr>` (manifest-read.sh): `(status,
+    repo)`. `one` names the repository the log records for the pull request,
+    `none` is a log with at most one repository and no record of this
+    number, `ambiguous` is a log that names more than one repository and
+    does not say which holds it. A script that cannot answer is `none`."""
+    script = lib / 'manifest-read.sh'
+    if not script.is_file() or not log_file or not _PR_NUMBER_RE.fullmatch(
+            pr or ''):
+        return 'none', ''
+    env = dict(env, MR_LIB=str(script), MR_LOG=str(log_file), MR_PR=pr)
+    out = _lib_script(
+        ['bash', '-c', 'source "$MR_LIB" >/dev/null 2>&1 && '
+         'ticket_pipeline_pr_repo "$MR_LOG" "$MR_PR"'], env)
+    status, _, repo = out.strip('\n').partition('\t')
+    if status == 'one' and repo.strip():
+        return 'one', repo.strip()
+    return ('ambiguous', '') if status == 'ambiguous' else ('none', '')
+
+
+def gather_merge_inputs(ctx, lib_dir=None):
+    """Read every input of the merge rule (design D6). The only function of
+    the merge that reads the pipeline log, the worker's env file and notes.
+
+    A key present in `ctx` (`autonomy`, `complexity`, `merge_policy`,
+    `integration_branch`) wins; else the mode, the Merge Policy and the
+    integration branch come from the env file the preamble wrote
+    (`ctx['ENV_FILE']`), and the class from the ticket's `notes.md`. The
+    outcome label, the review terminal, the pull request number and the
+    ticket branch come from the log; the review route and the pull request's
+    repository from the scripts that own them.
+    """
+    lib = Path(lib_dir) if lib_dir else phase_dispatch.ticket_auto_lib_dir()
+    log_file = ctx.get('LOG_FILE') or ''
+    tid = ctx.get('tid') or ''
+    env = _item_env(ctx)
+    file_env = phase_dispatch._parse_env_file(ctx.get('ENV_FILE') or '')
+    sources = {}
+
+    def _named(name, ctx_key, env_key):
+        if ctx_key in ctx:
+            sources[name] = 'ctx'
+            return str(ctx.get(ctx_key) or '').strip()
+        if env_key in file_env:
+            sources[name] = 'env-file'
+            return str(file_env[env_key]).strip()
+        sources[name] = 'missing'
+        return ''
+
+    requested = _named('autonomy', 'autonomy', 'AUTONOMY')
+    merge_policy = _named('merge_policy', 'merge_policy', 'MERGE_POLICY')
+    integration = _named('integration_branch', 'integration_branch',
+                         'INTEGRATION_BRANCH')
+    if 'complexity' in ctx:
+        complexity = str(ctx.get('complexity') or '').strip()
+        sources['complexity'] = 'ctx'
+    else:
+        complexity = phase_dispatch.resolve_ticket_complexity(
+            tid, ctx.get('REPOS_ROOT') or '', lib_dir=str(lib))
+        sources['complexity'] = 'notes'
+    if not complexity:
+        sources['complexity'] = 'missing'
+
+    mode = merge_autonomy_mode(requested, log_file, lib, env=env)
+    complex_allowed = (complexity == 'complex' and merge_complex_allowed(
+        requested, log_file, lib, env=env))
+    outcome = _last_log_msg(log_file, '|META|outcome-label|info|')
+    sources['outcome'] = 'log' if outcome else 'missing'
+    pr_raw = _last_log_msg(log_file, '|PR-REVIEW|checkout-pr|done|')
+    sources['pr_number'] = 'log' if pr_raw else 'missing'
+    ticket_branch = _recorded_ticket_branch(log_file)
+    sources['ticket_branch'] = 'log' if ticket_branch else 'missing'
+    verdict, route_source = _review_route(log_file, lib, env)
+    sources['review_route'] = 'script'
+    repo_status, repo = _pr_repo(log_file, pr_raw, lib, env)
+    sources['repo'] = {'one': 'log', 'ambiguous': 'ambiguous'}.get(
+        repo_status, 'missing')
+    return MergeInputs(
+        tid=tid, log_file=log_file, requested=requested, mode=mode,
+        merge_policy=merge_policy, integration_branch=integration,
+        complexity=complexity, complex_allowed=complex_allowed,
+        outcome=outcome, review_terminal=_review_terminal(log_file),
+        route_verdict=verdict, route_source=route_source, pr_raw=pr_raw,
+        ticket_branch=ticket_branch, repo=repo, live=None, sources=sources)
+
+
+def _skip(code, reason):
+    return MergeDecision(MERGE_SKIP, code, reason)
+
+
+def decide_merge(inputs):
+    """The merge rule (design D6). Pure: reads `inputs` and nothing else.
+
+    Returns `MergeDecision(action, code, reason)`: `merge`, `skip`,
+    `observed` (the pull request is merged already) or `live` (every local
+    rule holds and the pull request must be read from GitHub first; call
+    again with `inputs.live` filled). Rule for rule `auto-merge.sh`, in its
+    order; every miss skips, never merges. A value that could not be read is
+    `MERGE_INPUT_MISSING` and names the input.
+
+    The mode: `inputs.requested` is the mode the run asked for and
+    `inputs.mode` the stricter of it and the log's (`merge_autonomy_mode`),
+    so a ticket started in `manual` and restarted in `auto` is not merged.
+    A complex ticket merges only with `inputs.complex_allowed`
+    (`merge_complex_allowed`). ANY Merge Policy means a person merges.
+
+    The pull request number is agent-written: it must be a bare number, and
+    the live head must equal the ticket's recorded branch (Track 0.1). An
+    integration pull request is one whose head is the epic branch; a ticket
+    pull request that only targets it merges as usual.
+    """
+    if not inputs.requested:
+        return _skip(MERGE_INPUT_MISSING, 'autonomy')
+    if inputs.mode not in AUTO_MERGE_MODES:
+        return _skip(MERGE_NOT_ELIGIBLE, f'autonomy={inputs.mode or "unset"}')
+    if inputs.merge_policy:
+        return _skip('MERGE_AUTHORIZATION',
+                     f'epic Branch Directive Merge Policy: '
+                     f'{inputs.merge_policy} requires human merge')
+    if not inputs.complexity:
+        return _skip(MERGE_INPUT_MISSING, 'complexity')
+    if inputs.complexity != 'simple' and not (
+            inputs.complexity == 'complex' and inputs.complex_allowed):
+        return _skip(MERGE_NOT_ELIGIBLE, f'complexity={inputs.complexity}')
+    if not inputs.outcome:
+        return _skip(MERGE_INPUT_MISSING, 'outcome label')
+    if inputs.outcome != SMOOTH:
+        return _skip(MERGE_NOT_ELIGIBLE, f'outcome={inputs.outcome}')
+    if not inputs.review_terminal.startswith('done|OK'):
+        return _skip(PR_REVIEW_NOT_OK,
+                     'latest PR review terminal is not done|OK')
+    if (inputs.route_verdict != 'OK'
+            or inputs.route_source != 'phase-result'):
+        return _skip(PR_REVIEW_NOT_OK,
+                     f'PR review route is not OK from a parsed PHASE_RESULT '
+                     f'({inputs.route_source or "no route"})')
+    if not inputs.pr_raw:
+        return _skip(MERGE_INPUT_MISSING, 'PR number')
+    if not _PR_NUMBER_RE.fullmatch(inputs.pr_raw):
+        return _skip('PR_NUMBER_INVALID',
+                     f'recorded PR number {inputs.pr_raw!r} is not numeric')
+    if not inputs.ticket_branch:
+        return _skip('PR_BRANCH_UNRECORDED',
+                     f'no ticket branch in META|branch-context to check PR '
+                     f'{inputs.pr_raw} against')
+    if (inputs.sources or {}).get('repo') == 'ambiguous':
+        # More than one repository in the log and none of them recorded for
+        # this pull request: with no --repo, gh would pick the repository
+        # the process stands in.
+        return _skip(MERGE_INPUT_MISSING, 'repo')
+    if inputs.live is None:
+        return MergeDecision(MERGE_LIVE, '', '')
+    head = inputs.live.get('head') or ''
+    if not head:
+        # Cannot establish whose pull request this is. A merge is not
+        # undoable by the pipeline, so refusing is the only safe reading.
+        return _skip('PR_HEAD_UNREADABLE',
+                     f'could not read PR {inputs.pr_raw} head ref')
+    if inputs.integration_branch and head == inputs.integration_branch:
+        return _skip('INTEGRATION_PR_GUARD',
+                     f'{inputs.pr_raw} is an integration PR')
+    if head != inputs.ticket_branch:
+        return _skip('PR_HEAD_MISMATCH',
+                     f'PR {inputs.pr_raw} head {head!r} is not this '
+                     f'ticket\'s branch {inputs.ticket_branch!r}')
+    state = (inputs.live.get('state') or '').upper()
+    if state == 'MERGED':
+        return MergeDecision(MERGE_OBSERVED, '', f'PR {inputs.pr_raw}')
+    if state == 'CLOSED':
+        return _skip('PR_CLOSED', f'PR {inputs.pr_raw} is closed')
+    return MergeDecision(MERGE, '', f'PR {inputs.pr_raw}')
+
+
+def _repo_args(inputs):
+    return ['--repo', inputs.repo] if inputs.repo else []
+
+
+def read_pr_live(inputs, ctx, timeout=120):
+    """The pull request's head ref and state, read from GitHub now."""
+    out = _gh(['pr', 'view', inputs.pr_raw] + _repo_args(inputs)
+              + ['--json', 'headRefName,state'], timeout,
+              _item_env(ctx, {'kind': 'auto_merge'}))
+    try:
+        data = json.loads(out) if out else {}
+    except ValueError:
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    return {'head': str(data.get('headRefName') or ''),
+            'state': str(data.get('state') or '')}
+
+
+def superseded_reason(ctx):
+    """Why the ticket's open record no longer counts, or ''.
+
+    `ctx['superseded']` is the supervisor's own check (fence generation and
+    stored position), callable with no lock held. Items that run off the
+    lock ask it just before a call that changes something outside fleetd. A
+    check that cannot answer counts as superseded: no call is made.
+    """
+    check = (ctx or {}).get('superseded')
+    if check is None:
+        return ''
+    try:
+        return str(check() or '')
+    except Exception as exc:  # noqa: BLE001 - fail closed
+        return f'the supersede check failed ({type(exc).__name__})'
+
+
+def run_auto_merge(item, ctx, lib_dir=None, timeout=120):
+    """Merge a passing pull request when the merge rule says so.
+
+    Three parts (design D6): `gather_merge_inputs` reads, `decide_merge`
+    decides, and this runs `gh pr merge <n> --repo <r> --squash --auto`.
+    Every skip is written to the log as `META|pr-auto-merge|skip|<CODE>:
+    <reason>`. A pull request that is merged already is
+    `META|auto-merge|info|observed: merged by worker` and counts as done. A
+    failed merge call is soft: an unmergeable pull request is a person's to
+    look at, not a reason to fail a finished ticket.
+
+    Directly before the merge call the ticket is asked once more whether it
+    was superseded (`superseded_reason`): the reads above take seconds, and
+    a restart or a stop in that time must not be followed by a merge. The
+    answer is `SUPERSEDED` and `META|pr-auto-merge|warn|superseded: <why>,
+    not merging <n>`.
+    """
+    inputs = gather_merge_inputs(ctx, lib_dir)
+    decision = decide_merge(inputs)
+    if decision.action == MERGE_LIVE:
+        inputs = inputs._replace(live=read_pr_live(inputs, ctx, timeout))
+        decision = decide_merge(inputs)
+    log_file = inputs.log_file
+    if decision.action == MERGE_SKIP:
+        _append(log_file, f'|META|pr-auto-merge|skip|{decision.code}: '
+                          f'{_one_line(decision.reason)}, not auto-merging')
+        if decision.code not in (MERGE_NOT_ELIGIBLE, 'MERGE_AUTHORIZATION'):
+            print(f'fleetd: auto-merge refused ({decision.code}): '
+                  f'{decision.reason}', file=sys.stderr)
+        detail = (decision.reason if decision.code in (
+            MERGE_NOT_ELIGIBLE, 'MERGE_AUTHORIZATION')
+            else f'{decision.code}: {decision.reason}')
+        return StepResult('auto_merge', SKIPPED, detail, False, None)
+    if decision.action == MERGE_OBSERVED:
+        _append(log_file, '|META|auto-merge|info|observed: merged by worker')
+        return StepResult('auto_merge', OK,
+                          f'{decision.reason} already merged', False, 0)
+    stale = superseded_reason(ctx)
+    if stale:
+        _append(log_file, f'|META|pr-auto-merge|warn|superseded: '
+                          f'{_one_line(stale)}, not merging {inputs.pr_raw}')
+        return StepResult('auto_merge', SUPERSEDED, stale, False, None)
+    merged = _gh(['pr', 'merge', inputs.pr_raw] + _repo_args(inputs)
+                 + ['--squash', '--auto'], timeout,
+                 _item_env(ctx, {'kind': 'auto_merge'}))
+    if merged is None:
+        _append(log_file, f'|META|pr-auto-merge|warn|gh pr merge '
+                          f'{inputs.pr_raw} failed')
+        return StepResult('auto_merge', FAILED,
+                          f'gh pr merge {inputs.pr_raw} failed', False, None)
+    _append(log_file, f'|META|pr-auto-merge|done|{inputs.pr_raw}')
+    return StepResult('auto_merge', OK, f'merged {inputs.pr_raw}', False, 0)
+
+
+def _one_line(text):
+    return str(text).replace('|', '/').replace('\n', ' ')
 
 
 def _recorded_ticket_branch(log_file):
@@ -666,19 +918,34 @@ def _recorded_ticket_branch(log_file):
     return ''
 
 
-def _refuse_merge(log_file, code, reason):
-    """Skip the merge, and say why in the pipeline log and on stderr."""
-    _append(log_file, f'|META|pr-auto-merge|skip|{code}: {reason}, '
-                      f'not auto-merging')
-    print(f'fleetd: auto-merge refused ({code}): {reason}', file=sys.stderr)
-    return StepResult('auto_merge', SKIPPED, f'{code}: {reason}', False, None)
+def run_pr_feedback_check(item, ctx, lib_dir=None, timeout=None):
+    """`router-step.sh pr-feedback-check` as an item (design D10).
+
+    The route is the result's `detail`: `STEP_6`, `STEP_5_5` or `STEP_5`
+    (`router_step.pr_feedback_check`). A timeout keeps today's route
+    (`STEP_5`) with a warn line. A script that is not there or has no such
+    subcommand is `UNAVAILABLE`, never a route (design D14).
+    """
+    kind = 'pr_feedback_check'
+    answer = _router_step.pr_feedback_check(
+        ctx['tid'], ctx.get('LOG_FILE') or '', _item_env(ctx, {'kind': kind}),
+        cwd=ctx.get('cwd') or None, lib_dir=lib_dir, timeout=timeout)
+    if answer.ok:
+        return StepResult(kind, OK, answer.next, False, 0)
+    if 'timed out' in answer.detail:
+        _append(ctx.get('LOG_FILE'),
+                f'|META|pr-feedback-check|warn|{_one_line(answer.detail)} '
+                f'— falling back to STEP_5')
+        return StepResult(kind, OK, 'STEP_5', False, None)
+    return StepResult(kind, UNAVAILABLE, answer.detail, True, None)
 
 
-def _gh(args, timeout):
-    """Run `gh` and return its trimmed stdout, or None on any failure."""
+def _gh(args, timeout, env):
+    """Run `gh` with the environment given, and return its trimmed stdout,
+    or None on any failure."""
     try:
         proc = subprocess.run(['gh'] + args, capture_output=True, text=True,
-                              timeout=timeout, env={**os.environ})
+                              timeout=timeout, env=env)
     except (subprocess.TimeoutExpired, OSError):
         return None
     if proc.returncode != 0:
@@ -947,6 +1214,7 @@ _RUNNERS = {
     'flow_trigger': run_flow_trigger,
     'env': run_env,
     'auto_merge': run_auto_merge,
+    'pr_feedback_check': run_pr_feedback_check,
     'worktree': run_worktree,
     'finalize': run_finalize,
     # The two that are genuinely not the dispatch layer's, each for its own
@@ -981,4 +1249,5 @@ KNOWN_KINDS = frozenset(_RUNNERS)
 # placeholder starts reading as coverage.
 IMPLEMENTED_KINDS = frozenset({
     'bash', 'flow_trigger', 'env', 'auto_merge', 'worktree', 'finalize',
+    'pr_feedback_check',
 })

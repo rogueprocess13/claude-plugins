@@ -37,15 +37,26 @@ The record is a file beside fleetd's exit records and not a table in
 `fleet-state.db`: a new table needs a schema version, and a fleetd rolled
 back to the version before it refuses a store with a newer one.
 
-Which items: `kind` `bash` and `flow_trigger` only (`LOCAL_KINDS`). They run
-under the supervisor's lock with a short timeout (`TIMEOUT_BASH`,
-`TIMEOUT_FLOW`; `FLEET_ROUTER_STEP_TIMEOUT` overrides both), each in its own
-process group, which is killed whole on a timeout. They are not all local:
-`flow.sh` drains the ticket's outbox to the tracker at its exit, so a
-trigger item can wait on the network while the lock is held. Moving the
-trigger off the lock is a task of the next pull request (handoff.md).
-`auto_merge` talks to the network and is run off the lock by a later slice.
-Which steps: `STEPS`.
+Which items (`RUN_KINDS`), and where they run (design D12):
+
+- `bash` (`LOCAL_KINDS`) runs under the supervisor's lock with a short
+  timeout (`TIMEOUT_BASH`; `FLEET_ROUTER_STEP_TIMEOUT` overrides it), in its
+  own process group, which is killed whole on a timeout.
+- `flow_trigger`, `auto_merge` and the feedback check (`OFF_LOCK_KINDS`)
+  talk to the network (`flow.sh` drains the ticket's outbox to the tracker
+  at its exit; the other two call `gh`). They never run under the lock: a
+  call with `locked=True` stops in front of the first of them, the
+  supervisor parks the record's ticket, runs the rest after it has released
+  the lock (`Supervisor._drain_offlock`), and applies the result under the
+  lock again. The open record is what marks the ticket busy meanwhile, and
+  what a fleetd that starts again resumes from.
+
+The feedback check (`router-step.sh pr-feedback-check`, design D10) is not a
+table item: `plan_items` adds it as the last entry of `FEEDBACK_STEPS`. Its
+answer is kept in the record (`feedback`) so a restart after the check does
+not lose the route.
+
+Which steps: `STEPS`. STEP_4_6 only after a passed review (`ONLY_WHEN_NEXT`).
 
 Order: the table's. Items listed after the step's `inspector` item run after
 the inspector (`after_inspector`), as the manual router does.
@@ -68,10 +79,21 @@ except ImportError:  # pragma: no cover - router_step unavailable
     _router_step_mod = None
 
 # Steps whose `run` post-dispatch items fleetd executes on the reap path.
-STEPS = frozenset({'STEP_4', 'STEP_4_5'})
+STEPS = frozenset({'STEP_4', 'STEP_4_5', 'STEP_4_6', 'STEP_5_5'})
 
-# Item kinds run here, under the lock.
-LOCAL_KINDS = frozenset({'bash', 'flow_trigger'})
+# A step whose items run only when the phase's own decision is this step:
+# the merge and the feedback check follow a passed review, never a WARN.
+ONLY_WHEN_NEXT = {'STEP_4_6': 'STEP_5'}
+
+# Steps followed by the feedback check, and its kind in a record.
+FEEDBACK_STEPS = frozenset({'STEP_4_6', 'STEP_5_5'})
+FEEDBACK_KIND = 'pr_feedback_check'
+FEEDBACK_NAME = 'pr-feedback-check'
+
+# Item kinds run under the lock, and the ones that never are.
+LOCAL_KINDS = frozenset({'bash'})
+OFF_LOCK_KINDS = frozenset({'flow_trigger', 'auto_merge', FEEDBACK_KIND})
+RUN_KINDS = LOCAL_KINDS | OFF_LOCK_KINDS
 
 TIMEOUT_BASH = 30
 TIMEOUT_FLOW = 60
@@ -96,12 +118,23 @@ def record_path(state_dir, tid):
 
 
 def _item_name(item):
-    return str(item.get('script') or item.get('trigger') or '')
+    return str(item.get('script') or item.get('trigger') or (
+        'auto-merge' if item.get('kind') == 'auto_merge' else ''))
+
+
+def is_off_lock(entry):
+    """Whether a record entry must run outside the supervisor's lock. A
+    record written before the field existed is judged by its kind."""
+    if 'off_lock' in entry:
+        return bool(entry.get('off_lock'))
+    return entry.get('kind') in OFF_LOCK_KINDS
 
 
 def plan_items(table, step_id):
-    """The record's item list for `step_id`: every `run` item of a local
-    kind, in table order, with whether it sits after the inspector item."""
+    """The record's item list for `step_id`: every `run` item of a kind
+    in `RUN_KINDS`, in table order, with whether it sits after the inspector
+    item and whether it runs off the lock; then the feedback check for a
+    step in `FEEDBACK_STEPS`."""
     planned = []
     after_inspector = False
     for index, item in enumerate(
@@ -112,7 +145,7 @@ def plan_items(table, step_id):
             after_inspector = True
             continue
         if (orchestration.item_executor(item) != orchestration.EXEC_RUN
-                or kind not in LOCAL_KINDS):
+                or kind not in RUN_KINDS):
             continue
         planned.append({
             'key': f'{index}:{kind}:{_item_name(item)}',
@@ -120,14 +153,39 @@ def plan_items(table, step_id):
             'kind': kind,
             'name': _item_name(item),
             'after_inspector': after_inspector,
+            'off_lock': kind in OFF_LOCK_KINDS,
+            'done': False,
+            'status': '',
+        })
+    if step_id in FEEDBACK_STEPS:
+        planned.append({
+            'key': f'x:{FEEDBACK_KIND}:{FEEDBACK_NAME}',
+            'index': None,
+            'kind': FEEDBACK_KIND,
+            'name': FEEDBACK_NAME,
+            'after_inspector': True,
+            'off_lock': True,
             'done': False,
             'status': '',
         })
     return planned
 
 
-def has_items(table, step_id):
-    return step_id in STEPS and bool(plan_items(table, step_id))
+def applies(step_id, next_step=''):
+    """Whether `step_id`'s items run when its decision is `next_step`."""
+    if step_id not in STEPS:
+        return False
+    only = ONLY_WHEN_NEXT.get(step_id)
+    return only is None or next_step == only
+
+
+def has_items(table, step_id, next_step=None):
+    """`next_step=None` asks about the step alone."""
+    if step_id not in STEPS:
+        return False
+    if next_step is not None and not applies(step_id, next_step):
+        return False
+    return bool(plan_items(table, step_id))
 
 
 def _write(state_dir, tid, record):
@@ -154,7 +212,7 @@ def open_record(state_dir, tid, step_id, generation, next_step, table,
                 log_file='', hb_log_file='', env_file='', reason=''):
     """Open the pending record for one finished phase. Returns the record,
     or None when the step has no item or the record cannot be written."""
-    items = plan_items(table, step_id) if step_id in STEPS else []
+    items = plan_items(table, step_id) if applies(step_id, next_step) else []
     if not items:
         return None
     record = {
@@ -227,6 +285,18 @@ def pending(record, stage=STAGE_ALL):
     return out
 
 
+def off_lock_pending(record, stage=STAGE_ALL):
+    """Whether an item of `stage` is left that must run off the lock."""
+    return any(is_off_lock(entry) for entry in pending(record, stage))
+
+
+def feedback(record):
+    """The feedback check's answer kept in the record, or ''."""
+    value = str(record.get('feedback') or '')
+    return value if value in orchestration.phase_dispatch.PR_FEEDBACK_STEPS \
+        else ''
+
+
 def _bounded_runners():
     def _bash(item, ctx, lib_dir=None):
         return orchestration.run_bash_item(
@@ -236,7 +306,14 @@ def _bounded_runners():
         return orchestration.run_flow_trigger(
             item, ctx, lib_dir=lib_dir, timeout=_timeout(TIMEOUT_FLOW))
 
-    return {'bash': _bash, 'flow_trigger': _flow}
+    def _merge(item, ctx, lib_dir=None):
+        return orchestration.run_auto_merge(item, ctx, lib_dir=lib_dir)
+
+    def _feedback(item, ctx, lib_dir=None):
+        return orchestration.run_pr_feedback_check(item, ctx, lib_dir=lib_dir)
+
+    return {'bash': _bash, 'flow_trigger': _flow, 'auto_merge': _merge,
+            FEEDBACK_KIND: _feedback}
 
 
 def _opened_epoch(record):
@@ -314,9 +391,41 @@ def _log(log_file, status, text):
     orchestration._append(log_file, f'|META|post-dispatch|{status}|{text}')
 
 
+def _shutting_down(ctx):
+    check = (ctx or {}).get('shutdown')
+    try:
+        return bool(check()) if check is not None else False
+    except Exception:  # noqa: BLE001 - a broken check stops nothing
+        return False
+
+
+def superseded_result(results):
+    for result in results or []:
+        if result.status == orchestration.SUPERSEDED:
+            return result
+    return None
+
+
 def run_pending(state_dir, record, table, ctx, stage=STAGE_ALL, lib_dir=None,
-                runners=None):
+                runners=None, locked=False, keep_open=False):
     """Run the record's items that are not done, in order, marking each.
+
+    `locked=True` is the call made under the supervisor's lock: it stops,
+    with nothing failed, in front of the first item that must run off the
+    lock (`is_off_lock`), and the caller parks the rest. `keep_open=True`
+    leaves a finished record on disk for the caller to close once it has
+    applied the result (the off-lock path: the decision is applied under the
+    lock afterwards, and a stop in between must still find the record).
+
+    With `ctx['superseded']` set (the off-lock path), the ticket is asked
+    before each off-lock item whether it was restarted or stopped since
+    (`orchestration.superseded_reason`). If so, that item and every later
+    one do not run, nothing is marked and the record stays open for the
+    caller to close as stale; the results end with a `SUPERSEDED` entry
+    either way (`superseded_result`). An item that answers `SUPERSEDED`
+    itself stops the sequence the same way. With `ctx['shutdown']` set and
+    true, the run stops in front of the next off-lock item with nothing
+    added: the open record is what the next start finishes.
 
     Returns the `StepResult` list of what ran. Stops at an item whose script
     entry is not there (`UNAVAILABLE`) and at a blocking failure. The item
@@ -335,11 +444,15 @@ def run_pending(state_dir, record, table, ctx, stage=STAGE_ALL, lib_dir=None,
     results = []
     stopped = False
     for entry in pending(record, stage):
+        if locked and is_off_lock(entry):
+            return results
         index = entry.get('index')
         item = (table_items[index]
                 if isinstance(index, int) and 0 <= index < len(table_items)
                 else None)
-        if (item is None or item.get('kind') != entry.get('kind')
+        if entry.get('kind') == FEEDBACK_KIND and index is None:
+            item = {'kind': FEEDBACK_KIND, 'blocking': False}
+        elif (item is None or item.get('kind') != entry.get('kind')
                 or _item_name(item) != entry.get('name')):
             # The table changed under an open record (fleetd was updated
             # between the two runs). Nothing to run for this entry.
@@ -348,12 +461,31 @@ def run_pending(state_dir, record, table, ctx, stage=STAGE_ALL, lib_dir=None,
                  f'any more, skipped')
             mark(state_dir, tid, record, entry['key'], orchestration.SKIPPED)
             continue
+        if is_off_lock(entry) and _shutting_down(ctx):
+            # fleetd is stopping: the rest waits, in the open record, for
+            # the next start.
+            stopped = True
+            break
+        stale = (orchestration.superseded_reason(ctx)
+                 if is_off_lock(entry) else '')
+        if stale:
+            # Restarted, stopped or cancelled since the last item: nothing
+            # more of this record runs. The answer is in the results, so
+            # the caller cannot take a half-run record for a finished one.
+            results.append(orchestration.StepResult(
+                entry.get('kind'), orchestration.SUPERSEDED, stale,
+                False, None))
+            stopped = True
+            break
         ran = orchestration._run_items([item], ctx, lib_dir=lib_dir,
                                        runners=runners)
         result = ran[0] if ran else orchestration.StepResult(
             item.get('kind'), orchestration.FAILED, 'did not run',
             orchestration._is_blocking(item), None)
         results.append(result)
+        if result.status == orchestration.SUPERSEDED:
+            stopped = True
+            break
         if result.status == orchestration.UNAVAILABLE:
             _log(ctx.get('LOG_FILE'), 'warn',
                  f'{step_id} {entry.get("name")} has no usable entry; the '
@@ -366,6 +498,10 @@ def run_pending(state_dir, record, table, ctx, stage=STAGE_ALL, lib_dir=None,
                  f'record stays open: {result.detail}')
             stopped = True
             break
+        if (entry.get('kind') == FEEDBACK_KIND
+                and result.status == orchestration.OK):
+            # Kept with the mark, in one write: the route survives a stop.
+            record['feedback'] = result.detail
         mark(state_dir, tid, record, entry['key'], result.status)
         if result.status == orchestration.FAILED:
             if item.get('fail_log') == 'info-once':
@@ -378,11 +514,16 @@ def run_pending(state_dir, record, table, ctx, stage=STAGE_ALL, lib_dir=None,
                      f'{result.detail}')
     if stopped:
         return results
-    if not pending(record, STAGE_ALL):
-        _log(ctx.get('LOG_FILE'), 'info',
-             f'done {step_id} gen={record.get("generation", 0)}')
-        close(state_dir, tid)
+    if not pending(record, STAGE_ALL) and not keep_open:
+        finish(state_dir, record, ctx.get('LOG_FILE'))
     return results
+
+
+def finish(state_dir, record, log_file=''):
+    """Close a record whose items are all done, with its `done` line."""
+    _log(log_file or record.get('log_file'), 'info',
+         f'done {record.get("step", "")} gen={record.get("generation", 0)}')
+    close(state_dir, record.get('tid', ''))
 
 
 def blocking_failure(results):

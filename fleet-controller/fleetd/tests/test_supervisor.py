@@ -1442,14 +1442,14 @@ class PhaseDispatchReapWiringTest(unittest.TestCase):
         try:
             log_file = self.state_dir / 'CRE-41-pipeline.log'
             log_file.write_text('')
+            from fleetd import phase_dispatch as phase_mod
             pid, _sid, spawn = sup.spawn_pr_iterate(
                 'CRE-41', str(log_file),
-                cmd_override=_make_ignoring_worker(sleep_secs=30))
+                cmd_override=_make_ignoring_worker(sleep_secs=30),
+                table=phase_mod.DispatchTable.load(TABLE_PATH))
             child = sup._children.get('CRE-41')
-            self.assertIsNotNone(child)
             self.assertEqual(child['pid'], pid)
             self.assertEqual(child['phase'], 'PR-REVIEW')
-            from fleetd import phase_dispatch as phase_mod
             self.assertEqual(child['step_id'], phase_mod.PR_ITERATE)
         finally:
             sup.kill_worker('CRE-41', grace_secs=FAST_GRACE)

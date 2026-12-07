@@ -137,6 +137,7 @@ test-lib:
 	bash ticket-auto-pipeline/lib/tests/test-epic-cleanup-sweep.sh
 	bash ticket-auto-pipeline/lib/tests/test-plan-append-review.sh
 	bash ticket-auto-pipeline/lib/tests/test-router-step.sh
+	bash ticket-auto-pipeline/lib/tests/test-pr-feedback-check.sh
 	bash ticket-auto-pipeline/lib/tests/test-plan-review.sh
 	bash ticket-auto-pipeline/lib/tests/test-prescan-run.sh
 	bash ticket-auto-pipeline/lib/tests/test-verify-mode.sh
@@ -411,6 +412,7 @@ test-fleetd:
 	python3 -m pytest fleet-controller/fleetd/tests/test_phase_dispatch_coverage.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_orchestration_runner.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_post_dispatch.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_auto_merge_supervisor.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_plan_review.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_worker_playwright_mcp.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_detection_scan_env.py -v

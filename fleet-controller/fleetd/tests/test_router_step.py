@@ -398,5 +398,67 @@ class PlaywrightScrubTest(unittest.TestCase):
                          ['bash', str(lib / 'playwright-scrub.sh')])
 
 
+
+class PrFeedbackCheckTest(unittest.TestCase):
+    """`pr_feedback_check` (phase-dispatch-complete, design D10): a real
+    stub script, the caller's environment and nothing else."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.lib = Path(self._tmp.name)
+        self.out = self.lib / 'seen.txt'
+
+    def _script(self, body):
+        (self.lib / 'router-step.sh').write_text(
+            '#!/usr/bin/env bash\n'
+            f'echo "$* | ${{MARK:-}} | ${{FLEETD_LEAK:-none}}" > "{self.out}"\n'
+            + body)
+
+    def _ask(self, **kw):
+        with mock.patch.dict(os.environ, {'FLEETD_LEAK': 'leaked'}):
+            return router_step.pr_feedback_check(
+                'TST-1', '/w/logs/TST-1-pipeline.log',
+                {'PATH': os.environ['PATH'], 'MARK': 'given'},
+                lib_dir=self.lib, **kw)
+
+    def test_the_three_routes(self):
+        for route in router_step.PR_FEEDBACK_ROUTES:
+            self._script(f'echo NEXT={route}\n')
+            self.assertEqual(self._ask(),
+                             router_step.PrFeedback(True, route, ''))
+
+    def test_the_call_and_its_environment(self):
+        self._script('echo NEXT=STEP_5\n')
+        self._ask()
+        self.assertEqual(
+            self.out.read_text().strip(),
+            'pr-feedback-check TST-1 --log-file /w/logs/TST-1-pipeline.log '
+            '| given | none')
+
+    def test_no_script_is_not_an_answer(self):
+        answer = self._ask()
+        self.assertEqual((answer.ok, answer.next), (False, ''))
+        self.assertIn('not found', answer.detail)
+
+    def test_an_older_script_with_no_such_subcommand_is_not_an_answer(self):
+        self._script('echo "usage: router-step.sh ..." >&2\nexit 2\n')
+        answer = self._ask()
+        self.assertEqual((answer.ok, answer.next), (False, ''))
+        self.assertIn('exited 2', answer.detail)
+
+    def test_an_answer_that_is_not_a_route_is_not_an_answer(self):
+        self._script('echo NEXT=STEP_4\n')
+        self.assertFalse(self._ask().ok)
+
+    def test_a_timeout_is_not_an_answer(self):
+        self._script('sleep 30\n')
+        start = time.monotonic()
+        answer = self._ask(timeout=1)
+        self.assertLess(time.monotonic() - start, 15)
+        self.assertFalse(answer.ok)
+        self.assertIn('timed out', answer.detail)
+
+
 if __name__ == '__main__':
     unittest.main()

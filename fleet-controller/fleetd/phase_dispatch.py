@@ -511,7 +511,8 @@ class TerminalWriteError(RuntimeError):
 
 def phase_terminal_write(phase, step, outcome, log_file, hb_log_file='',
                          claude_log_file='', next_phase='',
-                         fail_action='stop', lib_dir=None, timeout=30):
+                         fail_action='stop', lib_dir=None, timeout=30,
+                         env=None):
     """Resolve a phase's bracket by writing its terminal pipeline-log line.
 
     Delegates to the bash helper of the same name in `lib/spawn-helper.sh`
@@ -540,8 +541,10 @@ def phase_terminal_write(phase, step, outcome, log_file, hb_log_file='',
         'HB_LOG_FILE="$PTW_HB_LOG_FILE" '
         'CLAUDE_LOG_FILE="$PTW_CLAUDE_LOG_FILE"'
     )
+    # `env` is the caller's explicit environment (phase-dispatch-complete);
+    # without one the helper runs in fleetd's own, as before.
     env = {
-        **os.environ,
+        **(env if env is not None else os.environ),
         'PTW_HELPER': str(helper),
         'PTW_PHASE': str(phase or ''),
         'PTW_STEP': str(step or ''),
@@ -1110,7 +1113,11 @@ def build_phase_spawn(table, step_id, tid, log_file, hb_log_file='',
     phase = (spawn.get('phase') or '').upper()
     skill = spawn['skill']
 
-    flags = spawn.get('extra_flags') or DEFAULT_PHASE_FLAGS
+    # `null` (and no key) means the default flags; an empty string means the
+    # skill is called with none (the `PR_ITERATE` row).
+    flags = spawn.get('extra_flags')
+    if flags is None:
+        flags = DEFAULT_PHASE_FLAGS
     if from_step:
         flags = f'{flags} --from-step {from_step}'
 
@@ -2194,12 +2201,44 @@ def run_gate_check(tid, log_file, hb_log_file='', mode='entry', lib_dir=None,
 # `evaluate_loop`) rather than re-deriving position from scratch each time,
 # per D7's decision not to shell out to `detect-resume.sh` on the normal path.
 #
-# `PR_ITERATE` is a synthetic step_id, not present in `dispatch-table.json`.
-# SKILL.md's own PR-REVIEW/WARN loop body spawns `/ticket-pr-iterate` as a
-# hardcoded exception, never a table-declared step — the same is true here;
-# see `build_pr_iterate_spawn` below rather than `build_phase_spawn`, which
-# requires a real table entry.
+# `PR_ITERATE` is a table row with `"render": false` (phase-dispatch-complete,
+# design D11): SKILL.md's PR-REVIEW/WARN loop body spawns `/ticket-pr-iterate`
+# as inline prose, so the generator leaves the row out of the rendered block,
+# and fleetd builds its spawn from the row with `build_phase_spawn` like any
+# other step.
 PR_ITERATE = 'PR_ITERATE'
+
+# What `router-step.sh pr-feedback-check` can answer (design D10).
+PR_FEEDBACK_STEPS = ('STEP_5', 'STEP_5_5', 'STEP_6')
+
+# The two steps whose terminal line fleetd writes at reap
+# (phase-dispatch-complete): the auto-merge reads `PR-REVIEW|pr-review|done|OK`
+# and the two caps count `…|pr-review|done|WARN` and
+# `…|pr-reconcile|done|cycle#`. No other step's bracket is closed by fleetd.
+REVIEW_TERMINAL_STEPS = ('STEP_4_6', 'STEP_5_5')
+
+
+def review_terminal_outcome(step_id, result, exit_code, counters):
+    """`(result, outcome)` for a finished STEP_4_6 or STEP_5_5: the
+    classification the transition uses and the outcome its terminal line is
+    written from. Pure.
+
+    STEP_4_6 writes what was classified. STEP_5_5 follows the manual router,
+    which writes `done|cycle#N reconciled` whenever the reconcile agent
+    returned: a clean exit with no verdict is `done` here, because the
+    feedback check that runs next decides the route and the cycle cap ends
+    the loop. A gate-stop, a non-zero exit or a claimed BLOCK stays a fail.
+    """
+    if step_id != 'STEP_5_5':
+        return result, result
+    if (result.result == 'fail' and result.source == 'exit-code'
+            and not exit_code):
+        result = result._replace(result='done')
+    if result.result != 'done':
+        return result, result
+    cycle = int((counters or {}).get('PR_FEEDBACK_CYCLE') or 0) + 1
+    return result, result._replace(
+        verdict='', detail=f'cycle#{cycle} reconciled')
 
 # Every `action` the supervisor's `_dispatch_step_locked` has a branch for
 # (phase-dispatch-complete, design D15). `alias` rows are folded by
@@ -2213,7 +2252,8 @@ HANDLED_ACTIONS = frozenset({
 # transition under phase dispatch (`orchestration.coverage_problems`).
 ROUTED_STEPS = frozenset({
     'STEP_1', 'STEP_1_5', 'STEP_2', 'STEP_2_5', 'STEP_3', 'STEP_3_5',
-    'STEP_4', 'STEP_4_5', 'STEP_4_6', 'STEP_5', 'STEP_6',
+    'STEP_4', 'STEP_4_5', 'STEP_4_6', 'STEP_5', 'STEP_5_5', 'STEP_6',
+    PR_ITERATE,
 })
 
 # The `step_to` a terminal transition is reported under.
@@ -2232,6 +2272,11 @@ def transition_hook(tid, step_from, step_to, position):
     site and not one per path.
     """
     return TRANSITION_ALLOW
+
+# The detail of a hold the reapprove gate set. The supervisor replaces it with
+# the gate's own reason (`reapprove-needs-human`, `reapprove-plan-changed`)
+# when the ticket's outbox names one.
+REAPPROVE_HOLD_DETAIL = 'reapprove-needs-human'
 
 NEXT_ADVANCE = 'advance'
 NEXT_TERMINAL = 'terminal'
@@ -2252,8 +2297,8 @@ kind           — 'advance' (dispatch `step_id` next), 'terminal' (write the
                  (human-hold-store-foundation) does the release probe; this
                  function only ever creates the row).
 step_id        — the next step to dispatch, kind='advance' only. May be
-                 `PR_ITERATE`, which is not a real dispatch-table step_id —
-                 see `build_pr_iterate_spawn`.
+                 `PR_ITERATE`, a table row that is not rendered into the
+                 router's SKILL.md.
 exit_code      — the code `pipeline-finalize.sh`'s equivalent should use,
                  kind='terminal' only (0 success, 1 gate-stop/exhaustion).
 gate_stop_code — the named gate-stop code to record, kind='terminal' only,
@@ -2261,7 +2306,8 @@ gate_stop_code — the named gate-stop code to record, kind='terminal' only,
 hold_kind      — always 'gate' today (kind='hold' only) — `human` holds are
                  created by `human-hold-parse.sh`/`gate_hold.py`'s own path,
                  never by a step transition.
-resume_step_id — always `STEP_3_5` today (kind='hold' only). `_hold_reconcile_pass`
+resume_step_id — `STEP_3_5`, or `STEP_4` for a hold the reapprove gate set
+                 after `PR_ITERATE` (kind='hold' only). `_hold_reconcile_pass`
                  clears the hold row but never touches `position` (design.md
                  D5 — it must stay a thin, generic reconciler, not a second
                  phase-dispatch authority). The caller must record this as
@@ -2298,8 +2344,31 @@ def _terminal(exit_code, gate_stop_code='', detail='', already_logged=False):
                     detail, already_logged)
 
 
-def _hold(kind, detail=''):
-    return NextStep(NEXT_HOLD, '', None, '', kind, 'STEP_3_5', detail)
+def _hold(kind, detail='', resume='STEP_3_5'):
+    return NextStep(NEXT_HOLD, '', None, '', kind, resume, detail)
+
+
+def route_pr_feedback(table, feedback, counters, detail='pr-review passed'):
+    """Where a passed PR review goes, given the feedback check's answer.
+
+    `feedback` is `router-step.sh pr-feedback-check`'s `NEXT` (design D10),
+    computed by the supervisor outside its lock; this only routes on it.
+    `STEP_6`: the pull request is merged or closed. `STEP_5_5`: a person
+    commented, and the reconcile agent runs unless `PR_FEEDBACK_CYCLE` has
+    reached its cap (the table's pre-dispatch cap, as the manual router
+    checks it). Anything else, the empty string of a check that did not run
+    included, is `STEP_5`.
+    """
+    if feedback == 'STEP_6':
+        return _advance('STEP_6', 'pull request merged or closed')
+    if feedback == 'STEP_5_5':
+        loop_decision = evaluate_loop(
+            table, 'STEP_5_5', counters or {}, when='pre_dispatch')
+        if loop_decision.action == LOOP_GATE_STOP:
+            return _terminal(
+                1, loop_decision.gate_stop_code, loop_decision.detail)
+        return _advance('STEP_5_5', 'a person commented on the pull request')
+    return _advance('STEP_5', detail)
 
 
 def _gate_reconcile_held(log_lines):
@@ -2338,7 +2407,7 @@ def plan_review_router(log_lines):
 
 
 def next_step(table, step_id, result, counters, log_lines=(), is_bug=False,
-              plan_review=False):
+              plan_review=False, pr_feedback='', reapprove_exit=None):
     """Given the step that just finished and its result, what happens next.
 
     `result` is a `PhaseOutcome` (from `classify_phase`) for every agent-
@@ -2356,9 +2425,14 @@ def next_step(table, step_id, result, counters, log_lines=(), is_bug=False,
     the table; the supervisor leaves the ticket there), so STEP_2_2 itself has
     no transition here.
 
+    `pr_feedback` is the feedback check's answer for a passed PR review and
+    for a finished STEP_5_5 (`route_pr_feedback`); `reapprove_exit` is
+    `gate-check.sh --mode reapprove`'s exit code after `PR_ITERATE` (0 passed,
+    1 held, 2 stopped; None when the gate was not run). Both are computed by
+    the supervisor: this function runs nothing and reads no file.
+
     Ported step by step from `SKILL.md`'s Dispatch Loop / `detect-resume.sh`
-    — see design.md D22 for the full transition table. STEP_5_5 PR-comment
-    reconciliation is deliberately not ported. Phase inspectors are not a
+    — see design.md D22 for the full transition table. Phase inspectors are not a
     transition: with `FLEET_ROUTER_STEP_SHELL=true` the supervisor runs
     `router-step.sh inspector` between this decision and acting on it
     (fleetd-shared-router-steps), and the decision itself never changes.
@@ -2428,7 +2502,7 @@ def next_step(table, step_id, result, counters, log_lines=(), is_bug=False,
     if step_id == 'STEP_4_6':
         verdict = result.verdict
         if verdict == 'OK':
-            return _advance('STEP_5', 'pr-review passed')
+            return route_pr_feedback(table, pr_feedback, counters)
         if verdict == 'WARN':
             loop_decision = evaluate_loop(
                 table, step_id, counters, when='post_dispatch')
@@ -2439,56 +2513,29 @@ def next_step(table, step_id, result, counters, log_lines=(), is_bug=False,
         return _terminal(1, '', f'pr-review blocked (verdict={verdict!r})')
 
     if step_id == PR_ITERATE:
+        # The reapprove gate (SKILL.md's PR iteration loop): exit 1 holds for
+        # a person's approval of the amended plan and resumes at the
+        # re-implement; exit 2 is the gate's own stop, already in the log.
+        if reapprove_exit == 1:
+            return _hold('gate', REAPPROVE_HOLD_DETAIL, resume='STEP_4')
+        if reapprove_exit not in (None, 0):
+            return _terminal(
+                1, '', f'reapprove gate stopped (exit {reapprove_exit})')
         return _advance('STEP_4', 'pr-iterate done, re-implement')
 
+    if step_id == 'STEP_5_5':
+        if result is not None and getattr(result, 'result', 'done') != 'done':
+            return _terminal(1, '', 'pr comment reconcile failed')
+        return route_pr_feedback(
+            table, pr_feedback, counters, 'pr comments reconciled')
+
     if step_id == 'STEP_5':
-        # STEP_5_5 (PR comment reconciliation) is deliberately not ported —
-        # design.md D22.
         return _advance('STEP_6', 'document/wiki-maintenance done')
 
     if step_id == 'STEP_6':
         return _terminal(0, '', 'pipeline complete')
 
     raise DispatchTableError(f'next_step: unknown step_id {step_id!r}')
-
-
-def build_pr_iterate_spawn(tid, log_file, hb_log_file='', env_file='',
-                          extra_env=None):
-    """The one spawn `next_step` can return with no dispatch-table entry.
-
-    Mirrors `build_phase_spawn`'s `PhaseSpawn` shape exactly, so a caller
-    never has to special-case the return type — only the source of the
-    values differs (hardcoded here, table-driven there), matching
-    SKILL.md's own treatment of this exact loop body as inline prose rather
-    than a table row.
-    """
-    env = {
-        PIPELINE_LOG_ENV: str(log_file or ''),
-        'HB_LOG_FILE': str(hb_log_file or ''),
-        'HUSKY': '0',
-        'FLEET_TICKET_ID': str(tid),
-        'FLEET_PHASE': 'PR-REVIEW',
-        'FLEET_STEP': 'pr-iterate',
-        'FLEET_DISPATCH_STEP_ID': PR_ITERATE,
-    }
-    if env_file:
-        env['FLEET_TICKET_ENV_FILE'] = str(env_file)
-    if extra_env:
-        env.update({k: str(v) for k, v in extra_env.items()})
-
-    return PhaseSpawn(
-        step_id=PR_ITERATE,
-        step='pr-iterate',
-        phase='PR-REVIEW',
-        skill='/ticket-auto-pipeline:ticket-pr-iterate',
-        prompt=f'/ticket-auto-pipeline:ticket-pr-iterate {tid}. '
-               f'Apply the requested changes from the PR review.',
-        env=env,
-        attempt=None,
-        loop_bearing=True,
-        next_phase='PR-REVIEW',
-        agent=None,
-    )
 
 
 # ── STEP_6 retro auto-trigger (task 10.1.6, design.md D22) ─────────────────

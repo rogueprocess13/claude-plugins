@@ -512,12 +512,13 @@ _MANIFEST_ENV_KEYS = ('PATH', 'HOME', 'REPOS_ROOT', 'LANG', 'LC_ALL',
 
 
 def _read_ticket_manifest(tid, lib_dir=None,
-                          timeout=MANIFEST_READ_TIMEOUT_SECS):
+                          timeout=MANIFEST_READ_TIMEOUT_SECS, repos_root=''):
     """The ticket's local manifest as a dict, or None. Read-only.
 
     The path comes from ticket-auto-pipeline's `manifest-read.sh`
     (`get_ticket_manifest_path`, the one resolver; it creates nothing) and
-    needs `REPOS_ROOT` in fleetd's environment. None for a missing lib, no
+    needs `REPOS_ROOT`: `repos_root` when the caller knows the ticket's
+    own, else fleetd's environment. None for a missing lib, no
     `REPOS_ROOT`, no manifest, a timeout or anything that is not a JSON
     object: the caller then lets the probe decide.
     """
@@ -528,6 +529,8 @@ def _read_ticket_manifest(tid, lib_dir=None,
             return None
         env = {k: os.environ[k] for k in _MANIFEST_ENV_KEYS
                if k in os.environ}
+        if repos_root:
+            env['REPOS_ROOT'] = str(repos_root)
         env.update({'MANIFEST_READ': str(script), 'TID': tid})
         proc = subprocess.run(
             ['bash', '-c', 'source "$MANIFEST_READ" >/dev/null 2>&1 || '
