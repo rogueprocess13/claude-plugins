@@ -11,8 +11,10 @@
 #
 # Output (stdout, always one line, eval-safe):
 #   NEXT=STEP_6     the pull request is MERGED or CLOSED
-#   NEXT=STEP_5_5   it is open and a person commented after the last comment
-#                   of the bot account (or of github-actions[bot])
+#   NEXT=STEP_5_5   it is open and an account with write access (GitHub
+#                   authorAssociation OWNER, MEMBER or COLLABORATOR)
+#                   commented after the last comment of the bot account (or
+#                   of github-actions[bot])
 #   NEXT=STEP_5     anything else: no new comment, no recorded PR number, or
 #                   `gh` is not there, not signed in, or its call failed
 #
@@ -22,6 +24,12 @@
 #
 # Log lines: a `gh` that is unavailable or fails writes
 #   META|pr-feedback-check|warn|<what failed> — falling back to STEP_5
+# With no comment of the bot account on the pull request nothing is "newer
+# than the review", so nothing is feedback (as before this file existed).
+# A newer comment from any other account is not feedback: on a public
+# repository anyone can comment, and the comment text is what the reconcile
+# agent reads. Such comments are counted in one line, without their text:
+#   META|pr-feedback-check|info|ignored <n> comment(s) from accounts without write access
 # Nothing else is written. Always returns 0.
 #
 # -u and -e intentionally omitted (sourceable lib; repo convention).
@@ -37,8 +45,21 @@ _pfc_warn() {
   fi
 }
 
+# One info line per distinct message per log: the check runs at every resume.
+_pfc_info_once() {
+  local log="$1" msg="$2"
+  if grep -qF "|META|pr-feedback-check|info|$msg" "$log" 2>/dev/null; then
+    return 0
+  fi
+  if declare -f _plog >/dev/null 2>&1; then
+    _plog "$log" "META" "pr-feedback-check" "info" "$msg" || true
+  else
+    bash "$_PFC_DIR/plog.sh" --log-file "$log" META pr-feedback-check info "$msg" || true
+  fi
+}
+
 pr_feedback_check() {
-  local log="$1" pr="" state="" bot="" comments="" last_bot="" has_new="" ref="" repo_args=()
+  local log="$1" pr="" state="" bot="" comments="" counts="" trusted="" ignored="" has_new="" ref="" repo_args=()
   pr=$(grep '^[^|]*|PR-REVIEW|checkout-pr|done|' "$log" 2>/dev/null | tail -1 | awk -F'|' '{print $5}' || true)
   if ! command -v gh >/dev/null 2>&1 || ! gh auth status >/dev/null 2>&1; then
     _pfc_warn "$log" "gh unavailable — falling back to STEP_5"
@@ -71,17 +92,35 @@ pr_feedback_check() {
     return 0
   fi
 
-  # Open: a comment by anyone but the bot account, newer than the bot's last.
+  # Open: a comment newer than the bot's last, by an account with write
+  # access. The login and the timestamp reach jq as --arg values, never as
+  # filter text, and the comments are filtered here, not by gh.
   bot=$(gh api user --jq '.login' 2>/dev/null || echo "")
-  if ! comments=$(gh pr view "$pr" "${repo_args[@]}" --json comments --jq '.comments[] | select(.author.login != "'"$bot"'" and .author.login != "github-actions[bot]") | {createdAt: .createdAt, author: .author.login, body: .body}' 2>/dev/null); then
+  if ! comments=$(gh pr view "$pr" "${repo_args[@]}" --json comments 2>/dev/null); then
     _pfc_warn "$log" "gh pr view comments failed — falling back to STEP_5"
     echo "NEXT=STEP_5"
     return 0
   fi
-  last_bot=$(gh pr view "$pr" "${repo_args[@]}" --json comments --jq '[.comments[] | select(.author.login == "'"$bot"'" or .author.login == "github-actions[bot]")] | last | .createdAt' 2>/dev/null || echo "")
-  has_new=$(echo "$comments" |
-    jq -e --arg ts "$last_bot" 'select(.createdAt > $ts)' >/dev/null 2>&1 &&
-    echo true || echo false)
+  if ! counts=$(printf '%s' "$comments" | jq -r --arg bot "$bot" '
+      def is_bot: (.author.login == $bot) or (.author.login == "github-actions[bot]");
+      ([.comments[]? | select(is_bot) | .createdAt] | last // "") as $ts
+      | (if $ts == "" then [] else
+          [.comments[]? | select(is_bot | not) | select((.createdAt // "") > $ts)]
+         end) as $new
+      | ($new | map(select(.authorAssociation == "OWNER"
+                           or .authorAssociation == "MEMBER"
+                           or .authorAssociation == "COLLABORATOR")) | length) as $trusted
+      | "\($trusted) \(($new | length) - $trusted)"' 2>/dev/null); then
+    _pfc_warn "$log" "gh pr view comments unreadable — falling back to STEP_5"
+    echo "NEXT=STEP_5"
+    return 0
+  fi
+  trusted="${counts%% *}"
+  ignored="${counts##* }"
+  if [[ "$ignored" =~ ^[0-9]+$ ]] && [ "$ignored" -gt 0 ]; then
+    _pfc_info_once "$log" "ignored $ignored comment(s) from accounts without write access"
+  fi
+  [[ "$trusted" =~ ^[0-9]+$ ]] && [ "$trusted" -gt 0 ] && has_new=true || has_new=false
   if [ "$has_new" = "true" ]; then
     echo "NEXT=STEP_5_5"
   else
