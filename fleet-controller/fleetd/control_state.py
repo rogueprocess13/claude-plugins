@@ -23,35 +23,55 @@ Three roots:
                    fleetd hand to each other
     log dir        the per-ticket logs, which a worker writes
 
-**Nothing moves in this release.** `LIVE` is False, so the two settings
-below are not read and every function returns today's directory: the
-control root and the exchange directory are the state directory, the log
-dir follows today's rule, and every path is the one built before this
-module existed. The branch for a set `FLEET_CONTROL_STATE_DIR` is written
-and tested here so both languages agree on it; it is switched on together
-with the start-up checks that refuse a half-set configuration.
+**Nothing moves unless `FLEET_CONTROL_STATE_DIR` is set.** Unset, every
+function returns today's directory: the control root and the exchange
+directory are the state directory, the log dir follows today's rule, and
+every path is the one built before this module existed.
+
+Set (the split layout), together with `FLEET_WORKER_EXCHANGE_DIR` and an
+absolute `FLEET_PIPELINE_LOG_DIR`: the control root is fleetd's state
+directory, a ticket's exchange files are under `<exchange root>/<tid>/`,
+and the log dir comes from the setting alone (the workspace anchor is not
+read). `refusals()` lists why a set configuration cannot be used; fleetd
+does not start while it lists anything, and `fleet-env-check.sh` shows each
+as an error row.
+
+Two kinds do not move yet: the board cursor stays beside the outbox until
+the pipeline's cursor library (`board-cursor.sh`) moves with it, and the
+pidfile stays in the scratch directory.
 
 **This is a layout, not a protection.** fleetd and its workers are one
 Linux user, so a worker can write every one of these directories whatever
 they are called.
 
-Stdlib only. Bash twin: `_fleet_control_dir` and `_fleet_exchange_dir` in
+Stdlib only; runs as a script too (`control_state.py refusals`, for the env
+check). Bash twin: `_fleet_control_dir` and `_fleet_exchange_dir` in
 `lib/fleet-config.sh`; `tests/fixtures/state-files/root-cases.tsv` holds
 both to the same rows.
 """
 
+import json
 import os
+import sys
+from collections import namedtuple
 from pathlib import Path
 
-from fleetd import log_dir as _log_dir_mod
+try:
+    from fleetd import log_dir as _log_dir_mod
+except ImportError:  # run as a plain script: its own dir is sys.path[0]
+    import log_dir as _log_dir_mod
 
 CONTROL_SETTING = 'FLEET_CONTROL_STATE_DIR'
 EXCHANGE_SETTING = 'FLEET_WORKER_EXCHANGE_DIR'
 LOG_SETTING = 'FLEET_PIPELINE_LOG_DIR'
 
-# Whether the two settings are read at all. False in this release: see the
-# module docstring. Tests set it to exercise the other branch.
-LIVE = False
+# Whether the two settings are read at all. True since the start-up
+# refusals exist (`refusals`); a test sets it False to compare with the
+# layout before.
+LIVE = True
+
+STORE_NAME = 'fleet-state.db'
+PUSHER_SETTING = 'FLEET_BOARD_PUSHER_ENABLE'
 
 
 class ControlStateError(ValueError):
@@ -121,30 +141,51 @@ def exchange_dir(state_dir, tid, environ=None):
     return exchange_root(state_dir, environ) / tid
 
 
-def log_dir(state_dir, environ=None):
-    """The directory of the per-ticket logs.
+def resolved_log_dir(state_dir, environ=None):
+    """The per-ticket log dir as an absolute path (a str), resolved against
+    the current directory. This is the value fleetd hands to bash.
 
     Today's rule unless the layout is split: an absolute
     `FLEET_PIPELINE_LOG_DIR`, then the `$REPOS_ROOT/.ticket-auto/log-dir`
-    anchor, then `FLEET_PIPELINE_LOG_DIR` as set, then the state directory;
-    and the state directory as given when that is where it lands. This is
-    `supervisor._pipeline_log_dir`'s answer (a test holds the two equal).
+    anchor, then `FLEET_PIPELINE_LOG_DIR` as set, then the state directory.
 
     Split: an absolute `FLEET_PIPELINE_LOG_DIR` only. The anchor is a file
-    in a directory a worker owns, so control does not read it.
+    in a directory a worker owns, so control does not read it. Raises
+    ControlStateError when the setting is not absolute (fleetd refuses to
+    start in that case, so a running fleetd does not get here).
     """
     env = _env(environ)
     if split(environ):
-        return _absolute_setting(LOG_SETTING, environ)
+        return str(_absolute_setting(LOG_SETTING, environ).resolve())
+    today = env.get(LOG_SETTING) or str(state_dir)
+    return str(Path(
+        _log_dir_mod.resolve_log_dir(fallback=today, env=env)).resolve())
+
+
+def log_dir(state_dir, environ=None, resolved=None):
+    """The directory of the per-ticket logs: the one rule, for fleetd's own
+    reads and writes (`supervisor._pipeline_log_dir` is this function).
+
+    `resolved_log_dir`'s answer; and the state directory as given when that
+    is where it lands, so in the normal deployment every path built from it
+    is the one built before. `resolved` replaces `resolved_log_dir` (the
+    supervisor passes its own wrapper, which tests patch).
+
+    A path that cannot be resolved (a link loop, an unreadable parent)
+    reads as the state directory, because the callers, the reap path among
+    them, are fail-soft. Raises ControlStateError only for a split layout
+    whose log setting is not absolute; the supervisor's wrapper never does.
+    """
     try:
-        today = env.get(LOG_SETTING) or str(state_dir)
-        resolved = str(Path(
-            _log_dir_mod.resolve_log_dir(fallback=today, env=env)).resolve())
-        if resolved == str(Path(state_dir).resolve()):
+        if resolved is not None:
+            answer = resolved(state_dir)
+        else:
+            answer = resolved_log_dir(state_dir, environ)
+        if answer == str(Path(state_dir).resolve()):
             return Path(state_dir)
     except (OSError, RuntimeError):
         return Path(state_dir)
-    return Path(resolved)
+    return Path(answer)
 
 
 # kind -> (root, name today, name when split). A name is a format string
@@ -169,6 +210,14 @@ _KINDS = {
 # Where each of these kinds is today, when it is not the state directory.
 _TODAY_PLACE = {'board-cursor': 'log_dir', 'pidfile': 'scratch'}
 
+# Kinds that keep today's place in the split layout too, until the code that
+# writes them moves. The board cursor is written by the pipeline's
+# `board-cursor.sh`, beside the outbox; fleetd peeks at it and takes its
+# lock there. Moving fleetd's side alone would give two cursors. The pidfile
+# is fleetd's single-instance lock: it moves in its own step, with a probe
+# of the old place, so two fleetds can never each hold one.
+_NOT_MOVED_YET = frozenset({'board-cursor', 'pidfile'})
+
 
 def kinds():
     """The kinds `path` builds, sorted."""
@@ -190,11 +239,12 @@ def path(kind, state_dir=None, environ=None, **parts):
     Today's layout: the state directory as given (`log_dir` for the cursor,
     `scratch` for the pidfile) and today's name. Split layout: the kind's
     root, and for an exchange kind `<exchange root>/<tid>/` with the short
-    name. Raises KeyError for a kind this module does not own and for a
-    missing part; ControlStateError for an unusable setting.
+    name; the board cursor and the pidfile stay at today's place
+    (`_NOT_MOVED_YET`). Raises KeyError for a kind this module does not own
+    and for a missing part; ControlStateError for an unusable setting.
     """
     root, today_name, split_name = _KINDS[kind]
-    if not split(environ):
+    if kind in _NOT_MOVED_YET or not split(environ):
         place = _TODAY_PLACE.get(kind)
         base = Path(parts[place]) if place else Path(state_dir)
         return base / today_name.format(**parts)
@@ -202,3 +252,195 @@ def path(kind, state_dir=None, environ=None, **parts):
         return exchange_dir(state_dir, parts['tid'], environ) / (
             split_name.format(**parts))
     return control_root(state_dir, environ) / split_name.format(**parts)
+
+
+# ── Start-up refusals ───────────────────────────────────────────────────────
+
+#: One reason a set configuration cannot be used. `setting` is the name of
+#: the setting at fault; `message` never holds a setting's value.
+Refusal = namedtuple('Refusal', 'code setting message')
+
+
+def _inside(inner, outer):
+    """Whether directory `inner` is `outer` or below it (both resolved)."""
+    try:
+        a, b = Path(inner).resolve(), Path(outer).resolve()
+    except (OSError, RuntimeError):
+        return False
+    return a == b or b in a.parents
+
+
+def _version_ge(have, minimum):
+    """Whether version `have` is at least `minimum`: the first four dotted
+    numbers, as `lib/plugin-root.sh` compares them."""
+    def parts(text):
+        out = []
+        for piece in (str(text).split('.') + ['0'] * 4)[:4]:
+            digits = ''
+            for char in piece:
+                if not char.isdigit():
+                    break
+                digits += char
+            out.append(int(digits or 0))
+        return out
+    return parts(have) >= parts(minimum)
+
+
+def _requires_states(fleet_root):
+    """[(needed plugin, state)] for this plugin's `requires.tsv`: `ok`,
+    `below` (older than the minimum), `missing` (the plugin resolves to no
+    folder) or `unknown` (its version cannot be read). The rule of
+    `plugin_requires_report` in `lib/plugin-root.sh`, without a process.
+    [] when the file cannot be read."""
+    try:
+        from fleetd import plugin_root as _plugin_root
+    except ImportError:
+        import plugin_root as _plugin_root
+    try:
+        lines = (Path(fleet_root) / 'requires.tsv').read_text().splitlines()
+    except OSError:
+        return []
+    states = []
+    for line in lines:
+        fields = line.rstrip('\r').split('\t')
+        # A data line starts with a plugin name; a comment line does not.
+        if len(fields) < 2 or not fields[0][:1].isalpha():
+            continue
+        needs, minimum = fields[0], fields[1].strip()
+        try:
+            root = _plugin_root.plugin_root(needs)
+        except Exception:  # noqa: BLE001 - an unreadable record is "missing"
+            root = None
+        if not root:
+            states.append((needs, 'missing'))
+            continue
+        try:
+            have = json.loads((Path(root) / '.claude-plugin'
+                               / 'plugin.json').read_text()).get('version')
+        except (OSError, ValueError, AttributeError):
+            have = None
+        if not isinstance(have, str) or not have:
+            states.append((needs, 'unknown'))
+        else:
+            states.append(
+                (needs, 'ok' if _version_ge(have, minimum) else 'below'))
+    return states
+
+
+def refusals(old_state_dir, environ=None, requires=None):
+    """Why this configuration must not run, as a list of `Refusal`; empty
+    when `FLEET_CONTROL_STATE_DIR` is unset or everything is usable.
+
+    `old_state_dir` is the state directory fleetd would use without the
+    setting (`FLEET_STATE_DIR`, else the workspace). `requires` replaces the
+    requires check (a callable that returns [(plugin, state)]); tests pass
+    one.
+
+      CONTROL_DIR_NOT_ABSOLUTE   the control setting is a relative path
+      LOG_DIR_NOT_ABSOLUTE       `FLEET_PIPELINE_LOG_DIR` unset or relative
+      EXCHANGE_DIR_NOT_ABSOLUTE  `FLEET_WORKER_EXCHANGE_DIR` unset or relative
+      ROOTS_NESTED               the control root is inside `REPOS_ROOT`, the
+                                 log dir or the exchange root, or one of
+                                 those is inside the control root
+      NOT_MIGRATED               the control root holds no store and the old
+                                 state directory holds one
+      PIPELINE_TOO_OLD           ticket-auto-pipeline is below this plugin's
+                                 `requires.tsv` minimum, or not installed
+      PUSHER_OFF                 the board pusher is disabled
+    """
+    env = _env(environ)
+    if not (LIVE and env.get(CONTROL_SETTING)):
+        return []
+    found = []
+    roots = {}
+    for code, name in (('CONTROL_DIR_NOT_ABSOLUTE', CONTROL_SETTING),
+                       ('LOG_DIR_NOT_ABSOLUTE', LOG_SETTING),
+                       ('EXCHANGE_DIR_NOT_ABSOLUTE', EXCHANGE_SETTING)):
+        try:
+            roots[name] = _absolute_setting(name, env)
+        except ControlStateError as exc:
+            found.append(Refusal(code, name, str(exc)))
+    control = roots.get(CONTROL_SETTING)
+    if control is not None:
+        others = [(LOG_SETTING, roots.get(LOG_SETTING)),
+                  (EXCHANGE_SETTING, roots.get(EXCHANGE_SETTING)),
+                  ('REPOS_ROOT', Path(env['REPOS_ROOT'])
+                   if (env.get('REPOS_ROOT') or '').startswith('/') else None)]
+        for name, other in others:
+            if other is None:
+                continue
+            if _inside(control, other):
+                found.append(Refusal(
+                    'ROOTS_NESTED', CONTROL_SETTING,
+                    f'{CONTROL_SETTING} is inside the directory {name} '
+                    f'names; the control directory must be outside every '
+                    f'directory a worker writes'))
+            elif _inside(other, control):
+                found.append(Refusal(
+                    'ROOTS_NESTED', name,
+                    f'the directory {name} names is inside '
+                    f'{CONTROL_SETTING}; a directory a worker writes must '
+                    f'be outside the control directory'))
+        old = Path(old_state_dir) if old_state_dir else None
+        try:
+            same = (old is not None and _inside(old, control)
+                    and _inside(control, old))
+            migrated = (old is None or same
+                        or (control / STORE_NAME).exists()
+                        or not (old / STORE_NAME).exists())
+        except OSError:
+            migrated = True
+        if not migrated:
+            found.append(Refusal(
+                'NOT_MIGRATED', CONTROL_SETTING,
+                f'the deployment is not migrated: the directory '
+                f'{CONTROL_SETTING} names holds no store and the state '
+                f'directory used before holds one. Unset '
+                f'{CONTROL_SETTING} to run as before; the migration of an '
+                f'existing deployment comes with a later release'))
+    if requires is None:
+        fleet_root = Path(__file__).resolve().parent.parent
+        states = _requires_states(fleet_root)
+    else:
+        states = requires()
+    for plugin, state in states:
+        if state in ('below', 'missing'):
+            what = ('not installed' if state == 'missing'
+                    else 'older than the minimum in requires.tsv')
+            found.append(Refusal(
+                'PIPELINE_TOO_OLD', CONTROL_SETTING,
+                f'{plugin} is {what}; {CONTROL_SETTING} needs the version '
+                f'that writes the worker exchange files in their own '
+                f'directory'))
+    if env.get(PUSHER_SETTING, 'true') == 'false':
+        found.append(Refusal(
+            'PUSHER_OFF', PUSHER_SETTING,
+            f'{PUSHER_SETTING}=false cannot be used with '
+            f'{CONTROL_SETTING}: the pusher is what projects a worker\'s '
+            f'events to the board'))
+    return found
+
+
+def main(argv=None):
+    """`control_state.py refusals [--state-dir DIR]`: one line per refusal,
+    `<code><TAB><setting><TAB><message>`; exit 0 with none, 1 with any."""
+    args = list(sys.argv[1:] if argv is None else argv)
+    if not args or args[0] != 'refusals':
+        print('usage: control_state.py refusals [--state-dir DIR]',
+              file=sys.stderr)
+        return 2
+    old = ''
+    if '--state-dir' in args:
+        index = args.index('--state-dir')
+        old = args[index + 1] if index + 1 < len(args) else ''
+    if not old:
+        old = os.environ.get('FLEET_STATE_DIR') or os.environ.get(
+            'FLEETD_WORKSPACE') or '.'
+    found = refusals(old)
+    for refusal in found:
+        print(f'{refusal.code}\t{refusal.setting}\t{refusal.message}')
+    return 1 if found else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

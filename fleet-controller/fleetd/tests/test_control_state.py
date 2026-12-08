@@ -2,15 +2,17 @@
 
 Three things are held here:
 
-1. With the settings not read (`LIVE` False, this release) every function
-   returns today's directory and every path is the old expression, whatever
-   `FLEET_CONTROL_STATE_DIR` and `FLEET_WORKER_EXCHANGE_DIR` say.
+1. With `FLEET_CONTROL_STATE_DIR` unset every function returns today's
+   directory and every path is the old expression. (`LIVE` is True since
+   the start-up refusals exist; the `LIVE` False branch is still held, as
+   the comparison with the layout before.)
 2. The shared case table (`fixtures/state-files/root-cases.tsv`), which
    `lib/tests/test-fleet-control-dir.sh` runs against the bash helpers.
-3. The callers: the supervisor's stop files, hook record and pidfile, and
-   the pusher's cursor and lock, are created and read at the paths recorded
-   before the resolver existed. This is a function-level characterisation,
-   not a whole fleetd cycle.
+3. The callers, with the setting unset: the supervisor's stop files, hook
+   record and pidfile, and the pusher's cursor and lock, are created and
+   read at the paths recorded before the resolver existed. This is a
+   function-level characterisation, not a whole fleetd cycle. The split
+   layout's callers are in test_exchange.py.
 """
 import fnmatch
 import json
@@ -71,11 +73,29 @@ class _Sandbox(unittest.TestCase):
         self.addCleanup(patcher.stop)
 
 
-class NotLive(_Sandbox):
-    """This release: the settings are not read."""
+class Live(unittest.TestCase):
 
-    def test_live_is_off(self):
-        self.assertIs(cs.LIVE, False)
+    def test_live_is_on(self):
+        # Flipped in the release that added the start-up refusals.
+        self.assertIs(cs.LIVE, True)
+
+    def test_unset_is_today(self):
+        env = {cs.EXCHANGE_SETTING: '/somewhere/xch'}
+        self.assertFalse(cs.split(env))
+        self.assertFalse(cs.split({}))
+        self.assertEqual(cs.control_root('st', env), Path('st'))
+        self.assertEqual(cs.exchange_dir('st', 'T-1', env), Path('st'))
+        self.assertEqual(
+            cs.path('hook-record', 'st', env, tid='T-1', generation=2),
+            Path('st') / 'T-1-gen2-hook.json')
+
+
+class NotLive(_Sandbox):
+    """The branch before the flip: the settings are not read."""
+
+    def setUp(self):
+        super().setUp()
+        self.live(False)
 
     def test_the_settings_change_nothing(self):
         env = {cs.CONTROL_SETTING: str(self.root / 'ctl'),
@@ -310,13 +330,18 @@ class Split(_Sandbox):
         self.assertEqual(
             cs.path('notify-state', self.state, self.env, tid='T-1',
                     name='hold-notify'), ctl / 'T-1-hold-notify.json')
+
+    def test_the_cursor_and_the_pidfile_have_not_moved_yet(self):
+        # The pipeline's board-cursor.sh still writes the cursor beside the
+        # outbox, and the pidfile is the single-instance lock: each moves in
+        # its own step.
         self.assertEqual(
             cs.path('board-cursor', None, self.env, tid='T-1',
                     board='linear', ext='json', log_dir=self.root / 'logs'),
-            ctl / '.T-1-cursor-linear.json')
+            self.root / 'logs' / '.T-1-cursor-linear.json')
         self.assertEqual(
             cs.path('pidfile', None, self.env, scratch=self.root / 'other'),
-            ctl / 'fleetd.pid')
+            self.root / 'other' / 'fleetd.pid')
 
     def test_the_accepted_copy_is_never_the_hook_record(self):
         record = cs.path('hook-record', self.state, self.env, tid='T-1',
@@ -352,13 +377,13 @@ class Callers(_Sandbox):
     def setUp(self):
         super().setUp()
         self.state = self.root / 'state'
-        # The settings are set, as a later release would have them; this
-        # release must not read them.
+        # The control setting is unset; an exchange setting alone is not
+        # read (test_exchange.py holds the split layout).
         patcher = mock.patch.dict(os.environ, {
-            cs.CONTROL_SETTING: f'{self.root}/ctl',
             cs.EXCHANGE_SETTING: f'{self.root}/xch'})
         patcher.start()
         self.addCleanup(patcher.stop)
+        os.environ.pop(cs.CONTROL_SETTING, None)
 
     def _files(self):
         return sorted(str(p.relative_to(self.root))

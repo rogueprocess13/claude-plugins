@@ -90,8 +90,28 @@ _worker_state_dir() {
     ticket_tmp_dir
   fi
 }
+# The ticket's exchange directory (control-state-split): the files this
+# worker and fleetd hand to each other, under short names. fleetd sets
+# FLEET_WORKER_EXCHANGE_DIR, absolute, for a worker only when its control
+# directory is set; without it nothing is printed (rc 1) and every caller
+# uses the state directory and the long names, as before. The directory is
+# made when absent (fleetd makes it before the worker starts).
+# Usage: _worker_exchange_dir [tid]
+_worker_exchange_dir() {
+  local tid="${1:-${TICKET_ID:-}}" root="${FLEET_WORKER_EXCHANGE_DIR:-}"
+  case "$root" in /*) ;; *) return 1 ;; esac
+  case "$tid" in "" | . | .. | */*) return 1 ;; esac
+  while [ "$root" != "/" ] && [ "${root%/}" != "$root" ]; do root="${root%/}"; done
+  mkdir -p "$root/$tid" 2>/dev/null || true
+  printf '%s/%s\n' "$root" "$tid"
+}
+# Never prints an empty path: a watcher of "" would never see a stop.
 _worker_stop_file() {
-  local type="$1"
+  local type="$1" xdir path=""
+  if xdir=$(_worker_exchange_dir); then
+    echo "${xdir}/${type}-stop"
+    return 0
+  fi
   # Always use the canonical constructor when config.sh is available — the
   # constructor handles FLEET_STATE_DIR set and unset cases identically to
   # fleet-intervene.sh. The prior guard required FLEET_STATE_DIR to be set,
@@ -99,10 +119,12 @@ _worker_stop_file() {
   # the workspace under the default config — cooperative kill never reached
   # the worker.
   if [ -n "$_worker_config_sh" ] && declare -f _fleet_stop_file >/dev/null 2>&1; then
-    _fleet_stop_file "$TICKET_ID" "$type" "$(_worker_workspace)"
-  else
-    echo "$(_worker_state_dir)/ticket-auto-${TICKET_ID}-${type}-stop"
+    path=$(_fleet_stop_file "$TICKET_ID" "$type" "$(_worker_workspace)" 2>/dev/null) || path=""
   fi
+  if [ -z "$path" ]; then
+    path="$(_worker_state_dir)/ticket-auto-${TICKET_ID}-${type}-stop"
+  fi
+  echo "$path"
 }
 # The progress file is agent scratch, not fleet state: agents write it from
 # skill prose that knows only the ticket id, so it lives in the private
@@ -125,7 +147,11 @@ _worker_progress_file() {
 # /proc start-time ticks of the process that held it, so a later run can tell an
 # orphan from an unrelated process the kernel recycled the pid to.
 _worker_bg_ledger() {
-  local tid="${1:-${TICKET_ID:-}}"
+  local tid="${1:-${TICKET_ID:-}}" xdir
+  if xdir=$(_worker_exchange_dir "$tid"); then
+    echo "${xdir}/bgpids.txt"
+    return 0
+  fi
   echo "$(_worker_state_dir)/ticket-auto-${tid}-bgpids.txt"
 }
 

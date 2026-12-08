@@ -323,6 +323,8 @@ Rollout: stay on `inherit`, read `<state dir>/worker-env-report.json` (names and
 | Variable | Default | Meaning |
 |----------|---------|---------|
 | `FLEET_STATE_DIR` | (workspace) | Spawn queue, stop files, run registry, fence markers |
+| `FLEET_CONTROL_STATE_DIR` | (unset) | An absolute directory for fleetd's own files (store, queue, fence, run registry). Set it together with `FLEET_WORKER_EXCHANGE_DIR` and an absolute `FLEET_PIPELINE_LOG_DIR`; fleetd refuses to start on a half-set layout. It then replaces `FLEET_STATE_DIR`. A layout, not a protection: fleetd and its workers are one Linux user. Needs ticket-auto-pipeline 0.195.0. No migration of an existing deployment yet |
+| `FLEET_WORKER_EXCHANGE_DIR` | (unset) | An absolute directory; each ticket gets `<dir>/<ticket>/` for the Stop hook's record, the stop files and the background-process ledger. Read only with `FLEET_CONTROL_STATE_DIR` set |
 | `FLEET_INSTANCE_ID` | `default` | Namespace for stop files and queues |
 | `FLEET_FENCE_ENFORCE` | true | Generation fencing in `flow.sh` |
 | `FLEET_QUEUE_LOCK_TIMEOUT` | 5 | Seconds to wait for queue `flock` |

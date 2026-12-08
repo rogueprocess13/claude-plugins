@@ -270,13 +270,17 @@ def _read_upto(fd, count):
 
 def read_one_shot(dirfd, name, limit=None):
     """The whole file as bytes. A file over `limit` bytes is refused, and at
-    most `limit` + 1 bytes are read even when the file grows meanwhile."""
+    most `limit` + 1 bytes are read even when the file grows meanwhile. A
+    file with a second hard link is refused: a one-shot file is written by
+    one writer under one name, so a second name is another file put there."""
     if limit is None:
         limit = ONE_SHOT_LIMIT
     fd, st = _open_regular(dirfd, name)
     if fd is None:
         return st
     try:
+        if st.st_nlink != 1:
+            return _no(HARD_LINK)
         if st.st_size > limit:
             return _no(OVERSIZE)
         data = _read_upto(fd, limit + 1)

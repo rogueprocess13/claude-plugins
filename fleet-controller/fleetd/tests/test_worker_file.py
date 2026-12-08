@@ -146,6 +146,15 @@ class ReaderRefusals(_Dir):
             self.assertEqual(
                 wf.append_line(self.dirfd, name, 'x\n').reason, wf.BAD_NAME)
 
+    def test_second_hard_link_is_refused_for_a_one_shot_read(self):
+        os.link(self.victim, self.root / 'a.json')
+        self.assertEqual(wf.read_one_shot(self.dirfd, 'a.json').reason,
+                         wf.HARD_LINK)
+        self.assertEqual(wf.read_json(self.dirfd, 'a.json').reason,
+                         wf.HARD_LINK)
+        # An append log is read by its tail whatever its link count.
+        self.assertTrue(wf.read_tail(self.dirfd, 'a.json').ok)
+
     def test_oversized_one_shot_is_refused(self):
         (self.root / 'big').write_bytes(b'x' * 101)
         result = wf.read_one_shot(self.dirfd, 'big', limit=100)

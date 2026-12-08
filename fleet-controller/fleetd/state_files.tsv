@@ -65,7 +65,7 @@ board-cursor	.*-cursor-*.json	control	log	pipeline-script	-	written by board-cur
 board-cursor	.*-cursor-*.lock	control	log	pipeline-script,fleetd	-	-
 score-export-cursor	score-export-cursor.json	control	state	fleet-script	-	beside the runs.jsonl fleetd names, which is the state directory's
 score-export-cursor	score-export-cursor.json.lock	control	state	fleet-script	-	-
-hook-accepted	*-gen*-hook.accepted.json	control	state	fleetd	-	not written yet: control's copy of an accepted hook record
+hook-accepted	*-gen*-hook.accepted.json	control	state	fleetd	-	control's copy of an ingested hook record; written only with FLEET_CONTROL_STATE_DIR set (fleetd/exchange.py)
 observer-findings	*-*-findings.jsonl	control-readable	log	fleetd	-	written by the observer sidecar; the store and the dashboard read it
 observer-events	*-*-events.jsonl	control-readable	log	fleetd	-	written by the observer sidecar
 hook-record	*-gen*-hook.json	exchange	state	worker	one-shot:1048576	the stop-capture record; feeds exit diagnostics and notification text

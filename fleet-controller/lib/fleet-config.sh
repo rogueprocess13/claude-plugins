@@ -219,9 +219,26 @@ LANGFUSE_SECRET_KEY="${LANGFUSE_SECRET_KEY:-}"
 # ── State directory resolver ────────────────────────────────────────────────────
 # Resolves the durable-state directory from FLEET_STATE_DIR env var, falling back
 # to the provided workspace path. Callers pass their workspace as $1.
+#
+# With FLEET_CONTROL_STATE_DIR set to an absolute path (control-state-split)
+# that directory is the state directory: the queue, the fence, the run
+# registry, the notifier's marks and every other control file live there, for
+# fleetd and for a fleet script a person runs with the same setting. A value
+# that is not absolute is not used here (fleetd refuses to start on it and
+# fleet-env-check.sh reports it); the directory used before is printed.
 # Usage: _fleet_state_dir <workspace>
 _fleet_state_dir() {
-  local workspace="${1:-./logs}"
+  local workspace="${1:-./logs}" dir
+  if _fleet_control_state_live; then
+    case "${FLEET_CONTROL_STATE_DIR:-}" in
+    /*)
+      dir="$FLEET_CONTROL_STATE_DIR"
+      while [ "$dir" != "/" ] && [ "${dir%/}" != "$dir" ]; do dir="${dir%/}"; done
+      echo "$dir"
+      return 0
+      ;;
+    esac
+  fi
   if [ -n "${FLEET_STATE_DIR:-}" ]; then
     echo "$FLEET_STATE_DIR"
   else
@@ -229,20 +246,32 @@ _fleet_state_dir() {
   fi
 }
 
+# The state directory used without FLEET_CONTROL_STATE_DIR: FLEET_STATE_DIR,
+# else the workspace. Only for a check that compares the two.
+# Usage: _fleet_state_dir_before <workspace>
+_fleet_state_dir_before() {
+  if [ -n "${FLEET_STATE_DIR:-}" ]; then
+    echo "$FLEET_STATE_DIR"
+  else
+    echo "${1:-./logs}"
+  fi
+}
+
 # ── Control and exchange directories (control-state-split) ──────────────────────
 # Bash twin of fleetd/control_state.py; fleetd/tests/fixtures/state-files/
 # root-cases.tsv holds both to the same rows.
 #
-# Nothing moves in this release: _fleet_control_state_live returns 1, so the
-# two settings are not read and both helpers print today's state directory.
-# The other branch is written and tested here so the two languages agree; it
-# is switched on together with the start-up checks that refuse a half-set
-# configuration. This is a layout, not a protection: fleetd and its workers
-# are one Linux user.
+# Nothing moves unless FLEET_CONTROL_STATE_DIR is set: unset, both helpers
+# print today's state directory. Set, fleetd refuses to start on a half-set
+# configuration (control_state.refusals; fleet-env-check.sh shows each reason
+# as an error row). This is a layout, not a protection: fleetd and its
+# workers are one Linux user.
 
 # Whether FLEET_CONTROL_STATE_DIR and FLEET_WORKER_EXCHANGE_DIR are read.
+# Always, since the start-up checks exist; a test redefines it to compare
+# with the layout before.
 _fleet_control_state_live() {
-  return 1
+  return 0
 }
 
 # The control directory, or the caller's own directory when the layout is not
@@ -272,7 +301,7 @@ _fleet_control_dir_or() {
 # Usage: _fleet_control_dir [workspace]
 _fleet_control_dir() {
   local state
-  state=$(_fleet_state_dir "$@")
+  state=$(_fleet_state_dir_before "$@")
   _fleet_control_dir_or "$state"
 }
 
@@ -298,10 +327,16 @@ _fleet_exchange_dir() {
     esac
     dir="$FLEET_WORKER_EXCHANGE_DIR"
     while [ "$dir" != "/" ] && [ "${dir%/}" != "$dir" ]; do dir="${dir%/}"; done
+    case "$tid" in
+    "" | . | .. | */*)
+      echo "fleet-config: not a ticket id for an exchange directory" >&2
+      return 1
+      ;;
+    esac
     printf '%s/%s\n' "$dir" "$tid"
     return 0
   fi
-  _fleet_state_dir "$workspace"
+  _fleet_state_dir_before "$workspace"
 }
 
 # ── State path constructors ─────────────────────────────────────────────────────

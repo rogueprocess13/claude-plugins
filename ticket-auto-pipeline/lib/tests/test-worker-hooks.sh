@@ -183,6 +183,67 @@ test_failure_resolves_via_store_when_no_run_file() {
   grep -q "META|worker-api-error|warn" "$state_dir/TST-5-pipeline.log"
 }
 
+# ── With FLEET_WORKER_EXCHANGE_DIR (control-state-split) ──────────────────
+
+test_capture_with_exchange_dir_writes_the_short_name_there() {
+  local state_dir xch
+  state_dir=$(_mktemp_test_dir)
+  xch=$(_mktemp_test_dir)
+  _write_run_file "$state_dir" "TST-7" "sess-x7" 3
+  echo '{"session_id":"sess-x7","last_assistant_message":"a question"}' |
+    FLEET_STATE_DIR="$state_dir" FLEET_WORKER_EXCHANGE_DIR="$xch/" "$HOOKS_DIR/stop-capture.sh" >/dev/null 2>&1
+  grep -q "a question" "$xch/TST-7/gen3-hook.json" || return 1
+  [ ! -e "$state_dir/TST-7-gen3-hook.json" ]
+}
+
+test_capture_with_relative_exchange_dir_is_the_old_path() {
+  local state_dir
+  state_dir=$(_mktemp_test_dir)
+  _write_run_file "$state_dir" "TST-8" "sess-x8" 1
+  echo '{"session_id":"sess-x8","last_assistant_message":"old path"}' |
+    FLEET_STATE_DIR="$state_dir" FLEET_WORKER_EXCHANGE_DIR="relative" "$HOOKS_DIR/stop-capture.sh" >/dev/null 2>&1
+  grep -q "old path" "$state_dir/TST-8-gen1-hook.json"
+}
+
+test_capture_with_exchange_dir_rejects_a_generation_that_is_not_a_number() {
+  local state_dir xch
+  state_dir=$(_mktemp_test_dir)
+  xch=$(_mktemp_test_dir)
+  cat >"$state_dir/TST-9-run.json" <<'EOJ'
+{"tid": "TST-9", "session_id": "sess-x9", "generation": "1/../../x"}
+EOJ
+  echo '{"session_id":"sess-x9","last_assistant_message":"nope"}' |
+    FLEET_STATE_DIR="$state_dir" FLEET_WORKER_EXCHANGE_DIR="$xch" "$HOOKS_DIR/stop-capture.sh" >/dev/null 2>&1
+  [ -z "$(ls -A "$xch")" ]
+}
+
+test_failure_with_exchange_dir_appends_in_the_log_dir() {
+  local state_dir xch logs
+  state_dir=$(_mktemp_test_dir)
+  xch=$(_mktemp_test_dir)
+  logs=$(_mktemp_test_dir)
+  _write_run_file "$state_dir" "TST-10" "sess-x10" 1
+  : >"$logs/TST-10-pipeline.log"
+  : >"$state_dir/TST-10-pipeline.log"
+  echo '{"session_id":"sess-x10"}' |
+    FLEET_STATE_DIR="$state_dir" FLEET_WORKER_EXCHANGE_DIR="$xch" FLEET_PIPELINE_LOG_DIR="$logs" \
+      "$HOOKS_DIR/stop-failure.sh" >/dev/null 2>&1
+  grep -q "META|worker-api-error|warn" "$logs/TST-10-pipeline.log" || return 1
+  [ ! -s "$state_dir/TST-10-pipeline.log" ]
+}
+
+test_failure_with_exchange_dir_and_no_absolute_log_dir_writes_nothing() {
+  local state_dir xch
+  state_dir=$(_mktemp_test_dir)
+  xch=$(_mktemp_test_dir)
+  _write_run_file "$state_dir" "TST-11" "sess-x11" 1
+  : >"$state_dir/TST-11-pipeline.log"
+  echo '{"session_id":"sess-x11"}' |
+    env -u FLEET_PIPELINE_LOG_DIR FLEET_STATE_DIR="$state_dir" FLEET_WORKER_EXCHANGE_DIR="$xch" \
+      "$HOOKS_DIR/stop-failure.sh" >/dev/null 2>&1
+  [ ! -s "$state_dir/TST-11-pipeline.log" ]
+}
+
 # ── dispatch ─────────────────────────────────────────────────────────────
 
 for fn in \
@@ -197,7 +258,12 @@ for fn in \
   test_failure_appends_worker_api_error_line \
   test_failure_noop_when_pipeline_log_missing \
   test_failure_noop_when_session_not_found \
-  test_failure_resolves_via_store_when_no_run_file; do
+  test_failure_resolves_via_store_when_no_run_file \
+  test_capture_with_exchange_dir_writes_the_short_name_there \
+  test_capture_with_relative_exchange_dir_is_the_old_path \
+  test_capture_with_exchange_dir_rejects_a_generation_that_is_not_a_number \
+  test_failure_with_exchange_dir_appends_in_the_log_dir \
+  test_failure_with_exchange_dir_and_no_absolute_log_dir_writes_nothing; do
   [ -z "$FILTER" ] || [[ "$fn" == *"$FILTER"* ]] || continue
   _run "$fn" "$fn"
 done

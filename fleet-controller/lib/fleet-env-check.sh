@@ -259,6 +259,37 @@ else
   fi
 fi
 
+# ── Control state directory (FLEET_CONTROL_STATE_DIR, control-state-split) ───
+# Unset: one `info` row, nothing checked, today's layout. Set: every reason
+# fleetd would refuse to start on (fleetd/control_state.py `refusals`) is a
+# `fail` row and an issue here too, so the check and the daemon cannot
+# disagree. A row shows the code and the setting's name, never a value. This
+# is a layout, not a protection: fleetd and its workers are one Linux user.
+_cs_py=""
+if [ -n "$_FEC_SELF_DIR" ] && [ -f "$_FEC_SELF_DIR/../fleetd/control_state.py" ]; then
+  _cs_py="$_FEC_SELF_DIR/../fleetd/control_state.py"
+fi
+if [ -z "${FLEET_CONTROL_STATE_DIR:-}" ]; then
+  if [ -n "${FLEET_WORKER_EXCHANGE_DIR:-}" ]; then
+    _var "CONTROL_STATE" "warn" "unset" "env" "FLEET_WORKER_EXCHANGE_DIR is set without FLEET_CONTROL_STATE_DIR — it is not read; set both or neither"
+  else
+    _var "CONTROL_STATE" "info" "unset" "env" "control files are in the state directory (set FLEET_CONTROL_STATE_DIR, FLEET_WORKER_EXCHANGE_DIR and an absolute FLEET_PIPELINE_LOG_DIR together to separate them)"
+  fi
+elif [ -z "$_cs_py" ] || ! command -v python3 &>/dev/null; then
+  _var "CONTROL_STATE" "warn" "set" "env" "the check did not run (fleetd/control_state.py or python3 not found); fleetd checks the setting itself at start"
+else
+  _cs_out=$(python3 "$_cs_py" refusals 2>/dev/null) || true
+  if [ -z "$_cs_out" ]; then
+    _var "CONTROL_STATE" "ok" "set" "env" "control directory, exchange directory and log dir are usable; a layout, not a protection (one Linux user)"
+  else
+    while IFS=$'\t' read -r _cs_code _cs_setting _cs_msg; do
+      [ -n "$_cs_code" ] || continue
+      _var "CONTROL_STATE" "fail" "$_cs_code" "$_cs_setting" "FAIL control-state: $_cs_msg — fleetd refuses to start"
+      issues=$((issues + 1))
+    done <<<"$_cs_out"
+  fi
+fi
+
 # ── fleetd worker spawn command ──────────────────────────────────────────────
 # CLAUDE_CMD (if set) takes precedence over CLAUDE_BIN — see supervisor.py
 # _build_worker_cmd. Validate whichever one is actually in effect resolves to

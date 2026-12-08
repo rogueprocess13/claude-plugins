@@ -21,4 +21,11 @@
 # preamble reads (an older one records `inline`, and the review then stays
 # inside the EXEC worker), and it reads a dispatch table whose STEP_2_2 row
 # no longer carries the manual-pickup mark.
-ticket-auto-pipeline	0.193.0
+#
+# ticket-auto-pipeline 0.195.0: with FLEET_CONTROL_STATE_DIR set, fleetd
+# (0.84.0) reads the Stop hook's record, the stop files and the background
+# ledger in the ticket's exchange directory. An older pipeline writes them
+# in the state directory, where fleetd no longer reads them, so fleetd
+# refuses to start with that setting on an older pipeline (and only then:
+# without the setting this line is a warning, as every other).
+ticket-auto-pipeline	0.195.0

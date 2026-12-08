@@ -1120,6 +1120,79 @@ test_stop_file_path_equality_both_types() {
   [ "$rc" -eq 0 ]
 }
 
+# ── fleet_stop_background and the exchange directory (control-state-split) ──────
+
+test_stop_background_default_touches_the_state_dir_files() {
+  local ws
+  ws=$(_setup_workspace)
+  (
+    cd "$ws"
+    mkdir -p logs
+    unset FLEET_STATE_DIR FLEET_CONTROL_STATE_DIR FLEET_WORKER_EXCHANGE_DIR
+    source "$LIB_DIR/fleet-config.sh"
+    source "$LIB_DIR/fleet-intervene.sh"
+    fleet_stop_background "T-1" "./logs"
+    [ -f logs/ticket-auto-T-1-pinger-stop ] && [ -f logs/ticket-auto-T-1-watchdog-stop ]
+  )
+}
+
+test_stop_background_split_touches_the_exchange_files() {
+  local ws
+  ws=$(_setup_workspace)
+  (
+    cd "$ws"
+    mkdir -p logs ctl xch
+    export FLEET_CONTROL_STATE_DIR="$PWD/ctl" FLEET_WORKER_EXCHANGE_DIR="$PWD/xch"
+    source "$LIB_DIR/fleet-config.sh"
+    source "$LIB_DIR/fleet-intervene.sh"
+    # The ticket's directory does not exist yet: it is made.
+    fleet_stop_background "T-1" "./logs"
+    [ -f xch/T-1/pinger-stop ] && [ -f xch/T-1/watchdog-stop ] || exit 1
+    [ -z "$(ls -A logs)" ] && [ -z "$(ls -A ctl)" ]
+  )
+}
+
+# The control directory is set and the exchange directory is not usable:
+# _fleet_stop_file prints nothing. Nothing is touched (never `touch ""`),
+# one line per stop file says so, and the kill goes on.
+test_stop_background_without_a_path_touches_nothing() {
+  local ws
+  ws=$(_setup_workspace)
+  (
+    cd "$ws"
+    mkdir -p logs ctl
+    export FLEET_CONTROL_STATE_DIR="$PWD/ctl"
+    unset FLEET_WORKER_EXCHANGE_DIR
+    source "$LIB_DIR/fleet-config.sh"
+    source "$LIB_DIR/fleet-intervene.sh"
+    touch() {
+      echo "touch $*" >>"$PWD/touched"
+      command touch "$@"
+    }
+    local rc=0
+    fleet_stop_background "T-1" "./logs" 2>err || rc=$?
+    [ "$rc" -eq 0 ] || exit 1
+    [ ! -e touched ] || exit 1
+    [ "$(grep -c 'no .* stop file for T-1' err)" -eq 2 ] || exit 1
+    [ -z "$(ls -A logs)" ] && [ -z "$(ls -A ctl)" ]
+  )
+}
+
+test_stop_background_leaves_a_link_alone() {
+  local ws
+  ws=$(_setup_workspace)
+  (
+    cd "$ws"
+    mkdir -p logs ctl xch/T-1 outside
+    ln -s "$PWD/outside/victim" xch/T-1/pinger-stop
+    export FLEET_CONTROL_STATE_DIR="$PWD/ctl" FLEET_WORKER_EXCHANGE_DIR="$PWD/xch"
+    source "$LIB_DIR/fleet-config.sh"
+    source "$LIB_DIR/fleet-intervene.sh"
+    fleet_stop_background "T-1" "./logs"
+    [ ! -e outside/victim ] && [ -f xch/T-1/watchdog-stop ]
+  )
+}
+
 # ── Dispatcher ──────────────────────────────────────────────────────────────────
 
 FILTER="${1:-}"
@@ -1155,7 +1228,11 @@ for fn in \
   test_fleet_restart_pipeline_auto_restart_off_returns_1 \
   test_stop_file_path_equality_default \
   test_stop_file_path_equality_fleet_state_dir_set \
-  test_stop_file_path_equality_both_types; do
+  test_stop_file_path_equality_both_types \
+  test_stop_background_default_touches_the_state_dir_files \
+  test_stop_background_split_touches_the_exchange_files \
+  test_stop_background_without_a_path_touches_nothing \
+  test_stop_background_leaves_a_link_alone; do
   [ -z "$FILTER" ] || [[ "$fn" == *"$FILTER"* ]] || continue
   _run "$fn" "$fn"
 done

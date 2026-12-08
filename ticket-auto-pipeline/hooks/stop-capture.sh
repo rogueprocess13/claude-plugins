@@ -84,6 +84,18 @@ esac
 [ -z "$LAST_MSG" ] && exit 0
 
 HOOK_FILE="${FLEET_STATE_DIR}/${TID}-gen${GENERATION}-hook.json"
+# control-state-split: fleetd sets FLEET_WORKER_EXCHANGE_DIR (absolute) for a
+# worker when its control directory is set. The record then goes to the
+# ticket's exchange directory under a short name, and fleetd ingests it from
+# there, once, for this generation. Without the setting: the path above.
+case "${FLEET_WORKER_EXCHANGE_DIR:-}" in
+/*)
+  case "$GENERATION" in *[!0-9]*) exit 0 ;; esac
+  _xdir="${FLEET_WORKER_EXCHANGE_DIR%/}/${TID}"
+  mkdir -p "$_xdir" 2>/dev/null || exit 0
+  HOOK_FILE="${_xdir}/gen${GENERATION}-hook.json"
+  ;;
+esac
 python3 -c "
 import json, sys
 msg = sys.argv[1]

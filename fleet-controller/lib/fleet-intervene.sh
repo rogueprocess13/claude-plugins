@@ -282,12 +282,22 @@ _count_restarts() {
 fleet_stop_background() {
   local tid="$1"
   local workspace="${2:-$(fleet_log_dir_or "${FLEET_PIPELINE_LOG_DIR:-./logs}")}"
-  local pinger_stop watchdog_stop
-  pinger_stop=$(_fleet_stop_file "$tid" "pinger" "$workspace")
-  watchdog_stop=$(_fleet_stop_file "$tid" "watchdog" "$workspace")
-
-  touch "$pinger_stop" 2>/dev/null || true
-  touch "$watchdog_stop" 2>/dev/null || true
+  local stop_type stop_file
+  for stop_type in pinger watchdog; do
+    # No path, no touch: _fleet_stop_file prints nothing and returns 1 when
+    # FLEET_CONTROL_STATE_DIR is set and the exchange setting cannot be used.
+    stop_file=$(_fleet_stop_file "$tid" "$stop_type" "$workspace") || stop_file=""
+    if [ -z "$stop_file" ]; then
+      echo "fleet-intervene: no ${stop_type} stop file for ${tid}: the exchange directory is not usable" >&2
+      continue
+    fi
+    # With the setting set the file is in the ticket's exchange directory,
+    # which may not exist yet when no worker of this fleetd has started.
+    mkdir -p "$(dirname "$stop_file")" 2>/dev/null || true
+    # A link at the name is left alone: touch would follow it.
+    [ -L "$stop_file" ] && continue
+    touch "$stop_file" 2>/dev/null || true
+  done
 }
 
 # ── fleet_postmortem ────────────────────────────────────────────────────────────

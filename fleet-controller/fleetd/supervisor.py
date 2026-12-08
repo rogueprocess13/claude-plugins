@@ -42,6 +42,7 @@ except ImportError:  # pragma: no cover - store unavailable
 from fleetd import log_dir as _log_dir_mod  # noqa: E402
 from fleetd import control_state as _control_state  # noqa: E402
 from fleetd import worker_file as _worker_file  # noqa: E402
+from fleetd import exchange as _exchange  # noqa: E402
 
 # The one module that starts, signals, checks and reaps a worker or a sidecar
 # process. Pure stdlib; a missing file is a broken install.
@@ -229,8 +230,15 @@ def _resolved_log_dir(state_dir):
     itself always land on one directory, and a host with no anchor keeps
     exactly the dir it used before.
     """
-    today = os.environ.get('FLEET_PIPELINE_LOG_DIR') or str(state_dir)
-    return _abs_log_dir(_log_dir_mod.resolve_log_dir(fallback=today))
+    # One rule, in `control_state.resolved_log_dir`: with
+    # `FLEET_CONTROL_STATE_DIR` set it is an absolute `FLEET_PIPELINE_LOG_DIR`
+    # alone, and the anchor (a file a worker can write) is not read.
+    try:
+        return _control_state.resolved_log_dir(state_dir)
+    except _control_state.ControlStateError:
+        # Set and not usable: fleetd refuses to start on this, so only a
+        # Supervisor built by hand gets here. Never the anchor.
+        return _abs_log_dir(state_dir)
 
 
 def _pipeline_log_dir(state_dir):
@@ -243,14 +251,11 @@ def _pipeline_log_dir(state_dir):
     Never raises: a path that cannot be resolved (a symbolic link loop, an
     unreadable parent) reads as "the state dir", because the callers, the
     reap path's `_append_pipeline_log_line` among them, are fail-soft.
+
+    The rule itself is `control_state.log_dir`; this passes the
+    supervisor's own `_resolved_log_dir`, the name tests patch.
     """
-    try:
-        resolved = _resolved_log_dir(state_dir)
-        if resolved == _abs_log_dir(state_dir):
-            return Path(state_dir)
-    except (OSError, RuntimeError):
-        return Path(state_dir)
-    return Path(resolved)
+    return _control_state.log_dir(state_dir, resolved=_resolved_log_dir)
 
 
 def _pipeline_log_path(state_dir, tid):
@@ -302,10 +307,20 @@ def fleetd_own_log_dir(state_dir=None):
 
 
 def _resolve_state_dir():
-    """Resolve the fleet state directory using the same rule as fleet-config.sh."""
-    if FLEET_STATE_DIR:
-        return Path(FLEET_STATE_DIR)
-    return Path(DEFAULT_WORKSPACE)
+    """Resolve the fleet state directory using the same rule as fleet-config.sh.
+
+    With `FLEET_CONTROL_STATE_DIR` set (control-state-split) that directory
+    is the state directory: the store, the queue, the fence, the run
+    registry and every other control file live there. `__main__` refuses to
+    start when the setting cannot be used, so a relative value reads here as
+    the directory used before.
+    """
+    before = Path(FLEET_STATE_DIR) if FLEET_STATE_DIR else Path(
+        DEFAULT_WORKSPACE)
+    try:
+        return _control_state.control_root(before)
+    except _control_state.ControlStateError:
+        return before
 
 
 # ── Single-instance lock ──────────────────────────────────────────────────
@@ -1355,15 +1370,12 @@ def _write_stop_files(tid, state_dir):
     """Touch the cooperative-stop files the worker's spawn-helper.sh watches.
 
     Idempotent — touching files that already exist is harmless.
-    Uses the same path conventions as fleet-config.sh's _fleet_stop_file().
+    Uses the same path conventions as fleet-config.sh's _fleet_stop_file():
+    the state directory, or the ticket's exchange directory when
+    `FLEET_CONTROL_STATE_DIR` is set (`fleetd/exchange.py`). Written through
+    the hardened writer, so a link at a stop file's name is not followed.
     """
-    for stop_type in ('pinger', 'watchdog'):
-        stop_file = _control_state.path('stop-file', state_dir, tid=tid,
-                                        stop_type=stop_type)
-        try:
-            stop_file.touch()
-        except OSError:
-            pass
+    _exchange.write_stop_files(state_dir, tid)
 
 
 # ── State store (fail-soft) ────────────────────────────────────────────────
@@ -2028,13 +2040,13 @@ def _read_hook_capture(state_dir, tid, generation):
     a missing capture file is the expected case for those rungs, not an
     error (task 6.4). Best-effort: any parse failure degrades to {} rather
     than blocking exit-record persistence.
+
+    A worker wrote this file: no link followed, a regular file only, a size
+    limit, and a JSON object or nothing. With `FLEET_CONTROL_STATE_DIR` set
+    the record is ingested from the ticket's exchange directory, once, for
+    this generation only (`fleetd/exchange.py`).
     """
-    hook_file = _control_state.path('hook-record', state_dir, tid=tid,
-                                    generation=generation)
-    # A worker wrote this file: no link followed, a regular file only, a
-    # size limit, and a JSON object or nothing.
-    record = _worker_file.read_json_path(hook_file)
-    return record.data if record.ok else {}
+    return _exchange.ingest_hook_record(state_dir, tid, generation)
 
 
 def _worker_exit_diagnostic_tail(hook_capture, gen_file, limit=200):
@@ -3220,6 +3232,18 @@ def _build_worker_env(cmd, tid, generation, state_dir, worker_log_dir,
     # process having FLEET_STATE_DIR set — it may have resolved state_dir
     # via the DEFAULT_WORKSPACE fallback instead.
     fleet_values['FLEET_STATE_DIR'] = str(state_dir)
+    # control-state-split: with `FLEET_CONTROL_STATE_DIR` set the state
+    # directory above is the control root (a worker reads the fence and the
+    # run registry there), and the worker writes its exchange files under
+    # this root. Unset, a worker gets no exchange setting at all: an
+    # inherited copy is dropped by the builder, so the pipeline's scripts
+    # keep today's paths, which are the ones fleetd reads.
+    if kind == _spawn_backend.KIND_WORKER and _control_state.split():
+        try:
+            fleet_values[_control_state.EXCHANGE_SETTING] = str(
+                _control_state.exchange_root(state_dir))
+        except _control_state.ControlStateError:
+            pass
     # state-root-anchor D6: the resolved, absolute per-ticket log dir, so a
     # worker never falls back to its own cwd's ./logs.
     fleet_values['FLEET_PIPELINE_LOG_DIR'] = worker_log_dir
@@ -3351,6 +3375,11 @@ def spawn_worker(tid, generation, state_dir, reason='dispatched',
     # captured stream, which is strictly better than not spawning at all.
     out_fd = _open_worker_output(stdout_path)
     err_fd = _open_worker_output(stderr_path)
+    if kind == _spawn_backend.KIND_WORKER:
+        # Split layout only: the ticket's exchange directory exists before
+        # its worker does, and holds no hook record for this generation yet.
+        # Never raises; a failure is one stderr line and the worker starts.
+        _exchange.prepare(state_dir, tid, generation)
     try:
         handle = _spawn_backend.get().start(_spawn_backend.LaunchSpec(
             kind=kind, argv=cmd, env=worker_env,

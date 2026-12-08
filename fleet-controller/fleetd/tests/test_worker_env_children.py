@@ -347,5 +347,57 @@ class PhaseFilesAndCommandLine(_Recorded):
         self.assertGreaterEqual(len(state), 2, state)
 
 
+class SplitLayoutChild(_Base):
+    """control-state-split: what a real worker gets when the control
+    directory is set, and what fleetd made before it started."""
+
+    def _split(self, mode=None):
+        ctl, xch = self.root / 'ctl', self.root / 'xch'
+        ctl.mkdir(exist_ok=True)
+        xch.mkdir(exist_ok=True)
+        env = fleetd_environment(
+            FLEET_CONTROL_STATE_DIR=str(ctl),
+            FLEET_WORKER_EXCHANGE_DIR=str(xch),
+            FLEET_PIPELINE_LOG_DIR=str(self.root / 'logs'))
+        if mode:
+            env['FLEET_WORKER_ENV_MODE'] = mode
+        return ctl, xch, env
+
+    def test_the_worker_gets_both_roots_and_its_directory_exists(self):
+        for mode in (None, 'allowlist'):
+            with self.subTest(mode=mode):
+                ctl, xch, environ = self._split(mode)
+                self.state_dir = ctl
+                planted = xch / 'T-1'
+                planted.mkdir(exist_ok=True)
+                (planted / 'gen1-hook.json').write_text('{"planted": 1}')
+                env = self.child_env(environ)
+                self.assertEqual(env['FLEET_STATE_DIR'], str(ctl))
+                self.assertEqual(env['FLEET_WORKER_EXCHANGE_DIR'], str(xch))
+                self.assertTrue(planted.is_dir())
+                self.assertFalse((planted / 'gen1-hook.json').exists())
+                (ctl / 'T-1-gen1.json').unlink()
+
+    def test_a_sidecar_gets_no_exchange_directory(self):
+        ctl, xch, environ = self._split()
+        with mock.patch.dict(os.environ, environ, clear=True), \
+                mock.patch.object(sup_mod, 'FLEET_OBSERVER_ENABLE', False):
+            pid, _ = sup_mod.spawn_worker(
+                'made-up-sidecar', 1, ctl, cmd_override=DUMP_ENV,
+                kind=spawn_backend.KIND_SIDECAR, run_id='run-made-up')
+            self._pids.append(pid)
+        _wait_exit(pid)
+        env = json.loads((ctl / 'made-up-sidecar-gen1.json').read_text())
+        self.assertEqual(list(xch.iterdir()), [])
+        self.assertNotIn('FLEET_WORKER_EXCHANGE_DIR', env)
+
+    def test_unset_a_worker_gets_no_exchange_setting(self):
+        env = self.child_env(fleetd_environment(
+            FLEET_WORKER_EXCHANGE_DIR=str(self.root / 'xch')))
+        self.assertNotIn('FLEET_WORKER_EXCHANGE_DIR', env)
+        self.assertEqual(env['FLEET_STATE_DIR'], str(self.state_dir))
+        self.assertFalse((self.root / 'xch').exists())
+
+
 if __name__ == '__main__':
     unittest.main()
