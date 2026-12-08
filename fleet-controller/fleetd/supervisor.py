@@ -232,9 +232,16 @@ def _pipeline_log_dir(state_dir):
     The resolved log dir (`_resolved_log_dir`). When that is the state dir,
     which is the normal deployment, `state_dir` is returned as given, so
     every path built from it is the one built before this helper existed.
+
+    Never raises: a path that cannot be resolved (a symbolic link loop, an
+    unreadable parent) reads as "the state dir", because the callers, the
+    reap path's `_append_pipeline_log_line` among them, are fail-soft.
     """
-    resolved = _resolved_log_dir(state_dir)
-    if resolved == _abs_log_dir(state_dir):
+    try:
+        resolved = _resolved_log_dir(state_dir)
+        if resolved == _abs_log_dir(state_dir):
+            return Path(state_dir)
+    except (OSError, RuntimeError):
         return Path(state_dir)
     return Path(resolved)
 
@@ -252,7 +259,11 @@ def _pipeline_log_tids(state_dir):
     """Ticket ids that have a pipeline log in the log dir, sorted by file."""
     suffix = '-pipeline.log'
     tids = []
-    for log_file in sorted(_pipeline_log_dir(state_dir).glob('*' + suffix)):
+    try:
+        log_files = sorted(_pipeline_log_dir(state_dir).glob('*' + suffix))
+    except OSError:
+        return tids
+    for log_file in log_files:
         tid = log_file.name[:-len(suffix)]
         if tid:
             tids.append(tid)
@@ -262,11 +273,11 @@ def _pipeline_log_tids(state_dir):
 def _count_stray_pipeline_logs(state_dir):
     """How many `*-pipeline.log` files sit in the state dir while the log
     dir is another directory. 0 when the two are one directory."""
-    if _resolved_log_dir(state_dir) == _abs_log_dir(state_dir):
-        return 0
     try:
+        if _resolved_log_dir(state_dir) == _abs_log_dir(state_dir):
+            return 0
         return sum(1 for _ in Path(state_dir).glob('*-pipeline.log'))
-    except OSError:
+    except (OSError, RuntimeError):
         return 0
 
 
@@ -7802,7 +7813,7 @@ class Supervisor:
         if count:
             print(f"fleetd[{os.getpid()}]: {count} pipeline log(s) in the "
                   f"state dir {self._state_dir} are not used; the log dir is "
-                  f"{_resolved_log_dir(self._state_dir)}")
+                  f"{_pipeline_log_dir(self._state_dir)}")
         return count
 
     def run_observe(self, cmd_override=None):

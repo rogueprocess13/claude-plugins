@@ -273,6 +273,29 @@ class TestLogDirIsStateDir(_Dirs):
             path = _helper(self, '_pipeline_log_path')(self.state_dir, TID)
         self.assertEqual(path, Path(self.state_dir) / f'{TID}-pipeline.log')
 
+    def test_symlinked_state_dir_keeps_the_path_as_given(self):
+        link = self.state_dir.parent / 'state-link'
+        link.symlink_to(self.state_dir, target_is_directory=True)
+        fn = _helper(self, '_pipeline_log_path')
+        self.assertEqual(str(fn(link, TID)), f'{link}/{TID}-pipeline.log')
+        # The log dir named by its real path, the state dir by the link:
+        # one directory, so still the path as given.
+        with mock.patch.dict(os.environ,
+                             {'FLEET_PIPELINE_LOG_DIR': str(self.state_dir)}):
+            self.assertEqual(str(fn(link, TID)), f'{link}/{TID}-pipeline.log')
+            self.assertEqual(
+                _helper(self, '_count_stray_pipeline_logs')(link), 0)
+
+    def test_trailing_slash_state_dir_builds_the_path_built_before(self):
+        given = f'{self.state_dir}/'
+        path = _helper(self, '_pipeline_log_path')(given, TID)
+        self.assertEqual(path, Path(given) / f'{TID}-pipeline.log')
+        self.assertEqual(str(path), f'{self.state_dir}/{TID}-pipeline.log')
+        with mock.patch.dict(os.environ, {'FLEET_PIPELINE_LOG_DIR': given}):
+            self.assertEqual(
+                _helper(self, '_pipeline_log_path')(self.state_dir, TID),
+                Path(self.state_dir) / f'{TID}-pipeline.log')
+
     def test_append_and_readers_use_the_state_dir_file(self):
         self._write(self.state_dir, TID, RUN_ID_LINE, HOLD_LINE)
         sup_mod._append_pipeline_log_line(
@@ -298,6 +321,42 @@ class TestLogDirIsStateDir(_Dirs):
         with redirect_stdout(out):
             self._supervisor().report_stray_pipeline_logs()
         self.assertEqual(out.getvalue(), '')
+
+
+class TestResolveFailureIsFailSoft(_Dirs):
+    """A log dir that cannot be resolved never raises into fleetd's loops."""
+
+    def test_unresolvable_dir_reads_as_the_state_dir(self):
+        for exc in (RuntimeError('Symlink loop'), OSError(40, 'loop')):
+            with self.subTest(exc=type(exc).__name__), \
+                    mock.patch.object(sup_mod, '_resolved_log_dir',
+                                      side_effect=exc):
+                self.assertEqual(
+                    _helper(self, '_pipeline_log_path')(self.state_dir, TID),
+                    Path(self.state_dir) / f'{TID}-pipeline.log')
+                self.assertEqual(
+                    _helper(self, '_count_stray_pipeline_logs')(
+                        self.state_dir), 0)
+                # The reap path's writer and readers do not raise either.
+                sup_mod._append_pipeline_log_line(
+                    self.state_dir, TID, 'META', 'note', 'info', 'hello')
+                self.assertFalse(
+                    sup_mod._log_reached_terminal(self.state_dir, TID))
+                self.assertEqual(
+                    _helper(self, '_pipeline_log_tids')(self.state_dir),
+                    [TID])
+
+    def test_symlink_loop_at_the_log_dir_does_not_raise(self):
+        loop = self.state_dir.parent / 'loop'
+        loop.symlink_to(loop)
+        with mock.patch.dict(os.environ,
+                             {'FLEET_PIPELINE_LOG_DIR': str(loop)}):
+            sup_mod._append_pipeline_log_line(
+                self.state_dir, TID, 'META', 'note', 'info', 'hello')
+            self.assertFalse(
+                sup_mod._log_reached_terminal(self.state_dir, TID))
+            _helper(self, '_pipeline_log_tids')(self.state_dir)
+            self._supervisor().report_stray_pipeline_logs()
 
 
 class TestOnePlaceBuildsThePath(unittest.TestCase):
@@ -342,7 +401,11 @@ class TestOnePlaceBuildsThePath(unittest.TestCase):
                     offenders.append((owner, sub.lineno))
 
         _visit(tree, '<module>')
-        self.assertEqual(offenders, [])
+        self.assertEqual(
+            offenders, [],
+            'a function in supervisor.py names the pipeline log file itself: '
+            'build the path with `_pipeline_log_path` (or list tickets with '
+            '`_pipeline_log_tids`)')
 
 
 if __name__ == '__main__':
