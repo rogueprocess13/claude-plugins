@@ -1,0 +1,35 @@
+# The control root, the exchange directory and the log dir, case by case.
+#
+# Read by fleetd/tests/test_control_state.py (fleetd/control_state.py) and by
+# lib/tests/test-fleet-control-dir.sh (lib/fleet-config.sh, lib/fleet-log-dir.sh):
+# both languages must give the same answer for every row.
+#
+# Eleven TAB-separated fields. `-` is "unset"; `@R@` is the test's own
+# temporary directory. It holds the directories state, ws, ctl, xch, logs,
+# other and repos (REPOS_ROOT), and the links ctl-link -> ctl, xch-link -> xch.
+#   name      the case
+#   live      1: the two settings are read; 0: this release (they are not)
+#   state     FLEET_STATE_DIR
+#   ws        the workspace (the caller's fallback state directory)
+#   control   FLEET_CONTROL_STATE_DIR
+#   exchange  FLEET_WORKER_EXCHANGE_DIR
+#   log       FLEET_PIPELINE_LOG_DIR
+#   anchor    first line of $REPOS_ROOT/.ticket-auto/log-dir
+#   want_control   the control directory, or `!refused`
+#   want_exchange  the exchange directory of ticket T-1, or `!refused`
+#   want_log       the log dir
+today-state-dir-setting	0	@R@/state	@R@/ws	-	-	-	-	@R@/state	@R@/state	@R@/state
+today-workspace	0	-	@R@/ws	-	-	-	-	@R@/ws	@R@/ws	@R@/ws
+today-relative-workspace	0	-	logs-rel	-	-	-	-	logs-rel	logs-rel	logs-rel
+today-log-dir-setting	0	@R@/state	@R@/ws	-	-	@R@/logs	-	@R@/state	@R@/state	@R@/logs
+today-anchor	0	@R@/state	@R@/ws	-	-	-	@R@/logs	@R@/state	@R@/state	@R@/logs
+settings-set-and-not-read	0	@R@/state	@R@/ws	@R@/ctl	@R@/xch	@R@/logs	-	@R@/state	@R@/state	@R@/logs
+relative-setting-and-not-read	0	@R@/state	@R@/ws	ctl	xch	@R@/logs	-	@R@/state	@R@/state	@R@/logs
+split	1	@R@/state	@R@/ws	@R@/ctl	@R@/xch	@R@/logs	-	@R@/ctl	@R@/xch/T-1	@R@/logs
+split-control-unset-is-today	1	@R@/state	@R@/ws	-	@R@/xch	@R@/logs	-	@R@/state	@R@/state	@R@/logs
+split-relative-control	1	@R@/state	@R@/ws	ctl	@R@/xch	@R@/logs	-	!refused	!refused	@R@/logs
+split-relative-exchange	1	@R@/state	@R@/ws	@R@/ctl	xch	@R@/logs	-	@R@/ctl	!refused	@R@/logs
+split-exchange-unset	1	@R@/state	@R@/ws	@R@/ctl	-	@R@/logs	-	@R@/ctl	!refused	@R@/logs
+split-trailing-slash	1	@R@/state	@R@/ws	@R@/ctl/	@R@/xch//	@R@/logs	-	@R@/ctl	@R@/xch/T-1	@R@/logs
+split-symlinked-root	1	@R@/state	@R@/ws	@R@/ctl-link	@R@/xch-link	@R@/logs	-	@R@/ctl-link	@R@/xch-link/T-1	@R@/logs
+split-anchor-present-and-ignored	1	@R@/state	@R@/ws	@R@/ctl	@R@/xch	@R@/logs	@R@/other	@R@/ctl	@R@/xch/T-1	@R@/logs

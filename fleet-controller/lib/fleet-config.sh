@@ -229,6 +229,81 @@ _fleet_state_dir() {
   fi
 }
 
+# ── Control and exchange directories (control-state-split) ──────────────────────
+# Bash twin of fleetd/control_state.py; fleetd/tests/fixtures/state-files/
+# root-cases.tsv holds both to the same rows.
+#
+# Nothing moves in this release: _fleet_control_state_live returns 1, so the
+# two settings are not read and both helpers print today's state directory.
+# The other branch is written and tested here so the two languages agree; it
+# is switched on together with the start-up checks that refuse a half-set
+# configuration. This is a layout, not a protection: fleetd and its workers
+# are one Linux user.
+
+# Whether FLEET_CONTROL_STATE_DIR and FLEET_WORKER_EXCHANGE_DIR are read.
+_fleet_control_state_live() {
+  return 1
+}
+
+# The control directory, or the caller's own directory when the layout is not
+# split. For a caller that already holds its state directory as a value.
+# Usage: _fleet_control_dir_or <fallback>
+# rc 1 and a stderr line, with nothing on stdout, when the setting is set and
+# not an absolute path.
+_fleet_control_dir_or() {
+  local fallback="$1" dir
+  if _fleet_control_state_live && [ -n "${FLEET_CONTROL_STATE_DIR:-}" ]; then
+    case "$FLEET_CONTROL_STATE_DIR" in
+    /*) ;;
+    *)
+      echo "fleet-config: FLEET_CONTROL_STATE_DIR is not an absolute path" >&2
+      return 1
+      ;;
+    esac
+    dir="$FLEET_CONTROL_STATE_DIR"
+    while [ "$dir" != "/" ] && [ "${dir%/}" != "$dir" ]; do dir="${dir%/}"; done
+    printf '%s\n' "$dir"
+    return 0
+  fi
+  printf '%s\n' "$fallback"
+}
+
+# The directory for files only fleetd and its own scripts write.
+# Usage: _fleet_control_dir [workspace]
+_fleet_control_dir() {
+  local state
+  state=$(_fleet_state_dir "$@")
+  _fleet_control_dir_or "$state"
+}
+
+# The directory a ticket's worker and fleetd hand files through: today's
+# state directory, or <exchange root>/<tid> when the layout is split.
+# Usage: _fleet_exchange_dir <tid> [workspace]
+# rc 1 and a stderr line, with nothing on stdout, when the layout is split and
+# a setting is missing or not absolute.
+_fleet_exchange_dir() {
+  local tid="$1" workspace="${2:-./logs}" dir
+  if _fleet_control_state_live && [ -n "${FLEET_CONTROL_STATE_DIR:-}" ]; then
+    _fleet_control_dir_or "" >/dev/null || return 1
+    case "${FLEET_WORKER_EXCHANGE_DIR:-}" in
+    /*) ;;
+    "")
+      echo "fleet-config: FLEET_WORKER_EXCHANGE_DIR is not set; it is required when FLEET_CONTROL_STATE_DIR is set" >&2
+      return 1
+      ;;
+    *)
+      echo "fleet-config: FLEET_WORKER_EXCHANGE_DIR is not an absolute path" >&2
+      return 1
+      ;;
+    esac
+    dir="$FLEET_WORKER_EXCHANGE_DIR"
+    while [ "$dir" != "/" ] && [ "${dir%/}" != "$dir" ]; do dir="${dir%/}"; done
+    printf '%s/%s\n' "$dir" "$tid"
+    return 0
+  fi
+  _fleet_state_dir "$workspace"
+}
+
 # ── State path constructors ─────────────────────────────────────────────────────
 # Every consumer that reads or writes fleet state (stop-files, queue, registry,
 # fence markers) MUST derive paths through these functions. Independent path
@@ -242,8 +317,13 @@ _fleet_state_dir() {
 # Usage: _fleet_stop_file <tid> <type> [workspace]
 #   type: pinger | watchdog
 _fleet_stop_file() {
-  local tid="$1" type="$2" workspace="${3:-./logs}"
-  echo "$(_fleet_state_dir "$workspace")/ticket-auto-${tid}-${type}-stop"
+  local tid="$1" type="$2" workspace="${3:-./logs}" dir
+  dir=$(_fleet_exchange_dir "$tid" "$workspace") || return 1
+  if _fleet_control_state_live && [ -n "${FLEET_CONTROL_STATE_DIR:-}" ]; then
+    echo "${dir}/${type}-stop"
+  else
+    echo "${dir}/ticket-auto-${tid}-${type}-stop"
+  fi
 }
 
 # Spawn queue path — written by fleet-dispatch.sh, consumed by fleet-monitor.sh.

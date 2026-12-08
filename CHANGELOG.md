@@ -17,6 +17,20 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## fleet-controller 0.83.0 (2026-12-08) — state file catalogue and one path resolver; nothing moves
+
+fleet-controller only. **Layout only, not a protection, and no file moves.** fleetd and its workers are still one Linux user, so a worker can write every directory named here. No new setting is read: `FLEET_CONTROL_STATE_DIR` and `FLEET_WORKER_EXCHANGE_DIR` have no effect in this release.
+
+- **Catalogue.** `fleetd/state_files.tsv`: one row per state file name pattern (kind, pattern, zone, where it is today, writer, read rule), for the files fleetd, the fleet scripts and the pipeline scripts keep in the state directory, the log directory, the scratch directory and under `REPOS_ROOT`.
+- **Completeness test.** `fleetd/tests/test_state_files_complete.py` scans the code of fleet-controller and ticket-auto-pipeline for file names built from the state directory. A name with no catalogue row and no row in `fixtures/state-files/uses.tsv` fails and is named. Limit: a state directory held under another variable name is not seen.
+- **Names test.** `fleetd/tests/test_state_files_static.py` counts the state file names left in each fleetd module outside the resolver. The baseline may only go down.
+- **Resolver.** `fleetd/control_state.py` (`control_root`, `exchange_root`, `exchange_dir`, `log_dir`, `path(kind, …)`), and in bash `_fleet_control_dir`, `_fleet_control_dir_or` and `_fleet_exchange_dir` in `lib/fleet-config.sh`. Both return today's directory, as given. The branch for a separate control directory is written and tested in both languages against one case table, and stays off (`control_state.LIVE`, `_fleet_control_state_live`) until the start-up checks for a half-set configuration exist.
+- **Callers.** The stop files, the hook record read, the default pidfile, the pusher's cursor peek and lock, `_fleet_stop_file` and the notifier's sidecars build their paths through the resolver. Each path is the same as before; tests record the old expressions and compare.
+- **Changed where the log directory is not the state directory** (follow-up to 0.81.0; the same rule: unchanged when the two are one directory). The store's projection (`Store.ingest_workspace`) sweeps the log directory, so it sees the real logs and no stray ones, and `_foreign_run_for_tid` reads `<log dir>/<tid>-activity.log`. The database stays in the state directory.
+- **Worker environment list.** `fleetd/worker_env_settings.txt` gains the two setting names, because a fleet script now names them. In `allowlist` mode a worker gets them when fleetd's environment holds them; nothing reads them.
+- **Recorded, not fixed.** The observer reads the phase contract and the exit record from its log directory, while fleetd writes both in the state directory; where the two differ the observer does not find them.
+- **Not changed.** Every file's place and name, every setting, the pipeline-side scripts (`spawn-helper.sh`, `stop-capture.sh`, `board-cursor.sh`), worker adoption and the kill ladder.
+
 ## fleet-controller 0.82.0 (2026-12-08) — one builder for the worker environment, with an allow-list mode
 
 Trusted control plane, Phase 2, pull request 2. fleet-controller only. Structure for a later phase, not a security boundary: fleetd and its workers are still one Linux user, so a worker can still read fleetd's environment from `/proc`, the credential files under `HOME` and the control state. **With no new setting, a worker's environment is the same as before**: the recorded environments of 0.80.0 match with no change.

@@ -8,8 +8,10 @@ pipeline keep (control-state-split). This test holds two things:
    `ticket-auto-pipeline/` finds every place that builds a file name from
    the state directory:
      - bash: `${FLEET_STATE_DIR}/…`, `$(_fleet_state_dir …)/…`,
-       `$(_worker_state_dir)/…`, and `$var/…` for a variable whose name
-       holds `state_dir` or `STATE_DIR`;
+       `$(_worker_state_dir)/…`, the control and exchange helpers
+       (`$(_fleet_control_dir …)/…`, `$(_fleet_exchange_dir …)/…`,
+       `$(_fleet_notify_state_dir …)/…`), and `$var/…` for a variable
+       whose name holds `state_dir` or `STATE_DIR`;
      - Python: `<expr with state_dir> / 'name'`, `os.path.join(<state_dir>,
        'name')` and `f'{state_dir}/name'`.
    Each name found (variables become `*`) must match a catalogue pattern,
@@ -36,6 +38,9 @@ USES = (Path(__file__).resolve().parent / 'fixtures' / 'state-files'
         / 'uses.tsv')
 
 ROOTS = ('fleet-controller', 'ticket-auto-pipeline')
+# The resolver is where the names are built on purpose; its own test holds
+# its names to the catalogue (test_control_state.py).
+SKIP_FILES = {'fleet-controller/fleetd/control_state.py'}
 SKIP_PARTS = {'tests', 'docs', 'evals', 'fixtures', 'node_modules',
               '__pycache__'}
 
@@ -46,7 +51,9 @@ READ_RE = re.compile(r'^(-|one-shot:\d+|tail:\d+)$')
 
 _SH_ANCHOR = (
     r'(?:\$\{FLEET_STATE_DIR(?::-[^}]*)?\}|\$FLEET_STATE_DIR\b'
-    r'|\$\((?:_fleet_state_dir|_worker_state_dir)[^)]*\)'
+    r'|\$\((?:_fleet_state_dir|_worker_state_dir|_fleet_control_dir|'
+    r'_fleet_control_dir_or|_fleet_exchange_dir|_fleet_notify_state_dir)'
+    r'(?:\s(?:"[^"]*"|[^)"])*)?\)'
     r'|\$\{\w*(?:state_dir|STATE_DIR)\w*\}'
     r'|\$\w*(?:state_dir|STATE_DIR)\w*)')
 _SH_USE = re.compile(_SH_ANCHOR + r'/([^"\'\s)|;&<>`]+)')
@@ -144,7 +151,7 @@ def scan_tree(repo=REPO, roots=ROOTS):
             if path.suffix not in ('.sh', '.py') or not path.is_file():
                 continue
             rel = path.relative_to(repo)
-            if SKIP_PARTS & set(rel.parts):
+            if SKIP_PARTS & set(rel.parts) or str(rel) in SKIP_FILES:
                 continue
             text = path.read_text(errors='replace')
             if path.suffix == '.sh':
@@ -305,10 +312,14 @@ class SelfCheck(unittest.TestCase):
             '# e="$state_dir/in-a-comment.json"',
             'f="$(_worker_state_dir)/ledger-${tid}.txt"',
             'g="${FLEET_STATE_DIR:-./logs}/${tid}-defaulted.json"',
+            'h="$(_fleet_notify_state_dir "$state_dir")/${tid}-mark.json"',
+            'i="$(_fleet_exchange_dir "$tid" "$ws")/${kind}-flag"',
         ])
         self.assertEqual(
             self._missing(sh_uses(text)),
             [('planted', '*-defaulted.json', 7),
+             ('planted', '*-flag', 9),
+             ('planted', '*-mark.json', 8),
              ('planted', '*-new-thing.json', 2),
              ('planted', 'ledger-*.txt', 6),
              ('planted', 'other-*.txt', 4)])

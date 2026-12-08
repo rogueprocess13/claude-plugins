@@ -38,6 +38,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+from fleetd import control_state as _control_state
 from fleetd import log_dir as _log_dir_mod
 from fleetd import phase_dispatch
 
@@ -249,7 +250,8 @@ def _cursor_seq_fast(log_dir, tid, board_id):
     anything. A stale or missing read here only costs a redundant (safe)
     re-check on the next cycle, never a skipped mutation.
     """
-    cursor_file = Path(log_dir) / f'.{tid}-cursor-{board_id}.json'
+    cursor_file = _control_state.path('board-cursor', log_dir=log_dir,
+                                      tid=tid, board=board_id, ext='json')
     try:
         data = json.loads(cursor_file.read_text())
         seq = data.get('seq', 0)
@@ -305,7 +307,8 @@ class _CursorLock:
 
     def __init__(self, log_dir, tid, board_id,
                  timeout_secs=DEFAULT_LOCK_TIMEOUT_SECS):
-        self._path = Path(log_dir) / f'.{tid}-cursor-{board_id}.lock'
+        self._path = _control_state.path('board-cursor', log_dir=log_dir,
+                                         tid=tid, board=board_id, ext='lock')
         self._timeout_secs = timeout_secs
         self._fd = None
 

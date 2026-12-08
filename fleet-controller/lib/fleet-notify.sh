@@ -39,6 +39,19 @@ _notify_mask() {
   fi
 }
 
+# The directory of the notifier's own marks (thread ts, "already notified"
+# sidecars): the control directory when fleet-config.sh is loaded and the
+# layout is split (control-state-split), else the state dir the caller
+# passed, as given. Today that is always the caller's state dir.
+# Usage: _fleet_notify_state_dir <state_dir>
+_fleet_notify_state_dir() {
+  if declare -f _fleet_control_dir_or >/dev/null 2>&1; then
+    _fleet_control_dir_or "$1" 2>/dev/null || printf '%s\n' "$1"
+  else
+    printf '%s\n' "$1"
+  fi
+}
+
 # fleet_slack_post <tid> <state_dir> <text>
 # Posts <text> to SLACK_CHANNEL via chat.postMessage, threading into the
 # stored ts for <tid> if one exists. Always returns 0.
@@ -50,7 +63,8 @@ fleet_slack_post() {
     return 0
   fi
 
-  local thread_file="${state_dir}/${tid}-slack-thread.json"
+  local thread_file
+  thread_file="$(_fleet_notify_state_dir "$state_dir")/${tid}-slack-thread.json"
   local thread_ts=""
   if [ -f "$thread_file" ]; then
     thread_ts=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1])).get('ts',''))" "$thread_file" 2>/dev/null || echo "")
@@ -244,7 +258,8 @@ for q in d.get('questions', []):
     hold_key=$(printf '%s' "$payload" | shasum -a 256 | awk '{print $1}')
   fi
 
-  local sidecar="${state_dir}/${tid}-hold-notify.json"
+  local sidecar
+  sidecar="$(_fleet_notify_state_dir "$state_dir")/${tid}-hold-notify.json"
   local sidecar_key="" notify_state="" notified_at="" escalated_at=""
   if [ -f "$sidecar" ]; then
     sidecar_key=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1])).get('key',''))" "$sidecar" 2>/dev/null) || sidecar_key=""
@@ -401,7 +416,8 @@ _fleet_gate_stop_comment() {
   local tid="$1" state_dir="$2" code="$3" detail="${4:-}" content_key="$5"
   [ "$code" = "REGRESSION_RISK_UNACKNOWLEDGED" ] || return 0
 
-  local sidecar="${state_dir}/${tid}-gate-stop-comment.json" sidecar_key=""
+  local sidecar sidecar_key=""
+  sidecar="$(_fleet_notify_state_dir "$state_dir")/${tid}-gate-stop-comment.json"
   if [ -f "$sidecar" ]; then
     sidecar_key=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1])).get('key',''))" "$sidecar" 2>/dev/null) || sidecar_key=""
   fi
@@ -485,7 +501,8 @@ fleet_notify_gate_stop() {
 
   _fleet_gate_stop_comment "$tid" "$state_dir" "$gate_stop_code" "$detail" "$content_key"
 
-  local sidecar="${state_dir}/${tid}-gate-stop-notify.json"
+  local sidecar
+  sidecar="$(_fleet_notify_state_dir "$state_dir")/${tid}-gate-stop-notify.json"
   local sidecar_key="" notify_state=""
   if [ -f "$sidecar" ]; then
     sidecar_key=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1])).get('key',''))" "$sidecar" 2>/dev/null) || sidecar_key=""
@@ -554,7 +571,8 @@ fleet_notify_readiness() {
     ;;
   esac
 
-  local sidecar="${state_dir}/${tid}-readiness-notify.json"
+  local sidecar
+  sidecar="$(_fleet_notify_state_dir "$state_dir")/${tid}-readiness-notify.json"
   local notify_state=""
   if [ -f "$sidecar" ]; then
     notify_state=$(python3 -c "
@@ -785,7 +803,8 @@ fleet_notify_gate_held() {
     content_key=$(printf '%s' "$held_at" | shasum -a 256 | awk '{print $1}')
   fi
 
-  local sidecar="${state_dir}/${tid}-gate-held-notify.json"
+  local sidecar
+  sidecar="$(_fleet_notify_state_dir "$state_dir")/${tid}-gate-held-notify.json"
   local sidecar_key="" notify_state="" sidecar_hold=""
   if [ -f "$sidecar" ]; then
     sidecar_key=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1])).get('key',''))" "$sidecar" 2>/dev/null) || sidecar_key=""
@@ -847,7 +866,7 @@ fleet_notify_gate_held() {
 
 # fleet_epic_walkthrough_sidecar <epic> <state_dir> — path of the epic's mark.
 fleet_epic_walkthrough_sidecar() {
-  printf '%s/%s-walkthrough-notify.json' "$2" "$1"
+  printf '%s/%s-walkthrough-notify.json' "$(_fleet_notify_state_dir "$2")" "$1"
 }
 
 # fleet_epic_walkthrough_text <epic> — the message. Fixed text plus the epic
