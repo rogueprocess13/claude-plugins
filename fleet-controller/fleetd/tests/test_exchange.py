@@ -58,6 +58,7 @@ class _Sandbox(unittest.TestCase):
         # The state directory fleetd runs on: the control root when split.
         self.state = self.ctl if self.split else self.root / 'state'
         worker_file._reported.clear()
+        worker_file._warned.clear()
 
     def files(self):
         return sorted(str(p.relative_to(self.root))
@@ -343,6 +344,7 @@ class Ingest(_Sandbox):
         name = self.xch / 'T-1' / 'gen2-hook.json'
         os.link(target, name)
         worker_file._reported.clear()
+        worker_file._warned.clear()
         got, err = self.quiet(exchange.ingest_hook_record, self.state,
                               'T-1', 2)
         self.assertEqual(got, {MSG: 'text'})

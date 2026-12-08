@@ -88,6 +88,27 @@ test_capture_leaves_no_temporary_file() {
     "$state_dir/TST-1-gen1-hook.json"
 }
 
+# The record has the mode a plain create gives, and keeps the mode it has.
+test_capture_record_mode_follows_the_umask_and_is_kept() {
+  local state_dir f
+  state_dir=$(_mktemp_test_dir)
+  _write_run_file "$state_dir" "TST-1" "sess-abc" 1
+  f="$state_dir/TST-1-gen1-hook.json"
+  (
+    umask 022
+    echo '{"session_id":"sess-abc","last_assistant_message":"first"}' |
+      FLEET_STATE_DIR="$state_dir" "$HOOKS_DIR/stop-capture.sh" >/dev/null 2>&1
+  )
+  [ "$(stat -c %a "$f")" = 644 ] || return 1
+  chmod 640 "$f"
+  (
+    umask 077
+    echo '{"session_id":"sess-abc","last_assistant_message":"second"}' |
+      FLEET_STATE_DIR="$state_dir" "$HOOKS_DIR/stop-capture.sh" >/dev/null 2>&1
+  )
+  [ "$(stat -c %a "$f")" = 640 ]
+}
+
 test_capture_noop_when_session_not_found() {
   local state_dir
   state_dir=$(_mktemp_test_dir)
@@ -282,6 +303,7 @@ test_failure_with_exchange_dir_and_no_absolute_log_dir_writes_nothing() {
 for fn in \
   test_capture_writes_last_assistant_message \
   test_capture_leaves_no_temporary_file \
+  test_capture_record_mode_follows_the_umask_and_is_kept \
   test_hooks_ignore_the_exchange_setting_alone \
   test_capture_noop_when_session_not_found \
   test_capture_noop_when_message_empty \

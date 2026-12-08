@@ -282,7 +282,7 @@ _count_restarts() {
 fleet_stop_background() {
   local tid="$1"
   local workspace="${2:-$(fleet_log_dir_or "${FLEET_PIPELINE_LOG_DIR:-./logs}")}"
-  local stop_type stop_file stop_dir
+  local stop_type stop_file stop_dir control_dir="${FLEET_CONTROL_STATE_DIR:-}"
   for stop_type in pinger watchdog; do
     # No path, no touch: _fleet_stop_file prints nothing and returns 1 when
     # FLEET_CONTROL_STATE_DIR is set and the exchange setting cannot be used.
@@ -297,7 +297,7 @@ fleet_stop_background() {
     # that is a link is refused, and nothing is written through a link at
     # the file's name. (Same user today: a check, not a protection.)
     stop_dir=$(dirname "$stop_file")
-    if _fleet_control_state_live && [ "${FLEET_CONTROL_STATE_DIR:-}" != "${FLEET_CONTROL_STATE_DIR#/}" ]; then
+    if _fleet_control_state_live && [ "$control_dir" != "${control_dir#/}" ]; then
       if [ -L "$stop_dir" ]; then
         echo "fleet-intervene: no ${stop_type} stop file for ${tid}: the ticket's exchange directory is a link" >&2
         continue
@@ -312,8 +312,7 @@ fleet_stop_background() {
       ) 2>/dev/null || true
       continue
     fi
-    # Without the setting: as before.
-    mkdir -p "$stop_dir" 2>/dev/null || true
+    # Without the setting: as before. A missing directory is not created.
     # A link at the name is left alone: touch would follow it.
     [ -L "$stop_file" ] && continue
     touch "$stop_file" 2>/dev/null || true

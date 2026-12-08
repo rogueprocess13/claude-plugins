@@ -112,9 +112,18 @@ except (OSError, json.JSONDecodeError):
     data = {}
 data['last_assistant_message'] = msg
 # A temporary name, then a rename: fleetd never reads a half-written record.
-import os, tempfile
+# The mode is the one a plain create would give (0666 less the umask); an
+# existing record keeps its own.
+import os, stat, tempfile
+try:
+    mode = stat.S_IMODE(os.stat(path).st_mode)
+except OSError:
+    um = os.umask(0)
+    os.umask(um)
+    mode = 0o666 & ~um
 fd, tmp = tempfile.mkstemp(prefix='.hook.', suffix='.tmp', dir=os.path.dirname(path) or '.')
 try:
+    os.fchmod(fd, mode)
     with os.fdopen(fd, 'w') as f:
         json.dump(data, f)
     os.replace(tmp, path)

@@ -1136,6 +1136,51 @@ test_stop_background_default_touches_the_state_dir_files() {
   )
 }
 
+# set -u with neither setting set: no "unbound variable", and the files are
+# written (stop and kill).
+test_stop_and_kill_run_under_nounset_with_the_settings_unset() {
+  local ws
+  ws=$(_setup_workspace)
+  (
+    cd "$ws"
+    mkdir -p logs
+    unset FLEET_STATE_DIR FLEET_CONTROL_STATE_DIR FLEET_WORKER_EXCHANGE_DIR
+    source "$LIB_DIR/fleet-config.sh"
+    source "$LIB_DIR/fleet-intervene.sh"
+    cat >logs/CRE-47-pipeline.log <<'LOG'
+SCHEMA|1
+2026-04-07T10:00:00Z|APPRAISE|appraise|start|
+LOG
+    out=$(
+      set -euo pipefail
+      fleet_stop_background "T-1" "./logs"
+      fleet_kill_pipeline "CRE-47" "test-kill" "./logs"
+      echo reached
+    ) 2>"$ws/err.txt" || {
+      cat "$ws/err.txt"
+      exit 1
+    }
+    ! grep -q 'unbound variable' "$ws/err.txt" || exit 1
+    case "$out" in *reached*) ;; *) exit 1 ;; esac
+    [ -f logs/ticket-auto-T-1-pinger-stop ] && [ -f logs/ticket-auto-T-1-watchdog-stop ] &&
+      [ -f logs/ticket-auto-CRE-47-pinger-stop ]
+  )
+}
+
+# Without the setting a missing directory is not created (as before).
+test_stop_background_default_creates_no_directory() {
+  local ws
+  ws=$(_setup_workspace)
+  (
+    cd "$ws"
+    unset FLEET_STATE_DIR FLEET_CONTROL_STATE_DIR FLEET_WORKER_EXCHANGE_DIR
+    source "$LIB_DIR/fleet-config.sh"
+    source "$LIB_DIR/fleet-intervene.sh"
+    fleet_stop_background "T-1" "$ws/absent/logs"
+    [ ! -e "$ws/absent" ]
+  )
+}
+
 test_stop_background_split_touches_the_exchange_files() {
   local ws
   ws=$(_setup_workspace)
@@ -1274,6 +1319,8 @@ for fn in \
   test_stop_file_path_equality_fleet_state_dir_set \
   test_stop_file_path_equality_both_types \
   test_stop_background_default_touches_the_state_dir_files \
+  test_stop_and_kill_run_under_nounset_with_the_settings_unset \
+  test_stop_background_default_creates_no_directory \
   test_stop_background_split_touches_the_exchange_files \
   test_stop_background_without_a_path_touches_nothing \
   test_stop_background_leaves_a_link_alone \

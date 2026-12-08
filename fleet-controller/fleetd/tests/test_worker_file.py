@@ -58,6 +58,7 @@ class _Dir(unittest.TestCase):
         self.dirfd = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)
         self.addCleanup(os.close, self.dirfd)
         wf._reported.clear()
+        wf._warned.clear()
 
 
 class ReaderRefusals(_Dir):
@@ -154,6 +155,7 @@ class ReaderRefusals(_Dir):
         (self.outside / 'm.json').write_text('{"a": 1}')
         os.link(self.outside / 'm.json', self.root / 'a.json')
         wf._reported.clear()
+        wf._warned.clear()
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
             self.assertEqual(wf.read_one_shot(self.dirfd, 'a.json').data,
@@ -201,6 +203,7 @@ class ReaderRefusals(_Dir):
             return os.stat_result(fields)
 
         wf._reported.clear()
+        wf._warned.clear()
         err = io.StringIO()
         with contextlib.redirect_stderr(err), \
                 mock.patch.object(wf.os, 'fstat', zero_links):
@@ -224,6 +227,28 @@ class ReaderRefusals(_Dir):
         self.assertEqual(len(lines), 4, lines)
         self.assertEqual(len(set(lines)), 4)
         self.assertIn('not printed until restart', lines[-1])
+
+    def test_warned_files_never_silence_a_later_refusal(self):
+        import contextlib
+        import io
+        from unittest import mock
+        with mock.patch.object(wf, '_reported', set()), \
+                mock.patch.object(wf, '_reported_full', False), \
+                mock.patch.object(wf, '_warned', set()), \
+                mock.patch.object(wf, '_warned_full', False):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                for n in range(600):
+                    wf.warn_hard_link('the write', f'/x/{n}')
+                os.symlink(self.root / 'elsewhere', self.root / 'l.log')
+                result = wf.append_line(self.dirfd, 'l.log', 'x\n')
+            lines = err.getvalue().splitlines()
+        self.assertFalse(result.ok)
+        refused = [ln for ln in lines if 'refused (link)' in ln]
+        self.assertEqual(
+            refused, ['fleetd: write refused (link): l.log'])
+        self.assertEqual(len(lines) - len(refused), wf._WARNED_MAX + 1)
+        self.assertIn('not printed until restart', lines[wf._WARNED_MAX])
 
     def test_single_line_capture_over_the_window_is_read_whole(self):
         import json as _json
@@ -384,6 +409,7 @@ class WriterAppend(_Dir):
         import io
         os.link(self.victim, self.root / 'a.log')
         wf._reported.clear()
+        wf._warned.clear()
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
             self.assertTrue(wf.append_line(self.dirfd, 'a.log', 'one\n').ok)

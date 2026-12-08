@@ -80,6 +80,7 @@ class _Zone(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         worker_file._reported.clear()
+        worker_file._warned.clear()
         self.log = self.dir / f'{TID}-pipeline.log'
 
     def quiet(self, call):
@@ -145,6 +146,7 @@ class WriteSites(_Zone):
         for label, target, call in _write_sites(self):
             with self.subTest(site=label):
                 worker_file._reported.clear()
+                worker_file._warned.clear()
                 os.symlink(self.victim, target)
                 _, err = self.quiet(call)
                 self.assertEqual(self.victim.read_text(), VICTIM_TEXT)
@@ -168,6 +170,7 @@ class WriteSites(_Zone):
         for label, target, call in _write_sites(self):
             with self.subTest(site=label):
                 worker_file._reported.clear()
+                worker_file._warned.clear()
                 snapshot = Path(self._tmp.name) / 'snapshot-copy'
                 target.write_text('before\n')
                 os.link(target, snapshot)
@@ -331,6 +334,7 @@ class ManifestRead(_Zone):
 
     def test_absent(self):
         worker_file._reported.clear()
+        worker_file._warned.clear()
         got, err = self.quiet(self.read)
         self.assertIsNone(got)
         self.assertEqual(err, '')
@@ -341,6 +345,7 @@ class ManifestRead(_Zone):
         self.manifest.write_text(json.dumps({'stage': 'Ready'}))
         os.link(self.manifest, Path(self._tmp.name) / 'manifest-snapshot')
         worker_file._reported.clear()
+        worker_file._warned.clear()
         got, err = self.quiet(self.read)
         self.quiet(self.read)
         self.assertEqual(got, {'stage': 'Ready'})
@@ -352,6 +357,7 @@ class ManifestRead(_Zone):
         other.write_text(json.dumps({'stage': 'Done'}))
         os.symlink(other, self.manifest)
         worker_file._reported.clear()
+        worker_file._warned.clear()
         _, err = self.quiet(lambda: (self.read(), self.read(), self.read()))
         self.assertEqual(err.splitlines(), [
             f'fleetd: manifest read refused (link): {self.manifest}'])
@@ -399,6 +405,7 @@ class HookRecordRead(_Zone):
 
     def test_a_refused_record_is_one_log_line_and_absent_is_none(self):
         worker_file._reported.clear()
+        worker_file._warned.clear()
         _, err = self.quiet(lambda: sup._read_hook_capture(self.dir, TID, 3))
         self.assertEqual(err, '')
         os.symlink(self.victim, self.path())
@@ -465,6 +472,7 @@ class OutputCapture(_Zone):
                            worker_file.TAIL_WINDOW)
         plain = json.loads(self.capture.read_text())
         worker_file._reported.clear()
+        worker_file._warned.clear()
         text, err = self.quiet(
             lambda: phase_dispatch.worker_return_text(self.capture))
         self.assertEqual(text, plain['result'])
@@ -475,6 +483,7 @@ class OutputCapture(_Zone):
     def test_single_line_envelope_over_the_capture_limit_is_one_line(self):
         self.capture.write_text(json.dumps({'result': 'x' * 5000}))
         worker_file._reported.clear()
+        worker_file._warned.clear()
         with mock.patch.object(worker_file, 'TAIL_WINDOW', 1024), \
                 mock.patch.object(worker_file, 'CAPTURE_LIMIT', 2048):
             got, err = self.quiet(lambda: (

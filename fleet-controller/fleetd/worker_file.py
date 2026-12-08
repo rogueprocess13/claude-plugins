@@ -101,6 +101,11 @@ _DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC
 _reported = set()
 _REPORTED_MAX = 512
 _reported_full = False
+# Hard-link warnings have their own set and limit, so files that were only
+# warned about can never use up the room for a real refusal line.
+_warned = set()
+_WARNED_MAX = 512
+_warned_full = False
 
 
 def _ok(data=None):
@@ -151,9 +156,22 @@ def report(action, where, reason):
 def warn_hard_link(action, where):
     """One stderr line for a file that has a second hard link, once per
     file. The read or write goes on. Never raises."""
-    _say(('hard-link', str(where)),
-         f'fleetd: warning: {where} has a second hard link; {action} '
-         f'goes on')
+    global _warned_full
+    key = str(where)
+    if key in _warned or _warned_full:
+        return
+    line = (f'fleetd: warning: {where} has a second hard link; {action} '
+            f'goes on')
+    if len(_warned) >= _WARNED_MAX:
+        _warned_full = True
+        line = (f'fleetd: more than {_WARNED_MAX} files with a second hard '
+                f'link reported; further ones are not printed until restart')
+    else:
+        _warned.add(key)
+    try:
+        print(line, file=sys.stderr)
+    except Exception:  # noqa: BLE001 - a closed stderr stops nothing
+        pass
 
 
 def report_read(what, where, result):
