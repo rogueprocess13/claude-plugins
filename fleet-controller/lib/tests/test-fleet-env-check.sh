@@ -641,6 +641,44 @@ test_control_state_not_migrated_is_a_fail_row() {
   [[ "$row" == "CONTROL_STATE|fail|NOT_MIGRATED|FLEET_CONTROL_STATE_DIR|"* ]]
 }
 
+# The store is off (FLEET_STORE_ENABLE=false), so there is no store file to
+# read: a spawn queue, a fence or a run record in the old state directory is
+# what shows the deployment is in use.
+test_control_state_not_migrated_without_a_store_is_a_fail_row() {
+  local tmpdir out row name
+  for name in fleet-default-spawn-queue.jsonl T-1-fence T-1-run.json; do
+    tmpdir=$(mktemp -d)
+    _mk_project_dir "$tmpdir"
+    mkdir -p "$tmpdir/state"
+    : >"$tmpdir/state/$name"
+    out=$(_cs_env "$tmpdir" FLEET_CONTROL_STATE_DIR="$tmpdir/ctl" FLEET_STORE_ENABLE=false \
+      FLEET_WORKER_EXCHANGE_DIR="$tmpdir/xch" FLEET_PIPELINE_LOG_DIR="$tmpdir/logs" \
+      FLEET_STATE_DIR="$tmpdir/state") || true
+    row=$(grep '^CONTROL_STATE|' <<<"$out")
+    rm -rf "$tmpdir"
+    [[ "$row" == "CONTROL_STATE|fail|NOT_MIGRATED|FLEET_CONTROL_STATE_DIR|"* ]] || return 1
+  done
+}
+
+# A control setting that is not an absolute path is the one the notifier
+# refuses too (it sends nothing, with one stderr line): the row fails, counts
+# as an issue, says so, and never shows the value.
+test_control_state_relative_control_dir_is_a_fail_row() {
+  local tmpdir out rc=0 rc_base=0 rows
+  tmpdir=$(mktemp -d)
+  _mk_project_dir "$tmpdir"
+  _cs_env "$tmpdir" >/dev/null || rc_base=$?
+  out=$(_cs_env "$tmpdir" FLEET_CONTROL_STATE_DIR="zz-marker-value" \
+    FLEET_WORKER_EXCHANGE_DIR="$tmpdir/xch" FLEET_PIPELINE_LOG_DIR="$tmpdir/logs" \
+    FLEET_STATE_DIR="$tmpdir/state") || rc=$?
+  rows=$(grep '^CONTROL_STATE|' <<<"$out")
+  rm -rf "$tmpdir"
+  [ "$(grep -c '^CONTROL_STATE|fail|' <<<"$rows")" -eq 1 ] || return 1
+  grep -q '^CONTROL_STATE|fail|CONTROL_DIR_NOT_ABSOLUTE|FLEET_CONTROL_STATE_DIR|.*the notifier sends nothing' <<<"$rows" || return 1
+  if grep -q 'zz-marker-value' <<<"$out"; then return 1; fi
+  [ "$rc" -eq $((rc_base + 1)) ]
+}
+
 test_log_dir_anchor_absent_passes() {
   local tmpdir out row rc_base rc
   tmpdir=$(mktemp -d)
@@ -774,6 +812,8 @@ for fn in \
   test_control_state_usable_is_ok \
   test_control_state_refusals_are_fail_rows_and_issues \
   test_control_state_not_migrated_is_a_fail_row \
+  test_control_state_not_migrated_without_a_store_is_a_fail_row \
+  test_control_state_relative_control_dir_is_a_fail_row \
   test_log_dir_anchor_equal_passes \
   test_log_dir_anchor_mismatch_fails \
   test_log_dir_anchor_flag_and_state_dir_sources \

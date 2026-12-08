@@ -331,17 +331,22 @@ class Split(_Sandbox):
             cs.path('notify-state', self.state, self.env, tid='T-1',
                     name='hold-notify'), ctl / 'T-1-hold-notify.json')
 
-    def test_the_cursor_and_the_pidfile_have_not_moved_yet(self):
+    def test_the_cursor_has_not_moved_yet_and_the_pidfile_has(self):
         # The pipeline's board-cursor.sh still writes the cursor beside the
-        # outbox, and the pidfile is the single-instance lock: each moves in
-        # its own step.
+        # outbox. The pidfile is in the control root; the scratch part is
+        # not needed and not read (the lock's probe of the old place is in
+        # test_state_layout.py).
         self.assertEqual(
             cs.path('board-cursor', None, self.env, tid='T-1',
                     board='linear', ext='json', log_dir=self.root / 'logs'),
             self.root / 'logs' / '.T-1-cursor-linear.json')
+        self.assertEqual(cs._NOT_MOVED_YET, frozenset({'board-cursor'}))
         self.assertEqual(
-            cs.path('pidfile', None, self.env, scratch=self.root / 'other'),
-            self.root / 'other' / 'fleetd.pid')
+            cs.path('pidfile', self.state, self.env,
+                    scratch=self.root / 'other'),
+            self.root / 'ctl' / 'fleetd.pid')
+        self.assertEqual(cs.path('pidfile', None, self.env),
+                         self.root / 'ctl' / 'fleetd.pid')
 
     def test_the_accepted_copy_is_never_the_hook_record(self):
         record = cs.path('hook-record', self.state, self.env, tid='T-1',

@@ -1548,7 +1548,38 @@ def ticket_tmp_dir():
     already catches and warns about — when the path is a symlink, not a
     directory, owned by someone else, or has any group/other permission bit:
     a planted directory must cost telemetry, never redirect a write.
+
+    Named owner and group (control-state-split; for a deployment whose
+    control process and workers are two Linux users, not switched on
+    anywhere yet). With `TICKET_TMP_OWNER_UID` and `TICKET_TMP_GROUP_GID`
+    both set, as numbers: `TICKET_TMP_DIR` must be set, the directory is
+    never created here, and it is accepted only as a real directory owned by
+    exactly that uid, with exactly that group and mode exactly 2770. One of
+    the two without the other, a value that is not a number, or no explicit
+    directory: OSError. Both unset: the rule above, unchanged. The message
+    names settings, never a value of one.
     """
+    owner = os.environ.get('TICKET_TMP_OWNER_UID') or ''
+    group = os.environ.get('TICKET_TMP_GROUP_GID') or ''
+    if owner or group:
+        if not (re.fullmatch(r'[0-9]+', owner)
+                and re.fullmatch(r'[0-9]+', group)):
+            raise OSError('TICKET_TMP_OWNER_UID and TICKET_TMP_GROUP_GID '
+                          'must both be set, as numbers, or both unset')
+        explicit = os.environ.get('TICKET_TMP_DIR') or ''
+        if not explicit:
+            raise OSError('TICKET_TMP_DIR must be set when '
+                          'TICKET_TMP_OWNER_UID and TICKET_TMP_GROUP_GID '
+                          'are set')
+        d = Path(explicit)
+        st = os.lstat(d)   # a missing directory raises; it is not created
+        if (stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode)
+                or st.st_uid != int(owner) or st.st_gid != int(group)
+                or stat.S_IMODE(st.st_mode) != 0o2770):
+            raise OSError(f'refusing scratch dir {d} (must be a directory '
+                          f'with the owner TICKET_TMP_OWNER_UID names, the '
+                          f'group TICKET_TMP_GROUP_GID names and mode 2770)')
+        return d
     d = Path(os.environ.get('TICKET_TMP_DIR') or f'/tmp/ticket-auto-{os.geteuid()}')
     try:
         os.mkdir(d, 0o700)

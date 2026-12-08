@@ -58,7 +58,7 @@ cleanup-sweep	cleanup-sweep.log	control	state	fleet-script	-	-
 version	fleetd-version.json	control	state	fleetd	-	read by the dashboard, monitor and overseer
 version	fleetd-version-exit.json	control	state	fleetd	-	exit loop guard
 http-token	fleetd-*-http.token	control	state	fleetd	-	a secret, mode 0600; local callers read it
-pidfile	fleetd.pid	control	scratch	fleetd	-	FLEETD_PIDFILE overrides
+pidfile	fleetd.pid	control	scratch	fleetd	-	FLEETD_PIDFILE overrides; in the control directory when FLEET_CONTROL_STATE_DIR is set
 worker-env-report	worker-env-report.json	control	state	fleetd	-	names only, mode 0600
 worker-env-report	.worker-env-report.json.*.tmp	control	state	fleetd	-	temporary name before the rename
 board-cursor	.*-cursor-*.json	control	log	pipeline-script	-	written by board-cursor.sh from fleetd's pusher and from the drain inside a worker
@@ -77,6 +77,7 @@ output-capture	*-gen*.stderr	worker	state	worker	tail:65536	-
 pipeline-log	*-pipeline.log	worker	log	worker,pipeline-script,fleetd,fleet-script	tail:4194304	fleetd and fleet scripts write lines into it too; a copy in the state directory is a stray file when the two directories differ
 outbox	*-outbox.jsonl	worker	log	worker,pipeline-script	tail:4194304	projected to the tracker by the pusher
 outbox	.*-outbox-origin.json	worker	log	worker,pipeline-script	one-shot:65536	-
+outbox	.*-outbox.lock	worker	log	worker,pipeline-script	-	the lock emit_event takes for one append; found by the layout test (test_state_layout.py)
 heartbeat	*-heartbeat.log	worker	log	worker,fleetd	tail:262144	fleetd writes its own watchdog line
 activity	*-activity.log	worker	log	worker	tail:262144	liveness and the foreign-run check
 runs	runs.jsonl	worker	log	worker,pipeline-script,fleetd	tail:4194304	run, human and merge records in one file; file order is used as time order. The pipeline writes it beside the pipeline log (the log directory); fleetd appends cost events to, and runs merge-poll and the score export on, the one in the state directory: two files where the directories differ (recorded, not fixed)

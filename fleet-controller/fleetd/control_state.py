@@ -36,9 +36,10 @@ read). `refusals()` lists why a set configuration cannot be used; fleetd
 does not start while it lists anything, and `fleet-env-check.sh` shows each
 as an error row.
 
-Two kinds do not move yet: the board cursor stays beside the outbox until
-the pipeline's cursor library (`board-cursor.sh`) moves with it, and the
-pidfile stays in the scratch directory.
+One kind does not move yet: the board cursor stays beside the outbox until
+the pipeline's cursor library (`board-cursor.sh`) moves with it. The
+pidfile is `<control root>/fleetd.pid` in the split layout; fleetd probes
+the scratch pidfile, where it was, before it takes the new one.
 
 **This is a layout, not a protection.** fleetd and its workers are one
 Linux user, so a worker can write every one of these directories whatever
@@ -213,10 +214,18 @@ _TODAY_PLACE = {'board-cursor': 'log_dir', 'pidfile': 'scratch'}
 # Kinds that keep today's place in the split layout too, until the code that
 # writes them moves. The board cursor is written by the pipeline's
 # `board-cursor.sh`, beside the outbox; fleetd peeks at it and takes its
-# lock there. Moving fleetd's side alone would give two cursors. The pidfile
-# is fleetd's single-instance lock: it moves in its own step, with a probe
-# of the old place, so two fleetds can never each hold one.
-_NOT_MOVED_YET = frozenset({'board-cursor', 'pidfile'})
+# lock there. Moving fleetd's side alone would give two cursors.
+#
+# The pidfile is not here: in the split layout it is `<control root>/
+# fleetd.pid`, and `supervisor.InstanceLock` probes the scratch pidfile (the
+# old place) before it takes the new one, so two fleetds can never each
+# hold one.
+_NOT_MOVED_YET = frozenset({'board-cursor'})
+
+# What a state directory in use holds besides the store: the spawn queue,
+# a fence and a run record (their catalogue patterns). `NOT_MIGRATED` reads
+# them, so a deployment that runs with the store off is seen too.
+_IN_USE_PATTERNS = ('fleet-*-spawn-queue.jsonl', '*-fence', '*-run.json')
 
 
 def kinds():
@@ -234,13 +243,14 @@ def path(kind, state_dir=None, environ=None, **parts):
       hook-accepted  tid, generation
       notify-state   tid, name (`hold-notify`, `slack-thread`, …)
       board-cursor   tid, board, ext (`json` or `lock`), log_dir
-      pidfile        scratch (the private per-user scratch directory)
+      pidfile        scratch (the private per-user scratch directory;
+                     needed in today's layout only)
 
     Today's layout: the state directory as given (`log_dir` for the cursor,
     `scratch` for the pidfile) and today's name. Split layout: the kind's
     root, and for an exchange kind `<exchange root>/<tid>/` with the short
-    name; the board cursor and the pidfile stay at today's place
-    (`_NOT_MOVED_YET`). Raises KeyError for a kind this module does not own
+    name; the board cursor stays at today's place (`_NOT_MOVED_YET`).
+    Raises KeyError for a kind this module does not own
     and for a missing part; ControlStateError for an unusable setting.
     """
     root, today_name, split_name = _KINDS[kind]
@@ -327,6 +337,12 @@ def _requires_states(fleet_root):
     return states
 
 
+def _in_use(directory):
+    """Whether `directory` holds a spawn queue, a fence or a run record."""
+    return any(next(Path(directory).glob(pattern), None) is not None
+               for pattern in _IN_USE_PATTERNS)
+
+
 def refusals(old_state_dir, environ=None, requires=None):
     """Why this configuration must not run, as a list of `Refusal`; empty
     when `FLEET_CONTROL_STATE_DIR` is unset or everything is usable.
@@ -342,8 +358,11 @@ def refusals(old_state_dir, environ=None, requires=None):
       ROOTS_NESTED               the control root is inside `REPOS_ROOT`, the
                                  log dir or the exchange root, or one of
                                  those is inside the control root
-      NOT_MIGRATED               the control root holds no store and the old
-                                 state directory holds one
+      NOT_MIGRATED               the old state directory holds a store and
+                                 the control root holds none; or it holds a
+                                 spawn queue, a fence or a run record and
+                                 the control root holds none of the three
+                                 (a deployment with the store off)
       PIPELINE_TOO_OLD           ticket-auto-pipeline is below this plugin's
                                  `requires.tsv` minimum, or not installed
       PUSHER_OFF                 the board pusher is disabled
@@ -385,19 +404,21 @@ def refusals(old_state_dir, environ=None, requires=None):
         try:
             same = (old is not None and _inside(old, control)
                     and _inside(control, old))
-            migrated = (old is None or same
-                        or (control / STORE_NAME).exists()
-                        or not (old / STORE_NAME).exists())
+            migrated = old is None or same or not (
+                ((old / STORE_NAME).exists()
+                 and not (control / STORE_NAME).exists())
+                or (_in_use(old) and not _in_use(control)))
         except OSError:
             migrated = True
         if not migrated:
             found.append(Refusal(
                 'NOT_MIGRATED', CONTROL_SETTING,
-                f'the deployment is not migrated: the directory '
-                f'{CONTROL_SETTING} names holds no store and the state '
-                f'directory used before holds one. Unset '
-                f'{CONTROL_SETTING} to run as before; the migration of an '
-                f'existing deployment comes with a later release'))
+                f'the deployment is not migrated: the state directory used '
+                f'before holds a store, a spawn queue, a fence or a run '
+                f'record, and the directory {CONTROL_SETTING} names holds '
+                f'none. Unset {CONTROL_SETTING} to run as before; the '
+                f'migration of an existing deployment comes with a later '
+                f'release'))
     if requires is None:
         fleet_root = Path(__file__).resolve().parent.parent
         states = _requires_states(fleet_root)

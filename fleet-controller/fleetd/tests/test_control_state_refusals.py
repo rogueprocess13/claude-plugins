@@ -132,6 +132,45 @@ class Refusals(_Sandbox):
         (self.root / 'ctl' / cs.STORE_NAME).write_text('')
         self.assertEqual(self.codes(), [])
 
+    def test_not_migrated_without_a_store(self):
+        # FLEET_STORE_ENABLE=false: there is no store file to read. A spawn
+        # queue, a fence or a run record shows the directory is in use.
+        for name in ('fleet-default-spawn-queue.jsonl', 'T-1-fence',
+                     'T-1-run.json'):
+            with self.subTest(file=name):
+                path = self.state / name
+                path.write_text('')
+                env = dict(self.env, FLEET_STORE_ENABLE='false')
+                self.assertEqual(self.codes(env), ['NOT_MIGRATED'])
+                # The setting is not what is read: the files are.
+                self.assertEqual(self.codes(), ['NOT_MIGRATED'])
+                # One of the three in the control root: migrated.
+                (self.root / 'ctl').mkdir(exist_ok=True)
+                moved = self.root / 'ctl' / 'T-9-run.json'
+                moved.write_text('')
+                self.assertEqual(self.codes(env), [])
+                moved.unlink()
+                path.unlink()
+        # Files that are not one of the three do not count.
+        (self.state / 'T-1-pipeline.log').write_text('')
+        (self.state / 'fleet-default-spawn-queue.jsonl.lock').write_text('')
+        self.assertEqual(self.codes(), [])
+
+    def test_not_migrated_names_no_value(self):
+        (self.state / 'T-1-fence').write_text('')
+        found = cs.refusals(self.state, self.env, requires=ok_requires)
+        self.assertEqual([r.setting for r in found], [cs.CONTROL_SETTING])
+        self.assertNotIn(str(self.root), found[0].message)
+
+    def test_a_store_in_both_and_queue_files_only_in_the_old_one(self):
+        # A copied store with the queue, fences and run records left
+        # behind is not a finished migration.
+        (self.root / 'ctl').mkdir()
+        for directory in (self.state, self.root / 'ctl'):
+            (directory / cs.STORE_NAME).write_text('')
+        (self.state / 'T-1-fence').write_text('')
+        self.assertEqual(self.codes(), ['NOT_MIGRATED'])
+
     def test_the_control_root_as_the_old_state_dir_is_not_a_migration(self):
         (self.root / 'ctl').mkdir()
         self.assertEqual(self.codes(state=self.root / 'ctl'), [])

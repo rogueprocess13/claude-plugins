@@ -125,3 +125,31 @@ Debt: the `FLEET_`/`TICKET_` pass is by prefix, not by name. A credential stored
 - **Child entries in memory.** An `INSPECTOR` or `PRESCAN` child and its parked decision live in memory only.
 - **Brackets.** fleetd opens and closes only the brackets named in section 6. Every other phase bracket is the worker's.
 - **Foreign run.** A person can start `/ticket-auto` for a ticket fleetd already dispatched; fleetd defers only when it sees the run at dispatch time.
+
+## 8. Control reads of the scratch directory (S, R)
+
+The rule (control-state-split): **control never reads, parses or sources a file in the scratch directory.** The scratch directory (`$TICKET_TMP_DIR`, else `/tmp/ticket-auto-<uid>`; `ticket-tmp.sh`, `phase_dispatch.ticket_tmp_dir`) is the workers' directory. fleetd may write a file there for a worker to read. What a worker can write there must not decide anything for control.
+
+The rule is recorded here and not enforced yet. Every read below breaks it today. Each is an exception that the later work on worker-written inputs has to remove (by giving control its own copy of the value, or by reading it from a control file); a new read of the scratch directory by fleetd or by a script fleetd runs must not be added.
+
+| Reader (run by control) | File | How it is read | What rests on it |
+|---|---|---|---|
+| `gate-check.sh` through `ticket-env.sh` | `ticket-auto-<tid>-env.sh` | sourced, when no log file is given (after `ticket_tmp_trusted`) | the log file name, `REPOS_ROOT` and every other value the gate uses |
+| `auto-merge.sh` | `ticket-auto-<tid>-env.sh` | sourced (after `ticket_tmp_trusted`; an explicit `--env-file` is not checked) | mode, Merge Policy, integration branch |
+| `orchestration.gather_merge_inputs` through `phase_dispatch._parse_env_file` | the env file the preamble named (`ENV_FILE`) | parsed as text, `export NAME="value"` lines only, never sourced | mode, Merge Policy and integration branch for fleetd's own merge decision |
+| `phase_dispatch.build_phase_contract` through `_parse_env_file` | the same env file | parsed as text | fields of the phase contract file |
+| `preamble.run_preamble` | the path of the env file, printed by `ticket-preamble.sh` | the path is taken as given and passed on as `FLEET_TICKET_ENV_FILE` | which file the two rows above read, and which file a worker sources |
+| `repos-root-resolve.sh` (in `flow.sh` and `detect-resume.sh` when fleetd runs them) | `ticket-auto-<tid>-env.sh` | one line read with `sed`, never sourced (after `ticket_tmp_trusted`) | `REPOS_ROOT` when the caller has none, so which manifest is read and written |
+| `verify-worktree.sh` | `ticket-auto-<tid>-env.sh` | one line read with `sed` (after `ticket_tmp_trusted`) | `REPOS_ROOT` for the verify worktree |
+| `plan-review.sh` (`_prv_close`) | `ticket-auto-<tid>-spawn-meta.txt` | one field read (`STEP`) | which bracket the close step ends |
+| `plog.sh`, `spawn_agent_post` (in a script fleetd runs with no log file) | `ticket-auto-<tid>-spawn-meta.txt` | fields read (`LOG_FILE`, `PHASE`, `STEP`, pids) after `ticket_tmp_trusted` | which log a line is written to; which pinger and watchdog are stopped |
+| `session-single-flight.sh` | `ticket-auto-session-<id>-ctx.txt` | read | manual router only; fleetd does not run it. Listed so the file is not taken for a control input later |
+
+What fleetd writes there and does not read back: the spawn-meta file, the context file and the phase start stamp of a phase it dispatches (`phase_dispatch.write_spawn_meta`, `write_phase_start_marker`). These are hand-offs to the worker's hooks.
+
+Notes for the work that removes the list:
+
+- `ticket_tmp_trusted` checks the file (regular, not a link, the caller's own or the named owner's, no group or other write). It does not make the content control's: with one Linux user a worker passes every one of these checks.
+- With `TICKET_TMP_OWNER_UID` and `TICKET_TMP_GROUP_GID` set, a file of the named owner is accepted as well as the caller's own. That widens who may write a file control then reads, so the reads above have to go before the two-user layout is switched on.
+- The default pidfile was in the scratch directory. With `FLEET_CONTROL_STATE_DIR` set it is in the control directory; without the setting it is still in the scratch directory, which is the last control file there.
+- The store is read by the Stop hooks inside a worker (`fleet_store_worker_by_session`). A reader without write access to the store's directory can read it only while fleetd has it open or left its side files (`fleetd/tests/test_store_readonly_spike.py`). This is the other direction (a worker reads a control file) and is listed here because the same later work has to settle it.

@@ -284,7 +284,11 @@ else
   else
     while IFS=$'\t' read -r _cs_code _cs_setting _cs_msg; do
       [ -n "$_cs_code" ] || continue
-      _var "CONTROL_STATE" "fail" "$_cs_code" "$_cs_setting" "FAIL control-state: $_cs_msg — fleetd refuses to start"
+      # The notifier (fleet-notify.sh) has no fallback directory for a
+      # control setting it cannot use: it sends nothing. Say so in the row.
+      _cs_tail="fleetd refuses to start"
+      [ "$_cs_code" = "CONTROL_DIR_NOT_ABSOLUTE" ] && _cs_tail="fleetd refuses to start and the notifier sends nothing"
+      _var "CONTROL_STATE" "fail" "$_cs_code" "$_cs_setting" "FAIL control-state: $_cs_msg — $_cs_tail"
       issues=$((issues + 1))
     done <<<"$_cs_out"
   fi

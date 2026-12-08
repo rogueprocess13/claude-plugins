@@ -183,7 +183,8 @@ _ID_RE = re.compile(r'^[A-Z][A-Z0-9-]*-\d+$')
 DEFAULT_WORKSPACE = os.environ.get('FLEETD_WORKSPACE', '.')
 
 # Path to the pidfile used for single-instance enforcement. Unset means
-# `<ticket_tmp_dir>/fleetd.pid` (see _default_pidfile).
+# `<ticket_tmp_dir>/fleetd.pid`, or `<control root>/fleetd.pid` with
+# `FLEET_CONTROL_STATE_DIR` set (see _default_pidfile).
 DEFAULT_PIDFILE = os.environ.get('FLEETD_PIDFILE') or None
 
 # Where fleetd kept its pidfile before GitHub #624. Never written any more;
@@ -192,19 +193,52 @@ DEFAULT_PIDFILE = os.environ.get('FLEETD_PIDFILE') or None
 LEGACY_PIDFILE = '/tmp/fleetd.pid'
 
 
-def _default_pidfile():
-    """The default pidfile: `fleetd.pid` in the private per-user scratch dir.
+def _default_pidfile(state_dir=None):
+    """The default pidfile: `fleetd.pid` in the private per-user scratch dir,
+    or in the control root when `FLEET_CONTROL_STATE_DIR` is set.
 
-    Resolved through phase_dispatch.ticket_tmp_dir, the same rule as
-    ticket-tmp.sh (`$TICKET_TMP_DIR`, else `/tmp/ticket-auto-<euid>`, 0700,
-    refused when planted or loose). Shared /tmp let another local user plant
-    the pidfile, a symlink or a hard link to one of our files (GitHub #624).
-    Raises OSError when the scratch dir is refused or cannot be resolved.
+    Today's layout: resolved through phase_dispatch.ticket_tmp_dir, the same
+    rule as ticket-tmp.sh (`$TICKET_TMP_DIR`, else `/tmp/ticket-auto-<euid>`,
+    0700, refused when planted or loose). Shared /tmp let another local user
+    plant the pidfile, a symlink or a hard link to one of our files (GitHub
+    #624). Raises OSError when the scratch dir is refused or cannot be
+    resolved.
+
+    Split layout (control-state-split): `<control root>/fleetd.pid`. The
+    scratch directory is the workers' directory there, and the single-instance
+    lock is a control file. The scratch directory is not resolved or created
+    for it. A setting that cannot be used (fleetd refuses to start on it)
+    reads as today's layout.
     """
+    try:
+        if _control_state.split():
+            return _control_state.path('pidfile', state_dir)
+    except _control_state.ControlStateError:
+        pass
     if _phase_mod is None:
         raise OSError('fleetd.phase_dispatch is unavailable; set FLEETD_PIDFILE')
-    return _control_state.path('pidfile',
+    return _control_state.path('pidfile', environ={},
                                scratch=_phase_mod.ticket_tmp_dir())
+
+
+def _old_pidfiles():
+    """Where a default pidfile may still be held by a fleetd started before:
+    the legacy `/tmp/fleetd.pid`, and with `FLEET_CONTROL_STATE_DIR` set the
+    scratch pidfile (`$TICKET_TMP_DIR/fleetd.pid` and the per-uid default),
+    which is where a fleetd without the setting keeps it. Paths only: the
+    scratch directory is neither created nor checked, and `InstanceLock`
+    opens each one read-only.
+    """
+    old = [LEGACY_PIDFILE]
+    if _control_state.split():
+        # Today's name in each scratch place, from the resolver (the
+        # empty environment asks for today's layout).
+        for scratch in (os.environ.get('TICKET_TMP_DIR') or '',
+                        f'/tmp/ticket-auto-{os.geteuid()}'):
+            if scratch:
+                old.append(str(_control_state.path(
+                    'pidfile', environ={}, scratch=scratch)))
+    return old
 
 
 def _abs_log_dir(value):
@@ -337,24 +371,39 @@ class InstanceLock:
     """
 
     def __init__(self, pidfile_path, legacy_path=None, version=''):
+        # `legacy_path`: one path, or several, where an older fleetd kept
+        # the default pidfile. Each is probed read-only before the lock is
+        # taken and never written.
         self._path = Path(pidfile_path)
         # Line 2 of the pidfile (installed-root-resolution): the version this
         # fleetd runs. Line 1 stays the PID alone.
         self._version = re.sub(r'[^A-Za-z0-9._+-]', '', str(version or ''))[:64]
-        self._legacy = Path(legacy_path) if legacy_path else None
+        if not legacy_path:
+            legacy = []
+        elif isinstance(legacy_path, (str, os.PathLike)):
+            legacy = [legacy_path]
+        else:
+            legacy = list(legacy_path)
+        self._legacy_paths = [Path(p) for p in legacy if p]
+        self._legacy = self._legacy_paths[0] if self._legacy_paths else None
         self._fd = None
 
     def _legacy_holder_alive(self):
-        """True when an older fleetd of this uid still holds the legacy pidfile.
+        """The old pidfile an older fleetd of this uid still holds, or None.
 
-        Read-only probe: no O_CREAT, no write, O_NOFOLLOW. A file that is not
-        ours (or not a regular file) is ignored, so a planted legacy file can
-        never block startup.
+        Read-only probe of each old place: no O_CREAT, no write, O_NOFOLLOW.
+        A file that is not ours (or not a regular file) is ignored, so a
+        planted file can never block startup.
         """
-        if self._legacy is None or self._legacy == self._path:
-            return False
+        for legacy in self._legacy_paths:
+            if legacy != self._path and self._held(legacy):
+                return legacy
+        return None
+
+    @staticmethod
+    def _held(legacy):
         try:
-            fd = os.open(self._legacy, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            fd = os.open(legacy, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         except OSError:
             return False
         try:
@@ -412,9 +461,10 @@ class InstanceLock:
             self._fd = None
             sys.exit(1)
 
-        if self._legacy_holder_alive():
+        held = self._legacy_holder_alive()
+        if held:
             print(
-                f"fleetd: an older fleetd still holds {self._legacy}. "
+                f"fleetd: an older fleetd still holds {held}. "
                 f"Stop it before starting this one. Refusing to start.",
                 file=sys.stderr,
             )
@@ -4089,7 +4139,7 @@ class Supervisor:
         self._pidfile_is_default = not self._pidfile
         if self._pidfile_is_default:
             try:
-                self._pidfile = _default_pidfile()
+                self._pidfile = _default_pidfile(self._state_dir)
             except OSError as e:
                 print(f"fleetd: cannot resolve the default pidfile: {e}", file=sys.stderr)
                 sys.exit(1)
@@ -4107,7 +4157,7 @@ class Supervisor:
         )
         self._lock = InstanceLock(
             self._pidfile,
-            legacy_path=LEGACY_PIDFILE if self._pidfile_is_default else None,
+            legacy_path=_old_pidfiles() if self._pidfile_is_default else None,
             version=_fleet_plugin_version(),
         )
         # Version check (installed-root-resolution, PR B). `exit_code` is
