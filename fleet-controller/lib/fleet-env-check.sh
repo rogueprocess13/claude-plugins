@@ -441,6 +441,69 @@ if [ -n "$_FEC_SELF_DIR" ] && [ -f "$_FEC_SELF_DIR/lib-sync-check.sh" ]; then
   done < <(sed -n '/^LIB_SYNC|/p' <<<"$_ls_out")
 fi
 
+# ── Worker environment (FLEET_WORKER_ENV_MODE, FLEET_WORKER_ENV_ALLOW) ───────
+# fleetd/worker_env.py decides which of fleetd's environment names a worker
+# gets. Its `check` prints names and rules only; this section prints no value
+# either. Every row here is ok, info or warn, never an issue: a typing error
+# in the mode reads as `inherit` (today's environment), and a failed preflight
+# is a reason to stay on `inherit`, not a reason for fleetd to refuse to start.
+# WORKER_ENV_PREFLIGHT runs only in `allowlist` mode: the three commands every
+# worker needs, started by worker_env.py with exactly the environment an
+# allowlist worker would get from this one. It is not a security boundary (fleet-controller
+# CLAUDE.md, "Worker environment").
+_we_py=""
+if [ -n "$_FEC_SELF_DIR" ] && [ -f "$_FEC_SELF_DIR/plugin-root.sh" ]; then
+  _we_py=$(bash "$_FEC_SELF_DIR/plugin-root.sh" file fleet-controller fleetd/worker_env.py 2>/dev/null) || _we_py=""
+fi
+if [ -n "$_we_py" ] && [ -f "$_we_py" ] && command -v python3 &>/dev/null; then
+  _we_out=$(python3 "$_we_py" check 2>/dev/null) || _we_out=""
+  _we_mode="" _we_valid="1" _we_refused="" _we_invalid="0"
+  _we_keep=()
+  while IFS='|' read -r _we_kind _we_a _we_b; do
+    case "$_we_kind" in
+    MODE) _we_mode="$_we_a" _we_valid="$_we_b" ;;
+    REFUSED) _we_refused="${_we_refused:+$_we_refused }$_we_a" ;;
+    INVALID) _we_invalid="$_we_a" ;;
+    KEEP) _we_keep+=("$_we_a") ;;
+    esac
+  done <<<"$_we_out"
+  if [ -z "$_we_mode" ]; then
+    _var "WORKER_ENV_MODE" "warn" "unknown" "fleetd/worker_env.py" "the check did not run; fleetd reads the setting itself at start"
+  else
+    _we_note=""
+    [ "$_we_valid" = "1" ] || _we_note="FLEET_WORKER_ENV_MODE is not 'inherit' or 'allowlist'; fleetd reads it as 'inherit'"
+    [ -z "$_we_refused" ] || _we_note="${_we_note:+$_we_note; }FLEET_WORKER_ENV_ALLOW names never passed to a worker: $_we_refused"
+    [ "$_we_invalid" = "0" ] || _we_note="${_we_note:+$_we_note; }FLEET_WORKER_ENV_ALLOW entries that are not a setting name (not shown; a setting that holds '=' is not used at all): $_we_invalid"
+    if [ -n "$_we_note" ]; then
+      _var "WORKER_ENV_MODE" "warn" "$_we_mode" "env" "$_we_note"
+    elif [ "$_we_mode" = "allowlist" ]; then
+      _var "WORKER_ENV_MODE" "ok" "$_we_mode" "env" "a worker gets the listed names only (${#_we_keep[@]} of this environment); not a security boundary"
+    else
+      _var "WORKER_ENV_MODE" "ok" "$_we_mode" "env (default: inherit)" "a worker gets fleetd's whole environment; <state dir>/worker-env-report.json lists what allowlist would drop"
+    fi
+  fi
+  if [ "$_we_mode" = "allowlist" ] && [ "$_we_valid" = "1" ]; then
+    # worker_env.py starts each command itself and gives it the worker's
+    # environment as its environment: no value is ever on a command line.
+    _we_failed="" _we_ran="" _we_missing=""
+    while IFS='|' read -r _we_kind _we_cmd _we_res; do
+      [ "$_we_kind" = "PREFLIGHT" ] || continue
+      case "$_we_res" in
+      ok) _we_ran="${_we_ran:+$_we_ran, }$_we_cmd" ;;
+      failed) _we_failed="${_we_failed:+$_we_failed, }$_we_cmd" ;;
+      *) _we_missing="${_we_missing:+$_we_missing, }$_we_cmd" ;;
+      esac
+    done < <(python3 "$_we_py" preflight 2>/dev/null)
+    _we_note="${_we_ran:+passed: $_we_ran}"
+    [ -z "$_we_missing" ] || _we_note="${_we_note:+$_we_note; }not found, so not run: $_we_missing"
+    if [ -n "$_we_failed" ]; then
+      _var "WORKER_ENV_PREFLIGHT" "warn" "failed" "allowlist environment" "failed with the names a worker would get: $_we_failed. Stay on inherit, or add the missing name to FLEET_WORKER_ENV_ALLOW${_we_note:+ ($_we_note)}"
+    else
+      _var "WORKER_ENV_PREFLIGHT" "ok" "passed" "allowlist environment" "${_we_note:-no command was run}"
+    fi
+  fi
+fi
+
 # ── Minimum versions between plugins (requires.tsv, lib/plugin-root.sh) ──────
 # One PLUGIN_REQUIRES row per minimum version a plugin's requires.tsv names:
 # ok, or warn when the needed plugin is older than the minimum or not

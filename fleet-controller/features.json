@@ -382,6 +382,19 @@
       "docs": "fleet-controller/CLAUDE.md#configuration"
     },
     {
+      "name": "FLEET_WORKER_ENV_MODE",
+      "plugin": "fleet-controller",
+      "default": "inherit",
+      "on_value": "allowlist",
+      "values": ["inherit", "allowlist"],
+      "category": "safety",
+      "summary": "Which of fleetd's environment names a worker gets. inherit: all of them, as before. allowlist: only names on a list in fleetd/worker_env.py (base names, the settings in this catalog, the settings the worker-side scripts read, and named groups for the model, GitHub, tracker, telemetry, verify and toolchain), and no name on the never-list. FLEET_WORKER_ENV_ALLOW (names separated by spaces or commas) adds project names. The exporter and the observer get fleetd's environment in both modes.",
+      "requires": [],
+      "recommend": "situational",
+      "why": "Structure for the later control and worker separation, not a security boundary: a worker is the same Linux user as fleetd, so it can still read fleetd's environment from /proc, the same credential files and the control state. allowlist does keep the notifier token, the dashboard and fleetd tokens, fleetd's telemetry header setting and the loader names (LD_PRELOAD, PYTHONPATH, BASH_ENV and others) out of a worker's own environment, and these stay out even when FLEET_WORKER_ENV_ALLOW names them. A worker still gets the GitHub, tracker, model and telemetry credentials; later phases remove them. Rollout: stay on inherit, read <state dir>/worker-env-report.json (names and rules only, mode 0600) beside a real run to see what allowlist would drop, add the names the project needs to FLEET_WORKER_ENV_ALLOW, run fleet-env-check (row WORKER_ENV_PREFLIGHT), try one ticket with a verify phase, then switch. Both settings are read from fleetd's environment, so a change needs a fleetd restart. An unknown value reads as inherit, with one log line and a warning row. Known limit in allowlist: a worker has no notifier token, so a worker-side script cannot post a notice itself; whether fleetd then sends each such notice is not yet checked on a live run.",
+      "docs": "fleet-controller/CLAUDE.md#configuration"
+    },
+    {
       "name": "FLEET_WORKER_PLAYWRIGHT_MCP",
       "plugin": "fleet-controller",
       "default": "true",

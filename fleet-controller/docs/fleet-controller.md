@@ -36,7 +36,7 @@ Parent orchestrator above ticket-planner and ticket-auto. Dispatches planned tic
 
 `fleetd` (`fleet-controller/fleetd/`) is the long-lived actuator that replaces cron-based fleet invocation. Bash detection engines are unchanged — fleetd invokes them as subprocesses.
 
-**Process model**: `fork()` + `exec()` with `os.setpgid(0, 0)` for process-group isolation. The self-pipe trick handles `SIGCHLD` → `waitpid` reaping without async-signal-unsafe operations in the signal handler.
+**Process model**: one module, `fleetd/spawn_backend.py`, starts, signals, checks and reaps every worker and sidecar; a test fails when another fleetd module forks, signals a group or waits for a child. A start is `fork()` + `exec()`; the child leads its own process group (`os.setpgid(0, 0)`), or its own session with no controlling terminal when `FLEET_WORKER_NEW_SESSION=true` (`os.setsid()`). fleetd opens the worker's two output files itself and passes the descriptors. Before a signal, the backend compares the process's start time with the one it recorded, so a reused process id is never signalled. The self-pipe trick handles `SIGCHLD`; reaping waits only for the processes the backend started, one by one, never for any child. The worker's environment is built by `fleetd/worker_env.py` (`FLEET_WORKER_ENV_MODE`, default `inherit`). None of this is a security boundary: fleetd and its workers are one Linux user.
 
 **Kill escalation**: Cooperative stop (stop files) → grace → `SIGTERM` to process group → grace → `SIGKILL` to process group, with zombie-aware liveness checks (`waitpid` before `kill -0`).
 

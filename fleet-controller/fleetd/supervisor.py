@@ -45,6 +45,10 @@ from fleetd import log_dir as _log_dir_mod  # noqa: E402
 # process. Pure stdlib; a missing file is a broken install.
 from fleetd import spawn_backend as _spawn_backend  # noqa: E402
 
+# The environment of a process fleetd starts: mode, lists, never-list and the
+# names-only report. Pure stdlib; a missing file is a broken install.
+from fleetd import worker_env as _worker_env  # noqa: E402
+
 # The OTel exporter module. otel.py is pure stdlib at import time — its
 # opentelemetry dependency is imported lazily inside the exporter *process*,
 # never here — so this only fails when the file itself is missing.
@@ -3158,57 +3162,66 @@ def _open_worker_output(path):
 
 
 def _build_worker_env(cmd, tid, generation, state_dir, worker_log_dir,
-                      run_id, phase, extra_env):
+                      run_id, phase, extra_env,
+                      kind=_spawn_backend.KIND_WORKER):
     """The environment a started process gets, less the identity pair.
+
+    This function collects the values fleetd sets for the process;
+    `fleetd/worker_env.py` owns the rest: the start set by mode
+    (`FLEET_WORKER_ENV_MODE`: all of fleetd's environment, or the names on
+    its lists), the order, and the never-list. A sidecar gets the `inherit`
+    start set in both modes.
 
     `FLEET_WORKER_PID` and `FLEET_WORKER_START_TICKS` are not set here: only
     the spawn backend knows them, and it removes any copy that came in with
     fleetd's own environment or with `extra_env` before it sets its own.
     """
-    worker_env = dict(os.environ)
     # What the worker was actually started with, read back by
-    # lib/verify-preflight.sh — never an inherited value.
-    worker_env.pop('FLEET_PLAYWRIGHT_MCP_CONFIG', None)
-    worker_env.pop('FLEET_WORKER_SETTING_SOURCES', None)
-    worker_env.update(_worker_env_from_argv(cmd))
-    worker_env['FLEET_GENERATION'] = str(generation)
-    worker_env['FLEET_VERSION'] = _fleet_plugin_version()
+    # lib/verify-preflight.sh — never an inherited value (the builder drops
+    # an inherited copy first).
+    fleet_values = dict(_worker_env_from_argv(cmd))
+    fleet_values['FLEET_GENERATION'] = str(generation)
+    fleet_values['FLEET_VERSION'] = _fleet_plugin_version()
     # Explicit, not inherited: the hooks (stop-capture.sh, stop-failure.sh)
     # need to resolve their own tid/generation by scanning run-registry
     # files for their session_id, and must not depend on fleetd's own
     # process having FLEET_STATE_DIR set — it may have resolved state_dir
     # via the DEFAULT_WORKSPACE fallback instead.
-    worker_env['FLEET_STATE_DIR'] = str(state_dir)
+    fleet_values['FLEET_STATE_DIR'] = str(state_dir)
     # state-root-anchor D6: the resolved, absolute per-ticket log dir, so a
     # worker never falls back to its own cwd's ./logs.
-    worker_env['FLEET_PIPELINE_LOG_DIR'] = worker_log_dir
+    fleet_values['FLEET_PIPELINE_LOG_DIR'] = worker_log_dir
     if run_id:
-        worker_env['TICKET_RUN_ID'] = run_id
+        fleet_values['TICKET_RUN_ID'] = run_id
     # Worker telemetry env (WE1-WE5) — best-effort, never blocks a spawn.
     try:
         attrs = _worker_otel_resource_attributes(run_id, tid, phase=phase)
         if attrs:
-            worker_env['OTEL_RESOURCE_ATTRIBUTES'] = attrs
-            worker_env['OTEL_BSP_SCHEDULE_DELAY'] = str(FLEET_OTEL_WORKER_EXPORT_MS)
+            fleet_values['OTEL_RESOURCE_ATTRIBUTES'] = attrs
+            fleet_values['OTEL_BSP_SCHEDULE_DELAY'] = str(FLEET_OTEL_WORKER_EXPORT_MS)
             if FLEET_OTEL_HEADERS:
-                worker_env['OTEL_EXPORTER_OTLP_HEADERS'] = FLEET_OTEL_HEADERS
+                fleet_values['OTEL_EXPORTER_OTLP_HEADERS'] = FLEET_OTEL_HEADERS
     except Exception as exc:
         print(f'fleetd: worker telemetry env failed for {tid}: {exc}',
               file=sys.stderr)
-    worker_env.update(_NON_INTERACTIVE_ENV)
-    # Never hand a worker a bare LOG_FILE inherited from fleetd's own
-    # environment (GitHub #575): Spring Boot reads it as its log file, so
-    # a `mvn test` in the worker would append to that path. Phases get
-    # their pipeline log as TAP_LOG via extra_env below.
-    worker_env.pop('LOG_FILE', None)
-    # Last, so a phase's own TAP_LOG/HB_LOG_FILE win over anything
-    # inherited from the daemon's environment — fleetd may itself have
-    # been started with one set, and a phase writing its bracket
-    # into the wrong log is silent and unrecoverable.
-    if extra_env:
-        worker_env.update({k: str(v) for k, v in extra_env.items()})
-    for name in _spawn_backend.BACKEND_INJECTED:
-        worker_env.pop(name, None)
+    fleet_values.update(_NON_INTERACTIVE_ENV)
+    # The builder then drops a bare inherited LOG_FILE (GitHub #575: Spring
+    # Boot reads it as its log file) and applies `extra_env` last, so a
+    # phase's own TAP_LOG/HB_LOG_FILE win over anything inherited from the
+    # daemon's environment — a phase writing its bracket into the wrong log
+    # is silent and unrecoverable.
+    mode, _valid = _worker_env.fleetd_mode()
+    worker_env = _worker_env.build_env(
+        kind, mode, os.environ, fleet_values, extra_env)
+    # The log lines and the report are for the operator. Nothing in them may
+    # cost a spawn or change the environment built above.
+    try:
+        _worker_env.announce(os.environ)
+        _worker_env.write_report(state_dir, _worker_env.report_for(
+            os.environ, fleet_values, extra_env, kind))
+    except Exception as exc:  # noqa: BLE001
+        print(f'fleetd: worker environment report failed for {tid}: '
+              f'{type(exc).__name__}', file=sys.stderr)
     return worker_env
 
 
@@ -3298,7 +3311,7 @@ def spawn_worker(tid, generation, state_dir, reason='dispatched',
 
     worker_env = _build_worker_env(
         cmd, tid, generation, state_dir, worker_log_dir, run_id, phase,
-        extra_env)
+        extra_env, kind=kind)
 
     # Two separate files, never merged — see docstring. fleetd opens them and
     # passes descriptors, so the backend opens nothing by path. A failure
@@ -7770,6 +7783,17 @@ class Supervisor:
                   file=sys.stderr)
         self._children.remove(sid)
 
+    def worker_env_at_start(self):
+        """Say once what is wrong with the worker environment settings and
+        write the names-only report. Never stops fleetd."""
+        try:
+            _worker_env.announce(os.environ)
+            _worker_env.write_report(
+                self._state_dir, _worker_env.report_for(os.environ))
+        except Exception as exc:  # a report must never cost the daemon
+            print(f'fleetd: worker environment report failed: '
+                  f'{type(exc).__name__}', file=sys.stderr)
+
     def ensure_log_dir_anchor(self):
         """Write the log-dir anchor at boot when it is absent (design D3).
 
@@ -7828,6 +7852,7 @@ class Supervisor:
         """
         self.acquire_lock()
         self.ensure_log_dir_anchor()
+        self.worker_env_at_start()
         self.report_stray_pipeline_logs()
         mode = 'spawn' if self._spawn_enabled else 'observe'
         print(

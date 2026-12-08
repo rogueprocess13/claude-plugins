@@ -3166,7 +3166,7 @@ Openspec change: `installed-root-resolution` (PR A and PR B). Later change: `sha
       is recorded (`META|version-change`), not prevented, until the launchers change.
 - [ ] `skill-fingerprints.json` is still refreshed only at session start.
 
-## Step 30 — Trusted control plane (Phase 1 code merged; live check open) — added 2026-12-05, updated 2026-12-07
+## Step 30 — Trusted control plane (Phase 1 code merged, live check open; Phase 2 built) — added 2026-12-05, updated 2026-12-08
 
 **The problem.** The supervisor, the dashboard, the chat bridge and every worker run as one user,
 so a worker can write a person's approval itself. Every gate reads files the worker owns.
@@ -3192,7 +3192,22 @@ dispatch table; `FLEET_PHASE_DISPATCH_ENABLE` and `FLEET_ROUTER_STEP_SHELL` stil
 flags on, a retry, a restart in the middle of a ticket, each post-dispatch item exactly once. The
 flip and the removal of the Python `needs_retro` port are a separate change.
 
-**Next.** Phases 2 to 4 of the plan, in its order. The debt page is their input list. Known
+**Phase 2, spawn backend and worker environment (`spawn-backend-and-env-allowlist`).** Structure
+for the later separation, not a security boundary: control and workers are still one user.
+
+- Pull request 1, merged (fleet 0.80.0): `fleetd/spawn_backend.py` is the one place that starts,
+  signals, checks and reaps a worker or a sidecar; a signal is checked against the recorded start
+  time; `FLEET_WORKER_NEW_SESSION` (default `false`).
+- Pull request 2 (fleet 0.82.0): `fleetd/worker_env.py` builds the worker's environment.
+  `FLEET_WORKER_ENV_MODE` defaults to `inherit`, which is the environment as before; `allowlist`
+  passes listed names only and never a control secret or a loader name; `FLEET_WORKER_ENV_ALLOW`
+  adds project names; `worker-env-report.json` lists by name what `allowlist` would drop.
+- Open, for the owner: whether the never-list should also apply in `inherit` mode; whether the
+  telemetry header value should keep going to every worker; a live run of one ticket with a verify
+  phase in `allowlist` mode before any default changes; the adopted-worker kill limit noted in the
+  0.80.0 changelog.
+
+**Next.** Phases 3 and 4 of the plan, in its order. The debt page is their input list. Known
 flake to triage separately: `ticket-auto-pipeline/lib/tests/test-verify-mode.sh` exited 141 once
 in a full local run and passes alone.
 
