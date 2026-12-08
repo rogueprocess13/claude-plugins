@@ -24,6 +24,7 @@ import signal
 import subprocess
 from pathlib import Path
 
+from fleetd import helper as _helper
 from fleetd import spawn_backend
 
 DEFAULT_TIMEOUT_SECS = 10.0
@@ -87,11 +88,18 @@ def _check(root, timeout, home, env):
         return ('missing', [], str(script))
     caller = root / 'fleetd' / '__main__.py'
     try:
-        proc = subprocess.Popen(
-            ['bash', str(script), 'entry', str(caller)],
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL, env=env, text=True,
-            start_new_session=True)
+        proc = _helper.run_helper_group(
+            'lib-sync-check',
+            lambda child_env: subprocess.Popen(
+                ['bash', str(script), 'entry', str(caller)],
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL, env=child_env, text=True,
+                start_new_session=True),
+            # The check keeps the home copy in step, also with
+            # `FLEET_SCRIPT_ROOT` set (helpers of the modules that have not
+            # moved to `helper.py` still read sibling files there), so its
+            # environment is the same in both layouts.
+            env, apply_root=False)
     except OSError as exc:
         return ('error', [], f'{type(exc).__name__}: {exc}')
     try:

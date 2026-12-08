@@ -1,0 +1,2633 @@
+{
+ "no-strict": {
+  "__main__._run_startup_env_check": [
+   {
+    "argv": [
+     "bash",
+     "<REPO>/fleet-controller/lib/fleet-env-check.sh"
+    ],
+    "call": "run",
+    "env": {
+     "FLEET_ENV_CHECK_LOG_DIR": "<TMP>/state",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true
+    }
+   }
+  ],
+  "lib_sync.check": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/home/.claude/plugins/cache/x/fc/lib/lib-sync-check.sh",
+     "entry",
+     "<TMP>/home/.claude/plugins/cache/x/fc/fleetd/__main__.py"
+    ],
+    "call": "Popen",
+    "env": {
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "start_new_session": true,
+     "stderr": "DEVNULL",
+     "stdin": "DEVNULL",
+     "stdout": "PIPE",
+     "text": true
+    }
+   }
+  ],
+  "orchestration._gh": [
+   {
+    "argv": [
+     "gh",
+     "pr",
+     "view",
+     "12"
+    ],
+    "call": "run",
+    "env": {
+     "GIVEN": "yes",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 9
+    }
+   }
+  ],
+  "orchestration._lib_script": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/lib/phase-route.sh",
+     "PR-REVIEW",
+     "<TMP>/logs/TST-1-pipeline.log"
+    ],
+    "call": "run",
+    "env": {
+     "GIVEN": "yes",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "orchestration._lib_script.timeout": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "true"
+    ],
+    "call": "run",
+    "env": {
+     "GIVEN": "yes",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 5
+    }
+   }
+  ],
+  "orchestration._pr_repo": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$MR_LIB\" >/dev/null 2>&1 && ticket_pipeline_pr_repo \"$MR_LOG\" \"$MR_PR\""
+    ],
+    "call": "run",
+    "env": {
+     "GIVEN": "yes",
+     "MR_LIB": "<TMP>/lib/manifest-read.sh",
+     "MR_LOG": "<TMP>/logs/TST-1-pipeline.log",
+     "MR_PR": "12",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "orchestration._review_route": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/lib/phase-route.sh",
+     "PR-REVIEW",
+     "<TMP>/logs/TST-1-pipeline.log"
+    ],
+    "call": "run",
+    "env": {
+     "GIVEN": "yes",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "orchestration.effective_autonomy": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/lib/autonomy.sh",
+     "effective",
+     "<TMP>/logs/TST-1-pipeline.log"
+    ],
+    "call": "run",
+    "env": {
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "orchestration.effective_autonomy.env": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/lib/autonomy.sh",
+     "effective",
+     "<TMP>/logs/TST-1-pipeline.log"
+    ],
+    "call": "run",
+    "env": {
+     "GIVEN": "yes",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 3
+    }
+   }
+  ],
+  "orchestration.run_finalize": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/lib/pipeline-finalize.sh",
+     "TST-1",
+     "3",
+     "<TMP>/logs/TST-1-pipeline.log"
+    ],
+    "call": "run",
+    "env": {
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 120
+    }
+   }
+  ],
+  "orchestration.run_worktree": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$WT_HELPER\" && release_worktree \"$WT_TID\""
+    ],
+    "call": "run",
+    "env": {
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin",
+     "WT_HELPER": "<TMP>/lib/worktree.sh",
+     "WT_TID": "TST-1"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 120
+    }
+   }
+  ],
+  "phase_dispatch.adopt_position_via_detect_resume": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/detect-resume.sh",
+     "TST-1"
+    ],
+    "call": "run",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "<REPO>/ticket-auto-pipeline/lib",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "cwd": "<TMP>",
+     "text": true,
+     "timeout": 60
+    }
+   },
+   {
+    "raised": "ResumeAdoptError"
+   }
+  ],
+  "phase_dispatch.adopt_position_via_detect_resume.no_cwd": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/detect-resume.sh",
+     "TST-1"
+    ],
+    "call": "run",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "<REPO>/ticket-auto-pipeline/lib",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "cwd": null,
+     "text": true,
+     "timeout": 60
+    }
+   },
+   {
+    "raised": "ResumeAdoptError"
+   }
+  ],
+  "phase_dispatch.capture_phase_return": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$CPR_HELPER\" && spawn_capture TICKET_ID=\"$CPR_TID\" PHASE=\"$CPR_PHASE\" RESULT_FILE=\"$CPR_FILE\""
+    ],
+    "call": "run",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "<TMP>/lib",
+     "CPR_ATTEMPT": "",
+     "CPR_FILE": "/tmp/fleetd-return-TST-1-<RANDOM>.txt",
+     "CPR_HELPER": "<TMP>/lib/spawn-helper.sh",
+     "CPR_PHASE": "IMPLEMENT",
+     "CPR_TID": "TST-1",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "phase_dispatch.capture_phase_return.attempt": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$CPR_HELPER\" && spawn_capture TICKET_ID=\"$CPR_TID\" PHASE=\"$CPR_PHASE\" RESULT_FILE=\"$CPR_FILE\" ATTEMPT=\"$CPR_ATTEMPT\""
+    ],
+    "call": "run",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "<TMP>/lib",
+     "CPR_ATTEMPT": "2",
+     "CPR_FILE": "/tmp/fleetd-return-TST-1-<RANDOM>.txt",
+     "CPR_HELPER": "<TMP>/lib/spawn-helper.sh",
+     "CPR_PHASE": "IMPLEMENT",
+     "CPR_TID": "TST-1",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "phase_dispatch.phase_bracket_open": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$PBO_HELPER\" && phase_bracket_open PHASE=\"$PBO_PHASE\" STEP=\"$PBO_STEP\" TICKET_ID=\"$PBO_TID\" DESCRIPTION=\"$PBO_DESC\" LOG_FILE=\"$PBO_LOG_FILE\" MODEL=\"$PBO_MODEL\""
+    ],
+    "call": "run",
+    "env": {
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin",
+     "PBO_DESC": "d",
+     "PBO_HELPER": "<TMP>/lib/spawn-helper.sh",
+     "PBO_LOG_FILE": "<TMP>/logs/TST-1-pipeline.log",
+     "PBO_MODEL": "m",
+     "PBO_PHASE": "IMPLEMENT",
+     "PBO_STEP": "implement",
+     "PBO_TID": "TST-1"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "phase_dispatch.phase_bracket_open.env": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$PBO_HELPER\" && phase_bracket_open PHASE=\"$PBO_PHASE\" STEP=\"$PBO_STEP\" TICKET_ID=\"$PBO_TID\" DESCRIPTION=\"$PBO_DESC\" LOG_FILE=\"$PBO_LOG_FILE\" MODEL=\"$PBO_MODEL\""
+    ],
+    "call": "run",
+    "env": {
+     "GIVEN": "yes",
+     "PATH": "/usr/bin:/bin",
+     "PBO_DESC": "",
+     "PBO_HELPER": "<TMP>/lib/spawn-helper.sh",
+     "PBO_LOG_FILE": "<TMP>/logs/TST-1-pipeline.log",
+     "PBO_MODEL": "",
+     "PBO_PHASE": "IMPLEMENT",
+     "PBO_STEP": "implement",
+     "PBO_TID": "TST-1"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "phase_dispatch.phase_terminal_write": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$PTW_HELPER\" && phase_terminal_write PHASE=\"$PTW_PHASE\" STEP=\"$PTW_STEP\" RESULT=\"$PTW_RESULT\" MSG=\"$PTW_MSG\" VERDICT=\"$PTW_VERDICT\" NEXT_PHASE=\"$PTW_NEXT_PHASE\" FAIL_ACTION=\"$PTW_FAIL_ACTION\" LOG_FILE=\"$PTW_LOG_FILE\" HB_LOG_FILE=\"$PTW_HB_LOG_FILE\" CLAUDE_LOG_FILE=\"$PTW_CLAUDE_LOG_FILE\""
+    ],
+    "call": "run",
+    "env": {
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin",
+     "PTW_CLAUDE_LOG_FILE": "",
+     "PTW_FAIL_ACTION": "stop",
+     "PTW_HB_LOG_FILE": "hb",
+     "PTW_HELPER": "<TMP>/lib/spawn-helper.sh",
+     "PTW_LOG_FILE": "<TMP>/logs/TST-1-pipeline.log",
+     "PTW_MSG": "ok",
+     "PTW_NEXT_PHASE": "",
+     "PTW_PHASE": "IMPLEMENT",
+     "PTW_RESULT": "done",
+     "PTW_STEP": "implement",
+     "PTW_VERDICT": "OK"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "phase_dispatch.phase_terminal_write.env": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$PTW_HELPER\" && phase_terminal_write PHASE=\"$PTW_PHASE\" STEP=\"$PTW_STEP\" RESULT=\"$PTW_RESULT\" MSG=\"$PTW_MSG\" VERDICT=\"$PTW_VERDICT\" NEXT_PHASE=\"$PTW_NEXT_PHASE\" FAIL_ACTION=\"$PTW_FAIL_ACTION\" LOG_FILE=\"$PTW_LOG_FILE\" HB_LOG_FILE=\"$PTW_HB_LOG_FILE\" CLAUDE_LOG_FILE=\"$PTW_CLAUDE_LOG_FILE\""
+    ],
+    "call": "run",
+    "env": {
+     "GIVEN": "yes",
+     "PATH": "/usr/bin:/bin",
+     "PTW_CLAUDE_LOG_FILE": "",
+     "PTW_FAIL_ACTION": "stop",
+     "PTW_HB_LOG_FILE": "",
+     "PTW_HELPER": "<TMP>/lib/spawn-helper.sh",
+     "PTW_LOG_FILE": "<TMP>/logs/TST-1-pipeline.log",
+     "PTW_MSG": "ok",
+     "PTW_NEXT_PHASE": "",
+     "PTW_PHASE": "IMPLEMENT",
+     "PTW_RESULT": "done",
+     "PTW_STEP": "implement",
+     "PTW_VERDICT": "OK"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "phase_dispatch.resolve_ticket_complexity": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"<TMP>/lib/ticket-dir.sh\" >/dev/null 2>&1 && source \"<TMP>/lib/notes-parse.sh\" >/dev/null 2>&1 && _dir=$(resolve_ticket_dir \"$1\" \"$2\") && get_complexity \"$_dir\"",
+     "bash",
+     "TST-1",
+     "<TMP>"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "phase_dispatch.resolve_ticket_complexity.default_lib": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"<TMP>/home/.claude/skills/lib/ticket-dir.sh\" >/dev/null 2>&1 && source \"<TMP>/home/.claude/skills/lib/notes-parse.sh\" >/dev/null 2>&1 && _dir=$(resolve_ticket_dir \"$1\" \"$2\") && get_complexity \"$_dir\"",
+     "bash",
+     "TST-1",
+     "."
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "phase_dispatch.resolve_ticket_type": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"<TMP>/lib/manifest-read.sh\" >/dev/null 2>&1 && get_ticket_manifest_field \"$1\" type",
+     "bash",
+     "TST-1"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "phase_dispatch.resolve_ticket_type.default_lib": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"<TMP>/home/.claude/skills/lib/manifest-read.sh\" >/dev/null 2>&1 && get_ticket_manifest_field \"$1\" type",
+     "bash",
+     "TST-1"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "phase_dispatch.run_gate_check": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/lib/gate-check.sh",
+     "TST-1",
+     "<TMP>/logs/TST-1-pipeline.log",
+     "hb",
+     "--mode",
+     "reapprove"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 60
+    }
+   }
+  ],
+  "preamble.run_preamble": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/lib/ticket-preamble.sh",
+     "TICKET_ID=TST-1",
+     "PROJECT_DIR=<TMP>",
+     "FROM_PLANNED=true",
+     "LOGS_DIR=<TMP>/logs",
+     "AUTONOMY=auto",
+     "BRANCH_FLAG=b",
+     "SKIP_PREFLIGHT=true"
+    ],
+    "call": "run",
+    "env": {
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin",
+     "TICKET_PLAN_REVIEW_DISPATCH": "fleetd",
+     "TICKET_RUN_TRIGGER": "fleetd"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 7
+    }
+   }
+  ],
+  "router_step._run": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/lib/router-step.sh",
+     "post-spawn"
+    ],
+    "call": "Popen",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "<TMP>/lib",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin",
+     "TICKET_RUN_TRIGGER": "fleetd"
+    },
+    "options": {
+     "cwd": "<TMP>",
+     "start_new_session": true,
+     "stderr": "PIPE",
+     "stdout": "PIPE",
+     "text": true
+    }
+   }
+  ],
+  "router_step.run_group": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/lib/router-step.sh",
+     "inspector"
+    ],
+    "call": "Popen",
+    "env": {
+     "GIVEN": "yes",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "cwd": "<TMP>",
+     "start_new_session": true,
+     "stderr": "PIPE",
+     "stdout": "PIPE",
+     "text": true
+    }
+   }
+  ],
+  "router_step.run_group.bare": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/lib/router-step.sh",
+     "inspector"
+    ],
+    "call": "Popen",
+    "env": null,
+    "options": {
+     "cwd": null,
+     "start_new_session": true,
+     "stderr": "PIPE",
+     "stdout": "PIPE",
+     "text": true
+    }
+   }
+  ]
+ },
+ "plain": {
+  "__main__._run_startup_env_check": [
+   {
+    "argv": [
+     "bash",
+     "<REPO>/fleet-controller/lib/fleet-env-check.sh"
+    ],
+    "call": "run",
+    "env": {
+     "FLEETD_HELPER_STRICT": "1",
+     "FLEET_ENV_CHECK_LOG_DIR": "<TMP>/state",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true
+    }
+   }
+  ],
+  "lib_sync.check": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/home/.claude/plugins/cache/x/fc/lib/lib-sync-check.sh",
+     "entry",
+     "<TMP>/home/.claude/plugins/cache/x/fc/fleetd/__main__.py"
+    ],
+    "call": "Popen",
+    "env": {
+     "FLEETD_HELPER_STRICT": "1",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "start_new_session": true,
+     "stderr": "DEVNULL",
+     "stdin": "DEVNULL",
+     "stdout": "PIPE",
+     "text": true
+    }
+   }
+  ],
+  "orchestration._gh": [
+   {
+    "argv": [
+     "gh",
+     "pr",
+     "view",
+     "12"
+    ],
+    "call": "run",
+    "env": {
+     "GIVEN": "yes",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 9
+    }
+   }
+  ],
+  "orchestration._lib_script": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/lib/phase-route.sh",
+     "PR-REVIEW",
+     "<TMP>/logs/TST-1-pipeline.log"
+    ],
+    "call": "run",
+    "env": {
+     "GIVEN": "yes",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "orchestration._lib_script.timeout": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "true"
+    ],
+    "call": "run",
+    "env": {
+     "GIVEN": "yes",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 5
+    }
+   }
+  ],
+  "orchestration._pr_repo": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$MR_LIB\" >/dev/null 2>&1 && ticket_pipeline_pr_repo \"$MR_LOG\" \"$MR_PR\""
+    ],
+    "call": "run",
+    "env": {
+     "GIVEN": "yes",
+     "MR_LIB": "<TMP>/lib/manifest-read.sh",
+     "MR_LOG": "<TMP>/logs/TST-1-pipeline.log",
+     "MR_PR": "12",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "orchestration._review_route": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/lib/phase-route.sh",
+     "PR-REVIEW",
+     "<TMP>/logs/TST-1-pipeline.log"
+    ],
+    "call": "run",
+    "env": {
+     "GIVEN": "yes",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "orchestration.effective_autonomy": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/lib/autonomy.sh",
+     "effective",
+     "<TMP>/logs/TST-1-pipeline.log"
+    ],
+    "call": "run",
+    "env": {
+     "FLEETD_HELPER_STRICT": "1",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "orchestration.effective_autonomy.env": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/lib/autonomy.sh",
+     "effective",
+     "<TMP>/logs/TST-1-pipeline.log"
+    ],
+    "call": "run",
+    "env": {
+     "GIVEN": "yes",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 3
+    }
+   }
+  ],
+  "orchestration.run_finalize": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/lib/pipeline-finalize.sh",
+     "TST-1",
+     "3",
+     "<TMP>/logs/TST-1-pipeline.log"
+    ],
+    "call": "run",
+    "env": {
+     "FLEETD_HELPER_STRICT": "1",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 120
+    }
+   }
+  ],
+  "orchestration.run_worktree": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$WT_HELPER\" && release_worktree \"$WT_TID\""
+    ],
+    "call": "run",
+    "env": {
+     "FLEETD_HELPER_STRICT": "1",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin",
+     "WT_HELPER": "<TMP>/lib/worktree.sh",
+     "WT_TID": "TST-1"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 120
+    }
+   }
+  ],
+  "phase_dispatch.adopt_position_via_detect_resume": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/detect-resume.sh",
+     "TST-1"
+    ],
+    "call": "run",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "<REPO>/ticket-auto-pipeline/lib",
+     "FLEETD_HELPER_STRICT": "1",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "cwd": "<TMP>",
+     "text": true,
+     "timeout": 60
+    }
+   },
+   {
+    "raised": "ResumeAdoptError"
+   }
+  ],
+  "phase_dispatch.adopt_position_via_detect_resume.no_cwd": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/detect-resume.sh",
+     "TST-1"
+    ],
+    "call": "run",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "<REPO>/ticket-auto-pipeline/lib",
+     "FLEETD_HELPER_STRICT": "1",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "cwd": null,
+     "text": true,
+     "timeout": 60
+    }
+   },
+   {
+    "raised": "ResumeAdoptError"
+   }
+  ],
+  "phase_dispatch.capture_phase_return": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$CPR_HELPER\" && spawn_capture TICKET_ID=\"$CPR_TID\" PHASE=\"$CPR_PHASE\" RESULT_FILE=\"$CPR_FILE\""
+    ],
+    "call": "run",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "<TMP>/lib",
+     "CPR_ATTEMPT": "",
+     "CPR_FILE": "/tmp/fleetd-return-TST-1-<RANDOM>.txt",
+     "CPR_HELPER": "<TMP>/lib/spawn-helper.sh",
+     "CPR_PHASE": "IMPLEMENT",
+     "CPR_TID": "TST-1",
+     "FLEETD_HELPER_STRICT": "1",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "phase_dispatch.capture_phase_return.attempt": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$CPR_HELPER\" && spawn_capture TICKET_ID=\"$CPR_TID\" PHASE=\"$CPR_PHASE\" RESULT_FILE=\"$CPR_FILE\" ATTEMPT=\"$CPR_ATTEMPT\""
+    ],
+    "call": "run",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "<TMP>/lib",
+     "CPR_ATTEMPT": "2",
+     "CPR_FILE": "/tmp/fleetd-return-TST-1-<RANDOM>.txt",
+     "CPR_HELPER": "<TMP>/lib/spawn-helper.sh",
+     "CPR_PHASE": "IMPLEMENT",
+     "CPR_TID": "TST-1",
+     "FLEETD_HELPER_STRICT": "1",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "phase_dispatch.phase_bracket_open": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$PBO_HELPER\" && phase_bracket_open PHASE=\"$PBO_PHASE\" STEP=\"$PBO_STEP\" TICKET_ID=\"$PBO_TID\" DESCRIPTION=\"$PBO_DESC\" LOG_FILE=\"$PBO_LOG_FILE\" MODEL=\"$PBO_MODEL\""
+    ],
+    "call": "run",
+    "env": {
+     "FLEETD_HELPER_STRICT": "1",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin",
+     "PBO_DESC": "d",
+     "PBO_HELPER": "<TMP>/lib/spawn-helper.sh",
+     "PBO_LOG_FILE": "<TMP>/logs/TST-1-pipeline.log",
+     "PBO_MODEL": "m",
+     "PBO_PHASE": "IMPLEMENT",
+     "PBO_STEP": "implement",
+     "PBO_TID": "TST-1"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "phase_dispatch.phase_bracket_open.env": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$PBO_HELPER\" && phase_bracket_open PHASE=\"$PBO_PHASE\" STEP=\"$PBO_STEP\" TICKET_ID=\"$PBO_TID\" DESCRIPTION=\"$PBO_DESC\" LOG_FILE=\"$PBO_LOG_FILE\" MODEL=\"$PBO_MODEL\""
+    ],
+    "call": "run",
+    "env": {
+     "GIVEN": "yes",
+     "PATH": "/usr/bin:/bin",
+     "PBO_DESC": "",
+     "PBO_HELPER": "<TMP>/lib/spawn-helper.sh",
+     "PBO_LOG_FILE": "<TMP>/logs/TST-1-pipeline.log",
+     "PBO_MODEL": "",
+     "PBO_PHASE": "IMPLEMENT",
+     "PBO_STEP": "implement",
+     "PBO_TID": "TST-1"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "phase_dispatch.phase_terminal_write": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$PTW_HELPER\" && phase_terminal_write PHASE=\"$PTW_PHASE\" STEP=\"$PTW_STEP\" RESULT=\"$PTW_RESULT\" MSG=\"$PTW_MSG\" VERDICT=\"$PTW_VERDICT\" NEXT_PHASE=\"$PTW_NEXT_PHASE\" FAIL_ACTION=\"$PTW_FAIL_ACTION\" LOG_FILE=\"$PTW_LOG_FILE\" HB_LOG_FILE=\"$PTW_HB_LOG_FILE\" CLAUDE_LOG_FILE=\"$PTW_CLAUDE_LOG_FILE\""
+    ],
+    "call": "run",
+    "env": {
+     "FLEETD_HELPER_STRICT": "1",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin",
+     "PTW_CLAUDE_LOG_FILE": "",
+     "PTW_FAIL_ACTION": "stop",
+     "PTW_HB_LOG_FILE": "hb",
+     "PTW_HELPER": "<TMP>/lib/spawn-helper.sh",
+     "PTW_LOG_FILE": "<TMP>/logs/TST-1-pipeline.log",
+     "PTW_MSG": "ok",
+     "PTW_NEXT_PHASE": "",
+     "PTW_PHASE": "IMPLEMENT",
+     "PTW_RESULT": "done",
+     "PTW_STEP": "implement",
+     "PTW_VERDICT": "OK"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "phase_dispatch.phase_terminal_write.env": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$PTW_HELPER\" && phase_terminal_write PHASE=\"$PTW_PHASE\" STEP=\"$PTW_STEP\" RESULT=\"$PTW_RESULT\" MSG=\"$PTW_MSG\" VERDICT=\"$PTW_VERDICT\" NEXT_PHASE=\"$PTW_NEXT_PHASE\" FAIL_ACTION=\"$PTW_FAIL_ACTION\" LOG_FILE=\"$PTW_LOG_FILE\" HB_LOG_FILE=\"$PTW_HB_LOG_FILE\" CLAUDE_LOG_FILE=\"$PTW_CLAUDE_LOG_FILE\""
+    ],
+    "call": "run",
+    "env": {
+     "GIVEN": "yes",
+     "PATH": "/usr/bin:/bin",
+     "PTW_CLAUDE_LOG_FILE": "",
+     "PTW_FAIL_ACTION": "stop",
+     "PTW_HB_LOG_FILE": "",
+     "PTW_HELPER": "<TMP>/lib/spawn-helper.sh",
+     "PTW_LOG_FILE": "<TMP>/logs/TST-1-pipeline.log",
+     "PTW_MSG": "ok",
+     "PTW_NEXT_PHASE": "",
+     "PTW_PHASE": "IMPLEMENT",
+     "PTW_RESULT": "done",
+     "PTW_STEP": "implement",
+     "PTW_VERDICT": "OK"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "phase_dispatch.resolve_ticket_complexity": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"<TMP>/lib/ticket-dir.sh\" >/dev/null 2>&1 && source \"<TMP>/lib/notes-parse.sh\" >/dev/null 2>&1 && _dir=$(resolve_ticket_dir \"$1\" \"$2\") && get_complexity \"$_dir\"",
+     "bash",
+     "TST-1",
+     "<TMP>"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "phase_dispatch.resolve_ticket_complexity.default_lib": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"<TMP>/home/.claude/skills/lib/ticket-dir.sh\" >/dev/null 2>&1 && source \"<TMP>/home/.claude/skills/lib/notes-parse.sh\" >/dev/null 2>&1 && _dir=$(resolve_ticket_dir \"$1\" \"$2\") && get_complexity \"$_dir\"",
+     "bash",
+     "TST-1",
+     "."
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "phase_dispatch.resolve_ticket_type": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"<TMP>/lib/manifest-read.sh\" >/dev/null 2>&1 && get_ticket_manifest_field \"$1\" type",
+     "bash",
+     "TST-1"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "phase_dispatch.resolve_ticket_type.default_lib": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"<TMP>/home/.claude/skills/lib/manifest-read.sh\" >/dev/null 2>&1 && get_ticket_manifest_field \"$1\" type",
+     "bash",
+     "TST-1"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "phase_dispatch.run_gate_check": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/lib/gate-check.sh",
+     "TST-1",
+     "<TMP>/logs/TST-1-pipeline.log",
+     "hb",
+     "--mode",
+     "reapprove"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 60
+    }
+   }
+  ],
+  "preamble.run_preamble": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/lib/ticket-preamble.sh",
+     "TICKET_ID=TST-1",
+     "PROJECT_DIR=<TMP>",
+     "FROM_PLANNED=true",
+     "LOGS_DIR=<TMP>/logs",
+     "AUTONOMY=auto",
+     "BRANCH_FLAG=b",
+     "SKIP_PREFLIGHT=true"
+    ],
+    "call": "run",
+    "env": {
+     "FLEETD_HELPER_STRICT": "1",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin",
+     "TICKET_PLAN_REVIEW_DISPATCH": "fleetd",
+     "TICKET_RUN_TRIGGER": "fleetd"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 7
+    }
+   }
+  ],
+  "router_step._run": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/lib/router-step.sh",
+     "post-spawn"
+    ],
+    "call": "Popen",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "<TMP>/lib",
+     "FLEETD_HELPER_STRICT": "1",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin",
+     "TICKET_RUN_TRIGGER": "fleetd"
+    },
+    "options": {
+     "cwd": "<TMP>",
+     "start_new_session": true,
+     "stderr": "PIPE",
+     "stdout": "PIPE",
+     "text": true
+    }
+   }
+  ],
+  "router_step.run_group": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/lib/router-step.sh",
+     "inspector"
+    ],
+    "call": "Popen",
+    "env": {
+     "GIVEN": "yes",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "cwd": "<TMP>",
+     "start_new_session": true,
+     "stderr": "PIPE",
+     "stdout": "PIPE",
+     "text": true
+    }
+   }
+  ],
+  "router_step.run_group.bare": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/lib/router-step.sh",
+     "inspector"
+    ],
+    "call": "Popen",
+    "env": null,
+    "options": {
+     "cwd": null,
+     "start_new_session": true,
+     "stderr": "PIPE",
+     "stdout": "PIPE",
+     "text": true
+    }
+   }
+  ]
+ },
+ "skills-lib-empty": {
+  "__main__._run_startup_env_check": [
+   {
+    "argv": [
+     "bash",
+     "<REPO>/fleet-controller/lib/fleet-env-check.sh"
+    ],
+    "call": "run",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "",
+     "FLEETD_HELPER_STRICT": "1",
+     "FLEET_ENV_CHECK_LOG_DIR": "<TMP>/state",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true
+    }
+   }
+  ],
+  "lib_sync.check": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/home/.claude/plugins/cache/x/fc/lib/lib-sync-check.sh",
+     "entry",
+     "<TMP>/home/.claude/plugins/cache/x/fc/fleetd/__main__.py"
+    ],
+    "call": "Popen",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "",
+     "FLEETD_HELPER_STRICT": "1",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "start_new_session": true,
+     "stderr": "DEVNULL",
+     "stdin": "DEVNULL",
+     "stdout": "PIPE",
+     "text": true
+    }
+   }
+  ],
+  "orchestration._gh": [
+   {
+    "argv": [
+     "gh",
+     "pr",
+     "view",
+     "12"
+    ],
+    "call": "run",
+    "env": {
+     "GIVEN": "yes",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 9
+    }
+   }
+  ],
+  "orchestration._lib_script": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/lib/phase-route.sh",
+     "PR-REVIEW",
+     "<TMP>/logs/TST-1-pipeline.log"
+    ],
+    "call": "run",
+    "env": {
+     "GIVEN": "yes",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "orchestration._lib_script.timeout": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "true"
+    ],
+    "call": "run",
+    "env": {
+     "GIVEN": "yes",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 5
+    }
+   }
+  ],
+  "orchestration._pr_repo": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$MR_LIB\" >/dev/null 2>&1 && ticket_pipeline_pr_repo \"$MR_LOG\" \"$MR_PR\""
+    ],
+    "call": "run",
+    "env": {
+     "GIVEN": "yes",
+     "MR_LIB": "<TMP>/lib/manifest-read.sh",
+     "MR_LOG": "<TMP>/logs/TST-1-pipeline.log",
+     "MR_PR": "12",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "orchestration._review_route": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/lib/phase-route.sh",
+     "PR-REVIEW",
+     "<TMP>/logs/TST-1-pipeline.log"
+    ],
+    "call": "run",
+    "env": {
+     "GIVEN": "yes",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "orchestration.effective_autonomy": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/lib/autonomy.sh",
+     "effective",
+     "<TMP>/logs/TST-1-pipeline.log"
+    ],
+    "call": "run",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "",
+     "FLEETD_HELPER_STRICT": "1",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "orchestration.effective_autonomy.env": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/lib/autonomy.sh",
+     "effective",
+     "<TMP>/logs/TST-1-pipeline.log"
+    ],
+    "call": "run",
+    "env": {
+     "GIVEN": "yes",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 3
+    }
+   }
+  ],
+  "orchestration.run_finalize": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/lib/pipeline-finalize.sh",
+     "TST-1",
+     "3",
+     "<TMP>/logs/TST-1-pipeline.log"
+    ],
+    "call": "run",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "",
+     "FLEETD_HELPER_STRICT": "1",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 120
+    }
+   }
+  ],
+  "orchestration.run_worktree": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$WT_HELPER\" && release_worktree \"$WT_TID\""
+    ],
+    "call": "run",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "",
+     "FLEETD_HELPER_STRICT": "1",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin",
+     "WT_HELPER": "<TMP>/lib/worktree.sh",
+     "WT_TID": "TST-1"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 120
+    }
+   }
+  ],
+  "phase_dispatch.adopt_position_via_detect_resume": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/detect-resume.sh",
+     "TST-1"
+    ],
+    "call": "run",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "",
+     "FLEETD_HELPER_STRICT": "1",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "cwd": "<TMP>",
+     "text": true,
+     "timeout": 60
+    }
+   },
+   {
+    "raised": "ResumeAdoptError"
+   }
+  ],
+  "phase_dispatch.adopt_position_via_detect_resume.no_cwd": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/detect-resume.sh",
+     "TST-1"
+    ],
+    "call": "run",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "",
+     "FLEETD_HELPER_STRICT": "1",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "cwd": null,
+     "text": true,
+     "timeout": 60
+    }
+   },
+   {
+    "raised": "ResumeAdoptError"
+   }
+  ],
+  "phase_dispatch.capture_phase_return": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$CPR_HELPER\" && spawn_capture TICKET_ID=\"$CPR_TID\" PHASE=\"$CPR_PHASE\" RESULT_FILE=\"$CPR_FILE\""
+    ],
+    "call": "run",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "",
+     "CPR_ATTEMPT": "",
+     "CPR_FILE": "/tmp/fleetd-return-TST-1-<RANDOM>.txt",
+     "CPR_HELPER": "<TMP>/lib/spawn-helper.sh",
+     "CPR_PHASE": "IMPLEMENT",
+     "CPR_TID": "TST-1",
+     "FLEETD_HELPER_STRICT": "1",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "phase_dispatch.capture_phase_return.attempt": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$CPR_HELPER\" && spawn_capture TICKET_ID=\"$CPR_TID\" PHASE=\"$CPR_PHASE\" RESULT_FILE=\"$CPR_FILE\" ATTEMPT=\"$CPR_ATTEMPT\""
+    ],
+    "call": "run",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "",
+     "CPR_ATTEMPT": "2",
+     "CPR_FILE": "/tmp/fleetd-return-TST-1-<RANDOM>.txt",
+     "CPR_HELPER": "<TMP>/lib/spawn-helper.sh",
+     "CPR_PHASE": "IMPLEMENT",
+     "CPR_TID": "TST-1",
+     "FLEETD_HELPER_STRICT": "1",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "phase_dispatch.phase_bracket_open": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$PBO_HELPER\" && phase_bracket_open PHASE=\"$PBO_PHASE\" STEP=\"$PBO_STEP\" TICKET_ID=\"$PBO_TID\" DESCRIPTION=\"$PBO_DESC\" LOG_FILE=\"$PBO_LOG_FILE\" MODEL=\"$PBO_MODEL\""
+    ],
+    "call": "run",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "",
+     "FLEETD_HELPER_STRICT": "1",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin",
+     "PBO_DESC": "d",
+     "PBO_HELPER": "<TMP>/lib/spawn-helper.sh",
+     "PBO_LOG_FILE": "<TMP>/logs/TST-1-pipeline.log",
+     "PBO_MODEL": "m",
+     "PBO_PHASE": "IMPLEMENT",
+     "PBO_STEP": "implement",
+     "PBO_TID": "TST-1"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "phase_dispatch.phase_bracket_open.env": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$PBO_HELPER\" && phase_bracket_open PHASE=\"$PBO_PHASE\" STEP=\"$PBO_STEP\" TICKET_ID=\"$PBO_TID\" DESCRIPTION=\"$PBO_DESC\" LOG_FILE=\"$PBO_LOG_FILE\" MODEL=\"$PBO_MODEL\""
+    ],
+    "call": "run",
+    "env": {
+     "GIVEN": "yes",
+     "PATH": "/usr/bin:/bin",
+     "PBO_DESC": "",
+     "PBO_HELPER": "<TMP>/lib/spawn-helper.sh",
+     "PBO_LOG_FILE": "<TMP>/logs/TST-1-pipeline.log",
+     "PBO_MODEL": "",
+     "PBO_PHASE": "IMPLEMENT",
+     "PBO_STEP": "implement",
+     "PBO_TID": "TST-1"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "phase_dispatch.phase_terminal_write": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$PTW_HELPER\" && phase_terminal_write PHASE=\"$PTW_PHASE\" STEP=\"$PTW_STEP\" RESULT=\"$PTW_RESULT\" MSG=\"$PTW_MSG\" VERDICT=\"$PTW_VERDICT\" NEXT_PHASE=\"$PTW_NEXT_PHASE\" FAIL_ACTION=\"$PTW_FAIL_ACTION\" LOG_FILE=\"$PTW_LOG_FILE\" HB_LOG_FILE=\"$PTW_HB_LOG_FILE\" CLAUDE_LOG_FILE=\"$PTW_CLAUDE_LOG_FILE\""
+    ],
+    "call": "run",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "",
+     "FLEETD_HELPER_STRICT": "1",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin",
+     "PTW_CLAUDE_LOG_FILE": "",
+     "PTW_FAIL_ACTION": "stop",
+     "PTW_HB_LOG_FILE": "hb",
+     "PTW_HELPER": "<TMP>/lib/spawn-helper.sh",
+     "PTW_LOG_FILE": "<TMP>/logs/TST-1-pipeline.log",
+     "PTW_MSG": "ok",
+     "PTW_NEXT_PHASE": "",
+     "PTW_PHASE": "IMPLEMENT",
+     "PTW_RESULT": "done",
+     "PTW_STEP": "implement",
+     "PTW_VERDICT": "OK"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "phase_dispatch.phase_terminal_write.env": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$PTW_HELPER\" && phase_terminal_write PHASE=\"$PTW_PHASE\" STEP=\"$PTW_STEP\" RESULT=\"$PTW_RESULT\" MSG=\"$PTW_MSG\" VERDICT=\"$PTW_VERDICT\" NEXT_PHASE=\"$PTW_NEXT_PHASE\" FAIL_ACTION=\"$PTW_FAIL_ACTION\" LOG_FILE=\"$PTW_LOG_FILE\" HB_LOG_FILE=\"$PTW_HB_LOG_FILE\" CLAUDE_LOG_FILE=\"$PTW_CLAUDE_LOG_FILE\""
+    ],
+    "call": "run",
+    "env": {
+     "GIVEN": "yes",
+     "PATH": "/usr/bin:/bin",
+     "PTW_CLAUDE_LOG_FILE": "",
+     "PTW_FAIL_ACTION": "stop",
+     "PTW_HB_LOG_FILE": "",
+     "PTW_HELPER": "<TMP>/lib/spawn-helper.sh",
+     "PTW_LOG_FILE": "<TMP>/logs/TST-1-pipeline.log",
+     "PTW_MSG": "ok",
+     "PTW_NEXT_PHASE": "",
+     "PTW_PHASE": "IMPLEMENT",
+     "PTW_RESULT": "done",
+     "PTW_STEP": "implement",
+     "PTW_VERDICT": "OK"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "phase_dispatch.resolve_ticket_complexity": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"<TMP>/lib/ticket-dir.sh\" >/dev/null 2>&1 && source \"<TMP>/lib/notes-parse.sh\" >/dev/null 2>&1 && _dir=$(resolve_ticket_dir \"$1\" \"$2\") && get_complexity \"$_dir\"",
+     "bash",
+     "TST-1",
+     "<TMP>"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "phase_dispatch.resolve_ticket_complexity.default_lib": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"/ticket-dir.sh\" >/dev/null 2>&1 && source \"/notes-parse.sh\" >/dev/null 2>&1 && _dir=$(resolve_ticket_dir \"$1\" \"$2\") && get_complexity \"$_dir\"",
+     "bash",
+     "TST-1",
+     "."
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "phase_dispatch.resolve_ticket_type": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"<TMP>/lib/manifest-read.sh\" >/dev/null 2>&1 && get_ticket_manifest_field \"$1\" type",
+     "bash",
+     "TST-1"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "phase_dispatch.resolve_ticket_type.default_lib": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"/manifest-read.sh\" >/dev/null 2>&1 && get_ticket_manifest_field \"$1\" type",
+     "bash",
+     "TST-1"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "phase_dispatch.run_gate_check": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/lib/gate-check.sh",
+     "TST-1",
+     "<TMP>/logs/TST-1-pipeline.log",
+     "hb",
+     "--mode",
+     "reapprove"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 60
+    }
+   }
+  ],
+  "preamble.run_preamble": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/lib/ticket-preamble.sh",
+     "TICKET_ID=TST-1",
+     "PROJECT_DIR=<TMP>",
+     "FROM_PLANNED=true",
+     "LOGS_DIR=<TMP>/logs",
+     "AUTONOMY=auto",
+     "BRANCH_FLAG=b",
+     "SKIP_PREFLIGHT=true"
+    ],
+    "call": "run",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "",
+     "FLEETD_HELPER_STRICT": "1",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin",
+     "TICKET_PLAN_REVIEW_DISPATCH": "fleetd",
+     "TICKET_RUN_TRIGGER": "fleetd"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 7
+    }
+   }
+  ],
+  "router_step._run": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/lib/router-step.sh",
+     "post-spawn"
+    ],
+    "call": "Popen",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "",
+     "FLEETD_HELPER_STRICT": "1",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin",
+     "TICKET_RUN_TRIGGER": "fleetd"
+    },
+    "options": {
+     "cwd": "<TMP>",
+     "start_new_session": true,
+     "stderr": "PIPE",
+     "stdout": "PIPE",
+     "text": true
+    }
+   }
+  ],
+  "router_step.run_group": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/lib/router-step.sh",
+     "inspector"
+    ],
+    "call": "Popen",
+    "env": {
+     "GIVEN": "yes",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "cwd": "<TMP>",
+     "start_new_session": true,
+     "stderr": "PIPE",
+     "stdout": "PIPE",
+     "text": true
+    }
+   }
+  ],
+  "router_step.run_group.bare": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/lib/router-step.sh",
+     "inspector"
+    ],
+    "call": "Popen",
+    "env": null,
+    "options": {
+     "cwd": null,
+     "start_new_session": true,
+     "stderr": "PIPE",
+     "stdout": "PIPE",
+     "text": true
+    }
+   }
+  ]
+ },
+ "skills-lib-inherited": {
+  "__main__._run_startup_env_check": [
+   {
+    "argv": [
+     "bash",
+     "<REPO>/fleet-controller/lib/fleet-env-check.sh"
+    ],
+    "call": "run",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "/inherited/skills/lib",
+     "FLEETD_HELPER_STRICT": "1",
+     "FLEET_ENV_CHECK_LOG_DIR": "<TMP>/state",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true
+    }
+   }
+  ],
+  "lib_sync.check": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/home/.claude/plugins/cache/x/fc/lib/lib-sync-check.sh",
+     "entry",
+     "<TMP>/home/.claude/plugins/cache/x/fc/fleetd/__main__.py"
+    ],
+    "call": "Popen",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "/inherited/skills/lib",
+     "FLEETD_HELPER_STRICT": "1",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "start_new_session": true,
+     "stderr": "DEVNULL",
+     "stdin": "DEVNULL",
+     "stdout": "PIPE",
+     "text": true
+    }
+   }
+  ],
+  "orchestration._gh": [
+   {
+    "argv": [
+     "gh",
+     "pr",
+     "view",
+     "12"
+    ],
+    "call": "run",
+    "env": {
+     "GIVEN": "yes",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 9
+    }
+   }
+  ],
+  "orchestration._lib_script": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/lib/phase-route.sh",
+     "PR-REVIEW",
+     "<TMP>/logs/TST-1-pipeline.log"
+    ],
+    "call": "run",
+    "env": {
+     "GIVEN": "yes",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "orchestration._lib_script.timeout": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "true"
+    ],
+    "call": "run",
+    "env": {
+     "GIVEN": "yes",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 5
+    }
+   }
+  ],
+  "orchestration._pr_repo": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$MR_LIB\" >/dev/null 2>&1 && ticket_pipeline_pr_repo \"$MR_LOG\" \"$MR_PR\""
+    ],
+    "call": "run",
+    "env": {
+     "GIVEN": "yes",
+     "MR_LIB": "<TMP>/lib/manifest-read.sh",
+     "MR_LOG": "<TMP>/logs/TST-1-pipeline.log",
+     "MR_PR": "12",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "orchestration._review_route": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/lib/phase-route.sh",
+     "PR-REVIEW",
+     "<TMP>/logs/TST-1-pipeline.log"
+    ],
+    "call": "run",
+    "env": {
+     "GIVEN": "yes",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "orchestration.effective_autonomy": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/lib/autonomy.sh",
+     "effective",
+     "<TMP>/logs/TST-1-pipeline.log"
+    ],
+    "call": "run",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "/inherited/skills/lib",
+     "FLEETD_HELPER_STRICT": "1",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "orchestration.effective_autonomy.env": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/lib/autonomy.sh",
+     "effective",
+     "<TMP>/logs/TST-1-pipeline.log"
+    ],
+    "call": "run",
+    "env": {
+     "GIVEN": "yes",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 3
+    }
+   }
+  ],
+  "orchestration.run_finalize": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/lib/pipeline-finalize.sh",
+     "TST-1",
+     "3",
+     "<TMP>/logs/TST-1-pipeline.log"
+    ],
+    "call": "run",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "/inherited/skills/lib",
+     "FLEETD_HELPER_STRICT": "1",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 120
+    }
+   }
+  ],
+  "orchestration.run_worktree": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$WT_HELPER\" && release_worktree \"$WT_TID\""
+    ],
+    "call": "run",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "/inherited/skills/lib",
+     "FLEETD_HELPER_STRICT": "1",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin",
+     "WT_HELPER": "<TMP>/lib/worktree.sh",
+     "WT_TID": "TST-1"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 120
+    }
+   }
+  ],
+  "phase_dispatch.adopt_position_via_detect_resume": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/detect-resume.sh",
+     "TST-1"
+    ],
+    "call": "run",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "/inherited/skills/lib",
+     "FLEETD_HELPER_STRICT": "1",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "cwd": "<TMP>",
+     "text": true,
+     "timeout": 60
+    }
+   },
+   {
+    "raised": "ResumeAdoptError"
+   }
+  ],
+  "phase_dispatch.adopt_position_via_detect_resume.no_cwd": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/detect-resume.sh",
+     "TST-1"
+    ],
+    "call": "run",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "/inherited/skills/lib",
+     "FLEETD_HELPER_STRICT": "1",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "cwd": null,
+     "text": true,
+     "timeout": 60
+    }
+   },
+   {
+    "raised": "ResumeAdoptError"
+   }
+  ],
+  "phase_dispatch.capture_phase_return": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$CPR_HELPER\" && spawn_capture TICKET_ID=\"$CPR_TID\" PHASE=\"$CPR_PHASE\" RESULT_FILE=\"$CPR_FILE\""
+    ],
+    "call": "run",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "/inherited/skills/lib",
+     "CPR_ATTEMPT": "",
+     "CPR_FILE": "/tmp/fleetd-return-TST-1-<RANDOM>.txt",
+     "CPR_HELPER": "<TMP>/lib/spawn-helper.sh",
+     "CPR_PHASE": "IMPLEMENT",
+     "CPR_TID": "TST-1",
+     "FLEETD_HELPER_STRICT": "1",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "phase_dispatch.capture_phase_return.attempt": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$CPR_HELPER\" && spawn_capture TICKET_ID=\"$CPR_TID\" PHASE=\"$CPR_PHASE\" RESULT_FILE=\"$CPR_FILE\" ATTEMPT=\"$CPR_ATTEMPT\""
+    ],
+    "call": "run",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "/inherited/skills/lib",
+     "CPR_ATTEMPT": "2",
+     "CPR_FILE": "/tmp/fleetd-return-TST-1-<RANDOM>.txt",
+     "CPR_HELPER": "<TMP>/lib/spawn-helper.sh",
+     "CPR_PHASE": "IMPLEMENT",
+     "CPR_TID": "TST-1",
+     "FLEETD_HELPER_STRICT": "1",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "phase_dispatch.phase_bracket_open": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$PBO_HELPER\" && phase_bracket_open PHASE=\"$PBO_PHASE\" STEP=\"$PBO_STEP\" TICKET_ID=\"$PBO_TID\" DESCRIPTION=\"$PBO_DESC\" LOG_FILE=\"$PBO_LOG_FILE\" MODEL=\"$PBO_MODEL\""
+    ],
+    "call": "run",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "/inherited/skills/lib",
+     "FLEETD_HELPER_STRICT": "1",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin",
+     "PBO_DESC": "d",
+     "PBO_HELPER": "<TMP>/lib/spawn-helper.sh",
+     "PBO_LOG_FILE": "<TMP>/logs/TST-1-pipeline.log",
+     "PBO_MODEL": "m",
+     "PBO_PHASE": "IMPLEMENT",
+     "PBO_STEP": "implement",
+     "PBO_TID": "TST-1"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "phase_dispatch.phase_bracket_open.env": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$PBO_HELPER\" && phase_bracket_open PHASE=\"$PBO_PHASE\" STEP=\"$PBO_STEP\" TICKET_ID=\"$PBO_TID\" DESCRIPTION=\"$PBO_DESC\" LOG_FILE=\"$PBO_LOG_FILE\" MODEL=\"$PBO_MODEL\""
+    ],
+    "call": "run",
+    "env": {
+     "GIVEN": "yes",
+     "PATH": "/usr/bin:/bin",
+     "PBO_DESC": "",
+     "PBO_HELPER": "<TMP>/lib/spawn-helper.sh",
+     "PBO_LOG_FILE": "<TMP>/logs/TST-1-pipeline.log",
+     "PBO_MODEL": "",
+     "PBO_PHASE": "IMPLEMENT",
+     "PBO_STEP": "implement",
+     "PBO_TID": "TST-1"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "phase_dispatch.phase_terminal_write": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$PTW_HELPER\" && phase_terminal_write PHASE=\"$PTW_PHASE\" STEP=\"$PTW_STEP\" RESULT=\"$PTW_RESULT\" MSG=\"$PTW_MSG\" VERDICT=\"$PTW_VERDICT\" NEXT_PHASE=\"$PTW_NEXT_PHASE\" FAIL_ACTION=\"$PTW_FAIL_ACTION\" LOG_FILE=\"$PTW_LOG_FILE\" HB_LOG_FILE=\"$PTW_HB_LOG_FILE\" CLAUDE_LOG_FILE=\"$PTW_CLAUDE_LOG_FILE\""
+    ],
+    "call": "run",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "/inherited/skills/lib",
+     "FLEETD_HELPER_STRICT": "1",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin",
+     "PTW_CLAUDE_LOG_FILE": "",
+     "PTW_FAIL_ACTION": "stop",
+     "PTW_HB_LOG_FILE": "hb",
+     "PTW_HELPER": "<TMP>/lib/spawn-helper.sh",
+     "PTW_LOG_FILE": "<TMP>/logs/TST-1-pipeline.log",
+     "PTW_MSG": "ok",
+     "PTW_NEXT_PHASE": "",
+     "PTW_PHASE": "IMPLEMENT",
+     "PTW_RESULT": "done",
+     "PTW_STEP": "implement",
+     "PTW_VERDICT": "OK"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "phase_dispatch.phase_terminal_write.env": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$PTW_HELPER\" && phase_terminal_write PHASE=\"$PTW_PHASE\" STEP=\"$PTW_STEP\" RESULT=\"$PTW_RESULT\" MSG=\"$PTW_MSG\" VERDICT=\"$PTW_VERDICT\" NEXT_PHASE=\"$PTW_NEXT_PHASE\" FAIL_ACTION=\"$PTW_FAIL_ACTION\" LOG_FILE=\"$PTW_LOG_FILE\" HB_LOG_FILE=\"$PTW_HB_LOG_FILE\" CLAUDE_LOG_FILE=\"$PTW_CLAUDE_LOG_FILE\""
+    ],
+    "call": "run",
+    "env": {
+     "GIVEN": "yes",
+     "PATH": "/usr/bin:/bin",
+     "PTW_CLAUDE_LOG_FILE": "",
+     "PTW_FAIL_ACTION": "stop",
+     "PTW_HB_LOG_FILE": "",
+     "PTW_HELPER": "<TMP>/lib/spawn-helper.sh",
+     "PTW_LOG_FILE": "<TMP>/logs/TST-1-pipeline.log",
+     "PTW_MSG": "ok",
+     "PTW_NEXT_PHASE": "",
+     "PTW_PHASE": "IMPLEMENT",
+     "PTW_RESULT": "done",
+     "PTW_STEP": "implement",
+     "PTW_VERDICT": "OK"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "phase_dispatch.resolve_ticket_complexity": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"<TMP>/lib/ticket-dir.sh\" >/dev/null 2>&1 && source \"<TMP>/lib/notes-parse.sh\" >/dev/null 2>&1 && _dir=$(resolve_ticket_dir \"$1\" \"$2\") && get_complexity \"$_dir\"",
+     "bash",
+     "TST-1",
+     "<TMP>"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "phase_dispatch.resolve_ticket_complexity.default_lib": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"/inherited/skills/lib/ticket-dir.sh\" >/dev/null 2>&1 && source \"/inherited/skills/lib/notes-parse.sh\" >/dev/null 2>&1 && _dir=$(resolve_ticket_dir \"$1\" \"$2\") && get_complexity \"$_dir\"",
+     "bash",
+     "TST-1",
+     "."
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "phase_dispatch.resolve_ticket_type": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"<TMP>/lib/manifest-read.sh\" >/dev/null 2>&1 && get_ticket_manifest_field \"$1\" type",
+     "bash",
+     "TST-1"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "phase_dispatch.resolve_ticket_type.default_lib": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"/inherited/skills/lib/manifest-read.sh\" >/dev/null 2>&1 && get_ticket_manifest_field \"$1\" type",
+     "bash",
+     "TST-1"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "phase_dispatch.run_gate_check": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/lib/gate-check.sh",
+     "TST-1",
+     "<TMP>/logs/TST-1-pipeline.log",
+     "hb",
+     "--mode",
+     "reapprove"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 60
+    }
+   }
+  ],
+  "preamble.run_preamble": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/lib/ticket-preamble.sh",
+     "TICKET_ID=TST-1",
+     "PROJECT_DIR=<TMP>",
+     "FROM_PLANNED=true",
+     "LOGS_DIR=<TMP>/logs",
+     "AUTONOMY=auto",
+     "BRANCH_FLAG=b",
+     "SKIP_PREFLIGHT=true"
+    ],
+    "call": "run",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "/inherited/skills/lib",
+     "FLEETD_HELPER_STRICT": "1",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin",
+     "TICKET_PLAN_REVIEW_DISPATCH": "fleetd",
+     "TICKET_RUN_TRIGGER": "fleetd"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 7
+    }
+   }
+  ],
+  "router_step._run": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/lib/router-step.sh",
+     "post-spawn"
+    ],
+    "call": "Popen",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "/inherited/skills/lib",
+     "FLEETD_HELPER_STRICT": "1",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin",
+     "TICKET_RUN_TRIGGER": "fleetd"
+    },
+    "options": {
+     "cwd": "<TMP>",
+     "start_new_session": true,
+     "stderr": "PIPE",
+     "stdout": "PIPE",
+     "text": true
+    }
+   }
+  ],
+  "router_step.run_group": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/lib/router-step.sh",
+     "inspector"
+    ],
+    "call": "Popen",
+    "env": {
+     "GIVEN": "yes",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "cwd": "<TMP>",
+     "start_new_session": true,
+     "stderr": "PIPE",
+     "stdout": "PIPE",
+     "text": true
+    }
+   }
+  ],
+  "router_step.run_group.bare": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/lib/router-step.sh",
+     "inspector"
+    ],
+    "call": "Popen",
+    "env": null,
+    "options": {
+     "cwd": null,
+     "start_new_session": true,
+     "stderr": "PIPE",
+     "stdout": "PIPE",
+     "text": true
+    }
+   }
+  ]
+ }
+}

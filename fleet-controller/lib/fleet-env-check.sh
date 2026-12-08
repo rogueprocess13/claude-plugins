@@ -294,6 +294,31 @@ else
   fi
 fi
 
+# ── Script root (FLEET_SCRIPT_ROOT, control-trust-audit) ─────────────────────
+# Unset: one `info` row, nothing changes. Set and usable: a `warn` row, since
+# the setting is incomplete in this version. Set and not usable: the reason
+# fleetd would refuse to start on (fleetd/helper.py `script_root_refusal`) is
+# a `fail` row here too. A row shows the code and the setting's name, never a value. A layout
+# step, not a protection: fleetd and its workers are one Linux user.
+_sr_py=""
+if [ -n "$_FEC_SELF_DIR" ] && [ -f "$_FEC_SELF_DIR/../fleetd/helper.py" ]; then
+  _sr_py="$_FEC_SELF_DIR/../fleetd/helper.py"
+fi
+if [ -z "${FLEET_SCRIPT_ROOT:-}" ]; then
+  _var "SCRIPT_ROOT" "info" "unset" "env" "fleetd finds the scripts it runs as before (CLAUDE_SKILLS_LIB, the synced skills folder, the installed plugin)"
+elif [ -z "$_sr_py" ] || ! command -v python3 &>/dev/null; then
+  _var "SCRIPT_ROOT" "warn" "set" "env" "the check did not run (fleetd/helper.py or python3 not found); fleetd checks the setting itself at start"
+else
+  _sr_out=$(python3 "$_sr_py" script-root 2>/dev/null) || true
+  if [ -z "$_sr_out" ]; then
+    _var "SCRIPT_ROOT" "warn" "set" "env" "incomplete in this version, do not use in production yet: the helpers of gate_hold.py, pusher.py and supervisor.py run this folder's scripts with sibling files from the home folder, and fleetd still keeps the home copy in step; a layout step, not a protection (one Linux user)"
+  else
+    IFS=$'\t' read -r _sr_code _sr_setting _sr_msg <<<"$_sr_out"
+    _var "SCRIPT_ROOT" "fail" "$_sr_code" "$_sr_setting" "FAIL script-root: $_sr_msg — fleetd refuses to start"
+    issues=$((issues + 1))
+  fi
+fi
+
 # ── fleetd worker spawn command ──────────────────────────────────────────────
 # CLAUDE_CMD (if set) takes precedence over CLAUDE_BIN — see supervisor.py
 # _build_worker_cmd. Validate whichever one is actually in effect resolves to

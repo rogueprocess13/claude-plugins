@@ -46,6 +46,7 @@ import time
 from collections import namedtuple
 from pathlib import Path
 
+from fleetd import helper as _helper
 from fleetd import phase_dispatch
 from fleetd import router_step as _router_step
 from fleetd import worker_file
@@ -495,10 +496,10 @@ def effective_autonomy(log_file, lib_dir=None, timeout=15, env=None):
     if not script.is_file():
         return 'manual'
     try:
-        proc = subprocess.run(['bash', str(script), 'effective',
-                               str(log_file)], capture_output=True, text=True,
-                              timeout=timeout,
-                              env={**os.environ} if env is None else env)
+        proc = _helper.run_helper(
+            'autonomy', ['bash', str(script), 'effective', str(log_file)],
+            capture_output=True, text=True, timeout=timeout,
+            env={**os.environ} if env is None else env)
     except (subprocess.TimeoutExpired, OSError):
         return 'manual'
     mode = (proc.stdout or '').strip()
@@ -614,11 +615,12 @@ def _review_terminal(log_file):
     return ''
 
 
-def _lib_script(args, env, timeout=30):
-    """Run one read-only lib script; its stdout, or '' on any failure."""
+def _lib_script(args, env, timeout=30, helper_id='lib-script'):
+    """Run one read-only lib script; its stdout, or '' on any failure.
+    `helper_id` names the script's row in `helpers.tsv`."""
     try:
-        proc = subprocess.run(args, capture_output=True, text=True,
-                              timeout=timeout, env=env)
+        proc = _helper.run_helper(helper_id, args, capture_output=True,
+                                  text=True, timeout=timeout, env=env)
     except (subprocess.TimeoutExpired, OSError):
         return ''
     return proc.stdout or ''
@@ -633,7 +635,8 @@ def _review_route(log_file, lib, env):
     script = lib / 'phase-route.sh'
     if not script.is_file() or not log_file:
         return '', ''
-    out = _lib_script(['bash', str(script), 'PR-REVIEW', str(log_file)], env)
+    out = _lib_script(['bash', str(script), 'PR-REVIEW', str(log_file)], env,
+                      helper_id='phase-route')
     found = dict(re.findall(r'^(ROUTE_[A-Z]+)=(.*)$', out, re.M))
     return found.get('ROUTE_VERDICT', ''), found.get('ROUTE_SOURCE', '')
 
@@ -651,7 +654,8 @@ def _pr_repo(log_file, pr, lib, env):
     env = dict(env, MR_LIB=str(script), MR_LOG=str(log_file), MR_PR=pr)
     out = _lib_script(
         ['bash', '-c', 'source "$MR_LIB" >/dev/null 2>&1 && '
-         'ticket_pipeline_pr_repo "$MR_LOG" "$MR_PR"'], env)
+         'ticket_pipeline_pr_repo "$MR_LOG" "$MR_PR"'], env,
+        helper_id='pr-repo')
     status, _, repo = out.strip('\n').partition('\t')
     if status == 'one' and repo.strip():
         return 'one', repo.strip()
@@ -945,8 +949,8 @@ def _gh(args, timeout, env):
     """Run `gh` with the environment given, and return its trimmed stdout,
     or None on any failure."""
     try:
-        proc = subprocess.run(['gh'] + args, capture_output=True, text=True,
-                              timeout=timeout, env=env)
+        proc = _helper.run_helper('gh', ['gh'] + args, capture_output=True,
+                                  text=True, timeout=timeout, env=env)
     except (subprocess.TimeoutExpired, OSError):
         return None
     if proc.returncode != 0:
@@ -963,6 +967,12 @@ def _append(log_file, suffix):
     worker_file.append_line_path(log_file, f'{iso}{suffix}\n')
 
 
+_WORKTREE_BASH = 'source "$WT_HELPER" && "$1" "$WT_TID"'
+# The table's function name is the first argument of that text, and the
+# sourced file can read its arguments. Only a plain function name is run.
+_FUNCTION_NAME_RE = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*\Z')
+
+
 def run_worktree(item, ctx, lib_dir=None, timeout=120):
     """Release the ticket's git worktree.
 
@@ -976,11 +986,18 @@ def run_worktree(item, ctx, lib_dir=None, timeout=120):
     if not helper.is_file():
         return StepResult('worktree', SKIPPED, 'worktree.sh not present',
                           False, None)
-    bash_cmd = f'source "$WT_HELPER" && {function} "$WT_TID"'
+    if not _FUNCTION_NAME_RE.match(function):
+        # Refused before any process starts.
+        return StepResult('worktree', FAILED,
+                          'function name refused: not a plain name', False,
+                          None)
+    # Fixed text: the function name from the table is an argument, never
+    # part of the command text.
     env = {**os.environ, 'WT_HELPER': str(helper), 'WT_TID': ctx['tid']}
     try:
-        proc = subprocess.run(['bash', '-c', bash_cmd], capture_output=True,
-                              text=True, timeout=timeout, env=env)
+        proc = _helper.run_helper(
+            'worktree', ['bash', '-c', _WORKTREE_BASH, 'bash', function],
+            capture_output=True, text=True, timeout=timeout, env=env)
     except (subprocess.TimeoutExpired, OSError) as exc:
         return StepResult('worktree', FAILED, f'{function}: {exc}', False,
                           None)
@@ -1008,8 +1025,9 @@ def run_finalize(item, ctx, lib_dir=None, timeout=120):
     args = ['bash', str(script), ctx['tid'], str(ctx.get('exit_code', 0)),
             str(ctx.get('LOG_FILE') or '')]
     try:
-        proc = subprocess.run(args, capture_output=True, text=True,
-                              timeout=timeout, env={**os.environ})
+        proc = _helper.run_helper(
+            'pipeline-finalize', args, capture_output=True, text=True,
+            timeout=timeout, env={**os.environ})
     except (subprocess.TimeoutExpired, OSError) as exc:
         return StepResult('finalize', FAILED, f'pipeline-finalize: {exc}',
                           False, None)

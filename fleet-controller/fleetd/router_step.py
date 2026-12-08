@@ -46,6 +46,7 @@ import tempfile
 from collections import namedtuple
 from pathlib import Path
 
+from fleetd import helper as _helper
 from fleetd import log_dir as _log_dir_mod
 from fleetd import phase_dispatch
 from fleetd import spawn_backend
@@ -168,9 +169,12 @@ def run_group(argv, timeout, cwd=None, env=None):
     runner for every between-phase script fleetd calls (`_run` below,
     `orchestration.run_bash_item`, `orchestration.run_flow_trigger`).
     """
-    proc = subprocess.Popen(
-        argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-        cwd=cwd, env=env, start_new_session=True)
+    proc = _helper.run_helper_group(
+        _helper.id_for_argv(argv),
+        lambda child_env: subprocess.Popen(
+            argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            cwd=cwd, env=child_env, start_new_session=True),
+        env)
     try:
         out, err = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
