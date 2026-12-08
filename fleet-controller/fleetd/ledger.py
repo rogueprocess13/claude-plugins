@@ -257,6 +257,7 @@ def scan(root):
             tail = pieces.pop()
             if last_file:
                 result.last_file, result.last_size = name, len(data)
+                result.last_line = b''
             for number_in_file, line in enumerate(pieces, start=1):
                 last_line = (last_file and not tail
                              and number_in_file == len(pieces))
