@@ -237,7 +237,7 @@ Seven endpoints:
 
 **GET /health** — documented shape (unchanged): `workers` (array), `worker_count`, `queue_depth`, `last_cycle_at`, `last_cycle_success`, `last_cycle_error`, `cycle_count`, `last_summary`, `pipeline_count`.
 
-**GET /workers/<tid>** — `tid`, `pid`, `generation`, `started_at`, `reason`, `adopted`, `phase` (latest detection cycle), `anomalies` (same cycle), `tokens_used_so_far` (summed from `META|tokens` pipeline-log entries, computed live per request), `confidence_predicted` (parsed once from the ticket's Planner Context block, then cached for the daemon's lifetime), `confidence_actual` (from the `META|planner-feedback` entry — explicit `null` until it exists, never coerced to 0). `GET /workers` returns the same shape for every worker in the child table; an empty table returns `[]`.
+**GET /workers/<tid>** — `tid`, `pid`, `generation`, `started_at` (when the worker process started; for an adopted worker the run record's stamp, not the time fleetd restarted), `adopted_at` (when this fleetd adopted the worker; `null` for a worker it started), `reason`, `adopted`, `phase` (latest detection cycle), `anomalies` (same cycle), `tokens_used_so_far` (summed from `META|tokens` pipeline-log entries, computed live per request), `confidence_predicted` (parsed once from the ticket's Planner Context block, then cached for the daemon's lifetime), `confidence_actual` (from the `META|planner-feedback` entry — explicit `null` until it exists, never coerced to 0). `GET /workers` returns the same shape for every worker in the child table; an empty table returns `[]`.
 
 ```bash
 curl -s http://127.0.0.1:21001/workers/CRE-101
