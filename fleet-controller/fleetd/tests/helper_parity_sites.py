@@ -12,6 +12,11 @@ Write the fixture again (only when a site's start is meant to change):
 
     python3 fleet-controller/fleetd/tests/helper_parity_sites.py --write
 
+The helper starts of `gate_hold.py` and `pusher.py` are a second set of
+sites with a fixture of their own (`sites-gate-hold-pusher.json`, recorded
+on `main` before those two modules moved; `test_helper_parity_hold_pusher.py`
+compares): add `--gate-hold-pusher`.
+
 Not a test file. No process is started.
 """
 import json
@@ -29,18 +34,28 @@ if str(_PLUGIN_ROOT) not in sys.path:
     sys.path.insert(0, str(_PLUGIN_ROOT))
 
 FIXTURE = _HERE / 'fixtures' / 'helper-parity' / 'sites.json'
+# The helper starts of `gate_hold.py` and `pusher.py`: a second fixture,
+# recorded on `main` before those two modules moved. The first one is not
+# written again.
+FIXTURE_HOLD_PUSHER = (_HERE / 'fixtures' / 'helper-parity'
+                       / 'sites-gate-hold-pusher.json')
 _REPO = _PLUGIN_ROOT.parent
 
 _CONSTANTS = {subprocess.PIPE: 'PIPE', subprocess.DEVNULL: 'DEVNULL',
               subprocess.STDOUT: 'STDOUT'}
 _STREAMS = ('stdin', 'stdout', 'stderr')
 _RETURN_FILE_RE = re.compile(r'fleetd-return-([A-Z]+-[0-9]+)-[^/]*\.txt')
+_GATE_SCRATCH_RE = re.compile(r'[^\s"\']*/fleetd-gate-[^/]+/')
 
 
 class _Recorder:
-    def __init__(self, tags):
+    def __init__(self, tags, replies=()):
         self.calls = []
         self._tags = tags
+        # What each start answers on stdout, in call order ('' after the
+        # last): a site that makes a second start only after a usable
+        # first answer is then recorded in full.
+        self._replies = list(replies)
 
     def _clean(self, value):
         if isinstance(value, dict):
@@ -52,6 +67,7 @@ class _Recorder:
         if isinstance(value, str):
             for real, tag in self._tags:
                 value = value.replace(real, tag)
+            value = _GATE_SCRATCH_RE.sub('<GATE-SCRATCH>/', value)
             return _RETURN_FILE_RE.sub(r'fleetd-return-\1-<RANDOM>.txt', value)
         return value
 
@@ -73,7 +89,8 @@ class _Recorder:
 
     def run(self, argv, **kwargs):
         self._note('run', argv, kwargs)
-        return subprocess.CompletedProcess(argv, 0, stdout='', stderr='')
+        out = self._replies.pop(0) if self._replies else ''
+        return subprocess.CompletedProcess(argv, 0, stdout=out, stderr='')
 
     def popen(self, argv, **kwargs):
         self._note('Popen', argv, kwargs)
@@ -200,13 +217,116 @@ def _sites(tmp):
     ]
 
 
+def _sites_hold_pusher(tmp):
+    """[(site name, callable, replies)] for every helper start of
+    `gate_hold.py` and `pusher.py`. `.default_lib` variants hand no folder
+    in, so the site looks the lib folder up itself."""
+    from fleetd import gate_hold, pusher
+
+    tmp = Path(tmp)
+    skills = tmp / 'plugin'
+    lib = skills / 'lib'
+    lib.mkdir(parents=True, exist_ok=True)
+    for script in ('gate-check.sh', 'manifest-read.sh', 'linear-api.sh',
+                   'events.sh', 'hold-question.sh', 'board-cursor.sh'):
+        (lib / script).write_text('')
+    (lib / 'board-drivers').mkdir(exist_ok=True)
+    driver = lib / 'board-drivers' / 'linear.sh'
+    driver.write_text('')
+    flow = skills / 'skills' / 'ticket-flow' / 'flow.sh'
+    flow.parent.mkdir(parents=True, exist_ok=True)
+    flow.write_text('')
+    fleet_lib = tmp / 'fleet-lib'
+    fleet_lib.mkdir(exist_ok=True)
+    (fleet_lib / 'fleet-notify.sh').write_text('')
+    log = tmp / 'logs' / 'TST-1-pipeline.log'
+    log.parent.mkdir(parents=True, exist_ok=True)
+    log.write_text('2026-01-01T00:00:00Z|META|schema|info|1\n')
+    given = {'PATH': '/usr/bin:/bin', 'GIVEN': 'yes'}
+    held_at = '2026-01-01T00:00:00Z'
+    me = '{"id": "bot"}'
+
+    return [
+        ('gate_hold.run_entry_gate', lambda: gate_hold.run_entry_gate(
+            'TST-1', 'hb', lib_dir=str(lib), timeout=7,
+            log_file=str(log)), ()),
+        ('gate_hold.run_reapprove_gate', lambda:
+            gate_hold.run_reapprove_gate('TST-1', lib_dir=str(lib)), ()),
+        ('gate_hold.run_entry_gate.default_lib', lambda:
+            gate_hold.run_entry_gate('TST-1', 'hb'), ()),
+        ('gate_hold._read_ticket_manifest', lambda:
+            gate_hold._read_ticket_manifest(
+                'TST-1', lib_dir=str(lib), repos_root=str(tmp)), ()),
+        ('gate_hold._read_ticket_manifest.no_root', lambda:
+            gate_hold._read_ticket_manifest('TST-1', lib_dir=str(lib),
+                                            timeout=4), ()),
+        ('gate_hold._read_ticket_manifest.default_lib', lambda:
+            gate_hold._read_ticket_manifest('TST-1'), ()),
+        ('gate_hold.probe_human_answer', lambda:
+            gate_hold.probe_human_answer(
+                'TST-1', 'hold-1', held_at, lib_dir=str(lib)), (me, '[]')),
+        ('gate_hold.probe_human_answer.timeout', lambda:
+            gate_hold.probe_human_answer(
+                'TST-1', 'hold-1', held_at, lib_dir=str(lib), timeout=9),
+            (me, '[]')),
+        ('gate_hold._emit_human_hold_released', lambda:
+            gate_hold._emit_human_hold_released('TST-1', lib_dir=str(lib)),
+            ()),
+        ('gate_hold.post_human_hold_comment', lambda:
+            gate_hold.post_human_hold_comment(
+                'TST-1', 'hold-1', 'the plan', [('1', 'Which one?')],
+                lib_dir=str(lib)), ()),
+        ('gate_hold.hold_question', lambda: gate_hold.hold_question(
+            'TST-1', 'complex-ticket', str(log), lib_dir=str(lib)), ()),
+        ('gate_hold.hold_question.no_reason', lambda:
+            gate_hold.hold_question('TST-1', None, str(log),
+                                    lib_dir=str(lib), timeout=3), ()),
+        ('gate_hold.post_gate_hold_comment', lambda:
+            gate_hold.post_gate_hold_comment(
+                'TST-1', 'hold-1', 'complex-ticket', lib_dir=str(lib)), ()),
+        ('gate_hold.post_gate_hold_comment.question', lambda:
+            gate_hold.post_gate_hold_comment(
+                'TST-1', 'hold-1', 'complex-ticket', lib_dir=str(lib),
+                timeout=8, question='Approve the plan.'), ()),
+        ('gate_hold.clear_needs_info_on_release', lambda:
+            gate_hold.clear_needs_info_on_release(
+                'TST-1', lib_dir=str(lib)), ()),
+        ('gate_hold.clear_needs_info_on_release.env', lambda:
+            gate_hold.clear_needs_info_on_release(
+                'TST-1', lib_dir=str(lib), timeout=6, env=dict(given)), ()),
+        ('pusher._notify_stalled', lambda: pusher._notify_stalled(
+            str(fleet_lib), str(tmp / 'state'), 'TST-1', 'linear', 3, 5),
+            ()),
+        ('pusher._cursor_get', lambda: pusher._cursor_get(
+            dict(given), str(lib), 'TST-1', 'linear'), ('4',)),
+        ('pusher._cursor_get.no_env', lambda: pusher._cursor_get(
+            None, str(lib), 'TST-1', 'linear'), ('4',)),
+        ('pusher._cursor_get.default_lib', lambda: pusher._cursor_get(
+            dict(given), None, 'TST-1', 'linear'), ('4',)),
+        ('pusher._cursor_adopt', lambda: pusher._cursor_adopt(
+            dict(given), str(lib), 'TST-1', 'linear'), ()),
+        ('pusher._cursor_advance', lambda: pusher._cursor_advance(
+            dict(given), str(lib), 'TST-1', 'linear', 4), ()),
+        ('pusher._cursor_note_failure', lambda: pusher._cursor_note_failure(
+            dict(given), str(lib), 'TST-1', 'linear'), ()),
+        ('pusher._cursor_get_attempts', lambda: pusher._cursor_get_attempts(
+            dict(given), str(lib), 'TST-1', 'linear'), ('2',)),
+        ('pusher._driver_apply', lambda: pusher._driver_apply(
+            dict(given), str(driver), 'TST-1', 'gate-held', 3,
+            {'reason': 'complex-ticket'}), ()),
+        ('pusher._driver_apply.no_data', lambda: pusher._driver_apply(
+            None, str(driver), 'TST-1', 'gate-held', 3, None), ()),
+    ]
+
+
 BASE_ENV = {'PATH': '/usr/bin:/bin', 'LANG': 'C', 'MARKER': 'from-fleetd'}
 
 
-def record_all(extra_env=None, strict=True):
+def record_all(extra_env=None, strict=True, sites=None):
     """{site: [call, ...]} for every site, in the fixed environment
     `BASE_ENV` plus `extra_env`, with `HOME` a scratch folder. `strict`
-    False leaves `FLEETD_HELPER_STRICT` out, as fleetd itself runs."""
+    False leaves `FLEETD_HELPER_STRICT` out, as fleetd itself runs.
+    `sites` is `_sites` (the default) or `_sites_hold_pusher`."""
     out = {}
     with tempfile.TemporaryDirectory(prefix='helper-parity-') as tmp:
         real_tmp = str(Path(tmp).resolve())
@@ -218,8 +338,9 @@ def record_all(extra_env=None, strict=True):
         env = dict(sorted(env.items()))
         tags = [(real_tmp, '<TMP>'), (tmp, '<TMP>'), (str(_REPO), '<REPO>')]
         with mock.patch.dict(os.environ, env, clear=True):
-            for name, call in _sites(real_tmp):
-                rec = _Recorder(tags)
+            for entry in (sites or _sites)(real_tmp):
+                name, call = entry[0], entry[1]
+                rec = _Recorder(tags, entry[2] if len(entry) > 2 else ())
                 with mock.patch('subprocess.run', rec.run), \
                         mock.patch('subprocess.Popen', rec.popen):
                     try:
@@ -234,26 +355,29 @@ def record_all(extra_env=None, strict=True):
     return out
 
 
-def record_scenarios():
-    """The environments the fixture holds: no `CLAUDE_SKILLS_LIB`; one
+def record_scenarios(sites=None):
+    """The environments a fixture holds: no `CLAUDE_SKILLS_LIB`; one
     inherited from fleetd's own environment; one set to the empty string;
     and the first again without the tests' strict switch."""
     return {
-        'plain': record_all(),
+        'plain': record_all(sites=sites),
         'skills-lib-inherited': record_all(
-            {'CLAUDE_SKILLS_LIB': '/inherited/skills/lib'}),
-        'skills-lib-empty': record_all({'CLAUDE_SKILLS_LIB': ''}),
-        'no-strict': record_all(strict=False),
+            {'CLAUDE_SKILLS_LIB': '/inherited/skills/lib'}, sites=sites),
+        'skills-lib-empty': record_all({'CLAUDE_SKILLS_LIB': ''},
+                                       sites=sites),
+        'no-strict': record_all(strict=False, sites=sites),
     }
 
 
 def main(argv):
-    data = record_scenarios()
+    hold_pusher = '--gate-hold-pusher' in argv
+    data = record_scenarios(_sites_hold_pusher if hold_pusher else None)
+    fixture = FIXTURE_HOLD_PUSHER if hold_pusher else FIXTURE
     text = json.dumps(data, indent=1, sort_keys=True) + '\n'
     if '--write' in argv:
-        FIXTURE.parent.mkdir(parents=True, exist_ok=True)
-        FIXTURE.write_text(text)
-        print(f'wrote {FIXTURE}')
+        fixture.parent.mkdir(parents=True, exist_ok=True)
+        fixture.write_text(text)
+        print(f'wrote {fixture}')
         return 0
     sys.stdout.write(text)
     return 0

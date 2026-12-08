@@ -443,6 +443,7 @@ test-fleetd:
 	python3 -m pytest fleet-controller/fleetd/tests/test_spawn_bypass.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_helpers_table.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_helper_parity.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_helper_parity_hold_pusher.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_helper_patch_canary.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_script_root.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_worker_env.py -v

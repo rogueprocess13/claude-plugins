@@ -1,0 +1,2367 @@
+{
+ "no-strict": {
+  "gate_hold._emit_human_hold_released": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source '<TMP>/plugin/lib/events.sh'; emit_event 'TST-1' human-hold-released '{}'"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "gate_hold._read_ticket_manifest": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$MANIFEST_READ\" >/dev/null 2>&1 || exit 90; get_ticket_manifest_path \"$TID\""
+    ],
+    "call": "run",
+    "env": {
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MANIFEST_READ": "<TMP>/plugin/lib/manifest-read.sh",
+     "PATH": "/usr/bin:/bin",
+     "REPOS_ROOT": "<TMP>",
+     "TID": "TST-1"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 10
+    }
+   }
+  ],
+  "gate_hold._read_ticket_manifest.default_lib": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$MANIFEST_READ\" >/dev/null 2>&1 || exit 90; get_ticket_manifest_path \"$TID\""
+    ],
+    "call": "run",
+    "env": {
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MANIFEST_READ": "<REPO>/ticket-auto-pipeline/lib/manifest-read.sh",
+     "PATH": "/usr/bin:/bin",
+     "TID": "TST-1"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 10
+    }
+   }
+  ],
+  "gate_hold._read_ticket_manifest.no_root": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$MANIFEST_READ\" >/dev/null 2>&1 || exit 90; get_ticket_manifest_path \"$TID\""
+    ],
+    "call": "run",
+    "env": {
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MANIFEST_READ": "<TMP>/plugin/lib/manifest-read.sh",
+     "PATH": "/usr/bin:/bin",
+     "TID": "TST-1"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 4
+    }
+   }
+  ],
+  "gate_hold.clear_needs_info_on_release": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$MANIFEST_READ\" || exit 90; ticket_dispatch_blocked_by_flags \"$TID\" 2>/dev/null || exit 91; bash \"$FLOW\" \"$TID\" needs-info-resolved"
+    ],
+    "call": "run",
+    "env": {
+     "FLOW": "<TMP>/plugin/skills/ticket-flow/flow.sh",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MANIFEST_READ": "<TMP>/plugin/lib/manifest-read.sh",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin",
+     "TID": "TST-1"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "gate_hold.clear_needs_info_on_release.env": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$MANIFEST_READ\" || exit 90; ticket_dispatch_blocked_by_flags \"$TID\" 2>/dev/null || exit 91; bash \"$FLOW\" \"$TID\" needs-info-resolved"
+    ],
+    "call": "run",
+    "env": {
+     "FLOW": "<TMP>/plugin/skills/ticket-flow/flow.sh",
+     "GIVEN": "yes",
+     "MANIFEST_READ": "<TMP>/plugin/lib/manifest-read.sh",
+     "PATH": "/usr/bin:/bin",
+     "TID": "TST-1"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 6
+    }
+   }
+  ],
+  "gate_hold.hold_question": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/plugin/lib/hold-question.sh",
+     "text",
+     "TST-1",
+     "complex-ticket",
+     "<TMP>/logs/TST-1-pipeline.log"
+    ],
+    "call": "run",
+    "env": {
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "stdin": "DEVNULL",
+     "text": true,
+     "timeout": 5
+    }
+   }
+  ],
+  "gate_hold.hold_question.no_reason": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/plugin/lib/hold-question.sh",
+     "text",
+     "TST-1",
+     "",
+     "<TMP>/logs/TST-1-pipeline.log"
+    ],
+    "call": "run",
+    "env": {
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "stdin": "DEVNULL",
+     "text": true,
+     "timeout": 3
+    }
+   }
+  ],
+  "gate_hold.post_gate_hold_comment": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$LINEAR_API\"; save_comment \"$TID\" \"$BODY\""
+    ],
+    "call": "run",
+    "env": {
+     "BODY": "\ud83d\udd12 **Pipeline held \u2014 waiting for approval** \u00b7 `hold-1`\n\n**Why:** This is a complex ticket, so a person must approve the plan before implementation starts.\n\nTo approve, a person runs this in their own terminal, from the tickets root:\n\n```\nbash ~/.claude/skills/ticket-approve/approve.sh TST-1\n```\n\nfleetd sees the approval on its next gate check.",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "LINEAR_API": "<TMP>/plugin/lib/linear-api.sh",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin",
+     "TID": "TST-1"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "gate_hold.post_gate_hold_comment.question": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$LINEAR_API\"; save_comment \"$TID\" \"$BODY\""
+    ],
+    "call": "run",
+    "env": {
+     "BODY": "\ud83d\udd12 **Pipeline held \u2014 waiting for approval** \u00b7 `hold-1`\n\n**Why:** This is a complex ticket, so a person must approve the plan before implementation starts.\n\nApprove the plan.\n\nTo approve, a person runs this in their own terminal, from the tickets root:\n\n```\nbash ~/.claude/skills/ticket-approve/approve.sh TST-1\n```\n\nfleetd sees the approval on its next gate check.",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "LINEAR_API": "<TMP>/plugin/lib/linear-api.sh",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin",
+     "TID": "TST-1"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 8
+    }
+   }
+  ],
+  "gate_hold.post_human_hold_comment": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$LINEAR_API\"; save_comment \"$TID\" \"$BODY\""
+    ],
+    "call": "run",
+    "env": {
+     "BODY": "\ud83d\udd12 **Pipeline held \u2014 waiting on you** \u00b7 `hold-1`\n\n**Blocks:** the plan\n\n1. Which one?\n\nReply in a comment **quoting `hold-1`** to release the pipeline.\nAnswer by number; unanswered questions will be asked again.",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "LINEAR_API": "<TMP>/plugin/lib/linear-api.sh",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin",
+     "TID": "TST-1"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   },
+   {
+    "argv": [
+     "bash",
+     "<TMP>/plugin/skills/ticket-flow/flow.sh",
+     "TST-1",
+     "needs-info"
+    ],
+    "call": "run",
+    "env": {
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "gate_hold.probe_human_answer": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source '<TMP>/plugin/lib/linear-api.sh'; get_me"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   },
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source '<TMP>/plugin/lib/linear-api.sh'; get_comments 'TST-1'"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "gate_hold.probe_human_answer.timeout": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source '<TMP>/plugin/lib/linear-api.sh'; get_me"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 9
+    }
+   },
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source '<TMP>/plugin/lib/linear-api.sh'; get_comments 'TST-1'"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 9
+    }
+   }
+  ],
+  "gate_hold.run_entry_gate": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/plugin/lib/gate-check.sh",
+     "TST-1",
+     "<GATE-SCRATCH>/TST-1-gate-probe.log",
+     "hb",
+     "--mode",
+     "entry"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 7
+    }
+   }
+  ],
+  "gate_hold.run_entry_gate.default_lib": [
+   {
+    "argv": [
+     "bash",
+     "<REPO>/ticket-auto-pipeline/lib/gate-check.sh",
+     "TST-1",
+     "<GATE-SCRATCH>/TST-1-gate-probe.log",
+     "hb",
+     "--mode",
+     "entry"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 120
+    }
+   }
+  ],
+  "gate_hold.run_reapprove_gate": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/plugin/lib/gate-check.sh",
+     "TST-1",
+     "<GATE-SCRATCH>/TST-1-gate-probe.log",
+     "",
+     "--mode",
+     "reapprove"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 120
+    }
+   }
+  ],
+  "pusher._cursor_adopt": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/plugin/lib/board-cursor.sh",
+     "adopt",
+     "TST-1",
+     "linear"
+    ],
+    "call": "run",
+    "env": {
+     "GIVEN": "yes",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "pusher._cursor_advance": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/plugin/lib/board-cursor.sh",
+     "advance",
+     "TST-1",
+     "linear",
+     "4"
+    ],
+    "call": "run",
+    "env": {
+     "GIVEN": "yes",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "pusher._cursor_get": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/plugin/lib/board-cursor.sh",
+     "get",
+     "TST-1",
+     "linear"
+    ],
+    "call": "run",
+    "env": {
+     "GIVEN": "yes",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "pusher._cursor_get.default_lib": [
+   {
+    "argv": [
+     "bash",
+     "<REPO>/ticket-auto-pipeline/lib/board-cursor.sh",
+     "get",
+     "TST-1",
+     "linear"
+    ],
+    "call": "run",
+    "env": {
+     "GIVEN": "yes",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "pusher._cursor_get.no_env": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/plugin/lib/board-cursor.sh",
+     "get",
+     "TST-1",
+     "linear"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "pusher._cursor_get_attempts": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/plugin/lib/board-cursor.sh",
+     "get-attempts",
+     "TST-1",
+     "linear"
+    ],
+    "call": "run",
+    "env": {
+     "GIVEN": "yes",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "pusher._cursor_note_failure": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/plugin/lib/board-cursor.sh",
+     "note-failure",
+     "TST-1",
+     "linear"
+    ],
+    "call": "run",
+    "env": {
+     "GIVEN": "yes",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "pusher._driver_apply": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/plugin/lib/board-drivers/linear.sh",
+     "apply",
+     "TST-1",
+     "gate-held",
+     "3",
+     "{\"reason\": \"complex-ticket\"}"
+    ],
+    "call": "run",
+    "env": {
+     "GIVEN": "yes",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 60
+    }
+   }
+  ],
+  "pusher._driver_apply.no_data": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/plugin/lib/board-drivers/linear.sh",
+     "apply",
+     "TST-1",
+     "gate-held",
+     "3",
+     "{}"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 60
+    }
+   }
+  ],
+  "pusher._notify_stalled": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source <TMP>/fleet-lib/fleet-notify.sh && fleet_slack_post TST-1 <TMP>/state 'BOARD_PROJECTION_STALLED: TST-1/linear entry seq 3 dead-lettered after 5 failed attempts'"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
+  ]
+ },
+ "plain": {
+  "gate_hold._emit_human_hold_released": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source '<TMP>/plugin/lib/events.sh'; emit_event 'TST-1' human-hold-released '{}'"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "gate_hold._read_ticket_manifest": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$MANIFEST_READ\" >/dev/null 2>&1 || exit 90; get_ticket_manifest_path \"$TID\""
+    ],
+    "call": "run",
+    "env": {
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MANIFEST_READ": "<TMP>/plugin/lib/manifest-read.sh",
+     "PATH": "/usr/bin:/bin",
+     "REPOS_ROOT": "<TMP>",
+     "TID": "TST-1"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 10
+    }
+   }
+  ],
+  "gate_hold._read_ticket_manifest.default_lib": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$MANIFEST_READ\" >/dev/null 2>&1 || exit 90; get_ticket_manifest_path \"$TID\""
+    ],
+    "call": "run",
+    "env": {
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MANIFEST_READ": "<REPO>/ticket-auto-pipeline/lib/manifest-read.sh",
+     "PATH": "/usr/bin:/bin",
+     "TID": "TST-1"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 10
+    }
+   }
+  ],
+  "gate_hold._read_ticket_manifest.no_root": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$MANIFEST_READ\" >/dev/null 2>&1 || exit 90; get_ticket_manifest_path \"$TID\""
+    ],
+    "call": "run",
+    "env": {
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MANIFEST_READ": "<TMP>/plugin/lib/manifest-read.sh",
+     "PATH": "/usr/bin:/bin",
+     "TID": "TST-1"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 4
+    }
+   }
+  ],
+  "gate_hold.clear_needs_info_on_release": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$MANIFEST_READ\" || exit 90; ticket_dispatch_blocked_by_flags \"$TID\" 2>/dev/null || exit 91; bash \"$FLOW\" \"$TID\" needs-info-resolved"
+    ],
+    "call": "run",
+    "env": {
+     "FLEETD_HELPER_STRICT": "1",
+     "FLOW": "<TMP>/plugin/skills/ticket-flow/flow.sh",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MANIFEST_READ": "<TMP>/plugin/lib/manifest-read.sh",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin",
+     "TID": "TST-1"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "gate_hold.clear_needs_info_on_release.env": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$MANIFEST_READ\" || exit 90; ticket_dispatch_blocked_by_flags \"$TID\" 2>/dev/null || exit 91; bash \"$FLOW\" \"$TID\" needs-info-resolved"
+    ],
+    "call": "run",
+    "env": {
+     "FLOW": "<TMP>/plugin/skills/ticket-flow/flow.sh",
+     "GIVEN": "yes",
+     "MANIFEST_READ": "<TMP>/plugin/lib/manifest-read.sh",
+     "PATH": "/usr/bin:/bin",
+     "TID": "TST-1"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 6
+    }
+   }
+  ],
+  "gate_hold.hold_question": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/plugin/lib/hold-question.sh",
+     "text",
+     "TST-1",
+     "complex-ticket",
+     "<TMP>/logs/TST-1-pipeline.log"
+    ],
+    "call": "run",
+    "env": {
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "stdin": "DEVNULL",
+     "text": true,
+     "timeout": 5
+    }
+   }
+  ],
+  "gate_hold.hold_question.no_reason": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/plugin/lib/hold-question.sh",
+     "text",
+     "TST-1",
+     "",
+     "<TMP>/logs/TST-1-pipeline.log"
+    ],
+    "call": "run",
+    "env": {
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "stdin": "DEVNULL",
+     "text": true,
+     "timeout": 3
+    }
+   }
+  ],
+  "gate_hold.post_gate_hold_comment": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$LINEAR_API\"; save_comment \"$TID\" \"$BODY\""
+    ],
+    "call": "run",
+    "env": {
+     "BODY": "\ud83d\udd12 **Pipeline held \u2014 waiting for approval** \u00b7 `hold-1`\n\n**Why:** This is a complex ticket, so a person must approve the plan before implementation starts.\n\nTo approve, a person runs this in their own terminal, from the tickets root:\n\n```\nbash ~/.claude/skills/ticket-approve/approve.sh TST-1\n```\n\nfleetd sees the approval on its next gate check.",
+     "FLEETD_HELPER_STRICT": "1",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "LINEAR_API": "<TMP>/plugin/lib/linear-api.sh",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin",
+     "TID": "TST-1"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "gate_hold.post_gate_hold_comment.question": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$LINEAR_API\"; save_comment \"$TID\" \"$BODY\""
+    ],
+    "call": "run",
+    "env": {
+     "BODY": "\ud83d\udd12 **Pipeline held \u2014 waiting for approval** \u00b7 `hold-1`\n\n**Why:** This is a complex ticket, so a person must approve the plan before implementation starts.\n\nApprove the plan.\n\nTo approve, a person runs this in their own terminal, from the tickets root:\n\n```\nbash ~/.claude/skills/ticket-approve/approve.sh TST-1\n```\n\nfleetd sees the approval on its next gate check.",
+     "FLEETD_HELPER_STRICT": "1",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "LINEAR_API": "<TMP>/plugin/lib/linear-api.sh",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin",
+     "TID": "TST-1"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 8
+    }
+   }
+  ],
+  "gate_hold.post_human_hold_comment": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$LINEAR_API\"; save_comment \"$TID\" \"$BODY\""
+    ],
+    "call": "run",
+    "env": {
+     "BODY": "\ud83d\udd12 **Pipeline held \u2014 waiting on you** \u00b7 `hold-1`\n\n**Blocks:** the plan\n\n1. Which one?\n\nReply in a comment **quoting `hold-1`** to release the pipeline.\nAnswer by number; unanswered questions will be asked again.",
+     "FLEETD_HELPER_STRICT": "1",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "LINEAR_API": "<TMP>/plugin/lib/linear-api.sh",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin",
+     "TID": "TST-1"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   },
+   {
+    "argv": [
+     "bash",
+     "<TMP>/plugin/skills/ticket-flow/flow.sh",
+     "TST-1",
+     "needs-info"
+    ],
+    "call": "run",
+    "env": {
+     "FLEETD_HELPER_STRICT": "1",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "gate_hold.probe_human_answer": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source '<TMP>/plugin/lib/linear-api.sh'; get_me"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   },
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source '<TMP>/plugin/lib/linear-api.sh'; get_comments 'TST-1'"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "gate_hold.probe_human_answer.timeout": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source '<TMP>/plugin/lib/linear-api.sh'; get_me"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 9
+    }
+   },
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source '<TMP>/plugin/lib/linear-api.sh'; get_comments 'TST-1'"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 9
+    }
+   }
+  ],
+  "gate_hold.run_entry_gate": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/plugin/lib/gate-check.sh",
+     "TST-1",
+     "<GATE-SCRATCH>/TST-1-gate-probe.log",
+     "hb",
+     "--mode",
+     "entry"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 7
+    }
+   }
+  ],
+  "gate_hold.run_entry_gate.default_lib": [
+   {
+    "argv": [
+     "bash",
+     "<REPO>/ticket-auto-pipeline/lib/gate-check.sh",
+     "TST-1",
+     "<GATE-SCRATCH>/TST-1-gate-probe.log",
+     "hb",
+     "--mode",
+     "entry"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 120
+    }
+   }
+  ],
+  "gate_hold.run_reapprove_gate": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/plugin/lib/gate-check.sh",
+     "TST-1",
+     "<GATE-SCRATCH>/TST-1-gate-probe.log",
+     "",
+     "--mode",
+     "reapprove"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 120
+    }
+   }
+  ],
+  "pusher._cursor_adopt": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/plugin/lib/board-cursor.sh",
+     "adopt",
+     "TST-1",
+     "linear"
+    ],
+    "call": "run",
+    "env": {
+     "GIVEN": "yes",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "pusher._cursor_advance": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/plugin/lib/board-cursor.sh",
+     "advance",
+     "TST-1",
+     "linear",
+     "4"
+    ],
+    "call": "run",
+    "env": {
+     "GIVEN": "yes",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "pusher._cursor_get": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/plugin/lib/board-cursor.sh",
+     "get",
+     "TST-1",
+     "linear"
+    ],
+    "call": "run",
+    "env": {
+     "GIVEN": "yes",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "pusher._cursor_get.default_lib": [
+   {
+    "argv": [
+     "bash",
+     "<REPO>/ticket-auto-pipeline/lib/board-cursor.sh",
+     "get",
+     "TST-1",
+     "linear"
+    ],
+    "call": "run",
+    "env": {
+     "GIVEN": "yes",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "pusher._cursor_get.no_env": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/plugin/lib/board-cursor.sh",
+     "get",
+     "TST-1",
+     "linear"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "pusher._cursor_get_attempts": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/plugin/lib/board-cursor.sh",
+     "get-attempts",
+     "TST-1",
+     "linear"
+    ],
+    "call": "run",
+    "env": {
+     "GIVEN": "yes",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "pusher._cursor_note_failure": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/plugin/lib/board-cursor.sh",
+     "note-failure",
+     "TST-1",
+     "linear"
+    ],
+    "call": "run",
+    "env": {
+     "GIVEN": "yes",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "pusher._driver_apply": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/plugin/lib/board-drivers/linear.sh",
+     "apply",
+     "TST-1",
+     "gate-held",
+     "3",
+     "{\"reason\": \"complex-ticket\"}"
+    ],
+    "call": "run",
+    "env": {
+     "GIVEN": "yes",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 60
+    }
+   }
+  ],
+  "pusher._driver_apply.no_data": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/plugin/lib/board-drivers/linear.sh",
+     "apply",
+     "TST-1",
+     "gate-held",
+     "3",
+     "{}"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 60
+    }
+   }
+  ],
+  "pusher._notify_stalled": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source <TMP>/fleet-lib/fleet-notify.sh && fleet_slack_post TST-1 <TMP>/state 'BOARD_PROJECTION_STALLED: TST-1/linear entry seq 3 dead-lettered after 5 failed attempts'"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
+  ]
+ },
+ "skills-lib-empty": {
+  "gate_hold._emit_human_hold_released": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source '<TMP>/plugin/lib/events.sh'; emit_event 'TST-1' human-hold-released '{}'"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "gate_hold._read_ticket_manifest": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$MANIFEST_READ\" >/dev/null 2>&1 || exit 90; get_ticket_manifest_path \"$TID\""
+    ],
+    "call": "run",
+    "env": {
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MANIFEST_READ": "<TMP>/plugin/lib/manifest-read.sh",
+     "PATH": "/usr/bin:/bin",
+     "REPOS_ROOT": "<TMP>",
+     "TID": "TST-1"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 10
+    }
+   }
+  ],
+  "gate_hold._read_ticket_manifest.default_lib": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$MANIFEST_READ\" >/dev/null 2>&1 || exit 90; get_ticket_manifest_path \"$TID\""
+    ],
+    "call": "run",
+    "env": {
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MANIFEST_READ": "<REPO>/ticket-auto-pipeline/lib/manifest-read.sh",
+     "PATH": "/usr/bin:/bin",
+     "TID": "TST-1"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 10
+    }
+   }
+  ],
+  "gate_hold._read_ticket_manifest.no_root": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$MANIFEST_READ\" >/dev/null 2>&1 || exit 90; get_ticket_manifest_path \"$TID\""
+    ],
+    "call": "run",
+    "env": {
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MANIFEST_READ": "<TMP>/plugin/lib/manifest-read.sh",
+     "PATH": "/usr/bin:/bin",
+     "TID": "TST-1"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 4
+    }
+   }
+  ],
+  "gate_hold.clear_needs_info_on_release": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$MANIFEST_READ\" || exit 90; ticket_dispatch_blocked_by_flags \"$TID\" 2>/dev/null || exit 91; bash \"$FLOW\" \"$TID\" needs-info-resolved"
+    ],
+    "call": "run",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "",
+     "FLEETD_HELPER_STRICT": "1",
+     "FLOW": "<TMP>/plugin/skills/ticket-flow/flow.sh",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MANIFEST_READ": "<TMP>/plugin/lib/manifest-read.sh",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin",
+     "TID": "TST-1"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "gate_hold.clear_needs_info_on_release.env": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$MANIFEST_READ\" || exit 90; ticket_dispatch_blocked_by_flags \"$TID\" 2>/dev/null || exit 91; bash \"$FLOW\" \"$TID\" needs-info-resolved"
+    ],
+    "call": "run",
+    "env": {
+     "FLOW": "<TMP>/plugin/skills/ticket-flow/flow.sh",
+     "GIVEN": "yes",
+     "MANIFEST_READ": "<TMP>/plugin/lib/manifest-read.sh",
+     "PATH": "/usr/bin:/bin",
+     "TID": "TST-1"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 6
+    }
+   }
+  ],
+  "gate_hold.hold_question": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/plugin/lib/hold-question.sh",
+     "text",
+     "TST-1",
+     "complex-ticket",
+     "<TMP>/logs/TST-1-pipeline.log"
+    ],
+    "call": "run",
+    "env": {
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "stdin": "DEVNULL",
+     "text": true,
+     "timeout": 5
+    }
+   }
+  ],
+  "gate_hold.hold_question.no_reason": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/plugin/lib/hold-question.sh",
+     "text",
+     "TST-1",
+     "",
+     "<TMP>/logs/TST-1-pipeline.log"
+    ],
+    "call": "run",
+    "env": {
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "stdin": "DEVNULL",
+     "text": true,
+     "timeout": 3
+    }
+   }
+  ],
+  "gate_hold.post_gate_hold_comment": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$LINEAR_API\"; save_comment \"$TID\" \"$BODY\""
+    ],
+    "call": "run",
+    "env": {
+     "BODY": "\ud83d\udd12 **Pipeline held \u2014 waiting for approval** \u00b7 `hold-1`\n\n**Why:** This is a complex ticket, so a person must approve the plan before implementation starts.\n\nTo approve, a person runs this in their own terminal, from the tickets root:\n\n```\nbash ~/.claude/skills/ticket-approve/approve.sh TST-1\n```\n\nfleetd sees the approval on its next gate check.",
+     "CLAUDE_SKILLS_LIB": "",
+     "FLEETD_HELPER_STRICT": "1",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "LINEAR_API": "<TMP>/plugin/lib/linear-api.sh",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin",
+     "TID": "TST-1"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "gate_hold.post_gate_hold_comment.question": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$LINEAR_API\"; save_comment \"$TID\" \"$BODY\""
+    ],
+    "call": "run",
+    "env": {
+     "BODY": "\ud83d\udd12 **Pipeline held \u2014 waiting for approval** \u00b7 `hold-1`\n\n**Why:** This is a complex ticket, so a person must approve the plan before implementation starts.\n\nApprove the plan.\n\nTo approve, a person runs this in their own terminal, from the tickets root:\n\n```\nbash ~/.claude/skills/ticket-approve/approve.sh TST-1\n```\n\nfleetd sees the approval on its next gate check.",
+     "CLAUDE_SKILLS_LIB": "",
+     "FLEETD_HELPER_STRICT": "1",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "LINEAR_API": "<TMP>/plugin/lib/linear-api.sh",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin",
+     "TID": "TST-1"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 8
+    }
+   }
+  ],
+  "gate_hold.post_human_hold_comment": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$LINEAR_API\"; save_comment \"$TID\" \"$BODY\""
+    ],
+    "call": "run",
+    "env": {
+     "BODY": "\ud83d\udd12 **Pipeline held \u2014 waiting on you** \u00b7 `hold-1`\n\n**Blocks:** the plan\n\n1. Which one?\n\nReply in a comment **quoting `hold-1`** to release the pipeline.\nAnswer by number; unanswered questions will be asked again.",
+     "CLAUDE_SKILLS_LIB": "",
+     "FLEETD_HELPER_STRICT": "1",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "LINEAR_API": "<TMP>/plugin/lib/linear-api.sh",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin",
+     "TID": "TST-1"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   },
+   {
+    "argv": [
+     "bash",
+     "<TMP>/plugin/skills/ticket-flow/flow.sh",
+     "TST-1",
+     "needs-info"
+    ],
+    "call": "run",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "",
+     "FLEETD_HELPER_STRICT": "1",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "gate_hold.probe_human_answer": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source '<TMP>/plugin/lib/linear-api.sh'; get_me"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   },
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source '<TMP>/plugin/lib/linear-api.sh'; get_comments 'TST-1'"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "gate_hold.probe_human_answer.timeout": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source '<TMP>/plugin/lib/linear-api.sh'; get_me"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 9
+    }
+   },
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source '<TMP>/plugin/lib/linear-api.sh'; get_comments 'TST-1'"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 9
+    }
+   }
+  ],
+  "gate_hold.run_entry_gate": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/plugin/lib/gate-check.sh",
+     "TST-1",
+     "<GATE-SCRATCH>/TST-1-gate-probe.log",
+     "hb",
+     "--mode",
+     "entry"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 7
+    }
+   }
+  ],
+  "gate_hold.run_entry_gate.default_lib": [
+   {
+    "argv": [
+     "bash",
+     "<REPO>/ticket-auto-pipeline/lib/gate-check.sh",
+     "TST-1",
+     "<GATE-SCRATCH>/TST-1-gate-probe.log",
+     "hb",
+     "--mode",
+     "entry"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 120
+    }
+   }
+  ],
+  "gate_hold.run_reapprove_gate": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/plugin/lib/gate-check.sh",
+     "TST-1",
+     "<GATE-SCRATCH>/TST-1-gate-probe.log",
+     "",
+     "--mode",
+     "reapprove"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 120
+    }
+   }
+  ],
+  "pusher._cursor_adopt": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/plugin/lib/board-cursor.sh",
+     "adopt",
+     "TST-1",
+     "linear"
+    ],
+    "call": "run",
+    "env": {
+     "GIVEN": "yes",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "pusher._cursor_advance": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/plugin/lib/board-cursor.sh",
+     "advance",
+     "TST-1",
+     "linear",
+     "4"
+    ],
+    "call": "run",
+    "env": {
+     "GIVEN": "yes",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "pusher._cursor_get": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/plugin/lib/board-cursor.sh",
+     "get",
+     "TST-1",
+     "linear"
+    ],
+    "call": "run",
+    "env": {
+     "GIVEN": "yes",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "pusher._cursor_get.default_lib": [
+   {
+    "argv": [
+     "bash",
+     "<REPO>/ticket-auto-pipeline/lib/board-cursor.sh",
+     "get",
+     "TST-1",
+     "linear"
+    ],
+    "call": "run",
+    "env": {
+     "GIVEN": "yes",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "pusher._cursor_get.no_env": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/plugin/lib/board-cursor.sh",
+     "get",
+     "TST-1",
+     "linear"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "pusher._cursor_get_attempts": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/plugin/lib/board-cursor.sh",
+     "get-attempts",
+     "TST-1",
+     "linear"
+    ],
+    "call": "run",
+    "env": {
+     "GIVEN": "yes",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "pusher._cursor_note_failure": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/plugin/lib/board-cursor.sh",
+     "note-failure",
+     "TST-1",
+     "linear"
+    ],
+    "call": "run",
+    "env": {
+     "GIVEN": "yes",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "pusher._driver_apply": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/plugin/lib/board-drivers/linear.sh",
+     "apply",
+     "TST-1",
+     "gate-held",
+     "3",
+     "{\"reason\": \"complex-ticket\"}"
+    ],
+    "call": "run",
+    "env": {
+     "GIVEN": "yes",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 60
+    }
+   }
+  ],
+  "pusher._driver_apply.no_data": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/plugin/lib/board-drivers/linear.sh",
+     "apply",
+     "TST-1",
+     "gate-held",
+     "3",
+     "{}"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 60
+    }
+   }
+  ],
+  "pusher._notify_stalled": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source <TMP>/fleet-lib/fleet-notify.sh && fleet_slack_post TST-1 <TMP>/state 'BOARD_PROJECTION_STALLED: TST-1/linear entry seq 3 dead-lettered after 5 failed attempts'"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
+  ]
+ },
+ "skills-lib-inherited": {
+  "gate_hold._emit_human_hold_released": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source '<TMP>/plugin/lib/events.sh'; emit_event 'TST-1' human-hold-released '{}'"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "gate_hold._read_ticket_manifest": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$MANIFEST_READ\" >/dev/null 2>&1 || exit 90; get_ticket_manifest_path \"$TID\""
+    ],
+    "call": "run",
+    "env": {
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MANIFEST_READ": "<TMP>/plugin/lib/manifest-read.sh",
+     "PATH": "/usr/bin:/bin",
+     "REPOS_ROOT": "<TMP>",
+     "TID": "TST-1"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 10
+    }
+   }
+  ],
+  "gate_hold._read_ticket_manifest.default_lib": [],
+  "gate_hold._read_ticket_manifest.no_root": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$MANIFEST_READ\" >/dev/null 2>&1 || exit 90; get_ticket_manifest_path \"$TID\""
+    ],
+    "call": "run",
+    "env": {
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MANIFEST_READ": "<TMP>/plugin/lib/manifest-read.sh",
+     "PATH": "/usr/bin:/bin",
+     "TID": "TST-1"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 4
+    }
+   }
+  ],
+  "gate_hold.clear_needs_info_on_release": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$MANIFEST_READ\" || exit 90; ticket_dispatch_blocked_by_flags \"$TID\" 2>/dev/null || exit 91; bash \"$FLOW\" \"$TID\" needs-info-resolved"
+    ],
+    "call": "run",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "/inherited/skills/lib",
+     "FLEETD_HELPER_STRICT": "1",
+     "FLOW": "<TMP>/plugin/skills/ticket-flow/flow.sh",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MANIFEST_READ": "<TMP>/plugin/lib/manifest-read.sh",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin",
+     "TID": "TST-1"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "gate_hold.clear_needs_info_on_release.env": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$MANIFEST_READ\" || exit 90; ticket_dispatch_blocked_by_flags \"$TID\" 2>/dev/null || exit 91; bash \"$FLOW\" \"$TID\" needs-info-resolved"
+    ],
+    "call": "run",
+    "env": {
+     "FLOW": "<TMP>/plugin/skills/ticket-flow/flow.sh",
+     "GIVEN": "yes",
+     "MANIFEST_READ": "<TMP>/plugin/lib/manifest-read.sh",
+     "PATH": "/usr/bin:/bin",
+     "TID": "TST-1"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 6
+    }
+   }
+  ],
+  "gate_hold.hold_question": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/plugin/lib/hold-question.sh",
+     "text",
+     "TST-1",
+     "complex-ticket",
+     "<TMP>/logs/TST-1-pipeline.log"
+    ],
+    "call": "run",
+    "env": {
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "stdin": "DEVNULL",
+     "text": true,
+     "timeout": 5
+    }
+   }
+  ],
+  "gate_hold.hold_question.no_reason": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/plugin/lib/hold-question.sh",
+     "text",
+     "TST-1",
+     "",
+     "<TMP>/logs/TST-1-pipeline.log"
+    ],
+    "call": "run",
+    "env": {
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "stdin": "DEVNULL",
+     "text": true,
+     "timeout": 3
+    }
+   }
+  ],
+  "gate_hold.post_gate_hold_comment": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$LINEAR_API\"; save_comment \"$TID\" \"$BODY\""
+    ],
+    "call": "run",
+    "env": {
+     "BODY": "\ud83d\udd12 **Pipeline held \u2014 waiting for approval** \u00b7 `hold-1`\n\n**Why:** This is a complex ticket, so a person must approve the plan before implementation starts.\n\nTo approve, a person runs this in their own terminal, from the tickets root:\n\n```\nbash ~/.claude/skills/ticket-approve/approve.sh TST-1\n```\n\nfleetd sees the approval on its next gate check.",
+     "CLAUDE_SKILLS_LIB": "/inherited/skills/lib",
+     "FLEETD_HELPER_STRICT": "1",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "LINEAR_API": "<TMP>/plugin/lib/linear-api.sh",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin",
+     "TID": "TST-1"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "gate_hold.post_gate_hold_comment.question": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$LINEAR_API\"; save_comment \"$TID\" \"$BODY\""
+    ],
+    "call": "run",
+    "env": {
+     "BODY": "\ud83d\udd12 **Pipeline held \u2014 waiting for approval** \u00b7 `hold-1`\n\n**Why:** This is a complex ticket, so a person must approve the plan before implementation starts.\n\nApprove the plan.\n\nTo approve, a person runs this in their own terminal, from the tickets root:\n\n```\nbash ~/.claude/skills/ticket-approve/approve.sh TST-1\n```\n\nfleetd sees the approval on its next gate check.",
+     "CLAUDE_SKILLS_LIB": "/inherited/skills/lib",
+     "FLEETD_HELPER_STRICT": "1",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "LINEAR_API": "<TMP>/plugin/lib/linear-api.sh",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin",
+     "TID": "TST-1"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 8
+    }
+   }
+  ],
+  "gate_hold.post_human_hold_comment": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$LINEAR_API\"; save_comment \"$TID\" \"$BODY\""
+    ],
+    "call": "run",
+    "env": {
+     "BODY": "\ud83d\udd12 **Pipeline held \u2014 waiting on you** \u00b7 `hold-1`\n\n**Blocks:** the plan\n\n1. Which one?\n\nReply in a comment **quoting `hold-1`** to release the pipeline.\nAnswer by number; unanswered questions will be asked again.",
+     "CLAUDE_SKILLS_LIB": "/inherited/skills/lib",
+     "FLEETD_HELPER_STRICT": "1",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "LINEAR_API": "<TMP>/plugin/lib/linear-api.sh",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin",
+     "TID": "TST-1"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   },
+   {
+    "argv": [
+     "bash",
+     "<TMP>/plugin/skills/ticket-flow/flow.sh",
+     "TST-1",
+     "needs-info"
+    ],
+    "call": "run",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "/inherited/skills/lib",
+     "FLEETD_HELPER_STRICT": "1",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "gate_hold.probe_human_answer": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source '<TMP>/plugin/lib/linear-api.sh'; get_me"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   },
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source '<TMP>/plugin/lib/linear-api.sh'; get_comments 'TST-1'"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "gate_hold.probe_human_answer.timeout": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source '<TMP>/plugin/lib/linear-api.sh'; get_me"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 9
+    }
+   },
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source '<TMP>/plugin/lib/linear-api.sh'; get_comments 'TST-1'"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 9
+    }
+   }
+  ],
+  "gate_hold.run_entry_gate": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/plugin/lib/gate-check.sh",
+     "TST-1",
+     "<GATE-SCRATCH>/TST-1-gate-probe.log",
+     "hb",
+     "--mode",
+     "entry"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 7
+    }
+   }
+  ],
+  "gate_hold.run_entry_gate.default_lib": [
+   {
+    "raised": "FileNotFoundError"
+   }
+  ],
+  "gate_hold.run_reapprove_gate": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/plugin/lib/gate-check.sh",
+     "TST-1",
+     "<GATE-SCRATCH>/TST-1-gate-probe.log",
+     "",
+     "--mode",
+     "reapprove"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 120
+    }
+   }
+  ],
+  "pusher._cursor_adopt": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/plugin/lib/board-cursor.sh",
+     "adopt",
+     "TST-1",
+     "linear"
+    ],
+    "call": "run",
+    "env": {
+     "GIVEN": "yes",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "pusher._cursor_advance": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/plugin/lib/board-cursor.sh",
+     "advance",
+     "TST-1",
+     "linear",
+     "4"
+    ],
+    "call": "run",
+    "env": {
+     "GIVEN": "yes",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "pusher._cursor_get": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/plugin/lib/board-cursor.sh",
+     "get",
+     "TST-1",
+     "linear"
+    ],
+    "call": "run",
+    "env": {
+     "GIVEN": "yes",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "pusher._cursor_get.default_lib": [
+   {
+    "argv": [
+     "bash",
+     "/inherited/skills/lib/board-cursor.sh",
+     "get",
+     "TST-1",
+     "linear"
+    ],
+    "call": "run",
+    "env": {
+     "GIVEN": "yes",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "pusher._cursor_get.no_env": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/plugin/lib/board-cursor.sh",
+     "get",
+     "TST-1",
+     "linear"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "pusher._cursor_get_attempts": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/plugin/lib/board-cursor.sh",
+     "get-attempts",
+     "TST-1",
+     "linear"
+    ],
+    "call": "run",
+    "env": {
+     "GIVEN": "yes",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "pusher._cursor_note_failure": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/plugin/lib/board-cursor.sh",
+     "note-failure",
+     "TST-1",
+     "linear"
+    ],
+    "call": "run",
+    "env": {
+     "GIVEN": "yes",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "pusher._driver_apply": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/plugin/lib/board-drivers/linear.sh",
+     "apply",
+     "TST-1",
+     "gate-held",
+     "3",
+     "{\"reason\": \"complex-ticket\"}"
+    ],
+    "call": "run",
+    "env": {
+     "GIVEN": "yes",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 60
+    }
+   }
+  ],
+  "pusher._driver_apply.no_data": [
+   {
+    "argv": [
+     "bash",
+     "<TMP>/plugin/lib/board-drivers/linear.sh",
+     "apply",
+     "TST-1",
+     "gate-held",
+     "3",
+     "{}"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 60
+    }
+   }
+  ],
+  "pusher._notify_stalled": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source <TMP>/fleet-lib/fleet-notify.sh && fleet_slack_post TST-1 <TMP>/state 'BOARD_PROJECTION_STALLED: TST-1/linear entry seq 3 dead-lettered after 5 failed attempts'"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
+  ]
+ }
+}
