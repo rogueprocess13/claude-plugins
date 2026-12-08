@@ -288,6 +288,12 @@ All settings live in `lib/fleet-config.sh` using `${VAR:-default}` — override 
 
 **Feature flags.** Every boolean on/off flag across the plugins is catalogued in [`features.json`](features.json). Run `/fleet-controller:fleet-features` (or `bash lib/fleet-features.sh --workspace <tickets-dir>`) to see which are on and what you are missing. **Adding a new opt-in flag requires a catalog entry** — `lib/tests/test-fleet-features.sh` fails CI on an uncatalogued flag or a catalog default that disagrees with the code.
 
+**Worker environment.** `FLEET_WORKER_ENV_MODE` (default `inherit`) decides which of fleetd's environment names a worker gets. `inherit` passes all of them, as before. `allowlist` passes only listed names (base names, catalogued settings, the settings the worker-side scripts read, and named groups for the model, GitHub, the tracker, telemetry, verify and the toolchain) and never the notifier, dashboard or fleetd tokens or a loader name such as `LD_PRELOAD` or `PYTHONPATH`. `FLEET_WORKER_ENV_ALLOW` (names separated by spaces or commas) adds your project's own names. `FLEET_WORKER_NEW_SESSION` (default `false`) gives each worker its own session with no controlling terminal.
+
+None of the three is a security boundary. A worker is the same Linux user as fleetd: it can still read fleetd's environment from `/proc`, the credential files in your home folder, and fleetd's state, and it still gets the GitHub, tracker, model and telemetry credentials.
+
+Rollout: stay on `inherit`, read `<state dir>/worker-env-report.json` (names and rules only) beside a real run, add what the project needs to `FLEET_WORKER_ENV_ALLOW`, run `/fleet-controller:fleet-env-check` (rows `WORKER_ENV_MODE` and `WORKER_ENV_PREFLIGHT`), try one ticket with a verify phase, then switch to `allowlist`. Restart fleetd after each change. Details: `CLAUDE.md`, "Worker environment".
+
 **Detection thresholds**
 
 | Variable | Default | Meaning |

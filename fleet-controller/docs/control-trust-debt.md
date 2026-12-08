@@ -31,8 +31,23 @@ A site belongs to one or more of these classes:
 | `__main__.py` startup check | `fleet-env-check.sh` |
 | `lib_sync.check` | the installed plugin's sync hook, which rewrites the shared script folder |
 | `Supervisor.spawn_worker` | the worker itself: `worker_env` is a copy of fleetd's environment |
+| `Supervisor.maybe_spawn_otel`, `maybe_spawn_observer` | the two sidecars: fleetd's whole environment in both modes of `FLEET_WORKER_ENV_MODE` |
 
 `fleetd/tests/test_orchestration_runner.py` counts the whole-environment copies in `orchestration.py`; the count may only go down. No test counts the other modules yet.
+
+**The worker's environment, by mode.** With `FLEET_WORKER_ENV_MODE=inherit` (the default) the `Supervisor.spawn_worker` row stands as written. With `allowlist`, `fleetd/worker_env.py` passes listed names only, and these groups of it are debt, each for a later phase to remove:
+
+| Group | What a worker still gets |
+|---|---|
+| `github` | the GitHub token and host names of `orchestration._ENV_SECRETS` |
+| `tracker` | the tracker key and team |
+| `model` | the model client's key, token, endpoint and cloud-provider names |
+| `telemetry` | the exporter endpoint names, and the header value fleetd sets under `OTEL_EXPORTER_OTLP_HEADERS` |
+| `verify` | the UAT test password and the browser settings |
+| `toolchain` | build tool homes, the ssh agent socket, git identity names |
+| operator list | whatever `FLEET_WORKER_ENV_ALLOW` names, except a never-list name |
+
+Neither mode is a boundary while both sides are one user: a worker can read fleetd's own environment from `/proc`. `fleetd/tests/test_worker_env_children.py` holds what a worker's own environment and the files fleetd writes at a spawn carry.
 
 ## 2. Child processes with a named environment (S)
 

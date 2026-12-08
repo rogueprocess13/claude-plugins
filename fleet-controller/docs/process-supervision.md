@@ -193,3 +193,14 @@ Notes on the cron fallback:
    `curl -s http://127.0.0.1:21001/health`.
 5. Confirm exactly one instance holds the lock (the health payload shows
    one supervisor; a second concurrent instance is impossible by design).
+
+## How fleetd starts and stops its own children
+
+This page is about what keeps fleetd running. For the processes fleetd starts:
+
+- **One module.** `fleetd/spawn_backend.py` starts, signals, checks and reaps every worker and both sidecars (the telemetry exporter and the observer).
+- **Group or session.** A worker leads its own process group in fleetd's session. With `FLEET_WORKER_NEW_SESSION=true` it leads its own session and has no controlling terminal. Under a service manager fleetd has no terminal, so the setting changes nothing there. A watchdog that matches fleetd with `pgrep -f 'fleetd/__main__.py'` is not affected either way.
+- **Checked signal.** fleetd signals a worker's group only when the process's start time is the one it recorded. Process id 1 and fleetd's own group are never signalled.
+- **Environment.** `FLEET_WORKER_ENV_MODE` (default `inherit`) and `FLEET_WORKER_ENV_ALLOW` are read from fleetd's environment, so they belong in the service's environment file, and a change needs a fleetd restart. The unit or watchdog needs no other change.
+
+None of this is a security boundary: fleetd and its workers run as one Linux user. See `fleet-controller/CLAUDE.md`, "Worker environment".
