@@ -43,6 +43,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from fleetd import spawn_backend
+from fleetd import worker_file
 
 # ── Paths ───────────────────────────────────────────────────────────────────
 
@@ -838,13 +839,28 @@ def phase_liveness_heartbeat(tid, phase, hb_log_file, pid, start_ticks=None,
     iso = (now or datetime.now(timezone.utc)).strftime('%Y-%m-%dT%H:%M:%SZ')
     phase_label = str(phase or 'UNKNOWN').upper()
     msg = f'phase {phase_label} worker alive (pid {pid})'
-    try:
-        with open(hb_log_file, 'a') as fh:
-            fh.write(f'{iso}|heartbeat|{WATCHDOG_ALIVE_EVENT}|alive|{msg}|'
-                     f'{{"ticket":"{tid}","phase":"{phase_label}"}}\n')
-    except OSError:
-        return False
-    return True
+    # The heartbeat log is the worker's file: never written through a link.
+    written = worker_file.append_line_path(
+        hb_log_file,
+        f'{iso}|heartbeat|{WATCHDOG_ALIVE_EVENT}|alive|{msg}|'
+        f'{{"ticket":"{tid}","phase":"{phase_label}"}}\n')
+    return written.ok
+
+
+def _read_capture(stdout_path):
+    """A worker's captured output as text, or None when it cannot be read.
+
+    The capture is an append log a worker fills, so it is read through the
+    hardened reader: no link followed, a regular file only, and at most the
+    last `worker_file.TAIL_WINDOW` bytes. A capture within the window is
+    returned whole. A larger one loses its head, and its first partial line
+    is dropped: the final `result` frame and the phase-result block are at
+    the end, so both are still found.
+    """
+    if not stdout_path:
+        return None
+    result = worker_file.read_tail_text_path(stdout_path)
+    return result.data if result.ok else None
 
 
 def worker_return_text(stdout_path):
@@ -870,9 +886,8 @@ def worker_return_text(stdout_path):
     truncated or non-JSON capture still carries a readable tail, and a
     phase-result block that does survive there is better than none.
     """
-    try:
-        raw = Path(stdout_path).read_text()
-    except OSError:
+    raw = _read_capture(stdout_path)
+    if raw is None:
         return ''
     stripped = raw.strip()
     if not stripped:
@@ -931,9 +946,8 @@ def worker_cost_usd(stdout_path):
     terminal frame's cost rather than silently returning None for every
     phase-level worker once the flag is on.
     """
-    try:
-        raw = Path(stdout_path).read_text()
-    except OSError:
+    raw = _read_capture(stdout_path)
+    if raw is None:
         return None
     stripped = raw.strip()
     if not stripped:

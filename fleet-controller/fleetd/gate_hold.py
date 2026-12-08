@@ -89,6 +89,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from fleetd import phase_dispatch
+from fleetd import worker_file
 
 # Exit codes of `gate-check.sh --mode entry`, per the dispatch table's
 # `STEP_2_5.bash.exit_codes`.
@@ -539,11 +540,12 @@ def _read_ticket_manifest(tid, lib_dir=None,
         path = (proc.stdout or '').strip()
         if proc.returncode != 0 or not path or '\n' in path:
             return None
-        with open(path, 'r') as fh:
-            data = json.load(fh)
     except (subprocess.TimeoutExpired, OSError, ValueError):
         return None
-    return data if isinstance(data, dict) else None
+    # A worker can write the manifest: no link followed, a regular file
+    # only (a FIFO there cannot block the cycle), a size limit, an object.
+    manifest = worker_file.read_json_path(path)
+    return manifest.data if manifest.ok else None
 
 
 def _hold_needs_person(hold_reason, log_file, lib_dir=None):
@@ -1124,8 +1126,4 @@ def _append(log_file, lines):
     """Append the gate's lines to the real pipeline log. Fail-soft."""
     if not log_file or not lines:
         return
-    try:
-        with open(log_file, 'a') as fh:
-            fh.write('\n'.join(lines) + '\n')
-    except OSError:
-        pass
+    worker_file.append_line_path(log_file, '\n'.join(lines) + '\n')

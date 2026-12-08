@@ -41,6 +41,7 @@ from pathlib import Path
 from fleetd import control_state as _control_state
 from fleetd import log_dir as _log_dir_mod
 from fleetd import phase_dispatch
+from fleetd import worker_file
 
 DEFAULT_DRIVERS = 'linear'
 DEFAULT_LOCK_TIMEOUT_SECS = 30
@@ -57,11 +58,8 @@ def _pipeline_log_append(log_dir, tid, phase, step, status, msg):
     log_file = Path(log_dir) / f'{tid}-pipeline.log'
     iso = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
     msg = msg.replace('|', '/')
-    try:
-        with open(log_file, 'a') as f:
-            f.write(f'{iso}|{phase}|{step}|{status}|{msg}\n')
-    except OSError:
-        pass
+    worker_file.append_line_path(
+        log_file, f'{iso}|{phase}|{step}|{status}|{msg}\n')
 
 
 def _notify_stalled(fleet_lib_dir, state_dir, tid, board_id, seq, max_attempts):

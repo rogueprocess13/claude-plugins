@@ -48,6 +48,7 @@ from pathlib import Path
 
 from fleetd import phase_dispatch
 from fleetd import router_step as _router_step
+from fleetd import worker_file
 
 # What an item's failure means. `blocking` is the table's own word for it.
 FAIL_STOP = 'gate_stop'
@@ -959,11 +960,7 @@ def _append(log_file, suffix):
         return
     from datetime import datetime, timezone
     iso = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
-    try:
-        with open(log_file, 'a') as fh:
-            fh.write(f'{iso}{suffix}\n')
-    except OSError:
-        pass
+    worker_file.append_line_path(log_file, f'{iso}{suffix}\n')
 
 
 def run_worktree(item, ctx, lib_dir=None, timeout=120):

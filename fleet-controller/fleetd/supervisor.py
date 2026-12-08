@@ -41,6 +41,7 @@ except ImportError:  # pragma: no cover - store unavailable
 # is a broken install, not a degraded mode: imported plainly.
 from fleetd import log_dir as _log_dir_mod  # noqa: E402
 from fleetd import control_state as _control_state  # noqa: E402
+from fleetd import worker_file as _worker_file  # noqa: E402
 
 # The one module that starts, signals, checks and reaps a worker or a sidecar
 # process. Pure stdlib; a missing file is a broken install.
@@ -1793,17 +1794,18 @@ def _append_pipeline_log_line(state_dir, tid, phase, step, status, msg):
     detect-resume.sh, the dashboard, /ticket-overseer) reads this exactly
     like any other pipeline-log entry. Fail-soft: a logging failure must
     never interrupt reap-time recovery.
+
+    Written through `worker_file.append_line_path`: a symbolic link or a
+    second hard link at the log's name is refused (one stderr line, the
+    line is not written) and nothing is raised.
     """
     log_file = _pipeline_log_path(state_dir, tid)
     iso = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
     # MSG must not contain '|' — would corrupt the pipe-delimited format,
     # mirroring _plog's own guard.
     msg = msg.replace('|', '/')
-    try:
-        with open(log_file, 'a') as f:
-            f.write(f'{iso}|{phase}|{step}|{status}|{msg}\n')
-    except OSError:
-        pass
+    _worker_file.append_line_path(
+        log_file, f'{iso}|{phase}|{step}|{status}|{msg}\n')
 
 
 def _write_exit_record(state_dir, tid, generation, pid, exit_code, exit_type,
@@ -1947,10 +1949,9 @@ def _write_trace_context(log_file, payload):
     """
     if not log_file:
         return
-    try:
-        lines = Path(log_file).read_text().splitlines()
-    except OSError:
-        lines = []
+    # Only the last line matters, so the log's tail is enough.
+    tail = _worker_file.read_tail_text_path(log_file)
+    lines = tail.data.splitlines() if tail.ok else []
     for line in reversed(lines):
         if not line.strip():
             continue
@@ -1959,11 +1960,8 @@ def _write_trace_context(log_file, payload):
             return
         break
     iso = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
-    try:
-        with open(log_file, 'a') as fh:
-            fh.write(f'{iso}|META|trace-context|info|{json.dumps(payload)}\n')
-    except OSError:
-        pass
+    _worker_file.append_line_path(
+        log_file, f'{iso}|META|trace-context|info|{json.dumps(payload)}\n')
 
 
 def _append_runs_event(state_dir, event):
@@ -1975,10 +1973,12 @@ def _append_runs_event(state_dir, event):
     stuck writer elsewhere can never stall a reap or fleet-kill.
     """
     runs_file = Path(state_dir) / 'runs.jsonl'
-    try:
-        lock_fd = os.open(f'{runs_file}.lock', os.O_CREAT | os.O_WRONLY, 0o644)
-    except OSError:
+    # Neither the lock nor the file is opened through a link
+    # (worker_file): a refused one skips the record.
+    lock = _worker_file.open_lock_path(f'{runs_file}.lock')
+    if not lock.ok:
         return
+    lock_fd = lock.data
     try:
         deadline = time.monotonic() + 5
         locked = False
@@ -1992,10 +1992,7 @@ def _append_runs_event(state_dir, event):
         if not locked:
             return
         try:
-            with open(runs_file, 'a') as f:
-                f.write(json.dumps(event) + '\n')
-        except OSError:
-            pass
+            _worker_file.append_line_path(runs_file, json.dumps(event) + '\n')
         finally:
             try:
                 fcntl.flock(lock_fd, fcntl.LOCK_UN)
@@ -2034,10 +2031,10 @@ def _read_hook_capture(state_dir, tid, generation):
     """
     hook_file = _control_state.path('hook-record', state_dir, tid=tid,
                                     generation=generation)
-    try:
-        return json.loads(hook_file.read_text())
-    except (OSError, json.JSONDecodeError):
-        return {}
+    # A worker wrote this file: no link followed, a regular file only, a
+    # size limit, and a JSON object or nothing.
+    record = _worker_file.read_json_path(hook_file)
+    return record.data if record.ok else {}
 
 
 def _worker_exit_diagnostic_tail(hook_capture, gen_file, limit=200):

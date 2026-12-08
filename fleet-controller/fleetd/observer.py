@@ -58,6 +58,11 @@ try:
 except ImportError:  # run as a plain script: its own dir is sys.path[0]
     from log_dir import resolve_log_dir as _resolve_log_dir
 
+try:
+    from fleetd import worker_file as _worker_file
+except ImportError:  # as above
+    import worker_file as _worker_file
+
 # ── Configuration ───────────────────────────────────────────────────────────
 # Same FLEET_* convention as every other knob in fleet-config.sh.
 
@@ -946,11 +951,7 @@ def _append_observer_finding_log_line(log_dir, tid, finding):
         f"fp={_strip_pipes(finding['fingerprint'])}"
     )
     line = f'{ts}|META|observer-finding|done|{msg}\n'
-    try:
-        with open(path, 'a') as fh:
-            fh.write(line)
-    except OSError:
-        pass
+    _worker_file.append_line_path(path, line)
 
 
 def record_findings(log_dir, tid, phase, findings, now, log_lines=()):

@@ -71,8 +71,8 @@ observer-events	*-*-events.jsonl	control-readable	log	fleetd	-	written by the ob
 hook-record	*-gen*-hook.json	exchange	state	worker	one-shot:1048576	the stop-capture record; feeds exit diagnostics and notification text
 stop-file	ticket-auto-*-*-stop	exchange	state	fleetd,fleet-script,worker	-	pinger and watchdog stop files; control creates them, the worker creates and removes them
 bg-ledger	ticket-auto-*-bgpids.txt	exchange	state	worker	-	the worker's own background-process ledger
-output-capture	*-gen*.json	worker	state	worker	tail:1048576	worker stdout through a descriptor fleetd opened; phase result parsing reads it
-output-capture	*-gen*.ndjson	worker	state	worker	tail:1048576	stream form when the observer is on
+output-capture	*-gen*.json	worker	state	worker	tail:8388608	worker stdout through a descriptor fleetd opened; phase result parsing reads it
+output-capture	*-gen*.ndjson	worker	state	worker	tail:8388608	stream form when the observer is on
 output-capture	*-gen*.stderr	worker	state	worker	tail:65536	-
 pipeline-log	*-pipeline.log	worker	log	worker,pipeline-script,fleetd,fleet-script	tail:4194304	fleetd and fleet scripts write lines into it too; a copy in the state directory is a stray file when the two directories differ
 outbox	*-outbox.jsonl	worker	log	worker,pipeline-script	tail:4194304	projected to the tracker by the pusher
