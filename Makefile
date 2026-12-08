@@ -443,6 +443,7 @@ test-fleetd:
 	python3 -m pytest fleet-controller/fleetd/tests/test_spawn_bypass.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_worker_env.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_worker_env_children.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_ledger_format.py -v
 	python3 -m pytest ticket-auto-pipeline/skills/ticket-auto/tests/test_dashboard_fleet.py -v
 
 test-planner:
