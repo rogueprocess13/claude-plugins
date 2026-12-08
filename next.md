@@ -3234,7 +3234,7 @@ workers are still one user, so a worker can write every directory named here. Wi
 production writes or reads a ledger, and it is not a security boundary while fleetd and its
 workers are one Linux user.
 
-- Pull request 1 (fleet 0.86.0): the record format, frozen at version 1 for all twelve kinds;
+- Pull request 1 (fleet 0.88.0): the record format, frozen at version 1 for all twelve kinds;
   chained appends with a bounded lock; the states at open (a lost head write is healed, every
   other mismatch is a fault); `verify` and `show`.
 - Pull request 2, next: content ids of a plan, a Regression Risk, a question and an ADR, computed

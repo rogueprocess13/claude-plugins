@@ -1,0 +1,336 @@
+"""The one call point for the helper processes fleetd starts, and the one
+lookup of the folder their scripts are in.
+
+A helper is a script or tool fleetd runs and waits for (a gate check, the
+preamble, `gh`); a worker is not a helper (`spawn_backend.py` starts those).
+
+    run_helper(helper_id, argv, **options)
+        `subprocess.run(argv, **options)`, after a look at the helper's row
+        in `helpers.tsv`. Every option is handed on as given: no time limit
+        is added, no text mode, no extra process is started.
+    run_helper_group(helper_id, start, env)
+        For the two sites that start a process group themselves: looks up
+        the row and calls `start(env)`.
+    script_lib_dir()
+        The folder that holds the pipeline's lib scripts, in today's order.
+
+`helpers.tsv` has one row per helper id. A call with an id that has no row
+still runs, exactly as the call site asks, and prints one warning line per
+id. With `FLEETD_HELPER_STRICT=1` (tests only) it raises `UnknownHelper`.
+
+`FLEET_SCRIPT_ROOT` (default unset: nothing here changes anything). Set to a
+folder laid out like the synced skills folder (`lib/`, `ticket-flow/`,
+`ticket-detect-resume/`):
+
+  - `script_lib_dir()` is `<root>/lib` and no other place is looked at;
+  - every helper started through this module gets `CLAUDE_SKILLS_LIB` set to
+    `<root>/lib`, whatever fleetd's own environment says, because the scripts
+    find their sibling files through that name.
+
+The setting is incomplete in this version and is not for production use.
+Helpers started by modules that do not use this call point yet
+(`gate_hold.py`, `pusher.py`, `supervisor.py`) run the root's script but
+keep the environment they have today, so that script finds its sibling
+files in the home folder: a mixed copy. For that reason fleetd still runs
+the shared-scripts check (`lib_sync`) with the setting set, prints one line
+at start, and the env check shows a `warn` row. Two pipeline scripts also
+name the home folder literally (`pipeline-postmortem.sh`, and
+`outbox-drain.sh` as `pipeline-finalize.sh` calls it).
+
+It is a layout step, not a protection: fleetd and its workers are one Linux
+user, so a worker can write the folder the setting names as easily as any
+other. A later step points the setting at a folder workers cannot write.
+
+The table lookup and the warning are bookkeeping. Outside strict mode they
+never raise and never stop or delay a helper.
+
+Stdlib only.
+"""
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+SCRIPT_ROOT_SETTING = 'FLEET_SCRIPT_ROOT'
+SKILLS_LIB_NAME = 'CLAUDE_SKILLS_LIB'
+STRICT_NAME = 'FLEETD_HELPER_STRICT'
+
+TABLE = Path(__file__).resolve().parent / 'helpers.tsv'
+COLUMNS = ('id', 'script', 'zone', 'groups', 'extra_names', 'cwd',
+           'timeout', 'reads', 'writes')
+ZONES = ('control', 'worker-step')
+
+_PLUGINS_DIR = Path(__file__).resolve().parent.parent.parent
+_REPO_LIB = _PLUGINS_DIR / 'ticket-auto-pipeline' / 'lib'
+
+
+class UnknownHelper(KeyError):
+    """A helper id with no row in `helpers.tsv` (strict mode only)."""
+
+
+# ── The table ─────────────────────────────────────────────────────────────
+
+_rows_cache = None
+_warned = set()
+# Spelled this way because one fleetd test reserves the quoted hash
+# character for the dispatch position format in `phase_dispatch.py`.
+_COMMENT = chr(0x23)
+
+
+def read_table(path=None):
+    """{helper id: {column: value}} from `helpers.tsv`. Raises `ValueError`
+    on a malformed line; the table test runs this."""
+    rows = {}
+    for number, line in enumerate(
+            Path(path or TABLE).read_text().splitlines(), 1):
+        if not line.strip() or line.startswith(_COMMENT):
+            continue
+        parts = line.split('\t')
+        if len(parts) != len(COLUMNS):
+            raise ValueError(f'helpers.tsv line {number}: {len(parts)} '
+                             f'columns, expected {len(COLUMNS)}')
+        row = dict(zip(COLUMNS, parts))
+        if row['id'] in rows:
+            raise ValueError(f'helpers.tsv line {number}: duplicate id '
+                             f'{row["id"]}')
+        rows[row['id']] = row
+    return rows
+
+
+def _say(text):
+    """One line on stderr. A stderr that is closed or cannot be written
+    stops nothing."""
+    try:
+        print(text, file=sys.stderr)
+    except Exception:  # noqa: BLE001 - a warning never stops a helper
+        pass
+
+
+def _rows():
+    global _rows_cache
+    if _rows_cache is None:
+        try:
+            rows = read_table()
+        except Exception as exc:  # noqa: BLE001 - a table that cannot be
+            # read stops no helper. The cache is set before the line is
+            # printed, so the read and the line happen once.
+            _rows_cache = {}
+            _say(f'fleetd: helpers.tsv not usable ({type(exc).__name__}); '
+                 f'helpers run as their call sites ask')
+        else:
+            _rows_cache = rows
+    return _rows_cache
+
+
+def row(helper_id):
+    """The table row of `helper_id`, or None. An id with no row is one
+    stderr line per id for the life of the process; in strict mode it
+    raises `UnknownHelper`."""
+    found = _rows().get(helper_id)
+    if found is not None:
+        return found
+    if os.environ.get(STRICT_NAME) == '1':
+        raise UnknownHelper(helper_id)
+    if helper_id not in _warned:
+        _warned.add(helper_id)
+        _say(f'fleetd: helper {helper_id!r} has no row in helpers.tsv; '
+             f'it runs as its call site asks')
+    return None
+
+
+def _note(helper_id):
+    """The bookkeeping of one helper start: the table lookup and, for an
+    id with no row, the warning. Raises `UnknownHelper` in strict mode and
+    nothing else, ever."""
+    try:
+        row(helper_id)
+    except UnknownHelper:
+        raise
+    except Exception:  # noqa: BLE001 - bookkeeping never stops a helper
+        pass
+
+
+def id_for_argv(argv):
+    """The helper id of a `bash <path>/<name>.sh ...` call: `<name>`. None
+    for any other shape (the caller then makes no table lookup)."""
+    try:
+        if len(argv) >= 2 and argv[0] == 'bash':
+            name = os.path.basename(str(argv[1]))
+            if name.endswith('.sh') and len(name) > 3:
+                return name[:-3]
+    except (TypeError, IndexError):
+        pass
+    return None
+
+
+# ── The script root ───────────────────────────────────────────────────────
+
+def configured_root(environ=None):
+    """The folder `FLEET_SCRIPT_ROOT` names, or None when it is unset or
+    empty. Not checked here: `script_root_problem` is the start-up check,
+    and a root that is not usable means "script not found" at every site,
+    never a look at another place."""
+    env = os.environ if environ is None else environ
+    value = env.get(SCRIPT_ROOT_SETTING) or ''
+    return Path(value) if value else None
+
+
+def script_root_problem(environ=None):
+    """Why the configured script root cannot be used, as a short text, or
+    None when the setting is unset or usable."""
+    env = os.environ if environ is None else environ
+    value = env.get(SCRIPT_ROOT_SETTING) or ''
+    if not value:
+        return None
+    if not os.path.isabs(value):
+        return 'not an absolute path'
+    root = Path(value)
+    try:
+        if not root.is_dir():
+            return 'not a directory'
+        # Stricter of the two choices: a root reached through a link is
+        # refused, not resolved. What the path names can then not change
+        # between the start and a later lookup by a link being re-pointed.
+        # The path must also be written plainly (no `.` or `..` part), so
+        # the text every lookup joins onto is the place that was checked.
+        if os.path.realpath(value) != (value.rstrip('/') or '/'):
+            return 'a symbolic link, . or .. is part of the path'
+        for folder in ROOT_FOLDERS:
+            if (root / folder).is_symlink():
+                return f'{folder} is a symbolic link'
+            if not (root / folder).is_dir():
+                return f'no {folder} folder in it'
+        if not (root / DISPATCH_TABLE_IN_ROOT).is_file():
+            return f'no {DISPATCH_TABLE_IN_ROOT} in it'
+    except OSError:
+        return 'cannot be read'
+    return None
+
+
+REFUSAL_CODE = 'SCRIPT_ROOT_UNUSABLE'
+# What a usable root holds: the layout of the synced skills folder.
+ROOT_FOLDERS = ('lib', 'ticket-flow', 'ticket-detect-resume')
+DISPATCH_TABLE_IN_ROOT = os.path.join('ticket-flow', 'dispatch-table.json')
+
+# Said once at start and in the env check while the setting is incomplete.
+INCOMPLETE_NOTICE = (
+    f'{SCRIPT_ROOT_SETTING} is set. It is incomplete in this version: the '
+    f'helpers of gate_hold.py, pusher.py and supervisor.py run the '
+    f"root's scripts with sibling files from the home folder, and fleetd "
+    f'still keeps the home copy in step. Do not use it in production yet')
+
+
+def script_root_refusal(environ=None):
+    """(code, setting, message) when the configured script root cannot be
+    used, else None. The message names the setting and never its value."""
+    problem = script_root_problem(environ)
+    if problem is None:
+        return None
+    return (REFUSAL_CODE, SCRIPT_ROOT_SETTING,
+            f'{SCRIPT_ROOT_SETTING} is set and cannot be used ({problem}); '
+            f'it must name an absolute folder, written plainly and reached '
+            f'through no symbolic link, that holds lib/, ticket-flow/ (with dispatch-table.json) '
+            f'and ticket-detect-resume/')
+
+
+def script_lib_dir(environ=None, repo_fallback=None):
+    """The folder that holds ticket-auto-pipeline's lib scripts.
+
+    `FLEET_SCRIPT_ROOT` set: `<root>/lib`, and nothing else is looked at.
+    Unset, the order of `phase_dispatch.ticket_auto_lib_dir` as it was:
+    `CLAUDE_SKILLS_LIB`; the synced `~/.claude/skills/lib` when it exists;
+    the `lib` of the folder `plugin_root.plugin_root` names; the checkout
+    layout (`repo_fallback`).
+    """
+    env = os.environ if environ is None else environ
+    root = configured_root(env)
+    if root is not None:
+        return root / 'lib'
+    named = env.get(SKILLS_LIB_NAME)
+    if named:
+        return Path(named)
+    installed = Path.home() / '.claude' / 'skills' / 'lib'
+    if installed.is_dir():
+        return installed
+    try:
+        from fleetd import plugin_root as _plugin_root_mod
+        found = _plugin_root_mod.plugin_root('ticket-auto-pipeline')
+    except Exception:  # noqa: BLE001 - the lookup never stops a caller
+        found = None
+    if found and (Path(found) / 'lib').is_dir():
+        return Path(found) / 'lib'
+    return Path(repo_fallback) if repo_fallback is not None else _REPO_LIB
+
+
+def script_lib_dir_text(environ=None):
+    """The lib folder as two older call sites read it: `CLAUDE_SKILLS_LIB`
+    when the name is set, the empty string included (the lookup then fails,
+    as it always did), else the literal `~/.claude/skills/lib`, existing or
+    not. With `FLEET_SCRIPT_ROOT` set: `<root>/lib`."""
+    env = os.environ if environ is None else environ
+    root = configured_root(env)
+    if root is not None:
+        return str(root / 'lib')
+    return env.get(SKILLS_LIB_NAME,
+                   os.path.expanduser('~/.claude/skills/lib'))
+
+
+def helper_env(env, environ=None):
+    """The environment a helper is started with.
+
+    `FLEET_SCRIPT_ROOT` unset: `env` itself, the same object, None
+    included. Set: a copy of `env` (of fleetd's own environment when `env`
+    is None) with `CLAUDE_SKILLS_LIB` set to `<root>/lib`.
+    """
+    own = os.environ if environ is None else environ
+    root = configured_root(own)
+    if root is None:
+        return env
+    out = dict(own if env is None else env)
+    out[SKILLS_LIB_NAME] = str(root / 'lib')
+    return out
+
+
+# ── The call point ────────────────────────────────────────────────────────
+
+def run_helper(helper_id, argv, **options):
+    """Start one helper and wait for it: `subprocess.run(argv, **options)`.
+
+    Raises what `subprocess.run` raises (`subprocess.TimeoutExpired`,
+    `OSError`); the call sites catch them as before.
+    """
+    _note(helper_id)
+    if configured_root() is not None:
+        options['env'] = helper_env(options.get('env'))
+    return subprocess.run(argv, **options)
+
+
+def run_helper_group(helper_id, start, env=None, apply_root=True):
+    """For a site that starts a process group itself: look up the row of
+    `helper_id` (None: no lookup) and return `start(env)`, where `env` is
+    what `helper_env` makes of the caller's. `apply_root` False hands the
+    caller's `env` on untouched in both layouts (the shared-scripts check,
+    whose subject is the home copy)."""
+    if helper_id is not None:
+        _note(helper_id)
+    return start(helper_env(env) if apply_root else env)
+
+
+def main(argv=None):
+    """`helper.py script-root`: one `code<TAB>setting<TAB>message` line when
+    `FLEET_SCRIPT_ROOT` is set and cannot be used (the env check reads it).
+    Prints nothing when it is unset or usable. Exit 0 in both cases, 2 on a
+    usage error."""
+    args = list(sys.argv[1:] if argv is None else argv)
+    if args != ['script-root']:
+        print('usage: helper.py script-root', file=sys.stderr)
+        return 2
+    refusal = script_root_refusal()
+    if refusal is not None:
+        print('\t'.join(refusal))
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

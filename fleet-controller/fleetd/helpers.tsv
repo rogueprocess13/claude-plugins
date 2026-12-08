@@ -1,0 +1,42 @@
+# One row per helper process fleetd starts through fleetd/helper.py.
+# Columns, tab-separated:
+#   id           the name the call site gives run_helper (for the group runner: the script's name without .sh)
+#   script       what runs
+#   zone         control | worker-step. A marking only: nothing is routed or narrowed by it yet.
+#   groups       credential groups the helper needs: none | tracker | github | untraced (not yet traced; it gets fleetd's whole environment today)
+#   extra_names  names the call site adds to the environment (- for none)
+#   cwd          inherit | project (the folder that holds the ticket's logs) | item (the table item's)
+#   timeout      today's bound in seconds, for the reader; it changes nothing (none: the call has no bound)
+#   reads        worker-zone files the helper reads
+#   writes       worker-zone files the helper writes
+# An id with no row still runs as its call site asks and prints one warning line.
+# id	script	zone	groups	extra_names	cwd	timeout	reads	writes
+ticket-preamble	ticket-preamble.sh	control	untraced	TICKET_RUN_TRIGGER TICKET_PLAN_REVIEW_DISPATCH	inherit	180	ticket workspace	env file; pipeline log
+autonomy	autonomy.sh effective	control	none	-	inherit	15	pipeline log	-
+lib-script	(a read-only lib script; callers name their own id)	control	none	-	inherit	30	-	-
+phase-route	phase-route.sh	control	none	-	inherit	30	pipeline log	-
+pr-repo	manifest-read.sh ticket_pipeline_pr_repo	control	none	MR_LIB MR_LOG MR_PR	inherit	30	pipeline log; manifest	-
+gh	gh	control	github	-	inherit	120	-	-
+worktree	worktree.sh release_worktree	worker-step	none	WT_HELPER WT_TID	inherit	120	working repository	working repository
+pipeline-finalize	pipeline-finalize.sh	control	untraced	-	inherit	120	pipeline log	pipeline log
+phase-terminal-write	spawn-helper.sh phase_terminal_write	control	none	PTW_*	inherit	30	pipeline log	pipeline log; heartbeat log
+phase-bracket-open	spawn-helper.sh phase_bracket_open	control	none	PBO_*	inherit	30	pipeline log	pipeline log
+spawn-capture	spawn-helper.sh spawn_capture	control	none	CPR_* CLAUDE_SKILLS_LIB	inherit	30	return text	agent log
+detect-resume	detect-resume.sh	control	untraced	CLAUDE_SKILLS_LIB	project	60	pipeline log; manifest	-
+ticket-type	manifest-read.sh get_ticket_manifest_field	control	none	-	inherit	30	manifest	-
+ticket-complexity	ticket-dir.sh; notes-parse.sh get_complexity	control	none	-	inherit	30	notes.md	-
+gate-check	gate-check.sh	control	untraced	-	inherit	60	pipeline log; manifest; notes.md; plan	pipeline log; manifest; outbox
+fleet-env-check	fleet-env-check.sh	control	untraced	FLEET_ENV_CHECK_LOG_DIR	inherit	none	anchor; CLAUDE.md	-
+lib-sync-check	lib-sync-check.sh entry	control	none	-	inherit	10	install record	synced script folder
+router-step	router-step.sh	control	github	CLAUDE_SKILLS_LIB TICKET_RUN_TRIGGER	project	30-90	pipeline log; return text	pipeline log; agent log
+prescan-run	prescan-run.sh	control	untraced	CLAUDE_SKILLS_LIB TICKET_RUN_TRIGGER	project	30-180	repositories	pipeline log
+plan-review	plan-review.sh	control	none	CLAUDE_SKILLS_LIB TICKET_RUN_TRIGGER	project	60	pipeline log; plan; notes.md	pipeline log; instructions file
+gitnexus-refresh	gitnexus-refresh.sh	worker-step	github	CLAUDE_SKILLS_LIB	project	60	pipeline log	working repository index
+playwright-scrub	playwright-scrub.sh	control	none	CLAUDE_SKILLS_LIB	project	30	browser snapshots	browser snapshots; pipeline log
+plog	plog.sh	control	none	CLAUDE_SKILLS_LIB TICKET_RUN_TRIGGER	project	30	-	pipeline log
+flow-run	flow-run.sh	control	tracker	FLEET_STATE_DIR FLEET_PIPELINE_LOG_DIR	item	60	manifest; workflow.json	manifest; outbox; pipeline log
+outcome-label-check	outcome-label-check.sh	control	none	-	item	30	pipeline log	pipeline log
+plan-commit	plan-commit.sh	control	none	-	item	30	plan; manifest	manifest
+planned-feedback-write	planned-feedback-write.sh	control	none	-	item	30	pipeline log; notes.md	pipeline log
+return-completeness-check	return-completeness-check.sh	control	none	-	item	30	pipeline log; notes.md; tasks	pipeline log
+phase-result-parse	phase-result-parse.sh	control	none	-	item	30	pipeline log; return text	pipeline log
