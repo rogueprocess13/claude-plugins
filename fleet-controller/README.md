@@ -229,6 +229,10 @@ Optional, off by default. `FLEET_CONTROL_STATE_DIR`, `FLEET_WORKER_EXCHANGE_DIR`
 - The Stop hooks look the ticket up in fleetd's store from inside the worker. That works with one user. It will not work as it is when workers are a second user without write access to the control directory.
 - A control setting that is not an absolute path: fleetd refuses to start, the notifier sends nothing and prints one stderr line that names the setting, and `/fleet-controller:fleet-env-check` shows a failing `CONTROL_STATE` row.
 - `FLEET_BOARD_PUSHER_ENABLE=false` is refused (`PUSHER_OFF`).
+- **Tracker updates for a fleetd worker wait for fleetd** (0.85.0, with ticket-auto-pipeline 0.196.0). The board cursors and their locks are in the control directory, and the drain at `flow.sh`'s exit does nothing inside a fleetd worker. fleetd's pusher projects that ticket's events: every 45 seconds by default (`FLEET_BOARD_PUSHER_INTERVAL` still wins), and once when it records the worker's exit. So a card can be up to one interval behind while a worker runs. A person's own command still projects at once.
+- With the 45 second interval, an event is dead-lettered after about four minutes of a tracker outage (`FLEET_BOARD_MAX_ATTEMPTS`, default 5), where 300 seconds gave 25 minutes. Raise either setting if that is too short.
+- A board cursor an earlier version left beside the outbox is taken over once as the start point and is left in place. A symbolic link, a non-regular file or a file over 4096 bytes at that name is refused: that board is skipped, with one stderr line per pass, until you remove the file.
+- A command run without the settings keeps its own cursor beside the outbox. Nothing is lost; an event can reach the tracker twice, and the card ends in the same place.
 
 - fleetd also refuses to start when the control directory is inside the workers' scratch directory, the fleetd workspace or the state directory used before (`ROOTS_NESTED`); when it exists and is a symbolic link, another user's, or writable by its group or by others, or its parent is writable by another user and not sticky (`CONTROL_DIR_UNSAFE`; make it with `mkdir -m 700`); and when the kernel setting `fs.protected_hardlinks` is not 1 (`HARDLINKS_UNPROTECTED`).
 - `FLEET_WORKER_EXCHANGE_DIR` without `FLEET_CONTROL_STATE_DIR` is read by nothing: not by fleetd, not by the worker's hooks, not by the stop-file code.
@@ -347,7 +351,7 @@ Rollout: stay on `inherit`, read `<state dir>/worker-env-report.json` (names and
 | Variable | Default | Meaning |
 |----------|---------|---------|
 | `FLEET_STATE_DIR` | (workspace) | Spawn queue, stop files, run registry, fence markers |
-| `FLEET_CONTROL_STATE_DIR` | (unset) | An absolute directory for fleetd's own files (store, queue, fence, run registry). Set it together with `FLEET_WORKER_EXCHANGE_DIR` and an absolute `FLEET_PIPELINE_LOG_DIR`; fleetd refuses to start on a half-set layout. It then replaces `FLEET_STATE_DIR`, and the default pidfile is in it. A layout, not a protection: fleetd and its workers are one Linux user. Needs ticket-auto-pipeline 0.195.0. No migration of an existing deployment yet. See "Control and exchange directories" below |
+| `FLEET_CONTROL_STATE_DIR` | (unset) | An absolute directory for fleetd's own files (store, queue, fence, run registry). With it set a fleetd worker's tracker updates wait for the pusher (45 s by default). Set it together with `FLEET_WORKER_EXCHANGE_DIR` and an absolute `FLEET_PIPELINE_LOG_DIR`; fleetd refuses to start on a half-set layout. It then replaces `FLEET_STATE_DIR`, and the default pidfile is in it. A layout, not a protection: fleetd and its workers are one Linux user. Needs ticket-auto-pipeline 0.196.0. No migration of an existing deployment yet. See "Control and exchange directories" below |
 | `FLEET_WORKER_EXCHANGE_DIR` | (unset) | An absolute directory; each ticket gets `<dir>/<ticket>/` for the Stop hook's record, the stop files and the background-process ledger. Read only with `FLEET_CONTROL_STATE_DIR` set |
 | `TICKET_TMP_OWNER_UID`, `TICKET_TMP_GROUP_GID` | (unset) | For a later layout with two Linux users; leave unset. Both set (numbers): `TICKET_TMP_DIR` must be set, the scratch directory is not created, and it is accepted only with exactly that owner, that group and mode `2770`. One without the other is refused |
 | `FLEET_INSTANCE_ID` | `default` | Namespace for stop files and queues |
@@ -400,7 +404,7 @@ Full detail: [ticket-auto autonomy modes](../ticket-auto-pipeline/README.md#tick
 | Spawn queue | `${FLEET_STATE_DIR}/fleet-{instance}-spawn-queue.jsonl` |
 | Stop file | `${FLEET_STATE_DIR}/fleet-{instance}-controller-stop` |
 | Run registry + fences | `${FLEET_STATE_DIR}/` (per-ticket JSON) |
-| Kill requests (fleetd) | `${FLEET_STATE_DIR}/kill-requests/{tid}.json` |
+| Kill requests (read by fleetd; nothing in this repository writes them) | `${FLEET_STATE_DIR}/kill-requests/{tid}.json` |
 | Aggregated feedback | `$REPOS_ROOT/.ticket-auto/initiatives/{ID}/feedback/` |
 
 Interventions also write audit trails: `META|fleet-intervention` in the pipeline log and `decision|fleet-kill|fired` in the heartbeat log.
@@ -439,7 +443,9 @@ operator step is needed**:
   no emit has touched since the upgrade) it starts at the outbox tail, so nothing is replayed.
 
 The periodic pusher needs no setup: it runs every `FLEET_BOARD_PUSHER_INTERVAL` (default 300s) and
-catches any ticket whose own exit-time drain failed. To turn it off, set
+catches any ticket whose own exit-time drain failed. With `FLEET_CONTROL_STATE_DIR` set it is the
+only projection for a fleetd worker (the worker's own drain does nothing), its default interval is
+45s, and it also runs once when a worker exits; see "Control and exchange directories". To turn it off, set
 `FLEET_BOARD_PUSHER_ENABLE=false` and restart `fleetd`.
 
 `board-cursor-fastforward.sh` is now optional. It makes every cursor explicit, and it is the repair

@@ -43,7 +43,7 @@ run-record	*-run.json	control-readable	state	fleetd	-	the run registry; adoption
 exit-record	*-gen*-exit.json	control	state	fleetd	-	the observer reads it from the directory it is given
 post-dispatch	*-post-dispatch.json	control	state	fleetd	-	pending record for restart recovery
 phase-contract	*-*-contract.json	control-readable	state	fleetd	-	read by the observer
-notify-state	*-slack-thread.json	control	state	fleet-script	-	written by fleet-notify.sh, also from the outbox drain inside a worker
+notify-state	*-slack-thread.json	control	state	fleet-script	-	written by fleet-notify.sh from fleetd and the fleet scripts; with FLEET_CONTROL_STATE_DIR unset the outbox drain inside a worker also writes it (its dead-letter notice); set, that drain does nothing and no worker-run script writes this kind
 notify-state	*-hold-notify.json	control	state	fleet-script	-	-
 notify-state	*-gate-stop-comment.json	control	state	fleet-script	-	-
 notify-state	*-gate-stop-notify.json	control	state	fleet-script	-	-
