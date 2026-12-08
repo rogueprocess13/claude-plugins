@@ -426,6 +426,7 @@ test-fleetd:
 	python3 -m pytest fleet-controller/fleetd/tests/test_plugin_root_parity.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_version_drift.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_spawn_backend.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_adopted_worker_kill.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_spawn_bypass.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_worker_env.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_worker_env_children.py -v

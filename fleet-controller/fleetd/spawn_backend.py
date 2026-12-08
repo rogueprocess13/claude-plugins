@@ -368,8 +368,15 @@ class LocalBackend(SpawnBackend):
                 if spec.new_session:
                     flags |= os.O_NOCTTY
                 fd = os.open(os.devnull, flags)
-                os.dup2(fd, 0)
-                os.close(fd)
+                # A fleetd started with descriptor 0 closed gets 0 from the
+                # open itself: it is stdin already and must not be closed.
+                # `os.open` marks it close-on-exec, which `dup2` would have
+                # cleared on a copy.
+                if fd == 0:
+                    os.set_inheritable(0, True)
+                else:
+                    os.dup2(fd, 0)
+                    os.close(fd)
             except OSError:
                 pass
 
@@ -377,6 +384,21 @@ class LocalBackend(SpawnBackend):
             # keeps the inherited stream; it never stops the start.
             for given, target in ((spec.stdout_fd, 1), (spec.stderr_fd, 2)):
                 if given is None:
+                    # Nothing given and nothing inherited (fleetd itself has
+                    # this descriptor closed): the null device, so the first
+                    # file the process opens does not become its output.
+                    try:
+                        os.fstat(target)
+                    except OSError:
+                        try:
+                            fd = os.open(os.devnull, os.O_WRONLY)
+                            if fd == target:
+                                os.set_inheritable(target, True)
+                            else:
+                                os.dup2(fd, target)
+                                os.close(fd)
+                        except OSError:
+                            pass
                     continue
                 try:
                     os.dup2(given, target)

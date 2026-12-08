@@ -429,6 +429,20 @@ class InstanceLock:
 
 # ── Child-process table ────────────────────────────────────────────────────
 
+def _normalise_started_at(value):
+    """A run record's `started_at` in the child table's own format (UTC,
+    `datetime.isoformat()`), or None when it is absent or not a time."""
+    if not value or not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace('Z', '+00:00'))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc).isoformat()
+
+
 class ChildTable:
     """The authoritative record of live workers.
 
@@ -446,12 +460,25 @@ class ChildTable:
     def add(self, tid, pid, generation=0, reason='', adopted=False, phase='',
             anomalies='', session_id=None, start_ticks=None, hb_log_file='',
             step_id='', log_file='', env_file='', log_line_offset=0,
-            aux=None, sequence_index=0):
+            aux=None, sequence_index=0, started_at=None):
+        """Add a worker.
+
+        started_at: when the worker process started, as an ISO 8601 string.
+        Omitted for a worker this fleetd forks (the time of the fork is now).
+        Adoption passes the run record's own value: the worker started before
+        this fleetd did, and the ownership check at kill time compares the
+        process's start time with this stamp. A value that cannot be read as
+        a time is replaced by now.
+        """
+        now = datetime.now(timezone.utc).isoformat()
         self._workers[tid] = {
             'tid': tid,
             'pid': pid,
             'generation': generation,
-            'started_at': datetime.now(timezone.utc).isoformat(),
+            'started_at': _normalise_started_at(started_at) or now,
+            # When this fleetd took the worker over from a run record. None
+            # for a worker it forked itself.
+            'adopted_at': now if adopted else None,
             'reason': reason,
             'adopted': adopted,
             'phase': phase,
@@ -513,6 +540,7 @@ class ChildTable:
                 'pid': w['pid'],
                 'generation': w['generation'],
                 'started_at': w['started_at'],
+                'adopted_at': w.get('adopted_at'),
                 'reason': w['reason'],
                 'adopted': w['adopted'],
                 'phase': w['phase'],
@@ -2344,6 +2372,9 @@ def kill_worker(tid, pid, generation, state_dir, reason='fleet-kill',
     - SIGKILL: signal the process group, brief wait, check.
 
     Returns a KillResult: (success: bool, method: str, error: str|None).
+    For a process this fleetd did not start that is already gone (or whose
+    pid names another process now), the method is `already-gone`: nothing is
+    sent, no stop file and no fence is written, and there is no wait.
 
     Signals target the process GROUP (not just the PID) because the worker
     spawns subprocesses (git, CLI tools, test runners) and those must
@@ -2369,11 +2400,17 @@ def kill_worker(tid, pid, generation, state_dir, reason='fleet-kill',
     reap-time recovery. See Supervisor._record_fleet_kill_exit.
     """
     grace = grace_secs if grace_secs is not None else _env_int('FLEET_KILL_GRACE_SECS', 10)
-    # For a worker this fleetd did not start (adopted), the run record's
-    # start ticks are what the backend compares before it signals.
-    record_ticks = _record_start_ticks(tid, state_dir, pid)
-
-    is_child = _spawn_backend.get().handle_for(pid, record_ticks).child
+    # For a worker this fleetd did not start (adopted), the backend compares
+    # start ticks before it signals: the run record's, or, when the record
+    # has none, the ones read here once, before the first rung. Every later
+    # check and signal of this ladder uses the same number, so a pid that is
+    # reused during the ladder reads as gone and gets no signal.
+    is_child, record_ticks, present = _kill_identity(tid, pid, state_dir)
+    if not present:
+        # Not a child, and the pid on record is gone or names another process
+        # now. Nothing is sent and no stop file is written: this fleetd did
+        # not stop the worker.
+        return KillResult(True, KILL_ALREADY_GONE, None)
 
     def _is_dead():
         """Check whether the worker is dead, reaping first to catch zombies.
@@ -2421,6 +2458,33 @@ def kill_worker(tid, pid, generation, state_dir, reason='fleet-kill',
     # ── Unkillable ────────────────────────────────────────────────────────
     return KillResult(False, 'SIGKILL',
                       f'PID {pid} survived full escalation for {tid}')
+
+
+# The method of a kill that found no worker to stop: the pid on record was
+# gone, a zombie of another parent, or another process (start ticks differ).
+# Not a rung: nothing was sent, so it is never recorded as killed by fleet.
+KILL_ALREADY_GONE = 'already-gone'
+
+
+def _kill_identity(tid, pid, state_dir):
+    """What a kill of `pid` may rely on: `(is_child, pin, present)`.
+
+    is_child: this fleetd started the process; the backend holds its start
+              ticks and its exit can be taken.
+    pin:      the start ticks every check and signal of one kill uses for a
+              process this fleetd did not start: the run record's, else the
+              process's own, read once here. None only when neither exists.
+    present:  False when a process this fleetd did not start is gone, is a
+              zombie, or has other start ticks than the pin. Always True for
+              a child: its exit is taken on the ladder.
+    """
+    record_ticks = _record_start_ticks(tid, state_dir, pid)
+    if _spawn_backend.get().handle_for(pid, record_ticks).child:
+        return True, record_ticks, True
+    pin = record_ticks
+    if pin is None:
+        pin = _spawn_backend.read_start_ticks(pid)
+    return False, pin, _pid_is_alive(pid, pin)
 
 
 class KillResult:
@@ -4192,6 +4256,10 @@ class Supervisor:
                     generation=entry['generation'],
                     reason=entry['reason'],
                     adopted=entry['adopted'],
+                    # The worker's own start, not the time of this scan: the
+                    # ownership check at kill time compares the process's
+                    # start time with it.
+                    started_at=entry.get('started_at'),
                 )
                 adopted_count += 1
 
@@ -4328,6 +4396,28 @@ class Supervisor:
         with self._state_lock:
             self._poll_adopted_workers_locked()
 
+    def _forget_gone_worker_locked(self, entry):
+        """Drop a worker this fleetd did not start and that is gone.
+
+        No exit record and no `META|worker-exit` line: its exit was not seen.
+        The pipeline log stays as the worker left it, so a log with no
+        outcome is still an incomplete ticket for orphan reconciliation
+        (`fleet_reconcile_orphans`), which is how such a ticket is recovered.
+        """
+        # Preserve the last-known generation before deleting the registry
+        # entry — same continuity contract as scan_registry's stale-deletion
+        # path (see _write_last_generation). Without it, the generation
+        # sequence depends solely on the fence marker surviving.
+        _write_last_generation(self._state_dir, entry['tid'],
+                               entry.get('generation', 0))
+        self._children.remove(entry['tid'])
+        # Clear the stale registry file too.
+        run_file = self._state_dir / f"{entry['tid']}-run.json"
+        try:
+            run_file.unlink()
+        except OSError:
+            pass
+
     def _poll_adopted_workers_locked(self):
         removed = []
         for entry in list(self._children._workers.values()):
@@ -4338,20 +4428,7 @@ class Supervisor:
             # them, so a reused pid reads as gone.
             if not _pid_is_alive(entry['pid'], _record_start_ticks(
                     entry['tid'], self._state_dir, entry['pid'])):
-                # Preserve the last-known generation before deleting the
-                # registry entry — same continuity contract as scan_registry's
-                # stale-deletion path (see _write_last_generation). Without
-                # it, the generation sequence depends solely on the fence
-                # marker surviving.
-                _write_last_generation(self._state_dir, entry['tid'],
-                                       entry.get('generation', 0))
-                self._children.remove(entry['tid'])
-                # Clear the stale registry file too.
-                run_file = self._state_dir / f"{entry['tid']}-run.json"
-                try:
-                    run_file.unlink()
-                except OSError:
-                    pass
+                self._forget_gone_worker_locked(entry)
                 removed.append(entry['tid'])
 
         if removed:
@@ -4928,6 +5005,7 @@ class Supervisor:
                     'pid': child['pid'],
                     'generation': child['generation'],
                     'started_at': child['started_at'],
+                    'adopted_at': child.get('adopted_at'),
                     'reason': child['reason'],
                     'adopted': child['adopted'],
                     'phase': child.get('phase', ''),
@@ -4940,6 +5018,7 @@ class Supervisor:
                     'pid': None,
                     'generation': None,
                     'started_at': None,
+                    'adopted_at': None,
                     'reason': '',
                     'adopted': False,
                     'phase': '',
@@ -7143,11 +7222,19 @@ class Supervisor:
     def kill_worker(self, tid, reason='fleet-kill', grace_secs=None):
         """Escalate kill against a worker in the child table.
 
-        Only workers the daemon spawned (adopted=False) are eligible for
-        process-group signalling. Adopted workers get cooperative-stop-only
-        because we didn't fork them and can't verify process-group ownership.
+        A worker the daemon spawned gets the whole ladder. So does an adopted
+        worker whose ownership is confirmed: the process started no earlier
+        than its run record says and its command line names the ticket. An
+        adopted worker that fails that check gets the cooperative stop only.
+        An adopted worker whose pid is gone, or names another process now,
+        gets nothing: the result's method is `already-gone` and no fleet kill
+        is recorded.
 
-        Returns a KillResult. Acquires _state_lock — see _consume_queue.
+        Returns a KillResult. Acquires _state_lock and holds it for the whole
+        ladder: at most three graces (`FLEET_KILL_GRACE_SECS`) plus
+        `KILL_SIGKILL_WAIT_SECS`, 31 s with the defaults. Kill requests are
+        processed on the main loop (`_process_kill_requests`), one after
+        another, so reaping and dispatch wait that long per request.
         """
         with self._state_lock:
             return self._kill_worker_locked(tid, reason, grace_secs)
@@ -7163,9 +7250,18 @@ class Supervisor:
         adopted = child['adopted']
 
         if adopted:
-            # Adopted workers: re-verify PID ownership before signalling.
-            # If ownership is confirmed, we can apply full escalation.
-            # Otherwise, cooperative stop only.
+            # First: is the pid on record still that worker? A pid that is
+            # gone or names another process gets nothing, and the kill is not
+            # this fleetd's doing (see KILL_ALREADY_GONE).
+            _is_child, pin, present = _kill_identity(
+                tid, pid, str(self._state_dir))
+            if not present:
+                return self._kill_found_gone_locked(tid, child, reason)
+            # Then re-verify PID ownership before signalling: the process
+            # started no earlier than the run record says (`started_at` is
+            # the record's own stamp, see scan_workers) and its command line
+            # names the ticket. If ownership is confirmed, we can apply full
+            # escalation. Otherwise, cooperative stop only.
             started_at = child.get('started_at', '')
             if _verify_pid_ownership(pid, started_at, tid):
                 # Ownership confirmed — full escalation is safe.
@@ -7175,7 +7271,7 @@ class Supervisor:
                 _write_stop_files(tid, str(self._state_dir))
                 time.sleep(grace_secs if grace_secs is not None
                            else _env_int('FLEET_KILL_GRACE_SECS', 10))
-                alive = _pid_is_alive(pid)
+                alive = _pid_is_alive(pid, pin)
                 if not alive:
                     self._record_fleet_kill_exit(tid, child, 'cooperative')
                     self._children.remove(tid)
@@ -7193,6 +7289,9 @@ class Supervisor:
             reason=reason,
             grace_secs=grace_secs,
         )
+
+        if result.method == KILL_ALREADY_GONE:
+            return self._kill_found_gone_locked(tid, child, reason)
 
         if result.success:
             # killed_by_fleet is sourced from THIS call succeeding — never
@@ -7218,6 +7317,18 @@ class Supervisor:
             )
 
         return result
+
+    def _kill_found_gone_locked(self, tid, child, reason):
+        """A kill found no worker: the pid on record is gone or is another
+        process now. Nothing was sent, so nothing is recorded as killed by
+        fleet; the worker is dropped as the adopted-worker poll drops one."""
+        self._forget_gone_worker_locked(child)
+        self._sync_health()
+        print(
+            f"fleetd[{os.getpid()}]: kill of {tid} sent nothing — pid "
+            f"{child['pid']} is gone or is another process now ({reason})"
+        )
+        return KillResult(True, KILL_ALREADY_GONE, None)
 
     def _record_fleet_kill_exit(self, tid, child, method):
         """Write the exit record + META|worker-exit| line for a fleet-killed worker.

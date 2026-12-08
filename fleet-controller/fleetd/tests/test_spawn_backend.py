@@ -244,7 +244,8 @@ class KillCharacterisation(_Base):
         result = sup_mod.kill_worker('T-1', proc.pid, 1, self.state_dir,
                                      grace_secs=0)
         self.assertTrue(result.success)
-        self.assertEqual(result.method, 'cooperative')
+        # Gone before anything was sent: not a rung of the ladder.
+        self.assertEqual(result.method, 'already-gone')
         self.assertLess(time.monotonic() - started, 2.0)
 
 
@@ -585,7 +586,7 @@ class CheckedSignal(_Base):
         # The pid on record names another process now. The worker reads as
         # gone, and the stranger that has its number gets no signal.
         self.assertTrue(result.success)
-        self.assertEqual(result.method, 'cooperative')
+        self.assertEqual(result.method, 'already-gone')
         self.assertTrue(victim.running())
 
     def test_a_record_for_another_pid_lends_no_start_ticks(self):
@@ -757,7 +758,7 @@ class AdoptedWorkerKill(_Base):
         # The pid on record is another process now: the worker is gone, and
         # the process that has its number gets no signal.
         self.assertTrue(result.success)
-        self.assertEqual(result.method, 'cooperative')
+        self.assertEqual(result.method, 'already-gone')
         self.assertFalse(_gone(pid, timeout=0.3))
 
 
