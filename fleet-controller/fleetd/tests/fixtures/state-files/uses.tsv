@@ -1,0 +1,18 @@
+# Uses of the state directory that the catalogue patterns cannot tell.
+#
+# Read by test_state_files_complete.py. One row per (file, name) the scan
+# finds and no pattern of fleetd/state_files.tsv matches: the name is built
+# from a constant, or a glob the scan cuts short. Four TAB-separated fields:
+#   file   path from the repository root
+#   name   the name as the scan reports it (variables are `*`)
+#   kind   the catalogue kind the use belongs to, or `-` when it is no state file
+#   note   why the scan cannot match it
+# A row that matches no code any more fails the test: delete it.
+fleet-controller/fleetd/post_dispatch.py	*	post-dispatch	the name is the ticket id plus the module constant _SUFFIX
+fleet-controller/fleetd/store.py	*	store	the name is the module constant DEFAULT_DB_NAME
+fleet-controller/fleetd/supervisor.py	*-gen*	output-capture	base name of a generation's capture files; the extension is added on the next lines
+fleet-controller/fleetd/version_drift.py	*	version	the name is a module constant (STATE_FILE, GUARD_FILE)
+fleet-controller/fleetd/worker_env.py	*	worker-env-report	the name is the module constant REPORT_NAME
+fleet-controller/fleetd/worker_env.py	.*.*.tmp	worker-env-report	temporary file of the atomic report write; the name holds REPORT_NAME and the pid
+fleet-controller/lib/fleet-notify.sh	*	exit-record	a glob over a ticket's exit records; the quote ends before the pattern
+ticket-auto-pipeline/skills/ticket-detect-resume/detect-resume.sh	*-	run-record	a glob over a ticket's run records; the quote ends before the pattern

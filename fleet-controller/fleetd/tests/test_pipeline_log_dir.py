@@ -22,7 +22,7 @@ import os
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -321,6 +321,237 @@ class TestLogDirIsStateDir(_Dirs):
         with redirect_stdout(out):
             self._supervisor().report_stray_pipeline_logs()
         self.assertEqual(out.getvalue(), '')
+
+
+
+class _StoreAndActivity:
+    """Shared cases: the store sweep and the activity-log read follow the
+    log dir; the database stays in the state dir."""
+
+    def _ingested(self):
+        """What a real store sweep saw: the set of ingested file paths."""
+        seen = []
+        asked = self.asked = []
+        rebuilt = self.rebuilt = []
+
+        class _Store:
+            def import_legacy_state(self, state_dir):
+                return 0
+
+            def ingest_workspace(self, workspace):
+                seen.append(workspace)
+                return {}
+
+            def ingest_sources(self):
+                asked.append(True)
+                return []
+
+            def rebuild_projections(self, workspace):
+                rebuilt.append(workspace)
+                return {}
+
+            def close(self):
+                pass
+
+        opened = []
+        store_mod = mock.Mock()
+        store_mod.open_store.side_effect = (
+            lambda d: opened.append(d) or _Store())
+        with mock.patch.object(sup_mod, '_store_mod', store_mod), \
+                mock.patch.object(sup_mod, 'FLEET_STORE_ENABLE', True):
+            sup_mod._store_bootstrap(str(self.state_dir))
+            sup_mod._store_sync(str(self.state_dir))
+        return opened, seen
+
+    def _activity_path(self):
+        phase = mock.Mock()
+        phase.detect_foreign_run.return_value = None
+        with mock.patch.object(sup_mod, '_phase_mod', phase):
+            sup_mod._foreign_run_for_tid(self.state_dir, TID)
+        return phase.detect_foreign_run.call_args[0][2]
+
+
+class TestStoreAndActivityFollowTheLogDir(_StoreAndActivity, _Dirs):
+    """Log dir != state dir (PR A0's follow-up)."""
+
+    def test_the_store_sweeps_the_log_dir(self):
+        opened, seen = self._ingested()
+        self.assertEqual(opened, [str(self.state_dir)] * 2)
+        self.assertEqual([Path(w) for w in seen], [self.log_dir] * 2)
+
+    def test_a_real_store_projects_the_log_dir_log_only(self):
+        if sup_mod._store_mod is None:
+            self.skipTest('store module unavailable')
+        self._write(self.log_dir, TID, RUN_ID_LINE)
+        self._write(self.state_dir, STRAY_TID, STRAY_RUN_ID_LINE)
+        with mock.patch.object(sup_mod, 'FLEET_STORE_ENABLE', True):
+            sup_mod._store_sync(str(self.state_dir))
+        st = sup_mod._store_mod.open_store(str(self.state_dir))
+        try:
+            rows = st.conn.execute(
+                'SELECT source_path FROM ingest_state').fetchall()
+        finally:
+            st.close()
+        self.assertEqual(
+            [r[0] for r in rows],
+            [str(self.log_dir / f'{TID}-pipeline.log')])
+        self.assertTrue((self.state_dir / 'fleet-state.db').exists())
+
+    def test_the_activity_log_is_read_from_the_log_dir(self):
+        self.assertEqual(self._activity_path(),
+                         str(self.log_dir / f'{TID}-activity.log'))
+
+    def _msgs(self):
+        st = sup_mod._store_mod.open_store(str(self.state_dir))
+        try:
+            return ([r[0] for r in st.conn.execute(
+                        'SELECT msg FROM log_events WHERE tid = ? '
+                        'ORDER BY line_no', (TID,))],
+                    st.ingest_sources())
+        finally:
+            st.close()
+
+    def test_rows_read_from_the_state_dir_are_rebuilt_at_bootstrap(self):
+        # A store filled the old way: the sweep read a 2-line stray log in
+        # the state dir. The real log has 3 other lines. Without the rebuild
+        # lines 1 and 2 would stay the stray ones (first row per line wins).
+        if sup_mod._store_mod is None:
+            self.skipTest('store module unavailable')
+        stray = ['2026-01-01T00:00:00Z|META|note|info|stray one',
+                 '2026-01-01T00:00:01Z|META|note|info|stray two']
+        real = ['2026-01-02T00:00:00Z|META|note|info|real one',
+                '2026-01-02T00:00:01Z|META|note|info|real two',
+                '2026-01-02T00:00:02Z|META|note|info|real three']
+        self._write(self.state_dir, TID, *stray)
+        self._write(self.log_dir, TID, *real)
+        st = sup_mod._store_mod.open_store(str(self.state_dir))
+        try:
+            st.ingest_workspace(self.state_dir)
+        finally:
+            st.close()
+        self.assertEqual(self._msgs()[0], ['stray one', 'stray two'])
+
+        err = io.StringIO()
+        with mock.patch.object(sup_mod, 'FLEET_STORE_ENABLE', True), \
+                redirect_stderr(err):
+            sup_mod._store_bootstrap(str(self.state_dir))
+        msgs, sources = self._msgs()
+        self.assertEqual(msgs, ['real one', 'real two', 'real three'])
+        self.assertEqual(sources,
+                         [str(self.log_dir / f'{TID}-pipeline.log')])
+        self.assertEqual(err.getvalue().count('rebuilding the projections'),
+                         1)
+
+        # Once: the next start finds nothing outside the log dir.
+        err = io.StringIO()
+        with mock.patch.object(sup_mod, 'FLEET_STORE_ENABLE', True), \
+                mock.patch.object(sup_mod._store_mod.FleetStore,
+                                  'rebuild_projections') as rebuild, \
+                redirect_stderr(err):
+            sup_mod._store_bootstrap(str(self.state_dir))
+        rebuild.assert_not_called()
+        self.assertEqual(err.getvalue(), '')
+        self.assertEqual(self._msgs()[0], ['real one', 'real two',
+                                           'real three'])
+
+    def test_the_rebuild_keeps_what_fleetd_wrote_itself(self):
+        if sup_mod._store_mod is None:
+            self.skipTest('store module unavailable')
+        self._write(self.state_dir, TID, RUN_ID_LINE)
+        self._write(self.log_dir, TID, RUN_ID_LINE)
+        st = sup_mod._store_mod.open_store(str(self.state_dir))
+        try:
+            st.ingest_workspace(self.state_dir)
+            st.record_worker_spawn(TID, 4242, generation=3, reason='test')
+            before = [tuple(r) for r in st.conn.execute(
+                'SELECT tid, generation, pid FROM workers')]
+        finally:
+            st.close()
+        self.assertTrue(before)
+        with mock.patch.object(sup_mod, 'FLEET_STORE_ENABLE', True), \
+                redirect_stderr(io.StringIO()):
+            sup_mod._store_bootstrap(str(self.state_dir))
+        st = sup_mod._store_mod.open_store(str(self.state_dir))
+        try:
+            after = [tuple(r) for r in st.conn.execute(
+                'SELECT tid, generation, pid FROM workers')]
+        finally:
+            st.close()
+        self.assertEqual(after, before)
+
+    def test_a_store_with_no_outside_source_is_not_rebuilt(self):
+        self._ingested()
+        self.assertEqual(self.asked, [True])
+        self.assertEqual(self.rebuilt, [])
+
+
+class TestStoreAndActivityWithOneDir(_StoreAndActivity, _Dirs):
+    """Log dir == state dir: the paths built before."""
+
+    SPLIT = False
+
+    def test_the_store_sweeps_the_state_dir_as_given(self):
+        opened, seen = self._ingested()
+        self.assertEqual(opened, [str(self.state_dir)] * 2)
+        self.assertEqual([str(w) for w in seen], [str(self.state_dir)] * 2)
+
+    def test_a_real_store_records_the_same_source_path(self):
+        if sup_mod._store_mod is None:
+            self.skipTest('store module unavailable')
+        self._write(self.state_dir, TID, RUN_ID_LINE)
+        with mock.patch.object(sup_mod, 'FLEET_STORE_ENABLE', True):
+            sup_mod._store_sync(str(self.state_dir))
+        st = sup_mod._store_mod.open_store(str(self.state_dir))
+        try:
+            rows = st.conn.execute(
+                'SELECT source_path FROM ingest_state').fetchall()
+        finally:
+            st.close()
+        self.assertEqual(
+            [r[0] for r in rows],
+            [str(Path(str(self.state_dir)) / f'{TID}-pipeline.log')])
+
+    def test_bootstrap_never_asks_and_never_rebuilds(self):
+        # Strict no-op: with one directory the store is not even asked for
+        # its sources, whatever paths it holds.
+        self._ingested()
+        self.assertEqual(self.asked, [])
+        self.assertEqual(self.rebuilt, [])
+
+    def test_a_real_bootstrap_keeps_the_same_rows(self):
+        if sup_mod._store_mod is None:
+            self.skipTest('store module unavailable')
+        self._write(self.state_dir, TID, RUN_ID_LINE, HOLD_LINE)
+
+        def _rows():
+            st = sup_mod._store_mod.open_store(str(self.state_dir))
+            try:
+                return ([tuple(r) for r in st.conn.execute(
+                            'SELECT id, tid, line_no, msg FROM log_events '
+                            'ORDER BY id')], st.ingest_sources())
+            finally:
+                st.close()
+
+        err = io.StringIO()
+        with mock.patch.object(sup_mod, 'FLEET_STORE_ENABLE', True), \
+                mock.patch.object(sup_mod._store_mod.FleetStore,
+                                  'rebuild_projections') as rebuild, \
+                redirect_stderr(err):
+            sup_mod._store_bootstrap(str(self.state_dir))
+            first = _rows()
+            # A source recorded under another spelling of the same directory
+            # (a relative start, a link) must not count as outside.
+            sup_mod._store_bootstrap(str(self.state_dir) + '/')
+            sup_mod._store_bootstrap(str(self.state_dir))
+        rebuild.assert_not_called()
+        self.assertEqual(err.getvalue(), '')
+        self.assertEqual(len(first[0]), 2)
+        self.assertEqual(_rows()[0], first[0])
+
+    def test_the_activity_log_path_is_the_one_built_before(self):
+        self.assertEqual(
+            self._activity_path(),
+            str(Path(self.state_dir) / f'{TID}-activity.log'))
 
 
 class TestResolveFailureIsFailSoft(_Dirs):

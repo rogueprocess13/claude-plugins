@@ -40,6 +40,7 @@ except ImportError:  # pragma: no cover - store unavailable
 # one Python twin of ticket-auto-pipeline's lib/log-dir.sh, so a missing file
 # is a broken install, not a degraded mode: imported plainly.
 from fleetd import log_dir as _log_dir_mod  # noqa: E402
+from fleetd import control_state as _control_state  # noqa: E402
 
 # The one module that starts, signals, checks and reaps a worker or a sidecar
 # process. Pure stdlib; a missing file is a broken install.
@@ -200,7 +201,8 @@ def _default_pidfile():
     """
     if _phase_mod is None:
         raise OSError('fleetd.phase_dispatch is unavailable; set FLEETD_PIDFILE')
-    return _phase_mod.ticket_tmp_dir() / 'fleetd.pid'
+    return _control_state.path('pidfile',
+                               scratch=_phase_mod.ticket_tmp_dir())
 
 
 def _abs_log_dir(value):
@@ -1354,9 +1356,9 @@ def _write_stop_files(tid, state_dir):
     Idempotent — touching files that already exist is harmless.
     Uses the same path conventions as fleet-config.sh's _fleet_stop_file().
     """
-    state = Path(state_dir)
     for stop_type in ('pinger', 'watchdog'):
-        stop_file = state / f'ticket-auto-{tid}-{stop_type}-stop'
+        stop_file = _control_state.path('stop-file', state_dir, tid=tid,
+                                        stop_type=stop_type)
         try:
             stop_file.touch()
         except OSError:
@@ -1419,9 +1421,35 @@ def _store_bootstrap(state_dir):
     """
     def _run(st):
         imported = st.import_legacy_state(state_dir)
-        counts = st.ingest_workspace(state_dir)
+        log_dir = _pipeline_log_dir(state_dir)
+        foreign = _store_foreign_sources(st, state_dir)
+        if foreign:
+            # Rows read from another directory (before 0.83.0 the sweep read
+            # the state dir) would stay beside the real ones: the events
+            # table keeps the first row per (ticket, line). Projections are
+            # rebuildable from the logs, so drop them and read the log dir.
+            print(f'fleetd: store: {foreign} projection source(s) outside '
+                  f'the log dir {log_dir}; rebuilding the projections from '
+                  f'the log dir', file=sys.stderr)
+            counts = st.rebuild_projections(log_dir)
+        else:
+            counts = st.ingest_workspace(log_dir)
         return imported, counts
     return _store_do(state_dir, _run, 'bootstrap')
+
+
+def _store_foreign_sources(st, state_dir):
+    """How many files the store's projections were read from that are not
+    in the log dir. Always 0 when the log dir is the state dir: the store is
+    not even asked, so the normal deployment's bootstrap is unchanged."""
+    try:
+        log_dir = _resolved_log_dir(state_dir)
+        if log_dir == _abs_log_dir(state_dir):
+            return 0
+        return sum(1 for source in st.ingest_sources()
+                   if _abs_log_dir(Path(source).parent) != log_dir)
+    except (OSError, RuntimeError):
+        return 0
 
 
 def _store_sync(state_dir):
@@ -1430,8 +1458,14 @@ def _store_sync(state_dir):
     Runs before detection so the engines read a store that is current. Only
     unread bytes are parsed, which is the cost the store removes: the old path
     re-parsed every log on every sweep.
+
+    The logs are swept from the log dir (`_pipeline_log_dir`): the database
+    stays in the state dir. Where the two are one directory, which is the
+    normal deployment, the sweep is the one it always was.
     """
-    return _store_do(state_dir, lambda st: st.ingest_workspace(state_dir), 'sync')
+    return _store_do(
+        state_dir,
+        lambda st: st.ingest_workspace(_pipeline_log_dir(state_dir)), 'sync')
 
 
 def _store_record_spawn(state_dir, tid, pid, generation, reason, session_id,
@@ -1998,7 +2032,8 @@ def _read_hook_capture(state_dir, tid, generation):
     error (task 6.4). Best-effort: any parse failure degrades to {} rather
     than blocking exit-record persistence.
     """
-    hook_file = Path(state_dir) / f'{tid}-gen{generation}-hook.json'
+    hook_file = _control_state.path('hook-record', state_dir, tid=tid,
+                                    generation=generation)
     try:
         return json.loads(hook_file.read_text())
     except (OSError, json.JSONDecodeError):
@@ -3937,7 +3972,7 @@ def _foreign_run_for_tid(state_dir, tid):
         log_lines = [ln for ln in log_file.read_text().splitlines() if ln]
     except OSError:
         log_lines = []
-    activity_log = Path(state_dir) / f'{tid}-activity.log'
+    activity_log = _pipeline_log_dir(state_dir) / f'{tid}-activity.log'
     return _phase_mod.detect_foreign_run(
         tid, log_lines, str(activity_log), False)
 

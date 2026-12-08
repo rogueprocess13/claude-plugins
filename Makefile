@@ -218,6 +218,7 @@ test-lib:
 	bash fleet-controller/lib/tests/test-fleet-env-check.sh
 	bash fleet-controller/lib/tests/test-fleetd-start.sh
 	bash fleet-controller/lib/tests/test-fleet-log-dir.sh
+	bash fleet-controller/lib/tests/test-fleet-control-dir.sh
 	bash fleet-controller/lib/tests/test-fleet-features.sh
 	bash fleet-controller/lib/tests/test-fleet-notify.sh
 	bash fleet-controller/lib/tests/test-run-score-export.sh
@@ -409,6 +410,9 @@ test-fleetd:
 	python3 -m pytest fleet-controller/fleetd/tests/test_router_step.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_log_dir.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_pipeline_log_dir.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_state_files_complete.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_state_files_static.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_control_state.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_router_step_parity.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_router_step_supervisor.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_phase_dispatch_coverage.py -v
