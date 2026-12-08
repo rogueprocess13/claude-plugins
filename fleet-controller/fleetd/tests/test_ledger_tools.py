@@ -15,6 +15,8 @@
 All ids are made up.
 """
 import ast
+import contextlib
+import io
 import json
 import os
 import re
@@ -24,6 +26,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 FLEET = Path(__file__).resolve().parent.parent.parent
 REPO = FLEET.parent
@@ -33,8 +36,10 @@ from fleetd import ledger as lg  # noqa: E402
 from fleetd import ledger_format as lf  # noqa: E402
 
 START = 1796724000
+CONTENT = {'files': []}
 KEY = {'ticket': 'TST-1', 'type': 'plan-approval', 'scheme': 'plan-v1',
-       'content_id': 'c' * 64}
+       'content_id': lf.content_id('TST-1', 'plan-approval', 'plan-v1',
+                                   CONTENT)}
 OPERATOR = {'id': 'U0EXAMPLE', 'team': 'T0EXAMPLE'}
 
 
@@ -78,7 +83,7 @@ class Tools(unittest.TestCase):
                                 log=lambda message: None)
 
     def request(self, rid, **changes):
-        fields = dict(KEY, request=rid, content={'files': []},
+        fields = dict(KEY, request=rid, content=CONTENT,
                       question='approve-plan', options=['approve', 'reject'],
                       snapshot={'sha256': 'd' * 64, 'size': 10},
                       expires=lf.format_ts(START + 3600), generation=1,
@@ -247,6 +252,67 @@ class Tools(unittest.TestCase):
         self.assertEqual(done.returncode, 0)
         self.assertIn('NOTE ahead-of-head count=1', done.stdout)
         self.assertEqual(Path(self.head).read_bytes(), head_before)
+
+
+    # ── failures are exit 3, never "no decision" ──
+
+    def test_a_huge_file_is_exit_3_with_no_traceback(self):
+        self.request('a' * 32)
+        self.decision('a' * 32)
+        os.truncate(self.file, 0)
+        os.truncate(self.file, 6 * 1024 ** 3)  # sparse: no disk is used
+        for done in (self.run_tool('verify', '--root', self.root),
+                     self.show()):
+            self.assertEqual(done.returncode, 3, done.stderr)
+            self.assertNotIn('Traceback', done.stderr)
+            self.assertIn('FAULT RECORD_TOO_LARGE ',
+                          done.stdout + done.stderr)
+
+    def test_an_error_nobody_expected_is_exit_3_and_one_line(self):
+        self.request('a' * 32)
+        self.decision('a' * 32)
+        key = [f'--{name}={value}' for name, value in (
+            ('ticket', KEY['ticket']), ('type', KEY['type']),
+            ('scheme', KEY['scheme']), ('content-id', KEY['content_id']))]
+        for argv, target in ((['verify', '--root', self.root], 'verify'),
+                             (['show', '--root', self.root] + key, 'show')):
+            for error in (RuntimeError('secret detail'), MemoryError(),
+                          KeyError('x')):
+                with self.subTest(command=target, error=type(error).__name__):
+                    out, err = io.StringIO(), io.StringIO()
+                    with mock.patch.object(lg, target, side_effect=error), \
+                            contextlib.redirect_stdout(out), \
+                            contextlib.redirect_stderr(err):
+                        code = lg.main(argv)
+                    self.assertEqual(code, 3)
+                    self.assertEqual(out.getvalue(), '')
+                    self.assertEqual(err.getvalue().count('\n'), 1)
+                    self.assertIn(f'unexpected {type(error).__name__}',
+                                  err.getvalue())
+                    self.assertNotIn('secret detail', err.getvalue())
+
+    def test_verify_reports_a_lock_file_no_writer_could_use(self):
+        self.request('a' * 32)
+        lock = os.path.join(self.root, lg.LOCK_NAME)
+        os.unlink(lock)
+        os.symlink(os.path.join(self.tmp, 'elsewhere'), lock)
+        done = self.run_tool('verify', '--root', self.root)
+        self.assertEqual(done.returncode, 3)
+        self.assertRegex(done.stdout,
+                         r'^FAULT LEDGER_LOCK_UNUSABLE file=\.lock ')
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, 'elsewhere')))
+        # `show` reads without the lock and still answers.
+        self.assertEqual(self.show().returncode, 1)
+
+    def test_a_head_of_another_version(self):
+        self.request('a' * 32)
+        head = lf.parse_head(Path(self.head).read_bytes())
+        Path(self.head).write_bytes(lf.canonical(dict(head, v=2)))
+        done = self.run_tool('verify', '--root', self.root)
+        self.assertEqual(done.returncode, 3)
+        self.assertTrue(done.stdout.startswith(
+            'FAULT HEAD_UNKNOWN_VERSION '))
+        self.assertEqual(self.show().returncode, 3)
 
 
 class NothingImportsTheLedger(unittest.TestCase):

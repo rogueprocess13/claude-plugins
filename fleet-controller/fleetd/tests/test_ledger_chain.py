@@ -12,6 +12,13 @@ later phase. Numbers are the programme's test catalogue:
 - N3   a writer that dies after the record sync, before the head write
 - N8   another process holds the lock
 
+Added by the review of the first draft: readers with no lock while real
+processes append (no false "behind head"), many processes appending, a
+failed sync at every sync point, the write shape seen through a
+recording wrapper of `os`, the segment rule for a second file, a lock
+file that cannot be used, a root that is refused, and files read in
+pieces.
+
 A crash is a real child process that calls `os._exit(1)` at a named point
 (`ledger._CRASH_POINT`) or after writing half a record. Not testable
 here: a real power cut, where a file system may lose a synced rename or
@@ -39,6 +46,8 @@ from fleetd import ledger as lg  # noqa: E402
 from fleetd import ledger_format as lf  # noqa: E402
 
 START = 1796724000  # 2026-12-08T10:00:00Z
+CONTENT = {'files': []}
+CID = lf.content_id('TST-1', 'plan-approval', 'plan-v1', CONTENT)
 
 
 class Clock:
@@ -93,6 +102,21 @@ class Base(unittest.TestCase):
         return subprocess.run([sys.executable, '-c', script],
                               capture_output=True, text=True, timeout=60)
 
+    def faulted(self, code):
+        before = Path(self.file).read_bytes() if os.path.exists(
+            self.file) else None
+        ledger = self.open()
+        self.assertEqual(ledger.fault, code)
+        result = ledger.append('void', void_fields(77))
+        self.assertFalse(result.ok)
+        self.assertEqual(result.code, lg.LEDGER_UNAVAILABLE)
+        self.assertEqual(result.detail, code)
+        if before is not None:
+            self.assertEqual(Path(self.file).read_bytes(), before)
+        self.assertTrue(lg.verify(self.root)[1][0].startswith(
+            f'FAULT {code} '))
+        return ledger
+
 
 class FirstOpenAndAppend(Base):
 
@@ -110,7 +134,7 @@ class FirstOpenAndAppend(Base):
                          'fleet-controller')
         self.assertRegex(record['ledger'], r'^[0-9a-f]{32}$')
         self.assertEqual(lf.parse_head(Path(self.head).read_bytes()),
-                         {'ledger': record['ledger'], 'seq': 0,
+                         {'v': 1, 'ledger': record['ledger'], 'seq': 0,
                           'hash': record['hash']})
         self.assertEqual(os.stat(self.file).st_mode & 0o777,
                          0o640 & ~self._umask())
@@ -173,7 +197,10 @@ class FirstOpenAndAppend(Base):
         cases = [('void', {'request': 'short', 'reason': 'expired'},
                   lf.BAD_FIELD),
                  ('void', dict(void_fields(1), note='x'), lf.UNKNOWN_FIELD),
-                 ('note', {}, lf.UNKNOWN_KIND),
+                 ('memo', {}, lf.UNKNOWN_KIND),
+                 ('segment', {'file': 'decisions-000002.jsonl',
+                              'prev_file': lg.FIRST_FILE},
+                  lg.SEGMENT_INVALID),
                  ('void', dict(void_fields(1), seq=7), lf.UNKNOWN_FIELD)]
         for kind, fields, code in cases:
             result = ledger.append(kind, fields)
@@ -318,21 +345,6 @@ class TamperingAsControl(Base):
 
 class StatesAtOpen(Base):
 
-    def faulted(self, code):
-        before = Path(self.file).read_bytes() if os.path.exists(
-            self.file) else None
-        ledger = self.open()
-        self.assertEqual(ledger.fault, code)
-        result = ledger.append('void', void_fields(77))
-        self.assertFalse(result.ok)
-        self.assertEqual(result.code, lg.LEDGER_UNAVAILABLE)
-        self.assertEqual(result.detail, code)
-        if before is not None:
-            self.assertEqual(Path(self.file).read_bytes(), before)
-        self.assertTrue(lg.verify(self.root)[1][0].startswith(
-            f'FAULT {code} '))
-        return ledger
-
     def test_t86_the_last_records_removed(self):
         self.filled(5)
         self.write_lines(self.lines()[:-2])
@@ -396,8 +408,9 @@ class StatesAtOpen(Base):
         self.assertFalse(os.path.exists(self.head))
 
     def test_a_head_that_is_not_in_its_one_form(self):
-        for content in (b'', b'{}', b'not json',
-                        b'{"hash":"x","ledger":"y","seq":1}\n'):
+        for content in (b'', b'[]', b'not json',
+                        b'{"hash":"x","ledger":"y","seq":1,"v":1}',
+                        b'{"v":1}\n', b'{"v":1}'):
             with self.subTest(content=content):
                 shutil.rmtree(self.root, ignore_errors=True)
                 if os.path.lexists(self.head):
@@ -405,6 +418,18 @@ class StatesAtOpen(Base):
                 self.filled(2)
                 Path(self.head).write_bytes(content)
                 self.faulted(lg.HEAD_INVALID)
+
+    def test_a_head_of_another_version_is_a_fault_and_is_not_written(self):
+        ledger = self.filled(2)
+        good = lf.parse_head(Path(self.head).read_bytes())
+        for head in (dict(good, v=2), dict(good, v=2, next_request_no=4),
+                     {k: v for k, v in good.items() if k != 'v'}, {}):
+            with self.subTest(head=sorted(head)):
+                content = lf.canonical(head)
+                Path(self.head).write_bytes(content)
+                self.faulted(lg.HEAD_UNKNOWN_VERSION)
+                self.assertEqual(Path(self.head).read_bytes(), content)
+        self.assertIsNone(ledger.fault)  # not asked since
 
     def test_a_head_that_is_a_link(self):
         self.filled(2)
@@ -730,10 +755,10 @@ class TheLock(Base):
 class ReaderAndIndex(Base):
 
     REQ = {'ticket': 'TST-1', 'type': 'plan-approval', 'scheme': 'plan-v1',
-           'content_id': 'c' * 64}
+           'content_id': CID}
 
     def request(self, ledger, rid, supersedes=None, **changes):
-        fields = dict(self.REQ, request=rid, content={'files': []},
+        fields = dict(self.REQ, request=rid, content=CONTENT,
                       question='approve-plan', options=['approve', 'reject'],
                       snapshot={'sha256': 'd' * 64, 'size': 10},
                       expires=lf.format_ts(START + 3600), generation=1,
@@ -769,7 +794,7 @@ class ReaderAndIndex(Base):
         approved = self.decision(ledger, two)
         self.assertIsNone(ledger.index.open_request('TST-1', 'plan-approval'))
         reader = lg.open_reader(self.root)
-        key = ('TST-1', 'plan-approval', 'plan-v1', 'c' * 64)
+        key = ('TST-1', 'plan-approval', 'plan-v1', CID)
         self.assertEqual(reader.index.latest_decision(*key), approved)
         self.assertEqual(reader.index.decision_of[two], approved)
         for other in (('TST-2',) + key[1:],
@@ -785,7 +810,7 @@ class ReaderAndIndex(Base):
         first = self.decision(ledger, one)
         self.request(ledger, two)
         second = self.decision(ledger, two, answer='reject')
-        key = ('TST-1', 'plan-approval', 'plan-v1', 'c' * 64)
+        key = ('TST-1', 'plan-approval', 'plan-v1', CID)
         self.assertEqual(ledger.index.latest_decision(*key), second)
         self.assertTrue(ledger.append('revoke', {
             'decision_seq': second['seq'], 'reason': 'operator-request',
@@ -824,23 +849,119 @@ class ReaderAndIndex(Base):
 
 
 class ManyFiles(Base):
-    """Roll-over is not written yet; the reader already walks the files."""
+    """Roll-over is not written yet; the reader already walks the files
+    and holds every file after the first to the segment rule."""
+
+    SECOND = 'decisions-000002.jsonl'
+
+    def forge(self, last, kind, fields):
+        """The next record of the chain after `last`, built by hand."""
+        return lf.build_record(kind, last['seq'] + 1,
+                               lf.format_ts(START + 500 + last['seq']),
+                               last['ledger'], 'cooperative', last['hash'],
+                               fields)
+
+    def two_files(self, segment_fields=None, more=1):
+        """Three records in the first file; a segment record and `more`
+        records in the second. Gives back the last record."""
+        self.filled(2)
+        last = lf.parse_line(self.lines()[-1])
+        records = [self.forge(last, 'segment', segment_fields or {
+            'file': self.SECOND, 'prev_file': lg.FIRST_FILE})]
+        for n in range(more):
+            records.append(self.forge(records[-1], 'void', void_fields(70 + n)))
+        Path(self.root, self.SECOND).write_bytes(
+            b''.join(lf.encode_line(r) for r in records))
+        last = records[-1]
+        Path(self.head).write_bytes(
+            lf.encode_head(last['ledger'], last['seq'], last['hash']))
+        return last
 
     def test_two_files_are_one_chain(self):
-        ledger = self.filled(4)
-        lines = self.lines()
-        self.write_lines(lines[:3])
-        second = os.path.join(self.root, 'decisions-000002.jsonl')
-        Path(second).write_bytes(b''.join(x + b'\n' for x in lines[3:]))
+        last = self.two_files()
         self.assertEqual(lg.verify(self.root)[0], 0)
         reader = lg.open_reader(self.root)
-        self.assertEqual(len(reader.records), 5)
+        self.assertIsNone(reader.fault)
+        self.assertEqual([r['seq'] for r in reader.records], [0, 1, 2, 3, 4])
         again = self.open()
         self.assertIsNone(again.fault)
-        self.assertTrue(again.append('void', void_fields(60)).ok)
-        self.assertEqual(len(Path(second).read_bytes().split(b'\n')), 4)
+        result = again.append('void', void_fields(60))
+        self.assertTrue(result.ok)
+        self.assertEqual(result.record['prev'], last['hash'])
+        second = Path(self.root, self.SECOND).read_bytes()
+        self.assertEqual(len(second.split(b'\n')), 4)
+        self.assertEqual(len(self.lines()), 3)
         self.assertEqual(lg.verify(self.root)[0], 0)
-        self.assertEqual(ledger.ledger_id, again.ledger_id)
+
+    def test_a_second_file_that_does_not_start_with_a_segment_record(self):
+        self.filled(4)
+        lines = self.lines()
+        self.write_lines(lines[:3])
+        Path(self.root, self.SECOND).write_bytes(
+            b''.join(x + b'\n' for x in lines[3:]))
+        self.faulted(lg.SEGMENT_INVALID)
+
+    def test_an_empty_second_file_is_a_fault(self):
+        ledger = self.filled(2)
+        Path(self.root, self.SECOND).write_bytes(b'')
+        self.assertTrue(lg.verify(self.root)[1][0].startswith(
+            f'FAULT {lg.SEGMENT_INVALID} file={self.SECOND} '))
+        # A writer that was open before the file appeared sees it too,
+        # and does not write into either file.
+        first = Path(self.file).read_bytes()
+        self.assertEqual(ledger.append('void', void_fields(9)).code,
+                         lg.LEDGER_UNAVAILABLE)
+        self.assertEqual(ledger.fault, lg.SEGMENT_INVALID)
+        self.assertEqual(Path(self.file).read_bytes(), first)
+        self.assertEqual(Path(self.root, self.SECOND).read_bytes(), b'')
+        self.assertEqual(self.open().fault, lg.SEGMENT_INVALID)
+
+    def test_a_second_file_with_only_part_of_a_record(self):
+        self.filled(2)
+        Path(self.root, self.SECOND).write_bytes(b'{"v":1,"se')
+        self.faulted(lg.SEGMENT_INVALID)
+
+    def test_a_segment_record_that_names_other_files(self):
+        for fields in ({'file': 'decisions-000003.jsonl',
+                        'prev_file': lg.FIRST_FILE},
+                       {'file': self.SECOND, 'prev_file': self.SECOND},
+                       {'file': lg.FIRST_FILE, 'prev_file': lg.FIRST_FILE}):
+            with self.subTest(fields=fields):
+                shutil.rmtree(self.root, ignore_errors=True)
+                if os.path.exists(self.head):
+                    os.unlink(self.head)
+                self.two_files(segment_fields=fields)
+                self.faulted(lg.SEGMENT_INVALID)
+
+    def test_a_segment_record_that_does_not_chain(self):
+        self.two_files()
+        path = Path(self.root, self.SECOND)
+        lines = path.read_bytes().split(b'\n')[:-1]
+        segment = lf.parse_line(lines[0])
+        segment['prev'] = 'e' * 64
+        segment['hash'] = lf.record_hash(segment)
+        path.write_bytes(lf.encode_line(segment) + lines[1] + b'\n')
+        self.faulted(lg.PREV_MISMATCH)
+
+    def test_a_segment_record_inside_a_file_is_a_fault(self):
+        self.filled(2)
+        last = lf.parse_line(self.lines()[-1])
+        inside = self.forge(last, 'segment', {
+            'file': self.SECOND, 'prev_file': lg.FIRST_FILE})
+        with open(self.file, 'ab') as handle:
+            handle.write(lf.encode_line(inside))
+        Path(self.head).write_bytes(
+            lf.encode_head(inside['ledger'], inside['seq'], inside['hash']))
+        self.faulted(lg.SEGMENT_INVALID)
+
+    def test_the_writer_writes_no_segment_record(self):
+        ledger = self.filled(1)
+        before = Path(self.file).read_bytes()
+        result = ledger.append('segment', {
+            'file': self.SECOND, 'prev_file': lg.FIRST_FILE})
+        self.assertEqual(result.code, lg.SEGMENT_INVALID)
+        self.assertEqual(Path(self.file).read_bytes(), before)
+        self.assertIsNone(ledger.fault)
 
     def test_other_names_in_the_directory_are_not_read(self):
         self.filled(1)
@@ -849,6 +970,642 @@ class ManyFiles(Base):
             Path(self.root, name).write_bytes(b'not a record\n')
         os.makedirs(os.path.join(self.root, 'blobs'))
         self.assertEqual(lg.verify(self.root)[0], 0)
+
+
+class Recorder:
+    """Stands in for `os` inside the ledger module and writes down what
+    the module does to files. Everything else passes through."""
+
+    def __init__(self, fail=None):
+        self.calls = []
+        self.names = {}
+        self.fail = fail or (lambda call: None)
+
+    def __getattr__(self, name):
+        return getattr(os, name)
+
+    def _note(self, *call):
+        self.calls.append(call)
+        self.fail(call)
+
+    def open(self, path, flags, mode=0o777, *, dir_fd=None):
+        name = os.path.basename(os.fspath(path))
+        self._note('open', name, flags)
+        fd = os.open(path, flags, mode, dir_fd=dir_fd)
+        self.names[fd] = name
+        return fd
+
+    def close(self, fd):
+        self.names.pop(fd, None)
+        return os.close(fd)
+
+    def write(self, fd, data):
+        self._note('write', self.names.get(fd), bytes(data))
+        return os.write(fd, data)
+
+    def fsync(self, fd):
+        self._note('fsync', self.names.get(fd))
+        return os.fsync(fd)
+
+    def ftruncate(self, fd, size):
+        self._note('ftruncate', self.names.get(fd), size)
+        return os.ftruncate(fd, size)
+
+    def rename(self, old, new):
+        self._note('rename', os.path.basename(old), os.path.basename(new))
+        return os.rename(old, new)
+
+    def changes(self):
+        return [c for c in self.calls if c[0] != 'open']
+
+
+class WriteShape(Base):
+    """What one append does to the disk, call by call."""
+
+    HEAD_NAME = 'ledger.head.json'
+
+    def recorded(self, fail=None):
+        recorder = Recorder(fail)
+        return recorder, mock.patch.object(lg, 'os', recorder)
+
+    def test_one_append_is_one_write_and_these_syncs_in_this_order(self):
+        ledger = self.filled(1)
+        recorder, patched = self.recorded()
+        with patched:
+            result = ledger.append('void', void_fields(2))
+        self.assertTrue(result.ok)
+        line = lf.encode_line(result.record)
+        head = lf.encode_head(ledger.ledger_id, 2, result.record['hash'])
+        self.assertEqual(recorder.changes(), [
+            ('write', lg.FIRST_FILE, line),
+            ('fsync', lg.FIRST_FILE),
+            ('write', self.HEAD_NAME + '.tmp', head),
+            ('fsync', self.HEAD_NAME + '.tmp'),
+            ('rename', self.HEAD_NAME + '.tmp', self.HEAD_NAME),
+            ('fsync', os.path.basename(self.tmp)),
+        ])
+
+    def test_the_first_record_of_a_file_also_syncs_its_directory(self):
+        recorder, patched = self.recorded()
+        with patched:
+            ledger = self.open()
+        self.assertIsNone(ledger.fault)
+        genesis = Path(self.file).read_bytes()
+        self.assertEqual(recorder.changes(), [
+            ('write', lg.FIRST_FILE, genesis),
+            ('fsync', lg.FIRST_FILE),
+            ('fsync', 'ledger'),
+            ('write', self.HEAD_NAME + '.tmp',
+             Path(self.head).read_bytes()),
+            ('fsync', self.HEAD_NAME + '.tmp'),
+            ('rename', self.HEAD_NAME + '.tmp', self.HEAD_NAME),
+            ('fsync', os.path.basename(self.tmp)),
+        ])
+
+    def test_the_head_temporary_file_is_made_new(self):
+        ledger = self.filled(1)
+        Path(self.head + '.tmp').write_bytes(b'left by a crash')
+        recorder, patched = self.recorded()
+        with patched:
+            self.assertTrue(ledger.append('void', void_fields(2)).ok)
+        [flags] = [c[2] for c in recorder.calls
+                   if c[:2] == ('open', self.HEAD_NAME + '.tmp')]
+        self.assertTrue(flags & os.O_EXCL)
+        self.assertTrue(flags & os.O_CREAT)
+
+    def test_no_open_follows_a_link(self):
+        # Every path of the module once: first open, an append, a failed
+        # head write (the cut back), a second writer object, a reader and
+        # the two commands.
+        def fail(call):
+            if call[0] == 'rename' and state['fail_rename']:
+                state['fail_rename'] = False
+                raise OSError(errno.EIO, 'I/O error')
+        state = {'fail_rename': False}
+        recorder, patched = self.recorded(fail)
+        with patched:
+            ledger = self.open()
+            self.assertTrue(ledger.append('void', void_fields(1)).ok)
+            state['fail_rename'] = True
+            self.assertEqual(ledger.append('void', void_fields(2)).code,
+                             lg.LEDGER_WRITE_FAILED)
+            self.assertTrue(ledger.append('void', void_fields(3)).ok)
+            self.assertTrue(self.open().append('void', void_fields(4)).ok)
+            self.assertIsNone(lg.open_reader(self.root).fault)
+            self.assertEqual(lg.verify(self.root)[0], 0)
+            self.assertEqual(lg.show(self.root, 'TST-1', 'merge', 'merge-v1',
+                                     'a' * 64)[0], 1)
+        opens = [c for c in recorder.calls if c[0] == 'open']
+        self.assertEqual({c[1] for c in opens}, {
+            'ledger', lg.FIRST_FILE, lg.LOCK_NAME, self.HEAD_NAME,
+            self.HEAD_NAME + '.tmp', os.path.basename(self.tmp)})
+        self.assertIn(('ftruncate', lg.FIRST_FILE), {c[:2] for c in
+                                                     recorder.calls})
+        for call in opens:
+            with self.subTest(name=call[1], flags=call[2]):
+                self.assertTrue(call[2] & os.O_NOFOLLOW)
+                self.assertTrue(call[2] & os.O_CLOEXEC)
+
+    def test_the_size_is_checked_again_under_the_lock(self):
+        # The cheap check before the write (`_tail_is_ours`) is taken
+        # out here; the write itself must still refuse a file that is
+        # not as long as the writer thinks.
+        ledger = self.filled(2)
+        with open(self.file, 'ab') as handle:
+            handle.write(b'x')
+        grown = Path(self.file).read_bytes()
+        with mock.patch.object(lg.Ledger, '_tail_is_ours',
+                               return_value=True):
+            result = ledger.append('void', void_fields(5))
+        self.assertEqual(result.code, lg.LEDGER_WRITE_FAILED)
+        self.assertEqual(Path(self.file).read_bytes(), grown)
+        # Without the patch the next call reads the files again.
+        self.assertEqual(ledger.append('void', void_fields(5)).code,
+                         lg.LEDGER_UNAVAILABLE)
+        self.assertEqual(ledger.fault, lg.TORN_TAIL)
+
+    def test_modes_do_not_depend_on_a_wide_umask(self):
+        old = os.umask(0)
+        self.addCleanup(os.umask, old)
+        ledger = self.open()
+        self.assertIsNone(ledger.fault)
+        modes = {name: os.stat(path).st_mode & 0o777 for name, path in (
+            ('root', self.root), ('file', self.file), ('head', self.head),
+            ('lock', os.path.join(self.root, lg.LOCK_NAME)))}
+        self.assertEqual(modes, {'root': 0o750, 'file': 0o640,
+                                 'head': 0o640, 'lock': 0o640})
+
+
+class FailedSyncs(Base):
+    """An I/O error at each sync point, one at a time."""
+
+    def failing_sync(self, number):
+        """Patch os.fsync so that call `number` (from 1) fails once."""
+        real = os.fsync
+        state = {'calls': 0}
+
+        def fake(fd):
+            state['calls'] += 1
+            if state['calls'] == number:
+                raise OSError(errno.EIO, 'Input/output error')
+            return real(fd)
+        return mock.patch.object(lg.os, 'fsync', side_effect=fake)
+
+    def assert_healthy(self, ledger, seq):
+        """The same object appends, a new object opens, verify is clean."""
+        self.assertIsNone(ledger.fault)
+        result = ledger.append('void', void_fields(90))
+        self.assertTrue(result.ok, result)
+        self.assertEqual(result.record['seq'], seq)
+        again = self.open()
+        self.assertIsNone(again.fault)
+        self.assertTrue(again.append('void', void_fields(91)).ok)
+        code, lines, _ = lg.verify(self.root)
+        self.assertEqual(code, 0, lines)
+        self.assertFalse(any(x.startswith('NOTE') for x in lines))
+
+    def test_an_append_before_the_rename_leaves_no_record(self):
+        # 1: the record's sync. 2: the head temporary file's sync.
+        for number in (1, 2):
+            with self.subTest(sync=number):
+                shutil.rmtree(self.root, ignore_errors=True)
+                if os.path.exists(self.head):
+                    os.unlink(self.head)
+                ledger = self.filled(2)
+                file_before = Path(self.file).read_bytes()
+                head_before = Path(self.head).read_bytes()
+                with self.failing_sync(number):
+                    result = ledger.append('void', void_fields(40))
+                self.assertEqual(result.code, lg.LEDGER_WRITE_FAILED)
+                self.assertFalse(result.ok or result.written)
+                self.assertIsNone(result.record)
+                self.assertEqual(Path(self.file).read_bytes(), file_before)
+                self.assertEqual(Path(self.head).read_bytes(), head_before)
+                self.assert_healthy(ledger, 3)
+
+    def test_an_append_after_the_rename_stands(self):
+        ledger = self.filled(2)
+        file_before = Path(self.file).read_bytes()
+        with self.failing_sync(3):  # the head's directory
+            result = ledger.append('void', void_fields(40))
+        self.assertEqual(result.code, lg.LEDGER_WRITTEN_UNSYNCED)
+        self.assertFalse(result.ok)
+        self.assertTrue(result.written)
+        self.assertEqual(result.record['seq'], 3)
+        # Never cut back: the head names the record and the file has it.
+        self.assertEqual(Path(self.file).read_bytes(),
+                         file_before + lf.encode_line(result.record))
+        self.assertEqual(lf.parse_head(Path(self.head).read_bytes()),
+                         lf.head_fields(ledger.ledger_id, 3,
+                                        result.record['hash']))
+        self.assertIn(3, [r['seq'] for r in lg.open_reader(self.root).records])
+        self.assertTrue(any(x.startswith('ledger-unsynced ')
+                            for x in self.logs))
+        self.assert_healthy(ledger, 4)
+
+    def test_the_first_record_before_the_rename_leaves_a_first_open(self):
+        # 1: the record's sync. 2: the new file's directory. 3: the head
+        # temporary file.
+        for number in (1, 2, 3):
+            with self.subTest(sync=number):
+                shutil.rmtree(self.root, ignore_errors=True)
+                if os.path.exists(self.head):
+                    os.unlink(self.head)
+                with self.failing_sync(number):
+                    ledger = self.open()
+                self.assertIsNone(ledger.fault)
+                self.assertFalse(os.path.exists(self.head))
+                self.assertEqual(Path(self.file).read_bytes(), b'')
+                # Not HEAD_MISSING: a reader sees no ledger yet.
+                self.assertTrue(lg.verify(self.root)[1][0].startswith(
+                    'FAULT NO_LEDGER '))
+                self.assert_healthy(ledger, 1)
+
+    def test_the_first_record_after_the_rename_stands(self):
+        with self.failing_sync(4):  # the head's directory
+            ledger = self.open()
+        self.assertIsNone(ledger.fault)
+        self.assertEqual(ledger.seq, 0)
+        self.assertEqual(len(self.lines()), 1)
+        self.assertEqual(lf.parse_head(Path(self.head).read_bytes())['seq'],
+                         0)
+        self.assertTrue(any(x.startswith('ledger-unsynced ')
+                            for x in self.logs))
+        self.assert_healthy(ledger, 1)
+
+    def test_a_failed_rename_at_the_first_record(self):
+        with mock.patch.object(lg.os, 'rename',
+                               side_effect=OSError(errno.EIO, 'I/O error')):
+            ledger = self.open()
+        self.assertIsNone(ledger.fault)
+        self.assertEqual(Path(self.file).read_bytes(), b'')
+        self.assertFalse(os.path.exists(self.head))
+        self.assert_healthy(ledger, 1)
+
+    def test_a_head_advance_whose_directory_sync_fails_still_opens(self):
+        ledger = self.filled(3)
+        records = [lf.parse_line(x) for x in self.lines()]
+        Path(self.head).write_bytes(lf.encode_head(
+            ledger.ledger_id, 1, records[1]['hash']))
+        with self.failing_sync(2):  # 1: the temporary file. 2: directory
+            again = self.open()
+        self.assertIsNone(again.fault)
+        self.assertEqual(lf.parse_head(Path(self.head).read_bytes())['seq'],
+                         3)
+        self.assert_healthy(again, 4)
+
+
+WRITER = '''
+import sys, time
+sys.path.insert(0, {fleet!r})
+from fleetd import ledger as lg
+ledger = lg.Ledger({root!r}, log=lambda m: None, lock_timeout=30)
+assert ledger.fault is None, ledger.fault
+got = []
+for n in range({count}):
+    fields = {{'request': '%032x' % ({number} * 100000 + n),
+               'reason': 'expired'}}
+    result = ledger.append('void', fields)
+    assert result.ok, result
+    got.append(result.record['seq'])
+print(' '.join(str(x) for x in got))
+'''
+
+READER = '''
+import os, sys
+sys.path.insert(0, {fleet!r})
+from fleetd import ledger as lg
+root, stop = {root!r}, {stop!r}
+reads, faults, last = 0, [], -1
+while not os.path.exists(stop):
+    reader = lg.open_reader(root)
+    reads += 1
+    if reader.fault:
+        faults.append(reader.fault)
+    elif reader.head['seq'] < last:
+        faults.append('WENT_BACK')
+    else:
+        last = reader.head['seq']
+        seqs = [r['seq'] for r in reader.records]
+        if seqs != list(range(last + 1)):
+            faults.append('NOT_WHOLE')
+    code, shown, errors, _ = lg.show(root, 'TST-1', 'merge', 'merge-v1',
+                                     'a' * 64)
+    if code != 1:
+        faults.append('SHOW_%d' % code)
+    code, lines, _ = lg.verify(root)
+    if code != 0 and not lines[0].startswith('FAULT TORN_TAIL '):
+        faults.append(lines[0])
+print(reads, ' | '.join(faults))
+'''
+
+
+class ManyProcesses(Base):
+    """Real processes append while readers with no lock loop."""
+
+    WRITERS = 4
+    APPENDS = 40
+
+    def start(self, script, **values):
+        code = script.format(fleet=str(FLEET), root=self.root, **values)
+        child = subprocess.Popen([sys.executable, '-c', code],
+                                 stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE, text=True)
+        self.addCleanup(child.wait)
+        self.addCleanup(child.kill)
+        return child
+
+    def fresh(self):
+        # The real clock: the child processes use it too.
+        ledger = self.open(clock=time.time)
+        self.assertIsNone(ledger.fault)
+        return ledger
+
+    def finish(self, child):
+        out, err = child.communicate(timeout=180)
+        self.assertEqual(child.returncode, 0, err)
+        return out.strip()
+
+    def test_every_process_gets_its_own_seqs_and_the_chain_is_whole(self):
+        self.fresh()
+        writers = [self.start(WRITER, count=self.APPENDS, number=n)
+                   for n in range(self.WRITERS)]
+        seqs = []
+        for child in writers:
+            mine = [int(x) for x in self.finish(child).split()]
+            self.assertEqual(len(mine), self.APPENDS)
+            self.assertEqual(mine, sorted(mine))
+            seqs += mine
+        total = self.WRITERS * self.APPENDS
+        self.assertEqual(sorted(seqs), list(range(1, total + 1)))
+        code, lines, _ = lg.verify(self.root)
+        self.assertEqual((code, lines), (0, [
+            f'OK ledger={lf.parse_line(self.lines()[0])["ledger"]} '
+            f'records={total + 1} head_seq={total}']))
+        requests = [lf.parse_line(x)['request'] for x in self.lines()[1:]]
+        self.assertEqual(len(set(requests)), total)
+
+    def test_a_reader_with_no_lock_never_sees_a_fault(self):
+        # The head is read before the files. In the other order a reader
+        # finds fewer records than a head that moved meanwhile and calls
+        # a healthy ledger LEDGER_BEHIND_HEAD.
+        self.fresh()
+        stop = os.path.join(self.tmp, 'stop')
+        readers = [self.start(READER, stop=stop) for _ in range(2)]
+        writers = [self.start(WRITER, count=self.APPENDS, number=n)
+                   for n in range(self.WRITERS)]
+        reads, faults, last = 0, [], -1
+        while any(child.poll() is None for child in writers):
+            reader = lg.open_reader(self.root)
+            reads += 1
+            if reader.fault:
+                faults.append(reader.fault)
+            else:
+                self.assertGreaterEqual(reader.head['seq'], last)
+                last = reader.head['seq']
+            code, lines, _ = lg.verify(self.root)
+            # A record half written at this instant is a true answer of
+            # `verify` (it reads to the end of the file). Nothing else is.
+            if code != 0 and not lines[0].startswith('FAULT TORN_TAIL '):
+                faults.append(lines[0])
+        for child in writers:
+            self.finish(child)
+        Path(stop).write_bytes(b'')
+        for child in readers:
+            count, _, found = self.finish(child).partition(' ')
+            reads += int(count)
+            if found.strip():
+                faults.append(found)
+        self.assertEqual(faults, [])
+        self.assertGreater(reads, 20)
+        self.assertEqual(lg.verify(self.root)[0], 0)
+
+    def test_a_reader_waits_a_moment_for_the_first_head(self):
+        # The first record of a new ledger is in the file a moment before
+        # the head exists. A reader in that moment looks again.
+        ledger = self.fresh()
+        head = Path(self.head).read_bytes()
+        os.unlink(self.head)
+
+        def put_back():
+            time.sleep(0.05)
+            Path(self.head).write_bytes(head)
+        thread = threading.Thread(target=put_back)
+        thread.start()
+        reader = lg.open_reader(self.root)
+        thread.join()
+        self.assertIsNone(reader.fault)
+        self.assertEqual(reader.head['seq'], 0)
+        self.assertIsNone(ledger.fault)
+
+
+class ReadInPieces(Base):
+
+    def test_small_pieces_give_the_same_answer(self):
+        self.filled(6)
+        whole = lg.scan(self.root)
+        for size in (1, 7, 64, 4096):
+            with self.subTest(size=size), mock.patch.object(
+                    lg, 'READ_CHUNK', size):
+                pieces = lg.scan(self.root)
+                self.assertEqual(pieces.records, whole.records)
+                self.assertEqual((pieces.count, pieces.last_size,
+                                  pieces.last_line, pieces.error,
+                                  pieces.torn),
+                                 (7, whole.last_size, whole.last_line,
+                                  None, None))
+        with open(self.file, 'ab') as handle:
+            handle.write(b'{"v":1,"se')
+        with mock.patch.object(lg, 'READ_CHUNK', 5):
+            torn = lg.scan(self.root).torn
+        self.assertEqual(torn, {'file': lg.FIRST_FILE, 'line': 8,
+                                'bytes': 10})
+
+    def test_no_read_asks_for_more_than_one_piece(self):
+        self.filled(3)
+        sizes = []
+        real = os.read
+
+        def fake(fd, size):
+            sizes.append(size)
+            return real(fd, size)
+        with mock.patch.object(lg.os, 'read', side_effect=fake):
+            self.assertEqual(lg.verify(self.root)[0], 0)
+        self.assertTrue(sizes)
+        self.assertEqual(set(sizes), {lg.READ_CHUNK})
+
+    def test_verify_keeps_no_record_and_show_keeps_them_to_the_head(self):
+        ledger = self.filled(5)
+        records = [lf.parse_line(x) for x in self.lines()]
+        Path(self.head).write_bytes(lf.encode_head(
+            ledger.ledger_id, 2, records[2]['hash']))
+        none = lg.examine(self.root, lg.KEEP_NONE).scan
+        self.assertEqual((none.records, none.count), ([], 6))
+        to_head = lg.examine(self.root, lg.KEEP_TO_HEAD).scan
+        self.assertEqual([r['seq'] for r in to_head.records], [0, 1, 2])
+
+    def test_a_huge_file_with_no_newline_is_refused_after_one_record(self):
+        self.filled(2)
+        os.truncate(self.file, 6 * 1024 ** 3)  # sparse: no disk is used
+        read = []
+        real = os.read
+
+        def fake(fd, size):
+            data = real(fd, size)
+            read.append(len(data))
+            if sum(read) > 8 * lf.MAX_RECORD_BYTES:
+                raise AssertionError('the reader did not stop at the limit')
+            return data
+        with mock.patch.object(lg.os, 'read', side_effect=fake):
+            code, lines, _ = lg.verify(self.root)
+            reader = lg.open_reader(self.root)
+        self.assertEqual(code, 3)
+        self.assertTrue(lines[0].startswith('FAULT '), lines)
+        # The reader uses nothing after the head's record, so it has no
+        # fault; it stopped reading at the same place.
+        self.assertIsNone(reader.fault)
+        self.assertEqual(len(reader.records), 3)
+        self.assertLess(sum(read), 8 * lf.MAX_RECORD_BYTES)
+
+    def test_a_file_of_nothing_but_zeros(self):
+        self.filled(2)
+        os.truncate(self.file, 0)
+        os.truncate(self.file, 6 * 1024 ** 3)
+        read = []
+        real = os.read
+
+        def fake(fd, size):
+            data = real(fd, size)
+            read.append(len(data))
+            if sum(read) > 8 * lf.MAX_RECORD_BYTES:
+                raise AssertionError('the reader did not stop at the limit')
+            return data
+        with mock.patch.object(lg.os, 'read', side_effect=fake):
+            code, lines, _ = lg.verify(self.root)
+        self.assertEqual(code, 3)
+        self.assertTrue(lines[0].startswith(
+            f'FAULT {lf.RECORD_TOO_LARGE} file={lg.FIRST_FILE} line=1 '))
+        self.assertEqual(self.open().fault, lf.RECORD_TOO_LARGE)
+
+
+class TheLockFile(Base):
+    """A lock file that cannot be used is a fault of its own, not "busy"."""
+
+    def unusable(self, ledger_before=None):
+        ledger = self.open()
+        self.assertEqual(ledger.fault, lg.LEDGER_LOCK_UNUSABLE)
+        result = ledger.append('void', void_fields(1))
+        self.assertEqual(result.code, lg.LEDGER_UNAVAILABLE)
+        self.assertEqual(result.detail, lg.LEDGER_LOCK_UNUSABLE)
+        code, lines, _ = lg.verify(self.root)
+        self.assertEqual(code, 3)
+        self.assertTrue(lines[0].startswith(
+            f'FAULT {lg.LEDGER_LOCK_UNUSABLE} file={lg.LOCK_NAME} '), lines)
+        # A reader needs no lock.
+        self.assertIsNone(lg.open_reader(self.root).fault)
+
+    def test_a_link(self):
+        self.filled(1)
+        lock = os.path.join(self.root, lg.LOCK_NAME)
+        target = os.path.join(self.tmp, 'elsewhere')
+        Path(target).write_bytes(b'')
+        os.unlink(lock)
+        os.symlink(target, lock)
+        self.unusable()
+        self.assertEqual(Path(target).read_bytes(), b'')
+
+    def test_a_link_to_nothing_is_not_made_into_a_file(self):
+        self.filled(1)
+        lock = os.path.join(self.root, lg.LOCK_NAME)
+        target = os.path.join(self.tmp, 'not-there')
+        os.unlink(lock)
+        os.symlink(target, lock)
+        self.unusable()
+        self.assertFalse(os.path.exists(target))
+
+    def test_a_directory_and_a_fifo(self):
+        for make in (os.mkdir, os.mkfifo):
+            with self.subTest(make=make.__name__):
+                shutil.rmtree(self.root, ignore_errors=True)
+                if os.path.exists(self.head):
+                    os.unlink(self.head)
+                self.filled(1)
+                lock = os.path.join(self.root, lg.LOCK_NAME)
+                os.unlink(lock)
+                make(lock)
+                self.unusable()
+
+    @unittest.skipIf(os.geteuid() == 0, 'root opens every file')
+    def test_no_permission(self):
+        self.filled(1)
+        lock = os.path.join(self.root, lg.LOCK_NAME)
+        os.chmod(lock, 0)
+        self.addCleanup(os.chmod, lock, 0o640)
+        self.unusable()
+
+    def test_an_open_ledger_meets_the_bad_lock_at_its_next_append(self):
+        ledger = self.filled(1)
+        before = Path(self.file).read_bytes()
+        lock = os.path.join(self.root, lg.LOCK_NAME)
+        os.unlink(lock)
+        os.mkdir(lock)
+        result = ledger.append('void', void_fields(2))
+        self.assertEqual(result.code, lg.LEDGER_UNAVAILABLE)
+        self.assertNotEqual(result.code, lg.LEDGER_BUSY)
+        self.assertEqual(ledger.fault, lg.LEDGER_LOCK_UNUSABLE)
+        self.assertEqual(Path(self.file).read_bytes(), before)
+
+
+class RefusedRoot(Base):
+    """A writer that is refused makes nothing."""
+
+    def refused(self):
+        names = sorted(os.listdir(self.tmp))
+        ledger = self.open()
+        self.assertEqual(ledger.fault, lg.LEDGER_ROOT_REFUSED)
+        result = ledger.append('void', void_fields(1))
+        self.assertEqual(result.code, lg.LEDGER_UNAVAILABLE)
+        self.assertEqual(result.detail, lg.LEDGER_ROOT_REFUSED)
+        self.assertEqual(sorted(os.listdir(self.tmp)), names)
+        self.assertFalse(os.path.lexists(self.head))
+        self.assertFalse(os.path.lexists(self.head + '.tmp'))
+
+    def test_a_root_that_is_a_link_to_a_directory(self):
+        target = os.path.join(self.tmp, 'elsewhere')
+        os.mkdir(target)
+        os.symlink(target, self.root)
+        self.refused()
+        self.assertEqual(os.listdir(target), [])
+
+    def test_a_root_that_is_a_link_to_nothing(self):
+        target = os.path.join(self.tmp, 'not-there')
+        os.symlink(target, self.root)
+        self.refused()
+        self.assertFalse(os.path.lexists(target))
+
+    def test_a_root_that_is_a_file(self):
+        Path(self.root).write_bytes(b'')
+        self.refused()
+        self.assertEqual(Path(self.root).read_bytes(), b'')
+
+    def test_a_missing_parent_is_not_made(self):
+        self.root = os.path.join(self.tmp, 'a', 'b', 'ledger')
+        self.head = self.root + '.head.json'
+        self.refused()
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, 'a')))
+
+    def test_a_link_in_the_parents_is_allowed(self):
+        real = os.path.join(self.tmp, 'real')
+        os.mkdir(real)
+        os.symlink(real, os.path.join(self.tmp, 'via'))
+        self.root = os.path.join(self.tmp, 'via', 'ledger')
+        ledger = self.open()
+        self.assertIsNone(ledger.fault)
+        self.assertTrue(ledger.append('void', void_fields(1)).ok)
+        self.assertTrue(os.path.exists(
+            os.path.join(real, 'ledger.head.json')))
+        self.assertEqual(lg.verify(self.root)[0], 0)
+        self.assertEqual(lg.verify(os.path.join(real, 'ledger'))[0], 0)
 
 
 if __name__ == '__main__':

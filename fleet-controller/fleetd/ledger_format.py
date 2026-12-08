@@ -3,9 +3,11 @@
 This module is the whole on-disk format of the decision ledger
 (decision-ledger, programme Phase 8): the canonical byte form, the two
 hashes, the envelope, the field table of every record kind and the head
-file. `fleetd/tests/fixtures/ledger/v1-examples.jsonl` holds one record of
-each kind; a test fails when this module's output for it changes by one
-byte. A change here is a new format version, not an edit.
+file. `fleetd/tests/fixtures/ledger/v1-examples.jsonl` holds at least one
+record of each kind; a test fails when this module's output for it
+changes by one byte, and another test holds every table and pattern of
+this module as a literal. A change here is a new format version, not an
+edit.
 
 It reads and writes no file and imports nothing of fleetd. Nothing in
 production imports it yet: the first writer is a later phase.
@@ -23,8 +25,15 @@ Hashes (SHA-256, 64 lower-case hex, never shortened)
                   "type", "scheme", "content"}))
 
 A line in a ledger file is the canonical bytes of one record plus "\\n".
-The head file is the canonical bytes of {"ledger", "seq", "hash"} and
-nothing else, not even a newline.
+The head file is the canonical bytes of {"v", "ledger", "seq", "hash"}
+and nothing else, not even a newline. It has its own version, 1.
+
+Two layers. This module is the format layer: the shape of every field.
+`type`, `channel` and a void's `reason` are checked as lower-case words,
+never against a list, so a word a later release adds does not fault a
+ledger an older reader opens. The known words (`TYPES`, `CHANNELS`,
+`VOID_REASONS`) are for the rule layer above, which holds a writer to
+them. A reader tells the kinds apart by `kind` alone.
 """
 import calendar
 import hashlib
@@ -33,6 +42,7 @@ import re
 import time
 
 VERSION = 1
+HEAD_VERSION = 1
 FORMAT_NAME = 'decision-ledger'
 RECORD_DOMAIN = b'ledger-record-v1\x00'
 CONTENT_DOMAIN = b'content-id-v1\x00'
@@ -41,6 +51,7 @@ ZERO_HASH = '0' * 64
 # One record, with its newline, is never longer than this.
 MAX_RECORD_BYTES = 1024 * 1024
 MAX_OPTIONS = 16
+MAX_DEPTH = 32
 
 # Reason codes of this module.
 NOT_CANONICAL = 'NOT_CANONICAL'
@@ -49,9 +60,13 @@ UNKNOWN_KIND = 'UNKNOWN_KIND'
 UNKNOWN_FIELD = 'UNKNOWN_FIELD'
 BAD_FIELD = 'BAD_FIELD'
 HASH_MISMATCH = 'HASH_MISMATCH'
+CONTENT_ID_MISMATCH = 'CONTENT_ID_MISMATCH'
 RECORD_TOO_LARGE = 'RECORD_TOO_LARGE'
 
+# The one closed list of the format.
 ASSURANCE = ('cooperative', 'enforced')
+
+# Known words, for the rule layer. The format does not check them.
 TYPES = (
     'plan-approval', 'regression-risk-ack', 'open-question-answer',
     'adr-acceptance', 'merge', 'epic-acceptance-start',
@@ -60,18 +75,24 @@ TYPES = (
 CHANNELS = ('slack', 'dashboard', 'terminal', 'policy')
 VOID_REASONS = ('superseded', 'expired', 'cancelled',
                 'generation-superseded', 'restored')
+# The one channel word the format itself knows: no person decided.
+POLICY_CHANNEL = 'policy'
 
-_HEX32 = re.compile(r'[0-9a-f]{32}\Z')
-_HEX64 = re.compile(r'[0-9a-f]{64}\Z')
-_TS = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\Z')
-_ANSWER = re.compile(r'[a-z0-9-]{1,32}\Z')
-_TOKEN = re.compile(r'[a-z][a-z0-9-]{0,63}\Z')
-_SCHEME = re.compile(r'[a-z][a-z0-9-]{0,31}\Z')
-_CODE = re.compile(r'[A-Z][A-Z0-9_]{0,63}\Z')
-_TICKET = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z')
-_OPAQUE = re.compile(r'[\x21-\x7e]{1,64}\Z')
-_TEXT = re.compile(r'[\x20-\x7e]{1,128}\Z')
-_FILE = re.compile(r'decisions-[0-9]{6}\.jsonl\Z')
+# Every pattern of the format, by the name the tables use.
+PATTERNS = {
+    'hex32': r'[0-9a-f]{32}\Z',
+    'hex64': r'[0-9a-f]{64}\Z',
+    'ts': r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\Z',
+    'answer': r'[a-z0-9-]{1,32}\Z',
+    'word': r'[a-z][a-z0-9-]{0,63}\Z',
+    'scheme': r'[a-z][a-z0-9-]{0,31}\Z',
+    'code': r'[A-Z][A-Z0-9_]{0,63}\Z',
+    'ticket': r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z',
+    'opaque': r'[\x21-\x7e]{1,64}\Z',
+    'text': r'[\x20-\x7e]{1,128}\Z',
+    'file': r'decisions-[0-9]{6}\.jsonl\Z',
+}
+_COMPILED = {name: re.compile(source) for name, source in PATTERNS.items()}
 
 
 class FormatError(Exception):
@@ -92,7 +113,7 @@ class FormatError(Exception):
 # ── Canonical bytes ─────────────────────────────────────────────────────────
 
 def _check_value(value, depth=0):
-    if depth > 32:
+    if depth > MAX_DEPTH:
         raise FormatError(NOT_CANONICAL, 'nested too deep')
     if value is None or value is True or value is False:
         return
@@ -208,9 +229,9 @@ def content_id(ticket, type_, scheme, content):
     The ticket and the type are inside the hash, so byte-identical plans
     of two tickets have two ids, and one id cannot serve two types.
     """
-    _ticket('ticket', ticket)
-    _type('type', type_)
-    _scheme('scheme', scheme)
+    _CHECKS['ticket']('ticket', ticket)
+    _CHECKS['word']('type', type_)
+    _CHECKS['scheme']('scheme', scheme)
     _object('content', content)
     body = {'ticket': ticket, 'type': type_, 'scheme': scheme,
             'content': content}
@@ -230,7 +251,7 @@ def format_ts(epoch):
 
 def parse_ts(text):
     """The seconds since the epoch of a timestamp in the one allowed form."""
-    if not isinstance(text, str) or not _TS.match(text):
+    if not isinstance(text, str) or not _COMPILED['ts'].match(text):
         raise FormatError(BAD_FIELD, f'timestamp form: {text!r}')
     try:
         epoch = calendar.timegm(time.strptime(text, '%Y-%m-%dT%H:%M:%SZ'))
@@ -251,25 +272,18 @@ def _is_int(value):
     return isinstance(value, int) and not isinstance(value, bool)
 
 
-def _match(pattern, what):
+def _match(pattern_name, what):
+    pattern = _COMPILED[pattern_name]
+
     def check(name, value):
         if not isinstance(value, str) or not pattern.match(value):
             _bad(name, what)
     return check
 
 
-def _one_of(choices):
-    def check(name, value):
-        if not isinstance(value, str) or value not in choices:
-            _bad(name, 'not one of ' + ', '.join(choices))
-    return check
-
-
-def _or_null(check):
-    def nullable(name, value):
-        if value is not None:
-            check(name, value)
-    return nullable
+def _assurance(name, value):
+    if not isinstance(value, str) or value not in ASSURANCE:
+        _bad(name, 'not one of ' + ', '.join(ASSURANCE))
 
 
 def _count(name, value):
@@ -282,51 +296,11 @@ def _object(name, value):
         _bad(name, 'not an object')
 
 
-def _exact(name, value, fields):
-    """An object with exactly these fields, each checked."""
-    _object(name, value)
-    if set(value) != set(fields):
-        _bad(name, 'fields must be exactly ' + ', '.join(sorted(fields)))
-    for field, check in fields.items():
-        check(f'{name}.{field}', value[field])
-
-
-_hex32 = _match(_HEX32, 'not 32 lower-case hex')
-_hex64 = _match(_HEX64, 'not 64 lower-case hex')
-_answer = _match(_ANSWER, 'not an answer word')
-_token = _match(_TOKEN, 'not a lower-case word')
-_scheme = _match(_SCHEME, 'not a scheme name')
-_code = _match(_CODE, 'not a reason code')
-_ticket = _match(_TICKET, 'not a ticket id')
-_opaque = _match(_OPAQUE, 'not an opaque ASCII id of at most 64')
-_text = _match(_TEXT, 'not printable ASCII of at most 128')
-_file = _match(_FILE, 'not a ledger file name')
-_type = _one_of(TYPES)
-_channel = _one_of(CHANNELS)
-_assurance = _one_of(ASSURANCE)
-
-
 def _timestamp(name, value):
     try:
         parse_ts(value)
     except FormatError as exc:
         _bad(name, exc.detail)
-
-
-def _operator(name, value):
-    _exact(name, value, {'id': _opaque, 'team': _opaque})
-
-
-def _snapshot(name, value):
-    _exact(name, value, {'sha256': _hex64, 'size': _count})
-
-
-def _anchor(name, value):
-    _exact(name, value, {'seq': _count, 'hash': _hex64})
-
-
-def _created_by(name, value):
-    _exact(name, value, {'component': _token, 'version': _text})
 
 
 def _format_name(name, value):
@@ -338,7 +312,7 @@ def _options(name, value):
     if not isinstance(value, list) or not 1 <= len(value) <= MAX_OPTIONS:
         _bad(name, f'not a list of 1 to {MAX_OPTIONS} answers')
     for item in value:
-        _answer(name, item)
+        _CHECKS['answer'](name, item)
     if len(set(value)) != len(value):
         _bad(name, 'an answer twice')
 
@@ -346,114 +320,194 @@ def _options(name, value):
 def _codes(name, value):
     _object(name, value)
     for code, count in value.items():
-        _code(f'{name} key', code)
+        _CHECKS['code'](f'{name} key', code)
         _count(f'{name}.{code}', count)
 
 
-ENVELOPE = {
-    'v': None,  # checked first, by hand
-    'seq': _count,
-    'kind': None,  # checked second, by hand
-    'ts': _timestamp,
-    'ledger': _hex32,
+def _by_hand(name, value):
+    """`v` and `kind`: checked first, by the caller itself."""
+
+
+# A table names a field's type by a word of `_CHECKS` or of `OBJECTS`. A
+# trailing `?` means the field may hold null. It may never be left out.
+_CHECKS = {
+    'hex32': _match('hex32', 'not 32 lower-case hex'),
+    'hex64': _match('hex64', 'not 64 lower-case hex'),
+    'answer': _match('answer', 'not an answer word'),
+    'word': _match('word', 'not a lower-case word'),
+    'scheme': _match('scheme', 'not a scheme name'),
+    'code': _match('code', 'not a reason code'),
+    'ticket': _match('ticket', 'not a ticket id'),
+    'opaque': _match('opaque', 'not an opaque ASCII id of at most 64'),
+    'text': _match('text', 'not printable ASCII of at most 128'),
+    'file': _match('file', 'not a ledger file name'),
     'assurance': _assurance,
-    'prev': _hex64,
-    'hash': _hex64,
+    'timestamp': _timestamp,
+    'count': _count,
+    'object': _object,
+    'format': _format_name,
+    'options': _options,
+    'codes': _codes,
+    'version': _by_hand,
+    'kind': _by_hand,
 }
 
-# Every field of a kind is required. A field marked `_or_null` may hold
-# null; it may not be left out. `ext` is the one optional field.
+# Objects with exactly these fields.
+OBJECTS = {
+    'operator': {'id': 'opaque', 'team': 'opaque?'},
+    'snapshot': {'sha256': 'hex64', 'size': 'count'},
+    'anchor': {'seq': 'count', 'hash': 'hex64'},
+    'created_by': {'component': 'word', 'version': 'text'},
+}
+
+ENVELOPE = {
+    'v': 'version',
+    'seq': 'count',
+    'kind': 'kind',
+    'ts': 'timestamp',
+    'ledger': 'hex32',
+    'assurance': 'assurance',
+    'prev': 'hex64',
+    'hash': 'hex64',
+}
+
+# Every field of a kind is required. `ext` is the one optional field, in
+# every kind.
 KINDS = {
     'genesis': {
-        'format': _format_name,
-        'created_by': _created_by,
+        'format': 'format',
+        'created_by': 'created_by',
     },
     'request': {
-        'request': _hex32,
-        'ticket': _ticket,
-        'type': _type,
-        'scheme': _scheme,
-        'content_id': _hex64,
-        'content': _object,
-        'question': _token,
-        'options': _options,
-        'snapshot': _snapshot,
-        'expires': _timestamp,
-        'generation': _or_null(_count),
-        'plan_id': _or_null(_text),
-        'position': _or_null(_text),
-        'supersedes': _or_null(_hex32),
+        'request': 'hex32',
+        'ticket': 'ticket',
+        'type': 'word',
+        'scheme': 'scheme',
+        'content_id': 'hex64',
+        'content': 'object',
+        'question': 'word',
+        'options': 'options',
+        'snapshot': 'snapshot',
+        'expires': 'timestamp',
+        'generation': 'count?',
+        'plan_id': 'text?',
+        'position': 'text?',
+        'supersedes': 'hex32?',
     },
     'decision': {
-        'request': _hex32,
-        'ticket': _ticket,
-        'type': _type,
-        'scheme': _scheme,
-        'content_id': _hex64,
-        'answer': _answer,
-        'operator': _operator,
-        'channel': _channel,
-        'client_ref': _or_null(_text),
-        'snapshot_sha256': _hex64,
+        'request': 'hex32',
+        'ticket': 'ticket',
+        'type': 'word',
+        'scheme': 'scheme',
+        'content_id': 'hex64',
+        'answer': 'answer',
+        'operator': 'operator',
+        'channel': 'word',
+        'client_ref': 'text?',
+        'snapshot_sha256': 'hex64',
     },
     'void': {
-        'request': _hex32,
-        'reason': _one_of(VOID_REASONS),
+        'request': 'hex32',
+        'reason': 'word',
     },
     'policy': {
-        'ticket': _ticket,
-        'type': _type,
-        'scheme': _scheme,
-        'content_id': _hex64,
-        'content': _object,
-        'answer': _answer,
-        'rule': _token,
-        'generation': _or_null(_count),
-        'position': _or_null(_text),
+        'ticket': 'ticket',
+        'type': 'word',
+        'scheme': 'scheme',
+        'content_id': 'hex64',
+        'content': 'object',
+        'answer': 'answer',
+        'rule': 'word',
+        'generation': 'count?',
+        'position': 'text?',
     },
     'revoke': {
-        'decision_seq': _count,
-        'reason': _token,
-        'operator': _operator,
-        'channel': _channel,
+        'decision_seq': 'count',
+        'reason': 'word',
+        'operator': 'operator?',
+        'channel': 'word',
     },
     'repair': {
-        'fault': _code,
-        'action': _token,
-        'torn_sha256': _or_null(_hex64),
-        'torn_size': _or_null(_count),
-        'operator': _or_null(_operator),
+        'fault': 'code',
+        'action': 'word',
+        'torn_sha256': 'hex64?',
+        'torn_size': 'count?',
+        'operator': 'operator?',
     },
     'segment': {
-        'file': _file,
-        'prev_file': _file,
+        'file': 'file',
+        'prev_file': 'file',
     },
     'seal': {
-        'reason': _token,
-        'anchor': _anchor,
-        'next_assurance': _assurance,
+        'reason': 'word',
+        'anchor': 'anchor',
+        'next_assurance': 'assurance',
     },
     'assurance-change': {
-        'from': _assurance,
-        'to': _assurance,
-        'reason': _token,
+        'from': 'assurance',
+        'to': 'assurance',
+        'reason': 'word',
     },
     'audit-digest': {
-        'count': _count,
-        'last_hash': _hex64,
-        'codes': _codes,
+        'count': 'count',
+        'last_hash': 'hex64',
+        'codes': 'codes',
+    },
+    # A fact of a later phase that needs no kind of its own. What it says
+    # is in `ext`. A reader passes over a topic it does not know.
+    'note': {
+        'topic': 'word',
     },
 }
 
-HEAD_FIELDS = {'ledger': _hex32, 'seq': _count, 'hash': _hex64}
+HEAD_FIELDS = {'v': 'version', 'ledger': 'hex32', 'seq': 'count',
+               'hash': 'hex64'}
+
+
+def _check(spec, name, value):
+    nullable = spec.endswith('?')
+    if nullable:
+        spec = spec[:-1]
+        if value is None:
+            return
+    if spec in OBJECTS:
+        _exact(name, value, OBJECTS[spec])
+    else:
+        _CHECKS[spec](name, value)
+
+
+def _exact(name, value, fields):
+    """An object with exactly these fields, each checked."""
+    _object(name, value)
+    if set(value) != set(fields):
+        _bad(name, 'fields must be exactly ' + ', '.join(sorted(fields)))
+    for field, spec in fields.items():
+        _check(spec, f'{name}.{field}', value[field])
+
+
+def _cross_field_rules(kind, record):
+    """The rules between two fields of one record."""
+    if kind == 'decision' and record['channel'] == POLICY_CHANNEL:
+        _bad('channel', 'a decision by policy is the policy kind')
+    if kind == 'revoke' and ((record['operator'] is None)
+                             != (record['channel'] == POLICY_CHANNEL)):
+        _bad('operator', 'null with the policy channel and with no other')
+    if kind in ('request', 'policy'):
+        expected = content_id(record['ticket'], record['type'],
+                              record['scheme'], record['content'])
+        if record['content_id'] != expected:
+            raise FormatError(CONTENT_ID_MISMATCH,
+                              'content_id is not the id of ticket, type, '
+                              'scheme and content')
 
 
 def validate_record(record):
     """Check a parsed record against the envelope and its kind's table.
 
     The order is fixed: the version (UNKNOWN_VERSION), the kind
-    (UNKNOWN_KIND), fields outside the table (UNKNOWN_FIELD), then a
-    missing field or a wrong value (BAD_FIELD). The hash is not compared
+    (UNKNOWN_KIND), fields outside the table (UNKNOWN_FIELD), a missing
+    field or a wrong value (BAD_FIELD), then the rules between two
+    fields (BAD_FIELD, CONTENT_ID_MISMATCH). The hash is not compared
     here; see `check_hash`.
     """
     if not isinstance(record, dict):
@@ -469,11 +523,10 @@ def validate_record(record):
     extra = sorted(set(record) - set(table) - {'ext'})
     if extra:
         raise FormatError(UNKNOWN_FIELD, ', '.join(extra))
-    for name, check in table.items():
+    for name, spec in table.items():
         if name not in record:
             raise FormatError(BAD_FIELD, f'{name}: missing')
-        if check is not None:
-            check(name, record[name])
+        _check(spec, name, record[name])
     if 'ext' in record:
         _object('ext', record['ext'])
     if (kind == 'genesis') != (record['seq'] == 0):
@@ -481,6 +534,7 @@ def validate_record(record):
                           'seq: 0 is the genesis record and no other')
     if kind == 'genesis' and record['prev'] != ZERO_HASH:
         raise FormatError(BAD_FIELD, 'prev: not zeros in the genesis record')
+    _cross_field_rules(kind, record)
     return record
 
 
@@ -528,15 +582,29 @@ def parse_line(data):
     return check_hash(validate_record(parse_canonical(data)))
 
 
+# ── The head file ───────────────────────────────────────────────────────────
+
+def head_fields(ledger, seq, hash_):
+    return {'v': HEAD_VERSION, 'ledger': ledger, 'seq': seq, 'hash': hash_}
+
+
+def _head_checked(head):
+    version = head.get('v')
+    if not _is_int(version) or version != HEAD_VERSION:
+        raise FormatError(UNKNOWN_VERSION, f'head v is {version!r}')
+    _exact('head', head, HEAD_FIELDS)
+    return head
+
+
 def encode_head(ledger, seq, hash_):
     """The bytes of the head file."""
-    head = {'ledger': ledger, 'seq': seq, 'hash': hash_}
-    _exact('head', head, HEAD_FIELDS)
-    return canonical(head)
+    return canonical(_head_checked(head_fields(ledger, seq, hash_)))
 
 
 def parse_head(data):
-    """Parse the head file's bytes. Anything else in it is refused."""
-    head = parse_canonical(data)
-    _exact('head', head, HEAD_FIELDS)
-    return head
+    """Parse the head file's bytes. Anything else in it is refused.
+
+    A head of another version is UNKNOWN_VERSION, told before any other
+    check, as for a record.
+    """
+    return _head_checked(parse_canonical(data))
