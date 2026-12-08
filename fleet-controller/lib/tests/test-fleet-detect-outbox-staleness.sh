@@ -144,6 +144,64 @@ test_dead_lettered_entry_flags_severity_1() {
   [ "$sev" = "1" ]
 }
 
+# ── control-state-split: the cursor is in the control directory ────────────
+# The control cursor is the position; a cursor left beside the outbox (far
+# behind here) is not read once the control one exists.
+test_split_reads_the_control_cursor() {
+  local ws ctl
+  ws=$(_setup_workspace)
+  ctl=$(_setup_workspace)
+  _outbox_entry "$ws" "CRE-20" 1 "gate-held" "2020-01-01T00:00:00Z"
+  _outbox_entry "$ws" "CRE-20" 2 "gate-released" "2020-01-01T00:00:00Z"
+  _write_cursor "$ws" "CRE-20" "linear" 0
+  _write_cursor "$ctl" "CRE-20" "linear" 2
+
+  local sev unset_sev
+  sev=$(FLEET_CONTROL_STATE_DIR="$ctl" detect_outbox_staleness "CRE-20" "$ws")
+  # Without the setting the cursor beside the outbox is the position, as
+  # before.
+  unset_sev=$(env -u FLEET_CONTROL_STATE_DIR bash -c '
+    source "$1"; detect_outbox_staleness CRE-20 "$2"' _ "$LIB_DIR/fleet-detect.sh" "$ws" 2>/dev/null)
+  rm -rf "$ws" "$ctl"
+  [ "$sev" = "0" ] && [ "$unset_sev" = "1" ]
+}
+
+# No control cursor yet: the cursor beside the outbox is the start point
+# (board-cursor.sh reads it the same way), so a board that is caught up
+# there is not reported.
+test_split_without_a_control_cursor_reads_the_legacy_one() {
+  local ws ctl
+  ws=$(_setup_workspace)
+  ctl=$(_setup_workspace)
+  _outbox_entry "$ws" "CRE-21" 1 "gate-held" "2020-01-01T00:00:00Z"
+  _write_cursor "$ws" "CRE-21" "linear" 1
+
+  local sev
+  sev=$(FLEET_CONTROL_STATE_DIR="$ctl" detect_outbox_staleness "CRE-21" "$ws")
+  rm -rf "$ws" "$ctl"
+  [ "$sev" = "0" ]
+}
+
+# The wait for the pusher in the split layout (45 seconds by default, here
+# three intervals) is by design and is never reported with the default
+# threshold; an entry past the threshold still is.
+test_split_pusher_lag_is_not_stale() {
+  local ws ctl recent
+  ws=$(_setup_workspace)
+  ctl=$(_setup_workspace)
+  recent=$(date -u -d '135 seconds ago' +%Y-%m-%dT%H:%M:%SZ)
+  _outbox_entry "$ws" "CRE-22" 1 "gate-held" "$recent"
+  _outbox_entry "$ws" "CRE-23" 1 "gate-held" "2020-01-01T00:00:00Z"
+
+  local lag old
+  lag=$(env -u FLEET_OUTBOX_STALE_THRESHOLD_SECS FLEET_CONTROL_STATE_DIR="$ctl" \
+    bash -c 'source "$1"; detect_outbox_staleness CRE-22 "$2"' _ "$LIB_DIR/fleet-detect.sh" "$ws" 2>/dev/null)
+  old=$(env -u FLEET_OUTBOX_STALE_THRESHOLD_SECS FLEET_CONTROL_STATE_DIR="$ctl" \
+    bash -c 'source "$1"; detect_outbox_staleness CRE-23 "$2"' _ "$LIB_DIR/fleet-detect.sh" "$ws" 2>/dev/null)
+  rm -rf "$ws" "$ctl"
+  [ "$lag" = "0" ] && [ "$old" = "1" ]
+}
+
 _run "8.3 stale undrained entry flags severity 1" test_stale_undrained_entry_flags_severity_1
 _run "8.4 fully-drained ticket is not flagged" test_fully_drained_ticket_not_flagged
 _run "recent undrained entry is not flagged" test_recent_undrained_entry_not_flagged
@@ -152,6 +210,9 @@ _run "8.5 never exceeds severity 1 regardless of age" test_never_exceeds_severit
 _run "multi-board: one stale board still caps at severity 1" test_multi_board_max_severity_still_capped_at_1
 _run "dead-lettered entry flags severity 1 (lost, not pending)" test_dead_lettered_entry_flags_severity_1
 
+_run "split: the control cursor is the position" test_split_reads_the_control_cursor
+_run "split: no control cursor, the legacy cursor is the position" test_split_without_a_control_cursor_reads_the_legacy_one
+_run "split: the wait for the pusher is not stale" test_split_pusher_lag_is_not_stale
 echo ""
 echo "Results: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

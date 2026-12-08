@@ -61,7 +61,7 @@ http-token	fleetd-*-http.token	control	state	fleetd	-	a secret, mode 0600; local
 pidfile	fleetd.pid	control	scratch	fleetd	-	FLEETD_PIDFILE overrides; in the control directory when FLEET_CONTROL_STATE_DIR is set
 worker-env-report	worker-env-report.json	control	state	fleetd	-	names only, mode 0600
 worker-env-report	.worker-env-report.json.*.tmp	control	state	fleetd	-	temporary name before the rename
-board-cursor	.*-cursor-*.json	control	log	pipeline-script	-	written by board-cursor.sh from fleetd's pusher and from the drain inside a worker
+board-cursor	.*-cursor-*.json	control	log	pipeline-script	-	written by board-cursor.sh from fleetd's pusher and from a drain; in the control directory when FLEET_CONTROL_STATE_DIR is set, and the drain inside a fleetd worker then does nothing; unset, a worker's drain still writes it beside the outbox
 board-cursor	.*-cursor-*.lock	control	log	pipeline-script,fleetd	-	-
 score-export-cursor	score-export-cursor.json	control	state	fleet-script	-	beside the runs.jsonl fleetd names, which is the state directory's
 score-export-cursor	score-export-cursor.json.lock	control	state	fleet-script	-	-

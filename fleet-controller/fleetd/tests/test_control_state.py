@@ -331,16 +331,23 @@ class Split(_Sandbox):
             cs.path('notify-state', self.state, self.env, tid='T-1',
                     name='hold-notify'), ctl / 'T-1-hold-notify.json')
 
-    def test_the_cursor_has_not_moved_yet_and_the_pidfile_has(self):
-        # The pipeline's board-cursor.sh still writes the cursor beside the
-        # outbox. The pidfile is in the control root; the scratch part is
-        # not needed and not read (the lock's probe of the old place is in
+    def test_the_cursor_and_the_pidfile_are_in_the_control_root(self):
+        # The pipeline's board-cursor.sh follows the same setting, so the
+        # cursor and its lock are in the control root; `log_dir` is not
+        # needed and not read. The pidfile is there too; the scratch part
+        # is not read (the lock's probe of the old place is in
         # test_state_layout.py).
+        for ext in ('json', 'lock'):
+            self.assertEqual(
+                cs.path('board-cursor', None, self.env, tid='T-1',
+                        board='linear', ext=ext,
+                        log_dir=self.root / 'logs'),
+                self.root / 'ctl' / f'.T-1-cursor-linear.{ext}')
         self.assertEqual(
             cs.path('board-cursor', None, self.env, tid='T-1',
-                    board='linear', ext='json', log_dir=self.root / 'logs'),
-            self.root / 'logs' / '.T-1-cursor-linear.json')
-        self.assertEqual(cs._NOT_MOVED_YET, frozenset({'board-cursor'}))
+                    board='linear', ext='json'),
+            self.root / 'ctl' / '.T-1-cursor-linear.json')
+        self.assertFalse(hasattr(cs, '_NOT_MOVED_YET'))
         self.assertEqual(
             cs.path('pidfile', self.state, self.env,
                     scratch=self.root / 'other'),

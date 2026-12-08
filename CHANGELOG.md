@@ -17,6 +17,24 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.196.0 / fleet-controller 0.85.0 (2026-12-08) — with the control directory set, the board cursors move there and a worker no longer drains its own outbox
+
+fleet-controller and ticket-auto-pipeline. **`FLEET_CONTROL_STATE_DIR` unset: nothing changes.** **Set: this is still a layout, not a protection** (fleetd and its workers are one Linux user).
+
+**What changes with the setting set.**
+
+1. **A fleetd worker's tracker updates wait for fleetd.** The outbox drain that runs at every `flow.sh` exit does nothing inside a fleetd worker. fleetd's pusher is the one projection for that ticket: every 45 seconds by default (`FLEET_BOARD_PUSHER_INTERVAL` still wins), and once when fleetd records the worker's exit. So a card can be up to one interval behind the pipeline while a worker runs. A person's own command, and a `flow.sh` call fleetd makes itself, still project at once.
+2. **The board cursors and their locks are in the control directory.** The outbox and its origin sidecar stay in the log directory.
+3. **Both plugins must be upgraded together.** fleet-controller 0.85.0 needs ticket-auto-pipeline 0.196.0 (`requires.tsv`); with the setting set, fleetd refuses to start on an older pipeline (`PIPELINE_TOO_OLD`), because an older `board-cursor.sh` would keep a second cursor beside the outbox.
+
+- **Cursor left by an earlier version.** A board with no cursor in the control directory starts at the cursor beside the outbox when there is one, never at the origin sidecar or the outbox tail. `board-cursor.sh adopt` (new CLI subcommand; both drains call it under the cursor lock) writes that position as the control cursor once; after that the file beside the outbox is never read, whatever is written to it. It is left where it is. It is read as data: a symbolic link, anything that is not a regular file, and a file over 4096 bytes are refused, and the board is then skipped (one stderr line per pass) until a person removes the file; a position above the outbox tail is cut to the tail. Only the last path component is checked.
+- **Mixed versions.** A command run without the setting (or by an older pipeline) keeps its own cursor beside the outbox and projects from there. Nothing is lost. An event can be projected twice, once from each cursor; the board driver sets the wanted state, so the card ends in the same place.
+- **A control setting that is not absolute.** `board-cursor.sh` and the drain read and write no cursor (exit 13, one stderr line that names the setting). They never fall back to the log directory.
+- **Pusher.** `supervisor.board_pusher_interval()`: the given `FLEET_BOARD_PUSHER_INTERVAL`, else 45 with the setting set, else 300 as before. `Supervisor._board_pusher_exit_pass` runs `pusher.drain_ticket` for each ticket whose worker exit was recorded (reap and fleet kill), on the main loop with no lock held; it costs one file read when the cursor is at the outbox tail. It does nothing without the setting. With the setting set, a board that has nothing pending and no cursor gets its start point written once, so later passes skip it without a process.
+- **Staleness and dead letters.** `detect_outbox_staleness` reads the control cursor (or the one beside the outbox while no control cursor exists). The wait for the pusher is far below its threshold (3600 seconds by default) and is not reported. The attempt count that leads to a dead letter counts failed driver calls only, never a wait. One thing does change: with a 45 second interval, five failed attempts (`FLEET_BOARD_MAX_ATTEMPTS`) are reached after about four minutes of a tracker outage, where a 300 second interval took 25 minutes. Raise `FLEET_BOARD_MAX_ATTEMPTS` or the interval if that is too short for you.
+- **Notifier marks.** The outbox drain was the one worker-side caller of the notifier (the dead-letter notice). With the drain doing nothing in a fleetd worker, no script a worker runs writes a notifier mark when the setting is set. Without the setting that path is as before.
+- **Tests.** `ticket-auto-pipeline/lib/tests/test-board-cursor-control.sh`, `fleet-controller/fleetd/tests/test_pusher_split.py`; added cases in `test-fleet-detect-outbox-staleness.sh`; `test_state_layout.py` now shows the cursor first appearing in fleetd's reap step, in the control directory.
+
 ## 0.195.0 / fleet-controller 0.84.0 (2026-12-08) — a control directory and a per-ticket exchange directory, behind one setting
 
 fleet-controller and ticket-auto-pipeline. **Unset, nothing changes.** **Set, this is a layout, not a protection:** fleetd and its workers are one Linux user, so a worker can still read and write the control directory. It prepares the later step that runs them as two users.

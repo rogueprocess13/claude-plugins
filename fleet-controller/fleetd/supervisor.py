@@ -2579,6 +2579,30 @@ FLEET_MERGE_POLL_CYCLES = _env_int('FLEET_MERGE_POLL_CYCLES', 10)
 FLEET_BOARD_PUSHER_ENABLE = os.environ.get(
     'FLEET_BOARD_PUSHER_ENABLE', 'true') != 'false'
 FLEET_BOARD_PUSHER_INTERVAL = _env_int('FLEET_BOARD_PUSHER_INTERVAL', 300)
+# With FLEET_CONTROL_STATE_DIR set (control-state-split) a worker's own
+# exit-time drain does nothing, so the pusher is the only projection of a
+# fleetd worker's events and the default is shorter. A given
+# FLEET_BOARD_PUSHER_INTERVAL wins in both layouts.
+FLEET_BOARD_PUSHER_INTERVAL_SPLIT = 45
+
+
+def board_pusher_interval(environ=None):
+    """Seconds between board pusher passes: `FLEET_BOARD_PUSHER_INTERVAL`
+    when it is set to a number, else 45 in the split layout, else the
+    module default (300)."""
+    env = os.environ if environ is None else environ
+    raw = (env.get('FLEET_BOARD_PUSHER_INTERVAL') or '').strip()
+    if raw:
+        try:
+            return int(raw)
+        except ValueError:
+            pass
+    try:
+        if _control_state.split(env):
+            return FLEET_BOARD_PUSHER_INTERVAL_SPLIT
+    except Exception:  # noqa: BLE001 - a bad setting must not stop the loop
+        pass
+    return FLEET_BOARD_PUSHER_INTERVAL
 
 CLAUDE_BIN = os.environ.get('CLAUDE_BIN', 'claude')
 # Full worker command line (binary + leading args), e.g. "claude-deepseek 2 --bypass".
@@ -4241,6 +4265,10 @@ class Supervisor:
         # full interval after a restart. No-op regardless while
         # FLEET_BOARD_PUSHER_ENABLE is false.
         self._board_pusher_last_run = None
+        # Tickets whose worker exit was recorded and whose outbox has not
+        # had its exit-time pusher pass yet (split layout only; see
+        # `_board_pusher_exit_pass`). Added under `_state_lock`.
+        self._board_exit_pending = set()
         # Deterministic-failure circuit breaker (worker-reap-recovery task
         # 3.8): a streak of fast, non-zero exits across the fleet — expired
         # auth, a bad CLAUDE_CMD — halts dispatch rather than burning
@@ -5102,6 +5130,7 @@ class Supervisor:
         with self._state_lock:
             non_terminal_tids = self._reap_children_locked()
         self._drain_offlock()
+        self._board_pusher_exit_pass()
         for tid in non_terminal_tids:
             _notify_worker_event(
                 self._fleet_lib_dir, str(self._state_dir), tid, 'non-terminal-exit',
@@ -5200,6 +5229,7 @@ class Supervisor:
                         exit_line_msg
                     )
                     _sweep_stale_generation_files(str(self._state_dir), tid, generation, phase=phase)
+                    self._board_exit_pending.add(tid)
 
                     self._children.remove(tid)
                     print(
@@ -7373,6 +7403,7 @@ class Supervisor:
             state_dir, tid, 'META', 'worker-exit', 'fail',
             f'code=none type={method} gen={generation} killed_by_fleet=true'
         )
+        self._board_exit_pending.add(tid)
         _sweep_stale_generation_files(state_dir, tid, generation, phase=phase)
 
     def _board_pusher_log_dir(self):
@@ -7418,6 +7449,45 @@ class Supervisor:
         except Exception as exc:  # noqa: BLE001 - a bad cycle must not wedge the loop
             print(f"fleetd[{os.getpid()}]: board pusher pass failed: {exc}",
                   file=sys.stderr)
+
+    def _board_pusher_exit_pass(self):
+        """One pusher pass for each ticket whose worker exit was just
+        recorded (control-state-split).
+
+        Only in the split layout: there a worker's own exit-time drain does
+        nothing, so without this pass the worker's last events would wait
+        for the next periodic pass. In today's layout the worker drained
+        its own outbox and this method only empties the pending set.
+
+        Runs on the main loop's thread with no lock held, like
+        `_board_pusher_pass`: a driver call is network I/O. One ticket's
+        cost is `pusher.drain_ticket`'s: a file peek when the cursor is at
+        the outbox tail, else one driver call per pending event. Fail-soft,
+        and skipped during shutdown (the next start's periodic pass covers
+        it). The periodic pass is the backstop for anything this misses.
+        """
+        with self._state_lock:
+            tids = sorted(self._board_exit_pending)
+            self._board_exit_pending.clear()
+        if not tids or _pusher_mod is None or not FLEET_BOARD_PUSHER_ENABLE:
+            return
+        try:
+            if not _control_state.split():
+                return
+        except Exception:  # noqa: BLE001
+            return
+        for tid in tids:
+            if self._shutdown_event.is_set():
+                return
+            try:
+                _pusher_mod.drain_ticket(
+                    tid, log_dir=self._board_pusher_log_dir(),
+                    fleet_lib_dir=str(self._fleet_lib_dir),
+                    state_dir=str(self._state_dir))
+            except Exception as exc:  # noqa: BLE001 - never stop the reap path
+                print(f"fleetd[{os.getpid()}]: board pusher exit pass "
+                      f"failed for {tid}: {type(exc).__name__}",
+                      file=sys.stderr)
 
     def _merge_poll_sweep(self):
         """Periodic merge-truth sweep — the async complement to the
@@ -8076,7 +8146,7 @@ class Supervisor:
                 if (FLEET_BOARD_PUSHER_ENABLE and _gate_hold_mod is not None
                         and _gate_hold_mod.is_due(
                             self._board_pusher_last_run,
-                            interval=FLEET_BOARD_PUSHER_INTERVAL)):
+                            interval=board_pusher_interval())):
                     self._board_pusher_pass()
                     self._board_pusher_last_run = time.time()
 

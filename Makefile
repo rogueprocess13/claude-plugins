@@ -194,6 +194,7 @@ test-lib:
 	bash ticket-auto-pipeline/lib/tests/test-outbox-drain.sh
 	bash ticket-auto-pipeline/lib/tests/test-board-pusher-integration.sh
 	bash ticket-auto-pipeline/lib/tests/test-board-cursor-fastforward.sh
+	bash ticket-auto-pipeline/lib/tests/test-board-cursor-control.sh
 	# state-root-anchor
 	bash ticket-auto-pipeline/lib/tests/test-log-dir.sh
 	bash ticket-auto-pipeline/lib/tests/test-log-dir-readers.sh
@@ -419,6 +420,7 @@ test-fleetd:
 	python3 -m pytest fleet-controller/fleetd/tests/test_exchange.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_control_state_refusals.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_state_layout.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_pusher_split.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_store_readonly_spike.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_scratch_dir_cases.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_router_step_parity.py -v

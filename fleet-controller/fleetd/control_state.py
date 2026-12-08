@@ -36,10 +36,12 @@ read). `refusals()` lists why a set configuration cannot be used; fleetd
 does not start while it lists anything, and `fleet-env-check.sh` shows each
 as an error row.
 
-One kind does not move yet: the board cursor stays beside the outbox until
-the pipeline's cursor library (`board-cursor.sh`) moves with it. The
-pidfile is `<control root>/fleetd.pid` in the split layout; fleetd probes
-the scratch pidfile, where it was, before it takes the new one.
+The board cursor and its lock are in the control root in the split layout;
+the pipeline's cursor library (`board-cursor.sh`) follows the same setting,
+and reads a cursor left beside the outbox as the start point of a board
+that has none in the control root yet. The pidfile is `<control root>/
+fleetd.pid` in the split layout; fleetd probes the scratch pidfile, where
+it was, before it takes the new one.
 
 **This is a layout, not a protection.** fleetd and its workers are one
 Linux user, so a worker can write every one of these directories whatever
@@ -214,16 +216,11 @@ _KINDS = {
 # Where each of these kinds is today, when it is not the state directory.
 _TODAY_PLACE = {'board-cursor': 'log_dir', 'pidfile': 'scratch'}
 
-# Kinds that keep today's place in the split layout too, until the code that
-# writes them moves. The board cursor is written by the pipeline's
-# `board-cursor.sh`, beside the outbox; fleetd peeks at it and takes its
-# lock there. Moving fleetd's side alone would give two cursors.
-#
-# The pidfile is not here: in the split layout it is `<control root>/
-# fleetd.pid`, and `supervisor.InstanceLock` probes the scratch pidfile (the
-# old place) before it takes the new one, so two fleetds can never each
-# hold one.
-_NOT_MOVED_YET = frozenset({'board-cursor'})
+# Every kind follows the split layout. The board cursor moved together with
+# the pipeline's `board-cursor.sh`, which writes it (moving one side alone
+# would give two cursors). The pidfile is `<control root>/fleetd.pid`, and
+# `supervisor.InstanceLock` probes the scratch pidfile (the old place)
+# before it takes the new one, so two fleetds can never each hold one.
 
 # What a state directory in use holds besides the store: the spawn queue,
 # a fence and a run record (their catalogue patterns). `NOT_MIGRATED` reads
@@ -254,19 +251,20 @@ def path(kind, state_dir=None, environ=None, **parts):
       bg-ledger      tid
       hook-accepted  tid, generation
       notify-state   tid, name (`hold-notify`, `slack-thread`, …)
-      board-cursor   tid, board, ext (`json` or `lock`), log_dir
+      board-cursor   tid, board, ext (`json` or `lock`), log_dir (today's
+                     layout only)
       pidfile        scratch (the private per-user scratch directory;
                      needed in today's layout only)
 
     Today's layout: the state directory as given (`log_dir` for the cursor,
     `scratch` for the pidfile) and today's name. Split layout: the kind's
     root, and for an exchange kind `<exchange root>/<tid>/` with the short
-    name; the board cursor stays at today's place (`_NOT_MOVED_YET`).
+    name.
     Raises KeyError for a kind this module does not own
     and for a missing part; ControlStateError for an unusable setting.
     """
     root, today_name, split_name = _KINDS[kind]
-    if kind in _NOT_MOVED_YET or not split(environ):
+    if not split(environ):
         place = _TODAY_PLACE.get(kind)
         base = Path(parts[place]) if place else Path(state_dir)
         return base / today_name.format(**parts)

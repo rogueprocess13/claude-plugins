@@ -45,9 +45,11 @@ Exceptions, each named below and held to an exact list:
   files when no other process has it open. So a worker still needs write
   access to the directory of the store; the store read by hooks is open
   work for the two-user layout (`test_store_readonly_spike.py`).
-- the board cursor stays beside the outbox (`control_state._NOT_MOVED_YET`),
-  so a control-zone file is in the log dir, written here by the drain a
-  worker runs. A later change moves it.
+- the board cursor is in the control root. The drain the worker runs does
+  nothing in the split layout; the one projection of the worker's event is
+  the pusher pass fleetd runs when it reaps the worker, so the cursor first
+  appears in the reap step. The pusher is given the test fixture driver
+  (it has no setting for a driver directory; the drain script has).
 - the tracker is not called: the comment fleetd would post for a new hold is
   replaced, and the board driver is the test fixture driver.
 """
@@ -207,6 +209,16 @@ class _Cycle(unittest.TestCase):
         p = mock.patch.object(sup_mod._gate_hold_mod,
                               'post_gate_hold_comment', return_value=False)
         self.comment = p.start()
+        self.addCleanup(p.stop)
+        # fleetd's pusher finds drivers in the pipeline's own directory; the
+        # fixture driver is not there.
+        real = sup_mod._pusher_mod._driver_script
+        p = mock.patch.object(
+            sup_mod._pusher_mod, '_driver_script',
+            lambda name, lib_dir=None, driver_dir_override=None: real(
+                name, lib_dir=lib_dir,
+                driver_dir_override=str(FIXTURE_DRIVERS)))
+        p.start()
         self.addCleanup(p.stop)
 
     # ── helpers ──────────────────────────────────────────────────────────
@@ -388,27 +400,37 @@ class SplitLayout(_Cycle):
             (self.ctl / f'{TID}-gen1-hook.accepted.json').read_text())
         self.assertEqual(accepted.get('last_assistant_message'), QUESTION)
 
-        # 3. The log dir: worker rows. The board cursor is the one control
-        # kind still there.
-        self.assertEqual(cs._NOT_MOVED_YET, frozenset({'board-cursor'}))
+        # 3. The log dir: worker rows only. No board cursor: the worker's
+        # drain did nothing, and fleetd's pusher keeps the cursor in the
+        # control root.
         log_files = self.under('logs')
         for expected in (f'{TID}-pipeline.log', f'{TID}-outbox.jsonl'):
             self.assertIn(expected, log_files)
-        not_moved = []
         for name in log_files:
             with self.subTest(root='log', file=name):
                 if name in FIXTURE_FILES:
                     continue
                 matched = [r for r in rows_for(name, rows) if r[3] == 'log']
                 self.assertTrue(matched, f'{name} is in no log-dir row')
-                if {r[0] for r in matched} <= cs._NOT_MOVED_YET:
-                    not_moved.append(name)
-                    continue
                 self.assertTrue(
                     {r[2] for r in matched} & {'worker'},
                     f'{name} is a control file in the log dir')
-        self.assertTrue(all(n.startswith(f'.{TID}-cursor-')
-                            for n in not_moved), not_moved)
+        self.assertEqual([n for n in log_files if '-cursor-' in n], [])
+        for name in (f'.{TID}-cursor-jsonl-audit.json',
+                     f'.{TID}-cursor-jsonl-audit.lock'):
+            self.assertIn(name, control_files)
+            self.assertEqual(self.first_seen(f'ctl/{name}'),
+                             ('reap', 'control'))
+        # The worker's one event was projected once, by the pusher pass of
+        # the reap step, not by the worker.
+        audit = f'logs/{FIXTURE_FILES[0]}'
+        self.assertEqual(self.first_seen(audit), ('reap', 'control'))
+        projected = [json.loads(line) for line in
+                     (self.root / audit).read_text().splitlines()]
+        self.assertEqual([r.get('event') for r in projected], ['gate-held'])
+        self.assertEqual(
+            json.loads((self.ctl / f'.{TID}-cursor-jsonl-audit.json')
+                       .read_text()).get('seq'), projected[0].get('seq'))
 
         # 4. The scratch directory and the workspace state: worker rows,
         # and no pidfile.
@@ -488,6 +510,11 @@ class TodaysLayout(_Cycle):
         self.assertNotIn('fleetd.pid', state_files)
         self.assertEqual(self.under('logs'), [])
         self.assertEqual(self.under('home'), [])
+        # The worker's own drain projected its event and wrote the cursor
+        # beside the outbox, as before; fleetd's exit pass did nothing.
+        for name in (f'.{TID}-cursor-jsonl-audit.json', FIXTURE_FILES[0]):
+            self.assertEqual(self.first_seen(f'state/{name}'),
+                             ('worker', 'worker'))
 
 
 class Pidfile(unittest.TestCase):

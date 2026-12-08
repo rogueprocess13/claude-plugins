@@ -12,6 +12,13 @@
 # {"tid", "board_id", "seq", "updated_at"}, plus a matching
 # .{TID}-cursor-{BOARD_ID}.lock flock file.
 #
+# With FLEET_CONTROL_STATE_DIR set to an absolute path (control-state-split)
+# the cursor and its lock are in that directory, and the outbox and its
+# origin sidecar stay in the log dir. Unset, nothing here changes. A cursor
+# that an earlier version left beside the outbox (a "legacy" cursor) is the
+# start point of a board that has no cursor in the control directory yet:
+# see _board_cursor_legacy.
+#
 # Locking is deliberately explicit and separate from the read/write
 # functions below: board_cursor_get/board_cursor_advance never lock
 # internally. A caller sequencing "read cursor -> apply driver -> write
@@ -57,14 +64,36 @@ declare -f ticket_log_dir_or_legacy_set >/dev/null 2>&1 ||
 # unresolvable in strict mode. Every public function calls it first and
 # returns 13 on failure, before it creates anything; the path helpers below
 # read _BC_DIR and are only valid after that call.
+#
+# _BC_DIR is the outbox's directory. _BC_CURSOR_DIR is the directory of the
+# cursor and its lock: the same one, unless FLEET_CONTROL_STATE_DIR is set
+# (_BC_SPLIT=1). A control setting that is set and not absolute is refused
+# (rc 13, one stderr line that names the setting and never its value): a
+# fallback to the log dir would give the board two cursors.
 _board_cursor_resolve() {
   _BC_DIR=""
+  _BC_CURSOR_DIR=""
+  _BC_SPLIT=0
   if declare -f ticket_log_dir_or_legacy_set >/dev/null 2>&1; then
     ticket_log_dir_or_legacy_set || return 13
     _BC_DIR="$TICKET_LOG_DIR_RESOLVED"
   else
     _BC_DIR="${FLEET_PIPELINE_LOG_DIR:-./logs}"
   fi
+  _BC_CURSOR_DIR="$_BC_DIR"
+  local control="${FLEET_CONTROL_STATE_DIR:-}"
+  [ -n "$control" ] || return 0
+  case "$control" in
+  /*) ;;
+  *)
+    echo "board-cursor.sh: FLEET_CONTROL_STATE_DIR is not an absolute path; no cursor is read or written" >&2
+    return 13
+    ;;
+  esac
+  while [ "$control" != "/" ] && [ "${control%/}" != "$control" ]; do control="${control%/}"; done
+  _BC_CURSOR_DIR="$control"
+  _BC_SPLIT=1
+  return 0
 }
 
 _board_cursor_dir() {
@@ -72,11 +101,86 @@ _board_cursor_dir() {
 }
 
 _board_cursor_file() {
-  echo "${_BC_DIR}/.${1}-cursor-${2}.json"
+  echo "${_BC_CURSOR_DIR}/.${1}-cursor-${2}.json"
 }
 
 _board_cursor_lock_file() {
-  echo "${_BC_DIR}/.${1}-cursor-${2}.lock"
+  echo "${_BC_CURSOR_DIR}/.${1}-cursor-${2}.lock"
+}
+
+# The cursor directory is made when absent, but never the control directory:
+# fleetd makes that one (mode 0700) and a missing one is a configuration
+# error, not something a drain repairs.
+_board_cursor_mkdir() {
+  [ "${_BC_SPLIT:-0}" = 1 ] && return 0
+  mkdir -p "$_BC_CURSOR_DIR" 2>/dev/null || true
+}
+
+# _board_cursor_outbox_tail <tid> — the highest seq in the outbox, 0 when
+# there is none.
+_board_cursor_outbox_tail() {
+  local outbox="${_BC_DIR}/${1}-outbox.jsonl" tail=0
+  if [ -f "$outbox" ]; then
+    tail=$(jq -Rn '[inputs | fromjson? | objects | .seq | numbers] | max // 0' \
+      "$outbox" 2>/dev/null) || tail=0
+    [[ "$tail" =~ ^[0-9]+$ ]] || tail=0
+  fi
+  echo "$tail"
+}
+
+# _board_cursor_legacy <tid> <board_id> <seq|attempts>
+#
+# The value of a cursor an earlier version (or a command run without the
+# control setting) left beside the outbox. Only read in the split layout, and
+# only by a caller that found no cursor in the control directory: the board
+# then starts where the legacy cursor stands, never at the origin sidecar or
+# the outbox tail, so nothing already projected is projected again and
+# nothing is skipped. board_cursor_adopt (which both drains call under the
+# lock) writes that position as the control cursor; from then on the legacy
+# file is never read again, whatever is written to it later. It is left
+# where it is: a command run without the setting keeps its own position.
+#
+# The file is in a directory a worker can write, so it is read as data: a
+# symbolic link, anything that is not a regular file, and a file over 4096
+# bytes are refused (rc 2, one stderr line); a seq above the outbox tail is
+# cut to the tail; text that is not a cursor reads as 0, which is what the
+# same file gave before the move. Only the last path component is checked.
+#
+# rc 0 and the value on stdout; rc 1 no legacy cursor; rc 2 refused.
+_board_cursor_legacy() {
+  local tid="$1" board_id="$2" field="$3" file size value tail
+  [ "${_BC_SPLIT:-0}" = 1 ] || return 1
+  [ "$_BC_CURSOR_DIR" != "$_BC_DIR" ] || return 1
+  file="${_BC_DIR}/.${tid}-cursor-${board_id}.json"
+  if [ -L "$file" ]; then
+    echo "board-cursor.sh: legacy cursor refused (symlink): ${file}" >&2
+    return 2
+  fi
+  [ -e "$file" ] || return 1
+  if [ ! -f "$file" ]; then
+    echo "board-cursor.sh: legacy cursor refused (not a regular file): ${file}" >&2
+    return 2
+  fi
+  size=$(wc -c <"$file" 2>/dev/null) || size=""
+  size="${size//[[:space:]]/}"
+  if ! [[ "$size" =~ ^[0-9]+$ ]] || [ "$size" -gt 4096 ]; then
+    echo "board-cursor.sh: legacy cursor refused (oversize or unreadable): ${file}" >&2
+    return 2
+  fi
+  case "$field" in
+  seq)
+    value=$(jq -r '.seq // 0' "$file" 2>/dev/null) || value=0
+    [[ "$value" =~ ^[0-9]+$ ]] || value=0
+    tail=$(_board_cursor_outbox_tail "$tid")
+    [ "$value" -gt "$tail" ] && value="$tail"
+    ;;
+  *)
+    value=$(jq -r '.attempts // 0' "$file" 2>/dev/null) || value=0
+    [[ "$value" =~ ^[0-9]+$ ]] || value=0
+    ;;
+  esac
+  echo "$value"
+  return 0
 }
 
 # board_cursor_lock <tid> <board_id>
@@ -97,9 +201,8 @@ board_cursor_lock() {
     return 2
   fi
   _board_cursor_resolve || return 13
-  local dir lock_file
-  dir=$(_board_cursor_dir)
-  mkdir -p "$dir" 2>/dev/null || true
+  local lock_file
+  _board_cursor_mkdir
   lock_file=$(_board_cursor_lock_file "$tid" "$board_id")
   exec 8>"$lock_file" || {
     echo "board_cursor_lock: failed to open lock file ${lock_file}" >&2
@@ -158,7 +261,10 @@ _board_cursor_start() {
 #
 # Echoes the persisted seq. With no cursor file, echoes _board_cursor_start
 # (the origin sidecar, else the outbox tail) and writes nothing; the first
-# board_cursor_advance or board_cursor_note_failure persists it. Does
+# board_cursor_advance or board_cursor_note_failure persists it. In the
+# split layout a legacy cursor beside the outbox comes before that start
+# point (_board_cursor_legacy); a legacy cursor that is refused is rc 1 with
+# nothing on stdout, never a start from the origin or the tail. Does
 # NOT lock — a caller needing a consistent read-modify-write sequence must
 # hold board_cursor_lock across this call and the matching
 # board_cursor_advance (and, per design.md, across the driver invocation in
@@ -173,6 +279,15 @@ board_cursor_get() {
   local file
   file=$(_board_cursor_file "$tid" "$board_id")
   [ -f "$file" ] || {
+    local _legacy _legacy_rc=0
+    _legacy=$(_board_cursor_legacy "$tid" "$board_id" seq) || _legacy_rc=$?
+    case "$_legacy_rc" in
+    0)
+      echo "$_legacy"
+      return 0
+      ;;
+    2) return 1 ;;
+    esac
     _board_cursor_start "$tid"
     return 0
   }
@@ -180,6 +295,57 @@ board_cursor_get() {
   seq=$(jq -r '.seq // 0' "$file" 2>/dev/null) || seq=0
   [[ "$seq" =~ ^[0-9]+$ ]] || seq=0
   echo "$seq"
+}
+
+# board_cursor_adopt <tid> <board_id>
+#
+# Split layout only, and a no-op (rc 0) everywhere else: when the board has
+# no cursor in the control directory and a legacy cursor is beside the
+# outbox, writes the legacy position (seq, cut to the outbox tail, and
+# attempts) as the control cursor. The caller holds board_cursor_lock, as
+# for board_cursor_advance; both drains call it right after they take the
+# lock, so the position is fixed once and a later change of the legacy file
+# or of the outbox tail cannot move it.
+#
+# rc 0 adopted or nothing to adopt, 1 the legacy cursor was refused or the
+# write failed, 2 usage, 13 unresolvable.
+board_cursor_adopt() {
+  local tid="$1" board_id="$2"
+  if [ -z "$tid" ] || [ -z "$board_id" ]; then
+    echo "board_cursor_adopt: TID and BOARD_ID are required" >&2
+    return 2
+  fi
+  _board_cursor_resolve || return 13
+  [ "${_BC_SPLIT:-0}" = 1 ] || return 0
+  local file tmp seq attempts rc=0
+  file=$(_board_cursor_file "$tid" "$board_id")
+  [ -f "$file" ] && return 0
+  seq=$(_board_cursor_legacy "$tid" "$board_id" seq) || rc=$?
+  case "$rc" in
+  0) ;;
+  1) return 0 ;;
+  *) return 1 ;;
+  esac
+  attempts=$(_board_cursor_legacy "$tid" "$board_id" attempts 2>/dev/null) || attempts=0
+  tmp="${file}.tmp.$$"
+  jq -nc \
+    --arg tid "$tid" \
+    --arg board_id "$board_id" \
+    --argjson seq "$seq" \
+    --argjson attempts "$attempts" \
+    --arg updated_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    '{tid: $tid, board_id: $board_id, seq: $seq, attempts: $attempts, updated_at: $updated_at}' >"$tmp" 2>/dev/null || {
+    echo "board_cursor_adopt: failed to write the control cursor for ${tid}/${board_id}" >&2
+    rm -f "$tmp" 2>/dev/null || true
+    return 1
+  }
+  mv "$tmp" "$file" || {
+    echo "board_cursor_adopt: mv failed for ${file}" >&2
+    rm -f "$tmp" 2>/dev/null || true
+    return 1
+  }
+  echo "board-cursor.sh: ${tid}/${board_id} starts at the cursor left beside the outbox (seq ${seq})" >&2
+  return 0
 }
 
 # board_cursor_get_attempts <tid> <board_id>
@@ -198,6 +364,11 @@ board_cursor_get_attempts() {
   local file
   file=$(_board_cursor_file "$tid" "$board_id")
   [ -f "$file" ] || {
+    local _legacy
+    if _legacy=$(_board_cursor_legacy "$tid" "$board_id" attempts 2>/dev/null); then
+      echo "$_legacy"
+      return 0
+    fi
     echo 0
     return 0
   }
@@ -230,9 +401,8 @@ board_cursor_advance() {
     return 2
   }
   _board_cursor_resolve || return 13
-  local dir file tmp
-  dir=$(_board_cursor_dir)
-  mkdir -p "$dir" 2>/dev/null || true
+  local file tmp
+  _board_cursor_mkdir
   file=$(_board_cursor_file "$tid" "$board_id")
   tmp="${file}.tmp.$$"
   jq -nc \
@@ -270,9 +440,8 @@ board_cursor_note_failure() {
   local current_seq current_attempts
   current_seq=$(board_cursor_get "$tid" "$board_id") || return 13
   current_attempts=$(board_cursor_get_attempts "$tid" "$board_id") || return 13
-  local dir file tmp
-  dir=$(_board_cursor_dir)
-  mkdir -p "$dir" 2>/dev/null || true
+  local file tmp
+  _board_cursor_mkdir
   file=$(_board_cursor_file "$tid" "$board_id")
   tmp="${file}.tmp.$$"
   jq -nc \
@@ -296,7 +465,7 @@ board_cursor_note_failure() {
 
 # ── CLI entrypoint ────────────────────────────────────────────────────────
 # Lets outbox-drain.sh and fleetd's Python pusher (via subprocess) call
-# get/advance identically. lock/unlock are deliberately NOT exposed via the
+# get/advance/adopt identically. lock/unlock are deliberately NOT exposed via the
 # CLI — a lock acquired inside a subprocess is released the instant that
 # subprocess exits, which cannot span the "read -> apply driver -> write"
 # sequence this script exists to protect. A bash caller sources this file
@@ -322,8 +491,12 @@ if [ "${BASH_SOURCE[0]}" = "${0}" ]; then
     shift
     board_cursor_note_failure "$@"
     ;;
+  adopt)
+    shift
+    board_cursor_adopt "$@"
+    ;;
   *)
-    echo "Usage: board-cursor.sh {get|advance|get-attempts|note-failure} <TID> <BOARD_ID> [NEW_SEQ]" >&2
+    echo "Usage: board-cursor.sh {get|advance|get-attempts|note-failure|adopt} <TID> <BOARD_ID> [NEW_SEQ]" >&2
     exit 1
     ;;
   esac

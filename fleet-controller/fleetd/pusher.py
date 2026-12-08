@@ -25,6 +25,16 @@ Cadence and the `FLEET_BOARD_PUSHER_ENABLE` gate are the caller's concern
 shape) — this module has no opinion on whether or how often it should run,
 only on how one drain cycle behaves once invoked.
 
+With `FLEET_CONTROL_STATE_DIR` set (control-state-split) the cursor and its
+lock are in the control directory (`control_state.path`), and the outbox
+stays in the log directory. A worker's own exit-time drain does nothing
+then, so this module is the one drain for a fleetd worker's ticket: the
+periodic pass (45 seconds by default in that layout) and one
+`drain_ticket` call when the worker exits. A cursor an earlier version left
+beside the outbox is the start point of a board with no control cursor yet:
+`drain_ticket` has `board-cursor.sh adopt` write it as the control cursor,
+under the lock, on its first pass over such a board.
+
 Stdlib only.
 """
 
@@ -201,28 +211,33 @@ def _cursor_get(env, lib_dir, tid, board_id):
     return seq if seq >= 0 else None
 
 
-def _cursor_advance(env, lib_dir, tid, board_id, new_seq):
+def _cursor_cli(env, lib_dir, verb, tid, board_id, *args):
+    """One `board-cursor.sh <verb>` call that writes; True on exit 0."""
     script = _board_cursor_script(lib_dir)
     try:
         proc = subprocess.run(
-            ['bash', str(script), 'advance', tid, board_id, str(new_seq)],
+            ['bash', str(script), verb, tid, board_id, *args],
             capture_output=True, text=True, timeout=30, env=env,
         )
     except (subprocess.TimeoutExpired, OSError):
         return False
     return proc.returncode == 0
+
+
+def _cursor_adopt(env, lib_dir, tid, board_id):
+    """Split layout: let `board-cursor.sh adopt` write a cursor left beside
+    the outbox as the control cursor (a no-op when there is none, or when
+    the control cursor exists). False when the legacy cursor was refused or
+    the call failed; the caller then skips the board for the pass."""
+    return _cursor_cli(env, lib_dir, 'adopt', tid, board_id)
+
+
+def _cursor_advance(env, lib_dir, tid, board_id, new_seq):
+    return _cursor_cli(env, lib_dir, 'advance', tid, board_id, str(new_seq))
 
 
 def _cursor_note_failure(env, lib_dir, tid, board_id):
-    script = _board_cursor_script(lib_dir)
-    try:
-        proc = subprocess.run(
-            ['bash', str(script), 'note-failure', tid, board_id],
-            capture_output=True, text=True, timeout=30, env=env,
-        )
-    except (subprocess.TimeoutExpired, OSError):
-        return False
-    return proc.returncode == 0
+    return _cursor_cli(env, lib_dir, 'note-failure', tid, board_id)
 
 
 def _cursor_get_attempts(env, lib_dir, tid, board_id):
@@ -256,6 +271,16 @@ def _cursor_seq_fast(log_dir, tid, board_id):
         return seq if isinstance(seq, int) else 0
     except (OSError, ValueError, json.JSONDecodeError):
         return 0
+
+
+def _cursor_exists(log_dir, tid, board_id):
+    """Whether the board has a cursor file where `board-cursor.sh` keeps
+    it (the control directory in the split layout)."""
+    try:
+        return _control_state.path('board-cursor', log_dir=log_dir, tid=tid,
+                                   board=board_id, ext='json').is_file()
+    except (OSError, ValueError, KeyError):
+        return True
 
 
 def _outbox_tail_seq(log_dir, tid):
@@ -386,7 +411,11 @@ def drain_ticket(tid, log_dir=None, lib_dir=None, driver_dir_override=None,
 
         try:
             with _CursorLock(log_dir, tid, board_id):
-                cursor = _cursor_get(env, lib_dir, tid, board_id)
+                new_board = (_control_state.split()
+                             and not _cursor_exists(log_dir, tid, board_id))
+                cursor = None
+                if not new_board or _cursor_adopt(env, lib_dir, tid, board_id):
+                    cursor = _cursor_get(env, lib_dir, tid, board_id)
                 if cursor is None:
                     print(f'fleetd: board pusher: cursor read failed for '
                           f'{tid}/{board_id}; skipped this pass',
@@ -394,6 +423,13 @@ def drain_ticket(tid, log_dir=None, lib_dir=None, driver_dir_override=None,
                     overall_ok = False
                     continue
                 entries = _read_outbox_entries(log_dir, tid, cursor)
+                if (not entries and new_board
+                        and not _cursor_exists(log_dir, tid, board_id)):
+                    # Split layout, no control cursor and no legacy one,
+                    # nothing pending: the start point (the origin or the
+                    # tail) is written once, so the cheap skip above
+                    # answers from the next pass on.
+                    _cursor_advance(env, lib_dir, tid, board_id, cursor)
                 for rec in entries:
                     seq = rec['seq']
                     event = rec.get('event')
