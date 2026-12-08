@@ -43,7 +43,7 @@ run-record	*-run.json	control-readable	state	fleetd	-	the run registry; adoption
 exit-record	*-gen*-exit.json	control	state	fleetd	-	the observer reads it from the directory it is given
 post-dispatch	*-post-dispatch.json	control	state	fleetd	-	pending record for restart recovery
 phase-contract	*-*-contract.json	control-readable	state	fleetd	-	read by the observer
-notify-state	*-slack-thread.json	control	state	fleet-script	-	written by fleet-notify.sh, also from the outbox drain inside a worker
+notify-state	*-slack-thread.json	control	state	fleet-script	-	written by fleet-notify.sh from fleetd and the fleet scripts; with FLEET_CONTROL_STATE_DIR unset the outbox drain inside a worker also writes it (its dead-letter notice); set, that drain does nothing and no worker-run script writes this kind
 notify-state	*-hold-notify.json	control	state	fleet-script	-	-
 notify-state	*-gate-stop-comment.json	control	state	fleet-script	-	-
 notify-state	*-gate-stop-notify.json	control	state	fleet-script	-	-
@@ -61,8 +61,8 @@ http-token	fleetd-*-http.token	control	state	fleetd	-	a secret, mode 0600; local
 pidfile	fleetd.pid	control	scratch	fleetd	-	FLEETD_PIDFILE overrides; in the control directory when FLEET_CONTROL_STATE_DIR is set
 worker-env-report	worker-env-report.json	control	state	fleetd	-	names only, mode 0600
 worker-env-report	.worker-env-report.json.*.tmp	control	state	fleetd	-	temporary name before the rename
-board-cursor	.*-cursor-*.json	control	log	pipeline-script	-	written by board-cursor.sh from fleetd's pusher and from the drain inside a worker
-board-cursor	.*-cursor-*.lock	control	log	pipeline-script,fleetd	-	-
+board-cursor	.*-cursor-*.json	control	log	pipeline-script	-	written by board-cursor.sh from fleetd's pusher and from a drain; in the control directory when FLEET_CONTROL_STATE_DIR is set, and the drain inside a fleetd worker then does nothing; unset, a worker's drain still writes it beside the outbox
+board-cursor	.*-cursor-*.lock	control	log	pipeline-script,fleetd	-	beside its cursor: the log directory unset, the control directory when FLEET_CONTROL_STATE_DIR is set
 score-export-cursor	score-export-cursor.json	control	state	fleet-script	-	beside the runs.jsonl fleetd names, which is the state directory's
 score-export-cursor	score-export-cursor.json.lock	control	state	fleet-script	-	-
 hook-accepted	*-gen*-hook.accepted.json	control	state	fleetd	-	control's copy of an ingested hook record; written only with FLEET_CONTROL_STATE_DIR set (fleetd/exchange.py)
@@ -87,6 +87,7 @@ ticket-manifest	initiatives/*/tickets/*/planner/manifest.json	worker	repos	worke
 epic-manifest	initiatives/*/epic/manifest.json	worker	repos	worker,pipeline-script,person	one-shot:1048576	dispatch reads it
 planner-feedback	initiatives/*/feedback/*.json	worker	repos	fleet-script	-	written by fleet-feedback.sh
 log-dir-anchor	log-dir	worker	repos	pipeline-script,fleetd	one-shot:4096	names the log directory; one line
+projection-marker	projection-by-fleetd	control-readable	repos	fleetd	-	written by fleetd at start when FLEET_CONTROL_STATE_DIR is set, removed when it is not; an outbox drain run without the setting does nothing while it exists; only its existence is read, it names no path
 scratch	ticket-auto-*-ctx.txt	worker	scratch	fleetd,pipeline-script	-	-
 scratch	ticket-auto-*-spawn-meta.txt	worker	scratch	fleetd,pipeline-script	-	-
 scratch	ticket-auto-*-env.sh	worker	scratch	pipeline-script	-	gate-check.sh sources it

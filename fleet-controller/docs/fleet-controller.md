@@ -46,7 +46,7 @@ Parent orchestrator above ticket-planner and ticket-auto. Dispatches planned tic
 
 **Generation fencing**: The supervisor assigns generations at spawn (`max(prior_gen, fenced_gen) + 1`), writes fence markers on kill, and `flow.sh` enforces the fence — a worker with `generation <= fenced_generation` cannot mutate Linear state.
 
-**CLI bridge**: The `/fleet-controller` skill writes to `{state_dir}/kill-requests/{tid}.json`; fleetd processes requests and writes result files. No dual authority for process signalling.
+**Kill requests**: fleetd reads `{state_dir}/kill-requests/{tid}.json` each cycle and stops the named worker. Nothing in this repository writes such a file today: the skill's `intervene` and epic `stop`, and the bash monitor, stop a worker through `fleet_kill_pipeline` in `lib/fleet-intervene.sh`, and `POST /stop` goes to fleetd directly. The directory is an entry point for an operator's own tooling.
 
 ## Detection Engines (12 total)
 

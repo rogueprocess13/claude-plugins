@@ -88,7 +88,10 @@ board_cursor_fastforward_sweep() {
       [ -z "$board_id" ] && continue
 
       board_cursor_lock "$tid" "$board_id" || continue
-      current_seq=$(board_cursor_get "$tid" "$board_id")
+      current_seq=$(board_cursor_get "$tid" "$board_id") || {
+        board_cursor_unlock
+        continue
+      }
       [[ "$current_seq" =~ ^[0-9]+$ ]] || current_seq=0
 
       if [ "$current_seq" -ge "$tail_seq" ]; then

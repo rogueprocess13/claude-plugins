@@ -860,6 +860,12 @@ detect_human_hold() {
 # Detection only — never drains, dispatches, or mutates any outbox or
 # cursor. Runs regardless of held/not-held, since staleness is a property
 # of the outbox and cursor files, not of a live process.
+#
+# With FLEET_CONTROL_STATE_DIR set a fleetd worker's events wait for the
+# pusher (45 seconds by default, and one pass when the worker exits). That
+# wait is by design and far below the threshold (default 3600 seconds), so
+# it is never reported; a threshold set below the pusher interval would
+# report it.
 detect_outbox_staleness() {
   local tid="$1"
   local workspace="${2:-$(fleet_log_dir_or "${FLEET_PIPELINE_LOG_DIR:-./logs}")}"
@@ -882,7 +888,16 @@ detect_outbox_staleness() {
   for board_id in "${_boards[@]}"; do
     [ -z "$board_id" ] && continue
 
+    # The cursor is in the control directory when FLEET_CONTROL_STATE_DIR is
+    # set (control-state-split), else beside the outbox. A board with no
+    # control cursor yet starts at a cursor left beside the outbox, as
+    # board-cursor.sh reads it, so that one is the position then.
     local cursor_file="${workspace}/.${tid}-cursor-${board_id}.json"
+    local _cursor_dir
+    if _cursor_dir=$(_fleet_control_dir_or "$workspace" 2>/dev/null) &&
+      [ -f "${_cursor_dir}/.${tid}-cursor-${board_id}.json" ]; then
+      cursor_file="${_cursor_dir}/.${tid}-cursor-${board_id}.json"
+    fi
     local cursor=0
     if [ -f "$cursor_file" ]; then
       cursor=$(jq -r '.seq // 0' "$cursor_file" 2>/dev/null) || cursor=0

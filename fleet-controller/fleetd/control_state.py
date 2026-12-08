@@ -36,10 +36,12 @@ read). `refusals()` lists why a set configuration cannot be used; fleetd
 does not start while it lists anything, and `fleet-env-check.sh` shows each
 as an error row.
 
-One kind does not move yet: the board cursor stays beside the outbox until
-the pipeline's cursor library (`board-cursor.sh`) moves with it. The
-pidfile is `<control root>/fleetd.pid` in the split layout; fleetd probes
-the scratch pidfile, where it was, before it takes the new one.
+The board cursor and its lock are in the control root in the split layout;
+the pipeline's cursor library (`board-cursor.sh`) follows the same setting,
+and reads a cursor left beside the outbox as the start point of a board
+that has none in the control root yet. The pidfile is `<control root>/
+fleetd.pid` in the split layout; fleetd probes the scratch pidfile, where
+it was, before it takes the new one.
 
 **This is a layout, not a protection.** fleetd and its workers are one
 Linux user, so a worker can write every one of these directories whatever
@@ -214,16 +216,11 @@ _KINDS = {
 # Where each of these kinds is today, when it is not the state directory.
 _TODAY_PLACE = {'board-cursor': 'log_dir', 'pidfile': 'scratch'}
 
-# Kinds that keep today's place in the split layout too, until the code that
-# writes them moves. The board cursor is written by the pipeline's
-# `board-cursor.sh`, beside the outbox; fleetd peeks at it and takes its
-# lock there. Moving fleetd's side alone would give two cursors.
-#
-# The pidfile is not here: in the split layout it is `<control root>/
-# fleetd.pid`, and `supervisor.InstanceLock` probes the scratch pidfile (the
-# old place) before it takes the new one, so two fleetds can never each
-# hold one.
-_NOT_MOVED_YET = frozenset({'board-cursor'})
+# Every kind follows the split layout. The board cursor moved together with
+# the pipeline's `board-cursor.sh`, which writes it (moving one side alone
+# would give two cursors). The pidfile is `<control root>/fleetd.pid`, and
+# `supervisor.InstanceLock` probes the scratch pidfile (the old place)
+# before it takes the new one, so two fleetds can never each hold one.
 
 # What a state directory in use holds besides the store: the spawn queue,
 # a fence and a run record (their catalogue patterns). `NOT_MIGRATED` reads
@@ -254,19 +251,20 @@ def path(kind, state_dir=None, environ=None, **parts):
       bg-ledger      tid
       hook-accepted  tid, generation
       notify-state   tid, name (`hold-notify`, `slack-thread`, …)
-      board-cursor   tid, board, ext (`json` or `lock`), log_dir
+      board-cursor   tid, board, ext (`json` or `lock`), log_dir (today's
+                     layout only)
       pidfile        scratch (the private per-user scratch directory;
                      needed in today's layout only)
 
     Today's layout: the state directory as given (`log_dir` for the cursor,
     `scratch` for the pidfile) and today's name. Split layout: the kind's
     root, and for an exchange kind `<exchange root>/<tid>/` with the short
-    name; the board cursor stays at today's place (`_NOT_MOVED_YET`).
+    name.
     Raises KeyError for a kind this module does not own
     and for a missing part; ControlStateError for an unusable setting.
     """
     root, today_name, split_name = _KINDS[kind]
-    if kind in _NOT_MOVED_YET or not split(environ):
+    if not split(environ):
         place = _TODAY_PLACE.get(kind)
         base = Path(parts[place]) if place else Path(state_dir)
         return base / today_name.format(**parts)
@@ -458,7 +456,8 @@ def check_control_root(control):
     return None if opened.reason == _worker_file.ABSENT else opened.reason
 
 
-def refusals(old_state_dir, environ=None, requires=None, project_dir=None):
+def refusals(old_state_dir, environ=None, requires=None, project_dir=None,
+             modules_missing=None):
     """Why this configuration must not run, as a list of `Refusal`; empty
     when `FLEET_CONTROL_STATE_DIR` is unset or everything is usable.
 
@@ -494,6 +493,8 @@ def refusals(old_state_dir, environ=None, requires=None, project_dir=None):
       PIPELINE_TOO_OLD           ticket-auto-pipeline is below this plugin's
                                  `requires.tsv` minimum, or not installed
       PUSHER_OFF                 the board pusher is disabled
+      PROJECTION_UNAVAILABLE     fleetd cannot load its pusher or its hold
+                                 module, so nothing would project
     """
     env = _env(environ)
     if not (LIVE and env.get(CONTROL_SETTING)):
@@ -597,15 +598,98 @@ def refusals(old_state_dir, environ=None, requires=None, project_dir=None):
             found.append(Refusal(
                 'PIPELINE_TOO_OLD', CONTROL_SETTING,
                 f'{plugin} is {what}; {CONTROL_SETTING} needs the version '
-                f'that writes the worker exchange files in their own '
-                f'directory'))
+                f'that keeps the worker exchange files in their own '
+                f'directory and the board cursors in the control '
+                f'directory, and whose outbox drain does nothing inside a '
+                f'worker'))
     if env.get(PUSHER_SETTING, 'true') == 'false':
         found.append(Refusal(
             'PUSHER_OFF', PUSHER_SETTING,
             f'{PUSHER_SETTING}=false cannot be used with '
             f'{CONTROL_SETTING}: the pusher is what projects a worker\'s '
             f'events to the board'))
+    missing = (projection_modules_missing() if modules_missing is None
+               else list(modules_missing))
+    if missing:
+        found.append(Refusal(
+            'PROJECTION_UNAVAILABLE', CONTROL_SETTING,
+            f'fleetd cannot load {", ".join(missing)}; with '
+            f'{CONTROL_SETTING} set nothing else projects a worker\'s '
+            f'events to the board'))
     return found
+
+
+PROJECTION_MODULES = ('pusher', 'gate_hold')
+
+
+def projection_modules_missing():
+    """The names in `PROJECTION_MODULES` that cannot be imported. In the
+    split layout a worker does not drain its own outbox, so a fleetd that
+    cannot load them projects nothing."""
+    import importlib
+    # Run as a plain script (the env check), the package is not on the
+    # path: its parent directory is added, as fleetd's own start has it.
+    parent = str(Path(__file__).resolve().parent.parent)
+    if parent not in sys.path:
+        sys.path.append(parent)
+    missing = []
+    for name in PROJECTION_MODULES:
+        try:
+            importlib.import_module(f'fleetd.{name}')
+        except Exception:  # noqa: BLE001 - any failure to load is "missing"
+            missing.append(name)
+    return missing
+
+
+# ── Projection marker ─────────────────────────────────────────────────────
+
+PROJECTION_MARKER = 'projection-by-fleetd'
+PROJECTION_MARKER_TEXT = (
+    'fleetd projects this deployment\'s ticket events to the board. An '
+    'outbox drain run without FLEET_CONTROL_STATE_DIR does nothing while '
+    'this file exists.\n')
+
+
+def projection_marker_path(environ=None, project_dir=None):
+    """`$REPOS_ROOT/.ticket-auto/projection-by-fleetd`, or None with no
+    `REPOS_ROOT`. The file says one thing: fleetd does the projection. It
+    carries no path and nothing reads its content."""
+    root = repos_root(environ, project_dir)
+    return None if root is None else root / '.ticket-auto' / PROJECTION_MARKER
+
+
+def sync_projection_marker(environ=None, project_dir=None):
+    """Write the marker in the split layout, remove it otherwise. Called by
+    fleetd at start. Returns `written`, `removed`, `absent` (nothing to
+    remove), `no-root` or `failed`; never raises.
+
+    The marker is beside the log-dir anchor, in a directory a worker can
+    write, so it is written through the hardened writer and never through
+    a link. A forged marker only stops a person's immediate drain (the
+    pusher still projects); a removed one gives back the drain as it was.
+    """
+    try:
+        try:
+            from fleetd import worker_file
+        except ImportError:
+            import worker_file
+        path = projection_marker_path(environ, project_dir)
+        if path is None:
+            return 'no-root'
+        if split(environ):
+            try:
+                os.makedirs(path.parent, exist_ok=True)
+            except OSError:
+                return 'failed'
+            made = worker_file.write_atomic_path(
+                str(path), PROJECTION_MARKER_TEXT)
+            return 'written' if made.ok else 'failed'
+        if not os.path.lexists(path):
+            return 'absent'
+        gone = worker_file.remove_path(str(path))
+        return 'removed' if gone.ok else 'failed'
+    except Exception:  # noqa: BLE001 - never a reason to stop the start
+        return 'failed'
 
 
 def main(argv=None):

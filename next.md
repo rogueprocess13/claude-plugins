@@ -3166,7 +3166,7 @@ Openspec change: `installed-root-resolution` (PR A and PR B). Later change: `sha
       is recorded (`META|version-change`), not prevented, until the launchers change.
 - [ ] `skill-fingerprints.json` is still refreshed only at session start.
 
-## Step 30 — Trusted control plane (Phase 1 code merged, live check open; Phase 2 built) — added 2026-12-05, updated 2026-12-08
+## Step 30 — Trusted control plane (Phase 1 code merged, live check open; Phases 2 and 3 built) — added 2026-12-05, updated 2026-12-08
 
 **The problem.** The supervisor, the dashboard, the chat bridge and every worker run as one user,
 so a worker can write a person's approval itself. Every gate reads files the worker owns.
@@ -3207,7 +3207,47 @@ for the later separation, not a security boundary: control and workers are still
   phase in `allowlist` mode before any default changes; the adopted-worker kill limit noted in the
   0.80.0 changelog.
 
-**Next.** Phases 3 and 4 of the plan, in its order. The debt page is their input list. Known
+**Phase 3, control state split (`control-state-split`).** A layout, not a protection: control and
+workers are still one user, so a worker can write every directory named here. With
+`FLEET_CONTROL_STATE_DIR` unset nothing changes, except the one item marked below.
+
+- Pull request A, merged (fleet 0.83.0): `fleetd/state_files.tsv` lists every state file with its
+  zone and writer; `fleetd/control_state.py` is the one path resolver; two tests keep both complete.
+- Pull request B, merged (fleet 0.84.0, pipeline 0.195.0): `FLEET_CONTROL_STATE_DIR` (fleetd's own
+  files), `FLEET_WORKER_EXCHANGE_DIR` (one directory per ticket for what a worker and fleetd hand
+  to each other) and start-up refusals for a half-set, nested or unmigrated layout. The Stop
+  hook's record is taken in once per generation and only its message text is kept. With no
+  setting: fleetd no longer writes through a symbolic link or FIFO at the name of the pipeline
+  log, heartbeat log, `runs.jsonl` or the anchor, and no longer reads a manifest, hook record or
+  output capture through one.
+- Pull request C (fleet 0.85.0, pipeline 0.196.0): with the setting set, the board cursors are in
+  the control directory, a fleetd worker's own outbox drain does nothing, and fleetd's pusher
+  projects its events (45 s by default, and at the worker's exit). A cursor from an earlier
+  version is taken over once. No worker-run script writes a notifier mark in that layout.
+  A command run without the setting leaves the projection to fleetd (a marker file fleetd writes
+  beside the log-dir anchor). A dead letter still needs about 25 minutes of a tracker outage.
+- Open, for the owner: confirm the 45 s default; a live run of one new deployment with the three
+  settings.
+- Not done, by design: no migration of an existing deployment (use the settings on a new one).
+
+**What Phase 3 leaves to later phases.**
+
+- Phase 4 (control reads of worker content): the plain reads of the pipeline log, heartbeat and
+  activity logs, outbox, anchor and env file; every read and write a bash script makes; the
+  scratch-directory reads. Listed in `fleet-controller/docs/control-trust-debt.md`, sections 8 to 10.
+- Phase 6 (two users): owner, group and mode of the exchange directories; walking worker-zone
+  paths by directory descriptor, not by the last component only; one worker writing another
+  ticket's exchange files; the Stop hooks' lookup in fleetd's store from inside a worker; the
+  skipped second-user rows of the scratch-directory table.
+- Phase 7 (migration and deployment): moving an existing state directory into the control
+  directory, and the way back; a person's shell that needs the same settings; a command run
+  without them, which leaves the projection to fleetd while fleetd's marker file exists.
+- Phase 9 (control-recorded facts): fleetd's own lines stay in the pipeline log a worker can
+  write, and `runs.jsonl` stays one file; both become control-recorded facts there. Everything a
+  gate decides on is still worker-written (manifest, pipeline log, outbox, `notes.md`, the plan):
+  Phase 3 moved no decision input.
+
+**Next.** Phase 4 of the plan. The debt page is its input list. Known
 flake to triage separately: `ticket-auto-pipeline/lib/tests/test-verify-mode.sh` exited 141 once
 in a full local run and passes alone.
 

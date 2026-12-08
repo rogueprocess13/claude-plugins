@@ -28,4 +28,12 @@
 # in the state directory, where fleetd no longer reads them, so fleetd
 # refuses to start with that setting on an older pipeline (and only then:
 # without the setting this line is a warning, as every other).
-ticket-auto-pipeline	0.195.0
+#
+# ticket-auto-pipeline 0.196.0: with FLEET_CONTROL_STATE_DIR set, fleetd
+# (0.85.0) keeps the board cursors and their locks in the control directory,
+# and counts on a worker's own outbox drain doing nothing. An older
+# pipeline's board-cursor.sh would write a second cursor beside the outbox
+# and its drain would still run inside a worker, so fleetd refuses to start
+# with that setting on an older pipeline (and only then: without the setting
+# this line is a warning, as every other).
+ticket-auto-pipeline	0.196.0

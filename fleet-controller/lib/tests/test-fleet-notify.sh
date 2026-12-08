@@ -617,6 +617,39 @@ test_gate_stop_other_codes_post_no_comment() (
   [ ! -f "$comments" ] && [ ! -f "$state_dir/TST-45-gate-stop-comment.json" ]
 )
 
+# control-state-split, slice 8: with the control directory set, the "already
+# sent" marks are there, whatever state directory the caller names. A hold
+# notified from one caller gets no second notice from another, and a stop
+# gets no second tracker comment; nothing is written in either caller's
+# own directory.
+test_split_hold_notified_once_whatever_the_callers_directory() (
+  local ctl dir_a dir_b bindir capture comments
+  ctl=$(_mktemp_test_dir)
+  dir_a=$(_mktemp_test_dir)
+  dir_b=$(_mktemp_test_dir)
+  bindir=$(_with_stub_path)
+  capture="$ctl/.capture"
+  comments="$ctl/.comments"
+  _stub_save_comment "$comments"
+  export FLEET_CONTROL_STATE_DIR="$ctl"
+  SLACK_BOT_TOKEN="xoxb-test" SLACK_CHANNEL="#alerts" FAKE_CURL_CAPTURE="$capture" \
+    PATH="$bindir:$PATH" fleet_notify_gate_held "TST-90" "$dir_a" \
+    "2026-09-11T07:35:16Z" >/dev/null 2>&1
+  [ -f "$capture" ] || return 1
+  rm -f "$capture"
+  SLACK_BOT_TOKEN="xoxb-test" SLACK_CHANNEL="#alerts" FAKE_CURL_CAPTURE="$capture" \
+    PATH="$bindir:$PATH" fleet_notify_gate_held "TST-90" "$dir_b" \
+    "2026-09-11T07:35:16Z" >/dev/null 2>&1
+  [ ! -f "$capture" ] || return 1
+  unset SLACK_BOT_TOKEN SLACK_CHANNEL
+  fleet_notify_gate_stop "TST-90" "$dir_a" "REGRESSION_RISK_UNACKNOWLEDGED" "reason=unacknowledged; risk=a1" >/dev/null 2>&1
+  fleet_notify_gate_stop "TST-90" "$dir_b" "REGRESSION_RISK_UNACKNOWLEDGED" "reason=unacknowledged; risk=a1" >/dev/null 2>&1
+  [ "$(grep -c '^TST-90' "$comments")" -eq 1 ] || return 1
+  [ -f "$ctl/TST-90-gate-held-notify.json" ] &&
+    [ -f "$ctl/TST-90-gate-stop-comment.json" ] &&
+    [ -z "$(find "$dir_a" "$dir_b" -mindepth 1 -name 'TST-90-*' 2>/dev/null)" ]
+)
+
 test_gate_held_sends_approval_prompt() {
   local state_dir bindir capture
   state_dir=$(_mktemp_test_dir)
@@ -1217,6 +1250,7 @@ for fn in \
   test_gate_stop_regression_comment_posted_once \
   test_gate_stop_regression_comment_failure_retries_and_keeps_slack \
   test_gate_stop_other_codes_post_no_comment \
+  test_split_hold_notified_once_whatever_the_callers_directory \
   test_gate_held_sends_approval_prompt \
   test_gate_held_writes_sent_sidecar \
   test_gate_held_identical_repeat_sends_once \

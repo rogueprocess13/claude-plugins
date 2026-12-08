@@ -36,10 +36,56 @@
 #   2  usage error
 #   13 per-ticket log dir unresolvable under STATE_ROOT_STRICT=true
 #
+# Inside a fleetd worker in the split layout (control-state-split) this
+# script does nothing: see _outbox_drain_is_worker_noop.
+#
 # -u intentionally omitted — see events.sh's identical note.
 set -eo pipefail
 
 _OD_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# _outbox_drain_is_worker_noop
+#
+# 0 when this process is a fleetd worker (FLEET_WORKER_PID, which only
+# fleetd's spawn sets) and fleetd runs the split layout
+# (FLEET_CONTROL_STATE_DIR and FLEET_WORKER_EXCHANGE_DIR both absolute paths,
+# which fleetd passes to a worker only then). The board cursors are then in
+# the control directory, which a worker is not meant to write, and fleetd's
+# pusher is the one drain for the ticket: every 45 seconds by default, and
+# once when the worker exits. Everything else drains as before: a person's
+# own command, fleetd's own flow.sh call, and every run with the control
+# setting unset.
+_outbox_drain_is_worker_noop() {
+  [ -n "${FLEET_WORKER_PID:-}" ] || return 1
+  case "${FLEET_CONTROL_STATE_DIR:-}" in /*) ;; *) return 1 ;; esac
+  case "${FLEET_WORKER_EXCHANGE_DIR:-}" in /*) ;; *) return 1 ;; esac
+  return 0
+}
+
+if [ "${BASH_SOURCE[0]}" = "${0}" ] && _outbox_drain_is_worker_noop; then
+  exit 0
+fi
+
+# _outbox_drain_fleetd_projects
+#
+# 0 when this drain runs WITHOUT the control setting on a deployment whose
+# fleetd runs the split layout. fleetd says so with one file beside the
+# log-dir anchor, $REPOS_ROOT/.ticket-auto/projection-by-fleetd, written at
+# its start and removed by a fleetd that starts without the setting. The
+# cursors are then in fleetd's control directory, which this shell does not
+# know: a drain here would find no cursor beside the outbox, start at the
+# origin and send the ticket's whole history to the board again. So it
+# drains nothing and fleetd's pusher projects.
+#
+# Only the file's existence is read. It names no path, so a forged one can
+# only stop this immediate drain (the pusher still projects), and a removed
+# one gives back the drain as it was. No REPOS_ROOT: not checked.
+_outbox_drain_fleetd_projects() {
+  [ -z "${FLEET_CONTROL_STATE_DIR:-}" ] || return 1
+  [ -n "${REPOS_ROOT:-}" ] || return 1
+  [ -e "${REPOS_ROOT}/.ticket-auto/projection-by-fleetd" ] ||
+    [ -L "${REPOS_ROOT}/.ticket-auto/projection-by-fleetd" ]
+}
 
 # _outbox_drain_resolve_lib_dir
 #
@@ -183,8 +229,16 @@ _outbox_drain_one_board() {
 
   board_cursor_lock "$tid" "$board_id" || return 1
 
+  # A cursor that cannot be read (a refused legacy cursor in the split
+  # layout) drains nothing for this board: never a guess at a start point.
+  # board_cursor_adopt is a no-op outside the split layout.
   local cursor
-  cursor=$(board_cursor_get "$tid" "$board_id")
+  if ! board_cursor_adopt "$tid" "$board_id" ||
+    ! cursor=$(board_cursor_get "$tid" "$board_id") || ! [[ "$cursor" =~ ^[0-9]+$ ]]; then
+    echo "outbox-drain.sh: cursor read failed for ${tid}/${board_id} — nothing drained for this board" >&2
+    board_cursor_unlock
+    return 1
+  fi
 
   local rc=0
   local line seq event data
@@ -230,6 +284,11 @@ outbox_drain_ticket() {
   if [ -z "$tid" ]; then
     echo "outbox-drain.sh: TID is required" >&2
     return 2
+  fi
+  _outbox_drain_is_worker_noop && return 0
+  if _outbox_drain_fleetd_projects; then
+    echo "outbox-drain.sh: fleetd projects this deployment's events to the board (\$REPOS_ROOT/.ticket-auto/projection-by-fleetd); nothing drained for ${tid}. For an immediate drain, set FLEET_CONTROL_STATE_DIR in this shell as fleetd has it." >&2
+    return 0
   fi
 
   if ! _board_cursor_resolve; then
