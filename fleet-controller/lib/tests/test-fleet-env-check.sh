@@ -394,6 +394,86 @@ _autonomy_env_check() {
   fi
 }
 
+# ── Worker environment rows (FLEET_WORKER_ENV_MODE, FLEET_WORKER_ENV_ALLOW) ──
+
+# _worker_env_check TMPDIR [NAME=value ...] — env-check with stub git, gh and
+# claude first on PATH. The git stub fails unless MADE_UP_NEEDED is set, so a
+# test can make the preflight fail and pass without a network call.
+_worker_env_check() {
+  local dir="$1" stubs="$1/stubs"
+  shift
+  mkdir -p "$stubs"
+  printf '#!/bin/sh\n[ -n "${MADE_UP_NEEDED:-}" ] || exit 1\n' >"$stubs/git"
+  printf '#!/bin/sh\nexit 0\n' >"$stubs/gh"
+  printf '#!/bin/sh\nexit 0\n' >"$stubs/made-up-claude"
+  chmod +x "$stubs/git" "$stubs/gh" "$stubs/made-up-claude"
+  (
+    unset CLAUDE_CMD FLEET_WORKER_ENV_MODE FLEET_WORKER_ENV_ALLOW MADE_UP_NEEDED
+    env PATH="$stubs:$PATH" LINEAR_API_KEY=x CLAUDE_BIN=made-up-claude "$@" \
+      bash "$LIB_DIR/fleet-env-check.sh" "$dir" 2>&1
+  )
+}
+
+test_worker_env_mode_default_is_inherit_and_no_preflight() {
+  local tmpdir out rc=0
+  tmpdir=$(mktemp -d)
+  _mk_project_dir "$tmpdir"
+  out=$(_worker_env_check "$tmpdir") || rc=$?
+  rm -rf "$tmpdir"
+  [[ "$(_row "$out" "WORKER_ENV_MODE")" == "WORKER_ENV_MODE|ok|inherit|"* ]] &&
+    [ -z "$(_row "$out" "WORKER_ENV_PREFLIGHT")" ] && [ "$rc" -eq 0 ]
+}
+
+test_worker_env_mode_unknown_value_warns_and_is_not_shown() {
+  local tmpdir out rc=0
+  tmpdir=$(mktemp -d)
+  _mk_project_dir "$tmpdir"
+  out=$(_worker_env_check "$tmpdir" FLEET_WORKER_ENV_MODE=made-up-marker-7731) || rc=$?
+  rm -rf "$tmpdir"
+  [[ "$(_row "$out" "WORKER_ENV_MODE")" == "WORKER_ENV_MODE|warn|inherit|"* ]] &&
+    [[ "$out" != *made-up-marker-7731* ]] &&
+    [ -z "$(_row "$out" "WORKER_ENV_PREFLIGHT")" ] && [ "$rc" -eq 0 ]
+}
+
+test_worker_env_operator_refused_name_warns_by_name_only() {
+  local tmpdir out rc=0 row
+  tmpdir=$(mktemp -d)
+  _mk_project_dir "$tmpdir"
+  out=$(_worker_env_check "$tmpdir" FLEET_WORKER_ENV_ALLOW="PYTHONPATH MADE_UP=made-up-marker-7731" \
+    PYTHONPATH=/made-up-marker-7732) || rc=$?
+  rm -rf "$tmpdir"
+  row=$(_row "$out" "WORKER_ENV_MODE")
+  [[ "$row" == "WORKER_ENV_MODE|warn|inherit|"*"PYTHONPATH"*"not shown): 1" ]] &&
+    [[ "$out" != *made-up-marker-773* ]] && [ "$rc" -eq 0 ]
+}
+
+test_worker_env_preflight_names_the_failed_command_and_is_not_an_issue() {
+  local tmpdir out rc=0 row
+  tmpdir=$(mktemp -d)
+  _mk_project_dir "$tmpdir"
+  # MADE_UP_NEEDED is on no list, so the worker environment does not hold it.
+  out=$(_worker_env_check "$tmpdir" FLEET_WORKER_ENV_MODE=allowlist \
+    MADE_UP_NEEDED=made-up-marker-7731) || rc=$?
+  rm -rf "$tmpdir"
+  row=$(_row "$out" "WORKER_ENV_PREFLIGHT")
+  [[ "$(_row "$out" "WORKER_ENV_MODE")" == "WORKER_ENV_MODE|ok|allowlist|"* ]] &&
+    [[ "$row" == "WORKER_ENV_PREFLIGHT|warn|failed|"*"git --version"* ]] &&
+    [[ "$row" != *"gh auth status"* ]] &&
+    [[ "$out" != *made-up-marker-7731* ]] && [ "$rc" -eq 0 ]
+}
+
+test_worker_env_preflight_passes_with_the_operator_name() {
+  local tmpdir out rc=0 row
+  tmpdir=$(mktemp -d)
+  _mk_project_dir "$tmpdir"
+  out=$(_worker_env_check "$tmpdir" FLEET_WORKER_ENV_MODE=allowlist \
+    FLEET_WORKER_ENV_ALLOW=MADE_UP_NEEDED MADE_UP_NEEDED=made-up-marker-7731) || rc=$?
+  rm -rf "$tmpdir"
+  row=$(_row "$out" "WORKER_ENV_PREFLIGHT")
+  [[ "$row" == "WORKER_ENV_PREFLIGHT|ok|passed|"*"git --version, gh auth status, made-up-claude --version" ]] &&
+    [[ "$out" != *made-up-marker-7731* ]] && [ "$rc" -eq 0 ]
+}
+
 test_worker_autonomy_default_is_auto_and_not_an_issue() {
   local tmpdir out exit_code=0
   tmpdir=$(mktemp -d)
@@ -588,7 +668,12 @@ for fn in \
   test_log_dir_anchor_tickets_host_layout_passes \
   test_lib_sync_no_rows_without_install \
   test_lib_sync_one_ok_row_per_installed_plugin \
-  test_lib_sync_stale_is_a_warning_never_an_issue; do
+  test_lib_sync_stale_is_a_warning_never_an_issue \
+  test_worker_env_mode_default_is_inherit_and_no_preflight \
+  test_worker_env_mode_unknown_value_warns_and_is_not_shown \
+  test_worker_env_operator_refused_name_warns_by_name_only \
+  test_worker_env_preflight_names_the_failed_command_and_is_not_an_issue \
+  test_worker_env_preflight_passes_with_the_operator_name; do
   [ -z "$FILTER" ] || [[ "$fn" == *"$FILTER"* ]] || continue
   _run "$fn" "$fn"
 done
