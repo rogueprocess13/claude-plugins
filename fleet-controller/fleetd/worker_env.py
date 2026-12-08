@@ -55,7 +55,13 @@ SETTINGS_FILE = _FLEETD_DIR / 'worker_env_settings.txt'
 # What the worker was started with, read back by the pipeline. fleetd sets
 # them from the worker's own command line; an inherited value never passes.
 _NEVER_INHERITED = ('FLEET_PLAYWRIGHT_MCP_CONFIG',
-                    'FLEET_WORKER_SETTING_SOURCES')
+                    'FLEET_WORKER_SETTING_SOURCES',
+                    # control-state-split: fleetd sets it for a worker only
+                    # when the control directory is set and usable. A copy
+                    # from fleetd's own environment without that would make
+                    # the pipeline write its exchange files where fleetd
+                    # does not read them.
+                    'FLEET_WORKER_EXCHANGE_DIR')
 
 # ── The lists (allowlist mode) ──────────────────────────────────────────────
 

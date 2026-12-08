@@ -568,6 +568,135 @@ _anchor_out() {
     "$@" bash "$LIB_DIR/fleet-env-check.sh" "$dir" 2>/dev/null || true
 }
 
+# ── Control state directory (control-state-split) ───────────────────────────
+# Unset: an info row and the same exit code. Set and usable: ok. Set and not
+# usable: one fail row per reason fleetd refuses to start on, each an issue.
+
+_cs_env() {
+  # _cs_env PROJECT ENV... — a clean control-state environment.
+  local dir="$1"
+  shift
+  env -u REPOS_ROOT -u FLEET_PIPELINE_LOG_DIR -u FLEET_STATE_DIR -u FLEET_ENV_CHECK_LOG_DIR \
+    -u FLEET_CONTROL_STATE_DIR -u FLEET_WORKER_EXCHANGE_DIR -u FLEET_BOARD_PUSHER_ENABLE \
+    "$@" bash "$LIB_DIR/fleet-env-check.sh" "$dir" 2>/dev/null
+}
+
+# A private directory outside the project (which is REPOS_ROOT and the
+# workspace here): the control directory must be outside both.
+_cs_side() { mktemp -d "$_FEC_TEST_HOME/side.XXXXXX"; }
+
+# REPOS_ROOT comes from the project's CLAUDE.md here, not the environment: a
+# control directory inside it is refused all the same.
+test_control_state_inside_the_claude_md_repos_root_is_a_fail_row() {
+  local tmpdir out rows
+  tmpdir=$(mktemp -d)
+  _mk_project_dir "$tmpdir"
+  out=$(_cs_env "$tmpdir" FLEET_CONTROL_STATE_DIR="$tmpdir/ctl" \
+    FLEET_WORKER_EXCHANGE_DIR="$tmpdir/xch" FLEET_PIPELINE_LOG_DIR="$tmpdir/logs" \
+    FLEET_STATE_DIR="$tmpdir/state") || true
+  rows=$(grep '^CONTROL_STATE|' <<<"$out")
+  rm -rf "$tmpdir"
+  grep -q '^CONTROL_STATE|fail|ROOTS_NESTED|FLEET_CONTROL_STATE_DIR|.*REPOS_ROOT' <<<"$rows"
+}
+
+test_control_state_unset_is_info() {
+  local tmpdir out rc=0 rc2=0 row
+  tmpdir=$(mktemp -d)
+  _mk_project_dir "$tmpdir"
+  out=$(_cs_env "$tmpdir") || rc=$?
+  row=$(_row "$out" "CONTROL_STATE")
+  [[ "$row" == "CONTROL_STATE|info|unset|"* ]] || {
+    rm -rf "$tmpdir"
+    return 1
+  }
+  out=$(_cs_env "$tmpdir" FLEET_WORKER_EXCHANGE_DIR="$tmpdir/xch") || rc2=$?
+  row=$(_row "$out" "CONTROL_STATE")
+  rm -rf "$tmpdir"
+  [[ "$row" == "CONTROL_STATE|warn|unset|"* ]] && [ "$rc" -eq "$rc2" ]
+}
+
+test_control_state_usable_is_ok() {
+  local tmpdir out rc=0 rc_base=0 row
+  tmpdir=$(mktemp -d)
+  _mk_project_dir "$tmpdir"
+  _cs_env "$tmpdir" >/dev/null || rc_base=$?
+  out=$(_cs_env "$tmpdir" FLEET_CONTROL_STATE_DIR="$(_cs_side)/ctl" \
+    FLEET_WORKER_EXCHANGE_DIR="$tmpdir/xch" FLEET_PIPELINE_LOG_DIR="$tmpdir/logs" \
+    FLEET_STATE_DIR="$tmpdir/state") || rc=$?
+  row=$(_row "$out" "CONTROL_STATE")
+  rm -rf "$tmpdir"
+  [[ "$row" == "CONTROL_STATE|ok|set|"* ]] && [ "$rc" -eq "$rc_base" ]
+}
+
+test_control_state_refusals_are_fail_rows_and_issues() {
+  local tmpdir out rc=0 rc_base=0 rows
+  tmpdir=$(mktemp -d)
+  _mk_project_dir "$tmpdir"
+  _cs_env "$tmpdir" >/dev/null || rc_base=$?
+  # Relative log dir and no exchange directory: two reasons.
+  out=$(_cs_env "$tmpdir" FLEET_CONTROL_STATE_DIR="$(_cs_side)/ctl" \
+    FLEET_PIPELINE_LOG_DIR="zz-marker-value" FLEET_STATE_DIR="$tmpdir/state") || rc=$?
+  rows=$(grep '^CONTROL_STATE|' <<<"$out")
+  rm -rf "$tmpdir"
+  [ "$(grep -c '^CONTROL_STATE|fail|' <<<"$rows")" -eq 2 ] || return 1
+  grep -q '^CONTROL_STATE|fail|LOG_DIR_NOT_ABSOLUTE|FLEET_PIPELINE_LOG_DIR|' <<<"$rows" || return 1
+  grep -q '^CONTROL_STATE|fail|EXCHANGE_DIR_NOT_ABSOLUTE|FLEET_WORKER_EXCHANGE_DIR|' <<<"$rows" || return 1
+  if grep -q 'zz-marker-value' <<<"$rows"; then return 1; fi
+  [ "$rc" -eq $((rc_base + 2)) ]
+}
+
+test_control_state_not_migrated_is_a_fail_row() {
+  local tmpdir out row
+  tmpdir=$(mktemp -d)
+  _mk_project_dir "$tmpdir"
+  mkdir -p "$tmpdir/state"
+  : >"$tmpdir/state/fleet-state.db"
+  out=$(_cs_env "$tmpdir" FLEET_CONTROL_STATE_DIR="$(_cs_side)/ctl" \
+    FLEET_WORKER_EXCHANGE_DIR="$tmpdir/xch" FLEET_PIPELINE_LOG_DIR="$tmpdir/logs" \
+    FLEET_STATE_DIR="$tmpdir/state") || true
+  row=$(grep '^CONTROL_STATE|' <<<"$out")
+  rm -rf "$tmpdir"
+  [[ "$row" == "CONTROL_STATE|fail|NOT_MIGRATED|FLEET_CONTROL_STATE_DIR|"* ]]
+}
+
+# The store is off (FLEET_STORE_ENABLE=false), so there is no store file to
+# read: a spawn queue, a fence or a run record in the old state directory is
+# what shows the deployment is in use.
+test_control_state_not_migrated_without_a_store_is_a_fail_row() {
+  local tmpdir out row name
+  for name in fleet-default-spawn-queue.jsonl T-1-fence T-1-run.json; do
+    tmpdir=$(mktemp -d)
+    _mk_project_dir "$tmpdir"
+    mkdir -p "$tmpdir/state"
+    : >"$tmpdir/state/$name"
+    out=$(_cs_env "$tmpdir" FLEET_CONTROL_STATE_DIR="$(_cs_side)/ctl" FLEET_STORE_ENABLE=false \
+      FLEET_WORKER_EXCHANGE_DIR="$tmpdir/xch" FLEET_PIPELINE_LOG_DIR="$tmpdir/logs" \
+      FLEET_STATE_DIR="$tmpdir/state") || true
+    row=$(grep '^CONTROL_STATE|' <<<"$out")
+    rm -rf "$tmpdir"
+    [[ "$row" == "CONTROL_STATE|fail|NOT_MIGRATED|FLEET_CONTROL_STATE_DIR|"* ]] || return 1
+  done
+}
+
+# A control setting that is not an absolute path is the one the notifier
+# refuses too (it sends nothing, with one stderr line): the row fails, counts
+# as an issue, says so, and never shows the value.
+test_control_state_relative_control_dir_is_a_fail_row() {
+  local tmpdir out rc=0 rc_base=0 rows
+  tmpdir=$(mktemp -d)
+  _mk_project_dir "$tmpdir"
+  _cs_env "$tmpdir" >/dev/null || rc_base=$?
+  out=$(_cs_env "$tmpdir" FLEET_CONTROL_STATE_DIR="zz-marker-value" \
+    FLEET_WORKER_EXCHANGE_DIR="$tmpdir/xch" FLEET_PIPELINE_LOG_DIR="$tmpdir/logs" \
+    FLEET_STATE_DIR="$tmpdir/state") || rc=$?
+  rows=$(grep '^CONTROL_STATE|' <<<"$out")
+  rm -rf "$tmpdir"
+  [ "$(grep -c '^CONTROL_STATE|fail|' <<<"$rows")" -eq 1 ] || return 1
+  grep -q '^CONTROL_STATE|fail|CONTROL_DIR_NOT_ABSOLUTE|FLEET_CONTROL_STATE_DIR|.*the notifier sends nothing' <<<"$rows" || return 1
+  if grep -q 'zz-marker-value' <<<"$out"; then return 1; fi
+  [ "$rc" -eq $((rc_base + 1)) ]
+}
+
 test_log_dir_anchor_absent_passes() {
   local tmpdir out row rc_base rc
   tmpdir=$(mktemp -d)
@@ -697,6 +826,13 @@ for fn in \
   test_worker_autonomy_valid_values_ok \
   test_worker_autonomy_invalid_value_refuses \
   test_log_dir_anchor_absent_passes \
+  test_control_state_inside_the_claude_md_repos_root_is_a_fail_row \
+  test_control_state_unset_is_info \
+  test_control_state_usable_is_ok \
+  test_control_state_refusals_are_fail_rows_and_issues \
+  test_control_state_not_migrated_is_a_fail_row \
+  test_control_state_not_migrated_without_a_store_is_a_fail_row \
+  test_control_state_relative_control_dir_is_a_fail_row \
   test_log_dir_anchor_equal_passes \
   test_log_dir_anchor_mismatch_fails \
   test_log_dir_anchor_flag_and_state_dir_sources \

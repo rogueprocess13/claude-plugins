@@ -40,16 +40,35 @@ _notify_mask() {
 }
 
 # The directory of the notifier's own marks (thread ts, "already notified"
-# sidecars): the control directory when fleet-config.sh is loaded and the
-# layout is split (control-state-split), else the state dir the caller
-# passed, as given. Today that is always the caller's state dir.
+# sidecars): the state dir the caller passed, as given; or, with
+# FLEET_CONTROL_STATE_DIR set (control-state-split), that directory, whatever
+# the caller passed, so every process with the setting keeps one set of marks.
+#
+# rc 1, one stderr line and nothing on stdout when the setting is set and is
+# not an absolute path. There is no fallback to the caller's directory then:
+# two processes would keep their marks in two places and each send once. A
+# caller that gets rc 1 sends nothing.
 # Usage: _fleet_notify_state_dir <state_dir>
 _fleet_notify_state_dir() {
+  local dir
   if declare -f _fleet_control_dir_or >/dev/null 2>&1; then
-    _fleet_control_dir_or "$1" 2>/dev/null || printf '%s\n' "$1"
+    _fleet_control_dir_or "$1" 2>/dev/null && return 0
   else
-    printf '%s\n' "$1"
+    case "${FLEET_CONTROL_STATE_DIR:-}" in
+    "")
+      printf '%s\n' "$1"
+      return 0
+      ;;
+    /*)
+      dir="$FLEET_CONTROL_STATE_DIR"
+      while [ "$dir" != "/" ] && [ "${dir%/}" != "$dir" ]; do dir="${dir%/}"; done
+      printf '%s\n' "$dir"
+      return 0
+      ;;
+    esac
   fi
+  echo "fleet-notify: FLEET_CONTROL_STATE_DIR is not an absolute path; no notification is sent" >&2
+  return 1
 }
 
 # fleet_slack_post <tid> <state_dir> <text>
@@ -63,8 +82,9 @@ fleet_slack_post() {
     return 0
   fi
 
-  local thread_file
-  thread_file="$(_fleet_notify_state_dir "$state_dir")/${tid}-slack-thread.json"
+  local thread_file notify_dir
+  notify_dir=$(_fleet_notify_state_dir "$state_dir") || return 0
+  thread_file="${notify_dir}/${tid}-slack-thread.json"
   local thread_ts=""
   if [ -f "$thread_file" ]; then
     thread_ts=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1])).get('ts',''))" "$thread_file" 2>/dev/null || echo "")
@@ -259,7 +279,9 @@ for q in d.get('questions', []):
   fi
 
   local sidecar
-  sidecar="$(_fleet_notify_state_dir "$state_dir")/${tid}-hold-notify.json"
+  local notify_dir
+  notify_dir=$(_fleet_notify_state_dir "$state_dir") || return 0
+  sidecar="${notify_dir}/${tid}-hold-notify.json"
   local sidecar_key="" notify_state="" notified_at="" escalated_at=""
   if [ -f "$sidecar" ]; then
     sidecar_key=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1])).get('key',''))" "$sidecar" 2>/dev/null) || sidecar_key=""
@@ -417,7 +439,9 @@ _fleet_gate_stop_comment() {
   [ "$code" = "REGRESSION_RISK_UNACKNOWLEDGED" ] || return 0
 
   local sidecar sidecar_key=""
-  sidecar="$(_fleet_notify_state_dir "$state_dir")/${tid}-gate-stop-comment.json"
+  local notify_dir
+  notify_dir=$(_fleet_notify_state_dir "$state_dir") || return 0
+  sidecar="${notify_dir}/${tid}-gate-stop-comment.json"
   if [ -f "$sidecar" ]; then
     sidecar_key=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1])).get('key',''))" "$sidecar" 2>/dev/null) || sidecar_key=""
   fi
@@ -502,7 +526,9 @@ fleet_notify_gate_stop() {
   _fleet_gate_stop_comment "$tid" "$state_dir" "$gate_stop_code" "$detail" "$content_key"
 
   local sidecar
-  sidecar="$(_fleet_notify_state_dir "$state_dir")/${tid}-gate-stop-notify.json"
+  local notify_dir
+  notify_dir=$(_fleet_notify_state_dir "$state_dir") || return 0
+  sidecar="${notify_dir}/${tid}-gate-stop-notify.json"
   local sidecar_key="" notify_state=""
   if [ -f "$sidecar" ]; then
     sidecar_key=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1])).get('key',''))" "$sidecar" 2>/dev/null) || sidecar_key=""
@@ -572,7 +598,9 @@ fleet_notify_readiness() {
   esac
 
   local sidecar
-  sidecar="$(_fleet_notify_state_dir "$state_dir")/${tid}-readiness-notify.json"
+  local notify_dir
+  notify_dir=$(_fleet_notify_state_dir "$state_dir") || return 0
+  sidecar="${notify_dir}/${tid}-readiness-notify.json"
   local notify_state=""
   if [ -f "$sidecar" ]; then
     notify_state=$(python3 -c "
@@ -804,7 +832,9 @@ fleet_notify_gate_held() {
   fi
 
   local sidecar
-  sidecar="$(_fleet_notify_state_dir "$state_dir")/${tid}-gate-held-notify.json"
+  local notify_dir
+  notify_dir=$(_fleet_notify_state_dir "$state_dir") || return 0
+  sidecar="${notify_dir}/${tid}-gate-held-notify.json"
   local sidecar_key="" notify_state="" sidecar_hold=""
   if [ -f "$sidecar" ]; then
     sidecar_key=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1])).get('key',''))" "$sidecar" 2>/dev/null) || sidecar_key=""
@@ -865,8 +895,11 @@ fleet_notify_gate_held() {
 # owns the mark and the text.
 
 # fleet_epic_walkthrough_sidecar <epic> <state_dir> — path of the epic's mark.
+# rc 1 and nothing printed when the notifier's directory cannot be used.
 fleet_epic_walkthrough_sidecar() {
-  printf '%s/%s-walkthrough-notify.json' "$(_fleet_notify_state_dir "$2")" "$1"
+  local notify_dir
+  notify_dir=$(_fleet_notify_state_dir "$2") || return 1
+  printf '%s/%s-walkthrough-notify.json' "$notify_dir" "$1"
 }
 
 # fleet_epic_walkthrough_text <epic> — the message. Fixed text plus the epic
@@ -885,7 +918,7 @@ fleet_epic_walkthrough_claim() {
   case "$epic" in *[!A-Za-z0-9_-]*) return 1 ;; esac
   case "$children" in '' | *[!0-9]*) children=0 ;; esac
   local sidecar now
-  sidecar=$(fleet_epic_walkthrough_sidecar "$epic" "$state_dir")
+  sidecar=$(fleet_epic_walkthrough_sidecar "$epic" "$state_dir") || return 1
   now=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null) || now=""
   (
     set -o noclobber

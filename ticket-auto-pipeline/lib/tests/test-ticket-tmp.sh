@@ -13,6 +13,12 @@
 #   7. ticket-env.sh sources a trusted env file, skips an untrusted one with
 #      a warning, is silent on a missing one, and returns 0 under set -e.
 #   8. A hook ignores a spawn-meta LOG_FILE that is not a *-pipeline.log.
+#   9. The shared accept and refuse table (fixtures/ticket-tmp-cases.tsv):
+#      the rule with neither owner setting, the named owner and group rule
+#      (TICKET_TMP_OWNER_UID, TICKET_TMP_GROUP_GID), and ticket_tmp_trusted.
+#      fleet-controller/fleetd/tests/test_scratch_dir_cases.py runs the "dir"
+#      rows against fleetd. Rows that need another Linux user are skipped
+#      with the reason "second user, Phase 6".
 #
 # Run: bash ticket-auto-pipeline/lib/tests/test-ticket-tmp.sh
 
@@ -175,6 +181,81 @@ if [ -z "$(ls -A "$TMP/ws8")" ]; then pass "8a: nothing written next to a non-pi
 sed -i "s#not-a-log.txt#T-8-pipeline.log#" "$S8/ticket-auto-T-8-spawn-meta.txt"
 printf '{"session_id":"sess-t8","tool_name":"Bash"}\n' | TICKET_TMP_DIR="$S8" bash "$HOOK" >/dev/null 2>&1 || true
 if [ -s "$TMP/ws8/T-8-activity.log" ]; then pass "8b: a pipeline LOG_FILE is still honoured"; else fail "8b: activity log missing" "$(ls -A "$TMP/ws8")"; fi
+
+# ── 9. The shared case table ─────────────────────────────────────────────────
+CASES="$TEST_DIR/fixtures/ticket-tmp-cases.tsv"
+MY_GID=$(id -g)
+SKIPPED=0
+mkdir "$TMP/c"
+_case_env() { # prints the env arguments for one row: owner group explicit path
+  local owner="$1" group="$2" explicit="$3" path="$4"
+  case "$owner" in
+  me) printf 'TICKET_TMP_OWNER_UID=%s\n' "$EUID" ;;
+  other) printf 'TICKET_TMP_OWNER_UID=%s\n' "$((EUID + 1))" ;;
+  bad) printf 'TICKET_TMP_OWNER_UID=x1\n' ;;
+  esac
+  case "$group" in
+  mine) printf 'TICKET_TMP_GROUP_GID=%s\n' "$MY_GID" ;;
+  other) printf 'TICKET_TMP_GROUP_GID=%s\n' "$((MY_GID + 1))" ;;
+  bad) printf 'TICKET_TMP_GROUP_GID=g\n' ;;
+  esac
+  [ "$explicit" = "yes" ] && printf 'TICKET_TMP_DIR=%s\n' "$path"
+  return 0
+}
+_case_make() { # what kind mode path
+  local what="$1" kind="$2" mode="$3" path="$4" real="$4"
+  [ "$kind" = "link" ] && real="${path}.real"
+  case "$kind:$what" in
+  missing:*) return 0 ;;
+  dir:* | link:dir) mkdir "$real" ;;
+  file:* | link:file) : >"$real" ;;
+  esac
+  chmod "$mode" "$real"
+  [ "$kind" = "link" ] && ln -s "$real" "$path"
+  return 0
+}
+while IFS=$'\t' read -r cid what owner group explicit kind mode want _note; do
+  case "$cid" in '' | '#'*) continue ;; esac
+  if [ "$want" = "second-user" ]; then
+    echo "  SKIP 9 $cid: second user, Phase 6"
+    SKIPPED=$((SKIPPED + 1))
+    continue
+  fi
+  mkdir "$TMP/c/$cid"
+  cpath="$TMP/c/$cid/p"
+  _case_make "$what" "$kind" "$mode" "$cpath"
+  mapfile -t cenv < <(_case_env "$owner" "$group" "$explicit" "$cpath")
+  rc=0
+  if [ "$what" = "dir" ]; then
+    out=$(env -u TICKET_TMP_DIR -u TICKET_TMP_OWNER_UID -u TICKET_TMP_GROUP_GID "${cenv[@]}" \
+      bash -c 'source "$1"; ticket_tmp_dir' _ "$TT" 2>"$TMP/c/$cid.err") || rc=$?
+    peek=$(env -u TICKET_TMP_DIR -u TICKET_TMP_OWNER_UID -u TICKET_TMP_GROUP_GID "${cenv[@]}" \
+      bash -c 'source "$1"; ticket_tmp_peek && printf %s "$TICKET_TMP_RESOLVED"' _ "$TT" 2>/dev/null) || true
+    if [ "$want" = "accept" ]; then
+      expect "9 $cid: accepted" "0:$cpath" "$rc:$out"
+      expect "9 $cid: peek agrees" "$cpath" "$peek"
+      [ "$kind" = "missing" ] && expect "9 $cid: created 0700" "700" "$(mode_of "$cpath")"
+    else
+      expect "9 $cid: refused" "1:" "$rc:$out"
+      # Refused with one stderr line that names settings, never a value of one.
+      expect "9 $cid: one stderr line" "1" "$(wc -l <"$TMP/c/$cid.err" | tr -d ' ')"
+      if [ "$owner" != "-" ] || [ "$group" != "-" ]; then
+        expect "9 $cid: peek refuses too" "" "$peek"
+        if [ "$kind" = "missing" ] && [ -e "$cpath" ]; then fail "9 $cid: not created" "exists"; fi
+        if grep -q 'x1' "$TMP/c/$cid.err"; then fail "9 $cid: no value in the message" "$(cat "$TMP/c/$cid.err")"; fi
+      fi
+    fi
+  else
+    env -u TICKET_TMP_DIR -u TICKET_TMP_OWNER_UID -u TICKET_TMP_GROUP_GID "${cenv[@]}" \
+      bash -c 'source "$1"; ticket_tmp_trusted "$2"' _ "$TT" "$cpath" 2>/dev/null || rc=$?
+    if [ "$want" = "accept" ]; then
+      expect "9 $cid: trusted" "0" "$rc"
+    else
+      expect "9 $cid: not trusted" "1" "$rc"
+    fi
+  fi
+done <"$CASES"
+if [ "$SKIPPED" -ge 1 ]; then pass "9: $SKIPPED two-user rows are listed and skipped (second user, Phase 6)"; else fail "9: two-user rows" "none in the table"; fi
 
 echo ""
 echo "ticket-tmp: ${PASS} passed, ${FAIL} failed"

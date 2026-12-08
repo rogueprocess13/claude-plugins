@@ -1120,6 +1120,168 @@ test_stop_file_path_equality_both_types() {
   [ "$rc" -eq 0 ]
 }
 
+# ── fleet_stop_background and the exchange directory (control-state-split) ──────
+
+test_stop_background_default_touches_the_state_dir_files() {
+  local ws
+  ws=$(_setup_workspace)
+  (
+    cd "$ws"
+    mkdir -p logs
+    unset FLEET_STATE_DIR FLEET_CONTROL_STATE_DIR FLEET_WORKER_EXCHANGE_DIR
+    source "$LIB_DIR/fleet-config.sh"
+    source "$LIB_DIR/fleet-intervene.sh"
+    fleet_stop_background "T-1" "./logs"
+    [ -f logs/ticket-auto-T-1-pinger-stop ] && [ -f logs/ticket-auto-T-1-watchdog-stop ]
+  )
+}
+
+# set -u with neither setting set: no "unbound variable", and the files are
+# written (stop and kill).
+test_stop_and_kill_run_under_nounset_with_the_settings_unset() {
+  local ws
+  ws=$(_setup_workspace)
+  (
+    cd "$ws"
+    mkdir -p logs
+    unset FLEET_STATE_DIR FLEET_CONTROL_STATE_DIR FLEET_WORKER_EXCHANGE_DIR
+    source "$LIB_DIR/fleet-config.sh"
+    source "$LIB_DIR/fleet-intervene.sh"
+    cat >logs/CRE-47-pipeline.log <<'LOG'
+SCHEMA|1
+2026-04-07T10:00:00Z|APPRAISE|appraise|start|
+LOG
+    out=$(
+      set -euo pipefail
+      fleet_stop_background "T-1" "./logs"
+      fleet_kill_pipeline "CRE-47" "test-kill" "./logs"
+      echo reached
+    ) 2>"$ws/err.txt" || {
+      cat "$ws/err.txt"
+      exit 1
+    }
+    ! grep -q 'unbound variable' "$ws/err.txt" || exit 1
+    case "$out" in *reached*) ;; *) exit 1 ;; esac
+    [ -f logs/ticket-auto-T-1-pinger-stop ] && [ -f logs/ticket-auto-T-1-watchdog-stop ] &&
+      [ -f logs/ticket-auto-CRE-47-pinger-stop ]
+  )
+}
+
+# Without the setting a missing directory is not created (as before).
+test_stop_background_default_creates_no_directory() {
+  local ws
+  ws=$(_setup_workspace)
+  (
+    cd "$ws"
+    unset FLEET_STATE_DIR FLEET_CONTROL_STATE_DIR FLEET_WORKER_EXCHANGE_DIR
+    source "$LIB_DIR/fleet-config.sh"
+    source "$LIB_DIR/fleet-intervene.sh"
+    fleet_stop_background "T-1" "$ws/absent/logs"
+    [ ! -e "$ws/absent" ]
+  )
+}
+
+test_stop_background_split_touches_the_exchange_files() {
+  local ws
+  ws=$(_setup_workspace)
+  (
+    cd "$ws"
+    mkdir -p logs ctl xch
+    export FLEET_CONTROL_STATE_DIR="$PWD/ctl" FLEET_WORKER_EXCHANGE_DIR="$PWD/xch"
+    source "$LIB_DIR/fleet-config.sh"
+    source "$LIB_DIR/fleet-intervene.sh"
+    # The ticket's directory does not exist yet: it is made.
+    fleet_stop_background "T-1" "./logs"
+    [ -f xch/T-1/pinger-stop ] && [ -f xch/T-1/watchdog-stop ] || exit 1
+    [ -z "$(ls -A logs)" ] && [ -z "$(ls -A ctl)" ]
+  )
+}
+
+# The control directory is set and the exchange directory is not usable:
+# _fleet_stop_file prints nothing. Nothing is touched (never `touch ""`),
+# one line per stop file says so, and the kill goes on.
+test_stop_background_without_a_path_touches_nothing() {
+  local ws
+  ws=$(_setup_workspace)
+  (
+    cd "$ws"
+    mkdir -p logs ctl
+    export FLEET_CONTROL_STATE_DIR="$PWD/ctl"
+    unset FLEET_WORKER_EXCHANGE_DIR
+    source "$LIB_DIR/fleet-config.sh"
+    source "$LIB_DIR/fleet-intervene.sh"
+    touch() {
+      echo "touch $*" >>"$PWD/touched"
+      command touch "$@"
+    }
+    local rc=0
+    fleet_stop_background "T-1" "./logs" 2>err || rc=$?
+    [ "$rc" -eq 0 ] || exit 1
+    [ ! -e touched ] || exit 1
+    [ "$(grep -c 'no .* stop file for T-1' err)" -eq 2 ] || exit 1
+    [ -z "$(ls -A logs)" ] && [ -z "$(ls -A ctl)" ]
+  )
+}
+
+test_stop_background_leaves_a_link_alone() {
+  local ws
+  ws=$(_setup_workspace)
+  (
+    cd "$ws"
+    mkdir -p logs ctl xch/T-1 outside
+    ln -s "$PWD/outside/victim" xch/T-1/pinger-stop
+    export FLEET_CONTROL_STATE_DIR="$PWD/ctl" FLEET_WORKER_EXCHANGE_DIR="$PWD/xch"
+    source "$LIB_DIR/fleet-config.sh"
+    source "$LIB_DIR/fleet-intervene.sh"
+    fleet_stop_background "T-1" "./logs"
+    [ ! -e outside/victim ] && [ -f xch/T-1/watchdog-stop ]
+  )
+}
+
+# The ticket's exchange directory was replaced by a link to another
+# directory: nothing is written there, by the bash writer or by fleetd's
+# (fleetd/exchange.py write_stop_files). Both must give the same answer.
+test_stop_background_refuses_a_ticket_directory_that_is_a_link() {
+  local ws
+  ws=$(_setup_workspace)
+  (
+    cd "$ws"
+    mkdir -p logs ctl xch outside
+    ln -s "$PWD/outside" xch/T-1
+    export FLEET_CONTROL_STATE_DIR="$PWD/ctl" FLEET_WORKER_EXCHANGE_DIR="$PWD/xch"
+    export FLEET_PIPELINE_LOG_DIR="$PWD/logs"
+    source "$LIB_DIR/fleet-config.sh"
+    source "$LIB_DIR/fleet-intervene.sh"
+    fleet_stop_background "T-1" "./logs" 2>err
+    [ -z "$(ls -A outside)" ] || exit 1
+    [ "$(grep -c "exchange directory is a link" err)" -eq 2 ] || exit 1
+    PYTHONPATH="$LIB_DIR/.." python3 -c '
+import sys
+from fleetd import exchange
+exchange.write_stop_files(sys.argv[1], "T-1")
+' "$PWD/ctl" 2>/dev/null
+    [ -z "$(ls -A outside)" ]
+  )
+}
+
+# An existing stop file is left as it is, and a name that is a dangling link
+# gets no file made through it.
+test_stop_background_never_creates_through_a_dangling_link() {
+  local ws
+  ws=$(_setup_workspace)
+  (
+    cd "$ws"
+    mkdir -p logs ctl xch/T-1 outside
+    ln -s "$PWD/outside/made" xch/T-1/watchdog-stop
+    echo kept >xch/T-1/pinger-stop
+    export FLEET_CONTROL_STATE_DIR="$PWD/ctl" FLEET_WORKER_EXCHANGE_DIR="$PWD/xch"
+    source "$LIB_DIR/fleet-config.sh"
+    source "$LIB_DIR/fleet-intervene.sh"
+    fleet_stop_background "T-1" "./logs"
+    [ ! -e outside/made ] && [ "$(cat xch/T-1/pinger-stop)" = kept ]
+  )
+}
+
 # ── Dispatcher ──────────────────────────────────────────────────────────────────
 
 FILTER="${1:-}"
@@ -1155,7 +1317,15 @@ for fn in \
   test_fleet_restart_pipeline_auto_restart_off_returns_1 \
   test_stop_file_path_equality_default \
   test_stop_file_path_equality_fleet_state_dir_set \
-  test_stop_file_path_equality_both_types; do
+  test_stop_file_path_equality_both_types \
+  test_stop_background_default_touches_the_state_dir_files \
+  test_stop_and_kill_run_under_nounset_with_the_settings_unset \
+  test_stop_background_default_creates_no_directory \
+  test_stop_background_split_touches_the_exchange_files \
+  test_stop_background_without_a_path_touches_nothing \
+  test_stop_background_leaves_a_link_alone \
+  test_stop_background_refuses_a_ticket_directory_that_is_a_link \
+  test_stop_background_never_creates_through_a_dangling_link; do
   [ -z "$FILTER" ] || [[ "$fn" == *"$FILTER"* ]] || continue
   _run "$fn" "$fn"
 done

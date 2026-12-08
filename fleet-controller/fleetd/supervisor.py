@@ -41,6 +41,8 @@ except ImportError:  # pragma: no cover - store unavailable
 # is a broken install, not a degraded mode: imported plainly.
 from fleetd import log_dir as _log_dir_mod  # noqa: E402
 from fleetd import control_state as _control_state  # noqa: E402
+from fleetd import worker_file as _worker_file  # noqa: E402
+from fleetd import exchange as _exchange  # noqa: E402
 
 # The one module that starts, signals, checks and reaps a worker or a sidecar
 # process. Pure stdlib; a missing file is a broken install.
@@ -174,14 +176,15 @@ FLEETD_BIND = os.environ.get('FLEETD_BIND', '127.0.0.1')
 
 # Linear identifier shape — epic ids (INIT-42) and ticket ids (CRE-101).
 # Request-derived ids must match before reaching any file path or shell.
-_ID_RE = re.compile(r'^[A-Z][A-Z0-9-]*-\d+$')
+_ID_RE = re.compile(r'^[A-Z][A-Z0-9-]*-\d+\Z')
 
 # Fallback workspace — the fleet state dir when FLEET_STATE_DIR is unset.
 # In the container this is the tickets directory.
 DEFAULT_WORKSPACE = os.environ.get('FLEETD_WORKSPACE', '.')
 
 # Path to the pidfile used for single-instance enforcement. Unset means
-# `<ticket_tmp_dir>/fleetd.pid` (see _default_pidfile).
+# `<ticket_tmp_dir>/fleetd.pid`, or `<control root>/fleetd.pid` with
+# `FLEET_CONTROL_STATE_DIR` set (see _default_pidfile).
 DEFAULT_PIDFILE = os.environ.get('FLEETD_PIDFILE') or None
 
 # Where fleetd kept its pidfile before GitHub #624. Never written any more;
@@ -190,19 +193,52 @@ DEFAULT_PIDFILE = os.environ.get('FLEETD_PIDFILE') or None
 LEGACY_PIDFILE = '/tmp/fleetd.pid'
 
 
-def _default_pidfile():
-    """The default pidfile: `fleetd.pid` in the private per-user scratch dir.
+def _default_pidfile(state_dir=None):
+    """The default pidfile: `fleetd.pid` in the private per-user scratch dir,
+    or in the control root when `FLEET_CONTROL_STATE_DIR` is set.
 
-    Resolved through phase_dispatch.ticket_tmp_dir, the same rule as
-    ticket-tmp.sh (`$TICKET_TMP_DIR`, else `/tmp/ticket-auto-<euid>`, 0700,
-    refused when planted or loose). Shared /tmp let another local user plant
-    the pidfile, a symlink or a hard link to one of our files (GitHub #624).
-    Raises OSError when the scratch dir is refused or cannot be resolved.
+    Today's layout: resolved through phase_dispatch.ticket_tmp_dir, the same
+    rule as ticket-tmp.sh (`$TICKET_TMP_DIR`, else `/tmp/ticket-auto-<euid>`,
+    0700, refused when planted or loose). Shared /tmp let another local user
+    plant the pidfile, a symlink or a hard link to one of our files (GitHub
+    #624). Raises OSError when the scratch dir is refused or cannot be
+    resolved.
+
+    Split layout (control-state-split): `<control root>/fleetd.pid`. The
+    scratch directory is the workers' directory there, and the single-instance
+    lock is a control file. The scratch directory is not resolved or created
+    for it. A setting that cannot be used (fleetd refuses to start on it)
+    reads as today's layout.
     """
+    try:
+        if _control_state.split():
+            return _control_state.path('pidfile', state_dir)
+    except _control_state.ControlStateError:
+        pass
     if _phase_mod is None:
         raise OSError('fleetd.phase_dispatch is unavailable; set FLEETD_PIDFILE')
-    return _control_state.path('pidfile',
+    return _control_state.path('pidfile', environ={},
                                scratch=_phase_mod.ticket_tmp_dir())
+
+
+def _old_pidfiles():
+    """Where a default pidfile may still be held by a fleetd started before:
+    the legacy `/tmp/fleetd.pid`, and with `FLEET_CONTROL_STATE_DIR` set the
+    scratch pidfile (`$TICKET_TMP_DIR/fleetd.pid` and the per-uid default),
+    which is where a fleetd without the setting keeps it. Paths only: the
+    scratch directory is neither created nor checked, and `InstanceLock`
+    opens each one read-only.
+    """
+    old = [LEGACY_PIDFILE]
+    if _control_state.split():
+        # Today's name in each scratch place, from the resolver (the
+        # empty environment asks for today's layout).
+        for scratch in (os.environ.get('TICKET_TMP_DIR') or '',
+                        f'/tmp/ticket-auto-{os.geteuid()}'):
+            if scratch:
+                old.append(str(_control_state.path(
+                    'pidfile', environ={}, scratch=scratch)))
+    return old
 
 
 def _abs_log_dir(value):
@@ -228,8 +264,15 @@ def _resolved_log_dir(state_dir):
     itself always land on one directory, and a host with no anchor keeps
     exactly the dir it used before.
     """
-    today = os.environ.get('FLEET_PIPELINE_LOG_DIR') or str(state_dir)
-    return _abs_log_dir(_log_dir_mod.resolve_log_dir(fallback=today))
+    # One rule, in `control_state.resolved_log_dir`: with
+    # `FLEET_CONTROL_STATE_DIR` set it is an absolute `FLEET_PIPELINE_LOG_DIR`
+    # alone, and the anchor (a file a worker can write) is not read.
+    try:
+        return _control_state.resolved_log_dir(state_dir)
+    except _control_state.ControlStateError:
+        # Set and not usable: fleetd refuses to start on this, so only a
+        # Supervisor built by hand gets here. Never the anchor.
+        return _abs_log_dir(state_dir)
 
 
 def _pipeline_log_dir(state_dir):
@@ -242,14 +285,11 @@ def _pipeline_log_dir(state_dir):
     Never raises: a path that cannot be resolved (a symbolic link loop, an
     unreadable parent) reads as "the state dir", because the callers, the
     reap path's `_append_pipeline_log_line` among them, are fail-soft.
+
+    The rule itself is `control_state.log_dir`; this passes the
+    supervisor's own `_resolved_log_dir`, the name tests patch.
     """
-    try:
-        resolved = _resolved_log_dir(state_dir)
-        if resolved == _abs_log_dir(state_dir):
-            return Path(state_dir)
-    except (OSError, RuntimeError):
-        return Path(state_dir)
-    return Path(resolved)
+    return _control_state.log_dir(state_dir, resolved=_resolved_log_dir)
 
 
 def _pipeline_log_path(state_dir, tid):
@@ -301,10 +341,20 @@ def fleetd_own_log_dir(state_dir=None):
 
 
 def _resolve_state_dir():
-    """Resolve the fleet state directory using the same rule as fleet-config.sh."""
-    if FLEET_STATE_DIR:
-        return Path(FLEET_STATE_DIR)
-    return Path(DEFAULT_WORKSPACE)
+    """Resolve the fleet state directory using the same rule as fleet-config.sh.
+
+    With `FLEET_CONTROL_STATE_DIR` set (control-state-split) that directory
+    is the state directory: the store, the queue, the fence, the run
+    registry and every other control file live there. `__main__` refuses to
+    start when the setting cannot be used, so a relative value reads here as
+    the directory used before.
+    """
+    before = Path(FLEET_STATE_DIR) if FLEET_STATE_DIR else Path(
+        DEFAULT_WORKSPACE)
+    try:
+        return _control_state.control_root(before)
+    except _control_state.ControlStateError:
+        return before
 
 
 # ── Single-instance lock ──────────────────────────────────────────────────
@@ -321,24 +371,39 @@ class InstanceLock:
     """
 
     def __init__(self, pidfile_path, legacy_path=None, version=''):
+        # `legacy_path`: one path, or several, where an older fleetd kept
+        # the default pidfile. Each is probed read-only before the lock is
+        # taken and never written.
         self._path = Path(pidfile_path)
         # Line 2 of the pidfile (installed-root-resolution): the version this
         # fleetd runs. Line 1 stays the PID alone.
         self._version = re.sub(r'[^A-Za-z0-9._+-]', '', str(version or ''))[:64]
-        self._legacy = Path(legacy_path) if legacy_path else None
+        if not legacy_path:
+            legacy = []
+        elif isinstance(legacy_path, (str, os.PathLike)):
+            legacy = [legacy_path]
+        else:
+            legacy = list(legacy_path)
+        self._legacy_paths = [Path(p) for p in legacy if p]
+        self._legacy = self._legacy_paths[0] if self._legacy_paths else None
         self._fd = None
 
     def _legacy_holder_alive(self):
-        """True when an older fleetd of this uid still holds the legacy pidfile.
+        """The old pidfile an older fleetd of this uid still holds, or None.
 
-        Read-only probe: no O_CREAT, no write, O_NOFOLLOW. A file that is not
-        ours (or not a regular file) is ignored, so a planted legacy file can
-        never block startup.
+        Read-only probe of each old place: no O_CREAT, no write, O_NOFOLLOW.
+        A file that is not ours (or not a regular file) is ignored, so a
+        planted file can never block startup.
         """
-        if self._legacy is None or self._legacy == self._path:
-            return False
+        for legacy in self._legacy_paths:
+            if legacy != self._path and self._held(legacy):
+                return legacy
+        return None
+
+    @staticmethod
+    def _held(legacy):
         try:
-            fd = os.open(self._legacy, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            fd = os.open(legacy, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         except OSError:
             return False
         try:
@@ -396,9 +461,10 @@ class InstanceLock:
             self._fd = None
             sys.exit(1)
 
-        if self._legacy_holder_alive():
+        held = self._legacy_holder_alive()
+        if held:
             print(
-                f"fleetd: an older fleetd still holds {self._legacy}. "
+                f"fleetd: an older fleetd still holds {held}. "
                 f"Stop it before starting this one. Refusing to start.",
                 file=sys.stderr,
             )
@@ -1354,15 +1420,12 @@ def _write_stop_files(tid, state_dir):
     """Touch the cooperative-stop files the worker's spawn-helper.sh watches.
 
     Idempotent — touching files that already exist is harmless.
-    Uses the same path conventions as fleet-config.sh's _fleet_stop_file().
+    Uses the same path conventions as fleet-config.sh's _fleet_stop_file():
+    the state directory, or the ticket's exchange directory when
+    `FLEET_CONTROL_STATE_DIR` is set (`fleetd/exchange.py`). Written through
+    the hardened writer, so a link at a stop file's name is not followed.
     """
-    for stop_type in ('pinger', 'watchdog'):
-        stop_file = _control_state.path('stop-file', state_dir, tid=tid,
-                                        stop_type=stop_type)
-        try:
-            stop_file.touch()
-        except OSError:
-            pass
+    _exchange.write_stop_files(state_dir, tid)
 
 
 # ── State store (fail-soft) ────────────────────────────────────────────────
@@ -1793,17 +1856,18 @@ def _append_pipeline_log_line(state_dir, tid, phase, step, status, msg):
     detect-resume.sh, the dashboard, /ticket-overseer) reads this exactly
     like any other pipeline-log entry. Fail-soft: a logging failure must
     never interrupt reap-time recovery.
+
+    Written through `worker_file.append_line_path`: a symbolic link or a
+    second hard link at the log's name is refused (one stderr line, the
+    line is not written) and nothing is raised.
     """
     log_file = _pipeline_log_path(state_dir, tid)
     iso = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
     # MSG must not contain '|' — would corrupt the pipe-delimited format,
     # mirroring _plog's own guard.
     msg = msg.replace('|', '/')
-    try:
-        with open(log_file, 'a') as f:
-            f.write(f'{iso}|{phase}|{step}|{status}|{msg}\n')
-    except OSError:
-        pass
+    _worker_file.append_line_path(
+        log_file, f'{iso}|{phase}|{step}|{status}|{msg}\n')
 
 
 def _write_exit_record(state_dir, tid, generation, pid, exit_code, exit_type,
@@ -1947,10 +2011,9 @@ def _write_trace_context(log_file, payload):
     """
     if not log_file:
         return
-    try:
-        lines = Path(log_file).read_text().splitlines()
-    except OSError:
-        lines = []
+    # Only the last line matters, so the log's tail is enough.
+    tail = _worker_file.read_tail_text_path(log_file)
+    lines = tail.data.splitlines() if tail.ok else []
     for line in reversed(lines):
         if not line.strip():
             continue
@@ -1959,11 +2022,8 @@ def _write_trace_context(log_file, payload):
             return
         break
     iso = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
-    try:
-        with open(log_file, 'a') as fh:
-            fh.write(f'{iso}|META|trace-context|info|{json.dumps(payload)}\n')
-    except OSError:
-        pass
+    _worker_file.append_line_path(
+        log_file, f'{iso}|META|trace-context|info|{json.dumps(payload)}\n')
 
 
 def _append_runs_event(state_dir, event):
@@ -1975,10 +2035,12 @@ def _append_runs_event(state_dir, event):
     stuck writer elsewhere can never stall a reap or fleet-kill.
     """
     runs_file = Path(state_dir) / 'runs.jsonl'
-    try:
-        lock_fd = os.open(f'{runs_file}.lock', os.O_CREAT | os.O_WRONLY, 0o644)
-    except OSError:
+    # Neither the lock nor the file is opened through a link
+    # (worker_file): a refused one skips the record.
+    lock = _worker_file.open_lock_path(f'{runs_file}.lock')
+    if not lock.ok:
         return
+    lock_fd = lock.data
     try:
         deadline = time.monotonic() + 5
         locked = False
@@ -1992,10 +2054,7 @@ def _append_runs_event(state_dir, event):
         if not locked:
             return
         try:
-            with open(runs_file, 'a') as f:
-                f.write(json.dumps(event) + '\n')
-        except OSError:
-            pass
+            _worker_file.append_line_path(runs_file, json.dumps(event) + '\n')
         finally:
             try:
                 fcntl.flock(lock_fd, fcntl.LOCK_UN)
@@ -2031,13 +2090,13 @@ def _read_hook_capture(state_dir, tid, generation):
     a missing capture file is the expected case for those rungs, not an
     error (task 6.4). Best-effort: any parse failure degrades to {} rather
     than blocking exit-record persistence.
+
+    A worker wrote this file: no link followed, a regular file only, a size
+    limit, and a JSON object or nothing. With `FLEET_CONTROL_STATE_DIR` set
+    the record is ingested from the ticket's exchange directory, once, for
+    this generation only (`fleetd/exchange.py`).
     """
-    hook_file = _control_state.path('hook-record', state_dir, tid=tid,
-                                    generation=generation)
-    try:
-        return json.loads(hook_file.read_text())
-    except (OSError, json.JSONDecodeError):
-        return {}
+    return _exchange.ingest_hook_record(state_dir, tid, generation)
 
 
 def _worker_exit_diagnostic_tail(hook_capture, gen_file, limit=200):
@@ -2117,7 +2176,8 @@ def _notify_worker_event(fleet_lib_dir, state_dir, tid, event_type, detail=''):
         pass
 
 
-def _notify_gate_stop(fleet_lib_dir, state_dir, tid, gate_stop_code, detail=''):
+def _notify_gate_stop(fleet_lib_dir, state_dir, tid, gate_stop_code, detail='',
+                      env=None):
     """Fire `fleet_notify_gate_stop <tid> <state_dir> <code> [detail]`.
 
     Same shell-out shape as `_notify_worker_event`/`_notify_hold` above —
@@ -2141,7 +2201,7 @@ def _notify_gate_stop(fleet_lib_dir, state_dir, tid, gate_stop_code, detail=''):
              f'fleet_notify_gate_stop {shlex.quote(tid)} '
              f'{shlex.quote(str(state_dir))} {shlex.quote(gate_stop_code)} '
              f'{shlex.quote(detail)}'],
-            timeout=15, capture_output=True,
+            timeout=15, capture_output=True, env=env,
         )
     except (OSError, subprocess.SubprocessError):
         pass
@@ -3223,6 +3283,22 @@ def _build_worker_env(cmd, tid, generation, state_dir, worker_log_dir,
     # process having FLEET_STATE_DIR set — it may have resolved state_dir
     # via the DEFAULT_WORKSPACE fallback instead.
     fleet_values['FLEET_STATE_DIR'] = str(state_dir)
+    # control-state-split: with `FLEET_CONTROL_STATE_DIR` set the state
+    # directory above is the control root (a worker reads the fence and the
+    # run registry there), and the worker writes its exchange files under
+    # this root. Unset, a worker gets no exchange setting at all: an
+    # inherited copy is dropped by the builder, so the pipeline's scripts
+    # keep today's paths, which are the ones fleetd reads.
+    if kind == _spawn_backend.KIND_WORKER and _control_state.split():
+        try:
+            fleet_values[_control_state.EXCHANGE_SETTING] = str(
+                _control_state.exchange_root(state_dir))
+            # The pipeline's scripts read the exchange setting only beside
+            # the control setting, so a worker gets both or neither.
+            fleet_values[_control_state.CONTROL_SETTING] = str(
+                _control_state.control_root(state_dir))
+        except _control_state.ControlStateError:
+            fleet_values.pop(_control_state.EXCHANGE_SETTING, None)
     # state-root-anchor D6: the resolved, absolute per-ticket log dir, so a
     # worker never falls back to its own cwd's ./logs.
     fleet_values['FLEET_PIPELINE_LOG_DIR'] = worker_log_dir
@@ -3354,6 +3430,11 @@ def spawn_worker(tid, generation, state_dir, reason='dispatched',
     # captured stream, which is strictly better than not spawning at all.
     out_fd = _open_worker_output(stdout_path)
     err_fd = _open_worker_output(stderr_path)
+    if kind == _spawn_backend.KIND_WORKER:
+        # Split layout only: the ticket's exchange directory exists before
+        # its worker does, and holds no hook record for this generation yet.
+        # Never raises; a failure is one stderr line and the worker starts.
+        _exchange.prepare(state_dir, tid, generation)
     try:
         handle = _spawn_backend.get().start(_spawn_backend.LaunchSpec(
             kind=kind, argv=cmd, env=worker_env,
@@ -4063,7 +4144,7 @@ class Supervisor:
         self._pidfile_is_default = not self._pidfile
         if self._pidfile_is_default:
             try:
-                self._pidfile = _default_pidfile()
+                self._pidfile = _default_pidfile(self._state_dir)
             except OSError as e:
                 print(f"fleetd: cannot resolve the default pidfile: {e}", file=sys.stderr)
                 sys.exit(1)
@@ -4081,7 +4162,7 @@ class Supervisor:
         )
         self._lock = InstanceLock(
             self._pidfile,
-            legacy_path=LEGACY_PIDFILE if self._pidfile_is_default else None,
+            legacy_path=_old_pidfiles() if self._pidfile_is_default else None,
             version=_fleet_plugin_version(),
         )
         # Version check (installed-root-resolution, PR B). `exit_code` is

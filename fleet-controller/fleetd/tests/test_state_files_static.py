@@ -10,9 +10,10 @@ left outside it and holds the count in
   that hold a state file's name. The name is told by a fragment of its
   catalogue pattern, for example `-pipeline.log` or `spawn-queue.jsonl`.
 - `<module>:open`: `open(…)` calls in append or write mode whose path
-  expression names the log directory, the exchange directory or a file of
-  the worker zone. Those are the writes that will go through one hardened
-  writer.
+  expression names the log directory, the exchange directory, a log file,
+  the run records, the anchor or a file of the worker zone. Those writes
+  go through the hardened writer, `worker_file.py`; the count is zero and
+  a bare `open(log_file, 'a')` in a fleetd module fails this test.
 
 A count above the baseline fails and names the module. A count below it
 passes and prints a note: lower the baseline in the same change.
@@ -42,7 +43,8 @@ MIN_FRAGMENT = 6
 # (a skill name, a gate-stop code). Such a pattern is told as a whole.
 GENERIC = {'ticket-auto-', 'log-dir', 'issues-'}
 # Path expressions that mean "a worker can write here".
-WORKER_PATH_WORDS = ('log_dir', '_pipeline_log', 'exchange_dir')
+WORKER_PATH_WORDS = ('log_dir', '_pipeline_log', 'exchange_dir', 'log_file',
+                     'runs_file', 'anchor')
 WRITE_MODES = ('a', 'w', 'x')
 
 
@@ -301,6 +303,19 @@ class SelfCheck(unittest.TestCase):
 
     EVERY = {'-pipeline.log', '-hook.json', 'spawn-queue.jsonl'}
     WORKER = {'-pipeline.log'}
+
+    def test_a_bare_append_to_a_log_file_is_counted(self):
+        source = ("with open(log_file, 'a') as fh:\n    pass\n"
+                  "with open(runs_file, 'a') as fh:\n    pass\n"
+                  "with open(other, 'a') as fh:\n    pass\n"
+                  "with open(log_file) as fh:\n    pass\n")
+        self.assertEqual(count_worker_opens(source, self.WORKER), [1, 3])
+
+    def test_no_module_has_a_bare_write_into_a_worker_directory(self):
+        # The hardened writer is the one way in (worker_file.py).
+        opens = {key: lines for key, lines in hits().items()
+                 if key.endswith(':open')}
+        self.assertEqual(opens, {})
 
     def test_a_literal_is_counted(self):
         hits = count_literals("name = 'fleet-x-spawn-queue.jsonl'\n",

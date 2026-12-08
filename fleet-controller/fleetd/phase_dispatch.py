@@ -43,6 +43,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from fleetd import spawn_backend
+from fleetd import worker_file
 
 # ── Paths ───────────────────────────────────────────────────────────────────
 
@@ -838,13 +839,33 @@ def phase_liveness_heartbeat(tid, phase, hb_log_file, pid, start_ticks=None,
     iso = (now or datetime.now(timezone.utc)).strftime('%Y-%m-%dT%H:%M:%SZ')
     phase_label = str(phase or 'UNKNOWN').upper()
     msg = f'phase {phase_label} worker alive (pid {pid})'
-    try:
-        with open(hb_log_file, 'a') as fh:
-            fh.write(f'{iso}|heartbeat|{WATCHDOG_ALIVE_EVENT}|alive|{msg}|'
-                     f'{{"ticket":"{tid}","phase":"{phase_label}"}}\n')
-    except OSError:
-        return False
-    return True
+    # The heartbeat log is the worker's file: never written through a link.
+    written = worker_file.append_line_path(
+        hb_log_file,
+        f'{iso}|heartbeat|{WATCHDOG_ALIVE_EVENT}|alive|{msg}|'
+        f'{{"ticket":"{tid}","phase":"{phase_label}"}}\n')
+    return written.ok
+
+
+def _read_capture(stdout_path):
+    """A worker's captured output as text, or None when it cannot be read.
+
+    The capture is an append log a worker fills, so it is read through the
+    hardened reader: no link followed, a regular file only, and at most the
+    last `worker_file.TAIL_WINDOW` bytes. A capture within the window is
+    returned whole. A larger one of many lines loses its head, and its
+    first partial line is dropped: the final `result` frame and the
+    phase-result block are at the end, so both are still found. A larger
+    one that is a single line (one JSON envelope) is read whole, up to
+    `worker_file.CAPTURE_LIMIT`; over that it is refused. Every refusal but
+    a missing file is one stderr line (`worker_file.report`).
+    """
+    if not stdout_path:
+        return None
+    result = worker_file.report_read(
+        'capture read', stdout_path,
+        worker_file.read_capture_text_path(stdout_path))
+    return result.data if result.ok else None
 
 
 def worker_return_text(stdout_path):
@@ -870,9 +891,8 @@ def worker_return_text(stdout_path):
     truncated or non-JSON capture still carries a readable tail, and a
     phase-result block that does survive there is better than none.
     """
-    try:
-        raw = Path(stdout_path).read_text()
-    except OSError:
+    raw = _read_capture(stdout_path)
+    if raw is None:
         return ''
     stripped = raw.strip()
     if not stripped:
@@ -931,9 +951,8 @@ def worker_cost_usd(stdout_path):
     terminal frame's cost rather than silently returning None for every
     phase-level worker once the flag is on.
     """
-    try:
-        raw = Path(stdout_path).read_text()
-    except OSError:
+    raw = _read_capture(stdout_path)
+    if raw is None:
         return None
     stripped = raw.strip()
     if not stripped:
@@ -1534,7 +1553,38 @@ def ticket_tmp_dir():
     already catches and warns about — when the path is a symlink, not a
     directory, owned by someone else, or has any group/other permission bit:
     a planted directory must cost telemetry, never redirect a write.
+
+    Named owner and group (control-state-split; for a deployment whose
+    control process and workers are two Linux users, not switched on
+    anywhere yet). With `TICKET_TMP_OWNER_UID` and `TICKET_TMP_GROUP_GID`
+    both set, as numbers: `TICKET_TMP_DIR` must be set, the directory is
+    never created here, and it is accepted only as a real directory owned by
+    exactly that uid, with exactly that group and mode exactly 2770. One of
+    the two without the other, a value that is not a number, or no explicit
+    directory: OSError. Both unset: the rule above, unchanged. The message
+    names settings, never a value of one.
     """
+    owner = os.environ.get('TICKET_TMP_OWNER_UID') or ''
+    group = os.environ.get('TICKET_TMP_GROUP_GID') or ''
+    if owner or group:
+        if not (re.fullmatch(r'[0-9]+', owner)
+                and re.fullmatch(r'[0-9]+', group)):
+            raise OSError('TICKET_TMP_OWNER_UID and TICKET_TMP_GROUP_GID '
+                          'must both be set, as numbers, or both unset')
+        explicit = os.environ.get('TICKET_TMP_DIR') or ''
+        if not explicit:
+            raise OSError('TICKET_TMP_DIR must be set when '
+                          'TICKET_TMP_OWNER_UID and TICKET_TMP_GROUP_GID '
+                          'are set')
+        d = Path(explicit)
+        st = os.lstat(d)   # a missing directory raises; it is not created
+        if (stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode)
+                or st.st_uid != int(owner) or st.st_gid != int(group)
+                or stat.S_IMODE(st.st_mode) != 0o2770):
+            raise OSError(f'refusing scratch dir {d} (must be a directory '
+                          f'with the owner TICKET_TMP_OWNER_UID names, the '
+                          f'group TICKET_TMP_GROUP_GID names and mode 2770)')
+        return d
     d = Path(os.environ.get('TICKET_TMP_DIR') or f'/tmp/ticket-auto-{os.geteuid()}')
     try:
         os.mkdir(d, 0o700)

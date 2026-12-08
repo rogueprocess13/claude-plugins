@@ -18,14 +18,20 @@ semantics as `ticket_log_dir_anchor_write`: a process-unique tmp file
 created exclusively, hard-linked into place (link(2) never replaces an
 existing file), and the loser of a race returns the winner's value.
 
-Stdlib only, no package imports, so otel.py and observer.py can import it
-when they run as plain scripts.
+Stdlib only. Its one sibling import (`worker_file`, the hardened writer the
+anchor write goes through) is itself stdlib only and is imported by plain
+name when this module is, so otel.py and observer.py can import it when
+they run as plain scripts.
 """
 
 import os
-import secrets
 import sys
 from pathlib import Path
+
+try:
+    from fleetd import worker_file as _worker_file
+except ImportError:  # imported by a sidecar run as a plain script
+    import worker_file as _worker_file
 
 ANCHOR_RELPATH = os.path.join('.ticket-auto', 'log-dir')
 
@@ -92,30 +98,11 @@ def write_anchor(path, env=None):
         os.makedirs(os.path.dirname(anchor), exist_ok=True)
     except OSError:
         return None
-    tmp = f'{anchor}.tmp.{os.getpid()}.{secrets.token_hex(4)}'
-    try:
-        with open(tmp, 'x', encoding='utf-8') as fh:
-            fh.write(path + '\n')
-    except OSError:
+    # Write-once, relative to the directory's descriptor, and never
+    # through a link: `.ticket-auto` is a directory a worker can write.
+    made = _worker_file.create_new_path(anchor, path + '\n')
+    if not made.ok and made.reason != 'exists':
         return None
-    try:
-        os.link(tmp, anchor)
-    except FileExistsError:
-        pass
-    except OSError:
-        # No hard links on this filesystem: exclusive create, never replace.
-        try:
-            fd = os.open(anchor, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
-        except OSError:
-            fd = None
-        if fd is not None:
-            with os.fdopen(fd, 'w', encoding='utf-8') as fh:
-                fh.write(path + '\n')
-    finally:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
     return read_anchor(anchor)
 
 

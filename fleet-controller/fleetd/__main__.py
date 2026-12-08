@@ -53,6 +53,8 @@ from fleetd.supervisor import (  # noqa: E402
     fleetd_own_log_dir,
 )
 
+from fleetd import control_state as _control_state  # noqa: E402
+
 _ENV_CHECK_SCRIPT = _fleetd_dir.parent / 'lib' / 'fleet-env-check.sh'
 
 # Pseudo-tid for `_notify_gate_stop`'s Slack sidecar/thread bookkeeping — a
@@ -164,6 +166,69 @@ def _run_phase_dispatch_gate(state_dir=None):
     sys.exit(1)
 
 
+def control_state_gate(state_dir=None, environ=None, requires=None):
+    """The state directory fleetd runs on, after the control-state checks.
+
+    With `FLEET_CONTROL_STATE_DIR` unset this returns `state_dir` as given
+    and checks nothing: today's behaviour exactly.
+
+    With it set (control-state-split) every reason in
+    `control_state.refusals` stops the start: one stderr line per reason,
+    each naming the setting at fault and never a value, then exit 1. Not
+    covered by `FLEET_STARTUP_ENV_CHECK=false`, as the phase-dispatch gate
+    is not: a half-set layout would put control files where a worker's
+    files go. When nothing is refused, the control root and the exchange
+    root are created if absent, `FLEET_STATE_DIR` in fleetd's own
+    environment becomes the control root (so every script fleetd runs
+    resolves the same directory), and the control root is returned as the
+    state directory.
+    """
+    env = os.environ if environ is None else environ
+    if not _control_state.split(env):
+        return state_dir
+    before = Path(state_dir) if state_dir else Path(
+        env.get('FLEET_STATE_DIR') or env.get('FLEETD_WORKSPACE') or '.')
+    found = _control_state.refusals(before, env, requires=requires)
+    if found:
+        for refusal in found:
+            print(f'fleetd: {refusal.code}: {refusal.message} — refusing '
+                  f'to start.', file=sys.stderr)
+        # The notice's "already sent" mark is kept in the state directory
+        # used before: the control directory may not exist, or may be the
+        # thing refused, and a mark that cannot be written would repeat the
+        # notice at every restart of a service manager. So the notifier
+        # runs without the control setting.
+        notify_env = {k: v for k, v in os.environ.items()
+                      if k != _control_state.CONTROL_SETTING}
+        _notify_gate_stop(
+            _DEFAULT_FLEET_LIB, before, _STARTUP_PSEUDO_TID,
+            'FLEETD_CONTROL_STATE_REFUSED',
+            '; '.join(f'{r.code} ({r.setting})' for r in found),
+            env=notify_env)
+        sys.exit(1)
+    control = _control_state.control_root(before, env)
+    exchange = _control_state.exchange_root(before, env)
+    for directory in (control, exchange):
+        try:
+            directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        except OSError as exc:
+            print(f'fleetd: cannot create a control-state directory '
+                  f'({exc.strerror or exc}) — refusing to start.',
+                  file=sys.stderr)
+            sys.exit(1)
+    # Made or found: it must now be fleetd's own, a real directory, with no
+    # write bit for group or other.
+    reason = _control_state.check_control_root(control)
+    if reason is not None or not control.is_dir():
+        print(f'fleetd: CONTROL_DIR_UNSAFE: the directory '
+              f'{_control_state.CONTROL_SETTING} names cannot be used '
+              f'({reason or "absent"}) — refusing to start.',
+              file=sys.stderr)
+        sys.exit(1)
+    env['FLEET_STATE_DIR'] = str(control)
+    return str(control)
+
+
 def _line_buffer_stdio():
     """Force line-buffered stdout/stderr.
 
@@ -210,6 +275,7 @@ def main():
             bind = args[i] if i < len(args) else bind
         i += 1
 
+    state_dir = control_state_gate(state_dir)
     _run_startup_env_check(state_dir)
     _run_phase_dispatch_gate(state_dir)
 

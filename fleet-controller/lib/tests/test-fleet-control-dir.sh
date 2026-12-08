@@ -3,8 +3,10 @@
 # lib/fleet-config.sh (control-state-split), and the notifier's own state
 # directory helper in lib/fleet-notify.sh.
 #
-# 1. This release: the two settings are not read, so every helper prints
-#    today's state directory and every per-kind path is the old one.
+# 1. FLEET_CONTROL_STATE_DIR unset: every helper prints today's state
+#    directory and every per-kind path is the old one. (The gate is on since
+#    the start-up refusals exist; _off redefines it to hold the branch
+#    before the flip, which the case table's live=0 rows still name.)
 # 2. The shared case table (fleetd/tests/fixtures/state-files/root-cases.tsv),
 #    which fleetd/tests/test_control_state.py runs against the Python resolver.
 # 3. Laptop use: `set -u`, no fleetd, no state directory.
@@ -59,17 +61,58 @@ _eq() {
   }
 }
 
-# ── This release: nothing is read ────────────────────────────────────────────
+# The branch before the flip, for comparison.
+_off() {
+  _fleet_control_state_live() { return 1; }
+}
 
-test_live_is_off() {
+# ── The gate, and the branch before it ───────────────────────────────────────
+
+test_live_is_on() {
   _sandbox
   _load
-  ! _fleet_control_state_live
+  _fleet_control_state_live
+}
+
+test_exchange_setting_alone_is_today() {
+  _sandbox
+  _load
+  export FLEET_STATE_DIR="$R/state" FLEET_WORKER_EXCHANGE_DIR="$R/xch"
+  _eq "$(_fleet_state_dir "$R/ws")" "$R/state"
+  _eq "$(_fleet_control_dir "$R/ws")" "$R/state"
+  _eq "$(_fleet_exchange_dir T-1 "$R/ws")" "$R/state"
+  _eq "$(_fleet_stop_file T-1 pinger "$R/ws")" "$R/state/ticket-auto-T-1-pinger-stop"
+}
+
+test_state_dir_is_the_control_dir_when_set() {
+  _sandbox
+  _load
+  export FLEET_STATE_DIR="$R/state" FLEET_CONTROL_STATE_DIR="$R/ctl/"
+  _eq "$(_fleet_state_dir "$R/ws")" "$R/ctl"
+  _eq "$(_fleet_state_dir_before "$R/ws")" "$R/state"
+  _eq "$(_fleet_fence_file T-1 "$R/ws")" "$R/ctl/T-1-fence"
+  _eq "$(_fleet_run_file T-1 "$R/ws")" "$R/ctl/T-1-run.json"
+  # A value that is not absolute is not used: the directory used before.
+  export FLEET_CONTROL_STATE_DIR="relative"
+  _eq "$(_fleet_state_dir "$R/ws")" "$R/state"
+}
+
+test_exchange_dir_refuses_a_name_that_is_not_a_ticket_id() {
+  _sandbox
+  _load
+  export FLEET_CONTROL_STATE_DIR="$R/ctl" FLEET_WORKER_EXCHANGE_DIR="$R/xch"
+  local bad out rc
+  for bad in ".." "a/b" "."; do
+    rc=0
+    out=$(_fleet_exchange_dir "$bad" "$R/ws" 2>/dev/null) || rc=$?
+    { [ "$rc" -eq 1 ] && [ -z "$out" ]; } || exit 1
+  done
 }
 
 test_settings_change_nothing() {
   _sandbox
   _load
+  _off
   export FLEET_STATE_DIR="$R/state"
   export FLEET_CONTROL_STATE_DIR="$R/ctl" FLEET_WORKER_EXCHANGE_DIR="$R/xch"
   _eq "$(_fleet_control_dir "$R/ws")" "$R/state"
@@ -82,6 +125,7 @@ test_settings_change_nothing() {
 test_a_broken_setting_is_not_looked_at() {
   _sandbox
   _load
+  _off
   export FLEET_CONTROL_STATE_DIR="relative/ctl"
   _eq "$(_fleet_control_dir "$R/ws")" "$R/ws"
   _eq "$(_fleet_exchange_dir T-1 "$R/ws")" "$R/ws"
@@ -91,6 +135,7 @@ test_a_broken_setting_is_not_looked_at() {
 test_every_per_kind_path_is_the_old_one() {
   _sandbox
   _load
+  _off
   export FLEET_INSTANCE_ID=inst
   export FLEET_CONTROL_STATE_DIR="$R/ctl" FLEET_WORKER_EXCHANGE_DIR="$R/xch"
   _eq "$(_fleet_stop_file T-1 pinger)" "./logs/ticket-auto-T-1-pinger-stop"
@@ -143,9 +188,10 @@ test_split_stop_file_has_the_short_name() {
   export FLEET_CONTROL_STATE_DIR="$R/ctl" FLEET_WORKER_EXCHANGE_DIR="$R/xch"
   _eq "$(_fleet_stop_file T-1 pinger "$R/ws")" "$R/xch/T-1/pinger-stop"
   _eq "$(_fleet_stop_file T-1 watchdog "$R/ws")" "$R/xch/T-1/watchdog-stop"
-  # The kinds that do not move keep the state directory.
-  _eq "$(_fleet_fence_file T-1 "$R/ws")" "$R/ws/T-1-fence"
-  _eq "$(_fleet_run_file T-1 "$R/ws")" "$R/ws/T-1-run.json"
+  # The control kinds are in the control directory, which is the state
+  # directory then.
+  _eq "$(_fleet_fence_file T-1 "$R/ws")" "$R/ctl/T-1-fence"
+  _eq "$(_fleet_run_file T-1 "$R/ws")" "$R/ctl/T-1-run.json"
 }
 
 test_a_refusal_prints_no_path_and_no_value() {
@@ -181,8 +227,8 @@ _case_row() {
   _load
   # shellcheck source=/dev/null
   source "$LIB_DIR/fleet-log-dir.sh"
-  if [ "$live" = "1" ]; then
-    _fleet_control_state_live() { return 0; }
+  if [ "$live" != "1" ]; then
+    _off
   fi
   v=$(_case_value "$state") && [ -n "$v" ] && export FLEET_STATE_DIR="$v"
   v=$(_case_value "$control") && [ -n "$v" ] && export FLEET_CONTROL_STATE_DIR="$v"
@@ -195,7 +241,7 @@ _case_row() {
   _eq "$got" "$(_case_value "$want_control")"
   got=$(_fleet_exchange_dir T-1 "$ws") || got='!refused'
   _eq "$got" "$(_case_value "$want_exchange")"
-  got=$(fleet_log_dir_or "$(_fleet_state_dir "$ws")")
+  got=$(fleet_log_dir_or "$(_fleet_state_dir_before "$ws")")
   _eq "$got" "$(_case_value "$want_log")"
 }
 
@@ -224,51 +270,71 @@ _case_table() {
 
 # ── The notifier's own state directory ───────────────────────────────────────
 
-test_notify_dir_is_the_callers_dir_without_fleet_config() {
+test_notify_dir_unset_is_the_callers_dir() {
   _sandbox
   # shellcheck source=/dev/null
   source "$LIB_DIR/fleet-notify.sh"
   if declare -f _fleet_control_dir_or >/dev/null; then exit 1; fi
-  export FLEET_STATE_DIR="$R/state" FLEET_CONTROL_STATE_DIR="$R/ctl"
+  export FLEET_STATE_DIR="$R/state"
   _eq "$(_fleet_notify_state_dir "$R/ws")" "$R/ws"
   _eq "$(fleet_epic_walkthrough_sidecar E-1 "$R/ws")" "$R/ws/E-1-walkthrough-notify.json"
-}
-
-test_notify_dir_is_the_callers_dir_with_fleet_config() {
-  _sandbox
   _load
-  # shellcheck source=/dev/null
-  source "$LIB_DIR/fleet-notify.sh"
-  export FLEET_STATE_DIR="$R/state" FLEET_CONTROL_STATE_DIR="$R/ctl"
   # The caller's directory as given, not FLEET_STATE_DIR: unchanged.
   _eq "$(_fleet_notify_state_dir "$R/ws")" "$R/ws"
   _eq "$(_fleet_notify_state_dir "rel/dir")" "rel/dir"
   _eq "$(fleet_epic_walkthrough_sidecar E-1 "$R/ws")" "$R/ws/E-1-walkthrough-notify.json"
 }
 
-test_notify_marks_are_written_in_the_callers_dir() {
+test_notify_marks_unset_are_written_in_the_callers_dir() {
   _sandbox
   _load
   # shellcheck source=/dev/null
   source "$LIB_DIR/fleet-notify.sh"
-  export FLEET_CONTROL_STATE_DIR="$R/ctl" FLEET_WORKER_EXCHANGE_DIR="$R/xch"
+  export FLEET_WORKER_EXCHANGE_DIR="$R/xch"
   unset SLACK_BOT_TOKEN SLACK_CHANNEL
   fleet_epic_walkthrough_claim E-1 "$R/ws" 3 || exit 1
   [ -f "$R/ws/E-1-walkthrough-notify.json" ] && [ -z "$(ls -A "$R/ctl")" ]
 }
 
+# With the setting set the marks are in the control directory, whatever the
+# caller passed and whether or not fleet-config.sh is loaded: one set of marks.
 test_notify_dir_split_is_the_control_dir() {
   _sandbox
-  _load
   # shellcheck source=/dev/null
   source "$LIB_DIR/fleet-notify.sh"
-  _fleet_control_state_live() { return 0; }
-  export FLEET_CONTROL_STATE_DIR="$R/ctl"
+  export FLEET_CONTROL_STATE_DIR="$R/ctl/"
   _eq "$(_fleet_notify_state_dir "$R/ws")" "$R/ctl"
-  # A setting that cannot be used falls back to the caller's directory:
-  # a notifier never fails on it (the start-up check refuses it instead).
-  export FLEET_CONTROL_STATE_DIR="relative"
-  _eq "$(_fleet_notify_state_dir "$R/ws")" "$R/ws"
+  _load
+  _eq "$(_fleet_notify_state_dir "$R/ws")" "$R/ctl"
+  _eq "$(_fleet_notify_state_dir "$R/other")" "$R/ctl"
+  fleet_epic_walkthrough_claim E-1 "$R/ws" 3 || exit 1
+  [ -f "$R/ctl/E-1-walkthrough-notify.json" ] && [ ! -e "$R/ws/E-1-walkthrough-notify.json" ]
+}
+
+# A setting that cannot be used: no directory, rc 1, one stderr line that
+# names the setting and not its value, and no mark written anywhere. No
+# fallback to the caller's directory (two processes would each send once).
+test_notify_dir_unusable_setting_has_no_fallback() {
+  _sandbox
+  # shellcheck source=/dev/null
+  source "$LIB_DIR/fleet-notify.sh"
+  export FLEET_CONTROL_STATE_DIR="zz-marker-value"
+  local out rc=0 with
+  for with in without with; do
+    [ "$with" = "with" ] && _load
+    rc=0
+    out=$(_fleet_notify_state_dir "$R/ws" 2>"$R/err") || rc=$?
+    { [ "$rc" -eq 1 ] && [ -z "$out" ]; } || exit 1
+    grep -q 'FLEET_CONTROL_STATE_DIR' "$R/err" || exit 1
+    if grep -q 'zz-marker-value' "$R/err"; then exit 1; fi
+  done
+  if fleet_epic_walkthrough_claim E-1 "$R/ws" 3 2>/dev/null; then exit 1; fi
+  [ -z "$(ls -A "$R/ws")" ] || exit 1
+  # A sender returns 0 and writes nothing.
+  export SLACK_BOT_TOKEN=x SLACK_CHANNEL=y
+  curl() { echo '{"ok":true,"ts":"1.2"}'; }
+  fleet_slack_post T-1 "$R/ws" "text" >/dev/null 2>&1 || exit 1
+  [ -z "$(ls -A "$R/ws")" ]
 }
 
 FILTER="${1:-}"

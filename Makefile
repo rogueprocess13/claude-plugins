@@ -167,6 +167,7 @@ test-lib:
 	bash ticket-auto-pipeline/lib/tests/test-spawn-helper.sh
 	bash ticket-auto-pipeline/lib/tests/test-spawn-skill-qualified.sh
 	bash ticket-auto-pipeline/lib/tests/test-worker-hooks.sh
+	bash ticket-auto-pipeline/lib/tests/test-worker-exchange.sh
 	bash ticket-auto-pipeline/lib/tests/test-agent-activity.sh
 	bash ticket-auto-pipeline/lib/tests/test-tool-error-capture.sh
 	bash ticket-auto-pipeline/lib/tests/test-error-handler.sh
@@ -413,6 +414,13 @@ test-fleetd:
 	python3 -m pytest fleet-controller/fleetd/tests/test_state_files_complete.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_state_files_static.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_control_state.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_worker_file.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_worker_file_sites.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_exchange.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_control_state_refusals.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_state_layout.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_store_readonly_spike.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_scratch_dir_cases.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_router_step_parity.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_router_step_supervisor.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_phase_dispatch_coverage.py -v

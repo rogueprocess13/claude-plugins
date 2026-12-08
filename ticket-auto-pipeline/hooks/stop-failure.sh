@@ -63,6 +63,19 @@ case "$TID" in
 esac
 
 LOG_FILE="${FLEET_STATE_DIR}/${TID}-pipeline.log"
+# control-state-split: with FLEET_WORKER_EXCHANGE_DIR set the state directory
+# is fleetd's control directory, which holds no pipeline log. The log is in
+# the log dir fleetd exports to every worker, always absolute.
+_xroot=""
+case "${FLEET_CONTROL_STATE_DIR:-}" in /*) _xroot="${FLEET_WORKER_EXCHANGE_DIR:-}" ;; esac
+case "$_xroot" in
+/*)
+  case "${FLEET_PIPELINE_LOG_DIR:-}" in
+  /*) LOG_FILE="${FLEET_PIPELINE_LOG_DIR%/}/${TID}-pipeline.log" ;;
+  *) exit 0 ;;
+  esac
+  ;;
+esac
 [ -f "$LOG_FILE" ] || exit 0
 
 echo "$(date -u +%Y-%m-%dT%H:%M:%SZ)|META|worker-api-error|warn|turn ended on API error (session=${SESSION_ID})" >>"$LOG_FILE"

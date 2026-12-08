@@ -1,0 +1,75 @@
+# ticket-tmp-cases.tsv: the accept and refuse table of the scratch directory
+# (control-state-split, design D8).
+# Read by lib/tests/test-ticket-tmp.sh (bash: ticket_tmp_dir and
+# ticket_tmp_trusted) and by fleet-controller's
+# fleetd/tests/test_scratch_dir_cases.py (Python: phase_dispatch.ticket_tmp_dir),
+# so both languages answer every "dir" row the same way. fleetd has no file
+# check of its own, so the "file" rows are run by bash alone.
+#
+# Format: one case per line, exactly 9 fields separated by one TAB. Lines that
+# start with "#" and blank lines are skipped. No field is empty ("-" = none).
+#   1 id        case name
+#   2 what      dir  = ticket_tmp_dir on a directory
+#               file = ticket_tmp_trusted on a file in an accepted directory
+#   3 owner     TICKET_TMP_OWNER_UID: "-" unset, "me" the caller's uid,
+#               "other" a uid that is not the caller's, "bad" not a number
+#   4 group     TICKET_TMP_GROUP_GID: "-" unset, "mine" the caller's group,
+#               "other" a group that is not the caller's, "bad" not a number
+#   5 explicit  yes = TICKET_TMP_DIR names the path, no = TICKET_TMP_DIR unset
+#   6 kind      what is at the path: dir, missing, link (a symbolic link to
+#               a thing of that mode), file
+#   7 mode      its mode as chmod takes it, "-" for missing
+#   8 expect    accept, refuse, or second-user. A second-user row needs a
+#               file or directory owned by another Linux user, so it cannot
+#               be built here: both tests skip it with the reason
+#               "second user, Phase 6".
+#   9 note
+#
+# A "dir" row with expect=accept also holds that the directory printed is the
+# path; with kind=missing and owner "-" that it was created 0700; with
+# kind=missing and an owner set that it was not created.
+# Neither setting: the rule as it was.
+today_700	dir	-	-	yes	dir	700	accept	the private directory
+today_missing	dir	-	-	yes	missing	-	accept	created 0700
+today_755	dir	-	-	yes	dir	755	refuse	group and other may read
+today_2770	dir	-	-	yes	dir	2770	refuse	a group directory without the settings
+today_link	dir	-	-	yes	link	700	refuse	a symbolic link to a good directory
+today_file	dir	-	-	yes	file	600	refuse	not a directory
+# Both settings: explicit path, exact owner, exact group, mode 2770, never created.
+named_2770	dir	me	mine	yes	dir	2770	accept	the group directory
+named_missing	dir	me	mine	yes	missing	-	refuse	not created in this mode
+named_no_explicit	dir	me	mine	no	dir	2770	refuse	the per-uid default differs per user
+named_700	dir	me	mine	yes	dir	700	refuse	the private mode is not the group mode
+named_770	dir	me	mine	yes	dir	770	refuse	no set-group-id bit
+named_2775	dir	me	mine	yes	dir	2775	refuse	others may read
+named_2750	dir	me	mine	yes	dir	2750	refuse	the group may not write
+named_3770	dir	me	mine	yes	dir	3770	refuse	exactly 2770, no other bit
+named_link	dir	me	mine	yes	link	2770	refuse	a symbolic link to a good directory
+named_file	dir	me	mine	yes	file	660	refuse	not a directory
+named_owner_differs	dir	other	mine	yes	dir	2770	refuse	owned by the caller, another owner named
+named_group_differs	dir	me	other	yes	dir	2770	refuse	another group named
+# One setting without the other, or a value that is not a number.
+owner_only_2770	dir	me	-	yes	dir	2770	refuse	the group is not named
+owner_only_700	dir	me	-	yes	dir	700	refuse	no fall back to the rule as it was
+group_only_700	dir	-	mine	yes	dir	700	refuse	the owner is not named
+owner_not_a_number	dir	bad	mine	yes	dir	2770	refuse	-
+group_not_a_number	dir	me	bad	yes	dir	2770	refuse	-
+# Two Linux users.
+two_users_worker_reads_control_dir	dir	other	mine	yes	dir	2770	second-user	owned by the named owner, the caller is in the group: accept
+two_users_third_owner	dir	other	mine	yes	dir	2770	second-user	owned by a user who is neither the caller nor the named owner: refuse
+two_users_caller_not_in_group	dir	other	other	yes	dir	2770	second-user	the caller cannot enter the directory: refuse
+# Files: regular, not a link, no group or other write; the caller's, or the named owner's.
+file_600	file	-	-	yes	file	600	accept	-
+file_644	file	-	-	yes	file	644	accept	others may read
+file_664	file	-	-	yes	file	664	refuse	the group may write
+file_602	file	-	-	yes	file	602	refuse	others may write
+file_link	file	-	-	yes	link	600	refuse	a symbolic link to a good file
+file_dir	file	-	-	yes	dir	700	refuse	not a regular file
+file_missing	file	-	-	yes	missing	-	refuse	-
+named_file_640	file	me	mine	yes	file	640	accept	the caller is the named owner
+named_file_660	file	me	mine	yes	file	660	refuse	the group may write
+named_file_link	file	me	mine	yes	link	640	refuse	a symbolic link to a good file
+named_file_mine_other_owner	file	other	mine	yes	file	640	accept	the caller's own file, another owner named
+two_users_file_of_named_owner	file	other	mine	yes	file	640	second-user	the named owner's file, read by the other user: accept
+two_users_file_of_named_owner_660	file	other	mine	yes	file	660	second-user	the named owner's file, group writable: refuse
+two_users_file_of_third_user	file	other	mine	yes	file	640	second-user	a file of a user who is neither: refuse

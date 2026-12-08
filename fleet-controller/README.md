@@ -213,7 +213,31 @@ Health API: `GET http://127.0.0.1:21001/health` → live workers, queue depth, c
 | Spawn instructions printed, unconsumed | Forks `claude` directly |
 | No health endpoint | `GET /health` |
 
-Single-instance enforced via `fcntl.flock` on a pidfile (default `/tmp/ticket-auto-<euid>/fleetd.pid`, the private per-user scratch dir; override with `FLEETD_PIDFILE` or `--pidfile`). On restart it verifies surviving PIDs against `/proc/<pid>/stat` start time before adopting them, so a recycled PID can't be mistaken for a live worker.
+Single-instance enforced via `fcntl.flock` on a pidfile (default `/tmp/ticket-auto-<euid>/fleetd.pid`, the private per-user scratch dir, or `<FLEET_CONTROL_STATE_DIR>/fleetd.pid` when that setting is set; override with `FLEETD_PIDFILE` or `--pidfile`). On restart it verifies surviving PIDs against `/proc/<pid>/stat` start time before adopting them, so a recycled PID can't be mistaken for a live worker.
+
+## Control and exchange directories
+
+Optional, off by default. `FLEET_CONTROL_STATE_DIR`, `FLEET_WORKER_EXCHANGE_DIR` and an absolute `FLEET_PIPELINE_LOG_DIR`, set together, put fleetd's own files (store, queue, fence, run registry, exit records, the notifier's marks, the pidfile) in one directory, the few files a worker and fleetd hand to each other in `<exchange>/<ticket>/`, and the per-ticket logs in the log dir. The two path settings are not in `features.json` (that catalogue holds boolean and enum settings).
+
+**This is a layout, not a protection.** fleetd and its workers are one Linux user, so a worker can still write every one of these directories. What stays forgeable by a worker: the control directory itself (store, fence, run registry, queue, fleetd's copies of hook records, the notifier's marks), another ticket's exchange files, its own hook record until it exits, and every worker-written input that a control decision reads (the pipeline log, manifests, the outbox, `notes.md`, the plan, `runs.jsonl`, liveness; `docs/control-trust-debt.md`). The layout exists so that a later release, which runs workers as a second user, has directories to give and to withhold.
+
+**With the settings set:**
+
+- There is no migration yet. fleetd refuses to start (`NOT_MIGRATED`) when the state directory used before holds a store, a spawn queue, a fence or a run record and the control directory holds none. Use the settings on a new deployment only.
+- Going back is not symmetric. Files fleetd made in the control directory are not read after the settings are removed; fleetd then runs on the old state directory again.
+- A person's shell needs the same settings. `fleet-dispatch.sh`, the dashboard and `fleet-stop.sh` need `FLEET_CONTROL_STATE_DIR`; pipeline scripts a person runs (`cancel.sh`, `detect-resume.sh`) need `FLEET_STATE_DIR` set to the control directory.
+- The Stop hooks look the ticket up in fleetd's store from inside the worker. That works with one user. It will not work as it is when workers are a second user without write access to the control directory.
+- A control setting that is not an absolute path: fleetd refuses to start, the notifier sends nothing and prints one stderr line that names the setting, and `/fleet-controller:fleet-env-check` shows a failing `CONTROL_STATE` row.
+- `FLEET_BOARD_PUSHER_ENABLE=false` is refused (`PUSHER_OFF`).
+
+- fleetd also refuses to start when the control directory is inside the workers' scratch directory, the fleetd workspace or the state directory used before (`ROOTS_NESTED`); when it exists and is a symbolic link, another user's, or writable by its group or by others, or its parent is writable by another user and not sticky (`CONTROL_DIR_UNSAFE`; make it with `mkdir -m 700`); and when the kernel setting `fs.protected_hardlinks` is not 1 (`HARDLINKS_UNPROTECTED`).
+- `FLEET_WORKER_EXCHANGE_DIR` without `FLEET_CONTROL_STATE_DIR` is read by nothing: not by fleetd, not by the worker's hooks, not by the stop-file code.
+
+**Without the settings, one thing changed in 0.84.0:** fleetd no longer writes through a symbolic link or a FIFO at the name of the pipeline log, the heartbeat log, `runs.jsonl` and its lock, or the log-dir anchor, and no longer reads a ticket manifest, the Stop hook's record or a worker's output capture through one. Other reads of those files are not changed yet.
+
+- **What a refusal looks like.** A refusal is one line on fleetd's stderr (the file fleetd's output goes to, `fleetd.log` in the usual start script): `fleetd: <what> refused (<reason>): <path>`, with a reason of `link`, `not-regular`, `oversize`, `malformed`, `wrong-type`, `bad-name` or `error`. It is printed once per file and reason for the life of the process, the loop goes on, a refused read counts as "nothing there" and a refused write is skipped. A line fleetd would have appended is dropped.
+- **What to do.** A deployment whose log dir holds symbolic links at these names (for example a pipeline log that is a link to another disk) must replace them with real files, or make the directory itself the link.
+- **Snapshots with hard links are tolerated.** A file with a second hard link is read and written as before, with one warning per file (`fleetd: warning: <path> has a second hard link; the write goes on`). So a snapshot of a logs or tickets directory made with hard links (`cp -al`, rsnapshot) costs nothing. The link count is a best-effort check against accidents and never a protection: it can change between the check and the write. What stops a user from hard-linking a file they do not own is the kernel setting `fs.protected_hardlinks=1`.
 
 ## HTTP API
 
@@ -323,6 +347,9 @@ Rollout: stay on `inherit`, read `<state dir>/worker-env-report.json` (names and
 | Variable | Default | Meaning |
 |----------|---------|---------|
 | `FLEET_STATE_DIR` | (workspace) | Spawn queue, stop files, run registry, fence markers |
+| `FLEET_CONTROL_STATE_DIR` | (unset) | An absolute directory for fleetd's own files (store, queue, fence, run registry). Set it together with `FLEET_WORKER_EXCHANGE_DIR` and an absolute `FLEET_PIPELINE_LOG_DIR`; fleetd refuses to start on a half-set layout. It then replaces `FLEET_STATE_DIR`, and the default pidfile is in it. A layout, not a protection: fleetd and its workers are one Linux user. Needs ticket-auto-pipeline 0.195.0. No migration of an existing deployment yet. See "Control and exchange directories" below |
+| `FLEET_WORKER_EXCHANGE_DIR` | (unset) | An absolute directory; each ticket gets `<dir>/<ticket>/` for the Stop hook's record, the stop files and the background-process ledger. Read only with `FLEET_CONTROL_STATE_DIR` set |
+| `TICKET_TMP_OWNER_UID`, `TICKET_TMP_GROUP_GID` | (unset) | For a later layout with two Linux users; leave unset. Both set (numbers): `TICKET_TMP_DIR` must be set, the scratch directory is not created, and it is accepted only with exactly that owner, that group and mode `2770`. One without the other is refused |
 | `FLEET_INSTANCE_ID` | `default` | Namespace for stop files and queues |
 | `FLEET_FENCE_ENFORCE` | true | Generation fencing in `flow.sh` |
 | `FLEET_QUEUE_LOCK_TIMEOUT` | 5 | Seconds to wait for queue `flock` |
