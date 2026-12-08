@@ -161,15 +161,34 @@ class WriteSites(_Zone):
                 self.assertFalse(made.exists())
                 target.unlink()
 
-    def test_second_hard_link_is_refused(self):
+    def test_second_hard_link_still_gets_the_line_with_one_warning(self):
+        # A snapshot made with hard links (`cp -al`) must not cost fleetd's
+        # own lines: the gate-stop marker and the worker-exit line are what
+        # stop a loop.
         for label, target, call in _write_sites(self):
             with self.subTest(site=label):
                 worker_file._reported.clear()
-                os.link(self.victim, target)
+                snapshot = Path(self._tmp.name) / 'snapshot-copy'
+                target.write_text('before\n')
+                os.link(target, snapshot)
                 _, err = self.quiet(call)
-                self.assertEqual(self.victim.read_text(), VICTIM_TEXT)
-                self.assertIn('refused (hard-link)', err)
+                self.quiet(call)
+                text = target.read_text()
+                self.assertTrue(text.startswith('before\n'), text)
+                self.assertGreaterEqual(text.count('\n'), 2, text)
+                self.assertNotIn('refused', err)
+                self.assertEqual(err.count('second hard link'), 1, err)
                 target.unlink()
+                snapshot.unlink()
+
+    def test_hard_linked_pipeline_log_still_gets_the_gate_stop_marker(self):
+        self.log.write_text('2026-01-01T00:00:00Z|META|schema|info|1\n')
+        os.link(self.log, Path(self._tmp.name) / 'log-snapshot')
+        self.quiet(lambda: gate_hold._append(
+            str(self.log),
+            ['2026-01-01T00:00:01Z|META|gate-stop|fail|TEST_CODE']))
+        self.assertIn('|META|gate-stop|fail|TEST_CODE\n',
+                      self.log.read_text())
 
     def test_fifo_does_not_block(self):
         for label, target, call in _write_sites(self):
@@ -311,7 +330,35 @@ class ManifestRead(_Zone):
         self.assertEqual(self.read(), {'stage': 'Ready'})
 
     def test_absent(self):
-        self.assertIsNone(self.read())
+        worker_file._reported.clear()
+        got, err = self.quiet(self.read)
+        self.assertIsNone(got)
+        self.assertEqual(err, '')
+
+    def test_hard_linked_manifest_still_reads(self):
+        # A snapshot of the tickets directory made with hard links must not
+        # turn every manifest read into "not confirmed".
+        self.manifest.write_text(json.dumps({'stage': 'Ready'}))
+        os.link(self.manifest, Path(self._tmp.name) / 'manifest-snapshot')
+        worker_file._reported.clear()
+        got, err = self.quiet(self.read)
+        self.quiet(self.read)
+        self.assertEqual(got, {'stage': 'Ready'})
+        self.assertEqual(err.count('second hard link'), 1, err)
+        self.assertNotIn('refused', err)
+
+    def test_a_refused_manifest_is_one_log_line(self):
+        other = Path(self._tmp.name) / 'other.json'
+        other.write_text(json.dumps({'stage': 'Done'}))
+        os.symlink(other, self.manifest)
+        worker_file._reported.clear()
+        _, err = self.quiet(lambda: (self.read(), self.read(), self.read()))
+        self.assertEqual(err.splitlines(), [
+            f'fleetd: manifest read refused (link): {self.manifest}'])
+        self.manifest.unlink()
+        self.manifest.write_text('{"stage": ')
+        _, err = self.quiet(self.read)
+        self.assertIn('manifest read refused (malformed)', err)
 
     def test_fifo_does_not_block_and_reads_as_none(self):
         os.mkfifo(self.manifest)
@@ -349,6 +396,16 @@ class HookRecordRead(_Zone):
         self.path().write_text(json.dumps({'last_assistant_message': 'hi'}))
         self.assertEqual(sup._read_hook_capture(self.dir, TID, 3),
                          {'last_assistant_message': 'hi'})
+
+    def test_a_refused_record_is_one_log_line_and_absent_is_none(self):
+        worker_file._reported.clear()
+        _, err = self.quiet(lambda: sup._read_hook_capture(self.dir, TID, 3))
+        self.assertEqual(err, '')
+        os.symlink(self.victim, self.path())
+        _, err = self.quiet(lambda: (sup._read_hook_capture(self.dir, TID, 3),
+                                     sup._read_hook_capture(self.dir, TID, 3)))
+        self.assertEqual(err.splitlines(), [
+            f'fleetd: hook record read refused (link): {self.path()}'])
 
     def test_absent_link_fifo_list_and_garbage_read_as_empty(self):
         self.assertEqual(sup._read_hook_capture(self.dir, TID, 3), {})
@@ -396,6 +453,36 @@ class OutputCapture(_Zone):
             self.assertEqual(
                 phase_dispatch.worker_return_text(self.capture), '')
             self.assertIsNone(phase_dispatch.worker_cost_usd(self.capture))
+
+    def test_single_line_envelope_larger_than_the_window_reads_as_before(self):
+        # 9 MiB in one line, over the 8 MiB tail window: the tail alone is
+        # not JSON, so the whole file is read. Same text and cost as a plain
+        # read of the file gives.
+        result = 'R' * (9 * 1024 * 1024)
+        self.capture.write_text(json.dumps(
+            {'type': 'result', 'result': result, 'total_cost_usd': 3.5}))
+        self.assertGreater(self.capture.stat().st_size,
+                           worker_file.TAIL_WINDOW)
+        plain = json.loads(self.capture.read_text())
+        worker_file._reported.clear()
+        text, err = self.quiet(
+            lambda: phase_dispatch.worker_return_text(self.capture))
+        self.assertEqual(text, plain['result'])
+        self.assertEqual(phase_dispatch.worker_cost_usd(self.capture),
+                         plain['total_cost_usd'])
+        self.assertEqual(err, '')
+
+    def test_single_line_envelope_over_the_capture_limit_is_one_line(self):
+        self.capture.write_text(json.dumps({'result': 'x' * 5000}))
+        worker_file._reported.clear()
+        with mock.patch.object(worker_file, 'TAIL_WINDOW', 1024), \
+                mock.patch.object(worker_file, 'CAPTURE_LIMIT', 2048):
+            got, err = self.quiet(lambda: (
+                phase_dispatch.worker_return_text(self.capture),
+                phase_dispatch.worker_cost_usd(self.capture)))
+        self.assertEqual(got, ('', None))
+        self.assertEqual(err.splitlines(), [
+            f'fleetd: capture read refused (oversize): {self.capture}'])
 
     def test_bytes_that_are_not_utf8_do_not_raise(self):
         self.capture.write_bytes(b'\xff\xfe not json\n')

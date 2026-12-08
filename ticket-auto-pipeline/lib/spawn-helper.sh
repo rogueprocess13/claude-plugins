@@ -99,6 +99,9 @@ _worker_state_dir() {
 # Usage: _worker_exchange_dir [tid]
 _worker_exchange_dir() {
   local tid="${1:-${TICKET_ID:-}}" root="${FLEET_WORKER_EXCHANGE_DIR:-}"
+  # Never the exchange setting alone: fleetd reads the exchange directory
+  # only when its control directory is set, and sets both for a worker.
+  case "${FLEET_CONTROL_STATE_DIR:-}" in /*) ;; *) return 1 ;; esac
   case "$root" in /*) ;; *) return 1 ;; esac
   case "$tid" in "" | . | .. | */*) return 1 ;; esac
   while [ "$root" != "/" ] && [ "${root%/}" != "$root" ]; do root="${root%/}"; done

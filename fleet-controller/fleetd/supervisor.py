@@ -176,7 +176,7 @@ FLEETD_BIND = os.environ.get('FLEETD_BIND', '127.0.0.1')
 
 # Linear identifier shape — epic ids (INIT-42) and ticket ids (CRE-101).
 # Request-derived ids must match before reaching any file path or shell.
-_ID_RE = re.compile(r'^[A-Z][A-Z0-9-]*-\d+$')
+_ID_RE = re.compile(r'^[A-Z][A-Z0-9-]*-\d+\Z')
 
 # Fallback workspace — the fleet state dir when FLEET_STATE_DIR is unset.
 # In the container this is the tickets directory.
@@ -2176,7 +2176,8 @@ def _notify_worker_event(fleet_lib_dir, state_dir, tid, event_type, detail=''):
         pass
 
 
-def _notify_gate_stop(fleet_lib_dir, state_dir, tid, gate_stop_code, detail=''):
+def _notify_gate_stop(fleet_lib_dir, state_dir, tid, gate_stop_code, detail='',
+                      env=None):
     """Fire `fleet_notify_gate_stop <tid> <state_dir> <code> [detail]`.
 
     Same shell-out shape as `_notify_worker_event`/`_notify_hold` above —
@@ -2200,7 +2201,7 @@ def _notify_gate_stop(fleet_lib_dir, state_dir, tid, gate_stop_code, detail=''):
              f'fleet_notify_gate_stop {shlex.quote(tid)} '
              f'{shlex.quote(str(state_dir))} {shlex.quote(gate_stop_code)} '
              f'{shlex.quote(detail)}'],
-            timeout=15, capture_output=True,
+            timeout=15, capture_output=True, env=env,
         )
     except (OSError, subprocess.SubprocessError):
         pass
@@ -3292,8 +3293,12 @@ def _build_worker_env(cmd, tid, generation, state_dir, worker_log_dir,
         try:
             fleet_values[_control_state.EXCHANGE_SETTING] = str(
                 _control_state.exchange_root(state_dir))
+            # The pipeline's scripts read the exchange setting only beside
+            # the control setting, so a worker gets both or neither.
+            fleet_values[_control_state.CONTROL_SETTING] = str(
+                _control_state.control_root(state_dir))
         except _control_state.ControlStateError:
-            pass
+            fleet_values.pop(_control_state.EXCHANGE_SETTING, None)
     # state-root-anchor D6: the resolved, absolute per-ticket log dir, so a
     # worker never falls back to its own cwd's ./logs.
     fleet_values['FLEET_PIPELINE_LOG_DIR'] = worker_log_dir

@@ -35,6 +35,14 @@ def ok_requires():
 class _Sandbox(unittest.TestCase):
 
     def setUp(self):
+        # Private directories, whatever the caller's umask: a parent another
+        # user can write is itself a refusal (CONTROL_DIR_UNSAFE).
+        self.addCleanup(os.umask, os.umask(0o077))
+        # The host's kernel setting is not what these cases are about.
+        self._hardlinks = mock.patch.object(
+            cs, '_protected_hardlinks', return_value='1')
+        self._hardlinks.start()
+        self.addCleanup(self._hardlinks.stop)
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.root = Path(self._tmp.name).resolve()
@@ -80,7 +88,7 @@ class Refusals(_Sandbox):
     def test_a_new_deployment_is_not_refused(self):
         self.assertEqual(self.codes(), [])
         # Also with no REPOS_ROOT and with directories that exist.
-        (self.root / 'ctl').mkdir()
+        (self.root / 'ctl').mkdir(mode=0o700)
         del self.env['REPOS_ROOT']
         self.assertEqual(self.codes(), [])
 
@@ -174,6 +182,128 @@ class Refusals(_Sandbox):
     def test_the_control_root_as_the_old_state_dir_is_not_a_migration(self):
         (self.root / 'ctl').mkdir()
         self.assertEqual(self.codes(state=self.root / 'ctl'), [])
+
+    def test_repos_root_is_read_from_claude_md_as_the_env_check_does(self):
+        project = self.root / 'project'
+        project.mkdir()
+        (project / 'CLAUDE.md').write_text(
+            '# Project\n\n`REPOS_ROOT` = `' + f'{self.root}/repos' + '`\n')
+        env = dict(self.env)
+        del env['REPOS_ROOT']
+        env[cs.CONTROL_SETTING] = f'{self.root}/repos/ctl'
+        self.assertEqual(
+            [r.code for r in cs.refusals(self.state, env,
+                                         requires=ok_requires)], [])
+        found = cs.refusals(self.state, env, requires=ok_requires,
+                            project_dir=project)
+        self.assertEqual([r.code for r in found], ['ROOTS_NESTED'])
+        self.assertIn('REPOS_ROOT', found[0].message)
+        # The environment wins over the file.
+        self.assertEqual(cs.repos_root({'REPOS_ROOT': '/elsewhere'}, project),
+                         Path('/elsewhere'))
+        self.assertIsNone(cs.repos_root({'REPOS_ROOT': 'relative'}, project))
+
+    def test_the_control_root_in_the_scratch_dir_the_workspace_or_the_old_state_dir(self):
+        for name in ('tmp', 'ws'):
+            (self.root / name).mkdir()
+        cases = {
+            'scratch': dict(self.env, TICKET_TMP_DIR=f'{self.root}/tmp',
+                            **{cs.CONTROL_SETTING: f'{self.root}/tmp/ctl'}),
+            'scratch itself': dict(self.env, TICKET_TMP_DIR=f'{self.root}/ctl'),
+            'workspace': dict(self.env, FLEETD_WORKSPACE=f'{self.root}/ws',
+                              **{cs.CONTROL_SETTING: f'{self.root}/ws/ctl'}),
+            'old state dir': dict(self.env, **{
+                cs.CONTROL_SETTING: f'{self.root}/state/ctl'}),
+        }
+        for label, env in cases.items():
+            with self.subTest(case=label):
+                found = cs.refusals(self.state, env, requires=ok_requires)
+                self.assertEqual([r.code for r in found], ['ROOTS_NESTED'])
+                self.assertNotIn(str(self.root), found[0].message)
+        # The default scratch directory, with no TICKET_TMP_DIR.
+        env = dict(self.env)
+        env[cs.CONTROL_SETTING] = f'/tmp/ticket-auto-{os.geteuid()}/ctl'
+        self.assertIn('ROOTS_NESTED', self.codes(env))
+
+    def test_an_existing_control_root_must_be_private_and_real(self):
+        ctl = self.root / 'ctl'
+        ctl.mkdir(mode=0o700)
+        self.assertEqual(self.codes(), [])
+        for mode in (0o770, 0o707, 0o1777, 0o720):
+            with self.subTest(mode=oct(mode)):
+                os.chmod(ctl, mode)
+                self.assertEqual(self.codes(), ['CONTROL_DIR_UNSAFE'])
+        ctl.rmdir()
+        (self.root / 'real').mkdir(mode=0o700)
+        ctl.symlink_to(self.root / 'real')
+        found = cs.refusals(self.state, self.env, requires=ok_requires)
+        self.assertEqual([r.code for r in found], ['CONTROL_DIR_UNSAFE'])
+        self.assertNotIn(str(self.root), found[0].message)
+
+    def test_a_parent_another_user_can_write_must_be_sticky(self):
+        parent = self.root / 'shared'
+        parent.mkdir()
+        env = dict(self.env)
+        env[cs.CONTROL_SETTING] = f'{parent}/deep/ctl'
+        for mode, want in ((0o700, []), (0o755, []), (0o1777, []),
+                           (0o775, ['CONTROL_DIR_UNSAFE']),
+                           (0o777, ['CONTROL_DIR_UNSAFE'])):
+            with self.subTest(mode=oct(mode)):
+                os.chmod(parent, mode)
+                self.assertEqual(self.codes(env), want)
+        os.chmod(parent, 0o700)
+
+    def test_the_kernel_setting_must_be_one(self):
+        for value in ('0', '', None, '2'):
+            with self.subTest(value=value), mock.patch.object(
+                    cs, '_protected_hardlinks', return_value=value):
+                found = cs.refusals(self.state, self.env,
+                                    requires=ok_requires)
+                self.assertEqual([r.code for r in found],
+                                 ['HARDLINKS_UNPROTECTED'])
+                self.assertIn('fs.protected_hardlinks', found[0].message)
+        self._hardlinks.stop()
+        try:
+            setting = self.root / 'protected_hardlinks'
+            with mock.patch.object(cs, 'PROTECTED_HARDLINKS', str(setting)):
+                self.assertIsNone(cs._protected_hardlinks())
+                setting.write_text('1\n')
+                self.assertEqual(cs._protected_hardlinks(), '1')
+        finally:
+            self._hardlinks.start()
+
+    def test_with_the_control_root_as_the_state_dir_the_workspace_is_examined(self):
+        ws = self.root / 'ws'
+        ws.mkdir()
+        (self.root / 'ctl').mkdir(mode=0o700)
+        env = dict(self.env, FLEETD_WORKSPACE=str(ws))
+        ctl = self.root / 'ctl'
+        self.assertEqual(self.codes(env, state=ctl), [])
+        (ws / 'T-1-run.json').write_text('{}')
+        self.assertEqual(self.codes(env, state=ctl), ['NOT_MIGRATED'])
+        (ctl / 'T-9-fence').write_text('{}')
+        self.assertEqual(self.codes(env, state=ctl), [])
+
+    def test_more_files_show_a_deployment_in_use(self):
+        for name in ('T-1-last-generation', 'T-1-post-dispatch.json'):
+            with self.subTest(file=name):
+                (self.state / name).write_text('1')
+                self.assertEqual(self.codes(), ['NOT_MIGRATED'])
+                (self.state / name).unlink()
+        (self.state / 'kill-requests').mkdir()
+        self.assertEqual(self.codes(), ['NOT_MIGRATED'])
+        (self.state / 'kill-requests').rmdir()
+        (self.state / 'notes.txt').write_text('not state')
+        self.assertEqual(self.codes(), [])
+
+    def test_a_directory_that_cannot_be_read_is_refused(self):
+        with mock.patch.object(cs.os, 'listdir',
+                               side_effect=PermissionError('no')):
+            self.assertEqual(self.codes(), ['NOT_MIGRATED'])
+        self.assertEqual(self.codes(state=self.root / 'absent'), [])
+        (self.root / 'a-file').write_text('x')
+        self.assertEqual(self.codes(state=self.root / 'a-file'),
+                         ['NOT_MIGRATED'])
 
     def test_the_pipeline_below_the_minimum(self):
         for state in ('below', 'missing'):
@@ -279,6 +409,45 @@ class Gate(_Sandbox):
                 self.assertEqual(notify.call_args[0][3],
                                  'FLEETD_CONTROL_STATE_REFUSED')
                 self.assertNotIn(MARK, notify.call_args[0][4])
+
+    def test_a_control_root_made_unsafe_stops_the_start(self):
+        with mock.patch.object(cs, 'check_control_root',
+                               side_effect=[None, 'bad-mode']):
+            _, code, err, _ = self.gate(dict(self.env))
+        self.assertEqual(code, 1)
+        self.assertIn('CONTROL_DIR_UNSAFE', err)
+
+    def test_the_notice_of_a_refusal_is_posted_once_over_three_starts(self):
+        # A service manager restarts a refused fleetd again and again. The
+        # "already sent" mark is in the state directory used before, which
+        # exists when the control directory does not.
+        bindir = self.root / 'bin'
+        bindir.mkdir()
+        posts = self.root / 'posts'
+        (bindir / 'curl').write_text(
+            '#!/usr/bin/env bash\ncat >/dev/null 2>&1 || true\n'
+            f'echo post >>{posts}\n'
+            'printf \'{"ok": true, "ts": "1700000000.000100"}\'\n')
+        os.chmod(bindir / 'curl', 0o755)
+        environ = {
+            'PATH': f'{bindir}:{os.environ.get("PATH", "")}',
+            'HOME': str(self.root), 'SLACK_BOT_TOKEN': 'xoxb-test',
+            'SLACK_CHANNEL': 'C1', cs.CONTROL_SETTING: 'relative',
+            cs.EXCHANGE_SETTING: f'{self.root}/xch',
+            cs.LOG_SETTING: f'{self.root}/logs',
+        }
+        with mock.patch.dict(os.environ, environ, clear=True):
+            for _ in range(3):
+                err = io.StringIO()
+                with redirect_stderr(err), self.assertRaises(SystemExit):
+                    main_mod.control_state_gate(
+                        str(self.state), os.environ, requires=ok_requires)
+                self.assertIn('CONTROL_DIR_NOT_ABSOLUTE', err.getvalue())
+        self.assertEqual(posts.read_text().splitlines(), ['post'])
+        marks = sorted(p.name for p in self.state.iterdir())
+        self.assertTrue(any(n.endswith('-gate-stop-notify.json')
+                            for n in marks), marks)
+        self.assertFalse((self.root / 'ctl').exists())
 
     def test_a_directory_that_cannot_be_made_stops_the_start(self):
         (self.root / 'ctl').write_text('a file')

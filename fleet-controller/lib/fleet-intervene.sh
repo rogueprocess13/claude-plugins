@@ -282,7 +282,7 @@ _count_restarts() {
 fleet_stop_background() {
   local tid="$1"
   local workspace="${2:-$(fleet_log_dir_or "${FLEET_PIPELINE_LOG_DIR:-./logs}")}"
-  local stop_type stop_file
+  local stop_type stop_file stop_dir
   for stop_type in pinger watchdog; do
     # No path, no touch: _fleet_stop_file prints nothing and returns 1 when
     # FLEET_CONTROL_STATE_DIR is set and the exchange setting cannot be used.
@@ -293,7 +293,27 @@ fleet_stop_background() {
     fi
     # With the setting set the file is in the ticket's exchange directory,
     # which may not exist yet when no worker of this fleetd has started.
-    mkdir -p "$(dirname "$stop_file")" 2>/dev/null || true
+    # The rule is fleetd/exchange.py write_stop_files': a ticket directory
+    # that is a link is refused, and nothing is written through a link at
+    # the file's name. (Same user today: a check, not a protection.)
+    stop_dir=$(dirname "$stop_file")
+    if _fleet_control_state_live && [ "${FLEET_CONTROL_STATE_DIR:-}" != "${FLEET_CONTROL_STATE_DIR#/}" ]; then
+      if [ -L "$stop_dir" ]; then
+        echo "fleet-intervene: no ${stop_type} stop file for ${tid}: the ticket's exchange directory is a link" >&2
+        continue
+      fi
+      [ -d "$stop_dir" ] || mkdir -p -m 700 "$stop_dir" 2>/dev/null || true
+      [ -L "$stop_file" ] && continue
+      [ -e "$stop_file" ] && continue
+      # noclobber: the create fails when a name appeared meanwhile, link or not.
+      (
+        set -o noclobber
+        : >"$stop_file"
+      ) 2>/dev/null || true
+      continue
+    fi
+    # Without the setting: as before.
+    mkdir -p "$stop_dir" 2>/dev/null || true
     # A link at the name is left alone: touch would follow it.
     [ -L "$stop_file" ] && continue
     touch "$stop_file" 2>/dev/null || true

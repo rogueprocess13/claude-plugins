@@ -1193,6 +1193,50 @@ test_stop_background_leaves_a_link_alone() {
   )
 }
 
+# The ticket's exchange directory was replaced by a link to another
+# directory: nothing is written there, by the bash writer or by fleetd's
+# (fleetd/exchange.py write_stop_files). Both must give the same answer.
+test_stop_background_refuses_a_ticket_directory_that_is_a_link() {
+  local ws
+  ws=$(_setup_workspace)
+  (
+    cd "$ws"
+    mkdir -p logs ctl xch outside
+    ln -s "$PWD/outside" xch/T-1
+    export FLEET_CONTROL_STATE_DIR="$PWD/ctl" FLEET_WORKER_EXCHANGE_DIR="$PWD/xch"
+    export FLEET_PIPELINE_LOG_DIR="$PWD/logs"
+    source "$LIB_DIR/fleet-config.sh"
+    source "$LIB_DIR/fleet-intervene.sh"
+    fleet_stop_background "T-1" "./logs" 2>err
+    [ -z "$(ls -A outside)" ] || exit 1
+    [ "$(grep -c "exchange directory is a link" err)" -eq 2 ] || exit 1
+    PYTHONPATH="$LIB_DIR/.." python3 -c '
+import sys
+from fleetd import exchange
+exchange.write_stop_files(sys.argv[1], "T-1")
+' "$PWD/ctl" 2>/dev/null
+    [ -z "$(ls -A outside)" ]
+  )
+}
+
+# An existing stop file is left as it is, and a name that is a dangling link
+# gets no file made through it.
+test_stop_background_never_creates_through_a_dangling_link() {
+  local ws
+  ws=$(_setup_workspace)
+  (
+    cd "$ws"
+    mkdir -p logs ctl xch/T-1 outside
+    ln -s "$PWD/outside/made" xch/T-1/watchdog-stop
+    echo kept >xch/T-1/pinger-stop
+    export FLEET_CONTROL_STATE_DIR="$PWD/ctl" FLEET_WORKER_EXCHANGE_DIR="$PWD/xch"
+    source "$LIB_DIR/fleet-config.sh"
+    source "$LIB_DIR/fleet-intervene.sh"
+    fleet_stop_background "T-1" "./logs"
+    [ ! -e outside/made ] && [ "$(cat xch/T-1/pinger-stop)" = kept ]
+  )
+}
+
 # ── Dispatcher ──────────────────────────────────────────────────────────────────
 
 FILTER="${1:-}"
@@ -1232,7 +1276,9 @@ for fn in \
   test_stop_background_default_touches_the_state_dir_files \
   test_stop_background_split_touches_the_exchange_files \
   test_stop_background_without_a_path_touches_nothing \
-  test_stop_background_leaves_a_link_alone; do
+  test_stop_background_leaves_a_link_alone \
+  test_stop_background_refuses_a_ticket_directory_that_is_a_link \
+  test_stop_background_never_creates_through_a_dangling_link; do
   [ -z "$FILTER" ] || [[ "$fn" == *"$FILTER"* ]] || continue
   _run "$fn" "$fn"
 done

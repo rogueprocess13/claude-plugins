@@ -193,10 +193,18 @@ def control_state_gate(state_dir=None, environ=None, requires=None):
         for refusal in found:
             print(f'fleetd: {refusal.code}: {refusal.message} — refusing '
                   f'to start.', file=sys.stderr)
+        # The notice's "already sent" mark is kept in the state directory
+        # used before: the control directory may not exist, or may be the
+        # thing refused, and a mark that cannot be written would repeat the
+        # notice at every restart of a service manager. So the notifier
+        # runs without the control setting.
+        notify_env = {k: v for k, v in os.environ.items()
+                      if k != _control_state.CONTROL_SETTING}
         _notify_gate_stop(
             _DEFAULT_FLEET_LIB, before, _STARTUP_PSEUDO_TID,
             'FLEETD_CONTROL_STATE_REFUSED',
-            '; '.join(f'{r.code} ({r.setting})' for r in found))
+            '; '.join(f'{r.code} ({r.setting})' for r in found),
+            env=notify_env)
         sys.exit(1)
     control = _control_state.control_root(before, env)
     exchange = _control_state.exchange_root(before, env)
@@ -208,6 +216,15 @@ def control_state_gate(state_dir=None, environ=None, requires=None):
                   f'({exc.strerror or exc}) — refusing to start.',
                   file=sys.stderr)
             sys.exit(1)
+    # Made or found: it must now be fleetd's own, a real directory, with no
+    # write bit for group or other.
+    reason = _control_state.check_control_root(control)
+    if reason is not None or not control.is_dir():
+        print(f'fleetd: CONTROL_DIR_UNSAFE: the directory '
+              f'{_control_state.CONTROL_SETTING} names cannot be used '
+              f'({reason or "absent"}) — refusing to start.',
+              file=sys.stderr)
+        sys.exit(1)
     env['FLEET_STATE_DIR'] = str(control)
     return str(control)
 

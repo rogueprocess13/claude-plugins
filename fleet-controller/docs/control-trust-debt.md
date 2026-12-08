@@ -153,3 +153,31 @@ Notes for the work that removes the list:
 - With `TICKET_TMP_OWNER_UID` and `TICKET_TMP_GROUP_GID` set, a file of the named owner is accepted as well as the caller's own. That widens who may write a file control then reads, so the reads above have to go before the two-user layout is switched on.
 - The default pidfile was in the scratch directory. With `FLEET_CONTROL_STATE_DIR` set it is in the control directory; without the setting it is still in the scratch directory, which is the last control file there.
 - The store is read by the Stop hooks inside a worker (`fleet_store_worker_by_session`). A reader without write access to the store's directory can read it only while fleetd has it open or left its side files (`fleetd/tests/test_store_readonly_spike.py`). This is the other direction (a worker reads a control file) and is listed here because the same later work has to settle it.
+
+## 9. Plain reads of worker-zone files (R) — Phase 4
+
+`fleetd/worker_file.py` carries fleetd's **writes** to worker-zone files and these **reads only**: the ticket manifest (`gate_hold._read_ticket_manifest`), the Stop hook's record, the worker output capture, and the trace-context tail check. Every other read is a plain `open` or `read_text`: a link at the name is followed, a FIFO blocks, and there is no size limit. They are debt for the phase that treats worker-written inputs.
+
+| Reader | File |
+|---|---|
+| `supervisor.py` (log tails, `_pipeline_log_tids`, outcome and run-id lookups, adoption) | the pipeline log |
+| `gate_hold.py` (`_gate_passed_since_hold`, the outbox reader) | the pipeline log, the outbox |
+| `orchestration.py` (`gather_merge_inputs`, `effective_autonomy` through `autonomy.sh`) | the pipeline log, `notes.md` |
+| `phase_dispatch.py` (`classify_phase`, `verifier_overrides`, loop caps, `needs_retro`) | the pipeline log |
+| `phase_dispatch._parse_env_file` | the worker's env file (section 8) |
+| `store.py` ingest, `otel.py`, `observer.py` | the pipeline log, the heartbeat and activity logs |
+| `pusher.py` | the outbox and the board cursor |
+| `log_dir.resolve_log_dir` | the anchor `$REPOS_ROOT/.ticket-auto/log-dir` (not read with the control setting set) |
+| every bash script fleetd runs | all of the above, and the manifest |
+
+The check on a second hard link is a warning only. It is a best-effort check against accidents (a snapshot made with hard links), never a protection: the count can change between the check and the write, and the kernel setting `fs.protected_hardlinks` is what stops a user from linking a file they do not own.
+
+## 10. Must be closed before workers are a second Linux user — Phase 6
+
+Named items. None is closed by the control and exchange directories as they are; each has to be decided or built before the two-user layout is switched on.
+
+- **(a) Only the last path component is guarded.** `worker_file` opens the parent directory by its path and guards the file name alone. A parent that is a link, or that a worker swaps between two calls, is followed. Worker-zone roots must be opened once and walked by directory descriptor (`openat2` with `RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS`, or a component-by-component `O_NOFOLLOW` walk), and the `*_path` forms must go for worker zones.
+- **(b) The exchange permission model is undecided.** Owner, group and mode of the exchange root and of a ticket's directory for two users are not chosen. `worker_file.open_child` checks none of them, and `open_root` accepts group write without naming the group.
+- **(c) `notify-state` is catalogued as control, but a worker writes it.** The outbox drain runs inside a worker at every `flow.sh` exit and writes notifier marks in the state directory. With a control directory a worker cannot write, those writes fail; the kind needs a split or another writer.
+- **(d) The hooks' store lookup.** `stop-capture.sh` and `stop-failure.sh` resolve the ticket through fleetd's store from inside the worker. A reader with no write access to the control directory can do that only while fleetd has the store open (`fleetd/tests/test_store_readonly_spike.py`).
+- **(e) Cross-ticket writes in the exchange.** One worker can write another ticket's exchange directory (stop files, hook record, ledger). The ingest is first-wins per ticket and generation, which does not stop a worker from stopping another ticket's helpers or planting a record before the other worker's own.

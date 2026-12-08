@@ -73,6 +73,21 @@ test_capture_writes_last_assistant_message() {
   grep -q "need input to proceed" "$state_dir/TST-1-gen1-hook.json"
 }
 
+# The record appears whole: a temporary name, then a rename. Nothing but the
+# record and the run file is left in the directory.
+test_capture_leaves_no_temporary_file() {
+  local state_dir
+  state_dir=$(_mktemp_test_dir)
+  _write_run_file "$state_dir" "TST-1" "sess-abc" 1
+  echo '{"session_id":"sess-abc","last_assistant_message":"first"}' |
+    FLEET_STATE_DIR="$state_dir" "$HOOKS_DIR/stop-capture.sh" >/dev/null 2>&1
+  echo '{"session_id":"sess-abc","last_assistant_message":"second"}' |
+    FLEET_STATE_DIR="$state_dir" "$HOOKS_DIR/stop-capture.sh" >/dev/null 2>&1
+  [ "$(find "$state_dir" -mindepth 1 | wc -l)" = 2 ] || return 1
+  python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))["last_assistant_message"] == "second"' \
+    "$state_dir/TST-1-gen1-hook.json"
+}
+
 test_capture_noop_when_session_not_found() {
   local state_dir
   state_dir=$(_mktemp_test_dir)
@@ -191,9 +206,27 @@ test_capture_with_exchange_dir_writes_the_short_name_there() {
   xch=$(_mktemp_test_dir)
   _write_run_file "$state_dir" "TST-7" "sess-x7" 3
   echo '{"session_id":"sess-x7","last_assistant_message":"a question"}' |
-    FLEET_STATE_DIR="$state_dir" FLEET_WORKER_EXCHANGE_DIR="$xch/" "$HOOKS_DIR/stop-capture.sh" >/dev/null 2>&1
+    FLEET_STATE_DIR="$state_dir" FLEET_CONTROL_STATE_DIR="$state_dir" FLEET_WORKER_EXCHANGE_DIR="$xch/" "$HOOKS_DIR/stop-capture.sh" >/dev/null 2>&1
   grep -q "a question" "$xch/TST-7/gen3-hook.json" || return 1
   [ ! -e "$state_dir/TST-7-gen3-hook.json" ]
+}
+
+# The exchange setting with no control setting is not read by either hook.
+test_hooks_ignore_the_exchange_setting_alone() {
+  local state_dir xch
+  state_dir=$(_mktemp_test_dir)
+  xch=$(_mktemp_test_dir)
+  _write_run_file "$state_dir" "TST-12" "sess-x12" 2
+  : >"$state_dir/TST-12-pipeline.log"
+  echo '{"session_id":"sess-x12","last_assistant_message":"alone"}' |
+    env -u FLEET_CONTROL_STATE_DIR FLEET_STATE_DIR="$state_dir" FLEET_WORKER_EXCHANGE_DIR="$xch" \
+      "$HOOKS_DIR/stop-capture.sh" >/dev/null 2>&1
+  grep -q "alone" "$state_dir/TST-12-gen2-hook.json" || return 1
+  echo '{"session_id":"sess-x12"}' |
+    env -u FLEET_CONTROL_STATE_DIR -u FLEET_PIPELINE_LOG_DIR FLEET_STATE_DIR="$state_dir" \
+      FLEET_WORKER_EXCHANGE_DIR="$xch" "$HOOKS_DIR/stop-failure.sh" >/dev/null 2>&1
+  grep -q "META|worker-api-error|warn" "$state_dir/TST-12-pipeline.log" || return 1
+  [ -z "$(ls -A "$xch")" ]
 }
 
 test_capture_with_relative_exchange_dir_is_the_old_path() {
@@ -213,7 +246,7 @@ test_capture_with_exchange_dir_rejects_a_generation_that_is_not_a_number() {
 {"tid": "TST-9", "session_id": "sess-x9", "generation": "1/../../x"}
 EOJ
   echo '{"session_id":"sess-x9","last_assistant_message":"nope"}' |
-    FLEET_STATE_DIR="$state_dir" FLEET_WORKER_EXCHANGE_DIR="$xch" "$HOOKS_DIR/stop-capture.sh" >/dev/null 2>&1
+    FLEET_STATE_DIR="$state_dir" FLEET_CONTROL_STATE_DIR="$state_dir" FLEET_WORKER_EXCHANGE_DIR="$xch" "$HOOKS_DIR/stop-capture.sh" >/dev/null 2>&1
   [ -z "$(ls -A "$xch")" ]
 }
 
@@ -226,7 +259,7 @@ test_failure_with_exchange_dir_appends_in_the_log_dir() {
   : >"$logs/TST-10-pipeline.log"
   : >"$state_dir/TST-10-pipeline.log"
   echo '{"session_id":"sess-x10"}' |
-    FLEET_STATE_DIR="$state_dir" FLEET_WORKER_EXCHANGE_DIR="$xch" FLEET_PIPELINE_LOG_DIR="$logs" \
+    FLEET_STATE_DIR="$state_dir" FLEET_CONTROL_STATE_DIR="$state_dir" FLEET_WORKER_EXCHANGE_DIR="$xch" FLEET_PIPELINE_LOG_DIR="$logs" \
       "$HOOKS_DIR/stop-failure.sh" >/dev/null 2>&1
   grep -q "META|worker-api-error|warn" "$logs/TST-10-pipeline.log" || return 1
   [ ! -s "$state_dir/TST-10-pipeline.log" ]
@@ -239,7 +272,7 @@ test_failure_with_exchange_dir_and_no_absolute_log_dir_writes_nothing() {
   _write_run_file "$state_dir" "TST-11" "sess-x11" 1
   : >"$state_dir/TST-11-pipeline.log"
   echo '{"session_id":"sess-x11"}' |
-    env -u FLEET_PIPELINE_LOG_DIR FLEET_STATE_DIR="$state_dir" FLEET_WORKER_EXCHANGE_DIR="$xch" \
+    env -u FLEET_PIPELINE_LOG_DIR FLEET_STATE_DIR="$state_dir" FLEET_CONTROL_STATE_DIR="$state_dir" FLEET_WORKER_EXCHANGE_DIR="$xch" \
       "$HOOKS_DIR/stop-failure.sh" >/dev/null 2>&1
   [ ! -s "$state_dir/TST-11-pipeline.log" ]
 }
@@ -248,6 +281,8 @@ test_failure_with_exchange_dir_and_no_absolute_log_dir_writes_nothing() {
 
 for fn in \
   test_capture_writes_last_assistant_message \
+  test_capture_leaves_no_temporary_file \
+  test_hooks_ignore_the_exchange_setting_alone \
   test_capture_noop_when_session_not_found \
   test_capture_noop_when_message_empty \
   test_capture_noop_when_state_dir_unset \

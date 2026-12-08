@@ -114,6 +114,17 @@ class Prepare(_Sandbox):
         self.assertEqual(made.stat().st_mode & 0o777, 0o700)
         self.assertTrue(exchange.prepare(self.state, 'T-1', 2))
 
+    def test_an_id_that_is_no_file_name_never_raises(self):
+        for tid in ('T\x001', 'a/b', '..', '', 'T-1\n', None):
+            got, _err = self.quiet(exchange.prepare, self.state, tid, 1)
+            self.assertFalse(got, repr(tid))
+        self.assertEqual(list(self.xch.iterdir()), [])
+
+    def test_the_request_id_pattern_is_a_full_match(self):
+        self.assertTrue(sup_mod._ID_RE.match('T-1'))
+        self.assertFalse(sup_mod._ID_RE.match('T-1\n'))
+        self.assertFalse(sup_mod._ID_RE.match('T-1\x00'))
+
     def test_removes_a_record_planted_for_the_generation_about_to_start(self):
         planted = self.record(gen=3)
         other = self.record(gen=2)
@@ -220,8 +231,54 @@ class Ingest(_Sandbox):
         self.assertEqual(exchange.ingest_hook_record(self.state, 'T-1', 3),
                          {})
         self.assertTrue(replay.exists())
-        self.assertFalse(self.accepted(gen=3).exists())
+        self.assertEqual(json.loads(self.accepted(gen=3).read_text()), {})
         self.assertEqual(json.loads(self.accepted(gen=2).read_text()),
+                         {MSG: 'a question'})
+
+    def test_first_wins_a_record_planted_after_the_ingest_is_not_read(self):
+        self.record()
+        first = exchange.ingest_hook_record(self.state, 'T-1', 2)
+        planted = self.record(body=json.dumps({MSG: 'planted later'}))
+        self.assertEqual(exchange.ingest_hook_record(self.state, 'T-1', 2),
+                         first)
+        self.assertFalse(planted.exists())
+        self.assertEqual(json.loads(self.accepted().read_text()), first)
+
+    def test_first_wins_also_when_the_first_ingest_found_nothing(self):
+        # A worker that wrote no record: `{}` is stored as the mark, so a
+        # record another worker plants afterwards is not taken for its own.
+        (self.xch / 'T-1').mkdir()
+        self.assertEqual(exchange.ingest_hook_record(self.state, 'T-1', 2),
+                         {})
+        self.assertEqual(json.loads(self.accepted().read_text()), {})
+        planted = self.record(body=json.dumps({MSG: 'planted later'}))
+        self.assertEqual(exchange.ingest_hook_record(self.state, 'T-1', 2),
+                         {})
+        self.assertFalse(planted.exists())
+
+    def test_a_reused_generation_starts_clean(self):
+        self.record()
+        exchange.ingest_hook_record(self.state, 'T-1', 2)
+        # The same generation number again (a lost generation count):
+        # prepare removes fleetd's old copy, so the new worker's record is
+        # read and the old text is not given to it.
+        self.assertTrue(exchange.prepare(self.state, 'T-1', 2))
+        self.assertFalse(self.accepted().exists())
+        self.record(body=json.dumps({MSG: 'the new worker'}))
+        self.assertEqual(exchange.ingest_hook_record(self.state, 'T-1', 2),
+                         {MSG: 'the new worker'})
+
+    def test_a_copy_that_cannot_be_written_is_reported_and_keeps_the_file(self):
+        source = self.record()
+        failed = worker_file.Result(False, None, worker_file.ERROR)
+        with mock.patch.object(worker_file, 'write_atomic_path',
+                               return_value=failed):
+            got, err = self.quiet(exchange.ingest_hook_record, self.state,
+                                  'T-1', 2)
+        self.assertEqual(got, {MSG: 'a question'})
+        self.assertIn('hook record copy refused (error)', err)
+        self.assertTrue(source.exists())
+        self.assertEqual(exchange.ingest_hook_record(self.state, 'T-1', 2),
                          {MSG: 'a question'})
 
     def test_only_this_tickets_directory_is_read(self):
@@ -237,7 +294,7 @@ class Ingest(_Sandbox):
         self.record(gen=3, body=json.dumps({MSG: ['not', 'text']}))
         self.assertEqual(exchange.ingest_hook_record(self.state, 'T-1', 3),
                          {})
-        self.assertFalse(self.accepted(gen=3).exists())
+        self.assertEqual(json.loads(self.accepted(gen=3).read_text()), {})
         self.assertFalse((self.xch / 'T-1' / 'gen3-hook.json').exists())
 
     def test_nothing_there_is_nothing(self):
@@ -246,7 +303,9 @@ class Ingest(_Sandbox):
         (self.xch / 'T-1').mkdir()
         self.assertEqual(exchange.ingest_hook_record(self.state, 'T-1', 2),
                          {})
-        self.assertEqual(self.files(), [])
+        # The mark of the ingest, and nothing else.
+        self.assertEqual(self.files(), ['ctl/T-1-gen2-hook.accepted.json'])
+        self.assertEqual(json.loads(self.accepted().read_text()), {})
 
     def test_the_old_place_is_not_read(self):
         (self.ctl / 'T-1-gen2-hook.json').write_text(
@@ -263,7 +322,7 @@ class Ingest(_Sandbox):
         got, err = self.quiet(exchange.ingest_hook_record, self.state,
                               'T-1', 2)
         self.assertEqual(got, {})
-        self.assertFalse(self.accepted().exists())
+        self.assertEqual(json.loads(self.accepted().read_text()), {})
         self.assertFalse(os.path.lexists(name))
         self.assertEqual(err.count('refused'), 1, err)
         if kept is not None:
@@ -274,11 +333,24 @@ class Ingest(_Sandbox):
         target.write_text(json.dumps({MSG: 'not yours'}))
         self._refused(lambda name: name.symlink_to(target), kept=target)
 
-    def test_a_second_hard_link_is_removed_and_reported(self):
+    def test_a_second_hard_link_is_read_with_a_warning(self):
+        # No longer a refusal (the link count is a best-effort check): the
+        # record is read as data, cut to the one field, and the exchange
+        # name is removed. The other name keeps its file.
         target = self.root / 'outside' / 'secret'
-        target.write_text(json.dumps({MSG: 'not yours'}))
-        self._refused(lambda name: os.link(target, name), kept=target)
-        self.assertEqual(json.loads(target.read_text()), {MSG: 'not yours'})
+        target.write_text(json.dumps({MSG: 'text', 'other': 'dropped'}))
+        (self.xch / 'T-1').mkdir(exist_ok=True)
+        name = self.xch / 'T-1' / 'gen2-hook.json'
+        os.link(target, name)
+        worker_file._reported.clear()
+        got, err = self.quiet(exchange.ingest_hook_record, self.state,
+                              'T-1', 2)
+        self.assertEqual(got, {MSG: 'text'})
+        self.assertFalse(os.path.lexists(name))
+        self.assertNotIn('refused', err)
+        self.assertIn('second hard link', err)
+        self.assertEqual(json.loads(target.read_text()),
+                         {MSG: 'text', 'other': 'dropped'})
 
     def test_a_fifo_is_removed_and_does_not_block(self):
         self._refused(lambda name: os.mkfifo(name))
@@ -303,7 +375,7 @@ class Ingest(_Sandbox):
         self.assertEqual(got, {})
         self.assertIn('refused', err)
         self.assertTrue((outside / 'gen2-hook.json').exists())
-        self.assertFalse(self.accepted().exists())
+        self.assertEqual(json.loads(self.accepted().read_text()), {})
 
     def test_a_generation_that_is_not_a_number_never_raises(self):
         self.assertEqual(

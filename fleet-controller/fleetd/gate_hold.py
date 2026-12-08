@@ -544,7 +544,8 @@ def _read_ticket_manifest(tid, lib_dir=None,
         return None
     # A worker can write the manifest: no link followed, a regular file
     # only (a FIFO there cannot block the cycle), a size limit, an object.
-    manifest = worker_file.read_json_path(path)
+    manifest = worker_file.report_read(
+        'manifest read', path, worker_file.read_json_path(path))
     return manifest.data if manifest.ok else None
 
 

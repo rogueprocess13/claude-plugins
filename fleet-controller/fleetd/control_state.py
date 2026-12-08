@@ -51,8 +51,11 @@ check). Bash twin: `_fleet_control_dir` and `_fleet_exchange_dir` in
 both to the same rows.
 """
 
+import fnmatch
 import json
 import os
+import re
+import stat
 import sys
 from collections import namedtuple
 from pathlib import Path
@@ -225,7 +228,16 @@ _NOT_MOVED_YET = frozenset({'board-cursor'})
 # What a state directory in use holds besides the store: the spawn queue,
 # a fence and a run record (their catalogue patterns). `NOT_MIGRATED` reads
 # them, so a deployment that runs with the store off is seen too.
-_IN_USE_PATTERNS = ('fleet-*-spawn-queue.jsonl', '*-fence', '*-run.json')
+_IN_USE_PATTERNS = ('fleet-*-spawn-queue.jsonl', '*-fence', '*-run.json',
+                    '*-last-generation', '*-post-dispatch.json',
+                    'kill-requests')
+
+#: The kernel setting that stops a user from hard-linking a file they do
+#: not own or cannot write. It is the protection against a planted hard
+#: link; the link count fleetd reads is only a warning.
+PROTECTED_HARDLINKS = '/proc/sys/fs/protected_hardlinks'
+
+_REPOS_ROOT_RE = re.compile(r'^`?REPOS_ROOT`?\s*[=:]\s*`?([^`\s]+)')
 
 
 def kinds():
@@ -338,12 +350,115 @@ def _requires_states(fleet_root):
 
 
 def _in_use(directory):
-    """Whether `directory` holds a spawn queue, a fence or a run record."""
-    return any(next(Path(directory).glob(pattern), None) is not None
-               for pattern in _IN_USE_PATTERNS)
+    """Whether `directory` holds a file of a deployment in use: a spawn
+    queue, a fence, a run record, a last-generation record, a post-dispatch
+    record or the kill-requests directory. Raises OSError when it cannot be
+    listed."""
+    names = os.listdir(directory)
+    return any(fnmatch.fnmatchcase(name, pattern)
+               for name in names for pattern in _IN_USE_PATTERNS)
 
 
-def refusals(old_state_dir, environ=None, requires=None):
+def _has(directory, name):
+    """Whether `directory/name` exists; OSError when that cannot be told
+    (Path.exists hides a permission error as False)."""
+    try:
+        os.lstat(os.path.join(directory, name))
+    except FileNotFoundError:
+        return False
+    except NotADirectoryError:
+        return False
+    return True
+
+
+def _not_migrated(old, control):
+    """Whether `old` holds a deployment's files that `control` lacks."""
+    if not os.path.isdir(old):
+        if os.path.lexists(old):
+            raise OSError('not a directory')
+        return False
+    control_there = os.path.isdir(control)
+    if _has(old, STORE_NAME) and not (control_there
+                                      and _has(control, STORE_NAME)):
+        return True
+    return _in_use(old) and not (control_there and _in_use(control))
+
+
+def repos_root(environ=None, project_dir=None):
+    """`REPOS_ROOT` the way `fleet-env-check.sh` resolves it: the
+    environment, else the first `REPOS_ROOT = value` line of `CLAUDE.md` in
+    the project directory (fleetd's working directory). None when neither
+    names an absolute path."""
+    value = _env(environ).get('REPOS_ROOT') or ''
+    if not value:
+        try:
+            base = Path(project_dir) if project_dir else Path.cwd()
+            with open(base / 'CLAUDE.md', encoding='utf-8',
+                      errors='replace') as handle:
+                for line in handle:
+                    match = _REPOS_ROOT_RE.match(line)
+                    if match:
+                        value = match.group(1)
+                        break
+        except OSError:
+            value = ''
+    return Path(value) if value.startswith('/') else None
+
+
+def scratch_dir(environ=None):
+    """The workers' scratch directory: `$TICKET_TMP_DIR`, else
+    `/tmp/ticket-auto-<euid>` (the rule of `ticket-tmp.sh`)."""
+    value = _env(environ).get('TICKET_TMP_DIR') or ''
+    return Path(value) if value else Path(f'/tmp/ticket-auto-{os.geteuid()}')
+
+
+def _protected_hardlinks():
+    """The kernel setting's text, or None when it cannot be read."""
+    try:
+        with open(PROTECTED_HARDLINKS, encoding='ascii') as handle:
+            return handle.read().strip()
+    except (OSError, ValueError):
+        return None
+
+
+def _unsafe_parent(directory):
+    """The nearest existing ancestor of `directory` when another user can
+    write it and it is not sticky (they could then replace the directory),
+    else None. A parent that cannot be read counts."""
+    current = Path(directory).parent
+    for _ in range(64):
+        try:
+            st = os.stat(current)
+        except FileNotFoundError:
+            if current.parent == current:
+                return None
+            current = current.parent
+            continue
+        except OSError:
+            return current
+        if (st.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
+                and not st.st_mode & stat.S_ISVTX):
+            return current
+        return None
+    return current
+
+
+def check_control_root(control):
+    """The reason an existing control root cannot be used (a `worker_file`
+    reason code: a link, another owner, group or other may write it), or
+    None. An absent directory is None: the gate makes it 0700."""
+    try:
+        from fleetd import worker_file as _worker_file
+    except ImportError:
+        import worker_file as _worker_file
+    opened = _worker_file.open_root(control, private=True)
+    if opened.ok:
+        os.close(opened.data)
+        return None
+    return None if opened.reason == _worker_file.ABSENT else opened.reason
+
+
+def refusals(old_state_dir, environ=None, requires=None, project_dir=None):
     """Why this configuration must not run, as a list of `Refusal`; empty
     when `FLEET_CONTROL_STATE_DIR` is unset or everything is usable.
 
@@ -355,14 +470,27 @@ def refusals(old_state_dir, environ=None, requires=None):
       CONTROL_DIR_NOT_ABSOLUTE   the control setting is a relative path
       LOG_DIR_NOT_ABSOLUTE       `FLEET_PIPELINE_LOG_DIR` unset or relative
       EXCHANGE_DIR_NOT_ABSOLUTE  `FLEET_WORKER_EXCHANGE_DIR` unset or relative
-      ROOTS_NESTED               the control root is inside `REPOS_ROOT`, the
+      ROOTS_NESTED               the control root is inside `REPOS_ROOT`
+                                 (the environment, else `CLAUDE.md`), the
                                  log dir or the exchange root, or one of
-                                 those is inside the control root
+                                 those is inside the control root; or the
+                                 control root is inside the workers'
+                                 scratch directory, the fleetd workspace or
+                                 the state directory used before
+      CONTROL_DIR_UNSAFE         the control root exists and is a link, is
+                                 another user's, or group or other may
+                                 write it; or its parent can be written by
+                                 another user and is not sticky
+      HARDLINKS_UNPROTECTED      the kernel setting `fs.protected_hardlinks`
+                                 is not 1, or cannot be read
       NOT_MIGRATED               the old state directory holds a store and
                                  the control root holds none; or it holds a
-                                 spawn queue, a fence or a run record and
-                                 the control root holds none of the three
-                                 (a deployment with the store off)
+                                 file of a deployment in use
+                                 (`_IN_USE_PATTERNS`) and the control root
+                                 holds none. When the old state directory is
+                                 the control root itself, the workspace is
+                                 examined in its place. A directory that
+                                 cannot be read is refused too
       PIPELINE_TOO_OLD           ticket-auto-pipeline is below this plugin's
                                  `requires.tsv` minimum, or not installed
       PUSHER_OFF                 the board pusher is disabled
@@ -383,8 +511,7 @@ def refusals(old_state_dir, environ=None, requires=None):
     if control is not None:
         others = [(LOG_SETTING, roots.get(LOG_SETTING)),
                   (EXCHANGE_SETTING, roots.get(EXCHANGE_SETTING)),
-                  ('REPOS_ROOT', Path(env['REPOS_ROOT'])
-                   if (env.get('REPOS_ROOT') or '').startswith('/') else None)]
+                  ('REPOS_ROOT', repos_root(env, project_dir))]
         for name, other in others:
             if other is None:
                 continue
@@ -401,24 +528,63 @@ def refusals(old_state_dir, environ=None, requires=None):
                     f'{CONTROL_SETTING}; a directory a worker writes must '
                     f'be outside the control directory'))
         old = Path(old_state_dir) if old_state_dir else None
+        workspace = Path(env.get('FLEETD_WORKSPACE') or '.')
+        same = (old is not None and _inside(old, control)
+                and _inside(control, old))
+        for what, place in (
+                ('the workers\' scratch directory', scratch_dir(env)),
+                ('the fleetd workspace', workspace),
+                ('the state directory used before', old)):
+            if place is None or (place == old and same):
+                continue
+            if _inside(control, place):
+                found.append(Refusal(
+                    'ROOTS_NESTED', CONTROL_SETTING,
+                    f'{CONTROL_SETTING} is inside {what}; the control '
+                    f'directory must be outside every directory a worker '
+                    f'writes'))
+        reason = check_control_root(control)
+        if reason is not None:
+            found.append(Refusal(
+                'CONTROL_DIR_UNSAFE', CONTROL_SETTING,
+                f'the directory {CONTROL_SETTING} names cannot be used '
+                f'({reason}): it must be a real directory of fleetd\'s own '
+                f'user that no group and no other user can write'))
+        elif _unsafe_parent(control) is not None:
+            found.append(Refusal(
+                'CONTROL_DIR_UNSAFE', CONTROL_SETTING,
+                f'the parent of the directory {CONTROL_SETTING} names can '
+                f'be written by another user and is not sticky, so the '
+                f'control directory could be replaced'))
+        # The directory used before; when that is the control root itself
+        # (FLEET_STATE_DIR already names it), the workspace, which is where
+        # a deployment with no FLEET_STATE_DIR kept its state.
+        examined = workspace if (old is None or same) else old
         try:
-            same = (old is not None and _inside(old, control)
-                    and _inside(control, old))
-            migrated = old is None or same or not (
-                ((old / STORE_NAME).exists()
-                 and not (control / STORE_NAME).exists())
-                or (_in_use(old) and not _in_use(control)))
+            if _inside(examined, control) and _inside(control, examined):
+                migrated = True
+            else:
+                migrated = not _not_migrated(str(examined), str(control))
         except OSError:
-            migrated = True
+            migrated = False
         if not migrated:
             found.append(Refusal(
                 'NOT_MIGRATED', CONTROL_SETTING,
                 f'the deployment is not migrated: the state directory used '
-                f'before holds a store, a spawn queue, a fence or a run '
-                f'record, and the directory {CONTROL_SETTING} names holds '
-                f'none. Unset {CONTROL_SETTING} to run as before; the '
+                f'before (or the workspace) holds a store, a spawn queue, a '
+                f'fence, a run record or another file of a deployment in '
+                f'use, or cannot be read, and the directory '
+                f'{CONTROL_SETTING} names holds none. Unset '
+                f'{CONTROL_SETTING} to run as before; the '
                 f'migration of an existing deployment comes with a later '
                 f'release'))
+    if _protected_hardlinks() != '1':
+        found.append(Refusal(
+            'HARDLINKS_UNPROTECTED', CONTROL_SETTING,
+            f'the kernel setting fs.protected_hardlinks is not 1 (or cannot '
+            f'be read); {CONTROL_SETTING} needs it, because it is what '
+            f'stops a worker from hard-linking a file it does not own into '
+            f'a directory fleetd writes'))
     if requires is None:
         fleet_root = Path(__file__).resolve().parent.parent
         states = _requires_states(fleet_root)
@@ -443,7 +609,8 @@ def refusals(old_state_dir, environ=None, requires=None):
 
 
 def main(argv=None):
-    """`control_state.py refusals [--state-dir DIR]`: one line per refusal,
+    """`control_state.py refusals [--state-dir DIR] [--project-dir DIR]`:
+    one line per refusal,
     `<code><TAB><setting><TAB><message>`; exit 0 with none, 1 with any."""
     args = list(sys.argv[1:] if argv is None else argv)
     if not args or args[0] != 'refusals':
@@ -457,7 +624,11 @@ def main(argv=None):
     if not old:
         old = os.environ.get('FLEET_STATE_DIR') or os.environ.get(
             'FLEETD_WORKSPACE') or '.'
-    found = refusals(old)
+    project = None
+    if '--project-dir' in args:
+        index = args.index('--project-dir')
+        project = args[index + 1] if index + 1 < len(args) else None
+    found = refusals(old, project_dir=project or None)
     for refusal in found:
         print(f'{refusal.code}\t{refusal.setting}\t{refusal.message}')
     return 1 if found else 0

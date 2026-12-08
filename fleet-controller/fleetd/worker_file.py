@@ -26,10 +26,18 @@ Writer:
     create_new(dirfd, name, data, mode)       write-once, never replaces
     open_lock(dirfd, name)                    a lock file's descriptor
 
-  The name is opened with `O_NOFOLLOW`; the target must be a regular file
-  with one link, so neither a symbolic link nor a second hard link sends
-  fleetd's bytes into another file. A refused write is skipped: the caller
-  gets a `Result`, one line goes to stderr, and nothing is raised.
+  The name is opened with `O_NOFOLLOW`; the target must be a regular file,
+  so a symbolic link at the name never sends fleetd's bytes into another
+  file. A refused write is skipped: the caller gets a `Result`, one line
+  goes to stderr, and nothing is raised.
+
+Hard links. A file with a second hard link is read and written all the
+same, with one warning line per file. The link count is a best-effort
+check against accidents (a `cp -al` snapshot of a log directory), never a
+protection: it can change between the check and the write, and what stops
+a user from linking another user's file is the kernel setting
+`fs.protected_hardlinks`. A file with no link at all (removed while open)
+is not reported.
 
 Each function also has a `*_path` form that takes a path, opens the parent
 directory and calls the descriptor form. The parent directory is opened as
@@ -65,7 +73,7 @@ Result = namedtuple('Result', 'ok data reason')
 ABSENT = 'absent'              # no such file (or no such directory)
 LINK = 'link'                  # a symbolic link at the name
 NOT_REGULAR = 'not-regular'    # FIFO, device, socket or directory
-HARD_LINK = 'hard-link'        # a regular file with more than one link
+HARD_LINK = 'hard-link'        # more than one link: a warning, never a refusal
 OVERSIZE = 'oversize'          # a one-shot file over its limit
 MALFORMED = 'malformed'        # JSON that does not parse
 WRONG_TYPE = 'wrong-type'      # JSON whose top level is not the kind asked
@@ -86,9 +94,13 @@ _APPEND_FLAGS = (os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW
                  | os.O_NONBLOCK | os.O_CLOEXEC)
 _DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC
 
-# Refusals already reported, so a write tried every cycle is one line.
+# Refusals and warnings already reported, so a write tried every cycle is
+# one line. The set is never emptied: when it is full, one last line says
+# so and later new cases are not printed (emptying it would print every
+# standing case again, each time it filled).
 _reported = set()
 _REPORTED_MAX = 512
+_reported_full = False
 
 
 def _ok(data=None):
@@ -114,8 +126,16 @@ def _reason(exc):
 
 
 def _name_ok(name):
-    name = os.fspath(name)
-    return bool(name) and '/' not in name and name not in ('.', '..')
+    """A single path component as text: no slash, not `.` or `..`, and no
+    control character (a NUL would make `os.open` raise ValueError)."""
+    try:
+        name = os.fspath(name)
+    except TypeError:
+        return False
+    if not isinstance(name, str) or not name or name in ('.', '..'):
+        return False
+    return '/' not in name and not any(
+        ord(ch) < 32 or ord(ch) == 127 for ch in name)
 
 
 def report(action, where, reason):
@@ -124,15 +144,38 @@ def report(action, where, reason):
     `where` is a path or a name for the operator; no file content is ever
     printed. Never raises.
     """
-    key = (action, str(where), reason)
-    if key in _reported:
+    _say((action, str(where), reason),
+         f'fleetd: {action} refused ({reason}): {where}')
+
+
+def warn_hard_link(action, where):
+    """One stderr line for a file that has a second hard link, once per
+    file. The read or write goes on. Never raises."""
+    _say(('hard-link', str(where)),
+         f'fleetd: warning: {where} has a second hard link; {action} '
+         f'goes on')
+
+
+def report_read(what, where, result):
+    """`report` for a failed read `Result`, except a file that is simply
+    not there. Returns the result, so a call site can wrap its read."""
+    if not result.ok and result.reason != ABSENT:
+        report(what, where, result.reason)
+    return result
+
+
+def _say(key, line):
+    global _reported_full
+    if key in _reported or _reported_full:
         return
     if len(_reported) >= _REPORTED_MAX:
-        _reported.clear()
-    _reported.add(key)
+        _reported_full = True
+        line = (f'fleetd: more than {_REPORTED_MAX} distinct refusals '
+                f'reported; further new ones are not printed until restart')
+    else:
+        _reported.add(key)
     try:
-        print(f'fleetd: {action} refused ({reason}): {where}',
-              file=sys.stderr)
+        print(line, file=sys.stderr)
     except Exception:  # noqa: BLE001 - a closed stderr stops nothing
         pass
 
@@ -153,12 +196,15 @@ def _dir_reason(exc, name, dirfd):
     return _reason(exc)
 
 
-def open_root(path, owner_uid=None):
+def open_root(path, owner_uid=None, private=False):
     """Open a root directory. `data` is the descriptor; the caller closes it.
 
     `O_DIRECTORY | O_NOFOLLOW`: a root that is a symbolic link is refused.
-    Its owner must be the caller's user (or `owner_uid`), and group and
-    other must not be able to write it unless the sticky bit is set.
+    Its owner must be the caller's user (or `owner_uid`), and other users
+    must not be able to write it unless the sticky bit is set. With
+    `private=True` (the control root) neither group nor other may write it,
+    sticky bit or not. Group write is otherwise allowed: a two-user layout
+    shares the exchange root through a group.
     """
     try:
         fd = os.open(os.fspath(path), _DIR_FLAGS | os.O_NOFOLLOW)
@@ -172,6 +218,9 @@ def open_root(path, owner_uid=None):
         if st.st_uid not in allowed:
             os.close(fd)
             return _no(BAD_OWNER)
+        if private and st.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+            os.close(fd)
+            return _no(BAD_MODE)
         if st.st_mode & stat.S_IWOTH and not st.st_mode & stat.S_ISVTX:
             os.close(fd)
             return _no(BAD_MODE)
@@ -219,6 +268,8 @@ def _open_parent(path):
     except OSError as exc:
         return None, _no(ABSENT if exc.errno == errno.ENOENT
                          else _reason(exc))
+    except ValueError:
+        return None, _no(BAD_NAME)
 
 
 def _with_parent(path, call):
@@ -268,19 +319,18 @@ def _read_upto(fd, count):
     return b''.join(chunks)
 
 
-def read_one_shot(dirfd, name, limit=None):
+def read_one_shot(dirfd, name, limit=None, where=None):
     """The whole file as bytes. A file over `limit` bytes is refused, and at
     most `limit` + 1 bytes are read even when the file grows meanwhile. A
-    file with a second hard link is refused: a one-shot file is written by
-    one writer under one name, so a second name is another file put there."""
+    file with a second hard link is read, with one warning line."""
     if limit is None:
         limit = ONE_SHOT_LIMIT
     fd, st = _open_regular(dirfd, name)
     if fd is None:
         return st
     try:
-        if st.st_nlink != 1:
-            return _no(HARD_LINK)
+        if st.st_nlink > 1:
+            warn_hard_link('the read', where or name)
         if st.st_size > limit:
             return _no(OVERSIZE)
         data = _read_upto(fd, limit + 1)
@@ -293,19 +343,19 @@ def read_one_shot(dirfd, name, limit=None):
         os.close(fd)
 
 
-def read_text(dirfd, name, limit=None):
+def read_text(dirfd, name, limit=None, where=None):
     """`read_one_shot`, decoded as UTF-8 (bad bytes replaced)."""
-    result = read_one_shot(dirfd, name, limit)
+    result = read_one_shot(dirfd, name, limit, where)
     if not result.ok:
         return result
     return _ok(result.data.decode('utf-8', errors='replace'))
 
 
-def read_json(dirfd, name, limit=None, kind=dict):
+def read_json(dirfd, name, limit=None, kind=dict, where=None):
     """The file parsed as JSON. Refused when it does not parse (`malformed`)
     or its top level is not a `kind` (`wrong-type`). `kind=None` accepts
     any top level."""
-    result = read_one_shot(dirfd, name, limit)
+    result = read_one_shot(dirfd, name, limit, where)
     if not result.ok:
         return result
     try:
@@ -317,7 +367,7 @@ def read_json(dirfd, name, limit=None, kind=dict):
     return _ok(data)
 
 
-def read_tail(dirfd, name, window=None):
+def read_tail(dirfd, name, window=None, where=None):
     """The last `window` bytes of an append log, as bytes.
 
     A file no larger than the window is returned whole. For a larger one the
@@ -331,6 +381,8 @@ def read_tail(dirfd, name, window=None):
     if fd is None:
         return st
     try:
+        if st.st_nlink > 1:
+            warn_hard_link('the read', where or name)
         cut = st.st_size > window
         if cut:
             os.lseek(fd, st.st_size - window, os.SEEK_SET)
@@ -342,10 +394,10 @@ def read_tail(dirfd, name, window=None):
         os.close(fd)
 
 
-def read_tail_text(dirfd, name, window=None):
+def read_tail_text(dirfd, name, window=None, where=None):
     """`read_tail` as text. When the file was cut, the first partial line
     is dropped, so every line returned is a whole line of the file."""
-    result = read_tail(dirfd, name, window)
+    result = read_tail(dirfd, name, window, where)
     if not result.ok:
         return result
     data = result.data
@@ -356,20 +408,42 @@ def read_tail_text(dirfd, name, window=None):
                   result.reason)
 
 
+def read_capture_text(dirfd, name, window=None, limit=None, where=None):
+    """A worker's output capture as text: `read_tail_text`, except when the
+    file was cut and the window holds no whole line. That is a capture that
+    is one long line (a single JSON envelope): its tail alone cannot be
+    parsed, so the whole file is read, up to `limit` bytes (`CAPTURE_LIMIT`).
+    A longer one is refused as `oversize`."""
+    result = read_tail_text(dirfd, name, window, where)
+    if not result.ok or result.reason != 'tail' or result.data.strip():
+        return result
+    whole = read_text(dirfd, name,
+                      CAPTURE_LIMIT if limit is None else limit, where)
+    return whole
+
+
 def read_one_shot_path(path, limit=None):
-    return _with_parent(path, lambda d, n: read_one_shot(d, n, limit))
+    return _with_parent(
+        path, lambda d, n: read_one_shot(d, n, limit, where=path))
 
 
 def read_text_path(path, limit=None):
-    return _with_parent(path, lambda d, n: read_text(d, n, limit))
+    return _with_parent(path, lambda d, n: read_text(d, n, limit, where=path))
 
 
 def read_json_path(path, limit=None, kind=dict):
-    return _with_parent(path, lambda d, n: read_json(d, n, limit, kind))
+    return _with_parent(
+        path, lambda d, n: read_json(d, n, limit, kind, where=path))
 
 
 def read_tail_text_path(path, window=None):
-    return _with_parent(path, lambda d, n: read_tail_text(d, n, window))
+    return _with_parent(
+        path, lambda d, n: read_tail_text(d, n, window, where=path))
+
+
+def read_capture_text_path(path, window=None, limit=None):
+    return _with_parent(
+        path, lambda d, n: read_capture_text(d, n, window, limit, where=path))
 
 
 # ── Writer ──────────────────────────────────────────────────────────────────
@@ -390,9 +464,9 @@ def _write_all(fd, data):
         view = view[written:]
 
 
-def _open_for_write(dirfd, name, flags, mode):
-    """Open a regular, single-link file for writing. (fd, None) or
-    (None, Result)."""
+def _open_for_write(dirfd, name, flags, mode, where=None):
+    """Open a regular file for writing. (fd, None) or (None, Result). A
+    second hard link is one warning line, not a refusal."""
     if not _name_ok(name):
         return None, _no(BAD_NAME)
     try:
@@ -407,9 +481,8 @@ def _open_for_write(dirfd, name, flags, mode):
     if not stat.S_ISREG(st.st_mode):
         os.close(fd)
         return None, _no(NOT_REGULAR)
-    if st.st_nlink != 1:
-        os.close(fd)
-        return None, _no(HARD_LINK)
+    if st.st_nlink > 1:
+        warn_hard_link('the write', where or name)
     return fd, None
 
 
@@ -418,13 +491,13 @@ def append_line(dirfd, name, text, mode=0o666, where=None):
 
     The file is created when absent, with `mode` under the process umask,
     as a plain `open(path, 'a')` creates it. `text` is written as given: the
-    caller supplies the newline. A refused target (`link`, `not-regular`,
-    `hard-link`) is reported once on stderr; a missing directory is not,
-    because that was silent before.
+    caller supplies the newline. A refused target (`link`, `not-regular`)
+    is reported once on stderr; a missing directory is not, because that
+    was silent before.
     """
-    fd, refused = _open_for_write(dirfd, name, _APPEND_FLAGS, mode)
+    fd, refused = _open_for_write(dirfd, name, _APPEND_FLAGS, mode, where)
     if fd is None:
-        if refused.reason in (LINK, NOT_REGULAR, HARD_LINK):
+        if refused.reason in (LINK, NOT_REGULAR):
             report('write', where or name, refused.reason)
         return refused
     try:
@@ -441,9 +514,9 @@ def open_lock(dirfd, name, mode=0o644, where=None):
     for `fcntl.flock`; the caller closes it. Never follows a link."""
     flags = os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | (
         os.O_CLOEXEC)
-    fd, refused = _open_for_write(dirfd, name, flags, mode)
+    fd, refused = _open_for_write(dirfd, name, flags, mode, where)
     if fd is None:
-        if refused.reason in (LINK, NOT_REGULAR, HARD_LINK):
+        if refused.reason in (LINK, NOT_REGULAR):
             report('write', where or name, refused.reason)
         return refused
     return _ok(fd)

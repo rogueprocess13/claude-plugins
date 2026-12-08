@@ -66,7 +66,9 @@ LOG_FILE="${FLEET_STATE_DIR}/${TID}-pipeline.log"
 # control-state-split: with FLEET_WORKER_EXCHANGE_DIR set the state directory
 # is fleetd's control directory, which holds no pipeline log. The log is in
 # the log dir fleetd exports to every worker, always absolute.
-case "${FLEET_WORKER_EXCHANGE_DIR:-}" in
+_xroot=""
+case "${FLEET_CONTROL_STATE_DIR:-}" in /*) _xroot="${FLEET_WORKER_EXCHANGE_DIR:-}" ;; esac
+case "$_xroot" in
 /*)
   case "${FLEET_PIPELINE_LOG_DIR:-}" in
   /*) LOG_FILE="${FLEET_PIPELINE_LOG_DIR%/}/${TID}-pipeline.log" ;;

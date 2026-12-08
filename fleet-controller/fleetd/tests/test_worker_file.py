@@ -146,14 +146,104 @@ class ReaderRefusals(_Dir):
             self.assertEqual(
                 wf.append_line(self.dirfd, name, 'x\n').reason, wf.BAD_NAME)
 
-    def test_second_hard_link_is_refused_for_a_one_shot_read(self):
-        os.link(self.victim, self.root / 'a.json')
-        self.assertEqual(wf.read_one_shot(self.dirfd, 'a.json').reason,
-                         wf.HARD_LINK)
-        self.assertEqual(wf.read_json(self.dirfd, 'a.json').reason,
-                         wf.HARD_LINK)
-        # An append log is read by its tail whatever its link count.
-        self.assertTrue(wf.read_tail(self.dirfd, 'a.json').ok)
+    def test_second_hard_link_is_read_with_one_warning(self):
+        # Not a refusal: a `cp -al` snapshot of a directory gives every
+        # file a second link, and the count can change under the check.
+        import contextlib
+        import io
+        (self.outside / 'm.json').write_text('{"a": 1}')
+        os.link(self.outside / 'm.json', self.root / 'a.json')
+        wf._reported.clear()
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(wf.read_one_shot(self.dirfd, 'a.json').data,
+                             b'{"a": 1}')
+            self.assertEqual(wf.read_json(self.dirfd, 'a.json').data,
+                             {'a': 1})
+            self.assertTrue(wf.read_tail(self.dirfd, 'a.json').ok)
+        lines = err.getvalue().splitlines()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn('second hard link', lines[0])
+        self.assertNotIn('refused', lines[0])
+
+    def test_name_with_a_control_character_is_refused_and_never_raises(self):
+        for name in ('a\x00b', 'a\nb', 'a\tb', 'a\x7fb', '\x00', b'bytes',
+                     None, 7):
+            self.assertEqual(wf.read_one_shot(self.dirfd, name).reason,
+                             wf.BAD_NAME, repr(name))
+            self.assertEqual(wf.append_line(self.dirfd, name, 'x').reason,
+                             wf.BAD_NAME, repr(name))
+            self.assertEqual(wf.open_child(self.dirfd, name).reason,
+                             wf.BAD_NAME, repr(name))
+            self.assertEqual(wf.remove(self.dirfd, name).reason,
+                             wf.BAD_NAME, repr(name))
+            self.assertEqual(wf.write_atomic(self.dirfd, name, 'x').reason,
+                             wf.BAD_NAME, repr(name))
+        self.assertEqual(
+            wf.read_text_path(str(self.root) + '/a\x00b').reason,
+            wf.BAD_NAME)
+        self.assertFalse(
+            wf.append_line_path('/no\x00where/dir/file', 'x').ok)
+
+    def test_a_file_removed_while_open_is_not_called_a_hard_link(self):
+        import contextlib
+        import io
+        from unittest import mock
+        (self.root / 'gone.log').write_text('x\n')
+        real = os.fstat
+
+        def zero_links(fd):
+            st = real(fd)
+            if not __import__('stat').S_ISREG(st.st_mode):
+                return st
+            fields = list(st)
+            fields[3] = 0
+            return os.stat_result(fields)
+
+        wf._reported.clear()
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), \
+                mock.patch.object(wf.os, 'fstat', zero_links):
+            self.assertTrue(wf.append_line(self.dirfd, 'gone.log', 'y\n').ok)
+            self.assertTrue(wf.read_one_shot(self.dirfd, 'gone.log').ok)
+        self.assertEqual(err.getvalue(), '')
+
+    def test_reported_lines_never_repeat_when_the_set_is_full(self):
+        import contextlib
+        import io
+        from unittest import mock
+        with mock.patch.object(wf, '_reported', set()), \
+                mock.patch.object(wf, '_reported_full', False), \
+                mock.patch.object(wf, '_REPORTED_MAX', 3):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                for _round in range(4):
+                    for n in range(6):
+                        wf.report('write', f'/x/{n}', wf.LINK)
+            lines = err.getvalue().splitlines()
+        self.assertEqual(len(lines), 4, lines)
+        self.assertEqual(len(set(lines)), 4)
+        self.assertIn('not printed until restart', lines[-1])
+
+    def test_single_line_capture_over_the_window_is_read_whole(self):
+        import json as _json
+        text = _json.dumps({'result': 'r' * 5000, 'total_cost_usd': 1.5})
+        (self.root / 'c.json').write_text(text)
+        got = wf.read_capture_text(self.dirfd, 'c.json', window=1024)
+        self.assertTrue(got.ok)
+        self.assertEqual(got.data, text)
+        (self.root / 'c.json').write_text(text + '\n')
+        self.assertEqual(
+            wf.read_capture_text(self.dirfd, 'c.json', window=1024).data,
+            text + '\n')
+        self.assertEqual(
+            wf.read_capture_text(self.dirfd, 'c.json', window=1024,
+                                 limit=2048).reason, wf.OVERSIZE)
+        # Many lines: still the tail, with whole lines only.
+        (self.root / 'n.ndjson').write_text('\n'.join(['x' * 100] * 100))
+        tail = wf.read_capture_text(self.dirfd, 'n.ndjson', window=1024)
+        self.assertEqual(tail.reason, 'tail')
+        self.assertLess(len(tail.data), 1024)
 
     def test_oversized_one_shot_is_refused(self):
         (self.root / 'big').write_bytes(b'x' * 101)
@@ -289,11 +379,20 @@ class WriterAppend(_Dir):
             wf.append_line(self.dirfd, 'a.log', 'x\n').reason, wf.LINK)
         self.assertFalse(target.exists())
 
-    def test_second_hard_link_is_refused(self):
+    def test_second_hard_link_is_written_with_one_warning(self):
+        import contextlib
+        import io
         os.link(self.victim, self.root / 'a.log')
-        result = wf.append_line(self.dirfd, 'a.log', 'forged\n')
-        self.assertEqual(result.reason, wf.HARD_LINK)
-        self.assertEqual(self.victim.read_text(), 'untouched\n')
+        wf._reported.clear()
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertTrue(wf.append_line(self.dirfd, 'a.log', 'one\n').ok)
+            self.assertTrue(wf.append_line(self.dirfd, 'a.log', 'two\n').ok)
+        self.assertEqual((self.root / 'a.log').read_text(),
+                         'untouched\none\ntwo\n')
+        lines = err.getvalue().splitlines()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn('second hard link', lines[0])
 
     def test_fifo_and_directory_are_refused_without_blocking(self):
         os.mkfifo(self.root / 'fifo')
@@ -358,8 +457,9 @@ class WriterLock(_Dir):
         self.assertFalse((self.outside / 'made').exists())
         os.unlink(self.root / 'x.lock')
         os.link(self.victim, self.root / 'x.lock')
-        self.assertEqual(wf.open_lock_path(self.root / 'x.lock').reason,
-                         wf.HARD_LINK)
+        opened = wf.open_lock_path(self.root / 'x.lock')
+        self.assertTrue(opened.ok)
+        os.close(opened.data)
 
 
 class WriterAtomic(_Dir):

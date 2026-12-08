@@ -853,13 +853,18 @@ def _read_capture(stdout_path):
     The capture is an append log a worker fills, so it is read through the
     hardened reader: no link followed, a regular file only, and at most the
     last `worker_file.TAIL_WINDOW` bytes. A capture within the window is
-    returned whole. A larger one loses its head, and its first partial line
-    is dropped: the final `result` frame and the phase-result block are at
-    the end, so both are still found.
+    returned whole. A larger one of many lines loses its head, and its
+    first partial line is dropped: the final `result` frame and the
+    phase-result block are at the end, so both are still found. A larger
+    one that is a single line (one JSON envelope) is read whole, up to
+    `worker_file.CAPTURE_LIMIT`; over that it is refused. Every refusal but
+    a missing file is one stderr line (`worker_file.report`).
     """
     if not stdout_path:
         return None
-    result = worker_file.read_tail_text_path(stdout_path)
+    result = worker_file.report_read(
+        'capture read', stdout_path,
+        worker_file.read_capture_text_path(stdout_path))
     return result.data if result.ok else None
 
 

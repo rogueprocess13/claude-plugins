@@ -278,7 +278,7 @@ if [ -z "${FLEET_CONTROL_STATE_DIR:-}" ]; then
 elif [ -z "$_cs_py" ] || ! command -v python3 &>/dev/null; then
   _var "CONTROL_STATE" "warn" "set" "env" "the check did not run (fleetd/control_state.py or python3 not found); fleetd checks the setting itself at start"
 else
-  _cs_out=$(python3 "$_cs_py" refusals 2>/dev/null) || true
+  _cs_out=$(python3 "$_cs_py" refusals --project-dir "$PROJECT_DIR" 2>/dev/null) || true
   if [ -z "$_cs_out" ]; then
     _var "CONTROL_STATE" "ok" "set" "env" "control directory, exchange directory and log dir are usable; a layout, not a protection (one Linux user)"
   else

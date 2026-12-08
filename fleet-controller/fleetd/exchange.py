@@ -19,9 +19,12 @@ With it set (the split layout) each ticket has its own directory,
   hardened reader, keeps `last_assistant_message` (text, cut to 4000
   characters), writes that as its own copy in the control root under
   another name (`<tid>-gen<N>-hook.accepted.json`), and removes the exchange
-  file. A second ingest finds no exchange file and returns the copy.
+  file. The copy is always written, `{}` when there was no record or
+  nothing to keep: it is the mark that the ingest happened.
+- First wins: with the copy there, a record found in the exchange directory
+  later is removed unread and the copy is returned.
 - A record that is a link, is too large or does not parse is removed, one
-  line is printed, and nothing is stored.
+  line is printed, and `{}` is stored.
 - Every open is relative to a directory descriptor (`worker_file.open_root`,
   `open_child`): a ticket directory that was replaced by a link is refused,
   and nothing is read, written or removed through it.
@@ -87,17 +90,31 @@ def prepare(state_dir, tid, generation, environ=None):
     Never raises: a directory that cannot be made or opened is one stderr
     line, and the worker starts without it.
     """
+    try:
+        return _prepare(state_dir, tid, generation, environ)
+    except Exception as exc:  # noqa: BLE001 - never into spawn_worker
+        worker_file.report('exchange directory', repr(tid),
+                           type(exc).__name__)
+        return False
+
+
+def _prepare(state_dir, tid, generation, environ):
     if not control_state.split(environ):
         return True
     opened = _ticket_dir(state_dir, tid, True, environ)
     if not opened.ok:
-        worker_file.report('exchange directory', tid, opened.reason)
+        worker_file.report('exchange directory', repr(tid), opened.reason)
         return False
     try:
         name = control_state.path(
             'hook-record', state_dir, environ, tid=tid,
             generation=generation).name
         worker_file.remove(opened.data, name)
+        # fleetd's copy from an earlier worker of the same generation number
+        # (a state directory that lost its generation count) is not this
+        # worker's either.
+        worker_file.remove_path(
+            accepted_path(state_dir, tid, generation, environ))
     except (control_state.ControlStateError, KeyError, OSError):
         pass
     finally:
@@ -156,9 +173,11 @@ def ingest_hook_record(state_dir, tid, generation, environ=None):
     """
     try:
         if not control_state.split(environ):
-            record = worker_file.read_json_path(control_state.path(
+            where = control_state.path(
                 'hook-record', state_dir, environ, tid=tid,
-                generation=generation))
+                generation=generation)
+            record = worker_file.report_read(
+                'hook record read', where, worker_file.read_json_path(where))
             return record.data if record.ok else {}
         return _ingest_split(state_dir, tid, generation, environ)
     except Exception:  # noqa: BLE001 - the reap path must go on
@@ -166,32 +185,45 @@ def ingest_hook_record(state_dir, tid, generation, environ=None):
 
 
 def _ingest_split(state_dir, tid, generation, environ):
+    """First wins. Once fleetd has its own copy for a ticket and generation
+    (written by the first ingest, `{}` when there was nothing to keep), a
+    record that appears in the exchange directory later is removed unread
+    and the copy is returned."""
+    generation = int(generation)
+    target = accepted_path(state_dir, tid, generation, environ)
+    name = control_state.path('hook-record', state_dir, environ, tid=tid,
+                              generation=generation).name
+    where = f'{tid} gen{generation}'
     opened = _ticket_dir(state_dir, tid, False, environ)
-    if not opened.ok:
-        if opened.reason != worker_file.ABSENT:
-            worker_file.report('hook record', f'{tid} gen{generation}',
-                               f'exchange directory: {opened.reason}')
-        return _read_accepted(state_dir, tid, generation, environ)
     try:
-        name = control_state.path(
-            'hook-record', state_dir, environ, tid=tid,
-            generation=int(generation)).name
-        record = worker_file.read_json(opened.data, name)
-        if not record.ok:
-            if record.reason == worker_file.ABSENT:
-                return _read_accepted(state_dir, tid, generation, environ)
+        if os.path.lexists(target):
+            if opened.ok:
+                worker_file.remove(opened.data, name)
+            return _read_accepted(state_dir, tid, generation, environ)
+        kept = {}
+        if not opened.ok:
+            if opened.reason != worker_file.ABSENT:
+                worker_file.report('hook record', where,
+                                   f'exchange directory: {opened.reason}')
+        else:
+            record = worker_file.read_json(opened.data, name, where=where)
+            if record.ok:
+                kept = _clean(record.data)
+            elif record.reason != worker_file.ABSENT:
+                worker_file.report('hook record', where, record.reason)
+        # The mark of "ingested", written before the exchange file goes:
+        # when it cannot be written the file stays for a later try.
+        written = worker_file.write_atomic_path(target, json.dumps(kept),
+                                                0o600)
+        if not written.ok:
+            worker_file.report('hook record copy', target, written.reason)
+            return kept
+        if opened.ok:
             worker_file.remove(opened.data, name)
-            worker_file.report('hook record', f'{tid} gen{generation}',
-                               record.reason)
-            return {}
-        kept = _clean(record.data)
-        if kept:
-            target = accepted_path(state_dir, tid, generation, environ)
-            worker_file.write_atomic_path(target, json.dumps(kept), 0o600)
-        worker_file.remove(opened.data, name)
         return kept
     finally:
-        _close(opened.data)
+        if opened.ok:
+            _close(opened.data)
 
 
 def exchange_dir_path(state_dir, tid, environ=None):

@@ -72,7 +72,7 @@ test_a_relative_setting_is_not_used() {
 
 test_with_the_setting_the_files_are_in_the_tickets_exchange_dir() {
   _sandbox
-  export FLEET_STATE_DIR="$R/ctl" FLEET_WORKER_EXCHANGE_DIR="$R/xch/"
+  export FLEET_STATE_DIR="$R/ctl" FLEET_CONTROL_STATE_DIR="$R/ctl" FLEET_WORKER_EXCHANGE_DIR="$R/xch/"
   _load
   _eq "$(_worker_exchange_dir)" "$R/xch/T-1"
   _eq "$(_worker_stop_file pinger)" "$R/xch/T-1/pinger-stop"
@@ -81,6 +81,21 @@ test_with_the_setting_the_files_are_in_the_tickets_exchange_dir() {
   _eq "$(_worker_bg_ledger T-2)" "$R/xch/T-2/bgpids.txt"
   # The directory exists after the first use; nothing is in the control dir.
   [ -d "$R/xch/T-1" ] && [ -z "$(ls -A "$R/ctl")" ]
+}
+
+# The exchange setting alone is not read: fleetd reads the exchange directory
+# only with its control directory set, so a lone setting would put the files
+# where nothing looks.
+test_the_exchange_setting_alone_is_not_read() {
+  _sandbox
+  export FLEET_STATE_DIR="$R/state" FLEET_WORKER_EXCHANGE_DIR="$R/xch"
+  _load
+  if _worker_exchange_dir >/dev/null; then exit 1; fi
+  _eq "$(_worker_bg_ledger)" "$R/state/ticket-auto-T-1-bgpids.txt"
+  case "$(_worker_stop_file pinger)" in "$R/xch"*) exit 1 ;; esac
+  export FLEET_CONTROL_STATE_DIR="relative"
+  if _worker_exchange_dir >/dev/null; then exit 1; fi
+  [ -z "$(ls -A "$R/xch")" ]
 }
 
 # The path fleet-intervene.sh touches is the path the worker watches.
@@ -111,7 +126,7 @@ test_a_stop_file_path_is_never_empty() {
 
 test_an_id_that_is_not_a_ticket_id_gets_no_exchange_dir() {
   _sandbox
-  export FLEET_WORKER_EXCHANGE_DIR="$R/xch"
+  export FLEET_CONTROL_STATE_DIR="$R/ctl" FLEET_WORKER_EXCHANGE_DIR="$R/xch"
   _load
   local bad
   for bad in ".." "a/b" "."; do
@@ -122,7 +137,7 @@ test_an_id_that_is_not_a_ticket_id_gets_no_exchange_dir() {
 
 test_the_fence_is_read_from_the_state_dir_with_the_setting() {
   _sandbox
-  export FLEET_STATE_DIR="$R/ctl" FLEET_WORKER_EXCHANGE_DIR="$R/xch" FLEET_FENCE_ENFORCE=true
+  export FLEET_STATE_DIR="$R/ctl" FLEET_CONTROL_STATE_DIR="$R/ctl" FLEET_WORKER_EXCHANGE_DIR="$R/xch" FLEET_FENCE_ENFORCE=true
   # shellcheck source=/dev/null
   source "$LIB_DIR/fence-check.sh"
   printf '{"fenced_generation": 5}\n' >"$R/ctl/T-1-fence"
