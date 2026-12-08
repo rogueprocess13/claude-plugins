@@ -199,7 +199,7 @@ class NoMarkerInAFileFleetdWrote(_Base):
         environ = fleetd_environment(
             FLEET_WORKER_ENV_MODE='allowlist',
             FLEET_PIPELINE_LOG_DIR=str(log_dir),
-            FLEET_WORKER_ENV_ALLOW=f'PYTHONPATH MADE_UP={MARK}allow',
+            FLEET_WORKER_ENV_ALLOW=f'PYTHONPATH 9{MARK}allow',
             PYTHONPATH=f'{MARK}env')
         self.child_env(environ)
         report = self.state_dir / worker_env.REPORT_NAME

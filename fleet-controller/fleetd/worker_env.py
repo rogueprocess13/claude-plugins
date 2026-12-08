@@ -24,6 +24,9 @@ import fnmatch
 import json
 import os
 import re
+import shlex
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -43,6 +46,7 @@ RULE_UNLISTED = 'unlisted'
 RULE_CONTROL_SECRET = 'never:control-secret'
 RULE_LOADER = 'never:loader'
 RULE_OPERATOR_REFUSED = 'operator-refused'
+RULE_NEVER_INHERITED = 'never-inherited'
 
 _FLEETD_DIR = Path(__file__).resolve().parent
 _PLUGIN_DIR = _FLEETD_DIR.parent
@@ -164,7 +168,7 @@ def _settings_file_names(path=SETTINGS_FILE):
     """The committed list of names the pipeline and fleet scripts read."""
     try:
         lines = path.read_text().splitlines()
-    except OSError as exc:
+    except (OSError, ValueError) as exc:  # ValueError: not UTF-8
         print(f'fleetd: worker_env: {path.name} not read, its names are not '
               f'on the allow-list: {type(exc).__name__}', file=sys.stderr)
         return ()
@@ -232,12 +236,18 @@ def fleetd_mode():
 def read_operator(environ):
     """Return (allowed, refused, invalid_count) from FLEET_WORKER_ENV_ALLOW.
 
-    Space or comma separated. A never-list name is refused. An entry that is
-    not shaped like a variable name is counted and never echoed: it may be a
-    pasted `NAME=value`.
+    Space or comma separated names. A never-list name is refused. An entry
+    that is not shaped like a variable name is counted and never echoed.
+
+    A setting that holds `=` anywhere is not used at all: it is most likely a
+    pasted `NAME=value`, so no part of it is read as a name, written to the
+    report or printed. It counts as one invalid entry.
     """
+    raw = environ.get(OPERATOR_SETTING) or ''
+    if '=' in raw:
+        return [], [], 1
     allowed, refused, invalid = [], [], 0
-    for token in re.split(r'[\s,]+', environ.get(OPERATOR_SETTING) or ''):
+    for token in re.split(r'[\s,]+', raw):
         if not token:
             continue
         if not _NAME_RE.match(token):
@@ -252,39 +262,56 @@ def read_operator(environ):
 
 # ── The builder ─────────────────────────────────────────────────────────────
 
-def report_for(environ):
-    """What `allowlist` drops from this environment: names and rules only."""
+def _fixed_drop(name):
+    return (name in BACKEND_INJECTED or name in _NEVER_INHERITED
+            or name == 'LOG_FILE')
+
+
+def report_for(environ, fleet_values=None, extra_env=None, kind=None):
+    """What `allowlist` drops: names and rules only.
+
+    `dropped`: each name of fleetd's environment a worker would not get, and
+    each operator-list name that is removed all the same, with its rule.
+    `dropped_set_values`: names fleetd or a phase set for this process that
+    the never-list removed (`allowlist` mode, not a sidecar).
+    """
     mode, valid = read_mode(environ)
     allowed, refused, invalid = read_operator(environ)
     keep = listed_names() | set(allowed)
     dropped = []
-    for name in sorted(environ):
-        if name in BACKEND_INJECTED or name in _NEVER_INHERITED \
-                or name == 'LOG_FILE':
-            continue  # never inherited in either mode
+    for name in sorted(set(environ) | set(refused) | set(allowed)):
         if name in refused:
             rule = RULE_OPERATOR_REFUSED
+        elif _fixed_drop(name):
+            # Never inherited in either mode; shown only when the operator
+            # list asked for it.
+            rule = RULE_NEVER_INHERITED if name in allowed else None
+        elif name not in environ:
+            rule = None
         else:
             rule = never_rule(name) or (
                 None if name in keep else RULE_UNLISTED)
         if rule:
             dropped.append({'name': name, 'rule': rule})
-    for name in refused:
-        if name not in environ:
-            dropped.append({'name': name, 'rule': RULE_OPERATOR_REFUSED})
+    set_values = []
+    if mode == MODE_ALLOWLIST and kind != KIND_SIDECAR:
+        given = set(fleet_values or {}) | set(extra_env or {})
+        set_values = [{'name': name, 'rule': never_rule(name)}
+                      for name in sorted(given) if never_rule(name)]
     return {
         'mode': mode,
         'mode_valid': valid,
         'dropped': dropped,
-        'operator_allowed': sorted(allowed),
+        'dropped_set_values': set_values,
+        'operator_allowed': sorted(n for n in allowed if not _fixed_drop(n)),
         'operator_invalid_entries': invalid,
         'note': ('names and rules only; not a security boundary: the worker '
                  'and fleetd are one user'),
     }
 
 
-def build(kind, mode, environ, fleet_values, extra_env):
-    """Return (env, report) for one process fleetd starts.
+def build_env(kind, mode, environ, fleet_values, extra_env):
+    """The environment of one process fleetd starts. No report, no file.
 
     Order, in every mode: the start set; less the names that are never
     inherited; plus the values fleetd sets for the process; less `LOG_FILE`;
@@ -294,7 +321,6 @@ def build(kind, mode, environ, fleet_values, extra_env):
 
     kind: a sidecar gets the `inherit` start set whatever the mode.
     """
-    report = report_for(environ)
     allowlist = mode == MODE_ALLOWLIST and kind != KIND_SIDECAR
     if allowlist:
         keep = listed_names() | set(read_operator(environ)[0])
@@ -313,6 +339,19 @@ def build(kind, mode, environ, fleet_values, extra_env):
             del env[name]
     for name in BACKEND_INJECTED:
         env.pop(name, None)
+    return env
+
+
+def build(kind, mode, environ, fleet_values, extra_env):
+    """Return (env, report). The report is `None` when it could not be made:
+    a report must never cost the environment, and so never a spawn."""
+    env = build_env(kind, mode, environ, fleet_values, extra_env)
+    try:
+        report = report_for(environ, fleet_values, extra_env, kind)
+    except Exception as exc:  # noqa: BLE001 - see docstring
+        _log_once('report-build', f'{REPORT_NAME} not built: '
+                  f'{type(exc).__name__}')
+        report = None
     return env, report
 
 
@@ -351,13 +390,15 @@ def write_report(state_dir, report):
 
     Returns True when written. A failure costs the report, never a spawn.
     """
-    text = json.dumps(report, indent=2, sort_keys=True) + '\n'
-    key = str(state_dir)
-    target = Path(state_dir) / REPORT_NAME
-    if _last_report.get(key) == text and target.exists():
+    if report is None:
         return False
-    tmp = Path(state_dir) / f'.{REPORT_NAME}.{os.getpid()}.tmp'
+    key = str(state_dir)
     try:
+        text = json.dumps(report, indent=2, sort_keys=True) + '\n'
+        target = Path(state_dir) / REPORT_NAME
+        if _last_report.get(key) == text and target.exists():
+            return False
+        tmp = Path(state_dir) / f'.{REPORT_NAME}.{os.getpid()}.tmp'
         try:
             os.unlink(tmp)
         except FileNotFoundError:
@@ -369,9 +410,9 @@ def write_report(state_dir, report):
         finally:
             os.close(fd)
         os.replace(tmp, target)
-    except OSError as exc:
+    except (OSError, ValueError, TypeError) as exc:
         _log_once(('report', key), f'{REPORT_NAME} not written: '
-                  f'{exc.strerror or type(exc).__name__}')
+                  f'{getattr(exc, "strerror", None) or type(exc).__name__}')
         return False
     _last_report[key] = text
     return True
@@ -450,6 +491,48 @@ def render_settings_file(repo_root):
 
 # ── Command line (used by lib/fleet-env-check.sh) ───────────────────────────
 
+def preflight_commands(environ):
+    """The three commands every worker needs, as argv lists."""
+    claude_cmd = (environ.get('CLAUDE_CMD') or '').strip()
+    if claude_cmd:
+        try:
+            claude = shlex.split(claude_cmd)[0]
+        except (ValueError, IndexError):
+            claude = claude_cmd
+    else:
+        claude = environ.get('CLAUDE_BIN') or 'claude'
+    return [['git', '--version'], ['gh', 'auth', 'status'],
+            [claude, '--version']]
+
+
+def preflight(environ, timeout=30):
+    """Run each command with exactly the environment an `allowlist` worker
+    would get from `environ`. Returns [(label, 'ok'|'failed'|'not-found')].
+
+    The environment goes to the child as its environment, never on a command
+    line. A helper process, not a worker: no session, no group, short.
+    """
+    env = build_env('worker', MODE_ALLOWLIST, environ, {}, None)
+    results = []
+    for argv in preflight_commands(environ):
+        label = ' '.join([os.path.basename(argv[0])] + argv[1:])
+        binary = shutil.which(argv[0], path=env.get('PATH'))
+        if not binary:
+            results.append((label, 'not-found'))
+            continue
+        try:
+            done = subprocess.run(
+                [binary] + argv[1:], env=env, timeout=timeout,
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, check=False)
+            results.append((label, 'ok' if done.returncode == 0 else 'failed'))
+        except subprocess.TimeoutExpired:
+            results.append((label, 'failed'))
+        except OSError:
+            results.append((label, 'not-found'))
+    return results
+
+
 def _main(argv):
     """`check`: MODE|<mode>|<valid>, REFUSED|<name>, INVALID|<count>, then
     one KEEP|<name> per name of this environment a worker would get in
@@ -462,17 +545,22 @@ def _main(argv):
         for name in refused:
             print(f'REFUSED|{name}')
         print(f'INVALID|{invalid}')
-        env, _report = build('worker', MODE_ALLOWLIST, os.environ, {}, None)
+        env = build_env('worker', MODE_ALLOWLIST, os.environ, {}, None)
         for name in sorted(env):
             if _NAME_RE.match(name):
                 print(f'KEEP|{name}')
+        return 0
+    if argv[1:2] == ['preflight']:
+        # One PREFLIGHT|<command>|<ok|failed|not-found> line per command.
+        for label, result in preflight(os.environ):
+            print(f'PREFLIGHT|{label}|{result}')
         return 0
     if argv[1:2] == ['regen']:
         repo_root = _PLUGIN_DIR.parent
         SETTINGS_FILE.write_text(render_settings_file(repo_root))
         print(f'wrote {SETTINGS_FILE.relative_to(repo_root)}')
         return 0
-    print('usage: worker_env.py check | regen', file=sys.stderr)
+    print('usage: worker_env.py check | preflight | regen', file=sys.stderr)
     return 2
 
 

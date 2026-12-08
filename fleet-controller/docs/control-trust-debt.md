@@ -30,6 +30,7 @@ A site belongs to one or more of these classes:
 | `supervisor.py`: detection scan, `_bash_dispatch`, merge-poll sweep, score export sweep | `fleet-detect.sh`, `fleet-dispatch.sh`, `merge-poll.sh`, `run-score-export.sh` |
 | `__main__.py` startup check | `fleet-env-check.sh` |
 | `lib_sync.check` | the installed plugin's sync hook, which rewrites the shared script folder |
+| `worker_env.preflight` (from `fleet-env-check.sh`, `allowlist` mode only) | `git --version`, `gh auth status`, the worker binary's `--version`, with the worker's allow-list environment, not the whole one |
 | `Supervisor.spawn_worker` | the worker itself: `worker_env` is a copy of fleetd's environment |
 | `Supervisor.maybe_spawn_otel`, `maybe_spawn_observer` | the two sidecars: fleetd's whole environment in both modes of `FLEET_WORKER_ENV_MODE` |
 

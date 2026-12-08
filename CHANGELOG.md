@@ -30,7 +30,8 @@ Trusted control plane, Phase 2, pull request 2. fleet-controller only. Structure
 - **Env check.** Rows `WORKER_ENV_MODE` and, in `allowlist` mode, `WORKER_ENV_PREFLIGHT` (`git --version`, `gh auth status` and the worker binary's `--version` with exactly the names a worker would get). Warnings at most.
 - **Catalog.** `features.json` has `FLEET_WORKER_ENV_MODE`.
 - **Rollout.** Stay on `inherit`, read the report beside a real run, add project names, run the env check, try one ticket with a verify phase in `allowlist` mode. Known limits: a name a script reads with no default is not on the generated list; `LD_LIBRARY_PATH` cannot be passed in `allowlist` mode; a worker has no notifier token there, so a worker-side script cannot post a notice itself (whether fleetd then sends each such notice is not yet checked on a live run).
-- **Maintainers.** A worker-side script that reads a new environment name fails `fleetd/tests/test_worker_env.py` until `python3 fleet-controller/fleetd/worker_env.py regen` is run.
+- **Maintainers.** A worker-side script that reads a new environment name fails `fleetd/tests/test_worker_env.py` until `python3 fleet-controller/fleetd/worker_env.py regen` is run; the regenerated file ships with fleet-controller, so it needs a fleet-controller version bump. A newer pipeline with an older fleet-controller can read a name the list does not hold yet: in `allowlist` mode the report shows it as `unlisted`.
+- **Details.** A Bedrock or Vertex credential name is not in the `model` group and goes on the operator list. An operator list that holds `=` is not used at all. The preflight passes the environment to each command as its environment, never on a command line. A failure in the report or its log lines never costs a spawn.
 
 ## fleet-controller 0.80.0 (2026-12-07) — one spawn interface for workers and sidecars
 

@@ -124,9 +124,8 @@ class Lists(unittest.TestCase):
             self.assertIn(flag['name'], listed)
 
     def test_no_fixed_list_holds_a_never_list_name_or_the_identity_pair(self):
-        # FLEET_OTEL_HEADERS is in the catalog, so it is "listed"; the
-        # never-list still wins (NeverList below). Everything else is clean.
-        listed = worker_env.listed_names() - set(worker_env.FEATURE_NAMES)
+        # No list names what the never-list removes, the catalog included.
+        listed = worker_env.listed_names()
         self.assertEqual([n for n in listed if worker_env.never_rule(n)], [])
         self.assertFalse(listed & set(spawn_backend.BACKEND_INJECTED))
 
@@ -242,11 +241,23 @@ class ModeAndOperatorList(unittest.TestCase):
         allowed, refused, invalid = worker_env.read_operator(
             {'FLEET_WORKER_ENV_ALLOW':
              'MADE_UP_ONE, MADE_UP_TWO  PYTHONPATH SLACK_BOT_TOKEN '
-             'MADE_UP=value 9BAD FLEET_WORKER_PID'})
+             'made-up.value 9BAD FLEET_WORKER_PID'})
         self.assertEqual(sorted(allowed), ['MADE_UP_ONE', 'MADE_UP_TWO'])
         self.assertEqual(sorted(refused),
                          ['FLEET_WORKER_PID', 'PYTHONPATH', 'SLACK_BOT_TOKEN'])
         self.assertEqual(invalid, 2)
+
+    def test_a_setting_with_an_equals_sign_is_not_used_at_all(self):
+        for raw in ('MADE_UP_ONE PYTHONPATH MADE_UP_TOKEN=made-up-marker-1',
+                    'MADE_UP_ONE=', '=', 'MADE_UP_ONE, A = b'):
+            environ = {'FLEET_WORKER_ENV_ALLOW': raw, 'MADE_UP_ONE': '1',
+                       'PATH': '/bin'}
+            self.assertEqual(worker_env.read_operator(environ), ([], [], 1))
+            self.assertEqual(build(environ), {'PATH': '/bin'}, raw)
+            text = json.dumps(worker_env.report_for(environ))
+            self.assertNotIn('made-up-marker', text)
+            self.assertNotIn('MADE_UP_TOKEN', text)
+            self.assertNotIn('PYTHONPATH', text)
 
     def test_an_operator_name_is_exact(self):
         environ = {'MADE_UP_ONE': '1', 'MADE_UP_ONE_MORE': '2',
@@ -278,7 +289,7 @@ class Announce(unittest.TestCase):
     def test_each_problem_is_said_once_and_no_value_is_printed(self):
         lines = self._lines(
             {'FLEET_WORKER_ENV_MODE': 'made-up-marker-7731',
-             'FLEET_WORKER_ENV_ALLOW': 'PYTHONPATH MADE_UP=made-up-marker-7732',
+             'FLEET_WORKER_ENV_ALLOW': 'PYTHONPATH 9made-up-marker-7732',
              'PYTHONPATH': '/made-up-marker-7733'})
         self.assertEqual(len(lines), 3)
         text = '\n'.join(lines)
@@ -301,7 +312,8 @@ class Report(unittest.TestCase):
                'SLACK_BOT_TOKEN': 'm-7733', 'LD_PRELOAD': 'm-7734',
                'LOG_FILE': 'm-7735', 'FLEET_WORKER_PID': '7736',
                'MADE_UP_KEPT': 'm-7737',
-               'FLEET_WORKER_ENV_ALLOW': 'MADE_UP_KEPT BASH_ENV X=m-7738'}
+               'FLEET_WORKER_ENV_ALLOW': 'MADE_UP_KEPT BASH_ENV 9m-7738 '
+                                         'LOG_FILE FLEET_WORKER_PID'}
 
     def test_names_and_rules_only(self):
         report = worker_env.report_for(self.ENVIRON)
@@ -312,7 +324,10 @@ class Report(unittest.TestCase):
              'FLEET_WORKER_ENV_ALLOW': 'unlisted',
              'SLACK_BOT_TOKEN': 'never:control-secret',
              'LD_PRELOAD': 'never:loader',
-             'BASH_ENV': 'operator-refused'})
+             'BASH_ENV': 'operator-refused',
+             'FLEET_WORKER_PID': 'operator-refused',
+             'LOG_FILE': 'never-inherited'})
+        self.assertEqual(report['dropped_set_values'], [])
         self.assertEqual(report['operator_allowed'], ['MADE_UP_KEPT'])
         self.assertEqual(report['operator_invalid_entries'], 1)
         text = json.dumps(report)
@@ -324,8 +339,24 @@ class Report(unittest.TestCase):
         environ = dict(self.ENVIRON)
         dropped = {d['name'] for d in worker_env.report_for(environ)['dropped']}
         kept = set(build(environ))
-        never_inherited = {'LOG_FILE', 'FLEET_WORKER_PID'}
-        self.assertEqual(kept, set(environ) - dropped - never_inherited)
+        self.assertEqual(kept, set(environ) - dropped)
+
+    def test_a_set_value_the_never_list_removed_is_named(self):
+        environ = dict(self.ENVIRON, FLEET_WORKER_ENV_MODE='allowlist')
+        fleet = {'FLEET_GENERATION': '1', 'MADE_UP_SLACK_URL': 'm-7741'}
+        extra = {'TAP_LOG': '/l', 'LD_PRELOAD': 'm-7742'}
+        env, report = worker_env.build('worker', 'allowlist', environ, fleet,
+                                       extra)
+        self.assertEqual(report['dropped_set_values'],
+                         [{'name': 'LD_PRELOAD', 'rule': 'never:loader'},
+                          {'name': 'MADE_UP_SLACK_URL',
+                           'rule': 'never:control-secret'}])
+        self.assertNotIn('m-77', json.dumps(report))
+        self.assertNotIn('LD_PRELOAD', env)
+        for kind, mode in (('sidecar', 'allowlist'), ('worker', 'inherit')):
+            report = worker_env.report_for(
+                dict(environ, FLEET_WORKER_ENV_MODE=mode), fleet, extra, kind)
+            self.assertEqual(report['dropped_set_values'], [], (kind, mode))
 
     def test_the_file_is_private_and_written_only_when_changed(self):
         report = worker_env.report_for(self.ENVIRON)
@@ -356,6 +387,50 @@ class Report(unittest.TestCase):
                 self.assertFalse(worker_env.write_report(
                     self.dir / 'missing', {'mode': 'inherit'}))
         self.assertEqual(len(err.getvalue().splitlines()), 1)
+
+
+class AReportFailureNeverCostsASpawn(InheritIsTheRecordedEnvironment):
+    """The recorded environments again, with every report step failing."""
+
+    def _built(self, phase, extra_env):
+        import contextlib
+        import io
+        boom = RuntimeError('made-up failure')
+        said = io.StringIO()
+        with mock.patch.object(worker_env, 'report_for', side_effect=boom), \
+                mock.patch.object(worker_env, 'announce', side_effect=boom), \
+                contextlib.redirect_stderr(said):
+            env = super()._built(phase, extra_env)
+        self.assertEqual(len(said.getvalue().splitlines()), 1)
+        self.assertIn('RuntimeError', said.getvalue())
+        return env
+
+    def test_inherit_passes_everything_even_a_never_list_name(self):
+        pass  # the parent's unit test of build(); nothing to add here
+
+    def test_build_returns_the_environment_without_a_report(self):
+        worker_env.reset_for_test()
+        self.addCleanup(worker_env.reset_for_test)
+        with mock.patch.object(worker_env, 'report_for',
+                               side_effect=RuntimeError('made-up')):
+            env, report = worker_env.build('worker', 'inherit', {'A': '1'},
+                                           {}, None)
+        self.assertEqual((env, report), ({'A': '1'}, None))
+        self.assertFalse(worker_env.write_report('/nonexistent', None))
+
+    def test_a_write_failure_of_any_kind_is_no_error(self):
+        import tempfile
+        worker_env.reset_for_test()
+        self.addCleanup(worker_env.reset_for_test)
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertFalse(worker_env.write_report(tmp, {'x': object()}))
+
+    def test_a_settings_file_that_is_not_text_reads_as_empty(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            bad = Path(tmp) / 'worker_env_settings.txt'
+            bad.write_bytes(b'\xff\xfe\x00MADE_UP\n')
+            self.assertEqual(worker_env._settings_file_names(bad), ())
 
 
 class ScriptSettingsList(unittest.TestCase):

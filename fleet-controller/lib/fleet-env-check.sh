@@ -448,8 +448,8 @@ fi
 # in the mode reads as `inherit` (today's environment), and a failed preflight
 # is a reason to stay on `inherit`, not a reason for fleetd to refuse to start.
 # WORKER_ENV_PREFLIGHT runs only in `allowlist` mode: the three commands every
-# worker needs, started with exactly the names an allowlist worker would get
-# from this environment. It is not a security boundary (fleet-controller
+# worker needs, started by worker_env.py with exactly the environment an
+# allowlist worker would get from this one. It is not a security boundary (fleet-controller
 # CLAUDE.md, "Worker environment").
 _we_py=""
 if [ -n "$_FEC_SELF_DIR" ] && [ -f "$_FEC_SELF_DIR/plugin-root.sh" ]; then
@@ -473,7 +473,7 @@ if [ -n "$_we_py" ] && [ -f "$_we_py" ] && command -v python3 &>/dev/null; then
     _we_note=""
     [ "$_we_valid" = "1" ] || _we_note="FLEET_WORKER_ENV_MODE is not 'inherit' or 'allowlist'; fleetd reads it as 'inherit'"
     [ -z "$_we_refused" ] || _we_note="${_we_note:+$_we_note; }FLEET_WORKER_ENV_ALLOW names never passed to a worker: $_we_refused"
-    [ "$_we_invalid" = "0" ] || _we_note="${_we_note:+$_we_note; }FLEET_WORKER_ENV_ALLOW entries that are not a setting name (not shown): $_we_invalid"
+    [ "$_we_invalid" = "0" ] || _we_note="${_we_note:+$_we_note; }FLEET_WORKER_ENV_ALLOW entries that are not a setting name (not shown; a setting that holds '=' is not used at all): $_we_invalid"
     if [ -n "$_we_note" ]; then
       _var "WORKER_ENV_MODE" "warn" "$_we_mode" "env" "$_we_note"
     elif [ "$_we_mode" = "allowlist" ]; then
@@ -483,32 +483,23 @@ if [ -n "$_we_py" ] && [ -f "$_we_py" ] && command -v python3 &>/dev/null; then
     fi
   fi
   if [ "$_we_mode" = "allowlist" ] && [ "$_we_valid" = "1" ]; then
-    _we_args=()
-    for _we_n in "${_we_keep[@]}"; do
-      _we_args+=("$_we_n=${!_we_n-}")
-    done
-    if [ -n "${CLAUDE_CMD:-}" ]; then
-      # shellcheck disable=SC2206 # same word split as the spawn-command row
-      _we_words=(${CLAUDE_CMD})
-      _we_claude="${_we_words[0]}"
-    else
-      _we_claude="${CLAUDE_BIN:-claude}"
-    fi
-    _we_failed="" _we_ran=""
-    for _we_cmd in "git --version" "gh auth status" "$_we_claude --version"; do
-      _we_bin="${_we_cmd%% *}"
-      # A command this host does not have at all has its own row above.
-      command -v "$_we_bin" &>/dev/null || continue
-      _we_ran="${_we_ran:+$_we_ran, }${_we_cmd}"
-      # shellcheck disable=SC2086 # two fixed words
-      if ! env -i "${_we_args[@]}" "$(command -v timeout)" 30 $_we_cmd </dev/null &>/dev/null; then
-        _we_failed="${_we_failed:+$_we_failed, }${_we_cmd}"
-      fi
-    done
+    # worker_env.py starts each command itself and gives it the worker's
+    # environment as its environment: no value is ever on a command line.
+    _we_failed="" _we_ran="" _we_missing=""
+    while IFS='|' read -r _we_kind _we_cmd _we_res; do
+      [ "$_we_kind" = "PREFLIGHT" ] || continue
+      case "$_we_res" in
+      ok) _we_ran="${_we_ran:+$_we_ran, }$_we_cmd" ;;
+      failed) _we_failed="${_we_failed:+$_we_failed, }$_we_cmd" ;;
+      *) _we_missing="${_we_missing:+$_we_missing, }$_we_cmd" ;;
+      esac
+    done < <(python3 "$_we_py" preflight 2>/dev/null)
+    _we_note="${_we_ran:+passed: $_we_ran}"
+    [ -z "$_we_missing" ] || _we_note="${_we_note:+$_we_note; }not found, so not run: $_we_missing"
     if [ -n "$_we_failed" ]; then
-      _var "WORKER_ENV_PREFLIGHT" "warn" "failed" "allowlist environment" "failed with the names a worker would get: $_we_failed. Stay on inherit, or add the missing name to FLEET_WORKER_ENV_ALLOW"
+      _var "WORKER_ENV_PREFLIGHT" "warn" "failed" "allowlist environment" "failed with the names a worker would get: $_we_failed. Stay on inherit, or add the missing name to FLEET_WORKER_ENV_ALLOW${_we_note:+ ($_we_note)}"
     else
-      _var "WORKER_ENV_PREFLIGHT" "ok" "passed" "allowlist environment" "${_we_ran:-no command found to run}"
+      _var "WORKER_ENV_PREFLIGHT" "ok" "passed" "allowlist environment" "${_we_note:-no command was run}"
     fi
   fi
 fi

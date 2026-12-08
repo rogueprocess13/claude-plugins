@@ -3156,10 +3156,17 @@ def _build_worker_env(cmd, tid, generation, state_dir, worker_log_dir,
     # daemon's environment — a phase writing its bracket into the wrong log
     # is silent and unrecoverable.
     mode, _valid = _worker_env.fleetd_mode()
-    _worker_env.announce(os.environ)
-    worker_env, report = _worker_env.build(
+    worker_env = _worker_env.build_env(
         kind, mode, os.environ, fleet_values, extra_env)
-    _worker_env.write_report(state_dir, report)
+    # The log lines and the report are for the operator. Nothing in them may
+    # cost a spawn or change the environment built above.
+    try:
+        _worker_env.announce(os.environ)
+        _worker_env.write_report(state_dir, _worker_env.report_for(
+            os.environ, fleet_values, extra_env, kind))
+    except Exception as exc:  # noqa: BLE001
+        print(f'fleetd: worker environment report failed for {tid}: '
+              f'{type(exc).__name__}', file=sys.stderr)
     return worker_env
 
 

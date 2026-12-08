@@ -439,12 +439,50 @@ test_worker_env_operator_refused_name_warns_by_name_only() {
   local tmpdir out rc=0 row
   tmpdir=$(mktemp -d)
   _mk_project_dir "$tmpdir"
-  out=$(_worker_env_check "$tmpdir" FLEET_WORKER_ENV_ALLOW="PYTHONPATH MADE_UP=made-up-marker-7731" \
+  out=$(_worker_env_check "$tmpdir" FLEET_WORKER_ENV_ALLOW="PYTHONPATH 9made-up-marker-7731" \
     PYTHONPATH=/made-up-marker-7732) || rc=$?
   rm -rf "$tmpdir"
   row=$(_row "$out" "WORKER_ENV_MODE")
-  [[ "$row" == "WORKER_ENV_MODE|warn|inherit|"*"PYTHONPATH"*"not shown): 1" ]] &&
+  [[ "$row" == "WORKER_ENV_MODE|warn|inherit|"*"PYTHONPATH"*"): 1" ]] &&
     [[ "$out" != *made-up-marker-773* ]] && [ "$rc" -eq 0 ]
+}
+
+test_worker_env_operator_list_with_an_equals_sign_is_not_used() {
+  local tmpdir out rc=0 row
+  tmpdir=$(mktemp -d)
+  _mk_project_dir "$tmpdir"
+  # A pasted NAME=value: nothing of the setting is used, named or shown, so
+  # MADE_UP_NEEDED is not passed and the preflight's git stub fails.
+  out=$(_worker_env_check "$tmpdir" FLEET_WORKER_ENV_MODE=allowlist \
+    FLEET_WORKER_ENV_ALLOW="MADE_UP_NEEDED PYTHONPATH MADE_UP_TOKEN=made-up-marker-7731" \
+    MADE_UP_NEEDED=made-up-marker-7732) || rc=$?
+  rm -rf "$tmpdir"
+  row=$(_row "$out" "WORKER_ENV_MODE")
+  [[ "$row" == "WORKER_ENV_MODE|warn|allowlist|"*"): 1" ]] &&
+    [[ "$row" != *PYTHONPATH* ]] && [[ "$out" != *MADE_UP_TOKEN* ]] &&
+    [[ "$(_row "$out" "WORKER_ENV_PREFLIGHT")" == "WORKER_ENV_PREFLIGHT|warn|failed|"*"git --version"* ]] &&
+    [[ "$out" != *made-up-marker-773* ]] && [ "$rc" -eq 0 ]
+}
+
+test_worker_env_preflight_missing_binary_is_not_found_and_a_path_with_a_space_runs() {
+  local tmpdir out rc=0 row
+  tmpdir=$(mktemp -d)
+  _mk_project_dir "$tmpdir"
+  mkdir -p "$tmpdir/with space"
+  printf '#!/bin/sh\nexit 0\n' >"$tmpdir/with space/made-up-claude"
+  chmod +x "$tmpdir/with space/made-up-claude"
+  out=$(_worker_env_check "$tmpdir" FLEET_WORKER_ENV_MODE=allowlist \
+    FLEET_WORKER_ENV_ALLOW=MADE_UP_NEEDED MADE_UP_NEEDED=1 \
+    CLAUDE_BIN="$tmpdir/with space/made-up-claude") || rc=$?
+  row=$(_row "$out" "WORKER_ENV_PREFLIGHT")
+  [[ "$row" == "WORKER_ENV_PREFLIGHT|ok|passed|"*"passed: git --version, gh auth status, made-up-claude --version" ]] || rc=1
+  out=$(_worker_env_check "$tmpdir" FLEET_WORKER_ENV_MODE=allowlist \
+    FLEET_WORKER_ENV_ALLOW=MADE_UP_NEEDED MADE_UP_NEEDED=1 \
+    CLAUDE_BIN=made-up-absent-binary) || true
+  rm -rf "$tmpdir"
+  row=$(_row "$out" "WORKER_ENV_PREFLIGHT")
+  [[ "$row" == "WORKER_ENV_PREFLIGHT|ok|passed|"*"not found, so not run: made-up-absent-binary --version" ]] || rc=1
+  [ "$rc" -eq 0 ]
 }
 
 test_worker_env_preflight_names_the_failed_command_and_is_not_an_issue() {
@@ -457,8 +495,7 @@ test_worker_env_preflight_names_the_failed_command_and_is_not_an_issue() {
   rm -rf "$tmpdir"
   row=$(_row "$out" "WORKER_ENV_PREFLIGHT")
   [[ "$(_row "$out" "WORKER_ENV_MODE")" == "WORKER_ENV_MODE|ok|allowlist|"* ]] &&
-    [[ "$row" == "WORKER_ENV_PREFLIGHT|warn|failed|"*"git --version"* ]] &&
-    [[ "$row" != *"gh auth status"* ]] &&
+    [[ "$row" == "WORKER_ENV_PREFLIGHT|warn|failed|"*"would get: git --version. "*"(passed: gh auth status, made-up-claude --version)" ]] &&
     [[ "$out" != *made-up-marker-7731* ]] && [ "$rc" -eq 0 ]
 }
 
@@ -470,7 +507,7 @@ test_worker_env_preflight_passes_with_the_operator_name() {
     FLEET_WORKER_ENV_ALLOW=MADE_UP_NEEDED MADE_UP_NEEDED=made-up-marker-7731) || rc=$?
   rm -rf "$tmpdir"
   row=$(_row "$out" "WORKER_ENV_PREFLIGHT")
-  [[ "$row" == "WORKER_ENV_PREFLIGHT|ok|passed|"*"git --version, gh auth status, made-up-claude --version" ]] &&
+  [[ "$row" == "WORKER_ENV_PREFLIGHT|ok|passed|"*"passed: git --version, gh auth status, made-up-claude --version" ]] &&
     [[ "$out" != *made-up-marker-7731* ]] && [ "$rc" -eq 0 ]
 }
 
@@ -672,6 +709,8 @@ for fn in \
   test_worker_env_mode_default_is_inherit_and_no_preflight \
   test_worker_env_mode_unknown_value_warns_and_is_not_shown \
   test_worker_env_operator_refused_name_warns_by_name_only \
+  test_worker_env_operator_list_with_an_equals_sign_is_not_used \
+  test_worker_env_preflight_missing_binary_is_not_found_and_a_path_with_a_space_runs \
   test_worker_env_preflight_names_the_failed_command_and_is_not_an_issue \
   test_worker_env_preflight_passes_with_the_operator_name; do
   [ -z "$FILTER" ] || [[ "$fn" == *"$FILTER"* ]] || continue
