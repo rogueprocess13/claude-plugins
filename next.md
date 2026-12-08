@@ -3198,7 +3198,7 @@ for the later separation, not a security boundary: control and workers are still
 - Pull request 1, merged (fleet 0.80.0): `fleetd/spawn_backend.py` is the one place that starts,
   signals, checks and reaps a worker or a sidecar; a signal is checked against the recorded start
   time; `FLEET_WORKER_NEW_SESSION` (default `false`).
-- Pull request 2 (fleet 0.81.0): `fleetd/worker_env.py` builds the worker's environment.
+- Pull request 2 (fleet 0.82.0): `fleetd/worker_env.py` builds the worker's environment.
   `FLEET_WORKER_ENV_MODE` defaults to `inherit`, which is the environment as before; `allowlist`
   passes listed names only and never a control secret or a loader name; `FLEET_WORKER_ENV_ALLOW`
   adds project names; `worker-env-report.json` lists by name what `allowlist` would drop.

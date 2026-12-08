@@ -17,7 +17,7 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
-## fleet-controller 0.81.0 (2026-12-08) — one builder for the worker environment, with an allow-list mode
+## fleet-controller 0.82.0 (2026-12-08) — one builder for the worker environment, with an allow-list mode
 
 Trusted control plane, Phase 2, pull request 2. fleet-controller only. Structure for a later phase, not a security boundary: fleetd and its workers are still one Linux user, so a worker can still read fleetd's environment from `/proc`, the credential files under `HOME` and the control state. **With no new setting, a worker's environment is the same as before**: the recorded environments of 0.80.0 match with no change.
 
@@ -32,6 +32,19 @@ Trusted control plane, Phase 2, pull request 2. fleet-controller only. Structure
 - **Rollout.** Stay on `inherit`, read the report beside a real run, add project names, run the env check, try one ticket with a verify phase in `allowlist` mode. Known limits: a name a script reads with no default is not on the generated list; `LD_LIBRARY_PATH` cannot be passed in `allowlist` mode; a worker has no notifier token there, so a worker-side script cannot post a notice itself (whether fleetd then sends each such notice is not yet checked on a live run).
 - **Maintainers.** A worker-side script that reads a new environment name fails `fleetd/tests/test_worker_env.py` until `python3 fleet-controller/fleetd/worker_env.py regen` is run; the regenerated file ships with fleet-controller, so it needs a fleet-controller version bump. A newer pipeline with an older fleet-controller can read a name the list does not hold yet: in `allowlist` mode the report shows it as `unlisted`.
 - **Details.** A Bedrock or Vertex credential name is not in the `model` group and goes on the operator list. An operator list that holds `=` is not used at all. The preflight passes the environment to each command as its environment, never on a command line. A failure in the report or its log lines never costs a spawn.
+
+## fleet-controller 0.81.0 (2026-12-08) — fleetd reads and writes the pipeline log in the log directory
+
+fleet-controller only. No new setting.
+
+- **What was wrong.** `fleetd/supervisor.py` built a ticket's pipeline log path as `<state dir>/<tid>-pipeline.log` at ten places and scanned the state directory for `*-pipeline.log` at two more, while the workers, the scripts fleetd runs, the board pusher, the exporter and the observer use the resolved log directory (an absolute `FLEET_PIPELINE_LOG_DIR`, else the `$REPOS_ROOT/.ticket-auto/log-dir` anchor, else the state directory). Where the two directories differ, fleetd read nothing and appended its own lines to a stray file in the state directory.
+- **The fix.** One helper, `_pipeline_log_path(state_dir, tid)`, builds the path from the resolved log directory, and `_pipeline_log_tids(state_dir)` lists the tickets that have a log there. Every reader and writer in `supervisor.py` uses them: `_append_pipeline_log_line`, the two run-id readers, the gate-held notice and question, the terminal check, the human-hold reader, the foreign-run check, `GET /workers/<tid>`, the gate-stop finalize in phase dispatch, the hold reconcile pass and the two hold intake passes.
+- **Who sees a change.** Only a fleetd whose log directory is not its state directory. There, the terminal check, the exit annotations (`META|worker-exit` and the other lines fleetd appends), run-id lookup for cost events, hold intake and `GET /workers/<tid>` start to work on the real log. Where the log directory is the state directory, every path is the one built before, relative or absolute as given.
+- **Stray logs.** A `<state dir>/<tid>-pipeline.log` left from before is not read, not appended to, not adopted and not deleted. At start-up fleetd prints one line with their count; it prints nothing when there are none.
+- **Not changed, and a known limit.** "Not read, not adopted" is true of the supervisor's own reads and writes only. The state store's projection (`Store.ingest_workspace(state_dir)`) still sweeps the state directory, so where the two directories differ the store still sees stray logs and not the real ones. That is a follow-up, with the state-file catalogue; the store is not changed here. `_foreign_run_for_tid` still reads `<state dir>/<tid>-activity.log`. Other state-directory paths are untouched.
+- **Fail-soft.** A log directory that cannot be resolved (a symbolic link loop) reads as the state directory; the helper never raises into the reap path or the main loop.
+- Tests: `fleetd/tests/test_pipeline_log_dir.py` (log directory differs, a stray log, the two directories equal, and a source check that no other function in `supervisor.py` names the file).
+- Rollback: revert the commit.
 
 ## fleet-controller 0.80.0 (2026-12-07) — one spawn interface for workers and sidecars
 
