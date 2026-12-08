@@ -3224,8 +3224,10 @@ workers are still one user, so a worker can write every directory named here. Wi
   the control directory, a fleetd worker's own outbox drain does nothing, and fleetd's pusher
   projects its events (45 s by default, and at the worker's exit). A cursor from an earlier
   version is taken over once. No worker-run script writes a notifier mark in that layout.
-- Open, for the owner: confirm the 45 s default (a tracker outage now reaches a dead letter after
-  about four minutes at that interval); a live run of one new deployment with the three settings.
+  A command run without the setting leaves the projection to fleetd (a marker file fleetd writes
+  beside the log-dir anchor). A dead letter still needs about 25 minutes of a tracker outage.
+- Open, for the owner: confirm the 45 s default; a live run of one new deployment with the three
+  settings.
 - Not done, by design: no migration of an existing deployment (use the settings on a new one).
 
 **What Phase 3 leaves to later phases.**
@@ -3239,7 +3241,7 @@ workers are still one user, so a worker can write every directory named here. Wi
   skipped second-user rows of the scratch-directory table.
 - Phase 7 (migration and deployment): moving an existing state directory into the control
   directory, and the way back; a person's shell that needs the same settings; a command run
-  without them, which keeps its own cursor and can project an event twice.
+  without them, which leaves the projection to fleetd while fleetd's marker file exists.
 - Phase 9 (control-recorded facts): fleetd's own lines stay in the pipeline log a worker can
   write, and `runs.jsonl` stays one file; both become control-recorded facts there. Everything a
   gate decides on is still worker-written (manifest, pipeline log, outbox, `notes.md`, the plan):

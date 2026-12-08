@@ -66,6 +66,27 @@ if [ "${BASH_SOURCE[0]}" = "${0}" ] && _outbox_drain_is_worker_noop; then
   exit 0
 fi
 
+# _outbox_drain_fleetd_projects
+#
+# 0 when this drain runs WITHOUT the control setting on a deployment whose
+# fleetd runs the split layout. fleetd says so with one file beside the
+# log-dir anchor, $REPOS_ROOT/.ticket-auto/projection-by-fleetd, written at
+# its start and removed by a fleetd that starts without the setting. The
+# cursors are then in fleetd's control directory, which this shell does not
+# know: a drain here would find no cursor beside the outbox, start at the
+# origin and send the ticket's whole history to the board again. So it
+# drains nothing and fleetd's pusher projects.
+#
+# Only the file's existence is read. It names no path, so a forged one can
+# only stop this immediate drain (the pusher still projects), and a removed
+# one gives back the drain as it was. No REPOS_ROOT: not checked.
+_outbox_drain_fleetd_projects() {
+  [ -z "${FLEET_CONTROL_STATE_DIR:-}" ] || return 1
+  [ -n "${REPOS_ROOT:-}" ] || return 1
+  [ -e "${REPOS_ROOT}/.ticket-auto/projection-by-fleetd" ] ||
+    [ -L "${REPOS_ROOT}/.ticket-auto/projection-by-fleetd" ]
+}
+
 # _outbox_drain_resolve_lib_dir
 #
 # The sibling ../../lib only exists in the monorepo and plugin-cache layouts.
@@ -265,6 +286,10 @@ outbox_drain_ticket() {
     return 2
   fi
   _outbox_drain_is_worker_noop && return 0
+  if _outbox_drain_fleetd_projects; then
+    echo "outbox-drain.sh: fleetd projects this deployment's events to the board (\$REPOS_ROOT/.ticket-auto/projection-by-fleetd); nothing drained for ${tid}. For an immediate drain, set FLEET_CONTROL_STATE_DIR in this shell as fleetd has it." >&2
+    return 0
+  fi
 
   if ! _board_cursor_resolve; then
     echo "outbox-drain.sh: per-ticket log dir unresolvable for ${tid} — nothing drained" >&2

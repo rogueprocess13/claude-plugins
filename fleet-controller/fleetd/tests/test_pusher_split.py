@@ -22,7 +22,8 @@ What is held here:
 - with the setting unset nothing of this happens.
 
 The cursor and driver scripts are the real ones from ticket-auto-pipeline;
-the driver is the test fixture driver, which records each seq once.
+the driver is a test fixture driver that records every apply call, so an
+event sent twice is seen twice.
 """
 
 import json
@@ -44,7 +45,9 @@ from fleetd import supervisor as sup_mod  # noqa: E402
 REPO = Path(__file__).resolve().parents[3]
 PIPELINE_LIB = REPO / 'ticket-auto-pipeline' / 'lib'
 FIXTURE_DRIVERS = PIPELINE_LIB / 'tests' / 'fixtures' / 'board-drivers'
-BOARD = 'jsonl-audit'
+# A fixture driver that records every apply call, so a replay shows as a
+# repeated seq.
+BOARD = 'apply-log'
 THREE = [('gate-held', {'reason': 'a'}),
          ('gate-released', {'provenance': 'human'}),
          ('human-hold-requested', {'question': 'x'})]
@@ -72,7 +75,7 @@ class _Sandbox(unittest.TestCase):
                             cs.LOG_SETTING, 'FLEET_BOARD_PUSHER_INTERVAL',
                             'FLEET_BOARD_MAX_ATTEMPTS', 'FLEET_WORKER_PID',
                             'FLEET_GENERATION', 'REPOS_ROOT',
-                            'STATE_ROOT_STRICT')}
+                            'STATE_ROOT_STRICT', 'APPLY_LOG_FAIL')}
         env['FLEET_BOARD_DRIVERS'] = BOARD
         env[cs.LOG_SETTING] = str(self.logs)
         if self.split:
@@ -116,7 +119,7 @@ class _Sandbox(unittest.TestCase):
         return json.loads(path.read_text()) if path.is_file() else None
 
     def projected(self, tid):
-        path = self.logs / f'{tid}-board-dispatch-{BOARD}.jsonl'
+        path = self.logs / f'{tid}-board-calls-{BOARD}.jsonl'
         if not path.is_file():
             return []
         return [json.loads(line)['seq']
@@ -427,8 +430,103 @@ class ExitPass(_WithSupervisor):
         source = Path(sup_mod.__file__).read_text()
         reap = source.split('def _reap_children_locked(self):')[1].split(
             '\n    def ')[0]
-        self.assertIn('self._board_exit_pending.add(tid)', reap)
-        self.assertEqual(source.count('self._board_exit_pending.add(tid)'), 2)
+        self.assertIn('self._board_exit_note(tid)', reap)
+        self.assertEqual(source.count('self._board_exit_note(tid)'), 2)
+        # The one add and the one swap, both under the set's own lock.
+        self.assertEqual(source.count('self._board_exit_pending.add('), 1)
+        self.assertEqual(source.count('self._board_exit_pending.clear()'), 1)
+
+    def test_an_add_during_the_pass_is_kept_for_the_next_one(self):
+        seen = []
+
+        def drain(tid, **kwargs):
+            seen.append(tid)
+            if tid == 'X-8':
+                self.sup._board_exit_note('X-9')   # another exit, mid-pass
+            return True
+
+        self.sup._board_exit_note('X-8')
+        with mock.patch.object(pusher, 'drain_ticket', drain):
+            self.sup._board_pusher_exit_pass()
+            self.assertEqual(self.sup._board_exit_pending, {'X-9'})
+            self.sup._board_pusher_exit_pass()
+        self.assertEqual(seen, ['X-8', 'X-9'])
+        self.assertEqual(self.sup._board_exit_pending, set())
+
+    def test_adds_from_many_threads_are_all_there(self):
+        import threading
+        threads = [threading.Thread(
+            target=lambda n=n: [self.sup._board_exit_note(f'T-{n}-{i}')
+                                for i in range(200)]) for n in range(8)]
+        got = set()
+        with mock.patch.object(pusher, 'drain_ticket',
+                               lambda tid, **kw: got.add(tid) or True):
+            for thread in threads:
+                thread.start()
+            while any(t.is_alive() for t in threads):
+                self.sup._board_pusher_exit_pass(budget=60)
+            for thread in threads:
+                thread.join()
+            self.sup._board_pusher_exit_pass(budget=60)
+        self.assertEqual(len(got), 1600)
+
+    def test_the_pass_runs_after_reconcile_and_restarts(self):
+        order = []
+        with mock.patch.object(self.sup, '_reap_children_locked',
+                               lambda: ['X-10']), \
+                mock.patch.object(self.sup, '_drain_offlock',
+                                  lambda: order.append('offlock')), \
+                mock.patch.object(sup_mod, '_notify_worker_event',
+                                  lambda *a, **k: order.append('notify')), \
+                mock.patch.object(self.sup, 'reconcile_orphaned_tickets',
+                                  lambda **k: order.append('reconcile')), \
+                mock.patch.object(sup_mod, '_update_exit_record_action',
+                                  lambda *a, **k: order.append('record')), \
+                mock.patch.object(self.sup, '_board_pusher_exit_pass',
+                                  lambda: order.append('exit-pass')):
+            self.sup._reap_children()
+        self.assertEqual(order, ['offlock', 'notify', 'reconcile', 'record',
+                                 'exit-pass'])
+
+    def test_the_budget_stops_the_pass_and_says_how_many_are_left(self):
+        import contextlib
+        import io
+        clock = {'now': 100.0}
+        calls = []
+
+        def slow(tid, **kwargs):
+            calls.append((tid, kwargs.get('deadline')))
+            clock['now'] += 6.0
+            return True
+
+        for tid in ('X-11', 'X-12', 'X-13', 'X-14'):
+            self.sup._board_exit_note(tid)
+        err = io.StringIO()
+        with mock.patch.object(sup_mod.time, 'monotonic',
+                               lambda: clock['now']), \
+                mock.patch.object(pusher, 'drain_ticket', slow), \
+                contextlib.redirect_stderr(err):
+            self.sup._board_pusher_exit_pass()
+        # Budget 10 s: the third ticket is not started (12 s used).
+        self.assertEqual([tid for tid, _ in calls], ['X-11', 'X-12'])
+        self.assertEqual({deadline for _, deadline in calls}, {110.0})
+        self.assertIn('2 ticket(s) left for the periodic pass',
+                      err.getvalue())
+        self.assertEqual(self.sup._board_exit_pending, set())
+        self.assertEqual(sup_mod.BOARD_EXIT_PASS_BUDGET_SECS, 10)
+
+    def test_a_missing_pusher_is_one_loud_line(self):
+        import contextlib
+        import io
+        self.sup._board_exit_note('X-15')
+        err = io.StringIO()
+        with mock.patch.object(sup_mod, '_pusher_mod', None), \
+                contextlib.redirect_stderr(err):
+            self.sup._board_pusher_exit_pass()
+            self.assertTrue(self.sup._report_projection_unavailable())
+        self.assertEqual(err.getvalue().count('PROJECTION_UNAVAILABLE'), 1)
+        self.assertIn('pusher', err.getvalue())
+        self.assertNotIn(str(self.ctl), err.getvalue())
 
     def test_a_failing_pass_does_not_stop_the_reap_path(self):
         self.sup._board_exit_pending.update({'X-4', 'X-5'})
@@ -454,6 +552,16 @@ class ExitPass(_WithSupervisor):
 class ExitPassUnset(_WithSupervisor):
     split = False
 
+    def test_a_missing_module_says_nothing_in_todays_layout(self):
+        import contextlib
+        import io
+        err = io.StringIO()
+        with mock.patch.object(sup_mod, '_pusher_mod', None), \
+                mock.patch.object(sup_mod, '_gate_hold_mod', None), \
+                contextlib.redirect_stderr(err):
+            self.assertFalse(self.sup._report_projection_unavailable())
+        self.assertEqual(err.getvalue(), '')
+
     def test_no_exit_pass_in_todays_layout(self):
         self.write_outbox('X-7', THREE)
         self.sup._board_exit_pending.add('X-7')
@@ -462,6 +570,180 @@ class ExitPassUnset(_WithSupervisor):
         drain.assert_not_called()
         self.assertEqual(self.sup._board_exit_pending, set())
         self.assertEqual(self.projected('X-7'), [])
+
+
+class DeadlineInDrain(_Sandbox):
+
+    def test_no_driver_call_starts_after_the_deadline(self):
+        self.write_outbox('D-1', THREE)
+        self.assertFalse(self.drain('D-1', deadline=0.0))
+        self.assertEqual(self.projected('D-1'), [])
+        self.assertTrue(self.drain('D-1'))
+        self.assertEqual(self.projected('D-1'), [1, 2, 3])
+
+
+class AttemptsPerWindow(_Sandbox):
+    """S2: in the split layout at most one attempt is counted per 300
+    seconds for a (ticket, board), so the 45 second interval and the exit
+    pass do not shorten the outage that is tolerated."""
+
+    def setUp(self):
+        super().setUp()
+        os.environ['APPLY_LOG_FAIL'] = '1'
+        self.notices = []
+        patcher = mock.patch.object(
+            pusher, '_notify_stalled',
+            lambda *args, **kwargs: self.notices.append(args))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def age_last_attempt(self, tid, seconds):
+        path = self.ctl / f'.{tid}-cursor-{BOARD}.json'
+        data = json.loads(path.read_text())
+        data['failed_at'] -= seconds
+        path.write_text(json.dumps(data))
+
+    def dead_lettered(self, tid):
+        log = self.logs / f'{tid}-pipeline.log'
+        return log.is_file() and 'board-dead-letter' in log.read_text()
+
+    def test_27_failed_passes_in_20_minutes_are_not_a_dead_letter(self):
+        # 45 s apart for 20 minutes: 27 passes. Counted attempts: one per
+        # 300 s, so four, below the cap of five.
+        self.write_outbox('A-1', THREE[:1])
+        for index in range(27):
+            self.assertFalse(self.drain('A-1'))
+            self.age_last_attempt('A-1', 45)
+        self.assertEqual(len(self.projected('A-1')), 27)
+        self.assertEqual(self.cursor(self.ctl, 'A-1')['attempts'], 4)
+        self.assertFalse(self.dead_lettered('A-1'))
+        self.assertEqual(self.notices, [])
+
+    def test_the_fifth_window_is_the_dead_letter_as_at_300_seconds(self):
+        self.write_outbox('A-2', THREE[:1])
+        for index in range(4):
+            self.assertFalse(self.drain('A-2'))
+            self.age_last_attempt('A-2', 300)
+        self.assertFalse(self.dead_lettered('A-2'))
+        self.drain('A-2')                    # the fifth counted attempt
+        self.assertTrue(self.dead_lettered('A-2'))
+        self.assertEqual(len(self.notices), 1)
+        self.assertEqual(self.cursor(self.ctl, 'A-2')['seq'], 1)
+
+    def test_a_success_resets_the_count_and_the_stamp(self):
+        self.write_outbox('A-3', THREE[:1])
+        self.assertFalse(self.drain('A-3'))
+        os.environ.pop('APPLY_LOG_FAIL')
+        self.assertTrue(self.drain('A-3'))
+        cursor = self.cursor(self.ctl, 'A-3')
+        self.assertEqual(cursor['attempts'], 0)
+        self.assertNotIn('failed_at', cursor)
+
+
+class AttemptsUnset(_Sandbox):
+    split = False
+
+    def test_every_failed_pass_counts_as_before(self):
+        os.environ['APPLY_LOG_FAIL'] = '1'
+        self.write_outbox('A-4', THREE[:1])
+        with mock.patch.object(pusher, '_notify_stalled', lambda *a, **k: 0):
+            for index in range(4):
+                self.assertFalse(self.drain('A-4'))
+            cursor = self.cursor(self.logs, 'A-4')
+            self.assertEqual(cursor['attempts'], 4)
+            self.assertNotIn('failed_at', cursor)
+            self.drain('A-4')
+        self.assertIn('board-dead-letter',
+                      (self.logs / 'A-4-pipeline.log').read_text())
+
+
+class ProjectionMarker(unittest.TestCase):
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name).resolve()
+        self.repos = self.root / 'repos'
+        self.repos.mkdir()
+        self.marker = self.repos / '.ticket-auto' / 'projection-by-fleetd'
+        self.split_env = {'REPOS_ROOT': str(self.repos),
+                          cs.CONTROL_SETTING: str(self.root / 'ctl')}
+        self.unset_env = {'REPOS_ROOT': str(self.repos)}
+
+    def test_written_in_the_split_layout_and_names_no_path(self):
+        self.assertEqual(cs.sync_projection_marker(self.split_env), 'written')
+        text = self.marker.read_text()
+        self.assertEqual(text, cs.PROJECTION_MARKER_TEXT)
+        self.assertNotIn('/', text)
+        self.assertEqual(cs.sync_projection_marker(self.split_env), 'written')
+
+    def test_removed_when_the_setting_is_unset(self):
+        cs.sync_projection_marker(self.split_env)
+        self.assertEqual(cs.sync_projection_marker(self.unset_env), 'removed')
+        self.assertFalse(self.marker.exists())
+        self.assertEqual(cs.sync_projection_marker(self.unset_env), 'absent')
+
+    def test_unset_and_never_set_touches_nothing(self):
+        self.assertEqual(cs.sync_projection_marker(self.unset_env), 'absent')
+        self.assertEqual(list(self.repos.iterdir()), [])
+
+    def test_no_repos_root_writes_nothing(self):
+        with mock.patch.object(cs, 'repos_root', lambda *a, **k: None):
+            self.assertEqual(cs.sync_projection_marker(
+                {cs.CONTROL_SETTING: '/ctl'}), 'no-root')
+
+    def test_a_link_at_the_name_is_replaced_not_followed(self):
+        target = self.root / 'elsewhere'
+        target.write_text('keep')
+        self.marker.parent.mkdir()
+        self.marker.symlink_to(target)
+        self.assertEqual(cs.sync_projection_marker(self.split_env), 'written')
+        self.assertFalse(self.marker.is_symlink())
+        self.assertEqual(target.read_text(), 'keep')
+        # Removal takes the name away, never what a link names.
+        self.marker.unlink()
+        self.marker.symlink_to(target)
+        self.assertEqual(cs.sync_projection_marker(self.unset_env), 'removed')
+        self.assertEqual(target.read_text(), 'keep')
+
+    def test_the_name_is_the_one_the_drain_reads(self):
+        drain = (REPO / 'ticket-auto-pipeline' / 'skills' / 'ticket-flow'
+                 / 'outbox-drain.sh').read_text()
+        self.assertIn(f'.ticket-auto/{cs.PROJECTION_MARKER}', drain)
+
+    def test_fleetd_syncs_it_at_start(self):
+        source = Path(sup_mod.__file__).read_text()
+        body = source.split('def run_observe(self')[1].split('\n    def ')[0]
+        self.assertIn('self.ensure_projection_marker()', body)
+        self.assertIn('self._report_projection_unavailable()', body)
+
+
+class ProjectionUnavailableRefusal(unittest.TestCase):
+
+    def test_named_when_a_module_cannot_be_loaded(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {cs.CONTROL_SETTING: f'{tmp}/ctl',
+                   cs.EXCHANGE_SETTING: f'{tmp}/xch',
+                   cs.LOG_SETTING: f'{tmp}/logs'}
+            found = cs.refusals(f'{tmp}/old', env, requires=lambda: {},
+                                modules_missing=['pusher'])
+            codes = [r.code for r in found]
+            self.assertIn('PROJECTION_UNAVAILABLE', codes)
+            message = [r for r in found
+                       if r.code == 'PROJECTION_UNAVAILABLE'][0].message
+            self.assertIn('pusher', message)
+            self.assertNotIn(tmp, message)
+            found = cs.refusals(f'{tmp}/old', env, requires=lambda: {},
+                                modules_missing=[])
+            self.assertNotIn('PROJECTION_UNAVAILABLE',
+                             [r.code for r in found])
+
+    def test_both_modules_load_here(self):
+        self.assertEqual(cs.projection_modules_missing(), [])
+
+    def test_unset_is_never_refused(self):
+        self.assertEqual(cs.refusals('/x', {}, modules_missing=['pusher']),
+                         [])
 
 
 if __name__ == '__main__':

@@ -456,7 +456,8 @@ def check_control_root(control):
     return None if opened.reason == _worker_file.ABSENT else opened.reason
 
 
-def refusals(old_state_dir, environ=None, requires=None, project_dir=None):
+def refusals(old_state_dir, environ=None, requires=None, project_dir=None,
+             modules_missing=None):
     """Why this configuration must not run, as a list of `Refusal`; empty
     when `FLEET_CONTROL_STATE_DIR` is unset or everything is usable.
 
@@ -492,6 +493,8 @@ def refusals(old_state_dir, environ=None, requires=None, project_dir=None):
       PIPELINE_TOO_OLD           ticket-auto-pipeline is below this plugin's
                                  `requires.tsv` minimum, or not installed
       PUSHER_OFF                 the board pusher is disabled
+      PROJECTION_UNAVAILABLE     fleetd cannot load its pusher or its hold
+                                 module, so nothing would project
     """
     env = _env(environ)
     if not (LIVE and env.get(CONTROL_SETTING)):
@@ -595,15 +598,98 @@ def refusals(old_state_dir, environ=None, requires=None, project_dir=None):
             found.append(Refusal(
                 'PIPELINE_TOO_OLD', CONTROL_SETTING,
                 f'{plugin} is {what}; {CONTROL_SETTING} needs the version '
-                f'that writes the worker exchange files in their own '
-                f'directory'))
+                f'that keeps the worker exchange files in their own '
+                f'directory and the board cursors in the control '
+                f'directory, and whose outbox drain does nothing inside a '
+                f'worker'))
     if env.get(PUSHER_SETTING, 'true') == 'false':
         found.append(Refusal(
             'PUSHER_OFF', PUSHER_SETTING,
             f'{PUSHER_SETTING}=false cannot be used with '
             f'{CONTROL_SETTING}: the pusher is what projects a worker\'s '
             f'events to the board'))
+    missing = (projection_modules_missing() if modules_missing is None
+               else list(modules_missing))
+    if missing:
+        found.append(Refusal(
+            'PROJECTION_UNAVAILABLE', CONTROL_SETTING,
+            f'fleetd cannot load {", ".join(missing)}; with '
+            f'{CONTROL_SETTING} set nothing else projects a worker\'s '
+            f'events to the board'))
     return found
+
+
+PROJECTION_MODULES = ('pusher', 'gate_hold')
+
+
+def projection_modules_missing():
+    """The names in `PROJECTION_MODULES` that cannot be imported. In the
+    split layout a worker does not drain its own outbox, so a fleetd that
+    cannot load them projects nothing."""
+    import importlib
+    # Run as a plain script (the env check), the package is not on the
+    # path: its parent directory is added, as fleetd's own start has it.
+    parent = str(Path(__file__).resolve().parent.parent)
+    if parent not in sys.path:
+        sys.path.append(parent)
+    missing = []
+    for name in PROJECTION_MODULES:
+        try:
+            importlib.import_module(f'fleetd.{name}')
+        except Exception:  # noqa: BLE001 - any failure to load is "missing"
+            missing.append(name)
+    return missing
+
+
+# ── Projection marker ─────────────────────────────────────────────────────
+
+PROJECTION_MARKER = 'projection-by-fleetd'
+PROJECTION_MARKER_TEXT = (
+    'fleetd projects this deployment\'s ticket events to the board. An '
+    'outbox drain run without FLEET_CONTROL_STATE_DIR does nothing while '
+    'this file exists.\n')
+
+
+def projection_marker_path(environ=None, project_dir=None):
+    """`$REPOS_ROOT/.ticket-auto/projection-by-fleetd`, or None with no
+    `REPOS_ROOT`. The file says one thing: fleetd does the projection. It
+    carries no path and nothing reads its content."""
+    root = repos_root(environ, project_dir)
+    return None if root is None else root / '.ticket-auto' / PROJECTION_MARKER
+
+
+def sync_projection_marker(environ=None, project_dir=None):
+    """Write the marker in the split layout, remove it otherwise. Called by
+    fleetd at start. Returns `written`, `removed`, `absent` (nothing to
+    remove), `no-root` or `failed`; never raises.
+
+    The marker is beside the log-dir anchor, in a directory a worker can
+    write, so it is written through the hardened writer and never through
+    a link. A forged marker only stops a person's immediate drain (the
+    pusher still projects); a removed one gives back the drain as it was.
+    """
+    try:
+        try:
+            from fleetd import worker_file
+        except ImportError:
+            import worker_file
+        path = projection_marker_path(environ, project_dir)
+        if path is None:
+            return 'no-root'
+        if split(environ):
+            try:
+                os.makedirs(path.parent, exist_ok=True)
+            except OSError:
+                return 'failed'
+            made = worker_file.write_atomic_path(
+                str(path), PROJECTION_MARKER_TEXT)
+            return 'written' if made.ok else 'failed'
+        if not os.path.lexists(path):
+            return 'absent'
+        gone = worker_file.remove_path(str(path))
+        return 'removed' if gone.ok else 'failed'
+    except Exception:  # noqa: BLE001 - never a reason to stop the start
+        return 'failed'
 
 
 def main(argv=None):

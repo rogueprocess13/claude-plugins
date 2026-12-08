@@ -151,17 +151,17 @@ test_split_reads_the_control_cursor() {
   local ws ctl
   ws=$(_setup_workspace)
   ctl=$(_setup_workspace)
-  _outbox_entry "$ws" "CRE-20" 1 "gate-held" "2020-01-01T00:00:00Z"
-  _outbox_entry "$ws" "CRE-20" 2 "gate-released" "2020-01-01T00:00:00Z"
-  _write_cursor "$ws" "CRE-20" "linear" 0
-  _write_cursor "$ctl" "CRE-20" "linear" 2
+  _outbox_entry "$ws" "TST-20" 1 "gate-held" "2020-01-01T00:00:00Z"
+  _outbox_entry "$ws" "TST-20" 2 "gate-released" "2020-01-01T00:00:00Z"
+  _write_cursor "$ws" "TST-20" "linear" 0
+  _write_cursor "$ctl" "TST-20" "linear" 2
 
   local sev unset_sev
-  sev=$(FLEET_CONTROL_STATE_DIR="$ctl" detect_outbox_staleness "CRE-20" "$ws")
+  sev=$(FLEET_CONTROL_STATE_DIR="$ctl" detect_outbox_staleness "TST-20" "$ws")
   # Without the setting the cursor beside the outbox is the position, as
   # before.
   unset_sev=$(env -u FLEET_CONTROL_STATE_DIR bash -c '
-    source "$1"; detect_outbox_staleness CRE-20 "$2"' _ "$LIB_DIR/fleet-detect.sh" "$ws" 2>/dev/null)
+    source "$1"; detect_outbox_staleness TST-20 "$2"' _ "$LIB_DIR/fleet-detect.sh" "$ws" 2>/dev/null)
   rm -rf "$ws" "$ctl"
   [ "$sev" = "0" ] && [ "$unset_sev" = "1" ]
 }
@@ -173,11 +173,11 @@ test_split_without_a_control_cursor_reads_the_legacy_one() {
   local ws ctl
   ws=$(_setup_workspace)
   ctl=$(_setup_workspace)
-  _outbox_entry "$ws" "CRE-21" 1 "gate-held" "2020-01-01T00:00:00Z"
-  _write_cursor "$ws" "CRE-21" "linear" 1
+  _outbox_entry "$ws" "TST-21" 1 "gate-held" "2020-01-01T00:00:00Z"
+  _write_cursor "$ws" "TST-21" "linear" 1
 
   local sev
-  sev=$(FLEET_CONTROL_STATE_DIR="$ctl" detect_outbox_staleness "CRE-21" "$ws")
+  sev=$(FLEET_CONTROL_STATE_DIR="$ctl" detect_outbox_staleness "TST-21" "$ws")
   rm -rf "$ws" "$ctl"
   [ "$sev" = "0" ]
 }
@@ -190,14 +190,14 @@ test_split_pusher_lag_is_not_stale() {
   ws=$(_setup_workspace)
   ctl=$(_setup_workspace)
   recent=$(date -u -d '135 seconds ago' +%Y-%m-%dT%H:%M:%SZ)
-  _outbox_entry "$ws" "CRE-22" 1 "gate-held" "$recent"
-  _outbox_entry "$ws" "CRE-23" 1 "gate-held" "2020-01-01T00:00:00Z"
+  _outbox_entry "$ws" "TST-22" 1 "gate-held" "$recent"
+  _outbox_entry "$ws" "TST-23" 1 "gate-held" "2020-01-01T00:00:00Z"
 
   local lag old
   lag=$(env -u FLEET_OUTBOX_STALE_THRESHOLD_SECS FLEET_CONTROL_STATE_DIR="$ctl" \
-    bash -c 'source "$1"; detect_outbox_staleness CRE-22 "$2"' _ "$LIB_DIR/fleet-detect.sh" "$ws" 2>/dev/null)
+    bash -c 'source "$1"; detect_outbox_staleness TST-22 "$2"' _ "$LIB_DIR/fleet-detect.sh" "$ws" 2>/dev/null)
   old=$(env -u FLEET_OUTBOX_STALE_THRESHOLD_SECS FLEET_CONTROL_STATE_DIR="$ctl" \
-    bash -c 'source "$1"; detect_outbox_staleness CRE-23 "$2"' _ "$LIB_DIR/fleet-detect.sh" "$ws" 2>/dev/null)
+    bash -c 'source "$1"; detect_outbox_staleness TST-23 "$2"' _ "$LIB_DIR/fleet-detect.sh" "$ws" 2>/dev/null)
   rm -rf "$ws" "$ctl"
   [ "$lag" = "0" ] && [ "$old" = "1" ]
 }

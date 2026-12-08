@@ -2584,6 +2584,9 @@ FLEET_BOARD_PUSHER_INTERVAL = _env_int('FLEET_BOARD_PUSHER_INTERVAL', 300)
 # fleetd worker's events and the default is shorter. A given
 # FLEET_BOARD_PUSHER_INTERVAL wins in both layouts.
 FLEET_BOARD_PUSHER_INTERVAL_SPLIT = 45
+# The whole exit pass of one reap (control-state-split): see
+# `Supervisor._board_pusher_exit_pass`.
+BOARD_EXIT_PASS_BUDGET_SECS = 10
 
 
 def board_pusher_interval(environ=None):
@@ -3726,7 +3729,10 @@ class ChildReaper:
 def _read_kill_requests(state_dir):
     """Yield (tid, request_data) tuples from the kill-requests directory.
 
-    The CLI writes `{state_dir}/kill-requests/{tid}.json` to request a kill.
+    A file `{state_dir}/kill-requests/{tid}.json` requests a kill. Nothing
+    in this repository writes one (the skill and the monitor stop a worker
+    through `fleet_kill_pipeline`); it is an entry point for an operator's
+    own tooling.
     The daemon picks these up and processes them in the main loop.
     """
     kr_dir = Path(state_dir) / 'kill-requests'
@@ -4267,8 +4273,11 @@ class Supervisor:
         self._board_pusher_last_run = None
         # Tickets whose worker exit was recorded and whose outbox has not
         # had its exit-time pusher pass yet (split layout only; see
-        # `_board_pusher_exit_pass`). Added under `_state_lock`.
+        # `_board_pusher_exit_pass`). Every add and the pass's own swap
+        # hold `_board_exit_lock`, so an add from another thread is never
+        # lost between the read and the clear.
         self._board_exit_pending = set()
+        self._board_exit_lock = threading.Lock()
         # Deterministic-failure circuit breaker (worker-reap-recovery task
         # 3.8): a streak of fast, non-zero exits across the fleet — expired
         # auth, a bad CLAUDE_CMD — halts dispatch rather than burning
@@ -4809,9 +4818,10 @@ class Supervisor:
     def _process_kill_requests(self):
         """Process any pending kill-request files written by the CLI.
 
-        The CLI writes `{state_dir}/kill-requests/{tid}.json` to request a
-        kill. The daemon processes each request, removes the request file,
-        and writes a result file the CLI can check.
+        A file `{state_dir}/kill-requests/{tid}.json` (written by an
+        operator's own tooling; nothing in this repository writes one) is a
+        request for a kill. The daemon processes each request, removes the
+        request file, and writes a result file beside it.
         """
         for tid, data, req_file in _read_kill_requests(self._state_dir):
             reason = data.get('reason', 'cli-request')
@@ -5130,7 +5140,6 @@ class Supervisor:
         with self._state_lock:
             non_terminal_tids = self._reap_children_locked()
         self._drain_offlock()
-        self._board_pusher_exit_pass()
         for tid in non_terminal_tids:
             _notify_worker_event(
                 self._fleet_lib_dir, str(self._state_dir), tid, 'non-terminal-exit',
@@ -5141,6 +5150,8 @@ class Supervisor:
                 self._last_reaped_generation.get(tid, 0),
                 'reconcile-attempted',
             )
+        # Last: crash recovery and restarts never wait for a board driver.
+        self._board_pusher_exit_pass()
 
     def _reap_children_locked(self):
         """Reap exited children, persist exit records, classify terminality.
@@ -5229,7 +5240,7 @@ class Supervisor:
                         exit_line_msg
                     )
                     _sweep_stale_generation_files(str(self._state_dir), tid, generation, phase=phase)
-                    self._board_exit_pending.add(tid)
+                    self._board_exit_note(tid)
 
                     self._children.remove(tid)
                     print(
@@ -7403,7 +7414,7 @@ class Supervisor:
             state_dir, tid, 'META', 'worker-exit', 'fail',
             f'code=none type={method} gen={generation} killed_by_fleet=true'
         )
-        self._board_exit_pending.add(tid)
+        self._board_exit_note(tid)
         _sweep_stale_generation_files(state_dir, tid, generation, phase=phase)
 
     def _board_pusher_log_dir(self):
@@ -7450,7 +7461,12 @@ class Supervisor:
             print(f"fleetd[{os.getpid()}]: board pusher pass failed: {exc}",
                   file=sys.stderr)
 
-    def _board_pusher_exit_pass(self):
+    def _board_exit_note(self, tid):
+        """Remember that `tid`'s worker exit was just recorded."""
+        with self._board_exit_lock:
+            self._board_exit_pending.add(tid)
+
+    def _board_pusher_exit_pass(self, budget=None):
         """One pusher pass for each ticket whose worker exit was just
         recorded (control-state-split).
 
@@ -7459,35 +7475,94 @@ class Supervisor:
         for the next periodic pass. In today's layout the worker drained
         its own outbox and this method only empties the pending set.
 
-        Runs on the main loop's thread with no lock held, like
-        `_board_pusher_pass`: a driver call is network I/O. One ticket's
-        cost is `pusher.drain_ticket`'s: a file peek when the cursor is at
-        the outbox tail, else one driver call per pending event. Fail-soft,
-        and skipped during shutdown (the next start's periodic pass covers
-        it). The periodic pass is the backstop for anything this misses.
+        Called last in `_reap_children`, after the off-lock items, the
+        orphan reconcile and the restarts, on the main loop's thread with
+        no lock held: a driver call is network I/O and nothing of crash
+        recovery waits for it. The whole pass has a time budget
+        (`BOARD_EXIT_PASS_BUDGET_SECS`): no ticket is started after it, and
+        `drain_ticket` starts no further driver call after it. One driver
+        call in flight is not interrupted, so the pass can overrun by that
+        call's own bound. What is not reached waits for the periodic pass,
+        with one line that says how many. Fail-soft, and skipped during
+        shutdown.
         """
-        with self._state_lock:
+        with self._board_exit_lock:
             tids = sorted(self._board_exit_pending)
             self._board_exit_pending.clear()
-        if not tids or _pusher_mod is None or not FLEET_BOARD_PUSHER_ENABLE:
+        if not tids or not FLEET_BOARD_PUSHER_ENABLE:
             return
         try:
             if not _control_state.split():
                 return
         except Exception:  # noqa: BLE001
             return
-        for tid in tids:
+        if _pusher_mod is None:
+            self._report_projection_unavailable()
+            return
+        budget = BOARD_EXIT_PASS_BUDGET_SECS if budget is None else budget
+        deadline = time.monotonic() + budget
+        for index, tid in enumerate(tids):
             if self._shutdown_event.is_set():
+                return
+            if time.monotonic() >= deadline:
+                print(f"fleetd[{os.getpid()}]: board pusher exit pass: "
+                      f"{len(tids) - index} ticket(s) left for the periodic "
+                      f"pass (budget {budget:g}s used)", file=sys.stderr)
                 return
             try:
                 _pusher_mod.drain_ticket(
                     tid, log_dir=self._board_pusher_log_dir(),
                     fleet_lib_dir=str(self._fleet_lib_dir),
-                    state_dir=str(self._state_dir))
+                    state_dir=str(self._state_dir), deadline=deadline)
             except Exception as exc:  # noqa: BLE001 - never stop the reap path
                 print(f"fleetd[{os.getpid()}]: board pusher exit pass "
                       f"failed for {tid}: {type(exc).__name__}",
                       file=sys.stderr)
+
+    def _report_projection_unavailable(self):
+        """One stderr line, once per process, when the split layout is on
+        and fleetd could not load its pusher or its hold module: a worker
+        does not drain its own outbox there, so nothing projects and no
+        hold is reconciled. `control_state.refusals` refuses the start for
+        the same reason (`PROJECTION_UNAVAILABLE`); this is for a start
+        that got past it. Returns True when something is missing."""
+        missing = [name for name, mod in (('pusher', _pusher_mod),
+                                          ('gate_hold', _gate_hold_mod))
+                   if mod is None]
+        if not missing:
+            return False
+        try:
+            if not _control_state.split():
+                return False
+        except Exception:  # noqa: BLE001
+            return False
+        if not getattr(self, '_projection_unavailable_reported', False):
+            self._projection_unavailable_reported = True
+            print(f"fleetd[{os.getpid()}]: PROJECTION_UNAVAILABLE: "
+                  f"{', '.join(missing)} could not be loaded; with "
+                  f"{_control_state.CONTROL_SETTING} set no ticket event is "
+                  f"projected to the board until this is fixed",
+                  file=sys.stderr)
+        return True
+
+    def ensure_projection_marker(self):
+        """Write the "projection is fleetd's" marker beside the log-dir
+        anchor in the split layout, remove it otherwise
+        (`control_state.sync_projection_marker`). Never raises."""
+        result = _control_state.sync_projection_marker()
+        if result == 'written':
+            print(f"fleetd[{os.getpid()}]: projection marker written "
+                  f"({_control_state.PROJECTION_MARKER})")
+        elif result == 'removed':
+            print(f"fleetd[{os.getpid()}]: projection marker removed "
+                  f"({_control_state.CONTROL_SETTING} is not set)")
+        elif result == 'failed' or (result == 'no-root'
+                                    and _control_state.split()):
+            print(f"fleetd[{os.getpid()}]: projection marker not updated "
+                  f"({result}); a drain run without "
+                  f"{_control_state.CONTROL_SETTING} is not stopped",
+                  file=sys.stderr)
+        return result
 
     def _merge_poll_sweep(self):
         """Periodic merge-truth sweep — the async complement to the
@@ -8038,6 +8113,8 @@ class Supervisor:
         """
         self.acquire_lock()
         self.ensure_log_dir_anchor()
+        self.ensure_projection_marker()
+        self._report_projection_unavailable()
         self.worker_env_at_start()
         self.report_stray_pipeline_logs()
         mode = 'spawn' if self._spawn_enabled else 'observe'

@@ -364,7 +364,7 @@ class _CursorLock:
 
 def drain_ticket(tid, log_dir=None, lib_dir=None, driver_dir_override=None,
                   drivers=None, extra_env=None, fleet_lib_dir=None,
-                  max_attempts=None, state_dir=None):
+                  max_attempts=None, state_dir=None, deadline=None):
     """Drains one ticket's outbox against every configured driver,
     independently — one driver's cursor is untouched by another driver's
     failure (`tracker-board-pusher` spec's "one board's cursor does not
@@ -384,6 +384,10 @@ def drain_ticket(tid, log_dir=None, lib_dir=None, driver_dir_override=None,
     raised, the cursor advances past the entry, and its attempt count
     resets — so a permanently-unprojectable event cannot block every later
     event for this ticket forever.
+
+    `deadline` (a `time.monotonic()` value, optional): no further driver
+    call is started after it; what is left stays pending and the call
+    returns False.
     """
     log_dir = _pipeline_log_dir(log_dir)
     driver_names = drivers if drivers is not None else _configured_drivers()
@@ -436,6 +440,9 @@ def drain_ticket(tid, log_dir=None, lib_dir=None, driver_dir_override=None,
                     data = rec.get('data') or {}
                     if not event:
                         continue
+                    if deadline is not None and time.monotonic() >= deadline:
+                        overall_ok = False
+                        break
                     if _driver_apply(env, driver_script, tid, event, seq, data):
                         _cursor_advance(env, lib_dir, tid, board_id, seq)
                         continue

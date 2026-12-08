@@ -430,6 +430,10 @@ board_cursor_advance() {
 # Same atomic tmp+mv write as board_cursor_advance. Does NOT lock — a
 # caller sequencing "read cursor -> apply driver -> write cursor" holds
 # board_cursor_lock across this call too, same contract as board_cursor_get.
+# The shortest time between two counted attempts in the split layout. A
+# constant, not a setting: FLEET_BOARD_MAX_ATTEMPTS is the one knob.
+_BOARD_CURSOR_ATTEMPT_MIN_SECS=300
+
 board_cursor_note_failure() {
   local tid="$1" board_id="$2"
   if [ -z "$tid" ] || [ -z "$board_id" ]; then
@@ -440,9 +444,26 @@ board_cursor_note_failure() {
   local current_seq current_attempts
   current_seq=$(board_cursor_get "$tid" "$board_id") || return 13
   current_attempts=$(board_cursor_get_attempts "$tid" "$board_id") || return 13
-  local file tmp
+  local file tmp now last
   _board_cursor_mkdir
   file=$(_board_cursor_file "$tid" "$board_id")
+  now=$(date -u +%s)
+  # Split layout: at most one counted attempt per
+  # _BOARD_CURSOR_ATTEMPT_MIN_SECS for a (ticket, board). The pusher runs
+  # every 45 seconds there and once more at each worker exit, so counting
+  # every failed pass would reach the dead-letter cap after a few minutes
+  # of a tracker outage. With this the tolerated outage is what it is
+  # without the setting (the cap times 300 seconds). A stamp in the future
+  # (a clock set back) counts, so a bad stamp never stops the count.
+  if [ "${_BC_SPLIT:-0}" = 1 ] && [ "$current_attempts" -ge 1 ] && [ -f "$file" ]; then
+    last=$(jq -r '.failed_at // empty' "$file" 2>/dev/null) || last=""
+    if [[ "$last" =~ ^[0-9]+$ ]] && [ "$last" -le "$now" ] &&
+      [ $((now - last)) -lt "$_BOARD_CURSOR_ATTEMPT_MIN_SECS" ]; then
+      return 0
+    fi
+  fi
+  local stamp='{}'
+  [ "${_BC_SPLIT:-0}" = 1 ] && stamp="{\"failed_at\": ${now}}"
   tmp="${file}.tmp.$$"
   jq -nc \
     --arg tid "$tid" \
@@ -450,7 +471,8 @@ board_cursor_note_failure() {
     --argjson seq "$current_seq" \
     --argjson attempts "$((current_attempts + 1))" \
     --arg updated_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-    '{tid: $tid, board_id: $board_id, seq: $seq, attempts: $attempts, updated_at: $updated_at}' >"$tmp" || {
+    --argjson stamp "$stamp" \
+    '{tid: $tid, board_id: $board_id, seq: $seq, attempts: $attempts, updated_at: $updated_at} + $stamp' >"$tmp" || {
     echo "board_cursor_note_failure: failed to build cursor JSON for ${tid}/${board_id}" >&2
     rm -f "$tmp" 2>/dev/null || true
     return 1

@@ -17,7 +17,9 @@ FASTFORWARD="$LIB_DIR/../skills/ticket-flow/board-cursor-fastforward.sh"
 EV="$LIB_DIR/events.sh"
 BC="$LIB_DIR/board-cursor.sh"
 FIXTURE_DRIVERS="$TEST_DIR/fixtures/board-drivers"
-BOARD="jsonl-audit"
+# A driver that records every apply call (not one line per seq), so a
+# replay shows as a repeated seq.
+BOARD="apply-log"
 FILTER="${1:-}"
 
 source "$DRAIN"
@@ -51,7 +53,7 @@ _clean_env() {
   unset FLEET_PIPELINE_LOG_DIR FLEET_BOARD_DRIVERS FLEET_GENERATION \
     FLEET_STATE_DIR FLEET_CONTROL_STATE_DIR FLEET_WORKER_EXCHANGE_DIR \
     FLEET_WORKER_PID OUTBOX_DRAIN_DRIVER_DIR_OVERRIDE REPOS_ROOT \
-    STATE_ROOT_STRICT
+    STATE_ROOT_STRICT APPLY_LOG_FAIL FLEET_BOARD_MAX_ATTEMPTS
 }
 
 # _setup [split] — a sandbox; with `split` the control and exchange settings
@@ -95,9 +97,10 @@ _cursor_seq() {
   jq -r '.seq' "$1/.${2}-cursor-${BOARD}.json" 2>/dev/null
 }
 
-# The seq values the fixture driver recorded, as "1,2,3".
+# The seq of every driver call, in call order, as "1,2,3". A seq that was
+# sent twice is there twice.
 _projected() {
-  local file="$_logs/${1}-board-dispatch-${BOARD}.jsonl"
+  local file="$_logs/${1}-board-calls-${BOARD}.jsonl"
   [ -f "$file" ] || {
     echo ""
     return 0
@@ -125,7 +128,7 @@ test_unset_cursor_and_lock_are_beside_the_outbox() {
 ./logs/.U-1-cursor-${BOARD}.lock
 ./logs/.U-1-outbox-origin.json
 ./logs/.U-1-outbox.lock
-./logs/U-1-board-dispatch-${BOARD}.jsonl
+./logs/U-1-board-calls-${BOARD}.jsonl
 ./logs/U-1-outbox.jsonl"
   [ "$listing" = "$expected" ] || {
     echo "  listing: $listing" >&2
@@ -197,7 +200,7 @@ test_split_cursor_and_lock_are_in_the_control_directory() {
 ./ctl/.S-1-cursor-${BOARD}.lock
 ./logs/.S-1-outbox-origin.json
 ./logs/.S-1-outbox.lock
-./logs/S-1-board-dispatch-${BOARD}.jsonl
+./logs/S-1-board-calls-${BOARD}.jsonl
 ./logs/S-1-outbox.jsonl"
   [ "$listing" = "$expected" ] || {
     echo "  listing: $listing" >&2
@@ -305,13 +308,23 @@ test_split_first_then_legacy_cursor_is_never_read() {
   [ "$behind" = 2 ] && [ "$ahead" = 2 ] && [ "$attempts" = 0 ] && [ "$projected" = "3" ]
 }
 
-# A real run of that order: a drain without the setting, then one with it,
-# then one without it again. Nothing is lost and nothing starts over.
-test_mixed_drains_lose_nothing_and_never_restart() {
+# The marker fleetd writes in the split layout. With it, a drain run without
+# the setting does nothing.
+_marker() {
+  export REPOS_ROOT="$_ws/repos"
+  mkdir -p "$REPOS_ROOT/.ticket-auto"
+  : >"$REPOS_ROOT/.ticket-auto/projection-by-fleetd"
+}
+
+# An upgrade in place: a drain before the split, then fleetd starts the
+# split layout (marker), then a person's command without the setting, then
+# fleetd's drain. Each event reaches the driver exactly once.
+test_mixed_drains_send_each_event_once() {
   _setup
   emit_event L-3 gate-held '{"reason":"a"}' >/dev/null
   outbox_drain_ticket L-3 >/dev/null 2>&1 || return 1 # old layout: seq 1
   mkdir -m 700 "$_ctl" "$_xch"
+  _marker
   export FLEET_CONTROL_STATE_DIR="$_ctl" FLEET_WORKER_EXCHANGE_DIR="$_xch"
   emit_event L-3 gate-released '{"provenance":"human"}' >/dev/null
   outbox_drain_ticket L-3 >/dev/null 2>&1 || return 1 # split: seq 2
@@ -319,21 +332,147 @@ test_mixed_drains_lose_nothing_and_never_restart() {
   ctl_after_split=$(_cursor_seq "$_ctl" L-3)
   unset FLEET_CONTROL_STATE_DIR FLEET_WORKER_EXCHANGE_DIR
   emit_event L-3 human-hold-requested '{"question":"x"}' >/dev/null
-  outbox_drain_ticket L-3 >/dev/null 2>&1 || return 1 # old layout again
-  local legacy_seq
+  local err rc=0
+  err=$(outbox_drain_ticket L-3 2>&1 >/dev/null) || rc=$? # no setting: nothing
+  local legacy_seq calls_mid
   legacy_seq=$(_cursor_seq "$_logs" L-3)
+  calls_mid=$(_projected L-3)
   export FLEET_CONTROL_STATE_DIR="$_ctl" FLEET_WORKER_EXCHANGE_DIR="$_xch"
-  local split_seq
-  split_seq=$(bash "$BC" get L-3 "$BOARD")
   outbox_drain_ticket L-3 >/dev/null 2>&1 || return 1
   local projected final
   projected=$(_projected L-3)
   final=$(_cursor_seq "$_ctl" L-3)
   _teardown
-  # The fixture driver records a seq once, so "1,2,3" is every event and no
-  # event from before the first cursor.
-  [ "$ctl_after_split" = 2 ] && [ "$legacy_seq" = 3 ] && [ "$split_seq" = 2 ] &&
-    [ "$final" = 3 ] && [ "$projected" = "1,2,3" ]
+  [ "$ctl_after_split" = 2 ] && [ "$rc" -eq 0 ] && [ "$legacy_seq" = 1 ] &&
+    [ "$calls_mid" = "1,2" ] && [ "$final" = 3 ] && [ "$projected" = "1,2,3" ] &&
+    [[ "$err" == *"fleetd projects"* ]] && [[ "$err" == *FLEET_CONTROL_STATE_DIR* ]] || {
+    echo "  ctl=$ctl_after_split rc=$rc legacy=$legacy_seq mid=$calls_mid final=$final calls=$projected" >&2
+    return 1
+  }
+}
+
+# A ticket born under the split layout has no cursor beside the outbox. A
+# command without the setting would start at the origin and send the whole
+# history again; with the marker it makes no driver call at all.
+test_born_split_then_a_command_without_the_setting_sends_nothing() {
+  _setup split
+  _marker
+  _three_events M-1
+  outbox_drain_ticket M-1 >/dev/null 2>&1 || return 1
+  unset FLEET_CONTROL_STATE_DIR FLEET_WORKER_EXCHANGE_DIR
+  local rc=0 out
+  out=$(bash "$DRAIN" M-1 2>/dev/null) || rc=$?
+  local projected made
+  projected=$(_projected M-1)
+  made=$(find "$_logs" -name '.M-1-cursor-*' | wc -l)
+  _teardown
+  [ "$rc" -eq 0 ] && [ -z "$out" ] && [ "$projected" = "1,2,3" ] && [ "$made" -eq 0 ]
+}
+
+# The marker is read by its existence only: a dangling link counts, and it
+# is not read without REPOS_ROOT or with the setting set.
+test_marker_is_existence_only() {
+  _setup
+  export REPOS_ROOT="$_ws/repos"
+  mkdir -p "$REPOS_ROOT/.ticket-auto"
+  ln -s "$_ws/nowhere" "$REPOS_ROOT/.ticket-auto/projection-by-fleetd"
+  local with_link=1 no_root=1 with_setting=1
+  _outbox_drain_fleetd_projects && with_link=0
+  (unset REPOS_ROOT && _outbox_drain_fleetd_projects) && no_root=0
+  (export FLEET_CONTROL_STATE_DIR=/ctl && _outbox_drain_fleetd_projects) && with_setting=0
+  _teardown
+  [ "$with_link" -eq 0 ] && [ "$no_root" -eq 1 ] && [ "$with_setting" -eq 1 ]
+}
+
+# Known and documented: with the marker removed, a command without the
+# setting replays the history of a ticket born under the split layout.
+test_without_the_marker_the_history_is_replayed() {
+  _setup split
+  _three_events M-2
+  outbox_drain_ticket M-2 >/dev/null 2>&1 || return 1
+  unset FLEET_CONTROL_STATE_DIR FLEET_WORKER_EXCHANGE_DIR
+  export REPOS_ROOT="$_ws/repos"
+  mkdir -p "$REPOS_ROOT/.ticket-auto"
+  bash "$DRAIN" M-2 >/dev/null 2>&1 || return 1
+  local projected
+  projected=$(_projected M-2)
+  _teardown
+  [ "$projected" = "1,2,3,1,2,3" ]
+}
+
+# No marker and no setting: a deployment that never used the split layout.
+# The drain is the one from before, whatever REPOS_ROOT is.
+test_unset_deployment_has_no_marker_and_drains() {
+  _setup
+  export REPOS_ROOT="$_ws/repos"
+  mkdir -p "$REPOS_ROOT/.ticket-auto"
+  echo "$_logs" >"$REPOS_ROOT/.ticket-auto/log-dir"
+  _three_events U-5
+  local err
+  err=$(bash "$DRAIN" U-5 2>&1 >/dev/null) || return 1
+  local projected seq
+  projected=$(_projected U-5)
+  seq=$(_cursor_seq "$_logs" U-5)
+  _teardown
+  [ "$projected" = "1,2,3" ] && [ "$seq" = 3 ] && [ -z "$err" ]
+}
+
+# ── Set: one counted attempt per 300 seconds ────────────────────────────────
+
+# Six failed drains in a row (a 45 second pusher and a worker exit, say)
+# count one attempt, so the cap is not reached and nothing is dead-lettered.
+test_split_failed_drains_in_a_row_count_one_attempt() {
+  _setup split
+  export FLEET_BOARD_MAX_ATTEMPTS=3 APPLY_LOG_FAIL=1
+  emit_event A-1 gate-held '{"reason":"a"}' >/dev/null
+  local i
+  for i in 1 2 3 4 5 6; do outbox_drain_ticket A-1 >/dev/null 2>&1 || true; done
+  local attempts seq calls dead=0
+  attempts=$(jq -r '.attempts' "$_ctl/.A-1-cursor-${BOARD}.json")
+  seq=$(_cursor_seq "$_ctl" A-1)
+  calls=$(_projected A-1)
+  grep -q 'board-dead-letter' "$_logs/A-1-pipeline.log" 2>/dev/null && dead=1
+  _teardown
+  [ "$attempts" = 1 ] && [ "$seq" = 0 ] && [ "$calls" = "1,1,1,1,1,1" ] && [ "$dead" -eq 0 ]
+}
+
+# An attempt older than 300 seconds lets the next failure count; at the cap
+# the entry is dead-lettered, as before.
+test_split_an_old_attempt_lets_the_next_one_count() {
+  _setup split
+  export FLEET_BOARD_MAX_ATTEMPTS=3 APPLY_LOG_FAIL=1
+  emit_event A-2 gate-held '{"reason":"a"}' >/dev/null
+  local file="$_ctl/.A-2-cursor-${BOARD}.json" old
+  outbox_drain_ticket A-2 >/dev/null 2>&1 || true
+  old=$(($(date -u +%s) - 301))
+  jq -c --argjson t "$old" '.failed_at = $t' "$file" >"$file.new" && mv "$file.new" "$file"
+  outbox_drain_ticket A-2 >/dev/null 2>&1 || true
+  local second
+  second=$(jq -r '.attempts' "$file")
+  # A stamp in the future (a clock set back) counts too.
+  jq -c --argjson t "$(($(date -u +%s) + 9999))" '.failed_at = $t' "$file" >"$file.new" && mv "$file.new" "$file"
+  outbox_drain_ticket A-2 >/dev/null 2>&1 || true
+  local seq dead=0
+  seq=$(_cursor_seq "$_ctl" A-2)
+  grep -q 'board-dead-letter' "$_logs/A-2-pipeline.log" 2>/dev/null && dead=1
+  _teardown
+  [ "$second" = 2 ] && [ "$seq" = 1 ] && [ "$dead" -eq 1 ]
+}
+
+# Without the setting every failed drain counts, and the cursor has no
+# stamp: the file is the one from before.
+test_unset_every_failed_drain_counts() {
+  _setup
+  export FLEET_BOARD_MAX_ATTEMPTS=9 APPLY_LOG_FAIL=1
+  emit_event A-3 gate-held '{"reason":"a"}' >/dev/null
+  local i
+  for i in 1 2 3; do outbox_drain_ticket A-3 >/dev/null 2>&1 || true; done
+  local keys
+  keys=$(jq -r 'keys | join(",")' "$_logs/.A-3-cursor-${BOARD}.json")
+  local attempts
+  attempts=$(jq -r '.attempts' "$_logs/.A-3-cursor-${BOARD}.json")
+  _teardown
+  [ "$attempts" = 3 ] && [ "$keys" = "attempts,board_id,seq,tid,updated_at" ]
 }
 
 # With a legacy cursor the origin sidecar (0 here) and the outbox tail (3)
@@ -559,7 +698,14 @@ _run "split: a control setting that is not absolute is refused" test_control_set
 _run "split: a missing control directory is not made" test_split_missing_control_directory_is_not_made
 _run "legacy: legacy cursor first, then split: exactly two projected" test_legacy_cursor_first_then_split_projects_exactly_two
 _run "legacy: split first, then a legacy cursor: never read" test_split_first_then_legacy_cursor_is_never_read
-_run "legacy: mixed drains lose nothing and never restart" test_mixed_drains_lose_nothing_and_never_restart
+_run "marker: mixed drains send each event once" test_mixed_drains_send_each_event_once
+_run "marker: born split, a command without the setting sends nothing" test_born_split_then_a_command_without_the_setting_sends_nothing
+_run "marker: read by its existence only" test_marker_is_existence_only
+_run "marker: removed, the history is replayed (known)" test_without_the_marker_the_history_is_replayed
+_run "marker: an unset deployment has none and drains" test_unset_deployment_has_no_marker_and_drains
+_run "attempts: failed drains in a row count one" test_split_failed_drains_in_a_row_count_one_attempt
+_run "attempts: an old attempt lets the next one count" test_split_an_old_attempt_lets_the_next_one_count
+_run "attempts: unset, every failed drain counts" test_unset_every_failed_drain_counts
 _run "legacy: wins over the origin sidecar and the tail" test_legacy_cursor_wins_over_origin_and_tail
 _run "legacy: none, so the origin is the start" test_split_without_legacy_starts_at_the_origin
 _run "legacy: attempts carried by the first failure" test_legacy_attempts_are_carried_by_the_first_failure
