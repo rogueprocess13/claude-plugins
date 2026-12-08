@@ -37,7 +37,7 @@ kill-request	kill-requests	control	state	fleetd,person	-	the directory
 kill-request	kill-requests/*.json	control	state	fleetd,person	-	request and result files; a person's session writes the request
 epic-stop	stop-*.json	control	state	fleet-script,person	-	stop pin for one epic
 controller-stop	fleet-*-controller-stop	control	state	person	-	-
-fence	*-fence	control-readable	state	fleetd	-	read by flow.sh and emit_event inside a worker
+fence	*-fence	control-readable	state	fleetd,fleet-script	-	written by fleetd and by fence_write (fleet-registry.sh); read by flow.sh and emit_event inside a worker
 last-generation	*-last-generation	control	state	fleetd	-	-
 run-record	*-run.json	control-readable	state	fleetd	-	the run registry; adoption reads it; the stop hooks read it as a fallback
 exit-record	*-gen*-exit.json	control	state	fleetd	-	the observer reads it from the directory it is given
@@ -63,7 +63,7 @@ worker-env-report	worker-env-report.json	control	state	fleetd	-	names only, mode
 worker-env-report	.worker-env-report.json.*.tmp	control	state	fleetd	-	temporary name before the rename
 board-cursor	.*-cursor-*.json	control	log	pipeline-script	-	written by board-cursor.sh from fleetd's pusher and from the drain inside a worker
 board-cursor	.*-cursor-*.lock	control	log	pipeline-script,fleetd	-	-
-score-export-cursor	score-export-cursor.json	control	state	fleet-script	-	beside runs.jsonl
+score-export-cursor	score-export-cursor.json	control	state	fleet-script	-	beside the runs.jsonl fleetd names, which is the state directory's
 score-export-cursor	score-export-cursor.json.lock	control	state	fleet-script	-	-
 hook-accepted	*-gen*-hook.accepted.json	control	state	fleetd	-	not written yet: control's copy of an accepted hook record
 observer-findings	*-*-findings.jsonl	control-readable	log	fleetd	-	written by the observer sidecar; the store and the dashboard read it
@@ -79,8 +79,8 @@ outbox	*-outbox.jsonl	worker	log	worker,pipeline-script	tail:4194304	projected t
 outbox	.*-outbox-origin.json	worker	log	worker,pipeline-script	one-shot:65536	-
 heartbeat	*-heartbeat.log	worker	log	worker,fleetd	tail:262144	fleetd writes its own watchdog line
 activity	*-activity.log	worker	log	worker	tail:262144	liveness and the foreign-run check
-runs	runs.jsonl	worker	state	worker,pipeline-script,fleetd	tail:4194304	run, human and merge records in one file; file order is used as time order
-runs	runs.jsonl.lock	worker	state	fleetd,pipeline-script	-	-
+runs	runs.jsonl	worker	log	worker,pipeline-script,fleetd	tail:4194304	run, human and merge records in one file; file order is used as time order. The pipeline writes it beside the pipeline log (the log directory); fleetd appends cost events to, and runs merge-poll and the score export on, the one in the state directory: two files where the directories differ (recorded, not fixed)
+runs	runs.jsonl.lock	worker	log	fleetd,pipeline-script	-	beside each runs.jsonl
 trajectory	*-trajectory.jsonl	worker	log	worker	-	not read for a decision
 ticket-manifest	initiatives/*/tickets/*/planner/manifest.json	worker	repos	worker,pipeline-script,fleetd	one-shot:1048576	approval, stage and the supersede check read it
 epic-manifest	initiatives/*/epic/manifest.json	worker	repos	worker,pipeline-script,person	one-shot:1048576	dispatch reads it

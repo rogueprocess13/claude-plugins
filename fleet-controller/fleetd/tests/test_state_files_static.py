@@ -170,8 +170,8 @@ def count_worker_opens(source, worker):
     return hits
 
 
-def measure(fleetd=FLEETD):
-    """{key: count} over fleetd's modules, zero counts left out."""
+def hits(fleetd=FLEETD):
+    """{key: [(line, what told it)]} over fleetd's modules."""
     rows = load_catalogue()
     # Whole patterns, for the names with no fragment. A name that is all
     # variable (`*.json` under a directory) tells nothing and is left out.
@@ -181,18 +181,43 @@ def measure(fleetd=FLEETD):
                 if any(len(piece) >= 4 and not piece.startswith('.')
                        for piece in name.split('*'))]
     every, worker, _bare = fragments(rows)
-    counts = {}
+    found = {}
     for path in sorted(fleetd.glob('*.py')):
         if path.name == RESOLVER:
             continue
         source = path.read_text()
-        literals = len(count_literals(source, every, patterns))
-        opens = len(count_worker_opens(source, worker))
+        literals = count_literals(source, every, patterns)
+        opens = [(line, 'open() in a write mode')
+                 for line in count_worker_opens(source, worker)]
         if literals:
-            counts[path.name] = literals
+            found[path.name] = literals
         if opens:
-            counts[path.name + ':open'] = opens
-    return counts
+            found[path.name + ':open'] = opens
+    return found
+
+
+def measure(fleetd=FLEETD):
+    """{key: count} over fleetd's modules, zero counts left out."""
+    return {key: len(lines) for key, lines in hits(fleetd).items()}
+
+
+def over_report(over, found):
+    """The failure text: each module above its baseline, with its lines."""
+    out = ['modules that name more state files than the baseline allows:']
+    for key, allowed, count in over:
+        out.append(f'  {key}: {count} now, baseline {allowed}. Every hit'
+                   f' (the new one is among them):')
+        for line, told in found.get(key, []):
+            out.append(f'    {key.split(":")[0]}:{line}  {told}')
+    out.append(
+        'What to do: for a kind control_state.path() builds (see'
+        ' control_state.kinds(): the hook record, stop files, background'
+        ' ledger, accepted hook copy, board cursor, notifier state and'
+        ' pidfile only), build the path there. For any other state file'
+        ' there is no resolver yet: raise the count in'
+        ' fixtures/state-files/literal-baseline.tsv and put a "# " comment'
+        ' line directly above it that gives the reason.')
+    return '\n'.join(out)
 
 
 def load_baseline(path=BASELINE):
@@ -247,17 +272,16 @@ class Fragments(unittest.TestCase):
 class Baseline(unittest.TestCase):
 
     def test_no_module_is_above_its_baseline(self):
-        over, under = compare(measure(), load_baseline())
+        found = hits()
+        over, under = compare({k: len(v) for k, v in found.items()},
+                              load_baseline())
         for key, allowed, count in under:
             print(f'\nnote: state-file names in {key}: {count}, baseline'
                   f' {allowed}. Lower the baseline in'
                   f' fixtures/state-files/literal-baseline.tsv.',
                   file=sys.stderr)
-        self.assertEqual(
-            over, [],
-            'modules that name more state files than the baseline allows'
-            ' (key, baseline, now). Build the path in fleetd/control_state.py'
-            ' instead of naming the file here.')
+        if over:
+            self.fail(over_report(over, found))
 
     def test_the_baseline_names_only_modules_that_exist(self):
         for key in load_baseline():
@@ -321,6 +345,19 @@ class SelfCheck(unittest.TestCase):
         ])
         self.assertEqual(count_worker_opens(source, self.WORKER),
                          [1, 2, 3, 4])
+
+    def test_the_failure_names_the_lines_and_the_way_out(self):
+        text = over_report(
+            [('a.py', 1, 2), ('b.py:open', 0, 1)],
+            {'a.py': [(10, '-hook.json'), (42, '-pipeline.log')],
+             'b.py:open': [(7, 'open() in a write mode')],
+             'quiet.py': [(3, '-fence')]})
+        for expected in ('a.py: 2 now, baseline 1', 'a.py:10  -hook.json',
+                         'a.py:42  -pipeline.log', 'b.py:7  open()',
+                         'literal-baseline.tsv', 'comment',
+                         'control_state.kinds()'):
+            self.assertIn(expected, text)
+        self.assertNotIn('quiet.py', text)
 
     def test_a_higher_count_fails_and_a_lower_one_is_a_note(self):
         over, under = compare({'a.py': 3, 'b.py': 1, 'new.py': 1},

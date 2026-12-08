@@ -1421,9 +1421,35 @@ def _store_bootstrap(state_dir):
     """
     def _run(st):
         imported = st.import_legacy_state(state_dir)
-        counts = st.ingest_workspace(_pipeline_log_dir(state_dir))
+        log_dir = _pipeline_log_dir(state_dir)
+        foreign = _store_foreign_sources(st, state_dir)
+        if foreign:
+            # Rows read from another directory (before 0.83.0 the sweep read
+            # the state dir) would stay beside the real ones: the events
+            # table keeps the first row per (ticket, line). Projections are
+            # rebuildable from the logs, so drop them and read the log dir.
+            print(f'fleetd: store: {foreign} projection source(s) outside '
+                  f'the log dir {log_dir}; rebuilding the projections from '
+                  f'the log dir', file=sys.stderr)
+            counts = st.rebuild_projections(log_dir)
+        else:
+            counts = st.ingest_workspace(log_dir)
         return imported, counts
     return _store_do(state_dir, _run, 'bootstrap')
+
+
+def _store_foreign_sources(st, state_dir):
+    """How many files the store's projections were read from that are not
+    in the log dir. Always 0 when the log dir is the state dir: the store is
+    not even asked, so the normal deployment's bootstrap is unchanged."""
+    try:
+        log_dir = _resolved_log_dir(state_dir)
+        if log_dir == _abs_log_dir(state_dir):
+            return 0
+        return sum(1 for source in st.ingest_sources()
+                   if _abs_log_dir(Path(source).parent) != log_dir)
+    except (OSError, RuntimeError):
+        return 0
 
 
 def _store_sync(state_dir):

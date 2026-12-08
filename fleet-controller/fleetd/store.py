@@ -821,6 +821,11 @@ class FleetStore:
                 counts['files'] += 1
         return counts
 
+    def ingest_sources(self):
+        """Paths of the files the projections were read from, sorted."""
+        return [row[0] for row in self.conn.execute(
+            'SELECT source_path FROM ingest_state ORDER BY source_path')]
+
     def rebuild_projections(self, workspace):
         """Drop and re-derive every projection from the logs.
 
