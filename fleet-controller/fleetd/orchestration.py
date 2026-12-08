@@ -968,6 +968,9 @@ def _append(log_file, suffix):
 
 
 _WORKTREE_BASH = 'source "$WT_HELPER" && "$1" "$WT_TID"'
+# The table's function name is the first argument of that text, and the
+# sourced file can read its arguments. Only a plain function name is run.
+_FUNCTION_NAME_RE = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*\Z')
 
 
 def run_worktree(item, ctx, lib_dir=None, timeout=120):
@@ -983,6 +986,11 @@ def run_worktree(item, ctx, lib_dir=None, timeout=120):
     if not helper.is_file():
         return StepResult('worktree', SKIPPED, 'worktree.sh not present',
                           False, None)
+    if not _FUNCTION_NAME_RE.match(function):
+        # Refused before any process starts.
+        return StepResult('worktree', FAILED,
+                          'function name refused: not a plain name', False,
+                          None)
     # Fixed text: the function name from the table is an argument, never
     # part of the command text.
     env = {**os.environ, 'WT_HELPER': str(helper), 'WT_TID': ctx['tid']}

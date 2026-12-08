@@ -203,16 +203,19 @@ def _sites(tmp):
 BASE_ENV = {'PATH': '/usr/bin:/bin', 'LANG': 'C', 'MARKER': 'from-fleetd'}
 
 
-def record_all(extra_env=None):
+def record_all(extra_env=None, strict=True):
     """{site: [call, ...]} for every site, in the fixed environment
-    `BASE_ENV` plus `extra_env`, with `HOME` a scratch folder."""
+    `BASE_ENV` plus `extra_env`, with `HOME` a scratch folder. `strict`
+    False leaves `FLEETD_HELPER_STRICT` out, as fleetd itself runs."""
     out = {}
     with tempfile.TemporaryDirectory(prefix='helper-parity-') as tmp:
         real_tmp = str(Path(tmp).resolve())
         home = Path(real_tmp) / 'home'
         home.mkdir()
-        env = dict(BASE_ENV, HOME=str(home), FLEETD_HELPER_STRICT='1',
-                   **(extra_env or {}))
+        env = dict(BASE_ENV, HOME=str(home), **(extra_env or {}))
+        if strict:
+            env['FLEETD_HELPER_STRICT'] = '1'
+        env = dict(sorted(env.items()))
         tags = [(real_tmp, '<TMP>'), (tmp, '<TMP>'), (str(_REPO), '<REPO>')]
         with mock.patch.dict(os.environ, env, clear=True):
             for name, call in _sites(real_tmp):
@@ -232,12 +235,15 @@ def record_all(extra_env=None):
 
 
 def record_scenarios():
-    """The two environments the fixture holds: no `CLAUDE_SKILLS_LIB`, and
-    one inherited from fleetd's own environment."""
+    """The environments the fixture holds: no `CLAUDE_SKILLS_LIB`; one
+    inherited from fleetd's own environment; one set to the empty string;
+    and the first again without the tests' strict switch."""
     return {
         'plain': record_all(),
         'skills-lib-inherited': record_all(
             {'CLAUDE_SKILLS_LIB': '/inherited/skills/lib'}),
+        'skills-lib-empty': record_all({'CLAUDE_SKILLS_LIB': ''}),
+        'no-strict': record_all(strict=False),
     }
 
 

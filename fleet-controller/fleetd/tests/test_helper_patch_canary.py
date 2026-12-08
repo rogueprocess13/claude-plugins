@@ -127,6 +127,31 @@ class Canary(unittest.TestCase):
                     self.assertEqual(orchestration._lib_script(
                         ['bash', '-c', 'true'], {}), '')
 
+    def test_a_table_function_name_that_is_not_a_plain_name_is_refused(
+            self):
+        (self.lib / 'worktree.sh').write_text('')
+        ctx = {'tid': 'TST-1', 'LOG_FILE': str(self.log)}
+        refused = ('--self-test', 'release_worktree --self-test', 'a;b',
+                   '$(x)', 'a b', '-x', '1abc', 'name\n', 'a/b')
+        with mock.patch('subprocess.run') as run:
+            for name in refused:
+                with self.subTest(name=name):
+                    result = orchestration.run_worktree(
+                        {'function': name}, ctx, lib_dir=str(self.lib))
+                    self.assertEqual(result.status, orchestration.FAILED)
+                    self.assertIn('refused', result.detail)
+            run.assert_not_called()
+            done = subprocess.CompletedProcess([], 0, stdout='', stderr='')
+            run.return_value = done
+            for name in ('release_worktree', '_private', 'name2', ''):
+                with self.subTest(name=name):
+                    result = orchestration.run_worktree(
+                        {'function': name}, ctx, lib_dir=str(self.lib))
+                    self.assertEqual(result.status, orchestration.OK)
+            self.assertEqual(run.call_count, 4)
+            # An absent name is the default, as before.
+            self.assertEqual(run.call_args.args[0][-1], 'release_worktree')
+
     def test_the_call_point_adds_no_option(self):
         with mock.patch('subprocess.run') as run:
             helper.run_helper('gate-check', ['x'])

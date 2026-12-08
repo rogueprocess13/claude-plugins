@@ -100,6 +100,11 @@ def ticket_flow_script(lib_dir=None):
 
 def dispatch_table_path():
     """Location of the canonical dispatch table."""
+    root = _helper.configured_root()
+    if root is not None:
+        # `FLEET_SCRIPT_ROOT`: the root's own copy, no override, no checkout.
+        # fleetd refuses to start when it is absent (`script_root_gate`).
+        return root / _helper.DISPATCH_TABLE_IN_ROOT
     env = os.environ.get('FLEET_DISPATCH_TABLE')
     if env:
         return Path(env)

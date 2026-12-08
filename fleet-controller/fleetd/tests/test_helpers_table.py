@@ -176,6 +176,101 @@ class UnknownId(unittest.TestCase):
         self.assertIn('helpers.tsv not usable', err.getvalue())
 
 
+class _BrokenStream:
+    """A stderr that cannot be written."""
+
+    def write(self, _text):
+        raise ValueError('I/O operation on closed file')
+
+    def flush(self):
+        raise ValueError('I/O operation on closed file')
+
+
+class BookkeepingNeverStopsAHelper(unittest.TestCase):
+    """Outside strict mode the table read and the warning cannot raise,
+    cannot repeat and cannot change what the helper returns."""
+
+    def setUp(self):
+        helper._warned.clear()
+        self.addCleanup(helper._warned.clear)
+        env = {k: v for k, v in os.environ.items()
+               if k not in (helper.STRICT_NAME, helper.SCRIPT_ROOT_SETTING)}
+        patcher = mock.patch.dict(os.environ, env, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _no_table(self):
+        return (mock.patch.object(helper, '_rows_cache', None),
+                mock.patch.object(helper, 'TABLE', Path('/nonexistent/x')))
+
+    def test_missing_table_and_a_closed_stderr(self):
+        cache, table = self._no_table()
+        with cache, table, mock.patch.object(sys, 'stderr', _BrokenStream()):
+            done = helper.run_helper('gate-check', ['bash', '-c', 'exit 6'],
+                                     capture_output=True, text=True)
+            again = helper.run_helper('no-such-helper',
+                                      ['bash', '-c', 'echo out; exit 3'],
+                                      capture_output=True, text=True)
+            group = helper.run_helper_group('no-such-helper', lambda e: e,
+                                            {'A': '1'})
+        self.assertEqual(done.returncode, 6)
+        self.assertEqual((again.returncode, again.stdout), (3, 'out\n'))
+        self.assertEqual(group, {'A': '1'})
+
+    def test_stderr_set_to_none(self):
+        cache, table = self._no_table()
+        with cache, table, mock.patch.object(sys, 'stderr', None):
+            done = helper.run_helper('no-such-helper',
+                                     ['bash', '-c', 'exit 5'])
+        self.assertEqual(done.returncode, 5)
+
+    def test_the_table_is_read_once_when_the_line_cannot_be_printed(self):
+        reads = []
+
+        def failing_read(path=None):
+            reads.append(1)
+            raise OSError('gone')
+
+        with mock.patch.object(helper, '_rows_cache', None), \
+                mock.patch.object(helper, 'read_table', failing_read), \
+                mock.patch.object(sys, 'stderr', _BrokenStream()), \
+                mock.patch('subprocess.run') as run:
+            for _ in range(3):
+                helper.run_helper('gate-check', ['x'])
+        self.assertEqual(len(reads), 1)
+        self.assertEqual(run.call_count, 3)
+
+    def test_the_warning_is_tried_once_per_id_when_it_cannot_be_printed(
+            self):
+        said = []
+
+        class Counting(_BrokenStream):
+            def write(self, text):
+                said.append(text)
+                raise ValueError('closed')
+
+        with mock.patch.object(sys, 'stderr', Counting()), \
+                mock.patch('subprocess.run') as run:
+            for _ in range(3):
+                helper.run_helper('no-such-helper', ['x'])
+        self.assertEqual(len(said), 1)
+        self.assertEqual(run.call_count, 3)
+
+    def test_a_table_error_of_any_kind_stops_nothing(self):
+        with mock.patch.object(helper, '_rows_cache', None), \
+                mock.patch.object(helper, 'read_table',
+                                  side_effect=RuntimeError('odd')), \
+                mock.patch.object(sys, 'stderr', _BrokenStream()), \
+                mock.patch('subprocess.run') as run:
+            helper.run_helper('gate-check', ['x'], timeout=1)
+        run.assert_called_once_with(['x'], timeout=1)
+
+    def test_an_id_that_cannot_be_looked_up_stops_nothing(self):
+        with mock.patch('subprocess.run') as run:
+            helper.run_helper(['not', 'hashable'], ['x'])
+        run.assert_called_once_with(['x'])
+
+
 class IdForArgv(unittest.TestCase):
     def test_shapes(self):
         cases = [

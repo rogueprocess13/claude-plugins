@@ -4,8 +4,9 @@ it did before the sites moved to `fleetd/helper.py`.
 `fixtures/helper-parity/sites.json` was recorded on `main` before the move
 (`helper_parity_sites.py`). A fresh recording must equal it: the argument
 list, every option given to `subprocess.run` / `subprocess.Popen`, and the
-child's whole environment, in two environments (no `CLAUDE_SKILLS_LIB`, and
-one inherited from fleetd's own).
+child's whole environment, in four environments: no `CLAUDE_SKILLS_LIB`; one
+inherited from fleetd's own; one set to the empty string; and the first
+again without the tests' strict switch, as fleetd itself runs.
 
 Five sites are meant to differ, and only in their argument list: their
 `bash -c` text is now a constant and the value that was written into the
@@ -34,8 +35,10 @@ _INHERITED = '/inherited/skills/lib'
 
 
 def _meant_to_change(scenario):
-    default_lib = _INHERITED if scenario == 'skills-lib-inherited' \
-        else _HOME_LIB
+    # What the two older call sites read when no folder is handed in: the
+    # name's value when it is set, the empty string included.
+    default_lib = {'skills-lib-inherited': _INHERITED,
+                   'skills-lib-empty': ''}.get(scenario, _HOME_LIB)
     return {
         'orchestration.run_worktree':
             ['bash', '-c', _WORKTREE, 'bash', 'release_worktree'],
@@ -61,7 +64,8 @@ class HelperParity(unittest.TestCase):
 
     def test_the_fixture_holds_both_environments_and_every_site(self):
         self.assertEqual(sorted(self.before),
-                         ['plain', 'skills-lib-inherited'])
+                         ['no-strict', 'plain', 'skills-lib-empty',
+                          'skills-lib-inherited'])
         for scenario in self.before:
             self.assertEqual(sorted(self.before[scenario]),
                              sorted(self.now[scenario]))
@@ -98,6 +102,24 @@ class HelperParity(unittest.TestCase):
                     self.assertNotIn('<TMP>', argv[2])
                     self.assertNotIn('skills/lib', argv[2])
                     self.assertNotIn('release_worktree', argv[2])
+
+    def test_an_empty_name_still_fails_the_lookup_as_on_main(self):
+        # `CLAUDE_SKILLS_LIB` set to the empty string: the two older call
+        # sites read the empty string, not the home copy.
+        before = self.before['skills-lib-empty']
+        now = self.now['skills-lib-empty']
+        site = 'phase_dispatch.resolve_ticket_type.default_lib'
+        self.assertIn('source "/manifest-read.sh"', before[site][0]['argv'][2])
+        self.assertEqual(now[site][0]['argv'][-1], '')
+
+    def test_the_strict_switch_changes_no_start(self):
+        for site, calls in self.now['no-strict'].items():
+            strict = json.loads(json.dumps(self.now['plain'][site]))
+            for call in strict:
+                if call.get('env'):
+                    call['env'].pop('FLEETD_HELPER_STRICT', None)
+            with self.subTest(site=site):
+                self.assertEqual(calls, strict)
 
 
 if __name__ == '__main__':

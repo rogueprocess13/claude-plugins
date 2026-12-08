@@ -63,7 +63,6 @@ def check(root=None, timeout=DEFAULT_TIMEOUT_SECS, home=None, env=None):
 
     status: 'inert'   own root is not an installed copy; nothing was started
             'off'     TICKET_LIB_SYNC_CHECK=off
-            'script-root'  FLEET_SCRIPT_ROOT is set; nothing was started
             'missing' this version ships no lib/lib-sync-check.sh
             'ok'      the check ran; rows hold one tuple per plugin
             'timeout' killed after `timeout` seconds
@@ -82,10 +81,6 @@ def _check(root, timeout, home, env):
         env['HOME'] = str(home)
     if env.get('TICKET_LIB_SYNC_CHECK') == 'off':
         return ('off', [], '')
-    if env.get(_helper.SCRIPT_ROOT_SETTING):
-        # fleetd's scripts come from the configured root; it keeps no synced
-        # copy fresh for itself.
-        return ('script-root', [], '')
     if not is_installed_root(root, env.get('HOME', '')):
         return ('inert', [], '')
     script = root / 'lib' / 'lib-sync-check.sh'
@@ -100,7 +95,11 @@ def _check(root, timeout, home, env):
                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL, env=child_env, text=True,
                 start_new_session=True),
-            env)
+            # The check keeps the home copy in step, also with
+            # `FLEET_SCRIPT_ROOT` set (helpers of the modules that have not
+            # moved to `helper.py` still read sibling files there), so its
+            # environment is the same in both layouts.
+            env, apply_root=False)
     except OSError as exc:
         return ('error', [], f'{type(exc).__name__}: {exc}')
     try:

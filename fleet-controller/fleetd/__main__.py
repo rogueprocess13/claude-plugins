@@ -170,14 +170,22 @@ def _run_phase_dispatch_gate(state_dir=None):
 def script_root_gate(environ=None):
     """Stop the start when `FLEET_SCRIPT_ROOT` is set and cannot be used.
 
-    Unset: nothing is checked and nothing changes. Set to a path that is
-    not absolute, is not a folder or holds no `lib/`: one stderr line that
-    names the setting and never its value, then exit 1. A root that cannot
-    be used would otherwise show as "script not found" at every helper,
-    one ticket at a time. Not covered by `FLEET_STARTUP_ENV_CHECK=false`.
+    Unset: nothing is checked, nothing is printed and nothing changes. Set
+    to a path that is not absolute, is reached through a symbolic link, is
+    not a folder, or lacks `lib/`, `ticket-flow/` (with the dispatch table)
+    or `ticket-detect-resume/`: one stderr line that names the setting and
+    never its value, then exit 1. A root that cannot be used would
+    otherwise show as "script not found" at every helper, one ticket at a
+    time. Not covered by `FLEET_STARTUP_ENV_CHECK=false`.
+
+    Set and usable: one stderr line saying the setting is incomplete in
+    this version (`helper.INCOMPLETE_NOTICE`), and the start goes on.
     """
     refusal = _helper.script_root_refusal(environ)
     if refusal is None:
+        if _helper.configured_root(environ) is not None:
+            print(f'fleetd: warning: {_helper.INCOMPLETE_NOTICE}.',
+                  file=sys.stderr)
         return
     code, _setting, message = refusal
     print(f'fleetd: {code}: {message} — refusing to start.', file=sys.stderr)

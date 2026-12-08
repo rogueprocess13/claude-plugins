@@ -25,16 +25,24 @@ folder laid out like the synced skills folder (`lib/`, `ticket-flow/`,
   - `script_lib_dir()` is `<root>/lib` and no other place is looked at;
   - every helper started through this module gets `CLAUDE_SKILLS_LIB` set to
     `<root>/lib`, whatever fleetd's own environment says, because the scripts
-    find their sibling files through that name;
-  - fleetd does not run the shared-scripts check for itself (`lib_sync`).
+    find their sibling files through that name.
+
+The setting is incomplete in this version and is not for production use.
+Helpers started by modules that do not use this call point yet
+(`gate_hold.py`, `pusher.py`, `supervisor.py`) run the root's script but
+keep the environment they have today, so that script finds its sibling
+files in the home folder: a mixed copy. For that reason fleetd still runs
+the shared-scripts check (`lib_sync`) with the setting set, prints one line
+at start, and the env check shows a `warn` row. Two pipeline scripts also
+name the home folder literally (`pipeline-postmortem.sh`, and
+`outbox-drain.sh` as `pipeline-finalize.sh` calls it).
 
 It is a layout step, not a protection: fleetd and its workers are one Linux
 user, so a worker can write the folder the setting names as easily as any
 other. A later step points the setting at a folder workers cannot write.
-Limits: a script under the root that names the home folder literally still
-reads the home folder, and helpers started by modules that do not use this
-call point yet (`gate_hold.py`, `pusher.py`, `supervisor.py`) keep the
-environment they have today.
+
+The table lookup and the warning are bookkeeping. Outside strict mode they
+never raise and never stop or delay a helper.
 
 Stdlib only.
 """
@@ -90,16 +98,28 @@ def read_table(path=None):
     return rows
 
 
+def _say(text):
+    """One line on stderr. A stderr that is closed or cannot be written
+    stops nothing."""
+    try:
+        print(text, file=sys.stderr)
+    except Exception:  # noqa: BLE001 - a warning never stops a helper
+        pass
+
+
 def _rows():
     global _rows_cache
     if _rows_cache is None:
         try:
-            _rows_cache = read_table()
-        except (OSError, ValueError) as exc:
-            # A table that cannot be read stops no helper.
-            print(f'fleetd: helpers.tsv not usable ({type(exc).__name__}); '
-                  f'helpers run as their call sites ask', file=sys.stderr)
+            rows = read_table()
+        except Exception as exc:  # noqa: BLE001 - a table that cannot be
+            # read stops no helper. The cache is set before the line is
+            # printed, so the read and the line happen once.
             _rows_cache = {}
+            _say(f'fleetd: helpers.tsv not usable ({type(exc).__name__}); '
+                 f'helpers run as their call sites ask')
+        else:
+            _rows_cache = rows
     return _rows_cache
 
 
@@ -114,9 +134,21 @@ def row(helper_id):
         raise UnknownHelper(helper_id)
     if helper_id not in _warned:
         _warned.add(helper_id)
-        print(f'fleetd: helper {helper_id!r} has no row in helpers.tsv; '
-              f'it runs as its call site asks', file=sys.stderr)
+        _say(f'fleetd: helper {helper_id!r} has no row in helpers.tsv; '
+             f'it runs as its call site asks')
     return None
+
+
+def _note(helper_id):
+    """The bookkeeping of one helper start: the table lookup and, for an
+    id with no row, the warning. Raises `UnknownHelper` in strict mode and
+    nothing else, ever."""
+    try:
+        row(helper_id)
+    except UnknownHelper:
+        raise
+    except Exception:  # noqa: BLE001 - bookkeeping never stops a helper
+        pass
 
 
 def id_for_argv(argv):
@@ -157,14 +189,36 @@ def script_root_problem(environ=None):
     try:
         if not root.is_dir():
             return 'not a directory'
-        if not (root / 'lib').is_dir():
-            return 'no lib folder in it'
+        # Stricter of the two choices: a root reached through a link is
+        # refused, not resolved. What the path names can then not change
+        # between the start and a later lookup by a link being re-pointed.
+        # The path must also be written plainly (no `.` or `..` part), so
+        # the text every lookup joins onto is the place that was checked.
+        if os.path.realpath(value) != (value.rstrip('/') or '/'):
+            return 'a symbolic link, . or .. is part of the path'
+        for folder in ROOT_FOLDERS:
+            if (root / folder).is_symlink():
+                return f'{folder} is a symbolic link'
+            if not (root / folder).is_dir():
+                return f'no {folder} folder in it'
+        if not (root / DISPATCH_TABLE_IN_ROOT).is_file():
+            return f'no {DISPATCH_TABLE_IN_ROOT} in it'
     except OSError:
         return 'cannot be read'
     return None
 
 
 REFUSAL_CODE = 'SCRIPT_ROOT_UNUSABLE'
+# What a usable root holds: the layout of the synced skills folder.
+ROOT_FOLDERS = ('lib', 'ticket-flow', 'ticket-detect-resume')
+DISPATCH_TABLE_IN_ROOT = os.path.join('ticket-flow', 'dispatch-table.json')
+
+# Said once at start and in the env check while the setting is incomplete.
+INCOMPLETE_NOTICE = (
+    f'{SCRIPT_ROOT_SETTING} is set. It is incomplete in this version: the '
+    f'helpers of gate_hold.py, pusher.py and supervisor.py run the '
+    f"root's scripts with sibling files from the home folder, and fleetd "
+    f'still keeps the home copy in step. Do not use it in production yet')
 
 
 def script_root_refusal(environ=None):
@@ -175,7 +229,9 @@ def script_root_refusal(environ=None):
         return None
     return (REFUSAL_CODE, SCRIPT_ROOT_SETTING,
             f'{SCRIPT_ROOT_SETTING} is set and cannot be used ({problem}); '
-            f'it must name an absolute folder that holds lib/')
+            f'it must name an absolute folder, written plainly and reached '
+            f'through no symbolic link, that holds lib/, ticket-flow/ (with dispatch-table.json) '
+            f'and ticket-detect-resume/')
 
 
 def script_lib_dir(environ=None, repo_fallback=None):
@@ -208,15 +264,16 @@ def script_lib_dir(environ=None, repo_fallback=None):
 
 
 def script_lib_dir_text(environ=None):
-    """The lib folder as two older call sites read it: `CLAUDE_SKILLS_LIB`,
-    else the literal `~/.claude/skills/lib`, existing or not. With
-    `FLEET_SCRIPT_ROOT` set: `<root>/lib`."""
+    """The lib folder as two older call sites read it: `CLAUDE_SKILLS_LIB`
+    when the name is set, the empty string included (the lookup then fails,
+    as it always did), else the literal `~/.claude/skills/lib`, existing or
+    not. With `FLEET_SCRIPT_ROOT` set: `<root>/lib`."""
     env = os.environ if environ is None else environ
     root = configured_root(env)
     if root is not None:
         return str(root / 'lib')
-    return env.get(SKILLS_LIB_NAME) or os.path.expanduser(
-        '~/.claude/skills/lib')
+    return env.get(SKILLS_LIB_NAME,
+                   os.path.expanduser('~/.claude/skills/lib'))
 
 
 def helper_env(env, environ=None):
@@ -243,19 +300,21 @@ def run_helper(helper_id, argv, **options):
     Raises what `subprocess.run` raises (`subprocess.TimeoutExpired`,
     `OSError`); the call sites catch them as before.
     """
-    row(helper_id)
+    _note(helper_id)
     if configured_root() is not None:
         options['env'] = helper_env(options.get('env'))
     return subprocess.run(argv, **options)
 
 
-def run_helper_group(helper_id, start, env=None):
+def run_helper_group(helper_id, start, env=None, apply_root=True):
     """For a site that starts a process group itself: look up the row of
     `helper_id` (None: no lookup) and return `start(env)`, where `env` is
-    what `helper_env` makes of the caller's."""
+    what `helper_env` makes of the caller's. `apply_root` False hands the
+    caller's `env` on untouched in both layouts (the shared-scripts check,
+    whose subject is the home copy)."""
     if helper_id is not None:
-        row(helper_id)
-    return start(helper_env(env))
+        _note(helper_id)
+    return start(helper_env(env) if apply_root else env)
 
 
 def main(argv=None):

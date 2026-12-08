@@ -36,7 +36,13 @@ A site belongs to one or more of these classes:
 
 **One call point, since 0.87.0 (interim).** The helper starts of `orchestration.py`, `phase_dispatch.py`, `preamble.py`, `router_step.py`, `lib_sync.py` and `__main__.py` go through `fleetd/helper.py` (`run_helper`, `run_helper_group`), and `fleetd/helpers.tsv` has a row for each. Every row above still stands: the call point hands the environment on as the call site built it. The rows of `gate_hold.py`, `pusher.py` and `supervisor.py` do not use the call point yet.
 
-**Script root, since 0.87.0 (interim).** With `FLEET_SCRIPT_ROOT` set, the lookups of the moved modules answer only inside the folder it names, their helpers are told that folder through `CLAUDE_SKILLS_LIB`, and fleetd runs no `lib_sync.check`. This narrows class S for those sites to one folder; it does not close it. The folder is writable by a worker while both sides are one Linux user, a script under it that names the home folder literally still reads the home folder, and the helpers of the three modules not yet moved keep the environment they have. It is a layout step. It becomes a protection only when workers are a second Linux user and the folder is one they cannot write.
+**Script root, since 0.87.0 (interim, incomplete, not for production use).** With `FLEET_SCRIPT_ROOT` set, the lookups of the script folder and of the dispatch table answer only inside the folder it names, and the helpers of the moved modules are told that folder through `CLAUDE_SKILLS_LIB`. This narrows class S for those sites to one folder; it does not close it. Open, by name:
+
+- The helpers of `gate_hold.py`, `pusher.py` and `supervisor.py` run the root's script with today's environment, so that script finds its sibling files in the home folder. fleetd therefore still runs `lib_sync.check` with the setting set, and warns at start.
+- `pipeline-postmortem.sh`, and `outbox-drain.sh` as `pipeline-finalize.sh` calls it, name the home folder literally.
+- The folder is writable by a worker while both sides are one Linux user. fleetd refuses a root that is reached through a symbolic link at start; it does not watch the folder afterwards.
+
+It is a layout step. It becomes a protection only when workers are a second Linux user and the folder is one they cannot write.
 
 `fleetd/tests/test_orchestration_runner.py` counts the whole-environment copies in `orchestration.py`; the count may only go down. No test counts the other modules yet.
 

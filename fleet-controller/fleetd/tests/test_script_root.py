@@ -5,9 +5,13 @@ function (compared here with a copy of the old code).
 
 Set: every lookup answers inside the root, a helper gets
 `CLAUDE_SKILLS_LIB` pointing into the root whatever fleetd inherited, the
-shared-scripts check starts nothing, and a script of the same name in the
-home folder is not run. The last point runs real processes: each script
-writes one line to a mark file, saying which copy it is.
+script of the same name in the home folder is not run. The last point runs
+real processes: each script writes one line to a mark file, saying which
+copy it is.
+
+The setting is incomplete in this version (the helpers of three modules do
+not go through `helper.py` yet), so with it set fleetd still runs the
+shared-scripts check, unchanged, and says so once at start.
 
 A layout step, not a protection: fleetd and its workers are one Linux
 user. These tests show which folder is read, not who can write it.
@@ -59,6 +63,7 @@ def _plant(folder, label):
                         ('ticket-flow', 'flow.sh')):
         (folder / skill).mkdir()
         (folder / skill / name).write_text(line % (label, name))
+    (folder / 'ticket-flow' / 'dispatch-table.json').write_text('{}\n')
     return lib
 
 
@@ -168,7 +173,8 @@ class Lookups(_Layout):
         names = {SETTING: str(self.root),
                  'CLAUDE_SKILLS_LIB': str(self.home_lib),
                  'FLEET_TICKET_FLOW_SH': str(self.home_lib / 'x.sh'),
-                 'FLEET_DETECT_RESUME_SCRIPT': str(self.home_lib / 'y.sh')}
+                 'FLEET_DETECT_RESUME_SCRIPT': str(self.home_lib / 'y.sh'),
+                 'FLEET_DISPATCH_TABLE': str(self.home_lib / 'z.json')}
         with self.env(**names):
             self.assertEqual(helper.script_lib_dir(), self.root_lib)
             self.assertEqual(helper.script_lib_dir_text(),
@@ -184,6 +190,30 @@ class Lookups(_Layout):
             self.assertEqual(
                 phase_dispatch.detect_resume_script_path(),
                 self.root / 'ticket-detect-resume' / 'detect-resume.sh')
+            self.assertEqual(
+                phase_dispatch.dispatch_table_path(),
+                self.root / 'ticket-flow' / 'dispatch-table.json')
+            # No fallback to the checkout when the root's copy is gone.
+            (self.root / 'ticket-flow' / 'dispatch-table.json').unlink()
+            self.assertEqual(
+                phase_dispatch.dispatch_table_path(),
+                self.root / 'ticket-flow' / 'dispatch-table.json')
+
+    def test_unset_the_dispatch_table_lookup_is_as_before(self):
+        table = self.tmp / 'my-table.json'
+        with self.env(FLEET_DISPATCH_TABLE=str(table)):
+            self.assertEqual(phase_dispatch.dispatch_table_path(), table)
+        with self.env():
+            self.assertEqual(
+                phase_dispatch.dispatch_table_path(),
+                self.home / '.claude' / 'skills' / 'ticket-flow'
+                / 'dispatch-table.json')
+        empty_home = self.tmp / 'empty-home-2'
+        empty_home.mkdir()
+        with self.env(HOME=str(empty_home)):
+            self.assertEqual(
+                phase_dispatch.dispatch_table_path(),
+                phase_dispatch._REPO_TICKET_FLOW / 'dispatch-table.json')
 
     def test_unset_the_lib_lookup_equals_the_code_it_replaced(self):
         def old_lookup():
@@ -213,6 +243,7 @@ class Lookups(_Layout):
         cases = {
             'named': {'CLAUDE_SKILLS_LIB': '/somewhere/lib'},
             'named, not there': {'CLAUDE_SKILLS_LIB': '/nonexistent/lib'},
+            'named, empty': {'CLAUDE_SKILLS_LIB': ''},
             'home copy': {},
             'no home copy': {'HOME': str(empty_home)},
             'empty setting reads as unset': {SETTING: ''},
@@ -285,30 +316,37 @@ class HelperEnvironment(_Layout):
                          str(self.root_lib))
 
 
-class NoLibSyncForControl(_Layout):
-    def _installed(self):
+class LibSyncStillRuns(_Layout):
+    """While the setting is incomplete the home copy must stay in step, so
+    the shared-scripts check starts in both layouts, with the same
+    arguments and the same environment."""
+
+    def _start(self, **names):
         installed = self.home / '.claude' / 'plugins' / 'cache' / 'x' / 'fc'
-        (installed / 'lib').mkdir(parents=True)
+        (installed / 'lib').mkdir(parents=True, exist_ok=True)
         (installed / 'lib' / 'lib-sync-check.sh').write_text('')
-        return installed
-
-    def test_set_nothing_is_started(self):
-        installed = self._installed()
-        with self.env(**{SETTING: str(self.root)}):
-            with mock.patch('subprocess.Popen') as popen:
-                result = lib_sync.check(root=str(installed),
-                                        home=str(self.home))
-        popen.assert_not_called()
-        self.assertEqual(result, ('script-root', [], ''))
-
-    def test_unset_the_check_starts_as_before(self):
-        installed = self._installed()
         proc = mock.Mock(pid=4242, returncode=0)
         proc.communicate.return_value = ('', '')
-        with self.env():
+        with self.env(**names):
             with mock.patch('subprocess.Popen', return_value=proc) as popen:
                 lib_sync.check(root=str(installed), home=str(self.home))
         self.assertEqual(popen.call_count, 1)
+        return popen.call_args
+
+    def test_set_the_check_starts_exactly_as_unset(self):
+        inherited = {'CLAUDE_SKILLS_LIB': str(self.home_lib)}
+        unset = self._start(**inherited)
+        with_root = self._start(**{SETTING: str(self.root)}, **inherited)
+        self.assertEqual(with_root.args, unset.args)
+        env = dict(with_root.kwargs['env'])
+        self.assertEqual(env.pop(SETTING), str(self.root))
+        self.assertEqual(env, unset.kwargs['env'])
+        # Its subject is the home copy: it is not told the root.
+        self.assertEqual(env['CLAUDE_SKILLS_LIB'], str(self.home_lib))
+        self.assertEqual({k: v for k, v in with_root.kwargs.items()
+                          if k != 'env'},
+                         {k: v for k, v in unset.kwargs.items()
+                          if k != 'env'})
 
 
 class StartUpRefusal(_Layout):
@@ -322,23 +360,60 @@ class StartUpRefusal(_Layout):
                 code = exc.code
         return code, err.getvalue()
 
-    def test_unset_and_usable_pass_silently(self):
+    def test_unset_passes_silently(self):
         self.assertEqual(self._gate(''), (None, ''))
-        self.assertEqual(self._gate(str(self.root)), (None, ''))
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
             main_mod.script_root_gate({})
         self.assertEqual(err.getvalue(), '')
 
+    def test_usable_starts_with_one_line_that_says_it_is_incomplete(self):
+        self.assertIsNone(self._gate(str(self.root) + '/')[0])
+        code, text = self._gate(str(self.root))
+        self.assertIsNone(code)
+        self.assertEqual(len(text.splitlines()), 1)
+        self.assertIn(SETTING, text)
+        self.assertIn('incomplete in this version', text)
+        self.assertIn('Do not use it in production yet', text)
+        self.assertNotIn(str(self.root), text)
+
+    def _root_without(self, name, *parts):
+        root = self.tmp / name
+        _plant(root, 'x')
+        target = root.joinpath(*parts)
+        if target.is_dir():
+            import shutil
+            shutil.rmtree(target)
+        else:
+            target.unlink()
+        return root
+
     def test_a_root_that_cannot_be_used_stops_the_start(self):
-        no_lib = self.tmp / 'no-lib'
-        no_lib.mkdir()
+        no_lib = self._root_without('no-lib', 'lib')
         a_file = self.tmp / 'a-file'
         a_file.write_text('')
-        cases = {'relative/zz-marker': 'not an absolute path',
-                 str(self.tmp / 'zz-marker-absent'): 'not a directory',
-                 str(a_file): 'not a directory',
-                 str(no_lib): 'no lib folder in it'}
+        link = self.tmp / 'zz-link'
+        link.symlink_to(self.root)
+        lib_link = self._root_without('lib-link', 'lib')
+        (lib_link / 'lib').symlink_to(self.root_lib)
+        cases = {
+            'relative/zz-marker': 'not an absolute path',
+            str(self.tmp / 'zz-marker-absent'): 'not a directory',
+            str(a_file): 'not a directory',
+            str(no_lib): 'no lib folder in it',
+            str(self._root_without('no-flow', 'ticket-flow')):
+                'no ticket-flow folder in it',
+            str(self._root_without('no-resume', 'ticket-detect-resume')):
+                'no ticket-detect-resume folder in it',
+            str(self._root_without('no-table', 'ticket-flow',
+                                   'dispatch-table.json')):
+                'no ticket-flow/dispatch-table.json in it',
+            str(link): 'a symbolic link, . or .. is part of the path',
+            str(link / '..' / 'root'): 'a symbolic link, . or .. is part of the path',
+            str(self.root) + '/./':
+                'a symbolic link, . or .. is part of the path',
+            str(lib_link): 'lib is a symbolic link',
+        }
         for value, reason in cases.items():
             with self.subTest(reason=reason, value=Path(value).name):
                 code, text = self._gate(value)
