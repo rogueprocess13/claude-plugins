@@ -33,7 +33,7 @@ FIXTURE = (Path(__file__).resolve().parent / 'fixtures' / 'ledger'
            / 'v1-examples.jsonl')
 # sha256 of the fixture file. It changes only with a new format version.
 FIXTURE_SHA256 = (
-    '73cbdb5f5fd5ad21efd8900ef05dc68f2fbda8e8adc782a41cf5c9bcd0aa0223')
+    '27b7469257faf4ebb2ffcbeac94296decd8654481158b383b18b2d42b721741c')
 
 LEDGER = '0123456789abcdef0123456789abcdef'
 REQUEST = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
@@ -95,7 +95,7 @@ EXAMPLES = [
                           'reason': 'self-check-passed'}, None),
     ('audit-digest', {'count': 12, 'last_hash': H3,
                       'codes': {'NOT_AUTHORISED': 9, 'CLIENT_STALE': 3}},
-     {'note': 'café', 'clock_back': True}),
+     {'note': 'café', '_clock_back': True}),
     ('note', {'topic': 'spawn-binding'},
      {'ticket': 'TST-1', 'generation': 3}),
     # A revoke by policy: no person, so no operator.
@@ -106,7 +106,16 @@ EXAMPLES = [
         'request': REQUEST, 'ticket': 'TST-1', 'type': 'plan-approval',
         'scheme': 'plan-v1', 'content_id': PLAN_ID, 'answer': 'reject',
         'operator': {'id': 'local-operator', 'team': None},
-        'channel': 'terminal', 'client_ref': None, 'snapshot_sha256': H3,
+        'channel': 'terminal', 'client_ref': None, 'snapshot_sha256': None,
+    }, None),
+    # A request with no expiry and no snapshot: whether a type needs
+    # them is for the rule layer.
+    ('request', {
+        'request': OLD_REQUEST, 'ticket': 'TST-1', 'type': 'plan-approval',
+        'scheme': 'plan-v1', 'content_id': PLAN_ID, 'content': PLAN_CONTENT,
+        'question': 'approve-plan', 'options': ['approve', 'reject'],
+        'snapshot': None, 'expires': None, 'generation': None,
+        'plan_id': None, 'position': None, 'supersedes': None,
     }, None),
 ]
 BASE_TS = 1796724000  # 2026-12-08T10:00:00Z
@@ -321,12 +330,12 @@ class Tables(unittest.TestCase):
     def test_ext_is_hashed_and_not_validated(self):
         plain = example('void')
         with_ext = rehash(dict(plain, ext={'later_phase': {'any': [1, 'x']},
-                                           'clock_back': True}))
+                                           '_clock_back': True}))
         lf.validate_record(with_ext)
         self.assertEqual(lf.parse_line(lf.canonical(with_ext)), with_ext)
         self.assertNotEqual(with_ext['hash'], plain['hash'])
         other = rehash(dict(plain, ext={'later_phase': {'any': [2, 'x']},
-                                        'clock_back': True}))
+                                        '_clock_back': True}))
         self.assertNotEqual(other['hash'], with_ext['hash'])
         changed = dict(with_ext, ext={'later_phase': 0})
         with self.assertRaises(lf.FormatError) as caught:
@@ -418,9 +427,11 @@ class Tables(unittest.TestCase):
             ('decision', {'operator': {'id': 'U0EXAMPLE', 'team': 'T',
                                        'name': 'x'}}),
             ('decision', {'operator': {'id': 'a b', 'team': 'T'}}),
-            ('decision', {'operator': {'id': 'x' * 65, 'team': 'T'}}),
+            ('decision', {'operator': {'id': 'x' * 256, 'team': 'T'}}),
+            ('decision', {'operator': {'id': 'U0EXAMPLE',
+                                       'team': 'x' * 256}}),
+            ('decision', {'request': None}),
             ('decision', {'operator': {'id': 'café', 'team': 'T'}}),
-            ('decision', {'snapshot_sha256': None}),
             ('segment', {'file': 'decisions-2.jsonl'}),
             ('segment', {'file': '../decisions-000002.jsonl'}),
             ('seal', {'anchor': {'seq': 1}}),
@@ -437,13 +448,25 @@ class Tables(unittest.TestCase):
 
     def test_null_is_allowed_only_where_the_table_says(self):
         request = example('request')
-        for name in ('generation', 'plan_id', 'position', 'supersedes'):
+        for name in ('generation', 'plan_id', 'position', 'supersedes',
+                     'expires', 'snapshot'):
             lf.validate_record(dict(request, **{name: None}))
         for name in ('request', 'ticket', 'content', 'question', 'options',
-                     'snapshot', 'expires', 'content_id', 'scheme', 'type'):
+                     'content_id', 'scheme', 'type'):
             self.assertEqual(self.code_of(dict(request, **{name: None})),
                              lf.BAD_FIELD)
-        lf.validate_record(dict(example('decision'), client_ref=None))
+        decision = example('decision')
+        lf.validate_record(dict(decision, client_ref=None))
+        lf.validate_record(dict(decision, snapshot_sha256=None))
+        for name in ('request', 'ticket', 'type', 'scheme', 'content_id',
+                     'answer', 'operator', 'channel'):
+            self.assertEqual(self.code_of(dict(decision, **{name: None})),
+                             lf.BAD_FIELD)
+
+    def test_an_operator_id_and_team_of_255_characters(self):
+        long = 'x' * 255
+        lf.validate_record(dict(example('decision'),
+                                operator={'id': long, 'team': long}))
 
     def with_type(self, record, type_):
         """The record with another type and the content id that goes
@@ -591,7 +614,7 @@ class Pinned(unittest.TestCase):
             'scheme': r'[a-z][a-z0-9-]{0,31}\Z',
             'code': r'[A-Z][A-Z0-9_]{0,63}\Z',
             'ticket': r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z',
-            'opaque': r'[\x21-\x7e]{1,64}\Z',
+            'opaque': r'[\x21-\x7e]{1,255}\Z',
             'text': r'[\x20-\x7e]{1,128}\Z',
             'file': r'decisions-[0-9]{6}\.jsonl\Z',
         })
@@ -612,8 +635,9 @@ class Pinned(unittest.TestCase):
              ['', 'A', 'a b', 'a_b', 'a' * 33]),
             ('code', ['A', 'TORN_TAIL', 'A' * 64], ['', 'a', '1A', 'A-B',
                                                     'A' * 65]),
-            ('opaque', ['!', 'U0EXAMPLE', '~' * 64],
-             ['', 'a b', 'x' * 65, 'é', 'a\t']),
+            ('opaque', ['!', 'U0EXAMPLE', '~' * 64, '~' * 255,
+                        'someone@example.invalid'],
+             ['', 'a b', 'x' * 256, 'é', 'a\t']),
             ('text', [' ', 'card 0001', '~' * 128], ['', 'x' * 129, 'é',
                                                      'a\nb']),
             ('file', ['decisions-000001.jsonl'],
@@ -657,8 +681,8 @@ class Pinned(unittest.TestCase):
                 'request': 'hex32', 'ticket': 'ticket', 'type': 'word',
                 'scheme': 'scheme', 'content_id': 'hex64',
                 'content': 'object', 'question': 'word',
-                'options': 'options', 'snapshot': 'snapshot',
-                'expires': 'timestamp', 'generation': 'count?',
+                'options': 'options', 'snapshot': 'snapshot?',
+                'expires': 'timestamp?', 'generation': 'count?',
                 'plan_id': 'text?', 'position': 'text?',
                 'supersedes': 'hex32?'},
             'decision': {
@@ -666,7 +690,7 @@ class Pinned(unittest.TestCase):
                 'scheme': 'scheme', 'content_id': 'hex64',
                 'answer': 'answer', 'operator': 'operator',
                 'channel': 'word', 'client_ref': 'text?',
-                'snapshot_sha256': 'hex64'},
+                'snapshot_sha256': 'hex64?'},
             'void': {'request': 'hex32', 'reason': 'word'},
             'policy': {
                 'ticket': 'ticket', 'type': 'word', 'scheme': 'scheme',
@@ -825,7 +849,9 @@ class Timestamps(unittest.TestCase):
         for text in ('2026-12-08T10:00:00', '2026-12-08T10:00:00.000Z',
                      '2026-13-01T00:00:00Z', '2026-12-08T24:00:00Z',
                      '2026-12-08t10:00:00z', ' 2026-12-08T10:00:00Z',
-                     '2026-12-08T10:00:00Z\n', 20261208, None):
+                     '2026-12-08T10:00:00Z\n', 20261208, None,
+                     '2026-12-08T10:00:60Z', '2026-12-08T10:00:61Z',
+                     '2026-12-31T23:59:60Z', '2026-12-08T10:60:00Z'):
             with self.subTest(text=text):
                 with self.assertRaises(lf.FormatError):
                     lf.parse_ts(text)

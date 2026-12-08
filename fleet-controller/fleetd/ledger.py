@@ -32,7 +32,10 @@ then the head through a synced temporary file and a rename, then a sync
 of the head's directory. A failure before the rename takes the record
 out again. After the rename the record stands: a failed directory sync
 is LEDGER_WRITTEN_UNSYNCED, with the record. A result with no record
-means the ledger has none.
+means the ledger has none, with one exception: LEDGER_OUTCOME_UNKNOWN
+(the head could not be written and the record could not be taken out
+again). After that code the caller reads the ledger again before it
+retries; the next open adopts the record.
 
 Reading. A reader takes no lock. It reads the head first and the files
 after it, so appends in between never look like a ledger behind its
@@ -70,6 +73,15 @@ LEDGER_UNAVAILABLE = 'LEDGER_UNAVAILABLE'
 # The record is in the ledger and the head names it, but the sync of the
 # head's directory failed: a power cut now could lose it.
 LEDGER_WRITTEN_UNSYNCED = 'LEDGER_WRITTEN_UNSYNCED'
+# The head could not be written AND the record could not be taken out
+# again. The record is in the file with no head for it, and the next
+# open will adopt it (move the head forward). The caller must read the
+# ledger again before it tries again: this is not "no record".
+LEDGER_OUTCOME_UNKNOWN = 'LEDGER_OUTCOME_UNKNOWN'
+# A caller gave an `ext` key that starts with `_`. Those are the
+# writer's own.
+EXT_KEY_RESERVED = 'EXT_KEY_RESERVED'
+CLOCK_BACK = '_clock_back'
 # States and chain errors. Each one is a fault.
 NO_LEDGER = 'NO_LEDGER'
 LEDGER_BEHIND_HEAD = 'LEDGER_BEHIND_HEAD'
@@ -109,6 +121,23 @@ _LOCK = os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
 
 # Test seam: a child process sets this to die at a named point.
 _CRASH_POINT = None
+
+
+def _close(fd):
+    """Close a descriptor and never raise.
+
+    By the time a descriptor is closed its bytes are synced or read.
+    An error from `close` then says nothing about the record, and it
+    must not turn a written record into "no record".
+    """
+    try:
+        os.close(fd)
+    except OSError:
+        pass
+
+
+def _file_name(number):
+    return f'decisions-{number:06d}.jsonl'
 
 
 def _crash(point):
@@ -160,7 +189,9 @@ class Result:
 
     `ok`: the record is written and synced. `written`: the record is in
     the ledger (`ok`, or LEDGER_WRITTEN_UNSYNCED). With neither there is
-    no record.
+    no record, except after LEDGER_OUTCOME_UNKNOWN: then the record may
+    be adopted at the next open, and the caller must read the ledger
+    again before it retries.
     """
 
     def __init__(self, code, record=None, detail=''):
@@ -345,7 +376,7 @@ def _take(result, name, number, line_no, line, final, head_seq, keep):
     if record['assurance'] == 'cooperative':
         result.cooperative = True
     ext = record.get('ext')
-    if ext is not None and ext.get('clock_back') is True:
+    if ext is not None and ext.get(CLOCK_BACK) is True:
         result.clock_back.append(record['seq'])
     if head_seq is not None and record['seq'] == head_seq:
         result.at_head = record
@@ -419,6 +450,11 @@ def scan(root, head_seq=None, keep=KEEP_ALL):
     try:
         result.files = sorted(n for n in os.listdir(dirfd) if _FILE.match(n))
         for number, name in enumerate(result.files):
+            if name != _file_name(number + 1):
+                _scan_error(result, SEGMENT_INVALID, name, 0, result.count,
+                            'the files are not numbered from 000001 '
+                            'with no gap')
+                return result
             try:
                 fd = os.open(name, _READ, dir_fd=dirfd)
             except OSError as exc:
@@ -433,14 +469,14 @@ def scan(root, head_seq=None, keep=KEEP_ALL):
                 if not _scan_file(result, fd, name, number, head_seq, keep):
                     return result
             finally:
-                os.close(fd)
+                _close(fd)
         return result
     except OSError as exc:
         _scan_error(result, LEDGER_UNREADABLE, '.', 0, None,
                     exc.strerror or 'not readable')
         return result
     finally:
-        os.close(dirfd)
+        _close(dirfd)
 
 
 def read_head(root):
@@ -455,12 +491,18 @@ def read_head(root):
     except OSError:
         return None, HEAD_INVALID
     try:
-        with os.fdopen(fd, 'rb') as handle:
-            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
-                return None, HEAD_INVALID
-            data = handle.read(HEAD_LIMIT + 1)
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None, HEAD_INVALID
+        data = b''
+        while len(data) <= HEAD_LIMIT:
+            piece = os.read(fd, HEAD_LIMIT + 1 - len(data))
+            if not piece:
+                break
+            data += piece
     except OSError:
         return None, HEAD_INVALID
+    finally:
+        _close(fd)
     if len(data) > HEAD_LIMIT:
         return None, HEAD_INVALID
     try:
@@ -488,7 +530,7 @@ def lock_problem(root):
     except OSError as exc:
         return exc.strerror or 'cannot be read'
     finally:
-        os.close(fd)
+        _close(fd)
     return None
 
 
@@ -731,18 +773,18 @@ class Ledger:
                     if exc.errno not in (errno.EAGAIN, errno.EACCES):
                         raise
                 if time.monotonic() >= deadline:
-                    os.close(fd)
+                    _close(fd)
                     return None, LEDGER_BUSY
                 time.sleep(0.01)
         except OSError as exc:
-            os.close(fd)
+            _close(fd)
             self._set_fault(LEDGER_LOCK_UNUSABLE,
                             exc.strerror or 'cannot be locked')
             return None, LEDGER_UNAVAILABLE
 
     def _release(self, fd):
         try:
-            os.close(fd)
+            _close(fd)
         finally:
             self._thread_lock.release()
 
@@ -809,7 +851,7 @@ class Ledger:
         except OSError:
             return False
         finally:
-            os.close(fd)
+            _close(fd)
 
     def _load_locked(self):
         state = examine(self.root, KEEP_ALL, settle=False)
@@ -866,6 +908,12 @@ class Ledger:
             return Result(LEDGER_UNAVAILABLE, detail=self.fault)
         if not self._loaded:
             return Result(LEDGER_WRITE_FAILED, detail='state not loaded')
+        if isinstance(ext, dict) and any(
+                isinstance(key, str) and key.startswith('_')
+                for key in ext):
+            return Result(EXT_KEY_RESERVED,
+                          detail='ext keys that start with _ are the '
+                          "writer's")
         return self._write_locked(kind, fields, ext)
 
     def _write_locked(self, kind, fields, ext):
@@ -879,7 +927,7 @@ class Ledger:
         try:
             if self.last_ts is not None and now < self.last_ts:
                 ext = dict(ext or {})
-                ext['clock_back'] = True
+                ext[CLOCK_BACK] = True
             record = lf.build_record(kind, self.seq + 1, lf.format_ts(now),
                                      self.ledger_id, self._assurance(),
                                      self.head_hash, fields, ext)
@@ -901,7 +949,15 @@ class Ledger:
             # head still names the record before. Take it out again, so
             # that "no result" stays "no record".
             if not self._cut_back(path, before):
+                # Head not written, record not removed: the next open
+                # adopts the record. Never answer this as "no record".
                 self._loaded = False
+                self._log('ledger-outcome-unknown '
+                          f"seq={record['seq']} the head write failed "
+                          'and the record could not be taken out')
+                return Result(LEDGER_OUTCOME_UNKNOWN,
+                              detail=f'head: {exc.strerror or exc}; '
+                              'the record is still in the file')
             return Result(LEDGER_WRITE_FAILED,
                           detail=f'head: {exc.strerror or exc}')
         # From here the head names the record: it stands, whatever fails.
@@ -940,7 +996,7 @@ class Ledger:
                                     f'be cut back: {exc.strerror}')
                 raise
         finally:
-            os.close(fd)
+            _close(fd)
 
     def _cut_back(self, path, size):
         try:
@@ -954,7 +1010,7 @@ class Ledger:
         except OSError:
             return False
         finally:
-            os.close(fd)
+            _close(fd)
 
     def _put_head(self, ledger_id, seq, hash_):
         """The head through a synced temporary file and a rename. When it
@@ -972,7 +1028,7 @@ class Ledger:
                 raise OSError(errno.EIO, 'short write')
             os.fsync(fd)
         finally:
-            os.close(fd)
+            _close(fd)
         os.rename(temporary, self.head_file)
 
     def _sync_head_dir(self):
@@ -992,7 +1048,7 @@ class Ledger:
         try:
             os.fsync(fd)
         finally:
-            os.close(fd)
+            _close(fd)
 
 
 # ── The two commands ────────────────────────────────────────────────────────

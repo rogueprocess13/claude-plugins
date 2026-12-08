@@ -88,7 +88,7 @@ PATTERNS = {
     'scheme': r'[a-z][a-z0-9-]{0,31}\Z',
     'code': r'[A-Z][A-Z0-9_]{0,63}\Z',
     'ticket': r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z',
-    'opaque': r'[\x21-\x7e]{1,64}\Z',
+    'opaque': r'[\x21-\x7e]{1,255}\Z',
     'text': r'[\x20-\x7e]{1,128}\Z',
     'file': r'decisions-[0-9]{6}\.jsonl\Z',
 }
@@ -338,7 +338,7 @@ _CHECKS = {
     'scheme': _match('scheme', 'not a scheme name'),
     'code': _match('code', 'not a reason code'),
     'ticket': _match('ticket', 'not a ticket id'),
-    'opaque': _match('opaque', 'not an opaque ASCII id of at most 64'),
+    'opaque': _match('opaque', 'not an opaque ASCII id of at most 255'),
     'text': _match('text', 'not printable ASCII of at most 128'),
     'file': _match('file', 'not a ledger file name'),
     'assurance': _assurance,
@@ -372,7 +372,12 @@ ENVELOPE = {
 }
 
 # Every field of a kind is required. `ext` is the one optional field, in
-# every kind.
+# every kind. Whether a decision type needs a field that may be null
+# here (an expiry, a snapshot) is for the rule layer.
+#
+# `ext` keys that start with `_` belong to the writer (`_clock_back`).
+# The writer refuses such a key from a caller; a reader accepts any
+# `ext`, so this is a rule of the writer and not of the format check.
 KINDS = {
     'genesis': {
         'format': 'format',
@@ -387,8 +392,8 @@ KINDS = {
         'content': 'object',
         'question': 'word',
         'options': 'options',
-        'snapshot': 'snapshot',
-        'expires': 'timestamp',
+        'snapshot': 'snapshot?',
+        'expires': 'timestamp?',
         'generation': 'count?',
         'plan_id': 'text?',
         'position': 'text?',
@@ -404,7 +409,7 @@ KINDS = {
         'operator': 'operator',
         'channel': 'word',
         'client_ref': 'text?',
-        'snapshot_sha256': 'hex64',
+        'snapshot_sha256': 'hex64?',
     },
     'void': {
         'request': 'hex32',

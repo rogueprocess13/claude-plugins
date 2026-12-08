@@ -41,6 +41,12 @@ The caller names a directory, the root. No code chooses that path yet.
   ledger files, the lock and the head are never opened through a link.
 - A reader lists `decisions-NNNNNN.jsonl` in name order and reads them as
   one chain. Only file 1 is written today.
+- **File numbers.** The first file is `000001` and the numbers go up by
+  one with no gap. A first file with another number, or a gap, is the
+  fault `SEGMENT_INVALID`. A root that holds only a higher-numbered file
+  is refused at open: the writer writes no genesis record into it.
+- A file that is not the last ends with a newline. Bytes after its last
+  newline are the fault `TORN_TAIL`.
 - **Segment rule.** Every file after the first starts with a `segment`
   record that names that file and the file before it, and chains from
   the last record of the file before. A second file without it, an empty
@@ -95,14 +101,20 @@ of the same character, `-0`).
 | `hash` | The record hash |
 | `ext` | Optional object. Hashed with the record; its content is not checked |
 
+**`ext` keys of the writer.** Every `ext` key that starts with `_`
+belongs to the writer. Today there is one, `_clock_back`. The writer
+refuses an append whose `ext` has such a key (`EXT_KEY_RESERVED`, no
+record). A reader accepts any `ext`, so a later writer can add a key of
+its own without a new version.
+
 **Kinds.** Every field in a kind's list is required; "or null" fields
 may hold null but may not be left out.
 
 | Kind | Fields | Written |
 |---|---|---|
 | `genesis` | `format`, `created_by` (`{component, version}`) | now |
-| `request` | `request`, `ticket`, `type`, `scheme`, `content_id`, `content`, `question`, `options`, `snapshot` (`{sha256, size}`), `expires`, `generation` or null, `plan_id` or null, `position` or null, `supersedes` or null | now (by tests; the rules are the next change) |
-| `decision` | `request`, `ticket`, `type`, `scheme`, `content_id`, `answer`, `operator` (`{id, team or null}`), `channel`, `client_ref` or null, `snapshot_sha256` | as above |
+| `request` | `request`, `ticket`, `type`, `scheme`, `content_id`, `content`, `question`, `options`, `snapshot` (`{sha256, size}`) or null, `expires` or null, `generation` or null, `plan_id` or null, `position` or null, `supersedes` or null | now (by tests; the rules are the next change) |
+| `decision` | `request`, `ticket`, `type`, `scheme`, `content_id`, `answer`, `operator` (`{id, team or null}`), `channel`, `client_ref` or null, `snapshot_sha256` or null | as above |
 | `void` | `request`, `reason` | as above |
 | `policy` | `ticket`, `type`, `scheme`, `content_id`, `content`, `answer`, `rule`, `generation` or null, `position` or null | later |
 | `revoke` | `decision_seq`, `reason`, `operator` or null, `channel` | later |
@@ -122,6 +134,9 @@ may hold null but may not be left out.
 - A `revoke` by a person has an operator. A `revoke` by control or by
   policy has `operator: null` and the channel `policy`. Null with another
   channel, or an operator with the channel `policy`, is refused.
+- A request may have no expiry and no snapshot, and a decision no
+  snapshot hash. Whether a decision type needs them is a rule of the
+  rule layer, not of the format. A decision's `request` is never null.
 - A request's and a policy record's `content_id` must be the content id
   of that record's own `ticket`, `type`, `scheme` and `content`. The
   reader computes it again (`CONTENT_ID_MISMATCH`). A `decision` record
@@ -165,10 +180,27 @@ Other value forms:
 
 - An answer is lower-case letters, digits and `-`, at most 32 characters;
   a request has 1 to 16 different answers.
-- An operator id and team are opaque ASCII strings of at most 64
-  characters. Never a display name or an email address. The team may be
-  null.
+- An operator id and team are opaque ASCII strings (printable, no
+  space) of at most 255 characters. The team may be null. "Never a
+  display name or an email address" is a convention for writers. **The
+  format does not enforce it**: an email address has the allowed form.
 - `assurance` is the one closed list: `cooperative`, `enforced`.
+
+**Decisions taken at the freeze.** These are part of version 1; changing
+one is a new version.
+
+- `assurance` is a closed list of two values. A reader of version 1
+  refuses a record with any other value (it fails closed).
+- The content id is always the hash of the content that is in the same
+  record. The content is inline and within the size limit of one record;
+  there is no id of content kept elsewhere.
+- There is no `repair` after a fault in the middle of the chain. The way
+  on is a new ledger whose genesis record names the old one in `ext`.
+  The `repair` kind is for a torn tail.
+- `seal` and `assurance-change` have no operator field. When a person
+  made one, the operator goes in `ext`.
+- Keys are ordered by code point (what `sort_keys` does), not by any
+  locale.
 
 **Head file.** The canonical bytes of `{"v", "ledger", "seq", "hash"}`
 and nothing else, not even a newline. `v` is the head's own version, 1.
@@ -192,6 +224,18 @@ A head with another version, or with none, is the fault
   written) is cut back to the size before, and the append answers
   `LEDGER_WRITE_FAILED` with no record. The next append can succeed, so
   a disk with space again needs no person.
+- **One failure answer does not mean "no record":
+  `LEDGER_OUTCOME_UNKNOWN`.** The head could not be written and the
+  record could not be cut back either (two failures in a row). The
+  record is in the file and the head does not name it yet. The next use
+  of the ledger moves the head forward and so adopts the record. A
+  caller that gets this code reads the ledger again before it tries
+  again; a blind retry can write the same decision twice. The writer
+  logs `ledger-outcome-unknown seq=…`. For the very first record the
+  result is the fault `HEAD_MISSING`, because no head was ever written.
+- An error from `close` changes nothing. By then the bytes are synced
+  (or only read), so the record stands and the writer goes on to the
+  head. No `close` error comes out of `Ledger()` or `append()`.
 - **After the rename, the record stands.** When only the last directory
   sync fails, the append answers `LEDGER_WRITTEN_UNSYNCED` with the
   record: the file and the head agree, but a power cut in that moment
@@ -202,7 +246,9 @@ A head with another version, or with none, is the fault
   first head leaves an empty file, which the next open treats as a first
   open. It does not leave a genesis record without a head.
 - A record written while the clock is behind the last record's time gets
-  `ext.clock_back: true`; `verify` prints a warning for it.
+  `ext._clock_back: true`; `verify` prints a warning for it.
+- A caller's `ext` key that starts with `_` is refused
+  (`EXT_KEY_RESERVED`), see "`ext` keys of the writer".
 
 ## Reading
 
@@ -236,6 +282,10 @@ A head with another version, or with none, is the fault
 | A head file of another version | Fault `HEAD_UNKNOWN_VERSION` |
 | A record with an unknown `v` | Fault `UNKNOWN_VERSION` |
 | A file after the first that breaks the segment rule | Fault `SEGMENT_INVALID` |
+| File numbers that do not start at `000001` or have a gap; a new root that holds only a higher-numbered file | Fault `SEGMENT_INVALID`; nothing is written |
+| A file that is not the last ends without a newline | Fault `TORN_TAIL` |
+| A ledger file that is a link, a FIFO or another non-regular file | Fault `LEDGER_UNREADABLE` |
+| After `LEDGER_OUTCOME_UNKNOWN`: a whole record after the head | The same as "the ledger is ahead": the head is moved forward and the record is adopted |
 | A root that is a link, not a directory, or has no parent | Fault `LEDGER_ROOT_REFUSED` (writer only) |
 | A lock file that cannot be opened | Fault `LEDGER_LOCK_UNUSABLE` (writer and `verify`) |
 
@@ -267,7 +317,9 @@ python3 -m fleetd.ledger show --root DIR --ticket T --type TYPE --scheme S --con
   and content id as one JSON line, exit 0. Exit 1: none. Exit 3: the
   ledger does not verify up to its head; the fault goes to stderr and no
   decision is printed. `show` uses the records up to the head and
-  ignores what follows.
+  ignores what follows. So damage after the head's record (a torn
+  tail, a broken record) does not change `show`'s exit code: it answers
+  0 or 1 as usual, while `verify` exits 3 for the same ledger.
 - **Exit 1 means "no decision" and nothing else.** An error nobody
   expected is exit 3 with one stderr line that names the error's type,
   never a traceback and never exit 1.
@@ -296,7 +348,9 @@ fault during appends.
 | The writer dies in the middle of the record's write | `TORN_TAIL`. Tested with a child process that writes half a record and exits |
 | A sync or the rename fails and the writer lives | No record, or (after the rename) the record with `LEDGER_WRITTEN_UNSYNCED`. The next append and `verify` are healthy. Tested with an I/O error at each sync point, for the first record too |
 | The writer dies after the very first record and before the first head | `HEAD_MISSING`. Remove the directory and open again; nothing was acknowledged. A later phase repairs this |
-| A cut-back fails after a failed write | `TORN_TAIL`, or for the first record `HEAD_MISSING`. Two failures in a row; a person's case |
+| A cut-back fails after a failed record write | `TORN_TAIL`, or for the first record `HEAD_MISSING`. Two failures in a row; a person's case |
+| The head write fails and the cut-back fails too | The append answers `LEDGER_OUTCOME_UNKNOWN`. The next use moves the head forward and the record is adopted. For the first record: `HEAD_MISSING` |
+| `close` fails after a sync | Nothing: the record stands |
 | A power cut loses a synced rename, or leaves an empty head file | `HEAD_MISSING`, `HEAD_INVALID`, or a head that is behind and is moved forward. **Not tested here**: a test cannot cut the power. The code does the syncs, and the open rules decide the result |
 
 ## What this does not protect against
@@ -316,8 +370,9 @@ fault during appends.
   between two fields.
 - `test_ledger_chain.py`: appends, tampering, states at open, failed
   writes and failed syncs at every sync point, crashes, the lock, the
-  reader, the segment rule, a refused root, a lock file that cannot be
-  used, files read in pieces. Real processes: several append at once
+  reader, the segment rule, file numbers, the writer's `ext` keys,
+  failed closes, the unknown outcome, a refused root, a lock file that
+  cannot be used, files read in pieces. Real processes: several append at once
   (every `seq` once, the chain whole) while readers with no lock loop
   (no fault). A recording wrapper of `os` holds the write shape: one
   write per record, each sync, the rename, and no open that follows a
