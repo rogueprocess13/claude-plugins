@@ -323,6 +323,107 @@ class TestLogDirIsStateDir(_Dirs):
         self.assertEqual(out.getvalue(), '')
 
 
+
+class _StoreAndActivity:
+    """Shared cases: the store sweep and the activity-log read follow the
+    log dir; the database stays in the state dir."""
+
+    def _ingested(self):
+        """What a real store sweep saw: the set of ingested file paths."""
+        seen = []
+
+        class _Store:
+            def import_legacy_state(self, state_dir):
+                return 0
+
+            def ingest_workspace(self, workspace):
+                seen.append(workspace)
+                return {}
+
+            def close(self):
+                pass
+
+        opened = []
+        store_mod = mock.Mock()
+        store_mod.open_store.side_effect = (
+            lambda d: opened.append(d) or _Store())
+        with mock.patch.object(sup_mod, '_store_mod', store_mod), \
+                mock.patch.object(sup_mod, 'FLEET_STORE_ENABLE', True):
+            sup_mod._store_bootstrap(str(self.state_dir))
+            sup_mod._store_sync(str(self.state_dir))
+        return opened, seen
+
+    def _activity_path(self):
+        phase = mock.Mock()
+        phase.detect_foreign_run.return_value = None
+        with mock.patch.object(sup_mod, '_phase_mod', phase):
+            sup_mod._foreign_run_for_tid(self.state_dir, TID)
+        return phase.detect_foreign_run.call_args[0][2]
+
+
+class TestStoreAndActivityFollowTheLogDir(_StoreAndActivity, _Dirs):
+    """Log dir != state dir (PR A0's follow-up)."""
+
+    def test_the_store_sweeps_the_log_dir(self):
+        opened, seen = self._ingested()
+        self.assertEqual(opened, [str(self.state_dir)] * 2)
+        self.assertEqual([Path(w) for w in seen], [self.log_dir] * 2)
+
+    def test_a_real_store_projects_the_log_dir_log_only(self):
+        if sup_mod._store_mod is None:
+            self.skipTest('store module unavailable')
+        self._write(self.log_dir, TID, RUN_ID_LINE)
+        self._write(self.state_dir, STRAY_TID, STRAY_RUN_ID_LINE)
+        with mock.patch.object(sup_mod, 'FLEET_STORE_ENABLE', True):
+            sup_mod._store_sync(str(self.state_dir))
+        st = sup_mod._store_mod.open_store(str(self.state_dir))
+        try:
+            rows = st.conn.execute(
+                'SELECT source_path FROM ingest_state').fetchall()
+        finally:
+            st.close()
+        self.assertEqual(
+            [r[0] for r in rows],
+            [str(self.log_dir / f'{TID}-pipeline.log')])
+        self.assertTrue((self.state_dir / 'fleet-state.db').exists())
+
+    def test_the_activity_log_is_read_from_the_log_dir(self):
+        self.assertEqual(self._activity_path(),
+                         str(self.log_dir / f'{TID}-activity.log'))
+
+
+class TestStoreAndActivityWithOneDir(_StoreAndActivity, _Dirs):
+    """Log dir == state dir: the paths built before."""
+
+    SPLIT = False
+
+    def test_the_store_sweeps_the_state_dir_as_given(self):
+        opened, seen = self._ingested()
+        self.assertEqual(opened, [str(self.state_dir)] * 2)
+        self.assertEqual([str(w) for w in seen], [str(self.state_dir)] * 2)
+
+    def test_a_real_store_records_the_same_source_path(self):
+        if sup_mod._store_mod is None:
+            self.skipTest('store module unavailable')
+        self._write(self.state_dir, TID, RUN_ID_LINE)
+        with mock.patch.object(sup_mod, 'FLEET_STORE_ENABLE', True):
+            sup_mod._store_sync(str(self.state_dir))
+        st = sup_mod._store_mod.open_store(str(self.state_dir))
+        try:
+            rows = st.conn.execute(
+                'SELECT source_path FROM ingest_state').fetchall()
+        finally:
+            st.close()
+        self.assertEqual(
+            [r[0] for r in rows],
+            [str(Path(str(self.state_dir)) / f'{TID}-pipeline.log')])
+
+    def test_the_activity_log_path_is_the_one_built_before(self):
+        self.assertEqual(
+            self._activity_path(),
+            str(Path(self.state_dir) / f'{TID}-activity.log'))
+
+
 class TestResolveFailureIsFailSoft(_Dirs):
     """A log dir that cannot be resolved never raises into fleetd's loops."""
 

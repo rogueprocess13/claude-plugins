@@ -1419,7 +1419,7 @@ def _store_bootstrap(state_dir):
     """
     def _run(st):
         imported = st.import_legacy_state(state_dir)
-        counts = st.ingest_workspace(state_dir)
+        counts = st.ingest_workspace(_pipeline_log_dir(state_dir))
         return imported, counts
     return _store_do(state_dir, _run, 'bootstrap')
 
@@ -1430,8 +1430,14 @@ def _store_sync(state_dir):
     Runs before detection so the engines read a store that is current. Only
     unread bytes are parsed, which is the cost the store removes: the old path
     re-parsed every log on every sweep.
+
+    The logs are swept from the log dir (`_pipeline_log_dir`): the database
+    stays in the state dir. Where the two are one directory, which is the
+    normal deployment, the sweep is the one it always was.
     """
-    return _store_do(state_dir, lambda st: st.ingest_workspace(state_dir), 'sync')
+    return _store_do(
+        state_dir,
+        lambda st: st.ingest_workspace(_pipeline_log_dir(state_dir)), 'sync')
 
 
 def _store_record_spawn(state_dir, tid, pid, generation, reason, session_id,
@@ -3937,7 +3943,7 @@ def _foreign_run_for_tid(state_dir, tid):
         log_lines = [ln for ln in log_file.read_text().splitlines() if ln]
     except OSError:
         log_lines = []
-    activity_log = Path(state_dir) / f'{tid}-activity.log'
+    activity_log = _pipeline_log_dir(state_dir) / f'{tid}-activity.log'
     return _phase_mod.detect_foreign_run(
         tid, log_lines, str(activity_log), False)
 

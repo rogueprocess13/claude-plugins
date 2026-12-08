@@ -1,0 +1,20 @@
+# State file names left in fleetd's Python outside control_state.py.
+#
+# Read by test_state_files_static.py. Two TAB-separated fields:
+#   key     `<module>`: string literals that hold a state file's name;
+#           `<module>:open`: open() calls in append or write mode on a path
+#           in the log directory, the exchange directory or the worker zone
+#   count   what the code holds today. It may only go down: a higher count
+#           fails; a lower one passes with a note, and this file is lowered
+#           in the same change.
+# What is left moves when its kind moves, or with the hardened reader and
+# writer for worker-written files.
+observer.py	7
+otel.py	5
+phase_dispatch.py	3
+post_dispatch.py	1
+pusher.py	6
+store.py	4
+supervisor.py	35
+version_drift.py	2
+worker_env.py	1

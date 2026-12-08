@@ -1,0 +1,97 @@
+# state_files.tsv: the catalogue of every file fleetd and the pipeline keep
+# per ticket and per deployment (control-state-split).
+#
+# One row per file-name pattern, 7 fields separated by one TAB. Lines that
+# start with "#" and blank lines are skipped. No field is empty ("-" = none).
+#   1 kind     name of the kind (several patterns may share one kind)
+#   2 pattern  file name as a glob, relative to the directory in field 4
+#   3 zone     who must be able to write it once control and workers are
+#              separate users:
+#                control           control writes, a worker does not read it
+#                control-readable  control writes, a worker reads it
+#                exchange          handed between control and one worker
+#                worker            a worker writes it; control reads it as
+#                                  untrusted input
+#                outside           not in a fleet directory at all
+#   4 today    where it is today: state (the fleetd state directory), log
+#              (the per-ticket log directory), scratch (the private scratch
+#              directory), repos ($REPOS_ROOT/.ticket-auto), workspace (the
+#              ticket workspace), home (the user's home)
+#   5 writer   who writes it today, comma separated: fleetd, fleet-script
+#              (a fleet-controller script fleetd or a person runs), worker,
+#              pipeline-script (run inside a worker or by fleetd), person
+#   6 read     how control reads worker-written content: one-shot:<bytes>,
+#              tail:<bytes>, or "-" (not read by control, or not worker-written)
+#   7 note
+#
+# This is a layout, not a protection: today every row is writable by one user.
+# Held by fleetd/tests/test_state_files_complete.py (every use of the state
+# directory in code maps to a row) and test_state_files_static.py (file names
+# built by hand in fleetd/*.py may only become fewer).
+store	fleet-state.db	control-readable	state	fleetd	-	SQLite, write-ahead mode; the stop hooks read it inside a worker
+store	fleet-state.db-*	control-readable	state	fleetd	-	the two write-ahead side files
+spawn-queue	fleet-*-spawn-queue.jsonl	control	state	fleetd,fleet-script,person	-	-
+spawn-queue-lock	fleet-*-spawn-queue.jsonl.lock	control	state	fleetd,fleet-script	-	-
+spawn-queue-lock	fleet-*-spawn-queue.jsonl.*.dispatch.lock	control	state	fleet-script	-	one per epic
+kill-request	kill-requests	control	state	fleetd,person	-	the directory
+kill-request	kill-requests/*.json	control	state	fleetd,person	-	request and result files; a person's session writes the request
+epic-stop	stop-*.json	control	state	fleet-script,person	-	stop pin for one epic
+controller-stop	fleet-*-controller-stop	control	state	person	-	-
+fence	*-fence	control-readable	state	fleetd	-	read by flow.sh and emit_event inside a worker
+last-generation	*-last-generation	control	state	fleetd	-	-
+run-record	*-run.json	control-readable	state	fleetd	-	the run registry; adoption reads it; the stop hooks read it as a fallback
+exit-record	*-gen*-exit.json	control	state	fleetd	-	the observer reads it from the directory it is given
+post-dispatch	*-post-dispatch.json	control	state	fleetd	-	pending record for restart recovery
+phase-contract	*-*-contract.json	control-readable	state	fleetd	-	read by the observer
+notify-state	*-slack-thread.json	control	state	fleet-script	-	written by fleet-notify.sh, also from the outbox drain inside a worker
+notify-state	*-hold-notify.json	control	state	fleet-script	-	-
+notify-state	*-gate-stop-comment.json	control	state	fleet-script	-	-
+notify-state	*-gate-stop-notify.json	control	state	fleet-script	-	-
+notify-state	*-readiness-notify.json	control	state	fleet-script	-	-
+notify-state	*-gate-held-notify.json	control	state	fleet-script	-	-
+notify-state	*-walkthrough-notify.json	control	state	fleet-script	-	one per epic
+cleanup-sweep	*-cleanup-sweep-notified	control	state	fleet-script	-	-
+cleanup-sweep	*-cleanup-sweep.lock	control	state	fleet-script	-	-
+cleanup-sweep	*-cleanup-sweep.json	control	state	fleet-script,pipeline-script	-	per-epic state file with the nonce
+cleanup-sweep	cleanup-sweep-enabled-at	control	state	fleet-script	-	-
+cleanup-sweep	cleanup-sweep.log	control	state	fleet-script	-	-
+version	fleetd-version.json	control	state	fleetd	-	read by the dashboard, monitor and overseer
+version	fleetd-version-exit.json	control	state	fleetd	-	exit loop guard
+http-token	fleetd-*-http.token	control	state	fleetd	-	a secret, mode 0600; local callers read it
+pidfile	fleetd.pid	control	scratch	fleetd	-	FLEETD_PIDFILE overrides
+worker-env-report	worker-env-report.json	control	state	fleetd	-	names only, mode 0600
+worker-env-report	.worker-env-report.json.*.tmp	control	state	fleetd	-	temporary name before the rename
+board-cursor	.*-cursor-*.json	control	log	pipeline-script	-	written by board-cursor.sh from fleetd's pusher and from the drain inside a worker
+board-cursor	.*-cursor-*.lock	control	log	pipeline-script,fleetd	-	-
+score-export-cursor	score-export-cursor.json	control	state	fleet-script	-	beside runs.jsonl
+score-export-cursor	score-export-cursor.json.lock	control	state	fleet-script	-	-
+hook-accepted	*-gen*-hook.accepted.json	control	state	fleetd	-	not written yet: control's copy of an accepted hook record
+observer-findings	*-*-findings.jsonl	control-readable	log	fleetd	-	written by the observer sidecar; the store and the dashboard read it
+observer-events	*-*-events.jsonl	control-readable	log	fleetd	-	written by the observer sidecar
+hook-record	*-gen*-hook.json	exchange	state	worker	one-shot:1048576	the stop-capture record; feeds exit diagnostics and notification text
+stop-file	ticket-auto-*-*-stop	exchange	state	fleetd,fleet-script,worker	-	pinger and watchdog stop files; control creates them, the worker creates and removes them
+bg-ledger	ticket-auto-*-bgpids.txt	exchange	state	worker	-	the worker's own background-process ledger
+output-capture	*-gen*.json	worker	state	worker	tail:1048576	worker stdout through a descriptor fleetd opened; phase result parsing reads it
+output-capture	*-gen*.ndjson	worker	state	worker	tail:1048576	stream form when the observer is on
+output-capture	*-gen*.stderr	worker	state	worker	tail:65536	-
+pipeline-log	*-pipeline.log	worker	log	worker,pipeline-script,fleetd,fleet-script	tail:4194304	fleetd and fleet scripts write lines into it too; a copy in the state directory is a stray file when the two directories differ
+outbox	*-outbox.jsonl	worker	log	worker,pipeline-script	tail:4194304	projected to the tracker by the pusher
+outbox	.*-outbox-origin.json	worker	log	worker,pipeline-script	one-shot:65536	-
+heartbeat	*-heartbeat.log	worker	log	worker,fleetd	tail:262144	fleetd writes its own watchdog line
+activity	*-activity.log	worker	log	worker	tail:262144	liveness and the foreign-run check
+runs	runs.jsonl	worker	state	worker,pipeline-script,fleetd	tail:4194304	run, human and merge records in one file; file order is used as time order
+runs	runs.jsonl.lock	worker	state	fleetd,pipeline-script	-	-
+trajectory	*-trajectory.jsonl	worker	log	worker	-	not read for a decision
+ticket-manifest	initiatives/*/tickets/*/planner/manifest.json	worker	repos	worker,pipeline-script,fleetd	one-shot:1048576	approval, stage and the supersede check read it
+epic-manifest	initiatives/*/epic/manifest.json	worker	repos	worker,pipeline-script,person	one-shot:1048576	dispatch reads it
+planner-feedback	initiatives/*/feedback/*.json	worker	repos	fleet-script	-	written by fleet-feedback.sh
+log-dir-anchor	log-dir	worker	repos	pipeline-script,fleetd	one-shot:4096	names the log directory; one line
+scratch	ticket-auto-*-ctx.txt	worker	scratch	fleetd,pipeline-script	-	-
+scratch	ticket-auto-*-spawn-meta.txt	worker	scratch	fleetd,pipeline-script	-	-
+scratch	ticket-auto-*-env.sh	worker	scratch	pipeline-script	-	gate-check.sh sources it
+workspace	notes.md	worker	workspace	worker	-	class, open questions; with the plan and the logs/ returns
+postmortem-state	signatures.json	outside	home	pipeline-script	-	under the postmortem state directory in the user's home; run by the router's exit trap and by fleet-intervene.sh on a kill
+postmortem-state	.sig.lock	outside	home	pipeline-script	-	-
+postmortem-state	.rate.lock	outside	home	pipeline-script	-	-
+postmortem-state	issues-*.marker	outside	home	pipeline-script	-	-
+issue-retro-state	github-issues.json	outside	home	pipeline-script	-	under the retro state directory in the user's home

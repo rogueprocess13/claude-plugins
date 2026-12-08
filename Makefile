@@ -409,6 +409,8 @@ test-fleetd:
 	python3 -m pytest fleet-controller/fleetd/tests/test_router_step.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_log_dir.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_pipeline_log_dir.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_state_files_complete.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_state_files_static.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_router_step_parity.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_router_step_supervisor.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_phase_dispatch_coverage.py -v
