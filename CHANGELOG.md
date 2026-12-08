@@ -17,6 +17,18 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## fleet-controller 0.86.0 (2026-12-08) — decision ledger: the record format and the chain, as a library
+
+fleet-controller only. **Library only: nothing in production writes or reads a ledger, there is no setting, and fleetd creates no file.** **Not a security boundary:** fleetd and its workers are one Linux user, so a worker can rewrite a ledger and its head and compute the chain again. Every record says `assurance: cooperative`.
+
+- **Record format, version 1, frozen** (`fleetd/ledger_format.py`). One canonical byte form per record (sorted keys, compact, ASCII, integers within ±2^53, no float); the reader refuses every other form of the same value. SHA-256 hashes with a domain prefix, never shortened: the record hash, and a content id that has the ticket and the type inside. The envelope and the field table of all eleven kinds are fixed now, also the seven kinds a later phase writes. A field outside a kind's table is refused; later data goes in the hashed `ext` object, so no later phase needs a new version to add a field. `fleetd/tests/fixtures/ledger/v1-examples.jsonl` holds one record per kind, and a test fails when the module's output for it changes by one byte.
+- **Appends** (`fleetd/ledger.py`). One writer at a time: a lock in the process and a non-blocking file lock tried for at most 500 ms (`LEDGER_BUSY`, not a fault). One write, a sync, then the head file through a synced temporary file and a rename. A failed write is cut back and the next append can succeed (`LEDGER_WRITE_FAILED`).
+- **States at open.** Records after the head whose chain verifies mean a lost head write: the head is moved forward with one log line. A ledger behind its head, another hash at the head, another ledger id, a changed, missing or reordered record, a torn last record, a missing or malformed head and an unknown format version are faults: every append is refused with `LEDGER_UNAVAILABLE`. Nothing repairs a fault yet.
+- **Two read-only commands.** `python3 -m fleetd.ledger verify --root DIR` (exit 0, or exit 3 with one line that names the file, the line, the `seq` and a code) and `show --root DIR --ticket … --type … --scheme … --content-id …` (the latest matching decision as one JSON line; exit 1 none; exit 3 the ledger does not verify). Both take no lock and write nothing.
+- **Tests.** Tampering as control (a changed byte, a forged append, a removed record, two swapped), "no space", a cut-off tail, a torn record, a writer that dies between the record and the head (a real child process), another process holding the lock, and a scan that fails when any other module imports the ledger. Not testable here: a real power cut.
+- **Not in this release.** Content ids of plans, the request and decision rules and stored copies of approved bytes (next); a decision interface, operator identity, an outside anchor, repair and roll-over (later phases).
+- **Docs.** `fleet-controller/docs/decision-ledger.md`.
+
 ## 0.196.0 / fleet-controller 0.85.0 (2026-12-08) — with the control directory set, the board cursors move there and a worker no longer drains its own outbox
 
 fleet-controller and ticket-auto-pipeline. **`FLEET_CONTROL_STATE_DIR` unset: nothing changes.** **Set: this is still a layout, not a protection** (fleetd and its workers are one Linux user).

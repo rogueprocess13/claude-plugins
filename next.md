@@ -3230,6 +3230,18 @@ workers are still one user, so a worker can write every directory named here. Wi
   settings.
 - Not done, by design: no migration of an existing deployment (use the settings on a new one).
 
+**Phase 8 (decision ledger; change `decision-ledger`), in progress.** Library only: nothing in
+production writes or reads a ledger, and it is not a security boundary while fleetd and its
+workers are one Linux user.
+
+- Pull request 1 (fleet 0.86.0): the record format, frozen at version 1 for all eleven kinds;
+  chained appends with a bounded lock; the states at open (a lost head write is healed, every
+  other mismatch is a fault); `verify` and `show`.
+- Pull request 2, next: content ids of a plan, a Regression Risk, a question and an ADR, computed
+  by control from one read; the request and decision rules.
+- Later phases own: the first production writer (Phase 9), enforcement, repair and the outside
+  anchor (Phase 10), the decision interface and operator identity (Phases 11 and 12).
+
 **What Phase 3 leaves to later phases.**
 
 - Phase 4 (control reads of worker content): the plain reads of the pipeline log, heartbeat and

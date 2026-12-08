@@ -35,6 +35,8 @@ fleet-controller/
   fleetd/control_state.py         # The one resolver for the control root, the exchange directory and the paths of the kinds that will move
   fleetd/worker_file.py           # Hardened reader and writer for files in a directory a worker can write: no link followed, regular files only, limits
   fleetd/exchange.py              # The ticket's exchange directory: stop files, and the one ingest of the Stop hook's record (control-state-split)
+  fleetd/ledger_format.py         # Decision ledger record format, version 1, frozen (decision-ledger); no production caller yet
+  fleetd/ledger.py                # Decision ledger: append, states at open, lock-free reader, `verify` and `show`; no production caller yet
   fleetd/otel.py                  # OTel exporter — the ONLY module with a third-party dep
   fleetd/requirements-otel.txt    # That dep, optional and deliberately not project-wide
   docs/                           # Architecture and reference docs
@@ -778,6 +780,18 @@ Since 0.84.0, with no setting. **Not a protection yet**: fleetd and its workers 
 - **Read sites.** The ticket manifest (`gate_hold._read_ticket_manifest`: the gate-pass confirmation and the supersede check), the Stop hook's record (`supervisor._read_hook_capture`), the worker output capture (`phase_dispatch.worker_return_text`, `worker_cost_usd`), and the last-line check of `_write_trace_context`. A capture within the window is read whole. A larger one loses its head: the final `result` frame and the phase-result block are at the end and are still found. When the tail holds no whole line (one JSON envelope larger than the window), `read_capture_text` reads the whole file up to `CAPTURE_LIMIT` (64 MiB); over that it is `oversize`, one line, and the old empty result.
 - **Plain reads that remain (Phase 4 debt, `docs/control-trust-debt.md` section 9).** The pipeline-log readers in `supervisor.py`, `gate_hold.py`, `orchestration.py` and `phase_dispatch.py`, the heartbeat and activity logs, the outbox, the anchor read, the env file; every read and write a bash script makes; the manifest and feedback writes, which scripts make.
 - **Tests.** `fleetd/tests/test_worker_file.py` (the module) and `test_worker_file_sites.py` (each write site with a planted link, a FIFO and a second hard link, which still gets the line; each read site with a link, a FIFO, malformed content, a hard-linked manifest and a 9 MiB single-line capture).
+
+## Decision ledger (`fleetd/ledger_format.py`, `fleetd/ledger.py`)
+
+Since 0.86.0 (decision-ledger, trusted control plane Phase 8). An append-only, hash-chained file of approval requests and decisions. Reference: `docs/decision-ledger.md`.
+
+- **Library only.** Nothing in production writes or reads a ledger: no fleetd module imports these two, no setting exists, no file is created. `fleetd/tests/test_ledger_tools.py` fails when another module imports them. The first writer is a later phase; it must add the control-state kinds and the `state_files.tsv` rows then.
+- **Not a security boundary.** fleetd and its workers are one Linux user, so a worker can rewrite the ledger and its head and compute the chain again. Every record is `assurance: cooperative`, from the one function `ledger.assurance_level()`.
+- **The format is frozen.** `ledger_format.py` holds the canonical bytes, the two hashes, the envelope and the field table of all eleven kinds (seven of them reserved for later phases). `fleetd/tests/fixtures/ledger/v1-examples.jsonl` is the module's output for one record of each kind; a test fails on one changed byte. Never regenerate that file to make a test pass, and never add a top-level field: later data goes in `ext`, and anything else is `v: 2`.
+- **Writer.** `Ledger(root, clock)`: a thread lock and a non-blocking `flock` tried for 500 ms (`LEDGER_BUSY`, not a fault), one write, the syncs, then the head file `<root>.head.json` through a temporary file and a rename. A failed write is cut back (`LEDGER_WRITE_FAILED`). `run_locked(action)` with `append_locked` gives a caller a check and a write under one lock.
+- **States at open** (`ledger.examine`). Records after the head whose chain verifies: the head is moved forward with one `ledger-head-advanced` line. Everything else is a fault that stays for the life of the object and refuses every append with `LEDGER_UNAVAILABLE`: `LEDGER_BEHIND_HEAD`, `HEAD_MISMATCH`, `HEAD_MISSING`, `HEAD_INVALID`, `LEDGER_ID_MISMATCH`, `TORN_TAIL`, `UNKNOWN_VERSION`, or a chain code. Nothing repairs a fault yet.
+- **Readers** (`open_reader`, `python3 -m fleetd.ledger verify|show --root DIR`) take no lock, write nothing and use the records up to the head.
+- **Tests.** `fleetd/tests/test_ledger_format.py`, `test_ledger_chain.py` (crashes are real child processes that exit at a named point), `test_ledger_tools.py`.
 
 ## Worker environment (`fleetd/worker_env.py`)
 
