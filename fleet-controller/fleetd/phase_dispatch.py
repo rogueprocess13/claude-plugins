@@ -42,6 +42,7 @@ from collections import namedtuple
 from datetime import datetime, timezone
 from pathlib import Path
 
+from fleetd import helper as _helper
 from fleetd import spawn_backend
 from fleetd import worker_file
 
@@ -65,23 +66,9 @@ def ticket_auto_lib_dir():
     needing to export anything, and an installed fleetd gets the recorded
     install's.
     """
-    env = os.environ.get('CLAUDE_SKILLS_LIB')
-    if env:
-        return Path(env)
-    installed = Path.home() / '.claude' / 'skills' / 'lib'
-    if installed.is_dir():
-        return installed
-    # No synced lib: the plugin folder the one resolver names
-    # (`plugin_root.py`: this checkout's sibling, a recorded development
-    # root, else the recorded install), then the checkout layout as before.
-    try:
-        from fleetd import plugin_root as _plugin_root_mod
-        root = _plugin_root_mod.plugin_root('ticket-auto-pipeline')
-    except Exception:
-        root = None
-    if root and (Path(root) / 'lib').is_dir():
-        return Path(root) / 'lib'
-    return _REPO_TICKET_AUTO_LIB
+    # The order is `helper.script_lib_dir`'s, the one lookup: with
+    # `FLEET_SCRIPT_ROOT` set, `<root>/lib` and nothing else.
+    return _helper.script_lib_dir(repo_fallback=_REPO_TICKET_AUTO_LIB)
 
 
 def ticket_flow_script(lib_dir=None):
@@ -94,6 +81,11 @@ def ticket_flow_script(lib_dir=None):
     ticket-flow/flow.sh` (monorepo layout), then the installed skill under
     `$HOME/.claude/skills/ticket-flow/`.
     """
+    root = _helper.configured_root()
+    if root is not None:
+        # `FLEET_SCRIPT_ROOT`: the root's own copy, no override, no home.
+        cand = root / 'ticket-flow' / 'flow.sh'
+        return cand.resolve() if cand.is_file() else None
     override = os.environ.get('FLEET_TICKET_FLOW_SH')
     if override and Path(override).is_file():
         return Path(override).resolve()
@@ -561,8 +553,8 @@ def phase_terminal_write(phase, step, outcome, log_file, hb_log_file='',
         'PTW_CLAUDE_LOG_FILE': str(claude_log_file or ''),
     }
     try:
-        proc = subprocess.run(
-            ['bash', '-c', bash_cmd],
+        proc = _helper.run_helper(
+            'phase-terminal-write', ['bash', '-c', bash_cmd],
             capture_output=True, text=True, timeout=timeout, env=env,
         )
     except (subprocess.TimeoutExpired, OSError) as exc:
@@ -773,8 +765,9 @@ def phase_bracket_open(phase, step, tid, log_file, description='', model='',
         'PBO_MODEL': str(model or ''),
     }
     try:
-        proc = subprocess.run(['bash', '-c', bash_cmd], capture_output=True,
-                              text=True, timeout=timeout, env=env)
+        proc = _helper.run_helper(
+            'phase-bracket-open', ['bash', '-c', bash_cmd],
+            capture_output=True, text=True, timeout=timeout, env=env)
     except (subprocess.TimeoutExpired, OSError) as exc:
         raise BracketOpenError(
             f'phase_bracket_open failed for {phase}/{step}: {exc}') from exc
@@ -1010,8 +1003,9 @@ def capture_phase_return(tid, phase, text, attempt=None, lib_dir=None,
         'CPR_ATTEMPT': str(attempt if attempt is not None else ''),
     }
     try:
-        proc = subprocess.run(['bash', '-c', bash_cmd], capture_output=True,
-                              text=True, timeout=timeout, env=env)
+        proc = _helper.run_helper(
+            'spawn-capture', ['bash', '-c', bash_cmd], capture_output=True,
+            text=True, timeout=timeout, env=env)
         return proc.returncode == 0
     except (subprocess.TimeoutExpired, OSError):
         return False
@@ -1784,6 +1778,10 @@ def detect_resume_script_path(lib_dir=None):
     installed layout still puts `skills/lib` and every other skill directory
     as siblings — the same shape `dispatch_table_path` already relies on.
     """
+    root = _helper.configured_root()
+    if root is not None:
+        # `FLEET_SCRIPT_ROOT`: the root's own copy, no override, no checkout.
+        return root / 'ticket-detect-resume' / 'detect-resume.sh'
     env = os.environ.get('FLEET_DETECT_RESUME_SCRIPT')
     if env:
         return Path(env)
@@ -1862,8 +1860,8 @@ def adopt_position_via_detect_resume(tid, project_dir=None, script=None,
     env.setdefault('CLAUDE_SKILLS_LIB', str(ticket_auto_lib_dir()))
 
     try:
-        proc = subprocess.run(
-            ['bash', str(script), tid],
+        proc = _helper.run_helper(
+            'detect-resume', ['bash', str(script), tid],
             capture_output=True, text=True, timeout=timeout,
             cwd=str(project_dir) if project_dir else None, env=env,
         )
@@ -2075,6 +2073,17 @@ def _current_verify_attempt(log_lines, ctl_lines=None):
 _TICKET_TYPE_LABELS = ('bug', 'feature', 'improvement', 'security', 'chore')
 
 
+# The two lookups' command texts. Constants: the ticket id, the repos root
+# and the lib folder reach bash as arguments.
+_TICKET_TYPE_BASH = (
+    'source "$2/manifest-read.sh" >/dev/null 2>&1 && '
+    'get_ticket_manifest_field "$1" type')
+_TICKET_COMPLEXITY_BASH = (
+    'source "$3/ticket-dir.sh" >/dev/null 2>&1 && '
+    'source "$3/notes-parse.sh" >/dev/null 2>&1 && '
+    '_dir=$(resolve_ticket_dir "$1" "$2") && get_complexity "$_dir"')
+
+
 def _resolve_ticket_type_from_manifest(tid, lib_dir, timeout):
     """Manifest lookup (tracker-local-facts-read-migration, task 5.12).
 
@@ -2084,10 +2093,12 @@ def _resolve_ticket_type_from_manifest(tid, lib_dir, timeout):
     manifest, REPOS_ROOT unset, disabled via the kill switch, no `type`
     field, ...), which the caller reports as unresolvable.
     """
-    script = f'source "{lib_dir}/manifest-read.sh" >/dev/null 2>&1 && get_ticket_manifest_field "$1" type'
+    # Fixed text: the folder and the ticket id are arguments, never part of
+    # the command text.
     try:
-        proc = subprocess.run(
-            ['bash', '-c', script, 'bash', tid],
+        proc = _helper.run_helper(
+            'ticket-type',
+            ['bash', '-c', _TICKET_TYPE_BASH, 'bash', tid, str(lib_dir)],
             capture_output=True, text=True, timeout=timeout)
     except (OSError, subprocess.SubprocessError):
         return None
@@ -2110,8 +2121,7 @@ def resolve_ticket_type(tid, lib_dir=None, timeout=30):
     ticket with no manifest, or no `type` field on it, resolves to `None`
     (reported, not silently fetched around).
     """
-    lib_dir = lib_dir or os.environ.get(
-        'CLAUDE_SKILLS_LIB', os.path.expanduser('~/.claude/skills/lib'))
+    lib_dir = lib_dir or _helper.script_lib_dir_text()
 
     return _resolve_ticket_type_from_manifest(tid, lib_dir, timeout)
 
@@ -2140,16 +2150,12 @@ def resolve_ticket_complexity(tid, repos_root='', lib_dir=None, timeout=30):
     no `notes.md`, no `## Complexity` section) fails closed the same way an
     absent `AUTONOMY` already does — never raises.
     """
-    lib_dir = lib_dir or os.environ.get(
-        'CLAUDE_SKILLS_LIB', os.path.expanduser('~/.claude/skills/lib'))
-    script = (
-        f'source "{lib_dir}/ticket-dir.sh" >/dev/null 2>&1 && '
-        f'source "{lib_dir}/notes-parse.sh" >/dev/null 2>&1 && '
-        f'_dir=$(resolve_ticket_dir "$1" "$2") && get_complexity "$_dir"'
-    )
+    lib_dir = lib_dir or _helper.script_lib_dir_text()
     try:
-        proc = subprocess.run(
-            ['bash', '-c', script, 'bash', tid, repos_root or '.'],
+        proc = _helper.run_helper(
+            'ticket-complexity',
+            ['bash', '-c', _TICKET_COMPLEXITY_BASH, 'bash', tid,
+             repos_root or '.', str(lib_dir)],
             capture_output=True, text=True, timeout=timeout)
     except (OSError, subprocess.SubprocessError):
         return ''
@@ -2327,8 +2333,8 @@ def run_gate_check(tid, log_file, hb_log_file='', mode='entry', lib_dir=None,
     args = ['bash', str(script), tid, str(log_file), str(hb_log_file or ''),
             '--mode', mode]
     try:
-        proc = subprocess.run(args, capture_output=True, text=True,
-                              timeout=timeout)
+        proc = _helper.run_helper('gate-check', args, capture_output=True,
+                                  text=True, timeout=timeout)
     except (OSError, subprocess.SubprocessError):
         return 2
     return proc.returncode

@@ -24,6 +24,7 @@ import signal
 import subprocess
 from pathlib import Path
 
+from fleetd import helper as _helper
 from fleetd import spawn_backend
 
 DEFAULT_TIMEOUT_SECS = 10.0
@@ -62,6 +63,7 @@ def check(root=None, timeout=DEFAULT_TIMEOUT_SECS, home=None, env=None):
 
     status: 'inert'   own root is not an installed copy; nothing was started
             'off'     TICKET_LIB_SYNC_CHECK=off
+            'script-root'  FLEET_SCRIPT_ROOT is set; nothing was started
             'missing' this version ships no lib/lib-sync-check.sh
             'ok'      the check ran; rows hold one tuple per plugin
             'timeout' killed after `timeout` seconds
@@ -80,6 +82,10 @@ def _check(root, timeout, home, env):
         env['HOME'] = str(home)
     if env.get('TICKET_LIB_SYNC_CHECK') == 'off':
         return ('off', [], '')
+    if env.get(_helper.SCRIPT_ROOT_SETTING):
+        # fleetd's scripts come from the configured root; it keeps no synced
+        # copy fresh for itself.
+        return ('script-root', [], '')
     if not is_installed_root(root, env.get('HOME', '')):
         return ('inert', [], '')
     script = root / 'lib' / 'lib-sync-check.sh'
@@ -87,11 +93,14 @@ def _check(root, timeout, home, env):
         return ('missing', [], str(script))
     caller = root / 'fleetd' / '__main__.py'
     try:
-        proc = subprocess.Popen(
-            ['bash', str(script), 'entry', str(caller)],
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL, env=env, text=True,
-            start_new_session=True)
+        proc = _helper.run_helper_group(
+            'lib-sync-check',
+            lambda child_env: subprocess.Popen(
+                ['bash', str(script), 'entry', str(caller)],
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL, env=child_env, text=True,
+                start_new_session=True),
+            env)
     except OSError as exc:
         return ('error', [], f'{type(exc).__name__}: {exc}')
     try:

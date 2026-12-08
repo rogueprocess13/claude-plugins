@@ -54,6 +54,7 @@ from fleetd.supervisor import (  # noqa: E402
 )
 
 from fleetd import control_state as _control_state  # noqa: E402
+from fleetd import helper as _helper  # noqa: E402
 
 _ENV_CHECK_SCRIPT = _fleetd_dir.parent / 'lib' / 'fleet-env-check.sh'
 
@@ -105,8 +106,8 @@ def _run_startup_env_check(state_dir=None):
     # fleetd's own log dir (state-root-anchor D3/D4): the env check compares
     # it with `$REPOS_ROOT/.ticket-auto/log-dir` and fails the boot on a
     # mismatch (`log-dir-anchor-mismatch`), the two-roots bug itself.
-    result = subprocess.run(
-        ['bash', str(_ENV_CHECK_SCRIPT)],
+    result = _helper.run_helper(
+        'fleet-env-check', ['bash', str(_ENV_CHECK_SCRIPT)],
         capture_output=True,
         text=True,
         env={**os.environ,
@@ -163,6 +164,23 @@ def _run_phase_dispatch_gate(state_dir=None):
     _notify_gate_stop(
         _DEFAULT_FLEET_LIB, resolved_state_dir, _STARTUP_PSEUDO_TID,
         'FLEETD_PHASE_DISPATCH_NEEDS_ROUTER_STEP', reason)
+    sys.exit(1)
+
+
+def script_root_gate(environ=None):
+    """Stop the start when `FLEET_SCRIPT_ROOT` is set and cannot be used.
+
+    Unset: nothing is checked and nothing changes. Set to a path that is
+    not absolute, is not a folder or holds no `lib/`: one stderr line that
+    names the setting and never its value, then exit 1. A root that cannot
+    be used would otherwise show as "script not found" at every helper,
+    one ticket at a time. Not covered by `FLEET_STARTUP_ENV_CHECK=false`.
+    """
+    refusal = _helper.script_root_refusal(environ)
+    if refusal is None:
+        return
+    code, _setting, message = refusal
+    print(f'fleetd: {code}: {message} — refusing to start.', file=sys.stderr)
     sys.exit(1)
 
 
@@ -275,6 +293,7 @@ def main():
             bind = args[i] if i < len(args) else bind
         i += 1
 
+    script_root_gate()
     state_dir = control_state_gate(state_dir)
     _run_startup_env_check(state_dir)
     _run_phase_dispatch_gate(state_dir)

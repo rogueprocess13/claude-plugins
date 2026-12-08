@@ -29,6 +29,7 @@ import subprocess
 from collections import namedtuple
 from pathlib import Path
 
+from fleetd import helper as _helper
 from fleetd import phase_dispatch
 
 # Exit codes, mirroring `ticket-preamble.sh`'s TP_* constants. Each one is a
@@ -183,8 +184,9 @@ def run_preamble(tid, project_dir=None, logs_dir=None, autonomy='',
         args.append('SKIP_PREFLIGHT=true')
 
     try:
-        proc = subprocess.run(
-            args, capture_output=True, text=True, timeout=timeout,
+        proc = _helper.run_helper(
+            'ticket-preamble', args, capture_output=True, text=True,
+            timeout=timeout,
             env={**os.environ, 'TICKET_RUN_TRIGGER': 'fleetd',
                  PLAN_REVIEW_DISPATCH_ENV: 'fleetd'})
     except (subprocess.TimeoutExpired, OSError) as exc:
