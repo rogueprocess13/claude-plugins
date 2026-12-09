@@ -1004,11 +1004,18 @@ _tree_same() { # _tree_same <label> <repo> <index file> args...
   [ -e "$idx" ] && before=$(sha256sum <"$idx")
   wo=$(control_git "$repo" "$@" 2>"$TMP/we")
   wrc=$?
-  we=$(cat "$TMP/we")
+  # One stderr line is left out of the comparison, and only that line: the
+  # line-ending warning ("in the working copy of '<file>', LF will be
+  # replaced by CRLF ..."). The wrapper always passes --no-ext-diff. A newer
+  # git (seen with 2.54, not with 2.43) reads a changed file's content for a
+  # plain `diff --quiet`, because an external diff program might want it, and
+  # the read prints the warning; with --no-ext-diff it answers from the mode
+  # change alone and reads nothing. Stdout and exit status are compared whole.
+  we=$(grep -v "^warning: in the working copy of '.*', LF will be replaced by CRLF the next time Git touches it\$" "$TMP/we")
   [ -e "$idx" ] && after=$(sha256sum <"$idx")
   po=$(git -C "$repo" "$@" 2>"$TMP/pe")
   prc=$?
-  pe=$(cat "$TMP/pe")
+  pe=$(grep -v "^warning: in the working copy of '.*', LF will be replaced by CRLF the next time Git touches it\$" "$TMP/pe")
   if [ "$po" != "$wo" ] || [ "$prc" != "$wrc" ] || [ "$pe" != "$we" ]; then
     G_BAD="$G_BAD [$label: $* plain=$prc($po)($pe) wrapped=$wrc($wo)($we)]"
   fi
