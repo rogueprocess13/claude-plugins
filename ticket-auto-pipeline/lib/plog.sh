@@ -134,7 +134,6 @@ if [ -z "${LOG_FILE:-}" ] && [ -n "${TICKET_ID:-}" ]; then
   fi
 fi
 if [ -z "${LOG_FILE:-}" ]; then
-  # trust-ok: the next line is the text of a message, it runs nothing
   echo "plog.sh: WARNING no pipeline log (TAP_LOG/LOG_FILE unset; source ~/.claude/skills/lib/ticket-env.sh <ID> or pass --log-file) - line dropped: $1|$2|$3" >&2
   exit 0
 fi

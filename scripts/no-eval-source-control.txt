@@ -1,20 +1,29 @@
 # no-eval-source-control.txt — scripts that fleetd starts
 # (fleet-controller/fleetd/helpers.tsv, and its detection, dispatch and
 # reconcile calls into fleet-controller/lib), every script those source or
-# run by name, and auto-merge.sh (the manual router's merge decision).
+# run by name, fleetd's start script (bin/fleetd-start.sh), the sync hooks
+# its shared-scripts check runs (all four plugins' hooks/),
+# the tracker config check the preamble runs, and auto-merge.sh (the manual
+# router's merge decision).
 # scripts/tests/test-no-eval-source.sh allows none of `eval`, a source of the
-# ticket env file, or a text-built `bash -c` in these files, and only
-# `lib-lookup` rows in the baseline.
-# Reached by name and not listed, because an agent or a person runs the part
-# that holds the form (each has a baseline row with its reason):
+# ticket env file, a text-built `bash -c` or a text-built `trap` in these
+# files, only `lib-lookup` rows for them in the baseline, and it counts their
+# `# trust-ok:` marks.
+# The list is kept by hand: the test checks that every helpers.tsv script and
+# the scripts named above are on it, not that the list is the whole closure.
+# Not listed: the scripts below, which are reached by name and where an agent
+# or a person runs the part that holds the form (each has a baseline row with
+# its reason):
 #   ticket-auto-pipeline/lib/operator-root.sh
 #   ticket-auto-pipeline/lib/regression-ack.sh
 #   ticket-auto-pipeline/lib/regression-risk.sh
 #   ticket-auto-pipeline/lib/ticket-env.sh
 #   ticket-auto-pipeline/lib/verify-ac-tags.sh
 #   ticket-auto-pipeline/skills/ticket-approve/approve.sh
-#   ticket-auto-pipeline/skills/ticket-flow/validate-linear-config.sh
 #   ticket-auto-pipeline/skills/ticket-reject/reject.sh
+fleet-controller/bin/fleetd-start.sh
+fleet-controller/hooks/lib-sync.sh
+fleet-controller/hooks/sync-contract.sh
 fleet-controller/lib/fleet-config.sh
 fleet-controller/lib/fleet-detect.sh
 fleet-controller/lib/fleet-dispatch.sh
@@ -31,6 +40,10 @@ fleet-controller/lib/fleet-store.sh
 fleet-controller/lib/lib-sync-check.sh
 fleet-controller/lib/plugin-root.sh
 fleet-controller/lib/run-score-export.sh
+grill-me/hooks/lib-sync.sh
+grill-me/hooks/sync-contract.sh
+ticket-auto-pipeline/hooks/lib-sync.sh
+ticket-auto-pipeline/hooks/sync-contract.sh
 ticket-auto-pipeline/lib/audit-ac-testability.sh
 ticket-auto-pipeline/lib/audit-test-data-check.sh
 ticket-auto-pipeline/lib/auto-merge.sh
@@ -126,3 +139,6 @@ ticket-auto-pipeline/lib/worktree.sh
 ticket-auto-pipeline/skills/ticket-detect-resume/detect-resume.sh
 ticket-auto-pipeline/skills/ticket-flow/flow.sh
 ticket-auto-pipeline/skills/ticket-flow/outbox-drain.sh
+ticket-auto-pipeline/skills/ticket-flow/validate-linear-config.sh
+ticket-planner/hooks/planner-lib-sync.sh
+ticket-planner/hooks/sync-contract.sh
