@@ -88,6 +88,7 @@ from collections import namedtuple
 from datetime import datetime, timezone
 from pathlib import Path
 
+from fleetd import helper as _helper
 from fleetd import phase_dispatch
 from fleetd import worker_file
 
@@ -232,7 +233,8 @@ def _run_gate_probe(tid, mode, hb_log_file='', lib_dir=None, timeout=120,
             seed += '\n'
         scratch.write_text(seed)
         try:
-            proc = subprocess.run(
+            proc = _helper.run_helper(
+                'gate-check',
                 ['bash', str(script), tid, str(scratch), str(hb_log_file),
                  '--mode', mode],
                 capture_output=True, text=True, timeout=timeout,
@@ -533,7 +535,8 @@ def _read_ticket_manifest(tid, lib_dir=None,
         if repos_root:
             env['REPOS_ROOT'] = str(repos_root)
         env.update({'MANIFEST_READ': str(script), 'TID': tid})
-        proc = subprocess.run(
+        proc = _helper.run_helper(
+            'manifest-path',
             ['bash', '-c', 'source "$MANIFEST_READ" >/dev/null 2>&1 || '
              'exit 90; get_ticket_manifest_path "$TID"'],
             env=env, capture_output=True, text=True, timeout=timeout)
@@ -700,6 +703,18 @@ def human_hold_attempt_exceeds_max(hold_attempts):
     return (int(hold_attempts) + 1) > human_hold_max_attempts()
 
 
+# The text of each `bash -c` helper below is a constant. A value (a file,
+# a ticket) is an argument or an environment name, never written into the
+# text; the separators are the ones the built texts had.
+# The tracker reads: `$2` is the function, `$3`... its arguments. The
+# function is one of two names written in this file, and is still checked
+# to be a plain name before a process starts.
+_TRACKER_READ_TEXT = 'source "$1"; "$2" "${@:3}"'
+_FUNCTION_NAME_RE = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*\Z')
+_EMIT_RELEASED_TEXT = ('source "$1"; '
+                       "emit_event \"$2\" human-hold-released '{}'")
+
+
 def probe_human_answer(tid, hold_id, held_at, lib_dir=None, timeout=30):
     """The `'human'` release predicate's probe (design.md D3/D4).
 
@@ -724,10 +739,16 @@ def probe_human_answer(tid, hold_id, held_at, lib_dir=None, timeout=30):
     if not linear_api.is_file():
         return UNAVAILABLE, f'linear-api.sh not found at {linear_api}'
 
-    def _call(fn_call):
+    def _call(function, *args):
+        # The file, the function and the ticket are arguments, never part
+        # of the text.
+        if not _FUNCTION_NAME_RE.match(function):
+            return None, 'function name refused: not a plain name'
         try:
-            proc = subprocess.run(
-                ['bash', '-c', f"source '{linear_api}'; {fn_call}"],
+            proc = _helper.run_helper(
+                'tracker-read',
+                ['bash', '-c', _TRACKER_READ_TEXT, 'bash', str(linear_api),
+                 function, *args],
                 capture_output=True, text=True, timeout=timeout,
             )
         except (subprocess.TimeoutExpired, OSError) as exc:
@@ -748,7 +769,7 @@ def probe_human_answer(tid, hold_id, held_at, lib_dir=None, timeout=30):
     if not bot_id:
         return UNAVAILABLE, 'get_me returned no id'
 
-    comments_out, err = _call(f"get_comments '{tid}'")
+    comments_out, err = _call('get_comments', str(tid))
     if comments_out is None:
         return UNAVAILABLE, f'get_comments failed: {err}'
     try:
@@ -789,9 +810,10 @@ def _emit_human_hold_released(tid, lib_dir=None, timeout=15):
     if not events_sh.is_file():
         return
     try:
-        subprocess.run(
-            ['bash', '-c',
-             f"source '{events_sh}'; emit_event '{tid}' human-hold-released '{{}}'"],
+        _helper.run_helper(
+            'hold-released-emit',
+            ['bash', '-c', _EMIT_RELEASED_TEXT, 'bash', str(events_sh),
+             str(tid)],
             capture_output=True, text=True, timeout=timeout,
         )
     except (subprocess.TimeoutExpired, OSError):
@@ -892,7 +914,8 @@ def post_human_hold_comment(tid, hold_id, blocks, questions, lib_dir=None,
               file=sys.stderr)
     if linear_api.is_file():
         try:
-            proc = subprocess.run(
+            proc = _helper.run_helper(
+                'tracker-comment',
                 ['bash', '-c',
                  "source \"$LINEAR_API\"; save_comment \"$TID\" \"$BODY\""],
                 env={**os.environ, 'LINEAR_API': str(linear_api),
@@ -907,7 +930,8 @@ def post_human_hold_comment(tid, hold_id, blocks, questions, lib_dir=None,
     flow = phase_dispatch.ticket_flow_script(lib)
     if flow is not None:
         try:
-            proc = subprocess.run(
+            proc = _helper.run_helper(
+                'flow-needs-info',
                 ['bash', str(flow), tid, 'needs-info'],
                 capture_output=True, text=True, timeout=timeout,
                 env={**os.environ},
@@ -995,7 +1019,8 @@ def hold_question(tid, reason, log_file, lib_dir=None,
             return ''
         env = {k: os.environ[k] for k in _HOLD_QUESTION_ENV_KEYS
                if os.environ.get(k)}
-        proc = subprocess.run(
+        proc = _helper.run_helper(
+            'hold-question',
             ['bash', str(script), 'text', str(tid), str(reason or ''),
              str(log_file)],
             env=env, stdin=subprocess.DEVNULL, capture_output=True,
@@ -1059,7 +1084,8 @@ def post_gate_hold_comment(tid, hold_id, reason, lib_dir=None, timeout=30,
         return False
     body = gate_hold_comment_body(tid, hold_id, reason, question=question)
     try:
-        proc = subprocess.run(
+        proc = _helper.run_helper(
+            'tracker-comment',
             ['bash', '-c',
              "source \"$LINEAR_API\"; save_comment \"$TID\" \"$BODY\""],
             env={**os.environ, 'LINEAR_API': str(linear_api),
@@ -1099,7 +1125,8 @@ def clear_needs_info_on_release(tid, lib_dir=None, timeout=30, env=None):
               'ticket_dispatch_blocked_by_flags "$TID" 2>/dev/null || exit 91; '
               'bash "$FLOW" "$TID" needs-info-resolved')
     try:
-        proc = subprocess.run(
+        proc = _helper.run_helper(
+            'needs-info-clear',
             ['bash', '-c', script],
             env={**(env if env is not None else os.environ),
                  'MANIFEST_READ': str(manifest_read), 'FLOW': str(flow),

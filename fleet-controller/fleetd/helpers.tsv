@@ -25,7 +25,7 @@ spawn-capture	spawn-helper.sh spawn_capture	control	none	CPR_* CLAUDE_SKILLS_LIB
 detect-resume	detect-resume.sh	control	untraced	CLAUDE_SKILLS_LIB	project	60	pipeline log; manifest	-
 ticket-type	manifest-read.sh get_ticket_manifest_field	control	none	-	inherit	30	manifest	-
 ticket-complexity	ticket-dir.sh; notes-parse.sh get_complexity	control	none	-	inherit	30	notes.md	-
-gate-check	gate-check.sh	control	untraced	-	inherit	60	pipeline log; manifest; notes.md; plan	pipeline log; manifest; outbox
+gate-check	gate-check.sh	control	untraced	-	inherit	60-120	pipeline log; manifest; notes.md; plan	pipeline log; manifest; outbox
 fleet-env-check	fleet-env-check.sh	control	untraced	FLEET_ENV_CHECK_LOG_DIR	inherit	none	anchor; CLAUDE.md	-
 lib-sync-check	lib-sync-check.sh entry	control	none	-	inherit	10	install record	synced script folder
 router-step	router-step.sh	control	github	CLAUDE_SKILLS_LIB TICKET_RUN_TRIGGER	project	30-90	pipeline log; return text	pipeline log; agent log
@@ -40,3 +40,13 @@ plan-commit	plan-commit.sh	control	none	-	item	30	plan; manifest	manifest
 planned-feedback-write	planned-feedback-write.sh	control	none	-	item	30	pipeline log; notes.md	pipeline log
 return-completeness-check	return-completeness-check.sh	control	none	-	item	30	pipeline log; notes.md; tasks	pipeline log
 phase-result-parse	phase-result-parse.sh	control	none	-	item	30	pipeline log; return text	pipeline log
+manifest-path	manifest-read.sh get_ticket_manifest_path	control	none	MANIFEST_READ TID	inherit	10	manifest	-
+tracker-read	linear-api.sh get_me; get_comments	control	tracker	-	inherit	30	-	-
+tracker-comment	linear-api.sh save_comment	control	tracker	LINEAR_API TID BODY	inherit	30	-	-
+hold-released-emit	events.sh emit_event human-hold-released	control	none	-	inherit	15	outbox	outbox; pipeline log
+flow-needs-info	flow.sh needs-info	control	tracker	-	inherit	30	manifest; workflow.json	manifest; outbox; pipeline log
+needs-info-clear	manifest-read.sh ticket_dispatch_blocked_by_flags; flow.sh needs-info-resolved	control	tracker	MANIFEST_READ FLOW TID	inherit	30	manifest; workflow.json	manifest; outbox; pipeline log
+hold-question	hold-question.sh text	control	none	-	inherit	5	pipeline log	-
+board-cursor	board-cursor.sh	control	none	FLEET_PIPELINE_LOG_DIR	inherit	30	outbox; board cursor	board cursor
+board-driver	board-drivers/<name>.sh apply	control	tracker	FLEET_PIPELINE_LOG_DIR	inherit	60	-	-
+fleet-notify	fleet-notify.sh fleet_slack_post (fleet-controller's own lib, not the script root)	control	untraced	-	inherit	15	pipeline log	-

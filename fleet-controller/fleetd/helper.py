@@ -28,10 +28,10 @@ folder laid out like the synced skills folder (`lib/`, `ticket-flow/`,
     find their sibling files through that name.
 
 The setting is incomplete in this version and is not for production use.
-Helpers started by modules that do not use this call point yet
-(`gate_hold.py`, `pusher.py`, `supervisor.py`) run the root's script but
-keep the environment they have today, so that script finds its sibling
-files in the home folder: a mixed copy. For that reason fleetd still runs
+Helpers started by the one module that does not use this call point yet
+(`supervisor.py`) run the root's script but keep the environment they have
+today, so that script finds its sibling files in the home folder: a mixed
+copy. For that reason fleetd still runs
 the shared-scripts check (`lib_sync`) with the setting set, prints one line
 at start, and the env check shows a `warn` row. Two pipeline scripts also
 name the home folder literally (`pipeline-postmortem.sh`, and
@@ -216,7 +216,7 @@ DISPATCH_TABLE_IN_ROOT = os.path.join('ticket-flow', 'dispatch-table.json')
 # Said once at start and in the env check while the setting is incomplete.
 INCOMPLETE_NOTICE = (
     f'{SCRIPT_ROOT_SETTING} is set. It is incomplete in this version: the '
-    f'helpers of gate_hold.py, pusher.py and supervisor.py run the '
+    f"helpers of supervisor.py run the "
     f"root's scripts with sibling files from the home folder, and fleetd "
     f'still keeps the home copy in step. Do not use it in production yet')
 

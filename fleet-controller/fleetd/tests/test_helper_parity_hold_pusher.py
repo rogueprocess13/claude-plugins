@@ -9,6 +9,10 @@ gives none, so the child inherits), in four environments: no
 `CLAUDE_SKILLS_LIB`; one inherited from fleetd's own; one set to the empty
 string; and the first again without the tests' strict switch, as fleetd
 itself runs.
+
+Four sites are meant to differ, and only in their argument list
+(`_meant_to_change`): the two tracker reads of the human-hold probe, the
+hold-released event and the stalled-projection notice.
 """
 import json
 import sys
@@ -45,10 +49,33 @@ STARTS = {
 }
 
 
+_LIB = '<TMP>/plugin/lib'
+_READ = 'source "$1"; "$2" "${@:3}"'
+_EMIT = 'source "$1"; emit_event "$2" human-hold-released \'{}\''
+_NOTIFY = 'source "$1" && fleet_slack_post "$2" "$3" "$4"'
+_PROBE = [
+    ['bash', '-c', _READ, 'bash', _LIB + '/linear-api.sh', 'get_me'],
+    ['bash', '-c', _READ, 'bash', _LIB + '/linear-api.sh', 'get_comments',
+     'TST-1'],
+]
+
+
 def _meant_to_change(scenario):
     """{site: [argument list of each start]} for the sites whose start is
-    meant to differ from the fixture. None before the move."""
-    return {}
+    meant to differ from the fixture, the same in every environment. Their
+    `bash -c` text was built from values; it is now a constant and each
+    value is an argument. Options and environment stay as recorded."""
+    return {
+        'gate_hold.probe_human_answer': _PROBE,
+        'gate_hold.probe_human_answer.timeout': _PROBE,
+        'gate_hold._emit_human_hold_released': [
+            ['bash', '-c', _EMIT, 'bash', _LIB + '/events.sh', 'TST-1']],
+        'pusher._notify_stalled': [
+            ['bash', '-c', _NOTIFY, 'bash',
+             '<TMP>/fleet-lib/fleet-notify.sh', 'TST-1', '<TMP>/state',
+             'BOARD_PROJECTION_STALLED: TST-1/linear entry seq 3 '
+             'dead-lettered after 5 failed attempts']],
+    }
 
 
 class HoldPusherParity(unittest.TestCase):

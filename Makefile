@@ -446,6 +446,8 @@ test-fleetd:
 	python3 -m pytest fleet-controller/fleetd/tests/test_helper_parity_hold_pusher.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_helper_patch_canary.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_script_root.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_script_root_hold_pusher.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_hold_pusher_helpers.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_worker_env.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_worker_env_children.py -v
 	python3 -m pytest ticket-auto-pipeline/skills/ticket-auto/tests/test_dashboard_fleet.py -v
