@@ -35,11 +35,12 @@ folder laid out like the synced skills folder (`lib/`, `ticket-flow/`,
     find their sibling files through that name.
 
 Every fleetd module starts its helpers here, so with the setting set each
-helper has the root's lib folder as `CLAUDE_SKILLS_LIB` and each lookup of a
-pipeline script by fleetd answers inside the root.
+helper except the shared-scripts check (`lib_sync`, which is not told the
+root) has the root's lib folder as `CLAUDE_SKILLS_LIB`, and each lookup of
+a pipeline script by fleetd answers inside the root.
 
 The setting is still incomplete and is not for production use, because
-three kinds of file are read from outside the root:
+four kinds of file are read from outside the root:
 
   - fleet-controller's own scripts. fleetd runs them from its own install
     folder (`fleet-detect.sh`, `fleet-dispatch.sh`, `fleet-reconcile.sh`,
@@ -48,6 +49,16 @@ three kinds of file are read from outside the root:
     They source pipeline lib files from the plugin folder beside their own
     or from the home folder, and most of them do not read
     `CLAUDE_SKILLS_LIB`;
+  - the event vocabulary. `events.sh` looks for
+    `ticket-flow/workflow.json` in a plugin layout beside its lib folder
+    (`<lib>/../skills/ticket-flow/`, which a root does not have) and then
+    in the home folder, never in the root. So every `emit_event` of a
+    control-run script (the verify-retry event, the gate-hold events and
+    comments, the board driver, the emit of a flow trigger, the finalize
+    step) checks the event name against the home copy, with no message,
+    while `flow.sh` reads the root's `workflow.json`: two copies that can
+    disagree. `events.sh` is a pipeline file and changes with the
+    script-root completion, not here;
   - two pipeline scripts named by a literal home path
     (`pipeline-postmortem.sh`, and `outbox-drain.sh` as
     `pipeline-finalize.sh` calls it);
@@ -246,13 +257,16 @@ DISPATCH_TABLE_IN_ROOT = os.path.join('ticket-flow', 'dispatch-table.json')
 # Said once at start and in the env check while the setting is incomplete.
 INCOMPLETE_NOTICE = (
     f'{SCRIPT_ROOT_SETTING} is set. It is incomplete in this version: '
-    f"every helper gets the root's lib folder and fleetd finds the "
-    f"pipeline's scripts only inside the root, but fleet-controller's own "
-    f'scripts (detection scan, dispatch, reconcile, feedback, notify, '
-    f"score export) run from fleetd's install folder and read pipeline lib "
-    f'files from beside that folder or from the home folder, '
-    f'pipeline-finalize.sh calls two scripts by a home path, and fleetd '
-    f'still keeps the home copy in step. Do not use it in production yet')
+    f"every helper except the shared-scripts check gets the root's lib "
+    f"folder and fleetd finds the pipeline's scripts only inside the root, "
+    f"but fleet-controller's own scripts (detection scan, dispatch, "
+    f"reconcile, feedback, notify, score export) run from fleetd's install "
+    f'folder and read pipeline lib files from beside that folder or from '
+    f'the home folder, events.sh checks event names against the home '
+    f"folder's ticket-flow/workflow.json while flow.sh reads the root's "
+    f'copy (the two can disagree), pipeline-finalize.sh calls two scripts '
+    f'by a home path, and fleetd still keeps the home copy in step. Do not '
+    f'use it in production yet')
 
 
 def script_root_refusal(environ=None):

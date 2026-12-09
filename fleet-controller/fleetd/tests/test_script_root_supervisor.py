@@ -25,6 +25,17 @@ What this shows, and the notice at start says (`helper.INCOMPLETE_NOTICE`):
     what is left before "every control-run script is read from inside the
     root" is true. The list may only shrink.
 
+Data files are seen too, as far as `jq` reads them: `jq` is replaced by a
+program that notes each file argument under the home copy or the root, then
+runs the real one. That shows the one data file a root-run pipeline script
+still takes from the home folder: `events.sh` looks for
+`ticket-flow/workflow.json` beside a plugin layout (`<lib>/../skills/...`,
+absent in the root) and then in the home folder, never in the root. So
+every `emit_event` of a control-run script checks the event name against
+the home copy, while `flow.sh` reads the root's copy: two copies that can
+disagree. A data file read by another tool (`cat`, `source`, `grep`) is
+not seen.
+
 A run reaches only the files its path sources: a file a script would
 source on another path (a ticket that exists, a tracker that answers) is
 not seen here. `curl` and `gh` are replaced by programs that fail at once,
@@ -56,6 +67,7 @@ _PIPELINE = _REPO / 'ticket-auto-pipeline'
 # the setting set (it reads them there with the setting unset too). Only
 # shrinks: when a script learns to read the root, its entry goes; a file
 # that is not listed fails. An empty tuple: nothing from the home folder.
+WORKFLOW = 'ticket-flow/workflow.json'
 _NOTIFY = ('log-dir.sh', 'manifest-read.sh')
 _QUEUE = (
     'branch-directive-check.sh', 'claude-md-field.sh', 'config.sh',
@@ -75,7 +87,9 @@ HOME_READERS = {
     'detection scan': _QUEUE + _READINESS,
     'worker notice': _NOTIFY,
     'gate-stop notice': _NOTIFY,
-    'verify-retry event': (),
+    # The script and its siblings come from the root; the event
+    # vocabulary does not (see the module text).
+    'verify-retry event': (WORKFLOW,),
     'hold notice': _NOTIFY,
     'gate-held notice': _NOTIFY,
     'orphan reconcile': _QUEUE,
@@ -85,8 +99,26 @@ HOME_READERS = {
     'merge poll': (),
     'score export': ('exit-path.sh', 'log-dir.sh'),
 }
-# The two helpers that are a pipeline script fleetd starts itself.
+# The two helpers that are a pipeline script fleetd starts itself: every
+# script they read comes from the root.
 IN_ROOT = ('verify-retry event', 'merge poll')
+
+_JQ_SHIM = r'''#!/bin/bash
+# Notes each file argument under a marked folder, then runs the real jq.
+for a in "$@"; do
+  [ -f "$a" ] || continue
+  r=$(readlink -f -- "$a" 2>/dev/null) || continue
+  case "$r" in
+    "@HOME@"/*) printf '%s\n' "home:${r#"@HOME@"/}" >> '@MARK@' ;;
+    "@ROOT@"/*) printf '%s\n' "root:${r#"@ROOT@"/}" >> '@MARK@' ;;
+  esac
+done
+exec '@JQ@' "$@"
+'''
+
+
+def _is_script(mark):
+    return mark.endswith('.sh')
 
 
 def _copy_marked(source, target, label, mark):
@@ -137,6 +169,15 @@ class _Layout(unittest.TestCase):
         for tool in ('curl', 'gh'):
             (cls.bin / tool).write_text('#!/bin/sh\nexit 7\n')
             (cls.bin / tool).chmod(0o755)
+        jq = shutil.which('jq')
+        if not jq:
+            raise unittest.SkipTest('jq is not installed')
+        shim = (_JQ_SHIM
+                .replace('@HOME@', str(cls.home / '.claude' / 'skills'))
+                .replace('@ROOT@', str(cls.root))
+                .replace('@MARK@', str(cls.mark)).replace('@JQ@', jq))
+        (cls.bin / 'jq').write_text(shim)
+        (cls.bin / 'jq').chmod(0o755)
 
     def env(self, **names):
         base = {'PATH': f'{self.bin}:' + os.environ.get('PATH',
@@ -225,14 +266,25 @@ class SupervisorScriptRoot(_Layout):
         for site in IN_ROOT:
             with self.subTest(site=site):
                 marks = self.set[site]
+                scripts = [m for m in marks if _is_script(m)]
                 self.assertTrue(marks[0].startswith('root:'))
-                self.assertGreater(len(marks), 1)
+                self.assertGreater(len(scripts), 1)
                 self.assertEqual(
-                    [m for m in marks if not m.startswith('root:')], [])
+                    [m for m in scripts if not m.startswith('root:')], [])
                 # Unset, the same files come from the home folder.
                 self.assertEqual(
                     [m.replace('root:', 'home:', 1) for m in marks],
                     self.unset[site])
+
+    def test_set_the_event_vocabulary_is_still_the_home_copy(self):
+        # The one data file a root-run pipeline script takes from outside
+        # the root. When `events.sh` reads the root's copy this fails:
+        # take the name out of HOME_READERS and out of the notice.
+        marks = self.set['verify-retry event']
+        self.assertIn(f'home:{WORKFLOW}', marks)
+        self.assertNotIn(f'root:{WORKFLOW}', marks)
+        self.assertTrue((self.root / WORKFLOW).is_file())
+        self.assertIn('workflow.json', helper.INCOMPLETE_NOTICE)
 
     def test_set_the_home_folder_is_read_only_where_the_list_says(self):
         for site, marks in self.set.items():
@@ -265,6 +317,45 @@ class SupervisorScriptRoot(_Layout):
         for word in ("fleet-controller's own scripts", 'home folder',
                      'incomplete in this version'):
             self.assertIn(word, helper.INCOMPLETE_NOTICE)
+
+
+class TwoCopiesOfTheVocabulary(_Layout):
+    """The consequence, shown by content and not by a note of which file
+    was opened: the root's copy and the home copy of `workflow.json` are
+    given different vocabularies, and the verify-retry event is written or
+    refused by what the HOME copy says."""
+
+    EVENT = 'verify-failed-retrying'
+
+    def _without_event(self, folder):
+        import json
+        path = folder / WORKFLOW
+        data = json.loads(path.read_text())
+        self.assertIn(self.EVENT, data['vocabulary'])
+        original = path.read_text()
+        self.addCleanup(path.write_text, original)
+        del data['vocabulary'][self.EVENT]
+        path.write_text(json.dumps(data))
+
+    def _emit(self, name):
+        logs = self.tmp / name
+        logs.mkdir()
+        with self.env(**{SETTING: str(self.root),
+                         'FLEET_PIPELINE_LOG_DIR': str(logs)}):
+            sup_mod._emit_verify_failed_retrying('TST-1', 1, 3)
+        return [p.name for p in logs.iterdir() if 'outbox' in p.name
+                and p.suffix == '.jsonl']
+
+    def test_both_copies_know_the_event_and_it_is_written(self):
+        self.assertEqual(self._emit('both'), ['TST-1-outbox.jsonl'])
+
+    def test_the_root_copy_lacks_the_event_and_it_is_still_written(self):
+        self._without_event(self.root)
+        self.assertEqual(self._emit('root-lacks'), ['TST-1-outbox.jsonl'])
+
+    def test_the_home_copy_lacks_the_event_and_it_is_refused(self):
+        self._without_event(self.home / '.claude' / 'skills')
+        self.assertEqual(self._emit('home-lacks'), [])
 
 
 class EveryHelperGetsTheRootsLibFolder(_Layout):
