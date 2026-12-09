@@ -57,8 +57,25 @@ source "$_LD_LIB_DIR/linear-api.sh"
 # location via BASH_SOURCE, never $PWD.
 _linear_driver_resolve_workflow_json() {
   local _cand
+  # Script root (FLEET_SCRIPT_ROOT, fleet-controller): only the copies beside
+  # this file's own lib folder are read. No home copy, no installed plugin.
+  if [ -n "${FLEET_SCRIPT_ROOT:-}" ]; then
+    for _cand in \
+      "$_LD_LIB_DIR/../skills/ticket-flow/workflow.json" \
+      "$_LD_LIB_DIR/../ticket-flow/workflow.json"; do
+      [ -f "$_cand" ] && {
+        echo "$_cand"
+        return 0
+      }
+    done
+    echo "linear.sh: ticket-flow/workflow.json not found beside $_LD_LIB_DIR; FLEET_SCRIPT_ROOT is set, so the home folder and the installed plugin are not read" >&2
+    return 1
+  fi
+  # The second candidate is the file beside this lib folder in the synced
+  # layout (<folder>/lib + <folder>/ticket-flow), whichever folder that is.
   for _cand in \
     "$_LD_LIB_DIR/../skills/ticket-flow/workflow.json" \
+    "$_LD_LIB_DIR/../ticket-flow/workflow.json" \
     "$HOME/.claude/skills/ticket-flow/workflow.json"; do
     [ -f "$_cand" ] && {
       echo "$_cand"

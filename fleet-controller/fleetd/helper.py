@@ -49,19 +49,6 @@ four kinds of file are read from outside the root:
     They source pipeline lib files from the plugin folder beside their own
     or from the home folder, and most of them do not read
     `CLAUDE_SKILLS_LIB`;
-  - the event vocabulary. `events.sh` looks for
-    `ticket-flow/workflow.json` in a plugin layout beside its lib folder
-    (`<lib>/../skills/ticket-flow/`, which a root does not have) and then
-    in the home folder, never in the root. So every `emit_event` of a
-    control-run script (the verify-retry event, the gate-hold events and
-    comments, the board driver, the emit of a flow trigger, the finalize
-    step) checks the event name against the home copy, with no message,
-    while `flow.sh` reads the root's `workflow.json`: two copies that can
-    disagree. `events.sh` is a pipeline file and changes with the
-    script-root completion, not here;
-  - two pipeline scripts named by a literal home path
-    (`pipeline-postmortem.sh`, and `outbox-drain.sh` as
-    `pipeline-finalize.sh` calls it);
   - a `lib_dir` a caller hands a site in code (tests do) still wins.
 
 For that reason fleetd still runs the shared-scripts check (`lib_sync`)
@@ -262,11 +249,8 @@ INCOMPLETE_NOTICE = (
     f"but fleet-controller's own scripts (detection scan, dispatch, "
     f"reconcile, feedback, notify, score export) run from fleetd's install "
     f'folder and read pipeline lib files from beside that folder or from '
-    f'the home folder, events.sh checks event names against the home '
-    f"folder's ticket-flow/workflow.json while flow.sh reads the root's "
-    f'copy (the two can disagree), pipeline-finalize.sh calls two scripts '
-    f'by a home path, and fleetd still keeps the home copy in step. Do not '
-    f'use it in production yet')
+    f'the home folder, and fleetd still keeps the home copy in step. Do '
+    f'not use it in production yet')
 
 
 def script_root_refusal(environ=None):

@@ -17,6 +17,58 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.201.0, fleet-controller 0.98.0 (2026-12-10) — script-root completion, part 1: one `workflow.json` per folder; pipeline lookups take the script root's copy or fail when the setting is set
+
+Script-root completion, part 1 of 3. `FLEET_SCRIPT_ROOT` (a fleet-controller
+setting, unset by default) stays marked incomplete: fleet-controller's own
+scripts still read pipeline files outside the root. A layout step, not a
+protection: fleetd and its workers are one Linux user.
+
+- **One `workflow.json` per folder.** `events.sh`, `board-drivers/linear.sh`,
+  `board-drivers/recorder.sh`, `linear-labels.sh` and `ticket-preamble.sh`
+  look for `ticket-flow/workflow.json` beside their own lib folder
+  (`<lib>/../ticket-flow/`) after the plugin layout and before the home
+  folder. No new setting.
+- **With `FLEET_SCRIPT_ROOT` set** those five lookups read only the copies
+  beside their own lib folder, and these take the root's copy or nothing:
+  `flow.sh` in `gate-check.sh` and `flow-run.sh` (exit 127), the config check
+  script in `ticket-preamble.sh`, the post-mortem and the drain in
+  `pipeline-finalize.sh` (a warning each; the exit code stays the caller's),
+  and the lib folder of `outbox-drain.sh` (`<root>/lib`, which must hold
+  `board-drivers/`; exit 1). A missing file gives one message that names the
+  file and the setting. The home folder and the installed plugin are not
+  read. `FLOW_RUN_FLOW_SH` is still honoured first by `flow-run.sh`.
+- **Unset or empty: no change in the standard layouts.** Each lookup's order
+  was recorded from the code before this change, for eleven lookups in seven
+  layouts (a checkout, a checkout with an empty home, the synced home folder
+  alone, an installed plugin run from the home folder and from the install
+  folder, and two layouts with an older home folder), and the committed
+  fixture is compared byte for byte
+  (`lib/tests/fixtures/script-root/unset-lookups.tsv`).
+- **Default-path differences** (setting unset):
+  1. A folder that is not the home folder and holds both `lib/` and
+     `ticket-flow/workflow.json` (a hand-made copy of the synced layout) now
+     reads its own `workflow.json`; before, a script there read the home
+     copy. If the two copies already differed, an event name or a projected
+     label can now be judged by the other list.
+  2. In the synced home folder the same file is found one step earlier, so
+     its path is spelled `<home>/.claude/skills/lib/../ticket-flow/workflow.json`.
+  3. None for `flow.sh`, the config check, the post-mortem, the drain or the
+     drain's lib folder.
+- **Not covered:** `outbox-drain.sh` finding fleet-controller's
+  `fleet-notify.sh`; `approve.sh`, `reject.sh` and `pipeline-postmortem.sh`'s
+  own lookups; the flow lock's legacy path in fleet-controller; the fleet
+  scripts (parts 2 and 3).
+- **Known limit with the setting set:** a fleetd worker started with the
+  default environment mode inherits `FLEET_SCRIPT_ROOT`, so its pipeline
+  scripts follow the root too until part 2 keeps the name out of worker
+  environments. A root without `lib/board-drivers/` then fails every drain a
+  worker runs (exit 1, with the message above).
+- **fleet-controller 0.98.0** (tests and text only): the verify-retry event's
+  entry in `HOME_READERS` is empty, `TwoCopiesOfTheVocabulary` shows the
+  root's copy decides, and the "incomplete" notice, the env-check row and the
+  docs no longer name the vocabulary and the two home paths as open.
+
 ## fleet-controller 0.96.0 (2026-12-10) — follow-up to the log reads of 0.94.0: a put-off job that keeps failing is told and tried again; the bash read limit reads ASCII digits only; a cheaper scan
 
 fleet-controller only (0.95.0 is taken by another change). Four items a review of 0.94.0 left open. **Not a protection**, as 0.94.0 is not: fleetd and its workers are one Linux user.

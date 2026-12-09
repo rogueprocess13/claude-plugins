@@ -323,6 +323,16 @@ usage() {
 
 # ── Resolve flow.sh path dynamically ───────────────────────────────────────────
 _resolve_flow_sh() {
+  # Script root (FLEET_SCRIPT_ROOT, fleet-controller): the root's own copy, or
+  # nothing. With no flow.sh the gate writes no policy approval and holds.
+  if [ -n "${FLEET_SCRIPT_ROOT:-}" ]; then
+    if [ -f "${FLEET_SCRIPT_ROOT%/}/ticket-flow/flow.sh" ]; then
+      echo "${FLEET_SCRIPT_ROOT%/}/ticket-flow/flow.sh"
+    else
+      echo "gate-check.sh: ${FLEET_SCRIPT_ROOT%/}/ticket-flow/flow.sh not found; FLEET_SCRIPT_ROOT is set, so the home folder and the installed plugin are not read" >&2
+    fi
+    return 0
+  fi
   if [ -f "$HOME/.claude/skills/ticket-flow/flow.sh" ]; then
     echo "$HOME/.claude/skills/ticket-flow/flow.sh"
   elif command -v find &>/dev/null; then

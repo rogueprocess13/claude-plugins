@@ -100,7 +100,9 @@ _srf_install() {
 
 # srf_build <layout> <dir> — sets SRF_HOME, SRF_CWD, SRF_LIB (the lib the
 # lookups run from), SRF_FLOWDIR (the ticket-flow folder beside it),
-# SRF_CHECKOUT, SRF_INSTALL, SRF_ROOT (empty when the layout has none).
+# SRF_CHECKOUT, SRF_INSTALL, SRF_ROOT (empty when the layout has none), and
+# SRF_ERR (the file that holds the last lookup's stderr; its exit code is in
+# $SRF_CWD/rc.txt).
 srf_build() {
   local layout="$1" dir="$2"
   SRF_HOME="$dir/home"
@@ -109,6 +111,7 @@ srf_build() {
   SRF_INSTALL=""
   SRF_ROOT=""
   mkdir -p "$SRF_HOME" "$SRF_CWD"
+  SRF_ERR="$SRF_CWD/stderr.txt"
   case "$layout" in
   checkout)
     SRF_CHECKOUT="$dir/co/ticket-auto-pipeline"
@@ -272,12 +275,10 @@ srf_drivers() {
 
 # srf_pick <site> <drivers dir> [NAME=value ...] — run one lookup. Prints the
 # label of the copy it took ("none" for nothing; "<label>!absent" when the
-# lookup named a file that is not there). SRF_RC is the lookup's exit code,
-# SRF_ERR the file holding its stderr.
+# lookup named a file that is not there).
 srf_pick() {
   local site="$1" drv="$2" out pick
   shift 2
-  SRF_ERR="$SRF_CWD/stderr.txt"
   pick="$SRF_CWD/pick.txt"
   : >"$pick"
   : >"$SRF_ERR"
@@ -309,6 +310,7 @@ srf_pick() {
     fi
     ;;
   esac
+  printf '%s\n' "$SRF_RC" >"$SRF_CWD/rc.txt"
   printf '%s\n' "${out:-none}"
 }
 

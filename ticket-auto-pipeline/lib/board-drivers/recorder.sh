@@ -54,8 +54,23 @@ _RD_EVENT_RE='^[a-z0-9-]+$'
 # Same chain linear.sh uses, anchored at this file, never $PWD.
 _recorder_workflow_json() {
   local cand found
+  # Script root (FLEET_SCRIPT_ROOT, fleet-controller): only the copies beside
+  # this file's own lib folder are read. No home copy, no installed plugin.
+  if [ -n "${FLEET_SCRIPT_ROOT:-}" ]; then
+    for cand in \
+      "$_RD_LIB_DIR/../skills/ticket-flow/workflow.json" \
+      "$_RD_LIB_DIR/../ticket-flow/workflow.json"; do
+      if [ -f "$cand" ]; then
+        echo "$cand"
+        return 0
+      fi
+    done
+    echo "recorder.sh: ticket-flow/workflow.json not found beside $_RD_LIB_DIR; FLEET_SCRIPT_ROOT is set, so the home folder and the installed plugin are not read" >&2
+    return 0
+  fi
   for cand in \
     "$_RD_LIB_DIR/../skills/ticket-flow/workflow.json" \
+    "$_RD_LIB_DIR/../ticket-flow/workflow.json" \
     "$HOME/.claude/skills/ticket-flow/workflow.json"; do
     if [ -f "$cand" ]; then
       echo "$cand"

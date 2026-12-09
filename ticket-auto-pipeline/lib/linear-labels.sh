@@ -49,6 +49,15 @@ fi
 
 _ll_workflow_json() {
   local wf="$_LL_DIR/../skills/ticket-flow/workflow.json"
+  [ -f "$wf" ] || wf="$_LL_DIR/../ticket-flow/workflow.json"
+  # Script root (FLEET_SCRIPT_ROOT, fleet-controller): no home copy. A caller
+  # that finds no file uses its built-in label list, as before.
+  if [ -n "${FLEET_SCRIPT_ROOT:-}" ]; then
+    [ -f "$wf" ] ||
+      echo "linear-labels.sh: ticket-flow/workflow.json not found beside $_LL_DIR; FLEET_SCRIPT_ROOT is set, so the home folder and the installed plugin are not read" >&2
+    echo "$wf"
+    return 0
+  fi
   [ -f "$wf" ] || wf="$HOME/.claude/skills/ticket-flow/workflow.json"
   echo "$wf"
 }
