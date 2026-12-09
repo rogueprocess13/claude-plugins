@@ -13,6 +13,13 @@ preamble, `gh`); a worker is not a helper (`spawn_backend.py` starts those).
         the row and calls `start(env)`.
     script_lib_dir()
         The folder that holds the pipeline's lib scripts, in today's order.
+    environ_with(names)
+        fleetd's own environment plus the names a call site sets: the `env`
+        of a helper that needs more than it would inherit. With
+        `worker_env.py` this is the only module that may copy fleetd's
+        whole environment (`tests/test_helper_env_static.py`).
+    text_arg(value)
+        A value as one argument of a fixed `bash -c` text.
 
 `helpers.tsv` has one row per helper id. A call with an id that has no row
 still runs, exactly as the call site asks, and prints one warning line per
@@ -27,17 +34,28 @@ folder laid out like the synced skills folder (`lib/`, `ticket-flow/`,
     `<root>/lib`, whatever fleetd's own environment says, because the scripts
     find their sibling files through that name.
 
-The setting is incomplete in this version and is not for production use.
-Helpers started by the one module that does not use this call point yet
-(`supervisor.py`) run the root's script but keep the environment they have
-today, so that script finds its sibling files in the home folder: a mixed
-copy. `fleet-notify.sh`, whoever starts it, sources `manifest-read.sh` and
-`linear-api.sh` from beside itself or from the home folder and does not
-read `CLAUDE_SKILLS_LIB`. For that reason fleetd still runs
-the shared-scripts check (`lib_sync`) with the setting set, prints one line
-at start, and the env check shows a `warn` row. Two pipeline scripts also
-name the home folder literally (`pipeline-postmortem.sh`, and
-`outbox-drain.sh` as `pipeline-finalize.sh` calls it).
+Every fleetd module starts its helpers here, so with the setting set each
+helper has the root's lib folder as `CLAUDE_SKILLS_LIB` and each lookup of a
+pipeline script by fleetd answers inside the root.
+
+The setting is still incomplete and is not for production use, because
+three kinds of file are read from outside the root:
+
+  - fleet-controller's own scripts. fleetd runs them from its own install
+    folder (`fleet-detect.sh`, `fleet-dispatch.sh`, `fleet-reconcile.sh`,
+    `fleet-feedback.sh`, `fleet-notify.sh`, `run-score-export.sh`,
+    `fleet-env-check.sh`, `lib-sync-check.sh`). They are not in the root.
+    They source pipeline lib files from the plugin folder beside their own
+    or from the home folder, and most of them do not read
+    `CLAUDE_SKILLS_LIB`;
+  - two pipeline scripts named by a literal home path
+    (`pipeline-postmortem.sh`, and `outbox-drain.sh` as
+    `pipeline-finalize.sh` calls it);
+  - a `lib_dir` a caller hands a site in code (tests do) still wins.
+
+For that reason fleetd still runs the shared-scripts check (`lib_sync`)
+with the setting set, prints one line at start, and the env check shows a
+`warn` row.
 
 It is a layout step, not a protection: fleetd and its workers are one Linux
 user, so a worker can write the folder the setting names as easily as any
@@ -45,6 +63,13 @@ other. A later step points the setting at a folder workers cannot write.
 
 The table lookup and the warning are bookkeeping. Outside strict mode they
 never raise and never stop or delay a helper.
+
+With `FLEET_CONTROL_STATE_DIR` set, the names (never a value) of each
+helper's environment are kept in `<control directory>/helper-env-report.json`
+(`worker_env.py`, kind helper). Best-effort: the names are noted in memory
+before the start, the file is written after the helper has ended and only
+when a name is new, and no failure of either reaches the caller. Unset: no
+note, no file.
 
 Stdlib only.
 """
@@ -57,6 +82,9 @@ from pathlib import Path
 SCRIPT_ROOT_SETTING = 'FLEET_SCRIPT_ROOT'
 SKILLS_LIB_NAME = 'CLAUDE_SKILLS_LIB'
 STRICT_NAME = 'FLEETD_HELPER_STRICT'
+# `control_state.CONTROL_SETTING`; read here by name so that a helper start
+# with the setting unset imports nothing.
+_CONTROL_SETTING = 'FLEET_CONTROL_STATE_DIR'
 
 TABLE = Path(__file__).resolve().parent / 'helpers.tsv'
 COLUMNS = ('id', 'script', 'zone', 'groups', 'extra_names', 'cwd',
@@ -217,11 +245,13 @@ DISPATCH_TABLE_IN_ROOT = os.path.join('ticket-flow', 'dispatch-table.json')
 
 # Said once at start and in the env check while the setting is incomplete.
 INCOMPLETE_NOTICE = (
-    f'{SCRIPT_ROOT_SETTING} is set. It is incomplete in this version: the '
-    f"helpers of supervisor.py run the "
-    f"root's scripts with sibling files from the home folder, "
-    f'fleet-notify.sh reads two pipeline lib files from beside itself or '
-    f'the home folder, and fleetd '
+    f'{SCRIPT_ROOT_SETTING} is set. It is incomplete in this version: '
+    f"every helper gets the root's lib folder and fleetd finds the "
+    f"pipeline's scripts only inside the root, but fleet-controller's own "
+    f'scripts (detection scan, dispatch, reconcile, feedback, notify, '
+    f"score export) run from fleetd's install folder and read pipeline lib "
+    f'files from beside that folder or from the home folder, '
+    f'pipeline-finalize.sh calls two scripts by a home path, and fleetd '
     f'still keeps the home copy in step. Do not use it in production yet')
 
 
@@ -296,6 +326,64 @@ def helper_env(env, environ=None):
     return out
 
 
+def environ_with(names=None):
+    """fleetd's own environment plus `names`, as a new dict: the `env` of a
+    helper whose call site sets names of its own. A later value wins, and a
+    value is kept as given (`None` included), as `{**os.environ, ...}` did.
+    Built by `worker_env.build_env` for the helper kind, which drops
+    nothing in this version."""
+    from fleetd import worker_env
+    return worker_env.build_env(worker_env.KIND_HELPER,
+                                worker_env.MODE_INHERIT, os.environ,
+                                names, None)
+
+
+def text_arg(value):
+    """`value` as one argument of a fixed `bash -c` text, with the meaning
+    `shlex.quote` gave it when such a text was built from values: nothing
+    (`None`, the empty string) is the empty argument, and any other value
+    must be a text (`TypeError` if not)."""
+    if not value:
+        return ''
+    if not isinstance(value, str):
+        raise TypeError(
+            f'expected a text argument, not {type(value).__name__}')
+    return value
+
+
+# ── The names-only report ─────────────────────────────────────────────────
+
+def _report_note(helper_id, env):
+    """Note the names of one helper's environment for the names-only
+    report. Nothing with `FLEET_CONTROL_STATE_DIR` unset. Never raises and
+    never waits."""
+    try:
+        if helper_id is None or not os.environ.get(_CONTROL_SETTING):
+            return
+        from fleetd import worker_env
+        found = _rows().get(helper_id) or {}
+        worker_env.note_helper(helper_id, env, os.environ,
+                               found.get('extra_names', ''))
+    except Exception:  # noqa: BLE001 - the report never stops a helper
+        pass
+
+
+def _report_flush():
+    """Write the report when a name was new, after a helper has ended.
+    Nothing with `FLEET_CONTROL_STATE_DIR` unset. Never raises."""
+    try:
+        if not os.environ.get(_CONTROL_SETTING):
+            return
+        from fleetd import control_state, worker_env
+        if not worker_env.helper_report_pending():
+            return
+        if not control_state.split():
+            return
+        worker_env.flush_helper_report(control_state.control_root(''))
+    except Exception:  # noqa: BLE001 - the report never stops a helper
+        pass
+
+
 # ── The call point ────────────────────────────────────────────────────────
 
 def run_helper(helper_id, argv, **options):
@@ -307,7 +395,11 @@ def run_helper(helper_id, argv, **options):
     _note(helper_id)
     if configured_root() is not None:
         options['env'] = helper_env(options.get('env'))
-    return subprocess.run(argv, **options)
+    _report_note(helper_id, options.get('env'))
+    try:
+        return subprocess.run(argv, **options)
+    finally:
+        _report_flush()
 
 
 def run_helper_group(helper_id, start, env=None, apply_root=True):
@@ -318,7 +410,12 @@ def run_helper_group(helper_id, start, env=None, apply_root=True):
     whose subject is the home copy)."""
     if helper_id is not None:
         _note(helper_id)
-    return start(helper_env(env) if apply_root else env)
+    env = helper_env(env) if apply_root else env
+    _report_note(helper_id, env)
+    try:
+        return start(env)
+    finally:
+        _report_flush()
 
 
 def main(argv=None):

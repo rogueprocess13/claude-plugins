@@ -47,7 +47,9 @@ class DetectionScanEnv(unittest.TestCase):
             self.assertNotIn('FLEETD_SCAN', os.environ)
 
         self.assertEqual(result, {'pipelines': []})
-        self.assertIn('fleet_detect_all', seen['argv'][-1])
+        # The text of the `bash -c` call; the script and the workspace follow
+        # it as arguments.
+        self.assertIn('fleet_detect_all', seen['argv'][2])
         self.assertIsNotNone(seen['env'])
         self.assertEqual(seen['env'].get('FLEETD_SCAN'), '1')
 

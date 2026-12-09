@@ -19,4 +19,5 @@ pusher.py	4
 store.py	4
 supervisor.py	32
 version_drift.py	2
-worker_env.py	1
+# The helper kind's names-only report (helper-env-report.json): a control file with no resolver kind, as the worker report beside it. Written only under the control directory.
+worker_env.py	2

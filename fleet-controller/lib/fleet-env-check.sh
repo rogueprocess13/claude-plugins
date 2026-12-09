@@ -311,7 +311,7 @@ elif [ -z "$_sr_py" ] || ! command -v python3 &>/dev/null; then
 else
   _sr_out=$(python3 "$_sr_py" script-root 2>/dev/null) || true
   if [ -z "$_sr_out" ]; then
-    _var "SCRIPT_ROOT" "warn" "set" "env" "incomplete in this version, do not use in production yet: the helpers of supervisor.py run this folder's scripts with sibling files from the home folder, fleet-notify.sh reads two pipeline lib files from beside itself or the home folder, and fleetd still keeps the home copy in step; a layout step, not a protection (one Linux user)"
+    _var "SCRIPT_ROOT" "warn" "set" "env" "incomplete in this version, do not use in production yet: every helper gets this folder's lib and fleetd finds the pipeline's scripts only inside it, but fleet-controller's own scripts (detection scan, dispatch, reconcile, feedback, notify, score export) run from fleetd's install folder and read pipeline lib files from beside that folder or from the home folder, pipeline-finalize.sh calls two scripts by a home path, and fleetd still keeps the home copy in step; a layout step, not a protection (one Linux user)"
   else
     IFS=$'\t' read -r _sr_code _sr_setting _sr_msg <<<"$_sr_out"
     _var "SCRIPT_ROOT" "fail" "$_sr_code" "$_sr_setting" "FAIL script-root: $_sr_msg — fleetd refuses to start"

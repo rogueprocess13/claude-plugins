@@ -27,20 +27,20 @@ A site belongs to one or more of these classes:
 | `preamble.run_preamble` | `ticket-preamble.sh`, which reads project settings files |
 | `gate_hold.py` (gate probe, hold comment, `needs-info` triggers) | `gate-check.sh`, `flow.sh`, tracker calls |
 | `pusher.py` | `board-cursor.sh` and the board drivers |
-| `supervisor.py`: detection scan, `_bash_dispatch`, merge-poll sweep, score export sweep | `fleet-detect.sh`, `fleet-dispatch.sh`, `merge-poll.sh`, `run-score-export.sh` |
+| `supervisor.py`: detection scan, epic dispatch and stop (`_bash_dispatch`), orphan reconcile, predicted confidence, the notices, the verify-retry event, merge-poll sweep, score export sweep | `fleet-detect.sh`, `fleet-dispatch.sh`, `fleet-reconcile.sh`, `fleet-feedback.sh`, `fleet-notify.sh`, `events.sh`, `merge-poll.sh`, `run-score-export.sh` |
 | `__main__.py` startup check | `fleet-env-check.sh` |
 | `lib_sync.check` | the installed plugin's sync hook, which rewrites the shared script folder |
 | `worker_env.preflight` (from `fleet-env-check.sh`, `allowlist` mode only) | `git --version`, `gh auth status`, the worker binary's `--version`, with the worker's allow-list environment, not the whole one |
 | `Supervisor.spawn_worker` | the worker itself: `worker_env` is a copy of fleetd's environment |
 | `Supervisor.maybe_spawn_otel`, `maybe_spawn_observer` | the two sidecars: fleetd's whole environment in both modes of `FLEET_WORKER_ENV_MODE` |
 
-**One call point, since 0.87.0 (interim).** The helper starts of `orchestration.py`, `phase_dispatch.py`, `preamble.py`, `router_step.py`, `lib_sync.py` and `__main__.py` go through `fleetd/helper.py` (`run_helper`, `run_helper_group`), and `fleetd/helpers.tsv` has a row for each. Every row above still stands: the call point hands the environment on as the call site built it. Since 0.89.0 the helper starts of `gate_hold.py` and `pusher.py` go through it too, and none of their `bash -c` texts is built from a value. The rows of `supervisor.py` do not use the call point yet.
+**One call point, since 0.87.0 (interim).** The helper starts of `orchestration.py`, `phase_dispatch.py`, `preamble.py`, `router_step.py`, `lib_sync.py` and `__main__.py` go through `fleetd/helper.py` (`run_helper`, `run_helper_group`), and `fleetd/helpers.tsv` has a row for each. Every row above still stands: the call point hands the environment on as the call site built it. Since 0.89.0 the helper starts of `gate_hold.py` and `pusher.py` go through it too, and none of their `bash -c` texts is built from a value. Since 0.91.0 the rows of `supervisor.py` use it too, and none of its `bash -c` texts is built from a value. Every fleetd module that needs fleetd's environment plus names of its own asks `helper.environ_with` or builds it as before; a static test (`fleetd/tests/test_helper_env_static.py`) holds the count of whole-environment copies outside `helper.py` and `worker_env.py` in a file that only shrinks.
 
-**Script root, since 0.87.0 (interim, incomplete, not for production use).** With `FLEET_SCRIPT_ROOT` set, the lookups of the script folder and of the dispatch table answer only inside the folder it names, and the helpers of the moved modules are told that folder through `CLAUDE_SKILLS_LIB`. This narrows class S for those sites to one folder; it does not close it. Open, by name:
+**Script root, since 0.87.0 (interim, incomplete, not for production use).** With `FLEET_SCRIPT_ROOT` set, the lookups of the script folder and of the dispatch table answer only inside the folder it names, and since 0.91.0 every helper fleetd starts is told that folder through `CLAUDE_SKILLS_LIB`. A pipeline script that fleetd starts itself, and each sibling it sources, is then read from the root only. This narrows class S for those sites to one folder; it does not close it. "Every control-run script is read from inside the root" is **not** true yet. Open, by name:
 
-- The helpers of `supervisor.py` run the root's script with today's environment (those of `gate_hold.py` and `pusher.py` are told the root since 0.89.0), so that script finds its sibling files in the home folder. fleetd therefore still runs `lib_sync.check` with the setting set, and warns at start.
+- fleet-controller's own scripts are not in the root. fleetd runs them from its install folder (`fleet-detect.sh`, `fleet-dispatch.sh`, `fleet-reconcile.sh`, `fleet-feedback.sh`, `fleet-notify.sh`, `run-score-export.sh`; at start `fleet-env-check.sh`; each cycle `lib-sync-check.sh`). They source pipeline lib files from the plugin folder beside their own or, in an installed plugin, from the home folder, and most do not read `CLAUDE_SKILLS_LIB`. The setting moves none of those reads. Per helper, with the real scripts (`fleetd/tests/test_script_root_supervisor.py`, `HOME_READERS`): the notices read `log-dir.sh` and `manifest-read.sh`; predicted confidence adds `planner-context-extract.sh`; the score export reads `exit-path.sh` and `log-dir.sh`; the orphan reconcile and the epic stop read fifteen files (among them `linear-api.sh`, `events.sh`, `manifest-write.sh`, `epic-branch.sh`, `flow-lock.sh`); the detection scan and the epic dispatch read those and eight more (the readiness checks). A run reaches only the files its path sources, so each list is a lower bound. To fix: one lookup in the fleet scripts that the root controls, or the fleet scripts' pipeline files inside the root. fleetd therefore still runs `lib_sync.check` with the setting set, and warns at start.
 - `pipeline-postmortem.sh`, and `outbox-drain.sh` as `pipeline-finalize.sh` calls it, name the home folder literally.
-- `fleet-notify.sh` (fleet-controller's own script, beside fleetd's code) sources `manifest-read.sh` and `linear-api.sh` from the checkout path beside itself or from the home folder and does not read `CLAUDE_SKILLS_LIB`. Every caller is affected (`pusher._notify_stalled`, and the notices of `supervisor.py`). To fix with the `supervisor.py` move or the pipeline work: one lookup that the root controls.
+- A `lib_dir` a caller hands a site in code wins over the root (tests do this; no production caller does).
 - The folder is writable by a worker while both sides are one Linux user. fleetd refuses a root that is reached through a symbolic link at start; it does not watch the folder afterwards.
 
 It is a layout step. It becomes a protection only when workers are a second Linux user and the folder is one they cannot write.
@@ -60,6 +60,20 @@ It is a layout step. It becomes a protection only when workers are a second Linu
 | operator list | whatever `FLEET_WORKER_ENV_ALLOW` names, except a never-list name |
 
 Neither mode is a boundary while both sides are one user: a worker can read fleetd's own environment from `/proc`. `fleetd/tests/test_worker_env_children.py` holds what a worker's own environment and the files fleetd writes at a spawn carry.
+
+### Helper environment: what the second user needs
+
+Built in 0.91.0: a helper kind in `fleetd/worker_env.py`, which gives every helper the environment it has today (nothing is dropped), and a names-only report, `<control directory>/helper-env-report.json`, written only with `FLEET_CONTROL_STATE_DIR` set. Per helper id it lists the names the environment held and the names a narrowing by the worker lists would drop. It is a list to read, not a control.
+
+Not built, and required before workers are a second Linux user:
+
+- A narrowed environment per helper: a base set with a fixed `PATH` and a control-owned `HOME`; the setting names of the generated list; the credential groups of the helper's row in `helpers.tsv` and no others; the names the row's call site adds.
+- A never-list for helpers that adds `BASH_ENV`, `ENV`, `LD_*`, `PYTHON*`, `GH_CONFIG_DIR`, `XDG_CONFIG_HOME`, `GIT_*` and `CLAUDE_SKILLS_LIB` (set by fleetd only) to the worker never-list.
+- Rows marked `untraced` in `helpers.tsv` traced to real groups first: a row that is not traced cannot be narrowed.
+- The seven fleetd modules that still copy the whole environment themselves (`fixtures/helper-env/whole-env-baseline.tsv`) moved to the builder, so one switch reaches every helper.
+- The switch turned on only after a live run in a deployment with the second user, with the report read first. A managed deployment then refuses to start with whole-environment helpers.
+
+Until then every row of the table above stands: a helper gets all of fleetd's environment.
 
 ## 2. Child processes with a named environment (S)
 

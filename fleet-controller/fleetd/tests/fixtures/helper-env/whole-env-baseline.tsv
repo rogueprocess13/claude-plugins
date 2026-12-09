@@ -1,0 +1,13 @@
+# module<TAB>count of whole-environment copies (os.environ.copy(),
+# dict(os.environ), {**os.environ}, env=os.environ) in fleetd/<module>.
+# Only fleetd/helper.py and fleetd/worker_env.py may hold one; these are the
+# sites that existed when the rule was made. A count above its line fails
+# fleetd/tests/test_helper_env_static.py. The file only shrinks: lower a line
+# when a site moves to helper.environ_with, remove it at zero.
+__main__.py	1
+gate_hold.py	3
+orchestration.py	4
+phase_dispatch.py	2
+preamble.py	1
+pusher.py	1
+router_step.py	1

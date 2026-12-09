@@ -9,6 +9,11 @@ inherits), in four environments: no `CLAUDE_SKILLS_LIB`; one inherited from
 fleetd's own; one set to the empty string; and the first again without the
 tests' strict switch, as fleetd itself runs.
 
+Seven functions are meant to differ, and only in their argument list
+(`_meant_to_change`): the detection scan, the three notices whose text was
+built from quoted values, the verify-retry event, and the dispatch and stop
+of an epic. The other seven equal the fixture in full (`UNCHANGED`).
+
 Worker and sidecar starts are not helpers (`spawn_backend.py` starts them)
 and are not recorded here.
 
@@ -61,10 +66,103 @@ NO_START = {
 NEVER_STARTS = {'supervisor._notify_gate_stop.no_code'}
 
 
+_FLEET_LIB = '<TMP>/fleet-lib'
+_LIB = '<TMP>/plugin/lib'
+_STATE = '<TMP>/state'
+_SPACE = '<TMP>/work space'
+# The recorder's awkward value: a space, both quotes, `$(`, a backtick,
+# `;`, a glob and a non-ASCII letter.
+_ODD = 'a b\'c"d$(e)`f`;g*h \u00e9'
+
+_DETECT = 'source "$1" && fleet_detect_all "$2"'
+_EVENT = 'source "$1" && fleet_notify_worker_event "$2" "$3" "$4" "$5"'
+_STOP = 'source "$1" && fleet_notify_gate_stop "$2" "$3" "$4" "$5"'
+_HOLD = 'source "$1" && fleet_notify_hold "$2" "$3" "$4"'
+_EMIT = 'source "$1" && emit_event "$2" verify-failed-retrying "$3"'
+_DISPATCH = ('source "$1" && FLEET_DRY_RUN="$2" fleet_dispatch_initiative '
+             '"$FLEET_DISPATCH_EPIC" "$FLEET_DISPATCH_STATE_DIR"')
+_STOP_EPIC = ('source "$1" && fleet_stop_initiative "$FLEET_STOP_EPIC" '
+              '"$FLEET_STOP_REASON" "$FLEET_STOP_STATE_DIR"')
+
+
+def _bash(text, *args):
+    return [['bash', '-c', text, 'bash', *args]]
+
+
 def _meant_to_change(scenario):
     """{site: [argument list of each start]} for the sites whose start is
-    meant to differ from the fixture. None yet: the module is unchanged."""
-    return {}
+    meant to differ from the fixture. Their `bash -c` text was built from
+    values; it is now a constant and each value is an argument. Options and
+    environment stay as recorded. A value that was nothing (`None`) is the
+    empty argument, as it was the empty word in the text."""
+    notify = _FLEET_LIB + '/fleet-notify.sh'
+    detect = _FLEET_LIB + '/fleet-detect.sh'
+    dispatch = _FLEET_LIB + '/fleet-dispatch.sh'
+    events = _LIB + '/events.sh'
+    site = 'supervisor.'
+    sup = 'supervisor.Supervisor.'
+    emit = site + '_emit_verify_failed_retrying'
+    out = {
+        site + 'DetectionCycle.run': _bash(_DETECT, detect, _SPACE),
+        site + 'DetectionCycle.run.cache': _bash(_DETECT, detect, _STATE),
+        site + 'DetectionCycle.run.default_lib': _bash(
+            _DETECT, '<REPO>/fleet-controller/lib/fleet-detect.sh', _STATE),
+        site + '_notify_worker_event': _bash(
+            _EVENT, notify, 'TST-1', _STATE, 'crashed', 'exit 3'),
+        site + '_notify_worker_event.no_detail': _bash(
+            _EVENT, notify, 'TST-1', _STATE, 'dead-lettered', ''),
+        site + '_notify_worker_event.none': _bash(
+            _EVENT, notify, '', _STATE, '', ''),
+        site + '_notify_worker_event.odd': _bash(
+            _EVENT, notify, _ODD, _SPACE, '-x', _ODD + '\n2'),
+        site + '_notify_gate_stop': _bash(
+            _STOP, notify, 'TST-1', _STATE, 'EXEC_NO_ARTIFACT', 'no plan'),
+        site + '_notify_gate_stop.env': _bash(
+            _STOP, notify, 'TST-1', _STATE, 'EXEC_NO_ARTIFACT', ''),
+        site + '_notify_gate_stop.none': _bash(
+            _STOP, notify, '', _STATE, 'EXEC_NO_ARTIFACT', ''),
+        site + '_notify_gate_stop.odd': _bash(
+            _STOP, notify, _ODD, _SPACE, _ODD, _ODD),
+        emit: _bash(_EMIT, events, 'TST-1', '{"attempt": 2, "max": 3}'),
+        emit + '.none': _bash(
+            _EMIT, events, '', '{"attempt": null, "max": null}'),
+        emit + '.odd': _bash(
+            _EMIT, events, _ODD, json.dumps({'attempt': _ODD, 'max': 3})),
+        emit + '.default_lib': _bash(
+            _EMIT, '<REPO>/ticket-auto-pipeline/lib/events.sh', 'TST-1',
+            '{"attempt": 1, "max": 3}'),
+        site + '_notify_hold': _bash(
+            _HOLD, notify, 'TST-1', _STATE, 'created'),
+        site + '_notify_hold.none': _bash(_HOLD, notify, '', _STATE, ''),
+        site + '_notify_hold.odd': _bash(_HOLD, notify, _ODD, _SPACE, _ODD),
+        sup + 'dispatch_epic': _bash(_DISPATCH, dispatch, 'false'),
+        sup + 'dispatch_epic.dry_run': _bash(_DISPATCH, dispatch, 'true'),
+        sup + 'dispatch_epic.resume': _bash(
+            _DISPATCH + ' --resume', dispatch, 'false'),
+        sup + 'dispatch_epic.dry_run_resume': _bash(
+            _DISPATCH + ' --resume', dispatch, 'true'),
+        sup + 'dispatch_epic.none': _bash(_DISPATCH, dispatch, 'false'),
+        sup + 'stop_epic': _bash(_STOP_EPIC, dispatch),
+        sup + 'stop_epic.no_reason': _bash(_STOP_EPIC, dispatch),
+        sup + 'stop_epic.odd': _bash(_STOP_EPIC, dispatch),
+    }
+    for name in NO_START.get(scenario, ()):
+        if name in out:
+            out[name] = []
+    return out
+
+
+# The sites whose start equals the fixture in full: their text was a
+# constant before, with every value in the environment or an argument.
+UNCHANGED = {
+    'supervisor._read_confidence_predicted',
+    'supervisor._notify_gate_held',
+    'supervisor.Supervisor.reconcile_orphaned_tickets',
+    'supervisor.Supervisor._notify_version_drift',
+    'supervisor.Supervisor._bash_dispatch',
+    'supervisor.Supervisor._merge_poll_sweep',
+    'supervisor.Supervisor._score_export_sweep',
+}
 
 
 def _starting_functions():
@@ -144,6 +242,19 @@ class SupervisorParity(unittest.TestCase):
                         len([c for c in calls if 'argv' in c]), expected)
                     # No site raised while it was recorded.
                     self.assertEqual([c for c in calls if 'raised' in c], [])
+
+    def test_the_sites_meant_to_change_are_the_text_built_ones(self):
+        changed = {_base(s) for s in _meant_to_change('plain')}
+        every = set(STARTS) | set(THROUGH_RUNNER)
+        self.assertEqual(changed | UNCHANGED, every)
+        self.assertEqual(changed & UNCHANGED, set())
+        # A changed text holds no value: only `$` names and fixed words.
+        for site, starts in _meant_to_change('plain').items():
+            for argv in starts:
+                with self.subTest(site=site):
+                    self.assertEqual(argv[:2], ['bash', '-c'])
+                    self.assertNotIn('<TMP>', argv[2])
+                    self.assertNotIn('TST-', argv[2])
 
     def test_no_site_gained_or_lost_a_start(self):
         for scenario, recorded in self.now.items():

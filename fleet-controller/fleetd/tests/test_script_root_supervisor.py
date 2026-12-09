@@ -1,0 +1,322 @@
+"""`FLEET_SCRIPT_ROOT` and the helpers of `supervisor.py`, with the real
+scripts.
+
+Three copies of the real scripts are made, and every copied file gets one
+added line that appends its copy and name to a mark file when it is run or
+sourced:
+
+  root     the pipeline's scripts, laid out like the synced skills folder;
+           `FLEET_SCRIPT_ROOT` names it
+  home     the same scripts under `~/.claude/skills`
+  install  fleet-controller's own `lib`, in a folder with no pipeline
+           plugin beside it (the layout of an installed plugin)
+
+Each helper of `supervisor.py` is then started for real, once with the
+setting unset and once with it set. The marks say which copy each file was
+read from.
+
+What this shows, and the notice at start says (`helper.INCOMPLETE_NOTICE`):
+
+  - a pipeline script that fleetd starts itself, and each sibling that
+    script finds through `CLAUDE_SKILLS_LIB`, is read from the root only;
+  - fleet-controller's own scripts are read from the install folder in both
+    layouts, and the pipeline files THEY source are read from the home
+    folder in both layouts. `HOME_READERS` holds that list per helper. It is
+    what is left before "every control-run script is read from inside the
+    root" is true. The list may only shrink.
+
+A run reaches only the files its path sources: a file a script would
+source on another path (a ticket that exists, a tracker that answers) is
+not seen here. `curl` and `gh` are replaced by programs that fail at once,
+so nothing leaves the machine.
+
+A layout step, not a protection: fleetd and its workers are one Linux user,
+and these tests show which folder is read, not who can write it.
+"""
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+_PLUGIN_ROOT = Path(__file__).resolve().parent.parent.parent
+if str(_PLUGIN_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PLUGIN_ROOT))
+
+from fleetd import helper  # noqa: E402
+from fleetd import supervisor as sup_mod  # noqa: E402
+
+SETTING = helper.SCRIPT_ROOT_SETTING
+_REPO = _PLUGIN_ROOT.parent
+_PIPELINE = _REPO / 'ticket-auto-pipeline'
+
+# helper -> the pipeline files it may still read from the home folder with
+# the setting set (it reads them there with the setting unset too). Only
+# shrinks: when a script learns to read the root, its entry goes; a file
+# that is not listed fails. An empty tuple: nothing from the home folder.
+_NOTIFY = ('log-dir.sh', 'manifest-read.sh')
+_QUEUE = (
+    'branch-directive-check.sh', 'claude-md-field.sh', 'config.sh',
+    'epic-branch.sh', 'error-handler.sh', 'events.sh', 'fence-check.sh',
+    'flow-lock.sh', 'heartbeat.sh', 'linear-api.sh', 'log-dir.sh',
+    'manifest-read.sh', 'manifest-write.sh', 'planned-ticket-check.sh',
+    'planner-context-extract.sh',
+)
+_READINESS = (
+    'audit-ac-testability.sh', 'audit-test-data-check.sh', 'design-ref.sh',
+    'dor-body-v2.sh', 'dor-check.sh', 'planned-ticket-body-check.sh',
+    'planner-artifacts.sh', 'vplan-parse.sh',
+)
+HOME_READERS = {
+    'predicted confidence': ('log-dir.sh', 'manifest-read.sh',
+                             'planner-context-extract.sh'),
+    'detection scan': _QUEUE + _READINESS,
+    'worker notice': _NOTIFY,
+    'gate-stop notice': _NOTIFY,
+    'verify-retry event': (),
+    'hold notice': _NOTIFY,
+    'gate-held notice': _NOTIFY,
+    'orphan reconcile': _QUEUE,
+    'version notice': _NOTIFY,
+    'epic dispatch': _QUEUE + _READINESS,
+    'epic stop': _QUEUE,
+    'merge poll': (),
+    'score export': ('exit-path.sh', 'log-dir.sh'),
+}
+# The two helpers that are a pipeline script fleetd starts itself.
+IN_ROOT = ('verify-retry event', 'merge poll')
+
+
+def _copy_marked(source, target, label, mark):
+    """Copy the `.sh` files of `source` (not its tests) to `target`; each
+    gets a second line that appends `<label>:<path>` to the mark file."""
+    line = "printf '%s\\n' '{}:{}' >> '{}'\n"
+    for path in sorted(source.rglob('*')):
+        rel = path.relative_to(source)
+        if 'tests' in rel.parts or not path.is_file():
+            continue
+        out = target / rel
+        out.parent.mkdir(parents=True, exist_ok=True)
+        if path.suffix != '.sh':
+            shutil.copy2(path, out)
+            continue
+        lines = path.read_text().splitlines(keepends=True)
+        added = line.format(label, rel.as_posix(), mark)
+        at = 1 if lines and lines[0].startswith('#!') else 0
+        out.write_text(''.join(lines[:at] + [added] + lines[at:]))
+        out.chmod(0o755)
+
+
+def plant_skills(folder, label, mark):
+    """The pipeline's scripts in the layout of the synced skills folder."""
+    _copy_marked(_PIPELINE / 'lib', folder / 'lib', label, mark)
+    for skill in ('ticket-flow', 'ticket-detect-resume'):
+        _copy_marked(_PIPELINE / 'skills' / skill, folder / skill, label,
+                     mark)
+    return folder
+
+
+class _Layout(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls._tmp = tempfile.TemporaryDirectory(prefix='script-root-sup-')
+        cls.addClassCleanup(cls._tmp.cleanup)
+        cls.tmp = Path(cls._tmp.name).resolve()
+        cls.mark = cls.tmp / 'mark'
+        cls.home = cls.tmp / 'home'
+        plant_skills(cls.home / '.claude' / 'skills', 'home', cls.mark)
+        cls.root = plant_skills(cls.tmp / 'root', 'root', cls.mark)
+        # An installed fleet-controller: no pipeline plugin beside it.
+        cls.fleet_lib = cls.tmp / 'install' / 'fleet-controller' / 'lib'
+        _copy_marked(_PLUGIN_ROOT / 'lib', cls.fleet_lib, 'install',
+                     cls.mark)
+        cls.bin = cls.tmp / 'bin'
+        cls.bin.mkdir()
+        for tool in ('curl', 'gh'):
+            (cls.bin / tool).write_text('#!/bin/sh\nexit 7\n')
+            (cls.bin / tool).chmod(0o755)
+
+    def env(self, **names):
+        base = {'PATH': f'{self.bin}:' + os.environ.get('PATH',
+                                                        '/usr/bin:/bin'),
+                'HOME': str(self.home), 'FLEETD_HELPER_STRICT': '1',
+                'REPOS_ROOT': str(self.tmp / 'repos'), 'LANG': 'C'}
+        base.update(names)
+        return mock.patch.dict(os.environ, base, clear=True)
+
+    def sites(self, state):
+        def sup():
+            return sup_mod.Supervisor(
+                state_dir=str(state), pidfile=str(state / 'fleetd.pid'),
+                fleet_lib_dir=str(self.fleet_lib), spawn_enabled=False)
+        lib, st = str(self.fleet_lib), str(state)
+
+        def score_export():
+            # This one helper finds its script beside the module's own
+            # file, so the module is told it lives in the install copy.
+            beside = self.fleet_lib.parent / 'fleetd' / 'supervisor.py'
+            with mock.patch.object(sup_mod, '__file__', str(beside)):
+                return sup()._score_export_sweep()
+
+        return {
+            'predicted confidence': lambda:
+                sup_mod._read_confidence_predicted('TST-1', lib),
+            'detection scan': lambda:
+                sup_mod.DetectionCycle(fleet_lib_dir=lib).run(st),
+            'worker notice': lambda: sup_mod._notify_worker_event(
+                lib, st, 'TST-1', 'crashed', 'exit 3'),
+            'gate-stop notice': lambda: sup_mod._notify_gate_stop(
+                lib, st, 'TST-1', 'EXEC_NO_ARTIFACT', 'no plan'),
+            'verify-retry event': lambda:
+                sup_mod._emit_verify_failed_retrying('TST-1', 1, 3),
+            'hold notice': lambda: sup_mod._notify_hold(
+                lib, st, 'TST-1', 'created'),
+            'gate-held notice': lambda: sup_mod._notify_gate_held(
+                lib, st, 'TST-1', 'hold-1', 'complex ticket'),
+            'orphan reconcile': lambda: sup().reconcile_orphaned_tickets(),
+            'version notice': lambda:
+                sup()._notify_version_drift('1.0.0 runs, 1.1.0 installed'),
+            'epic dispatch': lambda: sup().dispatch_epic('TST-100',
+                                                         dry_run=True),
+            'epic stop': lambda: sup().stop_epic('TST-100', 'test'),
+            'merge poll': lambda: sup()._merge_poll_sweep(),
+            'score export': score_export,
+        }
+
+    def run_every_site(self, name, **names):
+        """{site: the marks of its run, in order, without repeats}."""
+        state = self.tmp / name
+        (state / 'repos').mkdir(parents=True, exist_ok=True)
+        out = {}
+        with self.env(**names):
+            for site, call in self.sites(state).items():
+                self.mark.write_text('')
+                with mock.patch.object(sup_mod, 'FLEET_INSTANCE_ID',
+                                       'default'):
+                    call()
+                out[site] = list(dict.fromkeys(
+                    self.mark.read_text().splitlines()))
+        return out
+
+
+class SupervisorScriptRoot(_Layout):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        self = cls('run_every_site')
+        cls.unset = self.run_every_site('unset')
+        cls.set = self.run_every_site('set', **{SETTING: str(cls.root)})
+
+    def test_every_helper_ran_something(self):
+        for layout in (self.unset, self.set):
+            for site, marks in layout.items():
+                with self.subTest(site=site):
+                    self.assertTrue(marks)
+
+    def test_unset_nothing_is_read_from_the_root(self):
+        for site, marks in self.unset.items():
+            with self.subTest(site=site):
+                self.assertEqual([m for m in marks if m.startswith('root:')],
+                                 [])
+
+    def test_set_a_pipeline_script_fleetd_starts_is_read_from_the_root(self):
+        for site in IN_ROOT:
+            with self.subTest(site=site):
+                marks = self.set[site]
+                self.assertTrue(marks[0].startswith('root:'))
+                self.assertGreater(len(marks), 1)
+                self.assertEqual(
+                    [m for m in marks if not m.startswith('root:')], [])
+                # Unset, the same files come from the home folder.
+                self.assertEqual(
+                    [m.replace('root:', 'home:', 1) for m in marks],
+                    self.unset[site])
+
+    def test_set_the_home_folder_is_read_only_where_the_list_says(self):
+        for site, marks in self.set.items():
+            with self.subTest(site=site):
+                home = {m[len('home:'):] for m in marks
+                        if m.startswith('home:')}
+                self.assertEqual(
+                    sorted(home - set(HOME_READERS[site])), [],
+                    'a pipeline file is read from the home folder with '
+                    'FLEET_SCRIPT_ROOT set and is not in HOME_READERS. '
+                    'Make the script read the root; the list only shrinks.')
+
+    def test_fleets_own_scripts_read_the_same_files_in_both_layouts(self):
+        # The setting moves none of them: not in the root, and the pipeline
+        # files they source come from the home folder either way.
+        for site, marks in self.set.items():
+            if site in IN_ROOT:
+                continue
+            with self.subTest(site=site):
+                self.assertTrue(marks[0].startswith('install:'))
+                self.assertEqual(marks, self.unset[site])
+
+    def test_the_home_folder_is_still_read_so_the_notice_stays(self):
+        # The day this fails, "every control-run script is read from
+        # inside the root" may be true: check, then remove the notice, the
+        # env check's warn row and the shared-scripts check for control.
+        read = {site for site, marks in self.set.items()
+                if any(m.startswith('home:') for m in marks)}
+        self.assertTrue(read)
+        for word in ("fleet-controller's own scripts", 'home folder',
+                     'incomplete in this version'):
+            self.assertIn(word, helper.INCOMPLETE_NOTICE)
+
+
+class EveryHelperGetsTheRootsLibFolder(_Layout):
+    def test_set_each_start_carries_the_name(self):
+        seen = []
+
+        def fake(argv, **options):
+            seen.append(options.get('env'))
+            raise OSError('stop here')
+
+        state = self.tmp / 'names'
+        state.mkdir(exist_ok=True)
+        with self.env(**{SETTING: str(self.root),
+                         'CLAUDE_SKILLS_LIB': '/inherited/lib'}):
+            sites = self.sites(state)
+            with mock.patch('subprocess.run', fake):
+                for call in sites.values():
+                    call()
+        self.assertEqual(len(seen), len(sites))
+        for env in seen:
+            self.assertEqual(env['CLAUDE_SKILLS_LIB'],
+                             str(self.root / 'lib'))
+
+    def test_unset_no_start_gains_the_name(self):
+        seen = []
+
+        def fake(argv, **options):
+            seen.append(options.get('env'))
+            raise OSError('stop here')
+
+        state = self.tmp / 'names-unset'
+        state.mkdir(exist_ok=True)
+        with self.env():
+            sites = self.sites(state)
+            with mock.patch('subprocess.run', fake):
+                for call in sites.values():
+                    call()
+        self.assertEqual(len(seen), len(sites))
+        for env in seen:
+            if env is not None:
+                self.assertNotIn('CLAUDE_SKILLS_LIB', env)
+
+
+if __name__ == '__main__':
+    if sys.argv[1:] == ['--marks']:
+        # Print what each helper reads, for whoever updates HOME_READERS.
+        SupervisorScriptRoot.setUpClass()
+        for site, marks in SupervisorScriptRoot.set.items():
+            was = SupervisorScriptRoot.unset[site]
+            print(f'{site}: same={marks == was}')
+            for m in marks:
+                print(f'    {m}')
+        SupervisorScriptRoot.doClassCleanups()
+    else:
+        unittest.main()
