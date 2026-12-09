@@ -74,6 +74,15 @@ _pipeline_rows() {
 
   local log_file="${workspace}/${tid}-pipeline.log"
   [ -f "$log_file" ] || return 1
+  # A log that is a symbolic link is not read (wz_guard, from
+  # ticket-auto-pipeline's lib/log-dir.sh through fleet-log-dir.sh): it is
+  # "no rows", as a missing file is. With no wz_guard (a synced log-dir.sh
+  # older than ticket-auto-pipeline 0.199.0) no log file is read at all.
+  if ! declare -f wz_guard >/dev/null 2>&1; then
+    echo "fleet-detect: wz_guard not found (ticket-auto-pipeline's lib/log-dir.sh is older than 0.199.0 or not synced): the pipeline log of ${tid} is not read. Update ticket-auto-pipeline and start a new session." >&2
+    return 1
+  fi
+  wz_guard "$log_file" || return 1
   command grep -n '' "$log_file" 2>/dev/null || true
 }
 

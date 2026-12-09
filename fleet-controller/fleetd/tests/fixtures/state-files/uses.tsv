@@ -8,6 +8,7 @@
 #   kind   the catalogue kind the use belongs to, or `-` when it is no state file
 #   note   why the scan cannot match it
 # A row that matches no code any more fails the test: delete it.
+fleet-controller/fleetd/log_hold.py	*	log-hold	the name is the module constant STATE_FILE
 fleet-controller/fleetd/post_dispatch.py	*	post-dispatch	the name is the ticket id plus the module constant _SUFFIX
 fleet-controller/fleetd/store.py	*	store	the name is the module constant DEFAULT_DB_NAME
 fleet-controller/fleetd/supervisor.py	*-gen*	output-capture	base name of a generation's capture files; the extension is added on the next lines

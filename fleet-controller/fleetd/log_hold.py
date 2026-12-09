@@ -59,6 +59,11 @@ SUFFIXES = ('-pipeline.log.verify-ctl', '-pipeline.log', '-outbox.jsonl',
             '-activity.log', '-heartbeat.log')
 
 
+def probe_paths(pipeline_log, log_dir, tid):
+    """The files probed for a ticket: its pipeline log, then its outbox."""
+    return [pipeline_log, os.path.join(os.fspath(log_dir), tid + SUFFIXES[2])]
+
+
 def tid_of(path, log_dir):
     """The ticket a log file belongs to, or '' when `path` is not one of a
     ticket's files directly in `log_dir`."""

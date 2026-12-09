@@ -4615,16 +4615,16 @@ class Supervisor:
         finally:
             self._state_lock.release()
 
-    def _notify_version_drift(self, text):
-        """One Slack message through `fleet_slack_post` (fleet-notify.sh),
-        under a fixed pseudo-tid. Log-only when Slack is not configured.
-        Never raises."""
-        self._notify_control('fleetd-version', text)
-
     def _notify_control(self, thread, text):
-        """One Slack message of fleetd's own through `fleet_slack_post`,
-        in the thread of `thread` (a ticket id, or a fixed pseudo-tid).
-        Log-only when Slack is not configured. Never raises."""
+        """One Slack message of fleetd's own, in the thread of `thread` (a
+        ticket id). Never raises."""
+        self._notify_version_drift(text, thread=thread)
+
+    def _notify_version_drift(self, text, thread='fleetd-version'):
+        """One Slack message through `fleet_slack_post` (fleet-notify.sh),
+        under a fixed pseudo-tid, or in the thread of the ticket `thread`
+        names (`_notify_control`). Log-only when Slack is not configured.
+        Never raises."""
         notify_script = Path(self._fleet_lib_dir) / 'fleet-notify.sh'
         if not notify_script.is_file():
             return
@@ -4773,9 +4773,9 @@ class Supervisor:
     # ── log hold (control-trust-audit) ──────────────────────────────────────
 
     def _log_hold_paths(self, tid):
-        log_dir = _pipeline_log_dir(self._state_dir)
-        return [_pipeline_log_path(self._state_dir, tid),
-                log_dir / f'{tid}-outbox.jsonl']
+        return _log_hold_mod.probe_paths(
+            _pipeline_log_path(self._state_dir, tid),
+            _pipeline_log_dir(self._state_dir), tid)
 
     def _log_hold_reason_locked(self, tid):
         """The reason code when one of the ticket's logs cannot be read now
@@ -4815,9 +4815,11 @@ class Supervisor:
             self._health_state['log_unreadable'] = holds.snapshot()
             holds.save()
             size, name = holds.largest
-        if size > self._log_size_reported:
+        if size and size >= 2 * self._log_size_reported:
             # Names and a size only. Real log sizes were never measured
             # when the read limit was chosen: this line is the measurement.
+            # Printed for the first log seen and then at each doubling, so
+            # a log that grows does not print a line per cycle.
             self._log_size_reported = size
             print(f"fleetd[{os.getpid()}]: largest pipeline log seen: "
                   f"{name} {size} bytes (read limit "

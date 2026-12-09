@@ -205,15 +205,20 @@ test_done_judged_by_content() {
 # The lock is released on every exit path, including a kill mid-run: the
 # waiting line is written while the lock is held, so a FIFO as the log file
 # parks the script there.
+# The gate is held inside its first log write after it took the lock: a `date`
+# stand-in on PATH waits once the lock file exists. (The log used to be a
+# FIFO; plog.sh no longer writes to a log that is not a regular file.)
 test_lock_released_when_killed() {
-  local rc=0 pid fifo
+  local rc=0 pid real_date
   _ws_new
   _repos bb-stale
-  fifo="$WS/logs/fifo-pipeline.log"
-  mkfifo "$fifo"
-  bash "$PRS" gate --log-file "$fifo" --repos-root "$WS/repos" >/dev/null 2>&1 &
-  pid=$!
   local lock="$WS/repos/.ticket-auto/bb-stale/.lock" i held=false
+  real_date=$(command -v date)
+  mkdir -p "$WS/bin"
+  printf '#!/usr/bin/env bash\n[ -e "%s" ] && sleep 10\nexec "%s" "$@"\n' "$lock" "$real_date" >"$WS/bin/date"
+  chmod +x "$WS/bin/date"
+  PATH="$WS/bin:$PATH" bash "$PRS" gate --log-file "$LOG" --repos-root "$WS/repos" >/dev/null 2>&1 &
+  pid=$!
   for i in $(seq 1 50); do
     if [ -f "$lock" ] && ! flock -n "$lock" true 2>/dev/null; then
       held=true
@@ -224,7 +229,6 @@ test_lock_released_when_killed() {
   [ "$held" = true ] || rc=1
   kill -9 "$pid" 2>/dev/null || true
   wait "$pid" 2>/dev/null || true
-  timeout 2 cat "$fifo" >/dev/null 2>&1 || true # unblock the orphaned writer
   flock -n "$lock" true || rc=1
   _ws_rm
   return $rc

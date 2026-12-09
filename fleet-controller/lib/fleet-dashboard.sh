@@ -228,6 +228,11 @@ fleet_render_dashboard_from_data() {
   if [ -n "$version_line" ]; then
     echo "Version: ${version_line}"
   fi
+  local unreadable_line
+  unreadable_line=$(fleet_log_unreadable_line "$workspace" 2>/dev/null) || unreadable_line=""
+  if [ -n "$unreadable_line" ]; then
+    echo "Log unreadable: ${unreadable_line}"
+  fi
   echo ""
 
   if [ "$total" -eq 0 ]; then
@@ -335,6 +340,50 @@ fleet_version_drift_line() {
   return 0
 }
 
+# fleet_log_unreadable_line <workspace> — one line when a live fleetd holds
+# tickets because it cannot read one of their log files (LOG_UNREADABLE;
+# fleetd/log_hold.py writes <state_dir>/fleetd-log-unreadable.json). Prints
+# nothing when the file is absent, lists no ticket, or was left by a fleetd
+# that no longer runs. Only ticket ids and reason codes of a fixed shape are
+# printed, at most five tickets. Never fails.
+fleet_log_unreadable_line() {
+  local workspace="${1:-.}" dir file pid rows tid reason n=0 shown="" more=0
+  command -v jq >/dev/null 2>&1 || return 0
+  for dir in "${FLEET_STATE_DIR:-}" "$workspace"; do
+    if [ -n "$dir" ] && [ -f "$dir/fleetd-log-unreadable.json" ]; then
+      file="$dir/fleetd-log-unreadable.json"
+      break
+    fi
+  done
+  if [ -z "${file:-}" ]; then
+    return 0
+  fi
+  pid=$(jq -r '.pid // "" | tostring' "$file" 2>/dev/null) || return 0
+  case "$pid" in '' | *[!0-9]*) return 0 ;; esac
+  if [ ! -d "/proc/$pid" ] && ! kill -0 "$pid" 2>/dev/null; then
+    return 0
+  fi
+  rows=$(jq -r '(.held // [])[] | [(.tid // "" | tostring), (.reason // "" | tostring)] | join("\u001f")' "$file" 2>/dev/null) || return 0
+  while IFS=$'\x1f' read -r tid reason; do
+    case "$tid" in '' | *[!A-Za-z0-9_-]*) continue ;; esac
+    case "$reason" in '' | *[!a-z-]*) continue ;; esac
+    n=$((n + 1))
+    if [ "$n" -le 5 ]; then
+      shown="${shown}${shown:+, }${tid} (${reason})"
+    else
+      more=$((more + 1))
+    fi
+  done <<<"$rows"
+  if [ "$n" -eq 0 ]; then
+    return 0
+  fi
+  if [ "$more" -gt 0 ]; then
+    shown="${shown} and ${more} more"
+  fi
+  echo "${n} ticket(s) held, fleetd cannot read a log file (LOG_UNREADABLE): ${shown}. Each is taken up again when its file is a readable regular file"
+  return 0
+}
+
 # _fleet_dashboard_age <secs> — compact human age: 45s, 12m, 3h4m, 2d5h.
 _fleet_dashboard_age() {
   local s="${1:-0}"
@@ -378,6 +427,11 @@ fleet_write_report_from_data() {
     version_line=$(fleet_version_drift_line "$workspace" 2>/dev/null) || version_line=""
     if [ -n "$version_line" ]; then
       echo "**Version:** ${version_line}"
+    fi
+    local unreadable_line
+    unreadable_line=$(fleet_log_unreadable_line "$workspace" 2>/dev/null) || unreadable_line=""
+    if [ -n "$unreadable_line" ]; then
+      echo "**Log unreadable:** ${unreadable_line}"
     fi
     echo ""
 

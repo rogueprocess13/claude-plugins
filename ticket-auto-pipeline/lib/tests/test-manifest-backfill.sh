@@ -22,7 +22,7 @@ _new_workspace() {
   local tmpdir
   tmpdir=$(mktemp -d)
   mkdir -p "$tmpdir/lib" "$tmpdir/repos" "$tmpdir/logs"
-  cp "$LIB_DIR/manifest-write.sh" "$LIB_DIR/manifest-read.sh" \
+  cp "$LIB_DIR/manifest-write.sh" "$LIB_DIR/manifest-read.sh" "$LIB_DIR/log-dir.sh" \
     "$LIB_DIR/planned-ticket-check.sh" "$LIB_DIR/planner-context-extract.sh" \
     "$LIB_DIR/branch-directive-check.sh" \
     "$LIB_DIR/epic-branch.sh" "$tmpdir/lib/"

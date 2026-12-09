@@ -940,6 +940,17 @@ class LargestLogLine(_Fleet):
         self.assertEqual(self.out.getvalue().count('largest pipeline log'),
                          1)
         self.assertNotIn('IMPLEMENT', self.out.getvalue())
+        # A log that grows a little prints nothing; a doubled one prints.
+        with open(self.log(TID), 'a') as fh:
+            fh.write('2026-01-01T00:00:09Z|META|note|info|x\n')
+        self.cycle()
+        self.assertEqual(self.out.getvalue().count('largest pipeline log'),
+                         1)
+        with open(self.log(TID), 'a') as fh:
+            fh.write('2026-01-01T00:00:09Z|META|note|info|x\n' * 200)
+        self.cycle()
+        self.assertEqual(self.out.getvalue().count('largest pipeline log'),
+                         2)
         self.reap_all()
 
 

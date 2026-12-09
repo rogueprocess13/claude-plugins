@@ -89,6 +89,18 @@ _manifest_initiative_for_ticket() {
 _manifest_read_field() {
   local manifest_path="$1" field="$2"
 
+  # A manifest that is a symbolic link or not a regular file is not read
+  # (wz_guard, log-dir.sh): it is "no manifest", exit 1. With no wz_guard
+  # (a log-dir.sh older than this file was loaded first) nothing is read.
+  if ! declare -f wz_guard >/dev/null 2>&1; then
+    source "$(dirname "${BASH_SOURCE[0]}")/log-dir.sh" 2>/dev/null || true
+  fi
+  if ! declare -f wz_guard >/dev/null 2>&1; then
+    echo "manifest-read: wz_guard not found (lib/log-dir.sh is missing or older than this file): manifest not read. Update ticket-auto-pipeline and start a new session." >&2
+    return 1
+  fi
+  wz_guard "$manifest_path" || return 1
+
   if ! jq -e . "$manifest_path" >/dev/null 2>&1; then
     echo "manifest-read: malformed JSON in $manifest_path" >&2
     return 2

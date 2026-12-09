@@ -15,6 +15,8 @@
 # plan-v1, risk-v1 and question-v1 content ids hash. It is read once through
 # worker_file's hardened open and never written. No production caller yet.
 content_id.py	1
+# log_hold.py names the per-ticket files in the log directory that fleetd reads (to probe them and to find the ticket of a refused file), and its own control file fleetd-log-unreadable.json (catalogue kind log-hold). It writes only the control file.
+log_hold.py	6
 observer.py	7
 otel.py	5
 phase_dispatch.py	3
