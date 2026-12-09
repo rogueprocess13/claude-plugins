@@ -52,6 +52,10 @@ from fleetd import spawn_backend as _spawn_backend  # noqa: E402
 # names-only report. Pure stdlib; a missing file is a broken install.
 from fleetd import worker_env as _worker_env  # noqa: E402
 
+# The one call point for the helper processes fleetd starts (a worker or a
+# sidecar is not a helper: `_spawn_backend` starts those). Pure stdlib.
+from fleetd import helper as _helper  # noqa: E402
+
 # The OTel exporter module. otel.py is pure stdlib at import time — its
 # opentelemetry dependency is imported lazily inside the exporter *process*,
 # never here — so this only fails when the file itself is missing.
@@ -908,16 +912,16 @@ def _read_confidence_predicted(tid, fleet_lib_dir):
         '_fleet_confidence_predicted "$FLEET_TID"'
     )
     try:
-        proc = subprocess.run(
+        proc = _helper.run_helper(
+            'confidence-predicted',
             ['bash', '-c', bash_cmd],
             capture_output=True,
             text=True,
             timeout=30,
-            env={
-                **os.environ,
+            env=_helper.environ_with({
                 'FLEET_FEEDBACK_SCRIPT': feedback_script,
                 'FLEET_TID': tid,
-            },
+            }),
         )
     except (subprocess.TimeoutExpired, OSError):
         return None
@@ -1321,11 +1325,10 @@ def _detection_scan_env(workspace):
     it, so a step that must be done by one process only (creating an epic's
     cleanup ticket) checks for the marker and they never do it.
     """
-    return {
-        **os.environ,
+    return _helper.environ_with({
         'FLEET_PIPELINE_LOG_DIR': _resolved_log_dir(workspace),
         'FLEETD_SCAN': '1',
-    }
+    })
 
 
 class DetectionCycle:
@@ -1368,19 +1371,19 @@ class DetectionCycle:
             self._last_error = f"detection script not found: {detect_script}"
             return None
 
-        # Build a bash invocation that sources the detection library then
-        # calls fleet_detect_all. The script resolves its own dependencies
-        # (fleet-config.sh etc.) relative to its location on disk.
-        bash_cmd = (
-            f'source "{detect_script}" && fleet_detect_all "{ws}"'
-        )
+        # A fixed bash text that sources the detection library then calls
+        # fleet_detect_all; the script path and the workspace are arguments.
+        # The script resolves its own dependencies (fleet-config.sh etc.)
+        # relative to its location on disk.
+        bash_cmd = 'source "$1" && fleet_detect_all "$2"'
 
         if cache is not None:
             cache.record_subprocess_call()
 
         try:
-            proc = subprocess.run(
-                ['bash', '-c', bash_cmd],
+            proc = _helper.run_helper(
+                'fleet-detect',
+                ['bash', '-c', bash_cmd, 'bash', detect_script, ws],
                 capture_output=True,
                 text=True,
                 timeout=self._timeout,
@@ -2164,12 +2167,13 @@ def _notify_worker_event(fleet_lib_dir, state_dir, tid, event_type, detail=''):
     if not notify_script.is_file():
         return
     try:
-        subprocess.run(
+        _helper.run_helper(
+            'fleet-notify',
             ['bash', '-c',
-             f'source {shlex.quote(str(notify_script))} && '
-             f'fleet_notify_worker_event {shlex.quote(tid)} '
-             f'{shlex.quote(str(state_dir))} {shlex.quote(event_type)} '
-             f'{shlex.quote(detail)}'],
+             'source "$1" && fleet_notify_worker_event "$2" "$3" "$4" "$5"',
+             'bash', str(notify_script), _helper.text_arg(tid),
+             str(state_dir), _helper.text_arg(event_type),
+             _helper.text_arg(detail)],
             timeout=15, capture_output=True,
         )
     except (OSError, subprocess.SubprocessError):
@@ -2195,12 +2199,13 @@ def _notify_gate_stop(fleet_lib_dir, state_dir, tid, gate_stop_code, detail='',
     if not notify_script.is_file():
         return
     try:
-        subprocess.run(
+        _helper.run_helper(
+            'fleet-notify',
             ['bash', '-c',
-             f'source {shlex.quote(str(notify_script))} && '
-             f'fleet_notify_gate_stop {shlex.quote(tid)} '
-             f'{shlex.quote(str(state_dir))} {shlex.quote(gate_stop_code)} '
-             f'{shlex.quote(detail)}'],
+             'source "$1" && fleet_notify_gate_stop "$2" "$3" "$4" "$5"',
+             'bash', str(notify_script), _helper.text_arg(tid),
+             str(state_dir), _helper.text_arg(gate_stop_code),
+             _helper.text_arg(detail)],
             timeout=15, capture_output=True, env=env,
         )
     except (OSError, subprocess.SubprocessError):
@@ -2227,11 +2232,11 @@ def _emit_verify_failed_retrying(tid, attempt, max_iterations):
         return
     data = json.dumps({'attempt': attempt, 'max': max_iterations})
     try:
-        subprocess.run(
+        _helper.run_helper(
+            'verify-retry-emit',
             ['bash', '-c',
-             f'source {shlex.quote(str(events_sh))} && '
-             f'emit_event {shlex.quote(tid)} verify-failed-retrying '
-             f'{shlex.quote(data)}'],
+             'source "$1" && emit_event "$2" verify-failed-retrying "$3"',
+             'bash', str(events_sh), _helper.text_arg(tid), data],
             timeout=15, capture_output=True,
         )
     except (OSError, subprocess.SubprocessError):
@@ -2252,11 +2257,12 @@ def _notify_hold(fleet_lib_dir, state_dir, tid, transition):
     if not notify_script.is_file():
         return
     try:
-        subprocess.run(
+        _helper.run_helper(
+            'fleet-notify',
             ['bash', '-c',
-             f'source {shlex.quote(str(notify_script))} && '
-             f'fleet_notify_hold {shlex.quote(tid)} '
-             f'{shlex.quote(str(state_dir))} {shlex.quote(transition)}'],
+             'source "$1" && fleet_notify_hold "$2" "$3" "$4"',
+             'bash', str(notify_script), _helper.text_arg(tid),
+             str(state_dir), _helper.text_arg(transition)],
             timeout=15, capture_output=True,
         )
     except (OSError, subprocess.SubprocessError):
@@ -2294,7 +2300,8 @@ def _notify_gate_held(fleet_lib_dir, state_dir, tid, hold_id, why,
     log_file = _pipeline_log_path(state_dir, tid)
     outbox = Path(_resolved_log_dir(state_dir)) / f'{tid}-outbox.jsonl'
     try:
-        subprocess.run(
+        _helper.run_helper(
+            'fleet-notify',
             ['bash', '-c',
              'source "$1" && '
              'key=$(fleet_gate_held_key "$2" "$4" "$5"); '
@@ -4435,13 +4442,13 @@ class Supervisor:
             '"$FLEET_RECONCILE_PINNED_TIDS"'
         )
         try:
-            proc = subprocess.run(
+            proc = _helper.run_helper(
+                'fleet-reconcile',
                 ['bash', '-c', bash_cmd],
                 capture_output=True,
                 text=True,
                 timeout=120,
-                env={
-                    **os.environ,
+                env=_helper.environ_with({
                     'FLEET_PIPELINE_LOG_DIR': _resolved_log_dir(self._state_dir),
                     'FLEET_RECONCILE_SCRIPT': str(reconcile_script),
                     'FLEET_RECONCILE_STATE_DIR': str(self._state_dir),
@@ -4449,7 +4456,7 @@ class Supervisor:
                     'FLEET_RECONCILE_LIVE_TIDS': live_tids,
                     'FLEET_RECONCILE_PINNED_TIDS': pinned_tids,
                     'FLEET_RECONCILE_TIDS': scope,
-                },
+                }),
             )
         except (subprocess.TimeoutExpired, OSError) as exc:
             print(
@@ -4602,7 +4609,8 @@ class Supervisor:
         if not notify_script.is_file():
             return
         try:
-            subprocess.run(
+            _helper.run_helper(
+                'fleet-notify',
                 ['bash', '-c',
                  'source "$1" && fleet_slack_post "$2" "$3" "$4"',
                  '_', str(notify_script), 'fleetd-version',
@@ -4845,21 +4853,29 @@ class Supervisor:
     def _bash_dispatch(self, bash_cmd, timeout=300, extra_env=None):
         """Run a fleet bash action subprocess and return (rc, stdout, stderr).
 
+        `bash_cmd` is the bash text, or a list of the text and its
+        arguments (`$1`, `$2`, …): the text is fixed and a value is an
+        argument, never a part of the text.
+
         Passes FLEET_PIPELINE_LOG_DIR / FLEET_STATE_DIR through the
         environment so sourced fleet libs resolve the same state dir the
         daemon uses, regardless of the caller's cwd. `extra_env` carries
         request-derived values (epic_id, reason) — never shell-interpolated.
         """
         try:
-            env = {
-                **os.environ,
+            env = _helper.environ_with({
                 'FLEET_PIPELINE_LOG_DIR': _resolved_log_dir(self._state_dir),
                 'FLEET_STATE_DIR': str(self._state_dir),
-            }
+            })
             if extra_env:
                 env.update(extra_env)
-            proc = subprocess.run(
-                ['bash', '-c', bash_cmd],
+            if isinstance(bash_cmd, str):
+                argv = ['bash', '-c', bash_cmd]
+            else:
+                argv = ['bash', '-c', bash_cmd[0], 'bash', *bash_cmd[1:]]
+            proc = _helper.run_helper(
+                'fleet-dispatch',
+                argv,
                 capture_output=True,
                 text=True,
                 timeout=timeout,
@@ -4902,15 +4918,18 @@ class Supervisor:
 
         # epic_id comes from the HTTP body — pass it via the environment,
         # never interpolated into shell source (see reconcile_orphaned_tickets).
-        flags = ' --resume' if resume else ''
+        # The text is one of two constants. The dry-run switch stays a
+        # prefix assignment of the one call (`$2`), so it is not set while
+        # the library is sourced.
         bash_cmd = (
-            f'source "{dispatch_script}" && '
-            f'FLEET_DRY_RUN="{"true" if dry_run else "false"}" '
-            f'fleet_dispatch_initiative "$FLEET_DISPATCH_EPIC" '
-            f'"$FLEET_DISPATCH_STATE_DIR"{flags}'
-        )
+            'source "$1" && '
+            'FLEET_DRY_RUN="$2" '
+            'fleet_dispatch_initiative "$FLEET_DISPATCH_EPIC" '
+            '"$FLEET_DISPATCH_STATE_DIR"'
+        ) + (' --resume' if resume else '')
         rc, stdout, stderr = self._bash_dispatch(
-            bash_cmd,
+            [bash_cmd, str(dispatch_script),
+             'true' if dry_run else 'false'],
             extra_env={
                 'FLEET_DISPATCH_EPIC': str(epic_id),
                 'FLEET_DISPATCH_STATE_DIR': str(self._state_dir),
@@ -4994,12 +5013,12 @@ class Supervisor:
         # epic_id and reason come from the HTTP body — env-passed, never
         # shell-interpolated (see reconcile_orphaned_tickets).
         bash_cmd = (
-            f'source "{dispatch_script}" && '
-            f'fleet_stop_initiative "$FLEET_STOP_EPIC" "$FLEET_STOP_REASON" '
-            f'"$FLEET_STOP_STATE_DIR"'
+            'source "$1" && '
+            'fleet_stop_initiative "$FLEET_STOP_EPIC" "$FLEET_STOP_REASON" '
+            '"$FLEET_STOP_STATE_DIR"'
         )
         rc, stdout, stderr = self._bash_dispatch(
-            bash_cmd,
+            [bash_cmd, str(dispatch_script)],
             extra_env={
                 'FLEET_STOP_EPIC': str(epic_id),
                 'FLEET_STOP_REASON': str(reason),
@@ -7583,11 +7602,12 @@ class Supervisor:
             return
         runs_file = self._state_dir / 'runs.jsonl'
         try:
-            subprocess.run(
+            _helper.run_helper(
+                'merge-poll',
                 ['bash', '-c',
                  'source "$MERGE_POLL_SCRIPT" && merge_poll_sweep "$RUNS_FILE"'],
-                env={**os.environ, 'MERGE_POLL_SCRIPT': str(script),
-                     'RUNS_FILE': str(runs_file)},
+                env=_helper.environ_with({'MERGE_POLL_SCRIPT': str(script),
+                                          'RUNS_FILE': str(runs_file)}),
                 timeout=60, capture_output=True,
             )
         except (OSError, subprocess.SubprocessError):
@@ -7609,11 +7629,12 @@ class Supervisor:
             return
         runs_file = self._state_dir / 'runs.jsonl'
         try:
-            subprocess.run(
+            _helper.run_helper(
+                'run-score-export',
                 ['bash', '-c',
                  'source "$SCORE_EXPORT_SCRIPT" && run_score_export_sweep "$RUNS_FILE"'],
-                env={**os.environ, 'SCORE_EXPORT_SCRIPT': str(script),
-                     'RUNS_FILE': str(runs_file)},
+                env=_helper.environ_with({'SCORE_EXPORT_SCRIPT': str(script),
+                                          'RUNS_FILE': str(runs_file)}),
                 timeout=60, capture_output=True,
             )
         except (OSError, subprocess.SubprocessError):
