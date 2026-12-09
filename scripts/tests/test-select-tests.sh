@@ -3,6 +3,11 @@
 # and its use with run-tests.sh --only on the real Makefile.
 set -uo pipefail
 
+# CI exports TEST_ONLY (and a developer may export the others) for the real
+# run; these tests drive run-tests.sh on their own fixtures and must not
+# inherit any of them.
+unset TEST_ONLY TEST_SHARD TEST_JOBS TEST_LOG_DIR TEST_MAKEFILE TEST_TIMEOUT TEST_DURATIONS
+
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 SEL="$ROOT/scripts/select-tests.sh"
 RUNNER="$ROOT/scripts/run-tests.sh"
