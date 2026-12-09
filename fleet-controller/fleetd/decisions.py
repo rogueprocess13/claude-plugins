@@ -20,8 +20,11 @@ What the format layer leaves to this one, and where it is done:
   `reason` one of `VOID_REASONS`.
 - A decision is tied to its request. A `decision` record has no
   content, so its ticket, type, scheme, content id and snapshot hash
-  are copied from the request under the lock, and `find_decision`
-  passes over a decision that does not agree with its request.
+  are copied from the request under the lock, and for `find_decision`
+  a decision that does not agree with its request stands for nothing.
+- Who decided. `find_decision` returns a person's decision only,
+  unless the caller passes `require_person=False`; the latest "no" of
+  a person for the ticket and type stands against every earlier "yes".
 - `Result.written` (the record exists) against `Result.ok` (it is
   synced): an `Outcome` with `ok` has a record, and `durable` says
   whether it is synced.
@@ -36,8 +39,12 @@ after a later record cannot bring an expired request back. One bound:
 when the last record is more than 24 hours ahead of the clock, the
 clock is used and `ledger-clock-ahead` is logged, so one record
 written under a wrong forward clock does not shorten every later
-request. Limit: with no record after the expiry, a clock set back makes
-the request open again.
+request. Limits: with no record after the expiry, a clock set back makes
+the request open again. And a record up to 24 hours ahead is believed,
+so a later clock set back inside that bound is not seen: a record ahead
+in time plus a clock set back can let an expired request take a
+decision. A floor that only rises, or a time source outside the host,
+is a requirement for a later phase (`docs/decision-ledger.md`).
 """
 import secrets
 import sys
@@ -369,56 +376,118 @@ def record_decision(ledger, request_id, answer, operator, channel,
 
 def _tied(index, record):
     """True when a `decision` record agrees with the request it names:
-    the request exists, this is its first decision, the four key fields
-    and the snapshot hash are the request's, and the answer is one of
-    its options. A `policy` record has no request and is tied as it
-    is."""
+    the request exists and is earlier in the ledger, this is its first
+    decision, the four key fields and the snapshot hash are the
+    request's, the answer is one of its options, the request was not
+    void before the decision, and the decision's time is not after the
+    request's `expires`. A `policy` record has no request and is tied
+    as it is."""
     if record['kind'] != 'decision':
         return True
     request = index.requests.get(record['request'])
     if request is None or index.decision_of.get(record['request']) is not (
             record):
         return False
+    if record['seq'] <= request['seq']:
+        return False
+    void_ = index.voids.get(record['request'])
+    if void_ is not None and void_['seq'] < record['seq']:
+        return False
+    expires = request['expires']
+    if expires is not None and (
+            lf.parse_ts(record['ts']) > lf.parse_ts(expires)):
+        return False
     snapshot = request['snapshot']
     return (all(record[name] == request[name]
                 for name in ('ticket', 'type', 'scheme', 'content_id'))
             and record['answer'] in request['options']
             and record['snapshot_sha256'] == (
-                snapshot['sha256'] if snapshot is not None else None)
-            and record['seq'] > request['seq'])
+                snapshot['sha256'] if snapshot is not None else None))
+
+
+def _of_pair(index, ticket, type_):
+    """Every decision and policy record of one ticket and type, for any
+    scheme and content id, the latest first."""
+    found = []
+    for key, records in index.decisions.items():
+        if key[0] == ticket and key[1] == type_:
+            found.extend(records)
+    found.sort(key=lambda record: record['seq'], reverse=True)
+    return found
 
 
 def find_decision(ledger, ticket, type_, scheme, content_id, answer,
-                  minimum='cooperative'):
+                  minimum='cooperative', require_person=True):
     """The decision that stands for exactly this ticket, type, scheme
     and content id, when its answer is `answer`. Returns an `Outcome`:
     `ok` with the record, or `NO_DECISION`, or the ledger's own code
     (`LEDGER_BUSY`, `LEDGER_UNAVAILABLE`), which is never "no decision".
 
-    Among the records for the four values the latest one wins, and it
-    is returned only when its answer is the one asked for. So an
-    approval followed by a rejection of the same content is not an
-    approval. A record a `revoke` names is passed over. With
-    `minimum='enforced'` cooperative records are passed over. A
-    `decision` record that does not agree with its request stands for
-    nothing: when it is the latest, the answer is `NO_DECISION`.
+    A person's decisions for the ticket and type are read from the
+    latest to the earliest, for every content id:
+
+    1. A `decision` record that does not agree with its request
+       (`_tied`) stands for nothing, and nothing earlier is returned.
+    2. A decision with another answer than `answer` ends the search
+       with `NO_DECISION`, whatever content it is for, whatever its
+       assurance level, and also when a `revoke` names it. So an
+       approval of content A, then a rejection of content B, is not an
+       approval of A when the files are put back to A. A `revoke` can
+       withdraw an approval; a revoke of a rejection brings no earlier
+       approval back.
+    3. A decision with the answer for other content is passed over.
+    4. A decision with the answer for this content: when a `revoke`
+       names it, the search ends with `NO_DECISION`. When it is below
+       `minimum` (`'enforced'` leaves out cooperative records) it is
+       passed over. Otherwise it is returned.
+
+    `require_person` (default True): a `policy` record never satisfies
+    the query. With False, and only when rules 1 to 4 ended without a
+    result and without a stop, the latest `policy` record for the four
+    values is read by rule 2 and rule 4. So a policy record never
+    stands against a person's later or earlier "no".
 
     `ledger` is a `Ledger` (its files are read again first) or a
-    `Reader` from `ledger.open_reader`.
+    `Reader` from `ledger.open_reader`. A `Reader` holds the records of
+    the moment it was opened: open a new one for every query, and never
+    keep one across a decision.
     """
     if minimum not in ASSURANCE_RANK:
         return Outcome(BAD_ARGUMENT, detail='minimum')
+    if require_person not in (True, False):
+        return Outcome(BAD_ARGUMENT, detail='require_person')
+    wanted = (ticket, type_, scheme, content_id)
+
+    def stands(index, record):
+        """(stop, record) by rules 2 and 4 for a record of `wanted`."""
+        if record['answer'] != answer or record['seq'] in index.revoked:
+            return True, None
+        if ASSURANCE_RANK[record['assurance']] < ASSURANCE_RANK[minimum]:
+            return False, None
+        return True, record
 
     def look(index):
-        records = index.decisions.get((ticket, type_, scheme, content_id), ())
-        for record in reversed(records):
-            if record['seq'] in index.revoked:
+        policies = []
+        for record in _of_pair(index, ticket, type_):
+            same = (record['ticket'], record['type'], record['scheme'],
+                    record['content_id']) == wanted
+            if record['kind'] != 'decision':
+                if same:
+                    policies.append(record)
                 continue
-            if ASSURANCE_RANK[record['assurance']] < ASSURANCE_RANK[minimum]:
+            if not _tied(index, record) or record['answer'] != answer:
+                return Outcome(NO_DECISION)
+            if not same:
                 continue
-            if _tied(index, record) and record['answer'] == answer:
-                return Outcome(OK, record)
-            return Outcome(NO_DECISION)
+            stop, found = stands(index, record)
+            if stop:
+                return Outcome(OK, found) if found else Outcome(NO_DECISION)
+        if not require_person:
+            for record in policies:
+                stop, found = stands(index, record)
+                if stop:
+                    return (Outcome(OK, found) if found
+                            else Outcome(NO_DECISION))
         return Outcome(NO_DECISION)
 
     if isinstance(ledger, lg.Reader):

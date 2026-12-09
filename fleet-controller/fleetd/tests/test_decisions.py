@@ -671,6 +671,27 @@ class CheckOrder(Base):
             None, None, None, allow, lambda: None)
         self.refused(made, dc.REQUEST_UNKNOWN)
 
+    def test_a_faulted_ledger_gets_no_stored_copy(self):
+        self.asked()
+        blobs = os.path.join(self.root, 'blobs')
+        before = sorted(os.listdir(blobs))
+        with open(self.file, 'ab') as handle:
+            handle.write(b'not a record\n')
+        self.write('simple-fix.md', SIMPLE + b'\nAlso delete the table.\n')
+        new = self.compute()()
+        self.assertFalse(set(new.blobs) <= set(before))
+        ledger = lg.Ledger(self.root, clock=self.clock, log=self.logs.append)
+        calls = []
+
+        def compute():
+            calls.append(1)
+            return new
+        self.refused(dc.create_request(ledger, TICKET, TYPE, compute,
+                                       'approve-plan', list(OPTIONS)),
+                     dc.LEDGER_UNAVAILABLE)
+        self.assertEqual(calls, [])
+        self.assertEqual(sorted(os.listdir(blobs)), before)
+
     def test_a_faulted_ledger_comes_before_everything(self):
         request = self.asked()
         with open(self.file, 'ab') as handle:
@@ -760,19 +781,67 @@ class Find(Base):
         self.assertEqual(self.find(request).record, approved.record)
         self.refused(self.find(request, answer='reject'), dc.NO_DECISION)
 
-    def test_a_revoked_decision_is_passed_over(self):
-        request, record = self.approved()
-        self.assertTrue(self.ledger.append('revoke', {
+    def revoke(self, record):
+        result = self.ledger.append('revoke', {
             'decision_seq': record['seq'], 'reason': 'mistake',
-            'operator': dict(OPERATOR), 'channel': 'terminal'}).ok)
+            'operator': dict(OPERATOR), 'channel': 'terminal'})
+        self.assertTrue(result.ok, (result.code, result.detail))
+
+    def other_plan(self):
+        self.write('simple-fix.md', SIMPLE + b'\nAlso delete the table.\n')
+
+    def test_a_revoked_approval_is_no_approval(self):
+        request, record = self.approved()
+        self.revoke(record)
         self.refused(self.find(request), dc.NO_DECISION)
 
-    def test_revoking_the_rejection_brings_the_approval_back(self):
-        request, record = self.approved()
+    def test_a_revoked_approval_does_not_fall_back_to_an_earlier_one(self):
+        request, _ = self.approved()
+        _, second = self.approved()
+        self.revoke(second)
+        self.refused(self.find(request), dc.NO_DECISION)
+
+    def test_revoking_a_rejection_brings_no_approval_back(self):
+        request, _ = self.approved()
         rejected = self.decide(self.asked(), answer='reject').record
-        self.ledger.append('revoke', {
-            'decision_seq': rejected['seq'], 'reason': 'mistake',
-            'operator': dict(OPERATOR), 'channel': 'terminal'})
+        self.revoke(rejected)
+        self.refused(self.find(request), dc.NO_DECISION)
+        # A new approval after it is an approval.
+        _, again = self.approved()
+        self.assertEqual(self.find(request).record, again)
+
+    def test_a_rejection_of_other_content_stands_against_an_approval(self):
+        """Approve A, reject B, put the files back to A: not approved."""
+        first, _ = self.approved()
+        self.other_plan()
+        second = self.asked()
+        self.assertNotEqual(second['content_id'], first['content_id'])
+        rejected = self.decide(second, answer='reject')
+        self.assertTrue(rejected.ok, rejected.code)
+        self.write('simple-fix.md', SIMPLE)
+        self.assertEqual(self.compute()().content_id, first['content_id'])
+        self.refused(self.find(first), dc.NO_DECISION)
+        self.refused(self.find(second), dc.NO_DECISION)
+        # A later approval of A, after that rejection, is returned.
+        third, approved = self.approved()
+        self.assertEqual(third['content_id'], first['content_id'])
+        self.assertEqual(self.find(first).record, approved)
+
+    def test_an_approval_of_other_content_is_passed_over(self):
+        first, record = self.approved()
+        self.other_plan()
+        second, other = self.approved()
+        self.assertEqual(self.find(first).record, record)
+        self.assertEqual(self.find(second).record, other)
+
+    def test_another_type_or_ticket_does_not_stand_against_it(self):
+        self.plan(TICKET, notes=NOTES + b'\n## Regression Risk\n\nrisk\n')
+        request, record = self.approved()
+        risk = self.asked(type_='regression-risk-ack')
+        self.assertTrue(self.decide(risk, answer='reject').ok)
+        self.plan('TST-2')
+        other = self.asked(ticket='TST-2')
+        self.assertTrue(self.decide(other, answer='reject').ok)
         self.assertEqual(self.find(request).record, record)
 
     def test_minimum_enforced_passes_over_cooperative_records(self):
@@ -783,22 +852,38 @@ class Find(Base):
                          record)
         self.refused(self.find(request, minimum='enforced'), dc.NO_DECISION)
         self.refused(self.find(request, minimum='strict'), dc.BAD_ARGUMENT)
+        self.refused(self.find(request, require_person=None),
+                     dc.BAD_ARGUMENT)
 
-    def test_minimum_enforced_finds_an_enforced_record(self):
-        level = ['enforced']
+    def enforced(self, level):
         self.ledger = lg.Ledger(self.root, clock=self.clock,
                                 log=self.logs.append,
                                 assurance=lambda: level[0])
+
+    def test_minimum_enforced_finds_an_enforced_record(self):
+        level = ['enforced']
+        self.enforced(level)
         request, record = self.approved()
         self.assertEqual(record['assurance'], 'enforced')
         self.assertEqual(self.find(request, minimum='enforced').record,
                          record)
-        # A later cooperative rejection does not undo it for a caller
-        # who asks for enforced records, and does for one who does not.
+        # A later cooperative approval of the same content is passed
+        # over, and the enforced one under it is found.
         level[0] = 'cooperative'
-        self.decide(self.asked(), answer='reject')
+        _, weak = self.approved()
         self.assertEqual(self.find(request, minimum='enforced').record,
                          record)
+        self.assertEqual(self.find(request).record, weak)
+
+    def test_a_cooperative_rejection_stands_against_enforced(self):
+        """A "no" is never passed over for its level."""
+        level = ['enforced']
+        self.enforced(level)
+        request, record = self.approved()
+        level[0] = 'cooperative'
+        rejected = self.decide(self.asked(), answer='reject')
+        self.assertEqual(rejected.record['assurance'], 'cooperative')
+        self.refused(self.find(request, minimum='enforced'), dc.NO_DECISION)
         self.refused(self.find(request), dc.NO_DECISION)
 
     def test_a_reader_gives_the_same_answer_without_the_lock(self):
@@ -907,9 +992,126 @@ class NotTied(Base):
             'answer': 'approve', 'rule': 'auto-mode', 'generation': None,
             'position': None})
         self.assertTrue(result.ok, (result.code, result.detail))
+        self.none_for(computed.content_id)
         found = dc.find_decision(self.ledger, TICKET, TYPE, 'plan-v1',
-                                 computed.content_id, 'approve')
+                                 computed.content_id, 'approve',
+                                 require_person=False)
         self.assertEqual(found.record, result.record)
+
+    def policy(self, content_id, content, answer='approve'):
+        result = self.ledger.append('policy', {
+            'ticket': TICKET, 'type': TYPE, 'scheme': 'plan-v1',
+            'content_id': content_id, 'content': content,
+            'answer': answer, 'rule': 'auto-mode', 'generation': None,
+            'position': None})
+        self.assertTrue(result.ok, (result.code, result.detail))
+        return result.record
+
+    def either(self, content_id, **kwargs):
+        return dc.find_decision(self.ledger, TICKET, TYPE, 'plan-v1',
+                                content_id, 'approve', require_person=False,
+                                **kwargs)
+
+    def test_a_policy_record_never_stands_against_a_person_s_no(self):
+        request = self.asked()
+        content_id = request['content_id']
+        self.assertTrue(self.decide(request, answer='reject').ok)
+        self.policy(content_id, request['content'])
+        self.refused(self.either(content_id), dc.NO_DECISION)
+        self.none_for(content_id)
+
+    def test_a_person_s_no_for_other_content_stands_against_policy(self):
+        first = self.compute()()
+        self.policy(first.content_id, first.content)
+        self.write('simple-fix.md', SIMPLE + b'\nAlso delete the table.\n')
+        self.assertTrue(self.decide(self.asked(), answer='reject').ok)
+        self.refused(self.either(first.content_id), dc.NO_DECISION)
+
+    def test_a_person_s_yes_is_found_before_a_policy_record(self):
+        request = self.asked()
+        made = self.decide(request)
+        self.policy(request['content_id'], request['content'])
+        self.assertEqual(self.either(request['content_id']).record,
+                         made.record)
+
+    def test_a_policy_no_and_a_revoked_policy_record(self):
+        computed = self.compute()()
+        first = self.policy(computed.content_id, computed.content)
+        self.policy(computed.content_id, computed.content, answer='hold')
+        self.refused(self.either(computed.content_id), dc.NO_DECISION)
+        again = self.policy(computed.content_id, computed.content)
+        self.assertEqual(self.either(computed.content_id).record, again)
+        self.assertTrue(self.ledger.append('revoke', {
+            'decision_seq': again['seq'], 'reason': 'mistake',
+            'operator': None, 'channel': 'policy'}).ok)
+        self.refused(self.either(computed.content_id), dc.NO_DECISION)
+        self.assertTrue(first)
+
+    def test_a_policy_record_does_not_cover_other_content(self):
+        first = self.compute()()
+        self.policy(first.content_id, first.content)
+        self.write('simple-fix.md', SIMPLE + b'\nAlso delete the table.\n')
+        other = self.compute()()
+        self.assertNotEqual(other.content_id, first.content_id)
+        self.refused(self.either(other.content_id), dc.NO_DECISION)
+        self.assertTrue(self.either(first.content_id).ok)
+
+    def test_a_policy_record_below_the_minimum(self):
+        computed = self.compute()()
+        self.policy(computed.content_id, computed.content)
+        self.refused(self.either(computed.content_id, minimum='enforced'),
+                     dc.NO_DECISION)
+
+    def test_a_decision_not_later_than_its_request(self):
+        """The format lets a decision name a request that comes after it."""
+        content_id = self.compute()().content_id
+        early = 'e' * 32
+        self.raw(early, content_id)
+        result = self.ledger.append('request', {
+            'request': early, 'ticket': TICKET, 'type': TYPE,
+            'scheme': 'plan-v1', 'content_id': content_id,
+            'content': self.compute()().content, 'question': 'q',
+            'options': ['approve', 'reject'], 'generation': None,
+            'plan_id': None, 'position': None, 'expires': None,
+            'snapshot': None, 'supersedes': None})
+        self.assertTrue(result.ok, (result.code, result.detail))
+        index = lg.open_reader(self.root).index
+        decision = index.decision_of[early]
+        self.assertLess(decision['seq'], index.requests[early]['seq'])
+        self.assertFalse(dc._tied(index, decision))
+        self.none_for(content_id)
+
+    def test_a_decision_after_its_request_was_void(self):
+        request = self.asked()
+        self.assertTrue(dc.void(self.ledger, request['request'],
+                                'cancelled').ok)
+        self.raw(request['request'], request['content_id'],
+                 snapshot_sha256=request['snapshot']['sha256'])
+        self.none_for(request['content_id'])
+
+    def test_a_void_after_the_decision_does_not_untie_it(self):
+        request = self.asked()
+        made = self.decide(request)
+        self.assertTrue(self.ledger.append('void', {
+            'request': request['request'], 'reason': 'cancelled'}).ok)
+        found = dc.find_decision(self.ledger, TICKET, TYPE, 'plan-v1',
+                                 request['content_id'], 'approve')
+        self.assertEqual(found.record, made.record)
+
+    def test_a_decision_after_its_request_expired(self):
+        request = self.asked(ttl=HOUR)
+        self.clock.now = START + HOUR + 1
+        self.raw(request['request'], request['content_id'],
+                 snapshot_sha256=request['snapshot']['sha256'])
+        self.none_for(request['content_id'])
+
+    def test_a_decision_at_the_moment_of_expiry_is_tied(self):
+        request = self.asked(ttl=HOUR)
+        self.clock.now = START + HOUR
+        record = self.raw(request['request'], request['content_id'],
+                          snapshot_sha256=request['snapshot']['sha256'])
+        index = lg.open_reader(self.root).index
+        self.assertTrue(dc._tied(index, index.decision_of[record['request']]))
 
 
 # ── 4. Time ─────────────────────────────────────────────────────────────────

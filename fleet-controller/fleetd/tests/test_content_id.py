@@ -15,7 +15,9 @@
 
 All ids, names and texts are made up.
 """
+import contextlib
 import hashlib
+import io
 import inspect
 import os
 import random
@@ -122,6 +124,105 @@ class Tree(unittest.TestCase):
         self.assertIsNone(found.blobs)
 
 
+class PlanNames(Tree):
+    """The order of the files, their names as shown, and what is not a
+    file."""
+
+    def paths(self, found):
+        self.assertTrue(found.ok, found.detail)
+        return [entry['path'] for entry in found.content['files']]
+
+    def test_the_order_is_by_the_bytes_of_the_whole_path(self):
+        for name in ('a.md', 'a/z', 'a/b/c', 'a-b', 'a0', 'B.md',
+                     '\u00e9.md', 'z\u00e9', 'zz'):
+            self.put(self.change, name, b'x\n')
+        paths = self.paths(self.openspec())
+        self.assertEqual(paths, sorted(
+            paths, key=lambda path: path.encode('utf-8')))
+        self.assertLess(paths.index('a.md'), paths.index('a/z'))
+        self.assertLess(paths.index('a-b'), paths.index('a.md'))
+        self.assertLess(paths.index('a/z'), paths.index('a0'))
+        self.assertLess(paths.index('B.md'), paths.index('a-b'))
+        self.assertLess(paths.index('zz'), paths.index('\u00e9.md'))
+
+    def test_a_capital_tasks_file_is_hashed_as_it_is(self):
+        """The tick rule is for the file named exactly `tasks.md` at the
+        top of the plan, and for no other."""
+        ticked = b'- [x] 1.1 done\n'
+        for name in ('Tasks.md', 'TASKS.md', 'specs/tasks.md', 'tasks.md.bak'):
+            self.put(self.change, name, ticked)
+        found = self.openspec()
+        by_path = {f['path']: f for f in found.content['files']}
+        for name in ('Tasks.md', 'TASKS.md', 'specs/tasks.md', 'tasks.md.bak'):
+            with self.subTest(name=name):
+                self.assertEqual(by_path[name]['sha256'], sha(ticked))
+                self.assertFalse(by_path[name]['normalised'])
+        self.assertTrue(by_path['tasks.md']['normalised'])
+        before = found.content_id
+        self.put(self.change, 'Tasks.md', b'- [ ] 1.1 done\n')
+        self.assertNotEqual(self.openspec().content_id, before)
+
+    def test_an_empty_directory_is_not_in_the_id(self):
+        before = self.openspec()
+        os.makedirs(os.path.join(self.change, 'specs', 'empty', 'deeper'))
+        os.mkdir(os.path.join(self.change, 'also-empty'))
+        after = self.openspec()
+        self.assertEqual(after.content_id, before.content_id)
+        self.assertEqual(after.display, before.display)
+
+    def test_a_name_with_a_hidden_character_is_refused(self):
+        hidden = ['\u0085', '\u009f', '\u0080', '\u00ad', '\u061c',
+                  '\u180e', '\u200b', '\u200c', '\u200d', '\u200e',
+                  '\u200f', '\u2028', '\u2029', '\u202a', '\u202e',
+                  '\u2060', '\u2066', '\u2069', '\u206f', '\ufeff',
+                  '\ufff9']
+        for mark in hidden:
+            with self.subTest(mark=hex(ord(mark))):
+                made = self.put(self.change, f'spec{mark}s.md', b'x\n')
+                self.unreadable(self.openspec(), 'plan file: bad-name')
+                os.unlink(made)
+        os.mkdir(os.path.join(self.change, 'dir\u202e'))
+        self.unreadable(self.openspec(), 'plan file: bad-name')
+
+    def test_a_name_that_is_plain_text_in_another_script_is_read(self):
+        for name in ('\u00e9t\u00e9.md', '\u8a2d\u8a08.md', 'a b.md',
+                     'a\u00a0b.md', "it's.md", 'a=b ===.md'):
+            self.put(self.change, name, b'x\n')
+        found = self.openspec()
+        self.assertTrue(found.ok, found.detail)
+        self.assertIn(b"=== plan file 'a b.md' bytes=2 ", found.display)
+        self.assertIn(b"=== plan file 'a=b ===.md' bytes=2 ", found.display)
+        self.assertIn(b'=== plan file "it\'s.md" bytes=2 ', found.display)
+        self.assertIn(b"=== plan file 'a\\xa0b.md' bytes=2 ", found.display)
+
+    def test_a_file_with_a_second_hard_link_is_read_with_a_warning(self):
+        """The same as `worker_file.read_one_shot`: one stderr line, and
+        the read goes on. The other name may be outside the plan."""
+        outside = self.put(self.tmp, 'outside.md', b'# Elsewhere\n')
+        os.link(outside, os.path.join(self.change, 'linked.md'))
+        os.link(os.path.join(self.ticket_dir, 'simple-fix.md'),
+                os.path.join(self.tmp, 'second-name.md'))
+        wf._warned.clear()
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            found = self.openspec()
+            simple = self.simple()
+        self.assertTrue(found.ok, found.detail)
+        self.assertTrue(simple.ok, simple.detail)
+        by_path = {f['path']: f for f in found.content['files']}
+        self.assertEqual(by_path['linked.md']['sha256'],
+                         sha(b'# Elsewhere\n'))
+        lines = stderr.getvalue().splitlines()
+        self.assertEqual(lines, [
+            'fleetd: warning: plan file linked.md has a second hard link; '
+            'the read goes on',
+            'fleetd: warning: plan file simple-fix.md has a second hard '
+            'link; the read goes on'])
+        with contextlib.redirect_stderr(stderr):
+            self.openspec()
+        self.assertEqual(len(stderr.getvalue().splitlines()), 2)
+
+
 # ── 1. The bytes rules ──────────────────────────────────────────────────────
 
 class TickRule(unittest.TestCase):
@@ -149,6 +250,8 @@ class TickRule(unittest.TestCase):
          b'-' + NBSP + b'[x] a\n'),
         ('vertical tab', b'-\x0b[x] a\n', b'-\x0b[x] a\n'),
         ('form feed', b'-\x0c[x] a\n', b'-\x0c[x] a\n'),
+        ('lettered', b'a. [x] a\nb) [X] b\n', b'a. [x] a\nb) [X] b\n'),
+        ('roman', b'iv. [x] a\n', b'iv. [x] a\n'),
         ('no space', b'-[x] a\n', b'-[x] a\n'),
         ('not a list', b'a - [x] b\n', b'a - [x] b\n'),
         ('quote', b'> - [x] a\n', b'> - [x] a\n'),
@@ -350,42 +453,72 @@ class Sections(unittest.TestCase):
 
 
 class RiskText(unittest.TestCase):
-    ARROW = '→'
-
     def text(self, notes):
         return cid.risk_text(notes.encode('utf-8'))
 
-    def test_the_section(self):
-        self.assertEqual(self.text(
-            '## Other\nno\n## ⚠️ Regression Risk\n\n'
-            '**Status:** UNACKNOWLEDGED\n  two   words\t here \n'
-            '### deeper\nkept\n## Next\nno\n'),
-            (b'two words here\n### deeper\nkept', ''))
+    def test_the_section_is_its_exact_bytes(self):
+        section = ('## ⚠️ Regression Risk\n\n**Status:** UNACKNOWLEDGED\n'
+                   '  two   words\t here \n### deeper\nkept\n\n')
+        self.assertEqual(
+            self.text('## Other\nno\n' + section + '## Next\nno\n'),
+            (section.encode('utf-8'), ''))
 
-    def test_boilerplate_lines_are_left_out(self):
-        text, _ = self.text(
-            '## Regression risk\n**Status:** ACKNOWLEDGED\n'
-            f'{self.ARROW} Edit this file and change Status to '
-            '`ACKNOWLEDGED` before running `/ticket-implement TST-1`.\n'
-            f'{self.ARROW} A person acknowledges this from a terminal: '
-            '`bash ~/.claude/skills/lib/regression-ack.sh TST-1`. An edit '
-            'here does not.\n**Status:** ACKNOWLEDGED by me\nreal\n')
-        self.assertEqual(text, b'**Status:** ACKNOWLEDGED by me\nreal')
+    def test_nothing_is_left_out_or_collapsed(self):
+        base = '## Regression Risk\n**Status:** UNACKNOWLEDGED\na b\n'
+        seen = {self.text(base)[0]}
+        for other in (
+                base.replace('UNACKNOWLEDGED', 'ACKNOWLEDGED'),
+                base.replace('a b', 'a  b'), base.replace('a b', 'a\tb'),
+                base.replace('a b', 'a\x0bb'), base.replace('a b', 'a\x0cb'),
+                base.replace('a b\n', 'a b \n'),
+                base.replace('a b\n', 'a b\r\n'),
+                base.replace('a b\n', 'a b\n\n'),
+                base.replace('a b\n', 'a b'),
+                base.replace('## Regression Risk', '## Regression risk'),
+                base.replace('## Regression Risk', '## Regression Risk '),
+                base.replace('## Regression Risk', ' ## Regression Risk'),
+                base.replace('## Regression Risk', '### Regression Risk')):
+            with self.subTest(other=other):
+                text, error = self.text(other)
+                self.assertEqual(error, '')
+                self.assertEqual(text, other.encode('utf-8'))
+                self.assertNotIn(text, seen)
+                seen.add(text)
 
-    def test_every_section_and_levels(self):
-        text, _ = self.text('### Regression Risk\na\n#### sub\nb\n### x\nno\n'
-                            '## REGRESSION RISK two\nc\n')
-        self.assertEqual(text, b'a\n#### sub\nb\nc')
+    def test_the_end_is_a_heading_of_the_same_or_a_higher_level(self):
+        text, _ = self.text('### Regression Risk\na\n#### sub\nb\n### x\nno\n')
+        self.assertEqual(text, b'### Regression Risk\na\n#### sub\nb\n')
+        text, _ = self.text('### Regression Risk\na\n## up\nno\n')
+        self.assertEqual(text, b'### Regression Risk\na\n')
+        text, _ = self.text('## Regression Risk\na\n# top\nstays\n')
+        self.assertEqual(text, b'## Regression Risk\na\n# top\nstays\n')
 
-    def test_carriage_returns_and_no_final_newline(self):
-        self.assertEqual(self.text('## Regression Risk\r\na\r\nb')[0],
-                         b'a\nb')
+    def test_to_the_end_of_the_file(self):
+        self.assertEqual(self.text('## Regression Risk\r\na\r\nb'),
+                         (b'## Regression Risk\r\na\r\nb', ''))
+        self.assertEqual(self.text('## Regression Risk'),
+                         (b'## Regression Risk', ''))
 
     def test_an_empty_section_is_a_text(self):
-        self.assertEqual(self.text('## Regression Risk\n\n'), (b'', ''))
+        self.assertEqual(self.text('## Regression Risk\n\n## Next\n'),
+                         (b'## Regression Risk\n\n', ''))
+
+    def test_more_than_one_section_is_refused(self):
+        for notes in ('## Regression Risk\na\n## REGRESSION RISK two\nb\n',
+                      '## Regression Risk\na\n### the regression risk\nb\n',
+                      '### Regression Risk\na\n## x\n## Regression risk\n',
+                      '## Regression Risk\n## Regression Risk\n'):
+            with self.subTest(notes=notes):
+                self.assertEqual(self.text(notes),
+                                 (None, 'more-than-one-section'))
+
+    def test_the_words_in_a_line_that_is_not_a_heading(self):
+        notes = '## Regression Risk\nthe regression risk is low\n'
+        self.assertEqual(self.text(notes), (notes.encode('utf-8'), ''))
 
     def test_no_section_and_a_nul_byte(self):
         self.assertEqual(self.text('## Other\na\n'), (None, 'no-section'))
+        self.assertEqual(self.text(''), (None, 'no-section'))
         self.assertEqual(self.text('## Regression Risk\na\x00b\n'),
                          (None, 'nul-byte'))
 
@@ -422,11 +555,14 @@ class PlanRecord(Tree):
                          (TICKET, 'plan-approval', 'plan-v1'))
         parts = cid.split_sections(NOTES)
         covered = [('', parts.preamble)] + parts.sections[:3]
+        self.assertEqual(parts.sections[3][0], 'Session Log')
         self.assertEqual(found.content, {
             'files': [{'path': 'simple-fix.md', 'size': len(SIMPLE),
                        'sha256': sha(SIMPLE), 'normalised': True}],
             'notes': [{'section': name, 'sha256': sha(body)}
-                      for name, body in covered],
+                      for name, body in covered] + [
+                {'section': 'Session Log', 'excluded': True, 'index': 4,
+                 'heading_sha256': sha(b'## Session Log')}],
             'ticket_body': None,
         })
         self.assertEqual(found.content_id, lf.content_id(
@@ -444,7 +580,8 @@ class PlanRecord(Tree):
     def test_every_hashed_byte_has_a_stored_copy(self):
         for found in (self.simple(), self.openspec()):
             named = ([f['sha256'] for f in found.content['files']]
-                     + [n['sha256'] for n in found.content['notes']]
+                     + [n.get('sha256') or n['heading_sha256']
+                        for n in found.content['notes']]
                      + [found.snapshot['sha256']])
             self.assertEqual(sorted(found.blobs), sorted(set(named)))
             for name, data in found.blobs.items():
@@ -456,10 +593,15 @@ class PlanRecord(Tree):
                                           'size': len(found.display)})
         for entry in found.content['files']:
             data = found.blobs[entry['sha256']]
-            header = (f"=== plan file {entry['path']} bytes={len(data)} "
+            header = (f"=== plan file {entry['path']!r} bytes={len(data)} "
                       f"sha256={entry['sha256']} ===\n").encode()
             self.assertIn(header + data, found.display)
         self.assertNotIn(b'Workspace created', found.display)
+        self.assertIn(
+            b"=== notes.md section 'Session Log' at place 4, text left "
+            b'out, heading line bytes=14 sha256='
+            + sha(b'## Session Log').encode() + b' ===\n## Session Log\n',
+            found.display)
 
     def test_the_ticket_is_in_the_id(self):
         self.assertNotEqual(self.simple().content_id,
@@ -576,20 +718,90 @@ class PlanNotes(Tree):
         self.put(self.ticket_dir, 'notes.md', swapped)
         self.assertNotEqual(self.simple().content_id, base)
 
-    def test_the_two_named_sections_do_not_count(self):
-        base = self.simple().content_id
+    def test_the_text_of_the_two_named_sections_does_not_count(self):
         review = (b'\n## Review Notes\n\n<!-- REVIEW-NOTES pr=7 -->\n'
                   b'### PR #7\n- #1 note\n<!-- /REVIEW-NOTES pr=7 -->\n')
-        for notes in (NOTES + b'\n### 2026-01-02 - committed\n- Pushed\n',
-                      NOTES + review,
-                      NOTES.replace(b'## Session Log\n', b'')
-                      .replace(b'\n### 2026-01-01\n- Workspace created.\n',
-                               b'')):
+        self.put(self.ticket_dir, 'notes.md', NOTES + review)
+        base = self.simple().content_id
+        more = (b'\n### 2026-01-02 - committed\n- Pushed\n'
+                b'**Status:** x\n- [needs-human] not a question here\n'
+                b'```\ncode\n```\n')
+        for notes in (NOTES + more + review,
+                      NOTES + review + b'### PR #8\n- #2 note\n',
+                      NOTES + more + review + more):
             with self.subTest(notes=notes[-40:]):
                 self.put(self.ticket_dir, 'notes.md', notes)
                 found = self.simple()
                 self.assertTrue(found.ok, found.detail)
                 self.assertEqual(found.content_id, base)
+                self.assertNotIn(b'Pushed', found.display)
+                self.assertNotIn(b'#2 note', found.display)
+
+    def test_where_a_named_section_is_and_its_heading_line_count(self):
+        """The text of `Session Log` and `Review Notes` is not approved.
+        That the section is there, at which place, and the bytes of its
+        heading line are."""
+        log = b'## Session Log\n\n### 2026-01-01\n- Workspace created.\n'
+        self.assertTrue(NOTES.endswith(log))
+        head = NOTES[:-len(log)]
+        questions = head[head.index(b'## Open Questions'):]
+        review = b'\n## Review Notes\n\n- note\n'
+        seen = {}
+        cases = {
+            'as it is': NOTES,
+            'section added at the end': NOTES + review,
+            'section removed': head,
+            'moved before another section': (
+                head[:-len(questions)] + log + b'\n' + questions),
+            'heading with a space at the end': NOTES.replace(
+                b'## Session Log\n', b'## Session Log \n'),
+            'heading with a tab at the end': NOTES.replace(
+                b'## Session Log\n', b'## Session Log\t\n'),
+            'two named sections in the other order': (
+                head + review[1:] + b'\n' + log),
+            'two named sections': NOTES + review,
+        }
+        for name, notes in cases.items():
+            with self.subTest(name=name):
+                self.put(self.ticket_dir, 'notes.md', notes)
+                found = self.simple()
+                self.assertTrue(found.ok, found.detail)
+                seen[name] = found.content_id
+        self.assertEqual(seen['two named sections'],
+                         seen['section added at the end'])
+        del seen['two named sections']
+        self.assertEqual(len(set(seen.values())), len(seen), seen)
+
+    def test_a_name_that_is_only_like_a_named_section_is_covered(self):
+        """`## session log`, `## Session Log Extra` and `##\tSession Log`
+        are not the section the rule leaves out: their text counts."""
+        for heading in (b'## session log', b'## Session Log Extra',
+                        b'## SESSION LOG', b'## Review notes',
+                        b'##\tSession Log', b'### Session Log',
+                        b' ## Session Log'):
+            with self.subTest(heading=heading):
+                notes = NOTES.replace(b'## Session Log', heading)
+                self.put(self.ticket_dir, 'notes.md', notes)
+                before = self.simple()
+                self.assertTrue(before.ok, before.detail)
+                self.assertFalse(any(
+                    n.get('excluded') for n in before.content['notes']))
+                self.assertIn(b'Workspace created', before.display)
+                self.put(self.ticket_dir, 'notes.md', notes + b'- more\n')
+                self.assertNotEqual(self.simple().content_id,
+                                    before.content_id)
+
+    def test_heading_like_lines_inside_a_named_section_are_not_refused(self):
+        """Real session logs hold `### ` lines, fences and `**Key:**`
+        lines. None of them is a refusal and none changes the id."""
+        base = self.simple().content_id
+        inside = (b'### 2026-01-02\n#### deeper\n   ## indented\n'
+                  b'##\tnot a section\n**Status:** x\n# top\n'
+                  b'```\ncode\n```\n')
+        self.put(self.ticket_dir, 'notes.md', NOTES + inside)
+        found = self.simple()
+        self.assertTrue(found.ok, found.detail)
+        self.assertEqual(found.content_id, base)
 
     def test_an_append_lands_in_the_last_section_whatever_it_is(self):
         # The pipeline's writers append at the end of notes.md. When the
@@ -978,17 +1190,32 @@ class Risk(Tree):
         self.put(self.ticket_dir, 'notes.md', RISK_NOTES)
         found = self.risk()
         self.assertTrue(found.ok, found.detail)
-        text = b'| File | Prior fix |\n|---|---|\n| a.py | TST-0 |'
+        text = RISK_NOTES[RISK_NOTES.index(b'## \xe2\x9a\xa0'):]
+        self.assertTrue(text.endswith(b'| a.py | TST-0 |\n'))
         self.assertEqual(found.content, {'risk': sha(text)})
         self.assertEqual(found.blobs[sha(text)], text)
         self.assertIn(text, found.display)
 
-    def test_the_status_line_and_other_sections_do_not_count(self):
+    def test_other_sections_do_not_count(self):
+        self.put(self.ticket_dir, 'notes.md', RISK_NOTES)
+        base = self.risk().content_id
+        self.put(self.ticket_dir, 'notes.md',
+                 RISK_NOTES.replace(b'Which', b'What'))
+        self.assertEqual(self.risk().content_id, base)
+
+    def test_the_status_line_counts(self):
+        """Nothing in the pipeline writes into the section after it is
+        approved, so a changed status line is a changed risk."""
         self.put(self.ticket_dir, 'notes.md', RISK_NOTES)
         base = self.risk().content_id
         self.put(self.ticket_dir, 'notes.md', RISK_NOTES.replace(
-            b'UNACKNOWLEDGED', b'ACKNOWLEDGED').replace(b'Which', b'What'))
-        self.assertEqual(self.risk().content_id, base)
+            b'UNACKNOWLEDGED', b'ACKNOWLEDGED'))
+        self.assertNotEqual(self.risk().content_id, base)
+
+    def test_two_sections_are_unreadable(self):
+        self.put(self.ticket_dir, 'notes.md',
+                 RISK_NOTES + b'\n## Regression Risk again\n\nmore\n')
+        self.unreadable(self.risk(), 'more-than-one-section')
 
     def test_an_edited_risk_is_another_risk(self):
         self.put(self.ticket_dir, 'notes.md', RISK_NOTES)

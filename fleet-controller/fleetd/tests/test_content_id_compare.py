@@ -13,9 +13,11 @@ column).
 2. Which bytes the rule touches. The bash rule runs on every plan file;
    `plan-v1` on an openspec `tasks.md` and on one section of
    `simple-fix.md`: causes `file-scope` and `section`.
-3. The Regression Risk text. `regression_risk_fingerprint` (awk) against
-   `risk_text`: equal under `LC_ALL=C`; under the caller's own locale a
-   difference has the cause `locale`.
+3. The Regression Risk text. `regression_risk_fingerprint` (awk) hashes
+   a cleaned text; `risk_text` is the exact bytes of one section. The
+   two are never the same hash. This part only **reports**: per case
+   whether each side found a section, and for a set of edits whether
+   each side saw the edit. Cause `risk-raw`.
 
 A Python model of the sed rule is held to the real sed first, so a
 difference is explained from the model and not guessed.
@@ -269,29 +271,53 @@ class Compare(unittest.TestCase):
 
     def our_risk(self, data):
         text, error = cid.risk_text(data)
-        if text is None:
-            return {'no-section': 1, 'nul-byte': 2}[error], ''
-        return 0, sha(text)
+        return (error, '') if text is None else ('found', sha(text))
 
-    def test_the_risk_text_is_the_bash_fingerprint_in_the_c_locale(self):
+    def test_the_risk_text_is_reported_against_the_bash_fingerprint(self):
+        """A report, not a gate: no difference between the two rules
+        fails this test. It fails only when the bash function cannot be
+        run at all."""
         for name, notes in RISK_CORPUS.items():
+            data = notes.encode('utf-8')
+            code, _ = self.bash_risk(data, 'C')
+            self.assertIn(code, (0, 1, 2), name)
+            ours, _ = self.our_risk(data)
+            print(f'content-id compare: risk text: {name}: bash rc={code}, '
+                  f'risk-v1 {ours} (documented: risk-raw)')
+        self.assertIn('risk-raw', self.documented)
+
+    def test_edits_one_rule_sees_and_the_other_does_not(self):
+        """Also a report. Each edit is one the bash fingerprint was
+        written to pass over; `risk-v1` is expected to see every one,
+        and that half is asserted."""
+        base = ('## Regression Risk\n\n**Status:** UNACKNOWLEDGED\n\n'
+                '| a.py | TST-0 |\n')
+        edits = {
+            'status line': base.replace('UNACKNOWLEDGED', 'ACKNOWLEDGED'),
+            'two spaces': base.replace('| a.py', '|  a.py'),
+            'a blank line more': base + '\n',
+            'CRLF': base.replace('\n', '\r\n'),
+            'heading case': base.replace('Risk', 'RISK'),
+        }
+        _, bash_base = self.bash_risk(base.encode('utf-8'), 'C')
+        _, our_base = self.our_risk(base.encode('utf-8'))
+        for name, notes in edits.items():
             with self.subTest(name=name):
                 data = notes.encode('utf-8')
-                self.assertEqual(self.our_risk(data),
-                                 self.bash_risk(data, 'C'))
-
-    def test_the_risk_text_in_the_caller_s_locale(self):
-        for name, notes in RISK_CORPUS.items():
-            with self.subTest(name=name):
-                data = notes.encode('utf-8')
-                if self.our_risk(data) != self.bash_risk(data, None):
-                    self.named('risk text', name, {'locale'})
+                _, bash_now = self.bash_risk(data, 'C')
+                _, our_now = self.our_risk(data)
+                print(f'content-id compare: risk edit: {name}: bash '
+                      f'{"sees" if bash_now != bash_base else "passes over"}'
+                      f' it, risk-v1 '
+                      f'{"sees" if our_now != our_base else "passes over"}'
+                      f' it (documented: risk-raw)')
+                self.assertNotEqual(our_now, our_base)
 
     # ── The docs ──
 
     def test_the_docs_name_every_cause_this_test_knows(self):
         self.assertLessEqual(
-            {'fence', 'whitespace', 'section', 'file-scope', 'locale'},
+            {'fence', 'whitespace', 'section', 'file-scope', 'risk-raw'},
             self.documented)
         self.assertNotIn('unexplained', self.documented)
 

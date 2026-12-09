@@ -18,9 +18,17 @@ One read, one truth
     Every file is opened once, without following a link, through the
     hardened reader of `worker_file`. The bytes of that one read are
     the only bytes used: for the hash in the content record, for the
-    stored copy and for the text an operator is shown. A symbolic
-    link, a FIFO, a file over the limit and a file that changes during
-    the read are all `CONTENT_UNREADABLE`, never a skip.
+    stored copy and for the text an operator is shown, so the id, the
+    copy and the display always agree with each other. A symbolic
+    link, a FIFO and a file over the limit are `CONTENT_UNREADABLE`,
+    never a skip. A change during the read is found on a best-effort
+    basis only: by the file's size or its modification time, before
+    and after. A writer that keeps both is not seen, and the id is
+    then the id of the bytes that were read.
+
+    A file with a second hard link is read, with the one warning line
+    of `worker_file`. A directory with no file in it is not part of
+    any id.
 
 Result
     `compute(ticket, type, scheme, sources, fetch)` returns a
@@ -36,9 +44,10 @@ Schemes whose content is a fact from outside (`merge-v1`, `epic-v1`,
 need a `fetch` function of the control side and fail closed without
 one. No parameter of this module takes those facts from a caller.
 
-`plan-v1` is its own scheme on bytes. It is not the bash plan binding
-(`ticket-auto-pipeline/lib/plan-binding.sh`) and does not claim to
-equal it; `docs/decision-ledger.md` lists the differences.
+`plan-v1` and `risk-v1` are their own rules on bytes. They are not the
+bash plan binding (`ticket-auto-pipeline/lib/plan-binding.sh`) or the
+bash risk fingerprint (`lib/regression-risk.sh`) and do not claim to
+equal them; `docs/decision-ledger.md` lists the differences.
 """
 import hashlib
 import os
@@ -296,82 +305,68 @@ def open_questions(section):
 
 
 _RISK_HEADING = re.compile(rb' {0,3}(#{2,})[ \t]')
-_RISK_STATUS = re.compile(
-    rb'\*\*Status:\*\* ?(UNACKNOWLEDGED|ACKNOWLEDGED)\Z')
-_ARROW = '\u2192'
-_RISK_EDIT = re.compile((
-    _ARROW + ' Edit this file and change Status to `ACKNOWLEDGED` before '
-    'running `/ticket-implement [A-Za-z{}-]+[0-9]*`\\.\\Z').encode('utf-8'))
-_RISK_ACK = re.compile((
-    _ARROW + ' A person acknowledges this from a terminal: `bash '
-    '~/\\.claude/skills/lib/regression-ack\\.sh [A-Za-z{}-]+[0-9]*`\\. '
-    'An edit here does not\\.\\Z').encode('utf-8'))
 
 
 def risk_text(data):
-    """(text, error): the Regression Risk text of a `notes.md`, the same
-    text `regression_risk_fingerprint` hashes
-    (`ticket-auto-pipeline/lib/regression-risk.sh`), computed here on
-    bytes and without running that script.
+    """(text, error): the Regression Risk section of a `notes.md`, as
+    the exact bytes of the file.
 
-    Every line of every section whose heading (two or more `#`, at most
-    three spaces before) holds "regression risk" in any ASCII case, to
-    the next heading of the same or a higher level. Carriage returns
-    are dropped, runs of spaces and tabs become one space, and blank
-    lines, the status line and the two fixed instruction lines are left
-    out. The lines are joined with `\\n`.
+    The section starts at a heading line (two or more `#`, at most
+    three spaces before, then a space or a tab) that holds "regression
+    risk" in any ASCII case. It ends before the next heading line of
+    the same or a higher level, or at the end of the file. The text is
+    the heading line and every byte after it up to that end: no
+    character is dropped, changed or collapsed, and no line is left
+    out. The pipeline writes nothing into this section after it is
+    approved, so there is nothing to leave out.
 
-    `error` is `nul-byte` for a file with a NUL byte and `no-section`
-    when there is no such section; the text is then None.
+    `error`, with the text None: `nul-byte` for a file with a NUL byte,
+    `no-section` when there is no such section, `more-than-one-section`
+    when a second heading line holds the words, inside the first
+    section or after it.
     """
     if b'\x00' in data:
         return None, 'nul-byte'
-    lines = data.split(b'\n')
-    if lines and lines[-1] == b'':
-        lines.pop()
-    out, found, inside, level = [], False, False, 0
-    for line in lines:
-        line = line.replace(b'\r', b'')
+    begin = finish = None
+    level = offset = 0
+    for line in data.split(b'\n'):
         heading = _RISK_HEADING.match(line)
         if heading:
             this = len(heading.group(1))
             if b'regression risk' in line.lower():
-                inside, level, found = True, this, True
-                continue
-            if inside and this <= level:
-                inside = False
-            if not inside:
-                continue
-        if not inside:
-            continue
-        line = re.sub(rb'[ \t]+', b' ', line)
-        if line.startswith(b' '):
-            line = line[1:]
-        if line.endswith(b' '):
-            line = line[:-1]
-        if (not line or _RISK_STATUS.match(line) or _RISK_EDIT.match(line)
-                or _RISK_ACK.match(line)):
-            continue
-        out.append(line)
-    if not found:
+                if begin is not None:
+                    return None, 'more-than-one-section'
+                begin, level = offset, this
+            elif begin is not None and finish is None and this <= level:
+                finish = offset
+        offset += len(line) + 1
+    if begin is None:
         return None, 'no-section'
-    return b'\n'.join(out), ''
+    return data[begin:len(data) if finish is None else finish], ''
 
 
 # ── The one read ────────────────────────────────────────────────────────────
 
-def _read_once(dirfd, name, limit=FILE_LIMIT):
+def _read_once(dirfd, name, limit=FILE_LIMIT, where=None):
     """(bytes, '') from one open of `name`, or (None, reason).
 
     The hardened open of `worker_file`: no link followed, a regular
     file only, never blocks. The size seen at the open is the number of
     bytes that must come back; a file that is larger or smaller by the
-    end of the read, or was written meanwhile, is refused.
+    end of the read, or whose modification time moved, is refused. That
+    check is best-effort: a writer that keeps the size and puts the
+    time back is not seen.
+
+    A file with a second hard link (it may also be a file outside the
+    directory) is read all the same, with the warning line
+    `worker_file.read_one_shot` prints for one.
     """
     fd, info = wf._open_regular(dirfd, name)
     if fd is None:
         return None, info.reason
     try:
+        if info.st_nlink > 1:
+            wf.warn_hard_link('the read', where or name)
         size = info.st_size
         if size > limit:
             return None, wf.OVERSIZE
@@ -419,10 +414,21 @@ def _root(path, owner_uid, what):
 
 
 def _need(dirfd, name, what):
-    data, reason = _read_once(dirfd, name)
+    data, reason = _read_once(dirfd, name, where=what)
     if data is None:
         raise _Refused(f'{what}: {reason}')
     return data
+
+
+# Characters a plan file's name may not hold, besides the control
+# characters `worker_file` refuses: the C1 controls, the soft hyphen,
+# and the marks that change the direction of text or have no width. A
+# name with one can look like another name where it is shown. The list
+# is fixed here, so the answer does not move with the Unicode tables of
+# the Python that runs it.
+_NAME_HIDDEN = re.compile(
+    '[\u0080-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e'
+    '\u2060-\u206f\ufeff\ufff9-\ufffb]')
 
 
 def _walk(dirfd, prefix, depth, found):
@@ -439,7 +445,7 @@ def _walk(dirfd, prefix, depth, found):
             name.encode('utf-8')
         except UnicodeEncodeError:
             raise _Refused('plan file: name-not-utf8')
-        if not wf._name_ok(name):
+        if not wf._name_ok(name) or _NAME_HIDDEN.search(name):
             raise _Refused('plan file: bad-name')
         path = prefix + name
         try:
@@ -486,7 +492,9 @@ def _display(parts):
 # ── Schemes read from files ─────────────────────────────────────────────────
 
 def _plan_files(sources):
-    """[(path, bytes as hashed, normalised)] of the plan, sorted."""
+    """[(path, bytes as hashed, normalised)] of the plan, sorted by the
+    UTF-8 bytes of the whole path (`a.md` is before `a/z`). A directory
+    with no file in it gives nothing."""
     if sources.plan == PLAN_SIMPLE:
         with _root(sources.ticket_dir, sources.owner_uid,
                    'ticket directory') as dirfd:
@@ -502,7 +510,7 @@ def _plan_files(sources):
     if not found:
         raise _Refused('plan: no-files')
     files = []
-    for path, raw in sorted(found):
+    for path, raw in sorted(found, key=lambda item: item[0].encode('utf-8')):
         ticks = path == TASKS_FILE
         files.append((path, normalise_ticks(raw) if ticks else raw, ticks))
     return files
@@ -514,7 +522,7 @@ def _plan_v1(ticket, sources):
     files = _plan_files(sources)
     with _root(sources.ticket_dir, sources.owner_uid,
                'ticket directory') as dirfd:
-        notes, reason = _read_once(dirfd, NOTES_FILE)
+        notes, reason = _read_once(dirfd, NOTES_FILE, where=NOTES_FILE)
     if notes is None and reason != wf.ABSENT:
         raise _Refused(f'{NOTES_FILE}: {reason}')
     blobs, parts, record_files, record_notes = {}, [], [], []
@@ -523,7 +531,7 @@ def _plan_v1(ticket, sources):
         blobs[digest] = data
         record_files.append({'path': path, 'size': len(data),
                              'sha256': digest, 'normalised': normalised})
-        parts.append((f'plan file {path}', data))
+        parts.append((f'plan file {path!r}', data))
     if notes is None:
         # The file is not there. That is not an empty file.
         record_notes.append({'section': '', 'missing': True})
@@ -532,8 +540,21 @@ def _plan_v1(ticket, sources):
         found = split_sections(notes)
         if not found.ok:
             raise _Refused(f'{NOTES_FILE}: {found.error}')
-        for name, data in [('', found.preamble)] + found.sections:
+        for index, (name, data) in enumerate(
+                [('', found.preamble)] + found.sections):
             if name in NOTES_EXCLUDED:
+                # The text is not approved content. Where the section
+                # is and what its heading line is are: `index` counts
+                # the `## ` sections from 1.
+                heading = data.split(b'\n', 1)[0]
+                digest = _sha(heading)
+                blobs[digest] = heading
+                record_notes.append({'section': name, 'excluded': True,
+                                     'index': index,
+                                     'heading_sha256': digest})
+                parts.append((f'{NOTES_FILE} section {name!r} at place '
+                              f'{index}, text left out, heading line',
+                              heading))
                 continue
             digest = _sha(data)
             blobs[digest] = data

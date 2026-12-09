@@ -365,8 +365,8 @@ fetch)` returns a `Computed` and never raises.
 
 | Type | Scheme | Content record | Read from |
 |---|---|---|---|
-| `plan-approval` | `plan-v1` | `{files: [{path, size, sha256, normalised}], notes: [{section, sha256}], ticket_body: null}` | the plan files and `notes.md` |
-| `regression-risk-ack` | `risk-v1` | `{risk: sha256}` | the Regression Risk text of `notes.md` |
+| `plan-approval` | `plan-v1` | `{files: [{path, size, sha256, normalised}], notes: [{section, sha256}` or `{section, excluded: true, index, heading_sha256}], ticket_body: null}` | the plan files and `notes.md` |
+| `regression-risk-ack` | `risk-v1` | `{risk: sha256}` | the exact bytes of the Regression Risk section of `notes.md` |
 | `open-question-answer` | `question-v1` | `{question: sha256, section_sha256}` | one bullet of `## Open Questions` in `notes.md` |
 | `adr-acceptance` | `adr-v1` | `{adr, sha256}` | one ADR file |
 | `merge` | `merge-v1` | `{repo, number, base_ref, head_sha}` | `fetch` |
@@ -378,14 +378,27 @@ fetch)` returns a `Computed` and never raises.
 open (no link followed, a regular file only, never blocks). The bytes of
 that one read give the hash in the content record, the stored copy and
 the text an operator is shown. No second read happens, so the three
-cannot disagree.
+cannot disagree with each other.
+
+A change during the read is found on a best-effort basis: the size and
+the modification time are compared before and after. A writer that
+keeps both is not seen; the id is then the id of the bytes that were
+read, and the copy and the display are those same bytes.
+
+A file with a second hard link is read. Its other name may be outside
+the plan directory, and nothing here can tell. The behaviour is that of
+`worker_file.read_one_shot`: one stderr line per file (`fleetd:
+warning: <file> has a second hard link; the read goes on`) and the read
+goes on.
 
 **Refusals.** `CONTENT_UNREADABLE`: a symbolic link, a FIFO, a socket, a
 file over 1 MiB, a file whose size or modification time changes during
 the read, a plan with no file, more than 512 files or 8 directory
-levels, a file name that is not UTF-8 or holds a control character, a
-`## ` heading twice or inside a code fence in `notes.md`, an unknown type
-or scheme, wrong sources. `CONTENT_TOO_LARGE_TO_SHOW`: the display text
+levels, a file name that is not UTF-8 or holds a control character
+(C0, C1), a soft hyphen, a bidirectional mark or a zero-width character
+(`bad-name`; the pipeline creates no such name), a `## ` heading twice
+or inside a code fence in `notes.md`, more than one Regression Risk
+section, an unknown type or scheme, wrong sources. `CONTENT_TOO_LARGE_TO_SHOW`: the display text
 is over 256 KiB; no request is made for content a person cannot be shown
 whole. A refusal has no id, no record and no copy.
 
@@ -402,15 +415,34 @@ functions themselves are later phases.
 
 - **Plan files.** `simple-fix.md` in the ticket directory, or every file
   under the openspec change directory, hidden files included, sorted by
-  path. The control side names both directories; this module resolves
-  nothing.
-- **`notes.md`: every section except two.** The record lists the bytes
-  before the first `## ` heading (section `""`) and then every `## `
-  section in file order, heading line included, except `Session Log` and
-  `Review Notes`. So a new section, a removed section and a reordered
-  section all change the id. A missing `notes.md` is `{section: "",
-  missing: true}`; an empty one is the hash of no bytes. The two are
-  different ids.
+  the UTF-8 bytes of the whole path (`a.md` is before `a/z`). The
+  control side names both directories; this module resolves nothing. A
+  directory with no file in it is not in the record: adding or removing
+  an empty directory does not change the id.
+- **`notes.md`: every section, and the text of all but two.** The record
+  lists the bytes before the first `## ` heading (section `""`) and then
+  every `## ` section in file order, heading line included. So a new
+  section, a removed section and a reordered section all change the id.
+  A missing `notes.md` is `{section: "", missing: true}`; an empty one
+  is the hash of no bytes. The two are different ids.
+- **`Session Log` and `Review Notes`: the place and the heading line,
+  not the text.** For a section with exactly one of these two names the
+  record holds `{section, excluded: true, index, heading_sha256}`:
+  `index` is its place among the `## ` sections, counted from 1, and
+  `heading_sha256` is the hash of its heading line's bytes. Its text is
+  not hashed, not stored and not shown. So adding, removing, moving or
+  renaming such a section changes the id (also a space added at the end
+  of the heading line), and a change of its text does not. The name
+  must be exact: `## session log`, `## Session Log Extra` and a heading
+  with a tab after `##` are ordinary sections, text included. Lines
+  inside the two sections that look like headings (`### `, an indented
+  `## `, a fence, a `**Key:**` line) are not refused: a read of 222
+  real `notes.md` files found such lines in all 203 of their two
+  sections.
+  **What follows from it:** the text of these two sections is never
+  approved content. A program that reads `notes.md` by another rule
+  than this section finder can take a line there for something else;
+  see "Requirements handed to later phases".
 - **Exact, with one rule for tick marks.** One appended byte changes the
   id. An `## Amendment #N` block changes it. There is no append
   allowance. The one departure: in a task-list item the tick byte is
@@ -427,20 +459,35 @@ functions themselves are later phases.
      scheme name (`plan-v2`), which is possible because nothing uses
      `plan-v1` in production before the enforcement phase.
 
-  Every other file and every `notes.md` section is hashed raw. The
+  Every other file and every `notes.md` section is hashed raw, also a
+  file named `Tasks.md` or a `tasks.md` in a subdirectory. A list item
+  with a letter (`a. [x]`) is not a task-list item for this rule. The
   record's `normalised` says whether the rule was applied to a file.
+- **A tick is never approved content.** The id is the same with a box
+  ticked or not, so no approval says anything about a tick. The display
+  shows the boxes the rule covers as not ticked. Nothing may read a
+  tick as "done" or "chosen" on the strength of an approval.
 - **Not covered:** the ticket body (`ticket_body: null` until `plan-v2`),
   and files outside the plan directory that the plan names.
 
 ### `risk-v1`, `question-v1`, `adr-v1`
 
-- `risk-v1`: every line of every section whose heading holds "regression
-  risk" in any ASCII case, to the next heading of the same or a higher
-  level; carriage returns dropped, runs of spaces and tabs made one
-  space, blank lines, the status line and the two fixed instruction
-  lines left out. The same text `regression_risk_fingerprint` hashes,
-  computed on bytes without running that script. No section, or a NUL
-  byte: `CONTENT_UNREADABLE`.
+- `risk-v1` is its own rule, and it is exact. The section starts at a
+  heading line (two or more `#`, at most three spaces before, then a
+  space or tab) that holds "regression risk" in any ASCII case, and
+  ends before the next heading line of the same or a higher level, or
+  at the end of the file. The id covers the heading line and every byte
+  after it up to that end. Nothing is dropped, collapsed or left out:
+  not white space, not a carriage return, not a blank line, not the
+  status line. The reason no line is left out: the pipeline writes
+  nothing into this section after it is approved
+  (`regression-guard.sh write` makes the section before approval;
+  `regression-ack.sh` and `approve.sh` never edit `notes.md`; a status
+  line changed by hand is a `hand-edit` hold in the bash gate). No
+  section, more than one heading line with the words (also one inside
+  the section), or a NUL byte: `CONTENT_UNREADABLE`. It is not the text
+  `regression_risk_fingerprint` hashes, and the two hashes are never
+  equal.
 - `question-v1`: the caller names one open question by the sha256 of its
   bullet line (`open_questions` lists them: lines of `## Open Questions`
   that start with `- [needs-human]`). The record also holds the hash of
@@ -465,11 +512,18 @@ Read from the pipeline's skills and scripts before `plan-v1` was fixed.
 | ticket-gate-reconcile Step 6 (`gate-reconcile-finish.sh amend`) | appends `## Amendment #N` to the plan; strikes and appends `## Open Questions` bullets in `notes.md` | Yes |
 | ticket-implement, ticket-verify, ticket-pr-iterate, `openspec-tracking-check.sh` | append `### <date>` entries at the end of `notes.md` | Only when the last section is a covered one |
 | `append_correction` | appends a `<!-- CORRECTIONS -->` block at the end of `notes.md` | Only when the last section is a covered one |
-| `ai-context-finalize.sh` | inserts into `## Session Log` | No |
-| `review-notes.sh` | replaces the `## Review Notes` section | No |
+| `ai-context-finalize.sh` | inserts into `## Session Log`; adds the section at the end when it is missing | No; Yes when it adds the section |
+| `review-notes.sh` | replaces the `## Review Notes` section; adds it at the end at the first PR review note | No; Yes when it adds the section |
 | before approval: `verify-readiness.sh`, `plan-review.sh`, `regression-guard.sh write` | `## Verification Readiness`, `## Adversarial Review`, the Regression Risk section | part of what is approved |
 
-Two consequences, both handed to the enforcement phase:
+Three consequences, all handed to the enforcement phase:
+
+- **The first `## Review Notes`.** The section does not exist at
+  approval. `review-notes.sh` adds it in the PR review phase, and a
+  section added is a changed id. A plan approval therefore does not
+  cover the files after the first review note. The enforcement phase
+  must create both named sections before the approval request is made,
+  or check against a control-made frozen copy.
 
 - **Appends at the end of `notes.md`.** The workspace stub ends with
   `## Session Log`, but the appraisal phases append sections after it.
@@ -484,10 +538,12 @@ Two consequences, both handed to the enforcement phase:
 
 ### Known differences from the bash binding
 
-`plan-v1` is not `ticket-auto-pipeline/lib/plan-binding.sh`, and the two
-ids are never compared. `fleetd/tests/test_content_id_compare.py` runs
-the real bash functions on a corpus, prints each difference, and fails
-on one whose cause is not in the first column of this table.
+`plan-v1` is not `ticket-auto-pipeline/lib/plan-binding.sh`, `risk-v1`
+is not `regression_risk_fingerprint`, and the ids are never compared.
+`fleetd/tests/test_content_id_compare.py` runs the real bash functions
+on a corpus and prints each difference. For the tick rule it fails on a
+difference whose cause is not in the first column of this table. For
+the risk text it only reports.
 
 | Cause | bash | `content_id.py` |
 |---|---|---|
@@ -495,7 +551,7 @@ on one whose cause is not in the first column of this table.
 | `whitespace` | `[[:space:]]`: a vertical tab, form feed or carriage return also counts before and after the bullet | space and tab only |
 | `section` | every box of `simple-fix.md` | only the `## Completion Checklist` section |
 | `file-scope` | every file of an openspec plan | only the top-level `tasks.md` |
-| `locale` | awk folds case by the caller's locale when it looks for the Regression Risk heading | ASCII case only; equal to bash under `LC_ALL=C` |
+| `risk-raw` | the risk fingerprint hashes a cleaned text: every matching section, white space collapsed, blank lines, the status line and two instruction lines left out, case folded by the caller's locale | the exact bytes of one section, heading line included; ASCII case only; a second section is a refusal |
 | `append` | an `## Amendment #N` block appended after approval is allowed | any appended byte changes the id |
 | `notes` | `notes.md` is not part of the plan id | every section but two is |
 | `id` | sha256 over sorted `[path, size, sha256]` rows | sha256 over the canonical bytes of ticket, type, scheme and content record |
@@ -514,9 +570,12 @@ never replaced. `read_blob` hashes a copy again as it reads it.
 
 The copies of one request are: every plan file as hashed (so with the
 tick rule applied where it applies), every covered `notes.md` section,
-and the display text. The display text is built from the other copies
-alone: one header line per part with its length and hash, then the
-bytes. The request's `snapshot` is the display text's `{sha256, size}`.
+the heading line of each left-out section, and the display text. The
+display text is built from the other copies alone: one header line per
+part with its name, length and hash, then the bytes. A file path and a
+section name are written in the header as a quoted, escaped string
+(Python `repr`), so a name cannot end the header early or hide a
+character. The request's `snapshot` is the display text's `{sha256, size}`.
 For the `fetch` schemes the display is the canonical JSON of the facts.
 
 ## Requests, decisions and voids (`fleetd/decisions.py`)
@@ -584,23 +643,48 @@ request is `REQUEST_USED`, a superseded one `REQUEST_SUPERSEDED`, a
 second void returns the first. Expiry is computed and never written.
 
 **`find_decision(ledger, ticket, type, scheme, content_id, answer,
-minimum)`**
+minimum, require_person)`**
 
-- Among the records for exactly those four values the latest wins, and
-  it is returned only when its answer is `answer`. An approval followed
-  by a rejection of the same content is not an approval.
-- A record that a `revoke` names is passed over. With
-  `minimum='enforced'`, cooperative records are passed over; every
-  record today is cooperative.
-- A `decision` record that does not agree with its request (no such
-  request, another ticket, type, scheme, content id or snapshot hash, an
-  answer that was not an option, a second decision of one request)
-  stands for nothing. When it is the latest, the answer is
-  `NO_DECISION`, not the record under it.
+This is the function enforcement will call. It reads a person's
+decisions for the ticket and type from the latest to the earliest,
+**for every content id**, and stops at the first of these:
+
+| # | The record | Result |
+|---|---|---|
+| 1 | does not agree with its request | `NO_DECISION` |
+| 2 | has another answer than `answer`, for any content, at any assurance level, revoked or not | `NO_DECISION` |
+| 3 | has the answer, for other content | passed over |
+| 4a | has the answer, for this content, and a `revoke` names it | `NO_DECISION` |
+| 4b | has the answer, for this content, below `minimum` | passed over |
+| 4c | has the answer, for this content | returned |
+
+- **A later "no" stands against every earlier "yes".** Approve content
+  A, reject content B, put the files back to A: `NO_DECISION`. A new
+  approval of A after that rejection is returned.
+- **A "no" is never passed over.** Not for its assurance level
+  (`minimum='enforced'` does not skip a cooperative rejection), and not
+  because a `revoke` names it: a `revoke` withdraws an approval and
+  brings nothing back.
+- **A revoked approval ends the search.** An earlier approval of the
+  same content under it is not returned; a new decision is needed.
+- **Agreeing with the request** (rule 1): the request exists and is
+  earlier in the ledger, this is its first decision, ticket, type,
+  scheme, content id and snapshot hash are the request's, the answer
+  was an option, no `void` of the request is before the decision, and
+  the decision's time is not after the request's `expires`.
+- **`require_person`** (default `True`): a `policy` record never
+  satisfies the query. With `False`, and only when the rules above ended
+  with nothing returned and no stop, the latest `policy` record for the
+  four values is read by rules 2 and 4. So a policy record never stands
+  against a person's "no", earlier or later, for any content.
 - `NO_DECISION` means none. `LEDGER_BUSY` and `LEDGER_UNAVAILABLE` are
   their own codes and never read as "none".
 - `ledger` is a `Ledger` (the files are read again first, under the
-  lock) or a `Reader`.
+  lock) or a `Reader`. A `Reader` holds the records of the moment it
+  was opened. Open a new one for every query.
+- Limit: a record written by hand that does not agree with its request
+  (rule 1), or a hand-written `revoke`, can deny a decision until a
+  person decides again. It cannot make one.
 
 **Time.** Expiry uses the larger of the ledger's clock and the time of
 its last record, so a clock set back after a later record does not open
@@ -608,8 +692,18 @@ an expired request again; the next record then carries
 `ext.clock_back`. One bound: when the last record is more than 24 hours
 ahead of the clock, the clock is used and `ledger-clock-ahead` is
 logged, so one record written under a wrong forward clock does not
-expire every later request. Limit: with no record after the expiry, a
-clock set back makes the request open again.
+expire every later request. Limits:
+
+- With no record after the expiry, a clock set back makes the request
+  open again.
+- The bound has a price. A record up to 24 hours ahead is believed. When
+  the clock is later set back by less than the bound, nothing notices.
+  And when a record is more than 24 hours ahead, the clock is believed
+  over it. So a record written ahead in time, plus a clock set back, can
+  let an expired request take a decision. This layer cannot close that
+  with the host's clock alone. A time floor that only rises and is kept
+  outside the worker's reach, or a time source outside the host, is
+  handed to Phases 7 and 10.
 
 **What the ledger answers.** `LEDGER_WRITTEN_UNSYNCED` is a record
 (`ok`, not `durable`). `LEDGER_OUTCOME_UNKNOWN` is passed up as it is:
@@ -629,6 +723,9 @@ Kept here so that no phase loses them.
 - An `assurance-change` record after each self-check result, so a reader
   can mark down the records written between a failed check and the next
   pass.
+- Time: a floor that only rises (kept where a worker cannot write), or
+  a time source outside the host, for expiry. See "Time" above for what
+  the 24-hour bound allows without one.
 
 **Phase 9 (first production writer)**
 
@@ -663,6 +760,29 @@ Kept here so that no phase loses them.
   hold that ticket. Name the hold and its notice.
 - `plan-v2` with the control-owned ticket body, and the owner's answer
   on the `simple-fix.md` checklist rule.
+- **One section finder.** Every deterministic reader of `notes.md` whose
+  result feeds a decision must find sections by the same rule as the
+  content id (`split_sections`: a line that starts with `## ` outside a
+  code fence, the exact name), or must read control's approved copy
+  and not the worker's file. The class of problem: a reader that
+  matches a heading or a key line anywhere in the file (not anchored to
+  a section, or loose about case and white space) can take text from
+  `Session Log` or `Review Notes`, which no approval covers, as if it
+  were in an approved section. The same holds for a reader of the
+  Regression Risk section that does not use `risk_text`.
+- **Ticks.** Tick state is never approved content. Enforcement, and any
+  implementer that enforcement starts, must not read a ticked box as
+  "done" or "chosen". What is done comes from the pipeline's own
+  records; what is chosen comes from a decision record.
+- **The first `## Review Notes` and a missing `## Session Log`.** Adding
+  either section changes a `plan-v1` id. Create both before the
+  approval request, or check against a frozen copy.
+- **Time.** The expiry check needs the floor or outside source named
+  under Phase 7 before an expired request can be trusted to stay
+  expired.
+- **`find_decision` per transition.** Call it with a new `Reader` (or
+  the `Ledger`) each time, with `minimum='enforced'` and
+  `require_person` as the transition's rule says. Never keep a result.
 
 **Phases 11 and 12 (the decision interface and its clients)**
 
@@ -696,7 +816,7 @@ Kept here so that no phase loses them.
 | 8.6 exact content ids, a computation and a test per type | `test_content_id.py` (T59; `Risk`, `Question`, `Adr`, `Outside`) |
 | 8.7 the interface refuses a call with no token | **Moved to Phases 11/12** with T19 |
 | 8.8 assurance on every record; one type cannot satisfy another | `test_ledger_format.py`; `test_decisions.py` (T12, `minimum='enforced'`) |
-| T10, T11, T12 | `test_decisions.py` `Find` |
+| T10, T11, T12 | `test_decisions.py` `Find` (also: a later rejection of other content, a revoked rejection, a cooperative rejection against `enforced`) |
 | T13 | `test_decisions.py` `Time` |
 | T14 | `test_decisions.py` `Decisions` |
 | T59 | `test_content_id.py` `PlanExact`; `test_decisions.py` `Decisions` |
