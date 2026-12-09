@@ -31,7 +31,7 @@ REPO = Path(__file__).resolve().parent.parent.parent.parent
 CASES = (REPO / 'ticket-auto-pipeline' / 'lib' / 'tests' / 'fixtures'
          / 'ticket-tmp-cases.tsv')
 SETTINGS = ('TICKET_TMP_DIR', 'TICKET_TMP_OWNER_UID', 'TICKET_TMP_GROUP_GID')
-BAD_OWNER = 'x1'
+BAD_OWNER = 'bad-owner-marker-7f3a91'
 SECOND_USER = 'second user, Phase 6'
 
 
