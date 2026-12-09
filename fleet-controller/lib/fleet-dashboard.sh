@@ -379,7 +379,7 @@ _fleet_fleetd_pidfile_pid() {
 # printed, at most five tickets. Never fails.
 fleet_log_unreadable_line() {
   local workspace="${1:-.}" data="${2:-}" dir file="" pid rows="" tid reason name n=0 shown="" more=0
-  local seen=" " oversize=0 other=0
+  local seen=" " oversize=0 other=0 stuck_rows="" stuck="" stuck_n=0
   command -v jq >/dev/null 2>&1 || return 0
   # The state file is in a directory a worker can write: it is read only as
   # a regular file (a link, a FIFO or a file over 256 KiB is not read), and
@@ -405,6 +405,9 @@ fleet_log_unreadable_line() {
     *)
       if [ "$pid" = "$(_fleet_fleetd_pidfile_pid)" ]; then
         rows=$(jq -r '(.held // [])[] | [(.tid // "" | tostring), (.reason // "" | tostring), (.file // "" | tostring)] | join("\u001f")' "$file" 2>/dev/null) || rows=""
+        # Tickets whose log can be read again, where what the hold put off
+        # keeps failing (fleetd tries again by itself).
+        stuck_rows=$(jq -r '(.replay_failed // [])[] | tostring' "$file" 2>/dev/null) || stuck_rows=""
       fi
       ;;
     esac
@@ -434,7 +437,24 @@ fleet_log_unreadable_line() {
       more=$((more + 1))
     fi
   done <<<"$rows"
+  while IFS= read -r tid; do
+    case "$tid" in '' | *[!A-Za-z0-9_-]*) continue ;; esac
+    [ "${#tid}" -le 64 ] || continue
+    stuck_n=$((stuck_n + 1))
+    if [ "$stuck_n" -le 5 ]; then
+      stuck="${stuck}${stuck:+, }${tid}"
+    fi
+  done <<<"$stuck_rows"
+  if [ "$stuck_n" -gt 5 ]; then
+    stuck="${stuck} and $((stuck_n - 5)) more"
+  fi
+  if [ "$stuck_n" -gt 0 ]; then
+    stuck="${stuck_n} ticket(s) whose log can be read again, but what the hold put off failed (replay-failed): ${stuck}. fleetd tries again every 10 minutes; a fleetd restart reconciles them."
+  fi
   if [ "$n" -eq 0 ]; then
+    if [ -n "$stuck" ]; then
+      echo "$stuck"
+    fi
     return 0
   fi
   if [ "$more" -gt 0 ]; then
@@ -447,7 +467,7 @@ fleet_log_unreadable_line() {
   if [ "$oversize" -eq 1 ]; then
     fix="${fix} oversize: the file is over the read limit; raise FLEET_LOG_READ_LIMIT_MB or archive the file."
   fi
-  echo "${n} ticket(s) with a log file that is not read (LOG_UNREADABLE): ${shown}. No decision is made for them until the file can be read.${fix}"
+  echo "${n} ticket(s) with a log file that is not read (LOG_UNREADABLE): ${shown}. No decision is made for them until the file can be read.${fix}${stuck:+ ${stuck}}"
   return 0
 }
 

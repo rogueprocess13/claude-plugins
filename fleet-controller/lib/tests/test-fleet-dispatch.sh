@@ -2527,6 +2527,69 @@ _run "dispatch_dead_log_does_not_jam_campaign" test_dispatch_dead_log_does_not_j
 _run "dispatch_reserves_queued_for_epic_slots" test_dispatch_reserves_queued_for_epic_slots
 _run "dispatch_reports_blocked_children" test_dispatch_reports_blocked_children
 _run "stop_pins_incomplete_child_with_empty_queue" test_stop_pins_incomplete_child_with_empty_queue
+# ... and so does one whose worker is live only in the run registry: no
+# process carries the ticket id on its command line (a phase worker, an
+# adopted one), the run record names a live pid with its start time. One
+# slot per such ticket; a run record of a dead or reused pid gives none.
+test_active_count_refused_log_registry_only_counts_one() {
+  local ws wk_pid count now
+  ws=$(_setup_workspace)
+  mkdir -p "$ws/.elsewhere"
+  echo "2026-07-07T10:00:00Z|EXEC|exec|start|mid-flight" >"$ws/.elsewhere/running.log"
+  ln -s "$ws/.elsewhere/running.log" "$ws/REGLNK-1-pipeline.log"
+  mkfifo "$ws/REGFIFO-2-pipeline.log"
+  mkdir "$ws/REGDIR-3-pipeline.log"
+  ln -s "$ws/.elsewhere/running.log" "$ws/REGOLD-4-pipeline.log"
+  ln -s "$ws/.elsewhere/running.log" "$ws/REGNONE-5-pipeline.log"
+  sleep 30 &
+  wk_pid=$!
+  trap 'kill "$wk_pid" 2>/dev/null || true' EXIT
+  now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  # Live in the registry: the link and the FIFO.
+  echo "{\"tid\":\"REGLNK-1\",\"pid\":\"${wk_pid}\",\"generation\":1,\"reason\":\"test\",\"started_at\":\"${now}\"}" >"$ws/REGLNK-1-run.json"
+  echo "{\"tid\":\"REGFIFO-2\",\"pid\":\"${wk_pid}\",\"generation\":1,\"reason\":\"test\",\"started_at\":\"${now}\"}" >"$ws/REGFIFO-2-run.json"
+  # A reused pid (start time does not match) and a pid that is gone: no slot.
+  echo "{\"tid\":\"REGOLD-4\",\"pid\":\"${wk_pid}\",\"generation\":1,\"reason\":\"test\",\"started_at\":\"2020-01-01T00:00:00Z\"}" >"$ws/REGOLD-4-run.json"
+  echo "{\"tid\":\"REGDIR-3\",\"pid\":\"999999999\",\"generation\":1,\"reason\":\"test\",\"started_at\":\"${now}\"}" >"$ws/REGDIR-3-run.json"
+  if pgrep -f 'REGLNK-1|REGFIFO-2' >/dev/null 2>&1; then
+    echo "a process names the ticket: the case would not be registry-only" >&2
+    return 1
+  fi
+  count=$(timeout 30 bash -c "
+    source '$LIB_DIR/fleet-dispatch.sh'
+    _fleet_tid_live() { return 1; }
+    _active_pipeline_count '$ws'
+  " 2>/dev/null || echo -1)
+  [ "$count" -eq 2 ] || {
+    kill "$wk_pid" 2>/dev/null || true
+    echo "expected count 2 (two refused logs live in the registry only), got ${count}" >&2
+    return 1
+  }
+  # No liveness source at all: nothing counts.
+  count=$(timeout 30 bash -c "
+    source '$LIB_DIR/fleet-dispatch.sh'
+    _fleet_tid_live() { return 1; }
+    _registry_pid_alive() { return 1; }
+    _active_pipeline_count '$ws'
+  " 2>/dev/null || echo -1)
+  [ "$count" -eq 0 ] || {
+    kill "$wk_pid" 2>/dev/null || true
+    echo "expected count 0 with no liveness source, got ${count}" >&2
+    return 1
+  }
+  kill "$wk_pid" 2>/dev/null || true
+  wait "$wk_pid" 2>/dev/null || true
+  count=$(timeout 30 bash -c "
+    source '$LIB_DIR/fleet-dispatch.sh'
+    _fleet_tid_live() { return 1; }
+    _active_pipeline_count '$ws'
+  " 2>/dev/null || echo -1)
+  [ "$count" -eq 0 ] || {
+    echo "expected count 0 once the registry's worker is gone, got ${count}" >&2
+    return 1
+  }
+  return 0
+}
 _run "stop_purges_campaign_resume_and_child_tid_entries" test_stop_purges_campaign_resume_and_child_tid_entries
 _run "stop_children_query_failure_degrades" test_stop_children_query_failure_degrades
 _run "stop_purge_flock_failure_aborts" test_stop_purge_flock_failure_aborts
@@ -2541,6 +2604,7 @@ _run "registry_pid_alive_rejects_reused_pid" test_registry_pid_alive_rejects_reu
 _run "active_count_kill_outcome_live_worker_counts_active" test_active_count_kill_outcome_live_worker_counts_active
 _run "active_count_refused_log_without_worker_counts_zero" test_active_count_refused_log_without_worker_counts_zero
 _run "active_count_refused_log_with_live_worker_counts_one" test_active_count_refused_log_with_live_worker_counts_one
+_run "active_count_refused_log_registry_only_counts_one" test_active_count_refused_log_registry_only_counts_one
 _run "dispatch_planted_refused_logs_do_not_fill_capacity" test_dispatch_planted_refused_logs_do_not_fill_capacity
 _run "stop_pins_child_with_refused_log" test_stop_pins_child_with_refused_log
 _run "dispatch_twice_single_entry_per_tid" test_dispatch_twice_single_entry_per_tid

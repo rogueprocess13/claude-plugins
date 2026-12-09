@@ -74,6 +74,17 @@ fleet_log_refused() {
     case "${_FLEET_LOG_SCAN_SEEN[$path]:-}" in
     '') ;;
     size-ok)
+      # The common case, with shell tests only and no function call: a
+      # regular file that is not a link and may be read is readable. THIS
+      # MUST STAY THE SAME RULE as wz_guard's read check
+      # (ticket-auto-pipeline lib/log-dir.sh) and as `_fleet_log_refusal
+      # <path> kind` below; test-fleet-log-refused-rule.sh drives the three
+      # over every kind of file and fails when they differ. Anything else
+      # takes the full kind check.
+      if [[ ! -L $path && -f $path && -r $path ]]; then
+        _FLEET_LOG_REFUSAL=""
+        return 1
+      fi
       _fleet_log_refusal "$path" kind
       [ -n "$_FLEET_LOG_REFUSAL" ] || return 1
       _FLEET_LOG_SCAN_SEEN[$path]="$_FLEET_LOG_REFUSAL"
@@ -97,7 +108,8 @@ fleet_log_refused() {
 _fleet_log_refusal() {
   local path="$1" size limit
   _FLEET_LOG_REFUSAL=""
-  declare -f wz_guard >/dev/null 2>&1 || fleet_log_guard_note
+  # `declare -F` asks for the name only (no function body is printed).
+  declare -F wz_guard >/dev/null 2>&1 || fleet_log_guard_note
   if [ -L "$path" ]; then
     _FLEET_LOG_REFUSAL="symlink"
     return 0
@@ -114,9 +126,13 @@ _fleet_log_refusal() {
   if [ "${2:-}" != "kind" ]; then
     size=$(stat -c %s -- "$path" 2>/dev/null || stat -f %z -- "$path" 2>/dev/null) || size=""
     case "$size" in
-    '' | *[!0-9]*)
+    '' | *[!0123456789]*)
       # No size to be had: the file went away or stat is not usable here.
       [ -f "$path" ] || return 0
+      # The file is there and its size is not known. It is read: a host
+      # whose stat cannot be used must not lose every honest log. The size
+      # limit is then off, and one line per scan says so.
+      _fleet_log_probe_note
       size=0
       ;;
     esac
@@ -126,7 +142,7 @@ _fleet_log_refusal() {
       return 0
     fi
   fi
-  if declare -f wz_guard >/dev/null 2>&1 && ! wz_guard "$path" read 2>/dev/null; then
+  if declare -F wz_guard >/dev/null 2>&1 && ! wz_guard "$path" read 2>/dev/null; then
     _FLEET_LOG_REFUSAL="not-regular"
   fi
   return 0
@@ -135,12 +151,14 @@ _fleet_log_refusal() {
 # fleet_log_read_limit: the byte limit, by fleetd's rule
 # (worker_file.log_read_limit): FLEET_LOG_READ_LIMIT_MB as a whole number of
 # MiB, 1 or more, at most 12 digits; anything else is the default 64.
+# The digits are named one by one: in a UTF-8 locale `[0-9]` can match a
+# digit of another script, which the arithmetic below cannot read.
 fleet_log_read_limit() {
   local raw="${FLEET_LOG_READ_LIMIT_MB:-}"
   raw="${raw#"${raw%%[![:space:]]*}"}"
   raw="${raw%"${raw##*[![:space:]]}"}"
   case "$raw" in
-  '' | *[!0-9]*) raw=64 ;;
+  '' | *[!0123456789]*) raw=64 ;;
   esac
   if [ "${#raw}" -gt 12 ] || [ "$((10#$raw))" -lt 1 ]; then
     raw=64
@@ -156,7 +174,7 @@ fleet_log_read_limit() {
 fleet_log_scan() {
   case "${1:-}" in
   begin)
-    unset _FLEET_LOG_SCAN_SEEN
+    unset _FLEET_LOG_SCAN_SEEN _FLEET_LOG_PROBE_NOTED
     declare -gA _FLEET_LOG_SCAN_SEEN=()
     _FLEET_LOG_SCAN=1
     ;;
@@ -168,11 +186,21 @@ fleet_log_scan() {
   return 0
 }
 
+# One stderr line per scan (outside a scan: per command) when the size of a
+# log that is there cannot be found. The mark is exported for the subshells
+# of the scan; `fleet_log_scan begin` takes it away.
+_fleet_log_probe_note() {
+  [ -n "${_FLEET_LOG_PROBE_NOTED:-}" ] && return 0
+  export _FLEET_LOG_PROBE_NOTED=1
+  echo "fleet: the size of a pipeline log could not be found (stat gave no number): logs are read without the FLEET_LOG_READ_LIMIT_MB check." >&2
+  return 0
+}
+
 # One stderr line per command when wz_guard is not loaded: the mark is
 # exported, so the subshells and the child processes of the command that
 # printed it stay silent.
 fleet_log_guard_note() {
-  declare -f wz_guard >/dev/null 2>&1 && return 0
+  declare -F wz_guard >/dev/null 2>&1 && return 0
   [ -n "${_FLEET_WZ_GUARD_NOTED:-}" ] && return 0
   export _FLEET_WZ_GUARD_NOTED=1
   echo "fleet: wz_guard not found (ticket-auto-pipeline's lib/log-dir.sh is older than 0.199.0 or not synced): fleet-controller checks pipeline logs itself; manifest reads and plog.sh of that older lib have no link check. Update ticket-auto-pipeline and start a new session." >&2
