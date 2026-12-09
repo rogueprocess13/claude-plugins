@@ -453,6 +453,9 @@ test-fleetd:
 	python3 -m pytest fleet-controller/fleetd/tests/test_ledger_format.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_ledger_chain.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_ledger_tools.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_content_id.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_content_id_compare.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_decisions.py -v
 	python3 -m pytest ticket-auto-pipeline/skills/ticket-auto/tests/test_dashboard_fleet.py -v
 
 test-planner:

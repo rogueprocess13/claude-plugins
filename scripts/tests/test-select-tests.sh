@@ -49,6 +49,12 @@ expect "ticket-planner: itself, test-ticket-create.sh and the scans" \
 expect "fleet-controller: itself, ticket-auto, ticket-planner, scripts" \
   "fleet-controller/ scripts/ ticket-auto-pipeline/ ticket-planner/" fleet-controller/fleetd/supervisor.py
 expect "ticket-auto-pipeline: every group, said as all" all ticket-auto-pipeline/lib/linear-api.sh
+# fleetd/tests/test_content_id_compare.py runs these two scripts' functions
+# against fleet-controller/fleetd/content_id.py (decision-ledger).
+expect "plan-binding.sh: fleet-controller's comparison test runs (all)" all \
+  ticket-auto-pipeline/lib/plan-binding.sh
+expect "regression-risk.sh: fleet-controller's comparison test runs (all)" all \
+  ticket-auto-pipeline/lib/regression-risk.sh
 expect "a plugin doc counts as the plugin (tests read docs)" \
   "$FF $ER $DD $SR $TC ticket-planner/" ticket-planner/skills/ticket-planner/SKILL.md
 # A plugin's evals/ (reviewer-eval-harness) is plugin content like any other

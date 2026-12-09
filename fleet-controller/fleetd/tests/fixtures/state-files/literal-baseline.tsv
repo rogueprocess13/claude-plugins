@@ -11,6 +11,10 @@
 #           not build), put a comment line with the reason directly above it.
 # What is left moves when its kind moves, or with the hardened reader and
 # writer for worker-written files.
+# content_id.py names notes.md, the worker-zone file whose sections the
+# plan-v1, risk-v1 and question-v1 content ids hash. It is read once through
+# worker_file's hardened open and never written. No production caller yet.
+content_id.py	1
 observer.py	7
 otel.py	5
 phase_dispatch.py	3
