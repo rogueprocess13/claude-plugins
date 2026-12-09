@@ -22,7 +22,7 @@ _new_workspace() {
   local tmpdir
   tmpdir=$(mktemp -d)
   mkdir -p "$tmpdir/lib" "$tmpdir/repos" "$tmpdir/logs"
-  cp "$LIB_DIR/manifest-write.sh" "$LIB_DIR/manifest-read.sh" \
+  cp "$LIB_DIR/manifest-write.sh" "$LIB_DIR/manifest-read.sh" "$LIB_DIR/log-dir.sh" \
     "$LIB_DIR/planned-ticket-check.sh" "$LIB_DIR/planner-context-extract.sh" \
     "$LIB_DIR/branch-directive-check.sh" \
     "$LIB_DIR/epic-branch.sh" "$tmpdir/lib/"
@@ -426,8 +426,73 @@ test_backfill_leaves_existing_human_approval_alone() {
   fi
 }
 
+# Review of the control-trust change: in a partial copy of the libs
+# (manifest-read.sh with no log-dir.sh beside it, and an older log-dir.sh
+# with no wz_guard) every manifest read as "no manifest", and the backfill
+# seeded `policy` over a person's approval. The manifest must be read there
+# too, and left alone.
+test_backfill_partial_lib_copy_leaves_human_approval_alone() {
+  local kind ws m before after out rc ok=true
+  for kind in no-log-dir old-log-dir; do
+    rc=0
+    ws=$(_new_workspace)
+    if [ "$kind" = no-log-dir ]; then
+      rm -f "$ws/lib/log-dir.sh"
+    else
+      awk '/^wz_guard\(\) \{/ {skip=1} skip && /^}/ {skip=0; next} !skip' "$LIB_DIR/log-dir.sh" >"$ws/lib/log-dir.sh"
+    fi
+    touch "$ws/logs/WIL-1-pipeline.log"
+    m="$ws/repos/.ticket-auto/initiatives/_adhoc/tickets/WIL-1/planner/manifest.json"
+    mkdir -p "$(dirname "$m")" "$ws/repos/.ticket-auto/initiatives/_index"
+    echo "_adhoc" >"$ws/repos/.ticket-auto/initiatives/_index/WIL-1.initiative"
+    jq -n '{id:"WIL-1",dispatch:false,stage:"Ready",approved:true,approval_provenance:"human"}' >"$m"
+    before=$(cat "$m")
+    out=$(CLAUDE_SKILLS_LIB="$ws/lib" REPOS_ROOT="$ws/repos" bash "$BACKFILL_SH" "$ws/logs" 2>&1) || rc=$?
+    after=$(cat "$m")
+    rm -rf "$ws"
+    if [ "$before" != "$after" ] || ! grep -q 'WIL-1: SKIP (already carries stage)' <<<"$out" || [ "$rc" -ne 0 ]; then
+      ok=false
+      echo "  $kind: rc=$rc before=$before after=$after out=$out"
+    fi
+  done
+  if $ok; then
+    _pass "manifest-backfill.sh: partial lib copy: an existing human approval is read and not rewritten"
+  else
+    _fail "manifest-backfill.sh: partial lib copy changed an existing human approval"
+  fi
+}
+
+# A manifest that is there and cannot be read is a failure with nothing
+# written, never "not seeded yet".
+test_backfill_unreadable_manifest_is_a_failure() {
+  local ws m before after out rc=0
+  if [ "$(id -u)" = "0" ]; then
+    echo "SKIP: 1 unreadable-manifest case (root reads every file)"
+    return 0
+  fi
+  ws=$(_new_workspace)
+  touch "$ws/logs/WIL-1-pipeline.log"
+  m="$ws/repos/.ticket-auto/initiatives/_adhoc/tickets/WIL-1/planner/manifest.json"
+  mkdir -p "$(dirname "$m")" "$ws/repos/.ticket-auto/initiatives/_index"
+  echo "_adhoc" >"$ws/repos/.ticket-auto/initiatives/_index/WIL-1.initiative"
+  jq -n '{id:"WIL-1",dispatch:false,stage:"Ready",approved:true,approval_provenance:"human"}' >"$m"
+  before=$(cat "$m")
+  chmod 000 "$m"
+  out=$(CLAUDE_SKILLS_LIB="$ws/lib" REPOS_ROOT="$ws/repos" bash "$BACKFILL_SH" "$ws/logs" 2>&1) || rc=$?
+  chmod 600 "$m"
+  after=$(cat "$m")
+  rm -rf "$ws"
+  if [ "$before" = "$after" ] && grep -q 'WIL-1: FAIL (manifest cannot be read' <<<"$out" && [ "$rc" -ne 0 ]; then
+    _pass "manifest-backfill.sh: an unreadable manifest fails and is not rewritten"
+  else
+    _fail "manifest-backfill.sh: unreadable manifest (rc=$rc before=$before after=$after out=$out)"
+  fi
+}
+
 test_backfill_seeds_from_mocked_get_issue
 test_backfill_label_approval_is_policy_never_human
+test_backfill_partial_lib_copy_leaves_human_approval_alone
+test_backfill_unreadable_manifest_is_a_failure
 test_backfill_dry_run_reports_policy
 test_backfill_leaves_existing_human_approval_alone
 test_backfill_idempotent

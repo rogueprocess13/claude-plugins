@@ -225,10 +225,8 @@ def _run_gate_probe(tid, mode, hb_log_file='', lib_dir=None, timeout=120,
         scratch = Path(tmp) / f'{tid}-gate-probe.log'
         seed = ''
         if log_file:
-            try:
-                seed = Path(log_file).read_text()
-            except OSError:
-                seed = ''
+            read = worker_file.log_text_path(log_file)
+            seed = read.data if read.ok else ''
         if seed and not seed.endswith('\n'):
             seed += '\n'
         scratch.write_text(seed)
@@ -266,17 +264,14 @@ def _gate_stop_recorded_for_hold(log_file, hold_id, held_at):
     if not log_file or not hold_id:
         return False
     needle = f' — hold {hold_id}'
-    try:
-        with open(log_file, 'r') as fh:
-            for ln in fh:
-                parts = ln.rstrip('\n').split('|')
-                if (len(parts) >= 5 and parts[1] == 'META'
-                        and parts[2] == 'gate-stop' and parts[3] == 'fail'
-                        and parts[4].endswith(needle)
-                        and (not held_at or parts[0] >= held_at)):
-                    return True
-    except OSError:
-        return False
+    with worker_file.LogLines(log_file) as log:
+        for ln in log:
+            parts = ln.rstrip('\n').split('|')
+            if (len(parts) >= 5 and parts[1] == 'META'
+                    and parts[2] == 'gate-stop' and parts[3] == 'fail'
+                    and parts[4].endswith(needle)
+                    and (not held_at or parts[0] >= held_at)):
+                return True
     return False
 
 
@@ -483,19 +478,18 @@ def _gate_passed_since_hold(log_file, held_at, reapprove=False, now=None):
     step = 'reapprove' if reapprove else 'gate'
     now = now or _iso_now()
     last = None
-    try:
-        with open(log_file, 'r') as fh:
-            for ln in fh:
-                parts = ln.rstrip('\n').split('|')
-                if len(parts) < 5 or parts[1] != 'GATE' or parts[2] != step:
-                    continue
-                if parts[3] == 'done':
-                    if parts[0] > now:
-                        continue
-                    last = (True, parts[0])
-                elif parts[3] == 'fail' and parts[4].startswith('held:'):
-                    last = (False, parts[0])
-    except OSError:
+    log = worker_file.LogLines(log_file)
+    for ln in log:
+        parts = ln.rstrip('\n').split('|')
+        if len(parts) < 5 or parts[1] != 'GATE' or parts[2] != step:
+            continue
+        if parts[3] == 'done':
+            if parts[0] > now:
+                continue
+            last = (True, parts[0])
+        elif parts[3] == 'fail' and parts[4].startswith('held:'):
+            last = (False, parts[0])
+    if log.reason:
         return False
     return bool(last and last[0] and last[1] >= held_at)
 
@@ -649,10 +643,9 @@ def _count_gate_fetch_probe_attempts(log_file):
     """
     if not log_file:
         return 0
-    try:
-        with open(log_file, 'r') as fh:
-            log_lines = fh.readlines()
-    except OSError:
+    log = worker_file.LogLines(log_file)
+    log_lines = list(log)
+    if log.reason:
         return 0
 
     last_held_idx = -1

@@ -336,6 +336,57 @@ actual=$(resolve_ticket_epic KID-1 "")
   _fail "resolve_ticket_epic: legacy initiative-as-epic (got '$actual')"
 _reset
 
+# ── ticket_pipeline_merge_state: a linked log is never read ───────────────
+# Old against new: `_old_merge_state` is this file's function with the link
+# check taken out (the code before). For regular files and a missing file
+# the two answer the same; a link to a completed log is "not-complete" now.
+_ms_ws="$TMP_ROOT/ms"
+mkdir -p "$_ms_ws" "$TMP_ROOT/ms-else"
+eval "$(declare -f ticket_pipeline_merge_state | sed -e '1s/ticket_pipeline_merge_state/_old_merge_state/' -e 's/\[ -L "\$log_file" \] || //')"
+if declare -f _old_merge_state | grep -q -- '-L "\$log_file"'; then
+  _fail "merge_state: the old copy has no link check"
+else
+  _pass "merge_state: the old copy has no link check"
+fi
+printf '%s\n' '2026-01-01T00:00:00Z|META|outcome|info|completed: STEP_6' >"$_ms_ws/MS-1-pipeline.log"
+printf '%s\n' '2026-01-01T00:00:00Z|IMPLEMENT|implement|done|x' >"$_ms_ws/MS-2-pipeline.log"
+{
+  printf '%s\n' '2026-01-01T00:00:00Z|META|pr-created|info|{"pr":7,"url":null,"repo":"acme/repo"}'
+  printf '%s\n' '2026-01-01T00:00:01Z|META|outcome|info|completed: STEP_6'
+} >"$_ms_ws/MS-3-pipeline.log"
+echo '{"kind":"merge","tid":"MS-3","pr":7,"repo":"acme/repo","state":"merged"}' >"$_ms_ws/runs.jsonl"
+{
+  printf '%s\n' '2026-01-01T00:00:00Z|META|pr-created|info|{"pr":8,"url":null,"repo":"acme/repo"}'
+  printf '%s\n' '2026-01-01T00:00:01Z|META|outcome|info|completed: STEP_6'
+} >"$_ms_ws/MS-4-pipeline.log"
+: >"$_ms_ws/MS-5-pipeline.log"
+for _ms_t in MS-1 MS-2 MS-3 MS-4 MS-5 MS-ABSENT; do
+  _ms_rc_old=0
+  _ms_rc_new=0
+  _ms_old=$(_old_merge_state "$_ms_t" "$_ms_ws") || _ms_rc_old=$?
+  _ms_new=$(ticket_pipeline_merge_state "$_ms_t" "$_ms_ws") || _ms_rc_new=$?
+  [ "$_ms_old|$_ms_rc_old" = "$_ms_new|$_ms_rc_new" ] &&
+    _pass "merge_state: $_ms_t old = new ($_ms_new, rc $_ms_rc_new)" ||
+    _fail "merge_state: $_ms_t old '$_ms_old|$_ms_rc_old' new '$_ms_new|$_ms_rc_new'"
+done
+cp "$_ms_ws/MS-1-pipeline.log" "$TMP_ROOT/ms-else/done.log"
+ln -s "$TMP_ROOT/ms-else/done.log" "$_ms_ws/MS-L-pipeline.log"
+ln -s "$TMP_ROOT/ms-else/absent.log" "$_ms_ws/MS-D-pipeline.log"
+_ms_rc=0
+_ms_old=$(_old_merge_state MS-L "$_ms_ws") || _ms_rc=$?
+[ "$_ms_old|$_ms_rc" = "no-pr|0" ] && _pass "merge_state: before the check a link to a completed log read as done" ||
+  _fail "merge_state: old code on a link (got '$_ms_old|$_ms_rc')"
+for _ms_t in MS-L MS-D; do
+  _ms_rc=0
+  _ms_new=$(ticket_pipeline_merge_state "$_ms_t" "$_ms_ws") || _ms_rc=$?
+  [ "$_ms_new|$_ms_rc" = "not-complete|1" ] && _pass "merge_state: $_ms_t (a link) is not-complete" ||
+    _fail "merge_state: $_ms_t (got '$_ms_new|$_ms_rc')"
+done
+_ms_rc=0
+ticket_pipeline_terminal_done MS-L "$_ms_ws" >/dev/null 2>&1 || _ms_rc=$?
+[ "$_ms_rc" != "0" ] && _pass "terminal_done: a linked log releases nothing" ||
+  _fail "terminal_done: a linked log read as Done"
+
 echo "---"
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ] && exit 0 || exit 1

@@ -41,6 +41,9 @@
 #                                     caller already enforced strict mode)
 #   ticket_log_dir_note_stray TID DIR one META|state-root-stray|warn line per
 #                                     (TID, stray outbox) in DIR's pipeline log
+#   wz_guard PATH                     0 when PATH is a regular file or is not
+#                                     there; 1 and one stderr line when it is
+#                                     a symbolic link or not a regular file
 # Resolving creates nothing; the caller makes the directory.
 #
 # Sourceable library: no shell flags set here (see events.sh's note).
@@ -216,6 +219,50 @@ ticket_log_dir_note_stray() {
   msg=${msg//$'\n'/ }
   printf '%s|META|state-root-stray|warn|%s\n' "$ts" "$msg" >>"$log" 2>/dev/null || return 0
   printf '%s\n' "$stray" >>"$marker" 2>/dev/null || true
+  return 0
+}
+
+# wz_guard <path> — refuse a file in a worker-writable directory that is not
+# an ordinary file (control-trust-audit). Returns 1, with one stderr line,
+# when the path's last component is a symbolic link (also a dangling one) or
+# exists and is not a regular file (a FIFO, a device, a socket, a
+# directory). Returns 0 for a regular file and for a path that is not there:
+# what a missing file means stays the caller's own rule. An empty path is 0.
+#
+# `wz_guard <path> read` also returns 1 for a regular file this process
+# cannot read. Only a caller whose next step is a read asks for it (the
+# fleet readers do); plog.sh's write and the manifest read do not, so a
+# manifest that cannot be opened stays "cannot read" (exit 2), never "no
+# manifest".
+#
+# Used at three seams only: manifest-read.sh's file read, plog.sh's log
+# write and fleet-detect.sh's pipeline rows. On a refusal each takes the
+# branch it already had for a file it cannot read.
+#
+# Its limits (fleet-controller/docs/control-trust-debt.md, section 11): only
+# the last path component is checked; the owner is not; the grep, jq or awk
+# that reads the file afterwards follows a link again, so a file swapped
+# between this check and the read passes; a hard link passes. It stops an
+# accident and a read that would block on a FIFO. It is not a protection.
+#
+# Safe under `set -e` and `set -u` when called as `wz_guard "$p" || ...`.
+wz_guard() {
+  local path="${1:-}"
+  if [ -z "$path" ]; then
+    return 0
+  fi
+  if [ -L "$path" ]; then
+    echo "wz_guard: refused (symbolic link): $path" >&2
+    return 1
+  fi
+  if [ -e "$path" ] && [ ! -f "$path" ]; then
+    echo "wz_guard: refused (not a regular file): $path" >&2
+    return 1
+  fi
+  if [ "${2:-}" = "read" ] && [ -f "$path" ] && [ ! -r "$path" ]; then
+    echo "wz_guard: refused (not readable): $path" >&2
+    return 1
+  fi
   return 0
 }
 

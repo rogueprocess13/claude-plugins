@@ -228,21 +228,40 @@ Notes for the work that removes the list:
 - The default pidfile was in the scratch directory. With `FLEET_CONTROL_STATE_DIR` set it is in the control directory; without the setting it is still in the scratch directory, which is the last control file there.
 - The store is read by the Stop hooks inside a worker (`fleet_store_worker_by_session`). A reader without write access to the store's directory can read it only while fleetd has it open or left its side files (`fleetd/tests/test_store_readonly_spike.py`). This is the other direction (a worker reads a control file) and is listed here because the same later work has to settle it.
 
-## 9. Plain reads of worker-zone files (R) — Phase 4
+## 9. Reads of worker-zone files (R) — Phase 4
 
-`fleetd/worker_file.py` carries fleetd's **writes** to worker-zone files and these **reads only**: the ticket manifest (`gate_hold._read_ticket_manifest`), the Stop hook's record, the worker output capture, and the trace-context tail check. Every other read is a plain `open` or `read_text`: a link at the name is followed, a FIFO blocks, and there is no size limit. They are debt for the phase that treats worker-written inputs.
+`fleetd/worker_file.py` carries fleetd's **writes** to worker-zone files and these **reads**: the ticket manifest (`gate_hold._read_ticket_manifest`), the Stop hook's record, the worker output capture, the trace-context tail check and, since 0.94.0, the log reads of the five modules that carry a decision.
+
+**Hardened since 0.94.0** (`worker_file.LogLines`, `log_lines`, `log_tail_lines`; no link followed at the file's name, a regular file only, a size limit, bytes that are not UTF-8 replaced):
 
 | Reader | File |
 |---|---|
-| `supervisor.py` (log tails, `_pipeline_log_tids`, outcome and run-id lookups, adoption) | the pipeline log |
-| `gate_hold.py` (`_gate_passed_since_hold`, the outbox reader) | the pipeline log, the outbox |
-| `orchestration.py` (`gather_merge_inputs`, `effective_autonomy` through `autonomy.sh`) | the pipeline log, `notes.md` |
-| `phase_dispatch.py` (`classify_phase`, `verifier_overrides`, loop caps, `needs_retro`) | the pipeline log |
-| `phase_dispatch._parse_env_file` | the worker's env file (section 8) |
-| `store.py` ingest, `otel.py`, `observer.py` | the pipeline log, the heartbeat and activity logs |
-| `pusher.py` | the outbox and the board cursor |
+| `supervisor.py`: `_sum_tokens`, `_read_confidence_actual`, `_count_log_lines`, `_last_run_id_for_generation`, `_open_run_id`, `_find_unreleased_human_hold`, `_find_unreleased_gate_hold`, `_foreign_run_for_tid`, `_log_reached_terminal`, and the reap, queue and adoption reads | the pipeline log, the outbox, the activity log |
+| `gate_hold.py`: `_run_gate_probe`, `_gate_stop_recorded_for_hold`, `_gate_passed_since_hold`, `_count_gate_fetch_probe_attempts` | the pipeline log |
+| `orchestration.py`: `_last_log_msg`, `_log_text` (behind `gather_merge_inputs`) | the pipeline log |
+| `phase_dispatch.py`: `last_activity_epoch`, `read_verify_ctl`, `needs_retro`, `_parse_env_file` | the pipeline log, the heartbeat log, the verify control file, the worker's env file (section 8) |
+| `pusher.py`: `_read_outbox_entries`, `_outbox_tail_seq` | the outbox |
+
+What a hardened read does **not** give:
+
+- The content is still a worker's. A worker can write any line fleetd would write. The decisions of section 5 rest on these lines as before; the control-recorded-facts phase is what changes that.
+- Only the last path component is checked (section 10 a). A file swapped between two reads of one cycle gives two answers.
+- A reader that needs the lines several times holds the whole file in memory, up to `FLEET_LOG_READ_LIMIT_MB` (default 64). Only the readers that count or sum read in a stream.
+- The hold that follows a refusal (`LOG_UNREADABLE`, below) is kept in fleetd's memory and found again by the first pass after a restart. What it put off (a reap, a reconcile) is in the control file `fleetd-log-hold-deferred.json` and is done once after the fix. That file is untrusted input (in the layout that is not split a worker can write it): hardened read, ticket ids fleetd knows only, a fixed key list with checked types, a reap only against fleetd's own exit record of the latest generation, no path taken from it, and a job read back from it runs the notice and the scoped reconcile only, never a phase advance. Still open: the exit records, the queue and the store that the load checks against are in the same directory in that layout, so a worker that forges them as well gets one notice and one scoped reconcile for a ticket (the reconcile's own restart cap, stop pin and terminal check still apply). The start-up reconcile, a bash reader, leaves a refused log alone (`unreadable`).
+
+**`LOG_UNREADABLE`.** A file of this table that is a link, not a regular file, over the limit or not openable holds its ticket for the cycle (`fleetd/log_hold.py`, `Supervisor._log_hold_pass`): no dispatch, no reap decision, no reconcile, no hold release. Other tickets go on. It clears by itself when the file is a readable regular file again. A missing file keeps its old meaning. The env file is the exception: its refusal is one stderr line and the old "no env file" answer, because it is in the scratch directory and belongs to no ticket's log set.
+
+**Still plain reads** (a link at the name is followed, a FIFO blocks, no size limit):
+
+| Reader | File |
+|---|---|
+| `store.py` ingest, `otel.py`, `observer.py` | the pipeline log, the heartbeat and activity logs (projections and sidecars; no dispatch decision) |
+| `orchestration.py` (`effective_autonomy` through `autonomy.sh`, class from `notes.md`) | the pipeline log, `notes.md` |
+| `pusher.py` | the board cursor beside the outbox (read through `board-cursor.sh`) |
 | `log_dir.resolve_log_dir` | the anchor `$REPOS_ROOT/.ticket-auto/log-dir` (not read with the control setting set) |
-| every bash script fleetd runs | all of the above, and the manifest |
+| every bash script fleetd runs (`fleet-reconcile.sh`, `fleet-detect.sh` but for the seam of section 11, `detect-resume.sh`, `gate-check.sh`, the router steps) | all of the above, and the manifest |
+
+`fleetd/tests/test_log_reads.py` holds a count of the plain `open` and `read_text` calls left in the five modules (`PLAIN_READS`); it may only go down. What is left there reads control files: `/proc`, the queue, run, fence, exit and stop records, the token, `plugin.json`, the dispatch table.
 
 The check on a second hard link is a warning only. It is a best-effort check against accidents (a snapshot made with hard links), never a protection: the count can change between the check and the write, and the kernel setting `fs.protected_hardlinks` is what stops a user from linking a file they do not own.
 
@@ -255,3 +274,53 @@ Named items. None is closed by the control and exchange directories as they are;
 - **(c) `notify-state`: closed for the split layout (0.85.0), open without it.** The outbox drain was the one worker-side caller of the notifier (its dead-letter notice, which writes `<tid>-slack-thread.json`). With `FLEET_CONTROL_STATE_DIR` set the drain does nothing inside a fleetd worker, so no script a worker runs writes a notifier mark, and the board cursors (also written by that drain) are in the control directory. With the setting unset a worker's drain still writes both, beside everything else in the one state directory. Left for the two-user step: a worker can still write the marks as files while it is the same user, and a person's command run in a worker's shell without the settings still drains.
 - **(d) The hooks' store lookup.** `stop-capture.sh` and `stop-failure.sh` resolve the ticket through fleetd's store from inside the worker. A reader with no write access to the control directory can do that only while fleetd has the store open (`fleetd/tests/test_store_readonly_spike.py`).
 - **(e) Cross-ticket writes in the exchange.** One worker can write another ticket's exchange directory (stop files, hook record, ledger). The ingest is first-wins per ticket and generation, which does not stop a worker from stopping another ticket's helpers or planting a record before the other worker's own.
+
+## 11. The bash guard `wz_guard` and its limits (R)
+
+`wz_guard <path>` (ticket-auto-pipeline `lib/log-dir.sh`, 0.199.0) answers one question: is the last component of this path a symbolic link, or something other than a regular file? It is used at these places, and each takes the branch it already had for a file it cannot read:
+
+| Place | On a refusal |
+|---|---|
+| `_manifest_read_field` (`manifest-read.sh`), behind `get_ticket_manifest_field` and `get_epic_manifest_field` | "no manifest", exit 1 |
+| `plog.sh`, directly before the line is written | "could not append", exit 1 |
+| `ticket_manifest_exists` (`manifest-read.sh`) | "no manifest", exit 1, so it agrees with the read |
+| fleet-controller's bash readers of a pipeline log, through `fleet_log_refused` (`fleet-log-dir.sh`): every per-ticket engine of `fleet-detect.sh`, `fleet_detect_all`, the monitor, `fleet_restart_pipeline`, `fleet_ticket_terminal_state`, the orphan reconcile, dispatch's active count and stop pin, the feedback scan, the score export, the dashboard's hold reason and the worker-event notice | "no decision": severity 0, no kill, no restart, one `log_unreadable` row |
+
+It stops an accident and a read that would block on a FIFO. It is **not** a protection, and no control decision may count on it:
+
+- Only the last path component is checked. A parent directory that is a link is followed.
+- The owner of the file is not checked.
+- The `grep`, `jq` or `awk` that reads the file after the check opens it again by name and follows a link. A file swapped between the check and the read passes. That gap is one check-to-read call wide, as before, and not a whole scan: inside `fleet_log_scan begin|end` only a refusal is kept per path (the answer that reads nothing). A "readable" answer is never kept: every reader of the scan asks again whether the path is a link, a regular file and readable (and asks `wz_guard` when it is loaded), so a log replaced by a link after the scan's first engine is refused by the next one. One part of a readable answer is kept for the scan: that the size was within the limit. So a log that grows past `FLEET_LOG_READ_LIMIT_MB` inside one scan is read by that scan and refused by the next.
+- A hard link passes.
+- Every other read and write a bash script makes has no check at all.
+- The store's ingest is a plain read (section 9); the detectors ask the guard before the store, so a refused log gives no rows from either.
+- With no `wz_guard` loaded (an older synced pipeline lib) `fleet_log_refused` makes the check itself (a link, a non-regular file, a regular file that may not be read or is over `FLEET_LOG_READ_LIMIT_MB`), with one stderr line per command, so the fleet readers refuse the same files. The older lib's own `manifest-read.sh` and `plog.sh` have no check.
+- `ticket_pipeline_merge_state` answers "not complete" for a log that is a symbolic link; `ticket_pipeline_terminal_done` has no check for a FIFO or an oversized log, and a person's own `fleet_kill_pipeline` has none.
+- Dispatch's capacity count does not read a refused log: it counts one only while the process table or the run registry shows a live worker. Both of those are worker-writable in the layout that is not split.
+- The dashboard and the overseer show fleetd's state file only for the pid in fleetd's pidfile. The pidfile's directory is fleetd's own only in the split layout.
+
+A `log-dir.sh` older than the guard, loaded where these scripts expect the function, makes `plog.sh` refuse with one line that names the function and the fix, and the fleet readers and `manifest-read.sh` make the same check themselves (a manifest reader that read everything as "no manifest" would let the backfill replace a person's approval). fleet-controller's `requires.tsv` names ticket-auto-pipeline 0.199.0 for that reason.
+
+The control-recorded-facts phase retires the guard: when control decides on its own records, these three reads are no longer inputs to a decision, and the guard and this section go.
+
+## 12. `CLAUDE.md` fields control reads
+
+The project `CLAUDE.md` is a file in the workspace, which a worker can write. "Control setting" means the value steers fleetd itself. "Worker input, forwarded" means fleetd, or a script it runs, hands the value to a worker's run and decides nothing of its own on it.
+
+| Field | Who writes it | Read by | Which control decision uses it | Class |
+|---|---|---|---|---|
+| `REPOS_ROOT` | the operator, at set-up | `control_state.repos_root` (the nesting check of the start-up gate, the projection marker's place); `fleet-env-check.sh` (its `REPOS_ROOT` and `LOG_DIR_ANCHOR` rows, which fleetd's boot gate reads) | whether fleetd starts; where the projection marker is written | control setting |
+| `REPOS_ROOT` | the operator | `ticket-preamble.sh`, run by `preamble.run_preamble`, writes it into the ticket's env file; `Supervisor._record_repos_root` and `phase_dispatch._resolve_ticket_dir` read it back from there | where a ticket's workspace and manifest are looked up (the supersede check, the plan review's ticket directory) | worker input, forwarded, and read back for a decision (section 5) |
+| `SLACK_CHANNEL` | the operator | `ticket-preamble.sh` (the ticket's env file). fleetd's own notifier (`fleet-notify.sh`) reads the environment only | none in fleetd | worker input, forwarded |
+| `ISSUE_PREFIX`, `BE_SERVICES`, `BE_TEST_CMD`, `BE_TEST_RUNNER`, `FE_TEST_CMD`, `LOCAL_URL`, `UAT_URL`, `WIKI_ROOT`, `DESIGN_ROOT`, `FAST_PATH_CONFIDENCE_THRESHOLD`, `RECORD_ALLOWED`, `RECORD_UAT_SYNTHETIC`, `RECORD_BOARD_URL`, `UAT_TEST_PASSWORD`, `PR_REVIEW_FIX_SEVERITY` and the other project fields | the operator | the pipeline's own scripts (`ticket-preamble.sh`, `linear-api.sh`, `record.sh`, `playwright-scrub.sh`, `env-check.sh`), inside a worker or in a step fleetd runs for a ticket | none in fleetd | worker input, forwarded |
+| the log directory | nobody: it is not a `CLAUDE.md` field. It is `FLEET_PIPELINE_LOG_DIR`, else the anchor file `$REPOS_ROOT/.ticket-auto/log-dir` | `log_dir.resolve_log_dir` | where every log is read and written | control setting (the anchor file is a worker-zone file) |
+
+**With `FLEET_CONTROL_STATE_DIR` set (0.94.0)** fleetd takes its control settings from its own environment only:
+
+- `control_state.repos_root` does not open `CLAUDE.md`. `REPOS_ROOT` not set to an absolute path in the environment is the start-up refusal `REPOS_ROOT_NOT_IN_ENV`.
+- A notifier token (`SLACK_BOT_TOKEN`) with no `SLACK_CHANNEL` in the environment is the refusal `NOTIFY_CHANNEL_NOT_IN_ENV`. The notifier never read `CLAUDE.md`; the refusal makes a half-set notifier visible at start instead of silent at the first notice.
+- The log directory is the setting `FLEET_PIPELINE_LOG_DIR` and the anchor file is not read (0.84.0).
+
+Both refusals are `CONTROL_STATE` fail rows of `fleet-env-check.sh`. With the setting unset nothing changes: `repos_root` falls back to `CLAUDE.md` as before.
+
+**Still open:** `fleet-env-check.sh` reads `REPOS_ROOT` from `CLAUDE.md` for its own rows in both layouts, and the boot gate reads those rows. The forwarded `REPOS_ROOT` of the second row comes back to control through the ticket's env file (section 8).

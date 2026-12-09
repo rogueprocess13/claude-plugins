@@ -263,7 +263,7 @@ Seven endpoints:
 | `/dispatch` | POST | Dispatch one epic on demand, independent of `FLEET_AUTO_DISPATCH` |
 | `/stop` | POST | Epic-scoped stop: purge queue, kill workers, write stop-file |
 
-**GET /health** — documented shape (unchanged): `workers` (array), `worker_count`, `queue_depth`, `last_cycle_at`, `last_cycle_success`, `last_cycle_error`, `cycle_count`, `last_summary`, `pipeline_count`.
+**GET /health** — documented shape (unchanged): `workers` (array), `worker_count`, `queue_depth`, `last_cycle_at`, `last_cycle_success`, `last_cycle_error`, `cycle_count`, `last_summary`, `pipeline_count`. Since 0.94.0 also `log_unreadable`: the tickets held because fleetd cannot read one of their log files, as `[{tid, code: "LOG_UNREADABLE", reason, file, since}]` (`reason` is `link`, `not-regular`, `oversize` or `error`; `file` is a file name, never a path); an empty list when nothing is held.
 
 **GET /workers/<tid>** — `tid`, `pid`, `generation`, `started_at`, `reason`, `adopted`, `phase` (latest detection cycle), `anomalies` (same cycle), `tokens_used_so_far` (summed from `META|tokens` pipeline-log entries, computed live per request), `confidence_predicted` (parsed once from the ticket's Planner Context block, then cached for the daemon's lifetime), `confidence_actual` (from the `META|planner-feedback` entry — explicit `null` until it exists, never coerced to 0). `GET /workers` returns the same shape for every worker in the child table; an empty table returns `[]`.
 
@@ -343,6 +343,7 @@ Rollout: stay on `inherit`, read `<state dir>/worker-env-report.json` (names and
 | `FLEET_MAX_RESTARTS` | 2 | Restart attempts before giving up |
 | `FLEET_MAX_CONCURRENT` | 3 | Concurrent pipeline cap for dispatch |
 | `FLEET_KILL_GRACE_SECS` | 10 | Cooperative-shutdown wait before SIGTERM |
+| `FLEET_LOG_READ_LIMIT_MB` | 64 | The largest pipeline log, outbox, heartbeat or activity log fleetd reads, in MiB (a whole number of 1 or more; anything else gives 64 and one stderr line). A larger file, a symbolic link or a file that is not a regular file holds that ticket with `LOG_UNREADABLE` until the file is readable again; other tickets go on. See `GET /health` field `log_unreadable` and the dashboard's `Log unreadable:` line. fleetd prints `largest pipeline log seen: <file> <n> bytes` so the real sizes on a host can be checked against the limit |
 | `FLEET_KILL_VERIFY` | true | `false` = stop-file-only kill (legacy compat) |
 | `FLEET_MERGE_POLL_CYCLES` | 10 | `run_observe` cycles between periodic merge-poll sweeps (`lib/merge-poll.sh`) — the async complement to the pipeline's one-shot post-outcome sweep |
 

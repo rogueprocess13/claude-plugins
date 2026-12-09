@@ -659,11 +659,12 @@ def last_activity_epoch(activity_log):
     cannot manufacture on the agent's behalf — which is exactly why it is the
     discriminator here.
     """
-    try:
-        lines = [ln for ln in Path(activity_log).read_text().splitlines()
-                 if ln.strip()]
-    except (OSError, TypeError):
+    if not activity_log:
         return None
+    read = worker_file.log_lines_path(activity_log)
+    if not read.ok:
+        return None
+    lines = [ln for ln in read.data if ln.strip()]
     for line in reversed(lines):
         stamp = line.split('|', 1)[0].strip()
         try:
@@ -1359,10 +1360,10 @@ def _parse_env_file(env_file):
     """
     if not env_file:
         return {}
-    try:
-        text = Path(env_file).read_text()
-    except (OSError, TypeError):
+    read = worker_file.log_text_path(env_file, what='env file read')
+    if not read.ok:
         return {}
+    text = read.data
     return {name: _ENV_UNESCAPE_RE.sub(r'\1', value)
             for name, value in _ENV_EXPORT_RE.findall(text)}
 
@@ -2204,10 +2205,7 @@ def read_verify_ctl(log_file):
     `[]` when absent or unreadable."""
     if not log_file:
         return []
-    try:
-        return Path(f'{log_file}.verify-ctl').read_text().splitlines()
-    except OSError:
-        return []
+    return worker_file.log_lines(f'{log_file}.verify-ctl')
 
 
 def _verify_reset_max():
@@ -2843,10 +2841,7 @@ def needs_retro(table, log_file, hb_log_file=''):
     common case when heartbeat logging is off) reads as no lines — matching
     bash's own `2>/dev/null`-suppressed grep failure, never an error.
     """
-    try:
-        lines = Path(log_file).read_text().splitlines()
-    except OSError:
-        lines = []
+    lines = worker_file.log_lines(log_file)
 
     reasons = []
     if any('|META|gate-stop|fail|' in line for line in lines):
@@ -2865,11 +2860,7 @@ def needs_retro(table, log_file, hb_log_file=''):
     if not (has_verify_pass and has_pr_review_ok):
         reasons.append(RETRO_REASON_NO_SUCCESS)
 
-    try:
-        hb_lines = (Path(hb_log_file).read_text().splitlines()
-                   if hb_log_file else [])
-    except OSError:
-        hb_lines = []
+    hb_lines = worker_file.log_lines(hb_log_file)
     drift_detected = any(_hb_drift_event(line) for line in hb_lines)
     if drift_detected:
         reasons.append(RETRO_REASON_FALLBACK)

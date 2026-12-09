@@ -57,6 +57,8 @@ cleanup-sweep	cleanup-sweep-enabled-at	control	state	fleet-script	-	-
 cleanup-sweep	cleanup-sweep.log	control	state	fleet-script	-	-
 version	fleetd-version.json	control	state	fleetd	-	read by the dashboard, monitor and overseer
 version	fleetd-version-exit.json	control	state	fleetd	-	exit loop guard
+log-hold	fleetd-log-unreadable.json	control	state	fleetd	-	tickets held for a log fleetd cannot read (LOG_UNREADABLE); read by the dashboard and the report
+log-hold-deferred	fleetd-log-hold-deferred.json	control	state	fleetd	-	what a LOG_UNREADABLE hold put off (a reap, a reconcile), so a fleetd restart before the file is fixed still does it; untrusted input on load (worker-writable in the unsplit layout): hardened read, known tickets, fixed keys, no path
 http-token	fleetd-*-http.token	control	state	fleetd	-	a secret, mode 0600; local callers read it
 pidfile	fleetd.pid	control	scratch	fleetd	-	FLEETD_PIDFILE overrides; in the control directory when FLEET_CONTROL_STATE_DIR is set
 worker-env-report	worker-env-report.json	control	state	fleetd	-	names only, mode 0600

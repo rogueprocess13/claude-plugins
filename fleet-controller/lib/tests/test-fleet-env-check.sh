@@ -585,9 +585,12 @@ _cs_env() {
 # workspace here): the control directory must be outside both.
 _cs_side() { mktemp -d "$_FEC_TEST_HOME/side.XXXXXX"; }
 
-# REPOS_ROOT comes from the project's CLAUDE.md here, not the environment: a
-# control directory inside it is refused all the same.
-test_control_state_inside_the_claude_md_repos_root_is_a_fail_row() {
+# REPOS_ROOT is only in the project's CLAUDE.md here, not the environment.
+# With the control setting set that file is not read for it
+# (control-trust-audit; it was before, and the row was ROOTS_NESTED): the row
+# says REPOS_ROOT must be in the environment. With REPOS_ROOT in the
+# environment the nested control directory is refused as before.
+test_control_state_repos_root_only_in_claude_md_is_a_fail_row() {
   local tmpdir out rows
   tmpdir=$(mktemp -d)
   _mk_project_dir "$tmpdir"
@@ -595,8 +598,39 @@ test_control_state_inside_the_claude_md_repos_root_is_a_fail_row() {
     FLEET_WORKER_EXCHANGE_DIR="$tmpdir/xch" FLEET_PIPELINE_LOG_DIR="$tmpdir/logs" \
     FLEET_STATE_DIR="$tmpdir/state") || true
   rows=$(grep '^CONTROL_STATE|' <<<"$out")
+  grep -q '^CONTROL_STATE|fail|REPOS_ROOT_NOT_IN_ENV|REPOS_ROOT|.*CLAUDE.md' <<<"$rows" || {
+    rm -rf "$tmpdir"
+    return 1
+  }
+  # (The control directory is also inside the workspace here; only a row
+  # that names REPOS_ROOT would show the file was read.)
+  if grep -q 'ROOTS_NESTED.*REPOS_ROOT' <<<"$rows"; then
+    rm -rf "$tmpdir"
+    return 1
+  fi
+  out=$(_cs_env "$tmpdir" REPOS_ROOT="$tmpdir" FLEET_CONTROL_STATE_DIR="$tmpdir/ctl" \
+    FLEET_WORKER_EXCHANGE_DIR="$tmpdir/xch" FLEET_PIPELINE_LOG_DIR="$tmpdir/logs" \
+    FLEET_STATE_DIR="$tmpdir/state") || true
+  rows=$(grep '^CONTROL_STATE|' <<<"$out")
   rm -rf "$tmpdir"
   grep -q '^CONTROL_STATE|fail|ROOTS_NESTED|FLEET_CONTROL_STATE_DIR|.*REPOS_ROOT' <<<"$rows"
+}
+
+# A notifier token with no channel in the environment is a fail row; the
+# token's value is never shown in it.
+test_control_state_notify_channel_not_in_env_is_a_fail_row() {
+  local tmpdir out rows
+  tmpdir=$(mktemp -d)
+  _mk_project_dir "$tmpdir"
+  out=$(_cs_env "$tmpdir" -u SLACK_CHANNEL REPOS_ROOT="$tmpdir" SLACK_BOT_TOKEN="zz-marker-value" \
+    FLEET_CONTROL_STATE_DIR="$(_cs_side)/ctl" \
+    FLEET_WORKER_EXCHANGE_DIR="$tmpdir/xch" FLEET_PIPELINE_LOG_DIR="$tmpdir/logs" \
+    FLEET_STATE_DIR="$tmpdir/state") || true
+  rows=$(grep '^CONTROL_STATE|' <<<"$out")
+  rm -rf "$tmpdir"
+  [ "$(grep -c '^CONTROL_STATE|fail|' <<<"$rows")" -eq 1 ] || return 1
+  grep -q '^CONTROL_STATE|fail|NOTIFY_CHANNEL_NOT_IN_ENV|SLACK_CHANNEL|' <<<"$rows" || return 1
+  if grep -q 'zz-marker-value' <<<"$rows"; then return 1; fi
 }
 
 test_control_state_unset_is_info() {
@@ -620,7 +654,7 @@ test_control_state_usable_is_ok() {
   tmpdir=$(mktemp -d)
   _mk_project_dir "$tmpdir"
   _cs_env "$tmpdir" >/dev/null || rc_base=$?
-  out=$(_cs_env "$tmpdir" FLEET_CONTROL_STATE_DIR="$(_cs_side)/ctl" \
+  out=$(_cs_env "$tmpdir" REPOS_ROOT="$tmpdir" FLEET_CONTROL_STATE_DIR="$(_cs_side)/ctl" \
     FLEET_WORKER_EXCHANGE_DIR="$tmpdir/xch" FLEET_PIPELINE_LOG_DIR="$tmpdir/logs" \
     FLEET_STATE_DIR="$tmpdir/state") || rc=$?
   row=$(_row "$out" "CONTROL_STATE")
@@ -634,7 +668,7 @@ test_control_state_refusals_are_fail_rows_and_issues() {
   _mk_project_dir "$tmpdir"
   _cs_env "$tmpdir" >/dev/null || rc_base=$?
   # Relative log dir and no exchange directory: two reasons.
-  out=$(_cs_env "$tmpdir" FLEET_CONTROL_STATE_DIR="$(_cs_side)/ctl" \
+  out=$(_cs_env "$tmpdir" REPOS_ROOT="$tmpdir" FLEET_CONTROL_STATE_DIR="$(_cs_side)/ctl" \
     FLEET_PIPELINE_LOG_DIR="zz-marker-value" FLEET_STATE_DIR="$tmpdir/state") || rc=$?
   rows=$(grep '^CONTROL_STATE|' <<<"$out")
   rm -rf "$tmpdir"
@@ -651,7 +685,7 @@ test_control_state_not_migrated_is_a_fail_row() {
   _mk_project_dir "$tmpdir"
   mkdir -p "$tmpdir/state"
   : >"$tmpdir/state/fleet-state.db"
-  out=$(_cs_env "$tmpdir" FLEET_CONTROL_STATE_DIR="$(_cs_side)/ctl" \
+  out=$(_cs_env "$tmpdir" REPOS_ROOT="$tmpdir" FLEET_CONTROL_STATE_DIR="$(_cs_side)/ctl" \
     FLEET_WORKER_EXCHANGE_DIR="$tmpdir/xch" FLEET_PIPELINE_LOG_DIR="$tmpdir/logs" \
     FLEET_STATE_DIR="$tmpdir/state") || true
   row=$(grep '^CONTROL_STATE|' <<<"$out")
@@ -669,7 +703,7 @@ test_control_state_not_migrated_without_a_store_is_a_fail_row() {
     _mk_project_dir "$tmpdir"
     mkdir -p "$tmpdir/state"
     : >"$tmpdir/state/$name"
-    out=$(_cs_env "$tmpdir" FLEET_CONTROL_STATE_DIR="$(_cs_side)/ctl" FLEET_STORE_ENABLE=false \
+    out=$(_cs_env "$tmpdir" REPOS_ROOT="$tmpdir" FLEET_CONTROL_STATE_DIR="$(_cs_side)/ctl" FLEET_STORE_ENABLE=false \
       FLEET_WORKER_EXCHANGE_DIR="$tmpdir/xch" FLEET_PIPELINE_LOG_DIR="$tmpdir/logs" \
       FLEET_STATE_DIR="$tmpdir/state") || true
     row=$(grep '^CONTROL_STATE|' <<<"$out")
@@ -686,7 +720,7 @@ test_control_state_relative_control_dir_is_a_fail_row() {
   tmpdir=$(mktemp -d)
   _mk_project_dir "$tmpdir"
   _cs_env "$tmpdir" >/dev/null || rc_base=$?
-  out=$(_cs_env "$tmpdir" FLEET_CONTROL_STATE_DIR="zz-marker-value" \
+  out=$(_cs_env "$tmpdir" REPOS_ROOT="$tmpdir" FLEET_CONTROL_STATE_DIR="zz-marker-value" \
     FLEET_WORKER_EXCHANGE_DIR="$tmpdir/xch" FLEET_PIPELINE_LOG_DIR="$tmpdir/logs" \
     FLEET_STATE_DIR="$tmpdir/state") || rc=$?
   rows=$(grep '^CONTROL_STATE|' <<<"$out")
@@ -826,7 +860,8 @@ for fn in \
   test_worker_autonomy_valid_values_ok \
   test_worker_autonomy_invalid_value_refuses \
   test_log_dir_anchor_absent_passes \
-  test_control_state_inside_the_claude_md_repos_root_is_a_fail_row \
+  test_control_state_repos_root_only_in_claude_md_is_a_fail_row \
+  test_control_state_notify_channel_not_in_env_is_a_fail_row \
   test_control_state_unset_is_info \
   test_control_state_usable_is_ok \
   test_control_state_refusals_are_fail_rows_and_issues \

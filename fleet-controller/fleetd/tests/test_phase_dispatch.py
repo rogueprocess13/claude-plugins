@@ -2165,6 +2165,9 @@ class TestResolveTicketType(unittest.TestCase):
             / 'ticket-auto-pipeline' / 'lib' / 'manifest-read.sh'
         )
         (lib_dir / 'manifest-read.sh').write_text(real_manifest_read.read_text())
+        # manifest-read.sh reads no manifest without wz_guard (log-dir.sh).
+        (lib_dir / 'log-dir.sh').write_text(
+            real_manifest_read.with_name('log-dir.sh').read_text())
         (lib_dir / 'linear-api.sh').write_text(
             'get_issue() { echo "get_issue: should not be called" >&2; exit 1; }\n')
         return lib_dir

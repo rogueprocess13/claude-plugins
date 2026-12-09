@@ -160,6 +160,7 @@ fleet_aggregate_feedback() {
   local readiness_gap_total=0 # readiness-feedback-loop — sum of gate-stop + no-test-user occurrences
 
   for log_file in "$workspace"/*-pipeline.log; do
+    declare -f fleet_log_refused >/dev/null 2>&1 && fleet_log_refused "$log_file" && continue
     [ -f "$log_file" ] || continue
 
     local tid

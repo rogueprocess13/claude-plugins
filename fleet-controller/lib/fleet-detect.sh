@@ -55,11 +55,29 @@ _HARMLESS_TRAILING_META_STEPS='^(worker-exit|fleet-restart|fleet-intervention|ma
 # agreement, and the parity requirement — same findings, same severities — is
 # only cheap to assert when the filtering logic is literally the same code.
 
+# True when the ticket's pipeline log is one this side does not read: a
+# symbolic link (a dangling one too) or anything that is not a regular file
+# (fleet_log_refused, fleet-log-dir.sh). Such a log is "no decision": every
+# detector answers 0 for it, fleet_detect_all lists it under `log_unreadable`
+# and nothing is killed or restarted because of it. With no wz_guard loaded
+# fleet_log_refused makes the same check itself, so the answer is the same.
+# Usage: _pipeline_log_refused <tid> [workspace]
+_pipeline_log_refused() {
+  declare -f fleet_log_refused >/dev/null 2>&1 || return 1
+  local tid="$1"
+  local workspace="${2:-$(fleet_log_dir_or "${FLEET_PIPELINE_LOG_DIR:-./logs}")}"
+  fleet_log_refused "${workspace}/${tid}-pipeline.log"
+}
+
 # Emits `lineno:line`, the shape `grep -n` produces.
 # Usage: _pipeline_rows <tid> [workspace]
 _pipeline_rows() {
   local tid="$1"
   local workspace="${2:-$(fleet_log_dir_or "${FLEET_PIPELINE_LOG_DIR:-./logs}")}"
+
+  # A refused log gives no rows from either source: the store's rows of it
+  # are not a decision input either.
+  _pipeline_log_refused "$tid" "$workspace" && return 1
 
   if declare -f fleet_store_pipeline_rows >/dev/null 2>&1 &&
     declare -f fleet_store_ready >/dev/null 2>&1 &&
@@ -89,6 +107,7 @@ _pipeline_lines() {
 _pipeline_has_history() {
   local tid="$1"
   local workspace="${2:-$(fleet_log_dir_or "${FLEET_PIPELINE_LOG_DIR:-./logs}")}"
+  _pipeline_log_refused "$tid" "$workspace" && return 1
   [ -f "${workspace}/${tid}-pipeline.log" ] && return 0
   local first
   first=$(_pipeline_rows "$tid" "$workspace" | head -1)
@@ -324,6 +343,10 @@ _pipeline_is_held() {
 detect_phase_failures() {
   local tid="$1"
   local workspace="${2:-$(fleet_log_dir_or "${FLEET_PIPELINE_LOG_DIR:-./logs}")}"
+  if _pipeline_log_refused "$tid" "$workspace"; then
+    echo "0"
+    return
+  fi
 
   if ! _pipeline_has_history "$tid" "$workspace"; then
     echo "0"
@@ -512,6 +535,10 @@ _detect_activity_stall() {
 detect_runaway_calls() {
   local tid="$1"
   local workspace="${2:-$(fleet_log_dir_or "${FLEET_PIPELINE_LOG_DIR:-./logs}")}"
+  if _pipeline_log_refused "$tid" "$workspace"; then
+    echo "0"
+    return
+  fi
   local act_log="${workspace}/${tid}-activity.log"
 
   if [ ! -f "$act_log" ] || [ ! -s "$act_log" ]; then
@@ -555,6 +582,10 @@ detect_runaway_calls() {
 detect_stalls() {
   local tid="$1"
   local workspace="${2:-$(fleet_log_dir_or "${FLEET_PIPELINE_LOG_DIR:-./logs}")}"
+  if _pipeline_log_refused "$tid" "$workspace"; then
+    echo "0"
+    return
+  fi
   local hb_file="${workspace}/${tid}-heartbeat.log"
 
   # Activity dimension is independent of the heartbeat dimension: it is
@@ -623,6 +654,10 @@ detect_stalls() {
 detect_zombies() {
   local tid="$1"
   local workspace="${2:-$(fleet_log_dir_or "${FLEET_PIPELINE_LOG_DIR:-./logs}")}"
+  if _pipeline_log_refused "$tid" "$workspace"; then
+    echo "0"
+    return
+  fi
 
   if ! _pipeline_has_history "$tid" "$workspace"; then
     echo "0"
@@ -684,6 +719,10 @@ detect_zombies() {
 detect_loops() {
   local tid="$1"
   local workspace="${2:-$(fleet_log_dir_or "${FLEET_PIPELINE_LOG_DIR:-./logs}")}"
+  if _pipeline_log_refused "$tid" "$workspace"; then
+    echo "0"
+    return
+  fi
   local hb_file="${workspace}/${tid}-heartbeat.log"
 
   if [ ! -f "$hb_file" ]; then
@@ -722,6 +761,10 @@ detect_loops() {
 detect_abandoned() {
   local tid="$1"
   local workspace="${2:-$(fleet_log_dir_or "${FLEET_PIPELINE_LOG_DIR:-./logs}")}"
+  if _pipeline_log_refused "$tid" "$workspace"; then
+    echo "0"
+    return
+  fi
 
   if ! _pipeline_has_history "$tid" "$workspace"; then
     echo "0"
@@ -783,6 +826,10 @@ detect_abandoned() {
 detect_human_hold() {
   local tid="$1"
   local workspace="${2:-$(fleet_log_dir_or "${FLEET_PIPELINE_LOG_DIR:-./logs}")}"
+  if _pipeline_log_refused "$tid" "$workspace"; then
+    echo "0"
+    return
+  fi
 
   if ! _pipeline_has_history "$tid" "$workspace"; then
     echo "0"
@@ -869,6 +916,10 @@ detect_human_hold() {
 detect_outbox_staleness() {
   local tid="$1"
   local workspace="${2:-$(fleet_log_dir_or "${FLEET_PIPELINE_LOG_DIR:-./logs}")}"
+  if _pipeline_log_refused "$tid" "$workspace"; then
+    echo "0"
+    return
+  fi
 
   local outbox="${workspace}/${tid}-outbox.jsonl"
   [ -f "$outbox" ] || {
@@ -942,6 +993,10 @@ detect_outbox_staleness() {
 detect_observer_findings() {
   local tid="$1"
   local workspace="${2:-$(fleet_log_dir_or "${FLEET_PIPELINE_LOG_DIR:-./logs}")}"
+  if _pipeline_log_refused "$tid" "$workspace"; then
+    echo "0"
+    return
+  fi
 
   if ! _pipeline_has_history "$tid" "$workspace"; then
     echo "0"
@@ -995,6 +1050,10 @@ detect_observer_findings() {
 detect_worker_api_errors() {
   local tid="$1"
   local workspace="${2:-$(fleet_log_dir_or "${FLEET_PIPELINE_LOG_DIR:-./logs}")}"
+  if _pipeline_log_refused "$tid" "$workspace"; then
+    echo "0"
+    return
+  fi
 
   if ! _pipeline_has_history "$tid" "$workspace"; then
     echo "0"
@@ -1046,6 +1105,10 @@ detect_flow_failures() {
 detect_auto_mode_blocks() {
   local tid="$1"
   local workspace="${2:-$(fleet_log_dir_or "${FLEET_PIPELINE_LOG_DIR:-./logs}")}"
+  if _pipeline_log_refused "$tid" "$workspace"; then
+    echo "0"
+    return
+  fi
 
   if ! _pipeline_has_history "$tid" "$workspace"; then
     echo "0"
@@ -1097,6 +1160,10 @@ detect_auto_mode_blocks() {
 detect_tool_errors() {
   local tid="$1"
   local workspace="${2:-$(fleet_log_dir_or "${FLEET_PIPELINE_LOG_DIR:-./logs}")}"
+  if _pipeline_log_refused "$tid" "$workspace"; then
+    echo "0"
+    return
+  fi
   local err_file="${workspace}/${tid}-tool-errors.log"
 
   if [ ! -f "$err_file" ] || [ ! -s "$err_file" ]; then
@@ -1165,6 +1232,10 @@ detect_tool_errors() {
 detect_planner_feedback() {
   local tid="$1"
   local workspace="${2:-$(fleet_log_dir_or "${FLEET_PIPELINE_LOG_DIR:-./logs}")}"
+  if _pipeline_log_refused "$tid" "$workspace"; then
+    echo "0"
+    return
+  fi
 
   if ! _pipeline_has_history "$tid" "$workspace"; then
     echo "0"
@@ -1221,6 +1292,10 @@ detect_planner_feedback() {
 detect_blocked_by() {
   local tid="$1"
   local workspace="${2:-$(fleet_log_dir_or "${FLEET_PIPELINE_LOG_DIR:-./logs}")}"
+  if _pipeline_log_refused "$tid" "$workspace"; then
+    echo "0"
+    return
+  fi
   local log_file="${workspace}/${tid}-pipeline.log"
 
   # This is primarily a fleet-wide detector — per-ticket invocation
@@ -1275,6 +1350,10 @@ detect_blocked_by() {
 detect_initiative_dispatch() {
   local tid="$1"
   local workspace="${2:-$(fleet_log_dir_or "${FLEET_PIPELINE_LOG_DIR:-./logs}")}"
+  if _pipeline_log_refused "$tid" "$workspace"; then
+    echo "0"
+    return
+  fi
 
   # This is a fleet-wide detector. Per-ticket invocation is a no-op —
   # the fleet-wide scan in fleet_detect_all runs it once separately.
@@ -2431,6 +2510,7 @@ _fleet_scan_blocked_by() {
   local unblocked_count=0
 
   for log_file in "$workspace"/*-pipeline.log; do
+    declare -f fleet_log_refused >/dev/null 2>&1 && fleet_log_refused "$log_file" && continue
     [ -f "$log_file" ] || continue
     local tid
     tid=$(basename "$log_file" | sed 's/-pipeline.log$//')
@@ -2595,9 +2675,31 @@ fleet_detect_all() {
   local attention="["
   local att_first=true
   local total=0 healthy=0 warn=0 kill=0 restart=0
+  local unreadable="["
+  local unr_first=true
+
+  # One look per log per scan: the engines below run in subshells of this
+  # shell and take the answer from here (fleet-log-dir.sh).
+  declare -f fleet_log_scan >/dev/null 2>&1 && fleet_log_scan begin
 
   # Find all unique ticket IDs from pipeline logs (exclude completed ones)
   for log_file in "$workspace"/*-pipeline.log; do
+    # A log this side does not read (a link, a FIFO, a directory, a file it
+    # cannot open, a file over the read limit) is no
+    # decision: no detector runs, it is in no count, and it is listed once
+    # under `log_unreadable` so a person sees it.
+    if declare -f fleet_log_refused >/dev/null 2>&1 && fleet_log_refused "$log_file"; then
+      local unr_tid unr_reason
+      unr_tid=$(basename "$log_file" | sed 's/-pipeline.log$//')
+      [[ "$unr_tid" =~ ^[A-Za-z0-9_-]+$ ]] || continue
+      unr_reason=$(fleet_log_refused_reason "$log_file")
+      echo "fleet_detect_all: log unreadable (${unr_reason}), no detector run: ${unr_tid}-pipeline.log" >&2
+      [ "$unr_first" = "false" ] && unreadable="$unreadable,"
+      unr_first=false
+      unreadable="${unreadable}$(jq -nc --arg tid "$unr_tid" --arg reason "$unr_reason" --arg file "${unr_tid}-pipeline.log" \
+        '{tid: $tid, reason: $reason, file: $file}')"
+      continue
+    fi
     [ -f "$log_file" ] || continue
 
     local tid
@@ -2848,13 +2950,19 @@ fleet_detect_all() {
     '{total: $total, healthy: $healthy, warn: $warn, kill: $kill, restart: $restart}')
 
   attention="$attention]"
+  unreadable="$unreadable]"
+  declare -f fleet_log_scan >/dev/null 2>&1 && fleet_log_scan end
 
   # `attention` (PO-5) is additive: stopped/dead-lettered pipelines, which
   # are excluded from `pipelines` and from every summary count.
+  # `log_unreadable` is additive too and present only when a log was refused,
+  # so a scan of ordinary files prints what it printed before.
   jq -nc \
     --argjson pipelines "$results" \
     --argjson fleet_wide "$fleet_wide" \
     --argjson summary "$summary" \
     --argjson attention "$attention" \
-    '{pipelines: $pipelines, fleet_wide: $fleet_wide, summary: $summary, attention: $attention}'
+    --argjson unreadable "$unreadable" \
+    '{pipelines: $pipelines, fleet_wide: $fleet_wide, summary: $summary, attention: $attention}
+     + (if ($unreadable | length) > 0 then {log_unreadable: $unreadable} else {} end)'
 }

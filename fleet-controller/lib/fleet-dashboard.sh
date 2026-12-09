@@ -96,6 +96,10 @@ _fleet_dashboard_hold_reason() {
   local tid="$1"
   local workspace="${2:-$(fleet_log_dir_or ./logs)}"
   local log_file="${workspace}/${tid}-pipeline.log"
+  if declare -f fleet_log_refused >/dev/null 2>&1 && fleet_log_refused "$log_file"; then
+    echo "-"
+    return
+  fi
   [ -f "$log_file" ] || {
     echo "-"
     return
@@ -133,7 +137,7 @@ _postmortem_issue_count() {
   local workspace="${2:-$(fleet_log_dir_or ./logs)}"
   local log_file="${workspace}/${tid}-pipeline.log"
 
-  if [ ! -f "$log_file" ]; then
+  if [ ! -f "$log_file" ] || { declare -f fleet_log_refused >/dev/null 2>&1 && fleet_log_refused "$log_file"; }; then
     echo "0"
     return 0
   fi
@@ -227,6 +231,11 @@ fleet_render_dashboard_from_data() {
   version_line=$(fleet_version_drift_line "$workspace" 2>/dev/null) || version_line=""
   if [ -n "$version_line" ]; then
     echo "Version: ${version_line}"
+  fi
+  local unreadable_line
+  unreadable_line=$(fleet_log_unreadable_line "$workspace" "$data" 2>/dev/null) || unreadable_line=""
+  if [ -n "$unreadable_line" ]; then
+    echo "Log unreadable: ${unreadable_line}"
   fi
   echo ""
 
@@ -335,6 +344,113 @@ fleet_version_drift_line() {
   return 0
 }
 
+# _fleet_fleetd_pidfile_pid — the pid on line 1 of fleetd's pidfile when that
+# process is alive, else nothing. The places a fleetd keeps its pidfile:
+# FLEETD_PIDFILE, the control directory, the private scratch directory. A
+# fleetd started with another --pidfile is not found. Regular files only, no
+# link. Never fails.
+_fleet_fleetd_pidfile_pid() {
+  local cand first control=""
+  if [ -n "${FLEET_CONTROL_STATE_DIR:-}" ]; then
+    control="${FLEET_CONTROL_STATE_DIR}/fleetd.pid"
+  fi
+  for cand in "${FLEETD_PIDFILE:-}" "$control" \
+    "${TICKET_TMP_DIR:-/tmp/ticket-auto-$(id -u)}/fleetd.pid"; do
+    [ -n "$cand" ] || continue
+    case "$cand" in /*) ;; *) continue ;; esac
+    [ -f "$cand" ] && [ ! -L "$cand" ] || continue
+    first=""
+    IFS= read -r first <"$cand" 2>/dev/null || true
+    case "$first" in '' | *[!0-9]*) continue ;; esac
+    [ "${#first}" -le 10 ] || continue
+    if [ -d "/proc/$first" ] || kill -0 "$first" 2>/dev/null; then
+      echo "$first"
+      return 0
+    fi
+  done
+  return 0
+}
+
+# fleet_log_unreadable_line <workspace> — one line when a live fleetd holds
+# tickets because it cannot read one of their log files (LOG_UNREADABLE;
+# fleetd/log_hold.py writes <state_dir>/fleetd-log-unreadable.json). Prints
+# nothing when the file is absent, lists no ticket, or was left by a fleetd
+# that no longer runs. Only ticket ids and reason codes of a fixed shape are
+# printed, at most five tickets. Never fails.
+fleet_log_unreadable_line() {
+  local workspace="${1:-.}" data="${2:-}" dir file="" pid rows="" tid reason name n=0 shown="" more=0
+  local seen=" " oversize=0 other=0
+  command -v jq >/dev/null 2>&1 || return 0
+  # The state file is in a directory a worker can write: it is read only as
+  # a regular file (a link, a FIFO or a file over 256 KiB is not read), and
+  # only when its pid is the pid in fleetd's own pidfile.
+  for dir in "${FLEET_STATE_DIR:-}" "$workspace"; do
+    if [ -n "$dir" ] && [ -f "$dir/fleetd-log-unreadable.json" ] && [ ! -L "$dir/fleetd-log-unreadable.json" ]; then
+      file="$dir/fleetd-log-unreadable.json"
+      break
+    fi
+  done
+  if [ -n "$file" ]; then
+    local fsize
+    fsize=$(wc -c <"$file" 2>/dev/null | tr -d ' ') || fsize=""
+    case "$fsize" in '' | *[!0-9]*) fsize=999999999 ;; esac
+    if [ "${#fsize}" -gt 6 ] || [ "$fsize" -gt 262144 ]; then
+      file=""
+    fi
+  fi
+  if [ -n "$file" ]; then
+    pid=$(jq -r '.pid // "" | tostring' "$file" 2>/dev/null) || pid=""
+    case "$pid" in
+    '' | *[!0-9]*) ;;
+    *)
+      if [ "$pid" = "$(_fleet_fleetd_pidfile_pid)" ]; then
+        rows=$(jq -r '(.held // [])[] | [(.tid // "" | tostring), (.reason // "" | tostring), (.file // "" | tostring)] | join("\u001f")' "$file" 2>/dev/null) || rows=""
+      fi
+      ;;
+    esac
+  fi
+  # The rows the bash scan itself refused (fleet_detect_all's log_unreadable).
+  if [ -n "$data" ]; then
+    local more_rows
+    more_rows=$(jq -r '(.log_unreadable // [])[] | [(.tid // "" | tostring), (.reason // "" | tostring), (.file // "" | tostring)] | join("\u001f")' <<<"$data" 2>/dev/null) || more_rows=""
+    if [ -n "$more_rows" ]; then
+      rows="${rows}${rows:+$'\n'}${more_rows}"
+    fi
+  fi
+  while IFS=$'\x1f' read -r tid reason name; do
+    case "$tid" in '' | *[!A-Za-z0-9_-]*) continue ;; esac
+    [ "${#tid}" -le 64 ] || continue
+    case "$reason" in '' | *[!a-z-]*) continue ;; esac
+    [ "${#reason}" -le 32 ] || continue
+    case "$name" in *[!A-Za-z0-9._-]*) name="" ;; esac
+    [ "${#name}" -le 160 ] || name=""
+    case "$seen" in *" $tid "*) continue ;; esac
+    seen="${seen}${tid} "
+    n=$((n + 1))
+    if [ "$reason" = "oversize" ]; then oversize=1; else other=1; fi
+    if [ "$n" -le 5 ]; then
+      shown="${shown}${shown:+, }${tid} ${name:+${name} }(${reason})"
+    else
+      more=$((more + 1))
+    fi
+  done <<<"$rows"
+  if [ "$n" -eq 0 ]; then
+    return 0
+  fi
+  if [ "$more" -gt 0 ]; then
+    shown="${shown} and ${more} more"
+  fi
+  local fix=""
+  if [ "$other" -eq 1 ]; then
+    fix=" Put a regular file back at that name."
+  fi
+  if [ "$oversize" -eq 1 ]; then
+    fix="${fix} oversize: the file is over the read limit; raise FLEET_LOG_READ_LIMIT_MB or archive the file."
+  fi
+  echo "${n} ticket(s) with a log file that is not read (LOG_UNREADABLE): ${shown}. No decision is made for them until the file can be read.${fix}"
+  return 0
+}
+
 # _fleet_dashboard_age <secs> — compact human age: 45s, 12m, 3h4m, 2d5h.
 _fleet_dashboard_age() {
   local s="${1:-0}"
@@ -378,6 +494,11 @@ fleet_write_report_from_data() {
     version_line=$(fleet_version_drift_line "$workspace" 2>/dev/null) || version_line=""
     if [ -n "$version_line" ]; then
       echo "**Version:** ${version_line}"
+    fi
+    local unreadable_line
+    unreadable_line=$(fleet_log_unreadable_line "$workspace" "$data" 2>/dev/null) || unreadable_line=""
+    if [ -n "$unreadable_line" ]; then
+      echo "**Log unreadable:** ${unreadable_line}"
     fi
     echo ""
 

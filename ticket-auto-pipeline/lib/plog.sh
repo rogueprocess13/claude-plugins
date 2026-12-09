@@ -24,6 +24,8 @@
 #      trusted (#619, also dropped with a warning) — safe as the last
 #      statement under `set -e`
 #   1  heartbeat.sh not found next to this script, or the log is not writable
+#      (also: the log path is a symbolic link or not a regular file, which
+#      wz_guard in log-dir.sh refuses; or wz_guard itself is not found)
 #   2  usage: fewer than PHASE STEP STATUS, or --log-file without a value
 #   2  also: PHASE, STEP or STATUS outside [A-Za-z0-9_-]+ (a `|`, CR or LF
 #      there would forge extra fields or a whole extra line; GitHub #610)
@@ -142,6 +144,22 @@ fi
 # (lib/log-route.sh). Only judged when TICKET_ID is known.
 if [ -n "${TICKET_ID:-}" ] && source "$_PLOG_LIB_DIR/log-route.sh" 2>/dev/null; then
   LOG_FILE=$(log_route_for_ticket "$TICKET_ID" "$LOG_FILE")
+fi
+
+# A log path that is a symbolic link or not a regular file is not written
+# to (wz_guard, log-dir.sh): the line would land in another file, or the
+# write would block on a FIFO. It is the "not writable" exit.
+if ! declare -f wz_guard >/dev/null 2>&1; then
+  # shellcheck source=log-dir.sh
+  source "$_PLOG_LIB_DIR/log-dir.sh" 2>/dev/null || true
+fi
+if ! declare -f wz_guard >/dev/null 2>&1; then
+  echo "plog.sh: wz_guard not found (log-dir.sh in $_PLOG_LIB_DIR is missing or older than this file) - line not written: $1|$2|$3" >&2
+  exit 1
+fi
+if ! wz_guard "$LOG_FILE"; then
+  echo "plog.sh: could not append to $LOG_FILE" >&2
+  exit 1
 fi
 
 if ! _plog "$LOG_FILE" "$1" "$2" "$3" "${4:-}" 2>/dev/null; then
