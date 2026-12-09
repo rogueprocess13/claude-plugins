@@ -1,14 +1,16 @@
 """`python3 -m fleetd.ledger verify|show`, and who imports the ledger.
 
 1. Exit codes: `verify` 0 clean, 3 with one line that names file, line,
-   seq and code, 2 on a usage error; `show` 0 with one JSON line, 1 when
+   seq and code (a stored copy under `blobs/` that is missing or does
+   not hash to its name included), 2 on a usage error; `show` 0 with one JSON line, 1 when
    there is no decision, 3 when the ledger does not verify (and then no
    decision is printed).
 2. Both commands write nothing: the directory listing, every file's
    bytes and every mtime are the same before and after, and no lock file
    is made or taken.
 3. One stderr line says the ledger is cooperative.
-4. No module outside the ledger modules and their tests imports them, in
+4. No module outside the four ledger modules (`ledger_format`, `ledger`,
+   `content_id`, `decisions`) and their tests imports them, in
    either plugin's Python or shell code. The ledger is a library that
    nothing in production calls yet.
 
@@ -16,6 +18,7 @@ All ids are made up.
 """
 import ast
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -315,11 +318,179 @@ class Tools(unittest.TestCase):
         self.assertEqual(self.show().returncode, 3)
 
 
+class StoredCopies(unittest.TestCase):
+    """`verify` and the stored copies under `blobs/`."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix='ledger-blobs-')
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.root = os.path.join(self.tmp, 'ledger')
+        self.ledger = lg.Ledger(self.root, clock=Clock(),
+                                log=lambda line: None)
+        self.blobs = os.path.join(self.root, lg.BLOBS_DIR)
+        os.mkdir(self.blobs)
+        self.one = self.copy(b'the plan\n')
+        self.two = self.copy(b'')
+        self.request(1, [self.one, self.two])
+
+    def copy(self, data):
+        name = hashlib.sha256(data).hexdigest()
+        Path(self.blobs, name).write_bytes(data)
+        return name
+
+    def request(self, n, names, kind='request'):
+        fields = dict(KEY, content=CONTENT)
+        if kind == 'request':
+            fields.update(request=f'{n:032x}', question='approve-plan',
+                          options=['approve'], snapshot=None, expires=None,
+                          generation=None, plan_id=None, position=None,
+                          supersedes=None)
+        else:
+            fields.update(answer='approve', rule='auto-mode',
+                          generation=None, position=None)
+        result = self.ledger.append(kind, fields, {lg.BLOBS_KEY: names})
+        self.assertTrue(result.ok, (result.code, result.detail))
+        return result.record
+
+    def fault(self, code, name, seq=1):
+        exit_code, lines, _ = lg.verify(self.root)
+        self.assertEqual(exit_code, 3)
+        self.assertEqual(len(lines), 1)
+        self.assertTrue(lines[0].startswith(
+            f'FAULT {code} file=blobs/{name} line=- seq={seq}'), lines[0])
+
+    def test_clean(self):
+        exit_code, lines, _ = lg.verify(self.root)
+        self.assertEqual(exit_code, 0)
+        self.assertEqual(len(lines), 1)
+        self.assertTrue(lines[0].startswith('OK '))
+
+    def test_a_missing_copy(self):
+        os.unlink(os.path.join(self.blobs, self.one))
+        self.fault(lg.BLOB_MISSING, self.one)
+
+    def test_no_blobs_directory(self):
+        shutil.rmtree(self.blobs)
+        self.fault(lg.BLOB_MISSING, min(self.one, self.two))
+
+    def test_a_blobs_directory_that_is_a_link(self):
+        real = os.path.join(self.tmp, 'elsewhere')
+        os.rename(self.blobs, real)
+        os.symlink(real, self.blobs)
+        self.fault(lg.BLOB_MISSING, min(self.one, self.two))
+
+    def test_a_changed_copy(self):
+        for change in (b'the plaN\n', b'the plan\n\n', b''):
+            with self.subTest(change=change):
+                Path(self.blobs, self.one).write_bytes(change)
+                self.fault(lg.BLOB_MISMATCH, self.one)
+
+    def test_a_copy_that_is_a_link_a_directory_or_a_fifo(self):
+        path = os.path.join(self.blobs, self.one)
+        target = os.path.join(self.tmp, 'target')
+        Path(target).write_bytes(b'the plan\n')
+        for make in (lambda: os.symlink(target, path),
+                     lambda: os.mkdir(path), lambda: os.mkfifo(path)):
+            os.unlink(path) if not os.path.isdir(path) else os.rmdir(path)
+            make()
+            with self.subTest(mode=oct(os.lstat(path).st_mode)):
+                self.fault(lg.BLOB_MISSING, self.one)
+
+    def test_the_first_record_that_names_a_bad_copy_is_reported(self):
+        three = self.copy(b'three')
+        self.request(2, [self.one, three])
+        self.request(3, [three], kind='policy')
+        os.unlink(os.path.join(self.blobs, three))
+        self.fault(lg.BLOB_MISSING, three, seq=2)
+        os.unlink(os.path.join(self.blobs, self.one))
+        self.fault(lg.BLOB_MISSING, self.one, seq=1)
+
+    def test_a_policy_record_s_copies_are_checked(self):
+        three = self.copy(b'three')
+        self.request(2, [three], kind='policy')
+        Path(self.blobs, three).write_bytes(b'four')
+        self.fault(lg.BLOB_MISMATCH, three, seq=2)
+
+    def test_an_unused_copy_is_a_warning(self):
+        extra = self.copy(b'left by a writer that died')
+        Path(self.blobs, '.tmp.1.abc').write_bytes(b'x')
+        exit_code, lines, _ = lg.verify(self.root)
+        self.assertEqual(exit_code, 0)
+        self.assertEqual(sorted(lines[:-1]),
+                         sorted([f'WARN blob-unused file=blobs/{extra}',
+                                 'WARN blob-unused file=blobs/.tmp.1.abc']))
+        self.assertTrue(lines[-1].startswith('OK '))
+
+    def test_many_unused_copies_are_counted_not_listed(self):
+        for n in range(lg.UNUSED_BLOB_LINES + 5):
+            self.copy(b'unused %d' % n)
+        exit_code, lines, _ = lg.verify(self.root)
+        self.assertEqual(exit_code, 0)
+        warnings = [line for line in lines if line.startswith('WARN ')]
+        self.assertEqual(len(warnings), lg.UNUSED_BLOB_LINES + 1)
+        self.assertEqual(warnings[-1], 'WARN blob-unused 5 more')
+
+    def test_an_unused_name_that_is_not_plain_text_is_not_printed(self):
+        Path(self.blobs, 'a\nFAULT forged').write_bytes(b'x')
+        exit_code, lines, _ = lg.verify(self.root)
+        self.assertEqual(exit_code, 0)
+        self.assertEqual(lines[0], 'WARN blob-unused file=(a name that is '
+                         'not plain text)')
+        self.assertEqual(len(lines), 2)
+
+    def test_a_list_that_is_not_a_list_of_names_is_a_warning(self):
+        bad = [self.request(n, names).get('seq') for n, names in (
+            (2, 'not a list'), (3, ['short']), (4, [7]),
+            (5, [self.one, 'A' * 64]))]
+        exit_code, lines, _ = lg.verify(self.root)
+        self.assertEqual(exit_code, 0)
+        self.assertEqual(lines[:-1],
+                         [f'WARN blob-list-malformed seq={seq}'
+                          for seq in bad])
+
+    def test_other_kinds_and_other_ext_keys_name_no_copy(self):
+        self.assertTrue(self.ledger.append(
+            'void', {'request': f'{1:032x}', 'reason': 'cancelled'},
+            {lg.BLOBS_KEY: ['f' * 64]}).ok)
+        self.request(2, None)
+        self.assertEqual(lg.verify(self.root)[0], 0)
+
+    def test_a_chain_fault_is_reported_before_a_copy(self):
+        os.unlink(os.path.join(self.blobs, self.one))
+        file = os.path.join(self.root, lg.FIRST_FILE)
+        data = Path(file).read_bytes()
+        Path(file).write_bytes(data.replace(b'approve-plan',
+                                            b'approve-plaN'))
+        line = lg.verify(self.root)[1][0]
+        self.assertTrue(line.startswith('FAULT '))
+        self.assertNotIn('BLOB_', line)
+
+    def test_verify_writes_nothing(self):
+        self.copy(b'unused')
+        before = snapshot(self.root, self.root + '.head.json')
+        self.assertEqual(lg.verify(self.root)[0], 0)
+        os.unlink(os.path.join(self.blobs, self.one))
+        before = snapshot(self.root, self.root + '.head.json')
+        self.assertEqual(lg.verify(self.root)[0], 3)
+        self.assertEqual(snapshot(self.root, self.root + '.head.json'),
+                         before)
+
+    def test_the_command_line(self):
+        os.unlink(os.path.join(self.blobs, self.two))
+        done = subprocess.run(
+            [sys.executable, '-m', 'fleetd.ledger', 'verify', '--root',
+             self.root],
+            cwd=FLEET, capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 3)
+        self.assertTrue(done.stdout.startswith(
+            f'FAULT BLOB_MISSING file=blobs/{self.two} line=- seq=1'))
+
+
 class NothingImportsTheLedger(unittest.TestCase):
     """The ledger is a library with no production caller yet."""
 
-    MODULES = ('ledger', 'ledger_format')
-    OWN = {'ledger.py', 'ledger_format.py'}
+    MODULES = ('ledger', 'ledger_format', 'content_id', 'decisions')
+    OWN = {'ledger.py', 'ledger_format.py', 'content_id.py', 'decisions.py'}
     PLUGINS = ('fleet-controller', 'ticket-auto-pipeline', 'ticket-planner',
                'grill-me')
 
@@ -361,13 +532,15 @@ class NothingImportsTheLedger(unittest.TestCase):
         self.assertEqual(hits, [])
 
     def test_no_module_names_it_for_a_late_import(self):
-        pattern = re.compile(r'''['"](?:fleetd\.)?ledger(?:_format)?['"]''')
+        pattern = re.compile(
+            r'''['"](?:fleetd\.)?(?:ledger(?:_format)?|decisions)['"]''')
         hits = [str(path.relative_to(REPO)) for path in self.python_files()
                 if pattern.search(path.read_text())]
         self.assertEqual(hits, [])
 
     def test_no_script_runs_it(self):
-        pattern = re.compile(r'fleetd[./]ledger(?:_format)?\b')
+        pattern = re.compile(
+            r'fleetd[./](?:ledger(?:_format)?|content_id|decisions)\b')
         hits = []
         for plugin in self.PLUGINS:
             for path in (REPO / plugin).rglob('*'):
@@ -381,6 +554,8 @@ class NothingImportsTheLedger(unittest.TestCase):
     def test_the_scan_sees_an_import_when_there_is_one(self):
         with tempfile.TemporaryDirectory() as tmp:
             cases = {'a.py': 'from fleetd import ledger\n',
+                     'f.py': 'from fleetd import content_id as cid\n',
+                     'g.py': 'from fleetd.decisions import record_decision\n',
                      'b.py': 'import fleetd.ledger_format as lf\n',
                      'c.py': 'from . import ledger as lg\n',
                      'd.py': 'from fleetd.ledger import Ledger\n'}
@@ -393,7 +568,9 @@ class NothingImportsTheLedger(unittest.TestCase):
             self.assertEqual(self.imports_of(clean), [])
 
     def test_the_ledger_modules_import_nothing_of_fleetd(self):
-        allowed = {'ledger.py': {'ledger_format'}, 'ledger_format.py': set()}
+        allowed = {'ledger.py': {'ledger_format'}, 'ledger_format.py': set(),
+                   'content_id.py': {'ledger_format', 'worker_file'},
+                   'decisions.py': {'content_id', 'ledger', 'ledger_format'}}
         siblings = {p.stem for p in (FLEET / 'fleetd').glob('*.py')}
         for name, may in allowed.items():
             tree = ast.parse((FLEET / 'fleetd' / name).read_text())

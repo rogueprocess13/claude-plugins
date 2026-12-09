@@ -113,6 +113,8 @@ Debt: the `FLEET_`/`TICKET_` pass is by prefix, not by name. A credential stored
 | Where all per-ticket state is | the anchor `$REPOS_ROOT/.ticket-auto/log-dir` | `fleetd/log_dir.py` |
 | Approval itself | the ticket manifest under `$REPOS_ROOT`, a file a worker can write | `gate-check.sh`, `gate_hold._manifest_confirms_gate_pass` |
 | Supersede check | manifest stage `Canceled`, stop pins in the state dir | `Supervisor._record_stale_reason` |
+| What a ledger decision is bound to (no production caller yet) | the plan files and `notes.md`, read once each through `worker_file`; the worker can change them after the read | `content_id.compute`, called by `decisions.create_request` and `record_decision` |
+| Which open question a decision answers (no production caller yet) | the `- [needs-human]` bullets the worker wrote in `notes.md`; a question the worker never writes is never asked | `content_id.open_questions` |
 
 ## 6. Files both sides write (W)
 
@@ -135,6 +137,7 @@ Debt: the `FLEET_`/`TICKET_` pass is by prefix, not by name. A credential stored
 - **Child entries in memory.** An `INSPECTOR` or `PRESCAN` child and its parked decision live in memory only.
 - **Brackets.** fleetd opens and closes only the brackets named in section 6. Every other phase bracket is the worker's.
 - **Foreign run.** A person can start `/ticket-auto` for a ticket fleetd already dispatched; fleetd defers only when it sees the run at dispatch time.
+- **Decision ledger, as a library (0.90.0).** No production caller, so nothing below is live yet; each item is open before the ledger is enforced. (1) The ledger, its head and the stored copies under `blobs/` are files of fleetd's user: a worker can rewrite a copy together with the record that names it. (2) `content_id.py` reads each file once, but not all files at one instant, and the worker reads its own files after the id was checked. (3) `content_id._read_once` uses `worker_file._open_regular`, `_read_upto` and `_name_ok`, so it guards the last path component only (section 10 (a)). (4) The operator check is a function the caller passes; there is no operator list and no interface. (5) The facts of `merge-v1`, `epic-v1`, `directive-v1` and `position-v1` have no fetch function; those types are refused until one exists.
 
 ## 8. Control reads of the scratch directory (S, R)
 

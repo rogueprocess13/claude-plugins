@@ -7,8 +7,10 @@ reordered or cut-off record is found and named.
 ## What it is today, and what it is not
 
 - **A library and two read-only commands.** `fleetd/ledger_format.py`
-  (the record format) and `fleetd/ledger.py` (append, open, read,
-  `verify`, `show`).
+  (the record format), `fleetd/ledger.py` (append, open, read, `verify`,
+  `show`), `fleetd/content_id.py` (what a decision is bound to, and the
+  stored copies) and `fleetd/decisions.py` (the request, decision and
+  void rules).
 - **Nothing in production writes or reads a ledger.** No fleetd code path,
   gate, router step, merge rule or dispatch decision imports these
   modules, and there is no setting. A test fails when another module
@@ -18,10 +20,13 @@ reordered or cut-off record is found and named.
   compute the chain again. Every record says so: `assurance:
   cooperative`. Today the chain guards against accidents and careless
   edits, nothing more.
-- **Not yet built:** content ids of plans, the request and decision
-  rules, stored copies of approved bytes (the next change); a decision
-  interface, operator identity, an outside anchor, repair of a fault,
-  roll-over to a second file (later phases).
+- **No operator list.** `record_decision` takes the caller's `authorise`
+  function. Until a later phase supplies a real one, only tests record
+  decisions.
+- **Not yet built:** a decision interface, operator identity, the fetch
+  functions for facts from outside (a pull request's head, an epic
+  branch), an outside anchor, repair of a fault, roll-over to a second
+  file (later phases).
 
 ## Files
 
@@ -31,6 +36,7 @@ The caller names a directory, the root. No code chooses that path yet.
 |---|---|
 | `<root>/decisions-000001.jsonl` | One record per line |
 | `<root>/.lock` | The writer's lock |
+| `<root>/blobs/<sha256>` | Stored copies of the bytes a request is about (see "Stored copies") |
 | `<root>.head.json` | Beside the directory: the head's version, the ledger id, the last `seq`, the last hash |
 
 - The root's parent directory must exist. The writer makes the root
@@ -313,6 +319,15 @@ python3 -m fleetd.ledger show --root DIR --ticket T --type TYPE --scheme S --con
   head_seq=…`, a `NOTE ahead-of-head` line when whole records follow the
   head, and a `WARN clock-back` line per marked record. Exit 3: one
   line, `FAULT <code> file=… line=… seq=… <detail>`. Exit 2: usage.
+- `verify` also checks the stored copies. Every name a `request` or
+  `policy` record lists in `ext.blobs` must be a regular file under
+  `blobs/` that hashes to its name: `BLOB_MISSING` (absent, a link, not
+  a regular file) or `BLOB_MISMATCH`, exit 3, with the `seq` of the first
+  record that names the copy. A file under `blobs/` that no record names
+  is `WARN blob-unused` (a writer that stopped between the copy and the
+  record leaves one); at most 20 are listed. An `ext.blobs` that is not a
+  list of sha256 names is `WARN blob-list-malformed`. `show` does not
+  read the copies.
 - `show` prints the latest decision for exactly that ticket, type, scheme
   and content id as one JSON line, exit 0. Exit 1: none. Exit 3: the
   ledger does not verify up to its head; the fault goes to stderr and no
@@ -332,13 +347,369 @@ python3 -m fleetd.ledger show --root DIR --ticket T --type TYPE --scheme S --con
 `HASH_MISMATCH`, `LEDGER_ID_MISMATCH`, `SEQ_GAP`, `PREV_MISMATCH`,
 `SEGMENT_INVALID`, `LEDGER_UNREADABLE` (a ledger file or directory that
 is a link or not a regular file, or an unexpected error),
-`LEDGER_LOCK_UNUSABLE`, `NO_LEDGER`, and the states above.
+`LEDGER_LOCK_UNUSABLE`, `NO_LEDGER`, `BLOB_MISSING`, `BLOB_MISMATCH`,
+and the states above.
 
 **During appends.** `verify` reads to the end of the file, so in the same
 moment as an append it can report `TORN_TAIL` for a record that is half
 written. Run it again. It never reports `LEDGER_BEHIND_HEAD` for a
 healthy ledger. `show` and `open_reader` stop at the head and report no
 fault during appends.
+
+## Content ids (`fleetd/content_id.py`)
+
+A decision names a content id: `sha256` over the ticket, the type, the
+scheme and a content record (`ledger_format.content_id`). This module
+builds the content record. `compute(ticket, type, scheme, sources,
+fetch)` returns a `Computed` and never raises.
+
+| Type | Scheme | Content record | Read from |
+|---|---|---|---|
+| `plan-approval` | `plan-v1` | `{files: [{path, size, sha256, normalised}], notes: [{section, sha256}], ticket_body: null}` | the plan files and `notes.md` |
+| `regression-risk-ack` | `risk-v1` | `{risk: sha256}` | the Regression Risk text of `notes.md` |
+| `open-question-answer` | `question-v1` | `{question: sha256, section_sha256}` | one bullet of `## Open Questions` in `notes.md` |
+| `adr-acceptance` | `adr-v1` | `{adr, sha256}` | one ADR file |
+| `merge` | `merge-v1` | `{repo, number, base_ref, head_sha}` | `fetch` |
+| `epic-acceptance-start`, `epic-acceptance-pass` | `epic-v1` | `{epic, branch, head_sha}` | `fetch` |
+| `directive-change` | `directive-v1` | `{epic, directive_sha256}` | `fetch` |
+| `reject`, `cancel` | `position-v1` (provisional) | `{ticket, position, plan_id}` | `fetch` |
+
+**One read.** Each file is opened once through `worker_file`'s hardened
+open (no link followed, a regular file only, never blocks). The bytes of
+that one read give the hash in the content record, the stored copy and
+the text an operator is shown. No second read happens, so the three
+cannot disagree.
+
+**Refusals.** `CONTENT_UNREADABLE`: a symbolic link, a FIFO, a socket, a
+file over 1 MiB, a file whose size or modification time changes during
+the read, a plan with no file, more than 512 files or 8 directory
+levels, a file name that is not UTF-8 or holds a control character, a
+`## ` heading twice or inside a code fence in `notes.md`, an unknown type
+or scheme, wrong sources. `CONTENT_TOO_LARGE_TO_SHOW`: the display text
+is over 256 KiB; no request is made for content a person cannot be shown
+whole. A refusal has no id, no record and no copy.
+
+**Facts from outside fail closed.** The four `fetch` schemes are a table
+of names and fields. `compute` has no parameter that takes the facts:
+`sources` must be `None`, and without a `fetch` function of the control
+side the answer is `CONTENT_UNREADABLE`. `fetch(ticket, type, scheme)`
+must return exactly the fields; each value is checked (`head_sha` 40 or
+64 hex characters, `number` a positive integer, `directive_sha256` 64
+hex characters, `ticket` equal to the ticket asked for). The fetch
+functions themselves are later phases.
+
+### `plan-v1`
+
+- **Plan files.** `simple-fix.md` in the ticket directory, or every file
+  under the openspec change directory, hidden files included, sorted by
+  path. The control side names both directories; this module resolves
+  nothing.
+- **`notes.md`: every section except two.** The record lists the bytes
+  before the first `## ` heading (section `""`) and then every `## `
+  section in file order, heading line included, except `Session Log` and
+  `Review Notes`. So a new section, a removed section and a reordered
+  section all change the id. A missing `notes.md` is `{section: "",
+  missing: true}`; an empty one is the hash of no bytes. The two are
+  different ids.
+- **Exact, with one rule for tick marks.** One appended byte changes the
+  id. An `## Amendment #N` block changes it. There is no append
+  allowance. The one departure: in a task-list item the tick byte is
+  written as a space before hashing (`- [x]` and `- [X]` become `- [ ]`).
+  The rule works on bytes, splits lines at `\n` only, counts only space
+  and tab as white space, and skips code fences. It replaces one byte
+  per item and adds or removes none, so it cannot carry new text. It is
+  applied to:
+  1. an openspec plan's top-level `tasks.md`, whole file
+     (`normalise_ticks`);
+  2. the `## Completion Checklist` section of `simple-fix.md`, and no
+     other section (`simple_fix_checklist_exception`). **This second
+     case is pending the owner's confirmation.** Changing it means a new
+     scheme name (`plan-v2`), which is possible because nothing uses
+     `plan-v1` in production before the enforcement phase.
+
+  Every other file and every `notes.md` section is hashed raw. The
+  record's `normalised` says whether the rule was applied to a file.
+- **Not covered:** the ticket body (`ticket_body: null` until `plan-v2`),
+  and files outside the plan directory that the plan names.
+
+### `risk-v1`, `question-v1`, `adr-v1`
+
+- `risk-v1`: every line of every section whose heading holds "regression
+  risk" in any ASCII case, to the next heading of the same or a higher
+  level; carriage returns dropped, runs of spaces and tabs made one
+  space, blank lines, the status line and the two fixed instruction
+  lines left out. The same text `regression_risk_fingerprint` hashes,
+  computed on bytes without running that script. No section, or a NUL
+  byte: `CONTENT_UNREADABLE`.
+- `question-v1`: the caller names one open question by the sha256 of its
+  bullet line (`open_questions` lists them: lines of `## Open Questions`
+  that start with `- [needs-human]`). The record also holds the hash of
+  the whole section, so an edit to a neighbouring question changes the
+  id. A question that is edited, struck out or present twice is not
+  found.
+- `adr-v1`: the raw bytes of one ADR file, whose front matter must carry
+  exactly one `id:` line equal to the record id asked for.
+
+### What changes these files after an approval (evidence)
+
+Read from the pipeline's skills and scripts before `plan-v1` was fixed.
+"Changes the id" is the behaviour of `plan-v1` as built.
+
+| Writer | What it writes | Changes the id |
+|---|---|---|
+| ticket-implement Step 4 | ticks boxes in `simple-fix.md` `## Completion Checklist` and in openspec `tasks.md` | No (the tick rule) |
+| a person, `[human]` tasks | ticks boxes in `tasks.md` | No |
+| ticket-verify Step 7c5 (`remediation-append.sh`) | appends `## Verification #N` and a remediation brief to the plan | Yes |
+| ticket-implement rework | appends a `## Verification #N` gaps table to the plan | Yes |
+| ticket-pr-iterate | appends `## PR Review #N` with new boxes to the plan, and ticks them on the rework | Yes (the append; in `simple-fix.md` also each tick, because these boxes are outside the checklist section) |
+| ticket-gate-reconcile Step 6 (`gate-reconcile-finish.sh amend`) | appends `## Amendment #N` to the plan; strikes and appends `## Open Questions` bullets in `notes.md` | Yes |
+| ticket-implement, ticket-verify, ticket-pr-iterate, `openspec-tracking-check.sh` | append `### <date>` entries at the end of `notes.md` | Only when the last section is a covered one |
+| `append_correction` | appends a `<!-- CORRECTIONS -->` block at the end of `notes.md` | Only when the last section is a covered one |
+| `ai-context-finalize.sh` | inserts into `## Session Log` | No |
+| `review-notes.sh` | replaces the `## Review Notes` section | No |
+| before approval: `verify-readiness.sh`, `plan-review.sh`, `regression-guard.sh write` | `## Verification Readiness`, `## Adversarial Review`, the Regression Risk section | part of what is approved |
+
+Two consequences, both handed to the enforcement phase:
+
+- **Appends at the end of `notes.md`.** The workspace stub ends with
+  `## Session Log`, but the appraisal phases append sections after it.
+  A later plain append then lands in a covered section and changes the
+  id. With today's writers a `plan-v1` id survives the implement phase
+  only when an uncovered section is the last one. The rule is kept exact
+  and fails closed; the enforcement phase must route those appends into
+  `## Session Log`, or check against a control-made frozen copy.
+- **Appends to the plan.** A verification, review or amendment block
+  makes the approval stale by design. Whether the pipeline then asks
+  again is the enforcement phase's decision.
+
+### Known differences from the bash binding
+
+`plan-v1` is not `ticket-auto-pipeline/lib/plan-binding.sh`, and the two
+ids are never compared. `fleetd/tests/test_content_id_compare.py` runs
+the real bash functions on a corpus, prints each difference, and fails
+on one whose cause is not in the first column of this table.
+
+| Cause | bash | `content_id.py` |
+|---|---|---|
+| `fence` | ticks are normalised inside code fences too | a fence is left as it is |
+| `whitespace` | `[[:space:]]`: a vertical tab, form feed or carriage return also counts before and after the bullet | space and tab only |
+| `section` | every box of `simple-fix.md` | only the `## Completion Checklist` section |
+| `file-scope` | every file of an openspec plan | only the top-level `tasks.md` |
+| `locale` | awk folds case by the caller's locale when it looks for the Regression Risk heading | ASCII case only; equal to bash under `LC_ALL=C` |
+| `append` | an `## Amendment #N` block appended after approval is allowed | any appended byte changes the id |
+| `notes` | `notes.md` is not part of the plan id | every section but two is |
+| `id` | sha256 over sorted `[path, size, sha256]` rows | sha256 over the canonical bytes of ticket, type, scheme and content record |
+| `refusals` | a link in the plan directory is not refused | a link, FIFO or oversize file refuses the whole id |
+
+The last four rows are differences of design and have no corpus case.
+
+### Stored copies
+
+`store_blobs(root, blobs)` writes each stored copy to
+`<root>/blobs/<sha256>` (mode 0440; the directory 0750), through a
+temporary file that is synced and then linked to its name, and syncs
+the directory. A copy is written once: a file of that name with the
+same bytes is left alone, one with other bytes is `BLOB_MISMATCH` and is
+never replaced. `read_blob` hashes a copy again as it reads it.
+
+The copies of one request are: every plan file as hashed (so with the
+tick rule applied where it applies), every covered `notes.md` section,
+and the display text. The display text is built from the other copies
+alone: one header line per part with its length and hash, then the
+bytes. The request's `snapshot` is the display text's `{sha256, size}`.
+For the `fetch` schemes the display is the canonical JSON of the facts.
+
+## Requests, decisions and voids (`fleetd/decisions.py`)
+
+Pure functions over a `Ledger`. Each returns an `Outcome`: `ok` (the
+call has its record), `code`, `detail`, `record`, `duplicate` (nothing
+was written; the record was there) and `durable` (the record is synced;
+false after `LEDGER_WRITTEN_UNSYNCED`).
+
+**`create_request(ledger, ticket, type, compute, question, options,
+ttl, generation, plan_id, position)`**
+
+- `compute` is a function of no arguments that returns a `Computed`; the
+  caller binds the sources. A refusal from it means no request. The rule
+  layer computes the content id again from the content record and checks
+  ticket, type and scheme.
+- The stored copies are written before the request record, and the
+  record names them in `ext.blobs`.
+- One request is open per (ticket, type). A new one names the open one
+  in `supersedes`. A call with the same ticket, type, scheme, content id
+  and generation as the open, unexpired request writes nothing and
+  returns it with `duplicate`.
+- `expires` is the time below plus `ttl` (default 72 hours).
+- Codes: `TYPE_UNKNOWN`, `BAD_ARGUMENT`, `CONTENT_UNREADABLE`,
+  `CONTENT_TOO_LARGE_TO_SHOW`, `BLOB_WRITE_FAILED`, `BLOB_MISMATCH`, the
+  format's own codes, and the ledger's.
+
+**`record_decision(ledger, request, answer, operator, channel,
+client_ref, content_id, snapshot_sha256, authorise, compute)`**
+
+The checks run in this order under the writer's lock. The first that
+fails names the refusal, and a refused call writes nothing.
+
+| # | Check | Code |
+|---|---|---|
+| 1 | the ledger is open and not faulted | `LEDGER_UNAVAILABLE` |
+| 2 | `authorise(operator, channel, type, ticket)` returns exactly `True` | `NOT_AUTHORISED` |
+| 3 | the request id is known | `REQUEST_UNKNOWN` |
+| 4 | no void names it and no later request supersedes it | `REQUEST_SUPERSEDED` |
+| 5 | it has no decision | `REQUEST_USED` |
+| 6 | the time is before `expires` | `REQUEST_EXPIRED` |
+| 7 | the answer is one of the request's options | `ANSWER_INVALID` |
+| 8 | the caller's `content_id` and `snapshot_sha256` equal the request's | `CLIENT_STALE` |
+| 9 | `compute` can compute the content now | `CONTENT_UNREADABLE` |
+| 10 | that id equals the request's | `CONTENT_CHANGED` |
+
+- **Authorisation is first.** A caller who is not authorised gets
+  `NOT_AUTHORISED` with no detail for a request in any state and for one
+  that does not exist. For an unknown request `authorise` is asked with
+  type and ticket `None`. `authorise` is the caller's function; there is
+  no operator list yet. A function that raises, or returns anything but
+  `True`, authorises nothing. `operator` must be `{id, team}`; `channel`
+  must be a known channel and never `policy`.
+- **Repeat rule.** A second call with the same request, operator and
+  answer returns the first decision with `duplicate` and writes nothing.
+  Any other second call is `REQUEST_USED`.
+- **`CONTENT_CHANGED` writes nothing.** The request stays open and works
+  again when the bytes are as they were.
+- The decision's ticket, type, scheme, content id and snapshot hash are
+  copied from the request, never taken from the caller.
+
+**`void(ledger, request, reason)`** closes an open request. `reason` is
+one of the format's void reasons (`REASON_UNKNOWN` otherwise). A decided
+request is `REQUEST_USED`, a superseded one `REQUEST_SUPERSEDED`, a
+second void returns the first. Expiry is computed and never written.
+
+**`find_decision(ledger, ticket, type, scheme, content_id, answer,
+minimum)`**
+
+- Among the records for exactly those four values the latest wins, and
+  it is returned only when its answer is `answer`. An approval followed
+  by a rejection of the same content is not an approval.
+- A record that a `revoke` names is passed over. With
+  `minimum='enforced'`, cooperative records are passed over; every
+  record today is cooperative.
+- A `decision` record that does not agree with its request (no such
+  request, another ticket, type, scheme, content id or snapshot hash, an
+  answer that was not an option, a second decision of one request)
+  stands for nothing. When it is the latest, the answer is
+  `NO_DECISION`, not the record under it.
+- `NO_DECISION` means none. `LEDGER_BUSY` and `LEDGER_UNAVAILABLE` are
+  their own codes and never read as "none".
+- `ledger` is a `Ledger` (the files are read again first, under the
+  lock) or a `Reader`.
+
+**Time.** Expiry uses the larger of the ledger's clock and the time of
+its last record, so a clock set back after a later record does not open
+an expired request again; the next record then carries
+`ext.clock_back`. One bound: when the last record is more than 24 hours
+ahead of the clock, the clock is used and `ledger-clock-ahead` is
+logged, so one record written under a wrong forward clock does not
+expire every later request. Limit: with no record after the expiry, a
+clock set back makes the request open again.
+
+**What the ledger answers.** `LEDGER_WRITTEN_UNSYNCED` is a record
+(`ok`, not `durable`). `LEDGER_OUTCOME_UNKNOWN` is passed up as it is:
+call the same function again. The ledger reads its files first, so an
+adopted record is found: the first decision with `duplicate`, or the
+open request.
+
+## Requirements handed to later phases
+
+Kept here so that no phase loses them.
+
+**Phase 7 (assurance)**
+
+- `enforced` records must not chain onto `cooperative` history that
+  nobody attested: a new ledger with a new genesis, or a `seal` record
+  whose anchor a person records outside the machine.
+- An `assurance-change` record after each self-check result, so a reader
+  can mark down the records written between a failed check and the next
+  pass.
+
+**Phase 9 (first production writer)**
+
+- Control-state kinds, `_IN_USE_PATTERNS` rows (so a later switch to the
+  split layout refuses until the ledger is moved) and `state_files.tsv`
+  rows, for the ledger files and for `blobs/`.
+- Open the ledger lazily, off fleetd's main loop and after the health
+  server starts. A long append must never stall the cycle.
+- `policy` records, and the fetch function for `position-v1`.
+
+**Phase 10 (enforcement)**
+
+- No enforcement without an automatic anchor outside the machine and
+  `verify --anchor` at start. A restore of the ledger and its head from
+  one backup gives no fault, and a decided request in the lost window
+  would be open again.
+- The automatic `TORN_TAIL` recovery rule, with its `repair` record and
+  tool. After a repair the old requests are void (the second half of
+  T86).
+- A person is asked once: gate reconcile runs before the approval
+  request is made, or an amendment makes a fresh request automatically.
+  `plan-v1` has no append allowance.
+- Appends after an approval (verification, review and amendment blocks
+  in the plan; entries at the end of `notes.md`) change the id. Route
+  them into `## Session Log`, or check against a frozen copy.
+- When a request expires, fleetd makes a new one by itself and sends a
+  notice.
+- The gap between check and use: the id is verified, then the worker
+  reads its files. Enforcement needs a control-made frozen copy for the
+  spawn, or a check at each read.
+- A plan too large to show, and a symbolic link in a plan directory,
+  hold that ticket. Name the hold and its notice.
+- `plan-v2` with the control-owned ticket body, and the owner's answer
+  on the `simple-fix.md` checklist rule.
+
+**Phases 11 and 12 (the decision interface and its clients)**
+
+- The interface is a unix socket and checks the peer's user id
+  (`SO_PEERCRED`). It is not the loopback HTTP port with the shared
+  token.
+- Each channel adapter has its own credential. `channel` comes from the
+  credential, never from the request body.
+- The body carries `content_id` and `snapshot_sha256`, which must equal
+  the request's (check 8).
+- The operator list file, its owner and mode checks, and `authorise`.
+- Refused calls go to a size-capped, rate-limited log with a rolling
+  hash, and `audit-digest` records put its state into the chain.
+- The renderer rule: the card shows the stored bytes as escaped text.
+  Control, bidirectional and zero-width characters are shown visibly, a
+  file name that is not in Unicode NFC form is flagged, and the card
+  hashes the stored copy again when it is drawn.
+
+**Phases 13 and 14:** the fetch functions for `merge-v1`, `epic-v1` and
+`directive-v1`; the `revoke` writer.
+
+## The plan's Phase 8 criteria and tests
+
+| Criterion or test | Where it is met |
+|---|---|
+| 8.1 known, unexpired, unused, not superseded request; content id recomputed; own code per refusal | `test_decisions.py` (`CheckOrder`, `Decisions`, `Time`). **The "operator on the list" part moved to Phases 11/12**: here `authorise` is the caller's function |
+| 8.2 the chain verifies; a changed, removed or reordered record is named | `test_ledger_chain.py` (T49) |
+| 8.3 a failed append or a torn record is reported, never repaired silently | `test_ledger_chain.py` (T77, T90). "fleetd holds" is Phase 9 |
+| 8.4 a used request stays used when the file is replaced by an older copy | `test_ledger_chain.py` (T86 first half). **The second half and repair moved to Phase 10** |
+| 8.5 the read-only command | `test_ledger_tools.py` |
+| 8.6 exact content ids, a computation and a test per type | `test_content_id.py` (T59; `Risk`, `Question`, `Adr`, `Outside`) |
+| 8.7 the interface refuses a call with no token | **Moved to Phases 11/12** with T19 |
+| 8.8 assurance on every record; one type cannot satisfy another | `test_ledger_format.py`; `test_decisions.py` (T12, `minimum='enforced'`) |
+| T10, T11, T12 | `test_decisions.py` `Find` |
+| T13 | `test_decisions.py` `Time` |
+| T14 | `test_decisions.py` `Decisions` |
+| T59 | `test_content_id.py` `PlanExact`; `test_decisions.py` `Decisions` |
+| N1, N2 | `test_decisions.py` `Threads` |
+| N3, N8 | `test_ledger_chain.py` |
+| N4 | `test_decisions.py` `Time` |
+| N5 | `test_content_id.py` `PlanFiles` |
+| N6 | `test_ledger_format.py` |
+| N7, N9 | `test_decisions.py` `Decisions` |
+| N10 | `test_content_id.py` `Outside`; `test_decisions.py` `Requests` |
+
+All of these run as one Linux user. The same attacks made by a worker
+user are container tests of Phase 7.
 
 ## What a crash or a power cut can do
 
@@ -362,6 +733,13 @@ fault during appends.
 | The ledger and its head are restored together from one backup | A copy of the head outside the machine (required before any enforcement) |
 | A person with the control user's rights rewrites history | Not closed. The chain plus an outside copy shows it |
 | A parent directory of the root is replaced by a link after the writer opened | Not closed with one user. Only the last name of each path is guarded |
+| A process of the same user rewrites a stored copy and the record that names it | Workers as a second Linux user. `verify` finds a copy that no longer hashes to its name, not one replaced together with its record |
+| The worker changes its files after the id was checked | The enforcement phase (a frozen copy for the spawn, or a check at each read) |
+| A worker changes a plan file between two files of one read | Not closed here: each file is read once, the set of files is not read at one instant |
+| Text a reader cannot see but the hash covers (invisible characters) | The renderer rule of the decision interface |
+| Content the plan names but `plan-v1` does not hash (the ticket body, files outside the plan directory) | `plan-v2` |
+| A worker that never writes its question into `notes.md` | Accepted by the owner |
+| A worker reads other tickets' records and stored plan bytes | Accepted: the ledger is readable inside the deployment |
 
 ## Tests
 
@@ -378,6 +756,17 @@ fault during appends.
   write per record, each sync, the rename, and no open that follows a
   link.
 - `test_ledger_tools.py`: the commands, their exit codes, a 6 GiB sparse
-  file, and that nothing imports the ledger.
+  file, the stored copies under `verify`, and that nothing imports the
+  four ledger modules.
+- `test_content_id.py`: the tick rule on a corpus of byte forms, the
+  `simple-fix.md` rule on its own, sections and fences, `plan-v1`
+  (exact, covered sections, missing against empty, links, FIFOs, names,
+  limits, one read per file), `risk-v1`, `question-v1`, `adr-v1`, the
+  `fetch` schemes, stored copies.
+- `test_content_id_compare.py`: the real bash binding and risk
+  fingerprint against this module (see "Known differences").
+- `test_decisions.py`: requests, the ten checks and their order, what a
+  caller who is not authorised learns, the repeat rule, `find_decision`,
+  time, voids, two threads, and the ledger's own answers.
 
 All ids in them are made up.

@@ -2,7 +2,8 @@
 
 Programme Phase 8 of the trusted control plane (decision-ledger). This
 module appends records, decides the state of a ledger at open, reads it
-without a lock, and carries two read-only commands:
+without a lock, and carries two read-only commands (`verify` also checks
+the stored copies under `blobs/`, which `content_id.py` writes):
 
     python3 -m fleetd.ledger verify --root DIR
     python3 -m fleetd.ledger show --root DIR --ticket T --type TYPE \\
@@ -20,6 +21,7 @@ Layout. The caller names a directory, `root`, whose parent exists:
 
     <root>/decisions-000001.jsonl   one canonical JSON record per line
     <root>/.lock                    the writer's lock
+    <root>/blobs/<sha256>           stored copies of approved bytes
     <root>.head.json                beside the directory: the id, the
                                     last seq and the last hash
 
@@ -49,6 +51,7 @@ the head write was lost, so the head is advanced.
 import argparse
 import errno
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -97,10 +100,19 @@ SEGMENT_INVALID = 'SEGMENT_INVALID'
 LEDGER_UNREADABLE = 'LEDGER_UNREADABLE'
 LEDGER_ROOT_REFUSED = 'LEDGER_ROOT_REFUSED'
 LEDGER_LOCK_UNUSABLE = 'LEDGER_LOCK_UNUSABLE'
+# `verify` only: a stored copy a record names is not there, or does not
+# hash to its name.
+BLOB_MISSING = 'BLOB_MISSING'
+BLOB_MISMATCH = 'BLOB_MISMATCH'
 
 FIRST_FILE = 'decisions-000001.jsonl'
 LOCK_NAME = '.lock'
 HEAD_SUFFIX = '.head.json'
+BLOBS_DIR = 'blobs'
+# A `request` or `policy` record names its stored copies in `ext` under
+# this key: a list of sha256 names. The rule layer writes it.
+BLOBS_KEY = 'blobs'
+UNUSED_BLOB_LINES = 20
 HEAD_LIMIT = 4096
 LOCK_TIMEOUT_SECS = 0.5
 READ_CHUNK = 256 * 1024
@@ -115,6 +127,8 @@ COOPERATIVE_WARNING = ('cooperative ledger: any process of this user can '
 KEEP_ALL, KEEP_TO_HEAD, KEEP_NONE = 'all', 'to-head', 'none'
 
 _FILE = re.compile(r'decisions-[0-9]{6}\.jsonl\Z')
+_HEX64 = re.compile(lf.PATTERNS['hex64'])
+_PLAIN_NAME = re.compile(r'[A-Za-z0-9._-]{1,128}\Z')
 _READ = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
 _DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 _LOCK = os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
@@ -294,6 +308,8 @@ class Scan:
         self.records = []
         self.cooperative = False
         self.clock_back = []   # seqs of records marked `clock_back`
+        self.blob_refs = {}    # sha256 of a stored copy -> first seq naming it
+        self.blob_refs_bad = []  # seqs whose list of copies is not one
         self.error = None      # {'code', 'file', 'line', 'seq', 'detail'}
         self.torn = None       # {'file', 'line', 'bytes'}: the last file's end
         self.last_file = None
@@ -378,6 +394,8 @@ def _take(result, name, number, line_no, line, final, head_seq, keep):
     ext = record.get('ext')
     if ext is not None and ext.get(CLOCK_BACK) is True:
         result.clock_back.append(record['seq'])
+    if record['kind'] in ('request', 'policy') and ext is not None:
+        _note_blobs(result, record['seq'], ext.get(BLOBS_KEY))
     if head_seq is not None and record['seq'] == head_seq:
         result.at_head = record
         result.at_head_place = (name, line_no)
@@ -385,6 +403,21 @@ def _take(result, name, number, line_no, line, final, head_seq, keep):
                             and record['seq'] <= head_seq):
         result.records.append(record)
     return True
+
+
+def _note_blobs(result, seq, names):
+    """Remember the stored copies one record names. `ext` is not
+    validated by the format, so a value that is not a list of sha256
+    names is remembered as such and reported by `verify` as a warning."""
+    if names is None:
+        return
+    if not isinstance(names, list) or not all(
+            isinstance(name, str) and _HEX64.match(name)
+            for name in names):
+        result.blob_refs_bad.append(seq)
+        return
+    for name in names:
+        result.blob_refs.setdefault(name, seq)
 
 
 def _scan_file(result, fd, name, number, head_seq, keep):
@@ -808,6 +841,15 @@ class Ledger:
         finally:
             self._release(fd)
 
+    def now(self):
+        """The writer's clock, in whole seconds. The rule layer computes
+        expiry from this clock and from `last_ts`, never from its own."""
+        return int(self._clock())
+
+    def log(self, line):
+        """One line to the writer's log."""
+        self._log(line)
+
     def append(self, kind, fields, ext=None):
         """Append one record. See `Result`."""
         return self.run_locked(lambda: self.append_locked(kind, fields, ext))
@@ -1064,6 +1106,76 @@ def _fault_line(code, where, detail):
     return f'{text} {detail}'.rstrip()
 
 
+def _blob_state(dirfd, name):
+    """None when `blobs/<name>` hashes to its name, else the code."""
+    try:
+        fd = os.open(name, _READ, dir_fd=dirfd)
+    except OSError:
+        return BLOB_MISSING
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return BLOB_MISSING
+        digest = hashlib.sha256()
+        while True:
+            chunk = os.read(fd, READ_CHUNK)
+            if not chunk:
+                break
+            digest.update(chunk)
+    except OSError:
+        return BLOB_MISMATCH
+    finally:
+        _close(fd)
+    return None if digest.hexdigest() == name else BLOB_MISMATCH
+
+
+def check_blobs(root, refs):
+    """(fault, warning lines) for the stored copies of `root`.
+
+    `refs` maps the sha256 name of each copy a record names to the seq
+    of the first record that names it. `fault` is None, or (code, where,
+    detail) for the first copy, in seq order, that is absent, is not a
+    regular file (`BLOB_MISSING`) or does not hash to its name
+    (`BLOB_MISMATCH`). A file under `blobs/` that no record names is a
+    warning, never a fault: a writer that died between the copy and the
+    record leaves one. Reads only.
+    """
+    names, dirfd = [], None
+    try:
+        rootfd = os.open(resolve_root(root), _DIR)
+    except OSError:
+        rootfd = None
+    if rootfd is not None:
+        try:
+            dirfd = os.open(BLOBS_DIR, _DIR, dir_fd=rootfd)
+            names = sorted(os.listdir(dirfd))
+        except OSError:
+            pass
+        finally:
+            _close(rootfd)
+    try:
+        for name, seq in sorted(refs.items(), key=lambda item: item[1:]
+                                + item[:1]):
+            code = BLOB_MISSING if dirfd is None else _blob_state(dirfd, name)
+            if code:
+                detail = ('a stored copy a record names is not there'
+                          if code == BLOB_MISSING else
+                          'a stored copy does not hash to its name')
+                return (code, {'file': f'{BLOBS_DIR}/{name}', 'seq': seq},
+                        detail), []
+    finally:
+        if dirfd is not None:
+            _close(dirfd)
+    unused = [name for name in names if name not in refs]
+    lines = ['WARN blob-unused file=' + (
+        f'{BLOBS_DIR}/{name}' if _PLAIN_NAME.match(name)
+        else '(a name that is not plain text)')
+        for name in unused[:UNUSED_BLOB_LINES]]
+    if len(unused) > UNUSED_BLOB_LINES:
+        lines.append(f'WARN blob-unused {len(unused) - UNUSED_BLOB_LINES} '
+                     'more')
+    return None, lines
+
+
 def verify(root):
     """(exit code, stdout lines, cooperative) for `verify`."""
     state = examine(root, KEEP_NONE)
@@ -1079,7 +1191,13 @@ def verify(root):
         return 3, [_fault_line(LEDGER_LOCK_UNUSABLE, {'file': LOCK_NAME},
                                f'the lock file: {problem}')], \
             found.cooperative
+    fault, blob_lines = check_blobs(root, found.blob_refs)
+    if fault:
+        return 3, [_fault_line(*fault)], found.cooperative
     lines = [f'WARN clock-back seq={seq}' for seq in found.clock_back]
+    lines += [f'WARN blob-list-malformed seq={seq}'
+              for seq in found.blob_refs_bad]
+    lines += blob_lines
     if state.ahead:
         lines.append(f'NOTE ahead-of-head count={state.ahead} (in flight, '
                      'or a head write was lost; the next writer advances '
