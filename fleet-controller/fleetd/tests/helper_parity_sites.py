@@ -17,6 +17,11 @@ sites with a fixture of their own (`sites-gate-hold-pusher.json`, recorded
 on `main` before those two modules moved; `test_helper_parity_hold_pusher.py`
 compares): add `--gate-hold-pusher`.
 
+The helper starts of `supervisor.py` are a third set (`sites-supervisor.json`,
+recorded on `main` before that module moved; `test_helper_parity_supervisor.py`
+compares): add `--supervisor`. Worker and sidecar starts are not helpers
+(`spawn_backend.py` starts them) and are not in it.
+
 Not a test file. No process is started.
 """
 import json
@@ -39,6 +44,10 @@ FIXTURE = _HERE / 'fixtures' / 'helper-parity' / 'sites.json'
 # written again.
 FIXTURE_HOLD_PUSHER = (_HERE / 'fixtures' / 'helper-parity'
                        / 'sites-gate-hold-pusher.json')
+# The helper starts of `supervisor.py`: a third fixture, recorded on `main`
+# before that module moved.
+FIXTURE_SUPERVISOR = (_HERE / 'fixtures' / 'helper-parity'
+                      / 'sites-supervisor.json')
 _REPO = _PLUGIN_ROOT.parent
 
 _CONSTANTS = {subprocess.PIPE: 'PIPE', subprocess.DEVNULL: 'DEVNULL',
@@ -322,6 +331,181 @@ def _sites_hold_pusher(tmp):
     ]
 
 
+def _sites_supervisor(tmp):
+    """[(site name, callable, replies)] for every helper start of
+    `supervisor.py`. A module function is called as it is. A method is
+    called on a `Supervisor` built for the call (never started: no lock, no
+    loop, spawning off). `.default_lib` variants hand no folder in, so the
+    site looks the pipeline's lib folder up itself; the others replace that
+    one lookup with a scratch folder, so the start is recorded in every
+    environment."""
+    from fleetd import phase_dispatch
+    from fleetd import supervisor as sup_mod
+
+    tmp = Path(tmp)
+    fleet_lib = tmp / 'fleet-lib'
+    fleet_lib.mkdir(exist_ok=True)
+    for script in ('fleet-feedback.sh', 'fleet-detect.sh', 'fleet-notify.sh',
+                   'fleet-reconcile.sh', 'fleet-dispatch.sh'):
+        (fleet_lib / script).write_text('')
+    lib = tmp / 'plugin' / 'lib'
+    lib.mkdir(parents=True, exist_ok=True)
+    for script in ('events.sh', 'merge-poll.sh'):
+        (lib / script).write_text('')
+    state = tmp / 'state'
+    state.mkdir(exist_ok=True)
+    ws = tmp / 'work space'
+    ws.mkdir(exist_ok=True)
+    given = {'PATH': '/usr/bin:/bin', 'GIVEN': 'yes'}
+    # A value with a space, both quotes, `$(`, a backtick, `;`, a glob and
+    # a non-ASCII letter: how each site hands it on is part of its start.
+    odd = 'a b\'c"d$(e)`f`;g*h é'
+    scans = '{"pipelines": []}'
+
+    def sup():
+        return sup_mod.Supervisor(
+            state_dir=str(state), pidfile=str(tmp / 'fleetd.pid'),
+            fleet_lib_dir=str(fleet_lib), spawn_enabled=False)
+
+    def with_lib(call):
+        """`call` with the pipeline lib lookup answering the scratch lib."""
+        def run():
+            with mock.patch.object(phase_dispatch, 'ticket_auto_lib_dir',
+                                   return_value=lib):
+                return call()
+        return run
+
+    def instance(call):
+        """`call(supervisor)` with the instance id the module read at its
+        import replaced by the default, so the queue file name is fixed."""
+        def run():
+            with mock.patch.object(sup_mod, 'FLEET_INSTANCE_ID', 'default'):
+                return call(sup())
+        return run
+
+    def adopted(s):
+        s._children.add(tid='TST-12', pid=1, adopted=True)
+        s._children.add(tid='TST-13', pid=2, adopted=True)
+        s._children.add(tid='TST-14', pid=3, adopted=False)
+        return s.reconcile_orphaned_tickets()
+
+    return [
+        ('supervisor._read_confidence_predicted', lambda:
+            sup_mod._read_confidence_predicted('TST-1', str(fleet_lib)),
+            ('0.9',)),
+        # No ticket id: the environment holds the name with no value.
+        ('supervisor._read_confidence_predicted.no_ticket', lambda:
+            sup_mod._read_confidence_predicted(None, fleet_lib), ()),
+        ('supervisor.DetectionCycle.run', lambda:
+            sup_mod.DetectionCycle(fleet_lib_dir=str(fleet_lib),
+                                   cycle_timeout=7).run(ws), (scans,)),
+        ('supervisor.DetectionCycle.run.cache', lambda:
+            sup_mod.DetectionCycle(fleet_lib_dir=str(fleet_lib)).run(
+                str(state), cache=sup_mod.CycleCache()), (scans,)),
+        # No folder handed in: fleet-controller's own lib folder.
+        ('supervisor.DetectionCycle.run.default_lib', lambda:
+            sup_mod.DetectionCycle().run(str(state)), (scans,)),
+        ('supervisor._notify_worker_event', lambda:
+            sup_mod._notify_worker_event(
+                str(fleet_lib), str(state), 'TST-1', 'crashed', 'exit 3'),
+            ()),
+        ('supervisor._notify_worker_event.no_detail', lambda:
+            sup_mod._notify_worker_event(
+                fleet_lib, state, 'TST-1', 'dead-lettered'), ()),
+        ('supervisor._notify_worker_event.none', lambda:
+            sup_mod._notify_worker_event(
+                str(fleet_lib), str(state), None, None, None), ()),
+        ('supervisor._notify_worker_event.odd', lambda:
+            sup_mod._notify_worker_event(
+                str(fleet_lib), str(ws), odd, '-x', odd + '\n2'), ()),
+        ('supervisor._notify_gate_stop', lambda:
+            sup_mod._notify_gate_stop(
+                str(fleet_lib), str(state), 'TST-1', 'EXEC_NO_ARTIFACT',
+                'no plan'), ()),
+        ('supervisor._notify_gate_stop.env', lambda:
+            sup_mod._notify_gate_stop(
+                str(fleet_lib), str(state), 'TST-1', 'EXEC_NO_ARTIFACT',
+                env=dict(given)), ()),
+        ('supervisor._notify_gate_stop.none', lambda:
+            sup_mod._notify_gate_stop(
+                str(fleet_lib), str(state), None, 'EXEC_NO_ARTIFACT', None),
+            ()),
+        ('supervisor._notify_gate_stop.odd', lambda:
+            sup_mod._notify_gate_stop(
+                str(fleet_lib), str(ws), odd, odd, odd), ()),
+        # No code: nothing is started.
+        ('supervisor._notify_gate_stop.no_code', lambda:
+            sup_mod._notify_gate_stop(
+                str(fleet_lib), str(state), 'TST-1', ''), ()),
+        ('supervisor._emit_verify_failed_retrying', with_lib(lambda:
+            sup_mod._emit_verify_failed_retrying('TST-1', 2, 3)), ()),
+        ('supervisor._emit_verify_failed_retrying.none', with_lib(lambda:
+            sup_mod._emit_verify_failed_retrying(None, None, None)), ()),
+        ('supervisor._emit_verify_failed_retrying.odd', with_lib(lambda:
+            sup_mod._emit_verify_failed_retrying(odd, odd, 3)), ()),
+        ('supervisor._emit_verify_failed_retrying.default_lib', lambda:
+            sup_mod._emit_verify_failed_retrying('TST-1', 1, 3), ()),
+        ('supervisor._notify_hold', lambda: sup_mod._notify_hold(
+            str(fleet_lib), str(state), 'TST-1', 'created'), ()),
+        ('supervisor._notify_hold.none', lambda: sup_mod._notify_hold(
+            fleet_lib, state, None, None), ()),
+        ('supervisor._notify_hold.odd', lambda: sup_mod._notify_hold(
+            str(fleet_lib), str(ws), odd, odd), ()),
+        ('supervisor._notify_gate_held', lambda: sup_mod._notify_gate_held(
+            str(fleet_lib), str(state), 'TST-1', 'hold-1',
+            'complex ticket'), ()),
+        ('supervisor._notify_gate_held.question', lambda:
+            sup_mod._notify_gate_held(
+                str(fleet_lib), str(state), 'TST-1', None, 'complex ticket',
+                question='Approve the plan.'), ()),
+        ('supervisor._notify_gate_held.odd', lambda:
+            sup_mod._notify_gate_held(
+                str(fleet_lib), str(ws), 'TST-1', odd, odd, question=odd),
+            ()),
+        ('supervisor.Supervisor.reconcile_orphaned_tickets', instance(
+            lambda s: s.reconcile_orphaned_tickets()), ()),
+        ('supervisor.Supervisor.reconcile_orphaned_tickets.scope', instance(
+            lambda s: s.reconcile_orphaned_tickets(
+                scope_tids={'TST-2', 'TST-1'})), ()),
+        ('supervisor.Supervisor.reconcile_orphaned_tickets.adopted',
+         instance(adopted), ()),
+        ('supervisor.Supervisor._notify_version_drift', instance(
+            lambda s: s._notify_version_drift('fleetd 1.0.0 runs, 1.1.0 is '
+                                              'installed')), ()),
+        ('supervisor.Supervisor._notify_version_drift.odd', instance(
+            lambda s: s._notify_version_drift(odd)), ()),
+        ('supervisor.Supervisor._bash_dispatch', instance(
+            lambda s: s._bash_dispatch('true')), ()),
+        ('supervisor.Supervisor._bash_dispatch.extra', instance(
+            lambda s: s._bash_dispatch(
+                'true', timeout=5, extra_env={'EXTRA': 'yes', 'PATH': '/x'})),
+         ()),
+        ('supervisor.Supervisor.dispatch_epic', instance(
+            lambda s: s.dispatch_epic('TST-100')), ()),
+        ('supervisor.Supervisor.dispatch_epic.dry_run', instance(
+            lambda s: s.dispatch_epic('TST-100', dry_run=True)), ()),
+        ('supervisor.Supervisor.dispatch_epic.resume', instance(
+            lambda s: s.dispatch_epic('TST-100', resume=True)), ()),
+        ('supervisor.Supervisor.dispatch_epic.dry_run_resume', instance(
+            lambda s: s.dispatch_epic(odd, dry_run=True, resume=True)), ()),
+        # Not a text: the environment holds its text form.
+        ('supervisor.Supervisor.dispatch_epic.none', instance(
+            lambda s: s.dispatch_epic(None)), ()),
+        ('supervisor.Supervisor.stop_epic', instance(
+            lambda s: s.stop_epic('TST-100', 'operator asked')), ()),
+        ('supervisor.Supervisor.stop_epic.no_reason', instance(
+            lambda s: s.stop_epic('TST-100')), ()),
+        ('supervisor.Supervisor.stop_epic.odd', instance(
+            lambda s: s.stop_epic(odd, odd)), ()),
+        ('supervisor.Supervisor._merge_poll_sweep', with_lib(instance(
+            lambda s: s._merge_poll_sweep())), ()),
+        ('supervisor.Supervisor._merge_poll_sweep.default_lib', instance(
+            lambda s: s._merge_poll_sweep()), ()),
+        ('supervisor.Supervisor._score_export_sweep', instance(
+            lambda s: s._score_export_sweep()), ()),
+    ]
+
+
 BASE_ENV = {'PATH': '/usr/bin:/bin', 'LANG': 'C', 'MARKER': 'from-fleetd'}
 
 
@@ -329,7 +513,8 @@ def record_all(extra_env=None, strict=True, sites=None):
     """{site: [call, ...]} for every site, in the fixed environment
     `BASE_ENV` plus `extra_env`, with `HOME` a scratch folder. `strict`
     False leaves `FLEETD_HELPER_STRICT` out, as fleetd itself runs.
-    `sites` is `_sites` (the default) or `_sites_hold_pusher`."""
+    `sites` is `_sites` (the default), `_sites_hold_pusher` or
+    `_sites_supervisor`."""
     out = {}
     with tempfile.TemporaryDirectory(prefix='helper-parity-') as tmp:
         real_tmp = str(Path(tmp).resolve())
@@ -373,9 +558,13 @@ def record_scenarios(sites=None):
 
 
 def main(argv):
-    hold_pusher = '--gate-hold-pusher' in argv
-    data = record_scenarios(_sites_hold_pusher if hold_pusher else None)
-    fixture = FIXTURE_HOLD_PUSHER if hold_pusher else FIXTURE
+    if '--supervisor' in argv:
+        chosen, fixture = _sites_supervisor, FIXTURE_SUPERVISOR
+    elif '--gate-hold-pusher' in argv:
+        chosen, fixture = _sites_hold_pusher, FIXTURE_HOLD_PUSHER
+    else:
+        chosen, fixture = None, FIXTURE
+    data = record_scenarios(chosen)
     text = json.dumps(data, indent=1, sort_keys=True) + '\n'
     if '--write' in argv:
         fixture.parent.mkdir(parents=True, exist_ok=True)

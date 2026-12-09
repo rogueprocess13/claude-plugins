@@ -1,0 +1,3498 @@
+{
+ "no-strict": {
+  "supervisor.DetectionCycle.run": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"<TMP>/fleet-lib/fleet-detect.sh\" && fleet_detect_all \"<TMP>/work space\""
+    ],
+    "call": "run",
+    "env": {
+     "FLEETD_SCAN": "1",
+     "FLEET_PIPELINE_LOG_DIR": "<TMP>/work space",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 7
+    }
+   }
+  ],
+  "supervisor.DetectionCycle.run.cache": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"<TMP>/fleet-lib/fleet-detect.sh\" && fleet_detect_all \"<TMP>/state\""
+    ],
+    "call": "run",
+    "env": {
+     "FLEETD_SCAN": "1",
+     "FLEET_PIPELINE_LOG_DIR": "<TMP>/state",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 120
+    }
+   }
+  ],
+  "supervisor.DetectionCycle.run.default_lib": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"<REPO>/fleet-controller/lib/fleet-detect.sh\" && fleet_detect_all \"<TMP>/state\""
+    ],
+    "call": "run",
+    "env": {
+     "FLEETD_SCAN": "1",
+     "FLEET_PIPELINE_LOG_DIR": "<TMP>/state",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 120
+    }
+   }
+  ],
+  "supervisor.Supervisor._bash_dispatch": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "true"
+    ],
+    "call": "run",
+    "env": {
+     "FLEET_PIPELINE_LOG_DIR": "<TMP>/state",
+     "FLEET_STATE_DIR": "<TMP>/state",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 300
+    }
+   }
+  ],
+  "supervisor.Supervisor._bash_dispatch.extra": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "true"
+    ],
+    "call": "run",
+    "env": {
+     "EXTRA": "yes",
+     "FLEET_PIPELINE_LOG_DIR": "<TMP>/state",
+     "FLEET_STATE_DIR": "<TMP>/state",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/x"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 5
+    }
+   }
+  ],
+  "supervisor.Supervisor._merge_poll_sweep": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$MERGE_POLL_SCRIPT\" && merge_poll_sweep \"$RUNS_FILE\""
+    ],
+    "call": "run",
+    "env": {
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "MERGE_POLL_SCRIPT": "<TMP>/plugin/lib/merge-poll.sh",
+     "PATH": "/usr/bin:/bin",
+     "RUNS_FILE": "<TMP>/state/runs.jsonl"
+    },
+    "options": {
+     "capture_output": true,
+     "timeout": 60
+    }
+   }
+  ],
+  "supervisor.Supervisor._merge_poll_sweep.default_lib": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$MERGE_POLL_SCRIPT\" && merge_poll_sweep \"$RUNS_FILE\""
+    ],
+    "call": "run",
+    "env": {
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "MERGE_POLL_SCRIPT": "<REPO>/ticket-auto-pipeline/lib/merge-poll.sh",
+     "PATH": "/usr/bin:/bin",
+     "RUNS_FILE": "<TMP>/state/runs.jsonl"
+    },
+    "options": {
+     "capture_output": true,
+     "timeout": 60
+    }
+   }
+  ],
+  "supervisor.Supervisor._notify_version_drift": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$1\" && fleet_slack_post \"$2\" \"$3\" \"$4\"",
+     "_",
+     "<TMP>/fleet-lib/fleet-notify.sh",
+     "fleetd-version",
+     "<TMP>/state",
+     "fleetd 1.0.0 runs, 1.1.0 is installed"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "supervisor.Supervisor._notify_version_drift.odd": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$1\" && fleet_slack_post \"$2\" \"$3\" \"$4\"",
+     "_",
+     "<TMP>/fleet-lib/fleet-notify.sh",
+     "fleetd-version",
+     "<TMP>/state",
+     "a b'c\"d$(e)`f`;g*h \u00e9"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "supervisor.Supervisor._score_export_sweep": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$SCORE_EXPORT_SCRIPT\" && run_score_export_sweep \"$RUNS_FILE\""
+    ],
+    "call": "run",
+    "env": {
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin",
+     "RUNS_FILE": "<TMP>/state/runs.jsonl",
+     "SCORE_EXPORT_SCRIPT": "<REPO>/fleet-controller/lib/run-score-export.sh"
+    },
+    "options": {
+     "capture_output": true,
+     "timeout": 60
+    }
+   }
+  ],
+  "supervisor.Supervisor.dispatch_epic": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"<TMP>/fleet-lib/fleet-dispatch.sh\" && FLEET_DRY_RUN=\"false\" fleet_dispatch_initiative \"$FLEET_DISPATCH_EPIC\" \"$FLEET_DISPATCH_STATE_DIR\""
+    ],
+    "call": "run",
+    "env": {
+     "FLEET_DISPATCH_EPIC": "TST-100",
+     "FLEET_DISPATCH_STATE_DIR": "<TMP>/state",
+     "FLEET_PIPELINE_LOG_DIR": "<TMP>/state",
+     "FLEET_STATE_DIR": "<TMP>/state",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 300
+    }
+   }
+  ],
+  "supervisor.Supervisor.dispatch_epic.dry_run": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"<TMP>/fleet-lib/fleet-dispatch.sh\" && FLEET_DRY_RUN=\"true\" fleet_dispatch_initiative \"$FLEET_DISPATCH_EPIC\" \"$FLEET_DISPATCH_STATE_DIR\""
+    ],
+    "call": "run",
+    "env": {
+     "FLEET_DISPATCH_EPIC": "TST-100",
+     "FLEET_DISPATCH_STATE_DIR": "<TMP>/state",
+     "FLEET_PIPELINE_LOG_DIR": "<TMP>/state",
+     "FLEET_STATE_DIR": "<TMP>/state",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 300
+    }
+   }
+  ],
+  "supervisor.Supervisor.dispatch_epic.dry_run_resume": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"<TMP>/fleet-lib/fleet-dispatch.sh\" && FLEET_DRY_RUN=\"true\" fleet_dispatch_initiative \"$FLEET_DISPATCH_EPIC\" \"$FLEET_DISPATCH_STATE_DIR\" --resume"
+    ],
+    "call": "run",
+    "env": {
+     "FLEET_DISPATCH_EPIC": "a b'c\"d$(e)`f`;g*h \u00e9",
+     "FLEET_DISPATCH_STATE_DIR": "<TMP>/state",
+     "FLEET_PIPELINE_LOG_DIR": "<TMP>/state",
+     "FLEET_STATE_DIR": "<TMP>/state",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 300
+    }
+   }
+  ],
+  "supervisor.Supervisor.dispatch_epic.none": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"<TMP>/fleet-lib/fleet-dispatch.sh\" && FLEET_DRY_RUN=\"false\" fleet_dispatch_initiative \"$FLEET_DISPATCH_EPIC\" \"$FLEET_DISPATCH_STATE_DIR\""
+    ],
+    "call": "run",
+    "env": {
+     "FLEET_DISPATCH_EPIC": "None",
+     "FLEET_DISPATCH_STATE_DIR": "<TMP>/state",
+     "FLEET_PIPELINE_LOG_DIR": "<TMP>/state",
+     "FLEET_STATE_DIR": "<TMP>/state",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 300
+    }
+   }
+  ],
+  "supervisor.Supervisor.dispatch_epic.resume": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"<TMP>/fleet-lib/fleet-dispatch.sh\" && FLEET_DRY_RUN=\"false\" fleet_dispatch_initiative \"$FLEET_DISPATCH_EPIC\" \"$FLEET_DISPATCH_STATE_DIR\" --resume"
+    ],
+    "call": "run",
+    "env": {
+     "FLEET_DISPATCH_EPIC": "TST-100",
+     "FLEET_DISPATCH_STATE_DIR": "<TMP>/state",
+     "FLEET_PIPELINE_LOG_DIR": "<TMP>/state",
+     "FLEET_STATE_DIR": "<TMP>/state",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 300
+    }
+   }
+  ],
+  "supervisor.Supervisor.reconcile_orphaned_tickets": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$FLEET_RECONCILE_SCRIPT\" && fleet_reconcile_orphans \"$FLEET_RECONCILE_STATE_DIR\" \"$FLEET_RECONCILE_QUEUE_FILE\" \"$FLEET_RECONCILE_LIVE_TIDS\" \"$FLEET_RECONCILE_PINNED_TIDS\""
+    ],
+    "call": "run",
+    "env": {
+     "FLEET_PIPELINE_LOG_DIR": "<TMP>/state",
+     "FLEET_RECONCILE_LIVE_TIDS": "",
+     "FLEET_RECONCILE_PINNED_TIDS": "",
+     "FLEET_RECONCILE_QUEUE_FILE": "<TMP>/state/fleet-default-spawn-queue.jsonl",
+     "FLEET_RECONCILE_SCRIPT": "<TMP>/fleet-lib/fleet-reconcile.sh",
+     "FLEET_RECONCILE_STATE_DIR": "<TMP>/state",
+     "FLEET_RECONCILE_TIDS": "",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 120
+    }
+   }
+  ],
+  "supervisor.Supervisor.reconcile_orphaned_tickets.adopted": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$FLEET_RECONCILE_SCRIPT\" && fleet_reconcile_orphans \"$FLEET_RECONCILE_STATE_DIR\" \"$FLEET_RECONCILE_QUEUE_FILE\" \"$FLEET_RECONCILE_LIVE_TIDS\" \"$FLEET_RECONCILE_PINNED_TIDS\""
+    ],
+    "call": "run",
+    "env": {
+     "FLEET_PIPELINE_LOG_DIR": "<TMP>/state",
+     "FLEET_RECONCILE_LIVE_TIDS": "TST-12 TST-13",
+     "FLEET_RECONCILE_PINNED_TIDS": "",
+     "FLEET_RECONCILE_QUEUE_FILE": "<TMP>/state/fleet-default-spawn-queue.jsonl",
+     "FLEET_RECONCILE_SCRIPT": "<TMP>/fleet-lib/fleet-reconcile.sh",
+     "FLEET_RECONCILE_STATE_DIR": "<TMP>/state",
+     "FLEET_RECONCILE_TIDS": "",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 120
+    }
+   }
+  ],
+  "supervisor.Supervisor.reconcile_orphaned_tickets.scope": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$FLEET_RECONCILE_SCRIPT\" && fleet_reconcile_orphans \"$FLEET_RECONCILE_STATE_DIR\" \"$FLEET_RECONCILE_QUEUE_FILE\" \"$FLEET_RECONCILE_LIVE_TIDS\" \"$FLEET_RECONCILE_PINNED_TIDS\""
+    ],
+    "call": "run",
+    "env": {
+     "FLEET_PIPELINE_LOG_DIR": "<TMP>/state",
+     "FLEET_RECONCILE_LIVE_TIDS": "",
+     "FLEET_RECONCILE_PINNED_TIDS": "",
+     "FLEET_RECONCILE_QUEUE_FILE": "<TMP>/state/fleet-default-spawn-queue.jsonl",
+     "FLEET_RECONCILE_SCRIPT": "<TMP>/fleet-lib/fleet-reconcile.sh",
+     "FLEET_RECONCILE_STATE_DIR": "<TMP>/state",
+     "FLEET_RECONCILE_TIDS": "TST-1 TST-2",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 120
+    }
+   }
+  ],
+  "supervisor.Supervisor.stop_epic": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"<TMP>/fleet-lib/fleet-dispatch.sh\" && fleet_stop_initiative \"$FLEET_STOP_EPIC\" \"$FLEET_STOP_REASON\" \"$FLEET_STOP_STATE_DIR\""
+    ],
+    "call": "run",
+    "env": {
+     "FLEET_PIPELINE_LOG_DIR": "<TMP>/state",
+     "FLEET_STATE_DIR": "<TMP>/state",
+     "FLEET_STOP_EPIC": "TST-100",
+     "FLEET_STOP_REASON": "operator asked",
+     "FLEET_STOP_STATE_DIR": "<TMP>/state",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 300
+    }
+   }
+  ],
+  "supervisor.Supervisor.stop_epic.no_reason": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"<TMP>/fleet-lib/fleet-dispatch.sh\" && fleet_stop_initiative \"$FLEET_STOP_EPIC\" \"$FLEET_STOP_REASON\" \"$FLEET_STOP_STATE_DIR\""
+    ],
+    "call": "run",
+    "env": {
+     "FLEET_PIPELINE_LOG_DIR": "<TMP>/state",
+     "FLEET_STATE_DIR": "<TMP>/state",
+     "FLEET_STOP_EPIC": "TST-100",
+     "FLEET_STOP_REASON": "",
+     "FLEET_STOP_STATE_DIR": "<TMP>/state",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 300
+    }
+   }
+  ],
+  "supervisor.Supervisor.stop_epic.odd": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"<TMP>/fleet-lib/fleet-dispatch.sh\" && fleet_stop_initiative \"$FLEET_STOP_EPIC\" \"$FLEET_STOP_REASON\" \"$FLEET_STOP_STATE_DIR\""
+    ],
+    "call": "run",
+    "env": {
+     "FLEET_PIPELINE_LOG_DIR": "<TMP>/state",
+     "FLEET_STATE_DIR": "<TMP>/state",
+     "FLEET_STOP_EPIC": "a b'c\"d$(e)`f`;g*h \u00e9",
+     "FLEET_STOP_REASON": "a b'c\"d$(e)`f`;g*h \u00e9",
+     "FLEET_STOP_STATE_DIR": "<TMP>/state",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 300
+    }
+   }
+  ],
+  "supervisor._emit_verify_failed_retrying": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source <TMP>/plugin/lib/events.sh && emit_event TST-1 verify-failed-retrying '{\"attempt\": 2, \"max\": 3}'"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "supervisor._emit_verify_failed_retrying.default_lib": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source <REPO>/ticket-auto-pipeline/lib/events.sh && emit_event TST-1 verify-failed-retrying '{\"attempt\": 1, \"max\": 3}'"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "supervisor._emit_verify_failed_retrying.none": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source <TMP>/plugin/lib/events.sh && emit_event '' verify-failed-retrying '{\"attempt\": null, \"max\": null}'"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "supervisor._emit_verify_failed_retrying.odd": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source <TMP>/plugin/lib/events.sh && emit_event 'a b'\"'\"'c\"d$(e)`f`;g*h \u00e9' verify-failed-retrying '{\"attempt\": \"a b'\"'\"'c\\\"d$(e)`f`;g*h \\u00e9\", \"max\": 3}'"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "supervisor._notify_gate_held": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$1\" && key=$(fleet_gate_held_key \"$2\" \"$4\" \"$5\"); [ -n \"$key\" ] || key=\"hold:$6\"; fleet_notify_gate_held \"$2\" \"$3\" \"$key\" \"$7\" \"$6\"",
+     "_",
+     "<TMP>/fleet-lib/fleet-notify.sh",
+     "TST-1",
+     "<TMP>/state",
+     "<TMP>/state/TST-1-pipeline.log",
+     "<TMP>/state/TST-1-outbox.jsonl",
+     "hold-1",
+     "complex ticket"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "supervisor._notify_gate_held.odd": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$1\" && key=$(fleet_gate_held_key \"$2\" \"$4\" \"$5\"); [ -n \"$key\" ] || key=\"hold:$6\"; fleet_notify_gate_held \"$2\" \"$3\" \"$key\" \"$7\" \"$6\"",
+     "_",
+     "<TMP>/fleet-lib/fleet-notify.sh",
+     "TST-1",
+     "<TMP>/work space",
+     "<TMP>/work space/TST-1-pipeline.log",
+     "<TMP>/work space/TST-1-outbox.jsonl",
+     "a b'c\"d$(e)`f`;g*h \u00e9",
+     "a b'c\"d$(e)`f`;g*h \u00e9 a b'c\"d$(e)`f`;g*h \u00e9"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "supervisor._notify_gate_held.question": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$1\" && key=$(fleet_gate_held_key \"$2\" \"$4\" \"$5\"); [ -n \"$key\" ] || key=\"hold:$6\"; fleet_notify_gate_held \"$2\" \"$3\" \"$key\" \"$7\" \"$6\"",
+     "_",
+     "<TMP>/fleet-lib/fleet-notify.sh",
+     "TST-1",
+     "<TMP>/state",
+     "<TMP>/state/TST-1-pipeline.log",
+     "<TMP>/state/TST-1-outbox.jsonl",
+     "",
+     "complex ticket Approve the plan."
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "supervisor._notify_gate_stop": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source <TMP>/fleet-lib/fleet-notify.sh && fleet_notify_gate_stop TST-1 <TMP>/state EXEC_NO_ARTIFACT 'no plan'"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "supervisor._notify_gate_stop.env": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source <TMP>/fleet-lib/fleet-notify.sh && fleet_notify_gate_stop TST-1 <TMP>/state EXEC_NO_ARTIFACT ''"
+    ],
+    "call": "run",
+    "env": {
+     "GIVEN": "yes",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "supervisor._notify_gate_stop.no_code": [],
+  "supervisor._notify_gate_stop.none": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source <TMP>/fleet-lib/fleet-notify.sh && fleet_notify_gate_stop '' <TMP>/state EXEC_NO_ARTIFACT ''"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "supervisor._notify_gate_stop.odd": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source <TMP>/fleet-lib/fleet-notify.sh && fleet_notify_gate_stop 'a b'\"'\"'c\"d$(e)`f`;g*h \u00e9' '<TMP>/work space' 'a b'\"'\"'c\"d$(e)`f`;g*h \u00e9' 'a b'\"'\"'c\"d$(e)`f`;g*h \u00e9'"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "supervisor._notify_hold": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source <TMP>/fleet-lib/fleet-notify.sh && fleet_notify_hold TST-1 <TMP>/state created"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "supervisor._notify_hold.none": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source <TMP>/fleet-lib/fleet-notify.sh && fleet_notify_hold '' <TMP>/state ''"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "supervisor._notify_hold.odd": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source <TMP>/fleet-lib/fleet-notify.sh && fleet_notify_hold 'a b'\"'\"'c\"d$(e)`f`;g*h \u00e9' '<TMP>/work space' 'a b'\"'\"'c\"d$(e)`f`;g*h \u00e9'"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "supervisor._notify_worker_event": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source <TMP>/fleet-lib/fleet-notify.sh && fleet_notify_worker_event TST-1 <TMP>/state crashed 'exit 3'"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "supervisor._notify_worker_event.no_detail": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source <TMP>/fleet-lib/fleet-notify.sh && fleet_notify_worker_event TST-1 <TMP>/state dead-lettered ''"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "supervisor._notify_worker_event.none": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source <TMP>/fleet-lib/fleet-notify.sh && fleet_notify_worker_event '' <TMP>/state '' ''"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "supervisor._notify_worker_event.odd": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source <TMP>/fleet-lib/fleet-notify.sh && fleet_notify_worker_event 'a b'\"'\"'c\"d$(e)`f`;g*h \u00e9' '<TMP>/work space' -x 'a b'\"'\"'c\"d$(e)`f`;g*h \u00e9\n2'"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "supervisor._read_confidence_predicted": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$FLEET_FEEDBACK_SCRIPT\" && _fleet_confidence_predicted \"$FLEET_TID\""
+    ],
+    "call": "run",
+    "env": {
+     "FLEET_FEEDBACK_SCRIPT": "<TMP>/fleet-lib/fleet-feedback.sh",
+     "FLEET_TID": "TST-1",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "supervisor._read_confidence_predicted.no_ticket": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$FLEET_FEEDBACK_SCRIPT\" && _fleet_confidence_predicted \"$FLEET_TID\""
+    ],
+    "call": "run",
+    "env": {
+     "FLEET_FEEDBACK_SCRIPT": "<TMP>/fleet-lib/fleet-feedback.sh",
+     "FLEET_TID": null,
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ]
+ },
+ "plain": {
+  "supervisor.DetectionCycle.run": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"<TMP>/fleet-lib/fleet-detect.sh\" && fleet_detect_all \"<TMP>/work space\""
+    ],
+    "call": "run",
+    "env": {
+     "FLEETD_HELPER_STRICT": "1",
+     "FLEETD_SCAN": "1",
+     "FLEET_PIPELINE_LOG_DIR": "<TMP>/work space",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 7
+    }
+   }
+  ],
+  "supervisor.DetectionCycle.run.cache": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"<TMP>/fleet-lib/fleet-detect.sh\" && fleet_detect_all \"<TMP>/state\""
+    ],
+    "call": "run",
+    "env": {
+     "FLEETD_HELPER_STRICT": "1",
+     "FLEETD_SCAN": "1",
+     "FLEET_PIPELINE_LOG_DIR": "<TMP>/state",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 120
+    }
+   }
+  ],
+  "supervisor.DetectionCycle.run.default_lib": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"<REPO>/fleet-controller/lib/fleet-detect.sh\" && fleet_detect_all \"<TMP>/state\""
+    ],
+    "call": "run",
+    "env": {
+     "FLEETD_HELPER_STRICT": "1",
+     "FLEETD_SCAN": "1",
+     "FLEET_PIPELINE_LOG_DIR": "<TMP>/state",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 120
+    }
+   }
+  ],
+  "supervisor.Supervisor._bash_dispatch": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "true"
+    ],
+    "call": "run",
+    "env": {
+     "FLEETD_HELPER_STRICT": "1",
+     "FLEET_PIPELINE_LOG_DIR": "<TMP>/state",
+     "FLEET_STATE_DIR": "<TMP>/state",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 300
+    }
+   }
+  ],
+  "supervisor.Supervisor._bash_dispatch.extra": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "true"
+    ],
+    "call": "run",
+    "env": {
+     "EXTRA": "yes",
+     "FLEETD_HELPER_STRICT": "1",
+     "FLEET_PIPELINE_LOG_DIR": "<TMP>/state",
+     "FLEET_STATE_DIR": "<TMP>/state",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/x"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 5
+    }
+   }
+  ],
+  "supervisor.Supervisor._merge_poll_sweep": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$MERGE_POLL_SCRIPT\" && merge_poll_sweep \"$RUNS_FILE\""
+    ],
+    "call": "run",
+    "env": {
+     "FLEETD_HELPER_STRICT": "1",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "MERGE_POLL_SCRIPT": "<TMP>/plugin/lib/merge-poll.sh",
+     "PATH": "/usr/bin:/bin",
+     "RUNS_FILE": "<TMP>/state/runs.jsonl"
+    },
+    "options": {
+     "capture_output": true,
+     "timeout": 60
+    }
+   }
+  ],
+  "supervisor.Supervisor._merge_poll_sweep.default_lib": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$MERGE_POLL_SCRIPT\" && merge_poll_sweep \"$RUNS_FILE\""
+    ],
+    "call": "run",
+    "env": {
+     "FLEETD_HELPER_STRICT": "1",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "MERGE_POLL_SCRIPT": "<REPO>/ticket-auto-pipeline/lib/merge-poll.sh",
+     "PATH": "/usr/bin:/bin",
+     "RUNS_FILE": "<TMP>/state/runs.jsonl"
+    },
+    "options": {
+     "capture_output": true,
+     "timeout": 60
+    }
+   }
+  ],
+  "supervisor.Supervisor._notify_version_drift": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$1\" && fleet_slack_post \"$2\" \"$3\" \"$4\"",
+     "_",
+     "<TMP>/fleet-lib/fleet-notify.sh",
+     "fleetd-version",
+     "<TMP>/state",
+     "fleetd 1.0.0 runs, 1.1.0 is installed"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "supervisor.Supervisor._notify_version_drift.odd": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$1\" && fleet_slack_post \"$2\" \"$3\" \"$4\"",
+     "_",
+     "<TMP>/fleet-lib/fleet-notify.sh",
+     "fleetd-version",
+     "<TMP>/state",
+     "a b'c\"d$(e)`f`;g*h \u00e9"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "supervisor.Supervisor._score_export_sweep": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$SCORE_EXPORT_SCRIPT\" && run_score_export_sweep \"$RUNS_FILE\""
+    ],
+    "call": "run",
+    "env": {
+     "FLEETD_HELPER_STRICT": "1",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin",
+     "RUNS_FILE": "<TMP>/state/runs.jsonl",
+     "SCORE_EXPORT_SCRIPT": "<REPO>/fleet-controller/lib/run-score-export.sh"
+    },
+    "options": {
+     "capture_output": true,
+     "timeout": 60
+    }
+   }
+  ],
+  "supervisor.Supervisor.dispatch_epic": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"<TMP>/fleet-lib/fleet-dispatch.sh\" && FLEET_DRY_RUN=\"false\" fleet_dispatch_initiative \"$FLEET_DISPATCH_EPIC\" \"$FLEET_DISPATCH_STATE_DIR\""
+    ],
+    "call": "run",
+    "env": {
+     "FLEETD_HELPER_STRICT": "1",
+     "FLEET_DISPATCH_EPIC": "TST-100",
+     "FLEET_DISPATCH_STATE_DIR": "<TMP>/state",
+     "FLEET_PIPELINE_LOG_DIR": "<TMP>/state",
+     "FLEET_STATE_DIR": "<TMP>/state",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 300
+    }
+   }
+  ],
+  "supervisor.Supervisor.dispatch_epic.dry_run": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"<TMP>/fleet-lib/fleet-dispatch.sh\" && FLEET_DRY_RUN=\"true\" fleet_dispatch_initiative \"$FLEET_DISPATCH_EPIC\" \"$FLEET_DISPATCH_STATE_DIR\""
+    ],
+    "call": "run",
+    "env": {
+     "FLEETD_HELPER_STRICT": "1",
+     "FLEET_DISPATCH_EPIC": "TST-100",
+     "FLEET_DISPATCH_STATE_DIR": "<TMP>/state",
+     "FLEET_PIPELINE_LOG_DIR": "<TMP>/state",
+     "FLEET_STATE_DIR": "<TMP>/state",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 300
+    }
+   }
+  ],
+  "supervisor.Supervisor.dispatch_epic.dry_run_resume": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"<TMP>/fleet-lib/fleet-dispatch.sh\" && FLEET_DRY_RUN=\"true\" fleet_dispatch_initiative \"$FLEET_DISPATCH_EPIC\" \"$FLEET_DISPATCH_STATE_DIR\" --resume"
+    ],
+    "call": "run",
+    "env": {
+     "FLEETD_HELPER_STRICT": "1",
+     "FLEET_DISPATCH_EPIC": "a b'c\"d$(e)`f`;g*h \u00e9",
+     "FLEET_DISPATCH_STATE_DIR": "<TMP>/state",
+     "FLEET_PIPELINE_LOG_DIR": "<TMP>/state",
+     "FLEET_STATE_DIR": "<TMP>/state",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 300
+    }
+   }
+  ],
+  "supervisor.Supervisor.dispatch_epic.none": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"<TMP>/fleet-lib/fleet-dispatch.sh\" && FLEET_DRY_RUN=\"false\" fleet_dispatch_initiative \"$FLEET_DISPATCH_EPIC\" \"$FLEET_DISPATCH_STATE_DIR\""
+    ],
+    "call": "run",
+    "env": {
+     "FLEETD_HELPER_STRICT": "1",
+     "FLEET_DISPATCH_EPIC": "None",
+     "FLEET_DISPATCH_STATE_DIR": "<TMP>/state",
+     "FLEET_PIPELINE_LOG_DIR": "<TMP>/state",
+     "FLEET_STATE_DIR": "<TMP>/state",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 300
+    }
+   }
+  ],
+  "supervisor.Supervisor.dispatch_epic.resume": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"<TMP>/fleet-lib/fleet-dispatch.sh\" && FLEET_DRY_RUN=\"false\" fleet_dispatch_initiative \"$FLEET_DISPATCH_EPIC\" \"$FLEET_DISPATCH_STATE_DIR\" --resume"
+    ],
+    "call": "run",
+    "env": {
+     "FLEETD_HELPER_STRICT": "1",
+     "FLEET_DISPATCH_EPIC": "TST-100",
+     "FLEET_DISPATCH_STATE_DIR": "<TMP>/state",
+     "FLEET_PIPELINE_LOG_DIR": "<TMP>/state",
+     "FLEET_STATE_DIR": "<TMP>/state",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 300
+    }
+   }
+  ],
+  "supervisor.Supervisor.reconcile_orphaned_tickets": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$FLEET_RECONCILE_SCRIPT\" && fleet_reconcile_orphans \"$FLEET_RECONCILE_STATE_DIR\" \"$FLEET_RECONCILE_QUEUE_FILE\" \"$FLEET_RECONCILE_LIVE_TIDS\" \"$FLEET_RECONCILE_PINNED_TIDS\""
+    ],
+    "call": "run",
+    "env": {
+     "FLEETD_HELPER_STRICT": "1",
+     "FLEET_PIPELINE_LOG_DIR": "<TMP>/state",
+     "FLEET_RECONCILE_LIVE_TIDS": "",
+     "FLEET_RECONCILE_PINNED_TIDS": "",
+     "FLEET_RECONCILE_QUEUE_FILE": "<TMP>/state/fleet-default-spawn-queue.jsonl",
+     "FLEET_RECONCILE_SCRIPT": "<TMP>/fleet-lib/fleet-reconcile.sh",
+     "FLEET_RECONCILE_STATE_DIR": "<TMP>/state",
+     "FLEET_RECONCILE_TIDS": "",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 120
+    }
+   }
+  ],
+  "supervisor.Supervisor.reconcile_orphaned_tickets.adopted": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$FLEET_RECONCILE_SCRIPT\" && fleet_reconcile_orphans \"$FLEET_RECONCILE_STATE_DIR\" \"$FLEET_RECONCILE_QUEUE_FILE\" \"$FLEET_RECONCILE_LIVE_TIDS\" \"$FLEET_RECONCILE_PINNED_TIDS\""
+    ],
+    "call": "run",
+    "env": {
+     "FLEETD_HELPER_STRICT": "1",
+     "FLEET_PIPELINE_LOG_DIR": "<TMP>/state",
+     "FLEET_RECONCILE_LIVE_TIDS": "TST-12 TST-13",
+     "FLEET_RECONCILE_PINNED_TIDS": "",
+     "FLEET_RECONCILE_QUEUE_FILE": "<TMP>/state/fleet-default-spawn-queue.jsonl",
+     "FLEET_RECONCILE_SCRIPT": "<TMP>/fleet-lib/fleet-reconcile.sh",
+     "FLEET_RECONCILE_STATE_DIR": "<TMP>/state",
+     "FLEET_RECONCILE_TIDS": "",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 120
+    }
+   }
+  ],
+  "supervisor.Supervisor.reconcile_orphaned_tickets.scope": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$FLEET_RECONCILE_SCRIPT\" && fleet_reconcile_orphans \"$FLEET_RECONCILE_STATE_DIR\" \"$FLEET_RECONCILE_QUEUE_FILE\" \"$FLEET_RECONCILE_LIVE_TIDS\" \"$FLEET_RECONCILE_PINNED_TIDS\""
+    ],
+    "call": "run",
+    "env": {
+     "FLEETD_HELPER_STRICT": "1",
+     "FLEET_PIPELINE_LOG_DIR": "<TMP>/state",
+     "FLEET_RECONCILE_LIVE_TIDS": "",
+     "FLEET_RECONCILE_PINNED_TIDS": "",
+     "FLEET_RECONCILE_QUEUE_FILE": "<TMP>/state/fleet-default-spawn-queue.jsonl",
+     "FLEET_RECONCILE_SCRIPT": "<TMP>/fleet-lib/fleet-reconcile.sh",
+     "FLEET_RECONCILE_STATE_DIR": "<TMP>/state",
+     "FLEET_RECONCILE_TIDS": "TST-1 TST-2",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 120
+    }
+   }
+  ],
+  "supervisor.Supervisor.stop_epic": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"<TMP>/fleet-lib/fleet-dispatch.sh\" && fleet_stop_initiative \"$FLEET_STOP_EPIC\" \"$FLEET_STOP_REASON\" \"$FLEET_STOP_STATE_DIR\""
+    ],
+    "call": "run",
+    "env": {
+     "FLEETD_HELPER_STRICT": "1",
+     "FLEET_PIPELINE_LOG_DIR": "<TMP>/state",
+     "FLEET_STATE_DIR": "<TMP>/state",
+     "FLEET_STOP_EPIC": "TST-100",
+     "FLEET_STOP_REASON": "operator asked",
+     "FLEET_STOP_STATE_DIR": "<TMP>/state",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 300
+    }
+   }
+  ],
+  "supervisor.Supervisor.stop_epic.no_reason": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"<TMP>/fleet-lib/fleet-dispatch.sh\" && fleet_stop_initiative \"$FLEET_STOP_EPIC\" \"$FLEET_STOP_REASON\" \"$FLEET_STOP_STATE_DIR\""
+    ],
+    "call": "run",
+    "env": {
+     "FLEETD_HELPER_STRICT": "1",
+     "FLEET_PIPELINE_LOG_DIR": "<TMP>/state",
+     "FLEET_STATE_DIR": "<TMP>/state",
+     "FLEET_STOP_EPIC": "TST-100",
+     "FLEET_STOP_REASON": "",
+     "FLEET_STOP_STATE_DIR": "<TMP>/state",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 300
+    }
+   }
+  ],
+  "supervisor.Supervisor.stop_epic.odd": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"<TMP>/fleet-lib/fleet-dispatch.sh\" && fleet_stop_initiative \"$FLEET_STOP_EPIC\" \"$FLEET_STOP_REASON\" \"$FLEET_STOP_STATE_DIR\""
+    ],
+    "call": "run",
+    "env": {
+     "FLEETD_HELPER_STRICT": "1",
+     "FLEET_PIPELINE_LOG_DIR": "<TMP>/state",
+     "FLEET_STATE_DIR": "<TMP>/state",
+     "FLEET_STOP_EPIC": "a b'c\"d$(e)`f`;g*h \u00e9",
+     "FLEET_STOP_REASON": "a b'c\"d$(e)`f`;g*h \u00e9",
+     "FLEET_STOP_STATE_DIR": "<TMP>/state",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 300
+    }
+   }
+  ],
+  "supervisor._emit_verify_failed_retrying": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source <TMP>/plugin/lib/events.sh && emit_event TST-1 verify-failed-retrying '{\"attempt\": 2, \"max\": 3}'"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "supervisor._emit_verify_failed_retrying.default_lib": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source <REPO>/ticket-auto-pipeline/lib/events.sh && emit_event TST-1 verify-failed-retrying '{\"attempt\": 1, \"max\": 3}'"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "supervisor._emit_verify_failed_retrying.none": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source <TMP>/plugin/lib/events.sh && emit_event '' verify-failed-retrying '{\"attempt\": null, \"max\": null}'"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "supervisor._emit_verify_failed_retrying.odd": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source <TMP>/plugin/lib/events.sh && emit_event 'a b'\"'\"'c\"d$(e)`f`;g*h \u00e9' verify-failed-retrying '{\"attempt\": \"a b'\"'\"'c\\\"d$(e)`f`;g*h \\u00e9\", \"max\": 3}'"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "supervisor._notify_gate_held": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$1\" && key=$(fleet_gate_held_key \"$2\" \"$4\" \"$5\"); [ -n \"$key\" ] || key=\"hold:$6\"; fleet_notify_gate_held \"$2\" \"$3\" \"$key\" \"$7\" \"$6\"",
+     "_",
+     "<TMP>/fleet-lib/fleet-notify.sh",
+     "TST-1",
+     "<TMP>/state",
+     "<TMP>/state/TST-1-pipeline.log",
+     "<TMP>/state/TST-1-outbox.jsonl",
+     "hold-1",
+     "complex ticket"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "supervisor._notify_gate_held.odd": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$1\" && key=$(fleet_gate_held_key \"$2\" \"$4\" \"$5\"); [ -n \"$key\" ] || key=\"hold:$6\"; fleet_notify_gate_held \"$2\" \"$3\" \"$key\" \"$7\" \"$6\"",
+     "_",
+     "<TMP>/fleet-lib/fleet-notify.sh",
+     "TST-1",
+     "<TMP>/work space",
+     "<TMP>/work space/TST-1-pipeline.log",
+     "<TMP>/work space/TST-1-outbox.jsonl",
+     "a b'c\"d$(e)`f`;g*h \u00e9",
+     "a b'c\"d$(e)`f`;g*h \u00e9 a b'c\"d$(e)`f`;g*h \u00e9"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "supervisor._notify_gate_held.question": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$1\" && key=$(fleet_gate_held_key \"$2\" \"$4\" \"$5\"); [ -n \"$key\" ] || key=\"hold:$6\"; fleet_notify_gate_held \"$2\" \"$3\" \"$key\" \"$7\" \"$6\"",
+     "_",
+     "<TMP>/fleet-lib/fleet-notify.sh",
+     "TST-1",
+     "<TMP>/state",
+     "<TMP>/state/TST-1-pipeline.log",
+     "<TMP>/state/TST-1-outbox.jsonl",
+     "",
+     "complex ticket Approve the plan."
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "supervisor._notify_gate_stop": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source <TMP>/fleet-lib/fleet-notify.sh && fleet_notify_gate_stop TST-1 <TMP>/state EXEC_NO_ARTIFACT 'no plan'"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "supervisor._notify_gate_stop.env": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source <TMP>/fleet-lib/fleet-notify.sh && fleet_notify_gate_stop TST-1 <TMP>/state EXEC_NO_ARTIFACT ''"
+    ],
+    "call": "run",
+    "env": {
+     "GIVEN": "yes",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "supervisor._notify_gate_stop.no_code": [],
+  "supervisor._notify_gate_stop.none": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source <TMP>/fleet-lib/fleet-notify.sh && fleet_notify_gate_stop '' <TMP>/state EXEC_NO_ARTIFACT ''"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "supervisor._notify_gate_stop.odd": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source <TMP>/fleet-lib/fleet-notify.sh && fleet_notify_gate_stop 'a b'\"'\"'c\"d$(e)`f`;g*h \u00e9' '<TMP>/work space' 'a b'\"'\"'c\"d$(e)`f`;g*h \u00e9' 'a b'\"'\"'c\"d$(e)`f`;g*h \u00e9'"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "supervisor._notify_hold": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source <TMP>/fleet-lib/fleet-notify.sh && fleet_notify_hold TST-1 <TMP>/state created"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "supervisor._notify_hold.none": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source <TMP>/fleet-lib/fleet-notify.sh && fleet_notify_hold '' <TMP>/state ''"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "supervisor._notify_hold.odd": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source <TMP>/fleet-lib/fleet-notify.sh && fleet_notify_hold 'a b'\"'\"'c\"d$(e)`f`;g*h \u00e9' '<TMP>/work space' 'a b'\"'\"'c\"d$(e)`f`;g*h \u00e9'"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "supervisor._notify_worker_event": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source <TMP>/fleet-lib/fleet-notify.sh && fleet_notify_worker_event TST-1 <TMP>/state crashed 'exit 3'"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "supervisor._notify_worker_event.no_detail": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source <TMP>/fleet-lib/fleet-notify.sh && fleet_notify_worker_event TST-1 <TMP>/state dead-lettered ''"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "supervisor._notify_worker_event.none": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source <TMP>/fleet-lib/fleet-notify.sh && fleet_notify_worker_event '' <TMP>/state '' ''"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "supervisor._notify_worker_event.odd": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source <TMP>/fleet-lib/fleet-notify.sh && fleet_notify_worker_event 'a b'\"'\"'c\"d$(e)`f`;g*h \u00e9' '<TMP>/work space' -x 'a b'\"'\"'c\"d$(e)`f`;g*h \u00e9\n2'"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "supervisor._read_confidence_predicted": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$FLEET_FEEDBACK_SCRIPT\" && _fleet_confidence_predicted \"$FLEET_TID\""
+    ],
+    "call": "run",
+    "env": {
+     "FLEETD_HELPER_STRICT": "1",
+     "FLEET_FEEDBACK_SCRIPT": "<TMP>/fleet-lib/fleet-feedback.sh",
+     "FLEET_TID": "TST-1",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "supervisor._read_confidence_predicted.no_ticket": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$FLEET_FEEDBACK_SCRIPT\" && _fleet_confidence_predicted \"$FLEET_TID\""
+    ],
+    "call": "run",
+    "env": {
+     "FLEETD_HELPER_STRICT": "1",
+     "FLEET_FEEDBACK_SCRIPT": "<TMP>/fleet-lib/fleet-feedback.sh",
+     "FLEET_TID": null,
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ]
+ },
+ "skills-lib-empty": {
+  "supervisor.DetectionCycle.run": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"<TMP>/fleet-lib/fleet-detect.sh\" && fleet_detect_all \"<TMP>/work space\""
+    ],
+    "call": "run",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "",
+     "FLEETD_HELPER_STRICT": "1",
+     "FLEETD_SCAN": "1",
+     "FLEET_PIPELINE_LOG_DIR": "<TMP>/work space",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 7
+    }
+   }
+  ],
+  "supervisor.DetectionCycle.run.cache": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"<TMP>/fleet-lib/fleet-detect.sh\" && fleet_detect_all \"<TMP>/state\""
+    ],
+    "call": "run",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "",
+     "FLEETD_HELPER_STRICT": "1",
+     "FLEETD_SCAN": "1",
+     "FLEET_PIPELINE_LOG_DIR": "<TMP>/state",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 120
+    }
+   }
+  ],
+  "supervisor.DetectionCycle.run.default_lib": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"<REPO>/fleet-controller/lib/fleet-detect.sh\" && fleet_detect_all \"<TMP>/state\""
+    ],
+    "call": "run",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "",
+     "FLEETD_HELPER_STRICT": "1",
+     "FLEETD_SCAN": "1",
+     "FLEET_PIPELINE_LOG_DIR": "<TMP>/state",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 120
+    }
+   }
+  ],
+  "supervisor.Supervisor._bash_dispatch": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "true"
+    ],
+    "call": "run",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "",
+     "FLEETD_HELPER_STRICT": "1",
+     "FLEET_PIPELINE_LOG_DIR": "<TMP>/state",
+     "FLEET_STATE_DIR": "<TMP>/state",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 300
+    }
+   }
+  ],
+  "supervisor.Supervisor._bash_dispatch.extra": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "true"
+    ],
+    "call": "run",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "",
+     "EXTRA": "yes",
+     "FLEETD_HELPER_STRICT": "1",
+     "FLEET_PIPELINE_LOG_DIR": "<TMP>/state",
+     "FLEET_STATE_DIR": "<TMP>/state",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/x"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 5
+    }
+   }
+  ],
+  "supervisor.Supervisor._merge_poll_sweep": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$MERGE_POLL_SCRIPT\" && merge_poll_sweep \"$RUNS_FILE\""
+    ],
+    "call": "run",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "",
+     "FLEETD_HELPER_STRICT": "1",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "MERGE_POLL_SCRIPT": "<TMP>/plugin/lib/merge-poll.sh",
+     "PATH": "/usr/bin:/bin",
+     "RUNS_FILE": "<TMP>/state/runs.jsonl"
+    },
+    "options": {
+     "capture_output": true,
+     "timeout": 60
+    }
+   }
+  ],
+  "supervisor.Supervisor._merge_poll_sweep.default_lib": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$MERGE_POLL_SCRIPT\" && merge_poll_sweep \"$RUNS_FILE\""
+    ],
+    "call": "run",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "",
+     "FLEETD_HELPER_STRICT": "1",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "MERGE_POLL_SCRIPT": "<REPO>/ticket-auto-pipeline/lib/merge-poll.sh",
+     "PATH": "/usr/bin:/bin",
+     "RUNS_FILE": "<TMP>/state/runs.jsonl"
+    },
+    "options": {
+     "capture_output": true,
+     "timeout": 60
+    }
+   }
+  ],
+  "supervisor.Supervisor._notify_version_drift": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$1\" && fleet_slack_post \"$2\" \"$3\" \"$4\"",
+     "_",
+     "<TMP>/fleet-lib/fleet-notify.sh",
+     "fleetd-version",
+     "<TMP>/state",
+     "fleetd 1.0.0 runs, 1.1.0 is installed"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "supervisor.Supervisor._notify_version_drift.odd": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$1\" && fleet_slack_post \"$2\" \"$3\" \"$4\"",
+     "_",
+     "<TMP>/fleet-lib/fleet-notify.sh",
+     "fleetd-version",
+     "<TMP>/state",
+     "a b'c\"d$(e)`f`;g*h \u00e9"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "supervisor.Supervisor._score_export_sweep": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$SCORE_EXPORT_SCRIPT\" && run_score_export_sweep \"$RUNS_FILE\""
+    ],
+    "call": "run",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "",
+     "FLEETD_HELPER_STRICT": "1",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin",
+     "RUNS_FILE": "<TMP>/state/runs.jsonl",
+     "SCORE_EXPORT_SCRIPT": "<REPO>/fleet-controller/lib/run-score-export.sh"
+    },
+    "options": {
+     "capture_output": true,
+     "timeout": 60
+    }
+   }
+  ],
+  "supervisor.Supervisor.dispatch_epic": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"<TMP>/fleet-lib/fleet-dispatch.sh\" && FLEET_DRY_RUN=\"false\" fleet_dispatch_initiative \"$FLEET_DISPATCH_EPIC\" \"$FLEET_DISPATCH_STATE_DIR\""
+    ],
+    "call": "run",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "",
+     "FLEETD_HELPER_STRICT": "1",
+     "FLEET_DISPATCH_EPIC": "TST-100",
+     "FLEET_DISPATCH_STATE_DIR": "<TMP>/state",
+     "FLEET_PIPELINE_LOG_DIR": "<TMP>/state",
+     "FLEET_STATE_DIR": "<TMP>/state",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 300
+    }
+   }
+  ],
+  "supervisor.Supervisor.dispatch_epic.dry_run": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"<TMP>/fleet-lib/fleet-dispatch.sh\" && FLEET_DRY_RUN=\"true\" fleet_dispatch_initiative \"$FLEET_DISPATCH_EPIC\" \"$FLEET_DISPATCH_STATE_DIR\""
+    ],
+    "call": "run",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "",
+     "FLEETD_HELPER_STRICT": "1",
+     "FLEET_DISPATCH_EPIC": "TST-100",
+     "FLEET_DISPATCH_STATE_DIR": "<TMP>/state",
+     "FLEET_PIPELINE_LOG_DIR": "<TMP>/state",
+     "FLEET_STATE_DIR": "<TMP>/state",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 300
+    }
+   }
+  ],
+  "supervisor.Supervisor.dispatch_epic.dry_run_resume": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"<TMP>/fleet-lib/fleet-dispatch.sh\" && FLEET_DRY_RUN=\"true\" fleet_dispatch_initiative \"$FLEET_DISPATCH_EPIC\" \"$FLEET_DISPATCH_STATE_DIR\" --resume"
+    ],
+    "call": "run",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "",
+     "FLEETD_HELPER_STRICT": "1",
+     "FLEET_DISPATCH_EPIC": "a b'c\"d$(e)`f`;g*h \u00e9",
+     "FLEET_DISPATCH_STATE_DIR": "<TMP>/state",
+     "FLEET_PIPELINE_LOG_DIR": "<TMP>/state",
+     "FLEET_STATE_DIR": "<TMP>/state",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 300
+    }
+   }
+  ],
+  "supervisor.Supervisor.dispatch_epic.none": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"<TMP>/fleet-lib/fleet-dispatch.sh\" && FLEET_DRY_RUN=\"false\" fleet_dispatch_initiative \"$FLEET_DISPATCH_EPIC\" \"$FLEET_DISPATCH_STATE_DIR\""
+    ],
+    "call": "run",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "",
+     "FLEETD_HELPER_STRICT": "1",
+     "FLEET_DISPATCH_EPIC": "None",
+     "FLEET_DISPATCH_STATE_DIR": "<TMP>/state",
+     "FLEET_PIPELINE_LOG_DIR": "<TMP>/state",
+     "FLEET_STATE_DIR": "<TMP>/state",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 300
+    }
+   }
+  ],
+  "supervisor.Supervisor.dispatch_epic.resume": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"<TMP>/fleet-lib/fleet-dispatch.sh\" && FLEET_DRY_RUN=\"false\" fleet_dispatch_initiative \"$FLEET_DISPATCH_EPIC\" \"$FLEET_DISPATCH_STATE_DIR\" --resume"
+    ],
+    "call": "run",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "",
+     "FLEETD_HELPER_STRICT": "1",
+     "FLEET_DISPATCH_EPIC": "TST-100",
+     "FLEET_DISPATCH_STATE_DIR": "<TMP>/state",
+     "FLEET_PIPELINE_LOG_DIR": "<TMP>/state",
+     "FLEET_STATE_DIR": "<TMP>/state",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 300
+    }
+   }
+  ],
+  "supervisor.Supervisor.reconcile_orphaned_tickets": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$FLEET_RECONCILE_SCRIPT\" && fleet_reconcile_orphans \"$FLEET_RECONCILE_STATE_DIR\" \"$FLEET_RECONCILE_QUEUE_FILE\" \"$FLEET_RECONCILE_LIVE_TIDS\" \"$FLEET_RECONCILE_PINNED_TIDS\""
+    ],
+    "call": "run",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "",
+     "FLEETD_HELPER_STRICT": "1",
+     "FLEET_PIPELINE_LOG_DIR": "<TMP>/state",
+     "FLEET_RECONCILE_LIVE_TIDS": "",
+     "FLEET_RECONCILE_PINNED_TIDS": "",
+     "FLEET_RECONCILE_QUEUE_FILE": "<TMP>/state/fleet-default-spawn-queue.jsonl",
+     "FLEET_RECONCILE_SCRIPT": "<TMP>/fleet-lib/fleet-reconcile.sh",
+     "FLEET_RECONCILE_STATE_DIR": "<TMP>/state",
+     "FLEET_RECONCILE_TIDS": "",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 120
+    }
+   }
+  ],
+  "supervisor.Supervisor.reconcile_orphaned_tickets.adopted": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$FLEET_RECONCILE_SCRIPT\" && fleet_reconcile_orphans \"$FLEET_RECONCILE_STATE_DIR\" \"$FLEET_RECONCILE_QUEUE_FILE\" \"$FLEET_RECONCILE_LIVE_TIDS\" \"$FLEET_RECONCILE_PINNED_TIDS\""
+    ],
+    "call": "run",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "",
+     "FLEETD_HELPER_STRICT": "1",
+     "FLEET_PIPELINE_LOG_DIR": "<TMP>/state",
+     "FLEET_RECONCILE_LIVE_TIDS": "TST-12 TST-13",
+     "FLEET_RECONCILE_PINNED_TIDS": "",
+     "FLEET_RECONCILE_QUEUE_FILE": "<TMP>/state/fleet-default-spawn-queue.jsonl",
+     "FLEET_RECONCILE_SCRIPT": "<TMP>/fleet-lib/fleet-reconcile.sh",
+     "FLEET_RECONCILE_STATE_DIR": "<TMP>/state",
+     "FLEET_RECONCILE_TIDS": "",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 120
+    }
+   }
+  ],
+  "supervisor.Supervisor.reconcile_orphaned_tickets.scope": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$FLEET_RECONCILE_SCRIPT\" && fleet_reconcile_orphans \"$FLEET_RECONCILE_STATE_DIR\" \"$FLEET_RECONCILE_QUEUE_FILE\" \"$FLEET_RECONCILE_LIVE_TIDS\" \"$FLEET_RECONCILE_PINNED_TIDS\""
+    ],
+    "call": "run",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "",
+     "FLEETD_HELPER_STRICT": "1",
+     "FLEET_PIPELINE_LOG_DIR": "<TMP>/state",
+     "FLEET_RECONCILE_LIVE_TIDS": "",
+     "FLEET_RECONCILE_PINNED_TIDS": "",
+     "FLEET_RECONCILE_QUEUE_FILE": "<TMP>/state/fleet-default-spawn-queue.jsonl",
+     "FLEET_RECONCILE_SCRIPT": "<TMP>/fleet-lib/fleet-reconcile.sh",
+     "FLEET_RECONCILE_STATE_DIR": "<TMP>/state",
+     "FLEET_RECONCILE_TIDS": "TST-1 TST-2",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 120
+    }
+   }
+  ],
+  "supervisor.Supervisor.stop_epic": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"<TMP>/fleet-lib/fleet-dispatch.sh\" && fleet_stop_initiative \"$FLEET_STOP_EPIC\" \"$FLEET_STOP_REASON\" \"$FLEET_STOP_STATE_DIR\""
+    ],
+    "call": "run",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "",
+     "FLEETD_HELPER_STRICT": "1",
+     "FLEET_PIPELINE_LOG_DIR": "<TMP>/state",
+     "FLEET_STATE_DIR": "<TMP>/state",
+     "FLEET_STOP_EPIC": "TST-100",
+     "FLEET_STOP_REASON": "operator asked",
+     "FLEET_STOP_STATE_DIR": "<TMP>/state",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 300
+    }
+   }
+  ],
+  "supervisor.Supervisor.stop_epic.no_reason": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"<TMP>/fleet-lib/fleet-dispatch.sh\" && fleet_stop_initiative \"$FLEET_STOP_EPIC\" \"$FLEET_STOP_REASON\" \"$FLEET_STOP_STATE_DIR\""
+    ],
+    "call": "run",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "",
+     "FLEETD_HELPER_STRICT": "1",
+     "FLEET_PIPELINE_LOG_DIR": "<TMP>/state",
+     "FLEET_STATE_DIR": "<TMP>/state",
+     "FLEET_STOP_EPIC": "TST-100",
+     "FLEET_STOP_REASON": "",
+     "FLEET_STOP_STATE_DIR": "<TMP>/state",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 300
+    }
+   }
+  ],
+  "supervisor.Supervisor.stop_epic.odd": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"<TMP>/fleet-lib/fleet-dispatch.sh\" && fleet_stop_initiative \"$FLEET_STOP_EPIC\" \"$FLEET_STOP_REASON\" \"$FLEET_STOP_STATE_DIR\""
+    ],
+    "call": "run",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "",
+     "FLEETD_HELPER_STRICT": "1",
+     "FLEET_PIPELINE_LOG_DIR": "<TMP>/state",
+     "FLEET_STATE_DIR": "<TMP>/state",
+     "FLEET_STOP_EPIC": "a b'c\"d$(e)`f`;g*h \u00e9",
+     "FLEET_STOP_REASON": "a b'c\"d$(e)`f`;g*h \u00e9",
+     "FLEET_STOP_STATE_DIR": "<TMP>/state",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 300
+    }
+   }
+  ],
+  "supervisor._emit_verify_failed_retrying": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source <TMP>/plugin/lib/events.sh && emit_event TST-1 verify-failed-retrying '{\"attempt\": 2, \"max\": 3}'"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "supervisor._emit_verify_failed_retrying.default_lib": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source <REPO>/ticket-auto-pipeline/lib/events.sh && emit_event TST-1 verify-failed-retrying '{\"attempt\": 1, \"max\": 3}'"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "supervisor._emit_verify_failed_retrying.none": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source <TMP>/plugin/lib/events.sh && emit_event '' verify-failed-retrying '{\"attempt\": null, \"max\": null}'"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "supervisor._emit_verify_failed_retrying.odd": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source <TMP>/plugin/lib/events.sh && emit_event 'a b'\"'\"'c\"d$(e)`f`;g*h \u00e9' verify-failed-retrying '{\"attempt\": \"a b'\"'\"'c\\\"d$(e)`f`;g*h \\u00e9\", \"max\": 3}'"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "supervisor._notify_gate_held": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$1\" && key=$(fleet_gate_held_key \"$2\" \"$4\" \"$5\"); [ -n \"$key\" ] || key=\"hold:$6\"; fleet_notify_gate_held \"$2\" \"$3\" \"$key\" \"$7\" \"$6\"",
+     "_",
+     "<TMP>/fleet-lib/fleet-notify.sh",
+     "TST-1",
+     "<TMP>/state",
+     "<TMP>/state/TST-1-pipeline.log",
+     "<TMP>/state/TST-1-outbox.jsonl",
+     "hold-1",
+     "complex ticket"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "supervisor._notify_gate_held.odd": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$1\" && key=$(fleet_gate_held_key \"$2\" \"$4\" \"$5\"); [ -n \"$key\" ] || key=\"hold:$6\"; fleet_notify_gate_held \"$2\" \"$3\" \"$key\" \"$7\" \"$6\"",
+     "_",
+     "<TMP>/fleet-lib/fleet-notify.sh",
+     "TST-1",
+     "<TMP>/work space",
+     "<TMP>/work space/TST-1-pipeline.log",
+     "<TMP>/work space/TST-1-outbox.jsonl",
+     "a b'c\"d$(e)`f`;g*h \u00e9",
+     "a b'c\"d$(e)`f`;g*h \u00e9 a b'c\"d$(e)`f`;g*h \u00e9"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "supervisor._notify_gate_held.question": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$1\" && key=$(fleet_gate_held_key \"$2\" \"$4\" \"$5\"); [ -n \"$key\" ] || key=\"hold:$6\"; fleet_notify_gate_held \"$2\" \"$3\" \"$key\" \"$7\" \"$6\"",
+     "_",
+     "<TMP>/fleet-lib/fleet-notify.sh",
+     "TST-1",
+     "<TMP>/state",
+     "<TMP>/state/TST-1-pipeline.log",
+     "<TMP>/state/TST-1-outbox.jsonl",
+     "",
+     "complex ticket Approve the plan."
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "supervisor._notify_gate_stop": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source <TMP>/fleet-lib/fleet-notify.sh && fleet_notify_gate_stop TST-1 <TMP>/state EXEC_NO_ARTIFACT 'no plan'"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "supervisor._notify_gate_stop.env": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source <TMP>/fleet-lib/fleet-notify.sh && fleet_notify_gate_stop TST-1 <TMP>/state EXEC_NO_ARTIFACT ''"
+    ],
+    "call": "run",
+    "env": {
+     "GIVEN": "yes",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "supervisor._notify_gate_stop.no_code": [],
+  "supervisor._notify_gate_stop.none": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source <TMP>/fleet-lib/fleet-notify.sh && fleet_notify_gate_stop '' <TMP>/state EXEC_NO_ARTIFACT ''"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "supervisor._notify_gate_stop.odd": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source <TMP>/fleet-lib/fleet-notify.sh && fleet_notify_gate_stop 'a b'\"'\"'c\"d$(e)`f`;g*h \u00e9' '<TMP>/work space' 'a b'\"'\"'c\"d$(e)`f`;g*h \u00e9' 'a b'\"'\"'c\"d$(e)`f`;g*h \u00e9'"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "supervisor._notify_hold": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source <TMP>/fleet-lib/fleet-notify.sh && fleet_notify_hold TST-1 <TMP>/state created"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "supervisor._notify_hold.none": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source <TMP>/fleet-lib/fleet-notify.sh && fleet_notify_hold '' <TMP>/state ''"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "supervisor._notify_hold.odd": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source <TMP>/fleet-lib/fleet-notify.sh && fleet_notify_hold 'a b'\"'\"'c\"d$(e)`f`;g*h \u00e9' '<TMP>/work space' 'a b'\"'\"'c\"d$(e)`f`;g*h \u00e9'"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "supervisor._notify_worker_event": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source <TMP>/fleet-lib/fleet-notify.sh && fleet_notify_worker_event TST-1 <TMP>/state crashed 'exit 3'"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "supervisor._notify_worker_event.no_detail": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source <TMP>/fleet-lib/fleet-notify.sh && fleet_notify_worker_event TST-1 <TMP>/state dead-lettered ''"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "supervisor._notify_worker_event.none": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source <TMP>/fleet-lib/fleet-notify.sh && fleet_notify_worker_event '' <TMP>/state '' ''"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "supervisor._notify_worker_event.odd": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source <TMP>/fleet-lib/fleet-notify.sh && fleet_notify_worker_event 'a b'\"'\"'c\"d$(e)`f`;g*h \u00e9' '<TMP>/work space' -x 'a b'\"'\"'c\"d$(e)`f`;g*h \u00e9\n2'"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "supervisor._read_confidence_predicted": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$FLEET_FEEDBACK_SCRIPT\" && _fleet_confidence_predicted \"$FLEET_TID\""
+    ],
+    "call": "run",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "",
+     "FLEETD_HELPER_STRICT": "1",
+     "FLEET_FEEDBACK_SCRIPT": "<TMP>/fleet-lib/fleet-feedback.sh",
+     "FLEET_TID": "TST-1",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "supervisor._read_confidence_predicted.no_ticket": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$FLEET_FEEDBACK_SCRIPT\" && _fleet_confidence_predicted \"$FLEET_TID\""
+    ],
+    "call": "run",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "",
+     "FLEETD_HELPER_STRICT": "1",
+     "FLEET_FEEDBACK_SCRIPT": "<TMP>/fleet-lib/fleet-feedback.sh",
+     "FLEET_TID": null,
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ]
+ },
+ "skills-lib-inherited": {
+  "supervisor.DetectionCycle.run": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"<TMP>/fleet-lib/fleet-detect.sh\" && fleet_detect_all \"<TMP>/work space\""
+    ],
+    "call": "run",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "/inherited/skills/lib",
+     "FLEETD_HELPER_STRICT": "1",
+     "FLEETD_SCAN": "1",
+     "FLEET_PIPELINE_LOG_DIR": "<TMP>/work space",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 7
+    }
+   }
+  ],
+  "supervisor.DetectionCycle.run.cache": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"<TMP>/fleet-lib/fleet-detect.sh\" && fleet_detect_all \"<TMP>/state\""
+    ],
+    "call": "run",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "/inherited/skills/lib",
+     "FLEETD_HELPER_STRICT": "1",
+     "FLEETD_SCAN": "1",
+     "FLEET_PIPELINE_LOG_DIR": "<TMP>/state",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 120
+    }
+   }
+  ],
+  "supervisor.DetectionCycle.run.default_lib": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"<REPO>/fleet-controller/lib/fleet-detect.sh\" && fleet_detect_all \"<TMP>/state\""
+    ],
+    "call": "run",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "/inherited/skills/lib",
+     "FLEETD_HELPER_STRICT": "1",
+     "FLEETD_SCAN": "1",
+     "FLEET_PIPELINE_LOG_DIR": "<TMP>/state",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 120
+    }
+   }
+  ],
+  "supervisor.Supervisor._bash_dispatch": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "true"
+    ],
+    "call": "run",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "/inherited/skills/lib",
+     "FLEETD_HELPER_STRICT": "1",
+     "FLEET_PIPELINE_LOG_DIR": "<TMP>/state",
+     "FLEET_STATE_DIR": "<TMP>/state",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 300
+    }
+   }
+  ],
+  "supervisor.Supervisor._bash_dispatch.extra": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "true"
+    ],
+    "call": "run",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "/inherited/skills/lib",
+     "EXTRA": "yes",
+     "FLEETD_HELPER_STRICT": "1",
+     "FLEET_PIPELINE_LOG_DIR": "<TMP>/state",
+     "FLEET_STATE_DIR": "<TMP>/state",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/x"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 5
+    }
+   }
+  ],
+  "supervisor.Supervisor._merge_poll_sweep": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$MERGE_POLL_SCRIPT\" && merge_poll_sweep \"$RUNS_FILE\""
+    ],
+    "call": "run",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "/inherited/skills/lib",
+     "FLEETD_HELPER_STRICT": "1",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "MERGE_POLL_SCRIPT": "<TMP>/plugin/lib/merge-poll.sh",
+     "PATH": "/usr/bin:/bin",
+     "RUNS_FILE": "<TMP>/state/runs.jsonl"
+    },
+    "options": {
+     "capture_output": true,
+     "timeout": 60
+    }
+   }
+  ],
+  "supervisor.Supervisor._merge_poll_sweep.default_lib": [],
+  "supervisor.Supervisor._notify_version_drift": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$1\" && fleet_slack_post \"$2\" \"$3\" \"$4\"",
+     "_",
+     "<TMP>/fleet-lib/fleet-notify.sh",
+     "fleetd-version",
+     "<TMP>/state",
+     "fleetd 1.0.0 runs, 1.1.0 is installed"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "supervisor.Supervisor._notify_version_drift.odd": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$1\" && fleet_slack_post \"$2\" \"$3\" \"$4\"",
+     "_",
+     "<TMP>/fleet-lib/fleet-notify.sh",
+     "fleetd-version",
+     "<TMP>/state",
+     "a b'c\"d$(e)`f`;g*h \u00e9"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "supervisor.Supervisor._score_export_sweep": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$SCORE_EXPORT_SCRIPT\" && run_score_export_sweep \"$RUNS_FILE\""
+    ],
+    "call": "run",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "/inherited/skills/lib",
+     "FLEETD_HELPER_STRICT": "1",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin",
+     "RUNS_FILE": "<TMP>/state/runs.jsonl",
+     "SCORE_EXPORT_SCRIPT": "<REPO>/fleet-controller/lib/run-score-export.sh"
+    },
+    "options": {
+     "capture_output": true,
+     "timeout": 60
+    }
+   }
+  ],
+  "supervisor.Supervisor.dispatch_epic": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"<TMP>/fleet-lib/fleet-dispatch.sh\" && FLEET_DRY_RUN=\"false\" fleet_dispatch_initiative \"$FLEET_DISPATCH_EPIC\" \"$FLEET_DISPATCH_STATE_DIR\""
+    ],
+    "call": "run",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "/inherited/skills/lib",
+     "FLEETD_HELPER_STRICT": "1",
+     "FLEET_DISPATCH_EPIC": "TST-100",
+     "FLEET_DISPATCH_STATE_DIR": "<TMP>/state",
+     "FLEET_PIPELINE_LOG_DIR": "<TMP>/state",
+     "FLEET_STATE_DIR": "<TMP>/state",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 300
+    }
+   }
+  ],
+  "supervisor.Supervisor.dispatch_epic.dry_run": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"<TMP>/fleet-lib/fleet-dispatch.sh\" && FLEET_DRY_RUN=\"true\" fleet_dispatch_initiative \"$FLEET_DISPATCH_EPIC\" \"$FLEET_DISPATCH_STATE_DIR\""
+    ],
+    "call": "run",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "/inherited/skills/lib",
+     "FLEETD_HELPER_STRICT": "1",
+     "FLEET_DISPATCH_EPIC": "TST-100",
+     "FLEET_DISPATCH_STATE_DIR": "<TMP>/state",
+     "FLEET_PIPELINE_LOG_DIR": "<TMP>/state",
+     "FLEET_STATE_DIR": "<TMP>/state",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 300
+    }
+   }
+  ],
+  "supervisor.Supervisor.dispatch_epic.dry_run_resume": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"<TMP>/fleet-lib/fleet-dispatch.sh\" && FLEET_DRY_RUN=\"true\" fleet_dispatch_initiative \"$FLEET_DISPATCH_EPIC\" \"$FLEET_DISPATCH_STATE_DIR\" --resume"
+    ],
+    "call": "run",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "/inherited/skills/lib",
+     "FLEETD_HELPER_STRICT": "1",
+     "FLEET_DISPATCH_EPIC": "a b'c\"d$(e)`f`;g*h \u00e9",
+     "FLEET_DISPATCH_STATE_DIR": "<TMP>/state",
+     "FLEET_PIPELINE_LOG_DIR": "<TMP>/state",
+     "FLEET_STATE_DIR": "<TMP>/state",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 300
+    }
+   }
+  ],
+  "supervisor.Supervisor.dispatch_epic.none": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"<TMP>/fleet-lib/fleet-dispatch.sh\" && FLEET_DRY_RUN=\"false\" fleet_dispatch_initiative \"$FLEET_DISPATCH_EPIC\" \"$FLEET_DISPATCH_STATE_DIR\""
+    ],
+    "call": "run",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "/inherited/skills/lib",
+     "FLEETD_HELPER_STRICT": "1",
+     "FLEET_DISPATCH_EPIC": "None",
+     "FLEET_DISPATCH_STATE_DIR": "<TMP>/state",
+     "FLEET_PIPELINE_LOG_DIR": "<TMP>/state",
+     "FLEET_STATE_DIR": "<TMP>/state",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 300
+    }
+   }
+  ],
+  "supervisor.Supervisor.dispatch_epic.resume": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"<TMP>/fleet-lib/fleet-dispatch.sh\" && FLEET_DRY_RUN=\"false\" fleet_dispatch_initiative \"$FLEET_DISPATCH_EPIC\" \"$FLEET_DISPATCH_STATE_DIR\" --resume"
+    ],
+    "call": "run",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "/inherited/skills/lib",
+     "FLEETD_HELPER_STRICT": "1",
+     "FLEET_DISPATCH_EPIC": "TST-100",
+     "FLEET_DISPATCH_STATE_DIR": "<TMP>/state",
+     "FLEET_PIPELINE_LOG_DIR": "<TMP>/state",
+     "FLEET_STATE_DIR": "<TMP>/state",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 300
+    }
+   }
+  ],
+  "supervisor.Supervisor.reconcile_orphaned_tickets": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$FLEET_RECONCILE_SCRIPT\" && fleet_reconcile_orphans \"$FLEET_RECONCILE_STATE_DIR\" \"$FLEET_RECONCILE_QUEUE_FILE\" \"$FLEET_RECONCILE_LIVE_TIDS\" \"$FLEET_RECONCILE_PINNED_TIDS\""
+    ],
+    "call": "run",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "/inherited/skills/lib",
+     "FLEETD_HELPER_STRICT": "1",
+     "FLEET_PIPELINE_LOG_DIR": "<TMP>/state",
+     "FLEET_RECONCILE_LIVE_TIDS": "",
+     "FLEET_RECONCILE_PINNED_TIDS": "",
+     "FLEET_RECONCILE_QUEUE_FILE": "<TMP>/state/fleet-default-spawn-queue.jsonl",
+     "FLEET_RECONCILE_SCRIPT": "<TMP>/fleet-lib/fleet-reconcile.sh",
+     "FLEET_RECONCILE_STATE_DIR": "<TMP>/state",
+     "FLEET_RECONCILE_TIDS": "",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 120
+    }
+   }
+  ],
+  "supervisor.Supervisor.reconcile_orphaned_tickets.adopted": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$FLEET_RECONCILE_SCRIPT\" && fleet_reconcile_orphans \"$FLEET_RECONCILE_STATE_DIR\" \"$FLEET_RECONCILE_QUEUE_FILE\" \"$FLEET_RECONCILE_LIVE_TIDS\" \"$FLEET_RECONCILE_PINNED_TIDS\""
+    ],
+    "call": "run",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "/inherited/skills/lib",
+     "FLEETD_HELPER_STRICT": "1",
+     "FLEET_PIPELINE_LOG_DIR": "<TMP>/state",
+     "FLEET_RECONCILE_LIVE_TIDS": "TST-12 TST-13",
+     "FLEET_RECONCILE_PINNED_TIDS": "",
+     "FLEET_RECONCILE_QUEUE_FILE": "<TMP>/state/fleet-default-spawn-queue.jsonl",
+     "FLEET_RECONCILE_SCRIPT": "<TMP>/fleet-lib/fleet-reconcile.sh",
+     "FLEET_RECONCILE_STATE_DIR": "<TMP>/state",
+     "FLEET_RECONCILE_TIDS": "",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 120
+    }
+   }
+  ],
+  "supervisor.Supervisor.reconcile_orphaned_tickets.scope": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$FLEET_RECONCILE_SCRIPT\" && fleet_reconcile_orphans \"$FLEET_RECONCILE_STATE_DIR\" \"$FLEET_RECONCILE_QUEUE_FILE\" \"$FLEET_RECONCILE_LIVE_TIDS\" \"$FLEET_RECONCILE_PINNED_TIDS\""
+    ],
+    "call": "run",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "/inherited/skills/lib",
+     "FLEETD_HELPER_STRICT": "1",
+     "FLEET_PIPELINE_LOG_DIR": "<TMP>/state",
+     "FLEET_RECONCILE_LIVE_TIDS": "",
+     "FLEET_RECONCILE_PINNED_TIDS": "",
+     "FLEET_RECONCILE_QUEUE_FILE": "<TMP>/state/fleet-default-spawn-queue.jsonl",
+     "FLEET_RECONCILE_SCRIPT": "<TMP>/fleet-lib/fleet-reconcile.sh",
+     "FLEET_RECONCILE_STATE_DIR": "<TMP>/state",
+     "FLEET_RECONCILE_TIDS": "TST-1 TST-2",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 120
+    }
+   }
+  ],
+  "supervisor.Supervisor.stop_epic": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"<TMP>/fleet-lib/fleet-dispatch.sh\" && fleet_stop_initiative \"$FLEET_STOP_EPIC\" \"$FLEET_STOP_REASON\" \"$FLEET_STOP_STATE_DIR\""
+    ],
+    "call": "run",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "/inherited/skills/lib",
+     "FLEETD_HELPER_STRICT": "1",
+     "FLEET_PIPELINE_LOG_DIR": "<TMP>/state",
+     "FLEET_STATE_DIR": "<TMP>/state",
+     "FLEET_STOP_EPIC": "TST-100",
+     "FLEET_STOP_REASON": "operator asked",
+     "FLEET_STOP_STATE_DIR": "<TMP>/state",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 300
+    }
+   }
+  ],
+  "supervisor.Supervisor.stop_epic.no_reason": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"<TMP>/fleet-lib/fleet-dispatch.sh\" && fleet_stop_initiative \"$FLEET_STOP_EPIC\" \"$FLEET_STOP_REASON\" \"$FLEET_STOP_STATE_DIR\""
+    ],
+    "call": "run",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "/inherited/skills/lib",
+     "FLEETD_HELPER_STRICT": "1",
+     "FLEET_PIPELINE_LOG_DIR": "<TMP>/state",
+     "FLEET_STATE_DIR": "<TMP>/state",
+     "FLEET_STOP_EPIC": "TST-100",
+     "FLEET_STOP_REASON": "",
+     "FLEET_STOP_STATE_DIR": "<TMP>/state",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 300
+    }
+   }
+  ],
+  "supervisor.Supervisor.stop_epic.odd": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"<TMP>/fleet-lib/fleet-dispatch.sh\" && fleet_stop_initiative \"$FLEET_STOP_EPIC\" \"$FLEET_STOP_REASON\" \"$FLEET_STOP_STATE_DIR\""
+    ],
+    "call": "run",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "/inherited/skills/lib",
+     "FLEETD_HELPER_STRICT": "1",
+     "FLEET_PIPELINE_LOG_DIR": "<TMP>/state",
+     "FLEET_STATE_DIR": "<TMP>/state",
+     "FLEET_STOP_EPIC": "a b'c\"d$(e)`f`;g*h \u00e9",
+     "FLEET_STOP_REASON": "a b'c\"d$(e)`f`;g*h \u00e9",
+     "FLEET_STOP_STATE_DIR": "<TMP>/state",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 300
+    }
+   }
+  ],
+  "supervisor._emit_verify_failed_retrying": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source <TMP>/plugin/lib/events.sh && emit_event TST-1 verify-failed-retrying '{\"attempt\": 2, \"max\": 3}'"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "supervisor._emit_verify_failed_retrying.default_lib": [],
+  "supervisor._emit_verify_failed_retrying.none": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source <TMP>/plugin/lib/events.sh && emit_event '' verify-failed-retrying '{\"attempt\": null, \"max\": null}'"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "supervisor._emit_verify_failed_retrying.odd": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source <TMP>/plugin/lib/events.sh && emit_event 'a b'\"'\"'c\"d$(e)`f`;g*h \u00e9' verify-failed-retrying '{\"attempt\": \"a b'\"'\"'c\\\"d$(e)`f`;g*h \\u00e9\", \"max\": 3}'"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "supervisor._notify_gate_held": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$1\" && key=$(fleet_gate_held_key \"$2\" \"$4\" \"$5\"); [ -n \"$key\" ] || key=\"hold:$6\"; fleet_notify_gate_held \"$2\" \"$3\" \"$key\" \"$7\" \"$6\"",
+     "_",
+     "<TMP>/fleet-lib/fleet-notify.sh",
+     "TST-1",
+     "<TMP>/state",
+     "<TMP>/state/TST-1-pipeline.log",
+     "<TMP>/state/TST-1-outbox.jsonl",
+     "hold-1",
+     "complex ticket"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "supervisor._notify_gate_held.odd": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$1\" && key=$(fleet_gate_held_key \"$2\" \"$4\" \"$5\"); [ -n \"$key\" ] || key=\"hold:$6\"; fleet_notify_gate_held \"$2\" \"$3\" \"$key\" \"$7\" \"$6\"",
+     "_",
+     "<TMP>/fleet-lib/fleet-notify.sh",
+     "TST-1",
+     "<TMP>/work space",
+     "<TMP>/work space/TST-1-pipeline.log",
+     "<TMP>/work space/TST-1-outbox.jsonl",
+     "a b'c\"d$(e)`f`;g*h \u00e9",
+     "a b'c\"d$(e)`f`;g*h \u00e9 a b'c\"d$(e)`f`;g*h \u00e9"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "supervisor._notify_gate_held.question": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$1\" && key=$(fleet_gate_held_key \"$2\" \"$4\" \"$5\"); [ -n \"$key\" ] || key=\"hold:$6\"; fleet_notify_gate_held \"$2\" \"$3\" \"$key\" \"$7\" \"$6\"",
+     "_",
+     "<TMP>/fleet-lib/fleet-notify.sh",
+     "TST-1",
+     "<TMP>/state",
+     "<TMP>/state/TST-1-pipeline.log",
+     "<TMP>/state/TST-1-outbox.jsonl",
+     "",
+     "complex ticket Approve the plan."
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "supervisor._notify_gate_stop": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source <TMP>/fleet-lib/fleet-notify.sh && fleet_notify_gate_stop TST-1 <TMP>/state EXEC_NO_ARTIFACT 'no plan'"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "supervisor._notify_gate_stop.env": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source <TMP>/fleet-lib/fleet-notify.sh && fleet_notify_gate_stop TST-1 <TMP>/state EXEC_NO_ARTIFACT ''"
+    ],
+    "call": "run",
+    "env": {
+     "GIVEN": "yes",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "supervisor._notify_gate_stop.no_code": [],
+  "supervisor._notify_gate_stop.none": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source <TMP>/fleet-lib/fleet-notify.sh && fleet_notify_gate_stop '' <TMP>/state EXEC_NO_ARTIFACT ''"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "supervisor._notify_gate_stop.odd": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source <TMP>/fleet-lib/fleet-notify.sh && fleet_notify_gate_stop 'a b'\"'\"'c\"d$(e)`f`;g*h \u00e9' '<TMP>/work space' 'a b'\"'\"'c\"d$(e)`f`;g*h \u00e9' 'a b'\"'\"'c\"d$(e)`f`;g*h \u00e9'"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "supervisor._notify_hold": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source <TMP>/fleet-lib/fleet-notify.sh && fleet_notify_hold TST-1 <TMP>/state created"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "supervisor._notify_hold.none": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source <TMP>/fleet-lib/fleet-notify.sh && fleet_notify_hold '' <TMP>/state ''"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "supervisor._notify_hold.odd": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source <TMP>/fleet-lib/fleet-notify.sh && fleet_notify_hold 'a b'\"'\"'c\"d$(e)`f`;g*h \u00e9' '<TMP>/work space' 'a b'\"'\"'c\"d$(e)`f`;g*h \u00e9'"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "supervisor._notify_worker_event": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source <TMP>/fleet-lib/fleet-notify.sh && fleet_notify_worker_event TST-1 <TMP>/state crashed 'exit 3'"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "supervisor._notify_worker_event.no_detail": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source <TMP>/fleet-lib/fleet-notify.sh && fleet_notify_worker_event TST-1 <TMP>/state dead-lettered ''"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "supervisor._notify_worker_event.none": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source <TMP>/fleet-lib/fleet-notify.sh && fleet_notify_worker_event '' <TMP>/state '' ''"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "supervisor._notify_worker_event.odd": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source <TMP>/fleet-lib/fleet-notify.sh && fleet_notify_worker_event 'a b'\"'\"'c\"d$(e)`f`;g*h \u00e9' '<TMP>/work space' -x 'a b'\"'\"'c\"d$(e)`f`;g*h \u00e9\n2'"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "supervisor._read_confidence_predicted": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$FLEET_FEEDBACK_SCRIPT\" && _fleet_confidence_predicted \"$FLEET_TID\""
+    ],
+    "call": "run",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "/inherited/skills/lib",
+     "FLEETD_HELPER_STRICT": "1",
+     "FLEET_FEEDBACK_SCRIPT": "<TMP>/fleet-lib/fleet-feedback.sh",
+     "FLEET_TID": "TST-1",
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ],
+  "supervisor._read_confidence_predicted.no_ticket": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source \"$FLEET_FEEDBACK_SCRIPT\" && _fleet_confidence_predicted \"$FLEET_TID\""
+    ],
+    "call": "run",
+    "env": {
+     "CLAUDE_SKILLS_LIB": "/inherited/skills/lib",
+     "FLEETD_HELPER_STRICT": "1",
+     "FLEET_FEEDBACK_SCRIPT": "<TMP>/fleet-lib/fleet-feedback.sh",
+     "FLEET_TID": null,
+     "HOME": "<TMP>/home",
+     "LANG": "C",
+     "MARKER": "from-fleetd",
+     "PATH": "/usr/bin:/bin"
+    },
+    "options": {
+     "capture_output": true,
+     "text": true,
+     "timeout": 30
+    }
+   }
+  ]
+ }
+}
