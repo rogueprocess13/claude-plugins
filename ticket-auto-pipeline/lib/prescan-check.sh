@@ -5,6 +5,23 @@
 # -u (nounset) intentionally omitted: Claude Code shell snapshots inject
 # ZSH_VERSION references that trigger false-positive "unbound variable"
 # errors in this bash version when nounset is active.
+# control_git / control_git_legacy: the two names this file uses for git
+# (lib/control-git.sh, control-trust-audit S8). With that file missing both
+# names fail closed (exit 127): git is never run in its place.
+if ! declare -f control_git >/dev/null 2>&1; then
+  if [ -f "$(dirname "${BASH_SOURCE[0]}")/control-git.sh" ]; then
+    # shellcheck source=control-git.sh
+    source "$(dirname "${BASH_SOURCE[0]}")/control-git.sh"
+  fi
+fi
+if ! declare -f control_git >/dev/null 2>&1; then
+  control_git() {
+    echo "control_git: lib/control-git.sh is missing beside ${BASH_SOURCE[0]}: nothing was run in its place" >&2
+    return 127
+  }
+  control_git_legacy() { control_git; }
+fi
+
 set -eo pipefail
 
 # ── Dependency guards ───────────────────────────────────────────────────────────
@@ -153,12 +170,12 @@ _calc_churn_pct() {
   # below must not silently default to whatever's checked out).
   # `|| true`, not `|| echo "0"`: under pipefail a failed git still lets wc
   # print "0", so an echo fallback would yield "0\n0" (GitHub #420).
-  total_files=$(git -C "$repo" ls-files -- "${glob_args[@]}" 2>/dev/null | wc -l || true)
+  total_files=$(control_git "$repo" ls-files -- "${glob_args[@]}" 2>/dev/null | wc -l || true)
   total_files=$(echo "${total_files:-0}" | tr -d ' ')
 
   # Count files changed since base_sha, against the resolved diff target
   # (origin/<target_branch> when one was given and resolvable, else HEAD).
-  changed_files=$(git -C "$repo" diff --name-only "$base_sha" "$diff_ref" -- "${glob_args[@]}" 2>/dev/null | wc -l || true)
+  changed_files=$(control_git "$repo" diff --name-only "$base_sha" "$diff_ref" -- "${glob_args[@]}" 2>/dev/null | wc -l || true)
   changed_files=$(echo "${changed_files:-0}" | tr -d ' ')
 
   if [ "$total_files" = "0" ]; then
@@ -183,8 +200,8 @@ _resolve_diff_ref() {
   local repo="$1" target_branch="${2:-}"
 
   if [ -n "$target_branch" ]; then
-    git -C "$repo" fetch origin "$target_branch" --quiet 2>/dev/null || true
-    if git -C "$repo" rev-parse --verify --quiet "origin/$target_branch" >/dev/null 2>&1; then
+    control_git_legacy -C "$repo" fetch origin "$target_branch" --quiet 2>/dev/null || true
+    if control_git "$repo" rev-parse --verify --quiet "origin/$target_branch" >/dev/null 2>&1; then
       echo "origin/$target_branch"
       return 0
     fi
@@ -337,7 +354,7 @@ _evaluate() {
     return 2
   fi
 
-  if ! git -C "$repo" cat-file -e "$last_sha" 2>/dev/null; then
+  if ! control_git "$repo" cat-file -e "$last_sha" 2>/dev/null; then
     PRESCAN_STATUS="missing"
     PRESCAN_REASON="non_ancestor_sha"
     CHANGED_FILES=""
@@ -352,7 +369,7 @@ _evaluate() {
   # HEAD (old behavior, fully preserved). See _resolve_diff_ref.
   local diff_ref head_sha
   diff_ref=$(_resolve_diff_ref "$repo" "$target_branch")
-  head_sha=$(git -C "$repo" rev-parse "$diff_ref" 2>/dev/null || true)
+  head_sha=$(control_git "$repo" rev-parse "$diff_ref" 2>/dev/null || true)
   if [ "$last_sha" = "$head_sha" ]; then
     _check_dirty "$repo"
     # Even if HEAD hasn't moved, a periodic full re-dive may be needed.
@@ -378,7 +395,7 @@ _evaluate() {
     glob_args+=("--" "$glob")
   done
 
-  changed_files_list=$(git -C "$repo" diff --name-only "$last_sha" "$diff_ref" -- "${glob_args[@]}" 2>/dev/null || true)
+  changed_files_list=$(control_git "$repo" diff --name-only "$last_sha" "$diff_ref" -- "${glob_args[@]}" 2>/dev/null || true)
 
   if [ -z "$changed_files_list" ]; then
     # HEAD moved but no source changes — only non-source files changed.
@@ -419,7 +436,7 @@ _evaluate() {
 _check_dirty() {
   local repo="$1"
   local porcelain
-  porcelain=$(git -C "$repo" status --porcelain 2>/dev/null || true)
+  porcelain=$(control_git "$repo" status --porcelain 2>/dev/null || true)
   if [ -n "$porcelain" ]; then
     DIRTY="true"
     # Append dirty note to reason if not already set
@@ -495,7 +512,7 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
     exit 2
   fi
 
-  if ! git -C "$REPO" rev-parse --git-dir &>/dev/null; then
+  if ! control_git "$REPO" rev-parse --git-dir &>/dev/null; then
     echo "ERROR: not a git repository: $REPO" >&2
     exit 2
   fi

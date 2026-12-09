@@ -62,6 +62,23 @@
 # -u (nounset) intentionally omitted: Claude Code shell snapshots inject
 # ZSH_VERSION references that trigger false-positive "unbound variable"
 # errors in this bash version when nounset is active.
+# control_git / control_git_legacy: the two names this file uses for git
+# (lib/control-git.sh, control-trust-audit S8). With that file missing both
+# names fail closed (exit 127): git is never run in its place.
+if ! declare -f control_git >/dev/null 2>&1; then
+  if [ -f "$(dirname "${BASH_SOURCE[0]}")/control-git.sh" ]; then
+    # shellcheck source=control-git.sh
+    source "$(dirname "${BASH_SOURCE[0]}")/control-git.sh"
+  fi
+fi
+if ! declare -f control_git >/dev/null 2>&1; then
+  control_git() {
+    echo "control_git: lib/control-git.sh is missing beside ${BASH_SOURCE[0]}: nothing was run in its place" >&2
+    return 127
+  }
+  control_git_legacy() { control_git; }
+fi
+
 set -o pipefail
 
 _GR_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -88,12 +105,12 @@ _gr_slug() {
   printf '%s\n' "$u" | awk -F/ 'NF>=2 {print tolower($(NF-1) "/" $NF)}'
 }
 
-_gr_valid_branch() { [ -n "$1" ] && git check-ref-format --branch "$1" >/dev/null 2>&1; }
+_gr_valid_branch() { [ -n "$1" ] && control_git . check-ref-format --branch "$1" >/dev/null 2>&1; }
 
 # git with no hooks, no prompts, no interactive ssh.
 _gr_git() {
   GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND='ssh -oBatchMode=yes' \
-    git -c core.hooksPath=/dev/null "$@"
+    control_git_legacy -c core.hooksPath=/dev/null "$@"
 }
 
 _gr_timeout() {
@@ -136,7 +153,7 @@ _gr_lock_dir() {
 # _gr_user_clone <name> <path> <indexed> <base> — read-only staleness check.
 _gr_user_clone() {
   local name="$1" path="$2" old="$3" base="$4" tip
-  tip=$(git -C "$path" rev-parse --verify -q "refs/remotes/origin/${base}^{commit}" 2>/dev/null) || tip=""
+  tip=$(control_git "$path" rev-parse --verify -q "refs/remotes/origin/${base}^{commit}" 2>/dev/null) || tip=""
   if [ -n "$tip" ] && [ "$tip" = "$old" ]; then
     _gr_log gitnexus-refresh skip "${name}: user clone index already at origin/${base}"
     return 0
@@ -149,7 +166,7 @@ _gr_owned() {
   local name="$1" path="$2" old="$3" base="$4" alias="${5:-}"
   local hint="run: gitnexus analyze ${path}"
 
-  if ! git -C "$path" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  if ! control_git "$path" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     _gr_log gitnexus-refresh skip "${name}: ${path} is not a git work tree"
     return 0
   fi
@@ -173,21 +190,21 @@ _gr_owned() {
     return 0
   fi
 
-  if [ -n "$(git -C "$path" status --porcelain --untracked-files=no -- . ':(exclude).gitnexus' 2>/dev/null)" ]; then
+  if [ -n "$(control_git "$path" status --porcelain --untracked-files=no -- . ':(exclude).gitnexus' 2>/dev/null)" ]; then
     exec {fd}>&-
     _gr_log gitnexus-refresh warn "${name}: index worktree ${path} has local changes, not refreshed — ${hint}"
     return 0
   fi
   if ! GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND='ssh -oBatchMode=yes' \
     _gr_timeout "${GITNEXUS_REFRESH_FETCH_TIMEOUT:-120}" \
-    git -c core.hooksPath=/dev/null -C "$path" fetch --quiet origin "$base" >/dev/null 2>&1 ||
+    git -c core.hooksPath=/dev/null -C "$path" fetch --quiet origin "$base" >/dev/null 2>&1 || # legacy-git: timeout starts a program, so the function name cannot be used here
     ! _gr_git -C "$path" checkout --quiet --detach FETCH_HEAD >/dev/null 2>&1; then
     exec {fd}>&-
     _gr_log gitnexus-refresh warn "${name}: fetch/checkout of origin/${base} failed in ${path} — ${hint}"
     return 0
   fi
   local new
-  new=$(git -C "$path" rev-parse HEAD 2>/dev/null) || new=""
+  new=$(control_git "$path" rev-parse HEAD 2>/dev/null) || new=""
   if [ -n "$old" ] && [ "$old" = "$new" ]; then
     exec {fd}>&-
     _gr_log gitnexus-refresh skip "${name}: index already at ${new:0:7} (origin/${base})"
@@ -280,7 +297,7 @@ _gr_bootstrap() {
     printf '%s\n' "$path"
     return 0
   fi
-  url=$(git -C "$clone" config --get remote.origin.url 2>/dev/null) || url=""
+  url=$(control_git "$clone" config --get remote.origin.url 2>/dev/null) || url=""
   if [ -z "$url" ]; then
     _gr_log gitnexus-refresh warn "${name}: user clone ${clone} has no origin remote, no pipeline index created"
     return 0

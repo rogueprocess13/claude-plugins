@@ -15,6 +15,23 @@
 #   epic_branch_children_done "CRE-100"
 #   epic_branch_open_pr "CRE-100" "/path/to/repo"
 
+# control_git / control_git_legacy: the two names this file uses for git
+# (lib/control-git.sh, control-trust-audit S8). With that file missing both
+# names fail closed (exit 127): git is never run in its place.
+if ! declare -f control_git >/dev/null 2>&1; then
+  if [ -f "$(dirname "${BASH_SOURCE[0]}")/control-git.sh" ]; then
+    # shellcheck source=control-git.sh
+    source "$(dirname "${BASH_SOURCE[0]}")/control-git.sh"
+  fi
+fi
+if ! declare -f control_git >/dev/null 2>&1; then
+  control_git() {
+    echo "control_git: lib/control-git.sh is missing beside ${BASH_SOURCE[0]}: nothing was run in its place" >&2
+    return 127
+  }
+  control_git_legacy() { control_git; }
+fi
+
 # events.sh backs the pr-opened dual-write (via pr-evidence.sh) in epic_branch_open_pr below
 # (tracker-event-vocabulary-and-emitter). Guarded — not every caller of this
 # file has already sourced it, and this library does not enforce its own
@@ -41,7 +58,7 @@ fi
 # a git repository.
 _resolve_repo() {
   local repo_path="${1:-.}"
-  if [ ! -d "$repo_path/.git" ] && ! git -C "$repo_path" rev-parse --git-dir >/dev/null 2>&1; then
+  if [ ! -d "$repo_path/.git" ] && ! control_git "$repo_path" rev-parse --git-dir >/dev/null 2>&1; then
     echo "epic-branch: $repo_path is not a git repository" >&2
     return 1
   fi
@@ -99,11 +116,11 @@ _resolve_ref() {
   local repo_path="$1"
   local branch="$2"
 
-  if git -C "$repo_path" rev-parse --verify --quiet "refs/heads/$branch" >/dev/null 2>&1; then
+  if control_git "$repo_path" rev-parse --verify --quiet "refs/heads/$branch" >/dev/null 2>&1; then
     echo "$branch"
     return 0
   fi
-  if git -C "$repo_path" rev-parse --verify --quiet "refs/remotes/origin/$branch" >/dev/null 2>&1; then
+  if control_git "$repo_path" rev-parse --verify --quiet "refs/remotes/origin/$branch" >/dev/null 2>&1; then
     echo "origin/$branch"
     return 0
   fi
@@ -127,7 +144,7 @@ _epic_branch_has_commits() {
   branch_ref=$(_resolve_ref "$repo_path" "$branch") || return 1
   base_ref=$(_resolve_ref "$repo_path" "$base") || return 1
 
-  count=$(git -C "$repo_path" rev-list --count "$base_ref..$branch_ref" 2>/dev/null) || return 1
+  count=$(control_git "$repo_path" rev-list --count "$base_ref..$branch_ref" 2>/dev/null) || return 1
   [ "${count:-0}" -gt 0 ]
 }
 
@@ -138,12 +155,12 @@ _branch_exists() {
   local branch="$2"
 
   # Check local
-  if git -C "$repo_path" rev-parse --verify "$branch" >/dev/null 2>&1; then
+  if control_git "$repo_path" rev-parse --verify "$branch" >/dev/null 2>&1; then
     return 0
   fi
 
   # Check remote
-  if git -C "$repo_path" rev-parse --verify "origin/$branch" >/dev/null 2>&1; then
+  if control_git "$repo_path" rev-parse --verify "origin/$branch" >/dev/null 2>&1; then
     return 0
   fi
 
@@ -159,16 +176,16 @@ _base_advanced() {
   local base_branch="$3"
 
   # Ensure both refs exist
-  git -C "$repo_path" rev-parse --verify "$epic_branch" >/dev/null 2>&1 || return 1
-  git -C "$repo_path" rev-parse --verify "origin/$base_branch" >/dev/null 2>&1 || return 1
+  control_git "$repo_path" rev-parse --verify "$epic_branch" >/dev/null 2>&1 || return 1
+  control_git "$repo_path" rev-parse --verify "origin/$base_branch" >/dev/null 2>&1 || return 1
 
   # merge-base of epic and origin/base
   local merge_base
-  merge_base=$(git -C "$repo_path" merge-base "$epic_branch" "origin/$base_branch" 2>/dev/null) || return 1
+  merge_base=$(control_git "$repo_path" merge-base "$epic_branch" "origin/$base_branch" 2>/dev/null) || return 1
 
   # Base HEAD
   local base_head
-  base_head=$(git -C "$repo_path" rev-parse "origin/$base_branch" 2>/dev/null) || return 1
+  base_head=$(control_git "$repo_path" rev-parse "origin/$base_branch" 2>/dev/null) || return 1
 
   # Advanced if base HEAD differs from merge-base
   [ "$base_head" != "$merge_base" ]
@@ -244,7 +261,7 @@ ensure_epic_branch() {
   local base="$_DIRECTIVE_BASE"
 
   # Fetch origin to get latest refs
-  git -C "$repo_path" fetch origin 2>/dev/null || true
+  control_git_legacy -C "$repo_path" fetch origin 2>/dev/null || true
 
   # Already exists?
   if _branch_exists "$repo_path" "$branch"; then
@@ -260,7 +277,7 @@ ensure_epic_branch() {
   # Create the branch as a plain ref — no checkout. The shared clone may be
   # used concurrently by other processes; branch creation must never move
   # its checked-out HEAD or touch its working tree.
-  if ! git -C "$repo_path" branch "$branch" "origin/$base" >/dev/null 2>&1; then
+  if ! control_git_legacy -C "$repo_path" branch "$branch" "origin/$base" >/dev/null 2>&1; then
     echo "epic-branch: failed to create branch '$branch' from '$base'" >&2
     return 1
   fi
@@ -278,8 +295,8 @@ ensure_epic_branch() {
   # carry objects after all. Accepted: epic bases are develop/main, which are
   # not rewound; set EPIC_BRANCH_PUSH_VERIFY=true where that is not true.
   local _new_sha _base_sha _zero_commit=false
-  _new_sha=$(git -C "$repo_path" rev-parse "$branch" 2>/dev/null) || _new_sha=""
-  _base_sha=$(git -C "$repo_path" rev-parse "origin/$base" 2>/dev/null) || _base_sha=""
+  _new_sha=$(control_git "$repo_path" rev-parse "$branch" 2>/dev/null) || _new_sha=""
+  _base_sha=$(control_git "$repo_path" rev-parse "origin/$base" 2>/dev/null) || _base_sha=""
   if [ -n "$_new_sha" ] && [ "$_new_sha" = "$_base_sha" ]; then
     _zero_commit=true
   fi
@@ -307,8 +324,8 @@ ensure_epic_branch() {
   # captured, not discarded: the reason (hook rejection, auth, non-fast-forward)
   # is the only thing that makes this failure diagnosable upstream.
   local push_err
-  if ! push_err=$(git -C "$repo_path" "${push_args[@]}" 2>&1); then
-    git -C "$repo_path" branch -D "$branch" >/dev/null 2>&1 || true
+  if ! push_err=$(control_git_legacy -C "$repo_path" "${push_args[@]}" 2>&1); then
+    control_git_legacy -C "$repo_path" branch -D "$branch" >/dev/null 2>&1 || true
     local push_reason
     push_reason=$(printf '%s' "$push_err" | tail -3 | tr '\n' ' ')
     echo "epic-branch: failed to push branch '$branch' to origin: ${push_reason}" >&2
@@ -374,7 +391,7 @@ epic_branch_sync() {
   local base="$_DIRECTIVE_BASE"
 
   # Fetch latest from origin
-  git -C "$repo_path" fetch origin 2>/dev/null || {
+  control_git_legacy -C "$repo_path" fetch origin 2>/dev/null || {
     echo "epic-branch: fetch failed for $epic_id" >&2
     return 1
   }
@@ -398,10 +415,10 @@ epic_branch_sync() {
 
   # Checkout the epic branch in the main repo (not a worktree)
   local original_branch
-  original_branch=$(git -C "$repo_path" rev-parse --abbrev-ref HEAD 2>/dev/null)
+  original_branch=$(control_git "$repo_path" rev-parse --abbrev-ref HEAD 2>/dev/null)
 
   # Switch to epic branch, merge base, push result
-  git -C "$repo_path" checkout "$branch" >/dev/null 2>&1 || {
+  control_git_legacy -C "$repo_path" checkout "$branch" >/dev/null 2>&1 || {
     echo "epic-branch: failed to checkout '$branch' for sync" >&2
     return 1
   }
@@ -409,25 +426,25 @@ epic_branch_sync() {
   # Merge origin/base into the epic branch. Never rebase — this is a published
   # branch that worktrees are based on.
   local merge_output
-  merge_output=$(git -C "$repo_path" merge "origin/$base" 2>&1) || {
+  merge_output=$(control_git_legacy -C "$repo_path" merge "origin/$base" 2>&1) || {
     # Conflict — abort merge, leave branch untouched
     echo "epic-branch: merge conflict syncing '$branch' with 'origin/$base': $merge_output" >&2
-    git -C "$repo_path" merge --abort 2>/dev/null || true
+    control_git_legacy -C "$repo_path" merge --abort 2>/dev/null || true
     # Return to original branch if possible
-    git -C "$repo_path" checkout "$original_branch" >/dev/null 2>&1 || true
+    control_git_legacy -C "$repo_path" checkout "$original_branch" >/dev/null 2>&1 || true
     return 1
   }
 
   # Push the merged result (NOT force-pushed)
-  if ! git -C "$repo_path" push origin "$branch" >/dev/null 2>&1; then
+  if ! control_git_legacy -C "$repo_path" push origin "$branch" >/dev/null 2>&1; then
     echo "epic-branch: failed to push merged '$branch'" >&2
     # Return to original branch
-    git -C "$repo_path" checkout "$original_branch" >/dev/null 2>&1 || true
+    control_git_legacy -C "$repo_path" checkout "$original_branch" >/dev/null 2>&1 || true
     return 1
   fi
 
   # Return to original branch
-  git -C "$repo_path" checkout "$original_branch" >/dev/null 2>&1 || true
+  control_git_legacy -C "$repo_path" checkout "$original_branch" >/dev/null 2>&1 || true
 
   echo "epic-branch: synced '$branch' with 'origin/$base' for epic $epic_id"
   return 0
@@ -571,9 +588,9 @@ epic_branch_open_pr() {
 
   # Check if a PR already exists for this branch→base pair
   local remote_url repo_slug existing_pr
-  remote_url=$(git -C "$repo_path" remote get-url origin 2>/dev/null || echo "")
+  remote_url=$(control_git "$repo_path" remote get-url origin 2>/dev/null || echo "")
   repo_slug=$(echo "$remote_url" | sed 's|.*[:/]\([^/]*/[^/]*\)\.git.*|\1|')
-  existing_pr=$(gh pr list --repo "$repo_slug" \
+  existing_pr=$(GH_PROMPT_DISABLED=1 GH_PAGER=cat gh pr list --repo "$repo_slug" \
     --head "$branch" --base "$base" --json number --jq '.[0].number // empty' 2>/dev/null)
 
   if [ -n "$existing_pr" ]; then
@@ -613,7 +630,7 @@ EOF
   )
 
   local _pr_url
-  if ! _pr_url=$(gh pr create --repo "$repo_slug" \
+  if ! _pr_url=$(GH_PROMPT_DISABLED=1 GH_PAGER=cat gh pr create --repo "$repo_slug" \
     --head "$branch" --base "$base" \
     --title "$pr_title" --body "$pr_body" 2>/dev/null); then
     echo "epic-branch: failed to open integration PR for epic $epic_id" >&2
@@ -704,6 +721,7 @@ EODESC
 
   # ── _branch_exists tests ──────────────────────────────────────────────────
 
+  # trust-ok-begin: self-test fixture: a throwaway repository under mktemp, only with --self-test
   test_repo=$(mktemp -d)
   git -C "$test_repo" init -b main 2>/dev/null || git -C "$test_repo" init
   git -C "$test_repo" config user.email "test@test.com"
@@ -757,6 +775,7 @@ EODESC
   ! _resolve_repo "$bad_repo" >/dev/null 2>&1 && echo "PASS: resolve_repo rejects non-git dir" || echo "FAIL: resolve_repo should reject non-git dir"
   rm -rf "$bad_repo"
 
+  # trust-ok-end
   echo "Self-tests complete."
   exit 0
 fi

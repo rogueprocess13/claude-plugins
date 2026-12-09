@@ -43,6 +43,23 @@
 # -u (nounset) intentionally omitted: Claude Code shell snapshots inject
 # ZSH_VERSION references that trigger false-positive "unbound variable"
 # errors in this bash version when nounset is active.
+# control_git / control_git_legacy: the two names this file uses for git
+# (lib/control-git.sh, control-trust-audit S8). With that file missing both
+# names fail closed (exit 127): git is never run in its place.
+if ! declare -f control_git >/dev/null 2>&1; then
+  if [ -f "$(dirname "${BASH_SOURCE[0]}")/control-git.sh" ]; then
+    # shellcheck source=control-git.sh
+    source "$(dirname "${BASH_SOURCE[0]}")/control-git.sh"
+  fi
+fi
+if ! declare -f control_git >/dev/null 2>&1; then
+  control_git() {
+    echo "control_git: lib/control-git.sh is missing beside ${BASH_SOURCE[0]}: nothing was run in its place" >&2
+    return 127
+  }
+  control_git_legacy() { control_git; }
+fi
+
 set -eo pipefail
 
 _OTC_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -135,10 +152,10 @@ _dir_status() {
   }
 
   local tracked_count untracked_count ignored_count modified
-  tracked_count=$(git ls-files -- "$dir" 2>/dev/null | wc -l | tr -d ' ')
-  untracked_count=$(git status --porcelain --ignored -- "$dir" 2>/dev/null | grep -c '^??' || true)
+  tracked_count=$(control_git . ls-files -- "$dir" 2>/dev/null | wc -l | tr -d ' ')
+  untracked_count=$(control_git . status --porcelain --ignored -- "$dir" 2>/dev/null | grep -c '^??' || true)
   untracked_count="${untracked_count:-0}"
-  ignored_count=$(git status --porcelain --ignored -- "$dir" 2>/dev/null | grep -c '^!!' || true)
+  ignored_count=$(control_git . status --porcelain --ignored -- "$dir" 2>/dev/null | grep -c '^!!' || true)
   ignored_count="${ignored_count:-0}"
 
   # A tracked file with an uncommitted modification (unstaged OR staged) is
@@ -149,9 +166,9 @@ _dir_status() {
   # a tracked-but-modified file shows as ` M`/`M ` there, which neither
   # counter catches, so it needs its own check.
   modified=0
-  git diff --quiet -- "$dir" 2>/dev/null || modified=1
+  control_git . diff --quiet -- "$dir" 2>/dev/null || modified=1
   if [ "$modified" -eq 0 ]; then
-    git diff --cached --quiet -- "$dir" 2>/dev/null || modified=1
+    control_git . diff --cached --quiet -- "$dir" 2>/dev/null || modified=1
   fi
 
   if [ "$tracked_count" -gt 0 ] && [ "$untracked_count" -eq 0 ] && [ "$modified" -eq 0 ]; then
@@ -192,7 +209,7 @@ _cmd_commit() {
   # glob) prefix stripping so a repo path containing shell glob characters
   # can't produce a false accept.
   local repo_root resolved prefix rest
-  repo_root=$(git rev-parse --show-toplevel)
+  repo_root=$(control_git . rev-parse --show-toplevel)
   resolved=$(realpath -m -- "$dir" 2>/dev/null || true)
   prefix="${repo_root%/}/openspec/changes/"
   rest="${resolved#"$prefix"}"
@@ -210,16 +227,16 @@ _cmd_commit() {
   # convention that predates this durability requirement. The tickets repo
   # is the designated durable home for these artifacts regardless of that
   # ignore rule — see file header.
-  git add -f -- "$dir"
+  control_git_legacy add -f -- "$dir"
 
-  if git diff --cached --quiet -- "$dir"; then
+  if control_git . diff --cached --quiet -- "$dir"; then
     echo "OPENSPEC_COMMIT_STATUS=noop"
     hb_gate "openspec-tracking" "ok" "already tracked, nothing to commit" \
       "{\"ticket\":\"$ticket_id\",\"dir\":\"$dir\"}" 2>/dev/null || true
     return 0
   fi
 
-  git commit -q -m "docs(${ticket_id}): commit openspec change for durability" -- "$dir"
+  control_git_legacy commit -q -m "docs(${ticket_id}): commit openspec change for durability" -- "$dir"
   echo "OPENSPEC_COMMIT_STATUS=committed"
   hb_gate "openspec-tracking" "ok" "committed openspec change" \
     "{\"ticket\":\"$ticket_id\",\"dir\":\"$dir\"}" 2>/dev/null || true
@@ -368,7 +385,7 @@ _cmd_assert_warn() {
   {
     printf '\n### %s — plan artifact durability warning\n' "$(date +%Y-%m-%d)"
     printf -- '- ⚠️ openspec change for %s is not durably tracked in the tickets repo (status:\n' "$ticket_id"
-    printf '  %s). It is one `git clean` from loss. Fix with:\n' "${status:-unknown}"
+    printf '  %s). It is one `git clean` from loss. Fix with:\n' "${status:-unknown}" # trust-ok: printed text, not a command
     printf '  `bash ~/.claude/skills/lib/openspec-tracking-check.sh commit "%s" "%s"`\n' "$change_dir" "$ticket_id"
     printf '  from the tickets repo root.\n'
   } >>"$td/notes.md" || echo "WARN: could not append the durability warning to $td/notes.md" >&2
@@ -392,7 +409,7 @@ _cmd_audit() {
     esac
   done
 
-  git -C "$root" rev-parse --is-inside-work-tree >/dev/null 2>&1 || {
+  control_git "$root" rev-parse --is-inside-work-tree >/dev/null 2>&1 || {
     echo "ERROR: not inside a git repo: $root" >&2
     return 2
   }

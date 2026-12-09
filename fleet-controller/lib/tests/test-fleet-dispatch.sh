@@ -1086,6 +1086,79 @@ test_multi_repo_creation_failure_gate_stops() {
   return 0
 }
 
+# control-trust-audit S8: with a pipeline lib that has no control-git.sh
+# (older than 0.198.0, or a half-copied one) fleet-dispatch.sh never runs git
+# in the wrapper's place. It says so once when sourced and refuses the epic,
+# on stdout too, instead of finding "no repositories" and enqueueing children
+# with no branch check.
+_lib_tree_without_control_git() { # <dest> <keep the stand-in snippet: yes|no>
+  local dest="$1" keep="$2" f
+  mkdir -p "$dest/fleet-controller/lib" "$dest/ticket-auto-pipeline/lib" "$dest/home"
+  cp "$LIB_DIR"/*.sh "$dest/fleet-controller/lib/"
+  cp -r "$TAP_LIB_DIR"/*.sh "$TAP_LIB_DIR/board-drivers" "$dest/ticket-auto-pipeline/lib/" 2>/dev/null || true
+  mkdir -p "$dest/ticket-auto-pipeline/skills"
+  cp -r "$TAP_LIB_DIR/../skills/ticket-flow" "$dest/ticket-auto-pipeline/skills/"
+  rm -f "$dest/ticket-auto-pipeline/lib/control-git.sh"
+  if [ "$keep" = "no" ]; then
+    # An older epic-branch.sh: plain names, no stand-in.
+    for f in "$dest/ticket-auto-pipeline/lib"/*.sh; do
+      sed -i '/^if ! declare -f control_git/,/^fi$/d' "$f"
+    done
+  fi
+}
+
+_control_git_missing_case() { # <keep>
+  local ws tree out err
+  ws=$(_setup_workspace)
+  tree="${ws}/tree"
+  _lib_tree_without_control_git "$tree" "$1"
+  local repos_root="${ws}/repos"
+  _make_multi_repo_root "$repos_root"
+  local calls_file="${ws}/calls.log"
+  : >"$calls_file"
+  out=$(HOME="$tree/home" bash -c "
+    FLEET_DRY_RUN=true FLEET_INSTANCE_ID=test-cg-missing
+    REPOS_ROOT='$repos_root'
+    source '$tree/ticket-auto-pipeline/lib/manifest-write.sh'
+    source '$tree/fleet-controller/lib/fleet-dispatch.sh'
+    $(declare -f _mock_branch_ops)
+    _mock_branch_ops '$calls_file'
+    $(declare -f _seed_epic _seed_readiness _seed_child _seed_with_children_fixture)
+    _seed_with_children_fixture '$repos_root'
+    echo \"FLAG=\${_FLEET_CONTROL_GIT_MISSING}\"
+    control_git '$repos_root/repo-a' rev-parse HEAD; echo \"RC=\$?\"
+    fleet_dispatch_initiative 'INIT-42' '$ws'
+  " 2>"${ws}/err" || true)
+  err=$(cat "${ws}/err")
+  grep -q "^FLAG=1$" <<<"$out" || {
+    echo "flag not set; out: $out err: $err" >&2
+    return 1
+  }
+  grep -q "^RC=127$" <<<"$out" || {
+    echo "stand-in did not return 127; out: $out" >&2
+    return 1
+  }
+  grep -q "fleet-dispatch: control_git is missing" <<<"$err" || {
+    echo "no source-time stderr line; err: $err" >&2
+    return 1
+  }
+  grep -q "^CONTROL_GIT_UNAVAILABLE: initiative INIT-42" <<<"$out" || {
+    echo "refusal not on stdout; out: $out" >&2
+    return 1
+  }
+  grep -q "CONTROL_GIT_UNAVAILABLE: initiative INIT-42" <<<"$err" || {
+    echo "refusal not on stderr; err: $err" >&2
+    return 1
+  }
+  if grep -q "would enqueue" <<<"$out" || [ -s "$calls_file" ]; then
+    echo "dispatch went on; out: $out calls: $(cat "$calls_file")" >&2
+    return 1
+  fi
+  return 0
+}
+test_control_git_missing_older_pipeline_lib_refuses_epic() { _control_git_missing_case no; }
+test_control_git_missing_half_copied_lib_refuses_epic() { _control_git_missing_case yes; }
+
 # GH #381: the gate-stop must reach STDOUT. supervisor.py's dispatch_epic
 # reports the last stdout line as the /dispatch response message, so a
 # stderr-only gate-stop rendered as a clean empty no-op — the failure was
@@ -1736,6 +1809,8 @@ _run "dispatch_enqueues_despite_torn_queue_line" test_dispatch_enqueues_despite_
 _run "multi_repo_creation_covers_all_repos" test_multi_repo_creation_covers_all_repos
 _run "multi_repo_creation_failure_gate_stops" test_multi_repo_creation_failure_gate_stops
 _run "multi_repo_sync_failure_does_not_block" test_multi_repo_sync_failure_does_not_block
+_run "control_git_missing_older_pipeline_lib_refuses_epic" test_control_git_missing_older_pipeline_lib_refuses_epic
+_run "control_git_missing_half_copied_lib_refuses_epic" test_control_git_missing_half_copied_lib_refuses_epic
 _run "epic_branch_gate_stop_reaches_stdout" test_epic_branch_gate_stop_reaches_stdout
 _run "priority_urgent_before_low" test_priority_urgent_before_low
 _run "priority_no_priority_sorts_last" test_priority_no_priority_sorts_last_not_first

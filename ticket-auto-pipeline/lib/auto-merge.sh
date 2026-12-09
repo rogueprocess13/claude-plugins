@@ -267,7 +267,7 @@ main() {
   # 5. Head ref — always read, fail closed. First the integration-PR guard,
   # then the PR must be this ticket's own (head == recorded ticket branch).
   local head rc=0
-  head=$(gh pr view "$pr_num" "${repo_args[@]}" --json headRefName --jq '.headRefName' 2>/dev/null) || rc=$?
+  head=$(GH_PROMPT_DISABLED=1 GH_PAGER=cat gh pr view "$pr_num" "${repo_args[@]}" --json headRefName --jq '.headRefName' 2>/dev/null) || rc=$?
   if [ "$rc" -ne 0 ] || [ -z "$head" ]; then
     _am_log skip "PR_HEAD_UNREADABLE: could not read PR ${pr_num} head ref, not auto-merging"
     _am_out skipped "could not read PR ${pr_num} head ref"
@@ -290,7 +290,7 @@ main() {
   fi
 
   # 6. Merge (soft failure).
-  if gh pr merge "$pr_num" "${repo_args[@]}" --squash --auto >/dev/null 2>&1; then
+  if GH_PROMPT_DISABLED=1 GH_PAGER=cat gh pr merge "$pr_num" "${repo_args[@]}" --squash --auto >/dev/null 2>&1; then
     _am_log "done" "$pr_num"
     _am_out merged "merged ${pr_num}"
     return 0

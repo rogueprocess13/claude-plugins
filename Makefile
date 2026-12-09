@@ -385,6 +385,9 @@ test-lib:
 	bash ticket-auto-pipeline/lib/tests/test-plog.sh
 	bash ticket-auto-pipeline/lib/tests/test-verify-carry.sh
 	bash ticket-auto-pipeline/lib/tests/test-log-route.sh
+	# control-trust-audit S8: the read-only git wrapper and the static rule
+	bash ticket-auto-pipeline/lib/tests/test-control-git.sh
+	bash ticket-auto-pipeline/lib/tests/test-control-git-static.sh
 	bash ticket-auto-pipeline/lib/tests/test-ticket-tmp.sh
 	bash ticket-auto-pipeline/lib/tests/test-tmp-trust.sh
 	bash ticket-auto-pipeline/lib/tests/test-skill-ref.sh

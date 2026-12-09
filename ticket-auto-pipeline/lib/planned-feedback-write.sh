@@ -11,6 +11,23 @@
 #
 # Sourceable library — no set -euo pipefail.
 
+# control_git / control_git_legacy: the two names this file uses for git
+# (lib/control-git.sh, control-trust-audit S8). With that file missing both
+# names fail closed (exit 127): git is never run in its place.
+if ! declare -f control_git >/dev/null 2>&1; then
+  if [ -f "$(dirname "${BASH_SOURCE[0]}")/control-git.sh" ]; then
+    # shellcheck source=control-git.sh
+    source "$(dirname "${BASH_SOURCE[0]}")/control-git.sh"
+  fi
+fi
+if ! declare -f control_git >/dev/null 2>&1; then
+  control_git() {
+    echo "control_git: lib/control-git.sh is missing beside ${BASH_SOURCE[0]}: nothing was run in its place" >&2
+    return 127
+  }
+  control_git_legacy() { control_git; }
+fi
+
 # manifest-read.sh backs the planned-ticket check below (tracker-planner-and-
 # fallback-cutover, 3.14 sweep). Guarded — not every caller of this file has
 # already sourced it.
@@ -325,22 +342,22 @@ _pfw_git_ref_ok() {
 # branch; the head is the ticket branch, else its remote ref.
 _pfw_repo_diff() {
   local dir="$1" branch="$2" base="$3" head_ref="" base_ref=""
-  git -C "$dir" rev-parse --git-dir >/dev/null 2>&1 || return 0
-  if git -C "$dir" rev-parse --verify -q "${branch}^{commit}" >/dev/null 2>&1; then
+  control_git "$dir" rev-parse --git-dir >/dev/null 2>&1 || return 0
+  if control_git "$dir" rev-parse --verify -q "${branch}^{commit}" >/dev/null 2>&1; then
     head_ref="$branch"
-  elif git -C "$dir" rev-parse --verify -q "origin/${branch}^{commit}" >/dev/null 2>&1; then
+  elif control_git "$dir" rev-parse --verify -q "origin/${branch}^{commit}" >/dev/null 2>&1; then
     head_ref="origin/$branch"
   else
     return 0
   fi
-  if git -C "$dir" rev-parse --verify -q "origin/${base}^{commit}" >/dev/null 2>&1; then
+  if control_git "$dir" rev-parse --verify -q "origin/${base}^{commit}" >/dev/null 2>&1; then
     base_ref="origin/$base"
-  elif git -C "$dir" rev-parse --verify -q "${base}^{commit}" >/dev/null 2>&1; then
+  elif control_git "$dir" rev-parse --verify -q "${base}^{commit}" >/dev/null 2>&1; then
     base_ref="$base"
   else
     return 0
   fi
-  git -C "$dir" diff --name-only "${base_ref}...${head_ref}" 2>/dev/null
+  control_git "$dir" diff --name-only "${base_ref}...${head_ref}" 2>/dev/null
 }
 
 # _pfw_files_changed <TID> <LOG_FILE>

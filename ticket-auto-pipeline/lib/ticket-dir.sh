@@ -15,6 +15,23 @@
 #   ticket-dir.sh artifact-type <log_file> [<notes_path>]
 #   ticket-dir.sh layout [<root>] [--row]
 
+# control_git / control_git_legacy: the two names this file uses for git
+# (lib/control-git.sh, control-trust-audit S8). With that file missing both
+# names fail closed (exit 127): git is never run in its place.
+if ! declare -f control_git >/dev/null 2>&1; then
+  if [ -f "$(dirname "${BASH_SOURCE[0]}")/control-git.sh" ]; then
+    # shellcheck source=control-git.sh
+    source "$(dirname "${BASH_SOURCE[0]}")/control-git.sh"
+  fi
+fi
+if ! declare -f control_git >/dev/null 2>&1; then
+  control_git() {
+    echo "control_git: lib/control-git.sh is missing beside ${BASH_SOURCE[0]}: nothing was run in its place" >&2
+    return 127
+  }
+  control_git_legacy() { control_git; }
+fi
+
 _TICKET_DIR_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 if [ -f "$_TICKET_DIR_DIR/error-handler.sh" ]; then
   source "$_TICKET_DIR_DIR/error-handler.sh"
@@ -61,7 +78,7 @@ tickets_root_layout() {
     echo "missing"
     return 1
   }
-  top=$(git -C "$root" rev-parse --show-toplevel 2>/dev/null) || top=""
+  top=$(control_git "$root" rev-parse --show-toplevel 2>/dev/null) || top=""
   if [ -z "$top" ]; then
     echo "plain"
     return 0
@@ -82,9 +99,9 @@ tickets_root_layout_row() {
   local root="${1:-.}" layout
   layout=$(tickets_root_layout "$root") || true
   case "$layout" in
-  git) echo "ok|git repo|supported: plans under openspec/changes/ are committed here; verify never builds a worktree of it" ;;
+  git) echo "ok|git repo|supported: plans under openspec/changes/ are committed here; verify never builds a worktree of it" ;; # trust-ok: output text, not a command
   plain) echo "ok|plain directory|supported: plans under openspec/changes/ are used but not committed (no git history for them)" ;;
-  nested) echo "warn|inside another git repo|UNSUPPORTED: the tickets root must be its own git repo (git init here) or lie outside every git work tree; plans cannot be committed" ;;
+  nested) echo "warn|inside another git repo|UNSUPPORTED: the tickets root must be its own git repo (git init here) or lie outside every git work tree; plans cannot be committed" ;; # trust-ok: output text, not a command
   *) echo "warn|not a directory|UNSUPPORTED: tickets root not found" ;;
   esac
 }

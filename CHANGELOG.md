@@ -17,6 +17,27 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.198.0 / fleet-controller 0.93.0 (2026-12-09) — control-run scripts read git through one read-only wrapper; write and network git has one counted name
+
+**Not a security boundary.** fleetd and its workers are one Linux user. This is a seam and a list of what is left (`fleet-controller/docs/control-trust-debt.md`, section 3). **Upgrade both plugins together**: fleet-controller 0.93.0 needs ticket-auto-pipeline 0.198.0.
+
+- **`control_git <repo> <command>`** (`ticket-auto-pipeline/lib/control-git.sh`). Read-only commands only: `rev-parse`, `rev-list`, `merge-base`, `ls-files`, `check-ref-format`, `cat-file -e|-t`, `diff --name-only|--quiet`, `status --porcelain`, `remote get-url`, `config --get <name>`. Anything else is refused (one stderr line, exit 126, git not started). No setting.
+- **`control_git_legacy`** is plain `git "$@"`: the one name for the 23 write and network calls control still runs in worker repositories (`epic-branch.sh` 12, `worktree.sh` 6, `gitnexus-refresh.sh` 2, `openspec-tracking-check.sh` 2, `prescan-check.sh` 1). Same arguments, environment, hooks and configuration as before.
+- **Static test** (`lib/tests/test-control-git-static.sh`). A direct `git` in a control-run script fails. The legacy count is a baseline that may only go down. Worker-only and person-only scripts are listed with a reason.
+- **Moved to the two names:** `epic-branch.sh`, `worktree.sh`, `config.sh`, `ticket-dir.sh`, `planned-feedback-write.sh`, `prescan-check.sh`, `verify-carry.sh`, `pr-evidence.sh`, `openspec-tracking-check.sh`, `gitnexus-refresh.sh`, and fleet's `fleet-dispatch.sh`. The same test runs recorded the same git commands in the same order before and after; a wrapped call that used the current folder now names it (`-C .`).
+
+**What changes on the default path** (owner-approved 2026-12-09):
+
+1. A wrapped read runs no hook, no file-monitor program (`core.fsmonitor`), no pager, no external diff or textconv program, and ignores replace refs. A repository that relied on one of these for a read by the pipeline's own scripts gets plain git's answer without it.
+2. A wrapped read takes no optional lock (`GIT_OPTIONAL_LOCKS=0`: `status` no longer refreshes the index on disk), never prompts, and in a partial clone does not fetch a missing object (it fails where plain git went to the network; git 2.45 and newer).
+3. A wrapped read ignores an inherited `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_EXTERNAL_DIFF`, `GIT_SSH`, `GIT_SSH_COMMAND` and `GIT_PROXY_COMMAND`. The repository is always the one named.
+4. `worktree.sh`, `ticket-dir.sh`, `config.sh`, `verify-carry.sh` and `pr-evidence.sh` also run inside workers; their reads are wrapped there too.
+5. Every `gh` call of these scripts and of fleetd's merge step sets `GH_PROMPT_DISABLED=1` and `GH_PAGER=cat`. `GH_CONFIG_DIR` and `GH_HOST` are not touched.
+6. **New refusal `CONTROL_GIT_UNAVAILABLE`.** With a pipeline lib that has no `control-git.sh` (older than 0.198.0), `fleet-dispatch.sh` never runs git in the wrapper's place: one stderr line when it is sourced, and every epic is refused on stdout and stderr with no child enqueued. A lib file without `control-git.sh` beside it defines stand-ins that return 127.
+7. The ten lib files source `control-git.sh` when they are sourced. `gitnexus-refresh.sh` reads the remote URL with `config --get` through the wrapper.
+
+**Not done here:** the repository's own configuration (remote URL, `insteadOf`) still applies to a wrapped read; the repository name `gh --repo` gets still comes from a worker repository or the log; epic branch work still runs in worker repositories. Each has an owner phase on the debt page.
+
 ## fleet-controller 0.90.0 (2026-12-09) — decision ledger: content ids and the request, decision and void rules, as a library
 
 fleet-controller only. **Library only: nothing in production imports the new modules, there is no setting, no route and no operator list.** **Not a security boundary:** fleetd and its workers are one Linux user; every record is `assurance: cooperative`. The record format of 0.88.0 is unchanged.

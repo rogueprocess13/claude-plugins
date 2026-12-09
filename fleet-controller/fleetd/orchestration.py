@@ -947,7 +947,12 @@ def run_pr_feedback_check(item, ctx, lib_dir=None, timeout=None):
 
 def _gh(args, timeout, env):
     """Run `gh` with the environment given, and return its trimmed stdout,
-    or None on any failure."""
+    or None on any failure. Two names are always set (0.93.0): `gh` never
+    prompts and never starts a pager. Its settings folder and host are not
+    changed here (docs/control-trust-debt.md, section 3)."""
+    env = dict(os.environ if env is None else env)
+    env['GH_PROMPT_DISABLED'] = '1'
+    env['GH_PAGER'] = 'cat'
     try:
         proc = _helper.run_helper('gh', ['gh'] + args, capture_output=True,
                                   text=True, timeout=timeout, env=env)

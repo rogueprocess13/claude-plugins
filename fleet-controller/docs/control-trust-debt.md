@@ -88,6 +88,36 @@ Debt: the `FLEET_`/`TICKET_` pass is by prefix, not by name. A credential stored
 | `run_auto_merge` (`_gh`) | `gh pr view`, `gh pr merge`; the repository name comes from the log |
 | `merge-poll.sh` | `gh pr view` |
 
+### The read-only wrapper and the one legacy entry point (0.93.0, with ticket-auto-pipeline 0.198.0)
+
+Two names in `ticket-auto-pipeline/lib/control-git.sh` now carry every git call of a control-run script. **With one Linux user neither is a protection.** They are a seam, and a list of what is left.
+
+**`control_git <repo> <command> ...`** is for reading. It allows only: `rev-parse`, `rev-list`, `merge-base`, `ls-files`, `check-ref-format`, `cat-file -e|-t`, `diff --name-only|--quiet`, `status --porcelain`, `remote get-url`, `config --get <name>`. Any other command or form is refused with one stderr line and exit 126, and git is not started. It sets no mode and has no switch.
+
+What it covers: a wrapped read runs no hook (`core.hooksPath`), no file-monitor program (`core.fsmonitor`), no pager, no external diff or textconv program, and ignores replace refs. It takes no optional lock, never prompts, does not fetch a missing object in a partial clone (git 2.45 and newer), and ignores an inherited `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_EXTERNAL_DIFF`, `GIT_SSH`, `GIT_SSH_COMMAND` and `GIT_PROXY_COMMAND`.
+
+What it does not cover:
+
+- **The repository's own configuration still applies**, and a worker writes it. The remote URL that `remote get-url` and `config --get remote.origin.url` print, `url.*.insteadOf`, `core.worktree`, `include.path`, `extensions.*` and every setting not named above are read as the worker left them. Owner: Phase 9 (control passes URLs from its own data) and Phase 13.
+- **The user's global git configuration is kept**, on purpose: credentials helpers and `safe.directory` entries stay the operator's. The wrapper passes no `safe.directory`; a repository of another owner is refused by git as before, which is what the two-user phase needs.
+- **The answer is still worker-written content.** A ref, a branch name, a file list or a clean status is whatever the worker's repository says (class R).
+- **A clean or smudge filter** does not run for the allowed commands as they are used today; the wrapper does not switch filters off.
+- **The static test reads lines, not bash.** git started through a variable, an array, `eval` or a `bash -c` string is not seen.
+
+**`control_git_legacy <git arguments>`** is the one name for the write and network git that control still runs in worker repositories: branch create, fetch, checkout, merge, push, worktree add and remove, the plan commit, the index fetch. It is `git "$@"`: same arguments, same environment, same hooks and configuration as before. It protects nothing. Count today: **23 calls in 5 files** (`epic-branch.sh` 12, `worktree.sh` 6, `gitnexus-refresh.sh` 2, `openspec-tracking-check.sh` 2, `prescan-check.sh` 1), held in `ticket-auto-pipeline/lib/tests/fixtures/control-git/legacy-baseline.tsv`. The count may only go down: `lib/tests/test-control-git-static.sh` fails on a higher count, on a lower one until the baseline is lowered, and on any direct `git` in a control-run script. Scripts that never run as control are listed with a reason in `fixtures/control-git/not-control.tsv`.
+
+So the plan's criterion "no control-side git outside the wrapper" is met only in this form: **no new control-side git outside the wrapper or the counted legacy entry point.** The 23 calls are open debt.
+
+**Requirement, not built: epic branch operations leave worker repositories before the two-user phase.** Create, sync, push and the integration pull request of an epic branch are the larger part of the legacy count, and they run hooks and configuration a worker wrote, with the GitHub credential in the environment. Order of options:
+
+1. The GitHub interface first (create a ref, merge a branch, open a pull request): no repository on disk is touched.
+2. A conflict that needs a tree becomes a worker step, with the worker identity.
+3. Control's own clone only if both fail, in the control zone, never a worker's.
+
+In every option control passes URLs and repository names from control-owned data, never a remote name read from a worker repository. This needs the control GitHub identity (the second GitHub App) and the owner's answer; it is not decided here.
+
+**`gh`.** Every `gh` call of a control-run script (`_gh` in `orchestration.py`; `auto-merge.sh`, `merge-poll.sh`, `pr-feedback-check.sh`, `pr-evidence.sh`, `epic-branch.sh`) sets `GH_PROMPT_DISABLED=1` and `GH_PAGER=cat`. Not changed: `GH_CONFIG_DIR` and `GH_HOST` are the operator's, so `gh` reads the settings folder and the aliases of the user fleetd runs as (owner: Phase 13, with the control identity). **The repository name `gh --repo` gets is worker-written**: it comes from `remote get-url` in a worker repository or from the pipeline log (`META|pr-created`). A worker can point a merge, a pull request read or a feedback check at another repository the credential can reach. No code change here; owner: Phase 9 (the name from control-owned data) and Phase 13.
+
 ## 4. Scripts that source or evaluate worker-reachable content (S, R)
 
 | Site | What is read as code |
