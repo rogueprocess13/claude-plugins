@@ -297,6 +297,9 @@ def _sites_hold_pusher(tmp):
         ('pusher._notify_stalled', lambda: pusher._notify_stalled(
             str(fleet_lib), str(tmp / 'state'), 'TST-1', 'linear', 3, 5),
             ()),
+        # No ticket: the notice still goes out, with an empty ticket.
+        ('pusher._notify_stalled.no_ticket', lambda: pusher._notify_stalled(
+            str(fleet_lib), str(tmp / 'state'), None, 'linear', 3, 5), ()),
         ('pusher._cursor_get', lambda: pusher._cursor_get(
             dict(given), str(lib), 'TST-1', 'linear'), ('4',)),
         ('pusher._cursor_get.no_env', lambda: pusher._cursor_get(

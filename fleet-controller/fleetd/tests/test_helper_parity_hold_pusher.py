@@ -10,9 +10,10 @@ gives none, so the child inherits), in four environments: no
 string; and the first again without the tests' strict switch, as fleetd
 itself runs.
 
-Four sites are meant to differ, and only in their argument list
+Five sites are meant to differ, and only in their argument list
 (`_meant_to_change`): the two tracker reads of the human-hold probe, the
-hold-released event and the stalled-projection notice.
+hold-released event and the stalled-projection notice (with a ticket, and
+with none: the empty string, as before).
 """
 import json
 import sys
@@ -74,6 +75,11 @@ def _meant_to_change(scenario):
             ['bash', '-c', _NOTIFY, 'bash',
              '<TMP>/fleet-lib/fleet-notify.sh', 'TST-1', '<TMP>/state',
              'BOARD_PROJECTION_STALLED: TST-1/linear entry seq 3 '
+             'dead-lettered after 5 failed attempts']],
+        'pusher._notify_stalled.no_ticket': [
+            ['bash', '-c', _NOTIFY, 'bash',
+             '<TMP>/fleet-lib/fleet-notify.sh', '', '<TMP>/state',
+             'BOARD_PROJECTION_STALLED: None/linear entry seq 3 '
              'dead-lettered after 5 failed attempts']],
     }
 

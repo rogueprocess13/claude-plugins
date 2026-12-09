@@ -591,6 +591,21 @@
      "timeout": 15
     }
    }
+  ],
+  "pusher._notify_stalled.no_ticket": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source <TMP>/fleet-lib/fleet-notify.sh && fleet_slack_post '' <TMP>/state 'BOARD_PROJECTION_STALLED: None/linear entry seq 3 dead-lettered after 5 failed attempts'"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
   ]
  },
  "plain": {
@@ -1182,6 +1197,21 @@
      "bash",
      "-c",
      "source <TMP>/fleet-lib/fleet-notify.sh && fleet_slack_post TST-1 <TMP>/state 'BOARD_PROJECTION_STALLED: TST-1/linear entry seq 3 dead-lettered after 5 failed attempts'"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "pusher._notify_stalled.no_ticket": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source <TMP>/fleet-lib/fleet-notify.sh && fleet_slack_post '' <TMP>/state 'BOARD_PROJECTION_STALLED: None/linear entry seq 3 dead-lettered after 5 failed attempts'"
     ],
     "call": "run",
     "env": null,
@@ -1794,6 +1824,21 @@
      "timeout": 15
     }
    }
+  ],
+  "pusher._notify_stalled.no_ticket": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source <TMP>/fleet-lib/fleet-notify.sh && fleet_slack_post '' <TMP>/state 'BOARD_PROJECTION_STALLED: None/linear entry seq 3 dead-lettered after 5 failed attempts'"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
   ]
  },
  "skills-lib-inherited": {
@@ -2354,6 +2399,21 @@
      "bash",
      "-c",
      "source <TMP>/fleet-lib/fleet-notify.sh && fleet_slack_post TST-1 <TMP>/state 'BOARD_PROJECTION_STALLED: TST-1/linear entry seq 3 dead-lettered after 5 failed attempts'"
+    ],
+    "call": "run",
+    "env": null,
+    "options": {
+     "capture_output": true,
+     "timeout": 15
+    }
+   }
+  ],
+  "pusher._notify_stalled.no_ticket": [
+   {
+    "argv": [
+     "bash",
+     "-c",
+     "source <TMP>/fleet-lib/fleet-notify.sh && fleet_slack_post '' <TMP>/state 'BOARD_PROJECTION_STALLED: None/linear entry seq 3 dead-lettered after 5 failed attempts'"
     ],
     "call": "run",
     "env": null,

@@ -94,8 +94,10 @@ def _notify_stalled(fleet_lib_dir, state_dir, tid, board_id, seq, max_attempts):
     try:
         _helper.run_helper(
             'fleet-notify',
-            ['bash', '-c', _NOTIFY_TEXT, 'bash', str(notify_script), tid,
-             str(state_dir), text],
+            # No ticket (None, or any empty value) is the empty string,
+            # as `shlex.quote` made it when the text was built.
+            ['bash', '-c', _NOTIFY_TEXT, 'bash', str(notify_script),
+             tid if tid else '', str(state_dir), text],
             timeout=15, capture_output=True,
         )
     except (OSError, subprocess.SubprocessError):

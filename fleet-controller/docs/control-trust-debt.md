@@ -40,6 +40,7 @@ A site belongs to one or more of these classes:
 
 - The helpers of `supervisor.py` run the root's script with today's environment (those of `gate_hold.py` and `pusher.py` are told the root since 0.89.0), so that script finds its sibling files in the home folder. fleetd therefore still runs `lib_sync.check` with the setting set, and warns at start.
 - `pipeline-postmortem.sh`, and `outbox-drain.sh` as `pipeline-finalize.sh` calls it, name the home folder literally.
+- `fleet-notify.sh` (fleet-controller's own script, beside fleetd's code) sources `manifest-read.sh` and `linear-api.sh` from the checkout path beside itself or from the home folder and does not read `CLAUDE_SKILLS_LIB`. Every caller is affected (`pusher._notify_stalled`, and the notices of `supervisor.py`). To fix with the `supervisor.py` move or the pipeline work: one lookup that the root controls.
 - The folder is writable by a worker while both sides are one Linux user. fleetd refuses a root that is reached through a symbolic link at start; it does not watch the folder afterwards.
 
 It is a layout step. It becomes a protection only when workers are a second Linux user and the folder is one they cannot write.
