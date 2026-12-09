@@ -192,7 +192,7 @@ _case_env() { # prints the env arguments for one row: owner group explicit path
   case "$owner" in
   me) printf 'TICKET_TMP_OWNER_UID=%s\n' "$EUID" ;;
   other) printf 'TICKET_TMP_OWNER_UID=%s\n' "$((EUID + 1))" ;;
-  bad) printf 'TICKET_TMP_OWNER_UID=x1\n' ;;
+  bad) printf 'TICKET_TMP_OWNER_UID=bad-owner-marker-4c1e87\n' ;;
   esac
   case "$group" in
   mine) printf 'TICKET_TMP_GROUP_GID=%s\n' "$MY_GID" ;;
@@ -242,7 +242,7 @@ while IFS=$'\t' read -r cid what owner group explicit kind mode want _note; do
       if [ "$owner" != "-" ] || [ "$group" != "-" ]; then
         expect "9 $cid: peek refuses too" "" "$peek"
         if [ "$kind" = "missing" ] && [ -e "$cpath" ]; then fail "9 $cid: not created" "exists"; fi
-        if grep -q 'x1' "$TMP/c/$cid.err"; then fail "9 $cid: no value in the message" "$(cat "$TMP/c/$cid.err")"; fi
+        if grep -q 'bad-owner-marker-4c1e87' "$TMP/c/$cid.err"; then fail "9 $cid: no value in the message" "$(cat "$TMP/c/$cid.err")"; fi
       fi
     fi
   else
