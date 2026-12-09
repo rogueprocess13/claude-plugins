@@ -10,6 +10,13 @@ One builder, two modes (`FLEET_WORKER_ENV_MODE`):
 A sidecar (fleetd's own telemetry exporter and observer) gets the `inherit`
 environment in both modes.
 
+A helper (a script or tool fleetd runs and waits for, started through
+`fleetd/helper.py`) is a third kind. In this version it gets fleetd's whole
+environment plus the names its call site sets, in both modes: nothing is
+dropped. What a narrowing by the lists below would drop is written, names
+only, to `helper-env-report.json` under the control directory
+(`FLEET_CONTROL_STATE_DIR`), and nowhere when that is unset.
+
 This is NOT a security boundary. fleetd and its workers are one Linux user:
 a worker can read fleetd's environment from /proc, read the credential files
 under HOME and the state directory, and edit the settings fleetd reads at its
@@ -28,6 +35,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 try:
@@ -41,6 +49,9 @@ MODE_ALLOWLIST = 'allowlist'
 MODE_SETTING = 'FLEET_WORKER_ENV_MODE'
 OPERATOR_SETTING = 'FLEET_WORKER_ENV_ALLOW'
 REPORT_NAME = 'worker-env-report.json'
+# The third kind of process (the other two are the spawn backend's).
+KIND_HELPER = 'helper'
+HELPER_REPORT_NAME = 'helper-env-report.json'
 
 RULE_UNLISTED = 'unlisted'
 RULE_CONTROL_SECRET = 'never:control-secret'
@@ -325,8 +336,16 @@ def build_env(kind, mode, environ, fleet_values, extra_env):
     never-list is applied after that and wins over every source. The identity
     pair is never in the result: the spawn backend sets it.
 
-    kind: a sidecar gets the `inherit` start set whatever the mode.
+    kind: a sidecar gets the `inherit` start set whatever the mode. A
+    helper gets all of `environ` plus `fleet_values` and `extra_env`, values
+    as given, in both modes: no list, no never-list and no fixed drop is
+    applied to it in this version.
     """
+    if kind == KIND_HELPER:
+        env = dict(environ)
+        env.update(fleet_values or {})
+        env.update(extra_env or {})
+        return env
     allowlist = mode == MODE_ALLOWLIST and kind != KIND_SIDECAR
     if allowlist:
         keep = listed_names() | set(read_operator(environ)[0])
@@ -391,20 +410,21 @@ def announce(environ):
                   f'variable names and were ignored')
 
 
-def write_report(state_dir, report):
+def write_report(state_dir, report, name=REPORT_NAME):
     """Write `worker-env-report.json` (mode 0600, atomic) when it changed.
+    `name` is the file's name: the helper kind's report has its own.
 
     Returns True when written. A failure costs the report, never a spawn.
     """
     if report is None:
         return False
-    key = str(state_dir)
+    key = str(state_dir) if name == REPORT_NAME else f'{state_dir}/{name}'
     try:
         text = json.dumps(report, indent=2, sort_keys=True) + '\n'
-        target = Path(state_dir) / REPORT_NAME
+        target = Path(state_dir) / name
         if _last_report.get(key) == text and target.exists():
             return False
-        tmp = Path(state_dir) / f'.{REPORT_NAME}.{os.getpid()}.tmp'
+        tmp = Path(state_dir) / f'.{name}.{os.getpid()}.tmp'
         try:
             os.unlink(tmp)
         except FileNotFoundError:
@@ -417,7 +437,7 @@ def write_report(state_dir, report):
             os.close(fd)
         os.replace(tmp, target)
     except (OSError, ValueError, TypeError) as exc:
-        _log_once(('report', key), f'{REPORT_NAME} not written: '
+        _log_once(('report', key), f'{name} not written: '
                   f'{getattr(exc, "strerror", None) or type(exc).__name__}')
         return False
     _last_report[key] = text
@@ -425,8 +445,113 @@ def write_report(state_dir, report):
 
 
 def reset_for_test():
+    global _helper_pending
     _logged.clear()
     _last_report.clear()
+    _helper_seen.clear()
+    _helper_pending = False
+
+
+# ── The helper kind's report ────────────────────────────────────────────────
+
+# helper id -> {'names': set, 'would_drop': {name: rule}}: every name seen
+# in that helper's environment since fleetd started. Names only.
+_helper_seen = {}
+_helper_pending = False
+# Never waited for by a helper start: a note that cannot take it at once is
+# skipped, and so is a write while another one runs.
+_helper_lock = threading.Lock()
+_helper_write_lock = threading.Lock()
+
+
+def helper_would_drop(names, extra_names=''):
+    """{name: rule} for the names a narrowing by this module's lists would
+    remove from a helper: a never-list name, and a name that is on no fixed
+    list and is not one the helper's own table row gives it (`extra_names`,
+    space separated, `*` allowed)."""
+    keep = listed_names()
+    own = [pattern for pattern in extra_names.split() if pattern != '-']
+    out = {}
+    for name in names:
+        rule = never_rule(name)
+        if rule is None and name not in keep and not any(
+                fnmatch.fnmatchcase(name, pattern) for pattern in own):
+            rule = RULE_UNLISTED
+        if rule:
+            out[name] = rule
+    return out
+
+
+def note_helper(helper_id, env, environ, extra_names=''):
+    """Keep the names of one helper start for the report. `env` is what the
+    call site gives the child, `None` when the child inherits `environ`.
+    No value is read. Cheap when every name was seen before; skipped when
+    another thread holds the note."""
+    global _helper_pending
+    names = (environ if env is None else env).keys()
+    if not _helper_lock.acquire(blocking=False):
+        return
+    try:
+        entry = _helper_seen.get(helper_id)
+        if entry is not None and entry['names'].issuperset(names):
+            return
+        if entry is None:
+            entry = _helper_seen[helper_id] = {'names': set(),
+                                               'would_drop': {}}
+        new = {str(name) for name in names} - entry['names']
+        if not new:
+            return
+        entry['would_drop'].update(helper_would_drop(new, extra_names))
+        entry['names'].update(new)
+        _helper_pending = True
+    finally:
+        _helper_lock.release()
+
+
+def helper_report_pending():
+    """Whether a name was noted that the report file does not hold yet."""
+    return _helper_pending
+
+
+def helper_report():
+    """The helper kind's report: names and rules only."""
+    helpers = {}
+    for helper_id, entry in _helper_seen.items():
+        helpers[str(helper_id)] = {
+            'names': sorted(entry['names']),
+            'would_drop': [{'name': name, 'rule': rule}
+                           for name, rule
+                           in sorted(entry['would_drop'].items())],
+        }
+    return {
+        'kind': KIND_HELPER,
+        'mode': MODE_INHERIT,
+        'helpers': helpers,
+        'note': ('names and rules only, per helper id, of every start '
+                 'since fleetd started; a helper gets every name listed '
+                 '(nothing is dropped in this version); would_drop is '
+                 'what a narrowing by the worker lists and the row\'s own '
+                 'names would remove; not a security boundary: fleetd, its '
+                 'helpers and its workers are one user'),
+    }
+
+
+def flush_helper_report(control_dir):
+    """Write `helper-env-report.json` into `control_dir` when a name was
+    noted since the last write. Returns True when written. One attempt per
+    change: a failed write is not tried again until a new name is noted."""
+    global _helper_pending
+    if not _helper_pending:
+        return False
+    if not _helper_write_lock.acquire(blocking=False):
+        return False
+    try:
+        with _helper_lock:
+            report = helper_report()
+            _helper_pending = False
+        return write_report(control_dir, report, name=HELPER_REPORT_NAME)
+    finally:
+        _helper_write_lock.release()
 
 
 # ── The committed script-settings list ──────────────────────────────────────

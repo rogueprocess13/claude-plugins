@@ -158,7 +158,7 @@ run_check() {
   for f in "$not_control" "$baseline"; do
     while IFS=$'\t' read -r p _; do
       case "$p" in '' | '#'*) continue ;; esac
-      if ! printf '%s\n' "$scope_list" | grep -qxF "$p"; then
+      if ! grep -qxF "$p" <<<"$scope_list"; then
         echo "FAIL $(basename "$f"): '$p' is not a script in scope; remove the row"
         fails=$((fails + 1))
       fi
@@ -231,7 +231,7 @@ _expect() { # _expect <name> <want failures: 0 | 1+> <text the output must hold>
   got=$(_check)
   rc=$?
   if { [ "$want" = 0 ] && [ "$rc" -eq 0 ]; } ||
-    { [ "$want" != 0 ] && [ "$rc" -ne 0 ] && printf '%s' "$got" | grep -qF -- "$text"; }; then
+    { [ "$want" != 0 ] && [ "$rc" -ne 0 ] && grep -qF -- "$text" <<<"$got"; }; then
     pass "$name"
   else
     fail "$name" "rc=$rc out=[$got]"

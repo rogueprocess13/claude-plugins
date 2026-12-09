@@ -49,4 +49,11 @@ needs-info-clear	manifest-read.sh ticket_dispatch_blocked_by_flags; flow.sh need
 hold-question	hold-question.sh text	control	none	-	inherit	5	pipeline log	-
 board-cursor	board-cursor.sh	control	none	FLEET_PIPELINE_LOG_DIR	inherit	30	outbox; board cursor	board cursor
 board-driver	board-drivers/<name>.sh apply	control	tracker	FLEET_PIPELINE_LOG_DIR	inherit	60	-	-
-fleet-notify	fleet-notify.sh fleet_slack_post (fleet-controller's own lib, not the script root)	control	untraced	-	inherit	15	pipeline log	-
+fleet-notify	fleet-notify.sh fleet_slack_post; fleet_notify_worker_event; fleet_notify_gate_stop; fleet_notify_hold; fleet_notify_gate_held (fleet-controller's own lib, not the script root)	control	untraced	-	inherit	15-30	pipeline log; outbox; hold record	notify state
+confidence-predicted	fleet-feedback.sh _fleet_confidence_predicted (fleet-controller's own lib, not the script root)	control	untraced	FLEET_FEEDBACK_SCRIPT FLEET_TID	inherit	30	manifest	-
+fleet-detect	fleet-detect.sh fleet_detect_all (fleet-controller's own lib, not the script root)	control	untraced	FLEET_PIPELINE_LOG_DIR FLEETD_SCAN	inherit	120	pipeline logs; manifests; run records; working repositories	state directory; spawn queue
+fleet-reconcile	fleet-reconcile.sh fleet_reconcile_orphans (fleet-controller's own lib, not the script root)	control	untraced	FLEET_PIPELINE_LOG_DIR FLEET_RECONCILE_*	inherit	120	pipeline logs; run records; stop files	spawn queue; notify state
+fleet-dispatch	fleet-dispatch.sh fleet_dispatch_initiative; fleet_stop_initiative (fleet-controller's own lib, not the script root)	control	untraced	FLEET_PIPELINE_LOG_DIR FLEET_STATE_DIR FLEET_DISPATCH_* FLEET_STOP_*	inherit	300	manifests; pipeline logs; working repositories	spawn queue; stop files; working repositories
+verify-retry-emit	events.sh emit_event verify-failed-retrying	control	none	-	inherit	15	outbox	outbox; pipeline log
+merge-poll	merge-poll.sh merge_poll_sweep	control	github	MERGE_POLL_SCRIPT RUNS_FILE	inherit	60	runs.jsonl; pipeline log; manifest	manifest; outbox; pipeline log
+run-score-export	run-score-export.sh run_score_export_sweep (fleet-controller's own lib, not the script root)	control	untraced	SCORE_EXPORT_SCRIPT RUNS_FILE	inherit	60	runs.jsonl	-

@@ -3,5 +3,4 @@
 helper.py	1
 lib_sync.py	1
 router_step.py	1
-supervisor.py	12
 worker_env.py	1
