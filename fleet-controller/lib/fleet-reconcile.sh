@@ -105,6 +105,14 @@ fleet_ticket_terminal_state() {
   local tid="$1"
   local log_file="$2"
 
+  # A log this side does not read (a link, a FIFO, a directory) is no
+  # decision: "unreadable" is neither done nor incomplete, so no caller
+  # drops a queue entry, restarts or resumes because of it.
+  if declare -f fleet_log_refused >/dev/null 2>&1 && fleet_log_refused "$log_file"; then
+    echo "unreadable"
+    return 0
+  fi
+
   if [ ! -f "$log_file" ] || [ ! -s "$log_file" ]; then
     echo "incomplete"
     return 0
@@ -384,6 +392,10 @@ fleet_reconcile_orphans() {
 
   local log_file tid state
   for log_file in "$state_dir"/*-pipeline.log; do
+    if declare -f fleet_log_refused >/dev/null 2>&1 && fleet_log_refused "$log_file"; then
+      echo "fleet_reconcile: $(basename "$log_file") — log unreadable, left alone" >&2
+      continue
+    fi
     [ -f "$log_file" ] || continue
     tid=$(basename "$log_file" | sed 's/-pipeline.log$//')
     [ -z "$tid" ] && continue

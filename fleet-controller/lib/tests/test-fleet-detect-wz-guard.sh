@@ -11,8 +11,8 @@
 #   2. A log that is a symbolic link gives no rows (exit 1), as a missing
 #      log does; before the guard the link was followed.
 #   3. A missing log and a FIFO at the name stay "no rows", with no block.
-#   4. No wz_guard (a synced log-dir.sh older than the guard): no log is
-#      read, and the message says what to update.
+#   4. No wz_guard (a synced log-dir.sh older than the guard): the log is
+#      read as before, and one message says what to update.
 #   5. Safe under `set -eu`.
 #
 # Run: bash fleet-controller/lib/tests/test-fleet-detect-wz-guard.sh
@@ -102,7 +102,7 @@ expect "3: the log is read again once it is a file" "0" "$(
 )"
 
 echo "4. no wz_guard"
-expect "4: nothing is read, exit 1" "1|" "$(run none _pipeline_rows TST-1 "$WS")"
+expect "4: the log is read as with an open guard" "$(run open _pipeline_rows TST-1 "$WS")" "$(run none _pipeline_rows TST-1 "$WS")"
 err=$(FLEET_STORE_ENABLE=false bash -c 'source "$1" 2>/dev/null; unset -f wz_guard; _pipeline_rows TST-1 "$2"' _ \
   "$LIB_DIR/fleet-detect.sh" "$WS" 2>&1 >/dev/null || true)
 case "$err" in

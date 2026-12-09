@@ -473,7 +473,10 @@ def _log_text(log_file):
     if not log_file:
         return None
     # newline='' keeps a CR: bash reads `Smooth\r` as not Smooth.
-    read = worker_file.log_text_path(log_file, newline='')
+    # Strict decoding: a log with bytes that are not UTF-8 is "no readable
+    # log" here, as it was before the hardened reader, so every merge rule
+    # that needs this text stays at its blocked answer for such a log.
+    read = worker_file.log_text_path(log_file, newline='', errors='strict')
     return read.data if read.ok else None
 
 

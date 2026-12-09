@@ -16,7 +16,8 @@
 # worker_file's hardened open and never written. No production caller yet.
 content_id.py	1
 # log_hold.py names the per-ticket files in the log directory that fleetd reads (to probe them and to find the ticket of a refused file), and its own control file fleetd-log-unreadable.json (catalogue kind log-hold). It writes only the control file.
-log_hold.py	6
+# 13 since the review fixes: its second control file fleetd-log-hold-deferred.json (catalogue kind log-hold-deferred, written by this module only), and known_on_disk, which asks whether five control files and a planner manifest of a ticket exist (names only, nothing is read) before a file in the log directory may hold that ticket.
+log_hold.py	13
 observer.py	7
 otel.py	5
 phase_dispatch.py	3

@@ -399,33 +399,46 @@ def read_tail(dirfd, name, window=None, where=None):
     appended during the read is not waited for. The caller drops the first,
     possibly partial, line when `Result.reason` is `'tail'`.
     """
+    return _read_tail(dirfd, name, window, where)[0]
+
+
+def _read_tail(dirfd, name, window, where):
+    """`read_tail`, and whether the window starts on a line start: (Result,
+    whole). `whole` is True for a file read whole and for a cut that falls
+    directly after a newline, so the first line of the window is a whole
+    line of the file."""
     if window is None:
         window = TAIL_WINDOW
     fd, st = _open_regular(dirfd, name)
     if fd is None:
-        return st
+        return st, True
     try:
         if st.st_nlink > 1:
             warn_hard_link('the read', where or name)
         cut = st.st_size > window
+        whole = True
         if cut:
-            os.lseek(fd, st.st_size - window, os.SEEK_SET)
+            # One byte before the window says whether the cut is on a line
+            # start.
+            os.lseek(fd, st.st_size - window - 1, os.SEEK_SET)
+            whole = _read_upto(fd, 1) == b'\n'
         data = _read_upto(fd, window)
-        return Result(True, data, 'tail' if cut else '')
+        return Result(True, data, 'tail' if cut else ''), whole
     except OSError:
-        return _no(ERROR)
+        return _no(ERROR), True
     finally:
         os.close(fd)
 
 
 def read_tail_text(dirfd, name, window=None, where=None):
-    """`read_tail` as text. When the file was cut, the first partial line
-    is dropped, so every line returned is a whole line of the file."""
-    result = read_tail(dirfd, name, window, where)
+    """`read_tail` as text. When the file was cut inside a line, that
+    partial first line is dropped, so every line returned is a whole line
+    of the file. A cut that falls on a line start drops nothing."""
+    result, whole = _read_tail(dirfd, name, window, where)
     if not result.ok:
         return result
     data = result.data
-    if result.reason == 'tail':
+    if result.reason == 'tail' and not whole:
         newline = data.find(b'\n')
         data = data[newline + 1:] if newline >= 0 else b''
     return Result(True, data.decode('utf-8', errors='replace'),
@@ -494,7 +507,10 @@ def log_read_limit(environ=None):
     limit = LOG_READ_LIMIT
     if raw is not None and str(raw).strip() != '':
         text = str(raw).strip()
-        if text.isascii() and text.isdigit() and int(text) >= 1:
+        # At most 12 digits: a longer string is not a size anyone means,
+        # and int() of a very long digit string raises.
+        if (text.isascii() and text.isdigit() and len(text) <= 12
+                and int(text) >= 1):
             limit = int(text) * 1024 * 1024
         else:
             _say(('log-read-limit', text[:40]),
@@ -593,12 +609,14 @@ class LogLines:
     turns CR LF and CR into LF, '' keeps them.
     """
 
-    def __init__(self, path, limit=None, newline=None, what='log read'):
+    def __init__(self, path, limit=None, newline=None, what='log read',
+                 errors='replace'):
         self.path = path
         self.reason = ''
         self._text = None
         self._raw = None
         self._what = what
+        self._errors = errors
         limit = log_read_limit() if limit is None else limit
         try:
             opened = _with_parent(
@@ -620,7 +638,7 @@ class LogLines:
         self._raw = _CappedRaw(fd, limit)
         self._text = io.TextIOWrapper(
             io.BufferedReader(self._raw, _LOG_CHUNK), encoding='utf-8',
-            errors='replace', newline=newline)
+            errors=self._errors, newline=newline)
         return _ok()
 
     def _refuse(self, reason):
@@ -664,6 +682,13 @@ class LogLines:
             return None
         try:
             data = text.read()
+        except UnicodeDecodeError:
+            # Only with errors='strict': the caller asked for "no text"
+            # when the bytes are not UTF-8. The file itself can be read, so
+            # this is no refusal: nothing is noted and no ticket is held.
+            self.reason = MALFORMED
+            self.close()
+            return None
         except (OSError, ValueError, MemoryError):
             self._refuse(ERROR)
             return None
@@ -686,11 +711,13 @@ class LogLines:
         return False
 
 
-def log_text_path(path, limit=None, newline=None, what='log read'):
+def log_text_path(path, limit=None, newline=None, what='log read',
+                  errors='replace'):
     """The whole log as text: what `Path.read_text()` gave for honest
     input. Refused over the limit; the text is held in memory, so use
-    `LogLines` for a count or a sum."""
-    log = LogLines(path, limit, newline, what)
+    `LogLines` for a count or a sum. `errors='strict'` gives `malformed`
+    (no hold, no note) for bytes that are not UTF-8."""
+    log = LogLines(path, limit, newline, what, errors=errors)
     data = log.read()
     if data is None:
         return _no(log.reason or ERROR)
@@ -735,25 +762,72 @@ def log_tail_lines(path, window=None, what='log read'):
     return result.data.splitlines()
 
 
-def probe_log_path(path, limit=None):
-    """Whether a log could be read now, without reading it: `Result` with
-    `data` the size in bytes, or the reason. A missing file is `absent`."""
-    limit = log_read_limit() if limit is None else limit
-
-    def _probe(dirfd, name):
-        fd, st = _open_regular(dirfd, name)
-        if fd is None:
-            return st
-        os.close(fd)
-        if st.st_size > limit:
-            return _no(OVERSIZE)
-        return _ok(st.st_size)
+def _probe_name(dirfd, name, limit):
+    """One name, without opening it: `lstat` (a link is never followed) and
+    an access check. The reasons are the reader's own."""
+    if not _name_ok(name):
+        return _no(BAD_NAME)
     try:
-        result = _with_parent(path, _probe)
-    except (OSError, TypeError, ValueError):
-        result = _no(ERROR)
-    _note(path, '' if result.ok else result.reason)
-    return result
+        st = os.stat(name, dir_fd=dirfd, follow_symlinks=False)
+    except OSError as exc:
+        return _no(_reason(exc))
+    if stat.S_ISLNK(st.st_mode):
+        return _no(LINK)
+    if not stat.S_ISREG(st.st_mode):
+        return _no(NOT_REGULAR)
+    try:
+        if not os.access(name, os.R_OK, dir_fd=dirfd):
+            return _no(ERROR)
+    except (OSError, NotImplementedError):
+        pass
+    if st.st_size > limit:
+        return _no(OVERSIZE)
+    return _ok(st.st_size)
+
+
+def probe_log_paths(paths, limit=None):
+    """`probe_log_path` for several files: one `Result` per path, in order.
+    A directory is opened once for all the files in it, and no file is
+    opened, so a probe of a ticket's files costs one open."""
+    limit = log_read_limit() if limit is None else limit
+    results = {}
+    dirs = {}
+    try:
+        for path in paths:
+            try:
+                text = os.fspath(path)
+                parent, name = os.path.split(text)
+                if not _name_ok(name):
+                    result = _no(BAD_NAME)
+                else:
+                    if parent not in dirs:
+                        try:
+                            dirs[parent] = os.open(parent or '.', _DIR_FLAGS)
+                        except OSError as exc:
+                            dirs[parent] = _no(
+                                ABSENT if exc.errno == errno.ENOENT
+                                else _reason(exc))
+                    dirfd = dirs[parent]
+                    result = (dirfd if isinstance(dirfd, Result)
+                              else _probe_name(dirfd, name, limit))
+            except (OSError, TypeError, ValueError):
+                result = _no(ERROR)
+            results[id(path)] = result
+            _note(path, '' if result.ok else result.reason)
+    finally:
+        for dirfd in dirs.values():
+            if not isinstance(dirfd, Result):
+                try:
+                    os.close(dirfd)
+                except OSError:
+                    pass
+    return [results[id(path)] for path in paths]
+
+
+def probe_log_path(path, limit=None):
+    """Whether a log could be read now, without opening it: `Result` with
+    `data` the size in bytes, or the reason. A missing file is `absent`."""
+    return probe_log_paths([path], limit)[0]
 
 
 # ── Writer ──────────────────────────────────────────────────────────────────

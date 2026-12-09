@@ -51,7 +51,7 @@ expect "an empty list: nothing" "" "$(line)"
 printf '{"pid": %s, "held": [{"tid": "TST-1", "code": "LOG_UNREADABLE", "reason": "link", "file": "TST-1-pipeline.log", "since": 1}, {"tid": "TST-2", "reason": "oversize"}]}\n' "$$" >"$F"
 out=$(line)
 case "$out" in
-"2 ticket(s) held, fleetd cannot read a log file (LOG_UNREADABLE): TST-1 (link), TST-2 (oversize)."*) pass "two holds: one line with ticket and reason" ;;
+"2 ticket(s) with a log file that is not read (LOG_UNREADABLE): TST-1 "*"(link), TST-2 "*"(oversize)."*"FLEET_LOG_READ_LIMIT_MB"*) pass "two holds: one line with ticket and reason" ;;
 *) fail "two holds: one line with ticket and reason" "$out" ;;
 esac
 expect "one line" "1" "$(printf '%s\n' "$out" | wc -l | tr -d ' ')"
@@ -62,7 +62,7 @@ expect "a fleetd that no longer runs: nothing" "" "$(line)"
 printf '{"pid": %s, "held": [{"tid": "TST-1; rm -rf /", "reason": "link"}, {"tid": "TST-2", "reason": "<b>x</b>"}, {"tid": "TST-3", "reason": "not-regular"}]}\n' "$$" >"$F"
 out=$(line)
 case "$out" in
-"1 ticket(s) held"*"TST-3 (not-regular)."*) pass "a value that is no id or reason code is left out" ;;
+"1 ticket(s) with"*"TST-3 "*"(not-regular)."*) pass "a value that is no id or reason code is left out" ;;
 *) fail "a value that is no id or reason code is left out" "$out" ;;
 esac
 case "$out" in
@@ -79,7 +79,7 @@ esac
 } >"$F"
 out=$(line)
 case "$out" in
-"7 ticket(s) held"*"TST-5 (link) and 2 more."*) pass "more than five: counted, not listed" ;;
+"7 ticket(s) with"*"TST-5 "*"(link) and 2 more."*) pass "more than five: counted, not listed" ;;
 *) fail "more than five: counted, not listed" "$out" ;;
 esac
 
@@ -93,7 +93,7 @@ expect "an unreadable file: nothing, exit 0" "0|" "$(
 DATA='{"pipelines": [], "summary": {"total": 0}, "attention": []}'
 printf '{"pid": %s, "held": [{"tid": "TST-1", "reason": "link"}]}\n' "$$" >"$F"
 dash=$(fleet_render_dashboard_from_data "$DATA" "$TMP/ws" 2>/dev/null || true)
-if grep -q '^Log unreadable: 1 ticket(s) held' <<<"$dash"; then
+if grep -q '^Log unreadable: 1 ticket(s) with' <<<"$dash"; then
   pass "the dashboard carries the line"
 else
   fail "the dashboard carries the line" "$(head -6 <<<"$dash")"
@@ -107,6 +107,25 @@ else
 fi
 expect "the line is the only difference" "$(grep -v '^Time:' <<<"$dash2")" \
   "$(grep -v '^Time:\|^Log unreadable:' <<<"$dash")"
+
+# The rows the bash scan refused (fleet_detect_all's log_unreadable), with no
+# fleetd file at all, and the file's base name.
+SCAN='{"pipelines":[],"fleet_wide":[],"summary":{"total":0,"healthy":0,"warn":0,"kill":0,"restart":0},"attention":[],"log_unreadable":[{"tid":"TST-8","reason":"symlink","file":"TST-8-pipeline.log"},{"tid":"TST-9","reason":"not-regular","file":"../x"}]}'
+out=$(fleet_log_unreadable_line "$TMP/ws" "$SCAN")
+case "$out" in
+"2 ticket(s) with"*"TST-8 TST-8-pipeline.log (symlink), TST-9 (not-regular)."*"Put a regular file back"*) pass "scan rows: base name shown, a name that is no base name left out" ;;
+*) fail "scan rows: base name shown, a name that is no base name left out" "$out" ;;
+esac
+case "$out" in
+*FLEET_LOG_READ_LIMIT_MB*) fail "no oversize row: the limit setting is not named" "$out" ;;
+*) pass "no oversize row: the limit setting is not named" ;;
+esac
+dash3=$(fleet_render_dashboard_from_data "$SCAN" "$TMP/ws" 2>/dev/null || true)
+if grep -q '^Log unreadable: 2 ticket(s) with' <<<"$dash3"; then
+  pass "the dashboard prints the scan's rows"
+else
+  fail "the dashboard prints the scan's rows" "$(head -6 <<<"$dash3")"
+fi
 
 echo ""
 echo "fleet-dashboard-log-unreadable: ${PASS} passed, ${FAIL} failed"

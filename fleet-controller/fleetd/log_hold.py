@@ -36,8 +36,10 @@ FIFO, reading an endless file, or taking "cannot read" for "nothing there".
 Stdlib only.
 """
 
+import glob
 import json
 import os
+import re
 import sys
 import time
 
@@ -52,6 +54,7 @@ STATE_FILE = 'fleetd-log-unreadable.json'
 #: after the first, so a file that flips back and forth costs one message.
 NOTICE_AGAIN_SECS = 24 * 3600
 _NOTICED_MAX = 512
+_TID_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_-]*$')
 
 #: File names fleetd reads per ticket in the log directory. The longest
 #: suffix is first, so `<tid>-pipeline.log.verify-ctl` is not read as a log.
@@ -62,6 +65,108 @@ SUFFIXES = ('-pipeline.log.verify-ctl', '-pipeline.log', '-outbox.jsonl',
 def probe_paths(pipeline_log, log_dir, tid):
     """The files probed for a ticket: its pipeline log, then its outbox."""
     return [pipeline_log, os.path.join(os.fspath(log_dir), tid + SUFFIXES[2])]
+
+
+#: What a hold put off, kept across a fleetd restart: without it a worker
+#: that exited under a hold would get no terminal check, no reconcile and
+#: no notice when fleetd was restarted before the file was fixed.
+DEFERRED_FILE = 'fleetd-log-hold-deferred.json'
+#: At most this many notices per cycle; the rest are one summary line.
+NOTICES_PER_CYCLE = 5
+
+
+def _plain(value):
+    return value is None or isinstance(value, (str, int, float, bool))
+
+
+def save_deferred(state_dir, jobs):
+    """Write the jobs a hold put off: `{tid: ('reap', entry, exit_code,
+    exit_type) | ('reconcile',)}`. Of a worker entry only the plain values
+    are kept. An empty set removes the file. True when the file is current;
+    never raises."""
+    path = os.path.join(os.fspath(state_dir), DEFERRED_FILE)
+    try:
+        if not jobs:
+            try:
+                os.unlink(path)
+            except FileNotFoundError:
+                pass
+            return True
+        out = {}
+        for tid, job in jobs.items():
+            if job and job[0] == 'reap' and len(job) == 4:
+                entry = {str(k): v for k, v in dict(job[1]).items()
+                         if _plain(v)}
+                out[str(tid)] = {'how': 'reap', 'entry': entry,
+                                 'exit_code': job[2], 'exit_type': job[3]}
+            else:
+                out[str(tid)] = {'how': 'reconcile'}
+        tmp = f'{path}.tmp.{os.getpid()}'
+        try:
+            with open(tmp, 'w', encoding='utf-8') as fh:
+                fh.write(json.dumps({'jobs': out}, sort_keys=True) + '\n')
+            os.replace(tmp, path)
+        except OSError:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            return False
+        return True
+    except Exception:  # noqa: BLE001 - bookkeeping never raises
+        return False
+
+
+def load_deferred(state_dir):
+    """The jobs `save_deferred` wrote, in the shape it was given. `{}` for
+    no file or a file that is not what it writes; never raises."""
+    path = os.path.join(os.fspath(state_dir), DEFERRED_FILE)
+    jobs = {}
+    try:
+        with open(path, encoding='utf-8') as fh:
+            data = json.load(fh)
+        raw = data.get('jobs') if isinstance(data, dict) else None
+        if not isinstance(raw, dict):
+            return {}
+        for tid, job in raw.items():
+            if not isinstance(job, dict) or not isinstance(tid, str) or not tid:
+                continue
+            if job.get('how') == 'reap' and isinstance(job.get('entry'), dict):
+                code = job.get('exit_code')
+                if isinstance(code, bool) or not isinstance(code, int):
+                    continue
+                jobs[tid] = ('reap', dict(job['entry']), code,
+                             str(job.get('exit_type') or 'exit'))
+            elif job.get('how') == 'reconcile':
+                jobs[tid] = ('reconcile',)
+    except (OSError, ValueError, TypeError):
+        return {}
+    return jobs
+
+
+def known_on_disk(state_dir, repos_root, tid):
+    """True when fleetd's own files or the planner's name this ticket: a
+    run record, a last-generation or fence marker, a post-dispatch record,
+    an exit record, or a manifest under `repos_root`. Names only; nothing
+    is read. Never raises."""
+    try:
+        if not _TID_RE.match(tid):
+            return False
+        base = os.fspath(state_dir)
+        for suffix in ('-run.json', '-last-generation', '-fence',
+                       '-post-dispatch.json'):
+            if os.path.isfile(os.path.join(base, tid + suffix)):
+                return True
+        if glob.glob(os.path.join(glob.escape(base), tid + '-gen*-exit.json')):
+            return True
+        if repos_root and glob.glob(os.path.join(
+                glob.escape(os.fspath(repos_root)), '.ticket-auto',
+                'initiatives', '*', 'tickets', tid, 'planner',
+                'manifest.json')):
+            return True
+    except Exception:  # noqa: BLE001
+        return False
+    return False
 
 
 def tid_of(path, log_dir):
@@ -111,7 +216,7 @@ class LogHolds:
         self._state_file = os.path.join(os.fspath(state_dir), STATE_FILE)
         self._paths_for = paths_for
         self._log_dir = log_dir
-        self._probe = probe or worker_file.probe_log_path
+        self._probe = probe
         self._now = now or time.time
         self._holds = {}        # tid -> {reason, file, since}
         self._new = []          # holds not announced yet
@@ -207,8 +312,11 @@ class LogHolds:
             if path not in paths:
                 paths.append(path)
         found = None
-        for path in paths:
-            result = self._probe(path)
+        if self._probe is not None:
+            results = [self._probe(path) for path in paths]
+        else:
+            results = worker_file.probe_log_paths(paths)
+        for path, result in zip(paths, results):
             name = os.path.basename(path)
             if result.ok:
                 if (path == primary and isinstance(result.data, int)

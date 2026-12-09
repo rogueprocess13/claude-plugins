@@ -39,3 +39,45 @@ fleet_log_dir_or() {
     printf '%s\n' "$fallback"
   fi
 }
+
+# fleet_log_refused <path>: 0 when the path is a log this side does not read:
+# a symbolic link (a dangling one too) or anything that is not a regular file
+# (wz_guard, ticket-auto-pipeline's lib/log-dir.sh). 1 for a regular file, a
+# missing path and an empty argument. Prints nothing: the caller says what it
+# skipped. A refused log is "no decision": the caller neither acts on it nor
+# reads it as a ticket with no history.
+#
+# With no wz_guard loaded (a synced log-dir.sh older than ticket-auto-pipeline
+# 0.199.0, the normal state between two plugin updates) nothing is refused:
+# every file is read as before, and fleet_log_guard_note says so once.
+fleet_log_refused() {
+  local path="${1:-}"
+  [ -n "$path" ] || return 1
+  if ! declare -f wz_guard >/dev/null 2>&1; then
+    fleet_log_guard_note
+    return 1
+  fi
+  wz_guard "$path" 2>/dev/null && return 1
+  return 0
+}
+
+# One stderr line per scan (per shell, when called outside a scan) when
+# wz_guard is not loaded. fleet_detect_all calls it with "reset" first, so the
+# detectors it runs in subshells stay silent.
+fleet_log_guard_note() {
+  [ "${1:-}" = "reset" ] && _FLEET_WZ_GUARD_NOTED=""
+  declare -f wz_guard >/dev/null 2>&1 && return 0
+  [ -n "${_FLEET_WZ_GUARD_NOTED:-}" ] && return 0
+  _FLEET_WZ_GUARD_NOTED=1
+  echo "fleet: wz_guard not found (ticket-auto-pipeline's lib/log-dir.sh is older than 0.199.0 or not synced): pipeline logs are read as before, without the link check. Update ticket-auto-pipeline and start a new session." >&2
+  return 0
+}
+
+# fleet_log_refused_reason <path>: one word for a refused path.
+fleet_log_refused_reason() {
+  if [ -L "${1:-}" ]; then
+    echo "symlink"
+  else
+    echo "not-regular"
+  fi
+}

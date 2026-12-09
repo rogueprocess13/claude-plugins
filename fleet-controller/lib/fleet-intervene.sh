@@ -600,6 +600,11 @@ fleet_restart_pipeline() {
   local log_file="${workspace}/${tid}-pipeline.log"
   local hb_file="${workspace}/${tid}-heartbeat.log"
 
+  if declare -f fleet_log_refused >/dev/null 2>&1 && fleet_log_refused "$log_file"; then
+    echo "fleet_restart_pipeline: ${tid} — log unreadable, not restarted" >&2
+    return 1
+  fi
+
   if [ "${FLEET_DRY_RUN:-false}" = "true" ]; then
     echo "[DRY-RUN] would RESTART ticket ${tid}: ${reason}"
     fleet_can_restart "$tid" "$workspace" || true

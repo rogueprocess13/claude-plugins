@@ -164,7 +164,13 @@ ticket_manifest_exists() {
   init=$(_manifest_initiative_for_ticket "$tid") || return $?
   [[ "$init" =~ $_MANIFEST_ID_RE ]] || return 3
 
-  [ -f "$repos_root/.ticket-auto/initiatives/$init/tickets/$tid/planner/manifest.json" ]
+  local _tme_path="$repos_root/.ticket-auto/initiatives/$init/tickets/$tid/planner/manifest.json"
+  # A linked manifest is "no manifest" here as it is for the field read
+  # (_manifest_read_field); with no wz_guard loaded the name alone decides.
+  if declare -f wz_guard >/dev/null 2>&1; then
+    wz_guard "$_tme_path" 2>/dev/null || return 1
+  fi
+  [ -f "$_tme_path" ]
 }
 
 # epic_manifest_exists <EPIC> — exit 0 if an epic manifest file exists.

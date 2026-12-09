@@ -202,7 +202,7 @@ What a hardened read does **not** give:
 - The content is still a worker's. A worker can write any line fleetd would write. The decisions of section 5 rest on these lines as before; the control-recorded-facts phase is what changes that.
 - Only the last path component is checked (section 10 a). A file swapped between two reads of one cycle gives two answers.
 - A reader that needs the lines several times holds the whole file in memory, up to `FLEET_LOG_READ_LIMIT_MB` (default 64). Only the readers that count or sum read in a stream.
-- The hold that follows a refusal (`LOG_UNREADABLE`, below) is kept in fleetd's memory. A restart falls back to the start-up reconcile, which is a bash reader.
+- The hold that follows a refusal (`LOG_UNREADABLE`, below) is kept in fleetd's memory and found again by the first pass after a restart. What it put off (a reap, a reconcile) is in the control file `fleetd-log-hold-deferred.json` and is done once after the fix. The start-up reconcile, a bash reader, leaves a refused log alone (`unreadable`).
 
 **`LOG_UNREADABLE`.** A file of this table that is a link, not a regular file, over the limit or not openable holds its ticket for the cycle (`fleetd/log_hold.py`, `Supervisor._log_hold_pass`): no dispatch, no reap decision, no reconcile, no hold release. Other tickets go on. It clears by itself when the file is a readable regular file again. A missing file keeps its old meaning. The env file is the exception: its refusal is one stderr line and the old "no env file" answer, because it is in the scratch directory and belongs to no ticket's log set.
 
@@ -232,13 +232,14 @@ Named items. None is closed by the control and exchange directories as they are;
 
 ## 11. The bash guard `wz_guard` and its limits (R)
 
-`wz_guard <path>` (ticket-auto-pipeline `lib/log-dir.sh`, 0.199.0) answers one question: is the last component of this path a symbolic link, or something other than a regular file? It is used at three places only, and each takes the branch it already had for a file it cannot read:
+`wz_guard <path>` (ticket-auto-pipeline `lib/log-dir.sh`, 0.199.0) answers one question: is the last component of this path a symbolic link, or something other than a regular file? It is used at these places, and each takes the branch it already had for a file it cannot read:
 
 | Place | On a refusal |
 |---|---|
 | `_manifest_read_field` (`manifest-read.sh`), behind `get_ticket_manifest_field` and `get_epic_manifest_field` | "no manifest", exit 1 |
 | `plog.sh`, directly before the line is written | "could not append", exit 1 |
-| `_pipeline_rows` (`fleet-detect.sh`), the file branch | "no rows", exit 1 |
+| `ticket_manifest_exists` (`manifest-read.sh`) | "no manifest", exit 1, so it agrees with the read |
+| fleet-controller's bash readers of a pipeline log, through `fleet_log_refused` (`fleet-log-dir.sh`): every per-ticket engine of `fleet-detect.sh`, `fleet_detect_all`, the monitor, `fleet_restart_pipeline`, `fleet_ticket_terminal_state`, the orphan reconcile, dispatch's active count and stop pin, the feedback scan, the score export, the dashboard's hold reason and the worker-event notice | "no decision": severity 0, no kill, no restart, one `log_unreadable` row |
 
 It stops an accident and a read that would block on a FIFO. It is **not** a protection, and no control decision may count on it:
 
@@ -247,7 +248,9 @@ It stops an accident and a read that would block on a FIFO. It is **not** a prot
 - The `grep`, `jq` or `awk` that reads the file after the check opens it again by name and follows a link. A file swapped between the check and the read passes.
 - A hard link passes.
 - Every other read and write a bash script makes has no check at all.
-- With the store available `_pipeline_rows` answers from the store and the guard is not reached; the store's ingest is a plain read (section 9).
+- The store's ingest is a plain read (section 9); the detectors ask the guard before the store, so a refused log gives no rows from either.
+- With no `wz_guard` loaded (an older synced pipeline lib) the fleet readers refuse nothing and read as before, with one stderr line per scan.
+- `ticket_pipeline_terminal_done` (pipeline lib; the fleet-wide blocked-by and epic scans) and a person's own `fleet_kill_pipeline` have no check.
 
 A `log-dir.sh` older than the guard, loaded where these scripts expect the function, makes all three refuse with one line that names the function and the fix: nothing is read or written without the check. fleet-controller's `requires.tsv` names ticket-auto-pipeline 0.199.0 for that reason.
 

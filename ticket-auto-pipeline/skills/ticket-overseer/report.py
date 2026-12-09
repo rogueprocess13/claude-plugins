@@ -540,6 +540,9 @@ def generate_status(workspace: str, stale_minutes: int = 30,
     version_alert = fleetd_version_alert(workspace)
     if version_alert:
         alerts.append(version_alert)
+    unreadable_alert = fleetd_log_unreadable_alert(workspace)
+    if unreadable_alert:
+        alerts.append(unreadable_alert)
 
     if alerts:
         lines.append("## Alerts")
@@ -589,6 +592,59 @@ def fleetd_version_alert(workspace: str) -> Optional[str]:
             step = "restart fleetd to run it"
         return (f"- ⚠️ fleetd runs fleet-controller {running}, "
                 f"{installed} is installed — {step}")
+    except (OSError, ValueError, TypeError, AttributeError):
+        return None
+
+
+def fleetd_log_unreadable_alert(workspace: str) -> Optional[str]:
+    """One alert line when a live fleetd holds tickets because it cannot
+    read a log file (LOG_UNREADABLE), else None.
+
+    fleetd writes logs/fleetd-log-unreadable.json. Ticket ids, reason codes
+    and file base names only; a file whose pid is gone is ignored. Never
+    raises.
+    """
+    try:
+        path = os.path.join(workspace, "logs", "fleetd-log-unreadable.json")
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        pid = data.get("pid")
+        if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+            return None
+        if not os.path.isdir(f"/proc/{pid}"):
+            try:
+                os.kill(pid, 0)
+            except PermissionError:
+                pass
+            except OSError:
+                return None
+        tid_ok = re.compile(r"^[A-Za-z0-9_-]+$")
+        reason_ok = re.compile(r"^[a-z-]+$")
+        name_ok = re.compile(r"^[A-Za-z0-9._-]+$")
+        shown = []
+        oversize = False
+        for row in data.get("held") or []:
+            if not isinstance(row, dict):
+                continue
+            tid = str(row.get("tid") or "")
+            reason = str(row.get("reason") or "")
+            name = str(row.get("file") or "")
+            if not (tid_ok.match(tid) and reason_ok.match(reason)):
+                continue
+            oversize = oversize or reason == "oversize"
+            if name_ok.match(name):
+                shown.append(f"{tid} {name} ({reason})")
+            else:
+                shown.append(f"{tid} ({reason})")
+        if not shown:
+            return None
+        text = ", ".join(shown[:5])
+        if len(shown) > 5:
+            text += f" and {len(shown) - 5} more"
+        fix = ("raise FLEET_LOG_READ_LIMIT_MB or archive the file"
+               if oversize else "put a regular file back at that name")
+        return (f"- ⚠️ fleetd cannot read a log file (LOG_UNREADABLE), "
+                f"{len(shown)} ticket(s) held: {text} — {fix}")
     except (OSError, ValueError, TypeError, AttributeError):
         return None
 

@@ -134,6 +134,12 @@ _active_pipeline_count() {
     local log_file tid
     for log_file in "$workspace"/*-pipeline.log; do
       [ -f "$log_file" ] || continue
+      # A link to a log is not read: it counts as active, so an unread log
+      # never opens a dispatch slot.
+      if declare -f fleet_log_refused >/dev/null 2>&1 && fleet_log_refused "$log_file"; then
+        count=$((count + 1))
+        continue
+      fi
       tid=$(basename "$log_file" | sed 's/-pipeline.log$//')
       # An outcome line means finished — but only when the worker is
       # actually gone. A kill outcome written before the kill was verified
@@ -1103,7 +1109,10 @@ _fleet_stop_initiative_locked() {
     else
       child_state="incomplete"
     fi
-    if [ "$child_state" = "incomplete" ]; then
+    if [ "$child_state" = "unreadable" ]; then
+      pinned_list="${pinned_list}${child_tid}"$'\n'
+      echo "  pinned ${child_tid} (log unreadable)"
+    elif [ "$child_state" = "incomplete" ]; then
       pinned_list="${pinned_list}${child_tid}"$'\n'
       echo "  pinned ${child_tid} (incomplete pipeline)"
     fi

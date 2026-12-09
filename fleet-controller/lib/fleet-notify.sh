@@ -145,7 +145,7 @@ fleet_notify_worker_event() {
 
   local log_file="${state_dir}/${tid}-pipeline.log"
   local phase="unknown"
-  if [ -f "$log_file" ]; then
+  if [ -f "$log_file" ] && ! { declare -f fleet_log_refused >/dev/null 2>&1 && fleet_log_refused "$log_file"; }; then
     phase=$(awk -F'|' '{p=$2} END {print p}' "$log_file" 2>/dev/null)
     [ -z "$phase" ] && phase="unknown"
   fi

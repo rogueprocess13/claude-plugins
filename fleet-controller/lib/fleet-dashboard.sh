@@ -96,6 +96,10 @@ _fleet_dashboard_hold_reason() {
   local tid="$1"
   local workspace="${2:-$(fleet_log_dir_or ./logs)}"
   local log_file="${workspace}/${tid}-pipeline.log"
+  if declare -f fleet_log_refused >/dev/null 2>&1 && fleet_log_refused "$log_file"; then
+    echo "-"
+    return
+  fi
   [ -f "$log_file" ] || {
     echo "-"
     return
@@ -133,7 +137,7 @@ _postmortem_issue_count() {
   local workspace="${2:-$(fleet_log_dir_or ./logs)}"
   local log_file="${workspace}/${tid}-pipeline.log"
 
-  if [ ! -f "$log_file" ]; then
+  if [ ! -f "$log_file" ] || { declare -f fleet_log_refused >/dev/null 2>&1 && fleet_log_refused "$log_file"; }; then
     echo "0"
     return 0
   fi
@@ -229,7 +233,7 @@ fleet_render_dashboard_from_data() {
     echo "Version: ${version_line}"
   fi
   local unreadable_line
-  unreadable_line=$(fleet_log_unreadable_line "$workspace" 2>/dev/null) || unreadable_line=""
+  unreadable_line=$(fleet_log_unreadable_line "$workspace" "$data" 2>/dev/null) || unreadable_line=""
   if [ -n "$unreadable_line" ]; then
     echo "Log unreadable: ${unreadable_line}"
   fi
@@ -347,7 +351,8 @@ fleet_version_drift_line() {
 # that no longer runs. Only ticket ids and reason codes of a fixed shape are
 # printed, at most five tickets. Never fails.
 fleet_log_unreadable_line() {
-  local workspace="${1:-.}" dir file pid rows tid reason n=0 shown="" more=0
+  local workspace="${1:-.}" data="${2:-}" dir file="" pid rows="" tid reason name n=0 shown="" more=0
+  local seen=" " oversize=0 other=0
   command -v jq >/dev/null 2>&1 || return 0
   for dir in "${FLEET_STATE_DIR:-}" "$workspace"; do
     if [ -n "$dir" ] && [ -f "$dir/fleetd-log-unreadable.json" ]; then
@@ -355,21 +360,35 @@ fleet_log_unreadable_line() {
       break
     fi
   done
-  if [ -z "${file:-}" ]; then
-    return 0
+  if [ -n "$file" ]; then
+    pid=$(jq -r '.pid // "" | tostring' "$file" 2>/dev/null) || pid=""
+    case "$pid" in
+    '' | *[!0-9]*) ;;
+    *)
+      if [ -d "/proc/$pid" ] || kill -0 "$pid" 2>/dev/null; then
+        rows=$(jq -r '(.held // [])[] | [(.tid // "" | tostring), (.reason // "" | tostring), (.file // "" | tostring)] | join("\u001f")' "$file" 2>/dev/null) || rows=""
+      fi
+      ;;
+    esac
   fi
-  pid=$(jq -r '.pid // "" | tostring' "$file" 2>/dev/null) || return 0
-  case "$pid" in '' | *[!0-9]*) return 0 ;; esac
-  if [ ! -d "/proc/$pid" ] && ! kill -0 "$pid" 2>/dev/null; then
-    return 0
+  # The rows the bash scan itself refused (fleet_detect_all's log_unreadable).
+  if [ -n "$data" ]; then
+    local more_rows
+    more_rows=$(jq -r '(.log_unreadable // [])[] | [(.tid // "" | tostring), (.reason // "" | tostring), (.file // "" | tostring)] | join("\u001f")' <<<"$data" 2>/dev/null) || more_rows=""
+    if [ -n "$more_rows" ]; then
+      rows="${rows}${rows:+$'\n'}${more_rows}"
+    fi
   fi
-  rows=$(jq -r '(.held // [])[] | [(.tid // "" | tostring), (.reason // "" | tostring)] | join("\u001f")' "$file" 2>/dev/null) || return 0
-  while IFS=$'\x1f' read -r tid reason; do
+  while IFS=$'\x1f' read -r tid reason name; do
     case "$tid" in '' | *[!A-Za-z0-9_-]*) continue ;; esac
     case "$reason" in '' | *[!a-z-]*) continue ;; esac
+    case "$name" in *[!A-Za-z0-9._-]*) name="" ;; esac
+    case "$seen" in *" $tid "*) continue ;; esac
+    seen="${seen}${tid} "
     n=$((n + 1))
+    if [ "$reason" = "oversize" ]; then oversize=1; else other=1; fi
     if [ "$n" -le 5 ]; then
-      shown="${shown}${shown:+, }${tid} (${reason})"
+      shown="${shown}${shown:+, }${tid} ${name:+${name} }(${reason})"
     else
       more=$((more + 1))
     fi
@@ -380,7 +399,14 @@ fleet_log_unreadable_line() {
   if [ "$more" -gt 0 ]; then
     shown="${shown} and ${more} more"
   fi
-  echo "${n} ticket(s) held, fleetd cannot read a log file (LOG_UNREADABLE): ${shown}. Each is taken up again when its file is a readable regular file"
+  local fix=""
+  if [ "$other" -eq 1 ]; then
+    fix=" Put a regular file back at that name."
+  fi
+  if [ "$oversize" -eq 1 ]; then
+    fix="${fix} oversize: the file is over the read limit; raise FLEET_LOG_READ_LIMIT_MB or archive the file."
+  fi
+  echo "${n} ticket(s) with a log file that is not read (LOG_UNREADABLE): ${shown}. No decision is made for them until the file can be read.${fix}"
   return 0
 }
 
@@ -429,7 +455,7 @@ fleet_write_report_from_data() {
       echo "**Version:** ${version_line}"
     fi
     local unreadable_line
-    unreadable_line=$(fleet_log_unreadable_line "$workspace" 2>/dev/null) || unreadable_line=""
+    unreadable_line=$(fleet_log_unreadable_line "$workspace" "$data" 2>/dev/null) || unreadable_line=""
     if [ -n "$unreadable_line" ]; then
       echo "**Log unreadable:** ${unreadable_line}"
     fi
