@@ -386,6 +386,46 @@ expect "8: FLEET_LOG_READ_LIMIT_MB=2" "2097152" \
   "$(FLEET_LOG_READ_LIMIT_MB=2 bash -c 'source "$1" 2>/dev/null; fleet_log_read_limit' _ "$LIB_DIR/fleet-detect.sh")"
 chmod 600 "$D/NOR-1-pipeline.log" 2>/dev/null || true
 
+echo "9. a log replaced by a link in the middle of a scan is refused by the next reader"
+S="$TMP/swap"
+mkdir -p "$S"
+printf '2026-07-07T10:00:00Z|META|schema|info|1\n2026-07-07T10:00:01Z|IMPLEMENT|implement|fail|first\n' >"$S/SWP-1-pipeline.log"
+printf '2026-07-07T10:00:00Z|META|schema|info|1\n2026-07-07T10:00:01Z|IMPLEMENT|implement|fail|a\n2026-07-07T10:00:02Z|IMPLEMENT|implement|fail|b\n2026-07-07T10:00:03Z|IMPLEMENT|implement|fail|c\n' >"$S/elsewhere.txt"
+swap=$(FLEET_STORE_ENABLE=false FLEET_PIPELINE_LOG_DIR="$S" FLEET_STATE_DIR="$S" timeout 120 bash -c '
+  source "$1"
+  ws="$2"
+  fleet_log_scan begin
+  # First engine: the file is an ordinary log and is read.
+  if _pipeline_log_refused SWP-1 "$ws"; then echo "first=refused"; else echo "first=read"; fi
+  echo "rows1=$(_pipeline_rows SWP-1 "$ws" | grep -c "|fail|")"
+  echo "sev1=$(detect_phase_failures SWP-1 "$ws" | tail -1)"
+  # A worker swaps the log for a link to a file with more failures.
+  rm -f "$ws/SWP-1-pipeline.log"
+  ln -s "$ws/elsewhere.txt" "$ws/SWP-1-pipeline.log"
+  # Later engines of the same scan.
+  if _pipeline_log_refused SWP-1 "$ws"; then echo "second=refused"; else echo "second=read"; fi
+  echo "rows2=$(_pipeline_rows SWP-1 "$ws" | grep -c "|fail|")"
+  echo "sev2=$(detect_phase_failures SWP-1 "$ws" | tail -1)"
+  echo "sev3=$(detect_abandoned SWP-1 "$ws" | tail -1)"
+  echo "reason=$(fleet_log_refused_reason "$ws/SWP-1-pipeline.log")"
+  # A refusal is kept for the scan: putting a file back does not un-refuse.
+  rm -f "$ws/SWP-1-pipeline.log"
+  printf "2026-07-07T10:00:00Z|META|schema|info|1\n" >"$ws/SWP-1-pipeline.log"
+  if _pipeline_log_refused SWP-1 "$ws"; then echo "third=refused"; else echo "third=read"; fi
+  fleet_log_scan end
+  if _pipeline_log_refused SWP-1 "$ws"; then echo "after=refused"; else echo "after=read"; fi
+' _ "$LIB_DIR/fleet-detect.sh" "$S" 2>/dev/null || true)
+_swap() { sed -n "s/^$1=//p" <<<"$swap"; }
+expect "9: the first engine reads the ordinary log" "read" "$(_swap first)"
+expect "9: and sees its one failure" "1" "$(_swap rows1)"
+expect "9: after the swap the next reader refuses it" "refused" "$(_swap second)"
+expect "9: no row is read through the link" "0" "$(_swap rows2)"
+expect "9: phase failures: no decision" "0" "$(_swap sev2 | cut -d'|' -f1)"
+expect "9: abandoned: no decision" "0" "$(_swap sev3 | cut -d'|' -f1)"
+expect "9: the reason is the link" "symlink" "$(_swap reason)"
+expect "9: a refusal stays for the scan" "refused" "$(_swap third)"
+expect "9: and ends with it" "read" "$(_swap after)"
+
 echo ""
 echo "fleet-detect-log-refused: ${PASS} passed, ${FAIL} failed"
 [ "$FAIL" -eq 0 ]

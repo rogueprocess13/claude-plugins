@@ -61,18 +61,39 @@ fleet_log_dir_or() {
 fleet_log_refused() {
   local path="${1:-}"
   [ -n "$path" ] || return 1
-  if [ -n "${_FLEET_LOG_SCAN:-}" ] && [ -n "${_FLEET_LOG_SCAN_SEEN[$path]+x}" ]; then
-    _FLEET_LOG_REFUSAL="${_FLEET_LOG_SCAN_SEEN[$path]}"
-  else
-    _fleet_log_refusal "$path"
-    if [ -n "${_FLEET_LOG_SCAN:-}" ]; then
+  # Only a refusal is kept for the scan: it is the answer that reads
+  # nothing. "Readable" is asked again before every read, so a log that is
+  # replaced by a link, a FIFO or a directory in the middle of a scan is
+  # refused by the next reader, and the gap between check and read stays one
+  # call wide. What is kept of a readable answer is that its size was within
+  # the limit: the later checks of the scan ask the kind and the read
+  # permission again (shell tests, no process) and not the size (a stat
+  # process per call). A log that grows past the limit inside one scan is
+  # read by that scan and refused by the next.
+  if [ -n "${_FLEET_LOG_SCAN:-}" ]; then
+    case "${_FLEET_LOG_SCAN_SEEN[$path]:-}" in
+    '') ;;
+    size-ok)
+      _fleet_log_refusal "$path" kind
+      [ -n "$_FLEET_LOG_REFUSAL" ] || return 1
       _FLEET_LOG_SCAN_SEEN[$path]="$_FLEET_LOG_REFUSAL"
-    fi
+      return 0
+      ;;
+    *)
+      _FLEET_LOG_REFUSAL="${_FLEET_LOG_SCAN_SEEN[$path]}"
+      return 0
+      ;;
+    esac
+  fi
+  _fleet_log_refusal "$path"
+  if [ -n "${_FLEET_LOG_SCAN:-}" ] && { [ -n "$_FLEET_LOG_REFUSAL" ] || [ -f "$path" ]; }; then
+    _FLEET_LOG_SCAN_SEEN[$path]="${_FLEET_LOG_REFUSAL:-size-ok}"
   fi
   [ -n "$_FLEET_LOG_REFUSAL" ]
 }
 
-# Sets _FLEET_LOG_REFUSAL to the reason word, or to nothing.
+# Sets _FLEET_LOG_REFUSAL to the reason word, or to nothing. With `kind` as
+# the second argument the size is not asked (no process is started).
 _fleet_log_refusal() {
   local path="$1" size limit
   _FLEET_LOG_REFUSAL=""
@@ -90,18 +111,20 @@ _fleet_log_refusal() {
     _FLEET_LOG_REFUSAL="error"
     return 0
   fi
-  size=$(stat -c %s -- "$path" 2>/dev/null || stat -f %z -- "$path" 2>/dev/null) || size=""
-  case "$size" in
-  '' | *[!0-9]*)
-    # No size to be had: the file went away or stat is not usable here.
-    [ -f "$path" ] || return 0
-    size=0
-    ;;
-  esac
-  limit=$(fleet_log_read_limit)
-  if [ "${#size}" -gt 18 ] || [ "$size" -gt "$limit" ]; then
-    _FLEET_LOG_REFUSAL="oversize"
-    return 0
+  if [ "${2:-}" != "kind" ]; then
+    size=$(stat -c %s -- "$path" 2>/dev/null || stat -f %z -- "$path" 2>/dev/null) || size=""
+    case "$size" in
+    '' | *[!0-9]*)
+      # No size to be had: the file went away or stat is not usable here.
+      [ -f "$path" ] || return 0
+      size=0
+      ;;
+    esac
+    limit=$(fleet_log_read_limit)
+    if [ "${#size}" -gt 18 ] || [ "$size" -gt "$limit" ]; then
+      _FLEET_LOG_REFUSAL="oversize"
+      return 0
+    fi
   fi
   if declare -f wz_guard >/dev/null 2>&1 && ! wz_guard "$path" read 2>/dev/null; then
     _FLEET_LOG_REFUSAL="not-regular"
@@ -125,10 +148,11 @@ fleet_log_read_limit() {
   echo "$((10#$raw * 1024 * 1024))"
 }
 
-# fleet_log_scan begin|end: between the two, one answer per path is kept, so
-# the detectors of one scan (which run in subshells of the scan's shell) do
-# not ask stat again for a log the scan already looked at. Outside a scan
-# every call looks at the file.
+# fleet_log_scan begin|end: between the two, a refusal is kept per path, so
+# a log the scan refused once stays refused for the scan (one line, one
+# row). A readable answer is not kept: every call asks the file's kind and
+# read permission again; only "its size was within the limit" is kept.
+# Outside a scan every call makes the whole check.
 fleet_log_scan() {
   case "${1:-}" in
   begin)

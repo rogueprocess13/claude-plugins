@@ -290,7 +290,7 @@ It stops an accident and a read that would block on a FIFO. It is **not** a prot
 
 - Only the last path component is checked. A parent directory that is a link is followed.
 - The owner of the file is not checked.
-- The `grep`, `jq` or `awk` that reads the file after the check opens it again by name and follows a link. A file swapped between the check and the read passes.
+- The `grep`, `jq` or `awk` that reads the file after the check opens it again by name and follows a link. A file swapped between the check and the read passes. That gap is one check-to-read call wide, as before, and not a whole scan: inside `fleet_log_scan begin|end` only a refusal is kept per path (the answer that reads nothing). A "readable" answer is never kept: every reader of the scan asks again whether the path is a link, a regular file and readable (and asks `wz_guard` when it is loaded), so a log replaced by a link after the scan's first engine is refused by the next one. One part of a readable answer is kept for the scan: that the size was within the limit. So a log that grows past `FLEET_LOG_READ_LIMIT_MB` inside one scan is read by that scan and refused by the next.
 - A hard link passes.
 - Every other read and write a bash script makes has no check at all.
 - The store's ingest is a plain read (section 9); the detectors ask the guard before the store, so a refused log gives no rows from either.
