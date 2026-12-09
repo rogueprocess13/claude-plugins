@@ -77,6 +77,9 @@ _PB_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Already-loaded functions win: a caller (or a test) may have its own.
 declare -f resolve_plan_artifact >/dev/null 2>&1 ||
   source "$_PB_LIB_DIR/ticket-dir.sh" 2>/dev/null || true
+# shellcheck source=ticket-tmp.sh
+declare -f kv_read >/dev/null 2>&1 ||
+  source "$_PB_LIB_DIR/ticket-tmp.sh" 2>/dev/null || true
 declare -f get_ticket_manifest_path >/dev/null 2>&1 ||
   source "$_PB_LIB_DIR/manifest-read.sh" 2>/dev/null || true
 declare -f regression_risk_plain >/dev/null 2>&1 ||
@@ -126,14 +129,19 @@ _pb_resolve_one() {
   PB_TYPE="" PB_DIR="" PB_LOCATION=""
   PB_FILES=()
   declare -f resolve_plan_artifact >/dev/null 2>&1 || return 2
-  local out rc=0 PLAN_MODE="" PLAN_PATH="" CHANGE_DIR="" phys
+  # The resolver's plain output is read as text (kv_read), never evaluated.
+  # No reader, or a path the plain mode refuses (rc 65): rc 2, "cannot be
+  # determined", never a plan.
+  declare -f kv_read >/dev/null 2>&1 || return 2
+  local out rc=0 PLAN_MODE="" PLAN_PATH="" CHANGE_DIR="" phys KV_READ_SEEN=""
   if [ -n "$log" ]; then
-    out=$(resolve_plan_artifact "$tid" --log-file "$log" 2>/dev/null) || rc=$?
+    out=$(resolve_plan_artifact --plain "$tid" --log-file "$log" 2>/dev/null) || rc=$?
   else
-    out=$(resolve_plan_artifact "$tid" 2>/dev/null) || rc=$?
+    out=$(resolve_plan_artifact --plain "$tid" 2>/dev/null) || rc=$?
   fi
+  [ "$rc" -ne 65 ] || rc=2
   [ "$rc" -eq 0 ] || return "$rc"
-  eval "$out"
+  kv_read PLAN_MODE PLAN_PATH CHANGE_DIR <<<"$out"
   case "$PLAN_MODE" in
   simple-fix)
     PB_TYPE="simple-fix"

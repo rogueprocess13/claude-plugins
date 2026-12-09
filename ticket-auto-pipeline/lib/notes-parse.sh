@@ -569,7 +569,16 @@ get_test_users_by_env() {
 #   BLAST_ADDITIVE_SKIP=<"; "-joined "{symbol} ({n} callers)", empty when none>
 #   BLAST_VALUE_ONLY_SKIP=<"; "-joined "{symbol}", empty when none>
 # Exit codes: 0 = section parsed, 2 = section absent, 12 = notes.md missing
+# --plain (first argument; control-trust-audit): the same four names as plain
+# `NAME=value` lines, the value as it is with no quoting, for a caller that
+# reads them with kv_read (ticket-tmp.sh) instead of `eval`. A value is built
+# from single table lines, so it never holds a newline.
 get_blast_radius_override() {
+  local scan_mode=override
+  if [ "${1:-}" = "--plain" ]; then
+    scan_mode=override-plain
+    shift
+  fi
   local ticket_dir="$1"
   local notes="$ticket_dir/notes.md"
 
@@ -577,7 +586,7 @@ get_blast_radius_override() {
     error_return 12 "notes-parse: file not found"
   fi
 
-  _blast_radius_scan "$notes" override
+  _blast_radius_scan "$notes" "$scan_mode"
 }
 
 # get_blast_radius_targets <ticket-dir>
@@ -602,7 +611,7 @@ get_blast_radius_targets() {
   return 0
 }
 
-# _blast_radius_scan <notes.md> <override|rows> — the one parser behind the
+# _blast_radius_scan <notes.md> <override|override-plain|rows> — the one parser behind the
 # two functions above. rc 2 when the file has no `## Blast Radius` section.
 _blast_radius_scan() {
   local notes="$1" mode="$2"
@@ -719,6 +728,12 @@ _blast_radius_scan() {
         if (mode == "rows") exit 0
         if (nflows >= 2) reason = join(reason, nflows " execution flows")
         print "BLAST_OVERRIDE=" (reason == "" ? "none" : "complex")
+        if (mode == "override-plain") {
+          print "BLAST_REASON=" reason
+          print "BLAST_ADDITIVE_SKIP=" skip
+          print "BLAST_VALUE_ONLY_SKIP=" vskip
+          exit 0
+        }
         print "BLAST_REASON=" shq(reason)
         print "BLAST_ADDITIVE_SKIP=" shq(skip)
         print "BLAST_VALUE_ONLY_SKIP=" shq(vskip)

@@ -268,9 +268,14 @@ _prv_ticket_dir() {
 # _prv_plan_paths <ticket dir> — the plan artifact, one absolute path per line
 # (simple-fix.md, or the openspec change dir).
 _prv_plan_paths() {
-  local dir="$1" out="" PLAN_MODE="" PLAN_PATH="" CHANGE_DIR=""
-  out=$(bash "$_PRV_DIR/ticket-dir.sh" plan "$_prv_tid" --ticket-dir "$dir" --log-file "$_prv_log" 2>/dev/null) || out=""
-  eval "$out" 2>/dev/null || true
+  # The resolver's plain output is read as text (kv_read), never evaluated.
+  # No reader, or a refused path: no plan path is printed.
+  local dir="$1" out="" PLAN_PATH="" CHANGE_DIR="" KV_READ_SEEN=""
+  out=$(bash "$_PRV_DIR/ticket-dir.sh" plan --plain "$_prv_tid" --ticket-dir "$dir" --log-file "$_prv_log" 2>/dev/null) || out=""
+  # shellcheck source=ticket-tmp.sh
+  declare -f kv_read >/dev/null 2>&1 || source "$_PRV_DIR/ticket-tmp.sh" 2>/dev/null || true
+  declare -f kv_read >/dev/null 2>&1 || return 0
+  kv_read PLAN_PATH CHANGE_DIR <<<"$out"
   if [ -n "$CHANGE_DIR" ] && [ -d "$CHANGE_DIR" ]; then
     realpath "$CHANGE_DIR" 2>/dev/null || printf '%s\n' "$CHANGE_DIR"
   elif [ -n "$PLAN_PATH" ] && [ -e "$PLAN_PATH" ]; then

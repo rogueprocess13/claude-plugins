@@ -35,7 +35,7 @@ usage() {
   cat >&2 <<'EOF'
 Usage: return-completeness-check.sh <TICKET-ID> [--repos-root <path>]
                                      [--tasks-file <path>] [--simple-fix-file <path>]
-                                     [--log-file <path>] [--refresh]
+                                     [--log-file <path>] [--refresh] [--plain]
 
 Counts unchecked `- [ ]` boxes in the ticket's plan artifact — openspec
 tasks.md (whole-file count) or simple-fix.md's ## Completion Checklist
@@ -189,16 +189,44 @@ _count_checklist_boxes() {
 
 # ── Emit results ──────────────────────────────────────────────────────────────
 
-_emit() {
+# With --plain (control-trust-audit) the same nine names are printed as plain
+# `NAME=value` lines, the value byte for byte with no quoting, for a caller
+# that reads them with kv_read (ticket-tmp.sh) instead of `eval`. A value
+# that holds a newline cannot be one line: nothing is printed on stdout, the
+# verifier result is still recorded, and the script exits 2.
+_emit_plain() {
+  case "${RETURN_COMPLETENESS_STATUS:-}${UNCHECKED_COUNT:-}${TOTAL_COUNT:-}${TASKS_FILE:-}${UNCHECKED_ITEMS:-}${REASON:-}${ARTIFACT_TYPE:-}${HUMAN_UNCHECKED_COUNT:-}${HUMAN_UNCHECKED_ITEMS:-}" in
+  *$'\n'*)
+    echo "[return-completeness] a value holds a newline; refused in --plain mode" >&2
+    return 1
+    ;;
+  esac
   printf 'RETURN_COMPLETENESS_STATUS=%s\n' "${RETURN_COMPLETENESS_STATUS:-error}"
   printf 'UNCHECKED_COUNT=%s\n' "${UNCHECKED_COUNT:-0}"
   printf 'TOTAL_COUNT=%s\n' "${TOTAL_COUNT:-0}"
-  printf 'TASKS_FILE=%q\n' "${TASKS_FILE:-}"
-  printf 'UNCHECKED_ITEMS=%q\n' "${UNCHECKED_ITEMS:-}"
+  printf 'TASKS_FILE=%s\n' "${TASKS_FILE:-}"
+  printf 'UNCHECKED_ITEMS=%s\n' "${UNCHECKED_ITEMS:-}"
   printf 'REASON=%s\n' "${REASON:-unknown}"
   printf 'ARTIFACT_TYPE=%s\n' "${ARTIFACT_TYPE:-}"
   printf 'HUMAN_UNCHECKED_COUNT=%s\n' "${HUMAN_UNCHECKED_COUNT:-0}"
-  printf 'HUMAN_UNCHECKED_ITEMS=%q\n' "${HUMAN_UNCHECKED_ITEMS:-}"
+  printf 'HUMAN_UNCHECKED_ITEMS=%s\n' "${HUMAN_UNCHECKED_ITEMS:-}"
+}
+
+_emit() {
+  local _rcc_refused=0
+  if [ "${_RCC_PLAIN:-0}" = 1 ]; then
+    _emit_plain || _rcc_refused=1
+  else
+    printf 'RETURN_COMPLETENESS_STATUS=%s\n' "${RETURN_COMPLETENESS_STATUS:-error}"
+    printf 'UNCHECKED_COUNT=%s\n' "${UNCHECKED_COUNT:-0}"
+    printf 'TOTAL_COUNT=%s\n' "${TOTAL_COUNT:-0}"
+    printf 'TASKS_FILE=%q\n' "${TASKS_FILE:-}"
+    printf 'UNCHECKED_ITEMS=%q\n' "${UNCHECKED_ITEMS:-}"
+    printf 'REASON=%s\n' "${REASON:-unknown}"
+    printf 'ARTIFACT_TYPE=%s\n' "${ARTIFACT_TYPE:-}"
+    printf 'HUMAN_UNCHECKED_COUNT=%s\n' "${HUMAN_UNCHECKED_COUNT:-0}"
+    printf 'HUMAN_UNCHECKED_ITEMS=%q\n' "${HUMAN_UNCHECKED_ITEMS:-}"
+  fi
 
   # Phase 0 RLVR — record verifier result after return-completeness check.
   # PASS records the real box count (36/36), not 1/1 (GitHub #598 C); 1/1
@@ -229,13 +257,14 @@ _emit() {
   # for the caller's eval, on stderr, and as a heartbeat — never silently.
   local _rcc_log="${LOG_FILE:-${TAP_LOG:-}}"
   if [ -z "$_rcc_log" ] || ! declare -f write_verifier_result >/dev/null 2>&1; then
-    printf 'VERIFIER_RESULT=unrecorded\n'
+    [ "$_rcc_refused" = 1 ] || printf 'VERIFIER_RESULT=unrecorded\n'
     echo "[return-completeness] WARN: no pipeline log (--log-file, LOG_FILE or TAP_LOG) or verifier-result.sh missing — return_completeness ${verdict} NOT recorded; the verdict gate is unarmed for this check" >&2
     hb_gate "return-completeness" "warn" "verifier-result not recorded: no pipeline log" \
       "{\"ticket\":\"${TICKET_ID:-}\",\"verdict\":\"$verdict\"}" 2>/dev/null || true
+    [ "$_rcc_refused" = 0 ] || exit 2
     return 0
   fi
-  printf 'VERIFIER_RESULT=recorded\n'
+  [ "$_rcc_refused" = 1 ] || printf 'VERIFIER_RESULT=recorded\n'
   # attempt = this pair's record count + 1, so a post-VERIFY refresh reads
   # as attempt 2 rather than a second attempt 1.
   local _rcc_attempt
@@ -245,6 +274,7 @@ _emit() {
     verifier=return_completeness verdict="$verdict" \
     criteria_met="$criteria_met" criteria_total="$criteria_total" \
     attempt="$_rcc_attempt" phase=IMPLEMENT || true
+  [ "$_rcc_refused" = 0 ] || exit 2
 }
 
 # --refresh (GitHub #598 A): IMPLEMENT may leave tasks for VERIFY to tick
@@ -269,6 +299,7 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
   TASKS_FILE_ARG=""
   SIMPLE_FIX_FILE_ARG=""
   REFRESH=false
+  _RCC_PLAIN=0
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -291,6 +322,10 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
       ;;
     --refresh)
       REFRESH=true
+      shift
+      ;;
+    --plain)
+      _RCC_PLAIN=1
       shift
       ;;
     --help | -h)

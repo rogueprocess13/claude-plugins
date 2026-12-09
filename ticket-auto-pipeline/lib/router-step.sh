@@ -38,6 +38,9 @@
 #        META|gate-warn|info|RETURN_INCOMPLETE — <REASON> (unchecked=U/T, artifact=A)
 #      or, when no plan artifact matched (a lookup miss, not unchecked boxes),
 #        META|gate-warn|info|RETURN_CHECK_UNRESOLVED — NO_PLAN_ARTIFACT_FOUND (...)
+#      or, when the check's result could not be read at all,
+#        META|gate-warn|info|RETURN_CHECK_UNREADABLE — ...
+#      with the status `unreadable` (never `complete`).
 #      Warn-only (Phase 1): never changes RESULT=. Prints
 #      RETURN_COMPLETENESS_STATUS=<status>.
 #
@@ -271,18 +274,30 @@ _rs_post_spawn() {
   esac
 
   if [ "$_rs_phase" = IMPLEMENT ]; then
+    # The check's output is read as text (kv_read, ticket-tmp.sh), never
+    # evaluated: only the five names below are set. A status that could not be
+    # read (the check printed none, refused a value, or the reader is missing)
+    # is `unreadable`, never `complete`.
     local _rcc_out="" RETURN_COMPLETENESS_STATUS="" REASON="" UNCHECKED_COUNT="" TOTAL_COUNT="" ARTIFACT_TYPE=""
-    _rcc_out=$(bash "$_RS_DIR/return-completeness-check.sh" "$_rs_tid" \
+    local KV_READ_SEEN=""
+    _rcc_out=$(bash "$_RS_DIR/return-completeness-check.sh" "$_rs_tid" --plain \
       --repos-root "$_rs_repos_root" --log-file "$_rs_log_file") || true
-    eval "$_rcc_out" 2>/dev/null || true
-    if [ "${REASON:-}" = "NO_PLAN_ARTIFACT_FOUND" ]; then
+    # shellcheck source=ticket-tmp.sh
+    declare -f kv_read >/dev/null 2>&1 || source "$_RS_DIR/ticket-tmp.sh" 2>/dev/null || true
+    if declare -f kv_read >/dev/null 2>&1; then
+      kv_read RETURN_COMPLETENESS_STATUS REASON UNCHECKED_COUNT TOTAL_COUNT ARTIFACT_TYPE <<<"$_rcc_out"
+    fi
+    if [ -z "$RETURN_COMPLETENESS_STATUS" ]; then
+      RETURN_COMPLETENESS_STATUS="unreadable"
+      _rs_plog META gate-warn info "RETURN_CHECK_UNREADABLE — the return-completeness result could not be read; it is not counted as complete"
+    elif [ "${REASON:-}" = "NO_PLAN_ARTIFACT_FOUND" ]; then
       # A lookup miss, not unchecked boxes: a separate code so inspect-verifiers
       # does not read it as incomplete_implementation.
       _rs_plog META gate-warn info "RETURN_CHECK_UNRESOLVED — NO_PLAN_ARTIFACT_FOUND (no tasks.md or simple-fix.md matched under ${_rs_repos_root:-?})"
-    elif [ "${RETURN_COMPLETENESS_STATUS:-complete}" != "complete" ]; then
+    elif [ "$RETURN_COMPLETENESS_STATUS" != "complete" ]; then
       _rs_plog META gate-warn info "RETURN_INCOMPLETE — ${REASON:-unknown} (unchecked=${UNCHECKED_COUNT:-?}/${TOTAL_COUNT:-?}, artifact=${ARTIFACT_TYPE:-?})"
     fi
-    printf 'RETURN_COMPLETENESS_STATUS=%s\n' "${RETURN_COMPLETENESS_STATUS:-complete}"
+    printf 'RETURN_COMPLETENESS_STATUS=%s\n' "$RETURN_COMPLETENESS_STATUS"
   fi
   return 0
 }
