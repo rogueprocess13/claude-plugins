@@ -43,7 +43,9 @@
 # test file. Found by grepping every plugin's code and tests for paths into
 # the others; re-check when a plugin starts sourcing another one's files.
 #   ticket-auto-pipeline  fleet-controller's libs and fleetd source its lib/
-#                         and run its flow.sh; ticket-planner's libs and tests
+#                         and run its flow.sh, and fleetd's
+#                         test_content_id_compare.py runs its plan-binding.sh
+#                         and regression-risk.sh; ticket-planner's libs and tests
 #                         source its lib/ checkers and DoR fixtures; grill-me's
 #                         hold test runs its human-hold-parse.sh;
 #                         scripts/e2e-preflight.sh runs its lib/.

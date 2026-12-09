@@ -1099,7 +1099,8 @@ class WriteShape(Base):
         opens = [c for c in recorder.calls if c[0] == 'open']
         self.assertEqual({c[1] for c in opens}, {
             'ledger', lg.FIRST_FILE, lg.LOCK_NAME, self.HEAD_NAME,
-            self.HEAD_NAME + '.tmp', os.path.basename(self.tmp)})
+            self.HEAD_NAME + '.tmp', os.path.basename(self.tmp),
+            lg.BLOBS_DIR})
         self.assertIn(('ftruncate', lg.FIRST_FILE), {c[:2] for c in
                                                      recorder.calls})
         for call in opens:
