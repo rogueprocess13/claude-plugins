@@ -34,12 +34,13 @@ A site belongs to one or more of these classes:
 | `Supervisor.spawn_worker` | the worker itself: `worker_env` is a copy of fleetd's environment |
 | `Supervisor.maybe_spawn_otel`, `maybe_spawn_observer` | the two sidecars: fleetd's whole environment in both modes of `FLEET_WORKER_ENV_MODE` |
 
-**One call point, since 0.87.0 (interim).** The helper starts of `orchestration.py`, `phase_dispatch.py`, `preamble.py`, `router_step.py`, `lib_sync.py` and `__main__.py` go through `fleetd/helper.py` (`run_helper`, `run_helper_group`), and `fleetd/helpers.tsv` has a row for each. Every row above still stands: the call point hands the environment on as the call site built it. The rows of `gate_hold.py`, `pusher.py` and `supervisor.py` do not use the call point yet.
+**One call point, since 0.87.0 (interim).** The helper starts of `orchestration.py`, `phase_dispatch.py`, `preamble.py`, `router_step.py`, `lib_sync.py` and `__main__.py` go through `fleetd/helper.py` (`run_helper`, `run_helper_group`), and `fleetd/helpers.tsv` has a row for each. Every row above still stands: the call point hands the environment on as the call site built it. Since 0.89.0 the helper starts of `gate_hold.py` and `pusher.py` go through it too, and none of their `bash -c` texts is built from a value. The rows of `supervisor.py` do not use the call point yet.
 
 **Script root, since 0.87.0 (interim, incomplete, not for production use).** With `FLEET_SCRIPT_ROOT` set, the lookups of the script folder and of the dispatch table answer only inside the folder it names, and the helpers of the moved modules are told that folder through `CLAUDE_SKILLS_LIB`. This narrows class S for those sites to one folder; it does not close it. Open, by name:
 
-- The helpers of `gate_hold.py`, `pusher.py` and `supervisor.py` run the root's script with today's environment, so that script finds its sibling files in the home folder. fleetd therefore still runs `lib_sync.check` with the setting set, and warns at start.
+- The helpers of `supervisor.py` run the root's script with today's environment (those of `gate_hold.py` and `pusher.py` are told the root since 0.89.0), so that script finds its sibling files in the home folder. fleetd therefore still runs `lib_sync.check` with the setting set, and warns at start.
 - `pipeline-postmortem.sh`, and `outbox-drain.sh` as `pipeline-finalize.sh` calls it, name the home folder literally.
+- `fleet-notify.sh` (fleet-controller's own script, beside fleetd's code) sources `manifest-read.sh` and `linear-api.sh` from the checkout path beside itself or from the home folder and does not read `CLAUDE_SKILLS_LIB`. Every caller is affected (`pusher._notify_stalled`, and the notices of `supervisor.py`). To fix with the `supervisor.py` move or the pipeline work: one lookup that the root controls.
 - The folder is writable by a worker while both sides are one Linux user. fleetd refuses a root that is reached through a symbolic link at start; it does not watch the folder afterwards.
 
 It is a layout step. It becomes a protection only when workers are a second Linux user and the folder is one they cannot write.

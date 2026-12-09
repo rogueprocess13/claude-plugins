@@ -41,7 +41,6 @@ Stdlib only.
 import fcntl
 import json
 import os
-import shlex
 import subprocess
 import sys
 import time
@@ -49,6 +48,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from fleetd import control_state as _control_state
+from fleetd import helper as _helper
 from fleetd import log_dir as _log_dir_mod
 from fleetd import phase_dispatch
 from fleetd import worker_file
@@ -72,6 +72,11 @@ def _pipeline_log_append(log_dir, tid, phase, step, status, msg):
         log_file, f'{iso}|{phase}|{step}|{status}|{msg}\n')
 
 
+# A constant: the file, the ticket, the folder and the message are
+# arguments, never written into the text.
+_NOTIFY_TEXT = 'source "$1" && fleet_slack_post "$2" "$3" "$4"'
+
+
 def _notify_stalled(fleet_lib_dir, state_dir, tid, board_id, seq, max_attempts):
     """Fires a best-effort BOARD_PROJECTION_STALLED Slack notification via
     fleet-notify.sh's `fleet_slack_post` — same shell-out shape as
@@ -87,11 +92,12 @@ def _notify_stalled(fleet_lib_dir, state_dir, tid, board_id, seq, max_attempts):
     text = (f'BOARD_PROJECTION_STALLED: {tid}/{board_id} entry seq {seq} '
             f'dead-lettered after {max_attempts} failed attempts')
     try:
-        subprocess.run(
-            ['bash', '-c',
-             f'source {shlex.quote(str(notify_script))} && '
-             f'fleet_slack_post {shlex.quote(tid)} '
-             f'{shlex.quote(str(state_dir))} {shlex.quote(text)}'],
+        _helper.run_helper(
+            'fleet-notify',
+            # No ticket (None, or any empty value) is the empty string,
+            # as `shlex.quote` made it when the text was built.
+            ['bash', '-c', _NOTIFY_TEXT, 'bash', str(notify_script),
+             tid if tid else '', str(state_dir), text],
             timeout=15, capture_output=True,
         )
     except (OSError, subprocess.SubprocessError):
@@ -196,7 +202,8 @@ def _cursor_get(env, lib_dir, tid, board_id):
     """
     script = _board_cursor_script(lib_dir)
     try:
-        proc = subprocess.run(
+        proc = _helper.run_helper(
+            'board-cursor',
             ['bash', str(script), 'get', tid, board_id],
             capture_output=True, text=True, timeout=30, env=env,
         )
@@ -215,7 +222,8 @@ def _cursor_cli(env, lib_dir, verb, tid, board_id, *args):
     """One `board-cursor.sh <verb>` call that writes; True on exit 0."""
     script = _board_cursor_script(lib_dir)
     try:
-        proc = subprocess.run(
+        proc = _helper.run_helper(
+            'board-cursor',
             ['bash', str(script), verb, tid, board_id, *args],
             capture_output=True, text=True, timeout=30, env=env,
         )
@@ -243,7 +251,8 @@ def _cursor_note_failure(env, lib_dir, tid, board_id):
 def _cursor_get_attempts(env, lib_dir, tid, board_id):
     script = _board_cursor_script(lib_dir)
     try:
-        proc = subprocess.run(
+        proc = _helper.run_helper(
+            'board-cursor',
             ['bash', str(script), 'get-attempts', tid, board_id],
             capture_output=True, text=True, timeout=30, env=env,
         )
@@ -310,7 +319,8 @@ def _outbox_tail_seq(log_dir, tid):
 
 def _driver_apply(env, driver_script, tid, event, seq, data):
     try:
-        proc = subprocess.run(
+        proc = _helper.run_helper(
+            'board-driver',
             ['bash', str(driver_script), 'apply', tid, event, str(seq),
              json.dumps(data if data is not None else {})],
             capture_output=True, text=True, timeout=60, env=env,
