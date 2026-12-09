@@ -185,13 +185,18 @@ retro_calibration_notes() {
       set +eo pipefail
       source "$libs/corrections-parse.sh" 2>/dev/null
       set +eo pipefail
-      eval "$(get_corrections_by_source "$td/notes.md" "$src" 2>/dev/null)"
-      for ((k = 0; k < ${CORRECTION_COUNT:-0}; k++)); do
-        n="CORRECTION_${k}_FACT"
-        printf '%s\t%s\t%s\t' "$tid" "$src" "${!n}"
-        n="CORRECTION_${k}_CORRECTED"
-        printf '%s\n' "${!n}"
-      done
+      # The corrections are read as text, three lines per record (fact,
+      # source, corrected), never evaluated. An older corrections-parse.sh
+      # with no record form: nothing is listed.
+      declare -f get_corrections_records >/dev/null 2>&1 || exit 0
+      {
+        IFS= read -r n || n=0
+        [[ "$n" =~ ^[0-9]+$ ]] || n=0
+        for ((k = 0; k < n; k++)); do
+          IFS= read -r f && IFS= read -r _s && IFS= read -r c || break
+          printf '%s\t%s\t%s\t%s\n' "$tid" "$src" "$f" "$c"
+        done
+      } < <(get_corrections_records "$td/notes.md" "$src" 2>/dev/null)
     ) || true
     [ -z "$out" ] || printf '%s\n' "$out"
   done

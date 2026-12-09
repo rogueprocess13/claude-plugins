@@ -138,9 +138,15 @@ blast)
   [ -f "$notes" ] || _cs_die 12 "notes.md not found: $notes"
   BLAST_OVERRIDE=none BLAST_REASON="" BLAST_ADDITIVE_SKIP="" BLAST_VALUE_ONLY_SKIP=""
   rc=0
-  out=$(bash -c 'source "$1/notes-parse.sh"; get_blast_radius_override "$2"' _ "$_CS_DIR" "$td") || rc=$?
+  # The parser's plain output is read as text (kv_read), never evaluated.
+  out=$(bash -c 'source "$1/notes-parse.sh"; get_blast_radius_override --plain "$2"' _ "$_CS_DIR" "$td") || rc=$?
   [ "$rc" -eq 0 ] || [ "$rc" -eq 2 ] || _cs_die "$rc" "get_blast_radius_override failed"
-  [ "$rc" -ne 0 ] || eval "$out"
+  if [ "$rc" -eq 0 ]; then
+    # shellcheck source=ticket-tmp.sh
+    declare -f kv_read >/dev/null 2>&1 || source "$_CS_DIR/ticket-tmp.sh" 2>/dev/null || true
+    declare -f kv_read >/dev/null 2>&1 || _cs_die 1 "kv_read unavailable (ticket-tmp.sh): the blast radius result cannot be read"
+    kv_read BLAST_OVERRIDE BLAST_REASON BLAST_ADDITIVE_SKIP BLAST_VALUE_ONLY_SKIP <<<"$out"
+  fi
   printf 'BLAST_OVERRIDE=%s\nBLAST_REASON=%q\nBLAST_ADDITIVE_SKIP=%q\nBLAST_VALUE_ONLY_SKIP=%q\n' \
     "$BLAST_OVERRIDE" "$BLAST_REASON" "$BLAST_ADDITIVE_SKIP" "$BLAST_VALUE_ONLY_SKIP"
   section=$(awk '/^## Complexity[ \t\r]*$/ && !s { s = 1; next } s && /^## / { exit } s' "$notes")

@@ -42,7 +42,9 @@
 #   6. gh pr merge <n> --squash --auto.
 #
 # Inputs: flags win over the agent env file ($(ticket_tmp_dir)/ticket-auto-<TID>-env.sh,
-# or --env-file), which wins over the process environment. COMPLEXITY is not
+# or --env-file), which wins over the process environment. The env file is
+# read as text (ticket_env_read, ticket-tmp.sh): only `export NAME="value"`
+# lines for the names in _AM_ENV_NAMES count, and nothing in it is run. COMPLEXITY is not
 # in the env file — the router passes detect-resume's value via --complexity.
 #
 # Output (stdout): AUTO_MERGE=merged|skipped|failed and AUTO_MERGE_REASON=...
@@ -61,6 +63,18 @@
 set -eo pipefail
 
 _AM_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# The names this script, the libraries it sources (branch-resolve.sh and what
+# that sources: config.sh, log-dir.sh, linear-api.sh, planned-ticket-check.sh,
+# planner-context-extract.sh, branch-directive-check.sh, manifest-read.sh,
+# autonomy.sh; phase-route.sh; ticket-tmp.sh) and its child processes (gh,
+# jq, grep, sed) read out of the ticket env file. Found by tracing every
+# name spawn_write_env writes through those files; the env file's other
+# names (test commands, URLs of the app, recording fields, WORKTREE_ROOT, ...)
+# are read by none of them and are no longer set or exported here.
+# lib/tests/test-auto-merge-env-diff.sh fails when one of those files starts
+# to read a name that is not in this list.
+_AM_ENV_NAMES="REPOS_ROOT UAT_URL BASE_BRANCH INTEGRATION_BRANCH TICKET_BRANCH UAT_POLICY AUTONOMY MERGE_POLICY TAP_LOG"
 
 _am_usage() {
   echo "Usage: auto-merge.sh [--complexity C] [--autonomy A] [--merge-policy P] [--integration-branch B] [--env-file F] [--dry-run] <TICKET-ID> <LOG-FILE>" >&2
@@ -128,9 +142,26 @@ main() {
       env_file=""
     fi
   fi
+  # The env file is read as text, never sourced (control-trust-audit): only
+  # `export NAME="value"` lines for the names in _AM_ENV_NAMES are taken, set
+  # and exported; any other line is ignored and nothing in the file runs. An
+  # env file that is there and cannot be read (no reader: ticket-tmp.sh is
+  # missing or older; or the read fails) is a skip, never a merge judged
+  # without the file's MERGE_POLICY.
   if [ -n "$env_file" ] && [ -f "$env_file" ]; then
-    # shellcheck disable=SC1090
-    source "$env_file" 2>/dev/null || true
+    # shellcheck source=ticket-tmp.sh
+    declare -f ticket_env_read >/dev/null 2>&1 || source "$_AM_DIR/ticket-tmp.sh" 2>/dev/null || true
+    if declare -f ticket_env_read >/dev/null 2>&1; then
+      # shellcheck disable=SC2086
+      if ! ticket_env_read "$env_file" $_AM_ENV_NAMES; then
+        _am_out skipped "env file not readable"
+        return 3
+      fi
+    else
+      echo "auto-merge: ticket_env_read unavailable (ticket-tmp.sh); env file $env_file not read" >&2
+      _am_out skipped "env file reader unavailable"
+      return 3
+    fi
   fi
   [ "$set_c" = 1 ] && COMPLEXITY="$f_complexity"
   [ "$set_a" = 1 ] && AUTONOMY="$f_autonomy"

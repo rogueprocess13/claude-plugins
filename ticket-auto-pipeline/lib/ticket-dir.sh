@@ -190,10 +190,39 @@ resolve_artifact_type() {
 # --type restricts the result to one mode (the log entry and steps 2/3).
 # Emits eval-able lines: PLAN_MODE=simple-fix|openspec, PLAN_PATH=..., and
 # CHANGE_DIR=... (openspec only, trailing slash).
+# --plain (first argument; control-trust-audit): the same names as plain
+# `NAME=value` lines, the value byte for byte with no quoting, for a caller
+# that reads them with kv_read (ticket-tmp.sh) instead of `eval`. A path that
+# holds a newline cannot be one line: it is refused with exit 65 and nothing
+# on stdout.
 # Exit 0 found, 12 none, 2 ambiguous (several change dirs or ticket dirs —
 # all listed on stderr), 64 usage.
+# _rpa_emit <plain 0|1> <mode> <plan path> [<change dir>]
+_rpa_emit() {
+  local plain="$1" mode="$2" path="$3" cdir="${4:-}"
+  if [ "$plain" != 1 ]; then
+    echo "PLAN_MODE=$mode"
+    printf 'PLAN_PATH=%q\n' "$path"
+    [ -z "$cdir" ] || printf 'CHANGE_DIR=%q\n' "$cdir"
+    return 0
+  fi
+  case "$path$cdir" in
+  *$'\n'*)
+    echo "resolve_plan_artifact: the plan path holds a newline; refused in --plain mode" >&2
+    return 65
+    ;;
+  esac
+  printf 'PLAN_MODE=%s\nPLAN_PATH=%s\n' "$mode" "$path"
+  [ -z "$cdir" ] || printf 'CHANGE_DIR=%s\n' "$cdir"
+  return 0
+}
+
 resolve_plan_artifact() {
-  local ticket_id="" root="." ticket_dir="" log_file="" want=""
+  local ticket_id="" root="." ticket_dir="" log_file="" want="" plain=0
+  if [ "${1:-}" = "--plain" ]; then
+    plain=1
+    shift
+  fi
   while [ $# -gt 0 ]; do
     case "$1" in
     --root)
@@ -247,12 +276,12 @@ resolve_plan_artifact() {
       if [ -n "$want" ] && [ "$want" != "$mode" ]; then
         break
       fi
-      echo "PLAN_MODE=$mode"
-      printf 'PLAN_PATH=%q\n' "$cand"
       if [ "$mode" = openspec ]; then
-        printf 'CHANGE_DIR=%q\n' "$(dirname "$cand")/"
+        _rpa_emit "$plain" "$mode" "$cand" "$(dirname "$cand")/"
+      else
+        _rpa_emit "$plain" "$mode" "$cand"
       fi
-      return 0
+      return $?
     done
   fi
 
@@ -268,9 +297,8 @@ resolve_plan_artifact() {
       fi
     fi
     if [ -n "$ticket_dir" ] && [ -f "${ticket_dir%/}/simple-fix.md" ]; then
-      echo "PLAN_MODE=simple-fix"
-      printf 'PLAN_PATH=%q\n' "${ticket_dir%/}/simple-fix.md"
-      return 0
+      _rpa_emit "$plain" simple-fix "${ticket_dir%/}/simple-fix.md"
+      return $?
     fi
   fi
 
@@ -284,10 +312,8 @@ resolve_plan_artifact() {
       return 2
     fi
     if [ "$rc" -eq 0 ] && [ -f "${change_dir}tasks.md" ]; then
-      echo "PLAN_MODE=openspec"
-      printf 'PLAN_PATH=%q\n' "${change_dir}tasks.md"
-      printf 'CHANGE_DIR=%q\n' "${change_dir}"
-      return 0
+      _rpa_emit "$plain" openspec "${change_dir}tasks.md" "${change_dir}"
+      return $?
     fi
   fi
 
