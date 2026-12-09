@@ -48,17 +48,25 @@ fleet_log_dir_or() {
 # reads it as a ticket with no history.
 #
 # With no wz_guard loaded (a synced log-dir.sh older than ticket-auto-pipeline
-# 0.199.0, the normal state between two plugin updates) nothing is refused:
-# every file is read as before, and fleet_log_guard_note says so once.
+# 0.199.0, the normal state between two plugin updates) the same check is made
+# here, so this file needs nothing of the pipeline lib: an ordinary file reads
+# as before, a link, FIFO or directory is still refused, and
+# fleet_log_guard_note says once which lib is old.
 fleet_log_refused() {
   local path="${1:-}"
   [ -n "$path" ] || return 1
-  if ! declare -f wz_guard >/dev/null 2>&1; then
-    fleet_log_guard_note
-    return 1
+  if declare -f wz_guard >/dev/null 2>&1; then
+    wz_guard "$path" 2>/dev/null && return 1
+    return 0
   fi
-  wz_guard "$path" 2>/dev/null && return 1
-  return 0
+  fleet_log_guard_note
+  if [ -L "$path" ]; then
+    return 0
+  fi
+  if [ -e "$path" ] && [ ! -f "$path" ]; then
+    return 0
+  fi
+  return 1
 }
 
 # One stderr line per scan (per shell, when called outside a scan) when
@@ -69,7 +77,7 @@ fleet_log_guard_note() {
   declare -f wz_guard >/dev/null 2>&1 && return 0
   [ -n "${_FLEET_WZ_GUARD_NOTED:-}" ] && return 0
   _FLEET_WZ_GUARD_NOTED=1
-  echo "fleet: wz_guard not found (ticket-auto-pipeline's lib/log-dir.sh is older than 0.199.0 or not synced): pipeline logs are read as before, without the link check. Update ticket-auto-pipeline and start a new session." >&2
+  echo "fleet: wz_guard not found (ticket-auto-pipeline's lib/log-dir.sh is older than 0.199.0 or not synced): fleet-controller checks pipeline logs itself; manifest reads and plog.sh of that older lib have no link check. Update ticket-auto-pipeline and start a new session." >&2
   return 0
 }
 

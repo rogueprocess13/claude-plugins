@@ -44,8 +44,9 @@ import sys
 import time
 
 try:
-    from fleetd import worker_file
+    from fleetd import control_state, worker_file
 except ImportError:  # pragma: no cover - run as a script from fleetd/
+    import control_state
     import worker_file
 
 CODE = 'LOG_UNREADABLE'
@@ -75,73 +76,165 @@ DEFERRED_FILE = 'fleetd-log-hold-deferred.json'
 NOTICES_PER_CYCLE = 5
 
 
-def _plain(value):
-    return value is None or isinstance(value, (str, int, float, bool))
+#: The file is read through the hardened reader with this limit.
+DEFERRED_LIMIT = 64 * 1024
+#: More jobs than this in one file is not a file fleetd wrote.
+DEFERRED_MAX_JOBS = 512
+_EXIT_TYPES = ('exit', 'signal', 'unknown')
+_REAP_KEYS = frozenset(('how', 'generation', 'exit_code', 'exit_type'))
+_RECONCILE_KEYS = frozenset(('how',))
+
+
+def deferred_path(state_dir):
+    """Where the file is: the control directory (the state directory as
+    given when the layout is not split)."""
+    return os.path.join(
+        os.fspath(control_state.control_root(state_dir)), DEFERRED_FILE)
+
+
+def _int(value, low, high):
+    return (isinstance(value, int) and not isinstance(value, bool)
+            and low <= value <= high)
 
 
 def save_deferred(state_dir, jobs):
-    """Write the jobs a hold put off: `{tid: ('reap', entry, exit_code,
-    exit_type) | ('reconcile',)}`. Of a worker entry only the plain values
-    are kept. An empty set removes the file. True when the file is current;
-    never raises."""
-    path = os.path.join(os.fspath(state_dir), DEFERRED_FILE)
+    """Write the jobs a hold put off. A job is `('reap', entry, exit_code,
+    exit_type)` (put off in this process), `('replay', generation,
+    exit_code, exit_type)` (read back after a restart) or `('reconcile',)`.
+    Of a reap only the generation, the exit code and the exit type are
+    written: never a path, never the worker entry. An empty set removes the
+    file. Written through the hardened writer (no link followed, mode
+    0600). True when the file is current; never raises."""
     try:
+        path = deferred_path(state_dir)
         if not jobs:
-            try:
-                os.unlink(path)
-            except FileNotFoundError:
-                pass
-            return True
+            result = worker_file.remove_path(path)
+            return bool(result.ok or result.reason == worker_file.ABSENT)
         out = {}
         for tid, job in jobs.items():
-            if job and job[0] == 'reap' and len(job) == 4:
-                entry = {str(k): v for k, v in dict(job[1]).items()
-                         if _plain(v)}
-                out[str(tid)] = {'how': 'reap', 'entry': entry,
+            if job and job[0] in ('reap', 'replay') and len(job) == 4:
+                generation = (job[1].get('generation', 0)
+                              if job[0] == 'reap' else job[1])
+                out[str(tid)] = {'how': 'reap', 'generation': generation,
                                  'exit_code': job[2], 'exit_type': job[3]}
             else:
                 out[str(tid)] = {'how': 'reconcile'}
-        tmp = f'{path}.tmp.{os.getpid()}'
-        try:
-            with open(tmp, 'w', encoding='utf-8') as fh:
-                fh.write(json.dumps({'jobs': out}, sort_keys=True) + '\n')
-            os.replace(tmp, path)
-        except OSError:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
-            return False
-        return True
+        data = (json.dumps({'jobs': out}, sort_keys=True) + '\n').encode()
+        return bool(worker_file.write_atomic_path(path, data, 0o600).ok)
     except Exception:  # noqa: BLE001 - bookkeeping never raises
         return False
 
 
-def load_deferred(state_dir):
-    """The jobs `save_deferred` wrote, in the shape it was given. `{}` for
-    no file or a file that is not what it writes; never raises."""
-    path = os.path.join(os.fspath(state_dir), DEFERRED_FILE)
-    jobs = {}
+def load_deferred(state_dir, known=None, exit_record=None):
+    """The jobs `save_deferred` wrote, as `(jobs, dropped)`.
+
+    **The file is untrusted input.** In the layout that is not split it is
+    in a directory a worker can write. So: it is read through the hardened
+    reader (no link followed, a regular file, at most `DEFERRED_LIMIT`
+    bytes); a job is kept only when its ticket id has the id form and
+    `known(tid)` is true (fleetd's own store row, queue entry or exit
+    record); only the listed keys with the listed types are accepted, and
+    any other key drops the job; a reap is kept only when
+    `exit_record(tid, generation)` returns fleetd's own exit record of that
+    generation with the same exit code and type. No path is ever taken
+    from the file. With no `known` nothing is kept.
+
+    A reap comes back as `('replay', generation, exit_code, exit_type)`,
+    which the supervisor may answer with the notice and the scoped
+    reconcile only, never with a phase advance. `dropped` is a list of
+    reason codes, one per job (or one for the whole file); it holds no
+    text from the file. Never raises."""
+    jobs, dropped = {}, []
     try:
-        with open(path, encoding='utf-8') as fh:
-            data = json.load(fh)
-        raw = data.get('jobs') if isinstance(data, dict) else None
-        if not isinstance(raw, dict):
-            return {}
+        result = worker_file.read_json_path(
+            deferred_path(state_dir), DEFERRED_LIMIT)
+        if not result.ok:
+            if result.reason != worker_file.ABSENT:
+                dropped.append(f'file:{result.reason}')
+            return jobs, dropped
+        data = result.data
+        raw = data.get('jobs')
+        if set(data) != {'jobs'} or not isinstance(raw, dict):
+            return {}, ['file:wrong-shape']
+        if len(raw) > DEFERRED_MAX_JOBS:
+            return {}, ['file:too-many-jobs']
         for tid, job in raw.items():
-            if not isinstance(job, dict) or not isinstance(tid, str) or not tid:
+            if not isinstance(tid, str) or not _TID_RE.match(tid):
+                dropped.append('ticket-id')
                 continue
-            if job.get('how') == 'reap' and isinstance(job.get('entry'), dict):
-                code = job.get('exit_code')
-                if isinstance(code, bool) or not isinstance(code, int):
+            if not isinstance(job, dict):
+                dropped.append('wrong-shape')
+                continue
+            if known is None or not known(tid):
+                dropped.append('unknown-ticket')
+                continue
+            how = job.get('how')
+            if how == 'reconcile':
+                if set(job) != _RECONCILE_KEYS:
+                    dropped.append('keys')
                     continue
-                jobs[tid] = ('reap', dict(job['entry']), code,
-                             str(job.get('exit_type') or 'exit'))
-            elif job.get('how') == 'reconcile':
                 jobs[tid] = ('reconcile',)
-    except (OSError, ValueError, TypeError):
+                continue
+            if how != 'reap':
+                dropped.append('how')
+                continue
+            if set(job) != _REAP_KEYS:
+                dropped.append('keys')
+                continue
+            generation, code, etype = (
+                job['generation'], job['exit_code'], job['exit_type'])
+            if (not _int(generation, 1, 10 ** 9)
+                    or not _int(code, -255, 255)
+                    or etype not in _EXIT_TYPES):
+                dropped.append('types')
+                continue
+            record = exit_record(tid, generation) if exit_record else None
+            if (not isinstance(record, dict)
+                    or record.get('tid') != tid
+                    or record.get('generation') != generation
+                    or record.get('exit_code') != code
+                    or record.get('exit_type') != etype):
+                dropped.append('generation')
+                continue
+            jobs[tid] = ('replay', generation, code, etype)
+    except Exception:  # noqa: BLE001 - bookkeeping never raises
+        return {}, ['file:error']
+    return jobs, dropped
+
+
+_EXIT_GLOB = '-gen*-exit.json'
+
+
+def exit_records(state_dir, tid):
+    """`{generation: path}` of the exit records fleetd keeps for a ticket.
+    Names only; nothing is read. Never raises."""
+    found = {}
+    try:
+        if not _TID_RE.match(tid):
+            return found
+        head, tail = _EXIT_GLOB.split('*')
+        base = os.fspath(state_dir)
+        for path in glob.glob(os.path.join(
+                glob.escape(base), tid + _EXIT_GLOB)):
+            number = os.path.basename(path)[len(tid) + len(head):-len(tail)]
+            if number.isascii() and number.isdigit():
+                found[int(number)] = path
+    except Exception:  # noqa: BLE001
         return {}
-    return jobs
+    return found
+
+
+def latest_exit_record(state_dir, tid, generation):
+    """fleetd's exit record of `generation`, read through the hardened
+    reader, when that is the ticket's latest one; else None."""
+    try:
+        records = exit_records(state_dir, tid)
+        if not records or max(records) != generation:
+            return None
+        result = worker_file.read_json_path(records[generation])
+        return result.data if result.ok else None
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def known_on_disk(state_dir, repos_root, tid):
@@ -157,7 +250,7 @@ def known_on_disk(state_dir, repos_root, tid):
                        '-post-dispatch.json'):
             if os.path.isfile(os.path.join(base, tid + suffix)):
                 return True
-        if glob.glob(os.path.join(glob.escape(base), tid + '-gen*-exit.json')):
+        if exit_records(state_dir, tid):
             return True
         if repos_root and glob.glob(os.path.join(
                 glob.escape(os.fspath(repos_root)), '.ticket-auto',

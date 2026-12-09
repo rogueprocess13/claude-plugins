@@ -60,7 +60,7 @@ _HARMLESS_TRAILING_META_STEPS='^(worker-exit|fleet-restart|fleet-intervention|ma
 # (fleet_log_refused, fleet-log-dir.sh). Such a log is "no decision": every
 # detector answers 0 for it, fleet_detect_all lists it under `log_unreadable`
 # and nothing is killed or restarted because of it. With no wz_guard loaded
-# nothing is refused and every log is read as before.
+# fleet_log_refused makes the same check itself, so the answer is the same.
 # Usage: _pipeline_log_refused <tid> [workspace]
 _pipeline_log_refused() {
   declare -f fleet_log_refused >/dev/null 2>&1 || return 1

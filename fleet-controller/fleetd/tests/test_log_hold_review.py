@@ -103,7 +103,9 @@ class ReapPutOffSurvivesARestart(_Fleet):
                          'held: LOG_UNREADABLE (not-regular)')
         self.restart()
         self.assertEqual(list(self.sup._log_hold_redrive), [TID])
-        self.assertEqual(self.sup._log_hold_redrive[TID][0], 'reap')
+        # Read back as a replay: the generation and the exit, no entry.
+        self.assertEqual(self.sup._log_hold_redrive[TID],
+                         ('replay', 1, self.record()['exit_code'], 'exit'))
         # Still unreadable after the restart: held, nothing decided.
         self.cycle()
         self.cycle()
@@ -167,25 +169,214 @@ class ReapPutOffSurvivesARestart(_Fleet):
         with self.sup._state_lock:
             self.sup._log_hold_defer_locked(TID, ('reconcile',))
         self.assertEqual(self.sup._log_hold_redrive[TID][0], 'reap')
-        self.assertEqual(log_hold.load_deferred(self.state)[TID][0], 'reap')
+        saved = json.loads(self.deferred_file().read_text())
+        self.assertEqual(saved['jobs'][TID]['how'], 'reap')
 
-    def test_the_file_round_trip_and_a_file_that_is_not_ours(self):
-        jobs = {'A-1': ('reap', {'generation': 3, 'pid': 7, 'phase': '',
+    def test_what_is_written_is_three_values_and_no_path(self):
+        jobs = {'A-1': ('reap', {'generation': 3, 'pid': 7, 'phase': 'X',
+                                 'log_file': '/somewhere/else',
+                                 'env_file': '/somewhere/env',
                                  'aux': object()}, 1, 'exit'),
                 'A-2': ('reconcile',)}
         self.assertTrue(log_hold.save_deferred(self.state, jobs))
-        got = log_hold.load_deferred(self.state)
-        self.assertEqual(got['A-2'], ('reconcile',))
-        self.assertEqual(got['A-1'], (
-            'reap', {'generation': 3, 'pid': 7, 'phase': ''}, 1, 'exit'))
+        self.assertEqual(
+            self.deferred_file().stat().st_mode & 0o777, 0o600)
+        saved = json.loads(self.deferred_file().read_text())
+        self.assertEqual(saved, {'jobs': {
+            'A-1': {'how': 'reap', 'generation': 3, 'exit_code': 1,
+                    'exit_type': 'exit'},
+            'A-2': {'how': 'reconcile'}}})
+        record = {'tid': 'A-1', 'generation': 3, 'exit_code': 1,
+                  'exit_type': 'exit'}
+        got, dropped = log_hold.load_deferred(
+            self.state, lambda tid: True, lambda tid, gen: record)
+        self.assertEqual(dropped, [])
+        self.assertEqual(got, {'A-1': ('replay', 3, 1, 'exit'),
+                               'A-2': ('reconcile',)})
+        # With nobody to ask, nothing is kept.
+        self.assertEqual(log_hold.load_deferred(self.state)[0], {})
         self.assertTrue(log_hold.save_deferred(self.state, {}))
         self.assertFalse(self.deferred_file().exists())
-        for text in ('', 'x', '[]', '{"jobs": 3}',
-                     '{"jobs": {"A": {"how": "reap", "entry": 1}, '
-                     '"B": {"how": "reap", "entry": {}, "exit_code": "0"}, '
-                     '"C": 5, "D": {"how": "other"}}}'):
-            self.deferred_file().write_text(text)
-            self.assertEqual(log_hold.load_deferred(self.state), {})
+
+    def test_the_file_is_in_the_control_directory(self):
+        control = self.state / 'control'
+        with mock.patch.dict(os.environ, {
+                'FLEET_CONTROL_STATE_DIR': str(control),
+                'FLEET_WORKER_EXCHANGE_DIR': str(self.state / 'x'),
+                'FLEET_PIPELINE_LOG_DIR': str(self.state)}):
+            self.assertEqual(
+                log_hold.deferred_path(self.state),
+                str(control / log_hold.DEFERRED_FILE))
+
+
+class AForgedDeferredFileRunsNothing(_Fleet):
+    """The file is untrusted input: in the layout that is not split a
+    worker can write it."""
+
+    def setUp(self):
+        super().setUp()
+        self.advanced = []
+        patch = mock.patch.object(
+            sup.Supervisor, '_advance_phase_dispatch_locked',
+            lambda this, tid, entry, code, etype: self.advanced.append(tid))
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def exit_record(self, tid, generation, code=1, etype='exit'):
+        (self.state / f'{tid}-gen{generation}-exit.json').write_text(
+            json.dumps({'tid': tid, 'generation': generation,
+                        'exit_code': code, 'exit_type': etype,
+                        'action': 'held'}))
+
+    def forge(self, jobs):
+        self.deferred_file().write_text(json.dumps({'jobs': jobs}))
+
+    def after_restart(self):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.restart()
+        loaded = dict(self.sup._log_hold_redrive)
+        for tid in loaded:
+            self.log(tid).write_text(base.RUNNING_LOG)
+        self.cycle()
+        self.cycle()
+        return loaded, err.getvalue()
+
+    def assert_nothing_ran(self, loaded):
+        self.assertEqual(loaded, {})
+        self.assertEqual(self.events, [])
+        self.assertEqual(self.reconciled, [])
+        self.assertEqual(self.advanced, [])
+
+    REAP = {'how': 'reap', 'generation': 1, 'exit_code': 1,
+            'exit_type': 'exit'}
+
+    def test_a_ticket_fleetd_does_not_know(self):
+        self.forge({'ZZ-9': dict(self.REAP), 'ZZ-8': {'how': 'reconcile'}})
+        loaded, err = self.after_restart()
+        self.assert_nothing_ran(loaded)
+        self.assertIn('2 entries not used (unknown-ticket)', err)
+        self.assertNotIn('ZZ-9', err)
+        self.assertFalse(self.deferred_file().exists())
+
+    def test_a_ticket_id_that_is_a_path(self):
+        self.forge({'../../etc/x': {'how': 'reconcile'},
+                    '': {'how': 'reconcile'}})
+        loaded, err = self.after_restart()
+        self.assert_nothing_ran(loaded)
+        self.assertIn('(ticket-id)', err)
+        self.assertNotIn('etc', err)
+
+    def test_a_path_in_the_job_is_an_extra_key(self):
+        self.exit_record(TID, 1)
+        for extra in ({'log_file': '/tmp/elsewhere.log'},
+                      {'env_file': '/tmp/env'},
+                      {'entry': {'phase': 'IMPLEMENT', 'step': 'STEP_4',
+                                 'log_file': '/tmp/elsewhere.log'}},
+                      {'phase': 'IMPLEMENT'}):
+            with self.subTest(extra=sorted(extra)):
+                self.forge({TID: dict(self.REAP, **extra)})
+                loaded, err = self.after_restart()
+                self.assert_nothing_ran(loaded)
+                self.assertIn('(keys)', err)
+        self.forge({TID: {'how': 'reconcile', 'log_file': '/tmp/x'}})
+        loaded, err = self.after_restart()
+        self.assert_nothing_ran(loaded)
+
+    def test_a_wrong_generation(self):
+        self.exit_record(TID, 1)
+        self.exit_record(TID, 2)
+        for job in (dict(self.REAP, generation=7),     # no such record
+                    dict(self.REAP, generation=1),     # not the latest
+                    dict(self.REAP, generation=2, exit_code=0),
+                    dict(self.REAP, generation=2, exit_type='signal')):
+            with self.subTest(job=job):
+                self.forge({TID: job})
+                loaded, err = self.after_restart()
+                self.assert_nothing_ran(loaded)
+                self.assertIn('(generation)', err)
+
+    def test_wrong_types(self):
+        self.exit_record(TID, 1)
+        for change in ({'generation': '1'}, {'generation': True},
+                       {'generation': 0}, {'generation': 1.0},
+                       {'exit_code': '1'}, {'exit_code': 4096},
+                       {'exit_code': None}, {'exit_type': 'other'},
+                       {'exit_type': 3}):
+            with self.subTest(change=change):
+                self.forge({TID: dict(self.REAP, **change)})
+                loaded, err = self.after_restart()
+                self.assert_nothing_ran(loaded)
+                self.assertIn('(types)', err)
+        self.forge({TID: {'how': 'advance'}})
+        loaded, err = self.after_restart()
+        self.assert_nothing_ran(loaded)
+        self.assertIn('(how)', err)
+
+    def test_a_linked_file(self):
+        self.exit_record(TID, 1)
+        target = self.state / 'elsewhere.json'
+        target.write_text(json.dumps({'jobs': {TID: self.REAP}}))
+        os.symlink(target, self.deferred_file())
+        loaded, err = self.after_restart()
+        self.assert_nothing_ran(loaded)
+        self.assertIn('(file:link)', err)
+        self.assertTrue(target.exists())
+
+    def test_a_fifo_does_not_block(self):
+        os.mkfifo(self.deferred_file())
+        with base._Alarm(30):
+            loaded, err = self.after_restart()
+        self.assert_nothing_ran(loaded)
+        self.assertIn('(file:not-regular)', err)
+
+    def test_an_oversize_file(self):
+        self.exit_record(TID, 1)
+        self.deferred_file().write_text(
+            json.dumps({'jobs': {TID: self.REAP}})
+            + ' ' * log_hold.DEFERRED_LIMIT)
+        loaded, err = self.after_restart()
+        self.assert_nothing_ran(loaded)
+        self.assertIn('(file:oversize)', err)
+
+    def test_too_many_jobs(self):
+        self.forge({f'A-{n}': {'how': 'reconcile'}
+                    for n in range(log_hold.DEFERRED_MAX_JOBS + 1)})
+        loaded, err = self.after_restart()
+        self.assert_nothing_ran(loaded)
+        self.assertIn('(file:too-many-jobs)', err)
+
+    def test_not_json_and_other_shapes(self):
+        for text, code in (('', 'file:malformed'), ('x', 'file:malformed'),
+                           ('[]', 'file:wrong-type'),
+                           ('{"jobs": 3}', 'file:wrong-shape'),
+                           ('{"jobs": {}, "more": 1}', 'file:wrong-shape'),
+                           (json.dumps({'jobs': {TID: 5}}), 'wrong-shape')):
+            with self.subTest(text=text):
+                self.deferred_file().write_text(text)
+                loaded, err = self.after_restart()
+                self.assert_nothing_ran(loaded)
+                self.assertIn(f'({code})', err)
+
+    def test_an_honest_replay_never_advances_a_phase(self):
+        self.exit_record(TID, 1)
+        self.forge({TID: dict(self.REAP)})
+        with mock.patch.object(sup, 'FLEET_PHASE_DISPATCH_ENABLE', True):
+            loaded, err = self.after_restart()
+        self.assertEqual(loaded, {TID: ('replay', 1, 1, 'exit')})
+        self.assertEqual(err, '')
+        self.assertEqual(self.advanced, [])
+        self.assertEqual(self.events, [(TID, 'non-terminal-exit')])
+        self.assertEqual(self.reconciled, [[TID]])
+        self.assertFalse(self.deferred_file().exists())
+
+    def test_an_honest_job_beside_a_forged_one(self):
+        self.exit_record(TID, 1)
+        self.forge({TID: dict(self.REAP), 'ZZ-9': dict(self.REAP)})
+        loaded, err = self.after_restart()
+        self.assertEqual(list(loaded), [TID])
+        self.assertIn('1 entry not used (unknown-ticket)', err)
+        self.assertEqual(self.reconciled, [[TID]])
 
 
 class ReapUnderAHoldAsksNothingOfTheLog(_Fleet):

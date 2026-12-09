@@ -159,12 +159,22 @@ expect "2: pipelines and summary are those of the ordinary files" \
   "$(jq -cS '{pipelines, summary}' <<<"$base")" "$(_norm <<<"$real" | jq -cS '{pipelines, summary}')"
 expect "2: one stderr line per refused log" "4" "$(grep -c 'log unreadable' <<<"$real_err" || true)"
 
-echo "3. no wz_guard: as before, one line per scan"
+echo "3. no wz_guard (older pipeline lib): the same refusals, one note per scan"
 none=$(run none false "$B" fleet_detect_all "$B")
 none_err=$(cat "$TMP/err")
-expect "3: none = open" "$(_norm <<<"$open")" "$(_norm <<<"$none")"
-expect "3: one stderr line" "1" "$(grep -c 'wz_guard not found' <<<"$none_err" || true)"
-expect "3: nothing refused" "0" "$(grep -c 'log unreadable' <<<"$none_err" || true)"
+expect "3: none = real" "$(_norm <<<"$real")" "$(_norm <<<"$none")"
+expect "3: one stderr note" "1" "$(grep -c 'wz_guard not found' <<<"$none_err" || true)"
+expect "3: one stderr line per refused log" "4" "$(grep -c 'log unreadable' <<<"$none_err" || true)"
+for t in LNK-1 DNG-1 FIF-1 DIR-1; do
+  expect "3: $t has no row in pipelines" "" "$(_row "$none" "$t")"
+done
+for d in detect_phase_failures detect_stalls detect_zombies detect_loops detect_abandoned \
+  detect_auto_mode_blocks detect_tool_errors detect_planner_feedback detect_runaway_calls \
+  detect_human_hold detect_observer_findings detect_worker_api_errors detect_outbox_staleness; do
+  for t in LNK-1 DNG-1 FIF-1 DIR-1; do
+    expect "3: none $d $t" "0" "$(run none false "$B" "$d" "$t" "$B")"
+  done
+done
 
 echo "4. every per-ticket detector answers 0"
 for d in detect_phase_failures detect_stalls detect_zombies detect_loops detect_abandoned \
@@ -192,6 +202,7 @@ monitor() {
     source "$1" >/dev/null 2>&1
     case "$2" in
     open) wz_guard() { return 0; } ;;
+    none) unset -f wz_guard ;;
     esac
     fleet_kill_pipeline() { echo "kill $1" >>"$CALLS"; }
     fleet_restart_pipeline() { echo "restart $1" >>"$CALLS"; return 1; }
@@ -221,6 +232,14 @@ esac
 fake='{"pipelines":[{"tid":"LNK-1","phase":"x","severity":2,"anomalies":"abandoned(S2)","hb_age_secs":1,"type":"pipeline"},{"tid":"FIF-1","phase":"x","severity":3,"anomalies":"stall(S3)","hb_age_secs":1,"type":"pipeline"}],"fleet_wide":[],"summary":{"total":2,"healthy":0,"warn":0,"kill":1,"restart":1},"attention":[]}'
 expect "5: a severity 2 or 3 row for a refused log is not acted on" "" "$(monitor real "$B" "$fake")"
 
+calls_none=$(monitor none "$B")
+case " $calls_none " in
+*LNK-1* | *DNG-1* | *FIF-1* | *DIR-1*) fail "5: no wz_guard: no call for a refused log" "$calls_none" ;;
+*) pass "5: no wz_guard: no call for a refused log" ;;
+esac
+expect "5: no wz_guard: the same calls as with it" "$calls_real" "$calls_none"
+expect "5: no wz_guard: a severity 2 or 3 row for a refused log is not acted on" "" "$(monitor none "$B" "$fake")"
+
 echo "6. terminal state and reconcile"
 state() {
   FLEET_STORE_ENABLE=false FLEET_PIPELINE_LOG_DIR="$B" bash -c '
@@ -232,7 +251,9 @@ state() {
 expect "6: link" "unreadable" "$(state real LNK-1)"
 expect "6: FIFO" "unreadable" "$(state real FIF-1)"
 expect "6: ordinary, real = open" "$(state open OLD-1)" "$(state real OLD-1)"
-expect "6: link, none = open" "$(state open LNK-1)" "$(state none LNK-1)"
+expect "6: link, no wz_guard" "unreadable" "$(state none LNK-1)"
+expect "6: FIFO, no wz_guard" "unreadable" "$(state none FIF-1)"
+expect "6: ordinary, none = open" "$(state open OLD-1)" "$(state none OLD-1)"
 rec=$(FLEET_STORE_ENABLE=false FLEET_PIPELINE_LOG_DIR="$B" FLEET_STATE_DIR="$B" FLEET_RECONCILE_DRY_RUN=true timeout 60 bash -c '
   source "$1" >/dev/null 2>&1
   fleet_reconcile_orphans "$2" 2>&1' _ "$LIB_DIR/fleet-reconcile.sh" "$B" 2>&1 || true)

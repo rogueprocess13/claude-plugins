@@ -4327,12 +4327,7 @@ class Supervisor:
             except Exception:  # noqa: BLE001 - never a reason not to start
                 self._log_holds = None
         self._log_hold_redrive = {}
-        if _log_hold_mod is not None:
-            try:
-                self._log_hold_redrive = _log_hold_mod.load_deferred(
-                    self._state_dir)
-            except Exception:  # noqa: BLE001 - never a reason not to start
-                self._log_hold_redrive = {}
+        self._log_hold_load_deferred()
         # Tickets whose "deferring" line was printed for the current hold.
         self._log_hold_told = set()
         self._log_size_reported = 0
@@ -4912,6 +4907,43 @@ class Supervisor:
             self._log_hold_told.discard(tid)
             self._log_hold_resume(tid)
 
+    def _log_hold_load_deferred(self):
+        """Read back what a hold put off before a restart. The file is
+        untrusted input (`log_hold.load_deferred`): a job is used only for
+        a ticket fleetd has a store row, a queue entry or an exit record
+        for, and a reap only with fleetd's own exit record of the latest
+        generation. What is not used is one line of reason codes."""
+        if _log_hold_mod is None:
+            return
+        try:
+            queued = {e['tid'] for e in _read_queue_entries(self._state_dir)}
+
+            def known(tid):
+                if tid in queued:
+                    return True
+                if _log_hold_mod.exit_records(self._state_dir, tid):
+                    return True
+                return bool(_store_do(
+                    str(self._state_dir), lambda st: st.get_ticket(tid),
+                    'log hold deferred lookup'))
+
+            def exit_record(tid, generation):
+                return _log_hold_mod.latest_exit_record(
+                    self._state_dir, tid, generation)
+
+            jobs, dropped = _log_hold_mod.load_deferred(
+                self._state_dir, known, exit_record)
+            self._log_hold_redrive = jobs
+            if dropped:
+                print(f"fleetd[{os.getpid()}]: "
+                      f"{_log_hold_mod.DEFERRED_FILE}: {len(dropped)} "
+                      f"entr{'y' if len(dropped) == 1 else 'ies'} not used "
+                      f"({', '.join(sorted(set(dropped)))})",
+                      file=sys.stderr)
+                self._log_hold_save_deferred_locked()
+        except Exception:  # noqa: BLE001 - never a reason not to start
+            self._log_hold_redrive = {}
+
     def _log_hold_save_deferred_locked(self):
         if _log_hold_mod is None:
             return
@@ -4953,9 +4985,20 @@ class Supervisor:
                 self._log_hold_save_deferred_locked()
             if job is None or self._children.get(tid) is not None:
                 return
-            if job[0] == 'reap':
-                generation = job[1].get('generation', generation)
-                reconcile = self._replay_held_reap_locked(tid, *job[1:])
+            if job[0] in ('reap', 'replay'):
+                if job[0] == 'reap':
+                    generation = job[1].get('generation', generation)
+                    reconcile = self._replay_held_reap_locked(tid, *job[1:])
+                else:
+                    # Read back from the file after a restart: the notice
+                    # and the scoped reconcile only. A phase advance is
+                    # never made from a persisted job; the reconcile queues
+                    # the ticket and the queue pass dispatches it from the
+                    # stored position.
+                    generation = job[1]
+                    reconcile = self._replay_held_reap_locked(
+                        tid, {'generation': generation}, job[2], job[3],
+                        advance=False)
                 if reconcile and tid in {
                         e['tid']
                         for e in _read_queue_entries(self._state_dir)}:
@@ -4975,7 +5018,8 @@ class Supervisor:
                 str(self._state_dir), tid, generation,
                 'reconcile-attempted')
 
-    def _replay_held_reap_locked(self, tid, entry, exit_code, exit_type):
+    def _replay_held_reap_locked(self, tid, entry, exit_code, exit_type,
+                                 advance=True):
         """The second half of a reap that found the log unreadable: the
         terminal check and the step it leads to, exactly as
         `_reap_children_locked` does them. True when the caller must run
@@ -5001,7 +5045,8 @@ class Supervisor:
             return False
         _update_exit_record_action(
             str(self._state_dir), tid, generation, 'reconcile-pending')
-        if entry.get('phase', '') and FLEET_PHASE_DISPATCH_ENABLE:
+        if (advance and entry.get('phase', '')
+                and FLEET_PHASE_DISPATCH_ENABLE):
             self._advance_phase_dispatch_locked(
                 tid, entry, exit_code, exit_type)
             return False
