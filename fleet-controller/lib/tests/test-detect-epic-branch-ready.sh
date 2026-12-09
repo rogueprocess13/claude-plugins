@@ -230,6 +230,53 @@ test_no_pr_when_not_ready() {
   return 0
 }
 
+# An older pipeline lib has no control-git.sh: no repository is found, so no
+# integration PR is opened. That must be one clear stderr line per run, for
+# any number of ready epics, never silence.
+test_missing_control_git_says_so_once_per_run() {
+  local ws
+  ws=$(mktemp -d)
+  local repos_root="${ws}/repos"
+  _make_repos_root "$repos_root"
+  local calls_file="${ws}/calls.log"
+  rm -f "$calls_file"
+
+  _seed_epic "$repos_root" "INIT-42" "epic/test-branch" '["CRE-1"]'
+  _seed_epic "$repos_root" "INIT-43" "epic/other-branch" '["CRE-2"]'
+  _seed_child_done "$ws" "CRE-1"
+  _seed_child_done "$ws" "CRE-2"
+
+  local err
+  err=$(bash -c "
+    get_issue() { echo '{\"identifier\":\"STUB\",\"description\":\"\"}'; }
+    source '$TAP_LIB_DIR/planned-ticket-check.sh' 2>/dev/null || true
+    source '$TAP_LIB_DIR/branch-directive-check.sh' 2>/dev/null || true
+    source '$TAP_LIB_DIR/manifest-write.sh' 2>/dev/null || true
+    source '$TAP_LIB_DIR/epic-branch.sh' 2>/dev/null || true
+    $(declare -f _mock_open_pr_recorder)
+    _mock_open_pr_recorder '$calls_file'
+    REPOS_ROOT='$repos_root'
+    FLEET_EPIC_AUTO_PR='true'
+    FLEET_PIPELINE_LOG_DIR='$ws'
+    source '$LIB_DIR/fleet-detect.sh' 2>/dev/null
+    source '$LIB_DIR/fleet-dispatch.sh' 2>/dev/null
+    # What fleet-dispatch.sh leaves behind when it found no control-git.sh.
+    _FLEET_CONTROL_GIT_MISSING=1
+    control_git() { return 127; }
+    _fleet_scan_epic_branch_ready '$ws' 2>&1 >/dev/null
+  " || true)
+
+  [ "$(grep -c 'CONTROL_GIT_UNAVAILABLE' <<<"$err")" = "1" ] || {
+    echo "expected one CONTROL_GIT_UNAVAILABLE line for two ready epics, got: $err" >&2
+    return 1
+  }
+  [ ! -s "$calls_file" ] || {
+    echo "open_pr was called with no repository read: $(cat "$calls_file")" >&2
+    return 1
+  }
+  rm -rf "$ws"
+}
+
 test_no_pr_when_auto_pr_disabled_but_finding_reported() {
   local ws
   ws=$(mktemp -d)
@@ -1443,6 +1490,7 @@ test_sweep_resolves_pipeline_files() {
 _run "opens_pr_once_per_tracked_repo_when_ready" test_opens_pr_once_per_tracked_repo_when_ready
 _run "no_pr_when_not_ready" test_no_pr_when_not_ready
 _run "no_pr_when_auto_pr_disabled_but_finding_reported" test_no_pr_when_auto_pr_disabled_but_finding_reported
+_run "missing_control_git_says_so_once_per_run" test_missing_control_git_says_so_once_per_run
 _run "repeated_cycles_are_noops_via_helper_idempotency" test_repeated_cycles_are_noops_via_helper_idempotency
 _run "never_merges_regardless_of_config" test_never_merges_regardless_of_config
 _run "readiness_matches_children_done_helper" test_readiness_matches_children_done_helper

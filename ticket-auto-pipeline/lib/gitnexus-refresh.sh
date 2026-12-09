@@ -158,7 +158,7 @@ _gr_user_clone() {
     _gr_log gitnexus-refresh skip "${name}: user clone index already at origin/${base}"
     return 0
   fi
-  _gr_log gitnexus-stale warn "${name}: index of user clone ${path} is not at origin/${base}, not refreshed automatically — run: git -C ${path} pull && gitnexus analyze ${path}"
+  _gr_log gitnexus-stale warn "${name}: index of user clone ${path} is not at origin/${base}, not refreshed automatically — run: git -C ${path} pull && gitnexus analyze ${path}" # trust-ok: message text, not a command
 }
 
 # _gr_owned <name> <path> <indexed> <base> — refresh a pipeline-owned worktree.
@@ -190,7 +190,16 @@ _gr_owned() {
     return 0
   fi
 
-  if [ -n "$(control_git "$path" status --porcelain --untracked-files=no -- . ':(exclude).gitnexus' 2>/dev/null)" ]; then
+  # A working tree control_git will not read (exit 125: the repository
+  # defines its own filter program) is left alone like a dirty one.
+  local dirt dirt_rc=0
+  dirt=$(control_git "$path" status --porcelain --untracked-files=no -- . ':(exclude).gitnexus' 2>/dev/null) || dirt_rc=$?
+  if [ "$dirt_rc" -eq 125 ]; then
+    exec {fd}>&-
+    _gr_log gitnexus-refresh warn "${name}: working tree of ${path} was not read (the repository defines its own filter, diff or merge program), not refreshed — ${hint}"
+    return 0
+  fi
+  if [ -n "$dirt" ]; then
     exec {fd}>&-
     _gr_log gitnexus-refresh warn "${name}: index worktree ${path} has local changes, not refreshed — ${hint}"
     return 0

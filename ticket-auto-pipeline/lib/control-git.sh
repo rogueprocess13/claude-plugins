@@ -36,31 +36,101 @@
 #     git 2.45 and newer; an older git does not know the name): the read
 #     fails where a plain call would have gone to the network.
 #
-# The list (from a census of what control-run scripts call):
-#   rev-parse    any arguments
-#   rev-list     any arguments
-#   merge-base   any arguments
-#   cat-file     only -e or -t
-#   diff         needs --name-only or --quiet; never --output, --ext-diff,
-#                --textconv
-#   remote       only `remote get-url`
-#   status       needs --porcelain
-#   ls-files     any arguments
-#   check-ref-format  any arguments (a name check; it reads no repository)
-#   config       only `config --get <name>` (one value read)
+# The list. Each command is held to the exact forms a census of the
+# control-run scripts found: the command, the options named here, and words
+# that do not start with `-`. Every other option is refused (so no --output,
+# no --format, no option a later git adds). A word that comes from data and
+# starts with `-` is refused as an unknown option; after `--` only paths
+# follow.
+#   rev-parse    [--verify] [-q|--quiet] [--abbrev-ref] [--git-dir]
+#                [--git-common-dir] [--show-toplevel] [--is-bare-repository]
+#                [--is-inside-work-tree] <name>...
+#   rev-list     --count <range>            (exactly this)
+#   merge-base   [--is-ancestor] <a> <b>    (exactly two names)
+#   cat-file     -e <object> | -t <object>
+#   check-ref-format  --branch <name>       (a name check; reads no repository)
+#   remote       get-url <remote>
+#   config       --get <plain setting name> (one value read)
+#   ls-files     [--others] [--ignored] [--exclude-standard] [-- <path>...]
+#   diff         --name-only|--quiet [--cached] [--no-renames]
+#                [<a> <b> | <a>..<b> | <a>...<b>] [-- <path>...]
+#   status       --porcelain [--ignored] [--untracked-files=no] [-- <path>...]
+#
+# Commands that read the working tree, and the repository's own programs.
+#   `status`, and a `diff` that is not of the index (`--cached`) and not
+#   between two commits followed by `--`, hash working files. git runs a clean or process filter
+#   (filter.<name>.clean|process) for that, and the repository's own settings
+#   name the program. No option switches filters off without changing the
+#   answer. So before such a call the wrapper reads the settings, and when the
+#   repository's own configuration (scope local or worktree, included files
+#   too) defines a filter, diff or merge program, the call is refused: one
+#   stderr line, exit 125, git is not run on the tree. `status` and a
+#   working-tree `diff` also get --ignore-submodules=dirty, because git
+#   starts a second git inside each submodule, under settings this check
+#   does not read: a submodule at another commit is still reported, changed
+#   or new files inside a submodule are not. A program defined only
+#   in the user's global or the system configuration (git-lfs installed for
+#   the user) is the operator's own and is allowed. A settings read that
+#   fails is a refusal too (git older than 2.26 has no --show-scope).
+#   The check and the call are two processes: a writer of the settings file
+#   between them is not stopped (same Linux user today).
 #
 # Sourceable library; sets no shell options. Safe under `set -eu`.
 
 # Exit status of a refused call. git is not run.
 CONTROL_GIT_REFUSED=126
 
+# Exit status of a working-tree read refused for the repository's own
+# filter, diff or merge program. The caller takes its "cannot read" branch.
+CONTROL_GIT_TREE_REFUSED=125
+
 # Also the mark of the real file: a caller that must tell the wrapper from a
 # fail-closed stand-in of the same name asks for this function
 # (fleet-dispatch.sh). A function, not a variable, so the environment cannot
 # set it.
 _control_git_refuse() {
-  echo "control_git: refused: $1 (read-only commands only: rev-parse, rev-list, merge-base, cat-file -e|-t, diff --name-only|--quiet, remote get-url, status --porcelain, ls-files, check-ref-format, config --get)" >&2
+  # The text may hold a word that came from data: plain characters only.
+  local _cgf_what
+  _cgf_what=$(LC_ALL=C tr -c 'A-Za-z0-9 ._,:=()|<>/-' '?' <<<"${1:0:160}")
+  echo "control_git: refused: ${_cgf_what%\?} is not on the read-only list (lib/control-git.sh); nothing was run" >&2
   return "$CONTROL_GIT_REFUSED"
+}
+
+# _control_git_run <repo> <command> [args...] — the one hardened call.
+_control_git_run() {
+  local _cgr_repo="$1" _cgr_cmd="$2"
+  shift 2
+  (
+    unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_EXTERNAL_DIFF \
+      GIT_SSH GIT_SSH_COMMAND GIT_PROXY_COMMAND
+    export GIT_NO_REPLACE_OBJECTS=1 GIT_OPTIONAL_LOCKS=0 \
+      GIT_TERMINAL_PROMPT=0 GIT_PAGER=cat GIT_NO_LAZY_FETCH=1
+    git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c diff.autoRefreshIndex=false \
+      -c core.pager=cat -c "pager.${_cgr_cmd}=false" --no-pager \
+      -C "$_cgr_repo" "$_cgr_cmd" "$@"
+  )
+}
+
+# _control_git_tree_guard <repo> <what> — 0 when a working-tree read may run.
+_control_git_tree_guard() {
+  local _cgt_out _cgt_rc=0 _cgt_hit
+  _cgt_out=$(_control_git_run "$1" config --show-scope --get-regexp \
+    '^(filter|diff|merge)\..*\.(clean|smudge|process|textconv|command|driver)$' 2>/dev/null) || _cgt_rc=$?
+  if [ "$_cgt_rc" -ne 0 ] && [ "$_cgt_rc" -ne 1 ]; then
+    # Not a repository at all: nothing of a repository can run, and the
+    # command itself gives the caller git's own answer.
+    _control_git_run "$1" rev-parse --git-dir >/dev/null 2>&1 || return 0
+    echo "control_git: refused: $2 reads the working tree and the repository's settings could not be read (exit ${_cgt_rc}); the working tree was not read" >&2
+    return "$CONTROL_GIT_TREE_REFUSED"
+  fi
+  _cgt_hit=$(awk -F'\t' '$1 == "local" || $1 == "worktree" { split($2, k, " "); print k[1]; exit }' <<<"$_cgt_out")
+  if [ -n "$_cgt_hit" ]; then
+    # The setting's name only, cut to plain characters; never its value.
+    _cgt_hit=$(LC_ALL=C tr -c 'A-Za-z0-9._-' '?' <<<"${_cgt_hit:0:80}")
+    echo "control_git: refused: $2 reads the working tree and this repository's own configuration defines a filter, diff or merge program (${_cgt_hit%\?}); the working tree was not read" >&2
+    return "$CONTROL_GIT_TREE_REFUSED"
+  fi
+  return 0
 }
 
 control_git() {
@@ -68,12 +138,27 @@ control_git() {
     echo "control_git: usage: control_git <repo> <command> [args...]" >&2
     return 2
   fi
-  local _cg_repo="$1" _cg_cmd="$2" _cg_a _cg_ok=0
+  local _cg_repo="$1" _cg_cmd="$2" _cg_a _cg_opts="" _cg_tree=0 _cg_words=0 _cg_revs=0 _cg_sep=0
+  local _cg_has=" "
   shift 2
   local -a _cg_extra=()
+  # The options each command may carry. Nothing else passes.
   case "$_cg_cmd" in
-  rev-parse | rev-list | merge-base | ls-files | check-ref-format) ;;
-  config)
+  rev-parse) _cg_opts="--verify -q --quiet --abbrev-ref --git-dir --git-common-dir --show-toplevel --is-bare-repository --is-inside-work-tree" ;;
+  rev-list) _cg_opts="--count" ;;
+  merge-base) _cg_opts="--is-ancestor" ;;
+  cat-file) _cg_opts="-e -t" ;;
+  check-ref-format) _cg_opts="--branch" ;;
+  remote | config) _cg_opts="" ;;
+  ls-files) _cg_opts="--others --ignored --exclude-standard" ;;
+  diff) _cg_opts="--name-only --quiet --cached --no-renames" ;;
+  status) _cg_opts="--porcelain --ignored --untracked-files=no" ;;
+  *)
+    _control_git_refuse "'$_cg_cmd'"
+    return $?
+    ;;
+  esac
+  if [ "$_cg_cmd" = config ]; then
     # Only `config --get <name>`: one value read, nothing else.
     if [ "$#" -ne 2 ] || [ "$1" != "--get" ]; then
       _control_git_refuse "config (only: config --get <name>)"
@@ -85,71 +170,115 @@ control_git() {
       return $?
       ;;
     esac
-    ;;
-  cat-file)
+  else
     for _cg_a in "$@"; do
       case "$_cg_a" in
-      -e | -t) _cg_ok=1 ;;
+      --)
+        _cg_sep=1
+        break
+        ;;
       -*)
-        _control_git_refuse "cat-file $_cg_a"
-        return $?
+        case " $_cg_opts " in
+        *" $_cg_a "*) _cg_has="$_cg_has$_cg_a " ;;
+        *)
+          _control_git_refuse "$_cg_cmd $_cg_a"
+          return $?
+          ;;
+        esac
+        ;;
+      *..*)
+        _cg_words=$((_cg_words + 1))
+        _cg_revs=$((_cg_revs + 2))
+        ;;
+      *)
+        _cg_words=$((_cg_words + 1))
+        _cg_revs=$((_cg_revs + 1))
         ;;
       esac
     done
-    if [ "$_cg_ok" -ne 1 ]; then
-      _control_git_refuse "cat-file without -e or -t"
+  fi
+  # The shape each command must have.
+  case "$_cg_cmd" in
+  rev-list)
+    if [ "$#" -ne 2 ] || [ "$1" != "--count" ] || [ "$_cg_words" -ne 1 ]; then
+      _control_git_refuse "rev-list (only: rev-list --count <range>)"
+      return $?
+    fi
+    ;;
+  merge-base)
+    if [ "$_cg_words" -ne 2 ] || [ "$_cg_sep" -ne 0 ]; then
+      _control_git_refuse "merge-base (only: merge-base [--is-ancestor] <a> <b>)"
+      return $?
+    fi
+    ;;
+  cat-file)
+    if [ "$#" -ne 2 ] || [ "$_cg_words" -ne 1 ] || { [ "$1" != "-e" ] && [ "$1" != "-t" ]; }; then
+      _control_git_refuse "cat-file (only: cat-file -e <object> or cat-file -t <object>)"
+      return $?
+    fi
+    ;;
+  check-ref-format)
+    if [ "$#" -ne 2 ] || [ "$1" != "--branch" ] || [ "$_cg_words" -ne 1 ]; then
+      _control_git_refuse "check-ref-format (only: check-ref-format --branch <name>)"
+      return $?
+    fi
+    ;;
+  remote)
+    if [ "$#" -ne 2 ] || [ "$1" != "get-url" ] || [ "$_cg_words" -ne 2 ]; then
+      _control_git_refuse "remote (only: remote get-url <remote>)"
+      return $?
+    fi
+    ;;
+  ls-files)
+    if [ "$_cg_words" -ne 0 ]; then
+      _control_git_refuse "ls-files with a path before -- (only: ls-files [options] -- <path>...)"
       return $?
     fi
     ;;
   diff)
-    for _cg_a in "$@"; do
-      case "$_cg_a" in
-      --) break ;;
-      --name-only | --quiet) _cg_ok=1 ;;
-      --output | --output=* | --ext-diff | --textconv | --no-index)
-        _control_git_refuse "diff $_cg_a"
-        return $?
-        ;;
-      esac
-    done
-    if [ "$_cg_ok" -ne 1 ]; then
+    case "$_cg_has" in
+    *" --name-only "* | *" --quiet "*) ;;
+    *)
       _control_git_refuse "diff without --name-only or --quiet"
       return $?
+      ;;
+    esac
+    # Does it read the working tree? Not with --cached. Not with a `--`
+    # after `A B`, `A..B` or `A...B`: the words before `--` are then
+    # commits, never a path. Without the `--` a word may be a file name, so
+    # everything else is a working-tree read.
+    _cg_tree=1
+    case "$_cg_has" in *" --cached "*) _cg_tree=0 ;; esac
+    if [ "$_cg_sep" -eq 1 ] && [ "$_cg_revs" -eq 2 ]; then
+      _cg_tree=0
     fi
     _cg_extra=(--no-ext-diff --no-textconv)
-    ;;
-  remote)
-    if [ "${1:-}" != "get-url" ]; then
-      _control_git_refuse "remote ${1:-}"
-      return $?
-    fi
+    # A working-tree diff starts a second git inside each submodule, under
+    # the submodule's own settings. `dirty` keeps "the submodule is at
+    # another commit" and drops only "files inside it changed".
+    [ "$_cg_tree" -eq 1 ] && _cg_extra+=(--ignore-submodules=dirty)
     ;;
   status)
-    for _cg_a in "$@"; do
-      case "$_cg_a" in
-      --) break ;;
-      --porcelain | --porcelain=*) _cg_ok=1 ;;
-      esac
-    done
-    if [ "$_cg_ok" -ne 1 ]; then
+    case "$_cg_has" in
+    *" --porcelain "*) ;;
+    *)
       _control_git_refuse "status without --porcelain"
       return $?
+      ;;
+    esac
+    if [ "$_cg_words" -ne 0 ]; then
+      _control_git_refuse "status with a path before -- (only: status [options] -- <path>...)"
+      return $?
     fi
-    ;;
-  *)
-    _control_git_refuse "'$_cg_cmd'"
-    return $?
+    _cg_tree=1
+    # See diff: no second git inside a submodule.
+    _cg_extra=(--ignore-submodules=dirty)
     ;;
   esac
-  (
-    unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_EXTERNAL_DIFF \
-      GIT_SSH GIT_SSH_COMMAND GIT_PROXY_COMMAND
-    export GIT_NO_REPLACE_OBJECTS=1 GIT_OPTIONAL_LOCKS=0 \
-      GIT_TERMINAL_PROMPT=0 GIT_PAGER=cat GIT_NO_LAZY_FETCH=1
-    git -c core.hooksPath=/dev/null -c core.fsmonitor=false \
-      -c core.pager=cat -c "pager.${_cg_cmd}=false" --no-pager \
-      -C "$_cg_repo" "$_cg_cmd" ${_cg_extra[@]+"${_cg_extra[@]}"} "$@"
-  )
+  if [ "$_cg_tree" -eq 1 ]; then
+    _control_git_tree_guard "$_cg_repo" "$_cg_cmd" || return $?
+  fi
+  _control_git_run "$_cg_repo" "$_cg_cmd" ${_cg_extra[@]+"${_cg_extra[@]}"} "$@"
 }
 
 control_git_legacy() {

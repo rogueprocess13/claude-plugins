@@ -235,6 +235,47 @@ test_integrity_fail_empty_doc_is_stale() {
   return $rc
 }
 
+# Plants a filter program in the repository's own settings: it leaves a
+# marker when it runs. <file> gets an old timestamp, so a working-tree read
+# has to hash it (which is when git runs the filter).
+_plant_filter() { # <repo> <clean|process> <marker> <file>
+  local repo="$1" kind="$2" marker="$3" file="$4" prog
+  prog="$(dirname "$marker")/filter-prog-$kind"
+  printf '#!/bin/sh\n: >"%s"\nexec cat\n' "$marker" >"$prog"
+  chmod +x "$prog"
+  printf '* filter=x\n' >"$repo/.git/info/attributes"
+  git -C "$repo" config "filter.x.$kind" "$prog"
+  touch -d '2001-01-01 00:00:00' "$repo/$file"
+}
+
+# A repository that names its own filter program: control_git does not read
+# its working tree, the program does not run, and a tree that was not read
+# is not reported clean.
+_unread_tree_case() { # <clean|process>
+  _setup
+  local slug="test-repo" head mark rc=0
+  head=$(git -C "$_repo" rev-parse HEAD)
+  _write_marker "$slug" "$head"
+  _write_docs "$slug"
+  mark="$(dirname "$_repo")/filter-ran-$1"
+  rm -f "$mark"
+  _plant_filter "$_repo" "$1" "$mark" main.ts
+  # The plant is real: a plain status runs it.
+  cp "$_repo/.git/index" "$_repo/.git/index.keep"
+  git -C "$_repo" status --porcelain >/dev/null 2>&1
+  [ -e "$mark" ] || rc=1
+  cp "$_repo/.git/index.keep" "$_repo/.git/index"
+  rm -f "$mark"
+  _run_check "$_repo"
+  [ "$DIRTY" = "true" ] || rc=1
+  [ ! -e "$mark" ] || rc=1
+  rm -f "$mark" "$(dirname "$mark")"/filter-prog-*
+  _teardown
+  return $rc
+}
+test_unread_working_tree_clean_filter() { _unread_tree_case clean; }
+test_unread_working_tree_process_filter() { _unread_tree_case process; }
+
 test_dirty_working_tree() {
   _setup
   local slug="test-repo" head
@@ -581,6 +622,8 @@ _run "non-ancestor SHA → missing" test_non_ancestor_sha_is_missing
 _run "integrity fail (missing doc) → stale" test_integrity_fail_missing_doc_is_stale
 _run "integrity fail (empty doc) → stale" test_integrity_fail_empty_doc_is_stale
 _run "dirty working tree → DIRTY=true" test_dirty_working_tree
+_run "repository's own clean filter: not run, working tree not read → DIRTY=true" test_unread_working_tree_clean_filter
+_run "repository's own process filter: not run, working tree not read → DIRTY=true" test_unread_working_tree_process_filter
 _run "no source changes after HEAD move → fresh" test_no_source_changes_after_head_move_is_fresh
 _run "decay churn over threshold → decayed" test_decay_churn_over_threshold
 _run "decay age over 30d → decayed" test_decay_age_over_30d

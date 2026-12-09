@@ -250,12 +250,21 @@ chmod +x "$TMP/hooks/post-index-change"
 git -C "$P" config core.hooksPath "$TMP/hooks"
 _clear
 touch -d '2001-01-01 00:00:00' "$P/a.txt"
+idx_before=$(sha256sum <"$P/.git/index")
 control_git "$P" status --porcelain >/dev/null 2>&1
 control_git "$P" diff --quiet >/dev/null 2>&1
+control_git "$P" diff --name-only >/dev/null 2>&1
 if _marked hook; then
   fail "hook" "post-index-change ran through control_git"
 else
   pass "control_git status and diff do not run the planted hook"
+fi
+# Plain `diff` rewrites the index after a file's timestamp moved; the wrapper
+# must not (it only reads).
+if [ "$(sha256sum <"$P/.git/index")" = "$idx_before" ]; then
+  pass "control_git status and diff leave the index file unchanged"
+else
+  fail "index file" "rewritten by a wrapped read"
 fi
 git -C "$P" status --porcelain >/dev/null 2>&1
 if _marked hook; then
@@ -288,6 +297,7 @@ if _marked textconv; then
 else
   fail "textconv plant" "plain git did not run it"
 fi
+git -C "$P" config --unset diff.tc.textconv
 git -C "$P" config diff.external "$TMP/bin/extdiff"
 _clear
 out=$(control_git "$P" diff --name-only 2>/dev/null | sort | tr '\n' ' ')
@@ -297,11 +307,26 @@ GIT_EXTERNAL_DIFF="$TMP/bin/extdiff" control_git "$P" diff --quiet >/dev/null 2>
 if _marked extdiff || _marked textconv; then
   fail "external diff / textconv" "ran through control_git"
 elif [ "$out" = "a.txt b.dat " ] && [ "$qrc" -eq 1 ]; then
-  pass "control_git diff --name-only and --quiet run neither program and still answer"
+  pass "control_git diff --name-only and --quiet do not run the external diff program and still answer"
 else
   fail "control_git diff answer" "names='$out' quiet rc=$qrc"
 fi
 git -C "$P" config --unset diff.external
+# The repository's own textconv program: a working-tree diff is refused (see
+# F), a diff between two commits answers, and the program runs for neither.
+git -C "$P" config diff.tc.textconv "$TMP/bin/textconv"
+_clear
+control_git "$P" diff --name-only >/dev/null 2>&1
+trc=$?
+two=$(control_git "$P" diff --name-only main feat/x -- 2>/dev/null | tr '\n' ' ')
+if _marked textconv; then
+  fail "textconv" "ran through control_git"
+elif [ "$trc" -eq 125 ] && [ "$two" = "a.txt c.txt " ]; then
+  pass "with a textconv program in the repository's settings: working-tree diff refused (125), two-commit diff answers, program not run"
+else
+  fail "textconv refusal" "tree rc=$trc two-commit='$two'"
+fi
+git -C "$P" config --unset diff.tc.textconv
 git -C "$P" checkout -q -- a.txt b.dat
 rm -f "$P/.gitattributes"
 
@@ -312,7 +337,7 @@ git -C "$P" replace "$(git -C "$P" rev-parse feat/x)" "$(git -C "$P" rev-parse m
 lied=$(git -C "$P" rev-list --count feat/x)
 lied_dn=$(git -C "$P" diff --name-only main feat/x | tr '\n' ' ')
 seen=$(control_git "$P" rev-list --count feat/x)
-dn=$(control_git "$P" diff --name-only main feat/x | tr '\n' ' ')
+dn=$(control_git "$P" diff --name-only main feat/x -- | tr '\n' ' ')
 if [ "$real" = "2" ] && [ "$lied" = "1" ] && [ -z "$lied_dn" ] && [ "$seen" = "2" ] && [ "$dn" = "a.txt c.txt " ]; then
   pass "a replace ref changes plain git's rev-list and diff answers and not control_git's"
 else
@@ -445,10 +470,98 @@ REFUSED=(
   'ls-remote|origin'
   'submodule|update'
   'REV-PARSE|HEAD'
+  'rev-parse|--output=@OUT@|HEAD'
+  'rev-parse|HEAD|--output=@OUT@'
+  'rev-parse|--format=%G?|HEAD'
+  'rev-parse|HEAD|--format=%G?'
+  'rev-parse|--no-such-option|HEAD'
+  'rev-parse|HEAD|--no-such-option'
+  'rev-list|--output=@OUT@|HEAD'
+  'rev-list|HEAD|--output=@OUT@'
+  'rev-list|--format=%G?|HEAD'
+  'rev-list|HEAD|--format=%G?'
+  'rev-list|--no-such-option|HEAD'
+  'rev-list|HEAD|--no-such-option'
+  'merge-base|--output=@OUT@|main|feat/x'
+  'merge-base|main|feat/x|--output=@OUT@'
+  'merge-base|--format=%G?|main|feat/x'
+  'merge-base|main|feat/x|--format=%G?'
+  'merge-base|--no-such-option|main|feat/x'
+  'merge-base|main|feat/x|--no-such-option'
+  'cat-file|--output=@OUT@|-e|HEAD'
+  'cat-file|-e|HEAD|--output=@OUT@'
+  'cat-file|--format=%G?|-e|HEAD'
+  'cat-file|-e|HEAD|--format=%G?'
+  'cat-file|--no-such-option|-e|HEAD'
+  'cat-file|-e|HEAD|--no-such-option'
+  'check-ref-format|--output=@OUT@|--branch|main'
+  'check-ref-format|--branch|main|--output=@OUT@'
+  'check-ref-format|--format=%G?|--branch|main'
+  'check-ref-format|--branch|main|--format=%G?'
+  'check-ref-format|--no-such-option|--branch|main'
+  'check-ref-format|--branch|main|--no-such-option'
+  'remote|--output=@OUT@|get-url|origin'
+  'remote|get-url|origin|--output=@OUT@'
+  'remote|--format=%G?|get-url|origin'
+  'remote|get-url|origin|--format=%G?'
+  'remote|--no-such-option|get-url|origin'
+  'remote|get-url|origin|--no-such-option'
+  'ls-files|--output=@OUT@'
+  'ls-files|--format=%G?'
+  'ls-files|--no-such-option'
+  'diff|--output=@OUT@|--name-only'
+  'diff|--name-only|--output=@OUT@'
+  'diff|--format=%G?|--name-only'
+  'diff|--name-only|--format=%G?'
+  'diff|--no-such-option|--name-only'
+  'diff|--name-only|--no-such-option'
+  'status|--output=@OUT@|--porcelain'
+  'status|--porcelain|--output=@OUT@'
+  'status|--format=%G?|--porcelain'
+  'status|--porcelain|--format=%G?'
+  'status|--no-such-option|--porcelain'
+  'status|--porcelain|--no-such-option'
+  'config|--output=@OUT@|--get|user.name'
+  'config|--get|user.name|--output=@OUT@'
+  'config|--format=%G?|--get|user.name'
+  'config|--get|user.name|--format=%G?'
+  'config|--no-such-option|--get|user.name'
+  'config|--get|user.name|--no-such-option'
+  'rev-list|HEAD'
+  'rev-list|--count|HEAD|--|a.txt'
+  'rev-list|--count|--all'
+  'rev-list|--max-count=1|HEAD'
+  'rev-parse|--output-object-format=sha256|HEAD'
+  'rev-parse|--default|x'
+  'merge-base|--all|main|feat/x'
+  'merge-base|main'
+  'merge-base|--fork-point|main'
+  'cat-file|-e|-t|HEAD'
+  'cat-file|-e|-p'
+  'check-ref-format|refs/heads/x'
+  'check-ref-format|--normalize|refs/heads/x'
+  'remote|get-url|--push|origin'
+  'remote|get-url|--all|origin'
+  'ls-files|-m'
+  'ls-files|--eol'
+  'ls-files|-d'
+  'ls-files|a.txt'
+  'ls-files|--recurse-submodules'
+  'diff|--name-only|-O/x'
+  'diff|--quiet|--ignore-submodules=none'
+  'diff|--name-only|--src-prefix=x'
+  'status|--porcelain|--ignore-submodules=none'
+  'status|--porcelain|-uall'
+  'status|--porcelain|a.txt'
+  'status|--porcelain|--untracked-files=all'
 )
 bad=0
 : >"$TMP/stub/calls"
+# A file an --output option would truncate: it must keep its content.
+OUTF="$TMP/keep.txt"
+echo keep >"$OUTF"
 for form in "${REFUSED[@]}"; do
+  form="${form//@OUT@/$OUTF}"
   IFS='|' read -r -a argv <<<"$form"
   err=$(PATH="$TMP/stub:$PATH" control_git "$P" "${argv[@]}" 2>&1 >/dev/null)
   rc=$?
@@ -462,6 +575,18 @@ for form in "${REFUSED[@]}"; do
     echo "    not refused cleanly: ${argv[*]} (rc=$rc, err=[$err])" >&2
   fi
 done
+if [ "$(cat "$OUTF")" = keep ]; then
+  pass "no refused form wrote the file an --output option names"
+else
+  fail "--output" "the file was changed"
+fi
+# Plain rev-list with --output does truncate it: the plant is real.
+git -C "$P" rev-list --output="$OUTF" HEAD >/dev/null 2>&1
+if [ ! -s "$OUTF" ] || [ "$(cat "$OUTF")" != keep ]; then
+  pass "plain rev-list --output=<file> rewrites that file (what the wrapper refuses)"
+else
+  echo "  SKIP this git's rev-list ignores --output"
+fi
 if [ "$bad" -eq 0 ] && [ ! -s "$TMP/stub/calls" ]; then
   pass "${#REFUSED[@]} forms off the list: exit 126, one stderr line, git never started"
 else
@@ -495,8 +620,8 @@ echo "D. arguments and environment"
 
 : >"$TMP/stub/calls"
 GIT_SSH=/x/ssh GIT_SSH_COMMAND='x' GIT_PROXY_COMMAND=/x/p GIT_EXTERNAL_DIFF=/x/d \
-  GIT_INDEX_FILE=/x/i PATH="$TMP/stub:$PATH" control_git "$R" diff --name-only main feat/x >/dev/null 2>&1
-want_argv="argv: [-c] [core.hooksPath=/dev/null] [-c] [core.fsmonitor=false] [-c] [core.pager=cat] [-c] [pager.diff=false] [--no-pager] [-C] [$R] [diff] [--no-ext-diff] [--no-textconv] [--name-only] [main] [feat/x]"
+  GIT_INDEX_FILE=/x/i PATH="$TMP/stub:$PATH" control_git "$R" diff --name-only main feat/x -- >/dev/null 2>&1
+want_argv="argv: [-c] [core.hooksPath=/dev/null] [-c] [core.fsmonitor=false] [-c] [diff.autoRefreshIndex=false] [-c] [core.pager=cat] [-c] [pager.diff=false] [--no-pager] [-C] [$R] [diff] [--no-ext-diff] [--no-textconv] [--name-only] [main] [feat/x] [--]"
 want_env="env: GIT_NO_REPLACE_OBJECTS=1 GIT_OPTIONAL_LOCKS=0 GIT_TERMINAL_PROMPT=0 GIT_PAGER=cat GIT_NO_LAZY_FETCH=1"
 if [ "$(sed -n 1p "$TMP/stub/calls")" = "$want_argv" ] && [ "$(sed -n 2p "$TMP/stub/calls")" = "$want_env" ] &&
   [ "$(wc -l <"$TMP/stub/calls" | tr -d ' ')" -eq 2 ]; then
@@ -537,6 +662,243 @@ if [ "$(sed -n 1p "$TMP/stub/calls")" = "argv: [-C] [$R] [rev-parse] [--verify] 
   pass "control_git_legacy is git \"\$@\": same arguments, nothing added to the environment, exit status passed on"
 else
   fail "legacy" "rc=$rc rc2=$rc2 $(cat "$TMP/stub/calls")"
+fi
+
+# A working-tree read asks for the settings first, with the same fixed
+# settings, then runs the command: two calls, in that order.
+: >"$TMP/stub/calls"
+PATH="$TMP/stub:$PATH" control_git "$R" status --porcelain >/dev/null 2>&1
+c1=$(sed -n 1p "$TMP/stub/calls")
+c3=$(sed -n 3p "$TMP/stub/calls")
+case "$c1|$c3" in
+*"[-C] [$R] [config] [--show-scope] [--get-regexp] "*"|"*"[-C] [$R] [status] [--ignore-submodules=dirty] [--porcelain]")
+  if [ "$(wc -l <"$TMP/stub/calls" | tr -d ' ')" -eq 4 ]; then
+    pass "a working-tree read is two git calls: the settings read, then the command"
+  else
+    fail "working-tree read calls" "$(cat "$TMP/stub/calls")"
+  fi
+  ;;
+*) fail "working-tree read calls" "$(cat "$TMP/stub/calls")" ;;
+esac
+
+# ── F. The repository's own filter, diff and merge programs ────────────────
+echo "F. programs named by the repository's settings"
+
+F="$TMP/drivers"
+git clone -q "$R" "$F" >/dev/null 2>&1
+git -C "$F" checkout -q -b feat/x origin/feat/x >/dev/null 2>&1
+git -C "$F" checkout -q main >/dev/null 2>&1
+# Forms the callers use that read the working tree, and forms that do not.
+TREE_FORMS=(
+  "status|--porcelain"
+  "status|--porcelain|--untracked-files=no|--|.|:(exclude).gitnexus"
+  "status|--porcelain|--ignored|--|."
+  "diff|--quiet|--|."
+  "diff|--name-only"
+  "diff|--name-only|main"
+  "diff|--name-only|main...feat/x"
+  "diff|--name-only|main|feat/x"
+)
+FREE_FORMS=(
+  "diff|--cached|--quiet|--|."
+  "diff|--name-only|main...feat/x|--"
+  "diff|--name-only|main..feat/x|--|*.txt"
+  "diff|--name-only|main|feat/x|--|*.txt"
+  "diff|--no-renames|--name-only|main|feat/x|--"
+  "ls-files"
+  "ls-files|--|."
+  "ls-files|--others|--ignored|--exclude-standard"
+  "rev-parse|HEAD"
+  "rev-parse|--show-toplevel"
+  "rev-list|--count|HEAD"
+  "merge-base|main|feat/x"
+  "cat-file|-t|HEAD"
+  "cat-file|-e|HEAD:a.txt"
+  "remote|get-url|origin"
+  "config|--get|remote.origin.url"
+  "check-ref-format|--branch|feat/x"
+)
+_run_forms() { # _run_forms <array name> : prints "<rc> <form>" per form
+  local -n _forms="$1"
+  local form
+  for form in "${_forms[@]}"; do
+    IFS='|' read -r -a argv <<<"$form"
+    control_git "$F" "${argv[@]}" >/dev/null 2>&1
+    echo "$? ${argv[*]}"
+  done
+}
+
+# 1. With no program in the repository's settings every form is answered,
+# and a filter the user's own (global) settings define is allowed.
+git config --global filter.usr.clean cat
+tree_ok=$(_run_forms TREE_FORMS | grep -c -v '^125 ')
+git config --global --unset filter.usr.clean
+if [ "$tree_ok" -eq "${#TREE_FORMS[@]}" ]; then
+  pass "a filter only in the user's global settings: every working-tree form still runs"
+else
+  fail "global filter" "$tree_ok of ${#TREE_FORMS[@]} forms ran"
+fi
+
+# 2. Every kind of program, planted in the repository's own settings.
+printf '* filter=x diff=x merge=x\n' >"$F/.gitattributes"
+for prog in clean smudge process textconv diffcommand mergedriver fsmon editor sshcommand askpass credhelper gpg altrefs packhook; do
+  _plant "$prog"
+done
+_plant_all() { # _plant_all <clean|process>
+  git -C "$F" config "filter.x.$1" "$TMP/bin/$1"
+  [ "$1" = clean ] && git -C "$F" config filter.x.smudge "$TMP/bin/smudge"
+  git -C "$F" config diff.x.textconv "$TMP/bin/textconv"
+  git -C "$F" config diff.x.command "$TMP/bin/diffcommand"
+  git -C "$F" config merge.x.driver "$TMP/bin/mergedriver %A"
+  git -C "$F" config core.fsmonitor "$TMP/bin/fsmon"
+  git -C "$F" config core.editor "$TMP/bin/editor"
+  git -C "$F" config core.sshCommand "$TMP/bin/sshcommand"
+  git -C "$F" config core.askPass "$TMP/bin/askpass"
+  git -C "$F" config credential.helper "$TMP/bin/credhelper"
+  git -C "$F" config gpg.program "$TMP/bin/gpg"
+  git -C "$F" config core.alternateRefsCommand "$TMP/bin/altrefs"
+  git -C "$F" config uploadpack.packObjectsHook "$TMP/bin/packhook"
+}
+echo changed >>"$F/a.txt"
+# git hashes a file (and so runs its filter) when the file's timestamp no
+# longer matches the index. Plain status then stores the new timestamp, so
+# the timestamp is moved again before each run.
+stamp=2001
+for kind in clean process; do
+  git -C "$F" config --remove-section filter.x >/dev/null 2>&1
+  _plant_all "$kind"
+  _clear
+  stamp=$((stamp + 1))
+  touch -d "$stamp-01-01 00:00:00" "$F/b.dat"
+  git -C "$F" status --porcelain >/dev/null 2>&1
+  if _marked "$kind"; then
+    pass "plain git status runs the planted $kind filter"
+  else
+    fail "$kind filter plant" "plain git did not run it; the checks below prove nothing"
+  fi
+  stamp=$((stamp + 1))
+  touch -d "$stamp-01-01 00:00:00" "$F/b.dat"
+  _clear
+  refused=$(_run_forms TREE_FORMS | grep -c '^125 ')
+  ran=$(ls "$MARK" | tr '\n' ' ')
+  if [ "$refused" -eq "${#TREE_FORMS[@]}" ] && [ -z "$ran" ]; then
+    pass "$kind filter in the repository's settings: all ${#TREE_FORMS[@]} working-tree forms refused (125), no planted program ran"
+  else
+    fail "$kind filter, working-tree forms" "refused=$refused of ${#TREE_FORMS[@]}, ran: $ran"
+  fi
+  _clear
+  free_refused=$(_run_forms FREE_FORMS | grep -c '^12[56] ')
+  ran=$(ls "$MARK" | tr '\n' ' ')
+  if [ "$free_refused" -eq 0 ] && [ -z "$ran" ]; then
+    pass "$kind filter in the repository's settings: all ${#FREE_FORMS[@]} forms that do not read the working tree run, no planted program ran"
+  else
+    fail "$kind filter, other forms" "refused=$free_refused, ran: $ran"
+  fi
+done
+msg=$(control_git "$F" status --porcelain 2>&1 >/dev/null)
+case "$msg" in
+*"control_git: refused: status reads the working tree"*"program ("*".x."*")"*)
+  case "$msg" in
+  *"$TMP/bin"*) fail "refusal message" "prints the setting's value" ;;
+  *) pass "the refusal is one stderr line that names the setting and not its value" ;;
+  esac
+  ;;
+*) fail "refusal message" "$msg" ;;
+esac
+
+# 3. One kind at a time: each of the six setting names is enough to refuse.
+git -C "$F" config --remove-section filter.x >/dev/null 2>&1
+git -C "$F" config --remove-section diff.x >/dev/null 2>&1
+git -C "$F" config --remove-section merge.x >/dev/null 2>&1
+bad=""
+for key in filter.x.clean filter.x.smudge filter.x.process diff.x.textconv diff.x.command merge.x.driver; do
+  git -C "$F" config "$key" "$TMP/bin/clean"
+  control_git "$F" status --porcelain >/dev/null 2>&1
+  [ "$?" -eq 125 ] || bad="$bad $key"
+  git -C "$F" config --unset "$key"
+done
+if [ -z "$bad" ]; then
+  pass "each of clean, smudge, process, textconv, command and driver alone refuses a working-tree read"
+else
+  fail "single setting" "not refused:$bad"
+fi
+
+# 4. A program named in a file the repository's settings include counts.
+printf '[filter "x"]\n\tclean = %s\n' "$TMP/bin/clean" >"$TMP/included.cfg"
+git -C "$F" config include.path "$TMP/included.cfg"
+_clear
+control_git "$F" status --porcelain >/dev/null 2>&1
+irc=$?
+if [ "$irc" -eq 125 ] && ! _marked clean; then
+  pass "a filter named in a file the repository's settings include refuses too"
+else
+  fail "included file" "rc=$irc"
+fi
+git -C "$F" config --unset include.path
+
+# 5. With the settings gone the answers are plain git's again.
+git -C "$F" config --unset core.fsmonitor
+if _same "$F" status --porcelain && _same "$F" diff --quiet -- . && _same "$F" diff --name-only; then
+  pass "with the programs removed the working-tree forms equal plain git again"
+else
+  fail "after removal" "answers differ"
+fi
+
+# 6. A submodule's own settings. Plain git starts a second git inside the
+# submodule, which runs the submodule's filter; the wrapper does not start it
+# and still reports a submodule that is at another commit.
+SUB="$TMP/subsrc"
+SUP="$TMP/super"
+git init -q "$SUB"
+printf '* filter=x\n' >"$SUB/.gitattributes"
+echo one >"$SUB/s.txt"
+git -C "$SUB" add -A >/dev/null 2>&1
+git -C "$SUB" commit -q -m one
+git init -q "$SUP"
+git -C "$SUP" -c protocol.file.allow=always submodule add -q "$SUB" sub >/dev/null 2>&1
+git -C "$SUP" commit -q -m sub
+git -C "$SUP/sub" config filter.x.clean "$TMP/bin/clean"
+touch -d '2003-01-01 00:00:00' "$SUP/sub/s.txt"
+_clear
+git -C "$SUP" status --porcelain >/dev/null 2>&1
+if _marked clean; then
+  pass "plain git status of a repository with a submodule runs the submodule's filter"
+else
+  fail "submodule filter plant" "plain git did not run it; the check below proves nothing"
+fi
+touch -d '2004-01-01 00:00:00' "$SUP/sub/s.txt"
+_clear
+control_git "$SUP" status --porcelain >/dev/null 2>&1
+control_git "$SUP" diff --quiet >/dev/null 2>&1
+control_git "$SUP" diff --name-only >/dev/null 2>&1
+if _marked clean; then
+  fail "submodule filter" "ran through control_git"
+else
+  pass "control_git status and diff do not run a filter a submodule's settings name"
+fi
+git -C "$SUP/sub" config --unset filter.x.clean
+git -C "$SUP/sub" commit -q --allow-empty -m moved
+moved=$(control_git "$SUP" status --porcelain 2>/dev/null)
+control_git "$SUP" status --porcelain --ignore-submodules=none >/dev/null 2>&1
+nrc=$?
+if [ "$moved" = " M sub" ] && [ "$nrc" -eq 126 ]; then
+  pass "a submodule at another commit is still reported; --ignore-submodules=none is refused"
+else
+  fail "submodule answer" "status='$moved' none rc=$nrc"
+fi
+
+# 7. A settings read that fails in a repository is a refusal, not a pass.
+printf '#!/usr/bin/env bash\ncase " $* " in *" config "*) exit 129 ;; *" rev-parse "*) exit 0 ;; esac\necho ran >>"%s/ran"\n' "$TMP" >"$TMP/stub129"
+mkdir -p "$TMP/stub2"
+cp "$TMP/stub129" "$TMP/stub2/git"
+chmod +x "$TMP/stub2/git"
+rm -f "$TMP/ran"
+PATH="$TMP/stub2:$PATH" control_git "$R" status --porcelain >/dev/null 2>&1
+frc=$?
+if [ "$frc" -eq 125 ] && [ ! -e "$TMP/ran" ]; then
+  pass "a settings read that fails (an older git) refuses the working-tree read"
+else
+  fail "failed settings read" "rc=$frc"
 fi
 
 # ── E. A lib file with no control-git.sh beside it fails closed ────────────

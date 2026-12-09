@@ -238,6 +238,7 @@ dry_codes=()
 while read -r t; do dry_codes+=("NOT_READY:$t"); done < <(sed -nE 's/^ +not-ready ([^ ]+).*/\1/p' "$DRY")
 while read -r t; do dry_codes+=("SKIP:$t"); done < <(sed -nE 's/^ +skip ([^ ]+).*/\1/p' "$DRY")
 grep -q 'EPIC_BRANCH_UNAVAILABLE' "$DRY" && dry_codes+=("EPIC_BRANCH_UNAVAILABLE")
+grep -q 'CONTROL_GIT_UNAVAILABLE' "$DRY" && dry_codes+=("CONTROL_GIT_UNAVAILABLE")
 grep -q 'no local epic manifest' "$DRY" && dry_codes+=("NO_EPIC_MANIFEST")
 summary=$(grep -E '^\[DRY-RUN\] would resume [0-9]+ \| blocked [0-9]+ \| not_ready [0-9]+' "$DRY" | tail -1)
 if [ -z "$summary" ]; then

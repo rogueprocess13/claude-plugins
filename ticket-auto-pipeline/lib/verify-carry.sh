@@ -129,7 +129,7 @@ _vc_no() {
 # a .md name still shows its deleted code path.
 _vc_docs_only() {
   local names
-  names=$(control_git "$1" diff --no-renames --name-only "$2" "$3" 2>/dev/null) || return 1
+  names=$(control_git "$1" diff --no-renames --name-only "$2" "$3" -- 2>/dev/null) || return 1
   [ -n "$names" ] || return 0
   ! grep -qvE '(\.md$|^docs/|^openspec/)' <<<"$names"
 }

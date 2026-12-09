@@ -435,9 +435,11 @@ _evaluate() {
 
 _check_dirty() {
   local repo="$1"
-  local porcelain
-  porcelain=$(control_git "$repo" status --porcelain 2>/dev/null || true)
-  if [ -n "$porcelain" ]; then
+  local porcelain porcelain_rc=0
+  porcelain=$(control_git "$repo" status --porcelain 2>/dev/null) || porcelain_rc=$?
+  # Exit 125: control_git did not read the working tree (the repository
+  # defines its own filter program). Not known clean, so reported dirty.
+  if [ -n "$porcelain" ] || [ "$porcelain_rc" -eq 125 ]; then
     DIRTY="true"
     # Append dirty note to reason if not already set
     if [ -n "${PRESCAN_REASON:-}" ] && ! grep -q 'dirty_tree' <<<"$PRESCAN_REASON"; then

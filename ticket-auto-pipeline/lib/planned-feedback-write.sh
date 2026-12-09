@@ -357,7 +357,7 @@ _pfw_repo_diff() {
   else
     return 0
   fi
-  control_git "$dir" diff --name-only "${base_ref}...${head_ref}" 2>/dev/null
+  control_git "$dir" diff --name-only "${base_ref}...${head_ref}" -- 2>/dev/null
 }
 
 # _pfw_files_changed <TID> <LOG_FILE>
