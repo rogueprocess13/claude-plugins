@@ -245,7 +245,9 @@ seed_run() {
 
   # Restore the caller's traps (empty = there was none).
   trap - TERM INT
+  # trust-ok: the text is this shell's own `trap -p` output, saved above
   [ -n "$old_term" ] && eval "$old_term"
+  # trust-ok: the text is this shell's own `trap -p` output, saved above
   [ -n "$old_int" ] && eval "$old_int"
   return "$rc"
 }

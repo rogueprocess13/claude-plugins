@@ -1,0 +1,128 @@
+# no-eval-source-control.txt — scripts that fleetd starts
+# (fleet-controller/fleetd/helpers.tsv, and its detection, dispatch and
+# reconcile calls into fleet-controller/lib), every script those source or
+# run by name, and auto-merge.sh (the manual router's merge decision).
+# scripts/tests/test-no-eval-source.sh allows none of `eval`, a source of the
+# ticket env file, or a text-built `bash -c` in these files, and only
+# `lib-lookup` rows in the baseline.
+# Reached by name and not listed, because an agent or a person runs the part
+# that holds the form (each has a baseline row with its reason):
+#   ticket-auto-pipeline/lib/operator-root.sh
+#   ticket-auto-pipeline/lib/regression-ack.sh
+#   ticket-auto-pipeline/lib/regression-risk.sh
+#   ticket-auto-pipeline/lib/ticket-env.sh
+#   ticket-auto-pipeline/lib/verify-ac-tags.sh
+#   ticket-auto-pipeline/skills/ticket-approve/approve.sh
+#   ticket-auto-pipeline/skills/ticket-flow/validate-linear-config.sh
+#   ticket-auto-pipeline/skills/ticket-reject/reject.sh
+fleet-controller/lib/fleet-config.sh
+fleet-controller/lib/fleet-detect.sh
+fleet-controller/lib/fleet-dispatch.sh
+fleet-controller/lib/fleet-env-check.sh
+fleet-controller/lib/fleet-feedback.sh
+fleet-controller/lib/fleet-intervene.sh
+fleet-controller/lib/fleet-log-dir.sh
+fleet-controller/lib/fleet-monitor.sh
+fleet-controller/lib/fleet-notify.sh
+fleet-controller/lib/fleet-plugin-cache.sh
+fleet-controller/lib/fleet-reconcile.sh
+fleet-controller/lib/fleet-registry.sh
+fleet-controller/lib/fleet-store.sh
+fleet-controller/lib/lib-sync-check.sh
+fleet-controller/lib/plugin-root.sh
+fleet-controller/lib/run-score-export.sh
+ticket-auto-pipeline/lib/audit-ac-testability.sh
+ticket-auto-pipeline/lib/audit-test-data-check.sh
+ticket-auto-pipeline/lib/auto-merge.sh
+ticket-auto-pipeline/lib/autonomy.sh
+ticket-auto-pipeline/lib/board-cursor.sh
+ticket-auto-pipeline/lib/board-drivers/linear.sh
+ticket-auto-pipeline/lib/branch-directive-check.sh
+ticket-auto-pipeline/lib/branch-resolve.sh
+ticket-auto-pipeline/lib/capture-transcript.sh
+ticket-auto-pipeline/lib/claude-md-field.sh
+ticket-auto-pipeline/lib/complexity-score.sh
+ticket-auto-pipeline/lib/confidence.sh
+ticket-auto-pipeline/lib/config.sh
+ticket-auto-pipeline/lib/corrections-parse.sh
+ticket-auto-pipeline/lib/design-ref.sh
+ticket-auto-pipeline/lib/dor-body-v2.sh
+ticket-auto-pipeline/lib/dor-check.sh
+ticket-auto-pipeline/lib/epic-branch.sh
+ticket-auto-pipeline/lib/epic-cleanup-sweep.sh
+ticket-auto-pipeline/lib/epic-precondition.sh
+ticket-auto-pipeline/lib/epic-review-notes.sh
+ticket-auto-pipeline/lib/error-handler.sh
+ticket-auto-pipeline/lib/events.sh
+ticket-auto-pipeline/lib/exit-path.sh
+ticket-auto-pipeline/lib/fence-check.sh
+ticket-auto-pipeline/lib/flow-lock.sh
+ticket-auto-pipeline/lib/flow-run.sh
+ticket-auto-pipeline/lib/gate-check.sh
+ticket-auto-pipeline/lib/github-issue-retro.sh
+ticket-auto-pipeline/lib/github-issues.sh
+ticket-auto-pipeline/lib/gitnexus-refresh.sh
+ticket-auto-pipeline/lib/hb-wrap.sh
+ticket-auto-pipeline/lib/heartbeat.sh
+ticket-auto-pipeline/lib/hold-question.sh
+ticket-auto-pipeline/lib/human-terminal.sh
+ticket-auto-pipeline/lib/inspect-verifiers.sh
+ticket-auto-pipeline/lib/lib-sync-check.sh
+ticket-auto-pipeline/lib/linear-api.sh
+ticket-auto-pipeline/lib/log-dir.sh
+ticket-auto-pipeline/lib/log-route.sh
+ticket-auto-pipeline/lib/manifest-read.sh
+ticket-auto-pipeline/lib/manifest-write.sh
+ticket-auto-pipeline/lib/merge-poll.sh
+ticket-auto-pipeline/lib/notes-parse.sh
+ticket-auto-pipeline/lib/openspec-tracking-check.sh
+ticket-auto-pipeline/lib/outcome-label-check.sh
+ticket-auto-pipeline/lib/phase-inspector.sh
+ticket-auto-pipeline/lib/phase-result-parse.sh
+ticket-auto-pipeline/lib/phase-route.sh
+ticket-auto-pipeline/lib/pipeline-finalize.sh
+ticket-auto-pipeline/lib/pipeline-postmortem.sh
+ticket-auto-pipeline/lib/plan-binding.sh
+ticket-auto-pipeline/lib/plan-commit.sh
+ticket-auto-pipeline/lib/plan-review.sh
+ticket-auto-pipeline/lib/planned-feedback-write.sh
+ticket-auto-pipeline/lib/planned-ticket-body-check.sh
+ticket-auto-pipeline/lib/planned-ticket-check.sh
+ticket-auto-pipeline/lib/planner-artifacts.sh
+ticket-auto-pipeline/lib/planner-context-extract.sh
+ticket-auto-pipeline/lib/playwright-scrub.sh
+ticket-auto-pipeline/lib/plog.sh
+ticket-auto-pipeline/lib/plugin-cache.sh
+ticket-auto-pipeline/lib/plugin-root.sh
+ticket-auto-pipeline/lib/pr-evidence.sh
+ticket-auto-pipeline/lib/pr-feedback-check.sh
+ticket-auto-pipeline/lib/prescan-check.sh
+ticket-auto-pipeline/lib/prescan-run.sh
+ticket-auto-pipeline/lib/record-stitch.sh
+ticket-auto-pipeline/lib/record.sh
+ticket-auto-pipeline/lib/repos-root-resolve.sh
+ticket-auto-pipeline/lib/return-completeness-check.sh
+ticket-auto-pipeline/lib/router-step.sh
+ticket-auto-pipeline/lib/run-identity.sh
+ticket-auto-pipeline/lib/run-summary.sh
+ticket-auto-pipeline/lib/session-single-flight.sh
+ticket-auto-pipeline/lib/skill-version.sh
+ticket-auto-pipeline/lib/spawn-helper.sh
+ticket-auto-pipeline/lib/template-select.sh
+ticket-auto-pipeline/lib/ticket-dir.sh
+ticket-auto-pipeline/lib/ticket-preamble.sh
+ticket-auto-pipeline/lib/ticket-tmp.sh
+ticket-auto-pipeline/lib/ticket-type.sh
+ticket-auto-pipeline/lib/verdict-recompute.sh
+ticket-auto-pipeline/lib/verifier-result.sh
+ticket-auto-pipeline/lib/verify-carry.sh
+ticket-auto-pipeline/lib/verify-checkpoint.sh
+ticket-auto-pipeline/lib/verify-lock.sh
+ticket-auto-pipeline/lib/verify-mode.sh
+ticket-auto-pipeline/lib/verify-readiness.sh
+ticket-auto-pipeline/lib/verify-worktree.sh
+ticket-auto-pipeline/lib/vplan-parse.sh
+ticket-auto-pipeline/lib/worktree.sh
+ticket-auto-pipeline/skills/ticket-detect-resume/detect-resume.sh
+ticket-auto-pipeline/skills/ticket-flow/flow.sh
+ticket-auto-pipeline/skills/ticket-flow/outbox-drain.sh
