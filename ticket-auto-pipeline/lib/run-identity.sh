@@ -225,7 +225,7 @@ run_identity_ticket_meta() {
   [ -f "$_linear_lib" ] || return 0
 
   local issue
-  issue=$(tracker_read informational "" -- timeout 20 bash -c "source '$_linear_lib'; get_issue '$tid'") || return 0
+  issue=$(tracker_read informational "" -- timeout 20 bash -c 'source "$1"; get_issue "$2"' bash "$_linear_lib" "$tid") || return 0
   [ -n "$issue" ] || return 0
   echo "$issue" | jq -e . >/dev/null 2>&1 || return 0
 

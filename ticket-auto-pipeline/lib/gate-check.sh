@@ -1605,10 +1605,21 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
 
   if [ "$MODE" = "implement" ]; then
     case "$LOG_FILE" in - | "{"*"}") LOG_FILE="${TAP_LOG:-}" ;; esac
-    if [ -z "$LOG_FILE" ] && [ -f "$SCRIPT_DIR/ticket-env.sh" ]; then
+    # The ticket env file is read as text, never sourced (control-trust-
+    # audit): only its TAP_LOG / LOG_FILE lines are taken. No reader, no
+    # file or an untrusted file: no log, which reads as manual below.
+    if [ -z "$LOG_FILE" ] && [ -f "$SCRIPT_DIR/ticket-tmp.sh" ]; then
       LOG_FILE=$(
         unset LOG_FILE TAP_LOG
-        source "$SCRIPT_DIR/ticket-env.sh" "$TICKET_ID" >/dev/null 2>&1 || true
+        # shellcheck source=ticket-tmp.sh
+        source "$SCRIPT_DIR/ticket-tmp.sh" >/dev/null 2>&1 || exit 0
+        declare -f ticket_env_read >/dev/null 2>&1 || exit 0
+        _gc_env=$(ticket_tmp_path "$TICKET_ID" env.sh 2>/dev/null) || exit 0
+        if [ -e "$_gc_env" ] || [ -L "$_gc_env" ]; then
+          ticket_tmp_trusted "$_gc_env" || exit 0
+          ticket_env_read "$_gc_env" TAP_LOG LOG_FILE || exit 0
+          unset TICKET_ENV_SEEN
+        fi
         printf '%s' "${TAP_LOG:-${LOG_FILE:-}}"
       ) || LOG_FILE=""
     fi

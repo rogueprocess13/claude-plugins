@@ -71,7 +71,8 @@
 # owned by an eval group or listed in scripts/eval-unowned.tsv),
 # test-shared-copies.sh and test-plugin-update-e2e.sh (every plugin's sync
 # hook and shared scripts), test-plugin-requires.sh (every plugin's
-# requires.tsv against every plugin's version).
+# requires.tsv against every plugin's version), test-no-eval-source.sh (every
+# plugin's scripts, for eval and source of data).
 set -euo pipefail
 
 PLUGINS=(ticket-auto-pipeline fleet-controller ticket-planner grill-me)
@@ -92,6 +93,7 @@ ANY_PLUGIN=(
   scripts/tests/test-check-eval-stamp.sh
   scripts/tests/test-eval-grade.sh
   scripts/tests/test-eval-render.sh
+  scripts/tests/test-no-eval-source.sh
   scripts/tests/test-plugin-update-e2e.sh
   scripts/tests/test-shared-copies.sh
 )

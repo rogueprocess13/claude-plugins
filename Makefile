@@ -122,6 +122,7 @@ test-lib:
 	bash ticket-auto-pipeline/lib/tests/test-merge-poll.sh
 	bash ticket-auto-pipeline/lib/tests/test-human-cost-report.sh
 	bash ticket-auto-pipeline/lib/tests/test-auto-merge.sh
+	bash ticket-auto-pipeline/lib/tests/test-auto-merge-env-diff.sh
 	bash ticket-auto-pipeline/lib/tests/test-phase-route.sh
 	bash ticket-auto-pipeline/lib/tests/test-verify-retry-decide.sh
 	bash ticket-auto-pipeline/lib/tests/test-implement-diff-check.sh
@@ -306,6 +307,7 @@ test-lib:
 	bash scripts/tests/test-eval-recall-report.sh
 	# lib-sync-check.sh and hooks/sync-contract.sh are byte-identical in every plugin that ships them
 	bash scripts/tests/test-shared-copies.sh
+	bash scripts/tests/test-no-eval-source.sh
 	# a plugin update end to end, all four plugins, in a fake HOME (installed-root-resolution A6)
 	bash scripts/tests/test-plugin-update-e2e.sh
 	CLAUDE_SKILLS_LIB="$(CURDIR)/ticket-auto-pipeline/lib" \
@@ -390,6 +392,8 @@ test-lib:
 	bash ticket-auto-pipeline/lib/tests/test-verify-carry.sh
 	bash ticket-auto-pipeline/lib/tests/test-log-route.sh
 	bash ticket-auto-pipeline/lib/tests/test-ticket-tmp.sh
+	bash ticket-auto-pipeline/lib/tests/test-kv-read.sh
+	bash ticket-auto-pipeline/lib/tests/test-plain-mode-diff.sh
 	bash ticket-auto-pipeline/lib/tests/test-tmp-trust.sh
 	bash ticket-auto-pipeline/lib/tests/test-skill-ref.sh
 	bash ticket-auto-pipeline/lib/tests/test-skill-references.sh
@@ -429,6 +433,7 @@ test-fleetd:
 	python3 -m pytest fleet-controller/fleetd/tests/test_pusher_split.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_store_readonly_spike.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_scratch_dir_cases.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_env_file_cases.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_router_step_parity.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_router_step_supervisor.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_phase_dispatch_coverage.py -v

@@ -1,0 +1,2652 @@
+am|1|file|rc|0
+am|1|file|out|AUTO_MERGE=merged
+am|1|file|out|AUTO_MERGE_REASON=dry-run: would merge 12
+am|1|file|log|
+am|1|file|gh|pr view 12 --json headRefName --jq .headRefName
+am|1|file|ghenv|REPOS_ROOT=@W@/root dir $x 'q'
+am|1|file|ghenv|UAT_URL=https://uat.example.test/app
+am|1|file|ghenv|BASE_BRANCH=develop
+am|1|file|ghenv|INTEGRATION_BRANCH=
+am|1|file|ghenv|TICKET_BRANCH=feat/tst-2
+am|1|file|ghenv|UAT_POLICY=per-ticket
+am|1|file|ghenv|AUTONOMY=auto
+am|1|file|ghenv|MERGE_POLICY=
+am|1|file|ghenv|TAP_LOG=@W@/log
+mbr|1|file|reason=
+mbr|1|file|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|1|file|UAT_URL=https://uat.example.test/app
+mbr|1|file|BASE_BRANCH=develop
+mbr|1|file|INTEGRATION_BRANCH=
+mbr|1|file|TICKET_BRANCH=feat/tst-2
+mbr|1|file|UAT_POLICY=per-ticket
+mbr|1|file|AUTONOMY=auto
+mbr|1|file|MERGE_POLICY=
+mbr|1|file|TAP_LOG=@W@/log
+am|1|file-over-env|rc|0
+am|1|file-over-env|out|AUTO_MERGE=merged
+am|1|file-over-env|out|AUTO_MERGE_REASON=dry-run: would merge 12
+am|1|file-over-env|log|
+am|1|file-over-env|gh|pr view 12 --json headRefName --jq .headRefName
+am|1|file-over-env|ghenv|REPOS_ROOT=@W@/root dir $x 'q'
+am|1|file-over-env|ghenv|UAT_URL=https://uat.example.test/app
+am|1|file-over-env|ghenv|BASE_BRANCH=develop
+am|1|file-over-env|ghenv|INTEGRATION_BRANCH=
+am|1|file-over-env|ghenv|TICKET_BRANCH=feat/tst-2
+am|1|file-over-env|ghenv|UAT_POLICY=per-ticket
+am|1|file-over-env|ghenv|AUTONOMY=auto
+am|1|file-over-env|ghenv|MERGE_POLICY=
+am|1|file-over-env|ghenv|TAP_LOG=@W@/log
+mbr|1|file-over-env|reason=
+mbr|1|file-over-env|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|1|file-over-env|UAT_URL=https://uat.example.test/app
+mbr|1|file-over-env|BASE_BRANCH=develop
+mbr|1|file-over-env|INTEGRATION_BRANCH=
+mbr|1|file-over-env|TICKET_BRANCH=feat/tst-2
+mbr|1|file-over-env|UAT_POLICY=per-ticket
+mbr|1|file-over-env|AUTONOMY=auto
+mbr|1|file-over-env|MERGE_POLICY=
+mbr|1|file-over-env|TAP_LOG=@W@/log
+am|1|empty-over-env|rc|3
+am|1|empty-over-env|out|AUTO_MERGE=skipped
+am|1|empty-over-env|out|AUTO_MERGE_REASON=autonomy=unset
+am|1|empty-over-env|log|
+am|1|empty-over-env|gh|
+mbr|1|empty-over-env|reason=
+mbr|1|empty-over-env|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|1|empty-over-env|UAT_URL=https://uat.example.test/app
+mbr|1|empty-over-env|BASE_BRANCH=develop
+mbr|1|empty-over-env|INTEGRATION_BRANCH=
+mbr|1|empty-over-env|TICKET_BRANCH=feat/tst-2
+mbr|1|empty-over-env|UAT_POLICY=per-ticket
+mbr|1|empty-over-env|AUTONOMY=
+mbr|1|empty-over-env|MERGE_POLICY=
+mbr|1|empty-over-env|TAP_LOG=@W@/log
+am|1|absent|rc|0
+am|1|absent|out|AUTO_MERGE=merged
+am|1|absent|out|AUTO_MERGE_REASON=dry-run: would merge 12
+am|1|absent|log|
+am|1|absent|gh|pr view 12 --json headRefName --jq .headRefName
+am|1|absent|ghenv|REPOS_ROOT=@W@/root dir $x 'q'
+am|1|absent|ghenv|UAT_URL=https://uat.example.test/app
+am|1|absent|ghenv|BASE_BRANCH=develop
+am|1|absent|ghenv|INTEGRATION_BRANCH=
+am|1|absent|ghenv|TICKET_BRANCH=feat/tst-2
+am|1|absent|ghenv|UAT_POLICY=per-ticket
+am|1|absent|ghenv|AUTONOMY=auto
+am|1|absent|ghenv|MERGE_POLICY=
+am|1|absent|ghenv|TAP_LOG=@W@/log
+mbr|1|absent|reason=
+mbr|1|absent|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|1|absent|UAT_URL=https://uat.example.test/app
+mbr|1|absent|BASE_BRANCH=develop
+mbr|1|absent|INTEGRATION_BRANCH=
+mbr|1|absent|TICKET_BRANCH=feat/tst-2
+mbr|1|absent|UAT_POLICY=per-ticket
+mbr|1|absent|AUTONOMY=auto
+mbr|1|absent|MERGE_POLICY=
+mbr|1|absent|TAP_LOG=@W@/log
+am|1|flag-over-file|rc|0
+am|1|flag-over-file|out|AUTO_MERGE=merged
+am|1|flag-over-file|out|AUTO_MERGE_REASON=dry-run: would merge 12
+am|1|flag-over-file|log|
+am|1|flag-over-file|gh|pr view 12 --json headRefName --jq .headRefName
+am|1|flag-over-file|ghenv|REPOS_ROOT=@W@/root dir $x 'q'
+am|1|flag-over-file|ghenv|UAT_URL=https://uat.example.test/app
+am|1|flag-over-file|ghenv|BASE_BRANCH=develop
+am|1|flag-over-file|ghenv|INTEGRATION_BRANCH=
+am|1|flag-over-file|ghenv|TICKET_BRANCH=feat/tst-2
+am|1|flag-over-file|ghenv|UAT_POLICY=per-ticket
+am|1|flag-over-file|ghenv|AUTONOMY=auto
+am|1|flag-over-file|ghenv|MERGE_POLICY=
+am|1|flag-over-file|ghenv|TAP_LOG=@W@/log
+am|1|policy|rc|3
+am|1|policy|out|AUTO_MERGE=skipped
+am|1|policy|out|AUTO_MERGE_REASON=epic Branch Directive Merge Policy: manual requires human merge
+am|1|policy|log|META|pr-auto-merge|skip|MERGE_AUTHORIZATION: epic Branch Directive Merge Policy: manual requires human merge
+am|1|policy|gh|
+mbr|1|policy|reason=epic Branch Directive Merge Policy: manual requires human merge
+mbr|1|policy|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|1|policy|UAT_URL=https://uat.example.test/app
+mbr|1|policy|BASE_BRANCH=develop
+mbr|1|policy|INTEGRATION_BRANCH=
+mbr|1|policy|TICKET_BRANCH=feat/tst-2
+mbr|1|policy|UAT_POLICY=per-ticket
+mbr|1|policy|AUTONOMY=auto
+mbr|1|policy|MERGE_POLICY=manual
+mbr|1|policy|TAP_LOG=@W@/log
+am|2|file|rc|0
+am|2|file|out|AUTO_MERGE=merged
+am|2|file|out|AUTO_MERGE_REASON=dry-run: would merge 12
+am|2|file|log|
+am|2|file|gh|pr view 12 --json headRefName --jq .headRefName
+am|2|file|ghenv|REPOS_ROOT=@W@/root dir $x 'q'
+am|2|file|ghenv|UAT_URL=https://uat.example.test/app
+am|2|file|ghenv|BASE_BRANCH=develop
+am|2|file|ghenv|INTEGRATION_BRANCH=
+am|2|file|ghenv|TICKET_BRANCH=feat/tst-2
+am|2|file|ghenv|UAT_POLICY=per-ticket
+am|2|file|ghenv|AUTONOMY=semi-auto
+am|2|file|ghenv|MERGE_POLICY=
+am|2|file|ghenv|TAP_LOG=@W@/log
+mbr|2|file|reason=
+mbr|2|file|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|2|file|UAT_URL=https://uat.example.test/app
+mbr|2|file|BASE_BRANCH=develop
+mbr|2|file|INTEGRATION_BRANCH=
+mbr|2|file|TICKET_BRANCH=feat/tst-2
+mbr|2|file|UAT_POLICY=per-ticket
+mbr|2|file|AUTONOMY=semi-auto
+mbr|2|file|MERGE_POLICY=
+mbr|2|file|TAP_LOG=@W@/log
+am|2|file-over-env|rc|0
+am|2|file-over-env|out|AUTO_MERGE=merged
+am|2|file-over-env|out|AUTO_MERGE_REASON=dry-run: would merge 12
+am|2|file-over-env|log|
+am|2|file-over-env|gh|pr view 12 --json headRefName --jq .headRefName
+am|2|file-over-env|ghenv|REPOS_ROOT=@W@/root dir $x 'q'
+am|2|file-over-env|ghenv|UAT_URL=https://uat.example.test/app
+am|2|file-over-env|ghenv|BASE_BRANCH=develop
+am|2|file-over-env|ghenv|INTEGRATION_BRANCH=
+am|2|file-over-env|ghenv|TICKET_BRANCH=feat/tst-2
+am|2|file-over-env|ghenv|UAT_POLICY=per-ticket
+am|2|file-over-env|ghenv|AUTONOMY=semi-auto
+am|2|file-over-env|ghenv|MERGE_POLICY=
+am|2|file-over-env|ghenv|TAP_LOG=@W@/log
+mbr|2|file-over-env|reason=
+mbr|2|file-over-env|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|2|file-over-env|UAT_URL=https://uat.example.test/app
+mbr|2|file-over-env|BASE_BRANCH=develop
+mbr|2|file-over-env|INTEGRATION_BRANCH=
+mbr|2|file-over-env|TICKET_BRANCH=feat/tst-2
+mbr|2|file-over-env|UAT_POLICY=per-ticket
+mbr|2|file-over-env|AUTONOMY=semi-auto
+mbr|2|file-over-env|MERGE_POLICY=
+mbr|2|file-over-env|TAP_LOG=@W@/log
+am|2|empty-over-env|rc|3
+am|2|empty-over-env|out|AUTO_MERGE=skipped
+am|2|empty-over-env|out|AUTO_MERGE_REASON=autonomy=unset
+am|2|empty-over-env|log|
+am|2|empty-over-env|gh|
+mbr|2|empty-over-env|reason=
+mbr|2|empty-over-env|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|2|empty-over-env|UAT_URL=https://uat.example.test/app
+mbr|2|empty-over-env|BASE_BRANCH=develop
+mbr|2|empty-over-env|INTEGRATION_BRANCH=
+mbr|2|empty-over-env|TICKET_BRANCH=feat/tst-2
+mbr|2|empty-over-env|UAT_POLICY=per-ticket
+mbr|2|empty-over-env|AUTONOMY=
+mbr|2|empty-over-env|MERGE_POLICY=
+mbr|2|empty-over-env|TAP_LOG=@W@/log
+am|2|absent|rc|0
+am|2|absent|out|AUTO_MERGE=merged
+am|2|absent|out|AUTO_MERGE_REASON=dry-run: would merge 12
+am|2|absent|log|
+am|2|absent|gh|pr view 12 --json headRefName --jq .headRefName
+am|2|absent|ghenv|REPOS_ROOT=@W@/root dir $x 'q'
+am|2|absent|ghenv|UAT_URL=https://uat.example.test/app
+am|2|absent|ghenv|BASE_BRANCH=develop
+am|2|absent|ghenv|INTEGRATION_BRANCH=
+am|2|absent|ghenv|TICKET_BRANCH=feat/tst-2
+am|2|absent|ghenv|UAT_POLICY=per-ticket
+am|2|absent|ghenv|AUTONOMY=semi-auto
+am|2|absent|ghenv|MERGE_POLICY=
+am|2|absent|ghenv|TAP_LOG=@W@/log
+mbr|2|absent|reason=
+mbr|2|absent|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|2|absent|UAT_URL=https://uat.example.test/app
+mbr|2|absent|BASE_BRANCH=develop
+mbr|2|absent|INTEGRATION_BRANCH=
+mbr|2|absent|TICKET_BRANCH=feat/tst-2
+mbr|2|absent|UAT_POLICY=per-ticket
+mbr|2|absent|AUTONOMY=semi-auto
+mbr|2|absent|MERGE_POLICY=
+mbr|2|absent|TAP_LOG=@W@/log
+am|2|flag-over-file|rc|0
+am|2|flag-over-file|out|AUTO_MERGE=merged
+am|2|flag-over-file|out|AUTO_MERGE_REASON=dry-run: would merge 12
+am|2|flag-over-file|log|
+am|2|flag-over-file|gh|pr view 12 --json headRefName --jq .headRefName
+am|2|flag-over-file|ghenv|REPOS_ROOT=@W@/root dir $x 'q'
+am|2|flag-over-file|ghenv|UAT_URL=https://uat.example.test/app
+am|2|flag-over-file|ghenv|BASE_BRANCH=develop
+am|2|flag-over-file|ghenv|INTEGRATION_BRANCH=
+am|2|flag-over-file|ghenv|TICKET_BRANCH=feat/tst-2
+am|2|flag-over-file|ghenv|UAT_POLICY=per-ticket
+am|2|flag-over-file|ghenv|AUTONOMY=semi-auto
+am|2|flag-over-file|ghenv|MERGE_POLICY=
+am|2|flag-over-file|ghenv|TAP_LOG=@W@/log
+am|2|policy|rc|3
+am|2|policy|out|AUTO_MERGE=skipped
+am|2|policy|out|AUTO_MERGE_REASON=epic Branch Directive Merge Policy: manual requires human merge
+am|2|policy|log|META|pr-auto-merge|skip|MERGE_AUTHORIZATION: epic Branch Directive Merge Policy: manual requires human merge
+am|2|policy|gh|
+mbr|2|policy|reason=epic Branch Directive Merge Policy: manual requires human merge
+mbr|2|policy|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|2|policy|UAT_URL=https://uat.example.test/app
+mbr|2|policy|BASE_BRANCH=develop
+mbr|2|policy|INTEGRATION_BRANCH=
+mbr|2|policy|TICKET_BRANCH=feat/tst-2
+mbr|2|policy|UAT_POLICY=per-ticket
+mbr|2|policy|AUTONOMY=semi-auto
+mbr|2|policy|MERGE_POLICY=manual
+mbr|2|policy|TAP_LOG=@W@/log
+am|3|file|rc|0
+am|3|file|out|AUTO_MERGE=merged
+am|3|file|out|AUTO_MERGE_REASON=dry-run: would merge 12
+am|3|file|log|
+am|3|file|gh|pr view 12 --json headRefName --jq .headRefName
+am|3|file|ghenv|REPOS_ROOT=@W@/root dir $x 'q'
+am|3|file|ghenv|UAT_URL=https://uat.example.test/app
+am|3|file|ghenv|BASE_BRANCH=develop
+am|3|file|ghenv|INTEGRATION_BRANCH=
+am|3|file|ghenv|TICKET_BRANCH=feat/tst-2
+am|3|file|ghenv|UAT_POLICY=per-ticket
+am|3|file|ghenv|AUTONOMY=auto
+am|3|file|ghenv|MERGE_POLICY=
+am|3|file|ghenv|TAP_LOG=@W@/log
+mbr|3|file|reason=
+mbr|3|file|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|3|file|UAT_URL=https://uat.example.test/app
+mbr|3|file|BASE_BRANCH=develop
+mbr|3|file|INTEGRATION_BRANCH=
+mbr|3|file|TICKET_BRANCH=feat/tst-2
+mbr|3|file|UAT_POLICY=per-ticket
+mbr|3|file|AUTONOMY=auto
+mbr|3|file|MERGE_POLICY=
+mbr|3|file|TAP_LOG=@W@/log
+am|3|file-over-env|rc|0
+am|3|file-over-env|out|AUTO_MERGE=merged
+am|3|file-over-env|out|AUTO_MERGE_REASON=dry-run: would merge 12
+am|3|file-over-env|log|
+am|3|file-over-env|gh|pr view 12 --json headRefName --jq .headRefName
+am|3|file-over-env|ghenv|REPOS_ROOT=@W@/root dir $x 'q'
+am|3|file-over-env|ghenv|UAT_URL=https://uat.example.test/app
+am|3|file-over-env|ghenv|BASE_BRANCH=develop
+am|3|file-over-env|ghenv|INTEGRATION_BRANCH=
+am|3|file-over-env|ghenv|TICKET_BRANCH=feat/tst-2
+am|3|file-over-env|ghenv|UAT_POLICY=per-ticket
+am|3|file-over-env|ghenv|AUTONOMY=auto
+am|3|file-over-env|ghenv|MERGE_POLICY=
+am|3|file-over-env|ghenv|TAP_LOG=@W@/log
+mbr|3|file-over-env|reason=
+mbr|3|file-over-env|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|3|file-over-env|UAT_URL=https://uat.example.test/app
+mbr|3|file-over-env|BASE_BRANCH=develop
+mbr|3|file-over-env|INTEGRATION_BRANCH=
+mbr|3|file-over-env|TICKET_BRANCH=feat/tst-2
+mbr|3|file-over-env|UAT_POLICY=per-ticket
+mbr|3|file-over-env|AUTONOMY=auto
+mbr|3|file-over-env|MERGE_POLICY=
+mbr|3|file-over-env|TAP_LOG=@W@/log
+am|3|empty-over-env|rc|3
+am|3|empty-over-env|out|AUTO_MERGE=skipped
+am|3|empty-over-env|out|AUTO_MERGE_REASON=autonomy=unset
+am|3|empty-over-env|log|
+am|3|empty-over-env|gh|
+mbr|3|empty-over-env|reason=
+mbr|3|empty-over-env|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|3|empty-over-env|UAT_URL=https://uat.example.test/app
+mbr|3|empty-over-env|BASE_BRANCH=develop
+mbr|3|empty-over-env|INTEGRATION_BRANCH=
+mbr|3|empty-over-env|TICKET_BRANCH=feat/tst-2
+mbr|3|empty-over-env|UAT_POLICY=per-ticket
+mbr|3|empty-over-env|AUTONOMY=
+mbr|3|empty-over-env|MERGE_POLICY=
+mbr|3|empty-over-env|TAP_LOG=@W@/log
+am|3|absent|rc|0
+am|3|absent|out|AUTO_MERGE=merged
+am|3|absent|out|AUTO_MERGE_REASON=dry-run: would merge 12
+am|3|absent|log|
+am|3|absent|gh|pr view 12 --json headRefName --jq .headRefName
+am|3|absent|ghenv|REPOS_ROOT=@W@/root dir $x 'q'
+am|3|absent|ghenv|UAT_URL=https://uat.example.test/app
+am|3|absent|ghenv|BASE_BRANCH=develop
+am|3|absent|ghenv|INTEGRATION_BRANCH=
+am|3|absent|ghenv|TICKET_BRANCH=feat/tst-2
+am|3|absent|ghenv|UAT_POLICY=per-ticket
+am|3|absent|ghenv|AUTONOMY=auto
+am|3|absent|ghenv|MERGE_POLICY=
+am|3|absent|ghenv|TAP_LOG=@W@/log
+mbr|3|absent|reason=
+mbr|3|absent|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|3|absent|UAT_URL=https://uat.example.test/app
+mbr|3|absent|BASE_BRANCH=develop
+mbr|3|absent|INTEGRATION_BRANCH=
+mbr|3|absent|TICKET_BRANCH=feat/tst-2
+mbr|3|absent|UAT_POLICY=per-ticket
+mbr|3|absent|AUTONOMY=auto
+mbr|3|absent|MERGE_POLICY=
+mbr|3|absent|TAP_LOG=@W@/log
+am|3|flag-over-file|rc|0
+am|3|flag-over-file|out|AUTO_MERGE=merged
+am|3|flag-over-file|out|AUTO_MERGE_REASON=dry-run: would merge 12
+am|3|flag-over-file|log|
+am|3|flag-over-file|gh|pr view 12 --json headRefName --jq .headRefName
+am|3|flag-over-file|ghenv|REPOS_ROOT=@W@/root dir $x 'q'
+am|3|flag-over-file|ghenv|UAT_URL=https://uat.example.test/app
+am|3|flag-over-file|ghenv|BASE_BRANCH=develop
+am|3|flag-over-file|ghenv|INTEGRATION_BRANCH=
+am|3|flag-over-file|ghenv|TICKET_BRANCH=feat/tst-2
+am|3|flag-over-file|ghenv|UAT_POLICY=per-ticket
+am|3|flag-over-file|ghenv|AUTONOMY=auto
+am|3|flag-over-file|ghenv|MERGE_POLICY=
+am|3|flag-over-file|ghenv|TAP_LOG=@W@/log
+am|3|policy|rc|3
+am|3|policy|out|AUTO_MERGE=skipped
+am|3|policy|out|AUTO_MERGE_REASON=epic Branch Directive Merge Policy: manual requires human merge
+am|3|policy|log|META|pr-auto-merge|skip|MERGE_AUTHORIZATION: epic Branch Directive Merge Policy: manual requires human merge
+am|3|policy|gh|
+mbr|3|policy|reason=epic Branch Directive Merge Policy: manual requires human merge
+mbr|3|policy|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|3|policy|UAT_URL=https://uat.example.test/app
+mbr|3|policy|BASE_BRANCH=develop
+mbr|3|policy|INTEGRATION_BRANCH=
+mbr|3|policy|TICKET_BRANCH=feat/tst-2
+mbr|3|policy|UAT_POLICY=per-ticket
+mbr|3|policy|AUTONOMY=auto
+mbr|3|policy|MERGE_POLICY=manual
+mbr|3|policy|TAP_LOG=@W@/log
+am|4|file|rc|0
+am|4|file|out|AUTO_MERGE=merged
+am|4|file|out|AUTO_MERGE_REASON=dry-run: would merge 12
+am|4|file|log|
+am|4|file|gh|pr view 12 --json headRefName --jq .headRefName
+am|4|file|ghenv|REPOS_ROOT=@W@/root dir $x 'q'
+am|4|file|ghenv|UAT_URL=https://uat.example.test/app
+am|4|file|ghenv|BASE_BRANCH=develop
+am|4|file|ghenv|INTEGRATION_BRANCH=
+am|4|file|ghenv|TICKET_BRANCH=feat/tst-2
+am|4|file|ghenv|UAT_POLICY=per-ticket
+am|4|file|ghenv|AUTONOMY=semi-auto
+am|4|file|ghenv|MERGE_POLICY=
+am|4|file|ghenv|TAP_LOG=@W@/log
+mbr|4|file|reason=
+mbr|4|file|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|4|file|UAT_URL=https://uat.example.test/app
+mbr|4|file|BASE_BRANCH=develop
+mbr|4|file|INTEGRATION_BRANCH=
+mbr|4|file|TICKET_BRANCH=feat/tst-2
+mbr|4|file|UAT_POLICY=per-ticket
+mbr|4|file|AUTONOMY=semi-auto
+mbr|4|file|MERGE_POLICY=
+mbr|4|file|TAP_LOG=@W@/log
+am|4|file-over-env|rc|0
+am|4|file-over-env|out|AUTO_MERGE=merged
+am|4|file-over-env|out|AUTO_MERGE_REASON=dry-run: would merge 12
+am|4|file-over-env|log|
+am|4|file-over-env|gh|pr view 12 --json headRefName --jq .headRefName
+am|4|file-over-env|ghenv|REPOS_ROOT=@W@/root dir $x 'q'
+am|4|file-over-env|ghenv|UAT_URL=https://uat.example.test/app
+am|4|file-over-env|ghenv|BASE_BRANCH=develop
+am|4|file-over-env|ghenv|INTEGRATION_BRANCH=
+am|4|file-over-env|ghenv|TICKET_BRANCH=feat/tst-2
+am|4|file-over-env|ghenv|UAT_POLICY=per-ticket
+am|4|file-over-env|ghenv|AUTONOMY=semi-auto
+am|4|file-over-env|ghenv|MERGE_POLICY=
+am|4|file-over-env|ghenv|TAP_LOG=@W@/log
+mbr|4|file-over-env|reason=
+mbr|4|file-over-env|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|4|file-over-env|UAT_URL=https://uat.example.test/app
+mbr|4|file-over-env|BASE_BRANCH=develop
+mbr|4|file-over-env|INTEGRATION_BRANCH=
+mbr|4|file-over-env|TICKET_BRANCH=feat/tst-2
+mbr|4|file-over-env|UAT_POLICY=per-ticket
+mbr|4|file-over-env|AUTONOMY=semi-auto
+mbr|4|file-over-env|MERGE_POLICY=
+mbr|4|file-over-env|TAP_LOG=@W@/log
+am|4|empty-over-env|rc|3
+am|4|empty-over-env|out|AUTO_MERGE=skipped
+am|4|empty-over-env|out|AUTO_MERGE_REASON=autonomy=unset
+am|4|empty-over-env|log|
+am|4|empty-over-env|gh|
+mbr|4|empty-over-env|reason=
+mbr|4|empty-over-env|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|4|empty-over-env|UAT_URL=https://uat.example.test/app
+mbr|4|empty-over-env|BASE_BRANCH=develop
+mbr|4|empty-over-env|INTEGRATION_BRANCH=
+mbr|4|empty-over-env|TICKET_BRANCH=feat/tst-2
+mbr|4|empty-over-env|UAT_POLICY=per-ticket
+mbr|4|empty-over-env|AUTONOMY=
+mbr|4|empty-over-env|MERGE_POLICY=
+mbr|4|empty-over-env|TAP_LOG=@W@/log
+am|4|absent|rc|0
+am|4|absent|out|AUTO_MERGE=merged
+am|4|absent|out|AUTO_MERGE_REASON=dry-run: would merge 12
+am|4|absent|log|
+am|4|absent|gh|pr view 12 --json headRefName --jq .headRefName
+am|4|absent|ghenv|REPOS_ROOT=@W@/root dir $x 'q'
+am|4|absent|ghenv|UAT_URL=https://uat.example.test/app
+am|4|absent|ghenv|BASE_BRANCH=develop
+am|4|absent|ghenv|INTEGRATION_BRANCH=
+am|4|absent|ghenv|TICKET_BRANCH=feat/tst-2
+am|4|absent|ghenv|UAT_POLICY=per-ticket
+am|4|absent|ghenv|AUTONOMY=semi-auto
+am|4|absent|ghenv|MERGE_POLICY=
+am|4|absent|ghenv|TAP_LOG=@W@/log
+mbr|4|absent|reason=
+mbr|4|absent|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|4|absent|UAT_URL=https://uat.example.test/app
+mbr|4|absent|BASE_BRANCH=develop
+mbr|4|absent|INTEGRATION_BRANCH=
+mbr|4|absent|TICKET_BRANCH=feat/tst-2
+mbr|4|absent|UAT_POLICY=per-ticket
+mbr|4|absent|AUTONOMY=semi-auto
+mbr|4|absent|MERGE_POLICY=
+mbr|4|absent|TAP_LOG=@W@/log
+am|4|flag-over-file|rc|0
+am|4|flag-over-file|out|AUTO_MERGE=merged
+am|4|flag-over-file|out|AUTO_MERGE_REASON=dry-run: would merge 12
+am|4|flag-over-file|log|
+am|4|flag-over-file|gh|pr view 12 --json headRefName --jq .headRefName
+am|4|flag-over-file|ghenv|REPOS_ROOT=@W@/root dir $x 'q'
+am|4|flag-over-file|ghenv|UAT_URL=https://uat.example.test/app
+am|4|flag-over-file|ghenv|BASE_BRANCH=develop
+am|4|flag-over-file|ghenv|INTEGRATION_BRANCH=
+am|4|flag-over-file|ghenv|TICKET_BRANCH=feat/tst-2
+am|4|flag-over-file|ghenv|UAT_POLICY=per-ticket
+am|4|flag-over-file|ghenv|AUTONOMY=semi-auto
+am|4|flag-over-file|ghenv|MERGE_POLICY=
+am|4|flag-over-file|ghenv|TAP_LOG=@W@/log
+am|4|policy|rc|3
+am|4|policy|out|AUTO_MERGE=skipped
+am|4|policy|out|AUTO_MERGE_REASON=epic Branch Directive Merge Policy: manual requires human merge
+am|4|policy|log|META|pr-auto-merge|skip|MERGE_AUTHORIZATION: epic Branch Directive Merge Policy: manual requires human merge
+am|4|policy|gh|
+mbr|4|policy|reason=epic Branch Directive Merge Policy: manual requires human merge
+mbr|4|policy|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|4|policy|UAT_URL=https://uat.example.test/app
+mbr|4|policy|BASE_BRANCH=develop
+mbr|4|policy|INTEGRATION_BRANCH=
+mbr|4|policy|TICKET_BRANCH=feat/tst-2
+mbr|4|policy|UAT_POLICY=per-ticket
+mbr|4|policy|AUTONOMY=semi-auto
+mbr|4|policy|MERGE_POLICY=manual
+mbr|4|policy|TAP_LOG=@W@/log
+am|5|file|rc|0
+am|5|file|out|AUTO_MERGE=merged
+am|5|file|out|AUTO_MERGE_REASON=dry-run: would merge 12
+am|5|file|log|
+am|5|file|gh|pr view 12 --json headRefName --jq .headRefName
+am|5|file|ghenv|REPOS_ROOT=@W@/root dir $x 'q'
+am|5|file|ghenv|UAT_URL=https://uat.example.test/app
+am|5|file|ghenv|BASE_BRANCH=develop
+am|5|file|ghenv|INTEGRATION_BRANCH=
+am|5|file|ghenv|TICKET_BRANCH=feat/tst-2
+am|5|file|ghenv|UAT_POLICY=per-ticket
+am|5|file|ghenv|AUTONOMY=auto
+am|5|file|ghenv|MERGE_POLICY=
+am|5|file|ghenv|TAP_LOG=@W@/log
+mbr|5|file|reason=
+mbr|5|file|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|5|file|UAT_URL=https://uat.example.test/app
+mbr|5|file|BASE_BRANCH=develop
+mbr|5|file|INTEGRATION_BRANCH=
+mbr|5|file|TICKET_BRANCH=feat/tst-2
+mbr|5|file|UAT_POLICY=per-ticket
+mbr|5|file|AUTONOMY=auto
+mbr|5|file|MERGE_POLICY=
+mbr|5|file|TAP_LOG=@W@/log
+am|5|file-over-env|rc|0
+am|5|file-over-env|out|AUTO_MERGE=merged
+am|5|file-over-env|out|AUTO_MERGE_REASON=dry-run: would merge 12
+am|5|file-over-env|log|
+am|5|file-over-env|gh|pr view 12 --json headRefName --jq .headRefName
+am|5|file-over-env|ghenv|REPOS_ROOT=@W@/root dir $x 'q'
+am|5|file-over-env|ghenv|UAT_URL=https://uat.example.test/app
+am|5|file-over-env|ghenv|BASE_BRANCH=develop
+am|5|file-over-env|ghenv|INTEGRATION_BRANCH=
+am|5|file-over-env|ghenv|TICKET_BRANCH=feat/tst-2
+am|5|file-over-env|ghenv|UAT_POLICY=per-ticket
+am|5|file-over-env|ghenv|AUTONOMY=auto
+am|5|file-over-env|ghenv|MERGE_POLICY=
+am|5|file-over-env|ghenv|TAP_LOG=@W@/log
+mbr|5|file-over-env|reason=
+mbr|5|file-over-env|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|5|file-over-env|UAT_URL=https://uat.example.test/app
+mbr|5|file-over-env|BASE_BRANCH=develop
+mbr|5|file-over-env|INTEGRATION_BRANCH=
+mbr|5|file-over-env|TICKET_BRANCH=feat/tst-2
+mbr|5|file-over-env|UAT_POLICY=per-ticket
+mbr|5|file-over-env|AUTONOMY=auto
+mbr|5|file-over-env|MERGE_POLICY=
+mbr|5|file-over-env|TAP_LOG=@W@/log
+am|5|empty-over-env|rc|3
+am|5|empty-over-env|out|AUTO_MERGE=skipped
+am|5|empty-over-env|out|AUTO_MERGE_REASON=autonomy=unset
+am|5|empty-over-env|log|
+am|5|empty-over-env|gh|
+mbr|5|empty-over-env|reason=
+mbr|5|empty-over-env|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|5|empty-over-env|UAT_URL=https://uat.example.test/app
+mbr|5|empty-over-env|BASE_BRANCH=develop
+mbr|5|empty-over-env|INTEGRATION_BRANCH=
+mbr|5|empty-over-env|TICKET_BRANCH=feat/tst-2
+mbr|5|empty-over-env|UAT_POLICY=per-ticket
+mbr|5|empty-over-env|AUTONOMY=
+mbr|5|empty-over-env|MERGE_POLICY=
+mbr|5|empty-over-env|TAP_LOG=@W@/log
+am|5|absent|rc|0
+am|5|absent|out|AUTO_MERGE=merged
+am|5|absent|out|AUTO_MERGE_REASON=dry-run: would merge 12
+am|5|absent|log|
+am|5|absent|gh|pr view 12 --json headRefName --jq .headRefName
+am|5|absent|ghenv|REPOS_ROOT=@W@/root dir $x 'q'
+am|5|absent|ghenv|UAT_URL=https://uat.example.test/app
+am|5|absent|ghenv|BASE_BRANCH=develop
+am|5|absent|ghenv|INTEGRATION_BRANCH=
+am|5|absent|ghenv|TICKET_BRANCH=feat/tst-2
+am|5|absent|ghenv|UAT_POLICY=per-ticket
+am|5|absent|ghenv|AUTONOMY=auto
+am|5|absent|ghenv|MERGE_POLICY=
+am|5|absent|ghenv|TAP_LOG=@W@/log
+mbr|5|absent|reason=
+mbr|5|absent|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|5|absent|UAT_URL=https://uat.example.test/app
+mbr|5|absent|BASE_BRANCH=develop
+mbr|5|absent|INTEGRATION_BRANCH=
+mbr|5|absent|TICKET_BRANCH=feat/tst-2
+mbr|5|absent|UAT_POLICY=per-ticket
+mbr|5|absent|AUTONOMY=auto
+mbr|5|absent|MERGE_POLICY=
+mbr|5|absent|TAP_LOG=@W@/log
+am|5|flag-over-file|rc|0
+am|5|flag-over-file|out|AUTO_MERGE=merged
+am|5|flag-over-file|out|AUTO_MERGE_REASON=dry-run: would merge 12
+am|5|flag-over-file|log|
+am|5|flag-over-file|gh|pr view 12 --json headRefName --jq .headRefName
+am|5|flag-over-file|ghenv|REPOS_ROOT=@W@/root dir $x 'q'
+am|5|flag-over-file|ghenv|UAT_URL=https://uat.example.test/app
+am|5|flag-over-file|ghenv|BASE_BRANCH=develop
+am|5|flag-over-file|ghenv|INTEGRATION_BRANCH=
+am|5|flag-over-file|ghenv|TICKET_BRANCH=feat/tst-2
+am|5|flag-over-file|ghenv|UAT_POLICY=per-ticket
+am|5|flag-over-file|ghenv|AUTONOMY=auto
+am|5|flag-over-file|ghenv|MERGE_POLICY=
+am|5|flag-over-file|ghenv|TAP_LOG=@W@/log
+am|5|policy|rc|3
+am|5|policy|out|AUTO_MERGE=skipped
+am|5|policy|out|AUTO_MERGE_REASON=epic Branch Directive Merge Policy: manual requires human merge
+am|5|policy|log|META|pr-auto-merge|skip|MERGE_AUTHORIZATION: epic Branch Directive Merge Policy: manual requires human merge
+am|5|policy|gh|
+mbr|5|policy|reason=epic Branch Directive Merge Policy: manual requires human merge
+mbr|5|policy|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|5|policy|UAT_URL=https://uat.example.test/app
+mbr|5|policy|BASE_BRANCH=develop
+mbr|5|policy|INTEGRATION_BRANCH=
+mbr|5|policy|TICKET_BRANCH=feat/tst-2
+mbr|5|policy|UAT_POLICY=per-ticket
+mbr|5|policy|AUTONOMY=auto
+mbr|5|policy|MERGE_POLICY=manual
+mbr|5|policy|TAP_LOG=@W@/log
+am|6|file|rc|3
+am|6|file|out|AUTO_MERGE=skipped
+am|6|file|out|AUTO_MERGE_REASON=pipeline autonomy=manual requires human merge
+am|6|file|log|META|pr-auto-merge|skip|MERGE_AUTHORIZATION: pipeline autonomy=manual requires human merge
+am|6|file|gh|
+mbr|6|file|reason=pipeline autonomy=manual requires human merge
+mbr|6|file|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|6|file|UAT_URL=https://uat.example.test/app
+mbr|6|file|BASE_BRANCH=develop
+mbr|6|file|INTEGRATION_BRANCH=
+mbr|6|file|TICKET_BRANCH=feat/tst-2
+mbr|6|file|UAT_POLICY=per-ticket
+mbr|6|file|AUTONOMY=manual
+mbr|6|file|MERGE_POLICY=
+mbr|6|file|TAP_LOG=@W@/log
+am|6|file-over-env|rc|3
+am|6|file-over-env|out|AUTO_MERGE=skipped
+am|6|file-over-env|out|AUTO_MERGE_REASON=pipeline autonomy=manual requires human merge
+am|6|file-over-env|log|META|pr-auto-merge|skip|MERGE_AUTHORIZATION: pipeline autonomy=manual requires human merge
+am|6|file-over-env|gh|
+mbr|6|file-over-env|reason=pipeline autonomy=manual requires human merge
+mbr|6|file-over-env|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|6|file-over-env|UAT_URL=https://uat.example.test/app
+mbr|6|file-over-env|BASE_BRANCH=develop
+mbr|6|file-over-env|INTEGRATION_BRANCH=
+mbr|6|file-over-env|TICKET_BRANCH=feat/tst-2
+mbr|6|file-over-env|UAT_POLICY=per-ticket
+mbr|6|file-over-env|AUTONOMY=manual
+mbr|6|file-over-env|MERGE_POLICY=
+mbr|6|file-over-env|TAP_LOG=@W@/log
+am|6|empty-over-env|rc|3
+am|6|empty-over-env|out|AUTO_MERGE=skipped
+am|6|empty-over-env|out|AUTO_MERGE_REASON=autonomy=unset
+am|6|empty-over-env|log|
+am|6|empty-over-env|gh|
+mbr|6|empty-over-env|reason=
+mbr|6|empty-over-env|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|6|empty-over-env|UAT_URL=https://uat.example.test/app
+mbr|6|empty-over-env|BASE_BRANCH=develop
+mbr|6|empty-over-env|INTEGRATION_BRANCH=
+mbr|6|empty-over-env|TICKET_BRANCH=feat/tst-2
+mbr|6|empty-over-env|UAT_POLICY=per-ticket
+mbr|6|empty-over-env|AUTONOMY=
+mbr|6|empty-over-env|MERGE_POLICY=
+mbr|6|empty-over-env|TAP_LOG=@W@/log
+am|6|absent|rc|3
+am|6|absent|out|AUTO_MERGE=skipped
+am|6|absent|out|AUTO_MERGE_REASON=pipeline autonomy=manual requires human merge
+am|6|absent|log|META|pr-auto-merge|skip|MERGE_AUTHORIZATION: pipeline autonomy=manual requires human merge
+am|6|absent|gh|
+mbr|6|absent|reason=pipeline autonomy=manual requires human merge
+mbr|6|absent|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|6|absent|UAT_URL=https://uat.example.test/app
+mbr|6|absent|BASE_BRANCH=develop
+mbr|6|absent|INTEGRATION_BRANCH=
+mbr|6|absent|TICKET_BRANCH=feat/tst-2
+mbr|6|absent|UAT_POLICY=per-ticket
+mbr|6|absent|AUTONOMY=manual
+mbr|6|absent|MERGE_POLICY=
+mbr|6|absent|TAP_LOG=@W@/log
+am|6|flag-over-file|rc|3
+am|6|flag-over-file|out|AUTO_MERGE=skipped
+am|6|flag-over-file|out|AUTO_MERGE_REASON=pipeline autonomy=manual requires human merge
+am|6|flag-over-file|log|META|pr-auto-merge|skip|MERGE_AUTHORIZATION: pipeline autonomy=manual requires human merge
+am|6|flag-over-file|gh|
+am|6|policy|rc|3
+am|6|policy|out|AUTO_MERGE=skipped
+am|6|policy|out|AUTO_MERGE_REASON=pipeline autonomy=manual requires human merge
+am|6|policy|log|META|pr-auto-merge|skip|MERGE_AUTHORIZATION: pipeline autonomy=manual requires human merge
+am|6|policy|gh|
+mbr|6|policy|reason=pipeline autonomy=manual requires human merge
+mbr|6|policy|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|6|policy|UAT_URL=https://uat.example.test/app
+mbr|6|policy|BASE_BRANCH=develop
+mbr|6|policy|INTEGRATION_BRANCH=
+mbr|6|policy|TICKET_BRANCH=feat/tst-2
+mbr|6|policy|UAT_POLICY=per-ticket
+mbr|6|policy|AUTONOMY=manual
+mbr|6|policy|MERGE_POLICY=manual
+mbr|6|policy|TAP_LOG=@W@/log
+am|7|file|rc|3
+am|7|file|out|AUTO_MERGE=skipped
+am|7|file|out|AUTO_MERGE_REASON=pipeline autonomy=manual requires human merge
+am|7|file|log|META|pr-auto-merge|skip|MERGE_AUTHORIZATION: pipeline autonomy=manual requires human merge
+am|7|file|gh|
+mbr|7|file|reason=pipeline autonomy=manual requires human merge
+mbr|7|file|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|7|file|UAT_URL=https://uat.example.test/app
+mbr|7|file|BASE_BRANCH=develop
+mbr|7|file|INTEGRATION_BRANCH=
+mbr|7|file|TICKET_BRANCH=feat/tst-2
+mbr|7|file|UAT_POLICY=per-ticket
+mbr|7|file|AUTONOMY=auto
+mbr|7|file|MERGE_POLICY=
+mbr|7|file|TAP_LOG=@W@/log
+am|7|file-over-env|rc|3
+am|7|file-over-env|out|AUTO_MERGE=skipped
+am|7|file-over-env|out|AUTO_MERGE_REASON=pipeline autonomy=manual requires human merge
+am|7|file-over-env|log|META|pr-auto-merge|skip|MERGE_AUTHORIZATION: pipeline autonomy=manual requires human merge
+am|7|file-over-env|gh|
+mbr|7|file-over-env|reason=pipeline autonomy=manual requires human merge
+mbr|7|file-over-env|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|7|file-over-env|UAT_URL=https://uat.example.test/app
+mbr|7|file-over-env|BASE_BRANCH=develop
+mbr|7|file-over-env|INTEGRATION_BRANCH=
+mbr|7|file-over-env|TICKET_BRANCH=feat/tst-2
+mbr|7|file-over-env|UAT_POLICY=per-ticket
+mbr|7|file-over-env|AUTONOMY=auto
+mbr|7|file-over-env|MERGE_POLICY=
+mbr|7|file-over-env|TAP_LOG=@W@/log
+am|7|empty-over-env|rc|3
+am|7|empty-over-env|out|AUTO_MERGE=skipped
+am|7|empty-over-env|out|AUTO_MERGE_REASON=autonomy=unset
+am|7|empty-over-env|log|
+am|7|empty-over-env|gh|
+mbr|7|empty-over-env|reason=
+mbr|7|empty-over-env|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|7|empty-over-env|UAT_URL=https://uat.example.test/app
+mbr|7|empty-over-env|BASE_BRANCH=develop
+mbr|7|empty-over-env|INTEGRATION_BRANCH=
+mbr|7|empty-over-env|TICKET_BRANCH=feat/tst-2
+mbr|7|empty-over-env|UAT_POLICY=per-ticket
+mbr|7|empty-over-env|AUTONOMY=
+mbr|7|empty-over-env|MERGE_POLICY=
+mbr|7|empty-over-env|TAP_LOG=@W@/log
+am|7|absent|rc|3
+am|7|absent|out|AUTO_MERGE=skipped
+am|7|absent|out|AUTO_MERGE_REASON=pipeline autonomy=manual requires human merge
+am|7|absent|log|META|pr-auto-merge|skip|MERGE_AUTHORIZATION: pipeline autonomy=manual requires human merge
+am|7|absent|gh|
+mbr|7|absent|reason=pipeline autonomy=manual requires human merge
+mbr|7|absent|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|7|absent|UAT_URL=https://uat.example.test/app
+mbr|7|absent|BASE_BRANCH=develop
+mbr|7|absent|INTEGRATION_BRANCH=
+mbr|7|absent|TICKET_BRANCH=feat/tst-2
+mbr|7|absent|UAT_POLICY=per-ticket
+mbr|7|absent|AUTONOMY=auto
+mbr|7|absent|MERGE_POLICY=
+mbr|7|absent|TAP_LOG=@W@/log
+am|7|flag-over-file|rc|3
+am|7|flag-over-file|out|AUTO_MERGE=skipped
+am|7|flag-over-file|out|AUTO_MERGE_REASON=pipeline autonomy=manual requires human merge
+am|7|flag-over-file|log|META|pr-auto-merge|skip|MERGE_AUTHORIZATION: pipeline autonomy=manual requires human merge
+am|7|flag-over-file|gh|
+am|7|policy|rc|3
+am|7|policy|out|AUTO_MERGE=skipped
+am|7|policy|out|AUTO_MERGE_REASON=pipeline autonomy=manual requires human merge
+am|7|policy|log|META|pr-auto-merge|skip|MERGE_AUTHORIZATION: pipeline autonomy=manual requires human merge
+am|7|policy|gh|
+mbr|7|policy|reason=pipeline autonomy=manual requires human merge
+mbr|7|policy|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|7|policy|UAT_URL=https://uat.example.test/app
+mbr|7|policy|BASE_BRANCH=develop
+mbr|7|policy|INTEGRATION_BRANCH=
+mbr|7|policy|TICKET_BRANCH=feat/tst-2
+mbr|7|policy|UAT_POLICY=per-ticket
+mbr|7|policy|AUTONOMY=auto
+mbr|7|policy|MERGE_POLICY=manual
+mbr|7|policy|TAP_LOG=@W@/log
+am|8|file|rc|3
+am|8|file|out|AUTO_MERGE=skipped
+am|8|file|out|AUTO_MERGE_REASON=pipeline autonomy=manual requires human merge
+am|8|file|log|META|pr-auto-merge|skip|MERGE_AUTHORIZATION: pipeline autonomy=manual requires human merge
+am|8|file|gh|
+mbr|8|file|reason=pipeline autonomy=manual requires human merge
+mbr|8|file|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|8|file|UAT_URL=https://uat.example.test/app
+mbr|8|file|BASE_BRANCH=develop
+mbr|8|file|INTEGRATION_BRANCH=
+mbr|8|file|TICKET_BRANCH=feat/tst-2
+mbr|8|file|UAT_POLICY=per-ticket
+mbr|8|file|AUTONOMY=semi-auto
+mbr|8|file|MERGE_POLICY=
+mbr|8|file|TAP_LOG=@W@/log
+am|8|file-over-env|rc|3
+am|8|file-over-env|out|AUTO_MERGE=skipped
+am|8|file-over-env|out|AUTO_MERGE_REASON=pipeline autonomy=manual requires human merge
+am|8|file-over-env|log|META|pr-auto-merge|skip|MERGE_AUTHORIZATION: pipeline autonomy=manual requires human merge
+am|8|file-over-env|gh|
+mbr|8|file-over-env|reason=pipeline autonomy=manual requires human merge
+mbr|8|file-over-env|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|8|file-over-env|UAT_URL=https://uat.example.test/app
+mbr|8|file-over-env|BASE_BRANCH=develop
+mbr|8|file-over-env|INTEGRATION_BRANCH=
+mbr|8|file-over-env|TICKET_BRANCH=feat/tst-2
+mbr|8|file-over-env|UAT_POLICY=per-ticket
+mbr|8|file-over-env|AUTONOMY=semi-auto
+mbr|8|file-over-env|MERGE_POLICY=
+mbr|8|file-over-env|TAP_LOG=@W@/log
+am|8|empty-over-env|rc|3
+am|8|empty-over-env|out|AUTO_MERGE=skipped
+am|8|empty-over-env|out|AUTO_MERGE_REASON=autonomy=unset
+am|8|empty-over-env|log|
+am|8|empty-over-env|gh|
+mbr|8|empty-over-env|reason=
+mbr|8|empty-over-env|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|8|empty-over-env|UAT_URL=https://uat.example.test/app
+mbr|8|empty-over-env|BASE_BRANCH=develop
+mbr|8|empty-over-env|INTEGRATION_BRANCH=
+mbr|8|empty-over-env|TICKET_BRANCH=feat/tst-2
+mbr|8|empty-over-env|UAT_POLICY=per-ticket
+mbr|8|empty-over-env|AUTONOMY=
+mbr|8|empty-over-env|MERGE_POLICY=
+mbr|8|empty-over-env|TAP_LOG=@W@/log
+am|8|absent|rc|3
+am|8|absent|out|AUTO_MERGE=skipped
+am|8|absent|out|AUTO_MERGE_REASON=pipeline autonomy=manual requires human merge
+am|8|absent|log|META|pr-auto-merge|skip|MERGE_AUTHORIZATION: pipeline autonomy=manual requires human merge
+am|8|absent|gh|
+mbr|8|absent|reason=pipeline autonomy=manual requires human merge
+mbr|8|absent|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|8|absent|UAT_URL=https://uat.example.test/app
+mbr|8|absent|BASE_BRANCH=develop
+mbr|8|absent|INTEGRATION_BRANCH=
+mbr|8|absent|TICKET_BRANCH=feat/tst-2
+mbr|8|absent|UAT_POLICY=per-ticket
+mbr|8|absent|AUTONOMY=semi-auto
+mbr|8|absent|MERGE_POLICY=
+mbr|8|absent|TAP_LOG=@W@/log
+am|8|flag-over-file|rc|3
+am|8|flag-over-file|out|AUTO_MERGE=skipped
+am|8|flag-over-file|out|AUTO_MERGE_REASON=pipeline autonomy=manual requires human merge
+am|8|flag-over-file|log|META|pr-auto-merge|skip|MERGE_AUTHORIZATION: pipeline autonomy=manual requires human merge
+am|8|flag-over-file|gh|
+am|8|policy|rc|3
+am|8|policy|out|AUTO_MERGE=skipped
+am|8|policy|out|AUTO_MERGE_REASON=pipeline autonomy=manual requires human merge
+am|8|policy|log|META|pr-auto-merge|skip|MERGE_AUTHORIZATION: pipeline autonomy=manual requires human merge
+am|8|policy|gh|
+mbr|8|policy|reason=pipeline autonomy=manual requires human merge
+mbr|8|policy|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|8|policy|UAT_URL=https://uat.example.test/app
+mbr|8|policy|BASE_BRANCH=develop
+mbr|8|policy|INTEGRATION_BRANCH=
+mbr|8|policy|TICKET_BRANCH=feat/tst-2
+mbr|8|policy|UAT_POLICY=per-ticket
+mbr|8|policy|AUTONOMY=semi-auto
+mbr|8|policy|MERGE_POLICY=manual
+mbr|8|policy|TAP_LOG=@W@/log
+am|9|file|rc|0
+am|9|file|out|AUTO_MERGE=merged
+am|9|file|out|AUTO_MERGE_REASON=dry-run: would merge 12
+am|9|file|log|
+am|9|file|gh|pr view 12 --json headRefName --jq .headRefName
+am|9|file|ghenv|REPOS_ROOT=@W@/root dir $x 'q'
+am|9|file|ghenv|UAT_URL=https://uat.example.test/app
+am|9|file|ghenv|BASE_BRANCH=develop
+am|9|file|ghenv|INTEGRATION_BRANCH=
+am|9|file|ghenv|TICKET_BRANCH=feat/tst-2
+am|9|file|ghenv|UAT_POLICY=per-ticket
+am|9|file|ghenv|AUTONOMY=auto
+am|9|file|ghenv|MERGE_POLICY=
+am|9|file|ghenv|TAP_LOG=@W@/log
+mbr|9|file|reason=
+mbr|9|file|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|9|file|UAT_URL=https://uat.example.test/app
+mbr|9|file|BASE_BRANCH=develop
+mbr|9|file|INTEGRATION_BRANCH=
+mbr|9|file|TICKET_BRANCH=feat/tst-2
+mbr|9|file|UAT_POLICY=per-ticket
+mbr|9|file|AUTONOMY=auto
+mbr|9|file|MERGE_POLICY=
+mbr|9|file|TAP_LOG=@W@/log
+am|9|file-over-env|rc|0
+am|9|file-over-env|out|AUTO_MERGE=merged
+am|9|file-over-env|out|AUTO_MERGE_REASON=dry-run: would merge 12
+am|9|file-over-env|log|
+am|9|file-over-env|gh|pr view 12 --json headRefName --jq .headRefName
+am|9|file-over-env|ghenv|REPOS_ROOT=@W@/root dir $x 'q'
+am|9|file-over-env|ghenv|UAT_URL=https://uat.example.test/app
+am|9|file-over-env|ghenv|BASE_BRANCH=develop
+am|9|file-over-env|ghenv|INTEGRATION_BRANCH=
+am|9|file-over-env|ghenv|TICKET_BRANCH=feat/tst-2
+am|9|file-over-env|ghenv|UAT_POLICY=per-ticket
+am|9|file-over-env|ghenv|AUTONOMY=auto
+am|9|file-over-env|ghenv|MERGE_POLICY=
+am|9|file-over-env|ghenv|TAP_LOG=@W@/log
+mbr|9|file-over-env|reason=
+mbr|9|file-over-env|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|9|file-over-env|UAT_URL=https://uat.example.test/app
+mbr|9|file-over-env|BASE_BRANCH=develop
+mbr|9|file-over-env|INTEGRATION_BRANCH=
+mbr|9|file-over-env|TICKET_BRANCH=feat/tst-2
+mbr|9|file-over-env|UAT_POLICY=per-ticket
+mbr|9|file-over-env|AUTONOMY=auto
+mbr|9|file-over-env|MERGE_POLICY=
+mbr|9|file-over-env|TAP_LOG=@W@/log
+am|9|empty-over-env|rc|3
+am|9|empty-over-env|out|AUTO_MERGE=skipped
+am|9|empty-over-env|out|AUTO_MERGE_REASON=autonomy=unset
+am|9|empty-over-env|log|
+am|9|empty-over-env|gh|
+mbr|9|empty-over-env|reason=complex ticket (no merge policy) requires human merge
+mbr|9|empty-over-env|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|9|empty-over-env|UAT_URL=https://uat.example.test/app
+mbr|9|empty-over-env|BASE_BRANCH=develop
+mbr|9|empty-over-env|INTEGRATION_BRANCH=
+mbr|9|empty-over-env|TICKET_BRANCH=feat/tst-2
+mbr|9|empty-over-env|UAT_POLICY=per-ticket
+mbr|9|empty-over-env|AUTONOMY=
+mbr|9|empty-over-env|MERGE_POLICY=
+mbr|9|empty-over-env|TAP_LOG=@W@/log
+am|9|absent|rc|0
+am|9|absent|out|AUTO_MERGE=merged
+am|9|absent|out|AUTO_MERGE_REASON=dry-run: would merge 12
+am|9|absent|log|
+am|9|absent|gh|pr view 12 --json headRefName --jq .headRefName
+am|9|absent|ghenv|REPOS_ROOT=@W@/root dir $x 'q'
+am|9|absent|ghenv|UAT_URL=https://uat.example.test/app
+am|9|absent|ghenv|BASE_BRANCH=develop
+am|9|absent|ghenv|INTEGRATION_BRANCH=
+am|9|absent|ghenv|TICKET_BRANCH=feat/tst-2
+am|9|absent|ghenv|UAT_POLICY=per-ticket
+am|9|absent|ghenv|AUTONOMY=auto
+am|9|absent|ghenv|MERGE_POLICY=
+am|9|absent|ghenv|TAP_LOG=@W@/log
+mbr|9|absent|reason=
+mbr|9|absent|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|9|absent|UAT_URL=https://uat.example.test/app
+mbr|9|absent|BASE_BRANCH=develop
+mbr|9|absent|INTEGRATION_BRANCH=
+mbr|9|absent|TICKET_BRANCH=feat/tst-2
+mbr|9|absent|UAT_POLICY=per-ticket
+mbr|9|absent|AUTONOMY=auto
+mbr|9|absent|MERGE_POLICY=
+mbr|9|absent|TAP_LOG=@W@/log
+am|9|flag-over-file|rc|0
+am|9|flag-over-file|out|AUTO_MERGE=merged
+am|9|flag-over-file|out|AUTO_MERGE_REASON=dry-run: would merge 12
+am|9|flag-over-file|log|
+am|9|flag-over-file|gh|pr view 12 --json headRefName --jq .headRefName
+am|9|flag-over-file|ghenv|REPOS_ROOT=@W@/root dir $x 'q'
+am|9|flag-over-file|ghenv|UAT_URL=https://uat.example.test/app
+am|9|flag-over-file|ghenv|BASE_BRANCH=develop
+am|9|flag-over-file|ghenv|INTEGRATION_BRANCH=
+am|9|flag-over-file|ghenv|TICKET_BRANCH=feat/tst-2
+am|9|flag-over-file|ghenv|UAT_POLICY=per-ticket
+am|9|flag-over-file|ghenv|AUTONOMY=auto
+am|9|flag-over-file|ghenv|MERGE_POLICY=
+am|9|flag-over-file|ghenv|TAP_LOG=@W@/log
+am|9|policy|rc|3
+am|9|policy|out|AUTO_MERGE=skipped
+am|9|policy|out|AUTO_MERGE_REASON=epic Branch Directive Merge Policy: manual requires human merge
+am|9|policy|log|META|pr-auto-merge|skip|MERGE_AUTHORIZATION: epic Branch Directive Merge Policy: manual requires human merge
+am|9|policy|gh|
+mbr|9|policy|reason=epic Branch Directive Merge Policy: manual requires human merge
+mbr|9|policy|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|9|policy|UAT_URL=https://uat.example.test/app
+mbr|9|policy|BASE_BRANCH=develop
+mbr|9|policy|INTEGRATION_BRANCH=
+mbr|9|policy|TICKET_BRANCH=feat/tst-2
+mbr|9|policy|UAT_POLICY=per-ticket
+mbr|9|policy|AUTONOMY=auto
+mbr|9|policy|MERGE_POLICY=manual
+mbr|9|policy|TAP_LOG=@W@/log
+am|10|file|rc|3
+am|10|file|out|AUTO_MERGE=skipped
+am|10|file|out|AUTO_MERGE_REASON=complexity=complex
+am|10|file|log|
+am|10|file|gh|
+mbr|10|file|reason=complex ticket (no merge policy) requires human merge
+mbr|10|file|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|10|file|UAT_URL=https://uat.example.test/app
+mbr|10|file|BASE_BRANCH=develop
+mbr|10|file|INTEGRATION_BRANCH=
+mbr|10|file|TICKET_BRANCH=feat/tst-2
+mbr|10|file|UAT_POLICY=per-ticket
+mbr|10|file|AUTONOMY=auto
+mbr|10|file|MERGE_POLICY=
+mbr|10|file|TAP_LOG=@W@/log
+am|10|file-over-env|rc|3
+am|10|file-over-env|out|AUTO_MERGE=skipped
+am|10|file-over-env|out|AUTO_MERGE_REASON=complexity=complex
+am|10|file-over-env|log|
+am|10|file-over-env|gh|
+mbr|10|file-over-env|reason=complex ticket (no merge policy) requires human merge
+mbr|10|file-over-env|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|10|file-over-env|UAT_URL=https://uat.example.test/app
+mbr|10|file-over-env|BASE_BRANCH=develop
+mbr|10|file-over-env|INTEGRATION_BRANCH=
+mbr|10|file-over-env|TICKET_BRANCH=feat/tst-2
+mbr|10|file-over-env|UAT_POLICY=per-ticket
+mbr|10|file-over-env|AUTONOMY=auto
+mbr|10|file-over-env|MERGE_POLICY=
+mbr|10|file-over-env|TAP_LOG=@W@/log
+am|10|empty-over-env|rc|3
+am|10|empty-over-env|out|AUTO_MERGE=skipped
+am|10|empty-over-env|out|AUTO_MERGE_REASON=autonomy=unset
+am|10|empty-over-env|log|
+am|10|empty-over-env|gh|
+mbr|10|empty-over-env|reason=complex ticket (no merge policy) requires human merge
+mbr|10|empty-over-env|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|10|empty-over-env|UAT_URL=https://uat.example.test/app
+mbr|10|empty-over-env|BASE_BRANCH=develop
+mbr|10|empty-over-env|INTEGRATION_BRANCH=
+mbr|10|empty-over-env|TICKET_BRANCH=feat/tst-2
+mbr|10|empty-over-env|UAT_POLICY=per-ticket
+mbr|10|empty-over-env|AUTONOMY=
+mbr|10|empty-over-env|MERGE_POLICY=
+mbr|10|empty-over-env|TAP_LOG=@W@/log
+am|10|absent|rc|3
+am|10|absent|out|AUTO_MERGE=skipped
+am|10|absent|out|AUTO_MERGE_REASON=complexity=complex
+am|10|absent|log|
+am|10|absent|gh|
+mbr|10|absent|reason=complex ticket (no merge policy) requires human merge
+mbr|10|absent|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|10|absent|UAT_URL=https://uat.example.test/app
+mbr|10|absent|BASE_BRANCH=develop
+mbr|10|absent|INTEGRATION_BRANCH=
+mbr|10|absent|TICKET_BRANCH=feat/tst-2
+mbr|10|absent|UAT_POLICY=per-ticket
+mbr|10|absent|AUTONOMY=auto
+mbr|10|absent|MERGE_POLICY=
+mbr|10|absent|TAP_LOG=@W@/log
+am|10|flag-over-file|rc|3
+am|10|flag-over-file|out|AUTO_MERGE=skipped
+am|10|flag-over-file|out|AUTO_MERGE_REASON=complexity=complex
+am|10|flag-over-file|log|
+am|10|flag-over-file|gh|
+am|10|policy|rc|3
+am|10|policy|out|AUTO_MERGE=skipped
+am|10|policy|out|AUTO_MERGE_REASON=epic Branch Directive Merge Policy: manual requires human merge
+am|10|policy|log|META|pr-auto-merge|skip|MERGE_AUTHORIZATION: epic Branch Directive Merge Policy: manual requires human merge
+am|10|policy|gh|
+mbr|10|policy|reason=epic Branch Directive Merge Policy: manual requires human merge
+mbr|10|policy|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|10|policy|UAT_URL=https://uat.example.test/app
+mbr|10|policy|BASE_BRANCH=develop
+mbr|10|policy|INTEGRATION_BRANCH=
+mbr|10|policy|TICKET_BRANCH=feat/tst-2
+mbr|10|policy|UAT_POLICY=per-ticket
+mbr|10|policy|AUTONOMY=auto
+mbr|10|policy|MERGE_POLICY=manual
+mbr|10|policy|TAP_LOG=@W@/log
+am|11|file|rc|3
+am|11|file|out|AUTO_MERGE=skipped
+am|11|file|out|AUTO_MERGE_REASON=complexity=complex
+am|11|file|log|
+am|11|file|gh|
+mbr|11|file|reason=complex ticket (no merge policy) requires human merge
+mbr|11|file|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|11|file|UAT_URL=https://uat.example.test/app
+mbr|11|file|BASE_BRANCH=develop
+mbr|11|file|INTEGRATION_BRANCH=
+mbr|11|file|TICKET_BRANCH=feat/tst-2
+mbr|11|file|UAT_POLICY=per-ticket
+mbr|11|file|AUTONOMY=auto
+mbr|11|file|MERGE_POLICY=
+mbr|11|file|TAP_LOG=@W@/log
+am|11|file-over-env|rc|3
+am|11|file-over-env|out|AUTO_MERGE=skipped
+am|11|file-over-env|out|AUTO_MERGE_REASON=complexity=complex
+am|11|file-over-env|log|
+am|11|file-over-env|gh|
+mbr|11|file-over-env|reason=complex ticket (no merge policy) requires human merge
+mbr|11|file-over-env|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|11|file-over-env|UAT_URL=https://uat.example.test/app
+mbr|11|file-over-env|BASE_BRANCH=develop
+mbr|11|file-over-env|INTEGRATION_BRANCH=
+mbr|11|file-over-env|TICKET_BRANCH=feat/tst-2
+mbr|11|file-over-env|UAT_POLICY=per-ticket
+mbr|11|file-over-env|AUTONOMY=auto
+mbr|11|file-over-env|MERGE_POLICY=
+mbr|11|file-over-env|TAP_LOG=@W@/log
+am|11|empty-over-env|rc|3
+am|11|empty-over-env|out|AUTO_MERGE=skipped
+am|11|empty-over-env|out|AUTO_MERGE_REASON=autonomy=unset
+am|11|empty-over-env|log|
+am|11|empty-over-env|gh|
+mbr|11|empty-over-env|reason=complex ticket (no merge policy) requires human merge
+mbr|11|empty-over-env|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|11|empty-over-env|UAT_URL=https://uat.example.test/app
+mbr|11|empty-over-env|BASE_BRANCH=develop
+mbr|11|empty-over-env|INTEGRATION_BRANCH=
+mbr|11|empty-over-env|TICKET_BRANCH=feat/tst-2
+mbr|11|empty-over-env|UAT_POLICY=per-ticket
+mbr|11|empty-over-env|AUTONOMY=
+mbr|11|empty-over-env|MERGE_POLICY=
+mbr|11|empty-over-env|TAP_LOG=@W@/log
+am|11|absent|rc|3
+am|11|absent|out|AUTO_MERGE=skipped
+am|11|absent|out|AUTO_MERGE_REASON=complexity=complex
+am|11|absent|log|
+am|11|absent|gh|
+mbr|11|absent|reason=complex ticket (no merge policy) requires human merge
+mbr|11|absent|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|11|absent|UAT_URL=https://uat.example.test/app
+mbr|11|absent|BASE_BRANCH=develop
+mbr|11|absent|INTEGRATION_BRANCH=
+mbr|11|absent|TICKET_BRANCH=feat/tst-2
+mbr|11|absent|UAT_POLICY=per-ticket
+mbr|11|absent|AUTONOMY=auto
+mbr|11|absent|MERGE_POLICY=
+mbr|11|absent|TAP_LOG=@W@/log
+am|11|flag-over-file|rc|3
+am|11|flag-over-file|out|AUTO_MERGE=skipped
+am|11|flag-over-file|out|AUTO_MERGE_REASON=complexity=complex
+am|11|flag-over-file|log|
+am|11|flag-over-file|gh|
+am|11|policy|rc|3
+am|11|policy|out|AUTO_MERGE=skipped
+am|11|policy|out|AUTO_MERGE_REASON=epic Branch Directive Merge Policy: manual requires human merge
+am|11|policy|log|META|pr-auto-merge|skip|MERGE_AUTHORIZATION: epic Branch Directive Merge Policy: manual requires human merge
+am|11|policy|gh|
+mbr|11|policy|reason=epic Branch Directive Merge Policy: manual requires human merge
+mbr|11|policy|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|11|policy|UAT_URL=https://uat.example.test/app
+mbr|11|policy|BASE_BRANCH=develop
+mbr|11|policy|INTEGRATION_BRANCH=
+mbr|11|policy|TICKET_BRANCH=feat/tst-2
+mbr|11|policy|UAT_POLICY=per-ticket
+mbr|11|policy|AUTONOMY=auto
+mbr|11|policy|MERGE_POLICY=manual
+mbr|11|policy|TAP_LOG=@W@/log
+am|12|file|rc|3
+am|12|file|out|AUTO_MERGE=skipped
+am|12|file|out|AUTO_MERGE_REASON=complexity=complex
+am|12|file|log|
+am|12|file|gh|
+mbr|12|file|reason=complex ticket (no merge policy) requires human merge
+mbr|12|file|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|12|file|UAT_URL=https://uat.example.test/app
+mbr|12|file|BASE_BRANCH=develop
+mbr|12|file|INTEGRATION_BRANCH=
+mbr|12|file|TICKET_BRANCH=feat/tst-2
+mbr|12|file|UAT_POLICY=per-ticket
+mbr|12|file|AUTONOMY=auto
+mbr|12|file|MERGE_POLICY=
+mbr|12|file|TAP_LOG=@W@/log
+am|12|file-over-env|rc|3
+am|12|file-over-env|out|AUTO_MERGE=skipped
+am|12|file-over-env|out|AUTO_MERGE_REASON=complexity=complex
+am|12|file-over-env|log|
+am|12|file-over-env|gh|
+mbr|12|file-over-env|reason=complex ticket (no merge policy) requires human merge
+mbr|12|file-over-env|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|12|file-over-env|UAT_URL=https://uat.example.test/app
+mbr|12|file-over-env|BASE_BRANCH=develop
+mbr|12|file-over-env|INTEGRATION_BRANCH=
+mbr|12|file-over-env|TICKET_BRANCH=feat/tst-2
+mbr|12|file-over-env|UAT_POLICY=per-ticket
+mbr|12|file-over-env|AUTONOMY=auto
+mbr|12|file-over-env|MERGE_POLICY=
+mbr|12|file-over-env|TAP_LOG=@W@/log
+am|12|empty-over-env|rc|3
+am|12|empty-over-env|out|AUTO_MERGE=skipped
+am|12|empty-over-env|out|AUTO_MERGE_REASON=autonomy=unset
+am|12|empty-over-env|log|
+am|12|empty-over-env|gh|
+mbr|12|empty-over-env|reason=complex ticket (no merge policy) requires human merge
+mbr|12|empty-over-env|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|12|empty-over-env|UAT_URL=https://uat.example.test/app
+mbr|12|empty-over-env|BASE_BRANCH=develop
+mbr|12|empty-over-env|INTEGRATION_BRANCH=
+mbr|12|empty-over-env|TICKET_BRANCH=feat/tst-2
+mbr|12|empty-over-env|UAT_POLICY=per-ticket
+mbr|12|empty-over-env|AUTONOMY=
+mbr|12|empty-over-env|MERGE_POLICY=
+mbr|12|empty-over-env|TAP_LOG=@W@/log
+am|12|absent|rc|3
+am|12|absent|out|AUTO_MERGE=skipped
+am|12|absent|out|AUTO_MERGE_REASON=complexity=complex
+am|12|absent|log|
+am|12|absent|gh|
+mbr|12|absent|reason=complex ticket (no merge policy) requires human merge
+mbr|12|absent|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|12|absent|UAT_URL=https://uat.example.test/app
+mbr|12|absent|BASE_BRANCH=develop
+mbr|12|absent|INTEGRATION_BRANCH=
+mbr|12|absent|TICKET_BRANCH=feat/tst-2
+mbr|12|absent|UAT_POLICY=per-ticket
+mbr|12|absent|AUTONOMY=auto
+mbr|12|absent|MERGE_POLICY=
+mbr|12|absent|TAP_LOG=@W@/log
+am|12|flag-over-file|rc|3
+am|12|flag-over-file|out|AUTO_MERGE=skipped
+am|12|flag-over-file|out|AUTO_MERGE_REASON=complexity=complex
+am|12|flag-over-file|log|
+am|12|flag-over-file|gh|
+am|12|policy|rc|3
+am|12|policy|out|AUTO_MERGE=skipped
+am|12|policy|out|AUTO_MERGE_REASON=epic Branch Directive Merge Policy: manual requires human merge
+am|12|policy|log|META|pr-auto-merge|skip|MERGE_AUTHORIZATION: epic Branch Directive Merge Policy: manual requires human merge
+am|12|policy|gh|
+mbr|12|policy|reason=epic Branch Directive Merge Policy: manual requires human merge
+mbr|12|policy|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|12|policy|UAT_URL=https://uat.example.test/app
+mbr|12|policy|BASE_BRANCH=develop
+mbr|12|policy|INTEGRATION_BRANCH=
+mbr|12|policy|TICKET_BRANCH=feat/tst-2
+mbr|12|policy|UAT_POLICY=per-ticket
+mbr|12|policy|AUTONOMY=auto
+mbr|12|policy|MERGE_POLICY=manual
+mbr|12|policy|TAP_LOG=@W@/log
+am|13|file|rc|3
+am|13|file|out|AUTO_MERGE=skipped
+am|13|file|out|AUTO_MERGE_REASON=complexity=complex
+am|13|file|log|
+am|13|file|gh|
+mbr|13|file|reason=complex ticket (no merge policy) requires human merge
+mbr|13|file|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|13|file|UAT_URL=https://uat.example.test/app
+mbr|13|file|BASE_BRANCH=develop
+mbr|13|file|INTEGRATION_BRANCH=
+mbr|13|file|TICKET_BRANCH=feat/tst-2
+mbr|13|file|UAT_POLICY=per-ticket
+mbr|13|file|AUTONOMY=auto
+mbr|13|file|MERGE_POLICY=
+mbr|13|file|TAP_LOG=@W@/log
+am|13|file-over-env|rc|3
+am|13|file-over-env|out|AUTO_MERGE=skipped
+am|13|file-over-env|out|AUTO_MERGE_REASON=complexity=complex
+am|13|file-over-env|log|
+am|13|file-over-env|gh|
+mbr|13|file-over-env|reason=complex ticket (no merge policy) requires human merge
+mbr|13|file-over-env|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|13|file-over-env|UAT_URL=https://uat.example.test/app
+mbr|13|file-over-env|BASE_BRANCH=develop
+mbr|13|file-over-env|INTEGRATION_BRANCH=
+mbr|13|file-over-env|TICKET_BRANCH=feat/tst-2
+mbr|13|file-over-env|UAT_POLICY=per-ticket
+mbr|13|file-over-env|AUTONOMY=auto
+mbr|13|file-over-env|MERGE_POLICY=
+mbr|13|file-over-env|TAP_LOG=@W@/log
+am|13|empty-over-env|rc|3
+am|13|empty-over-env|out|AUTO_MERGE=skipped
+am|13|empty-over-env|out|AUTO_MERGE_REASON=autonomy=unset
+am|13|empty-over-env|log|
+am|13|empty-over-env|gh|
+mbr|13|empty-over-env|reason=complex ticket (no merge policy) requires human merge
+mbr|13|empty-over-env|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|13|empty-over-env|UAT_URL=https://uat.example.test/app
+mbr|13|empty-over-env|BASE_BRANCH=develop
+mbr|13|empty-over-env|INTEGRATION_BRANCH=
+mbr|13|empty-over-env|TICKET_BRANCH=feat/tst-2
+mbr|13|empty-over-env|UAT_POLICY=per-ticket
+mbr|13|empty-over-env|AUTONOMY=
+mbr|13|empty-over-env|MERGE_POLICY=
+mbr|13|empty-over-env|TAP_LOG=@W@/log
+am|13|absent|rc|3
+am|13|absent|out|AUTO_MERGE=skipped
+am|13|absent|out|AUTO_MERGE_REASON=complexity=complex
+am|13|absent|log|
+am|13|absent|gh|
+mbr|13|absent|reason=complex ticket (no merge policy) requires human merge
+mbr|13|absent|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|13|absent|UAT_URL=https://uat.example.test/app
+mbr|13|absent|BASE_BRANCH=develop
+mbr|13|absent|INTEGRATION_BRANCH=
+mbr|13|absent|TICKET_BRANCH=feat/tst-2
+mbr|13|absent|UAT_POLICY=per-ticket
+mbr|13|absent|AUTONOMY=auto
+mbr|13|absent|MERGE_POLICY=
+mbr|13|absent|TAP_LOG=@W@/log
+am|13|flag-over-file|rc|3
+am|13|flag-over-file|out|AUTO_MERGE=skipped
+am|13|flag-over-file|out|AUTO_MERGE_REASON=complexity=complex
+am|13|flag-over-file|log|
+am|13|flag-over-file|gh|
+am|13|policy|rc|3
+am|13|policy|out|AUTO_MERGE=skipped
+am|13|policy|out|AUTO_MERGE_REASON=epic Branch Directive Merge Policy: manual requires human merge
+am|13|policy|log|META|pr-auto-merge|skip|MERGE_AUTHORIZATION: epic Branch Directive Merge Policy: manual requires human merge
+am|13|policy|gh|
+mbr|13|policy|reason=epic Branch Directive Merge Policy: manual requires human merge
+mbr|13|policy|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|13|policy|UAT_URL=https://uat.example.test/app
+mbr|13|policy|BASE_BRANCH=develop
+mbr|13|policy|INTEGRATION_BRANCH=
+mbr|13|policy|TICKET_BRANCH=feat/tst-2
+mbr|13|policy|UAT_POLICY=per-ticket
+mbr|13|policy|AUTONOMY=auto
+mbr|13|policy|MERGE_POLICY=manual
+mbr|13|policy|TAP_LOG=@W@/log
+am|14|file|rc|3
+am|14|file|out|AUTO_MERGE=skipped
+am|14|file|out|AUTO_MERGE_REASON=complexity=complex
+am|14|file|log|
+am|14|file|gh|
+mbr|14|file|reason=complex ticket (no merge policy) requires human merge
+mbr|14|file|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|14|file|UAT_URL=https://uat.example.test/app
+mbr|14|file|BASE_BRANCH=develop
+mbr|14|file|INTEGRATION_BRANCH=
+mbr|14|file|TICKET_BRANCH=feat/tst-2
+mbr|14|file|UAT_POLICY=per-ticket
+mbr|14|file|AUTONOMY=auto
+mbr|14|file|MERGE_POLICY=
+mbr|14|file|TAP_LOG=@W@/log
+am|14|file-over-env|rc|3
+am|14|file-over-env|out|AUTO_MERGE=skipped
+am|14|file-over-env|out|AUTO_MERGE_REASON=complexity=complex
+am|14|file-over-env|log|
+am|14|file-over-env|gh|
+mbr|14|file-over-env|reason=complex ticket (no merge policy) requires human merge
+mbr|14|file-over-env|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|14|file-over-env|UAT_URL=https://uat.example.test/app
+mbr|14|file-over-env|BASE_BRANCH=develop
+mbr|14|file-over-env|INTEGRATION_BRANCH=
+mbr|14|file-over-env|TICKET_BRANCH=feat/tst-2
+mbr|14|file-over-env|UAT_POLICY=per-ticket
+mbr|14|file-over-env|AUTONOMY=auto
+mbr|14|file-over-env|MERGE_POLICY=
+mbr|14|file-over-env|TAP_LOG=@W@/log
+am|14|empty-over-env|rc|3
+am|14|empty-over-env|out|AUTO_MERGE=skipped
+am|14|empty-over-env|out|AUTO_MERGE_REASON=autonomy=unset
+am|14|empty-over-env|log|
+am|14|empty-over-env|gh|
+mbr|14|empty-over-env|reason=complex ticket (no merge policy) requires human merge
+mbr|14|empty-over-env|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|14|empty-over-env|UAT_URL=https://uat.example.test/app
+mbr|14|empty-over-env|BASE_BRANCH=develop
+mbr|14|empty-over-env|INTEGRATION_BRANCH=
+mbr|14|empty-over-env|TICKET_BRANCH=feat/tst-2
+mbr|14|empty-over-env|UAT_POLICY=per-ticket
+mbr|14|empty-over-env|AUTONOMY=
+mbr|14|empty-over-env|MERGE_POLICY=
+mbr|14|empty-over-env|TAP_LOG=@W@/log
+am|14|absent|rc|3
+am|14|absent|out|AUTO_MERGE=skipped
+am|14|absent|out|AUTO_MERGE_REASON=complexity=complex
+am|14|absent|log|
+am|14|absent|gh|
+mbr|14|absent|reason=complex ticket (no merge policy) requires human merge
+mbr|14|absent|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|14|absent|UAT_URL=https://uat.example.test/app
+mbr|14|absent|BASE_BRANCH=develop
+mbr|14|absent|INTEGRATION_BRANCH=
+mbr|14|absent|TICKET_BRANCH=feat/tst-2
+mbr|14|absent|UAT_POLICY=per-ticket
+mbr|14|absent|AUTONOMY=auto
+mbr|14|absent|MERGE_POLICY=
+mbr|14|absent|TAP_LOG=@W@/log
+am|14|flag-over-file|rc|3
+am|14|flag-over-file|out|AUTO_MERGE=skipped
+am|14|flag-over-file|out|AUTO_MERGE_REASON=complexity=complex
+am|14|flag-over-file|log|
+am|14|flag-over-file|gh|
+am|14|policy|rc|3
+am|14|policy|out|AUTO_MERGE=skipped
+am|14|policy|out|AUTO_MERGE_REASON=epic Branch Directive Merge Policy: manual requires human merge
+am|14|policy|log|META|pr-auto-merge|skip|MERGE_AUTHORIZATION: epic Branch Directive Merge Policy: manual requires human merge
+am|14|policy|gh|
+mbr|14|policy|reason=epic Branch Directive Merge Policy: manual requires human merge
+mbr|14|policy|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|14|policy|UAT_URL=https://uat.example.test/app
+mbr|14|policy|BASE_BRANCH=develop
+mbr|14|policy|INTEGRATION_BRANCH=
+mbr|14|policy|TICKET_BRANCH=feat/tst-2
+mbr|14|policy|UAT_POLICY=per-ticket
+mbr|14|policy|AUTONOMY=auto
+mbr|14|policy|MERGE_POLICY=manual
+mbr|14|policy|TAP_LOG=@W@/log
+am|15|file|rc|3
+am|15|file|out|AUTO_MERGE=skipped
+am|15|file|out|AUTO_MERGE_REASON=complexity=complex
+am|15|file|log|
+am|15|file|gh|
+mbr|15|file|reason=complex ticket (no merge policy) requires human merge
+mbr|15|file|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|15|file|UAT_URL=https://uat.example.test/app
+mbr|15|file|BASE_BRANCH=develop
+mbr|15|file|INTEGRATION_BRANCH=
+mbr|15|file|TICKET_BRANCH=feat/tst-2
+mbr|15|file|UAT_POLICY=per-ticket
+mbr|15|file|AUTONOMY=auto
+mbr|15|file|MERGE_POLICY=
+mbr|15|file|TAP_LOG=@W@/log
+am|15|file-over-env|rc|3
+am|15|file-over-env|out|AUTO_MERGE=skipped
+am|15|file-over-env|out|AUTO_MERGE_REASON=complexity=complex
+am|15|file-over-env|log|
+am|15|file-over-env|gh|
+mbr|15|file-over-env|reason=complex ticket (no merge policy) requires human merge
+mbr|15|file-over-env|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|15|file-over-env|UAT_URL=https://uat.example.test/app
+mbr|15|file-over-env|BASE_BRANCH=develop
+mbr|15|file-over-env|INTEGRATION_BRANCH=
+mbr|15|file-over-env|TICKET_BRANCH=feat/tst-2
+mbr|15|file-over-env|UAT_POLICY=per-ticket
+mbr|15|file-over-env|AUTONOMY=auto
+mbr|15|file-over-env|MERGE_POLICY=
+mbr|15|file-over-env|TAP_LOG=@W@/log
+am|15|empty-over-env|rc|3
+am|15|empty-over-env|out|AUTO_MERGE=skipped
+am|15|empty-over-env|out|AUTO_MERGE_REASON=autonomy=unset
+am|15|empty-over-env|log|
+am|15|empty-over-env|gh|
+mbr|15|empty-over-env|reason=complex ticket (no merge policy) requires human merge
+mbr|15|empty-over-env|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|15|empty-over-env|UAT_URL=https://uat.example.test/app
+mbr|15|empty-over-env|BASE_BRANCH=develop
+mbr|15|empty-over-env|INTEGRATION_BRANCH=
+mbr|15|empty-over-env|TICKET_BRANCH=feat/tst-2
+mbr|15|empty-over-env|UAT_POLICY=per-ticket
+mbr|15|empty-over-env|AUTONOMY=
+mbr|15|empty-over-env|MERGE_POLICY=
+mbr|15|empty-over-env|TAP_LOG=@W@/log
+am|15|absent|rc|3
+am|15|absent|out|AUTO_MERGE=skipped
+am|15|absent|out|AUTO_MERGE_REASON=complexity=complex
+am|15|absent|log|
+am|15|absent|gh|
+mbr|15|absent|reason=complex ticket (no merge policy) requires human merge
+mbr|15|absent|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|15|absent|UAT_URL=https://uat.example.test/app
+mbr|15|absent|BASE_BRANCH=develop
+mbr|15|absent|INTEGRATION_BRANCH=
+mbr|15|absent|TICKET_BRANCH=feat/tst-2
+mbr|15|absent|UAT_POLICY=per-ticket
+mbr|15|absent|AUTONOMY=auto
+mbr|15|absent|MERGE_POLICY=
+mbr|15|absent|TAP_LOG=@W@/log
+am|15|flag-over-file|rc|3
+am|15|flag-over-file|out|AUTO_MERGE=skipped
+am|15|flag-over-file|out|AUTO_MERGE_REASON=complexity=complex
+am|15|flag-over-file|log|
+am|15|flag-over-file|gh|
+am|15|policy|rc|3
+am|15|policy|out|AUTO_MERGE=skipped
+am|15|policy|out|AUTO_MERGE_REASON=epic Branch Directive Merge Policy: manual requires human merge
+am|15|policy|log|META|pr-auto-merge|skip|MERGE_AUTHORIZATION: epic Branch Directive Merge Policy: manual requires human merge
+am|15|policy|gh|
+mbr|15|policy|reason=epic Branch Directive Merge Policy: manual requires human merge
+mbr|15|policy|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|15|policy|UAT_URL=https://uat.example.test/app
+mbr|15|policy|BASE_BRANCH=develop
+mbr|15|policy|INTEGRATION_BRANCH=
+mbr|15|policy|TICKET_BRANCH=feat/tst-2
+mbr|15|policy|UAT_POLICY=per-ticket
+mbr|15|policy|AUTONOMY=auto
+mbr|15|policy|MERGE_POLICY=manual
+mbr|15|policy|TAP_LOG=@W@/log
+am|16|file|rc|0
+am|16|file|out|AUTO_MERGE=merged
+am|16|file|out|AUTO_MERGE_REASON=dry-run: would merge 12
+am|16|file|log|
+am|16|file|gh|pr view 12 --json headRefName --jq .headRefName
+am|16|file|ghenv|REPOS_ROOT=@W@/root dir $x 'q'
+am|16|file|ghenv|UAT_URL=https://uat.example.test/app
+am|16|file|ghenv|BASE_BRANCH=develop
+am|16|file|ghenv|INTEGRATION_BRANCH=
+am|16|file|ghenv|TICKET_BRANCH=feat/tst-2
+am|16|file|ghenv|UAT_POLICY=per-ticket
+am|16|file|ghenv|AUTONOMY=auto
+am|16|file|ghenv|MERGE_POLICY=
+am|16|file|ghenv|TAP_LOG=@W@/log
+mbr|16|file|reason=
+mbr|16|file|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|16|file|UAT_URL=https://uat.example.test/app
+mbr|16|file|BASE_BRANCH=develop
+mbr|16|file|INTEGRATION_BRANCH=
+mbr|16|file|TICKET_BRANCH=feat/tst-2
+mbr|16|file|UAT_POLICY=per-ticket
+mbr|16|file|AUTONOMY=auto
+mbr|16|file|MERGE_POLICY=
+mbr|16|file|TAP_LOG=@W@/log
+am|16|file-over-env|rc|0
+am|16|file-over-env|out|AUTO_MERGE=merged
+am|16|file-over-env|out|AUTO_MERGE_REASON=dry-run: would merge 12
+am|16|file-over-env|log|
+am|16|file-over-env|gh|pr view 12 --json headRefName --jq .headRefName
+am|16|file-over-env|ghenv|REPOS_ROOT=@W@/root dir $x 'q'
+am|16|file-over-env|ghenv|UAT_URL=https://uat.example.test/app
+am|16|file-over-env|ghenv|BASE_BRANCH=develop
+am|16|file-over-env|ghenv|INTEGRATION_BRANCH=
+am|16|file-over-env|ghenv|TICKET_BRANCH=feat/tst-2
+am|16|file-over-env|ghenv|UAT_POLICY=per-ticket
+am|16|file-over-env|ghenv|AUTONOMY=auto
+am|16|file-over-env|ghenv|MERGE_POLICY=
+am|16|file-over-env|ghenv|TAP_LOG=@W@/log
+mbr|16|file-over-env|reason=
+mbr|16|file-over-env|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|16|file-over-env|UAT_URL=https://uat.example.test/app
+mbr|16|file-over-env|BASE_BRANCH=develop
+mbr|16|file-over-env|INTEGRATION_BRANCH=
+mbr|16|file-over-env|TICKET_BRANCH=feat/tst-2
+mbr|16|file-over-env|UAT_POLICY=per-ticket
+mbr|16|file-over-env|AUTONOMY=auto
+mbr|16|file-over-env|MERGE_POLICY=
+mbr|16|file-over-env|TAP_LOG=@W@/log
+am|16|empty-over-env|rc|3
+am|16|empty-over-env|out|AUTO_MERGE=skipped
+am|16|empty-over-env|out|AUTO_MERGE_REASON=autonomy=unset
+am|16|empty-over-env|log|
+am|16|empty-over-env|gh|
+mbr|16|empty-over-env|reason=complex ticket (no merge policy) requires human merge
+mbr|16|empty-over-env|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|16|empty-over-env|UAT_URL=https://uat.example.test/app
+mbr|16|empty-over-env|BASE_BRANCH=develop
+mbr|16|empty-over-env|INTEGRATION_BRANCH=
+mbr|16|empty-over-env|TICKET_BRANCH=feat/tst-2
+mbr|16|empty-over-env|UAT_POLICY=per-ticket
+mbr|16|empty-over-env|AUTONOMY=
+mbr|16|empty-over-env|MERGE_POLICY=
+mbr|16|empty-over-env|TAP_LOG=@W@/log
+am|16|absent|rc|0
+am|16|absent|out|AUTO_MERGE=merged
+am|16|absent|out|AUTO_MERGE_REASON=dry-run: would merge 12
+am|16|absent|log|
+am|16|absent|gh|pr view 12 --json headRefName --jq .headRefName
+am|16|absent|ghenv|REPOS_ROOT=@W@/root dir $x 'q'
+am|16|absent|ghenv|UAT_URL=https://uat.example.test/app
+am|16|absent|ghenv|BASE_BRANCH=develop
+am|16|absent|ghenv|INTEGRATION_BRANCH=
+am|16|absent|ghenv|TICKET_BRANCH=feat/tst-2
+am|16|absent|ghenv|UAT_POLICY=per-ticket
+am|16|absent|ghenv|AUTONOMY=auto
+am|16|absent|ghenv|MERGE_POLICY=
+am|16|absent|ghenv|TAP_LOG=@W@/log
+mbr|16|absent|reason=
+mbr|16|absent|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|16|absent|UAT_URL=https://uat.example.test/app
+mbr|16|absent|BASE_BRANCH=develop
+mbr|16|absent|INTEGRATION_BRANCH=
+mbr|16|absent|TICKET_BRANCH=feat/tst-2
+mbr|16|absent|UAT_POLICY=per-ticket
+mbr|16|absent|AUTONOMY=auto
+mbr|16|absent|MERGE_POLICY=
+mbr|16|absent|TAP_LOG=@W@/log
+am|16|flag-over-file|rc|0
+am|16|flag-over-file|out|AUTO_MERGE=merged
+am|16|flag-over-file|out|AUTO_MERGE_REASON=dry-run: would merge 12
+am|16|flag-over-file|log|
+am|16|flag-over-file|gh|pr view 12 --json headRefName --jq .headRefName
+am|16|flag-over-file|ghenv|REPOS_ROOT=@W@/root dir $x 'q'
+am|16|flag-over-file|ghenv|UAT_URL=https://uat.example.test/app
+am|16|flag-over-file|ghenv|BASE_BRANCH=develop
+am|16|flag-over-file|ghenv|INTEGRATION_BRANCH=
+am|16|flag-over-file|ghenv|TICKET_BRANCH=feat/tst-2
+am|16|flag-over-file|ghenv|UAT_POLICY=per-ticket
+am|16|flag-over-file|ghenv|AUTONOMY=auto
+am|16|flag-over-file|ghenv|MERGE_POLICY=
+am|16|flag-over-file|ghenv|TAP_LOG=@W@/log
+am|16|policy|rc|3
+am|16|policy|out|AUTO_MERGE=skipped
+am|16|policy|out|AUTO_MERGE_REASON=epic Branch Directive Merge Policy: manual requires human merge
+am|16|policy|log|META|pr-auto-merge|skip|MERGE_AUTHORIZATION: epic Branch Directive Merge Policy: manual requires human merge
+am|16|policy|gh|
+mbr|16|policy|reason=epic Branch Directive Merge Policy: manual requires human merge
+mbr|16|policy|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|16|policy|UAT_URL=https://uat.example.test/app
+mbr|16|policy|BASE_BRANCH=develop
+mbr|16|policy|INTEGRATION_BRANCH=
+mbr|16|policy|TICKET_BRANCH=feat/tst-2
+mbr|16|policy|UAT_POLICY=per-ticket
+mbr|16|policy|AUTONOMY=auto
+mbr|16|policy|MERGE_POLICY=manual
+mbr|16|policy|TAP_LOG=@W@/log
+am|17|file|rc|3
+am|17|file|out|AUTO_MERGE=skipped
+am|17|file|out|AUTO_MERGE_REASON=complexity=complex
+am|17|file|log|
+am|17|file|gh|
+mbr|17|file|reason=complex ticket (no merge policy) requires human merge
+mbr|17|file|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|17|file|UAT_URL=https://uat.example.test/app
+mbr|17|file|BASE_BRANCH=develop
+mbr|17|file|INTEGRATION_BRANCH=
+mbr|17|file|TICKET_BRANCH=feat/tst-2
+mbr|17|file|UAT_POLICY=per-ticket
+mbr|17|file|AUTONOMY=auto
+mbr|17|file|MERGE_POLICY=
+mbr|17|file|TAP_LOG=@W@/log
+am|17|file-over-env|rc|3
+am|17|file-over-env|out|AUTO_MERGE=skipped
+am|17|file-over-env|out|AUTO_MERGE_REASON=complexity=complex
+am|17|file-over-env|log|
+am|17|file-over-env|gh|
+mbr|17|file-over-env|reason=complex ticket (no merge policy) requires human merge
+mbr|17|file-over-env|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|17|file-over-env|UAT_URL=https://uat.example.test/app
+mbr|17|file-over-env|BASE_BRANCH=develop
+mbr|17|file-over-env|INTEGRATION_BRANCH=
+mbr|17|file-over-env|TICKET_BRANCH=feat/tst-2
+mbr|17|file-over-env|UAT_POLICY=per-ticket
+mbr|17|file-over-env|AUTONOMY=auto
+mbr|17|file-over-env|MERGE_POLICY=
+mbr|17|file-over-env|TAP_LOG=@W@/log
+am|17|empty-over-env|rc|3
+am|17|empty-over-env|out|AUTO_MERGE=skipped
+am|17|empty-over-env|out|AUTO_MERGE_REASON=autonomy=unset
+am|17|empty-over-env|log|
+am|17|empty-over-env|gh|
+mbr|17|empty-over-env|reason=complex ticket (no merge policy) requires human merge
+mbr|17|empty-over-env|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|17|empty-over-env|UAT_URL=https://uat.example.test/app
+mbr|17|empty-over-env|BASE_BRANCH=develop
+mbr|17|empty-over-env|INTEGRATION_BRANCH=
+mbr|17|empty-over-env|TICKET_BRANCH=feat/tst-2
+mbr|17|empty-over-env|UAT_POLICY=per-ticket
+mbr|17|empty-over-env|AUTONOMY=
+mbr|17|empty-over-env|MERGE_POLICY=
+mbr|17|empty-over-env|TAP_LOG=@W@/log
+am|17|absent|rc|3
+am|17|absent|out|AUTO_MERGE=skipped
+am|17|absent|out|AUTO_MERGE_REASON=complexity=complex
+am|17|absent|log|
+am|17|absent|gh|
+mbr|17|absent|reason=complex ticket (no merge policy) requires human merge
+mbr|17|absent|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|17|absent|UAT_URL=https://uat.example.test/app
+mbr|17|absent|BASE_BRANCH=develop
+mbr|17|absent|INTEGRATION_BRANCH=
+mbr|17|absent|TICKET_BRANCH=feat/tst-2
+mbr|17|absent|UAT_POLICY=per-ticket
+mbr|17|absent|AUTONOMY=auto
+mbr|17|absent|MERGE_POLICY=
+mbr|17|absent|TAP_LOG=@W@/log
+am|17|flag-over-file|rc|3
+am|17|flag-over-file|out|AUTO_MERGE=skipped
+am|17|flag-over-file|out|AUTO_MERGE_REASON=complexity=complex
+am|17|flag-over-file|log|
+am|17|flag-over-file|gh|
+am|17|policy|rc|3
+am|17|policy|out|AUTO_MERGE=skipped
+am|17|policy|out|AUTO_MERGE_REASON=epic Branch Directive Merge Policy: manual requires human merge
+am|17|policy|log|META|pr-auto-merge|skip|MERGE_AUTHORIZATION: epic Branch Directive Merge Policy: manual requires human merge
+am|17|policy|gh|
+mbr|17|policy|reason=epic Branch Directive Merge Policy: manual requires human merge
+mbr|17|policy|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|17|policy|UAT_URL=https://uat.example.test/app
+mbr|17|policy|BASE_BRANCH=develop
+mbr|17|policy|INTEGRATION_BRANCH=
+mbr|17|policy|TICKET_BRANCH=feat/tst-2
+mbr|17|policy|UAT_POLICY=per-ticket
+mbr|17|policy|AUTONOMY=auto
+mbr|17|policy|MERGE_POLICY=manual
+mbr|17|policy|TAP_LOG=@W@/log
+am|18|file|rc|3
+am|18|file|out|AUTO_MERGE=skipped
+am|18|file|out|AUTO_MERGE_REASON=complexity=complex
+am|18|file|log|
+am|18|file|gh|
+mbr|18|file|reason=complex ticket (no merge policy) requires human merge
+mbr|18|file|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|18|file|UAT_URL=https://uat.example.test/app
+mbr|18|file|BASE_BRANCH=develop
+mbr|18|file|INTEGRATION_BRANCH=
+mbr|18|file|TICKET_BRANCH=feat/tst-2
+mbr|18|file|UAT_POLICY=per-ticket
+mbr|18|file|AUTONOMY=auto
+mbr|18|file|MERGE_POLICY=
+mbr|18|file|TAP_LOG=@W@/log
+am|18|file-over-env|rc|3
+am|18|file-over-env|out|AUTO_MERGE=skipped
+am|18|file-over-env|out|AUTO_MERGE_REASON=complexity=complex
+am|18|file-over-env|log|
+am|18|file-over-env|gh|
+mbr|18|file-over-env|reason=complex ticket (no merge policy) requires human merge
+mbr|18|file-over-env|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|18|file-over-env|UAT_URL=https://uat.example.test/app
+mbr|18|file-over-env|BASE_BRANCH=develop
+mbr|18|file-over-env|INTEGRATION_BRANCH=
+mbr|18|file-over-env|TICKET_BRANCH=feat/tst-2
+mbr|18|file-over-env|UAT_POLICY=per-ticket
+mbr|18|file-over-env|AUTONOMY=auto
+mbr|18|file-over-env|MERGE_POLICY=
+mbr|18|file-over-env|TAP_LOG=@W@/log
+am|18|empty-over-env|rc|3
+am|18|empty-over-env|out|AUTO_MERGE=skipped
+am|18|empty-over-env|out|AUTO_MERGE_REASON=autonomy=unset
+am|18|empty-over-env|log|
+am|18|empty-over-env|gh|
+mbr|18|empty-over-env|reason=complex ticket (no merge policy) requires human merge
+mbr|18|empty-over-env|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|18|empty-over-env|UAT_URL=https://uat.example.test/app
+mbr|18|empty-over-env|BASE_BRANCH=develop
+mbr|18|empty-over-env|INTEGRATION_BRANCH=
+mbr|18|empty-over-env|TICKET_BRANCH=feat/tst-2
+mbr|18|empty-over-env|UAT_POLICY=per-ticket
+mbr|18|empty-over-env|AUTONOMY=
+mbr|18|empty-over-env|MERGE_POLICY=
+mbr|18|empty-over-env|TAP_LOG=@W@/log
+am|18|absent|rc|3
+am|18|absent|out|AUTO_MERGE=skipped
+am|18|absent|out|AUTO_MERGE_REASON=complexity=complex
+am|18|absent|log|
+am|18|absent|gh|
+mbr|18|absent|reason=complex ticket (no merge policy) requires human merge
+mbr|18|absent|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|18|absent|UAT_URL=https://uat.example.test/app
+mbr|18|absent|BASE_BRANCH=develop
+mbr|18|absent|INTEGRATION_BRANCH=
+mbr|18|absent|TICKET_BRANCH=feat/tst-2
+mbr|18|absent|UAT_POLICY=per-ticket
+mbr|18|absent|AUTONOMY=auto
+mbr|18|absent|MERGE_POLICY=
+mbr|18|absent|TAP_LOG=@W@/log
+am|18|flag-over-file|rc|3
+am|18|flag-over-file|out|AUTO_MERGE=skipped
+am|18|flag-over-file|out|AUTO_MERGE_REASON=complexity=complex
+am|18|flag-over-file|log|
+am|18|flag-over-file|gh|
+am|18|policy|rc|3
+am|18|policy|out|AUTO_MERGE=skipped
+am|18|policy|out|AUTO_MERGE_REASON=epic Branch Directive Merge Policy: manual requires human merge
+am|18|policy|log|META|pr-auto-merge|skip|MERGE_AUTHORIZATION: epic Branch Directive Merge Policy: manual requires human merge
+am|18|policy|gh|
+mbr|18|policy|reason=epic Branch Directive Merge Policy: manual requires human merge
+mbr|18|policy|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|18|policy|UAT_URL=https://uat.example.test/app
+mbr|18|policy|BASE_BRANCH=develop
+mbr|18|policy|INTEGRATION_BRANCH=
+mbr|18|policy|TICKET_BRANCH=feat/tst-2
+mbr|18|policy|UAT_POLICY=per-ticket
+mbr|18|policy|AUTONOMY=auto
+mbr|18|policy|MERGE_POLICY=manual
+mbr|18|policy|TAP_LOG=@W@/log
+am|19|file|rc|3
+am|19|file|out|AUTO_MERGE=skipped
+am|19|file|out|AUTO_MERGE_REASON=complexity=complex
+am|19|file|log|
+am|19|file|gh|
+mbr|19|file|reason=complex ticket (no merge policy) requires human merge
+mbr|19|file|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|19|file|UAT_URL=https://uat.example.test/app
+mbr|19|file|BASE_BRANCH=develop
+mbr|19|file|INTEGRATION_BRANCH=
+mbr|19|file|TICKET_BRANCH=feat/tst-2
+mbr|19|file|UAT_POLICY=per-ticket
+mbr|19|file|AUTONOMY=semi-auto
+mbr|19|file|MERGE_POLICY=
+mbr|19|file|TAP_LOG=@W@/log
+am|19|file-over-env|rc|3
+am|19|file-over-env|out|AUTO_MERGE=skipped
+am|19|file-over-env|out|AUTO_MERGE_REASON=complexity=complex
+am|19|file-over-env|log|
+am|19|file-over-env|gh|
+mbr|19|file-over-env|reason=complex ticket (no merge policy) requires human merge
+mbr|19|file-over-env|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|19|file-over-env|UAT_URL=https://uat.example.test/app
+mbr|19|file-over-env|BASE_BRANCH=develop
+mbr|19|file-over-env|INTEGRATION_BRANCH=
+mbr|19|file-over-env|TICKET_BRANCH=feat/tst-2
+mbr|19|file-over-env|UAT_POLICY=per-ticket
+mbr|19|file-over-env|AUTONOMY=semi-auto
+mbr|19|file-over-env|MERGE_POLICY=
+mbr|19|file-over-env|TAP_LOG=@W@/log
+am|19|empty-over-env|rc|3
+am|19|empty-over-env|out|AUTO_MERGE=skipped
+am|19|empty-over-env|out|AUTO_MERGE_REASON=autonomy=unset
+am|19|empty-over-env|log|
+am|19|empty-over-env|gh|
+mbr|19|empty-over-env|reason=complex ticket (no merge policy) requires human merge
+mbr|19|empty-over-env|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|19|empty-over-env|UAT_URL=https://uat.example.test/app
+mbr|19|empty-over-env|BASE_BRANCH=develop
+mbr|19|empty-over-env|INTEGRATION_BRANCH=
+mbr|19|empty-over-env|TICKET_BRANCH=feat/tst-2
+mbr|19|empty-over-env|UAT_POLICY=per-ticket
+mbr|19|empty-over-env|AUTONOMY=
+mbr|19|empty-over-env|MERGE_POLICY=
+mbr|19|empty-over-env|TAP_LOG=@W@/log
+am|19|absent|rc|3
+am|19|absent|out|AUTO_MERGE=skipped
+am|19|absent|out|AUTO_MERGE_REASON=complexity=complex
+am|19|absent|log|
+am|19|absent|gh|
+mbr|19|absent|reason=complex ticket (no merge policy) requires human merge
+mbr|19|absent|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|19|absent|UAT_URL=https://uat.example.test/app
+mbr|19|absent|BASE_BRANCH=develop
+mbr|19|absent|INTEGRATION_BRANCH=
+mbr|19|absent|TICKET_BRANCH=feat/tst-2
+mbr|19|absent|UAT_POLICY=per-ticket
+mbr|19|absent|AUTONOMY=semi-auto
+mbr|19|absent|MERGE_POLICY=
+mbr|19|absent|TAP_LOG=@W@/log
+am|19|flag-over-file|rc|3
+am|19|flag-over-file|out|AUTO_MERGE=skipped
+am|19|flag-over-file|out|AUTO_MERGE_REASON=complexity=complex
+am|19|flag-over-file|log|
+am|19|flag-over-file|gh|
+am|19|policy|rc|3
+am|19|policy|out|AUTO_MERGE=skipped
+am|19|policy|out|AUTO_MERGE_REASON=epic Branch Directive Merge Policy: manual requires human merge
+am|19|policy|log|META|pr-auto-merge|skip|MERGE_AUTHORIZATION: epic Branch Directive Merge Policy: manual requires human merge
+am|19|policy|gh|
+mbr|19|policy|reason=epic Branch Directive Merge Policy: manual requires human merge
+mbr|19|policy|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|19|policy|UAT_URL=https://uat.example.test/app
+mbr|19|policy|BASE_BRANCH=develop
+mbr|19|policy|INTEGRATION_BRANCH=
+mbr|19|policy|TICKET_BRANCH=feat/tst-2
+mbr|19|policy|UAT_POLICY=per-ticket
+mbr|19|policy|AUTONOMY=semi-auto
+mbr|19|policy|MERGE_POLICY=manual
+mbr|19|policy|TAP_LOG=@W@/log
+am|20|file|rc|3
+am|20|file|out|AUTO_MERGE=skipped
+am|20|file|out|AUTO_MERGE_REASON=complexity=complex
+am|20|file|log|
+am|20|file|gh|
+mbr|20|file|reason=complex ticket (no merge policy) requires human merge
+mbr|20|file|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|20|file|UAT_URL=https://uat.example.test/app
+mbr|20|file|BASE_BRANCH=develop
+mbr|20|file|INTEGRATION_BRANCH=
+mbr|20|file|TICKET_BRANCH=feat/tst-2
+mbr|20|file|UAT_POLICY=per-ticket
+mbr|20|file|AUTONOMY=semi-auto
+mbr|20|file|MERGE_POLICY=
+mbr|20|file|TAP_LOG=@W@/log
+am|20|file-over-env|rc|3
+am|20|file-over-env|out|AUTO_MERGE=skipped
+am|20|file-over-env|out|AUTO_MERGE_REASON=complexity=complex
+am|20|file-over-env|log|
+am|20|file-over-env|gh|
+mbr|20|file-over-env|reason=complex ticket (no merge policy) requires human merge
+mbr|20|file-over-env|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|20|file-over-env|UAT_URL=https://uat.example.test/app
+mbr|20|file-over-env|BASE_BRANCH=develop
+mbr|20|file-over-env|INTEGRATION_BRANCH=
+mbr|20|file-over-env|TICKET_BRANCH=feat/tst-2
+mbr|20|file-over-env|UAT_POLICY=per-ticket
+mbr|20|file-over-env|AUTONOMY=semi-auto
+mbr|20|file-over-env|MERGE_POLICY=
+mbr|20|file-over-env|TAP_LOG=@W@/log
+am|20|empty-over-env|rc|3
+am|20|empty-over-env|out|AUTO_MERGE=skipped
+am|20|empty-over-env|out|AUTO_MERGE_REASON=autonomy=unset
+am|20|empty-over-env|log|
+am|20|empty-over-env|gh|
+mbr|20|empty-over-env|reason=complex ticket (no merge policy) requires human merge
+mbr|20|empty-over-env|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|20|empty-over-env|UAT_URL=https://uat.example.test/app
+mbr|20|empty-over-env|BASE_BRANCH=develop
+mbr|20|empty-over-env|INTEGRATION_BRANCH=
+mbr|20|empty-over-env|TICKET_BRANCH=feat/tst-2
+mbr|20|empty-over-env|UAT_POLICY=per-ticket
+mbr|20|empty-over-env|AUTONOMY=
+mbr|20|empty-over-env|MERGE_POLICY=
+mbr|20|empty-over-env|TAP_LOG=@W@/log
+am|20|absent|rc|3
+am|20|absent|out|AUTO_MERGE=skipped
+am|20|absent|out|AUTO_MERGE_REASON=complexity=complex
+am|20|absent|log|
+am|20|absent|gh|
+mbr|20|absent|reason=complex ticket (no merge policy) requires human merge
+mbr|20|absent|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|20|absent|UAT_URL=https://uat.example.test/app
+mbr|20|absent|BASE_BRANCH=develop
+mbr|20|absent|INTEGRATION_BRANCH=
+mbr|20|absent|TICKET_BRANCH=feat/tst-2
+mbr|20|absent|UAT_POLICY=per-ticket
+mbr|20|absent|AUTONOMY=semi-auto
+mbr|20|absent|MERGE_POLICY=
+mbr|20|absent|TAP_LOG=@W@/log
+am|20|flag-over-file|rc|3
+am|20|flag-over-file|out|AUTO_MERGE=skipped
+am|20|flag-over-file|out|AUTO_MERGE_REASON=complexity=complex
+am|20|flag-over-file|log|
+am|20|flag-over-file|gh|
+am|20|policy|rc|3
+am|20|policy|out|AUTO_MERGE=skipped
+am|20|policy|out|AUTO_MERGE_REASON=epic Branch Directive Merge Policy: manual requires human merge
+am|20|policy|log|META|pr-auto-merge|skip|MERGE_AUTHORIZATION: epic Branch Directive Merge Policy: manual requires human merge
+am|20|policy|gh|
+mbr|20|policy|reason=epic Branch Directive Merge Policy: manual requires human merge
+mbr|20|policy|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|20|policy|UAT_URL=https://uat.example.test/app
+mbr|20|policy|BASE_BRANCH=develop
+mbr|20|policy|INTEGRATION_BRANCH=
+mbr|20|policy|TICKET_BRANCH=feat/tst-2
+mbr|20|policy|UAT_POLICY=per-ticket
+mbr|20|policy|AUTONOMY=semi-auto
+mbr|20|policy|MERGE_POLICY=manual
+mbr|20|policy|TAP_LOG=@W@/log
+am|21|file|rc|3
+am|21|file|out|AUTO_MERGE=skipped
+am|21|file|out|AUTO_MERGE_REASON=complexity=complex
+am|21|file|log|
+am|21|file|gh|
+mbr|21|file|reason=complex ticket (no merge policy) requires human merge
+mbr|21|file|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|21|file|UAT_URL=https://uat.example.test/app
+mbr|21|file|BASE_BRANCH=develop
+mbr|21|file|INTEGRATION_BRANCH=
+mbr|21|file|TICKET_BRANCH=feat/tst-2
+mbr|21|file|UAT_POLICY=per-ticket
+mbr|21|file|AUTONOMY=semi-auto
+mbr|21|file|MERGE_POLICY=
+mbr|21|file|TAP_LOG=@W@/log
+am|21|file-over-env|rc|3
+am|21|file-over-env|out|AUTO_MERGE=skipped
+am|21|file-over-env|out|AUTO_MERGE_REASON=complexity=complex
+am|21|file-over-env|log|
+am|21|file-over-env|gh|
+mbr|21|file-over-env|reason=complex ticket (no merge policy) requires human merge
+mbr|21|file-over-env|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|21|file-over-env|UAT_URL=https://uat.example.test/app
+mbr|21|file-over-env|BASE_BRANCH=develop
+mbr|21|file-over-env|INTEGRATION_BRANCH=
+mbr|21|file-over-env|TICKET_BRANCH=feat/tst-2
+mbr|21|file-over-env|UAT_POLICY=per-ticket
+mbr|21|file-over-env|AUTONOMY=semi-auto
+mbr|21|file-over-env|MERGE_POLICY=
+mbr|21|file-over-env|TAP_LOG=@W@/log
+am|21|empty-over-env|rc|3
+am|21|empty-over-env|out|AUTO_MERGE=skipped
+am|21|empty-over-env|out|AUTO_MERGE_REASON=autonomy=unset
+am|21|empty-over-env|log|
+am|21|empty-over-env|gh|
+mbr|21|empty-over-env|reason=complex ticket (no merge policy) requires human merge
+mbr|21|empty-over-env|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|21|empty-over-env|UAT_URL=https://uat.example.test/app
+mbr|21|empty-over-env|BASE_BRANCH=develop
+mbr|21|empty-over-env|INTEGRATION_BRANCH=
+mbr|21|empty-over-env|TICKET_BRANCH=feat/tst-2
+mbr|21|empty-over-env|UAT_POLICY=per-ticket
+mbr|21|empty-over-env|AUTONOMY=
+mbr|21|empty-over-env|MERGE_POLICY=
+mbr|21|empty-over-env|TAP_LOG=@W@/log
+am|21|absent|rc|3
+am|21|absent|out|AUTO_MERGE=skipped
+am|21|absent|out|AUTO_MERGE_REASON=complexity=complex
+am|21|absent|log|
+am|21|absent|gh|
+mbr|21|absent|reason=complex ticket (no merge policy) requires human merge
+mbr|21|absent|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|21|absent|UAT_URL=https://uat.example.test/app
+mbr|21|absent|BASE_BRANCH=develop
+mbr|21|absent|INTEGRATION_BRANCH=
+mbr|21|absent|TICKET_BRANCH=feat/tst-2
+mbr|21|absent|UAT_POLICY=per-ticket
+mbr|21|absent|AUTONOMY=semi-auto
+mbr|21|absent|MERGE_POLICY=
+mbr|21|absent|TAP_LOG=@W@/log
+am|21|flag-over-file|rc|3
+am|21|flag-over-file|out|AUTO_MERGE=skipped
+am|21|flag-over-file|out|AUTO_MERGE_REASON=complexity=complex
+am|21|flag-over-file|log|
+am|21|flag-over-file|gh|
+am|21|policy|rc|3
+am|21|policy|out|AUTO_MERGE=skipped
+am|21|policy|out|AUTO_MERGE_REASON=epic Branch Directive Merge Policy: manual requires human merge
+am|21|policy|log|META|pr-auto-merge|skip|MERGE_AUTHORIZATION: epic Branch Directive Merge Policy: manual requires human merge
+am|21|policy|gh|
+mbr|21|policy|reason=epic Branch Directive Merge Policy: manual requires human merge
+mbr|21|policy|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|21|policy|UAT_URL=https://uat.example.test/app
+mbr|21|policy|BASE_BRANCH=develop
+mbr|21|policy|INTEGRATION_BRANCH=
+mbr|21|policy|TICKET_BRANCH=feat/tst-2
+mbr|21|policy|UAT_POLICY=per-ticket
+mbr|21|policy|AUTONOMY=semi-auto
+mbr|21|policy|MERGE_POLICY=manual
+mbr|21|policy|TAP_LOG=@W@/log
+am|22|file|rc|3
+am|22|file|out|AUTO_MERGE=skipped
+am|22|file|out|AUTO_MERGE_REASON=complexity=complex
+am|22|file|log|
+am|22|file|gh|
+mbr|22|file|reason=complex ticket (no merge policy) requires human merge
+mbr|22|file|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|22|file|UAT_URL=https://uat.example.test/app
+mbr|22|file|BASE_BRANCH=develop
+mbr|22|file|INTEGRATION_BRANCH=
+mbr|22|file|TICKET_BRANCH=feat/tst-2
+mbr|22|file|UAT_POLICY=per-ticket
+mbr|22|file|AUTONOMY=auto
+mbr|22|file|MERGE_POLICY=
+mbr|22|file|TAP_LOG=@W@/log
+am|22|file-over-env|rc|3
+am|22|file-over-env|out|AUTO_MERGE=skipped
+am|22|file-over-env|out|AUTO_MERGE_REASON=complexity=complex
+am|22|file-over-env|log|
+am|22|file-over-env|gh|
+mbr|22|file-over-env|reason=complex ticket (no merge policy) requires human merge
+mbr|22|file-over-env|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|22|file-over-env|UAT_URL=https://uat.example.test/app
+mbr|22|file-over-env|BASE_BRANCH=develop
+mbr|22|file-over-env|INTEGRATION_BRANCH=
+mbr|22|file-over-env|TICKET_BRANCH=feat/tst-2
+mbr|22|file-over-env|UAT_POLICY=per-ticket
+mbr|22|file-over-env|AUTONOMY=auto
+mbr|22|file-over-env|MERGE_POLICY=
+mbr|22|file-over-env|TAP_LOG=@W@/log
+am|22|empty-over-env|rc|3
+am|22|empty-over-env|out|AUTO_MERGE=skipped
+am|22|empty-over-env|out|AUTO_MERGE_REASON=autonomy=unset
+am|22|empty-over-env|log|
+am|22|empty-over-env|gh|
+mbr|22|empty-over-env|reason=complex ticket (no merge policy) requires human merge
+mbr|22|empty-over-env|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|22|empty-over-env|UAT_URL=https://uat.example.test/app
+mbr|22|empty-over-env|BASE_BRANCH=develop
+mbr|22|empty-over-env|INTEGRATION_BRANCH=
+mbr|22|empty-over-env|TICKET_BRANCH=feat/tst-2
+mbr|22|empty-over-env|UAT_POLICY=per-ticket
+mbr|22|empty-over-env|AUTONOMY=
+mbr|22|empty-over-env|MERGE_POLICY=
+mbr|22|empty-over-env|TAP_LOG=@W@/log
+am|22|absent|rc|3
+am|22|absent|out|AUTO_MERGE=skipped
+am|22|absent|out|AUTO_MERGE_REASON=complexity=complex
+am|22|absent|log|
+am|22|absent|gh|
+mbr|22|absent|reason=complex ticket (no merge policy) requires human merge
+mbr|22|absent|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|22|absent|UAT_URL=https://uat.example.test/app
+mbr|22|absent|BASE_BRANCH=develop
+mbr|22|absent|INTEGRATION_BRANCH=
+mbr|22|absent|TICKET_BRANCH=feat/tst-2
+mbr|22|absent|UAT_POLICY=per-ticket
+mbr|22|absent|AUTONOMY=auto
+mbr|22|absent|MERGE_POLICY=
+mbr|22|absent|TAP_LOG=@W@/log
+am|22|flag-over-file|rc|3
+am|22|flag-over-file|out|AUTO_MERGE=skipped
+am|22|flag-over-file|out|AUTO_MERGE_REASON=complexity=complex
+am|22|flag-over-file|log|
+am|22|flag-over-file|gh|
+am|22|policy|rc|3
+am|22|policy|out|AUTO_MERGE=skipped
+am|22|policy|out|AUTO_MERGE_REASON=epic Branch Directive Merge Policy: manual requires human merge
+am|22|policy|log|META|pr-auto-merge|skip|MERGE_AUTHORIZATION: epic Branch Directive Merge Policy: manual requires human merge
+am|22|policy|gh|
+mbr|22|policy|reason=epic Branch Directive Merge Policy: manual requires human merge
+mbr|22|policy|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|22|policy|UAT_URL=https://uat.example.test/app
+mbr|22|policy|BASE_BRANCH=develop
+mbr|22|policy|INTEGRATION_BRANCH=
+mbr|22|policy|TICKET_BRANCH=feat/tst-2
+mbr|22|policy|UAT_POLICY=per-ticket
+mbr|22|policy|AUTONOMY=auto
+mbr|22|policy|MERGE_POLICY=manual
+mbr|22|policy|TAP_LOG=@W@/log
+am|23|file|rc|3
+am|23|file|out|AUTO_MERGE=skipped
+am|23|file|out|AUTO_MERGE_REASON=pipeline autonomy=manual requires human merge
+am|23|file|log|META|pr-auto-merge|skip|MERGE_AUTHORIZATION: pipeline autonomy=manual requires human merge
+am|23|file|gh|
+mbr|23|file|reason=pipeline autonomy=manual requires human merge
+mbr|23|file|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|23|file|UAT_URL=https://uat.example.test/app
+mbr|23|file|BASE_BRANCH=develop
+mbr|23|file|INTEGRATION_BRANCH=
+mbr|23|file|TICKET_BRANCH=feat/tst-2
+mbr|23|file|UAT_POLICY=per-ticket
+mbr|23|file|AUTONOMY=manual
+mbr|23|file|MERGE_POLICY=
+mbr|23|file|TAP_LOG=@W@/log
+am|23|file-over-env|rc|3
+am|23|file-over-env|out|AUTO_MERGE=skipped
+am|23|file-over-env|out|AUTO_MERGE_REASON=pipeline autonomy=manual requires human merge
+am|23|file-over-env|log|META|pr-auto-merge|skip|MERGE_AUTHORIZATION: pipeline autonomy=manual requires human merge
+am|23|file-over-env|gh|
+mbr|23|file-over-env|reason=pipeline autonomy=manual requires human merge
+mbr|23|file-over-env|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|23|file-over-env|UAT_URL=https://uat.example.test/app
+mbr|23|file-over-env|BASE_BRANCH=develop
+mbr|23|file-over-env|INTEGRATION_BRANCH=
+mbr|23|file-over-env|TICKET_BRANCH=feat/tst-2
+mbr|23|file-over-env|UAT_POLICY=per-ticket
+mbr|23|file-over-env|AUTONOMY=manual
+mbr|23|file-over-env|MERGE_POLICY=
+mbr|23|file-over-env|TAP_LOG=@W@/log
+am|23|empty-over-env|rc|3
+am|23|empty-over-env|out|AUTO_MERGE=skipped
+am|23|empty-over-env|out|AUTO_MERGE_REASON=autonomy=unset
+am|23|empty-over-env|log|
+am|23|empty-over-env|gh|
+mbr|23|empty-over-env|reason=complex ticket (no merge policy) requires human merge
+mbr|23|empty-over-env|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|23|empty-over-env|UAT_URL=https://uat.example.test/app
+mbr|23|empty-over-env|BASE_BRANCH=develop
+mbr|23|empty-over-env|INTEGRATION_BRANCH=
+mbr|23|empty-over-env|TICKET_BRANCH=feat/tst-2
+mbr|23|empty-over-env|UAT_POLICY=per-ticket
+mbr|23|empty-over-env|AUTONOMY=
+mbr|23|empty-over-env|MERGE_POLICY=
+mbr|23|empty-over-env|TAP_LOG=@W@/log
+am|23|absent|rc|3
+am|23|absent|out|AUTO_MERGE=skipped
+am|23|absent|out|AUTO_MERGE_REASON=pipeline autonomy=manual requires human merge
+am|23|absent|log|META|pr-auto-merge|skip|MERGE_AUTHORIZATION: pipeline autonomy=manual requires human merge
+am|23|absent|gh|
+mbr|23|absent|reason=pipeline autonomy=manual requires human merge
+mbr|23|absent|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|23|absent|UAT_URL=https://uat.example.test/app
+mbr|23|absent|BASE_BRANCH=develop
+mbr|23|absent|INTEGRATION_BRANCH=
+mbr|23|absent|TICKET_BRANCH=feat/tst-2
+mbr|23|absent|UAT_POLICY=per-ticket
+mbr|23|absent|AUTONOMY=manual
+mbr|23|absent|MERGE_POLICY=
+mbr|23|absent|TAP_LOG=@W@/log
+am|23|flag-over-file|rc|3
+am|23|flag-over-file|out|AUTO_MERGE=skipped
+am|23|flag-over-file|out|AUTO_MERGE_REASON=pipeline autonomy=manual requires human merge
+am|23|flag-over-file|log|META|pr-auto-merge|skip|MERGE_AUTHORIZATION: pipeline autonomy=manual requires human merge
+am|23|flag-over-file|gh|
+am|23|policy|rc|3
+am|23|policy|out|AUTO_MERGE=skipped
+am|23|policy|out|AUTO_MERGE_REASON=pipeline autonomy=manual requires human merge
+am|23|policy|log|META|pr-auto-merge|skip|MERGE_AUTHORIZATION: pipeline autonomy=manual requires human merge
+am|23|policy|gh|
+mbr|23|policy|reason=pipeline autonomy=manual requires human merge
+mbr|23|policy|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|23|policy|UAT_URL=https://uat.example.test/app
+mbr|23|policy|BASE_BRANCH=develop
+mbr|23|policy|INTEGRATION_BRANCH=
+mbr|23|policy|TICKET_BRANCH=feat/tst-2
+mbr|23|policy|UAT_POLICY=per-ticket
+mbr|23|policy|AUTONOMY=manual
+mbr|23|policy|MERGE_POLICY=manual
+mbr|23|policy|TAP_LOG=@W@/log
+am|24|file|rc|3
+am|24|file|out|AUTO_MERGE=skipped
+am|24|file|out|AUTO_MERGE_REASON=pipeline autonomy=manual requires human merge
+am|24|file|log|META|pr-auto-merge|skip|MERGE_AUTHORIZATION: pipeline autonomy=manual requires human merge
+am|24|file|gh|
+mbr|24|file|reason=pipeline autonomy=manual requires human merge
+mbr|24|file|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|24|file|UAT_URL=https://uat.example.test/app
+mbr|24|file|BASE_BRANCH=develop
+mbr|24|file|INTEGRATION_BRANCH=
+mbr|24|file|TICKET_BRANCH=feat/tst-2
+mbr|24|file|UAT_POLICY=per-ticket
+mbr|24|file|AUTONOMY=auto
+mbr|24|file|MERGE_POLICY=
+mbr|24|file|TAP_LOG=@W@/log
+am|24|file-over-env|rc|3
+am|24|file-over-env|out|AUTO_MERGE=skipped
+am|24|file-over-env|out|AUTO_MERGE_REASON=pipeline autonomy=manual requires human merge
+am|24|file-over-env|log|META|pr-auto-merge|skip|MERGE_AUTHORIZATION: pipeline autonomy=manual requires human merge
+am|24|file-over-env|gh|
+mbr|24|file-over-env|reason=pipeline autonomy=manual requires human merge
+mbr|24|file-over-env|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|24|file-over-env|UAT_URL=https://uat.example.test/app
+mbr|24|file-over-env|BASE_BRANCH=develop
+mbr|24|file-over-env|INTEGRATION_BRANCH=
+mbr|24|file-over-env|TICKET_BRANCH=feat/tst-2
+mbr|24|file-over-env|UAT_POLICY=per-ticket
+mbr|24|file-over-env|AUTONOMY=auto
+mbr|24|file-over-env|MERGE_POLICY=
+mbr|24|file-over-env|TAP_LOG=@W@/log
+am|24|empty-over-env|rc|3
+am|24|empty-over-env|out|AUTO_MERGE=skipped
+am|24|empty-over-env|out|AUTO_MERGE_REASON=autonomy=unset
+am|24|empty-over-env|log|
+am|24|empty-over-env|gh|
+mbr|24|empty-over-env|reason=complex ticket (no merge policy) requires human merge
+mbr|24|empty-over-env|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|24|empty-over-env|UAT_URL=https://uat.example.test/app
+mbr|24|empty-over-env|BASE_BRANCH=develop
+mbr|24|empty-over-env|INTEGRATION_BRANCH=
+mbr|24|empty-over-env|TICKET_BRANCH=feat/tst-2
+mbr|24|empty-over-env|UAT_POLICY=per-ticket
+mbr|24|empty-over-env|AUTONOMY=
+mbr|24|empty-over-env|MERGE_POLICY=
+mbr|24|empty-over-env|TAP_LOG=@W@/log
+am|24|absent|rc|3
+am|24|absent|out|AUTO_MERGE=skipped
+am|24|absent|out|AUTO_MERGE_REASON=pipeline autonomy=manual requires human merge
+am|24|absent|log|META|pr-auto-merge|skip|MERGE_AUTHORIZATION: pipeline autonomy=manual requires human merge
+am|24|absent|gh|
+mbr|24|absent|reason=pipeline autonomy=manual requires human merge
+mbr|24|absent|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|24|absent|UAT_URL=https://uat.example.test/app
+mbr|24|absent|BASE_BRANCH=develop
+mbr|24|absent|INTEGRATION_BRANCH=
+mbr|24|absent|TICKET_BRANCH=feat/tst-2
+mbr|24|absent|UAT_POLICY=per-ticket
+mbr|24|absent|AUTONOMY=auto
+mbr|24|absent|MERGE_POLICY=
+mbr|24|absent|TAP_LOG=@W@/log
+am|24|flag-over-file|rc|3
+am|24|flag-over-file|out|AUTO_MERGE=skipped
+am|24|flag-over-file|out|AUTO_MERGE_REASON=pipeline autonomy=manual requires human merge
+am|24|flag-over-file|log|META|pr-auto-merge|skip|MERGE_AUTHORIZATION: pipeline autonomy=manual requires human merge
+am|24|flag-over-file|gh|
+am|24|policy|rc|3
+am|24|policy|out|AUTO_MERGE=skipped
+am|24|policy|out|AUTO_MERGE_REASON=pipeline autonomy=manual requires human merge
+am|24|policy|log|META|pr-auto-merge|skip|MERGE_AUTHORIZATION: pipeline autonomy=manual requires human merge
+am|24|policy|gh|
+mbr|24|policy|reason=pipeline autonomy=manual requires human merge
+mbr|24|policy|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|24|policy|UAT_URL=https://uat.example.test/app
+mbr|24|policy|BASE_BRANCH=develop
+mbr|24|policy|INTEGRATION_BRANCH=
+mbr|24|policy|TICKET_BRANCH=feat/tst-2
+mbr|24|policy|UAT_POLICY=per-ticket
+mbr|24|policy|AUTONOMY=auto
+mbr|24|policy|MERGE_POLICY=manual
+mbr|24|policy|TAP_LOG=@W@/log
+am|25|file|rc|3
+am|25|file|out|AUTO_MERGE=skipped
+am|25|file|out|AUTO_MERGE_REASON=complexity=complex
+am|25|file|log|
+am|25|file|gh|
+mbr|25|file|reason=complex ticket (no merge policy) requires human merge
+mbr|25|file|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|25|file|UAT_URL=https://uat.example.test/app
+mbr|25|file|BASE_BRANCH=develop
+mbr|25|file|INTEGRATION_BRANCH=
+mbr|25|file|TICKET_BRANCH=feat/tst-2
+mbr|25|file|UAT_POLICY=per-ticket
+mbr|25|file|AUTONOMY=auto
+mbr|25|file|MERGE_POLICY=
+mbr|25|file|TAP_LOG=@W@/log
+am|25|file-over-env|rc|3
+am|25|file-over-env|out|AUTO_MERGE=skipped
+am|25|file-over-env|out|AUTO_MERGE_REASON=complexity=complex
+am|25|file-over-env|log|
+am|25|file-over-env|gh|
+mbr|25|file-over-env|reason=complex ticket (no merge policy) requires human merge
+mbr|25|file-over-env|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|25|file-over-env|UAT_URL=https://uat.example.test/app
+mbr|25|file-over-env|BASE_BRANCH=develop
+mbr|25|file-over-env|INTEGRATION_BRANCH=
+mbr|25|file-over-env|TICKET_BRANCH=feat/tst-2
+mbr|25|file-over-env|UAT_POLICY=per-ticket
+mbr|25|file-over-env|AUTONOMY=auto
+mbr|25|file-over-env|MERGE_POLICY=
+mbr|25|file-over-env|TAP_LOG=@W@/log
+am|25|empty-over-env|rc|3
+am|25|empty-over-env|out|AUTO_MERGE=skipped
+am|25|empty-over-env|out|AUTO_MERGE_REASON=autonomy=unset
+am|25|empty-over-env|log|
+am|25|empty-over-env|gh|
+mbr|25|empty-over-env|reason=complex ticket (no merge policy) requires human merge
+mbr|25|empty-over-env|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|25|empty-over-env|UAT_URL=https://uat.example.test/app
+mbr|25|empty-over-env|BASE_BRANCH=develop
+mbr|25|empty-over-env|INTEGRATION_BRANCH=
+mbr|25|empty-over-env|TICKET_BRANCH=feat/tst-2
+mbr|25|empty-over-env|UAT_POLICY=per-ticket
+mbr|25|empty-over-env|AUTONOMY=
+mbr|25|empty-over-env|MERGE_POLICY=
+mbr|25|empty-over-env|TAP_LOG=@W@/log
+am|25|absent|rc|3
+am|25|absent|out|AUTO_MERGE=skipped
+am|25|absent|out|AUTO_MERGE_REASON=complexity=complex
+am|25|absent|log|
+am|25|absent|gh|
+mbr|25|absent|reason=complex ticket (no merge policy) requires human merge
+mbr|25|absent|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|25|absent|UAT_URL=https://uat.example.test/app
+mbr|25|absent|BASE_BRANCH=develop
+mbr|25|absent|INTEGRATION_BRANCH=
+mbr|25|absent|TICKET_BRANCH=feat/tst-2
+mbr|25|absent|UAT_POLICY=per-ticket
+mbr|25|absent|AUTONOMY=auto
+mbr|25|absent|MERGE_POLICY=
+mbr|25|absent|TAP_LOG=@W@/log
+am|25|flag-over-file|rc|3
+am|25|flag-over-file|out|AUTO_MERGE=skipped
+am|25|flag-over-file|out|AUTO_MERGE_REASON=complexity=complex
+am|25|flag-over-file|log|
+am|25|flag-over-file|gh|
+am|25|policy|rc|3
+am|25|policy|out|AUTO_MERGE=skipped
+am|25|policy|out|AUTO_MERGE_REASON=epic Branch Directive Merge Policy: manual requires human merge
+am|25|policy|log|META|pr-auto-merge|skip|MERGE_AUTHORIZATION: epic Branch Directive Merge Policy: manual requires human merge
+am|25|policy|gh|
+mbr|25|policy|reason=epic Branch Directive Merge Policy: manual requires human merge
+mbr|25|policy|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|25|policy|UAT_URL=https://uat.example.test/app
+mbr|25|policy|BASE_BRANCH=develop
+mbr|25|policy|INTEGRATION_BRANCH=
+mbr|25|policy|TICKET_BRANCH=feat/tst-2
+mbr|25|policy|UAT_POLICY=per-ticket
+mbr|25|policy|AUTONOMY=auto
+mbr|25|policy|MERGE_POLICY=manual
+mbr|25|policy|TAP_LOG=@W@/log
+am|26|file|rc|3
+am|26|file|out|AUTO_MERGE=skipped
+am|26|file|out|AUTO_MERGE_REASON=autonomy=unset
+am|26|file|log|
+am|26|file|gh|
+mbr|26|file|reason=complex ticket (no merge policy) requires human merge
+mbr|26|file|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|26|file|UAT_URL=https://uat.example.test/app
+mbr|26|file|BASE_BRANCH=develop
+mbr|26|file|INTEGRATION_BRANCH=
+mbr|26|file|TICKET_BRANCH=feat/tst-2
+mbr|26|file|UAT_POLICY=per-ticket
+mbr|26|file|AUTONOMY=
+mbr|26|file|MERGE_POLICY=
+mbr|26|file|TAP_LOG=@W@/log
+am|26|file-over-env|rc|3
+am|26|file-over-env|out|AUTO_MERGE=skipped
+am|26|file-over-env|out|AUTO_MERGE_REASON=autonomy=unset
+am|26|file-over-env|log|
+am|26|file-over-env|gh|
+mbr|26|file-over-env|reason=complex ticket (no merge policy) requires human merge
+mbr|26|file-over-env|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|26|file-over-env|UAT_URL=https://uat.example.test/app
+mbr|26|file-over-env|BASE_BRANCH=develop
+mbr|26|file-over-env|INTEGRATION_BRANCH=
+mbr|26|file-over-env|TICKET_BRANCH=feat/tst-2
+mbr|26|file-over-env|UAT_POLICY=per-ticket
+mbr|26|file-over-env|AUTONOMY=
+mbr|26|file-over-env|MERGE_POLICY=
+mbr|26|file-over-env|TAP_LOG=@W@/log
+am|26|empty-over-env|rc|3
+am|26|empty-over-env|out|AUTO_MERGE=skipped
+am|26|empty-over-env|out|AUTO_MERGE_REASON=autonomy=unset
+am|26|empty-over-env|log|
+am|26|empty-over-env|gh|
+mbr|26|empty-over-env|reason=complex ticket (no merge policy) requires human merge
+mbr|26|empty-over-env|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|26|empty-over-env|UAT_URL=https://uat.example.test/app
+mbr|26|empty-over-env|BASE_BRANCH=develop
+mbr|26|empty-over-env|INTEGRATION_BRANCH=
+mbr|26|empty-over-env|TICKET_BRANCH=feat/tst-2
+mbr|26|empty-over-env|UAT_POLICY=per-ticket
+mbr|26|empty-over-env|AUTONOMY=
+mbr|26|empty-over-env|MERGE_POLICY=
+mbr|26|empty-over-env|TAP_LOG=@W@/log
+am|26|absent|rc|3
+am|26|absent|out|AUTO_MERGE=skipped
+am|26|absent|out|AUTO_MERGE_REASON=autonomy=unset
+am|26|absent|log|
+am|26|absent|gh|
+mbr|26|absent|reason=complex ticket (no merge policy) requires human merge
+mbr|26|absent|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|26|absent|UAT_URL=https://uat.example.test/app
+mbr|26|absent|BASE_BRANCH=develop
+mbr|26|absent|INTEGRATION_BRANCH=
+mbr|26|absent|TICKET_BRANCH=feat/tst-2
+mbr|26|absent|UAT_POLICY=per-ticket
+mbr|26|absent|AUTONOMY=
+mbr|26|absent|MERGE_POLICY=
+mbr|26|absent|TAP_LOG=@W@/log
+am|26|flag-over-file|rc|3
+am|26|flag-over-file|out|AUTO_MERGE=skipped
+am|26|flag-over-file|out|AUTO_MERGE_REASON=autonomy=unset
+am|26|flag-over-file|log|
+am|26|flag-over-file|gh|
+am|26|policy|rc|3
+am|26|policy|out|AUTO_MERGE=skipped
+am|26|policy|out|AUTO_MERGE_REASON=epic Branch Directive Merge Policy: manual requires human merge
+am|26|policy|log|META|pr-auto-merge|skip|MERGE_AUTHORIZATION: epic Branch Directive Merge Policy: manual requires human merge
+am|26|policy|gh|
+mbr|26|policy|reason=epic Branch Directive Merge Policy: manual requires human merge
+mbr|26|policy|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|26|policy|UAT_URL=https://uat.example.test/app
+mbr|26|policy|BASE_BRANCH=develop
+mbr|26|policy|INTEGRATION_BRANCH=
+mbr|26|policy|TICKET_BRANCH=feat/tst-2
+mbr|26|policy|UAT_POLICY=per-ticket
+mbr|26|policy|AUTONOMY=
+mbr|26|policy|MERGE_POLICY=manual
+mbr|26|policy|TAP_LOG=@W@/log
+am|27|file|rc|3
+am|27|file|out|AUTO_MERGE=skipped
+am|27|file|out|AUTO_MERGE_REASON=pipeline autonomy=manual requires human merge
+am|27|file|log|META|pr-auto-merge|skip|MERGE_AUTHORIZATION: pipeline autonomy=manual requires human merge
+am|27|file|gh|
+mbr|27|file|reason=pipeline autonomy=manual requires human merge
+mbr|27|file|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|27|file|UAT_URL=https://uat.example.test/app
+mbr|27|file|BASE_BRANCH=develop
+mbr|27|file|INTEGRATION_BRANCH=
+mbr|27|file|TICKET_BRANCH=feat/tst-2
+mbr|27|file|UAT_POLICY=per-ticket
+mbr|27|file|AUTONOMY=auto
+mbr|27|file|MERGE_POLICY=
+mbr|27|file|TAP_LOG=@W@/log
+am|27|file-over-env|rc|3
+am|27|file-over-env|out|AUTO_MERGE=skipped
+am|27|file-over-env|out|AUTO_MERGE_REASON=pipeline autonomy=manual requires human merge
+am|27|file-over-env|log|META|pr-auto-merge|skip|MERGE_AUTHORIZATION: pipeline autonomy=manual requires human merge
+am|27|file-over-env|gh|
+mbr|27|file-over-env|reason=pipeline autonomy=manual requires human merge
+mbr|27|file-over-env|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|27|file-over-env|UAT_URL=https://uat.example.test/app
+mbr|27|file-over-env|BASE_BRANCH=develop
+mbr|27|file-over-env|INTEGRATION_BRANCH=
+mbr|27|file-over-env|TICKET_BRANCH=feat/tst-2
+mbr|27|file-over-env|UAT_POLICY=per-ticket
+mbr|27|file-over-env|AUTONOMY=auto
+mbr|27|file-over-env|MERGE_POLICY=
+mbr|27|file-over-env|TAP_LOG=@W@/log
+am|27|empty-over-env|rc|3
+am|27|empty-over-env|out|AUTO_MERGE=skipped
+am|27|empty-over-env|out|AUTO_MERGE_REASON=autonomy=unset
+am|27|empty-over-env|log|
+am|27|empty-over-env|gh|
+mbr|27|empty-over-env|reason=complex ticket (no merge policy) requires human merge
+mbr|27|empty-over-env|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|27|empty-over-env|UAT_URL=https://uat.example.test/app
+mbr|27|empty-over-env|BASE_BRANCH=develop
+mbr|27|empty-over-env|INTEGRATION_BRANCH=
+mbr|27|empty-over-env|TICKET_BRANCH=feat/tst-2
+mbr|27|empty-over-env|UAT_POLICY=per-ticket
+mbr|27|empty-over-env|AUTONOMY=
+mbr|27|empty-over-env|MERGE_POLICY=
+mbr|27|empty-over-env|TAP_LOG=@W@/log
+am|27|absent|rc|3
+am|27|absent|out|AUTO_MERGE=skipped
+am|27|absent|out|AUTO_MERGE_REASON=pipeline autonomy=manual requires human merge
+am|27|absent|log|META|pr-auto-merge|skip|MERGE_AUTHORIZATION: pipeline autonomy=manual requires human merge
+am|27|absent|gh|
+mbr|27|absent|reason=pipeline autonomy=manual requires human merge
+mbr|27|absent|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|27|absent|UAT_URL=https://uat.example.test/app
+mbr|27|absent|BASE_BRANCH=develop
+mbr|27|absent|INTEGRATION_BRANCH=
+mbr|27|absent|TICKET_BRANCH=feat/tst-2
+mbr|27|absent|UAT_POLICY=per-ticket
+mbr|27|absent|AUTONOMY=auto
+mbr|27|absent|MERGE_POLICY=
+mbr|27|absent|TAP_LOG=@W@/log
+am|27|flag-over-file|rc|3
+am|27|flag-over-file|out|AUTO_MERGE=skipped
+am|27|flag-over-file|out|AUTO_MERGE_REASON=pipeline autonomy=manual requires human merge
+am|27|flag-over-file|log|META|pr-auto-merge|skip|MERGE_AUTHORIZATION: pipeline autonomy=manual requires human merge
+am|27|flag-over-file|gh|
+am|27|policy|rc|3
+am|27|policy|out|AUTO_MERGE=skipped
+am|27|policy|out|AUTO_MERGE_REASON=pipeline autonomy=manual requires human merge
+am|27|policy|log|META|pr-auto-merge|skip|MERGE_AUTHORIZATION: pipeline autonomy=manual requires human merge
+am|27|policy|gh|
+mbr|27|policy|reason=pipeline autonomy=manual requires human merge
+mbr|27|policy|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|27|policy|UAT_URL=https://uat.example.test/app
+mbr|27|policy|BASE_BRANCH=develop
+mbr|27|policy|INTEGRATION_BRANCH=
+mbr|27|policy|TICKET_BRANCH=feat/tst-2
+mbr|27|policy|UAT_POLICY=per-ticket
+mbr|27|policy|AUTONOMY=auto
+mbr|27|policy|MERGE_POLICY=manual
+mbr|27|policy|TAP_LOG=@W@/log
+am|28|file|rc|3
+am|28|file|out|AUTO_MERGE=skipped
+am|28|file|out|AUTO_MERGE_REASON=pipeline autonomy=turbo requires human merge
+am|28|file|log|META|pr-auto-merge|skip|MERGE_AUTHORIZATION: pipeline autonomy=turbo requires human merge
+am|28|file|gh|
+mbr|28|file|reason=pipeline autonomy=turbo requires human merge
+mbr|28|file|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|28|file|UAT_URL=https://uat.example.test/app
+mbr|28|file|BASE_BRANCH=develop
+mbr|28|file|INTEGRATION_BRANCH=
+mbr|28|file|TICKET_BRANCH=feat/tst-2
+mbr|28|file|UAT_POLICY=per-ticket
+mbr|28|file|AUTONOMY=turbo
+mbr|28|file|MERGE_POLICY=
+mbr|28|file|TAP_LOG=@W@/log
+am|28|file-over-env|rc|3
+am|28|file-over-env|out|AUTO_MERGE=skipped
+am|28|file-over-env|out|AUTO_MERGE_REASON=pipeline autonomy=turbo requires human merge
+am|28|file-over-env|log|META|pr-auto-merge|skip|MERGE_AUTHORIZATION: pipeline autonomy=turbo requires human merge
+am|28|file-over-env|gh|
+mbr|28|file-over-env|reason=pipeline autonomy=turbo requires human merge
+mbr|28|file-over-env|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|28|file-over-env|UAT_URL=https://uat.example.test/app
+mbr|28|file-over-env|BASE_BRANCH=develop
+mbr|28|file-over-env|INTEGRATION_BRANCH=
+mbr|28|file-over-env|TICKET_BRANCH=feat/tst-2
+mbr|28|file-over-env|UAT_POLICY=per-ticket
+mbr|28|file-over-env|AUTONOMY=turbo
+mbr|28|file-over-env|MERGE_POLICY=
+mbr|28|file-over-env|TAP_LOG=@W@/log
+am|28|empty-over-env|rc|3
+am|28|empty-over-env|out|AUTO_MERGE=skipped
+am|28|empty-over-env|out|AUTO_MERGE_REASON=autonomy=unset
+am|28|empty-over-env|log|
+am|28|empty-over-env|gh|
+mbr|28|empty-over-env|reason=complex ticket (no merge policy) requires human merge
+mbr|28|empty-over-env|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|28|empty-over-env|UAT_URL=https://uat.example.test/app
+mbr|28|empty-over-env|BASE_BRANCH=develop
+mbr|28|empty-over-env|INTEGRATION_BRANCH=
+mbr|28|empty-over-env|TICKET_BRANCH=feat/tst-2
+mbr|28|empty-over-env|UAT_POLICY=per-ticket
+mbr|28|empty-over-env|AUTONOMY=
+mbr|28|empty-over-env|MERGE_POLICY=
+mbr|28|empty-over-env|TAP_LOG=@W@/log
+am|28|absent|rc|3
+am|28|absent|out|AUTO_MERGE=skipped
+am|28|absent|out|AUTO_MERGE_REASON=pipeline autonomy=turbo requires human merge
+am|28|absent|log|META|pr-auto-merge|skip|MERGE_AUTHORIZATION: pipeline autonomy=turbo requires human merge
+am|28|absent|gh|
+mbr|28|absent|reason=pipeline autonomy=turbo requires human merge
+mbr|28|absent|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|28|absent|UAT_URL=https://uat.example.test/app
+mbr|28|absent|BASE_BRANCH=develop
+mbr|28|absent|INTEGRATION_BRANCH=
+mbr|28|absent|TICKET_BRANCH=feat/tst-2
+mbr|28|absent|UAT_POLICY=per-ticket
+mbr|28|absent|AUTONOMY=turbo
+mbr|28|absent|MERGE_POLICY=
+mbr|28|absent|TAP_LOG=@W@/log
+am|28|flag-over-file|rc|3
+am|28|flag-over-file|out|AUTO_MERGE=skipped
+am|28|flag-over-file|out|AUTO_MERGE_REASON=pipeline autonomy=turbo requires human merge
+am|28|flag-over-file|log|META|pr-auto-merge|skip|MERGE_AUTHORIZATION: pipeline autonomy=turbo requires human merge
+am|28|flag-over-file|gh|
+am|28|policy|rc|3
+am|28|policy|out|AUTO_MERGE=skipped
+am|28|policy|out|AUTO_MERGE_REASON=pipeline autonomy=turbo requires human merge
+am|28|policy|log|META|pr-auto-merge|skip|MERGE_AUTHORIZATION: pipeline autonomy=turbo requires human merge
+am|28|policy|gh|
+mbr|28|policy|reason=pipeline autonomy=turbo requires human merge
+mbr|28|policy|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|28|policy|UAT_URL=https://uat.example.test/app
+mbr|28|policy|BASE_BRANCH=develop
+mbr|28|policy|INTEGRATION_BRANCH=
+mbr|28|policy|TICKET_BRANCH=feat/tst-2
+mbr|28|policy|UAT_POLICY=per-ticket
+mbr|28|policy|AUTONOMY=turbo
+mbr|28|policy|MERGE_POLICY=manual
+mbr|28|policy|TAP_LOG=@W@/log
+am|29|file|rc|3
+am|29|file|out|AUTO_MERGE=skipped
+am|29|file|out|AUTO_MERGE_REASON=complexity=unset
+am|29|file|log|
+am|29|file|gh|
+mbr|29|file|reason=ticket complexity unknown requires human merge
+mbr|29|file|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|29|file|UAT_URL=https://uat.example.test/app
+mbr|29|file|BASE_BRANCH=develop
+mbr|29|file|INTEGRATION_BRANCH=
+mbr|29|file|TICKET_BRANCH=feat/tst-2
+mbr|29|file|UAT_POLICY=per-ticket
+mbr|29|file|AUTONOMY=auto
+mbr|29|file|MERGE_POLICY=
+mbr|29|file|TAP_LOG=@W@/log
+am|29|file-over-env|rc|3
+am|29|file-over-env|out|AUTO_MERGE=skipped
+am|29|file-over-env|out|AUTO_MERGE_REASON=complexity=unset
+am|29|file-over-env|log|
+am|29|file-over-env|gh|
+mbr|29|file-over-env|reason=ticket complexity unknown requires human merge
+mbr|29|file-over-env|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|29|file-over-env|UAT_URL=https://uat.example.test/app
+mbr|29|file-over-env|BASE_BRANCH=develop
+mbr|29|file-over-env|INTEGRATION_BRANCH=
+mbr|29|file-over-env|TICKET_BRANCH=feat/tst-2
+mbr|29|file-over-env|UAT_POLICY=per-ticket
+mbr|29|file-over-env|AUTONOMY=auto
+mbr|29|file-over-env|MERGE_POLICY=
+mbr|29|file-over-env|TAP_LOG=@W@/log
+am|29|empty-over-env|rc|3
+am|29|empty-over-env|out|AUTO_MERGE=skipped
+am|29|empty-over-env|out|AUTO_MERGE_REASON=autonomy=unset
+am|29|empty-over-env|log|
+am|29|empty-over-env|gh|
+mbr|29|empty-over-env|reason=ticket complexity unknown requires human merge
+mbr|29|empty-over-env|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|29|empty-over-env|UAT_URL=https://uat.example.test/app
+mbr|29|empty-over-env|BASE_BRANCH=develop
+mbr|29|empty-over-env|INTEGRATION_BRANCH=
+mbr|29|empty-over-env|TICKET_BRANCH=feat/tst-2
+mbr|29|empty-over-env|UAT_POLICY=per-ticket
+mbr|29|empty-over-env|AUTONOMY=
+mbr|29|empty-over-env|MERGE_POLICY=
+mbr|29|empty-over-env|TAP_LOG=@W@/log
+am|29|absent|rc|3
+am|29|absent|out|AUTO_MERGE=skipped
+am|29|absent|out|AUTO_MERGE_REASON=complexity=unset
+am|29|absent|log|
+am|29|absent|gh|
+mbr|29|absent|reason=ticket complexity unknown requires human merge
+mbr|29|absent|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|29|absent|UAT_URL=https://uat.example.test/app
+mbr|29|absent|BASE_BRANCH=develop
+mbr|29|absent|INTEGRATION_BRANCH=
+mbr|29|absent|TICKET_BRANCH=feat/tst-2
+mbr|29|absent|UAT_POLICY=per-ticket
+mbr|29|absent|AUTONOMY=auto
+mbr|29|absent|MERGE_POLICY=
+mbr|29|absent|TAP_LOG=@W@/log
+am|29|flag-over-file|rc|3
+am|29|flag-over-file|out|AUTO_MERGE=skipped
+am|29|flag-over-file|out|AUTO_MERGE_REASON=complexity=unset
+am|29|flag-over-file|log|
+am|29|flag-over-file|gh|
+am|29|policy|rc|3
+am|29|policy|out|AUTO_MERGE=skipped
+am|29|policy|out|AUTO_MERGE_REASON=epic Branch Directive Merge Policy: manual requires human merge
+am|29|policy|log|META|pr-auto-merge|skip|MERGE_AUTHORIZATION: epic Branch Directive Merge Policy: manual requires human merge
+am|29|policy|gh|
+mbr|29|policy|reason=epic Branch Directive Merge Policy: manual requires human merge
+mbr|29|policy|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|29|policy|UAT_URL=https://uat.example.test/app
+mbr|29|policy|BASE_BRANCH=develop
+mbr|29|policy|INTEGRATION_BRANCH=
+mbr|29|policy|TICKET_BRANCH=feat/tst-2
+mbr|29|policy|UAT_POLICY=per-ticket
+mbr|29|policy|AUTONOMY=auto
+mbr|29|policy|MERGE_POLICY=manual
+mbr|29|policy|TAP_LOG=@W@/log
+am|30|file|rc|3
+am|30|file|out|AUTO_MERGE=skipped
+am|30|file|out|AUTO_MERGE_REASON=complexity=unset
+am|30|file|log|
+am|30|file|gh|
+mbr|30|file|reason=ticket complexity unknown requires human merge
+mbr|30|file|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|30|file|UAT_URL=https://uat.example.test/app
+mbr|30|file|BASE_BRANCH=develop
+mbr|30|file|INTEGRATION_BRANCH=
+mbr|30|file|TICKET_BRANCH=feat/tst-2
+mbr|30|file|UAT_POLICY=per-ticket
+mbr|30|file|AUTONOMY=semi-auto
+mbr|30|file|MERGE_POLICY=
+mbr|30|file|TAP_LOG=@W@/log
+am|30|file-over-env|rc|3
+am|30|file-over-env|out|AUTO_MERGE=skipped
+am|30|file-over-env|out|AUTO_MERGE_REASON=complexity=unset
+am|30|file-over-env|log|
+am|30|file-over-env|gh|
+mbr|30|file-over-env|reason=ticket complexity unknown requires human merge
+mbr|30|file-over-env|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|30|file-over-env|UAT_URL=https://uat.example.test/app
+mbr|30|file-over-env|BASE_BRANCH=develop
+mbr|30|file-over-env|INTEGRATION_BRANCH=
+mbr|30|file-over-env|TICKET_BRANCH=feat/tst-2
+mbr|30|file-over-env|UAT_POLICY=per-ticket
+mbr|30|file-over-env|AUTONOMY=semi-auto
+mbr|30|file-over-env|MERGE_POLICY=
+mbr|30|file-over-env|TAP_LOG=@W@/log
+am|30|empty-over-env|rc|3
+am|30|empty-over-env|out|AUTO_MERGE=skipped
+am|30|empty-over-env|out|AUTO_MERGE_REASON=autonomy=unset
+am|30|empty-over-env|log|
+am|30|empty-over-env|gh|
+mbr|30|empty-over-env|reason=ticket complexity unknown requires human merge
+mbr|30|empty-over-env|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|30|empty-over-env|UAT_URL=https://uat.example.test/app
+mbr|30|empty-over-env|BASE_BRANCH=develop
+mbr|30|empty-over-env|INTEGRATION_BRANCH=
+mbr|30|empty-over-env|TICKET_BRANCH=feat/tst-2
+mbr|30|empty-over-env|UAT_POLICY=per-ticket
+mbr|30|empty-over-env|AUTONOMY=
+mbr|30|empty-over-env|MERGE_POLICY=
+mbr|30|empty-over-env|TAP_LOG=@W@/log
+am|30|absent|rc|3
+am|30|absent|out|AUTO_MERGE=skipped
+am|30|absent|out|AUTO_MERGE_REASON=complexity=unset
+am|30|absent|log|
+am|30|absent|gh|
+mbr|30|absent|reason=ticket complexity unknown requires human merge
+mbr|30|absent|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|30|absent|UAT_URL=https://uat.example.test/app
+mbr|30|absent|BASE_BRANCH=develop
+mbr|30|absent|INTEGRATION_BRANCH=
+mbr|30|absent|TICKET_BRANCH=feat/tst-2
+mbr|30|absent|UAT_POLICY=per-ticket
+mbr|30|absent|AUTONOMY=semi-auto
+mbr|30|absent|MERGE_POLICY=
+mbr|30|absent|TAP_LOG=@W@/log
+am|30|flag-over-file|rc|3
+am|30|flag-over-file|out|AUTO_MERGE=skipped
+am|30|flag-over-file|out|AUTO_MERGE_REASON=complexity=unset
+am|30|flag-over-file|log|
+am|30|flag-over-file|gh|
+am|30|policy|rc|3
+am|30|policy|out|AUTO_MERGE=skipped
+am|30|policy|out|AUTO_MERGE_REASON=epic Branch Directive Merge Policy: manual requires human merge
+am|30|policy|log|META|pr-auto-merge|skip|MERGE_AUTHORIZATION: epic Branch Directive Merge Policy: manual requires human merge
+am|30|policy|gh|
+mbr|30|policy|reason=epic Branch Directive Merge Policy: manual requires human merge
+mbr|30|policy|REPOS_ROOT=@W@/root dir $x 'q'
+mbr|30|policy|UAT_URL=https://uat.example.test/app
+mbr|30|policy|BASE_BRANCH=develop
+mbr|30|policy|INTEGRATION_BRANCH=
+mbr|30|policy|TICKET_BRANCH=feat/tst-2
+mbr|30|policy|UAT_POLICY=per-ticket
+mbr|30|policy|AUTONOMY=semi-auto
+mbr|30|policy|MERGE_POLICY=manual
+mbr|30|policy|TAP_LOG=@W@/log

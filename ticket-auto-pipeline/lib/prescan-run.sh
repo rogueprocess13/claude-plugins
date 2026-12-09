@@ -157,7 +157,7 @@ _pr_gate() {
   fi
 
   local check_sh="${PRESCAN_CHECK_SH:-$_PR_DIR/prescan-check.sh}"
-  local skipping=false repo slug out PRESCAN_STATUS lock_file
+  local skipping=false repo slug out PRESCAN_STATUS lock_file KV_READ_SEEN=""
   [ -z "$_pr_after" ] || skipping=true
   trap _pr_release EXIT
   for repo in "${repos[@]}"; do
@@ -168,7 +168,14 @@ _pr_gate() {
     slug=$(basename "$repo" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9]/-/g')
     PRESCAN_STATUS=""
     out=$(bash "$check_sh" "$repo" --repos-root "$_pr_repos_root" --branch "$_pr_branch" 2>/dev/null) || true
-    eval "$(printf '%s\n' "$out" | grep '^PRESCAN_STATUS=' | tail -1)" 2>/dev/null || PRESCAN_STATUS=""
+    # Read as text, never evaluated: the status is one of four plain words,
+    # which prescan-check.sh prints unquoted. Anything else (a quoted form, no
+    # line, no reader) falls to "unknown prescan status" below: no spawn.
+    # shellcheck source=ticket-tmp.sh
+    declare -f kv_read >/dev/null 2>&1 || source "$_PR_DIR/ticket-tmp.sh" 2>/dev/null || true
+    if declare -f kv_read >/dev/null 2>&1; then
+      kv_read PRESCAN_STATUS <<<"$out"
+    fi
     case "${PRESCAN_STATUS}" in
     fresh)
       continue

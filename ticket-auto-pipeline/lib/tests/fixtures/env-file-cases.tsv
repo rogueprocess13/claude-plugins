@@ -1,0 +1,33 @@
+# env-file-cases.tsv — one grammar for the ticket env file, two readers:
+# ticket_env_read (lib/ticket-tmp.sh; lib/tests/test-kv-read.sh) and fleetd's
+# phase_dispatch._parse_env_file (fleetd/tests/test_env_file_cases.py).
+# Columns (tab-separated): case name; the file's text; what the reader gives
+# for the name V: `set:<value>` or `absent`.
+# The text and the value are written with printf %b escapes: \\ is one
+# backslash, \t a tab, \n a newline, \r a carriage return.
+plain	export V="abc"	set:abc
+empty	export V=""	set:
+spaces	export V="a b  c"	set:a b  c
+escaped-quote	export V="a\\"b"	set:a"b
+escaped-dollar	export V="\\$HOME"	set:$HOME
+escaped-backtick	export V="\\`id\\`"	set:`id`
+escaped-backslash	export V="a\\\\b"	set:a\\b
+backslash-other-char	export V="a\\nb"	set:a\\nb
+trailing-escaped-backslash	export V="end\\\\"	set:end\\
+bare-dollar-is-text	export V="$HOME"	set:$HOME
+command-text-is-text	export V="$(id)"	set:$(id)
+equals-in-value	export V="k=v=w"	set:k=v=w
+non-ascii	export V="café"	set:café
+inner-quote	export V="a"b"	set:a"b
+blanks-after-quote	export V="x"  	set:x
+tab-after-export	export\tV="x"	set:x
+cr-at-line-end	export V="x"\r	set:x
+last-line-wins	export V="1"\nexport V="2"	set:2
+other-name-only	export W="x"	absent
+no-export	V="x"	absent
+no-quotes	export V=x	absent
+single-quotes	export V='x'	absent
+text-after-quote	export V="x" # note	absent
+indented	  export V="x"	absent
+comment-line	# export V="x"	absent
+command-line	touch marker; V="x"	absent

@@ -39,7 +39,7 @@ DD="ticket-auto-pipeline/lib/tests/test-diagram-drift.sh ticket-auto-pipeline/li
 SR=ticket-auto-pipeline/lib/tests/test-skill-references.sh
 TC=ticket-auto-pipeline/lib/tests/test-ticket-create.sh
 EG=scripts/tests/test-eval-grade.sh
-ER="scripts/tests/test-check-eval-stamp.sh $EG scripts/tests/test-eval-render.sh scripts/tests/test-plugin-update-e2e.sh scripts/tests/test-shared-copies.sh"
+ER="scripts/tests/test-check-eval-stamp.sh $EG scripts/tests/test-eval-render.sh scripts/tests/test-no-eval-source.sh scripts/tests/test-plugin-update-e2e.sh scripts/tests/test-shared-copies.sh"
 
 echo "=== one changed path ==="
 expect "grill-me: itself, ticket-planner and the scans" \
