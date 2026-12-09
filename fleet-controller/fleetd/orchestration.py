@@ -452,11 +452,12 @@ def _last_log_msg(log_file, needle):
     Joined rather than `cut -f5`: a message containing a pipe would otherwise
     be silently truncated, which is the pipeline log's oldest sharp edge.
     """
-    try:
-        lines = Path(log_file).read_text().splitlines()
-    except (OSError, TypeError):
+    if not log_file:
         return ''
-    for line in reversed(lines):
+    read = worker_file.log_lines_path(log_file)
+    if not read.ok:
+        return ''
+    for line in reversed(read.data):
         if needle in line:
             parts = line.split('|')
             return '|'.join(parts[4:]).strip() if len(parts) > 4 else ''
@@ -469,15 +470,11 @@ def _autonomy_rank(mode):
 
 def _log_text(log_file):
     """The pipeline log's text, or None when it cannot be read."""
-    try:
-        path = Path(log_file)
-        if not log_file or not path.is_file():
-            return None
-        # newline='' keeps a CR: bash reads `Smooth\r` as not Smooth.
-        with open(path, newline='') as fh:
-            return fh.read()
-    except (OSError, TypeError, ValueError):
+    if not log_file:
         return None
+    # newline='' keeps a CR: bash reads `Smooth\r` as not Smooth.
+    read = worker_file.log_text_path(log_file, newline='')
+    return read.data if read.ok else None
 
 
 def effective_autonomy(log_file, lib_dir=None, timeout=15, env=None):

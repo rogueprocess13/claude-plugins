@@ -12,6 +12,8 @@ Reader:
     read_one_shot(dirfd, name, limit)   a whole file, refused when larger
     read_json(dirfd, name, limit, kind) the same, parsed as JSON data
     read_tail(dirfd, name, window)      the last `window` bytes of a log
+    LogLines(path, limit)               a log's lines, one at a time
+    log_lines_path / log_text_path      a log as a list of lines / as text
 
   The name is opened relative to a directory descriptor with `O_NOFOLLOW`
   and `O_NONBLOCK`, then checked with `fstat`: a regular file only. A link,
@@ -57,6 +59,7 @@ Stdlib only.
 """
 
 import errno
+import io
 import json
 import os
 import secrets
@@ -88,6 +91,9 @@ ERROR = 'error'                # any other OS error
 ONE_SHOT_LIMIT = 1024 * 1024          # a manifest, a hook record
 CAPTURE_LIMIT = 64 * 1024 * 1024      # a worker output capture read whole
 TAIL_WINDOW = 8 * 1024 * 1024         # the tail of an append log
+LOG_READ_LIMIT = 64 * 1024 * 1024     # a log read from its first line
+LOG_READ_SETTING = 'FLEET_LOG_READ_LIMIT_MB'
+_LOG_CHUNK = 64 * 1024                # the buffer of a line-by-line read
 
 _READ_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
 _APPEND_FLAGS = (os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW
@@ -462,6 +468,292 @@ def read_tail_text_path(path, window=None):
 def read_capture_text_path(path, window=None, limit=None):
     return _with_parent(
         path, lambda d, n: read_capture_text(d, n, window, limit, where=path))
+
+
+# ── Logs read from the first line ───────────────────────────────────────────
+#
+# A count, a sum or a "which came last" over a whole log cannot use the tail
+# window. These readers open the log once, with the same refusals as every
+# other reader, and stop at a byte limit (`FLEET_LOG_READ_LIMIT_MB`, 64 by
+# default). Text is UTF-8 with bad bytes replaced; line ends are read as a
+# text-mode `open()` reads them, so honest input gives what `for line in f`
+# and `Path.read_text().splitlines()` gave.
+
+_limit_cache = None
+
+
+def log_read_limit(environ=None):
+    """The byte limit for a log read from its first line. Read from
+    `FLEET_LOG_READ_LIMIT_MB` once per process (a whole number of MiB, 1 or
+    more); a value that is not one gives the default and one stderr line.
+    A call with `environ` reads that mapping and caches nothing."""
+    global _limit_cache
+    if environ is None and _limit_cache is not None:
+        return _limit_cache
+    raw = (os.environ if environ is None else environ).get(LOG_READ_SETTING)
+    limit = LOG_READ_LIMIT
+    if raw is not None and str(raw).strip() != '':
+        text = str(raw).strip()
+        if text.isascii() and text.isdigit() and int(text) >= 1:
+            limit = int(text) * 1024 * 1024
+        else:
+            _say(('log-read-limit', text[:40]),
+                 f'fleetd: {LOG_READ_SETTING} is not a whole number of MiB, '
+                 f'1 or more; the default {LOG_READ_LIMIT // (1024 * 1024)} '
+                 f'is used')
+    if environ is None:
+        _limit_cache = limit
+    return limit
+
+
+class _CappedRaw(io.RawIOBase):
+    """The descriptor as a raw stream that gives at most `limit` + 1 bytes.
+    `over` is set once the byte after the limit was read; `failed` when a
+    read raised. Neither raises to the reader above."""
+
+    def __init__(self, fd, limit):
+        super().__init__()
+        self._fd = fd
+        self._left = limit + 1
+        self.over = False
+        self.failed = False
+
+    def readable(self):
+        return True
+
+    def readinto(self, buf):
+        if self._left <= 0 or self._fd is None:
+            return 0
+        try:
+            data = os.read(self._fd, min(len(buf), self._left))
+        except OSError:
+            self.failed = True
+            return 0
+        self._left -= len(data)
+        if self._left <= 0:
+            self.over = True
+        buf[:len(data)] = data
+        return len(data)
+
+    def close(self):
+        if self._fd is not None:
+            try:
+                os.close(self._fd)
+            except OSError:
+                pass
+            self._fd = None
+        super().close()
+
+
+# The newest reason each log path was refused for, kept so that the
+# supervisor can hold the ticket the file belongs to (see `unreadable()`).
+# A path leaves the table at its next good read, or when it is gone.
+_unreadable = {}
+_UNREADABLE_MAX = 512
+
+
+def _note(path, reason):
+    try:
+        key = os.fspath(path)
+    except TypeError:
+        return
+    if not isinstance(key, str):
+        return
+    if reason in ('', ABSENT):
+        _unreadable.pop(key, None)
+        return
+    if key in _unreadable or len(_unreadable) < _UNREADABLE_MAX:
+        _unreadable[key] = reason
+
+
+def unreadable():
+    """{path: reason} for every log a reader of this module refused and has
+    not read since. A missing file is never in it."""
+    return dict(_unreadable)
+
+
+def forget_unreadable(path):
+    _unreadable.pop(str(path), None)
+
+
+class LogLines:
+    """The lines of a log, one at a time, in constant memory.
+
+        log = LogLines(path)
+        for line in log:        # as `for line in open(path)` gives them
+            ...
+        if log.reason:          # '' when the whole file was read
+            ...                 # absent, link, not-regular, oversize, error
+
+    The file is opened when the object is made, so `reason` is already set
+    for a file that is not there or is refused. `oversize` can also come
+    during the loop, when the file grew past the limit: a caller that sums
+    or counts must check `reason` after the loop and drop its partial
+    result. Nothing here raises. `newline` is the `open()` argument: None
+    turns CR LF and CR into LF, '' keeps them.
+    """
+
+    def __init__(self, path, limit=None, newline=None, what='log read'):
+        self.path = path
+        self.reason = ''
+        self._text = None
+        self._raw = None
+        self._what = what
+        limit = log_read_limit() if limit is None else limit
+        try:
+            opened = _with_parent(
+                path, lambda d, n: self._open(d, n, limit, newline))
+        except (OSError, TypeError, ValueError):
+            opened = _no(ERROR)
+        if not opened.ok:
+            self._refuse(opened.reason)
+
+    def _open(self, dirfd, name, limit, newline):
+        fd, st = _open_regular(dirfd, name)
+        if fd is None:
+            return st
+        if st.st_nlink > 1:
+            warn_hard_link('the read', self.path)
+        if st.st_size > limit:
+            os.close(fd)
+            return _no(OVERSIZE)
+        self._raw = _CappedRaw(fd, limit)
+        self._text = io.TextIOWrapper(
+            io.BufferedReader(self._raw, _LOG_CHUNK), encoding='utf-8',
+            errors='replace', newline=newline)
+        return _ok()
+
+    def _refuse(self, reason):
+        self.reason = reason
+        self.close()
+        _note(self.path, reason)
+        if reason != ABSENT:
+            report(self._what, self.path, reason)
+
+    @property
+    def ok(self):
+        return not self.reason
+
+    def _settle(self):
+        """After the last read: the reason, when the stream was cut."""
+        raw = self._raw
+        if raw is not None and raw.over:
+            self._refuse(OVERSIZE)
+        elif raw is not None and raw.failed:
+            self._refuse(ERROR)
+        else:
+            self.close()
+            _note(self.path, '')
+
+    def __iter__(self):
+        text = self._text
+        if text is None:
+            return
+        try:
+            for line in text:
+                yield line
+        except (OSError, ValueError):
+            self._refuse(ERROR)
+            return
+        self._settle()
+
+    def read(self):
+        """The rest of the file as one text, or None when it is refused."""
+        text = self._text
+        if text is None:
+            return None
+        try:
+            data = text.read()
+        except (OSError, ValueError, MemoryError):
+            self._refuse(ERROR)
+            return None
+        self._settle()
+        return None if self.reason else data
+
+    def close(self):
+        text, self._text = self._text, None
+        if text is not None:
+            try:
+                text.close()
+            except (OSError, ValueError):
+                pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+        return False
+
+
+def log_text_path(path, limit=None, newline=None, what='log read'):
+    """The whole log as text: what `Path.read_text()` gave for honest
+    input. Refused over the limit; the text is held in memory, so use
+    `LogLines` for a count or a sum."""
+    log = LogLines(path, limit, newline, what)
+    data = log.read()
+    if data is None:
+        return _no(log.reason or ERROR)
+    return _ok(data)
+
+
+def log_lines_path(path, limit=None, what='log read'):
+    """The whole log as a list of lines without their line ends: what
+    `Path.read_text().splitlines()` gave for honest input."""
+    result = log_text_path(path, limit, None, what)
+    if not result.ok:
+        return result
+    return _ok(result.data.splitlines())
+
+
+def log_lines(path, limit=None, what='log read'):
+    """`log_lines_path` for a caller whose "cannot read" value is no lines:
+    a list, empty for no path, a missing file and a refused one."""
+    if not path:
+        return []
+    result = log_lines_path(path, limit, what)
+    return result.data if result.ok else []
+
+
+def log_tail_lines(path, window=None, what='log read'):
+    """The lines of the log's last `window` bytes (`read_tail_text`), for a
+    reader whose answer is at the end of the file. A list, empty for no
+    path, a missing file and a refused one. A refusal is reported and
+    noted for `unreadable()`; a good read clears no note, because the tail
+    of a log over the read limit is still readable."""
+    if not path:
+        return []
+    try:
+        result = read_tail_text_path(path, window)
+    except (OSError, TypeError, ValueError):
+        result = _no(ERROR)
+    if not result.ok:
+        _note(path, result.reason)
+        if result.reason != ABSENT:
+            report(what, path, result.reason)
+        return []
+    return result.data.splitlines()
+
+
+def probe_log_path(path, limit=None):
+    """Whether a log could be read now, without reading it: `Result` with
+    `data` the size in bytes, or the reason. A missing file is `absent`."""
+    limit = log_read_limit() if limit is None else limit
+
+    def _probe(dirfd, name):
+        fd, st = _open_regular(dirfd, name)
+        if fd is None:
+            return st
+        os.close(fd)
+        if st.st_size > limit:
+            return _no(OVERSIZE)
+        return _ok(st.st_size)
+    try:
+        result = _with_parent(path, _probe)
+    except (OSError, TypeError, ValueError):
+        result = _no(ERROR)
+    _note(path, '' if result.ok else result.reason)
+    return result
 
 
 # ── Writer ──────────────────────────────────────────────────────────────────

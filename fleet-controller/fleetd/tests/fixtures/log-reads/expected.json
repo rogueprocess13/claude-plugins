@@ -1,0 +1,1834 @@
+{
+ "absent": {
+  "gate_hold._count_gate_fetch_probe_attempts": 0,
+  "gate_hold._gate_passed_since_hold": [
+   false,
+   false
+  ],
+  "gate_hold._gate_stop_recorded_for_hold": [
+   false,
+   false,
+   false
+  ],
+  "gate_hold._run_gate_probe": [
+   0,
+   [
+    "2026-01-01T00:01:00Z|GATE|gate|done|probe"
+   ],
+   ""
+  ],
+  "orchestration._last_log_msg": [
+   "",
+   "",
+   "",
+   ""
+  ],
+  "orchestration._log_text": null,
+  "phase_dispatch._parse_env_file": {},
+  "phase_dispatch.last_activity_epoch": null,
+  "phase_dispatch.needs_retro": [
+   true,
+   [
+    "no VERIFY PASS + PR-REVIEW OK"
+   ],
+   false
+  ],
+  "phase_dispatch.read_verify_ctl": [],
+  "pusher._outbox_tail_seq": 0,
+  "pusher._read_outbox_entries": [
+   [],
+   []
+  ],
+  "supervisor log lines (every Supervisor method)": [],
+  "supervisor loop counters": "{'RECONCILE_CYCLE': 0, 'ITERATION': 0, 'PR_FEEDBACK_CYCLE': 0, 'VERIFY_ATTEMPTS': 0}",
+  "supervisor offset slice": [],
+  "supervisor._count_log_lines": 0,
+  "supervisor._find_unreleased_gate_hold": null,
+  "supervisor._find_unreleased_human_hold": null,
+  "supervisor._foreign_run_for_tid": [
+   false,
+   "",
+   "no open bracket"
+  ],
+  "supervisor._last_run_id_for_generation": [
+   null,
+   null
+  ],
+  "supervisor._log_reached_terminal": false,
+  "supervisor._open_run_id": "MINTED",
+  "supervisor._read_confidence_actual": null,
+  "supervisor._sum_tokens": 0
+ },
+ "done-crlf-nl": {
+  "gate_hold._count_gate_fetch_probe_attempts": 2,
+  "gate_hold._gate_passed_since_hold": [
+   true,
+   false
+  ],
+  "gate_hold._gate_stop_recorded_for_hold": [
+   true,
+   false,
+   false
+  ],
+  "gate_hold._run_gate_probe": [
+   0,
+   [
+    "2026-01-01T00:01:00Z|GATE|gate|done|probe"
+   ],
+   "2026-01-01T00:00:00Z|META|schema|info|1\n2026-01-01T00:00:01Z|META|run-id|info|{\"run_id\": \"TST-1-r1\", \"gen\": 3}\n2026-01-01T00:00:02Z|META|autonomy|info|auto\n2026-01-01T00:00:03Z|APPRAISE|appraise|start|\n2026-01-01T00:00:04Z|META|tokens|info|APPRAISE:100/20/3|elapsed_ms=5\n2026-01-01T00:00:05Z|APPRAISE|appraise|done|ok\n2026-01-01T00:00:06Z|META|human-hold|info|{\"parse_status\": \"ok\", \"reason\": \"a caf\u00e9 question\", \"blocks\": \"x\", \"questions\": []}\n2026-01-01T00:00:07Z|META|gate-held|info|held\n2026-01-01T00:00:08Z|META|gate-fetch-probe|fail|one\n2026-01-01T00:00:09Z|META|gate-fetch-probe|fail|two\n2026-01-01T00:00:10Z|GATE|gate|fail|held: complex\n2026-01-01T00:00:11Z|META|human-hold-released|info|r\n2026-01-01T00:00:12Z|GATE|gate|done|auto-approved\n2026-01-01T00:00:13Z|META|gate-stop|fail|SOME_CODE \u2014 hold H1\n2026-01-01T00:00:14Z|META|tokens|info|IMPLEMENT:7/8/9\n2026-01-01T00:00:15Z|VERIFY|verify|fail|attempt 1\n2026-01-01T00:00:16Z|VERIFY|verify|done|PASS\n2026-01-01T00:00:17Z|PR-REVIEW|pr-review|done|OK\n2026-01-01T00:00:18Z|META|outcome-label|info|Smooth\n2026-01-01T00:00:19Z|PR-REVIEW|checkout-pr|done|42\n2026-01-01T00:00:20Z|META|branch-context|info|a|b\n2026-01-01T00:00:21Z|META|planner-feedback|info|{\"confidence_actual\": 0.5}\n2026-01-01T00:00:22Z|META|outcome|info|done: ok\n2026-01-01T00:00:23Z|META|worker-exit|done|code=0\n"
+  ],
+  "orchestration._last_log_msg": [
+   "Smooth",
+   "42",
+   "a|b",
+   ""
+  ],
+  "orchestration._log_text": "2026-01-01T00:00:00Z|META|schema|info|1\r\n2026-01-01T00:00:01Z|META|run-id|info|{\"run_id\": \"TST-1-r1\", \"gen\": 3}\r\n2026-01-01T00:00:02Z|META|autonomy|info|auto\r\n2026-01-01T00:00:03Z|APPRAISE|appraise|start|\r\n2026-01-01T00:00:04Z|META|tokens|info|APPRAISE:100/20/3|elapsed_ms=5\r\n2026-01-01T00:00:05Z|APPRAISE|appraise|done|ok\r\n2026-01-01T00:00:06Z|META|human-hold|info|{\"parse_status\": \"ok\", \"reason\": \"a caf\u00e9 question\", \"blocks\": \"x\", \"questions\": []}\r\n2026-01-01T00:00:07Z|META|gate-held|info|held\r\n2026-01-01T00:00:08Z|META|gate-fetch-probe|fail|one\r\n2026-01-01T00:00:09Z|META|gate-fetch-probe|fail|two\r\n2026-01-01T00:00:10Z|GATE|gate|fail|held: complex\r\n2026-01-01T00:00:11Z|META|human-hold-released|info|r\r\n2026-01-01T00:00:12Z|GATE|gate|done|auto-approved\r\n2026-01-01T00:00:13Z|META|gate-stop|fail|SOME_CODE \u2014 hold H1\r\n2026-01-01T00:00:14Z|META|tokens|info|IMPLEMENT:7/8/9\r\n2026-01-01T00:00:15Z|VERIFY|verify|fail|attempt 1\r\n2026-01-01T00:00:16Z|VERIFY|verify|done|PASS\r\n2026-01-01T00:00:17Z|PR-REVIEW|pr-review|done|OK\r\n2026-01-01T00:00:18Z|META|outcome-label|info|Smooth\r\n2026-01-01T00:00:19Z|PR-REVIEW|checkout-pr|done|42\r\n2026-01-01T00:00:20Z|META|branch-context|info|a|b\r\n2026-01-01T00:00:21Z|META|planner-feedback|info|{\"confidence_actual\": 0.5}\r\n2026-01-01T00:00:22Z|META|outcome|info|done: ok\r\n2026-01-01T00:00:23Z|META|worker-exit|done|code=0\r\n",
+  "phase_dispatch._parse_env_file": {
+   "REPOS_ROOT": "/srv/a b",
+   "X": "q\"r"
+  },
+  "phase_dispatch.last_activity_epoch": 1767225609.0,
+  "phase_dispatch.needs_retro": [
+   true,
+   [
+    "gate-stop fired",
+    "heartbeat fallback event",
+    "VERIFY fail"
+   ],
+   true
+  ],
+  "phase_dispatch.read_verify_ctl": [
+   "reset 1",
+   "close 2"
+  ],
+  "pusher._outbox_tail_seq": 4,
+  "pusher._read_outbox_entries": [
+   [
+    {
+     "data": {
+      "reason": "complex"
+     },
+     "event": "gate-held",
+     "idem": "a",
+     "seq": 1,
+     "tid": "TST-1"
+    },
+    {
+     "data": {},
+     "event": "gate-released",
+     "seq": 2,
+     "tid": "TST-1"
+    },
+    {
+     "data": {
+      "reason": "complex"
+     },
+     "event": "gate-held",
+     "idem": "b",
+     "seq": 3,
+     "tid": "TST-1"
+    },
+    {
+     "data": {
+      "n": "\u00e9"
+     },
+     "event": "pr-opened",
+     "seq": 4,
+     "tid": "TST-1"
+    }
+   ],
+   [
+    {
+     "data": {
+      "reason": "complex"
+     },
+     "event": "gate-held",
+     "idem": "b",
+     "seq": 3,
+     "tid": "TST-1"
+    },
+    {
+     "data": {
+      "n": "\u00e9"
+     },
+     "event": "pr-opened",
+     "seq": 4,
+     "tid": "TST-1"
+    }
+   ]
+  ],
+  "supervisor log lines (every Supervisor method)": [
+   "2026-01-01T00:00:00Z|META|schema|info|1",
+   "2026-01-01T00:00:01Z|META|run-id|info|{\"run_id\": \"TST-1-r1\", \"gen\": 3}",
+   "2026-01-01T00:00:02Z|META|autonomy|info|auto",
+   "2026-01-01T00:00:03Z|APPRAISE|appraise|start|",
+   "2026-01-01T00:00:04Z|META|tokens|info|APPRAISE:100/20/3|elapsed_ms=5",
+   "2026-01-01T00:00:05Z|APPRAISE|appraise|done|ok",
+   "2026-01-01T00:00:06Z|META|human-hold|info|{\"parse_status\": \"ok\", \"reason\": \"a caf\u00e9 question\", \"blocks\": \"x\", \"questions\": []}",
+   "2026-01-01T00:00:07Z|META|gate-held|info|held",
+   "2026-01-01T00:00:08Z|META|gate-fetch-probe|fail|one",
+   "2026-01-01T00:00:09Z|META|gate-fetch-probe|fail|two",
+   "2026-01-01T00:00:10Z|GATE|gate|fail|held: complex",
+   "2026-01-01T00:00:11Z|META|human-hold-released|info|r",
+   "2026-01-01T00:00:12Z|GATE|gate|done|auto-approved",
+   "2026-01-01T00:00:13Z|META|gate-stop|fail|SOME_CODE \u2014 hold H1",
+   "2026-01-01T00:00:14Z|META|tokens|info|IMPLEMENT:7/8/9",
+   "2026-01-01T00:00:15Z|VERIFY|verify|fail|attempt 1",
+   "2026-01-01T00:00:16Z|VERIFY|verify|done|PASS",
+   "2026-01-01T00:00:17Z|PR-REVIEW|pr-review|done|OK",
+   "2026-01-01T00:00:18Z|META|outcome-label|info|Smooth",
+   "2026-01-01T00:00:19Z|PR-REVIEW|checkout-pr|done|42",
+   "2026-01-01T00:00:20Z|META|branch-context|info|a|b",
+   "2026-01-01T00:00:21Z|META|planner-feedback|info|{\"confidence_actual\": 0.5}",
+   "2026-01-01T00:00:22Z|META|outcome|info|done: ok",
+   "2026-01-01T00:00:23Z|META|worker-exit|done|code=0"
+  ],
+  "supervisor loop counters": "{'RECONCILE_CYCLE': 0, 'ITERATION': 0, 'PR_FEEDBACK_CYCLE': 0, 'VERIFY_ATTEMPTS': 1}",
+  "supervisor offset slice": [],
+  "supervisor._count_log_lines": 24,
+  "supervisor._find_unreleased_gate_hold": null,
+  "supervisor._find_unreleased_human_hold": null,
+  "supervisor._foreign_run_for_tid": [
+   false,
+   "",
+   "no open bracket"
+  ],
+  "supervisor._last_run_id_for_generation": [
+   "TST-1-r1",
+   null
+  ],
+  "supervisor._log_reached_terminal": true,
+  "supervisor._open_run_id": "MINTED",
+  "supervisor._read_confidence_actual": 0.5,
+  "supervisor._sum_tokens": 147
+ },
+ "done-crlf-nonl": {
+  "gate_hold._count_gate_fetch_probe_attempts": 2,
+  "gate_hold._gate_passed_since_hold": [
+   true,
+   false
+  ],
+  "gate_hold._gate_stop_recorded_for_hold": [
+   true,
+   false,
+   false
+  ],
+  "gate_hold._run_gate_probe": [
+   0,
+   [
+    "2026-01-01T00:01:00Z|GATE|gate|done|probe"
+   ],
+   "2026-01-01T00:00:00Z|META|schema|info|1\n2026-01-01T00:00:01Z|META|run-id|info|{\"run_id\": \"TST-1-r1\", \"gen\": 3}\n2026-01-01T00:00:02Z|META|autonomy|info|auto\n2026-01-01T00:00:03Z|APPRAISE|appraise|start|\n2026-01-01T00:00:04Z|META|tokens|info|APPRAISE:100/20/3|elapsed_ms=5\n2026-01-01T00:00:05Z|APPRAISE|appraise|done|ok\n2026-01-01T00:00:06Z|META|human-hold|info|{\"parse_status\": \"ok\", \"reason\": \"a caf\u00e9 question\", \"blocks\": \"x\", \"questions\": []}\n2026-01-01T00:00:07Z|META|gate-held|info|held\n2026-01-01T00:00:08Z|META|gate-fetch-probe|fail|one\n2026-01-01T00:00:09Z|META|gate-fetch-probe|fail|two\n2026-01-01T00:00:10Z|GATE|gate|fail|held: complex\n2026-01-01T00:00:11Z|META|human-hold-released|info|r\n2026-01-01T00:00:12Z|GATE|gate|done|auto-approved\n2026-01-01T00:00:13Z|META|gate-stop|fail|SOME_CODE \u2014 hold H1\n2026-01-01T00:00:14Z|META|tokens|info|IMPLEMENT:7/8/9\n2026-01-01T00:00:15Z|VERIFY|verify|fail|attempt 1\n2026-01-01T00:00:16Z|VERIFY|verify|done|PASS\n2026-01-01T00:00:17Z|PR-REVIEW|pr-review|done|OK\n2026-01-01T00:00:18Z|META|outcome-label|info|Smooth\n2026-01-01T00:00:19Z|PR-REVIEW|checkout-pr|done|42\n2026-01-01T00:00:20Z|META|branch-context|info|a|b\n2026-01-01T00:00:21Z|META|planner-feedback|info|{\"confidence_actual\": 0.5}\n2026-01-01T00:00:22Z|META|outcome|info|done: ok\n2026-01-01T00:00:23Z|META|worker-exit|done|code=0\n"
+  ],
+  "orchestration._last_log_msg": [
+   "Smooth",
+   "42",
+   "a|b",
+   ""
+  ],
+  "orchestration._log_text": "2026-01-01T00:00:00Z|META|schema|info|1\r\n2026-01-01T00:00:01Z|META|run-id|info|{\"run_id\": \"TST-1-r1\", \"gen\": 3}\r\n2026-01-01T00:00:02Z|META|autonomy|info|auto\r\n2026-01-01T00:00:03Z|APPRAISE|appraise|start|\r\n2026-01-01T00:00:04Z|META|tokens|info|APPRAISE:100/20/3|elapsed_ms=5\r\n2026-01-01T00:00:05Z|APPRAISE|appraise|done|ok\r\n2026-01-01T00:00:06Z|META|human-hold|info|{\"parse_status\": \"ok\", \"reason\": \"a caf\u00e9 question\", \"blocks\": \"x\", \"questions\": []}\r\n2026-01-01T00:00:07Z|META|gate-held|info|held\r\n2026-01-01T00:00:08Z|META|gate-fetch-probe|fail|one\r\n2026-01-01T00:00:09Z|META|gate-fetch-probe|fail|two\r\n2026-01-01T00:00:10Z|GATE|gate|fail|held: complex\r\n2026-01-01T00:00:11Z|META|human-hold-released|info|r\r\n2026-01-01T00:00:12Z|GATE|gate|done|auto-approved\r\n2026-01-01T00:00:13Z|META|gate-stop|fail|SOME_CODE \u2014 hold H1\r\n2026-01-01T00:00:14Z|META|tokens|info|IMPLEMENT:7/8/9\r\n2026-01-01T00:00:15Z|VERIFY|verify|fail|attempt 1\r\n2026-01-01T00:00:16Z|VERIFY|verify|done|PASS\r\n2026-01-01T00:00:17Z|PR-REVIEW|pr-review|done|OK\r\n2026-01-01T00:00:18Z|META|outcome-label|info|Smooth\r\n2026-01-01T00:00:19Z|PR-REVIEW|checkout-pr|done|42\r\n2026-01-01T00:00:20Z|META|branch-context|info|a|b\r\n2026-01-01T00:00:21Z|META|planner-feedback|info|{\"confidence_actual\": 0.5}\r\n2026-01-01T00:00:22Z|META|outcome|info|done: ok\r\n2026-01-01T00:00:23Z|META|worker-exit|done|code=0",
+  "phase_dispatch._parse_env_file": {
+   "REPOS_ROOT": "/srv/a b",
+   "X": "q\"r"
+  },
+  "phase_dispatch.last_activity_epoch": 1767225609.0,
+  "phase_dispatch.needs_retro": [
+   true,
+   [
+    "gate-stop fired",
+    "heartbeat fallback event",
+    "VERIFY fail"
+   ],
+   true
+  ],
+  "phase_dispatch.read_verify_ctl": [
+   "reset 1",
+   "close 2"
+  ],
+  "pusher._outbox_tail_seq": 4,
+  "pusher._read_outbox_entries": [
+   [
+    {
+     "data": {
+      "reason": "complex"
+     },
+     "event": "gate-held",
+     "idem": "a",
+     "seq": 1,
+     "tid": "TST-1"
+    },
+    {
+     "data": {},
+     "event": "gate-released",
+     "seq": 2,
+     "tid": "TST-1"
+    },
+    {
+     "data": {
+      "reason": "complex"
+     },
+     "event": "gate-held",
+     "idem": "b",
+     "seq": 3,
+     "tid": "TST-1"
+    },
+    {
+     "data": {
+      "n": "\u00e9"
+     },
+     "event": "pr-opened",
+     "seq": 4,
+     "tid": "TST-1"
+    }
+   ],
+   [
+    {
+     "data": {
+      "reason": "complex"
+     },
+     "event": "gate-held",
+     "idem": "b",
+     "seq": 3,
+     "tid": "TST-1"
+    },
+    {
+     "data": {
+      "n": "\u00e9"
+     },
+     "event": "pr-opened",
+     "seq": 4,
+     "tid": "TST-1"
+    }
+   ]
+  ],
+  "supervisor log lines (every Supervisor method)": [
+   "2026-01-01T00:00:00Z|META|schema|info|1",
+   "2026-01-01T00:00:01Z|META|run-id|info|{\"run_id\": \"TST-1-r1\", \"gen\": 3}",
+   "2026-01-01T00:00:02Z|META|autonomy|info|auto",
+   "2026-01-01T00:00:03Z|APPRAISE|appraise|start|",
+   "2026-01-01T00:00:04Z|META|tokens|info|APPRAISE:100/20/3|elapsed_ms=5",
+   "2026-01-01T00:00:05Z|APPRAISE|appraise|done|ok",
+   "2026-01-01T00:00:06Z|META|human-hold|info|{\"parse_status\": \"ok\", \"reason\": \"a caf\u00e9 question\", \"blocks\": \"x\", \"questions\": []}",
+   "2026-01-01T00:00:07Z|META|gate-held|info|held",
+   "2026-01-01T00:00:08Z|META|gate-fetch-probe|fail|one",
+   "2026-01-01T00:00:09Z|META|gate-fetch-probe|fail|two",
+   "2026-01-01T00:00:10Z|GATE|gate|fail|held: complex",
+   "2026-01-01T00:00:11Z|META|human-hold-released|info|r",
+   "2026-01-01T00:00:12Z|GATE|gate|done|auto-approved",
+   "2026-01-01T00:00:13Z|META|gate-stop|fail|SOME_CODE \u2014 hold H1",
+   "2026-01-01T00:00:14Z|META|tokens|info|IMPLEMENT:7/8/9",
+   "2026-01-01T00:00:15Z|VERIFY|verify|fail|attempt 1",
+   "2026-01-01T00:00:16Z|VERIFY|verify|done|PASS",
+   "2026-01-01T00:00:17Z|PR-REVIEW|pr-review|done|OK",
+   "2026-01-01T00:00:18Z|META|outcome-label|info|Smooth",
+   "2026-01-01T00:00:19Z|PR-REVIEW|checkout-pr|done|42",
+   "2026-01-01T00:00:20Z|META|branch-context|info|a|b",
+   "2026-01-01T00:00:21Z|META|planner-feedback|info|{\"confidence_actual\": 0.5}",
+   "2026-01-01T00:00:22Z|META|outcome|info|done: ok",
+   "2026-01-01T00:00:23Z|META|worker-exit|done|code=0"
+  ],
+  "supervisor loop counters": "{'RECONCILE_CYCLE': 0, 'ITERATION': 0, 'PR_FEEDBACK_CYCLE': 0, 'VERIFY_ATTEMPTS': 1}",
+  "supervisor offset slice": [],
+  "supervisor._count_log_lines": 24,
+  "supervisor._find_unreleased_gate_hold": null,
+  "supervisor._find_unreleased_human_hold": null,
+  "supervisor._foreign_run_for_tid": [
+   false,
+   "",
+   "no open bracket"
+  ],
+  "supervisor._last_run_id_for_generation": [
+   "TST-1-r1",
+   null
+  ],
+  "supervisor._log_reached_terminal": true,
+  "supervisor._open_run_id": "MINTED",
+  "supervisor._read_confidence_actual": 0.5,
+  "supervisor._sum_tokens": 147
+ },
+ "done-lf-nl": {
+  "gate_hold._count_gate_fetch_probe_attempts": 2,
+  "gate_hold._gate_passed_since_hold": [
+   true,
+   false
+  ],
+  "gate_hold._gate_stop_recorded_for_hold": [
+   true,
+   false,
+   false
+  ],
+  "gate_hold._run_gate_probe": [
+   0,
+   [
+    "2026-01-01T00:01:00Z|GATE|gate|done|probe"
+   ],
+   "2026-01-01T00:00:00Z|META|schema|info|1\n2026-01-01T00:00:01Z|META|run-id|info|{\"run_id\": \"TST-1-r1\", \"gen\": 3}\n2026-01-01T00:00:02Z|META|autonomy|info|auto\n2026-01-01T00:00:03Z|APPRAISE|appraise|start|\n2026-01-01T00:00:04Z|META|tokens|info|APPRAISE:100/20/3|elapsed_ms=5\n2026-01-01T00:00:05Z|APPRAISE|appraise|done|ok\n2026-01-01T00:00:06Z|META|human-hold|info|{\"parse_status\": \"ok\", \"reason\": \"a caf\u00e9 question\", \"blocks\": \"x\", \"questions\": []}\n2026-01-01T00:00:07Z|META|gate-held|info|held\n2026-01-01T00:00:08Z|META|gate-fetch-probe|fail|one\n2026-01-01T00:00:09Z|META|gate-fetch-probe|fail|two\n2026-01-01T00:00:10Z|GATE|gate|fail|held: complex\n2026-01-01T00:00:11Z|META|human-hold-released|info|r\n2026-01-01T00:00:12Z|GATE|gate|done|auto-approved\n2026-01-01T00:00:13Z|META|gate-stop|fail|SOME_CODE \u2014 hold H1\n2026-01-01T00:00:14Z|META|tokens|info|IMPLEMENT:7/8/9\n2026-01-01T00:00:15Z|VERIFY|verify|fail|attempt 1\n2026-01-01T00:00:16Z|VERIFY|verify|done|PASS\n2026-01-01T00:00:17Z|PR-REVIEW|pr-review|done|OK\n2026-01-01T00:00:18Z|META|outcome-label|info|Smooth\n2026-01-01T00:00:19Z|PR-REVIEW|checkout-pr|done|42\n2026-01-01T00:00:20Z|META|branch-context|info|a|b\n2026-01-01T00:00:21Z|META|planner-feedback|info|{\"confidence_actual\": 0.5}\n2026-01-01T00:00:22Z|META|outcome|info|done: ok\n2026-01-01T00:00:23Z|META|worker-exit|done|code=0\n"
+  ],
+  "orchestration._last_log_msg": [
+   "Smooth",
+   "42",
+   "a|b",
+   ""
+  ],
+  "orchestration._log_text": "2026-01-01T00:00:00Z|META|schema|info|1\n2026-01-01T00:00:01Z|META|run-id|info|{\"run_id\": \"TST-1-r1\", \"gen\": 3}\n2026-01-01T00:00:02Z|META|autonomy|info|auto\n2026-01-01T00:00:03Z|APPRAISE|appraise|start|\n2026-01-01T00:00:04Z|META|tokens|info|APPRAISE:100/20/3|elapsed_ms=5\n2026-01-01T00:00:05Z|APPRAISE|appraise|done|ok\n2026-01-01T00:00:06Z|META|human-hold|info|{\"parse_status\": \"ok\", \"reason\": \"a caf\u00e9 question\", \"blocks\": \"x\", \"questions\": []}\n2026-01-01T00:00:07Z|META|gate-held|info|held\n2026-01-01T00:00:08Z|META|gate-fetch-probe|fail|one\n2026-01-01T00:00:09Z|META|gate-fetch-probe|fail|two\n2026-01-01T00:00:10Z|GATE|gate|fail|held: complex\n2026-01-01T00:00:11Z|META|human-hold-released|info|r\n2026-01-01T00:00:12Z|GATE|gate|done|auto-approved\n2026-01-01T00:00:13Z|META|gate-stop|fail|SOME_CODE \u2014 hold H1\n2026-01-01T00:00:14Z|META|tokens|info|IMPLEMENT:7/8/9\n2026-01-01T00:00:15Z|VERIFY|verify|fail|attempt 1\n2026-01-01T00:00:16Z|VERIFY|verify|done|PASS\n2026-01-01T00:00:17Z|PR-REVIEW|pr-review|done|OK\n2026-01-01T00:00:18Z|META|outcome-label|info|Smooth\n2026-01-01T00:00:19Z|PR-REVIEW|checkout-pr|done|42\n2026-01-01T00:00:20Z|META|branch-context|info|a|b\n2026-01-01T00:00:21Z|META|planner-feedback|info|{\"confidence_actual\": 0.5}\n2026-01-01T00:00:22Z|META|outcome|info|done: ok\n2026-01-01T00:00:23Z|META|worker-exit|done|code=0\n",
+  "phase_dispatch._parse_env_file": {
+   "REPOS_ROOT": "/srv/a b",
+   "X": "q\"r"
+  },
+  "phase_dispatch.last_activity_epoch": 1767225609.0,
+  "phase_dispatch.needs_retro": [
+   true,
+   [
+    "gate-stop fired",
+    "heartbeat fallback event",
+    "VERIFY fail"
+   ],
+   true
+  ],
+  "phase_dispatch.read_verify_ctl": [
+   "reset 1",
+   "close 2"
+  ],
+  "pusher._outbox_tail_seq": 4,
+  "pusher._read_outbox_entries": [
+   [
+    {
+     "data": {
+      "reason": "complex"
+     },
+     "event": "gate-held",
+     "idem": "a",
+     "seq": 1,
+     "tid": "TST-1"
+    },
+    {
+     "data": {},
+     "event": "gate-released",
+     "seq": 2,
+     "tid": "TST-1"
+    },
+    {
+     "data": {
+      "reason": "complex"
+     },
+     "event": "gate-held",
+     "idem": "b",
+     "seq": 3,
+     "tid": "TST-1"
+    },
+    {
+     "data": {
+      "n": "\u00e9"
+     },
+     "event": "pr-opened",
+     "seq": 4,
+     "tid": "TST-1"
+    }
+   ],
+   [
+    {
+     "data": {
+      "reason": "complex"
+     },
+     "event": "gate-held",
+     "idem": "b",
+     "seq": 3,
+     "tid": "TST-1"
+    },
+    {
+     "data": {
+      "n": "\u00e9"
+     },
+     "event": "pr-opened",
+     "seq": 4,
+     "tid": "TST-1"
+    }
+   ]
+  ],
+  "supervisor log lines (every Supervisor method)": [
+   "2026-01-01T00:00:00Z|META|schema|info|1",
+   "2026-01-01T00:00:01Z|META|run-id|info|{\"run_id\": \"TST-1-r1\", \"gen\": 3}",
+   "2026-01-01T00:00:02Z|META|autonomy|info|auto",
+   "2026-01-01T00:00:03Z|APPRAISE|appraise|start|",
+   "2026-01-01T00:00:04Z|META|tokens|info|APPRAISE:100/20/3|elapsed_ms=5",
+   "2026-01-01T00:00:05Z|APPRAISE|appraise|done|ok",
+   "2026-01-01T00:00:06Z|META|human-hold|info|{\"parse_status\": \"ok\", \"reason\": \"a caf\u00e9 question\", \"blocks\": \"x\", \"questions\": []}",
+   "2026-01-01T00:00:07Z|META|gate-held|info|held",
+   "2026-01-01T00:00:08Z|META|gate-fetch-probe|fail|one",
+   "2026-01-01T00:00:09Z|META|gate-fetch-probe|fail|two",
+   "2026-01-01T00:00:10Z|GATE|gate|fail|held: complex",
+   "2026-01-01T00:00:11Z|META|human-hold-released|info|r",
+   "2026-01-01T00:00:12Z|GATE|gate|done|auto-approved",
+   "2026-01-01T00:00:13Z|META|gate-stop|fail|SOME_CODE \u2014 hold H1",
+   "2026-01-01T00:00:14Z|META|tokens|info|IMPLEMENT:7/8/9",
+   "2026-01-01T00:00:15Z|VERIFY|verify|fail|attempt 1",
+   "2026-01-01T00:00:16Z|VERIFY|verify|done|PASS",
+   "2026-01-01T00:00:17Z|PR-REVIEW|pr-review|done|OK",
+   "2026-01-01T00:00:18Z|META|outcome-label|info|Smooth",
+   "2026-01-01T00:00:19Z|PR-REVIEW|checkout-pr|done|42",
+   "2026-01-01T00:00:20Z|META|branch-context|info|a|b",
+   "2026-01-01T00:00:21Z|META|planner-feedback|info|{\"confidence_actual\": 0.5}",
+   "2026-01-01T00:00:22Z|META|outcome|info|done: ok",
+   "2026-01-01T00:00:23Z|META|worker-exit|done|code=0"
+  ],
+  "supervisor loop counters": "{'RECONCILE_CYCLE': 0, 'ITERATION': 0, 'PR_FEEDBACK_CYCLE': 0, 'VERIFY_ATTEMPTS': 1}",
+  "supervisor offset slice": [],
+  "supervisor._count_log_lines": 24,
+  "supervisor._find_unreleased_gate_hold": null,
+  "supervisor._find_unreleased_human_hold": null,
+  "supervisor._foreign_run_for_tid": [
+   false,
+   "",
+   "no open bracket"
+  ],
+  "supervisor._last_run_id_for_generation": [
+   "TST-1-r1",
+   null
+  ],
+  "supervisor._log_reached_terminal": true,
+  "supervisor._open_run_id": "MINTED",
+  "supervisor._read_confidence_actual": 0.5,
+  "supervisor._sum_tokens": 147
+ },
+ "done-lf-nonl": {
+  "gate_hold._count_gate_fetch_probe_attempts": 2,
+  "gate_hold._gate_passed_since_hold": [
+   true,
+   false
+  ],
+  "gate_hold._gate_stop_recorded_for_hold": [
+   true,
+   false,
+   false
+  ],
+  "gate_hold._run_gate_probe": [
+   0,
+   [
+    "2026-01-01T00:01:00Z|GATE|gate|done|probe"
+   ],
+   "2026-01-01T00:00:00Z|META|schema|info|1\n2026-01-01T00:00:01Z|META|run-id|info|{\"run_id\": \"TST-1-r1\", \"gen\": 3}\n2026-01-01T00:00:02Z|META|autonomy|info|auto\n2026-01-01T00:00:03Z|APPRAISE|appraise|start|\n2026-01-01T00:00:04Z|META|tokens|info|APPRAISE:100/20/3|elapsed_ms=5\n2026-01-01T00:00:05Z|APPRAISE|appraise|done|ok\n2026-01-01T00:00:06Z|META|human-hold|info|{\"parse_status\": \"ok\", \"reason\": \"a caf\u00e9 question\", \"blocks\": \"x\", \"questions\": []}\n2026-01-01T00:00:07Z|META|gate-held|info|held\n2026-01-01T00:00:08Z|META|gate-fetch-probe|fail|one\n2026-01-01T00:00:09Z|META|gate-fetch-probe|fail|two\n2026-01-01T00:00:10Z|GATE|gate|fail|held: complex\n2026-01-01T00:00:11Z|META|human-hold-released|info|r\n2026-01-01T00:00:12Z|GATE|gate|done|auto-approved\n2026-01-01T00:00:13Z|META|gate-stop|fail|SOME_CODE \u2014 hold H1\n2026-01-01T00:00:14Z|META|tokens|info|IMPLEMENT:7/8/9\n2026-01-01T00:00:15Z|VERIFY|verify|fail|attempt 1\n2026-01-01T00:00:16Z|VERIFY|verify|done|PASS\n2026-01-01T00:00:17Z|PR-REVIEW|pr-review|done|OK\n2026-01-01T00:00:18Z|META|outcome-label|info|Smooth\n2026-01-01T00:00:19Z|PR-REVIEW|checkout-pr|done|42\n2026-01-01T00:00:20Z|META|branch-context|info|a|b\n2026-01-01T00:00:21Z|META|planner-feedback|info|{\"confidence_actual\": 0.5}\n2026-01-01T00:00:22Z|META|outcome|info|done: ok\n2026-01-01T00:00:23Z|META|worker-exit|done|code=0\n"
+  ],
+  "orchestration._last_log_msg": [
+   "Smooth",
+   "42",
+   "a|b",
+   ""
+  ],
+  "orchestration._log_text": "2026-01-01T00:00:00Z|META|schema|info|1\n2026-01-01T00:00:01Z|META|run-id|info|{\"run_id\": \"TST-1-r1\", \"gen\": 3}\n2026-01-01T00:00:02Z|META|autonomy|info|auto\n2026-01-01T00:00:03Z|APPRAISE|appraise|start|\n2026-01-01T00:00:04Z|META|tokens|info|APPRAISE:100/20/3|elapsed_ms=5\n2026-01-01T00:00:05Z|APPRAISE|appraise|done|ok\n2026-01-01T00:00:06Z|META|human-hold|info|{\"parse_status\": \"ok\", \"reason\": \"a caf\u00e9 question\", \"blocks\": \"x\", \"questions\": []}\n2026-01-01T00:00:07Z|META|gate-held|info|held\n2026-01-01T00:00:08Z|META|gate-fetch-probe|fail|one\n2026-01-01T00:00:09Z|META|gate-fetch-probe|fail|two\n2026-01-01T00:00:10Z|GATE|gate|fail|held: complex\n2026-01-01T00:00:11Z|META|human-hold-released|info|r\n2026-01-01T00:00:12Z|GATE|gate|done|auto-approved\n2026-01-01T00:00:13Z|META|gate-stop|fail|SOME_CODE \u2014 hold H1\n2026-01-01T00:00:14Z|META|tokens|info|IMPLEMENT:7/8/9\n2026-01-01T00:00:15Z|VERIFY|verify|fail|attempt 1\n2026-01-01T00:00:16Z|VERIFY|verify|done|PASS\n2026-01-01T00:00:17Z|PR-REVIEW|pr-review|done|OK\n2026-01-01T00:00:18Z|META|outcome-label|info|Smooth\n2026-01-01T00:00:19Z|PR-REVIEW|checkout-pr|done|42\n2026-01-01T00:00:20Z|META|branch-context|info|a|b\n2026-01-01T00:00:21Z|META|planner-feedback|info|{\"confidence_actual\": 0.5}\n2026-01-01T00:00:22Z|META|outcome|info|done: ok\n2026-01-01T00:00:23Z|META|worker-exit|done|code=0",
+  "phase_dispatch._parse_env_file": {
+   "REPOS_ROOT": "/srv/a b",
+   "X": "q\"r"
+  },
+  "phase_dispatch.last_activity_epoch": 1767225609.0,
+  "phase_dispatch.needs_retro": [
+   true,
+   [
+    "gate-stop fired",
+    "heartbeat fallback event",
+    "VERIFY fail"
+   ],
+   true
+  ],
+  "phase_dispatch.read_verify_ctl": [
+   "reset 1",
+   "close 2"
+  ],
+  "pusher._outbox_tail_seq": 4,
+  "pusher._read_outbox_entries": [
+   [
+    {
+     "data": {
+      "reason": "complex"
+     },
+     "event": "gate-held",
+     "idem": "a",
+     "seq": 1,
+     "tid": "TST-1"
+    },
+    {
+     "data": {},
+     "event": "gate-released",
+     "seq": 2,
+     "tid": "TST-1"
+    },
+    {
+     "data": {
+      "reason": "complex"
+     },
+     "event": "gate-held",
+     "idem": "b",
+     "seq": 3,
+     "tid": "TST-1"
+    },
+    {
+     "data": {
+      "n": "\u00e9"
+     },
+     "event": "pr-opened",
+     "seq": 4,
+     "tid": "TST-1"
+    }
+   ],
+   [
+    {
+     "data": {
+      "reason": "complex"
+     },
+     "event": "gate-held",
+     "idem": "b",
+     "seq": 3,
+     "tid": "TST-1"
+    },
+    {
+     "data": {
+      "n": "\u00e9"
+     },
+     "event": "pr-opened",
+     "seq": 4,
+     "tid": "TST-1"
+    }
+   ]
+  ],
+  "supervisor log lines (every Supervisor method)": [
+   "2026-01-01T00:00:00Z|META|schema|info|1",
+   "2026-01-01T00:00:01Z|META|run-id|info|{\"run_id\": \"TST-1-r1\", \"gen\": 3}",
+   "2026-01-01T00:00:02Z|META|autonomy|info|auto",
+   "2026-01-01T00:00:03Z|APPRAISE|appraise|start|",
+   "2026-01-01T00:00:04Z|META|tokens|info|APPRAISE:100/20/3|elapsed_ms=5",
+   "2026-01-01T00:00:05Z|APPRAISE|appraise|done|ok",
+   "2026-01-01T00:00:06Z|META|human-hold|info|{\"parse_status\": \"ok\", \"reason\": \"a caf\u00e9 question\", \"blocks\": \"x\", \"questions\": []}",
+   "2026-01-01T00:00:07Z|META|gate-held|info|held",
+   "2026-01-01T00:00:08Z|META|gate-fetch-probe|fail|one",
+   "2026-01-01T00:00:09Z|META|gate-fetch-probe|fail|two",
+   "2026-01-01T00:00:10Z|GATE|gate|fail|held: complex",
+   "2026-01-01T00:00:11Z|META|human-hold-released|info|r",
+   "2026-01-01T00:00:12Z|GATE|gate|done|auto-approved",
+   "2026-01-01T00:00:13Z|META|gate-stop|fail|SOME_CODE \u2014 hold H1",
+   "2026-01-01T00:00:14Z|META|tokens|info|IMPLEMENT:7/8/9",
+   "2026-01-01T00:00:15Z|VERIFY|verify|fail|attempt 1",
+   "2026-01-01T00:00:16Z|VERIFY|verify|done|PASS",
+   "2026-01-01T00:00:17Z|PR-REVIEW|pr-review|done|OK",
+   "2026-01-01T00:00:18Z|META|outcome-label|info|Smooth",
+   "2026-01-01T00:00:19Z|PR-REVIEW|checkout-pr|done|42",
+   "2026-01-01T00:00:20Z|META|branch-context|info|a|b",
+   "2026-01-01T00:00:21Z|META|planner-feedback|info|{\"confidence_actual\": 0.5}",
+   "2026-01-01T00:00:22Z|META|outcome|info|done: ok",
+   "2026-01-01T00:00:23Z|META|worker-exit|done|code=0"
+  ],
+  "supervisor loop counters": "{'RECONCILE_CYCLE': 0, 'ITERATION': 0, 'PR_FEEDBACK_CYCLE': 0, 'VERIFY_ATTEMPTS': 1}",
+  "supervisor offset slice": [],
+  "supervisor._count_log_lines": 24,
+  "supervisor._find_unreleased_gate_hold": null,
+  "supervisor._find_unreleased_human_hold": null,
+  "supervisor._foreign_run_for_tid": [
+   false,
+   "",
+   "no open bracket"
+  ],
+  "supervisor._last_run_id_for_generation": [
+   "TST-1-r1",
+   null
+  ],
+  "supervisor._log_reached_terminal": true,
+  "supervisor._open_run_id": "MINTED",
+  "supervisor._read_confidence_actual": 0.5,
+  "supervisor._sum_tokens": 147
+ },
+ "empty": {
+  "gate_hold._count_gate_fetch_probe_attempts": 0,
+  "gate_hold._gate_passed_since_hold": [
+   false,
+   false
+  ],
+  "gate_hold._gate_stop_recorded_for_hold": [
+   false,
+   false,
+   false
+  ],
+  "gate_hold._run_gate_probe": [
+   0,
+   [
+    "2026-01-01T00:01:00Z|GATE|gate|done|probe"
+   ],
+   ""
+  ],
+  "orchestration._last_log_msg": [
+   "",
+   "",
+   "",
+   ""
+  ],
+  "orchestration._log_text": "",
+  "phase_dispatch._parse_env_file": {},
+  "phase_dispatch.last_activity_epoch": null,
+  "phase_dispatch.needs_retro": [
+   true,
+   [
+    "no VERIFY PASS + PR-REVIEW OK"
+   ],
+   false
+  ],
+  "phase_dispatch.read_verify_ctl": [],
+  "pusher._outbox_tail_seq": 0,
+  "pusher._read_outbox_entries": [
+   [],
+   []
+  ],
+  "supervisor log lines (every Supervisor method)": [],
+  "supervisor loop counters": "{'RECONCILE_CYCLE': 0, 'ITERATION': 0, 'PR_FEEDBACK_CYCLE': 0, 'VERIFY_ATTEMPTS': 0}",
+  "supervisor offset slice": [],
+  "supervisor._count_log_lines": 0,
+  "supervisor._find_unreleased_gate_hold": null,
+  "supervisor._find_unreleased_human_hold": null,
+  "supervisor._foreign_run_for_tid": [
+   false,
+   "",
+   "no open bracket"
+  ],
+  "supervisor._last_run_id_for_generation": [
+   null,
+   null
+  ],
+  "supervisor._log_reached_terminal": false,
+  "supervisor._open_run_id": "MINTED",
+  "supervisor._read_confidence_actual": null,
+  "supervisor._sum_tokens": 0
+ },
+ "feed-crlf-nl": {
+  "gate_hold._count_gate_fetch_probe_attempts": 2,
+  "gate_hold._gate_passed_since_hold": [
+   true,
+   false
+  ],
+  "gate_hold._gate_stop_recorded_for_hold": [
+   true,
+   false,
+   false
+  ],
+  "gate_hold._run_gate_probe": [
+   0,
+   [
+    "2026-01-01T00:01:00Z|GATE|gate|done|probe"
+   ],
+   "2026-01-01T00:00:00Z|META|schema|info|1\n2026-01-01T00:00:01Z|META|run-id|info|{\"run_id\": \"TST-1-r1\", \"gen\": 3}\n2026-01-01T00:00:02Z|META|autonomy|info|auto\n2026-01-01T00:00:03Z|APPRAISE|appraise|start|\n2026-01-01T00:00:04Z|META|tokens|info|APPRAISE:100/20/3|elapsed_ms=5\n2026-01-01T00:00:40Z|META|note|info|a\fb\n2026-01-01T00:00:05Z|APPRAISE|appraise|done|ok\n2026-01-01T00:00:06Z|META|human-hold|info|{\"parse_status\": \"ok\", \"reason\": \"a caf\u00e9 question\", \"blocks\": \"x\", \"questions\": []}\n2026-01-01T00:00:07Z|META|gate-held|info|held\n2026-01-01T00:00:08Z|META|gate-fetch-probe|fail|one\n2026-01-01T00:00:09Z|META|gate-fetch-probe|fail|two\n2026-01-01T00:00:10Z|GATE|gate|fail|held: complex\n2026-01-01T00:00:11Z|META|human-hold-released|info|r\n2026-01-01T00:00:12Z|GATE|gate|done|auto-approved\n2026-01-01T00:00:13Z|META|gate-stop|fail|SOME_CODE \u2014 hold H1\n2026-01-01T00:00:14Z|META|tokens|info|IMPLEMENT:7/8/9\n2026-01-01T00:00:15Z|VERIFY|verify|fail|attempt 1\n2026-01-01T00:00:16Z|VERIFY|verify|done|PASS\n2026-01-01T00:00:17Z|PR-REVIEW|pr-review|done|OK\n2026-01-01T00:00:18Z|META|outcome-label|info|Smooth\n2026-01-01T00:00:19Z|PR-REVIEW|checkout-pr|done|42\n2026-01-01T00:00:20Z|META|branch-context|info|a|b\n2026-01-01T00:00:21Z|META|planner-feedback|info|{\"confidence_actual\": 0.5}\n2026-01-01T00:00:22Z|META|outcome|info|done: ok\n2026-01-01T00:00:23Z|META|worker-exit|done|code=0\n"
+  ],
+  "orchestration._last_log_msg": [
+   "Smooth",
+   "42",
+   "a|b",
+   ""
+  ],
+  "orchestration._log_text": "2026-01-01T00:00:00Z|META|schema|info|1\r\n2026-01-01T00:00:01Z|META|run-id|info|{\"run_id\": \"TST-1-r1\", \"gen\": 3}\r\n2026-01-01T00:00:02Z|META|autonomy|info|auto\r\n2026-01-01T00:00:03Z|APPRAISE|appraise|start|\r\n2026-01-01T00:00:04Z|META|tokens|info|APPRAISE:100/20/3|elapsed_ms=5\r\n2026-01-01T00:00:40Z|META|note|info|a\fb\r\n2026-01-01T00:00:05Z|APPRAISE|appraise|done|ok\r\n2026-01-01T00:00:06Z|META|human-hold|info|{\"parse_status\": \"ok\", \"reason\": \"a caf\u00e9 question\", \"blocks\": \"x\", \"questions\": []}\r\n2026-01-01T00:00:07Z|META|gate-held|info|held\r\n2026-01-01T00:00:08Z|META|gate-fetch-probe|fail|one\r\n2026-01-01T00:00:09Z|META|gate-fetch-probe|fail|two\r\n2026-01-01T00:00:10Z|GATE|gate|fail|held: complex\r\n2026-01-01T00:00:11Z|META|human-hold-released|info|r\r\n2026-01-01T00:00:12Z|GATE|gate|done|auto-approved\r\n2026-01-01T00:00:13Z|META|gate-stop|fail|SOME_CODE \u2014 hold H1\r\n2026-01-01T00:00:14Z|META|tokens|info|IMPLEMENT:7/8/9\r\n2026-01-01T00:00:15Z|VERIFY|verify|fail|attempt 1\r\n2026-01-01T00:00:16Z|VERIFY|verify|done|PASS\r\n2026-01-01T00:00:17Z|PR-REVIEW|pr-review|done|OK\r\n2026-01-01T00:00:18Z|META|outcome-label|info|Smooth\r\n2026-01-01T00:00:19Z|PR-REVIEW|checkout-pr|done|42\r\n2026-01-01T00:00:20Z|META|branch-context|info|a|b\r\n2026-01-01T00:00:21Z|META|planner-feedback|info|{\"confidence_actual\": 0.5}\r\n2026-01-01T00:00:22Z|META|outcome|info|done: ok\r\n2026-01-01T00:00:23Z|META|worker-exit|done|code=0\r\n",
+  "phase_dispatch._parse_env_file": {
+   "REPOS_ROOT": "/srv/a b",
+   "X": "q\"r"
+  },
+  "phase_dispatch.last_activity_epoch": 1767225609.0,
+  "phase_dispatch.needs_retro": [
+   true,
+   [
+    "gate-stop fired",
+    "heartbeat fallback event",
+    "VERIFY fail"
+   ],
+   true
+  ],
+  "phase_dispatch.read_verify_ctl": [
+   "reset 1",
+   "close 2"
+  ],
+  "pusher._outbox_tail_seq": 4,
+  "pusher._read_outbox_entries": [
+   [
+    {
+     "data": {
+      "reason": "complex"
+     },
+     "event": "gate-held",
+     "idem": "a",
+     "seq": 1,
+     "tid": "TST-1"
+    },
+    {
+     "data": {},
+     "event": "gate-released",
+     "seq": 2,
+     "tid": "TST-1"
+    },
+    {
+     "data": {
+      "reason": "complex"
+     },
+     "event": "gate-held",
+     "idem": "b",
+     "seq": 3,
+     "tid": "TST-1"
+    },
+    {
+     "data": {
+      "n": "\u00e9"
+     },
+     "event": "pr-opened",
+     "seq": 4,
+     "tid": "TST-1"
+    }
+   ],
+   [
+    {
+     "data": {
+      "reason": "complex"
+     },
+     "event": "gate-held",
+     "idem": "b",
+     "seq": 3,
+     "tid": "TST-1"
+    },
+    {
+     "data": {
+      "n": "\u00e9"
+     },
+     "event": "pr-opened",
+     "seq": 4,
+     "tid": "TST-1"
+    }
+   ]
+  ],
+  "supervisor log lines (every Supervisor method)": [
+   "2026-01-01T00:00:00Z|META|schema|info|1",
+   "2026-01-01T00:00:01Z|META|run-id|info|{\"run_id\": \"TST-1-r1\", \"gen\": 3}",
+   "2026-01-01T00:00:02Z|META|autonomy|info|auto",
+   "2026-01-01T00:00:03Z|APPRAISE|appraise|start|",
+   "2026-01-01T00:00:04Z|META|tokens|info|APPRAISE:100/20/3|elapsed_ms=5",
+   "2026-01-01T00:00:40Z|META|note|info|a",
+   "b",
+   "2026-01-01T00:00:05Z|APPRAISE|appraise|done|ok",
+   "2026-01-01T00:00:06Z|META|human-hold|info|{\"parse_status\": \"ok\", \"reason\": \"a caf\u00e9 question\", \"blocks\": \"x\", \"questions\": []}",
+   "2026-01-01T00:00:07Z|META|gate-held|info|held",
+   "2026-01-01T00:00:08Z|META|gate-fetch-probe|fail|one",
+   "2026-01-01T00:00:09Z|META|gate-fetch-probe|fail|two",
+   "2026-01-01T00:00:10Z|GATE|gate|fail|held: complex",
+   "2026-01-01T00:00:11Z|META|human-hold-released|info|r",
+   "2026-01-01T00:00:12Z|GATE|gate|done|auto-approved",
+   "2026-01-01T00:00:13Z|META|gate-stop|fail|SOME_CODE \u2014 hold H1",
+   "2026-01-01T00:00:14Z|META|tokens|info|IMPLEMENT:7/8/9",
+   "2026-01-01T00:00:15Z|VERIFY|verify|fail|attempt 1",
+   "2026-01-01T00:00:16Z|VERIFY|verify|done|PASS",
+   "2026-01-01T00:00:17Z|PR-REVIEW|pr-review|done|OK",
+   "2026-01-01T00:00:18Z|META|outcome-label|info|Smooth",
+   "2026-01-01T00:00:19Z|PR-REVIEW|checkout-pr|done|42",
+   "2026-01-01T00:00:20Z|META|branch-context|info|a|b",
+   "2026-01-01T00:00:21Z|META|planner-feedback|info|{\"confidence_actual\": 0.5}",
+   "2026-01-01T00:00:22Z|META|outcome|info|done: ok",
+   "2026-01-01T00:00:23Z|META|worker-exit|done|code=0"
+  ],
+  "supervisor loop counters": "{'RECONCILE_CYCLE': 0, 'ITERATION': 0, 'PR_FEEDBACK_CYCLE': 0, 'VERIFY_ATTEMPTS': 1}",
+  "supervisor offset slice": [
+   "2026-01-01T00:00:23Z|META|worker-exit|done|code=0"
+  ],
+  "supervisor._count_log_lines": 25,
+  "supervisor._find_unreleased_gate_hold": null,
+  "supervisor._find_unreleased_human_hold": null,
+  "supervisor._foreign_run_for_tid": [
+   false,
+   "",
+   "no open bracket"
+  ],
+  "supervisor._last_run_id_for_generation": [
+   "TST-1-r1",
+   null
+  ],
+  "supervisor._log_reached_terminal": true,
+  "supervisor._open_run_id": "MINTED",
+  "supervisor._read_confidence_actual": 0.5,
+  "supervisor._sum_tokens": 147
+ },
+ "feed-crlf-nonl": {
+  "gate_hold._count_gate_fetch_probe_attempts": 2,
+  "gate_hold._gate_passed_since_hold": [
+   true,
+   false
+  ],
+  "gate_hold._gate_stop_recorded_for_hold": [
+   true,
+   false,
+   false
+  ],
+  "gate_hold._run_gate_probe": [
+   0,
+   [
+    "2026-01-01T00:01:00Z|GATE|gate|done|probe"
+   ],
+   "2026-01-01T00:00:00Z|META|schema|info|1\n2026-01-01T00:00:01Z|META|run-id|info|{\"run_id\": \"TST-1-r1\", \"gen\": 3}\n2026-01-01T00:00:02Z|META|autonomy|info|auto\n2026-01-01T00:00:03Z|APPRAISE|appraise|start|\n2026-01-01T00:00:04Z|META|tokens|info|APPRAISE:100/20/3|elapsed_ms=5\n2026-01-01T00:00:40Z|META|note|info|a\fb\n2026-01-01T00:00:05Z|APPRAISE|appraise|done|ok\n2026-01-01T00:00:06Z|META|human-hold|info|{\"parse_status\": \"ok\", \"reason\": \"a caf\u00e9 question\", \"blocks\": \"x\", \"questions\": []}\n2026-01-01T00:00:07Z|META|gate-held|info|held\n2026-01-01T00:00:08Z|META|gate-fetch-probe|fail|one\n2026-01-01T00:00:09Z|META|gate-fetch-probe|fail|two\n2026-01-01T00:00:10Z|GATE|gate|fail|held: complex\n2026-01-01T00:00:11Z|META|human-hold-released|info|r\n2026-01-01T00:00:12Z|GATE|gate|done|auto-approved\n2026-01-01T00:00:13Z|META|gate-stop|fail|SOME_CODE \u2014 hold H1\n2026-01-01T00:00:14Z|META|tokens|info|IMPLEMENT:7/8/9\n2026-01-01T00:00:15Z|VERIFY|verify|fail|attempt 1\n2026-01-01T00:00:16Z|VERIFY|verify|done|PASS\n2026-01-01T00:00:17Z|PR-REVIEW|pr-review|done|OK\n2026-01-01T00:00:18Z|META|outcome-label|info|Smooth\n2026-01-01T00:00:19Z|PR-REVIEW|checkout-pr|done|42\n2026-01-01T00:00:20Z|META|branch-context|info|a|b\n2026-01-01T00:00:21Z|META|planner-feedback|info|{\"confidence_actual\": 0.5}\n2026-01-01T00:00:22Z|META|outcome|info|done: ok\n2026-01-01T00:00:23Z|META|worker-exit|done|code=0\n"
+  ],
+  "orchestration._last_log_msg": [
+   "Smooth",
+   "42",
+   "a|b",
+   ""
+  ],
+  "orchestration._log_text": "2026-01-01T00:00:00Z|META|schema|info|1\r\n2026-01-01T00:00:01Z|META|run-id|info|{\"run_id\": \"TST-1-r1\", \"gen\": 3}\r\n2026-01-01T00:00:02Z|META|autonomy|info|auto\r\n2026-01-01T00:00:03Z|APPRAISE|appraise|start|\r\n2026-01-01T00:00:04Z|META|tokens|info|APPRAISE:100/20/3|elapsed_ms=5\r\n2026-01-01T00:00:40Z|META|note|info|a\fb\r\n2026-01-01T00:00:05Z|APPRAISE|appraise|done|ok\r\n2026-01-01T00:00:06Z|META|human-hold|info|{\"parse_status\": \"ok\", \"reason\": \"a caf\u00e9 question\", \"blocks\": \"x\", \"questions\": []}\r\n2026-01-01T00:00:07Z|META|gate-held|info|held\r\n2026-01-01T00:00:08Z|META|gate-fetch-probe|fail|one\r\n2026-01-01T00:00:09Z|META|gate-fetch-probe|fail|two\r\n2026-01-01T00:00:10Z|GATE|gate|fail|held: complex\r\n2026-01-01T00:00:11Z|META|human-hold-released|info|r\r\n2026-01-01T00:00:12Z|GATE|gate|done|auto-approved\r\n2026-01-01T00:00:13Z|META|gate-stop|fail|SOME_CODE \u2014 hold H1\r\n2026-01-01T00:00:14Z|META|tokens|info|IMPLEMENT:7/8/9\r\n2026-01-01T00:00:15Z|VERIFY|verify|fail|attempt 1\r\n2026-01-01T00:00:16Z|VERIFY|verify|done|PASS\r\n2026-01-01T00:00:17Z|PR-REVIEW|pr-review|done|OK\r\n2026-01-01T00:00:18Z|META|outcome-label|info|Smooth\r\n2026-01-01T00:00:19Z|PR-REVIEW|checkout-pr|done|42\r\n2026-01-01T00:00:20Z|META|branch-context|info|a|b\r\n2026-01-01T00:00:21Z|META|planner-feedback|info|{\"confidence_actual\": 0.5}\r\n2026-01-01T00:00:22Z|META|outcome|info|done: ok\r\n2026-01-01T00:00:23Z|META|worker-exit|done|code=0",
+  "phase_dispatch._parse_env_file": {
+   "REPOS_ROOT": "/srv/a b",
+   "X": "q\"r"
+  },
+  "phase_dispatch.last_activity_epoch": 1767225609.0,
+  "phase_dispatch.needs_retro": [
+   true,
+   [
+    "gate-stop fired",
+    "heartbeat fallback event",
+    "VERIFY fail"
+   ],
+   true
+  ],
+  "phase_dispatch.read_verify_ctl": [
+   "reset 1",
+   "close 2"
+  ],
+  "pusher._outbox_tail_seq": 4,
+  "pusher._read_outbox_entries": [
+   [
+    {
+     "data": {
+      "reason": "complex"
+     },
+     "event": "gate-held",
+     "idem": "a",
+     "seq": 1,
+     "tid": "TST-1"
+    },
+    {
+     "data": {},
+     "event": "gate-released",
+     "seq": 2,
+     "tid": "TST-1"
+    },
+    {
+     "data": {
+      "reason": "complex"
+     },
+     "event": "gate-held",
+     "idem": "b",
+     "seq": 3,
+     "tid": "TST-1"
+    },
+    {
+     "data": {
+      "n": "\u00e9"
+     },
+     "event": "pr-opened",
+     "seq": 4,
+     "tid": "TST-1"
+    }
+   ],
+   [
+    {
+     "data": {
+      "reason": "complex"
+     },
+     "event": "gate-held",
+     "idem": "b",
+     "seq": 3,
+     "tid": "TST-1"
+    },
+    {
+     "data": {
+      "n": "\u00e9"
+     },
+     "event": "pr-opened",
+     "seq": 4,
+     "tid": "TST-1"
+    }
+   ]
+  ],
+  "supervisor log lines (every Supervisor method)": [
+   "2026-01-01T00:00:00Z|META|schema|info|1",
+   "2026-01-01T00:00:01Z|META|run-id|info|{\"run_id\": \"TST-1-r1\", \"gen\": 3}",
+   "2026-01-01T00:00:02Z|META|autonomy|info|auto",
+   "2026-01-01T00:00:03Z|APPRAISE|appraise|start|",
+   "2026-01-01T00:00:04Z|META|tokens|info|APPRAISE:100/20/3|elapsed_ms=5",
+   "2026-01-01T00:00:40Z|META|note|info|a",
+   "b",
+   "2026-01-01T00:00:05Z|APPRAISE|appraise|done|ok",
+   "2026-01-01T00:00:06Z|META|human-hold|info|{\"parse_status\": \"ok\", \"reason\": \"a caf\u00e9 question\", \"blocks\": \"x\", \"questions\": []}",
+   "2026-01-01T00:00:07Z|META|gate-held|info|held",
+   "2026-01-01T00:00:08Z|META|gate-fetch-probe|fail|one",
+   "2026-01-01T00:00:09Z|META|gate-fetch-probe|fail|two",
+   "2026-01-01T00:00:10Z|GATE|gate|fail|held: complex",
+   "2026-01-01T00:00:11Z|META|human-hold-released|info|r",
+   "2026-01-01T00:00:12Z|GATE|gate|done|auto-approved",
+   "2026-01-01T00:00:13Z|META|gate-stop|fail|SOME_CODE \u2014 hold H1",
+   "2026-01-01T00:00:14Z|META|tokens|info|IMPLEMENT:7/8/9",
+   "2026-01-01T00:00:15Z|VERIFY|verify|fail|attempt 1",
+   "2026-01-01T00:00:16Z|VERIFY|verify|done|PASS",
+   "2026-01-01T00:00:17Z|PR-REVIEW|pr-review|done|OK",
+   "2026-01-01T00:00:18Z|META|outcome-label|info|Smooth",
+   "2026-01-01T00:00:19Z|PR-REVIEW|checkout-pr|done|42",
+   "2026-01-01T00:00:20Z|META|branch-context|info|a|b",
+   "2026-01-01T00:00:21Z|META|planner-feedback|info|{\"confidence_actual\": 0.5}",
+   "2026-01-01T00:00:22Z|META|outcome|info|done: ok",
+   "2026-01-01T00:00:23Z|META|worker-exit|done|code=0"
+  ],
+  "supervisor loop counters": "{'RECONCILE_CYCLE': 0, 'ITERATION': 0, 'PR_FEEDBACK_CYCLE': 0, 'VERIFY_ATTEMPTS': 1}",
+  "supervisor offset slice": [
+   "2026-01-01T00:00:23Z|META|worker-exit|done|code=0"
+  ],
+  "supervisor._count_log_lines": 25,
+  "supervisor._find_unreleased_gate_hold": null,
+  "supervisor._find_unreleased_human_hold": null,
+  "supervisor._foreign_run_for_tid": [
+   false,
+   "",
+   "no open bracket"
+  ],
+  "supervisor._last_run_id_for_generation": [
+   "TST-1-r1",
+   null
+  ],
+  "supervisor._log_reached_terminal": true,
+  "supervisor._open_run_id": "MINTED",
+  "supervisor._read_confidence_actual": 0.5,
+  "supervisor._sum_tokens": 147
+ },
+ "feed-lf-nl": {
+  "gate_hold._count_gate_fetch_probe_attempts": 2,
+  "gate_hold._gate_passed_since_hold": [
+   true,
+   false
+  ],
+  "gate_hold._gate_stop_recorded_for_hold": [
+   true,
+   false,
+   false
+  ],
+  "gate_hold._run_gate_probe": [
+   0,
+   [
+    "2026-01-01T00:01:00Z|GATE|gate|done|probe"
+   ],
+   "2026-01-01T00:00:00Z|META|schema|info|1\n2026-01-01T00:00:01Z|META|run-id|info|{\"run_id\": \"TST-1-r1\", \"gen\": 3}\n2026-01-01T00:00:02Z|META|autonomy|info|auto\n2026-01-01T00:00:03Z|APPRAISE|appraise|start|\n2026-01-01T00:00:04Z|META|tokens|info|APPRAISE:100/20/3|elapsed_ms=5\n2026-01-01T00:00:40Z|META|note|info|a\fb\n2026-01-01T00:00:05Z|APPRAISE|appraise|done|ok\n2026-01-01T00:00:06Z|META|human-hold|info|{\"parse_status\": \"ok\", \"reason\": \"a caf\u00e9 question\", \"blocks\": \"x\", \"questions\": []}\n2026-01-01T00:00:07Z|META|gate-held|info|held\n2026-01-01T00:00:08Z|META|gate-fetch-probe|fail|one\n2026-01-01T00:00:09Z|META|gate-fetch-probe|fail|two\n2026-01-01T00:00:10Z|GATE|gate|fail|held: complex\n2026-01-01T00:00:11Z|META|human-hold-released|info|r\n2026-01-01T00:00:12Z|GATE|gate|done|auto-approved\n2026-01-01T00:00:13Z|META|gate-stop|fail|SOME_CODE \u2014 hold H1\n2026-01-01T00:00:14Z|META|tokens|info|IMPLEMENT:7/8/9\n2026-01-01T00:00:15Z|VERIFY|verify|fail|attempt 1\n2026-01-01T00:00:16Z|VERIFY|verify|done|PASS\n2026-01-01T00:00:17Z|PR-REVIEW|pr-review|done|OK\n2026-01-01T00:00:18Z|META|outcome-label|info|Smooth\n2026-01-01T00:00:19Z|PR-REVIEW|checkout-pr|done|42\n2026-01-01T00:00:20Z|META|branch-context|info|a|b\n2026-01-01T00:00:21Z|META|planner-feedback|info|{\"confidence_actual\": 0.5}\n2026-01-01T00:00:22Z|META|outcome|info|done: ok\n2026-01-01T00:00:23Z|META|worker-exit|done|code=0\n"
+  ],
+  "orchestration._last_log_msg": [
+   "Smooth",
+   "42",
+   "a|b",
+   ""
+  ],
+  "orchestration._log_text": "2026-01-01T00:00:00Z|META|schema|info|1\n2026-01-01T00:00:01Z|META|run-id|info|{\"run_id\": \"TST-1-r1\", \"gen\": 3}\n2026-01-01T00:00:02Z|META|autonomy|info|auto\n2026-01-01T00:00:03Z|APPRAISE|appraise|start|\n2026-01-01T00:00:04Z|META|tokens|info|APPRAISE:100/20/3|elapsed_ms=5\n2026-01-01T00:00:40Z|META|note|info|a\fb\n2026-01-01T00:00:05Z|APPRAISE|appraise|done|ok\n2026-01-01T00:00:06Z|META|human-hold|info|{\"parse_status\": \"ok\", \"reason\": \"a caf\u00e9 question\", \"blocks\": \"x\", \"questions\": []}\n2026-01-01T00:00:07Z|META|gate-held|info|held\n2026-01-01T00:00:08Z|META|gate-fetch-probe|fail|one\n2026-01-01T00:00:09Z|META|gate-fetch-probe|fail|two\n2026-01-01T00:00:10Z|GATE|gate|fail|held: complex\n2026-01-01T00:00:11Z|META|human-hold-released|info|r\n2026-01-01T00:00:12Z|GATE|gate|done|auto-approved\n2026-01-01T00:00:13Z|META|gate-stop|fail|SOME_CODE \u2014 hold H1\n2026-01-01T00:00:14Z|META|tokens|info|IMPLEMENT:7/8/9\n2026-01-01T00:00:15Z|VERIFY|verify|fail|attempt 1\n2026-01-01T00:00:16Z|VERIFY|verify|done|PASS\n2026-01-01T00:00:17Z|PR-REVIEW|pr-review|done|OK\n2026-01-01T00:00:18Z|META|outcome-label|info|Smooth\n2026-01-01T00:00:19Z|PR-REVIEW|checkout-pr|done|42\n2026-01-01T00:00:20Z|META|branch-context|info|a|b\n2026-01-01T00:00:21Z|META|planner-feedback|info|{\"confidence_actual\": 0.5}\n2026-01-01T00:00:22Z|META|outcome|info|done: ok\n2026-01-01T00:00:23Z|META|worker-exit|done|code=0\n",
+  "phase_dispatch._parse_env_file": {
+   "REPOS_ROOT": "/srv/a b",
+   "X": "q\"r"
+  },
+  "phase_dispatch.last_activity_epoch": 1767225609.0,
+  "phase_dispatch.needs_retro": [
+   true,
+   [
+    "gate-stop fired",
+    "heartbeat fallback event",
+    "VERIFY fail"
+   ],
+   true
+  ],
+  "phase_dispatch.read_verify_ctl": [
+   "reset 1",
+   "close 2"
+  ],
+  "pusher._outbox_tail_seq": 4,
+  "pusher._read_outbox_entries": [
+   [
+    {
+     "data": {
+      "reason": "complex"
+     },
+     "event": "gate-held",
+     "idem": "a",
+     "seq": 1,
+     "tid": "TST-1"
+    },
+    {
+     "data": {},
+     "event": "gate-released",
+     "seq": 2,
+     "tid": "TST-1"
+    },
+    {
+     "data": {
+      "reason": "complex"
+     },
+     "event": "gate-held",
+     "idem": "b",
+     "seq": 3,
+     "tid": "TST-1"
+    },
+    {
+     "data": {
+      "n": "\u00e9"
+     },
+     "event": "pr-opened",
+     "seq": 4,
+     "tid": "TST-1"
+    }
+   ],
+   [
+    {
+     "data": {
+      "reason": "complex"
+     },
+     "event": "gate-held",
+     "idem": "b",
+     "seq": 3,
+     "tid": "TST-1"
+    },
+    {
+     "data": {
+      "n": "\u00e9"
+     },
+     "event": "pr-opened",
+     "seq": 4,
+     "tid": "TST-1"
+    }
+   ]
+  ],
+  "supervisor log lines (every Supervisor method)": [
+   "2026-01-01T00:00:00Z|META|schema|info|1",
+   "2026-01-01T00:00:01Z|META|run-id|info|{\"run_id\": \"TST-1-r1\", \"gen\": 3}",
+   "2026-01-01T00:00:02Z|META|autonomy|info|auto",
+   "2026-01-01T00:00:03Z|APPRAISE|appraise|start|",
+   "2026-01-01T00:00:04Z|META|tokens|info|APPRAISE:100/20/3|elapsed_ms=5",
+   "2026-01-01T00:00:40Z|META|note|info|a",
+   "b",
+   "2026-01-01T00:00:05Z|APPRAISE|appraise|done|ok",
+   "2026-01-01T00:00:06Z|META|human-hold|info|{\"parse_status\": \"ok\", \"reason\": \"a caf\u00e9 question\", \"blocks\": \"x\", \"questions\": []}",
+   "2026-01-01T00:00:07Z|META|gate-held|info|held",
+   "2026-01-01T00:00:08Z|META|gate-fetch-probe|fail|one",
+   "2026-01-01T00:00:09Z|META|gate-fetch-probe|fail|two",
+   "2026-01-01T00:00:10Z|GATE|gate|fail|held: complex",
+   "2026-01-01T00:00:11Z|META|human-hold-released|info|r",
+   "2026-01-01T00:00:12Z|GATE|gate|done|auto-approved",
+   "2026-01-01T00:00:13Z|META|gate-stop|fail|SOME_CODE \u2014 hold H1",
+   "2026-01-01T00:00:14Z|META|tokens|info|IMPLEMENT:7/8/9",
+   "2026-01-01T00:00:15Z|VERIFY|verify|fail|attempt 1",
+   "2026-01-01T00:00:16Z|VERIFY|verify|done|PASS",
+   "2026-01-01T00:00:17Z|PR-REVIEW|pr-review|done|OK",
+   "2026-01-01T00:00:18Z|META|outcome-label|info|Smooth",
+   "2026-01-01T00:00:19Z|PR-REVIEW|checkout-pr|done|42",
+   "2026-01-01T00:00:20Z|META|branch-context|info|a|b",
+   "2026-01-01T00:00:21Z|META|planner-feedback|info|{\"confidence_actual\": 0.5}",
+   "2026-01-01T00:00:22Z|META|outcome|info|done: ok",
+   "2026-01-01T00:00:23Z|META|worker-exit|done|code=0"
+  ],
+  "supervisor loop counters": "{'RECONCILE_CYCLE': 0, 'ITERATION': 0, 'PR_FEEDBACK_CYCLE': 0, 'VERIFY_ATTEMPTS': 1}",
+  "supervisor offset slice": [
+   "2026-01-01T00:00:23Z|META|worker-exit|done|code=0"
+  ],
+  "supervisor._count_log_lines": 25,
+  "supervisor._find_unreleased_gate_hold": null,
+  "supervisor._find_unreleased_human_hold": null,
+  "supervisor._foreign_run_for_tid": [
+   false,
+   "",
+   "no open bracket"
+  ],
+  "supervisor._last_run_id_for_generation": [
+   "TST-1-r1",
+   null
+  ],
+  "supervisor._log_reached_terminal": true,
+  "supervisor._open_run_id": "MINTED",
+  "supervisor._read_confidence_actual": 0.5,
+  "supervisor._sum_tokens": 147
+ },
+ "feed-lf-nonl": {
+  "gate_hold._count_gate_fetch_probe_attempts": 2,
+  "gate_hold._gate_passed_since_hold": [
+   true,
+   false
+  ],
+  "gate_hold._gate_stop_recorded_for_hold": [
+   true,
+   false,
+   false
+  ],
+  "gate_hold._run_gate_probe": [
+   0,
+   [
+    "2026-01-01T00:01:00Z|GATE|gate|done|probe"
+   ],
+   "2026-01-01T00:00:00Z|META|schema|info|1\n2026-01-01T00:00:01Z|META|run-id|info|{\"run_id\": \"TST-1-r1\", \"gen\": 3}\n2026-01-01T00:00:02Z|META|autonomy|info|auto\n2026-01-01T00:00:03Z|APPRAISE|appraise|start|\n2026-01-01T00:00:04Z|META|tokens|info|APPRAISE:100/20/3|elapsed_ms=5\n2026-01-01T00:00:40Z|META|note|info|a\fb\n2026-01-01T00:00:05Z|APPRAISE|appraise|done|ok\n2026-01-01T00:00:06Z|META|human-hold|info|{\"parse_status\": \"ok\", \"reason\": \"a caf\u00e9 question\", \"blocks\": \"x\", \"questions\": []}\n2026-01-01T00:00:07Z|META|gate-held|info|held\n2026-01-01T00:00:08Z|META|gate-fetch-probe|fail|one\n2026-01-01T00:00:09Z|META|gate-fetch-probe|fail|two\n2026-01-01T00:00:10Z|GATE|gate|fail|held: complex\n2026-01-01T00:00:11Z|META|human-hold-released|info|r\n2026-01-01T00:00:12Z|GATE|gate|done|auto-approved\n2026-01-01T00:00:13Z|META|gate-stop|fail|SOME_CODE \u2014 hold H1\n2026-01-01T00:00:14Z|META|tokens|info|IMPLEMENT:7/8/9\n2026-01-01T00:00:15Z|VERIFY|verify|fail|attempt 1\n2026-01-01T00:00:16Z|VERIFY|verify|done|PASS\n2026-01-01T00:00:17Z|PR-REVIEW|pr-review|done|OK\n2026-01-01T00:00:18Z|META|outcome-label|info|Smooth\n2026-01-01T00:00:19Z|PR-REVIEW|checkout-pr|done|42\n2026-01-01T00:00:20Z|META|branch-context|info|a|b\n2026-01-01T00:00:21Z|META|planner-feedback|info|{\"confidence_actual\": 0.5}\n2026-01-01T00:00:22Z|META|outcome|info|done: ok\n2026-01-01T00:00:23Z|META|worker-exit|done|code=0\n"
+  ],
+  "orchestration._last_log_msg": [
+   "Smooth",
+   "42",
+   "a|b",
+   ""
+  ],
+  "orchestration._log_text": "2026-01-01T00:00:00Z|META|schema|info|1\n2026-01-01T00:00:01Z|META|run-id|info|{\"run_id\": \"TST-1-r1\", \"gen\": 3}\n2026-01-01T00:00:02Z|META|autonomy|info|auto\n2026-01-01T00:00:03Z|APPRAISE|appraise|start|\n2026-01-01T00:00:04Z|META|tokens|info|APPRAISE:100/20/3|elapsed_ms=5\n2026-01-01T00:00:40Z|META|note|info|a\fb\n2026-01-01T00:00:05Z|APPRAISE|appraise|done|ok\n2026-01-01T00:00:06Z|META|human-hold|info|{\"parse_status\": \"ok\", \"reason\": \"a caf\u00e9 question\", \"blocks\": \"x\", \"questions\": []}\n2026-01-01T00:00:07Z|META|gate-held|info|held\n2026-01-01T00:00:08Z|META|gate-fetch-probe|fail|one\n2026-01-01T00:00:09Z|META|gate-fetch-probe|fail|two\n2026-01-01T00:00:10Z|GATE|gate|fail|held: complex\n2026-01-01T00:00:11Z|META|human-hold-released|info|r\n2026-01-01T00:00:12Z|GATE|gate|done|auto-approved\n2026-01-01T00:00:13Z|META|gate-stop|fail|SOME_CODE \u2014 hold H1\n2026-01-01T00:00:14Z|META|tokens|info|IMPLEMENT:7/8/9\n2026-01-01T00:00:15Z|VERIFY|verify|fail|attempt 1\n2026-01-01T00:00:16Z|VERIFY|verify|done|PASS\n2026-01-01T00:00:17Z|PR-REVIEW|pr-review|done|OK\n2026-01-01T00:00:18Z|META|outcome-label|info|Smooth\n2026-01-01T00:00:19Z|PR-REVIEW|checkout-pr|done|42\n2026-01-01T00:00:20Z|META|branch-context|info|a|b\n2026-01-01T00:00:21Z|META|planner-feedback|info|{\"confidence_actual\": 0.5}\n2026-01-01T00:00:22Z|META|outcome|info|done: ok\n2026-01-01T00:00:23Z|META|worker-exit|done|code=0",
+  "phase_dispatch._parse_env_file": {
+   "REPOS_ROOT": "/srv/a b",
+   "X": "q\"r"
+  },
+  "phase_dispatch.last_activity_epoch": 1767225609.0,
+  "phase_dispatch.needs_retro": [
+   true,
+   [
+    "gate-stop fired",
+    "heartbeat fallback event",
+    "VERIFY fail"
+   ],
+   true
+  ],
+  "phase_dispatch.read_verify_ctl": [
+   "reset 1",
+   "close 2"
+  ],
+  "pusher._outbox_tail_seq": 4,
+  "pusher._read_outbox_entries": [
+   [
+    {
+     "data": {
+      "reason": "complex"
+     },
+     "event": "gate-held",
+     "idem": "a",
+     "seq": 1,
+     "tid": "TST-1"
+    },
+    {
+     "data": {},
+     "event": "gate-released",
+     "seq": 2,
+     "tid": "TST-1"
+    },
+    {
+     "data": {
+      "reason": "complex"
+     },
+     "event": "gate-held",
+     "idem": "b",
+     "seq": 3,
+     "tid": "TST-1"
+    },
+    {
+     "data": {
+      "n": "\u00e9"
+     },
+     "event": "pr-opened",
+     "seq": 4,
+     "tid": "TST-1"
+    }
+   ],
+   [
+    {
+     "data": {
+      "reason": "complex"
+     },
+     "event": "gate-held",
+     "idem": "b",
+     "seq": 3,
+     "tid": "TST-1"
+    },
+    {
+     "data": {
+      "n": "\u00e9"
+     },
+     "event": "pr-opened",
+     "seq": 4,
+     "tid": "TST-1"
+    }
+   ]
+  ],
+  "supervisor log lines (every Supervisor method)": [
+   "2026-01-01T00:00:00Z|META|schema|info|1",
+   "2026-01-01T00:00:01Z|META|run-id|info|{\"run_id\": \"TST-1-r1\", \"gen\": 3}",
+   "2026-01-01T00:00:02Z|META|autonomy|info|auto",
+   "2026-01-01T00:00:03Z|APPRAISE|appraise|start|",
+   "2026-01-01T00:00:04Z|META|tokens|info|APPRAISE:100/20/3|elapsed_ms=5",
+   "2026-01-01T00:00:40Z|META|note|info|a",
+   "b",
+   "2026-01-01T00:00:05Z|APPRAISE|appraise|done|ok",
+   "2026-01-01T00:00:06Z|META|human-hold|info|{\"parse_status\": \"ok\", \"reason\": \"a caf\u00e9 question\", \"blocks\": \"x\", \"questions\": []}",
+   "2026-01-01T00:00:07Z|META|gate-held|info|held",
+   "2026-01-01T00:00:08Z|META|gate-fetch-probe|fail|one",
+   "2026-01-01T00:00:09Z|META|gate-fetch-probe|fail|two",
+   "2026-01-01T00:00:10Z|GATE|gate|fail|held: complex",
+   "2026-01-01T00:00:11Z|META|human-hold-released|info|r",
+   "2026-01-01T00:00:12Z|GATE|gate|done|auto-approved",
+   "2026-01-01T00:00:13Z|META|gate-stop|fail|SOME_CODE \u2014 hold H1",
+   "2026-01-01T00:00:14Z|META|tokens|info|IMPLEMENT:7/8/9",
+   "2026-01-01T00:00:15Z|VERIFY|verify|fail|attempt 1",
+   "2026-01-01T00:00:16Z|VERIFY|verify|done|PASS",
+   "2026-01-01T00:00:17Z|PR-REVIEW|pr-review|done|OK",
+   "2026-01-01T00:00:18Z|META|outcome-label|info|Smooth",
+   "2026-01-01T00:00:19Z|PR-REVIEW|checkout-pr|done|42",
+   "2026-01-01T00:00:20Z|META|branch-context|info|a|b",
+   "2026-01-01T00:00:21Z|META|planner-feedback|info|{\"confidence_actual\": 0.5}",
+   "2026-01-01T00:00:22Z|META|outcome|info|done: ok",
+   "2026-01-01T00:00:23Z|META|worker-exit|done|code=0"
+  ],
+  "supervisor loop counters": "{'RECONCILE_CYCLE': 0, 'ITERATION': 0, 'PR_FEEDBACK_CYCLE': 0, 'VERIFY_ATTEMPTS': 1}",
+  "supervisor offset slice": [
+   "2026-01-01T00:00:23Z|META|worker-exit|done|code=0"
+  ],
+  "supervisor._count_log_lines": 25,
+  "supervisor._find_unreleased_gate_hold": null,
+  "supervisor._find_unreleased_human_hold": null,
+  "supervisor._foreign_run_for_tid": [
+   false,
+   "",
+   "no open bracket"
+  ],
+  "supervisor._last_run_id_for_generation": [
+   "TST-1-r1",
+   null
+  ],
+  "supervisor._log_reached_terminal": true,
+  "supervisor._open_run_id": "MINTED",
+  "supervisor._read_confidence_actual": 0.5,
+  "supervisor._sum_tokens": 147
+ },
+ "open-crlf-nl": {
+  "gate_hold._count_gate_fetch_probe_attempts": 2,
+  "gate_hold._gate_passed_since_hold": [
+   false,
+   false
+  ],
+  "gate_hold._gate_stop_recorded_for_hold": [
+   false,
+   false,
+   false
+  ],
+  "gate_hold._run_gate_probe": [
+   0,
+   [
+    "2026-01-01T00:01:00Z|GATE|gate|done|probe"
+   ],
+   "2026-01-01T00:00:00Z|META|schema|info|1\n2026-01-01T00:00:01Z|META|run-id|info|{\"run_id\": \"TST-1-r1\", \"gen\": 3}\n2026-01-01T00:00:02Z|META|autonomy|info|auto\n2026-01-01T00:00:03Z|APPRAISE|appraise|start|\n2026-01-01T00:00:04Z|META|tokens|info|APPRAISE:100/20/3|elapsed_ms=5\n2026-01-01T00:00:05Z|APPRAISE|appraise|done|ok\n2026-01-01T00:00:06Z|META|human-hold|info|{\"parse_status\": \"ok\", \"reason\": \"a caf\u00e9 question\", \"blocks\": \"x\", \"questions\": []}\n2026-01-01T00:00:07Z|META|gate-held|info|held\n2026-01-01T00:00:08Z|META|gate-fetch-probe|fail|one\n2026-01-01T00:00:09Z|META|gate-fetch-probe|fail|two\n\n2026-01-01T00:00:30Z|IMPLEMENT|implement|start|\n"
+  ],
+  "orchestration._last_log_msg": [
+   "",
+   "",
+   "",
+   ""
+  ],
+  "orchestration._log_text": "2026-01-01T00:00:00Z|META|schema|info|1\r\n2026-01-01T00:00:01Z|META|run-id|info|{\"run_id\": \"TST-1-r1\", \"gen\": 3}\r\n2026-01-01T00:00:02Z|META|autonomy|info|auto\r\n2026-01-01T00:00:03Z|APPRAISE|appraise|start|\r\n2026-01-01T00:00:04Z|META|tokens|info|APPRAISE:100/20/3|elapsed_ms=5\r\n2026-01-01T00:00:05Z|APPRAISE|appraise|done|ok\r\n2026-01-01T00:00:06Z|META|human-hold|info|{\"parse_status\": \"ok\", \"reason\": \"a caf\u00e9 question\", \"blocks\": \"x\", \"questions\": []}\r\n2026-01-01T00:00:07Z|META|gate-held|info|held\r\n2026-01-01T00:00:08Z|META|gate-fetch-probe|fail|one\r\n2026-01-01T00:00:09Z|META|gate-fetch-probe|fail|two\r\n\r\n2026-01-01T00:00:30Z|IMPLEMENT|implement|start|\r\n",
+  "phase_dispatch._parse_env_file": {
+   "REPOS_ROOT": "/srv/a b",
+   "X": "q\"r"
+  },
+  "phase_dispatch.last_activity_epoch": 1767225609.0,
+  "phase_dispatch.needs_retro": [
+   true,
+   [
+    "no VERIFY PASS + PR-REVIEW OK",
+    "heartbeat fallback event"
+   ],
+   true
+  ],
+  "phase_dispatch.read_verify_ctl": [
+   "reset 1",
+   "close 2"
+  ],
+  "pusher._outbox_tail_seq": 4,
+  "pusher._read_outbox_entries": [
+   [
+    {
+     "data": {
+      "reason": "complex"
+     },
+     "event": "gate-held",
+     "idem": "a",
+     "seq": 1,
+     "tid": "TST-1"
+    },
+    {
+     "data": {},
+     "event": "gate-released",
+     "seq": 2,
+     "tid": "TST-1"
+    },
+    {
+     "data": {
+      "reason": "complex"
+     },
+     "event": "gate-held",
+     "idem": "b",
+     "seq": 3,
+     "tid": "TST-1"
+    },
+    {
+     "data": {
+      "n": "\u00e9"
+     },
+     "event": "pr-opened",
+     "seq": 4,
+     "tid": "TST-1"
+    }
+   ],
+   [
+    {
+     "data": {
+      "reason": "complex"
+     },
+     "event": "gate-held",
+     "idem": "b",
+     "seq": 3,
+     "tid": "TST-1"
+    },
+    {
+     "data": {
+      "n": "\u00e9"
+     },
+     "event": "pr-opened",
+     "seq": 4,
+     "tid": "TST-1"
+    }
+   ]
+  ],
+  "supervisor log lines (every Supervisor method)": [
+   "2026-01-01T00:00:00Z|META|schema|info|1",
+   "2026-01-01T00:00:01Z|META|run-id|info|{\"run_id\": \"TST-1-r1\", \"gen\": 3}",
+   "2026-01-01T00:00:02Z|META|autonomy|info|auto",
+   "2026-01-01T00:00:03Z|APPRAISE|appraise|start|",
+   "2026-01-01T00:00:04Z|META|tokens|info|APPRAISE:100/20/3|elapsed_ms=5",
+   "2026-01-01T00:00:05Z|APPRAISE|appraise|done|ok",
+   "2026-01-01T00:00:06Z|META|human-hold|info|{\"parse_status\": \"ok\", \"reason\": \"a caf\u00e9 question\", \"blocks\": \"x\", \"questions\": []}",
+   "2026-01-01T00:00:07Z|META|gate-held|info|held",
+   "2026-01-01T00:00:08Z|META|gate-fetch-probe|fail|one",
+   "2026-01-01T00:00:09Z|META|gate-fetch-probe|fail|two",
+   "",
+   "2026-01-01T00:00:30Z|IMPLEMENT|implement|start|"
+  ],
+  "supervisor loop counters": "{'RECONCILE_CYCLE': 0, 'ITERATION': 0, 'PR_FEEDBACK_CYCLE': 0, 'VERIFY_ATTEMPTS': 0}",
+  "supervisor offset slice": [],
+  "supervisor._count_log_lines": 12,
+  "supervisor._find_unreleased_gate_hold": null,
+  "supervisor._find_unreleased_human_hold": {
+   "blocks": "x",
+   "parse_status": "ok",
+   "questions": [],
+   "reason": "a caf\u00e9 question"
+  },
+  "supervisor._foreign_run_for_tid": [
+   false,
+   "",
+   "no open bracket"
+  ],
+  "supervisor._last_run_id_for_generation": [
+   "TST-1-r1",
+   null
+  ],
+  "supervisor._log_reached_terminal": false,
+  "supervisor._open_run_id": "TST-1-r1",
+  "supervisor._read_confidence_actual": null,
+  "supervisor._sum_tokens": 123
+ },
+ "open-crlf-nonl": {
+  "gate_hold._count_gate_fetch_probe_attempts": 2,
+  "gate_hold._gate_passed_since_hold": [
+   false,
+   false
+  ],
+  "gate_hold._gate_stop_recorded_for_hold": [
+   false,
+   false,
+   false
+  ],
+  "gate_hold._run_gate_probe": [
+   0,
+   [
+    "2026-01-01T00:01:00Z|GATE|gate|done|probe"
+   ],
+   "2026-01-01T00:00:00Z|META|schema|info|1\n2026-01-01T00:00:01Z|META|run-id|info|{\"run_id\": \"TST-1-r1\", \"gen\": 3}\n2026-01-01T00:00:02Z|META|autonomy|info|auto\n2026-01-01T00:00:03Z|APPRAISE|appraise|start|\n2026-01-01T00:00:04Z|META|tokens|info|APPRAISE:100/20/3|elapsed_ms=5\n2026-01-01T00:00:05Z|APPRAISE|appraise|done|ok\n2026-01-01T00:00:06Z|META|human-hold|info|{\"parse_status\": \"ok\", \"reason\": \"a caf\u00e9 question\", \"blocks\": \"x\", \"questions\": []}\n2026-01-01T00:00:07Z|META|gate-held|info|held\n2026-01-01T00:00:08Z|META|gate-fetch-probe|fail|one\n2026-01-01T00:00:09Z|META|gate-fetch-probe|fail|two\n\n2026-01-01T00:00:30Z|IMPLEMENT|implement|start|\n"
+  ],
+  "orchestration._last_log_msg": [
+   "",
+   "",
+   "",
+   ""
+  ],
+  "orchestration._log_text": "2026-01-01T00:00:00Z|META|schema|info|1\r\n2026-01-01T00:00:01Z|META|run-id|info|{\"run_id\": \"TST-1-r1\", \"gen\": 3}\r\n2026-01-01T00:00:02Z|META|autonomy|info|auto\r\n2026-01-01T00:00:03Z|APPRAISE|appraise|start|\r\n2026-01-01T00:00:04Z|META|tokens|info|APPRAISE:100/20/3|elapsed_ms=5\r\n2026-01-01T00:00:05Z|APPRAISE|appraise|done|ok\r\n2026-01-01T00:00:06Z|META|human-hold|info|{\"parse_status\": \"ok\", \"reason\": \"a caf\u00e9 question\", \"blocks\": \"x\", \"questions\": []}\r\n2026-01-01T00:00:07Z|META|gate-held|info|held\r\n2026-01-01T00:00:08Z|META|gate-fetch-probe|fail|one\r\n2026-01-01T00:00:09Z|META|gate-fetch-probe|fail|two\r\n\r\n2026-01-01T00:00:30Z|IMPLEMENT|implement|start|",
+  "phase_dispatch._parse_env_file": {
+   "REPOS_ROOT": "/srv/a b",
+   "X": "q\"r"
+  },
+  "phase_dispatch.last_activity_epoch": 1767225609.0,
+  "phase_dispatch.needs_retro": [
+   true,
+   [
+    "no VERIFY PASS + PR-REVIEW OK",
+    "heartbeat fallback event"
+   ],
+   true
+  ],
+  "phase_dispatch.read_verify_ctl": [
+   "reset 1",
+   "close 2"
+  ],
+  "pusher._outbox_tail_seq": 4,
+  "pusher._read_outbox_entries": [
+   [
+    {
+     "data": {
+      "reason": "complex"
+     },
+     "event": "gate-held",
+     "idem": "a",
+     "seq": 1,
+     "tid": "TST-1"
+    },
+    {
+     "data": {},
+     "event": "gate-released",
+     "seq": 2,
+     "tid": "TST-1"
+    },
+    {
+     "data": {
+      "reason": "complex"
+     },
+     "event": "gate-held",
+     "idem": "b",
+     "seq": 3,
+     "tid": "TST-1"
+    },
+    {
+     "data": {
+      "n": "\u00e9"
+     },
+     "event": "pr-opened",
+     "seq": 4,
+     "tid": "TST-1"
+    }
+   ],
+   [
+    {
+     "data": {
+      "reason": "complex"
+     },
+     "event": "gate-held",
+     "idem": "b",
+     "seq": 3,
+     "tid": "TST-1"
+    },
+    {
+     "data": {
+      "n": "\u00e9"
+     },
+     "event": "pr-opened",
+     "seq": 4,
+     "tid": "TST-1"
+    }
+   ]
+  ],
+  "supervisor log lines (every Supervisor method)": [
+   "2026-01-01T00:00:00Z|META|schema|info|1",
+   "2026-01-01T00:00:01Z|META|run-id|info|{\"run_id\": \"TST-1-r1\", \"gen\": 3}",
+   "2026-01-01T00:00:02Z|META|autonomy|info|auto",
+   "2026-01-01T00:00:03Z|APPRAISE|appraise|start|",
+   "2026-01-01T00:00:04Z|META|tokens|info|APPRAISE:100/20/3|elapsed_ms=5",
+   "2026-01-01T00:00:05Z|APPRAISE|appraise|done|ok",
+   "2026-01-01T00:00:06Z|META|human-hold|info|{\"parse_status\": \"ok\", \"reason\": \"a caf\u00e9 question\", \"blocks\": \"x\", \"questions\": []}",
+   "2026-01-01T00:00:07Z|META|gate-held|info|held",
+   "2026-01-01T00:00:08Z|META|gate-fetch-probe|fail|one",
+   "2026-01-01T00:00:09Z|META|gate-fetch-probe|fail|two",
+   "",
+   "2026-01-01T00:00:30Z|IMPLEMENT|implement|start|"
+  ],
+  "supervisor loop counters": "{'RECONCILE_CYCLE': 0, 'ITERATION': 0, 'PR_FEEDBACK_CYCLE': 0, 'VERIFY_ATTEMPTS': 0}",
+  "supervisor offset slice": [],
+  "supervisor._count_log_lines": 12,
+  "supervisor._find_unreleased_gate_hold": null,
+  "supervisor._find_unreleased_human_hold": {
+   "blocks": "x",
+   "parse_status": "ok",
+   "questions": [],
+   "reason": "a caf\u00e9 question"
+  },
+  "supervisor._foreign_run_for_tid": [
+   false,
+   "",
+   "no open bracket"
+  ],
+  "supervisor._last_run_id_for_generation": [
+   "TST-1-r1",
+   null
+  ],
+  "supervisor._log_reached_terminal": false,
+  "supervisor._open_run_id": "TST-1-r1",
+  "supervisor._read_confidence_actual": null,
+  "supervisor._sum_tokens": 123
+ },
+ "open-lf-nl": {
+  "gate_hold._count_gate_fetch_probe_attempts": 2,
+  "gate_hold._gate_passed_since_hold": [
+   false,
+   false
+  ],
+  "gate_hold._gate_stop_recorded_for_hold": [
+   false,
+   false,
+   false
+  ],
+  "gate_hold._run_gate_probe": [
+   0,
+   [
+    "2026-01-01T00:01:00Z|GATE|gate|done|probe"
+   ],
+   "2026-01-01T00:00:00Z|META|schema|info|1\n2026-01-01T00:00:01Z|META|run-id|info|{\"run_id\": \"TST-1-r1\", \"gen\": 3}\n2026-01-01T00:00:02Z|META|autonomy|info|auto\n2026-01-01T00:00:03Z|APPRAISE|appraise|start|\n2026-01-01T00:00:04Z|META|tokens|info|APPRAISE:100/20/3|elapsed_ms=5\n2026-01-01T00:00:05Z|APPRAISE|appraise|done|ok\n2026-01-01T00:00:06Z|META|human-hold|info|{\"parse_status\": \"ok\", \"reason\": \"a caf\u00e9 question\", \"blocks\": \"x\", \"questions\": []}\n2026-01-01T00:00:07Z|META|gate-held|info|held\n2026-01-01T00:00:08Z|META|gate-fetch-probe|fail|one\n2026-01-01T00:00:09Z|META|gate-fetch-probe|fail|two\n\n2026-01-01T00:00:30Z|IMPLEMENT|implement|start|\n"
+  ],
+  "orchestration._last_log_msg": [
+   "",
+   "",
+   "",
+   ""
+  ],
+  "orchestration._log_text": "2026-01-01T00:00:00Z|META|schema|info|1\n2026-01-01T00:00:01Z|META|run-id|info|{\"run_id\": \"TST-1-r1\", \"gen\": 3}\n2026-01-01T00:00:02Z|META|autonomy|info|auto\n2026-01-01T00:00:03Z|APPRAISE|appraise|start|\n2026-01-01T00:00:04Z|META|tokens|info|APPRAISE:100/20/3|elapsed_ms=5\n2026-01-01T00:00:05Z|APPRAISE|appraise|done|ok\n2026-01-01T00:00:06Z|META|human-hold|info|{\"parse_status\": \"ok\", \"reason\": \"a caf\u00e9 question\", \"blocks\": \"x\", \"questions\": []}\n2026-01-01T00:00:07Z|META|gate-held|info|held\n2026-01-01T00:00:08Z|META|gate-fetch-probe|fail|one\n2026-01-01T00:00:09Z|META|gate-fetch-probe|fail|two\n\n2026-01-01T00:00:30Z|IMPLEMENT|implement|start|\n",
+  "phase_dispatch._parse_env_file": {
+   "REPOS_ROOT": "/srv/a b",
+   "X": "q\"r"
+  },
+  "phase_dispatch.last_activity_epoch": 1767225609.0,
+  "phase_dispatch.needs_retro": [
+   true,
+   [
+    "no VERIFY PASS + PR-REVIEW OK",
+    "heartbeat fallback event"
+   ],
+   true
+  ],
+  "phase_dispatch.read_verify_ctl": [
+   "reset 1",
+   "close 2"
+  ],
+  "pusher._outbox_tail_seq": 4,
+  "pusher._read_outbox_entries": [
+   [
+    {
+     "data": {
+      "reason": "complex"
+     },
+     "event": "gate-held",
+     "idem": "a",
+     "seq": 1,
+     "tid": "TST-1"
+    },
+    {
+     "data": {},
+     "event": "gate-released",
+     "seq": 2,
+     "tid": "TST-1"
+    },
+    {
+     "data": {
+      "reason": "complex"
+     },
+     "event": "gate-held",
+     "idem": "b",
+     "seq": 3,
+     "tid": "TST-1"
+    },
+    {
+     "data": {
+      "n": "\u00e9"
+     },
+     "event": "pr-opened",
+     "seq": 4,
+     "tid": "TST-1"
+    }
+   ],
+   [
+    {
+     "data": {
+      "reason": "complex"
+     },
+     "event": "gate-held",
+     "idem": "b",
+     "seq": 3,
+     "tid": "TST-1"
+    },
+    {
+     "data": {
+      "n": "\u00e9"
+     },
+     "event": "pr-opened",
+     "seq": 4,
+     "tid": "TST-1"
+    }
+   ]
+  ],
+  "supervisor log lines (every Supervisor method)": [
+   "2026-01-01T00:00:00Z|META|schema|info|1",
+   "2026-01-01T00:00:01Z|META|run-id|info|{\"run_id\": \"TST-1-r1\", \"gen\": 3}",
+   "2026-01-01T00:00:02Z|META|autonomy|info|auto",
+   "2026-01-01T00:00:03Z|APPRAISE|appraise|start|",
+   "2026-01-01T00:00:04Z|META|tokens|info|APPRAISE:100/20/3|elapsed_ms=5",
+   "2026-01-01T00:00:05Z|APPRAISE|appraise|done|ok",
+   "2026-01-01T00:00:06Z|META|human-hold|info|{\"parse_status\": \"ok\", \"reason\": \"a caf\u00e9 question\", \"blocks\": \"x\", \"questions\": []}",
+   "2026-01-01T00:00:07Z|META|gate-held|info|held",
+   "2026-01-01T00:00:08Z|META|gate-fetch-probe|fail|one",
+   "2026-01-01T00:00:09Z|META|gate-fetch-probe|fail|two",
+   "",
+   "2026-01-01T00:00:30Z|IMPLEMENT|implement|start|"
+  ],
+  "supervisor loop counters": "{'RECONCILE_CYCLE': 0, 'ITERATION': 0, 'PR_FEEDBACK_CYCLE': 0, 'VERIFY_ATTEMPTS': 0}",
+  "supervisor offset slice": [],
+  "supervisor._count_log_lines": 12,
+  "supervisor._find_unreleased_gate_hold": null,
+  "supervisor._find_unreleased_human_hold": {
+   "blocks": "x",
+   "parse_status": "ok",
+   "questions": [],
+   "reason": "a caf\u00e9 question"
+  },
+  "supervisor._foreign_run_for_tid": [
+   false,
+   "",
+   "no open bracket"
+  ],
+  "supervisor._last_run_id_for_generation": [
+   "TST-1-r1",
+   null
+  ],
+  "supervisor._log_reached_terminal": false,
+  "supervisor._open_run_id": "TST-1-r1",
+  "supervisor._read_confidence_actual": null,
+  "supervisor._sum_tokens": 123
+ },
+ "open-lf-nonl": {
+  "gate_hold._count_gate_fetch_probe_attempts": 2,
+  "gate_hold._gate_passed_since_hold": [
+   false,
+   false
+  ],
+  "gate_hold._gate_stop_recorded_for_hold": [
+   false,
+   false,
+   false
+  ],
+  "gate_hold._run_gate_probe": [
+   0,
+   [
+    "2026-01-01T00:01:00Z|GATE|gate|done|probe"
+   ],
+   "2026-01-01T00:00:00Z|META|schema|info|1\n2026-01-01T00:00:01Z|META|run-id|info|{\"run_id\": \"TST-1-r1\", \"gen\": 3}\n2026-01-01T00:00:02Z|META|autonomy|info|auto\n2026-01-01T00:00:03Z|APPRAISE|appraise|start|\n2026-01-01T00:00:04Z|META|tokens|info|APPRAISE:100/20/3|elapsed_ms=5\n2026-01-01T00:00:05Z|APPRAISE|appraise|done|ok\n2026-01-01T00:00:06Z|META|human-hold|info|{\"parse_status\": \"ok\", \"reason\": \"a caf\u00e9 question\", \"blocks\": \"x\", \"questions\": []}\n2026-01-01T00:00:07Z|META|gate-held|info|held\n2026-01-01T00:00:08Z|META|gate-fetch-probe|fail|one\n2026-01-01T00:00:09Z|META|gate-fetch-probe|fail|two\n\n2026-01-01T00:00:30Z|IMPLEMENT|implement|start|\n"
+  ],
+  "orchestration._last_log_msg": [
+   "",
+   "",
+   "",
+   ""
+  ],
+  "orchestration._log_text": "2026-01-01T00:00:00Z|META|schema|info|1\n2026-01-01T00:00:01Z|META|run-id|info|{\"run_id\": \"TST-1-r1\", \"gen\": 3}\n2026-01-01T00:00:02Z|META|autonomy|info|auto\n2026-01-01T00:00:03Z|APPRAISE|appraise|start|\n2026-01-01T00:00:04Z|META|tokens|info|APPRAISE:100/20/3|elapsed_ms=5\n2026-01-01T00:00:05Z|APPRAISE|appraise|done|ok\n2026-01-01T00:00:06Z|META|human-hold|info|{\"parse_status\": \"ok\", \"reason\": \"a caf\u00e9 question\", \"blocks\": \"x\", \"questions\": []}\n2026-01-01T00:00:07Z|META|gate-held|info|held\n2026-01-01T00:00:08Z|META|gate-fetch-probe|fail|one\n2026-01-01T00:00:09Z|META|gate-fetch-probe|fail|two\n\n2026-01-01T00:00:30Z|IMPLEMENT|implement|start|",
+  "phase_dispatch._parse_env_file": {
+   "REPOS_ROOT": "/srv/a b",
+   "X": "q\"r"
+  },
+  "phase_dispatch.last_activity_epoch": 1767225609.0,
+  "phase_dispatch.needs_retro": [
+   true,
+   [
+    "no VERIFY PASS + PR-REVIEW OK",
+    "heartbeat fallback event"
+   ],
+   true
+  ],
+  "phase_dispatch.read_verify_ctl": [
+   "reset 1",
+   "close 2"
+  ],
+  "pusher._outbox_tail_seq": 4,
+  "pusher._read_outbox_entries": [
+   [
+    {
+     "data": {
+      "reason": "complex"
+     },
+     "event": "gate-held",
+     "idem": "a",
+     "seq": 1,
+     "tid": "TST-1"
+    },
+    {
+     "data": {},
+     "event": "gate-released",
+     "seq": 2,
+     "tid": "TST-1"
+    },
+    {
+     "data": {
+      "reason": "complex"
+     },
+     "event": "gate-held",
+     "idem": "b",
+     "seq": 3,
+     "tid": "TST-1"
+    },
+    {
+     "data": {
+      "n": "\u00e9"
+     },
+     "event": "pr-opened",
+     "seq": 4,
+     "tid": "TST-1"
+    }
+   ],
+   [
+    {
+     "data": {
+      "reason": "complex"
+     },
+     "event": "gate-held",
+     "idem": "b",
+     "seq": 3,
+     "tid": "TST-1"
+    },
+    {
+     "data": {
+      "n": "\u00e9"
+     },
+     "event": "pr-opened",
+     "seq": 4,
+     "tid": "TST-1"
+    }
+   ]
+  ],
+  "supervisor log lines (every Supervisor method)": [
+   "2026-01-01T00:00:00Z|META|schema|info|1",
+   "2026-01-01T00:00:01Z|META|run-id|info|{\"run_id\": \"TST-1-r1\", \"gen\": 3}",
+   "2026-01-01T00:00:02Z|META|autonomy|info|auto",
+   "2026-01-01T00:00:03Z|APPRAISE|appraise|start|",
+   "2026-01-01T00:00:04Z|META|tokens|info|APPRAISE:100/20/3|elapsed_ms=5",
+   "2026-01-01T00:00:05Z|APPRAISE|appraise|done|ok",
+   "2026-01-01T00:00:06Z|META|human-hold|info|{\"parse_status\": \"ok\", \"reason\": \"a caf\u00e9 question\", \"blocks\": \"x\", \"questions\": []}",
+   "2026-01-01T00:00:07Z|META|gate-held|info|held",
+   "2026-01-01T00:00:08Z|META|gate-fetch-probe|fail|one",
+   "2026-01-01T00:00:09Z|META|gate-fetch-probe|fail|two",
+   "",
+   "2026-01-01T00:00:30Z|IMPLEMENT|implement|start|"
+  ],
+  "supervisor loop counters": "{'RECONCILE_CYCLE': 0, 'ITERATION': 0, 'PR_FEEDBACK_CYCLE': 0, 'VERIFY_ATTEMPTS': 0}",
+  "supervisor offset slice": [],
+  "supervisor._count_log_lines": 12,
+  "supervisor._find_unreleased_gate_hold": null,
+  "supervisor._find_unreleased_human_hold": {
+   "blocks": "x",
+   "parse_status": "ok",
+   "questions": [],
+   "reason": "a caf\u00e9 question"
+  },
+  "supervisor._foreign_run_for_tid": [
+   false,
+   "",
+   "no open bracket"
+  ],
+  "supervisor._last_run_id_for_generation": [
+   "TST-1-r1",
+   null
+  ],
+  "supervisor._log_reached_terminal": false,
+  "supervisor._open_run_id": "TST-1-r1",
+  "supervisor._read_confidence_actual": null,
+  "supervisor._sum_tokens": 123
+ }
+}

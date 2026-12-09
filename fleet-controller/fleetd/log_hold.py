@@ -1,0 +1,277 @@
+"""
+The hold for a ticket whose log fleetd cannot read (control-trust-audit).
+
+fleetd decides on a ticket's pipeline log and outbox. When one of them is a
+symbolic link, a FIFO, a device, a directory, a file fleetd may not open, or
+a file over the read limit (`FLEET_LOG_READ_LIMIT_MB`), every reader of
+`worker_file` returns its "cannot read" value. That value alone must never
+drive a decision: "no outcome line" would read as "run it again" and "no
+loop line" as "the cap is not reached". So the supervisor asks this module
+before it dispatches, advances or reconciles a ticket, and a ticket with an
+unreadable log is left where it is for that cycle.
+
+    code     LOG_UNREADABLE
+    reason   link | not-regular | oversize | error
+    scope    the one ticket; every other ticket goes on in the same cycle
+    told     one line in fleetd's own log and one notice per (ticket,
+             reason); nothing is written to the worker's log, which is the
+             file that cannot be read
+    shown    `GET /health` (`log_unreadable`) and
+             `<state_dir>/fleetd-log-unreadable.json`, which the dashboard
+             and the report print as "Log unreadable" lines
+    cleared  by itself, at the first cycle the file can be read again
+
+A missing file is not a hold: it keeps the meaning it had (a ticket that
+has not started).
+
+The state lives in memory and in the state file; the file is what keeps a
+restarted fleetd from sending the notice again. All of it is bookkeeping:
+no function here raises, and a failure here never stops a cycle.
+
+**Not a protection.** fleetd and its workers are one Linux user. A worker
+that wants its ticket held can plant a link; one that wants it released can
+remove it. What this removes is fleetd following the link, blocking on the
+FIFO, reading an endless file, or taking "cannot read" for "nothing there".
+
+Stdlib only.
+"""
+
+import json
+import os
+import sys
+import time
+
+try:
+    from fleetd import worker_file
+except ImportError:  # pragma: no cover - run as a script from fleetd/
+    import worker_file
+
+CODE = 'LOG_UNREADABLE'
+STATE_FILE = 'fleetd-log-unreadable.json'
+#: A second notice for the same (ticket, reason) is sent only this long
+#: after the first, so a file that flips back and forth costs one message.
+NOTICE_AGAIN_SECS = 24 * 3600
+_NOTICED_MAX = 512
+
+#: File names fleetd reads per ticket in the log directory. The longest
+#: suffix is first, so `<tid>-pipeline.log.verify-ctl` is not read as a log.
+SUFFIXES = ('-pipeline.log.verify-ctl', '-pipeline.log', '-outbox.jsonl',
+            '-activity.log', '-heartbeat.log')
+
+
+def tid_of(path, log_dir):
+    """The ticket a log file belongs to, or '' when `path` is not one of a
+    ticket's files directly in `log_dir`."""
+    try:
+        directory, name = os.path.split(os.fspath(path))
+        if os.path.normpath(directory) != os.path.normpath(
+                os.fspath(log_dir)):
+            return ''
+    except (TypeError, ValueError):
+        return ''
+    for suffix in SUFFIXES:
+        if name.endswith(suffix) and len(name) > len(suffix):
+            return name[:-len(suffix)]
+    return ''
+
+
+def notice_text(tid, reason, name):
+    """The operator notice: fixed sentences, the ticket, the reason code
+    and the file's name. No file content and no path."""
+    what = {
+        worker_file.LINK: 'is a symbolic link',
+        worker_file.NOT_REGULAR: 'is not a regular file',
+        worker_file.OVERSIZE: (
+            f'is larger than the read limit '
+            f'({worker_file.LOG_READ_SETTING})'),
+    }.get(reason, 'cannot be opened')
+    fix = ('Raise the limit or archive the file'
+           if reason == worker_file.OVERSIZE
+           else 'Put a regular file back at that name')
+    return (f'{CODE}: {tid} is held. {name} {what}, so fleetd does not '
+            f'dispatch or advance this ticket. {fix}; the hold clears by '
+            f'itself at the next cycle.')
+
+
+class LogHolds:
+    """Which tickets are held for an unreadable log, and what was told.
+
+    `paths_for(tid)` gives the files probed for a ticket (the pipeline log
+    first). `log_dir()` gives the log directory, for the files a reader
+    refused between two probes. Not thread-safe: call under the
+    supervisor's lock.
+    """
+
+    def __init__(self, state_dir, paths_for, log_dir, probe=None, now=None):
+        self._state_file = os.path.join(os.fspath(state_dir), STATE_FILE)
+        self._paths_for = paths_for
+        self._log_dir = log_dir
+        self._probe = probe or worker_file.probe_log_path
+        self._now = now or time.time
+        self._holds = {}        # tid -> {reason, file, since}
+        self._new = []          # holds not announced yet
+        self._cleared = []      # tids whose hold ended since the last take
+        self._noticed = {}      # "tid|reason" -> epoch of the last notice
+        self._saved = None
+        self.largest = (0, '')  # (bytes, file name) of the largest log seen
+        self._load()
+
+    # ── state file ─────────────────────────────────────────────────────
+
+    def _load(self):
+        try:
+            with open(self._state_file, encoding='utf-8') as fh:
+                data = json.load(fh)
+            noticed = data.get('noticed') if isinstance(data, dict) else None
+            if isinstance(noticed, dict):
+                self._noticed = {
+                    str(k): float(v) for k, v in noticed.items()
+                    if isinstance(v, (int, float))
+                    and not isinstance(v, bool)}
+        except (OSError, ValueError, TypeError, OverflowError):
+            self._noticed = {}
+
+    def save(self):
+        """Write the state file when it changed. True when it is current."""
+        try:
+            payload = {'pid': os.getpid(), 'held': self.snapshot(),
+                       'noticed': dict(self._noticed)}
+            text = json.dumps(payload, sort_keys=True)
+            if text == self._saved:
+                return True
+            if (not payload['held'] and not payload['noticed']
+                    and self._saved is None
+                    and not os.path.exists(self._state_file)):
+                # Nothing was ever held: an ordinary deployment gets no file.
+                return True
+            tmp = f'{self._state_file}.tmp.{os.getpid()}'
+            try:
+                with open(tmp, 'w', encoding='utf-8') as fh:
+                    fh.write(text + '\n')
+                os.replace(tmp, self._state_file)
+            except OSError:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+                return False
+            self._saved = text
+            return True
+        except Exception:  # noqa: BLE001 - bookkeeping never raises
+            return False
+
+    # ── checks ─────────────────────────────────────────────────────────
+
+    def _noted_paths(self, tid):
+        try:
+            log_dir = self._log_dir()
+            return [p for p in worker_file.unreadable()
+                    if tid_of(p, log_dir) == tid]
+        except Exception:  # noqa: BLE001
+            return []
+
+    def noted_tids(self):
+        """Tickets one of whose files a reader refused since its last good
+        read."""
+        try:
+            log_dir = self._log_dir()
+            return {t for t in (tid_of(p, log_dir)
+                                for p in worker_file.unreadable()) if t}
+        except Exception:  # noqa: BLE001
+            return set()
+
+    def check(self, tid):
+        """Probe the ticket's files now. The reason code when one cannot be
+        read ('' when all can, or are missing). Never raises: a failure of
+        the check itself is one stderr line and reads as readable, which is
+        what fleetd did before this module."""
+        try:
+            return self._check(tid)
+        except Exception as exc:  # noqa: BLE001
+            try:
+                print(f'fleetd: log hold check failed for {tid}: '
+                      f'{type(exc).__name__}', file=sys.stderr)
+            except Exception:  # noqa: BLE001
+                pass
+            return ''
+
+    def _check(self, tid):
+        paths = [os.fspath(p) for p in self._paths_for(tid)]
+        primary = paths[0] if paths else ''
+        for path in self._noted_paths(tid):
+            if path not in paths:
+                paths.append(path)
+        found = None
+        for path in paths:
+            result = self._probe(path)
+            name = os.path.basename(path)
+            if result.ok:
+                if (path == primary and isinstance(result.data, int)
+                        and result.data > self.largest[0]):
+                    self.largest = (result.data, name)
+            elif result.reason != worker_file.ABSENT and found is None:
+                found = (result.reason, name)
+        held = self._holds.get(tid)
+        if found is None:
+            if held is not None:
+                del self._holds[tid]
+                self._cleared.append(tid)
+            return ''
+        if held is None or (held['reason'], held['file']) != found:
+            self._holds[tid] = {
+                'reason': found[0], 'file': found[1],
+                'since': time.strftime('%Y-%m-%dT%H:%M:%SZ',
+                                       time.gmtime(self._now()))}
+            self._new.append(tid)
+        return found[0]
+
+    def reason(self, tid):
+        """The reason the ticket is held for, without a new probe."""
+        held = self._holds.get(tid)
+        return held['reason'] if held else ''
+
+    def held_tids(self):
+        return set(self._holds)
+
+    def snapshot(self):
+        """[{tid, code, reason, file, since}], sorted by ticket."""
+        return [{'tid': tid, 'code': CODE, 'reason': h['reason'],
+                 'file': h['file'], 'since': h['since']}
+                for tid, h in sorted(self._holds.items())]
+
+    # ── what to tell ───────────────────────────────────────────────────
+
+    def take_new(self):
+        """[(tid, reason, file name, notify)] for each hold that began (or
+        changed its reason) since the last call and still stands. `notify`
+        is False when a notice for that (ticket, reason) was sent within
+        `NOTICE_AGAIN_SECS`."""
+        out = []
+        try:
+            pending, self._new = self._new, []
+            now = self._now()
+            seen = set()
+            for tid in pending:
+                held = self._holds.get(tid)
+                if held is None or tid in seen:
+                    continue
+                seen.add(tid)
+                key = f'{tid}|{held["reason"]}'
+                last = self._noticed.get(key)
+                notify = last is None or now - last >= NOTICE_AGAIN_SECS
+                if notify:
+                    if (key not in self._noticed
+                            and len(self._noticed) >= _NOTICED_MAX):
+                        oldest = min(self._noticed, key=self._noticed.get)
+                        del self._noticed[oldest]
+                    self._noticed[key] = now
+                out.append((tid, held['reason'], held['file'], notify))
+        except Exception:  # noqa: BLE001
+            pass
+        return out
+
+    def take_cleared(self):
+        """Tickets whose hold ended since the last call."""
+        cleared, self._cleared = self._cleared, []
+        return [tid for tid in dict.fromkeys(cleared)
+                if tid not in self._holds]
