@@ -158,7 +158,7 @@ _gr_user_clone() {
     _gr_log gitnexus-refresh skip "${name}: user clone index already at origin/${base}"
     return 0
   fi
-  _gr_log gitnexus-stale warn "${name}: index of user clone ${path} is not at origin/${base}, not refreshed automatically — run: git -C ${path} pull && gitnexus analyze ${path}" # trust-ok: message text, not a command
+  _gr_log gitnexus-stale warn "${name}: index of user clone ${path} is not at origin/${base}, not refreshed automatically — run: git -C ${path} pull && gitnexus analyze ${path}" # git-ok: message text, not a command
 }
 
 # _gr_owned <name> <path> <indexed> <base> — refresh a pipeline-owned worktree.

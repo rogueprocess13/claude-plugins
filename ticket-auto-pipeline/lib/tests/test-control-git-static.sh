@@ -8,11 +8,11 @@
 #   1. A script in scope that runs `git` directly fails, unless
 #        - the file is listed in fixtures/control-git/not-control.tsv with a
 #          reason (it runs in a worker, or in a person's own terminal), or
-#        - the line ends with `# trust-ok: <reason>`, or sits between
-#          `# trust-ok-begin: <reason>` and `# trust-ok-end`.
+#        - the line ends with `# git-ok: <reason>`, or sits between
+#          `# git-ok-begin: <reason>` and `# git-ok-end`.
 #      So a new script is a control script until someone says why it is not.
 #      An exempted line is still counted: fixtures/control-git/
-#      trust-ok-baseline.tsv holds the number per file, and a different
+#      git-ok-baseline.tsv holds the number per file, and a different
 #      number fails. An exemption is never silent.
 #   2. control_git_legacy calls are counted per file against
 #      fixtures/control-git/legacy-baseline.tsv. A higher count fails. A lower
@@ -25,7 +25,10 @@
 #   3. Both baselines are compared with the base ref (CONTROL_GIT_STATIC_BASE,
 #      default origin/main), like the skill-size ratchet: a row whose count is
 #      above the base ref's (or that the base ref does not have) needs a
-#      `# allow-growth: <reason>` line directly above it. With no base ref, or
+#      `# allow-growth: <reason>` line directly above it. The line is used
+#      up by that change: once the base ref holds the same count, the line
+#      fails ("remove the allow-growth line"), so the next raise needs a new
+#      reason. With no base ref, or
 #      a base ref that does not hold the file yet, this part is skipped and
 #      says so; then only "the file holds today's number" is enforced, and a
 #      hand edit of both the code and the baseline passes.
@@ -102,13 +105,13 @@ _git_hits() {
       if (match(line, /["\047]([^"\047 ]*\/)?git /)) return runs(substr(line, RSTART + 1))
       return 0
     }
-    /#[ \t]*trust-ok-begin:[ \t]*[^ \t]/ { blk = 1; next }
-    /#[ \t]*trust-ok-end/ { blk = 0; next }
+    /#[ \t]*git-ok-begin:[ \t]*[^ \t]/ { blk = 1; next }
+    /#[ \t]*git-ok-end/ { blk = 0; next }
     /^[ \t]*#/ { next }
     /#[ \t]*legacy-git:[ \t]*[^ \t]/ { next }
     {
       line = $0
-      ok = (line ~ /#[ \t]*trust-ok:[ \t]*[^ \t]/) || blk
+      ok = (line ~ /#[ \t]*git-ok:[ \t]*[^ \t]/) || blk
       sub(/[ \t]#[ \t].*$/, "", line)
       hit = (lang == "python") ? pyruns(line) : runs(line)
       if (!hit) next
@@ -162,7 +165,7 @@ _tsv_value() { # _tsv_value <file> <path> : column 2 of the row, rc 1 when absen
 run_check() {
   local fails=0 f hits n base reason lang ex
   local not_control="$FIX/not-control.tsv" baseline="$FIX/legacy-baseline.tsv"
-  local trustok="$FIX/trust-ok-baseline.tsv"
+  local trustok="$FIX/git-ok-baseline.tsv"
 
   for f in "$not_control" "$baseline" "$trustok"; do
     if [ ! -f "$f" ]; then
@@ -200,7 +203,7 @@ run_check() {
       echo "     network call that already exists goes through control_git_legacy and the"
       echo "     baseline; a new one is not added here. If this script never runs as"
       echo "     control, add it to fixtures/control-git/not-control.tsv with the reason."
-      echo "     For one line that is not a command: end it with '# trust-ok: <reason>'."
+      echo "     For one line that is not a command: end it with '# git-ok: <reason>'."
       fails=$((fails + 1))
     fi
 
@@ -208,12 +211,12 @@ run_check() {
     if ! _tsv_value "$not_control" "$f" >/dev/null; then
       if base=$(_tsv_value "$trustok" "$f"); then
         if [ "$ex" -ne "$base" ]; then
-          echo "FAIL $f: $ex line(s) exempt by trust-ok, trust-ok-baseline.tsv says $base. Set the"
+          echo "FAIL $f: $ex line(s) exempt by git-ok, git-ok-baseline.tsv says $base. Set the"
           echo "     row to $ex in this change (a higher number needs '# allow-growth: <reason>')."
           fails=$((fails + 1))
         fi
       elif [ "$ex" -gt 0 ]; then
-        echo "FAIL $f: $ex line(s) exempt by trust-ok and no row in trust-ok-baseline.tsv."
+        echo "FAIL $f: $ex line(s) exempt by git-ok and no row in git-ok-baseline.tsv."
         echo "     Add '$f<TAB>$ex' under a '# allow-growth: <reason>' line."
         fails=$((fails + 1))
       fi
@@ -263,7 +266,7 @@ run_check() {
     case "$p" in '' | '#'*) continue ;; esac
     case "$c" in
     '' | *[!0-9]* | 0)
-      echo "FAIL trust-ok-baseline.tsv: '$p' needs a count above 0 (remove the row at 0)"
+      echo "FAIL git-ok-baseline.tsv: '$p' needs a count above 0 (remove the row at 0)"
       fails=$((fails + 1))
       ;;
     esac
@@ -271,7 +274,7 @@ run_check() {
 
   # Against the base ref: a count may go up only under an allow-growth line.
   local bf basetext cur prev grown
-  for bf in legacy-baseline.tsv trust-ok-baseline.tsv; do
+  for bf in legacy-baseline.tsv git-ok-baseline.tsv; do
     if ! basetext=$(_base_copy "$bf"); then
       echo "NOTE $bf: no copy at the base ref (${CONTROL_GIT_STATIC_BASE:-origin/main}); growth against it was not checked"
       continue
@@ -284,13 +287,20 @@ run_check() {
       /^#/ { prev = $0; next }
       $1 == "" { prev = ""; next }
       {
-        if ($2 + 0 > was[$1] + 0 && prev !~ /^#[ \t]*allow-growth:[ \t]*[^ \t]/) printf "%s\t%d\t%d\n", $1, was[$1] + 0, $2
+        allowed = (prev ~ /^#[ \t]*allow-growth:/)
+        if ($2 + 0 > was[$1] + 0 && prev !~ /^#[ \t]*allow-growth:[ \t]*[^ \t]/) printf "%s\t%d\t%d\tgrown\n", $1, was[$1] + 0, $2
+        else if (allowed && ($1 in was) && $2 + 0 == was[$1] + 0) printf "%s\t%d\t%d\tstale\n", $1, was[$1] + 0, $2
         prev = ""
       }' "$FIX/$bf")
-    while IFS=$'\t' read -r p prev cur; do
+    while IFS=$'\t' read -r p prev cur kind; do
       [ -n "$p" ] || continue
-      echo "FAIL $bf: '$p' went from $prev to $cur against the base ref. A higher count needs a"
-      echo "     '# allow-growth: <reason>' line directly above the row."
+      if [ "$kind" = stale ]; then
+        echo "FAIL $bf: '$p' is at $cur, as at the base ref, under an '# allow-growth:' line. That line"
+        echo "     was used by the change that raised the count: remove the allow-growth line."
+      else
+        echo "FAIL $bf: '$p' went from $prev to $cur against the base ref. A higher count needs a"
+        echo "     '# allow-growth: <reason>' line directly above the row."
+      fi
       fails=$((fails + 1))
     done <<<"$grown"
   done
@@ -341,7 +351,7 @@ _tree() {
   printf 'git status\n' >"$TMP/r/ticket-auto-pipeline/lib/tests/t.sh"
   printf 'import subprocess\n' >"$TMP/r/fleet-controller/fleetd/m.py"
   printf '# path\tcount\nfleet-controller/lib/a.sh\t1\n' >"$TMP/fx/legacy-baseline.tsv"
-  printf '# path\tcount\n' >"$TMP/fx/trust-ok-baseline.tsv"
+  printf '# path\tcount\n' >"$TMP/fx/git-ok-baseline.tsv"
   rm -rf "$TMP/base"
   printf '# path\treason\nticket-auto-pipeline/lib/worker.sh\truns in a worker\n' >"$TMP/fx/not-control.tsv"
 }
@@ -396,18 +406,18 @@ for planted in \
 done
 
 _tree
-printf 'echo "(git init here)" # trust-ok: message text\n# trust-ok-begin: fixture builder\ngit init x\ngit add -A\n# trust-ok-end\n' \
+printf 'echo "(git init here)" # git-ok: message text\n# git-ok-begin: fixture builder\ngit init x\ngit add -A\n# git-ok-end\n' \
   >>"$TMP/r/fleet-controller/lib/a.sh"
-_expect "an escaped line with no row in the trust-ok baseline fails: it is counted, not silent" 1 "exempt by trust-ok and no row"
-printf 'fleet-controller/lib/a.sh\t3\n' >>"$TMP/fx/trust-ok-baseline.tsv"
+_expect "an escaped line with no row in the git-ok baseline fails: it is counted, not silent" 1 "exempt by git-ok and no row"
+printf 'fleet-controller/lib/a.sh\t3\n' >>"$TMP/fx/git-ok-baseline.tsv"
 _expect "the inline and block escapes pass once the three lines are counted" 0 ""
-printf 'git status # trust-ok: a real command, said so\n' >>"$TMP/r/fleet-controller/lib/a.sh"
-_expect "one more escaped command than the count fails" 1 "trust-ok-baseline.tsv says 3"
+printf 'git status # git-ok: a real command, said so\n' >>"$TMP/r/fleet-controller/lib/a.sh"
+_expect "one more escaped command than the count fails" 1 "git-ok-baseline.tsv says 3"
 
 # Against the base ref.
 _tree
 mkdir -p "$TMP/base"
-cp "$TMP/fx/legacy-baseline.tsv" "$TMP/fx/trust-ok-baseline.tsv" "$TMP/base/"
+cp "$TMP/fx/legacy-baseline.tsv" "$TMP/fx/git-ok-baseline.tsv" "$TMP/base/"
 _expect "baselines equal to the base ref pass" 0 ""
 printf 'control_git_legacy -C "$r" push origin x\n' >>"$TMP/r/fleet-controller/lib/a.sh"
 printf '# path\tcount\nfleet-controller/lib/a.sh\t2\n' >"$TMP/fx/legacy-baseline.tsv"
@@ -416,6 +426,22 @@ printf '# path\tcount\n# allow-growth: one more push, owner said yes\nfleet-cont
 _expect "the same raise under an allow-growth line passes" 0 ""
 printf '# path\tcount\n# allow-growth:\nfleet-controller/lib/a.sh\t2\n' >"$TMP/fx/legacy-baseline.tsv"
 _expect "an allow-growth line with no reason does not pass" 1 "went from 1 to 2"
+# The raise has landed: the base ref now holds 2. The old line is used up.
+printf '# path\tcount\n# allow-growth: one more push, owner said yes\nfleet-controller/lib/a.sh\t2\n' >"$TMP/fx/legacy-baseline.tsv"
+printf '# path\tcount\nfleet-controller/lib/a.sh\t2\n' >"$TMP/base/legacy-baseline.tsv"
+_expect "an allow-growth line over a count equal to the base ref fails: it was used up" 1 "remove the allow-growth line"
+printf 'control_git_legacy -C "$r" push origin y\n' >>"$TMP/r/fleet-controller/lib/a.sh"
+printf '# path\tcount\n# allow-growth: one more push, owner said yes\nfleet-controller/lib/a.sh\t3\n' >"$TMP/fx/legacy-baseline.tsv"
+_expect "a later raise under an allow-growth line passes (a new reason is the reviewer's to ask for)" 0 ""
+# The same rule for the exempt-line baseline.
+_tree
+mkdir -p "$TMP/base"
+printf 'echo x; git status # git-ok: a real command, said so\n' >>"$TMP/r/fleet-controller/lib/a.sh"
+printf '# path\tcount\nfleet-controller/lib/a.sh\t1\n' >"$TMP/fx/git-ok-baseline.tsv"
+cp "$TMP/fx/legacy-baseline.tsv" "$TMP/fx/git-ok-baseline.tsv" "$TMP/base/"
+_expect "an exempt-line count equal to the base ref passes" 0 ""
+printf '# path\tcount\n# allow-growth: an old reason\nfleet-controller/lib/a.sh\t1\n' >"$TMP/fx/git-ok-baseline.tsv"
+_expect "a used-up allow-growth line fails in the exempt-line baseline too" 1 "git-ok-baseline.tsv: 'fleet-controller/lib/a.sh' is at 1, as at the base ref"
 rm -rf "$TMP/base"
 out=$(CONTROL_GIT_STATIC_ROOT="$TMP/r" CONTROL_GIT_STATIC_FIXTURES="$TMP/fx" CONTROL_GIT_STATIC_BASE_DIR="$TMP/base" bash "${BASH_SOURCE[0]}" --check-only)
 rc=$?
@@ -436,7 +462,7 @@ printf '# path\tcount\nfleet-controller/lib/a.sh\t2\n' >"$TMP/fx/legacy-baseline
 _expect "and passes when the baseline holds it" 0 ""
 
 _tree
-printf 'git status # trust-ok:\n' >>"$TMP/r/fleet-controller/lib/a.sh"
+printf 'git status # git-ok:\n' >>"$TMP/r/fleet-controller/lib/a.sh"
 _expect "an escape with no reason does not pass" 1 "git is run directly"
 
 _tree

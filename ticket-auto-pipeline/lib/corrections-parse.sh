@@ -98,7 +98,21 @@ get_corrections() {
     return 1
   fi
 
-  local count=0 in_marker=0 block_text line fact source corrected i j found
+  local -a _CORR_FACT=() _CORR_SOURCE=() _CORR_CORRECTED=()
+  _corrections_load "$notes"
+  _corrections_print_vars
+  return 0
+}
+
+# _corrections_load <notes-path> [<source>] — the one parser. Fills the
+# caller's arrays _CORR_FACT, _CORR_SOURCE and _CORR_CORRECTED (the caller
+# declares them `local -a`), one entry per correction, in file order. With
+# <source>, only entries of that source (case-insensitive). A correction is
+# data from notes.md: it is kept in arrays and never run as shell text.
+_corrections_load() {
+  local notes="$1" filter="${2:-}"
+  local in_marker=0 block_text="" line fact source corrected i found
+  _CORR_FACT=() _CORR_SOURCE=() _CORR_CORRECTED=()
 
   while IFS= read -r line; do
     case "$line" in
@@ -118,24 +132,16 @@ get_corrections() {
         if [ -n "$fact" ] && [ -n "$source" ] && [ -n "$corrected" ]; then
           # Last-match-wins: linear scan for duplicate fact
           found=-1
-          for i in $(seq 0 $((count - 1))); do
-            local ef_var="CORRECTION_${i}_FACT"
-            if [ "${!ef_var}" = "$fact" ]; then
+          for ((i = 0; i < ${#_CORR_FACT[@]}; i++)); do
+            if [ "${_CORR_FACT[$i]}" = "$fact" ]; then
               found=$i
               break
             fi
           done
-
-          if [ "$found" -ge 0 ]; then
-            printf -v "CORRECTION_${found}_FACT" '%s' "$fact"
-            printf -v "CORRECTION_${found}_SOURCE" '%s' "$source"
-            printf -v "CORRECTION_${found}_CORRECTED" '%s' "$corrected"
-          else
-            printf -v "CORRECTION_${count}_FACT" '%s' "$fact"
-            printf -v "CORRECTION_${count}_SOURCE" '%s' "$source"
-            printf -v "CORRECTION_${count}_CORRECTED" '%s' "$corrected"
-            count=$((count + 1))
-          fi
+          [ "$found" -ge 0 ] || found=${#_CORR_FACT[@]}
+          _CORR_FACT[found]="$fact"
+          _CORR_SOURCE[found]="$source"
+          _CORR_CORRECTED[found]="$corrected"
         fi
       fi
       in_marker=0
@@ -152,22 +158,38 @@ get_corrections() {
 
   # Torn block at EOF (in_marker=1, no close): silently ignored
 
-  printf 'CORRECTION_COUNT=%d\n' "$count"
-  for j in $(seq 0 $((count - 1))); do
-    local f_var="CORRECTION_${j}_FACT"
-    local s_var="CORRECTION_${j}_SOURCE"
-    local c_var="CORRECTION_${j}_CORRECTED"
-    printf 'CORRECTION_%d_FACT=%q\n' "$j" "${!f_var}"
-    printf 'CORRECTION_%d_SOURCE=%q\n' "$j" "${!s_var}"
-    printf 'CORRECTION_%d_CORRECTED=%q\n' "$j" "${!c_var}"
+  [ -n "$filter" ] || return 0
+  local want
+  local -a kf=() ks=() kc=()
+  want=$(echo "$filter" | tr '[:upper:]' '[:lower:]')
+  for ((i = 0; i < ${#_CORR_FACT[@]}; i++)); do
+    if [ "$(echo "${_CORR_SOURCE[$i]}" | tr '[:upper:]' '[:lower:]')" = "$want" ]; then
+      kf+=("${_CORR_FACT[$i]}")
+      ks+=("${_CORR_SOURCE[$i]}")
+      kc+=("${_CORR_CORRECTED[$i]}")
+    fi
   done
-
+  _CORR_FACT=("${kf[@]}")
+  _CORR_SOURCE=("${ks[@]}")
+  _CORR_CORRECTED=("${kc[@]}")
   return 0
+}
+
+# _corrections_print_vars — the arrays as the numbered KEY=value lines.
+_corrections_print_vars() {
+  local j
+  printf 'CORRECTION_COUNT=%d\n' "${#_CORR_FACT[@]}"
+  for ((j = 0; j < ${#_CORR_FACT[@]}; j++)); do
+    printf 'CORRECTION_%d_FACT=%q\n' "$j" "${_CORR_FACT[$j]}"
+    printf 'CORRECTION_%d_SOURCE=%q\n' "$j" "${_CORR_SOURCE[$j]}"
+    printf 'CORRECTION_%d_CORRECTED=%q\n' "$j" "${_CORR_CORRECTED[$j]}"
+  done
 }
 
 # ── get_corrections_by_source ─────────────────────────────────────────────────
 # Same as get_corrections but filters to a single source (case-insensitive).
 # Usage: get_corrections_by_source <notes-path> <source>
+# A notes file that cannot be read prints CORRECTION_COUNT=0, as before.
 get_corrections_by_source() {
   local notes="$1" filter_source="$2"
 
@@ -177,38 +199,33 @@ get_corrections_by_source() {
     return 2
   fi
 
-  local _all_out _all_count i filtered_count
-  _all_out=$(get_corrections "$notes" 2>/dev/null) || true
-  eval "$_all_out" 2>/dev/null || true
+  local -a _CORR_FACT=() _CORR_SOURCE=() _CORR_CORRECTED=()
+  if [ -f "$notes" ] && [ -r "$notes" ]; then
+    _corrections_load "$notes" "$filter_source"
+  fi
+  _corrections_print_vars
+}
 
-  _all_count="${CORRECTION_COUNT:-0}"
-  filtered_count=0
-
-  for i in $(seq 0 $((_all_count - 1))); do
-    local fact_var="CORRECTION_${i}_FACT"
-    local src_var="CORRECTION_${i}_SOURCE"
-    local corr_var="CORRECTION_${i}_CORRECTED"
-    local entry_fact="${!fact_var}"
-    local entry_source="${!src_var}"
-    local entry_corrected="${!corr_var}"
-
-    if [ "$(echo "$entry_source" | tr '[:upper:]' '[:lower:]')" = "$(echo "$filter_source" | tr '[:upper:]' '[:lower:]')" ]; then
-      printf -v "CORRECTION_${filtered_count}_FACT" '%s' "$entry_fact"
-      printf -v "CORRECTION_${filtered_count}_SOURCE" '%s' "$entry_source"
-      printf -v "CORRECTION_${filtered_count}_CORRECTED" '%s' "$entry_corrected"
-      filtered_count=$((filtered_count + 1))
-    fi
+# ── get_corrections_records ───────────────────────────────────────────────────
+# The same corrections as records, for a caller that reads them as text
+# (control-trust-audit). Usage: get_corrections_records <notes-path> [<source>]
+# Prints the count on the first line, then three lines per correction: fact,
+# source, corrected, each as it is (no quoting). A field is one line of
+# notes.md, so it never holds a newline. Read it with `IFS= read -r`.
+# Exit codes: 0 (may be count 0), 1 = file not found or unreadable (prints 0).
+get_corrections_records() {
+  local notes="$1" filter_source="${2:-}" j
+  local -a _CORR_FACT=() _CORR_SOURCE=() _CORR_CORRECTED=()
+  if [ ! -f "$notes" ] || [ ! -r "$notes" ]; then
+    echo 0
+    return 1
+  fi
+  _corrections_load "$notes" "$filter_source"
+  printf '%d\n' "${#_CORR_FACT[@]}"
+  for ((j = 0; j < ${#_CORR_FACT[@]}; j++)); do
+    printf '%s\n%s\n%s\n' "${_CORR_FACT[$j]}" "${_CORR_SOURCE[$j]}" "${_CORR_CORRECTED[$j]}"
   done
-
-  printf 'CORRECTION_COUNT=%d\n' "$filtered_count"
-  for i in $(seq 0 $((filtered_count - 1))); do
-    local f_var="CORRECTION_${i}_FACT"
-    local s_var="CORRECTION_${i}_SOURCE"
-    local c_var="CORRECTION_${i}_CORRECTED"
-    printf 'CORRECTION_%d_FACT=%q\n' "$i" "${!f_var}"
-    printf 'CORRECTION_%d_SOURCE=%q\n' "$i" "${!s_var}"
-    printf 'CORRECTION_%d_CORRECTED=%q\n' "$i" "${!c_var}"
-  done
+  return 0
 }
 
 # ── collect_corrections_by_source ─────────────────────────────────────────────
@@ -219,18 +236,20 @@ get_corrections_by_source() {
 # line per entry and nothing when there are none. Always returns 0.
 # Usage: collect_corrections_by_source <source> [root=.] [max=20]
 collect_corrections_by_source() {
-  local src="$1" root="${2:-.}" max="${3:-20}" dir out i f c
+  local src="$1" root="${2:-.}" max="${3:-20}" dir out n i f s c
   [ -n "$src" ] || return 0
   while IFS= read -r dir; do
     [ -f "$dir/notes.md" ] || continue
     out=$(
       set +eo pipefail
-      eval "$(get_corrections_by_source "$dir/notes.md" "$src" 2>/dev/null)" 2>/dev/null
-      for ((i = 0; i < ${CORRECTION_COUNT:-0}; i++)); do
-        f="CORRECTION_${i}_FACT"
-        c="CORRECTION_${i}_CORRECTED"
-        printf '  - %s: %s\n' "${!f}" "${!c}"
-      done
+      get_corrections_records "$dir/notes.md" "$src" 2>/dev/null | {
+        IFS= read -r n || n=0
+        [[ "$n" =~ ^[0-9]+$ ]] || n=0
+        for ((i = 0; i < n; i++)); do
+          IFS= read -r f && IFS= read -r s && IFS= read -r c || break
+          printf '  - %s: %s\n' "$f" "$c"
+        done
+      }
     ) || true
     [ -z "$out" ] || printf '%s\n' "$out"
   done < <(find "$root" -maxdepth 3 -type d -name "*--*" -path "*/tickets/*" 2>/dev/null | head -"$max")
@@ -253,6 +272,9 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
   get-by-source)
     get_corrections_by_source "$@"
     ;;
+  records)
+    get_corrections_records "$@"
+    ;;
   collect)
     collect_corrections_by_source "$@"
     ;;
@@ -264,6 +286,7 @@ Commands:
   append <notes-path> <fact> <source> <corrected>
   get <notes-path>
   get-by-source <notes-path> <source>
+  records <notes-path> [<source>]
   collect <source> [root] [max]
 EOF
     exit 1

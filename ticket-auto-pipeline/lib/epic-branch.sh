@@ -721,7 +721,7 @@ EODESC
 
   # ── _branch_exists tests ──────────────────────────────────────────────────
 
-  # trust-ok-begin: self-test fixture: a throwaway repository under mktemp, only with --self-test
+  # git-ok-begin: self-test fixture: a throwaway repository under mktemp, only with --self-test
   test_repo=$(mktemp -d)
   git -C "$test_repo" init -b main 2>/dev/null || git -C "$test_repo" init
   git -C "$test_repo" config user.email "test@test.com"
@@ -775,7 +775,7 @@ EODESC
   ! _resolve_repo "$bad_repo" >/dev/null 2>&1 && echo "PASS: resolve_repo rejects non-git dir" || echo "FAIL: resolve_repo should reject non-git dir"
   rm -rf "$bad_repo"
 
-  # trust-ok-end
+  # git-ok-end
   echo "Self-tests complete."
   exit 0
 fi

@@ -344,6 +344,33 @@ _assert_unread_case() { # <clean|process> <ticket>
 test_assert_unread_clean_filter_is_partial() { _assert_unread_case clean WIL-31; }
 test_assert_unread_process_filter_is_partial() { _assert_unread_case process WIL-32; }
 
+# A committed change dir whose file was touched, rewritten with the same
+# bytes, or is CRLF under core.autocrlf is `tracked`, as plain git says: no
+# false "partial", on a first read and on a second one, and the repository's
+# index is not rewritten by the check.
+test_assert_touched_committed_file_is_tracked() {
+  _setup
+  _seed_gitignore
+  local dir="openspec/changes/wil-33--fix-thing" out1 out2 rc=0 before after
+  git -C "$_ws" config core.autocrlf true
+  _write_change wil-33
+  printf '# proposal\n' >"$_ws/$dir/proposal.md"
+  printf 'a\r\nb\r\n' >"$_ws/$dir/crlf.md"
+  (cd "$_ws" && bash "$CHECK" commit "$dir/" WIL-33 >/dev/null 2>&1)
+  touch -d '2001-01-01 00:00:00' "$_ws/$dir/tasks.md" "$_ws/$dir/crlf.md"
+  cat "$_ws/$dir/proposal.md" >"$_ws/../same-$$"
+  cat "$_ws/../same-$$" >"$_ws/$dir/proposal.md"
+  rm -f "$_ws/../same-$$"
+  touch -d '2002-02-02 00:00:00' "$_ws/$dir/proposal.md"
+  before=$(sha256sum <"$_ws/.git/index")
+  out1=$(cd "$_ws" && bash "$CHECK" assert WIL-33 --expect 2>/dev/null) || rc=$?
+  out2=$(cd "$_ws" && bash "$CHECK" assert WIL-33 --expect 2>/dev/null) || rc=$?
+  after=$(sha256sum <"$_ws/.git/index")
+  _teardown
+  [ "$rc" -eq 0 ] && grep -q 'OPENSPEC_TRACK_STATUS=tracked' <<<"$out1" &&
+    grep -q 'OPENSPEC_TRACK_STATUS=tracked' <<<"$out2" && [ "$before" = "$after" ]
+}
+
 test_assert_no_change_dir_without_expect_is_not_applicable() {
   _setup
   local out rc=0
@@ -611,6 +638,7 @@ for t in test_commit_force_adds_gitignored_dir test_commit_is_idempotent_noop_on
   test_assert_reports_gitignored_before_commit \
   test_assert_reports_tracked_after_commit test_assert_no_change_dir_without_expect_is_not_applicable \
   test_assert_unread_clean_filter_is_partial test_assert_unread_process_filter_is_partial \
+  test_assert_touched_committed_file_is_tracked \
   test_assert_no_change_dir_with_expect_is_missing test_assert_untracked_but_not_ignored \
   test_assert_partial_when_some_files_committed_some_not \
   test_assert_reports_partial_for_uncommitted_modification_to_tracked_file \

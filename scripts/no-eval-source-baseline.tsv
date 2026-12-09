@@ -1,0 +1,140 @@
+# no-eval-source-baseline.tsv — what scripts/tests/test-no-eval-source.sh still
+# allows, per file and form (control-trust-audit, slices S4 and S5).
+# Columns (tab-separated): path, form, count, class, reason.
+# The counts only go down: a higher count fails the test, and a lower one
+# fails it until the row is lowered (or removed at zero) in the same change.
+# A row that is new, or higher than the same row at the base ref
+# (origin/main), needs a line `# allow-growth: <reason>` directly above it.
+# Forms: eval | source-env | source-data | bash-c-text | trap-text | run-data
+# (see the test's header), and trust-ok: the number of `# trust-ok:` marks in
+# a script on the control list.
+# Classes:
+#   worker-only         an agent runs the script inside its own worker
+#   operator            a person runs it at a terminal
+#   configured-command  it runs a command the project configured, by design
+#   maintainer          a repository tool, not shipped behaviour
+#   self                the script's own text or the script itself
+#   lib-lookup          `source "$path"` or `bash "$path"` of a named script;
+#                       the path is a variable because the script is looked
+#                       for in more than one folder. Not data, and still a
+#                       debt: whoever can write those folders chooses the code.
+# A script on scripts/no-eval-source-control.txt may have lib-lookup rows
+# (and a trust-ok row) only.
+# Print the current counts: bash scripts/tests/test-no-eval-source.sh --counts
+fleet-controller/bin/fleetd-start.sh	run-data	1	lib-lookup	a named script found through a path variable and run with bash
+fleet-controller/lib/fleet-dashboard.sh	source-data	3	lib-lookup	a named library script found through a path variable
+fleet-controller/lib/fleet-detect.sh	run-data	3	lib-lookup	a named script found through a path variable and run with bash
+fleet-controller/lib/fleet-detect.sh	source-data	4	lib-lookup	a named library script found through a path variable
+fleet-controller/lib/fleet-dispatch.sh	source-data	2	lib-lookup	a named library script found through a path variable
+fleet-controller/lib/fleet-dispatch.sh	trust-ok	1	self	restores the shell options this file saved with `set +o` a few lines above
+fleet-controller/lib/fleet-env-check.sh	source-data	1	lib-lookup	a named library script found through a path variable
+fleet-controller/lib/fleet-feedback.sh	source-data	2	lib-lookup	a named library script found through a path variable
+fleet-controller/lib/fleet-intervene.sh	run-data	1	lib-lookup	a named script found through a path variable and run with bash
+fleet-controller/lib/fleet-intervene.sh	source-data	3	lib-lookup	a named library script found through a path variable
+fleet-controller/lib/fleet-monitor.sh	source-data	3	lib-lookup	a named library script found through a path variable
+fleet-controller/lib/fleet-notify.sh	run-data	1	lib-lookup	a named script found through a path variable and run with bash
+fleet-controller/lib/fleet-notify.sh	source-data	1	lib-lookup	a named library script found through a path variable
+fleet-controller/lib/fleet-plugin-cache.sh	run-data	2	lib-lookup	a named script found through a path variable and run with bash
+fleet-controller/lib/fleet-plugin-cache.sh	source-data	1	lib-lookup	a named library script found through a path variable
+fleet-controller/lib/fleet-store.sh	source-data	1	lib-lookup	a named library script found through a path variable
+fleet-controller/lib/lib-sync-check.sh	run-data	2	lib-lookup	a named script found through a path variable and run with bash
+fleet-controller/lib/lib-sync-check.sh	source-data	1	lib-lookup	a named library script found through a path variable
+grill-me/lib/grill-hold.sh	run-data	1	lib-lookup	a named script found through a path variable and run with bash
+grill-me/lib/grill-seal.sh	run-data	1	lib-lookup	a named script found through a path variable and run with bash
+scripts/drift-report.sh	run-data	1	maintainer	a repository tool runs a script it found or itself
+scripts/hooks/eval-stamp-guard.sh	run-data	1	maintainer	a repository tool runs a script it found or itself
+scripts/planner-halt-recall.sh	run-data	1	maintainer	a repository tool runs a script it found or itself
+scripts/run-tests.sh	bash-c-text	1	maintainer	runs the test commands the Makefile lists
+ticket-auto-pipeline/hooks/agent-activity.sh	source-data	1	lib-lookup	a named library script found through a path variable
+ticket-auto-pipeline/hooks/playwright-scrub-sweep.sh	run-data	2	lib-lookup	a named script found through a path variable and run with bash
+ticket-auto-pipeline/hooks/stop-capture.sh	source-data	1	lib-lookup	a named library script found through a path variable
+ticket-auto-pipeline/hooks/stop-failure.sh	source-data	1	lib-lookup	a named library script found through a path variable
+ticket-auto-pipeline/hooks/tmp-sweep.sh	source-data	1	lib-lookup	a named library script found through a path variable
+ticket-auto-pipeline/hooks/token-tracker-start.sh	source-data	1	lib-lookup	a named library script found through a path variable
+ticket-auto-pipeline/hooks/token-tracker.sh	source-data	1	lib-lookup	a named library script found through a path variable
+ticket-auto-pipeline/hooks/tool-error-capture.sh	source-data	1	lib-lookup	a named library script found through a path variable
+ticket-auto-pipeline/lib/ai-context-prep.sh	eval	1	worker-only	the maintenance agent runs it; it evaluates the corrections of its own ticket
+ticket-auto-pipeline/lib/ai-context-prep.sh	source-env	1	worker-only	the maintenance agent reads its own env file
+ticket-auto-pipeline/lib/appraise-fast-path.sh	run-data	1	lib-lookup	a named script found through a path variable and run with bash
+ticket-auto-pipeline/lib/appraise-knowledge-load.sh	run-data	1	lib-lookup	a named script found through a path variable and run with bash
+ticket-auto-pipeline/lib/audit-comment-guard.sh	source-data	1	lib-lookup	a named library script found through a path variable
+ticket-auto-pipeline/lib/config.sh	source-data	1	lib-lookup	a named library script found through a path variable
+ticket-auto-pipeline/lib/env-check.sh	source-data	1	lib-lookup	a named library script found through a path variable
+ticket-auto-pipeline/lib/epic-cleanup-sweep.sh	run-data	1	lib-lookup	a named script found through a path variable and run with bash
+ticket-auto-pipeline/lib/epic-cleanup-sweep.sh	source-data	1	lib-lookup	a named library script found through a path variable
+ticket-auto-pipeline/lib/error-handler.sh	source-data	1	lib-lookup	a named library script found through a path variable
+ticket-auto-pipeline/lib/events.sh	source-data	1	lib-lookup	a named library script found through a path variable
+ticket-auto-pipeline/lib/fence-check.sh	source-data	1	lib-lookup	a named library script found through a path variable
+ticket-auto-pipeline/lib/flow-run.sh	run-data	2	lib-lookup	a named script found through a path variable and run with bash
+ticket-auto-pipeline/lib/gate-check.sh	run-data	3	lib-lookup	a named script found through a path variable and run with bash
+ticket-auto-pipeline/lib/gate-reconcile-finish.sh	eval	1	worker-only	the gate-reconcile agent runs it; it evaluates the plan resolver output
+ticket-auto-pipeline/lib/gate-reconcile-finish.sh	source-env	1	worker-only	the gate-reconcile agent reads its own env file
+ticket-auto-pipeline/lib/gate-reconcile-prep.sh	eval	1	worker-only	the gate-reconcile agent runs it; it evaluates the plan resolver output
+ticket-auto-pipeline/lib/gate-reconcile-prep.sh	source-env	1	worker-only	the gate-reconcile agent reads its own env file
+ticket-auto-pipeline/lib/github-issue-retro.sh	source-data	3	lib-lookup	a named library script found through a path variable
+ticket-auto-pipeline/lib/github-issues.sh	source-data	3	lib-lookup	a named library script found through a path variable
+ticket-auto-pipeline/lib/gitnexus-refresh.sh	run-data	1	lib-lookup	starts itself again as a background worker; the variable holds its own path
+ticket-auto-pipeline/lib/heartbeat.sh	source-data	1	lib-lookup	a named library script found through a path variable
+ticket-auto-pipeline/lib/human-cost-report.sh	source-data	1	lib-lookup	a named library script found through a path variable
+ticket-auto-pipeline/lib/human-hold-parse.sh	source-data	1	lib-lookup	a named library script found through a path variable
+ticket-auto-pipeline/lib/lib-sync-check.sh	run-data	2	lib-lookup	a named script found through a path variable and run with bash
+ticket-auto-pipeline/lib/lib-sync-check.sh	source-data	1	lib-lookup	a named library script found through a path variable
+ticket-auto-pipeline/lib/linear-api.sh	source-data	4	lib-lookup	a named library script found through a path variable
+ticket-auto-pipeline/lib/merge-poll.sh	run-data	1	lib-lookup	a named script found through a path variable and run with bash
+ticket-auto-pipeline/lib/operator-root.sh	source-data	1	operator	a person at a terminal: sources ticket-env.sh through a path variable
+ticket-auto-pipeline/lib/pipeline-finalize.sh	run-data	2	lib-lookup	a named script found through a path variable and run with bash
+ticket-auto-pipeline/lib/pipeline-postmortem.sh	source-data	5	lib-lookup	a named library script found through a path variable
+ticket-auto-pipeline/lib/planned-ticket-check.sh	source-data	1	lib-lookup	a named library script found through a path variable
+ticket-auto-pipeline/lib/plugin-cache.sh	source-data	1	lib-lookup	a named library script found through a path variable
+ticket-auto-pipeline/lib/pre-fix-fails.sh	bash-c-text	1	configured-command	runs the project test command, inside a worker
+ticket-auto-pipeline/lib/pre-fix-fails.sh	source-env	1	worker-only	the implement agent reads its own env file
+ticket-auto-pipeline/lib/prescan-run-repo.sh	eval	1	worker-only	the prescan agent runs it; it evaluates prescan-check.sh output
+ticket-auto-pipeline/lib/prescan-run-repo.sh	run-data	1	lib-lookup	a named script found through a path variable and run with bash
+ticket-auto-pipeline/lib/prescan-run.sh	run-data	1	lib-lookup	a named script found through a path variable and run with bash
+ticket-auto-pipeline/lib/prescan-sweep.sh	run-data	1	lib-lookup	a named script found through a path variable and run with bash
+ticket-auto-pipeline/lib/record-env-check.sh	run-data	1	lib-lookup	a named script found through a path variable and run with bash
+ticket-auto-pipeline/lib/regression-ack.sh	source-data	1	lib-lookup	a named library script found through a path variable
+ticket-auto-pipeline/lib/regression-risk.sh	source-env	1	worker-only	the check command, which the implement agent runs, reads its own env file
+ticket-auto-pipeline/lib/remediation-check.sh	eval	1	worker-only	the implement agent runs it; it evaluates the plan resolver output
+ticket-auto-pipeline/lib/repos-root-resolve.sh	source-data	2	lib-lookup	a named library script found through a path variable
+ticket-auto-pipeline/lib/spawn-helper.sh	source-data	3	lib-lookup	a named library script found through a path variable
+ticket-auto-pipeline/lib/test-persona-select.sh	run-data	2	maintainer	a comparison test kept beside the library; runs the selector it is given
+ticket-auto-pipeline/lib/ticket-audit-exec.sh	eval	2	worker-only	the audit agent runs it; it evaluates its own parser output
+ticket-auto-pipeline/lib/ticket-env.sh	source-data	1	worker-only	the one place a worker sources its own env file, after the trust check
+ticket-auto-pipeline/lib/ticket-preamble.sh	run-data	1	lib-lookup	a named script found through a path variable and run with bash
+ticket-auto-pipeline/lib/verify-ac-tags.sh	bash-c-text	1	configured-command	runs the project test command, inside a worker
+ticket-auto-pipeline/lib/verify-ac-tags.sh	source-env	2	worker-only	the verify agent reads its own env file
+ticket-auto-pipeline/lib/verify-env-up.sh	eval	1	worker-only	the verify agent runs it; it evaluates verify_worktree_exports output
+ticket-auto-pipeline/lib/wiki-finalize.sh	run-data	5	lib-lookup	a named script found through a path variable and run with bash
+ticket-auto-pipeline/lib/wiki-route.sh	run-data	2	lib-lookup	a named script found through a path variable and run with bash
+ticket-auto-pipeline/skills/ticket-approve/approve.sh	run-data	2	lib-lookup	a named script found through a path variable and run with bash
+ticket-auto-pipeline/skills/ticket-approve/approve.sh	source-data	1	lib-lookup	a named library script found through a path variable
+ticket-auto-pipeline/skills/ticket-cancel/cancel.sh	run-data	1	lib-lookup	a named script found through a path variable and run with bash
+ticket-auto-pipeline/skills/ticket-cancel/cancel.sh	source-data	2	lib-lookup	a named library script found through a path variable
+ticket-auto-pipeline/skills/ticket-create/create.sh	source-data	1	lib-lookup	a named library script found through a path variable
+ticket-auto-pipeline/skills/ticket-detect-resume/detect-resume.sh	run-data	2	lib-lookup	a named script found through a path variable and run with bash
+ticket-auto-pipeline/skills/ticket-flow/outbox-drain.sh	run-data	2	lib-lookup	a named script found through a path variable and run with bash
+ticket-auto-pipeline/skills/ticket-flow/outbox-drain.sh	source-data	1	lib-lookup	a named library script found through a path variable
+ticket-auto-pipeline/skills/ticket-reject/reject.sh	run-data	1	lib-lookup	a named script found through a path variable and run with bash
+ticket-auto-pipeline/skills/ticket-reject/reject.sh	source-data	1	lib-lookup	a named library script found through a path variable
+ticket-auto-pipeline/skills/ticket-retro/retro.sh	run-data	1	lib-lookup	a named script found through a path variable and run with bash
+ticket-auto-pipeline/skills/ticket-retro/retro.sh	source-data	1	lib-lookup	a named library script found through a path variable
+ticket-planner/lib/branch-directive-gen.sh	source-data	3	lib-lookup	a named library script found through a path variable
+ticket-planner/lib/lib-sync-check.sh	run-data	2	lib-lookup	a named script found through a path variable and run with bash
+ticket-planner/lib/lib-sync-check.sh	source-data	1	lib-lookup	a named library script found through a path variable
+ticket-planner/lib/planner-completed.sh	run-data	1	lib-lookup	a named script found through a path variable and run with bash
+ticket-planner/lib/planner-crosscheck-ui-foundation.sh	source-data	1	lib-lookup	a named library script found through a path variable
+ticket-planner/lib/planner-crosscheck.sh	source-data	2	lib-lookup	a named library script found through a path variable
+ticket-planner/lib/planner-design-map.sh	source-data	1	lib-lookup	a named library script found through a path variable
+ticket-planner/lib/planner-draft-readiness-gate.sh	run-data	1	lib-lookup	a named script found through a path variable and run with bash
+ticket-planner/lib/planner-intent-gate.sh	run-data	2	lib-lookup	a named script found through a path variable and run with bash
+ticket-planner/lib/planner-invocation.sh	source-data	1	lib-lookup	a named library script found through a path variable
+ticket-planner/lib/planner-panel.sh	run-data	1	lib-lookup	a named script found through a path variable and run with bash
+ticket-planner/lib/planner-personas.sh	run-data	1	lib-lookup	a named script found through a path variable and run with bash
+ticket-planner/lib/planner-phase-prompts.sh	source-data	2	lib-lookup	a named library script found through a path variable
+ticket-planner/lib/planner-plugin-cache.sh	source-data	1	lib-lookup	a named library script found through a path variable
+ticket-planner/lib/planner-refinement.sh	run-data	2	lib-lookup	a named script found through a path variable and run with bash
+ticket-planner/lib/planner-refinement.sh	source-data	5	lib-lookup	a named library script found through a path variable
+ticket-planner/lib/planner-replan.sh	source-data	1	lib-lookup	a named library script found through a path variable
+ticket-planner/lib/planner-router.sh	source-data	1	lib-lookup	a named library script found through a path variable
+ticket-planner/lib/planner-ticket-validate.sh	source-data	4	lib-lookup	a named library script found through a path variable

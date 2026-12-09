@@ -385,7 +385,7 @@ _cmd_assert_warn() {
   {
     printf '\n### %s — plan artifact durability warning\n' "$(date +%Y-%m-%d)"
     printf -- '- ⚠️ openspec change for %s is not durably tracked in the tickets repo (status:\n' "$ticket_id"
-    printf '  %s). It is one `git clean` from loss. Fix with:\n' "${status:-unknown}" # trust-ok: printed text, not a command
+    printf '  %s). It is one `git clean` from loss. Fix with:\n' "${status:-unknown}" # git-ok: printed text, not a command
     printf '  `bash ~/.claude/skills/lib/openspec-tracking-check.sh commit "%s" "%s"`\n' "$change_dir" "$ticket_id"
     printf '  from the tickets repo root.\n'
   } >>"$td/notes.md" || echo "WARN: could not append the durability warning to $td/notes.md" >&2

@@ -35,7 +35,7 @@ usage() {
   cat >&2 <<'EOF'
 Usage: return-completeness-check.sh <TICKET-ID> [--repos-root <path>]
                                      [--tasks-file <path>] [--simple-fix-file <path>]
-                                     [--log-file <path>] [--refresh]
+                                     [--log-file <path>] [--refresh] [--plain]
 
 Counts unchecked `- [ ]` boxes in the ticket's plan artifact — openspec
 tasks.md (whole-file count) or simple-fix.md's ## Completion Checklist
@@ -189,16 +189,48 @@ _count_checklist_boxes() {
 
 # ── Emit results ──────────────────────────────────────────────────────────────
 
+# With --plain (control-trust-audit) the same nine names are printed as plain
+# `NAME=value` lines, the value byte for byte with no quoting, for a caller
+# that reads them with kv_read (ticket-tmp.sh) instead of `eval`. A value
+# that holds a newline cannot be one line: that one name's line is left out
+# (one stderr note names it, never the value) and every other line is
+# printed, so the status and the counts a caller routes on are the ones the
+# default output gives. The exit code is the default mode's.
+_emit_plain_line() {
+  case "$2" in
+  *$'\n'*)
+    echo "[return-completeness] $1 holds a newline; its line is left out in --plain mode" >&2
+    return 0
+    ;;
+  esac
+  printf '%s=%s\n' "$1" "$2"
+}
+_emit_plain() {
+  _emit_plain_line RETURN_COMPLETENESS_STATUS "${RETURN_COMPLETENESS_STATUS:-error}"
+  _emit_plain_line UNCHECKED_COUNT "${UNCHECKED_COUNT:-0}"
+  _emit_plain_line TOTAL_COUNT "${TOTAL_COUNT:-0}"
+  _emit_plain_line TASKS_FILE "${TASKS_FILE:-}"
+  _emit_plain_line UNCHECKED_ITEMS "${UNCHECKED_ITEMS:-}"
+  _emit_plain_line REASON "${REASON:-unknown}"
+  _emit_plain_line ARTIFACT_TYPE "${ARTIFACT_TYPE:-}"
+  _emit_plain_line HUMAN_UNCHECKED_COUNT "${HUMAN_UNCHECKED_COUNT:-0}"
+  _emit_plain_line HUMAN_UNCHECKED_ITEMS "${HUMAN_UNCHECKED_ITEMS:-}"
+}
+
 _emit() {
-  printf 'RETURN_COMPLETENESS_STATUS=%s\n' "${RETURN_COMPLETENESS_STATUS:-error}"
-  printf 'UNCHECKED_COUNT=%s\n' "${UNCHECKED_COUNT:-0}"
-  printf 'TOTAL_COUNT=%s\n' "${TOTAL_COUNT:-0}"
-  printf 'TASKS_FILE=%q\n' "${TASKS_FILE:-}"
-  printf 'UNCHECKED_ITEMS=%q\n' "${UNCHECKED_ITEMS:-}"
-  printf 'REASON=%s\n' "${REASON:-unknown}"
-  printf 'ARTIFACT_TYPE=%s\n' "${ARTIFACT_TYPE:-}"
-  printf 'HUMAN_UNCHECKED_COUNT=%s\n' "${HUMAN_UNCHECKED_COUNT:-0}"
-  printf 'HUMAN_UNCHECKED_ITEMS=%q\n' "${HUMAN_UNCHECKED_ITEMS:-}"
+  if [ "${_RCC_PLAIN:-0}" = 1 ]; then
+    _emit_plain
+  else
+    printf 'RETURN_COMPLETENESS_STATUS=%s\n' "${RETURN_COMPLETENESS_STATUS:-error}"
+    printf 'UNCHECKED_COUNT=%s\n' "${UNCHECKED_COUNT:-0}"
+    printf 'TOTAL_COUNT=%s\n' "${TOTAL_COUNT:-0}"
+    printf 'TASKS_FILE=%q\n' "${TASKS_FILE:-}"
+    printf 'UNCHECKED_ITEMS=%q\n' "${UNCHECKED_ITEMS:-}"
+    printf 'REASON=%s\n' "${REASON:-unknown}"
+    printf 'ARTIFACT_TYPE=%s\n' "${ARTIFACT_TYPE:-}"
+    printf 'HUMAN_UNCHECKED_COUNT=%s\n' "${HUMAN_UNCHECKED_COUNT:-0}"
+    printf 'HUMAN_UNCHECKED_ITEMS=%q\n' "${HUMAN_UNCHECKED_ITEMS:-}"
+  fi
 
   # Phase 0 RLVR — record verifier result after return-completeness check.
   # PASS records the real box count (36/36), not 1/1 (GitHub #598 C); 1/1
@@ -269,6 +301,7 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
   TASKS_FILE_ARG=""
   SIMPLE_FIX_FILE_ARG=""
   REFRESH=false
+  _RCC_PLAIN=0
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -291,6 +324,10 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
       ;;
     --refresh)
       REFRESH=true
+      shift
+      ;;
+    --plain)
+      _RCC_PLAIN=1
       shift
       ;;
     --help | -h)

@@ -1,5 +1,5 @@
 # Lines of a control-run script that hold the program name and are exempt by
-# trust-ok (a line, or a trust-ok-begin/end block). A different number fails;
+# git-ok (a line, or a git-ok-begin/end block). A different number fails;
 # a higher one than the base ref needs "# allow-growth: <reason>" above the row.
 # path	count
 fleet-controller/fleetd/worker_env.py	1

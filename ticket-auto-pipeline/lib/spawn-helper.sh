@@ -539,7 +539,7 @@ spawn_write_env() {
     _spawn_env_line RECORD_UAT_SYNTHETIC "$RECORD_UAT_SYNTHETIC"
     _spawn_env_line RECORD_BOARD_URL "$RECORD_BOARD_URL"
     _spawn_env_line BASE_BRANCH "$BASE_BRANCH"
-    # trust-ok-begin: comment text written into the env file, not a command
+    # git-ok-begin: comment text written into the env file, not a command
     printf '%s\n' \
       '# Diffs must resolve the base against the remote, never the local ref. On a' \
       '# per-epic branch strategy the local epic ref only advances when someone' \
@@ -548,7 +548,7 @@ spawn_write_env() {
       '# one (WIL-78, 2026-09-10). Consumers computing a diff/merge-base should' \
       '# prefer BASE_REF (after `git fetch origin $BASE_BRANCH`); BASE_BRANCH' \
       '# remains the bare name for push/PR targeting.'
-    # trust-ok-end
+    # git-ok-end
     _spawn_env_line BASE_REF "origin/$BASE_BRANCH"
     _spawn_env_line INTEGRATION_BRANCH "$INTEGRATION_BRANCH"
     _spawn_env_line TICKET_BRANCH "$TICKET_BRANCH"

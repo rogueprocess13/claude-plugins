@@ -35,6 +35,7 @@ if ! declare -f get_issue >/dev/null 2>&1; then
   for _lp in "$HOME/.claude/skills/lib/linear-api.sh" "$_DISPATCH_DIR/../../ticket-auto-pipeline/lib/linear-api.sh"; do
     [ -f "$_lp" ] && source "$_lp" && break
   done
+  # trust-ok: the text is this shell's own `set +o` output, saved above
   eval "$_fd_saved_opts" 2>/dev/null || true
 fi
 

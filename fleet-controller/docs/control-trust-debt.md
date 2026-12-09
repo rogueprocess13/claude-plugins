@@ -23,7 +23,7 @@ A site belongs to one or more of these classes:
 | `phase_dispatch.phase_terminal_write`, `phase_bracket_open`, `capture_phase_return` | `spawn-helper.sh` writers |
 | `phase_dispatch.adopt_position_via_detect_resume` | `detect-resume.sh` |
 | `phase_dispatch.resolve_ticket_type`, `resolve_ticket_complexity` | bash that sources `notes-parse.sh` |
-| `phase_dispatch.run_gate_check` | `gate-check.sh`, which sources the ticket's env file |
+| `phase_dispatch.run_gate_check` | `gate-check.sh`, which reads the ticket's env file as text (section 4b) |
 | `preamble.run_preamble` | `ticket-preamble.sh`, which reads project settings files |
 | `gate_hold.py` (gate probe, hold comment, `needs-info` triggers) | `gate-check.sh`, `flow.sh`, tracker calls |
 | `pusher.py` | `board-cursor.sh` and the board drivers |
@@ -107,18 +107,20 @@ Debt: the `FLEET_`/`TICKET_` pass is by prefix, not by name. A credential stored
 
 Two names in `ticket-auto-pipeline/lib/control-git.sh` now carry every git call of a control-run script. **With one Linux user neither is a protection.** They are a seam, and a list of what is left.
 
-**`control_git <repo> <command> ...`** is for reading. It allows only these forms: `rev-parse` (with `--verify`, `-q`/`--quiet`, `--abbrev-ref`, `--git-dir`, `--git-common-dir`, `--show-toplevel`, `--is-bare-repository`, `--is-inside-work-tree`), `rev-list --count <range>`, `merge-base [--is-ancestor] <a> <b>`, `cat-file -e|-t <object>`, `check-ref-format --branch <name>`, `remote get-url <remote>`, `config --get <name>`, `ls-files [--others] [--ignored] [--exclude-standard] [-- <path>...]`, `diff --name-only|--quiet [--cached] [--no-renames] [<a> <b>|<a>..<b>|<a>...<b>] [-- <path>...]`, `status --porcelain [--ignored] [--untracked-files=no] [-- <path>...]`. Each command is held to these exact forms, found by a census of the callers: any other option is refused (`--output`, `--format`, an option a later git adds), and so is a word from data that starts with `-`. A refusal is one stderr line and exit 126, and git is not started. It sets no mode and has no switch.
+**`control_git <repo> <command> ...`** is for reading. It allows only these forms: `rev-parse` (with `--verify`, `-q`/`--quiet`, `--abbrev-ref`, `--git-dir`, `--git-common-dir`, `--show-toplevel`, `--is-bare-repository`, `--is-inside-work-tree`), `rev-list --count <range>`, `merge-base [--is-ancestor] <a> <b>`, `cat-file -e|-t <object>`, `check-ref-format --branch <name>`, `remote get-url <remote>`, `config --get <name>`, `ls-files [--others] [--ignored] [--exclude-standard] [-- <path>...]`, `diff --name-only|--quiet [--cached] [--no-renames] [<a> <b>|<a>..<b>|<a>...<b>] [-- <path>...]`, `status --porcelain [--ignored] [--untracked-files=no] [-- <path>...]`. Each command is held to these exact forms, found by a census of the callers: any other option is refused (one that writes a file, one that starts a program, one a later git adds), and so is a word from data that starts with `-`. An option word is compared whole with the list. A refusal is one stderr line and exit 126, and git is not started. It sets no mode and has no switch.
 
-What it covers: a wrapped read runs no hook (`core.hooksPath`), no file-monitor program (`core.fsmonitor`), no pager, no external diff or textconv program, and ignores replace refs. `status` takes no optional lock (`GIT_OPTIONAL_LOCKS=0`); `diff` is kept from rewriting the index by `diff.autoRefreshIndex=false` (the lock setting alone did not stop that; measured: the index file's bytes are unchanged after a wrapped `status` and `diff` on a file whose timestamp moved). It never prompts, does not fetch a missing object in a partial clone (git 2.45 and newer), and ignores an inherited `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_EXTERNAL_DIFF`, `GIT_SSH`, `GIT_SSH_COMMAND` and `GIT_PROXY_COMMAND`.
+What it covers: a wrapped read runs no hook (`core.hooksPath`), no file-monitor program (`core.fsmonitor`), no pager, no external diff or textconv program, and ignores replace refs. `status` and a working-tree `diff` run against a private copy of the index and never write the repository's (below). It never prompts, does not fetch a missing object in a partial clone (git 2.45 and newer), and ignores an inherited `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_COMMON_DIR`, `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_NAMESPACE`, `GIT_ATTR_SOURCE`, `GIT_CONFIG`, `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_<n>`, `GIT_CONFIG_VALUE_<n>`, `GIT_EXTERNAL_DIFF`, `GIT_SSH`, `GIT_SSH_COMMAND` and `GIT_PROXY_COMMAND` (no control-run caller sets one; `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`, `GIT_CONFIG_NOSYSTEM` and the `GIT_TRACE` names are kept as the operator's own). Each call runs under `timeout` with a fixed 120 seconds where the host has that program: a call stopped there is exit 125, "not read" (an included settings file that never answers would otherwise hold a read for ever).
 
-**Working-tree reads and the repository's own programs.** `status` and a `diff` that is not `--cached` and has no `--` after its two commits (or its `A..B` / `A...B`) compare working files with the index. The callers' dirty checks (`status --porcelain`, `diff --quiet -- <path>`) have no form that answers without reading the working tree, so they stay such reads. `ls-files -m` and every `ls-files` flag outside `--others --ignored --exclude-standard` are off the list (exit 126). For that git runs the clean or process filter a file's attributes name, and the repository's own settings name the program; no option switches filters off without changing the answer. Before such a call the wrapper reads `filter.*.clean|smudge|process`, `diff.*.textconv|command` and `merge.*.driver` with their scope (included files too). One defined in the repository's own settings (scope `local` or `worktree`) refuses the call: one stderr line that names the setting and never its value, **exit 125**, the working tree is not read. A settings read that fails in a repository refuses too (git older than 2.26). `status` and a working-tree `diff` also run with `--ignore-submodules=dirty`, because git starts a second git inside each submodule under the submodule's own settings: a submodule at another commit is still reported, changed or new files inside one are not. `-c diff.autoRefreshIndex=false` stops `diff` from rewriting the index file.
+**Working-tree reads and the repository's own programs.** `status` and a `diff` that is not `--cached` and has no `--` after its two commits (or its `A..B` / `A...B`) compare working files with the index. The callers' dirty checks (`status --porcelain`, `diff --quiet -- <path>`) have no form that answers without reading the working tree, so they stay such reads. `ls-files -m` and every `ls-files` flag outside `--others --ignored --exclude-standard` are off the list (exit 126). For that git runs the clean or process filter a file's attributes name, and the repository's own settings name the program; no option switches filters off without changing the answer. Before such a call the wrapper reads `filter.*.clean` and `filter.*.process` with their scope (included files too). One defined in the repository's own settings (scope `local` or `worktree`) refuses the call: one stderr line that names the setting and never its value, **exit 125**, the working tree is not read. A settings read that fails in a repository refuses too (git older than 2.26). `status` and a working-tree `diff` also run with `--ignore-submodules=dirty`, because git starts a second git inside each submodule under the submodule's own settings: a submodule at another commit is still reported, changed or new files inside one are not.
+
+**The index.** To answer exactly, git re-hashes a tracked file whose timestamp moved, and a plain call then stores the new timestamps in the repository's index file. A wrapped working-tree read copies the index (found with `rev-parse --git-path index`; mode 0600 in a new 0700 folder under `${TMPDIR:-/tmp}`), runs with `GIT_INDEX_FILE` on the copy and removes it, also on failure. The answer and stderr are plain git's for a touched file, one rewritten with the same bytes, a CRLF file under `core.autocrlf`, a mode change and a real change, in a repository, a linked worktree, an empty repository and a path with spaces (section G of the test); the repository's index keeps its bytes, and a read-only `.git` folder still gets the right answer. A split index is read through its shared file and not written (`core.splitIndex=false` for the call); git sets the shared file's timestamp on every read, plain or wrapped. A copy that cannot be made is exit 125. Cost: three git processes and one file copy per working-tree read. Measured on one laptop, 20 calls each: `status` on a repository with 50,000 files and a 6.4 MB index 41 ms plain and 47 ms wrapped; `diff --quiet -- .` there 14 ms and 22 ms; `status` on a one-file repository 0.9 ms and 8.5 ms; `rev-parse HEAD` 0.7 ms and 1.6 ms. With every one of the 50,000 timestamps moved a wrapped `status` took 152 ms on every call, where plain git pays that once and then 35 ms. Debt that follows: the repository's index is never refreshed by control, so a file whose timestamp moved is hashed on every wrapped read (and a clean filter of the operator's global settings runs each time) until a plain git command, a worker's for example, refreshes it.
 
 Measured with every program planted in the repository's own settings (`lib/tests/test-control-git.sh`, section F), through the wrapper, for the forms the callers use:
 
 | Program a setting names | Runs through `control_git`? |
 |---|---|
 | `filter.<n>.clean`, `filter.<n>.process` | No. Ran on `status`, working-tree `diff` and `ls-files -m` before this check; the first two are now refused with 125 for such a repository, the third is off the list. Planted as a marker-writing program of both kinds through the wrapper and through `prescan-check.sh`, `gitnexus-refresh.sh` and `openspec-tracking-check.sh`. |
-| `filter.<n>.smudge`, `merge.<n>.driver`, `diff.<n>.command`, `diff.<n>.textconv` | No. No allowed form runs them (`--no-ext-diff --no-textconv`); defined locally they still refuse a working-tree read. |
+| `filter.<n>.smudge`, `merge.<n>.driver`, `diff.<n>.command`, `diff.<n>.textconv` | No. No allowed form runs them (`--no-ext-diff --no-textconv`), so they do not refuse a read. Planted together and one at a time, with plain git shown to run the smudge and diff programs. |
 | `core.fsmonitor`, hooks (`core.hooksPath`), `core.pager`, `diff.external` | No. Switched off by the wrapper's fixed settings. |
 | `core.editor`, `core.sshCommand`, `core.askPass`, `credential.helper`, `gpg.program`, `core.alternateRefsCommand`, `uploadpack.packObjectsHook` | No. No allowed form edits, signs, or goes to the network. |
 | A filter in a submodule's own settings | No. The second git is not started. |
@@ -132,6 +134,7 @@ What it does not cover:
 - **The repository's own configuration still applies**, and a worker writes it. The remote URL that `remote get-url` and `config --get remote.origin.url` print, `url.*.insteadOf`, `core.worktree`, `include.path`, `extensions.*` and every setting not named above are read as the worker left them. Owner: Phase 9 (control passes URLs from its own data) and Phase 13.
 - **The user's global git configuration is kept**, on purpose: credentials helpers and `safe.directory` entries stay the operator's. The wrapper passes no `safe.directory`; a repository of another owner is refused by git as before, which is what the two-user phase needs.
 - **The answer is still worker-written content.** A ref, a branch name, a file list or a clean status is whatever the worker's repository says (class R).
+- **A host with no `timeout` program has no time limit**, and the limit is fixed: an honest read that takes over 120 seconds is "not read".
 - **The check and the command are two processes.** A worker that writes the settings file between them is not stopped (same Linux user today). Owner: the two-user phase.
 - **A filter the operator's own global settings name** (git-lfs, for example) still runs, on file content a worker wrote.
 - **The static test reads lines, not bash.** git started through a variable, an array, `eval` or a `bash -c` string is not seen.
@@ -152,13 +155,58 @@ In every option control passes URLs and repository names from control-owned data
 
 ## 4. Scripts that source or evaluate worker-reachable content (S, R)
 
+**State after ticket-auto-pipeline 0.197.0.** Every script on the control list reads worker-written text as text. "Not executed" is not "trusted": the values are still what a worker chose, and section 5 still lists every decision that rests on them. Nothing here is a protection while fleetd and its workers are one Linux user.
+
+The trace started from the scripts `fleetd/helpers.tsv` names and followed every line that sources or runs a script by name; fleetd's start script, the sync hooks its shared-scripts check runs and the tracker config check the preamble runs were added by hand. The result is `scripts/no-eval-source-control.txt` (the control list) and `scripts/no-eval-source-baseline.tsv` (what is left, per file, with a reason). `scripts/tests/test-no-eval-source.sh` holds both: a control-list script may hold no `eval`, no source of the ticket env file, no text-built `bash -c` and no text-built `trap`, its `# trust-ok:` marks are counted, and every other count may only go down (a row that is new or higher than at `origin/main` needs an `# allow-growth: <reason>` line).
+
+The scan reads one line of shell at a time. It does not follow a value (`c=eval; $c "$x"`), it does not count text inside a string or a heredoc body, and it does not look at other ways to run text (`xargs sh`, `find -exec`, `awk system()`, `python -c`). The test's header has the full list. The control list is kept by hand: the test checks that the helpers.tsv scripts and the hand-added ones are on it, not that it is the whole closure.
+
+### 4a. `eval` of another script's output
+
+| Script, function | What was evaluated | Who writes that content | Reached from control | Now |
+|---|---|---|---|---|
+| `router-step.sh`, post-spawn for IMPLEMENT | output of `return-completeness-check.sh` | paths and task text of the plan, which a worker writes | yes, on every implement reap | read with `kv_read`; the check has `--plain`, which leaves out a line whose value holds a line break and keeps the status and counts; a status that is not one of the check's four words is `unreadable` |
+| `plan-review.sh`, `_prv_plan_paths` | output of `ticket-dir.sh plan` | plan path, from the pipeline log and the ticket folder | yes, at STEP_2_2 | read with `kv_read`; `resolve_plan_artifact --plain`. A plan whose path holds a line break is still reviewed (a fixed sentence in place of the path, one `PLAN_PATH_NOT_ONE_LINE` warning) |
+| `plan-binding.sh`, `_pb_resolve_one` | output of `resolve_plan_artifact` | the same | yes, through `gate-check.sh` and `detect-resume.sh` | read with `kv_read` |
+| `prescan-run.sh`, gate | the status line of `prescan-check.sh` | prescan marker files under the tickets root | yes, before the first dispatch | read with `kv_read`; a status that is not one plain word is "unknown" and nothing is spawned |
+| `complexity-score.sh`, `blast` | output of `get_blast_radius_override` | `notes.md` | the file is loaded by control (`summary`); `blast` itself is run by the appraise agent | read with `kv_read`; `get_blast_radius_override --plain` |
+| `corrections-parse.sh`, `get_corrections_by_source` and `collect_corrections_by_source` | their own `CORRECTION_<n>_*` lines | `notes.md` | the file is loaded by control (post-mortem, guidance store); the two functions are run by agents | arrays inside the file; `get_corrections_records` for a caller that reads; the printed lines are unchanged |
+| `retro.sh` | output of `get_corrections_by_source` | `notes.md` | no: a person runs it | reads `get_corrections_records` |
+| `seed-run.sh` (two), `fleet-dispatch.sh` (one) | the shell's own saved traps and saved options | the script itself | yes | left, marked `# trust-ok:` |
+| `gate-reconcile-prep.sh`, `gate-reconcile-finish.sh`, `remediation-check.sh`, `prescan-run-repo.sh`, `ticket-audit-exec.sh` (two), `ai-context-prep.sh`, `verify-env-up.sh` | output of the resolver, the prescan check, their own parser, the corrections, the worktree exports | a worker | no: an agent runs each inside its own worker | left, in the baseline as `worker-only` |
+
+### 4b. `source` of the ticket env file
+
+The preamble writes the env file into the scratch folder; a worker can write it.
+
+| Script | Reached from control | Now |
+|---|---|---|
+| `gate-check.sh`, implement mode (the log's name) | yes | `ticket_env_read`, names `TAP_LOG` and `LOG_FILE` |
+| `verify-carry.sh` | yes, inside `router-step.sh` post-spawn for VERIFY | `ticket_env_read`, names `REPOS_ROOT`, `WIKI_ROOT`, `TICKET_ID`, `TAP_LOG` |
+| `auto-merge.sh` | by the manual router; fleetd has its own reader (`orchestration.gather_merge_inputs`) | `ticket_env_read`, the nine names in `_AM_ENV_NAMES` |
+| `ticket-env.sh` | no: it is what a worker sources to read its own file | left |
+| `operator-root.sh` | no: a person at a terminal (`approve.sh`, `reject.sh`, `regression-ack.sh`) | left |
+| `regression-risk.sh` (the `check` command), `gate-reconcile-prep.sh`, `gate-reconcile-finish.sh`, `verify-ac-tags.sh` (two), `ai-context-prep.sh`, `pre-fix-fails.sh` | no: an agent runs each | left, `worker-only` |
+
+`ticket_env_read` and fleetd's `phase_dispatch._parse_env_file` are one grammar in two languages: a line counts only in the shape `export NAME="value"`, and nothing in the file runs. `ticket-auto-pipeline/lib/tests/fixtures/env-file-cases.tsv` is run against both. One difference is left: the bash reader matches bytes, so it reads a value that is not valid UTF-8 as `source` did, in every locale; `_parse_env_file` reads the file as UTF-8 text and raises on such a file.
+
+### 4c. `bash -c` with text built from values
+
+| Script | Now |
+|---|---|
+| `pipeline-finalize.sh` (three), `ticket-preamble.sh` (two), `run-identity.sh` (one) | the library path and the ticket id are arguments, not text; `$0` is `bash`, as it was. Run old against new with a recording library over 13 folder names and 15 ticket ids: the same call, arguments, output and exit code for every value without a single quote; with one, the old text failed or ran the rest of the value |
+| `pre-fix-fails.sh`, `verify-ac-tags.sh` | left: they run the project's configured test command inside a worker |
+| `scripts/run-tests.sh` | left: a maintainer tool that runs the Makefile's test commands |
+
+### 4d. Still open
+
 | Site | What is read as code |
 |---|---|
-| `gate-check.sh` through `ticket-env.sh` | the ticket's env file in the scratch folder, written by the preamble and readable and writable by a worker |
-| `plan-review.sh` | the output of `ticket-dir.sh` (evaluated); `plugin-cache.sh` (sourced) |
+| every `source "$path"` and `bash "$path"` of a named script (the `lib-lookup` rows of the baseline, also in control-list scripts) | a script found in one of several folders: the synced folder in the user's home, the plugin cache, a checkout. Whoever can write the folder chooses the code. Class S; closed only when workers are a second user |
 | `outcome-label-check.sh`, `planned-feedback-write.sh` | `manifest-write.sh`, `confidence.sh` from the shared script folder |
-| `phase_dispatch.resolve_ticket_complexity` | `notes-parse.sh`, sourced, over `notes.md` |
+| `phase_dispatch.resolve_ticket_complexity` | `notes-parse.sh`, sourced, over `notes.md` (the file's text is parsed, not run) |
 | `preamble.run_preamble` | values of fields in project settings files |
+| a worker-written value that is read as text | it is not run, and it still decides: see section 5 |
 
 ## 5. Worker-written inputs that decide (R)
 

@@ -183,7 +183,7 @@ else
       echo "WARNING: WIKI_ROOT lock no longer held by $_WF_TID — commit refused" >&2
       _wf_plog wiki-commit fail "WIKI_ROOT lock not held — commit refused"
       ;;
-    *) _wf_plog wiki-commit fail "git commit failed (rc $_wcommit_rc)" ;; # trust-ok: message text, not a command
+    *) _wf_plog wiki-commit fail "git commit failed (rc $_wcommit_rc)" ;; # git-ok: message text, not a command
     esac
   fi
 fi

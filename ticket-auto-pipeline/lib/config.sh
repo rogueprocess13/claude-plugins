@@ -132,13 +132,13 @@ if [ -z "${FLEET_INSTANCE_ID:-}" ]; then
     # spawn-queue file, so it must not change to the folder name in silence:
     # it is derived the way it was before the wrapper existed, and said so.
     echo "config.sh: lib/control-git.sh is missing beside ${BASH_SOURCE[0]}: FLEET_INSTANCE_ID is derived without the read-only wrapper; copy the lib folder again" >&2
-    _fleet_git_root=$(git rev-parse --show-toplevel 2>/dev/null || true) # trust-ok: fallback only when control-git.sh is absent; the id names the spawn-queue file
+    _fleet_git_root=$(git rev-parse --show-toplevel 2>/dev/null || true) # git-ok: fallback only when control-git.sh is absent; the id names the spawn-queue file
   else
     _fleet_git_root=$(control_git . rev-parse --show-toplevel 2>/dev/null || true)
   fi
   if [ -n "$_fleet_git_root" ]; then
     if [ "$_CONFIG_CONTROL_GIT_MISSING" = 1 ]; then
-      _fleet_git_remote=$(git -C "$_fleet_git_root" remote get-url origin 2>/dev/null || true) # trust-ok: fallback only when control-git.sh is absent; the id names the spawn-queue file
+      _fleet_git_remote=$(git -C "$_fleet_git_root" remote get-url origin 2>/dev/null || true) # git-ok: fallback only when control-git.sh is absent; the id names the spawn-queue file
     else
       _fleet_git_remote=$(control_git "$_fleet_git_root" remote get-url origin 2>/dev/null || true)
     fi

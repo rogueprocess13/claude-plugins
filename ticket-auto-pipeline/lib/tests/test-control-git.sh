@@ -15,6 +15,12 @@
 #      is not started.
 #   D. No safe.directory is granted. control_git_legacy is `git "$@"`: same
 #      arguments, no added setting.
+#   F. The repository's own clean or process filter refuses a working-tree
+#      read; every other program a setting can name does not run.
+#   G. A working-tree read runs against a private copy of the index: the
+#      answer is plain git's, the repository's index is not written, the copy
+#      is removed.
+#   H. The time limit.
 #
 # Run: bash ticket-auto-pipeline/lib/tests/test-control-git.sh
 
@@ -46,7 +52,8 @@ mkdir -p "$HOME"
 export GIT_CONFIG_NOSYSTEM=1
 unset XDG_CONFIG_HOME GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_EXTERNAL_DIFF \
   GIT_SSH GIT_SSH_COMMAND GIT_PROXY_COMMAND GIT_PAGER PAGER GIT_CONFIG_GLOBAL \
-  GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS GIT_NO_REPLACE_OBJECTS GIT_OPTIONAL_LOCKS GIT_NO_LAZY_FETCH
+  GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS GIT_NO_REPLACE_OBJECTS GIT_OPTIONAL_LOCKS GIT_NO_LAZY_FETCH \
+  GIT_CONFIG GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_ATTR_SOURCE
 cat >"$HOME/.gitconfig" <<'EOF'
 [user]
 	name = Test
@@ -260,7 +267,7 @@ else
   pass "control_git status and diff do not run the planted hook"
 fi
 # Plain `diff` rewrites the index after a file's timestamp moved; the wrapper
-# must not (it only reads).
+# must not (its refresh lands in a private copy, see G).
 if [ "$(sha256sum <"$P/.git/index")" = "$idx_before" ]; then
   pass "control_git status and diff leave the index file unchanged"
 else
@@ -312,8 +319,8 @@ else
   fail "control_git diff answer" "names='$out' quiet rc=$qrc"
 fi
 git -C "$P" config --unset diff.external
-# The repository's own textconv program: a working-tree diff is refused (see
-# F), a diff between two commits answers, and the program runs for neither.
+# The repository's own textconv program: no allowed form runs it, so a
+# working-tree diff and a diff between two commits both answer.
 git -C "$P" config diff.tc.textconv "$TMP/bin/textconv"
 _clear
 control_git "$P" diff --name-only >/dev/null 2>&1
@@ -321,8 +328,8 @@ trc=$?
 two=$(control_git "$P" diff --name-only main feat/x -- 2>/dev/null | tr '\n' ' ')
 if _marked textconv; then
   fail "textconv" "ran through control_git"
-elif [ "$trc" -eq 125 ] && [ "$two" = "a.txt c.txt " ]; then
-  pass "with a textconv program in the repository's settings: working-tree diff refused (125), two-commit diff answers, program not run"
+elif [ "$trc" -eq 0 ] && [ "$two" = "a.txt c.txt " ]; then
+  pass "with a textconv program in the repository's settings: working-tree diff and two-commit diff answer, program not run"
 else
   fail "textconv refusal" "tree rc=$trc two-commit='$two'"
 fi
@@ -407,7 +414,7 @@ cat >"$TMP/stub/git" <<EOF
   printf ' [%s]' "\$@"
   printf '\n'
   printf 'env:'
-  for n in GIT_NO_REPLACE_OBJECTS GIT_OPTIONAL_LOCKS GIT_TERMINAL_PROMPT GIT_PAGER GIT_NO_LAZY_FETCH GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_EXTERNAL_DIFF GIT_SSH GIT_SSH_COMMAND GIT_PROXY_COMMAND; do
+  for n in GIT_NO_REPLACE_OBJECTS GIT_OPTIONAL_LOCKS GIT_TERMINAL_PROMPT GIT_PAGER GIT_NO_LAZY_FETCH GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_EXTERNAL_DIFF GIT_SSH GIT_SSH_COMMAND GIT_PROXY_COMMAND GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_ATTR_SOURCE GIT_CONFIG GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
     if [ -n "\${!n+x}" ]; then printf ' %s=%s' "\$n" "\${!n}"; fi
   done
   printf '\n'
@@ -554,6 +561,20 @@ REFUSED=(
   'status|--porcelain|-uall'
   'status|--porcelain|a.txt'
   'status|--porcelain|--untracked-files=all'
+  'diff|--name-only --quiet --cached'
+  'diff|--quiet --cached'
+  'diff|--name-only|--cached --no-renames'
+  'diff| --quiet'
+  'diff|--quiet '
+  'status|--porcelain --ignored'
+  'status|--porcelain|--ignored --untracked-files=no'
+  'rev-parse|--verify -q|HEAD'
+  'rev-parse|--quiet --abbrev-ref|HEAD'
+  'ls-files|--others --ignored'
+  'ls-files|--ignored --exclude-standard'
+  'cat-file|-e -t|HEAD'
+  'rev-list|--count --count|HEAD'
+  'merge-base|--is-ancestor --is-ancestor|main|feat/x'
 )
 bad=0
 : >"$TMP/stub/calls"
@@ -587,8 +608,20 @@ if [ ! -s "$OUTF" ] || [ "$(cat "$OUTF")" != keep ]; then
 else
   echo "  SKIP this git's rev-list ignores --output"
 fi
+# A word with a tab or a line break in it is no listed option either.
+for word in $'--quiet\t--cached' $'--name-only\n--cached' $'--porcelain\t--ignored'; do
+  case "$word" in
+  --porcelain*) cmd=status ;;
+  *) cmd=diff ;;
+  esac
+  PATH="$TMP/stub:$PATH" control_git "$P" "$cmd" "$word" >/dev/null 2>&1
+  if [ "$?" -ne 126 ]; then
+    bad=$((bad + 1))
+    echo "    not refused: $cmd with a tab or line break inside an option word" >&2
+  fi
+done
 if [ "$bad" -eq 0 ] && [ ! -s "$TMP/stub/calls" ]; then
-  pass "${#REFUSED[@]} forms off the list: exit 126, one stderr line, git never started"
+  pass "${#REFUSED[@]} forms off the list (and an option word with a space, tab or line break in it): exit 126, one stderr line, git never started"
 else
   fail "refusals" "$bad form(s) not refused; git calls: $(wc -l <"$TMP/stub/calls")"
 fi
@@ -620,12 +653,15 @@ echo "D. arguments and environment"
 
 : >"$TMP/stub/calls"
 GIT_SSH=/x/ssh GIT_SSH_COMMAND='x' GIT_PROXY_COMMAND=/x/p GIT_EXTERNAL_DIFF=/x/d \
+  GIT_COMMON_DIR=/x/c GIT_OBJECT_DIRECTORY=/x/o GIT_ALTERNATE_OBJECT_DIRECTORIES=/x/a GIT_NAMESPACE=x \
+  GIT_ATTR_SOURCE=HEAD GIT_CONFIG=/x/cfg GIT_CONFIG_PARAMETERS="'core.pager=x'" \
+  GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.pager GIT_CONFIG_VALUE_0=x \
   GIT_INDEX_FILE=/x/i PATH="$TMP/stub:$PATH" control_git "$R" diff --name-only main feat/x -- >/dev/null 2>&1
-want_argv="argv: [-c] [core.hooksPath=/dev/null] [-c] [core.fsmonitor=false] [-c] [diff.autoRefreshIndex=false] [-c] [core.pager=cat] [-c] [pager.diff=false] [--no-pager] [-C] [$R] [diff] [--no-ext-diff] [--no-textconv] [--name-only] [main] [feat/x] [--]"
+want_argv="argv: [-c] [core.hooksPath=/dev/null] [-c] [core.fsmonitor=false] [-c] [core.pager=cat] [-c] [pager.diff=false] [--no-pager] [-C] [$R] [diff] [--no-ext-diff] [--no-textconv] [--name-only] [main] [feat/x] [--]"
 want_env="env: GIT_NO_REPLACE_OBJECTS=1 GIT_OPTIONAL_LOCKS=0 GIT_TERMINAL_PROMPT=0 GIT_PAGER=cat GIT_NO_LAZY_FETCH=1"
 if [ "$(sed -n 1p "$TMP/stub/calls")" = "$want_argv" ] && [ "$(sed -n 2p "$TMP/stub/calls")" = "$want_env" ] &&
   [ "$(wc -l <"$TMP/stub/calls" | tr -d ' ')" -eq 2 ]; then
-  pass "one git call with the fixed settings; inherited GIT_SSH, proxy, external diff and index names removed"
+  pass "one git call with the fixed settings; none of 17 inherited names (ssh, proxy, external diff, index, object and settings names) reaches it"
 else
   fail "arguments" "$(cat "$TMP/stub/calls")"
 fi
@@ -664,19 +700,28 @@ else
   fail "legacy" "rc=$rc rc2=$rc2 $(cat "$TMP/stub/calls")"
 fi
 
-# A working-tree read asks for the settings first, with the same fixed
-# settings, then runs the command: two calls, in that order.
+# A working-tree read asks for the settings first, then for the place of the
+# index, then runs the command against its own copy: three calls, in that
+# order, the third with GIT_INDEX_FILE outside the repository.
 : >"$TMP/stub/calls"
 PATH="$TMP/stub:$PATH" control_git "$R" status --porcelain >/dev/null 2>&1
 c1=$(sed -n 1p "$TMP/stub/calls")
 c3=$(sed -n 3p "$TMP/stub/calls")
-case "$c1|$c3" in
-*"[-C] [$R] [config] [--show-scope] [--get-regexp] "*"|"*"[-C] [$R] [status] [--ignore-submodules=dirty] [--porcelain]")
-  if [ "$(wc -l <"$TMP/stub/calls" | tr -d ' ')" -eq 4 ]; then
-    pass "a working-tree read is two git calls: the settings read, then the command"
-  else
-    fail "working-tree read calls" "$(cat "$TMP/stub/calls")"
-  fi
+c5=$(sed -n 5p "$TMP/stub/calls")
+c6=$(sed -n 6p "$TMP/stub/calls")
+case "$c1|$c3|$c5" in
+*"[-C] [$R] [config] [--show-scope] [--get-regexp] "*"|"*"[-C] [$R] [rev-parse] [--git-path] [index]|"*"[-c] [core.splitIndex=false] "*"[-C] [$R] [status] [--ignore-submodules=dirty] [--porcelain]")
+  case "$c6" in
+  *" GIT_INDEX_FILE=$R/"* | *" GIT_INDEX_FILE=/x/"*) fail "working-tree read calls" "the index named is the repository's own: $c6" ;;
+  *" GIT_INDEX_FILE=/"*"/index"*)
+    if [ "$(wc -l <"$TMP/stub/calls" | tr -d ' ')" -eq 6 ]; then
+      pass "a working-tree read is three git calls: the settings read, the index lookup, then the command with its own copy of the index"
+    else
+      fail "working-tree read calls" "$(cat "$TMP/stub/calls")"
+    fi
+    ;;
+  *) fail "working-tree read calls" "no private index: $c6" ;;
+  esac
   ;;
 *) fail "working-tree read calls" "$(cat "$TMP/stub/calls")" ;;
 esac
@@ -739,7 +784,8 @@ else
   fail "global filter" "$tree_ok of ${#TREE_FORMS[@]} forms ran"
 fi
 
-# 2. Every kind of program, planted in the repository's own settings.
+# 2. Every kind of program, planted in the repository's own settings. With a
+# clean or a process filter among them every working-tree form is refused.
 printf '* filter=x diff=x merge=x\n' >"$F/.gitattributes"
 for prog in clean smudge process textconv diffcommand mergedriver fsmon editor sshcommand askpass credhelper gpg altrefs packhook; do
   _plant "$prog"
@@ -797,7 +843,7 @@ for kind in clean process; do
 done
 msg=$(control_git "$F" status --porcelain 2>&1 >/dev/null)
 case "$msg" in
-*"control_git: refused: status reads the working tree"*"program ("*".x."*")"*)
+*"control_git: refused: status reads the working tree"*"filter (filter.x."*")"*)
   case "$msg" in
   *"$TMP/bin"*) fail "refusal message" "prints the setting's value" ;;
   *) pass "the refusal is one stderr line that names the setting and not its value" ;;
@@ -806,21 +852,65 @@ case "$msg" in
 *) fail "refusal message" "$msg" ;;
 esac
 
-# 3. One kind at a time: each of the six setting names is enough to refuse.
+# 2b. The same plant without the clean and process filters: a smudge filter,
+# a textconv and a diff program, a merge driver and the eight other programs.
+# Plain git runs the smudge, textconv and diff programs (the plant is real);
+# no allowed form does, and none is refused.
+git -C "$F" config --remove-section filter.x >/dev/null 2>&1
+git -C "$F" config filter.x.smudge "$TMP/bin/smudge"
+git -C "$F" config --unset core.fsmonitor
+_clear
+rm -f "$F/b.dat"
+git -C "$F" checkout -q -- b.dat >/dev/null 2>&1
+git -C "$F" diff >/dev/null 2>&1
+if _marked smudge && { _marked textconv || _marked diffcommand; }; then
+  pass "plain git runs the planted smudge filter and the planted diff program"
+else
+  fail "smudge / diff program plant" "plain git ran: $(ls "$MARK" | tr '\n' ' ')"
+fi
+git -C "$F" config core.fsmonitor "$TMP/bin/fsmon"
+stamp=$((stamp + 1))
+touch -d "$stamp-01-01 00:00:00" "$F/b.dat" "$F/a.txt"
+_clear
+refused=$(_run_forms TREE_FORMS | grep -c '^12[56] ')
+free_refused=$(_run_forms FREE_FORMS | grep -c '^12[56] ')
+ran=$(ls "$MARK" | tr '\n' ' ')
+if [ "$refused" -eq 0 ] && [ "$free_refused" -eq 0 ] && [ -z "$ran" ]; then
+  pass "smudge filter, textconv, diff program, merge driver and 8 other programs in the repository's settings: all $((${#TREE_FORMS[@]} + ${#FREE_FORMS[@]})) forms answer, no planted program ran"
+else
+  fail "programs other than clean and process" "refused tree=$refused other=$free_refused, ran: $ran"
+fi
+
+# 3. One setting at a time: a clean or a process filter alone refuses; each
+# of the four others alone does not, and its program does not run.
 git -C "$F" config --remove-section filter.x >/dev/null 2>&1
 git -C "$F" config --remove-section diff.x >/dev/null 2>&1
 git -C "$F" config --remove-section merge.x >/dev/null 2>&1
 bad=""
-for key in filter.x.clean filter.x.smudge filter.x.process diff.x.textconv diff.x.command merge.x.driver; do
+for key in filter.x.clean filter.x.process; do
   git -C "$F" config "$key" "$TMP/bin/clean"
   control_git "$F" status --porcelain >/dev/null 2>&1
   [ "$?" -eq 125 ] || bad="$bad $key"
   git -C "$F" config --unset "$key"
 done
+_plant single
+for key in filter.x.smudge diff.x.textconv diff.x.command merge.x.driver; do
+  git -C "$F" config "$key" "$TMP/bin/single"
+  stamp=$((stamp + 1))
+  touch -d "$stamp-01-01 00:00:00" "$F/b.dat" "$F/a.txt"
+  _clear
+  for form in "${TREE_FORMS[@]}"; do
+    IFS='|' read -r -a argv <<<"$form"
+    control_git "$F" "${argv[@]}" >/dev/null 2>&1
+    case "$?" in 125 | 126) bad="$bad $key(refused: ${argv[*]})" ;; esac
+  done
+  _marked single && bad="$bad $key(ran)"
+  git -C "$F" config --unset "$key"
+done
 if [ -z "$bad" ]; then
-  pass "each of clean, smudge, process, textconv, command and driver alone refuses a working-tree read"
+  pass "a clean or a process filter alone refuses a working-tree read; smudge, textconv, diff command and merge driver alone do not, and do not run"
 else
-  fail "single setting" "not refused:$bad"
+  fail "single setting" "$bad"
 fi
 
 # 4. A program named in a file the repository's settings include counts.
@@ -899,6 +989,269 @@ if [ "$frc" -eq 125 ] && [ ! -e "$TMP/ran" ]; then
   pass "a settings read that fails (an older git) refuses the working-tree read"
 else
   fail "failed settings read" "rc=$frc"
+fi
+
+# ── G. A private copy of the index ─────────────────────────────────────────
+echo "G. working-tree reads and the index"
+
+# The wrapper first, then plain git (which stores new timestamps in the index,
+# so the order matters). Same stdout, stderr and exit status; the repository's
+# index file has the same bytes before and after the wrapped call.
+G_BAD=""
+_tree_same() { # _tree_same <label> <repo> <index file> args...
+  local label="$1" repo="$2" idx="$3" before="" after="" wo we wrc po pe prc
+  shift 3
+  [ -e "$idx" ] && before=$(sha256sum <"$idx")
+  wo=$(control_git "$repo" "$@" 2>"$TMP/we")
+  wrc=$?
+  we=$(cat "$TMP/we")
+  [ -e "$idx" ] && after=$(sha256sum <"$idx")
+  po=$(git -C "$repo" "$@" 2>"$TMP/pe")
+  prc=$?
+  pe=$(cat "$TMP/pe")
+  if [ "$po" != "$wo" ] || [ "$prc" != "$wrc" ] || [ "$pe" != "$we" ]; then
+    G_BAD="$G_BAD [$label: $* plain=$prc($po)($pe) wrapped=$wrc($wo)($we)]"
+  fi
+  if [ "$before" != "$after" ]; then
+    G_BAD="$G_BAD [$label: $* changed the repository's index]"
+  fi
+}
+G_FORMS=('diff|--quiet|--|.' 'diff|--name-only' 'status|--porcelain' 'status|--porcelain|--untracked-files=no|--|.')
+_tree_cases() { # _tree_cases <label> <repo> <index file>
+  local label="$1" repo="$2" idx="$3" form state
+  for state in touched same-bytes crlf mode changed; do
+    for form in "${G_FORMS[@]}"; do
+      IFS='|' read -r -a argv <<<"$form"
+      # Put the state back before every wrapped call: plain git has just
+      # stored the timestamps.
+      case "$state" in
+      touched) touch -d '2005-05-05 05:05:05' "$repo/a.txt" ;;
+      same-bytes)
+        cat "$repo/a.txt" >"$TMP/same"
+        cat "$TMP/same" >"$repo/a.txt"
+        touch -d '2006-06-06 06:06:06' "$repo/a.txt"
+        ;;
+      crlf) touch -d '2007-07-07 07:07:07' "$repo/crlf.txt" ;;
+      mode) chmod +x "$repo/a.txt" ;;
+      changed) echo changed >>"$repo/a.txt" ;;
+      esac
+      _tree_same "$label/$state" "$repo" "$idx" "${argv[@]}"
+    done
+    case "$state" in
+    mode) chmod -x "$repo/a.txt" ;;
+    changed) git -C "$repo" checkout -q -- a.txt ;;
+    esac
+  done
+}
+_tree_repo() { # _tree_repo <dir> : a repository with a CRLF file under core.autocrlf
+  git init -q "$1"
+  git -C "$1" config core.autocrlf true
+  echo one >"$1/a.txt"
+  printf 'x\r\ny\r\n' >"$1/crlf.txt"
+  git -C "$1" add -A >/dev/null 2>&1
+  git -C "$1" commit -q -m one >/dev/null 2>&1
+}
+export TMPDIR="$TMP/private tmp"
+mkdir -p "$TMPDIR"
+_tree_repo "$TMP/g-normal"
+_tree_repo "$TMP/g with spaces"
+git -C "$TMP/g-normal" worktree add -q "$TMP/g-linked" -b linked >/dev/null 2>&1
+linked_idx=$(git -C "$TMP/g-linked" rev-parse --path-format=absolute --git-path index 2>/dev/null)
+_tree_cases normal "$TMP/g-normal" "$TMP/g-normal/.git/index"
+_tree_cases spaces "$TMP/g with spaces" "$TMP/g with spaces/.git/index"
+if [ -n "$linked_idx" ] && [ -e "$linked_idx" ]; then
+  _tree_cases linked "$TMP/g-linked" "$linked_idx"
+else
+  G_BAD="$G_BAD [linked worktree: no index found]"
+fi
+if [ -z "$G_BAD" ]; then
+  pass "touched, rewritten with the same bytes, CRLF under core.autocrlf, mode change, real change: ${#G_FORMS[@]} forms equal plain git in a repository, a linked worktree and a path with spaces; the repository's index keeps its bytes"
+else
+  fail "working-tree answers" "$G_BAD"
+fi
+
+# An empty repository has no index: the answer is plain git's and none is made.
+echo stray >"$E/stray.txt"
+G_BAD=""
+_tree_same empty "$E" "$E/.git/index" status --porcelain
+_tree_same empty "$E" "$E/.git/index" diff --quiet -- .
+if [ -z "$G_BAD" ] && [ ! -e "$E/.git/index" ]; then
+  pass "an empty repository (no index): status and diff equal plain git, no index is created"
+else
+  fail "empty repository" "$G_BAD index=$(ls "$E/.git/index" 2>/dev/null)"
+fi
+rm -f "$E/stray.txt"
+
+# The wrapper's own diff used to answer "different" for a touched file; with
+# the copy it answers as plain git every time, without a refresh in between.
+touch -d '2008-08-08 08:08:08' "$TMP/g-normal/a.txt" "$TMP/g-normal/crlf.txt"
+r1=0
+control_git "$TMP/g-normal" diff --quiet -- . || r1=$?
+r2=0
+control_git "$TMP/g-normal" diff --quiet -- . || r2=$?
+n=$(control_git "$TMP/g-normal" diff --name-only)
+if [ "$r1" -eq 0 ] && [ "$r2" -eq 0 ] && [ -z "$n" ]; then
+  pass "a touched file and a CRLF file read as unchanged on every wrapped diff, with no plain git in between"
+else
+  fail "touched file" "rc=$r1,$r2 names=[$n]"
+fi
+
+# Nothing can be written in a read-only .git folder (so no index.lock was ever
+# needed there), and the answer is still right.
+if [ "$(id -u)" -ne 0 ]; then
+  touch -d '2009-09-09 09:09:09' "$TMP/g-normal/a.txt"
+  echo more >>"$TMP/g-normal/crlf.txt"
+  chmod -R a-w "$TMP/g-normal/.git"
+  ro_s=$(control_git "$TMP/g-normal" status --porcelain 2>/dev/null)
+  ro_q=0
+  control_git "$TMP/g-normal" diff --quiet -- . 2>/dev/null || ro_q=$?
+  ro_n=$(control_git "$TMP/g-normal" diff --name-only 2>/dev/null)
+  chmod -R u+w "$TMP/g-normal/.git"
+  if [ "$ro_s" = " M crlf.txt" ] && [ "$ro_q" -eq 1 ] && [ "$ro_n" = "crlf.txt" ]; then
+    pass "with a read-only .git folder status and diff still answer exactly (no lock file, no write in the repository)"
+  else
+    fail "read-only .git" "status=[$ro_s] quiet=$ro_q names=[$ro_n]"
+  fi
+  git -C "$TMP/g-normal" checkout -q -- crlf.txt
+else
+  echo "  SKIP read-only .git folder (running as root)"
+fi
+if find "$TMP/g-normal/.git" "$TMP/g with spaces/.git" -name 'index.lock' | grep -q .; then
+  fail "index.lock" "left in a repository"
+else
+  pass "no index.lock is left in a repository"
+fi
+
+# The private copy: mode 0600 in a 0700 folder while the call runs, gone after.
+cat >"$TMP/stub3" <<EOF
+#!/usr/bin/env bash
+if [ -n "\${GIT_INDEX_FILE:-}" ]; then
+  stat -c '%a %n' "\$(dirname "\$GIT_INDEX_FILE")" "\$GIT_INDEX_FILE" >>"$TMP/copy-modes" 2>&1
+fi
+exec "$REAL_GIT" "\$@"
+EOF
+mkdir -p "$TMP/stub3d"
+cp "$TMP/stub3" "$TMP/stub3d/git"
+chmod +x "$TMP/stub3d/git"
+rm -f "$TMP/copy-modes"
+PATH="$TMP/stub3d:$PATH" control_git "$TMP/g-normal" status --porcelain >/dev/null 2>&1
+if [ "$(sed -n 1p "$TMP/copy-modes" | cut -d' ' -f1)" = 700 ] && [ "$(sed -n 2p "$TMP/copy-modes" | cut -d' ' -f1)" = 600 ] &&
+  grep -q "^600 $TMPDIR/control-git\." "$TMP/copy-modes"; then
+  pass "the copy is mode 0600 in a new 0700 folder under TMPDIR"
+else
+  fail "copy modes" "$(cat "$TMP/copy-modes" 2>/dev/null)"
+fi
+# After success, after a call git fails, after a refusal: nothing is left.
+control_git "$TMP/g-normal" status --porcelain >/dev/null 2>&1
+control_git "$TMP/g-normal" diff --name-only no-such-rev >/dev/null 2>&1
+bad_rc=$?
+git -C "$TMP/g-normal" config filter.x.clean cat
+control_git "$TMP/g-normal" status --porcelain >/dev/null 2>&1
+ref_rc=$?
+git -C "$TMP/g-normal" config --unset filter.x.clean
+left=$(ls -A "$TMPDIR" | tr '\n' ' ')
+if [ -z "$left" ] && [ "$bad_rc" -ne 0 ] && [ "$bad_rc" -ne 125 ] && [ "$ref_rc" -eq 125 ]; then
+  pass "the copy is removed after a successful call, a call git fails (exit $bad_rc) and a refusal"
+else
+  fail "copy removal" "left=[$left] failed rc=$bad_rc refused rc=$ref_rc"
+fi
+# No folder for the copy: not read, never a read against the repository's index.
+nt_err=$(TMPDIR="$TMP/no-such-folder" control_git "$TMP/g-normal" status --porcelain 2>&1 >/dev/null)
+nt_rc=$?
+case "$nt_rc|$nt_err" in
+"125|control_git: not read: status reads the working tree and no private folder"*) pass "with no folder for the copy a working-tree read is not read (exit 125)" ;;
+*) fail "no private folder" "rc=$nt_rc err=[$nt_err]" ;;
+esac
+
+# A split index: the answer is plain git's; the index and the shared index
+# file keep their bytes and no new shared file appears. (git itself sets the
+# shared file's timestamp on every read, plain or wrapped.)
+SP="$TMP/g-split"
+_tree_repo "$SP"
+if git -C "$SP" update-index --split-index >/dev/null 2>&1 && ls "$SP"/.git/sharedindex.* >/dev/null 2>&1; then
+  echo two >"$SP/b.txt"
+  git -C "$SP" add b.txt >/dev/null 2>&1
+  shared_before=$(cat "$SP"/.git/sharedindex.* | sha256sum)
+  shared_n=$(ls "$SP"/.git/sharedindex.* | wc -l | tr -d ' ')
+  G_BAD=""
+  _tree_cases split "$SP" "$SP/.git/index"
+  # _tree_cases runs plain git as well, which may write; so one more wrapped
+  # round alone, measured on its own.
+  shared_before=$(cat "$SP"/.git/sharedindex.* | sha256sum)
+  shared_n=$(ls "$SP"/.git/sharedindex.* | wc -l | tr -d ' ')
+  idx_before=$(sha256sum <"$SP/.git/index")
+  touch -d '2010-10-10 10:10:10' "$SP/a.txt"
+  control_git "$SP" status --porcelain >/dev/null 2>&1
+  control_git "$SP" diff --quiet -- . >/dev/null 2>&1
+  control_git "$SP" diff --name-only >/dev/null 2>&1
+  if [ -z "$G_BAD" ] && [ "$(sha256sum <"$SP/.git/index")" = "$idx_before" ] &&
+    [ "$(cat "$SP"/.git/sharedindex.* | sha256sum)" = "$shared_before" ] &&
+    [ "$(ls "$SP"/.git/sharedindex.* | wc -l | tr -d ' ')" = "$shared_n" ]; then
+    pass "a split index: answers equal plain git; index and shared index keep their bytes, no new shared file"
+  else
+    fail "split index" "$G_BAD"
+  fi
+else
+  echo "  SKIP split index (this git does not make one)"
+fi
+
+# A sparse index, where this git has one.
+SX="$TMP/g-sparse"
+_tree_repo "$SX"
+mkdir -p "$SX/in" "$SX/out"
+echo in >"$SX/in/f.txt"
+echo out >"$SX/out/f.txt"
+git -C "$SX" add -A >/dev/null 2>&1
+git -C "$SX" commit -q -m dirs >/dev/null 2>&1
+if git -C "$SX" sparse-checkout set --cone --sparse-index in >/dev/null 2>&1; then
+  G_BAD=""
+  _tree_cases sparse "$SX" "$SX/.git/index"
+  if [ -z "$G_BAD" ]; then
+    pass "a sparse index: answers equal plain git, the index keeps its bytes"
+  else
+    fail "sparse index" "$G_BAD"
+  fi
+else
+  echo "  SKIP sparse index (this git has no sparse-checkout --sparse-index)"
+fi
+unset TMPDIR
+
+# ── H. The time limit ───────────────────────────────────────────────────────
+echo "H. time limit"
+if [ "$(CONTROL_GIT_TIME_LIMIT=1 bash -c 'source "$1"; echo "$CONTROL_GIT_TIME_LIMIT"' _ "$LIB_DIR/control-git.sh")" = 120 ]; then
+  pass "the limit is 120 seconds whatever the environment says"
+else
+  fail "time limit value" "the environment changed it"
+fi
+if command -v timeout >/dev/null 2>&1 && mkfifo "$TMP/never" 2>/dev/null; then
+  HG="$TMP/h-repo"
+  _tree_repo "$HG"
+  # A settings file that includes a file nobody ever writes to: every git
+  # command in this repository waits for ever.
+  printf '[include]\n\tpath = %s\n' "$TMP/never" >>"$HG/.git/config"
+  CONTROL_GIT_TIME_LIMIT=2
+  export TMPDIR="$TMP/private tmp"
+  t0=$(date +%s)
+  h1_err=$(control_git "$HG" rev-parse HEAD 2>&1 >/dev/null)
+  h1=$?
+  h2_err=$(control_git "$HG" status --porcelain 2>&1 >/dev/null)
+  h2=$?
+  took=$(($(date +%s) - t0))
+  left=$(ls -A "$TMPDIR" | tr '\n' ' ')
+  unset TMPDIR
+  CONTROL_GIT_TIME_LIMIT=120
+  case "$h1|$h2|$h1_err|$h2_err" in
+  "125|125|control_git: not read: rev-parse was stopped at the time limit"*"|control_git: not read: status reads the working tree"*"time limit"*)
+    if [ "$took" -le 15 ] && [ -z "$left" ] && [ "$(printf '%s\n' "$h2_err" | wc -l | tr -d ' ')" -eq 1 ]; then
+      pass "a repository whose settings never answer: a read and a working-tree read stop at the limit with exit 125 and one stderr line each, one limit per call, no copy left"
+    else
+      fail "time limit" "took ${took}s left=[$left] err=[$h2_err]"
+    fi
+    ;;
+  *) fail "time limit" "rc=$h1,$h2 err=[$h1_err][$h2_err]" ;;
+  esac
+else
+  echo "  SKIP time limit (no timeout or mkfifo on this host)"
 fi
 
 # ── E. A lib file with no control-git.sh beside it fails closed ────────────

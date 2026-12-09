@@ -87,8 +87,21 @@ done
 [[ "$_vc_tid" =~ ^[A-Za-z0-9_-]+$ ]] || _vc_usage
 
 if [ -z "$_vc_repos" ] || [ -z "$_vc_wiki" ]; then
-  # shellcheck source=/dev/null
-  source "$_VC_DIR/ticket-env.sh" "$_vc_tid" >/dev/null 2>&1 || true
+  # The ticket env file is read as text, never sourced (control-trust-audit):
+  # this script runs inside router-step.sh post-spawn, which fleetd runs. Only
+  # REPOS_ROOT and WIKI_ROOT (used below) and TICKET_ID and TAP_LOG (which the
+  # plog.sh and verifier-result.sh calls read) are taken. No reader, no file
+  # or an untrusted file: the process environment's values, else empty, as
+  # before.
+  # shellcheck source=ticket-tmp.sh
+  source "$_VC_DIR/ticket-tmp.sh" >/dev/null 2>&1 || true
+  if declare -f ticket_env_read >/dev/null 2>&1; then
+    _vc_env=$(ticket_tmp_path "$_vc_tid" env.sh 2>/dev/null) || _vc_env=""
+    if [ -n "$_vc_env" ] && ticket_tmp_trusted "$_vc_env" 2>/dev/null; then
+      ticket_env_read "$_vc_env" REPOS_ROOT WIKI_ROOT TICKET_ID TAP_LOG || true
+    fi
+    unset _vc_env
+  fi
   [ -n "$_vc_repos" ] || _vc_repos="${REPOS_ROOT:-}"
   [ -n "$_vc_wiki" ] || _vc_wiki="${WIKI_ROOT:-}"
 fi
