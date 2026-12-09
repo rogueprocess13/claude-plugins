@@ -68,20 +68,23 @@ _written_names() { sed -n 's/^[[:space:]]*_spawn_env_line \([A-Z_][A-Z0-9_]*\) .
 
 # Files auto-merge.sh reaches over source and bash edges that name a *.sh.
 _closure() {
-  local -A seen=([auto - merge.sh]=1)
-  local q=(auto-merge.sh) i=0 f b body
+  # The first key is set by assignment: shfmt rewrites a name with a dash
+  # inside an array literal's brackets as arithmetic.
+  local -A seen=()
+  local q=("auto-merge.sh") i=0 f b body
+  seen["auto-merge.sh"]=1
   while [ "$i" -lt "${#q[@]}" ]; do
     f="${q[$i]}"
     i=$((i + 1))
     [ -f "$LIB_DIR/$f" ] || continue
     body=$(sed -E '/^[[:space:]]*#/d' "$LIB_DIR/$f")
-    for b in $(command grep -o -E '[A-Za-z0-9_-]+\.sh' <<<"$body" | sort -u); do
-      [ -z "${seen[$b]:-}" ] && [ -f "$LIB_DIR/$b" ] || continue
+    while IFS= read -r b; do
+      [ -n "$b" ] && [ -z "${seen["$b"]:-}" ] && [ -f "$LIB_DIR/$b" ] || continue
       if command grep -q -E "(source|bash|_source_if_missing|_resolve_lib|^[[:space:]]*\.)[^#]*$b" <<<"$body"; then
-        seen[$b]=1
+        seen["$b"]=1
         q+=("$b")
       fi
-    done
+    done < <(command grep -o -E '[A-Za-z0-9_-]+\.sh' <<<"$body" | sort -u)
   done
   printf '%s\n' "${!seen[@]}" | sort
 }
@@ -97,17 +100,19 @@ test_list_covers_every_name_the_closure_reads() {
       return 1
     }
   done
-  for n in $(_written_names); do
+  while IFS= read -r n; do
+    [ -n "$n" ] || continue
     count=$((count + 1))
     case "$names" in *" $n "*) continue ;; esac
-    for f in $closure; do
+    while IFS= read -r f; do
+      [ -n "$f" ] || continue
       if sed -E '/^[[:space:]]*#/d' "$LIB_DIR/$f" | command grep -q -E "\\\$\\{?$n([^A-Za-z0-9_]|\$)"; then
         echo "  $f reads $n, which spawn_write_env writes and _AM_ENV_NAMES (auto-merge.sh) does not list."
         echo "  Add $n to _AM_ENV_NAMES, or auto-merge.sh will run $f without the env file's value."
         ok=0
       fi
-    done
-  done
+    done <<<"$closure"
+  done < <(_written_names)
   [ "$count" -ge 20 ] && [ "$ok" = 1 ]
 }
 
@@ -254,7 +259,7 @@ test_gate_check_reads_log_name_as_text() {
     printf 'export TAP_LOG="%s/log"\n' "$_ws"
   } >"$tmp/ticket-auto-TST-2-env.sh"
   chmod 600 "$tmp/ticket-auto-TST-2-env.sh"
-  out=$(cd "$_ws" && TICKET_TMP_DIR="$tmp" bash "$LIB_DIR/gate-check.sh" TST-2 - - --mode implement 2>/dev/null) || rc=$?
+  out=$(cd "$_ws" && CLAUDE_SKILLS_LIB="$LIB_DIR" TICKET_TMP_DIR="$tmp" bash "$LIB_DIR/gate-check.sh" TST-2 - - --mode implement 2>/dev/null) || rc=$?
   # No manifest here, so the answer is "none"; the point is that the file's
   # command did not run and the gate answered.
   [ ! -e "$_ws/ran-gate" ] && command grep -q '^IMPLEMENT_AUTH=' <<<"$out"
