@@ -107,14 +107,16 @@ Debt: the `FLEET_`/`TICKET_` pass is by prefix, not by name. A credential stored
 
 **State after ticket-auto-pipeline 0.197.0.** Every script on the control list reads worker-written text as text. "Not executed" is not "trusted": the values are still what a worker chose, and section 5 still lists every decision that rests on them. Nothing here is a protection while fleetd and its workers are one Linux user.
 
-The trace started from the scripts `fleetd/helpers.tsv` names and followed every line that sources or runs a script by name. The result is `scripts/no-eval-source-control.txt` (the control list) and `scripts/no-eval-source-baseline.tsv` (what is left, per file, with a reason). `scripts/tests/test-no-eval-source.sh` holds both: a control-list script may hold no `eval`, no source of the ticket env file and no text-built `bash -c`, and every other count may only go down.
+The trace started from the scripts `fleetd/helpers.tsv` names and followed every line that sources or runs a script by name; fleetd's start script, the sync hooks its shared-scripts check runs and the tracker config check the preamble runs were added by hand. The result is `scripts/no-eval-source-control.txt` (the control list) and `scripts/no-eval-source-baseline.tsv` (what is left, per file, with a reason). `scripts/tests/test-no-eval-source.sh` holds both: a control-list script may hold no `eval`, no source of the ticket env file, no text-built `bash -c` and no text-built `trap`, its `# trust-ok:` marks are counted, and every other count may only go down (a row that is new or higher than at `origin/main` needs an `# allow-growth: <reason>` line).
+
+The scan reads one line of shell at a time. It does not follow a value (`c=eval; $c "$x"`), it does not count text inside a string or a heredoc body, and it does not look at other ways to run text (`xargs sh`, `find -exec`, `awk system()`, `python -c`). The test's header has the full list. The control list is kept by hand: the test checks that the helpers.tsv scripts and the hand-added ones are on it, not that it is the whole closure.
 
 ### 4a. `eval` of another script's output
 
 | Script, function | What was evaluated | Who writes that content | Reached from control | Now |
 |---|---|---|---|---|
-| `router-step.sh`, post-spawn for IMPLEMENT | output of `return-completeness-check.sh` | paths and task text of the plan, which a worker writes | yes, on every implement reap | read with `kv_read`; the check has `--plain` |
-| `plan-review.sh`, `_prv_plan_paths` | output of `ticket-dir.sh plan` | plan path, from the pipeline log and the ticket folder | yes, at STEP_2_2 | read with `kv_read`; `resolve_plan_artifact --plain` |
+| `router-step.sh`, post-spawn for IMPLEMENT | output of `return-completeness-check.sh` | paths and task text of the plan, which a worker writes | yes, on every implement reap | read with `kv_read`; the check has `--plain`, which leaves out a line whose value holds a line break and keeps the status and counts; a status that is not one of the check's four words is `unreadable` |
+| `plan-review.sh`, `_prv_plan_paths` | output of `ticket-dir.sh plan` | plan path, from the pipeline log and the ticket folder | yes, at STEP_2_2 | read with `kv_read`; `resolve_plan_artifact --plain`. A plan whose path holds a line break is still reviewed (a fixed sentence in place of the path, one `PLAN_PATH_NOT_ONE_LINE` warning) |
 | `plan-binding.sh`, `_pb_resolve_one` | output of `resolve_plan_artifact` | the same | yes, through `gate-check.sh` and `detect-resume.sh` | read with `kv_read` |
 | `prescan-run.sh`, gate | the status line of `prescan-check.sh` | prescan marker files under the tickets root | yes, before the first dispatch | read with `kv_read`; a status that is not one plain word is "unknown" and nothing is spawned |
 | `complexity-score.sh`, `blast` | output of `get_blast_radius_override` | `notes.md` | the file is loaded by control (`summary`); `blast` itself is run by the appraise agent | read with `kv_read`; `get_blast_radius_override --plain` |
@@ -136,13 +138,13 @@ The preamble writes the env file into the scratch folder; a worker can write it.
 | `operator-root.sh` | no: a person at a terminal (`approve.sh`, `reject.sh`, `regression-ack.sh`) | left |
 | `regression-risk.sh` (the `check` command), `gate-reconcile-prep.sh`, `gate-reconcile-finish.sh`, `verify-ac-tags.sh` (two), `ai-context-prep.sh`, `pre-fix-fails.sh` | no: an agent runs each | left, `worker-only` |
 
-`ticket_env_read` and fleetd's `phase_dispatch._parse_env_file` are one grammar in two languages: a line counts only in the shape `export NAME="value"`, and nothing in the file runs. `ticket-auto-pipeline/lib/tests/fixtures/env-file-cases.tsv` is run against both.
+`ticket_env_read` and fleetd's `phase_dispatch._parse_env_file` are one grammar in two languages: a line counts only in the shape `export NAME="value"`, and nothing in the file runs. `ticket-auto-pipeline/lib/tests/fixtures/env-file-cases.tsv` is run against both. One difference is left: the bash reader matches bytes, so it reads a value that is not valid UTF-8 as `source` did, in every locale; `_parse_env_file` reads the file as UTF-8 text and raises on such a file.
 
 ### 4c. `bash -c` with text built from values
 
 | Script | Now |
 |---|---|
-| `pipeline-finalize.sh` (three), `ticket-preamble.sh` (two), `run-identity.sh` (one) | the library path and the ticket id are arguments, not text |
+| `pipeline-finalize.sh` (three), `ticket-preamble.sh` (two), `run-identity.sh` (one) | the library path and the ticket id are arguments, not text; `$0` is `bash`, as it was. Run old against new with a recording library over 13 folder names and 15 ticket ids: the same call, arguments, output and exit code for every value without a single quote; with one, the old text failed or ran the rest of the value |
 | `pre-fix-fails.sh`, `verify-ac-tags.sh` | left: they run the project's configured test command inside a worker |
 | `scripts/run-tests.sh` | left: a maintainer tool that runs the Makefile's test commands |
 
@@ -150,7 +152,7 @@ The preamble writes the env file into the scratch folder; a worker can write it.
 
 | Site | What is read as code |
 |---|---|
-| every `source "$path"` of a named library (the `lib-lookup` rows of the baseline, also in control-list scripts) | a script found in one of several folders: the synced folder in the user's home, the plugin cache, a checkout. Whoever can write the folder chooses the code. Class S; closed only when workers are a second user |
+| every `source "$path"` and `bash "$path"` of a named script (the `lib-lookup` rows of the baseline, also in control-list scripts) | a script found in one of several folders: the synced folder in the user's home, the plugin cache, a checkout. Whoever can write the folder chooses the code. Class S; closed only when workers are a second user |
 | `outcome-label-check.sh`, `planned-feedback-write.sh` | `manifest-write.sh`, `confidence.sh` from the shared script folder |
 | `phase_dispatch.resolve_ticket_complexity` | `notes-parse.sh`, sourced, over `notes.md` (the file's text is parsed, not run) |
 | `preamble.run_preamble` | values of fields in project settings files |
