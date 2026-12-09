@@ -269,9 +269,19 @@ _prv_ticket_dir() {
 # (simple-fix.md, or the openspec change dir).
 _prv_plan_paths() {
   # The resolver's plain output is read as text (kv_read), never evaluated.
-  # No reader, or a refused path: no plan path is printed.
-  local dir="$1" out="" PLAN_PATH="" CHANGE_DIR="" KV_READ_SEEN=""
-  out=$(bash "$_PRV_DIR/ticket-dir.sh" plan --plain "$_prv_tid" --ticket-dir "$dir" --log-file "$_prv_log" 2>/dev/null) || out=""
+  # No reader: no plan path is printed. A plan that exists and whose path
+  # holds a line break (the resolver's exit 65) is still reviewed, as it was
+  # when the path was evaluated: a fixed sentence stands in for the path, and
+  # one warning line says so.
+  local dir="$1" out="" rc=0 PLAN_PATH="" CHANGE_DIR="" KV_READ_SEEN=""
+  out=$(bash "$_PRV_DIR/ticket-dir.sh" plan --plain "$_prv_tid" --ticket-dir "$dir" --log-file "$_prv_log" 2>/dev/null) || rc=$?
+  if [ "$rc" -eq 65 ]; then
+    grep -q '|META|gate-warn|warn|PLAN_PATH_NOT_ONE_LINE' "$_prv_log" 2>/dev/null ||
+      _prv_plog META gate-warn warn "PLAN_PATH_NOT_ONE_LINE — the plan artifact's path holds a line break; the review is given the ticket workspace and no plan path"
+    printf '%s\n' "(its path holds a line break and is not printed: find simple-fix.md in the ticket workspace, or this ticket's openspec change directory)"
+    return 0
+  fi
+  [ "$rc" -eq 0 ] || out=""
   # shellcheck source=ticket-tmp.sh
   declare -f kv_read >/dev/null 2>&1 || source "$_PRV_DIR/ticket-tmp.sh" 2>/dev/null || true
   declare -f kv_read >/dev/null 2>&1 || return 0

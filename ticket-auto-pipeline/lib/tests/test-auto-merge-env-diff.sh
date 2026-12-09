@@ -63,11 +63,14 @@ test_fixture_has_merges_and_skips() {
 }
 
 # ── the name list ────────────────────────────────────────────────────────────
-_am_names() { sed -n 's/^_AM_ENV_NAMES="\(.*\)"$/\1/p' "$AM"; }
-_written_names() { sed -n 's/^[[:space:]]*_spawn_env_line \([A-Z_][A-Z0-9_]*\) .*/\1/p' "$LIB_DIR/spawn-helper.sh" | sort -u; }
+# Every function here takes the lib dir it scans, so the self-check below can
+# run the same check over a changed copy.
+_am_names() { sed -n 's/^_AM_ENV_NAMES="\(.*\)"$/\1/p' "${1:-$LIB_DIR}/auto-merge.sh"; }
+_written_names() { sed -n 's/^[[:space:]]*_spawn_env_line \([A-Z_][A-Z0-9_]*\) .*/\1/p' "${1:-$LIB_DIR}/spawn-helper.sh" | sort -u; }
 
 # Files auto-merge.sh reaches over source and bash edges that name a *.sh.
-_closure() {
+_closure() { # [lib dir]
+  local LIB_DIR="${1:-$LIB_DIR}"
   # The first key is set by assignment: shfmt rewrites a name with a dash
   # inside an array literal's brackets as arithmetic.
   local -A seen=()
@@ -89,12 +92,16 @@ _closure() {
   printf '%s\n' "${!seen[@]}" | sort
 }
 
-test_list_covers_every_name_the_closure_reads() {
+# _coverage_check <lib dir> — every name spawn_write_env writes and a file of
+# the closure reads is in _AM_ENV_NAMES.
+_coverage_check() {
+  local LIB_DIR="$1"
   local names closure n f ok=1 count=0
-  names=" $(_am_names) "
-  closure=$(_closure)
-  # The closure must hold the rule and the reader, or the scan proves nothing.
-  for f in branch-resolve.sh ticket-tmp.sh phase-route.sh autonomy.sh; do
+  names=" $(_am_names "$LIB_DIR") "
+  closure=$(_closure "$LIB_DIR")
+  # The closure must hold the script itself, the rule and the reader, or the
+  # scan proves nothing.
+  for f in auto-merge.sh branch-resolve.sh ticket-tmp.sh phase-route.sh autonomy.sh; do
     command grep -qx "$f" <<<"$closure" || {
       echo "  closure does not hold $f"
       return 1
@@ -112,8 +119,91 @@ test_list_covers_every_name_the_closure_reads() {
         ok=0
       fi
     done <<<"$closure"
-  done < <(_written_names)
+  done < <(_written_names "$LIB_DIR")
   [ "$count" -ge 20 ] && [ "$ok" = 1 ]
+}
+
+test_list_covers_every_name_the_closure_reads() { _coverage_check "$LIB_DIR"; }
+
+# The check must fail when it should: a copy whose auto-merge.sh (and, apart,
+# whose rule file) reads a name the writer writes and the list does not hold.
+_unlisted_written_name() {
+  local n names
+  names=" $(_am_names) "
+  while IFS= read -r n; do
+    case "$names" in *" $n "*) continue ;; esac
+    if ! command grep -rqE "\\\$\\{?$n([^A-Za-z0-9_]|\$)" "$LIB_DIR/auto-merge.sh" "$LIB_DIR/branch-resolve.sh"; then
+      printf '%s' "$n"
+      return 0
+    fi
+  done < <(_written_names)
+  return 1
+}
+
+test_coverage_check_fails_on_an_unlisted_read() {
+  local d="$TOP/lib-mutant" n f out
+  n=$(_unlisted_written_name) || {
+    echo "  no unlisted written name to plant"
+    return 1
+  }
+  for f in auto-merge.sh branch-resolve.sh; do
+    rm -rf "$d" && mkdir -p "$d" && cp -r "$LIB_DIR/." "$d/" && rm -rf "$d/tests"
+    # The unchanged copy passes, so a failure below is the planted line's.
+    _coverage_check "$d" >/dev/null || {
+      echo "  the unchanged copy fails the check"
+      return 1
+    }
+    printf '\n_planted_read() { printf "%%s" "${%s:-}"; }\n' "$n" >>"$d/$f"
+    if out=$(_coverage_check "$d"); then
+      echo "  a read of $n planted in $f was not found"
+      return 1
+    fi
+    command grep -q "$f reads $n" <<<"$out" || {
+      echo "  failed for another reason: $out"
+      return 1
+    }
+  done
+}
+
+# A listed value that is not valid UTF-8 is read as `source` read it, in the
+# C locale and in a UTF-8 locale: the merge decision does not change.
+test_bytes_that_are_not_utf8_do_not_change_the_decision() {
+  local loc u=""
+  for loc in C.UTF-8 C.utf8 en_US.UTF-8 en_US.utf8; do
+    if locale -a 2>/dev/null | command grep -qix "$loc"; then
+      u="$loc"
+      break
+    fi
+  done
+  [ -n "$u" ] || echo "  SKIP (UTF-8 half): no UTF-8 locale on this host"
+  for loc in C $u; do
+    _setup
+    printf 'export UAT_URL="http://uat.example/\xff\xfe"\nexport REPOS_ROOT="%s/r\xc3"\n' "$_ws" >>"$_ws/env.sh"
+    LC_ALL="$loc" _am
+    _would_merge || {
+      echo "  $loc: rc=$_rc out=$_out"
+      return 1
+    }
+    # The gate's implement mode finds its log through a path with such bytes.
+    local tmp="$_ws/tmp" d out
+    d="$_ws/l"$'\xff\xfe'"g"
+    mkdir -m 700 "$tmp" && mkdir -p "$d" && cp "$_ws/log" "$d/log"
+    printf 'export TAP_LOG="%s/log"\n' "$d" >"$tmp/ticket-auto-TST-2-env.sh"
+    chmod 600 "$tmp/ticket-auto-TST-2-env.sh"
+    out=$(
+      LC_ALL="$loc" bash -c '
+        source "$1/ticket-tmp.sh"
+        TAP_LOG=""
+        ticket_env_read "$2" TAP_LOG LOG_FILE
+        echo "rc=$?"
+        [ -r "$TAP_LOG" ] && echo readable
+      ' _ "$LIB_DIR" "$tmp/ticket-auto-TST-2-env.sh"
+    )
+    [ "$out" = $'rc=0\nreadable' ] || {
+      echo "  $loc: the gate's log path was not read: $out"
+      return 1
+    }
+  done
 }
 
 test_every_listed_name_is_written() {
@@ -268,7 +358,9 @@ test_gate_check_reads_log_name_as_text() {
 _run "auto-merge and merge_blocked_reason: same as sourcing the file" test_same_as_sourcing_the_file
 _run "the fixture holds merges, skips and a policy block" test_fixture_has_merges_and_skips
 _run "_AM_ENV_NAMES covers every env-file name the closure reads" test_list_covers_every_name_the_closure_reads
+_run "the coverage check fails on a planted unlisted read" test_coverage_check_fails_on_an_unlisted_read
 _run "every listed name is one spawn_write_env writes" test_every_listed_name_is_written
+_run "bytes that are not valid UTF-8 do not change the decision (C and UTF-8)" test_bytes_that_are_not_utf8_do_not_change_the_decision
 _run "no script sources the env file" test_script_does_not_source_the_env_file
 _run "baseline: would merge" test_baseline_would_merge
 _run "nothing in the env file runs" test_nothing_in_the_file_runs

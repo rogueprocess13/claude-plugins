@@ -276,8 +276,9 @@ _rs_post_spawn() {
   if [ "$_rs_phase" = IMPLEMENT ]; then
     # The check's output is read as text (kv_read, ticket-tmp.sh), never
     # evaluated: only the five names below are set. A status that could not be
-    # read (the check printed none, refused a value, or the reader is missing)
-    # is `unreadable`, never `complete`.
+    # read (the check printed none or another word, or the reader is missing)
+    # is `unreadable`, never `complete`. A plan path with a line break does
+    # not change the status: the check leaves out that one line only.
     local _rcc_out="" RETURN_COMPLETENESS_STATUS="" REASON="" UNCHECKED_COUNT="" TOTAL_COUNT="" ARTIFACT_TYPE=""
     local KV_READ_SEEN=""
     _rcc_out=$(bash "$_RS_DIR/return-completeness-check.sh" "$_rs_tid" --plain \
@@ -287,6 +288,12 @@ _rs_post_spawn() {
     if declare -f kv_read >/dev/null 2>&1; then
       kv_read RETURN_COMPLETENESS_STATUS REASON UNCHECKED_COUNT TOTAL_COUNT ARTIFACT_TYPE <<<"$_rcc_out"
     fi
+    # The four words the check prints. Anything else, or no line at all, is
+    # not a status this step can route on.
+    case "$RETURN_COMPLETENESS_STATUS" in
+    complete | incomplete | error | current) ;;
+    *) RETURN_COMPLETENESS_STATUS="" ;;
+    esac
     if [ -z "$RETURN_COMPLETENESS_STATUS" ]; then
       RETURN_COMPLETENESS_STATUS="unreadable"
       _rs_plog META gate-warn info "RETURN_CHECK_UNREADABLE — the return-completeness result could not be read; it is not counted as complete"

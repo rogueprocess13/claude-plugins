@@ -9,7 +9,8 @@
 #   - the default output of today's producers still evaluates to the fixture
 #     (worker-only callers keep `eval`, so it must not move);
 #   - the plain output read with kv_read (or a line reader) gives the fixture.
-# Then: a value with a newline is refused, a missing reader fails closed, and
+# Then: a value with a newline (refused by the plan resolver, one line left
+# out by the completeness check), a missing reader fails closed, and
 # no replaced consumer reads a name only the old `eval` set.
 #
 # Usage: bash test-plain-mode-diff.sh [test_name_filter]
@@ -80,19 +81,26 @@ test_fixture_covers_every_producer() {
 }
 test_default_output_c() { _same C old; }
 test_plain_output_c() { _same C plain; }
+# A host with no UTF-8 locale (a musl container) cannot run these two: they
+# say so and pass, and the C-locale cases above still ran.
 test_default_output_utf8() {
   [ -n "$UTF8_LOCALE" ] || {
-    echo "  no UTF-8 locale on this host"
-    return 1
+    echo "  SKIP: no UTF-8 locale on this host"
+    return 0
   }
   _same "$UTF8_LOCALE" old
 }
 test_plain_output_utf8() {
-  [ -n "$UTF8_LOCALE" ] || return 1
+  [ -n "$UTF8_LOCALE" ] || {
+    echo "  SKIP: no UTF-8 locale on this host"
+    return 0
+  }
   _same "$UTF8_LOCALE" plain
 }
 
-# ── a newline in a value: plain mode refuses ─────────────────────────────────
+# ── a newline in a value ─────────────────────────────────────────────────────
+# The plan resolver refuses (its one answer is the path). The completeness
+# check leaves out the one line and keeps its status and counts.
 NL_DIR="$PM_WS/nl
 dir"
 
@@ -108,13 +116,30 @@ test_rpa_newline_refused() {
   [ "$rc" = 0 ] && command grep -q '^PLAN_MODE=simple-fix$' <<<"$out"
 }
 
-test_rcc_newline_refused() {
-  mkdir -p "$NL_DIR" && printf -- '- [ ] open\n' >"$NL_DIR/tasks.md"
-  local rc=0 out log="$PM_WS/rcc.log"
+test_rcc_newline_drops_only_that_line() {
+  mkdir -p "$NL_DIR" && printf -- '- [x] done\n- [ ] open\n' >"$NL_DIR/tasks.md"
+  local rc=0 out def drc=0 log="$PM_WS/rcc.log" n
   : >"$log"
-  out=$(bash "$LIB_DIR/return-completeness-check.sh" TST-1 --plain --tasks-file "$NL_DIR/tasks.md" --log-file "$log" 2>/dev/null) || rc=$?
-  # Exit 2, nothing on stdout, and the verifier result is still recorded.
-  [ "$rc" = 2 ] && [ -z "$out" ] && command grep -q '|META|verifier-result|' "$log"
+  out=$(bash "$LIB_DIR/return-completeness-check.sh" TST-1 --plain --tasks-file "$NL_DIR/tasks.md" --log-file "$log" 2>"$PM_WS/rcc.err") || rc=$?
+  def=$(bash "$LIB_DIR/return-completeness-check.sh" TST-1 --tasks-file "$NL_DIR/tasks.md" --log-file "$log" 2>/dev/null) || drc=$?
+  # The default mode's exit code, and its line for every name but the path.
+  [ "$rc" = "$drc" ] && [ "$rc" = 1 ] || {
+    echo "  exit plain=$rc default=$drc"
+    return 1
+  }
+  ! command grep -q '^TASKS_FILE=' <<<"$out" || return 1
+  [ "$(wc -l <<<"$out")" = 9 ] || return 1 # eight names and VERIFIER_RESULT
+  for n in RETURN_COMPLETENESS_STATUS UNCHECKED_COUNT TOTAL_COUNT REASON ARTIFACT_TYPE HUMAN_UNCHECKED_COUNT VERIFIER_RESULT; do
+    [ "$(command grep "^$n=" <<<"$out")" = "$(command grep "^$n=" <<<"$def")" ] || {
+      echo "  $n differs from the default output"
+      return 1
+    }
+  done
+  command grep -qx 'RETURN_COMPLETENESS_STATUS=incomplete' <<<"$out" &&
+    command grep -qx 'UNCHECKED_COUNT=1' <<<"$out" &&
+    command grep -q 'TASKS_FILE holds a newline' "$PM_WS/rcc.err" &&
+    ! command grep -q "$NL_DIR" "$PM_WS/rcc.err" &&
+    command grep -q '|META|verifier-result|' "$log"
 }
 
 test_plan_binding_maps_refusal_to_2() {
@@ -162,6 +187,50 @@ test_router_step_complete_with_reader() {
   local out
   out=$(_post_spawn_implement "$LIB_DIR")
   command grep -qx 'RETURN_COMPLETENESS_STATUS=complete' <<<"$out" && command grep -qx 'WARN_LINES=0' <<<"$out"
+}
+
+# A tasks.md under a path with a line break: the status and its warning are
+# what they are for any other path (they were `unreadable` for a short time).
+_post_spawn_implement_nl() { # <checked> <unchecked>
+  _ws_new
+  _return_file IMPLEMENT PASS
+  _tasks "$1" "$2"
+  mv "$WS/repos/app" "$WS/repos/ap
+p"
+  local out
+  out=$(cd "$WS" && CLAUDE_SKILLS_LIB="$LIB_DIR" bash "$LIB_DIR/router-step.sh" post-spawn IMPLEMENT "$TID" \
+    --log-file "$LOG" --repos-root "$WS/repos" 2>/dev/null) || true
+  printf '%s\n' "$out"
+  command grep -o '|META|gate-warn|info|RETURN_[A-Z_]*' "$LOG" | sed 's/^.*|/WARN=/'
+  _ws_rm
+}
+
+test_router_step_newline_path_keeps_the_status() {
+  local out
+  out=$(_post_spawn_implement_nl 1 2)
+  command grep -qx 'RETURN_COMPLETENESS_STATUS=incomplete' <<<"$out" &&
+    command grep -qx 'WARN=RETURN_INCOMPLETE' <<<"$out" &&
+    ! command grep -q 'UNREADABLE' <<<"$out" || {
+    echo "  got: $out"
+    return 1
+  }
+  out=$(_post_spawn_implement_nl 2 0)
+  command grep -qx 'RETURN_COMPLETENESS_STATUS=complete' <<<"$out" && ! command grep -q '^WARN=' <<<"$out"
+}
+
+# A status word outside the check's four is not a status.
+test_router_step_unknown_status_is_unreadable() {
+  local out d="$PM_WS/lib-oddstatus" w
+  mkdir -p "$d" && cp -r "$LIB_DIR/." "$d/" && rm -rf "$d/tests"
+  for w in Complete 'complete ' done ok ''; do
+    printf '%s\n' '#!/usr/bin/env bash' "printf 'RETURN_COMPLETENESS_STATUS=%s\n' '$w'" 'exit 0' \
+      >"$d/return-completeness-check.sh"
+    out=$(_post_spawn_implement "$d")
+    command grep -qx 'RETURN_COMPLETENESS_STATUS=unreadable' <<<"$out" || {
+      echo "  status '$w' gave: $out"
+      return 1
+    }
+  done
 }
 
 test_router_step_reader_missing_is_not_complete() {
@@ -236,6 +305,33 @@ test_plan_review_reader_missing_gives_no_path() {
   command grep -q 'simple-fix.md' <<<"$out"
 }
 
+# A plan under a path with a line break is still reviewed, as it was when the
+# resolver's output was evaluated: a fixed sentence stands in for the path
+# and one warning line says so. Never a silent skip.
+test_plan_review_newline_path_is_still_reviewed() {
+  local w="$PM_WS/prnl" d out log
+  d="$w/nl
+dir/TST-1--slug"
+  mkdir -p "$d" "$w/logs"
+  printf '# fix\n' >"$d/simple-fix.md"
+  printf '## Complexity\n**Score:** complex\n' >"$d/notes.md"
+  log="$w/logs/TST-1-pipeline.log"
+  printf '%s\n' '2026-11-10T10:00:00Z|META|schema|info|1' '2026-11-10T10:00:01Z|META|plan-review|info|router' >"$log"
+  out=$(cd "$w" && bash "$LIB_DIR/plan-review.sh" prepare TST-1 --log-file "$log" --ticket-dir "$d" \
+    --out "$w/logs/ins.txt" 2>/dev/null) || return 1
+  command grep -qx 'PLAN_REVIEW_READY=spawn' <<<"$out" || {
+    echo "  got: $out"
+    return 1
+  }
+  command grep -q '^Plan artifact under review: (its path holds a line break' "$w/logs/ins.txt" || return 1
+  [ "$(command grep -c '|META|gate-warn|warn|PLAN_PATH_NOT_ONE_LINE' "$log")" = 1 ] || return 1
+  ! command grep -q '|EXEC|plan-review|skip|' "$log" || return 1
+  # A second prepare adds no second warning.
+  (cd "$w" && bash "$LIB_DIR/plan-review.sh" prepare TST-1 --log-file "$log" --ticket-dir "$d" \
+    --out "$w/logs/ins.txt" >/dev/null 2>&1) || true
+  [ "$(command grep -c 'PLAN_PATH_NOT_ONE_LINE' "$log")" = 1 ]
+}
+
 test_complexity_blast_reader_missing_fails() {
   local d rc=0 td="$PM_WS/cs"
   d=$(_old_reader_lib)
@@ -301,13 +397,16 @@ _run "plain output reads as the fixture (C)" test_plain_output_c
 _run "default output evaluates to the fixture (UTF-8)" test_default_output_utf8
 _run "plain output reads as the fixture (UTF-8)" test_plain_output_utf8
 _run "newline: resolve_plan_artifact --plain refuses (65)" test_rpa_newline_refused
-_run "newline: return-completeness-check --plain refuses (2)" test_rcc_newline_refused
+_run "newline: return-completeness-check --plain drops only that line" test_rcc_newline_drops_only_that_line
 _run "newline: plan-binding maps the refusal to its error" test_plan_binding_maps_refusal_to_2
 _run "router-step: complete with the reader" test_router_step_complete_with_reader
+_run "router-step: a newline in the tasks path keeps the status" test_router_step_newline_path_keeps_the_status
+_run "router-step: an unknown status word is unreadable" test_router_step_unknown_status_is_unreadable
 _run "router-step: reader missing is unreadable, not complete" test_router_step_reader_missing_is_not_complete
 _run "router-step: an older check is unreadable, not complete" test_router_step_old_producer_is_not_complete
 _run "plan-binding: reader missing is an error" test_plan_binding_reader_missing_is_error
 _run "plan-review: reader missing gives no path" test_plan_review_reader_missing_gives_no_path
+_run "plan-review: a newline in the plan path is still reviewed" test_plan_review_newline_path_is_still_reviewed
 _run "complexity-score blast: reader missing fails, notes untouched" test_complexity_blast_reader_missing_fails
 _run "no consumer reads a name only the old eval set" test_no_consumer_reads_a_leaked_name
 _run "the replaced consumers hold no eval" test_consumers_have_no_eval

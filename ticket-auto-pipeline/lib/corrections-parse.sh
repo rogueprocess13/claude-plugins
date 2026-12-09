@@ -287,7 +287,6 @@ Commands:
   get <notes-path>
   get-by-source <notes-path> <source>
   records <notes-path> [<source>]
-  records <notes-path> [<source>]
   collect <source> [root] [max]
 EOF
     exit 1

@@ -218,7 +218,7 @@ ticket_preamble_preflight() {
 
   team_id="${LINEAR_TEAM_ID:-}"
   if [ -z "$team_id" ]; then
-    teams="$(bash -c 'source "$1"; linear_graphql "$2"' _ "$_TP_LIB_DIR/linear-api.sh" '{"query":"query{teams{nodes{id name}}}"}' 2>/dev/null || true)"
+    teams="$(bash -c 'source "$1"; linear_graphql "$2"' bash "$_TP_LIB_DIR/linear-api.sh" '{"query":"query{teams{nodes{id name}}}"}' 2>/dev/null || true)"
     team_count="$(echo "$teams" | jq '.data.teams.nodes | length' 2>/dev/null || true)"
     if ! [[ "$team_count" =~ ^[0-9]+$ ]]; then
       echo "preamble: Linear teams query failed — check LINEAR_API_KEY and connectivity" >&2
@@ -248,7 +248,7 @@ ticket_preamble_preflight() {
     hb_gate "preflight" "ok" "Linear config validated" "{\"team_id\":\"$team_id\"}" 2>/dev/null || true
   fi
 
-  if ! me="$(bash -c 'source "$1"; get_me' _ "$_TP_LIB_DIR/linear-api.sh" 2>&1)"; then
+  if ! me="$(bash -c 'source "$1"; get_me' bash "$_TP_LIB_DIR/linear-api.sh" 2>&1)"; then
     echo "preamble: Linear API key unset or rejected" >&2
     hb_gate "preflight" "fail" "Linear API key rejected" '{"exit_code":"4"}' 2>/dev/null || true
     return $TP_LINEAR_AUTH_FAILED

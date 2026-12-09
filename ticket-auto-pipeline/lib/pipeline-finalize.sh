@@ -187,9 +187,9 @@ _pf_post_outcome() {
   if [ "$have_key" = true ] || [ "$approval_json" != "{}" ]; then
     local history_json="null" comments_json="null" me_json my_id="" human_json
     if [ "$have_key" = true ]; then
-      history_json=$(timeout 20 bash -c 'source "$1"; get_issue_history "$2"' _ "$_PF_LIB_DIR/linear-api.sh" "$tid" 2>/dev/null) || history_json=""
-      comments_json=$(timeout 20 bash -c 'source "$1"; get_comments "$2"' _ "$_PF_LIB_DIR/linear-api.sh" "$tid" 2>/dev/null) || comments_json=""
-      me_json=$(timeout 20 bash -c 'source "$1"; get_me' _ "$_PF_LIB_DIR/linear-api.sh" 2>/dev/null) || me_json=""
+      history_json=$(timeout 20 bash -c 'source "$1"; get_issue_history "$2"' bash "$_PF_LIB_DIR/linear-api.sh" "$tid" 2>/dev/null) || history_json=""
+      comments_json=$(timeout 20 bash -c 'source "$1"; get_comments "$2"' bash "$_PF_LIB_DIR/linear-api.sh" "$tid" 2>/dev/null) || comments_json=""
+      me_json=$(timeout 20 bash -c 'source "$1"; get_me' bash "$_PF_LIB_DIR/linear-api.sh" 2>/dev/null) || me_json=""
       echo "$history_json" | jq -e 'type == "array"' >/dev/null 2>&1 || history_json="null"
       echo "$comments_json" | jq -e 'type == "array"' >/dev/null 2>&1 || comments_json="null"
       my_id=$(echo "$me_json" | jq -r '.id // empty' 2>/dev/null) || true
