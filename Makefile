@@ -382,6 +382,8 @@ test-lib:
 	bash ticket-auto-pipeline/lib/tests/test-plugin-cache.sh
 	# the one resolver of a plugin's folder (installed-root-resolution PR B)
 	bash ticket-auto-pipeline/lib/tests/test-plugin-root.sh
+	# script-root completion: the lookups' unset side, frozen before they changed
+	bash ticket-auto-pipeline/lib/tests/test-script-root-unset.sh
 	bash ticket-auto-pipeline/lib/tests/test-plugin-requires.sh
 	# shared scripts re-sync when the plugin was updated in a running session
 	bash ticket-auto-pipeline/lib/tests/test-lib-sync-check.sh
