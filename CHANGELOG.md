@@ -17,6 +17,30 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.197.0 (2026-12-09) — control-run scripts no longer `eval` or `source` text a worker wrote
+
+ticket-auto-pipeline 0.197.0, fleet-controller 0.92.0 (a doc page, one comment and one test; no fleetd behaviour changes). **Not a security boundary:** fleetd and its workers are one Linux user. Text that is not run is still text a worker chose, and the decisions that rest on it are listed in `fleet-controller/docs/control-trust-debt.md` section 5.
+
+- **Readers** (`lib/ticket-tmp.sh`). `kv_read [-x] NAME...` reads `NAME=value` lines and sets only the listed names. `ticket_env_read <file> NAME...` reads the ticket env file as text: only `export NAME="value"` lines for listed names count, and nothing in the file runs. It is the grammar of fleetd's `_parse_env_file`; one case table runs against both.
+- **Plain output.** `ticket-dir.sh plan --plain` (`resolve_plan_artifact --plain`), `return-completeness-check.sh --plain` and `get_blast_radius_override --plain` print unquoted `NAME=value` lines. The eval-able output is unchanged, and worker-run scripts still use it.
+- **Consumers changed:** `router-step.sh` (post-spawn for IMPLEMENT), `plan-review.sh`, `plan-binding.sh`, `prescan-run.sh`, `complexity-score.sh blast`, `corrections-parse.sh` (no `eval`; new `get_corrections_records`), `retro.sh`, and the env-file reads of `auto-merge.sh`, `gate-check.sh --mode implement` and `verify-carry.sh`. Six `bash -c` calls in `pipeline-finalize.sh`, `ticket-preamble.sh` and `run-identity.sh` now pass the library path and ticket id as arguments, not as text.
+- **Static test** `scripts/tests/test-no-eval-source.sh` with `scripts/no-eval-source-baseline.tsv` (counts only go down) and `scripts/no-eval-source-control.txt` (scripts that may hold none of `eval`, a source of the env file or a text-built `bash -c`). Escape: `# trust-ok: <reason>`.
+
+**What changes on the default path** (the owner approved these on 2026-12-09):
+
+1. `router-step.sh post-spawn IMPLEMENT`: a completeness result that cannot be read gives `RETURN_COMPLETENESS_STATUS=unreadable` and `META|gate-warn|info|RETURN_CHECK_UNREADABLE`. Before, a result with no status line read as `complete`.
+2. A plain-mode value with a newline is refused: `resolve_plan_artifact --plain` exits 65 (`plan-binding.sh` then reports an error, `plan-review.sh` finds no plan path), `return-completeness-check.sh --plain` exits 2 with nothing on stdout.
+3. A consumer sets only the names it lists. Names the old `eval` also set and nothing read are gone: `TASKS_FILE`, `UNCHECKED_ITEMS`, `HUMAN_UNCHECKED_COUNT`, `HUMAN_UNCHECKED_ITEMS`, `VERIFIER_RESULT` in `router-step.sh`; `PLAN_MODE` in `plan-review.sh`; `CORRECTION_*` globals after a `corrections-parse.sh` call.
+4. `auto-merge.sh` reads the env file as text into nine names (`_AM_ENV_NAMES`) and exports them. Any other name in the file (`BE_TEST_CMD`, `TICKET_ID`, ...) no longer reaches the script or its `gh` child. `$NAME` and command text in a value stay literal. An unreadable file, a listed name written in another shape (for example a bare `MERGE_POLICY=manual`), or a missing reader: `AUTO_MERGE=skipped`, exit 3, where the sourced file used to apply it or go on without it.
+5. `gate-check.sh --mode implement` takes `TAP_LOG`/`LOG_FILE` from the env file as text; a file it cannot read gives no log, which reads as manual (a refusal), as a missing file did.
+6. `verify-carry.sh` takes `REPOS_ROOT`, `WIKI_ROOT`, `TICKET_ID` and `TAP_LOG` from the env file as text and nothing else.
+7. `prescan-run.sh`: a `PRESCAN_STATUS` that is not one plain word is the "unknown" branch (no spawn). Before, the line was evaluated.
+8. `complexity-score.sh blast` stops with an error, `notes.md` untouched, when the reader is not loaded.
+
+**Mixed versions.** A new consumer with an older `ticket-tmp.sh` (no reader) or an older producer (no `--plain`) takes its "cannot read" branch: `unreadable`, no plan path, `AUTO_MERGE=skipped`. It never passes on a default. Tests: `lib/tests/test-kv-read.sh`, `test-plain-mode-diff.sh` (old `eval` against new reader over 24 awkward values, in `C` and a UTF-8 locale), `test-auto-merge-env-diff.sh` (merge decision, old against new, over the merge-rule table), `fleetd/tests/test_env_file_cases.py`.
+
+**Left open:** `source "$path"` of a named library found in the synced folder or the plugin cache (the `lib-lookup` rows of the baseline, also in control-run scripts); worker-run and person-run scripts keep their `eval` and their env-file source, each with a baseline row.
+
 ## fleet-controller 0.90.0 (2026-12-09) — decision ledger: content ids and the request, decision and void rules, as a library
 
 fleet-controller only. **Library only: nothing in production imports the new modules, there is no setting, no route and no operator list.** **Not a security boundary:** fleetd and its workers are one Linux user; every record is `assurance: cooperative`. The record format of 0.88.0 is unchanged.
