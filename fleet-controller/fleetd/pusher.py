@@ -170,24 +170,21 @@ def _discover_outbox_tickets(log_dir):
 def _read_outbox_entries(log_dir, tid, after_seq):
     """Entries with seq > after_seq, in ascending seq order."""
     outbox = Path(log_dir) / f'{tid}-outbox.jsonl'
-    if not outbox.is_file():
-        return []
     entries = []
-    try:
-        with open(outbox, 'r') as f:
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    rec = json.loads(line)
-                except (json.JSONDecodeError, ValueError):
-                    continue
-                seq = rec.get('seq')
-                if not isinstance(seq, int) or seq <= after_seq:
-                    continue
-                entries.append(rec)
-    except OSError:
+    log = worker_file.LogLines(outbox, what='outbox read')
+    for line in log:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            rec = json.loads(line)
+        except (json.JSONDecodeError, ValueError):
+            continue
+        seq = rec.get('seq')
+        if not isinstance(seq, int) or seq <= after_seq:
+            continue
+        entries.append(rec)
+    if log.reason:
         return []
     entries.sort(key=lambda r: r['seq'])
     return entries
@@ -296,23 +293,20 @@ def _outbox_tail_seq(log_dir, tid):
     """The highest `seq` in a ticket's outbox, read directly (no
     subprocess) — the other half of task 6.6's pre-check."""
     outbox = Path(log_dir) / f'{tid}-outbox.jsonl'
-    if not outbox.is_file():
-        return 0
     tail = 0
-    try:
-        with open(outbox, 'r') as f:
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    rec = json.loads(line)
-                except (json.JSONDecodeError, ValueError):
-                    continue
-                seq = rec.get('seq')
-                if isinstance(seq, int) and seq > tail:
-                    tail = seq
-    except OSError:
+    log = worker_file.LogLines(outbox, what='outbox read')
+    for line in log:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            rec = json.loads(line)
+        except (json.JSONDecodeError, ValueError):
+            continue
+        seq = rec.get('seq')
+        if isinstance(seq, int) and seq > tail:
+            tail = seq
+    if log.reason:
         return 0
     return tail
 
@@ -491,13 +485,15 @@ def pusher_pass(log_dir=None, lib_dir=None, driver_dir_override=None,
     log_dir = _pipeline_log_dir(log_dir)
     tids = _discover_outbox_tickets(log_dir)
     results = {}
-    for tid in tids:
-        try:
-            results[tid] = drain_ticket(
-                tid, log_dir=log_dir, lib_dir=lib_dir,
-                driver_dir_override=driver_dir_override, drivers=drivers,
-                extra_env=extra_env, fleet_lib_dir=fleet_lib_dir,
-                max_attempts=max_attempts, state_dir=state_dir)
-        except Exception:  # noqa: BLE001 - one ticket must not sink the pass
-            results[tid] = False
+    # One open of the log directory for the pass, not one per outbox.
+    with worker_file.dir_pass():
+        for tid in tids:
+            try:
+                results[tid] = drain_ticket(
+                    tid, log_dir=log_dir, lib_dir=lib_dir,
+                    driver_dir_override=driver_dir_override, drivers=drivers,
+                    extra_env=extra_env, fleet_lib_dir=fleet_lib_dir,
+                    max_attempts=max_attempts, state_dir=state_dir)
+            except Exception:  # noqa: BLE001 - one ticket must not sink the pass
+                results[tid] = False
     return results

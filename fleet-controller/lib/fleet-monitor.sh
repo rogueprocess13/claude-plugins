@@ -248,6 +248,15 @@ fleet_monitor_cycle() {
   fleet_render_dashboard_from_data "$data" "$workspace" 2>/dev/null || true
   fleet_write_report_from_data "$data" "$workspace" 2>/dev/null || true
 
+  # The same line the dashboard prints, in the monitor's own log.
+  if declare -f fleet_log_unreadable_line >/dev/null 2>&1; then
+    local unreadable_line
+    unreadable_line=$(fleet_log_unreadable_line "$workspace" "$data" 2>/dev/null) || unreadable_line=""
+    if [ -n "$unreadable_line" ]; then
+      fl_write "WARN" "monitor" "Log unreadable: ${unreadable_line}"
+    fi
+  fi
+
   # Execute interventions for KILL and KILL+RESTART severities
   local pipelines_json
   pipelines_json=$(echo "$data" | jq -c '.pipelines')
@@ -256,6 +265,13 @@ fleet_monitor_cycle() {
     local tid sev
     tid=$(echo "$pipeline" | jq -r '.tid')
     sev=$(echo "$pipeline" | jq -r '.severity')
+
+    # A refused log is never a reason to kill or restart, whatever the row
+    # says (fleet_detect_all lists it under log_unreadable, not here).
+    if declare -f fleet_log_refused >/dev/null 2>&1 && fleet_log_refused "${workspace}/${tid}-pipeline.log"; then
+      fl_write "WARN" "monitor" "log unreadable, no intervention: ${tid}"
+      continue
+    fi
 
     if [ "$sev" -ge 2 ]; then
       # Emit anomaly-detected heartbeat for WARN+ level pipelines

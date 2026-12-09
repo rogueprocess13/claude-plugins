@@ -259,6 +259,10 @@ _score_export_classify() {
   local log_dir="$1" tid="$2" run_id="$3"
   local log_file="${log_dir}/${tid}-pipeline.log"
   local window window_file class phase
+  if declare -f fleet_log_refused >/dev/null 2>&1 && fleet_log_refused "$log_file"; then
+    echo "none none"
+    return
+  fi
   window=$(_score_export_run_window "$log_file" "$run_id")
   if [ -z "$window" ]; then
     echo "none none"

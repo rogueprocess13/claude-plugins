@@ -205,6 +205,9 @@ test-lib:
 	bash fleet-controller/lib/tests/test-fleet-detect-new.sh
 	bash fleet-controller/lib/tests/test-fleet-detect-activity.sh
 	bash fleet-controller/lib/tests/test-fleet-detect-signals.sh
+	bash fleet-controller/lib/tests/test-fleet-detect-wz-guard.sh
+	bash fleet-controller/lib/tests/test-fleet-detect-log-refused.sh
+	bash fleet-controller/lib/tests/test-fleet-log-refused-sites.sh
 	bash fleet-controller/lib/tests/test-fleet-detect-outbox-staleness.sh
 	bash fleet-controller/lib/tests/test-fleet-detect-attention.sh
 	bash fleet-controller/lib/tests/test-fleet-store-parity.sh
@@ -212,6 +215,7 @@ test-lib:
 	bash fleet-controller/lib/tests/test-fleet-intervene.sh
 	bash fleet-controller/lib/tests/test-fleet-registry.sh
 	bash fleet-controller/lib/tests/test-fleet-dashboard.sh
+	bash fleet-controller/lib/tests/test-fleet-dashboard-log-unreadable.sh
 	bash fleet-controller/lib/tests/test-fleet-dispatch.sh
 	bash fleet-controller/lib/tests/test-fleet-reconcile.sh
 	bash fleet-controller/lib/tests/test-fleet-feedback.sh
@@ -385,6 +389,7 @@ test-lib:
 	bash ticket-auto-pipeline/lib/tests/test-lib-sync-callers.sh
 	bash ticket-auto-pipeline/lib/tests/test-flow-run.sh
 	bash ticket-auto-pipeline/lib/tests/test-plog.sh
+	bash ticket-auto-pipeline/lib/tests/test-wz-guard.sh
 	bash ticket-auto-pipeline/lib/tests/test-verify-carry.sh
 	bash ticket-auto-pipeline/lib/tests/test-log-route.sh
 	# control-trust-audit S8: the read-only git wrapper and the static rule
@@ -424,6 +429,9 @@ test-fleetd:
 	python3 -m pytest fleet-controller/fleetd/tests/test_control_state.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_worker_file.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_worker_file_sites.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_log_reads.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_log_hold_review.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_log_hold_review2.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_exchange.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_control_state_refusals.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_state_layout.py -v

@@ -39,3 +39,154 @@ fleet_log_dir_or() {
     printf '%s\n' "$fallback"
   fi
 }
+
+# fleet_log_refused <path>: 0 when the path is a log this side does not read:
+#   symlink      a symbolic link (a dangling one too)
+#   not-regular  a FIFO, a directory, a device, a socket
+#   error        a regular file this process cannot read
+#   oversize     a regular file over FLEET_LOG_READ_LIMIT_MB (64 by default;
+#                the size is asked of stat, the file is not read; a file of
+#                exactly the limit is read)
+# These are fleetd's refusals (fleetd/worker_file.py), so the bash scan and
+# fleetd agree on every kind. 1 for a readable regular file within the limit,
+# a missing path and an empty argument. Prints nothing: the caller says what
+# it skipped. A refused log is "no decision": the caller neither acts on it
+# nor reads it as a ticket with no history.
+#
+# The check is made here and needs nothing of the pipeline lib; wz_guard
+# (ticket-auto-pipeline's lib/log-dir.sh) is asked as well when it is loaded.
+# With no wz_guard (a synced log-dir.sh older than ticket-auto-pipeline
+# 0.199.0, the normal state between two plugin updates) the answers are the
+# same, and fleet_log_guard_note says once which lib is old.
+fleet_log_refused() {
+  local path="${1:-}"
+  [ -n "$path" ] || return 1
+  # Only a refusal is kept for the scan: it is the answer that reads
+  # nothing. "Readable" is asked again before every read, so a log that is
+  # replaced by a link, a FIFO or a directory in the middle of a scan is
+  # refused by the next reader, and the gap between check and read stays one
+  # call wide. What is kept of a readable answer is that its size was within
+  # the limit: the later checks of the scan ask the kind and the read
+  # permission again (shell tests, no process) and not the size (a stat
+  # process per call). A log that grows past the limit inside one scan is
+  # read by that scan and refused by the next.
+  if [ -n "${_FLEET_LOG_SCAN:-}" ]; then
+    case "${_FLEET_LOG_SCAN_SEEN[$path]:-}" in
+    '') ;;
+    size-ok)
+      _fleet_log_refusal "$path" kind
+      [ -n "$_FLEET_LOG_REFUSAL" ] || return 1
+      _FLEET_LOG_SCAN_SEEN[$path]="$_FLEET_LOG_REFUSAL"
+      return 0
+      ;;
+    *)
+      _FLEET_LOG_REFUSAL="${_FLEET_LOG_SCAN_SEEN[$path]}"
+      return 0
+      ;;
+    esac
+  fi
+  _fleet_log_refusal "$path"
+  if [ -n "${_FLEET_LOG_SCAN:-}" ] && { [ -n "$_FLEET_LOG_REFUSAL" ] || [ -f "$path" ]; }; then
+    _FLEET_LOG_SCAN_SEEN[$path]="${_FLEET_LOG_REFUSAL:-size-ok}"
+  fi
+  [ -n "$_FLEET_LOG_REFUSAL" ]
+}
+
+# Sets _FLEET_LOG_REFUSAL to the reason word, or to nothing. With `kind` as
+# the second argument the size is not asked (no process is started).
+_fleet_log_refusal() {
+  local path="$1" size limit
+  _FLEET_LOG_REFUSAL=""
+  declare -f wz_guard >/dev/null 2>&1 || fleet_log_guard_note
+  if [ -L "$path" ]; then
+    _FLEET_LOG_REFUSAL="symlink"
+    return 0
+  fi
+  [ -e "$path" ] || return 0
+  if [ ! -f "$path" ]; then
+    _FLEET_LOG_REFUSAL="not-regular"
+    return 0
+  fi
+  if [ ! -r "$path" ]; then
+    _FLEET_LOG_REFUSAL="error"
+    return 0
+  fi
+  if [ "${2:-}" != "kind" ]; then
+    size=$(stat -c %s -- "$path" 2>/dev/null || stat -f %z -- "$path" 2>/dev/null) || size=""
+    case "$size" in
+    '' | *[!0-9]*)
+      # No size to be had: the file went away or stat is not usable here.
+      [ -f "$path" ] || return 0
+      size=0
+      ;;
+    esac
+    limit=$(fleet_log_read_limit)
+    if [ "${#size}" -gt 18 ] || [ "$size" -gt "$limit" ]; then
+      _FLEET_LOG_REFUSAL="oversize"
+      return 0
+    fi
+  fi
+  if declare -f wz_guard >/dev/null 2>&1 && ! wz_guard "$path" read 2>/dev/null; then
+    _FLEET_LOG_REFUSAL="not-regular"
+  fi
+  return 0
+}
+
+# fleet_log_read_limit: the byte limit, by fleetd's rule
+# (worker_file.log_read_limit): FLEET_LOG_READ_LIMIT_MB as a whole number of
+# MiB, 1 or more, at most 12 digits; anything else is the default 64.
+fleet_log_read_limit() {
+  local raw="${FLEET_LOG_READ_LIMIT_MB:-}"
+  raw="${raw#"${raw%%[![:space:]]*}"}"
+  raw="${raw%"${raw##*[![:space:]]}"}"
+  case "$raw" in
+  '' | *[!0-9]*) raw=64 ;;
+  esac
+  if [ "${#raw}" -gt 12 ] || [ "$((10#$raw))" -lt 1 ]; then
+    raw=64
+  fi
+  echo "$((10#$raw * 1024 * 1024))"
+}
+
+# fleet_log_scan begin|end: between the two, a refusal is kept per path, so
+# a log the scan refused once stays refused for the scan (one line, one
+# row). A readable answer is not kept: every call asks the file's kind and
+# read permission again; only "its size was within the limit" is kept.
+# Outside a scan every call makes the whole check.
+fleet_log_scan() {
+  case "${1:-}" in
+  begin)
+    unset _FLEET_LOG_SCAN_SEEN
+    declare -gA _FLEET_LOG_SCAN_SEEN=()
+    _FLEET_LOG_SCAN=1
+    ;;
+  *)
+    _FLEET_LOG_SCAN=""
+    unset _FLEET_LOG_SCAN_SEEN
+    ;;
+  esac
+  return 0
+}
+
+# One stderr line per command when wz_guard is not loaded: the mark is
+# exported, so the subshells and the child processes of the command that
+# printed it stay silent.
+fleet_log_guard_note() {
+  declare -f wz_guard >/dev/null 2>&1 && return 0
+  [ -n "${_FLEET_WZ_GUARD_NOTED:-}" ] && return 0
+  export _FLEET_WZ_GUARD_NOTED=1
+  echo "fleet: wz_guard not found (ticket-auto-pipeline's lib/log-dir.sh is older than 0.199.0 or not synced): fleet-controller checks pipeline logs itself; manifest reads and plog.sh of that older lib have no link check. Update ticket-auto-pipeline and start a new session." >&2
+  return 0
+}
+
+# Said when this file is loaded, in the shell that loads it: a note first
+# printed inside a command substitution could not leave its mark for the
+# shell around it, and would be printed once per subshell.
+fleet_log_guard_note
+
+# fleet_log_refused_reason <path>: one word for a refused path (see
+# fleet_log_refused), nothing for a path that is read.
+fleet_log_refused_reason() {
+  fleet_log_refused "${1:-}" && echo "$_FLEET_LOG_REFUSAL"
+  return 0
+}

@@ -129,6 +129,14 @@ for log_file in "$LOG_DIR"/*-pipeline.log; do
     skipped=$((skipped + 1))
     continue
   fi
+  # "Cannot read" is never "not seeded yet": a manifest that is there and
+  # cannot be read may carry a person's approval, and seeding would write
+  # `policy` over it. After ensure_ticket_manifest the read must succeed.
+  if [ "$existing_stage_rc" -ge 2 ] || { ! $DRY_RUN && [ "$existing_stage_rc" -ne 0 ]; }; then
+    echo "$tid: FAIL (manifest cannot be read, rc=$existing_stage_rc; nothing written)"
+    failed=$((failed + 1))
+    continue
+  fi
 
   issue_json=$(get_issue "$tid" 2>/dev/null) || issue_json=""
   if [ -z "$issue_json" ] || ! echo "$issue_json" | jq -e . >/dev/null 2>&1; then

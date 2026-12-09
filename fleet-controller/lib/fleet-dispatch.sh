@@ -55,7 +55,7 @@ for _TAP_LIB in "$_DISPATCH_DIR/../../ticket-auto-pipeline/lib" "$HOME/.claude/s
 done
 
 # control_git: the read-only wrapper this file's own repository checks go
-# through (ticket-auto-pipeline lib/control-git.sh, 0.198.0; control-trust-audit
+# through (ticket-auto-pipeline lib/control-git.sh, 0.200.0; control-trust-audit
 # S8). epic-branch.sh sources it when it ships beside it. With an older
 # pipeline lib the name is missing: the stand-in below never runs git in its
 # place, says so once here, and fleet_dispatch_initiative refuses the epic
@@ -75,9 +75,9 @@ fi
 # still "missing" here.
 if ! declare -f _control_git_refuse >/dev/null 2>&1 || ! declare -f control_git >/dev/null 2>&1; then
   _FLEET_CONTROL_GIT_MISSING=1
-  echo "fleet-dispatch: control_git is missing (lib/control-git.sh, ticket-auto-pipeline 0.198.0 or newer); repository checks will not run git, and epics will not be dispatched" >&2
+  echo "fleet-dispatch: control_git is missing (lib/control-git.sh, ticket-auto-pipeline 0.200.0 or newer); repository checks will not run git, and epics will not be dispatched" >&2
   control_git() {
-    echo "control_git: lib/control-git.sh is missing (ticket-auto-pipeline 0.198.0 or newer is needed): nothing was run in its place" >&2
+    echo "control_git: lib/control-git.sh is missing (ticket-auto-pipeline 0.200.0 or newer is needed): nothing was run in its place" >&2
     return 127
   }
 fi
@@ -162,6 +162,19 @@ _active_pipeline_count() {
   if [ -d "$workspace" ]; then
     local log_file tid
     for log_file in "$workspace"/*-pipeline.log; do
+      # A log this side does not read (a link, a FIFO, a directory, a file
+      # it cannot open or one over the read limit) is never read here. It
+      # takes a slot only when the liveness sources say its worker runs, as
+      # for every other log: a planted file of a ticket nobody runs must not
+      # fill the fleet's capacity.
+      if declare -f fleet_log_refused >/dev/null 2>&1 && fleet_log_refused "$log_file"; then
+        tid="${log_file##*/}"
+        tid="${tid%-pipeline.log}"
+        if _fleet_tid_live "$tid" || _registry_pid_alive "$tid" "$workspace"; then
+          count=$((count + 1))
+        fi
+        continue
+      fi
       [ -f "$log_file" ] || continue
       tid=$(basename "$log_file" | sed 's/-pipeline.log$//')
       # An outcome line means finished — but only when the worker is
@@ -575,7 +588,7 @@ _fleet_dispatch_initiative_locked() {
     # Fail closed: without the wrapper no repository is found, and the branch
     # precondition would be skipped in silence. Same output shape as
     # EPIC_BRANCH_UNAVAILABLE (stdout for the /dispatch caller, stderr copy).
-    local _cg_msg="CONTROL_GIT_UNAVAILABLE: initiative ${initiative_id} — lib/control-git.sh was not found (ticket-auto-pipeline 0.198.0 or newer is needed): no repository was read, skipping dispatch"
+    local _cg_msg="CONTROL_GIT_UNAVAILABLE: initiative ${initiative_id} — lib/control-git.sh was not found (ticket-auto-pipeline 0.200.0 or newer is needed): no repository was read, skipping dispatch"
     echo "$_cg_msg"
     echo "$_cg_msg" >&2
     return 0
@@ -1129,7 +1142,9 @@ _fleet_stop_initiative_locked() {
   while IFS= read -r child_tid; do
     [ -z "$child_tid" ] && continue
     child_log="${workspace}/${child_tid}-pipeline.log"
-    [ -f "$child_log" ] || continue
+    # A dangling link, a FIFO or a directory at the name is a log this side
+    # does not read: it is pinned like a link to a file, not skipped.
+    [ -e "$child_log" ] || [ -L "$child_log" ] || continue
     if declare -f fleet_ticket_terminal_state >/dev/null 2>&1; then
       child_state=$(fleet_ticket_terminal_state "$child_tid" "$child_log")
     elif command grep -q '|META|outcome|' "$child_log" 2>/dev/null; then
@@ -1140,7 +1155,10 @@ _fleet_stop_initiative_locked() {
     else
       child_state="incomplete"
     fi
-    if [ "$child_state" = "incomplete" ]; then
+    if [ "$child_state" = "unreadable" ]; then
+      pinned_list="${pinned_list}${child_tid}"$'\n'
+      echo "  pinned ${child_tid} (log unreadable)"
+    elif [ "$child_state" = "incomplete" ]; then
       pinned_list="${pinned_list}${child_tid}"$'\n'
       echo "  pinned ${child_tid} (incomplete pipeline)"
     fi

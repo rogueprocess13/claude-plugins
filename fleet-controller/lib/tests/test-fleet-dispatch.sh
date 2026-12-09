@@ -30,6 +30,19 @@ _setup_workspace() {
   mktemp -d
 }
 
+# _wait_live <pgrep -f pattern> — wait until a just-started worker stand-in is
+# visible to pgrep under its own command line (the exec has happened). A fixed
+# short sleep was too short on a loaded host.
+_wait_live() {
+  local n=0
+  while [ "$n" -lt 100 ]; do
+    pgrep -f "$1" >/dev/null 2>&1 && return 0
+    sleep 0.1
+    n=$((n + 1))
+  done
+  return 1
+}
+
 # Mock: get_issue and get_epics_by_label, both returning UNWRAPPED data
 # (tracker-client-consolidation — no direct GraphQL query in fleet-dispatch.sh
 # anymore). fleet_dispatch_initiative's Step 1 always calls get_issue on the
@@ -1087,7 +1100,7 @@ test_multi_repo_creation_failure_gate_stops() {
 }
 
 # control-trust-audit S8: with a pipeline lib that has no control-git.sh
-# (older than 0.198.0, or a half-copied one) fleet-dispatch.sh never runs git
+# (older than 0.200.0, or a half-copied one) fleet-dispatch.sh never runs git
 # in the wrapper's place. It says so once when sourced and refuses the epic,
 # on stdout too, instead of finding "no repositories" and enqueueing children
 # with no branch check.
@@ -2322,7 +2335,7 @@ test_active_count_kill_outcome_live_worker_counts_active() {
   bash -c 'exec -a "claude -p /ticket-auto TEST-K --auto" sleep 30' &
   wk_pid=$!
   trap 'kill "$wk_pid" 2>/dev/null || true' EXIT
-  sleep 0.3
+  _wait_live "ticket-auto TEST-K( |\$)"
   echo "2026-07-07T10:00:00Z|META|outcome|info|stopped: fleet-kill (SIGTERM)" >"$ws/TEST-K-pipeline.log"
 
   count=$(bash -c "
@@ -2342,6 +2355,145 @@ test_active_count_kill_outcome_live_worker_counts_active() {
   " 2>/dev/null || echo -1)
   [ "$count" -eq 0 ] || {
     echo "expected count 0 (worker dead), got ${count}" >&2
+    return 1
+  }
+  return 0
+}
+
+# _plant_refused <ws> <prefix> — six logs this side does not read, of tickets
+# no manifest names: a link to a mid-flight log, a link to a finished log, a
+# dangling link, a FIFO, a directory and (not as root) a file with no read
+# permission.
+_plant_refused() {
+  local ws="$1" p="$2"
+  mkdir -p "$ws/.elsewhere"
+  echo "2026-07-07T10:00:00Z|EXEC|exec|start|mid-flight" >"$ws/.elsewhere/running.log"
+  echo "2026-07-07T10:00:00Z|META|outcome|info|completed: STEP_6" >"$ws/.elsewhere/done.log"
+  ln -s "$ws/.elsewhere/running.log" "$ws/${p}-1-pipeline.log"
+  ln -s "$ws/.elsewhere/done.log" "$ws/${p}-2-pipeline.log"
+  ln -s "$ws/.elsewhere/absent.log" "$ws/${p}-3-pipeline.log"
+  mkfifo "$ws/${p}-4-pipeline.log"
+  mkdir "$ws/${p}-5-pipeline.log"
+  if [ "$(id -u)" != "0" ]; then
+    echo "2026-07-07T10:00:00Z|EXEC|exec|start|mid-flight" >"$ws/${p}-6-pipeline.log"
+    chmod 000 "$ws/${p}-6-pipeline.log"
+  fi
+}
+
+# Review M1: a log this side does not read takes a dispatch slot only when
+# its worker is live. Planted logs of tickets nobody runs count 0, every
+# kind alike.
+test_active_count_refused_log_without_worker_counts_zero() {
+  local ws count
+  ws=$(_setup_workspace)
+  _plant_refused "$ws" PLANT
+  count=$(timeout 30 bash -c "
+    source '$LIB_DIR/fleet-dispatch.sh'
+    _active_pipeline_count '$ws'
+  " 2>/dev/null || echo -1)
+  chmod 600 "$ws"/PLANT-6-pipeline.log 2>/dev/null || true
+  [ "$count" -eq 0 ] || {
+    echo "expected count 0 for refused logs with no live worker, got ${count}" >&2
+    return 1
+  }
+  return 0
+}
+
+# ... and a refused log whose worker IS live counts 1, as any live pipeline.
+test_active_count_refused_log_with_live_worker_counts_one() {
+  local ws wk_pid count
+  ws=$(_setup_workspace)
+  mkdir -p "$ws/.elsewhere"
+  echo "2026-07-07T10:00:00Z|EXEC|exec|start|mid-flight" >"$ws/.elsewhere/running.log"
+  ln -s "$ws/.elsewhere/running.log" "$ws/LIVELNK-7-pipeline.log"
+  mkfifo "$ws/DEADFIFO-8-pipeline.log"
+  bash -c 'exec -a "claude -p /ticket-auto LIVELNK-7 --auto" sleep 30' &
+  wk_pid=$!
+  trap 'kill "$wk_pid" 2>/dev/null || true' EXIT
+  _wait_live "ticket-auto LIVELNK-7( |\$)"
+  count=$(timeout 30 bash -c "
+    source '$LIB_DIR/fleet-dispatch.sh'
+    _active_pipeline_count '$ws'
+  " 2>/dev/null || echo -1)
+  kill "$wk_pid" 2>/dev/null || true
+  wait "$wk_pid" 2>/dev/null || true
+  [ "$count" -eq 1 ] || {
+    echo "expected count 1 (refused log, live worker), got ${count}" >&2
+    return 1
+  }
+  return 0
+}
+
+# The reviewer's case: one epic with ready tickets, planted refused logs of
+# tickets no manifest names. Dispatch says and enqueues what it does without
+# the planted files.
+test_dispatch_planted_refused_logs_do_not_fill_capacity() {
+  local out_plain out_planted ws repos_root kind
+  for kind in plain planted; do
+    ws=$(_setup_workspace)
+    repos_root=$(mktemp -d)
+    [ "$kind" = planted ] && _plant_refused "$ws" PLANT
+    local out
+    out=$(timeout 120 bash -c "
+      FLEET_DRY_RUN=true FLEET_INSTANCE_ID=test-planted FLEET_MAX_CONCURRENT=4 REPOS_ROOT='$repos_root'
+      source '$LIB_DIR/fleet-dispatch.sh'
+      $(declare -f _seed_epic _seed_readiness _seed_child _seed_with_children_fixture)
+      _seed_with_children_fixture '$repos_root'
+      fleet_dispatch_initiative 'INIT-42' '$ws' 2>&1
+    " 2>/dev/null || true)
+    chmod 600 "$ws"/PLANT-6-pipeline.log 2>/dev/null || true
+    rm -rf "$repos_root"
+    # The timestamp of the would-be queue entry differs between two runs,
+    # and each refused log is one "left alone" stderr line of the reconcile.
+    out=$(sed -E 's/"timestamp":"[^"]*"/"timestamp":"T"/' <<<"$out" | grep -v 'log unreadable, left alone' || true)
+    if [ "$kind" = plain ]; then out_plain="$out"; else out_planted="$out"; fi
+  done
+  grep -q "can enqueue up to 4" <<<"$out_plain" || {
+    echo "baseline did not report 4 free slots: $out_plain" >&2
+    return 1
+  }
+  grep -q "at capacity" <<<"$out_planted" && {
+    echo "planted logs filled the capacity: $out_planted" >&2
+    return 1
+  }
+  [ "$out_plain" = "$out_planted" ] || {
+    echo "dispatch output differs with planted refused logs" >&2
+    diff <(echo "$out_plain") <(echo "$out_planted") >&2 || true
+    return 1
+  }
+  return 0
+}
+
+# An epic stop pins a child whose log is not read, whatever the log's target
+# says: a link to a finished log, and a dangling link.
+test_stop_pins_child_with_refused_log() {
+  local ws
+  ws=$(_setup_workspace)
+  mkdir -p "$ws/.elsewhere"
+  echo "2026-07-07T10:00:00Z|META|outcome|info|completed: STEP_6" >"$ws/.elsewhere/done.log"
+  ln -s "$ws/.elsewhere/done.log" "$ws/TEST-9-pipeline.log"
+  ln -s "$ws/.elsewhere/absent.log" "$ws/TEST-8-pipeline.log"
+  local children_json='{"data":{"issue":{"children":{"nodes":[{"identifier":"TEST-9"},{"identifier":"TEST-8"}]}}}}'
+
+  local output
+  output=$(timeout 60 bash -c "
+    LINEAR_API_KEY=dummy
+    source '$LIB_DIR/fleet-dispatch.sh'
+    $(declare -f _mock_stop_children_query)
+    _mock_stop_children_query '$children_json'
+    fleet_stop_initiative 'INIT-42' 'test' '$ws' 2>&1
+  " 2>/dev/null || true)
+
+  grep -q '  pinned TEST-9 (log unreadable)' <<<"$output" || {
+    echo "expected an unreadable-log pin for the linked log; output: $output" >&2
+    return 1
+  }
+  grep -q '  pinned TEST-8 (log unreadable)' <<<"$output" || {
+    echo "expected an unreadable-log pin for the dangling link; output: $output" >&2
+    return 1
+  }
+  jq -e '(.tickets | sort) == ["TEST-8","TEST-9"]' "$ws/stop-INIT-42.json" >/dev/null 2>&1 || {
+    echo "stop-file tickets: $(cat "$ws/stop-INIT-42.json" 2>/dev/null)" >&2
     return 1
   }
   return 0
@@ -2462,6 +2614,10 @@ _run "queue_append_dedupes_under_lock" test_queue_append_dedupes_under_lock
 _run "dispatch_reconcile_respects_stop_pins" test_dispatch_reconcile_respects_stop_pins
 _run "registry_pid_alive_rejects_reused_pid" test_registry_pid_alive_rejects_reused_pid
 _run "active_count_kill_outcome_live_worker_counts_active" test_active_count_kill_outcome_live_worker_counts_active
+_run "active_count_refused_log_without_worker_counts_zero" test_active_count_refused_log_without_worker_counts_zero
+_run "active_count_refused_log_with_live_worker_counts_one" test_active_count_refused_log_with_live_worker_counts_one
+_run "dispatch_planted_refused_logs_do_not_fill_capacity" test_dispatch_planted_refused_logs_do_not_fill_capacity
+_run "stop_pins_child_with_refused_log" test_stop_pins_child_with_refused_log
 _run "dispatch_twice_single_entry_per_tid" test_dispatch_twice_single_entry_per_tid
 _run "dispatch_dead_letter_at_restart_cap_reported" test_dispatch_dead_letter_at_restart_cap_reported
 _run "concurrent_same_epic_dispatch_single_entry" test_concurrent_same_epic_dispatch_single_entry

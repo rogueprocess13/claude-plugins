@@ -37,11 +37,17 @@
 # with that setting on an older pipeline (and only then: without the setting
 # this line is a warning, as every other).
 #
-# ticket-auto-pipeline 0.198.0: fleet-dispatch.sh (0.93.0) reads worker
+# ticket-auto-pipeline 0.199.0: fleet-detect.sh (0.94.0) asks `wz_guard`,
+# which is in that version's lib/log-dir.sh, before it reads a pipeline log
+# file. With an older synced log-dir.sh fleet-controller makes the link and
+# regular-file check itself (one stderr line per scan says so); that older
+# lib's own manifest-read.sh and plog.sh have no check.
+#
+# ticket-auto-pipeline 0.200.0: fleet-dispatch.sh (0.95.0) reads worker
 # repositories through control_git, the read-only wrapper in the pipeline's
 # lib/control-git.sh. With an older pipeline lib the wrapper is missing:
 # fleet-dispatch.sh then never runs git in its place, says so on stderr when
 # it is sourced, and refuses every epic with CONTROL_GIT_UNAVAILABLE. So an
 # older pipeline is not only a warning here: no epic is dispatched until it
 # is upgraded.
-ticket-auto-pipeline	0.198.0
+ticket-auto-pipeline	0.200.0

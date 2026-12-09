@@ -55,7 +55,7 @@ def _meant_to_change(scenario):
 
 
 # Names a call site adds to the environment it was given, since the
-# recording (0.93.0, control-trust-audit S8): `gh` never prompts and never
+# recording (0.95.0, control-trust-audit S8): `gh` never prompts and never
 # starts a pager. Nothing else in that site's record may differ.
 _MEANT_ENV_ADDED = {
     'orchestration._gh': {'GH_PROMPT_DISABLED': '1', 'GH_PAGER': 'cat'},

@@ -234,6 +234,11 @@ _IN_USE_PATTERNS = ('fleet-*-spawn-queue.jsonl', '*-fence', '*-run.json',
 #: link; the link count fleetd reads is only a warning.
 PROTECTED_HARDLINKS = '/proc/sys/fs/protected_hardlinks'
 
+#: The notifier's two settings (`lib/fleet-notify.sh`). With the control
+#: setting set, a token without a channel is a start-up refusal.
+NOTIFY_TOKEN_SETTING = 'SLACK_BOT_TOKEN'
+NOTIFY_CHANNEL_SETTING = 'SLACK_CHANNEL'
+
 _REPOS_ROOT_RE = re.compile(r'^`?REPOS_ROOT`?\s*[=:]\s*`?([^`\s]+)')
 
 
@@ -386,9 +391,15 @@ def repos_root(environ=None, project_dir=None):
     """`REPOS_ROOT` the way `fleet-env-check.sh` resolves it: the
     environment, else the first `REPOS_ROOT = value` line of `CLAUDE.md` in
     the project directory (fleetd's working directory). None when neither
-    names an absolute path."""
-    value = _env(environ).get('REPOS_ROOT') or ''
-    if not value:
+    names an absolute path.
+
+    With `FLEET_CONTROL_STATE_DIR` set the environment is the only source:
+    `CLAUDE.md` is a file in the workspace, which a worker can write, and a
+    control setting is never taken from it (control-trust-audit). The
+    start-up refusal `REPOS_ROOT_NOT_IN_ENV` says so to the operator."""
+    env = _env(environ)
+    value = env.get('REPOS_ROOT') or ''
+    if not value and not (LIVE and env.get(CONTROL_SETTING)):
         try:
             base = Path(project_dir) if project_dir else Path.cwd()
             with open(base / 'CLAUDE.md', encoding='utf-8',
@@ -495,6 +506,12 @@ def refusals(old_state_dir, environ=None, requires=None, project_dir=None,
       PUSHER_OFF                 the board pusher is disabled
       PROJECTION_UNAVAILABLE     fleetd cannot load its pusher or its hold
                                  module, so nothing would project
+      REPOS_ROOT_NOT_IN_ENV      `REPOS_ROOT` is not an absolute path in
+                                 fleetd's own environment (the workspace
+                                 `CLAUDE.md` is not read for it here)
+      NOTIFY_CHANNEL_NOT_IN_ENV  a notifier token (`SLACK_BOT_TOKEN`) is set
+                                 and `SLACK_CHANNEL` is not in fleetd's own
+                                 environment
     """
     env = _env(environ)
     if not (LIVE and env.get(CONTROL_SETTING)):
@@ -579,6 +596,21 @@ def refusals(old_state_dir, environ=None, requires=None, project_dir=None,
                 f'{CONTROL_SETTING} to run as before; the '
                 f'migration of an existing deployment comes with a later '
                 f'release'))
+    if not (env.get('REPOS_ROOT') or '').startswith('/'):
+        found.append(Refusal(
+            'REPOS_ROOT_NOT_IN_ENV', 'REPOS_ROOT',
+            f'REPOS_ROOT is not set to an absolute path in fleetd\'s own '
+            f'environment; with {CONTROL_SETTING} set it is never read '
+            f'from the workspace CLAUDE.md, which a worker can write. Set '
+            f'REPOS_ROOT where fleetd is started'))
+    if env.get(NOTIFY_TOKEN_SETTING) and not env.get(NOTIFY_CHANNEL_SETTING):
+        found.append(Refusal(
+            'NOTIFY_CHANNEL_NOT_IN_ENV', NOTIFY_CHANNEL_SETTING,
+            f'{NOTIFY_TOKEN_SETTING} is set and {NOTIFY_CHANNEL_SETTING} '
+            f'is not in fleetd\'s own environment; with {CONTROL_SETTING} '
+            f'set the notice channel is never read from the workspace '
+            f'CLAUDE.md. Set {NOTIFY_CHANNEL_SETTING} where fleetd is '
+            f'started, or unset the token'))
     if _protected_hardlinks() != '1':
         found.append(Refusal(
             'HARDLINKS_UNPROTECTED', CONTROL_SETTING,

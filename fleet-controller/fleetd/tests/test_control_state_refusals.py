@@ -87,10 +87,40 @@ class Refusals(_Sandbox):
 
     def test_a_new_deployment_is_not_refused(self):
         self.assertEqual(self.codes(), [])
-        # Also with no REPOS_ROOT and with directories that exist.
+        # Also with directories that exist.
         (self.root / 'ctl').mkdir(mode=0o700)
-        del self.env['REPOS_ROOT']
         self.assertEqual(self.codes(), [])
+
+    def test_repos_root_must_be_in_the_environment(self):
+        # control-trust-audit: with the control setting set, REPOS_ROOT is a
+        # control setting and comes from fleetd's own environment only.
+        del self.env['REPOS_ROOT']
+        self.assertEqual(self.codes(), ['REPOS_ROOT_NOT_IN_ENV'])
+        self.env['REPOS_ROOT'] = MARK
+        found = cs.refusals(self.state, self.env, requires=ok_requires)
+        self.assertEqual([r.code for r in found], ['REPOS_ROOT_NOT_IN_ENV'])
+        self.assertEqual(found[0].setting, 'REPOS_ROOT')
+        self.assertNotIn(MARK, found[0].message)
+        self.assertIn('CLAUDE.md', found[0].message)
+
+    def test_a_notifier_token_needs_a_channel_in_the_environment(self):
+        self.env[cs.NOTIFY_TOKEN_SETTING] = MARK
+        found = cs.refusals(self.state, self.env, requires=ok_requires)
+        self.assertEqual([r.code for r in found],
+                         ['NOTIFY_CHANNEL_NOT_IN_ENV'])
+        self.assertEqual(found[0].setting, cs.NOTIFY_CHANNEL_SETTING)
+        self.assertNotIn(MARK, found[0].message)
+        self.env[cs.NOTIFY_CHANNEL_SETTING] = 'C0'
+        self.assertEqual(self.codes(), [])
+        # No token: no notifier, so no channel is needed.
+        del self.env[cs.NOTIFY_TOKEN_SETTING]
+        del self.env[cs.NOTIFY_CHANNEL_SETTING]
+        self.assertEqual(self.codes(), [])
+
+    def test_without_the_control_setting_nothing_new_is_refused(self):
+        env = {cs.NOTIFY_TOKEN_SETTING: MARK}
+        self.assertEqual(
+            cs.refusals(self.state, env, requires=ok_requires), [])
 
     def test_a_relative_control_directory(self):
         self.env[cs.CONTROL_SETTING] = MARK
@@ -183,7 +213,10 @@ class Refusals(_Sandbox):
         (self.root / 'ctl').mkdir()
         self.assertEqual(self.codes(state=self.root / 'ctl'), [])
 
-    def test_repos_root_is_read_from_claude_md_as_the_env_check_does(self):
+    def test_repos_root_is_read_from_claude_md_only_without_the_setting(self):
+        # Was `..._as_the_env_check_does`: with the control setting set the
+        # workspace CLAUDE.md named REPOS_ROOT for the nesting check. Since
+        # control-trust-audit it is not read then (a worker can write it).
         project = self.root / 'project'
         project.mkdir()
         (project / 'CLAUDE.md').write_text(
@@ -191,13 +224,20 @@ class Refusals(_Sandbox):
         env = dict(self.env)
         del env['REPOS_ROOT']
         env[cs.CONTROL_SETTING] = f'{self.root}/repos/ctl'
-        self.assertEqual(
-            [r.code for r in cs.refusals(self.state, env,
-                                         requires=ok_requires)], [])
+        found = cs.refusals(self.state, env, requires=ok_requires,
+                            project_dir=project)
+        self.assertEqual([r.code for r in found], ['REPOS_ROOT_NOT_IN_ENV'])
+        self.assertIsNone(cs.repos_root(env, project))
+        self.assertIsNone(cs.projection_marker_path(env, project))
+        # In the environment, the nesting is found as before.
+        env['REPOS_ROOT'] = f'{self.root}/repos'
         found = cs.refusals(self.state, env, requires=ok_requires,
                             project_dir=project)
         self.assertEqual([r.code for r in found], ['ROOTS_NESTED'])
         self.assertIn('REPOS_ROOT', found[0].message)
+        # Without the control setting the file is read, as before.
+        self.assertEqual(cs.repos_root({}, project),
+                         Path(f'{self.root}/repos'))
         # The environment wins over the file.
         self.assertEqual(cs.repos_root({'REPOS_ROOT': '/elsewhere'}, project),
                          Path('/elsewhere'))
@@ -324,13 +364,14 @@ class Refusals(_Sandbox):
         env = {cs.CONTROL_SETTING: f'{self.root}/ctl'}
         self.assertEqual(
             self.codes(env),
-            ['LOG_DIR_NOT_ABSOLUTE', 'EXCHANGE_DIR_NOT_ABSOLUTE'])
+            ['LOG_DIR_NOT_ABSOLUTE', 'EXCHANGE_DIR_NOT_ABSOLUTE',
+             'REPOS_ROOT_NOT_IN_ENV'])
 
     def test_a_refusal_names_the_setting_and_never_a_value(self):
         env = {cs.CONTROL_SETTING: MARK, cs.EXCHANGE_SETTING: MARK,
-               cs.LOG_SETTING: MARK}
+               cs.LOG_SETTING: MARK, 'REPOS_ROOT': MARK}
         found = cs.refusals(self.state, env, requires=ok_requires)
-        self.assertEqual(len(found), 3)
+        self.assertEqual(len(found), 4)
         for refusal in found:
             self.assertNotIn(MARK, refusal.message)
             self.assertIn(refusal.setting, refusal.message)
