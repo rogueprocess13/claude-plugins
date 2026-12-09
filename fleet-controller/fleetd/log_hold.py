@@ -81,6 +81,13 @@ DEFERRED_FILE = 'fleetd-log-hold-deferred.json'
 NOTICES_PER_CYCLE = 5
 #: A job whose action raised is tried again on later passes, this often.
 REDRIVE_TRIES = 3
+# After those tries the job is kept and tried again at this interval, and
+# the ticket is listed with this reason until a try succeeds.
+REPLAY_FAILED = 'replay-failed'
+REPLAY_RETRY_SECS = 600
+# At most this many tickets are tried again that way (memory is bounded);
+# one more is given up as before, until a fleetd restart.
+REPLAY_FAILED_MAX = 512
 #: Exit-record actions that say the reap was already taken up.
 _TAKEN_UP = ('terminal', 'reconcile-attempted')
 
@@ -312,6 +319,16 @@ def notice_text(tid, reason, name):
             f'itself at the next cycle.')
 
 
+def replay_notice_text(tid, error):
+    """The operator notice for work a cleared hold put off and fleetd could
+    not do: fixed sentences, the ticket and the name of the error type."""
+    minutes = REPLAY_RETRY_SECS // 60
+    return (f'{CODE}: the log of {tid} can be read again, but what the hold '
+            f'put off failed {REDRIVE_TRIES} times ({error}). The ticket is '
+            f'not queued and not reconciled. fleetd tries again every '
+            f'{minutes} minutes; a fleetd restart reconciles the ticket.')
+
+
 class LogHolds:
     """Which tickets are held for an unreadable log, and what was told.
 
@@ -336,6 +353,7 @@ class LogHolds:
         self._new = []          # holds not announced yet
         self._cleared = []      # tids whose hold ended since the last take
         self._noticed = {}      # "tid|reason" -> epoch of the last notice
+        self._replay_failed = {}    # tid -> since, see `replay_failed`
         self._saved = None
         self.largest = (0, '')  # (bytes, file name) of the largest log seen
         self._load()
@@ -393,10 +411,15 @@ class LogHolds:
         try:
             payload = {'pid': os.getpid(), 'held': self.snapshot(),
                        'noticed': dict(self._noticed)}
+            if self._replay_failed:
+                # Its own key, not a `held` row: the readers of `held` tell
+                # a person to put a file back, which is not the fix here.
+                payload['replay_failed'] = sorted(self._replay_failed)
             text = json.dumps(payload, sort_keys=True)
             if text == self._saved:
                 return True
             if (not payload['held'] and not payload['noticed']
+                    and not self._replay_failed
                     and self._saved is None
                     and not os.path.exists(self._state_file)):
                 # Nothing was ever held: an ordinary deployment gets no file.
@@ -492,6 +515,37 @@ class LogHolds:
         return [{'tid': tid, 'code': CODE, 'reason': h['reason'],
                  'file': h['file'], 'since': h['since']}
                 for tid, h in sorted(self._holds.items())]
+
+    # ── work a cleared hold put off and fleetd could not do ────────────
+
+    def replay_failed(self, tid):
+        """List `tid` as `replay-failed`. False when the list is full and
+        the ticket is not on it (the caller then gives the job up)."""
+        if tid in self._replay_failed:
+            return True
+        if len(self._replay_failed) >= REPLAY_FAILED_MAX:
+            return False
+        self._replay_failed[tid] = time.strftime(
+            '%Y-%m-%dT%H:%M:%SZ', time.gmtime(self._now()))
+        return True
+
+    def replay_done(self, tid):
+        """Take `tid` off the list. True when it was on it."""
+        return self._replay_failed.pop(tid, None) is not None
+
+    def replay_failed_tids(self):
+        return set(self._replay_failed)
+
+    def health(self):
+        """`snapshot()` plus one row per `replay-failed` ticket that is
+        not held now (no file: every file of the ticket can be read)."""
+        rows = self.snapshot()
+        rows.extend({'tid': tid, 'code': CODE, 'reason': REPLAY_FAILED,
+                     'file': '', 'since': since}
+                    for tid, since in self._replay_failed.items()
+                    if tid not in self._holds)
+        rows.sort(key=lambda row: row['tid'])
+        return rows
 
     # ── what to tell ───────────────────────────────────────────────────
 

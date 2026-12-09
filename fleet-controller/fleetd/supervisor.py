@@ -4338,6 +4338,12 @@ class Supervisor:
         self._log_hold_redrive = {}
         # How often the action of a put-off job raised (log_hold.REDRIVE_TRIES).
         self._log_hold_tries = {}
+        # Tickets whose put-off job failed that often: ticket -> when (on
+        # `_log_hold_clock`) it is tried again. The job stays stored, the
+        # ticket is listed as `replay-failed`, one notice was sent. At most
+        # `log_hold.REPLAY_FAILED_MAX` entries.
+        self._log_hold_retry_at = {}
+        self._log_hold_clock = time.monotonic
         # False until the first hold pass, which probes every pipeline log
         # in the log directory once: a worker that exited while fleetd was
         # down, over a log that cannot be read, is found there.
@@ -4900,10 +4906,17 @@ class Supervisor:
                 holds.check(tid)
             new = holds.take_new()
             cleared = holds.take_cleared()
+            retry = []
+            now = self._log_hold_clock()
             for tid in list(self._log_hold_redrive):
-                if not holds.reason(tid) and tid not in cleared:
+                if holds.reason(tid) or tid in cleared:
+                    continue
+                if tid not in self._log_hold_retry_at:
                     cleared.append(tid)
-            self._health_state['log_unreadable'] = holds.snapshot()
+                elif now >= self._log_hold_retry_at[tid]:
+                    # Given up for now (`_log_hold_failed`): the slow try.
+                    retry.append(tid)
+            self._health_state['log_unreadable'] = holds.health()
             holds.save()
             size, name = holds.largest
         if size and size >= 2 * self._log_size_reported:
@@ -4952,6 +4965,8 @@ class Supervisor:
             print(f"fleetd[{os.getpid()}]: {tid} — {_log_hold_mod.CODE} "
                   f"cleared, the log can be read again")
             self._log_hold_told.discard(tid)
+            self._log_hold_resume(tid)
+        for tid in retry:
             self._log_hold_resume(tid)
 
     def _log_hold_load_deferred(self):
@@ -5025,10 +5040,16 @@ class Supervisor:
 
         The job is removed from the file after its action, not before: an
         action that raises is tried again on a later pass, at most
-        `log_hold.REDRIVE_TRIES` times, and then given up with one line. A
-        fleetd that stops in the middle finds the job again at start;
-        `load_deferred` drops a reap that fleetd's own exit record says was
-        taken up, and a reconcile job asks the queue and the log again.
+        `log_hold.REDRIVE_TRIES` times. After that the job is still kept:
+        one notice goes to the operator, the ticket is listed in the health
+        state and the state file as `replay-failed`, and the hold pass
+        tries the job again every `log_hold.REPLAY_RETRY_SECS` seconds
+        until a try succeeds. Only when `log_hold.REPLAY_FAILED_MAX`
+        tickets are already waiting that way is the job dropped with one
+        line, as it was before. A fleetd that stops in the middle finds
+        the job again at start; `load_deferred` drops a reap that fleetd's
+        own exit record says was taken up, and a reconcile job asks the
+        queue and the log again.
 
         With no job stored (the worker exited while fleetd was down, or
         fleetd stopped between the exit record and the job file) the job is
@@ -5036,28 +5057,69 @@ class Supervisor:
         try:
             done = self._log_hold_resume_once(tid)
         except Exception as exc:  # noqa: BLE001 - one ticket, never the loop
-            done = False
-            tries = self._log_hold_tries.get(tid, 0) + 1
-            self._log_hold_tries[tid] = tries
-            left = _log_hold_mod.REDRIVE_TRIES - tries
-            print(f"fleetd[{os.getpid()}]: {tid}: what the log hold put "
-                  f"off failed ({type(exc).__name__}); "
-                  + (f"tried again at the next pass ({left} more)"
-                     if left > 0 else "given up; a fleetd restart "
-                     "reconciles the ticket"), file=sys.stderr)
-            with self._state_lock:
-                if left > 0:
-                    # Keep it (a derived job becomes a stored one).
-                    if tid not in self._log_hold_redrive:
-                        self._log_hold_redrive[tid] = ('reconcile',)
-                        self._log_hold_save_deferred_locked()
-                    return
-                done = True
+            self._log_hold_failed(tid, type(exc).__name__)
+            return
         if done:
             self._log_hold_tries.pop(tid, None)
             with self._state_lock:
                 if self._log_hold_redrive.pop(tid, None) is not None:
                     self._log_hold_save_deferred_locked()
+                if self._log_hold_retry_at.pop(tid, None) is not None:
+                    self._log_holds.replay_done(tid)
+                    self._health_state['log_unreadable'] = (
+                        self._log_holds.health())
+                    self._log_holds.save()
+                    print(f"fleetd[{os.getpid()}]: {tid}: what the log "
+                          f"hold put off is done; "
+                          f"{_log_hold_mod.REPLAY_FAILED} cleared")
+
+    def _log_hold_failed(self, tid, error):
+        """The put-off job of `tid` raised (`error` is the type's name)."""
+        minutes = _log_hold_mod.REPLAY_RETRY_SECS // 60
+        again = self._log_hold_clock() + _log_hold_mod.REPLAY_RETRY_SECS
+        said = (f"fleetd[{os.getpid()}]: {tid}: what the log hold put off "
+                f"failed ({error}); ")
+        if tid in self._log_hold_retry_at:
+            with self._state_lock:
+                self._log_hold_retry_at[tid] = again
+            print(said + f"tried again in {minutes} minutes",
+                  file=sys.stderr)
+            return
+        tries = self._log_hold_tries.get(tid, 0) + 1
+        self._log_hold_tries[tid] = tries
+        left = _log_hold_mod.REDRIVE_TRIES - tries
+        with self._state_lock:
+            room = (len(self._log_hold_retry_at)
+                    < _log_hold_mod.REPLAY_FAILED_MAX)
+            if left > 0 or room:
+                # Keep it (a derived job becomes a stored one).
+                if tid not in self._log_hold_redrive:
+                    self._log_hold_redrive[tid] = ('reconcile',)
+                    self._log_hold_save_deferred_locked()
+            if left > 0:
+                print(said + f"tried again at the next pass ({left} more)",
+                      file=sys.stderr)
+                return
+            self._log_hold_tries.pop(tid, None)
+            listed = room and self._log_holds.replay_failed(tid)
+            if listed:
+                self._log_hold_retry_at[tid] = again
+                self._health_state['log_unreadable'] = (
+                    self._log_holds.health())
+                self._log_holds.save()
+            elif self._log_hold_redrive.pop(tid, None) is not None:
+                self._log_hold_save_deferred_locked()
+        if not listed:
+            print(said + "given up; a fleetd restart reconciles the ticket",
+                  file=sys.stderr)
+            return
+        print(said + f"given up for now ({_log_hold_mod.REPLAY_FAILED}); "
+              f"tried again every {minutes} minutes, and a fleetd restart "
+              f"reconciles the ticket", file=sys.stderr)
+        # One notice per give-up, with no lock held (the notifier is a
+        # process). Names only: the ticket and the error type.
+        self._notify_control(
+            tid, _log_hold_mod.replay_notice_text(tid, error))
 
     def _log_hold_resume_once(self, tid):
         reconcile = False
@@ -5187,7 +5249,7 @@ class Supervisor:
         self._health_state['observer_findings'] = _store_finding_counts(
             str(self._state_dir))
         if self._log_holds is not None:
-            self._health_state['log_unreadable'] = self._log_holds.snapshot()
+            self._health_state['log_unreadable'] = self._log_holds.health()
 
     def update_cycle_result(self, success, completed_at=None):
         """Record the outcome of a detection cycle (for group 5+ consumers)."""
