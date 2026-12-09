@@ -134,13 +134,20 @@ _active_pipeline_count() {
   if [ -d "$workspace" ]; then
     local log_file tid
     for log_file in "$workspace"/*-pipeline.log; do
-      [ -f "$log_file" ] || continue
-      # A link to a log is not read: it counts as active, so an unread log
-      # never opens a dispatch slot.
+      # A log this side does not read (a link, a FIFO, a directory, a file
+      # it cannot open or one over the read limit) is never read here. It
+      # takes a slot only when the liveness sources say its worker runs, as
+      # for every other log: a planted file of a ticket nobody runs must not
+      # fill the fleet's capacity.
       if declare -f fleet_log_refused >/dev/null 2>&1 && fleet_log_refused "$log_file"; then
-        count=$((count + 1))
+        tid="${log_file##*/}"
+        tid="${tid%-pipeline.log}"
+        if _fleet_tid_live "$tid" || _registry_pid_alive "$tid" "$workspace"; then
+          count=$((count + 1))
+        fi
         continue
       fi
+      [ -f "$log_file" ] || continue
       tid=$(basename "$log_file" | sed 's/-pipeline.log$//')
       # An outcome line means finished — but only when the worker is
       # actually gone. A kill outcome written before the kill was verified
@@ -1099,7 +1106,9 @@ _fleet_stop_initiative_locked() {
   while IFS= read -r child_tid; do
     [ -z "$child_tid" ] && continue
     child_log="${workspace}/${child_tid}-pipeline.log"
-    [ -f "$child_log" ] || continue
+    # A dangling link, a FIFO or a directory at the name is a log this side
+    # does not read: it is pinned like a link to a file, not skipped.
+    [ -e "$child_log" ] || [ -L "$child_log" ] || continue
     if declare -f fleet_ticket_terminal_state >/dev/null 2>&1; then
       child_state=$(fleet_ticket_terminal_state "$child_tid" "$child_log")
     elif command grep -q '|META|outcome|' "$child_log" 2>/dev/null; then

@@ -294,10 +294,12 @@ It stops an accident and a read that would block on a FIFO. It is **not** a prot
 - A hard link passes.
 - Every other read and write a bash script makes has no check at all.
 - The store's ingest is a plain read (section 9); the detectors ask the guard before the store, so a refused log gives no rows from either.
-- With no `wz_guard` loaded (an older synced pipeline lib) `fleet_log_refused` makes the link and regular-file check itself, with one stderr line per scan, so the fleet readers refuse the same files. The older lib's own `manifest-read.sh` and `plog.sh` have no check.
-- `ticket_pipeline_terminal_done` (pipeline lib; the fleet-wide blocked-by and epic scans) and a person's own `fleet_kill_pipeline` have no check.
+- With no `wz_guard` loaded (an older synced pipeline lib) `fleet_log_refused` makes the check itself (a link, a non-regular file, a regular file that may not be read or is over `FLEET_LOG_READ_LIMIT_MB`), with one stderr line per command, so the fleet readers refuse the same files. The older lib's own `manifest-read.sh` and `plog.sh` have no check.
+- `ticket_pipeline_merge_state` answers "not complete" for a log that is a symbolic link; `ticket_pipeline_terminal_done` has no check for a FIFO or an oversized log, and a person's own `fleet_kill_pipeline` has none.
+- Dispatch's capacity count does not read a refused log: it counts one only while the process table or the run registry shows a live worker. Both of those are worker-writable in the layout that is not split.
+- The dashboard and the overseer show fleetd's state file only for the pid in fleetd's pidfile. The pidfile's directory is fleetd's own only in the split layout.
 
-A `log-dir.sh` older than the guard, loaded where these scripts expect the function, makes all three refuse with one line that names the function and the fix: nothing is read or written without the check. fleet-controller's `requires.tsv` names ticket-auto-pipeline 0.199.0 for that reason.
+A `log-dir.sh` older than the guard, loaded where these scripts expect the function, makes `plog.sh` refuse with one line that names the function and the fix, and the fleet readers and `manifest-read.sh` make the same check themselves (a manifest reader that read everything as "no manifest" would let the backfill replace a person's approval). fleet-controller's `requires.tsv` names ticket-auto-pipeline 0.199.0 for that reason.
 
 The control-recorded-facts phase retires the guard: when control decides on its own records, these three reads are no longer inputs to a decision, and the guard and this section go.
 

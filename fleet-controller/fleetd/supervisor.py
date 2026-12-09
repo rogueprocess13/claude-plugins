@@ -301,7 +301,16 @@ def _pipeline_log_dir(state_dir):
     The rule itself is `control_state.log_dir`; this passes the
     supervisor's own `_resolved_log_dir`, the name tests patch.
     """
-    return _control_state.log_dir(state_dir, resolved=_resolved_log_dir)
+    # Inside a cycle (worker_file.dir_pass_begin) the answer is worked out
+    # once: it is asked for several times per ticket, and each answer is a
+    # path resolution. The key holds what it depends on.
+    env = os.environ
+    key = ('pipeline-log-dir', os.fspath(state_dir), id(_resolved_log_dir),
+           env.get('FLEET_PIPELINE_LOG_DIR'), env.get('REPOS_ROOT'),
+           env.get('FLEET_CONTROL_STATE_DIR'), os.getcwd())
+    return _worker_file.pass_memo(
+        key, lambda: _control_state.log_dir(
+            state_dir, resolved=_resolved_log_dir))
 
 
 def _pipeline_log_path(state_dir, tid):
@@ -4327,7 +4336,17 @@ class Supervisor:
             except Exception:  # noqa: BLE001 - never a reason not to start
                 self._log_holds = None
         self._log_hold_redrive = {}
+        # How often the action of a put-off job raised (log_hold.REDRIVE_TRIES).
+        self._log_hold_tries = {}
+        # False until the first hold pass, which probes every pipeline log
+        # in the log directory once: a worker that exited while fleetd was
+        # down, over a log that cannot be read, is found there.
+        self._log_hold_swept = False
         self._log_hold_load_deferred()
+        if self._log_holds is not None and self._log_holds.state_file_refused():
+            print(f"fleetd[{os.getpid()}]: {_log_hold_mod.STATE_FILE} not "
+                  f"read ({self._log_holds.state_file_refused()}); it is "
+                  f"written again", file=sys.stderr)
         # Tickets whose "deferring" line was printed for the current hold.
         self._log_hold_told = set()
         self._log_size_reported = 0
@@ -4652,8 +4671,9 @@ class Supervisor:
 
     def _notify_control(self, thread, text):
         """One Slack message of fleetd's own, in the thread of `thread` (a
-        ticket id). Never raises."""
-        self._notify_version_drift(text, thread=thread)
+        ticket id). False when the notifier was not run (no script, or it
+        could not be started or timed out). Never raises."""
+        return self._notify_version_drift(text, thread=thread)
 
     def _notify_version_drift(self, text, thread='fleetd-version'):
         """One Slack message through `fleet_slack_post` (fleet-notify.sh),
@@ -4662,7 +4682,7 @@ class Supervisor:
         Never raises."""
         notify_script = Path(self._fleet_lib_dir) / 'fleet-notify.sh'
         if not notify_script.is_file():
-            return
+            return False
         try:
             _helper.run_helper(
                 'fleet-notify',
@@ -4673,7 +4693,8 @@ class Supervisor:
                 capture_output=True, text=True, timeout=30,
             )
         except (OSError, subprocess.SubprocessError):
-            pass
+            return False
+        return True
 
     def version_check_cycle(self):
         """Compare fleetd's version with the installed one. Returns 'exit'
@@ -4827,7 +4848,8 @@ class Supervisor:
         if self._log_holds is None:
             return
         try:
-            self._log_hold_pass_inner()
+            with _worker_file.dir_pass():
+                self._log_hold_pass_inner()
         except Exception as exc:  # noqa: BLE001 - never stop the loop
             print(f"fleetd[{os.getpid()}]: log hold pass failed: "
                   f"{type(exc).__name__}", file=sys.stderr)
@@ -4860,6 +4882,18 @@ class Supervisor:
             tids.update(holds.held_tids())
             tids.update(self._log_hold_redrive)
             acting = set(tids)
+            if not self._log_hold_swept:
+                # Once per process: probe every pipeline log there is. A
+                # refused one is noted by the probe and held below when
+                # fleetd knows its ticket, so a ticket whose worker exited
+                # while fleetd was down (the start-up reconcile leaves a
+                # log it cannot read alone) is taken up when the log is
+                # back, not forgotten until the next restart.
+                self._log_hold_swept = True
+                _worker_file.probe_log_paths(
+                    [_pipeline_log_path(self._state_dir, t)
+                     for t in _pipeline_log_tids(self._state_dir)
+                     if t not in acting])
             tids.update(t for t in holds.noted_tids()
                         if self._log_hold_known(t, acting))
             for tid in sorted(tids):
@@ -4881,26 +4915,39 @@ class Supervisor:
             print(f"fleetd[{os.getpid()}]: largest pipeline log seen: "
                   f"{name} {size} bytes (read limit "
                   f"{_worker_file.log_read_limit()} bytes)")
-        sent = 0
-        unsent = 0
+        # A cap per cycle. A notice over the cap is put off, not dropped:
+        # it goes out on a later cycle, the oldest first, and a hold counts
+        # as told only when its own notice was handed to the notifier.
+        with self._state_lock:
+            due = holds.take_postponed()
         for tid, reason, name, notify in new:
             print(f"fleetd[{os.getpid()}]: {tid} held — "
                   f"{_log_hold_mod.CODE} ({reason}): {name}")
-            if not notify:
-                continue
-            if sent >= _log_hold_mod.NOTICES_PER_CYCLE:
-                unsent += 1
-                continue
-            sent += 1
-            self._notify_control(
-                tid, _log_hold_mod.notice_text(tid, reason, name))
-        if unsent:
-            # A cap per cycle: many holds at once are one summary notice.
-            self._notify_control(
-                'fleetd-log-unreadable',
-                f"{_log_hold_mod.CODE}: {unsent} more ticket(s) are held "
-                f"for a log fleetd cannot read. GET /health lists them "
-                f"under log_unreadable.")
+            if notify:
+                due.append((tid, reason, name))
+        sent = 0
+        waiting = 0
+        told = False
+        for tid, reason, name in due:
+            if sent < _log_hold_mod.NOTICES_PER_CYCLE:
+                sent += 1
+                if self._notify_control(
+                        tid, _log_hold_mod.notice_text(
+                            tid, reason, name)) is not False:
+                    with self._state_lock:
+                        holds.noticed(tid, reason)
+                    told = True
+                    continue
+            waiting += 1
+            with self._state_lock:
+                holds.postpone(tid)
+        if told:
+            with self._state_lock:
+                holds.save()
+        if waiting:
+            print(f"fleetd[{os.getpid()}]: {waiting} {_log_hold_mod.CODE} "
+                  f"notice(s) wait for a later cycle (at most "
+                  f"{_log_hold_mod.NOTICES_PER_CYCLE} per cycle)")
         for tid in cleared:
             print(f"fleetd[{os.getpid()}]: {tid} — {_log_hold_mod.CODE} "
                   f"cleared, the log can be read again")
@@ -4973,42 +5020,77 @@ class Supervisor:
 
     def _log_hold_resume(self, tid):
         """The hold of `tid` ended: do what it put off. A ticket with a
-        queue entry is dispatched by the queue pass and needs nothing."""
+        live worker is left to that worker's own reap, and one with a queue
+        entry to the queue pass.
+
+        The job is removed from the file after its action, not before: an
+        action that raises is tried again on a later pass, at most
+        `log_hold.REDRIVE_TRIES` times, and then given up with one line. A
+        fleetd that stops in the middle finds the job again at start;
+        `load_deferred` drops a reap that fleetd's own exit record says was
+        taken up, and a reconcile job asks the queue and the log again.
+
+        With no job stored (the worker exited while fleetd was down, or
+        fleetd stopped between the exit record and the job file) the job is
+        derived from fleetd's own records: `_log_hold_derive_locked`."""
+        try:
+            done = self._log_hold_resume_once(tid)
+        except Exception as exc:  # noqa: BLE001 - one ticket, never the loop
+            done = False
+            tries = self._log_hold_tries.get(tid, 0) + 1
+            self._log_hold_tries[tid] = tries
+            left = _log_hold_mod.REDRIVE_TRIES - tries
+            print(f"fleetd[{os.getpid()}]: {tid}: what the log hold put "
+                  f"off failed ({type(exc).__name__}); "
+                  + (f"tried again at the next pass ({left} more)"
+                     if left > 0 else "given up; a fleetd restart "
+                     "reconciles the ticket"), file=sys.stderr)
+            with self._state_lock:
+                if left > 0:
+                    # Keep it (a derived job becomes a stored one).
+                    if tid not in self._log_hold_redrive:
+                        self._log_hold_redrive[tid] = ('reconcile',)
+                        self._log_hold_save_deferred_locked()
+                    return
+                done = True
+        if done:
+            self._log_hold_tries.pop(tid, None)
+            with self._state_lock:
+                if self._log_hold_redrive.pop(tid, None) is not None:
+                    self._log_hold_save_deferred_locked()
+
+    def _log_hold_resume_once(self, tid):
         reconcile = False
         generation = self._last_reaped_generation.get(tid, 0)
         with self._state_lock:
-            job = self._log_hold_redrive.pop(tid, None)
-            if job is not None:
-                # Removed from the file before it is done: a crash here
-                # loses the job (the start-up reconcile still finds an
-                # incomplete log) and never runs it twice.
-                self._log_hold_save_deferred_locked()
-            if job is None or self._children.get(tid) is not None:
-                return
+            job = self._log_hold_redrive.get(tid)
+            if self._children.get(tid) is not None:
+                return True
+            queued = {e['tid'] for e in _read_queue_entries(self._state_dir)}
+            if job is None:
+                job = self._log_hold_derive_locked(tid, queued)
+                if job is None:
+                    return True
             if job[0] in ('reap', 'replay'):
                 if job[0] == 'reap':
                     generation = job[1].get('generation', generation)
                     reconcile = self._replay_held_reap_locked(tid, *job[1:])
                 else:
-                    # Read back from the file after a restart: the notice
-                    # and the scoped reconcile only. A phase advance is
-                    # never made from a persisted job; the reconcile queues
-                    # the ticket and the queue pass dispatches it from the
-                    # stored position.
+                    # Read back from the file after a restart, or derived
+                    # from the exit record: the notice and the scoped
+                    # reconcile only. A phase advance is never made from a
+                    # persisted job; the reconcile queues the ticket and
+                    # the queue pass dispatches it from the stored position.
                     generation = job[1]
                     reconcile = self._replay_held_reap_locked(
                         tid, {'generation': generation}, job[2], job[3],
                         advance=False)
-                if reconcile and tid in {
-                        e['tid']
-                        for e in _read_queue_entries(self._state_dir)}:
+                if reconcile and tid in queued:
                     # Already taken up (a start-up reconcile after a
                     # restart): the notice was sent above, and the
                     # reconcile is not run a second time.
                     reconcile = False
             else:
-                queued = {e['tid']
-                          for e in _read_queue_entries(self._state_dir)}
                 reconcile = (tid not in queued and not _log_reached_terminal(
                     str(self._state_dir), tid))
         self._drain_offlock()
@@ -5017,6 +5099,47 @@ class Supervisor:
             _update_exit_record_action(
                 str(self._state_dir), tid, generation,
                 'reconcile-attempted')
+        return True
+
+    def _log_hold_derive_locked(self, tid, queued):
+        """What a cleared hold with no stored job owes the ticket, from
+        fleetd's own records, or None for nothing. Called with no live
+        worker.
+
+        - Queued: nothing; the queue pass has it. (A log that reads
+          terminal needs no rule here: the reconcile job and the replay
+          both ask the log themselves.)
+        - A generation fleetd started has no exit record (the worker
+          exited while fleetd was down): the scoped reconcile, which is
+          what the start-up reconcile would have run had it been able to
+          read the log.
+        - fleetd's latest exit record says the reap was put off under the
+          hold (`held: …`): that reap, as a replay (the notice and the
+          scoped reconcile, never a phase advance).
+        - Anything else (the last exit was taken up or skipped before the
+          hold): nothing; the ticket is where it was before the hold."""
+        if tid in queued:
+            return None
+        records = _log_hold_mod.exit_records(self._state_dir, tid)
+        started = self._resolve_generation(tid) - 1
+        if started > (max(records) if records else 0):
+            return ('reconcile',)
+        if not records:
+            return None
+        latest = max(records)
+        record = _log_hold_mod.latest_exit_record(
+            self._state_dir, tid, latest)
+        if not isinstance(record, dict):
+            return None
+        action = record.get('action')
+        if record.get('killed_by_fleet') or not isinstance(action, str):
+            return None
+        if action.startswith('held:'):
+            code, etype = record.get('exit_code'), record.get('exit_type')
+            if isinstance(code, int) and not isinstance(code, bool) \
+                    and isinstance(etype, str):
+                return ('replay', latest, code, etype)
+        return None
 
     def _replay_held_reap_locked(self, tid, entry, exit_code, exit_type,
                                  advance=True):
@@ -8484,6 +8607,10 @@ class Supervisor:
 
             cycle_num = 0
             while not leave and not shutdown_event.is_set():
+                # One directory open per cycle for the hardened reads
+                # (worker_file.dir_pass_begin): the log directory is
+                # opened once, not once per file read.
+                _worker_file.dir_pass_begin()
                 # 0. Logs fleetd cannot read hold their tickets (log_hold.py).
                 self._log_hold_pass()
                 # 1. Reap any exited children (always, even in observe mode).
@@ -8575,6 +8702,7 @@ class Supervisor:
                 if self.version_check_cycle() == 'exit':
                     break
         finally:
+            _worker_file.dir_pass_end()
             # Cooperative shutdown: stop health server, release lock.
             # In future groups we'll also attempt cooperative stop of all
             # workers before exiting.

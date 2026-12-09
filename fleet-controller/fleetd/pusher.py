@@ -485,13 +485,15 @@ def pusher_pass(log_dir=None, lib_dir=None, driver_dir_override=None,
     log_dir = _pipeline_log_dir(log_dir)
     tids = _discover_outbox_tickets(log_dir)
     results = {}
-    for tid in tids:
-        try:
-            results[tid] = drain_ticket(
-                tid, log_dir=log_dir, lib_dir=lib_dir,
-                driver_dir_override=driver_dir_override, drivers=drivers,
-                extra_env=extra_env, fleet_lib_dir=fleet_lib_dir,
-                max_attempts=max_attempts, state_dir=state_dir)
-        except Exception:  # noqa: BLE001 - one ticket must not sink the pass
-            results[tid] = False
+    # One open of the log directory for the pass, not one per outbox.
+    with worker_file.dir_pass():
+        for tid in tids:
+            try:
+                results[tid] = drain_ticket(
+                    tid, log_dir=log_dir, lib_dir=lib_dir,
+                    driver_dir_override=driver_dir_override, drivers=drivers,
+                    extra_env=extra_env, fleet_lib_dir=fleet_lib_dir,
+                    max_attempts=max_attempts, state_dir=state_dir)
+            except Exception:  # noqa: BLE001 - one ticket must not sink the pass
+                results[tid] = False
     return results

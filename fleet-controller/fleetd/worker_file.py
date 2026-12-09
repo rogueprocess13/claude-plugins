@@ -65,6 +65,8 @@ import os
 import secrets
 import stat
 import sys
+import threading
+import time
 from collections import namedtuple
 
 #: `ok` True: `data` holds the result (bytes, text, parsed JSON, or a file
@@ -309,6 +311,132 @@ def _with_parent(path, call):
             pass
 
 
+# ── One directory open per pass ─────────────────────────────────────────────
+#
+# A path read opens the file's parent directory and then the file relative
+# to it. fleetd reads many files of one directory in one cycle (the log
+# directory), so inside a pass the directory descriptor is kept and used
+# again. What is guarded does not change: every file is still opened by its
+# last name with O_NOFOLLOW relative to a descriptor of its parent, and the
+# parent is still the directory as named (links in it followed). The one
+# difference is when the parent was resolved: at most `DIR_PASS_SECS` ago,
+# in the same pass and the same thread, instead of at this read. A
+# directory that is renamed away and replaced inside that time is read as
+# it was. Reads and probes only; a write always opens its parent afresh.
+
+#: A kept directory descriptor older than this is opened again.
+DIR_PASS_SECS = 2.0
+_DIR_PASS = threading.local()
+
+
+def _dir_pass_close():
+    kept = getattr(_DIR_PASS, 'kept', None)
+    _DIR_PASS.kept = None
+    _DIR_PASS.memo = None
+    for fd, _when in (kept or {}).values():
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+
+def dir_pass_begin():
+    """Start a pass in this thread (ending one that is open). fleetd's main
+    loop calls it at the top of each cycle."""
+    _dir_pass_close()
+    _DIR_PASS.kept = {}
+    _DIR_PASS.memo = {}
+    _DIR_PASS.depth = 1
+
+
+def dir_pass_end():
+    """End this thread's pass and close what it kept."""
+    _dir_pass_close()
+    _DIR_PASS.depth = 0
+
+
+class dir_pass:
+    """`with dir_pass():` keeps each parent directory open for the block.
+    May be nested, and used inside `dir_pass_begin`/`dir_pass_end`."""
+
+    def __enter__(self):
+        depth = getattr(_DIR_PASS, 'depth', 0)
+        if depth <= 0 or getattr(_DIR_PASS, 'kept', None) is None:
+            _DIR_PASS.kept = {}
+            _DIR_PASS.memo = {}
+            depth = 0
+        _DIR_PASS.depth = depth + 1
+        return self
+
+    def __exit__(self, *exc):
+        _DIR_PASS.depth = getattr(_DIR_PASS, 'depth', 1) - 1
+        if _DIR_PASS.depth <= 0:
+            dir_pass_end()
+        return False
+
+
+def pass_memo(key, make):
+    """`make()`, or the answer it gave for `key` earlier in this thread's
+    pass when that is at most `DIR_PASS_SECS` old. With no pass open it is
+    `make()` every time. For a value that does not change inside a cycle
+    (the resolved log directory); `key` must hold everything it depends
+    on."""
+    memo = getattr(_DIR_PASS, 'memo', None)
+    if memo is None:
+        return make()
+    now = time.monotonic()
+    have = memo.get(key)
+    if have is not None and now - have[1] <= DIR_PASS_SECS:
+        return have[0]
+    value = make()
+    memo[key] = (value, now)
+    return value
+
+
+def _kept_parent(parent):
+    """(descriptor, kept) for a parent directory: the pass's descriptor
+    when a pass is open, else a new one the caller closes. Raises OSError
+    as `os.open` does."""
+    kept = getattr(_DIR_PASS, 'kept', None)
+    if kept is None:
+        return os.open(parent or '.', _DIR_FLAGS), False
+    now = time.monotonic()
+    have = kept.get(parent)
+    if have is not None:
+        if now - have[1] <= DIR_PASS_SECS:
+            return have[0], True
+        del kept[parent]
+        try:
+            os.close(have[0])
+        except OSError:
+            pass
+    fd = os.open(parent or '.', _DIR_FLAGS)
+    kept[parent] = (fd, now)
+    return fd, True
+
+
+def _with_parent_read(path, call):
+    """`_with_parent` for a read: the parent comes from the pass."""
+    try:
+        text = os.fspath(path)
+        parent, name = os.path.split(text)
+        if not _name_ok(name):
+            return _no(BAD_NAME)
+        dirfd, kept = _kept_parent(parent)
+    except OSError as exc:
+        return _no(ABSENT if exc.errno == errno.ENOENT else _reason(exc))
+    except ValueError:
+        return _no(BAD_NAME)
+    try:
+        return call(dirfd, name)
+    finally:
+        if not kept:
+            try:
+                os.close(dirfd)
+            except OSError:
+                pass
+
+
 # ── Reader ──────────────────────────────────────────────────────────────────
 
 def _open_regular(dirfd, name):
@@ -460,26 +588,26 @@ def read_capture_text(dirfd, name, window=None, limit=None, where=None):
 
 
 def read_one_shot_path(path, limit=None):
-    return _with_parent(
+    return _with_parent_read(
         path, lambda d, n: read_one_shot(d, n, limit, where=path))
 
 
 def read_text_path(path, limit=None):
-    return _with_parent(path, lambda d, n: read_text(d, n, limit, where=path))
+    return _with_parent_read(path, lambda d, n: read_text(d, n, limit, where=path))
 
 
 def read_json_path(path, limit=None, kind=dict):
-    return _with_parent(
+    return _with_parent_read(
         path, lambda d, n: read_json(d, n, limit, kind, where=path))
 
 
 def read_tail_text_path(path, window=None):
-    return _with_parent(
+    return _with_parent_read(
         path, lambda d, n: read_tail_text(d, n, window, where=path))
 
 
 def read_capture_text_path(path, window=None, limit=None):
-    return _with_parent(
+    return _with_parent_read(
         path, lambda d, n: read_capture_text(d, n, window, limit, where=path))
 
 
@@ -619,7 +747,7 @@ class LogLines:
         self._errors = errors
         limit = log_read_limit() if limit is None else limit
         try:
-            opened = _with_parent(
+            opened = _with_parent_read(
                 path, lambda d, n: self._open(d, n, limit, newline))
         except (OSError, TypeError, ValueError):
             opened = _no(ERROR)
@@ -792,6 +920,7 @@ def probe_log_paths(paths, limit=None):
     limit = log_read_limit() if limit is None else limit
     results = {}
     dirs = {}
+    close = []
     try:
         for path in paths:
             try:
@@ -802,7 +931,9 @@ def probe_log_paths(paths, limit=None):
                 else:
                     if parent not in dirs:
                         try:
-                            dirs[parent] = os.open(parent or '.', _DIR_FLAGS)
+                            dirs[parent], kept = _kept_parent(parent)
+                            if not kept:
+                                close.append(dirs[parent])
                         except OSError as exc:
                             dirs[parent] = _no(
                                 ABSENT if exc.errno == errno.ENOENT
@@ -815,12 +946,11 @@ def probe_log_paths(paths, limit=None):
             results[id(path)] = result
             _note(path, '' if result.ok else result.reason)
     finally:
-        for dirfd in dirs.values():
-            if not isinstance(dirfd, Result):
-                try:
-                    os.close(dirfd)
-                except OSError:
-                    pass
+        for dirfd in close:
+            try:
+                os.close(dirfd)
+            except OSError:
+                pass
     return [results[id(path)] for path in paths]
 
 

@@ -207,6 +207,7 @@ test-lib:
 	bash fleet-controller/lib/tests/test-fleet-detect-signals.sh
 	bash fleet-controller/lib/tests/test-fleet-detect-wz-guard.sh
 	bash fleet-controller/lib/tests/test-fleet-detect-log-refused.sh
+	bash fleet-controller/lib/tests/test-fleet-log-refused-sites.sh
 	bash fleet-controller/lib/tests/test-fleet-detect-outbox-staleness.sh
 	bash fleet-controller/lib/tests/test-fleet-detect-attention.sh
 	bash fleet-controller/lib/tests/test-fleet-store-parity.sh
@@ -427,6 +428,7 @@ test-fleetd:
 	python3 -m pytest fleet-controller/fleetd/tests/test_worker_file_sites.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_log_reads.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_log_hold_review.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_log_hold_review2.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_exchange.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_control_state_refusals.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_state_layout.py -v

@@ -229,6 +229,12 @@ ticket_log_dir_note_stray() {
 # directory). Returns 0 for a regular file and for a path that is not there:
 # what a missing file means stays the caller's own rule. An empty path is 0.
 #
+# `wz_guard <path> read` also returns 1 for a regular file this process
+# cannot read. Only a caller whose next step is a read asks for it (the
+# fleet readers do); plog.sh's write and the manifest read do not, so a
+# manifest that cannot be opened stays "cannot read" (exit 2), never "no
+# manifest".
+#
 # Used at three seams only: manifest-read.sh's file read, plog.sh's log
 # write and fleet-detect.sh's pipeline rows. On a refusal each takes the
 # branch it already had for a file it cannot read.
@@ -251,6 +257,10 @@ wz_guard() {
   fi
   if [ -e "$path" ] && [ ! -f "$path" ]; then
     echo "wz_guard: refused (not a regular file): $path" >&2
+    return 1
+  fi
+  if [ "${2:-}" = "read" ] && [ -f "$path" ] && [ ! -r "$path" ]; then
+    echo "wz_guard: refused (not readable): $path" >&2
     return 1
   fi
   return 0

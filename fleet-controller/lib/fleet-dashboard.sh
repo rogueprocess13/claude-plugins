@@ -344,6 +344,33 @@ fleet_version_drift_line() {
   return 0
 }
 
+# _fleet_fleetd_pidfile_pid — the pid on line 1 of fleetd's pidfile when that
+# process is alive, else nothing. The places a fleetd keeps its pidfile:
+# FLEETD_PIDFILE, the control directory, the private scratch directory. A
+# fleetd started with another --pidfile is not found. Regular files only, no
+# link. Never fails.
+_fleet_fleetd_pidfile_pid() {
+  local cand first control=""
+  if [ -n "${FLEET_CONTROL_STATE_DIR:-}" ]; then
+    control="${FLEET_CONTROL_STATE_DIR}/fleetd.pid"
+  fi
+  for cand in "${FLEETD_PIDFILE:-}" "$control" \
+    "${TICKET_TMP_DIR:-/tmp/ticket-auto-$(id -u)}/fleetd.pid"; do
+    [ -n "$cand" ] || continue
+    case "$cand" in /*) ;; *) continue ;; esac
+    [ -f "$cand" ] && [ ! -L "$cand" ] || continue
+    first=""
+    IFS= read -r first <"$cand" 2>/dev/null || true
+    case "$first" in '' | *[!0-9]*) continue ;; esac
+    [ "${#first}" -le 10 ] || continue
+    if [ -d "/proc/$first" ] || kill -0 "$first" 2>/dev/null; then
+      echo "$first"
+      return 0
+    fi
+  done
+  return 0
+}
+
 # fleet_log_unreadable_line <workspace> — one line when a live fleetd holds
 # tickets because it cannot read one of their log files (LOG_UNREADABLE;
 # fleetd/log_hold.py writes <state_dir>/fleetd-log-unreadable.json). Prints
@@ -354,18 +381,29 @@ fleet_log_unreadable_line() {
   local workspace="${1:-.}" data="${2:-}" dir file="" pid rows="" tid reason name n=0 shown="" more=0
   local seen=" " oversize=0 other=0
   command -v jq >/dev/null 2>&1 || return 0
+  # The state file is in a directory a worker can write: it is read only as
+  # a regular file (a link, a FIFO or a file over 256 KiB is not read), and
+  # only when its pid is the pid in fleetd's own pidfile.
   for dir in "${FLEET_STATE_DIR:-}" "$workspace"; do
-    if [ -n "$dir" ] && [ -f "$dir/fleetd-log-unreadable.json" ]; then
+    if [ -n "$dir" ] && [ -f "$dir/fleetd-log-unreadable.json" ] && [ ! -L "$dir/fleetd-log-unreadable.json" ]; then
       file="$dir/fleetd-log-unreadable.json"
       break
     fi
   done
   if [ -n "$file" ]; then
+    local fsize
+    fsize=$(wc -c <"$file" 2>/dev/null | tr -d ' ') || fsize=""
+    case "$fsize" in '' | *[!0-9]*) fsize=999999999 ;; esac
+    if [ "${#fsize}" -gt 6 ] || [ "$fsize" -gt 262144 ]; then
+      file=""
+    fi
+  fi
+  if [ -n "$file" ]; then
     pid=$(jq -r '.pid // "" | tostring' "$file" 2>/dev/null) || pid=""
     case "$pid" in
     '' | *[!0-9]*) ;;
     *)
-      if [ -d "/proc/$pid" ] || kill -0 "$pid" 2>/dev/null; then
+      if [ "$pid" = "$(_fleet_fleetd_pidfile_pid)" ]; then
         rows=$(jq -r '(.held // [])[] | [(.tid // "" | tostring), (.reason // "" | tostring), (.file // "" | tostring)] | join("\u001f")' "$file" 2>/dev/null) || rows=""
       fi
       ;;
@@ -381,8 +419,11 @@ fleet_log_unreadable_line() {
   fi
   while IFS=$'\x1f' read -r tid reason name; do
     case "$tid" in '' | *[!A-Za-z0-9_-]*) continue ;; esac
+    [ "${#tid}" -le 64 ] || continue
     case "$reason" in '' | *[!a-z-]*) continue ;; esac
+    [ "${#reason}" -le 32 ] || continue
     case "$name" in *[!A-Za-z0-9._-]*) name="" ;; esac
+    [ "${#name}" -le 160 ] || name=""
     case "$seen" in *" $tid "*) continue ;; esac
     seen="${seen}${tid} "
     n=$((n + 1))

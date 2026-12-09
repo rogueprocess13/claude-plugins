@@ -16,6 +16,12 @@
 
 _NOTIFY_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
+# fleet_log_refused: this file is also sourced alone (fleetd's notice call),
+# and without it the worker-event notice read a linked pipeline log.
+if ! declare -f fleet_log_refused >/dev/null 2>&1 && [ -f "$_NOTIFY_DIR/fleet-log-dir.sh" ]; then
+  source "$_NOTIFY_DIR/fleet-log-dir.sh"
+fi
+
 # manifest-read.sh (dor-quality-score task 7.2) — read-only, for
 # fleet_notify_readiness's score/gaps lookup below. Same two-candidate
 # guard-source convention as every other cross-plugin dependency in this

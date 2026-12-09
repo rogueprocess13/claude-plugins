@@ -43,6 +43,12 @@ source "$LIB_DIR/fleet-dashboard.sh" 2>/dev/null
 F="$TMP/ws/fleetd-log-unreadable.json"
 line() { fleet_log_unreadable_line "$TMP/ws"; }
 
+# The state file counts only with the pid of fleetd's own pidfile: this
+# shell stands in for fleetd.
+export FLEETD_PIDFILE="$TMP/fleetd.pid"
+unset TICKET_TMP_DIR
+printf '%s\n0.0.0\n' "$$" >"$FLEETD_PIDFILE"
+
 expect "no file: nothing" "" "$(line)"
 
 printf '{"pid": %s, "held": [], "noticed": {}}\n' "$$" >"$F"
@@ -89,6 +95,56 @@ expect "an unreadable file: nothing, exit 0" "0|" "$(
   o=$(line) || rc=$?
   echo "$rc|$o"
 )"
+
+# The pid must be fleetd's own (its pidfile), not any live pid.
+HELD='"held": [{"tid": "TST-1", "reason": "link"}]'
+sleep 60 &
+OTHER=$!
+printf '{"pid": %s, %s}\n' "$OTHER" "$HELD" >"$F"
+expect "another live pid than the pidfile's: nothing" "" "$(line)"
+printf '{"pid": %s, %s}\n' "$$" "$HELD" >"$F"
+printf '%s\n' "$OTHER" >"$FLEETD_PIDFILE"
+expect "the pidfile names another process: nothing" "" "$(line)"
+kill "$OTHER" 2>/dev/null || true
+rm -f "$FLEETD_PIDFILE"
+expect "no pidfile: nothing" "" "$(FLEETD_PIDFILE="" TICKET_TMP_DIR="$TMP/none" line)"
+printf '%s\n' "$$" >"$TMP/real.pid"
+ln -s "$TMP/real.pid" "$FLEETD_PIDFILE"
+expect "a pidfile that is a link: nothing" "" "$(line)"
+rm -f "$FLEETD_PIDFILE"
+mkdir -p "$TMP/scratch"
+printf '%s\n' "$$" >"$TMP/scratch/fleetd.pid"
+case "$(FLEETD_PIDFILE="" TICKET_TMP_DIR="$TMP/scratch" line)" in
+"1 ticket(s) with"*) pass "the pidfile in the scratch directory is found" ;;
+*) fail "the pidfile in the scratch directory is found" "" ;;
+esac
+case "$(FLEETD_PIDFILE="" TICKET_TMP_DIR="$TMP/none" FLEET_CONTROL_STATE_DIR="$TMP/scratch" line)" in
+"1 ticket(s) with"*) pass "the pidfile in the control directory is found" ;;
+*) fail "the pidfile in the control directory is found" "" ;;
+esac
+printf '%s\n0.0.0\n' "$$" >"$FLEETD_PIDFILE"
+
+# The state file itself: a link, a FIFO and a file over 256 KiB are not read.
+mv "$F" "$TMP/real-state.json"
+ln -s "$TMP/real-state.json" "$F"
+expect "a state file that is a link: nothing" "" "$(line)"
+rm -f "$F"
+mkfifo "$F"
+expect "a state file that is a FIFO: nothing, no wait" "" "$(timeout 10 bash -c 'source "$1" 2>/dev/null; fleet_log_unreadable_line "$2"' _ "$LIB_DIR/fleet-dashboard.sh" "$TMP/ws")"
+rm -f "$F"
+{
+  printf '{"pid": %s, %s, "pad": "' "$$" "$HELD"
+  head -c 300000 /dev/zero | tr '\0' 'x'
+  printf '"}\n'
+} >"$F"
+expect "a state file over 256 KiB: nothing" "" "$(line)"
+# A ticket id of 65 characters is not one.
+LONG=$(head -c 65 /dev/zero | tr '\0' 'A')
+printf '{"pid": %s, "held": [{"tid": "%s", "reason": "link"}, {"tid": "TST-1", "reason": "link"}]}\n' "$$" "$LONG" >"$F"
+case "$(line)" in
+"1 ticket(s) with"*"TST-1 (link)"*) pass "a ticket id over 64 characters is left out" ;;
+*) fail "a ticket id over 64 characters is left out" "$(line)" ;;
+esac
 
 DATA='{"pipelines": [], "summary": {"total": 0}, "attention": []}'
 printf '{"pid": %s, "held": [{"tid": "TST-1", "reason": "link"}]}\n' "$$" >"$F"

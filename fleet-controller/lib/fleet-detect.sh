@@ -2678,12 +2678,14 @@ fleet_detect_all() {
   local unreadable="["
   local unr_first=true
 
-  # One line per scan when the link check is not loaded (mixed versions).
-  declare -f fleet_log_guard_note >/dev/null 2>&1 && fleet_log_guard_note reset
+  # One look per log per scan: the engines below run in subshells of this
+  # shell and take the answer from here (fleet-log-dir.sh).
+  declare -f fleet_log_scan >/dev/null 2>&1 && fleet_log_scan begin
 
   # Find all unique ticket IDs from pipeline logs (exclude completed ones)
   for log_file in "$workspace"/*-pipeline.log; do
-    # A log this side does not read (a link, a FIFO, a directory) is no
+    # A log this side does not read (a link, a FIFO, a directory, a file it
+    # cannot open, a file over the read limit) is no
     # decision: no detector runs, it is in no count, and it is listed once
     # under `log_unreadable` so a person sees it.
     if declare -f fleet_log_refused >/dev/null 2>&1 && fleet_log_refused "$log_file"; then
@@ -2949,6 +2951,7 @@ fleet_detect_all() {
 
   attention="$attention]"
   unreadable="$unreadable]"
+  declare -f fleet_log_scan >/dev/null 2>&1 && fleet_log_scan end
 
   # `attention` (PO-5) is additive: stopped/dead-lettered pipelines, which
   # are excluded from `pipelines` and from every summary count.

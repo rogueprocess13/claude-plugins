@@ -55,6 +55,11 @@ STATE_FILE = 'fleetd-log-unreadable.json'
 #: after the first, so a file that flips back and forth costs one message.
 NOTICE_AGAIN_SECS = 24 * 3600
 _NOTICED_MAX = 512
+#: The state file is read through the hardened reader with this limit.
+STATE_LIMIT = 256 * 1024
+#: A ticket id longer than this is not one.
+TID_MAX = 64
+_REASONS = ('link', 'not-regular', 'oversize', 'error')
 _TID_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_-]*$')
 
 #: File names fleetd reads per ticket in the log directory. The longest
@@ -72,8 +77,12 @@ def probe_paths(pipeline_log, log_dir, tid):
 #: that exited under a hold would get no terminal check, no reconcile and
 #: no notice when fleetd was restarted before the file was fixed.
 DEFERRED_FILE = 'fleetd-log-hold-deferred.json'
-#: At most this many notices per cycle; the rest are one summary line.
+#: At most this many notices per cycle; the rest wait for a later cycle.
 NOTICES_PER_CYCLE = 5
+#: A job whose action raised is tried again on later passes, this often.
+REDRIVE_TRIES = 3
+#: Exit-record actions that say the reap was already taken up.
+_TAKEN_UP = ('terminal', 'reconcile-attempted')
 
 
 #: The file is read through the hardened reader with this limit.
@@ -196,6 +205,13 @@ def load_deferred(state_dir, known=None, exit_record=None):
                     or record.get('exit_type') != etype):
                 dropped.append('generation')
                 continue
+            action = record.get('action')
+            if action in _TAKEN_UP or (
+                    isinstance(action, str) and action.startswith('skipped')):
+                # fleetd's own record says this reap was already taken up
+                # (a job kept for another try, then a restart).
+                dropped.append('done')
+                continue
             jobs[tid] = ('replay', generation, code, etype)
     except Exception:  # noqa: BLE001 - bookkeeping never raises
         return {}, ['file:error']
@@ -307,6 +323,11 @@ class LogHolds:
 
     def __init__(self, state_dir, paths_for, log_dir, probe=None, now=None):
         self._state_file = os.path.join(os.fspath(state_dir), STATE_FILE)
+        try:
+            self._trusted = bool(control_state.split())
+        except Exception:  # noqa: BLE001
+            self._trusted = False
+        self._postponed = []    # holds whose notice waits for a later cycle
         self._paths_for = paths_for
         self._log_dir = log_dir
         self._probe = probe
@@ -322,16 +343,49 @@ class LogHolds:
     # ── state file ─────────────────────────────────────────────────────
 
     def _load(self):
+        """The notices already sent, from the state file.
+
+        **The file is untrusted input.** It is read through the hardened
+        reader (no link followed, a regular file, at most `STATE_LIMIT`
+        bytes; a FIFO at the name is refused without a wait). Where the
+        layout is not split the file is in a directory a worker can write,
+        and fleetd has no record of its own to hold an entry against: an
+        entry there could be written to keep a real hold quiet. So the
+        entries are used only when the file is in the control directory
+        (the split layout). Without them a restarted fleetd sends the
+        notice of a standing hold once more: when in doubt, the notice is
+        sent. An entry is kept only with a key of the form
+        `<ticket id>|<reason code>` and a time that is a number and not in
+        the future; a file with more than `_NOTICED_MAX` entries is not
+        used. Never raises."""
+        self._noticed = {}
+        self._state_refused = ''
         try:
-            with open(self._state_file, encoding='utf-8') as fh:
-                data = json.load(fh)
-            noticed = data.get('noticed') if isinstance(data, dict) else None
-            if isinstance(noticed, dict):
-                self._noticed = {
-                    str(k): float(v) for k, v in noticed.items()
-                    if isinstance(v, (int, float))
-                    and not isinstance(v, bool)}
-        except (OSError, ValueError, TypeError, OverflowError):
+            result = worker_file.read_json_path(self._state_file, STATE_LIMIT)
+            if not result.ok:
+                if result.reason != worker_file.ABSENT:
+                    self._state_refused = result.reason
+                return
+            if not self._trusted:
+                return
+            noticed = result.data.get('noticed')
+            if not isinstance(noticed, dict) or len(noticed) > _NOTICED_MAX:
+                return
+            now = self._now()
+            for key, when in noticed.items():
+                if (not isinstance(key, str) or isinstance(when, bool)
+                        or not isinstance(when, (int, float))):
+                    continue
+                tid, sep, reason = key.partition('|')
+                if (not sep or len(tid) > TID_MAX
+                        or not _TID_RE.fullmatch(tid)
+                        or reason not in _REASONS):
+                    continue
+                when = float(when)
+                if when != when or when < 0 or when > now + 60:
+                    continue
+                self._noticed[key] = when
+        except Exception:  # noqa: BLE001 - bookkeeping never raises
             self._noticed = {}
 
     def save(self):
@@ -347,16 +401,10 @@ class LogHolds:
                     and not os.path.exists(self._state_file)):
                 # Nothing was ever held: an ordinary deployment gets no file.
                 return True
-            tmp = f'{self._state_file}.tmp.{os.getpid()}'
-            try:
-                with open(tmp, 'w', encoding='utf-8') as fh:
-                    fh.write(text + '\n')
-                os.replace(tmp, self._state_file)
-            except OSError:
-                try:
-                    os.unlink(tmp)
-                except OSError:
-                    pass
+            # The hardened writer: a link or a FIFO at the name is
+            # replaced, never followed or written through.
+            if not worker_file.write_atomic_path(
+                    self._state_file, (text + '\n').encode(), 0o644).ok:
                 return False
             self._saved = text
             return True
@@ -447,34 +495,68 @@ class LogHolds:
 
     # ── what to tell ───────────────────────────────────────────────────
 
+    def _notice_due(self, tid, reason):
+        last = self._noticed.get(f'{tid}|{reason}')
+        return last is None or self._now() - last >= NOTICE_AGAIN_SECS
+
     def take_new(self):
         """[(tid, reason, file name, notify)] for each hold that began (or
         changed its reason) since the last call and still stands. `notify`
         is False when a notice for that (ticket, reason) was sent within
-        `NOTICE_AGAIN_SECS`."""
+        `NOTICE_AGAIN_SECS`. Nothing is marked as told here: the caller
+        calls `noticed` for a notice it sent and `postpone` for one it did
+        not send."""
         out = []
         try:
             pending, self._new = self._new, []
-            now = self._now()
             seen = set()
             for tid in pending:
                 held = self._holds.get(tid)
                 if held is None or tid in seen:
                     continue
                 seen.add(tid)
-                key = f'{tid}|{held["reason"]}'
-                last = self._noticed.get(key)
-                notify = last is None or now - last >= NOTICE_AGAIN_SECS
-                if notify:
-                    if (key not in self._noticed
-                            and len(self._noticed) >= _NOTICED_MAX):
-                        oldest = min(self._noticed, key=self._noticed.get)
-                        del self._noticed[oldest]
-                    self._noticed[key] = now
-                out.append((tid, held['reason'], held['file'], notify))
+                out.append((tid, held['reason'], held['file'],
+                            self._notice_due(tid, held['reason'])))
         except Exception:  # noqa: BLE001
             pass
         return out
+
+    def noticed(self, tid, reason):
+        """The notice of this (ticket, reason) was sent now."""
+        try:
+            key = f'{tid}|{reason}'
+            if (key not in self._noticed
+                    and len(self._noticed) >= _NOTICED_MAX):
+                oldest = min(self._noticed, key=self._noticed.get)
+                del self._noticed[oldest]
+            self._noticed[key] = self._now()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def postpone(self, tid):
+        """The notice of this ticket's hold was not sent: `take_postponed`
+        gives it again."""
+        if tid not in self._postponed:
+            self._postponed.append(tid)
+
+    def take_postponed(self):
+        """[(tid, reason, file name)] for each postponed notice whose hold
+        still stands and is still due, oldest first."""
+        out = []
+        try:
+            pending, self._postponed = self._postponed, []
+            for tid in pending:
+                held = self._holds.get(tid)
+                if held is not None and self._notice_due(tid, held['reason']):
+                    out.append((tid, held['reason'], held['file']))
+        except Exception:  # noqa: BLE001
+            pass
+        return out
+
+    def state_file_refused(self):
+        """The reason code when the state file could not be read at start
+        ('' when it was read or is absent)."""
+        return self._state_refused
 
     def take_cleared(self):
         """Tickets whose hold ended since the last call."""

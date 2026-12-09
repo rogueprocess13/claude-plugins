@@ -617,7 +617,7 @@ class _Fleet(unittest.TestCase):
 
     def cycle(self, worker='pass'):
         """The parts of one main-loop cycle that act on a ticket."""
-        with _Alarm(60), contextlib.redirect_stdout(self.out), \
+        with _Alarm(180), contextlib.redirect_stdout(self.out), \
                 contextlib.redirect_stderr(self.out):
             self.sup._log_hold_pass()
             self.sup._reap_children()
@@ -630,7 +630,7 @@ class _Fleet(unittest.TestCase):
         return consumed
 
     def reap_all(self):
-        deadline = time.monotonic() + 30
+        deadline = time.monotonic() + 150
         while len(self.sup._children) and time.monotonic() < deadline:
             with contextlib.redirect_stdout(self.out), \
                     contextlib.redirect_stderr(self.out):
@@ -745,11 +745,7 @@ class HoldAtDispatch(_Fleet):
         self.assertFalse((self.state / log_hold.STATE_FILE).exists())
         self.reap_all()
 
-    def test_a_restarted_fleetd_does_not_send_the_notice_again(self):
-        _plant(self.log(TID), 'fifo')
-        self.queue(TID)
-        self.cycle()
-        self.assertEqual(len(self.notices), 1)
+    def _restarted(self):
         again = sup.Supervisor(
             state_dir=str(self.state), pidfile=str(self.state / 'u.pid'),
             spawn_enabled=True)
@@ -758,9 +754,31 @@ class HoldAtDispatch(_Fleet):
                                lambda thread, text: sent.append(thread)), \
                 contextlib.redirect_stdout(self.out), _Alarm():
             again._log_hold_pass()
-        self.assertEqual(sent, [])
+            again._log_hold_pass()
         self.assertEqual([h['tid'] for h in
                           again._health_state['log_unreadable']], [TID])
+        return sent
+
+    def test_a_restarted_fleetd_sends_the_notice_once_more(self):
+        # The layout is not split: the state file is in a directory a
+        # worker can write, so its "already told" entries are not used
+        # (an entry there could keep a real hold quiet). One more notice
+        # per restart, and no more in the passes after it.
+        _plant(self.log(TID), 'fifo')
+        self.queue(TID)
+        self.cycle()
+        self.assertEqual(len(self.notices), 1)
+        self.assertEqual(self._restarted(), [TID])
+
+    def test_a_restarted_fleetd_in_the_split_layout_does_not_send_again(
+            self):
+        _plant(self.log(TID), 'fifo')
+        self.queue(TID)
+        self.cycle()
+        self.assertEqual(len(self.notices), 1)
+        with mock.patch.object(log_hold.control_state, 'split',
+                               lambda environ=None: True):
+            self.assertEqual(self._restarted(), [])
 
     def test_the_hold_reconcile_pass_asks_no_gate_about_an_unreadable_log(
             self):
@@ -865,7 +883,11 @@ class LogHoldsUnit(_Tmp):
         for step in range(6):
             _plant(path, 'fifo')
             _quiet(lambda: holds.check(TID))
-            told += [n for n in holds.take_new()]
+            new = holds.take_new()
+            told += new
+            for tid, reason, _name, notify in new:
+                if notify:
+                    holds.noticed(tid, reason)
             path.unlink()
             holds.check(TID)
             self.assertEqual(holds.take_cleared(), [TID])

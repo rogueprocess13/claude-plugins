@@ -81,6 +81,31 @@ _manifest_initiative_for_ticket() {
   echo "$init"
 }
 
+# _manifest_guard <path> — 1, with one stderr line, when the manifest path is
+# a symbolic link or exists and is not a regular file; 0 otherwise. It asks
+# wz_guard (log-dir.sh) when that is loaded and makes the same check itself
+# when it is not (this file copied without log-dir.sh, or loaded after an
+# older one). It never answers "refused" because a lib is missing: a reader
+# that took a missing lib for "no manifest" would let a caller write a new
+# approval over a person's.
+_manifest_guard() {
+  local path="${1:-}"
+  if declare -f wz_guard >/dev/null 2>&1; then
+    wz_guard "$path"
+    return $?
+  fi
+  [ -n "$path" ] || return 0
+  if [ -L "$path" ]; then
+    echo "manifest-read: refused (symbolic link): $path" >&2
+    return 1
+  fi
+  if [ -e "$path" ] && [ ! -f "$path" ]; then
+    echo "manifest-read: refused (not a regular file): $path" >&2
+    return 1
+  fi
+  return 0
+}
+
 # _manifest_read_field <manifest_path> <field>
 # Shared jq read: distinguishes absent field (exit 0, empty output) from
 # malformed JSON (exit 2). `has($f)` is used rather than `//` so an explicit
@@ -90,16 +115,9 @@ _manifest_read_field() {
   local manifest_path="$1" field="$2"
 
   # A manifest that is a symbolic link or not a regular file is not read
-  # (wz_guard, log-dir.sh): it is "no manifest", exit 1. With no wz_guard
-  # (a log-dir.sh older than this file was loaded first) nothing is read.
-  if ! declare -f wz_guard >/dev/null 2>&1; then
-    source "$(dirname "${BASH_SOURCE[0]}")/log-dir.sh" 2>/dev/null || true
-  fi
-  if ! declare -f wz_guard >/dev/null 2>&1; then
-    echo "manifest-read: wz_guard not found (lib/log-dir.sh is missing or older than this file): manifest not read. Update ticket-auto-pipeline and start a new session." >&2
-    return 1
-  fi
-  wz_guard "$manifest_path" || return 1
+  # (_manifest_guard): it is "no manifest", exit 1. A regular manifest is
+  # read whether or not log-dir.sh is beside this file.
+  _manifest_guard "$manifest_path" || return 1
 
   if ! jq -e . "$manifest_path" >/dev/null 2>&1; then
     echo "manifest-read: malformed JSON in $manifest_path" >&2
@@ -166,10 +184,8 @@ ticket_manifest_exists() {
 
   local _tme_path="$repos_root/.ticket-auto/initiatives/$init/tickets/$tid/planner/manifest.json"
   # A linked manifest is "no manifest" here as it is for the field read
-  # (_manifest_read_field); with no wz_guard loaded the name alone decides.
-  if declare -f wz_guard >/dev/null 2>&1; then
-    wz_guard "$_tme_path" 2>/dev/null || return 1
-  fi
+  # (_manifest_read_field).
+  _manifest_guard "$_tme_path" 2>/dev/null || return 1
   [ -f "$_tme_path" ]
 }
 
@@ -447,7 +463,10 @@ ticket_pipeline_merge_state() {
     return 1
   fi
 
-  if [ ! -f "$log_file" ]; then
+  # A log that is a symbolic link is not read: it is "not complete", so a
+  # planted link never releases a dependent or completes an epic. A regular
+  # file is read exactly as before.
+  if [ -L "$log_file" ] || [ ! -f "$log_file" ]; then
     echo "not-complete"
     return 1
   fi

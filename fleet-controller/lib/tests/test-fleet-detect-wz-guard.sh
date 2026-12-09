@@ -57,7 +57,7 @@ run() {
   out=$(FLEET_STORE_ENABLE=false FLEET_PIPELINE_LOG_DIR="$WS" timeout 20 bash -c '
     source "$1" 2>/dev/null
     case "$2" in
-    open) wz_guard() { return 0; } ;;
+    open) fleet_log_refused() { return 1; } ;;
     none) unset -f wz_guard ;;
     esac
     shift 2

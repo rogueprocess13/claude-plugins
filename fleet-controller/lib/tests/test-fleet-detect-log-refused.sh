@@ -5,7 +5,7 @@
 #
 # Three guard modes, each a fresh shell that sources the real library:
 #   real  the guard as shipped (wz_guard from ticket-auto-pipeline's log-dir.sh)
-#   open  a wz_guard that allows everything: the read path before the guard
+#   open  a fleet_log_refused that refuses nothing: the read path before the guard
 #   none  no wz_guard at all: this fleet-controller beside an older pipeline
 #         lib, the normal state between two plugin updates
 #
@@ -83,6 +83,36 @@ _plant() {
   ln -s "$TMP/elsewhere/absent.log" "$1/DNG-1-pipeline.log"
   mkfifo "$1/FIF-1-pipeline.log"
   mkdir "$1/DIR-1-pipeline.log"
+  # Side files that make three engines fire for LNK-1 when its log is read:
+  # an exhaustion gate (detect_loops 3), three tool errors
+  # (detect_tool_errors 2), an old outbox entry (detect_outbox_staleness 1).
+  echo "$(_iso 50)|gate|verify-exhausted|fired|cap" >"$1/LNK-1-heartbeat.log"
+  {
+    echo "$(_iso 3000)|Bash|timeout|IMPLEMENT|a"
+    echo "$(_iso 2000)|Edit|denied|IMPLEMENT|b"
+    echo "$(_iso 1000)|Read|missing|IMPLEMENT|c"
+  } >"$1/LNK-1-tool-errors.log"
+  echo '{"seq":1,"tid":"LNK-1","ts":"2020-01-01T00:00:00Z","event":"x"}' >"$1/LNK-1-outbox.jsonl"
+}
+# _plant_m2 <dir> — a file with no read permission (not as root) and a file
+# over the read limit (FLEET_LOG_READ_LIMIT_MB=1 in the run), plus one of
+# exactly the limit, which is read.
+NOT_ROOT=true
+[ "$(id -u)" = "0" ] && NOT_ROOT=false
+_plant_m2() {
+  _stale_log "$1/BIG-1-pipeline.log" 360000
+  head -c 1048576 /dev/zero | tr '\0' 'x' >>"$1/BIG-1-pipeline.log"
+  echo >>"$1/BIG-1-pipeline.log"
+  _stale_log "$1/LIM-1-pipeline.log" 360000
+  local have pad
+  have=$(wc -c <"$1/LIM-1-pipeline.log")
+  pad=$((1048576 - have - 1))
+  head -c "$pad" /dev/zero | tr '\0' 'x' >>"$1/LIM-1-pipeline.log"
+  echo >>"$1/LIM-1-pipeline.log"
+  if [ "$NOT_ROOT" = true ]; then
+    _stale_log "$1/NOR-1-pipeline.log" 360000
+    chmod 000 "$1/NOR-1-pipeline.log"
+  fi
 }
 
 # run <real|open|none> <store:true|false> <workspace> <function> [args...]
@@ -90,10 +120,10 @@ _plant() {
 run() {
   local mode="$1" store="$2" ws="$3"
   shift 3
-  FLEET_STORE_ENABLE="$store" FLEET_PIPELINE_LOG_DIR="$ws" FLEET_STATE_DIR="$ws" timeout 60 bash -c '
-    source "$1" 2>/dev/null
+  FLEET_STORE_ENABLE="$store" FLEET_PIPELINE_LOG_DIR="$ws" FLEET_STATE_DIR="$ws" timeout 120 bash -c '
+    source "$1"
     case "$2" in
-    open) wz_guard() { return 0; } ;;
+    open) fleet_log_refused() { return 1; } ;;
     none) unset -f wz_guard ;;
     esac
     shift 2
@@ -134,7 +164,7 @@ if command -v sqlite3 >/dev/null 2>&1 && _build_store "$A" 2>/dev/null; then
   expect "1: store on, real = open" "$sbase" "$(run real true "$A" fleet_detect_all "$A" | _norm)"
   expect "1: store on, none = open" "$sbase" "$(run none true "$A" fleet_detect_all "$A" | _norm)"
 else
-  echo "SKIP: store cases (no sqlite3 or no store)"
+  echo "SKIP: 2 store cases not run here, 5 more below (no sqlite3 command, or the store could not be built)"
 fi
 
 echo "2. refused logs, store off"
@@ -185,6 +215,9 @@ for d in detect_phase_failures detect_stalls detect_zombies detect_loops detect_
     expect "4: $d $t" "0" "$(run real false "$B" "$d" "$t" "$B")"
   done
 done
+expect "4: (open) detect_loops on the link is 3" "3" "$(run open false "$B" detect_loops LNK-1 "$B")"
+expect "4: (open) detect_tool_errors on the link is 2" "2" "$(run open false "$B" detect_tool_errors LNK-1 "$B")"
+expect "4: (open) detect_outbox_staleness on the link is 1" "1" "$(run open false "$B" detect_outbox_staleness LNK-1 "$B")"
 expect "4: (open) detect_abandoned on the link is not 0" "true" \
   "$([ "$(run open false "$B" detect_abandoned LNK-1 "$B")" != "0" ] && echo true || echo false)"
 expect "4: no history" "1" "$(
@@ -201,7 +234,7 @@ monitor() {
     CALLS="$TMP/calls" FAKE="$fake" timeout 120 bash -c '
     source "$1" >/dev/null 2>&1
     case "$2" in
-    open) wz_guard() { return 0; } ;;
+    open) fleet_log_refused() { return 1; } ;;
     none) unset -f wz_guard ;;
     esac
     fleet_kill_pipeline() { echo "kill $1" >>"$CALLS"; }
@@ -244,7 +277,7 @@ echo "6. terminal state and reconcile"
 state() {
   FLEET_STORE_ENABLE=false FLEET_PIPELINE_LOG_DIR="$B" bash -c '
     source "$1" >/dev/null 2>&1
-    [ "$2" = open ] && wz_guard() { return 0; }
+    [ "$2" = open ] && fleet_log_refused() { return 1; }
     [ "$2" = none ] && unset -f wz_guard
     fleet_ticket_terminal_state "$3" "$4"' _ "$LIB_DIR/fleet-reconcile.sh" "$1" "$2" "$B/$2-pipeline.log" 2>/dev/null
 }
@@ -288,8 +321,70 @@ if [ "$HAVE_STORE" = true ]; then
     "$(_norm <<<"$sreal" | jq -cS '.pipelines')"
   expect "7: detect_abandoned from store rows is 0" "0" "$(run real true "$C" detect_abandoned LNK-1 "$C")"
 else
-  echo "SKIP: store cases"
+  echo "SKIP: 5 store cases not run (no sqlite3 command, or the store could not be built)"
 fi
+
+echo "8. a file that cannot be opened, a file over the read limit"
+D="$TMP/d"
+_ws "$D"
+_plant_m2 "$D"
+export FLEET_LOG_READ_LIMIT_MB=1
+expect "8: the size of the at-limit file is the limit" "1048576" "$(wc -c <"$D/LIM-1-pipeline.log" | tr -d ' ')"
+m2_open=$(run open false "$D" fleet_detect_all "$D")
+case "$(_row "$m2_open" BIG-1)" in
+[23]\|*) pass "8: before the guard the oversize log was a kill row" ;;
+*) fail "8: before the guard the oversize log was a kill row" "$(_row "$m2_open" BIG-1)" ;;
+esac
+want_tids="BIG-1"
+want_reasons="oversize"
+if [ "$NOT_ROOT" = true ]; then
+  want_tids="BIG-1 NOR-1"
+  want_reasons="oversize error"
+  case "$(_row "$m2_open" NOR-1)" in
+  [23]\|*) pass "8: before the guard the unopenable log was a kill row" ;;
+  *) fail "8: before the guard the unopenable log was a kill row" "$(_row "$m2_open" NOR-1)" ;;
+  esac
+else
+  echo "SKIP: 3 no-read-permission cases not run (root reads every file)"
+fi
+for m in real none; do
+  m2=$(run "$m" false "$D" fleet_detect_all "$D")
+  expect "8: ($m) listed" "$want_tids" "$(jq -r '[.log_unreadable[].tid] | sort | join(" ")' <<<"$m2")"
+  expect "8: ($m) reasons" "$want_reasons" "$(jq -r '[.log_unreadable | sort_by(.tid)[] | .reason] | join(" ")' <<<"$m2")"
+  expect "8: ($m) no row for the oversize log" "" "$(_row "$m2" BIG-1)"
+  expect "8: ($m) no row for the unopenable log" "" "$(_row "$m2" NOR-1)"
+  case "$(_row "$m2" LIM-1)" in
+  [23]\|*) pass "8: ($m) a file exactly at the limit is read (a kill row, as before)" ;;
+  *) fail "8: ($m) a file exactly at the limit is read" "$(_row "$m2" LIM-1)" ;;
+  esac
+  expect "8: ($m) the at-limit row is the row before the guard" "$(_row "$m2_open" LIM-1)" "$(_row "$m2" LIM-1)"
+  expect "8: ($m) detect_abandoned, oversize" "0" "$(run "$m" false "$D" detect_abandoned BIG-1 "$D")"
+  [ "$NOT_ROOT" = true ] && expect "8: ($m) detect_abandoned, unopenable" "0" "$(run "$m" false "$D" detect_abandoned NOR-1 "$D")"
+  calls=$(monitor "$m" "$D")
+  case " $calls " in
+  *BIG-1* | *NOR-1*) fail "8: ($m) the monitor makes no call for either" "$calls" ;;
+  *) pass "8: ($m) the monitor makes no call for either" ;;
+  esac
+  case " $calls " in
+  *" LIM-1 "*) pass "8: ($m) the monitor still acts on the at-limit log" ;;
+  *) fail "8: ($m) the monitor still acts on the at-limit log" "$calls" ;;
+  esac
+done
+calls=$(monitor open "$D")
+case " $calls " in
+*" BIG-1 "*) pass "8: before the guard the monitor acted on the oversize log" ;;
+*) fail "8: before the guard the monitor acted on the oversize log" "$calls" ;;
+esac
+unset FLEET_LOG_READ_LIMIT_MB
+expect "8: default limit (64 MiB): the 1 MiB file is read" "" \
+  "$(run real false "$D" fleet_detect_all "$D" | jq -r '[.log_unreadable[]? | select(.tid == "BIG-1") | .tid] | join(" ")')"
+for bad in 0 abc 1.5 -3 ""; do
+  expect "8: FLEET_LOG_READ_LIMIT_MB='$bad' reads as the default" "67108864" \
+    "$(FLEET_LOG_READ_LIMIT_MB="$bad" bash -c 'source "$1" 2>/dev/null; fleet_log_read_limit' _ "$LIB_DIR/fleet-detect.sh")"
+done
+expect "8: FLEET_LOG_READ_LIMIT_MB=2" "2097152" \
+  "$(FLEET_LOG_READ_LIMIT_MB=2 bash -c 'source "$1" 2>/dev/null; fleet_log_read_limit' _ "$LIB_DIR/fleet-detect.sh")"
+chmod 600 "$D/NOR-1-pipeline.log" 2>/dev/null || true
 
 echo ""
 echo "fleet-detect-log-refused: ${PASS} passed, ${FAIL} failed"

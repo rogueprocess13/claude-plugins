@@ -16,9 +16,11 @@ Status:   active tickets + recent completions + stall alerts.
 """
 
 import argparse
+import errno
 import json
 import os
 import re
+import stat
 import sys
 from collections import defaultdict
 from dataclasses import dataclass, field
@@ -90,10 +92,37 @@ def parse_log_line(line: str) -> Optional[LogEvent]:
     )
 
 
+def open_regular(path: str, follow: bool = True, encoding=None):
+    """A text file object for a regular file, opened without a wait.
+
+    `open()` on a FIFO with no writer blocks for ever, and a report must
+    never hang on a name in the log directory. So the file is opened
+    non-blocking and anything that is not a regular file (a FIFO, a
+    directory, a device) is an OSError, which every caller here already
+    reads as "no file". A regular file is read exactly as `open(path)`
+    reads it. With `follow=False` a symbolic link at the name is an
+    OSError too.
+    """
+    flags = os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0)
+    if not follow:
+        flags |= getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path, flags)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(errno.EINVAL, "not a regular file", path)
+        return os.fdopen(fd, "r", encoding=encoding)
+    except BaseException:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        raise
+
+
 def parse_pipeline_log(path: str) -> list[LogEvent]:
     events = []
     try:
-        with open(path) as f:
+        with open_regular(path) as f:
             for line in f:
                 ev = parse_log_line(line)
                 if ev:
@@ -131,7 +160,7 @@ def collect_heartbeat_data(workspace: str) -> dict[str, datetime]:
         tid = m.group(1)
         path = os.path.join(logs_dir, fname)
         try:
-            with open(path) as f:
+            with open_regular(path) as f:
                 latest = None
                 for line in f:
                     hb = parse_heartbeat_line(line)
@@ -596,31 +625,76 @@ def fleetd_version_alert(workspace: str) -> Optional[str]:
         return None
 
 
-def fleetd_log_unreadable_alert(workspace: str) -> Optional[str]:
-    """One alert line when a live fleetd holds tickets because it cannot
-    read a log file (LOG_UNREADABLE), else None.
+_STATE_FILE_LIMIT = 256 * 1024
 
-    fleetd writes logs/fleetd-log-unreadable.json. Ticket ids, reason codes
-    and file base names only; a file whose pid is gone is ignored. Never
-    raises.
+
+def fleetd_pidfile_pid() -> Optional[int]:
+    """The pid on line 1 of fleetd's pidfile, when that process is alive.
+
+    The places a fleetd keeps its pidfile, in its own order: FLEETD_PIDFILE,
+    the control directory (FLEET_CONTROL_STATE_DIR), the private scratch
+    directory (TICKET_TMP_DIR, else /tmp/ticket-auto-<uid>). A fleetd
+    started with another `--pidfile` is not found, and its state file is
+    then not shown. The pidfile is read as a regular file, no link
+    followed. Never raises.
+    """
+    candidates = []
+    named = os.environ.get("FLEETD_PIDFILE") or ""
+    if named:
+        candidates.append(named)
+    control = os.environ.get("FLEET_CONTROL_STATE_DIR") or ""
+    if control.startswith("/"):
+        candidates.append(os.path.join(control, "fleetd.pid"))
+    scratch = os.environ.get("TICKET_TMP_DIR") or f"/tmp/ticket-auto-{os.geteuid()}"
+    candidates.append(os.path.join(scratch, "fleetd.pid"))
+    for path in candidates:
+        try:
+            with open_regular(path, follow=False, encoding="utf-8") as fh:
+                first = fh.read(64).split("\n", 1)[0].strip()
+            if not (first.isascii() and first.isdigit() and len(first) <= 10):
+                continue
+            pid = int(first)
+            if pid <= 0:
+                continue
+            if not os.path.isdir(f"/proc/{pid}"):
+                try:
+                    os.kill(pid, 0)
+                except PermissionError:
+                    pass
+                except OSError:
+                    continue
+            return pid
+        except (OSError, ValueError):
+            continue
+    return None
+
+
+def fleetd_log_unreadable_alert(workspace: str) -> Optional[str]:
+    """One alert line when the running fleetd holds tickets because it
+    cannot read a log file (LOG_UNREADABLE), else None.
+
+    fleetd writes logs/fleetd-log-unreadable.json. The file is in a
+    directory a worker can write, so it is read as data: a regular file
+    (no link followed, no wait on a FIFO) of at most 256 KiB, whose `pid`
+    is the pid in fleetd's own pidfile (any other live pid is not enough).
+    Ticket ids (at most 64 characters), reason codes and file base names of
+    a fixed shape only. Never raises.
     """
     try:
         path = os.path.join(workspace, "logs", "fleetd-log-unreadable.json")
-        with open(path, encoding="utf-8") as fh:
-            data = json.load(fh)
+        with open_regular(path, follow=False, encoding="utf-8") as fh:
+            text = fh.read(_STATE_FILE_LIMIT + 1)
+        if len(text) > _STATE_FILE_LIMIT:
+            return None
+        data = json.loads(text)
         pid = data.get("pid")
         if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
             return None
-        if not os.path.isdir(f"/proc/{pid}"):
-            try:
-                os.kill(pid, 0)
-            except PermissionError:
-                pass
-            except OSError:
-                return None
-        tid_ok = re.compile(r"^[A-Za-z0-9_-]+$")
-        reason_ok = re.compile(r"^[a-z-]+$")
-        name_ok = re.compile(r"^[A-Za-z0-9._-]+$")
+        if pid != fleetd_pidfile_pid():
+            return None
+        tid_ok = re.compile(r"[A-Za-z0-9_-]{1,64}")
+        reason_ok = re.compile(r"[a-z-]{1,32}")
+        name_ok = re.compile(r"[A-Za-z0-9._-]{1,160}")
         shown = []
         oversize = False
         for row in data.get("held") or []:
@@ -629,10 +703,10 @@ def fleetd_log_unreadable_alert(workspace: str) -> Optional[str]:
             tid = str(row.get("tid") or "")
             reason = str(row.get("reason") or "")
             name = str(row.get("file") or "")
-            if not (tid_ok.match(tid) and reason_ok.match(reason)):
+            if not (tid_ok.fullmatch(tid) and reason_ok.fullmatch(reason)):
                 continue
             oversize = oversize or reason == "oversize"
-            if name_ok.match(name):
+            if name_ok.fullmatch(name):
                 shown.append(f"{tid} {name} ({reason})")
             else:
                 shown.append(f"{tid} ({reason})")

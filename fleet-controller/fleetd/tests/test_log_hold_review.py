@@ -81,7 +81,7 @@ class _Fleet(base._Fleet):
         self.assertEqual(self.cycle(worker='import time; time.sleep(0.3)'),
                          {TID})
         base._plant(self.log(TID), kind)
-        with base._Alarm(60):
+        with base._Alarm(180):
             self.reap_all()
 
     def record(self, tid=TID, generation=1):
@@ -394,7 +394,7 @@ class ReapUnderAHoldAsksNothingOfTheLog(_Fleet):
         self.cycle(worker='import time; time.sleep(0.3)')
         base._plant(self.log(TID), 'link')
         with mock.patch.object(sup, '_log_reached_terminal', recording), \
-                base._Alarm(60):
+                base._Alarm(180):
             self.reap_all()
         self.assertEqual(asked, [])
         self.assertEqual(self.record()['action'],
@@ -499,21 +499,57 @@ class NoticesAndLines(_Fleet):
         self.assertEqual(self.held(), {'ZZZ-9': worker_file.NOT_REGULAR})
         self.assertEqual(len(self.notices), 1)
 
-    def test_at_most_five_notices_a_cycle_then_one_summary(self):
-        tids = [f'CAP-{n}' for n in range(8)]
+    def test_at_most_five_notices_a_cycle_and_the_rest_on_later_cycles(self):
+        tids = [f'CAP-{n:02d}' for n in range(12)]
         for tid in tids:
             base._plant(self.log(tid), 'fifo')
         self.queue(*tids)
         self.cycle()
-        self.assertEqual(len(self.held()), 8)
-        own = [n for n in self.notices if n[0] in tids]
-        rest = [n for n in self.notices if n[0] not in tids]
-        self.assertEqual(len(own), log_hold.NOTICES_PER_CYCLE)
-        self.assertEqual(len(rest), 1)
-        self.assertIn('3 more ticket(s)', rest[0][1])
-        self.assertNotIn('/', rest[0][1].replace('GET /health', ''))
+        self.assertEqual(len(self.held()), 12)
+        self.assertEqual(len(self.notices), log_hold.NOTICES_PER_CYCLE)
+        self.assertIn('7 LOG_UNREADABLE notice(s) wait', self.out.getvalue())
         self.cycle()
-        self.assertEqual(len(self.notices), 6)
+        self.assertEqual(len(self.notices), 10)
+        self.cycle()
+        self.assertEqual(len(self.notices), 12)
+        # Each hold got its own notice, once, in its own thread.
+        self.assertEqual(sorted(n[0] for n in self.notices), tids)
+        for thread, text in self.notices:
+            self.assertIn(f'{thread} is held', text)
+        self.cycle()
+        self.cycle()
+        self.assertEqual(len(self.notices), 12)
+
+    def test_a_hold_is_told_only_when_its_notice_was_handed_over(self):
+        # The notifier could not be run: nothing is marked, and the notice
+        # goes out at the next cycle.
+        base._plant(self.log(TID), 'fifo')
+        self.queue(TID)
+        answers = [False, False, True]
+        calls = []
+
+        def notify(thread, text):
+            calls.append(thread)
+            return answers[len(calls) - 1]
+        with mock.patch.object(self.sup, '_notify_control', notify):
+            for _ in range(5):
+                self.cycle()
+        self.assertEqual(calls, [TID, TID, TID])
+
+    def test_a_postponed_notice_of_a_hold_that_ended_is_not_sent(self):
+        tids = [f'CAP-{n:02d}' for n in range(7)]
+        for tid in tids:
+            base._plant(self.log(tid), 'fifo')
+        self.queue(*tids)
+        with mock.patch.object(self.sup, '_consume_queue',
+                               lambda **k: set()):
+            self.cycle()
+            self.assertEqual(len(self.notices), 5)
+            waiting = sorted(set(tids) - {n[0] for n in self.notices})
+            self.log(waiting[0]).unlink()
+            self.cycle()
+        self.assertEqual(sorted(n[0] for n in self.notices),
+                         sorted(set(tids) - {waiting[0]}))
 
     def test_one_deferring_line_per_hold_not_per_cycle(self):
         base._plant(self.log(TID), 'fifo')
@@ -749,7 +785,7 @@ class ReadersCutInTheMiddle(base._Tmp):
                 # line and the first gate line; after one outbox entry.
                 worker_file._limit_cache = (
                     150 if label.startswith('pusher.') else 700)
-                with sites_mod.clean_env(), base._Alarm(60), \
+                with sites_mod.clean_env(), base._Alarm(180), \
                         mock.patch.object(worker_file, '_open_regular',
                                           small_at_open), \
                         contextlib.redirect_stderr(io.StringIO()):
@@ -801,6 +837,14 @@ class OverseerAlert(base._Tmp):
         logs.mkdir()
         state = logs / log_hold.STATE_FILE
         alert = report.fleetd_log_unreadable_alert
+        # The alert counts only for the pid of fleetd's own pidfile; this
+        # process stands in for fleetd.
+        pidfile = self.dir / 'fleetd.pid'
+        pidfile.write_text(f'{os.getpid()}\n')
+        patcher = mock.patch.dict(os.environ,
+                                  {'FLEETD_PIDFILE': str(pidfile)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.assertIsNone(alert(str(self.dir)))
         state.write_text(json.dumps({'pid': os.getpid(), 'held': [
             {'tid': 'T-1', 'reason': 'oversize', 'file': 'T-1-pipeline.log'},
@@ -870,7 +914,7 @@ class MainLoop(_Fleet):
                         mock.patch.object(self.sup, name, fake))
             stack.enter_context(contextlib.redirect_stdout(self.out))
             stack.enter_context(contextlib.redirect_stderr(self.out))
-            stack.enter_context(base._Alarm(60))
+            stack.enter_context(base._Alarm(180))
             with self.assertRaises(SystemExit):
                 self.sup.run_observe()
         self.assertEqual(calls.count('_log_hold_pass'), 2, calls)

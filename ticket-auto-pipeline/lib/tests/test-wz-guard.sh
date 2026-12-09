@@ -16,8 +16,13 @@
 #      FIFO does not block.
 #   5. A pipeline log that is a link or a FIFO is not written to (exit 1);
 #      the link's target is unchanged.
-#   6. No wz_guard (an older log-dir.sh loaded first): nothing is read or
-#      written, and the message says what to update.
+#   6. No wz_guard (an older log-dir.sh beside the libs, or none): plog.sh
+#      writes nothing and says what to update; manifest-read.sh makes the
+#      link check itself, so an ordinary manifest is read ("cannot check"
+#      is never "no manifest") and a linked one is still refused.
+#   7. `wz_guard <path> read` also refuses a regular file with no read
+#      permission; plain wz_guard does not, so an unreadable manifest stays
+#      "cannot read" (exit 2).
 #
 # Run: bash ticket-auto-pipeline/lib/tests/test-wz-guard.sh
 
@@ -226,12 +231,41 @@ else
 fi
 rc=0
 out=$(REPOS_ROOT="$REPOS" bash -c 'source "$1"; get_ticket_manifest_field TST-1 stage' _ "$OLD/manifest-read.sh" 2>"$TMP/err") || rc=$?
-expect "6: manifest read without the guard: exit 1, nothing read" "1|" "$rc|$out"
-if grep -q 'wz_guard not found' "$TMP/err" && grep -q 'Update ticket-auto-pipeline' "$TMP/err"; then
-  pass "6: the message names the missing function and the fix"
-else
-  fail "6: the message names the missing function and the fix" "$(cat "$TMP/err")"
-fi
+expect "6: manifest read without the guard: an ordinary manifest is read" "0|Ready" "$rc|$out"
+# The same with no log-dir.sh at all beside manifest-read.sh (a partial copy).
+PART="$TMP/partlib"
+mkdir "$PART"
+cp "$LIB_DIR/manifest-read.sh" "$PART/"
+rc=0
+out=$(REPOS_ROOT="$REPOS" bash -c 'source "$1"; get_ticket_manifest_field TST-1 stage' _ "$PART/manifest-read.sh" 2>"$TMP/err") || rc=$?
+expect "6: manifest-read.sh copied alone: an ordinary manifest is read" "0|Ready" "$rc|$out"
+rc=0
+REPOS_ROOT="$REPOS" bash -c 'source "$1"; ticket_manifest_exists TST-1' _ "$PART/manifest-read.sh" 2>/dev/null || rc=$?
+expect "6: manifest-read.sh copied alone: the manifest exists" "0" "$rc"
+# A linked manifest is refused by the lib's own check in both layouts.
+mk_manifest TST-6 EPIC-6
+M6="$REPOS/.ticket-auto/initiatives/EPIC-6/tickets/TST-6/planner/manifest.json"
+mv "$M6" "$TMP/m6-real.json"
+ln -s "$TMP/m6-real.json" "$M6"
+for lib in "$OLD" "$PART"; do
+  rc=0
+  out=$(REPOS_ROOT="$REPOS" timeout 20 bash -c 'source "$1"; get_ticket_manifest_field TST-6 stage' _ "$lib/manifest-read.sh" 2>"$TMP/err") || rc=$?
+  expect "6: ${lib##*/}: a linked manifest is no manifest" "1|" "$rc|$out"
+  if grep -q 'manifest-read: refused (symbolic link)' "$TMP/err"; then
+    pass "6: ${lib##*/}: one line says why"
+  else
+    fail "6: ${lib##*/}: one line says why" "$(cat "$TMP/err")"
+  fi
+  rc=0
+  REPOS_ROOT="$REPOS" bash -c 'source "$1"; ticket_manifest_exists TST-6' _ "$lib/manifest-read.sh" 2>/dev/null || rc=$?
+  expect "6: ${lib##*/}: a linked manifest does not exist" "1" "$rc"
+done
+rm -f "$M6"
+mkfifo "$M6"
+rc=0
+out=$(REPOS_ROOT="$REPOS" timeout 20 bash -c 'source "$1"; get_ticket_manifest_field TST-6 stage' _ "$PART/manifest-read.sh" 2>/dev/null) || rc=$?
+expect "6: partlib: a FIFO manifest is no manifest, and does not block" "1|" "$rc|$out"
+rm -f "$M6"
 rc=0
 bash "$OLD/plog.sh" --log-file "$TMP/old-pipeline.log" META note info x 2>"$TMP/err" || rc=$?
 expect "6: plog without the guard: exit 1" "1" "$rc"
@@ -246,6 +280,36 @@ rc=0
 out=$(REPOS_ROOT="$REPOS" bash -c 'source "$1"; source "$2"; get_ticket_manifest_field TST-1 stage' _ \
   "$OLD/log-dir.sh" "$LIB_DIR/manifest-read.sh" 2>/dev/null) || rc=$?
 expect "6: an older log-dir.sh loaded first: this lib's own is loaded" "0|Ready" "$rc|$out"
+
+echo "7. wz_guard <path> read"
+guard_read() { timeout 20 bash -c 'source "$1"; wz_guard "$2" read' _ "$LIB_DIR/log-dir.sh" "$1"; }
+rc=0
+guard_read "$TMP/file" 2>/dev/null || rc=$?
+expect "7: a readable regular file passes" "0" "$rc"
+rc=0
+guard_read "$TMP/none" 2>/dev/null || rc=$?
+expect "7: a missing path passes" "0" "$rc"
+rc=0
+guard_read "$TMP/link-file" 2>/dev/null || rc=$?
+expect "7: a link is refused" "1" "$rc"
+if [ "$(id -u)" != "0" ]; then
+  echo "body" >"$TMP/noread"
+  chmod 000 "$TMP/noread"
+  rc=0
+  guard_read "$TMP/noread" 2>"$TMP/err" || rc=$?
+  expect "7: no read permission: refused in read mode" "1" "$rc"
+  expect "7: one stderr line" "1" "$(wc -l <"$TMP/err" | tr -d ' ')"
+  rc=0
+  guard "$TMP/noread" 2>/dev/null || rc=$?
+  expect "7: no read permission: plain wz_guard passes" "0" "$rc"
+  # ... so a manifest that cannot be opened stays "cannot read", exit 2.
+  mk_manifest TST-7 EPIC-7
+  chmod 000 "$REPOS/.ticket-auto/initiatives/EPIC-7/tickets/TST-7/planner/manifest.json"
+  expect "7: an unreadable manifest is exit 2, not no manifest" "2|" "$(read_field real get_ticket_manifest_field TST-7 stage)"
+  chmod 600 "$REPOS/.ticket-auto/initiatives/EPIC-7/tickets/TST-7/planner/manifest.json" "$TMP/noread"
+else
+  echo "  SKIP 5 no-read-permission cases (root reads every file)"
+fi
 
 echo ""
 echo "wz-guard: ${PASS} passed, ${FAIL} failed"
