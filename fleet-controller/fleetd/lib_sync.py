@@ -96,9 +96,10 @@ def _check(root, timeout, home, env):
                 stderr=subprocess.DEVNULL, env=child_env, text=True,
                 start_new_session=True),
             # The check keeps the home copy in step, also with
-            # `FLEET_SCRIPT_ROOT` set (helpers of the modules that have not
-            # moved to `helper.py` still read sibling files there), so its
-            # environment is the same in both layouts.
+            # `FLEET_SCRIPT_ROOT` set (fleet-controller's own scripts, which
+            # fleetd runs from its install folder, still source pipeline
+            # files there, and so do the workers), so its environment is
+            # the same in both layouts.
             env, apply_root=False)
     except OSError as exc:
         return ('error', [], f'{type(exc).__name__}: {exc}')

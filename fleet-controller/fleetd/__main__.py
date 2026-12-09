@@ -179,7 +179,10 @@ def script_root_gate(environ=None):
     time. Not covered by `FLEET_STARTUP_ENV_CHECK=false`.
 
     Set and usable: one stderr line saying the setting is incomplete in
-    this version (`helper.INCOMPLETE_NOTICE`), and the start goes on.
+    this version (`helper.INCOMPLETE_NOTICE`), and the start goes on. Every
+    fleetd module starts its helpers through the call point now; the line
+    stays because fleet-controller's own scripts still read pipeline files
+    from outside the root (`tests/test_script_root_supervisor.py`).
     """
     refusal = _helper.script_root_refusal(environ)
     if refusal is None:

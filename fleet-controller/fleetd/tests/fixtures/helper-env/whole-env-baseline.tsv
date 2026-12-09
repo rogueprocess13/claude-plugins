@@ -1,0 +1,14 @@
+# module<TAB>count of whole-environment copies in fleetd/<module>. The forms
+# counted are listed at the top of fleetd/tests/test_helper_env_static.py.
+# Only fleetd/helper.py and fleetd/worker_env.py may hold one; these are the
+# sites that existed when the rule was made. The file only shrinks: a count
+# above its line fails, and a count below its line fails too ("lower the
+# baseline line"), so lower a line in the change that moves a site to
+# helper.environ_with, and remove it at zero.
+__main__.py	2
+gate_hold.py	3
+orchestration.py	4
+phase_dispatch.py	2
+preamble.py	1
+pusher.py	1
+router_step.py	1
