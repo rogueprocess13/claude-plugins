@@ -23,15 +23,19 @@
 #     plugin; with the setting set it reads them from here).
 #   - ticket-retro/templates/auto-retro-finding.md (the post-mortem's issue
 #     template; the hook does not copy it);
-#   - pipeline-version: one line, the version of the source. fleetd refuses
-#     a root without it or with a version below the ticket-auto-pipeline
-#     line of fleet-controller's requires.tsv.
+#   - pipeline-version: one line, the version of the source, written last,
+#     after the copy was found whole. fleetd refuses a root without it or
+#     with a version below the ticket-auto-pipeline line of
+#     fleet-controller's requires.tsv, so a build that stopped half way
+#     leaves a folder fleetd does not accept.
 #
 # Source: --from, else the folder lib/plugin-root.sh names for
 # ticket-auto-pipeline (a checkout's sibling, else the install record's
 # newest entry). Never the home copy. A source whose version is below the
 # ticket-auto-pipeline line of fleet-controller's requires.tsv is refused:
-# its scripts would be copied whole and still read the home folder.
+# its scripts would be copied whole and still read the home folder. So is a
+# version that is not three numbers, and every source when requires.tsv
+# names no minimum. Each of these is refused before anything is written.
 #
 # Rules:
 #   - It writes inside <target> and nowhere else.
@@ -100,13 +104,14 @@ case "$_target" in
 *) _die "the target must be an absolute path" ;;
 esac
 [ "$_target" != "/" ] || _die "the target must not be /"
-case "$_target/" in
-*//* | */./* | */../*)
-  _die "the target must be a plain absolute path: no \"..\", no \".\" and no empty part (\"//\", a trailing \"/\" apart)"
-  ;;
-esac
+# One trailing slash is allowed and dropped; any other empty part is not.
 _target="${_target%/}"
 [ -n "$_target" ] || _die "the target must not be /"
+case "$_target/" in
+*//* | */./* | */../*)
+  _die "the target must be a plain absolute path: no \"..\", no \".\" and no empty part (\"//\"; one trailing \"/\" is allowed)"
+  ;;
+esac
 _parent="$(dirname "$_target")"
 [ -d "$_parent" ] || _die "the target's parent folder does not exist"
 _phys="$(cd -P -- "$_parent" 2>/dev/null && pwd -P)" || _die "the target's parent folder cannot be entered"
@@ -130,14 +135,12 @@ grep -q '"name"[[:space:]]*:[[:space:]]*"ticket-auto-pipeline"' "$_src/.claude-p
   _die "the source folder is not a ticket-auto-pipeline plugin folder (no .claude-plugin/plugin.json with that name)"
 [ -f "$_src/hooks/lib-sync.sh" ] || _die "the source folder has no hooks/lib-sync.sh"
 _version="$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$_src/.claude-plugin/plugin.json" | head -1)"
-case "$_version" in
-*[!0-9.]* | "" | .* | *. | *..*) _die "the source folder's plugin.json names no version" ;;
-esac
+[ -n "$_version" ] || _die "the source folder's plugin.json names no version"
 # The minimum is read in one place: fleetd/script_root.py, from requires.tsv.
-_minimum="$(python3 -B "$_own/fleetd/script_root.py" minimum 2>/dev/null)" || _minimum=""
-if ! python3 -B "$_own/fleetd/script_root.py" source-version "$_version" >/dev/null 2>&1; then
-  _die "the source is ticket-auto-pipeline $_version; this fleet-controller needs ${_minimum:-a later version} or later (requires.tsv). Its scripts would still read the home folder when run from the root. Update the pipeline, or name a newer folder with --from"
-fi
+# It answers with the reason when the source cannot be used: no minimum can
+# be read, the version is not three numbers, or it is below the minimum.
+_why="$(python3 -B "$_own/fleetd/script_root.py" source-version "$_version" 2>/dev/null)" ||
+  _die "${_why:-the version of the source could not be checked}. Nothing was written"
 
 # ── Places a worker writes, or that must not be built into ───────────────────
 # _zone <what> <folder>: refuse a target that is the folder or inside it.
@@ -200,7 +203,6 @@ cp -p "$_src/agents/"*.md "$_target/agents/" || _die "cannot copy agents/*.md"
 cp -p "$_src/mcp/playwright.json" "$_target/mcp/" || _die "cannot copy mcp/playwright.json"
 cp -p "$_src/skills/ticket-retro/templates/auto-retro-finding.md" "$_target/ticket-retro/templates/" ||
   _die "cannot copy the post-mortem's issue template"
-printf '%s\n' "$_version" >"$_target/pipeline-version" || _die "cannot write pipeline-version"
 chmod -R go-w "$_target" || _die "cannot remove the group and other write bits"
 
 # ── Every file is there, with the source's bytes ─────────────────────────────
@@ -236,6 +238,13 @@ for _f in "$_src"/agents/*.md; do
 done
 _same "$_src/mcp/playwright.json" "mcp/playwright.json"
 _same "$_src/skills/ticket-retro/templates/auto-retro-finding.md" "ticket-retro/templates/auto-retro-finding.md"
+
+# ── The seal ─────────────────────────────────────────────────────────────────
+# pipeline-version is written last, after the copy was found whole: fleetd
+# refuses a root without it, so a build that stopped above leaves a folder
+# fleetd does not accept.
+printf '%s\n' "$_version" >"$_target/pipeline-version" || _die "cannot write pipeline-version"
+chmod go-w "$_target/pipeline-version" || _die "cannot remove the group and other write bits"
 
 # ── The check fleetd makes at start ──────────────────────────────────────────
 _missing="$(python3 -B "$_own/fleetd/script_root.py" check "$_target")"

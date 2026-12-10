@@ -314,6 +314,7 @@ test-lib:
 	# lib-sync-check.sh and hooks/sync-contract.sh are byte-identical in every plugin that ships them
 	bash scripts/tests/test-shared-copies.sh
 	bash scripts/tests/test-no-eval-source.sh
+	bash scripts/tests/test-script-root-path-rule.sh
 	# a plugin update end to end, all four plugins, in a fake HOME (installed-root-resolution A6)
 	bash scripts/tests/test-plugin-update-e2e.sh
 	CLAUDE_SKILLS_LIB="$(CURDIR)/ticket-auto-pipeline/lib" \

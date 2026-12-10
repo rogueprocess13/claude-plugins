@@ -180,6 +180,10 @@ for args in "" "--from" "--from $PIPELINE" "--from $PIPELINE a b" "--other $WORK
   build -- $args
   [ $? -eq 2 ] || fail "usage: '$args' is not exit 2"
 done
+# One trailing slash is allowed (the refusal's own words).
+build -- --from "$PIPELINE" "$WORK/out/slash/"
+[ $? -eq 0 ] && [ -f "$WORK/out/slash/pipeline-version" ] || fail "a target with one trailing slash was not built: $(head -1 "$WORK/stderr")"
+refused "target with two trailing slashes" "must be a plain absolute path" "$WORK/out/slash2" -- --from "$PIPELINE" "$WORK/out/slash2//"
 # An empty folder that exists is built into.
 mkdir "$WORK/out/empty"
 build -- --from "$PIPELINE" "$WORK/out/empty"
@@ -225,6 +229,11 @@ for old in "${minimum%.*}.$((${minimum##*.} - 1))" "0.99.9"; do
   sed -i.bak "s/\"version\"[[:space:]]*:[[:space:]]*\"[^\"]*\"/\"version\": \"$old\"/" "$OLD/.claude-plugin/plugin.json"
   refused "old source $old" "needs $minimum or later" "$WORK/out/old" -- --from "$OLD" "$WORK/out/old"
 done
+# A version that is not three numbers is refused before anything is written.
+for old in "1.2" "${minimum%.*}" "9.9.9.9" "v9.9.9" "9.9.x"; do
+  sed -i.bak "s/\"version\"[[:space:]]*:[[:space:]]*\"[^\"]*\"/\"version\": \"$old\"/" "$OLD/.claude-plugin/plugin.json"
+  refused "source version $old" "not three numbers" "$WORK/out/old" -- --from "$OLD" "$WORK/out/old"
+done
 sed -i.bak "s/\"version\"[[:space:]]*:[[:space:]]*\"[^\"]*\"/\"version\": \"$minimum\"/" "$OLD/.claude-plugin/plugin.json"
 build -- --from "$OLD" "$WORK/out/atmin"
 [ $? -eq 0 ] || fail "old source: a source at the minimum itself was refused: $(head -1 "$WORK/stderr")"
@@ -257,7 +266,15 @@ case "$(gate)" in
 SCRIPT_ROOT_INCOMPLETE*"ticket-flow/dispatch-table.json (not valid JSON)"*) ;;
 *) fail "table: fleetd does not refuse a dispatch table that is not JSON: $(gate)" ;;
 esac
+for text in '[]' '"x"' '{}' '{"steps": []}'; do
+  printf '%s\n' "$text" >"$AGED/ticket-flow/dispatch-table.json"
+  case "$(gate)" in
+  SCRIPT_ROOT_INCOMPLETE*"ticket-flow/dispatch-table.json (valid JSON, but not a dispatch table"*) ;;
+  *) fail "table: fleetd does not refuse a dispatch table that is $text: $(gate)" ;;
+  esac
+done
 cp "$WORK/table.keep" "$AGED/ticket-flow/dispatch-table.json"
+[ -z "$(gate)" ] || fail "table: the real table is refused after it was put back: $(gate)"
 [ -z "$(gate FLEET_BOARD_DRIVERS=)" ] || fail "drivers: an empty FLEET_BOARD_DRIVERS is refused on a whole root: $(gate FLEET_BOARD_DRIVERS=)"
 mv "$AGED/lib/board-drivers/linear.sh" "$WORK/linear.keep"
 case "$(gate FLEET_BOARD_DRIVERS=)" in
@@ -265,6 +282,9 @@ SCRIPT_ROOT_INCOMPLETE*lib/board-drivers/linear.sh*) ;;
 *) fail "drivers: an empty FLEET_BOARD_DRIVERS does not need linear.sh (outbox-drain.sh reads it as linear): $(gate FLEET_BOARD_DRIVERS=)" ;;
 esac
 [ -z "$(gate FLEET_BOARD_DRIVERS=recorder)" ] || fail "drivers: recorder alone needs linear.sh: $(gate FLEET_BOARD_DRIVERS=recorder)"
+# A value that is not empty and yields no name is no driver, as in
+# outbox-drain.sh (its default is for an empty value only) and in pusher.py.
+[ -z "$(gate "FLEET_BOARD_DRIVERS= , ")" ] || fail "drivers: ' , ' asks for a driver file: $(gate "FLEET_BOARD_DRIVERS= , ")"
 mv "$WORK/linear.keep" "$AGED/lib/board-drivers/linear.sh"
 out="$(gate FLEET_BOARD_DRIVERS=linear,../evil)"
 case "$out" in
@@ -272,7 +292,32 @@ SCRIPT_ROOT_INCOMPLETE*FLEET_BOARD_DRIVERS*"not a plain name"*) ;;
 *) fail "drivers: a driver name that is not a plain name is not refused: $out" ;;
 esac
 case "$out" in *evil*) fail "drivers: the refusal prints the setting's value: $out" ;; esac
-[ "$fails" -eq "$before" ] && echo "PASS: an older source is refused before anything is written; fleetd refuses an old or unmarked root, a table that is not JSON and a driver name that is not plain"
+# No minimum that can be read: the build and fleetd both refuse (never a
+# pass). An installed fleet-controller copy whose requires.tsv is gone, has
+# no pipeline line, or holds a version that is not three numbers.
+NOMIN="$WORK/nomin/fleet-controller"
+mkdir -p "$NOMIN"
+cp -R "$FLEET/bin" "$FLEET/lib" "$FLEET/fleetd" "$FLEET/.claude-plugin" "$NOMIN/"
+rm -rf "$NOMIN/lib/tests" "$NOMIN/fleetd/tests"
+nomin=0
+for text in "-" "# nothing" "ticket-auto-pipeline	1.2" "other-plugin	1.0.0"; do
+  rm -f "$NOMIN/requires.tsv"
+  [ "$text" = "-" ] || printf '%s\n' "$text" >"$NOMIN/requires.tsv"
+  env -i PATH="$PATH" HOME="$WORK/home" LANG=C TICKET_TMP_DIR="$WORK/scratch" \
+    bash "$NOMIN/bin/fleet-script-root-build.sh" --from "$PIPELINE" "$WORK/out/nomin" >"$WORK/stdout" 2>"$WORK/stderr" </dev/null
+  rc=$?
+  [ "$rc" -eq 1 ] && grep -q 'requires.tsv (it names no ticket-auto-pipeline minimum' "$WORK/stderr" ||
+    fail "no minimum ($text): the build is not refused with the reason (rc=$rc): $(head -1 "$WORK/stderr")"
+  [ ! -e "$WORK/out/nomin" ] || fail "no minimum ($text): the target was created"
+  out="$(env -i PATH="$PATH" HOME="$WORK/home" FLEET_SCRIPT_ROOT="$AGED" python3 -B "$NOMIN/fleetd/helper.py" script-root)"
+  case "$out" in
+  SCRIPT_ROOT_INCOMPLETE*"requires.tsv (it names no ticket-auto-pipeline minimum"*) ;;
+  *) fail "no minimum ($text): fleetd accepts a root whose age it cannot tell: $out" ;;
+  esac
+  nomin=$((nomin + 1))
+done
+[ "$nomin" -eq 4 ] || fail "no minimum: $nomin of 4 cases ran"
+[ "$fails" -eq "$before" ] && echo "PASS: an older source, a version that is not three numbers and a missing minimum are refused before anything is written; fleetd refuses an old or unmarked root, an unknown minimum, a table that is not a dispatch table and a driver name that is not plain"
 
 # ── 5c. A source with files the hook cannot copy ─────────────────────────────
 before=$fails
@@ -287,6 +332,16 @@ else
   grep -q 'the copy is not whole' "$WORK/stderr" || fail "half copy: stderr does not say the copy is not whole: $(head -1 "$WORK/stderr")"
   grep -Eq 'lib/(fence-check|ticket-tmp|plugin-cache)\.sh' "$WORK/stderr" || fail "half copy: no file is named: $(head -1 "$WORK/stderr")"
   ! grep -q '^Built' "$WORK/stdout" || fail "half copy: the output says Built"
+  # The leftover is not a root: pipeline-version is written last.
+  [ -d "$WORK/out/half" ] || fail "half copy: no leftover folder to look at (the case shows nothing)"
+  [ ! -e "$WORK/out/half/pipeline-version" ] || fail "half copy: the leftover holds pipeline-version"
+  left="$(python3 -B "$FLEET/fleetd/script_root.py" check "$WORK/out/half")" && fail "half copy: fleetd's check accepts the leftover"
+  grep -q '^pipeline-version ' <<<"$left" || fail "half copy: the check does not name pipeline-version: $left"
+  out="$(env -i PATH="$PATH" HOME="$WORK/home" FLEET_SCRIPT_ROOT="$WORK/out/half" python3 -B "$FLEET/fleetd/helper.py" script-root)"
+  case "$out" in
+  SCRIPT_ROOT_INCOMPLETE*) ;;
+  *) fail "half copy: fleetd would start on the leftover: $out" ;;
+  esac
   # A file of ticket-flow with other bytes in the target cannot be made
   # through the hook; a file missing from a folder this script copies can.
   chmod 000 "$OLD/skills/ticket-flow/flow.sh"
@@ -294,6 +349,7 @@ else
   rc=$?
   chmod 755 "$OLD/skills/ticket-flow/flow.sh"
   [ "$rc" -eq 1 ] && grep -q 'ticket-flow/flow.sh' "$WORK/stderr" || fail "half copy: an unreadable ticket-flow/flow.sh is not exit 1 with its name (rc=$rc): $(head -1 "$WORK/stderr")"
+  [ ! -e "$WORK/out/half2/pipeline-version" ] || fail "half copy: the second leftover holds pipeline-version"
 fi
 [ "$fails" -eq "$before" ] && echo "PASS: a source the hook could not copy whole is exit 1 with a file named, never Built"
 

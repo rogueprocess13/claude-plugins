@@ -64,7 +64,8 @@ def _plant(folder, label):
                         ('ticket-flow', 'flow.sh')):
         (folder / skill).mkdir()
         (folder / skill / name).write_text(line % (label, name))
-    (folder / 'ticket-flow' / 'dispatch-table.json').write_text('{}\n')
+    (folder / 'ticket-flow' / 'dispatch-table.json').write_text(
+        '{"steps": [{}]}\n')
     return lib
 
 

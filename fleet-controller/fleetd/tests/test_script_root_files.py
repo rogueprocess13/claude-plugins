@@ -65,7 +65,8 @@ class _Root(unittest.TestCase):
 
     def _blank(self, path):
         """An empty file; the dispatch table must still be JSON."""
-        path.write_text('{}' if path.name.endswith('.json') else '')
+        path.write_text('{"steps": [{}]}' if path.name.endswith('.json')
+                        else '')
 
     def _linear(self):
         (self.root / 'lib' / 'board-drivers').mkdir(exist_ok=True)
@@ -209,6 +210,15 @@ class TrustRules(_Root):
             parents_below=self.tmp)
         self.assertEqual(found, ['it is inside a temporary folder'])
 
+    def test_a_place_is_named_once(self):
+        # A temporary folder inside another one is two zones, one text.
+        zones = [('a temporary folder', str(self.tmp)),
+                 ('a temporary folder', str(self.root.parent)),
+                 ('REPOS_ROOT', str(self.root.parent))]
+        self.assertEqual(self.problems(zones=zones),
+                         ['it is inside a temporary folder',
+                          'it is inside REPOS_ROOT'])
+
     def test_one_text_with_a_count_and_never_an_exception(self):
         os.chmod(self.root, 0o775)
         os.chmod(self.root / 'lib', 0o775)
@@ -324,12 +334,19 @@ class Completeness(_Root):
 
     def test_an_empty_driver_setting_is_linear(self):
         # `outbox-drain.sh` reads an empty value as its default.
-        for value in ('', ' ', ','):
+        # A value that is not empty and yields no name is no driver, as in
+        # `outbox-drain.sh` (its default is for an empty value only; a name
+        # made of spaces has no script and is skipped) and in `pusher.py`.
+        for value in ('', ' ', ',', ' , ', ',,'):
             with self.subTest(value=value):
                 want = (['lib/board-drivers/linear.sh'] if not value
                         else [])
                 self.assertEqual(script_root.driver_files(
                     {'FLEET_BOARD_DRIVERS': value}), want)
+                self.assertIsNone(script_root.driver_problem(
+                    {'FLEET_BOARD_DRIVERS': value}))
+        self.assertEqual(script_root.script_root_missing(
+            self.root, {'FLEET_BOARD_DRIVERS': ' , '}), [])
         self.assertEqual(
             script_root.script_root_missing(
                 self.root, {'FLEET_BOARD_DRIVERS': ''}),
@@ -364,8 +381,21 @@ class Completeness(_Root):
                 _code, _setting, message = script_root.incomplete_refusal(
                     self._env())
                 self.assertIn(helper.DISPATCH_TABLE_IN_ROOT, message)
-        table.write_text('[]')
+        # Valid JSON of another shape: fleetd could load no step from it.
+        for text in ('[]', '"x"', '{}', '7', 'null', '{"steps": {}}',
+                     '{"steps": []}', '{"steps": "x"}', '[{"steps": [1]}]'):
+            with self.subTest(text=text):
+                table.write_text(text)
+                missing = script_root.script_root_missing(self.root, {})
+                self.assertEqual(len(missing), 1, missing)
+                self.assertTrue(missing[0].startswith(
+                    helper.DISPATCH_TABLE_IN_ROOT), missing)
+                self.assertIn('not a dispatch table', missing[0])
+        table.write_text('{"steps": [{"id": "STEP_1"}]}')
         self.assertEqual(script_root.script_root_missing(self.root, {}), [])
+        table.write_text('[' * 100000)
+        self.assertEqual(len(script_root.script_root_missing(self.root, {})),
+                         1)
 
     def test_the_minimum_is_the_line_of_requires_tsv(self):
         lines = [line.split('\t') for line in
@@ -388,7 +418,19 @@ class Completeness(_Root):
                  '0.99.9': 'needs 0.203.0 or later',
                  '': 'does not hold a version',
                  'v0.203.0': 'does not hold a version',
-                 '0.203': 'does not hold a version'}
+                 '0.203': 'does not hold a version',
+                 '1.2': 'does not hold a version',
+                 '0.203.0.1': 'does not hold a version',
+                 '0.203.0\nx': 'does not hold a version',
+                 # Digits that are not ASCII, and a part too long to be a
+                 # version: not a version, and no exception.
+                 '\u0660.\u0662\u0660\u0663.\u0660':
+                     'does not hold a version',
+                 '\uff10.\uff12\uff10\uff13.\uff10':
+                     'does not hold a version',
+                 '0.' + '9' * 5000 + '.0': 'does not hold a version',
+                 '0.1234567890.0': 'does not hold a version',
+                 '0.123456789.0': None}
         for text, want in cases.items():
             with self.subTest(version=text):
                 marker.write_text(text + '\n')
@@ -404,9 +446,54 @@ class Completeness(_Root):
         marker.symlink_to(self.root / 'lib' / 'events.sh')
         self.assertIsNotNone(script_root.version_problem(self.root, requires))
         marker.unlink()
-        # No minimum named: nothing to compare with.
-        requires.write_text('other-plugin\t9.9.9\n')
-        self.assertIsNone(script_root.version_problem(self.root, requires))
+        # No minimum that can be read: a refusal, never a pass.
+        marker.write_text('0.203.0\n')
+        for text in ('other-plugin\t9.9.9\n', '',
+                     'ticket-auto-pipeline\t1.2\n',
+                     'ticket-auto-pipeline\tlatest\n',
+                     'ticket-auto-pipeline\t0.' + '9' * 5000 + '.0\n',
+                     'ticket-auto-pipeline\t\u0660.\u0662.\u0663\n',
+                     'ticket-auto-pipeline 0.203.0\n',
+                     # The last line of the plugin is the one that counts.
+                     'ticket-auto-pipeline\t0.203.0\n'
+                     'ticket-auto-pipeline\tsoon\n'):
+            with self.subTest(requires=text[:40]):
+                requires.write_text(text)
+                self.assertIsNone(script_root.minimum_version(requires))
+                self.assertEqual(
+                    script_root.version_problem(self.root, requires),
+                    script_root.NO_MINIMUM)
+                self.assertEqual(
+                    script_root.source_problem('9.9.9', requires),
+                    script_root.NO_MINIMUM)
+        for missing_file in (self.tmp / 'absent', self.tmp):
+            self.assertEqual(
+                script_root.version_problem(self.root, missing_file),
+                script_root.NO_MINIMUM)
+        with mock.patch.object(script_root, 'REQUIRES', self.tmp / 'absent'):
+            missing = script_root.script_root_missing(self.root, {})
+            self.assertEqual(missing, [script_root.NO_MINIMUM])
+            _code, _setting, message = script_root.incomplete_refusal(
+                self._env())
+            self.assertIn('requires.tsv', message)
+            self.assertEqual(script_root.main(['source-version', '9.9.9']), 1)
+        marker.unlink()
+        # What the build asks before it writes anything.
+        requires.write_text('ticket-auto-pipeline\t0.203.0\n')
+        for version, want in (('0.203.0', None), ('0.204.1', None),
+                              ('0.202.9', 'needs 0.203.0 or later'),
+                              ('1.2', 'not three numbers'),
+                              ('0.202', 'not three numbers'),
+                              ('', 'not three numbers'),
+                              ('0.' + '9' * 5000 + '.0', 'not three numbers'),
+                              ('\uff10.\uff12\uff10\uff13.\uff10',
+                               'not three numbers')):
+            with self.subTest(source=version[:20]):
+                got = script_root.source_problem(version, requires)
+                if want is None:
+                    self.assertIsNone(got)
+                else:
+                    self.assertIn(want, got)
         # The start-up check carries it.
         missing = script_root.script_root_missing(self.root, {})
         self.assertEqual(len(missing), 1)
@@ -461,6 +548,7 @@ class Completeness(_Root):
         self.assertEqual(script_root.main(
             ['source-version', script_root.minimum_version()]), 0)
         self.assertEqual(script_root.main(['source-version', '0.0.1']), 1)
+        self.assertEqual(script_root.main(['source-version', '1.2']), 1)
 
 
 @unittest.skipUnless(_PIPELINE.is_dir(), 'no ticket-auto-pipeline checkout')

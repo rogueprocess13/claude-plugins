@@ -53,7 +53,9 @@ DEFAULT_DRIVERS = 'linear'  # `pusher.DEFAULT_DRIVERS`
 REQUIRES = Path(__file__).resolve().parent.parent / 'requires.tsv'
 PIPELINE = 'ticket-auto-pipeline'
 VERSION_FILE = 'pipeline-version'  # written by the build script
-_VERSION = re.compile(r'^(\d+)\.(\d+)\.(\d+)$')
+# Three plain numbers. ASCII digits only and at most nine a part.
+_VERSION = re.compile(r'([0-9]{1,9})\.([0-9]{1,9})\.([0-9]{1,9})')
+TABLE_STEPS = 'steps'  # `phase_dispatch` loads the steps from this list
 AGENT_PREFIX = 'ticket-auto-pipeline:'
 _PLAIN_NAME = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]*$')
 _COMMENT = re.compile(r'^\s*\x23')  # a line that starts with a hash
@@ -96,7 +98,7 @@ def table_files(root):
     table = Path(root) / _helper.DISPATCH_TABLE_IN_ROOT
     try:
         data = json.loads(table.read_text())
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return []
     scripts, agents = set(), set()
     _table_names(data, scripts, agents)
@@ -107,23 +109,32 @@ def table_files(root):
 
 
 def table_problem(root):
-    """One text when the root's dispatch table is there and is not valid
-    JSON (fleetd could load no step from it), else None. A missing table is
-    reported by the list."""
+    """One text when the root's dispatch table is there and fleetd could
+    load no step from it: it is not valid JSON, or it is JSON of another
+    shape (not an object with a `steps` list that holds a step). Else None.
+    A missing table is reported by the list."""
     table = Path(root) / _helper.DISPATCH_TABLE_IN_ROOT
     try:
         if not table.is_file() or table.is_symlink():
             return None
-        json.loads(table.read_text())
-    except (OSError, ValueError):
+        data = json.loads(table.read_text())
+    except (OSError, ValueError, RecursionError):
         return f'{_helper.DISPATCH_TABLE_IN_ROOT} (not valid JSON)'
+    steps = data.get(TABLE_STEPS) if isinstance(data, dict) else None
+    if not isinstance(steps, list) or not steps:
+        return (f'{_helper.DISPATCH_TABLE_IN_ROOT} (valid JSON, but not a '
+                f'dispatch table: no list of steps)')
     return None
 
 
 def driver_names(environ=None):
     """The configured board driver names. An unset and an empty setting are
     both `linear`: `outbox-drain.sh` reads an empty value as its default
-    (`pusher.py` reads it as no driver; the check takes the larger set)."""
+    (`pusher.py` reads it as no driver; the check takes the larger set). A
+    value that is not empty and yields no name (` , `) is no driver here,
+    as it is there: `outbox-drain.sh` takes its default only for an empty
+    value, finds no script for a name made of spaces and skips it, and
+    `pusher.py` drops it. So nothing is asked for and nothing is refused."""
     env = os.environ if environ is None else environ
     raw = env.get(DRIVERS_NAME) or DEFAULT_DRIVERS
     return [part.strip() for part in raw.split(',') if part.strip()]
@@ -151,53 +162,71 @@ def driver_problem(environ=None):
 # ── How old the root may be ───────────────────────────────────────────────
 
 def _version(text):
-    match = _VERSION.match(str(text).strip())
+    match = _VERSION.fullmatch(str(text).strip())
     return tuple(int(part) for part in match.groups()) if match else None
 
 
 def minimum_version(path=None):
     """The `ticket-auto-pipeline` minimum of fleet-controller's
-    `requires.tsv`, as text, or None when the file has no such line. The
-    one place that reads it for the script root."""
+    `requires.tsv`, as text. None when the file cannot be read, has no such
+    line, or its last such line does not hold three numbers. The one place
+    that reads it for the script root."""
     try:
         lines = Path(path or REQUIRES).read_text().splitlines()
-    except OSError:
+    except (OSError, ValueError):
         return None
     found = None
     for line in lines:
         parts = line.split('\t')
-        if (len(parts) >= 2 and parts[0].strip() == PIPELINE
-                and _version(parts[1]) is not None):
+        if len(parts) >= 2 and parts[0].strip() == PIPELINE:
             found = parts[1].strip()
-    return found
+    return found if found and _version(found) is not None else None
 
 
-def version_below_minimum(version, path=None):
-    """True when `version` is a version below the minimum. False when it is
-    at or above it, and when there is no minimum to compare with."""
-    minimum = _version(minimum_version(path) or '')
+NO_MINIMUM = ('requires.tsv (it names no ticket-auto-pipeline minimum, so '
+              'the age of the folder cannot be told)')
+
+
+def source_problem(version, path=None):
+    """Why a pipeline of `version` cannot be the source of a root, as one
+    text, or None when it is at or above the minimum. No readable minimum
+    and a version that is not three numbers are both a refusal: neither
+    passes open."""
+    minimum = minimum_version(path)
+    if minimum is None:
+        return NO_MINIMUM
     have = _version(version)
-    return minimum is not None and have is not None and have < minimum
+    if have is None:
+        return (f'the source\'s version is not three numbers, so it cannot '
+                f'be compared with the minimum {minimum}')
+    if have < _version(minimum):
+        return (f'the source is {PIPELINE} {str(version).strip()}; this '
+                f'fleet-controller needs {minimum} or later '
+                f'(requires.tsv): the older scripts would still read the '
+                f'home folder when run from the root. Update the pipeline, '
+                f'or name a newer folder with --from')
+    return None
 
 
 def version_problem(root, path=None):
-    """One text when the root does not say which pipeline version it was
-    built from, or says one below the minimum, else None. None also when
-    `requires.tsv` names no minimum."""
+    """One text when the age of the root cannot be told or is too old:
+    `requires.tsv` names no readable minimum, the root does not say which
+    pipeline version it was built from, or it says one below the minimum.
+    Else None."""
     minimum = minimum_version(path)
     if minimum is None:
-        return None
+        return NO_MINIMUM
     marker = Path(root) / VERSION_FILE
     try:
         if marker.is_symlink() or not marker.is_file():
             raise OSError
         text = marker.read_text().strip()
     except (OSError, ValueError):
-        return (f'{VERSION_FILE} (the build script writes it; without it '
+        return (f'{VERSION_FILE} (the build script writes it last; without it '
                 f'the age of the folder cannot be told)')
     if _version(text) is None:
         return f'{VERSION_FILE} (it does not hold a version)'
-    if version_below_minimum(text, path):
+    if _version(text) < _version(minimum):
         return (f'{VERSION_FILE} (the folder was built from '
                 f'{PIPELINE} {text}; this fleet-controller needs '
                 f'{minimum} or later)')
@@ -345,8 +374,11 @@ def _trust_problems(root, environ, uid, zones, parents_below):
     if zones is None:
         zones = worker_zones(environ) + temp_folders(environ)
     for what, zone in zones:
-        if _inside(real, zone):
-            found.append(f'it is inside {what}')
+        text = f'it is inside {what}'
+        # One text per kind of place: a temporary folder inside another one
+        # (TMPDIR=/dev/shm/x) is two zones and one thing to say.
+        if _inside(real, zone) and text not in found:
+            found.append(text)
     stop = _real(parents_below) if parents_below is not None else None
     level, here = 0, real
     while True:
@@ -428,8 +460,9 @@ def main(argv=None):
     when a file is missing (the build script's last step). `script_root.py
     files`: the listed paths. `script_root.py minimum`: the pipeline
     version this fleet-controller needs (nothing when `requires.tsv` names
-    none). `script_root.py source-version <version>`: exit 1 when it is a
-    version below that minimum, else 0. `script_root.py stamp-files
+    none). `script_root.py source-version <version>`: exit 1 with the reason
+    on stdout when no minimum can be read, the version is not three numbers
+    or it is below the minimum, else 0. `script_root.py stamp-files
     <stamp>`: the files a sync stamp lists (the build script's check of
     the copy), exit 1 when there is none."""
     args = list(sys.argv[1:] if argv is None else argv)
@@ -442,7 +475,10 @@ def main(argv=None):
             print(minimum)
         return 0
     if len(args) == 2 and args[0] == 'source-version':
-        return 1 if version_below_minimum(args[1]) else 0
+        problem = source_problem(args[1])
+        if problem:
+            print(problem)
+        return 1 if problem else 0
     if len(args) == 2 and args[0] == 'stamp-files':
         names = stamp_files(args[1])
         print('\n'.join(names))
