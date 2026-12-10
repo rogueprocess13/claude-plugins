@@ -162,15 +162,20 @@ _fr_report() {
 }
 
 # ── Resolve flow.sh ──────────────────────────────────────────────────────────
+# "In the script root": this file's own folder is <FLEET_SCRIPT_ROOT>/lib, by
+# physical path. A copy run from any other folder ignores the setting.
+_fr_sr=""
+[ -z "${FLEET_SCRIPT_ROOT:-}" ] || _fr_sr=$(CDPATH="" cd -P -- "$FLEET_SCRIPT_ROOT/lib" 2>/dev/null && pwd -P) || _fr_sr=""
+[ -z "$_fr_sr" ] || [ "$_fr_sr" = "$(CDPATH="" cd -P -- "$FLOW_RUN_DIR" 2>/dev/null && pwd -P)" ] || _fr_sr=""
 _fr_flow_sh="${FLOW_RUN_FLOW_SH:-}"
 _fr_looked="~/.claude/skills/ticket-flow and the plugin cache"
 if [ -n "$_fr_flow_sh" ] && [ -f "$_fr_flow_sh" ]; then
   :
-elif [ -n "${FLEET_SCRIPT_ROOT:-}" ]; then
-  # Script root (FLEET_SCRIPT_ROOT, fleet-controller): the root's own copy,
-  # or exit 127. Never the home copy or the installed plugin.
-  _fr_flow_sh="${FLEET_SCRIPT_ROOT%/}/ticket-flow/flow.sh"
-  _fr_looked="${_fr_flow_sh} only: FLEET_SCRIPT_ROOT is set, so the home folder and the installed plugin are not read"
+elif [ -n "$_fr_sr" ]; then
+  # In the script root: the root's own copy, or exit 127. Never the home
+  # copy or the installed plugin. FLOW_RUN_FLOW_SH above still wins.
+  _fr_flow_sh="${_fr_sr%/lib}/ticket-flow/flow.sh"
+  _fr_looked="${_fr_flow_sh} only: this script runs from the script root (FLEET_SCRIPT_ROOT), so the home folder and the installed plugin are not read"
 else
   _fr_flow_sh="${HOME}/.claude/skills/ticket-flow/flow.sh"
   if [ ! -f "$_fr_flow_sh" ]; then

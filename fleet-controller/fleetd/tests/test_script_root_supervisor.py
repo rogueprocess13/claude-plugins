@@ -279,7 +279,11 @@ class SupervisorScriptRoot(_Layout):
         self.assertIn(f'root:{WORKFLOW}', marks)
         self.assertNotIn(f'home:{WORKFLOW}', marks)
         self.assertTrue((self.home / '.claude' / 'skills' / WORKFLOW).is_file())
-        self.assertNotIn('workflow.json', helper.INCOMPLETE_NOTICE)
+        # A worker's home copy still reads the home file, and the notice
+        # says so: two files, each read by the scripts beside it.
+        self.assertIn('workflow.json', helper.INCOMPLETE_NOTICE)
+        self.assertIn('a worker runs the home copy',
+                      helper.INCOMPLETE_NOTICE)
 
     def test_set_the_home_folder_is_read_only_where_the_list_says(self):
         for site, marks in self.set.items():

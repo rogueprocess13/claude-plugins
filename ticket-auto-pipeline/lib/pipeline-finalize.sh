@@ -221,17 +221,21 @@ _pf_post_outcome() {
 
 # ── Post-mortem analysis ────────────────────────────────────────────────────
 
+# "In the script root": this file's own folder is <FLEET_SCRIPT_ROOT>/lib, by
+# physical path. A copy run from any other folder ignores the setting.
+_pf_sr=""
+[ -z "${FLEET_SCRIPT_ROOT:-}" ] || _pf_sr=$(CDPATH="" cd -P -- "$FLEET_SCRIPT_ROOT/lib" 2>/dev/null && pwd -P) || _pf_sr=""
+[ -z "$_pf_sr" ] || [ "$_pf_sr" = "$(CDPATH="" cd -P -- "$_PF_LIB_DIR" 2>/dev/null && pwd -P)" ] || _pf_sr=""
 _pm_script="$HOME/.claude/skills/lib/pipeline-postmortem.sh"
-if [ -n "${FLEET_SCRIPT_ROOT:-}" ]; then
-  # Script root (FLEET_SCRIPT_ROOT, fleet-controller): the root's own copy, or
-  # no post-mortem. Never the home copy or the installed plugin.
-  _pm_script="${FLEET_SCRIPT_ROOT%/}/lib/pipeline-postmortem.sh"
+if [ -n "$_pf_sr" ]; then
+  # In the script root: the root's own copy, or no post-mortem. Never the home copy or the installed plugin.
+  _pm_script="${_pf_sr}/pipeline-postmortem.sh"
   [ -f "$_pm_script" ] ||
-    echo "[pipeline-finalize] WARN: $_pm_script not found; FLEET_SCRIPT_ROOT is set, so the home folder and the installed plugin are not read" >&2
+    echo "[pipeline-finalize] WARN: $_pm_script not found; this script runs from the script root (FLEET_SCRIPT_ROOT), so the home folder and the installed plugin are not read" >&2
   # The drain script is looked up at the end of this file; its warning is
   # written here because stderr is no longer open by then.
-  [ -f "${FLEET_SCRIPT_ROOT%/}/ticket-flow/outbox-drain.sh" ] ||
-    echo "[pipeline-finalize] WARN: ${FLEET_SCRIPT_ROOT%/}/ticket-flow/outbox-drain.sh not found; FLEET_SCRIPT_ROOT is set, so the home folder and the installed plugin are not read" >&2
+  [ -f "${_pf_sr%/lib}/ticket-flow/outbox-drain.sh" ] ||
+    echo "[pipeline-finalize] WARN: ${_pf_sr%/lib}/ticket-flow/outbox-drain.sh not found; this script runs from the script root (FLEET_SCRIPT_ROOT), so the home folder and the installed plugin are not read" >&2
 elif [ ! -f "$_pm_script" ]; then
   source "$_PF_LIB_DIR/plugin-cache.sh" 2>/dev/null || true
   _pm_script=$(tap_cache_find ticket-auto-pipeline lib/pipeline-postmortem.sh 2>/dev/null || true)
@@ -327,9 +331,9 @@ _pf_post_outcome "$TICKET_ID" "$EXIT_CODE" "$LOG_FILE" || true
 # is retried on the next drain (either this script's next invocation, or
 # fleetd's pusher once it runs), never blocks the router's own exit.
 _od_script="$HOME/.claude/skills/ticket-flow/outbox-drain.sh"
-if [ -n "${FLEET_SCRIPT_ROOT:-}" ]; then
+if [ -n "$_pf_sr" ]; then
   # The root's own copy, or no drain (warned about above).
-  _od_script="${FLEET_SCRIPT_ROOT%/}/ticket-flow/outbox-drain.sh"
+  _od_script="${_pf_sr%/lib}/ticket-flow/outbox-drain.sh"
 elif [ ! -f "$_od_script" ]; then
   source "$_PF_LIB_DIR/plugin-cache.sh" 2>/dev/null || true
   _od_script=$(tap_cache_find ticket-auto-pipeline skills/ticket-flow/outbox-drain.sh 2>/dev/null || true)

@@ -56,7 +56,14 @@ _recorder_workflow_json() {
   local cand found
   # Script root (FLEET_SCRIPT_ROOT, fleet-controller): only the copies beside
   # this file's own lib folder are read. No home copy, no installed plugin.
-  if [ -n "${FLEET_SCRIPT_ROOT:-}" ]; then
+  # "In the script root" means: this file's own folder is
+  # <FLEET_SCRIPT_ROOT>/lib, by physical path. A copy run from any other
+  # folder (the home folder, an installed plugin, a checkout) ignores the
+  # setting, so a fleetd worker that inherits it reads what it read before.
+  local _sr=""
+  [ -z "${FLEET_SCRIPT_ROOT:-}" ] || _sr=$(CDPATH="" cd -P -- "$FLEET_SCRIPT_ROOT/lib" 2>/dev/null && pwd -P) || _sr=""
+  [ -z "$_sr" ] || [ "$_sr" = "$(CDPATH="" cd -P -- "$_RD_LIB_DIR" 2>/dev/null && pwd -P)" ] || _sr=""
+  if [ -n "$_sr" ]; then
     for cand in \
       "$_RD_LIB_DIR/../skills/ticket-flow/workflow.json" \
       "$_RD_LIB_DIR/../ticket-flow/workflow.json"; do
@@ -65,7 +72,7 @@ _recorder_workflow_json() {
         return 0
       fi
     done
-    echo "recorder.sh: ticket-flow/workflow.json not found beside $_RD_LIB_DIR; FLEET_SCRIPT_ROOT is set, so the home folder and the installed plugin are not read" >&2
+    echo "recorder.sh: ticket-flow/workflow.json not found beside $_RD_LIB_DIR; this script runs from the script root (FLEET_SCRIPT_ROOT), so the home folder and the installed plugin are not read" >&2
     return 0
   fi
   for cand in \

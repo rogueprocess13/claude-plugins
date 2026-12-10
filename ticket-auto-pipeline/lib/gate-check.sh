@@ -325,11 +325,18 @@ usage() {
 _resolve_flow_sh() {
   # Script root (FLEET_SCRIPT_ROOT, fleet-controller): the root's own copy, or
   # nothing. With no flow.sh the gate writes no policy approval and holds.
-  if [ -n "${FLEET_SCRIPT_ROOT:-}" ]; then
-    if [ -f "${FLEET_SCRIPT_ROOT%/}/ticket-flow/flow.sh" ]; then
-      echo "${FLEET_SCRIPT_ROOT%/}/ticket-flow/flow.sh"
+  # "In the script root" means: this file's own folder is
+  # <FLEET_SCRIPT_ROOT>/lib, by physical path. A copy run from any other
+  # folder (the home folder, an installed plugin, a checkout) ignores the
+  # setting, so a fleetd worker that inherits it reads what it read before.
+  local _sr=""
+  [ -z "${FLEET_SCRIPT_ROOT:-}" ] || _sr=$(CDPATH="" cd -P -- "$FLEET_SCRIPT_ROOT/lib" 2>/dev/null && pwd -P) || _sr=""
+  [ -z "$_sr" ] || [ "$_sr" = "$(CDPATH="" cd -P -- "$SCRIPT_DIR" 2>/dev/null && pwd -P)" ] || _sr=""
+  if [ -n "$_sr" ]; then
+    if [ -f "${_sr%/lib}/ticket-flow/flow.sh" ]; then
+      echo "${_sr%/lib}/ticket-flow/flow.sh"
     else
-      echo "gate-check.sh: ${FLEET_SCRIPT_ROOT%/}/ticket-flow/flow.sh not found; FLEET_SCRIPT_ROOT is set, so the home folder and the installed plugin are not read" >&2
+      echo "gate-check.sh: ${_sr%/lib}/ticket-flow/flow.sh not found; this script runs from the script root (FLEET_SCRIPT_ROOT), so the home folder and the installed plugin are not read" >&2
     fi
     return 0
   fi

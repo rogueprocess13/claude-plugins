@@ -249,8 +249,11 @@ INCOMPLETE_NOTICE = (
     f"but fleet-controller's own scripts (detection scan, dispatch, "
     f"reconcile, feedback, notify, score export) run from fleetd's install "
     f'folder and read pipeline lib files from beside that folder or from '
-    f'the home folder, and fleetd still keeps the home copy in step. Do '
-    f'not use it in production yet')
+    f'the home folder, a worker runs the home copy of the pipeline '
+    f'scripts, which ignores the setting and reads the home '
+    f"ticket-flow/workflow.json while a script run from the root reads "
+    f"the root's (two files that can differ), and fleetd still keeps "
+    f'the home copy in step. Do not use it in production yet')
 
 
 def script_root_refusal(environ=None):

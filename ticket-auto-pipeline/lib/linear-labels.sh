@@ -52,9 +52,16 @@ _ll_workflow_json() {
   [ -f "$wf" ] || wf="$_LL_DIR/../ticket-flow/workflow.json"
   # Script root (FLEET_SCRIPT_ROOT, fleet-controller): no home copy. A caller
   # that finds no file uses its built-in label list, as before.
-  if [ -n "${FLEET_SCRIPT_ROOT:-}" ]; then
+  # "In the script root" means: this file's own folder is
+  # <FLEET_SCRIPT_ROOT>/lib, by physical path. A copy run from any other
+  # folder (the home folder, an installed plugin, a checkout) ignores the
+  # setting, so a fleetd worker that inherits it reads what it read before.
+  local _sr=""
+  [ -z "${FLEET_SCRIPT_ROOT:-}" ] || _sr=$(CDPATH="" cd -P -- "$FLEET_SCRIPT_ROOT/lib" 2>/dev/null && pwd -P) || _sr=""
+  [ -z "$_sr" ] || [ "$_sr" = "$(CDPATH="" cd -P -- "$_LL_DIR" 2>/dev/null && pwd -P)" ] || _sr=""
+  if [ -n "$_sr" ]; then
     [ -f "$wf" ] ||
-      echo "linear-labels.sh: ticket-flow/workflow.json not found beside $_LL_DIR; FLEET_SCRIPT_ROOT is set, so the home folder and the installed plugin are not read" >&2
+      echo "linear-labels.sh: ticket-flow/workflow.json not found beside $_LL_DIR; this script runs from the script root (FLEET_SCRIPT_ROOT), so the home folder and the installed plugin are not read" >&2
     echo "$wf"
     return 0
   fi
