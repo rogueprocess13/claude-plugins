@@ -3166,7 +3166,7 @@ Openspec change: `installed-root-resolution` (PR A and PR B). Later change: `sha
       is recorded (`META|version-change`), not prevented, until the launchers change.
 - [ ] `skill-fingerprints.json` is still refreshed only at session start.
 
-## Step 30 — Trusted control plane (Phase 1 code merged, live check open; Phases 2 and 3 built) — added 2026-12-05, updated 2026-12-08
+## Step 30 — Trusted control plane (Phase 1 code merged, live check open; Phases 2, 3 and 4 built; Phase 8 library built) — added 2026-12-05, updated 2026-12-10
 
 **The problem.** The supervisor, the dashboard, the chat bridge and every worker run as one user,
 so a worker can write a person's approval itself. Every gate reads files the worker owns.
@@ -3230,15 +3230,15 @@ workers are still one user, so a worker can write every directory named here. Wi
   settings.
 - Not done, by design: no migration of an existing deployment (use the settings on a new one).
 
-**Phase 8 (decision ledger; change `decision-ledger`), in progress.** Library only: nothing in
+**Phase 8 (decision ledger; change `decision-ledger`), library built.** Library only: nothing in
 production writes or reads a ledger, and it is not a security boundary while fleetd and its
 workers are one Linux user.
 
-- Pull request 1 (fleet 0.88.0): the record format, frozen at version 1 for all twelve kinds;
+- Pull request 1, merged (#973, fleet 0.88.0): the record format, frozen at version 1 for all twelve kinds;
   chained appends with a bounded lock; the states at open (a lost head write is healed, every
   other mismatch is a fault); `verify` and `show`.
-- Pull request 2, next: content ids of a plan, a Regression Risk, a question and an ADR, computed
-  by control from one read; the request and decision rules.
+- Pull request 2, merged (#977, fleet 0.90.0): content ids of a plan, a Regression Risk, a
+  question and an ADR, computed by control from one read; the request, decision and void rules.
 - Later phases own: the first production writer (Phase 9), enforcement, repair and the outside
   anchor (Phase 10), the decision interface and operator identity (Phases 11 and 12).
 
@@ -3247,6 +3247,8 @@ workers are one Linux user.
 - Phase 4 (control reads of worker content): the plain reads of the pipeline log, heartbeat and
   activity logs, outbox, anchor and env file; every read and write a bash script makes; the
   scratch-directory reads. Listed in `fleet-controller/docs/control-trust-debt.md`, sections 8 to 10.
+  Phase 4 hardened the reads of fleetd's five decision modules and three bash reads; the rest is
+  in sections 9, 11 and 13 of that page.
 - Phase 6 (two users): owner, group and mode of the exchange directories; walking worker-zone
   paths by directory descriptor, not by the last component only; one worker writing another
   ticket's exchange files; the Stop hooks' lookup in fleetd's store from inside a worker; the
@@ -3259,9 +3261,61 @@ workers are one Linux user.
   gate decides on is still worker-written (manifest, pipeline log, outbox, `notes.md`, the plan):
   Phase 3 moved no decision input.
 
-**Next.** Phase 4 of the plan. The debt page is its input list. Known
-flake to triage separately: `ticket-auto-pipeline/lib/tests/test-verify-mode.sh` exited 141 once
-in a full local run and passes alone.
+**Phase 4, control-trust audit (`control-trust-audit`): merged; the change is being archived.**
+How control touches things a worker can write. Not a protection: control and workers are still
+one user. With `FLEET_CONTROL_STATE_DIR` and `FLEET_SCRIPT_ROOT` unset, the only differences are
+the ones each CHANGELOG entry lists. Final versions: fleet-controller 0.101.0,
+ticket-auto-pipeline 0.203.0.
+
+- #974 (fleet 0.87.0): `fleetd/helper.py` is the one call point for helper processes,
+  `fleetd/helpers.tsv` has a row per helper, and `FLEET_SCRIPT_ROOT` exists.
+- #975 (0.89.0) and #978 (0.91.0): `gate_hold.py`, `pusher.py` and `supervisor.py` use the call
+  point; no `bash -c` text in fleetd is built from a value; a names-only helper environment
+  report; a static test on whole-environment copies.
+- #980 (pipeline 0.197.0): control-run scripts read worker-written text as text (`kv_read`,
+  `ticket_env_read`), never `eval` or `source`; `scripts/tests/test-no-eval-source.sh`.
+- #981 (fleet 0.94.0, pipeline 0.199.0) and #983 (fleet 0.96.0): hardened log reads in fleetd's
+  five decision modules, the `LOG_UNREADABLE` hold, `wz_guard` at three bash reads, control
+  settings from fleetd's environment when the control directory is set.
+- #979 (pipeline 0.202.0, fleet 0.99.0): `control_git` for reads, `control_git_legacy` as the
+  one counted name for write and network git.
+- #984 (pipeline 0.201.0, fleet 0.98.0), #985 (fleet 0.100.0) and #986 (fleet 0.101.0, pipeline
+  0.203.0): the script root is complete for the pipeline's files (one `workflow.json` per
+  folder, fleet-controller's own scripts read the root, a build script, a completeness check at
+  start, a warn-only trust check).
+- What is still open after Phase 4 is listed in `fleet-controller/docs/control-trust-debt.md`,
+  section 13, "Not satisfied until Phase 7".
+
+**Open for the owner (Phase 4).**
+
+- (a) On the tickets host, read fleetd's line `largest pipeline log seen: <file> <n> bytes` and
+  confirm or change the 64 MiB default of `FLEET_LOG_READ_LIMIT_MB` (a log over the limit holds
+  its ticket). Answer two design questions. Q1: epic branch create, sync and push must leave
+  worker repositories before Phase 7; is the GitHub interface, with the Phase 13 control
+  identity, the way (no own clone unless that fails)? Q3: who builds the product-side items
+  the audit listed and did not build, and when (recommended: with Phases 5 and 6)?
+- (b) Which identity builds the script root in a managed deployment (Phase 6): at image build, or
+  in the root stage of the container start. A worker user must not build it or hold the setting.
+- (c) No live check on the tickets host was run for any slice. Worth doing, each on a real
+  ticket: one ticket from dispatch to merge on the upgraded plugins with no setting set (no
+  `LOG_UNREADABLE` hold, no unknown-helper warning in fleetd's log); one epic dispatch (epic
+  branch create and sync through `control_git` and `control_git_legacy`, no
+  `CONTROL_GIT_UNAVAILABLE`); one auto-merge and one entry gate that read the ticket env file as
+  text; on a new deployment, fleetd started with `FLEET_CONTROL_STATE_DIR` set and `REPOS_ROOT`
+  in its environment; a root built with `bin/fleet-script-root-build.sh`, fleetd started with
+  `FLEET_SCRIPT_ROOT` on it, and one ticket run.
+- (d) `features.json` has no entry for `FLEET_SCRIPT_ROOT` or `FLEET_LOG_READ_LIMIT_MB` (the
+  catalogue holds on/off and enum settings; the builders left the decision to the owner).
+- (e) The two default-path differences of #984 were approved by the owner on 2026-12-10.
+- (f) Debt carried, with counts from the baseline files: 23 `control_git_legacy` calls in 5
+  scripts; 14 whole-environment copies in 7 fleetd modules outside the two builder modules; 12
+  of 46 rows in `helpers.tsv` with credential groups `untraced`.
+
+**Next.** In this repository: Phase 9 of the plan (control-recorded facts and policy decisions),
+which needs Phases 1, 3 and 8. In the product repository: Phases 5 and 6, then Phase 7.
+Phase 1's live check is still open.
+Known flake to triage separately: `ticket-auto-pipeline/lib/tests/test-verify-mode.sh` exited
+141 once in a full local run and passes alone.
 
 ## Ordering rationale
 

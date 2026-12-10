@@ -17,6 +17,14 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## fleet-controller 0.102.0 (2026-12-10) — docs only: the control-trust debt page lists what waits for Phase 7; next.md Step 30 is up to date
+
+No behaviour change. No code, test or setting changed.
+
+- `fleet-controller/docs/control-trust-debt.md`: new section 13, "Not satisfied until Phase 7" (the states the control-trust audit left open, the phase that closes each, and the start-up refusal a managed deployment needs in Phase 7; not built). Section 5 has an owning phase per decision and marks the two rows where a worker chooses the repository or the pull request number. Section 1 names the test that counts whole-environment copies today (`fleetd/tests/test_helper_env_static.py`) and states the open owner question on which identity builds the script root in a managed deployment.
+- `fleet-controller/CLAUDE.md`: the script-root build paragraph names the one case where a failed build leaves a folder fleetd accepts (a refusal that came from the builder's own environment).
+- `next.md`, Step 30: Phase 4 (control-trust audit) and the decision-ledger library are recorded as merged, with the open owner items and the next phase.
+
 ## fleet-controller 0.101.0, ticket-auto-pipeline 0.203.0 (2026-12-10) — the script root is complete for the pipeline's files: build script, completeness check at start, warn-only trust check
 
 Part 3 of 3 of the script-root completion (part 1 was 0.201.0, part 2 was fleet-controller 0.100.0).
