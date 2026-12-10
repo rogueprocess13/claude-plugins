@@ -163,6 +163,86 @@ grep -qF '$HOME/.claude/skills/ticket-flow/locks/.ticket-flow-' "$FSR_FLEET_LIB/
   fail "fleet-intervene.sh no longer checks the legacy flow mutex path"
 [ "$fails" -eq "$before" ] && echo "PASS: the legacy flow mutex path is still checked"
 
+# 6. A fleet-config.sh from before 0.100.0 beside the new files (a half-done
+# update). It has no fleet_script_root_lib and sources fleet-log-dir.sh back.
+# Set: no endless load (it was a crash), and nothing is read from the home
+# folder. Unset: everything loads as recorded.
+before=$fails
+fsr_build installed-home "$WORK/old"
+fsr_add_root "$WORK/old"
+sed '/^fleet_script_root_lib() {$/,/^}$/d' "$FSR_FLEET_LIB/fleet-config.sh" >"$FSR_LIB/fleet-config.sh"
+if grep -q '^fleet_script_root_lib()' "$FSR_LIB/fleet-config.sh" || cmp -s "$FSR_FLEET_LIB/fleet-config.sh" "$FSR_LIB/fleet-config.sh"; then
+  fail "old fleet-config.sh: the function was not taken out of the copy"
+fi
+for f in fleet-config.sh fleet-log-dir.sh fleet-notify.sh fleet-dispatch.sh; do
+  : >"$FSR_PICK"
+  # shellcheck disable=SC2016
+  out=$(cd "$FSR_CWD" && env -i PATH="$PATH" HOME="$FSR_HOME" LANG=C TICKET_LIB_SYNC_CHECK=off \
+    FLEET_SCRIPT_ROOT="$FSR_ROOT" timeout 30 bash -c 'source "$1" >/dev/null; echo loaded' _ "$FSR_LIB/$f" 2>"$FSR_ERR" </dev/null)
+  rc=$?
+  [ "$rc" -eq 0 ] && [ "$out" = loaded ] || fail "old fleet-config.sh, set, $f: rc=$rc (139 is the endless load), output '$out'"
+  if grep -q ':home$' "$FSR_PICK"; then
+    fail "old fleet-config.sh, set, $f: read from the home folder: $(paste -sd' ' "$FSR_PICK")"
+  fi
+  grep -q 'log-dir.sh is not read (FLEET_SCRIPT_ROOT is set' "$FSR_ERR" || fail "old fleet-config.sh, set, $f: stderr does not say that log-dir.sh is not read"
+  [ "$(grep -c 'log-dir.sh is not read' "$FSR_ERR")" -le 1 ] || fail "old fleet-config.sh, set, $f: the line is printed more than once"
+done
+for site in top-fleet-config top-fleet-log-dir top-fleet-notify top-fleet-dispatch; do
+  want=$(awk -F'\t' -v s="$site" '$1 == "installed-home" && $2 == s {print $3}' "$FIXTURE")
+  got=$(fsr_run "$site")
+  [ "$got" = "$want" ] || fail "old fleet-config.sh, unset, $site: got $got, recorded $want"
+done
+rm -rf "${WORK:?}/old"
+[ "$fails" -eq "$before" ] && echo "PASS: an older fleet-config.sh beside the new files: no endless load, nothing from the home folder; unset as recorded"
+
+# 7. Static: no new lookup of a pipeline file outside a guarded site. Per file
+# of fleet-controller/lib and bin: the number of tests of the setting, and the
+# number of code lines (comment lines left out) that name a place a pipeline
+# file is looked for: the home skills folder, the sibling checkout,
+# CLAUDE_SKILLS_LIB, the cache and install-record lookups, plugin_root. Both
+# must equal the table. A new lookup changes a count: give it the two arms
+# (fleet_script_root_lib in fleet-config.sh) and a site in
+# script-root-fixture.sh, then change the table.
+# Not seen: a path held in a variable that was set in another file or built
+# from parts (`$skills/lib`); a lookup in a .py file or in a file outside
+# these two folders; a line that only moves between the arms (the count is
+# the same); a place named in a comment line. The table counts lines, so it
+# does not say that each line is inside an unset arm: sections 1 and 2 show
+# that for the sites the fixture lists.
+before=$fails
+want_table="lib/fleet-config.sh 3 1
+lib/fleet-dashboard.sh 2 2
+lib/fleet-detect.sh 10 12
+lib/fleet-dispatch.sh 5 5
+lib/fleet-env-check.sh 0 3
+lib/fleet-features.sh 0 0
+lib/fleet-feedback.sh 2 2
+lib/fleet-intervene.sh 4 6
+lib/fleet-log-dir.sh 2 1
+lib/fleet-monitor.sh 2 2
+lib/fleet-notify.sh 3 8
+lib/fleet-plugin-cache.sh 0 2
+lib/fleet-reconcile.sh 0 0
+lib/fleet-registry.sh 0 0
+lib/fleet-store.sh 0 0
+lib/lib-sync-check.sh 0 2
+lib/plugin-root.sh 0 7
+lib/run-score-export.sh 1 1
+bin/fleetd-start.sh 0 1"
+got_table=""
+for f in "$FSR_FLEET_LIB"/*.sh "$FSR_FLEET_LIB"/../bin/*.sh; do
+  rel="$(basename "$(dirname "$f")")/$(basename "$f")"
+  # shellcheck disable=SC2016
+  guards=$(grep -cF '[ -n "${FLEET_SCRIPT_ROOT:-}" ]' "$f")
+  places=$(grep -v '^[[:space:]]*#' "$f" | grep -cE '\.claude/skills|ticket-auto-pipeline/|CLAUDE_SKILLS_LIB|fleet_cache_find|tap_cache_find|tap_installed_find|plugin_root ')
+  got_table+="$rel $guards $places"$'\n'
+done
+if [ "$(printf '%s' "$got_table" | sort)" != "$(printf '%s\n' "$want_table" | sort)" ]; then
+  fail "a lookup of a pipeline file was added, removed or left unguarded (file, tests of the setting, lines that name a lookup place; < table, > now):"
+  diff <(printf '%s\n' "$want_table" | sort) <(printf '%s' "$got_table" | sort) || true
+fi
+[ "$fails" -eq "$before" ] && echo "PASS: no lookup of a pipeline file outside the counted sites (static, per file)"
+
 if [ "$fails" -eq 0 ]; then
   echo "ALL PASSED"
   exit 0
