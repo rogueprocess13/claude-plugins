@@ -9,9 +9,9 @@ script of the same name in the home folder is not run. The last point runs
 real processes: each script writes one line to a mark file, saying which
 copy it is.
 
-The setting is incomplete in this version (the helpers of three modules do
-not go through `helper.py` yet), so with it set fleetd still runs the
-shared-scripts check, unchanged, and says so once at start.
+With the setting set fleetd still runs the shared-scripts check, unchanged
+(a worker runs the home copy), refuses at start a root that lacks a file
+control reads, and no longer says the setting is incomplete.
 
 A layout step, not a protection: fleetd and its workers are one Linux
 user. These tests show which folder is read, not who can write it.
@@ -33,6 +33,7 @@ if str(_PLUGIN_ROOT) not in sys.path:
 from fleetd import __main__ as main_mod  # noqa: E402
 from fleetd import helper, lib_sync, orchestration  # noqa: E402
 from fleetd import phase_dispatch, preamble, router_step  # noqa: E402
+from fleetd import script_root  # noqa: E402
 
 SETTING = helper.SCRIPT_ROOT_SETTING
 
@@ -65,6 +66,15 @@ def _plant(folder, label):
         (folder / skill / name).write_text(line % (label, name))
     (folder / 'ticket-flow' / 'dispatch-table.json').write_text('{}\n')
     return lib
+
+
+def _complete(root):
+    """Give a planted root every file the start-up check asks for."""
+    for name in script_root.needed_files(root, {}):
+        path = Path(root) / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if not path.exists():
+            path.write_text('')
 
 
 class _Layout(unittest.TestCase):
@@ -317,9 +327,12 @@ class HelperEnvironment(_Layout):
 
 
 class LibSyncStillRuns(_Layout):
-    """While the setting is incomplete the home copy must stay in step, so
-    the shared-scripts check starts in both layouts, with the same
-    arguments and the same environment."""
+    """Decision of script-root completion part 3: control reads no pipeline
+    file from the home folder any more, but a worker runs the home copy, and
+    until workers are a second Linux user fleetd is what keeps that copy in
+    step between sessions. So the shared-scripts check starts in both
+    layouts, with the same arguments and the same environment, and is not
+    told the root (its subject is the home copy)."""
 
     def _start(self, **names):
         installed = self.home / '.claude' / 'plugins' / 'cache' / 'x' / 'fc'
@@ -367,15 +380,41 @@ class StartUpRefusal(_Layout):
             main_mod.script_root_gate({})
         self.assertEqual(err.getvalue(), '')
 
-    def test_usable_starts_with_one_line_that_says_it_is_incomplete(self):
+    def test_usable_and_complete_starts_with_no_notice(self):
+        """The "incomplete in this version" line is gone. What may still be
+        printed is the one trust warning (this root is in a temporary
+        folder), and with nothing to warn about the start is silent."""
+        _complete(self.root)
         self.assertIsNone(self._gate(str(self.root) + '/')[0])
         code, text = self._gate(str(self.root))
         self.assertIsNone(code)
         self.assertEqual(len(text.splitlines()), 1)
-        self.assertIn(SETTING, text)
-        self.assertIn('incomplete in this version', text)
-        self.assertIn('Do not use it in production yet', text)
+        self.assertTrue(text.startswith(
+            f'fleetd: warning: {SETTING}: a worker could change'), text)
+        self.assertIn('a temporary folder', text)
+        self.assertNotIn('incomplete', text)
+        self.assertNotIn('production', text)
         self.assertNotIn(str(self.root), text)
+        with mock.patch.object(script_root, 'trust_warning',
+                               return_value=None):
+            self.assertEqual(self._gate(str(self.root)), (None, ''))
+        self.assertFalse(hasattr(helper, 'INCOMPLETE_NOTICE'))
+
+    def test_a_root_that_lacks_a_file_control_reads_stops_the_start(self):
+        code, text = self._gate(str(self.root))
+        self.assertEqual(code, 1)
+        self.assertEqual(len(text.splitlines()), 1)
+        self.assertIn(script_root.INCOMPLETE_CODE, text)
+        self.assertIn(SETTING, text)
+        self.assertIn('lib/log-dir.sh', text)
+        self.assertIn('fleet-script-root-build.sh', text)
+        self.assertNotIn(str(self.root), text)
+        # One file short is enough, and it is named.
+        _complete(self.root)
+        (self.root / 'lib' / 'epic-branch.sh').unlink()
+        code, text = self._gate(str(self.root))
+        self.assertEqual(code, 1)
+        self.assertIn('missing: lib/epic-branch.sh.', text)
 
     def _root_without(self, name, *parts):
         root = self.tmp / name
@@ -435,6 +474,11 @@ class StartUpRefusal(_Layout):
                 capture_output=True, text=True, env={**base, **names})
 
         self.assertEqual(ask().stdout, '')
+        short = ask(**{SETTING: str(self.root)}).stdout.rstrip('\n')
+        self.assertEqual(short.split('\t')[:2],
+                         [script_root.INCOMPLETE_CODE, SETTING])
+        self.assertNotIn(str(self.root), short)
+        _complete(self.root)
         self.assertEqual(ask(**{SETTING: str(self.root)}).stdout, '')
         bad = ask(**{SETTING: 'relative/zz-marker'})
         self.assertEqual(bad.returncode, 0)

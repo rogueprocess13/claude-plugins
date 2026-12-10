@@ -159,8 +159,21 @@ source "$_OD_LIB_DIR/heartbeat.sh"
 # lives there. Absence is not an error: the dead-letter marker still lands
 # in the pipeline log and the cursor still advances regardless of whether a
 # notification could be raised.
+#
+# Run from the script root (this file's own folder is
+# <FLEET_SCRIPT_ROOT>/ticket-flow, by physical path): fleet-notify.sh is
+# fleet-controller's file and is not in the root, so it is looked for nowhere:
+# not beside the root, not in the home plugin folder, not through the install
+# record. One stderr line; the marker line in the pipeline log is the record.
+# A copy run from any other folder ignores the setting.
 _outbox_drain_resolve_fleet_notify() {
-  local _cand
+  local _cand _sr=""
+  [ -z "${FLEET_SCRIPT_ROOT:-}" ] || _sr=$(CDPATH="" cd -P -- "$FLEET_SCRIPT_ROOT/ticket-flow" 2>/dev/null && pwd -P) || _sr=""
+  [ -z "$_sr" ] || [ "$_sr" = "$(CDPATH="" cd -P -- "$_OD_DIR" 2>/dev/null && pwd -P)" ] || _sr=""
+  if [ -n "$_sr" ]; then
+    echo "outbox-drain.sh: no operator notice from this drain: it runs from the script root (FLEET_SCRIPT_ROOT), where fleet-controller's fleet-notify.sh is not looked for; the board-dead-letter line in the pipeline log is the record" >&2
+    return 1
+  fi
   for _cand in \
     "$_OD_LIB_DIR/../../fleet-controller/lib/fleet-notify.sh" \
     "$HOME/.claude/plugins/fleet-controller/lib/fleet-notify.sh"; do

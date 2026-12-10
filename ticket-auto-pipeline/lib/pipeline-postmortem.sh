@@ -38,6 +38,16 @@ STATE_BASE="${POSTMORTEM_STATE_DIR:-${HOME}/.claude/state/ticket-auto/postmortem
 # dev: relative to this script)
 _resolve_lib() {
   local lib_name="$1"
+  # In the script root (FLEET_SCRIPT_ROOT is set and this file's own folder
+  # is <root>/lib, by physical path): the root's copy and no other. A copy
+  # run from any other folder ignores the setting.
+  local _sr=""
+  [ -z "${FLEET_SCRIPT_ROOT:-}" ] || _sr=$(CDPATH="" cd -P -- "$FLEET_SCRIPT_ROOT/lib" 2>/dev/null && pwd -P) || _sr=""
+  [ -z "$_sr" ] || [ "$_sr" = "$(CDPATH="" cd -P -- "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd -P)" ] || _sr=""
+  if [ -n "$_sr" ]; then
+    echo "${_sr}/${lib_name}"
+    return 0
+  fi
   if [ -n "${CLAUDE_SKILLS_LIB:-}" ] && [ -f "${CLAUDE_SKILLS_LIB}/${lib_name}" ]; then
     echo "${CLAUDE_SKILLS_LIB}/${lib_name}"
   elif [ -f "$HOME/.claude/skills/lib/${lib_name}" ]; then
@@ -529,10 +539,16 @@ _render_issue_body() {
   local _script_dir
   _script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
   _template="${_script_dir}/../skills/ticket-retro/templates/auto-retro-finding.md"
-  if [ ! -f "$_template" ]; then
+  # In the script root (see _resolve_lib): the root's copy and no other.
+  local _sr=""
+  [ -z "${FLEET_SCRIPT_ROOT:-}" ] || _sr=$(CDPATH="" cd -P -- "$FLEET_SCRIPT_ROOT/lib" 2>/dev/null && pwd -P) || _sr=""
+  [ -z "$_sr" ] || [ "$_sr" = "$(CDPATH="" cd -P -- "$_script_dir" 2>/dev/null && pwd -P)" ] || _sr=""
+  if [ -n "$_sr" ]; then
+    _template="${_sr%/lib}/ticket-retro/templates/auto-retro-finding.md"
+  elif [ ! -f "$_template" ]; then
     _template="$HOME/.claude/skills/ticket-retro/templates/auto-retro-finding.md"
   fi
-  if [ ! -f "$_template" ]; then
+  if [ -z "$_sr" ] && [ ! -f "$_template" ]; then
     source "${_script_dir}/plugin-cache.sh" 2>/dev/null || true
     _template=$(tap_cache_find ticket-auto-pipeline skills/ticket-retro/templates/auto-retro-finding.md 2>/dev/null || true)
   fi

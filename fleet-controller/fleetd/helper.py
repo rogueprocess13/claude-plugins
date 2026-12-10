@@ -49,20 +49,40 @@ file that is not in the root is one stderr line and that lookup's own "not
 found" branch, never another folder. They get the setting because a helper
 inherits fleetd's environment.
 
-The setting is still incomplete and is not for production use:
+Since 0.101.0 the setting covers every pipeline file control reads, and
+"complete" means exactly that: pipeline files only.
+
+  - The root is built by a person with `bin/fleet-script-root-build.sh` (the
+    synced skills layout plus `lib/board-drivers/`, `agents/` and
+    `mcp/playwright.json`), never by fleetd, and again after each pipeline
+    update: nothing compares the root with the installed pipeline.
+  - At start fleetd refuses a root that lacks a file control looks up by
+    name (`script_root.incomplete_refusal`, code `SCRIPT_ROOT_INCOMPLETE`)
+    and prints one warning when a worker could change the root
+    (`script_root.script_root_trust_problem`; warn only, no setting).
+  - The agent files and the Playwright MCP definition, which fleetd read
+    from the installed plugin, are read from the root.
+
+Not covered, by design or left to a later phase:
 
   - a worker never gets the setting (`worker_env._NEVER_INHERITED`) and runs
     the home copy of the pipeline's scripts, so fleetd and a worker can run
     two versions of one script and read two copies of
-    `ticket-flow/workflow.json`;
-  - the scripts that keep the home copy in step (`lib-sync-check.sh`, the
-    sync hooks, `plugin-root.sh`) and `fleet-env-check.sh`'s own rows read
-    the home folder and the install record by design;
+    `ticket-flow/workflow.json` until the root is built again;
+  - fleetd still runs the shared-scripts check (`lib_sync`), unchanged and
+    not told the root: its subject is the home copy the workers run, and
+    it is fleet-controller's own script. It stops when workers are a second
+    Linux user;
+  - fleetd's own install folder and `bin/fleetd-start.sh`'s lookup of it,
+    the tools found through `PATH`, `BASH_ENV`/`ENV` in a helper's
+    environment, hooks, and `fleet-env-check.sh`'s own rows about the home
+    folder and the install record;
+  - the installed pipeline's version, which `control_state` reads from the
+    install record for `PIPELINE_TOO_OLD` and the env check's
+    `PLUGIN_REQUIRES` row (it is what the workers run);
+  - `FLEET_WORKER_PLAYWRIGHT_MCP_CONFIG`, a file a person names, still
+    wins over the root's `mcp/playwright.json`;
   - a `lib_dir` a caller hands a site in code (tests do) still wins.
-
-For that reason fleetd still runs the shared-scripts check (`lib_sync`)
-with the setting set, prints one line at start, and the env check shows a
-`warn` row.
 
 It is a layout step, not a protection: fleetd and its workers are one Linux
 user, so a worker can write the folder the setting names as easily as any
@@ -250,21 +270,6 @@ REFUSAL_CODE = 'SCRIPT_ROOT_UNUSABLE'
 ROOT_FOLDERS = ('lib', 'ticket-flow', 'ticket-detect-resume')
 DISPATCH_TABLE_IN_ROOT = os.path.join('ticket-flow', 'dispatch-table.json')
 
-# Said once at start and in the env check while the setting is incomplete.
-INCOMPLETE_NOTICE = (
-    f'{SCRIPT_ROOT_SETTING} is set. It is incomplete in this version: '
-    f"every helper except the shared-scripts check gets the root's lib "
-    f"folder, fleetd finds the pipeline's scripts only inside the root and "
-    f"fleet-controller's own scripts (detection scan, dispatch, "
-    f"reconcile, feedback, notify, score export; run from fleetd's install "
-    f"folder) read the pipeline's files from the root only, but a worker "
-    f'never gets the setting and runs the home copy of the pipeline '
-    f'scripts, which reads the home '
-    f"ticket-flow/workflow.json while a script run from the root reads "
-    f"the root's (two files that can differ), and fleetd still keeps "
-    f'the home copy in step. Do not use it in production yet')
-
-
 def script_root_refusal(environ=None):
     """(code, setting, message) when the configured script root cannot be
     used, else None. The message names the setting and never its value."""
@@ -428,16 +433,35 @@ def run_helper_group(helper_id, start, env=None, apply_root=True):
         _report_flush()
 
 
+def _script_root_module():
+    """`script_root.py`, also when this file runs as a script."""
+    try:
+        from fleetd import script_root
+    except ImportError:
+        import script_root
+    return script_root
+
+
 def main(argv=None):
     """`helper.py script-root`: one `code<TAB>setting<TAB>message` line when
-    `FLEET_SCRIPT_ROOT` is set and cannot be used (the env check reads it).
-    Prints nothing when it is unset or usable. Exit 0 in both cases, 2 on a
-    usage error."""
+    `FLEET_SCRIPT_ROOT` is set and cannot be used, or lacks a file control
+    reads (the env check reads it). Prints nothing when it is unset or
+    usable and complete. `helper.py script-root-trust`: the one warning
+    line of `script_root.trust_warning`, or nothing. Exit 0 in every case,
+    2 on a usage error."""
     args = list(sys.argv[1:] if argv is None else argv)
+    if args == ['script-root-trust']:
+        warning = _script_root_module().trust_warning()
+        if warning is not None and script_root_refusal() is None:
+            print(warning)
+        return 0
     if args != ['script-root']:
-        print('usage: helper.py script-root', file=sys.stderr)
+        print('usage: helper.py script-root | script-root-trust',
+              file=sys.stderr)
         return 2
     refusal = script_root_refusal()
+    if refusal is None:
+        refusal = _script_root_module().incomplete_refusal()
     if refusal is not None:
         print('\t'.join(refusal))
     return 0

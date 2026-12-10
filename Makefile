@@ -230,6 +230,7 @@ test-lib:
 	# script-root completion, part 2: the fleet lookups' unset side, frozen before they changed
 	bash fleet-controller/lib/tests/test-fleet-script-root-unset.sh
 	bash fleet-controller/lib/tests/test-fleet-script-root-set.sh
+	bash fleet-controller/lib/tests/test-fleet-script-root-build.sh
 	bash fleet-controller/lib/tests/test-fleet-features.sh
 	bash fleet-controller/lib/tests/test-fleet-notify.sh
 	bash fleet-controller/lib/tests/test-run-score-export.sh
@@ -389,6 +390,7 @@ test-lib:
 	bash ticket-auto-pipeline/lib/tests/test-script-root-unset.sh
 	bash ticket-auto-pipeline/lib/tests/test-script-root-set.sh
 	bash ticket-auto-pipeline/lib/tests/test-script-root-drain-notify.sh
+	bash ticket-auto-pipeline/lib/tests/test-script-root-postmortem.sh
 	bash ticket-auto-pipeline/lib/tests/test-plugin-requires.sh
 	# shared scripts re-sync when the plugin was updated in a running session
 	bash ticket-auto-pipeline/lib/tests/test-lib-sync-check.sh
@@ -473,6 +475,8 @@ test-fleetd:
 	python3 -m pytest fleet-controller/fleetd/tests/test_helper_patch_canary.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_script_root.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_script_root_hold_pusher.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_script_root_files.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_script_root_hermetic.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_hold_pusher_helpers.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_supervisor_helpers.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_script_root_supervisor.py -v
