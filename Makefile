@@ -388,6 +388,7 @@ test-lib:
 	# script-root completion: the lookups' unset side, frozen before they changed
 	bash ticket-auto-pipeline/lib/tests/test-script-root-unset.sh
 	bash ticket-auto-pipeline/lib/tests/test-script-root-set.sh
+	bash ticket-auto-pipeline/lib/tests/test-script-root-drain-notify.sh
 	bash ticket-auto-pipeline/lib/tests/test-plugin-requires.sh
 	# shared scripts re-sync when the plugin was updated in a running session
 	bash ticket-auto-pipeline/lib/tests/test-lib-sync-check.sh
