@@ -74,20 +74,33 @@ check_generation_fence() {
   # Look relative to this file (monorepo), then installed plugin paths.
   # The old config.sh name is kept as a fallback for installed pre-rename
   # fleet-controller versions.
+  #
+  # Run from the script root (FLEET_SCRIPT_ROOT is set and this file's own
+  # folder is <root>/lib, by physical path): no file is looked for and none
+  # is sourced, not beside the root and not in the home folder. The fence
+  # file is then named below by the rule _fleet_fence_file has. A copy run
+  # from any other folder, and the setting unset or empty: the list below.
   local _fence_config_sh=""
   local _cand
-  for _cand in \
-    "$_FENCE_LIB_DIR/../../fleet-controller/lib/fleet-config.sh" \
-    "$HOME/.claude/skills/fleet-controller/lib/fleet-config.sh" \
-    "$HOME/.claude/plugins/fleet-controller/lib/fleet-config.sh" \
-    "$_FENCE_LIB_DIR/../../fleet-controller/lib/config.sh" \
-    "$HOME/.claude/skills/fleet-controller/lib/config.sh" \
-    "$HOME/.claude/plugins/fleet-controller/lib/config.sh"; do
-    [ -f "$_cand" ] && {
-      _fence_config_sh="$_cand"
-      break
-    }
-  done
+  local _fence_sr=""
+  if [ -n "${FLEET_SCRIPT_ROOT:-}" ]; then
+    _fence_sr=$(CDPATH="" cd -P -- "$FLEET_SCRIPT_ROOT/lib" 2>/dev/null && pwd -P) || _fence_sr=""
+    [ -z "$_fence_sr" ] || [ "$_fence_sr" = "$(CDPATH="" cd -P -- "$_FENCE_LIB_DIR" 2>/dev/null && pwd -P)" ] || _fence_sr=""
+  fi
+  if [ -z "$_fence_sr" ]; then
+    for _cand in \
+      "$_FENCE_LIB_DIR/../../fleet-controller/lib/fleet-config.sh" \
+      "$HOME/.claude/skills/fleet-controller/lib/fleet-config.sh" \
+      "$HOME/.claude/plugins/fleet-controller/lib/fleet-config.sh" \
+      "$_FENCE_LIB_DIR/../../fleet-controller/lib/config.sh" \
+      "$HOME/.claude/skills/fleet-controller/lib/config.sh" \
+      "$HOME/.claude/plugins/fleet-controller/lib/config.sh"; do
+      [ -f "$_cand" ] && {
+        _fence_config_sh="$_cand"
+        break
+      }
+    done
+  fi
 
   # No state dir given: fleet state sits in the per-ticket log dir, so use
   # the anchored one (lib/log-dir.sh, state-root-anchor), else ./logs.
@@ -99,6 +112,19 @@ check_generation_fence() {
   if [ -n "$_fence_config_sh" ]; then
     source "$_fence_config_sh"
     _fence_file=$(_fleet_fence_file "$ticket_id" "${fleet_state_dir:-./logs}")
+  elif [ -n "$_fence_sr" ]; then
+    # Run from the script root: the rule of _fleet_fence_file, in line.
+    # FLEET_CONTROL_STATE_DIR when it is an absolute path, else
+    # FLEET_STATE_DIR, else the caller's state dir, else ./logs.
+    local _fence_dir="${fleet_state_dir:-./logs}"
+    [ -z "${FLEET_STATE_DIR:-}" ] || _fence_dir="$FLEET_STATE_DIR"
+    case "${FLEET_CONTROL_STATE_DIR:-}" in
+    /*)
+      _fence_dir="$FLEET_CONTROL_STATE_DIR"
+      while [ "$_fence_dir" != "/" ] && [ "${_fence_dir%/}" != "$_fence_dir" ]; do _fence_dir="${_fence_dir%/}"; done
+      ;;
+    esac
+    _fence_file="${_fence_dir}/${ticket_id}-fence"
   else
     # Fallback: the same rule as _fleet_fence_file — the caller's state dir,
     # else ./logs. The old last resort, /tmp/<tid>-fence, dated from before

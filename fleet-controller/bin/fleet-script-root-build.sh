@@ -22,11 +22,16 @@
 #   - agents/*.md and mcp/playwright.json (fleetd read them from the installed
 #     plugin; with the setting set it reads them from here).
 #   - ticket-retro/templates/auto-retro-finding.md (the post-mortem's issue
-#     template; the hook does not copy it).
+#     template; the hook does not copy it);
+#   - pipeline-version: one line, the version of the source. fleetd refuses
+#     a root without it or with a version below the ticket-auto-pipeline
+#     line of fleet-controller's requires.tsv.
 #
 # Source: --from, else the folder lib/plugin-root.sh names for
 # ticket-auto-pipeline (a checkout's sibling, else the install record's
-# newest entry). Never the home copy.
+# newest entry). Never the home copy. A source whose version is below the
+# ticket-auto-pipeline line of fleet-controller's requires.tsv is refused:
+# its scripts would be copied whole and still read the home folder.
 #
 # Rules:
 #   - It writes inside <target> and nowhere else.
@@ -38,10 +43,16 @@
 #   - Refused: a target that is, or is inside, ~/.claude (the synced skills
 #     folder and the plugin cache), REPOS_ROOT, FLEET_WORKER_EXCHANGE_DIR,
 #     FLEET_PIPELINE_LOG_DIR, the pipeline's scratch folder, the source folder
-#     or fleet-controller's own folder; and a target reached through a
-#     symbolic link. Only the zones this shell's environment names can be
-#     told: fleetd prints its own warning at start for the rest (owner, mode,
-#     temporary folders).
+#     or fleet-controller's own folder (compared by path, so a zone folder
+#     that does not exist yet still counts); a target reached through a
+#     symbolic link; and a target written with "..", "." or "//" in it. Only
+#     the zones this shell's environment names can be told: fleetd prints its
+#     own warning at start for the rest (owner, mode, temporary folders).
+#   - The sync hook is fail-open (a file it cannot copy is skipped). So after
+#     the copy every lib/*.sh and lib/*.md and every skills/ticket-flow/*.sh
+#     and *.json of the source must be in the target with the same bytes,
+#     and so must each file this script copies itself; one that is not is
+#     exit 1 with its name.
 #   - Last step: the check fleetd makes at start (fleetd/script_root.py). A
 #     file control reads that is missing is exit 1.
 #
@@ -88,6 +99,12 @@ case "$_target" in
 /*) ;;
 *) _die "the target must be an absolute path" ;;
 esac
+[ "$_target" != "/" ] || _die "the target must not be /"
+case "$_target/" in
+*//* | */./* | */../*)
+  _die "the target must be a plain absolute path: no \"..\", no \".\" and no empty part (\"//\", a trailing \"/\" apart)"
+  ;;
+esac
 _target="${_target%/}"
 [ -n "$_target" ] || _die "the target must not be /"
 _parent="$(dirname "$_target")"
@@ -113,13 +130,31 @@ grep -q '"name"[[:space:]]*:[[:space:]]*"ticket-auto-pipeline"' "$_src/.claude-p
   _die "the source folder is not a ticket-auto-pipeline plugin folder (no .claude-plugin/plugin.json with that name)"
 [ -f "$_src/hooks/lib-sync.sh" ] || _die "the source folder has no hooks/lib-sync.sh"
 _version="$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$_src/.claude-plugin/plugin.json" | head -1)"
+case "$_version" in
+*[!0-9.]* | "" | .* | *. | *..*) _die "the source folder's plugin.json names no version" ;;
+esac
+# The minimum is read in one place: fleetd/script_root.py, from requires.tsv.
+_minimum="$(python3 -B "$_own/fleetd/script_root.py" minimum 2>/dev/null)" || _minimum=""
+if ! python3 -B "$_own/fleetd/script_root.py" source-version "$_version" >/dev/null 2>&1; then
+  _die "the source is ticket-auto-pipeline $_version; this fleet-controller needs ${_minimum:-a later version} or later (requires.tsv). Its scripts would still read the home folder when run from the root. Update the pipeline, or name a newer folder with --from"
+fi
 
 # ── Places a worker writes, or that must not be built into ───────────────────
 # _zone <what> <folder>: refuse a target that is the folder or inside it.
+# Compared by path: a zone folder that does not exist yet (a new HOME with no
+# .claude) still counts. Its deepest existing parent is made physical and the
+# rest is added as written.
 _zone() {
-  local what="$1" dir="$2" real
+  local what="$1" dir="$2" real rest=""
   [ -n "$dir" ] || return 0
+  case "$dir" in /*) ;; *) return 0 ;; esac
+  while [ "$dir" != "/" ] && [ "${dir%/}" != "$dir" ]; do dir="${dir%/}"; done
+  while [ ! -d "$dir" ] && [ "$dir" != "/" ]; do
+    rest="/$(basename "$dir")$rest"
+    dir="$(dirname "$dir")"
+  done
   real="$(cd -P -- "$dir" 2>/dev/null && pwd -P)" || return 0
+  real="${real%/}$rest"
   case "$_phys/" in
   "${real%/}"/*) _die "the target is inside $what; build the root in a folder workers do not write" ;;
   esac
@@ -149,7 +184,13 @@ for _entry in "$_stage/.claude/skills"/*; do
   mv "$_entry" "$_target/" || _die "cannot move $(basename "$_entry") into place"
 done
 rm -rf "$_stage"
-# The hook's own bookkeeping names the home folder's state, not this one's.
+# The hook's stamp lists every file it meant to copy (each source file that
+# exists, copied or not). It is this script's list of what the sync must have
+# written; the stamp itself names the home folder's state and is removed.
+_stamp="$_target/lib/.sync-ticket-auto-pipeline.json"
+[ -f "$_stamp" ] || _die "the pipeline's sync hook wrote no stamp, so the copy cannot be checked"
+_synced="$(python3 -B "$_own/fleetd/script_root.py" stamp-files "$_stamp")" || _synced=""
+[ -n "$_synced" ] || _die "the pipeline's sync hook wrote a stamp that lists no file, so the copy cannot be checked"
 rm -f "$_target/lib/.plugin-root" "$_target"/lib/.sync-*.json
 
 mkdir -p "$_target/lib/board-drivers" "$_target/agents" "$_target/mcp" "$_target/ticket-retro/templates" ||
@@ -159,10 +200,45 @@ cp -p "$_src/agents/"*.md "$_target/agents/" || _die "cannot copy agents/*.md"
 cp -p "$_src/mcp/playwright.json" "$_target/mcp/" || _die "cannot copy mcp/playwright.json"
 cp -p "$_src/skills/ticket-retro/templates/auto-retro-finding.md" "$_target/ticket-retro/templates/" ||
   _die "cannot copy the post-mortem's issue template"
+printf '%s\n' "$_version" >"$_target/pipeline-version" || _die "cannot write pipeline-version"
 chmod -R go-w "$_target" || _die "cannot remove the group and other write bits"
 
+# ── Every file is there, with the source's bytes ─────────────────────────────
+# The hook skips a file it cannot copy and still exits 0. First: every file
+# its stamp lists is in the target (the hook's own list, no second one here).
+# Then, for the folders whose source place is known here (lib, ticket-flow
+# and what this script copied itself), the bytes are the source's.
+while IFS= read -r _f; do
+  [ -n "$_f" ] || continue
+  if [ ! -f "$_target/$_f" ] || [ -L "$_target/$_f" ]; then
+    _die "the copy is not whole: the sync hook did not copy $_f (is the source file readable?)"
+  fi
+done <<<"$_synced"
+# _same <source file> <path inside the target>
+_same() {
+  [ -f "$1" ] || return 0
+  if [ ! -f "$_target/$2" ] || [ -L "$_target/$2" ]; then
+    _die "the copy is not whole: $2 is in the source and not in the target (is the source file readable?)"
+  fi
+  cmp -s "$1" "$_target/$2" || _die "the copy is not whole: $2 differs from the source"
+}
+for _f in "$_src"/lib/*.sh "$_src"/lib/*.md; do
+  _same "$_f" "lib/$(basename "$_f")"
+done
+for _f in "$_src"/skills/ticket-flow/*.sh "$_src"/skills/ticket-flow/*.json; do
+  _same "$_f" "ticket-flow/$(basename "$_f")"
+done
+for _f in "$_src"/lib/board-drivers/*.sh; do
+  _same "$_f" "lib/board-drivers/$(basename "$_f")"
+done
+for _f in "$_src"/agents/*.md; do
+  _same "$_f" "agents/$(basename "$_f")"
+done
+_same "$_src/mcp/playwright.json" "mcp/playwright.json"
+_same "$_src/skills/ticket-retro/templates/auto-retro-finding.md" "ticket-retro/templates/auto-retro-finding.md"
+
 # ── The check fleetd makes at start ──────────────────────────────────────────
-_missing="$(python3 "$_own/fleetd/script_root.py" check "$_target")"
+_missing="$(python3 -B "$_own/fleetd/script_root.py" check "$_target")"
 _rc=$?
 if [ "$_rc" -ne 0 ]; then
   echo "fleet-script-root-build: the folder was built from ticket-auto-pipeline ${_version:-?} but lacks files control reads:" >&2

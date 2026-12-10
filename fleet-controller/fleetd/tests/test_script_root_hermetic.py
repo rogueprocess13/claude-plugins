@@ -310,6 +310,19 @@ class Hermetic(unittest.TestCase):
                      '.claude-plugin'):
             _poison(_PIPELINE / part, cls.installed / part, 'install',
                     cls.mark)
+        # fleet-controller's fleet-config.sh under its new and old name, at
+        # the two home places fence-check.sh and spawn-helper.sh look in
+        # when they do not run from the root.
+        cls.fleet_home = []
+        for top in ('skills', 'plugins'):
+            for name in ('fleet-config.sh', 'config.sh'):
+                rel = Path('fleet-controller') / 'lib' / name
+                out = cls.home / '.claude' / top / rel
+                out.parent.mkdir(parents=True, exist_ok=True)
+                out.write_text(_POISON_SH.format(
+                    label='home-' + top, rel=rel.as_posix(), mark=cls.mark))
+                out.chmod(0o755)
+                cls.fleet_home.append(out)
         cls.record = cls.home / '.claude' / 'plugins' / 'installed_plugins.json'
         cls.record.write_text(json.dumps({'version': 2, 'plugins': {
             'ticket-auto-pipeline@mkt': [{
@@ -525,6 +538,8 @@ class Hermetic(unittest.TestCase):
                     for top in (self.skills, self.installed)
                     for p in top.rglob('*') if p.is_file()}
         expected.add(str(self.record.relative_to(self.home)))
+        expected.update(str(p.relative_to(self.home))
+                        for p in self.fleet_home)
         self.assertEqual(sorted(files - expected), [])
 
     def test_unset_the_tripwire_fires(self):

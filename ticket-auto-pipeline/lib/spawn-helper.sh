@@ -42,20 +42,34 @@ fi
 # Look relative to this script (monorepo), then installed plugin paths.
 # The old config.sh name is kept as a fallback for installed pre-rename
 # fleet-controller versions.
+#
+# Run from the script root (FLEET_SCRIPT_ROOT is set and this file's own
+# folder is <root>/lib, by physical path): no file is looked for and none is
+# sourced, not beside the root and not in the home folder. _worker_state_dir
+# then applies the rule of _fleet_state_dir itself. A copy run from any other
+# folder (the home copy a worker runs), and the setting unset or empty: the
+# list below.
 _worker_config_sh=""
-for _w_cand in \
-  "$(dirname "${BASH_SOURCE[0]}")/../../fleet-controller/lib/fleet-config.sh" \
-  "$HOME/.claude/skills/fleet-controller/lib/fleet-config.sh" \
-  "$HOME/.claude/plugins/fleet-controller/lib/fleet-config.sh" \
-  "$(dirname "${BASH_SOURCE[0]}")/../../fleet-controller/lib/config.sh" \
-  "$HOME/.claude/skills/fleet-controller/lib/config.sh" \
-  "$HOME/.claude/plugins/fleet-controller/lib/config.sh"; do
-  [ -f "$_w_cand" ] && {
-    source "$_w_cand"
-    _worker_config_sh="$_w_cand"
-    break
-  }
-done
+_worker_script_root=""
+if [ -n "${FLEET_SCRIPT_ROOT:-}" ]; then
+  _worker_script_root=$(CDPATH="" cd -P -- "$FLEET_SCRIPT_ROOT/lib" 2>/dev/null && pwd -P) || _worker_script_root=""
+  [ -z "$_worker_script_root" ] || [ "$_worker_script_root" = "$(CDPATH="" cd -P -- "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd -P)" ] || _worker_script_root=""
+fi
+if [ -z "$_worker_script_root" ]; then
+  for _w_cand in \
+    "$(dirname "${BASH_SOURCE[0]}")/../../fleet-controller/lib/fleet-config.sh" \
+    "$HOME/.claude/skills/fleet-controller/lib/fleet-config.sh" \
+    "$HOME/.claude/plugins/fleet-controller/lib/fleet-config.sh" \
+    "$(dirname "${BASH_SOURCE[0]}")/../../fleet-controller/lib/config.sh" \
+    "$HOME/.claude/skills/fleet-controller/lib/config.sh" \
+    "$HOME/.claude/plugins/fleet-controller/lib/config.sh"; do
+    [ -f "$_w_cand" ] && {
+      source "$_w_cand"
+      _worker_config_sh="$_w_cand"
+      break
+    }
+  done
+fi
 
 # log-dir.sh — the per-ticket state dir resolver (state-root-anchor).
 declare -f ticket_log_dir_or >/dev/null 2>&1 ||
@@ -84,6 +98,24 @@ _worker_state_dir() {
   # what fleet-intervene.sh writes to.
   if [ -n "$_worker_config_sh" ] && declare -f _fleet_state_dir >/dev/null 2>&1; then
     _fleet_state_dir "$(_worker_workspace)"
+  elif [ -n "$_worker_script_root" ]; then
+    # Run from the script root: the rule of _fleet_state_dir, in line.
+    # FLEET_CONTROL_STATE_DIR when it is an absolute path, else
+    # FLEET_STATE_DIR, else the workspace.
+    local _w_dir
+    case "${FLEET_CONTROL_STATE_DIR:-}" in
+    /*)
+      _w_dir="$FLEET_CONTROL_STATE_DIR"
+      while [ "$_w_dir" != "/" ] && [ "${_w_dir%/}" != "$_w_dir" ]; do _w_dir="${_w_dir%/}"; done
+      echo "$_w_dir"
+      return 0
+      ;;
+    esac
+    if [ -n "${FLEET_STATE_DIR:-}" ]; then
+      echo "$FLEET_STATE_DIR"
+    else
+      _worker_workspace
+    fi
   elif [ -n "${FLEET_STATE_DIR:-}" ]; then
     echo "$FLEET_STATE_DIR"
   else

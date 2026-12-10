@@ -16,7 +16,13 @@ The list of files is `script_root_files.txt` beside this module, plus three
 kinds read from the root itself: every `script` and every
 ticket-auto-pipeline `agent` its dispatch table names, and every board driver
 in `FLEET_BOARD_DRIVERS`. `tests/test_script_root_files.py` holds the list to
-the lookup sites.
+the lookup sites. Three more things count as "missing": a dispatch table
+that is not valid JSON, a board driver name that is not a plain name, and a
+root older than this fleet-controller needs. The build script writes the
+pipeline version it copied to `pipeline-version` in the root; a root with no
+such file, or with a version below the `ticket-auto-pipeline` line of
+`requires.tsv`, is refused, because it passes every file check and still
+lacks the code that reads the root.
 
 Neither check is a protection: fleetd and its workers are one Linux user, so
 a worker can write the root however it is laid out, and nothing here compares
@@ -44,6 +50,10 @@ INCOMPLETE_CODE = 'SCRIPT_ROOT_INCOMPLETE'
 BUILD_SCRIPT = 'fleet-controller/bin/fleet-script-root-build.sh'
 DRIVERS_NAME = 'FLEET_BOARD_DRIVERS'
 DEFAULT_DRIVERS = 'linear'  # `pusher.DEFAULT_DRIVERS`
+REQUIRES = Path(__file__).resolve().parent.parent / 'requires.tsv'
+PIPELINE = 'ticket-auto-pipeline'
+VERSION_FILE = 'pipeline-version'  # written by the build script
+_VERSION = re.compile(r'^(\d+)\.(\d+)\.(\d+)$')
 AGENT_PREFIX = 'ticket-auto-pipeline:'
 _PLAIN_NAME = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]*$')
 _COMMENT = re.compile(r'^\s*\x23')  # a line that starts with a hash
@@ -96,13 +106,102 @@ def table_files(root):
                if _PLAIN_NAME.match(name)])
 
 
-def driver_files(environ=None):
-    """`lib/board-drivers/<name>.sh` for every configured board driver."""
+def table_problem(root):
+    """One text when the root's dispatch table is there and is not valid
+    JSON (fleetd could load no step from it), else None. A missing table is
+    reported by the list."""
+    table = Path(root) / _helper.DISPATCH_TABLE_IN_ROOT
+    try:
+        if not table.is_file() or table.is_symlink():
+            return None
+        json.loads(table.read_text())
+    except (OSError, ValueError):
+        return f'{_helper.DISPATCH_TABLE_IN_ROOT} (not valid JSON)'
+    return None
+
+
+def driver_names(environ=None):
+    """The configured board driver names. An unset and an empty setting are
+    both `linear`: `outbox-drain.sh` reads an empty value as its default
+    (`pusher.py` reads it as no driver; the check takes the larger set)."""
     env = os.environ if environ is None else environ
-    raw = env.get(DRIVERS_NAME, DEFAULT_DRIVERS)
-    names = [part.strip() for part in raw.split(',') if part.strip()]
-    return [f'lib/board-drivers/{name}.sh' for name in names
+    raw = env.get(DRIVERS_NAME) or DEFAULT_DRIVERS
+    return [part.strip() for part in raw.split(',') if part.strip()]
+
+
+def driver_files(environ=None):
+    """`lib/board-drivers/<name>.sh` for every configured board driver
+    whose name is a plain name."""
+    return [f'lib/board-drivers/{name}.sh' for name in driver_names(environ)
             if _PLAIN_NAME.match(name)]
+
+
+def driver_problem(environ=None):
+    """One text when a configured driver name is not a plain name (no file
+    can be checked for it), else None. Names the setting and how many, never
+    the value."""
+    bad = [name for name in driver_names(environ)
+           if not _PLAIN_NAME.match(name)]
+    if not bad:
+        return None
+    return (f'{DRIVERS_NAME} ({len(bad)} driver name(s) that are not a '
+            f'plain name: letters, digits, dot, dash and underscore only)')
+
+
+# ── How old the root may be ───────────────────────────────────────────────
+
+def _version(text):
+    match = _VERSION.match(str(text).strip())
+    return tuple(int(part) for part in match.groups()) if match else None
+
+
+def minimum_version(path=None):
+    """The `ticket-auto-pipeline` minimum of fleet-controller's
+    `requires.tsv`, as text, or None when the file has no such line. The
+    one place that reads it for the script root."""
+    try:
+        lines = Path(path or REQUIRES).read_text().splitlines()
+    except OSError:
+        return None
+    found = None
+    for line in lines:
+        parts = line.split('\t')
+        if (len(parts) >= 2 and parts[0].strip() == PIPELINE
+                and _version(parts[1]) is not None):
+            found = parts[1].strip()
+    return found
+
+
+def version_below_minimum(version, path=None):
+    """True when `version` is a version below the minimum. False when it is
+    at or above it, and when there is no minimum to compare with."""
+    minimum = _version(minimum_version(path) or '')
+    have = _version(version)
+    return minimum is not None and have is not None and have < minimum
+
+
+def version_problem(root, path=None):
+    """One text when the root does not say which pipeline version it was
+    built from, or says one below the minimum, else None. None also when
+    `requires.tsv` names no minimum."""
+    minimum = minimum_version(path)
+    if minimum is None:
+        return None
+    marker = Path(root) / VERSION_FILE
+    try:
+        if marker.is_symlink() or not marker.is_file():
+            raise OSError
+        text = marker.read_text().strip()
+    except (OSError, ValueError):
+        return (f'{VERSION_FILE} (the build script writes it; without it '
+                f'the age of the folder cannot be told)')
+    if _version(text) is None:
+        return f'{VERSION_FILE} (it does not hold a version)'
+    if version_below_minimum(text, path):
+        return (f'{VERSION_FILE} (the folder was built from '
+                f'{PIPELINE} {text}; this fleet-controller needs '
+                f'{minimum} or later)')
+    return None
 
 
 def needed_files(root, environ=None):
@@ -127,6 +226,10 @@ def script_root_missing(root, environ=None):
             found = False
         if not found:
             missing.append(name)
+    for problem in (table_problem(root), driver_problem(environ),
+                    version_problem(root)):
+        if problem:
+            missing.append(problem)
     if not listed_files():
         missing.insert(0, 'the list fleetd/script_root_files.txt (not '
                           'readable, so nothing can be checked)')
@@ -306,20 +409,52 @@ def trust_warning(environ=None):
             f'folder is not protected in any case')
 
 
+def stamp_files(path):
+    """The `files` of a sync stamp (`hooks/sync-contract.sh`): plain
+    relative paths only. [] when the stamp cannot be read."""
+    try:
+        files = json.loads(Path(path).read_text()).get('files')
+    except (OSError, ValueError, AttributeError):
+        return []
+    if not isinstance(files, list):
+        return []
+    return [name for name in files
+            if isinstance(name, str) and name and not name.startswith('/')
+            and '..' not in name.split('/') and '\n' not in name]
+
+
 def main(argv=None):
     """`script_root.py check <folder>`: one missing path per line, exit 1
     when a file is missing (the build script's last step). `script_root.py
-    files`: the listed paths."""
+    files`: the listed paths. `script_root.py minimum`: the pipeline
+    version this fleet-controller needs (nothing when `requires.tsv` names
+    none). `script_root.py source-version <version>`: exit 1 when it is a
+    version below that minimum, else 0. `script_root.py stamp-files
+    <stamp>`: the files a sync stamp lists (the build script's check of
+    the copy), exit 1 when there is none."""
     args = list(sys.argv[1:] if argv is None else argv)
     if args == ['files']:
         print('\n'.join(listed_files()))
         return 0
+    if args == ['minimum']:
+        minimum = minimum_version()
+        if minimum:
+            print(minimum)
+        return 0
+    if len(args) == 2 and args[0] == 'source-version':
+        return 1 if version_below_minimum(args[1]) else 0
+    if len(args) == 2 and args[0] == 'stamp-files':
+        names = stamp_files(args[1])
+        print('\n'.join(names))
+        return 0 if names else 1
     if len(args) == 2 and args[0] == 'check':
         missing = script_root_missing(args[1])
         for name in missing:
             print(name)
         return 1 if missing else 0
-    print('usage: script_root.py check <folder> | files', file=sys.stderr)
+    print('usage: script_root.py check <folder> | files | minimum | '
+          'source-version <version> | stamp-files <stamp>',
+          file=sys.stderr)
     return 2
 
 

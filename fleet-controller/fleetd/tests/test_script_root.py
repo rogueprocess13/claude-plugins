@@ -75,6 +75,8 @@ def _complete(root):
         path.parent.mkdir(parents=True, exist_ok=True)
         if not path.exists():
             path.write_text('')
+    (Path(root) / script_root.VERSION_FILE).write_text(
+        (script_root.minimum_version() or '0.0.0') + '\n')
 
 
 class _Layout(unittest.TestCase):

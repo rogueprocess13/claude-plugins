@@ -114,6 +114,10 @@ fail() {
 }
 
 # 1. Unset, and set to the empty string: the recorded copy in every layout.
+# The set side is not optional: the lookup must read the setting.
+grep -q 'FLEET_SCRIPT_ROOT' <(_slice) ||
+  fail "outbox-drain.sh's fleet-notify.sh lookup has no FLEET_SCRIPT_ROOT arm"
+
 n=0
 for layout in $LAYOUTS; do
   build "$layout" "$WORK/$layout"
@@ -129,22 +133,20 @@ for layout in $LAYOUTS; do
   got=$(run "$WORK/$layout" "$B_LIB" "$B_FLOW" FLEET_SCRIPT_ROOT="$WORK/$layout/no-such-root")
   [ "$got" = "$want" ] || fail "set to a folder that does not exist, $layout: got $got, recorded $want"
   # 3. Set, and the drain runs from the root: no copy, one line, no other folder.
-  if grep -q 'FLEET_SCRIPT_ROOT' <(_slice); then
-    got=$(run "$WORK/$layout" "$B_ROOT/lib" "$B_ROOT/ticket-flow" FLEET_SCRIPT_ROOT="$B_ROOT")
-    [ "$got" = none ] || fail "set, run from the root, $layout: took the $got copy"
-    [ "$(grep -c 'FLEET_SCRIPT_ROOT' "$WORK/$layout/err")" -eq 1 ] ||
-      fail "set, run from the root, $layout: stderr does not name the setting once: $(cat "$WORK/$layout/err")"
-    got=$(run "$WORK/$layout" "$B_ROOT/lib" "$B_ROOT/ticket-flow" FLEET_SCRIPT_ROOT="$B_ROOT/")
-    [ "$got" = none ] || fail "set with a trailing slash, run from the root, $layout: took the $got copy"
-    # The root's files with the setting unset: the list as it was.
-    got=$(run "$WORK/$layout" "$B_ROOT/lib" "$B_ROOT/ticket-flow")
-    case "$layout" in
-    sibling) want_root=none ;;
-    sibling-and-home) want_root=home-plugins ;;
-    *) want_root=$want ;;
-    esac
-    [ "$got" = "$want_root" ] || fail "unset, the root's own files, $layout: got $got, expected $want_root"
-  fi
+  got=$(run "$WORK/$layout" "$B_ROOT/lib" "$B_ROOT/ticket-flow" FLEET_SCRIPT_ROOT="$B_ROOT")
+  [ "$got" = none ] || fail "set, run from the root, $layout: took the $got copy"
+  [ "$(grep -c 'FLEET_SCRIPT_ROOT' "$WORK/$layout/err")" -eq 1 ] ||
+    fail "set, run from the root, $layout: stderr does not name the setting once: $(cat "$WORK/$layout/err")"
+  got=$(run "$WORK/$layout" "$B_ROOT/lib" "$B_ROOT/ticket-flow" FLEET_SCRIPT_ROOT="$B_ROOT/")
+  [ "$got" = none ] || fail "set with a trailing slash, run from the root, $layout: took the $got copy"
+  # The root's files with the setting unset: the list as it was.
+  got=$(run "$WORK/$layout" "$B_ROOT/lib" "$B_ROOT/ticket-flow")
+  case "$layout" in
+  sibling) want_root=none ;;
+  sibling-and-home) want_root=home-plugins ;;
+  *) want_root=$want ;;
+  esac
+  [ "$got" = "$want_root" ] || fail "unset, the root's own files, $layout: got $got, expected $want_root"
   n=$((n + 1))
   rm -rf "${WORK:?}/$layout"
 done

@@ -58,8 +58,18 @@ class _Root(unittest.TestCase):
         for name in script_root.listed_files():
             path = self.root / name
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text('')
+            self._blank(path)
+        (self.root / script_root.VERSION_FILE).write_text(
+            script_root.minimum_version() + '\n')
         self._strict(self.tmp)
+
+    def _blank(self, path):
+        """An empty file; the dispatch table must still be JSON."""
+        path.write_text('{}' if path.name.endswith('.json') else '')
+
+    def _linear(self):
+        (self.root / 'lib' / 'board-drivers').mkdir(exist_ok=True)
+        (self.root / 'lib' / 'board-drivers' / 'linear.sh').write_text('')
 
     def _strict(self, top):
         for folder, dirs, files in os.walk(top):
@@ -269,7 +279,7 @@ class Completeness(_Root):
                     self.assertIn(f'missing: {name}.', message)
                     self.assertNotIn(str(self.root), message)
                 finally:
-                    path.write_text('')
+                    self._blank(path)
 
     def test_a_link_or_a_folder_is_not_the_file(self):
         (self.root / 'lib' / 'board-drivers').mkdir()
@@ -285,6 +295,7 @@ class Completeness(_Root):
                          ['lib/events.sh'])
 
     def test_what_the_roots_own_table_names(self):
+        self._linear()
         (self.root / helper.DISPATCH_TABLE_IN_ROOT).write_text(_TABLE)
         self.assertEqual(script_root.table_files(self.root),
                          ['lib/one.sh', 'agents/a-agent.md'])
@@ -311,7 +322,113 @@ class Completeness(_Root):
                 {'FLEET_BOARD_DRIVERS': ' linear, recorder ,,../x'}),
             ['lib/board-drivers/linear.sh', 'lib/board-drivers/recorder.sh'])
 
+    def test_an_empty_driver_setting_is_linear(self):
+        # `outbox-drain.sh` reads an empty value as its default.
+        for value in ('', ' ', ','):
+            with self.subTest(value=value):
+                want = (['lib/board-drivers/linear.sh'] if not value
+                        else [])
+                self.assertEqual(script_root.driver_files(
+                    {'FLEET_BOARD_DRIVERS': value}), want)
+        self.assertEqual(
+            script_root.script_root_missing(
+                self.root, {'FLEET_BOARD_DRIVERS': ''}),
+            ['lib/board-drivers/linear.sh'])
+
+    def test_a_driver_name_that_is_not_plain_is_named(self):
+        self._linear()
+        self.assertIsNone(script_root.driver_problem({}))
+        self.assertIsNone(script_root.driver_problem(
+            {'FLEET_BOARD_DRIVERS': 'linear,recorder'}))
+        for value in ('../evil', 'linear,../evil', 'a/b', '-x', 'a b'):
+            with self.subTest(value=value):
+                env = self._env(FLEET_BOARD_DRIVERS=value)
+                missing = script_root.script_root_missing(self.root, env)
+                self.assertEqual(len(missing), 1, missing)
+                self.assertIn('FLEET_BOARD_DRIVERS', missing[0])
+                self.assertIn('not a plain name', missing[0])
+                _code, _setting, message = script_root.incomplete_refusal(
+                    env)
+                self.assertNotIn('evil', message)
+                self.assertNotIn(value, message)
+
+    def test_a_table_that_is_not_json_is_a_refusal(self):
+        self._linear()
+        table = self.root / helper.DISPATCH_TABLE_IN_ROOT
+        for text in ('', '{ not json', '\x00\x01'):
+            with self.subTest(text=text):
+                table.write_text(text)
+                self.assertEqual(
+                    script_root.script_root_missing(self.root, {}),
+                    [f'{helper.DISPATCH_TABLE_IN_ROOT} (not valid JSON)'])
+                _code, _setting, message = script_root.incomplete_refusal(
+                    self._env())
+                self.assertIn(helper.DISPATCH_TABLE_IN_ROOT, message)
+        table.write_text('[]')
+        self.assertEqual(script_root.script_root_missing(self.root, {}), [])
+
+    def test_the_minimum_is_the_line_of_requires_tsv(self):
+        lines = [line.split('\t') for line in
+                 (_PLUGIN_ROOT / 'requires.tsv').read_text().splitlines()]
+        want = [parts[1].strip() for parts in lines
+                if parts[0] == 'ticket-auto-pipeline'][-1]
+        self.assertEqual(script_root.minimum_version(), want)
+        self.assertIsNone(script_root.minimum_version(self.tmp / 'absent'))
+
+    def test_a_root_older_than_the_minimum_is_a_refusal(self):
+        self._linear()
+        requires = self.tmp / 'requires.tsv'
+        requires.write_text('# a comment\nother-plugin\t9.9.9\n'
+                            'ticket-auto-pipeline\t0.203.0\n')
+        marker = self.root / script_root.VERSION_FILE
+        cases = {'0.203.0': None, '0.203.1': None, '1.0.0': None,
+                 '0.1000.0': None,
+                 '0.202.0': 'needs 0.203.0 or later',
+                 '0.202.99': 'needs 0.203.0 or later',
+                 '0.99.9': 'needs 0.203.0 or later',
+                 '': 'does not hold a version',
+                 'v0.203.0': 'does not hold a version',
+                 '0.203': 'does not hold a version'}
+        for text, want in cases.items():
+            with self.subTest(version=text):
+                marker.write_text(text + '\n')
+                got = script_root.version_problem(self.root, requires)
+                if want is None:
+                    self.assertIsNone(got)
+                else:
+                    self.assertIn(want, got)
+                    self.assertTrue(got.startswith(script_root.VERSION_FILE))
+        marker.unlink()
+        self.assertIn('the build script writes it',
+                      script_root.version_problem(self.root, requires))
+        marker.symlink_to(self.root / 'lib' / 'events.sh')
+        self.assertIsNotNone(script_root.version_problem(self.root, requires))
+        marker.unlink()
+        # No minimum named: nothing to compare with.
+        requires.write_text('other-plugin\t9.9.9\n')
+        self.assertIsNone(script_root.version_problem(self.root, requires))
+        # The start-up check carries it.
+        missing = script_root.script_root_missing(self.root, {})
+        self.assertEqual(len(missing), 1)
+        self.assertIn(script_root.VERSION_FILE, missing[0])
+        code, _setting, message = script_root.incomplete_refusal(self._env())
+        self.assertEqual(code, script_root.INCOMPLETE_CODE)
+        self.assertIn(script_root.VERSION_FILE, message)
+
+    def test_the_stamp_files_the_build_script_reads(self):
+        stamp = self.tmp / 'stamp.json'
+        stamp.write_text('{"files": ["lib/a.sh", "/abs", "../up", 7, "",'
+                         ' "ticket-flow/flow.sh"]}')
+        self.assertEqual(script_root.stamp_files(stamp),
+                         ['lib/a.sh', 'ticket-flow/flow.sh'])
+        for text in ('', '[]', '{"files": "x"}', '{}'):
+            stamp.write_text(text)
+            self.assertEqual(script_root.stamp_files(stamp), [])
+        self.assertEqual(script_root.stamp_files(self.tmp / 'absent'), [])
+        self.assertEqual(script_root.main(['stamp-files', str(stamp)]), 1)
+
     def test_a_list_that_cannot_be_read_is_a_refusal(self):
+        self._linear()
         with mock.patch.object(script_root, 'FILES', self.tmp / 'absent'):
             missing = script_root.script_root_missing(
                 self.root, {'FLEET_BOARD_DRIVERS': ''})
@@ -340,6 +457,10 @@ class Completeness(_Root):
         self.assertEqual(script_root.main(['files']), 0)
         self.assertEqual(script_root.main(['nothing']), 2)
         self.assertEqual(script_root.main(['check', str(self.root)]), 1)
+        self.assertEqual(script_root.main(['minimum']), 0)
+        self.assertEqual(script_root.main(
+            ['source-version', script_root.minimum_version()]), 0)
+        self.assertEqual(script_root.main(['source-version', '0.0.1']), 1)
 
 
 @unittest.skipUnless(_PIPELINE.is_dir(), 'no ticket-auto-pipeline checkout')

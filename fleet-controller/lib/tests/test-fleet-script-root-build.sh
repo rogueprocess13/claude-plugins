@@ -8,11 +8,14 @@
 #      files and the Playwright definition, and none of the sync hook's own
 #      bookkeeping; no link, no group or other write bit;
 #   2. it equals what the pipeline's sync hook writes, file for file, plus the
-#      four additions (no second copy list that could fall behind);
+#      five additions (no second copy list that could fall behind);
 #   3. nothing outside the target is written (the caller's home folder, the
 #      target's parent, the source);
 #   4. every refusal, and that a refusal creates nothing;
 #   5. a source that lacks a file control reads is exit 1 and names the file;
+#      a source older than requires.tsv allows is refused before anything is
+#      written; a source with files the hook could not copy is exit 1 and
+#      names one; fleetd refuses a root with no pipeline-version, or an old one;
 #   6. with no --from: the sibling checkout, else the install record, else a
 #      refusal.
 #
@@ -79,6 +82,8 @@ out="$(env -i PATH="$PATH" HOME="$WORK/home" FLEET_SCRIPT_ROOT="$ROOT" python3 "
 [ -z "$(find "$ROOT" ! -type d ! -type f)" ] || fail "build: something that is no folder and no regular file is in the root"
 [ -z "$(find "$ROOT" -perm /022)" ] || fail "build: a group or other write bit is left: $(find "$ROOT" -perm /022 | head -3)"
 [ -x "$ROOT/ticket-flow/flow.sh" ] || [ ! -x "$PIPELINE/skills/ticket-flow/flow.sh" ] || fail "build: flow.sh lost its execute bit"
+src_version="$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$PIPELINE/.claude-plugin/plugin.json" | head -1)"
+[ "$(cat "$ROOT/pipeline-version" 2>/dev/null)" = "$src_version" ] || fail "build: pipeline-version does not hold the source's version $src_version"
 [ "$fails" -eq "$before" ] && echo "PASS: a build holds every file control reads and nothing of the hook's bookkeeping"
 
 # ── 2. The same files as the pipeline's own sync hook, plus four additions ───
@@ -96,10 +101,11 @@ else
     cd "$PIPELINE" && find ./agents -maxdepth 1 -type f -name '*.md'
     echo ./mcp/playwright.json
     echo ./ticket-retro/templates/auto-retro-finding.md
+    echo ./pipeline-version
   ) | LC_ALL=C sort -u)"
   got="$(cd "$ROOT" && find . -type f | LC_ALL=C sort)"
   if [ "$want" != "$got" ]; then
-    fail "hook: the root's files are not the hook's files plus board-drivers, agents, mcp and the issue template (< hook, > root):"
+    fail "hook: the root's files are not the hook's files plus board-drivers, agents, mcp, the issue template and pipeline-version (< hook, > root):"
     diff <(printf '%s\n' "$want") <(printf '%s\n' "$got") | head -20
   fi
   differ=0
@@ -111,7 +117,7 @@ else
   cmp -s "$PIPELINE/lib/board-drivers/linear.sh" "$ROOT/lib/board-drivers/linear.sh" || fail "hook: board-drivers/linear.sh differs from the source"
   cmp -s "$PIPELINE/mcp/playwright.json" "$ROOT/mcp/playwright.json" || fail "hook: mcp/playwright.json differs from the source"
 fi
-[ "$fails" -eq "$before" ] && echo "PASS: the root is the sync hook's own output plus lib/board-drivers, agents, mcp/playwright.json and the post-mortem's issue template"
+[ "$fails" -eq "$before" ] && echo "PASS: the root is the sync hook's own output plus lib/board-drivers, agents, mcp/playwright.json, the post-mortem's issue template and pipeline-version"
 
 # ── 3. Nothing outside the target ────────────────────────────────────────────
 before=$fails
@@ -145,6 +151,15 @@ refused "target not empty" "exists and is not empty" "-" -- --from "$PIPELINE" "
 [ "$(listing "$WORK/full")" = "./file" ] || fail "refusal, target not empty: the folder was changed"
 refused "target is a link" "reached through a symbolic link" "-" -- --from "$PIPELINE" "$WORK/link"
 refused "under a linked parent" "reached through a symbolic link" "$WORK/real/root" -- --from "$PIPELINE" "$WORK/link/root"
+# A path that is not plain has its own words (not the link message).
+refused "target with .." "must be a plain absolute path" "$WORK/out/dots" -- --from "$PIPELINE" "$WORK/out/../out/dots"
+refused "target with //" "must be a plain absolute path" "$WORK/out/slashes" -- --from "$PIPELINE" "$WORK/out//slashes"
+refused "target with /./" "must be a plain absolute path" "$WORK/out/dot" -- --from "$PIPELINE" "$WORK/out/./dot"
+! grep -q 'symbolic link' "$WORK/stderr" || fail "refusal, target with /./: the message speaks of a symbolic link"
+# A zone folder that does not exist yet is still the zone (compared by path).
+mkdir -p "$WORK/newhome"
+refused "the home .claude folder, not there yet" "inside the home .claude folder" "$WORK/newhome/.claude" HOME="$WORK/newhome" -- --from "$PIPELINE" "$WORK/newhome/.claude"
+refused "a REPOS_ROOT that is not there yet" "inside REPOS_ROOT" "$WORK/zone/later" REPOS_ROOT="$WORK/zone/later" -- --from "$PIPELINE" "$WORK/zone/later"
 refused "the home skills folder" "inside the home .claude folder" "-" -- --from "$PIPELINE" "$WORK/home/.claude/skills"
 refused "inside the home .claude folder" "inside the home .claude folder" "$WORK/home/.claude/root" -- --from "$PIPELINE" "$WORK/home/.claude/root"
 refused "inside REPOS_ROOT" "inside REPOS_ROOT" "$WORK/zone/repos/root" REPOS_ROOT="$WORK/zone/repos" -- --from "$PIPELINE" "$WORK/zone/repos/root"
@@ -196,6 +211,92 @@ SCRIPT_ROOT_INCOMPLETE*lib/epic-branch.sh*) ;;
 esac
 [ "$fails" -eq "$before" ] && echo "PASS: a source that lacks a file control reads is exit 1 and names it; fleetd refuses that folder too"
 
+# ── 5b. A source older than requires.tsv allows ──────────────────────────────
+before=$fails
+minimum="$(python3 -B "$FLEET/fleetd/script_root.py" minimum)"
+[ "$minimum" = "$(awk -F'\t' '$1 == "ticket-auto-pipeline" {v = $2} END {print v}' "$FLEET/requires.tsv")" ] && [ -n "$minimum" ] ||
+  fail "old source: the minimum '$minimum' is not the ticket-auto-pipeline line of requires.tsv"
+OLD="$WORK/old-pipeline"
+mkdir -p "$OLD"
+cp -R "$PIPELINE/.claude-plugin" "$PIPELINE/hooks" "$PIPELINE/lib" "$PIPELINE/skills" "$PIPELINE/agents" "$PIPELINE/mcp" "$OLD/"
+# One patch below the minimum, and a version text sort puts above it.
+for old in "${minimum%.*}.$((${minimum##*.} - 1))" "0.99.9"; do
+  case "$old" in *.-1) old="0.0.1" ;; esac
+  sed -i.bak "s/\"version\"[[:space:]]*:[[:space:]]*\"[^\"]*\"/\"version\": \"$old\"/" "$OLD/.claude-plugin/plugin.json"
+  refused "old source $old" "needs $minimum or later" "$WORK/out/old" -- --from "$OLD" "$WORK/out/old"
+done
+sed -i.bak "s/\"version\"[[:space:]]*:[[:space:]]*\"[^\"]*\"/\"version\": \"$minimum\"/" "$OLD/.claude-plugin/plugin.json"
+build -- --from "$OLD" "$WORK/out/atmin"
+[ $? -eq 0 ] || fail "old source: a source at the minimum itself was refused: $(head -1 "$WORK/stderr")"
+# fleetd refuses a root that does not say its version, or says an old one.
+AGED="$WORK/out/atmin"
+gate() {
+  env -i PATH="$PATH" HOME="$WORK/home" FLEET_SCRIPT_ROOT="$AGED" "$@" python3 -B "$FLEET/fleetd/helper.py" script-root
+}
+[ -z "$(gate)" ] || fail "old root: fleetd refuses a root built at the minimum: $(gate)"
+echo "0.99.9" >"$AGED/pipeline-version"
+case "$(gate)" in
+SCRIPT_ROOT_INCOMPLETE*pipeline-version*0.99.9*"$minimum"*) ;;
+*) fail "old root: fleetd does not refuse a root built from 0.99.9: $(gate)" ;;
+esac
+echo "not a version" >"$AGED/pipeline-version"
+case "$(gate)" in
+SCRIPT_ROOT_INCOMPLETE*pipeline-version*) ;;
+*) fail "old root: fleetd does not refuse a pipeline-version that holds no version: $(gate)" ;;
+esac
+rm -f "$AGED/pipeline-version"
+case "$(gate)" in
+SCRIPT_ROOT_INCOMPLETE*pipeline-version*) ;;
+*) fail "old root: fleetd does not refuse a root with no pipeline-version: $(gate)" ;;
+esac
+echo "$minimum" >"$AGED/pipeline-version"
+# A dispatch table that is not JSON, and driver names.
+cp "$AGED/ticket-flow/dispatch-table.json" "$WORK/table.keep"
+echo '{ not json' >"$AGED/ticket-flow/dispatch-table.json"
+case "$(gate)" in
+SCRIPT_ROOT_INCOMPLETE*"ticket-flow/dispatch-table.json (not valid JSON)"*) ;;
+*) fail "table: fleetd does not refuse a dispatch table that is not JSON: $(gate)" ;;
+esac
+cp "$WORK/table.keep" "$AGED/ticket-flow/dispatch-table.json"
+[ -z "$(gate FLEET_BOARD_DRIVERS=)" ] || fail "drivers: an empty FLEET_BOARD_DRIVERS is refused on a whole root: $(gate FLEET_BOARD_DRIVERS=)"
+mv "$AGED/lib/board-drivers/linear.sh" "$WORK/linear.keep"
+case "$(gate FLEET_BOARD_DRIVERS=)" in
+SCRIPT_ROOT_INCOMPLETE*lib/board-drivers/linear.sh*) ;;
+*) fail "drivers: an empty FLEET_BOARD_DRIVERS does not need linear.sh (outbox-drain.sh reads it as linear): $(gate FLEET_BOARD_DRIVERS=)" ;;
+esac
+[ -z "$(gate FLEET_BOARD_DRIVERS=recorder)" ] || fail "drivers: recorder alone needs linear.sh: $(gate FLEET_BOARD_DRIVERS=recorder)"
+mv "$WORK/linear.keep" "$AGED/lib/board-drivers/linear.sh"
+out="$(gate FLEET_BOARD_DRIVERS=linear,../evil)"
+case "$out" in
+SCRIPT_ROOT_INCOMPLETE*FLEET_BOARD_DRIVERS*"not a plain name"*) ;;
+*) fail "drivers: a driver name that is not a plain name is not refused: $out" ;;
+esac
+case "$out" in *evil*) fail "drivers: the refusal prints the setting's value: $out" ;; esac
+[ "$fails" -eq "$before" ] && echo "PASS: an older source is refused before anything is written; fleetd refuses an old or unmarked root, a table that is not JSON and a driver name that is not plain"
+
+# ── 5c. A source with files the hook cannot copy ─────────────────────────────
+before=$fails
+if [ "$(id -u)" -eq 0 ]; then
+  echo "NOTE: run as root, which reads every file: the unreadable-source case was not run"
+else
+  chmod 000 "$OLD/lib/fence-check.sh" "$OLD/lib/ticket-tmp.sh" "$OLD/lib/plugin-cache.sh"
+  build -- --from "$OLD" "$WORK/out/half"
+  rc=$?
+  chmod 644 "$OLD/lib/fence-check.sh" "$OLD/lib/ticket-tmp.sh" "$OLD/lib/plugin-cache.sh"
+  [ "$rc" -eq 1 ] || fail "half copy: exit $rc, wanted 1"
+  grep -q 'the copy is not whole' "$WORK/stderr" || fail "half copy: stderr does not say the copy is not whole: $(head -1 "$WORK/stderr")"
+  grep -Eq 'lib/(fence-check|ticket-tmp|plugin-cache)\.sh' "$WORK/stderr" || fail "half copy: no file is named: $(head -1 "$WORK/stderr")"
+  ! grep -q '^Built' "$WORK/stdout" || fail "half copy: the output says Built"
+  # A file of ticket-flow with other bytes in the target cannot be made
+  # through the hook; a file missing from a folder this script copies can.
+  chmod 000 "$OLD/skills/ticket-flow/flow.sh"
+  build -- --from "$OLD" "$WORK/out/half2"
+  rc=$?
+  chmod 755 "$OLD/skills/ticket-flow/flow.sh"
+  [ "$rc" -eq 1 ] && grep -q 'ticket-flow/flow.sh' "$WORK/stderr" || fail "half copy: an unreadable ticket-flow/flow.sh is not exit 1 with its name (rc=$rc): $(head -1 "$WORK/stderr")"
+fi
+[ "$fails" -eq "$before" ] && echo "PASS: a source the hook could not copy whole is exit 1 with a file named, never Built"
+
 # ── 6. With no --from ────────────────────────────────────────────────────────
 before=$fails
 # The sibling checkout (this repository's layout).
@@ -204,7 +305,8 @@ build -- "$WORK/out/sibling"
 # An installed fleet-controller: no sibling. Nothing recorded: a refusal.
 INST="$WORK/inst/cache/mkt/fleet-controller/9.9.9"
 mkdir -p "$INST"
-cp -R "$FLEET/bin" "$FLEET/lib" "$FLEET/fleetd" "$FLEET/.claude-plugin" "$INST/"
+cp -R "$FLEET/bin" "$FLEET/lib" "$FLEET/fleetd" "$FLEET/.claude-plugin" "$FLEET/requires.tsv" "$INST/"
+find "$INST" -name '__pycache__' -prune -exec rm -rf {} +
 rm -rf "$INST/lib/tests" "$INST/fleetd/tests"
 env -i PATH="$PATH" HOME="$WORK/home" LANG=C bash "$INST/bin/fleet-script-root-build.sh" "$WORK/out/none" >"$WORK/stdout" 2>"$WORK/stderr" </dev/null
 [ $? -eq 1 ] && grep -q 'name it with --from' "$WORK/stderr" || fail "no --from, nothing installed: not refused with the --from hint: $(head -1 "$WORK/stderr")"
@@ -226,6 +328,7 @@ if command -v jq >/dev/null 2>&1; then
   env -i PATH="$PATH" HOME="$H2" LANG=C bash "$H2/.claude/plugins/cache/mkt/fleet-controller/9.9.9/bin/fleet-script-root-build.sh" "$WORK/out/recorded" >"$WORK/stdout" 2>"$WORK/stderr" </dev/null
   [ $? -eq 0 ] && [ -f "$WORK/out/recorded/lib/board-drivers/linear.sh" ] || fail "no --from, install record: not built from the recorded pipeline: $(head -1 "$WORK/stderr")"
   [ ! -e "$H2/.claude/skills" ] || fail "no --from, install record: the home skills folder was written"
+  [ -z "$(find "$H2/.claude/plugins/cache/mkt/fleet-controller" -name '__pycache__')" ] || fail "no --from, install record: the build wrote __pycache__ into the installed fleet-controller"
 else
   echo "NOTE: no jq, the install-record case was not run"
 fi

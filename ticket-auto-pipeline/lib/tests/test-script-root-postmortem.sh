@@ -183,8 +183,9 @@ fail() {
 }
 
 n=0
-changed=0
-grep -q 'FLEET_SCRIPT_ROOT' "$SCRIPT" && changed=1
+# The set side is not optional: the script must read the setting.
+grep -q 'FLEET_SCRIPT_ROOT' "$SCRIPT" ||
+  fail "pipeline-postmortem.sh has no FLEET_SCRIPT_ROOT arm"
 while IFS='|' read -r name places runner named; do
   [ -n "$name" ] || continue
   dir="$WORK/$name"
@@ -208,24 +209,21 @@ while IFS='|' read -r name places runner named; do
   got=$(both "$dir" "$lib" "${args[@]}" FLEET_SCRIPT_ROOT="$dir/no-such-root")
   [ "$got" = "$want" ] || fail "set to a folder that does not exist, $name: got '$got', recorded '$want'"
   # 3. Set, and the copy runs from the root: the root's files or nothing.
-  if [ "$changed" -eq 1 ]; then
-    case " $places " in
-    *" root "*) want_root="root root" ;;
-    *) want_root="none none" ;;
-    esac
-    for value in "$B_ROOT" "$B_ROOT/"; do
-      got=$(both "$dir" "$B_RUN_root" "${args[@]}" FLEET_SCRIPT_ROOT="$value")
-      [ "$got" = "$want_root" ] || fail "set, run from the root, $name: got '$got', expected '$want_root'"
-    done
-    # Through a link to the root: the same folder, by physical path.
-    ln -s "$B_ROOT" "$dir/root-link"
-    got=$(both "$dir" "$B_RUN_root" "${args[@]}" FLEET_SCRIPT_ROOT="$dir/root-link")
-    [ "$got" = "$want_root" ] || fail "set through a link, run from the root, $name: got '$got', expected '$want_root'"
-  fi
+  case " $places " in
+  *" root "*) want_root="root root" ;;
+  *) want_root="none none" ;;
+  esac
+  for value in "$B_ROOT" "$B_ROOT/"; do
+    got=$(both "$dir" "$B_RUN_root" "${args[@]}" FLEET_SCRIPT_ROOT="$value")
+    [ "$got" = "$want_root" ] || fail "set, run from the root, $name: got '$got', expected '$want_root'"
+  done
+  # Through a link to the root: the same folder, by physical path.
+  ln -s "$B_ROOT" "$dir/root-link"
+  got=$(both "$dir" "$B_RUN_root" "${args[@]}" FLEET_SCRIPT_ROOT="$dir/root-link")
+  [ "$got" = "$want_root" ] || fail "set through a link, run from the root, $name: got '$got', expected '$want_root'"
   n=$((n + 1))
   rm -rf "${dir:?}"
 done <<<"$ROWS"
-[ "$changed" -eq 1 ] || echo "NOTE: pipeline-postmortem.sh does not read FLEET_SCRIPT_ROOT yet: the set side was not checked"
 [ "$fails" -eq 0 ] && echo "PASS: $n layouts: unset as recorded; set, only a copy run from the root reads the root alone"
 
 if [ "$fails" -eq 0 ]; then
