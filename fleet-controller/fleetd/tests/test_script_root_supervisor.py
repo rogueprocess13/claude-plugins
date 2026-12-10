@@ -401,8 +401,42 @@ class EveryHelperGetsTheRootsLibFolder(_Layout):
                 self.assertNotIn('CLAUDE_SKILLS_LIB', env)
 
 
+class UnsetReadsAreFrozen(unittest.TestCase):
+    """The unset side above is computed from the code under test, so by
+    itself it cannot show that a change left the default path alone.
+    `fixtures/script-root/unset-marks.json` holds what every helper read
+    with the setting unset, recorded before fleet-controller's own lookups
+    learned the setting (`--record-unset`; never edited by hand)."""
+
+    def test_unset_every_helper_reads_what_it_read_before(self):
+        import json
+        if not hasattr(SupervisorScriptRoot, 'unset'):
+            SupervisorScriptRoot.setUpClass()
+            self.addCleanup(SupervisorScriptRoot.doClassCleanups)
+        recorded = json.loads(UNSET_FIXTURE.read_text())
+        self.assertEqual(_unset_marks(), recorded)
+
+
+UNSET_FIXTURE = (Path(__file__).resolve().parent / 'fixtures' / 'script-root'
+                 / 'unset-marks.json')
+
+
+def _unset_marks():
+    return {site: list(marks)
+            for site, marks in SupervisorScriptRoot.unset.items()}
+
+
 if __name__ == '__main__':
-    if sys.argv[1:] == ['--marks']:
+    if sys.argv[1:] == ['--record-unset']:
+        import json
+        SupervisorScriptRoot.setUpClass()
+        UNSET_FIXTURE.parent.mkdir(parents=True, exist_ok=True)
+        UNSET_FIXTURE.write_text(json.dumps(
+            _unset_marks(), indent=1, sort_keys=True)
+            + '\n')
+        SupervisorScriptRoot.doClassCleanups()
+        print(f'recorded: {UNSET_FIXTURE}')
+    elif sys.argv[1:] == ['--marks']:
         # Print what each helper reads, for whoever updates HOME_READERS.
         SupervisorScriptRoot.setUpClass()
         for site, marks in SupervisorScriptRoot.set.items():

@@ -1,0 +1,207 @@
+# Which copy of each pipeline file a fleet-controller lookup reads with
+# FLEET_SCRIPT_ROOT unset, per layout, in the order read ("none": nothing).
+# Recorded by test-fleet-script-root-unset.sh --record; never edited by hand.
+# layout	site	read
+checkout	top-fleet-log-dir	lib/log-dir.sh:checkout
+checkout	top-fleet-config	lib/log-dir.sh:checkout
+checkout	top-fleet-notify	lib/log-dir.sh:checkout lib/manifest-read.sh:checkout
+checkout	top-fleet-feedback	lib/log-dir.sh:checkout lib/manifest-read.sh:home lib/planner-context-extract.sh:home
+checkout	top-fleet-dashboard	lib/log-dir.sh:checkout lib/heartbeat.sh:home lib/manifest-read.sh:checkout
+checkout	top-fleet-intervene	lib/log-dir.sh:checkout lib/heartbeat.sh:home lib/events.sh:home lib/flow-lock.sh:checkout
+checkout	top-fleet-dispatch	lib/log-dir.sh:checkout lib/linear-api.sh:home lib/planned-ticket-check.sh:checkout lib/branch-directive-check.sh:checkout lib/epic-branch.sh:checkout lib/control-git.sh:checkout lib/heartbeat.sh:home lib/events.sh:home lib/flow-lock.sh:checkout lib/manifest-read.sh:checkout
+checkout	top-fleet-monitor	lib/log-dir.sh:checkout lib/heartbeat.sh:home lib/events.sh:home lib/flow-lock.sh:checkout lib/manifest-read.sh:checkout lib/linear-api.sh:home lib/planned-ticket-check.sh:checkout lib/branch-directive-check.sh:checkout lib/epic-branch.sh:checkout lib/control-git.sh:checkout lib/worktree.sh:checkout
+checkout	top-run-score-export	lib/log-dir.sh:checkout lib/exit-path.sh:checkout
+checkout	top-fleet-detect	lib/log-dir.sh:checkout
+checkout	top-fleet-reconcile	lib/log-dir.sh:checkout lib/heartbeat.sh:home lib/events.sh:home lib/flow-lock.sh:checkout lib/linear-api.sh:home lib/planned-ticket-check.sh:checkout lib/branch-directive-check.sh:checkout lib/epic-branch.sh:checkout lib/control-git.sh:checkout lib/manifest-read.sh:checkout
+checkout	config-local-epics	lib/manifest-read.sh:checkout
+checkout	notify-comment-api	lib/linear-api.sh:checkout
+checkout	notify-hold-question	lib/hold-question.sh:checkout
+checkout	dispatch-manifest-write	lib/manifest-write.sh:checkout
+checkout	dispatch-dor	lib/dor-check.sh:checkout
+checkout	intervene-postmortem	lib/pipeline-postmortem.sh:home
+checkout	detect-blocked-by	lib/manifest-read.sh:checkout
+checkout	detect-initiative-dor	lib/dor-check.sh:checkout
+checkout	detect-flow	ticket-flow/flow.sh:checkout
+checkout	detect-ticket-dir	lib/ticket-dir.sh:checkout
+checkout	detect-sweep-script	lib/epic-cleanup-sweep.sh:checkout
+checkout	detect-sweep-create	ticket-create/create.sh:checkout
+checkout	detect-sweep-notes	lib/epic-review-notes.sh:checkout
+checkout	detect-epic-linear-api	lib/linear-api.sh:home
+checkout	detect-epic-libs	lib/planned-ticket-check.sh:checkout lib/branch-directive-check.sh:checkout lib/epic-branch.sh:checkout
+checkout	detect-stalled-manifest	lib/manifest-read.sh:checkout
+checkout	detect-stalled-dor	lib/dor-check.sh:checkout
+checkout	detect-scan-blocked	lib/manifest-read.sh:checkout
+checkout-empty-home	top-fleet-log-dir	lib/log-dir.sh:checkout
+checkout-empty-home	top-fleet-config	lib/log-dir.sh:checkout
+checkout-empty-home	top-fleet-notify	lib/log-dir.sh:checkout lib/manifest-read.sh:checkout
+checkout-empty-home	top-fleet-feedback	lib/log-dir.sh:checkout lib/manifest-read.sh:checkout lib/planner-context-extract.sh:checkout
+checkout-empty-home	top-fleet-dashboard	lib/log-dir.sh:checkout lib/manifest-read.sh:checkout
+checkout-empty-home	top-fleet-intervene	lib/log-dir.sh:checkout lib/flow-lock.sh:checkout
+checkout-empty-home	top-fleet-dispatch	lib/log-dir.sh:checkout lib/linear-api.sh:checkout lib/planned-ticket-check.sh:checkout lib/branch-directive-check.sh:checkout lib/epic-branch.sh:checkout lib/control-git.sh:checkout lib/flow-lock.sh:checkout lib/manifest-read.sh:checkout
+checkout-empty-home	top-fleet-monitor	lib/log-dir.sh:checkout lib/flow-lock.sh:checkout lib/manifest-read.sh:checkout lib/linear-api.sh:checkout lib/planned-ticket-check.sh:checkout lib/branch-directive-check.sh:checkout lib/epic-branch.sh:checkout lib/control-git.sh:checkout lib/worktree.sh:checkout
+checkout-empty-home	top-run-score-export	lib/log-dir.sh:checkout lib/exit-path.sh:checkout
+checkout-empty-home	top-fleet-detect	lib/log-dir.sh:checkout
+checkout-empty-home	top-fleet-reconcile	lib/log-dir.sh:checkout lib/flow-lock.sh:checkout lib/linear-api.sh:checkout lib/planned-ticket-check.sh:checkout lib/branch-directive-check.sh:checkout lib/epic-branch.sh:checkout lib/control-git.sh:checkout lib/manifest-read.sh:checkout
+checkout-empty-home	config-local-epics	lib/manifest-read.sh:checkout
+checkout-empty-home	notify-comment-api	lib/linear-api.sh:checkout
+checkout-empty-home	notify-hold-question	lib/hold-question.sh:checkout
+checkout-empty-home	dispatch-manifest-write	lib/manifest-write.sh:checkout
+checkout-empty-home	dispatch-dor	lib/dor-check.sh:checkout
+checkout-empty-home	intervene-postmortem	none
+checkout-empty-home	detect-blocked-by	lib/manifest-read.sh:checkout
+checkout-empty-home	detect-initiative-dor	lib/dor-check.sh:checkout
+checkout-empty-home	detect-flow	ticket-flow/flow.sh:checkout
+checkout-empty-home	detect-ticket-dir	lib/ticket-dir.sh:checkout
+checkout-empty-home	detect-sweep-script	lib/epic-cleanup-sweep.sh:checkout
+checkout-empty-home	detect-sweep-create	ticket-create/create.sh:checkout
+checkout-empty-home	detect-sweep-notes	lib/epic-review-notes.sh:checkout
+checkout-empty-home	detect-epic-linear-api	none
+checkout-empty-home	detect-epic-libs	lib/planned-ticket-check.sh:checkout lib/branch-directive-check.sh:checkout lib/epic-branch.sh:checkout
+checkout-empty-home	detect-stalled-manifest	lib/manifest-read.sh:checkout
+checkout-empty-home	detect-stalled-dor	lib/dor-check.sh:checkout
+checkout-empty-home	detect-scan-blocked	lib/manifest-read.sh:checkout
+installed-home	top-fleet-log-dir	lib/log-dir.sh:home
+installed-home	top-fleet-config	lib/log-dir.sh:home
+installed-home	top-fleet-notify	lib/log-dir.sh:home lib/manifest-read.sh:home
+installed-home	top-fleet-feedback	lib/log-dir.sh:home lib/manifest-read.sh:home lib/planner-context-extract.sh:home
+installed-home	top-fleet-dashboard	lib/log-dir.sh:home lib/heartbeat.sh:home lib/manifest-read.sh:home
+installed-home	top-fleet-intervene	lib/log-dir.sh:home lib/heartbeat.sh:home lib/events.sh:home lib/flow-lock.sh:home
+installed-home	top-fleet-dispatch	lib/log-dir.sh:home lib/linear-api.sh:home lib/planned-ticket-check.sh:home lib/branch-directive-check.sh:home lib/epic-branch.sh:home lib/control-git.sh:home lib/heartbeat.sh:home lib/events.sh:home lib/flow-lock.sh:home lib/manifest-read.sh:home
+installed-home	top-fleet-monitor	lib/log-dir.sh:home lib/heartbeat.sh:home lib/events.sh:home lib/flow-lock.sh:home lib/manifest-read.sh:home lib/linear-api.sh:home lib/planned-ticket-check.sh:home lib/branch-directive-check.sh:home lib/epic-branch.sh:home lib/control-git.sh:home
+installed-home	top-run-score-export	lib/log-dir.sh:home lib/exit-path.sh:home
+installed-home	top-fleet-detect	lib/log-dir.sh:home
+installed-home	top-fleet-reconcile	lib/log-dir.sh:home lib/heartbeat.sh:home lib/events.sh:home lib/flow-lock.sh:home lib/linear-api.sh:home lib/planned-ticket-check.sh:home lib/branch-directive-check.sh:home lib/epic-branch.sh:home lib/control-git.sh:home lib/manifest-read.sh:home
+installed-home	config-local-epics	lib/manifest-read.sh:home
+installed-home	notify-comment-api	lib/linear-api.sh:home
+installed-home	notify-hold-question	lib/hold-question.sh:home
+installed-home	dispatch-manifest-write	lib/manifest-write.sh:home
+installed-home	dispatch-dor	lib/dor-check.sh:home
+installed-home	intervene-postmortem	lib/pipeline-postmortem.sh:home
+installed-home	detect-blocked-by	lib/manifest-read.sh:home
+installed-home	detect-initiative-dor	lib/dor-check.sh:home
+installed-home	detect-flow	ticket-flow/flow.sh:home
+installed-home	detect-ticket-dir	lib/ticket-dir.sh:home
+installed-home	detect-sweep-script	lib/epic-cleanup-sweep.sh:home
+installed-home	detect-sweep-create	ticket-create/create.sh:home
+installed-home	detect-sweep-notes	lib/epic-review-notes.sh:home
+installed-home	detect-epic-linear-api	lib/linear-api.sh:home
+installed-home	detect-epic-libs	lib/planned-ticket-check.sh:home lib/branch-directive-check.sh:home lib/epic-branch.sh:home
+installed-home	detect-stalled-manifest	lib/manifest-read.sh:home
+installed-home	detect-stalled-dor	lib/dor-check.sh:home
+installed-home	detect-scan-blocked	lib/manifest-read.sh:home
+installed-home-named	top-fleet-log-dir	lib/log-dir.sh:home
+installed-home-named	top-fleet-config	lib/log-dir.sh:home
+installed-home-named	top-fleet-notify	lib/log-dir.sh:home lib/manifest-read.sh:home
+installed-home-named	top-fleet-feedback	lib/log-dir.sh:home lib/manifest-read.sh:home lib/planner-context-extract.sh:home
+installed-home-named	top-fleet-dashboard	lib/log-dir.sh:home lib/heartbeat.sh:home lib/manifest-read.sh:home
+installed-home-named	top-fleet-intervene	lib/log-dir.sh:home lib/heartbeat.sh:home lib/events.sh:home lib/flow-lock.sh:home
+installed-home-named	top-fleet-dispatch	lib/log-dir.sh:home lib/linear-api.sh:home lib/planned-ticket-check.sh:home lib/branch-directive-check.sh:home lib/epic-branch.sh:home lib/control-git.sh:home lib/heartbeat.sh:home lib/events.sh:home lib/flow-lock.sh:home lib/manifest-read.sh:home
+installed-home-named	top-fleet-monitor	lib/log-dir.sh:home lib/heartbeat.sh:home lib/events.sh:home lib/flow-lock.sh:home lib/manifest-read.sh:home lib/linear-api.sh:home lib/planned-ticket-check.sh:home lib/branch-directive-check.sh:home lib/epic-branch.sh:home lib/control-git.sh:home
+installed-home-named	top-run-score-export	lib/log-dir.sh:home lib/exit-path.sh:home
+installed-home-named	top-fleet-detect	lib/log-dir.sh:home
+installed-home-named	top-fleet-reconcile	lib/log-dir.sh:home lib/heartbeat.sh:home lib/events.sh:home lib/flow-lock.sh:home lib/linear-api.sh:home lib/planned-ticket-check.sh:home lib/branch-directive-check.sh:home lib/epic-branch.sh:home lib/control-git.sh:home lib/manifest-read.sh:home
+installed-home-named	config-local-epics	lib/manifest-read.sh:home
+installed-home-named	notify-comment-api	lib/linear-api.sh:home
+installed-home-named	notify-hold-question	lib/hold-question.sh:named
+installed-home-named	dispatch-manifest-write	lib/manifest-write.sh:home
+installed-home-named	dispatch-dor	lib/dor-check.sh:home
+installed-home-named	intervene-postmortem	lib/pipeline-postmortem.sh:home
+installed-home-named	detect-blocked-by	lib/manifest-read.sh:home
+installed-home-named	detect-initiative-dor	lib/dor-check.sh:home
+installed-home-named	detect-flow	ticket-flow/flow.sh:home
+installed-home-named	detect-ticket-dir	lib/ticket-dir.sh:home
+installed-home-named	detect-sweep-script	lib/epic-cleanup-sweep.sh:home
+installed-home-named	detect-sweep-create	ticket-create/create.sh:home
+installed-home-named	detect-sweep-notes	lib/epic-review-notes.sh:home
+installed-home-named	detect-epic-linear-api	lib/linear-api.sh:home
+installed-home-named	detect-epic-libs	lib/planned-ticket-check.sh:home lib/branch-directive-check.sh:home lib/epic-branch.sh:home
+installed-home-named	detect-stalled-manifest	lib/manifest-read.sh:home
+installed-home-named	detect-stalled-dor	lib/dor-check.sh:home
+installed-home-named	detect-scan-blocked	lib/manifest-read.sh:home
+synced-home	top-fleet-log-dir	lib/log-dir.sh:home
+synced-home	top-fleet-config	lib/log-dir.sh:home
+synced-home	top-fleet-notify	lib/log-dir.sh:home lib/manifest-read.sh:home
+synced-home	top-fleet-feedback	lib/log-dir.sh:home lib/manifest-read.sh:home lib/planner-context-extract.sh:home
+synced-home	top-fleet-dashboard	lib/log-dir.sh:home lib/heartbeat.sh:home lib/manifest-read.sh:home
+synced-home	top-fleet-intervene	lib/log-dir.sh:home lib/heartbeat.sh:home lib/events.sh:home lib/flow-lock.sh:home
+synced-home	top-fleet-dispatch	lib/log-dir.sh:home lib/linear-api.sh:home lib/planned-ticket-check.sh:home lib/branch-directive-check.sh:home lib/epic-branch.sh:home lib/control-git.sh:home lib/heartbeat.sh:home lib/events.sh:home lib/flow-lock.sh:home lib/manifest-read.sh:home
+synced-home	top-fleet-monitor	lib/log-dir.sh:home lib/heartbeat.sh:home lib/events.sh:home lib/flow-lock.sh:home lib/manifest-read.sh:home lib/linear-api.sh:home lib/planned-ticket-check.sh:home lib/branch-directive-check.sh:home lib/epic-branch.sh:home lib/control-git.sh:home
+synced-home	top-run-score-export	lib/log-dir.sh:home lib/exit-path.sh:home
+synced-home	top-fleet-detect	lib/log-dir.sh:home
+synced-home	top-fleet-reconcile	lib/log-dir.sh:home lib/heartbeat.sh:home lib/events.sh:home lib/flow-lock.sh:home lib/linear-api.sh:home lib/planned-ticket-check.sh:home lib/branch-directive-check.sh:home lib/epic-branch.sh:home lib/control-git.sh:home lib/manifest-read.sh:home
+synced-home	config-local-epics	lib/manifest-read.sh:home
+synced-home	notify-comment-api	lib/linear-api.sh:home
+synced-home	notify-hold-question	lib/hold-question.sh:home
+synced-home	dispatch-manifest-write	lib/manifest-write.sh:home
+synced-home	dispatch-dor	lib/dor-check.sh:home
+synced-home	intervene-postmortem	lib/pipeline-postmortem.sh:home
+synced-home	detect-blocked-by	lib/manifest-read.sh:home
+synced-home	detect-initiative-dor	lib/dor-check.sh:home
+synced-home	detect-flow	ticket-flow/flow.sh:home
+synced-home	detect-ticket-dir	lib/ticket-dir.sh:home
+synced-home	detect-sweep-script	lib/epic-cleanup-sweep.sh:home
+synced-home	detect-sweep-create	ticket-create/create.sh:home
+synced-home	detect-sweep-notes	lib/epic-review-notes.sh:home
+synced-home	detect-epic-linear-api	lib/linear-api.sh:home
+synced-home	detect-epic-libs	lib/planned-ticket-check.sh:home lib/branch-directive-check.sh:home lib/epic-branch.sh:home
+synced-home	detect-stalled-manifest	lib/manifest-read.sh:home
+synced-home	detect-stalled-dor	lib/dor-check.sh:home
+synced-home	detect-scan-blocked	lib/manifest-read.sh:home
+installed-cache	top-fleet-log-dir	none
+installed-cache	top-fleet-config	none
+installed-cache	top-fleet-notify	none
+installed-cache	top-fleet-feedback	none
+installed-cache	top-fleet-dashboard	none
+installed-cache	top-fleet-intervene	none
+installed-cache	top-fleet-dispatch	none
+installed-cache	top-fleet-monitor	none
+installed-cache	top-run-score-export	none
+installed-cache	top-fleet-detect	none
+installed-cache	top-fleet-reconcile	none
+installed-cache	config-local-epics	none
+installed-cache	notify-comment-api	none
+installed-cache	notify-hold-question	none
+installed-cache	dispatch-manifest-write	none
+installed-cache	dispatch-dor	none
+installed-cache	intervene-postmortem	lib/pipeline-postmortem.sh:install
+installed-cache	detect-blocked-by	none
+installed-cache	detect-initiative-dor	none
+installed-cache	detect-flow	none
+installed-cache	detect-ticket-dir	none
+installed-cache	detect-sweep-script	none
+installed-cache	detect-sweep-create	none
+installed-cache	detect-sweep-notes	none
+installed-cache	detect-epic-linear-api	none
+installed-cache	detect-epic-libs	none
+installed-cache	detect-stalled-manifest	none
+installed-cache	detect-stalled-dor	none
+installed-cache	detect-scan-blocked	none
+installed-empty-home	top-fleet-log-dir	none
+installed-empty-home	top-fleet-config	none
+installed-empty-home	top-fleet-notify	none
+installed-empty-home	top-fleet-feedback	none
+installed-empty-home	top-fleet-dashboard	none
+installed-empty-home	top-fleet-intervene	none
+installed-empty-home	top-fleet-dispatch	none
+installed-empty-home	top-fleet-monitor	none
+installed-empty-home	top-run-score-export	none
+installed-empty-home	top-fleet-detect	none
+installed-empty-home	top-fleet-reconcile	none
+installed-empty-home	config-local-epics	none
+installed-empty-home	notify-comment-api	none
+installed-empty-home	notify-hold-question	none
+installed-empty-home	dispatch-manifest-write	none
+installed-empty-home	dispatch-dor	none
+installed-empty-home	intervene-postmortem	none
+installed-empty-home	detect-blocked-by	none
+installed-empty-home	detect-initiative-dor	none
+installed-empty-home	detect-flow	none
+installed-empty-home	detect-ticket-dir	none
+installed-empty-home	detect-sweep-script	none
+installed-empty-home	detect-sweep-create	none
+installed-empty-home	detect-sweep-notes	none
+installed-empty-home	detect-epic-linear-api	none
+installed-empty-home	detect-epic-libs	none
+installed-empty-home	detect-stalled-manifest	none
+installed-empty-home	detect-stalled-dor	none
+installed-empty-home	detect-scan-blocked	none
