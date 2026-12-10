@@ -2892,6 +2892,7 @@ FLEET_WORKER_PLAYWRIGHT_MCP = os.environ.get(
     'FLEET_WORKER_PLAYWRIGHT_MCP', 'true') == 'true'
 _PLAYWRIGHT_MCP_PHASES = frozenset({'VERIFY'})
 _PLAYWRIGHT_MCP_REL = Path('ticket-auto-pipeline') / 'mcp' / 'playwright.json'
+_PLAYWRIGHT_MCP_IN_ROOT = Path('mcp') / 'playwright.json'
 _playwright_mcp_missing_warned = False
 
 
@@ -2903,11 +2904,17 @@ def _playwright_mcp_config_path():
     `phase_dispatch._newest_installed_ticket_auto_pipeline_root`: this
     checkout's sibling, a development root recorded in
     `<skills lib>/.plugin-root`, else the recorded install), then this
-    checkout.
+    checkout. With `FLEET_SCRIPT_ROOT` set, after the override:
+    `<root>/mcp/playwright.json` (the build script puts it there) or None,
+    never the install record or this checkout.
     """
     override = os.environ.get('FLEET_WORKER_PLAYWRIGHT_MCP_CONFIG')
     if override:
         return Path(override) if Path(override).is_file() else None
+    script_root = _helper.configured_root()
+    if script_root is not None:
+        cand = script_root / _PLAYWRIGHT_MCP_IN_ROOT
+        return cand if cand.is_file() else None
     from fleetd import phase_dispatch as _pd
     candidates = []
     root = _pd._newest_installed_ticket_auto_pipeline_root()

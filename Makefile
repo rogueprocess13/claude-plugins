@@ -230,6 +230,7 @@ test-lib:
 	# script-root completion, part 2: the fleet lookups' unset side, frozen before they changed
 	bash fleet-controller/lib/tests/test-fleet-script-root-unset.sh
 	bash fleet-controller/lib/tests/test-fleet-script-root-set.sh
+	bash fleet-controller/lib/tests/test-fleet-script-root-build.sh
 	bash fleet-controller/lib/tests/test-fleet-features.sh
 	bash fleet-controller/lib/tests/test-fleet-notify.sh
 	bash fleet-controller/lib/tests/test-run-score-export.sh
@@ -313,6 +314,7 @@ test-lib:
 	# lib-sync-check.sh and hooks/sync-contract.sh are byte-identical in every plugin that ships them
 	bash scripts/tests/test-shared-copies.sh
 	bash scripts/tests/test-no-eval-source.sh
+	bash scripts/tests/test-script-root-path-rule.sh
 	# a plugin update end to end, all four plugins, in a fake HOME (installed-root-resolution A6)
 	bash scripts/tests/test-plugin-update-e2e.sh
 	CLAUDE_SKILLS_LIB="$(CURDIR)/ticket-auto-pipeline/lib" \
@@ -388,6 +390,9 @@ test-lib:
 	# script-root completion: the lookups' unset side, frozen before they changed
 	bash ticket-auto-pipeline/lib/tests/test-script-root-unset.sh
 	bash ticket-auto-pipeline/lib/tests/test-script-root-set.sh
+	bash ticket-auto-pipeline/lib/tests/test-script-root-drain-notify.sh
+	bash ticket-auto-pipeline/lib/tests/test-script-root-postmortem.sh
+	bash ticket-auto-pipeline/lib/tests/test-script-root-fleet-config.sh
 	bash ticket-auto-pipeline/lib/tests/test-plugin-requires.sh
 	# shared scripts re-sync when the plugin was updated in a running session
 	bash ticket-auto-pipeline/lib/tests/test-lib-sync-check.sh
@@ -472,6 +477,8 @@ test-fleetd:
 	python3 -m pytest fleet-controller/fleetd/tests/test_helper_patch_canary.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_script_root.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_script_root_hold_pusher.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_script_root_files.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_script_root_hermetic.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_hold_pusher_helpers.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_supervisor_helpers.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_script_root_supervisor.py -v

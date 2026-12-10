@@ -1,0 +1,15 @@
+none	none:superseded none
+sibling	sibling:superseded sibling
+home-skills	home-skills:superseded home-skills
+home-plugins	home-plugins:superseded home-plugins
+sibling-and-home	sibling:superseded sibling
+both-home	home-skills:superseded home-skills
+sibling-old	sibling-old:superseded sibling-old
+home-skills-old	home-skills-old:superseded home-skills-old
+home-plugins-old	home-plugins-old:superseded home-plugins-old
+old-sibling-new-home	home-plugins:superseded home-plugins
+root-none	none:superseded none
+root-sibling	sibling:superseded sibling
+root-home-skills	home-skills:superseded home-skills
+root-home-plugins-old	home-plugins-old:superseded home-plugins-old
+root-sibling-and-home	sibling:superseded sibling

@@ -224,17 +224,11 @@ class HoldPusherScriptRoot(unittest.TestCase):
             self.assertNotIn('CLAUDE_SKILLS_LIB', env)
             self.assertNotIn('OTHER', env)
 
-    def test_the_notice_and_the_env_check_row_are_still_there(self):
-        # Every module uses the call point, and since 0.100.0
-        # fleet-controller's own scripts read the pipeline's files from the
-        # root only. What is left is named: a worker runs the home copy.
-        self.assertNotIn('supervisor.py', helper.INCOMPLETE_NOTICE)
-        self.assertIn("fleet-controller's own scripts",
-                      helper.INCOMPLETE_NOTICE)
-        self.assertIn('from the root only', helper.INCOMPLETE_NOTICE)
-        self.assertIn('runs the home copy', helper.INCOMPLETE_NOTICE)
-        self.assertIn('Do not use it in production yet',
-                      helper.INCOMPLETE_NOTICE)
+    def test_the_notice_is_gone(self):
+        # Every module uses the call point, fleet-controller's own scripts
+        # read the pipeline's files from the root only, and fleetd checks
+        # the root's files at start (script-root completion part 3).
+        self.assertFalse(hasattr(helper, 'INCOMPLETE_NOTICE'))
 
 
 if __name__ == '__main__':

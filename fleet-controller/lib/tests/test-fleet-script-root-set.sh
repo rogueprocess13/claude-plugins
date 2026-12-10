@@ -202,7 +202,11 @@ rm -rf "${WORK:?}/old"
 # CLAUDE_SKILLS_LIB, the cache and install-record lookups, plugin_root. Both
 # must equal the table. A new lookup changes a count: give it the two arms
 # (fleet_script_root_lib in fleet-config.sh) and a site in
-# script-root-fixture.sh, then change the table.
+# script-root-fixture.sh, then change the table. A code line that is no
+# lookup and names one of the places (a message for a person, a log line)
+# changes the count too: change the table for it and say so in the change.
+# bin/fleet-script-root-build.sh: its two lines name the folder inside the
+# build target that the pipeline's sync hook wrote, not the home folder.
 # Not seen: a path held in a variable that was set in another file or built
 # from parts (`$skills/lib`); a lookup in a .py file or in a file outside
 # these two folders; a line that only moves between the arms (the count is
@@ -228,7 +232,8 @@ lib/fleet-store.sh 0 0
 lib/lib-sync-check.sh 0 2
 lib/plugin-root.sh 0 7
 lib/run-score-export.sh 1 1
-bin/fleetd-start.sh 0 1"
+bin/fleetd-start.sh 0 1
+bin/fleet-script-root-build.sh 0 2"
 got_table=""
 for f in "$FSR_FLEET_LIB"/*.sh "$FSR_FLEET_LIB"/../bin/*.sh; do
   rel="$(basename "$(dirname "$f")")/$(basename "$f")"

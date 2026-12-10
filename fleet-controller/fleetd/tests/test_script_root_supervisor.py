@@ -15,7 +15,7 @@ Each helper of `supervisor.py` is then started for real, once with the
 setting unset and once with it set. The marks say which copy each file was
 read from.
 
-What this shows, and the notice at start says (`helper.INCOMPLETE_NOTICE`):
+What this shows (the "incomplete" notice at start is gone since 0.101.0):
 
   - a pipeline script that fleetd starts itself, and each sibling that
     script finds through `CLAUDE_SKILLS_LIB`, is read from the root only;
@@ -265,10 +265,8 @@ class SupervisorScriptRoot(_Layout):
         self.assertIn(f'root:{WORKFLOW}', marks)
         self.assertNotIn(f'home:{WORKFLOW}', marks)
         self.assertTrue((self.home / '.claude' / 'skills' / WORKFLOW).is_file())
-        # A worker's home copy still reads the home file, and the notice
-        # says so: two files, each read by the scripts beside it.
-        self.assertIn('workflow.json', helper.INCOMPLETE_NOTICE)
-        self.assertIn('runs the home copy', helper.INCOMPLETE_NOTICE)
+        # A worker's home copy still reads the home file (two files, each
+        # read by the scripts beside it): by design, and in the docs.
 
     def test_set_the_home_folder_is_read_only_where_the_list_says(self):
         for site, marks in self.set.items():
@@ -310,17 +308,15 @@ class SupervisorScriptRoot(_Layout):
                      if not m.startswith('install:')],
                     moved)
 
-    def test_no_helper_reads_the_home_folder_and_the_notice_says_what_is_left(self):
+    def test_no_helper_reads_the_home_folder_and_the_notice_is_gone(self):
         # No control-run helper reads a pipeline file from the home folder
-        # any more. The notice stays (the next part removes it): a worker
-        # still runs the home copy, and fleetd keeps that copy in step.
+        # any more, so the notice is gone. A worker still runs the home
+        # copy, and fleetd still keeps that copy in step.
         self.assertEqual(
             {site for site, marks in self.set.items()
              if any(m.startswith('home:') for m in marks)}, set())
         self.assertEqual({k for k, v in HOME_READERS.items() if v}, set())
-        for word in ("fleet-controller's own scripts", 'from the root only',
-                     'runs the home copy', 'incomplete in this version'):
-            self.assertIn(word, helper.INCOMPLETE_NOTICE)
+        self.assertFalse(hasattr(helper, 'INCOMPLETE_NOTICE'))
 
 
 class TwoCopiesOfTheVocabulary(_Layout):

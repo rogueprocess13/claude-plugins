@@ -96,10 +96,10 @@ def _check(root, timeout, home, env):
                 stderr=subprocess.DEVNULL, env=child_env, text=True,
                 start_new_session=True),
             # The check keeps the home copy in step, also with
-            # `FLEET_SCRIPT_ROOT` set (fleet-controller's own scripts, which
-            # fleetd runs from its install folder, still source pipeline
-            # files there, and so do the workers), so its environment is
-            # the same in both layouts.
+            # `FLEET_SCRIPT_ROOT` set: workers run the home copy (control
+            # reads the root since 0.101.0), so the check's subject is not
+            # the root and its environment is the same in both layouts. It
+            # ends when workers are a second Linux user.
             env, apply_root=False)
     except OSError as exc:
         return ('error', [], f'{type(exc).__name__}: {exc}')

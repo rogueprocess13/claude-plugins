@@ -295,11 +295,15 @@ else
 fi
 
 # ── Script root (FLEET_SCRIPT_ROOT, control-trust-audit) ─────────────────────
-# Unset: one `info` row, nothing changes. Set and usable: a `warn` row, since
-# the setting is incomplete in this version. Set and not usable: the reason
-# fleetd would refuse to start on (fleetd/helper.py `script_root_refusal`) is
-# a `fail` row here too. A row shows the code and the setting's name, never a value. A layout
-# step, not a protection: fleetd and its workers are one Linux user.
+# Unset: one `info` row, nothing changes. Set, usable and complete: an `ok`
+# row, or a `warn` row when a worker could change the folder by its layout
+# (fleetd/script_root.py `trust_warning`; fleetd prints the same line at start
+# and goes on). Set and not usable, or a pipeline file control reads is not in
+# the folder: the reason fleetd would refuse to start on (fleetd/helper.py
+# `script_root_refusal`, fleetd/script_root.py `incomplete_refusal`) is a
+# `fail` row here too. A row shows the code and the setting's name, never a
+# value. A layout step, not a protection: fleetd and its workers are one Linux
+# user.
 _sr_py=""
 if [ -n "$_FEC_SELF_DIR" ] && [ -f "$_FEC_SELF_DIR/../fleetd/helper.py" ]; then
   _sr_py="$_FEC_SELF_DIR/../fleetd/helper.py"
@@ -311,7 +315,12 @@ elif [ -z "$_sr_py" ] || ! command -v python3 &>/dev/null; then
 else
   _sr_out=$(python3 "$_sr_py" script-root 2>/dev/null) || true
   if [ -z "$_sr_out" ]; then
-    _var "SCRIPT_ROOT" "warn" "set" "env" "incomplete in this version, do not use in production yet: every helper except the shared-scripts check gets this folder's lib, fleetd finds the pipeline's scripts only inside it and fleet-controller's own scripts (detection scan, dispatch, reconcile, feedback, notify, score export; run from fleetd's install folder) read the pipeline's files from this folder only, but a worker never gets the setting and runs the home copy of the pipeline scripts, which reads the home ticket-flow/workflow.json while a script run from this folder reads this folder's (two files that can differ), and fleetd still keeps the home copy in step; a layout step, not a protection (one Linux user)"
+    _sr_trust=$(python3 "$_sr_py" script-root-trust 2>/dev/null) || true
+    if [ -n "$_sr_trust" ]; then
+      _var "SCRIPT_ROOT" "warn" "set" "env" "$_sr_trust"
+    else
+      _var "SCRIPT_ROOT" "ok" "set" "env" "control (fleetd, its helpers, fleet-controller's own scripts) reads the pipeline's files from this folder only, and it holds every file control looks up by name; workers run the home copy and fleetd still keeps that copy in step; build the folder again after each pipeline update; a layout step, not a protection (one Linux user)"
+    fi
   else
     IFS=$'\t' read -r _sr_code _sr_setting _sr_msg <<<"$_sr_out"
     _var "SCRIPT_ROOT" "fail" "$_sr_code" "$_sr_setting" "FAIL script-root: $_sr_msg — fleetd refuses to start"

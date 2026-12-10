@@ -1,0 +1,76 @@
+# The files of ticket-auto-pipeline that control looks up by name, as paths
+# inside the script root (FLEET_SCRIPT_ROOT). One path per line.
+#
+# Read by fleetd/script_root.py: with the setting set, fleetd refuses to start
+# when one of these is not a regular file in the root (SCRIPT_ROOT_INCOMPLETE).
+# bin/fleet-script-root-build.sh runs the same check on the root it built.
+#
+# Also checked at start, read from the root itself and so not listed here:
+#   lib/<script>             every "script" the root's dispatch table names
+#   agents/<name>.md         every ticket-auto-pipeline agent the table names
+#   lib/board-drivers/<d>.sh every driver in FLEET_BOARD_DRIVERS (default linear)
+#
+# A new lookup of a pipeline file needs a line here:
+# fleetd/tests/test_script_root_files.py fails when a fleet-controller script
+# (an argument of fleet_script_root_lib or _fleet_pipeline_file), a row of
+# helpers.tsv or a file name in a fleetd module names a pipeline file that
+# this list does not hold. Not listed: a file a pipeline script loads from
+# beside itself (the build copies the whole lib folder).
+
+# fleet-controller's own scripts (fleet_script_root_lib, lib/fleet-config.sh)
+lib/log-dir.sh
+lib/manifest-read.sh
+lib/manifest-write.sh
+lib/linear-api.sh
+lib/hold-question.sh
+lib/heartbeat.sh
+lib/events.sh
+lib/flow-lock.sh
+lib/worktree.sh
+lib/planned-ticket-check.sh
+lib/branch-directive-check.sh
+lib/epic-branch.sh
+lib/control-git.sh
+lib/dor-check.sh
+lib/exit-path.sh
+lib/planner-context-extract.sh
+lib/ticket-dir.sh
+lib/pipeline-postmortem.sh
+lib/epic-cleanup-sweep.sh
+lib/epic-review-notes.sh
+ticket-flow/flow.sh
+ticket-create/create.sh
+
+# the helpers fleetd starts (fleetd/helpers.tsv)
+lib/autonomy.sh
+lib/board-cursor.sh
+lib/flow-run.sh
+lib/gate-check.sh
+lib/gitnexus-refresh.sh
+lib/merge-poll.sh
+lib/notes-parse.sh
+lib/outcome-label-check.sh
+lib/phase-result-parse.sh
+lib/phase-route.sh
+lib/pipeline-finalize.sh
+lib/plan-commit.sh
+lib/plan-review.sh
+lib/planned-feedback-write.sh
+lib/playwright-scrub.sh
+lib/plog.sh
+lib/prescan-run.sh
+lib/return-completeness-check.sh
+lib/router-step.sh
+lib/spawn-helper.sh
+lib/ticket-preamble.sh
+ticket-detect-resume/detect-resume.sh
+ticket-flow/dispatch-table.json
+
+# what a pipeline script run from the root looks up by name
+ticket-flow/workflow.json
+ticket-flow/outbox-drain.sh
+ticket-flow/validate-linear-config.sh
+ticket-retro/templates/auto-retro-finding.md
+
+# fleetd's own reads that came from the install record
+mcp/playwright.json

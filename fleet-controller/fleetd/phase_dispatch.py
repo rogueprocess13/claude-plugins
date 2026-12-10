@@ -1300,6 +1300,9 @@ def _agent_md_path(agent_ref, ticket_auto_root=None):
     None for a step with no dedicated agent type (the worker runs
     unrestricted — same as `PhaseSpawn.agent`'s own None case).
 
+    With `FLEET_SCRIPT_ROOT` set and no `ticket_auto_root` given:
+    `<root>/agents/<name>.md` and no other place.
+
     `ticket_auto_root` overrides ambient plugin resolution — tests
     inject a controlled directory rather than depending on whatever happens
     to be installed on the machine running them, which (a stale plugin
@@ -1310,6 +1313,11 @@ def _agent_md_path(agent_ref, ticket_auto_root=None):
     name = (agent_ref or '').split(':', 1)[-1]
     if not name:
         return None
+    script_root = _helper.configured_root()
+    if ticket_auto_root is None and script_root is not None:
+        # `FLEET_SCRIPT_ROOT`: the root's own copy (the build script puts
+        # `agents/` there), never the install record or this checkout.
+        return script_root / 'agents' / f'{name}.md'
     root = ticket_auto_root
     if root is None:
         root = _newest_installed_ticket_auto_pipeline_root()

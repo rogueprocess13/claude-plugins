@@ -55,6 +55,7 @@ from fleetd.supervisor import (  # noqa: E402
 
 from fleetd import control_state as _control_state  # noqa: E402
 from fleetd import helper as _helper  # noqa: E402
+from fleetd import script_root as _script_root  # noqa: E402
 
 _ENV_CHECK_SCRIPT = _fleetd_dir.parent / 'lib' / 'fleet-env-check.sh'
 
@@ -178,17 +179,24 @@ def script_root_gate(environ=None):
     otherwise show as "script not found" at every helper, one ticket at a
     time. Not covered by `FLEET_STARTUP_ENV_CHECK=false`.
 
-    Set and usable: one stderr line saying the setting is incomplete in
-    this version (`helper.INCOMPLETE_NOTICE`), and the start goes on. Every
-    fleetd module starts its helpers through the call point now; the line
-    stays because fleet-controller's own scripts still read pipeline files
-    from outside the root (`tests/test_script_root_supervisor.py`).
+    Set and usable as a folder, but a pipeline file control looks up by
+    name is not in it (`script_root.incomplete_refusal`): one stderr line
+    with the missing files, then exit 1. Otherwise each lookup would fail
+    by itself later, and the detection scan hides that line.
+
+    Set, usable and complete: the start goes on. When a worker could change
+    the folder (`script_root.trust_warning`: owner, mode, a link, a place
+    workers write by design) one warning line is printed; it never stops
+    the start in this version and has no setting.
     """
     refusal = _helper.script_root_refusal(environ)
+    if refusal is None and _helper.configured_root(environ) is not None:
+        refusal = _script_root.incomplete_refusal(environ)
     if refusal is None:
         if _helper.configured_root(environ) is not None:
-            print(f'fleetd: warning: {_helper.INCOMPLETE_NOTICE}.',
-                  file=sys.stderr)
+            warning = _script_root.trust_warning(environ)
+            if warning is not None:
+                print(f'fleetd: warning: {warning}.', file=sys.stderr)
         return
     code, _setting, message = refusal
     print(f'fleetd: {code}: {message} — refusing to start.', file=sys.stderr)

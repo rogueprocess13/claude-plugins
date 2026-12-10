@@ -1,0 +1,11 @@
+plugin-only	plugin plugin
+plugin-and-home	home plugin
+plugin-home-named	named plugin
+home-only	home home
+home-and-install	home home
+home-named	named home
+install-only	none install
+root-and-home	home home
+root-home-named	named home
+root-only	root none
+none	none none

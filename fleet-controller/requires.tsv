@@ -55,4 +55,12 @@
 # it is sourced, and refuses every epic with CONTROL_GIT_UNAVAILABLE. So an
 # older pipeline is not only a warning here: no epic is dispatched until it
 # is upgraded.
-ticket-auto-pipeline	0.202.0
+# ticket-auto-pipeline 0.203.0: the last pipeline scripts run from
+# FLEET_SCRIPT_ROOT stop reading outside the root (outbox-drain.sh's
+# fleet-notify.sh lookup, pipeline-postmortem.sh's two lookups, and the
+# fleet-config.sh lookups of fence-check.sh and spawn-helper.sh). A root
+# built from an older pipeline holds every file by name and still reads the
+# home folder, so fleet-script-root-build.sh refuses an older source and
+# fleetd refuses a root whose pipeline-version is below this line. Without
+# the setting an older pipeline stays a warning for this line.
+ticket-auto-pipeline	0.203.0
