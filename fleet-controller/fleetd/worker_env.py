@@ -72,7 +72,11 @@ _NEVER_INHERITED = ('FLEET_PLAYWRIGHT_MCP_CONFIG',
                     # from fleetd's own environment without that would make
                     # the pipeline write its exchange files where fleetd
                     # does not read them.
-                    'FLEET_WORKER_EXCHANGE_DIR')
+                    'FLEET_WORKER_EXCHANGE_DIR',
+                    # control-trust-audit: the script root is where control
+                    # finds the scripts it runs. A worker runs the synced
+                    # copy and is never told the root, in either mode.
+                    'FLEET_SCRIPT_ROOT')
 
 # ── The lists (allowlist mode) ──────────────────────────────────────────────
 

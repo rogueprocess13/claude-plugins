@@ -24,9 +24,13 @@ fi
 # fleet-controller script uses for its ticket-auto-pipeline dependencies
 # (fleet-controller/CLAUDE.md, "Canonical library sources").
 if ! declare -f derive_failure_class >/dev/null 2>&1; then
-  for _SE_TAP_LIB in "$_SCORE_EXPORT_DIR/../../ticket-auto-pipeline/lib" "$HOME/.claude/skills/lib"; do
-    [ -f "$_SE_TAP_LIB/exit-path.sh" ] && source "$_SE_TAP_LIB/exit-path.sh" && break
-  done
+  if [ -n "${FLEET_SCRIPT_ROOT:-}" ]; then
+    if _SE_TAP_LIB=$(fleet_script_root_lib exit-path.sh); then source "$_SE_TAP_LIB/exit-path.sh"; fi
+  else
+    for _SE_TAP_LIB in "$_SCORE_EXPORT_DIR/../../ticket-auto-pipeline/lib" "$HOME/.claude/skills/lib"; do
+      [ -f "$_SE_TAP_LIB/exit-path.sh" ] && source "$_SE_TAP_LIB/exit-path.sh" && break
+    done
+  fi
 fi
 
 # ── Configuration ────────────────────────────────────────────────────────────

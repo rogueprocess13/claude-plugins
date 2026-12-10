@@ -157,6 +157,17 @@ class ItemEnvTest(_Tmp):
         'SOME_OTHER_SECRET': 'no', 'AWS_SECRET_ACCESS_KEY': 'no',
     }
 
+    def test_the_script_root_is_passed_by_name(self):
+        # An item's script finds the pipeline's files in the script root
+        # through this name; it does not depend on the FLEET_ prefix rule.
+        self.assertIn('FLEET_SCRIPT_ROOT', orchestration._ENV_PASS)
+        env = orchestration.build_item_env(
+            {'tid': TID}, environ={'FLEET_SCRIPT_ROOT': '/srv/root'})
+        self.assertEqual(env.get('FLEET_SCRIPT_ROOT'), '/srv/root')
+        self.assertNotIn(
+            'FLEET_SCRIPT_ROOT',
+            orchestration.build_item_env({'tid': TID}, environ={}))
+
     def test_only_named_variables_are_passed(self):
         env = orchestration.build_item_env({'tid': TID}, environ=self.SOURCE)
         self.assertEqual(env['PATH'], '/usr/bin:/bin')

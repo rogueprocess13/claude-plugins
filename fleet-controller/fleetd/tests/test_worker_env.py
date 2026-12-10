@@ -157,6 +157,14 @@ class Order(unittest.TestCase):
         for mode in (worker_env.MODE_INHERIT, worker_env.MODE_ALLOWLIST):
             self.assertEqual(build(environ, mode=mode), {}, mode)
 
+    def test_the_script_root_never_reaches_a_worker(self):
+        # control-trust-audit: a worker runs the synced copy of the
+        # pipeline's scripts and is never told where control finds its own.
+        self.assertIn('FLEET_SCRIPT_ROOT', worker_env._NEVER_INHERITED)
+        for mode in (worker_env.MODE_INHERIT, worker_env.MODE_ALLOWLIST):
+            self.assertEqual(
+                build({'FLEET_SCRIPT_ROOT': '/srv/root'}, mode=mode), {}, mode)
+
     def test_a_phase_can_set_log_file_but_not_the_identity_pair(self):
         env = build({}, extra_env={'LOG_FILE': '/phase.log',
                                    'FLEET_WORKER_PID': '1'})

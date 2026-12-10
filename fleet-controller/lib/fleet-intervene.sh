@@ -22,26 +22,38 @@ fi
 
 # Source heartbeat library from canonical path (synced by ticket-auto-pipeline SessionStart hook)
 if ! declare -f _plog >/dev/null 2>&1; then
-  for _hp in "$_INTERVENE_DIR/heartbeat.sh" "$HOME/.claude/skills/lib/heartbeat.sh"; do
-    [ -f "$_hp" ] && source "$_hp" && break
-  done
+  if [ -n "${FLEET_SCRIPT_ROOT:-}" ]; then
+    if _hp=$(fleet_script_root_lib heartbeat.sh); then source "$_hp/heartbeat.sh"; fi
+  else
+    for _hp in "$_INTERVENE_DIR/heartbeat.sh" "$HOME/.claude/skills/lib/heartbeat.sh"; do
+      [ -f "$_hp" ] && source "$_hp" && break
+    done
+  fi
 fi
 
 # Source events.sh from canonical path (same bridge as heartbeat.sh above) —
 # backs the ticket-killed dual-write emission below
 # (tracker-event-vocabulary-and-emitter).
 if ! declare -f emit_event >/dev/null 2>&1; then
-  for _ep in "$_INTERVENE_DIR/events.sh" "$HOME/.claude/skills/lib/events.sh"; do
-    [ -f "$_ep" ] && source "$_ep" && break
-  done
+  if [ -n "${FLEET_SCRIPT_ROOT:-}" ]; then
+    if _ep=$(fleet_script_root_lib events.sh); then source "$_ep/events.sh"; fi
+  else
+    for _ep in "$_INTERVENE_DIR/events.sh" "$HOME/.claude/skills/lib/events.sh"; do
+      [ -f "$_ep" ] && source "$_ep" && break
+    done
+  fi
 fi
 
 # flow-lock.sh: the one resolver for flow.sh's per-ticket lock (review
 # ARCH-3) — monorepo sibling first, then the SessionStart-synced copy.
 if ! declare -f flow_lock_path >/dev/null 2>&1; then
-  for _fl in "$_INTERVENE_DIR/../../ticket-auto-pipeline/lib/flow-lock.sh" "$HOME/.claude/skills/lib/flow-lock.sh"; do
-    [ -f "$_fl" ] && source "$_fl" && break
-  done
+  if [ -n "${FLEET_SCRIPT_ROOT:-}" ]; then
+    if _fl=$(fleet_script_root_lib flow-lock.sh); then source "$_fl/flow-lock.sh"; fi
+  else
+    for _fl in "$_INTERVENE_DIR/../../ticket-auto-pipeline/lib/flow-lock.sh" "$HOME/.claude/skills/lib/flow-lock.sh"; do
+      [ -f "$_fl" ] && source "$_fl" && break
+    done
+  fi
 fi
 
 # fleet-intervene.sh is the fence WRITER for a kill, not a fenced
@@ -336,9 +348,14 @@ _fleet_postmortem() {
   fi
 
   local _pm_script
-  _pm_script="$HOME/.claude/skills/lib/pipeline-postmortem.sh"
-  if [ ! -f "$_pm_script" ]; then
-    _pm_script=$(fleet_cache_find ticket-auto-pipeline lib/pipeline-postmortem.sh 2>/dev/null || true)
+  if [ -n "${FLEET_SCRIPT_ROOT:-}" ]; then
+    _pm_script=$(fleet_script_root_lib pipeline-postmortem.sh) || return 0
+    _pm_script="$_pm_script/pipeline-postmortem.sh"
+  else
+    _pm_script="$HOME/.claude/skills/lib/pipeline-postmortem.sh"
+    if [ ! -f "$_pm_script" ]; then
+      _pm_script=$(fleet_cache_find ticket-auto-pipeline lib/pipeline-postmortem.sh 2>/dev/null || true)
+    fi
   fi
 
   if [ -n "$_pm_script" ] && [ -f "$_pm_script" ]; then

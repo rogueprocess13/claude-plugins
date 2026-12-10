@@ -160,6 +160,9 @@ _ENV_PASS = (
     'PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', 'TZ',
     'TMPDIR', 'XDG_RUNTIME_DIR',
     'CLAUDE_SKILLS_LIB', 'REPOS_ROOT', 'STATE_ROOT_STRICT',
+    # Also passed by the FLEET_ prefix below. Named, because an item's
+    # script finds the pipeline's files in the script root through it.
+    'FLEET_SCRIPT_ROOT',
 )
 # Credentials, by group. No item gets one unless its kind is listed in
 # `ITEM_SECRETS` (or the item names the group in `"secrets"`): a script that
