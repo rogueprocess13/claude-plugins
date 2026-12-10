@@ -68,6 +68,9 @@ WORKFLOW = 'ticket-flow/workflow.json'
 _NOTIFY = ('log-dir.sh', 'manifest-read.sh')
 _QUEUE = (
     'branch-directive-check.sh', 'claude-md-field.sh', 'config.sh',
+    # Sourced by config.sh and epic-branch.sh from beside themselves, so it
+    # is read where they are read; it leaves this list with them.
+    'control-git.sh',
     'epic-branch.sh', 'error-handler.sh', 'events.sh', 'fence-check.sh',
     'flow-lock.sh', 'heartbeat.sh', 'linear-api.sh', 'log-dir.sh',
     'manifest-read.sh', 'manifest-write.sh', 'planned-ticket-check.sh',

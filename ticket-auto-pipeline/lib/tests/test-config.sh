@@ -51,6 +51,26 @@ test_fleet_instance_id_stable_from_subdirectory() {
   [ "$id_root" = "$id_lib" ]
 }
 
+# A lib folder with no control-git.sh: the id is still the one from the
+# remote (it names the spawn-queue file), never the folder name, and one
+# stderr line says the wrapper is missing.
+test_fleet_instance_id_same_without_control_git() {
+  local tmpdir rc=0 want got err
+  tmpdir=$(mktemp -d)
+  mkdir -p "$tmpdir/lib" "$tmpdir/repo"
+  cp "$LIB_DIR/config.sh" "$tmpdir/lib/"
+  git init -q "$tmpdir/repo"
+  git -C "$tmpdir/repo" remote add origin "https://example.invalid/acme/widget.git"
+  want=$(cd "$tmpdir/repo" && unset FLEET_INSTANCE_ID && source "$LIB_DIR/config.sh" && echo "$FLEET_INSTANCE_ID")
+  got=$(cd "$tmpdir/repo" && unset FLEET_INSTANCE_ID && unset -f control_git control_git_legacy _control_git_refuse && source "$tmpdir/lib/config.sh" 2>"$tmpdir/err" && echo "$FLEET_INSTANCE_ID")
+  err=$(cat "$tmpdir/err")
+  [ "$want" = "acme-widget" ] && [ "$got" = "acme-widget" ] || rc=1
+  grep -q 'control-git.sh is missing' <<<"$err" || rc=1
+  [ "$(wc -l <<<"$err")" -eq 1 ] || rc=1
+  rm -rf "$tmpdir"
+  return $rc
+}
+
 test_fleet_instance_id_fallback_to_pwd_basename() {
   local tmpdir
   tmpdir=$(mktemp -d)
@@ -127,6 +147,7 @@ for fn in \
   test_fleet_instance_id_from_git \
   test_fleet_instance_id_stable_from_subdirectory \
   test_fleet_instance_id_fallback_to_pwd_basename \
+  test_fleet_instance_id_same_without_control_git \
   test_fleet_instance_id_no_slash \
   test_fleet_debug_default_false \
   test_fleet_hb_log_file_default \

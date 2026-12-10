@@ -2057,6 +2057,10 @@ _fleet_scan_epic_branch_ready() {
     local _dispatch_lib="${_CONFIG_DIR}/fleet-dispatch.sh"
     [ -f "$_dispatch_lib" ] && source "$_dispatch_lib"
   fi
+  # One line per run of this detector when the read-only wrapper is missing
+  # (an older pipeline lib): no repository is found then, and no integration
+  # pull request is opened. Said once, not once per epic, and never silent.
+  local _ebr_cg_said=0
 
   # tracker-planner-and-fallback-cutover (1.3, 3.11): manifest-only. No epic
   # manifests at all reads as a genuinely idle fleet, not a reason to fall
@@ -2125,6 +2129,10 @@ _fleet_scan_epic_branch_ready() {
       elif [ "${FLEET_EPIC_AUTO_PR:-false}" = "true" ] && declare -f epic_branch_open_pr >/dev/null 2>&1; then
         local _ebr_repo
         local _ebr_pr_open=false
+        if [ "${_FLEET_CONTROL_GIT_MISSING:-0}" = "1" ] && [ "$_ebr_cg_said" = 0 ]; then
+          _ebr_cg_said=1
+          echo "fleet-detect: CONTROL_GIT_UNAVAILABLE — lib/control-git.sh was not found (ticket-auto-pipeline 0.202.0 or newer is needed): no repository was read, so no integration pull request is opened and no epic state is advanced this cycle" >&2
+        fi
         while IFS= read -r _ebr_repo; do
           [ -z "$_ebr_repo" ] && continue
           # Deliberately no cached children/description here — same

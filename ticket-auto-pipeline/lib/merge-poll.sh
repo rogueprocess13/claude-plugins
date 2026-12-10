@@ -84,7 +84,7 @@ merge_poll_one() {
   [ -n "$tid" ] && [ -n "$pr_num" ] && [ -n "$repo" ] || return 1
 
   local resp
-  resp=$(timeout 20 gh pr view "$pr_num" --repo "$repo" --json state,mergedAt,mergeCommit,baseRefName,mergedBy 2>/dev/null) || return 1
+  resp=$(GH_PROMPT_DISABLED=1 GH_PAGER=cat timeout 20 gh pr view "$pr_num" --repo "$repo" --json state,mergedAt,mergeCommit,baseRefName,mergedBy 2>/dev/null) || return 1
   echo "$resp" | jq -e . >/dev/null 2>&1 || return 1
 
   local gh_state norm_state merged_at merge_sha

@@ -358,6 +358,26 @@ class TestDispatchEpic(unittest.TestCase):
             self.assertIn('EPIC_BRANCH_UNAVAILABLE', result['message'])
             self.assertEqual(result['gate_stop'], 'EPIC_BRANCH_UNAVAILABLE')
 
+    def test_dispatch_epic_surfaces_control_git_unavailable(self):
+        """An older pipeline lib has no control-git.sh: fleet-dispatch.sh
+        reads no repository and returns 0. The /dispatch caller must get a
+        gate stop, not a clean no-op."""
+        with tempfile.TemporaryDirectory() as tmp:
+            lib = Path(tmp)
+            (lib / 'fleet-dispatch.sh').write_text(
+                'fleet_dispatch_initiative() {\n'
+                '  echo "fleet_dispatch: validating initiative $1"\n'
+                '  echo "CONTROL_GIT_UNAVAILABLE: initiative $1 —'
+                ' lib/control-git.sh was not found: no repository was read,'
+                ' skipping dispatch"\n'
+                '  return 0\n'
+                '}\n')
+            sup = _make_supervisor(self.state, fleet_lib_dir=lib)
+            result = sup.dispatch_epic('INIT-42')
+            self.assertEqual(result['queued'], [])
+            self.assertEqual(result['gate_stop'], 'CONTROL_GIT_UNAVAILABLE')
+            self.assertIn('CONTROL_GIT_UNAVAILABLE', result['message'])
+
     def test_dispatch_epic_stderr_only_gate_stop_surfaced(self):
         """A gate-stop written only to stderr on an rc-0 run still surfaces."""
         with tempfile.TemporaryDirectory() as tmp:

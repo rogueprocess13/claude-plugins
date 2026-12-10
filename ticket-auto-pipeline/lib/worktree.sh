@@ -15,6 +15,23 @@
 #   release_worktree "CRE-123"
 #   worktree_gc
 
+# control_git / control_git_legacy: the two names this file uses for git
+# (lib/control-git.sh, control-trust-audit S8). With that file missing both
+# names fail closed (exit 127): git is never run in its place.
+if ! declare -f control_git >/dev/null 2>&1; then
+  if [ -f "$(dirname "${BASH_SOURCE[0]}")/control-git.sh" ]; then
+    # shellcheck source=control-git.sh
+    source "$(dirname "${BASH_SOURCE[0]}")/control-git.sh"
+  fi
+fi
+if ! declare -f control_git >/dev/null 2>&1; then
+  control_git() {
+    echo "control_git: lib/control-git.sh is missing beside ${BASH_SOURCE[0]}: nothing was run in its place" >&2
+    return 127
+  }
+  control_git_legacy() { control_git; }
+fi
+
 # ── Public API ──────────────────────────────────────────────────────────────
 
 # worktree_path <TICKET_ID> <repo_slug>
@@ -44,7 +61,7 @@ ensure_worktree() {
   # Already exists — check identity
   if [ -d "$wt_path/.git" ] || [ -f "$wt_path/.git" ]; then
     local current_branch
-    current_branch=$(git -C "$wt_path" rev-parse --abbrev-ref HEAD 2>/dev/null || true)
+    current_branch=$(control_git "$wt_path" rev-parse --abbrev-ref HEAD 2>/dev/null || true)
 
     if [ "$current_branch" = "$branch" ]; then
       # Idempotent: same branch, reuse
@@ -61,7 +78,7 @@ ensure_worktree() {
   mkdir -p "$(dirname "$wt_path")"
 
   # Fetch origin to ensure the base ref is current
-  git -C "$repo_path" fetch origin 2>/dev/null || true
+  control_git_legacy -C "$repo_path" fetch origin 2>/dev/null || true
 
   # Drop registrations whose directory is gone (#577): a deleted but still
   # registered worktree at this path, or one still holding <branch>, makes
@@ -69,9 +86,9 @@ ensure_worktree() {
   _worktree_prune_repo "$repo_path" "$wt_path"
 
   # Check if the branch already exists locally in the main repo
-  if git -C "$repo_path" rev-parse --verify "$branch" >/dev/null 2>&1; then
+  if control_git "$repo_path" rev-parse --verify "$branch" >/dev/null 2>&1; then
     # Branch exists — create worktree on it
-    git -C "$repo_path" worktree add "$wt_path" "$branch" >/dev/null 2>&1
+    control_git_legacy -C "$repo_path" worktree add "$wt_path" "$branch" >/dev/null 2>&1
   else
     # Branch doesn't exist yet — create it off the base. The fetch above only
     # advances origin/<base>, never the local <base> branch, so branching off
@@ -79,7 +96,7 @@ ensure_worktree() {
     # epic branches. Branch off the remote-tracking ref instead.
     local base_ref
     base_ref=$(_resolve_worktree_base_ref "$repo_path" "$base")
-    git -C "$repo_path" worktree add --no-track -b "$branch" "$wt_path" "$base_ref" >/dev/null 2>&1
+    control_git_legacy -C "$repo_path" worktree add --no-track -b "$branch" "$wt_path" "$base_ref" >/dev/null 2>&1
   fi
 
   _mirror_gitignored_env_files "$repo_path" "$wt_path"
@@ -96,11 +113,11 @@ ensure_worktree() {
 _worktree_prune_repo() {
   local repo_path="$1" wt_path="${2:-}"
   [ -n "$repo_path" ] || return 0
-  git -C "$repo_path" rev-parse --git-dir >/dev/null 2>&1 || return 0
+  control_git "$repo_path" rev-parse --git-dir >/dev/null 2>&1 || return 0
   if [ -n "$wt_path" ] && [ ! -e "$wt_path" ]; then
-    git -C "$repo_path" worktree unlock "$wt_path" >/dev/null 2>&1 || true
+    control_git_legacy -C "$repo_path" worktree unlock "$wt_path" >/dev/null 2>&1 || true
   fi
-  git -C "$repo_path" worktree prune >/dev/null 2>&1 || true
+  control_git_legacy -C "$repo_path" worktree prune >/dev/null 2>&1 || true
   return 0
 }
 
@@ -120,15 +137,15 @@ _resolve_worktree_base_ref() {
     return 0
     ;;
   esac
-  if ! git -C "$repo_path" rev-parse --verify --quiet "refs/remotes/origin/$base^{commit}" >/dev/null 2>&1; then
+  if ! control_git "$repo_path" rev-parse --verify --quiet "refs/remotes/origin/$base^{commit}" >/dev/null 2>&1; then
     echo "$base"
     return 0
   fi
   local local_sha remote_sha
-  local_sha=$(git -C "$repo_path" rev-parse --verify --quiet "refs/heads/$base^{commit}" 2>/dev/null || true)
-  remote_sha=$(git -C "$repo_path" rev-parse --verify --quiet "refs/remotes/origin/$base^{commit}" 2>/dev/null || true)
+  local_sha=$(control_git "$repo_path" rev-parse --verify --quiet "refs/heads/$base^{commit}" 2>/dev/null || true)
+  remote_sha=$(control_git "$repo_path" rev-parse --verify --quiet "refs/remotes/origin/$base^{commit}" 2>/dev/null || true)
   if [ -n "$local_sha" ] && [ "$local_sha" != "$remote_sha" ] &&
-    git -C "$repo_path" merge-base --is-ancestor "$remote_sha" "$local_sha" 2>/dev/null; then
+    control_git "$repo_path" merge-base --is-ancestor "$remote_sha" "$local_sha" 2>/dev/null; then
     echo "$base"
     return 0
   fi
@@ -174,7 +191,7 @@ _mirror_gitignored_env_files() {
       hb_decision "worktree-env" "info" "mirrored gitignored env file into worktree" \
         "{\"file\":\"$env_rel\"}"
     fi
-  done < <(git -C "$repo_path" ls-files --others --ignored --exclude-standard 2>/dev/null |
+  done < <(control_git "$repo_path" ls-files --others --ignored --exclude-standard 2>/dev/null |
     grep -E '(^|/)\.env(\.|$)' || true)
 }
 
@@ -196,9 +213,9 @@ release_worktree() {
     repo_path=""
     # Check it's actually a git worktree
     if [ -f "$wt_dir/.git" ] || [ -d "$wt_dir/.git" ]; then
-      repo_path=$(git -C "$wt_dir" rev-parse --git-common-dir 2>/dev/null | sed 's|/.git/worktrees/.*||' || true)
+      repo_path=$(control_git "$wt_dir" rev-parse --git-common-dir 2>/dev/null | sed 's|/.git/worktrees/.*||' || true)
       if [ -n "$repo_path" ] && [ -d "$repo_path" ]; then
-        git -C "$repo_path" worktree remove "$wt_dir" --force 2>/dev/null || {
+        control_git_legacy -C "$repo_path" worktree remove "$wt_dir" --force 2>/dev/null || {
           echo "worktree: failed to remove $wt_dir — continuing" >&2
         }
       fi

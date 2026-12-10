@@ -54,6 +54,34 @@ for _TAP_LIB in "$_DISPATCH_DIR/../../ticket-auto-pipeline/lib" "$HOME/.claude/s
   [ -f "$_TAP_LIB/epic-branch.sh" ] && source "$_TAP_LIB/epic-branch.sh"
 done
 
+# control_git: the read-only wrapper this file's own repository checks go
+# through (ticket-auto-pipeline lib/control-git.sh, 0.202.0; control-trust-audit
+# S8). epic-branch.sh sources it when it ships beside it. With an older
+# pipeline lib the name is missing: the stand-in below never runs git in its
+# place, says so once here, and fleet_dispatch_initiative refuses the epic
+# (CONTROL_GIT_UNAVAILABLE) rather than enqueue children with no branch check.
+_FLEET_CONTROL_GIT_MISSING=0
+if ! declare -f _control_git_refuse >/dev/null 2>&1; then
+  for _TAP_LIB in "$_DISPATCH_DIR/../../ticket-auto-pipeline/lib" "$HOME/.claude/skills/lib"; do
+    if [ -f "$_TAP_LIB/control-git.sh" ]; then
+      # shellcheck source=../../ticket-auto-pipeline/lib/control-git.sh
+      source "$_TAP_LIB/control-git.sh"
+      break
+    fi
+  done
+fi
+# _control_git_refuse is defined by the real file only: a pipeline lib that
+# found no control-git.sh beside it defines a stand-in control_git, which is
+# still "missing" here.
+if ! declare -f _control_git_refuse >/dev/null 2>&1 || ! declare -f control_git >/dev/null 2>&1; then
+  _FLEET_CONTROL_GIT_MISSING=1
+  echo "fleet-dispatch: control_git is missing (lib/control-git.sh, ticket-auto-pipeline 0.202.0 or newer); repository checks will not run git, and epics will not be dispatched" >&2
+  control_git() {
+    echo "control_git: lib/control-git.sh is missing (ticket-auto-pipeline 0.202.0 or newer is needed): nothing was run in its place" >&2
+    return 127
+  }
+fi
+
 # Source fleet-intervene.sh for fleet_kill_pipeline (fleet_stop_initiative's
 # verified escalation). Conditional — the stop path must degrade with a clear
 # warning rather than fail to source in a stripped environment.
@@ -228,8 +256,8 @@ _fleet_repos_under_root() {
 
   _fleet_is_worktree_repo() {
     local d="$1"
-    { [ -d "$d/.git" ] || git -C "$d" rev-parse --git-dir >/dev/null 2>&1; } &&
-      [ "$(git -C "$d" rev-parse --is-bare-repository 2>/dev/null)" = "false" ]
+    { [ -d "$d/.git" ] || control_git "$d" rev-parse --git-dir >/dev/null 2>&1; } &&
+      [ "$(control_git "$d" rev-parse --is-bare-repository 2>/dev/null)" = "false" ]
   }
 
   if [ -n "${FLEET_EPIC_REPOS:-}" ]; then
@@ -556,6 +584,14 @@ _fleet_dispatch_initiative_locked() {
   # Branch Directive; no-op otherwise (ensure_epic_branch exits 0 for that).
   if ! declare -f ensure_epic_branch >/dev/null 2>&1; then
     echo "fleet_dispatch: WARNING: epic-branch.sh not sourceable — epic branch precondition skipped (children may enqueue against an uncreated branch)" >&2
+  elif [ "${_FLEET_CONTROL_GIT_MISSING:-0}" = "1" ]; then
+    # Fail closed: without the wrapper no repository is found, and the branch
+    # precondition would be skipped in silence. Same output shape as
+    # EPIC_BRANCH_UNAVAILABLE (stdout for the /dispatch caller, stderr copy).
+    local _cg_msg="CONTROL_GIT_UNAVAILABLE: initiative ${initiative_id} — lib/control-git.sh was not found (ticket-auto-pipeline 0.202.0 or newer is needed): no repository was read, skipping dispatch"
+    echo "$_cg_msg"
+    echo "$_cg_msg" >&2
+    return 0
   else
     # Enumerate every git repo to cover: REPOS_ROOT itself (single-repo
     # workspace) plus every direct child directory that is a git repo.

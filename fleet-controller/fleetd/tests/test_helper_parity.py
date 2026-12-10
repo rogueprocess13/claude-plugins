@@ -54,6 +54,14 @@ def _meant_to_change(scenario):
     }
 
 
+# Names a call site adds to the environment it was given, since the
+# recording (0.99.0, control-trust-audit S8): `gh` never prompts and never
+# starts a pager. Nothing else in that site's record may differ.
+_MEANT_ENV_ADDED = {
+    'orchestration._gh': {'GH_PROMPT_DISABLED': '1', 'GH_PAGER': 'cat'},
+}
+
+
 class HelperParity(unittest.TestCase):
     maxDiff = None
 
@@ -88,6 +96,10 @@ class HelperParity(unittest.TestCase):
                 expected = json.loads(json.dumps(calls))
                 if site in changed:
                     expected[0]['argv'] = changed[site]
+                if site in _MEANT_ENV_ADDED:
+                    for name in _MEANT_ENV_ADDED[site]:
+                        self.assertNotIn(name, expected[0]['env'])
+                    expected[0]['env'].update(_MEANT_ENV_ADDED[site])
                 with self.subTest(scenario=scenario, site=site):
                     self.assertEqual(self.now[scenario][site], expected)
 

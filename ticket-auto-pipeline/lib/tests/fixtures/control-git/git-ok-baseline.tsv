@@ -1,0 +1,12 @@
+# Lines of a control-run script that hold the program name and are exempt by
+# git-ok (a line, or a git-ok-begin/end block). A different number fails;
+# a higher one than the base ref needs "# allow-growth: <reason>" above the row.
+# path	count
+fleet-controller/fleetd/worker_env.py	1
+ticket-auto-pipeline/lib/config.sh	2
+ticket-auto-pipeline/lib/epic-branch.sh	17
+ticket-auto-pipeline/lib/gitnexus-refresh.sh	1
+ticket-auto-pipeline/lib/openspec-tracking-check.sh	1
+ticket-auto-pipeline/lib/spawn-helper.sh	2
+ticket-auto-pipeline/lib/ticket-dir.sh	1
+ticket-auto-pipeline/lib/wiki-finalize.sh	1

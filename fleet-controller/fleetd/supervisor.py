@@ -1281,6 +1281,9 @@ _DEFAULT_FLEET_LIB = str(Path(__file__).resolve().parent.parent / 'lib')
 _DISPATCH_GATE_STOP_MARKERS = (
     'EPIC_BRANCH_UNAVAILABLE',
     'epic-branch: failed to push',
+    # fleet-dispatch.sh found no lib/control-git.sh (an older pipeline lib):
+    # it read no repository and enqueued nothing, with exit 0.
+    'CONTROL_GIT_UNAVAILABLE',
 )
 
 

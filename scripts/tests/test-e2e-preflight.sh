@@ -175,6 +175,7 @@ fleet_dispatch: enumerating child tickets (manifest)...
   checking WIL-2 (manifest dispatch=false)...
     blocked by WIL-1 (not yet Done) — skipping
   blocked WIL-2
+CONTROL_GIT_UNAVAILABLE: initiative INIT-9 — lib/control-git.sh was not found: no repository was read, skipping dispatch
 EOF
 # Exercise the edge parser on a canned dry-run: a sourced fleet-dispatch.sh
 # whose fleet_dispatch_initiative is replaced by `cat` of the fixture.
@@ -197,6 +198,9 @@ grep -q 'BLOCKED_WITHOUT_EDGE:WIL-2<-WIL-1' <<<"$codes" && ok "block without man
   nok "no-edge: $codes"
 grep -q 'NO_SUMMARY' <<<"$(cell "$out" INIT-9 dry-run 4)" && ok "missing summary line → NO_SUMMARY" ||
   nok "summary: $(cell "$out" INIT-9 dry-run 4)"
+grep -q 'CONTROL_GIT_UNAVAILABLE' <<<"$(cell "$out" INIT-9 dry-run 4)" &&
+  ok "a dispatch that found no control-git.sh → dry-run row CONTROL_GIT_UNAVAILABLE" ||
+  nok "control-git marker: $(cell "$out" INIT-9 dry-run 4)"
 
 # ── 7b. ticket-body-v2 codes (GitHub #773): advisory row, strict from the env ──
 [ "$(cell "$TMP_ROOT/out-pass" WIL-1 dor-advisory 3)" = 0 ] && ok "every child has a dor-advisory row, rc 0" ||

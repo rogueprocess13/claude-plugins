@@ -1,0 +1,26 @@
+# Scripts in the scope of test-control-git-static.sh that run git directly
+# and are not control-run: no helper of fleet-controller/fleetd/helpers.tsv,
+# no fleet-controller/lib script and no script those source or start reaches
+# them. Columns, tab-separated: path, reason. A script that fleetd or a fleet
+# script starts does not belong here: move its calls to control_git.
+# path	reason
+ticket-auto-pipeline/lib/adr-check.sh	worker: the maintenance and planner agents run it on the wiki repository
+ticket-auto-pipeline/lib/ai-context-prep.sh	worker: ticket-document runs it inside the implement worker
+ticket-auto-pipeline/lib/env-check.sh	person: /ticket-env-check in a person's session; fleetd's boot gate runs fleet-env-check.sh, not this
+ticket-auto-pipeline/lib/gitnexus-preflight.sh	worker: phase skills run it before a graph query
+ticket-auto-pipeline/lib/implement-diff-check.sh	worker: ticket-implement runs it in the ticket's worktree
+ticket-auto-pipeline/lib/plan-base-moved.sh	worker: ticket-implement runs it in the ticket's worktree
+ticket-auto-pipeline/lib/pr-merge-gate.sh	worker: the PR review agent runs it in the ticket's worktree
+ticket-auto-pipeline/lib/pre-fix-fails.sh	worker: ticket-implement Step 4b builds and removes its own tree
+ticket-auto-pipeline/lib/prescan-run-repo.sh	worker: the prescan agent's per-repository step
+ticket-auto-pipeline/lib/readiness-env-check.sh	person: rows of env-check.sh
+ticket-auto-pipeline/lib/record-env-check.sh	person: rows of env-check.sh
+ticket-auto-pipeline/lib/regression-ack.sh	person: run in a person's own terminal; refuses an agent or fleetd-worker session
+ticket-auto-pipeline/lib/seed-precheck.sh	worker: ticket-verify runs it
+ticket-auto-pipeline/lib/test-persona-select.sh	worker: a phase skill runs it in the ticket's worktree
+ticket-auto-pipeline/lib/verify-env-up.sh	worker: ticket-verify brings the test stack up
+ticket-auto-pipeline/lib/verify-preflight.sh	worker: the dispatch table marks it in-phase; the verify worker runs it
+ticket-auto-pipeline/lib/verify-worktree.sh	worker: ticket-verify builds and removes its own worktrees
+ticket-auto-pipeline/lib/wiki-check.sh	worker: the maintenance agent runs it on the wiki repository
+ticket-auto-pipeline/lib/wiki-lock.sh	worker: the maintenance agent's lock and commit in the wiki repository
+ticket-auto-pipeline/skills/ticket-approve/approve.sh	person: run in a person's own terminal; refuses an agent or fleetd-worker session

@@ -393,7 +393,7 @@ fi
 # A committing call is `~/.claude/skills/lib/X.sh commit ...` for a script X
 # that runs `git commit` itself (its commit is a subcommand), or any call of a
 # wrapper: a lib script that names such a script and runs a `commit` subcommand.
-COMMIT_DIRECT=$(grep -lE '^[^#]*\bgit\b[^#]* commit\b' "$PLUGIN_DIR"/lib/*.sh | xargs -n1 basename | sort -u)
+COMMIT_DIRECT=$(grep -lE '^[^#]*\b(git|control_git_legacy)\b[^#]* commit\b' "$PLUGIN_DIR"/lib/*.sh | xargs -n1 basename | sort -u)
 COMMIT_WRAPPERS=$(
   for f in "$PLUGIN_DIR"/lib/*.sh; do
     code=$(grep -vE '^[[:space:]]*#' "$f")

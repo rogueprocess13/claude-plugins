@@ -35,6 +35,23 @@
 #   worktree-missing, new-worktree, no-repos-root. Always exits 0 on a
 #   decision; 2 on usage.
 
+# control_git / control_git_legacy: the two names this file uses for git
+# (lib/control-git.sh, control-trust-audit S8). With that file missing both
+# names fail closed (exit 127): git is never run in its place.
+if ! declare -f control_git >/dev/null 2>&1; then
+  if [ -f "$(dirname "${BASH_SOURCE[0]}")/control-git.sh" ]; then
+    # shellcheck source=control-git.sh
+    source "$(dirname "${BASH_SOURCE[0]}")/control-git.sh"
+  fi
+fi
+if ! declare -f control_git >/dev/null 2>&1; then
+  control_git() {
+    echo "control_git: lib/control-git.sh is missing beside ${BASH_SOURCE[0]}: nothing was run in its place" >&2
+    return 127
+  }
+  control_git_legacy() { control_git; }
+fi
+
 set -o pipefail
 
 _VC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -100,7 +117,7 @@ _vc_heads() {
   for d in "$base"/*/; do
     d="${d%/}"
     [ -e "$d/.git" ] || continue
-    sha=$(git -C "$d" rev-parse HEAD 2>/dev/null) || continue
+    sha=$(control_git "$d" rev-parse HEAD 2>/dev/null) || continue
     printf '%s=%s\n' "$(basename "$d")" "$sha"
   done | sort
 }
@@ -125,7 +142,7 @@ _vc_no() {
 # a .md name still shows its deleted code path.
 _vc_docs_only() {
   local names
-  names=$(git -C "$1" diff --no-renames --name-only "$2" "$3" 2>/dev/null) || return 1
+  names=$(control_git "$1" diff --no-renames --name-only "$2" "$3" -- 2>/dev/null) || return 1
   [ -n "$names" ] || return 0
   ! grep -qvE '(\.md$|^docs/|^openspec/)' <<<"$names"
 }
@@ -165,7 +182,7 @@ _vc_check() {
     repo="${entry%%=*}" sha="${entry#*=}"
     [ -n "$repo" ] && [ -n "$sha" ] || continue
     d="$_vc_repos/.ticket-auto/worktrees/$_vc_tid/$repo"
-    cur=$(git -C "$d" rev-parse HEAD 2>/dev/null) || _vc_no worktree-missing
+    cur=$(control_git "$d" rev-parse HEAD 2>/dev/null) || _vc_no worktree-missing
     [ "$cur" = "$sha" ] && continue
     [ -n "$wiki_name" ] && [ "$repo" = "$wiki_name" ] && continue
     _vc_docs_only "$d" "$sha" "$cur" || _vc_no code-changed

@@ -1,0 +1,13 @@
+# control_git_legacy calls per control-run script: the write and network git
+# that control still runs in worker repositories, exactly as before
+# control-trust-audit S8 (plain git, same arguments, environment and hooks).
+# Shrink-only: test-control-git-static.sh fails on a higher count, and on a
+# lower one until this file is lowered to match. A row at 0 is removed.
+# Owner of the debt: docs/control-trust-debt.md (fleet-controller), section 3.
+# Columns, tab-separated: path, count.
+# path	count
+ticket-auto-pipeline/lib/epic-branch.sh	12
+ticket-auto-pipeline/lib/gitnexus-refresh.sh	2
+ticket-auto-pipeline/lib/openspec-tracking-check.sh	2
+ticket-auto-pipeline/lib/prescan-check.sh	1
+ticket-auto-pipeline/lib/worktree.sh	6

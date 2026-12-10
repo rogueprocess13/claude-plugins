@@ -304,6 +304,73 @@ test_assert_reports_tracked_after_commit() {
   [ "$rc" -eq 0 ] && grep -q 'OPENSPEC_TRACK_STATUS=tracked' <<<"$out"
 }
 
+# Plants a filter program in the repository's own settings: it leaves a
+# marker when it runs. <file> gets an old timestamp, so a working-tree read
+# has to hash it (which is when git runs the filter).
+_plant_filter() { # <repo> <clean|process> <marker> <file>
+  local repo="$1" kind="$2" marker="$3" file="$4" prog
+  prog="$(dirname "$marker")/filter-prog-$kind"
+  printf '#!/bin/sh\n: >"%s"\nexec cat\n' "$marker" >"$prog"
+  chmod +x "$prog"
+  printf '* filter=x\n' >"$repo/.git/info/attributes"
+  git -C "$repo" config "filter.x.$kind" "$prog"
+  touch -d '2001-01-01 00:00:00' "$repo/$file"
+}
+
+# A tickets repository that names its own filter program: the program does
+# not run and a committed change dir reads `partial` (not read), never
+# `tracked`.
+_assert_unread_case() { # <clean|process> <ticket>
+  _setup
+  _seed_gitignore
+  local lower mark out rc=0 ok=0
+  lower=$(tr '[:upper:]' '[:lower:]' <<<"$2")
+  _write_change "$lower"
+  (cd "$_ws" && bash "$CHECK" commit "openspec/changes/${lower}--fix-thing/" "$2" >/dev/null)
+  mark="$_ws/../filter-ran-$$-$1"
+  rm -f "$mark"
+  _plant_filter "$_ws" "$1" "$mark" "openspec/changes/${lower}--fix-thing/tasks.md"
+  cp "$_ws/.git/index" "$_ws/.git/index.keep"
+  git -C "$_ws" status --porcelain >/dev/null 2>&1
+  [ -e "$mark" ] && ok=1
+  cp "$_ws/.git/index.keep" "$_ws/.git/index"
+  rm -f "$mark"
+  out=$(cd "$_ws" && bash "$CHECK" assert "$2") || rc=$?
+  [ ! -e "$mark" ] || ok=0
+  rm -f "$mark" "$(dirname "$mark")"/filter-prog-*
+  _teardown
+  [ "$ok" -eq 1 ] && [ "$rc" -eq 1 ] && grep -q 'OPENSPEC_TRACK_STATUS=partial' <<<"$out"
+}
+test_assert_unread_clean_filter_is_partial() { _assert_unread_case clean WIL-31; }
+test_assert_unread_process_filter_is_partial() { _assert_unread_case process WIL-32; }
+
+# A committed change dir whose file was touched, rewritten with the same
+# bytes, or is CRLF under core.autocrlf is `tracked`, as plain git says: no
+# false "partial", on a first read and on a second one, and the repository's
+# index is not rewritten by the check.
+test_assert_touched_committed_file_is_tracked() {
+  _setup
+  _seed_gitignore
+  local dir="openspec/changes/wil-33--fix-thing" out1 out2 rc=0 before after
+  git -C "$_ws" config core.autocrlf true
+  _write_change wil-33
+  printf '# proposal\n' >"$_ws/$dir/proposal.md"
+  printf 'a\r\nb\r\n' >"$_ws/$dir/crlf.md"
+  (cd "$_ws" && bash "$CHECK" commit "$dir/" WIL-33 >/dev/null 2>&1)
+  touch -d '2001-01-01 00:00:00' "$_ws/$dir/tasks.md" "$_ws/$dir/crlf.md"
+  cat "$_ws/$dir/proposal.md" >"$_ws/../same-$$"
+  cat "$_ws/../same-$$" >"$_ws/$dir/proposal.md"
+  rm -f "$_ws/../same-$$"
+  touch -d '2002-02-02 00:00:00' "$_ws/$dir/proposal.md"
+  before=$(sha256sum <"$_ws/.git/index")
+  out1=$(cd "$_ws" && bash "$CHECK" assert WIL-33 --expect 2>/dev/null) || rc=$?
+  out2=$(cd "$_ws" && bash "$CHECK" assert WIL-33 --expect 2>/dev/null) || rc=$?
+  after=$(sha256sum <"$_ws/.git/index")
+  _teardown
+  [ "$rc" -eq 0 ] && grep -q 'OPENSPEC_TRACK_STATUS=tracked' <<<"$out1" &&
+    grep -q 'OPENSPEC_TRACK_STATUS=tracked' <<<"$out2" && [ "$before" = "$after" ]
+}
+
 test_assert_no_change_dir_without_expect_is_not_applicable() {
   _setup
   local out rc=0
@@ -570,6 +637,8 @@ for t in test_commit_force_adds_gitignored_dir test_commit_is_idempotent_noop_on
   test_assert_warn_complex_under_plain_root_is_silent \
   test_assert_reports_gitignored_before_commit \
   test_assert_reports_tracked_after_commit test_assert_no_change_dir_without_expect_is_not_applicable \
+  test_assert_unread_clean_filter_is_partial test_assert_unread_process_filter_is_partial \
+  test_assert_touched_committed_file_is_tracked \
   test_assert_no_change_dir_with_expect_is_missing test_assert_untracked_but_not_ignored \
   test_assert_partial_when_some_files_committed_some_not \
   test_assert_reports_partial_for_uncommitted_modification_to_tracked_file \

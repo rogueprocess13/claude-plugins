@@ -36,6 +36,23 @@
 # Sourceable library. -u and -e intentionally omitted (repo convention: shell
 # snapshots inject ZSH_VERSION; sourcing must not change the caller's flags).
 
+# control_git / control_git_legacy: the two names this file uses for git
+# (lib/control-git.sh, control-trust-audit S8). With that file missing both
+# names fail closed (exit 127): git is never run in its place.
+if ! declare -f control_git >/dev/null 2>&1; then
+  if [ -f "$(dirname "${BASH_SOURCE[0]}")/control-git.sh" ]; then
+    # shellcheck source=control-git.sh
+    source "$(dirname "${BASH_SOURCE[0]}")/control-git.sh"
+  fi
+fi
+if ! declare -f control_git >/dev/null 2>&1; then
+  control_git() {
+    echo "control_git: lib/control-git.sh is missing beside ${BASH_SOURCE[0]}: nothing was run in its place" >&2
+    return 127
+  }
+  control_git_legacy() { control_git; }
+fi
+
 _PE_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 _PE_URL_RE='https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[0-9]+'
@@ -127,7 +144,7 @@ record_pr_created() {
 # _pe_origin_slug <git dir> → owner/repo of its origin remote (GitHub only).
 _pe_origin_slug() {
   local remote
-  remote=$(git -C "$1" remote get-url origin 2>/dev/null) || return 1
+  remote=$(control_git "$1" remote get-url origin 2>/dev/null) || return 1
   printf '%s\n' "$remote" |
     sed -nE 's#^(https://github\.com/|git@github\.com:|ssh://git@github\.com/)([^/]+/[^/]+)$#\2#p' |
     sed -E 's#\.git$##' | grep -E '^[^/]+/[^/]+$'
@@ -145,7 +162,7 @@ _pe_warn() {
 _pe_verify() {
   local branch="$1" resp head url cross
   shift
-  resp=$(timeout 20 gh pr view "$@" --json headRefName,url,isCrossRepository 2>/dev/null) || return 1
+  resp=$(GH_PROMPT_DISABLED=1 GH_PAGER=cat timeout 20 gh pr view "$@" --json headRefName,url,isCrossRepository 2>/dev/null) || return 1
   head=$(jq -r '.headRefName // empty' <<<"$resp" 2>/dev/null) || return 1
   url=$(jq -r '.url // empty' <<<"$resp" 2>/dev/null) || return 1
   cross=$(jq -r 'if .isCrossRepository == false then "false" else "true" end' <<<"$resp" 2>/dev/null) || return 1

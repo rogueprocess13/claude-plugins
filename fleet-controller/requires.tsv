@@ -47,4 +47,12 @@
 # reads ticket-flow/workflow.json, flow.sh and their neighbours from the root
 # only. The "incomplete" notice of fleet-controller 0.98.0 describes that; with
 # an older pipeline in the root, emit_event still reads the home vocabulary.
-ticket-auto-pipeline	0.201.0
+#
+# ticket-auto-pipeline 0.202.0: fleet-dispatch.sh (0.99.0) reads worker
+# repositories through control_git, the read-only wrapper in the pipeline's
+# lib/control-git.sh. With an older pipeline lib the wrapper is missing:
+# fleet-dispatch.sh then never runs git in its place, says so on stderr when
+# it is sourced, and refuses every epic with CONTROL_GIT_UNAVAILABLE. So an
+# older pipeline is not only a warning here: no epic is dispatched until it
+# is upgraded.
+ticket-auto-pipeline	0.202.0

@@ -398,6 +398,52 @@ test_dirty_index_worktree_untouched() {
   [ "$ok" = 1 ]
 }
 
+# Plants a filter program in the repository's own settings: it leaves a
+# marker when it runs. <file> gets an old timestamp, so a working-tree read
+# has to hash it (which is when git runs the filter).
+_plant_filter() { # <repo> <clean|process> <marker> <file>
+  local repo="$1" kind="$2" marker="$3" file="$4" prog
+  prog="$(dirname "$marker")/filter-prog-$kind"
+  printf '#!/bin/sh\n: >"%s"\nexec cat\n' "$marker" >"$prog"
+  chmod +x "$prog"
+  local attrs
+  attrs=$(git -C "$repo" rev-parse --git-path info/attributes)
+  case "$attrs" in /*) ;; *) attrs="$repo/$attrs" ;; esac
+  mkdir -p "$(dirname "$attrs")"
+  printf '* filter=x\n' >"$attrs"
+  git -C "$repo" config "filter.x.$kind" "$prog"
+  touch -d '2001-01-01 00:00:00' "$repo/$file"
+}
+
+# The index worktree names its own filter program: the program does not run,
+# the working tree is not read, and the worktree is left alone like a dirty
+# one (no fetch, no move, no index).
+_unread_index_worktree_case() { # <clean|process>
+  _setup
+  _repo widget
+  _owned widget
+  local p head mark ok=1
+  p=$(_owned_path widget)
+  _register widget "$p" acme/widget
+  _advance widget main w2
+  mark="$_ws/filter-ran-$1"
+  _plant_filter "$p" "$1" "$mark" a.txt
+  git -C "$p" status --porcelain >/dev/null 2>&1
+  [ -e "$mark" ] || ok=0
+  # Plain status stored the new timestamp; move it again for the real run.
+  touch -d '2002-02-02 00:00:00' "$p/a.txt"
+  rm -f "$mark"
+  head=$(git -C "$p" rev-parse HEAD)
+  _gr --repo acme/widget --base main
+  [ "$_rc" = 0 ] && [ ! -s "$_ws/gitnexus.calls" ] && [ "$(git -C "$p" rev-parse HEAD)" = "$head" ] &&
+    [ ! -e "$mark" ] &&
+    grep -q '|warn|widget: working tree of .* was not read' "$_ws/log" || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+test_unread_index_worktree_clean_filter() { _unread_index_worktree_case clean; }
+test_unread_index_worktree_process_filter() { _unread_index_worktree_case process; }
+
 test_tracked_gitnexus_dir_not_dirt() {
   _setup
   _repo widget
@@ -471,6 +517,8 @@ _run "symlinked lock file is refused" test_symlinked_lock_refused
 _run "symlinked lock dir is refused" test_symlinked_lock_dir_refused
 _run "up-to-date index skips analyze" test_up_to_date_skips_analyze
 _run "dirty index worktree is left alone" test_dirty_index_worktree_untouched
+_run "index worktree with its own clean filter: not run, not read, left alone" test_unread_index_worktree_clean_filter
+_run "index worktree with its own process filter: not run, not read, left alone" test_unread_index_worktree_process_filter
 _run "tracked .gitnexus/ is not dirt and is kept" test_tracked_gitnexus_dir_not_dirt
 _run "hostile /tmp env file is never read" test_hostile_tmp_env_file_ignored
 _run "no PR recorded skips" test_no_pr_recorded_skips

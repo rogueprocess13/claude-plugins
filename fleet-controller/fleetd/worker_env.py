@@ -632,7 +632,7 @@ def preflight_commands(environ):
             claude = claude_cmd
     else:
         claude = environ.get('CLAUDE_BIN') or 'claude'
-    return [['git', '--version'], ['gh', 'auth', 'status'],
+    return [['git', '--version'], ['gh', 'auth', 'status'],  # git-ok: version probe, reads no repository
             [claude, '--version']]
 
 

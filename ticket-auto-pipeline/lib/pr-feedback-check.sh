@@ -61,7 +61,7 @@ _pfc_info_once() {
 pr_feedback_check() {
   local log="$1" pr="" state="" bot="" comments="" counts="" trusted="" ignored="" has_new="" ref="" repo_args=()
   pr=$(grep '^[^|]*|PR-REVIEW|checkout-pr|done|' "$log" 2>/dev/null | tail -1 | awk -F'|' '{print $5}' || true)
-  if ! command -v gh >/dev/null 2>&1 || ! gh auth status >/dev/null 2>&1; then
+  if ! command -v gh >/dev/null 2>&1 || ! GH_PROMPT_DISABLED=1 GH_PAGER=cat gh auth status >/dev/null 2>&1; then
     _pfc_warn "$log" "gh unavailable — falling back to STEP_5"
     echo "NEXT=STEP_5"
     return 0
@@ -96,7 +96,7 @@ pr_feedback_check() {
     esac
   fi
 
-  state=$(gh pr view "$pr" "${repo_args[@]}" --json state --jq '.state' 2>/dev/null) || state=""
+  state=$(GH_PROMPT_DISABLED=1 GH_PAGER=cat gh pr view "$pr" "${repo_args[@]}" --json state --jq '.state' 2>/dev/null) || state=""
   if [ -z "$state" ]; then
     _pfc_warn "$log" "gh pr view failed — falling back to STEP_5"
     echo "NEXT=STEP_5"
@@ -111,8 +111,8 @@ pr_feedback_check() {
   # COLLABORATOR (an association, not a permission: a MEMBER may be
   # read-only). The login and the timestamp reach jq as --arg values, never as
   # filter text, and the comments are filtered here, not by gh.
-  bot=$(gh api user --jq '.login' 2>/dev/null || echo "")
-  if ! comments=$(gh pr view "$pr" "${repo_args[@]}" --json comments 2>/dev/null); then
+  bot=$(GH_PROMPT_DISABLED=1 GH_PAGER=cat gh api user --jq '.login' 2>/dev/null || echo "")
+  if ! comments=$(GH_PROMPT_DISABLED=1 GH_PAGER=cat gh pr view "$pr" "${repo_args[@]}" --json comments 2>/dev/null); then
     _pfc_warn "$log" "gh pr view comments failed — falling back to STEP_5"
     echo "NEXT=STEP_5"
     return 0
