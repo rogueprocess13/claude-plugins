@@ -208,6 +208,7 @@ test-lib:
 	bash fleet-controller/lib/tests/test-fleet-detect-wz-guard.sh
 	bash fleet-controller/lib/tests/test-fleet-detect-log-refused.sh
 	bash fleet-controller/lib/tests/test-fleet-log-refused-sites.sh
+	bash fleet-controller/lib/tests/test-fleet-log-refused-rule.sh
 	bash fleet-controller/lib/tests/test-fleet-detect-outbox-staleness.sh
 	bash fleet-controller/lib/tests/test-fleet-detect-attention.sh
 	bash fleet-controller/lib/tests/test-fleet-store-parity.sh
@@ -381,6 +382,9 @@ test-lib:
 	bash ticket-auto-pipeline/lib/tests/test-plugin-cache.sh
 	# the one resolver of a plugin's folder (installed-root-resolution PR B)
 	bash ticket-auto-pipeline/lib/tests/test-plugin-root.sh
+	# script-root completion: the lookups' unset side, frozen before they changed
+	bash ticket-auto-pipeline/lib/tests/test-script-root-unset.sh
+	bash ticket-auto-pipeline/lib/tests/test-script-root-set.sh
 	bash ticket-auto-pipeline/lib/tests/test-plugin-requires.sh
 	# shared scripts re-sync when the plugin was updated in a running session
 	bash ticket-auto-pipeline/lib/tests/test-lib-sync-check.sh
@@ -432,6 +436,7 @@ test-fleetd:
 	python3 -m pytest fleet-controller/fleetd/tests/test_log_reads.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_log_hold_review.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_log_hold_review2.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_log_hold_replay.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_exchange.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_control_state_refusals.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_state_layout.py -v

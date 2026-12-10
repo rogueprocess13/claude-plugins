@@ -276,11 +276,13 @@ class AnActionThatRaises(_Fleet):
         with patch:
             for _ in range(8):
                 self.cycle()
+        # Three quick tries, then the slow cadence: no try per cycle. The
+        # job is kept (test_log_hold_replay.py has the rest).
         self.assertEqual(len(calls), log_hold.REDRIVE_TRIES)
-        self.assertEqual(self.sup._log_hold_redrive, {})
-        self.assertFalse(self.deferred_file().exists())
+        self.assertIn(TID, self.sup._log_hold_redrive)
+        self.assertTrue(self.deferred_file().is_file())
         self.assertEqual(self.reconciled, [])
-        self.assertIn('given up', self.out.getvalue())
+        self.assertIn('given up for now', self.out.getvalue())
 
     def test_a_failing_reconcile_is_tried_again(self):
         self.run_then_plant('fifo')

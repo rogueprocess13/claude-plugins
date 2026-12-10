@@ -168,8 +168,30 @@ ticket_preamble_project_context() {
 # validate-linear-config.sh is found by.
 _tp_state_machine() {
   local cand
+  # Script root (FLEET_SCRIPT_ROOT, fleet-controller): only the copies beside
+  # this file's own lib folder are read. No home copy, no installed plugin.
+  # "In the script root" means: this file's own folder is
+  # <FLEET_SCRIPT_ROOT>/lib, by physical path. A copy run from any other
+  # folder (the home folder, an installed plugin, a checkout) ignores the
+  # setting, so a fleetd worker that inherits it reads what it read before.
+  local _sr=""
+  [ -z "${FLEET_SCRIPT_ROOT:-}" ] || _sr=$(CDPATH="" cd -P -- "$FLEET_SCRIPT_ROOT/lib" 2>/dev/null && pwd -P) || _sr=""
+  [ -z "$_sr" ] || [ "$_sr" = "$(CDPATH="" cd -P -- "$_TP_LIB_DIR" 2>/dev/null && pwd -P)" ] || _sr=""
+  if [ -n "$_sr" ]; then
+    for cand in \
+      "$_TP_LIB_DIR/../skills/ticket-flow/workflow.json" \
+      "$_TP_LIB_DIR/../ticket-flow/workflow.json"; do
+      [ -f "$cand" ] && {
+        printf '%s' "$cand"
+        return 0
+      }
+    done
+    echo "preamble: ticket-flow/workflow.json not found beside $_TP_LIB_DIR; this script runs from the script root (FLEET_SCRIPT_ROOT), so the home folder and the installed plugin are not read" >&2
+    return 0
+  fi
   for cand in \
     "$_TP_LIB_DIR/../skills/ticket-flow/workflow.json" \
+    "$_TP_LIB_DIR/../ticket-flow/workflow.json" \
     "$HOME/.claude/skills/ticket-flow/workflow.json"; do
     [ -f "$cand" ] && {
       printf '%s' "$cand"
@@ -183,6 +205,19 @@ _tp_state_machine() {
 
 _tp_validate_script() {
   local cand
+  # In the script root (see _tp_state_machine): the root's copy, or nothing.
+  local _sr=""
+  [ -z "${FLEET_SCRIPT_ROOT:-}" ] || _sr=$(CDPATH="" cd -P -- "$FLEET_SCRIPT_ROOT/lib" 2>/dev/null && pwd -P) || _sr=""
+  [ -z "$_sr" ] || [ "$_sr" = "$(CDPATH="" cd -P -- "$_TP_LIB_DIR" 2>/dev/null && pwd -P)" ] || _sr=""
+  if [ -n "$_sr" ]; then
+    cand="${_sr%/lib}/ticket-flow/validate-linear-config.sh"
+    if [ -f "$cand" ]; then
+      printf '%s' "$cand"
+    else
+      echo "preamble: $cand not found; this script runs from the script root (FLEET_SCRIPT_ROOT), so the home folder and the installed plugin are not read" >&2
+    fi
+    return 0
+  fi
   for cand in \
     "$_TP_LIB_DIR/../skills/ticket-flow/validate-linear-config.sh" \
     "$HOME/.claude/skills/ticket-flow/validate-linear-config.sh"; do

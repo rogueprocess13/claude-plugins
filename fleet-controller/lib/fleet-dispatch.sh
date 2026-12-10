@@ -55,7 +55,7 @@ for _TAP_LIB in "$_DISPATCH_DIR/../../ticket-auto-pipeline/lib" "$HOME/.claude/s
 done
 
 # control_git: the read-only wrapper this file's own repository checks go
-# through (ticket-auto-pipeline lib/control-git.sh, 0.200.0; control-trust-audit
+# through (ticket-auto-pipeline lib/control-git.sh, 0.202.0; control-trust-audit
 # S8). epic-branch.sh sources it when it ships beside it. With an older
 # pipeline lib the name is missing: the stand-in below never runs git in its
 # place, says so once here, and fleet_dispatch_initiative refuses the epic
@@ -75,9 +75,9 @@ fi
 # still "missing" here.
 if ! declare -f _control_git_refuse >/dev/null 2>&1 || ! declare -f control_git >/dev/null 2>&1; then
   _FLEET_CONTROL_GIT_MISSING=1
-  echo "fleet-dispatch: control_git is missing (lib/control-git.sh, ticket-auto-pipeline 0.200.0 or newer); repository checks will not run git, and epics will not be dispatched" >&2
+  echo "fleet-dispatch: control_git is missing (lib/control-git.sh, ticket-auto-pipeline 0.202.0 or newer); repository checks will not run git, and epics will not be dispatched" >&2
   control_git() {
-    echo "control_git: lib/control-git.sh is missing (ticket-auto-pipeline 0.200.0 or newer is needed): nothing was run in its place" >&2
+    echo "control_git: lib/control-git.sh is missing (ticket-auto-pipeline 0.202.0 or newer is needed): nothing was run in its place" >&2
     return 127
   }
 fi
@@ -588,7 +588,7 @@ _fleet_dispatch_initiative_locked() {
     # Fail closed: without the wrapper no repository is found, and the branch
     # precondition would be skipped in silence. Same output shape as
     # EPIC_BRANCH_UNAVAILABLE (stdout for the /dispatch caller, stderr copy).
-    local _cg_msg="CONTROL_GIT_UNAVAILABLE: initiative ${initiative_id} — lib/control-git.sh was not found (ticket-auto-pipeline 0.200.0 or newer is needed): no repository was read, skipping dispatch"
+    local _cg_msg="CONTROL_GIT_UNAVAILABLE: initiative ${initiative_id} — lib/control-git.sh was not found (ticket-auto-pipeline 0.202.0 or newer is needed): no repository was read, skipping dispatch"
     echo "$_cg_msg"
     echo "$_cg_msg" >&2
     return 0

@@ -2131,7 +2131,7 @@ _fleet_scan_epic_branch_ready() {
         local _ebr_pr_open=false
         if [ "${_FLEET_CONTROL_GIT_MISSING:-0}" = "1" ] && [ "$_ebr_cg_said" = 0 ]; then
           _ebr_cg_said=1
-          echo "fleet-detect: CONTROL_GIT_UNAVAILABLE — lib/control-git.sh was not found (ticket-auto-pipeline 0.200.0 or newer is needed): no repository was read, so no integration pull request is opened and no epic state is advanced this cycle" >&2
+          echo "fleet-detect: CONTROL_GIT_UNAVAILABLE — lib/control-git.sh was not found (ticket-auto-pipeline 0.202.0 or newer is needed): no repository was read, so no integration pull request is opened and no epic state is advanced this cycle" >&2
         fi
         while IFS= read -r _ebr_repo; do
           [ -z "$_ebr_repo" ] && continue

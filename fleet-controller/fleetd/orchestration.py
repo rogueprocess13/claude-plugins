@@ -947,7 +947,7 @@ def run_pr_feedback_check(item, ctx, lib_dir=None, timeout=None):
 
 def _gh(args, timeout, env):
     """Run `gh` with the environment given, and return its trimmed stdout,
-    or None on any failure. Two names are always set (0.95.0): `gh` never
+    or None on any failure. Two names are always set (0.99.0): `gh` never
     prompts and never starts a pager. Its settings folder and host are not
     changed here (docs/control-trust-debt.md, section 3)."""
     env = dict(os.environ if env is None else env)

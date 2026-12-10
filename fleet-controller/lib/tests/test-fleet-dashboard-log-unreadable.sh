@@ -89,6 +89,22 @@ case "$out" in
 *) fail "more than five: counted, not listed" "$out" ;;
 esac
 
+# replay-failed: the log can be read again, what the hold put off failed.
+printf '{"pid": %s, "held": [], "replay_failed": ["TST-8", "TST-9; rm -rf /", 7]}\n' "$$" >"$F"
+out=$(line)
+expect "replay-failed alone: its own sentence, ids of a fixed shape only" "2 ticket(s) whose log can be read again, but what the hold put off failed (replay-failed): TST-8, 7. fleetd tries again every 10 minutes; a fleetd restart reconciles them." "$out"
+printf '{"pid": %s, "held": [{"tid": "TST-1", "reason": "link"}], "replay_failed": ["TST-8"]}\n' "$$" >"$F"
+out=$(line)
+case "$out" in
+"1 ticket(s) with a log file that is not read"*"Put a regular file back at that name. 1 ticket(s) whose log can be read again"*"(replay-failed): TST-8. "*) pass "a hold and a replay-failed ticket: both, one line" ;;
+*) fail "a hold and a replay-failed ticket: both, one line" "$out" ;;
+esac
+expect "still one line" "1" "$(printf '%s\n' "$out" | wc -l | tr -d ' ')"
+printf '{"pid": 999999999, "held": [], "replay_failed": ["TST-8"]}\n' >"$F"
+expect "replay-failed of a fleetd that no longer runs: nothing" "" "$(line)"
+printf '{"pid": %s, "held": [], "replay_failed": "TST-8"}\n' "$$" >"$F"
+expect "replay_failed that is no list: nothing" "" "$(line)"
+
 printf 'not json\n' >"$F"
 expect "an unreadable file: nothing, exit 0" "0|" "$(
   rc=0

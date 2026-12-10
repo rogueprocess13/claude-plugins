@@ -17,9 +17,9 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
-## 0.200.0 / fleet-controller 0.95.0 (2026-12-10) — control-run scripts read git through one read-only wrapper; write and network git has one counted name
+## 0.202.0 / fleet-controller 0.99.0 (2026-12-10) — control-run scripts read git through one read-only wrapper; write and network git has one counted name
 
-**Not a security boundary.** fleetd and its workers are one Linux user. This is a seam and a list of what is left (`fleet-controller/docs/control-trust-debt.md`, section 3). **Upgrade both plugins together**: fleet-controller 0.95.0 needs ticket-auto-pipeline 0.200.0.
+**Not a security boundary.** fleetd and its workers are one Linux user. This is a seam and a list of what is left (`fleet-controller/docs/control-trust-debt.md`, section 3). **Upgrade both plugins together**: fleet-controller 0.99.0 needs ticket-auto-pipeline 0.202.0.
 
 - **`control_git <repo> <command>`** (`ticket-auto-pipeline/lib/control-git.sh`). Read-only forms only: `rev-parse` (with `--verify`, `-q`/`--quiet`, `--abbrev-ref`, `--git-dir`, `--git-common-dir`, `--show-toplevel`, `--is-bare-repository`, `--is-inside-work-tree`), `rev-list --count <range>`, `merge-base [--is-ancestor] <a> <b>`, `cat-file -e|-t <object>`, `check-ref-format --branch <name>`, `remote get-url <remote>`, `config --get <name>`, `ls-files [--others] [--ignored] [--exclude-standard] [-- <path>...]`, `diff --name-only|--quiet [--cached] [--no-renames] [<a> <b>|<a>..<b>|<a>...<b>] [-- <path>...]`, `status --porcelain [--ignored] [--untracked-files=no] [-- <path>...]`. Each command is held to these exact forms, found by a census of the callers: any other option is refused (one that writes a file, one that starts a program, one a later git adds), and so is a word from data that starts with `-`. An option word is compared whole with the list, so a word with a space, a tab or a line break in it is refused. A refusal is one stderr line, exit 126, git not started. No setting.
 - **`control_git_legacy`** is plain `git "$@"`: the one name for the 23 write and network calls control still runs in worker repositories (`epic-branch.sh` 12, `worktree.sh` 6, `gitnexus-refresh.sh` 2, `openspec-tracking-check.sh` 2, `prescan-check.sh` 1). Same arguments, environment, hooks and configuration as before.
@@ -33,7 +33,7 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 3. A wrapped read ignores an inherited `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_COMMON_DIR`, `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_NAMESPACE`, `GIT_ATTR_SOURCE`, `GIT_CONFIG`, `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_<n>`, `GIT_CONFIG_VALUE_<n>`, `GIT_EXTERNAL_DIFF`, `GIT_SSH`, `GIT_SSH_COMMAND` and `GIT_PROXY_COMMAND`. No control-run caller sets one of them. The repository, its objects and its settings are always those of the folder named. `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`, `GIT_CONFIG_NOSYSTEM` and the `GIT_TRACE` names are kept: they are the operator's own.
 4. `worktree.sh`, `ticket-dir.sh`, `config.sh`, `verify-carry.sh` and `pr-evidence.sh` also run inside workers; their reads are wrapped there too.
 5. Every `gh` call of these scripts and of fleetd's merge step sets `GH_PROMPT_DISABLED=1` and `GH_PAGER=cat`. `GH_CONFIG_DIR` and `GH_HOST` are not touched.
-6. **New refusal `CONTROL_GIT_UNAVAILABLE`.** With a pipeline lib that has no `control-git.sh` (older than 0.200.0), `fleet-dispatch.sh` never runs git in the wrapper's place: one stderr line when it is sourced, and every epic is refused on stdout and stderr with no child enqueued. A lib file without `control-git.sh` beside it defines stand-ins that return 127.
+6. **New refusal `CONTROL_GIT_UNAVAILABLE`.** With a pipeline lib that has no `control-git.sh` (older than 0.202.0), `fleet-dispatch.sh` never runs git in the wrapper's place: one stderr line when it is sourced, and every epic is refused on stdout and stderr with no child enqueued. A lib file without `control-git.sh` beside it defines stand-ins that return 127.
 7. The ten lib files source `control-git.sh` when they are sourced. `gitnexus-refresh.sh` reads the remote URL with `config --get` through the wrapper.
 8. **New refusal, exit 125: a repository that defines its own clean or process filter.** git runs a clean or process filter when it compares working files with the index, and the repository's own settings name the program, so a wrapped `status` (`prescan-check.sh`'s dirty check, `gitnexus-refresh.sh`, `openspec-tracking-check.sh`), a working-tree `diff` (`diff --quiet -- <path>`, a `diff --name-only` without `--`) or `ls-files -m` ran a program a worker could set. `ls-files -m` and every other `ls-files` flag outside the three listed are now off the list (exit 126). Such a call now reads the settings first and is refused when the repository's own configuration (scope local or worktree, included files too) defines `filter.*.clean` or `filter.*.process`, or when the settings cannot be read (git older than 2.26). A smudge filter, a textconv or diff program and a merge driver do not refuse: no allowed form runs one (each is planted in the test, alone and together). A filter only in the user's global settings (git-lfs installed for the user) is allowed. Three checks read "not read" for such a repository: `gitnexus-refresh.sh` does not refresh that index worktree and logs one `warn` line; `prescan-check.sh` reports `DIRTY=true` (`+dirty_tree` in the reason); `openspec-tracking-check.sh assert` reports `partial` or `untracked`, so `assert-warn` warns. Note: `git lfs install --local` writes such settings into the repository, so a repository set up that way is refused; `git lfs install` for the user is not.
 9. `status` and a working-tree `diff` run with `--ignore-submodules=dirty`: a submodule at another commit is still reported, changed or new files inside a submodule are not (git would start a second git there, under the submodule's own settings).
@@ -47,6 +47,106 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 16. **Time limit.** Each wrapped call runs under `timeout` (where the host has it) with a fixed limit of 120 seconds, not a setting. A call still running then is stopped and is "not read": one stderr line, exit 125. A settings file can include a file that never answers, and every git command in such a repository would wait for ever. An honest read that takes longer than 120 seconds is now "not read" too. Exit 125 therefore means one of: the repository's own clean or process filter, settings that cannot be read, an index copy that cannot be made, the time limit.
 
 **Not done here:** a clean or process filter in the user's global or the system settings still runs on a working-tree read (the operator's own), and on every such read of a file whose timestamp moved; a host with no `timeout` program has no time limit; the settings check and the read are two processes, so a writer of the settings file between them is not stopped; a path the caller passes after `--` is not checked; the repository's own configuration (remote URL, `insteadOf`) still applies to a wrapped read; the repository name `gh --repo` gets still comes from a worker repository or the log; epic branch work still runs in worker repositories. Each has an owner phase on the debt page.
+
+## 0.201.0, fleet-controller 0.98.0 (2026-12-10) — script-root completion, part 1: one `workflow.json` per folder; pipeline lookups take the script root's copy or fail when they run from the script root
+
+Script-root completion, part 1 of 3. `FLEET_SCRIPT_ROOT` (a fleet-controller
+setting, unset by default) stays marked incomplete: fleet-controller's own
+scripts still read pipeline files outside the root. A layout step, not a
+protection: fleetd and its workers are one Linux user.
+
+- **One `workflow.json` per folder.** `events.sh`, `board-drivers/linear.sh`,
+  `board-drivers/recorder.sh`, `linear-labels.sh` and `ticket-preamble.sh`
+  look for `ticket-flow/workflow.json` beside their own lib folder
+  (`<lib>/../ticket-flow/`) after the plugin layout and before the home
+  folder. No new setting.
+- **A script run from the script root** (`FLEET_SCRIPT_ROOT` is set and the
+  script's own lib folder is `<root>/lib`, compared as physical paths, so a
+  trailing slash, a relative path or a link names the same folder) reads only
+  the root at these lookups: the five `workflow.json` lookups, `flow.sh` in
+  `gate-check.sh` and `flow-run.sh`, the config check script in
+  `ticket-preamble.sh`, the post-mortem and the drain in
+  `pipeline-finalize.sh`, and the lib folder of `outbox-drain.sh`
+  (`<root>/lib`, which must hold `board-drivers/`). The home folder and the
+  installed plugin are not read there. `FLOW_RUN_FLOW_SH` still wins over
+  the root in `flow-run.sh`.
+- **A copy run from any other folder ignores the setting**, also when it is
+  set: the home copy, an installed plugin, a checkout, and a root that does
+  not exist. A fleetd worker inherits the setting and runs the home copy, so
+  it reads the home `flow.sh` and the home `workflow.json` as before. Every
+  lookup in every recorded layout gives the frozen "unset" order with the
+  setting set (`lib/tests/test-script-root-set.sh`).
+- **Set and missing, per site** (run from the root):
+  - `events.sh`, `board-drivers/linear.sh`: non-zero, one message that names
+    the file and the setting; `emit_event` and the driver refuse.
+  - `flow-run.sh`: exit 127 with that message.
+  - `outbox-drain.sh`: exit 1 with that message.
+  - `ticket-preamble.sh` (`workflow.json`, the config check script): the
+    lookup prints the message and no path, and the preflight refuses with
+    its exit 4.
+  - `pipeline-finalize.sh`: one warning per missing script; no post-mortem,
+    no drain; the exit code stays the caller's.
+  - Known limit, `gate-check.sh`: the lookup prints the message and no path
+    (exit 0); the gate then writes no policy approval and holds, as it does
+    whenever no `flow.sh` is found.
+  - Known limit, `board-drivers/recorder.sh`: the message, no path, exit 0;
+    no screenshot is taken. A board driver never fails.
+  - Known limit, `linear-labels.sh`: the message, and the path that does not
+    exist is printed; the caller then uses its built-in list of the four
+    projected labels, as it does for any unreadable file.
+- **Unset or empty: no change in the standard layouts.** Each lookup's order
+  was recorded from the code before this change, for eleven lookups in seven
+  layouts (a checkout, a checkout with an empty home, the synced home folder
+  alone, an installed plugin run from the home folder and from the install
+  folder, and two layouts with an older home folder), and the committed
+  fixture is compared byte for byte
+  (`lib/tests/fixtures/script-root/unset-lookups.tsv`).
+- **Default-path differences** (setting unset):
+  1. A folder that is not the home folder and holds both `lib/` and
+     `ticket-flow/workflow.json` (a hand-made copy of the synced layout) now
+     reads its own `workflow.json`; before, a script there read the home
+     copy. If the two copies already differed, an event name or a projected
+     label can now be judged by the other list.
+  2. In the synced home folder the same file is found one step earlier, so
+     its path is spelled `<home>/.claude/skills/lib/../ticket-flow/workflow.json`.
+  3. None for `flow.sh`, the config check, the post-mortem, the drain or the
+     drain's lib folder.
+- **Not covered:** `outbox-drain.sh` finding fleet-controller's
+  `fleet-notify.sh`; `approve.sh`, `reject.sh` and `pipeline-postmortem.sh`'s
+  own lookups; the flow lock's legacy path in fleet-controller; the fleet
+  scripts (parts 2 and 3).
+- **Two folders, two files.** With the setting set a root-run script reads
+  the root's `workflow.json` and a worker's home copy reads the home
+  folder's. Each side is consistent with itself; the two can differ when the
+  folders are not at one version. Part 2 keeps the name out of worker
+  environments; it changes nothing a worker reads.
+- **fleet-controller 0.98.0** (tests and text only): the verify-retry event's
+  entry in `HOME_READERS` is empty, `TwoCopiesOfTheVocabulary` shows the
+  root's copy decides for a root-run script, the "incomplete" notice and the
+  env-check row say what a root-run script and a worker's home copy each
+  read, and `requires.tsv` asks for ticket-auto-pipeline 0.201.0.
+
+## fleet-controller 0.96.0 (2026-12-10) — follow-up to the log reads of 0.94.0: a put-off job that keeps failing is told and tried again; the bash read limit reads ASCII digits only; a cheaper scan
+
+fleet-controller only (0.95.0 is taken by another change). Four items a review of 0.94.0 left open. **Not a protection**, as 0.94.0 is not: fleetd and its workers are one Linux user.
+
+- **A put-off job that keeps failing** (`supervisor._log_hold_resume`, `fleetd/log_hold.py`). When a `LOG_UNREADABLE` hold clears, fleetd does what the hold put off (a reap, a reconcile). Before, three failed tries dropped the job with one stderr line, and the ticket was neither held, queued nor reconciled until a fleetd restart. Now the job is kept in `fleetd-log-hold-deferred.json`, and:
+  - one notice goes to the operator through the notifier the hold notice uses, in the ticket's thread: fixed sentences, the ticket id and the name of the error type, nothing else;
+  - the ticket is listed with reason `replay-failed`: a row in `log_unreadable` of `GET /health` (no file name: every file of the ticket can be read), the key `replay_failed` (ticket ids) in `fleetd-log-unreadable.json`, and one more sentence on the `Log unreadable:` line of the dashboard and the monitor's log. It is not a `held` row of the state file, whose readers tell a person to put a file back;
+  - the hold pass tries the job again every 10 minutes (`log_hold.REPLAY_RETRY_SECS`), with one stderr line per failed try, until a try succeeds; the reconcile then runs once and the listing goes. A fleetd restart finds the stored job and does it, as before;
+  - at most 512 tickets wait that way (`REPLAY_FAILED_MAX`); one more is dropped with the old line.
+- **`fleet_log_read_limit`** (`lib/fleet-log-dir.sh`) names the ten ASCII digits. Under a UTF-8 locale whose `[0-9]` range matches a digit of another script (most language locales; not `C.UTF-8`), a limit written in such digits passed the check, the arithmetic failed, nothing was printed and the size check of the bash scan was off. It is now the default 64, as in fleetd. The bash side prints no line for a value it does not use; fleetd prints the one line.
+- **A size that cannot be found.** When `stat` fails or prints no number for a log that is there, the log is still read, as in 0.94.0, and the scan now prints one stderr line (`the size of a pipeline log could not be found …`), once per `fleet_log_scan` (outside a scan: once per command).
+- **Scan cost.** Inside one scan, a log whose size was found within the limit is answered "readable" by three shell tests (not a link, a regular file, may be read) with no function call; anything else takes the full check, so a log replaced in the middle of a scan is still refused by the next reader. The tests must stay the rule of `wz_guard`'s read check and of `_fleet_log_refusal <path> kind`; `lib/tests/test-fleet-log-refused-rule.sh` drives the three over every kind of file and fails when they differ. The checks for a loaded `wz_guard` use `declare -F` (the name only) and no longer print the function's text.
+- **Tests added.** `fleetd/tests/test_log_hold_replay.py` (the notice, the listing, the cadence with a fake clock, one reconcile on a later success, a restart, the bound); `lib/tests/test-fleet-log-refused-rule.sh` (the limit's digits and its 12-digit bound, a file of exactly the limit and one byte more, a size probe that fails or prints something else, the rule in three places); in `test-fleet-dispatch.sh`, a refused log whose worker is live only in the run registry takes one dispatch slot, and none with a reused or dead pid; `test-fleet-dashboard-log-unreadable.sh` (the `replay-failed` sentence).
+- **Said late, true since 0.94.0.** `FLEETD_PIDFILE` and `FLEET_LOG_READ_LIMIT_MB` are in `fleetd/worker_env_settings.txt`, because a fleet script names them: in `FLEET_WORKER_ENV_MODE=allowlist` a worker gets them when fleetd's environment has them. The 0.94.0 entry did not say so.
+- **Known limits.**
+  - A host whose `stat` cannot be used has no size limit in the bash scan: an honest log must still be read, so every log is, whatever its size. fleetd's own reader does not depend on `stat` and keeps its limit.
+  - A `replay-failed` ticket is not held: its log reads, so dispatch and the detectors treat it as any other ticket. The listing says only that fleetd still owes it a reap or a reconcile.
+  - The notice is sent once per give-up and its "sent" state is in memory: a fleetd restart whose first three tries fail again sends it again.
+  - The overseer report (`ticket-overseer`, ticket-auto-pipeline) does not read `replay_failed`; the dashboard, the monitor's log and `GET /health` do.
+  - `manifest-read.sh` (ticket-auto-pipeline) says `malformed JSON` for a manifest it may not read (mode 000). The exit code and every caller's branch are right; only the word is wrong. Unchanged here, listed in `fleet-controller/docs/control-trust-debt.md` section 11.
+- **Differences with no setting set.** None, except: the notice and the `replay-failed` listing after three failed tries (where the job was dropped), with the retry every 10 minutes; the one stderr line of a scan whose size probe cannot be used; and a limit in non-ASCII digits, which now reads as the default where it switched the bash size check off.
 
 ## 0.199.0, fleet-controller 0.94.0 (2026-12-09) — fleetd reads worker-written logs through one hardened reader; an unreadable log holds its ticket; a bash guard at three reads; control settings from fleetd's own environment
 

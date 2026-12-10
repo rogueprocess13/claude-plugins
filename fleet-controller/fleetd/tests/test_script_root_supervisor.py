@@ -27,14 +27,11 @@ What this shows, and the notice at start says (`helper.INCOMPLETE_NOTICE`):
 
 Data files are seen too, as far as `jq` reads them: `jq` is replaced by a
 program that notes each file argument under the home copy or the root, then
-runs the real one. That shows the one data file a root-run pipeline script
-still takes from the home folder: `events.sh` looks for
-`ticket-flow/workflow.json` beside a plugin layout (`<lib>/../skills/...`,
-absent in the root) and then in the home folder, never in the root. So
-every `emit_event` of a control-run script checks the event name against
-the home copy, while `flow.sh` reads the root's copy: two copies that can
-disagree. A data file read by another tool (`cat`, `source`, `grep`) is
-not seen.
+runs the real one. That shows which copy of the event vocabulary a root-run
+pipeline script reads: since ticket-auto-pipeline 0.201.0 `events.sh` looks
+for `ticket-flow/workflow.json` beside its own lib folder, so the
+`emit_event` of a control-run script and `flow.sh` read the root's one copy.
+A data file read by another tool (`cat`, `source`, `grep`) is not seen.
 
 A run reaches only the files its path sources: a file a script would
 source on another path (a ticket that exists, a tracker that answers) is
@@ -90,9 +87,8 @@ HOME_READERS = {
     'detection scan': _QUEUE + _READINESS,
     'worker notice': _NOTIFY,
     'gate-stop notice': _NOTIFY,
-    # The script and its siblings come from the root; the event
-    # vocabulary does not (see the module text).
-    'verify-retry event': (WORKFLOW,),
+    # The script, its siblings and the event vocabulary come from the root.
+    'verify-retry event': (),
     'hold notice': _NOTIFY,
     'gate-held notice': _NOTIFY,
     'orphan reconcile': _QUEUE,
@@ -279,15 +275,18 @@ class SupervisorScriptRoot(_Layout):
                     [m.replace('root:', 'home:', 1) for m in marks],
                     self.unset[site])
 
-    def test_set_the_event_vocabulary_is_still_the_home_copy(self):
-        # The one data file a root-run pipeline script takes from outside
-        # the root. When `events.sh` reads the root's copy this fails:
-        # take the name out of HOME_READERS and out of the notice.
+    def test_set_the_event_vocabulary_is_the_roots_copy(self):
+        # `events.sh` reads the workflow.json beside its own lib folder, so
+        # a root-run pipeline script takes no data file from the home folder.
         marks = self.set['verify-retry event']
-        self.assertIn(f'home:{WORKFLOW}', marks)
-        self.assertNotIn(f'root:{WORKFLOW}', marks)
-        self.assertTrue((self.root / WORKFLOW).is_file())
+        self.assertIn(f'root:{WORKFLOW}', marks)
+        self.assertNotIn(f'home:{WORKFLOW}', marks)
+        self.assertTrue((self.home / '.claude' / 'skills' / WORKFLOW).is_file())
+        # A worker's home copy still reads the home file, and the notice
+        # says so: two files, each read by the scripts beside it.
         self.assertIn('workflow.json', helper.INCOMPLETE_NOTICE)
+        self.assertIn('a worker runs the home copy',
+                      helper.INCOMPLETE_NOTICE)
 
     def test_set_the_home_folder_is_read_only_where_the_list_says(self):
         for site, marks in self.set.items():
@@ -323,10 +322,10 @@ class SupervisorScriptRoot(_Layout):
 
 
 class TwoCopiesOfTheVocabulary(_Layout):
-    """The consequence, shown by content and not by a note of which file
-    was opened: the root's copy and the home copy of `workflow.json` are
-    given different vocabularies, and the verify-retry event is written or
-    refused by what the HOME copy says."""
+    """Shown by content and not by a note of which file was opened: the
+    root's copy and the home copy of `workflow.json` are given different
+    vocabularies, and the verify-retry event is written or refused by what
+    the ROOT's copy says."""
 
     EVENT = 'verify-failed-retrying'
 
@@ -352,13 +351,13 @@ class TwoCopiesOfTheVocabulary(_Layout):
     def test_both_copies_know_the_event_and_it_is_written(self):
         self.assertEqual(self._emit('both'), ['TST-1-outbox.jsonl'])
 
-    def test_the_root_copy_lacks_the_event_and_it_is_still_written(self):
+    def test_the_root_copy_lacks_the_event_and_it_is_refused(self):
         self._without_event(self.root)
-        self.assertEqual(self._emit('root-lacks'), ['TST-1-outbox.jsonl'])
+        self.assertEqual(self._emit('root-lacks'), [])
 
-    def test_the_home_copy_lacks_the_event_and_it_is_refused(self):
+    def test_the_home_copy_lacks_the_event_and_it_is_still_written(self):
         self._without_event(self.home / '.claude' / 'skills')
-        self.assertEqual(self._emit('home-lacks'), [])
+        self.assertEqual(self._emit('home-lacks'), ['TST-1-outbox.jsonl'])
 
 
 class EveryHelperGetsTheRootsLibFolder(_Layout):

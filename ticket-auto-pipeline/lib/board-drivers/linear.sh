@@ -57,8 +57,32 @@ source "$_LD_LIB_DIR/linear-api.sh"
 # location via BASH_SOURCE, never $PWD.
 _linear_driver_resolve_workflow_json() {
   local _cand
+  # Script root (FLEET_SCRIPT_ROOT, fleet-controller): only the copies beside
+  # this file's own lib folder are read. No home copy, no installed plugin.
+  # "In the script root" means: this file's own folder is
+  # <FLEET_SCRIPT_ROOT>/lib, by physical path. A copy run from any other
+  # folder (the home folder, an installed plugin, a checkout) ignores the
+  # setting, so a fleetd worker that inherits it reads what it read before.
+  local _sr=""
+  [ -z "${FLEET_SCRIPT_ROOT:-}" ] || _sr=$(CDPATH="" cd -P -- "$FLEET_SCRIPT_ROOT/lib" 2>/dev/null && pwd -P) || _sr=""
+  [ -z "$_sr" ] || [ "$_sr" = "$(CDPATH="" cd -P -- "$_LD_LIB_DIR" 2>/dev/null && pwd -P)" ] || _sr=""
+  if [ -n "$_sr" ]; then
+    for _cand in \
+      "$_LD_LIB_DIR/../skills/ticket-flow/workflow.json" \
+      "$_LD_LIB_DIR/../ticket-flow/workflow.json"; do
+      [ -f "$_cand" ] && {
+        echo "$_cand"
+        return 0
+      }
+    done
+    echo "linear.sh: ticket-flow/workflow.json not found beside $_LD_LIB_DIR; this script runs from the script root (FLEET_SCRIPT_ROOT), so the home folder and the installed plugin are not read" >&2
+    return 1
+  fi
+  # The second candidate is the file beside this lib folder in the synced
+  # layout (<folder>/lib + <folder>/ticket-flow), whichever folder that is.
   for _cand in \
     "$_LD_LIB_DIR/../skills/ticket-flow/workflow.json" \
+    "$_LD_LIB_DIR/../ticket-flow/workflow.json" \
     "$HOME/.claude/skills/ticket-flow/workflow.json"; do
     [ -f "$_cand" ] && {
       echo "$_cand"
