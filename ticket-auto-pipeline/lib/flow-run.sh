@@ -162,8 +162,21 @@ _fr_report() {
 }
 
 # ── Resolve flow.sh ──────────────────────────────────────────────────────────
+# "In the script root": this file's own folder is <FLEET_SCRIPT_ROOT>/lib, by
+# physical path. A copy run from any other folder ignores the setting.
+_fr_sr=""
+[ -z "${FLEET_SCRIPT_ROOT:-}" ] || _fr_sr=$(CDPATH="" cd -P -- "$FLEET_SCRIPT_ROOT/lib" 2>/dev/null && pwd -P) || _fr_sr=""
+[ -z "$_fr_sr" ] || [ "$_fr_sr" = "$(CDPATH="" cd -P -- "$FLOW_RUN_DIR" 2>/dev/null && pwd -P)" ] || _fr_sr=""
 _fr_flow_sh="${FLOW_RUN_FLOW_SH:-}"
-if [ -z "$_fr_flow_sh" ] || [ ! -f "$_fr_flow_sh" ]; then
+_fr_looked="~/.claude/skills/ticket-flow and the plugin cache"
+if [ -n "$_fr_flow_sh" ] && [ -f "$_fr_flow_sh" ]; then
+  :
+elif [ -n "$_fr_sr" ]; then
+  # In the script root: the root's own copy, or exit 127. Never the home
+  # copy or the installed plugin. FLOW_RUN_FLOW_SH above still wins.
+  _fr_flow_sh="${_fr_sr%/lib}/ticket-flow/flow.sh"
+  _fr_looked="${_fr_flow_sh} only: this script runs from the script root (FLEET_SCRIPT_ROOT), so the home folder and the installed plugin are not read"
+else
   _fr_flow_sh="${HOME}/.claude/skills/ticket-flow/flow.sh"
   if [ ! -f "$_fr_flow_sh" ]; then
     _fr_flow_sh=""
@@ -176,7 +189,7 @@ if [ -z "$_fr_flow_sh" ] || [ ! -f "$_fr_flow_sh" ]; then
 fi
 
 if [ -z "$_fr_flow_sh" ] || [ ! -f "$_fr_flow_sh" ]; then
-  echo "flow-run.sh: flow.sh not found (looked in ~/.claude/skills/ticket-flow and the plugin cache)" >&2
+  echo "flow-run.sh: flow.sh not found (looked in ${_fr_looked})" >&2
   _fr_log "META|flow-error|fail|flow.sh not found: ${_fr_trigger_safe}"
   _fr_hb retry "flow-sh" "fail" "flow.sh not found for ${_fr_trigger_safe}" \
     "{\"trigger\":\"${_fr_trigger_safe}\",\"exit_code\":\"127\",\"ticket\":\"${_fr_tid}\",\"error_type\":\"not_found\"}"

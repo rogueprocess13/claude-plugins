@@ -102,6 +102,23 @@ _outbox_drain_lib_complete() {
 
 _outbox_drain_resolve_lib_dir() {
   local _cand _p _pr
+  # In the script root (this file's own folder is
+  # <FLEET_SCRIPT_ROOT>/ticket-flow, by physical path): the root's lib, which
+  # must hold board-drivers/ (the synced home folder does not). Never the
+  # folder plugin_root names, never the home lib. A copy run from any other
+  # folder ignores the setting.
+  local _sr=""
+  [ -z "${FLEET_SCRIPT_ROOT:-}" ] || _sr=$(CDPATH="" cd -P -- "$FLEET_SCRIPT_ROOT/ticket-flow" 2>/dev/null && pwd -P) || _sr=""
+  [ -z "$_sr" ] || [ "$_sr" = "$(CDPATH="" cd -P -- "$_OD_DIR" 2>/dev/null && pwd -P)" ] || _sr=""
+  if [ -n "$_sr" ]; then
+    _cand="${_sr%/ticket-flow}/lib"
+    if _outbox_drain_lib_complete "$_cand"; then
+      echo "$_cand"
+      return 0
+    fi
+    echo "outbox-drain.sh: ${_cand} is not complete (board-cursor.sh, heartbeat.sh, board-drivers/); this script runs from the script root (FLEET_SCRIPT_ROOT), so the home folder and the installed plugin are not read" >&2
+    return 1
+  fi
   _cand="$_OD_DIR/../../lib"
   if _outbox_drain_lib_complete "$_cand"; then
     (cd "$_cand" && pwd)

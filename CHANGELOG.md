@@ -17,6 +17,84 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.201.0, fleet-controller 0.98.0 (2026-12-10) — script-root completion, part 1: one `workflow.json` per folder; pipeline lookups take the script root's copy or fail when they run from the script root
+
+Script-root completion, part 1 of 3. `FLEET_SCRIPT_ROOT` (a fleet-controller
+setting, unset by default) stays marked incomplete: fleet-controller's own
+scripts still read pipeline files outside the root. A layout step, not a
+protection: fleetd and its workers are one Linux user.
+
+- **One `workflow.json` per folder.** `events.sh`, `board-drivers/linear.sh`,
+  `board-drivers/recorder.sh`, `linear-labels.sh` and `ticket-preamble.sh`
+  look for `ticket-flow/workflow.json` beside their own lib folder
+  (`<lib>/../ticket-flow/`) after the plugin layout and before the home
+  folder. No new setting.
+- **A script run from the script root** (`FLEET_SCRIPT_ROOT` is set and the
+  script's own lib folder is `<root>/lib`, compared as physical paths, so a
+  trailing slash, a relative path or a link names the same folder) reads only
+  the root at these lookups: the five `workflow.json` lookups, `flow.sh` in
+  `gate-check.sh` and `flow-run.sh`, the config check script in
+  `ticket-preamble.sh`, the post-mortem and the drain in
+  `pipeline-finalize.sh`, and the lib folder of `outbox-drain.sh`
+  (`<root>/lib`, which must hold `board-drivers/`). The home folder and the
+  installed plugin are not read there. `FLOW_RUN_FLOW_SH` still wins over
+  the root in `flow-run.sh`.
+- **A copy run from any other folder ignores the setting**, also when it is
+  set: the home copy, an installed plugin, a checkout, and a root that does
+  not exist. A fleetd worker inherits the setting and runs the home copy, so
+  it reads the home `flow.sh` and the home `workflow.json` as before. Every
+  lookup in every recorded layout gives the frozen "unset" order with the
+  setting set (`lib/tests/test-script-root-set.sh`).
+- **Set and missing, per site** (run from the root):
+  - `events.sh`, `board-drivers/linear.sh`: non-zero, one message that names
+    the file and the setting; `emit_event` and the driver refuse.
+  - `flow-run.sh`: exit 127 with that message.
+  - `outbox-drain.sh`: exit 1 with that message.
+  - `ticket-preamble.sh` (`workflow.json`, the config check script): the
+    lookup prints the message and no path, and the preflight refuses with
+    its exit 4.
+  - `pipeline-finalize.sh`: one warning per missing script; no post-mortem,
+    no drain; the exit code stays the caller's.
+  - Known limit, `gate-check.sh`: the lookup prints the message and no path
+    (exit 0); the gate then writes no policy approval and holds, as it does
+    whenever no `flow.sh` is found.
+  - Known limit, `board-drivers/recorder.sh`: the message, no path, exit 0;
+    no screenshot is taken. A board driver never fails.
+  - Known limit, `linear-labels.sh`: the message, and the path that does not
+    exist is printed; the caller then uses its built-in list of the four
+    projected labels, as it does for any unreadable file.
+- **Unset or empty: no change in the standard layouts.** Each lookup's order
+  was recorded from the code before this change, for eleven lookups in seven
+  layouts (a checkout, a checkout with an empty home, the synced home folder
+  alone, an installed plugin run from the home folder and from the install
+  folder, and two layouts with an older home folder), and the committed
+  fixture is compared byte for byte
+  (`lib/tests/fixtures/script-root/unset-lookups.tsv`).
+- **Default-path differences** (setting unset):
+  1. A folder that is not the home folder and holds both `lib/` and
+     `ticket-flow/workflow.json` (a hand-made copy of the synced layout) now
+     reads its own `workflow.json`; before, a script there read the home
+     copy. If the two copies already differed, an event name or a projected
+     label can now be judged by the other list.
+  2. In the synced home folder the same file is found one step earlier, so
+     its path is spelled `<home>/.claude/skills/lib/../ticket-flow/workflow.json`.
+  3. None for `flow.sh`, the config check, the post-mortem, the drain or the
+     drain's lib folder.
+- **Not covered:** `outbox-drain.sh` finding fleet-controller's
+  `fleet-notify.sh`; `approve.sh`, `reject.sh` and `pipeline-postmortem.sh`'s
+  own lookups; the flow lock's legacy path in fleet-controller; the fleet
+  scripts (parts 2 and 3).
+- **Two folders, two files.** With the setting set a root-run script reads
+  the root's `workflow.json` and a worker's home copy reads the home
+  folder's. Each side is consistent with itself; the two can differ when the
+  folders are not at one version. Part 2 keeps the name out of worker
+  environments; it changes nothing a worker reads.
+- **fleet-controller 0.98.0** (tests and text only): the verify-retry event's
+  entry in `HOME_READERS` is empty, `TwoCopiesOfTheVocabulary` shows the
+  root's copy decides for a root-run script, the "incomplete" notice and the
+  env-check row say what a root-run script and a worker's home copy each
+  read, and `requires.tsv` asks for ticket-auto-pipeline 0.201.0.
+
 ## fleet-controller 0.96.0 (2026-12-10) — follow-up to the log reads of 0.94.0: a put-off job that keeps failing is told and tried again; the bash read limit reads ASCII digits only; a cheaper scan
 
 fleet-controller only (0.95.0 is taken by another change). Four items a review of 0.94.0 left open. **Not a protection**, as 0.94.0 is not: fleetd and its workers are one Linux user.

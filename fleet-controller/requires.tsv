@@ -42,4 +42,9 @@
 # file. With an older synced log-dir.sh fleet-controller makes the link and
 # regular-file check itself (one stderr line per scan says so); that older
 # lib's own manifest-read.sh and plog.sh have no check.
-ticket-auto-pipeline	0.199.0
+#
+# ticket-auto-pipeline 0.201.0: a pipeline script run from FLEET_SCRIPT_ROOT
+# reads ticket-flow/workflow.json, flow.sh and their neighbours from the root
+# only. The "incomplete" notice of fleet-controller 0.98.0 describes that; with
+# an older pipeline in the root, emit_event still reads the home vocabulary.
+ticket-auto-pipeline	0.201.0

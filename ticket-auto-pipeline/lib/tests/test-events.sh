@@ -390,6 +390,81 @@ _run "origin: an idem-dropped emit writes none" test_origin_not_written_by_idem_
 _run "origin: reset to new/0 when the outbox is gone" test_origin_reset_when_outbox_missing
 _run "origin: a write failure still appends, warns on stderr" test_origin_write_failure_does_not_block_append
 
+# ── stale home folder, and the script root (script-root completion) ────────
+# A home workflow.json from another version must not decide which events this
+# events.sh accepts when its own folder holds one.
+_WF_REAL="$LIB_DIR/../skills/ticket-flow/workflow.json"
+
+# _stale_home <dir> [valid] — a home whose synced workflow.json knows no
+# event (or, with "valid", every event: a read of it would then succeed).
+_stale_home() {
+  mkdir -p "$1/.claude/skills/ticket-flow"
+  if [ "${2:-}" = valid ]; then
+    cp "$_WF_REAL" "$1/.claude/skills/ticket-flow/workflow.json"
+  else
+    printf '{"vocabulary": {}}\n' >"$1/.claude/skills/ticket-flow/workflow.json"
+  fi
+}
+
+# _synced_folder <dir> — <dir>/lib + <dir>/ticket-flow, the synced layout.
+_synced_folder() {
+  mkdir -p "$1/lib" "$1/ticket-flow"
+  cp "$LIB_DIR"/*.sh "$1/lib/"
+  cp "$_WF_REAL" "$1/ticket-flow/workflow.json"
+}
+
+# _emit_in <home> <events.sh> [NAME=value ...] — one emit in a fresh shell.
+_emit_in() {
+  local home="$1" ev="$2"
+  shift 2
+  env -u FLEET_SCRIPT_ROOT HOME="$home" FLEET_PIPELINE_LOG_DIR="$_ws" "$@" \
+    bash -c 'source "$1"; emit_event T-9 gate-held "{\"reason\":\"complex-ticket\"}"' _ "$ev" \
+    >/dev/null 2>"$_ws/err"
+}
+
+test_stale_home_checkout_reads_own_workflow() {
+  _setup
+  _stale_home "$_ws/home"
+  local rc=0
+  _emit_in "$_ws/home" "$EV" || rc=1
+  [ -s "$(_outbox T-9)" ] || rc=1
+  _teardown
+  [ "$rc" -eq 0 ]
+}
+
+test_stale_home_folder_reads_workflow_beside_lib() {
+  _setup
+  _stale_home "$_ws/home"
+  _synced_folder "$_ws/sk"
+  local rc=0
+  _emit_in "$_ws/home" "$_ws/sk/lib/events.sh" || rc=1
+  _emit_in "$_ws/home" "$_ws/sk/lib/events.sh" FLEET_SCRIPT_ROOT="$_ws/sk" || rc=1
+  [ "$(wc -l <"$(_outbox T-9)")" -eq 2 ] || rc=1
+  _teardown
+  [ "$rc" -eq 0 ]
+}
+
+test_script_root_missing_workflow_never_reads_home() {
+  _setup
+  _stale_home "$_ws/home" valid
+  _synced_folder "$_ws/sk"
+  rm "$_ws/sk/ticket-flow/workflow.json"
+  local rc=0
+  if _emit_in "$_ws/home" "$_ws/sk/lib/events.sh" FLEET_SCRIPT_ROOT="$_ws/sk"; then rc=1; fi
+  grep -q 'FLEET_SCRIPT_ROOT' "$_ws/err" || rc=1
+  grep -q 'ticket-flow/workflow.json' "$_ws/err" || rc=1
+  [ ! -e "$(_outbox T-9)" ] || rc=1
+  # Unset, the same folder reads the home copy, as before.
+  _emit_in "$_ws/home" "$_ws/sk/lib/events.sh" || rc=1
+  [ -s "$(_outbox T-9)" ] || rc=1
+  _teardown
+  [ "$rc" -eq 0 ]
+}
+
+_run "stale home: a checkout's events.sh reads its own workflow.json" test_stale_home_checkout_reads_own_workflow
+_run "stale home: a synced-layout folder reads the workflow.json beside its lib" test_stale_home_folder_reads_workflow_beside_lib
+_run "script root: a missing workflow.json is an error, never the home copy" test_script_root_missing_workflow_never_reads_home
+
 echo ""
 echo "=== $PASS passed, $FAIL failed ==="
 [ "$FAIL" -eq 0 ]
