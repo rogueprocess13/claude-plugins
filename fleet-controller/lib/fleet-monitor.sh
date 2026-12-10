@@ -28,9 +28,13 @@ fi
 
 # Source heartbeat from canonical path (synced by ticket-auto-pipeline SessionStart hook)
 if ! declare -f _plog >/dev/null 2>&1; then
-  for _hp in "$_MONITOR_DIR/heartbeat.sh" "$HOME/.claude/skills/lib/heartbeat.sh"; do
-    [ -f "$_hp" ] && source "$_hp" && break
-  done
+  if [ -n "${FLEET_SCRIPT_ROOT:-}" ]; then
+    if _hp=$(fleet_script_root_lib heartbeat.sh); then source "$_hp/heartbeat.sh"; fi
+  else
+    for _hp in "$_MONITOR_DIR/heartbeat.sh" "$HOME/.claude/skills/lib/heartbeat.sh"; do
+      [ -f "$_hp" ] && source "$_hp" && break
+    done
+  fi
 fi
 
 # _source_if_missing is defined by heartbeat.sh — a stripped environment
@@ -54,9 +58,15 @@ _source_if_missing fleet_render_dashboard_from_data "$_MONITOR_DIR/fleet-dashboa
 _source_if_missing _active_pipeline_count "$_MONITOR_DIR/fleet-dispatch.sh"
 
 # Source worktree.sh for garbage collection of terminal-state worktrees
-_TAP_LIB="$_MONITOR_DIR/../../ticket-auto-pipeline/lib"
-if ! declare -f worktree_gc >/dev/null 2>&1; then
-  [ -f "$_TAP_LIB/worktree.sh" ] && source "$_TAP_LIB/worktree.sh"
+if [ -n "${FLEET_SCRIPT_ROOT:-}" ]; then
+  if ! declare -f worktree_gc >/dev/null 2>&1; then
+    if _TAP_LIB=$(fleet_script_root_lib worktree.sh); then source "$_TAP_LIB/worktree.sh"; fi
+  fi
+else
+  _TAP_LIB="$_MONITOR_DIR/../../ticket-auto-pipeline/lib"
+  if ! declare -f worktree_gc >/dev/null 2>&1; then
+    [ -f "$_TAP_LIB/worktree.sh" ] && source "$_TAP_LIB/worktree.sh"
+  fi
 fi
 
 # ── Fleet controller log writer ───────────────────────────────────────────────────

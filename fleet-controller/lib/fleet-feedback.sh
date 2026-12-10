@@ -20,17 +20,25 @@ fi
 # manifest-read.sh backs the initiative lookup below (tracker-planner-and-
 # fallback-cutover, 4.6) — no live Linear read for this any more.
 if ! declare -f get_ticket_manifest_field >/dev/null 2>&1; then
-  for _lp in "$HOME/.claude/skills/lib/manifest-read.sh" "$_FEEDBACK_DIR/../../ticket-auto-pipeline/lib/manifest-read.sh"; do
-    [ -f "$_lp" ] && source "$_lp" && break
-  done
+  if [ -n "${FLEET_SCRIPT_ROOT:-}" ]; then
+    if _lp=$(fleet_script_root_lib manifest-read.sh); then source "$_lp/manifest-read.sh"; fi
+  else
+    for _lp in "$HOME/.claude/skills/lib/manifest-read.sh" "$_FEEDBACK_DIR/../../ticket-auto-pipeline/lib/manifest-read.sh"; do
+      [ -f "$_lp" ] && source "$_lp" && break
+    done
+  fi
 fi
 
 # planner-context-extract.sh is the shared Planner Context block reader
 # (GitHub #513) — bridged from ticket-auto-pipeline the same way, never copied.
 if ! declare -f planner_context_field >/dev/null 2>&1; then
-  for _lp in "$HOME/.claude/skills/lib/planner-context-extract.sh" "$_FEEDBACK_DIR/../../ticket-auto-pipeline/lib/planner-context-extract.sh"; do
-    [ -f "$_lp" ] && source "$_lp" && break
-  done
+  if [ -n "${FLEET_SCRIPT_ROOT:-}" ]; then
+    if _lp=$(fleet_script_root_lib planner-context-extract.sh); then source "$_lp/planner-context-extract.sh"; fi
+  else
+    for _lp in "$HOME/.claude/skills/lib/planner-context-extract.sh" "$_FEEDBACK_DIR/../../ticket-auto-pipeline/lib/planner-context-extract.sh"; do
+      [ -f "$_lp" ] && source "$_lp" && break
+    done
+  fi
 fi
 
 # ── Helpers ──────────────────────────────────────────────────────────────────────

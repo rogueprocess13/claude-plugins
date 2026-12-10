@@ -28,9 +28,13 @@ fi
 # plugin (see fleet-dispatch.sh). Absence degrades to no score/gaps in the
 # message, never a failure.
 if ! declare -f get_ticket_manifest_field >/dev/null 2>&1; then
-  for _NOTIFY_TAP_LIB in "$_NOTIFY_DIR/../../ticket-auto-pipeline/lib" "$HOME/.claude/skills/lib"; do
-    [ -f "$_NOTIFY_TAP_LIB/manifest-read.sh" ] && source "$_NOTIFY_TAP_LIB/manifest-read.sh" && break
-  done
+  if [ -n "${FLEET_SCRIPT_ROOT:-}" ]; then
+    if _NOTIFY_TAP_LIB=$(fleet_script_root_lib manifest-read.sh); then source "$_NOTIFY_TAP_LIB/manifest-read.sh"; fi
+  else
+    for _NOTIFY_TAP_LIB in "$_NOTIFY_DIR/../../ticket-auto-pipeline/lib" "$HOME/.claude/skills/lib"; do
+      [ -f "$_NOTIFY_TAP_LIB/manifest-read.sh" ] && source "$_NOTIFY_TAP_LIB/manifest-read.sh" && break
+    done
+  fi
 fi
 
 # Masks a secret to presence + last 4 chars, matching fleet-env-check.sh's
@@ -489,12 +493,16 @@ _fleet_gate_stop_comment() {
     save_comment "$tid" "$body" >/dev/null 2>&1 && rc=0
   else
     local api="" cand
-    for cand in "$_NOTIFY_DIR/../../ticket-auto-pipeline/lib/linear-api.sh" "$HOME/.claude/skills/lib/linear-api.sh"; do
-      if [ -f "$cand" ]; then
-        api="$cand"
-        break
-      fi
-    done
+    if [ -n "${FLEET_SCRIPT_ROOT:-}" ]; then
+      if cand=$(fleet_script_root_lib linear-api.sh); then api="$cand/linear-api.sh"; fi
+    else
+      for cand in "$_NOTIFY_DIR/../../ticket-auto-pipeline/lib/linear-api.sh" "$HOME/.claude/skills/lib/linear-api.sh"; do
+        if [ -f "$cand" ]; then
+          api="$cand"
+          break
+        fi
+      done
+    fi
     if [ -z "$api" ]; then
       echo "fleet-notify: linear-api.sh not found; regression-risk comment for ${tid} not posted"
       return 0
@@ -814,14 +822,24 @@ except Exception:
 _fleet_gate_held_question() {
   local tid="$1" log_file="$2" dir script="" out=""
   [ -n "$log_file" ] && [ -f "$log_file" ] || return 0
-  for dir in "${CLAUDE_SKILLS_LIB:-}" "$_NOTIFY_DIR/../../ticket-auto-pipeline/lib" "$HOME/.claude/skills/lib"; do
-    [ -n "$dir" ] && [ -f "$dir/hold-question.sh" ] || continue
-    script="$dir/hold-question.sh"
-    break
-  done
-  [ -n "$script" ] || return 0
-  out=$(env -i PATH="$PATH" HOME="${HOME:-}" REPOS_ROOT="${REPOS_ROOT:-}" \
-    timeout 5 bash "$script" text "$tid" auto "$log_file" </dev/null 2>/dev/null) || return 0
+  if [ -n "${FLEET_SCRIPT_ROOT:-}" ]; then
+    # The script root only, whatever CLAUDE_SKILLS_LIB says. The cleared
+    # environment gets the setting, and the root's lib folder under the name
+    # the pipeline's scripts find their siblings by.
+    dir=$(fleet_script_root_lib hold-question.sh) || return 0
+    out=$(env -i PATH="$PATH" HOME="${HOME:-}" REPOS_ROOT="${REPOS_ROOT:-}" \
+      FLEET_SCRIPT_ROOT="$FLEET_SCRIPT_ROOT" CLAUDE_SKILLS_LIB="$dir" \
+      timeout 5 bash "$dir/hold-question.sh" text "$tid" auto "$log_file" </dev/null 2>/dev/null) || return 0
+  else
+    for dir in "${CLAUDE_SKILLS_LIB:-}" "$_NOTIFY_DIR/../../ticket-auto-pipeline/lib" "$HOME/.claude/skills/lib"; do
+      [ -n "$dir" ] && [ -f "$dir/hold-question.sh" ] || continue
+      script="$dir/hold-question.sh"
+      break
+    done
+    [ -n "$script" ] || return 0
+    out=$(env -i PATH="$PATH" HOME="${HOME:-}" REPOS_ROOT="${REPOS_ROOT:-}" \
+      timeout 5 bash "$script" text "$tid" auto "$log_file" </dev/null 2>/dev/null) || return 0
+  fi
   [[ "$out" =~ ^[A-Za-z0-9\ \(\)\;:,.-]+$ ]] && [ "${#out}" -le 400 ] || return 0
   printf '%s' "$out"
   return 0

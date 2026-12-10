@@ -39,16 +39,25 @@ helper except the shared-scripts check (`lib_sync`, which is not told the
 root) has the root's lib folder as `CLAUDE_SKILLS_LIB`, and each lookup of
 a pipeline script by fleetd answers inside the root.
 
-The setting is still incomplete and is not for production use, because
-four kinds of file are read from outside the root:
+fleet-controller's own scripts (`fleet-detect.sh`, `fleet-dispatch.sh`,
+`fleet-reconcile.sh`, `fleet-feedback.sh`, `fleet-notify.sh`,
+`run-score-export.sh` and the libraries they load) are not in the root:
+fleetd runs them from its own install folder. Since 0.100.0 each of their
+lookups of a pipeline file tests the setting itself and, when it is set,
+reads the root only (`fleet_script_root_lib` in `lib/fleet-config.sh`); a
+file that is not in the root is one stderr line and that lookup's own "not
+found" branch, never another folder. They get the setting because a helper
+inherits fleetd's environment.
 
-  - fleet-controller's own scripts. fleetd runs them from its own install
-    folder (`fleet-detect.sh`, `fleet-dispatch.sh`, `fleet-reconcile.sh`,
-    `fleet-feedback.sh`, `fleet-notify.sh`, `run-score-export.sh`,
-    `fleet-env-check.sh`, `lib-sync-check.sh`). They are not in the root.
-    They source pipeline lib files from the plugin folder beside their own
-    or from the home folder, and most of them do not read
-    `CLAUDE_SKILLS_LIB`;
+The setting is still incomplete and is not for production use:
+
+  - a worker never gets the setting (`worker_env._NEVER_INHERITED`) and runs
+    the home copy of the pipeline's scripts, so fleetd and a worker can run
+    two versions of one script and read two copies of
+    `ticket-flow/workflow.json`;
+  - the scripts that keep the home copy in step (`lib-sync-check.sh`, the
+    sync hooks, `plugin-root.sh`) and `fleet-env-check.sh`'s own rows read
+    the home folder and the install record by design;
   - a `lib_dir` a caller hands a site in code (tests do) still wins.
 
 For that reason fleetd still runs the shared-scripts check (`lib_sync`)
@@ -245,12 +254,12 @@ DISPATCH_TABLE_IN_ROOT = os.path.join('ticket-flow', 'dispatch-table.json')
 INCOMPLETE_NOTICE = (
     f'{SCRIPT_ROOT_SETTING} is set. It is incomplete in this version: '
     f"every helper except the shared-scripts check gets the root's lib "
-    f"folder and fleetd finds the pipeline's scripts only inside the root, "
-    f"but fleet-controller's own scripts (detection scan, dispatch, "
-    f"reconcile, feedback, notify, score export) run from fleetd's install "
-    f'folder and read pipeline lib files from beside that folder or from '
-    f'the home folder, a worker runs the home copy of the pipeline '
-    f'scripts, which ignores the setting and reads the home '
+    f"folder, fleetd finds the pipeline's scripts only inside the root and "
+    f"fleet-controller's own scripts (detection scan, dispatch, "
+    f"reconcile, feedback, notify, score export; run from fleetd's install "
+    f"folder) read the pipeline's files from the root only, but a worker "
+    f'never gets the setting and runs the home copy of the pipeline '
+    f'scripts, which reads the home '
     f"ticket-flow/workflow.json while a script run from the root reads "
     f"the root's (two files that can differ), and fleetd still keeps "
     f'the home copy in step. Do not use it in production yet')

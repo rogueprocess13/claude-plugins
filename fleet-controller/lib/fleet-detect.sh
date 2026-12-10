@@ -1311,9 +1311,13 @@ detect_blocked_by() {
   # pipeline log — no live tracker query at all when a manifest exists.
   if ! declare -f get_ticket_manifest_field >/dev/null 2>&1; then
     local _tap_lib
-    for _tap_lib in "${_CONFIG_DIR}/../../ticket-auto-pipeline/lib" "$HOME/.claude/skills/lib"; do
-      [ -f "$_tap_lib/manifest-read.sh" ] && source "$_tap_lib/manifest-read.sh" && break
-    done
+    if [ -n "${FLEET_SCRIPT_ROOT:-}" ]; then
+      if _tap_lib=$(fleet_script_root_lib manifest-read.sh); then source "$_tap_lib/manifest-read.sh"; fi
+    else
+      for _tap_lib in "${_CONFIG_DIR}/../../ticket-auto-pipeline/lib" "$HOME/.claude/skills/lib"; do
+        [ -f "$_tap_lib/manifest-read.sh" ] && source "$_tap_lib/manifest-read.sh" && break
+      done
+    fi
   fi
 
   # tracker-planner-and-fallback-cutover (3.8): manifest-only — the
@@ -1421,9 +1425,13 @@ _fleet_scan_initiative_dispatch() {
   # manifest-read.sh's own sourcing elsewhere in this file.
   if ! declare -f ensure_ticket_readiness >/dev/null 2>&1; then
     local _id_tap_lib
-    for _id_tap_lib in "${_CONFIG_DIR}/../../ticket-auto-pipeline/lib" "$HOME/.claude/skills/lib"; do
-      [ -f "$_id_tap_lib/dor-check.sh" ] && source "$_id_tap_lib/dor-check.sh" && break
-    done
+    if [ -n "${FLEET_SCRIPT_ROOT:-}" ]; then
+      if _id_tap_lib=$(fleet_script_root_lib dor-check.sh); then source "$_id_tap_lib/dor-check.sh"; fi
+    else
+      for _id_tap_lib in "${_CONFIG_DIR}/../../ticket-auto-pipeline/lib" "$HOME/.claude/skills/lib"; do
+        [ -f "$_id_tap_lib/dor-check.sh" ] && source "$_id_tap_lib/dor-check.sh" && break
+      done
+    fi
   fi
 
   local undispatched=0 not_ready_total=0 initiative_ids="" not_ready_ids=""
@@ -1521,14 +1529,18 @@ _fleet_advance_epic_state() {
   #    plugin layout.
   local _flow_sh=""
   local _cand
-  for _cand in \
-    "${_CONFIG_DIR}/../../ticket-auto-pipeline/skills/ticket-flow/flow.sh" \
-    "$HOME/.claude/skills/ticket-flow/flow.sh"; do
-    if [ -f "$_cand" ]; then
-      _flow_sh="$_cand"
-      break
-    fi
-  done
+  if [ -n "${FLEET_SCRIPT_ROOT:-}" ]; then
+    if _cand=$(fleet_script_root_lib ../ticket-flow/flow.sh); then _flow_sh="${_cand%/lib}/ticket-flow/flow.sh"; fi
+  else
+    for _cand in \
+      "${_CONFIG_DIR}/../../ticket-auto-pipeline/skills/ticket-flow/flow.sh" \
+      "$HOME/.claude/skills/ticket-flow/flow.sh"; do
+      if [ -f "$_cand" ]; then
+        _flow_sh="$_cand"
+        break
+      fi
+    done
+  fi
   [ -n "$_flow_sh" ] || return 0
 
   # 3. Fire once. Exit 42 is flow.sh's in-flight lock: an operator or another
@@ -1589,12 +1601,18 @@ _fleet_epic_walkthrough_check() {
   # 5. At least one child has a non-empty recordings manifest.
   if ! declare -f resolve_ticket_dir >/dev/null 2>&1; then
     local _ew_lib
-    for _ew_lib in "${_CONFIG_DIR}/../../ticket-auto-pipeline/lib" "$HOME/.claude/skills/lib"; do
-      if [ -f "$_ew_lib/ticket-dir.sh" ]; then
+    if [ -n "${FLEET_SCRIPT_ROOT:-}" ]; then
+      if _ew_lib=$(fleet_script_root_lib ticket-dir.sh); then
         source "$_ew_lib/ticket-dir.sh" >/dev/null 2>&1 || true
-        break
       fi
-    done
+    else
+      for _ew_lib in "${_CONFIG_DIR}/../../ticket-auto-pipeline/lib" "$HOME/.claude/skills/lib"; do
+        if [ -f "$_ew_lib/ticket-dir.sh" ]; then
+          source "$_ew_lib/ticket-dir.sh" >/dev/null 2>&1 || true
+          break
+        fi
+      done
+    fi
   fi
   declare -f resolve_ticket_dir >/dev/null 2>&1 || return 0
 
@@ -1638,9 +1656,16 @@ _fleet_epic_walkthrough_check() {
 
 # _fleet_pipeline_file <path in the plugin> <path under ~/.claude/skills>
 # Prints the first that exists: the monorepo sibling checkout, then the synced
-# install. Returns 1 when neither does.
+# install. Returns 1 when neither does. With FLEET_SCRIPT_ROOT set: the file
+# at the second path inside the script root (the root has the synced layout),
+# or one stderr line and 1; no other folder is looked at.
 _fleet_pipeline_file() {
   local _pf_cand
+  if [ -n "${FLEET_SCRIPT_ROOT:-}" ]; then
+    _pf_cand=$(fleet_script_root_lib "../${2:-}") || return 1
+    printf '%s\n' "${_pf_cand%/lib}/${2:-}"
+    return 0
+  fi
   for _pf_cand in \
     "${_CONFIG_DIR}/../../ticket-auto-pipeline/${1:-}" \
     "$HOME/.claude/skills/${2:-}"; do
@@ -2018,10 +2043,14 @@ _fleet_scan_epic_branch_ready() {
 
   # Ensure linear-api.sh and epic-branch deps are available
   if ! declare -f get_issue >/dev/null 2>&1; then
-    local _la_paths=("$HOME/.claude/skills/lib/linear-api.sh" "${_CONFIG_DIR}/../linear-api.sh")
-    for _lp in "${_la_paths[@]}"; do
-      [ -f "$_lp" ] && source "$_lp" && break
-    done
+    if [ -n "${FLEET_SCRIPT_ROOT:-}" ]; then
+      if _lp=$(fleet_script_root_lib linear-api.sh); then source "$_lp/linear-api.sh"; fi
+    else
+      local _la_paths=("$HOME/.claude/skills/lib/linear-api.sh" "${_CONFIG_DIR}/../linear-api.sh")
+      for _lp in "${_la_paths[@]}"; do
+        [ -f "$_lp" ] && source "$_lp" && break
+      done
+    fi
   fi
 
   if ! declare -f get_issue >/dev/null 2>&1; then
@@ -2034,18 +2063,30 @@ _fleet_scan_epic_branch_ready() {
   # ticket-auto-pipeline SessionStart hook syncs libs to ~/.claude/skills/lib.
   # Without the second, D-12 silently never fires in installed deployments.
   local _tap_lib
-  for _tap_lib in "${_CONFIG_DIR}/../../ticket-auto-pipeline/lib" "$HOME/.claude/skills/lib"; do
+  if [ -n "${FLEET_SCRIPT_ROOT:-}" ]; then
     if ! declare -f _parse_directive >/dev/null 2>&1; then
-      [ -f "$_tap_lib/planned-ticket-check.sh" ] && source "$_tap_lib/planned-ticket-check.sh"
-      [ -f "$_tap_lib/branch-directive-check.sh" ] && source "$_tap_lib/branch-directive-check.sh"
+      if _tap_lib=$(fleet_script_root_lib planned-ticket-check.sh branch-directive-check.sh); then
+        source "$_tap_lib/planned-ticket-check.sh"
+        source "$_tap_lib/branch-directive-check.sh"
+      fi
     fi
     if ! declare -f epic_branch_children_done >/dev/null 2>&1; then
-      [ -f "$_tap_lib/epic-branch.sh" ] && source "$_tap_lib/epic-branch.sh"
+      if _tap_lib=$(fleet_script_root_lib epic-branch.sh); then source "$_tap_lib/epic-branch.sh"; fi
     fi
-    if declare -f epic_branch_children_done >/dev/null 2>&1; then
-      break
-    fi
-  done
+  else
+    for _tap_lib in "${_CONFIG_DIR}/../../ticket-auto-pipeline/lib" "$HOME/.claude/skills/lib"; do
+      if ! declare -f _parse_directive >/dev/null 2>&1; then
+        [ -f "$_tap_lib/planned-ticket-check.sh" ] && source "$_tap_lib/planned-ticket-check.sh"
+        [ -f "$_tap_lib/branch-directive-check.sh" ] && source "$_tap_lib/branch-directive-check.sh"
+      fi
+      if ! declare -f epic_branch_children_done >/dev/null 2>&1; then
+        [ -f "$_tap_lib/epic-branch.sh" ] && source "$_tap_lib/epic-branch.sh"
+      fi
+      if declare -f epic_branch_children_done >/dev/null 2>&1; then
+        break
+      fi
+    done
+  fi
   # Fail loud, not silently: an un-sourceable helper must not degrade to
   # "never ready" (which reads as healthy-but-idle).
   if ! declare -f epic_branch_children_done >/dev/null 2>&1; then
@@ -2397,9 +2438,13 @@ _fleet_scan_stalled_approved_children() {
   # and the approval decision read in _fleet_sa_process_child.
   if ! declare -f get_ticket_manifest_field >/dev/null 2>&1; then
     local _sa_tap_lib
-    for _sa_tap_lib in "${_CONFIG_DIR}/../../ticket-auto-pipeline/lib" "$HOME/.claude/skills/lib"; do
-      [ -f "$_sa_tap_lib/manifest-read.sh" ] && source "$_sa_tap_lib/manifest-read.sh" && break
-    done
+    if [ -n "${FLEET_SCRIPT_ROOT:-}" ]; then
+      if _sa_tap_lib=$(fleet_script_root_lib manifest-read.sh); then source "$_sa_tap_lib/manifest-read.sh"; fi
+    else
+      for _sa_tap_lib in "${_CONFIG_DIR}/../../ticket-auto-pipeline/lib" "$HOME/.claude/skills/lib"; do
+        [ -f "$_sa_tap_lib/manifest-read.sh" ] && source "$_sa_tap_lib/manifest-read.sh" && break
+      done
+    fi
   fi
 
   # dor-check.sh backs the readiness gate in _fleet_sa_process_child (task
@@ -2407,9 +2452,13 @@ _fleet_scan_stalled_approved_children() {
   # just above.
   if ! declare -f ensure_ticket_readiness >/dev/null 2>&1; then
     local _sa_dor_lib
-    for _sa_dor_lib in "${_CONFIG_DIR}/../../ticket-auto-pipeline/lib" "$HOME/.claude/skills/lib"; do
-      [ -f "$_sa_dor_lib/dor-check.sh" ] && source "$_sa_dor_lib/dor-check.sh" && break
-    done
+    if [ -n "${FLEET_SCRIPT_ROOT:-}" ]; then
+      if _sa_dor_lib=$(fleet_script_root_lib dor-check.sh); then source "$_sa_dor_lib/dor-check.sh"; fi
+    else
+      for _sa_dor_lib in "${_CONFIG_DIR}/../../ticket-auto-pipeline/lib" "$HOME/.claude/skills/lib"; do
+        [ -f "$_sa_dor_lib/dor-check.sh" ] && source "$_sa_dor_lib/dor-check.sh" && break
+      done
+    fi
   fi
 
   # fleet-notify.sh backs the stale/blocking-sibling active push in
@@ -2508,9 +2557,13 @@ _fleet_scan_blocked_by() {
   # detect_blocked_by itself), not a fleet-wide bail-out.
   if ! declare -f get_ticket_manifest_field >/dev/null 2>&1; then
     local _tap_lib
-    for _tap_lib in "${_CONFIG_DIR}/../../ticket-auto-pipeline/lib" "$HOME/.claude/skills/lib"; do
-      [ -f "$_tap_lib/manifest-read.sh" ] && source "$_tap_lib/manifest-read.sh" && break
-    done
+    if [ -n "${FLEET_SCRIPT_ROOT:-}" ]; then
+      if _tap_lib=$(fleet_script_root_lib manifest-read.sh); then source "$_tap_lib/manifest-read.sh"; fi
+    else
+      for _tap_lib in "${_CONFIG_DIR}/../../ticket-auto-pipeline/lib" "$HOME/.claude/skills/lib"; do
+        [ -f "$_tap_lib/manifest-read.sh" ] && source "$_tap_lib/manifest-read.sh" && break
+      done
+    fi
   fi
 
   # Scan all active pipeline logs and check each ticket's blocked-by status

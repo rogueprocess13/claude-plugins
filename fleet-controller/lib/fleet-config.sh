@@ -9,6 +9,39 @@
 # Default: {workspace} as resolved by each script's caller.
 FLEET_STATE_DIR="${FLEET_STATE_DIR:-}"
 
+# ── Script root (FLEET_SCRIPT_ROOT, control-trust-audit) ────────────────────────
+# fleet_script_root_lib [FILE...] — prints the lib folder of the script root,
+# `<FLEET_SCRIPT_ROOT>/lib`. With FILE arguments (names inside that folder;
+# `../ticket-flow/flow.sh` for a file beside it) it prints the folder only
+# when every one is a regular file there; for each that is not, one stderr
+# line names the file and the setting, and it returns 1 with nothing printed.
+#
+# The one rule for every lookup of a pipeline file by a fleet-controller
+# script: the caller tests `[ -n "${FLEET_SCRIPT_ROOT:-}" ]` itself. Set: it
+# calls this function and reads the root only; a missing file is that error
+# and the caller's own "not found" branch, never the sibling checkout, the
+# home folder or the plugin cache. Unset or empty: the caller runs the lookup
+# list it always had and does not call this function (called anyway, it
+# returns 2 and prints nothing). The value is used as given: fleetd refuses
+# to start on a root that is relative, missing or reached through a link.
+# A layout step, not a protection: fleetd and its workers are one Linux user.
+fleet_script_root_lib() {
+  [ -n "${FLEET_SCRIPT_ROOT:-}" ] || return 2
+  local _fsr_dir="${FLEET_SCRIPT_ROOT%/}/lib" _fsr_f _fsr_bad=0
+  for _fsr_f in "$@"; do
+    if [ ! -f "$_fsr_dir/$_fsr_f" ]; then
+      case "$_fsr_f" in
+      ../*) _fsr_f="${_fsr_f#../}" ;;
+      *) _fsr_f="lib/$_fsr_f" ;;
+      esac
+      echo "fleet: $_fsr_f is not in the script root (FLEET_SCRIPT_ROOT is set, so no other folder is looked at)" >&2
+      _fsr_bad=1
+    fi
+  done
+  [ "$_fsr_bad" -eq 0 ] || return 1
+  printf '%s\n' "$_fsr_dir"
+}
+
 # ── Per-ticket log dir resolver (state-root-anchor) ─────────────────────────────
 # fleet_log_dir_or FALLBACK: the anchored/absolute per-ticket log dir, else the
 # caller's own pre-anchor default. Bridged from ticket-auto-pipeline's
@@ -427,9 +460,13 @@ fleet_local_epics() {
     local _fle_dir
     _fle_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
     local _fle_lib
-    for _fle_lib in "${_fle_dir}/../../ticket-auto-pipeline/lib" "$HOME/.claude/skills/lib"; do
-      [ -f "$_fle_lib/manifest-read.sh" ] && source "$_fle_lib/manifest-read.sh" && break
-    done
+    if [ -n "${FLEET_SCRIPT_ROOT:-}" ]; then
+      if _fle_lib=$(fleet_script_root_lib manifest-read.sh); then source "$_fle_lib/manifest-read.sh"; fi
+    else
+      for _fle_lib in "${_fle_dir}/../../ticket-auto-pipeline/lib" "$HOME/.claude/skills/lib"; do
+        [ -f "$_fle_lib/manifest-read.sh" ] && source "$_fle_lib/manifest-read.sh" && break
+      done
+    fi
   fi
   declare -f get_epic_manifest_field >/dev/null 2>&1 || return 3
 

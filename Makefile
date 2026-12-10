@@ -229,6 +229,7 @@ test-lib:
 	bash fleet-controller/lib/tests/test-fleet-control-dir.sh
 	# script-root completion, part 2: the fleet lookups' unset side, frozen before they changed
 	bash fleet-controller/lib/tests/test-fleet-script-root-unset.sh
+	bash fleet-controller/lib/tests/test-fleet-script-root-set.sh
 	bash fleet-controller/lib/tests/test-fleet-features.sh
 	bash fleet-controller/lib/tests/test-fleet-notify.sh
 	bash fleet-controller/lib/tests/test-run-score-export.sh

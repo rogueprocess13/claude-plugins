@@ -32,9 +32,13 @@ fi
 # loop sources this file and relies on no -e). Snapshot + restore around it.
 if ! declare -f get_issue >/dev/null 2>&1; then
   _fd_saved_opts=$(set +o)
-  for _lp in "$HOME/.claude/skills/lib/linear-api.sh" "$_DISPATCH_DIR/../../ticket-auto-pipeline/lib/linear-api.sh"; do
-    [ -f "$_lp" ] && source "$_lp" && break
-  done
+  if [ -n "${FLEET_SCRIPT_ROOT:-}" ]; then
+    if _lp=$(fleet_script_root_lib linear-api.sh); then source "$_lp/linear-api.sh"; fi
+  else
+    for _lp in "$HOME/.claude/skills/lib/linear-api.sh" "$_DISPATCH_DIR/../../ticket-auto-pipeline/lib/linear-api.sh"; do
+      [ -f "$_lp" ] && source "$_lp" && break
+    done
+  fi
   # trust-ok: the text is this shell's own `set +o` output, saved above
   eval "$_fd_saved_opts" 2>/dev/null || true
 fi
@@ -45,14 +49,26 @@ fi
 # plugin layout, where the ticket-auto-pipeline SessionStart hook syncs its
 # libs to ~/.claude/skills/lib. Without the second, dispatch silently skips
 # the epic branch precondition in installed deployments.
-for _TAP_LIB in "$_DISPATCH_DIR/../../ticket-auto-pipeline/lib" "$HOME/.claude/skills/lib"; do
-  if declare -f ensure_epic_branch >/dev/null 2>&1; then
-    break
+if [ -n "${FLEET_SCRIPT_ROOT:-}" ]; then
+  # The script root only. A file missing there is said once and not looked
+  # for elsewhere (dispatch then warns that epic-branch.sh is not sourceable).
+  if ! declare -f ensure_epic_branch >/dev/null 2>&1; then
+    if _TAP_LIB=$(fleet_script_root_lib planned-ticket-check.sh branch-directive-check.sh epic-branch.sh); then
+      source "$_TAP_LIB/planned-ticket-check.sh"
+      source "$_TAP_LIB/branch-directive-check.sh"
+      source "$_TAP_LIB/epic-branch.sh"
+    fi
   fi
-  [ -f "$_TAP_LIB/planned-ticket-check.sh" ] && source "$_TAP_LIB/planned-ticket-check.sh"
-  [ -f "$_TAP_LIB/branch-directive-check.sh" ] && source "$_TAP_LIB/branch-directive-check.sh"
-  [ -f "$_TAP_LIB/epic-branch.sh" ] && source "$_TAP_LIB/epic-branch.sh"
-done
+else
+  for _TAP_LIB in "$_DISPATCH_DIR/../../ticket-auto-pipeline/lib" "$HOME/.claude/skills/lib"; do
+    if declare -f ensure_epic_branch >/dev/null 2>&1; then
+      break
+    fi
+    [ -f "$_TAP_LIB/planned-ticket-check.sh" ] && source "$_TAP_LIB/planned-ticket-check.sh"
+    [ -f "$_TAP_LIB/branch-directive-check.sh" ] && source "$_TAP_LIB/branch-directive-check.sh"
+    [ -f "$_TAP_LIB/epic-branch.sh" ] && source "$_TAP_LIB/epic-branch.sh"
+  done
+fi
 
 # control_git: the read-only wrapper this file's own repository checks go
 # through (ticket-auto-pipeline lib/control-git.sh, 0.202.0; control-trust-audit
@@ -62,13 +78,18 @@ done
 # (CONTROL_GIT_UNAVAILABLE) rather than enqueue children with no branch check.
 _FLEET_CONTROL_GIT_MISSING=0
 if ! declare -f _control_git_refuse >/dev/null 2>&1; then
-  for _TAP_LIB in "$_DISPATCH_DIR/../../ticket-auto-pipeline/lib" "$HOME/.claude/skills/lib"; do
-    if [ -f "$_TAP_LIB/control-git.sh" ]; then
-      # shellcheck source=../../ticket-auto-pipeline/lib/control-git.sh
-      source "$_TAP_LIB/control-git.sh"
-      break
-    fi
-  done
+  if [ -n "${FLEET_SCRIPT_ROOT:-}" ]; then
+    # shellcheck source=../../ticket-auto-pipeline/lib/control-git.sh
+    if _TAP_LIB=$(fleet_script_root_lib control-git.sh); then source "$_TAP_LIB/control-git.sh"; fi
+  else
+    for _TAP_LIB in "$_DISPATCH_DIR/../../ticket-auto-pipeline/lib" "$HOME/.claude/skills/lib"; do
+      if [ -f "$_TAP_LIB/control-git.sh" ]; then
+        # shellcheck source=../../ticket-auto-pipeline/lib/control-git.sh
+        source "$_TAP_LIB/control-git.sh"
+        break
+      fi
+    done
+  fi
 fi
 # _control_git_refuse is defined by the real file only: a pipeline lib that
 # found no control-git.sh beside it defines a stand-in control_git, which is
@@ -549,9 +570,13 @@ _fleet_dispatch_initiative_locked() {
   # (used at the Step 5 enqueue point below, task 1.6).
   if ! declare -f get_epic_manifest_field >/dev/null 2>&1; then
     local _tap_lib
-    for _tap_lib in "${_CONFIG_DIR}/../../ticket-auto-pipeline/lib" "$HOME/.claude/skills/lib"; do
-      [ -f "$_tap_lib/manifest-write.sh" ] && source "$_tap_lib/manifest-write.sh" && break
-    done
+    if [ -n "${FLEET_SCRIPT_ROOT:-}" ]; then
+      if _tap_lib=$(fleet_script_root_lib manifest-write.sh); then source "$_tap_lib/manifest-write.sh"; fi
+    else
+      for _tap_lib in "${_CONFIG_DIR}/../../ticket-auto-pipeline/lib" "$HOME/.claude/skills/lib"; do
+        [ -f "$_tap_lib/manifest-write.sh" ] && source "$_tap_lib/manifest-write.sh" && break
+      done
+    fi
   fi
 
   # dor-check.sh backs the readiness exclusion below (dor-readiness-gate-
@@ -561,9 +586,13 @@ _fleet_dispatch_initiative_locked() {
   # vplan-parse.sh), so nothing here is sourced twice.
   if ! declare -f ensure_ticket_readiness >/dev/null 2>&1; then
     local _dor_tap_lib
-    for _dor_tap_lib in "${_CONFIG_DIR}/../../ticket-auto-pipeline/lib" "$HOME/.claude/skills/lib"; do
-      [ -f "$_dor_tap_lib/dor-check.sh" ] && source "$_dor_tap_lib/dor-check.sh" && break
-    done
+    if [ -n "${FLEET_SCRIPT_ROOT:-}" ]; then
+      if _dor_tap_lib=$(fleet_script_root_lib dor-check.sh); then source "$_dor_tap_lib/dor-check.sh"; fi
+    else
+      for _dor_tap_lib in "${_CONFIG_DIR}/../../ticket-auto-pipeline/lib" "$HOME/.claude/skills/lib"; do
+        [ -f "$_dor_tap_lib/dor-check.sh" ] && source "$_dor_tap_lib/dor-check.sh" && break
+      done
+    fi
   fi
 
   if ! declare -f epic_manifest_exists >/dev/null 2>&1 || ! epic_manifest_exists "$initiative_id" 2>/dev/null; then

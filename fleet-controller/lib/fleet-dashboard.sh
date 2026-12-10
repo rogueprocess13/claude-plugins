@@ -30,9 +30,13 @@ fi
 
 # Source heartbeat from canonical path (synced by ticket-auto-pipeline SessionStart hook)
 if ! declare -f _plog >/dev/null 2>&1; then
-  for _hp in "$_DASH_DIR/heartbeat.sh" "$HOME/.claude/skills/lib/heartbeat.sh"; do
-    [ -f "$_hp" ] && source "$_hp" && break
-  done
+  if [ -n "${FLEET_SCRIPT_ROOT:-}" ]; then
+    if _hp=$(fleet_script_root_lib heartbeat.sh); then source "$_hp/heartbeat.sh"; fi
+  else
+    for _hp in "$_DASH_DIR/heartbeat.sh" "$HOME/.claude/skills/lib/heartbeat.sh"; do
+      [ -f "$_hp" ] && source "$_hp" && break
+    done
+  fi
 fi
 # _source_if_missing is defined by heartbeat.sh — a stripped environment
 # without the canonical heartbeat source (CI runners, hosts where the
@@ -47,9 +51,13 @@ _source_if_missing fleet_detect_all "$_DASH_DIR/fleet-detect.sh"
 # manifest-read.sh backs the blocked-by/dispatch columns below
 # (tracker-local-facts-read-migration, task 7.2).
 if ! declare -f get_ticket_manifest_field >/dev/null 2>&1; then
-  for _mp in "$_DASH_DIR/../../ticket-auto-pipeline/lib/manifest-read.sh" "$HOME/.claude/skills/lib/manifest-read.sh"; do
-    [ -f "$_mp" ] && source "$_mp" && break
-  done
+  if [ -n "${FLEET_SCRIPT_ROOT:-}" ]; then
+    if _mp=$(fleet_script_root_lib manifest-read.sh); then source "$_mp/manifest-read.sh"; fi
+  else
+    for _mp in "$_DASH_DIR/../../ticket-auto-pipeline/lib/manifest-read.sh" "$HOME/.claude/skills/lib/manifest-read.sh"; do
+      [ -f "$_mp" ] && source "$_mp" && break
+    done
+  fi
 fi
 
 # ── Manifest-backed dashboard fields (tracker-local-facts-read-migration) ────

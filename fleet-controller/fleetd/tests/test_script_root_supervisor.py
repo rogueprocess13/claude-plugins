@@ -20,10 +20,11 @@ What this shows, and the notice at start says (`helper.INCOMPLETE_NOTICE`):
   - a pipeline script that fleetd starts itself, and each sibling that
     script finds through `CLAUDE_SKILLS_LIB`, is read from the root only;
   - fleet-controller's own scripts are read from the install folder in both
-    layouts, and the pipeline files THEY source are read from the home
-    folder in both layouts. `HOME_READERS` holds that list per helper. It is
-    what is left before "every control-run script is read from inside the
-    root" is true. The list may only shrink.
+    layouts. The pipeline files THEY source are read from the home folder
+    with the setting unset and from the root with it set (since 0.100.0:
+    each lookup tests the setting, `fleet_script_root_lib`). `HOME_READERS`
+    holds, per helper, what is still read from the home folder with the
+    setting set: nothing. The list may only shrink, so it stays empty.
 
 Data files are seen too, as far as `jq` reads them: `jq` is replaced by a
 program that notes each file argument under the home copy or the root, then
@@ -61,42 +62,24 @@ _REPO = _PLUGIN_ROOT.parent
 _PIPELINE = _REPO / 'ticket-auto-pipeline'
 
 # helper -> the pipeline files it may still read from the home folder with
-# the setting set (it reads them there with the setting unset too). Only
-# shrinks: when a script learns to read the root, its entry goes; a file
-# that is not listed fails. An empty tuple: nothing from the home folder.
+# the setting set. Only shrinks, and since 0.100.0 every entry is empty:
+# fleet-controller's own lookups read the root. A file read from the home
+# folder with the setting set fails.
 WORKFLOW = 'ticket-flow/workflow.json'
-_NOTIFY = ('log-dir.sh', 'manifest-read.sh')
-_QUEUE = (
-    'branch-directive-check.sh', 'claude-md-field.sh', 'config.sh',
-    # Sourced by config.sh and epic-branch.sh from beside themselves, so it
-    # is read where they are read; it leaves this list with them.
-    'control-git.sh',
-    'epic-branch.sh', 'error-handler.sh', 'events.sh', 'fence-check.sh',
-    'flow-lock.sh', 'heartbeat.sh', 'linear-api.sh', 'log-dir.sh',
-    'manifest-read.sh', 'manifest-write.sh', 'planned-ticket-check.sh',
-    'planner-context-extract.sh',
-)
-_READINESS = (
-    'audit-ac-testability.sh', 'audit-test-data-check.sh', 'design-ref.sh',
-    'dor-body-v2.sh', 'dor-check.sh', 'planned-ticket-body-check.sh',
-    'planner-artifacts.sh', 'vplan-parse.sh',
-)
 HOME_READERS = {
-    'predicted confidence': ('log-dir.sh', 'manifest-read.sh',
-                             'planner-context-extract.sh'),
-    'detection scan': _QUEUE + _READINESS,
-    'worker notice': _NOTIFY,
-    'gate-stop notice': _NOTIFY,
-    # The script, its siblings and the event vocabulary come from the root.
+    'predicted confidence': (),
+    'detection scan': (),
+    'worker notice': (),
+    'gate-stop notice': (),
     'verify-retry event': (),
-    'hold notice': _NOTIFY,
-    'gate-held notice': _NOTIFY,
-    'orphan reconcile': _QUEUE,
-    'version notice': _NOTIFY,
-    'epic dispatch': _QUEUE + _READINESS,
-    'epic stop': _QUEUE,
+    'hold notice': (),
+    'gate-held notice': (),
+    'orphan reconcile': (),
+    'version notice': (),
+    'epic dispatch': (),
+    'epic stop': (),
     'merge poll': (),
-    'score export': ('exit-path.sh', 'log-dir.sh'),
+    'score export': (),
 }
 # The two helpers that are a pipeline script fleetd starts itself: every
 # script they read comes from the root.
@@ -285,8 +268,7 @@ class SupervisorScriptRoot(_Layout):
         # A worker's home copy still reads the home file, and the notice
         # says so: two files, each read by the scripts beside it.
         self.assertIn('workflow.json', helper.INCOMPLETE_NOTICE)
-        self.assertIn('a worker runs the home copy',
-                      helper.INCOMPLETE_NOTICE)
+        self.assertIn('runs the home copy', helper.INCOMPLETE_NOTICE)
 
     def test_set_the_home_folder_is_read_only_where_the_list_says(self):
         for site, marks in self.set.items():
@@ -299,25 +281,45 @@ class SupervisorScriptRoot(_Layout):
                     'FLEET_SCRIPT_ROOT set and is not in HOME_READERS. '
                     'Make the script read the root; the list only shrinks.')
 
-    def test_fleets_own_scripts_read_the_same_files_in_both_layouts(self):
-        # The setting moves none of them: not in the root, and the pipeline
-        # files they source come from the home folder either way.
+    def test_fleets_own_scripts_read_the_roots_copy_of_the_same_files(self):
+        # The setting moves none of fleet-controller's own scripts (they
+        # are not in the root). Every pipeline file they source moves from
+        # the home folder to the root: the same files, in the same order.
         for site, marks in self.set.items():
             if site in IN_ROOT:
                 continue
             with self.subTest(site=site):
                 self.assertTrue(marks[0].startswith('install:'))
-                self.assertEqual(marks, self.unset[site])
+                own = [m for m in marks if m.startswith('install:')]
+                own_unset = [m for m in self.unset[site]
+                             if m.startswith('install:')]
+                # One more of its own files with the setting set, for a
+                # script that did not load it before: the function that
+                # names the root's lib folder is in fleet-config.sh.
+                self.assertIn(
+                    [m for m in own if m not in own_unset],
+                    ([], ['install:fleet-config.sh']))
+                self.assertEqual(
+                    [m for m in own if m in own_unset], own_unset)
+                moved = [m for m in marks if not m.startswith('install:')]
+                self.assertTrue(moved)
+                self.assertEqual(
+                    [m for m in moved if not m.startswith('root:')], [])
+                self.assertEqual(
+                    [m.replace('home:', 'root:', 1) for m in self.unset[site]
+                     if not m.startswith('install:')],
+                    moved)
 
-    def test_the_home_folder_is_still_read_so_the_notice_stays(self):
-        # The day this fails, "every control-run script is read from
-        # inside the root" may be true: check, then remove the notice, the
-        # env check's warn row and the shared-scripts check for control.
-        read = {site for site, marks in self.set.items()
-                if any(m.startswith('home:') for m in marks)}
-        self.assertTrue(read)
-        for word in ("fleet-controller's own scripts", 'home folder',
-                     'incomplete in this version'):
+    def test_no_helper_reads_the_home_folder_and_the_notice_says_what_is_left(self):
+        # No control-run helper reads a pipeline file from the home folder
+        # any more. The notice stays (the next part removes it): a worker
+        # still runs the home copy, and fleetd keeps that copy in step.
+        self.assertEqual(
+            {site for site, marks in self.set.items()
+             if any(m.startswith('home:') for m in marks)}, set())
+        self.assertEqual({k for k, v in HOME_READERS.items() if v}, set())
+        for word in ("fleet-controller's own scripts", 'from the root only',
+                     'runs the home copy', 'incomplete in this version'):
             self.assertIn(word, helper.INCOMPLETE_NOTICE)
 
 

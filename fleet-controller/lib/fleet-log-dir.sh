@@ -19,15 +19,33 @@
 #
 # Sourceable library — no set flags.
 
+# FLEET_SCRIPT_ROOT set: fleet_script_root_lib (fleet-config.sh) says where the
+# pipeline's files are. This file is also loaded alone (fleet-notify.sh,
+# fleet-feedback.sh, fleet-dashboard.sh, fleet-store.sh), so it loads
+# fleet-config.sh itself then; fleet-config.sh defines the function before it
+# sources this file back. Unset or empty: nothing here runs.
+if [ -n "${FLEET_SCRIPT_ROOT:-}" ] && ! declare -F fleet_script_root_lib >/dev/null 2>&1; then
+  _FLD_SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  if [ -f "$_FLD_SELF/fleet-config.sh" ]; then
+    source "$_FLD_SELF/fleet-config.sh"
+  fi
+  unset _FLD_SELF
+fi
+
 if ! declare -f ticket_log_dir >/dev/null 2>&1; then
   _FLD_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-  for _fld_lib in "$_FLD_DIR/../../ticket-auto-pipeline/lib" "$HOME/.claude/skills/lib"; do
-    if [ -f "$_fld_lib/log-dir.sh" ]; then
-      # shellcheck source=/dev/null
-      source "$_fld_lib/log-dir.sh"
-      break
-    fi
-  done
+  if [ -n "${FLEET_SCRIPT_ROOT:-}" ]; then
+    # shellcheck source=/dev/null
+    if _fld_lib=$(fleet_script_root_lib log-dir.sh); then source "$_fld_lib/log-dir.sh"; fi
+  else
+    for _fld_lib in "$_FLD_DIR/../../ticket-auto-pipeline/lib" "$HOME/.claude/skills/lib"; do
+      if [ -f "$_fld_lib/log-dir.sh" ]; then
+        # shellcheck source=/dev/null
+        source "$_fld_lib/log-dir.sh"
+        break
+      fi
+    done
+  fi
   unset _fld_lib
 fi
 
