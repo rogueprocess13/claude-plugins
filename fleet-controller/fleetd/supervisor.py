@@ -115,6 +115,13 @@ try:
 except ImportError:  # pragma: no cover - gate hold unavailable
     _gate_hold_mod = None
 
+# fleetd's own deciding log lines as notes (control-recorded-facts, slice 7).
+# A seam without ledger code: with the flag off nothing is installed.
+try:
+    from fleetd import control_lines as _control_lines
+except ImportError:  # pragma: no cover - run beside the module as a script
+    import control_lines as _control_lines
+
 # Between-phase step orchestration (task 10.1.5/10.1.7/10.1.8). Imported
 # defensively like the store above: without it a phase-dispatch terminal
 # simply cannot finalize this cycle — the ticket stays queued/undispatched
@@ -1908,8 +1915,9 @@ def _append_pipeline_log_line(state_dir, tid, phase, step, status, msg):
     # MSG must not contain '|' — would corrupt the pipe-delimited format,
     # mirroring _plog's own guard.
     msg = msg.replace('|', '/')
-    _worker_file.append_line_path(
+    written = _worker_file.append_line_path(
         log_file, f'{iso}|{phase}|{step}|{status}|{msg}\n')
+    return bool(getattr(written, 'ok', False))
 
 
 def _write_exit_record(state_dir, tid, generation, pid, exit_code, exit_type,
@@ -4057,6 +4065,38 @@ def _find_unreleased_human_hold(state_dir, tid):
     return last_valid_record
 
 
+def _noted_step_lines(tid):
+    """fleetd's recorded phase terminals for `tid` in the log's shape, or
+    None (flag off, or not read yet): `resolve_loop_counters` floors two
+    counters with them (slice 7)."""
+    noted = _control_lines.lines(tid, _control_lines.STEP_RESULT)
+    if noted is None:
+        return None
+    return [_control_lines.as_log_line(entry) for entry in noted]
+
+
+def _note_terminal(tid, phase, step, outcome):
+    """Record a phase terminal line fleetd wrote through
+    `phase_terminal_write` (slice 7): the line the bash helper writes for
+    this outcome (`control_lines.terminal_line`)."""
+    result = getattr(outcome, 'result', '')
+    if result not in ('done', 'fail'):
+        return
+    _control_lines.note(
+        tid, _control_lines.STEP_RESULT,
+        _control_lines.terminal_line(
+            phase, step, result, getattr(outcome, 'verdict', '') or '',
+            getattr(outcome, 'detail', '') or ''))
+
+
+def _note_gate_stop(tid, msg, hold_id=None):
+    """Record a `META|gate-stop|fail` line fleetd wrote (slice 7)."""
+    _control_lines.note(
+        tid, _control_lines.GATE_STOP,
+        f"META|gate-stop|fail|{str(msg).replace('|', '/')}",
+        hold_id=hold_id or None)
+
+
 #: The `_gate_emit_held` reasons (`ticket-auto-pipeline/lib/gate-check.sh`)
 #: that represent "waiting on an approval decision" — the other call sites
 #: (`linear-fetch-failed`, `critique-score-below-threshold`,
@@ -4761,6 +4801,11 @@ class Supervisor:
             os.environ[CONTROL_FACTS_DIR_SETTING] = facts_dir
             self._facts.start()
             self._facts_start_tickets()
+            # Slice 7: fleetd's deciding log lines go to the recorder, and
+            # its own readers decide from them once the ledger was read.
+            _control_lines.install(self._facts.line_written,
+                                   self._facts.line_notes,
+                                   self._facts.lines_since)
         except Exception as exc:  # noqa: BLE001 - never a reason not to run
             print(f"fleetd[{os.getpid()}]: control facts not started "
                   f"({type(exc).__name__}: {exc}); nothing is recorded",
@@ -4781,6 +4826,7 @@ class Supervisor:
         the pending file. Never raises."""
         if self._facts is None:
             return
+        _control_lines.uninstall()
         try:
             self._facts.stop()
         except Exception:  # noqa: BLE001
@@ -6544,7 +6590,8 @@ class Supervisor:
         if counters is None:
             log_lines = _log_lines(log_file)
             counters = _phase_mod.resolve_loop_counters(
-                log_lines, _phase_mod.read_verify_ctl(log_file))
+                log_lines, _phase_mod.read_verify_ctl(log_file),
+                noted_lines=_noted_step_lines(tid))
 
         # The one seam every step passes before anything is spawned or run.
         if not self._transition_allowed_locked(tid, step_from, step_id):
@@ -6852,7 +6899,8 @@ class Supervisor:
         reason = entry.get('reason', 'phase-dispatch')
         lines = _log_lines(log_file)
         counters = _phase_mod.resolve_loop_counters(
-            lines, _phase_mod.read_verify_ctl(log_file))
+                lines, _phase_mod.read_verify_ctl(log_file),
+                noted_lines=_noted_step_lines(tid))
         if _router_step_mod is None:
             decision = self._plan_review_unavailable(
                 tid, log_file, 'fleetd.router_step is unavailable')
@@ -6904,6 +6952,8 @@ class Supervisor:
                 tid, log_file, 'fail',
                 f'EXEC terminal line not written: {type(exc).__name__}')
             return False
+        _note_terminal(tid, spawn.get('phase') or 'EXEC',
+                       spawn.get('step') or 'exec', result)
         return True
 
     # ── Sequence steps (STEP_5; phase-dispatch-complete, design D9) ─────────
@@ -7062,7 +7112,8 @@ class Supervisor:
                 log_file, _phase_mod.SEQUENCE_DONE_LINE)
         lines = _log_lines(log_file)
         counters = _phase_mod.resolve_loop_counters(
-            lines, _phase_mod.read_verify_ctl(log_file))
+                lines, _phase_mod.read_verify_ctl(log_file),
+                noted_lines=_noted_step_lines(tid))
         decision = _phase_mod.next_step(job['table'], step_id, None, counters)
         self._act_on_next_step_locked(
             tid, decision, job['table'], log_file, job['hb_log_file'],
@@ -7190,7 +7241,8 @@ class Supervisor:
 
         all_lines = _read_lines()
         counters = _phase_mod.resolve_loop_counters(
-            all_lines, _phase_mod.read_verify_ctl(log_file))
+                all_lines, _phase_mod.read_verify_ctl(log_file),
+                noted_lines=_noted_step_lines(tid))
 
         router_steps = (_router_step_on() and (phase_token or '').upper()
                         in _router_step_mod.INSPECTED_PHASES)
@@ -7206,7 +7258,8 @@ class Supervisor:
         if router_steps or scrubbed:
             all_lines = _read_lines()
             counters = _phase_mod.resolve_loop_counters(
-                all_lines, _phase_mod.read_verify_ctl(log_file))
+                all_lines, _phase_mod.read_verify_ctl(log_file),
+                noted_lines=_noted_step_lines(tid))
         # Scoped to this phase's own bracket (classify_phase's contract) —
         # an earlier attempt's gate-stop/phase-result must never decide a
         # fresh one's outcome.
@@ -7227,7 +7280,8 @@ class Supervisor:
                 hb_log_file, env_file)
             all_lines = _read_lines()
             counters = _phase_mod.resolve_loop_counters(
-                all_lines, _phase_mod.read_verify_ctl(log_file))
+                all_lines, _phase_mod.read_verify_ctl(log_file),
+                noted_lines=_noted_step_lines(tid))
 
         if (step_id == 'STEP_2' and result.result == 'done'
                 and _phase_mod.plan_review_router(all_lines)
@@ -7333,6 +7387,8 @@ class Supervisor:
                 spawn.get('phase') or 'PR-REVIEW', spawn.get('step') or '',
                 outcome, log_file, hb_log_file=hb_log_file,
                 next_phase=spawn.get('next_phase') or '', env=ctx['env'])
+            _note_terminal(tid, spawn.get('phase') or 'PR-REVIEW',
+                           spawn.get('step') or '', outcome)
         except Exception as exc:
             print(f'fleetd[{os.getpid()}]: review terminal not written for '
                   f'{tid}/{step_id}: {exc}', file=sys.stderr)
@@ -7480,7 +7536,8 @@ class Supervisor:
                 log_file = record.get('log_file', '')
                 lines = _log_lines(log_file)
                 counters = _phase_mod.resolve_loop_counters(
-                    lines, _phase_mod.read_verify_ctl(log_file))
+                lines, _phase_mod.read_verify_ctl(log_file),
+                noted_lines=_noted_step_lines(tid))
             decision = _phase_mod.route_pr_feedback(
                 table, feedback, counters, detail=decision.detail)
             if (decision.kind == _phase_mod.NEXT_ADVANCE
@@ -8543,12 +8600,13 @@ class Supervisor:
                 # The marker names the hold so the next pass sees the stop
                 # was already recorded and neither re-probes nor re-appends
                 # (#529 — this used to repeat every pass, forever).
-                _append_pipeline_log_line(
-                    self._state_dir, tid, 'META', 'gate-stop', 'fail',
-                    _gate_hold_mod.gate_stop_marker_msg(
-                        decision.gate_stop_code
-                        or 'GATE_HOLD_RECONCILE_FAILED',
-                        decision.hold_id))
+                marker = _gate_hold_mod.gate_stop_marker_msg(
+                    decision.gate_stop_code or 'GATE_HOLD_RECONCILE_FAILED',
+                    decision.hold_id)
+                if _append_pipeline_log_line(
+                        self._state_dir, tid, 'META', 'gate-stop', 'fail',
+                        marker):
+                    _note_gate_stop(tid, marker, decision.hold_id)
             # HOLD / UNAVAILABLE: the row is deliberately left untouched.
 
     def _human_hold_intake_pass(self):
@@ -8610,9 +8668,10 @@ class Supervisor:
             generation = int(row.get('generation') or 0)
 
             if _gate_hold_mod.human_hold_attempt_exceeds_max(hold_attempts):
-                _append_pipeline_log_line(
-                    self._state_dir, tid, 'META', 'gate-stop', 'fail',
-                    'HUMAN_HOLD_EXHAUSTED')
+                if _append_pipeline_log_line(
+                        self._state_dir, tid, 'META', 'gate-stop', 'fail',
+                        'HUMAN_HOLD_EXHAUSTED'):
+                    _note_gate_stop(tid, 'HUMAN_HOLD_EXHAUSTED')
                 # Idempotent (#405): one exhaustion stop per unreleased
                 # record. The released marker retires the record so later
                 # passes return None from _find_unreleased_human_hold

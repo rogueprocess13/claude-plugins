@@ -46,6 +46,7 @@ import time
 from collections import namedtuple
 from pathlib import Path
 
+from fleetd import control_lines as _control_lines
 from fleetd import helper as _helper
 from fleetd import phase_dispatch
 from fleetd import router_step as _router_step
@@ -607,8 +608,21 @@ _REVIEW_TERMINAL_RE = re.compile(
 _PR_NUMBER_RE = re.compile(r'[0-9]+')
 
 
-def _review_terminal(log_file):
-    """Fields 4+ of the last PR-REVIEW terminal line (`done|OK ...`), or ''."""
+def _review_terminal(log_file, tid=''):
+    """Fields 4+ of the last PR-REVIEW terminal line (`done|OK ...`), or ''.
+
+    FLEET_CONTROL_FACTS (slice 7): the last review terminal fleetd itself
+    wrote and recorded, never a line only the log holds; none is ''
+    (PR_REVIEW_NOT_OK, the merge waits for a person)."""
+    if not tid and _control_lines.installed():
+        return ''
+    noted = _control_lines.lines(tid, _control_lines.STEP_RESULT)
+    if noted is not None:
+        for entry in reversed(noted):
+            line = _control_lines.as_log_line(entry)
+            if _REVIEW_TERMINAL_RE.match(line):
+                return '|'.join(line.split('|')[3:])
+        return ''
     text = _log_text(log_file)
     if text is None:
         return ''
@@ -726,7 +740,7 @@ def gather_merge_inputs(ctx, lib_dir=None):
         tid=tid, log_file=log_file, requested=requested, mode=mode,
         merge_policy=merge_policy, integration_branch=integration,
         complexity=complexity, complex_allowed=complex_allowed,
-        outcome=outcome, review_terminal=_review_terminal(log_file),
+        outcome=outcome, review_terminal=_review_terminal(log_file, tid),
         route_verdict=verdict, route_source=route_source, pr_raw=pr_raw,
         ticket_branch=ticket_branch, repo=repo, live=None, sources=sources)
 
@@ -879,7 +893,8 @@ def run_auto_merge(item, ctx, lib_dir=None, timeout=120):
     log_file = inputs.log_file
     if decision.action == MERGE_SKIP:
         _append(log_file, f'|META|pr-auto-merge|skip|{decision.code}: '
-                          f'{_one_line(decision.reason)}, not auto-merging')
+                          f'{_one_line(decision.reason)}, not auto-merging',
+                note=_control_lines.MERGE_ATTEMPT, tid=inputs.tid)
         if decision.code not in (MERGE_NOT_ELIGIBLE, 'MERGE_AUTHORIZATION'):
             print(f'fleetd: auto-merge refused ({decision.code}): '
                   f'{decision.reason}', file=sys.stderr)
@@ -888,23 +903,27 @@ def run_auto_merge(item, ctx, lib_dir=None, timeout=120):
             else f'{decision.code}: {decision.reason}')
         return StepResult('auto_merge', SKIPPED, detail, False, None)
     if decision.action == MERGE_OBSERVED:
-        _append(log_file, '|META|auto-merge|info|observed: merged by worker')
+        _append(log_file, '|META|auto-merge|info|observed: merged by worker',
+                note=_control_lines.MERGE_ATTEMPT, tid=inputs.tid)
         return StepResult('auto_merge', OK,
                           f'{decision.reason} already merged', False, 0)
     stale = superseded_reason(ctx)
     if stale:
         _append(log_file, f'|META|pr-auto-merge|warn|superseded: '
-                          f'{_one_line(stale)}, not merging {inputs.pr_raw}')
+                          f'{_one_line(stale)}, not merging {inputs.pr_raw}',
+                note=_control_lines.MERGE_ATTEMPT, tid=inputs.tid)
         return StepResult('auto_merge', SUPERSEDED, stale, False, None)
     merged = _gh(['pr', 'merge', inputs.pr_raw] + _repo_args(inputs)
                  + ['--squash', '--auto'], timeout,
                  _item_env(ctx, {'kind': 'auto_merge'}))
     if merged is None:
         _append(log_file, f'|META|pr-auto-merge|warn|gh pr merge '
-                          f'{inputs.pr_raw} failed')
+                          f'{inputs.pr_raw} failed',
+                note=_control_lines.MERGE_ATTEMPT, tid=inputs.tid)
         return StepResult('auto_merge', FAILED,
                           f'gh pr merge {inputs.pr_raw} failed', False, None)
-    _append(log_file, f'|META|pr-auto-merge|done|{inputs.pr_raw}')
+    _append(log_file, f'|META|pr-auto-merge|done|{inputs.pr_raw}',
+            note=_control_lines.MERGE_ATTEMPT, tid=inputs.tid)
     return StepResult('auto_merge', OK, f'merged {inputs.pr_raw}', False, 0)
 
 
@@ -966,13 +985,20 @@ def _gh(args, timeout, env):
     return (proc.stdout or '').strip()
 
 
-def _append(log_file, suffix):
-    """Append one pipeline-log line, timestamped. Fail-soft."""
+def _append(log_file, suffix, note=None, tid='', **extra):
+    """Append one pipeline-log line, timestamped. Fail-soft. True when the
+    line was written. `note` names its `control_lines` kind: a written
+    line is then recorded for `tid` too (FLEET_CONTROL_FACTS; nothing when
+    off)."""
     if not log_file:
-        return
+        return False
     from datetime import datetime, timezone
     iso = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
-    worker_file.append_line_path(log_file, f'{iso}{suffix}\n')
+    written = bool(getattr(worker_file.append_line_path(
+        log_file, f'{iso}{suffix}\n'), 'ok', False))
+    if written and note:
+        _control_lines.note(tid, note, suffix.lstrip('|'), **extra)
+    return written
 
 
 _WORKTREE_BASH = 'source "$WT_HELPER" && "$1" "$WT_TID"'
@@ -1211,7 +1237,8 @@ def finalize_terminal(table, tid, exit_code, gate_stop_code, log_file,
     `gate_stop_code=''` outright because it has no other use for the value.
     """
     if gate_stop_code and not already_logged:
-        _append(log_file, f'|META|gate-stop|fail|{gate_stop_code}')
+        _append(log_file, f'|META|gate-stop|fail|{gate_stop_code}',
+                note=_control_lines.GATE_STOP, tid=tid)
     ctx = {'tid': tid, 'exit_code': exit_code, 'LOG_FILE': log_file}
     if exit_code == 0:
         return run_step_orchestration(table, 'STEP_6', 'post_dispatch', ctx,

@@ -45,6 +45,7 @@ class FactsHarness(ct.Harness):
         return self
 
     def _clear_dir(self):
+        sup_mod._control_lines.uninstall()
         sup_mod._CONTROL_FACTS_DIR = None
         os.environ.pop(sup_mod.CONTROL_FACTS_DIR_SETTING, None)
 

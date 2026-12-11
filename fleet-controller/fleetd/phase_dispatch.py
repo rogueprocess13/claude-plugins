@@ -2280,7 +2280,7 @@ def _verify_attempt_count(log_lines, ctl_lines=None):
     return n
 
 
-def resolve_loop_counters(log_lines, ctl_lines=None):
+def resolve_loop_counters(log_lines, ctl_lines=None, noted_lines=None):
     """The four loop-cap counters `evaluate_loop` reads, derived from the log.
 
     Ports `detect-resume.sh`'s four counters exactly — ITERATION,
@@ -2298,7 +2298,20 @@ def resolve_loop_counters(log_lines, ctl_lines=None):
     }
     counters['RECONCILE_CYCLE'] = _distinct_reconcile_cycles(log_lines)
     counters['VERIFY_ATTEMPTS'] = _verify_attempt_count(log_lines, ctl_lines)
+    if noted_lines is not None:
+        # FLEET_CONTROL_FACTS (control-recorded-facts, slice 7): the two
+        # counters fleetd's own review terminals feed are never below what
+        # fleetd recorded, so deleting log lines cannot reopen a loop. A
+        # forged line can still raise a count: stricter, never looser.
+        for name in NOTED_LOOP_COUNTERS:
+            literal = _LOOP_COUNTER_PATTERNS[name]
+            counters[name] = max(counters[name], sum(
+                1 for line in noted_lines if _retro_anchored(line, literal)))
     return counters
+
+
+# The loop counters whose lines fleetd writes itself (STEP_4_6, STEP_5_5).
+NOTED_LOOP_COUNTERS = ('ITERATION', 'PR_FEEDBACK_CYCLE')
 
 
 _RECONCILE_CYCLE_RE = re.compile(r'^[^|]*\|GATE\|reconcile\|done\|cycle#(\d*)')
