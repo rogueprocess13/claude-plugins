@@ -1,0 +1,12 @@
+# approve.sh with no ledger directory and FLEET_CONTROL_FACTS unset. Recorded by
+# test-control-facts-off-approve.sh --record; never edited by hand.
+# case: agent-session  manifest: approve  plan: simple  log mode: semi-auto  risk: none  answer: tid  run: agent
+## manifest before
+{"blocked_by":[],"dispatch":false,"initiative":null,"stage":"Approve","type":null}
+## exit
+4
+## terminal
+ticket-approve: refusing to approve APF-1 in an agent or fleetd-worker context (CLAUDE_CODE_SESSION_ID/FLEET_WORKER_PID/FLEET_GENERATION set). This is a person's decision; run it in your own terminal.
+## manifest after
+{"blocked_by":[],"dispatch":false,"initiative":null,"stage":"Approve","type":null}
+## outbox added

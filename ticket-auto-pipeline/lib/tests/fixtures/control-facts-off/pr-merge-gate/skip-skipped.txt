@@ -1,0 +1,13 @@
+# pr-merge-gate.sh with FLEET_CONTROL_FACTS unset. Recorded by
+# test-control-facts-off-pr-merge-gate.sh --record; never edited by hand.
+# case: skip-skipped  skip: skipped  AUTONOMY: -  log modes: -  outcome labels: -  class: -  epic merge policy: -  checks: pass  tree: clean  merge call: ok
+## exit
+3
+## stdout
+MERGE_RESULT=skipped
+MERGE_REASON=skipped
+## stderr
+## log added
+@TS@|PR-REVIEW|merge-decision|start|Merge decision
+@TS@|PR-REVIEW|merge-decision|done|skipped
+## gh calls

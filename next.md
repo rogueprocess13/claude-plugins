@@ -3166,7 +3166,7 @@ Openspec change: `installed-root-resolution` (PR A and PR B). Later change: `sha
       is recorded (`META|version-change`), not prevented, until the launchers change.
 - [ ] `skill-fingerprints.json` is still refreshed only at session start.
 
-## Step 30 — Trusted control plane (Phase 1 code merged, live check open; Phases 2, 3 and 4 built; Phase 8 library built) — added 2026-12-05, updated 2026-12-10
+## Step 30 — Trusted control plane (Phase 1 code merged, live check open; Phases 2, 3 and 4 built; Phase 8 library built; Phase 9 started) — added 2026-12-05, updated 2026-12-11
 
 **The problem.** The supervisor, the dashboard, the chat bridge and every worker run as one user,
 so a worker can write a person's approval itself. Every gate reads files the worker owns.
@@ -3311,8 +3311,29 @@ ticket-auto-pipeline 0.203.0.
   scripts; 14 whole-environment copies in 7 fleetd modules outside the two builder modules; 12
   of 46 rows in `helpers.tsv` with credential groups `untraced`.
 
-**Next.** In this repository: Phase 9 of the plan (control-recorded facts and policy decisions),
-which needs Phases 1, 3 and 8. In the product repository: Phases 5 and 6, then Phase 7.
+**Phase 9 (control-recorded facts and policy decisions), started 2026-12-11.** Local openspec
+change `control-recorded-facts`, built in 9 slices (PR 0 to PR 8), each a PR of its own. The
+flag `FLEET_CONTROL_FACTS` is off by default; with it off every caller does what it does today,
+proved by the frozen fixtures of slice 0.
+
+- Owner decisions, 2026-12-11: (1) a directive change that loosens the mode holds an `auto`
+  ticket for a person; (2) `approve.sh` writes the person's decision to the decision ledger;
+  (3) a contradiction pause lasts 300 s; (4) the flag is turned on on a live host only after
+  slice 4 has merged.
+- Slice 0 (fleet 0.103.0, pipeline 0.204.0): tests and fixtures only. Eight pipeline fixtures
+  under `ticket-auto-pipeline/lib/tests/fixtures/control-facts-off/` and the fleetd
+  `cycle-trace.json`, recorded from main at 93f7e8a7. The decision-ledger change was archived
+  (its spec promoted); its task 4.7 (a note in the trusted-control-plane plan) is not done.
+- Open for the owner, carried from the decision-ledger work: (g) confirm the `simple-fix.md`
+  checklist rule (`simple_fix_checklist_exception`: a tick inside `## Completion Checklist` is
+  not approved content for `plan-v1`, as for `tasks.md`; marked "pending the owner's
+  confirmation" in code and docs); (h) whether the set of files `plan-v1` covers is right;
+  (i) whether a `## PR Review #N` block that ticket-pr-iterate appends to the plan makes a new
+  approval request (Phase 10 decides; today the append changes the content id).
+
+**Next.** In this repository: Phase 9 slices 1 to 8 (`control-recorded-facts`; slice 1 is
+ledger readiness and the start-up refusals behind `FLEET_CONTROL_FACTS`). In the product
+repository: Phases 5 and 6, then Phase 7.
 Phase 1's live check is still open.
 Known flake to triage separately: `ticket-auto-pipeline/lib/tests/test-verify-mode.sh` exited
 141 once in a full local run and passes alone.

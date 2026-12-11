@@ -1,0 +1,12 @@
+# approve.sh with no ledger directory and FLEET_CONTROL_FACTS unset. Recorded by
+# test-control-facts-off-approve.sh --record; never edited by hand.
+# case: no-terminal  manifest: approve  plan: simple  log mode: semi-auto  risk: none  answer: tid  run: no-tty
+## manifest before
+{"blocked_by":[],"dispatch":false,"initiative":null,"stage":"Approve","type":null}
+## exit
+4
+## terminal
+ticket-approve: no terminal. A person must approve APF-1 from an interactive terminal.
+## manifest after
+{"blocked_by":[],"dispatch":false,"initiative":null,"stage":"Approve","type":null}
+## outbox added

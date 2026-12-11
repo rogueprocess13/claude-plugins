@@ -1,0 +1,41 @@
+# approve.sh with no ledger directory and FLEET_CONTROL_FACTS unset. Recorded by
+# test-control-facts-off-approve.sh --record; never edited by hand.
+# case: approved-plan-edited  manifest: approved-edited  plan: simple  log mode: semi-auto  risk: none  answer: tid  run: pty
+## manifest before
+{"approval_provenance":"human","approved":true,"approved_plan":{"by":"tester","dir":"./APF-1--test","files":[{"path":"simple-fix.md","sha256":"0a8e24e6d5cc21aecf0c27fdfb07bc0cdc4bcc587b1484c65cc226b2a7316840","size":79}],"id":"f777a5b0021035aa89e8bc644e7906c577138aa1374166b4210b872e61bc123b","location":"@WS@/APF-1--test/simple-fix.md","normalization":"task-checkbox-v1","recorded_at":"@TS@","type":"simple-fix"},"blocked_by":[],"dispatch":false,"flags":[],"initiative":null,"last_approval":{"at":"@TS@","by":"tester","plan":"f777a5b00210","provenance":"human"},"rev":1,"stage":"Ready","type":null}
+## exit
+0
+## terminal
+
+Approve APF-1 — current stage: Ready.
+Recording in: @WS@/repos/.ticket-auto/initiatives/_adhoc/tickets/APF-1/planner/manifest.json (REPOS_ROOT from the environment)
+This records your approval of its plan and moves it to Ready.
+Note: it is not at the Approve stage. Check that this is the ticket you mean.
+Blast radius (notes.md), 1 target(s):
+  src/send.ts: risk LOW, d=1 1, d=2 -
+Plan: simple-fix 0f032573b6c8 in ./APF-1--test, 1 file(s):
+  simple-fix.md (106 bytes)
+Your approval is bound to this plan: a later edit to it holds the ticket until you approve again.
+Read the plan and the appraisal comment first; answer open questions before you approve.
+Type APF-1 to confirm (anything else aborts): APF-1
+{
+  "trigger": "human-approve",
+  "stage": "Ready",
+  "flags": [],
+  "rev": 2,
+  "success": true,
+  "event_emitted": true
+}
+approved=true
+approval_provenance=human
+stage=Ready
+already_approved=false
+plan_id=0f032573b6c8
+regression_risk=none
+regression_risk_versions=0
+needs_info_cleared=false
+Re-run /ticket-auto APF-1 to continue.
+## manifest after
+{"approval_provenance":"human","approved":true,"approved_plan":{"by":"tester","dir":"./APF-1--test","files":[{"path":"simple-fix.md","sha256":"6a6fa716faa34b548ff46c5e89fb4a6035e656a80631ebb186a2fae204813f5e","size":106}],"id":"0f032573b6c884e80ab7dd64f7b7003a54084ba8e12ff032d6a3d075c67add6e","location":"@WS@/APF-1--test/simple-fix.md","normalization":"task-checkbox-v1","recorded_at":"@TS@","type":"simple-fix"},"blocked_by":[],"dispatch":false,"flags":[],"initiative":null,"last_approval":{"at":"@TS@","by":"tester","plan":"0f032573b6c8","provenance":"human"},"rev":2,"stage":"Ready","type":null}
+## outbox added
+{"data":{"provenance":"human"},"event":"human-approved","from_hint":null,"gen":0,"idem":"APF-1:2","tid":"APF-1","ts":"@TS@"}

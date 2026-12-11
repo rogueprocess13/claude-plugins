@@ -1,0 +1,20 @@
+# approve.sh with no ledger directory and FLEET_CONTROL_FACTS unset. Recorded by
+# test-control-facts-off-approve.sh --record; never edited by hand.
+# case: already-approved  manifest: approved  plan: simple  log mode: semi-auto  risk: none  answer: tid  run: pty
+## manifest before
+{"approval_provenance":"human","approved":true,"approved_plan":{"by":"tester","dir":"./APF-1--test","files":[{"path":"simple-fix.md","sha256":"0a8e24e6d5cc21aecf0c27fdfb07bc0cdc4bcc587b1484c65cc226b2a7316840","size":79}],"id":"f777a5b0021035aa89e8bc644e7906c577138aa1374166b4210b872e61bc123b","location":"@WS@/APF-1--test/simple-fix.md","normalization":"task-checkbox-v1","recorded_at":"@TS@","type":"simple-fix"},"blocked_by":[],"dispatch":false,"flags":[],"initiative":null,"last_approval":{"at":"@TS@","by":"tester","plan":"f777a5b00210","provenance":"human"},"rev":1,"stage":"Ready","type":null}
+## exit
+0
+## terminal
+approved=true
+approval_provenance=human
+stage=Ready
+already_approved=true
+plan_id=f777a5b00210
+regression_risk=none
+regression_risk_versions=0
+needs_info_cleared=false
+Re-run /ticket-auto APF-1 to continue.
+## manifest after
+{"approval_provenance":"human","approved":true,"approved_plan":{"by":"tester","dir":"./APF-1--test","files":[{"path":"simple-fix.md","sha256":"0a8e24e6d5cc21aecf0c27fdfb07bc0cdc4bcc587b1484c65cc226b2a7316840","size":79}],"id":"f777a5b0021035aa89e8bc644e7906c577138aa1374166b4210b872e61bc123b","location":"@WS@/APF-1--test/simple-fix.md","normalization":"task-checkbox-v1","recorded_at":"@TS@","type":"simple-fix"},"blocked_by":[],"dispatch":false,"flags":[],"initiative":null,"last_approval":{"at":"@TS@","by":"tester","plan":"f777a5b00210","provenance":"human"},"rev":1,"stage":"Ready","type":null}
+## outbox added

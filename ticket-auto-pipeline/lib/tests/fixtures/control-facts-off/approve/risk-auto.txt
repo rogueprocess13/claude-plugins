@@ -1,0 +1,49 @@
+# approve.sh with no ledger directory and FLEET_CONTROL_FACTS unset. Recorded by
+# test-control-facts-off-approve.sh --record; never edited by hand.
+# case: risk-auto  manifest: approve  plan: simple  log mode: auto  risk: one  answer: risk  run: pty
+## manifest before
+{"blocked_by":[],"dispatch":false,"initiative":null,"regression_risks":[{"body":"| `src/send.ts` | APF-0 [local-ticket] | CONFLICT | prior fix guards the null case |","plain":true,"recorded_at":"@TS@","risk":"7ba1f203ce5e858c6f057171f4f6e50243b71f060aad79e20d2895a8cab84479"}],"stage":"Approve","type":null}
+## exit
+0
+## terminal
+
+Approve APF-1 — current stage: Approve.
+Recording in: @WS@/repos/.ticket-auto/initiatives/_adhoc/tickets/APF-1/planner/manifest.json (REPOS_ROOT from the environment)
+This records your approval of its plan and moves it to Ready.
+Blast radius (notes.md), 1 target(s):
+  src/send.ts: risk LOW, d=1 1, d=2 -
+Plan: simple-fix f777a5b00210 in ./APF-1--test, 1 file(s):
+  simple-fix.md (79 bytes)
+Your approval is bound to this plan: a later edit to it holds the ticket until you approve again.
+Read the plan and the appraisal comment first; answer open questions before you approve.
+
+Regression risk for APF-1 — 1 version(s) not acknowledged.
+
+--- risk @RISK@: the section as notes.md has it now ---
+  | `src/send.ts` | APF-0 [local-ticket] | CONFLICT | prior fix guards the null case |
+
+Typing @RISK@ approves the plan for APF-1 and acknowledges the regression risk above (1 version(s)).
+Type @RISK@ to confirm (anything else aborts): @RISK@
+{
+  "trigger": "human-approve",
+  "stage": "Ready",
+  "flags": [],
+  "rev": 1,
+  "success": true,
+  "event_emitted": true
+}
+approved=true
+approval_provenance=human
+stage=Ready
+already_approved=false
+plan_id=f777a5b00210
+regression_risk=acknowledged
+regression_risk_versions=1
+regression_ack_event=written
+needs_info_cleared=false
+Re-run /ticket-auto APF-1 to continue.
+## manifest after
+{"approval_provenance":"human","approved":true,"approved_plan":{"by":"tester","dir":"./APF-1--test","files":[{"path":"simple-fix.md","sha256":"0a8e24e6d5cc21aecf0c27fdfb07bc0cdc4bcc587b1484c65cc226b2a7316840","size":79}],"id":"f777a5b0021035aa89e8bc644e7906c577138aa1374166b4210b872e61bc123b","location":"@WS@/APF-1--test/simple-fix.md","normalization":"task-checkbox-v1","recorded_at":"@TS@","type":"simple-fix"},"blocked_by":[],"dispatch":false,"flags":[],"initiative":null,"last_approval":{"at":"@TS@","by":"tester","plan":"f777a5b00210","provenance":"human"},"regression_acks":[{"at":"@TS@","by":"tester","provenance":"human","risk":"7ba1f203ce5e858c6f057171f4f6e50243b71f060aad79e20d2895a8cab84479"}],"regression_risks":[{"body":"| `src/send.ts` | APF-0 [local-ticket] | CONFLICT | prior fix guards the null case |","plain":true,"recorded_at":"@TS@","risk":"7ba1f203ce5e858c6f057171f4f6e50243b71f060aad79e20d2895a8cab84479"}],"rev":1,"stage":"Ready","type":null}
+## outbox added
+{"data":{"provenance":"human"},"event":"human-approved","from_hint":null,"gen":0,"idem":"APF-1:1","tid":"APF-1","ts":"@TS@"}
+{"data":{"gate":"regression-risk","provenance":"human","risk":"7ba1f203ce5e858c6f057171f4f6e50243b71f060aad79e20d2895a8cab84479","via":"approve"},"event":"gate-released","from_hint":null,"gen":0,"idem":"APF-1:regression-ack:7ba1f203ce5e","tid":"APF-1","ts":"@TS@"}

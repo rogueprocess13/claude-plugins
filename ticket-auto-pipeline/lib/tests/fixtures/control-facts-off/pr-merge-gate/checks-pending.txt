@@ -1,0 +1,29 @@
+# pr-merge-gate.sh with FLEET_CONTROL_FACTS unset. Recorded by
+# test-control-facts-off-pr-merge-gate.sh --record; never edited by hand.
+# case: checks-pending  skip: -  AUTONOMY: auto  log modes: auto  outcome labels: Smooth  class: simple  epic merge policy: -  checks: pending  tree: clean  merge call: ok
+## exit
+3
+## stdout
+MERGE_RESULT=blocked
+MERGE_REASON=failing checks
+
+⛔ PR #12 has failing or pending build checks — merge blocked.
+
+| Check | State | Bucket |
+|-------|-------|--------|
+| build | IN_PROGRESS | pending |
+
+Fix the failing checks and re-run `/ticket-pr-review PMG-7` or merge manually once they pass.
+## stderr
+## log added
+@TS@|PR-REVIEW|merge-decision|start|Merge decision
+@TS@|PR-REVIEW|merge-decision|done|blocked: failing checks
+## gh calls
+pr checks 12 --repo acme/app --json name,state,bucket
+api repos/acme/app/issues/12/comments -f body=⛔ PR #12 has failing or pending build checks — merge blocked.
+
+| Check | State | Bucket |
+|-------|-------|--------|
+| build | IN_PROGRESS | pending |
+
+Fix the failing checks and re-run `/ticket-pr-review PMG-7` or merge manually once they pass.

@@ -1,0 +1,29 @@
+# pr-merge-gate.sh with FLEET_CONTROL_FACTS unset. Recorded by
+# test-control-facts-off-pr-merge-gate.sh --record; never edited by hand.
+# case: checks-bad-json  skip: -  AUTONOMY: auto  log modes: auto  outcome labels: Smooth  class: simple  epic merge policy: -  checks: bad-json  tree: clean  merge call: ok
+## exit
+3
+## stdout
+MERGE_RESULT=blocked
+MERGE_REASON=checks command failed
+
+⛔ PR #12 — could not read CI check status, merge blocked.
+
+`gh pr checks` failed or returned unparseable output:
+not json
+
+Investigate the checks command failure and re-run `/ticket-pr-review PMG-7` or merge
+manually once you've confirmed checks are green.
+## stderr
+## log added
+@TS@|PR-REVIEW|merge-decision|start|Merge decision
+@TS@|PR-REVIEW|merge-decision|done|blocked: checks command failed
+## gh calls
+pr checks 12 --repo acme/app --json name,state,bucket
+api repos/acme/app/issues/12/comments -f body=⛔ PR #12 — could not read CI check status, merge blocked.
+
+`gh pr checks` failed or returned unparseable output:
+not json
+
+Investigate the checks command failure and re-run `/ticket-pr-review PMG-7` or merge
+manually once you've confirmed checks are green.

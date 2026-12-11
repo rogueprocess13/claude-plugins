@@ -1,0 +1,41 @@
+# approve.sh with no ledger directory and FLEET_CONTROL_FACTS unset. Recorded by
+# test-control-facts-off-approve.sh --record; never edited by hand.
+# case: approve-openspec  manifest: approve  plan: openspec  log mode: semi-auto  risk: none  answer: tid  run: pty
+## manifest before
+{"blocked_by":[],"dispatch":false,"initiative":null,"stage":"Approve","type":null}
+## exit
+0
+## terminal
+
+Approve APF-1 — current stage: Approve.
+Recording in: @WS@/repos/.ticket-auto/initiatives/_adhoc/tickets/APF-1/planner/manifest.json (REPOS_ROOT from the environment)
+This records your approval of its plan and moves it to Ready.
+Blast radius (notes.md), 1 target(s):
+  src/send.ts: risk LOW, d=1 1, d=2 -
+Plan: openspec ff8f82147434 in openspec/changes/apf-1-rework, 2 file(s):
+  proposal.md (34 bytes)
+  tasks.md (26 bytes)
+Your approval is bound to this plan: a later edit to it holds the ticket until you approve again.
+Read the plan and the appraisal comment first; answer open questions before you approve.
+Type APF-1 to confirm (anything else aborts): APF-1
+{
+  "trigger": "human-approve",
+  "stage": "Ready",
+  "flags": [],
+  "rev": 1,
+  "success": true,
+  "event_emitted": true
+}
+approved=true
+approval_provenance=human
+stage=Ready
+already_approved=false
+plan_id=ff8f82147434
+regression_risk=none
+regression_risk_versions=0
+needs_info_cleared=false
+Re-run /ticket-auto APF-1 to continue.
+## manifest after
+{"approval_provenance":"human","approved":true,"approved_plan":{"by":"tester","dir":"openspec/changes/apf-1-rework","files":[{"path":"proposal.md","sha256":"df95d22221294a1aff5ac61e05ac74c4e4ad8ee663e68f541a98e32c597e2fbc","size":34},{"path":"tasks.md","sha256":"7abc9786f666a9b06886f639d109b8188eb3353f16968ca182ffe00b1191d40c","size":26}],"id":"ff8f8214743473bb3ae087f6e0a3e5a7a5df4d70eb62501c35cce20ed82b855f","location":"@WS@/openspec/changes/apf-1-rework","normalization":"task-checkbox-v1","recorded_at":"@TS@","type":"openspec"},"blocked_by":[],"dispatch":false,"flags":[],"initiative":null,"last_approval":{"at":"@TS@","by":"tester","plan":"ff8f82147434","provenance":"human"},"rev":1,"stage":"Ready","type":null}
+## outbox added
+{"data":{"provenance":"human"},"event":"human-approved","from_hint":null,"gen":0,"idem":"APF-1:1","tid":"APF-1","ts":"@TS@"}

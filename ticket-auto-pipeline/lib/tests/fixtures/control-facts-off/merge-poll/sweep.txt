@@ -1,0 +1,13 @@
+# merge-poll.sh RUNS_FILE, run twice, with FLEET_CONTROL_FACTS unset.
+## exit
+0 0
+## output, first run
+## output, second run
+## gh calls
+pr view 1 --repo acme/repo --json state,mergedAt,mergeCommit,baseRefName,mergedBy
+pr view 10 --repo acme/repo --json state,mergedAt,mergeCommit,baseRefName,mergedBy
+pr view 2 --repo acme/repo --json state,mergedAt,mergeCommit,baseRefName,mergedBy
+pr view 7 --repo acme/repo --json state,mergedAt,mergeCommit,baseRefName,mergedBy
+pr view 8 --repo acme/repo --json state,mergedAt,mergeCommit,baseRefName,mergedBy
+pr view 9 --repo acme/repo --json state,mergedAt,mergeCommit,baseRefName,mergedBy
+pr view 8 --repo acme/repo --json state,mergedAt,mergeCommit,baseRefName,mergedBy

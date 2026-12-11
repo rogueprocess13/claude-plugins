@@ -1,0 +1,6 @@
+94389b2633de4015a13de873aaa0cedeb5007cbcbfe3d8e879459420f42bbcf8  skills/ticket-detect-resume/detect-resume.sh
+f094a4b363e03699816f4b1b043157a5ea4269e191efb8a95b2366be57963064  lib/gate-check.sh
+2cf64717d2c08cfceb738dfc7162df227070e364e085f700ae61f4271c04c60e  lib/autonomy.sh
+4768b715b997aeb7a13bebd09ea6c28be5b703b24fb00d97539bcc939c0c3220  lib/plan-binding.sh
+b423fc0f83e924277ab2afb9b5e28c52054d32143093947ed05c29f5c88dc3ba  lib/manifest-read.sh
+3ffd49c89cb393b7e8a8ffd774ae891fd1f0a7afb65dd28c84f5c09e0fe76a89  lib/notes-parse.sh

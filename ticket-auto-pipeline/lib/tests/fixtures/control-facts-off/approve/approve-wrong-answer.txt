@@ -1,0 +1,23 @@
+# approve.sh with no ledger directory and FLEET_CONTROL_FACTS unset. Recorded by
+# test-control-facts-off-approve.sh --record; never edited by hand.
+# case: approve-wrong-answer  manifest: approve  plan: simple  log mode: semi-auto  risk: none  answer: wrong  run: pty
+## manifest before
+{"blocked_by":[],"dispatch":false,"initiative":null,"stage":"Approve","type":null}
+## exit
+6
+## terminal
+
+Approve APF-1 — current stage: Approve.
+Recording in: @WS@/repos/.ticket-auto/initiatives/_adhoc/tickets/APF-1/planner/manifest.json (REPOS_ROOT from the environment)
+This records your approval of its plan and moves it to Ready.
+Blast radius (notes.md), 1 target(s):
+  src/send.ts: risk LOW, d=1 1, d=2 -
+Plan: simple-fix f777a5b00210 in ./APF-1--test, 1 file(s):
+  simple-fix.md (79 bytes)
+Your approval is bound to this plan: a later edit to it holds the ticket until you approve again.
+Read the plan and the appraisal comment first; answer open questions before you approve.
+Type APF-1 to confirm (anything else aborts): APF-2
+ticket-approve: not approved — the id typed did not match. Nothing was recorded.
+## manifest after
+{"blocked_by":[],"dispatch":false,"initiative":null,"stage":"Approve","type":null}
+## outbox added

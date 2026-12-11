@@ -1,0 +1,92 @@
+[
+  {
+    "last_merge_observed_at": null,
+    "pr": {
+      "pr": 1,
+      "repo": "acme/repo",
+      "url": "https://x/1"
+    },
+    "run_ended_at": "@TS@",
+    "tid": "MPF-1"
+  },
+  {
+    "last_merge_observed_at": null,
+    "pr": {
+      "pr": 10,
+      "repo": "acme/repo",
+      "url": "https://x/10"
+    },
+    "run_ended_at": "@TS@",
+    "tid": "MPF-10"
+  },
+  {
+    "last_merge_observed_at": null,
+    "pr": {
+      "pr": 2,
+      "repo": "acme/repo",
+      "url": "https://x/2"
+    },
+    "run_ended_at": "@TS@",
+    "tid": "MPF-2"
+  },
+  {
+    "last_merge_observed_at": null,
+    "pr": {
+      "pr": 3,
+      "repo": null,
+      "url": "https://x/3"
+    },
+    "run_ended_at": "@TS@",
+    "tid": "MPF-3"
+  },
+  {
+    "last_merge_observed_at": null,
+    "pr": {
+      "pr": 4,
+      "repo": "acme/repo",
+      "url": "https://x/4"
+    },
+    "run_ended_at": "@TS@",
+    "tid": "MPF-4"
+  },
+  {
+    "last_merge_observed_at": "@TS@",
+    "pr": {
+      "pr": 5,
+      "repo": "acme/repo",
+      "url": "https://x/5"
+    },
+    "run_ended_at": "@TS@",
+    "tid": "MPF-5"
+  },
+  {
+    "last_merge_observed_at": null,
+    "pr": {
+      "pr": 7,
+      "repo": "acme/repo",
+      "url": "https://x/7"
+    },
+    "run_ended_at": "@TS@",
+    "tid": "MPF-7"
+  },
+  {
+    "last_merge_observed_at": null,
+    "pr": {
+      "pr": 8,
+      "repo": "acme/repo",
+      "url": "https://x/8"
+    },
+    "run_ended_at": "@TS@",
+    "tid": "MPF-8"
+  },
+  {
+    "last_merge_observed_at": null,
+    "pr": {
+      "pr": 9,
+      "repo": "acme/repo",
+      "url": "https://x/9"
+    },
+    "run_ended_at": "@TS@",
+    "tid": "MPF-9"
+  }
+]

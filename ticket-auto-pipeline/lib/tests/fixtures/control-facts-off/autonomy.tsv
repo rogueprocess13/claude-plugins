@@ -1,0 +1,22 @@
+# autonomy.sh with FLEET_CONTROL_FACTS unset, per log. Recorded by
+# test-control-facts-off-autonomy.sh --record; never edited by hand.
+# case	log_values	effective	recorded_rc	cli_out	cli_rc
+no-line	-	manual	1	manual	0
+missing-log	<missing>	manual	1	manual	0
+other-lines	<other>	manual	1	manual	0
+auto	auto	auto	0	auto	0
+semi-auto	semi-auto	semi-auto	0	semi-auto	0
+manual	manual	manual	0	manual	0
+auto-then-semi	auto,semi-auto	semi-auto	0	semi-auto	0
+semi-then-auto	semi-auto,auto	semi-auto	0	semi-auto	0
+manual-then-auto	manual,auto	manual	0	manual	0
+auto-then-manual	auto,manual	manual	0	manual	0
+auto-auto	auto,auto	auto	0	auto	0
+trailing-blank	auto\x20\t	auto	0	auto	0
+crlf	auto\r	auto	0	auto	0
+unknown-word	fully-auto	manual	0	manual	0
+empty-value		manual	0	manual	0
+pipe-in-value	auto|extra	manual	0	manual	0
+upper-case	AUTO	manual	0	manual	0
+auto-then-unknown	auto,bogus	manual	0	manual	0
+semi-then-semi	semi-auto,semi-auto	semi-auto	0	semi-auto	0

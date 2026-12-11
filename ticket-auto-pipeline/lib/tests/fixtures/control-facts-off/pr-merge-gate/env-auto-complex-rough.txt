@@ -1,0 +1,22 @@
+# pr-merge-gate.sh with FLEET_CONTROL_FACTS unset. Recorded by
+# test-control-facts-off-pr-merge-gate.sh --record; never edited by hand.
+# case: env-auto-complex-rough  skip: -  AUTONOMY: auto  log modes: auto  outcome labels: Rough  class: complex  epic merge policy: -  checks: pass  tree: clean  merge call: ok
+## exit
+3
+## stdout
+MERGE_RESULT=skipped
+MERGE_REASON=complex ticket (no merge policy) requires human merge
+
+✅ PR #12 passed review and is ready to merge, but requires a human: complex ticket (no merge policy) requires human merge.
+
+Merge it yourself once you're ready:
+gh pr merge 12 --repo acme/app --squash
+## stderr
+## log added
+@TS@|PR-REVIEW|merge-decision|start|Merge decision
+@TS@|PR-REVIEW|merge-decision|done|skipped: complex ticket (no merge policy) requires human merge
+## gh calls
+api repos/acme/app/issues/12/comments -f body=✅ PR #12 passed review and is ready to merge, but requires a human: complex ticket (no merge policy) requires human merge.
+
+Merge it yourself once you're ready:
+gh pr merge 12 --repo acme/app --squash

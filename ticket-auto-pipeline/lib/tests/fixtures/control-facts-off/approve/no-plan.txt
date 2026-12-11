@@ -1,0 +1,12 @@
+# approve.sh with no ledger directory and FLEET_CONTROL_FACTS unset. Recorded by
+# test-control-facts-off-approve.sh --record; never edited by hand.
+# case: no-plan  manifest: approve  plan: missing  log mode: semi-auto  risk: none  answer: tid  run: pty
+## manifest before
+{"blocked_by":[],"dispatch":false,"initiative":null,"stage":"Approve","type":null}
+## exit
+7
+## terminal
+ticket-approve: no plan artifact found for APF-1 (simple-fix.md in its ticket dir, or its openspec change dir). Run this from the tickets root. Nothing was recorded.
+## manifest after
+{"blocked_by":[],"dispatch":false,"initiative":null,"stage":"Approve","type":null}
+## outbox added

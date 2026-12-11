@@ -1,0 +1,25 @@
+# pr_feedback_check with FLEET_CONTROL_FACTS unset. Recorded by
+# test-control-facts-off-pr-feedback-check.sh --record; never edited by hand.
+# case	log	gh auth	state	comments	exit	stdout	log added	gh calls
+no-gh-auth	pr	fail	OPEN	old	0	NEXT=STEP_5	@TS@|META|pr-feedback-check|warn|gh unavailable — falling back to STEP_5	auth status
+no-pr-line	none	ok	OPEN	old	0	NEXT=STEP_5		auth status
+pr-not-a-number	nan	ok	OPEN	old	0	NEXT=STEP_5	@TS@|META|pr-feedback-check|warn|recorded PR number is not a number — falling back to STEP_5	auth status
+pr-with-hash	hash	ok	OPEN	old	0	NEXT=STEP_5		auth status;pr view 12 --repo acme/app --json state --jq .state;api user --jq .login;pr view 12 --repo acme/app --json comments
+repo-ambiguous	two-repos	ok	OPEN	old	0	NEXT=STEP_5	@TS@|META|pr-feedback-check|warn|repository of PR 12 not recorded — falling back to STEP_5	auth status
+no-pr-created	no-created	ok	OPEN	trusted-new	0	NEXT=STEP_5_5		auth status;pr view 12 --json state --jq .state;api user --jq .login;pr view 12 --json comments
+state-fails	pr	ok	FAIL	old	0	NEXT=STEP_5	@TS@|META|pr-feedback-check|warn|gh pr view failed — falling back to STEP_5	auth status;pr view 12 --repo acme/app --json state --jq .state
+merged	pr	ok	MERGED	old	0	NEXT=STEP_6		auth status;pr view 12 --repo acme/app --json state --jq .state
+closed	pr	ok	CLOSED	old	0	NEXT=STEP_6		auth status;pr view 12 --repo acme/app --json state --jq .state
+open-trusted-new	pr	ok	OPEN	trusted-new	0	NEXT=STEP_5_5		auth status;pr view 12 --repo acme/app --json state --jq .state;api user --jq .login;pr view 12 --repo acme/app --json comments
+open-untrusted-new	pr	ok	OPEN	untrusted-new	0	NEXT=STEP_5	@TS@|META|pr-feedback-check|info|ignored 1 comment(s) whose author is not OWNER, MEMBER or COLLABORATOR	auth status;pr view 12 --repo acme/app --json state --jq .state;api user --jq .login;pr view 12 --repo acme/app --json comments
+open-untrusted-new-twice	pr	ok	OPEN	untrusted-new	0	NEXT=STEP_5	@TS@|META|pr-feedback-check|info|ignored 1 comment(s) whose author is not OWNER, MEMBER or COLLABORATOR	auth status;pr view 12 --repo acme/app --json state --jq .state;api user --jq .login;pr view 12 --repo acme/app --json comments;auth status;pr view 12 --repo acme/app --json state --jq .state;api user --jq .login;pr view 12 --repo acme/app --json comments
+open-old-comments	pr	ok	OPEN	old	0	NEXT=STEP_5		auth status;pr view 12 --repo acme/app --json state --jq .state;api user --jq .login;pr view 12 --repo acme/app --json comments
+open-no-bot-comment	pr	ok	OPEN	no-bot	0	NEXT=STEP_5		auth status;pr view 12 --repo acme/app --json state --jq .state;api user --jq .login;pr view 12 --repo acme/app --json comments
+comments-fail	pr	ok	OPEN	FAIL	0	NEXT=STEP_5	@TS@|META|pr-feedback-check|warn|gh pr view comments failed — falling back to STEP_5	auth status;pr view 12 --repo acme/app --json state --jq .state;api user --jq .login;pr view 12 --repo acme/app --json comments
+comments-bad-json	pr	ok	OPEN	bad-json	0	NEXT=STEP_5	@TS@|META|pr-feedback-check|warn|gh pr view comments unreadable — falling back to STEP_5	auth status;pr view 12 --repo acme/app --json state --jq .state;api user --jq .login;pr view 12 --repo acme/app --json comments
+later-checkout-line	later	ok	OPEN	trusted-new	0	NEXT=STEP_5_5		auth status;pr view 12 --repo acme/app --json state --jq .state;api user --jq .login;pr view 12 --repo acme/app --json comments
+open-member-new	pr	ok	OPEN	member-new	0	NEXT=STEP_5_5		auth status;pr view 12 --repo acme/app --json state --jq .state;api user --jq .login;pr view 12 --repo acme/app --json comments
+open-collaborator-new	pr	ok	OPEN	collaborator-new	0	NEXT=STEP_5_5		auth status;pr view 12 --repo acme/app --json state --jq .state;api user --jq .login;pr view 12 --repo acme/app --json comments
+open-contributor-new	pr	ok	OPEN	contributor-new	0	NEXT=STEP_5	@TS@|META|pr-feedback-check|info|ignored 1 comment(s) whose author is not OWNER, MEMBER or COLLABORATOR	auth status;pr view 12 --repo acme/app --json state --jq .state;api user --jq .login;pr view 12 --repo acme/app --json comments
+open-actions-bot-last	pr	ok	OPEN	actions-bot	0	NEXT=STEP_5		auth status;pr view 12 --repo acme/app --json state --jq .state;api user --jq .login;pr view 12 --repo acme/app --json comments
+open-mixed-new	pr	ok	OPEN	mixed-new	0	NEXT=STEP_5_5	@TS@|META|pr-feedback-check|info|ignored 2 comment(s) whose author is not OWNER, MEMBER or COLLABORATOR	auth status;pr view 12 --repo acme/app --json state --jq .state;api user --jq .login;pr view 12 --repo acme/app --json comments
