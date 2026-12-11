@@ -6,22 +6,42 @@
 # Scope: the scripts on scripts/no-eval-source-control.txt (scripts fleetd
 # starts, and every script they source or run by name).
 #
-# Kinds of worker-written file:
+# Kinds of worker-written file (zone `worker` in
+# fleet-controller/fleetd/state_files.tsv):
 #   log        the pipeline log, or another per-ticket log a worker writes
-#              (activity, agent and Claude logs): `pipeline.log`, or a
-#              variable named like `$LOG_FILE`, `$log_file`, `$log`,
-#              `$plog`, `$<word>_log`
+#              (agent and Claude logs): `pipeline.log`, or a variable named
+#              like `$LOG_FILE`, `$log_file`, `$log`, `$plog`, `$<word>_log`
+#              (a name another kind owns, such as `$HB_LOG_FILE` or
+#              `$act_log`, is that kind's, not this one's)
 #   notes      `notes.md`, or `$notes`, `$notes_file`, `$notes_path`, ...
 #   outbox     `outbox.jsonl`, or `$outbox`, `$outbox_file`, ...
 #   heartbeat  `heartbeat.log`, `-heartbeat`, or `$HB_LOG_FILE`,
 #              `$hb_file`, `$HB_FILE`, `$hb_log_file`, `$hb_log`
+#   activity   `activity.log`, or `$act_log`, `$activity_log`, ...
+#   runs       `runs.jsonl`, or `$runs_file`, `$runs_jsonl`, `$RUNS_FILE`, ...
+#   output     the worker output capture `-gen<N>.json`, `.ndjson`,
+#              `.stderr`, or `$<word>capture`, `$stdout_file`, `$stderr_file`
+#              (the exit and hook records `-gen<N>-exit.json`,
+#              `-gen<N>-hook.json` are not it)
+#   manifest   a ticket or epic manifest: `epic/manifest.json`,
+#              `planner/manifest.json`, `tickets/.../manifest.json`, or
+#              `$manifest_path`, `$manifest_file`, `$epic_manifest`, ...
+# Worker-zone files left out, on purpose: `*-trajectory.jsonl` (not read for
+# a decision), planner feedback `initiatives/*/feedback/*.json` (a fleet
+# script writes it), the scratch files `ticket-auto-*-ctx.txt`,
+# `-spawn-meta.txt` (fleetd or a pipeline script writes them) and
+# `ticket-auto-*-env.sh` (read only through `ticket_env_read`, which
+# test-no-eval-source.sh holds), and the log-dir anchor (one line, read
+# through lib/log-dir.sh). A later phase that moves one of them adds a kind.
 #
 # A line is a read of a kind when, outside a comment and a heredoc body, it
 # names the kind and runs a reading command (grep, awk, sed, cat, tail, head,
 # cut, wc, jq, sort, uniq, tac, a checksum, cmp, diff, python3), or redirects
 # input from the kind (`< "$log"`). An output redirection (`>`, `>>`) is a
 # write and is removed first; `basename` and `dirname` of a path read
-# nothing. One line counts once per kind.
+# nothing. A comment starts at a `#` after a blank or `;` that is not in
+# quotes; a `<<` in quotes, after a comment mark or inside `(( ))` starts no
+# heredoc. One line counts once per kind.
 #
 # scripts/bash-worker-reads-baseline.tsv holds the count per file and kind,
 # with a class:
@@ -50,8 +70,11 @@
 # in a variable of another name (`"$f"`, `"$1"`), a read inside a function
 # the file calls with the path as an argument (the callee is counted, if it
 # is on the list), a read in python or awk text of another file, and a read
-# whose command and path sit on different lines are not seen. A drift guard,
-# not a security control.
+# whose command and path sit on different lines are not seen. A read through
+# a helper (`_last_entry_age_secs "$act_log"`, `get_ticket_manifest_field`)
+# is counted once, in the helper, however many callers it has: the counts
+# are a floor, not the number of reads. A drift guard, not a security
+# control.
 #
 # Usage: bash test-bash-worker-reads.sh [--counts | --lines | test_name_filter]
 #   --counts   print `file<TAB>kind<TAB>count` for the tree as it is
@@ -94,13 +117,67 @@ _scan() {
           if (n[k] > 0) printf "%s\t%d\n", k, n[k]
         }
       }
+      # inq(s, pos) — 1 when character pos of s is inside a quoted string or
+      # after a comment mark; a command substitution inside double quotes is
+      # code again. The same function as in test-no-eval-source.sh.
+      function inq(s, pos,   i, c, sp, prev) {
+        sp = 1; ctx[1] = "n"; dep[1] = 0; prev = " "
+        for (i = 1; i < pos; i++) {
+          c = substr(s, i, 1)
+          if (ctx[sp] == "s") { if (c == "\047") sp--; prev = c; continue }
+          if (c == "\\") { i++; prev = "x"; continue }
+          if (ctx[sp] == "d") {
+            if (c == "\"") sp--
+            else if (c == "$" && substr(s, i + 1, 1) == "(") { sp++; ctx[sp] = "n"; dep[sp] = 0; i++ }
+            else if (c == "`") { sp++; ctx[sp] = "b" }
+            prev = c
+            continue
+          }
+          if (ctx[sp] == "b" && c == "`") { sp--; prev = c; continue }
+          if (c == "\"") { sp++; ctx[sp] = "d" }
+          else if (c == "\047") { sp++; ctx[sp] = "s" }
+          else if (c == "`") { sp++; ctx[sp] = "b" }
+          else if (c == "(") dep[sp]++
+          else if (c == ")") { if (dep[sp] > 0) dep[sp]--; else if (sp > 1) sp-- }
+          else if (c == "#" && (prev == " " || prev == "\t" || prev == ";") && sp == 1) return 1
+          prev = c
+        }
+        return (ctx[sp] == "d" || ctx[sp] == "s")
+      }
+      # arith(s, pos) — 1 when pos sits inside an unclosed `((` (arithmetic,
+      # where `<<` is a shift, not a heredoc).
+      function arith(s, pos,   pre, o, c) {
+        pre = substr(s, 1, pos - 1)
+        o = gsub(/[(][(]/, "", pre)
+        pre = substr(s, 1, pos - 1)
+        c = gsub(/[)][)]/, "", pre)
+        return (o > c)
+      }
+      # uncomment(s) — s up to its first comment mark that is code: a `#`
+      # after a blank or `;`, outside quotes (`$#`, `${#a}` are not marks).
+      function uncomment(s,   i, c) {
+        for (i = 2; i <= length(s); i++) {
+          c = substr(s, i - 1, 1)
+          if (substr(s, i, 1) == "#" && (c == " " || c == "\t" || c == ";") && !inq(s, i)) return substr(s, 1, i - 1)
+        }
+        return s
+      }
       BEGIN {
-        NK = split("log notes outbox heartbeat", K, " ")
+        NK = split("log notes outbox heartbeat activity runs output manifest", K, " ")
         E = "([^A-Za-z0-9_]|$)"
         RE["log"] = "(pipeline[.]log([\"\047 \t;)]|$)|[$][{]?_?[A-Za-z0-9_]*(LOG_FILE|log_file)" E "|[$][{]?(log|plog|_?[a-z]+_log)" E ")"
         RE["notes"] = "(notes[.]md|[$][{]?_?[A-Za-z0-9_]*(notes|NOTES)(_file|_FILE|_path|_PATH|_md|_MD)?" E ")"
         RE["outbox"] = "(outbox[.]jsonl|[$][{]?_?[A-Za-z0-9_]*(outbox|OUTBOX)(_file|_FILE|_path|_PATH)?" E ")"
         RE["heartbeat"] = "(heartbeat[.]log|-heartbeat|[$][{]?_?[A-Za-z0-9_]*(HB_LOG_FILE|hb_file|HB_FILE|hb_log_file|hb_log)" E ")"
+        RE["activity"] = "(activity[.]log|[$][{]?_?[A-Za-z0-9_]*(act_log|activity_log|ACTIVITY_LOG|activity_file|ACTIVITY_FILE)" E ")"
+        RE["runs"] = "(runs[.]jsonl|[$][{]?_?[A-Za-z0-9_]*(runs|RUNS)(_file|_FILE|_path|_PATH|_jsonl|_JSONL)" E ")"
+        RE["output"] = "(-gen[^ \t\"\047/]*[.](json|ndjson|stderr)|[$][{]?_?[A-Za-z0-9_]*(capture|CAPTURE|stdout_file|STDOUT_FILE|stderr_file|STDERR_FILE)" E ")"
+        RE["manifest"] = "((epic|planner|tickets/[^ \t\"\047]*)/manifest[.]json|[$][{]?_?[A-Za-z0-9_]*(manifest_path|manifest_file|MANIFEST_PATH|MANIFEST_FILE|epic_manifest|ticket_manifest|EPIC_MANIFEST|TICKET_MANIFEST)" E ")"
+        # Names another kind owns, removed before the log kind is matched (a
+        # `$HB_LOG_FILE` or `$act_log` is not the pipeline log).
+        OWNED = "[$][{]?_?[A-Za-z0-9_]*(HB_LOG_FILE|hb_log_file|hb_log|act_log|activity_log|ACTIVITY_LOG)" E
+        # Exit and hook records sit beside the output capture; they are not it.
+        NOTOUT = "-gen[^ \t\"\047/]*-(exit|hook)[.]json"
         RD = "(^|[^A-Za-z0-9_.-])(grep|egrep|fgrep|awk|gawk|sed|cat|tail|head|cut|wc|jq|sort|uniq|tac|md5sum|sha256sum|cksum|cmp|diff|python3)([ \t]|$)"
       }
       FNR == 1 { flush(last); last = FILENAME; hd = ""; split("", seen) }
@@ -114,23 +191,27 @@ _scan() {
       {
         orig = $0
         line = $0
-        # A heredoc body is text: skipped up to its end word.
+        # A heredoc body is text: skipped up to its end word. A `<<` inside
+        # quotes, after a comment mark or in arithmetic starts none.
         h = line
         gsub(/<<</, "   ", h)
-        if (match(h, /<<-?[ \t]*["\047\\]?[A-Za-z_][A-Za-z0-9_]*/)) {
+        if (match(h, /<<-?[ \t]*["\047\\]?[A-Za-z_][A-Za-z0-9_]*/) && !inq(line, RSTART) && !arith(line, RSTART)) {
           hd = substr(h, RSTART, RLENGTH)
           hdstrip = (hd ~ /^<<-/)
           sub(/^<<-?[ \t]*["\047\\]?/, "", hd)
         }
-        sub(/[ \t]#[ \t].*$/, "", line)
+        line = uncomment(line)
         # Writes and path arithmetic read nothing.
         gsub(/[0-9&]?>>?[ \t]*("[^"]*"|[^ \t;|&)]+)/, " ", line)
         gsub(/(basename|dirname)[ \t]+("[^"]*"|[^ \t;|&)]+)/, " ", line)
         isread = (line ~ RD)
         for (i = 1; i <= NK; i++) {
           k = K[i]
-          if (isread && line ~ RE[k]) hit(k)
-          else if (match(line, "<[ \t]*\"?" RE[k])) hit(k)
+          t = line
+          if (k == "log") gsub(OWNED, " ", t)
+          else if (k == "output") gsub(NOTOUT, " ", t)
+          if (isread && t ~ RE[k]) hit(k)
+          else if (match(t, "<[ \t]*\"?" RE[k])) hit(k)
         }
       }
       END { flush(last) }
@@ -194,7 +275,7 @@ test_rows_are_well_formed() {
     {
       w = sprintf("    line %d (%s %s): ", NR, $1, $2)
       if (NF != 6) { print w "needs 6 tab-separated columns: path, kind, count, class, owner, reason"; next }
-      if ($2 !~ /^(log|notes|outbox|heartbeat)$/) print w "kind must be log, notes, outbox or heartbeat"
+      if ($2 !~ /^(log|notes|outbox|heartbeat|activity|runs|output|manifest)$/) print w "kind must be log, notes, outbox, heartbeat, activity, runs, output or manifest"
       if ($3 !~ /^[1-9][0-9]*$/) print w "count must be a whole number above 0 (remove a row at 0)"
       if ($4 == "decides") { if ($5 !~ /^phase-[0-9]+$/) print w "a decides row names its owner phase (phase-N)" }
       else if ($4 == "display") { if ($5 != "-") print w "a display row has owner -" }
@@ -314,6 +395,15 @@ grep -A3 '## Complexity' "$dir/notes.md"
 jq -r '.seq' "$outbox"
 grep -c 'loop' "$hb_file"
 awk 'END { print NR }' "${FLEET_PIPELINE_LOG_DIR}/T-1-pipeline.log"
+grep -q '|heartbeat|pipeline-start|' "$HB_LOG_FILE"
+awk -F'|' '$1 >= s' "$act_log" | wc -l
+jq -e '.kind == "run"' "$runs_file"
+tail -c 100 "$sd/${tid}-gen${g}.stderr"
+jq -r '.stage' "$manifest_path"
+grep -c 'a # b' "$notes"
+echo "a <<EOF here"
+n=$(( 1 << shift ))
+jq -r '.seq' "$outbox_file"
 EOF
   cat >"$_T/s/scripts/b.sh" <<'EOF'
 # grep '|META|' "$LOG_FILE" in a comment
@@ -325,10 +415,14 @@ cat <<MSG
 grep -q x "$LOG_FILE"
 MSG
 [ -f "$LOG_FILE" ] && echo here
+x=1 #grep -q x "$LOG_FILE"
+ls "$d"; #cat "$notes"
+f=$(ls "$sd/${tid}"-gen*-exit.json | tail -1)
 EOF
   local got want
   got=$(ROOT="$_T/s" _scan count scripts/a.sh scripts/b.sh)
-  want=$(printf 'scripts/a.sh\tlog\t3\nscripts/a.sh\tnotes\t2\nscripts/a.sh\toutbox\t1\nscripts/a.sh\theartbeat\t1')
+  want=$(printf 'scripts/a.sh\t%s\n' 'log\t3' 'notes\t3' 'outbox\t2' 'heartbeat\t2' 'activity\t1' 'runs\t1' 'output\t1' 'manifest\t1')
+  want=$(printf '%b' "$want")
   [ "$got" = "$want" ] || {
     printf '    got:\n%s\n    want:\n%s\n' "$got" "$want"
     return 1
@@ -396,7 +490,7 @@ _run "baseline rows are well formed" test_rows_are_well_formed
 _run "counts match the baseline" test_counts_match_the_baseline
 _run "the baseline only shrinks against the base ref" test_baseline_only_shrinks_against_the_base_ref
 if [ -z "${BASH_WORKER_READS_ROOT:-}" ]; then
-  _run "scanner finds each kind, and not writes, comments or heredocs" test_scanner_finds_each_kind
+  _run "scanner finds each kind, and not writes, comments, heredocs, a quoted or arithmetic <<" test_scanner_finds_each_kind
   _run "scanner counts each file on its own" test_scanner_counts_each_file_on_its_own
   _run "a new read fails and names the file and line" test_a_new_read_fails_and_names_the_line
   _run "the base-ref check needs an allow-growth line" test_base_ref_check_needs_allow_growth
