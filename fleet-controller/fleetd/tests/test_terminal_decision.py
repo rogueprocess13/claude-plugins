@@ -225,6 +225,33 @@ class Cli(unittest.TestCase):
         self.assertEqual((code, out, err), (0, '', ''))
         self.assertFalse(os.path.exists(os.path.join(self.tmp, 'absent')))
 
+    def test_no_ledger_directory_is_silent_even_for_an_agent(self):
+        # Checked before the terminal: with the flag off approve.sh's call
+        # is a no-op whoever runs it.
+        for environ, opener in (({'FLEET_WORKER_PID': MARK}, Pty(self).opener),
+                                ({}, no_tty)):
+            code, out, err = self.run_main(
+                os.path.join(self.tmp, 'absent'), environ, opener)
+            self.assertEqual((code, out, err), (0, '', ''))
+
+    def test_a_root_that_is_a_link_fails_out_loud(self):
+        real = os.path.join(self.tmp, 'real')
+        os.mkdir(real)
+        link = os.path.join(self.tmp, 'link')
+        os.symlink(real, link)
+        code, out, _ = self.run_main(link, {}, Pty(self).opener)
+        self.assertEqual(code, 1)
+        self.assertEqual(
+            out, 'TERMINAL_DECISION=failed\nCODE=LEDGER_ROOT_REFUSED\n')
+        self.assertEqual(os.listdir(real), [])
+
+    def test_a_root_that_is_a_file_fails_out_loud(self):
+        path = os.path.join(self.tmp, 'file')
+        Path(path).write_text('x')
+        code, out, _ = self.run_main(path, {}, Pty(self).opener)
+        self.assertEqual(code, 1)
+        self.assertIn('LEDGER_ROOT_REFUSED', out)
+
     def test_a_ledger_directory_records(self):
         root = os.path.join(self.tmp, 'ledger')
         os.mkdir(root)

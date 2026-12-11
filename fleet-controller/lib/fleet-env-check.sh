@@ -312,8 +312,11 @@ if [ "${FLEET_CONTROL_FACTS:-false}" != "true" ]; then
 elif [ -z "$_cf_py" ] || ! command -v python3 &>/dev/null; then
   _var "CONTROL_FACTS" "warn" "on" "env" "the check did not run (fleetd/control_facts_flag.py or python3 not found); fleetd checks the flag itself at start"
 else
-  _cf_out=$(python3 "$_cf_py" refusals 2>/dev/null) || true
-  if [ -z "$_cf_out" ]; then
+  _cf_rc=0
+  _cf_out=$(python3 "$_cf_py" refusals 2>/dev/null) || _cf_rc=$?
+  if [ -z "$_cf_out" ] && [ "$_cf_rc" -ne 0 ]; then
+    _var "CONTROL_FACTS" "warn" "on" "env" "the check did not run (exit $_cf_rc with no answer); fleetd checks the flag itself at start"
+  elif [ -z "$_cf_out" ]; then
     _var "CONTROL_FACTS" "ok" "on" "env" "phase dispatch on, pipeline at or above the flag's minimum (requires-flags.tsv); not a security boundary (one Linux user)"
   else
     while IFS=$'\t' read -r _cf_code _cf_setting _cf_msg; do
@@ -352,8 +355,11 @@ if [ -z "${FLEET_SCRIPT_ROOT:-}" ]; then
 elif [ -z "$_sr_py" ] || ! command -v python3 &>/dev/null; then
   _var "SCRIPT_ROOT" "warn" "set" "env" "the check did not run (fleetd/helper.py or python3 not found); fleetd checks the setting itself at start"
 else
-  _sr_out=$(python3 "$_sr_py" script-root 2>/dev/null) || true
-  if [ -z "$_sr_out" ]; then
+  _sr_rc=0
+  _sr_out=$(python3 "$_sr_py" script-root 2>/dev/null) || _sr_rc=$?
+  if [ -z "$_sr_out" ] && [ "$_sr_rc" -ne 0 ]; then
+    _var "SCRIPT_ROOT" "warn" "set" "env" "the check did not run (exit $_sr_rc with no answer); fleetd checks the setting itself at start"
+  elif [ -z "$_sr_out" ]; then
     _sr_trust=$(python3 "$_sr_py" script-root-trust 2>/dev/null) || true
     if [ -n "$_sr_trust" ]; then
       _var "SCRIPT_ROOT" "warn" "set" "env" "$_sr_trust"

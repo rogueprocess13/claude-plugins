@@ -21,6 +21,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
 from fleetd import __main__ as main_mod  # noqa: E402
 from fleetd import control_facts_flag as cf  # noqa: E402
+from fleetd import control_state as cs  # noqa: E402
+from fleetd import script_root  # noqa: E402
+from fleetd.tests import test_script_root as tsr  # noqa: E402
 from fleetd import supervisor as sup_mod  # noqa: E402
 
 FLEET = Path(__file__).resolve().parent.parent.parent
@@ -38,8 +41,9 @@ def on(**extra):
 class _Tmp(unittest.TestCase):
 
     def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp(prefix='cf-flag-'))
-        self.addCleanup(lambda: subprocess.run(['rm', '-rf', str(self.tmp)]))
+        holder = tempfile.TemporaryDirectory(prefix='cf-flag-')
+        self.addCleanup(holder.cleanup)
+        self.tmp = Path(holder.name).resolve()
         self.requires = self.tmp / 'requires-flags.tsv'
         self.write_requires('0.204.0')
 
@@ -102,6 +106,49 @@ class FlagOff(_Tmp):
         with redirect_stderr(err):
             main_mod.control_facts_gate(env, self.requires, lambda: '0.204.0')
         self.assertEqual(err.getvalue(), '')
+
+    def test_f15_every_start_gate_passes_with_the_flag_off(self):
+        # Design D1 / F15 in full: the flag's minimum raised above the
+        # installed pipeline, a complete script root built from the older
+        # pipeline (no lib/control-facts.sh) and a usable control
+        # directory. With the flag off the script-root gate, the flag's
+        # gate and the control-state gate all let the start go on.
+        self.addCleanup(os.umask, os.umask(0o077))
+        self.write_requires('99.0.0')
+        root = self.tmp / 'root'
+        tsr._plant(root, 'x')
+        tsr._complete(root)
+        self.assertFalse((root / cf.FACTS_LIB).exists())
+        for name in ('state', 'logs', 'repos'):
+            (self.tmp / name).mkdir()
+        env = {
+            'FLEET_SCRIPT_ROOT': str(root),
+            cs.CONTROL_SETTING: f'{self.tmp}/ctl',
+            cs.EXCHANGE_SETTING: f'{self.tmp}/xch',
+            cs.LOG_SETTING: f'{self.tmp}/logs',
+            'REPOS_ROOT': f'{self.tmp}/repos',
+            'FLEET_PHASE_DISPATCH_ENABLE': 'true',
+        }
+        err = io.StringIO()
+        with mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch.object(cs, '_protected_hardlinks',
+                                  return_value='1'), \
+                mock.patch.object(script_root, 'trust_warning',
+                                  return_value=None), \
+                redirect_stderr(err):
+            main_mod.script_root_gate(env)
+            main_mod.control_facts_gate(env, self.requires,
+                                        lambda: '0.204.0')
+            state = main_mod.control_state_gate(
+                str(self.tmp / 'state'), env,
+                requires=lambda: [('ticket-auto-pipeline', 'ok')])
+        self.assertEqual(err.getvalue(), '')
+        self.assertEqual(Path(state), self.tmp / 'ctl')
+        # The same layout with the flag on is refused by the flag alone.
+        found = cf.refusals(dict(env, FLEET_CONTROL_FACTS='true'),
+                            self.requires, lambda: '0.204.0')
+        self.assertEqual([c for c, _, _ in found],
+                         [cf.PIPELINE_TOO_OLD, cf.ROOT_STALE])
 
     def test_stale_root_with_the_flag_off_is_not_refused(self):
         root = self.root(version='0.100.0', facts=False)
@@ -343,20 +390,27 @@ class Health(unittest.TestCase):
         self.assertIn("if state.get('control_facts') is not None:", text)
 
 
-def _clean_env(**extra):
-    env = {'PATH': '/usr/bin:/bin', 'HOME': tempfile.mkdtemp(prefix='cf-h-'),
-           'CI': 'true'}
+def _clean_env(home, **extra):
+    env = {'PATH': '/usr/bin:/bin', 'HOME': str(home), 'CI': 'true'}
     env.update(extra)
     return env
 
 
-class Cli(unittest.TestCase):
+class _Home(unittest.TestCase):
+
+    def setUp(self):
+        holder = tempfile.TemporaryDirectory(prefix='cf-h-')
+        self.addCleanup(holder.cleanup)
+        self.home = Path(holder.name)
+
+
+class Cli(_Home):
     SCRIPT = FLEET / 'fleetd' / 'control_facts_flag.py'
 
     def run_cli(self, *args, **env):
         return subprocess.run([sys.executable, str(self.SCRIPT), *args],
                               capture_output=True, text=True,
-                              env=_clean_env(**env), timeout=60)
+                              env=_clean_env(self.home, **env), timeout=60)
 
     def test_off_prints_nothing(self):
         done = self.run_cli('refusals')
@@ -376,16 +430,17 @@ class Cli(unittest.TestCase):
         self.assertEqual(self.run_cli().returncode, 2)
 
 
-class EnvCheckRows(unittest.TestCase):
+class EnvCheckRows(_Home):
     """The env check prints one CONTROL_FACTS row with the flag off and the
     refusal rows plus a home-copy row with it on."""
 
     def run_check(self, **env):
-        project = Path(tempfile.mkdtemp(prefix='cf-proj-'))
+        project = self.home / 'project'
+        project.mkdir(exist_ok=True)
         done = subprocess.run(
             ['bash', str(FLEET / 'lib' / 'fleet-env-check.sh'), str(project)],
             capture_output=True, text=True, timeout=120,
-            env=_clean_env(TICKET_LIB_SYNC_CHECK='off', **env))
+            env=_clean_env(self.home, TICKET_LIB_SYNC_CHECK='off', **env))
         return [line for line in done.stdout.splitlines()
                 if line.startswith('CONTROL_FACTS')]
 
@@ -403,7 +458,34 @@ class EnvCheckRows(unittest.TestCase):
                               if r.startswith('CONTROL_FACTS_HOME_LIB|')]), 1)
 
 
-class FlagOffImportsNoLedger(unittest.TestCase):
+class EnvCheckCrash(_Home):
+    """A check that crashes with no answer is a `warn` row, never `ok`."""
+
+    def test_a_crashing_check_is_not_ok(self):
+        stub = self.home / 'bin'
+        stub.mkdir()
+        (stub / 'python3').write_text('#!/bin/sh\nexit 3\n')
+        (stub / 'python3').chmod(0o755)
+        project = self.home / 'project'
+        project.mkdir()
+        env = _clean_env(self.home, TICKET_LIB_SYNC_CHECK='off',
+                         FLEET_CONTROL_FACTS='true',
+                         FLEET_SCRIPT_ROOT=str(self.home / 'root'))
+        env['PATH'] = f'{stub}:/usr/bin:/bin'
+        done = subprocess.run(
+            ['bash', str(FLEET / 'lib' / 'fleet-env-check.sh'), str(project)],
+            capture_output=True, text=True, timeout=120, env=env)
+        rows = done.stdout.splitlines()
+        facts = [r for r in rows if r.startswith('CONTROL_FACTS|')]
+        self.assertEqual(len(facts), 1, rows)
+        self.assertTrue(facts[0].startswith('CONTROL_FACTS|warn|on|'), facts)
+        self.assertIn('did not run', facts[0])
+        root = [r for r in rows if r.startswith('SCRIPT_ROOT|')]
+        self.assertEqual(len(root), 1, rows)
+        self.assertTrue(root[0].startswith('SCRIPT_ROOT|warn|set|'), root)
+
+
+class FlagOffImportsNoLedger(_Home):
     """Task 1.6: fleetd's entry modules with the flag off load no ledger
     module, in a fresh interpreter with a cleaned environment."""
 
@@ -418,7 +500,7 @@ class FlagOffImportsNoLedger(unittest.TestCase):
                 % (str(FLEET), self.LEDGER))
         done = subprocess.run([sys.executable, '-c', code],
                               capture_output=True, text=True, timeout=120,
-                              env=_clean_env(FLEET_CONTROL_FACTS='false'))
+                              env=_clean_env(self.home, FLEET_CONTROL_FACTS='false'))
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(done.stdout.strip(), '')
 

@@ -19,9 +19,11 @@ change, which also adds how the ledger directory is found):
         --root LEDGER_DIR --ticket-dir DIR --plan simple-fix|openspec \\
         [--change-dir DIR]
 
-    Exit 0: recorded (or no ledger directory: nothing done, nothing
-    printed). 4: not a person at a terminal. 1: not recorded (one
-    `TERMINAL_DECISION=failed` line with the code). 2: usage.
+    Exit 0: recorded, or `--root` does not exist (the flag off: nothing
+    done, nothing printed, checked before anything else). 4: not a
+    person at a terminal. 1: not recorded (one `TERMINAL_DECISION=failed`
+    line with the code; a root that is a link or not a directory is
+    `LEDGER_ROOT_REFUSED`). 2: usage.
 
 **It is not a security boundary.** fleetd, its workers and the person
 are one Linux user. A process that unsets the three names and runs this
@@ -160,13 +162,19 @@ def decide(ledger, ticket, type_, compute, question, options, answer,
 
 
 def _plan_approval(args, out):
+    root = Path(args.root)
+    # No ledger directory (the flag off): nothing to record, nothing said,
+    # whoever runs it (design D5). Checked first, so it is always silent.
+    if not os.path.lexists(root):
+        return 0
+    # A root that is there and cannot be used is a failure, never silence.
+    if root.is_symlink() or not root.is_dir():
+        out.write('TERMINAL_DECISION=failed\nCODE=LEDGER_ROOT_REFUSED\n')
+        return 1
     problem = terminal_check()
     if problem is not None:
         print(f'terminal_decision: {problem}', file=sys.stderr)
         return NO_TERMINAL
-    root = Path(args.root)
-    if not root.is_dir() or root.is_symlink():
-        return 0  # no ledger directory: nothing to record, nothing said
     sources = cid.PlanSources(args.ticket_dir, args.plan, args.change_dir)
     ledger = lg.Ledger(str(root), log=lambda line: None)
     outcome = decide(

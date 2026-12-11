@@ -652,9 +652,11 @@ For the `fetch` schemes the display is the canonical JSON of the facts.
   lines)` reads one line from the terminal, never stdin (0 confirmed, 4
   no terminal, 6 another answer). CLI `terminal_decision.py
   plan-approval --ticket --root --ticket-dir --plan simple-fix|openspec
-  [--change-dir]`: exit 4 in an agent context or without a terminal;
-  exit 0 and no output when `--root` is not a directory (no ledger, the
-  flag off); else `TERMINAL_DECISION=recorded` and `CONTENT_ID=…` (exit
+  [--change-dir]`: exit 0 and no output when `--root` does not exist
+  (no ledger, the flag off), checked first; `TERMINAL_DECISION=failed`
+  and `CODE=LEDGER_ROOT_REFUSED` (exit 1) for a root that is a link or
+  not a directory; exit 4 in an agent context or without a terminal;
+  else `TERMINAL_DECISION=recorded` and `CONTENT_ID=…` (exit
   0) or `TERMINAL_DECISION=failed` and `CODE=…` (exit 1). Not a
   protection: a process that opens its own pseudo-terminal passes.
 
