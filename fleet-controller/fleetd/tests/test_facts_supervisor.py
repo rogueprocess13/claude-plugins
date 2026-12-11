@@ -156,6 +156,51 @@ class FlagOn(unittest.TestCase):
             self.assertGreaterEqual(h.rec.health()['pending'], 1)
 
 
+class Restarts(unittest.TestCase):
+
+    def test_an_adopted_worker_reaped_gets_its_late_spawn_record(self):
+        # S1: a worker started by the fleetd before this one, adopted at
+        # start, exits; its spawn record never got written.
+        complexity, _script = ct.scenarios()['auto-simple']
+        with FactsHarness(complexity) as h:
+            sup_mod._store_record_position(str(h.state_dir), ct.TID,
+                                           'STEP_4', source='dispatch')
+            h.sup._children.add(tid=ct.TID, pid=2 ** 22 + 12345,
+                                generation=5, reason='dispatched',
+                                adopted=True)
+            h.sup.poll_adopted_workers()
+            h.drain()
+            spawns = [r for r in h.records() if r['kind'] == 'policy'
+                      and r['type'] == 'phase-spawn']
+            self.assertEqual([(r['position'], r['generation'],
+                               r['ext'].get('late')) for r in spawns],
+                             [('STEP_4', 5, True)])
+
+    def test_a_failed_start_leaves_nothing_behind(self):
+        # S5: the recorder is built, then its start fails.
+        complexity, _script = ct.scenarios()['auto-simple']
+        with FactsHarness(complexity, flag=False) as h:
+            h.sup._control_facts = True
+            from fleetd import facts as facts_mod
+            with mock.patch.object(facts_mod.Recorder, 'start',
+                                   side_effect=RuntimeError('boom')):
+                self.assertIsNone(h.sup.control_facts_start(threaded=False))
+            self.assertIsNone(h.sup._facts)
+            self.assertIsNone(sup_mod._CONTROL_FACTS_DIR)
+            self.assertNotIn('FLEET_CONTROL_FACTS_DIR', os.environ)
+
+    def test_a_rule_mismatch_notice_is_posted_from_the_main_thread(self):
+        # S9: the recorder queues it; `_facts_health` posts it.
+        complexity, _script = ct.scenarios()['auto-simple']
+        with FactsHarness(complexity) as h:
+            h.rec._notices.append((ct.TID, 'text'))
+            posted = []
+            with mock.patch.object(h.sup, '_notify_control',
+                                   lambda t, x: posted.append((t, x))):
+                h.sup._facts_health()
+            self.assertEqual(posted, [(ct.TID, 'text')])
+
+
 class FlagOff(unittest.TestCase):
 
     def test_nothing_is_recorded_and_no_name_is_set(self):

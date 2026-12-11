@@ -100,8 +100,17 @@ PR_STEPS = ('STEP_4_5', 'PR_ITERATE')
 # Steps at or before the entry gate: a spawn there checks no plan approval.
 BEFORE_GATE = ('STEP_1', 'STEP_1_5', 'STEP_2', 'STEP_2_2', 'STEP_2_5',
                'STEP_3', 'STEP_3_5')
+# Steps before the first entry gate: class and questions are not recorded
+# from their boundaries (D3: both start at the first entry gate). What the
+# appraisal writes and changes before the gate is its draft.
+PRE_GATE = ('STEP_1', 'STEP_1_5', 'STEP_2', 'STEP_2_2')
+# Terminal outcomes: only `done` ends an epoch (D3a). `stopped` (a
+# failure, a gate-stop) is recorded and changes no epoch.
+OUTCOME_DONE = 'done'
+OUTCOME_STOPPED = 'stopped'
 
 VALUE_LIMIT = 16 * 1024           # bytes of one fact's `value` (D2)
+FILE_VALUE_LIMIT = 512            # characters of one facts-file value
 QUESTION_TEXT_LIMIT = 1024        # characters of one stored question
 QUESTION_MIN = 12                 # a prefix match needs this many characters
 OUTCOME_LIMIT = 64                # distinct outcome labels kept
@@ -578,8 +587,9 @@ def gather(log_lines=None, notes=None, step='', bracket=None, explicit='',
            preamble_mode='', whole=False):
     """What one boundary saw, as an observation dict (only the keys it
     could read). `log_lines` is the whole log, `bracket` the lines of the
-    reaped worker's bracket, `notes` notes.md as bytes. `whole` takes the
-    pull requests of the whole log (a baseline)."""
+    reaped worker's bracket, `notes` notes.md as bytes. `whole` also reads
+    the pull requests of the whole log, as `prs_baseline`, which the
+    recorder takes only for a ticket with no facts in its epoch."""
     obs = {}
     mode = ''
     if log_lines is not None:
@@ -587,13 +597,16 @@ def gather(log_lines=None, notes=None, step='', bracket=None, explicit='',
         labels = outcome_labels(log_lines)
         if labels:
             obs['outcomes'] = labels
-        prs = None
         if whole:
-            prs = pr_pairs(log_lines)
-        elif bracket is not None and step in PR_STEPS:
+            # Taken only as a true baseline (no facts in the epoch yet);
+            # the recorder drops it otherwise (D3a).
+            whole_prs = pr_pairs(log_lines)
+            if whole_prs:
+                obs['prs_baseline'] = [list(pair) for pair in whole_prs]
+        if bracket is not None and step in PR_STEPS:
             prs = pr_pairs(bracket)
-        if prs:
-            obs['prs'] = [list(pair) for pair in prs]
+            if prs:
+                obs['prs'] = [list(pair) for pair in prs]
     for value in (explicit, preamble_mode):
         if value:
             mode = stricter_mode(mode, _as_mode(value))
@@ -622,8 +635,9 @@ class TicketFacts:
         self.outcomes = []
         self.prs = []              # [(repo, number)]
         self.policy_plan = None    # content id of the latest policy approval
-        self.terminal_gen = None   # generation of the epoch's terminal
+        self.terminal_gen = None   # generation of the epoch's `done`
         self.recorded = False      # any fact in this epoch
+        self.gate_seen = False     # class and questions are recorded
 
     def has_facts(self):
         return self.recorded
@@ -705,6 +719,8 @@ class FactsIndex:
             return
         facts.recorded = True
         fact, value = ext['fact'], ext['value']
+        if fact in (FACT_CLASS, FACT_QUESTIONS):
+            facts.gate_seen = True
         if fact == FACT_MODE:
             facts.mode = stricter_mode(facts.mode, value)
         elif fact == FACT_CLASS:
@@ -726,6 +742,10 @@ class FactsIndex:
                 facts.prs.append(pair)
 
     def apply_terminal(self, ext):
+        """Only a `done` terminal ends the epoch (D3a); a `stopped` one is
+        a record and nothing more."""
+        if ext.get('outcome') != OUTCOME_DONE:
+            return
         facts = self._epoch(ext['ticket'], ext['epoch'])
         if facts is not None:
             facts.terminal_gen = ext['generation']
@@ -744,7 +764,22 @@ FILE_NAMES = (
 
 def _one_line(value):
     text = '' if value is None else str(value)
-    return re.sub(r'[^\x21-\x7e]', '', text)[:512]
+    return re.sub(r'[^\x21-\x7e]', '', text)[:FILE_VALUE_LIMIT]
+
+
+def _join_whole(items):
+    """Comma-joined items that fit the value limit, dropping whole items
+    from the end (never cutting one: `o/a:123` must not read `o/a:12`)."""
+    out = []
+    size = 0
+    for item in items:
+        item = re.sub(r'[^\x21-\x7e]', '', str(item)).replace(',', '')
+        extra = len(item) + (1 if out else 0)
+        if size + extra > FILE_VALUE_LIMIT:
+            break
+        out.append(item)
+        size += extra
+    return ','.join(out)
 
 
 def render(facts=None, state=STATE_OK, rev=0, generation=None,
@@ -768,10 +803,10 @@ def render(facts=None, state=STATE_OK, rev=0, generation=None,
             'CONTROL_MODE': facts.mode,
             'CONTROL_CLASS': facts.cls,
             'CONTROL_OPEN_UNRELEASED': str(facts.open_unreleased()),
-            'CONTROL_OUTCOMES': ','.join(facts.outcomes),
+            'CONTROL_OUTCOMES': _join_whole(facts.outcomes),
             # `owner/repo:number`, comma-separated.
-            'CONTROL_PRS': ','.join(f'{repo}:{number}'
-                                    for repo, number in facts.prs),
+            'CONTROL_PRS': _join_whole(f'{repo}:{number}'
+                                       for repo, number in facts.prs),
         })
         if facts.policy_plan:
             values['CONTROL_APPROVAL'] = POLICY
@@ -791,6 +826,9 @@ class Job:
         self.tid = tid
         self.data = data
         self.spawn = spawn         # (position, generation) of a spawn job
+        # The plan's `content_id.Computed`, taken at the boundary (main
+        # thread), or None: computed at append (a late or restored job).
+        self.plan = None
         self.intent = secrets.token_hex(16)
         self.check = False         # look for the intent before appending
 
@@ -801,8 +839,7 @@ class Job:
             return None
         position, generation = self.spawn
         return json.dumps({'k': 'phase-spawn', 'tid': self.tid,
-                           'position': position, 'generation': generation,
-                           'late': bool(self.data.get('late'))},
+                           'position': position, 'generation': generation},
                           sort_keys=True)
 
 
@@ -819,6 +856,8 @@ class Recorder:
       manifest(tid)          the ticket's local manifest as a dict, or None
       worker_seen(tid, gen)  whether fleetd's store holds a worker of that
                              ticket and generation (pending-file check)
+      latest_generation(tid) the newest worker generation fleetd's store
+                             holds for the ticket (pending-file check)
       position_of(tid)       the position fleetd's store records now
       notify(tid, text)      one notice (a fault, a rule mismatch)
     """
@@ -826,7 +865,7 @@ class Recorder:
     def __init__(self, root, pending_path, facts_dir, repos_root=None,
                  manifest=None, worker_seen=None, position_of=None,
                  notify=None, log=None, clock=None, threaded=True,
-                 interval=1.0):
+                 interval=1.0, latest_generation=None):
         self.root = str(root)
         self.pending_path = str(pending_path)
         self.facts_dir = str(facts_dir)
@@ -834,7 +873,13 @@ class Recorder:
         self._manifest = manifest or (lambda tid: None)
         self._worker_seen = worker_seen
         self._position_of = position_of
+        self._latest_generation = latest_generation
         self._notify = notify or (lambda tid, text: None)
+        # Notices about one ticket (a rule mismatch): posted by the main
+        # thread (`take_notices`), never from the drain thread, so they do
+        # not race fleetd's own notices on the ticket's Slack thread file.
+        self._notices = collections.deque()
+        self._noticed = set()
         self._log = log or _log_default
         self._clock = clock or time.time
         self._threaded = threaded
@@ -897,8 +942,32 @@ class Recorder:
 
     def _submit(self, intent):
         with self._lock:
+            if len(self._intents) >= PENDING_CAP:
+                # The ledger has not opened for a long time: what is not
+                # kept is re-derived at a later boundary.
+                self.counts['dropped_intents'] += 1
+                return
             self._intents.append(intent)
         self._wake.set()
+
+    def _plan_snapshot(self, tid):
+        """The plan's `plan-v1` computation now, at the boundary (S4), or
+        None when there is no readable plan. Never raises."""
+        try:
+            sources = plan_sources(tid, self._repos_root(tid))
+            if sources is None:
+                return None
+            return cid.compute(tid, 'plan-approval', 'plan-v1', sources,
+                               display=False)
+        except Exception:  # noqa: BLE001
+            return None
+
+    def take_notices(self):
+        """The ticket notices waiting, for the main thread to post."""
+        with self._lock:
+            out = list(self._notices)
+            self._notices.clear()
+        return out
 
     def first_dispatch(self, tid, generation, obs):
         """A ticket dispatched from the queue (its preamble passed)."""
@@ -906,9 +975,12 @@ class Recorder:
                       'obs': obs})
 
     def spawned(self, tid, position, generation):
-        """A step worker started; the store already holds its position."""
+        """A step worker started; the store already holds its position.
+        The plan is read here, at the spawn, not when the record is
+        appended."""
         self._submit({'k': 'spawn', 'tid': tid, 'pos': position,
-                      'gen': generation})
+                      'gen': generation,
+                      'plan': self._plan_snapshot(tid)})
 
     def reaped(self, tid, position, generation, obs):
         self._submit({'k': 'reap', 'tid': tid, 'pos': position,
@@ -919,7 +991,9 @@ class Recorder:
         ran; `exit_code` is gate-check.sh's."""
         self._submit({'k': 'gate', 'tid': tid, 'rule': rule,
                       'exit': exit_code, 'gen': generation,
-                      'pos': position, 'obs': obs})
+                      'pos': position, 'obs': obs,
+                      'plan': (self._plan_snapshot(tid) if exit_code == 0
+                               else None)})
 
     def terminal(self, tid, generation, outcome):
         """fleetd recorded the ticket's terminal (`done` or `stopped`)."""
@@ -927,11 +1001,19 @@ class Recorder:
                       'outcome': outcome})
 
     def start_tickets(self, tickets):
-        """At fleetd's start: `[(tid, store generation, obs)]` of every
-        active ticket (D3a)."""
-        for tid, generation, obs in tickets:
+        """At fleetd's start: `[(tid, store generation, obs)]` or
+        `[(tid, store generation, obs, store position)]` of every active
+        ticket (D3a)."""
+        for item in tickets:
+            tid, generation, obs = item[:3]
+            position = item[3] if len(item) > 3 else None
             self._submit({'k': 'start', 'tid': tid, 'gen': generation,
-                          'obs': obs})
+                          'obs': obs, 'pos': position})
+
+    def forget(self, tid):
+        """The ticket left the queue without a spawn (a deferral, a
+        preamble failure): its facts file goes, unless a worker runs."""
+        self._submit({'k': 'forget', 'tid': tid})
 
     def ensure_file(self, tid):
         """Write an empty facts file for `tid` when it has none, before the
@@ -1135,9 +1217,16 @@ class Recorder:
             if self._position_of is None or (
                     self._position_of(tid) != position):
                 return None
+            # An older generation at the current position is a planted or
+            # stale line: only the newest worker's spawn is taken back.
+            if self._latest_generation is None or (
+                    self._latest_generation(tid) != generation):
+                return None
         except Exception:  # noqa: BLE001
             return None
-        return Job('spawn', tid, {'late': bool(item.get('late'))},
+        # Written after a restart, so after the fact: always late. Nothing
+        # of the line but its ticket, position and generation is used.
+        return Job('spawn', tid, {'late': True},
                    spawn=(position, generation))
 
     def _write_pending(self):
@@ -1194,7 +1283,8 @@ class Recorder:
                    'reap': self._apply_reap,
                    'gate': self._apply_gate,
                    'terminal': self._apply_terminal,
-                   'start': self._apply_start}.get(kind)
+                   'start': self._apply_start,
+                   'forget': self._apply_forget}.get(kind)
         if handler is None:
             return None
         handler(tid, intent)
@@ -1210,16 +1300,36 @@ class Recorder:
             facts = self.index.ticket(tid)
             if (facts.terminal_gen is not None and _int_ok(generation)
                     and generation > facts.terminal_gen):
-                # A dispatch after fleetd's own terminal record: a new
+                # A dispatch after fleetd's own `done` record: a new
                 # epoch. A worker writes neither the store row nor the
                 # terminal record, so it cannot start one (D3a).
                 facts = self.index.tickets[tid] = TicketFacts(
                     facts.epoch + 1)
             self._generation[tid] = generation
             self._active.add(tid)
-        source = 'boundary' if facts.has_facts() else 'baseline'
-        self._observe(tid, intent.get('obs') or {}, source, generation,
-                      None, first_mode=not facts.mode)
+            baseline = not facts.has_facts()
+        source = 'boundary' if not baseline else 'baseline'
+        self._observe(tid, self._baseline_obs(intent, baseline), source,
+                      generation, None, first_mode=not facts.mode)
+
+    @staticmethod
+    def _baseline_obs(intent, baseline):
+        """The observation with the whole-log pull requests only for a
+        true baseline (no facts in the epoch yet); a re-dispatch takes pull
+        requests from their brackets only (M1)."""
+        obs = dict(intent.get('obs') or {})
+        whole = obs.pop('prs_baseline', None)
+        if baseline and whole:
+            obs['prs'] = whole
+        return obs
+
+    def _apply_forget(self, tid, intent):
+        with self._lock:
+            if self._running.get(tid) or tid not in self._active:
+                return
+            self._active.discard(tid)
+            self._rev.pop(tid, None)
+        self._remove_file(tid)
 
     def _apply_start(self, tid, intent):
         generation = intent.get('gen')
@@ -1234,12 +1344,16 @@ class Recorder:
                 self._generation.setdefault(tid, generation)
         gap = (_int_ok(generation) and last is not None
                and generation > last + 1)
-        if not facts.has_facts() or gap:
+        baseline = not facts.has_facts()
+        if baseline or gap:
             # Control did not watch this ticket, or not the whole time
             # (the flag was off for a while): what it reads now is a
-            # baseline, taken only where it is stricter.
-            self._observe(tid, intent.get('obs') or {}, 'baseline',
-                          generation, None)
+            # baseline, taken only where it is stricter. Whole-log pull
+            # requests only when it has no facts at all.
+            position = intent.get('pos')
+            self._observe(tid, self._baseline_obs(intent, baseline),
+                          'baseline', generation,
+                          position if isinstance(position, str) else None)
 
     def _apply_spawn(self, tid, intent):
         position, generation = intent.get('pos'), intent.get('gen')
@@ -1251,14 +1365,18 @@ class Recorder:
             self._position[tid] = position
             self._generation[tid] = generation
             self._active.add(tid)
-        self._queue_job(Job('spawn', tid, {'late': False},
-                            spawn=(position, generation)))
+        job = Job('spawn', tid, {'late': False},
+                  spawn=(position, generation))
+        job.plan = intent.get('plan')
+        self._queue_job(job)
         # The step of a sequence sub-step's position, without parsing the
         # format (phase_dispatch.parse_position is its one parser).
         if _STEP_OF.match(position).group(0) not in BEFORE_GATE:
-            self._queue_job(Job('plan', tid, {
+            plan = Job('plan', tid, {
                 'rule': 'plan-changed', 'gen': generation,
-                'pos': position, 'check_only': True}))
+                'pos': position, 'check_only': True})
+            plan.plan = intent.get('plan')
+            self._queue_job(plan)
 
     def _apply_reap(self, tid, intent):
         position, generation = intent.get('pos'), intent.get('gen')
@@ -1281,6 +1399,9 @@ class Recorder:
     def _apply_gate(self, tid, intent):
         generation, position = intent.get('gen'), intent.get('pos')
         obs = intent.get('obs') or {}
+        with self._lock:
+            # Class and questions are recorded from the first entry gate on.
+            self.index.ticket(tid).gate_seen = True
         self._observe(tid, obs, 'boundary', generation, position)
         if intent.get('exit') != 0:
             return
@@ -1296,9 +1417,11 @@ class Recorder:
         need = approval_need(cls, mode, open_human_for_need(
             cls, mode, obs.get('open_count')))
         if need == POLICY:
-            self._queue_job(Job('plan', tid, {
+            job = Job('plan', tid, {
                 'rule': rule, 'gen': generation, 'pos': position,
-                'check_only': False}))
+                'check_only': False})
+            job.plan = intent.get('plan')
+            self._queue_job(job)
             return
         manifest = None
         try:
@@ -1317,15 +1440,18 @@ class Recorder:
                 'ext': {'ticket': tid, 'rule': rule, 'bash': POLICY,
                         'fleetd': HUMAN, 'mode': mode or None,
                         'class': cls or None, 'generation': generation}}))
-            try:
-                self._notify(tid, f'control facts: rule mismatch at the '
-                             f'{rule} for {tid}: the gate passed on a '
-                             f'policy approval, fleetd\'s rule over its '
-                             f'own facts (mode {mode or "-"}, class '
-                             f'{cls or "-"}) needs a person. Recorded '
-                             'only; nothing is held in this version.')
-            except Exception:  # noqa: BLE001
-                pass
+            plan = intent.get('plan')
+            told = (tid, rule, getattr(plan, 'content_id', None))
+            with self._lock:
+                if told not in self._noticed:
+                    self._noticed.add(told)
+                    self._notices.append((tid, (
+                        f'control facts: rule mismatch at the {rule} for '
+                        f'{tid}: the gate passed on a policy approval, '
+                        f'fleetd\'s rule over its own facts (mode '
+                        f'{mode or "-"}, class {cls or "-"}) needs a '
+                        'person. Recorded only; nothing is held in this '
+                        'version.')))
 
     def _apply_terminal(self, tid, intent):
         generation = intent.get('gen')
@@ -1334,10 +1460,14 @@ class Recorder:
             return
         with self._lock:
             facts = self.index.ticket(tid)
-            facts.terminal_gen = generation
+            if outcome == OUTCOME_DONE:
+                # Only `done` ends the epoch (D3a). A failure or a
+                # gate-stop keeps the facts as strict as they are.
+                facts.terminal_gen = generation
             epoch = facts.epoch
             self._running[tid] = False
             self._active.discard(tid)
+            self._rev.pop(tid, None)
         self._queue_job(Job('note', tid, {
             'topic': TOPIC_TERMINAL,
             'ext': {'ticket': tid, 'generation': generation,
@@ -1352,6 +1482,13 @@ class Recorder:
             facts = self.index.ticket(tid)
             epoch = facts.epoch
             notes = []
+            if (not facts.gate_seen and isinstance(position, str)
+                    and _POSITION.match(position)
+                    and _STEP_OF.match(position).group(0) not in PRE_GATE):
+                # A boundary past the entry gate (an adopted ticket fleetd
+                # never saw at its gate).
+                facts.gate_seen = True
+            gated = facts.gate_seen
             mode = obs.get('mode')
             if mode in MODES:
                 new = stricter_mode(facts.mode, mode)
@@ -1360,7 +1497,7 @@ class Recorder:
                            else source)
                     notes.append((FACT_MODE, new, facts.mode or None, src))
                     facts.mode = new
-            cls = obs.get('class')
+            cls = obs.get('class') if gated else None
             if cls in CLASSES:
                 new = stricter_class(facts.cls, cls)
                 if new != facts.cls:
@@ -1368,7 +1505,7 @@ class Recorder:
                            and source == 'boundary' else source)
                     notes.append((FACT_CLASS, new, facts.cls or None, src))
                     facts.cls = new
-            bullets = obs.get('questions')
+            bullets = obs.get('questions') if gated else None
             if isinstance(bullets, list):
                 clean = [(s, t) for s, t in (tuple(b) for b in bullets
                                              if isinstance(b, (list, tuple))
@@ -1426,7 +1563,7 @@ class Recorder:
 
     def _append_all(self):
         appended = 0
-        while self.state == 'ok':
+        while self.state == 'ok' and not self._stop.is_set():
             with self._lock:
                 if not self._jobs:
                     break
@@ -1511,21 +1648,18 @@ class Recorder:
                 self.index.intents.add(job.intent)
         return code
 
-    def _plan_compute(self, tid):
-        """(PlanSources, plan_id or None) of the ticket's plan now."""
-        try:
-            sources = plan_sources(tid, self._repos_root(tid))
-        except Exception:  # noqa: BLE001
-            sources = None
-        if sources is None:
-            return None, None
-        computed = cid.compute(tid, 'plan-approval', 'plan-v1', sources,
-                               display=False)
-        return sources, (computed.content_id if computed.ok else None)
+    def _plan_of(self, job):
+        """The job's plan computation: the one taken at its boundary, else
+        (a late or restored job) the plan now. None without a plan."""
+        computed = job.plan if job.plan is not None else (
+            self._plan_snapshot(job.tid))
+        if computed is None or not getattr(computed, 'ok', False):
+            return computed, None
+        return computed, computed.content_id
 
     def _append_spawn(self, job):
         position, generation = job.spawn
-        _sources, plan_id = self._plan_compute(job.tid)
+        _computed, plan_id = self._plan_of(job)
         fetched = {'ticket': job.tid, 'position': position,
                    'plan_id': plan_id}
         ext = {'intent': job.intent}
@@ -1550,7 +1684,7 @@ class Recorder:
 
     def _append_plan(self, job):
         tid = job.tid
-        sources, plan_id = self._plan_compute(tid)
+        computed, plan_id = self._plan_of(job)
         with self._lock:
             facts = self.index.ticket(tid)
             latest, epoch = facts.policy_plan, facts.epoch
@@ -1571,7 +1705,7 @@ class Recorder:
                 return 'skip'
             if latest is None:
                 rule = 'entry-gate'
-        if sources is None or plan_id is None:
+        if plan_id is None:
             if job.data.get('check_only'):
                 return 'skip'
             return self._append_note(Job('note', tid, {
@@ -1582,19 +1716,22 @@ class Recorder:
         if job.data.get('check_only') and rule == 'entry-gate':
             ext['late'] = True
         outcome = dc.record_policy(
-            self.ledger, tid, 'plan-approval',
-            lambda: cid.compute(tid, 'plan-approval', 'plan-v1', sources,
-                                display=False),
+            self.ledger, tid, 'plan-approval', lambda: computed,
             rule, generation=job.data.get('gen'),
             position=job.data.get('pos'), ext=ext,
-            repeat_by=('scheme', 'content_id', 'answer'))
+            repeat_by=('scheme', 'content_id', 'answer', 'generation'))
         code = self._outcome(outcome)
-        if code == 'done':
+        record = getattr(outcome, 'record', None)
+        if code in ('done', 'skip') and isinstance(record, dict) and (
+                record.get('content_id')):
+            # A duplicate (the same plan approved at this generation
+            # already) still is this epoch's policy approval (S2).
             with self._lock:
                 facts = self.index.ticket(tid)
                 if facts.epoch == epoch:
-                    facts.policy_plan = outcome.record['content_id']
-                self.index.intents.add(job.intent)
+                    facts.policy_plan = record['content_id']
+                if code == 'done':
+                    self.index.intents.add(job.intent)
             self._write_file(tid)
         return code
 

@@ -55,10 +55,16 @@ read back; it is counted (`skipped_notes`).
 | Fact | Read from | Rule |
 |---|---|---|
 | `mode` | at first sight: the stricter of an explicit `FLEET_WORKER_AUTONOMY` and the preamble's `AUTONOMY`, and the strictest `META\|autonomy` line; later: the strictest `META\|autonomy` line | only stricter (`auto` < `semi-auto` < `manual`); an unknown value is `manual` |
-| `class` | `notes.md`, the `**Score:**` line within three lines of `## Complexity` (as `get_complexity`) | `complex` wins; `simple` never replaces `complex` |
-| `questions` | the `[needs-human]` bullets of the `## Open Questions` sections of `notes.md` (as `get_open_needs_human_count`) | one key per question (sha256 of the normalised text); a key once seen stays `open` |
+| `class` | `notes.md`, the `**Score:**` line within three lines of `## Complexity` (as `get_complexity`), from the first entry gate on | `complex` wins; `simple` never replaces `complex` |
+| `questions` | the `[needs-human]` bullets of the `## Open Questions` sections of `notes.md` (as `get_open_needs_human_count`), from the first entry gate on | one key per question (sha256 of the normalised text); a key once seen stays `open` |
 | `outcome` | every `META\|outcome-label` line | a list; a label once seen stays (at most 64, an odd label reads `other`) |
-| `pull-requests` | `META\|pr-created` lines inside a `STEP_4_5` or `PR_ITERATE` bracket | a set of (repository, number) |
+| `pull-requests` | `META\|pr-created` lines inside the bracket of a reaped `STEP_4_5` or `PR_ITERATE` worker; the whole log only for a ticket with no facts in its epoch (a true baseline) | a set of (repository, number) |
+
+**Class and questions start at the first entry gate** (`STEP_2_5`), or at the
+first boundary past it for a ticket fleetd never saw at its gate. What the
+appraisal writes and changes before the gate (`STEP_1` to `STEP_2_2`) is
+its draft: a `[needs-human]` bullet struck before the gate never becomes a
+key.
 
 `source` is `first-sight` (the first value fleetd sees in an epoch),
 `boundary` (a later change seen at a reap or a gate) or `baseline` (a value
@@ -79,12 +85,14 @@ reader (`fleetd/worker_file.py`).
 | Boundary | Code | What is recorded |
 |---|---|---|
 | before the first preamble | `_dispatch_phase_locked` | the facts file, empty (`CONTROL_FACTS_REV=0`) |
-| after the first preamble | `_dispatch_phase_locked` | first-sight facts from the whole log and `notes.md`; a new epoch when fleetd recorded a terminal at a lower generation |
+| after the first preamble | `_dispatch_phase_locked` | the mode (and outcome labels) from the whole log; pull requests from the whole log only as a true baseline; a new epoch when fleetd recorded a `done` terminal at a lower generation |
+| a dispatch that spawns nothing (a deferral, a preamble failure) | `_dispatch_phase_locked` | the facts file is removed again unless a worker runs |
 | every step spawn | `spawn_phase` (also `PR_ITERATE`) | a `phase-spawn` policy record; a `plan-changed` policy record when the plan moved (below) |
-| every step worker's reap | `_reap_children_locked` | facts from the step's bracket and `notes.md`; a late `phase-spawn` record if the spawn's record is missing |
+| every step worker's reap | `_reap_children_locked` | facts from the log, the step's bracket and `notes.md`; a late `phase-spawn` record if the spawn's record is missing |
+| an adopted worker's exit | `_poll_adopted_workers_locked` | a late `phase-spawn` record at the store's position and the worker's generation when missing; no pull requests (no bracket) |
 | entry gate (`STEP_2_5`) | `_dispatch_step_locked` | facts; a `plan-approval` policy record when the gate passed and fleetd's rule gives `policy` |
 | reapprove gate | `_advance_phase_dispatch_locked` | the same, rule `reapprove-gate` |
-| a terminal fleetd finalizes | `NEXT_TERMINAL`, a preamble gate-stop | a `ticket-terminal` note with the generation; the facts file is removed |
+| a terminal fleetd finalizes | `NEXT_TERMINAL`, a preamble gate-stop | a `ticket-terminal` note with the generation and `done` or `stopped`; the facts file is removed |
 | fleetd start | `run_observe` | a baseline for every ticket with a live worker or a hold |
 
 No record is written for an inspector or prescan worker, or for a
@@ -100,7 +108,10 @@ plan's `plan-v1` id, or null without a readable plan), rule
 `phase-dispatch`, answer `allow`, the spawn's generation. A second spawn
 record of the same position and generation is not appended. A worker reaped
 without its record (fleetd stopped between the spawn and the append) gets
-the record at the reap, with `ext.late: true`.
+the record at the reap, with `ext.late: true`; so does a worker this fleetd
+adopted at start. The plan id is read at the spawn (`Recorder.spawned`, on
+the main thread), not when the record is appended; a late record reads the
+plan at the reap.
 
 **`plan-approval`.** When `gate-check.sh` exits 0 at the entry or reapprove
 gate, fleetd works out whose approval the ticket needs with its own rule,
@@ -108,7 +119,7 @@ gate, fleetd works out whose approval the ticket needs with its own rule,
 count). `fleetd/tests/fixtures/approval-need.tsv` is the one case table it
 and the bash rule `_gate_approval_need` are both held to. When the answer is
 `policy`, fleetd appends a `plan-approval` policy record (rule `entry-gate`
-or `reapprove-gate`) bound to the plan's `plan-v1` id, computed without a
+or `reapprove-gate`) bound to the plan's `plan-v1` id read at the gate, computed without a
 display (`content_id.compute(..., display=False)`): a plan larger than the
 256 KiB display limit still gets a record. At each later spawn, when the
 plan's id differs from the latest policy record and the rule still gives
@@ -118,17 +129,23 @@ in either case.
 - A plan fleetd cannot read (a link, a single file over 1 MiB, more than
   512 files, no plan) gets a `plan-unreadable` note. Nothing waits.
 - When the gate passed on a policy approval in the manifest and fleetd's
-  rule says a person is needed, fleetd appends a `rule-mismatch` note and
-  sends one notice. In slice 2 that is all: no hold.
+  rule says a person is needed, fleetd appends a `rule-mismatch` note (one
+  per gate run) and sends one notice per ticket, gate and plan, posted
+  from the main loop, never from the recorder's thread. In slice 2 that is
+  all: no hold.
+- The same plan approved again at the same generation writes nothing new;
+  a new epoch has a higher generation and gets its own record.
 - A person's approval is not recorded by fleetd in slice 2 (slice 3,
   `approve.sh`).
 
 ## Epochs and baselines
 
 The rules only tighten within an epoch. A new epoch starts only when fleetd
-recorded a `ticket-terminal` note for the ticket and later dispatches it at
-a higher generation. A ticket cancelled outside fleetd's own finalize path
-starts no new epoch: its facts stay as strict as they were.
+recorded a `ticket-terminal` note with outcome `done` for the ticket and
+later dispatches it at a higher generation. A `stopped` terminal (a
+failure, a gate-stop) is recorded and ends no epoch, and a `/ticket-cancel`
+starts none either: the facts of such a ticket stay as strict as they
+were.
 
 fleetd takes a **baseline** (source `baseline`, still only stricter) at
 start for each ticket with a live worker or a hold, when it has no facts for
@@ -159,7 +176,11 @@ takes back only `phase-spawn` lines, and only when its store holds a worker
 of that ticket and generation and the store's position matches. Every other
 line (a fact, a policy approval, a decision, a line that does not parse) is
 dropped and counted (`dropped_intents`); fleetd derives those again from the
-files at the next boundary.
+files at the next boundary. A taken-back line must also name the store's
+newest generation for the ticket, and its record is always written with
+`ext.late: true`: nothing but the ticket, position and generation of the
+line is used. While the ledger has not opened, at most 10,000 observations
+wait in memory; more are dropped and counted the same way.
 
 ## The facts file
 
@@ -173,7 +194,9 @@ this order: `CONTROL_FACTS_V` (`1`), `CONTROL_FACTS_STATE` (`ok`,
 `CONTROL_UAT_POLICY`, `CONTROL_INTEGRATION_BRANCH` (empty in slice 2).
 
 fleetd writes it before the first preamble, after each change, and for every
-active ticket at start, and removes it at the terminal it records. A file
+active ticket at start, and removes it at the terminal it records and when
+a dispatch spawns nothing. `CONTROL_OUTCOMES` and `CONTROL_PRS` hold at most
+512 characters; whole entries are left out at the end, never cut. A file
 found missing while the ticket is active is written again, with a
 `facts-file-missing` note. Workers and helpers get the directory in
 `FLEET_CONTROL_FACTS_DIR`, which fleetd sets only with the setting on. **No
@@ -202,7 +225,7 @@ changed and is not reached with the setting off:
 - `content_id.py`: with `display=False` an openspec plan is read up to
   16 MiB in total instead of the 256 KiB display limit (only `facts.py`
   calls it so); with a display nothing changed.
-- `store.py`: a new read method, `worker_generation_seen`.
+- `store.py`: two new read methods, `worker_generation_seen` and `latest_worker_generation`.
 - `control_state.py` and `state_files.tsv`: the kind `facts-status`.
 - `fleet-dashboard.sh`: the "Control facts" line, printed only when the
   status file exists and names the live fleetd.
@@ -217,4 +240,9 @@ changed and is not reached with the setting off:
 - `rule-mismatch` is a note and a notice, not a hold.
 - A single plan file over 1 MiB has no `plan-v1` id, so it gets a
   `plan-unreadable` note, not a policy record.
+- The outcome labels are read from the whole log at every boundary (a
+  label once seen stays), so a label line a worker writes in any step is
+  kept; D3 names no bracket for them.
+- An honest pending `phase-spawn` line of an earlier step (the store has
+  moved on) is dropped after a restart; the record of that spawn is lost.
 - One Linux user: see the first section.

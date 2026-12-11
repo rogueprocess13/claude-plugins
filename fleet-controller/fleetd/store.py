@@ -547,6 +547,13 @@ class FleetStore:
             (tid, int(generation))).fetchone()
         return row is not None
 
+    def latest_worker_generation(self, tid):
+        """The newest worker generation recorded for `tid`, or None."""
+        row = self.conn.execute(
+            'SELECT MAX(generation) AS g FROM workers WHERE tid = ?',
+            (tid,)).fetchone()
+        return None if row is None or row['g'] is None else int(row['g'])
+
     def worker_by_session(self, session_id):
         """Resolve a hook payload's session_id to its worker row.
 

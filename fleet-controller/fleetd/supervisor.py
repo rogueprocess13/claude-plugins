@@ -4620,6 +4620,9 @@ class Supervisor:
                 _write_last_generation(self._state_dir, entry['tid'],
                                        entry.get('generation', 0))
                 self._children.remove(entry['tid'])
+                # A late `phase-spawn` record when the spawn's own is
+                # missing (control-recorded-facts D4; flag on only).
+                self._facts_reaped(entry['tid'], entry)
                 # Clear the stale registry file too.
                 run_file = self._state_dir / f"{entry['tid']}-run.json"
                 try:
@@ -4736,6 +4739,11 @@ class Supervisor:
                     state, lambda st: st.worker_generation_seen(
                         tid, generation), 'worker generation'))
 
+            def latest_generation(tid):
+                return _store_do(
+                    state, lambda st: st.latest_worker_generation(tid),
+                    'latest worker generation')
+
             def position_of(tid):
                 found = _store_get_position(state, tid)
                 return (found or {}).get('position', '') if isinstance(
@@ -4747,7 +4755,7 @@ class Supervisor:
                 repos_root=self._facts_repos_root,
                 manifest=self._facts_manifest, worker_seen=worker_seen,
                 position_of=position_of, notify=self._facts_notify,
-                threaded=threaded)
+                threaded=threaded, latest_generation=latest_generation)
             self._facts_mod = facts_mod
             _CONTROL_FACTS_DIR = facts_dir
             os.environ[CONTROL_FACTS_DIR_SETTING] = facts_dir
@@ -4757,7 +4765,15 @@ class Supervisor:
             print(f"fleetd[{os.getpid()}]: control facts not started "
                   f"({type(exc).__name__}: {exc}); nothing is recorded",
                   file=sys.stderr)
+            # Undo a half start: no thread, no directory name for workers.
+            if self._facts is not None:
+                try:
+                    self._facts.stop()
+                except Exception:  # noqa: BLE001
+                    pass
             self._facts = None
+            _CONTROL_FACTS_DIR = None
+            os.environ.pop(CONTROL_FACTS_DIR_SETTING, None)
         return self._facts
 
     def control_facts_stop(self):
@@ -4812,8 +4828,12 @@ class Supervisor:
         for tid in sorted(tids):
             try:
                 log_file = str(_pipeline_log_path(self._state_dir, tid))
+                found = _store_get_position(str(self._state_dir), tid)
+                position = ((found or {}).get('position') or None
+                            if isinstance(found, dict) else None)
                 tickets.append((tid, self._resolve_generation(tid) - 1,
-                                self._facts_obs(tid, log_file, whole=True)))
+                                self._facts_obs(tid, log_file, whole=True),
+                                position))
             except Exception as exc:  # noqa: BLE001
                 self._facts_say('start baseline', tid, exc)
         self._facts.start_tickets(tickets)
@@ -4822,6 +4842,16 @@ class Supervisor:
         if self._facts is None:
             return
         self._facts.ensure_file(tid)
+
+    def _facts_forget(self, tid):
+        """The ticket left the queue without a spawn: its facts file goes
+        (unless a worker runs)."""
+        if self._facts is None:
+            return
+        try:
+            self._facts.forget(tid)
+        except Exception as exc:  # noqa: BLE001
+            self._facts_say('forget', tid, exc)
 
     def _facts_first_dispatch(self, tid, fields, log_file):
         if self._facts is None:
@@ -4846,6 +4876,10 @@ class Supervisor:
             position = (step_id if sequence_index is None
                         else _phase_mod.sequence_position(step_id,
                                                           sequence_index))
+            for key in [k for k in self._facts_spawn_pos if k[0] == tid]:
+                # One live worker per ticket: an older entry is a worker
+                # removed on another path (a kill, an adoption).
+                del self._facts_spawn_pos[key]
             self._facts_spawn_pos[(tid, generation)] = position
             self._facts.spawned(tid, position, generation)
         except Exception as exc:  # noqa: BLE001
@@ -4862,9 +4896,16 @@ class Supervisor:
                 found = _store_get_position(str(self._state_dir), tid)
                 position = (found or {}).get('position', '') if isinstance(
                     found, dict) else ''
+            log_file = entry.get('log_file', '')
+            adopted = bool(entry.get('adopted'))
+            if adopted and not log_file:
+                log_file = str(_pipeline_log_path(self._state_dir, tid))
+            # An adopted worker has no bracket fleetd saw start: no pull
+            # requests from it, only the facts of the whole log and notes.
             obs = self._facts_obs(
-                tid, entry.get('log_file', ''), step=entry.get('step_id', ''),
-                offset=entry.get('log_line_offset', 0))
+                tid, log_file, step=entry.get('step_id', ''),
+                offset=(None if adopted
+                        else entry.get('log_line_offset', 0)))
             self._facts.reaped(tid, position, generation, obs)
         except Exception as exc:  # noqa: BLE001
             self._facts_say('reap', tid, exc)
@@ -4896,6 +4937,11 @@ class Supervisor:
         file (`control-facts-status.json`), flag on only."""
         if self._facts is None:
             return
+        try:
+            for tid, text in self._facts.take_notices():
+                self._notify_control(tid, text)
+        except Exception:  # noqa: BLE001
+            pass
         try:
             health = self._facts.health()
             block = dict(self._health_state.get('control_facts') or {})
@@ -6315,6 +6361,7 @@ class Supervisor:
         except _preamble_mod.PreambleError as exc:
             print(f"fleetd[{os.getpid()}]: preamble failed for {tid}: {exc}",
                   file=sys.stderr)
+            self._facts_forget(tid)
             return False
 
         if result.action == _preamble_mod.ACTION_RETRY_LATER:
@@ -6322,6 +6369,7 @@ class Supervisor:
                 f"fleetd[{os.getpid()}]: deferring {tid} — preamble not "
                 f"ready ({result.detail})"
             )
+            self._facts_forget(tid)
             return False
 
         try:
@@ -6331,6 +6379,7 @@ class Supervisor:
                 f"fleetd[{os.getpid()}]: dispatch table unavailable, "
                 f"deferring {tid}: {exc}", file=sys.stderr,
             )
+            self._facts_forget(tid)
             return False
 
         if result.action == _preamble_mod.ACTION_GATE_STOP:
@@ -6343,6 +6392,7 @@ class Supervisor:
                        or str(_pipeline_log_path(self._state_dir, tid)))
             if not self._transition_allowed_locked(
                     tid, '', _phase_mod.TRANSITION_TERMINAL):
+                self._facts_forget(tid)
                 return False
             _orchestration_mod.finalize_terminal(table, tid, 1, '', log_file)
             self._facts_terminal(tid, 1)
@@ -6367,6 +6417,7 @@ class Supervisor:
                 f"fleetd[{os.getpid()}]: deferring {tid} — dispatch position "
                 f"unavailable (store)"
             )
+            self._facts_forget(tid)
             return False
         step_id, source, _adopted_fields = position
         # A sequence step's position carries its sub-step; one with no
