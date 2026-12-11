@@ -55,7 +55,10 @@
 #                         pusher.py and fleet-detect.sh; ticket-planner's
 #                         run-telemetry test sources its lib/ and otel.py, and
 #                         planner-completed.sh runs its fleet-features.sh;
-#                         scripts/e2e-preflight.sh runs a fleet dry-run.
+#                         scripts/e2e-preflight.sh runs a fleet dry-run;
+#                         ticket-approve/approve.sh runs fleetd's
+#                         terminal_decision.py (control-recorded-facts
+#                         slice 3), tested by test-control-facts.sh.
 #   ticket-planner        only test-ticket-create.sh outside it reads its files
 #                         (the business-framing fixtures).
 #   grill-me              ticket-planner's intent gate, project gate, answers

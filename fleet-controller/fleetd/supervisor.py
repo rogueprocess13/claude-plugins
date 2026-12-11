@@ -4338,6 +4338,7 @@ class Supervisor:
         # every hook below returns at once and no ledger module is loaded.
         self._facts = None
         self._facts_mod = None
+        self._facts_switch = None
         self._facts_repos = {}
         self._facts_spawn_pos = {}
         # Human-hold intake pass's own cadence (#305) — the CREATE half of
@@ -4761,6 +4762,7 @@ class Supervisor:
             os.environ[CONTROL_FACTS_DIR_SETTING] = facts_dir
             self._facts.start()
             self._facts_start_tickets()
+            self._facts_switch_write()
         except Exception as exc:  # noqa: BLE001 - never a reason not to run
             print(f"fleetd[{os.getpid()}]: control facts not started "
                   f"({type(exc).__name__}: {exc}); nothing is recorded",
@@ -4781,8 +4783,59 @@ class Supervisor:
         the pending file. Never raises."""
         if self._facts is None:
             return
+        self._facts_switch_remove()
         try:
             self._facts.stop()
+        except Exception:  # noqa: BLE001
+            pass
+
+    # ── The person-side switch (slice 3, design D3 "One person-side
+    # switch"; control_state kind `facts-switch`) ──
+    #
+    # The switch file in the control root names this process (pid and start
+    # time from /proc). `approve.sh` acts on control facts only while the
+    # file names a live fleetd/__main__.py with that start time, so a flag-
+    # off fleetd (which never writes it) or a crashed one (a dead pid) leaves
+    # approve.sh exactly as it was. A worker that plants the file naming the
+    # live fleetd only adds a prompt. Not a security boundary.
+
+    @staticmethod
+    def _own_start_time():
+        try:
+            with open('/proc/self/stat', encoding='ascii',
+                      errors='replace') as handle:
+                stat = handle.read()
+            return stat.rsplit(') ', 1)[1].split()[19]
+        except (OSError, IndexError):
+            return None
+
+    def _facts_switch_write(self):
+        start = self._own_start_time()
+        if start is None:
+            return
+        try:
+            path = _control_state.path('facts-switch', str(self._state_dir))
+            _worker_file.write_atomic_path(
+                path, f'FLEETD_PID={os.getpid()}\nFLEETD_START={start}\n',
+                mode=0o644)
+            self._facts_switch = (str(path), start)
+        except Exception as exc:  # noqa: BLE001 - a switch, never a crash
+            print(f"fleetd[{os.getpid()}]: control facts switch not written "
+                  f"({type(exc).__name__}: {exc})", file=sys.stderr)
+
+    def _facts_switch_remove(self):
+        switch = getattr(self, '_facts_switch', None)
+        if not switch:
+            return
+        path, start = switch
+        self._facts_switch = None
+        try:
+            with open(path, encoding='ascii', errors='replace') as handle:
+                text = handle.read(256)
+            # Only our own file: a newer fleetd may have written its own.
+            if (f'FLEETD_PID={os.getpid()}\n' in text
+                    and f'FLEETD_START={start}\n' in text):
+                _worker_file.remove_path(path)
         except Exception:  # noqa: BLE001
             pass
 
@@ -4911,15 +4964,62 @@ class Supervisor:
             self._facts_say('reap', tid, exc)
 
     def _facts_gate(self, tid, rule, exit_code, log_file, position):
+        """Record a gate run; for a passing gate return fleetd's own answer
+        (`Recorder.gate`): `mismatch` means hold the ticket for a person.
+        None with the flag off or on any failure."""
         if self._facts is None:
-            return
+            return None
         try:
             obs = self._facts_obs(tid, log_file)
-            self._facts.gate(tid, rule, exit_code,
-                             max(self._resolve_generation(tid) - 1, 0),
-                             position, obs)
+            return self._facts.gate(
+                tid, rule, exit_code,
+                max(self._resolve_generation(tid) - 1, 0), position, obs)
         except Exception as exc:  # noqa: BLE001
             self._facts_say('gate', tid, exc)
+            return None
+
+    def _facts_hold_probes(self, tid, row, log_file):
+        """With the flag on: gate probes for `reconcile_hold` that run the
+        real probe and, when it passes, ask fleetd's own rule
+        (`_facts_gate`). A `mismatch` keeps the hold, silently (the probe's
+        lines are not appended). {} with the flag off."""
+        if self._facts is None or _gate_hold_mod is None:
+            return {}
+        position = (row or {}).get('position') or ''
+
+        def wrap(real, rule):
+            def probe(tid_, **kwargs):
+                exit_code, lines = real(tid_, **kwargs)
+                if exit_code == _gate_hold_mod.GATE_ENTRY_PASS and (
+                        self._facts_gate(tid_, rule, exit_code, log_file,
+                                         position) == 'mismatch'):
+                    return _gate_hold_mod.GATE_ENTRY_HELD, []
+                return exit_code, lines
+            return probe
+
+        return {'entry_gate': wrap(_gate_hold_mod.run_entry_gate,
+                                   'entry-gate'),
+                'reapprove_gate': wrap(_gate_hold_mod.run_reapprove_gate,
+                                       'reapprove-gate')}
+
+    def _facts_lower_adopted(self, tid, step_id):
+        """Design D7 (A-N1): with the flag on, an adopted position past the
+        entry gate is lowered to the last step with a `phase-spawn` record,
+        else `STEP_3`, so the gate runs again on its own rule. Returns the
+        position to use (recorded in the store when it changed)."""
+        if self._facts is None or not self._facts_mod.past_gate(step_id):
+            return step_id
+        try:
+            lowered = self._facts.last_spawn_step(tid) or 'STEP_3'
+        except Exception:  # noqa: BLE001
+            lowered = 'STEP_3'
+        if lowered != step_id:
+            _store_record_position(str(self._state_dir), tid, lowered,
+                                   source='adopted')
+            print(f"fleetd[{os.getpid()}]: control facts: {tid} adopted at "
+                  f"{step_id}, lowered to {lowered} (no fleetd record of the "
+                  f"gate passing)", file=sys.stderr)
+        return lowered
 
     def _facts_terminal(self, tid, exit_code):
         if self._facts is None:
@@ -6427,6 +6527,8 @@ class Supervisor:
             self._facts_forget(tid)
             return False
         step_id, source, _adopted_fields = position
+        if source == 'adopted':
+            step_id = self._facts_lower_adopted(tid, step_id)
         # A sequence step's position carries its sub-step; one with no
         # index (older code, or detect-resume.sh) is sub-step 0.
         step_id, sequence_index = _phase_mod.parse_position(step_id)
@@ -6597,7 +6699,12 @@ class Supervisor:
                     reason, counters, step_from=step_id)
             exit_code = _phase_mod.run_gate_check(
                 tid, log_file, hb_log_file=hb_log_file)
-            self._facts_gate(tid, 'entry-gate', exit_code, log_file, step_id)
+            if self._facts_gate(tid, 'entry-gate', exit_code, log_file,
+                                step_id) == 'mismatch':
+                # control-recorded-facts D4, slice 3: the gate passed on a
+                # policy approval where fleetd's rule over its own facts
+                # needs a person. Held through the existing gate hold.
+                exit_code = 1
             decision = _phase_mod.next_step(table, step_id, exit_code, counters)
             return self._act_on_next_step_locked(
                 tid, decision, table, log_file, hb_log_file, env_file,
@@ -7255,14 +7362,20 @@ class Supervisor:
             # plan holds for a person's approval (exit 1) or stops (exit 2).
             reapprove_exit = _phase_mod.run_gate_check(
                 tid, log_file, hb_log_file=hb_log_file, mode='reapprove')
-            self._facts_gate(tid, 'reapprove-gate', reapprove_exit,
-                             log_file, step_id)
+            if self._facts_gate(tid, 'reapprove-gate', reapprove_exit,
+                                log_file, step_id) == 'mismatch':
+                reapprove_exit = 1
+        strict = self._facts is not None
+        if strict and step_id == 'STEP_3_5' and entry.get('adopted'):
+            # control-recorded-facts D7: only reconcile lines inside a
+            # bracket this fleetd spawned count; an adopted worker has none.
+            bracket_lines = []
         decision = _phase_mod.next_step(
             table, step_id, result, counters, log_lines=bracket_lines,
             is_bug=is_bug,
             plan_review=(step_id == 'STEP_2'
                          and _phase_mod.plan_review_router(all_lines)),
-            reapprove_exit=reapprove_exit)
+            reapprove_exit=reapprove_exit, reconcile_strict=strict)
         if (step_id == _phase_mod.PR_ITERATE
                 and decision.kind == _phase_mod.NEXT_HOLD):
             decision = decision._replace(
@@ -8505,7 +8618,8 @@ class Supervisor:
                 continue
             try:
                 decision = _gate_hold_mod.reconcile_hold(
-                    table, tid, row, str(log_file))
+                    table, tid, row, str(log_file),
+                    **self._facts_hold_probes(tid, row, str(log_file)))
             except Exception as exc:  # noqa: BLE001 - one ticket must not sink the pass
                 print(f"fleetd[{os.getpid()}]: hold reconcile failed for "
                       f"{tid}: {exc}", file=sys.stderr)

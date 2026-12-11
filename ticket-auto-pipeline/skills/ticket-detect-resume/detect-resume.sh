@@ -816,6 +816,31 @@ if [ "$RESUME_STEP" = "GATE_HELD" ]; then
   fi
 fi
 
+# ── Control facts: no gate skip from log lines (control-recorded-facts D7) ──
+# Only with FLEET_CONTROL_FACTS_DIR set (fleetd with FLEET_CONTROL_FACTS=true
+# runs this script as a helper at adoption) and a facts file that says `ok`.
+# A route past the entry gate is taken only when fleetd's own position is
+# past it (CONTROL_POSITION); a `GATE|...|done` line, a reconcile line or a
+# later phase's line alone sends the ticket back to the entry gate (STEP_3),
+# which passes again on its own rule. Unset: nothing is read, nothing
+# changes. Not a security boundary (one Linux user).
+if [ -n "${FLEET_CONTROL_FACTS_DIR:-}" ]; then
+  if ! declare -f control_facts_load >/dev/null 2>&1; then
+    if [ -f "$LIB_DIR/control-facts.sh" ]; then
+      source "$LIB_DIR/control-facts.sh"
+    elif [ -f "$(dirname "${BASH_SOURCE[0]}")/../../lib/control-facts.sh" ]; then
+      source "$(dirname "${BASH_SOURCE[0]}")/../../lib/control-facts.sh"
+    fi
+  fi
+  if declare -f control_facts_load >/dev/null 2>&1 &&
+    control_facts_past_gate "$RESUME_STEP" &&
+    control_facts_load "$TICKET_ID" &&
+    ! control_facts_past_gate "${CONTROL_POSITION:-}"; then
+    hb_gate "resume-point" "ok" "control facts: fleetd's position (${CONTROL_POSITION:-none}) is not past the entry gate — resuming at STEP_3 instead of $RESUME_STEP"
+    RESUME_STEP="STEP_3"
+  fi
+fi
+
 # ── Level 2: per-sub-skill _FROM extraction ─────────────────────────────────
 
 APPRAISE_FROM=""

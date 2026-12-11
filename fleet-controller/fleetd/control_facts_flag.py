@@ -38,10 +38,11 @@ Start refusals, flag on only (each one stderr line in `__main__`, exit 1):
                                         its `pipeline-version` is missing or
                                         below the flag's own minimum
 
-Until slice 3 of the change ships `lib/control-facts.sh` in the pipeline, a
-script root never holds it, so the flag cannot be turned on together with
-`FLEET_SCRIPT_ROOT`. The flag only records before then anyway ("observe
-only", `features.json`).
+The pipeline ships `lib/control-facts.sh` from 0.206.0 (slice 3). A script
+root built from an older pipeline lacks it, so the flag cannot be turned on
+together with such a root. The file is not on `script_root_files.txt`: it
+is checked here, with the flag on only, so an older root still starts with
+the flag off.
 
 **It is not a security boundary.** fleetd and its workers are one Linux
 user. These checks stop a configuration that would record nothing, or whose
@@ -291,6 +292,60 @@ def home_lib_state(environ=None, home=None, pipeline=None):
         return HOME_UNKNOWN, f'the check could not run ({type(exc).__name__})'
 
 
+# ── Where a person's approve.sh finds the ledger (slice 3, design D5) ──────
+
+LEDGER_PATH_CODE = 'CONTROL_FACTS_LEDGER_PATH'
+_STATE_NAMES = ('FLEET_STATE_DIR', 'FLEETD_WORKSPACE')
+
+
+def person_state_dir(environ=None, repos_root=None):
+    """fleetd's state directory as a person's shell finds it, or None.
+
+    `FLEET_CONTROL_STATE_DIR` when absolute (a relative value: None, fleetd
+    refuses to start on it), else `FLEET_STATE_DIR`, else
+    `FLEETD_WORKSPACE`, else `repos_root`: what fleetd's own
+    `_resolve_state_dir` gives when fleetd runs from `repos_root`. The bash
+    twin is `control_facts_control_root` in the pipeline's
+    lib/control-facts.sh."""
+    env = _env(environ)
+    control = env.get('FLEET_CONTROL_STATE_DIR') or ''
+    if control:
+        if not control.startswith('/'):
+            return None
+        return Path(control.rstrip('/') or '/')
+    for name in _STATE_NAMES:
+        if env.get(name):
+            return Path(env[name])
+    return Path(repos_root) if repos_root else None
+
+
+def ledger_path_state(environ=None, repos_root=None, cwd=None):
+    """(state, detail) for the env check, run in fleetd's environment.
+
+    `ok`: a person's shell that holds only `REPOS_ROOT` finds the same
+    control directory as this environment. `warn`: it would find another
+    one, so approve.sh would see no `control-facts.on` and record no
+    decision; the detail names the setting to export. `unknown`: no
+    directory can be worked out here."""
+    env = _env(environ)
+    repos = repos_root if repos_root is not None else env.get('REPOS_ROOT')
+    here = person_state_dir(env, cwd or os.getcwd())
+    plain = person_state_dir({}, repos) if repos else None
+    if here is None:
+        return 'unknown', 'the control directory cannot be worked out here'
+    if plain is not None and os.path.abspath(str(here)) == os.path.abspath(
+            str(plain)):
+        return 'ok', (f'a person\'s approve.sh finds the control directory '
+                      f'from REPOS_ROOT ({here})')
+    names = [n for n in ('FLEET_CONTROL_STATE_DIR',) + _STATE_NAMES
+             if env.get(n)]
+    setting = names[0] if names else 'FLEET_STATE_DIR'
+    return 'warn', (f'fleetd\'s control directory is {here}; a person\'s '
+                    f'shell finds it only with {setting}={here} exported '
+                    f'(else approve.sh records no ledger decision and the '
+                    f'running-worker check does not run)')
+
+
 def main(argv=None):
     args = list(sys.argv[1:] if argv is None else argv)
     if args == ['refusals']:
@@ -302,7 +357,12 @@ def main(argv=None):
         state, detail = home_lib_state()
         print(f'{state}\t{detail}')
         return 0
-    print('usage: control_facts_flag.py refusals|home-lib', file=sys.stderr)
+    if args == ['ledger-path']:
+        state, detail = ledger_path_state()
+        print(f'{state}\t{detail}')
+        return 0
+    print('usage: control_facts_flag.py refusals|home-lib|ledger-path',
+          file=sys.stderr)
     return 2
 
 

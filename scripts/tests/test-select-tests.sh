@@ -49,6 +49,10 @@ expect "ticket-planner: itself, test-ticket-create.sh and the scans" \
 expect "fleet-controller: itself, ticket-auto, ticket-planner, scripts" \
   "fleet-controller/ scripts/ ticket-auto-pipeline/ ticket-planner/" fleet-controller/fleetd/supervisor.py
 expect "ticket-auto-pipeline: every group, said as all" all ticket-auto-pipeline/lib/linear-api.sh
+# ticket-approve/approve.sh runs fleetd/terminal_decision.py
+# (control-recorded-facts slice 3): a change to it runs the pipeline's tests.
+expect "terminal_decision.py: ticket-auto-pipeline's approve test runs" \
+  "fleet-controller/ scripts/ ticket-auto-pipeline/ ticket-planner/" fleet-controller/fleetd/terminal_decision.py
 # fleetd/tests/test_content_id_compare.py runs these two scripts' functions
 # against fleet-controller/fleetd/content_id.py (decision-ledger).
 expect "plan-binding.sh: fleet-controller's comparison test runs (all)" all \

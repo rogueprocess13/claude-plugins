@@ -383,7 +383,12 @@ def _reconcile_gate_hold(table, tid, cycle, position, hold_id,
     # log, so the line alone releases nothing: the manifest must record the
     # approval too (`_manifest_confirms_gate_pass`). Without that the probe
     # decides, which is safe: the entry gate writes no approval past Ready.
-    if (_gate_passed_since_hold(log_file, held_at, reapprove)
+    # With control facts on (fleetd with FLEET_CONTROL_FACTS=true sets
+    # FLEET_CONTROL_FACTS_DIR) the shortcut is off: a log line and the
+    # manifest are both worker-writable, so the hold releases only through
+    # the probe (control-recorded-facts D7). Stricter, never looser.
+    if (not os.environ.get('FLEET_CONTROL_FACTS_DIR')
+            and _gate_passed_since_hold(log_file, held_at, reapprove)
             and _manifest_confirms_gate_pass(tid, hold_reason, held_at,
                                              log_file, lib_dir)):
         return GateHoldDecision(

@@ -12,18 +12,35 @@ same three names and on the same missing terminal.
     confirm(expected, lines)        the typed confirmation: 0, 4 or 6
     decide(ledger, ...)             request and decision under one lock
 
-Command line (no caller yet; `approve.sh` calls it from slice 3 of the
-change, which also adds how the ledger directory is found):
+Command line (`approve.sh` calls it from slice 3 of the change, only when
+`control-facts.on` names a live flag-on fleetd):
 
     python3 fleetd/terminal_decision.py plan-approval --ticket T \\
-        --root LEDGER_DIR --ticket-dir DIR --plan simple-fix|openspec \\
-        [--change-dir DIR]
+        [--root LEDGER_DIR | --repos-root DIR] \\
+        [--ticket-dir DIR --plan simple-fix|openspec [--change-dir DIR]]
 
-    Exit 0: recorded, or `--root` does not exist (the flag off: nothing
-    done, nothing printed, checked before anything else). 4: not a
-    person at a terminal. 1: not recorded (one `TERMINAL_DECISION=failed`
-    line with the code; a root that is a link or not a directory is
-    `LEDGER_ROOT_REFUSED`). 2: usage.
+    Without `--root` the ledger directory is found the way fleetd finds
+    it (`ledger_root`: `control_state.path('ledger', state_dir)` with the
+    state directory of `state_dir`), from the environment and
+    `--repos-root`. Without `--ticket-dir` the plan is found the way
+    fleetd's facts find it (`facts.plan_sources`), so both compute the
+    same `plan-v1` id.
+
+    Exit 0: recorded, or the ledger directory does not exist (the flag
+    off: nothing done, nothing printed, checked before anything else). 4:
+    not a person at a terminal. 1: not recorded (one
+    `TERMINAL_DECISION=failed` line with the code; a root that is a link
+    or not a directory is `LEDGER_ROOT_REFUSED`, no plan `NO_PLAN`). 2:
+    usage.
+
+How a person's shell finds the ledger (`state_dir`): `FLEET_CONTROL_STATE_DIR`
+when absolute, else `FLEET_STATE_DIR`, else `FLEETD_WORKSPACE`, else the
+person's `REPOS_ROOT` (fleetd started from the tickets root uses `.`). A
+host whose fleetd sets these in a service unit needs the same values in the
+person's shell; `fleet-env-check.sh` reports a host where the two differ
+(`CONTROL_FACTS_LEDGER_PATH`). The bash twin is
+`ticket-auto-pipeline/lib/control-facts.sh` `control_facts_control_root`;
+`fleetd/tests/test_terminal_decision.py` holds the three together.
 
 **It is not a security boundary.** fleetd, its workers and the person
 are one Linux user. A process that unsets the three names and runs this
@@ -38,11 +55,15 @@ from pathlib import Path
 
 try:
     from . import content_id as cid
+    from . import control_facts_flag as _cff
+    from . import control_state as cs
     from . import decisions as dc
     from . import ledger as lg
 except ImportError:  # run as a plain script
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
     from fleetd import content_id as cid
+    from fleetd import control_facts_flag as _cff
+    from fleetd import control_state as cs
     from fleetd import decisions as dc
     from fleetd import ledger as lg
 
@@ -62,6 +83,29 @@ PLAN_OPTIONS = ['approve', 'reject']
 CONFIRMED = 0
 NO_TERMINAL = 4
 NOT_CONFIRMED = 6
+
+
+def state_dir(environ=None, repos_root=None):
+    """fleetd's state directory as a person's shell finds it, or None
+    (`control_facts_flag.person_state_dir`)."""
+    return _cff.person_state_dir(environ, repos_root)
+
+
+def control_path(kind, environ=None, repos_root=None):
+    """`control_state.path(kind, state_dir)` for a person's shell, or
+    None when no state directory can be found."""
+    base = state_dir(environ, repos_root)
+    if base is None:
+        return None
+    try:
+        return cs.path(kind, str(base), environ)
+    except (cs.ControlStateError, KeyError):
+        return None
+
+
+def ledger_root(environ=None, repos_root=None):
+    """The ledger directory fleetd uses, as a person's shell finds it."""
+    return control_path('ledger', environ, repos_root)
 
 
 def agent_context(environ=None):
@@ -162,7 +206,13 @@ def decide(ledger, ticket, type_, compute, question, options, answer,
 
 
 def _plan_approval(args, out):
-    root = Path(args.root)
+    if args.root:
+        root = Path(args.root)
+    else:
+        found = ledger_root(repos_root=args.repos_root)
+        if found is None:
+            return 0
+        root = Path(found)
     # No ledger directory (the flag off): nothing to record, nothing said,
     # whoever runs it (design D5). Checked first, so it is always silent.
     if not os.path.lexists(root):
@@ -175,7 +225,21 @@ def _plan_approval(args, out):
     if problem is not None:
         print(f'terminal_decision: {problem}', file=sys.stderr)
         return NO_TERMINAL
-    sources = cid.PlanSources(args.ticket_dir, args.plan, args.change_dir)
+    if args.ticket_dir:
+        if not args.plan:
+            out.write('TERMINAL_DECISION=failed\nCODE=NO_PLAN\n')
+            return 1
+        sources = cid.PlanSources(args.ticket_dir, args.plan,
+                                  args.change_dir)
+    else:
+        try:
+            from . import facts as _facts
+        except ImportError:  # run as a plain script
+            from fleetd import facts as _facts
+        sources = _facts.plan_sources(args.ticket, args.repos_root or '')
+        if sources is None:
+            out.write('TERMINAL_DECISION=failed\nCODE=NO_PLAN\n')
+            return 1
     ledger = lg.Ledger(str(root), log=lambda line: None)
     outcome = decide(
         ledger, args.ticket, 'plan-approval',
@@ -196,15 +260,19 @@ def main(argv=None, out=None):
     sub = parser.add_subparsers(dest='command', required=True)
     plan = sub.add_parser('plan-approval')
     plan.add_argument('--ticket', required=True)
-    plan.add_argument('--root', required=True)
-    plan.add_argument('--ticket-dir', required=True)
-    plan.add_argument('--plan', required=True,
+    plan.add_argument('--root')
+    plan.add_argument('--repos-root')
+    plan.add_argument('--ticket-dir')
+    plan.add_argument('--plan',
                       choices=(cid.PLAN_SIMPLE, cid.PLAN_OPENSPEC))
     plan.add_argument('--change-dir')
     try:
         args = parser.parse_args(argv)
     except SystemExit as exc:
         return 2 if exc.code else 0
+    if not args.root and not args.repos_root and not state_dir():
+        # Nowhere to look: the same silence as an absent ledger.
+        return 0
     return _plan_approval(args, out)
 
 

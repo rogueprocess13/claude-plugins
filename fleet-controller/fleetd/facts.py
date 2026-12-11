@@ -31,8 +31,12 @@ fleetd's store holds a worker of that ticket and generation at that
 position; every other intent is re-derived from the files at the next
 boundary (the start baseline, the next gate, the next spawn).
 
-Nothing in this slice reads the facts to decide. Slice 3 adds the readers,
-slice 4 the question release and the contradictions.
+Slice 3 adds the readers: the bash consumers read the facts file
+(`ticket-auto-pipeline/lib/control-facts.sh`), and fleetd reads this
+module's answers synchronously where a decision is taken at once
+(`Recorder.gate` gives fleetd's own approval rule before the next spawn,
+`Recorder.last_spawn_step` lowers an adopted position). Slice 4 adds the
+question release and the contradictions.
 
 **It is not a security boundary.** fleetd and its workers are one Linux
 user. A worker can write the ledger, the pending file and the facts files.
@@ -72,8 +76,10 @@ TOPIC_RULE_MISMATCH = 'rule-mismatch'
 TOPIC_PLAN_UNREADABLE = 'plan-unreadable'
 TOPIC_GAP = 'gap'
 TOPIC_FILE_MISSING = 'facts-file-missing'
+TOPIC_APPROVAL_OBSERVED = 'approval-observed'
 NOTE_TOPICS = (TOPIC, TOPIC_TERMINAL, TOPIC_RULE_MISMATCH,
-               TOPIC_PLAN_UNREADABLE, TOPIC_GAP, TOPIC_FILE_MISSING)
+               TOPIC_PLAN_UNREADABLE, TOPIC_GAP, TOPIC_FILE_MISSING,
+               TOPIC_APPROVAL_OBSERVED)
 
 FACT_MODE = 'mode'
 FACT_CLASS = 'class'
@@ -94,6 +100,13 @@ QUESTION_STATES = (OPEN, RELEASED)
 
 POLICY = 'policy'
 HUMAN = 'human'
+HUMAN_OBSERVED = 'human-observed'
+# CONTROL_APPROVAL values (design D5, D7): `policy` (fleetd's own rule gave
+# policy at a gate), `human` (a person's terminal decision in the ledger for
+# the plan the gate passed on), `human-observed` (the gate accepted a
+# person's manifest approval and the ledger holds no decision for it: counts
+# exactly as today's manifest check), `none`.
+APPROVALS = (POLICY, HUMAN, HUMAN_OBSERVED)
 
 # Steps whose bracket adds pull requests to the set (D3).
 PR_STEPS = ('STEP_4_5', 'PR_ITERATE')
@@ -108,6 +121,20 @@ PRE_GATE = ('STEP_1', 'STEP_1_5', 'STEP_2', 'STEP_2_2')
 # failure, a gate-stop) is recorded and changes no epoch.
 OUTCOME_DONE = 'done'
 OUTCOME_STOPPED = 'stopped'
+
+
+
+def past_gate(position):
+    """Whether a position (the store's form, `STEP_5#1` for a sequence
+    sub-step) is past the entry gate: STEP_4*, STEP_5*, STEP_6,
+    PR_ITERATE. The twin of `control_facts_past_gate` in
+    ticket-auto-pipeline/lib/control-facts.sh."""
+    if not isinstance(position, str):
+        return False
+    step = position.split('#', 1)[0]
+    return (step in ('STEP_4', 'STEP_5', 'STEP_6', 'PR_ITERATE')
+            or step.startswith('STEP_4_') or step.startswith('STEP_5_'))
+
 
 VALUE_LIMIT = 16 * 1024           # bytes of one fact's `value` (D2)
 FILE_VALUE_LIMIT = 512            # characters of one facts-file value
@@ -641,6 +668,11 @@ class TicketFacts:
         self.terminal_gen = None   # generation of the epoch's `done`
         self.recorded = False      # any fact in this epoch
         self.gate_seen = False     # class and questions are recorded
+        # The approval the last passing gate rested on, as fleetd saw it:
+        # (`policy`|`human`|`human-observed`, content id or None). None
+        # until a gate passed under this fleetd (then `policy_plan`, from
+        # the ledger, says `policy`).
+        self.approval = None
 
     def has_facts(self):
         return self.recorded
@@ -811,9 +843,12 @@ def render(facts=None, state=STATE_OK, rev=0, generation=None,
             'CONTROL_PRS': _join_whole(f'{repo}:{number}'
                                        for repo, number in facts.prs),
         })
-        if facts.policy_plan:
-            values['CONTROL_APPROVAL'] = POLICY
-            values['CONTROL_APPROVAL_CONTENT_ID'] = facts.policy_plan
+        approval = facts.approval
+        if approval is None and facts.policy_plan:
+            approval = (POLICY, facts.policy_plan)
+        if approval is not None and approval[0] in APPROVALS:
+            values['CONTROL_APPROVAL'] = approval[0]
+            values['CONTROL_APPROVAL_CONTENT_ID'] = approval[1] or ''
     return ''.join(f'{name}={_one_line(values[name])}\n'
                    for name in FILE_NAMES)
 
@@ -1002,12 +1037,70 @@ class Recorder:
 
     def gate(self, tid, rule, exit_code, generation, position, obs):
         """The entry (`entry-gate`) or reapprove (`reapprove-gate`) gate
-        ran; `exit_code` is gate-check.sh's."""
+        ran; `exit_code` is gate-check.sh's.
+
+        Returns fleetd's own answer for a passing gate, taken now (slice 3),
+        before the caller spawns the next step: `policy` (fleetd's rule over
+        its facts gives policy: the facts file says `CONTROL_APPROVAL=policy`
+        before this returns), `human` (a person's approval is needed and
+        the manifest holds one), `mismatch` (a person's approval is needed
+        and the manifest holds only a policy one: the caller holds the
+        ticket for a person), or None (the gate did not pass, or the facts
+        cannot be read yet). Never raises."""
+        plan = self._plan_snapshot(tid) if exit_code == 0 else None
         self._submit({'k': 'gate', 'tid': tid, 'rule': rule,
                       'exit': exit_code, 'gen': generation,
-                      'pos': position, 'obs': obs,
-                      'plan': (self._plan_snapshot(tid) if exit_code == 0
-                               else None)})
+                      'pos': position, 'obs': obs, 'plan': plan})
+        if exit_code != 0 or rule not in ('entry-gate', 'reapprove-gate'):
+            return None
+        try:
+            return self._gate_now(tid, obs or {}, plan)
+        except Exception as exc:  # noqa: BLE001
+            self._log(f'gate decision for {tid} not taken '
+                      f'({type(exc).__name__}: {exc})')
+            return None
+
+    def _need_of(self, facts, obs):
+        """fleetd's approval rule over its facts and the boundary's
+        observation, each rule only stricter (D3)."""
+        mode = stricter_mode(facts.mode, obs.get('mode')
+                             if obs.get('mode') in MODES else '')
+        cls = facts.cls
+        if obs.get('class') in CLASSES:
+            cls = stricter_class(cls, obs['class'])
+        return mode, cls, approval_need(cls, mode, open_human_for_need(
+            cls, mode, obs.get('open_count')))
+
+    def _gate_now(self, tid, obs, plan):
+        if not self._loaded_once:
+            # No index yet (the ledger not read): the facts file says
+            # `unavailable` and every consumer uses today's inputs.
+            return None
+        manifest = None
+        try:
+            manifest = self._manifest(tid)
+        except Exception:  # noqa: BLE001
+            manifest = None
+        prov = (manifest.get('approval_provenance')
+                if isinstance(manifest, dict)
+                and manifest.get('approved') is True else None)
+        content = getattr(plan, 'content_id', None) if getattr(
+            plan, 'ok', False) else None
+        with self._lock:
+            facts = self.index.ticket(tid)
+            _mode, _cls, need = self._need_of(facts, obs)
+            if need == POLICY:
+                facts.approval = (POLICY, content)
+                answer = POLICY
+            elif prov == HUMAN:
+                # Counted as today's manifest check until the drain finds
+                # the person's terminal decision for this plan (`human`).
+                facts.approval = (HUMAN_OBSERVED, content)
+                answer = HUMAN
+            else:
+                answer = 'mismatch' if prov == POLICY else None
+        self._write_file(tid)
+        return answer
 
     def terminal(self, tid, generation, outcome):
         """fleetd recorded the ticket's terminal (`done` or `stopped`)."""
@@ -1049,7 +1142,9 @@ class Recorder:
                 if os.path.lexists(path):
                     return True
                 result = wf.write_atomic_path(
-                    path, render(None, rev=0), mode=0o644)
+                    path, render(None, STATE_OK if self._loaded_once
+                                 else STATE_UNAVAILABLE, rev=0),
+                    mode=0o644)
                 ok = bool(getattr(result, 'ok', False))
                 if ok:
                     with self._lock:
@@ -1076,6 +1171,27 @@ class Recorder:
                 'rule_mismatch': self.counts['rule_mismatch'],
             }
 
+    def last_spawn_step(self, tid):
+        """The position of the ticket's latest `phase-spawn` record (the
+        highest generation, appended or queued), or None (D7: an adopted
+        position past the gate is lowered to it)."""
+        with self._lock:
+            best = None
+            for (position, generation) in self.index.spawns.get(tid, {}):
+                if best is None or generation > best[1]:
+                    best = (position, generation)
+            for job in self._jobs:
+                if job.kind == 'spawn' and job.tid == tid and (
+                        best is None or job.spawn[1] > best[1]):
+                    best = job.spawn
+            # A spawn the drain has not turned into a job yet.
+            for intent in self._intents:
+                if (intent.get('k') == 'spawn' and intent.get('tid') == tid
+                        and isinstance(intent.get('gen'), int)
+                        and (best is None or intent['gen'] > best[1])):
+                    best = (intent.get('pos'), intent['gen'])
+            return best[0] if best else None
+
     def facts_of(self, tid):
         """A copy of the current facts of `tid` (tests, health)."""
         with self._lock:
@@ -1089,6 +1205,7 @@ class Recorder:
                     'outcomes': list(facts.outcomes),
                     'prs': list(facts.prs),
                     'policy_plan': facts.policy_plan,
+                    'approval': facts.approval,
                     'terminal_gen': facts.terminal_gen}
 
     # ── the drain (background thread) ──
@@ -1382,6 +1499,12 @@ class Recorder:
             self._active.add(tid)
             if _int_ok(generation):
                 self._generation.setdefault(tid, generation)
+            position = intent.get('pos')
+            if (isinstance(position, str) and _POSITION.match(position)
+                    and tid not in self._position):
+                # The store's position at start: CONTROL_POSITION before
+                # the next spawn.
+                self._position[tid] = position
         gap = (_int_ok(generation) and last is not None
                and generation > last + 1)
         baseline = not facts.has_facts()
@@ -1459,11 +1582,16 @@ class Recorder:
         # never leaves `open`.
         need = approval_need(cls, mode, open_human_for_need(
             cls, mode, obs.get('open_count')))
+        plan = intent.get('plan')
+        content = getattr(plan, 'content_id', None) if getattr(
+            plan, 'ok', False) else None
         if need == POLICY:
+            with self._lock:
+                facts.approval = (POLICY, content)
             job = Job('plan', tid, {
                 'rule': rule, 'gen': generation, 'pos': position,
                 'check_only': False})
-            self._hold_plan(job, intent.get('plan'))
+            self._hold_plan(job, plan)
             self._queue_job(job)
             return
         manifest = None
@@ -1472,11 +1600,27 @@ class Recorder:
         except Exception:  # noqa: BLE001
             manifest = None
         if (isinstance(manifest, dict)
+                and manifest.get('approval_provenance') == HUMAN
+                and manifest.get('approved') is True):
+            # The gate accepted a person's manifest approval (D5): `human`
+            # when the ledger holds the person's terminal decision for this
+            # plan, else an `approval-observed` note and `human-observed`.
+            with self._lock:
+                facts = self.index.ticket(tid)
+                if facts.approval is None or facts.approval[0] != HUMAN:
+                    facts.approval = (HUMAN_OBSERVED, content)
+            job = Job('human', tid, {'rule': rule, 'gen': generation,
+                                     'epoch': facts.epoch})
+            self._hold_plan(job, plan)
+            self._queue_job(job)
+            return
+        if (isinstance(manifest, dict)
                 and manifest.get('approval_provenance') == POLICY
                 and manifest.get('approved') is True):
             # The bash gate passed on a policy approval where fleetd's own
-            # rule over its facts needs a person. A note only in this
-            # slice (slice 3 holds the ticket through the gate hold).
+            # rule over its facts needs a person. The note records it; the
+            # supervisor holds the ticket through the gate hold (slice 3,
+            # from `gate`'s synchronous answer `mismatch`).
             self.counts['rule_mismatch'] += 1
             self._queue_job(Job('note', tid, {
                 'topic': TOPIC_RULE_MISMATCH,
@@ -1493,8 +1637,8 @@ class Recorder:
                         f'{tid}: the gate passed on a policy approval, '
                         f'fleetd\'s rule over its own facts (mode '
                         f'{mode or "-"}, class {cls or "-"}) needs a '
-                        'person. Recorded only; nothing is held in this '
-                        'version.')))
+                        'person. The ticket is held for a person: run '
+                        f'approve.sh {tid} in your own terminal.')))
 
     def _apply_terminal(self, tid, intent):
         generation = intent.get('gen')
@@ -1676,6 +1820,8 @@ class Recorder:
                 return self._append_spawn(job)
             if job.kind == 'plan':
                 return self._append_plan(job)
+            if job.kind == 'human':
+                return self._append_human(job)
         except Exception as exc:  # noqa: BLE001 - a job never stops the drain
             self.counts['append_errors'] += 1
             self._log(f'{job.kind} record for {job.tid} failed '
@@ -1728,6 +1874,34 @@ class Recorder:
                     generation, self.index.last_spawn_gen.get(job.tid, 0))
                 self.index.intents.add(job.intent)
         return code
+
+    def _append_human(self, job):
+        """A person's manifest approval the gate accepted: look for the
+        person's terminal decision for this plan (`find_decision` never
+        returns a note). Found: `CONTROL_APPROVAL=human`. Not found: one
+        `approval-observed` note, and `human-observed` stays (D5)."""
+        tid = job.tid
+        _computed, plan_id = self._plan_of(job)
+        found = None
+        if plan_id is not None:
+            outcome = dc.find_decision(self.ledger, tid, 'plan-approval',
+                                       'plan-v1', plan_id, 'approve')
+            if getattr(outcome, 'ok', False):
+                found = outcome.record
+            elif outcome.code != dc.NO_DECISION:
+                return self._outcome(outcome)
+        if found is not None:
+            with self._lock:
+                facts = self.index.ticket(tid)
+                if facts.epoch == job.data.get('epoch'):
+                    facts.approval = (HUMAN, plan_id)
+            self._write_file(tid)
+            return 'skip'
+        return self._append_note(Job('note', tid, {
+            'topic': TOPIC_APPROVAL_OBSERVED,
+            'ext': {'ticket': tid, 'rule': job.data.get('rule'),
+                    'plan_id': plan_id,
+                    'generation': job.data.get('gen')}}))
 
     def _append_plan(self, job):
         tid = job.tid

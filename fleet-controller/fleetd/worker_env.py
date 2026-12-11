@@ -76,7 +76,13 @@ _NEVER_INHERITED = ('FLEET_PLAYWRIGHT_MCP_CONFIG',
                     # control-trust-audit: the script root is where control
                     # finds the scripts it runs. A worker runs the synced
                     # copy and is never told the root, in either mode.
-                    'FLEET_SCRIPT_ROOT')
+                    'FLEET_SCRIPT_ROOT',
+                    # control-recorded-facts D7: fleetd sets it for a step
+                    # worker only with FLEET_CONTROL_FACTS on, after the
+                    # recorder started. A copy from fleetd's own environment
+                    # (a sidecar, or a value left in the service unit) would
+                    # point a reader at facts fleetd does not keep.
+                    'FLEET_CONTROL_FACTS_DIR')
 
 # ── The lists (allowlist mode) ──────────────────────────────────────────────
 

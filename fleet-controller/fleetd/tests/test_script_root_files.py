@@ -629,6 +629,11 @@ class ListHoldsEveryLookup(unittest.TestCase):
                for path in (_PLUGIN_ROOT / folder).iterdir()}
         shipped = {path.name for pattern in ('lib/*', 'skills/*/*', 'mcp/*')
                    for path in _PIPELINE.glob(pattern) if path.is_file()}
+        # Checked in the root by the flag's own start gate, with the flag on
+        # only (control_facts_flag.py, CONTROL_FACTS_ROOT_STALE). On the
+        # list it would refuse a root built from an older pipeline with the
+        # flag off (design D1, F15).
+        shipped -= {'control-facts.sh'}
         seen = 0
         for path in sorted((_PLUGIN_ROOT / 'fleetd').glob('*.py')):
             for name in set(re.findall(

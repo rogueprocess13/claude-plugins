@@ -405,6 +405,8 @@ test-lib:
 	bash ticket-auto-pipeline/lib/tests/test-control-facts-off-pr-feedback-check.sh
 	bash ticket-auto-pipeline/lib/tests/test-control-facts-off-pr-merge-gate.sh
 	bash ticket-auto-pipeline/lib/tests/test-control-facts-off-approve.sh
+	# control facts read by the bash consumers (control-recorded-facts slice 3)
+	bash ticket-auto-pipeline/lib/tests/test-control-facts.sh
 	bash ticket-auto-pipeline/lib/tests/test-plugin-requires.sh
 	# shared scripts re-sync when the plugin was updated in a running session
 	bash ticket-auto-pipeline/lib/tests/test-lib-sync-check.sh
@@ -509,6 +511,7 @@ test-fleetd:
 	python3 -m pytest fleet-controller/fleetd/tests/test_terminal_decision.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_facts.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_facts_supervisor.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_facts_consumers.py -v
 	python3 -m pytest ticket-auto-pipeline/skills/ticket-auto/tests/test_dashboard_fleet.py -v
 
 test-planner:

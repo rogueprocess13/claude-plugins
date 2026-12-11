@@ -12,4 +12,6 @@
 # start (CONTROL_FACTS_PIPELINE_TOO_OLD). Raised by every slice of
 # control-recorded-facts that changes a pipeline script the flag relies on.
 # 0.204.0: slice 1 changes no pipeline script.
-FLEET_CONTROL_FACTS	ticket-auto-pipeline	0.204.0
+# 0.206.0: slice 3: lib/control-facts.sh and its readers (autonomy.sh,
+# gate-check.sh, detect-resume.sh, approve.sh).
+FLEET_CONTROL_FACTS	ticket-auto-pipeline	0.206.0

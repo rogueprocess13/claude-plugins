@@ -2603,8 +2603,13 @@ def plan_review_skip_decision(state):
     return ''
 
 
-def _gate_reconcile_held(log_lines):
+def _gate_reconcile_held(log_lines, strict=False):
     """Did the most recent GATE-reconcile completion hold again?
+
+    `strict` (control facts on, control-recorded-facts D7): `log_lines` is
+    the bracket of a STEP_3_5 worker this fleetd spawned (empty for an
+    adopted one), and no `GATE|reconcile|done` line in it counts as held:
+    only a clean line written inside that bracket advances.
 
     Mirrors `detect-resume.sh`'s own distinction exactly: `GATE|reconcile|
     done|clean` advances the pipeline, `GATE|reconcile|done|cycle#N|held:
@@ -2617,7 +2622,7 @@ def _gate_reconcile_held(log_lines):
         if len(fields) == 5 and fields[1] == 'GATE' \
                 and fields[2] == 'reconcile' and fields[3] == 'done':
             return 'held:' in fields[4]
-    return False
+    return bool(strict)
 
 
 def plan_review_router(log_lines):
@@ -2640,7 +2645,7 @@ def plan_review_router(log_lines):
 
 def next_step(table, step_id, result, counters, log_lines=(), is_bug=False,
               plan_review=False, pr_feedback='', reapprove_exit=None,
-              plan_review_decision=''):
+              plan_review_decision='', reconcile_strict=False):
     """Given the step that just finished and its result, what happens next.
 
     `result` is a `PhaseOutcome` (from `classify_phase`) for every agent-
@@ -2713,7 +2718,7 @@ def next_step(table, step_id, result, counters, log_lines=(), is_bug=False,
         if loop_decision.action == LOOP_GATE_STOP:
             return _terminal(
                 1, loop_decision.gate_stop_code, loop_decision.detail)
-        if _gate_reconcile_held(log_lines):
+        if _gate_reconcile_held(log_lines, strict=reconcile_strict):
             return _hold('gate', 'gate reconcile held again')
         return _advance('STEP_4', 'gate reconcile clean')
 

@@ -2925,6 +2925,85 @@ test_implement_unapproved_or_unstaged_refused() {
     _implement_refused complex auto human Approve &&
     _implement_refused simple auto policy ""
 }
+# ── Control facts (control-recorded-facts slice 3) ─────────────────────────
+# _cf_facts <dir> [NAME=value...]: a facts file for the ticket, state ok.
+_cf_facts() {
+  local d="$1"
+  shift
+  mkdir -p "$d"
+  {
+    printf 'CONTROL_FACTS_V=1\nCONTROL_FACTS_STATE=ok\n'
+    printf '%s\n' "$@"
+  } >"$d/${_tid:-CRE-47}.facts"
+}
+# T52: a policy approval written into the manifest alone is refused at
+# implement when fleetd's facts record no approval; recorded, it passes.
+test_cf_implement_policy_needs_fleetd_s_record() {
+  local d rc=0 out
+  d=$(mktemp -d)
+  _cf_facts "$d" CONTROL_MODE=auto CONTROL_CLASS=simple
+  out=$(FLEET_CONTROL_FACTS_DIR="$d" _GC_FACTS_INIT=0 _implement_auth simple auto policy Ready) || rc=$?
+  [ "$rc" -eq 1 ] && grep -q '^REASON=CONTROL_APPROVAL_MISSING' <<<"$out" || {
+    echo "unrecorded: rc=$rc out=$out"
+    rm -rf "$d"
+    return 1
+  }
+  _cf_facts "$d" CONTROL_MODE=auto CONTROL_CLASS=simple CONTROL_APPROVAL=policy
+  rc=0
+  out=$(FLEET_CONTROL_FACTS_DIR="$d" _GC_FACTS_INIT=0 _implement_auth simple auto policy Ready) || rc=$?
+  rm -rf "$d"
+  [ "$rc" -eq 0 ] && [ "$out" = "IMPLEMENT_AUTH=approved" ] || {
+    echo "recorded: rc=$rc out=$out"
+    return 1
+  }
+}
+# A missing facts file (or none asked for) is today's rule.
+test_cf_implement_missing_facts_is_today() {
+  local d
+  d=$(mktemp -d)
+  FLEET_CONTROL_FACTS_DIR="$d" _GC_FACTS_INIT=0 _implement_allowed simple auto policy Ready
+  local rc=$?
+  rm -rf "$d"
+  [ "$rc" -eq 0 ] && _GC_FACTS_INIT=0 _implement_allowed simple auto policy Ready
+}
+# A person's approval keeps today's rule (the plan binding).
+test_cf_implement_human_unchanged() {
+  local d rc
+  d=$(mktemp -d)
+  _cf_facts "$d" CONTROL_MODE=auto CONTROL_CLASS=complex
+  FLEET_CONTROL_FACTS_DIR="$d" _GC_FACTS_INIT=0 _implement_allowed complex manual human Ready
+  rc=$?
+  rm -rf "$d"
+  return $rc
+}
+# The class fleetd recorded wins when stricter; an empty class stays empty.
+test_cf_class_only_tightens() {
+  local d out
+  d=$(mktemp -d)
+  _setup
+  _cf_facts "$d" CONTROL_CLASS=complex
+  _fake_complexity=simple
+  out=$(FLEET_CONTROL_FACTS_DIR="$d" _GC_FACTS_INIT=0 _get_complexity 2>/dev/null)
+  [ "$out" = complex ] || {
+    echo "simple+complex: $out"
+    return 1
+  }
+  _fake_complexity=""
+  out=$(FLEET_CONTROL_FACTS_DIR="$d" _GC_FACTS_INIT=0 _get_complexity 2>/dev/null)
+  [ -z "$out" ] || {
+    echo "empty+complex: $out"
+    return 1
+  }
+  _cf_facts "$d" CONTROL_CLASS=simple
+  _fake_complexity=complex
+  out=$(FLEET_CONTROL_FACTS_DIR="$d" _GC_FACTS_INIT=0 _get_complexity 2>/dev/null)
+  [ "$out" = complex ] || return 1
+  _fake_complexity=simple
+  out=$(_GC_FACTS_INIT=0 _get_complexity 2>/dev/null)
+  _teardown
+  rm -rf "$d"
+  [ "$out" = simple ]
+}
 # GitHub #820: ticket-pr-iterate's policy re-approval after a first
 # implementation is no exception: a ticket that needs a person is refused,
 # as the reapprove gate holds it; a simple auto ticket still goes on.
@@ -5451,6 +5530,10 @@ for fn in \
   test_implement_human_approval_passes_everywhere \
   test_implement_policy_approval_passes_simple_auto \
   test_implement_unapproved_or_unstaged_refused \
+  test_cf_implement_policy_needs_fleetd_s_record \
+  test_cf_implement_missing_facts_is_today \
+  test_cf_implement_human_unchanged \
+  test_cf_class_only_tightens \
   test_implement_policy_rework_after_prior_implementation_refused \
   test_implement_open_question_and_unreadable_complexity_need_a_person \
   test_implement_agrees_with_entry_gate_on_policy_approvals \

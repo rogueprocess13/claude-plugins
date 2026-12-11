@@ -12,6 +12,15 @@
 # line whose value is not exactly one of the three words (trailing blanks and
 # a CR are ignored) all read as `manual`.
 #
+# Control facts (control-recorded-facts, slice 3): when fleetd runs with
+# FLEET_CONTROL_FACTS=true it sets FLEET_CONTROL_FACTS_DIR for its helpers
+# and workers, and the effective mode is the stricter of the log's and
+# fleetd's own record (CONTROL_MODE, lib/control-facts.sh). The ticket is
+# TICKET_ID, else the log's name (`<TID>-pipeline.log`). The name unset:
+# nothing else is read, and the mode is the log's alone. A missing facts
+# file: the log's alone, plus one stderr line. A control mode can only make
+# the result stricter.
+#
 #   autonomy_effective <log-file>     prints auto|semi-auto|manual; always rc 0
 #   autonomy_recorded <log-file>      rc 0 when the log holds at least one
 #                                     META|autonomy|info| line, else rc 1
@@ -43,8 +52,31 @@ autonomy_recorded() {
   grep -q '^[^|]*|META|autonomy|info|' "$log" 2>/dev/null
 }
 
+# _autonomy_control_mode <log-file> — fleetd's recorded mode for the ticket,
+# or nothing. Reads no file while FLEET_CONTROL_FACTS_DIR is unset.
+_autonomy_control_mode() {
+  [ -n "${FLEET_CONTROL_FACTS_DIR:-}" ] || return 0
+  local log="${1:-}" tid="${TICKET_ID:-}" base lib
+  if [ -z "$tid" ]; then
+    base="${log##*/}"
+    case "$base" in
+    *-pipeline.log) tid="${base%-pipeline.log}" ;;
+    esac
+  fi
+  [ -n "$tid" ] || return 0
+  if ! declare -f control_facts_load >/dev/null 2>&1; then
+    lib="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)" || lib=""
+    # A lib synced before control-facts.sh existed: no control mode.
+    [ -n "$lib" ] && [ -f "$lib/control-facts.sh" ] || return 0
+    # shellcheck source=control-facts.sh
+    source "$lib/control-facts.sh" 2>/dev/null || return 0
+  fi
+  control_facts_load "$tid" || return 0
+  printf '%s' "${CONTROL_MODE:-}"
+}
+
 autonomy_effective() {
-  local log="${1:-}" mode=""
+  local log="${1:-}" mode="" control=""
   if [ -n "$log" ] && [ -f "$log" ] && [ -r "$log" ]; then
     mode=$(awk -F'|' '
       $2 == "META" && $3 == "autonomy" && $4 == "info" {
@@ -68,6 +100,14 @@ autonomy_effective() {
   case "$mode" in
   auto | semi-auto | manual) ;;
   *) mode="manual" ;;
+  esac
+  if [ -n "${FLEET_CONTROL_FACTS_DIR:-}" ]; then
+    control=$(_autonomy_control_mode "$log") || control=""
+  fi
+  case "$control" in
+  auto | semi-auto | manual)
+    if autonomy_stricter "$control" "$mode"; then mode="$control"; fi
+    ;;
   esac
   printf '%s\n' "$mode"
   return 0

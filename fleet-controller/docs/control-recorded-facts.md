@@ -7,7 +7,8 @@ with each slice of the change.
 | Slice | fleet-controller | What it adds |
 |---|---|---|
 | 1 | 0.104.0 | the setting `FLEET_CONTROL_FACTS`, its start checks, the ledger ready for a writer (`docs/decision-ledger.md`) |
-| 2 | 0.105.0 | fleetd records the facts, the phase spawns and the policy approvals. **Nothing reads them yet.** |
+| 2 | 0.105.0 | fleetd records the facts, the phase spawns and the policy approvals. Nothing reads them. |
+| 3 | 0.106.0 (pipeline 0.206.0) | the pipeline's scripts and fleetd read the facts; a reader only makes a decision stricter. Questions are not read yet (slice 4). |
 
 **It is not a security boundary.** fleetd and its workers run as one Linux
 user. A worker can write the ledger, the pending file and the facts files.
@@ -25,8 +26,11 @@ question is still the worker's claim (trust on first use).
 - [Nothing waits on the ledger](#nothing-waits-on-the-ledger)
 - [The facts file](#the-facts-file)
 - [Health and the dashboard](#health-and-the-dashboard)
+- [Readers (slice 3)](#readers-slice-3)
+- [approve.sh and the switch file](#approvesh-and-the-switch-file)
 - [With the setting off](#with-the-setting-off)
 - [Known limits of slice 2](#known-limits-of-slice-2)
+- [Known limits of slice 3](#known-limits-of-slice-3)
 
 ## The setting
 
@@ -34,8 +38,10 @@ question is still the worker's claim (trust on first use).
 reads it once at start. The start checks of slice 1 still apply
 (`CONTROL_FACTS_NEEDS_PHASE_DISPATCH`, `CONTROL_FACTS_PIPELINE_TOO_OLD`,
 `CONTROL_FACTS_ROOT_STALE`): see `docs/decision-ledger.md`, "The setting
-`FLEET_CONTROL_FACTS`". In 0.105.0 the setting is still **observe only**: no
-gate, hold, merge or routing decision reads what is recorded.
+`FLEET_CONTROL_FACTS`". In 0.105.0 the setting was observe only. Since
+0.106.0, with ticket-auto-pipeline 0.206.0 (the flag's minimum in
+`requires-flags.tsv`), the readers below use the facts; each one only makes
+a decision stricter.
 
 With the setting on, fleetd loads `fleetd/facts.py` and starts one
 background thread. The main loop hands that thread what each boundary saw
@@ -191,8 +197,8 @@ wait in memory; more are dropped and counted the same way.
 this order: `CONTROL_FACTS_V` (`1`), `CONTROL_FACTS_STATE` (`ok`,
 `unavailable`), `CONTROL_FACTS_REV`, `CONTROL_FACTS_GEN`, `CONTROL_MODE`,
 `CONTROL_CLASS`, `CONTROL_OPEN_UNRELEASED`, `CONTROL_POSITION`,
-`CONTROL_WORKER_RUNNING`, `CONTROL_APPROVAL` (`policy` or `none` in slice
-2), `CONTROL_APPROVAL_CONTENT_ID`, `CONTROL_OUTCOMES` (comma-separated labels), `CONTROL_PRS` (comma-separated `owner/repo:number`),
+`CONTROL_WORKER_RUNNING`, `CONTROL_APPROVAL` (`policy`, `human`,
+`human-observed` or `none`), `CONTROL_APPROVAL_CONTENT_ID`, `CONTROL_OUTCOMES` (comma-separated labels), `CONTROL_PRS` (comma-separated `owner/repo:number`),
 `CONTROL_DIRECTIVE_STATE` (`none` in slice 2), `CONTROL_MERGE_POLICY`,
 `CONTROL_UAT_POLICY`, `CONTROL_INTEGRATION_BRANCH` (empty in slice 2).
 
@@ -203,8 +209,10 @@ again meanwhile). `CONTROL_OUTCOMES` and `CONTROL_PRS` hold at most
 512 characters; whole entries are left out at the end, never cut. A file
 found missing while the ticket is active is written again, with a
 `facts-file-missing` note. Workers and helpers get the directory in
-`FLEET_CONTROL_FACTS_DIR`, which fleetd sets only with the setting on. **No
-script reads the file in slice 2** (`lib/control-facts.sh` is slice 3).
+`FLEET_CONTROL_FACTS_DIR`, which fleetd sets only with the setting on.
+Scripts read it with `lib/control-facts.sh` (next section). Until the
+ledger has been read once after a start, a new file says
+`CONTROL_FACTS_STATE=unavailable`, so every reader uses today's inputs.
 
 ## Health and the dashboard
 
@@ -215,6 +223,80 @@ writes `<control root>/control-facts-status.json` (state-file kind
 `facts-status`), which the dashboard and report read only while its pid is
 the pid in fleetd's pidfile, and show as one "Control facts" line of numbers
 and fixed words.
+
+## Readers (slice 3)
+
+`ticket-auto-pipeline/lib/control-facts.sh` is the one bash reader.
+`control_facts_load <tid>` reads `$FLEET_CONTROL_FACTS_DIR/<tid>.facts` with
+`kv_read` (no `eval`, no `source`, only the listed names are set; it is on
+`scripts/no-eval-source-control.txt`). It returns 0 only for a regular,
+readable file (no link) with `CONTROL_FACTS_V=1` and
+`CONTROL_FACTS_STATE=ok`; values outside their fixed words read as no value.
+
+- **Setting unset** (the flag off, a person at a terminal): the reader is not
+  even sourced and nothing is read. Every script behaves as before.
+- **Missing or unusable file** (setting set): today's behaviour plus one
+  stderr line per ticket and process (design D5).
+- **File read:** the result is the stricter of today's input and the fact.
+
+| Reader | Today's input | With a fact |
+|---|---|---|
+| `autonomy.sh effective` | the strictest `META\|autonomy` line | the stricter of that and `CONTROL_MODE` |
+| `gate-check.sh` `_get_complexity` | notes.md class | `complex` when `CONTROL_CLASS=complex`; an empty class keeps the `COMPLEXITY_MISSING` stop |
+| `gate-check.sh --mode implement` (T52) | a policy approval at Ready passes when the rule allows policy | refused (`REASON=CONTROL_APPROVAL_MISSING`) unless `CONTROL_APPROVAL` is `policy`, `human` or `human-observed`; a person's approval keeps today's rule (the plan binding) |
+| `detect-resume.sh` | a gate-done line or a later phase's line routes past the gate | routes past the gate only when `CONTROL_POSITION` is past it; else `STEP_3` (the gate runs again) |
+
+fleetd's own side, with the setting on:
+
+- **The gate answers at once.** `Recorder.gate` takes fleetd's rule over its
+  facts synchronously, before the next spawn, and rewrites the facts file:
+  `policy` (`CONTROL_APPROVAL=policy` is in the file before STEP_4 starts),
+  `human` (a person's manifest approval: `human-observed`), `mismatch`, or
+  nothing (the ledger not read yet).
+- **`mismatch` holds.** A gate that passed on a policy approval where fleetd's
+  rule needs a person is treated as held, on the dispatch, the reapprove and
+  the hold-release paths (`_facts_hold_probes`). The note and the one notice
+  of slice 2 are unchanged; the notice now says the ticket waits for a person.
+- **A person's approval.** The background thread looks in the ledger for the
+  person's terminal decision for this plan (`find_decision`, `plan-v1`).
+  Found: `CONTROL_APPROVAL=human`. Not found: one `approval-observed` note,
+  and `human-observed` stays (it counts as today's manifest check).
+- **Adoption.** An adopted worker's position past the gate is lowered to the
+  last step with a `phase-spawn` record, else `STEP_3`, and recorded in the
+  store with source `adopted` (D7).
+- **Reconcile.** For a STEP_3_5 worker this fleetd spawned, only a clean
+  `GATE|reconcile|done` line inside its bracket advances; no line holds. An
+  adopted STEP_3_5 worker has no bracket, so it holds.
+- **The gate-hold shortcut** (a hold released by its own log lines) is off
+  while `FLEET_CONTROL_FACTS_DIR` is set: the probe always runs.
+
+## approve.sh and the switch file
+
+With the setting on, fleetd writes `<control root>/control-facts.on`
+(state-file kind `facts-switch`): `FLEETD_PID=<pid>` and
+`FLEETD_START=<start time from /proc>`. It removes the file at stop, only
+when the file still names it.
+
+A person's `approve.sh` finds the control root as fleetd does when it runs
+from `REPOS_ROOT`: `FLEET_CONTROL_STATE_DIR` (absolute), else
+`FLEET_STATE_DIR`, else `FLEETD_WORKSPACE`, else `REPOS_ROOT`
+(`control_facts_control_root`; Python `terminal_decision.state_dir`; held
+equal by `fleetd/tests/test_facts_consumers.py`). It stats the switch file
+once. It acts only when the file names a live process whose command line
+holds `fleetd/__main__.py` and whose start time matches; a file left by a
+stopped fleetd changes nothing. Then:
+
+- **A worker is running** (`CONTROL_WORKER_RUNNING=1`): exit 9, one stderr
+  line, nothing recorded. Run it again after the worker finishes.
+- **After a fresh approval**, with a ledger directory: `approve.sh` runs
+  `fleetd/terminal_decision.py plan-approval` (found with `plugin_root
+  fleet-controller`) on the plan it bound, and prints
+  `control_decision=recorded` or `control_decision=failed` (one stderr line).
+  The approval in the manifest and the exit code do not depend on it.
+
+The env-check row `CONTROL_FACTS_LEDGER_PATH` (setting on) warns when a
+shell that holds only `REPOS_ROOT` would find another control root than
+fleetd's, and names the setting to export.
 
 ## With the setting off
 
@@ -234,14 +316,34 @@ changed and is not reached with the setting off:
 - `fleet-dashboard.sh`: the "Control facts" line, printed only when the
   status file exists and names the live fleetd.
 
+Slice 3, with the setting off:
+
+- `approve.sh` sources `lib/control-facts.sh` (function definitions only)
+  and stats `<control root>/control-facts.on` once. A file left there by an
+  earlier flag-on fleetd changes nothing (`lib/tests/test-control-facts.sh`).
+- `autonomy.sh`, `gate-check.sh`, `detect-resume.sh`: the new code runs only
+  when `FLEET_CONTROL_FACTS_DIR` is set; fleetd sets it with the flag on
+  only.
+- `supervisor.py`: the switch file, the hold probes, the adoption lowering
+  and the strict reconcile run only when `self._facts` is set;
+  `phase_dispatch.next_step(reconcile_strict=False)` and `gate_hold`'s
+  shortcut are as before.
+- `terminal_decision.py`: `--root`, `--ticket-dir` and `--plan` are optional
+  (only approve.sh with a live switch calls it without them);
+  `control_facts_flag.py ledger-path` (env check, flag on only).
+- `control_state.py` and `state_files.tsv`: the kind `facts-switch`.
+- `worker_env.py`: `FLEET_CONTROL_FACTS_DIR` is never inherited. A worker
+  gets only the value fleetd sets with the flag on; a copy in fleetd's own
+  environment (a service unit) reaches no worker or sidecar.
+  `worker_env_settings.txt` lists the facts names and `KV_READ_SEEN`
+  (allow-list mode passes them only when set).
+
 ## Known limits of slice 2
 
 - Observe only: nothing reads the facts, the files or the records to decide.
 - A question never leaves `open` (release is slice 4), so slice 3's readers
-  must not hold on `CONTROL_OPEN_UNRELEASED` before slice 4 ships.
-- No `content-drift` note and no `CONTROL_APPROVAL=human` or
-  `human-observed` yet (slice 3).
-- `rule-mismatch` is a note and a notice, not a hold.
+  do not hold on `CONTROL_OPEN_UNRELEASED`.
+- No `content-drift` note.
 - A single plan file over 1 MiB has no `plan-v1` id, so it gets a
   `plan-unreadable` note, not a policy record.
 - The outcome labels are read from the whole log at every boundary (a
@@ -250,3 +352,17 @@ changed and is not reached with the setting off:
 - An honest pending `phase-spawn` line of an earlier step (the store has
   moved on) is dropped after a restart; the record of that spawn is lost.
 - One Linux user: see the first section.
+
+## Known limits of slice 3
+
+- Questions are not read: no `questions_unreleased` or `questions_ack`
+  field, no question release, no question shown by approve.sh, no
+  `terminal_decision.py questions`, no hold on `CONTROL_OPEN_UNRELEASED`
+  (slice 4).
+- approve.sh records the decision for the plan it bound; fleetd looks for
+  the plan it reads from its own `REPOS_ROOT`. When the two find different
+  ticket folders, fleetd sees no decision and keeps `human-observed` with an
+  `approval-observed` note (today's rule, never looser).
+- A worker that writes a facts file, the switch file or the ledger can make
+  a reader stricter or, with a forged file, as loose as today. One Linux
+  user: not a security boundary.
