@@ -1,0 +1,220 @@
+# Control-recorded facts
+
+Phase 9 of the trusted-control-plane programme (openspec change
+`control-recorded-facts`). This page describes what is shipped. It grows
+with each slice of the change.
+
+| Slice | fleet-controller | What it adds |
+|---|---|---|
+| 1 | 0.104.0 | the setting `FLEET_CONTROL_FACTS`, its start checks, the ledger ready for a writer (`docs/decision-ledger.md`) |
+| 2 | 0.105.0 | fleetd records the facts, the phase spawns and the policy approvals. **Nothing reads them yet.** |
+
+**It is not a security boundary.** fleetd and its workers run as one Linux
+user. A worker can write the ledger, the pending file and the facts files.
+The facts are fleetd's own record of what it saw, so a later change to a
+worker-written file becomes visible. The first sight of a class or of a
+question is still the worker's claim (trust on first use).
+
+## Contents
+
+- [The setting](#the-setting)
+- [What fleetd records](#what-fleetd-records)
+- [When fleetd records](#when-fleetd-records)
+- [Policy records](#policy-records)
+- [Epochs and baselines](#epochs-and-baselines)
+- [Nothing waits on the ledger](#nothing-waits-on-the-ledger)
+- [The facts file](#the-facts-file)
+- [Health and the dashboard](#health-and-the-dashboard)
+- [With the setting off](#with-the-setting-off)
+- [Known limits of slice 2](#known-limits-of-slice-2)
+
+## The setting
+
+`FLEET_CONTROL_FACTS` is `true` or `false`; the default is `false`. fleetd
+reads it once at start. The start checks of slice 1 still apply
+(`CONTROL_FACTS_NEEDS_PHASE_DISPATCH`, `CONTROL_FACTS_PIPELINE_TOO_OLD`,
+`CONTROL_FACTS_ROOT_STALE`): see `docs/decision-ledger.md`, "The setting
+`FLEET_CONTROL_FACTS`". In 0.105.0 the setting is still **observe only**: no
+gate, hold, merge or routing decision reads what is recorded.
+
+With the setting on, fleetd loads `fleetd/facts.py` and starts one
+background thread. The main loop hands that thread what each boundary saw
+and goes on at once. The thread opens the ledger
+(`<control root>/control-ledger/`), applies the observations, writes the
+facts files and appends the records.
+
+## What fleetd records
+
+Five facts per ticket. Each change of a fact is one ledger `note` record
+with topic `ticket-fact`. The record's `ext` holds `ticket`, `fact`,
+`value`, `from` (the value before), `source`, `generation`, `position`,
+`epoch` and `intent` (a random id that makes the append idempotent). A
+`ticket-fact` note with any other shape changes no fact when the ledger is
+read back; it is counted (`skipped_notes`).
+
+| Fact | Read from | Rule |
+|---|---|---|
+| `mode` | at first sight: the stricter of an explicit `FLEET_WORKER_AUTONOMY` and the preamble's `AUTONOMY`, and the strictest `META\|autonomy` line; later: the strictest `META\|autonomy` line | only stricter (`auto` < `semi-auto` < `manual`); an unknown value is `manual` |
+| `class` | `notes.md`, the `**Score:**` line within three lines of `## Complexity` (as `get_complexity`) | `complex` wins; `simple` never replaces `complex` |
+| `questions` | the `[needs-human]` bullets of the `## Open Questions` sections of `notes.md` (as `get_open_needs_human_count`) | one key per question (sha256 of the normalised text); a key once seen stays `open` |
+| `outcome` | every `META\|outcome-label` line | a list; a label once seen stays (at most 64, an odd label reads `other`) |
+| `pull-requests` | `META\|pr-created` lines inside a `STEP_4_5` or `PR_ITERATE` bracket | a set of (repository, number) |
+
+`source` is `first-sight` (the first value fleetd sees in an epoch),
+`boundary` (a later change seen at a reap or a gate) or `baseline` (a value
+taken at start for a ticket fleetd did not watch, below).
+
+**Question keys.** A bullet whose text extends a stored open question (at
+least 12 characters in common, ending at a word boundary) is that question:
+its text is updated in the record, the key stays. Two stored questions that
+match equally well match neither, and the bullet is a new key. A struck-out
+bullet with a tail (`~~question~~ Decision: x`) is the same question. In
+slice 2 a key never leaves `open`: the release of a question is slice 4.
+
+All reads of `notes.md` and of the pipeline log go through the hardened
+reader (`fleetd/worker_file.py`).
+
+## When fleetd records
+
+| Boundary | Code | What is recorded |
+|---|---|---|
+| before the first preamble | `_dispatch_phase_locked` | the facts file, empty (`CONTROL_FACTS_REV=0`) |
+| after the first preamble | `_dispatch_phase_locked` | first-sight facts from the whole log and `notes.md`; a new epoch when fleetd recorded a terminal at a lower generation |
+| every step spawn | `spawn_phase` (also `PR_ITERATE`) | a `phase-spawn` policy record; a `plan-changed` policy record when the plan moved (below) |
+| every step worker's reap | `_reap_children_locked` | facts from the step's bracket and `notes.md`; a late `phase-spawn` record if the spawn's record is missing |
+| entry gate (`STEP_2_5`) | `_dispatch_step_locked` | facts; a `plan-approval` policy record when the gate passed and fleetd's rule gives `policy` |
+| reapprove gate | `_advance_phase_dispatch_locked` | the same, rule `reapprove-gate` |
+| a terminal fleetd finalizes | `NEXT_TERMINAL`, a preamble gate-stop | a `ticket-terminal` note with the generation; the facts file is removed |
+| fleetd start | `run_observe` | a baseline for every ticket with a live worker or a hold |
+
+No record is written for an inspector or prescan worker, or for a
+synchronous bash step (`STEP_2_5`, `STEP_3`, `STEP_6`); the next spawn or
+reap covers them. `docs/phase-transitions.md` lists the steps.
+
+## Policy records
+
+**`phase-spawn`.** One `policy` record per step spawn: type `phase-spawn`,
+scheme `position-v1`, content `{ticket, position, plan_id}` (the position as
+the store records it, `STEP_5#<i>` for a sequence sub-step; `plan_id` is the
+plan's `plan-v1` id, or null without a readable plan), rule
+`phase-dispatch`, answer `allow`, the spawn's generation. A second spawn
+record of the same position and generation is not appended. A worker reaped
+without its record (fleetd stopped between the spawn and the append) gets
+the record at the reap, with `ext.late: true`.
+
+**`plan-approval`.** When `gate-check.sh` exits 0 at the entry or reapprove
+gate, fleetd works out whose approval the ticket needs with its own rule,
+`facts.approval_need`, from the control facts (mode, class, open question
+count). `fleetd/tests/fixtures/approval-need.tsv` is the one case table it
+and the bash rule `_gate_approval_need` are both held to. When the answer is
+`policy`, fleetd appends a `plan-approval` policy record (rule `entry-gate`
+or `reapprove-gate`) bound to the plan's `plan-v1` id, computed without a
+display (`content_id.compute(..., display=False)`): a plan larger than the
+256 KiB display limit still gets a record. At each later spawn, when the
+plan's id differs from the latest policy record and the rule still gives
+`policy`, fleetd appends a fresh record with rule `plan-changed`. No hold
+in either case.
+
+- A plan fleetd cannot read (a link, a single file over 1 MiB, more than
+  512 files, no plan) gets a `plan-unreadable` note. Nothing waits.
+- When the gate passed on a policy approval in the manifest and fleetd's
+  rule says a person is needed, fleetd appends a `rule-mismatch` note and
+  sends one notice. In slice 2 that is all: no hold.
+- A person's approval is not recorded by fleetd in slice 2 (slice 3,
+  `approve.sh`).
+
+## Epochs and baselines
+
+The rules only tighten within an epoch. A new epoch starts only when fleetd
+recorded a `ticket-terminal` note for the ticket and later dispatches it at
+a higher generation. A ticket cancelled outside fleetd's own finalize path
+starts no new epoch: its facts stay as strict as they were.
+
+fleetd takes a **baseline** (source `baseline`, still only stricter) at
+start for each ticket with a live worker or a hold, when it has no facts for
+it, or when the ticket's generation moved by more than one spawn since the
+last `phase-spawn` record (fleetd did not watch it in between). A ticket
+fleetd watched the whole time gets no baseline.
+
+## Nothing waits on the ledger
+
+A spawn, reap, gate or terminal never waits for the ledger, and a ledger
+fault never stops one (design D4).
+
+- **Busy** (another process holds the lock): the records wait in memory and
+  in the pending file `<control root>/ledger-pending.jsonl`; the next drain
+  appends them in order.
+- **Faulted** (the ledger fails its check, a torn tail, a head behind the
+  file): one notice, `GET /health` `control_facts.ledger.state: fault`, the
+  facts keep working from memory, up to 10,000 waiting records and then a
+  `gap` count. A fleetd that starts with a faulted ledger writes each facts
+  file with `CONTROL_FACTS_STATE=unavailable`. A person runs
+  `python3 -m fleetd.ledger verify --root <control root>/control-ledger`,
+  repairs the ledger or moves it aside, and restarts fleetd. On the next
+  good open fleetd appends what waited and one `gap` note for what it
+  dropped.
+
+**The pending file holds intents, not records.** After a restart fleetd
+takes back only `phase-spawn` lines, and only when its store holds a worker
+of that ticket and generation and the store's position matches. Every other
+line (a fact, a policy approval, a decision, a line that does not parse) is
+dropped and counted (`dropped_intents`); fleetd derives those again from the
+files at the next boundary.
+
+## The facts file
+
+`<control root>/ticket-facts/<tid>.facts`, one `NAME=value` line each, in
+this order: `CONTROL_FACTS_V` (`1`), `CONTROL_FACTS_STATE` (`ok`,
+`unavailable`), `CONTROL_FACTS_REV`, `CONTROL_FACTS_GEN`, `CONTROL_MODE`,
+`CONTROL_CLASS`, `CONTROL_OPEN_UNRELEASED`, `CONTROL_POSITION`,
+`CONTROL_WORKER_RUNNING`, `CONTROL_APPROVAL` (`policy` or `none` in slice
+2), `CONTROL_APPROVAL_CONTENT_ID`, `CONTROL_OUTCOMES` (comma-separated labels), `CONTROL_PRS` (comma-separated `owner/repo:number`),
+`CONTROL_DIRECTIVE_STATE` (`none` in slice 2), `CONTROL_MERGE_POLICY`,
+`CONTROL_UAT_POLICY`, `CONTROL_INTEGRATION_BRANCH` (empty in slice 2).
+
+fleetd writes it before the first preamble, after each change, and for every
+active ticket at start, and removes it at the terminal it records. A file
+found missing while the ticket is active is written again, with a
+`facts-file-missing` note. Workers and helpers get the directory in
+`FLEET_CONTROL_FACTS_DIR`, which fleetd sets only with the setting on. **No
+script reads the file in slice 2** (`lib/control-facts.sh` is slice 3).
+
+## Health and the dashboard
+
+With the setting on, `GET /health` has `control_facts.ledger`: `state`
+(`opening`, `ok`, `fault`), `fault`, `pending`, `appended`, `gap`,
+`dropped_intents`, `skipped_notes`, `tickets`, `rule_mismatch`. fleetd also
+writes `<control root>/control-facts-status.json` (state-file kind
+`facts-status`), which the dashboard and report read only while its pid is
+the pid in fleetd's pidfile, and show as one "Control facts" line of numbers
+and fixed words.
+
+## With the setting off
+
+Nothing above happens: fleetd loads no ledger module, starts no thread,
+writes no file and sets no `FLEET_CONTROL_FACTS_DIR`; `GET /health` has no
+`control_facts` key. The slice-0 frozen tests pass unchanged. Code that
+changed and is not reached with the setting off:
+
+- `supervisor.py`: the hooks at the boundaries above return at once
+  (`self._facts` is None); `_control_facts_home_lib_check` keeps the health
+  key it set (flag on only).
+- `content_id.py`: with `display=False` an openspec plan is read up to
+  16 MiB in total instead of the 256 KiB display limit (only `facts.py`
+  calls it so); with a display nothing changed.
+- `store.py`: a new read method, `worker_generation_seen`.
+- `control_state.py` and `state_files.tsv`: the kind `facts-status`.
+- `fleet-dashboard.sh`: the "Control facts" line, printed only when the
+  status file exists and names the live fleetd.
+
+## Known limits of slice 2
+
+- Observe only: nothing reads the facts, the files or the records to decide.
+- A question never leaves `open` (release is slice 4), so slice 3's readers
+  must not hold on `CONTROL_OPEN_UNRELEASED` before slice 4 ships.
+- No `content-drift` note and no `CONTROL_APPROVAL=human` or
+  `human-observed` yet (slice 3).
+- `rule-mismatch` is a note and a notice, not a hold.
+- A single plan file over 1 MiB has no `plan-v1` id, so it gets a
+  `plan-unreadable` note, not a policy record.
+- One Linux user: see the first section.

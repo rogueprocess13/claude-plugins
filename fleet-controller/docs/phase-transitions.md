@@ -129,3 +129,7 @@ These happen with no fleetd boundary between them. A later check at "every trans
 ## 5. One difference from the manual router
 
 The manual router runs `verify-carry.sh check` before it dispatches STEP_4_5 and skips the verify when the script answers `VERIFY_CARRY=yes`. That call is prose in the router's skill, not a table item, so fleetd does not make it: under phase dispatch the verify always runs. The difference adds a verify and never removes one.
+
+## 6. Where fleetd records control facts (`FLEET_CONTROL_FACTS`)
+
+With the setting on (fleet-controller 0.105.0, control-recorded-facts slice 2) fleetd records at the boundaries of section 2 and adds no step and no trigger: a `phase-spawn` policy record after every step spawn (`spawn_phase`, also `PR_ITERATE`), facts at every step worker's reap and at the entry and reapprove gates, a `plan-approval` policy record when a gate passes and fleetd's rule gives `policy`, and a `ticket-terminal` note at `NEXT_TERMINAL` and a preamble gate-stop. A synchronous bash step (`STEP_2_5`, `STEP_3`, `STEP_6`), an inspector and a prescan worker get no `phase-spawn` record; the next spawn or reap of a table step covers them. Nothing reads what is recorded yet, and a ledger fault never stops a transition. Details: `docs/control-recorded-facts.md`.

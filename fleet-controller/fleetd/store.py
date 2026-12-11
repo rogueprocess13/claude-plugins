@@ -538,6 +538,15 @@ class FleetStore:
                 'ORDER BY id', (tid,)).fetchall()
         return [dict(r) for r in rows]
 
+    def worker_generation_seen(self, tid, generation):
+        """Whether a worker of `tid` with this generation was ever recorded
+        (control-recorded-facts: a pending `phase-spawn` intent is taken
+        back after a restart only then)."""
+        row = self.conn.execute(
+            'SELECT 1 FROM workers WHERE tid = ? AND generation = ? LIMIT 1',
+            (tid, int(generation))).fetchone()
+        return row is not None
+
     def worker_by_session(self, session_id):
         """Resolve a hook payload's session_id to its worker row.
 

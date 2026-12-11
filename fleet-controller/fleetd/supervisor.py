@@ -176,6 +176,13 @@ except ImportError:  # pragma: no cover - pusher unavailable
     _pusher_mod = None
 
 
+# control-recorded-facts (FLEET_CONTROL_FACTS): the facts directory fleetd
+# tells its workers about, set by `Supervisor.control_facts_start` with the
+# flag on only. None with the flag off: a worker gets no such name from here.
+_CONTROL_FACTS_DIR = None
+CONTROL_FACTS_DIR_SETTING = 'FLEET_CONTROL_FACTS_DIR'
+
+
 # ── Configuration ──────────────────────────────────────────────────────────
 
 def _env_int(name, default):
@@ -3375,6 +3382,10 @@ def _build_worker_env(cmd, tid, generation, state_dir, worker_log_dir,
     # state-root-anchor D6: the resolved, absolute per-ticket log dir, so a
     # worker never falls back to its own cwd's ./logs.
     fleet_values['FLEET_PIPELINE_LOG_DIR'] = worker_log_dir
+    # control-recorded-facts D7: with FLEET_CONTROL_FACTS on, where the facts
+    # files are. Flag off: nothing is set here.
+    if kind == _spawn_backend.KIND_WORKER and _CONTROL_FACTS_DIR:
+        fleet_values[CONTROL_FACTS_DIR_SETTING] = _CONTROL_FACTS_DIR
     if run_id:
         fleet_values['TICKET_RUN_ID'] = run_id
     # Worker telemetry env (WE1-WE5) — best-effort, never blocks a spawn.
@@ -4322,6 +4333,13 @@ class Supervisor:
         # Off: no health key, no file read, nothing changes.
         self._control_facts = _control_facts_flag.enabled()
         self._control_facts_home_lib = None
+        # The recorder of control facts (fleetd/facts.py), made by
+        # `control_facts_start` with the flag on. None with the flag off:
+        # every hook below returns at once and no ledger module is loaded.
+        self._facts = None
+        self._facts_mod = None
+        self._facts_repos = {}
+        self._facts_spawn_pos = {}
         # Human-hold intake pass's own cadence (#305) — the CREATE half of
         # the hold lifecycle, tracked independently of the RELEASE half's
         # timer above so either can be retuned without moving the other.
@@ -4681,13 +4699,215 @@ class Supervisor:
                     print(f"fleetd[{os.getpid()}]: "
                           f"{_control_facts_flag.HOME_LIB_CODE} {state}: "
                           f"{detail}", file=sys.stderr)
-            self._health_state['control_facts'] = {
-                'enabled': True,
-                'home_lib': {'state': state, 'detail': detail},
-            }
+            block = dict(self._health_state.get('control_facts') or {})
+            block.update(enabled=True,
+                         home_lib={'state': state, 'detail': detail})
+            self._health_state['control_facts'] = block
             return state
         except Exception:  # noqa: BLE001 - a health row, never a crash
             return None
+
+    # ── control-recorded facts (FLEET_CONTROL_FACTS, slice 2) ────────────
+    #
+    # fleetd records, nothing reads (control-recorded-facts, slice 2). Every
+    # hook returns at once with the flag off (`self._facts` is None) and
+    # never raises: a fact that cannot be recorded never stops a spawn, a
+    # reap, a gate or a terminal (design D4). `fleetd/facts.py` does the
+    # work on its own thread; these hooks only read what the boundary saw
+    # and hand it over.
+
+    def control_facts_start(self, threaded=True):
+        """Flag on only: make the recorder, set `FLEET_CONTROL_FACTS_DIR`
+        for helpers and workers, start its thread and hand it the start
+        baseline of every active ticket. Returns the recorder or None."""
+        global _CONTROL_FACTS_DIR
+        if not self._control_facts or self._facts is not None:
+            return self._facts
+        try:
+            try:
+                from fleetd import facts as facts_mod
+            except ImportError:  # pragma: no cover - run as a script
+                import facts as facts_mod
+            state = str(self._state_dir)
+            facts_dir = str(_control_state.path('facts', state))
+
+            def worker_seen(tid, generation):
+                return bool(_store_do(
+                    state, lambda st: st.worker_generation_seen(
+                        tid, generation), 'worker generation'))
+
+            def position_of(tid):
+                found = _store_get_position(state, tid)
+                return (found or {}).get('position', '') if isinstance(
+                    found, dict) else ''
+
+            self._facts = facts_mod.Recorder(
+                _control_state.path('ledger', state),
+                _control_state.path('ledger-pending', state), facts_dir,
+                repos_root=self._facts_repos_root,
+                manifest=self._facts_manifest, worker_seen=worker_seen,
+                position_of=position_of, notify=self._facts_notify,
+                threaded=threaded)
+            self._facts_mod = facts_mod
+            _CONTROL_FACTS_DIR = facts_dir
+            os.environ[CONTROL_FACTS_DIR_SETTING] = facts_dir
+            self._facts.start()
+            self._facts_start_tickets()
+        except Exception as exc:  # noqa: BLE001 - never a reason not to run
+            print(f"fleetd[{os.getpid()}]: control facts not started "
+                  f"({type(exc).__name__}: {exc}); nothing is recorded",
+                  file=sys.stderr)
+            self._facts = None
+        return self._facts
+
+    def control_facts_stop(self):
+        """Stop the recorder's thread; what it could not append stays in
+        the pending file. Never raises."""
+        if self._facts is None:
+            return
+        try:
+            self._facts.stop()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _facts_repos_root(self, tid):
+        root = self._facts_repos.get(tid)
+        if root:
+            return root
+        found = _control_state.repos_root()
+        return str(found) if found else ''
+
+    def _facts_manifest(self, tid):
+        if _gate_hold_mod is None:
+            return None
+        return _gate_hold_mod._read_ticket_manifest(
+            tid, repos_root=self._facts_repos_root(tid))
+
+    def _facts_notify(self, tid, text):
+        self._notify_control(tid, text)
+
+    def _facts_obs(self, tid, log_file, step='', offset=None, whole=False,
+                   explicit='', preamble_mode=''):
+        """What a boundary sees: the log (whole, and the reaped bracket from
+        `offset`), notes.md through the hardened reader."""
+        lines = _log_lines(log_file) if log_file else []
+        bracket = lines[offset:] if isinstance(offset, int) else None
+        notes = self._facts_mod.read_notes(tid, self._facts_repos_root(tid))
+        return self._facts_mod.gather(
+            lines, notes, step=step, bracket=bracket, explicit=explicit,
+            preamble_mode=preamble_mode, whole=whole)
+
+    def _facts_say(self, what, tid, exc):
+        print(f"fleetd[{os.getpid()}]: control facts: {what} for {tid} not "
+              f"recorded ({type(exc).__name__}: {exc})", file=sys.stderr)
+
+    def _facts_start_tickets(self):
+        """The start baseline (D3a): every ticket with a live worker or a
+        hold, read from today's inputs."""
+        tids = {entry['tid'] for entry in self._children.list_workers()
+                if entry.get('tid')}
+        tids |= {row.get('tid') for row in _store_held_tickets(
+            str(self._state_dir)) if row.get('tid')}
+        tickets = []
+        for tid in sorted(tids):
+            try:
+                log_file = str(_pipeline_log_path(self._state_dir, tid))
+                tickets.append((tid, self._resolve_generation(tid) - 1,
+                                self._facts_obs(tid, log_file, whole=True)))
+            except Exception as exc:  # noqa: BLE001
+                self._facts_say('start baseline', tid, exc)
+        self._facts.start_tickets(tickets)
+
+    def _facts_ensure_file(self, tid):
+        if self._facts is None:
+            return
+        self._facts.ensure_file(tid)
+
+    def _facts_first_dispatch(self, tid, fields, log_file):
+        if self._facts is None:
+            return
+        try:
+            if fields.get('REPOS_ROOT'):
+                self._facts_repos[tid] = fields['REPOS_ROOT']
+            obs = self._facts_obs(
+                tid, log_file, whole=True,
+                explicit=(FLEET_WORKER_AUTONOMY
+                          if FLEET_WORKER_AUTONOMY_EXPLICIT else ''),
+                preamble_mode=fields.get('AUTONOMY', ''))
+            self._facts.first_dispatch(tid, self._resolve_generation(tid),
+                                       obs)
+        except Exception as exc:  # noqa: BLE001
+            self._facts_say('first dispatch', tid, exc)
+
+    def _facts_spawned(self, tid, step_id, sequence_index, generation):
+        if self._facts is None:
+            return
+        try:
+            position = (step_id if sequence_index is None
+                        else _phase_mod.sequence_position(step_id,
+                                                          sequence_index))
+            self._facts_spawn_pos[(tid, generation)] = position
+            self._facts.spawned(tid, position, generation)
+        except Exception as exc:  # noqa: BLE001
+            self._facts_say('spawn', tid, exc)
+
+    def _facts_reaped(self, tid, entry):
+        if self._facts is None:
+            return
+        try:
+            generation = entry.get('generation', 0)
+            position = self._facts_spawn_pos.pop((tid, generation), None)
+            if position is None:
+                # A worker this fleetd adopted at start: the store's.
+                found = _store_get_position(str(self._state_dir), tid)
+                position = (found or {}).get('position', '') if isinstance(
+                    found, dict) else ''
+            obs = self._facts_obs(
+                tid, entry.get('log_file', ''), step=entry.get('step_id', ''),
+                offset=entry.get('log_line_offset', 0))
+            self._facts.reaped(tid, position, generation, obs)
+        except Exception as exc:  # noqa: BLE001
+            self._facts_say('reap', tid, exc)
+
+    def _facts_gate(self, tid, rule, exit_code, log_file, position):
+        if self._facts is None:
+            return
+        try:
+            obs = self._facts_obs(tid, log_file)
+            self._facts.gate(tid, rule, exit_code,
+                             max(self._resolve_generation(tid) - 1, 0),
+                             position, obs)
+        except Exception as exc:  # noqa: BLE001
+            self._facts_say('gate', tid, exc)
+
+    def _facts_terminal(self, tid, exit_code):
+        if self._facts is None:
+            return
+        try:
+            self._facts.terminal(
+                tid, max(self._resolve_generation(tid) - 1, 0),
+                'done' if exit_code == 0 else 'stopped')
+            self._facts_repos.pop(tid, None)
+        except Exception as exc:  # noqa: BLE001
+            self._facts_say('terminal', tid, exc)
+
+    def _facts_health(self):
+        """`GET /health` `control_facts.ledger` and the dashboard's status
+        file (`control-facts-status.json`), flag on only."""
+        if self._facts is None:
+            return
+        try:
+            health = self._facts.health()
+            block = dict(self._health_state.get('control_facts') or {})
+            block['enabled'] = True
+            block['ledger'] = health
+            self._health_state['control_facts'] = block
+            path = _control_state.path('facts-status', str(self._state_dir))
+            _worker_file.write_atomic_path(
+                path, json.dumps({'pid': os.getpid(), **health},
+                                 sort_keys=True) + '\n', mode=0o644)
+        except Exception:  # noqa: BLE001 - a health row, never a crash
+            pass
 
     # ── version check (installed-root-resolution, PR B) ──────────────────
 
@@ -5298,6 +5518,7 @@ class Supervisor:
             str(self._state_dir))
         if self._log_holds is not None:
             self._health_state['log_unreadable'] = self._log_holds.health()
+        self._facts_health()
 
     def update_cycle_result(self, success, completed_at=None):
         """Record the outcome of a detection cycle (for group 5+ consumers)."""
@@ -5808,6 +6029,8 @@ class Supervisor:
                     )
                     _sweep_stale_generation_files(str(self._state_dir), tid, generation, phase=phase)
                     self._board_exit_note(tid)
+                    if phase and not entry.get('aux'):
+                        self._facts_reaped(tid, entry)
 
                     self._children.remove(tid)
                     print(
@@ -6080,6 +6303,9 @@ class Supervisor:
             return False
 
         from_planned = reason.startswith('planned-dispatch')
+        # The facts file exists before the first preamble reads the mode
+        # (control-recorded-facts D7); flag off: nothing.
+        self._facts_ensure_file(tid)
         try:
             result = _preamble_mod.run_preamble(
                 tid,
@@ -6119,6 +6345,7 @@ class Supervisor:
                     tid, '', _phase_mod.TRANSITION_TERMINAL):
                 return False
             _orchestration_mod.finalize_terminal(table, tid, 1, '', log_file)
+            self._facts_terminal(tid, 1)
             _notify_gate_stop(
                 self._fleet_lib_dir, self._state_dir, tid,
                 result.gate_stop_code)
@@ -6132,6 +6359,7 @@ class Supervisor:
         log_file = fields.get('LOG_FILE', '')
         hb_log_file = fields.get('HB_LOG_FILE', '')
         env_file = fields.get('ENV_FILE', '')
+        self._facts_first_dispatch(tid, fields, log_file)
 
         position = _store_resolve_dispatch_position(str(self._state_dir), tid)
         if position is None:
@@ -6311,6 +6539,7 @@ class Supervisor:
                     reason, counters, step_from=step_id)
             exit_code = _phase_mod.run_gate_check(
                 tid, log_file, hb_log_file=hb_log_file)
+            self._facts_gate(tid, 'entry-gate', exit_code, log_file, step_id)
             decision = _phase_mod.next_step(table, step_id, exit_code, counters)
             return self._act_on_next_step_locked(
                 tid, decision, table, log_file, hb_log_file, env_file,
@@ -6804,6 +7033,7 @@ class Supervisor:
             _orchestration_mod.finalize_terminal(
                 table, tid, decision.exit_code, decision.gate_stop_code,
                 log_file, already_logged=decision.already_logged)
+            self._facts_terminal(tid, decision.exit_code)
             _notify_gate_stop(
                 self._fleet_lib_dir, self._state_dir, tid,
                 decision.gate_stop_code, decision.detail)
@@ -6967,6 +7197,8 @@ class Supervisor:
             # plan holds for a person's approval (exit 1) or stops (exit 2).
             reapprove_exit = _phase_mod.run_gate_check(
                 tid, log_file, hb_log_file=hb_log_file, mode='reapprove')
+            self._facts_gate(tid, 'reapprove-gate', reapprove_exit,
+                             log_file, step_id)
         decision = _phase_mod.next_step(
             table, step_id, result, counters, log_lines=bracket_lines,
             is_bug=is_bug,
@@ -7817,6 +8049,8 @@ class Supervisor:
             log_line_offset=log_line_offset,
             sequence_index=kwargs.get('sequence_index') or 0,
         )
+        self._facts_spawned(tid, step_id, kwargs.get('sequence_index'),
+                            generation)
         return pid, session_id, spawn
 
     def emit_phase_liveness_heartbeats(self):
@@ -8690,6 +8924,9 @@ class Supervisor:
         # controller crash (worker died while fleetd itself was down).
         # Runs once, right after adoption, before the first detection cycle.
         self.reconcile_orphaned_tickets()
+        # FLEET_CONTROL_FACTS on: open the ledger off the main loop and take
+        # the start baseline of every active ticket (D3a). Off: nothing.
+        self.control_facts_start()
 
         health = HealthServer(self._bind, self._port)
         health.start(self)
@@ -8818,6 +9055,7 @@ class Supervisor:
             # workers before exiting.
             self.stop_otel()
             self.stop_observer()
+            self.control_facts_stop()
             health.shutdown()
             self._reaper.close()
             self.release_lock()

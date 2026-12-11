@@ -1612,6 +1612,20 @@ class NoDisplay(Tree):
         self.assertTrue(quiet.ok, quiet.detail)
         self.assertEqual(len(quiet.content_id), 64)
 
+    def test_an_openspec_plan_over_the_display_limit_gets_an_id(self):
+        # F9: many files, together over the display limit, each under the
+        # file limit. Shown: refused; not shown: an id.
+        for i in range(3):
+            self.put(self.change, f'big-{i}.md',
+                     b'x' * (cid.DISPLAY_LIMIT * 3))
+        sources = cid.PlanSources(self.ticket_dir, cid.PLAN_OPENSPEC,
+                                  self.change)
+        shown = cid.compute(TICKET, 'plan-approval', 'plan-v1', sources)
+        self.assertEqual(shown.code, cid.CONTENT_TOO_LARGE_TO_SHOW)
+        quiet = cid.compute(TICKET, 'plan-approval', 'plan-v1', sources,
+                            display=False)
+        self.assertTrue(quiet.ok, quiet.detail)
+
     def test_a_refusal_is_still_a_refusal(self):
         os.unlink(os.path.join(self.ticket_dir, 'simple-fix.md'))
         self.assertFalse(self.quiet().ok)
