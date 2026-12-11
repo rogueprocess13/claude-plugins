@@ -1,0 +1,11 @@
+# tid	stage after	flags after	events the sweeps added (outbox)
+MPF-1	Done	["reviewed"]	{"event":"pr-merged","data":{"pr":1,"sha":"sha1"}} {"event":"merge-observed","data":{}}
+MPF-2	Review	["reviewed"]	
+MPF-3	Review	[]	
+MPF-4	Review	[]	
+MPF-5	Review	["reviewed"]	
+MPF-6	Review	[]	
+MPF-7	Review	[]	
+MPF-8	Review	[]	
+MPF-9	Review	["reviewed"]	{"event":"pr-merged","data":{"pr":9,"sha":"sha9"}}
+MPF-10	UAT	["reviewed"]	{"event":"pr-merged","data":{"pr":10,"sha":"sha10"}}

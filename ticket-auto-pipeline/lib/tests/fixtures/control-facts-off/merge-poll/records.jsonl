@@ -1,0 +1,7 @@
+{"base":"develop","kind":"merge","merge_sha":"sha1","merged_at":"@TS@","merged_by":"a-person","observed_at":"@TS@","pr":1,"repo":"acme/repo","state":"merged","tid":"MPF-1"}
+{"base":"develop","kind":"merge","merge_sha":"sha10","merged_at":"@TS@","merged_by":"a-person","observed_at":"@TS@","pr":10,"repo":"acme/repo","state":"merged","tid":"MPF-10"}
+{"base":"develop","kind":"merge","merge_sha":null,"merged_at":null,"merged_by":null,"observed_at":"@TS@","pr":2,"repo":"acme/repo","state":"open","tid":"MPF-2"}
+{"kind":"merge","merge_sha":null,"merged_at":null,"observed_at":"@TS@","pr":3,"repo":null,"state":"unknown-repo","tid":"MPF-3"}
+{"kind":"merge","merge_sha":null,"merged_at":null,"observed_at":"@TS@","pr":4,"repo":"acme/repo","state":"stale","tid":"MPF-4"}
+{"base":"develop","kind":"merge","merge_sha":null,"merged_at":null,"merged_by":null,"observed_at":"@TS@","pr":7,"repo":"acme/repo","state":"closed","tid":"MPF-7"}
+{"base":"main","kind":"merge","merge_sha":"sha9","merged_at":"@TS@","merged_by":"a-person","observed_at":"@TS@","pr":9,"repo":"acme/repo","state":"merged","tid":"MPF-9"}

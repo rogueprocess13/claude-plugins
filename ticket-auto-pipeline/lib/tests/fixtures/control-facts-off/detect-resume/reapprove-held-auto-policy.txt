@@ -1,0 +1,57 @@
+# detect-resume.sh with FLEET_CONTROL_FACTS unset. Recorded by
+# test-control-facts-off-detect-resume.sh --record; never edited by hand.
+# case: reapprove-held-auto-policy  approval: policy  class: complex  open questions: 0
+## log before
+@TS@|META|schema|info|1
+@TS@|META|autonomy|info|auto
+@TS@|APPRAISE|appraise|done|complexity=complex
+@TS@|EXEC|create-artifact|done|simple-fix
+@TS@|GATE|gate|done|auto-approved
+@TS@|IMPLEMENT|implement|done|Smooth
+@TS@|VERIFY|verify|done|PASS
+@TS@|PR-REVIEW|pr-review|done|WARN
+@TS@|PR-REVIEW|iterate-linear|done|Ready; policy approval in manifest
+@TS@|GATE|reapprove|fail|held: the amended plan needs a person's approval
+## manifest before
+{"approval_provenance":"policy","approved":true,"blocked_by":[],"dispatch":false,"initiative":null,"last_approval":{"at":"@TS@","provenance":"policy"},"stage":"Ready","type":null}
+## exit
+0
+## stdout
+DETECT_RESUME_RESULT
+  RESUME_STEP:        STEP_4
+  APPRAISE_FROM:      
+  REPRODUCE_FROM:     
+  EXEC_FROM:          create-artifact
+  IMPLEMENT_FROM:     
+  MAINTENANCE_FROM:   
+  DOCUMENT_FROM:      
+  VERIFY_FROM:        
+  VERIFY_CHECKPOINT:  
+  PR_REVIEW_FROM:     iterate-linear
+  PR_ITERATE_FROM:    iterate-linear
+  TICKET_DIR:         ./DRF-1--test
+  COMPLEXITY:         complex
+  AUTONOMY:           auto
+  ARTIFACT_TYPE:      simple-fix
+  BRANCH:             
+  BASE_BRANCH:        
+  INTEGRATION_BRANCH: 
+  BRANCH_SOURCE:      
+  UAT_POLICY:         per-ticket
+  MERGE_POLICY:       
+  TICKET_TITLE:       
+  VERIFY_ATTEMPTS:    0
+  VERIFY_LAST:        pass
+  ITERATION:          1
+  RECONCILE_CYCLE:    0
+  PR_FEEDBACK_CYCLE:  0
+  PLAN_REVIEW:        off
+END_DETECT_RESUME_RESULT
+## stderr
+## log added
+@TS@|GATE|reapprove|done|
+@TS@|META|verifier-result|info|{"verifier":"gate_check","verdict":"PASS","score":1.0,"criteria_met":1,"criteria_total":1,"attempt":1,"phase":"GATE"}
+## outbox
+{"data":{"provenance":"policy"},"event":"gate-released","from_hint":null,"gen":0,"idem":null,"tid":"DRF-1","ts":"@TS@"}
+## manifest after
+{"approval_provenance":"policy","approved":true,"blocked_by":[],"dispatch":false,"initiative":null,"last_approval":{"at":"@TS@","provenance":"policy"},"stage":"Ready","type":null}

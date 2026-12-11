@@ -1,0 +1,22 @@
+# pr-merge-gate.sh with FLEET_CONTROL_FACTS unset. Recorded by
+# test-control-facts-off-pr-merge-gate.sh --record; never edited by hand.
+# case: env-manual  skip: -  AUTONOMY: manual  log modes: -  outcome labels: -  class: simple  epic merge policy: -  checks: pass  tree: clean  merge call: ok
+## exit
+3
+## stdout
+MERGE_RESULT=skipped
+MERGE_REASON=pipeline autonomy=manual requires human merge
+
+✅ PR #12 passed review and is ready to merge, but requires a human: pipeline autonomy=manual requires human merge.
+
+Merge it yourself once you're ready:
+gh pr merge 12 --repo acme/app --squash
+## stderr
+## log added
+@TS@|PR-REVIEW|merge-decision|start|Merge decision
+@TS@|PR-REVIEW|merge-decision|done|skipped: pipeline autonomy=manual requires human merge
+## gh calls
+api repos/acme/app/issues/12/comments -f body=✅ PR #12 passed review and is ready to merge, but requires a human: pipeline autonomy=manual requires human merge.
+
+Merge it yourself once you're ready:
+gh pr merge 12 --repo acme/app --squash

@@ -1,0 +1,30 @@
+# approve.sh with no ledger directory and FLEET_CONTROL_FACTS unset. Recorded by
+# test-control-facts-off-approve.sh --record; never edited by hand.
+# case: risk-answer-tid  manifest: approve  plan: simple  log mode: semi-auto  risk: one  answer: tid  run: pty
+## manifest before
+{"blocked_by":[],"dispatch":false,"initiative":null,"regression_risks":[{"body":"| `src/send.ts` | APF-0 [local-ticket] | CONFLICT | prior fix guards the null case |","plain":true,"recorded_at":"@TS@","risk":"7ba1f203ce5e858c6f057171f4f6e50243b71f060aad79e20d2895a8cab84479"}],"stage":"Approve","type":null}
+## exit
+6
+## terminal
+
+Approve APF-1 — current stage: Approve.
+Recording in: @WS@/repos/.ticket-auto/initiatives/_adhoc/tickets/APF-1/planner/manifest.json (REPOS_ROOT from the environment)
+This records your approval of its plan and moves it to Ready.
+Blast radius (notes.md), 1 target(s):
+  src/send.ts: risk LOW, d=1 1, d=2 -
+Plan: simple-fix f777a5b00210 in ./APF-1--test, 1 file(s):
+  simple-fix.md (79 bytes)
+Your approval is bound to this plan: a later edit to it holds the ticket until you approve again.
+Read the plan and the appraisal comment first; answer open questions before you approve.
+
+Regression risk for APF-1 — 1 version(s) not acknowledged.
+
+--- risk 7ba1f203ce5e: the section as notes.md has it now ---
+  | `src/send.ts` | APF-0 [local-ticket] | CONFLICT | prior fix guards the null case |
+
+Typing 7ba1f203ce5e approves the plan for APF-1 and acknowledges the regression risk above (1 version(s)).
+Type 7ba1f203ce5e to confirm (anything else aborts): APF-1
+ticket-approve: not approved — the id typed did not match. Nothing was recorded.
+## manifest after
+{"blocked_by":[],"dispatch":false,"initiative":null,"regression_risks":[{"body":"| `src/send.ts` | APF-0 [local-ticket] | CONFLICT | prior fix guards the null case |","plain":true,"recorded_at":"@TS@","risk":"7ba1f203ce5e858c6f057171f4f6e50243b71f060aad79e20d2895a8cab84479"}],"stage":"Approve","type":null}
+## outbox added

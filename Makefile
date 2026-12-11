@@ -393,6 +393,15 @@ test-lib:
 	bash ticket-auto-pipeline/lib/tests/test-script-root-drain-notify.sh
 	bash ticket-auto-pipeline/lib/tests/test-script-root-postmortem.sh
 	bash ticket-auto-pipeline/lib/tests/test-script-root-fleet-config.sh
+	# control-recorded-facts slice 0: flag-off behaviour, frozen before any caller reads control facts
+	bash ticket-auto-pipeline/lib/tests/test-control-facts-off-gate.sh
+	bash ticket-auto-pipeline/lib/tests/test-control-facts-off-detect-resume.sh
+	bash ticket-auto-pipeline/lib/tests/test-control-facts-off-autonomy.sh
+	bash ticket-auto-pipeline/lib/tests/test-control-facts-off-branch-resolve.sh
+	bash ticket-auto-pipeline/lib/tests/test-control-facts-off-merge-poll.sh
+	bash ticket-auto-pipeline/lib/tests/test-control-facts-off-pr-feedback-check.sh
+	bash ticket-auto-pipeline/lib/tests/test-control-facts-off-pr-merge-gate.sh
+	bash ticket-auto-pipeline/lib/tests/test-control-facts-off-approve.sh
 	bash ticket-auto-pipeline/lib/tests/test-plugin-requires.sh
 	# shared scripts re-sync when the plugin was updated in a running session
 	bash ticket-auto-pipeline/lib/tests/test-lib-sync-check.sh
@@ -492,6 +501,7 @@ test-fleetd:
 	python3 -m pytest fleet-controller/fleetd/tests/test_content_id.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_content_id_compare.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_decisions.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_control_facts_off_cycle_trace.py -v
 	python3 -m pytest ticket-auto-pipeline/skills/ticket-auto/tests/test_dashboard_fleet.py -v
 
 test-planner:

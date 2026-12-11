@@ -1,0 +1,8 @@
+# resolve_uat_policy, resolve_merge_policy, uat_decide_trigger with FLEET_CONTROL_FACTS unset.
+# epic	uat_policy	merge_policy	trigger(--ticket)	trigger(--ticket --uat-url)	trigger(--ticket --merge-pending)	trigger(--policy per-ticket, no url)
+none	per-ticket		pr-review-pass-done	pr-review-pass-uat	pr-review-pass-uat	pr-review-pass-done
+branch-only	per-ticket		pr-review-pass-done	pr-review-pass-uat	pr-review-pass-uat	pr-review-pass-done
+uat-epic	epic		pr-review-pass-done	pr-review-pass-done	pr-review-pass-merge-pending	pr-review-pass-done
+merge-manual	per-ticket	manual	pr-review-pass-done	pr-review-pass-uat	pr-review-pass-uat	pr-review-pass-done
+uat-epic-merge-manual	epic	manual	pr-review-pass-done	pr-review-pass-done	pr-review-pass-merge-pending	pr-review-pass-done
+no-branch-merge-manual	per-ticket	manual	pr-review-pass-done	pr-review-pass-uat	pr-review-pass-uat	pr-review-pass-done

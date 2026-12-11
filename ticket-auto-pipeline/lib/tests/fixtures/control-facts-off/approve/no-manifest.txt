@@ -1,0 +1,13 @@
+# approve.sh with no ledger directory and FLEET_CONTROL_FACTS unset. Recorded by
+# test-control-facts-off-approve.sh --record; never edited by hand.
+# case: no-manifest  manifest: none  plan: simple  log mode: semi-auto  risk: none  answer: tid  run: pty
+## manifest before
+(absent)
+## exit
+3
+## terminal
+ticket-approve: APF-1 has no manifest under REPOS_ROOT=@WS@/repos (from the environment). Nothing was recorded.
+A ticket held at a gate always has one, so this is most likely the wrong project root. Check REPOS_ROOT, then run this again.
+## manifest after
+(absent)
+## outbox added

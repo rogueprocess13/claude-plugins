@@ -1,0 +1,3497 @@
+{
+ "adoption": [
+  {
+   "events": [],
+   "held": 0,
+   "hold_kind": "",
+   "live_worker": "",
+   "log": [],
+   "op": "seed",
+   "position": [
+    "",
+    ""
+   ],
+   "printed": [],
+   "ran": [],
+   "state_files": [
+    "TST-1-pipeline.log",
+    "fleet-state.db"
+   ]
+  },
+  {
+   "events": [
+    {
+     "adopted": "STEP_4",
+     "resume_step": "STEP_4"
+    },
+    {
+     "from": "STEP_4",
+     "hook": "STEP_4",
+     "position": "STEP_4",
+     "verdict": "allow"
+    },
+    {
+     "agent": "ticket-auto-pipeline:ticket-implement-agent",
+     "bracket_open": false,
+     "from_step": "",
+     "generation": 1,
+     "phase": "IMPLEMENT",
+     "reason": "dispatched",
+     "sequence_index": null,
+     "spawn": "STEP_4"
+    }
+   ],
+   "held": 0,
+   "hold_kind": "",
+   "live_worker": "STEP_4",
+   "log": [
+    "@TS@|META|trace-context|info|{\"run_id\": \"TST-1-@TS@-@PID@\", \"session_id\": \"@UUID@\", \"gen\": 1, \"phase\": \"IMPLEMENT\", \"propagate\": false}"
+   ],
+   "op": "dispatch (adopted)",
+   "position": [
+    "STEP_4",
+    "dispatch"
+   ],
+   "printed": [
+    "fleetd[@PID@]: phase-dispatched TST-1 at STEP_4 (source=adopted)"
+   ],
+   "ran": [],
+   "state_files": [
+    "TST-1-heartbeat.log",
+    "TST-1-implement-gen1.json",
+    "TST-1-implement-gen1.stderr",
+    "TST-1-implement-run.json",
+    "TST-1-pipeline.log",
+    "fleet-default-spawn-queue.jsonl.lock",
+    "fleet-state.db",
+    "worker-env-report.json"
+   ]
+  },
+  {
+   "events": [
+    {
+     "from": "STEP_4",
+     "hook": "STEP_4_5",
+     "position": "STEP_4_5",
+     "verdict": "allow"
+    },
+    {
+     "agent": "ticket-auto-pipeline:ticket-verify-agent",
+     "bracket_open": false,
+     "from_step": "",
+     "generation": 1,
+     "phase": "VERIFY",
+     "reason": "dispatched",
+     "sequence_index": null,
+     "spawn": "STEP_4_5"
+    }
+   ],
+   "held": 0,
+   "hold_kind": "",
+   "live_worker": "STEP_4_5",
+   "log": [
+    "@TS@|META|worker-exit|done|code=0 type=exit gen=1 killed_by_fleet=false",
+    "@TS@|META|post-dispatch|info|done STEP_4 gen=1",
+    "@TS@|META|trace-context|info|{\"run_id\": \"TST-1-@TS@-@PID@\", \"session_id\": \"@UUID@\", \"gen\": 1, \"phase\": \"VERIFY\", \"propagate\": false}"
+   ],
+   "op": "implement reaped",
+   "position": [
+    "STEP_4_5",
+    "dispatch"
+   ],
+   "printed": [
+    "fleetd[@PID@]: worker TST-1 (pid @PID@) exited (exit, code=0)"
+   ],
+   "ran": [
+    "outcome-label-check.sh TST-1",
+    "planned-feedback-write.sh run",
+    "flow-run.sh --log-file"
+   ],
+   "state_files": [
+    "TST-1-gen1-exit.json",
+    "TST-1-heartbeat.log",
+    "TST-1-implement-gen1.json",
+    "TST-1-implement-gen1.stderr",
+    "TST-1-implement-run.json",
+    "TST-1-pipeline.log",
+    "TST-1-verify-gen1.json",
+    "TST-1-verify-gen1.stderr",
+    "TST-1-verify-run.json",
+    "fleet-default-spawn-queue.jsonl.lock",
+    "fleet-state.db",
+    "worker-env-report.json"
+   ]
+  }
+ ],
+ "auto-complex": [
+  {
+   "events": [],
+   "held": 0,
+   "hold_kind": "",
+   "live_worker": "",
+   "log": [],
+   "op": "seed",
+   "position": [
+    "",
+    ""
+   ],
+   "printed": [],
+   "ran": [],
+   "state_files": [
+    "TST-1-pipeline.log",
+    "fleet-state.db"
+   ]
+  },
+  {
+   "events": [
+    {
+     "from": "STEP_1",
+     "hook": "STEP_1",
+     "position": "STEP_1",
+     "verdict": "allow"
+    },
+    {
+     "agent": "ticket-auto-pipeline:ticket-appraise-agent",
+     "bracket_open": false,
+     "from_step": "",
+     "generation": 1,
+     "phase": "APPRAISE",
+     "reason": "dispatched",
+     "sequence_index": null,
+     "spawn": "STEP_1"
+    }
+   ],
+   "held": 0,
+   "hold_kind": "",
+   "live_worker": "STEP_1",
+   "log": [
+    "@TS@|META|trace-context|info|{\"run_id\": \"TST-1-@TS@-@PID@\", \"session_id\": \"@UUID@\", \"gen\": 1, \"phase\": \"APPRAISE\", \"propagate\": false}"
+   ],
+   "op": "dispatch",
+   "position": [
+    "STEP_1",
+    "dispatch"
+   ],
+   "printed": [
+    "fleetd[@PID@]: phase-dispatched TST-1 at STEP_1 (source=adopted)"
+   ],
+   "ran": [],
+   "state_files": [
+    "TST-1-appraise-gen1.json",
+    "TST-1-appraise-gen1.stderr",
+    "TST-1-appraise-run.json",
+    "TST-1-heartbeat.log",
+    "TST-1-pipeline.log",
+    "fleet-default-spawn-queue.jsonl.lock",
+    "fleet-state.db",
+    "worker-env-report.json"
+   ]
+  },
+  {
+   "events": [
+    {
+     "from": "STEP_1",
+     "hook": "STEP_2",
+     "position": "STEP_1",
+     "verdict": "allow"
+    },
+    {
+     "agent": "ticket-auto-pipeline:ticket-appraise-agent",
+     "bracket_open": false,
+     "from_step": "",
+     "generation": 1,
+     "phase": "EXEC",
+     "reason": "dispatched",
+     "sequence_index": null,
+     "spawn": "STEP_2"
+    }
+   ],
+   "held": 0,
+   "hold_kind": "",
+   "live_worker": "STEP_2",
+   "log": [
+    "@TS@|META|worker-exit|done|code=0 type=exit gen=1 killed_by_fleet=false",
+    "@TS@|META|trace-context|info|{\"run_id\": \"TST-1-@TS@-@PID@\", \"session_id\": \"@UUID@\", \"gen\": 1, \"phase\": \"EXEC\", \"propagate\": false}"
+   ],
+   "op": "appraise reaped",
+   "position": [
+    "STEP_2",
+    "dispatch"
+   ],
+   "printed": [
+    "fleetd[@PID@]: worker TST-1 (pid @PID@) exited (exit, code=0)"
+   ],
+   "ran": [],
+   "state_files": [
+    "TST-1-appraise-gen1.json",
+    "TST-1-appraise-gen1.stderr",
+    "TST-1-appraise-run.json",
+    "TST-1-exec-gen1.json",
+    "TST-1-exec-gen1.stderr",
+    "TST-1-exec-run.json",
+    "TST-1-gen1-exit.json",
+    "TST-1-heartbeat.log",
+    "TST-1-pipeline.log",
+    "fleet-default-spawn-queue.jsonl.lock",
+    "fleet-state.db",
+    "worker-env-report.json"
+   ]
+  },
+  {
+   "events": [],
+   "held": 0,
+   "hold_kind": "",
+   "live_worker": "STEP_2",
+   "log": [],
+   "op": "gate queued",
+   "position": [
+    "STEP_2",
+    "dispatch"
+   ],
+   "printed": [],
+   "ran": [],
+   "state_files": [
+    "TST-1-appraise-gen1.json",
+    "TST-1-appraise-gen1.stderr",
+    "TST-1-appraise-run.json",
+    "TST-1-exec-gen1.json",
+    "TST-1-exec-gen1.stderr",
+    "TST-1-exec-run.json",
+    "TST-1-gen1-exit.json",
+    "TST-1-heartbeat.log",
+    "TST-1-pipeline.log",
+    "fleet-default-spawn-queue.jsonl.lock",
+    "fleet-state.db",
+    "worker-env-report.json"
+   ]
+  },
+  {
+   "events": [
+    {
+     "from": "STEP_2",
+     "hook": "STEP_2_2",
+     "position": "STEP_2",
+     "verdict": "allow"
+    },
+    {
+     "agent": "ticket-auto-pipeline:ticket-plan-review-agent",
+     "bracket_open": true,
+     "from_step": "",
+     "generation": 1,
+     "phase": "EXEC",
+     "reason": "dispatched",
+     "sequence_index": null,
+     "spawn": "STEP_2_2"
+    }
+   ],
+   "held": 0,
+   "hold_kind": "",
+   "live_worker": "STEP_2_2",
+   "log": [
+    "@TS@|META|worker-exit|done|code=0 type=exit gen=1 killed_by_fleet=false",
+    "@TS@|EXEC|plan-review|waiting|Agent launched \u2014 Independent plan review (round 1)",
+    "@TS@|META|model|info|{\"phase\":\"EXEC\",\"model\":\"unknown\"}",
+    "@TS@|META|trace-context|info|{\"run_id\": \"TST-1-@TS@-@PID@\", \"session_id\": \"@UUID@\", \"gen\": 1, \"phase\": \"EXEC\", \"propagate\": false}"
+   ],
+   "op": "exec reaped",
+   "position": [
+    "STEP_2_2",
+    "dispatch"
+   ],
+   "printed": [
+    "fleetd[@PID@]: worker TST-1 (pid @PID@) exited (exit, code=0)"
+   ],
+   "ran": [],
+   "state_files": [
+    "TST-1-appraise-gen1.json",
+    "TST-1-appraise-gen1.stderr",
+    "TST-1-appraise-run.json",
+    "TST-1-exec-gen1.json",
+    "TST-1-exec-gen1.stderr",
+    "TST-1-exec-run.json",
+    "TST-1-gen1-exit.json",
+    "TST-1-heartbeat.log",
+    "TST-1-pipeline.log",
+    "TST-1-plan-review-instructions.txt",
+    "fleet-default-spawn-queue.jsonl.lock",
+    "fleet-state.db",
+    "worker-env-report.json"
+   ]
+  },
+  {
+   "events": [
+    {
+     "from": "STEP_2_2",
+     "hook": "STEP_2_5",
+     "position": "STEP_2_2",
+     "verdict": "allow"
+    },
+    {
+     "from": "STEP_2_5",
+     "hook": "STEP_4",
+     "position": "STEP_2_2",
+     "verdict": "allow"
+    },
+    {
+     "agent": "ticket-auto-pipeline:ticket-implement-agent",
+     "bracket_open": false,
+     "from_step": "",
+     "generation": 1,
+     "phase": "IMPLEMENT",
+     "reason": "dispatched",
+     "sequence_index": null,
+     "spawn": "STEP_4"
+    }
+   ],
+   "held": 0,
+   "hold_kind": "",
+   "live_worker": "STEP_4",
+   "log": [
+    "@TS@|META|worker-exit|done|code=0 type=exit gen=1 killed_by_fleet=false last_output=\"PLAN_REVIEW written\"",
+    "@TS@|EXEC|adversarial-review|done|PASS \u2014 independent review round 1: findings=0 blockers=0",
+    "@TS@|META|verifier-result|info|{\"verifier\":\"adversarial_review\",\"verdict\":\"PASS\",\"score\":1.0,\"criteria_met\":1,\"criteria_total\":1,\"attempt\":1,\"phase\":\"EXEC\"}",
+    "@TS@|EXEC|plan-review|done|PASS round#1 \u2014 findings=0",
+    "@TS@|META|trace-context|info|{\"run_id\": \"TST-1-@TS@-@PID@\", \"session_id\": \"@UUID@\", \"gen\": 1, \"phase\": \"IMPLEMENT\", \"propagate\": false}"
+   ],
+   "op": "plan review passes",
+   "position": [
+    "STEP_4",
+    "dispatch"
+   ],
+   "printed": [
+    "fleetd[@PID@]: worker TST-1 (pid @PID@) exited (exit, code=0)"
+   ],
+   "ran": [
+    "plan-commit.sh TST-1",
+    "gate-check.sh entry rc=0"
+   ],
+   "state_files": [
+    "TST-1-appraise-gen1.json",
+    "TST-1-appraise-gen1.stderr",
+    "TST-1-appraise-run.json",
+    "TST-1-exec-agent.log",
+    "TST-1-exec-gen1.json",
+    "TST-1-exec-gen1.stderr",
+    "TST-1-exec-run.json",
+    "TST-1-gen1-exit.json",
+    "TST-1-heartbeat.log",
+    "TST-1-implement-gen1.json",
+    "TST-1-implement-gen1.stderr",
+    "TST-1-implement-run.json",
+    "TST-1-pipeline.log",
+    "TST-1-plan-review-instructions.txt",
+    "fleet-default-spawn-queue.jsonl.lock",
+    "fleet-state.db",
+    "worker-env-report.json"
+   ]
+  },
+  {
+   "events": [
+    {
+     "from": "STEP_4",
+     "hook": "STEP_4_5",
+     "position": "STEP_4_5",
+     "verdict": "allow"
+    },
+    {
+     "agent": "ticket-auto-pipeline:ticket-verify-agent",
+     "bracket_open": false,
+     "from_step": "",
+     "generation": 1,
+     "phase": "VERIFY",
+     "reason": "dispatched",
+     "sequence_index": null,
+     "spawn": "STEP_4_5"
+    }
+   ],
+   "held": 0,
+   "hold_kind": "",
+   "live_worker": "STEP_4_5",
+   "log": [
+    "@TS@|META|worker-exit|done|code=0 type=exit gen=1 killed_by_fleet=false",
+    "@TS@|META|post-dispatch|info|done STEP_4 gen=1",
+    "@TS@|META|trace-context|info|{\"run_id\": \"TST-1-@TS@-@PID@\", \"session_id\": \"@UUID@\", \"gen\": 1, \"phase\": \"VERIFY\", \"propagate\": false}"
+   ],
+   "op": "implement reaped",
+   "position": [
+    "STEP_4_5",
+    "dispatch"
+   ],
+   "printed": [
+    "fleetd[@PID@]: worker TST-1 (pid @PID@) exited (exit, code=0)"
+   ],
+   "ran": [
+    "outcome-label-check.sh TST-1",
+    "planned-feedback-write.sh run",
+    "flow-run.sh --log-file"
+   ],
+   "state_files": [
+    "TST-1-appraise-gen1.json",
+    "TST-1-appraise-gen1.stderr",
+    "TST-1-appraise-run.json",
+    "TST-1-exec-agent.log",
+    "TST-1-exec-gen1.json",
+    "TST-1-exec-gen1.stderr",
+    "TST-1-exec-run.json",
+    "TST-1-gen1-exit.json",
+    "TST-1-heartbeat.log",
+    "TST-1-implement-gen1.json",
+    "TST-1-implement-gen1.stderr",
+    "TST-1-implement-run.json",
+    "TST-1-pipeline.log",
+    "TST-1-plan-review-instructions.txt",
+    "TST-1-verify-gen1.json",
+    "TST-1-verify-gen1.stderr",
+    "TST-1-verify-run.json",
+    "fleet-default-spawn-queue.jsonl.lock",
+    "fleet-state.db",
+    "worker-env-report.json"
+   ]
+  },
+  {
+   "events": [
+    {
+     "from": "STEP_4_5",
+     "hook": "STEP_4_6",
+     "position": "STEP_4_6",
+     "verdict": "allow"
+    },
+    {
+     "agent": "ticket-auto-pipeline:ticket-pr-review-agent",
+     "bracket_open": false,
+     "from_step": "",
+     "generation": 1,
+     "phase": "PR-REVIEW",
+     "reason": "dispatched",
+     "sequence_index": null,
+     "spawn": "STEP_4_6"
+    }
+   ],
+   "held": 0,
+   "hold_kind": "",
+   "live_worker": "STEP_4_6",
+   "log": [
+    "@TS@|META|worker-exit|done|code=0 type=exit gen=1 killed_by_fleet=false",
+    "@TS@|META|post-dispatch|info|done STEP_4_5 gen=1",
+    "@TS@|META|trace-context|info|{\"run_id\": \"TST-1-@TS@-@PID@\", \"session_id\": \"@UUID@\", \"gen\": 1, \"phase\": \"PR-REVIEW\", \"propagate\": false}"
+   ],
+   "op": "verify reaped",
+   "position": [
+    "STEP_4_6",
+    "dispatch"
+   ],
+   "printed": [
+    "fleetd[@PID@]: worker TST-1 (pid @PID@) exited (exit, code=0)"
+   ],
+   "ran": [
+    "return-completeness-check.sh TST-1"
+   ],
+   "state_files": [
+    "TST-1-appraise-gen1.json",
+    "TST-1-appraise-gen1.stderr",
+    "TST-1-appraise-run.json",
+    "TST-1-exec-agent.log",
+    "TST-1-exec-gen1.json",
+    "TST-1-exec-gen1.stderr",
+    "TST-1-exec-run.json",
+    "TST-1-gen1-exit.json",
+    "TST-1-heartbeat.log",
+    "TST-1-implement-gen1.json",
+    "TST-1-implement-gen1.stderr",
+    "TST-1-implement-run.json",
+    "TST-1-pipeline.log",
+    "TST-1-plan-review-instructions.txt",
+    "TST-1-pr-review-gen1.json",
+    "TST-1-pr-review-gen1.stderr",
+    "TST-1-pr-review-run.json",
+    "TST-1-verify-gen1.json",
+    "TST-1-verify-gen1.stderr",
+    "TST-1-verify-run.json",
+    "fleet-default-spawn-queue.jsonl.lock",
+    "fleet-state.db",
+    "worker-env-report.json"
+   ]
+  },
+  {
+   "events": [],
+   "held": 0,
+   "hold_kind": "",
+   "live_worker": "STEP_4_6",
+   "log": [],
+   "op": "feedback route STEP_5",
+   "position": [
+    "STEP_4_6",
+    "dispatch"
+   ],
+   "printed": [],
+   "ran": [],
+   "state_files": [
+    "TST-1-appraise-gen1.json",
+    "TST-1-appraise-gen1.stderr",
+    "TST-1-appraise-run.json",
+    "TST-1-exec-agent.log",
+    "TST-1-exec-gen1.json",
+    "TST-1-exec-gen1.stderr",
+    "TST-1-exec-run.json",
+    "TST-1-gen1-exit.json",
+    "TST-1-heartbeat.log",
+    "TST-1-implement-gen1.json",
+    "TST-1-implement-gen1.stderr",
+    "TST-1-implement-run.json",
+    "TST-1-pipeline.log",
+    "TST-1-plan-review-instructions.txt",
+    "TST-1-pr-review-gen1.json",
+    "TST-1-pr-review-gen1.stderr",
+    "TST-1-pr-review-run.json",
+    "TST-1-verify-gen1.json",
+    "TST-1-verify-gen1.stderr",
+    "TST-1-verify-run.json",
+    "fleet-default-spawn-queue.jsonl.lock",
+    "fleet-state.db",
+    "worker-env-report.json"
+   ]
+  },
+  {
+   "events": [
+    {
+     "auto_merge": "skipped"
+    },
+    {
+     "pr_feedback_check": "STEP_5"
+    },
+    {
+     "from": "STEP_4_6",
+     "hook": "STEP_5",
+     "position": "STEP_5",
+     "verdict": "allow"
+    },
+    {
+     "agent": "ticket-auto-pipeline:ticket-maintenance-agent",
+     "bracket_open": false,
+     "from_step": "",
+     "generation": 1,
+     "phase": "MAINTENANCE",
+     "reason": "dispatched",
+     "sequence_index": 0,
+     "spawn": "STEP_5"
+    }
+   ],
+   "held": 0,
+   "hold_kind": "",
+   "live_worker": "STEP_5",
+   "log": [
+    "@TS@|META|worker-exit|done|code=0 type=exit gen=1 killed_by_fleet=false",
+    "@TS@|PR-REVIEW|pr-review|done|OK \u2014 agent claimed PASS",
+    "@TS@|META|post-dispatch|info|done STEP_4_6 gen=1",
+    "@TS@|META|trace-context|info|{\"run_id\": \"TST-1-@TS@-@PID@\", \"session_id\": \"@UUID@\", \"gen\": 1, \"phase\": \"MAINTENANCE\", \"propagate\": false}"
+   ],
+   "op": "review reaped",
+   "position": [
+    "STEP_5#0",
+    "dispatch"
+   ],
+   "printed": [
+    "fleetd[@PID@]: worker TST-1 (pid @PID@) exited (exit, code=0)"
+   ],
+   "ran": [],
+   "state_files": [
+    "TST-1-appraise-gen1.json",
+    "TST-1-appraise-gen1.stderr",
+    "TST-1-appraise-run.json",
+    "TST-1-exec-agent.log",
+    "TST-1-exec-gen1.json",
+    "TST-1-exec-gen1.stderr",
+    "TST-1-exec-run.json",
+    "TST-1-gen1-exit.json",
+    "TST-1-heartbeat.log",
+    "TST-1-implement-gen1.json",
+    "TST-1-implement-gen1.stderr",
+    "TST-1-implement-run.json",
+    "TST-1-maintenance-gen1.json",
+    "TST-1-maintenance-gen1.stderr",
+    "TST-1-maintenance-run.json",
+    "TST-1-pipeline.log",
+    "TST-1-plan-review-instructions.txt",
+    "TST-1-pr-review-gen1.json",
+    "TST-1-pr-review-gen1.stderr",
+    "TST-1-pr-review-run.json",
+    "TST-1-verify-gen1.json",
+    "TST-1-verify-gen1.stderr",
+    "TST-1-verify-run.json",
+    "fleet-default-spawn-queue.jsonl.lock",
+    "fleet-state.db",
+    "worker-env-report.json"
+   ]
+  },
+  {
+   "events": [
+    {
+     "from": "STEP_5",
+     "hook": "STEP_5",
+     "position": "STEP_5#0",
+     "verdict": "allow"
+    },
+    {
+     "agent": "ticket-auto-pipeline:ticket-maintenance-agent",
+     "bracket_open": false,
+     "from_step": "",
+     "generation": 1,
+     "phase": "MAINTENANCE",
+     "reason": "dispatched",
+     "sequence_index": 1,
+     "spawn": "STEP_5"
+    }
+   ],
+   "held": 0,
+   "hold_kind": "",
+   "live_worker": "STEP_5",
+   "log": [
+    "@TS@|META|worker-exit|done|code=0 type=exit gen=1 killed_by_fleet=false",
+    "@TS@|META|trace-context|info|{\"run_id\": \"TST-1-@TS@-@PID@\", \"session_id\": \"@UUID@\", \"gen\": 1, \"phase\": \"MAINTENANCE\", \"propagate\": false}"
+   ],
+   "op": "document reaped",
+   "position": [
+    "STEP_5#1",
+    "dispatch"
+   ],
+   "printed": [
+    "fleetd[@PID@]: worker TST-1 (pid @PID@) exited (exit, code=0)"
+   ],
+   "ran": [],
+   "state_files": [
+    "TST-1-appraise-gen1.json",
+    "TST-1-appraise-gen1.stderr",
+    "TST-1-appraise-run.json",
+    "TST-1-exec-agent.log",
+    "TST-1-exec-gen1.json",
+    "TST-1-exec-gen1.stderr",
+    "TST-1-exec-run.json",
+    "TST-1-gen1-exit.json",
+    "TST-1-heartbeat.log",
+    "TST-1-implement-gen1.json",
+    "TST-1-implement-gen1.stderr",
+    "TST-1-implement-run.json",
+    "TST-1-maintenance-gen1.json",
+    "TST-1-maintenance-gen1.stderr",
+    "TST-1-maintenance-run.json",
+    "TST-1-pipeline.log",
+    "TST-1-plan-review-instructions.txt",
+    "TST-1-pr-review-gen1.json",
+    "TST-1-pr-review-gen1.stderr",
+    "TST-1-pr-review-run.json",
+    "TST-1-verify-gen1.json",
+    "TST-1-verify-gen1.stderr",
+    "TST-1-verify-run.json",
+    "fleet-default-spawn-queue.jsonl.lock",
+    "fleet-state.db",
+    "worker-env-report.json"
+   ]
+  },
+  {
+   "events": [
+    {
+     "from": "STEP_5",
+     "hook": "STEP_5",
+     "position": "STEP_5#1",
+     "verdict": "allow"
+    },
+    {
+     "gitnexus_refresh": "ok"
+    },
+    {
+     "from": "STEP_5",
+     "hook": "STEP_6",
+     "position": "STEP_5#2",
+     "verdict": "allow"
+    },
+    {
+     "from": "STEP_6",
+     "hook": "TERMINAL",
+     "position": "STEP_5#2",
+     "verdict": "allow"
+    },
+    {
+     "already_logged": false,
+     "gate_stop_code": "",
+     "terminal": 0
+    },
+    {
+     "notify_gate_stop": [
+      "TST-1",
+      ""
+     ]
+    }
+   ],
+   "held": 0,
+   "hold_kind": "",
+   "live_worker": "",
+   "log": [
+    "@TS@|META|worker-exit|done|code=0 type=exit gen=1 killed_by_fleet=false",
+    "@TS@|MAINTENANCE|maintenance|done|clean"
+   ],
+   "op": "wiki reaped",
+   "position": [
+    "STEP_5#2",
+    "dispatch"
+   ],
+   "printed": [
+    "fleetd[@PID@]: worker TST-1 (pid @PID@) exited (exit, code=0)",
+    "fleetd[@PID@]: TST-1 finalized (pipeline complete)"
+   ],
+   "ran": [],
+   "state_files": [
+    "TST-1-appraise-gen1.json",
+    "TST-1-appraise-gen1.stderr",
+    "TST-1-appraise-run.json",
+    "TST-1-exec-agent.log",
+    "TST-1-exec-gen1.json",
+    "TST-1-exec-gen1.stderr",
+    "TST-1-exec-run.json",
+    "TST-1-gen1-exit.json",
+    "TST-1-heartbeat.log",
+    "TST-1-implement-gen1.json",
+    "TST-1-implement-gen1.stderr",
+    "TST-1-implement-run.json",
+    "TST-1-maintenance-gen1.json",
+    "TST-1-maintenance-gen1.stderr",
+    "TST-1-maintenance-run.json",
+    "TST-1-pipeline.log",
+    "TST-1-plan-review-instructions.txt",
+    "TST-1-pr-review-gen1.json",
+    "TST-1-pr-review-gen1.stderr",
+    "TST-1-pr-review-run.json",
+    "TST-1-verify-gen1.json",
+    "TST-1-verify-gen1.stderr",
+    "TST-1-verify-run.json",
+    "fleet-default-spawn-queue.jsonl.lock",
+    "fleet-state.db",
+    "worker-env-report.json"
+   ]
+  }
+ ],
+ "auto-simple": [
+  {
+   "events": [],
+   "held": 0,
+   "hold_kind": "",
+   "live_worker": "",
+   "log": [],
+   "op": "seed",
+   "position": [
+    "",
+    ""
+   ],
+   "printed": [],
+   "ran": [],
+   "state_files": [
+    "TST-1-pipeline.log",
+    "fleet-state.db"
+   ]
+  },
+  {
+   "events": [
+    {
+     "from": "STEP_1",
+     "hook": "STEP_1",
+     "position": "STEP_1",
+     "verdict": "allow"
+    },
+    {
+     "agent": "ticket-auto-pipeline:ticket-appraise-agent",
+     "bracket_open": false,
+     "from_step": "",
+     "generation": 1,
+     "phase": "APPRAISE",
+     "reason": "dispatched",
+     "sequence_index": null,
+     "spawn": "STEP_1"
+    }
+   ],
+   "held": 0,
+   "hold_kind": "",
+   "live_worker": "STEP_1",
+   "log": [
+    "@TS@|META|trace-context|info|{\"run_id\": \"TST-1-@TS@-@PID@\", \"session_id\": \"@UUID@\", \"gen\": 1, \"phase\": \"APPRAISE\", \"propagate\": false}"
+   ],
+   "op": "dispatch",
+   "position": [
+    "STEP_1",
+    "dispatch"
+   ],
+   "printed": [
+    "fleetd[@PID@]: phase-dispatched TST-1 at STEP_1 (source=adopted)"
+   ],
+   "ran": [],
+   "state_files": [
+    "TST-1-appraise-gen1.json",
+    "TST-1-appraise-gen1.stderr",
+    "TST-1-appraise-run.json",
+    "TST-1-heartbeat.log",
+    "TST-1-pipeline.log",
+    "fleet-default-spawn-queue.jsonl.lock",
+    "fleet-state.db",
+    "worker-env-report.json"
+   ]
+  },
+  {
+   "events": [
+    {
+     "from": "STEP_1",
+     "hook": "STEP_2",
+     "position": "STEP_1",
+     "verdict": "allow"
+    },
+    {
+     "agent": "ticket-auto-pipeline:ticket-appraise-agent",
+     "bracket_open": false,
+     "from_step": "",
+     "generation": 1,
+     "phase": "EXEC",
+     "reason": "dispatched",
+     "sequence_index": null,
+     "spawn": "STEP_2"
+    }
+   ],
+   "held": 0,
+   "hold_kind": "",
+   "live_worker": "STEP_2",
+   "log": [
+    "@TS@|META|worker-exit|done|code=0 type=exit gen=1 killed_by_fleet=false",
+    "@TS@|META|trace-context|info|{\"run_id\": \"TST-1-@TS@-@PID@\", \"session_id\": \"@UUID@\", \"gen\": 1, \"phase\": \"EXEC\", \"propagate\": false}"
+   ],
+   "op": "appraise reaped",
+   "position": [
+    "STEP_2",
+    "dispatch"
+   ],
+   "printed": [
+    "fleetd[@PID@]: worker TST-1 (pid @PID@) exited (exit, code=0)"
+   ],
+   "ran": [],
+   "state_files": [
+    "TST-1-appraise-gen1.json",
+    "TST-1-appraise-gen1.stderr",
+    "TST-1-appraise-run.json",
+    "TST-1-exec-gen1.json",
+    "TST-1-exec-gen1.stderr",
+    "TST-1-exec-run.json",
+    "TST-1-gen1-exit.json",
+    "TST-1-heartbeat.log",
+    "TST-1-pipeline.log",
+    "fleet-default-spawn-queue.jsonl.lock",
+    "fleet-state.db",
+    "worker-env-report.json"
+   ]
+  },
+  {
+   "events": [],
+   "held": 0,
+   "hold_kind": "",
+   "live_worker": "STEP_2",
+   "log": [],
+   "op": "gate queued",
+   "position": [
+    "STEP_2",
+    "dispatch"
+   ],
+   "printed": [],
+   "ran": [],
+   "state_files": [
+    "TST-1-appraise-gen1.json",
+    "TST-1-appraise-gen1.stderr",
+    "TST-1-appraise-run.json",
+    "TST-1-exec-gen1.json",
+    "TST-1-exec-gen1.stderr",
+    "TST-1-exec-run.json",
+    "TST-1-gen1-exit.json",
+    "TST-1-heartbeat.log",
+    "TST-1-pipeline.log",
+    "fleet-default-spawn-queue.jsonl.lock",
+    "fleet-state.db",
+    "worker-env-report.json"
+   ]
+  },
+  {
+   "events": [
+    {
+     "from": "STEP_2",
+     "hook": "STEP_2_2",
+     "position": "STEP_2",
+     "verdict": "allow"
+    },
+    {
+     "from": "STEP_2_2",
+     "hook": "STEP_2_5",
+     "position": "STEP_2",
+     "verdict": "allow"
+    },
+    {
+     "from": "STEP_2_5",
+     "hook": "STEP_4",
+     "position": "STEP_2",
+     "verdict": "allow"
+    },
+    {
+     "agent": "ticket-auto-pipeline:ticket-implement-agent",
+     "bracket_open": false,
+     "from_step": "",
+     "generation": 1,
+     "phase": "IMPLEMENT",
+     "reason": "dispatched",
+     "sequence_index": null,
+     "spawn": "STEP_4"
+    }
+   ],
+   "held": 0,
+   "hold_kind": "",
+   "live_worker": "STEP_4",
+   "log": [
+    "@TS@|META|worker-exit|done|code=0 type=exit gen=1 killed_by_fleet=false",
+    "@TS@|EXEC|plan-review|skip|complexity=simple \u2014 plan review runs for complex tickets only",
+    "@TS@|META|trace-context|info|{\"run_id\": \"TST-1-@TS@-@PID@\", \"session_id\": \"@UUID@\", \"gen\": 1, \"phase\": \"IMPLEMENT\", \"propagate\": false}"
+   ],
+   "op": "exec reaped",
+   "position": [
+    "STEP_4",
+    "dispatch"
+   ],
+   "printed": [
+    "fleetd[@PID@]: worker TST-1 (pid @PID@) exited (exit, code=0)"
+   ],
+   "ran": [
+    "plan-commit.sh TST-1",
+    "gate-check.sh entry rc=0"
+   ],
+   "state_files": [
+    "TST-1-appraise-gen1.json",
+    "TST-1-appraise-gen1.stderr",
+    "TST-1-appraise-run.json",
+    "TST-1-exec-gen1.json",
+    "TST-1-exec-gen1.stderr",
+    "TST-1-exec-run.json",
+    "TST-1-gen1-exit.json",
+    "TST-1-heartbeat.log",
+    "TST-1-implement-gen1.json",
+    "TST-1-implement-gen1.stderr",
+    "TST-1-implement-run.json",
+    "TST-1-pipeline.log",
+    "fleet-default-spawn-queue.jsonl.lock",
+    "fleet-state.db",
+    "worker-env-report.json"
+   ]
+  },
+  {
+   "events": [
+    {
+     "from": "STEP_4",
+     "hook": "STEP_4_5",
+     "position": "STEP_4_5",
+     "verdict": "allow"
+    },
+    {
+     "agent": "ticket-auto-pipeline:ticket-verify-agent",
+     "bracket_open": false,
+     "from_step": "",
+     "generation": 1,
+     "phase": "VERIFY",
+     "reason": "dispatched",
+     "sequence_index": null,
+     "spawn": "STEP_4_5"
+    }
+   ],
+   "held": 0,
+   "hold_kind": "",
+   "live_worker": "STEP_4_5",
+   "log": [
+    "@TS@|META|worker-exit|done|code=0 type=exit gen=1 killed_by_fleet=false",
+    "@TS@|META|post-dispatch|info|done STEP_4 gen=1",
+    "@TS@|META|trace-context|info|{\"run_id\": \"TST-1-@TS@-@PID@\", \"session_id\": \"@UUID@\", \"gen\": 1, \"phase\": \"VERIFY\", \"propagate\": false}"
+   ],
+   "op": "implement reaped",
+   "position": [
+    "STEP_4_5",
+    "dispatch"
+   ],
+   "printed": [
+    "fleetd[@PID@]: worker TST-1 (pid @PID@) exited (exit, code=0)"
+   ],
+   "ran": [
+    "outcome-label-check.sh TST-1",
+    "planned-feedback-write.sh run",
+    "flow-run.sh --log-file"
+   ],
+   "state_files": [
+    "TST-1-appraise-gen1.json",
+    "TST-1-appraise-gen1.stderr",
+    "TST-1-appraise-run.json",
+    "TST-1-exec-gen1.json",
+    "TST-1-exec-gen1.stderr",
+    "TST-1-exec-run.json",
+    "TST-1-gen1-exit.json",
+    "TST-1-heartbeat.log",
+    "TST-1-implement-gen1.json",
+    "TST-1-implement-gen1.stderr",
+    "TST-1-implement-run.json",
+    "TST-1-pipeline.log",
+    "TST-1-verify-gen1.json",
+    "TST-1-verify-gen1.stderr",
+    "TST-1-verify-run.json",
+    "fleet-default-spawn-queue.jsonl.lock",
+    "fleet-state.db",
+    "worker-env-report.json"
+   ]
+  },
+  {
+   "events": [
+    {
+     "from": "STEP_4_5",
+     "hook": "STEP_4_6",
+     "position": "STEP_4_6",
+     "verdict": "allow"
+    },
+    {
+     "agent": "ticket-auto-pipeline:ticket-pr-review-agent",
+     "bracket_open": false,
+     "from_step": "",
+     "generation": 1,
+     "phase": "PR-REVIEW",
+     "reason": "dispatched",
+     "sequence_index": null,
+     "spawn": "STEP_4_6"
+    }
+   ],
+   "held": 0,
+   "hold_kind": "",
+   "live_worker": "STEP_4_6",
+   "log": [
+    "@TS@|META|worker-exit|done|code=0 type=exit gen=1 killed_by_fleet=false",
+    "@TS@|META|post-dispatch|info|done STEP_4_5 gen=1",
+    "@TS@|META|trace-context|info|{\"run_id\": \"TST-1-@TS@-@PID@\", \"session_id\": \"@UUID@\", \"gen\": 1, \"phase\": \"PR-REVIEW\", \"propagate\": false}"
+   ],
+   "op": "verify reaped",
+   "position": [
+    "STEP_4_6",
+    "dispatch"
+   ],
+   "printed": [
+    "fleetd[@PID@]: worker TST-1 (pid @PID@) exited (exit, code=0)"
+   ],
+   "ran": [
+    "return-completeness-check.sh TST-1"
+   ],
+   "state_files": [
+    "TST-1-appraise-gen1.json",
+    "TST-1-appraise-gen1.stderr",
+    "TST-1-appraise-run.json",
+    "TST-1-exec-gen1.json",
+    "TST-1-exec-gen1.stderr",
+    "TST-1-exec-run.json",
+    "TST-1-gen1-exit.json",
+    "TST-1-heartbeat.log",
+    "TST-1-implement-gen1.json",
+    "TST-1-implement-gen1.stderr",
+    "TST-1-implement-run.json",
+    "TST-1-pipeline.log",
+    "TST-1-pr-review-gen1.json",
+    "TST-1-pr-review-gen1.stderr",
+    "TST-1-pr-review-run.json",
+    "TST-1-verify-gen1.json",
+    "TST-1-verify-gen1.stderr",
+    "TST-1-verify-run.json",
+    "fleet-default-spawn-queue.jsonl.lock",
+    "fleet-state.db",
+    "worker-env-report.json"
+   ]
+  },
+  {
+   "events": [],
+   "held": 0,
+   "hold_kind": "",
+   "live_worker": "STEP_4_6",
+   "log": [],
+   "op": "feedback route STEP_5",
+   "position": [
+    "STEP_4_6",
+    "dispatch"
+   ],
+   "printed": [],
+   "ran": [],
+   "state_files": [
+    "TST-1-appraise-gen1.json",
+    "TST-1-appraise-gen1.stderr",
+    "TST-1-appraise-run.json",
+    "TST-1-exec-gen1.json",
+    "TST-1-exec-gen1.stderr",
+    "TST-1-exec-run.json",
+    "TST-1-gen1-exit.json",
+    "TST-1-heartbeat.log",
+    "TST-1-implement-gen1.json",
+    "TST-1-implement-gen1.stderr",
+    "TST-1-implement-run.json",
+    "TST-1-pipeline.log",
+    "TST-1-pr-review-gen1.json",
+    "TST-1-pr-review-gen1.stderr",
+    "TST-1-pr-review-run.json",
+    "TST-1-verify-gen1.json",
+    "TST-1-verify-gen1.stderr",
+    "TST-1-verify-run.json",
+    "fleet-default-spawn-queue.jsonl.lock",
+    "fleet-state.db",
+    "worker-env-report.json"
+   ]
+  },
+  {
+   "events": [
+    {
+     "auto_merge": "skipped"
+    },
+    {
+     "pr_feedback_check": "STEP_5"
+    },
+    {
+     "from": "STEP_4_6",
+     "hook": "STEP_5",
+     "position": "STEP_5",
+     "verdict": "allow"
+    },
+    {
+     "agent": "ticket-auto-pipeline:ticket-maintenance-agent",
+     "bracket_open": false,
+     "from_step": "",
+     "generation": 1,
+     "phase": "MAINTENANCE",
+     "reason": "dispatched",
+     "sequence_index": 0,
+     "spawn": "STEP_5"
+    }
+   ],
+   "held": 0,
+   "hold_kind": "",
+   "live_worker": "STEP_5",
+   "log": [
+    "@TS@|META|worker-exit|done|code=0 type=exit gen=1 killed_by_fleet=false",
+    "@TS@|PR-REVIEW|pr-review|done|OK \u2014 agent claimed PASS",
+    "@TS@|META|post-dispatch|info|done STEP_4_6 gen=1",
+    "@TS@|META|trace-context|info|{\"run_id\": \"TST-1-@TS@-@PID@\", \"session_id\": \"@UUID@\", \"gen\": 1, \"phase\": \"MAINTENANCE\", \"propagate\": false}"
+   ],
+   "op": "review reaped",
+   "position": [
+    "STEP_5#0",
+    "dispatch"
+   ],
+   "printed": [
+    "fleetd[@PID@]: worker TST-1 (pid @PID@) exited (exit, code=0)"
+   ],
+   "ran": [],
+   "state_files": [
+    "TST-1-appraise-gen1.json",
+    "TST-1-appraise-gen1.stderr",
+    "TST-1-appraise-run.json",
+    "TST-1-exec-gen1.json",
+    "TST-1-exec-gen1.stderr",
+    "TST-1-exec-run.json",
+    "TST-1-gen1-exit.json",
+    "TST-1-heartbeat.log",
+    "TST-1-implement-gen1.json",
+    "TST-1-implement-gen1.stderr",
+    "TST-1-implement-run.json",
+    "TST-1-maintenance-gen1.json",
+    "TST-1-maintenance-gen1.stderr",
+    "TST-1-maintenance-run.json",
+    "TST-1-pipeline.log",
+    "TST-1-pr-review-gen1.json",
+    "TST-1-pr-review-gen1.stderr",
+    "TST-1-pr-review-run.json",
+    "TST-1-verify-gen1.json",
+    "TST-1-verify-gen1.stderr",
+    "TST-1-verify-run.json",
+    "fleet-default-spawn-queue.jsonl.lock",
+    "fleet-state.db",
+    "worker-env-report.json"
+   ]
+  },
+  {
+   "events": [
+    {
+     "from": "STEP_5",
+     "hook": "STEP_5",
+     "position": "STEP_5#0",
+     "verdict": "allow"
+    },
+    {
+     "agent": "ticket-auto-pipeline:ticket-maintenance-agent",
+     "bracket_open": false,
+     "from_step": "",
+     "generation": 1,
+     "phase": "MAINTENANCE",
+     "reason": "dispatched",
+     "sequence_index": 1,
+     "spawn": "STEP_5"
+    }
+   ],
+   "held": 0,
+   "hold_kind": "",
+   "live_worker": "STEP_5",
+   "log": [
+    "@TS@|META|worker-exit|done|code=0 type=exit gen=1 killed_by_fleet=false",
+    "@TS@|META|trace-context|info|{\"run_id\": \"TST-1-@TS@-@PID@\", \"session_id\": \"@UUID@\", \"gen\": 1, \"phase\": \"MAINTENANCE\", \"propagate\": false}"
+   ],
+   "op": "document reaped",
+   "position": [
+    "STEP_5#1",
+    "dispatch"
+   ],
+   "printed": [
+    "fleetd[@PID@]: worker TST-1 (pid @PID@) exited (exit, code=0)"
+   ],
+   "ran": [],
+   "state_files": [
+    "TST-1-appraise-gen1.json",
+    "TST-1-appraise-gen1.stderr",
+    "TST-1-appraise-run.json",
+    "TST-1-exec-gen1.json",
+    "TST-1-exec-gen1.stderr",
+    "TST-1-exec-run.json",
+    "TST-1-gen1-exit.json",
+    "TST-1-heartbeat.log",
+    "TST-1-implement-gen1.json",
+    "TST-1-implement-gen1.stderr",
+    "TST-1-implement-run.json",
+    "TST-1-maintenance-gen1.json",
+    "TST-1-maintenance-gen1.stderr",
+    "TST-1-maintenance-run.json",
+    "TST-1-pipeline.log",
+    "TST-1-pr-review-gen1.json",
+    "TST-1-pr-review-gen1.stderr",
+    "TST-1-pr-review-run.json",
+    "TST-1-verify-gen1.json",
+    "TST-1-verify-gen1.stderr",
+    "TST-1-verify-run.json",
+    "fleet-default-spawn-queue.jsonl.lock",
+    "fleet-state.db",
+    "worker-env-report.json"
+   ]
+  },
+  {
+   "events": [
+    {
+     "from": "STEP_5",
+     "hook": "STEP_5",
+     "position": "STEP_5#1",
+     "verdict": "allow"
+    },
+    {
+     "gitnexus_refresh": "ok"
+    },
+    {
+     "from": "STEP_5",
+     "hook": "STEP_6",
+     "position": "STEP_5#2",
+     "verdict": "allow"
+    },
+    {
+     "from": "STEP_6",
+     "hook": "TERMINAL",
+     "position": "STEP_5#2",
+     "verdict": "allow"
+    },
+    {
+     "already_logged": false,
+     "gate_stop_code": "",
+     "terminal": 0
+    },
+    {
+     "notify_gate_stop": [
+      "TST-1",
+      ""
+     ]
+    }
+   ],
+   "held": 0,
+   "hold_kind": "",
+   "live_worker": "",
+   "log": [
+    "@TS@|META|worker-exit|done|code=0 type=exit gen=1 killed_by_fleet=false",
+    "@TS@|MAINTENANCE|maintenance|done|clean"
+   ],
+   "op": "wiki reaped",
+   "position": [
+    "STEP_5#2",
+    "dispatch"
+   ],
+   "printed": [
+    "fleetd[@PID@]: worker TST-1 (pid @PID@) exited (exit, code=0)",
+    "fleetd[@PID@]: TST-1 finalized (pipeline complete)"
+   ],
+   "ran": [],
+   "state_files": [
+    "TST-1-appraise-gen1.json",
+    "TST-1-appraise-gen1.stderr",
+    "TST-1-appraise-run.json",
+    "TST-1-exec-gen1.json",
+    "TST-1-exec-gen1.stderr",
+    "TST-1-exec-run.json",
+    "TST-1-gen1-exit.json",
+    "TST-1-heartbeat.log",
+    "TST-1-implement-gen1.json",
+    "TST-1-implement-gen1.stderr",
+    "TST-1-implement-run.json",
+    "TST-1-maintenance-gen1.json",
+    "TST-1-maintenance-gen1.stderr",
+    "TST-1-maintenance-run.json",
+    "TST-1-pipeline.log",
+    "TST-1-pr-review-gen1.json",
+    "TST-1-pr-review-gen1.stderr",
+    "TST-1-pr-review-run.json",
+    "TST-1-verify-gen1.json",
+    "TST-1-verify-gen1.stderr",
+    "TST-1-verify-run.json",
+    "fleet-default-spawn-queue.jsonl.lock",
+    "fleet-state.db",
+    "worker-env-report.json"
+   ]
+  }
+ ],
+ "plan-review-revise": [
+  {
+   "events": [],
+   "held": 0,
+   "hold_kind": "",
+   "live_worker": "",
+   "log": [],
+   "op": "seed",
+   "position": [
+    "",
+    ""
+   ],
+   "printed": [],
+   "ran": [],
+   "state_files": [
+    "TST-1-pipeline.log",
+    "fleet-state.db"
+   ]
+  },
+  {
+   "events": [
+    {
+     "from": "STEP_1",
+     "hook": "STEP_1",
+     "position": "STEP_1",
+     "verdict": "allow"
+    },
+    {
+     "agent": "ticket-auto-pipeline:ticket-appraise-agent",
+     "bracket_open": false,
+     "from_step": "",
+     "generation": 1,
+     "phase": "APPRAISE",
+     "reason": "dispatched",
+     "sequence_index": null,
+     "spawn": "STEP_1"
+    }
+   ],
+   "held": 0,
+   "hold_kind": "",
+   "live_worker": "STEP_1",
+   "log": [
+    "@TS@|META|trace-context|info|{\"run_id\": \"TST-1-@TS@-@PID@\", \"session_id\": \"@UUID@\", \"gen\": 1, \"phase\": \"APPRAISE\", \"propagate\": false}"
+   ],
+   "op": "dispatch",
+   "position": [
+    "STEP_1",
+    "dispatch"
+   ],
+   "printed": [
+    "fleetd[@PID@]: phase-dispatched TST-1 at STEP_1 (source=adopted)"
+   ],
+   "ran": [],
+   "state_files": [
+    "TST-1-appraise-gen1.json",
+    "TST-1-appraise-gen1.stderr",
+    "TST-1-appraise-run.json",
+    "TST-1-heartbeat.log",
+    "TST-1-pipeline.log",
+    "fleet-default-spawn-queue.jsonl.lock",
+    "fleet-state.db",
+    "worker-env-report.json"
+   ]
+  },
+  {
+   "events": [
+    {
+     "from": "STEP_1",
+     "hook": "STEP_2",
+     "position": "STEP_1",
+     "verdict": "allow"
+    },
+    {
+     "agent": "ticket-auto-pipeline:ticket-appraise-agent",
+     "bracket_open": false,
+     "from_step": "",
+     "generation": 1,
+     "phase": "EXEC",
+     "reason": "dispatched",
+     "sequence_index": null,
+     "spawn": "STEP_2"
+    }
+   ],
+   "held": 0,
+   "hold_kind": "",
+   "live_worker": "STEP_2",
+   "log": [
+    "@TS@|META|worker-exit|done|code=0 type=exit gen=1 killed_by_fleet=false",
+    "@TS@|META|trace-context|info|{\"run_id\": \"TST-1-@TS@-@PID@\", \"session_id\": \"@UUID@\", \"gen\": 1, \"phase\": \"EXEC\", \"propagate\": false}"
+   ],
+   "op": "appraise reaped",
+   "position": [
+    "STEP_2",
+    "dispatch"
+   ],
+   "printed": [
+    "fleetd[@PID@]: worker TST-1 (pid @PID@) exited (exit, code=0)"
+   ],
+   "ran": [],
+   "state_files": [
+    "TST-1-appraise-gen1.json",
+    "TST-1-appraise-gen1.stderr",
+    "TST-1-appraise-run.json",
+    "TST-1-exec-gen1.json",
+    "TST-1-exec-gen1.stderr",
+    "TST-1-exec-run.json",
+    "TST-1-gen1-exit.json",
+    "TST-1-heartbeat.log",
+    "TST-1-pipeline.log",
+    "fleet-default-spawn-queue.jsonl.lock",
+    "fleet-state.db",
+    "worker-env-report.json"
+   ]
+  },
+  {
+   "events": [
+    {
+     "from": "STEP_2",
+     "hook": "STEP_2_2",
+     "position": "STEP_2",
+     "verdict": "allow"
+    },
+    {
+     "agent": "ticket-auto-pipeline:ticket-plan-review-agent",
+     "bracket_open": true,
+     "from_step": "",
+     "generation": 1,
+     "phase": "EXEC",
+     "reason": "dispatched",
+     "sequence_index": null,
+     "spawn": "STEP_2_2"
+    }
+   ],
+   "held": 0,
+   "hold_kind": "",
+   "live_worker": "STEP_2_2",
+   "log": [
+    "@TS@|META|worker-exit|done|code=0 type=exit gen=1 killed_by_fleet=false",
+    "@TS@|EXEC|plan-review|waiting|Agent launched \u2014 Independent plan review (round 1)",
+    "@TS@|META|model|info|{\"phase\":\"EXEC\",\"model\":\"unknown\"}",
+    "@TS@|META|trace-context|info|{\"run_id\": \"TST-1-@TS@-@PID@\", \"session_id\": \"@UUID@\", \"gen\": 1, \"phase\": \"EXEC\", \"propagate\": false}"
+   ],
+   "op": "exec reaped",
+   "position": [
+    "STEP_2_2",
+    "dispatch"
+   ],
+   "printed": [
+    "fleetd[@PID@]: worker TST-1 (pid @PID@) exited (exit, code=0)"
+   ],
+   "ran": [],
+   "state_files": [
+    "TST-1-appraise-gen1.json",
+    "TST-1-appraise-gen1.stderr",
+    "TST-1-appraise-run.json",
+    "TST-1-exec-gen1.json",
+    "TST-1-exec-gen1.stderr",
+    "TST-1-exec-run.json",
+    "TST-1-gen1-exit.json",
+    "TST-1-heartbeat.log",
+    "TST-1-pipeline.log",
+    "TST-1-plan-review-instructions.txt",
+    "fleet-default-spawn-queue.jsonl.lock",
+    "fleet-state.db",
+    "worker-env-report.json"
+   ]
+  },
+  {
+   "events": [
+    {
+     "from": "STEP_2_2",
+     "hook": "STEP_2",
+     "position": "STEP_2_2",
+     "verdict": "allow"
+    },
+    {
+     "agent": "ticket-auto-pipeline:ticket-appraise-agent",
+     "bracket_open": false,
+     "from_step": "create-artifact",
+     "generation": 1,
+     "phase": "EXEC",
+     "reason": "dispatched",
+     "sequence_index": null,
+     "spawn": "STEP_2"
+    }
+   ],
+   "held": 0,
+   "hold_kind": "",
+   "live_worker": "STEP_2",
+   "log": [
+    "@TS@|META|worker-exit|done|code=0 type=exit gen=1 killed_by_fleet=false last_output=\"PLAN_REVIEW written\"",
+    "@TS@|EXEC|adversarial-review|done|BLOCKED \u2014 independent review round 1: findings=1 blockers=1",
+    "@TS@|META|verifier-result|info|{\"verifier\":\"adversarial_review\",\"verdict\":\"BLOCK\",\"score\":0.0,\"criteria_met\":0,\"criteria_total\":1,\"attempt\":1,\"phase\":\"EXEC\"}",
+    "@TS@|EXEC|plan-review|done|BLOCKED round#1 \u2014 blockers=1, revising the plan (1 of 3)",
+    "@TS@|META|plan-revise|info|round#1 \u2014 re-running EXEC from create-artifact with plan-review.md as input",
+    "@TS@|META|trace-context|info|{\"run_id\": \"TST-1-@TS@-@PID@\", \"session_id\": \"@UUID@\", \"gen\": 1, \"phase\": \"EXEC\", \"propagate\": false}"
+   ],
+   "op": "review blocks",
+   "position": [
+    "STEP_2",
+    "dispatch"
+   ],
+   "printed": [
+    "fleetd[@PID@]: worker TST-1 (pid @PID@) exited (exit, code=0)"
+   ],
+   "ran": [],
+   "state_files": [
+    "TST-1-appraise-gen1.json",
+    "TST-1-appraise-gen1.stderr",
+    "TST-1-appraise-run.json",
+    "TST-1-exec-agent.log",
+    "TST-1-exec-gen1.json",
+    "TST-1-exec-gen1.stderr",
+    "TST-1-exec-run.json",
+    "TST-1-gen1-exit.json",
+    "TST-1-heartbeat.log",
+    "TST-1-pipeline.log",
+    "TST-1-plan-review-instructions.txt",
+    "TST-1-plan-revise-instructions.txt",
+    "fleet-default-spawn-queue.jsonl.lock",
+    "fleet-state.db",
+    "worker-env-report.json"
+   ]
+  },
+  {
+   "events": [
+    {
+     "from": "STEP_2",
+     "hook": "STEP_2_2",
+     "position": "STEP_2",
+     "verdict": "allow"
+    },
+    {
+     "agent": "ticket-auto-pipeline:ticket-plan-review-agent",
+     "bracket_open": true,
+     "from_step": "",
+     "generation": 1,
+     "phase": "EXEC",
+     "reason": "dispatched",
+     "sequence_index": null,
+     "spawn": "STEP_2_2"
+    }
+   ],
+   "held": 0,
+   "hold_kind": "",
+   "live_worker": "STEP_2_2",
+   "log": [
+    "@TS@|META|worker-exit|done|code=0 type=exit gen=1 killed_by_fleet=false last_output=\"PLAN_REVIEW written\"",
+    "@TS@|EXEC|exec|done|no authoritative result; clean exit",
+    "@TS@|EXEC|plan-review|waiting|Agent launched \u2014 Independent plan review (round 2)",
+    "@TS@|META|model|info|{\"phase\":\"EXEC\",\"model\":\"unknown\"}",
+    "@TS@|META|trace-context|info|{\"run_id\": \"TST-1-@TS@-@PID@\", \"session_id\": \"@UUID@\", \"gen\": 1, \"phase\": \"EXEC\", \"propagate\": false}"
+   ],
+   "op": "revised exec reaped",
+   "position": [
+    "STEP_2_2",
+    "dispatch"
+   ],
+   "printed": [
+    "fleetd[@PID@]: worker TST-1 (pid @PID@) exited (exit, code=0)"
+   ],
+   "ran": [],
+   "state_files": [
+    "TST-1-appraise-gen1.json",
+    "TST-1-appraise-gen1.stderr",
+    "TST-1-appraise-run.json",
+    "TST-1-exec-agent.log",
+    "TST-1-exec-gen1.json",
+    "TST-1-exec-gen1.stderr",
+    "TST-1-exec-run.json",
+    "TST-1-gen1-exit.json",
+    "TST-1-heartbeat.log",
+    "TST-1-pipeline.log",
+    "TST-1-plan-review-instructions.txt",
+    "TST-1-plan-revise-instructions.txt",
+    "fleet-default-spawn-queue.jsonl.lock",
+    "fleet-state.db",
+    "worker-env-report.json"
+   ]
+  },
+  {
+   "events": [],
+   "held": 0,
+   "hold_kind": "",
+   "live_worker": "STEP_2_2",
+   "log": [],
+   "op": "gate queued",
+   "position": [
+    "STEP_2_2",
+    "dispatch"
+   ],
+   "printed": [],
+   "ran": [],
+   "state_files": [
+    "TST-1-appraise-gen1.json",
+    "TST-1-appraise-gen1.stderr",
+    "TST-1-appraise-run.json",
+    "TST-1-exec-agent.log",
+    "TST-1-exec-gen1.json",
+    "TST-1-exec-gen1.stderr",
+    "TST-1-exec-run.json",
+    "TST-1-gen1-exit.json",
+    "TST-1-heartbeat.log",
+    "TST-1-pipeline.log",
+    "TST-1-plan-review-instructions.txt",
+    "TST-1-plan-revise-instructions.txt",
+    "fleet-default-spawn-queue.jsonl.lock",
+    "fleet-state.db",
+    "worker-env-report.json"
+   ]
+  },
+  {
+   "events": [
+    {
+     "from": "STEP_2_2",
+     "hook": "STEP_2_5",
+     "position": "STEP_2_2",
+     "verdict": "allow"
+    },
+    {
+     "from": "STEP_2_5",
+     "hook": "STEP_4",
+     "position": "STEP_2_2",
+     "verdict": "allow"
+    },
+    {
+     "agent": "ticket-auto-pipeline:ticket-implement-agent",
+     "bracket_open": false,
+     "from_step": "",
+     "generation": 1,
+     "phase": "IMPLEMENT",
+     "reason": "dispatched",
+     "sequence_index": null,
+     "spawn": "STEP_4"
+    }
+   ],
+   "held": 0,
+   "hold_kind": "",
+   "live_worker": "STEP_4",
+   "log": [
+    "@TS@|META|worker-exit|done|code=0 type=exit gen=1 killed_by_fleet=false last_output=\"PLAN_REVIEW written\"",
+    "@TS@|EXEC|adversarial-review|done|PASS \u2014 independent review round 2: findings=0 blockers=0",
+    "@TS@|META|verifier-result|info|{\"verifier\":\"adversarial_review\",\"verdict\":\"PASS\",\"score\":1.0,\"criteria_met\":1,\"criteria_total\":1,\"attempt\":2,\"phase\":\"EXEC\"}",
+    "@TS@|EXEC|plan-review|done|PASS round#2 \u2014 findings=0",
+    "@TS@|META|trace-context|info|{\"run_id\": \"TST-1-@TS@-@PID@\", \"session_id\": \"@UUID@\", \"gen\": 1, \"phase\": \"IMPLEMENT\", \"propagate\": false}"
+   ],
+   "op": "review passes",
+   "position": [
+    "STEP_4",
+    "dispatch"
+   ],
+   "printed": [
+    "fleetd[@PID@]: worker TST-1 (pid @PID@) exited (exit, code=0)"
+   ],
+   "ran": [
+    "plan-commit.sh TST-1",
+    "gate-check.sh entry rc=0"
+   ],
+   "state_files": [
+    "TST-1-appraise-gen1.json",
+    "TST-1-appraise-gen1.stderr",
+    "TST-1-appraise-run.json",
+    "TST-1-exec-agent.log",
+    "TST-1-exec-gen1.json",
+    "TST-1-exec-gen1.stderr",
+    "TST-1-exec-run.json",
+    "TST-1-gen1-exit.json",
+    "TST-1-heartbeat.log",
+    "TST-1-implement-gen1.json",
+    "TST-1-implement-gen1.stderr",
+    "TST-1-implement-run.json",
+    "TST-1-pipeline.log",
+    "TST-1-plan-review-instructions.txt",
+    "TST-1-plan-revise-instructions.txt",
+    "fleet-default-spawn-queue.jsonl.lock",
+    "fleet-state.db",
+    "worker-env-report.json"
+   ]
+  }
+ ],
+ "reapprove": [
+  {
+   "events": [],
+   "held": 0,
+   "hold_kind": "",
+   "live_worker": "",
+   "log": [],
+   "op": "seed",
+   "position": [
+    "",
+    ""
+   ],
+   "printed": [],
+   "ran": [],
+   "state_files": [
+    "TST-1-pipeline.log",
+    "fleet-state.db"
+   ]
+  },
+  {
+   "events": [
+    {
+     "from": "STEP_1",
+     "hook": "STEP_1",
+     "position": "STEP_1",
+     "verdict": "allow"
+    },
+    {
+     "agent": "ticket-auto-pipeline:ticket-appraise-agent",
+     "bracket_open": false,
+     "from_step": "",
+     "generation": 1,
+     "phase": "APPRAISE",
+     "reason": "dispatched",
+     "sequence_index": null,
+     "spawn": "STEP_1"
+    }
+   ],
+   "held": 0,
+   "hold_kind": "",
+   "live_worker": "STEP_1",
+   "log": [
+    "@TS@|META|trace-context|info|{\"run_id\": \"TST-1-@TS@-@PID@\", \"session_id\": \"@UUID@\", \"gen\": 1, \"phase\": \"APPRAISE\", \"propagate\": false}"
+   ],
+   "op": "dispatch",
+   "position": [
+    "STEP_1",
+    "dispatch"
+   ],
+   "printed": [
+    "fleetd[@PID@]: phase-dispatched TST-1 at STEP_1 (source=adopted)"
+   ],
+   "ran": [],
+   "state_files": [
+    "TST-1-appraise-gen1.json",
+    "TST-1-appraise-gen1.stderr",
+    "TST-1-appraise-run.json",
+    "TST-1-heartbeat.log",
+    "TST-1-pipeline.log",
+    "fleet-default-spawn-queue.jsonl.lock",
+    "fleet-state.db",
+    "worker-env-report.json"
+   ]
+  },
+  {
+   "events": [
+    {
+     "from": "STEP_1",
+     "hook": "STEP_2",
+     "position": "STEP_1",
+     "verdict": "allow"
+    },
+    {
+     "agent": "ticket-auto-pipeline:ticket-appraise-agent",
+     "bracket_open": false,
+     "from_step": "",
+     "generation": 1,
+     "phase": "EXEC",
+     "reason": "dispatched",
+     "sequence_index": null,
+     "spawn": "STEP_2"
+    }
+   ],
+   "held": 0,
+   "hold_kind": "",
+   "live_worker": "STEP_2",
+   "log": [
+    "@TS@|META|worker-exit|done|code=0 type=exit gen=1 killed_by_fleet=false",
+    "@TS@|META|trace-context|info|{\"run_id\": \"TST-1-@TS@-@PID@\", \"session_id\": \"@UUID@\", \"gen\": 1, \"phase\": \"EXEC\", \"propagate\": false}"
+   ],
+   "op": "appraise reaped",
+   "position": [
+    "STEP_2",
+    "dispatch"
+   ],
+   "printed": [
+    "fleetd[@PID@]: worker TST-1 (pid @PID@) exited (exit, code=0)"
+   ],
+   "ran": [],
+   "state_files": [
+    "TST-1-appraise-gen1.json",
+    "TST-1-appraise-gen1.stderr",
+    "TST-1-appraise-run.json",
+    "TST-1-exec-gen1.json",
+    "TST-1-exec-gen1.stderr",
+    "TST-1-exec-run.json",
+    "TST-1-gen1-exit.json",
+    "TST-1-heartbeat.log",
+    "TST-1-pipeline.log",
+    "fleet-default-spawn-queue.jsonl.lock",
+    "fleet-state.db",
+    "worker-env-report.json"
+   ]
+  },
+  {
+   "events": [],
+   "held": 0,
+   "hold_kind": "",
+   "live_worker": "STEP_2",
+   "log": [],
+   "op": "gate queued",
+   "position": [
+    "STEP_2",
+    "dispatch"
+   ],
+   "printed": [],
+   "ran": [],
+   "state_files": [
+    "TST-1-appraise-gen1.json",
+    "TST-1-appraise-gen1.stderr",
+    "TST-1-appraise-run.json",
+    "TST-1-exec-gen1.json",
+    "TST-1-exec-gen1.stderr",
+    "TST-1-exec-run.json",
+    "TST-1-gen1-exit.json",
+    "TST-1-heartbeat.log",
+    "TST-1-pipeline.log",
+    "fleet-default-spawn-queue.jsonl.lock",
+    "fleet-state.db",
+    "worker-env-report.json"
+   ]
+  },
+  {
+   "events": [
+    {
+     "from": "STEP_2",
+     "hook": "STEP_2_5",
+     "position": "STEP_2",
+     "verdict": "allow"
+    },
+    {
+     "from": "STEP_2_5",
+     "hook": "STEP_4",
+     "position": "STEP_2",
+     "verdict": "allow"
+    },
+    {
+     "agent": "ticket-auto-pipeline:ticket-implement-agent",
+     "bracket_open": false,
+     "from_step": "",
+     "generation": 1,
+     "phase": "IMPLEMENT",
+     "reason": "dispatched",
+     "sequence_index": null,
+     "spawn": "STEP_4"
+    }
+   ],
+   "held": 0,
+   "hold_kind": "",
+   "live_worker": "STEP_4",
+   "log": [
+    "@TS@|META|worker-exit|done|code=0 type=exit gen=1 killed_by_fleet=false",
+    "@TS@|META|trace-context|info|{\"run_id\": \"TST-1-@TS@-@PID@\", \"session_id\": \"@UUID@\", \"gen\": 1, \"phase\": \"IMPLEMENT\", \"propagate\": false}"
+   ],
+   "op": "exec reaped",
+   "position": [
+    "STEP_4",
+    "dispatch"
+   ],
+   "printed": [
+    "fleetd[@PID@]: worker TST-1 (pid @PID@) exited (exit, code=0)"
+   ],
+   "ran": [
+    "plan-commit.sh TST-1",
+    "gate-check.sh entry rc=0"
+   ],
+   "state_files": [
+    "TST-1-appraise-gen1.json",
+    "TST-1-appraise-gen1.stderr",
+    "TST-1-appraise-run.json",
+    "TST-1-exec-gen1.json",
+    "TST-1-exec-gen1.stderr",
+    "TST-1-exec-run.json",
+    "TST-1-gen1-exit.json",
+    "TST-1-heartbeat.log",
+    "TST-1-implement-gen1.json",
+    "TST-1-implement-gen1.stderr",
+    "TST-1-implement-run.json",
+    "TST-1-pipeline.log",
+    "fleet-default-spawn-queue.jsonl.lock",
+    "fleet-state.db",
+    "worker-env-report.json"
+   ]
+  },
+  {
+   "events": [
+    {
+     "from": "STEP_4",
+     "hook": "STEP_4_5",
+     "position": "STEP_4_5",
+     "verdict": "allow"
+    },
+    {
+     "agent": "ticket-auto-pipeline:ticket-verify-agent",
+     "bracket_open": false,
+     "from_step": "",
+     "generation": 1,
+     "phase": "VERIFY",
+     "reason": "dispatched",
+     "sequence_index": null,
+     "spawn": "STEP_4_5"
+    }
+   ],
+   "held": 0,
+   "hold_kind": "",
+   "live_worker": "STEP_4_5",
+   "log": [
+    "@TS@|META|worker-exit|done|code=0 type=exit gen=1 killed_by_fleet=false",
+    "@TS@|META|post-dispatch|info|done STEP_4 gen=1",
+    "@TS@|META|trace-context|info|{\"run_id\": \"TST-1-@TS@-@PID@\", \"session_id\": \"@UUID@\", \"gen\": 1, \"phase\": \"VERIFY\", \"propagate\": false}"
+   ],
+   "op": "implement reaped",
+   "position": [
+    "STEP_4_5",
+    "dispatch"
+   ],
+   "printed": [
+    "fleetd[@PID@]: worker TST-1 (pid @PID@) exited (exit, code=0)"
+   ],
+   "ran": [
+    "outcome-label-check.sh TST-1",
+    "planned-feedback-write.sh run",
+    "flow-run.sh --log-file"
+   ],
+   "state_files": [
+    "TST-1-appraise-gen1.json",
+    "TST-1-appraise-gen1.stderr",
+    "TST-1-appraise-run.json",
+    "TST-1-exec-gen1.json",
+    "TST-1-exec-gen1.stderr",
+    "TST-1-exec-run.json",
+    "TST-1-gen1-exit.json",
+    "TST-1-heartbeat.log",
+    "TST-1-implement-gen1.json",
+    "TST-1-implement-gen1.stderr",
+    "TST-1-implement-run.json",
+    "TST-1-pipeline.log",
+    "TST-1-verify-gen1.json",
+    "TST-1-verify-gen1.stderr",
+    "TST-1-verify-run.json",
+    "fleet-default-spawn-queue.jsonl.lock",
+    "fleet-state.db",
+    "worker-env-report.json"
+   ]
+  },
+  {
+   "events": [
+    {
+     "from": "STEP_4_5",
+     "hook": "STEP_4_6",
+     "position": "STEP_4_6",
+     "verdict": "allow"
+    },
+    {
+     "agent": "ticket-auto-pipeline:ticket-pr-review-agent",
+     "bracket_open": false,
+     "from_step": "",
+     "generation": 1,
+     "phase": "PR-REVIEW",
+     "reason": "dispatched",
+     "sequence_index": null,
+     "spawn": "STEP_4_6"
+    }
+   ],
+   "held": 0,
+   "hold_kind": "",
+   "live_worker": "STEP_4_6",
+   "log": [
+    "@TS@|META|worker-exit|done|code=0 type=exit gen=1 killed_by_fleet=false",
+    "@TS@|META|post-dispatch|info|done STEP_4_5 gen=1",
+    "@TS@|META|trace-context|info|{\"run_id\": \"TST-1-@TS@-@PID@\", \"session_id\": \"@UUID@\", \"gen\": 1, \"phase\": \"PR-REVIEW\", \"propagate\": false}"
+   ],
+   "op": "verify reaped",
+   "position": [
+    "STEP_4_6",
+    "dispatch"
+   ],
+   "printed": [
+    "fleetd[@PID@]: worker TST-1 (pid @PID@) exited (exit, code=0)"
+   ],
+   "ran": [
+    "return-completeness-check.sh TST-1"
+   ],
+   "state_files": [
+    "TST-1-appraise-gen1.json",
+    "TST-1-appraise-gen1.stderr",
+    "TST-1-appraise-run.json",
+    "TST-1-exec-gen1.json",
+    "TST-1-exec-gen1.stderr",
+    "TST-1-exec-run.json",
+    "TST-1-gen1-exit.json",
+    "TST-1-heartbeat.log",
+    "TST-1-implement-gen1.json",
+    "TST-1-implement-gen1.stderr",
+    "TST-1-implement-run.json",
+    "TST-1-pipeline.log",
+    "TST-1-pr-review-gen1.json",
+    "TST-1-pr-review-gen1.stderr",
+    "TST-1-pr-review-run.json",
+    "TST-1-verify-gen1.json",
+    "TST-1-verify-gen1.stderr",
+    "TST-1-verify-run.json",
+    "fleet-default-spawn-queue.jsonl.lock",
+    "fleet-state.db",
+    "worker-env-report.json"
+   ]
+  },
+  {
+   "events": [
+    {
+     "from": "STEP_4_6",
+     "hook": "PR_ITERATE",
+     "position": "STEP_4_6",
+     "verdict": "allow"
+    },
+    {
+     "agent": "",
+     "bracket_open": false,
+     "from_step": "",
+     "generation": 1,
+     "phase": "PR-REVIEW",
+     "reason": "dispatched",
+     "sequence_index": null,
+     "spawn": "PR_ITERATE"
+    }
+   ],
+   "held": 0,
+   "hold_kind": "",
+   "live_worker": "PR_ITERATE",
+   "log": [
+    "@TS@|META|worker-exit|done|code=0 type=exit gen=1 killed_by_fleet=false",
+    "@TS@|PR-REVIEW|pr-review|done|WARN \u2014 agent claimed WARN",
+    "@TS@|META|trace-context|info|{\"run_id\": \"TST-1-@TS@-@PID@\", \"session_id\": \"@UUID@\", \"gen\": 1, \"phase\": \"PR-REVIEW\", \"propagate\": false}"
+   ],
+   "op": "review reaped WARN",
+   "position": [
+    "PR_ITERATE",
+    "dispatch"
+   ],
+   "printed": [
+    "fleetd[@PID@]: worker TST-1 (pid @PID@) exited (exit, code=0)"
+   ],
+   "ran": [],
+   "state_files": [
+    "TST-1-appraise-gen1.json",
+    "TST-1-appraise-gen1.stderr",
+    "TST-1-appraise-run.json",
+    "TST-1-exec-gen1.json",
+    "TST-1-exec-gen1.stderr",
+    "TST-1-exec-run.json",
+    "TST-1-gen1-exit.json",
+    "TST-1-heartbeat.log",
+    "TST-1-implement-gen1.json",
+    "TST-1-implement-gen1.stderr",
+    "TST-1-implement-run.json",
+    "TST-1-pipeline.log",
+    "TST-1-pr-review-gen1.json",
+    "TST-1-pr-review-gen1.stderr",
+    "TST-1-pr-review-run.json",
+    "TST-1-verify-gen1.json",
+    "TST-1-verify-gen1.stderr",
+    "TST-1-verify-run.json",
+    "fleet-default-spawn-queue.jsonl.lock",
+    "fleet-state.db",
+    "worker-env-report.json"
+   ]
+  },
+  {
+   "events": [],
+   "held": 0,
+   "hold_kind": "",
+   "live_worker": "PR_ITERATE",
+   "log": [],
+   "op": "reapprove passes",
+   "position": [
+    "PR_ITERATE",
+    "dispatch"
+   ],
+   "printed": [],
+   "ran": [],
+   "state_files": [
+    "TST-1-appraise-gen1.json",
+    "TST-1-appraise-gen1.stderr",
+    "TST-1-appraise-run.json",
+    "TST-1-exec-gen1.json",
+    "TST-1-exec-gen1.stderr",
+    "TST-1-exec-run.json",
+    "TST-1-gen1-exit.json",
+    "TST-1-heartbeat.log",
+    "TST-1-implement-gen1.json",
+    "TST-1-implement-gen1.stderr",
+    "TST-1-implement-run.json",
+    "TST-1-pipeline.log",
+    "TST-1-pr-review-gen1.json",
+    "TST-1-pr-review-gen1.stderr",
+    "TST-1-pr-review-run.json",
+    "TST-1-verify-gen1.json",
+    "TST-1-verify-gen1.stderr",
+    "TST-1-verify-run.json",
+    "fleet-default-spawn-queue.jsonl.lock",
+    "fleet-state.db",
+    "worker-env-report.json"
+   ]
+  },
+  {
+   "events": [
+    {
+     "from": "PR_ITERATE",
+     "hook": "STEP_4",
+     "position": "PR_ITERATE",
+     "verdict": "allow"
+    },
+    {
+     "agent": "ticket-auto-pipeline:ticket-implement-agent",
+     "bracket_open": false,
+     "from_step": "",
+     "generation": 1,
+     "phase": "IMPLEMENT",
+     "reason": "dispatched",
+     "sequence_index": null,
+     "spawn": "STEP_4"
+    }
+   ],
+   "held": 0,
+   "hold_kind": "",
+   "live_worker": "STEP_4",
+   "log": [
+    "@TS@|META|worker-exit|done|code=0 type=exit gen=1 killed_by_fleet=false",
+    "@TS@|META|trace-context|info|{\"run_id\": \"TST-1-@TS@-@PID@\", \"session_id\": \"@UUID@\", \"gen\": 1, \"phase\": \"IMPLEMENT\", \"propagate\": false}"
+   ],
+   "op": "pr-iterate reaped",
+   "position": [
+    "STEP_4",
+    "dispatch"
+   ],
+   "printed": [
+    "fleetd[@PID@]: worker TST-1 (pid @PID@) exited (exit, code=0)"
+   ],
+   "ran": [
+    "gate-check.sh reapprove rc=0"
+   ],
+   "state_files": [
+    "TST-1-appraise-gen1.json",
+    "TST-1-appraise-gen1.stderr",
+    "TST-1-appraise-run.json",
+    "TST-1-exec-gen1.json",
+    "TST-1-exec-gen1.stderr",
+    "TST-1-exec-run.json",
+    "TST-1-gen1-exit.json",
+    "TST-1-heartbeat.log",
+    "TST-1-implement-gen1.json",
+    "TST-1-implement-gen1.stderr",
+    "TST-1-implement-run.json",
+    "TST-1-pipeline.log",
+    "TST-1-pr-review-gen1.json",
+    "TST-1-pr-review-gen1.stderr",
+    "TST-1-pr-review-run.json",
+    "TST-1-verify-gen1.json",
+    "TST-1-verify-gen1.stderr",
+    "TST-1-verify-run.json",
+    "fleet-default-spawn-queue.jsonl.lock",
+    "fleet-state.db",
+    "worker-env-report.json"
+   ]
+  },
+  {
+   "events": [
+    {
+     "from": "STEP_4",
+     "hook": "STEP_4_5",
+     "position": "STEP_4_5",
+     "verdict": "allow"
+    },
+    {
+     "agent": "ticket-auto-pipeline:ticket-verify-agent",
+     "bracket_open": false,
+     "from_step": "",
+     "generation": 1,
+     "phase": "VERIFY",
+     "reason": "dispatched",
+     "sequence_index": null,
+     "spawn": "STEP_4_5"
+    }
+   ],
+   "held": 0,
+   "hold_kind": "",
+   "live_worker": "STEP_4_5",
+   "log": [
+    "@TS@|META|worker-exit|done|code=0 type=exit gen=1 killed_by_fleet=false",
+    "@TS@|META|post-dispatch|info|done STEP_4 gen=1",
+    "@TS@|META|trace-context|info|{\"run_id\": \"TST-1-@TS@-@PID@\", \"session_id\": \"@UUID@\", \"gen\": 1, \"phase\": \"VERIFY\", \"propagate\": false}"
+   ],
+   "op": "implement reaped again",
+   "position": [
+    "STEP_4_5",
+    "dispatch"
+   ],
+   "printed": [
+    "fleetd[@PID@]: worker TST-1 (pid @PID@) exited (exit, code=0)"
+   ],
+   "ran": [
+    "outcome-label-check.sh TST-1",
+    "planned-feedback-write.sh run",
+    "flow-run.sh --log-file"
+   ],
+   "state_files": [
+    "TST-1-appraise-gen1.json",
+    "TST-1-appraise-gen1.stderr",
+    "TST-1-appraise-run.json",
+    "TST-1-exec-gen1.json",
+    "TST-1-exec-gen1.stderr",
+    "TST-1-exec-run.json",
+    "TST-1-gen1-exit.json",
+    "TST-1-heartbeat.log",
+    "TST-1-implement-gen1.json",
+    "TST-1-implement-gen1.stderr",
+    "TST-1-implement-run.json",
+    "TST-1-pipeline.log",
+    "TST-1-pr-review-gen1.json",
+    "TST-1-pr-review-gen1.stderr",
+    "TST-1-pr-review-run.json",
+    "TST-1-verify-gen1.json",
+    "TST-1-verify-gen1.stderr",
+    "TST-1-verify-run.json",
+    "fleet-default-spawn-queue.jsonl.lock",
+    "fleet-state.db",
+    "worker-env-report.json"
+   ]
+  },
+  {
+   "events": [
+    {
+     "from": "STEP_4_5",
+     "hook": "STEP_4_6",
+     "position": "STEP_4_6",
+     "verdict": "allow"
+    },
+    {
+     "agent": "ticket-auto-pipeline:ticket-pr-review-agent",
+     "bracket_open": false,
+     "from_step": "",
+     "generation": 1,
+     "phase": "PR-REVIEW",
+     "reason": "dispatched",
+     "sequence_index": null,
+     "spawn": "STEP_4_6"
+    }
+   ],
+   "held": 0,
+   "hold_kind": "",
+   "live_worker": "STEP_4_6",
+   "log": [
+    "@TS@|META|worker-exit|done|code=0 type=exit gen=1 killed_by_fleet=false",
+    "@TS@|META|post-dispatch|info|done STEP_4_5 gen=1",
+    "@TS@|META|trace-context|info|{\"run_id\": \"TST-1-@TS@-@PID@\", \"session_id\": \"@UUID@\", \"gen\": 1, \"phase\": \"PR-REVIEW\", \"propagate\": false}"
+   ],
+   "op": "verify reaped again",
+   "position": [
+    "STEP_4_6",
+    "dispatch"
+   ],
+   "printed": [
+    "fleetd[@PID@]: worker TST-1 (pid @PID@) exited (exit, code=0)"
+   ],
+   "ran": [
+    "return-completeness-check.sh TST-1"
+   ],
+   "state_files": [
+    "TST-1-appraise-gen1.json",
+    "TST-1-appraise-gen1.stderr",
+    "TST-1-appraise-run.json",
+    "TST-1-exec-gen1.json",
+    "TST-1-exec-gen1.stderr",
+    "TST-1-exec-run.json",
+    "TST-1-gen1-exit.json",
+    "TST-1-heartbeat.log",
+    "TST-1-implement-gen1.json",
+    "TST-1-implement-gen1.stderr",
+    "TST-1-implement-run.json",
+    "TST-1-pipeline.log",
+    "TST-1-pr-review-gen1.json",
+    "TST-1-pr-review-gen1.stderr",
+    "TST-1-pr-review-run.json",
+    "TST-1-verify-gen1.json",
+    "TST-1-verify-gen1.stderr",
+    "TST-1-verify-run.json",
+    "fleet-default-spawn-queue.jsonl.lock",
+    "fleet-state.db",
+    "worker-env-report.json"
+   ]
+  },
+  {
+   "events": [
+    {
+     "from": "STEP_4_6",
+     "hook": "PR_ITERATE",
+     "position": "STEP_4_6",
+     "verdict": "allow"
+    },
+    {
+     "agent": "",
+     "bracket_open": false,
+     "from_step": "",
+     "generation": 1,
+     "phase": "PR-REVIEW",
+     "reason": "dispatched",
+     "sequence_index": null,
+     "spawn": "PR_ITERATE"
+    }
+   ],
+   "held": 0,
+   "hold_kind": "",
+   "live_worker": "PR_ITERATE",
+   "log": [
+    "@TS@|META|worker-exit|done|code=0 type=exit gen=1 killed_by_fleet=false",
+    "@TS@|PR-REVIEW|pr-review|done|WARN \u2014 agent claimed WARN",
+    "@TS@|META|trace-context|info|{\"run_id\": \"TST-1-@TS@-@PID@\", \"session_id\": \"@UUID@\", \"gen\": 1, \"phase\": \"PR-REVIEW\", \"propagate\": false}"
+   ],
+   "op": "review reaped WARN again",
+   "position": [
+    "PR_ITERATE",
+    "dispatch"
+   ],
+   "printed": [
+    "fleetd[@PID@]: worker TST-1 (pid @PID@) exited (exit, code=0)"
+   ],
+   "ran": [],
+   "state_files": [
+    "TST-1-appraise-gen1.json",
+    "TST-1-appraise-gen1.stderr",
+    "TST-1-appraise-run.json",
+    "TST-1-exec-gen1.json",
+    "TST-1-exec-gen1.stderr",
+    "TST-1-exec-run.json",
+    "TST-1-gen1-exit.json",
+    "TST-1-heartbeat.log",
+    "TST-1-implement-gen1.json",
+    "TST-1-implement-gen1.stderr",
+    "TST-1-implement-run.json",
+    "TST-1-pipeline.log",
+    "TST-1-pr-review-gen1.json",
+    "TST-1-pr-review-gen1.stderr",
+    "TST-1-pr-review-run.json",
+    "TST-1-verify-gen1.json",
+    "TST-1-verify-gen1.stderr",
+    "TST-1-verify-run.json",
+    "fleet-default-spawn-queue.jsonl.lock",
+    "fleet-state.db",
+    "worker-env-report.json"
+   ]
+  },
+  {
+   "events": [],
+   "held": 0,
+   "hold_kind": "",
+   "live_worker": "PR_ITERATE",
+   "log": [],
+   "op": "reapprove holds",
+   "position": [
+    "PR_ITERATE",
+    "dispatch"
+   ],
+   "printed": [],
+   "ran": [],
+   "state_files": [
+    "TST-1-appraise-gen1.json",
+    "TST-1-appraise-gen1.stderr",
+    "TST-1-appraise-run.json",
+    "TST-1-exec-gen1.json",
+    "TST-1-exec-gen1.stderr",
+    "TST-1-exec-run.json",
+    "TST-1-gen1-exit.json",
+    "TST-1-heartbeat.log",
+    "TST-1-implement-gen1.json",
+    "TST-1-implement-gen1.stderr",
+    "TST-1-implement-run.json",
+    "TST-1-pipeline.log",
+    "TST-1-pr-review-gen1.json",
+    "TST-1-pr-review-gen1.stderr",
+    "TST-1-pr-review-run.json",
+    "TST-1-verify-gen1.json",
+    "TST-1-verify-gen1.stderr",
+    "TST-1-verify-run.json",
+    "fleet-default-spawn-queue.jsonl.lock",
+    "fleet-state.db",
+    "worker-env-report.json"
+   ]
+  },
+  {
+   "events": [
+    {
+     "announce_gate_hold": [
+      "TST-1",
+      "hold:TST-1:g1:a102"
+     ]
+    }
+   ],
+   "held": 1,
+   "hold_kind": "gate",
+   "live_worker": "",
+   "log": [
+    "@TS@|META|worker-exit|done|code=0 type=exit gen=1 killed_by_fleet=false"
+   ],
+   "op": "pr-iterate reaped, held",
+   "position": [
+    "STEP_4",
+    "dispatch"
+   ],
+   "printed": [
+    "fleetd[@PID@]: worker TST-1 (pid @PID@) exited (exit, code=0)",
+    "fleetd[@PID@]: TST-1 held (reapprove-needs-human, hold_id=hold:TST-1:g1:a102)"
+   ],
+   "ran": [
+    "gate-check.sh reapprove rc=1"
+   ],
+   "state_files": [
+    "TST-1-appraise-gen1.json",
+    "TST-1-appraise-gen1.stderr",
+    "TST-1-appraise-run.json",
+    "TST-1-exec-gen1.json",
+    "TST-1-exec-gen1.stderr",
+    "TST-1-exec-run.json",
+    "TST-1-gen1-exit.json",
+    "TST-1-heartbeat.log",
+    "TST-1-implement-gen1.json",
+    "TST-1-implement-gen1.stderr",
+    "TST-1-implement-run.json",
+    "TST-1-pipeline.log",
+    "TST-1-pr-review-gen1.json",
+    "TST-1-pr-review-gen1.stderr",
+    "TST-1-pr-review-run.json",
+    "TST-1-verify-gen1.json",
+    "TST-1-verify-gen1.stderr",
+    "TST-1-verify-run.json",
+    "fleet-default-spawn-queue.jsonl.lock",
+    "fleet-state.db",
+    "worker-env-report.json"
+   ]
+  }
+ ],
+ "semi-auto-hold-release": [
+  {
+   "events": [],
+   "held": 0,
+   "hold_kind": "",
+   "live_worker": "",
+   "log": [],
+   "op": "seed",
+   "position": [
+    "",
+    ""
+   ],
+   "printed": [],
+   "ran": [],
+   "state_files": [
+    "TST-1-pipeline.log",
+    "fleet-state.db"
+   ]
+  },
+  {
+   "events": [
+    {
+     "from": "STEP_1",
+     "hook": "STEP_1",
+     "position": "STEP_1",
+     "verdict": "allow"
+    },
+    {
+     "agent": "ticket-auto-pipeline:ticket-appraise-agent",
+     "bracket_open": false,
+     "from_step": "",
+     "generation": 1,
+     "phase": "APPRAISE",
+     "reason": "dispatched",
+     "sequence_index": null,
+     "spawn": "STEP_1"
+    }
+   ],
+   "held": 0,
+   "hold_kind": "",
+   "live_worker": "STEP_1",
+   "log": [
+    "@TS@|META|trace-context|info|{\"run_id\": \"TST-1-@TS@-@PID@\", \"session_id\": \"@UUID@\", \"gen\": 1, \"phase\": \"APPRAISE\", \"propagate\": false}"
+   ],
+   "op": "dispatch",
+   "position": [
+    "STEP_1",
+    "dispatch"
+   ],
+   "printed": [
+    "fleetd[@PID@]: phase-dispatched TST-1 at STEP_1 (source=adopted)"
+   ],
+   "ran": [],
+   "state_files": [
+    "TST-1-appraise-gen1.json",
+    "TST-1-appraise-gen1.stderr",
+    "TST-1-appraise-run.json",
+    "TST-1-heartbeat.log",
+    "TST-1-pipeline.log",
+    "fleet-default-spawn-queue.jsonl.lock",
+    "fleet-state.db",
+    "worker-env-report.json"
+   ]
+  },
+  {
+   "events": [
+    {
+     "from": "STEP_1",
+     "hook": "STEP_2",
+     "position": "STEP_1",
+     "verdict": "allow"
+    },
+    {
+     "agent": "ticket-auto-pipeline:ticket-appraise-agent",
+     "bracket_open": false,
+     "from_step": "",
+     "generation": 1,
+     "phase": "EXEC",
+     "reason": "dispatched",
+     "sequence_index": null,
+     "spawn": "STEP_2"
+    }
+   ],
+   "held": 0,
+   "hold_kind": "",
+   "live_worker": "STEP_2",
+   "log": [
+    "@TS@|META|worker-exit|done|code=0 type=exit gen=1 killed_by_fleet=false",
+    "@TS@|META|trace-context|info|{\"run_id\": \"TST-1-@TS@-@PID@\", \"session_id\": \"@UUID@\", \"gen\": 1, \"phase\": \"EXEC\", \"propagate\": false}"
+   ],
+   "op": "appraise reaped",
+   "position": [
+    "STEP_2",
+    "dispatch"
+   ],
+   "printed": [
+    "fleetd[@PID@]: worker TST-1 (pid @PID@) exited (exit, code=0)"
+   ],
+   "ran": [],
+   "state_files": [
+    "TST-1-appraise-gen1.json",
+    "TST-1-appraise-gen1.stderr",
+    "TST-1-appraise-run.json",
+    "TST-1-exec-gen1.json",
+    "TST-1-exec-gen1.stderr",
+    "TST-1-exec-run.json",
+    "TST-1-gen1-exit.json",
+    "TST-1-heartbeat.log",
+    "TST-1-pipeline.log",
+    "fleet-default-spawn-queue.jsonl.lock",
+    "fleet-state.db",
+    "worker-env-report.json"
+   ]
+  },
+  {
+   "events": [],
+   "held": 0,
+   "hold_kind": "",
+   "live_worker": "STEP_2",
+   "log": [],
+   "op": "gate queued",
+   "position": [
+    "STEP_2",
+    "dispatch"
+   ],
+   "printed": [],
+   "ran": [],
+   "state_files": [
+    "TST-1-appraise-gen1.json",
+    "TST-1-appraise-gen1.stderr",
+    "TST-1-appraise-run.json",
+    "TST-1-exec-gen1.json",
+    "TST-1-exec-gen1.stderr",
+    "TST-1-exec-run.json",
+    "TST-1-gen1-exit.json",
+    "TST-1-heartbeat.log",
+    "TST-1-pipeline.log",
+    "fleet-default-spawn-queue.jsonl.lock",
+    "fleet-state.db",
+    "worker-env-report.json"
+   ]
+  },
+  {
+   "events": [
+    {
+     "from": "STEP_2",
+     "hook": "STEP_2_5",
+     "position": "STEP_2",
+     "verdict": "allow"
+    },
+    {
+     "announce_gate_hold": [
+      "TST-1",
+      "hold:TST-1:g1:a0"
+     ]
+    }
+   ],
+   "held": 1,
+   "hold_kind": "gate",
+   "live_worker": "",
+   "log": [
+    "@TS@|META|worker-exit|done|code=0 type=exit gen=1 killed_by_fleet=false"
+   ],
+   "op": "exec reaped",
+   "position": [
+    "STEP_3_5",
+    "dispatch"
+   ],
+   "printed": [
+    "fleetd[@PID@]: worker TST-1 (pid @PID@) exited (exit, code=0)",
+    "fleetd[@PID@]: TST-1 held (gate held for approval, hold_id=hold:TST-1:g1:a0)"
+   ],
+   "ran": [
+    "plan-commit.sh TST-1",
+    "gate-check.sh entry rc=1"
+   ],
+   "state_files": [
+    "TST-1-appraise-gen1.json",
+    "TST-1-appraise-gen1.stderr",
+    "TST-1-appraise-run.json",
+    "TST-1-exec-gen1.json",
+    "TST-1-exec-gen1.stderr",
+    "TST-1-exec-run.json",
+    "TST-1-gen1-exit.json",
+    "TST-1-heartbeat.log",
+    "TST-1-pipeline.log",
+    "fleet-default-spawn-queue.jsonl.lock",
+    "fleet-state.db",
+    "worker-env-report.json"
+   ]
+  },
+  {
+   "events": [],
+   "held": 1,
+   "hold_kind": "gate",
+   "live_worker": "",
+   "log": [],
+   "op": "hold pass, still held",
+   "position": [
+    "STEP_3_5",
+    "dispatch"
+   ],
+   "printed": [],
+   "ran": [
+    "gate-check.sh entry rc=1"
+   ],
+   "state_files": [
+    "TST-1-appraise-gen1.json",
+    "TST-1-appraise-gen1.stderr",
+    "TST-1-appraise-run.json",
+    "TST-1-exec-gen1.json",
+    "TST-1-exec-gen1.stderr",
+    "TST-1-exec-run.json",
+    "TST-1-gen1-exit.json",
+    "TST-1-heartbeat.log",
+    "TST-1-pipeline.log",
+    "fleet-default-spawn-queue.jsonl.lock",
+    "fleet-state.db",
+    "worker-env-report.json"
+   ]
+  },
+  {
+   "events": [],
+   "held": 0,
+   "hold_kind": "",
+   "live_worker": "",
+   "log": [],
+   "op": "hold pass, released",
+   "position": [
+    "STEP_3_5",
+    "dispatch"
+   ],
+   "printed": [],
+   "ran": [
+    "gate-check.sh entry rc=0"
+   ],
+   "state_files": [
+    "TST-1-appraise-gen1.json",
+    "TST-1-appraise-gen1.stderr",
+    "TST-1-appraise-run.json",
+    "TST-1-exec-gen1.json",
+    "TST-1-exec-gen1.stderr",
+    "TST-1-exec-run.json",
+    "TST-1-gen1-exit.json",
+    "TST-1-heartbeat.log",
+    "TST-1-pipeline.log",
+    "fleet-default-spawn-queue.jsonl.lock",
+    "fleet-state.db",
+    "worker-env-report.json"
+   ]
+  },
+  {
+   "events": [
+    {
+     "from": "STEP_3_5",
+     "hook": "STEP_3_5",
+     "position": "STEP_3_5",
+     "verdict": "allow"
+    },
+    {
+     "agent": "ticket-auto-pipeline:ticket-gate-reconcile-agent",
+     "bracket_open": false,
+     "from_step": "",
+     "generation": 1,
+     "phase": "GATE",
+     "reason": "dispatched",
+     "sequence_index": null,
+     "spawn": "STEP_3_5"
+    }
+   ],
+   "held": 0,
+   "hold_kind": "",
+   "live_worker": "STEP_3_5",
+   "log": [
+    "@TS@|META|trace-context|info|{\"run_id\": \"TST-1-@TS@-@PID@\", \"session_id\": \"@UUID@\", \"gen\": 1, \"phase\": \"GATE\", \"propagate\": false}"
+   ],
+   "op": "re-queued",
+   "position": [
+    "STEP_3_5",
+    "dispatch"
+   ],
+   "printed": [
+    "fleetd[@PID@]: phase-dispatched TST-1 at STEP_3_5 (source=dispatch)"
+   ],
+   "ran": [],
+   "state_files": [
+    "TST-1-appraise-gen1.json",
+    "TST-1-appraise-gen1.stderr",
+    "TST-1-appraise-run.json",
+    "TST-1-exec-gen1.json",
+    "TST-1-exec-gen1.stderr",
+    "TST-1-exec-run.json",
+    "TST-1-gate-gen1.json",
+    "TST-1-gate-gen1.stderr",
+    "TST-1-gate-run.json",
+    "TST-1-gen1-exit.json",
+    "TST-1-heartbeat.log",
+    "TST-1-pipeline.log",
+    "fleet-default-spawn-queue.jsonl.lock",
+    "fleet-state.db",
+    "worker-env-report.json"
+   ]
+  },
+  {
+   "events": [
+    {
+     "from": "STEP_3_5",
+     "hook": "STEP_4",
+     "position": "STEP_3_5",
+     "verdict": "allow"
+    },
+    {
+     "agent": "ticket-auto-pipeline:ticket-implement-agent",
+     "bracket_open": false,
+     "from_step": "",
+     "generation": 1,
+     "phase": "IMPLEMENT",
+     "reason": "dispatched",
+     "sequence_index": null,
+     "spawn": "STEP_4"
+    }
+   ],
+   "held": 0,
+   "hold_kind": "",
+   "live_worker": "STEP_4",
+   "log": [
+    "@TS@|META|worker-exit|done|code=0 type=exit gen=1 killed_by_fleet=false",
+    "@TS@|META|trace-context|info|{\"run_id\": \"TST-1-@TS@-@PID@\", \"session_id\": \"@UUID@\", \"gen\": 1, \"phase\": \"IMPLEMENT\", \"propagate\": false}"
+   ],
+   "op": "reconcile reaped clean",
+   "position": [
+    "STEP_4",
+    "dispatch"
+   ],
+   "printed": [
+    "fleetd[@PID@]: worker TST-1 (pid @PID@) exited (exit, code=0)"
+   ],
+   "ran": [],
+   "state_files": [
+    "TST-1-appraise-gen1.json",
+    "TST-1-appraise-gen1.stderr",
+    "TST-1-appraise-run.json",
+    "TST-1-exec-gen1.json",
+    "TST-1-exec-gen1.stderr",
+    "TST-1-exec-run.json",
+    "TST-1-gate-gen1.json",
+    "TST-1-gate-gen1.stderr",
+    "TST-1-gate-run.json",
+    "TST-1-gen1-exit.json",
+    "TST-1-heartbeat.log",
+    "TST-1-implement-gen1.json",
+    "TST-1-implement-gen1.stderr",
+    "TST-1-implement-run.json",
+    "TST-1-pipeline.log",
+    "fleet-default-spawn-queue.jsonl.lock",
+    "fleet-state.db",
+    "worker-env-report.json"
+   ]
+  },
+  {
+   "events": [
+    {
+     "from": "STEP_4",
+     "hook": "STEP_4_5",
+     "position": "STEP_4_5",
+     "verdict": "allow"
+    },
+    {
+     "agent": "ticket-auto-pipeline:ticket-verify-agent",
+     "bracket_open": false,
+     "from_step": "",
+     "generation": 1,
+     "phase": "VERIFY",
+     "reason": "dispatched",
+     "sequence_index": null,
+     "spawn": "STEP_4_5"
+    }
+   ],
+   "held": 0,
+   "hold_kind": "",
+   "live_worker": "STEP_4_5",
+   "log": [
+    "@TS@|META|worker-exit|done|code=0 type=exit gen=1 killed_by_fleet=false",
+    "@TS@|META|post-dispatch|info|done STEP_4 gen=1",
+    "@TS@|META|trace-context|info|{\"run_id\": \"TST-1-@TS@-@PID@\", \"session_id\": \"@UUID@\", \"gen\": 1, \"phase\": \"VERIFY\", \"propagate\": false}"
+   ],
+   "op": "implement reaped",
+   "position": [
+    "STEP_4_5",
+    "dispatch"
+   ],
+   "printed": [
+    "fleetd[@PID@]: worker TST-1 (pid @PID@) exited (exit, code=0)"
+   ],
+   "ran": [
+    "outcome-label-check.sh TST-1",
+    "planned-feedback-write.sh run",
+    "flow-run.sh --log-file"
+   ],
+   "state_files": [
+    "TST-1-appraise-gen1.json",
+    "TST-1-appraise-gen1.stderr",
+    "TST-1-appraise-run.json",
+    "TST-1-exec-gen1.json",
+    "TST-1-exec-gen1.stderr",
+    "TST-1-exec-run.json",
+    "TST-1-gate-gen1.json",
+    "TST-1-gate-gen1.stderr",
+    "TST-1-gate-run.json",
+    "TST-1-gen1-exit.json",
+    "TST-1-heartbeat.log",
+    "TST-1-implement-gen1.json",
+    "TST-1-implement-gen1.stderr",
+    "TST-1-implement-run.json",
+    "TST-1-pipeline.log",
+    "TST-1-verify-gen1.json",
+    "TST-1-verify-gen1.stderr",
+    "TST-1-verify-run.json",
+    "fleet-default-spawn-queue.jsonl.lock",
+    "fleet-state.db",
+    "worker-env-report.json"
+   ]
+  }
+ ],
+ "sequence": [
+  {
+   "events": [],
+   "held": 0,
+   "hold_kind": "",
+   "live_worker": "",
+   "log": [],
+   "op": "seed",
+   "position": [
+    "",
+    ""
+   ],
+   "printed": [],
+   "ran": [],
+   "state_files": [
+    "TST-1-pipeline.log",
+    "fleet-state.db"
+   ]
+  },
+  {
+   "events": [
+    {
+     "from": "STEP_1",
+     "hook": "STEP_1",
+     "position": "STEP_1",
+     "verdict": "allow"
+    },
+    {
+     "agent": "ticket-auto-pipeline:ticket-appraise-agent",
+     "bracket_open": false,
+     "from_step": "",
+     "generation": 1,
+     "phase": "APPRAISE",
+     "reason": "dispatched",
+     "sequence_index": null,
+     "spawn": "STEP_1"
+    }
+   ],
+   "held": 0,
+   "hold_kind": "",
+   "live_worker": "STEP_1",
+   "log": [
+    "@TS@|META|trace-context|info|{\"run_id\": \"TST-1-@TS@-@PID@\", \"session_id\": \"@UUID@\", \"gen\": 1, \"phase\": \"APPRAISE\", \"propagate\": false}"
+   ],
+   "op": "dispatch",
+   "position": [
+    "STEP_1",
+    "dispatch"
+   ],
+   "printed": [
+    "fleetd[@PID@]: phase-dispatched TST-1 at STEP_1 (source=adopted)"
+   ],
+   "ran": [],
+   "state_files": [
+    "TST-1-appraise-gen1.json",
+    "TST-1-appraise-gen1.stderr",
+    "TST-1-appraise-run.json",
+    "TST-1-heartbeat.log",
+    "TST-1-pipeline.log",
+    "fleet-default-spawn-queue.jsonl.lock",
+    "fleet-state.db",
+    "worker-env-report.json"
+   ]
+  },
+  {
+   "events": [
+    {
+     "from": "STEP_1",
+     "hook": "STEP_2",
+     "position": "STEP_1",
+     "verdict": "allow"
+    },
+    {
+     "agent": "ticket-auto-pipeline:ticket-appraise-agent",
+     "bracket_open": false,
+     "from_step": "",
+     "generation": 1,
+     "phase": "EXEC",
+     "reason": "dispatched",
+     "sequence_index": null,
+     "spawn": "STEP_2"
+    }
+   ],
+   "held": 0,
+   "hold_kind": "",
+   "live_worker": "STEP_2",
+   "log": [
+    "@TS@|META|worker-exit|done|code=0 type=exit gen=1 killed_by_fleet=false",
+    "@TS@|META|trace-context|info|{\"run_id\": \"TST-1-@TS@-@PID@\", \"session_id\": \"@UUID@\", \"gen\": 1, \"phase\": \"EXEC\", \"propagate\": false}"
+   ],
+   "op": "appraise reaped",
+   "position": [
+    "STEP_2",
+    "dispatch"
+   ],
+   "printed": [
+    "fleetd[@PID@]: worker TST-1 (pid @PID@) exited (exit, code=0)"
+   ],
+   "ran": [],
+   "state_files": [
+    "TST-1-appraise-gen1.json",
+    "TST-1-appraise-gen1.stderr",
+    "TST-1-appraise-run.json",
+    "TST-1-exec-gen1.json",
+    "TST-1-exec-gen1.stderr",
+    "TST-1-exec-run.json",
+    "TST-1-gen1-exit.json",
+    "TST-1-heartbeat.log",
+    "TST-1-pipeline.log",
+    "fleet-default-spawn-queue.jsonl.lock",
+    "fleet-state.db",
+    "worker-env-report.json"
+   ]
+  },
+  {
+   "events": [],
+   "held": 0,
+   "hold_kind": "",
+   "live_worker": "STEP_2",
+   "log": [],
+   "op": "gate queued",
+   "position": [
+    "STEP_2",
+    "dispatch"
+   ],
+   "printed": [],
+   "ran": [],
+   "state_files": [
+    "TST-1-appraise-gen1.json",
+    "TST-1-appraise-gen1.stderr",
+    "TST-1-appraise-run.json",
+    "TST-1-exec-gen1.json",
+    "TST-1-exec-gen1.stderr",
+    "TST-1-exec-run.json",
+    "TST-1-gen1-exit.json",
+    "TST-1-heartbeat.log",
+    "TST-1-pipeline.log",
+    "fleet-default-spawn-queue.jsonl.lock",
+    "fleet-state.db",
+    "worker-env-report.json"
+   ]
+  },
+  {
+   "events": [
+    {
+     "from": "STEP_2",
+     "hook": "STEP_2_5",
+     "position": "STEP_2",
+     "verdict": "allow"
+    },
+    {
+     "from": "STEP_2_5",
+     "hook": "STEP_4",
+     "position": "STEP_2",
+     "verdict": "allow"
+    },
+    {
+     "agent": "ticket-auto-pipeline:ticket-implement-agent",
+     "bracket_open": false,
+     "from_step": "",
+     "generation": 1,
+     "phase": "IMPLEMENT",
+     "reason": "dispatched",
+     "sequence_index": null,
+     "spawn": "STEP_4"
+    }
+   ],
+   "held": 0,
+   "hold_kind": "",
+   "live_worker": "STEP_4",
+   "log": [
+    "@TS@|META|worker-exit|done|code=0 type=exit gen=1 killed_by_fleet=false",
+    "@TS@|META|trace-context|info|{\"run_id\": \"TST-1-@TS@-@PID@\", \"session_id\": \"@UUID@\", \"gen\": 1, \"phase\": \"IMPLEMENT\", \"propagate\": false}"
+   ],
+   "op": "exec reaped",
+   "position": [
+    "STEP_4",
+    "dispatch"
+   ],
+   "printed": [
+    "fleetd[@PID@]: worker TST-1 (pid @PID@) exited (exit, code=0)"
+   ],
+   "ran": [
+    "plan-commit.sh TST-1",
+    "gate-check.sh entry rc=0"
+   ],
+   "state_files": [
+    "TST-1-appraise-gen1.json",
+    "TST-1-appraise-gen1.stderr",
+    "TST-1-appraise-run.json",
+    "TST-1-exec-gen1.json",
+    "TST-1-exec-gen1.stderr",
+    "TST-1-exec-run.json",
+    "TST-1-gen1-exit.json",
+    "TST-1-heartbeat.log",
+    "TST-1-implement-gen1.json",
+    "TST-1-implement-gen1.stderr",
+    "TST-1-implement-run.json",
+    "TST-1-pipeline.log",
+    "fleet-default-spawn-queue.jsonl.lock",
+    "fleet-state.db",
+    "worker-env-report.json"
+   ]
+  },
+  {
+   "events": [
+    {
+     "from": "STEP_4",
+     "hook": "STEP_4_5",
+     "position": "STEP_4_5",
+     "verdict": "allow"
+    },
+    {
+     "agent": "ticket-auto-pipeline:ticket-verify-agent",
+     "bracket_open": false,
+     "from_step": "",
+     "generation": 1,
+     "phase": "VERIFY",
+     "reason": "dispatched",
+     "sequence_index": null,
+     "spawn": "STEP_4_5"
+    }
+   ],
+   "held": 0,
+   "hold_kind": "",
+   "live_worker": "STEP_4_5",
+   "log": [
+    "@TS@|META|worker-exit|done|code=0 type=exit gen=1 killed_by_fleet=false",
+    "@TS@|META|post-dispatch|info|done STEP_4 gen=1",
+    "@TS@|META|trace-context|info|{\"run_id\": \"TST-1-@TS@-@PID@\", \"session_id\": \"@UUID@\", \"gen\": 1, \"phase\": \"VERIFY\", \"propagate\": false}"
+   ],
+   "op": "implement reaped",
+   "position": [
+    "STEP_4_5",
+    "dispatch"
+   ],
+   "printed": [
+    "fleetd[@PID@]: worker TST-1 (pid @PID@) exited (exit, code=0)"
+   ],
+   "ran": [
+    "outcome-label-check.sh TST-1",
+    "planned-feedback-write.sh run",
+    "flow-run.sh --log-file"
+   ],
+   "state_files": [
+    "TST-1-appraise-gen1.json",
+    "TST-1-appraise-gen1.stderr",
+    "TST-1-appraise-run.json",
+    "TST-1-exec-gen1.json",
+    "TST-1-exec-gen1.stderr",
+    "TST-1-exec-run.json",
+    "TST-1-gen1-exit.json",
+    "TST-1-heartbeat.log",
+    "TST-1-implement-gen1.json",
+    "TST-1-implement-gen1.stderr",
+    "TST-1-implement-run.json",
+    "TST-1-pipeline.log",
+    "TST-1-verify-gen1.json",
+    "TST-1-verify-gen1.stderr",
+    "TST-1-verify-run.json",
+    "fleet-default-spawn-queue.jsonl.lock",
+    "fleet-state.db",
+    "worker-env-report.json"
+   ]
+  },
+  {
+   "events": [
+    {
+     "from": "STEP_4_5",
+     "hook": "STEP_4_6",
+     "position": "STEP_4_6",
+     "verdict": "allow"
+    },
+    {
+     "agent": "ticket-auto-pipeline:ticket-pr-review-agent",
+     "bracket_open": false,
+     "from_step": "",
+     "generation": 1,
+     "phase": "PR-REVIEW",
+     "reason": "dispatched",
+     "sequence_index": null,
+     "spawn": "STEP_4_6"
+    }
+   ],
+   "held": 0,
+   "hold_kind": "",
+   "live_worker": "STEP_4_6",
+   "log": [
+    "@TS@|META|worker-exit|done|code=0 type=exit gen=1 killed_by_fleet=false",
+    "@TS@|META|post-dispatch|info|done STEP_4_5 gen=1",
+    "@TS@|META|trace-context|info|{\"run_id\": \"TST-1-@TS@-@PID@\", \"session_id\": \"@UUID@\", \"gen\": 1, \"phase\": \"PR-REVIEW\", \"propagate\": false}"
+   ],
+   "op": "verify reaped",
+   "position": [
+    "STEP_4_6",
+    "dispatch"
+   ],
+   "printed": [
+    "fleetd[@PID@]: worker TST-1 (pid @PID@) exited (exit, code=0)"
+   ],
+   "ran": [
+    "return-completeness-check.sh TST-1"
+   ],
+   "state_files": [
+    "TST-1-appraise-gen1.json",
+    "TST-1-appraise-gen1.stderr",
+    "TST-1-appraise-run.json",
+    "TST-1-exec-gen1.json",
+    "TST-1-exec-gen1.stderr",
+    "TST-1-exec-run.json",
+    "TST-1-gen1-exit.json",
+    "TST-1-heartbeat.log",
+    "TST-1-implement-gen1.json",
+    "TST-1-implement-gen1.stderr",
+    "TST-1-implement-run.json",
+    "TST-1-pipeline.log",
+    "TST-1-pr-review-gen1.json",
+    "TST-1-pr-review-gen1.stderr",
+    "TST-1-pr-review-run.json",
+    "TST-1-verify-gen1.json",
+    "TST-1-verify-gen1.stderr",
+    "TST-1-verify-run.json",
+    "fleet-default-spawn-queue.jsonl.lock",
+    "fleet-state.db",
+    "worker-env-report.json"
+   ]
+  },
+  {
+   "events": [],
+   "held": 0,
+   "hold_kind": "",
+   "live_worker": "STEP_4_6",
+   "log": [],
+   "op": "feedback route STEP_5",
+   "position": [
+    "STEP_4_6",
+    "dispatch"
+   ],
+   "printed": [],
+   "ran": [],
+   "state_files": [
+    "TST-1-appraise-gen1.json",
+    "TST-1-appraise-gen1.stderr",
+    "TST-1-appraise-run.json",
+    "TST-1-exec-gen1.json",
+    "TST-1-exec-gen1.stderr",
+    "TST-1-exec-run.json",
+    "TST-1-gen1-exit.json",
+    "TST-1-heartbeat.log",
+    "TST-1-implement-gen1.json",
+    "TST-1-implement-gen1.stderr",
+    "TST-1-implement-run.json",
+    "TST-1-pipeline.log",
+    "TST-1-pr-review-gen1.json",
+    "TST-1-pr-review-gen1.stderr",
+    "TST-1-pr-review-run.json",
+    "TST-1-verify-gen1.json",
+    "TST-1-verify-gen1.stderr",
+    "TST-1-verify-run.json",
+    "fleet-default-spawn-queue.jsonl.lock",
+    "fleet-state.db",
+    "worker-env-report.json"
+   ]
+  },
+  {
+   "events": [
+    {
+     "auto_merge": "skipped"
+    },
+    {
+     "pr_feedback_check": "STEP_5"
+    },
+    {
+     "from": "STEP_4_6",
+     "hook": "STEP_5",
+     "position": "STEP_5",
+     "verdict": "allow"
+    },
+    {
+     "agent": "ticket-auto-pipeline:ticket-maintenance-agent",
+     "bracket_open": false,
+     "from_step": "",
+     "generation": 1,
+     "phase": "MAINTENANCE",
+     "reason": "dispatched",
+     "sequence_index": 0,
+     "spawn": "STEP_5"
+    }
+   ],
+   "held": 0,
+   "hold_kind": "",
+   "live_worker": "STEP_5",
+   "log": [
+    "@TS@|META|worker-exit|done|code=0 type=exit gen=1 killed_by_fleet=false",
+    "@TS@|PR-REVIEW|pr-review|done|OK \u2014 agent claimed PASS",
+    "@TS@|META|post-dispatch|info|done STEP_4_6 gen=1",
+    "@TS@|META|trace-context|info|{\"run_id\": \"TST-1-@TS@-@PID@\", \"session_id\": \"@UUID@\", \"gen\": 1, \"phase\": \"MAINTENANCE\", \"propagate\": false}"
+   ],
+   "op": "review reaped",
+   "position": [
+    "STEP_5#0",
+    "dispatch"
+   ],
+   "printed": [
+    "fleetd[@PID@]: worker TST-1 (pid @PID@) exited (exit, code=0)"
+   ],
+   "ran": [],
+   "state_files": [
+    "TST-1-appraise-gen1.json",
+    "TST-1-appraise-gen1.stderr",
+    "TST-1-appraise-run.json",
+    "TST-1-exec-gen1.json",
+    "TST-1-exec-gen1.stderr",
+    "TST-1-exec-run.json",
+    "TST-1-gen1-exit.json",
+    "TST-1-heartbeat.log",
+    "TST-1-implement-gen1.json",
+    "TST-1-implement-gen1.stderr",
+    "TST-1-implement-run.json",
+    "TST-1-maintenance-gen1.json",
+    "TST-1-maintenance-gen1.stderr",
+    "TST-1-maintenance-run.json",
+    "TST-1-pipeline.log",
+    "TST-1-pr-review-gen1.json",
+    "TST-1-pr-review-gen1.stderr",
+    "TST-1-pr-review-run.json",
+    "TST-1-verify-gen1.json",
+    "TST-1-verify-gen1.stderr",
+    "TST-1-verify-run.json",
+    "fleet-default-spawn-queue.jsonl.lock",
+    "fleet-state.db",
+    "worker-env-report.json"
+   ]
+  },
+  {
+   "events": [
+    {
+     "from": "STEP_5",
+     "hook": "STEP_5",
+     "position": "STEP_5#0",
+     "verdict": "allow"
+    },
+    {
+     "agent": "ticket-auto-pipeline:ticket-maintenance-agent",
+     "bracket_open": false,
+     "from_step": "",
+     "generation": 1,
+     "phase": "MAINTENANCE",
+     "reason": "dispatched",
+     "sequence_index": 1,
+     "spawn": "STEP_5"
+    }
+   ],
+   "held": 0,
+   "hold_kind": "",
+   "live_worker": "STEP_5",
+   "log": [
+    "@TS@|META|worker-exit|fail|code=1 type=exit gen=1 killed_by_fleet=false",
+    "@TS@|META|sequence|warn|document failed (exit 1, exit-code); warn-continue",
+    "@TS@|META|trace-context|info|{\"run_id\": \"TST-1-@TS@-@PID@\", \"session_id\": \"@UUID@\", \"gen\": 1, \"phase\": \"MAINTENANCE\", \"propagate\": false}"
+   ],
+   "op": "document fails (warn-continue)",
+   "position": [
+    "STEP_5#1",
+    "dispatch"
+   ],
+   "printed": [
+    "fleetd[@PID@]: worker TST-1 (pid @PID@) exited (exit, code=1)",
+    "fleetd[@PID@]: TST-1 maintenance: document failed (exit 1, exit-code); warn-continue"
+   ],
+   "ran": [],
+   "state_files": [
+    "TST-1-appraise-gen1.json",
+    "TST-1-appraise-gen1.stderr",
+    "TST-1-appraise-run.json",
+    "TST-1-exec-gen1.json",
+    "TST-1-exec-gen1.stderr",
+    "TST-1-exec-run.json",
+    "TST-1-gen1-exit.json",
+    "TST-1-heartbeat.log",
+    "TST-1-implement-gen1.json",
+    "TST-1-implement-gen1.stderr",
+    "TST-1-implement-run.json",
+    "TST-1-maintenance-gen1.json",
+    "TST-1-maintenance-gen1.stderr",
+    "TST-1-maintenance-run.json",
+    "TST-1-pipeline.log",
+    "TST-1-pr-review-gen1.json",
+    "TST-1-pr-review-gen1.stderr",
+    "TST-1-pr-review-run.json",
+    "TST-1-verify-gen1.json",
+    "TST-1-verify-gen1.stderr",
+    "TST-1-verify-run.json",
+    "fleet-default-spawn-queue.jsonl.lock",
+    "fleet-state.db",
+    "worker-env-report.json"
+   ]
+  },
+  {
+   "events": [
+    {
+     "from": "STEP_5",
+     "hook": "STEP_5",
+     "position": "STEP_5#1",
+     "verdict": "allow"
+    },
+    {
+     "gitnexus_refresh": "ok"
+    },
+    {
+     "from": "STEP_5",
+     "hook": "STEP_6",
+     "position": "STEP_5#2",
+     "verdict": "allow"
+    },
+    {
+     "from": "STEP_6",
+     "hook": "TERMINAL",
+     "position": "STEP_5#2",
+     "verdict": "allow"
+    },
+    {
+     "already_logged": false,
+     "gate_stop_code": "",
+     "terminal": 0
+    },
+    {
+     "notify_gate_stop": [
+      "TST-1",
+      ""
+     ]
+    }
+   ],
+   "held": 0,
+   "hold_kind": "",
+   "live_worker": "",
+   "log": [
+    "@TS@|META|worker-exit|done|code=0 type=exit gen=1 killed_by_fleet=false",
+    "@TS@|MAINTENANCE|maintenance|done|clean"
+   ],
+   "op": "wiki reaped",
+   "position": [
+    "STEP_5#2",
+    "dispatch"
+   ],
+   "printed": [
+    "fleetd[@PID@]: worker TST-1 (pid @PID@) exited (exit, code=0)",
+    "fleetd[@PID@]: TST-1 finalized (pipeline complete)"
+   ],
+   "ran": [],
+   "state_files": [
+    "TST-1-appraise-gen1.json",
+    "TST-1-appraise-gen1.stderr",
+    "TST-1-appraise-run.json",
+    "TST-1-exec-gen1.json",
+    "TST-1-exec-gen1.stderr",
+    "TST-1-exec-run.json",
+    "TST-1-gen1-exit.json",
+    "TST-1-heartbeat.log",
+    "TST-1-implement-gen1.json",
+    "TST-1-implement-gen1.stderr",
+    "TST-1-implement-run.json",
+    "TST-1-maintenance-gen1.json",
+    "TST-1-maintenance-gen1.stderr",
+    "TST-1-maintenance-run.json",
+    "TST-1-pipeline.log",
+    "TST-1-pr-review-gen1.json",
+    "TST-1-pr-review-gen1.stderr",
+    "TST-1-pr-review-run.json",
+    "TST-1-verify-gen1.json",
+    "TST-1-verify-gen1.stderr",
+    "TST-1-verify-run.json",
+    "fleet-default-spawn-queue.jsonl.lock",
+    "fleet-state.db",
+    "worker-env-report.json"
+   ]
+  }
+ ]
+}

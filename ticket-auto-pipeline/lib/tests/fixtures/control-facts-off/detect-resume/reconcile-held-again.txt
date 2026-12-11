@@ -1,0 +1,51 @@
+# detect-resume.sh with FLEET_CONTROL_FACTS unset. Recorded by
+# test-control-facts-off-detect-resume.sh --record; never edited by hand.
+# case: reconcile-held-again  approval: human  class: complex  open questions: 1
+## log before
+@TS@|META|schema|info|1
+@TS@|META|autonomy|info|semi-auto
+@TS@|APPRAISE|appraise|done|complexity=complex
+@TS@|EXEC|create-artifact|done|simple-fix
+@TS@|GATE|gate|fail|held: complex ticket
+@TS@|GATE|reconcile|done|cycle#1|held: 1 question still open
+## manifest before
+{"approval_provenance":"human","approved":true,"approved_plan":{"by":"tester","dir":"./DRF-1--test","files":[{"path":"simple-fix.md","sha256":"0d5db0b31e42ca06c7139f6a981897acff1c34dc81bf5dad151dbcd18456a7c3","size":47}],"id":"5953e1a7a2c1dfdbc7fe11067871e9e74374f9804455a0f3d446913d21e857f1","location":"@WS@/root/DRF-1--test/simple-fix.md","normalization":"task-checkbox-v1","recorded_at":"@TS@","type":"simple-fix"},"blocked_by":[],"dispatch":false,"initiative":null,"last_approval":{"at":"@TS@","by":"tester","plan":"5953e1a7a2c1","provenance":"human"},"stage":"Ready","type":null}
+## exit
+0
+## stdout
+DETECT_RESUME_RESULT
+  RESUME_STEP:        STEP_3_5
+  APPRAISE_FROM:      
+  REPRODUCE_FROM:     
+  EXEC_FROM:          create-artifact
+  IMPLEMENT_FROM:     
+  MAINTENANCE_FROM:   
+  DOCUMENT_FROM:      
+  VERIFY_FROM:        
+  VERIFY_CHECKPOINT:  
+  PR_REVIEW_FROM:     
+  PR_ITERATE_FROM:    
+  TICKET_DIR:         ./DRF-1--test
+  COMPLEXITY:         complex
+  AUTONOMY:           semi-auto
+  ARTIFACT_TYPE:      simple-fix
+  BRANCH:             
+  BASE_BRANCH:        
+  INTEGRATION_BRANCH: 
+  BRANCH_SOURCE:      
+  UAT_POLICY:         per-ticket
+  MERGE_POLICY:       
+  TICKET_TITLE:       
+  VERIFY_ATTEMPTS:    0
+  VERIFY_LAST:        
+  ITERATION:          0
+  RECONCILE_CYCLE:    1
+  PR_FEEDBACK_CYCLE:  0
+  PLAN_REVIEW:        off
+END_DETECT_RESUME_RESULT
+## stderr
+## log added
+## outbox
+(absent)
+## manifest after
+{"approval_provenance":"human","approved":true,"approved_plan":{"by":"tester","dir":"./DRF-1--test","files":[{"path":"simple-fix.md","sha256":"0d5db0b31e42ca06c7139f6a981897acff1c34dc81bf5dad151dbcd18456a7c3","size":47}],"id":"5953e1a7a2c1dfdbc7fe11067871e9e74374f9804455a0f3d446913d21e857f1","location":"@WS@/root/DRF-1--test/simple-fix.md","normalization":"task-checkbox-v1","recorded_at":"@TS@","type":"simple-fix"},"blocked_by":[],"dispatch":false,"initiative":null,"last_approval":{"at":"@TS@","by":"tester","plan":"5953e1a7a2c1","provenance":"human"},"stage":"Ready","type":null}

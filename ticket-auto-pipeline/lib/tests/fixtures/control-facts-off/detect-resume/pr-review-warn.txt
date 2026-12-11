@@ -1,0 +1,53 @@
+# detect-resume.sh with FLEET_CONTROL_FACTS unset. Recorded by
+# test-control-facts-off-detect-resume.sh --record; never edited by hand.
+# case: pr-review-warn  approval: policy  class: simple  open questions: 0
+## log before
+@TS@|META|schema|info|1
+@TS@|META|autonomy|info|auto
+@TS@|APPRAISE|appraise|done|complexity=simple
+@TS@|EXEC|create-artifact|done|simple-fix
+@TS@|GATE|gate|done|auto-approved
+@TS@|IMPLEMENT|implement|done|Smooth
+@TS@|VERIFY|verify|done|PASS
+@TS@|PR-REVIEW|pr-review|done|WARN — gaps found
+## manifest before
+{"approval_provenance":"policy","approved":true,"blocked_by":[],"dispatch":false,"initiative":null,"last_approval":{"at":"@TS@","provenance":"policy"},"stage":"Ready","type":null}
+## exit
+0
+## stdout
+DETECT_RESUME_RESULT
+  RESUME_STEP:        STEP_4_6
+  APPRAISE_FROM:      
+  REPRODUCE_FROM:     
+  EXEC_FROM:          create-artifact
+  IMPLEMENT_FROM:     
+  MAINTENANCE_FROM:   
+  DOCUMENT_FROM:      
+  VERIFY_FROM:        
+  VERIFY_CHECKPOINT:  
+  PR_REVIEW_FROM:     
+  PR_ITERATE_FROM:    
+  TICKET_DIR:         ./DRF-1--test
+  COMPLEXITY:         simple
+  AUTONOMY:           auto
+  ARTIFACT_TYPE:      simple-fix
+  BRANCH:             
+  BASE_BRANCH:        
+  INTEGRATION_BRANCH: 
+  BRANCH_SOURCE:      
+  UAT_POLICY:         per-ticket
+  MERGE_POLICY:       
+  TICKET_TITLE:       
+  VERIFY_ATTEMPTS:    0
+  VERIFY_LAST:        pass
+  ITERATION:          1
+  RECONCILE_CYCLE:    0
+  PR_FEEDBACK_CYCLE:  0
+  PLAN_REVIEW:        off
+END_DETECT_RESUME_RESULT
+## stderr
+## log added
+## outbox
+(absent)
+## manifest after
+{"approval_provenance":"policy","approved":true,"blocked_by":[],"dispatch":false,"initiative":null,"last_approval":{"at":"@TS@","provenance":"policy"},"stage":"Ready","type":null}

@@ -17,6 +17,14 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## fleet-controller 0.103.0, ticket-auto-pipeline 0.204.0 (2026-12-11) — control-recorded-facts slice 0: frozen flag-off fixtures
+
+No behaviour change. Tests and fixtures only. First slice of Phase 9 of the trusted-control-plane programme (`control-recorded-facts`; flag `FLEET_CONTROL_FACTS`, not built yet, off by default).
+
+- Eight frozen fixtures record what the pipeline does today, before any caller reads control facts, under `ticket-auto-pipeline/lib/tests/fixtures/control-facts-off/`: `gate.tsv` (entry, reapprove and implement gate over mode, class, open question and approval state), `detect-resume/` (resume routing, stray gate lines included), `autonomy.tsv`, `branch-resolve/` (branch context, UAT and merge policy, `merge_blocked_reason`), `merge-poll/`, `pr-feedback-check/`, `pr-merge-gate/` and `approve/` (`approve.sh` under a pseudo-terminal, no ledger directory). Each has a recorder and a comparing test, `lib/tests/test-control-facts-off-<name>.sh` (`--record`, `--print`; a re-record from changed source is refused unless `--allow-changed-source`), sharing `lib/tests/control-facts-off-fixture.sh`. Every run is hermetic: private HOME, stubbed tracker calls, `curl` and `gh` stubs, no network.
+- fleetd: `fleetd/tests/fixtures/control-facts-off/cycle-trace.json` records the phase-dispatch decisions of seven scenarios (auto simple and complex, semi-auto hold and release, reapprove, plan-review revise, a full sequence, adoption); `fleetd/tests/_cycle_trace.py --write` re-records it and `test_control_facts_off_cycle_trace.py` compares.
+- Later slices must reproduce these byte for byte with `FLEET_CONTROL_FACTS` and `FLEET_CONTROL_FACTS_DIR` unset. Not a security boundary: fleetd and workers are one Linux user.
+
 ## fleet-controller 0.102.0 (2026-12-10) — docs only: the control-trust debt page lists what waits for Phase 7; next.md Step 30 is up to date
 
 No behaviour change. No code, test or setting changed.
