@@ -131,7 +131,13 @@ class TestPhaseDispatchGate(unittest.TestCase):
 
     def test_main_runs_the_gate_before_building_the_supervisor(self):
         order = []
-        with mock.patch.object(main_mod, '_run_startup_env_check',
+        # Hermetic: the host's FLEET_CONTROL_FACTS, FLEET_SCRIPT_ROOT and
+        # FLEET_CONTROL_STATE_DIR must not decide this test.
+        with mock.patch.object(main_mod, 'script_root_gate',
+                               lambda *a: None), \
+             mock.patch.object(main_mod, 'control_facts_gate',
+                               lambda *a: None), \
+             mock.patch.object(main_mod, '_run_startup_env_check',
                                lambda *a: order.append('env')), \
              mock.patch.object(main_mod, '_run_phase_dispatch_gate',
                                lambda *a: order.append('phase')), \

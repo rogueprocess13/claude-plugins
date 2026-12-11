@@ -56,6 +56,7 @@ from fleetd.supervisor import (  # noqa: E402
 from fleetd import control_state as _control_state  # noqa: E402
 from fleetd import helper as _helper  # noqa: E402
 from fleetd import script_root as _script_root  # noqa: E402
+from fleetd import control_facts_flag as _control_facts_flag  # noqa: E402
 
 _ENV_CHECK_SCRIPT = _fleetd_dir.parent / 'lib' / 'fleet-env-check.sh'
 
@@ -203,6 +204,25 @@ def script_root_gate(environ=None):
     sys.exit(1)
 
 
+def control_facts_gate(environ=None, requires_path=None, installed=None):
+    """Stop the start when `FLEET_CONTROL_FACTS=true` cannot record.
+
+    Flag off (the default): nothing is checked, read or printed. Flag on:
+    every reason in `control_facts_flag.refusals` (phase dispatch off, a
+    pipeline below the flag's own minimum in `requires-flags.tsv` or no
+    such minimum, a stale script root) is one stderr line that names the
+    setting and never its value, then exit 1. Not covered by
+    `FLEET_STARTUP_ENV_CHECK=false`, as the phase-dispatch gate is not.
+    """
+    found = _control_facts_flag.refusals(environ, requires_path, installed)
+    if not found:
+        return
+    for code, _setting, message in found:
+        print(f'fleetd: {code}: {message} — refusing to start.',
+              file=sys.stderr)
+    sys.exit(1)
+
+
 def control_state_gate(state_dir=None, environ=None, requires=None):
     """The state directory fleetd runs on, after the control-state checks.
 
@@ -313,6 +333,7 @@ def main():
         i += 1
 
     script_root_gate()
+    control_facts_gate()
     state_dir = control_state_gate(state_dir)
     _run_startup_env_check(state_dir)
     _run_phase_dispatch_gate(state_dir)

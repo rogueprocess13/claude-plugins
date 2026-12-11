@@ -487,10 +487,20 @@ class StoredCopies(unittest.TestCase):
 
 
 class NothingImportsTheLedger(unittest.TestCase):
-    """The ledger is a library with no production caller yet."""
+    """Only the allow-listed modules import the ledger (control-recorded-
+    facts D10), and with `FLEET_CONTROL_FACTS` off fleetd loads none of
+    them: `FlagOffImportsNoLedger` below runs fleetd's entry modules in a
+    fresh interpreter and looks at what was loaded."""
 
     MODULES = ('ledger', 'ledger_format', 'content_id', 'decisions')
     OWN = {'ledger.py', 'ledger_format.py', 'content_id.py', 'decisions.py'}
+    # The only production modules that may import a ledger module. Each
+    # imports it only on a flag-on path, or is itself never imported with
+    # the flag off.
+    ALLOWED = {'fleet-controller/fleetd/facts.py',
+               'fleet-controller/fleetd/control_hold.py',
+               'fleet-controller/fleetd/terminal_decision.py',
+               'fleet-controller/fleetd/supervisor.py'}
     PLUGINS = ('fleet-controller', 'ticket-auto-pipeline', 'ticket-planner',
                'grill-me')
 
@@ -521,21 +531,69 @@ class NothingImportsTheLedger(unittest.TestCase):
                     found.append((node.lineno, name))
         return found
 
-    def test_no_python_module_imports_it(self):
+    def test_only_the_allowed_modules_import_it(self):
         hits = []
         count = 0
         for path in self.python_files():
             count += 1
+            if str(path.relative_to(REPO)) in self.ALLOWED:
+                continue
             for line, name in self.imports_of(path):
                 hits.append(f'{path.relative_to(REPO)}:{line} imports {name}')
         self.assertGreater(count, 10)
         self.assertEqual(hits, [])
 
+    def test_a_flag_off_supervisor_cycle_loads_no_ledger_module(self):
+        # One whole flag-off cycle (shared-scripts check, detection scan,
+        # version check) in a fresh interpreter with a cleaned environment:
+        # an allow-listed module that imported a ledger module on a path
+        # the flag does not guard would show here.
+        fleet = REPO / 'fleet-controller'
+        with tempfile.TemporaryDirectory(prefix='ledger-cycle-') as tmp:
+            code = (
+                'import os, sys\n'
+                'sys.path.insert(0, %r)\n'
+                'from fleetd import supervisor as s\n'
+                'os.makedirs(%r, exist_ok=True)\n'
+                'sup = s.Supervisor(state_dir=%r, pidfile=%r, port=0)\n'
+                'sup.lib_sync_cycle()\n'
+                'sup.run_detection_cycle()\n'
+                'sup.version_check_cycle()\n'
+                'names = [n for n in sys.modules if n.split(".")[-1] in\n'
+                '         ("ledger", "ledger_format", "content_id",\n'
+                '          "decisions", "terminal_decision")]\n'
+                'print("LOADED=" + ",".join(sorted(names)))\n'
+            ) % (str(fleet), os.path.join(tmp, 'state'),
+                 os.path.join(tmp, 'state'), os.path.join(tmp, 'fleetd.pid'))
+            env = {'PATH': '/usr/bin:/bin', 'HOME': tmp, 'CI': 'true',
+                   'FLEET_CONTROL_FACTS': 'false',
+                   'TICKET_LIB_SYNC_CHECK': 'off',
+                   'FLEET_STARTUP_ENV_CHECK': 'false',
+                   'FLEETD_VERSION_CHECK': 'off'}
+            done = subprocess.run([sys.executable, '-c', code], cwd=tmp,
+                                  env=env, capture_output=True, text=True,
+                                  timeout=300)
+        self.assertEqual(done.returncode, 0, done.stderr[-2000:])
+        loaded = [line for line in done.stdout.splitlines()
+                  if line.startswith('LOADED=')]
+        self.assertEqual(loaded, ['LOADED='], done.stdout[-2000:])
+
+    def test_the_allowed_modules_are_in_fleetd(self):
+        for name in self.ALLOWED:
+            self.assertTrue(name.startswith('fleet-controller/fleetd/'))
+
     def test_no_module_names_it_for_a_late_import(self):
+        # A module name in quotes next to an import call, or with its
+        # package (`'fleetd.ledger'`). A bare word `'ledger'` is not an
+        # import (`control_state` names the kind `ledger`).
         pattern = re.compile(
-            r'''['"](?:fleetd\.)?(?:ledger(?:_format)?|decisions)['"]''')
+            r"""(?:import_module|__import__)\(\s*f?['"](?:fleetd\.)?"""
+            r"""(?:ledger(?:_format)?|decisions|content_id)['"]"""
+            r"""|['"]fleetd\.(?:ledger(?:_format)?|decisions|content_id)"""
+            r"""['"]""")
         hits = [str(path.relative_to(REPO)) for path in self.python_files()
-                if pattern.search(path.read_text())]
+                if str(path.relative_to(REPO)) not in self.ALLOWED
+                and pattern.search(path.read_text())]
         self.assertEqual(hits, [])
 
     def test_no_script_runs_it(self):

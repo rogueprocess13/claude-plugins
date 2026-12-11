@@ -9,8 +9,9 @@ the stored copies under `blobs/`, which `content_id.py` writes):
     python3 -m fleetd.ledger show --root DIR --ticket T --type TYPE \\
         --scheme S --content-id ID
 
-**Nothing in production imports this module yet.** No fleetd code path
-creates, writes or reads a ledger; the first writer is a later phase.
+**Nothing in production imports it with `FLEET_CONTROL_FACTS` off.**
+The modules that may import it are listed in
+`tests/test_ledger_tools.py` (`NothingImportsTheLedger`).
 
 **It is not a security boundary.** fleetd and its workers are one Linux
 user, so any process of that user can rewrite the ledger, the head file
@@ -45,8 +46,25 @@ head. The files are read in pieces, never whole.
 
 Faults. A ledger whose files disagree (see `examine`) is faulted: every
 append is refused with LEDGER_UNAVAILABLE and nothing here repairs it.
-One state is healed: records after the head whose chain verifies mean
-the head write was lost, so the head is advanced.
+Two states are healed by the writer, under its lock:
+
+- records after the head whose chain verifies mean the head write was
+  lost, so the head is advanced;
+- exactly one whole, valid genesis record in the first file and no head
+  file at all mean the writer died between the first record and the
+  first head write (the Phase 8 crash gap), so the head is written for
+  the genesis. It gives nothing that deleting both files would not.
+
+A reader (`open_reader`, `verify`) still reports both as they are on
+disk; it writes nothing.
+
+Re-open. A fault stays on the `Ledger` object, but a fault that can be
+passing (the directory or the lock file could not be used, a file could
+not be read: `REOPEN_FAULTS`) may be tried again with `reopen()`, no
+sooner than `REOPEN_FIRST_SECS` after the fault and then at doubling
+intervals up to `REOPEN_MAX_SECS`. A chain fault is never re-opened: a
+person runs `verify`, repairs the ledger or moves it aside, and restarts
+fleetd.
 """
 import argparse
 import errno
@@ -104,6 +122,14 @@ LEDGER_LOCK_UNUSABLE = 'LEDGER_LOCK_UNUSABLE'
 # hash to its name.
 BLOB_MISSING = 'BLOB_MISSING'
 BLOB_MISMATCH = 'BLOB_MISMATCH'
+# `reopen` only: the next try is not due yet.
+LEDGER_REOPEN_WAIT = 'LEDGER_REOPEN_WAIT'
+# Faults `reopen` tries again; every other fault stays until a person
+# repairs the ledger and fleetd starts again.
+REOPEN_FAULTS = ('LEDGER_ROOT_REFUSED', 'LEDGER_LOCK_UNUSABLE',
+                 'LEDGER_UNREADABLE')
+REOPEN_FIRST_SECS = 30
+REOPEN_MAX_SECS = 900
 
 FIRST_FILE = 'decisions-000001.jsonl'
 LOCK_NAME = '.lock'
@@ -661,6 +687,14 @@ def _judge(found, head, head_code):
     return Inspection(found, head, ahead=count - 1 - head['seq'])
 
 
+def _lone_genesis(found):
+    """True when the files hold exactly one whole, valid genesis record
+    in the first file, and nothing else: no torn bytes, no error."""
+    return (found.error is None and found.torn is None and found.count == 1
+            and found.files == [FIRST_FILE] and found.last is not None
+            and found.last['kind'] == 'genesis' and found.last['seq'] == 0)
+
+
 class Reader:
     """A ledger as read once, without a lock, up to its head."""
 
@@ -716,8 +750,12 @@ class Ledger:
     """
 
     def __init__(self, root, clock=None, log=None, assurance=None,
-                 created_by=None, lock_timeout=LOCK_TIMEOUT_SECS):
+                 created_by=None, lock_timeout=LOCK_TIMEOUT_SECS,
+                 monotonic=None):
         self.root = resolve_root(root)
+        self._monotonic = monotonic or time.monotonic
+        self._reopen_tries = 0
+        self.reopen_at = None
         self.head_file = head_path(self.root)
         self._clock = clock or time.time
         self._log = log or _stderr
@@ -859,6 +897,44 @@ class Ledger:
     def _set_fault(self, code, detail='', where=None):
         self.fault, self.fault_detail, self.fault_where = code, detail, where
         self._log(f'ledger-fault {code} {detail}'.rstrip())
+        if code in REOPEN_FAULTS:
+            wait = min(REOPEN_FIRST_SECS * 2 ** self._reopen_tries,
+                       REOPEN_MAX_SECS)
+            self.reopen_at = self._monotonic() + wait
+        else:
+            self.reopen_at = None
+
+    def reopen(self):
+        """Try again to open a ledger whose fault may have passed.
+
+        Returns a `Result`: `OK` when the object has no fault (any more);
+        `LEDGER_REOPEN_WAIT` before `reopen_at`; `LEDGER_UNAVAILABLE` for
+        a fault that is never re-opened (`REOPEN_FAULTS` lists the ones
+        that are) and when the new try faults again, which doubles the
+        wait up to `REOPEN_MAX_SECS`. A busy lock is not a fault: it is
+        given back as `LEDGER_BUSY` and the object stays usable.
+        """
+        if not self.fault:
+            return Result(OK)
+        if self.fault not in REOPEN_FAULTS:
+            return Result(LEDGER_UNAVAILABLE,
+                          detail=f'{self.fault} is not re-opened: verify, '
+                          'repair the ledger and restart')
+        if self.reopen_at is not None and self._monotonic() < self.reopen_at:
+            return Result(LEDGER_REOPEN_WAIT, detail=self.fault)
+        before = self.fault
+        self._reopen_tries += 1
+        self.fault, self.fault_detail, self.fault_where = None, '', None
+        self._loaded = False
+        refused = self.run_locked(lambda: None)
+        if self.fault:
+            return Result(LEDGER_UNAVAILABLE, detail=self.fault)
+        self._reopen_tries = 0
+        self.reopen_at = None
+        if isinstance(refused, Result):
+            return refused
+        self._log(f'ledger-reopened after {before}')
+        return Result(OK)
 
     def _sync_locked(self):
         """Make memory equal the files. None, or the Result that refuses."""
@@ -899,6 +975,17 @@ class Ledger:
         state = examine(self.root, KEEP_ALL, settle=False)
         if state.fresh:
             return self._genesis_locked()
+        if state.state == HEAD_MISSING and _lone_genesis(state.scan):
+            genesis = state.scan.last
+            try:
+                self._put_head(genesis['ledger'], genesis['seq'],
+                               genesis['hash'])
+            except OSError as exc:
+                return Result(LEDGER_WRITE_FAILED,
+                              detail=f'head: {exc.strerror}')
+            self._log('ledger-head-healed one genesis record and no head')
+            self._sync_head_dir()
+            state = examine(self.root, KEEP_ALL, settle=False)
         if state.state:
             self._set_fault(state.state, state.detail, state.where)
             return Result(LEDGER_UNAVAILABLE, detail=state.state)

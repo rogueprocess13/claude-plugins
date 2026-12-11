@@ -5,8 +5,10 @@ Programme Phase 8 of the trusted control plane (decision-ledger, slice
 that id from the files a worker wrote, or from facts the control side
 fetches, and keeps a copy of every byte the id covers.
 
-**Nothing in production imports this module yet.** No setting, no
-route, no fleetd code path. The first caller is a later phase.
+**Nothing in production imports it with `FLEET_CONTROL_FACTS` off.**
+The modules that may import it are listed in
+`tests/test_ledger_tools.py` (`NothingImportsTheLedger`); with the flag
+off none of them loads it.
 
 **It is not a security boundary.** fleetd and its workers are one Linux
 user. A worker can change its files between this read and its own use
@@ -31,12 +33,17 @@ One read, one truth
     any id.
 
 Result
-    `compute(ticket, type, scheme, sources, fetch)` returns a
-    `Computed`. With `ok` it holds the content id, the content record,
-    the stored copies (`blobs`: sha256 to bytes), the display text and
-    its `snapshot` (`{sha256, size}`). Without, `code` is
+    `compute(ticket, type, scheme, sources, fetch, display=True)`
+    returns a `Computed`. With `ok` it holds the content id, the content
+    record, the stored copies (`blobs`: sha256 to bytes), the display
+    text and its `snapshot` (`{sha256, size}`). Without, `code` is
     `CONTENT_UNREADABLE` or `CONTENT_TOO_LARGE_TO_SHOW` and `detail`
     says why. It never raises.
+
+    `display=False` is for a record no person is shown (a policy
+    record): no display text is built, so `display` and `snapshot` are
+    None, the display is not among the stored copies, and the display
+    limit does not apply. The content id is the same either way.
 
 Schemes read from files: `plan-v1`, `risk-v1`, `question-v1`, `adr-v1`.
 Schemes whose content is a fact from outside (`merge-v1`, `epic-v1`,
@@ -93,11 +100,16 @@ TYPE_SCHEMES = {
     'directive-change': 'directive-v1',
     'reject': 'position-v1',
     'cancel': 'position-v1',
+    # A policy record only (no person decides a spawn): fleetd's record
+    # of one phase spawn it made (control-recorded-facts D4).
+    'phase-spawn': 'position-v1',
 }
 
 # Schemes whose content is a fact from outside: the fields, in the
-# order the display shows them. `position-v1` is provisional until the
-# phase that writes policy decisions.
+# order the display shows them. `position-v1` is final since
+# control-recorded-facts (fleet-controller 0.104.0): `position` is the
+# step as fleetd's store records it (`phase_dispatch.sequence_position` for a sequence
+# sub-step) and `plan_id` the plan's `plan-v1` content id or null.
 OUTSIDE_SCHEMES = {
     'merge-v1': ('repo', 'number', 'base_ref', 'head_sha'),
     'epic-v1': ('epic', 'branch', 'head_sha'),
@@ -689,11 +701,13 @@ def _outside(ticket, type_, scheme, sources, fetch):
 
 # ── compute ─────────────────────────────────────────────────────────────────
 
-def compute(ticket, type_, scheme, sources=None, fetch=None):
+def compute(ticket, type_, scheme, sources=None, fetch=None, display=True):
     """The content id of one decision type for one ticket. See the
-    module text. Never raises."""
+    module text. `display=False` builds no display text and skips its
+    limit. Never raises."""
     try:
-        return _compute(ticket, type_, scheme, sources, fetch)
+        return _compute(ticket, type_, scheme, sources, fetch,
+                        display is not False)
     except _Refused as refusal:
         return _refuse(refusal.code, refusal.detail, ticket, type_, scheme)
     except lf.FormatError as exc:
@@ -705,7 +719,7 @@ def compute(ticket, type_, scheme, sources=None, fetch=None):
                        scheme)
 
 
-def _compute(ticket, type_, scheme, sources, fetch):
+def _compute(ticket, type_, scheme, sources, fetch, show=True):
     if not isinstance(type_, str) or TYPE_SCHEMES.get(type_) != scheme:
         raise _Refused('this type does not have this scheme')
     if scheme in OUTSIDE_SCHEMES:
@@ -715,10 +729,13 @@ def _compute(ticket, type_, scheme, sources, fetch):
         if fetch is not None:
             raise _Refused(f'{scheme}: takes no fetch function')
         content, blobs, parts = _FILE_SCHEMES[scheme](ticket, sources)
+    identity = lf.content_id(ticket, type_, scheme, content)
+    if not show:
+        return Computed(True, OK, '', ticket, type_, scheme, identity,
+                        content, dict(blobs), None, None)
     display = _display(parts)
     if len(display) > DISPLAY_LIMIT:
         raise _Refused(scheme, CONTENT_TOO_LARGE_TO_SHOW)
-    identity = lf.content_id(ticket, type_, scheme, content)
     snapshot = {'sha256': _sha(display), 'size': len(display)}
     blobs = dict(blobs)
     blobs[snapshot['sha256']] = display

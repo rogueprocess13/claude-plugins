@@ -1169,7 +1169,11 @@ class ComputeNeverRaises(Tree):
         self.assertNotIn('boom', found.detail)
 
     def test_every_type_has_one_scheme(self):
-        self.assertEqual(set(cid.TYPE_SCHEMES), set(lf.TYPES))
+        # The format's known words plus `phase-spawn`, a type only a
+        # policy record carries (control-recorded-facts).
+        self.assertEqual(set(cid.TYPE_SCHEMES),
+                         set(lf.TYPES) | {'phase-spawn'})
+        self.assertEqual(cid.TYPE_SCHEMES['phase-spawn'], 'position-v1')
         self.assertEqual(set(cid.TYPE_SCHEMES.values()),
                          set(cid._FILE_SCHEMES) | set(cid.OUTSIDE_SCHEMES))
 
@@ -1386,7 +1390,8 @@ class Outside(unittest.TestCase):
 
     def test_n10_there_is_no_parameter_for_the_facts(self):
         self.assertEqual(list(inspect.signature(cid.compute).parameters),
-                         ['ticket', 'type_', 'scheme', 'sources', 'fetch'])
+                         ['ticket', 'type_', 'scheme', 'sources', 'fetch',
+                          'display'])
         for name in ('repo', 'number', 'head_sha', 'facts', 'content'):
             with self.assertRaises(TypeError):
                 cid.compute(TICKET, 'merge', 'merge-v1', **{name: 'x'})
@@ -1576,6 +1581,64 @@ class Blobs(unittest.TestCase):
             self.assertIsNone(cid.read_blob(self.root, name))
         self.assertIsNone(cid.read_blob(os.path.join(self.tmp, 'none'),
                                         sha(b'one')))
+
+
+
+# ── control-recorded-facts slice 1: display=False and phase-spawn ──────────
+
+class NoDisplay(Tree):
+    """`display=False`: the same content id, no display copy, no limit."""
+
+    def quiet(self):
+        return cid.compute(TICKET, 'plan-approval', 'plan-v1',
+                           cid.PlanSources(self.ticket_dir, cid.PLAN_SIMPLE),
+                           display=False)
+
+    def test_the_same_content_id_and_no_display(self):
+        shown, quiet = self.simple(), self.quiet()
+        self.assertTrue(shown.ok and quiet.ok)
+        self.assertEqual(quiet.content_id, shown.content_id)
+        self.assertEqual(quiet.content, shown.content)
+        self.assertIsNone(quiet.display)
+        self.assertIsNone(quiet.snapshot)
+        self.assertEqual(set(quiet.blobs),
+                         set(shown.blobs) - {shown.snapshot['sha256']})
+
+    def test_a_plan_over_the_display_limit_still_gets_an_id(self):
+        self.put(self.ticket_dir, 'simple-fix.md',
+                 b'x' * (cid.DISPLAY_LIMIT + 1))
+        self.assertEqual(self.simple().code, cid.CONTENT_TOO_LARGE_TO_SHOW)
+        quiet = self.quiet()
+        self.assertTrue(quiet.ok, quiet.detail)
+        self.assertEqual(len(quiet.content_id), 64)
+
+    def test_a_refusal_is_still_a_refusal(self):
+        os.unlink(os.path.join(self.ticket_dir, 'simple-fix.md'))
+        self.assertFalse(self.quiet().ok)
+
+
+class PhaseSpawn(unittest.TestCase):
+
+    def test_phase_spawn_is_position_v1_from_a_fetch(self):
+        facts = {'ticket': TICKET, 'position': 'STEP_5#2', 'plan_id': None}
+        found = cid.compute(TICKET, 'phase-spawn', 'position-v1',
+                            fetch=lambda *a: dict(facts), display=False)
+        self.assertTrue(found.ok, found.detail)
+        self.assertEqual(found.content, facts)
+        self.assertEqual(found.content_id, lf.content_id(
+            TICKET, 'phase-spawn', 'position-v1', facts))
+        self.assertEqual(dict(found.blobs), {})
+
+    def test_another_position_is_another_id(self):
+        def ident(position):
+            facts = {'ticket': TICKET, 'position': position, 'plan_id': None}
+            return cid.compute(TICKET, 'phase-spawn', 'position-v1',
+                               fetch=lambda *a: dict(facts)).content_id
+        self.assertNotEqual(ident('STEP_5#1'), ident('STEP_5#2'))
+
+    def test_without_a_fetch_it_is_refused(self):
+        found = cid.compute(TICKET, 'phase-spawn', 'position-v1')
+        self.assertFalse(found.ok)
 
 
 if __name__ == '__main__':
