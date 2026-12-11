@@ -378,8 +378,19 @@ class SameLogLinesFlagOn(unittest.TestCase):
                         h.drain()
                         step = h.snapshot(label, before)
                         logs.append(step['log'])
-                    self.assertEqual(logs,
-                                     [s['log'] for s in fixture[name]])
+                    expected = [list(s['log']) for s in fixture[name]]
+                    if name == 'adoption':
+                        # Slice 3 (D7): an adopted position past the gate
+                        # is lowered to STEP_3 with the flag on, so the
+                        # entry gate runs again before the next spawn. Its
+                        # two lines are the only difference.
+                        gate = ['@TS@|GATE|gate|start|',
+                                '@TS@|GATE|gate|done|auto-approved']
+                        at = next(i for i, step in enumerate(logs)
+                                  if step[:2] == gate)
+                        self.assertEqual(logs[at][2:], expected[at])
+                        expected[at] = gate + expected[at]
+                    self.assertEqual(logs, expected)
                     review = [ln for step in logs for ln in step
                               if '|PR-REVIEW|pr-review|' in ln]
                     noted = cl.lines(ct.TID, cl.STEP_RESULT) or []
