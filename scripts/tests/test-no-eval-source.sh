@@ -168,7 +168,7 @@ _scan() {
         NFORMS = split("eval source-env source-data bash-c-text trap-text run-data", FORMS, " ")
         PRE = "(^|[;&|({!]|then|do|else)[ \t]*((command|builtin|time|exec)[ \t]+(-[a-z]+[ \t]+)*)*"
       }
-      FNR == 1 { flush(last); last = FILENAME; above = 0; hd = "" }
+      FNR == 1 { flush(last); last = FILENAME; above = 0; hd = ""; split("", seen_form) }
       hd != "" {
         t = $0
         if (hdstrip) sub(/^\t+/, "", t)
@@ -491,6 +491,21 @@ _expect() { # <want> <script text>
   }
 }
 
+# Two files with an eval on the same line number: each is counted (the
+# once-per-line mark is per file).
+test_scanner_counts_each_file_on_its_own() {
+  rm -rf "$_T/m" && mkdir -p "$_T/m/scripts"
+  printf '%s\n' 'x=1' 'eval "$a"' >"$_T/m/scripts/a.sh"
+  printf '%s\n' 'y=1' 'eval "$b"' >"$_T/m/scripts/b.sh"
+  local got want
+  got=$(ROOT="$_T/m" _scan count scripts/a.sh scripts/b.sh)
+  want=$(printf 'scripts/a.sh\teval\t1\nscripts/b.sh\teval\t1')
+  [ "$got" = "$want" ] || {
+    printf '  want:\n%s\n  got:\n%s\n' "$want" "$got"
+    return 1
+  }
+}
+
 test_scanner_finds_each_form() {
   _expect "bash-c-text=2 eval=2 source-data=2 source-env=1 " 'eval "$x"
 if true; then eval "$y"; fi
@@ -658,6 +673,7 @@ _run "every helpers.tsv script is on the control list" test_helper_scripts_are_o
 if [ -z "${NO_EVAL_SOURCE_ROOT:-}" ]; then
   _run "fleetd's start script, the sync hooks and the config check are on the control list" test_named_entry_scripts_are_on_the_control_list
   _run "scanner finds each form" test_scanner_finds_each_form
+  _run "scanner counts each file on its own" test_scanner_counts_each_file_on_its_own
   _run "scanner finds eval and source after !, command, builtin, time" test_scanner_finds_eval_after_a_prefix
   _run "scanner finds bash -ec, combined flags and an unquoted -c value" test_scanner_finds_bash_c_shapes
   _run "scanner finds trap text and a script run through a variable" test_scanner_finds_trap_text_and_run_data

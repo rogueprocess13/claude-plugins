@@ -72,7 +72,8 @@
 # test-shared-copies.sh and test-plugin-update-e2e.sh (every plugin's sync
 # hook and shared scripts), test-plugin-requires.sh (every plugin's
 # requires.tsv against every plugin's version), test-no-eval-source.sh (every
-# plugin's scripts, for eval and source of data).
+# plugin's scripts, for eval and source of data), test-bash-worker-reads.sh
+# (control-run scripts of every plugin, for reads of worker-written files).
 set -euo pipefail
 
 PLUGINS=(ticket-auto-pipeline fleet-controller ticket-planner grill-me)
@@ -90,6 +91,7 @@ ANY_PLUGIN=(
   ticket-auto-pipeline/lib/tests/test-diagram-drift.sh
   ticket-auto-pipeline/lib/tests/test-plugin-requires.sh
   ticket-auto-pipeline/lib/tests/test-skill-references.sh
+  scripts/tests/test-bash-worker-reads.sh
   scripts/tests/test-check-eval-stamp.sh
   scripts/tests/test-eval-grade.sh
   scripts/tests/test-eval-render.sh

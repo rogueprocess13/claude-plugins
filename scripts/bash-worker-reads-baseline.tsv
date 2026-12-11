@@ -1,0 +1,83 @@
+# bash-worker-reads-baseline.tsv — reads of worker-written files (the
+# pipeline and other per-ticket logs, notes.md, the outbox, the heartbeat log,
+# the activity log, runs.jsonl, the worker output capture, ticket and epic
+# manifests) by control-run bash scripts (scripts/no-eval-source-control.txt),
+# counted by scripts/tests/test-bash-worker-reads.sh (control-recorded-facts,
+# task 8.1). Kinds: log, notes, outbox, heartbeat, activity, runs, output,
+# manifest. Not counted, on purpose (see the test's header): trajectory files,
+# planner feedback, the scratch ctx, spawn-meta and env files, the log-dir
+# anchor. A read through a helper counts once, in the helper: a floor.
+# Columns (tab-separated): path, kind, count, class, owner, reason.
+# Classes:
+#   decides  a control decision rests on the read; owner is the phase that
+#            closes it: phase-9 (the decision moves to a control fact) or
+#            phase-7 (worker files owned by another Linux user)
+#   display  no control decision rests on it; owner is -
+# The counts only go down: a higher count fails the test, and a lower one
+# fails it until the row is lowered (or removed at zero) in the same change.
+# A row that is new, or higher than the same row at the base ref
+# (origin/main), needs a line `# allow-growth: <reason>` directly above it.
+# A read whose decision moved to a control fact leaves the list.
+# Print the current counts: bash scripts/tests/test-bash-worker-reads.sh --counts
+# Print every read:         bash scripts/tests/test-bash-worker-reads.sh --lines
+fleet-controller/lib/fleet-detect.sh	log	7	decides	phase-7	detectors: stall, loop, zombie and kill severity from log lines
+fleet-controller/lib/fleet-detect.sh	outbox	1	display	-	age of the oldest unprojected event, for a board-lag notice
+fleet-controller/lib/fleet-detect.sh	heartbeat	5	decides	phase-7	stall and loop detectors from heartbeat lines
+fleet-controller/lib/fleet-detect.sh	activity	1	decides	phase-7	tool-call rate detector from activity lines (the stall detector reads it through _last_entry_age_secs)
+fleet-controller/lib/fleet-dispatch.sh	log	2	decides	phase-7	META|outcome decides whether a blocker or epic child is finished
+fleet-controller/lib/fleet-feedback.sh	log	3	display	-	planner feedback aggregated for the planner, an agent; no control decision
+fleet-controller/lib/fleet-monitor.sh	log	1	decides	phase-7	the restart marker decides a restart
+fleet-controller/lib/fleet-notify.sh	log	3	display	-	notice text and notice keys
+fleet-controller/lib/fleet-notify.sh	outbox	1	display	-	notice text
+fleet-controller/lib/fleet-reconcile.sh	log	5	decides	phase-7	start-up reconcile: gate-stop, held and restart lines decide a resume
+fleet-controller/lib/run-score-export.sh	log	3	display	-	run score export, a report
+fleet-controller/lib/run-score-export.sh	runs	1	display	-	run score export, a report
+ticket-auto-pipeline/lib/autonomy.sh	log	1	decides	phase-9	effective mode from META|autonomy lines; moves to the control mode fact (slice 3)
+ticket-auto-pipeline/lib/branch-resolve.sh	notes	1	decides	phase-9	merge rule class from ## Complexity; moves to the control class fact (slice 5)
+ticket-auto-pipeline/lib/complexity-score.sh	notes	2	decides	phase-7	complexity section read for the score
+ticket-auto-pipeline/lib/corrections-parse.sh	notes	2	display	-	CORRECTIONS blocks handed to agents; no control decision
+ticket-auto-pipeline/lib/epic-review-notes.sh	log	1	decides	phase-7	the repository of the cleanup ticket from META|pr-created
+ticket-auto-pipeline/lib/epic-review-notes.sh	notes	1	display	-	review notes quoted as data into the cleanup ticket body
+ticket-auto-pipeline/lib/events.sh	outbox	1	display	-	last byte before an append, to end a torn line; no decision
+ticket-auto-pipeline/lib/exit-path.sh	log	14	decides	phase-7	exit classification: gate-stop, verifier and outcome lines
+ticket-auto-pipeline/lib/gate-check.sh	log	6	decides	phase-7	entry gate: plan artifact, create-artifact, complexity and critique lines
+ticket-auto-pipeline/lib/gate-check.sh	notes	1	decides	phase-7	entry gate: Readiness Critique present
+ticket-auto-pipeline/lib/hold-question.sh	log	2	display	-	hold message text from allow-listed fields
+ticket-auto-pipeline/lib/manifest-read.sh	log	7	decides	phase-9	pull request evidence and last outcome (a wz_guard seam); the PR set moves to control (slice 5)
+ticket-auto-pipeline/lib/manifest-read.sh	manifest	2	decides	phase-9	the one manifest reader (a wz_guard seam): approval, stage, dispatch; approval moves to the ledger, the rest to phase 7
+ticket-auto-pipeline/lib/manifest-write.sh	manifest	12	decides	phase-7	read-modify-write under the manifest lock; rev and the human-approval check before a plan binding
+ticket-auto-pipeline/lib/merge-poll.sh	runs	1	decides	phase-9	merge records decide the merge-poll close; moves to control (slice 5)
+ticket-auto-pipeline/lib/notes-parse.sh	notes	14	decides	phase-9	class and open questions for the gate (slice 3); critique and blast radius stay to phase 7
+ticket-auto-pipeline/lib/outcome-label-check.sh	log	2	decides	phase-7	outcome label check after implement
+ticket-auto-pipeline/lib/phase-inspector.sh	log	7	display	-	inspector verdict for retro guidance; no routing
+ticket-auto-pipeline/lib/phase-route.sh	log	5	decides	phase-7	phase routing from bracket lines
+ticket-auto-pipeline/lib/pipeline-finalize.sh	log	10	decides	phase-7	terminal outcome from gate-stop and exhaustion lines
+ticket-auto-pipeline/lib/pipeline-finalize.sh	runs	1	decides	phase-7	a run record for this run_id skips the whole finalize sequence (idempotency guard)
+ticket-auto-pipeline/lib/pipeline-postmortem.sh	log	3	display	-	postmortem report
+ticket-auto-pipeline/lib/pipeline-postmortem.sh	heartbeat	2	display	-	postmortem report
+ticket-auto-pipeline/lib/plan-binding.sh	log	2	decides	phase-7	plan artifact line and binding record for the approval check
+ticket-auto-pipeline/lib/plan-review.sh	log	5	decides	phase-7	plan-review revise loop and self-review check
+ticket-auto-pipeline/lib/plan-review.sh	notes	1	display	-	notes.md copied into the reviewer's input
+ticket-auto-pipeline/lib/planned-feedback-write.sh	log	8	display	-	execution feedback for the planner, an agent; no control decision
+ticket-auto-pipeline/lib/pr-evidence.sh	log	9	decides	phase-9	pull request evidence; the PR set moves to control (slice 5)
+ticket-auto-pipeline/lib/pr-feedback-check.sh	log	2	decides	phase-9	pull request number for the feedback check; moves to the control PR set (slice 5)
+ticket-auto-pipeline/lib/record-stitch.sh	log	1	display	-	recording video captions
+ticket-auto-pipeline/lib/record.sh	log	1	decides	phase-7	recording mode on or off
+ticket-auto-pipeline/lib/return-completeness-check.sh	log	1	decides	phase-7	return completeness warning before a phase advance
+ticket-auto-pipeline/lib/router-step.sh	log	9	decides	phase-7	post-spawn, inspector and retro steps from bracket lines
+ticket-auto-pipeline/lib/run-identity.sh	log	4	decides	phase-7	run window: run-id and outcome lines
+ticket-auto-pipeline/lib/run-summary.sh	log	9	display	-	run summary report
+ticket-auto-pipeline/lib/session-single-flight.sh	log	2	decides	phase-7	single-flight refusal from run-id and outcome lines
+ticket-auto-pipeline/lib/spawn-helper.sh	log	3	decides	phase-7	spawn bracket bookkeeping
+ticket-auto-pipeline/lib/spawn-helper.sh	heartbeat	1	decides	phase-7	spawn bracket bookkeeping
+ticket-auto-pipeline/lib/ticket-dir.sh	log	3	decides	phase-7	plan artifact and artifact type
+ticket-auto-pipeline/lib/ticket-dir.sh	notes	1	decides	phase-7	artifact type fallback
+ticket-auto-pipeline/lib/ticket-preamble.sh	log	8	decides	phase-9	once-only lines and the mode line; the mode moves to control (slice 3)
+ticket-auto-pipeline/lib/ticket-preamble.sh	heartbeat	3	display	-	once-only heartbeat lines
+ticket-auto-pipeline/lib/verdict-recompute.sh	log	1	decides	phase-7	verify verdict recompute
+ticket-auto-pipeline/lib/verifier-result.sh	log	1	decides	phase-7	verifier result lines
+ticket-auto-pipeline/lib/verify-carry.sh	log	5	decides	phase-7	verify carry-over between retries
+ticket-auto-pipeline/lib/verify-checkpoint.sh	log	1	decides	phase-7	verify checkpoint resume
+ticket-auto-pipeline/lib/verify-readiness.sh	notes	1	decides	phase-7	verify readiness from notes.md
+ticket-auto-pipeline/skills/ticket-detect-resume/detect-resume.sh	log	64	decides	phase-9	resume routing; the gate skip moves to control (slice 3), the rest to phase 7
+ticket-auto-pipeline/skills/ticket-flow/outbox-drain.sh	outbox	1	decides	phase-7	events projected to the tracker
