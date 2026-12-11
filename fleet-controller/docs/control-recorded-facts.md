@@ -8,6 +8,7 @@ with each slice of the change.
 |---|---|---|
 | 1 | 0.104.0 | the setting `FLEET_CONTROL_FACTS`, its start checks, the ledger ready for a writer (`docs/decision-ledger.md`) |
 | 2 | 0.105.0 | fleetd records the facts, the phase spawns and the policy approvals. **Nothing reads them yet.** |
+| 7 | 0.107.0 | fleetd records its own deciding log lines as notes, and its own readers of those lines decide from the notes. Every line is still written. |
 
 **It is not a security boundary.** fleetd and its workers run as one Linux
 user. A worker can write the ledger, the pending file and the facts files.
@@ -25,8 +26,10 @@ question is still the worker's claim (trust on first use).
 - [Nothing waits on the ledger](#nothing-waits-on-the-ledger)
 - [The facts file](#the-facts-file)
 - [Health and the dashboard](#health-and-the-dashboard)
+- [fleetd's own deciding lines (slice 7)](#fleetds-own-deciding-lines-slice-7)
 - [With the setting off](#with-the-setting-off)
 - [Known limits of slice 2](#known-limits-of-slice-2)
+- [Known limits of slice 7](#known-limits-of-slice-7)
 
 ## The setting
 
@@ -216,6 +219,83 @@ writes `<control root>/control-facts-status.json` (state-file kind
 the pid in fleetd's pidfile, and show as one "Control facts" line of numbers
 and fixed words.
 
+## fleetd's own deciding lines (slice 7)
+
+fleetd writes some pipeline-log lines itself and later reads them back to
+decide. A worker can write the same lines into the same log. With the
+setting on, fleetd also records each of these lines as a `note` record with
+topic `fleetd-line`, and its own readers decide from the notes. **Every line
+is still written to the log.** Removing lines, and moving the bash readers
+and the detectors, is Phase 10.
+
+The seam is `fleetd/control_lines.py`. It holds no ledger code. With the
+setting off nothing is installed in it, so no note is made and every reader
+reads the log as before.
+
+What is recorded (`ext.kind`):
+
+| Kind | Lines | Written by |
+|---|---|---|
+| `step-result` | `PR-REVIEW\|pr-review\|done\|fail…` (STEP_4_6), `PR-REVIEW\|pr-reconcile\|done…` (STEP_5_5), `EXEC\|exec\|done…` (plan review) | `phase_terminal_write`, called by fleetd |
+| `gate-stop` | `META\|gate-stop\|fail\|<code>` that fleetd writes: the hold reconcile stop (with `hold_id`), `HUMAN_HOLD_EXHAUSTED`, `LINEAR_FETCH_FAILED`, the stop `finalize_terminal` writes | supervisor, `gate_hold.py`, `orchestration.py` |
+| `merge-attempt` | `META\|pr-auto-merge\|…`, `META\|auto-merge\|info\|observed…` | `run_auto_merge` |
+
+Each note's `ext` holds `ticket`, `kind`, `line` (the line without its
+timestamp, at most 2,048 characters) and `at` (fleetd's time), and
+`hold_id` for a hold's stop. A note whose `ext` does not have this shape is
+skipped and counted, never trusted. The design (D11) called the gate-stop
+note a `terminal` note; it is named `gate-stop` here so that it is not
+confused with the `ticket-terminal` note of slice 2.
+
+A note is made only when the log line was written. For a phase terminal the
+note holds the line fleetd asked `phase_terminal_write` to write. The bash
+helper skips a line when the log's last line already has the same phase,
+step and status; the log then holds the worker's line, and the note holds
+fleetd's.
+
+The recorder keeps each line in memory at once, so the next read in the same
+cycle sees it. It appends the note on its own thread. After a restart it
+reads the notes back from the ledger. A note that waited in memory when
+fleetd stopped is lost (see the limits below).
+
+**Each start.** Each time fleetd reads the ledger after it starts, it
+writes one `fleetd-lines-start` note with the time. fleetd may have run
+with the setting off before this start and written lines with no note, so a
+hold created before this start is read from the log.
+
+Readers that decide from the notes when the setting is on and the ledger was
+read once. Until the ledger was read once, each reads the log as before:
+
+| Reader | Decision | With the notes |
+|---|---|---|
+| `orchestration._review_terminal` | the merge check (`PR_REVIEW_NOT_OK` unless `done\|OK`) | the last `pr-review` terminal fleetd recorded. With none, the pull request waits for a person. A recorded `done\|OK` counts only when the log's last review terminal is `done\|OK` too, so a newer review the notes do not hold (the manual router, fleetd with the setting off) still stops the merge, and a forged OK line in the log is never enough. |
+| `phase_dispatch.resolve_loop_counters` (`ITERATION`, `PR_FEEDBACK_CYCLE`), from the seven supervisor call sites | the review and reconcile loop caps | the larger of the log's count and the notes' count. A deleted log line cannot reopen a loop. A forged extra line can still raise a count. That is stricter, never looser. |
+| `gate_hold._gate_stop_recorded_for_hold` | one stop per hold (#529) | for a hold whose `held_at` is at or after this start of fleetd, only a stop note for that `hold_id`, at or after `held_at`. An older hold, or one with no `held_at`, is read from the log as before. |
+
+Readers that stay as they are, and why:
+
+- `classify_phase`'s gate-stop rung, `needs_retro`, `_verify_attempt_count`:
+  workers write gate-stop lines that are correct (for example
+  `ADVERSARIAL_BLOCKED`). A rule that reads only fleetd's notes would miss
+  them.
+- The `EXEC|exec|done` check before fleetd writes that line: it only stops
+  a second write. The note is recorded.
+- `sequence_closed`: a lost note would run the maintenance steps again.
+- `_gate_passed_since_hold`: slice 3 moves it to the gate records (D7).
+- `_log_reached_terminal`: it reads the `META|outcome` line that finalize
+  writes, which is not one of these lines.
+- `_find_unreleased_human_hold`: D11 lists `human-hold-released` as
+  unchanged, so the line is not recorded. A switch would also reopen every
+  hold released before the setting was turned on.
+- Every bash reader (detect-resume, finalize, the router steps, the
+  detectors): workers run them, or workers and fleetd both run them. They
+  move in Phase 10 or Phase 7.
+
+**It is not a security boundary.** fleetd and its workers are one Linux
+user, so a worker can write the ledger too. The notes mean that a line a
+worker forges in the log changes none of the three decisions above. They do
+not stop a worker that writes the ledger.
+
 ## With the setting off
 
 Nothing above happens: fleetd loads no ledger module, starts no thread,
@@ -234,6 +314,19 @@ changed and is not reached with the setting off:
 - `fleet-dashboard.sh`: the "Control facts" line, printed only when the
   status file exists and names the live fleetd.
 
+Slice 7 adds, with the setting off:
+
+- `control_lines.note` is called after fleetd writes one of the lines above
+  and does nothing; `control_lines.lines` returns None, so every reader
+  takes its old path.
+- `orchestration._append`, `gate_hold._append` and the supervisor's
+  `_append_pipeline_log_line` now return True when the line was written
+  (before: None). No caller used the old value.
+- `resolve_loop_counters` takes a `noted_lines` argument. The supervisor
+  passes None, and the counters are as before.
+- `gate_hold.py` builds the `LINEAR_FETCH_FAILED` stop text in a variable;
+  the line is the same.
+
 ## Known limits of slice 2
 
 - Observe only: nothing reads the facts, the files or the records to decide.
@@ -249,4 +342,26 @@ changed and is not reached with the setting off:
   kept; D3 names no bracket for them.
 - An honest pending `phase-spawn` line of an earlier step (the store has
   moved on) is dropped after a restart; the record of that spawn is lost.
+- A hold created before the current start of fleetd is read from the log,
+  so a forged stop marker for it is still believed. A restart begins a new
+  period on purpose: fleetd cannot tell whether the setting was off between
+  two starts.
+- One Linux user: see the first section.
+
+## Known limits of slice 7
+
+- A note that waited in memory or in the pending file when fleetd stopped is
+  lost after the restart. The pending file keeps only `phase-spawn` lines.
+  The result is stricter or the same: the merge waits for a person, a loop
+  counter falls back to the log's count, a hold that was stopped may be
+  checked and stopped once more.
+- A ticket whose review terminal was written before the upgrade, or by a
+  router run outside fleetd, has no note. Its pull request waits for a
+  person.
+- The merge lines and the other gate-stop notes are recorded, but nothing
+  reads them yet.
+- A hold created before the current start of fleetd is read from the log,
+  so a forged stop marker for it is still believed. A restart begins a new
+  period on purpose: fleetd cannot tell whether the setting was off between
+  two starts.
 - One Linux user: see the first section.
