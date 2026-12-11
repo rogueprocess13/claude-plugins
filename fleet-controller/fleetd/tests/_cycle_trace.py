@@ -47,7 +47,21 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
-os.environ.setdefault('FLEET_STARTUP_ENV_CHECK', 'false')
+# fleetd reads many settings into module constants when it is imported
+# (FLEETD_SPAWN_ENABLED, FLEET_MAX_CONCURRENT, CLAUDE_CMD, FLEET_STORE_ENABLE,
+# ...). Import it with every setting of the host's own fleet, pipeline and
+# Claude Code session removed, so the trace is the same on any machine and in
+# CI, then give the host's environment back. Settings the trace depends on
+# are passed or patched explicitly below (spawn on, phase dispatch on).
+_SCRUB_PREFIXES = ('FLEET', 'CLAUDE', 'TICKET_', 'LINEAR_', 'SLACK_', 'OTEL_',
+                   'MERGE_POLL_', 'GITHUB_', 'GH_')
+_SCRUB_NAMES = ('REPOS_ROOT', 'LOG_FILE', 'TAP_LOG', 'HB_LOG_FILE', 'AUTONOMY',
+                'MERGE_POLICY', 'UAT_POLICY', 'COMPLEXITY', 'TICKET_ID')
+_host_env = dict(os.environ)
+for _name in list(os.environ):
+    if _name.startswith(_SCRUB_PREFIXES) or _name in _SCRUB_NAMES:
+        del os.environ[_name]
+os.environ['FLEET_STARTUP_ENV_CHECK'] = 'false'
 
 from fleetd import gate_hold  # noqa: E402
 from fleetd import orchestration  # noqa: E402
@@ -57,6 +71,9 @@ from fleetd import router_step  # noqa: E402
 from fleetd import spawn_backend  # noqa: E402
 from fleetd import supervisor as sup_mod  # noqa: E402
 from fleetd.tests import _hermetic  # noqa: E402
+
+os.environ.clear()
+os.environ.update(_host_env)
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 CHECKOUT_LIB = REPO_ROOT / 'ticket-auto-pipeline' / 'lib'
@@ -189,7 +206,8 @@ class Harness:
         self._patches()
         self.sup = sup_mod.Supervisor(
             state_dir=str(self.state_dir),
-            pidfile=str(self.state_dir / 'test.pid'))
+            pidfile=str(self.state_dir / 'test.pid'),
+            spawn_enabled=True, max_concurrent=3, claude_bin='claude')
         self.table = phase_mod.DispatchTable.load(TABLE_PATH)
         return self
 
