@@ -50,6 +50,18 @@ TABLE_PATH = (
 os.environ.setdefault('FLEET_STARTUP_ENV_CHECK', 'false')
 
 
+# Settings of the host that would change how a fleetd subprocess starts
+# (FLEET_CONTROL_FACTS=true with phase dispatch off refuses the start).
+_HOST_ONLY = ('FLEET_CONTROL_FACTS', 'FLEET_CONTROL_FACTS_DIR',
+              'FLEET_PHASE_DISPATCH_ENABLE')
+
+
+def _child_env():
+    """fleetd's environment for a test subprocess: this process's, less
+    the host settings in `_HOST_ONLY`."""
+    return {k: v for k, v in os.environ.items() if k not in _HOST_ONLY}
+
+
 def _fleetd_cmd(state_dir, pidfile, port, bind='127.0.0.1'):
     """Build a command line to launch fleetd in observe mode."""
     return [
@@ -221,7 +233,8 @@ class SingleInstanceTest(unittest.TestCase):
     def test_second_instance_refuses_to_start(self):
         """Second instance exits with error when another holds the lock."""
         cmd = _fleetd_cmd(self.state_dir, self.pidfile, self.port)
-        p1 = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        p1 = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              env=_child_env())
         try:
             # Wait for health endpoint to come up.
             payload = _wait_health(self.port)
@@ -234,6 +247,7 @@ class SingleInstanceTest(unittest.TestCase):
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 timeout=5,
+                env=_child_env(),
             )
             self.assertNotEqual(p2.returncode, 0,
                                 "second instance should fail to start")
@@ -250,7 +264,8 @@ class SingleInstanceTest(unittest.TestCase):
     def test_dead_instance_lock_does_not_block_startup(self):
         """A new instance starts normally after the previous one dies."""
         cmd = _fleetd_cmd(self.state_dir, self.pidfile, self.port)
-        p1 = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        p1 = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              env=_child_env())
         try:
             payload = _wait_health(self.port)
             self.assertIsNotNone(payload)
@@ -269,7 +284,8 @@ class SingleInstanceTest(unittest.TestCase):
         # Start a second instance on a different port to avoid bind collision.
         port2 = _find_free_port(start=self.port + 1)
         cmd2 = _fleetd_cmd(self.state_dir, self.pidfile, port2)
-        p2 = subprocess.Popen(cmd2, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        p2 = subprocess.Popen(cmd2, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              env=_child_env())
         try:
             payload = _wait_health(port2)
             self.assertIsNotNone(payload,
@@ -532,7 +548,8 @@ class HealthEndpointTest(unittest.TestCase):
     def test_empty_worker_set(self):
         """Health endpoint reports an empty worker set when nothing is running."""
         cmd = _fleetd_cmd(self.state_dir, self.pidfile, self.port)
-        p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              env=_child_env())
         try:
             payload = _wait_health(self.port)
             self.assertIsNotNone(payload)
@@ -551,7 +568,8 @@ class HealthEndpointTest(unittest.TestCase):
     def test_health_head_request(self):
         """HEAD /health returns 200 with no body."""
         cmd = _fleetd_cmd(self.state_dir, self.pidfile, self.port)
-        p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              env=_child_env())
         try:
             _wait_health(self.port)
             conn = http.client.HTTPConnection('127.0.0.1', self.port, timeout=2)
@@ -568,7 +586,8 @@ class HealthEndpointTest(unittest.TestCase):
     def test_unknown_path_returns_404(self):
         """Non-/health paths return 404."""
         cmd = _fleetd_cmd(self.state_dir, self.pidfile, self.port)
-        p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              env=_child_env())
         try:
             _wait_health(self.port)
             conn = http.client.HTTPConnection('127.0.0.1', self.port, timeout=2)
@@ -584,7 +603,8 @@ class HealthEndpointTest(unittest.TestCase):
     def test_loopback_only(self):
         """Health endpoint binds loopback, not all interfaces."""
         cmd = _fleetd_cmd(self.state_dir, self.pidfile, self.port)
-        p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              env=_child_env())
         try:
             payload = _wait_health(self.port)
             self.assertIsNotNone(payload)
@@ -656,7 +676,8 @@ class ObserverFindingCountsTest(unittest.TestCase):
     def test_health_payload_includes_observer_findings_key(self):
         port = _find_free_port()
         cmd = _fleetd_cmd(self.state_dir, self.state_dir / 'fleetd.pid', port)
-        p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              env=_child_env())
         try:
             payload = _wait_health(port)
             self.assertIsNotNone(payload)
@@ -1708,7 +1729,8 @@ class RegistryObservationTest(unittest.TestCase):
         }))
 
         cmd = _fleetd_cmd(self.state_dir, self.pidfile, self.port)
-        p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              env=_child_env())
         try:
             payload = _wait_health(self.port)
             self.assertIsNotNone(payload)
@@ -1740,7 +1762,8 @@ class RegistryObservationTest(unittest.TestCase):
             }))
 
             cmd = _fleetd_cmd(self.state_dir, self.pidfile, self.port)
-            p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              env=_child_env())
             try:
                 payload = _wait_health(self.port)
                 self.assertIsNotNone(payload)

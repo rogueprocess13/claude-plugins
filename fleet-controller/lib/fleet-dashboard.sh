@@ -245,6 +245,11 @@ fleet_render_dashboard_from_data() {
   if [ -n "$unreadable_line" ]; then
     echo "Log unreadable: ${unreadable_line}"
   fi
+  local facts_line
+  facts_line=$(fleet_control_facts_line "$workspace" 2>/dev/null) || facts_line=""
+  if [ -n "$facts_line" ]; then
+    echo "Control facts: ${facts_line}"
+  fi
   echo ""
 
   if [ "$total" -eq 0 ]; then
@@ -376,6 +381,45 @@ _fleet_fleetd_pidfile_pid() {
       return 0
     fi
   done
+  return 0
+}
+
+# fleet_control_facts_line <workspace> — one line when a live fleetd with
+# FLEET_CONTROL_FACTS on records control facts (control-recorded-facts,
+# slice 2; fleetd writes control-facts-status.json in its control root). The
+# file is read only as a regular file of at most 64 KiB, and only when its
+# pid is the pid in fleetd's own pidfile; only numbers and fixed words are
+# printed. Nothing with the flag off (fleetd never writes the file). Never
+# fails.
+fleet_control_facts_line() {
+  local workspace="${1:-.}" dir file="" fsize pid state pending gap tickets
+  command -v jq >/dev/null 2>&1 || return 0
+  for dir in "${FLEET_CONTROL_STATE_DIR:-}" "${FLEET_STATE_DIR:-}" "$workspace"; do
+    if [ -n "$dir" ] && [ -f "$dir/control-facts-status.json" ] && [ ! -L "$dir/control-facts-status.json" ]; then
+      file="$dir/control-facts-status.json"
+      break
+    fi
+  done
+  [ -n "$file" ] || return 0
+  fsize=$(wc -c <"$file" 2>/dev/null | tr -d ' ') || fsize=""
+  case "$fsize" in '' | *[!0-9]*) return 0 ;; esac
+  [ "${#fsize}" -le 6 ] && [ "$fsize" -le 65536 ] || return 0
+  pid=$(jq -r '.pid // "" | tostring' "$file" 2>/dev/null) || pid=""
+  case "$pid" in '' | *[!0-9]*) return 0 ;; esac
+  [ "$pid" = "$(_fleet_fleetd_pidfile_pid)" ] || return 0
+  state=$(jq -r '.state // "" | tostring' "$file" 2>/dev/null) || state=""
+  case "$state" in ok | opening | fault | closed) ;; *) state="unknown" ;; esac
+  pending=$(jq -r '.pending // 0 | tostring' "$file" 2>/dev/null) || pending=0
+  gap=$(jq -r '.gap // 0 | tostring' "$file" 2>/dev/null) || gap=0
+  tickets=$(jq -r '.tickets // 0 | tostring' "$file" 2>/dev/null) || tickets=0
+  case "$pending" in '' | *[!0-9]*) pending=0 ;; esac
+  case "$gap" in '' | *[!0-9]*) gap=0 ;; esac
+  case "$tickets" in '' | *[!0-9]*) tickets=0 ;; esac
+  if [ "$state" = "fault" ]; then
+    echo "recording to memory only: the ledger is not usable (${pending} record(s) waiting, ${gap} dropped). Check the ledger (fleet-controller docs/control-recorded-facts.md), repair it, restart fleetd."
+  else
+    echo "recording (ledger ${state}, ${tickets} ticket(s), ${pending} record(s) waiting, ${gap} dropped). Observe only: no decision reads them yet."
+  fi
   return 0
 }
 
@@ -527,6 +571,11 @@ fleet_write_report_from_data() {
     unreadable_line=$(fleet_log_unreadable_line "$workspace" "$data" 2>/dev/null) || unreadable_line=""
     if [ -n "$unreadable_line" ]; then
       echo "**Log unreadable:** ${unreadable_line}"
+    fi
+    local facts_line
+    facts_line=$(fleet_control_facts_line "$workspace" 2>/dev/null) || facts_line=""
+    if [ -n "$facts_line" ]; then
+      echo "**Control facts:** ${facts_line}"
     fi
     echo ""
 

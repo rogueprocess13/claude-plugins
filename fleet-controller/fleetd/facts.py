@@ -1,0 +1,1842 @@
+"""Control-recorded facts: what fleetd itself saw, kept in the ledger.
+
+Programme Phase 9 of the trusted control plane (control-recorded-facts,
+slice 2: "fleetd records, nothing reads"). Loaded only with
+`FLEET_CONTROL_FACTS=true`: the supervisor imports this module on a flag-on
+path, so a fleetd with the flag off loads no ledger module.
+
+What it keeps, per ticket (design D3): the effective `mode`, the `class`,
+the `[needs-human]` question keys, every `outcome` label, the set of
+`pull-requests`. Each change is one `note` record, topic `ticket-fact`, in
+the decision ledger (D2); the ledger format is not changed. It also writes
+a `policy` record of type `phase-spawn` after every step spawn and of type
+`plan-approval` when fleetd's own rule gives `policy` at a gate (D4), a
+`ticket-terminal` note at every terminal fleetd records (D3a, epochs), and
+one facts file per active ticket (D7) that slice 3's consumers read.
+
+The rules only ever tighten: the strictest mode, `complex` over `simple`, a
+question key once seen stays, every label and every pull request stays. A
+fact becomes looser only in a new epoch, which only fleetd's own terminal
+record and a later dispatch start (D3a).
+
+Nothing waits on the ledger (D4). The supervisor hands this module intents
+(`Recorder.first_dispatch`, `spawned`, `reaped`, `gate`, `terminal`,
+`start_tickets`) and returns at once; one background thread opens the
+ledger, applies the intents to the in-memory facts, writes the facts files
+and appends the records. A busy or faulted ledger keeps the records in
+memory and in the pending file (`<control root>/ledger-pending.jsonl`)
+and never stops a spawn, a reap or a terminal. After a restart only
+`phase-spawn` intents are read back from the pending file, and only when
+fleetd's store holds a worker of that ticket and generation at that
+position; every other intent is re-derived from the files at the next
+boundary (the start baseline, the next gate, the next spawn).
+
+Nothing in this slice reads the facts to decide. Slice 3 adds the readers,
+slice 4 the question release and the contradictions.
+
+**It is not a security boundary.** fleetd and its workers are one Linux
+user. A worker can write the ledger, the pending file and the facts files.
+The facts are fleetd's own record of what it saw, which makes a later change
+visible; the first sight of a class or a question is the worker's claim
+(trust on first use).
+"""
+
+import collections
+import hashlib
+import json
+import os
+import re
+import secrets
+import sys
+import threading
+import time
+from pathlib import Path
+
+try:
+    from . import content_id as cid
+    from . import decisions as dc
+    from . import ledger as lg
+    from . import worker_file as wf
+except ImportError:  # run as a plain script
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    from fleetd import content_id as cid
+    from fleetd import decisions as dc
+    from fleetd import ledger as lg
+    from fleetd import worker_file as wf
+
+# ── Words ───────────────────────────────────────────────────────────────────
+
+TOPIC = 'ticket-fact'
+TOPIC_TERMINAL = 'ticket-terminal'
+TOPIC_RULE_MISMATCH = 'rule-mismatch'
+TOPIC_PLAN_UNREADABLE = 'plan-unreadable'
+TOPIC_GAP = 'gap'
+TOPIC_FILE_MISSING = 'facts-file-missing'
+NOTE_TOPICS = (TOPIC, TOPIC_TERMINAL, TOPIC_RULE_MISMATCH,
+               TOPIC_PLAN_UNREADABLE, TOPIC_GAP, TOPIC_FILE_MISSING)
+
+FACT_MODE = 'mode'
+FACT_CLASS = 'class'
+FACT_QUESTIONS = 'questions'
+FACT_OUTCOME = 'outcome'
+FACT_PRS = 'pull-requests'
+FACTS = (FACT_MODE, FACT_CLASS, FACT_QUESTIONS, FACT_OUTCOME, FACT_PRS)
+
+SOURCES = ('first-sight', 'boundary', 'baseline')
+
+MODES = ('auto', 'semi-auto', 'manual')
+CLASSES = ('simple', 'complex')
+OPEN = 'open'
+ANSWERED = 'answered'
+NONE = 'none'
+RELEASED = 'released'
+QUESTION_STATES = (OPEN, RELEASED)
+
+POLICY = 'policy'
+HUMAN = 'human'
+
+# Steps whose bracket adds pull requests to the set (D3).
+PR_STEPS = ('STEP_4_5', 'PR_ITERATE')
+# Steps at or before the entry gate: a spawn there checks no plan approval.
+BEFORE_GATE = ('STEP_1', 'STEP_1_5', 'STEP_2', 'STEP_2_2', 'STEP_2_5',
+               'STEP_3', 'STEP_3_5')
+# Steps before the first entry gate: class and questions are not recorded
+# from their boundaries (D3: both start at the first entry gate). What the
+# appraisal writes and changes before the gate is its draft.
+PRE_GATE = ('STEP_1', 'STEP_1_5', 'STEP_2', 'STEP_2_2')
+# Terminal outcomes: only `done` ends an epoch (D3a). `stopped` (a
+# failure, a gate-stop) is recorded and changes no epoch.
+OUTCOME_DONE = 'done'
+OUTCOME_STOPPED = 'stopped'
+
+VALUE_LIMIT = 16 * 1024           # bytes of one fact's `value` (D2)
+FILE_VALUE_LIMIT = 512            # characters of one facts-file value
+QUESTION_TEXT_LIMIT = 1024        # characters of one stored question
+QUESTION_MIN = 12                 # a prefix match needs this many characters
+OUTCOME_LIMIT = 64                # distinct outcome labels kept
+LABEL_LIMIT = 64                  # characters of one outcome label
+PENDING_CAP = 10000               # records kept while the ledger is down
+# Bytes of plan copies held in queued policy jobs. Past it a job keeps no
+# copy and reads the plan when it is appended (as a late job does).
+PLAN_MEMORY_CAP = 64 * 1024 * 1024
+PENDING_READ_LIMIT = 16 * 1024 * 1024
+FACTS_SUFFIX = '.facts'
+FACTS_VERSION = '1'
+STATE_OK = 'ok'
+STATE_UNAVAILABLE = 'unavailable'
+
+_TICKET = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z')
+_POSITION = re.compile(r'[A-Za-z0-9_#]{1,64}\Z')
+_STEP_OF = re.compile(r'[A-Za-z0-9_]*')
+_HEX64 = re.compile(r'[0-9a-f]{64}\Z')
+_HEX32 = re.compile(r'[0-9a-f]{32}\Z')
+_REPO = re.compile(r'[A-Za-z0-9._-]{1,100}/[A-Za-z0-9._-]{1,100}\Z')
+_LABEL = re.compile(r'[A-Za-z0-9 ._-]{1,64}\Z')
+
+
+def _log_default(line):
+    print(f'fleetd[{os.getpid()}]: control-facts {line}', file=sys.stderr)
+
+
+# ── Mode and class ──────────────────────────────────────────────────────────
+
+def mode_rank(mode):
+    """`auto` 0, `semi-auto` 1, anything else (`manual`, unknown) 2: the
+    rank of `lib/autonomy.sh`."""
+    return {'auto': 0, 'semi-auto': 1}.get(mode, 2)
+
+
+def stricter_mode(a, b):
+    """The stricter of two modes; an empty or None value is no input."""
+    if not a:
+        return b or ''
+    if not b:
+        return a
+    return a if mode_rank(a) >= mode_rank(b) else b
+
+
+def _as_mode(value):
+    return MODES[mode_rank(value)]
+
+
+def mode_from_lines(lines):
+    """The strictest `META|autonomy|info|` value of a log, as
+    `autonomy_effective` reads it (an unknown value reads as `manual`), or
+    '' when no such line exists. Unlike the bash reader, no line is not
+    `manual` here: no line is no fact."""
+    worst = None
+    for line in lines:
+        parts = line.split('|')
+        if len(parts) < 5 or parts[1:4] != ['META', 'autonomy', 'info']:
+            continue
+        value = '|'.join(parts[4:]).rstrip(' \t\r')
+        rank = mode_rank(value) if value in MODES else 2
+        worst = rank if worst is None else max(worst, rank)
+    return '' if worst is None else MODES[worst]
+
+
+def stricter_class(a, b):
+    """`complex` when either says so; else `simple` when either says so."""
+    if a == 'complex' or b == 'complex':
+        return 'complex'
+    if a == 'simple' or b == 'simple':
+        return 'simple'
+    return ''
+
+
+def class_from_notes(data):
+    """The class `get_complexity` (`notes-parse.sh`) reads from notes.md:
+    the second word of each `**Score:` line among a `## Complexity` line and
+    the three after it. `complex` when any is `complex`, `simple` when every
+    one is `simple`, else '' (no fact: an unreadable class keeps today's
+    `COMPLEXITY_MISSING` stop, design D3)."""
+    if isinstance(data, str):
+        data = data.encode('utf-8', 'replace')
+    lines = data.split(b'\n')
+    values = []
+    taken = set()
+    for number, line in enumerate(lines):
+        if b'## Complexity' not in line:
+            continue
+        for at in range(number, min(number + 4, len(lines))):
+            if at in taken:
+                continue
+            taken.add(at)
+            if lines[at].startswith(b'**Score:'):
+                words = lines[at].split()
+                if len(words) > 1:
+                    values.append(words[1].replace(b'\r', b''))
+    if not values:
+        return ''
+    if b'complex' in values:
+        return 'complex'
+    if all(value == b'simple' for value in values):
+        return 'simple'
+    return ''
+
+
+def outcome_labels(lines):
+    """Every `META|outcome-label|info|` message, in order of first sight,
+    without repeats. A label that is not a short plain word is kept as
+    `other`, so it still stops an "every label Smooth" rule."""
+    found = []
+    for line in lines:
+        parts = line.split('|')
+        if len(parts) < 5 or parts[1:4] != ['META', 'outcome-label', 'info']:
+            continue
+        label = '|'.join(parts[4:]).strip()
+        if not _LABEL.match(label):
+            label = 'other'
+        if label not in found:
+            found.append(label)
+    return found
+
+
+def pr_pairs(lines):
+    """`(repo, number)` of every `META|pr-created|info|{json}` line."""
+    found = []
+    for line in lines:
+        parts = line.split('|', 4)
+        if len(parts) < 5 or parts[1:4] != ['META', 'pr-created', 'info']:
+            continue
+        try:
+            payload = json.loads(parts[4])
+        except ValueError:
+            continue
+        if not isinstance(payload, dict):
+            continue
+        repo, number = payload.get('repo'), payload.get('pr')
+        if isinstance(number, str) and number.isdigit():
+            number = int(number)
+        if (isinstance(repo, str) and _REPO.match(repo)
+                and isinstance(number, int) and not isinstance(number, bool)
+                and 0 < number < 10 ** 9):
+            pair = (repo, number)
+            if pair not in found:
+                found.append(pair)
+    return found
+
+
+# ── Whose approval a ticket needs ───────────────────────────────────────────
+
+def open_human_for_need(complexity, autonomy, count):
+    """The count to hand to `approval_need`, as `_gate_open_human_for_need`
+    gives it: an unreadable count (None) is `unreadable` (a person) for a
+    complex ticket in auto mode, else 0."""
+    if isinstance(count, int) and not isinstance(count, bool) and count >= 0:
+        return count
+    return 'unreadable' if (complexity == 'complex'
+                            and autonomy == 'auto') else 0
+
+
+def approval_need(complexity, autonomy, open_human=0):
+    """`policy` or `human`: the port of `_gate_approval_need`
+    (`ticket-auto-pipeline/lib/gate-check.sh`), held equal by the case
+    table `fleetd/tests/fixtures/approval-need.tsv`, which a test runs
+    against both. A count that is not a plain integer reads as 1."""
+    if open_human is None or open_human == '':
+        count = 0  # bash: `${3:-0}`
+    elif isinstance(open_human, bool):
+        count = 1
+    elif isinstance(open_human, int):
+        count = open_human if open_human >= 0 else 1
+    else:
+        text = str(open_human)
+        count = int(text) if re.fullmatch(r'[0-9]+', text) else 1
+    if count != 0:
+        return HUMAN
+    if autonomy == 'auto' and complexity in CLASSES:
+        return POLICY
+    if autonomy == 'semi-auto' and complexity == 'simple':
+        return POLICY
+    return HUMAN
+
+
+# ── Questions ───────────────────────────────────────────────────────────────
+#
+# `get_open_needs_human_count` (notes-parse.sh) in Python, plus the two
+# answered shapes and the normalised text (design D3, "Reading bullets").
+
+_FENCE = re.compile(rb'[ ]*(```|~~~)')
+_HEADING = re.compile(rb'##[ \t]')
+_HEADING_TEXT = re.compile(rb'open questions([^a-z].*)?\Z', re.DOTALL)
+_OPEN_LINE = re.compile(
+    rb'[ \t]*([-*+]|[0-9]+[.)])[ \t]+(\[[ \t]\][ \t]+)?'
+    rb'(\*\*[^*]*\*\*[ \t]*)?(\*\*)?\[needs-human\]')
+_BULLET = re.compile(rb'([ \t]*(?:[-*+]|[0-9]+[.)])[ \t]+)(.*)\Z', re.DOTALL)
+_BOX = re.compile(rb'(\[[ \t]\][ \t]+)?(.*)\Z', re.DOTALL)
+_MARKER_TEXT = re.compile(r'^[ \t]*(?:[-*+]|[0-9]+[.)])[ \t]+')
+_BOX_TEXT = re.compile(r'^\[[ \txX]\][ \t]*')
+_TAG_TEXT = re.compile(r'\[needs-human\]', re.IGNORECASE)
+
+
+def question_lines(data):
+    """The lines of every `## Open Questions` section, as bytes, by the
+    counter's own section and fence rules."""
+    if isinstance(data, str):
+        data = data.encode('utf-8', 'replace')
+    fence = inside = False
+    found = []
+    for line in data.split(b'\n'):
+        if _FENCE.match(line):
+            fence = not fence
+            continue
+        if fence:
+            continue
+        if _HEADING.match(line):
+            heading = re.sub(rb'^##[ \t]+', b'', line.lower())
+            heading = re.sub(rb'[ \t:]+\Z', b'', heading)
+            inside = bool(_HEADING_TEXT.match(heading))
+            continue
+        if inside:
+            found.append(line)
+    return found
+
+
+def question_state(line):
+    """`open`, `answered` or `none` for one line of the section."""
+    low = line.lower()
+    if _OPEN_LINE.match(low):
+        return OPEN
+    bullet = _BULLET.match(low)
+    if not bullet:
+        return NONE
+    head, rest = bullet.groups()
+    rest = re.sub(rb'\A\[x\]', b'[ ]', rest)
+    box, tail = _BOX.match(rest).groups()
+    if tail.startswith(b'~~'):
+        tail = tail[2:]
+    if _OPEN_LINE.match(head + (box or b'') + tail):
+        return ANSWERED
+    return NONE
+
+
+def normalise_question(line):
+    """The text a question key is made of: no list marker, checkbox,
+    strike or bold marks and no tag; white space collapsed; case kept."""
+    if isinstance(line, bytes):
+        line = line.decode('utf-8', 'replace')
+    text = _MARKER_TEXT.sub('', line)
+    text = text.replace('~~', '').replace('**', '').lstrip(' \t')
+    text = _BOX_TEXT.sub('', text)
+    text = _TAG_TEXT.sub('', text)
+    return ' '.join(text.split())[:QUESTION_TEXT_LIMIT]
+
+
+def read_questions(data):
+    """`[(state, normalised text)]` of every open or answered
+    `[needs-human]` bullet of notes.md, in file order."""
+    found = []
+    for line in question_lines(data):
+        state = question_state(line)
+        if state != NONE:
+            found.append((state, normalise_question(line)))
+    return found
+
+
+def open_count(data):
+    """The count `get_open_needs_human_count` prints for this notes.md."""
+    return sum(1 for state, _ in read_questions(data) if state == OPEN)
+
+
+def question_key(text):
+    return hashlib.sha256(text.encode('utf-8')).hexdigest()
+
+
+def _boundary(shorter, longer):
+    """Whether `shorter` ends at a word boundary of `longer`."""
+    if len(longer) == len(shorter):
+        return True
+    return not (shorter[-1:].isalnum() and longer[len(shorter)].isalnum())
+
+
+def _prefix_len(stored, bullet):
+    """The shared prefix length when one is a prefix of the other at a word
+    boundary and both have at least `QUESTION_MIN` characters, else 0."""
+    shorter, longer = sorted((stored, bullet), key=len)
+    if len(shorter) < QUESTION_MIN or not longer.startswith(shorter):
+        return 0
+    return len(shorter) if _boundary(shorter, longer) else 0
+
+
+def match_questions(keys, bullets):
+    """Match the bullets of notes.md to the stored keys (design D3,
+    "Identity and matching").
+
+    `keys`: {key: {'text', 'state'}}. `bullets`: `read_questions` output.
+    Returns `(changes, present)`: `changes` is a list of `(key, text,
+    state, new)` to record (a new open key, or an open key whose stored text
+    an open bullet extended or shortened), `present` the set of keys some
+    bullet matched. Only `open` keys match by prefix; a `released` key
+    matches only its exact text. A key takes at most one bullet: open
+    bullets first, then answered ones, each in file order. An open bullet
+    that matches nothing is a new key; an answered one is nothing."""
+    taken = set()
+    changes = []
+    texts = {key: entry['text'] for key, entry in keys.items()}
+    order = ([b for b in bullets if b[0] == OPEN]
+             + [b for b in bullets if b[0] != OPEN])
+    for state, text in order:
+        if not text:
+            continue
+        exact = [key for key, stored in texts.items()
+                 if stored == text and key not in taken]
+        if exact:
+            taken.add(exact[0])
+            continue
+        best, best_len, tie = None, 0, False
+        for key, stored in texts.items():
+            if key in taken or keys[key]['state'] != OPEN:
+                continue
+            length = _prefix_len(stored, text)
+            if length > best_len:
+                best, best_len, tie = key, length, False
+            elif length and length == best_len:
+                tie = True
+        if best is not None and not tie:
+            taken.add(best)
+            if state == OPEN and texts[best] != text:
+                texts[best] = text
+                changes.append((best, text, OPEN, False))
+            continue
+        if state == OPEN:
+            key = question_key(text)
+            if key in texts:
+                # The same text as a key already taken by another bullet.
+                continue
+            texts[key] = text
+            taken.add(key)
+            changes.append((key, text, OPEN, True))
+    return changes, taken
+
+
+# ── The note's `ext` ────────────────────────────────────────────────────────
+
+def _int_ok(value, allow_none=False):
+    if value is None:
+        return allow_none
+    return (isinstance(value, int) and not isinstance(value, bool)
+            and 0 <= value <= 2 ** 53)
+
+
+def _value_ok(fact, value):
+    if fact == FACT_MODE:
+        return value in MODES
+    if fact == FACT_CLASS:
+        return value in CLASSES
+    if fact == FACT_QUESTIONS:
+        return (isinstance(value, dict)
+                and set(value) == {'key', 'text', 'state'}
+                and isinstance(value['key'], str)
+                and bool(_HEX64.match(value['key']))
+                and isinstance(value['text'], str)
+                and 0 < len(value['text']) <= QUESTION_TEXT_LIMIT
+                and value['state'] in QUESTION_STATES)
+    if fact == FACT_OUTCOME:
+        return (isinstance(value, list) and 0 < len(value) <= OUTCOME_LIMIT
+                and all(isinstance(v, str) and _LABEL.match(v)
+                        for v in value))
+    if fact == FACT_PRS:
+        return (isinstance(value, dict) and set(value) == {'repo', 'number'}
+                and isinstance(value['repo'], str)
+                and bool(_REPO.match(value['repo']))
+                and _int_ok(value['number']) and value['number'] > 0)
+    return False
+
+
+def fact_ext_ok(ext):
+    """Whether a `ticket-fact` note's `ext` is one fleetd writes: the
+    allowed words, the type of each value, at most `VALUE_LIMIT` bytes of
+    value. A note that fails is skipped and counted, never trusted."""
+    if not isinstance(ext, dict):
+        return False
+    need = {'ticket', 'fact', 'value', 'from', 'source', 'generation',
+            'position', 'epoch', 'intent'}
+    # Keys that start with `_` are the ledger writer's own (`_clock_back`).
+    if not need <= set(ext) or any(not key.startswith('_')
+                                   for key in set(ext) - need):
+        return False
+    if not (isinstance(ext['ticket'], str) and _TICKET.match(ext['ticket'])):
+        return False
+    if ext['fact'] not in FACTS or ext['source'] not in SOURCES:
+        return False
+    if not _int_ok(ext['epoch']) or not _int_ok(ext['generation'], True):
+        return False
+    position = ext['position']
+    if position is not None and not (isinstance(position, str)
+                                     and _POSITION.match(position)):
+        return False
+    if not (isinstance(ext['intent'], str) and _HEX32.match(ext['intent'])):
+        return False
+    try:
+        size = len(json.dumps(ext['value']).encode('utf-8'))
+    except (TypeError, ValueError):
+        return False
+    if size > VALUE_LIMIT:
+        return False
+    if not _value_ok(ext['fact'], ext['value']):
+        return False
+    before = ext['from']
+    return before is None or _value_ok(ext['fact'], before)
+
+
+def terminal_ext_ok(ext):
+    return (isinstance(ext, dict)
+            and isinstance(ext.get('ticket'), str)
+            and bool(_TICKET.match(ext['ticket']))
+            and _int_ok(ext.get('generation'))
+            and _int_ok(ext.get('epoch'))
+            and ext.get('outcome') in ('done', 'stopped'))
+
+
+# ── Plan sources ────────────────────────────────────────────────────────────
+
+def ticket_dir(tid, repos_root):
+    """The one directory under `repos_root` (depth <= 2) named
+    `{tid}--[a-z0-9-]+`, as `resolve_ticket_dir` finds it; None for none
+    or more than one."""
+    if not repos_root or not _TICKET.match(tid or ''):
+        return None
+    root = Path(repos_root)
+    if not root.is_dir():
+        return None
+    pattern = re.compile(rf'{re.escape(tid)}--[a-z0-9-]+\Z', re.IGNORECASE)
+    found = set()
+    for depth in ('*', '*/*'):
+        for candidate in root.glob(depth):
+            if (pattern.match(candidate.name) and candidate.is_dir()
+                    and not candidate.is_symlink()):
+                found.add(candidate)
+    return str(found.pop()) if len(found) == 1 else None
+
+
+def plan_sources(tid, repos_root):
+    """The `content_id.PlanSources` of the ticket's plan, as
+    `resolve_plan_artifact` finds it without the log's own record:
+    `simple-fix.md` in the ticket directory, else the one openspec change
+    directory named for the ticket. None when there is no plan."""
+    tdir = ticket_dir(tid, repos_root)
+    if tdir is None:
+        return None
+    if os.path.isfile(os.path.join(tdir, cid.SIMPLE_FIX_FILE)):
+        return cid.PlanSources(tdir, cid.PLAN_SIMPLE)
+    changes = Path(repos_root) / 'openspec' / 'changes'
+    low = tid.lower()
+    try:
+        found = [d for d in changes.iterdir()
+                 if d.is_dir() and (d.name.lower() == low
+                                    or d.name.lower().startswith(low + '-'))]
+    except OSError:
+        return None
+    if len(found) != 1:
+        return None
+    return cid.PlanSources(tdir, cid.PLAN_OPENSPEC, str(found[0]))
+
+
+def read_notes(tid, repos_root):
+    """notes.md of the ticket as bytes, through the hardened reader, or
+    None (no ticket directory, no file, a refused file)."""
+    tdir = ticket_dir(tid, repos_root)
+    if tdir is None:
+        return None
+    try:
+        read = wf.read_one_shot_path(os.path.join(tdir, cid.NOTES_FILE))
+    except Exception:  # noqa: BLE001 - a read never stops a boundary
+        return None
+    return read.data if read.ok else None
+
+
+def gather(log_lines=None, notes=None, step='', bracket=None, explicit='',
+           preamble_mode='', whole=False):
+    """What one boundary saw, as an observation dict (only the keys it
+    could read). `log_lines` is the whole log, `bracket` the lines of the
+    reaped worker's bracket, `notes` notes.md as bytes. `whole` also reads
+    the pull requests of the whole log, as `prs_baseline`, which the
+    recorder takes only for a ticket with no facts in its epoch."""
+    obs = {}
+    mode = ''
+    if log_lines is not None:
+        mode = mode_from_lines(log_lines)
+        labels = outcome_labels(log_lines)
+        if labels:
+            obs['outcomes'] = labels
+        if whole:
+            # Taken only as a true baseline (no facts in the epoch yet);
+            # the recorder drops it otherwise (D3a).
+            whole_prs = pr_pairs(log_lines)
+            if whole_prs:
+                obs['prs_baseline'] = [list(pair) for pair in whole_prs]
+        if bracket is not None and step in PR_STEPS:
+            prs = pr_pairs(bracket)
+            if prs:
+                obs['prs'] = [list(pair) for pair in prs]
+    for value in (explicit, preamble_mode):
+        if value:
+            mode = stricter_mode(mode, _as_mode(value))
+    if mode:
+        obs['mode'] = mode
+    if notes is not None:
+        value = class_from_notes(notes)
+        if value:
+            obs['class'] = value
+        obs['questions'] = [list(q) for q in read_questions(notes)]
+        obs['open_count'] = sum(1 for s, _ in obs['questions'] if s == OPEN)
+    return obs
+
+
+# ── The facts of one ticket ─────────────────────────────────────────────────
+
+class TicketFacts:
+    """The current epoch's facts of one ticket, and fleetd's own spawn
+    and approval bookkeeping."""
+
+    def __init__(self, epoch=0):
+        self.epoch = epoch
+        self.mode = ''
+        self.cls = ''
+        self.questions = {}        # key -> {'text', 'state'}
+        self.outcomes = []
+        self.prs = []              # [(repo, number)]
+        self.policy_plan = None    # content id of the latest policy approval
+        self.terminal_gen = None   # generation of the epoch's `done`
+        self.recorded = False      # any fact in this epoch
+        self.gate_seen = False     # class and questions are recorded
+
+    def has_facts(self):
+        return self.recorded
+
+    def open_unreleased(self):
+        return sum(1 for entry in self.questions.values()
+                   if entry['state'] == OPEN)
+
+
+class FactsIndex:
+    """Latest value per ticket and fact, built by one scan of the ledger
+    and kept up to date by the writer. Notes whose `ext` fails
+    `fact_ext_ok` are skipped and counted (D2)."""
+
+    def __init__(self):
+        self.tickets = {}
+        self.spawns = {}           # tid -> {(position, generation): plan_id}
+        self.last_spawn_gen = {}   # tid -> generation
+        self.intents = set()       # intent ids seen in the ledger
+        self.skipped = 0
+        self.records = 0
+
+    def ticket(self, tid):
+        if tid not in self.tickets:
+            self.tickets[tid] = TicketFacts()
+        return self.tickets[tid]
+
+    def add(self, record):
+        """Take one ledger record. Kinds and topics it does not know are
+        passed over."""
+        self.records += 1
+        kind = record.get('kind')
+        ext = record.get('ext') or {}
+        if isinstance(ext, dict) and isinstance(ext.get('intent'), str):
+            self.intents.add(ext['intent'])
+        if kind == 'policy':
+            self._policy(record, ext)
+        elif kind == 'note':
+            topic = record.get('topic')
+            if topic == TOPIC:
+                if fact_ext_ok(ext):
+                    self.apply_fact(ext)
+                else:
+                    self.skipped += 1
+            elif topic == TOPIC_TERMINAL:
+                if terminal_ext_ok(ext):
+                    self.apply_terminal(ext)
+                else:
+                    self.skipped += 1
+
+    def _policy(self, record, ext):
+        tid = record.get('ticket')
+        if not isinstance(tid, str):
+            return
+        if record.get('type') == 'phase-spawn':
+            content = record.get('content') or {}
+            position = content.get('position')
+            generation = record.get('generation')
+            if isinstance(position, str) and _int_ok(generation):
+                self.spawns.setdefault(tid, {})[(position, generation)] = (
+                    content.get('plan_id'))
+                self.last_spawn_gen[tid] = max(
+                    generation, self.last_spawn_gen.get(tid, 0))
+        elif record.get('type') == 'plan-approval':
+            epoch = ext.get('epoch') if isinstance(ext, dict) else None
+            facts = self.ticket(tid)
+            if epoch == facts.epoch or epoch is None:
+                facts.policy_plan = record.get('content_id')
+
+    def _epoch(self, tid, epoch):
+        facts = self.ticket(tid)
+        if epoch > facts.epoch:
+            facts = self.tickets[tid] = TicketFacts(epoch)
+        return facts if epoch == facts.epoch else None
+
+    def apply_fact(self, ext):
+        facts = self._epoch(ext['ticket'], ext['epoch'])
+        if facts is None:
+            return
+        facts.recorded = True
+        fact, value = ext['fact'], ext['value']
+        if fact in (FACT_CLASS, FACT_QUESTIONS):
+            facts.gate_seen = True
+        if fact == FACT_MODE:
+            facts.mode = stricter_mode(facts.mode, value)
+        elif fact == FACT_CLASS:
+            facts.cls = stricter_class(facts.cls, value)
+        elif fact == FACT_QUESTIONS:
+            entry = facts.questions.get(value['key'])
+            state = value['state']
+            if entry is not None and entry['state'] == RELEASED:
+                state = RELEASED
+            facts.questions[value['key']] = {'text': value['text'],
+                                             'state': state}
+        elif fact == FACT_OUTCOME:
+            for label in value:
+                if label not in facts.outcomes:
+                    facts.outcomes.append(label)
+        elif fact == FACT_PRS:
+            pair = (value['repo'], value['number'])
+            if pair not in facts.prs:
+                facts.prs.append(pair)
+
+    def apply_terminal(self, ext):
+        """Only a `done` terminal ends the epoch (D3a); a `stopped` one is
+        a record and nothing more."""
+        if ext.get('outcome') != OUTCOME_DONE:
+            return
+        facts = self._epoch(ext['ticket'], ext['epoch'])
+        if facts is not None:
+            facts.terminal_gen = ext['generation']
+
+
+# ── The facts file ──────────────────────────────────────────────────────────
+
+FILE_NAMES = (
+    'CONTROL_FACTS_V', 'CONTROL_FACTS_STATE', 'CONTROL_FACTS_REV',
+    'CONTROL_FACTS_GEN', 'CONTROL_MODE', 'CONTROL_CLASS',
+    'CONTROL_OPEN_UNRELEASED', 'CONTROL_POSITION', 'CONTROL_WORKER_RUNNING',
+    'CONTROL_APPROVAL', 'CONTROL_APPROVAL_CONTENT_ID', 'CONTROL_OUTCOMES',
+    'CONTROL_PRS', 'CONTROL_DIRECTIVE_STATE', 'CONTROL_MERGE_POLICY',
+    'CONTROL_UAT_POLICY', 'CONTROL_INTEGRATION_BRANCH')
+
+
+def _one_line(value):
+    text = '' if value is None else str(value)
+    return re.sub(r'[^\x21-\x7e]', '', text)[:FILE_VALUE_LIMIT]
+
+
+def _join_whole(items):
+    """Comma-joined items that fit the value limit, dropping whole items
+    from the end (never cutting one: `o/a:123` must not read `o/a:12`)."""
+    out = []
+    size = 0
+    for item in items:
+        item = re.sub(r'[^\x21-\x7e]', '', str(item)).replace(',', '')
+        extra = len(item) + (1 if out else 0)
+        if size + extra > FILE_VALUE_LIMIT:
+            break
+        out.append(item)
+        size += extra
+    return ','.join(out)
+
+
+def render(facts=None, state=STATE_OK, rev=0, generation=None,
+           position='', running=False):
+    """The text of one facts file (design D7): `NAME=value` lines in a
+    fixed order, `CONTROL_FACTS_V=1` first, values of one printable word
+    (nothing else survives), read by `kv_read` from slice 3 on. With
+    `facts` None every fact is empty ("no control value yet")."""
+    values = dict.fromkeys(FILE_NAMES, '')
+    values.update({
+        'CONTROL_FACTS_V': FACTS_VERSION, 'CONTROL_FACTS_STATE': state,
+        'CONTROL_FACTS_REV': str(rev),
+        'CONTROL_FACTS_GEN': '' if generation is None else str(generation),
+        'CONTROL_POSITION': position or '',
+        'CONTROL_WORKER_RUNNING': '1' if running else '0',
+        'CONTROL_DIRECTIVE_STATE': 'none',
+        'CONTROL_APPROVAL': 'none',
+    })
+    if facts is not None and state == STATE_OK:
+        values.update({
+            'CONTROL_MODE': facts.mode,
+            'CONTROL_CLASS': facts.cls,
+            'CONTROL_OPEN_UNRELEASED': str(facts.open_unreleased()),
+            'CONTROL_OUTCOMES': _join_whole(facts.outcomes),
+            # `owner/repo:number`, comma-separated.
+            'CONTROL_PRS': _join_whole(f'{repo}:{number}'
+                                       for repo, number in facts.prs),
+        })
+        if facts.policy_plan:
+            values['CONTROL_APPROVAL'] = POLICY
+            values['CONTROL_APPROVAL_CONTENT_ID'] = facts.policy_plan
+    return ''.join(f'{name}={_one_line(values[name])}\n'
+                   for name in FILE_NAMES)
+
+
+# ── The recorder ────────────────────────────────────────────────────────────
+
+class Job:
+    """One record to append, with the intent id that makes a retry after
+    `LEDGER_OUTCOME_UNKNOWN` safe."""
+
+    def __init__(self, kind, tid, data, spawn=None):
+        self.kind = kind           # 'note', 'spawn', 'plan'
+        self.tid = tid
+        self.data = data
+        self.spawn = spawn         # (position, generation) of a spawn job
+        # The plan's `content_id.Computed`, taken at the boundary (main
+        # thread), or None: computed at append (a late or restored job).
+        self.plan = None
+        self.plan_bytes = 0        # bytes of `plan` counted in the cap
+        # A spawn job's plan id read at the spawn (no copies needed: a
+        # `phase-spawn` record stores none). `plan_known` tells None (no
+        # readable plan then) from "not read".
+        self.plan_id = None
+        self.plan_known = False
+        self.intent = secrets.token_hex(16)
+        self.check = False         # look for the intent before appending
+
+    def pending_line(self):
+        """The pending-file line of this job, or None for a job that is
+        re-derived after a restart instead."""
+        if self.kind != 'spawn':
+            return None
+        position, generation = self.spawn
+        return json.dumps({'k': 'phase-spawn', 'tid': self.tid,
+                           'position': position, 'generation': generation},
+                          sort_keys=True)
+
+
+class Recorder:
+    """Applies intents to the facts and appends records, off the main loop.
+
+    Every public method but `drain_once`, `stop` and the read-only ones
+    takes a short in-memory lock and returns; none touches the ledger.
+    `threaded=False` runs nothing in the background: a test calls
+    `drain_once` itself.
+
+    Callbacks (each may be None):
+      repos_root(tid)        the ticket's REPOS_ROOT (for notes.md, the plan)
+      manifest(tid)          the ticket's local manifest as a dict, or None
+      worker_seen(tid, gen)  whether fleetd's store holds a worker of that
+                             ticket and generation (pending-file check)
+      latest_generation(tid) the newest worker generation fleetd's store
+                             holds for the ticket (pending-file check)
+      position_of(tid)       the position fleetd's store records now
+      notify(tid, text)      one notice (a fault, a rule mismatch)
+    """
+
+    def __init__(self, root, pending_path, facts_dir, repos_root=None,
+                 manifest=None, worker_seen=None, position_of=None,
+                 notify=None, log=None, clock=None, threaded=True,
+                 interval=1.0, latest_generation=None):
+        self.root = str(root)
+        self.pending_path = str(pending_path)
+        self.facts_dir = str(facts_dir)
+        self._repos_root = repos_root or (lambda tid: None)
+        self._manifest = manifest or (lambda tid: None)
+        self._worker_seen = worker_seen
+        self._position_of = position_of
+        self._latest_generation = latest_generation
+        self._notify = notify or (lambda tid, text: None)
+        # Notices about one ticket (a rule mismatch): posted by the main
+        # thread (`take_notices`), never from the drain thread, so they do
+        # not race fleetd's own notices on the ticket's Slack thread file.
+        self._notices = collections.deque()
+        self._noticed = set()
+        # ensure_file bumps a ticket's number; a `forget` queued before the
+        # latest ensure_file does nothing (the file must exist before the
+        # next preamble, D7).
+        self._ensure_seq = collections.Counter()
+        self._plan_held = 0
+        self._log = log or _log_default
+        self._clock = clock or time.time
+        self._threaded = threaded
+        self._interval = interval
+        self._lock = threading.Lock()
+        self._file_lock = threading.Lock()
+        self._drain_lock = threading.Lock()
+        self._wake = threading.Event()
+        self._stop = threading.Event()
+        self._thread = None
+        self._intents = collections.deque()
+        self._jobs = collections.deque()
+        self.index = FactsIndex()
+        self.ledger = None
+        self.state = 'closed'
+        self._loaded_once = False
+        self._pending_read = False
+        self._fault_told = None
+        self._running = {}         # tid -> bool
+        self._position = {}        # tid -> position
+        self._generation = {}      # tid -> generation
+        self._rev = {}
+        self._active = set()       # tickets with a facts file
+        self._file_problem = None
+        self.counts = collections.Counter()
+
+    # ── lifecycle ──
+
+    def start(self):
+        """Start the background thread (threaded mode). Never raises."""
+        if not self._threaded or self._thread is not None:
+            return
+        self._thread = threading.Thread(target=self._run, daemon=True,
+                                        name='fleetd-control-facts')
+        self._thread.start()
+
+    def stop(self, timeout=2.0):
+        """Stop the thread; the jobs not appended stay in the pending
+        file."""
+        self._stop.set()
+        self._wake.set()
+        if self._thread is not None:
+            self._thread.join(timeout)
+        try:
+            self._write_pending()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _run(self):
+        while not self._stop.is_set():
+            try:
+                self.drain_once()
+            except Exception as exc:  # noqa: BLE001 - the thread never dies
+                self.counts['drain_errors'] += 1
+                self._log(f'drain failed ({type(exc).__name__}: {exc})')
+            self._wake.wait(self._interval)
+            self._wake.clear()
+
+    # ── intents (main thread) ──
+
+    def _submit(self, intent):
+        with self._lock:
+            if len(self._intents) >= PENDING_CAP:
+                # The ledger has not opened for a long time: what is not
+                # kept is re-derived at a later boundary.
+                self.counts['dropped_intents'] += 1
+                return
+            self._intents.append(intent)
+        self._wake.set()
+
+    def _plan_snapshot(self, tid):
+        """The plan's `plan-v1` computation now, at the boundary (S4), or
+        None when there is no readable plan. Never raises."""
+        try:
+            sources = plan_sources(tid, self._repos_root(tid))
+            if sources is None:
+                return None
+            return cid.compute(tid, 'plan-approval', 'plan-v1', sources,
+                               display=False)
+        except Exception:  # noqa: BLE001
+            return None
+
+    def take_notices(self):
+        """The ticket notices waiting, for the main thread to post."""
+        with self._lock:
+            out = list(self._notices)
+            self._notices.clear()
+        return out
+
+    def first_dispatch(self, tid, generation, obs):
+        """A ticket dispatched from the queue (its preamble passed)."""
+        self._submit({'k': 'dispatch', 'tid': tid, 'gen': generation,
+                      'obs': obs})
+
+    def spawned(self, tid, position, generation):
+        """A step worker started; the store already holds its position.
+        The plan is read here, at the spawn, not when the record is
+        appended."""
+        self._submit({'k': 'spawn', 'tid': tid, 'pos': position,
+                      'gen': generation,
+                      'plan': self._plan_snapshot(tid)})
+
+    def reaped(self, tid, position, generation, obs):
+        self._submit({'k': 'reap', 'tid': tid, 'pos': position,
+                      'gen': generation, 'obs': obs})
+
+    def gate(self, tid, rule, exit_code, generation, position, obs):
+        """The entry (`entry-gate`) or reapprove (`reapprove-gate`) gate
+        ran; `exit_code` is gate-check.sh's."""
+        self._submit({'k': 'gate', 'tid': tid, 'rule': rule,
+                      'exit': exit_code, 'gen': generation,
+                      'pos': position, 'obs': obs,
+                      'plan': (self._plan_snapshot(tid) if exit_code == 0
+                               else None)})
+
+    def terminal(self, tid, generation, outcome):
+        """fleetd recorded the ticket's terminal (`done` or `stopped`)."""
+        self._submit({'k': 'terminal', 'tid': tid, 'gen': generation,
+                      'outcome': outcome})
+
+    def start_tickets(self, tickets):
+        """At fleetd's start: `[(tid, store generation, obs)]` or
+        `[(tid, store generation, obs, store position)]` of every active
+        ticket (D3a)."""
+        for item in tickets:
+            tid, generation, obs = item[:3]
+            position = item[3] if len(item) > 3 else None
+            self._submit({'k': 'start', 'tid': tid, 'gen': generation,
+                          'obs': obs, 'pos': position})
+
+    def forget(self, tid):
+        """The ticket left the queue without a spawn (a deferral, a
+        preamble failure): its facts file goes, unless a worker runs."""
+        with self._lock:
+            seq = self._ensure_seq[tid]
+        self._submit({'k': 'forget', 'tid': tid, 'seq': seq})
+
+    def ensure_file(self, tid):
+        """Write an empty facts file for `tid` when it has none, before the
+        first preamble (D7). Synchronous: a small file, never the ledger.
+        Never raises."""
+        try:
+            if not _TICKET.match(tid or ''):
+                return False
+            with self._lock:
+                self._ensure_seq[tid] += 1
+            path = self._facts_path(tid)
+            if os.path.lexists(path):
+                return True
+            with self._file_lock:
+                if not self._facts_dir_ok():
+                    return False
+                if os.path.lexists(path):
+                    return True
+                result = wf.write_atomic_path(
+                    path, render(None, rev=0), mode=0o644)
+                ok = bool(getattr(result, 'ok', False))
+                if ok:
+                    with self._lock:
+                        self._active.add(tid)
+                return ok
+        except Exception:  # noqa: BLE001
+            return False
+
+    # ── read-only ──
+
+    def health(self):
+        with self._lock:
+            pending = len(self._jobs) + len(self._intents)
+            return {
+                'state': self.state,
+                'fault': (self.ledger.fault if self.ledger is not None
+                          else None),
+                'pending': pending,
+                'appended': self.counts['appended'],
+                'gap': self.counts['gap'],
+                'dropped_intents': self.counts['dropped_intents'],
+                'skipped_notes': self.index.skipped,
+                'tickets': len(self._active),
+                'rule_mismatch': self.counts['rule_mismatch'],
+            }
+
+    def facts_of(self, tid):
+        """A copy of the current facts of `tid` (tests, health)."""
+        with self._lock:
+            facts = self.index.tickets.get(tid)
+            if facts is None:
+                return None
+            return {'epoch': facts.epoch, 'mode': facts.mode,
+                    'class': facts.cls,
+                    'questions': {k: dict(v)
+                                  for k, v in facts.questions.items()},
+                    'outcomes': list(facts.outcomes),
+                    'prs': list(facts.prs),
+                    'policy_plan': facts.policy_plan,
+                    'terminal_gen': facts.terminal_gen}
+
+    # ── the drain (background thread) ──
+
+    def drain_once(self):
+        """Open the ledger if it is not open, apply every waiting intent,
+        write the facts files that changed and append what can be
+        appended. Returns the number of records appended."""
+        with self._drain_lock:
+            if not self._pending_read:
+                self._read_pending()
+            self._open()
+            # Busy at the first open: the intents wait. Faulted: memory
+            # keeps working (the files say `unavailable` when the ledger
+            # was never read).
+            if self.state in ('ok', 'fault'):
+                self._apply_all()
+            appended = self._append_all() if self.state == 'ok' else 0
+            self._write_pending()
+            return appended
+
+    def _open(self):
+        if self.state == 'ok':
+            return
+        try:
+            if self.ledger is None:
+                self.state = 'opening'
+                self.ledger = lg.Ledger(self.root, log=self._ledger_log)
+            elif self.ledger.fault:
+                if self.ledger.reopen().code != lg.OK:
+                    self._fault(self.ledger.fault)
+                    return
+            if self.ledger.fault:
+                self._fault(self.ledger.fault)
+                return
+            ledger = self.ledger
+            found = ledger.run_locked(
+                lambda: lg.scan(ledger.root, head_seq=ledger.seq,
+                                keep=lg.KEEP_TO_HEAD))
+        except Exception as exc:  # noqa: BLE001 - an open never raises out
+            self._fault(f'{type(exc).__name__}')
+            return
+        if isinstance(found, lg.Result):
+            if self.ledger.fault:
+                self._fault(self.ledger.fault)
+            # Busy: try again at the next drain.
+            return
+        if found.error:
+            self._fault(found.error.get('code', 'LEDGER_UNREADABLE'))
+            return
+        if self._loaded_once:
+            # Re-opened after a fault: memory is ahead of the ledger and
+            # stays; the records still waiting are appended next.
+            self.state = 'ok'
+            self._log('ledger usable again; appending what waited')
+            if self.counts['gap_unwritten']:
+                self._jobs.append(Job('note', '', {
+                    'topic': TOPIC_GAP,
+                    'ext': {'count': self.counts['gap_unwritten']}}))
+                self.counts['gap_unwritten'] = 0
+            return
+        index = FactsIndex()
+        for record in found.records:
+            index.add(record)
+        with self._lock:
+            # Facts taken in memory while the ledger could not be read
+            # (a fault before the first read) are laid over what it holds.
+            for job in self._jobs:
+                ext = job.data.get('ext') if job.kind == 'note' else None
+                if job.data.get('topic') == TOPIC and isinstance(ext, dict):
+                    index.apply_fact(ext)
+                elif job.data.get('topic') == TOPIC_TERMINAL:
+                    index.apply_terminal(ext)
+            self.index = index
+        self._loaded_once = True
+        self.state = 'ok'
+        self._fault_told = None
+
+    def _ledger_log(self, line):
+        self._log(f'ledger: {line}')
+
+    def _fault(self, code):
+        self.state = 'fault'
+        if self._fault_told != code:
+            self._fault_told = code
+            text = (f'control facts: the ledger is not usable ({code}). '
+                    'Nothing waits on it: records are kept in the pending '
+                    'file. Run `python3 -m fleetd.ledger verify --root '
+                    f'{self.root}`, repair or move the ledger aside and '
+                    'restart fleetd.')
+            self._log(f'ledger fault {code}')
+            try:
+                self._notify('fleetd-control-facts', text)
+            except Exception:  # noqa: BLE001
+                pass
+
+    # ── the pending file ──
+
+    def _read_pending(self):
+        """After a restart: take back the `phase-spawn` intents the store
+        confirms; drop every other line (counted)."""
+        self._pending_read = True
+        if not os.path.lexists(self.pending_path):
+            return
+        try:
+            read = wf.read_text_path(self.pending_path,
+                                     limit=PENDING_READ_LIMIT)
+        except Exception:  # noqa: BLE001
+            read = None
+        if read is None or not read.ok:
+            self.counts['dropped_intents'] += 1
+            return
+        kept = []
+        for line in read.data.splitlines():
+            if not line.strip():
+                continue
+            job = self._pending_job(line)
+            if job is None:
+                self.counts['dropped_intents'] += 1
+            else:
+                kept.append(job)
+        with self._lock:
+            self._jobs.extendleft(reversed(kept))
+            for job in kept:
+                self._generation.setdefault(job.tid, job.spawn[1])
+
+    def _pending_job(self, line):
+        try:
+            item = json.loads(line)
+        except ValueError:
+            return None
+        if not isinstance(item, dict) or item.get('k') != 'phase-spawn':
+            return None
+        tid, position = item.get('tid'), item.get('position')
+        generation = item.get('generation')
+        if not (isinstance(tid, str) and _TICKET.match(tid)
+                and isinstance(position, str) and _POSITION.match(position)
+                and _int_ok(generation) and generation > 0):
+            return None
+        try:
+            if self._worker_seen is None or not self._worker_seen(
+                    tid, generation):
+                return None
+            if self._position_of is None or (
+                    self._position_of(tid) != position):
+                return None
+            # An older generation at the current position is a planted or
+            # stale line: only the newest worker's spawn is taken back.
+            if self._latest_generation is None or (
+                    self._latest_generation(tid) != generation):
+                return None
+        except Exception:  # noqa: BLE001
+            return None
+        # Written after a restart, so after the fact: always late. Nothing
+        # of the line but its ticket, position and generation is used.
+        return Job('spawn', tid, {'late': True},
+                   spawn=(position, generation))
+
+    def _write_pending(self):
+        with self._lock:
+            lines = [job.pending_line() for job in self._jobs]
+        lines = [line for line in lines if line]
+        try:
+            if not lines:
+                if os.path.lexists(self.pending_path):
+                    wf.remove_path(self.pending_path)
+                return
+            wf.write_atomic_path(self.pending_path,
+                                 ''.join(f'{line}\n' for line in lines),
+                                 mode=0o640)
+        except Exception:  # noqa: BLE001 - the in-memory queue is the copy
+            self.counts['pending_write_failed'] += 1
+
+    # ── applying intents ──
+
+    def _apply_all(self):
+        changed = set()
+        while True:
+            with self._lock:
+                if not self._intents:
+                    break
+                intent = self._intents.popleft()
+            try:
+                tid = self._apply(intent)
+            except Exception as exc:  # noqa: BLE001
+                self.counts['apply_errors'] += 1
+                self._log(f"intent {intent.get('k')} for "
+                          f"{intent.get('tid')} failed "
+                          f'({type(exc).__name__}: {exc})')
+                tid = intent.get('tid')
+            if tid:
+                changed.add(tid)
+        for tid in sorted(changed):
+            self._write_file(tid)
+
+    def _queue_job(self, job):
+        with self._lock:
+            if len(self._jobs) >= PENDING_CAP:
+                self.counts['gap'] += 1
+                self.counts['gap_unwritten'] += 1
+                return
+            self._jobs.append(job)
+
+    def _apply(self, intent):
+        kind, tid = intent.get('k'), intent.get('tid')
+        if not isinstance(tid, str) or not _TICKET.match(tid):
+            return None
+        handler = {'dispatch': self._apply_dispatch,
+                   'spawn': self._apply_spawn,
+                   'reap': self._apply_reap,
+                   'gate': self._apply_gate,
+                   'terminal': self._apply_terminal,
+                   'start': self._apply_start,
+                   'forget': self._apply_forget}.get(kind)
+        if handler is None:
+            return None
+        handler(tid, intent)
+        return tid
+
+    def _facts(self, tid):
+        with self._lock:
+            return self.index.ticket(tid)
+
+    def _apply_dispatch(self, tid, intent):
+        generation = intent.get('gen')
+        with self._lock:
+            facts = self.index.ticket(tid)
+            if (facts.terminal_gen is not None and _int_ok(generation)
+                    and generation > facts.terminal_gen):
+                # A dispatch after fleetd's own `done` record: a new
+                # epoch. A worker writes neither the store row nor the
+                # terminal record, so it cannot start one (D3a).
+                facts = self.index.tickets[tid] = TicketFacts(
+                    facts.epoch + 1)
+            self._generation[tid] = generation
+            self._active.add(tid)
+            baseline = not facts.has_facts()
+        source = 'boundary' if not baseline else 'baseline'
+        self._observe(tid, self._baseline_obs(intent, baseline), source,
+                      generation, None, first_mode=not facts.mode)
+
+    @staticmethod
+    def _baseline_obs(intent, baseline):
+        """The observation with the whole-log pull requests only for a
+        true baseline (no facts in the epoch yet); a re-dispatch takes pull
+        requests from their brackets only (M1)."""
+        obs = dict(intent.get('obs') or {})
+        whole = obs.pop('prs_baseline', None)
+        if baseline and whole:
+            obs['prs'] = whole
+        return obs
+
+    def _hold_plan(self, job, computed):
+        """Keep the plan copy taken at the boundary in `job`, within
+        PLAN_MEMORY_CAP; past it the job reads the plan at append."""
+        if computed is None:
+            return
+        size = sum(len(b) for b in (getattr(computed, 'blobs', None)
+                                    or {}).values())
+        with self._lock:
+            if self._plan_held + size > PLAN_MEMORY_CAP:
+                self.counts['plan_copies_not_kept'] += 1
+                return
+            self._plan_held += size
+        job.plan, job.plan_bytes = computed, size
+
+    def _release_plan(self, job):
+        with self._lock:
+            self._plan_held -= job.plan_bytes
+        job.plan, job.plan_bytes = None, 0
+
+    def _apply_forget(self, tid, intent):
+        with self._lock:
+            if self._running.get(tid) or tid not in self._active:
+                return
+            if intent.get('seq') != self._ensure_seq[tid]:
+                # A later dispatch wrote (or found) the file again.
+                return
+            self._active.discard(tid)
+            self._rev.pop(tid, None)
+        self._remove_file(tid)
+
+    def _apply_start(self, tid, intent):
+        generation = intent.get('gen')
+        with self._lock:
+            facts = self.index.ticket(tid)
+            last = self.index.last_spawn_gen.get(tid)
+            for job in self._jobs:
+                if job.kind == 'spawn' and job.tid == tid:
+                    last = max(last or 0, job.spawn[1])
+            self._active.add(tid)
+            if _int_ok(generation):
+                self._generation.setdefault(tid, generation)
+        gap = (_int_ok(generation) and last is not None
+               and generation > last + 1)
+        baseline = not facts.has_facts()
+        if baseline or gap:
+            # Control did not watch this ticket, or not the whole time
+            # (the flag was off for a while): what it reads now is a
+            # baseline, taken only where it is stricter. Whole-log pull
+            # requests only when it has no facts at all.
+            position = intent.get('pos')
+            self._observe(tid, self._baseline_obs(intent, baseline),
+                          'baseline', generation,
+                          position if isinstance(position, str) else None)
+
+    def _apply_spawn(self, tid, intent):
+        position, generation = intent.get('pos'), intent.get('gen')
+        if not (isinstance(position, str) and _POSITION.match(position)
+                and _int_ok(generation)):
+            return
+        with self._lock:
+            self._running[tid] = True
+            self._position[tid] = position
+            self._generation[tid] = generation
+            self._active.add(tid)
+        job = Job('spawn', tid, {'late': False},
+                  spawn=(position, generation))
+        snap = intent.get('plan')
+        job.plan_known = True
+        job.plan_id = (snap.content_id if snap is not None
+                       and getattr(snap, 'ok', False) else None)
+        self._queue_job(job)
+        # The step of a sequence sub-step's position, without parsing the
+        # format (phase_dispatch.parse_position is its one parser).
+        if _STEP_OF.match(position).group(0) not in BEFORE_GATE:
+            plan = Job('plan', tid, {
+                'rule': 'plan-changed', 'gen': generation,
+                'pos': position, 'check_only': True})
+            self._hold_plan(plan, snap)
+            self._queue_job(plan)
+
+    def _apply_reap(self, tid, intent):
+        position, generation = intent.get('pos'), intent.get('gen')
+        with self._lock:
+            self._running[tid] = False
+            known = self.index.spawns.get(tid, {})
+            queued = any(job.kind == 'spawn' and job.tid == tid
+                         and job.spawn == (position, generation)
+                         for job in self._jobs)
+        if (isinstance(position, str) and _POSITION.match(position)
+                and _int_ok(generation) and generation > 0
+                and (position, generation) not in known and not queued):
+            # The spawn's own record never got written (a crash between
+            # the spawn and the append): written now, marked late (D4).
+            self._queue_job(Job('spawn', tid, {'late': True},
+                                spawn=(position, generation)))
+        self._observe(tid, intent.get('obs') or {}, 'boundary', generation,
+                      position)
+
+    def _apply_gate(self, tid, intent):
+        generation, position = intent.get('gen'), intent.get('pos')
+        obs = intent.get('obs') or {}
+        with self._lock:
+            # Class and questions are recorded from the first entry gate on.
+            self.index.ticket(tid).gate_seen = True
+        self._observe(tid, obs, 'boundary', generation, position)
+        if intent.get('exit') != 0:
+            return
+        rule = intent.get('rule')
+        if rule not in ('entry-gate', 'reapprove-gate'):
+            return
+        with self._lock:
+            facts = self.index.ticket(tid)
+            mode, cls = facts.mode, facts.cls
+        # The open count is today's (the tolerant count of notes.md): the
+        # release of a question key lands in slice 4, and until then a key
+        # never leaves `open`.
+        need = approval_need(cls, mode, open_human_for_need(
+            cls, mode, obs.get('open_count')))
+        if need == POLICY:
+            job = Job('plan', tid, {
+                'rule': rule, 'gen': generation, 'pos': position,
+                'check_only': False})
+            self._hold_plan(job, intent.get('plan'))
+            self._queue_job(job)
+            return
+        manifest = None
+        try:
+            manifest = self._manifest(tid)
+        except Exception:  # noqa: BLE001
+            manifest = None
+        if (isinstance(manifest, dict)
+                and manifest.get('approval_provenance') == POLICY
+                and manifest.get('approved') is True):
+            # The bash gate passed on a policy approval where fleetd's own
+            # rule over its facts needs a person. A note only in this
+            # slice (slice 3 holds the ticket through the gate hold).
+            self.counts['rule_mismatch'] += 1
+            self._queue_job(Job('note', tid, {
+                'topic': TOPIC_RULE_MISMATCH,
+                'ext': {'ticket': tid, 'rule': rule, 'bash': POLICY,
+                        'fleetd': HUMAN, 'mode': mode or None,
+                        'class': cls or None, 'generation': generation}}))
+            plan = intent.get('plan')
+            told = (tid, rule, getattr(plan, 'content_id', None))
+            with self._lock:
+                if told not in self._noticed:
+                    self._noticed.add(told)
+                    self._notices.append((tid, (
+                        f'control facts: rule mismatch at the {rule} for '
+                        f'{tid}: the gate passed on a policy approval, '
+                        f'fleetd\'s rule over its own facts (mode '
+                        f'{mode or "-"}, class {cls or "-"}) needs a '
+                        'person. Recorded only; nothing is held in this '
+                        'version.')))
+
+    def _apply_terminal(self, tid, intent):
+        generation = intent.get('gen')
+        outcome = intent.get('outcome')
+        if not _int_ok(generation) or outcome not in ('done', 'stopped'):
+            return
+        with self._lock:
+            facts = self.index.ticket(tid)
+            if outcome == OUTCOME_DONE:
+                # Only `done` ends the epoch (D3a). A failure or a
+                # gate-stop keeps the facts as strict as they are.
+                facts.terminal_gen = generation
+            epoch = facts.epoch
+            self._running[tid] = False
+            self._active.discard(tid)
+            self._rev.pop(tid, None)
+        self._queue_job(Job('note', tid, {
+            'topic': TOPIC_TERMINAL,
+            'ext': {'ticket': tid, 'generation': generation,
+                    'epoch': epoch, 'outcome': outcome}}))
+        self._remove_file(tid)
+
+    def _observe(self, tid, obs, source, generation, position,
+                 first_mode=False):
+        """Apply one observation: every rule only tightens. Queues one
+        note per changed fact."""
+        with self._lock:
+            facts = self.index.ticket(tid)
+            epoch = facts.epoch
+            notes = []
+            if (not facts.gate_seen and isinstance(position, str)
+                    and _POSITION.match(position)
+                    and _STEP_OF.match(position).group(0) not in PRE_GATE):
+                # A boundary past the entry gate (an adopted ticket fleetd
+                # never saw at its gate).
+                facts.gate_seen = True
+            gated = facts.gate_seen
+            mode = obs.get('mode')
+            if mode in MODES:
+                new = stricter_mode(facts.mode, mode)
+                if new != facts.mode:
+                    src = ('first-sight' if first_mode and not facts.mode
+                           else source)
+                    notes.append((FACT_MODE, new, facts.mode or None, src))
+                    facts.mode = new
+            cls = obs.get('class') if gated else None
+            if cls in CLASSES:
+                new = stricter_class(facts.cls, cls)
+                if new != facts.cls:
+                    src = ('first-sight' if not facts.cls
+                           and source == 'boundary' else source)
+                    notes.append((FACT_CLASS, new, facts.cls or None, src))
+                    facts.cls = new
+            bullets = obs.get('questions') if gated else None
+            if isinstance(bullets, list):
+                clean = [(s, t) for s, t in (tuple(b) for b in bullets
+                                             if isinstance(b, (list, tuple))
+                                             and len(b) == 2)
+                         if s in (OPEN, ANSWERED) and isinstance(t, str)]
+                changes, _present = match_questions(facts.questions, clean)
+                for key, text, state, new_key in changes:
+                    before = facts.questions.get(key)
+                    facts.questions[key] = {'text': text, 'state': state}
+                    notes.append((FACT_QUESTIONS,
+                                  {'key': key, 'text': text, 'state': state},
+                                  None if new_key or before is None else
+                                  {'key': key, 'text': before['text'],
+                                   'state': before['state']},
+                                  'first-sight' if new_key
+                                  and source == 'boundary' else source))
+            labels = obs.get('outcomes')
+            if isinstance(labels, list):
+                added = [label for label in labels
+                         if isinstance(label, str) and _LABEL.match(label)
+                         and label not in facts.outcomes]
+                if added and len(facts.outcomes) < OUTCOME_LIMIT:
+                    before = list(facts.outcomes) or None
+                    facts.outcomes.extend(
+                        added[:OUTCOME_LIMIT - len(facts.outcomes)])
+                    notes.append((FACT_OUTCOME, list(facts.outcomes), before,
+                                  source))
+            prs = obs.get('prs')
+            if isinstance(prs, list):
+                for pair in prs:
+                    if not (isinstance(pair, (list, tuple))
+                            and len(pair) == 2):
+                        continue
+                    repo, number = pair
+                    value = {'repo': repo, 'number': number}
+                    if not _value_ok(FACT_PRS, value):
+                        continue
+                    if (repo, number) not in facts.prs:
+                        facts.prs.append((repo, number))
+                        notes.append((FACT_PRS, value, None, source))
+            if notes:
+                facts.recorded = True
+        for fact, value, before, src in notes:
+            self._queue_job(Job('note', tid, {
+                'topic': TOPIC,
+                'ext': {'ticket': tid, 'fact': fact, 'value': value,
+                        'from': before, 'source': src,
+                        'generation': generation if _int_ok(generation)
+                        else None,
+                        'position': position if isinstance(position, str)
+                        and _POSITION.match(position) else None,
+                        'epoch': epoch}}))
+
+    # ── appending ──
+
+    def _append_all(self):
+        appended = 0
+        while self.state == 'ok' and not self._stop.is_set():
+            with self._lock:
+                if not self._jobs:
+                    break
+                job = self._jobs[0]
+            code = self._append(job)
+            if code in ('done', 'skip'):
+                with self._lock:
+                    if self._jobs and self._jobs[0] is job:
+                        self._jobs.popleft()
+                self._release_plan(job)
+                if code == 'done':
+                    appended += 1
+                    self.counts['appended'] += 1
+                continue
+            if code == 'unknown':
+                job.check = True
+            break
+        return appended
+
+    def _outcome(self, outcome_or_result):
+        """'done', 'skip', 'retry', 'unknown' or 'fault' for an append."""
+        code = outcome_or_result.code
+        if getattr(outcome_or_result, 'duplicate', False):
+            return 'skip'
+        if getattr(outcome_or_result, 'ok', False) or (
+                getattr(outcome_or_result, 'written', False)):
+            return 'done'
+        if code == lg.LEDGER_OUTCOME_UNKNOWN:
+            return 'unknown'
+        if code in (lg.LEDGER_BUSY, lg.LEDGER_WRITE_FAILED):
+            return 'retry'
+        if code == lg.LEDGER_UNAVAILABLE or (self.ledger is not None
+                                             and self.ledger.fault):
+            self._fault(self.ledger.fault or code)
+            return 'fault'
+        self.counts['refused'] += 1
+        self._log(f'record refused ({code})')
+        return 'skip'
+
+    def _seen(self, job):
+        """After LEDGER_OUTCOME_UNKNOWN: whether the record is in the
+        ledger after all (read again, by its intent id)."""
+        ledger = self.ledger
+        found = ledger.run_locked(
+            lambda: lg.scan(ledger.root, head_seq=ledger.seq,
+                            keep=lg.KEEP_TO_HEAD))
+        if isinstance(found, lg.Result) or found.error:
+            return None
+        for record in found.records:
+            ext = record.get('ext') or {}
+            if isinstance(ext, dict) and ext.get('intent') == job.intent:
+                return True
+        return False
+
+    def _append(self, job):
+        if job.check:
+            seen = self._seen(job)
+            if seen is None:
+                return 'retry'
+            job.check = False
+            if seen:
+                return 'skip'
+        try:
+            if job.kind == 'note':
+                return self._append_note(job)
+            if job.kind == 'spawn':
+                return self._append_spawn(job)
+            if job.kind == 'plan':
+                return self._append_plan(job)
+        except Exception as exc:  # noqa: BLE001 - a job never stops the drain
+            self.counts['append_errors'] += 1
+            self._log(f'{job.kind} record for {job.tid} failed '
+                      f'({type(exc).__name__}: {exc})')
+        return 'skip'
+
+    def _append_note(self, job):
+        ext = dict(job.data['ext'])
+        ext['intent'] = job.intent
+        result = self.ledger.append('note', {'topic': job.data['topic']}, ext)
+        code = self._outcome(result)
+        if code == 'done':
+            with self._lock:
+                self.index.intents.add(job.intent)
+        return code
+
+    def _plan_of(self, job):
+        """The job's plan computation: the one taken at its boundary, else
+        (a late or restored job) the plan now. None without a plan."""
+        computed = job.plan if job.plan is not None else (
+            self._plan_snapshot(job.tid))
+        if computed is None or not getattr(computed, 'ok', False):
+            return computed, None
+        return computed, computed.content_id
+
+    def _append_spawn(self, job):
+        position, generation = job.spawn
+        if job.plan_known:
+            plan_id = job.plan_id
+        else:
+            _computed, plan_id = self._plan_of(job)
+        fetched = {'ticket': job.tid, 'position': position,
+                   'plan_id': plan_id}
+        ext = {'intent': job.intent}
+        if job.data.get('late'):
+            ext['late'] = True
+        outcome = dc.record_policy(
+            self.ledger, job.tid, 'phase-spawn',
+            lambda: cid.compute(job.tid, 'phase-spawn', 'position-v1',
+                                fetch=lambda *_: dict(fetched),
+                                display=False),
+            'phase-dispatch', generation=generation, position=position,
+            ext=ext)
+        code = self._outcome(outcome)
+        if code == 'done':
+            with self._lock:
+                self.index.spawns.setdefault(job.tid, {})[
+                    (position, generation)] = plan_id
+                self.index.last_spawn_gen[job.tid] = max(
+                    generation, self.index.last_spawn_gen.get(job.tid, 0))
+                self.index.intents.add(job.intent)
+        return code
+
+    def _append_plan(self, job):
+        tid = job.tid
+        computed, plan_id = self._plan_of(job)
+        with self._lock:
+            facts = self.index.ticket(tid)
+            latest, epoch = facts.policy_plan, facts.epoch
+            mode, cls = facts.mode, facts.cls
+        rule = job.data['rule']
+        if job.data.get('check_only'):
+            # At a spawn past the gate (D4, T92): only when the plan moved
+            # since the latest policy approval, and only when fleetd's rule
+            # still gives `policy` (else a person's approval stands, and
+            # Phase 10 judges its drift). Re-derives a gate record a crash
+            # lost when there is none yet.
+            notes = read_notes(tid, self._repos_root(tid))
+            count = open_count(notes) if notes is not None else None
+            if approval_need(cls, mode, open_human_for_need(
+                    cls, mode, count)) != POLICY:
+                return 'skip'
+            if plan_id is None or plan_id == latest:
+                return 'skip'
+            if latest is None:
+                rule = 'entry-gate'
+        if plan_id is None:
+            if job.data.get('check_only'):
+                return 'skip'
+            return self._append_note(Job('note', tid, {
+                'topic': TOPIC_PLAN_UNREADABLE,
+                'ext': {'ticket': tid, 'rule': rule,
+                        'generation': job.data.get('gen')}}))
+        ext = {'intent': job.intent, 'epoch': epoch}
+        if job.data.get('check_only') and rule == 'entry-gate':
+            ext['late'] = True
+        outcome = dc.record_policy(
+            self.ledger, tid, 'plan-approval', lambda: computed,
+            rule, generation=job.data.get('gen'),
+            position=job.data.get('pos'), ext=ext,
+            repeat_by=('scheme', 'content_id', 'answer', 'generation'))
+        code = self._outcome(outcome)
+        record = getattr(outcome, 'record', None)
+        if code in ('done', 'skip') and isinstance(record, dict) and (
+                record.get('content_id')):
+            # A duplicate (the same plan approved at this generation
+            # already) still is this epoch's policy approval (S2).
+            with self._lock:
+                facts = self.index.ticket(tid)
+                if facts.epoch == epoch:
+                    facts.policy_plan = record['content_id']
+                if code == 'done':
+                    self.index.intents.add(job.intent)
+            self._write_file(tid)
+        return code
+
+    # ── facts files ──
+
+    def _facts_path(self, tid):
+        return os.path.join(self.facts_dir, f'{tid}{FACTS_SUFFIX}')
+
+    def _facts_dir_ok(self):
+        """Make the facts directory when absent; refuse a link or a
+        non-directory at its name (one line)."""
+        try:
+            if os.path.islink(self.facts_dir):
+                raise OSError('a link')
+            if not os.path.isdir(self.facts_dir):
+                os.makedirs(self.facts_dir, mode=0o755, exist_ok=True)
+            self._file_problem = None
+            return True
+        except OSError as exc:
+            problem = str(exc)
+            if problem != self._file_problem:
+                self._file_problem = problem
+                self._log(f'facts directory not usable ({problem})')
+            return False
+
+    def _write_file(self, tid):
+        """Rewrite the facts file of an active ticket. A file that was
+        missing although the ticket is active is noted once (F1)."""
+        with self._lock:
+            if tid not in self._active:
+                return
+            facts = self.index.tickets.get(tid)
+            self._rev[tid] = self._rev.get(tid, 0) + 1
+            text = render(
+                facts,
+                STATE_OK if self._loaded_once else STATE_UNAVAILABLE,
+                rev=self._rev[tid], generation=self._generation.get(tid),
+                position=self._position.get(tid, ''),
+                running=self._running.get(tid, False))
+        path = self._facts_path(tid)
+        with self._file_lock:
+            if not self._facts_dir_ok():
+                return
+            missing = (self._rev[tid] > 1 and not os.path.lexists(path))
+            try:
+                wf.write_atomic_path(path, text, mode=0o644)
+            except Exception:  # noqa: BLE001
+                self.counts['file_write_failed'] += 1
+                return
+        if missing:
+            self._queue_job(Job('note', tid, {
+                'topic': TOPIC_FILE_MISSING,
+                'ext': {'ticket': tid}}))
+
+    def _remove_file(self, tid):
+        with self._file_lock:
+            try:
+                if os.path.lexists(self._facts_path(tid)):
+                    wf.remove_path(self._facts_path(tid))
+            except Exception:  # noqa: BLE001
+                self.counts['file_remove_failed'] += 1

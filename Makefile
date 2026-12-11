@@ -217,6 +217,7 @@ test-lib:
 	bash fleet-controller/lib/tests/test-fleet-registry.sh
 	bash fleet-controller/lib/tests/test-fleet-dashboard.sh
 	bash fleet-controller/lib/tests/test-fleet-dashboard-log-unreadable.sh
+	bash fleet-controller/lib/tests/test-fleet-dashboard-control-facts.sh
 	bash fleet-controller/lib/tests/test-fleet-dispatch.sh
 	bash fleet-controller/lib/tests/test-fleet-reconcile.sh
 	bash fleet-controller/lib/tests/test-fleet-feedback.sh
@@ -506,6 +507,8 @@ test-fleetd:
 	python3 -m pytest fleet-controller/fleetd/tests/test_control_facts_off_cycle_trace.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_control_facts_flag.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_terminal_decision.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_facts.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_facts_supervisor.py -v
 	python3 -m pytest ticket-auto-pipeline/skills/ticket-auto/tests/test_dashboard_fleet.py -v
 
 test-planner:

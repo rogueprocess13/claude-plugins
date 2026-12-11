@@ -83,6 +83,10 @@ BLOB_MISMATCH = 'BLOB_MISMATCH'
 FILE_LIMIT = 1024 * 1024
 # The text an operator is shown. A request never carries a cut-off text.
 DISPLAY_LIMIT = 256 * 1024
+# The most bytes an openspec plan may hold when no display is built
+# (`display=False`, a policy record): a bound on memory, not on what a
+# person can read (control-recorded-facts F9).
+PLAN_READ_LIMIT = 16 * 1024 * 1024
 MAX_FILES = 512
 MAX_DEPTH = 8
 BLOBS_DIR = 'blobs'
@@ -443,7 +447,7 @@ _NAME_HIDDEN = re.compile(
     '\u2060-\u206f\ufeff\ufff9-\ufffb]')
 
 
-def _walk(dirfd, prefix, depth, found):
+def _walk(dirfd, prefix, depth, found, total_limit=DISPLAY_LIMIT):
     """Every file under `dirfd`, read once each: (path, bytes) into
     `found`. Anything that is not a directory or a regular file, a name
     that is not plain text, and a tree that is too deep or too large
@@ -469,12 +473,12 @@ def _walk(dirfd, prefix, depth, found):
                 raise _Refused(f'plan directory {path}: too-deep')
             with _Dir(wf.open_child(dirfd, name),
                       f'plan directory {path}') as child:
-                _walk(child, path + '/', depth + 1, found)
+                _walk(child, path + '/', depth + 1, found, total_limit)
         elif stat.S_ISREG(info.st_mode):
             if len(found) >= MAX_FILES:
                 raise _Refused('plan: too-many-files')
             found.append((path, _need(dirfd, name, f'plan file {path}')))
-            if sum(len(data) for _, data in found) > DISPLAY_LIMIT:
+            if sum(len(data) for _, data in found) > total_limit:
                 raise _Refused('plan', CONTENT_TOO_LARGE_TO_SHOW)
         else:
             raise _Refused(f'plan file {path}: ' + (
@@ -503,7 +507,7 @@ def _display(parts):
 
 # ── Schemes read from files ─────────────────────────────────────────────────
 
-def _plan_files(sources):
+def _plan_files(sources, show=True):
     """[(path, bytes as hashed, normalised)] of the plan, sorted by the
     UTF-8 bytes of the whole path (`a.md` is before `a/z`). A directory
     with no file in it gives nothing."""
@@ -518,7 +522,8 @@ def _plan_files(sources):
     found = []
     with _root(sources.change_dir, sources.owner_uid,
                'plan directory') as dirfd:
-        _walk(dirfd, '', 0, found)
+        _walk(dirfd, '', 0, found,
+              DISPLAY_LIMIT if show else PLAN_READ_LIMIT)
     if not found:
         raise _Refused('plan: no-files')
     files = []
@@ -528,10 +533,10 @@ def _plan_files(sources):
     return files
 
 
-def _plan_v1(ticket, sources):
+def _plan_v1(ticket, sources, show=True):
     if not isinstance(sources, PlanSources):
         raise _Refused('plan-v1 needs PlanSources')
-    files = _plan_files(sources)
+    files = _plan_files(sources, show)
     with _root(sources.ticket_dir, sources.owner_uid,
                'ticket directory') as dirfd:
         notes, reason = _read_once(dirfd, NOTES_FILE, where=NOTES_FILE)
@@ -728,7 +733,13 @@ def _compute(ticket, type_, scheme, sources, fetch, show=True):
     else:
         if fetch is not None:
             raise _Refused(f'{scheme}: takes no fetch function')
-        content, blobs, parts = _FILE_SCHEMES[scheme](ticket, sources)
+        reader = _FILE_SCHEMES[scheme]
+        if reader is _plan_v1:
+            # Without a display the walk is bound by memory, not by the
+            # display limit (control-recorded-facts F9).
+            content, blobs, parts = _plan_v1(ticket, sources, show)
+        else:
+            content, blobs, parts = reader(ticket, sources)
     identity = lf.content_id(ticket, type_, scheme, content)
     if not show:
         return Computed(True, OK, '', ticket, type_, scheme, identity,
