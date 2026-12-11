@@ -17,6 +17,14 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## fleet-controller 0.104.0, ticket-auto-pipeline 0.205.0 (2026-12-11) — control-recorded-facts task 8.1: a ratchet on control-run bash reads of worker-written files
+
+No behaviour change. A static test and its baseline only (spec "Bash guard at three seams"; design D13). No new `wz_guard` call.
+
+- `scripts/tests/test-bash-worker-reads.sh` scans the scripts on `scripts/no-eval-source-control.txt` for reads of worker-written files: the pipeline log and other per-ticket logs, `notes.md`, the outbox and the heartbeat log. A read is a reading command (`grep`, `awk`, `sed`, `tail`, `jq`, ...) or an input redirection on a line that names one of them; output redirections, `basename`, comments and heredoc bodies are left out. A text scan of one line at a time, a drift guard, not a security control.
+- `scripts/bash-worker-reads-baseline.tsv` holds the count per file and kind (55 rows today) with a class: `decides` and the phase that closes it (`phase-9`: the decision moves to a control fact; `phase-7`: worker files owned by another user), or `display`. Counts only go down: a higher count fails and names each read's file and line, a lower count fails until the row is lowered, and a row new or higher than `origin/main`'s needs `# allow-growth: <reason>` directly above it. `--counts` and `--lines` print the tree as it is.
+- Registered in the Makefile and in `scripts/select-tests.sh`'s `ANY_PLUGIN` list (the control list spans every plugin).
+
 ## fleet-controller 0.103.0, ticket-auto-pipeline 0.204.0 (2026-12-11) — control-recorded-facts slice 0: frozen flag-off fixtures
 
 No behaviour change. Tests and fixtures only. First slice of Phase 9 of the trusted-control-plane programme (`control-recorded-facts`; flag `FLEET_CONTROL_FACTS`, not built yet, off by default).

@@ -1,0 +1,391 @@
+#!/usr/bin/env bash
+# test-bash-worker-reads.sh — no new read of a worker-written file in a
+# control-run bash script (control-recorded-facts, task 8.1; spec "Bash guard
+# at three seams", design D13).
+#
+# Scope: the scripts on scripts/no-eval-source-control.txt (scripts fleetd
+# starts, and every script they source or run by name).
+#
+# Kinds of worker-written file:
+#   log        the pipeline log, or another per-ticket log a worker writes
+#              (activity, agent and Claude logs): `pipeline.log`, or a
+#              variable named like `$LOG_FILE`, `$log_file`, `$log`,
+#              `$plog`, `$<word>_log`
+#   notes      `notes.md`, or `$notes`, `$notes_file`, `$notes_path`, ...
+#   outbox     `outbox.jsonl`, or `$outbox`, `$outbox_file`, ...
+#   heartbeat  `heartbeat.log`, `-heartbeat`, or `$HB_LOG_FILE`,
+#              `$hb_file`, `$HB_FILE`, `$hb_log_file`, `$hb_log`
+#
+# A line is a read of a kind when, outside a comment and a heredoc body, it
+# names the kind and runs a reading command (grep, awk, sed, cat, tail, head,
+# cut, wc, jq, sort, uniq, tac, a checksum, cmp, diff, python3), or redirects
+# input from the kind (`< "$log"`). An output redirection (`>`, `>>`) is a
+# write and is removed first; `basename` and `dirname` of a path read
+# nothing. One line counts once per kind.
+#
+# scripts/bash-worker-reads-baseline.tsv holds the count per file and kind,
+# with a class:
+#   decides  a decision of control rests on the read; the owner column names
+#            the phase that closes it (phase-7: worker files owned by another
+#            user; phase-9: the decision moves to a control fact)
+#   display  no decision of control rests on it (a message, a report, text
+#            handed to an agent); the owner column is `-`
+# The baseline only shrinks:
+#   - against the tree: a higher count fails and names each read's file and
+#     line; a lower count fails until the row is lowered (or removed at zero)
+#     in the same change;
+#   - against the base ref (BASH_WORKER_READS_BASE, default origin/main): a
+#     row that is new, or higher than the base ref's, needs a line
+#     `# allow-growth: <reason>` directly above it. With no base ref, or no
+#     baseline in it, this half is skipped and says so.
+# A read whose decision moved to a control fact leaves the list: lower or
+# remove its row.
+#
+# The three seams that call `wz_guard` (manifest-read.sh, plog.sh, fleet's
+# pipeline rows) are counted like any other read: the guard checks the last
+# path component only, and bash has no hardened open
+# (fleet-controller/docs/control-trust-debt.md, section 11).
+#
+# Limits. A text scan of one line at a time, not a shell parser: a path held
+# in a variable of another name (`"$f"`, `"$1"`), a read inside a function
+# the file calls with the path as an argument (the callee is counted, if it
+# is on the list), a read in python or awk text of another file, and a read
+# whose command and path sit on different lines are not seen. A drift guard,
+# not a security control.
+#
+# Usage: bash test-bash-worker-reads.sh [--counts | --lines | test_name_filter]
+#   --counts   print `file<TAB>kind<TAB>count` for the tree as it is
+#   --lines    print `file:line: kind: text` for every read found
+set -eo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="${BASH_WORKER_READS_ROOT:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
+BASELINE="${BASH_WORKER_READS_BASELINE:-$ROOT/scripts/bash-worker-reads-baseline.tsv}"
+CONTROL="${BASH_WORKER_READS_CONTROL:-$ROOT/scripts/no-eval-source-control.txt}"
+BASE_REF="${BASH_WORKER_READS_BASE:-origin/main}"
+
+_control_files() {
+  [ -f "$CONTROL" ] || return 0
+  local f
+  while IFS= read -r f; do
+    case "$f" in '' | '#'*) continue ;; esac
+    [ -f "$ROOT/$f" ] && printf '%s\n' "$f"
+  done <"$CONTROL" | LC_ALL=C sort -u
+}
+
+# _scan <count|lines> <file...> — paths relative to ROOT.
+_scan() {
+  local mode="$1"
+  shift
+  [ "$#" -gt 0 ] || return 0
+  (
+    cd "$ROOT" || exit 1
+    LC_ALL=C awk -v mode="$mode" '
+      function hit(kind) {
+        if (seen[kind] == FNR) return
+        seen[kind] = FNR
+        if (mode == "lines") printf "%s:%d: %s: %s\n", FILENAME, FNR, kind, substr(orig, 1, 160)
+        else n[FILENAME "\t" kind]++
+      }
+      function flush(f,   i, k) {
+        if (mode != "count" || f == "") return
+        for (i = 1; i <= NK; i++) {
+          k = f "\t" K[i]
+          if (n[k] > 0) printf "%s\t%d\n", k, n[k]
+        }
+      }
+      BEGIN {
+        NK = split("log notes outbox heartbeat", K, " ")
+        E = "([^A-Za-z0-9_]|$)"
+        RE["log"] = "(pipeline[.]log([\"\047 \t;)]|$)|[$][{]?_?[A-Za-z0-9_]*(LOG_FILE|log_file)" E "|[$][{]?(log|plog|_?[a-z]+_log)" E ")"
+        RE["notes"] = "(notes[.]md|[$][{]?_?[A-Za-z0-9_]*(notes|NOTES)(_file|_FILE|_path|_PATH|_md|_MD)?" E ")"
+        RE["outbox"] = "(outbox[.]jsonl|[$][{]?_?[A-Za-z0-9_]*(outbox|OUTBOX)(_file|_FILE|_path|_PATH)?" E ")"
+        RE["heartbeat"] = "(heartbeat[.]log|-heartbeat|[$][{]?_?[A-Za-z0-9_]*(HB_LOG_FILE|hb_file|HB_FILE|hb_log_file|hb_log)" E ")"
+        RD = "(^|[^A-Za-z0-9_.-])(grep|egrep|fgrep|awk|gawk|sed|cat|tail|head|cut|wc|jq|sort|uniq|tac|md5sum|sha256sum|cksum|cmp|diff|python3)([ \t]|$)"
+      }
+      FNR == 1 { flush(last); last = FILENAME; hd = "" }
+      hd != "" {
+        t = $0
+        if (hdstrip) sub(/^\t+/, "", t)
+        if (t == hd) hd = ""
+        next
+      }
+      /^[ \t]*#/ { next }
+      {
+        orig = $0
+        line = $0
+        # A heredoc body is text: skipped up to its end word.
+        h = line
+        gsub(/<<</, "   ", h)
+        if (match(h, /<<-?[ \t]*["\047\\]?[A-Za-z_][A-Za-z0-9_]*/)) {
+          hd = substr(h, RSTART, RLENGTH)
+          hdstrip = (hd ~ /^<<-/)
+          sub(/^<<-?[ \t]*["\047\\]?/, "", hd)
+        }
+        sub(/[ \t]#[ \t].*$/, "", line)
+        # Writes and path arithmetic read nothing.
+        gsub(/[0-9&]?>>?[ \t]*("[^"]*"|[^ \t;|&)]+)/, " ", line)
+        gsub(/(basename|dirname)[ \t]+("[^"]*"|[^ \t;|&)]+)/, " ", line)
+        isread = (line ~ RD)
+        for (i = 1; i <= NK; i++) {
+          k = K[i]
+          if (isread && line ~ RE[k]) hit(k)
+          else if (match(line, "<[ \t]*\"?" RE[k])) hit(k)
+        }
+      }
+      END { flush(last) }
+    ' "$@"
+  )
+}
+
+_counts() {
+  local files=()
+  mapfile -t files < <(_control_files)
+  _scan count "${files[@]}"
+}
+
+_lines() {
+  local files=()
+  mapfile -t files < <(_control_files)
+  _scan lines "${files[@]}"
+}
+
+_rows() { # the baseline's data rows: path, kind, count, class, owner, reason
+  [ -f "$BASELINE" ] || return 0
+  awk -F'\t' '!/^#/ && NF > 0' "$BASELINE"
+}
+
+case "${1:-}" in
+--counts)
+  _counts
+  exit 0
+  ;;
+--lines)
+  _lines
+  exit 0
+  ;;
+esac
+
+FILTER="${1:-}"
+PASS=0
+FAIL=0
+_run() {
+  local name="$1"
+  shift
+  if [ -n "$FILTER" ] && [[ "$name" != *"$FILTER"* ]]; then return 0; fi
+  if "$@"; then
+    echo "  PASS: $name"
+    PASS=$((PASS + 1))
+  else
+    echo "  FAIL: $name"
+    FAIL=$((FAIL + 1))
+  fi
+}
+
+test_rows_are_well_formed() {
+  [ -f "$BASELINE" ] || {
+    echo "    no baseline at $BASELINE"
+    return 1
+  }
+  local out
+  out=$(awk -F'\t' -v ctl="$CONTROL" '
+    BEGIN { while ((getline l < ctl) > 0) if (l !~ /^#/ && l != "") on[l] = 1 }
+    /^#/ || NF == 0 { next }
+    {
+      w = sprintf("    line %d (%s %s): ", NR, $1, $2)
+      if (NF != 6) { print w "needs 6 tab-separated columns: path, kind, count, class, owner, reason"; next }
+      if ($2 !~ /^(log|notes|outbox|heartbeat)$/) print w "kind must be log, notes, outbox or heartbeat"
+      if ($3 !~ /^[1-9][0-9]*$/) print w "count must be a whole number above 0 (remove a row at 0)"
+      if ($4 == "decides") { if ($5 !~ /^phase-[0-9]+$/) print w "a decides row names its owner phase (phase-N)" }
+      else if ($4 == "display") { if ($5 != "-") print w "a display row has owner -" }
+      else print w "class must be decides or display"
+      if ($6 ~ /^[ \t]*$/) print w "the reason is empty"
+      if (!($1 in on)) print w "the file is not on scripts/no-eval-source-control.txt"
+      if (($1 "\t" $2) in seen) print w "a second row for the same file and kind"
+      seen[$1 "\t" $2] = 1
+    }
+  ' "$BASELINE")
+  [ -z "$out" ] || {
+    printf '%s\n' "$out"
+    return 1
+  }
+}
+
+test_counts_match_the_baseline() {
+  local out
+  out=$(awk -F'\t' '
+    FNR == NR { got[$1 "\t" $2] = $3 + 0; next }
+    /^#/ || NF < 3 { next }
+    { want[$1 "\t" $2] = $3 + 0 }
+    END {
+      for (k in got) {
+        w = (k in want) ? want[k] : 0
+        split(k, p, "\t")
+        if (got[k] > w) printf "HIGH\t%s\t%s\t%d\t%d\n", p[1], p[2], got[k], w
+        else if (got[k] < w) printf "LOW\t%s\t%s\t%d\t%d\n", p[1], p[2], got[k], w
+      }
+      for (k in want) if (!(k in got)) { split(k, p, "\t"); printf "LOW\t%s\t%s\t0\t%d\n", p[1], p[2], want[k] }
+    }
+  ' <(_counts) <(_rows) | LC_ALL=C sort)
+  [ -z "$out" ] && return 0
+  local tag f kind got want
+  while IFS=$'\t' read -r tag f kind got want; do
+    if [ "$tag" = HIGH ]; then
+      echo "    $f: $got read(s) of the $kind file, the baseline allows $want:"
+      _scan lines "$f" | awk -v k="$kind" -F': ' '$2 == k { print "      " $0 }'
+      echo "      Read the fact from control instead, or add the read to"
+      echo "      scripts/bash-worker-reads-baseline.tsv under an '# allow-growth: <reason>' line."
+    else
+      echo "    $f: $got read(s) of the $kind file, the baseline says $want: lower the row (remove it at 0)."
+    fi
+  done <<<"$out"
+  return 1
+}
+
+# The baseline against the base ref's: a new row, or a count above the base
+# ref's, needs `# allow-growth: <reason>` on the line directly above it.
+_base_baseline() {
+  if [ -n "${BASH_WORKER_READS_BASE_FILE:-}" ]; then
+    cat "$BASH_WORKER_READS_BASE_FILE" 2>/dev/null
+    return
+  fi
+  git -C "$ROOT" rev-parse --verify -q "$BASE_REF^{commit}" >/dev/null 2>&1 || return 1
+  git -C "$ROOT" show "$BASE_REF:scripts/bash-worker-reads-baseline.tsv" 2>/dev/null
+}
+
+test_baseline_only_shrinks_against_the_base_ref() {
+  local base out
+  base=$(_base_baseline) || {
+    echo "  SKIP: no baseline at the base ref ($BASE_REF); nothing to compare with"
+    return 0
+  }
+  [ -n "$base" ] || {
+    echo "  SKIP: the base ref's baseline is empty; nothing to compare with"
+    return 0
+  }
+  out=$(awk -F'\t' '
+    FNR == NR { if ($0 !~ /^#/ && NF >= 3) b[$1 "\t" $2] = $3 + 0; next }
+    /^#/ { marked = ($0 ~ /^# allow-growth:[ \t]*[^ \t]/); next }
+    NF < 3 { marked = 0; next }
+    {
+      k = $1 "\t" $2; was = (k in b) ? b[k] : 0
+      if ($3 + 0 > was && !marked) printf "    %s: kind %s is %d here and %d at the base ref.\n", $1, $2, $3, was
+      marked = 0
+    }
+  ' <(printf '%s\n' "$base") "$BASELINE")
+  [ -z "$out" ] || {
+    printf '%s\n' "$out"
+    echo "    The baseline only shrinks. Remove the new read, or put a line"
+    echo "    '# allow-growth: <reason>' directly above the row in"
+    echo "    scripts/bash-worker-reads-baseline.tsv, so the raise shows in review."
+    return 1
+  }
+}
+
+# ── Self-checks of the scanner and the ratchet (real tree only) ─────────────
+_T=""
+_cleanup() { if [ -n "$_T" ]; then rm -rf "$_T"; fi; }
+trap _cleanup EXIT
+
+test_scanner_finds_each_kind() {
+  _T=${_T:-$(mktemp -d)}
+  rm -rf "$_T/s" && mkdir -p "$_T/s/scripts"
+  cat >"$_T/s/scripts/a.sh" <<'EOF'
+x=$(grep -c '|META|outcome|' "$LOG_FILE")
+tail -1 "$log" | cut -d'|' -f2
+while read -r l; do :; done <"$notes"
+grep -A3 '## Complexity' "$dir/notes.md"
+jq -r '.seq' "$outbox"
+grep -c 'loop' "$hb_file"
+awk 'END { print NR }' "${FLEET_PIPELINE_LOG_DIR}/T-1-pipeline.log"
+EOF
+  cat >"$_T/s/scripts/b.sh" <<'EOF'
+# grep '|META|' "$LOG_FILE" in a comment
+echo "x" >>"$LOG_FILE"
+printf '%s\n' "$line" >"$notes"
+tid=$(basename "$log_file" | sed 's/-pipeline.log$//')
+plog_append "$LOG_FILE" "META|x|info|y"
+cat <<MSG
+grep -q x "$LOG_FILE"
+MSG
+[ -f "$LOG_FILE" ] && echo here
+EOF
+  local got want
+  got=$(ROOT="$_T/s" _scan count scripts/a.sh scripts/b.sh)
+  want=$(printf 'scripts/a.sh\tlog\t3\nscripts/a.sh\tnotes\t2\nscripts/a.sh\toutbox\t1\nscripts/a.sh\theartbeat\t1')
+  [ "$got" = "$want" ] || {
+    printf '    got:\n%s\n    want:\n%s\n' "$got" "$want"
+    return 1
+  }
+}
+
+test_a_new_read_fails_and_names_the_line() {
+  _T=${_T:-$(mktemp -d)}
+  rm -rf "$_T/n" && mkdir -p "$_T/n/scripts"
+  printf '%s\n' 'grep -q x "$LOG_FILE"' 'ok=1' 'tail -1 "$LOG_FILE"' >"$_T/n/scripts/c.sh"
+  printf 'scripts/c.sh\n' >"$_T/n/control.txt"
+  printf 'scripts/c.sh\tlog\t1\tdecides\tphase-7\tr\n' >"$_T/n/base.tsv"
+  local out
+  out=$(BASH_WORKER_READS_ROOT="$_T/n" BASH_WORKER_READS_BASELINE="$_T/n/base.tsv" \
+    BASH_WORKER_READS_CONTROL="$_T/n/control.txt" bash "${BASH_SOURCE[0]}" 'counts match' 2>&1) && return 1
+  command grep -q 'scripts/c.sh: 2 read(s) of the log file, the baseline allows 1' <<<"$out" &&
+    command grep -q 'scripts/c.sh:3: log: tail -1' <<<"$out" || {
+    printf '%s\n' "$out"
+    return 1
+  }
+  # A lower count fails until the row is lowered.
+  printf 'scripts/c.sh\tlog\t3\tdecides\tphase-7\tr\n' >"$_T/n/base.tsv"
+  out=$(BASH_WORKER_READS_ROOT="$_T/n" BASH_WORKER_READS_BASELINE="$_T/n/base.tsv" \
+    BASH_WORKER_READS_CONTROL="$_T/n/control.txt" bash "${BASH_SOURCE[0]}" 'counts match' 2>&1) && return 1
+  command grep -q 'lower the row' <<<"$out" || return 1
+  # The right count passes; a malformed row fails.
+  printf 'scripts/c.sh\tlog\t2\tdecides\tphase-7\tr\n' >"$_T/n/base.tsv"
+  BASH_WORKER_READS_ROOT="$_T/n" BASH_WORKER_READS_BASELINE="$_T/n/base.tsv" \
+    BASH_WORKER_READS_CONTROL="$_T/n/control.txt" bash "${BASH_SOURCE[0]}" 'counts match' >/dev/null 2>&1 || return 1
+  printf 'scripts/c.sh\tlog\t2\tdecides\t-\tr\n' >"$_T/n/base.tsv"
+  BASH_WORKER_READS_ROOT="$_T/n" BASH_WORKER_READS_BASELINE="$_T/n/base.tsv" \
+    BASH_WORKER_READS_CONTROL="$_T/n/control.txt" bash "${BASH_SOURCE[0]}" 'well formed' >/dev/null 2>&1 && return 1
+  return 0
+}
+
+_base_case() { # <base rows> <current baseline text> — runs the one test
+  _T=${_T:-$(mktemp -d)}
+  rm -rf "$_T/b" && mkdir -p "$_T/b"
+  printf '%b' "$1" >"$_T/b/base-ref.tsv"
+  printf '%b' "$2" >"$_T/b/base.tsv"
+  BASH_WORKER_READS_ROOT="$_T/b" BASH_WORKER_READS_BASELINE="$_T/b/base.tsv" BASH_WORKER_READS_CONTROL=/dev/null \
+    BASH_WORKER_READS_BASE_FILE="$_T/b/base-ref.tsv" bash "${BASH_SOURCE[0]}" 'only shrinks' 2>&1
+}
+
+test_base_ref_check_needs_allow_growth() {
+  local out base='scripts/a.sh\tlog\t2\tdecides\tphase-7\tr\n'
+  out=$(_base_case "$base" 'scripts/a.sh\tlog\t3\tdecides\tphase-7\tr\n') && return 1
+  command grep -q 'scripts/a.sh: kind log is 3 here and 2 at the base ref' <<<"$out" &&
+    command grep -q "allow-growth: <reason>" <<<"$out" || return 1
+  out=$(_base_case "$base" 'scripts/a.sh\tlog\t2\tdecides\tphase-7\tr\nscripts/b.sh\tnotes\t1\tdisplay\t-\tr\n') && return 1
+  command grep -q 'scripts/b.sh: kind notes is 1 here and 0 at the base ref' <<<"$out" || return 1
+  # A mark with no reason, or not directly above the row, does not count.
+  _base_case "$base" '# allow-growth:\nscripts/a.sh\tlog\t3\tdecides\tphase-7\tr\n' >/dev/null && return 1
+  _base_case "$base" '# allow-growth: moved\n# note\nscripts/a.sh\tlog\t3\tdecides\tphase-7\tr\n' >/dev/null && return 1
+  _base_case "$base" '# allow-growth: a new detector\nscripts/a.sh\tlog\t3\tdecides\tphase-7\tr\n' >/dev/null || return 1
+  _base_case "$base" 'scripts/a.sh\tlog\t1\tdecides\tphase-7\tr\n' >/dev/null || return 1
+  # No base ref at all: a skip that passes.
+  out=$(BASH_WORKER_READS_ROOT="$_T/b" BASH_WORKER_READS_BASELINE="$_T/b/base.tsv" BASH_WORKER_READS_CONTROL=/dev/null \
+    BASH_WORKER_READS_BASE=no-such-ref bash "${BASH_SOURCE[0]}" 'only shrinks' 2>&1) || return 1
+  command grep -q 'SKIP: no baseline at the base ref' <<<"$out"
+}
+
+echo "=== bash reads of worker-written files (control-run scripts) ==="
+_run "baseline rows are well formed" test_rows_are_well_formed
+_run "counts match the baseline" test_counts_match_the_baseline
+_run "the baseline only shrinks against the base ref" test_baseline_only_shrinks_against_the_base_ref
+if [ -z "${BASH_WORKER_READS_ROOT:-}" ]; then
+  _run "scanner finds each kind, and not writes, comments or heredocs" test_scanner_finds_each_kind
+  _run "a new read fails and names the file and line" test_a_new_read_fails_and_names_the_line
+  _run "the base-ref check needs an allow-growth line" test_base_ref_check_needs_allow_growth
+fi
+
+echo ""
+echo "Results: $PASS passed, $FAIL failed"
+[ "$FAIL" -eq 0 ] && exit 0
+exit 1
