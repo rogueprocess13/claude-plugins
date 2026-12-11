@@ -111,7 +111,10 @@ without its record (fleetd stopped between the spawn and the append) gets
 the record at the reap, with `ext.late: true`; so does a worker this fleetd
 adopted at start. The plan id is read at the spawn (`Recorder.spawned`, on
 the main thread), not when the record is appended; a late record reads the
-plan at the reap.
+plan at the reap. A queued `phase-spawn` job keeps only that id; a queued
+`plan-approval` job keeps the plan's copies for the ledger's `blobs/`, at
+most 64 MiB over all queued jobs, past which a job reads the plan when it is
+appended.
 
 **`plan-approval`.** When `gate-check.sh` exits 0 at the entry or reapprove
 gate, fleetd works out whose approval the ticket needs with its own rule,
@@ -131,7 +134,7 @@ in either case.
 - When the gate passed on a policy approval in the manifest and fleetd's
   rule says a person is needed, fleetd appends a `rule-mismatch` note (one
   per gate run) and sends one notice per ticket, gate and plan, posted
-  from the main loop, never from the recorder's thread. In slice 2 that is
+  once a cycle from the main loop, outside the supervisor lock, never from the recorder's thread. In slice 2 that is
   all: no hold.
 - The same plan approved again at the same generation writes nothing new;
   a new epoch has a higher generation and gets its own record.
@@ -195,7 +198,8 @@ this order: `CONTROL_FACTS_V` (`1`), `CONTROL_FACTS_STATE` (`ok`,
 
 fleetd writes it before the first preamble, after each change, and for every
 active ticket at start, and removes it at the terminal it records and when
-a dispatch spawns nothing. `CONTROL_OUTCOMES` and `CONTROL_PRS` hold at most
+a dispatch spawns nothing (unless a later dispatch wrote or found the file
+again meanwhile). `CONTROL_OUTCOMES` and `CONTROL_PRS` hold at most
 512 characters; whole entries are left out at the end, never cut. A file
 found missing while the ticket is active is written again, with a
 `facts-file-missing` note. Workers and helpers get the directory in

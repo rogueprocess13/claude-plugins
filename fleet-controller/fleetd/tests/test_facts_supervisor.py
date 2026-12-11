@@ -190,7 +190,8 @@ class Restarts(unittest.TestCase):
             self.assertNotIn('FLEET_CONTROL_FACTS_DIR', os.environ)
 
     def test_a_rule_mismatch_notice_is_posted_from_the_main_thread(self):
-        # S9: the recorder queues it; `_facts_health` posts it.
+        # S9: the recorder queues it; the main loop posts it, outside the
+        # lock, and the health refresh does not.
         complexity, _script = ct.scenarios()['auto-simple']
         with FactsHarness(complexity) as h:
             h.rec._notices.append((ct.TID, 'text'))
@@ -198,6 +199,8 @@ class Restarts(unittest.TestCase):
             with mock.patch.object(h.sup, '_notify_control',
                                    lambda t, x: posted.append((t, x))):
                 h.sup._facts_health()
+                self.assertEqual(posted, [])
+                h.sup.control_facts_notices()
             self.assertEqual(posted, [(ct.TID, 'text')])
 
 

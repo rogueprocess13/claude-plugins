@@ -942,6 +942,33 @@ class Recording(unittest.TestCase):
         rec.drain_once()
         self.assertIsNotNone(env.facts_file())
 
+    def test_a_forget_before_a_newer_dispatch_keeps_the_file(self):
+        # The race: cycle N writes the file, its preamble defers (forget
+        # queued); cycle N+1 finds the file; the drain then must not
+        # remove it while N+1's preamble runs.
+        env = _Env(self)
+        rec = env.recorder()
+        self.assertTrue(rec.ensure_file(TID))
+        rec.forget(TID)
+        self.assertTrue(rec.ensure_file(TID))
+        rec.drain_once()
+        self.assertIsNotNone(env.facts_file())
+
+    def test_plan_copies_held_in_queued_jobs_are_capped(self):
+        env = _Env(self)
+        rec = env.recorder()
+        rec.first_dispatch(TID, 1, env.obs(
+            [_line('META|autonomy|info|auto')], whole=True))
+        with mock.patch.object(f, 'PLAN_MEMORY_CAP', 0):
+            rec.gate(TID, 'entry-gate', 0, 2, 'STEP_2_5', env.obs())
+            rec._open()
+            rec._apply_all()
+        self.assertEqual(rec.counts['plan_copies_not_kept'], 1)
+        # The job reads the plan at append instead; the record is written.
+        rec.drain_once()
+        self.assertEqual(len(env.policies('plan-approval')), 1)
+        self.assertEqual(rec._plan_held, 0)
+
     def test_long_values_drop_whole_entries(self):
         facts = f.TicketFacts()
         facts.prs = [('owner/repo', 10000 + i) for i in range(60)]

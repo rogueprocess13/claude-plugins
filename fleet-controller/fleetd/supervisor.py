@@ -4932,9 +4932,10 @@ class Supervisor:
         except Exception as exc:  # noqa: BLE001
             self._facts_say('terminal', tid, exc)
 
-    def _facts_health(self):
-        """`GET /health` `control_facts.ledger` and the dashboard's status
-        file (`control-facts-status.json`), flag on only."""
+    def control_facts_notices(self):
+        """Post the recorder's ticket notices (a rule mismatch). Called
+        once per cycle from the main loop, outside the supervisor lock:
+        each is a Slack subprocess. Flag off: nothing. Never raises."""
         if self._facts is None:
             return
         try:
@@ -4942,6 +4943,12 @@ class Supervisor:
                 self._notify_control(tid, text)
         except Exception:  # noqa: BLE001
             pass
+
+    def _facts_health(self):
+        """`GET /health` `control_facts.ledger` and the dashboard's status
+        file (`control-facts-status.json`), flag on only."""
+        if self._facts is None:
+            return
         try:
             health = self._facts.health()
             block = dict(self._health_state.get('control_facts') or {})
@@ -9095,6 +9102,8 @@ class Supervisor:
                 # 5. Shared scripts at the installed version, then detection.
                 self.lib_sync_cycle()
                 self.run_detection_cycle()
+                # Control-facts notices, outside the lock (flag on only).
+                self.control_facts_notices()
 
                 # 6. Cycle boundary: fleetd behind the installed version?
                 if self.version_check_cycle() == 'exit':

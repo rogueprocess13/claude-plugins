@@ -116,6 +116,9 @@ QUESTION_MIN = 12                 # a prefix match needs this many characters
 OUTCOME_LIMIT = 64                # distinct outcome labels kept
 LABEL_LIMIT = 64                  # characters of one outcome label
 PENDING_CAP = 10000               # records kept while the ledger is down
+# Bytes of plan copies held in queued policy jobs. Past it a job keeps no
+# copy and reads the plan when it is appended (as a late job does).
+PLAN_MEMORY_CAP = 64 * 1024 * 1024
 PENDING_READ_LIMIT = 16 * 1024 * 1024
 FACTS_SUFFIX = '.facts'
 FACTS_VERSION = '1'
@@ -829,6 +832,12 @@ class Job:
         # The plan's `content_id.Computed`, taken at the boundary (main
         # thread), or None: computed at append (a late or restored job).
         self.plan = None
+        self.plan_bytes = 0        # bytes of `plan` counted in the cap
+        # A spawn job's plan id read at the spawn (no copies needed: a
+        # `phase-spawn` record stores none). `plan_known` tells None (no
+        # readable plan then) from "not read".
+        self.plan_id = None
+        self.plan_known = False
         self.intent = secrets.token_hex(16)
         self.check = False         # look for the intent before appending
 
@@ -880,6 +889,11 @@ class Recorder:
         # not race fleetd's own notices on the ticket's Slack thread file.
         self._notices = collections.deque()
         self._noticed = set()
+        # ensure_file bumps a ticket's number; a `forget` queued before the
+        # latest ensure_file does nothing (the file must exist before the
+        # next preamble, D7).
+        self._ensure_seq = collections.Counter()
+        self._plan_held = 0
         self._log = log or _log_default
         self._clock = clock or time.time
         self._threaded = threaded
@@ -1013,7 +1027,9 @@ class Recorder:
     def forget(self, tid):
         """The ticket left the queue without a spawn (a deferral, a
         preamble failure): its facts file goes, unless a worker runs."""
-        self._submit({'k': 'forget', 'tid': tid})
+        with self._lock:
+            seq = self._ensure_seq[tid]
+        self._submit({'k': 'forget', 'tid': tid, 'seq': seq})
 
     def ensure_file(self, tid):
         """Write an empty facts file for `tid` when it has none, before the
@@ -1022,6 +1038,8 @@ class Recorder:
         try:
             if not _TICKET.match(tid or ''):
                 return False
+            with self._lock:
+                self._ensure_seq[tid] += 1
             path = self._facts_path(tid)
             if os.path.lexists(path):
                 return True
@@ -1323,9 +1341,31 @@ class Recorder:
             obs['prs'] = whole
         return obs
 
+    def _hold_plan(self, job, computed):
+        """Keep the plan copy taken at the boundary in `job`, within
+        PLAN_MEMORY_CAP; past it the job reads the plan at append."""
+        if computed is None:
+            return
+        size = sum(len(b) for b in (getattr(computed, 'blobs', None)
+                                    or {}).values())
+        with self._lock:
+            if self._plan_held + size > PLAN_MEMORY_CAP:
+                self.counts['plan_copies_not_kept'] += 1
+                return
+            self._plan_held += size
+        job.plan, job.plan_bytes = computed, size
+
+    def _release_plan(self, job):
+        with self._lock:
+            self._plan_held -= job.plan_bytes
+        job.plan, job.plan_bytes = None, 0
+
     def _apply_forget(self, tid, intent):
         with self._lock:
             if self._running.get(tid) or tid not in self._active:
+                return
+            if intent.get('seq') != self._ensure_seq[tid]:
+                # A later dispatch wrote (or found) the file again.
                 return
             self._active.discard(tid)
             self._rev.pop(tid, None)
@@ -1367,7 +1407,10 @@ class Recorder:
             self._active.add(tid)
         job = Job('spawn', tid, {'late': False},
                   spawn=(position, generation))
-        job.plan = intent.get('plan')
+        snap = intent.get('plan')
+        job.plan_known = True
+        job.plan_id = (snap.content_id if snap is not None
+                       and getattr(snap, 'ok', False) else None)
         self._queue_job(job)
         # The step of a sequence sub-step's position, without parsing the
         # format (phase_dispatch.parse_position is its one parser).
@@ -1375,7 +1418,7 @@ class Recorder:
             plan = Job('plan', tid, {
                 'rule': 'plan-changed', 'gen': generation,
                 'pos': position, 'check_only': True})
-            plan.plan = intent.get('plan')
+            self._hold_plan(plan, snap)
             self._queue_job(plan)
 
     def _apply_reap(self, tid, intent):
@@ -1420,7 +1463,7 @@ class Recorder:
             job = Job('plan', tid, {
                 'rule': rule, 'gen': generation, 'pos': position,
                 'check_only': False})
-            job.plan = intent.get('plan')
+            self._hold_plan(job, intent.get('plan'))
             self._queue_job(job)
             return
         manifest = None
@@ -1573,6 +1616,7 @@ class Recorder:
                 with self._lock:
                     if self._jobs and self._jobs[0] is job:
                         self._jobs.popleft()
+                self._release_plan(job)
                 if code == 'done':
                     appended += 1
                     self.counts['appended'] += 1
@@ -1659,7 +1703,10 @@ class Recorder:
 
     def _append_spawn(self, job):
         position, generation = job.spawn
-        _computed, plan_id = self._plan_of(job)
+        if job.plan_known:
+            plan_id = job.plan_id
+        else:
+            _computed, plan_id = self._plan_of(job)
         fetched = {'ticket': job.tid, 'position': position,
                    'plan_id': plan_id}
         ext = {'intent': job.intent}
