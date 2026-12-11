@@ -103,7 +103,7 @@ _scan() {
         RE["heartbeat"] = "(heartbeat[.]log|-heartbeat|[$][{]?_?[A-Za-z0-9_]*(HB_LOG_FILE|hb_file|HB_FILE|hb_log_file|hb_log)" E ")"
         RD = "(^|[^A-Za-z0-9_.-])(grep|egrep|fgrep|awk|gawk|sed|cat|tail|head|cut|wc|jq|sort|uniq|tac|md5sum|sha256sum|cksum|cmp|diff|python3)([ \t]|$)"
       }
-      FNR == 1 { flush(last); last = FILENAME; hd = "" }
+      FNR == 1 { flush(last); last = FILENAME; hd = ""; split("", seen) }
       hd != "" {
         t = $0
         if (hdstrip) sub(/^\t+/, "", t)
@@ -287,6 +287,22 @@ _T=""
 _cleanup() { if [ -n "$_T" ]; then rm -rf "$_T"; fi; }
 trap _cleanup EXIT
 
+# Two files with a read on the same line number: each is counted (the
+# once-per-line mark is per file).
+test_scanner_counts_each_file_on_its_own() {
+  _T=${_T:-$(mktemp -d)}
+  rm -rf "$_T/m" && mkdir -p "$_T/m/scripts"
+  printf '%s\n' 'x=1' 'grep a "$log"' >"$_T/m/scripts/a.sh"
+  printf '%s\n' 'y=1' 'tail -1 "$log"' >"$_T/m/scripts/b.sh"
+  local got want
+  got=$(ROOT="$_T/m" _scan count scripts/a.sh scripts/b.sh)
+  want=$(printf 'scripts/a.sh\tlog\t1\nscripts/b.sh\tlog\t1')
+  [ "$got" = "$want" ] || {
+    printf '    got:\n%s\n    want:\n%s\n' "$got" "$want"
+    return 1
+  }
+}
+
 test_scanner_finds_each_kind() {
   _T=${_T:-$(mktemp -d)}
   rm -rf "$_T/s" && mkdir -p "$_T/s/scripts"
@@ -381,6 +397,7 @@ _run "counts match the baseline" test_counts_match_the_baseline
 _run "the baseline only shrinks against the base ref" test_baseline_only_shrinks_against_the_base_ref
 if [ -z "${BASH_WORKER_READS_ROOT:-}" ]; then
   _run "scanner finds each kind, and not writes, comments or heredocs" test_scanner_finds_each_kind
+  _run "scanner counts each file on its own" test_scanner_counts_each_file_on_its_own
   _run "a new read fails and names the file and line" test_a_new_read_fails_and_names_the_line
   _run "the base-ref check needs an allow-growth line" test_base_ref_check_needs_allow_growth
 fi
