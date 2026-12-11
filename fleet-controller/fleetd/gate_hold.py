@@ -88,6 +88,7 @@ from collections import namedtuple
 from datetime import datetime, timezone
 from pathlib import Path
 
+from fleetd import control_lines as _control_lines
 from fleetd import helper as _helper
 from fleetd import phase_dispatch
 from fleetd import worker_file
@@ -255,7 +256,7 @@ def gate_stop_marker_msg(code, hold_id):
     return msg.replace('|', '/')
 
 
-def _gate_stop_recorded_for_hold(log_file, hold_id, held_at):
+def _gate_stop_recorded_for_hold(log_file, hold_id, held_at, tid=''):
     """Whether the real log already carries this hold's reconcile gate-stop
     marker, written at or after the row's `held_at`. The `held_at` scope
     matters because gate-hold intake mints `hold_id` with attempt 0, so the
@@ -264,6 +265,16 @@ def _gate_stop_recorded_for_hold(log_file, hold_id, held_at):
     if not log_file or not hold_id:
         return False
     needle = f' — hold {hold_id}'
+    # FLEET_CONTROL_FACTS (slice 7): only a stop fleetd recorded for this
+    # hold counts; a marker line a worker wrote does not end the hold. A
+    # hold from before fleetd recorded its lines is read from the log.
+    noted = _control_lines.lines(tid, _control_lines.GATE_STOP)
+    since = _control_lines.since()
+    if noted is not None and since and held_at and held_at >= since:
+        return any(entry.get('hold_id') == hold_id
+                   and entry.get('line', '').endswith(needle)
+                   and (not held_at or entry.get('at', '') >= held_at)
+                   for entry in noted)
     with worker_file.LogLines(log_file) as log:
         for ln in log:
             parts = ln.rstrip('\n').split('|')
@@ -307,7 +318,7 @@ def reconcile_hold(table, tid, ticket_row, log_file, hb_log_file='',
 
     # One-shot gate-stop (#529): this hold already gate-stopped and is
     # waiting on a human. Neither probe again nor write again.
-    if _gate_stop_recorded_for_hold(log_file, hold_id, held_at):
+    if _gate_stop_recorded_for_hold(log_file, hold_id, held_at, tid):
         return GateHoldDecision(
             HOLD, tid, cycle, None, '', position,
             'gate-stop already recorded for this hold; awaiting a human',
@@ -431,11 +442,13 @@ def _reconcile_gate_hold(table, tid, cycle, position, hold_id,
         if not reapprove and _is_gate_fetch_failure_hold(lines):
             attempts = _count_gate_fetch_probe_attempts(log_file) + 1
             if attempts >= gate_fetch_hold_max_attempts():
-                stop_lines = [
-                    f'{_iso_now()}|META|gate-stop|fail|LINEAR_FETCH_FAILED — '
-                    f'unreadable tracker persisted across {attempts} '
-                    f'reconcile probes; retries exhausted']
-                _append(log_file, stop_lines)
+                stop_msg = (f'LINEAR_FETCH_FAILED — unreadable tracker '
+                            f'persisted across {attempts} reconcile probes; '
+                            'retries exhausted')
+                stop_lines = [f'{_iso_now()}|META|gate-stop|fail|{stop_msg}']
+                if _append(log_file, stop_lines):
+                    _control_lines.note(tid, _control_lines.GATE_STOP,
+                                        f'META|gate-stop|fail|{stop_msg}')
                 return GateHoldDecision(
                     GATE_STOP, tid, cycle, exit_code, 'LINEAR_FETCH_FAILED',
                     position,
@@ -1151,5 +1164,6 @@ _RELEASE_PREDICATES = {
 def _append(log_file, lines):
     """Append the gate's lines to the real pipeline log. Fail-soft."""
     if not log_file or not lines:
-        return
-    worker_file.append_line_path(log_file, '\n'.join(lines) + '\n')
+        return False
+    return bool(getattr(worker_file.append_line_path(
+        log_file, '\n'.join(lines) + '\n'), 'ok', False))

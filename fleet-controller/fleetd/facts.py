@@ -58,12 +58,14 @@ from pathlib import Path
 
 try:
     from . import content_id as cid
+    from . import control_lines as cl
     from . import decisions as dc
     from . import ledger as lg
     from . import worker_file as wf
 except ImportError:  # run as a plain script
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
     from fleetd import content_id as cid
+    from fleetd import control_lines as cl
     from fleetd import decisions as dc
     from fleetd import ledger as lg
     from fleetd import worker_file as wf
@@ -77,9 +79,11 @@ TOPIC_PLAN_UNREADABLE = 'plan-unreadable'
 TOPIC_GAP = 'gap'
 TOPIC_FILE_MISSING = 'facts-file-missing'
 TOPIC_APPROVAL_OBSERVED = 'approval-observed'
+TOPIC_LINE = cl.TOPIC              # slice 7: fleetd's own deciding lines
+TOPIC_LINES_START = 'fleetd-lines-start'   # slice 7: from when it records
 NOTE_TOPICS = (TOPIC, TOPIC_TERMINAL, TOPIC_RULE_MISMATCH,
                TOPIC_PLAN_UNREADABLE, TOPIC_GAP, TOPIC_FILE_MISSING,
-               TOPIC_APPROVAL_OBSERVED)
+               TOPIC_LINE, TOPIC_LINES_START, TOPIC_APPROVAL_OBSERVED)
 
 FACT_MODE = 'mode'
 FACT_CLASS = 'class'
@@ -151,6 +155,7 @@ PENDING_CAP = 10000               # records kept while the ledger is down
 # copy and reads the plan when it is appended (as a late job does).
 PLAN_MEMORY_CAP = 64 * 1024 * 1024
 PENDING_READ_LIMIT = 16 * 1024 * 1024
+LINES_KEPT = 2000                 # fleetd-line notes kept per ticket
 FACTS_SUFFIX = '.facts'
 FACTS_VERSION = '1'
 STATE_OK = 'ok'
@@ -551,6 +556,43 @@ def fact_ext_ok(ext):
     return before is None or _value_ok(ext['fact'], before)
 
 
+_ISO = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z\Z')
+_LINE_EXTRA = {'hold_id': lambda v: isinstance(v, str) and 0 < len(v) <= 128
+               and '\n' not in v,
+               'generation': lambda v: _int_ok(v)}
+
+
+def line_ext_ok(ext):
+    """A `fleetd-line` note's `ext` (slice 7): the ticket, the kind, the
+    line without its timestamp, fleetd's ISO time and the optional extra
+    fields. Anything else is skipped and counted, never trusted."""
+    if not isinstance(ext, dict):
+        return False
+    if not (isinstance(ext.get('ticket'), str)
+            and _TICKET.match(ext['ticket'])):
+        return False
+    if ext.get('kind') not in cl.KINDS:
+        return False
+    line = ext.get('line')
+    if (not isinstance(line, str) or not line or len(line) > cl.LINE_LIMIT
+            or '\n' in line or '\r' in line):
+        return False
+    if not (isinstance(ext.get('at'), str) and _ISO.match(ext['at'])):
+        return False
+    for key, check in _LINE_EXTRA.items():
+        if key in ext and not check(ext[key]):
+            return False
+    return True
+
+
+def _line_entry(ext):
+    entry = {'kind': ext['kind'], 'line': ext['line'], 'at': ext['at']}
+    for key in _LINE_EXTRA:
+        if key in ext:
+            entry[key] = ext[key]
+    return entry
+
+
 def terminal_ext_ok(ext):
     return (isinstance(ext, dict)
             and isinstance(ext.get('ticket'), str)
@@ -696,6 +738,8 @@ class FactsIndex:
         self.spawns = {}           # tid -> {(position, generation): plan_id}
         self.last_spawn_gen = {}   # tid -> generation
         self.intents = set()       # intent ids seen in the ledger
+        self.lines = {}            # tid -> [fleetd-line entry], oldest first
+        self.lines_since = None    # ISO time of the latest lines-start note
         self.skipped = 0
         self.records = 0
 
@@ -724,6 +768,20 @@ class FactsIndex:
             elif topic == TOPIC_TERMINAL:
                 if terminal_ext_ok(ext):
                     self.apply_terminal(ext)
+                else:
+                    self.skipped += 1
+            elif topic == TOPIC_LINES_START:
+                at = ext.get('at') if isinstance(ext, dict) else None
+                if isinstance(at, str) and _ISO.match(at):
+                    self.lines_since = at
+                else:
+                    self.skipped += 1
+            elif topic == TOPIC_LINE:
+                if line_ext_ok(ext):
+                    kept = self.lines.setdefault(ext['ticket'], [])
+                    kept.append(_line_entry(ext))
+                    if len(kept) > LINES_KEPT:
+                        del kept[0]
                 else:
                     self.skipped += 1
 
@@ -956,6 +1014,8 @@ class Recorder:
         self._generation = {}      # tid -> generation
         self._rev = {}
         self._active = set()       # tickets with a facts file
+        self._lines = {}           # tid -> fleetd-line entries of this run
+        self._lines_since = None   # see lines_since
         self._file_problem = None
         self.counts = collections.Counter()
 
@@ -1110,6 +1170,51 @@ class Recorder:
         """fleetd recorded the ticket's terminal (`done` or `stopped`)."""
         self._submit({'k': 'terminal', 'tid': tid, 'gen': generation,
                       'outcome': outcome})
+
+    def line_written(self, tid, kind, line, extra=None):
+        """fleetd wrote one of its deciding lines to `tid`'s log (slice 7,
+        `fleetd/control_lines.py`). Kept in memory at once, so the next
+        read sees it; the note is appended off the main loop. Never
+        raises; a line that does not pass `line_ext_ok` is dropped."""
+        try:
+            at = time.strftime('%Y-%m-%dT%H:%M:%SZ',
+                               time.gmtime(self._clock()))
+            ext = {'ticket': tid, 'kind': kind, 'line': line, 'at': at}
+            for key, value in (extra or {}).items():
+                if key in _LINE_EXTRA and value is not None:
+                    ext[key] = value
+            if not line_ext_ok(ext):
+                self.counts['line_refused'] += 1
+                return False
+            with self._lock:
+                kept = self._lines.setdefault(tid, [])
+                kept.append(_line_entry(ext))
+                if len(kept) > LINES_KEPT:
+                    del kept[0]
+            self._queue_job(Job('note', tid, {'topic': TOPIC_LINE,
+                                              'ext': ext}))
+            self._wake.set()
+            return True
+        except Exception:  # noqa: BLE001
+            return False
+
+    def line_notes(self, tid, kind):
+        """fleetd's recorded lines of `kind` for `tid`, oldest first: the
+        ledger's (read once at the first open) and this run's. None until
+        the ledger was read once: the caller then reads the log."""
+        with self._lock:
+            if not self._loaded_once:
+                return None
+            entries = (self.index.lines.get(tid, [])
+                       + self._lines.get(tid, []))
+            return [dict(e) for e in entries if e['kind'] == kind]
+
+    def lines_since(self):
+        """The ISO time from which fleetd records its lines: this start's
+        (one `fleetd-lines-start` note per start). None until the ledger
+        was read once."""
+        with self._lock:
+            return self._lines_since if self._loaded_once else None
 
     def start_tickets(self, tickets):
         """At fleetd's start: `[(tid, store generation, obs)]` or
@@ -1284,6 +1389,15 @@ class Recorder:
                 elif job.data.get('topic') == TOPIC_TERMINAL:
                     index.apply_terminal(ext)
             self.index = index
+            # Every start begins a new recording period: fleetd may have
+            # run with the flag off since the last one, writing lines with
+            # no note. Something older than this start is read from the
+            # log (`control_lines.since`).
+            self._lines_since = time.strftime(
+                '%Y-%m-%dT%H:%M:%SZ', time.gmtime(self._clock()))
+            self._jobs.append(Job('note', '', {
+                'topic': TOPIC_LINES_START,
+                'ext': {'at': self._lines_since}}))
         self._loaded_once = True
         self.state = 'ok'
         self._fault_told = None

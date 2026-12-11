@@ -512,6 +512,7 @@ test-fleetd:
 	python3 -m pytest fleet-controller/fleetd/tests/test_facts.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_facts_supervisor.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_facts_consumers.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_control_lines.py -v
 	python3 -m pytest ticket-auto-pipeline/skills/ticket-auto/tests/test_dashboard_fleet.py -v
 
 test-planner:
