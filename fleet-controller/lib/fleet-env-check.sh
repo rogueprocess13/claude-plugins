@@ -294,6 +294,45 @@ else
   fi
 fi
 
+# ── Control-recorded facts (FLEET_CONTROL_FACTS, control-recorded-facts) ────
+# Off (the default): one `info` row, nothing read. On: every reason fleetd
+# would refuse to start on (fleetd/control_facts_flag.py `refusals`: phase
+# dispatch off, a pipeline below the flag's own minimum in
+# requires-flags.tsv or no such minimum, a stale script root) is a `fail`
+# row and an issue, and the home copy of lib/control-facts.sh is compared
+# with the pipeline's (CONTROL_FACTS_HOME_LIB: `warn` when it differs or is
+# missing, never an issue; the shared-scripts sync repairs it). Not a
+# security boundary: fleetd and its workers are one Linux user.
+_cf_py=""
+if [ -n "$_FEC_SELF_DIR" ] && [ -f "$_FEC_SELF_DIR/../fleetd/control_facts_flag.py" ]; then
+  _cf_py="$_FEC_SELF_DIR/../fleetd/control_facts_flag.py"
+fi
+if [ "${FLEET_CONTROL_FACTS:-false}" != "true" ]; then
+  _var "CONTROL_FACTS" "info" "off" "env" "fleetd records no control facts (FLEET_CONTROL_FACTS=true turns it on; observe only in this version)"
+elif [ -z "$_cf_py" ] || ! command -v python3 &>/dev/null; then
+  _var "CONTROL_FACTS" "warn" "on" "env" "the check did not run (fleetd/control_facts_flag.py or python3 not found); fleetd checks the flag itself at start"
+else
+  _cf_out=$(python3 "$_cf_py" refusals 2>/dev/null) || true
+  if [ -z "$_cf_out" ]; then
+    _var "CONTROL_FACTS" "ok" "on" "env" "phase dispatch on, pipeline at or above the flag's minimum (requires-flags.tsv); not a security boundary (one Linux user)"
+  else
+    while IFS=$'\t' read -r _cf_code _cf_setting _cf_msg; do
+      [ -n "$_cf_code" ] || continue
+      _var "CONTROL_FACTS" "fail" "$_cf_code" "$_cf_setting" "FAIL control-facts: $_cf_msg — fleetd refuses to start"
+      issues=$((issues + 1))
+    done <<<"$_cf_out"
+  fi
+  _cf_home=$(python3 "$_cf_py" home-lib 2>/dev/null) || _cf_home=""
+  _cf_state="${_cf_home%%$'\t'*}"
+  _cf_detail="${_cf_home#*$'\t'}"
+  case "$_cf_state" in
+  ok) _var "CONTROL_FACTS_HOME_LIB" "ok" "ok" "home-copy" "the home copy of lib/control-facts.sh is the pipeline's" ;;
+  not-shipped) _var "CONTROL_FACTS_HOME_LIB" "info" "not-shipped" "home-copy" "$_cf_detail" ;;
+  missing | different) _var "CONTROL_FACTS_HOME_LIB" "warn" "$_cf_state" "home-copy" "$_cf_detail" ;;
+  *) _var "CONTROL_FACTS_HOME_LIB" "warn" "unknown" "home-copy" "${_cf_detail:-the check did not run}" ;;
+  esac
+fi
+
 # ── Script root (FLEET_SCRIPT_ROOT, control-trust-audit) ─────────────────────
 # Unset: one `info` row, nothing changes. Set, usable and complete: an `ok`
 # row, or a `warn` row when a worker could change the folder by its layout

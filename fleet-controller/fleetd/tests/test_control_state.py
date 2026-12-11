@@ -182,11 +182,23 @@ class Catalogue(unittest.TestCase):
             'board-cursor': dict(tid='T-1', board='linear', ext='json',
                                  log_dir='logs'),
             'pidfile': dict(scratch='scratch'),
+            'ledger': {},
+            'ledger-blobs': {},
+            'ledger-pending': {},
+            'facts': {},
+            'control-hold': {},
+            'merge-observations': {},
         }
         self.assertEqual(sorted(samples), cs.kinds())
         for kind, parts in samples.items():
             with self.subTest(kind=kind):
-                name = cs.path(kind, 'st', {}, **parts).name
+                built = cs.path(kind, 'st', {}, **parts)
+                # The name relative to its directory: a kind below a
+                # folder of the state directory (`control-ledger/blobs`)
+                # is listed with that folder.
+                base = {'board-cursor': 'logs', 'pidfile': 'scratch'}.get(
+                    kind, 'st')
+                name = str(built.relative_to(base))
                 self.assertTrue(
                     any(fnmatch.fnmatchcase(name, p) for p in known[kind]),
                     (name, known[kind]))
@@ -354,6 +366,28 @@ class Split(_Sandbox):
             self.root / 'ctl' / 'fleetd.pid')
         self.assertEqual(cs.path('pidfile', None, self.env),
                          self.root / 'ctl' / 'fleetd.pid')
+
+    def test_the_control_facts_kinds_are_in_the_control_root(self):
+        ctl = self.root / 'ctl'
+        for kind, name in (('ledger', 'control-ledger'),
+                           ('ledger-blobs', 'control-ledger/blobs'),
+                           ('ledger-pending', 'ledger-pending.jsonl'),
+                           ('facts', 'ticket-facts'),
+                           ('control-hold', 'control-holds.json'),
+                           ('merge-observations',
+                            'merge-observations.jsonl')):
+            with self.subTest(kind=kind):
+                self.assertEqual(cs.path(kind, self.state, self.env),
+                                 ctl / name)
+                self.assertEqual(cs.path(kind, self.state, {}),
+                                 self.state / name)
+
+    def test_the_ledger_is_not_an_in_use_pattern(self):
+        # Design D10: the migration moves the whole state directory; a
+        # ledger alone does not mark a deployment as in use.
+        self.assertEqual(cs._IN_USE_PATTERNS, (
+            'fleet-*-spawn-queue.jsonl', '*-fence', '*-run.json',
+            '*-last-generation', '*-post-dispatch.json', 'kill-requests'))
 
     def test_the_accepted_copy_is_never_the_hook_record(self):
         record = cs.path('hook-record', self.state, self.env, tid='T-1',

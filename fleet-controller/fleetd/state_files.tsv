@@ -72,6 +72,15 @@ score-export-cursor	score-export-cursor.json.lock	control	state	fleet-script	-	-
 hook-accepted	*-gen*-hook.accepted.json	control	state	fleetd	-	control's copy of an ingested hook record; written only with FLEET_CONTROL_STATE_DIR set (fleetd/exchange.py)
 observer-findings	*-*-findings.jsonl	control-readable	log	fleetd	-	written by the observer sidecar; the store and the dashboard read it
 observer-events	*-*-events.jsonl	control-readable	log	fleetd	-	written by the observer sidecar
+ledger	control-ledger	control	state	fleetd,person	-	the decision ledger directory (control-recorded-facts): decisions-*.jsonl and the writer's .lock; written only with FLEET_CONTROL_FACTS=true, by fleetd and by terminal_decision.py from a person's terminal; moves with the state directory
+ledger	control-ledger.head.json	control	state	fleetd,person	-	the ledger's head file, beside its directory
+ledger	control-ledger.head.json.tmp	control	state	fleetd,person	-	the head's temporary name before the rename
+ledger-blobs	control-ledger/blobs	control	state	fleetd,person	-	stored copies of the bytes a record's content id covers, one file per sha256, mode 0440
+ledger-pending	ledger-pending.jsonl	control	state	fleetd	-	intents fleetd could not append yet; re-derived from the store and index on drain, never trusted (written from slice 2 of control-recorded-facts)
+facts	ticket-facts	control-readable	state	fleetd	-	the directory of per-ticket facts files a worker's scripts read (written from slice 2 of control-recorded-facts)
+facts	ticket-facts/*.facts	control-readable	state	fleetd	-	one per active ticket; removed at the ticket's terminal
+control-hold	control-holds.json	control	state	fleetd	-	tickets paused by a contradiction (written from slice 4 of control-recorded-facts)
+merge-observations	merge-observations.jsonl	control	state	fleet-script	-	merge-poll's observations, control copy (written from slice 5 of control-recorded-facts)
 hook-record	*-gen*-hook.json	exchange	state	worker	one-shot:1048576	the stop-capture record; feeds exit diagnostics and notification text
 stop-file	ticket-auto-*-*-stop	exchange	state	fleetd,fleet-script,worker	-	pinger and watchdog stop files; control creates them, the worker creates and removes them
 bg-ledger	ticket-auto-*-bgpids.txt	exchange	state	worker	-	the worker's own background-process ledger

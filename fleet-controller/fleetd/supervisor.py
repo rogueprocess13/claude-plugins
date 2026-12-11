@@ -106,6 +106,11 @@ except ImportError:  # pragma: no cover - lib sync check unavailable
     _lib_sync_mod = None
 
 try:
+    from fleetd import control_facts_flag as _control_facts_flag
+except ImportError:  # pragma: no cover - run beside the module as a script
+    import control_facts_flag as _control_facts_flag
+
+try:
     from fleetd import gate_hold as _gate_hold_mod
 except ImportError:  # pragma: no cover - gate hold unavailable
     _gate_hold_mod = None
@@ -1147,6 +1152,9 @@ class HealthHandler(http.server.BaseHTTPRequestHandler):
             'installed_version': state.get('installed_version'),
             'version_drift': state.get('version_drift'),
         }
+        # Only with FLEET_CONTROL_FACTS on: the payload is unchanged off.
+        if state.get('control_facts') is not None:
+            payload['control_facts'] = state.get('control_facts')
         self._send_json(200, payload)
 
     def _handle_workers(self):
@@ -4310,6 +4318,10 @@ class Supervisor:
         # Last failure of the per-cycle shared-scripts check that was logged,
         # so a failure that repeats every cycle is one line, not one per cycle.
         self._lib_sync_last_problem = None
+        # FLEET_CONTROL_FACTS, read once here (control-recorded-facts D1).
+        # Off: no health key, no file read, nothing changes.
+        self._control_facts = _control_facts_flag.enabled()
+        self._control_facts_home_lib = None
         # Human-hold intake pass's own cadence (#305) — the CREATE half of
         # the hold lifecycle, tracked independently of the RELEASE half's
         # timer above so either can be retuned without moving the other.
@@ -4617,6 +4629,7 @@ class Supervisor:
         raises: a failure is logged once per distinct failure and the cycle
         goes on.
         """
+        self._control_facts_home_lib_check()
         try:
             if _lib_sync_mod is None:
                 return None
@@ -4650,6 +4663,31 @@ class Supervisor:
             except Exception:  # noqa: BLE001
                 pass
             return 'error'
+
+    def _control_facts_home_lib_check(self):
+        """Flag on only: compare the home copy of `lib/control-facts.sh`
+        with the installed pipeline's, keep the answer for `GET /health`
+        (`control_facts.home_lib`) and print one line when it changes.
+        Never a refusal: the shared-scripts check repairs the copy at its
+        next entry point. Flag off: returns at once. Never raises."""
+        if not getattr(self, '_control_facts', False):
+            return None
+        try:
+            state, detail = _control_facts_flag.home_lib_state()
+            if (state, detail) != self._control_facts_home_lib:
+                self._control_facts_home_lib = (state, detail)
+                if state not in (_control_facts_flag.HOME_OK,
+                                 _control_facts_flag.HOME_NOT_SHIPPED):
+                    print(f"fleetd[{os.getpid()}]: "
+                          f"{_control_facts_flag.HOME_LIB_CODE} {state}: "
+                          f"{detail}", file=sys.stderr)
+            self._health_state['control_facts'] = {
+                'enabled': True,
+                'home_lib': {'state': state, 'detail': detail},
+            }
+            return state
+        except Exception:  # noqa: BLE001 - a health row, never a crash
+            return None
 
     # ── version check (installed-root-resolution, PR B) ──────────────────
 

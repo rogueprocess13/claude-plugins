@@ -1,0 +1,204 @@
+"""A person's decision, recorded from the person's own terminal.
+
+Programme Phase 9 of the trusted control plane (control-recorded-facts,
+design D5 and D8). The ledger's rule layer (`decisions.py`) records a
+decision only when an `authorise` function says yes. This module is the
+one such function that exists: a person at an interactive terminal,
+outside an agent session and outside a fleetd worker. It is the Python
+twin of `ticket-auto-pipeline/lib/human-terminal.sh` and refuses on the
+same three names and on the same missing terminal.
+
+    terminal_check(environ, tty)    None, or why this is not a person
+    confirm(expected, lines)        the typed confirmation: 0, 4 or 6
+    decide(ledger, ...)             request and decision under one lock
+
+Command line (no caller yet; `approve.sh` calls it from slice 3 of the
+change, which also adds how the ledger directory is found):
+
+    python3 fleetd/terminal_decision.py plan-approval --ticket T \\
+        --root LEDGER_DIR --ticket-dir DIR --plan simple-fix|openspec \\
+        [--change-dir DIR]
+
+    Exit 0: recorded (or no ledger directory: nothing done, nothing
+    printed). 4: not a person at a terminal. 1: not recorded (one
+    `TERMINAL_DECISION=failed` line with the code). 2: usage.
+
+**It is not a security boundary.** fleetd, its workers and the person
+are one Linux user. A process that unsets the three names and runs this
+inside its own pseudo-terminal passes the check, and any process can
+write the ledger files by hand. The check makes a bypass a deliberate
+act; it guards against accidents.
+"""
+import argparse
+import os
+import sys
+from pathlib import Path
+
+try:
+    from . import content_id as cid
+    from . import decisions as dc
+    from . import ledger as lg
+except ImportError:  # run as a plain script
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    from fleetd import content_id as cid
+    from fleetd import decisions as dc
+    from fleetd import ledger as lg
+
+#: The names whose presence means an agent session or a fleetd worker
+#: (`human-terminal.sh`, `human_terminal_agent_context`).
+AGENT_NAMES = ('CLAUDE_CODE_SESSION_ID', 'FLEET_WORKER_PID',
+               'FLEET_GENERATION')
+TTY = '/dev/tty'
+#: The operator of every terminal decision. The approver's name is
+#: never copied into the ledger.
+OPERATOR = {'id': 'terminal', 'team': 'local'}
+CHANNEL = dc.TERMINAL_CHANNEL
+PLAN_QUESTION = 'approve-plan'
+PLAN_OPTIONS = ['approve', 'reject']
+
+# Exit codes and results of `confirm`, as `human_terminal_confirm`.
+CONFIRMED = 0
+NO_TERMINAL = 4
+NOT_CONFIRMED = 6
+
+
+def agent_context(environ=None):
+    """The first of `AGENT_NAMES` that is set and not empty, or None."""
+    env = os.environ if environ is None else environ
+    for name in AGENT_NAMES:
+        if env.get(name):
+            return name
+    return None
+
+
+def _open_tty():
+    return os.open(TTY, os.O_RDWR | os.O_NOCTTY | os.O_CLOEXEC)
+
+
+def terminal_present(opener=None):
+    """True when the controlling terminal opens for reading and writing
+    and is a terminal."""
+    try:
+        fd = (opener or _open_tty)()
+    except OSError:
+        return False
+    try:
+        return os.isatty(fd)
+    finally:
+        os.close(fd)
+
+
+def terminal_check(environ=None, opener=None):
+    """None when a person drives this; else one line that says why not.
+    The line names the variable and never its value."""
+    name = agent_context(environ)
+    if name is not None:
+        return (f'refusing in an agent or fleetd-worker context ({name} '
+                f'is set). This is a person\'s decision; run it in your '
+                f'own terminal.')
+    if not terminal_present(opener):
+        return ('no terminal. A person must decide from an interactive '
+                'terminal.')
+    return None
+
+
+def authorise(environ=None, opener=None):
+    """An `authorise` function for `decisions`: yes only for the terminal
+    operator on the terminal channel, and only when `terminal_check`
+    finds a person. The check runs at the moment of the decision."""
+    def check(operator, channel, type_, ticket):
+        return (operator == OPERATOR and channel == CHANNEL
+                and terminal_check(environ, opener) is None)
+    return check
+
+
+def confirm(expected, lines, opener=None):
+    """Show `lines` on the terminal, then ask for `expected` and read one
+    line from the terminal (never stdin). `CONFIRMED` only when the
+    answer, with white space removed, equals `expected`; `NO_TERMINAL`
+    without a terminal; `NOT_CONFIRMED` on any other answer."""
+    if not isinstance(expected, str) or not expected:
+        return NOT_CONFIRMED
+    try:
+        fd = (opener or _open_tty)()
+    except OSError:
+        return NO_TERMINAL
+    try:
+        if not os.isatty(fd):
+            return NO_TERMINAL
+        text = '\n' + ''.join(f'{line}\n' for line in lines)
+        text += f'Type {expected} to confirm (anything else aborts): '
+        os.write(fd, text.encode('utf-8', 'replace'))
+        answer = b''
+        while not answer.endswith(b'\n') and len(answer) < 4096:
+            chunk = os.read(fd, 1)
+            if not chunk:
+                break
+            answer += chunk
+    except OSError:
+        return NO_TERMINAL
+    finally:
+        os.close(fd)
+    typed = ''.join(answer.decode('utf-8', 'replace').split())
+    return CONFIRMED if typed == expected else NOT_CONFIRMED
+
+
+def decide(ledger, ticket, type_, compute, question, options, answer,
+           environ=None, opener=None, generation=None, plan_id=None,
+           position=None, ext=None):
+    """Create the request and record the person's decision under one
+    hold of the ledger's lock (`decisions.request_and_decide`), on the
+    terminal channel. `ext.request_by` is always `terminal`. Returns the
+    `decisions.Outcome`."""
+    extra = dict(ext or {})
+    extra['request_by'] = 'terminal'
+    return dc.request_and_decide(
+        ledger, ticket, type_, compute, question, options, answer,
+        OPERATOR, CHANNEL, authorise(environ, opener),
+        generation=generation, plan_id=plan_id, position=position,
+        ext=extra)
+
+
+def _plan_approval(args, out):
+    problem = terminal_check()
+    if problem is not None:
+        print(f'terminal_decision: {problem}', file=sys.stderr)
+        return NO_TERMINAL
+    root = Path(args.root)
+    if not root.is_dir() or root.is_symlink():
+        return 0  # no ledger directory: nothing to record, nothing said
+    sources = cid.PlanSources(args.ticket_dir, args.plan, args.change_dir)
+    ledger = lg.Ledger(str(root), log=lambda line: None)
+    outcome = decide(
+        ledger, args.ticket, 'plan-approval',
+        lambda: cid.compute(args.ticket, 'plan-approval', 'plan-v1',
+                            sources),
+        PLAN_QUESTION, PLAN_OPTIONS, 'approve')
+    if not outcome.ok:
+        out.write(f'TERMINAL_DECISION=failed\nCODE={outcome.code}\n')
+        return 1
+    out.write(f"TERMINAL_DECISION=recorded\n"
+              f"CONTENT_ID={outcome.record['content_id']}\n")
+    return 0
+
+
+def main(argv=None, out=None):
+    out = out or sys.stdout
+    parser = argparse.ArgumentParser(prog='terminal_decision.py')
+    sub = parser.add_subparsers(dest='command', required=True)
+    plan = sub.add_parser('plan-approval')
+    plan.add_argument('--ticket', required=True)
+    plan.add_argument('--root', required=True)
+    plan.add_argument('--ticket-dir', required=True)
+    plan.add_argument('--plan', required=True,
+                      choices=(cid.PLAN_SIMPLE, cid.PLAN_OPENSPEC))
+    plan.add_argument('--change-dir')
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit as exc:
+        return 2 if exc.code else 0
+    return _plan_approval(args, out)
+
+
+if __name__ == '__main__':
+    sys.exit(main())

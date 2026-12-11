@@ -1,0 +1,15 @@
+# The minimum version of another plugin that one fleet-controller setting
+# needs, read only when that setting is on (control-recorded-facts D1).
+# One line per setting and plugin: <setting><TAB><plugin><TAB><minimum>.
+# Lines that start with "#" are comments.
+#
+# The shared requires.tsv line is not raised for a setting: fleetd reads
+# that line with every setting off (script root, control directory), so
+# raising it would refuse starts that have nothing to do with the setting.
+#
+# FLEET_CONTROL_FACTS: read by fleetd/control_facts_flag.py and
+# fleet-env-check.sh with the flag on. A missing file or line refuses the
+# start (CONTROL_FACTS_PIPELINE_TOO_OLD). Raised by every slice of
+# control-recorded-facts that changes a pipeline script the flag relies on.
+# 0.204.0: slice 1 changes no pipeline script.
+FLEET_CONTROL_FACTS	ticket-auto-pipeline	0.204.0

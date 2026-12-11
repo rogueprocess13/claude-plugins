@@ -13,6 +13,22 @@ is the one place that turns a catalogue kind into a path, for these kinds:
     notify-state   the "already notified" marks of the notifier
     pidfile        fleetd's pidfile
 
+and, for `FLEET_CONTROL_FACTS` (control-recorded-facts; nothing writes
+them with the flag off):
+
+    ledger              the decision ledger directory, `control-ledger`
+                        (its head file, `control-ledger.head.json`, is
+                        beside it)
+    ledger-blobs        the ledger's stored copies, `control-ledger/blobs`
+    ledger-pending      fleetd's pending ledger intents
+    facts               the directory of the per-ticket facts files
+    control-hold        the tickets paused by a contradiction
+    merge-observations  the control copy of merge-poll's observations
+
+These are in the control root in both layouts. The migration of an
+existing deployment (a later phase) moves the whole state directory, the
+ledger with it; `_IN_USE_PATTERNS` does not list them on purpose.
+
 Every other kind keeps its current code and is counted by
 `tests/test_state_files_static.py`.
 
@@ -211,6 +227,17 @@ _KINDS = {
     'board-cursor': ('control', '.{tid}-cursor-{board}.{ext}',
                      '.{tid}-cursor-{board}.{ext}'),
     'pidfile': ('control', 'fleetd.pid', 'fleetd.pid'),
+    # control-recorded-facts (FLEET_CONTROL_FACTS). One name in both
+    # layouts: the control root is the state directory when unsplit.
+    'ledger': ('control', 'control-ledger', 'control-ledger'),
+    'ledger-blobs': ('control', 'control-ledger/blobs',
+                     'control-ledger/blobs'),
+    'ledger-pending': ('control', 'ledger-pending.jsonl',
+                       'ledger-pending.jsonl'),
+    'facts': ('control', 'ticket-facts', 'ticket-facts'),
+    'control-hold': ('control', 'control-holds.json', 'control-holds.json'),
+    'merge-observations': ('control', 'merge-observations.jsonl',
+                           'merge-observations.jsonl'),
 }
 
 # Where each of these kinds is today, when it is not the state directory.
@@ -260,6 +287,9 @@ def path(kind, state_dir=None, environ=None, **parts):
                      layout only)
       pidfile        scratch (the private per-user scratch directory;
                      needed in today's layout only)
+      ledger, ledger-blobs, ledger-pending, facts, control-hold,
+      merge-observations
+                     none
 
     Today's layout: the state directory as given (`log_dir` for the cursor,
     `scratch` for the pidfile) and today's name. Split layout: the kind's

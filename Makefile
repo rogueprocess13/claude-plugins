@@ -502,6 +502,8 @@ test-fleetd:
 	python3 -m pytest fleet-controller/fleetd/tests/test_content_id_compare.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_decisions.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_control_facts_off_cycle_trace.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_control_facts_flag.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_terminal_decision.py -v
 	python3 -m pytest ticket-auto-pipeline/skills/ticket-auto/tests/test_dashboard_fleet.py -v
 
 test-planner:

@@ -1,0 +1,437 @@
+"""`FLEET_CONTROL_FACTS`: the setting, its own minimum, the start checks and
+the home-copy health row (control-recorded-facts tasks 1.5, 1.5b, 1.6).
+
+Flag off: nothing is read, nothing refuses, the health payload has no new
+key, and fleetd imports no ledger module. Flag on: each refusal names the
+setting and never a value. Hermetic: every environment is passed in, and the
+subprocess cases run with a cleaned environment.
+"""
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stderr
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
+
+from fleetd import __main__ as main_mod  # noqa: E402
+from fleetd import control_facts_flag as cf  # noqa: E402
+from fleetd import supervisor as sup_mod  # noqa: E402
+
+FLEET = Path(__file__).resolve().parent.parent.parent
+REPO = FLEET.parent
+MARK = 'zz-marker-value'
+
+
+def on(**extra):
+    env = {'FLEET_CONTROL_FACTS': 'true',
+           'FLEET_PHASE_DISPATCH_ENABLE': 'true'}
+    env.update(extra)
+    return env
+
+
+class _Tmp(unittest.TestCase):
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix='cf-flag-'))
+        self.addCleanup(lambda: subprocess.run(['rm', '-rf', str(self.tmp)]))
+        self.requires = self.tmp / 'requires-flags.tsv'
+        self.write_requires('0.204.0')
+
+    def write_requires(self, minimum, flag=cf.FLAG):
+        self.requires.write_text(
+            '# comment\n' + f'{flag}\tticket-auto-pipeline\t{minimum}\n')
+
+    def root(self, version='0.204.0', facts=True):
+        root = self.tmp / 'root'
+        (root / 'lib').mkdir(parents=True, exist_ok=True)
+        if facts:
+            (root / cf.FACTS_LIB).write_text('# facts\n')
+        if version is not None:
+            (root / cf.VERSION_FILE).write_text(version + '\n')
+        return root
+
+    def refusals(self, env, installed='0.204.0'):
+        return cf.refusals(env, self.requires, lambda: installed)
+
+    def codes(self, env, installed='0.204.0'):
+        return [code for code, _, _ in self.refusals(env, installed)]
+
+
+class Enabled(unittest.TestCase):
+
+    def test_only_true_is_on(self):
+        self.assertTrue(cf.enabled({'FLEET_CONTROL_FACTS': 'true'}))
+        for value in ('', 'false', 'TRUE', '1', 'yes', 'on', ' true'):
+            self.assertFalse(cf.enabled({'FLEET_CONTROL_FACTS': value}), value)
+        self.assertFalse(cf.enabled({}))
+
+    def test_default_reads_the_process_environment(self):
+        with mock.patch.dict(os.environ, {'FLEET_CONTROL_FACTS': 'true'}):
+            self.assertTrue(cf.enabled())
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertFalse(cf.enabled())
+
+
+class FlagOff(_Tmp):
+
+    def test_off_reads_nothing_and_refuses_nothing(self):
+        with mock.patch.object(cf, 'flag_minimum',
+                               side_effect=AssertionError('read')), \
+                mock.patch.object(cf, 'installed_version',
+                                  side_effect=AssertionError('read')):
+            self.assertEqual(cf.refusals({}), [])
+            self.assertEqual(cf.refusals({'FLEET_CONTROL_FACTS': 'false'}), [])
+            self.assertEqual(cf.home_lib_state({}), (cf.HOME_OFF, ''))
+
+    def test_f15_a_raised_flag_minimum_with_the_flag_off_starts(self):
+        # Programme test F15: the flag's minimum above the installed
+        # pipeline, a pre-built script root and a control directory, flag
+        # off: the gate passes and prints nothing.
+        self.write_requires('99.0.0')
+        root = self.root(version='0.204.0', facts=False)
+        env = {'FLEET_SCRIPT_ROOT': str(root),
+               'FLEET_CONTROL_STATE_DIR': str(self.tmp / 'ctl'),
+               'FLEET_PHASE_DISPATCH_ENABLE': 'true'}
+        err = io.StringIO()
+        with redirect_stderr(err):
+            main_mod.control_facts_gate(env, self.requires, lambda: '0.204.0')
+        self.assertEqual(err.getvalue(), '')
+
+    def test_stale_root_with_the_flag_off_is_not_refused(self):
+        root = self.root(version='0.100.0', facts=False)
+        self.assertEqual(self.refusals({'FLEET_SCRIPT_ROOT': str(root)}), [])
+
+    def test_the_shared_requires_line_is_not_raised_by_the_flag(self):
+        # requires.tsv is read with the flag off (script root, control
+        # state); the flag's minimum lives in its own file.
+        shared = (FLEET / 'requires.tsv').read_text()
+        self.assertNotIn(cf.FLAG, shared)
+        self.assertEqual(cf.REQUIRES_FLAGS, FLEET / 'requires-flags.tsv')
+
+
+class FlagOn(_Tmp):
+
+    def test_a_good_start_has_no_refusal(self):
+        self.assertEqual(self.refusals(on()), [])
+
+    def test_phase_dispatch_off_refuses(self):
+        for value in (None, 'false', ''):
+            env = on()
+            if value is None:
+                del env['FLEET_PHASE_DISPATCH_ENABLE']
+            else:
+                env['FLEET_PHASE_DISPATCH_ENABLE'] = value
+            self.assertEqual(self.codes(env), [cf.NEEDS_PHASE_DISPATCH])
+
+    def test_pipeline_below_the_flag_minimum_refuses(self):
+        self.write_requires('0.205.0')
+        found = self.refusals(on(), '0.204.0')
+        self.assertEqual([c for c, _, _ in found], [cf.PIPELINE_TOO_OLD])
+        self.assertIn('0.205.0', found[0][2])
+        self.assertEqual(self.codes(on(), '0.205.0'), [])
+        self.assertEqual(self.codes(on(), '1.0.0'), [])
+
+    def test_pipeline_not_installed_or_unreadable_refuses(self):
+        for have in (None, '', 'garbage', '1.2'):
+            self.assertEqual(self.codes(on(), have), [cf.PIPELINE_TOO_OLD],
+                             have)
+
+    def test_a_missing_requires_file_refuses(self):
+        self.requires.unlink()
+        found = self.refusals(on())
+        self.assertEqual([c for c, _, _ in found], [cf.PIPELINE_TOO_OLD])
+        self.assertIn('no minimum', found[0][2])
+
+    def test_a_requires_file_that_is_a_link_refuses(self):
+        target = self.tmp / 'elsewhere.tsv'
+        target.write_text(self.requires.read_text())
+        self.requires.unlink()
+        self.requires.symlink_to(target)
+        self.assertEqual(self.codes(on()), [cf.PIPELINE_TOO_OLD])
+
+    def test_an_unparsable_requires_file_refuses(self):
+        cases = ['', '# only a comment\n',
+                 f'{cf.FLAG}\tticket-auto-pipeline\n',
+                 f'{cf.FLAG}\tticket-auto-pipeline\tnext\n',
+                 f'{cf.FLAG}\tticket-planner\t0.1.0\n',
+                 'OTHER_FLAG\tticket-auto-pipeline\t0.1.0\n',
+                 f'{cf.FLAG} ticket-auto-pipeline 0.1.0\n']
+        for text in cases:
+            self.requires.write_text(text)
+            self.assertEqual(self.codes(on()), [cf.PIPELINE_TOO_OLD],
+                             repr(text))
+
+    def test_an_unreadable_requires_file_refuses(self):
+        self.requires.chmod(0)
+        self.addCleanup(self.requires.chmod, 0o600)
+        if os.access(self.requires, os.R_OK):
+            self.skipTest('running as a user who reads anything')
+        self.assertEqual(self.codes(on()), [cf.PIPELINE_TOO_OLD])
+
+    def test_the_last_line_for_the_flag_wins(self):
+        self.requires.write_text(
+            f'{cf.FLAG}\tticket-auto-pipeline\t9.0.0\n'
+            f'{cf.FLAG}\tticket-auto-pipeline\t0.1.0\n')
+        self.assertEqual(self.codes(on()), [])
+
+    def test_a_check_that_raises_is_a_refusal(self):
+        with mock.patch.object(cf, 'flag_minimum',
+                               side_effect=RuntimeError(MARK)):
+            found = self.refusals(on())
+        self.assertEqual([c for c, _, _ in found], [cf.PIPELINE_TOO_OLD])
+        self.assertNotIn(MARK, found[0][2])
+
+    def test_messages_never_hold_a_setting_value(self):
+        root = self.tmp / MARK
+        root.mkdir()
+        env = on(FLEET_SCRIPT_ROOT=str(root))
+        del env['FLEET_PHASE_DISPATCH_ENABLE']
+        found = self.refusals(env, None)
+        self.assertEqual(len(found), 3)
+        for _, setting, message in found:
+            self.assertNotIn(MARK, message)
+            self.assertIn(setting, (cf.FLAG, 'FLEET_SCRIPT_ROOT'))
+
+
+class StaleRoot(_Tmp):
+    """CONTROL_FACTS_ROOT_STALE, flag on; the same roots with the flag off
+    are covered by `FlagOff`."""
+
+    def test_a_current_root_passes(self):
+        root = self.root('0.204.0')
+        self.assertEqual(self.codes(on(FLEET_SCRIPT_ROOT=str(root))), [])
+        root = self.root('0.300.0')
+        self.assertEqual(self.codes(on(FLEET_SCRIPT_ROOT=str(root))), [])
+
+    def test_a_root_without_the_facts_lib_is_stale(self):
+        root = self.root('0.204.0', facts=False)
+        found = self.refusals(on(FLEET_SCRIPT_ROOT=str(root)))
+        self.assertEqual([c for c, _, _ in found], [cf.ROOT_STALE])
+        self.assertEqual(found[0][1], 'FLEET_SCRIPT_ROOT')
+        self.assertIn(cf.FACTS_LIB, found[0][2])
+
+    def test_a_facts_lib_that_is_a_link_is_stale(self):
+        root = self.root('0.204.0', facts=False)
+        (root / cf.FACTS_LIB).symlink_to(self.requires)
+        self.assertEqual(self.codes(on(FLEET_SCRIPT_ROOT=str(root))),
+                         [cf.ROOT_STALE])
+
+    def test_an_old_or_unknown_root_version_is_stale(self):
+        for version in ('0.203.0', None, 'garbage', ''):
+            root = self.root(version)
+            if version is None and (root / cf.VERSION_FILE).exists():
+                (root / cf.VERSION_FILE).unlink()
+            self.assertEqual(self.codes(on(FLEET_SCRIPT_ROOT=str(root))),
+                             [cf.ROOT_STALE], version)
+
+    def test_no_minimum_and_a_root_gives_both_refusals(self):
+        self.requires.unlink()
+        root = self.root('0.204.0')
+        self.assertEqual(self.codes(on(FLEET_SCRIPT_ROOT=str(root))),
+                         [cf.PIPELINE_TOO_OLD, cf.ROOT_STALE])
+
+    def test_no_script_root_is_never_stale(self):
+        self.assertEqual(self.codes(on(FLEET_SCRIPT_ROOT='')), [])
+
+
+class Gate(_Tmp):
+
+    def test_the_gate_prints_one_line_per_refusal_and_exits_1(self):
+        env = on()
+        del env['FLEET_PHASE_DISPATCH_ENABLE']
+        self.requires.unlink()
+        err = io.StringIO()
+        with redirect_stderr(err), self.assertRaises(SystemExit) as done:
+            main_mod.control_facts_gate(env, self.requires, lambda: '0.204.0')
+        self.assertEqual(done.exception.code, 1)
+        lines = err.getvalue().splitlines()
+        self.assertEqual(len(lines), 2)
+        self.assertIn(cf.NEEDS_PHASE_DISPATCH, lines[0])
+        self.assertIn(cf.PIPELINE_TOO_OLD, lines[1])
+        for line in lines:
+            self.assertTrue(line.startswith('fleetd: CONTROL_FACTS_'))
+
+    def test_the_gate_runs_before_the_supervisor(self):
+        text = (FLEET / 'fleetd' / '__main__.py').read_text()
+        order = [text.index('    script_root_gate()\n    control_facts_gate()'),
+                 text.index('state_dir = control_state_gate(state_dir)')]
+        self.assertEqual(order, sorted(order))
+
+
+class HomeLib(_Tmp):
+
+    def setUp(self):
+        super().setUp()
+        self.pipeline = self.tmp / 'pipeline'
+        (self.pipeline / 'lib').mkdir(parents=True)
+        self.home = self.tmp / 'home'
+        (self.home / cf.HOME_LIB).parent.mkdir(parents=True)
+
+    def state(self):
+        return cf.home_lib_state(on(), home=self.home,
+                                 pipeline=self.pipeline)[0]
+
+    def test_not_shipped_yet(self):
+        self.assertEqual(self.state(), cf.HOME_NOT_SHIPPED)
+
+    def test_missing_different_and_ok(self):
+        (self.pipeline / cf.FACTS_LIB).write_text('a\n')
+        self.assertEqual(self.state(), cf.HOME_MISSING)
+        (self.home / cf.HOME_LIB).write_text('b\n')
+        self.assertEqual(self.state(), cf.HOME_DIFFERENT)
+        (self.home / cf.HOME_LIB).write_text('a\n')
+        self.assertEqual(self.state(), cf.HOME_OK)
+
+    def test_a_home_copy_that_is_a_link_is_different(self):
+        (self.pipeline / cf.FACTS_LIB).write_text('a\n')
+        (self.home / cf.HOME_LIB).symlink_to(self.pipeline / cf.FACTS_LIB)
+        self.assertEqual(self.state(), cf.HOME_DIFFERENT)
+
+    def test_no_pipeline_folder_is_unknown(self):
+        with mock.patch.object(cf, 'installed_root', return_value=None):
+            state, _ = cf.home_lib_state(on(), home=self.home)
+        self.assertEqual(state, cf.HOME_UNKNOWN)
+
+    def test_never_raises(self):
+        with mock.patch.object(cf, 'installed_root',
+                               side_effect=RuntimeError(MARK)):
+            state, detail = cf.home_lib_state(on(), home=self.home)
+        self.assertEqual(state, cf.HOME_UNKNOWN)
+        self.assertNotIn(MARK, detail)
+
+
+class Health(unittest.TestCase):
+
+    def sup(self, tmp):
+        state = Path(tmp) / 'state'
+        state.mkdir()
+        return sup_mod.Supervisor(state_dir=str(state),
+                                  pidfile=str(Path(tmp) / 'test.pid'), port=0)
+
+    def test_flag_off_adds_no_health_key_and_reads_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.dict(os.environ, {'FLEET_CONTROL_FACTS': 'false'}):
+            sup = self.sup(tmp)
+            with mock.patch.object(cf, 'home_lib_state',
+                                   side_effect=AssertionError('read')):
+                self.assertIsNone(sup._control_facts_home_lib_check())
+            self.assertNotIn('control_facts', sup._health_state)
+
+    def test_flag_on_records_the_row_and_prints_once(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.dict(os.environ, {'FLEET_CONTROL_FACTS': 'true'}):
+            sup = self.sup(tmp)
+            err = io.StringIO()
+            with mock.patch.object(cf, 'home_lib_state',
+                                   return_value=(cf.HOME_DIFFERENT, 'x')), \
+                    redirect_stderr(err):
+                for _ in range(3):
+                    sup._control_facts_home_lib_check()
+            self.assertEqual(err.getvalue().count(cf.HOME_LIB_CODE), 1)
+            self.assertEqual(sup._health_state['control_facts'], {
+                'enabled': True,
+                'home_lib': {'state': cf.HOME_DIFFERENT, 'detail': 'x'}})
+
+    def test_the_health_payload_names_the_key_only_when_present(self):
+        text = (FLEET / 'fleetd' / 'supervisor.py').read_text()
+        self.assertIn("if state.get('control_facts') is not None:", text)
+
+
+def _clean_env(**extra):
+    env = {'PATH': '/usr/bin:/bin', 'HOME': tempfile.mkdtemp(prefix='cf-h-'),
+           'CI': 'true'}
+    env.update(extra)
+    return env
+
+
+class Cli(unittest.TestCase):
+    SCRIPT = FLEET / 'fleetd' / 'control_facts_flag.py'
+
+    def run_cli(self, *args, **env):
+        return subprocess.run([sys.executable, str(self.SCRIPT), *args],
+                              capture_output=True, text=True,
+                              env=_clean_env(**env), timeout=60)
+
+    def test_off_prints_nothing(self):
+        done = self.run_cli('refusals')
+        self.assertEqual((done.returncode, done.stdout), (0, ''))
+        done = self.run_cli('home-lib')
+        self.assertEqual(done.stdout, 'off\t\n')
+
+    def test_on_without_phase_dispatch_prints_tab_rows(self):
+        done = self.run_cli('refusals', FLEET_CONTROL_FACTS='true')
+        self.assertEqual(done.returncode, 1)
+        rows = [line.split('\t') for line in done.stdout.splitlines()]
+        self.assertIn(cf.NEEDS_PHASE_DISPATCH, [row[0] for row in rows])
+        for row in rows:
+            self.assertEqual(len(row), 3)
+
+    def test_usage(self):
+        self.assertEqual(self.run_cli().returncode, 2)
+
+
+class EnvCheckRows(unittest.TestCase):
+    """The env check prints one CONTROL_FACTS row with the flag off and the
+    refusal rows plus a home-copy row with it on."""
+
+    def run_check(self, **env):
+        project = Path(tempfile.mkdtemp(prefix='cf-proj-'))
+        done = subprocess.run(
+            ['bash', str(FLEET / 'lib' / 'fleet-env-check.sh'), str(project)],
+            capture_output=True, text=True, timeout=120,
+            env=_clean_env(TICKET_LIB_SYNC_CHECK='off', **env))
+        return [line for line in done.stdout.splitlines()
+                if line.startswith('CONTROL_FACTS')]
+
+    def test_off_is_one_info_row(self):
+        rows = self.run_check()
+        self.assertEqual(len(rows), 1)
+        self.assertTrue(rows[0].startswith('CONTROL_FACTS|info|off|'), rows)
+
+    def test_on_shows_fail_rows_and_the_home_row(self):
+        rows = self.run_check(FLEET_CONTROL_FACTS='true')
+        self.assertTrue(any(row.startswith(
+            f'CONTROL_FACTS|fail|{cf.NEEDS_PHASE_DISPATCH}|') for row in rows),
+            rows)
+        self.assertEqual(len([r for r in rows
+                              if r.startswith('CONTROL_FACTS_HOME_LIB|')]), 1)
+
+
+class FlagOffImportsNoLedger(unittest.TestCase):
+    """Task 1.6: fleetd's entry modules with the flag off load no ledger
+    module, in a fresh interpreter with a cleaned environment."""
+
+    LEDGER = ('fleetd.ledger', 'fleetd.ledger_format', 'fleetd.content_id',
+              'fleetd.decisions', 'fleetd.terminal_decision')
+
+    def test_no_ledger_module_is_loaded(self):
+        code = ('import sys; sys.path.insert(0, %r)\n'
+                'import fleetd.__main__, fleetd.supervisor\n'
+                'names = %r\n'
+                'print(",".join(n for n in names if n in sys.modules))\n'
+                % (str(FLEET), self.LEDGER))
+        done = subprocess.run([sys.executable, '-c', code],
+                              capture_output=True, text=True, timeout=120,
+                              env=_clean_env(FLEET_CONTROL_FACTS='false'))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.stdout.strip(), '')
+
+
+class RequiresFlagsFile(unittest.TestCase):
+
+    def test_the_shipped_file_names_the_flag(self):
+        minimum, why = cf.flag_minimum()
+        self.assertIsNone(why)
+        version = json.loads((REPO / 'ticket-auto-pipeline' / '.claude-plugin'
+                              / 'plugin.json').read_text())['version']
+        self.assertLessEqual(cf._version(minimum), cf._version(version))
+
+
+if __name__ == '__main__':
+    unittest.main()
