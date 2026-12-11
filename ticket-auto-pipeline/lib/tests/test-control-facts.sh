@@ -188,9 +188,9 @@ test_autonomy_control_mode_only_tightens() {
   printf '2026|META|autonomy|info|semi-auto\n' >"$log"
   _facts "$d/f" T-7 CONTROL_MODE=auto
   [ "$(FLEET_CONTROL_FACTS_DIR="$d/f" _eff "$CFF_LIB_DIR" "$log")" = semi-auto ] || return 1
-  # TICKET_ID wins over the log's name.
+  # The ticket is the log's: TICKET_ID is not read.
   _facts "$d/f" T-8 CONTROL_MODE=manual
-  [ "$(TICKET_ID=T-8 FLEET_CONTROL_FACTS_DIR="$d/f" _eff "$CFF_LIB_DIR" "$log")" = manual ]
+  [ "$(TICKET_ID=T-8 FLEET_CONTROL_FACTS_DIR="$d/f" _eff "$CFF_LIB_DIR" "$log")" = semi-auto ]
 }
 
 test_autonomy_missing_file_is_the_log_plus_one_line() {

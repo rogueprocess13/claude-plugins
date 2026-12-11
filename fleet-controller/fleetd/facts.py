@@ -125,13 +125,17 @@ OUTCOME_STOPPED = 'stopped'
 
 
 def past_gate(position):
-    """Whether a position (the store's form, `STEP_5#1` for a sequence
-    sub-step) is past the entry gate: STEP_4*, STEP_5*, STEP_6,
+    """Whether a position (the store's form, with a sub-step index for a
+    sequence step; `phase_dispatch.parse_position`) is past the entry gate: STEP_4*, STEP_5*, STEP_6,
     PR_ITERATE. The twin of `control_facts_past_gate` in
     ticket-auto-pipeline/lib/control-facts.sh."""
     if not isinstance(position, str):
         return False
-    step = position.split('#', 1)[0]
+    try:
+        from . import phase_dispatch as _pd
+    except ImportError:  # loaded as a plain module
+        from fleetd import phase_dispatch as _pd
+    step, _index = _pd.parse_position(position)
     return (step in ('STEP_4', 'STEP_5', 'STEP_6', 'PR_ITERATE')
             or step.startswith('STEP_4_') or step.startswith('STEP_5_'))
 

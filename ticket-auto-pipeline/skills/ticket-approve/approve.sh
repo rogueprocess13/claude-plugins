@@ -443,7 +443,7 @@ _reading_lines() {
 # made now is recorded by nothing (control-recorded-facts D3).
 if [ "$CF_LIVE" = "true" ] && { [ "$ALREADY_APPROVED" != "true" ] || [ "$NEEDS_INFO_SET" = "true" ]; } &&
   FLEET_CONTROL_FACTS_DIR="$CF_ROOT/ticket-facts" control_facts_load "$TICKET_ID" &&
-  [ "${CONTROL_WORKER_RUNNING:-0}" = "1" ]; then
+  [ "$CONTROL_WORKER_RUNNING" = "1" ]; then
   echo "ticket-approve: a worker of $TICKET_ID is running; run approve.sh again after it finishes. Nothing was recorded." >&2
   exit 9
 fi

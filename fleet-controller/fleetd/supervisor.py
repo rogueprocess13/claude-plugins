@@ -4830,8 +4830,10 @@ class Supervisor:
         path, start = switch
         self._facts_switch = None
         try:
-            with open(path, encoding='ascii', errors='replace') as handle:
-                text = handle.read(256)
+            read = _worker_file.read_one_shot_path(path, limit=256)
+            if not read.ok:
+                return
+            text = read.data.decode('ascii', 'replace')
             # Only our own file: a newer fleetd may have written its own.
             if (f'FLEETD_PID={os.getpid()}\n' in text
                     and f'FLEETD_START={start}\n' in text):
