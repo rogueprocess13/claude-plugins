@@ -612,17 +612,31 @@ def _review_terminal(log_file, tid=''):
     """Fields 4+ of the last PR-REVIEW terminal line (`done|OK ...`), or ''.
 
     FLEET_CONTROL_FACTS (slice 7): the last review terminal fleetd itself
-    wrote and recorded, never a line only the log holds; none is ''
-    (PR_REVIEW_NOT_OK, the merge waits for a person)."""
+    wrote and recorded; none is '' (PR_REVIEW_NOT_OK, the merge waits for a
+    person). Stricter only: a recorded `done|OK` counts only when the log's
+    last review terminal is `done|OK` too, so a newer review the notes do
+    not hold (the manual router, a fleetd with the flag off) still stops
+    the merge."""
     if not tid and _control_lines.installed():
         return ''
     noted = _control_lines.lines(tid, _control_lines.STEP_RESULT)
-    if noted is not None:
-        for entry in reversed(noted):
-            line = _control_lines.as_log_line(entry)
-            if _REVIEW_TERMINAL_RE.match(line):
-                return '|'.join(line.split('|')[3:])
-        return ''
+    if noted is None:
+        return _review_terminal_of_log(log_file)
+    recorded = ''
+    for entry in reversed(noted):
+        line = _control_lines.as_log_line(entry)
+        if _REVIEW_TERMINAL_RE.match(line):
+            recorded = '|'.join(line.split('|')[3:])
+            break
+    if recorded.startswith('done|OK'):
+        logged = _review_terminal_of_log(log_file)
+        if not logged.startswith('done|OK'):
+            return logged
+    return recorded
+
+
+def _review_terminal_of_log(log_file):
+    """Fields 4+ of the log's last PR-REVIEW terminal line, or ''."""
     text = _log_text(log_file)
     if text is None:
         return ''

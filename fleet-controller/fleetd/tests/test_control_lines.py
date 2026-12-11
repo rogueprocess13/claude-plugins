@@ -175,12 +175,17 @@ class Recorder(unittest.TestCase):
             self.assertIsNone(again.lines_since())
             again.start()
             again.drain_once()
-            # The first start's time, kept in the ledger.
-            self.assertEqual(again.lines_since(), since)
+            # Each start begins a new period (the flag may have been off
+            # in between): a second lines-start note, a later or equal time.
+            self.assertGreaterEqual(again.lines_since(), since)
             stops = again.line_notes(TID, cl.GATE_STOP)
             self.assertEqual([(e['line'], e['hold_id']) for e in stops],
                              [('META|gate-stop|fail|X — hold h1', 'h1')])
             again.stop()
+            starts = [r for r in lg.scan(os.path.join(root, 'ledger')).records
+                      if r['kind'] == 'note'
+                      and r['topic'] == 'fleetd-lines-start']
+            self.assertEqual(len(starts), 2)
 
     def test_malformed_line_is_refused_and_skipped_on_read(self):
         from fleetd import facts
@@ -225,6 +230,27 @@ class ReviewTerminalReader(unittest.TestCase):
                         'PR-REVIEW|pr-review|done|WARN — agent claimed WARN')
                 self.assertEqual(orchestration._review_terminal(log, TID),
                                  'done|WARN — agent claimed WARN')
+
+    def test_newer_review_outside_the_notes_stops_the_merge(self):
+        # Review finding: an old recorded OK, then a newer BLOCK written to
+        # the log only (manual router, or fleetd with the flag off).
+        with tempfile.TemporaryDirectory() as tmp:
+            log = _log(tmp, 'T|PR-REVIEW|pr-review|done|OK — agent claimed PASS',
+                       'T|PR-REVIEW|pr-review|done|BLOCK — later review')
+            with Installed(Store()):
+                cl.note(TID, cl.STEP_RESULT,
+                        'PR-REVIEW|pr-review|done|OK — agent claimed PASS')
+                self.assertEqual(orchestration._review_terminal(log, TID),
+                                 'done|BLOCK — later review')
+            log = _log(tmp, 'T|PR-REVIEW|pr-review|done|OK — x')
+            with Installed(Store()):
+                cl.note(TID, cl.STEP_RESULT, 'PR-REVIEW|pr-review|done|OK — x')
+                self.assertEqual(orchestration._review_terminal(log, TID),
+                                 'done|OK — x')
+            log = _log(tmp)
+            with Installed(Store()):
+                cl.note(TID, cl.STEP_RESULT, 'PR-REVIEW|pr-review|done|OK — x')
+                self.assertEqual(orchestration._review_terminal(log, TID), '')
 
     def test_no_tid_with_notes_on_is_not_ok(self):
         with tempfile.TemporaryDirectory() as tmp:

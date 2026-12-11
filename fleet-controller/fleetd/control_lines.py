@@ -89,10 +89,11 @@ def lines(tid, kind):
 
 
 def since():
-    """fleetd's ISO time from which it records its lines (the first start
-    with this slice, kept in the ledger), or None. Something older than
-    this, such as a hold created before, was never recorded: a reader then
-    reads the log for it as before. Never raises."""
+    """fleetd's ISO time from which it records its lines without a gap
+    (this start of fleetd), or None. Something older than this, such as a
+    hold created before, may have no note (fleetd may have run with the
+    flag off): a reader then reads the log for it as before. Never
+    raises."""
     if _since is None:
         return None
     try:

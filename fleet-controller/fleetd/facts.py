@@ -704,7 +704,7 @@ class FactsIndex:
         self.last_spawn_gen = {}   # tid -> generation
         self.intents = set()       # intent ids seen in the ledger
         self.lines = {}            # tid -> [fleetd-line entry], oldest first
-        self.lines_since = None    # ISO time of the first lines-start note
+        self.lines_since = None    # ISO time of the latest lines-start note
         self.skipped = 0
         self.records = 0
 
@@ -738,8 +738,7 @@ class FactsIndex:
             elif topic == TOPIC_LINES_START:
                 at = ext.get('at') if isinstance(ext, dict) else None
                 if isinstance(at, str) and _ISO.match(at):
-                    if self.lines_since is None:
-                        self.lines_since = at
+                    self.lines_since = at
                 else:
                     self.skipped += 1
             elif topic == TOPIC_LINE:
@@ -1115,9 +1114,9 @@ class Recorder:
             return [dict(e) for e in entries if e['kind'] == kind]
 
     def lines_since(self):
-        """The ISO time from which fleetd records its lines: the first
-        `fleetd-lines-start` note, or this start's when there is none.
-        None until the ledger was read once."""
+        """The ISO time from which fleetd records its lines: this start's
+        (one `fleetd-lines-start` note per start). None until the ledger
+        was read once."""
         with self._lock:
             return self._lines_since if self._loaded_once else None
 
@@ -1270,14 +1269,15 @@ class Recorder:
                 elif job.data.get('topic') == TOPIC_TERMINAL:
                     index.apply_terminal(ext)
             self.index = index
-            self._lines_since = index.lines_since
-            if self._lines_since is None:
-                # The first start that records lines: from now on.
-                self._lines_since = time.strftime(
-                    '%Y-%m-%dT%H:%M:%SZ', time.gmtime(self._clock()))
-                self._jobs.append(Job('note', '', {
-                    'topic': TOPIC_LINES_START,
-                    'ext': {'at': self._lines_since}}))
+            # Every start begins a new recording period: fleetd may have
+            # run with the flag off since the last one, writing lines with
+            # no note. Something older than this start is read from the
+            # log (`control_lines.since`).
+            self._lines_since = time.strftime(
+                '%Y-%m-%dT%H:%M:%SZ', time.gmtime(self._clock()))
+            self._jobs.append(Job('note', '', {
+                'topic': TOPIC_LINES_START,
+                'ext': {'at': self._lines_since}}))
         self._loaded_once = True
         self.state = 'ok'
         self._fault_told = None

@@ -258,18 +258,19 @@ cycle sees it. It appends the note on its own thread. After a restart it
 reads the notes back from the ledger. A note that waited in memory when
 fleetd stopped is lost (see the limits below).
 
-**The first start.** The first time fleetd reads the ledger with this
-version, it writes one `fleetd-lines-start` note with the time. Lines from
-before that time were never recorded.
+**Each start.** Each time fleetd reads the ledger after it starts, it
+writes one `fleetd-lines-start` note with the time. fleetd may have run
+with the setting off before this start and written lines with no note, so a
+hold created before this start is read from the log.
 
 Readers that decide from the notes when the setting is on and the ledger was
 read once. Until the ledger was read once, each reads the log as before:
 
 | Reader | Decision | With the notes |
 |---|---|---|
-| `orchestration._review_terminal` | the merge check (`PR_REVIEW_NOT_OK` unless `done\|OK`) | the last `pr-review` terminal fleetd recorded. A line only the log holds is not used. With none, the pull request waits for a person. |
+| `orchestration._review_terminal` | the merge check (`PR_REVIEW_NOT_OK` unless `done\|OK`) | the last `pr-review` terminal fleetd recorded. With none, the pull request waits for a person. A recorded `done\|OK` counts only when the log's last review terminal is `done\|OK` too, so a newer review the notes do not hold (the manual router, fleetd with the setting off) still stops the merge, and a forged OK line in the log is never enough. |
 | `phase_dispatch.resolve_loop_counters` (`ITERATION`, `PR_FEEDBACK_CYCLE`), from the seven supervisor call sites | the review and reconcile loop caps | the larger of the log's count and the notes' count. A deleted log line cannot reopen a loop. A forged extra line can still raise a count. That is stricter, never looser. |
-| `gate_hold._gate_stop_recorded_for_hold` | one stop per hold (#529) | for a hold whose `held_at` is at or after the first start, only a stop note for that `hold_id`, at or after `held_at`. An older hold, or one with no `held_at`, is read from the log as before. |
+| `gate_hold._gate_stop_recorded_for_hold` | one stop per hold (#529) | for a hold whose `held_at` is at or after this start of fleetd, only a stop note for that `hold_id`, at or after `held_at`. An older hold, or one with no `held_at`, is read from the log as before. |
 
 Readers that stay as they are, and why:
 
@@ -341,6 +342,10 @@ Slice 7 adds, with the setting off:
   kept; D3 names no bracket for them.
 - An honest pending `phase-spawn` line of an earlier step (the store has
   moved on) is dropped after a restart; the record of that spawn is lost.
+- A hold created before the current start of fleetd is read from the log,
+  so a forged stop marker for it is still believed. A restart begins a new
+  period on purpose: fleetd cannot tell whether the setting was off between
+  two starts.
 - One Linux user: see the first section.
 
 ## Known limits of slice 7
@@ -355,4 +360,8 @@ Slice 7 adds, with the setting off:
   person.
 - The merge lines and the other gate-stop notes are recorded, but nothing
   reads them yet.
+- A hold created before the current start of fleetd is read from the log,
+  so a forged stop marker for it is still believed. A restart begins a new
+  period on purpose: fleetd cannot tell whether the setting was off between
+  two starts.
 - One Linux user: see the first section.
