@@ -24,14 +24,14 @@ Regression risk for APF-1 — 1 version(s) not acknowledged.
 
 Typing @RISK@ approves the plan for APF-1 and acknowledges the regression risk above (1 version(s)).
 Type @RISK@ to confirm (anything else aborts): @RISK@
-[1;39m{
-  [0m[1;34m"trigger"[0m[1;39m: [0m[0;32m"human-approve"[0m[1;39m,
-  [0m[1;34m"stage"[0m[1;39m: [0m[0;32m"Ready"[0m[1;39m,
-  [0m[1;34m"flags"[0m[1;39m: [0m[1;39m[][0m[1;39m,
-  [0m[1;34m"rev"[0m[1;39m: [0m[0;39m1[0m[1;39m,
-  [0m[1;34m"success"[0m[1;39m: [0m[0;39mtrue[0m[1;39m,
-  [0m[1;34m"event_emitted"[0m[1;39m: [0m[0;39mtrue[0m[1;39m
-[1;39m}[0m
+{
+  "trigger": "human-approve",
+  "stage": "Ready",
+  "flags": [],
+  "rev": 1,
+  "success": true,
+  "event_emitted": true
+}
 approved=true
 approval_provenance=human
 stage=Ready

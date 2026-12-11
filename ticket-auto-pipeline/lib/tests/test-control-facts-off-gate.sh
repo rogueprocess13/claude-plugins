@@ -18,7 +18,7 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/control-facts-off-fixture.
 
 CFF_NAME=gate.tsv
 CFF_KIND=file
-CFF_SOURCES="lib/gate-check.sh lib/autonomy.sh lib/plan-binding.sh lib/manifest-read.sh lib/manifest-write.sh lib/notes-parse.sh"
+CFF_SOURCES="lib/gate-check.sh lib/dor-check.sh lib/events.sh lib/autonomy.sh lib/plan-binding.sh lib/manifest-read.sh lib/manifest-write.sh lib/notes-parse.sh"
 
 TID=CRE-47
 MODES="auto semi-auto manual"

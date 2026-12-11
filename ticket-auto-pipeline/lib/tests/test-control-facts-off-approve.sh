@@ -157,10 +157,11 @@ _cff_record() {
     {
       printf '## exit\n%s\n' "$rc"
       printf '## terminal\n'
+      # jq colours flow.sh's JSON on a terminal; colour is not behaviour.
       if [ -n "$ans" ] && [ "$answer" = risk ]; then
-        cff_norm "$t" <"$t/shown" | sed "s/$ans/@RISK@/g"
+        sed 's/\x1b\[[0-9;]*m//g' "$t/shown" | cff_norm "$t" | sed "s/$ans/@RISK@/g"
       else
-        cff_norm "$t" <"$t/shown"
+        sed 's/\x1b\[[0-9;]*m//g' "$t/shown" | cff_norm "$t"
       fi
       printf '## manifest after\n'
       if [ -f "$mp" ]; then jq -cS . "$mp" | cff_norm "$t"; else echo '(absent)'; fi

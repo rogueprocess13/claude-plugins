@@ -18,7 +18,7 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/control-facts-off-fixture.
 
 CFF_NAME=merge-poll
 CFF_KIND=dir
-CFF_SOURCES="lib/merge-poll.sh lib/manifest-read.sh lib/run-summary.sh lib/flow-run.sh skills/ticket-flow/flow.sh skills/ticket-flow/workflow.json"
+CFF_SOURCES="lib/merge-poll.sh lib/branch-resolve.sh lib/events.sh lib/manifest-read.sh lib/run-summary.sh lib/flow-run.sh skills/ticket-flow/flow.sh skills/ticket-flow/workflow.json"
 
 FLOW_SH="$CFF_PLUGIN_DIR/skills/ticket-flow/flow.sh"
 
@@ -59,7 +59,7 @@ EOF
   export HOME="$ws/home" PATH="$ws/bin:$PATH" REPOS_ROOT="$ws/repos" CLAUDE_SKILLS_LIB="$CFF_LIB_DIR"
   export TICKET_FLOW_LOCK_DIR="$ws/locks" OUTBOX_DRAIN_DRIVER_DIR_OVERRIDE="$ws/drivers"
   export FLEET_PIPELINE_LOG_DIR="$ws/logs" FLOW_RUN_FLOW_SH="$FLOW_SH" USER=tester
-  unset FLEET_STATE_DIR
+  unset FLEET_STATE_DIR MERGE_POLL_MIN_INTERVAL_SECS MERGE_POLL_MAX_AGE_DAYS MERGE_POLL_FLOW_RUN
 
   while IFS='|' read -r tid pr repo gh ended earlier base review; do
     bash "$FLOW_SH" "$tid" implement-complete >/dev/null 2>&1

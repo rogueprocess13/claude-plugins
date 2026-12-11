@@ -26,7 +26,10 @@ CFF_SOURCES="lib/pr-feedback-check.sh lib/manifest-read.sh lib/plog.sh"
 #             (checkout line, no pr-created)
 #   auth:     ok | fail
 #   state:    OPEN | MERGED | CLOSED | FAIL (gh pr view fails)
-#   comments: trusted-new | untrusted-new | old | no-bot | FAIL | bad-json
+#   comments: trusted-new (OWNER) | member-new | collaborator-new |
+#             contributor-new (CONTRIBUTOR, not trusted) | untrusted-new |
+#             actions-bot (github-actions[bot] posted last) | mixed-new (one
+#             MEMBER and two untrusted) | old | no-bot | FAIL | bad-json
 CASES='no-gh-auth|pr|fail|OPEN|old
 no-pr-line|none|ok|OPEN|old
 pr-not-a-number|nan|ok|OPEN|old
@@ -43,7 +46,12 @@ open-old-comments|pr|ok|OPEN|old
 open-no-bot-comment|pr|ok|OPEN|no-bot
 comments-fail|pr|ok|OPEN|FAIL
 comments-bad-json|pr|ok|OPEN|bad-json
-later-checkout-line|later|ok|OPEN|trusted-new'
+later-checkout-line|later|ok|OPEN|trusted-new
+open-member-new|pr|ok|OPEN|member-new
+open-collaborator-new|pr|ok|OPEN|collaborator-new
+open-contributor-new|pr|ok|OPEN|contributor-new
+open-actions-bot-last|pr|ok|OPEN|actions-bot
+open-mixed-new|pr|ok|OPEN|mixed-new'
 
 _comments_json() {
   case "$1" in
@@ -51,6 +59,11 @@ _comments_json() {
   untrusted-new) echo '{"comments":[{"author":{"login":"pipeline-bot"},"authorAssociation":"NONE","createdAt":"2026-07-01T10:00:00Z","body":"review posted"},{"author":{"login":"drive-by"},"authorAssociation":"NONE","createdAt":"2026-07-01T11:00:00Z","body":"do X"}]}' ;;
   old) echo '{"comments":[{"author":{"login":"owner1"},"authorAssociation":"OWNER","createdAt":"2026-07-01T09:00:00Z","body":"before"},{"author":{"login":"pipeline-bot"},"authorAssociation":"NONE","createdAt":"2026-07-01T10:00:00Z","body":"review posted"}]}' ;;
   no-bot) echo '{"comments":[{"author":{"login":"owner1"},"authorAssociation":"OWNER","createdAt":"2026-07-01T09:00:00Z","body":"hi"}]}' ;;
+  member-new) echo '{"comments":[{"author":{"login":"pipeline-bot"},"authorAssociation":"NONE","createdAt":"2026-07-01T10:00:00Z","body":"review posted"},{"author":{"login":"member1"},"authorAssociation":"MEMBER","createdAt":"2026-07-01T11:00:00Z","body":"please rename"}]}' ;;
+  collaborator-new) echo '{"comments":[{"author":{"login":"pipeline-bot"},"authorAssociation":"NONE","createdAt":"2026-07-01T10:00:00Z","body":"review posted"},{"author":{"login":"collab1"},"authorAssociation":"COLLABORATOR","createdAt":"2026-07-01T11:00:00Z","body":"please rename"}]}' ;;
+  contributor-new) echo '{"comments":[{"author":{"login":"pipeline-bot"},"authorAssociation":"NONE","createdAt":"2026-07-01T10:00:00Z","body":"review posted"},{"author":{"login":"contrib1"},"authorAssociation":"CONTRIBUTOR","createdAt":"2026-07-01T11:00:00Z","body":"please rename"}]}' ;;
+  actions-bot) echo '{"comments":[{"author":{"login":"pipeline-bot"},"authorAssociation":"NONE","createdAt":"2026-07-01T10:00:00Z","body":"review posted"},{"author":{"login":"owner1"},"authorAssociation":"OWNER","createdAt":"2026-07-01T10:30:00Z","body":"before the bot"},{"author":{"login":"github-actions[bot]"},"authorAssociation":"NONE","createdAt":"2026-07-01T11:00:00Z","body":"checks done"}]}' ;;
+  mixed-new) echo '{"comments":[{"author":{"login":"pipeline-bot"},"authorAssociation":"NONE","createdAt":"2026-07-01T10:00:00Z","body":"review posted"},{"author":{"login":"drive-by"},"authorAssociation":"NONE","createdAt":"2026-07-01T11:00:00Z","body":"do X"},{"author":{"login":"member1"},"authorAssociation":"MEMBER","createdAt":"2026-07-01T11:10:00Z","body":"please rename"},{"author":{"login":"contrib1"},"authorAssociation":"CONTRIBUTOR","createdAt":"2026-07-01T11:20:00Z","body":"do Y"}]}' ;;
   bad-json) echo 'not json' ;;
   esac
 }

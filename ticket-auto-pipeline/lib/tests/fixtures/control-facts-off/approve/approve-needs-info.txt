@@ -18,16 +18,16 @@ Plan: simple-fix f777a5b00210 in ./APF-1--test, 1 file(s):
 Your approval is bound to this plan: a later edit to it holds the ticket until you approve again.
 Read the plan and the appraisal comment first; answer open questions before you approve.
 Type APF-1 to confirm (anything else aborts): APF-1
-[1;39m{
-  [0m[1;34m"trigger"[0m[1;39m: [0m[0;32m"human-approve"[0m[1;39m,
-  [0m[1;34m"stage"[0m[1;39m: [0m[0;32m"Ready"[0m[1;39m,
-  [0m[1;34m"flags"[0m[1;39m: [0m[1;39m[
-    [0;32m"needs-info"[0m[1;39m
-  [1;39m][0m[1;39m,
-  [0m[1;34m"rev"[0m[1;39m: [0m[0;39m1[0m[1;39m,
-  [0m[1;34m"success"[0m[1;39m: [0m[0;39mtrue[0m[1;39m,
-  [0m[1;34m"event_emitted"[0m[1;39m: [0m[0;39mtrue[0m[1;39m
-[1;39m}[0m
+{
+  "trigger": "human-approve",
+  "stage": "Ready",
+  "flags": [
+    "needs-info"
+  ],
+  "rev": 1,
+  "success": true,
+  "event_emitted": true
+}
 approved=true
 approval_provenance=human
 stage=Ready
@@ -35,14 +35,14 @@ already_approved=false
 plan_id=f777a5b00210
 regression_risk=none
 regression_risk_versions=0
-[1;39m{
-  [0m[1;34m"trigger"[0m[1;39m: [0m[0;32m"needs-info-resolved"[0m[1;39m,
-  [0m[1;34m"stage"[0m[1;39m: [0m[0;32m"Ready"[0m[1;39m,
-  [0m[1;34m"flags"[0m[1;39m: [0m[1;39m[][0m[1;39m,
-  [0m[1;34m"rev"[0m[1;39m: [0m[0;39m2[0m[1;39m,
-  [0m[1;34m"success"[0m[1;39m: [0m[0;39mtrue[0m[1;39m,
-  [0m[1;34m"event_emitted"[0m[1;39m: [0m[0;39mtrue[0m[1;39m
-[1;39m}[0m
+{
+  "trigger": "needs-info-resolved",
+  "stage": "Ready",
+  "flags": [],
+  "rev": 2,
+  "success": true,
+  "event_emitted": true
+}
 needs_info_cleared=true
 Re-run /ticket-auto APF-1 to continue.
 ## manifest after

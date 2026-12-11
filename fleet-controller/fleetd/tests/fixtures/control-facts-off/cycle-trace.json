@@ -351,6 +351,8 @@
     "@TS@|EXEC|adversarial-review|done|PASS \u2014 independent review round 1: findings=0 blockers=0",
     "@TS@|META|verifier-result|info|{\"verifier\":\"adversarial_review\",\"verdict\":\"PASS\",\"score\":1.0,\"criteria_met\":1,\"criteria_total\":1,\"attempt\":1,\"phase\":\"EXEC\"}",
     "@TS@|EXEC|plan-review|done|PASS round#1 \u2014 findings=0",
+    "@TS@|GATE|gate|start|",
+    "@TS@|GATE|gate|done|auto-approved",
     "@TS@|META|trace-context|info|{\"run_id\": \"TST-1-@TS@-@PID@\", \"session_id\": \"@UUID@\", \"gen\": 1, \"phase\": \"IMPLEMENT\", \"propagate\": false}"
    ],
    "op": "plan review passes",
@@ -948,6 +950,8 @@
    "log": [
     "@TS@|META|worker-exit|done|code=0 type=exit gen=1 killed_by_fleet=false",
     "@TS@|EXEC|plan-review|skip|complexity=simple \u2014 plan review runs for complex tickets only",
+    "@TS@|GATE|gate|start|",
+    "@TS@|GATE|gate|done|auto-approved",
     "@TS@|META|trace-context|info|{\"run_id\": \"TST-1-@TS@-@PID@\", \"session_id\": \"@UUID@\", \"gen\": 1, \"phase\": \"IMPLEMENT\", \"propagate\": false}"
    ],
    "op": "exec reaped",
@@ -1696,6 +1700,8 @@
     "@TS@|EXEC|adversarial-review|done|PASS \u2014 independent review round 2: findings=0 blockers=0",
     "@TS@|META|verifier-result|info|{\"verifier\":\"adversarial_review\",\"verdict\":\"PASS\",\"score\":1.0,\"criteria_met\":1,\"criteria_total\":1,\"attempt\":2,\"phase\":\"EXEC\"}",
     "@TS@|EXEC|plan-review|done|PASS round#2 \u2014 findings=0",
+    "@TS@|GATE|gate|start|",
+    "@TS@|GATE|gate|done|auto-approved",
     "@TS@|META|trace-context|info|{\"run_id\": \"TST-1-@TS@-@PID@\", \"session_id\": \"@UUID@\", \"gen\": 1, \"phase\": \"IMPLEMENT\", \"propagate\": false}"
    ],
    "op": "review passes",
@@ -1904,6 +1910,8 @@
    "live_worker": "STEP_4",
    "log": [
     "@TS@|META|worker-exit|done|code=0 type=exit gen=1 killed_by_fleet=false",
+    "@TS@|GATE|gate|start|",
+    "@TS@|GATE|gate|done|auto-approved",
     "@TS@|META|trace-context|info|{\"run_id\": \"TST-1-@TS@-@PID@\", \"session_id\": \"@UUID@\", \"gen\": 1, \"phase\": \"IMPLEMENT\", \"propagate\": false}"
    ],
    "op": "exec reaped",
@@ -2180,6 +2188,7 @@
    "live_worker": "STEP_4",
    "log": [
     "@TS@|META|worker-exit|done|code=0 type=exit gen=1 killed_by_fleet=false",
+    "@TS@|GATE|reapprove|done|",
     "@TS@|META|trace-context|info|{\"run_id\": \"TST-1-@TS@-@PID@\", \"session_id\": \"@UUID@\", \"gen\": 1, \"phase\": \"IMPLEMENT\", \"propagate\": false}"
    ],
    "op": "pr-iterate reaped",
@@ -2453,7 +2462,8 @@
    "hold_kind": "gate",
    "live_worker": "",
    "log": [
-    "@TS@|META|worker-exit|done|code=0 type=exit gen=1 killed_by_fleet=false"
+    "@TS@|META|worker-exit|done|code=0 type=exit gen=1 killed_by_fleet=false",
+    "@TS@|GATE|reapprove|fail|held: the amended plan needs a person's approval; a policy approval (ticket-pr-iterate's) does not count."
    ],
    "op": "pr-iterate reaped, held",
    "position": [
@@ -2653,7 +2663,9 @@
    "hold_kind": "gate",
    "live_worker": "",
    "log": [
-    "@TS@|META|worker-exit|done|code=0 type=exit gen=1 killed_by_fleet=false"
+    "@TS@|META|worker-exit|done|code=0 type=exit gen=1 killed_by_fleet=false",
+    "@TS@|GATE|gate|start|",
+    "@TS@|GATE|gate|fail|held: complex ticket"
    ],
    "op": "exec reaped",
    "position": [
@@ -2718,7 +2730,10 @@
    "held": 0,
    "hold_kind": "",
    "live_worker": "",
-   "log": [],
+   "log": [
+    "@TS@|GATE|gate|start|",
+    "@TS@|GATE|gate|done|auto-approved"
+   ],
    "op": "hold pass, released",
    "position": [
     "STEP_3_5",
@@ -3088,6 +3103,8 @@
    "live_worker": "STEP_4",
    "log": [
     "@TS@|META|worker-exit|done|code=0 type=exit gen=1 killed_by_fleet=false",
+    "@TS@|GATE|gate|start|",
+    "@TS@|GATE|gate|done|auto-approved",
     "@TS@|META|trace-context|info|{\"run_id\": \"TST-1-@TS@-@PID@\", \"session_id\": \"@UUID@\", \"gen\": 1, \"phase\": \"IMPLEMENT\", \"propagate\": false}"
    ],
    "op": "exec reaped",

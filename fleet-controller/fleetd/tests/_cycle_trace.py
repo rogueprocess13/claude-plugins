@@ -98,19 +98,33 @@ echo "FLOW_RC=0"
 exit 0
 '''
 
-# The gate's exit code comes from the scenario; the gate writes its own
-# line, as the real script does, so a hold is visible in the log.
+# The gate's exit code comes from the scenario. Like the real
+# gate-check.sh (called `gate-check.sh <TID> <LOG> <HB_LOG> --mode <mode>`)
+# the stub writes its own lines to the log it was given, in the real
+# script's shapes, so a hold is visible in the log: entry `GATE|gate|start|`
+# then `GATE|gate|done|auto-approved` (0), `GATE|gate|fail|held: complex
+# ticket` (1) or `META|gate-stop|fail|...` (2); reapprove
+# `GATE|reapprove|done|` (0), `GATE|reapprove|fail|held: ...` (1) or a
+# gate-stop (2).
 _GATE_STUB = '''#!/usr/bin/env bash
+log="${2:-}"
 mode=""
 while [ $# -gt 0 ]; do
   if [ "$1" = "--mode" ]; then mode="$2"; fi
-  log="${log:-$2}"
   shift
 done
 rc=$(head -n1 "@RC@" 2>/dev/null)
 rc=${rc:-0}
 tail -n +2 "@RC@" > "@RC@.next" 2>/dev/null && mv "@RC@.next" "@RC@"
 printf 'gate-check.sh %s rc=%s\\n' "$mode" "$rc" >> "@RAN@"
+_line() { [ -n "$log" ] && printf '%s|%s\\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" >> "$log"; }
+case "$mode:$rc" in
+reapprove:0) _line "GATE|reapprove|done|" ;;
+reapprove:1) _line "GATE|reapprove|fail|held: the amended plan needs a person's approval; a policy approval (ticket-pr-iterate's) does not count." ;;
+*:0) _line "GATE|gate|start|"; _line "GATE|gate|done|auto-approved" ;;
+*:1) _line "GATE|gate|start|"; _line "GATE|gate|fail|held: complex ticket" ;;
+*) _line "META|gate-stop|fail|EXEC_NO_ARTIFACT — stub gate-stop" ;;
+esac
 exit "$rc"
 '''
 
