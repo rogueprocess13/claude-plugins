@@ -1448,9 +1448,159 @@ class LedgerAnswers(Base):
 
 class Words(unittest.TestCase):
     def test_the_rule_layer_uses_the_format_s_tables(self):
-        self.assertEqual(set(cid.TYPE_SCHEMES), set(lf.TYPES))
+        # The rule layer's types: the format's known words, plus the types
+        # only a policy record carries (control-recorded-facts).
+        self.assertEqual(set(cid.TYPE_SCHEMES), set(dc.TYPES))
+        self.assertEqual(dc.TYPES, lf.TYPES + ('phase-spawn',))
+        self.assertEqual(dc.POLICY_ONLY_TYPES, ('phase-spawn',))
         self.assertIn(lf.POLICY_CHANNEL, lf.CHANNELS)
         self.assertEqual(set(dc.ASSURANCE_RANK), {'cooperative', 'enforced'})
+
+
+
+# ── control-recorded-facts slice 1: policy records and one-lock decisions ──
+
+def position_compute(ticket=TICKET, position='STEP_5#1', plan_id=None):
+    facts = {'ticket': ticket, 'position': position, 'plan_id': plan_id}
+    return lambda: cid.compute(ticket, 'phase-spawn', 'position-v1',
+                               fetch=lambda *_: dict(facts), display=False)
+
+
+class RecordPolicy(Base):
+
+    def policy(self, **kwargs):
+        kwargs.setdefault('compute', position_compute())
+        kwargs.setdefault('rule', 'phase-dispatch')
+        return dc.record_policy(self.ledger, TICKET, 'phase-spawn', **kwargs)
+
+    def test_a_phase_spawn_policy_record(self):
+        made = self.policy(generation=3, position='STEP_5#1')
+        self.assertTrue(made.ok, (made.code, made.detail))
+        self.assertFalse(made.duplicate)
+        record = made.record
+        self.assertEqual(record['kind'], 'policy')
+        self.assertEqual(record['type'], 'phase-spawn')
+        self.assertEqual(record['scheme'], 'position-v1')
+        self.assertEqual(record['answer'], 'allow')
+        self.assertEqual(record['rule'], 'phase-dispatch')
+        self.assertEqual(record['content'], {
+            'ticket': TICKET, 'position': 'STEP_5#1', 'plan_id': None})
+        self.assertEqual(record['content_id'], lf.content_id(
+            TICKET, 'phase-spawn', 'position-v1', record['content']))
+        # display=False: no display copy is stored, so no blob is named.
+        self.assertEqual(record['ext'][lg.BLOBS_KEY], [])
+
+    def test_the_same_spawn_twice_is_one_record(self):
+        first = self.policy(generation=3, position='STEP_5#1')
+        again = self.policy(generation=3, position='STEP_5#1')
+        self.assertTrue(again.duplicate)
+        self.assertEqual(again.record['seq'], first.record['seq'])
+        other = self.policy(generation=4, position='STEP_5#1')
+        self.assertFalse(other.duplicate)
+        self.assertEqual(len(lg.open_reader(self.root).records), 3)
+
+    def test_repeat_by_content_id_only(self):
+        compute = self.compute()
+        first = dc.record_policy(self.ledger, TICKET, TYPE, compute,
+                                 'entry-gate', answer='approve',
+                                 generation=1,
+                                 repeat_by=('scheme', 'content_id', 'answer'))
+        again = dc.record_policy(self.ledger, TICKET, TYPE, compute,
+                                 'entry-gate', answer='approve',
+                                 generation=2,
+                                 repeat_by=('scheme', 'content_id', 'answer'))
+        self.assertTrue(first.ok and again.duplicate)
+
+    def test_refusals_write_nothing(self):
+        cases = [
+            (dict(type_='not-a-type'), dc.TYPE_UNKNOWN),
+            (dict(repeat_by=('ticket',)), dc.BAD_ARGUMENT),
+            (dict(ext=['x']), dc.BAD_ARGUMENT),
+        ]
+        for kwargs, code in cases:
+            type_ = kwargs.pop('type_', 'phase-spawn')
+            made = dc.record_policy(self.ledger, TICKET, type_,
+                                    position_compute(), 'phase-dispatch',
+                                    **kwargs)
+            self.assertEqual(made.code, code, kwargs)
+        self.assertEqual(len(lg.open_reader(self.root).records), 1)
+
+    def test_find_decision_passes_a_policy_record_over(self):
+        compute = self.compute()
+        made = dc.record_policy(self.ledger, TICKET, TYPE, compute,
+                                'entry-gate', answer='approve')
+        self.assertTrue(made.ok)
+        identity = made.record['content_id']
+        person = dc.find_decision(self.ledger, TICKET, TYPE, 'plan-v1',
+                                  identity, 'approve')
+        self.assertFalse(person.ok)
+        either = dc.find_decision(self.ledger, TICKET, TYPE, 'plan-v1',
+                                  identity, 'approve', require_person=False)
+        self.assertTrue(either.ok, (either.code, either.detail))
+
+    def test_a_person_cannot_be_asked_about_a_phase_spawn(self):
+        made = self.request(type_='phase-spawn', compute=position_compute())
+        self.assertEqual(made.code, dc.TYPE_UNKNOWN)
+
+
+class RequestAndDecide(Base):
+
+    def both(self, **kwargs):
+        kwargs.setdefault('compute', self.compute())
+        kwargs.setdefault('question', 'approve-plan')
+        kwargs.setdefault('options', list(OPTIONS))
+        kwargs.setdefault('answer', 'approve')
+        kwargs.setdefault('operator', dict(OPERATOR))
+        kwargs.setdefault('channel', 'terminal')
+        kwargs.setdefault('authorise', allow)
+        return dc.request_and_decide(self.ledger, TICKET, TYPE, **kwargs)
+
+    def test_request_and_decision_in_one_hold(self):
+        holds = []
+        real = self.ledger.run_locked
+
+        def counting(action):
+            holds.append(1)
+            return real(action)
+        with mock.patch.object(self.ledger, 'run_locked', counting):
+            made = self.both(ext={'request_by': 'terminal'})
+        self.assertTrue(made.ok, (made.code, made.detail))
+        self.assertEqual(len(holds), 1)
+        self.assertEqual(made.request['kind'], 'request')
+        self.assertEqual(made.record['kind'], 'decision')
+        self.assertEqual(made.record['request'], made.request['request'])
+        self.assertEqual(made.record['ext']['request_by'], 'terminal')
+        self.assertEqual(made.record['seq'], made.request['seq'] + 1)
+        found = dc.find_decision(self.ledger, TICKET, TYPE, 'plan-v1',
+                                 made.record['content_id'], 'approve')
+        self.assertTrue(found.ok, (found.code, found.detail))
+
+    def test_an_open_request_is_superseded(self):
+        old = self.asked()
+        made = self.both()
+        self.assertEqual(made.request['supersedes'], old['request'])
+
+    def test_refusals_write_nothing(self):
+        before = len(lg.open_reader(self.root).records)
+        cases = [
+            (dict(authorise=deny), dc.NOT_AUTHORISED),
+            (dict(answer='maybe'), dc.ANSWER_INVALID),
+            (dict(ttl=0), dc.BAD_ARGUMENT),
+            (dict(ext='x'), dc.BAD_ARGUMENT),
+        ]
+        for kwargs, code in cases:
+            self.assertEqual(self.both(**kwargs).code, code, kwargs)
+        made = dc.request_and_decide(
+            self.ledger, TICKET, 'phase-spawn', position_compute(),
+            'q', ['allow'], 'allow', dict(OPERATOR), 'terminal', allow)
+        self.assertEqual(made.code, dc.TYPE_UNKNOWN)
+        self.assertEqual(len(lg.open_reader(self.root).records), before)
+
+    def test_unreadable_content_writes_nothing(self):
+        os.unlink(os.path.join(self.dirs[TICKET], 'simple-fix.md'))
+        made = self.both()
+        self.assertFalse(made.ok)
+        self.assertEqual(len(lg.open_reader(self.root).records), 1)
 
 
 if __name__ == '__main__':

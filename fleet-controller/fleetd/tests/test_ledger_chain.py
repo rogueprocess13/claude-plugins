@@ -663,8 +663,141 @@ class Crashes(Base):
              f'lg.Ledger({self.root!r}, log=lambda m: None)\n'],
             capture_output=True, text=True, timeout=60)
         self.assertEqual(done.returncode, 1, done.stderr)
-        # A genesis with no head: a person's case, not healed here.
-        self.assertEqual(self.open().fault, lg.HEAD_MISSING)
+        # The Phase 8 crash gap: one genesis record and no head. A reader
+        # still reports it as it is on disk; it writes nothing.
+        self.assertFalse(os.path.exists(self.head))
+        self.assertEqual(lg.open_reader(self.root).fault, lg.HEAD_MISSING)
+        self.assertFalse(os.path.exists(self.head))
+        # The writer heals it (control-recorded-facts D10): the head is
+        # written for the genesis and appends work.
+        genesis = lf.parse_canonical(self.lines()[0])
+        ledger = self.open()
+        self.assertIsNone(ledger.fault)
+        self.assertTrue(any('ledger-head-healed' in line
+                            for line in self.logs), self.logs)
+        self.assertEqual(lg.read_head(self.root)[0], lf.head_fields(
+            genesis['ledger'], 0, genesis['hash']))
+        self.assertTrue(ledger.append('void', void_fields(1)).ok)
+        self.assertEqual(len(self.lines()), 2)
+        self.assertIsNone(lg.open_reader(self.root).fault)
+        self.assertEqual(lg.verify(self.root)[0], 0)
+
+
+class GenesisHeal(Base):
+    """Only "exactly one whole, valid genesis and no head" is healed."""
+
+    def genesis_only(self):
+        ledger = self.open()
+        self.assertIsNone(ledger.fault)
+        os.unlink(self.head)
+        return self.lines()[0]
+
+    def test_a_lone_genesis_is_healed(self):
+        self.genesis_only()
+        self.assertIsNone(self.open().fault)
+        self.assertTrue(os.path.exists(self.head))
+
+    def test_two_records_and_no_head_stay_a_fault(self):
+        self.filled(1)
+        os.unlink(self.head)
+        self.faulted(lg.HEAD_MISSING)
+        self.assertFalse(os.path.exists(self.head))
+
+    def test_a_genesis_with_torn_bytes_after_it_stays_a_fault(self):
+        line = self.genesis_only()
+        Path(self.file).write_bytes(line + b'\n{"v":1,')
+        self.faulted(lg.HEAD_MISSING)
+        self.assertFalse(os.path.exists(self.head))
+
+    def test_a_torn_genesis_stays_a_fault(self):
+        line = self.genesis_only()
+        Path(self.file).write_bytes(line[:40])
+        self.faulted(lg.HEAD_MISSING)
+        self.assertFalse(os.path.exists(self.head))
+
+    def test_a_record_that_is_not_a_genesis_stays_a_fault(self):
+        self.filled(1)
+        lines = self.lines()
+        os.unlink(self.head)
+        # The second record alone: its seq is 1 and its prev not zero.
+        self.write_lines([lines[1]])
+        ledger = self.open()
+        self.assertIsNotNone(ledger.fault)
+        self.assertFalse(os.path.exists(self.head))
+
+    def test_a_head_that_is_invalid_is_not_healed(self):
+        self.genesis_only()
+        Path(self.head).write_bytes(b'not a head')
+        self.faulted(lg.HEAD_INVALID)
+        self.assertEqual(Path(self.head).read_bytes(), b'not a head')
+
+
+class Reopen(Base):
+    """A passing fault is tried again, at bounded intervals."""
+
+    def setUp(self):
+        super().setUp()
+        self.now = [1000.0]
+
+    def ticking(self):
+        return self.open(monotonic=lambda: self.now[0])
+
+    def test_a_chain_fault_is_never_reopened(self):
+        self.filled(1)
+        os.unlink(self.head)
+        ledger = self.ticking()
+        self.assertEqual(ledger.fault, lg.HEAD_MISSING)
+        self.assertIsNone(ledger.reopen_at)
+        self.now[0] += 10 ** 6
+        result = ledger.reopen()
+        self.assertEqual(result.code, lg.LEDGER_UNAVAILABLE)
+        self.assertEqual(ledger.fault, lg.HEAD_MISSING)
+
+    def test_a_refused_root_is_reopened_after_the_wait(self):
+        os.mkdir(self.root)
+        os.chmod(self.root, 0o500)
+        self.addCleanup(os.chmod, self.root, 0o700)
+        if os.access(self.root, os.W_OK):
+            self.skipTest('running as a user who writes anything')
+        ledger = self.ticking()
+        self.assertEqual(ledger.fault, lg.LEDGER_LOCK_UNUSABLE)
+        self.assertEqual(ledger.reopen_at, 1000.0 + lg.REOPEN_FIRST_SECS)
+        # Too soon: nothing is tried.
+        self.assertEqual(ledger.reopen().code, lg.LEDGER_REOPEN_WAIT)
+        # Due, still failing: the wait doubles.
+        self.now[0] = ledger.reopen_at
+        self.assertEqual(ledger.reopen().code, lg.LEDGER_UNAVAILABLE)
+        self.assertEqual(ledger.reopen_at,
+                         self.now[0] + 2 * lg.REOPEN_FIRST_SECS)
+        self.now[0] = ledger.reopen_at
+        ledger.reopen()
+        self.assertEqual(ledger.reopen_at,
+                         self.now[0] + 4 * lg.REOPEN_FIRST_SECS)
+        # The cause passes: the next due try opens it.
+        os.chmod(self.root, 0o700)
+        self.now[0] = ledger.reopen_at
+        result = ledger.reopen()
+        self.assertEqual(result.code, lg.OK)
+        self.assertIsNone(ledger.fault)
+        self.assertIsNone(ledger.reopen_at)
+        self.assertTrue(ledger.append('void', void_fields(1)).ok)
+        self.assertTrue(any('ledger-reopened' in line for line in self.logs))
+
+    def test_the_wait_is_capped(self):
+        os.mkdir(self.root)
+        os.chmod(self.root, 0o500)
+        self.addCleanup(os.chmod, self.root, 0o700)
+        if os.access(self.root, os.W_OK):
+            self.skipTest('running as a user who writes anything')
+        ledger = self.ticking()
+        for _ in range(12):
+            self.now[0] = ledger.reopen_at
+            ledger.reopen()
+        self.assertEqual(ledger.reopen_at - self.now[0], lg.REOPEN_MAX_SECS)
+
+    def test_reopen_of_a_ledger_with_no_fault_is_ok(self):
+        ledger = self.ticking()
+        self.assertEqual(ledger.reopen().code, lg.OK)
 
 
 class TheLock(Base):
@@ -1871,11 +2004,14 @@ class OutcomeUnknown(Base):
                             for x in self.logs), self.logs)
         self.assertEqual(len(self.lines()), 1)
         self.assertFalse(os.path.exists(self.head))
-        # No head was ever written, so nothing can tell this from a head
-        # that was removed: a fault, and a person decides.
-        self.assertEqual(ledger.append('void', void_fields(1)).code,
-                         lg.LEDGER_UNAVAILABLE)
-        self.assertEqual(ledger.fault, lg.HEAD_MISSING)
+        # One genesis and no head: since control-recorded-facts the
+        # writer heals it at its next use and the append goes on.
+        result = ledger.append('void', void_fields(1))
+        self.assertEqual(result.code, lg.OK)
+        self.assertEqual(result.record['seq'], 1)
+        self.assertIsNone(ledger.fault)
+        self.assertTrue(any('ledger-head-healed' in x for x in self.logs))
+        self.assertEqual(lg.verify(self.root)[0], 0)
 
 
 class ReviewGaps(Base):

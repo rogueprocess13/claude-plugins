@@ -11,10 +11,16 @@ reordered or cut-off record is found and named.
   `show`), `fleetd/content_id.py` (what a decision is bound to, and the
   stored copies) and `fleetd/decisions.py` (the request, decision and
   void rules).
-- **Nothing in production writes or reads a ledger.** No fleetd code path,
-  gate, router step, merge rule or dispatch decision imports these
-  modules, and there is no setting. A test fails when another module
-  imports them. The first writer is a later phase.
+- **Nothing in production writes or reads a ledger yet.** No fleetd code
+  path, gate, router step, merge rule or dispatch decision calls these
+  modules. Since fleet-controller 0.104.0 (control-recorded-facts slice
+  1) the setting `FLEET_CONTROL_FACTS` exists (see "The setting
+  `FLEET_CONTROL_FACTS`" below), and only four modules may import a
+  ledger module: `fleetd/facts.py` and `fleetd/control_hold.py` (later
+  slices), `fleetd/terminal_decision.py` and `fleetd/supervisor.py` (on a
+  flag-on path only). A test fails when another module imports one, and
+  a second test runs fleetd's entry modules with the flag off and fails
+  when a ledger module is loaded.
 - **Not a security boundary.** fleetd and its workers are one Linux user.
   Any process of that user can rewrite the ledger and its head file and
   compute the chain again. Every record says so: `assurance:
@@ -30,7 +36,15 @@ reordered or cut-off record is found and named.
 
 ## Files
 
-The caller names a directory, the root. No code chooses that path yet.
+The caller names a directory, the root. The flag's callers (later
+slices) use `control_state.path('ledger', state_dir)`: `<control
+root>/control-ledger`, with the head `control-ledger.head.json` beside
+it, and the stored copies in `control-ledger/blobs/`. It is in fleetd's
+control directory (`FLEET_CONTROL_STATE_DIR`, else the state directory),
+so the Phase 8 migration of the state directory moves the ledger with
+it; the ledger is not one of the files that show a deployment in use
+(`_IN_USE_PATTERNS` is unchanged). The facts directory is
+`control_state.path('facts', …)` (`ticket-facts/`).
 
 | Path | Content |
 |---|---|
@@ -237,8 +251,8 @@ A head with another version, or with none, is the fault
   of the ledger moves the head forward and so adopts the record. A
   caller that gets this code reads the ledger again before it tries
   again; a blind retry can write the same decision twice. The writer
-  logs `ledger-outcome-unknown seq=…`. For the very first record the
-  result is the fault `HEAD_MISSING`, because no head was ever written.
+  logs `ledger-outcome-unknown seq=…`. For the very first record no head
+  was ever written; the next open heals it (see "States at open").
 - An error from `close` changes nothing. By then the bytes are synced
   (or only read), so the record stands and the writer goes on to the
   head. No `close` error comes out of `Ledger()` or `append()`.
@@ -283,7 +297,8 @@ A head with another version, or with none, is the fault
 | The head names another ledger id | Fault `LEDGER_ID_MISMATCH` |
 | A record that is changed, missing or out of order | Fault with the code `verify` prints |
 | Bytes after the last newline, or a last line that is not JSON | Fault `TORN_TAIL` |
-| Records, and no head file | Fault `HEAD_MISSING` |
+| Exactly one whole, valid genesis record in file 1, and no head file (the writer died between the first record and the first head) | Healed by the writer since 0.104.0: it writes the head for that genesis, logs `ledger-head-healed one genesis record and no head`, and opens. A reader still reports `HEAD_MISSING` and writes nothing |
+| Any other records, and no head file | Fault `HEAD_MISSING` (two or more records, a torn genesis, bytes after it, a first record that is not a genesis) |
 | A head file that is not in its one form, or is not a regular file | Fault `HEAD_INVALID` |
 | A head file of another version | Fault `HEAD_UNKNOWN_VERSION` |
 | A record with an unknown `v` | Fault `UNKNOWN_VERSION` |
@@ -296,7 +311,21 @@ A head with another version, or with none, is the fault
 | A lock file that cannot be opened | Fault `LEDGER_LOCK_UNUSABLE` (writer and `verify`) |
 
 Moving the head forward is safe: more records cannot hide a change. The
-head exists to show a cut-off tail, and that stays a fault.
+head exists to show a cut-off tail, and that stays a fault. Healing a
+lone genesis is safe for the same reason: there is no tail to hide, and
+no decision was ever acknowledged.
+
+**Re-open of a passing fault** (0.104.0). `LEDGER_ROOT_REFUSED`,
+`LEDGER_LOCK_UNUSABLE` and `LEDGER_UNREADABLE` can pass by themselves (a
+directory made, a permission put back). The writer sets `reopen_at` when
+it records one: 30 seconds after the fault, doubled at each failed try,
+at most 900 seconds. `Ledger.reopen()` answers `LEDGER_REOPEN_WAIT`
+before that time and tries again after it (`OK` and the log line
+`ledger-reopened after <code>` on success, `LEDGER_UNAVAILABLE` and the
+next wait on failure). A chain fault (`HEAD_MISSING`, `HEAD_MISMATCH`,
+`TORN_TAIL`, ...) is never re-opened: `reopen()` answers
+`LEDGER_UNAVAILABLE` and a person decides. The clock is
+`Ledger(…, monotonic=)` (default `time.monotonic`).
 
 A faulted ledger refuses every append with `LEDGER_UNAVAILABLE` and the
 fault's code. A fault stays for the life of the writer object. **Nothing
@@ -372,7 +401,20 @@ fetch)` returns a `Computed` and never raises.
 | `merge` | `merge-v1` | `{repo, number, base_ref, head_sha}` | `fetch` |
 | `epic-acceptance-start`, `epic-acceptance-pass` | `epic-v1` | `{epic, branch, head_sha}` | `fetch` |
 | `directive-change` | `directive-v1` | `{epic, directive_sha256}` | `fetch` |
-| `reject`, `cancel` | `position-v1` (provisional) | `{ticket, position, plan_id}` | `fetch` |
+| `reject`, `cancel` | `position-v1` | `{ticket, position, plan_id}` | `fetch` |
+| `phase-spawn` (policy records only) | `position-v1` | `{ticket, position, plan_id}` | `fetch` |
+
+`position-v1` is final since 0.104.0: `position` is the step as the
+store records it (`STEP_5#<i>` for a sequence step), `plan_id` the
+`plan-v1` content id of the approved plan or `null`. `phase-spawn` is a
+type of the rule layer only (`decisions.TYPES`, `POLICY_ONLY_TYPES`); the
+frozen format's `TYPES` is unchanged, and no person is ever asked about
+it (`create_request` refuses it with `TYPE_UNKNOWN`).
+
+**`display=False`** (0.104.0). `compute(…, display=False)` gives the
+same content id and content record and no display text: no snapshot, no
+display copy stored, and no `CONTENT_TOO_LARGE_TO_SHOW`. For policy
+records, which no person is shown; a plan over 256 KiB still gets an id.
 
 **One read.** Each file is opened once through `worker_file`'s hardened
 open (no link followed, a regular file only, never blocks). The bytes of
@@ -580,6 +622,44 @@ For the `fetch` schemes the display is the canonical JSON of the facts.
 
 ## Requests, decisions and voids (`fleetd/decisions.py`)
 
+**Added in 0.104.0** (no production caller yet):
+
+- `record_policy(ledger, ticket, type, compute, rule, answer='allow',
+  generation, position, ext, repeat_by)` writes a `policy` record: a
+  decision no person made. `compute` should call `content_id.compute(…,
+  display=False)`. Idempotent: when the latest policy record of the
+  ticket and type has the same values for every name in `repeat_by`
+  (default scheme, content id, answer, rule, generation, position),
+  nothing is written and that record comes back with `duplicate`. A
+  phase spawn is `rule: phase-dispatch`, `answer: allow`, content
+  `{ticket, position, plan_id}`; a plan approval by policy passes
+  `repeat_by=('scheme', 'content_id', 'answer')`. `find_decision` passes a
+  policy record over unless asked with `require_person=False`.
+- `request_and_decide(ledger, ticket, type, compute, question, options,
+  answer, operator, channel, authorise, …)` writes a request and a
+  person's decision on it under one hold of the writer's lock, so
+  nothing can supersede or void the request in between. Checks, in
+  order: ledger open, `authorise`, type a person decides, `ttl`, answer
+  in `options`, content. A refusal writes nothing. An open request of
+  the ticket and type is superseded. `outcome.request` is the request.
+- `fleetd/terminal_decision.py`: a person's decision typed at a
+  terminal, for `approve.sh` (slice 3). Channel `terminal`, operator
+  `{id: "terminal", team: "local"}`, decision `ext.request_by:
+  "terminal"`. Its `authorise` says yes only when none of
+  `CLAUDE_CODE_SESSION_ID`, `FLEET_WORKER_PID`, `FLEET_GENERATION` is set
+  and `/dev/tty` opens and is a terminal, checked at the moment of the
+  decision (the rule of `lib/human-terminal.sh`). `confirm(expected,
+  lines)` reads one line from the terminal, never stdin (0 confirmed, 4
+  no terminal, 6 another answer). CLI `terminal_decision.py
+  plan-approval --ticket --root --ticket-dir --plan simple-fix|openspec
+  [--change-dir]`: exit 0 and no output when `--root` does not exist
+  (no ledger, the flag off), checked first; `TERMINAL_DECISION=failed`
+  and `CODE=LEDGER_ROOT_REFUSED` (exit 1) for a root that is a link or
+  not a directory; exit 4 in an agent context or without a terminal;
+  else `TERMINAL_DECISION=recorded` and `CONTENT_ID=…` (exit
+  0) or `TERMINAL_DECISION=failed` and `CODE=…` (exit 1). Not a
+  protection: a process that opens its own pseudo-terminal passes.
+
 Pure functions over a `Ledger`. Each returns an `Outcome`: `ok` (the
 call has its record), `code`, `detail`, `record`, `duplicate` (nothing
 was written; the record was there) and `durable` (the record is synced;
@@ -711,6 +791,42 @@ call the same function again. The ledger reads its files first, so an
 adopted record is found: the first decision with `duplicate`, or the
 open request.
 
+## The setting `FLEET_CONTROL_FACTS`
+
+Since fleet-controller 0.104.0 (control-recorded-facts, design D1).
+`true` or `false`, default `false`, read once at start
+(`fleetd/control_facts_flag.py`). **Observe only** until the
+ticket-auto-pipeline version that reads the facts (slice 3): in 0.104.0
+it adds only the start checks and a health row, and records nothing.
+
+- **Off:** nothing is read and nothing changes. No file, no health key,
+  no ledger module loaded (`FlagOffImportsNoLedger`).
+- **Its own minimum.** `fleet-controller/requires-flags.tsv`, lines
+  `setting<TAB>plugin<TAB>minimum`, read only with the setting on (by
+  fleetd and by `fleet-env-check.sh`). The shared `requires.tsv` line is
+  not raised for the setting, because fleetd reads it with every setting
+  off (script root, control directory).
+- **Start refusals, flag on only.** One stderr line each, exit 1, before
+  the control-state gate (not skipped by `FLEET_STARTUP_ENV_CHECK=false`):
+  `CONTROL_FACTS_NEEDS_PHASE_DISPATCH` (`FLEET_PHASE_DISPATCH_ENABLE` is
+  not `true`), `CONTROL_FACTS_PIPELINE_TOO_OLD` (the installed pipeline
+  is below the minimum, is not installed, or `requires-flags.tsv` is
+  missing, unreadable, a link, or has no usable line: "no minimum"),
+  `CONTROL_FACTS_ROOT_STALE` (`FLEET_SCRIPT_ROOT` is set and the root has
+  no regular `lib/control-facts.sh`, or its `pipeline-version` is missing
+  or below the minimum). Until slice 3 ships `lib/control-facts.sh`, the
+  flag cannot be on together with a script root.
+- **Home copy.** With the flag on, fleetd compares
+  `~/.claude/skills/lib/control-facts.sh` with the installed pipeline's
+  at each cycle: `GET /health` gets `control_facts.home_lib` (`ok`,
+  `missing`, `different`, `not-shipped`, `unknown`), and a change is one
+  stderr line (`CONTROL_FACTS_HOME_LIB`). Never a refusal: the
+  shared-scripts sync repairs the copy.
+- **Env check.** `CONTROL_FACTS` (one `info` row off; `ok` or one `fail`
+  row per refusal on) and `CONTROL_FACTS_HOME_LIB` (flag on only;
+  `warn`, never an issue).
+- **Not a security boundary.** fleetd and its workers are one Linux user.
+
 ## Requirements handed to later phases
 
 Kept here so that no phase loses them.
@@ -838,9 +954,9 @@ user are container tests of Phase 7.
 | The writer dies after the record is synced and before the head is replaced | The head is moved forward. Tested with a child process that exits at that point |
 | The writer dies in the middle of the record's write | `TORN_TAIL`. Tested with a child process that writes half a record and exits |
 | A sync or the rename fails and the writer lives | No record, or (after the rename) the record with `LEDGER_WRITTEN_UNSYNCED`. The next append and `verify` are healthy. Tested with an I/O error at each sync point, for the first record too |
-| The writer dies after the very first record and before the first head | `HEAD_MISSING`. Remove the directory and open again; nothing was acknowledged. A later phase repairs this |
-| A cut-back fails after a failed record write | `TORN_TAIL`, or for the first record `HEAD_MISSING`. Two failures in a row; a person's case |
-| The head write fails and the cut-back fails too | The append answers `LEDGER_OUTCOME_UNKNOWN`. The next use moves the head forward and the record is adopted. For the first record: `HEAD_MISSING` |
+| The writer dies after the very first record and before the first head | Healed at the next writer open (0.104.0): the head is written for the lone genesis. A reader before that says `HEAD_MISSING`. Tested with a child process that exits at that point |
+| A cut-back fails after a failed record write | `TORN_TAIL`, or for the first record `HEAD_MISSING` (a torn genesis is not healed). Two failures in a row; a person's case |
+| The head write fails and the cut-back fails too | The append answers `LEDGER_OUTCOME_UNKNOWN`. The next use moves the head forward and the record is adopted. For the first record the head is healed at the next use |
 | `close` fails after a sync | Nothing: the record stands |
 | A power cut loses a synced rename, or leaves an empty head file | `HEAD_MISSING`, `HEAD_INVALID`, or a head that is behind and is moved forward. **Not tested here**: a test cannot cut the power. The code does the syncs, and the open rules decide the result |
 

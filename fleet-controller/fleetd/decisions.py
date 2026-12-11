@@ -5,9 +5,10 @@ Programme Phase 8 of the trusted control plane (decision-ledger, slice
 This module is the rule layer above it: which record may be written
 when. Pure library functions over a `Ledger`.
 
-**Nothing in production imports this module yet.** There is no route,
-no setting and no operator list. Until a later phase supplies a real
-`authorise`, only tests call `record_decision`.
+**Nothing in production imports it with `FLEET_CONTROL_FACTS` off.**
+There is no route and no operator list. `terminal_decision.py` supplies
+the one `authorise` that exists (a person at a terminal); fleetd's
+facts writer calls `record_policy` (control-recorded-facts).
 
 **It is not a security boundary.** Every record is `cooperative`
 (`ledger.assurance_level()`): any process of fleetd's user can write
@@ -15,9 +16,11 @@ the same records by hand.
 
 What the format layer leaves to this one, and where it is done:
 
-- The known words. `type` is one of `ledger_format.TYPES`, `channel` one
-  of `CHANNELS` (and never `policy` for a person's decision), a void's
-  `reason` one of `VOID_REASONS`.
+- The known words. `type` of a request is one of `ledger_format.TYPES`;
+  a policy record may also carry a type of `POLICY_ONLY_TYPES` (no
+  person decides those). `channel` is one of `CHANNELS` (and never
+  `policy` for a person's decision), a void's `reason` one of
+  `VOID_REASONS`.
 - A decision is tied to its request. A `decision` record has no
   content, so its ticket, type, scheme, content id and snapshot hash
   are copied from the request under the lock, and for `find_decision`
@@ -80,6 +83,18 @@ BAD_ARGUMENT = 'BAD_ARGUMENT'
 # find_decision.
 NO_DECISION = 'NO_DECISION'
 
+# Types only a policy record carries: no request, no person's decision.
+# `phase-spawn` is fleetd's record of a spawn it made. The format's own
+# list (`ledger_format.TYPES`) is frozen with the format; this layer adds
+# words to its own list instead.
+POLICY_ONLY_TYPES = ('phase-spawn',)
+TYPES = lf.TYPES + POLICY_ONLY_TYPES
+# The fields two policy records of one ticket and type must share for the
+# second to be a repeat (`record_policy`).
+POLICY_REPEAT_FIELDS = ('scheme', 'content_id', 'answer', 'rule',
+                        'generation', 'position')
+TERMINAL_CHANNEL = 'terminal'
+
 DEFAULT_TTL_SECS = 72 * 3600
 CLOCK_AHEAD_BOUND_SECS = 24 * 3600
 ASSURANCE_RANK = {'cooperative': 0, 'enforced': 1}
@@ -105,6 +120,8 @@ class Outcome:
             OK, lg.LEDGER_WRITTEN_UNSYNCED)
         self.duplicate = bool(duplicate) and self.ok
         self.durable = self.ok and durable and code == OK
+        # `request_and_decide` only: the request record it wrote.
+        self.request = None
 
     def __repr__(self):
         return f'Outcome({self.code!r}, detail={self.detail!r})'
@@ -372,6 +389,183 @@ def record_decision(ledger, request_id, answer, operator, channel,
         }))
 
     return _locked(ledger, action)
+
+
+def _latest_policy(index, ticket, type_):
+    """The latest `policy` record of one ticket and type, or None."""
+    for record in _of_pair(index, ticket, type_):
+        if record['kind'] == 'policy':
+            return record
+    return None
+
+
+def record_policy(ledger, ticket, type_, compute, rule, answer='allow',
+                  generation=None, position=None, ext=None,
+                  repeat_by=POLICY_REPEAT_FIELDS):
+    """Record a decision no person made: a `policy` record. Returns an
+    `Outcome` whose record is the policy record.
+
+    `type_` is one of `TYPES`. `compute` is a function of no arguments
+    that gives a `content_id.Computed` for this ticket and type; call
+    `content_id.compute(..., display=False)` in it, since no person is
+    shown a policy record and a plan over the display limit must still
+    get one. Its stored copies are written under `blobs/` first and the
+    record names them in `ext`. `rule` names the rule that decided (a
+    lower-case word: `entry-gate`, `phase-dispatch`, ...). `ext` is the
+    caller's extra data (keys that start with `_` are refused by the
+    ledger).
+
+    Idempotent: when the latest policy record of the ticket and type has
+    the same values for every name in `repeat_by` (by default scheme,
+    content id, answer, rule, generation and position), nothing is
+    written and that record is returned with `duplicate`. Pass a shorter
+    `repeat_by` for "one record per content id".
+
+    Never a person's decision: `find_decision` passes it over unless the
+    caller asks with `require_person=False`.
+    """
+    if type_ not in TYPES:
+        return Outcome(TYPE_UNKNOWN, detail=f'{type_!r}')
+    for name in repeat_by:
+        if name not in POLICY_REPEAT_FIELDS:
+            return Outcome(BAD_ARGUMENT, detail='repeat_by')
+    if ext is not None and not isinstance(ext, dict):
+        return Outcome(BAD_ARGUMENT, detail='ext')
+    if ledger.fault:
+        return Outcome(LEDGER_UNAVAILABLE, detail=ledger.fault)
+    scheme = cid.TYPE_SCHEMES[type_]
+    found, refused = _computed(compute, ticket, type_, scheme)
+    if refused:
+        return refused
+    computed, identity = found
+    stored = cid.store_blobs(ledger.root, computed.blobs)
+    if not stored.ok:
+        return Outcome(stored.code, detail=stored.detail)
+    fields = {
+        'ticket': ticket,
+        'type': type_,
+        'scheme': scheme,
+        'content_id': identity,
+        'content': computed.content,
+        'answer': answer,
+        'rule': rule,
+        'generation': generation,
+        'position': position,
+    }
+    extra = dict(ext or {})
+    extra[lg.BLOBS_KEY] = sorted(computed.blobs)
+
+    def action():
+        before = _latest_policy(ledger.index, ticket, type_)
+        if before is not None and all(before[name] == fields[name]
+                                      for name in repeat_by):
+            return Outcome(OK, before, duplicate=True)
+        return _from_result(ledger.append_locked('policy', fields, extra))
+
+    return _locked(ledger, action)
+
+
+def request_and_decide(ledger, ticket, type_, compute, question, options,
+                       answer, operator, channel, authorise,
+                       ttl=DEFAULT_TTL_SECS, generation=None, plan_id=None,
+                       position=None, client_ref=None, ext=None):
+    """Create a request and record a person's decision on it, both under
+    one hold of the writer's lock, so no other writer can supersede or
+    void the request in between. For a person who decides where the
+    question is shown (`terminal_decision.py`). Returns an `Outcome`
+    whose record is the decision; `outcome.request` is the request
+    record, when one was written.
+
+    The checks, in order; the first that fails names the refusal and
+    nothing is written:
+
+    1. the ledger is open and not faulted           LEDGER_UNAVAILABLE
+    2. `authorise(operator, channel, type, ticket)`
+       says True, for a person's channel            NOT_AUTHORISED
+    3. the type is one a person decides             TYPE_UNKNOWN
+    4. the answer is one of `options`               ANSWER_INVALID
+    5. `compute` can compute the content            CONTENT_UNREADABLE
+       (or CONTENT_TOO_LARGE_TO_SHOW)
+
+    The content is computed once, before the lock: the request and the
+    decision name that one content id and display snapshot. An open
+    request of the ticket and type is superseded by the new one, as in
+    `create_request`. `ext` goes on the decision record.
+
+    After `LEDGER_OUTCOME_UNKNOWN` on the request, nothing more is
+    written; on the decision, the request stands open. Either way read
+    the ledger again before a retry.
+    """
+    if ledger.fault:
+        return Outcome(LEDGER_UNAVAILABLE, detail=ledger.fault)
+    if not _authorised(authorise, operator, channel, type_, ticket):
+        return Outcome(NOT_AUTHORISED)
+    if type_ not in lf.TYPES:
+        return Outcome(TYPE_UNKNOWN, detail=f'{type_!r}')
+    if (isinstance(ttl, bool) or not isinstance(ttl, int)
+            or not 0 < ttl <= 10 * 365 * 86400):
+        return Outcome(BAD_ARGUMENT, detail='ttl')
+    if (not isinstance(options, list) or not isinstance(answer, str)
+            or answer not in options):
+        return Outcome(ANSWER_INVALID)
+    if ext is not None and not isinstance(ext, dict):
+        return Outcome(BAD_ARGUMENT, detail='ext')
+    scheme = cid.TYPE_SCHEMES[type_]
+    found, refused = _computed(compute, ticket, type_, scheme)
+    if refused:
+        return refused
+    computed, identity = found
+    stored = cid.store_blobs(ledger.root, computed.blobs)
+    if not stored.ok:
+        return Outcome(stored.code, detail=stored.detail)
+    shown = (computed.snapshot['sha256']
+             if computed.snapshot is not None else None)
+
+    def action():
+        when = effective_time(ledger)
+        before = ledger.index.open_request(ticket, type_)
+        try:
+            expires = lf.format_ts(when + ttl)
+        except lf.FormatError as exc:
+            return Outcome(BAD_ARGUMENT, detail=exc.detail)
+        request_id = secrets.token_hex(16)
+        made = ledger.append_locked('request', {
+            'request': request_id,
+            'ticket': ticket,
+            'type': type_,
+            'scheme': scheme,
+            'content_id': identity,
+            'content': computed.content,
+            'question': question,
+            'options': options,
+            'snapshot': computed.snapshot,
+            'expires': expires,
+            'generation': generation,
+            'plan_id': plan_id,
+            'position': position,
+            'supersedes': before['request'] if before is not None else None,
+        }, {lg.BLOBS_KEY: sorted(computed.blobs)})
+        if not made.written:
+            return _from_result(made)
+        decided = _from_result(ledger.append_locked('decision', {
+            'request': request_id,
+            'ticket': ticket,
+            'type': type_,
+            'scheme': scheme,
+            'content_id': identity,
+            'answer': answer,
+            'operator': operator,
+            'channel': channel,
+            'client_ref': client_ref,
+            'snapshot_sha256': shown,
+        }, ext))
+        decided.request = made.record
+        return decided
+
+    outcome = _locked(ledger, action)
+    if not hasattr(outcome, 'request'):
+        outcome.request = None
+    return outcome
 
 
 def _tied(index, record):

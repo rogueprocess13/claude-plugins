@@ -202,6 +202,35 @@ expect "the checkout meets every real minimum" "0" "$(grep -vc '|ok$' <<<"$got" 
 expect "the checkout prints no warning" "" \
   "$(env -u PLUGIN_ROOT_SELF -u PLUGIN_ROOT_FILE HOME="${TMP}/empty-home" bash "$PR" warnings)"
 
+echo "--- fleet-controller/requires-flags.tsv (a setting's own minimum) ---"
+# Read only with the setting on (control-recorded-facts D1); held to the
+# same rule as requires.tsv: another plugin of this repository, a minimum
+# no higher than the version in this repository.
+flag_ahead=""
+flag_unknown=""
+flag_lines=0
+while IFS=$'\t' read -r flag needs minimum _ || [ -n "$flag" ]; do
+  case "$flag" in "" | \#*) continue ;; esac
+  flag_lines=$((flag_lines + 1))
+  case "$needs" in
+  ticket-auto-pipeline | ticket-planner | grill-me) ;;
+  *)
+    flag_unknown="${flag_unknown} ${flag}:${needs}"
+    continue
+    ;;
+  esac
+  if [ -z "$minimum" ]; then
+    flag_unknown="${flag_unknown} ${flag}:${needs}"
+  elif ! _plugin_root_version_ge "$(ver "$needs")" "$minimum"; then
+    flag_ahead="${flag_ahead} ${flag}:${needs}>=${minimum}"
+  fi
+done <"${REPO_ROOT}/fleet-controller/requires-flags.tsv"
+expect "requires-flags.tsv has a line for FLEET_CONTROL_FACTS" "1" \
+  "$(grep -c $'^FLEET_CONTROL_FACTS\tticket-auto-pipeline\t' "${REPO_ROOT}/fleet-controller/requires-flags.tsv" || true)"
+expect "every requires-flags line names another plugin and a minimum" "" "$flag_unknown"
+expect "no setting's minimum is ahead of the version in this repository" "" "$flag_ahead"
+expect "requires-flags.tsv has at least one line" "yes" "$([ "$flag_lines" -gt 0 ] && echo yes || echo no)"
+
 echo
 echo "=== ${PASS} passed, ${FAIL} failed ==="
 [ "$FAIL" -eq 0 ]
