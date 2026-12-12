@@ -344,12 +344,21 @@ fleetd's own side, with the setting on:
   The facts then say `CONTROL_APPROVAL=none`. For a policy approval the note
   and the one notice of slice 2 are unchanged; the notice now says the
   ticket waits for a person.
-- **`hold` before the first ledger read.** Right after fleetd starts, a gate
-  that passes before the ledger was read waits up to 5 seconds for the read
-  (`GATE_LOAD_WAIT_SECS`). If the read has still not happened, the pass is
-  held through the gate hold; the hold's next probe decides again with the
-  facts loaded. A faulted ledger is not waited on: today's inputs, as D4
-  says (a fault must not stop the fleet).
+- **Before the first ledger read: run again, silently.** Right after
+  fleetd starts, before the recorder has read the ledger, fleetd decides no
+  step after a phase reap: the reap waits in memory
+  (`_facts_wait_reaps`) and is advanced at the first cycle after the read.
+  A gate step that runs anyway in that window (a first dispatch, or a step
+  a parked post-dispatch record leads to) gets the answer `hold`: the
+  ticket stays at the step with no hold row, no tracker comment, no Slack
+  notice and no reconcile spawn, and the gate runs again on a later cycle
+  (a queued ticket through the queue pass, any other through
+  `_facts_wait_replay_locked`). Nothing waits under the supervisor lock.
+  In a hold-release probe `hold` keeps the existing hold, silently. A
+  faulted ledger is not "not read": today's inputs, as D4 says (a fault
+  must not stop the fleet). The waiting reaps and retries are in memory: a
+  fleetd that stops in the window leaves the ticket to the start-up
+  reconcile, as a stop between a reap and the next spawn does.
 - **The approval in the facts follows the manifest.** At each boundary
   (dispatch, reap, start) an approval the manifest no longer holds
   (implement-complete, re-claim and reject clear it; an unreadable manifest
@@ -570,6 +579,16 @@ Slice 3, with the setting off:
   `TICKET_ID` as design D7 allows: `auto-merge.sh` sources it, and its
   env-file read list (`test-auto-merge-env-diff.sh`) would need a new name,
   a change with the flag off. Every caller passes `<tid>-pipeline.log`.
+- Mixed versions: a pipeline of 0.206.0 with a fleet-controller older
+  than 0.108.0 (no `terminal_decision.py plan-id`) under a live switch
+  records the approval in the manifest and no decision in the ledger
+  (`control_decision=failed`, `PLAN_ID_UNKNOWN`). It errs strict: the
+  ticket then counts as `human-observed`, as with no decision.
+  `ticket-auto-pipeline/requires.tsv` gets no `fleet-controller` line:
+  the pipeline runs without fleet-controller, and the line would warn on
+  every ticket of an install that has no fleet-controller, with the flag
+  off. The other direction is covered: `requires-flags.tsv` holds
+  `FLEET_CONTROL_FACTS` to ticket-auto-pipeline 0.206.0.
 - The warning dedupe of `lib/control-facts.sh` is per shell: a caller that
   runs `autonomy_effective` in a command substitution says a missing file
   once per substitution.

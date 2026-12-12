@@ -188,8 +188,12 @@ except ImportError:  # pragma: no cover - pusher unavailable
 # flag on only. None with the flag off: a worker gets no such name from here.
 _CONTROL_FACTS_DIR = None
 CONTROL_FACTS_DIR_SETTING = 'FLEET_CONTROL_FACTS_DIR'
-# `Recorder.gate` answers on which a passing gate is held (slice 3).
-_FACTS_GATE_HOLDS = ('mismatch', 'hold')
+# `Recorder.gate` answers on which a passing gate is held for a person
+# (slice 3). `hold` (the ledger not read yet) is not one: the gate runs
+# again on a later cycle, with no hold row and nothing said to a person
+# (`_facts_gate_retry`), and a reap waits for the read (`_facts_wait_reaps`).
+_FACTS_GATE_HOLDS = ('mismatch',)
+_FACTS_GATE_RETRY = 'hold'
 
 
 # ── Configuration ──────────────────────────────────────────────────────────
@@ -4388,6 +4392,13 @@ class Supervisor:
         # every hook below returns at once and no ledger module is loaded.
         self._facts = None
         self._facts_mod = None
+        # Before the recorder's first ledger read (flag on): a phase reap
+        # waits here, and a gate step that answered `hold` is run again.
+        # In memory: a fleetd that stops in the window leaves the ticket
+        # to the start-up reconcile, as a stop between a reap and the next
+        # spawn does.
+        self._facts_wait_reaps = {}
+        self._facts_gate_retry = {}
         self._facts_switch = None
         self._facts_repos = {}
         self._facts_spawn_pos = {}
@@ -5036,6 +5047,58 @@ class Supervisor:
             self._facts_say('gate', tid, exc)
             return None
 
+    def _facts_loading(self):
+        """Flag on and the recorder has not read the ledger yet (a
+        faulted ledger is not loading: today's inputs)."""
+        if self._facts is None:
+            return False
+        try:
+            return bool(self._facts.loading())
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _facts_wait_replay_locked(self):
+        """Once the ledger is read: the reaps that waited for it are
+        advanced, and the gate steps that answered `hold` run again. A
+        ticket with a live worker or a queue entry is left to that."""
+        if not (self._facts_wait_reaps or self._facts_gate_retry) \
+                or self._facts_loading():
+            return
+        reaps, self._facts_wait_reaps = self._facts_wait_reaps, {}
+        retries, self._facts_gate_retry = self._facts_gate_retry, {}
+        queued = {e['tid'] for e in _read_queue_entries(self._state_dir)}
+        for tid, (entry, exit_code, exit_type) in sorted(reaps.items()):
+            retries.pop(tid, None)
+            if self._children.get(tid) is not None:
+                continue
+            try:
+                self._advance_phase_dispatch_locked(tid, entry, exit_code,
+                                                    exit_type)
+            except Exception as exc:  # noqa: BLE001 - one ticket
+                print(f"fleetd[{os.getpid()}]: {tid} deferred reap not "
+                      f"advanced ({type(exc).__name__}: {exc})",
+                      file=sys.stderr)
+        if not retries or _phase_mod is None:
+            return
+        try:
+            table = _phase_mod.DispatchTable.load()
+        except _phase_mod.DispatchTableError as exc:
+            print(f"fleetd[{os.getpid()}]: dispatch table unavailable, "
+                  f"gate retry put off: {exc}", file=sys.stderr)
+            self._facts_gate_retry.update(retries)
+            return
+        for tid, ctx in sorted(retries.items()):
+            if tid in queued or self._children.get(tid) is not None:
+                continue
+            try:
+                self._dispatch_step_locked(
+                    tid, ctx['step_id'], table, ctx['log_file'],
+                    ctx['hb_log_file'], ctx['env_file'], ctx['reason'],
+                    step_from=ctx['step_from'])
+            except Exception as exc:  # noqa: BLE001 - one ticket
+                print(f"fleetd[{os.getpid()}]: {tid} gate retry failed "
+                      f"({type(exc).__name__}: {exc})", file=sys.stderr)
+
     def _facts_hold_probes(self, tid, row, log_file):
         """With the flag on: gate probes for `reconcile_hold` that run the
         real probe and, when it passes, ask fleetd's own rule
@@ -5050,7 +5113,9 @@ class Supervisor:
                 exit_code, lines = real(tid_, **kwargs)
                 if exit_code == _gate_hold_mod.GATE_ENTRY_PASS and (
                         self._facts_gate(tid_, rule, exit_code, log_file,
-                                         position) in _FACTS_GATE_HOLDS):
+                                         position) in (
+                                             *_FACTS_GATE_HOLDS,
+                                             _FACTS_GATE_RETRY)):
                     return _gate_hold_mod.GATE_ENTRY_HELD, []
                 return exit_code, lines
             return probe
@@ -6162,6 +6227,8 @@ class Supervisor:
         reaches here died on its own — crash, OOM, an unexplained signal —
         which is exactly why `killed_by_fleet=False` is safe to hard-code.
         """
+        # What waited for the first ledger read (flag on) goes first.
+        self._facts_wait_replay_locked()
         non_terminal_tids = []
         newly_reaped = self._reaper.reap()
         for pid, exit_code, exit_type in newly_reaped:
@@ -6760,13 +6827,26 @@ class Supervisor:
                     reason, counters, step_from=step_id)
             exit_code = _phase_mod.run_gate_check(
                 tid, log_file, hb_log_file=hb_log_file)
-            if self._facts_gate(tid, 'entry-gate', exit_code, log_file,
-                                step_id) in _FACTS_GATE_HOLDS:
+            answer = self._facts_gate(tid, 'entry-gate', exit_code, log_file,
+                                      step_id)
+            if answer == _FACTS_GATE_RETRY:
+                # The gate passed before the ledger was read: fleetd has no
+                # facts to judge it by. The ticket stays at this step with
+                # no hold row and nothing said to anyone; the gate runs
+                # again once the ledger is read (a queued ticket by the
+                # queue pass, any other by `_facts_wait_replay_locked`).
+                self._facts_gate_retry[tid] = {
+                    'step_id': step_id, 'log_file': log_file,
+                    'hb_log_file': hb_log_file, 'env_file': env_file,
+                    'reason': reason, 'step_from': step_from}
+                print(f"fleetd[{os.getpid()}]: deferring {tid} — control "
+                      f"facts not read yet; {step_id} runs again")
+                return False
+            if answer in _FACTS_GATE_HOLDS:
                 # control-recorded-facts D4, slice 3: the gate passed where
                 # fleetd's rule over its own facts needs a person and the
-                # manifest shows none (`mismatch`), or before the ledger was
-                # read (`hold`, decided again by the hold's next probe).
-                # Held through the existing gate hold.
+                # manifest shows none (`mismatch`). Held through the
+                # existing gate hold.
                 exit_code = 1
             decision = _phase_mod.next_step(table, step_id, exit_code, counters)
             return self._act_on_next_step_locked(
@@ -7321,6 +7401,18 @@ class Supervisor:
             )
             return
 
+        if self._facts_loading():
+            # control-recorded-facts slice 3: before the first ledger read
+            # no step after this reap is decided (a gate it leads to would
+            # have no facts to judge by). Taken up by
+            # `_facts_wait_replay_locked` once the ledger is read: no hold,
+            # nothing said to anyone.
+            if tid not in self._facts_wait_reaps:
+                print(f"fleetd[{os.getpid()}]: deferring {tid}'s next step "
+                      f"— control facts not read yet")
+            self._facts_wait_reaps[tid] = (dict(entry), exit_code, exit_type)
+            return
+
         step_id = entry.get('step_id', '')
         log_file = entry.get('log_file', '')
         hb_log_file = entry.get('hb_log_file', '')
@@ -7432,6 +7524,8 @@ class Supervisor:
             # plan holds for a person's approval (exit 1) or stops (exit 2).
             reapprove_exit = _phase_mod.run_gate_check(
                 tid, log_file, hb_log_file=hb_log_file, mode='reapprove')
+            # `hold` cannot be answered here: a reap waits for the first
+            # ledger read (`_facts_wait_reaps`), and the read never ends.
             if self._facts_gate(tid, 'reapprove-gate', reapprove_exit,
                                 log_file, step_id) in _FACTS_GATE_HOLDS:
                 reapprove_exit = 1

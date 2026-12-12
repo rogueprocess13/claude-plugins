@@ -157,6 +157,80 @@ class FlagOn(unittest.TestCase):
             self.assertGreaterEqual(h.rec.health()['pending'], 1)
 
 
+class GateBeforeTheFirstRead(unittest.TestCase):
+    """MUST-FIX 1 (round 2): an auto ticket that reaches the entry gate
+    before the recorder's first ledger read is not held for a person: no
+    hold row, no announce or notice, no reconcile spawn; the gate passes on
+    a later cycle once the ledger is read."""
+
+    QUIET = ('announce_gate_hold', 'notify_gate_held', 'notify_gate_stop')
+
+    def _assert_quiet(self, h):
+        self.assertFalse(sup_mod._store_ticket_is_held(h.state_dir, ct.TID))
+        for event in h.events:
+            for key in self.QUIET:
+                self.assertNotIn(key, event)
+            self.assertNotEqual(event.get('spawn'), 'STEP_3_5')
+
+    def _cycle(self, h):
+        """One later cycle's reap pass with no worker exiting."""
+        with mock.patch.object(h.sup._reaper, 'reap', return_value=[]):
+            with h.sup._state_lock:
+                h.sup._reap_children_locked()
+        h.sup._drain_offlock()
+
+    def _spawned(self, h):
+        return [e['spawn'] for e in h.events if 'spawn' in e]
+
+    def test_a_reap_before_the_read_waits_then_passes(self):
+        complexity, script = ct.scenarios()['auto-simple']
+        with FactsHarness(complexity) as h:
+            _run(h, script[:4])        # seed, dispatch, appraise, gate rc
+            spawned = len(self._spawned(h))
+            # The ledger not read yet (a fleetd that just started).
+            h.rec._loaded_once = False
+            self.assertTrue(h.sup._facts_loading())
+            drain = h.drain
+            h.drain = lambda: None
+            script[4][1](h)            # exec reaped
+            self.assertIn(ct.TID, h.sup._facts_wait_reaps)
+            self.assertEqual(len(self._spawned(h)), spawned)
+            self._cycle(h)             # still not read: still waiting
+            self.assertIn(ct.TID, h.sup._facts_wait_reaps)
+            self.assertEqual(len(self._spawned(h)), spawned)
+            self._assert_quiet(h)
+            # The read ends; the next cycle advances, the gate passes.
+            h.rec._loaded_once = True
+            h.drain = drain
+            self._cycle(h)
+            h.drain()
+            self.assertEqual(h.sup._facts_wait_reaps, {})
+            self.assertGreater(len(self._spawned(h)), spawned)
+            self._assert_quiet(h)
+            self.assertEqual(h.facts_file()['CONTROL_APPROVAL'], 'policy')
+
+    def test_a_gate_answering_hold_runs_again_silently(self):
+        complexity, script = ct.scenarios()['auto-simple']
+        with FactsHarness(complexity) as h:
+            _run(h, script[:3])        # seed, dispatch, appraise
+            h.gate(0, 0)               # the gate runs twice
+            spawned = len(self._spawned(h))
+            real = h.sup._facts_gate
+            with mock.patch.object(
+                    h.sup, '_facts_gate',
+                    lambda tid, rule, *a, **k: 'hold'
+                    if rule == 'entry-gate' else real(tid, rule, *a, **k)):
+                script[4][1](h)        # exec reaped, the gate says hold
+                self.assertIn(ct.TID, h.sup._facts_gate_retry)
+                self.assertEqual(len(self._spawned(h)), spawned)
+                self._assert_quiet(h)
+            self._cycle(h)             # fleetd's own answer now: runs again
+            h.drain()
+            self.assertEqual(h.sup._facts_gate_retry, {})
+            self.assertGreater(len(self._spawned(h)), spawned)
+            self._assert_quiet(h)
+
+
 class Restarts(unittest.TestCase):
 
     def test_an_adopted_worker_reaped_gets_its_late_spawn_record(self):

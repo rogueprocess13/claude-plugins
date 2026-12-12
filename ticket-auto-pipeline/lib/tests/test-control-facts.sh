@@ -492,6 +492,32 @@ test_approve_records_the_terminal_decision() {
   [ "$rc" = 0 ] && ! grep -q 'control_decision' "$u/shown" && [ ! -e "$u/repos/control-ledger" ]
 }
 
+# SHOULD-FIX 3 (round 2): content the bash plan binding does not hash but
+# plan-v1 does (notes.md outside Session Log and Review Notes) changes while
+# the question is on screen. The approval stands (the bash binding is the
+# pipeline's rule); fleetd's ledger records no decision for a plan the
+# person did not read (`--expect-content-id`, PLAN_CHANGED).
+test_approve_plan_changed_on_screen_records_no_decision() {
+  [ -r /proc/self/stat ] || return 0
+  local t="$WORK/ap-g" rc=0
+  _apf_build "$t" || return 1
+  _apf_live "$t"
+  _facts "$t/repos/ticket-facts" "$APF" CONTROL_WORKER_RUNNING=0
+  printf '%s\n' "$CFF_PLUGIN_DIR" >"$t/home/.claude/skills/lib/.plugin-root"
+  mkdir -p "$t/repos/control-ledger"
+  HUMAN_PTY_BEFORE_ANSWER="printf '\n## Open Questions\n- [ ] which null case?\n' >>'$t/$APF--test/notes.md'" \
+    _tenv "$t" human_pty "$APF" bash "$APPROVE_SH" "$APF" >"$t/shown" 2>&1 || rc=$?
+  sed -i 's/\x1b\[[0-9;]*m//g' "$t/shown"
+  [ "$rc" = 0 ] && grep -q '^approved=true' "$t/shown" &&
+    grep -q '^control_decision=failed' "$t/shown" &&
+    grep -q 'PLAN_CHANGED' "$t/shown" || {
+    echo "rc=$rc"
+    cat "$t/shown"
+    return 1
+  }
+  ! grep -qh '"kind": *"decision"\|"kind":"decision"' "$t/repos/control-ledger"/*.jsonl 2>/dev/null
+}
+
 human_pty_init
 for t in test_load_unset_is_silent_and_reads_nothing test_load_ok_sets_the_names \
   test_load_unknown_words_are_no_value test_load_missing_unusable_is_today_plus_one_line \
@@ -502,7 +528,8 @@ for t in test_load_unset_is_silent_and_reads_nothing test_load_ok_sets_the_names
   test_detect_resume_missing_file_is_today test_approve_stale_switch_changes_nothing \
   test_approve_running_worker_records_nothing \
   test_approve_worker_started_during_the_prompt_records_nothing \
-  test_approve_records_the_terminal_decision; do
+  test_approve_records_the_terminal_decision \
+  test_approve_plan_changed_on_screen_records_no_decision; do
   _run "$t"
 done
 

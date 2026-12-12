@@ -88,20 +88,19 @@ class GateAnswer(unittest.TestCase):
         self.assertIsNone(
             rec.gate(TID, 'entry-gate', 0, 2, 'STEP_2_5', env.obs()))
 
-    def test_threaded_gate_waits_for_the_first_read(self):
+    def test_gate_never_waits_and_loading_says_so(self):
+        """SHOULD-FIX 2: no wait under the supervisor lock; `loading()` is
+        what the supervisor defers on."""
+        import time
         env = tf._Env(self)
-        rec = f.Recorder(
-            env.ledger_dir, env.pending, env.facts_dir,
-            repos_root=lambda tid: str(env.repos),
-            manifest=lambda tid: env.manifest, threaded=True,
-            interval=0.05, log=env.lines.append)
-        rec.start()
-        self.addCleanup(rec.stop)
-        rec.first_dispatch(TID, 1, env.obs(
-            [_line('META|autonomy|info|auto')], whole=True))
+        rec = env.recorder()
+        self.assertTrue(rec.loading())
+        began = time.monotonic()
         self.assertEqual(
-            rec.gate(TID, 'entry-gate', 0, 2, 'STEP_2_5', env.obs()),
-            'policy')
+            rec.gate(TID, 'entry-gate', 0, 2, 'STEP_2_5', env.obs()), 'hold')
+        self.assertLess(time.monotonic() - began, 1.0)
+        rec.drain_once()
+        self.assertFalse(rec.loading())
 
     def test_ensure_file_says_unavailable_before_the_first_read(self):
         env = tf._Env(self)
@@ -296,6 +295,33 @@ class ApprovalInStep(unittest.TestCase):
         self.assertEqual(
             rec.gate(TID, 'reapprove-gate', 0, 3, 'STEP_3', obs), 'mismatch')
         rec.drain_once()
+        self.assertEqual(env.facts_file()['CONTROL_APPROVAL'], 'none')
+        self.assertEqual(self._approval_after_restart(env)[1], 'none')
+
+    def test_the_clear_lands_after_an_undrained_gate_s_policy_record(self):
+        """NIT 4: a mismatch clear taken while an earlier passing gate's
+        intent has not drained yet lands after that gate's policy record,
+        so a restart reads `none`."""
+        env = tf._Env(self)
+        rec = _loaded(env)
+        env.manifest = {'stage': 'Ready', 'approved': True,
+                        'approval_provenance': 'policy'}
+        self.assertEqual(
+            rec.gate(TID, 'entry-gate', 0, 2, 'STEP_2_5', env.obs()),
+            'policy')
+        # No drain in between: the policy record is not a job yet.
+        obs = env.obs([_line('META|autonomy|info|manual')], whole=True)
+        self.assertEqual(
+            rec.gate(TID, 'reapprove-gate', 0, 3, 'STEP_3', obs), 'mismatch')
+        rec.drain_once()
+        rec.drain_once()
+        order = [r.get('topic') or r.get('type') for r in env.records()
+                 if r.get('ticket') == TID or (r.get('ext') or {}).get(
+                     'ticket') == TID]
+        self.assertIn('plan-approval', order)
+        self.assertIn(f.TOPIC_APPROVAL_CLEARED, order)
+        self.assertLess(order.index('plan-approval'),
+                        order.index(f.TOPIC_APPROVAL_CLEARED))
         self.assertEqual(env.facts_file()['CONTROL_APPROVAL'], 'none')
         self.assertEqual(self._approval_after_restart(env)[1], 'none')
 

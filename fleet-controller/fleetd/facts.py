@@ -203,10 +203,6 @@ def past_gate(position):
             or step.startswith('STEP_4_') or step.startswith('STEP_5_'))
 
 
-# How long a gate right after fleetd's start waits for the first ledger
-# read before it holds (`Recorder._gate_now`).
-GATE_LOAD_WAIT_SECS = 5.0
-
 VALUE_LIMIT = 16 * 1024           # bytes of one fact's `value` (D2)
 FILE_VALUE_LIMIT = 512            # characters of one facts-file value
 QUESTION_TEXT_LIMIT = 1024        # characters of one stored question
@@ -1156,9 +1152,6 @@ class Recorder:
         self.ledger = None
         self.state = 'closed'
         self._loaded_once = False
-        # Set once the first ledger read ended, either way (read, or a
-        # fault): `_gate_now` waits on it for a bounded time at start.
-        self._settled = threading.Event()
         self._pending_read = False
         self._fault_told = None
         self._running = {}         # tid -> bool
@@ -1264,8 +1257,8 @@ class Recorder:
         or a manifest that cannot be read; the caller holds the ticket for
         a person, D4 "the stricter wins"), `hold` (the ledger has not been
         read yet, so fleetd has no facts to judge the pass by: the caller
-        holds the ticket through the gate hold, whose next probe decides
-        again), or None (the gate did not pass, or the ledger is faulted:
+        leaves the ticket at its step, with no hold row and nothing said
+        to a person, and runs the gate again on a later cycle), or None (the gate did not pass, or the ledger is faulted:
         today's inputs, D4). Never raises."""
         plan = self._plan_snapshot(tid) if exit_code == 0 else None
         self._submit({'k': 'gate', 'tid': tid, 'rule': rule,
@@ -1294,6 +1287,11 @@ class Recorder:
                     'generation': generation if _int_ok(generation)
                     else None}})
 
+    def loading(self):
+        """True before the first ledger read of this process, unless the
+        ledger is faulted (then today's inputs, D4)."""
+        return not self._loaded_once and self.state != 'fault'
+
     def _need_of(self, facts, obs):
         """fleetd's approval rule over its facts and the boundary's
         observation, each rule only stricter (D3)."""
@@ -1308,18 +1306,16 @@ class Recorder:
     def _gate_now(self, tid, obs, plan, generation=None):
         if not self._loaded_once:
             # The window after a start before the ledger is read. The pass
-            # must not rest on worker inputs alone: wait a bounded time for
-            # the first read, then hold (the gate hold's next probe asks
-            # again). A faulted ledger is today's inputs (D4): a fault never
-            # stops the fleet.
-            if self._threaded and self.state != 'fault':
-                self._settled.wait(GATE_LOAD_WAIT_SECS)
-            if not self._loaded_once:
-                if self.state == 'fault':
-                    return None
-                with self._lock:
-                    self.counts['gate_unloaded_hold'] += 1
-                return 'hold'
+            # must not rest on worker inputs alone: `hold`, which the
+            # supervisor takes as "run this gate again on a later cycle"
+            # (no hold row, nothing said to a person). No wait here: the
+            # caller holds the supervisor lock. A faulted ledger is today's
+            # inputs (D4): a fault never stops the fleet.
+            if self.state == 'fault':
+                return None
+            with self._lock:
+                self.counts['gate_unloaded_hold'] += 1
+            return 'hold'
         manifest = None
         try:
             manifest = self._manifest(tid)
@@ -1351,7 +1347,12 @@ class Recorder:
                     tid, facts, CLEAR_MISMATCH, generation)
                 answer = 'mismatch'
         if answer == 'mismatch' and cleared is not None:
-            self._queue_job(cleared)
+            # Through the intent queue, not straight to the jobs: an
+            # earlier gate's policy record becomes a job only when its
+            # intent drains, and the note must land after it (on replay a
+            # later policy record would set the approval again).
+            self._submit({'k': 'approval-cleared', 'tid': tid,
+                          'ext': cleared.data['ext']})
         self._write_file(tid)
         return answer
 
@@ -1613,14 +1614,12 @@ class Recorder:
         self._loaded_once = True
         self.state = 'ok'
         self._fault_told = None
-        self._settled.set()
 
     def _ledger_log(self, line):
         self._log(f'ledger: {line}')
 
     def _fault(self, code):
         self.state = 'fault'
-        self._settled.set()
         if self._fault_told != code:
             self._fault_told = code
             text = (f'control facts: the ledger is not usable ({code}). '
@@ -1751,7 +1750,8 @@ class Recorder:
                    'gate': self._apply_gate,
                    'terminal': self._apply_terminal,
                    'start': self._apply_start,
-                   'forget': self._apply_forget}.get(kind)
+                   'forget': self._apply_forget,
+                   'approval-cleared': self._apply_cleared}.get(kind)
         if handler is None:
             return None
         handler(tid, intent)
@@ -1760,6 +1760,22 @@ class Recorder:
     def _facts(self, tid):
         with self._lock:
             return self.index.ticket(tid)
+
+    def _apply_cleared(self, tid, intent):
+        """A clear `_gate_now` took on the main thread, in intent order:
+        the approval is `none` again (an earlier gate's intent drained
+        before it may have set it) and the note is queued after that
+        gate's policy record."""
+        ext = intent.get('ext')
+        if not approval_cleared_ext_ok(ext) or ext['ticket'] != tid:
+            return
+        with self._lock:
+            facts = self.index.ticket(tid)
+            if facts.epoch != ext['epoch']:
+                return
+            facts.approval = (NONE, None)
+        self._queue_job(Job('note', tid, {'topic': TOPIC_APPROVAL_CLEARED,
+                                          'ext': dict(ext)}))
 
     def _apply_dispatch(self, tid, intent):
         generation = intent.get('gen')
