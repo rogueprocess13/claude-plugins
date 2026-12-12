@@ -570,9 +570,17 @@ class SurfaceTest(_Base):
             'action': action, 'noticed': True, 'at': '2026-01-02T00:00:00Z'}))
 
     def _dead_pid(self):
-        proc = subprocess.Popen([sys.executable, '-c', 'pass'])
-        proc.wait(timeout=10)
-        return proc.pid
+        """A pid no process can have. A reaped child's pid is not enough:
+        under a full parallel test run the pid space wraps within minutes,
+        and the pid can belong to a live process again. Linux hands out
+        pids below kernel.pid_max only, so pid_max itself is never live."""
+        try:
+            with open('/proc/sys/kernel/pid_max') as fh:
+                return int(fh.read().strip())
+        except (OSError, ValueError):
+            proc = subprocess.Popen([sys.executable, '-c', 'pass'])
+            proc.wait(timeout=10)
+            return proc.pid
 
     def test_dashboard_line_names_both_versions(self):
         self.assertEqual(self._dashboard_line(self.state), '')
