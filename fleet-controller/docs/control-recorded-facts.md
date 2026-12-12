@@ -264,11 +264,14 @@ skipped and counted, never trusted. The design (D11) called the gate-stop
 note a `terminal` note; it is named `gate-stop` here so that it is not
 confused with the `ticket-terminal` note of slice 2.
 
-A note is made only when the log line was written. For a phase terminal the
-note holds the line fleetd asked `phase_terminal_write` to write. The bash
-helper skips a line when the log's last line already has the same phase,
-step and status; the log then holds the worker's line, and the note holds
-fleetd's.
+A note is made only when fleetd's write succeeded. For a phase terminal the
+note holds the line fleetd asked `phase_terminal_write` to write, and a line
+the bash helper skipped counts as written: the helper skips a line when the
+log's last line already has the same phase, step and status, and returns
+success. The log then holds the worker's line, and the note holds fleetd's.
+The reader only lets a note make fleetd stricter (a recorded OK never wins
+over a newer non-OK terminal in the log), so this case cannot loosen a
+decision.
 
 The recorder keeps each line in memory at once, so the next read in the same
 cycle sees it. It appends the note on its own thread. After a restart it
