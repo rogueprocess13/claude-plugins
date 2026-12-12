@@ -28,6 +28,38 @@ fi
 MERGE_POLL_MIN_INTERVAL_SECS="${MERGE_POLL_MIN_INTERVAL_SECS:-600}"
 MERGE_POLL_MAX_AGE_DAYS="${MERGE_POLL_MAX_AGE_DAYS:-14}"
 
+# ── Control facts (control-recorded-facts slice 5, design D12) ────────────────
+# With FLEET_CONTROL_FACTS=true fleetd sets FLEET_CONTROL_FACTS_DIR, and for
+# its own sweep also:
+#   MERGE_POLL_CONTROL_FILE  the control copy of the observations
+#                            (<control root>/merge-observations.jsonl)
+#   MERGE_POLL_CONTROL_PRS   <tid>:<owner/repo>:<number>, comma-separated:
+#                            the pull requests fleetd verified itself
+# Then a candidate not in that set is skipped (one stderr line), each
+# observation is appended to the control file as well as to runs.jsonl, and
+# a ticket is closed as Done only when the control file holds a merged
+# observation for a pair in the set (a forged runs.jsonl merge record closes
+# nothing). With FLEET_CONTROL_FACTS_DIR set and no MERGE_POLL_CONTROL_FILE
+# (a worker's one-shot sweep at finalize) nothing is observed or closed:
+# fleetd's next sweep does both. FLEET_CONTROL_FACTS_DIR unset: as before.
+# Not a security boundary: fleetd and its workers are one Linux user.
+
+# _merge_poll_control — rc 0 when the control rules above apply.
+_merge_poll_control() {
+  [ -n "${FLEET_CONTROL_FACTS_DIR:-}" ]
+}
+
+# _merge_poll_in_set <tid> <repo> <number> — rc 0 when the pair is in
+# MERGE_POLL_CONTROL_PRS.
+_merge_poll_in_set() {
+  local want="${1:-}:${2:-}:${3:-}" item
+  [ -n "${1:-}" ] && [ -n "${2:-}" ] && [ -n "${3:-}" ] || return 1
+  while IFS= read -r item; do
+    [ "$item" = "$want" ] && return 0
+  done < <(printf '%s\n' "${MERGE_POLL_CONTROL_PRS:-}" | tr ',' '\n')
+  return 1
+}
+
 # ── merge_poll_candidates ─────────────────────────────────────────────────────
 # Usage: merge_poll_candidates RUNS_FILE
 # Prints a JSON array on stdout: one entry per tid whose latest `run` event
@@ -154,13 +186,34 @@ merge_poll_close_merged() {
 
   local since tids
   since=$(date -u -d "@$(($(date +%s) - MERGE_POLL_MAX_AGE_DAYS * 86400))" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null) || since=""
-  tids=$(jq -rRs --arg since "$since" --arg only "$only_tid" '
-    [split("\n")[] | fromjson? | objects
-      | select(.kind == "merge" and .state == "merged")
-      | select((.tid // "") | test("^[A-Za-z0-9_-]+$"))
-      | select($only == "" or .tid == $only)
-      | select((.observed_at // "") >= $since)
-      | .tid] | unique | .[]' "$runs_file" 2>/dev/null) || tids=""
+  if _merge_poll_control; then
+    # Only the control file's merged observations, and only for a pair in
+    # fleetd's verified set (D12).
+    local cfile="${MERGE_POLL_CONTROL_FILE:-}" t r n
+    [ -n "$cfile" ] && [ -f "$cfile" ] && [ ! -L "$cfile" ] || return 0
+    tids=""
+    while IFS=$'\t' read -r t r n; do
+      [ -n "$t" ] || continue
+      _merge_poll_in_set "$t" "$r" "$n" || continue
+      tids="$tids$t"$'\n'
+    done < <(jq -rRs --arg since "$since" --arg only "$only_tid" '
+      [split("\n")[] | fromjson? | objects
+        | select(.kind == "merge" and .state == "merged")
+        | select((.tid // "") | test("^[A-Za-z0-9_-]+$"))
+        | select($only == "" or .tid == $only)
+        | select((.observed_at // "") >= $since)
+        | [.tid, (.repo // "" | tostring), (.pr // "" | tostring)] | @tsv]
+      | unique | .[]' "$cfile" 2>/dev/null || true)
+    tids=$(printf '%s' "$tids" | sort -u)
+  else
+    tids=$(jq -rRs --arg since "$since" --arg only "$only_tid" '
+      [split("\n")[] | fromjson? | objects
+        | select(.kind == "merge" and .state == "merged")
+        | select((.tid // "") | test("^[A-Za-z0-9_-]+$"))
+        | select($only == "" or .tid == $only)
+        | select((.observed_at // "") >= $since)
+        | .tid] | unique | .[]' "$runs_file" 2>/dev/null) || tids=""
+  fi
   [ -n "$tids" ] || return 0
 
   local tid stage flags
@@ -184,6 +237,10 @@ merge_poll_close_merged() {
 # The poll pass (_merge_poll_observe), then merge_poll_close_merged over what
 # is now on record. Always exits 0 — every step is fail-soft.
 merge_poll_sweep() {
+  if _merge_poll_control && [ -z "${MERGE_POLL_CONTROL_FILE:-}" ]; then
+    echo "merge-poll: FLEET_CONTROL_FACTS_DIR is set and this is not fleetd's sweep; nothing observed or closed (fleetd's sweep does both)" >&2
+    return 0
+  fi
   _merge_poll_observe "$@" || true
   merge_poll_close_merged "$@" || true
   return 0
@@ -220,6 +277,10 @@ _merge_poll_observe() {
     c_ended=$(jq -r '.run_ended_at // empty' <<<"$cand" 2>/dev/null) || true
     c_last_merge_ts=$(jq -r '.last_merge_observed_at // empty' <<<"$cand" 2>/dev/null) || true
 
+    if _merge_poll_control && ! _merge_poll_in_set "$c_tid" "$c_pr_repo" "$c_pr_num"; then
+      echo "merge-poll: $c_tid ${c_pr_repo:-?}#${c_pr_num:-?} is not in fleetd's verified set; skipped" >&2
+      continue
+    fi
     if [ -z "$c_pr_repo" ]; then
       local unknown_ev
       unknown_ev=$(jq -nc --arg tid "$c_tid" --argjson pr "${c_pr_num:-null}" \
@@ -252,6 +313,10 @@ _merge_poll_observe() {
     merge_event=$(merge_poll_one "$c_tid" "$c_pr_num" "$c_pr_repo") || continue
     [ -n "$merge_event" ] || continue
     runs_append "$runs_file" "$merge_event"
+    if _merge_poll_control; then
+      # The control copy (D12): what merge_poll_close_merged closes from.
+      runs_append "$MERGE_POLL_CONTROL_FILE" "$merge_event"
+    fi
 
     # Dual-write (tracker-event-vocabulary-and-emitter): pr-merged{pr,sha}.
     # Source of truth is this exact runs.jsonl merge event — pr/sha are read

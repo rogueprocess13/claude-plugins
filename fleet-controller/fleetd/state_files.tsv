@@ -81,6 +81,7 @@ facts	ticket-facts	control-readable	state	fleetd	-	the directory of per-ticket f
 facts	ticket-facts/*.facts	control-readable	state	fleetd	-	one per active ticket; removed at the ticket's terminal
 control-hold	control-holds.json	control	state	fleetd	-	tickets paused by a contradiction (written from slice 4 of control-recorded-facts)
 merge-observations	merge-observations.jsonl	control	state	fleet-script	-	merge-poll's observations, control copy (written from slice 5 of control-recorded-facts)
+merge-observations	merge-observations.jsonl.lock	control	state	fleet-script	-	the lock runs_append takes beside the control copy (FLEET_CONTROL_FACTS=true only)
 facts-status	control-facts-status.json	control	state	fleetd	-	fleetd's control-facts health (ledger state, pending records, gap); read by the dashboard only while its pid is fleetd's (written from slice 2 of control-recorded-facts, flag on only)
 facts-switch	control-facts.on	control-readable	state	fleetd	-	the person-side switch (control-recorded-facts slice 3): the pid and start time of a running fleetd with FLEET_CONTROL_FACTS=true, written at start and removed at exit; approve.sh acts on control facts only while it names a live fleetd/__main__.py (flag on only)
 hook-record	*-gen*-hook.json	exchange	state	worker	one-shot:1048576	the stop-capture record; feeds exit diagnostics and notification text

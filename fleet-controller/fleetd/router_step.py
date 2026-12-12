@@ -336,7 +336,14 @@ def pr_feedback_check(tid, log_file, env, cwd=None, lib_dir=None,
         return PrFeedback(
             False, '', f'router-step.sh pr-feedback-check timed out after '
                        f'{bound}s')
-    nxt = parse_assignments(run.stdout).get('NEXT', '')
+    fields = parse_assignments(run.stdout)
+    nxt = fields.get('NEXT', '')
+    if run.returncode == 0 and nxt == 'UNAVAILABLE':
+        # FLEET_CONTROL_FACTS on (control-recorded-facts slice 5): the pull
+        # request is not in fleetd's verified set, so it was not read. Never
+        # a route; the caller falls back as for a check that timed out.
+        return PrFeedback(False, '', 'PR_UNVERIFIED: '
+                          + (fields.get('REASON', '') or 'not verified'))
     if run.returncode != 0 or nxt not in PR_FEEDBACK_ROUTES:
         tail = (run.stderr.strip().splitlines() or [''])[-1]
         return PrFeedback(

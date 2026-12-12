@@ -555,13 +555,15 @@ class TestMergeRuleParity(unittest.TestCase):
                     log = Path(tmp) / 'TEST-7-pipeline.log'
                     log.write_text('\n'.join(_merge_rule.log_lines(
                         logmode, outcome, case)) + '\n')
+                    ctx = {'tid': 'TEST-7', 'LOG_FILE': str(log),
+                           'autonomy': req,
+                           'complexity': '' if score == 'none' else score,
+                           'integration_branch': '', 'merge_policy': ''}
+                    if case == 'ledger-absent':
+                        # FLEET_CONTROL_FACTS on, the ledger not read yet.
+                        ctx['control_facts'] = _ControlStub(None)
                     result = orchestration.run_auto_merge(
-                        {'kind': 'auto_merge'},
-                        {'tid': 'TEST-7', 'LOG_FILE': str(log),
-                         'autonomy': req,
-                         'complexity': '' if score == 'none' else score,
-                         'integration_branch': '', 'merge_policy': ''},
-                        lib_dir=TICKET_AUTO_LIB)
+                        {'kind': 'auto_merge'}, ctx, lib_dir=TICKET_AUTO_LIB)
                     merges = [a for a in calls if a[:2] == ['pr', 'merge']]
                     self.assertEqual(bool(merges), want == 'yes')
                     self.assertEqual(result.status == orchestration.OK,
@@ -580,6 +582,96 @@ class TestMergeRuleParity(unittest.TestCase):
                         self.assertEqual(
                             merges, [['pr', 'merge', '12', '--repo',
                                       'acme/web', '--squash', '--auto']])
+        finally:
+            orchestration._gh = real_gh
+
+
+class _ControlStub:
+    """fleetd's recorder as the merge sees it (slice 5): `merge_facts`
+    gives `facts` (None: the ledger is not read yet); `verify_for_use`
+    answers `verified` for a pair in `facts['prs_verified']`."""
+
+    def __init__(self, facts):
+        self.facts = facts
+        self.checked = []
+
+    def merge_facts(self, tid):
+        return self.facts
+
+    def verify_for_use(self, tid, repo, number, timeout=30,
+                       inactive_ok=False):
+        self.checked.append((tid, repo, number))
+        if self.facts and (repo, number) in self.facts['prs_verified']:
+            return orchestration.PR_VERIFIED, None
+        return orchestration.PR_UNVERIFIED, None
+
+
+CONTROL_TABLE = MERGE_RULE_TABLE.parent / 'table-control.tsv'
+PR_CREATED_12 = ('2026-10-01T00:00:00Z|META|pr-created|info|{"pr":12,'
+                 '"url":"https://github.com/acme/app/pull/12",'
+                 '"repo":"acme/app"}')
+
+
+class TestMergeRuleControlParity(unittest.TestCase):
+    """`table-control.tsv` (slice 5, design D9), fleetd's half: every row
+    as the table says, with fleetd's facts in the merge's ctx. The bash half
+    is `test_merge_rule_control_table_both_bash_paths`."""
+
+    def _rows(self):
+        out = []
+        for line in CONTROL_TABLE.read_text().splitlines():
+            if not line or line.startswith('#'):
+                continue
+            cells = ['' if c == '-' else c for c in line.split('\t')]
+            out.append(cells)
+        return out
+
+    def test_run_auto_merge_answers_every_control_row(self):
+        rows = self._rows()
+        self.assertGreaterEqual(len(rows), 12)
+        real_gh = orchestration._gh
+        calls = []
+
+        def fake_gh(args, timeout, env=None):
+            calls.append(args)
+            if args[:2] == ['pr', 'view']:
+                return _merge_rule.pr_view_json('')
+            return ''
+
+        orchestration._gh = fake_gh
+        try:
+            for (score, req, logmode, outcome, cmode, cclass, couts, cprs,
+                 want) in rows:
+                with self.subTest(score=score, requested=req, log=logmode,
+                                  outcome=outcome, control=(cmode, cclass,
+                                                            couts, cprs)), \
+                        tempfile.TemporaryDirectory() as tmp:
+                    del calls[:]
+                    log = Path(tmp) / 'TEST-7-pipeline.log'
+                    lines = _merge_rule.log_lines(logmode, outcome)
+                    lines.insert(0, PR_CREATED_12)
+                    log.write_text('\n'.join(lines) + '\n')
+                    stub = _ControlStub({
+                        'mode': cmode, 'class': cclass,
+                        'outcomes': [o for o in couts.split(',') if o],
+                        'branch': {'ticket': 'feat', 'base': 'main',
+                                   'integration': ''},
+                        'prs_verified': ([('acme/app', 12)] if cprs == 'in'
+                                         else [('acme/app', 99)]),
+                        'pr_settled': {}})
+                    ctx = {'tid': 'TEST-7', 'LOG_FILE': str(log),
+                           'autonomy': req, 'complexity': score,
+                           'integration_branch': '', 'merge_policy': '',
+                           'control_facts': stub}
+                    orchestration.run_auto_merge(
+                        {'kind': 'auto_merge'}, ctx, lib_dir=TICKET_AUTO_LIB)
+                    merges = [a for a in calls if a[:2] == ['pr', 'merge']]
+                    self.assertEqual(bool(merges), want == 'yes',
+                                     log.read_text())
+                    if cprs == 'out' and want == 'no':
+                        self.assertIn('|META|pr-auto-merge|skip|'
+                                      'PR_UNVERIFIED: PR 12 ',
+                                      log.read_text())
         finally:
             orchestration._gh = real_gh
 

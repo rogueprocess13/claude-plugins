@@ -14,4 +14,6 @@
 # 0.204.0: slice 1 changes no pipeline script.
 # 0.206.0: slice 3: lib/control-facts.sh and its readers (autonomy.sh,
 # gate-check.sh, detect-resume.sh, approve.sh).
-FLEET_CONTROL_FACTS	ticket-auto-pipeline	0.206.0
+# 0.208.0: slice 5: the merge rule (branch-resolve.sh, auto-merge.sh,
+# pr-merge-gate.sh), pr-feedback-check.sh and merge-poll.sh read the facts.
+FLEET_CONTROL_FACTS	ticket-auto-pipeline	0.208.0

@@ -33,6 +33,8 @@ fleet-controller/lib/fleet-reconcile.sh	log	5	decides	phase-7	start-up reconcile
 fleet-controller/lib/run-score-export.sh	log	3	display	-	run score export, a report
 fleet-controller/lib/run-score-export.sh	runs	1	display	-	run score export, a report
 ticket-auto-pipeline/lib/autonomy.sh	log	1	decides	phase-9	effective mode from META|autonomy lines; moves to the control mode fact (slice 3)
+# allow-growth: control-recorded-facts slice 5: the reviewed pull request's number, only to look its pair up in fleetd's verified set (CONTROL_PRS); it can only block a merge
+ticket-auto-pipeline/lib/branch-resolve.sh	log	1	decides	phase-7	the reviewed pull request's number, looked up in fleetd's verified set (slice 5); stricter only
 ticket-auto-pipeline/lib/branch-resolve.sh	notes	1	decides	phase-9	merge rule class from ## Complexity; moves to the control class fact (slice 5)
 ticket-auto-pipeline/lib/complexity-score.sh	notes	2	decides	phase-7	complexity section read for the score
 ticket-auto-pipeline/lib/corrections-parse.sh	notes	2	display	-	CORRECTIONS blocks handed to agents; no control decision
