@@ -1,0 +1,17 @@
+# reject.sh with no ledger directory and FLEET_CONTROL_FACTS unset. Recorded by
+# test-control-facts-off-reject.sh --record; never edited by hand.
+# case: wrong-answer  manifest: approve  answer: wrong  run: pty
+## manifest before
+{"blocked_by":[],"dispatch":false,"initiative":null,"stage":"Approve","type":null}
+## exit
+6
+## terminal
+
+Reject the plan of RJF-1 — current stage: Approve.
+Recording in: @WS@/repos/.ticket-auto/initiatives/_adhoc/tickets/RJF-1/planner/manifest.json (REPOS_ROOT from the environment)
+This clears any approval and returns it to Todo for re-appraisal.
+Type RJF-1 to confirm (anything else aborts): RJF-2
+ticket-reject: not rejected — the id typed did not match. Nothing was recorded.
+## manifest after
+{"blocked_by":[],"dispatch":false,"initiative":null,"stage":"Approve","type":null}
+## outbox added

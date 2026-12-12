@@ -1,0 +1,28 @@
+# reject.sh with no ledger directory and FLEET_CONTROL_FACTS unset. Recorded by
+# test-control-facts-off-reject.sh --record; never edited by hand.
+# case: reject-ready  manifest: ready  answer: tid  run: pty
+## manifest before
+{"approval_provenance":"policy","approved":true,"blocked_by":[],"dispatch":false,"initiative":null,"last_approval":{"at":"@TS@","provenance":"policy"},"stage":"Ready","type":null}
+## exit
+0
+## terminal
+
+Reject the plan of RJF-1 — current stage: Ready.
+Recording in: @WS@/repos/.ticket-auto/initiatives/_adhoc/tickets/RJF-1/planner/manifest.json (REPOS_ROOT from the environment)
+This clears any approval and returns it to Todo for re-appraisal.
+Type RJF-1 to confirm (anything else aborts): RJF-1
+{
+  "trigger": "human-reject",
+  "stage": "Todo",
+  "flags": [],
+  "rev": 1,
+  "success": true,
+  "event_emitted": true
+}
+approved=false
+approval_provenance=
+stage=Todo
+## manifest after
+{"blocked_by":[],"dispatch":false,"flags":[],"initiative":null,"last_approval":{"at":"@TS@","provenance":"policy"},"rev":1,"stage":"Todo","type":null}
+## outbox added
+{"data":{},"event":"human-rejected","from_hint":null,"gen":0,"idem":"RJF-1:1","tid":"RJF-1","ts":"@TS@"}

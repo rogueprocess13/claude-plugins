@@ -405,6 +405,7 @@ test-lib:
 	bash ticket-auto-pipeline/lib/tests/test-control-facts-off-pr-feedback-check.sh
 	bash ticket-auto-pipeline/lib/tests/test-control-facts-off-pr-merge-gate.sh
 	bash ticket-auto-pipeline/lib/tests/test-control-facts-off-approve.sh
+	bash ticket-auto-pipeline/lib/tests/test-control-facts-off-reject.sh
 	# control facts read by the bash consumers (control-recorded-facts slice 3)
 	bash ticket-auto-pipeline/lib/tests/test-control-facts.sh
 	bash ticket-auto-pipeline/lib/tests/test-plugin-requires.sh
