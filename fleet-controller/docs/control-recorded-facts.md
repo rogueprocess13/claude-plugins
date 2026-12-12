@@ -356,9 +356,19 @@ fleetd's own side, with the setting on:
   `_facts_wait_replay_locked`). Nothing waits under the supervisor lock.
   In a hold-release probe `hold` keeps the existing hold, silently. A
   faulted ledger is not "not read": today's inputs, as D4 says (a fault
-  must not stop the fleet). The waiting reaps and retries are in memory: a
-  fleetd that stops in the window leaves the ticket to the start-up
-  reconcile, as a stop between a reap and the next spawn does.
+  must not stop the fleet). A ledger that stays busy (its lock held by
+  another process, such as a long `python3 -m fleetd.ledger verify`) for
+  `OPEN_BUSY_FAULT_SECS` (60 s) before the first read counts as faulted
+  (`LEDGER_BUSY`: one log line, one notice), so the window always ends; a
+  later drain still reads the ledger once the lock is free. Before a
+  waiting reap or gate retry goes on it is checked as the queue pass and a
+  parked record check: a live worker, a queue entry, a stop pin, a
+  `Canceled` manifest or a terminal log drops it. While a reap waits a
+  version-drain exit is put off (`_version_exit_blocker`). `GET /health`
+  lists both (`control_facts.waiting_reaps`, `control_facts.gate_retries`).
+  They are kept in memory: a fleetd killed in the window leaves the ticket
+  to the start-up reconcile, as a stop between a reap and the next spawn
+  does.
 - **The approval in the facts follows the manifest.** At each boundary
   (dispatch, reap, start) an approval the manifest no longer holds
   (implement-complete, re-claim and reject clear it; an unreadable manifest

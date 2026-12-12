@@ -203,6 +203,12 @@ def past_gate(position):
             or step.startswith('STEP_4_') or step.startswith('STEP_5_'))
 
 
+# A ledger busy (its lock held by another process) for this long before
+# fleetd's first read of it counts as faulted: today's inputs (D4), one
+# log line and one notice. A later drain still reads it when it frees.
+OPEN_BUSY_FAULT_SECS = 60.0
+LEDGER_BUSY = 'LEDGER_BUSY'
+
 VALUE_LIMIT = 16 * 1024           # bytes of one fact's `value` (D2)
 FILE_VALUE_LIMIT = 512            # characters of one facts-file value
 QUESTION_TEXT_LIMIT = 1024        # characters of one stored question
@@ -1152,6 +1158,8 @@ class Recorder:
         self.ledger = None
         self.state = 'closed'
         self._loaded_once = False
+        # When the first open found the ledger busy (OPEN_BUSY_FAULT_SECS).
+        self._busy_since = None
         self._pending_read = False
         self._fault_told = None
         self._running = {}         # tid -> bool
@@ -1258,8 +1266,9 @@ class Recorder:
         a person, D4 "the stricter wins"), `hold` (the ledger has not been
         read yet, so fleetd has no facts to judge the pass by: the caller
         leaves the ticket at its step, with no hold row and nothing said
-        to a person, and runs the gate again on a later cycle), or None (the gate did not pass, or the ledger is faulted:
-        today's inputs, D4). Never raises."""
+        to a person, and runs the gate again on a later cycle), or None
+        (the gate did not pass, or the ledger is faulted: today's inputs,
+        D4). Never raises."""
         plan = self._plan_snapshot(tid) if exit_code == 0 else None
         self._submit({'k': 'gate', 'tid': tid, 'rule': rule,
                       'exit': exit_code, 'gen': generation,
@@ -1567,8 +1576,18 @@ class Recorder:
         if isinstance(found, lg.Result):
             if self.ledger.fault:
                 self._fault(self.ledger.fault)
-            # Busy: try again at the next drain.
+                return
+            # Busy: try again at the next drain. Before the first read a
+            # busy that lasts counts as a fault (today's inputs, D4), so
+            # fleetd never waits on another process's lock without end.
+            if not self._loaded_once and self.state != 'fault':
+                now = self._clock()
+                if self._busy_since is None:
+                    self._busy_since = now
+                elif now - self._busy_since >= OPEN_BUSY_FAULT_SECS:
+                    self._fault(LEDGER_BUSY)
             return
+        self._busy_since = None
         if found.error:
             self._fault(found.error.get('code', 'LEDGER_UNREADABLE'))
             return
@@ -1622,11 +1641,20 @@ class Recorder:
         self.state = 'fault'
         if self._fault_told != code:
             self._fault_told = code
-            text = (f'control facts: the ledger is not usable ({code}). '
-                    'Nothing waits on it: records are kept in the pending '
-                    'file. Run `python3 -m fleetd.ledger verify --root '
-                    f'{self.root}`, repair or move the ledger aside and '
-                    'restart fleetd.')
+            if code == LEDGER_BUSY:
+                text = (f'control facts: the ledger at {self.root} has been '
+                        f'locked by another process for '
+                        f'{int(OPEN_BUSY_FAULT_SECS)} seconds before fleetd '
+                        'could read it. fleetd goes on with today\'s inputs '
+                        'and reads the ledger when the lock is released; '
+                        'find the process that holds it (a long '
+                        '`python3 -m fleetd.ledger verify`?).')
+            else:
+                text = (f'control facts: the ledger is not usable ({code}). '
+                        'Nothing waits on it: records are kept in the '
+                        'pending file. Run `python3 -m fleetd.ledger verify '
+                        f'--root {self.root}`, repair or move the ledger '
+                        'aside and restart fleetd.')
             self._log(f'ledger fault {code}')
             try:
                 self._notify('fleetd-control-facts', text)

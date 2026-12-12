@@ -5067,9 +5067,14 @@ class Supervisor:
         reaps, self._facts_wait_reaps = self._facts_wait_reaps, {}
         retries, self._facts_gate_retry = self._facts_gate_retry, {}
         queued = {e['tid'] for e in _read_queue_entries(self._state_dir)}
+        pinned = _collect_stop_pinned_tids(self._state_dir)
         for tid, (entry, exit_code, exit_type) in sorted(reaps.items()):
             retries.pop(tid, None)
-            if self._children.get(tid) is not None:
+            stale = self._facts_wait_stale_locked(
+                tid, entry.get('env_file', ''), queued, pinned)
+            if stale:
+                print(f"fleetd[{os.getpid()}]: {tid} deferred reap "
+                      f"dropped — {stale}")
                 continue
             try:
                 self._advance_phase_dispatch_locked(tid, entry, exit_code,
@@ -5088,7 +5093,11 @@ class Supervisor:
             self._facts_gate_retry.update(retries)
             return
         for tid, ctx in sorted(retries.items()):
-            if tid in queued or self._children.get(tid) is not None:
+            stale = self._facts_wait_stale_locked(
+                tid, ctx.get('env_file', ''), queued, pinned)
+            if stale:
+                print(f"fleetd[{os.getpid()}]: {tid} gate retry dropped — "
+                      f"{stale}")
                 continue
             try:
                 self._dispatch_step_locked(
@@ -5098,6 +5107,28 @@ class Supervisor:
             except Exception as exc:  # noqa: BLE001 - one ticket
                 print(f"fleetd[{os.getpid()}]: {tid} gate retry failed "
                       f"({type(exc).__name__}: {exc})", file=sys.stderr)
+
+    def _facts_wait_stale_locked(self, tid, env_file, queued, pinned):
+        """Why a reap or a gate retry that waited for the ledger must not
+        go on, or '': what the queue pass and a parked record check. A
+        live worker or a queue entry has the ticket already; a stop pin, a
+        cancelled manifest or a terminal log ends it."""
+        if self._children.get(tid) is not None:
+            return 'a worker of the ticket is running'
+        if tid in queued:
+            return 'the ticket has a queue entry'
+        if tid in pinned:
+            return 'the ticket is stopped (stop pin)'
+        if _log_reached_terminal(str(self._state_dir), tid):
+            return 'the pipeline log is terminal'
+        if _gate_hold_mod is not None:
+            manifest = _gate_hold_mod._read_ticket_manifest(
+                tid, repos_root=self._record_repos_root(
+                    {'env_file': env_file}))
+            if isinstance(manifest, dict) and manifest.get(
+                    'stage') == 'Canceled':
+                return 'the ticket is cancelled'
+        return ''
 
     def _facts_hold_probes(self, tid, row, log_file):
         """With the flag on: gate probes for `reconcile_hold` that run the
@@ -5179,6 +5210,9 @@ class Supervisor:
             block = dict(self._health_state.get('control_facts') or {})
             block['enabled'] = True
             block['ledger'] = health
+            # What waits for the first ledger read (round 3 S1).
+            block['waiting_reaps'] = sorted(self._facts_wait_reaps)
+            block['gate_retries'] = sorted(self._facts_gate_retry)
             self._health_state['control_facts'] = block
             path = _control_state.path('facts-status', str(self._state_dir))
             _worker_file.write_atomic_path(
@@ -5209,6 +5243,11 @@ class Supervisor:
                 return 'an inspector or prescan worker is running'
             if self._offlock_jobs or self._offlock_busy:
                 return 'post-dispatch work is in flight'
+            if self._facts_wait_reaps:
+                # In memory only: an exit now would leave the ticket at
+                # the finished step, and a restart would run it again.
+                return (f'{len(self._facts_wait_reaps)} reap(s) wait for '
+                        f'the control-facts ledger')
             managed = (self._version_drift is not None
                        and self._version_drift.managed())
             if managed and workers:
@@ -7525,7 +7564,8 @@ class Supervisor:
             reapprove_exit = _phase_mod.run_gate_check(
                 tid, log_file, hb_log_file=hb_log_file, mode='reapprove')
             # `hold` cannot be answered here: a reap waits for the first
-            # ledger read (`_facts_wait_reaps`), and the read never ends.
+            # ledger read (`_facts_wait_reaps`), and once that read is done
+            # it is never undone (`Recorder.loading` stays False).
             if self._facts_gate(tid, 'reapprove-gate', reapprove_exit,
                                 log_file, step_id) in _FACTS_GATE_HOLDS:
                 reapprove_exit = 1

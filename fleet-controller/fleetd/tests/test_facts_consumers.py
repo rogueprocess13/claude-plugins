@@ -102,6 +102,45 @@ class GateAnswer(unittest.TestCase):
         rec.drain_once()
         self.assertFalse(rec.loading())
 
+    def test_a_ledger_busy_before_the_first_read_becomes_a_fault(self):
+        """Round 3 S1: a lock held by another process before the first
+        read counts as a fault after OPEN_BUSY_FAULT_SECS: today's inputs,
+        one log line and one notice; the ledger is read when it frees."""
+        from fleetd import ledger as lg
+        env = tf._Env(self)
+        rec = env.recorder()
+        now = [1000.0]
+        rec._clock = lambda: now[0]
+        busy = mock.patch.object(lg.Ledger, 'run_locked',
+                                 lambda self, action: lg.Result(
+                                     lg.LEDGER_BUSY))
+        with busy:
+            rec.drain_once()
+            self.assertTrue(rec.loading())
+            now[0] += f.OPEN_BUSY_FAULT_SECS - 1
+            rec.drain_once()
+            self.assertTrue(rec.loading())
+            self.assertEqual(
+                rec.gate(TID, 'entry-gate', 0, 2, 'STEP_2_5', env.obs()),
+                'hold')
+            now[0] += 2
+            rec.drain_once()
+            self.assertFalse(rec.loading())
+            self.assertEqual(rec.state, 'fault')
+            self.assertIsNone(
+                rec.gate(TID, 'entry-gate', 0, 2, 'STEP_2_5', env.obs()))
+            rec.drain_once()
+            now[0] += 100
+            rec.drain_once()
+        told = [t for _tid, t in env.notices if 'locked by another' in t]
+        self.assertEqual(len(told), 1)
+        self.assertEqual(
+            len([x for x in env.lines if f.LEDGER_BUSY in x]), 1)
+        # The lock is released: the next drain reads the ledger.
+        rec.drain_once()
+        self.assertEqual(rec.state, 'ok')
+        self.assertFalse(rec.loading())
+
     def test_ensure_file_says_unavailable_before_the_first_read(self):
         env = tf._Env(self)
         rec = env.recorder()
