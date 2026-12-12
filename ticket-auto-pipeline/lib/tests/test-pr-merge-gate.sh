@@ -39,6 +39,7 @@ _run() {
 }
 
 unset LOG_FILE TAP_LOG HB_LOG_FILE AUTONOMY MERGE_POLICY UAT_POLICY COMPLEXITY TICKET_DIR REPOS_ROOT
+unset FLEET_CONTROL_FACTS FLEET_CONTROL_FACTS_DIR
 
 _ws=""
 # _setup [conflict] — temp workspace, a worktree whose origin/main...origin/feat
@@ -563,7 +564,14 @@ test_merge_rule_table_both_bash_paths() {
     # auto-merge.sh has no already-merged rule (see the table's header).
     [ "$tcase" != already-merged ] || continue
     _setup
-    got=$(_BP_AUTONOMY="$req" _BP_CASE="$tcase" _both_paths "$score" "$logmode" "$outcome")
+    if [ "$tcase" = ledger-absent ]; then
+      # FLEET_CONTROL_FACTS on, no facts file: both paths are asked.
+      mkdir -p "$_ws/facts"
+      got=$(FLEET_CONTROL_FACTS_DIR="$_ws/facts" _BP_AUTONOMY="$req" _BP_CASE="" _both_paths "$score" "$logmode" "$outcome")
+      tcase=""
+    else
+      got=$(_BP_AUTONOMY="$req" _BP_CASE="$tcase" _both_paths "$score" "$logmode" "$outcome")
+    fi
     if [ -n "$tcase" ]; then
       # A case row: auto-merge.sh alone.
       exp="3"
@@ -624,6 +632,107 @@ test_skill_step6b_calls_the_gate() {
   block=$(sed -n '/^### Step 6b/,/^## Step 7 /p' "$skill")
   grep -q 'pr-merge-gate.sh' <<<"$block" && ! grep -q 'gh pr checks {number}' <<<"$block" &&
     ! grep -q 'pulls/{number}/merge' <<<"$block"
+}
+
+# ── control facts in the merge rule (control-recorded-facts slice 5, D9) ────
+
+_MERGE_RULE_CONTROL="$SCRIPT_DIR/fixtures/merge-rule/table-control.tsv"
+_PR_CREATED='2026-10-01T00:00:00Z|META|pr-created|info|{"pr":12,"url":"https://github.com/acme/app/pull/12","repo":"acme/app"}'
+
+# _facts <mode> <class> <outcomes> <in|out> — fleetd's facts file for TEST-7
+# under $_ws/facts (`-` = no value).
+_facts() {
+  local prs="acme/app:99"
+  [ "$4" != in ] || prs="acme/app:12,acme/app:99"
+  mkdir -p "$_ws/facts"
+  {
+    echo "CONTROL_FACTS_V=1"
+    echo "CONTROL_FACTS_STATE=ok"
+    echo "CONTROL_MODE=${1#-}"
+    echo "CONTROL_CLASS=${2#-}"
+    echo "CONTROL_OUTCOMES=${3#-}"
+    echo "CONTROL_PRS=$prs"
+  } >"$_ws/facts/TEST-7.facts"
+}
+
+test_merge_rule_control_table_both_bash_paths() {
+  local ok=1 n=0 score req logmode outcome cmode cclass couts cprs want got exp
+  [ -f "$_MERGE_RULE_CONTROL" ] || return 1
+  while IFS=$'\t' read -r score req logmode outcome cmode cclass couts cprs want; do
+    case "$score" in "" | "#"*) continue ;; esac
+    [ "$req" != - ] || req=""
+    [ "$logmode" != - ] || logmode=""
+    [ "$outcome" != - ] || outcome=""
+    _setup
+    _facts "$cmode" "$cclass" "$couts" "$cprs"
+    got=$(FLEET_CONTROL_FACTS_DIR="$_ws/facts" _BP_AUTONOMY="$req" _BP_CASE="" \
+      _both_paths "$score" "$logmode" "$outcome" "$_PR_CREATED")
+    exp="3 3"
+    [ "$want" != yes ] || exp="0 0"
+    if [ "$got" != "$exp" ]; then
+      echo "  $score req=$req log=$logmode outcome=$outcome control=$cmode/$cclass/$couts/$cprs: want $want, got '$got'" >&2
+      ok=0
+    fi
+    if [ "$cprs" = out ] && ! grep -q '|META|pr-auto-merge|skip|PR_UNVERIFIED: PR 12 ' "$_ws/am.log"; then
+      echo "  out-of-set row: auto-merge.sh did not say PR_UNVERIFIED" >&2
+      ok=0
+    fi
+    _teardown
+    n=$((n + 1))
+  done <"$_MERGE_RULE_CONTROL"
+  [ "$n" -ge 12 ] || ok=0
+  [ "$ok" = 1 ]
+}
+
+# F5: a worker deletes the Rough label from the log of a complex ticket; the
+# control list still holds it, so neither path merges by policy.
+test_deleted_rough_label_still_blocks() {
+  local ok=1 got
+  _setup
+  _facts auto complex Rough in
+  got=$(FLEET_CONTROL_FACTS_DIR="$_ws/facts" _both_paths complex auto Smooth "$_PR_CREATED")
+  [ "$got" = "3 3" ] || ok=0
+  # Without the control list the same log merges: the label is what blocks.
+  rm -f "$_ws/facts/TEST-7.facts"
+  _facts auto complex Smooth in
+  got=$(FLEET_CONTROL_FACTS_DIR="$_ws/facts" _both_paths complex auto Smooth "$_PR_CREATED")
+  [ "$got" = "0 0" ] || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+# PR_UNVERIFIED: the review agent's gate makes no checks call and no merge,
+# and says why in its log line.
+test_pr_outside_control_set_gate_skips() {
+  local ok=1
+  _setup
+  _facts auto simple Smooth out
+  printf '%s\n' "$_PR_CREATED" >>"$_ws/log"
+  FLEET_CONTROL_FACTS_DIR="$_ws/facts" _pmg
+  [ "$_rc" = 3 ] && ! _merge_called && ! grep -q 'pr checks' "$_ws/gh.calls" &&
+    grep -q "merge-decision|done|skipped: pull request not in fleetd's verified set (PR_UNVERIFIED) requires human merge" "$_ws/log" || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+# A lib synced before control-facts.sh existed, with the name set: today's
+# rule, one stderr line. And with every new name unset under set -u: today's.
+test_control_facts_lib_absent_and_names_unset() {
+  local ok=1 lib out err
+  _setup
+  lib="$_ws/lib"
+  cp -r "$LIB_DIR" "$lib"
+  rm -f "$lib/control-facts.sh"
+  err=$(cd "$_ws" && FLEET_CONTROL_FACTS_DIR="$_ws/facts" AUTONOMY=auto MERGE_POLICY="" COMPLEXITY=simple \
+    bash -c 'source "$1/branch-resolve.sh"; merge_blocked_reason TEST-7' _ "$lib" 2>&1 >/dev/null)
+  out=$(cd "$_ws" && FLEET_CONTROL_FACTS_DIR="$_ws/facts" AUTONOMY=auto MERGE_POLICY="" COMPLEXITY=simple \
+    bash -c 'source "$1/branch-resolve.sh"; merge_blocked_reason TEST-7' _ "$lib" 2>/dev/null)
+  [ -z "$out" ] && grep -q 'control-facts.sh is not next to branch-resolve.sh' <<<"$err" || ok=0
+  out=$(cd "$_ws" && env -u FLEET_CONTROL_FACTS_DIR -u FLEET_CONTROL_FACTS AUTONOMY=auto MERGE_POLICY="" COMPLEXITY=simple \
+    bash -uc 'source "$1/branch-resolve.sh"; merge_blocked_reason TEST-7; echo "rc=$?"' _ "$LIB_DIR" 2>&1)
+  [ "$out" = "" ] || [ "$out" = $'\nrc=0' ] || [ "$out" = "rc=0" ] || ok=0
+  _teardown
+  [ "$ok" = 1 ]
 }
 
 for t in $(declare -F | awk '$3 ~ /^test_/ {print $3}'); do

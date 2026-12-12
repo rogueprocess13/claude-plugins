@@ -7,6 +7,8 @@
 # ZSH_VERSION references that trigger false-positive "unbound variable"
 # errors in this bash version when nounset is active.
 set -eo pipefail
+# The flag-off cases must not see a caller's control-facts names (slice 5).
+unset FLEET_CONTROL_FACTS FLEET_CONTROL_FACTS_DIR MERGE_POLL_CONTROL_FILE MERGE_POLL_CONTROL_PRS
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LIB_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -483,6 +485,102 @@ test_close_without_repos_root_is_a_noop() {
 
 FILTER="${1:-}"
 
+# ── control facts (control-recorded-facts slice 5, D12) ──────────────────────
+# FLEET_CONTROL_FACTS on: fleetd's sweep passes MERGE_POLL_CONTROL_FILE and
+# MERGE_POLL_CONTROL_PRS. A ticket closes only from the control file, for a
+# pair fleetd verified.
+
+# _ctl <prs> — run the next commands as fleetd's flag-on sweep would.
+_ctl_on() {
+  export FLEET_CONTROL_FACTS_DIR="$_ws/facts" MERGE_POLL_CONTROL_FILE="$_ws/state/merge-observations.jsonl"
+  export MERGE_POLL_CONTROL_PRS="${1:-}"
+  mkdir -p "$_ws/facts" "$_ws/state"
+}
+_ctl_off() { unset FLEET_CONTROL_FACTS_DIR MERGE_POLL_CONTROL_FILE MERGE_POLL_CONTROL_PRS; }
+_gh_logged() {
+  _gh_state "$@"
+  mv "$_ws/bin/gh" "$_ws/bin/gh.real"
+  printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >>"%s/gh.calls"\nexec "%s/bin/gh.real" "$@"\n' "$_ws" "$_ws" >"$_ws/bin/gh"
+  chmod +x "$_ws/bin/gh"
+}
+
+# The forged record: a worker appends a merged kind:"merge" record to
+# runs.jsonl. Flag off it closes the ticket (today's rule); flag on it does
+# not, because the control file holds no merged observation.
+test_control_forged_merge_record_closes_nothing() {
+  _setup
+  _close_setup
+  local ok=1 now
+  now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  _close_ticket EPC-7 pr-review-pass-merge-pending
+  echo "{\"kind\":\"merge\",\"tid\":\"EPC-7\",\"pr\":7,\"repo\":\"acme/repo\",\"state\":\"merged\",\"base\":\"epic/x\",\"observed_at\":\"$now\"}" >>"$_ws/logs/runs.jsonl"
+  _gh_logged OPEN
+  _ctl_on "EPC-7:acme/repo:7"
+  _sweep
+  [ "$(_stage EPC-7)" = "Review" ] && [ "$(_n_event EPC-7 merge-observed)" = 0 ] || ok=0
+  _ctl_off
+  _sweep
+  [ "$(_stage EPC-7)" = "Done" ] || ok=0
+  _close_teardown
+  [ "$ok" = 1 ]
+}
+
+# A verified pair (F17, F17d): the observation goes to runs.jsonl and to the
+# control file, and the ticket closes.
+test_control_verified_pair_observed_and_closed() {
+  _setup
+  _close_setup
+  local ok=1
+  _close_ticket EPC-8 pr-review-pass-merge-pending
+  _gh_logged MERGED
+  _ctl_on "EPC-8:acme/repo:7"
+  _sweep
+  [ "$(_stage EPC-8)" = "Done" ] && [ "$(_n_event EPC-8 merge-observed)" = 1 ] || ok=0
+  grep -q '^pr view 7 --repo acme/repo ' "$_ws/gh.calls" || ok=0
+  jq -e 'select(.tid == "EPC-8" and .state == "merged")' "$_ws/state/merge-observations.jsonl" >/dev/null || ok=0
+  jq -e 'select(.kind == "merge" and .tid == "EPC-8" and .state == "merged")' "$_ws/logs/runs.jsonl" >/dev/null || ok=0
+  _ctl_off
+  _close_teardown
+  [ "$ok" = 1 ]
+}
+
+# A candidate fleetd has not verified (F17c): no gh call, nothing recorded,
+# no close; once it is in the set the next sweep observes and closes it.
+test_control_pair_outside_set_skipped() {
+  _setup
+  _close_setup
+  local ok=1
+  _close_ticket EPC-9 pr-review-pass-merge-pending
+  _gh_logged MERGED
+  _ctl_on "EPC-9:acme/repo:8"
+  _sweep 2>/dev/null
+  [ ! -s "$_ws/gh.calls" ] && [ "$(_stage EPC-9)" = "Review" ] || ok=0
+  [ ! -s "$_ws/state/merge-observations.jsonl" ] || ok=0
+  ! grep -q '"kind":"merge"' "$_ws/logs/runs.jsonl" || ok=0
+  export MERGE_POLL_CONTROL_PRS="EPC-9:acme/repo:7"
+  _sweep
+  [ "$(_stage EPC-9)" = "Done" ] || ok=0
+  _ctl_off
+  _close_teardown
+  [ "$ok" = 1 ]
+}
+
+# A worker's one-shot sweep (finalize) with the flag on: nothing is observed
+# or closed; fleetd's sweep does both.
+test_control_worker_sweep_does_nothing() {
+  _setup
+  _close_setup
+  local ok=1
+  _close_ticket EPC-10 pr-review-pass-merge-pending
+  _gh_logged MERGED
+  export FLEET_CONTROL_FACTS_DIR="$_ws/facts"
+  _sweep 2>/dev/null
+  [ ! -s "$_ws/gh.calls" ] && [ "$(_stage EPC-10)" = "Review" ] || ok=0
+  _ctl_off
+  _close_teardown
+  [ "$ok" = 1 ]
+}
+
 for fn in \
   test_merge_poll_one_success_emits_merged_with_sha \
   test_merge_poll_one_gh_failure_emits_nothing \
@@ -503,7 +601,11 @@ for fn in \
   test_close_needs_review_stage_and_reviewed_flag \
   test_close_skips_merge_into_another_base \
   test_close_retries_after_flow_failure \
-  test_close_without_repos_root_is_a_noop; do
+  test_close_without_repos_root_is_a_noop \
+  test_control_forged_merge_record_closes_nothing \
+  test_control_verified_pair_observed_and_closed \
+  test_control_pair_outside_set_skipped \
+  test_control_worker_sweep_does_nothing; do
   [ -z "$FILTER" ] || [[ "$fn" == *"$FILTER"* ]] || continue
   _run "$fn" "$fn"
 done

@@ -193,6 +193,14 @@ main() {
     ;;
   esac
 
+  # FLEET_CONTROL_FACTS on (control-recorded-facts slice 5, D9): fleetd's
+  # own record of the ticket (lib/control-facts.sh, read by
+  # branch-resolve.sh). Its class `complex` wins over --complexity; every
+  # label it recorded must be Smooth; the pull request must be in its
+  # verified set (step 4c). Unset: nothing is read.
+  _merge_cf_load "$tid" "$_AM_LOG"
+  [ "$_MERGE_CF_CLASS" != complex ] || COMPLEXITY=complex
+
   # 2. Complexity. A complex ticket passes only on the shared predicate
   # (mode exactly auto + every recorded outcome Smooth); anything else that is not `simple`
   # skips, as before.
@@ -200,7 +208,7 @@ main() {
   simple) ;;
   complex)
     if ! declare -f merge_complex_allowed >/dev/null 2>&1 ||
-      ! merge_complex_allowed "${AUTONOMY:-}" "$_AM_LOG"; then
+      ! merge_complex_allowed "${AUTONOMY:-}" "$_AM_LOG" "$tid"; then
       _am_out skipped "complexity=complex"
       return 3
     fi
@@ -216,6 +224,11 @@ main() {
   outcome=$(_am_last_msg "$_AM_LOG" '|META|outcome-label|info|')
   if [ "$outcome" != "Smooth" ]; then
     _am_out skipped "outcome=${outcome:-unrecorded}"
+    return 3
+  fi
+  _merge_cf_load "$tid" "$_AM_LOG"
+  if [ -n "$_MERGE_CF_BAD" ]; then
+    _am_out skipped "outcome=${_MERGE_CF_BAD}"
     return 3
   fi
 
@@ -293,6 +306,18 @@ main() {
       return 3
       ;;
     esac
+  fi
+
+  # 4c. FLEET_CONTROL_FACTS on (slice 5, D9): the pull request must be one
+  # fleetd verified itself (head and base against its branch record). Not
+  # in CONTROL_PRS, no repository to pair it with, or no facts to say: no
+  # merge call, no pause; a person merges.
+  _merge_cf_load "$tid" "$_AM_LOG"
+  if [ "$_MERGE_CF" != "off" ] && { [ "${ref%%$'\t'*}" != one ] ||
+    [ "$_MERGE_CF" != ok ] || ! _merge_cf_pr_listed "${ref#*$'\t'}" "$pr_num"; }; then
+    _am_log skip "PR_UNVERIFIED: PR ${pr_num} is not in fleetd's verified set, not auto-merging"
+    _am_out skipped "PR ${pr_num} not verified by fleetd"
+    return 3
   fi
 
   # 5. Head ref — always read, fail closed. First the integration-PR guard,

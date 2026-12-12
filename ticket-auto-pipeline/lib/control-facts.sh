@@ -34,6 +34,15 @@
 #                              and whose start time is FLEETD_START. A stale
 #                              file (a crash) names a dead or other process
 #                              and is ignored. Linux /proc only.
+#   control_facts_pr_listed <owner/repo> <number>
+#                              rc 0 when `<owner/repo>:<number>` is one of
+#                              CONTROL_PRS (after control_facts_load): the
+#                              pull requests fleetd verified itself
+#                              (slice 4a). rc 1 for anything else.
+#   control_facts_outcome_bad  prints the first CONTROL_OUTCOMES label that
+#                              is not `Smooth` (after control_facts_load),
+#                              or nothing (slice 5: the merge rule uses
+#                              every label control recorded).
 #   control_facts_past_gate <position>
 #                              rc 0 when the position (fleetd's stored form,
 #                              `STEP_5#1` for a sequence sub-step) is past
@@ -136,6 +145,28 @@ control_facts_load() {
   case "${CONTROL_APPROVAL:-}" in policy | human | human-observed | none) ;; *) CONTROL_APPROVAL="" ;; esac
   [[ "${CONTROL_POSITION:-}" =~ ^[A-Za-z0-9_#]{1,64}$ ]] || CONTROL_POSITION=""
   case "${CONTROL_WORKER_RUNNING:-}" in 1) ;; *) CONTROL_WORKER_RUNNING="0" ;; esac
+  return 0
+}
+
+control_facts_pr_listed() {
+  local repo="${1:-}" number="${2:-}" item
+  [[ "$repo" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || return 1
+  [[ "$number" =~ ^[1-9][0-9]{0,8}$ ]] || return 1
+  while IFS= read -r item; do
+    [ "$item" = "$repo:$number" ] && return 0
+  done < <(printf '%s\n' "${CONTROL_PRS:-}" | tr ',' '\n')
+  return 1
+}
+
+control_facts_outcome_bad() {
+  local item
+  while IFS= read -r item; do
+    [ -n "$item" ] || continue
+    if [ "$item" != "Smooth" ]; then
+      printf '%s\n' "$item"
+      return 0
+    fi
+  done < <(printf '%s\n' "${CONTROL_OUTCOMES:-}" | tr ',' '\n')
   return 0
 }
 

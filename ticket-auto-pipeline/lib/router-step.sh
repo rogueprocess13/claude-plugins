@@ -88,9 +88,11 @@
 # pr-feedback-check — after a passed PR review: prints NEXT=STEP_6 (the pull
 # request is merged or closed), NEXT=STEP_5_5 (a person commented after the
 # bot's last comment) or NEXT=STEP_5. A `gh` that is unavailable or fails
-# prints NEXT=STEP_5 and writes META|pr-feedback-check|warn|. The check is
-# pr_feedback_check (lib/pr-feedback-check.sh), which detect-resume.sh calls
-# too.
+# prints NEXT=STEP_5 and writes META|pr-feedback-check|warn|. With
+# FLEET_CONTROL_FACTS on and the pull request outside fleetd's verified set
+# it prints NEXT=UNAVAILABLE (nothing read; detect-resume.sh stays at
+# STEP_5 and fleetd falls back to STEP_5). The check is pr_feedback_check
+# (lib/pr-feedback-check.sh), which detect-resume.sh calls too.
 #
 # No subcommand changes a log step name, a phase name or the grammar
 # detect-resume.sh parses, and none writes META|outcome.

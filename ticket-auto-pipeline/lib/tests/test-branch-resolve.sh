@@ -2,6 +2,8 @@
 # test-branch-resolve.sh — unit tests for lib/branch-resolve.sh
 # Usage: bash test-branch-resolve.sh [test_name_filter]
 set -eo pipefail
+# The flag-off cases must not see a caller's control-facts names (slice 5).
+unset FLEET_CONTROL_FACTS FLEET_CONTROL_FACTS_DIR MERGE_POLL_CONTROL_FILE MERGE_POLL_CONTROL_PRS
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LIB_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"

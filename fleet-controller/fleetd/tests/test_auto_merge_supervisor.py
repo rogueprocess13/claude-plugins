@@ -214,6 +214,17 @@ class _Base(unittest.TestCase):
 
 # ── slice 5: the merge-rule table, through the reap path ────────────────────
 
+class _NoFacts:
+    """A flag-on recorder before its first ledger read (control-recorded-
+    facts slice 5): no facts, no pull request in the control set."""
+
+    def merge_facts(self, tid):
+        return None
+
+    def verify_for_use(self, *args, **kwargs):
+        return 'PR_UNVERIFIED', None
+
+
 class MergeRuleTableTest(_Base):
 
     VERDICT = {'review-warn': 'WARN', 'review-unparsed': ''}
@@ -229,6 +240,26 @@ class MergeRuleTableTest(_Base):
                 post_dispatch.close(str(self.state_dir), TID)
                 self.calls.write_text('')
                 self._ticket(score, req, logmode, outcome, case)
+                if case == 'ledger-absent':
+                    # FLEET_CONTROL_FACTS on and the ledger not read yet:
+                    # the merge's ctx carries a recorder that knows nothing.
+                    real_ctx = self.sup._post_dispatch_ctx
+
+                    def _ctx(tid, record, real_ctx=real_ctx):
+                        ctx = real_ctx(tid, record)
+                        ctx['control_facts'] = _NoFacts()
+                        return ctx
+                    with mock.patch.object(self.sup, '_post_dispatch_ctx',
+                                           side_effect=_ctx):
+                        self._reap(verdict='PASS')
+                    log = self._log()
+                    self.assertEqual(self._gh_calls('pr merge'), [], log)
+                    self.assertIn('|META|pr-auto-merge|skip|PR_UNVERIFIED: ',
+                                  log)
+                    # Nor is the pull request read as merged or commented.
+                    self.assertIn('|META|pr-feedback-check|warn|'
+                                  'PR_UNVERIFIED: ', log)
+                    continue
                 self._reap(verdict=self.VERDICT.get(case, 'PASS'))
                 merges = self._gh_calls('pr merge')
                 log = self._log()

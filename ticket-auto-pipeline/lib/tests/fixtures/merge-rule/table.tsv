@@ -33,7 +33,15 @@
 #   already-merged   GitHub says the pull request is MERGED. fleetd logs
 #                    `observed: merged by worker` and does not call the merge;
 #                    auto-merge.sh has no such rule and is not asked this row
+#   ledger-absent    FLEET_CONTROL_FACTS on and nothing to read
+#                    (control-recorded-facts slice 5, design D9): bash has
+#                    FLEET_CONTROL_FACTS_DIR set and no facts file, fleetd's
+#                    recorder has not read the ledger. No pull request is in
+#                    the control set, so no merge (the merge waits; never
+#                    looser). This case row is asked of both bash paths too.
 # A `-` outcome or mode on a case row is a missing input too.
+#
+# The rows with control facts are in table-control.tsv.
 simple	auto	auto	Smooth	yes
 simple	semi-auto	semi-auto	Smooth	yes
 simple	auto	-	Smooth	yes
@@ -78,3 +86,4 @@ complex	auto	auto	Smooth	no	multi-repo-none
 simple	auto	auto	Smooth	no	multi-repo-same-number
 simple	auto	auto	Smooth	observed	already-merged
 simple	manual	manual	Smooth	no	already-merged
+simple	auto	auto	Smooth	no	ledger-absent

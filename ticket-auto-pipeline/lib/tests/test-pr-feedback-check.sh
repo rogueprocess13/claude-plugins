@@ -14,6 +14,8 @@
 # ZSH_VERSION references that trigger false-positive "unbound variable"
 # errors in this bash version when nounset is active.
 set -eo pipefail
+# The flag-off cases must not see a caller's control-facts names (slice 5).
+unset FLEET_CONTROL_FACTS FLEET_CONTROL_FACTS_DIR MERGE_POLL_CONTROL_FILE MERGE_POLL_CONTROL_PRS
 
 PFC_TEST_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PFC_LIB_DIR="$(cd "$PFC_TEST_DIR/.." && pwd)"
@@ -388,6 +390,54 @@ test_detect_resume_and_the_cli_agree() {
   return $ok
 }
 
+# ── control facts (control-recorded-facts slice 5, D9) ──────────────────────
+
+# _cf <prs> — FLEET_CONTROL_FACTS on, fleetd's facts file listing <prs>.
+_cf() {
+  mkdir -p "$WS/facts"
+  printf 'CONTROL_FACTS_V=1\nCONTROL_FACTS_STATE=ok\nCONTROL_PRS=%s\n' "$1" >"$WS/facts/$TID.facts"
+}
+_WEB='2026-11-10T10:00:03Z|META|pr-created|info|{"pr":12,"url":"https://github.com/acme/web/pull/12","repo":"acme/web"}'
+
+# A merged pull request fleetd has not verified is never read as merged.
+test_control_unverified_pr_is_unavailable_and_not_read() {
+  _ws merged
+  echo "$_WEB" >>"$LOG"
+  _cf "acme/web:99"
+  local ok=0
+  FLEET_CONTROL_FACTS_DIR="$WS/facts" _cli
+  [ "$OUT" = "NEXT=UNAVAILABLE" ] && ! grep -q '^pr view' "$WS/gh.calls" && [ "$(_warns)" -eq 1 ] &&
+    grep -q "|META|pr-feedback-check|warn|PR_UNVERIFIED: PR 12 is not in fleetd's verified set" "$LOG" || ok=1
+  # No facts file at all: the same (never looser).
+  rm -f "$WS/facts/$TID.facts"
+  FLEET_CONTROL_FACTS_DIR="$WS/facts" _cli
+  [ "$OUT" = "NEXT=UNAVAILABLE" ] && ! grep -q '^pr view' "$WS/gh.calls" || ok=1
+  _ws_rm
+  return $ok
+}
+
+test_control_verified_pr_is_read_as_before() {
+  _ws merged
+  echo "$_WEB" >>"$LOG"
+  _cf "acme/web:12"
+  local ok=0
+  FLEET_CONTROL_FACTS_DIR="$WS/facts" _cli
+  [ "$OUT" = "NEXT=STEP_6" ] && grep -q '^pr view 12 --repo acme/web --json state' "$WS/gh.calls" || ok=1
+  _ws_rm
+  return $ok
+}
+
+# The repository is not known: nothing to pair with, so not in the set.
+test_control_pr_of_unknown_repository_is_unavailable() {
+  _ws merged
+  _cf "acme/web:12"
+  local ok=0
+  FLEET_CONTROL_FACTS_DIR="$WS/facts" _cli
+  [ "$OUT" = "NEXT=UNAVAILABLE" ] && ! grep -q '^pr view' "$WS/gh.calls" || ok=1
+  _ws_rm
+  return $ok
+}
+
 TESTS=(
   test_merged_goes_to_the_report_step
   test_closed_goes_to_the_report_step
@@ -417,6 +467,9 @@ TESTS=(
   test_the_check_writes_one_line_and_nothing_else
   test_detect_resume_routes_as_the_inline_check_did
   test_detect_resume_and_the_cli_agree
+  test_control_unverified_pr_is_unavailable_and_not_read
+  test_control_verified_pr_is_read_as_before
+  test_control_pr_of_unknown_repository_is_unavailable
 )
 
 for t in "${TESTS[@]}"; do

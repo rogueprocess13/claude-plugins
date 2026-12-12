@@ -155,6 +155,9 @@ if ! declare -f merge_blocked_reason >/dev/null 2>&1; then
 fi
 _pmg_mbr_args=()
 [ -z "$_pmg_log_file" ] || _pmg_mbr_args=(--log-file "$_pmg_log_file")
+# The pull request this run would merge: with FLEET_CONTROL_FACTS on it must
+# be in fleetd's verified set (control-recorded-facts slice 5); off, unused.
+_pmg_mbr_args+=(--pr "${_pmg_repo}:${_pmg_pr}")
 _pmg_reason=$(merge_blocked_reason "${_pmg_mbr_args[@]}" "$_pmg_tid") || _pmg_reason="merge authorization could not be determined"
 if [ -n "$_pmg_reason" ]; then
   _pmg_finish skipped "$_pmg_reason" done "skipped: $_pmg_reason" 3 \

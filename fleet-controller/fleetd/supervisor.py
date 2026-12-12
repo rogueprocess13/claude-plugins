@@ -291,6 +291,77 @@ def _abs_log_dir(value):
     return str(Path(value).resolve())
 
 
+
+_MERGE_POLL_TERMINAL = ('merged', 'closed', 'stale', 'unknown-repo')
+_MERGE_POLL_MAX_AGE_DAYS = 14   # merge-poll.sh's MERGE_POLL_MAX_AGE_DAYS default
+_MERGE_POLL_TID = re.compile(r'[A-Za-z0-9_-]{1,64}\Z')
+_MERGE_POLL_REPO = re.compile(r'[A-Za-z0-9._-]{1,100}/[A-Za-z0-9._-]{1,100}\Z')
+
+
+def _merge_poll_jsonl(path):
+    """The JSON objects of one JSON Lines file, read once without following
+    a link at the name (`worker_file`); [] when it cannot be read."""
+    read = _worker_file.read_text_path(str(path))
+    if not getattr(read, 'ok', False):
+        return []
+    out = []
+    for line in (read.data or '').splitlines():
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(obj, dict):
+            out.append(obj)
+    return out
+
+
+def _merge_poll_pair(tid, repo, number):
+    if not (isinstance(tid, str) and _MERGE_POLL_TID.match(tid)
+            and isinstance(repo, str) and _MERGE_POLL_REPO.match(repo)):
+        return None
+    if isinstance(number, bool) or not isinstance(number, int) or number <= 0:
+        return None
+    return (tid, repo, number)
+
+
+def _merge_poll_control_pairs(runs_file, obs_file):
+    """The pairs one merge-poll sweep may touch (control-recorded-facts
+    slice 5, D12), as `(tid, repo, number)`: each ticket's latest `run`
+    record's pull request when no later merge record in runs.jsonl ends it
+    (`merge_poll_candidates`' rule), then each merged observation in the
+    control file (to close). Order kept, no repeats."""
+    events = _merge_poll_jsonl(runs_file)
+    latest_run, ended = {}, set()
+    for idx, ev in enumerate(events):
+        tid = ev.get('tid')
+        if ev.get('kind') == 'run':
+            latest_run[tid] = (idx, ev.get('pr'))
+    for idx, ev in enumerate(events):
+        tid = ev.get('tid')
+        if (ev.get('kind') == 'merge' and tid in latest_run
+                and idx > latest_run[tid][0]
+                and ev.get('state') in _MERGE_POLL_TERMINAL):
+            ended.add(tid)
+    pairs = []
+    for tid, (_idx, pr) in latest_run.items():
+        if tid in ended or not isinstance(pr, dict):
+            continue
+        pair = _merge_poll_pair(tid, pr.get('repo'), pr.get('pr'))
+        if pair and pair not in pairs:
+            pairs.append(pair)
+    since = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(
+        time.time() - _MERGE_POLL_MAX_AGE_DAYS * 86400))
+    for ev in _merge_poll_jsonl(obs_file):
+        if ev.get('kind') != 'merge' or ev.get('state') != 'merged':
+            continue
+        if str(ev.get('observed_at') or '') < since:
+            continue
+        pair = _merge_poll_pair(ev.get('tid'), ev.get('repo'), ev.get('pr'))
+        if pair and pair not in pairs:
+            pairs.append(pair)
+    return pairs
+
+
 def _resolved_log_dir(state_dir):
     """The per-ticket log dir fleetd uses and hands to bash, always absolute.
 
@@ -7698,6 +7769,11 @@ class Supervisor:
         ctx['env'] = _orchestration_mod.build_item_env(ctx)
         # Credentials by group; an item gets a group only when it needs it.
         ctx['secret_env'] = _orchestration_mod.secret_env()
+        if self._facts is not None:
+            # FLEET_CONTROL_FACTS on (control-recorded-facts slice 5): the
+            # merge and the feedback check judge the pull request by
+            # fleetd's own record. Never set with the flag off.
+            ctx['control_facts'] = self._facts
         return ctx
 
     def _fenced_generation(self, tid):
@@ -8755,17 +8831,83 @@ class Supervisor:
         if not script.is_file():
             return
         runs_file = self._state_dir / 'runs.jsonl'
+        extra = {'MERGE_POLL_SCRIPT': str(script),
+                 'RUNS_FILE': str(runs_file)}
+        if self._facts is not None:
+            # FLEET_CONTROL_FACTS on (control-recorded-facts slice 5, D12):
+            # the sweep observes and closes only pairs fleetd verified.
+            extra.update(self._merge_poll_control_env(runs_file))
         try:
             _helper.run_helper(
                 'merge-poll',
                 ['bash', '-c',
                  'source "$MERGE_POLL_SCRIPT" && merge_poll_sweep "$RUNS_FILE"'],
-                env=_helper.environ_with({'MERGE_POLL_SCRIPT': str(script),
-                                          'RUNS_FILE': str(runs_file)}),
+                env=_helper.environ_with(extra),
                 timeout=60, capture_output=True,
             )
         except (OSError, subprocess.SubprocessError):
             pass
+
+    # Reads of not-yet-judged candidates per merge-poll sweep (slice 5). The
+    # sweep runs on the main loop; a pair left over is judged at a later
+    # sweep (or was judged already at the ticket's own boundaries).
+    MERGE_POLL_VERIFY_READS = 2
+    MERGE_POLL_VERIFY_TIMEOUT = 15
+    MERGE_POLL_CONTROL_LIMIT = 200
+
+    def _merge_poll_control_env(self, runs_file):
+        """The control set and the control observation file for one
+        merge-poll sweep (slice 5, D12): `MERGE_POLL_CONTROL_FILE` (the
+        `merge-observations` file) and `MERGE_POLL_CONTROL_PRS`
+        (`<tid>:<owner/repo>:<number>`, comma-separated). The pairs are the
+        sweep's candidates (latest `run` with a pull request and no later
+        terminal merge record in runs.jsonl) and those with a merged
+        observation in the control file still to close. Each is in the set
+        only when fleetd verified it (`Recorder.verify_for_use`, at most
+        MERGE_POLL_VERIFY_READS reads per sweep); a candidate left out is
+        said once per process. Before the ledger is read the set is empty
+        and nothing is observed or closed. Never raises."""
+        obs_file = _control_state.path('merge-observations', self._state_dir)
+        env = {'MERGE_POLL_CONTROL_FILE': str(obs_file),
+               'MERGE_POLL_CONTROL_PRS': ''}
+        try:
+            pairs = _merge_poll_control_pairs(runs_file, obs_file)
+        except Exception as exc:  # noqa: BLE001
+            print(f"fleetd[{os.getpid()}]: merge-poll candidates not read "
+                  f"({type(exc).__name__}: {exc})", file=sys.stderr)
+            return env
+        told = self.__dict__.setdefault('_merge_poll_told', set())
+        keep, reads = [], 0
+        for tid, repo, number in pairs[:self.MERGE_POLL_CONTROL_LIMIT]:
+            facts = self._facts.merge_facts(tid)
+            if facts is None:
+                break
+            verified = {tuple(p) for p in facts.get('prs_verified') or []}
+            settled = {tuple(k): v for k, v in
+                       (facts.get('pr_settled') or {}).items()}
+            code = None
+            if (repo, number) in verified:
+                code = 'verified'
+            elif (repo, number) in settled:
+                code = settled[(repo, number)]
+            elif reads < self.MERGE_POLL_VERIFY_READS:
+                reads += 1
+                code, _found = self._facts.verify_for_use(
+                    tid, repo, number, timeout=self.MERGE_POLL_VERIFY_TIMEOUT,
+                    inactive_ok=True)
+            if code == 'verified':
+                keep.append(f'{tid}:{repo}:{number}')
+                continue
+            key = (tid, repo, number)
+            if key not in told and len(told) < 4096:
+                told.add(key)
+                print(f"fleetd[{os.getpid()}]: merge-poll: {tid} "
+                      f"{repo} pull request {number} is not in fleetd's "
+                      f"verified set "
+                      f"({code or 'not read yet'}); not observed or closed",
+                      file=sys.stderr)
+        env['MERGE_POLL_CONTROL_PRS'] = ','.join(keep)
+        return env
 
     def _score_export_sweep(self):
         """Periodic run-score-export sweep (task 11.9).
