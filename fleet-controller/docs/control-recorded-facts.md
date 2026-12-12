@@ -360,6 +360,20 @@ fleetd's own side, with the setting on:
   person's `/ticket-reject` and that boundary the facts may still name the
   old approval, which the implement gate never reads without the manifest
   approval itself.
+- **A clear survives a restart.** Each clear (a `mismatch`, or a manifest
+  approval fleetd saw cleared) writes one `approval-cleared` note (`ext`:
+  `ticket`, `reason` `mismatch` or `manifest-cleared`, `epoch`,
+  `generation`; none while the approval already is `none`). The index
+  replays it in ledger order with the policy records and the
+  `approval-baseline` notes, so a restart never brings back an approval
+  fleetd saw cleared. After a clear, only an `entry-gate` or
+  `reapprove-gate` policy record that comes later sets the approval again
+  (not a `plan-changed` record, not a re-derived `late` one, and never an
+  `approval-baseline` note of the same epoch). Limit: when a gate passes on
+  policy after a clear and its policy record is a duplicate of one written
+  before the clear (same plan, same generation), no new record is written,
+  and after a restart the approval reads `none` until the next gate:
+  stricter, never looser.
 - **Baseline approval (D3a).** At a baseline (fleetd's first record of a
   ticket, or a start after a period it did not watch), when the manifest
   holds an approval at Ready (or Review, UAT) that today's check accepts,

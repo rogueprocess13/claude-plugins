@@ -80,12 +80,20 @@ TOPIC_GAP = 'gap'
 TOPIC_FILE_MISSING = 'facts-file-missing'
 TOPIC_APPROVAL_OBSERVED = 'approval-observed'
 TOPIC_APPROVAL_BASELINE = 'approval-baseline'
+TOPIC_APPROVAL_CLEARED = 'approval-cleared'
 TOPIC_LINE = cl.TOPIC              # slice 7: fleetd's own deciding lines
 TOPIC_LINES_START = 'fleetd-lines-start'   # slice 7: from when it records
 NOTE_TOPICS = (TOPIC, TOPIC_TERMINAL, TOPIC_RULE_MISMATCH,
                TOPIC_PLAN_UNREADABLE, TOPIC_GAP, TOPIC_FILE_MISSING,
                TOPIC_LINE, TOPIC_LINES_START, TOPIC_APPROVAL_OBSERVED,
-               TOPIC_APPROVAL_BASELINE)
+               TOPIC_APPROVAL_BASELINE, TOPIC_APPROVAL_CLEARED)
+# Why the approval in the facts went to `none` (an `approval-cleared` note).
+CLEAR_MISMATCH = 'mismatch'
+CLEAR_MANIFEST = 'manifest-cleared'
+CLEAR_REASONS = (CLEAR_MISMATCH, CLEAR_MANIFEST)
+# Policy records whose rule is a passing gate: on replay, one that comes
+# after an `approval-cleared` note sets the approval again, as the gate did.
+GATE_RULES = ('entry-gate', 'reapprove-gate')
 
 FACT_MODE = 'mode'
 FACT_CLASS = 'class'
@@ -673,6 +681,16 @@ def approval_baseline_ext_ok(ext):
             and _int_ok(ext.get('generation'), True))
 
 
+def approval_cleared_ext_ok(ext):
+    """The `ext` of an `approval-cleared` note (S3)."""
+    return (isinstance(ext, dict)
+            and isinstance(ext.get('ticket'), str)
+            and _TICKET.match(ext['ticket']) is not None
+            and ext.get('reason') in CLEAR_REASONS
+            and _int_ok(ext.get('epoch'))
+            and _int_ok(ext.get('generation'), True))
+
+
 def ticket_dir(tid, repos_root):
     """The one directory under `repos_root` (depth <= 2) named
     `{tid}--[a-z0-9-]+`, as `resolve_ticket_dir` finds it; None for none
@@ -862,6 +880,11 @@ class FactsIndex:
                     self.apply_approval_baseline(ext)
                 else:
                     self.skipped += 1
+            elif topic == TOPIC_APPROVAL_CLEARED:
+                if approval_cleared_ext_ok(ext):
+                    self.apply_approval_cleared(ext)
+                else:
+                    self.skipped += 1
             elif topic == TOPIC_LINES_START:
                 at = ext.get('at') if isinstance(ext, dict) else None
                 if isinstance(at, str) and _ISO.match(at):
@@ -894,7 +917,18 @@ class FactsIndex:
             epoch = ext.get('epoch') if isinstance(ext, dict) else None
             facts = self.ticket(tid)
             if epoch == facts.epoch or epoch is None:
-                facts.policy_plan = record.get('content_id')
+                content_id = record.get('content_id')
+                facts.policy_plan = content_id
+                known = facts.approval
+                if known is not None and known[0] == POLICY:
+                    # The approval names the latest policy record.
+                    facts.approval = (POLICY, content_id)
+                elif (known is not None and known[0] == NONE
+                      and record.get('rule') in GATE_RULES
+                      and not (isinstance(ext, dict) and ext.get('late'))):
+                    # A gate that passed on policy after the approval was
+                    # cleared (ledger order): the approval stands again.
+                    facts.approval = (POLICY, content_id)
 
     def _epoch(self, tid, epoch):
         facts = self.ticket(tid)
@@ -905,12 +939,25 @@ class FactsIndex:
 
     def apply_approval_baseline(self, ext):
         """An `approval-baseline` note (D3a): the approval it names is the
-        epoch's, unless a gate under this fleetd decided since."""
+        epoch's, unless a gate under this fleetd decided since. Never after
+        an `approval-cleared` note of the same epoch: only a gate that
+        passes after the clear sets the approval again."""
         facts = self._epoch(ext['ticket'], ext['epoch'])
         if facts is None:
             return
+        if facts.approval is not None and facts.approval[0] == NONE:
+            return
         kind = POLICY if ext['provenance'] == POLICY else HUMAN_OBSERVED
         facts.approval = (kind, ext.get('plan_id'))
+
+    def apply_approval_cleared(self, ext):
+        """An `approval-cleared` note (S3): the epoch's approval is `none`
+        from here on in ledger order, so a restart never brings back an
+        approval fleetd saw cleared."""
+        facts = self._epoch(ext['ticket'], ext['epoch'])
+        if facts is None:
+            return
+        facts.approval = (NONE, None)
 
     def apply_fact(self, ext):
         facts = self._epoch(ext['ticket'], ext['epoch'])
@@ -1227,11 +1274,25 @@ class Recorder:
         if exit_code != 0 or rule not in ('entry-gate', 'reapprove-gate'):
             return None
         try:
-            return self._gate_now(tid, obs or {}, plan)
+            return self._gate_now(tid, obs or {}, plan, generation)
         except Exception as exc:  # noqa: BLE001
             self._log(f'gate decision for {tid} not taken '
                       f'({type(exc).__name__}: {exc})')
             return None
+
+    def _clear_approval_locked(self, tid, facts, reason, generation):
+        """Set the epoch's approval to `none` (caller holds the lock) and
+        return the `approval-cleared` note job to queue, or None when it
+        already was `none` (one note per clear). The note makes the clear
+        survive a restart (S3)."""
+        if facts.approval is not None and facts.approval[0] == NONE:
+            return None
+        facts.approval = (NONE, None)
+        return Job('note', tid, {
+            'topic': TOPIC_APPROVAL_CLEARED,
+            'ext': {'ticket': tid, 'reason': reason, 'epoch': facts.epoch,
+                    'generation': generation if _int_ok(generation)
+                    else None}})
 
     def _need_of(self, facts, obs):
         """fleetd's approval rule over its facts and the boundary's
@@ -1244,7 +1305,7 @@ class Recorder:
         return mode, cls, approval_need(cls, mode, open_human_for_need(
             cls, mode, obs.get('open_count')))
 
-    def _gate_now(self, tid, obs, plan):
+    def _gate_now(self, tid, obs, plan, generation=None):
         if not self._loaded_once:
             # The window after a start before the ledger is read. The pass
             # must not rest on worker inputs alone: wait a bounded time for
@@ -1284,9 +1345,13 @@ class Recorder:
                 # fleetd's rule needs a person and the manifest shows no
                 # person's approval (a policy one, none, or no readable
                 # manifest): the stricter wins, the ticket is held (D4).
-                # No approval stands in the facts while it is held.
-                facts.approval = (NONE, None)
+                # No approval stands in the facts while it is held, also
+                # after a restart (an `approval-cleared` note).
+                cleared = self._clear_approval_locked(
+                    tid, facts, CLEAR_MISMATCH, generation)
                 answer = 'mismatch'
+        if answer == 'mismatch' and cleared is not None:
+            self._queue_job(cleared)
         self._write_file(tid)
         return answer
 
@@ -1532,6 +1597,9 @@ class Recorder:
                 elif (job.data.get('topic') == TOPIC_APPROVAL_BASELINE
                       and approval_baseline_ext_ok(ext)):
                     index.apply_approval_baseline(ext)
+                elif (job.data.get('topic') == TOPIC_APPROVAL_CLEARED
+                      and approval_cleared_ext_ok(ext)):
+                    index.apply_approval_cleared(ext)
             self.index = index
             # Every start begins a new recording period: fleetd may have
             # run with the flag off since the last one, writing lines with
@@ -1864,10 +1932,17 @@ class Recorder:
             known = facts.approval
             shown = (known is not None and known[0] != NONE) or (
                 known is None and facts.policy_plan is not None)
-            if not standing:
-                if shown:
-                    facts.approval = (NONE, None)
-                return
+            cleared = None
+            if not standing and shown:
+                cleared = self._clear_approval_locked(
+                    tid, facts, CLEAR_MANIFEST, generation)
+        if not standing:
+            if cleared is not None:
+                self._queue_job(cleared)
+            return
+        with self._lock:
+            facts = self.index.ticket(tid)
+            known = facts.approval
             if not baseline or known is not None or prov not in (POLICY,
                                                                  HUMAN):
                 return
@@ -1951,7 +2026,10 @@ class Recorder:
             # supervisor holds the ticket through the gate hold (slice 3,
             # from `gate`'s synchronous answer `mismatch`).
             with self._lock:
-                self.index.ticket(tid).approval = (NONE, None)
+                cleared = self._clear_approval_locked(
+                    tid, self.index.ticket(tid), CLEAR_MISMATCH, generation)
+            if cleared is not None:
+                self._queue_job(cleared)
             self.counts['rule_mismatch'] += 1
             self._queue_job(Job('note', tid, {
                 'topic': TOPIC_RULE_MISMATCH,

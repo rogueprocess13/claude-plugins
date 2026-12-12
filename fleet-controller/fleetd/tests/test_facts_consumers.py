@@ -252,6 +252,112 @@ class ApprovalInStep(unittest.TestCase):
         self.assertEqual(env.facts_file()['CONTROL_APPROVAL'], 'policy')
 
 
+    # ── S3: a clear survives a restart (an `approval-cleared` note) ──
+
+    def _approval_after_restart(self, env):
+        again = env.recorder()
+        again.drain_once()
+        text = f.render(again.index.ticket(TID))
+        values = dict(line.split('=', 1) for line in text.splitlines())
+        return again, values['CONTROL_APPROVAL']
+
+    def test_manifest_clear_survives_a_restart(self):
+        env = tf._Env(self)
+        rec = _loaded(env)
+        env.manifest = {'stage': 'Ready', 'approved': True,
+                        'approval_provenance': 'policy'}
+        rec.gate(TID, 'entry-gate', 0, 2, 'STEP_2_5', env.obs())
+        rec.spawned(TID, 'STEP_4', 2)
+        rec.drain_once()
+        self.assertEqual(self._approval_after_restart(env)[1], 'policy')
+        env.manifest = {'stage': 'Review', 'approved': False}
+        rec.reaped(TID, 'STEP_4', 2, env.obs())
+        rec.drain_once()
+        notes = env.notes_of(f.TOPIC_APPROVAL_CLEARED)
+        self.assertEqual(len(notes), 1)
+        self.assertEqual(notes[0]['reason'], f.CLEAR_MANIFEST)
+        # Rebuilt from the ledger alone, before any boundary: none.
+        self.assertEqual(self._approval_after_restart(env)[1], 'none')
+        # A second boundary with the approval still cleared adds no note.
+        rec.reaped(TID, 'STEP_4', 2, env.obs())
+        rec.drain_once()
+        self.assertEqual(len(env.notes_of(f.TOPIC_APPROVAL_CLEARED)), 1)
+
+    def test_mismatch_clear_survives_a_restart(self):
+        env = tf._Env(self)
+        rec = _loaded(env)
+        env.manifest = {'stage': 'Ready', 'approved': True,
+                        'approval_provenance': 'policy'}
+        rec.gate(TID, 'entry-gate', 0, 2, 'STEP_2_5', env.obs())
+        rec.drain_once()
+        self.assertEqual(self._approval_after_restart(env)[1], 'policy')
+        # The ticket turns manual: a later gate pass is a mismatch.
+        obs = env.obs([_line('META|autonomy|info|manual')], whole=True)
+        self.assertEqual(
+            rec.gate(TID, 'reapprove-gate', 0, 3, 'STEP_3', obs), 'mismatch')
+        rec.drain_once()
+        self.assertEqual(env.facts_file()['CONTROL_APPROVAL'], 'none')
+        self.assertEqual(self._approval_after_restart(env)[1], 'none')
+
+    def test_a_gate_after_the_clear_sets_it_again_after_a_restart(self):
+        env = tf._Env(self, plan_bytes=b'# A\n')
+        rec = _loaded(env)
+        env.manifest = {'stage': 'Ready', 'approved': True,
+                        'approval_provenance': 'policy'}
+        rec.gate(TID, 'entry-gate', 0, 2, 'STEP_2_5', env.obs())
+        rec.spawned(TID, 'STEP_4', 2)
+        rec.drain_once()
+        env.manifest = {'stage': 'Review', 'approved': False}
+        rec.reaped(TID, 'STEP_4', 2, env.obs())
+        rec.drain_once()
+        # A reapprove gate passes on policy after the clear, on a new plan.
+        (env.tdir / 'simple-fix.md').write_bytes(b'# B\n')
+        env.manifest = {'stage': 'Ready', 'approved': True,
+                        'approval_provenance': 'policy'}
+        self.assertEqual(
+            rec.gate(TID, 'reapprove-gate', 0, 3, 'STEP_3', env.obs()),
+            'policy')
+        rec.drain_once()
+        b_id = env.facts_file()['CONTROL_APPROVAL_CONTENT_ID']
+        again, approval = self._approval_after_restart(env)
+        self.assertEqual(approval, 'policy')
+        self.assertEqual(again.index.ticket(TID).approval, ('policy', b_id))
+
+    def test_a_baseline_never_brings_a_cleared_approval_back(self):
+        index = f.FactsIndex()
+        index.apply_approval_cleared({'ticket': TID, 'reason': 'mismatch',
+                                      'epoch': 0, 'generation': 2})
+        index.apply_approval_baseline({'ticket': TID, 'provenance': 'policy',
+                                       'plan_id': 'x' * 12, 'epoch': 0,
+                                       'generation': 3})
+        self.assertEqual(index.ticket(TID).approval, ('none', None))
+        # A late re-derived entry-gate record does not either; a plan-changed
+        # record leaves it none.
+        for rule, ext in (('entry-gate', {'epoch': 0, 'late': True}),
+                          ('plan-changed', {'epoch': 0})):
+            index.add({'kind': 'policy', 'ticket': TID,
+                       'type': 'plan-approval', 'rule': rule,
+                       'content_id': 'y' * 12, 'ext': ext})
+            self.assertEqual(index.ticket(TID).approval, ('none', None))
+        # A clear of an older epoch changes nothing in a newer one.
+        later = f.FactsIndex()
+        later.apply_approval_baseline({'ticket': TID, 'provenance': 'policy',
+                                       'plan_id': 'z' * 12, 'epoch': 2,
+                                       'generation': 5})
+        later.apply_approval_cleared({'ticket': TID, 'reason': 'mismatch',
+                                      'epoch': 1, 'generation': 4})
+        self.assertEqual(later.ticket(TID).approval, ('policy', 'z' * 12))
+
+    def test_cleared_ext_shape(self):
+        ok = {'ticket': TID, 'reason': 'manifest-cleared', 'epoch': 0,
+              'generation': None}
+        self.assertTrue(f.approval_cleared_ext_ok(ok))
+        for bad in ({**ok, 'reason': 'other'}, {**ok, 'epoch': 'x'},
+                    {**ok, 'ticket': '../x'}, {**ok, 'generation': 'g'},
+                    'nope'):
+            self.assertFalse(f.approval_cleared_ext_ok(bad))
+
+
 class Baseline(unittest.TestCase):
     """M2 (design D3a): a ticket already past the gate when the flag is
     turned on, auto and semi-auto at STEP_4: no hold at implement."""
