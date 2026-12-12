@@ -1158,6 +1158,27 @@ class Types(unittest.TestCase):
         finally:
             self.assertIs(spawn_backend.set_for_test(previous), marker)
 
+class GroupAlive(unittest.TestCase):
+    """control-recorded-facts slice 4b (review of #1002): an unknown answer
+    is the stricter one, True."""
+
+    def test_answers(self):
+        from unittest import mock
+        self.assertFalse(spawn_backend.group_alive(None))
+        self.assertFalse(spawn_backend.group_alive(1))
+        self.assertTrue(spawn_backend.group_alive(os.getpgrp()))
+        with mock.patch.object(spawn_backend.os, 'killpg',
+                               side_effect=ProcessLookupError):
+            self.assertFalse(spawn_backend.group_alive(424242))
+        for exc in (PermissionError, OSError):
+            with mock.patch.object(spawn_backend.os, 'killpg',
+                                   side_effect=exc):
+                self.assertTrue(spawn_backend.group_alive(424242))
+        with mock.patch.object(spawn_backend.os, 'killpg',
+                               return_value=None):
+            self.assertTrue(spawn_backend.group_alive(424242))
+
 
 if __name__ == '__main__':
     unittest.main()
+

@@ -490,6 +490,14 @@ class ClassReset(unittest.TestCase):
         _decide(env, self, answer='reject')
         self.assertEqual(rec.release(TID), set())
         self.assertEqual(rec.facts_of(TID)['class'], 'complex')
+        # S4: the person hears about it once, when the worker is reaped.
+        env.running.discard(TID)
+        rec.reaped(TID, 'STEP_4', 2, env.obs())
+        rec.drain_once()
+        rec.release(TID)
+        told = [m for _, m in rec.take_notices() if 'rejection' in m]
+        self.assertEqual(len(told), 1, told)
+        self.assertEqual(rec.facts_of(TID)['class'], 'complex')
 
     def test_manifest_last_reject_resets_between_brackets(self):
         env = _env(self, questions=(), complexity='complex')
@@ -501,6 +509,64 @@ class ClassReset(unittest.TestCase):
                         'last_reject': {'at': '2026-12-12T11:00:00Z'}}
         self.assertEqual(rec.release(TID), {TID})
         self.assertEqual(rec.facts_of(TID)['class'], '')
+
+    def test_s1_a_rejection_past_the_gate_not_at_todo_resets_nothing(self):
+        # Review of #1002, S1: past the gate, manifest not back at Todo.
+        env = _env(self, questions=(), complexity='complex')
+        env.manifest = {'stage': 'Ready'}
+        rec = _started(env, 'semi-auto')
+        _spawn_and_reap(env, rec, position='STEP_4')
+        _decide(env, self, answer='reject')
+        self.assertEqual(rec.release(TID), set())
+        rec.drain_once()
+        self.assertEqual(rec.facts_of(TID)['class'], 'complex')
+        self.assertEqual(len(env.notes_of(f.TOPIC_REJECT_IGNORED)), 1)
+        self.assertEqual(len(rec.take_notices()), 1)
+        self.assertEqual(rec.health()['reject_not_counted'], 1)
+        # A restart keeps it not counted.
+        again = _recorder(env)
+        again.drain_once()
+        self.assertEqual(again.release(TID), set())
+        self.assertEqual(again.facts_of(TID)['class'], 'complex')
+
+    def test_s1_after_a_reset_the_class_waits_for_the_gate(self):
+        # A reset, then a boundary past the gate that is not a gate: the
+        # class stays unset (a missing fact never loosens) until the gate.
+        env = _env(self, questions=(), complexity='complex')
+        env.manifest = {'stage': 'Todo'}
+        rec = _started(env, 'semi-auto')
+        _spawn_and_reap(env, rec)
+        _decide(env, self, answer='reject')
+        self.assertEqual(rec.release(TID), {TID})
+        rec.drain_once()
+        env.write_notes('simple')
+        env.running.add(TID)
+        rec.spawned(TID, 'STEP_4', 3)
+        env.running.discard(TID)
+        rec.reaped(TID, 'STEP_4_5', 3, env.obs())
+        rec.drain_once()
+        self.assertEqual(rec.facts_of(TID)['class'], '')
+        env.gated(rec, generation=4)
+        rec.drain_once()
+        self.assertEqual(rec.facts_of(TID)['class'], 'simple')
+
+
+class PrefixCollision(unittest.TestCase):
+
+    def test_a_shared_prefix_releases_neither_key(self):
+        env = _env(self)
+        rec = _started(env)
+        facts = rec.index.tickets[TID]
+        one = 'ab' * 6 + '0' * 52
+        two = 'ab' * 6 + '1' * 52
+        for key in (one, two):
+            facts.questions[key] = {'state': f.OPEN}
+        epoch = facts.epoch
+        rec._release_keys(TID, [f.key_prefix(one)], f.VIA_LEDGER, None,
+                          epoch, None)
+        self.assertEqual(facts.questions[one]['state'], f.OPEN)
+        self.assertEqual(facts.questions[two]['state'], f.OPEN)
+        self.assertEqual(rec.health()['release_prefix_shared'], 1)
 
 
 class Gate(unittest.TestCase):
@@ -571,6 +637,23 @@ class PolicyFollowsThePlan(unittest.TestCase):
         rec.spawned(TID, 'STEP_4', 3)
         self.assertNotEqual(env.facts_file()['CONTROL_APPROVAL_CONTENT_ID'],
                             first)
+
+    def test_the_id_is_written_before_the_fork(self):
+        # S3 of the review of #1002: `prepare_spawn` (before the fork)
+        # writes the moved id; `spawned` (after the fork) keeps it.
+        env = _env(self, questions=())
+        rec = _started(env, 'auto')
+        rec.gate(TID, 'entry-gate', 0, 2, 'STEP_2_5', env.obs())
+        first = env.facts_file()['CONTROL_APPROVAL_CONTENT_ID']
+        (env.tdir / 'simple-fix.md').write_bytes(b'# Simple fix\nmore\n')
+        snap = rec.prepare_spawn(TID, 'STEP_4', 3)
+        moved = env.facts_file()['CONTROL_APPROVAL_CONTENT_ID']
+        self.assertNotEqual(moved, first)
+        self.assertEqual(moved, snap.content_id)
+        rec.spawned(TID, 'STEP_4', 3, snap=snap)
+        self.assertEqual(env.facts_file()['CONTROL_APPROVAL_CONTENT_ID'],
+                         moved)
+        self.assertEqual(env.facts_file()['CONTROL_WORKER_RUNNING'], '1')
 
     def test_a_spawn_before_the_gate_moves_nothing(self):
         env = _env(self, questions=())

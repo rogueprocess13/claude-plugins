@@ -612,6 +612,33 @@ test_approve_release_refused_writes_no_ack() {
   [ -z "$(_apf_decisions "$t")" ]
 }
 
+# S6 (review of #1002): the release step on an already-approved ticket with
+# a wrong answer: no questions_ack and no decision in the ledger.
+test_approve_release_wrong_answer_records_nothing() {
+  [ -r /proc/self/stat ] || return 0
+  local t="$WORK/q-w" q k rc=0 before
+  _apf_ready_live "$t" || return 1
+  mkdir -p "$t/repos/control-ledger"
+  q='- [needs-human] Which currency applies to refunds?'
+  printf '\n## Open Questions\n%s\n' "$q" >>"$t/repos/$APF--test/notes.md"
+  k=$(_qkey "$q")
+  _facts "$t/repos/ticket-facts" "$APF" CONTROL_WORKER_RUNNING=0 CONTROL_OPEN_UNRELEASED=1 "CONTROL_OPEN_KEYS=$k"
+  before=$(_apf_manifest "$t")
+  _tenv "$t" human_pty "NOT-$APF" bash "$APPROVE_SH" "$APF" >"$t/shown" 2>&1 || rc=$?
+  sed -i 's/\x1b\[[0-9;]*m//g' "$t/shown"
+  grep -q "Open questions for $APF (1):" "$t/shown" &&
+    ! grep -q '^questions_released=1' "$t/shown" &&
+    [ "$(_apf_mf "$t" | jq -r 'has("questions_ack")')" = false ] &&
+    [ "$before" = "$(_apf_manifest "$t")" ] &&
+    [ -z "$(_apf_decisions "$t")" ] || {
+    echo "rc=$rc"
+    cat "$t/shown"
+    echo "manifest: $(_apf_mf "$t")"
+    echo "decisions: $(_apf_decisions "$t")"
+    return 1
+  }
+}
+
 # The manifest's questions_unreleased alone (no count in the facts file)
 # also opens the step; a worker running records nothing (exit 21).
 test_approve_release_worker_running_records_nothing() {
@@ -919,6 +946,29 @@ test_reject_live_no_ledger_writes_last_reject_only() {
   }
 }
 
+# S4 (review of #1002): a live switch and a running worker: the rejection
+# stands (exit 0), one line says fleetd does not count it.
+_rj_live_running() {
+  _rj_live "$1"
+  _facts "$1/repos/ticket-facts" RJF-1 CONTROL_WORKER_RUNNING=1
+}
+test_reject_with_a_running_worker_says_one_line() {
+  [ -r /proc/self/stat ] || return 0
+  local out t="$WORK/rj-f"
+  out=$(_rj "$t" _rj_live_running)
+  [ "$(sed -n '/^## exit$/{n;p;}' <<<"$out")" = 0 ] &&
+    [ "$(grep -c '^ticket-reject: a worker of RJF-1 is running; fleetd does not count this rejection' <<<"$out")" = 1 ] || {
+    echo "$out"
+    return 1
+  }
+  # No running worker: no such line.
+  out=$(_rj "$WORK/rj-g" _rj_live)
+  ! grep -q 'a worker of RJF-1 is running' <<<"$out" || {
+    echo "$out"
+    return 1
+  }
+}
+
 # reject.sh with lib/control-facts.sh absent and a live switch: the frozen
 # recording (nothing new), and reject.sh under `set -u` with the names unset.
 test_reject_without_the_lib_and_under_nounset() {
@@ -981,6 +1031,7 @@ for t in test_load_unset_is_silent_and_reads_nothing test_load_ok_sets_the_names
   test_approve_plan_changed_on_screen_records_no_decision \
   test_approve_release_on_an_approved_ticket \
   test_approve_release_refused_writes_no_ack \
+  test_approve_release_wrong_answer_records_nothing \
   test_approve_release_worker_running_records_nothing \
   test_approve_release_worker_started_during_the_prompt \
   test_approve_planted_prefix_shown_and_acknowledged \
@@ -994,6 +1045,7 @@ for t in test_load_unset_is_silent_and_reads_nothing test_load_ok_sets_the_names
   test_reject_stale_switch_one_line_nothing_new \
   test_reject_live_records_decision_and_last_reject \
   test_reject_live_no_ledger_writes_last_reject_only \
+  test_reject_with_a_running_worker_says_one_line \
   test_reject_without_the_lib_and_under_nounset; do
   _run "$t"
 done

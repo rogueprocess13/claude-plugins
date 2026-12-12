@@ -277,8 +277,11 @@ def _plan_id(args, out):
     if sources is None:
         return 1
     try:
+        # No display: the id is the same, and a plan over the display limit
+        # still has one (fleetd's policy record computes it so too; the
+        # implement gate compares the two, review of #1002 M2).
         computed = cid.compute(args.ticket, 'plan-approval', 'plan-v1',
-                               sources)
+                               sources, display=False)
     except Exception:  # noqa: BLE001 - a failed compute is a refusal
         computed = None
     if computed is None or not getattr(computed, 'ok', False):

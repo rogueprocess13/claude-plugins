@@ -212,6 +212,15 @@ if declare -f control_facts_control_root >/dev/null 2>&1; then
           ;;
         esac
       fi
+      # A worker of this ticket running now: fleetd counts no rejection
+      # made during a run (D3a), so the class is not reset (review of
+      # #1002, S4). The rejection stands in the manifest; the exit code is
+      # unchanged.
+      CONTROL_WORKER_RUNNING=""
+      if FLEET_CONTROL_FACTS_DIR="$_cf_root/ticket-facts" control_facts_load "$TICKET_ID" 2>/dev/null &&
+        [ "$CONTROL_WORKER_RUNNING" = "1" ]; then
+        echo "ticket-reject: a worker of $TICKET_ID is running; fleetd does not count this rejection and the class was not reset. Run reject.sh again after it finishes." >&2
+      fi
       _lr_rc=0
       set_ticket_last_reject "$TICKET_ID" 2>/dev/null || _lr_rc=$?
       [ "$_lr_rc" -eq 0 ] ||

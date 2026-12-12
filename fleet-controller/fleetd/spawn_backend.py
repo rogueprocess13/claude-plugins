@@ -202,21 +202,23 @@ def group_alive(pgid):
     signal is delivered). Used by the control-facts recorder's manifest
     path: a worker's group outliving its reap means a process of the
     worker may still write (control-recorded-facts slice 4b). An unknown
-    answer (permission refused) is True, the stricter one."""
+    answer is True, the stricter one: permission refused, any other OS
+    error, and fleetd's own group (a worker that shares it is never seen
+    gone; review of #1002)."""
     try:
         pgid = int(pgid)
     except (TypeError, ValueError):
         return False
-    if pgid <= 1 or pgid == os.getpgrp():
+    if pgid <= 1:
         return False
+    if pgid == os.getpgrp():
+        return True
     try:
         os.killpg(pgid, 0)
     except ProcessLookupError:
         return False
-    except PermissionError:
-        return True
     except OSError:
-        return False
+        return True
     return True
 
 

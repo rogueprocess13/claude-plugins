@@ -116,7 +116,7 @@ _gate_cf_unreleased() {
 # python3, no reader, a failed helper): the caller then refuses (fail
 # closed, review of #1002).
 _gate_cf_plan_id() {
-  local root="" td="" out="" CONTENT_ID=""
+  local tdir="${1:-}" root="" td="" out="" CONTENT_ID="" pargs=()
   if ! declare -f plugin_root >/dev/null 2>&1; then
     if [ -f "$SCRIPT_DIR/plugin-root.sh" ]; then
       source "$SCRIPT_DIR/plugin-root.sh" >/dev/null 2>&1 || true
@@ -140,7 +140,20 @@ _gate_cf_plan_id() {
     echo "gate-check: fleetd's plan id helper (fleet-controller fleetd/terminal_decision.py) was not found; fleetd's policy approval cannot be compared with the plan" >&2
     return 1
   fi
-  out=$(python3 "$td" plan-id --ticket "$TICKET_ID" --repos-root "${REPOS_ROOT:-}" 2>/dev/null) || out=""
+  # The plan this gate resolved (plan-binding.sh's resolver, the one the
+  # person's approval uses), so a ticket folder outside fleetd's depth-2
+  # lookup still has an id; else terminal_decision's own lookup.
+  if declare -f plan_binding_resolve >/dev/null 2>&1 &&
+    plan_binding_resolve "$TICKET_ID" >/dev/null 2>&1; then
+    case "${PB_TYPE:-}" in
+    simple-fix) [ -z "${PB_DIR:-}" ] || pargs=(--ticket-dir "$PB_DIR" --plan simple-fix) ;;
+    openspec)
+      [ -z "$tdir" ] || [ -z "${PB_DIR:-}" ] ||
+        pargs=(--ticket-dir "$tdir" --plan openspec --change-dir "$PB_DIR")
+      ;;
+    esac
+  fi
+  out=$(python3 "$td" plan-id --ticket "$TICKET_ID" --repos-root "${REPOS_ROOT:-}" "${pargs[@]}" 2>/dev/null) || out=""
   kv_read CONTENT_ID <<<"$out" 2>/dev/null || true
   if ! [[ "$CONTENT_ID" =~ ^[A-Za-z0-9:._-]{8,128}$ ]]; then
     echo "gate-check: fleetd's plan id helper gave no plan id for $TICKET_ID; fleetd's policy approval cannot be compared with the plan" >&2
@@ -179,7 +192,7 @@ _gate_cf_unreleased_hold() {
     hb_gate "reapprove-gate" "fail" "held: open needs-human questions not released" "{\"unreleased\":\"$n\"}" || true
     _gate_emit_held "reapprove-needs-human"
   else
-    hb_gate "entry-gate" "fail" "held: open needs-human questions not released" "{\"unreleased\":\"$n\"}"
+    hb_gate "entry-gate" "fail" "held: open needs-human questions not released" "{\"unreleased\":\"$n\"}" || true
     _gate_emit_held "open-human-questions"
   fi
 }
@@ -1740,7 +1753,7 @@ _gate_implement() {
     # binding covers it.
     if [ "$cf_refused" = 0 ] && [ "${CONTROL_APPROVAL:-}" = "policy" ]; then
       local cf_now=""
-      if [ -z "${CONTROL_APPROVAL_CONTENT_ID:-}" ] || ! cf_now=$(_gate_cf_plan_id); then
+      if [ -z "${CONTROL_APPROVAL_CONTENT_ID:-}" ] || ! cf_now=$(_gate_cf_plan_id "$td"); then
         cf_refused=3
       elif [ "$cf_now" != "$CONTROL_APPROVAL_CONTENT_ID" ]; then
         cf_refused=2

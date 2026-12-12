@@ -180,6 +180,24 @@ class PlanApprovalWithQuestions(_Base):
         self.assertEqual((code, out, err), (0, '', ''))
 
 
+class PlanIdBigPlan(_Base):
+    """Review of #1002 M2: a plan over the display limit has a plan-id,
+    the same id fleetd's policy record computes (display off)."""
+
+    def test_a_plan_over_256_kib_has_an_id(self):
+        Path(self.ticket_dir, 'simple-fix.md').write_bytes(
+            b'# Simple fix\n' + b'x' * (300 * 1024) + b'\n')
+        code, out, _ = self.main([
+            'plan-id', '--ticket', TICKET, '--ticket-dir', self.ticket_dir,
+            '--plan', 'simple-fix'])
+        self.assertEqual(code, 0, out)
+        sources = td.cid.PlanSources(self.ticket_dir, 'simple-fix')
+        fleetd = td.cid.compute(TICKET, 'plan-approval', 'plan-v1', sources,
+                                display=False)
+        self.assertTrue(fleetd.ok)
+        self.assertEqual(out.strip(), f'CONTENT_ID={fleetd.content_id}')
+
+
 class PlanRejection(_Base):
 
     def test_records_a_reject_decision(self):

@@ -92,6 +92,7 @@ TOPIC_CLASS_RESET = 'class-reset'
 TOPIC_REAP_MARK = 'reap-mark'
 TOPIC_APPROVAL_DURING_RUN = 'approval-during-run'
 TOPIC_APPROVAL_IGNORED = 'approval-not-watched'
+TOPIC_REJECT_IGNORED = 'reject-not-counted'
 TOPIC_LINE = cl.TOPIC              # slice 7: fleetd's own deciding lines
 TOPIC_LINES_START = 'fleetd-lines-start'   # slice 7: from when it records
 NOTE_TOPICS = (TOPIC, TOPIC_TERMINAL, TOPIC_RULE_MISMATCH,
@@ -100,7 +101,7 @@ NOTE_TOPICS = (TOPIC, TOPIC_TERMINAL, TOPIC_RULE_MISMATCH,
                TOPIC_APPROVAL_BASELINE, TOPIC_APPROVAL_CLEARED,
                TOPIC_BRANCH_CHANGED, TOPIC_PR_CHECK, TOPIC_QUESTION_RELEASE,
                TOPIC_CLASS_RESET, TOPIC_REAP_MARK, TOPIC_APPROVAL_DURING_RUN,
-               TOPIC_APPROVAL_IGNORED)
+               TOPIC_APPROVAL_IGNORED, TOPIC_REJECT_IGNORED)
 # How a release or a class reset was made: a person's terminal decision in
 # the ledger, or a change of a person-written manifest field seen between
 # brackets (design D3 "Manifest path").
@@ -1514,7 +1515,8 @@ class FactsIndex:
                     self.reap_marks[ext['ticket']] = (seq, ext['reap_seq'])
                 else:
                     self.skipped += 1
-            elif topic in (TOPIC_APPROVAL_DURING_RUN, TOPIC_APPROVAL_IGNORED):
+            elif topic in (TOPIC_APPROVAL_DURING_RUN, TOPIC_APPROVAL_IGNORED,
+                           TOPIC_REJECT_IGNORED):
                 if decision_seq_ext_ok(ext):
                     self.applied.setdefault(ext['ticket'], set()).add(
                         ext['decision_seq'])
@@ -2047,25 +2049,39 @@ class Recorder:
         self._submit({'k': 'dispatch', 'tid': tid, 'gen': generation,
                       'obs': obs})
 
-    def spawned(self, tid, position, generation):
-        """A step worker started; the store already holds its position.
-        The plan is read here, at the spawn, not when the record is
-        appended.
+    def prepare_spawn(self, tid, position, generation):
+        """Before the fork of a step worker (review of #1002, S3): the
+        bracket opens, the plan is read, and (task 4.4b) when the step is
+        past the gate, the facts hold a policy approval and fleetd's rule
+        still gives policy, a plan that moved since that approval moves the
+        approval with it; the facts file is written before this returns, so
+        the worker's `gate-check.sh --mode implement` reads the id fleetd
+        compares with. Returns the plan snapshot for `spawned`. Never
+        raises."""
+        snap = None
+        try:
+            snap = self._plan_snapshot(tid)
+            self._prepare_now(tid, position, generation, snap)
+        except Exception as exc:  # noqa: BLE001 - a spawn never waits
+            self._log(f'spawn preparation for {tid} not done '
+                      f'({type(exc).__name__}: {exc})')
+        return snap
 
-        Slice 4b: from here on a person's act is judged against this
-        spawn (the manifest path's "since the latest phase-spawn", the
-        snapshot's bracket). Task 4.4b: when the step is past the gate,
-        the facts hold a policy approval and fleetd's rule still gives
-        policy, a plan that moved since that approval moves the approval
-        with it now, before the worker's `gate-check.sh --mode implement`
-        compares it with the plan (the policy record follows, rule
-        `plan-changed`, T92). The facts file is written before this
-        returns."""
-        snap = self._plan_snapshot(tid)
+    def spawned(self, tid, position, generation, snap=None):
+        """A step worker started; the store already holds its position.
+        The plan is read at the spawn (`prepare_spawn`'s snapshot when
+        given), not when the record is appended. Slice 4b: from here on a
+        person's act is judged against this spawn. The facts file (worker
+        running) is written before this returns."""
+        prepared = snap is not None
+        if snap is None:
+            snap = self._plan_snapshot(tid)
         self._submit({'k': 'spawn', 'tid': tid, 'pos': position,
                       'gen': generation, 'plan': snap})
         try:
-            self._spawned_now(tid, position, generation, snap)
+            if not prepared:
+                self._prepare_now(tid, position, generation, snap)
+            self._spawned_now(tid, position, generation)
         except Exception as exc:  # noqa: BLE001 - a spawn never waits
             self._log(f'spawn bookkeeping for {tid} not done '
                       f'({type(exc).__name__}: {exc})')
@@ -2091,7 +2107,7 @@ class Recorder:
             self._log(f'aux reap bookkeeping for {tid} not done '
                       f'({type(exc).__name__}: {exc})')
 
-    def _spawned_now(self, tid, position, generation, snap):
+    def _prepare_now(self, tid, position, generation, snap):
         self.bracket_open(tid)
         if not (isinstance(position, str) and _POSITION.match(position)
                 and _int_ok(generation)):
@@ -2106,10 +2122,6 @@ class Recorder:
         except Exception:  # noqa: BLE001
             count = None
         with self._lock:
-            self._running[tid] = True
-            self._position[tid] = position
-            self._generation[tid] = generation
-            self._active.add(tid)
             facts = self.index.tickets.get(tid)
             if (facts is not None and self._loaded_once and content
                     and _STEP_OF.match(position).group(0) not in BEFORE_GATE
@@ -2122,6 +2134,17 @@ class Recorder:
                                           facts.cls, facts.mode, count))
                     == POLICY):
                 facts.approval = (POLICY, content)
+        self._write_file(tid)
+
+    def _spawned_now(self, tid, position, generation):
+        if not (isinstance(position, str) and _POSITION.match(position)
+                and _int_ok(generation)):
+            return
+        with self._lock:
+            self._running[tid] = True
+            self._position[tid] = position
+            self._generation[tid] = generation
+            self._active.add(tid)
         self._write_file(tid)
 
     def reaped(self, tid, position, generation, obs, pgid=None):
@@ -2435,6 +2458,12 @@ class Recorder:
                 self.counts['reject_not_counted'] += 1
                 self._log(f'{tid}: a rejection made while a worker ran '
                           '(or before the last reap) resets no class')
+                # One notice (review of #1002, S4).
+                self._notices.append((tid, (
+                    f'control facts: a rejection of {tid} made while a '
+                    'worker of it ran is not counted; the complexity class '
+                    'was not reset. Run the ticket-reject script again '
+                    'after the worker finishes if it still applies.')))
                 return False
             if in_table:
                 with self._release_lock:
@@ -2470,15 +2499,34 @@ class Recorder:
         """Release the open keys of `tid` whose prefix is in `prefixes`
         (all open keys with `prefixes` None), limited to `only` (the keys
         recorded at the previous snapshot) when given. Keys fleetd had not
-        recorded release nothing (F11m)."""
+        recorded release nothing (F11m).
+
+        The ledger path passes no `only`: "keys recorded before the
+        decision" holds there by order, since the drain applies every fact
+        note it has read before it judges a decision read after them, and a
+        key first recorded later is not open in the index yet. A prefix two
+        open keys share (a 12-hex collision) releases neither of them: the
+        person saw one row for two questions (review of #1002)."""
         wanted = None if prefixes is None else set(prefixes)
         with self._lock:
             facts = self.index.ticket(tid)
             if facts.epoch != epoch:
                 return False
-            keys = [key for key, entry in facts.questions.items()
-                    if entry['state'] == OPEN
-                    and (wanted is None or key_prefix(key) in wanted)
+            opened = [key for key, entry in facts.questions.items()
+                      if entry['state'] == OPEN]
+            shared = set()
+            if wanted is not None:
+                seen = set()
+                for key in opened:
+                    prefix = key_prefix(key)
+                    (shared if prefix in seen else seen).add(prefix)
+                if wanted & shared:
+                    self.counts['release_prefix_shared'] += 1
+                    self._log(f'{tid}: a released prefix names more than '
+                              'one open question; those are not released')
+            keys = [key for key in opened
+                    if (wanted is None or (key_prefix(key) in wanted
+                                           and key_prefix(key) not in shared))
                     and (only is None or key in only)]
             for key in keys:
                 facts.questions[key]['state'] = RELEASED
@@ -2493,7 +2541,38 @@ class Recorder:
                     'keys': keys, 'via': via, 'decision_seq': seq}}))
         return bool(keys)
 
+    def _reject_plausible(self, tid):
+        """A rejection resets the class only where `reject.sh` could have
+        made it honestly (review of #1002, S1): the manifest's stage is
+        `Todo` (human-reject moves Approve to Todo), or fleetd's last
+        position for the ticket is before the gate."""
+        try:
+            manifest = self._manifest(tid)
+        except Exception:  # noqa: BLE001
+            manifest = None
+        if isinstance(manifest, dict) and manifest.get('stage') == 'Todo':
+            return True
+        with self._lock:
+            position = self._position.get(tid)
+        return (isinstance(position, str) and bool(_POSITION.match(position))
+                and _STEP_OF.match(position).group(0) in BEFORE_GATE)
+
     def _reset_class(self, tid, via, seq, epoch, gen):
+        if not self._reject_plausible(tid):
+            with self._lock:
+                if seq is not None:
+                    self.index.applied.setdefault(tid, set()).add(seq)
+                self.counts['reject_not_counted'] += 1
+                self._notices.append((tid, (
+                    f'control facts: a rejection of {tid} was recorded while '
+                    'the ticket was past its entry gate and not back at '
+                    'Todo; the complexity class was not reset.')))
+            if seq is not None:
+                self._queue_job(Job('note', tid, {
+                    'topic': TOPIC_REJECT_IGNORED,
+                    'ext': {'ticket': tid, 'epoch': epoch,
+                            'generation': gen, 'decision_seq': seq}}))
+            return False
         with self._lock:
             facts = self.index.ticket(tid)
             if facts.epoch != epoch:
@@ -2733,6 +2812,8 @@ class Recorder:
                 'reject_not_counted': self.counts['reject_not_counted'],
                 'gate_unreleased_hold': self.counts['gate_unreleased_hold'],
                 'release_errors': self.counts['release_errors'],
+                'release_prefix_shared':
+                    self.counts['release_prefix_shared'],
             }
 
     def last_spawn_step(self, tid):
@@ -3398,7 +3479,8 @@ class Recorder:
             facts = self.index.ticket(tid)
             facts.class_gate_seen = True
             facts.questions_gate_seen = True
-        self._observe(tid, obs, 'boundary', generation, position)
+        self._observe(tid, obs, 'boundary', generation, position,
+                      at_gate=True)
         if intent.get('exit') != 0:
             return
         rule = intent.get('rule')
@@ -3497,7 +3579,8 @@ class Recorder:
         self._remove_file(tid)
 
     def _observe(self, tid, obs, source, generation, position,
-                 first_mode=False, candidates=False, bracket=False):
+                 first_mode=False, candidates=False, bracket=False,
+                 at_gate=False):
         """Apply one observation: every rule only tightens. Queues one
         note per changed fact.
 
@@ -3533,6 +3616,11 @@ class Recorder:
                     notes.append((FACT_MODE, new, facts.mode or None, src))
                     facts.mode = new
             cls = obs.get('class') if gated else None
+            if facts.cls_reset and not at_gate:
+                # After a class reset the class is taken at the next entry
+                # gate only (D3a; review of #1002, S1), never at another
+                # boundary past it.
+                cls = None
             if cls in CLASSES:
                 # After a class reset the next class is set as it is (D3a,
                 # F18e); otherwise only stricter.

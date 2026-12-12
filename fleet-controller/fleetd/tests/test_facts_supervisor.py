@@ -198,6 +198,27 @@ class FlagOn(unittest.TestCase):
             self.assertEqual(len(marks), before + 1)
             self.assertEqual(h.rec._pgid[ct.TID], 990777)
 
+    def test_a_killed_worker_closes_its_bracket(self):
+        # S2 of the review of #1002: a kill does the reap bookkeeping.
+        complexity, script = ct.scenarios()['auto-simple']
+        with FactsHarness(complexity) as h:
+            _run(h, script[:3])
+            before = len([r for r in h.records() if r['kind'] == 'note'
+                          and r.get('topic') == 'reap-mark'])
+            h.sup._facts_killed(ct.TID, {'pid': 990888, 'generation': 9,
+                                         'phase': 'implement', 'aux': None,
+                                         'log_file': '', 'step_id': 'STEP_4',
+                                         'log_line_offset': 0})
+            h.drain()
+            marks = [r for r in h.records() if r['kind'] == 'note'
+                     and r.get('topic') == 'reap-mark']
+            self.assertEqual(len(marks), before + 1)
+            self.assertEqual(h.rec._pgid[ct.TID], 990888)
+            # Flag off: nothing.
+            h.sup._facts, saved = None, h.sup._facts
+            h.sup._facts_killed(ct.TID, {'pid': 1, 'phase': 'x'})
+            h.sup._facts = saved
+
     def test_a_ledger_fault_never_stops_a_spawn(self):
         # D4: the ledger directory is a file; every spawn still happens.
         complexity, script = ct.scenarios()['auto-simple']

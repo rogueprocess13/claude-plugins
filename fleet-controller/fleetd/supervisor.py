@@ -5070,7 +5070,22 @@ class Supervisor:
         except Exception as exc:  # noqa: BLE001
             self._facts_say('first dispatch', tid, exc)
 
-    def _facts_spawned(self, tid, step_id, sequence_index, generation):
+    def _facts_prepare(self, tid, step_id, sequence_index, generation):
+        """Before the fork (flag on only): `Recorder.prepare_spawn`. The
+        plan snapshot, or None."""
+        if self._facts is None:
+            return None
+        try:
+            position = (step_id if sequence_index is None
+                        else _phase_mod.sequence_position(step_id,
+                                                          sequence_index))
+            return self._facts.prepare_spawn(tid, position, generation)
+        except Exception as exc:  # noqa: BLE001
+            self._facts_say('spawn preparation', tid, exc)
+            return None
+
+    def _facts_spawned(self, tid, step_id, sequence_index, generation,
+                       snap=None):
         if self._facts is None:
             return
         try:
@@ -5082,7 +5097,7 @@ class Supervisor:
                 # removed on another path (a kill, an adoption).
                 del self._facts_spawn_pos[key]
             self._facts_spawn_pos[(tid, generation)] = position
-            self._facts.spawned(tid, position, generation)
+            self._facts.spawned(tid, position, generation, snap=snap)
         except Exception as exc:  # noqa: BLE001
             self._facts_say('spawn', tid, exc)
 
@@ -5131,6 +5146,22 @@ class Supervisor:
         pid = entry.get('pid')
         self._facts.bracket_closed(tid, entry.get('generation', 0),
                                    pgid=pid if isinstance(pid, int) else None)
+
+    def _facts_killed(self, tid, child):
+        """Slice 4b (review of #1002, S2): a worker fleetd killed gets the
+        same reap bookkeeping as one that exited (reap_seq, the process
+        group, the snapshot, approval-during-run notes): a phase worker its
+        facts reap, an aux worker its bracket close. Nothing with the flag
+        off; never raises."""
+        if self._facts is None or not isinstance(child, dict):
+            return
+        try:
+            if child.get('aux'):
+                self._facts_aux_reaped(tid, child)
+            elif child.get('phase'):
+                self._facts_reaped(tid, child)
+        except Exception as exc:  # noqa: BLE001
+            self._facts_say('kill', tid, exc)
 
     def _facts_worker_running(self, tid):
         """Slice 4b: whether fleetd's child table holds a worker of `tid`
@@ -6250,6 +6281,7 @@ class Supervisor:
                     continue
                 if _pid_is_alive(child['pid']):
                     continue
+                self._facts_killed(tid, child)
                 self._children.remove(tid)
             self._sync_health()
 
@@ -8544,6 +8576,11 @@ class Supervisor:
         # `_advance_phase_dispatch_locked` (task 10.1.9) — this phase's own
         # lines, scoped away from an earlier attempt's.
         log_line_offset = _count_log_lines(log_file)
+        # Slice 4b (review of #1002, S3): the facts file holds the plan id
+        # the worker's implement gate compares with before the fork.
+        prepared = self._facts_prepare(tid, step_id,
+                                       kwargs.get('sequence_index'),
+                                       generation)
         pid, session_id, spawn = spawn_phase_worker(
             tid, step_id, generation, str(self._state_dir), log_file,
             table=table, reason=reason,
@@ -8560,7 +8597,7 @@ class Supervisor:
             sequence_index=kwargs.get('sequence_index') or 0,
         )
         self._facts_spawned(tid, step_id, kwargs.get('sequence_index'),
-                            generation)
+                            generation, snap=prepared)
         return pid, session_id, spawn
 
     def emit_phase_liveness_heartbeats(self):
@@ -8633,6 +8670,7 @@ class Supervisor:
                 alive = _pid_is_alive(pid)
                 if not alive:
                     self._record_fleet_kill_exit(tid, child, 'cooperative')
+                    self._facts_killed(tid, child)
                     self._children.remove(tid)
                     self._sync_health()
                     return KillResult(True, 'cooperative', None)
@@ -8660,6 +8698,7 @@ class Supervisor:
             # never see this pid — this is the only place its exit record
             # gets written.
             self._record_fleet_kill_exit(tid, child, result.method)
+            self._facts_killed(tid, child)
             self._children.remove(tid)
             self._sync_health()
             print(

@@ -3193,10 +3193,23 @@ _cf_implement_version() {
       exit 1
     }
     case "$how" in
-    equal) _cf_facts "$d" CONTROL_MODE=auto CONTROL_CLASS=simple CONTROL_APPROVAL=policy "CONTROL_APPROVAL_CONTENT_ID=$id" ;;
+    equal | deep) _cf_facts "$d" CONTROL_MODE=auto CONTROL_CLASS=simple CONTROL_APPROVAL=policy "CONTROL_APPROVAL_CONTENT_ID=$id" ;;
     stale | missing) _cf_facts "$d" CONTROL_MODE=auto CONTROL_CLASS=simple CONTROL_APPROVAL=policy "CONTROL_APPROVAL_CONTENT_ID=plan-v1:0000000000000000000000000000000000000000000000000000000000000000" ;;
     human) _cf_facts "$d" CONTROL_MODE=auto CONTROL_CLASS=simple CONTROL_APPROVAL=human-observed "CONTROL_APPROVAL_CONTENT_ID=plan-v1:00000000" ;;
     esac
+    if [ "$how" = deep ]; then
+      # The ticket folder below terminal_decision's depth-2 lookup under
+      # REPOS_ROOT, found by the gate from its working directory (S5 of the
+      # review of #1002): the gate passes the folder it resolved, so the id
+      # is still computed.
+      mkdir -p "$_ws/a/b/c"
+      mv "${_ws}/${_tid}--test" "$_ws/a/b/c/"
+      python3 "$fc/fleetd/terminal_decision.py" plan-id --ticket "$_tid" --repos-root "$_ws" >/dev/null 2>&1 &&
+        echo "fleetd's own lookup found it" >&2
+      cd "$_ws/a/b" || exit 1
+      # shellcheck disable=SC2317
+      resolve_ticket_dir() { echo "${_ws}/a/b/c/${1}--test"; }
+    fi
     if [ "$how" = missing ]; then
       plugin_root() { return 1; }
     else
@@ -3224,6 +3237,15 @@ test_cf_implement_policy_for_this_plan_version_passes() {
   out=$(_cf_implement_version equal)
   grep -qx 'IMPLEMENT_AUTH=approved' <<<"$out" && grep -qx 'rc=0' <<<"$out" || {
     echo "equal: $out"
+    return 1
+  }
+}
+test_cf_implement_folder_outside_fleetd_s_lookup_still_compared() {
+  local out
+  out=$(_cf_implement_version deep)
+  grep -qx 'IMPLEMENT_AUTH=approved' <<<"$out" && grep -qx 'rc=0' <<<"$out" &&
+    ! grep -q "fleetd's own lookup found it" <<<"$out" || {
+    echo "deep: $out"
     return 1
   }
 }
@@ -5799,6 +5821,7 @@ for fn in \
   test_cf_implement_unreleased_refused \
   test_cf_implement_policy_for_another_plan_version_refused \
   test_cf_implement_policy_for_this_plan_version_passes \
+  test_cf_implement_folder_outside_fleetd_s_lookup_still_compared \
   test_cf_implement_no_helper_refuses_with_one_line \
   test_cf_implement_human_observed_not_compared \
   test_cf_gate_unset_names_under_nounset \
