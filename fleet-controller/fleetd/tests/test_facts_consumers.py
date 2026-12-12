@@ -500,6 +500,13 @@ def _implement_gate(env):
     (tdir / 'simple-fix.md').write_bytes(
         (env.tdir / 'simple-fix.md').read_bytes())
     root.mkdir(exist_ok=True)
+    # The same ticket folder under REPOS_ROOT too: the 4.4b check computes
+    # the plan's plan-v1 id there (terminal_decision.py plan-id), as fleetd
+    # does, and refuses when it cannot (fail closed, review of #1002).
+    copy = root / f'{TID}--thing'
+    copy.mkdir(exist_ok=True)
+    for name in ('notes.md', 'simple-fix.md'):
+        (copy / name).write_bytes((env.tdir / name).read_bytes())
     log = ws / f'{TID}-pipeline.log'
     log.write_text('2026-01-01T00:00:00Z|META|autonomy|info|auto\n')
     home = env.root / 'home'

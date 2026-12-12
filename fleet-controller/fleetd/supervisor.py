@@ -5115,6 +5115,23 @@ class Supervisor:
         except Exception as exc:  # noqa: BLE001
             self._facts_say('reap', tid, exc)
 
+    def _facts_bracket_open(self, tid):
+        if self._facts is None:
+            return
+        try:
+            self._facts.bracket_open(tid)
+        except Exception as exc:  # noqa: BLE001
+            self._facts_say('aux spawn', tid, exc)
+
+    def _facts_aux_reaped(self, tid, entry):
+        """Slice 4b: an aux worker's reap moves `reap_seq`, the process
+        group and the snapshot as a phase worker's does (no facts)."""
+        if self._facts is None:
+            return
+        pid = entry.get('pid')
+        self._facts.bracket_closed(tid, entry.get('generation', 0),
+                                   pgid=pid if isinstance(pid, int) else None)
+
     def _facts_worker_running(self, tid):
         """Slice 4b: whether fleetd's child table holds a worker of `tid`
         now (a person's act first seen then is not between brackets)."""
@@ -6452,6 +6469,8 @@ class Supervisor:
                     self._board_exit_note(tid)
                     if phase and not entry.get('aux'):
                         self._facts_reaped(tid, entry)
+                    elif entry.get('aux'):
+                        self._facts_aux_reaped(tid, entry)
 
                     self._children.remove(tid)
                     print(
@@ -8458,6 +8477,9 @@ class Supervisor:
             step_id=spawn.step_id, log_file=log_file, env_file=env_file,
             log_line_offset=log_line_offset, aux=aux,
         )
+        # Slice 4b: an aux worker runs with a worker's environment, so a
+        # person's act is judged against its bracket too.
+        self._facts_bracket_open(tid)
         return pid, session_id, spawn
 
     def _resolve_is_bug_locked(self, tid):

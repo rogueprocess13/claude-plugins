@@ -1387,6 +1387,9 @@ class TicketFacts:
         # Open keys no bullet of notes.md matched at the last boundary
         # (`GET /health` `question_unmatched`; no note, no notice).
         self.question_unmatched = 0
+        # Keys a `question-release` note named before their fact note was
+        # read (a rebuild only).
+        self.released_early = set()
         # The approval the last passing gate rested on, as fleetd saw it:
         # (`policy`|`human`|`human-observed`|`none`, content id or None).
         # None until a gate passed under this fleetd or a baseline found
@@ -1632,7 +1635,8 @@ class FactsIndex:
         elif fact == FACT_QUESTIONS:
             entry = facts.questions.get(value['key'])
             state = value['state']
-            if entry is not None and entry['state'] == RELEASED:
+            if (entry is not None and entry['state'] == RELEASED) or (
+                    state == OPEN and value['key'] in facts.released_early):
                 state = RELEASED
             facts.questions[value['key']] = {'text': value['text'],
                                              'state': state}
@@ -1674,6 +1678,10 @@ class FactsIndex:
             entry = facts.questions.get(key)
             if entry is not None:
                 entry['state'] = RELEASED
+            else:
+                # The key's fact note can land after the release note (two
+                # threads queue them); applied when it comes.
+                facts.released_early.add(key)
 
     def apply_class_reset(self, ext):
         """A `class-reset` note (D3a, F18e): the class and its first-gate
@@ -2062,17 +2070,41 @@ class Recorder:
             self._log(f'spawn bookkeeping for {tid} not done '
                       f'({type(exc).__name__}: {exc})')
 
-    def _spawned_now(self, tid, position, generation, snap):
+    def bracket_open(self, tid):
+        """A worker of `tid` started (a phase worker, or an aux worker such
+        as the inspector or a prescan, which fleetd spawns with the same
+        environment): from here on a person's act is judged against this
+        bracket. Main thread; never raises."""
         with self._release_lock:
             self._decided.pop(tid, None)
             snapshot = self._snap.get(tid)
             if snapshot is not None:
                 snapshot['between'] = False
+
+    def bracket_closed(self, tid, generation, pgid=None):
+        """An aux worker of `tid` was reaped: the same `reap_seq`, process
+        group and snapshot bookkeeping as a phase worker's reap (`reaped`),
+        without its facts. Never raises."""
+        try:
+            self._reaped_now(tid, generation, pgid)
+        except Exception as exc:  # noqa: BLE001
+            self._log(f'aux reap bookkeeping for {tid} not done '
+                      f'({type(exc).__name__}: {exc})')
+
+    def _spawned_now(self, tid, position, generation, snap):
+        self.bracket_open(tid)
         if not (isinstance(position, str) and _POSITION.match(position)
                 and _int_ok(generation)):
             return
         content = (snap.content_id if snap is not None
                    and getattr(snap, 'ok', False) else None)
+        # The rule as the drain's `plan-changed` check reads it (the open
+        # bullet count from notes.md), so the file and the record agree.
+        try:
+            notes = read_notes(tid, self._repos_root(tid))
+            count = open_count(notes) if notes is not None else None
+        except Exception:  # noqa: BLE001
+            count = None
         with self._lock:
             self._running[tid] = True
             self._position[tid] = position
@@ -2083,10 +2115,13 @@ class Recorder:
                     and _STEP_OF.match(position).group(0) not in BEFORE_GATE
                     and facts.approval is not None
                     and facts.approval[0] == POLICY
-                    and facts.approval[1] != content):
-                _mode, _cls, need = self._need_of(facts, {})
-                if need == POLICY:
-                    facts.approval = (POLICY, content)
+                    and facts.approval[1] != content
+                    and facts.open_unreleased() == 0
+                    and approval_need(facts.cls, facts.mode,
+                                      open_human_for_need(
+                                          facts.cls, facts.mode, count))
+                    == POLICY):
+                facts.approval = (POLICY, content)
         self._write_file(tid)
 
     def reaped(self, tid, position, generation, obs, pgid=None):
@@ -2126,10 +2161,12 @@ class Recorder:
             epoch = self.index.ticket(tid).epoch
         gen = generation if _int_ok(generation) else None
         if head is not None:
-            self._queue_job(Job('note', tid, {
-                'topic': TOPIC_REAP_MARK,
-                'ext': {'ticket': tid, 'epoch': epoch, 'generation': gen,
-                        'reap_seq': head}}))
+            # Through the intent queue: the spawn's own record (queued by
+            # the drain from the spawn intent) lands before this mark, so a
+            # rebuild reads the mark as after the latest spawn.
+            self._submit({'k': 'reap-mark', 'tid': tid, 'ext': {
+                'ticket': tid, 'epoch': epoch, 'generation': gen,
+                'reap_seq': head}})
         for seq in during:
             self._during_note(tid, seq, epoch, gen)
 
@@ -2306,6 +2343,18 @@ class Recorder:
             self._write_file(item)
         return changed
 
+    def _group_running(self, tid):
+        """A process of the ticket's last worker's process group lives (it
+        may write as the worker): counted as a running worker."""
+        with self._release_lock:
+            pgid = self._pgid.get(tid)
+        if pgid is None:
+            return False
+        try:
+            return bool(self._group_alive(pgid))
+        except Exception:  # noqa: BLE001 - unknown: the stricter answer
+            return True
+
     def _running_now(self, tid):
         try:
             return bool(self._worker_running(tid))
@@ -2346,9 +2395,16 @@ class Recorder:
             with self._release_lock:
                 self._known_seq = max(self._known_seq, last)
         changed = set()
-        for seq, tid, answer, prefixes in found:
-            if self._judge(seq, tid, answer, prefixes):
-                changed.add(tid)
+        for item in found:
+            try:
+                if self._judge(*item):
+                    changed.add(item[1])
+            except Exception as exc:  # noqa: BLE001 - kept, judged again
+                self.counts['release_errors'] += 1
+                self._log(f'decision {item[0]} of {item[1]} not judged '
+                          f'({type(exc).__name__}: {exc}); kept')
+                with self._release_lock:
+                    self._unclassified.append(item)
         return changed
 
     def _judge(self, seq, tid, answer, prefixes):
@@ -2368,7 +2424,8 @@ class Recorder:
             facts = self.index.ticket(tid)
             epoch = facts.epoch
             gen = self._generation.get(tid)
-        running = self._running_now(tid)
+        in_table = self._running_now(tid)
+        running = in_table or self._group_running(tid)
         counted = (not running and reap_seq is not None and seq > reap_seq)
         gen = gen if _int_ok(gen) else None
         if not counted:
@@ -2379,7 +2436,7 @@ class Recorder:
                 self._log(f'{tid}: a rejection made while a worker ran '
                           '(or before the last reap) resets no class')
                 return False
-            if running:
+            if in_table:
                 with self._release_lock:
                     kept = self._during.setdefault(tid, [])
                     if seq not in kept:
@@ -2501,14 +2558,13 @@ class Recorder:
         worker runs now, no process of the last worker's group lives, and
         no person-side decision of that field's group was seen since the
         latest spawn."""
-        running = self._running_now(tid)
+        running = self._running_now(tid) or self._group_running(tid)
         with self._release_lock:
-            pgid = self._pgid.get(tid)
             decided = dict(self._decided.get(tid, {}))
+        # A snapshot taken while the worker's group lives is not between
+        # brackets: a later change is never compared with it.
         previous, now = self._take_snapshot(tid, between=not running)
         if previous is None or not previous['between'] or running:
-            return False
-        if pgid is not None and self._group_alive(pgid):
             return False
         with self._lock:
             facts = self.index.ticket(tid)
@@ -3070,7 +3126,8 @@ class Recorder:
                    'terminal': self._apply_terminal,
                    'start': self._apply_start,
                    'forget': self._apply_forget,
-                   'approval-cleared': self._apply_cleared}.get(kind)
+                   'approval-cleared': self._apply_cleared,
+                   'reap-mark': self._apply_reap_mark}.get(kind)
         if handler is None:
             return None
         handler(tid, intent)
@@ -3079,6 +3136,12 @@ class Recorder:
     def _facts(self, tid):
         with self._lock:
             return self.index.ticket(tid)
+
+    def _apply_reap_mark(self, tid, intent):
+        ext = intent.get('ext')
+        if reap_mark_ext_ok(ext) and ext['ticket'] == tid:
+            self._queue_job(Job('note', tid, {'topic': TOPIC_REAP_MARK,
+                                              'ext': dict(ext)}))
 
     def _apply_cleared(self, tid, intent):
         """A clear `_gate_now` took on the main thread, in intent order:

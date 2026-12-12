@@ -583,6 +583,35 @@ test_approve_release_on_an_approved_ticket() {
   }
 }
 
+# Review of #1002: a release the ledger refuses (the plan changed while the
+# question was on screen, PLAN_CHANGED) writes no questions_ack, so fleetd's
+# manifest path cannot release what the ledger refused.
+test_approve_release_refused_writes_no_ack() {
+  [ -r /proc/self/stat ] || return 0
+  local t="$WORK/q-r" q k rc=0
+  _apf_ready_live "$t" || return 1
+  mkdir -p "$t/repos/control-ledger"
+  q='- [needs-human] Which currency applies to refunds?'
+  printf '\n## Open Questions\n%s\n' "$q" >>"$t/repos/$APF--test/notes.md"
+  k=$(_qkey "$q")
+  _facts "$t/repos/ticket-facts" "$APF" CONTROL_WORKER_RUNNING=0 CONTROL_OPEN_UNRELEASED=1 "CONTROL_OPEN_KEYS=$k"
+  HUMAN_PTY_BEFORE_ANSWER="printf '\n## Extra\nchanged on screen\n' >>'$t/repos/$APF--test/notes.md'" \
+    _tenv "$t" human_pty "$APF" bash "$APPROVE_SH" "$APF" >"$t/shown" 2>&1 || rc=$?
+  sed -i 's/\x1b\[[0-9;]*m//g' "$t/shown"
+  [ "$rc" = 0 ] && grep -q '^control_decision=failed' "$t/shown" &&
+    grep -q 'no question was released' "$t/shown" &&
+    grep -q '^questions_released=0' "$t/shown" || {
+    echo "rc=$rc"
+    cat "$t/shown"
+    return 1
+  }
+  [ "$(_apf_mf "$t" | jq -r 'has("questions_ack")')" = false ] || {
+    echo "manifest: $(_apf_mf "$t")"
+    return 1
+  }
+  [ -z "$(_apf_decisions "$t")" ]
+}
+
 # The manifest's questions_unreleased alone (no count in the facts file)
 # also opens the step; a worker running records nothing (exit 21).
 test_approve_release_worker_running_records_nothing() {
@@ -951,6 +980,7 @@ for t in test_load_unset_is_silent_and_reads_nothing test_load_ok_sets_the_names
   test_approve_records_the_terminal_decision \
   test_approve_plan_changed_on_screen_records_no_decision \
   test_approve_release_on_an_approved_ticket \
+  test_approve_release_refused_writes_no_ack \
   test_approve_release_worker_running_records_nothing \
   test_approve_release_worker_started_during_the_prompt \
   test_approve_planted_prefix_shown_and_acknowledged \

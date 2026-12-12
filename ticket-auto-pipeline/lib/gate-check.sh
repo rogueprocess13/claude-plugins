@@ -113,8 +113,8 @@ _gate_cf_unreleased() {
 # it (fleet-controller's fleetd/terminal_decision.py plan-id, found through
 # plugin_root fleet-controller; its output read with kv_read, never run).
 # rc 1 with one stderr line when it cannot be taken (no fleet-controller, no
-# python3, no reader, a failed helper): the caller then keeps today's
-# answer.
+# python3, no reader, a failed helper): the caller then refuses (fail
+# closed, review of #1002).
 _gate_cf_plan_id() {
   local root="" td="" out="" CONTENT_ID=""
   if ! declare -f plugin_root >/dev/null 2>&1; then
@@ -137,13 +137,13 @@ _gate_cf_plan_id() {
   td="$root/fleetd/terminal_decision.py"
   if [ -z "$root" ] || [ ! -f "$td" ] || ! command -v python3 >/dev/null 2>&1 ||
     ! declare -f kv_read >/dev/null 2>&1; then
-    echo "gate-check: fleetd's plan id helper (fleet-controller fleetd/terminal_decision.py) was not found; fleetd's policy approval is not compared with the plan" >&2
+    echo "gate-check: fleetd's plan id helper (fleet-controller fleetd/terminal_decision.py) was not found; fleetd's policy approval cannot be compared with the plan" >&2
     return 1
   fi
   out=$(python3 "$td" plan-id --ticket "$TICKET_ID" --repos-root "${REPOS_ROOT:-}" 2>/dev/null) || out=""
   kv_read CONTENT_ID <<<"$out" 2>/dev/null || true
   if ! [[ "$CONTENT_ID" =~ ^[A-Za-z0-9:._-]{8,128}$ ]]; then
-    echo "gate-check: fleetd's plan id helper gave no plan id for $TICKET_ID; fleetd's policy approval is not compared with the plan" >&2
+    echo "gate-check: fleetd's plan id helper gave no plan id for $TICKET_ID; fleetd's policy approval cannot be compared with the plan" >&2
     return 1
   fi
   printf '%s' "$CONTENT_ID"
@@ -1627,6 +1627,14 @@ _gate_reapprove() {
     # reason `reapprove-plan-changed`), no done line and no release. A write
     # that did not take is never a pass. The next run of this gate tries the
     # write again. semi-auto and manual never reach this block.
+    # Control facts (slice 4b): unreleased questions hold here too, also
+    # over a person's approval, and before the auto-mode policy rewrite below
+    # (a hold never rewrites a person's approval). Nothing with no facts.
+    local _ra_unrel=""
+    if _ra_unrel=$(_gate_cf_unreleased); then
+      _gate_cf_unreleased_hold reapprove "$_ra_unrel"
+      return 1
+    fi
     if [ "$_ra_need" = "policy" ] && [ "$_ra_au" = "auto" ] && [ "$_ra_prov" = "human" ] &&
       [ "$(_gate_manifest_approved "$TICKET_ID" "Ready" human)" != "pass" ]; then
       local _ra_cause="" _ra_flow_rc=0
@@ -1651,13 +1659,6 @@ _gate_reapprove() {
         _gate_plan_hold reapprove
         return 1
       fi
-    fi
-    # Control facts (slice 4b): unreleased questions hold here too, also
-    # over a person's approval. Nothing with no facts.
-    local _ra_unrel=""
-    if _ra_unrel=$(_gate_cf_unreleased); then
-      _gate_cf_unreleased_hold reapprove "$_ra_unrel"
-      return 1
     fi
     _plog "$LOG_FILE" "GATE" "reapprove" "done" ""
     hb_gate "reapprove-gate" "ok" "re-approval confirmed" "{\"prior_failures\":\"${verify_count:-0}\"}" || true
@@ -1732,13 +1733,17 @@ _gate_implement() {
     fi
     # Task 4.4b: fleetd's policy approval is for one version of the plan
     # (CONTROL_APPROVAL_CONTENT_ID, plan-v1). A plan that is another version
-    # now is refused. A person's approval (human, human-observed) is not
-    # compared here: the bash plan binding covers it.
-    if [ "$cf_refused" = 0 ] && [ "${CONTROL_APPROVAL:-}" = "policy" ] &&
-      [ -n "${CONTROL_APPROVAL_CONTENT_ID:-}" ]; then
+    # now is refused, and so is one whose version cannot be told: no id
+    # recorded, or no id computed now (fail closed; with the flag on
+    # fleet-controller is installed, so the helper is there). A person's
+    # approval (human, human-observed) is not compared here: the bash plan
+    # binding covers it.
+    if [ "$cf_refused" = 0 ] && [ "${CONTROL_APPROVAL:-}" = "policy" ]; then
       local cf_now=""
-      if cf_now=$(_gate_cf_plan_id); then
-        [ "$cf_now" = "$CONTROL_APPROVAL_CONTENT_ID" ] || cf_refused=2
+      if [ -z "${CONTROL_APPROVAL_CONTENT_ID:-}" ] || ! cf_now=$(_gate_cf_plan_id); then
+        cf_refused=3
+      elif [ "$cf_now" != "$CONTROL_APPROVAL_CONTENT_ID" ]; then
+        cf_refused=2
       fi
     fi
   fi
@@ -1749,6 +1754,11 @@ _gate_implement() {
   if [ "$cf_refused" = 1 ]; then
     echo "IMPLEMENT_AUTH=none"
     echo "REASON=CONTROL_APPROVAL_MISSING — the manifest records a policy approval at Ready that fleetd did not record (control facts: approval ${CONTROL_APPROVAL:-none}). The entry gate must pass under fleetd again; re-dispatch the ticket."
+    return 1
+  fi
+  if [ "$cf_refused" = 3 ]; then
+    echo "IMPLEMENT_AUTH=none"
+    echo "REASON=CONTROL_APPROVAL_STALE — fleetd's policy approval names no plan version, or the plan's version on disk could not be computed (control facts: plan ${CONTROL_APPROVAL_CONTENT_ID:-none}). The entry gate must pass under fleetd again for this plan; re-dispatch the ticket."
     return 1
   fi
   if [ "$cf_refused" = 2 ]; then

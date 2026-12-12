@@ -2952,12 +2952,14 @@ test_cf_implement_policy_needs_fleetd_s_record() {
     rm -rf "$d"
     return 1
   }
+  # Recorded with no plan version (review of #1002: fail closed). The pass
+  # with a matching version is test_cf_implement_policy_for_this_plan_version_passes.
   _cf_facts "$d" CONTROL_MODE=auto CONTROL_CLASS=simple CONTROL_APPROVAL=policy
   rc=0
   out=$(FLEET_CONTROL_FACTS_DIR="$d" _GC_FACTS_INIT=0 _implement_auth simple auto policy Ready) || rc=$?
   rm -rf "$d"
-  [ "$rc" -eq 0 ] && [ "$out" = "IMPLEMENT_AUTH=approved" ] || {
-    echo "recorded: rc=$rc out=$out"
+  [ "$rc" -eq 1 ] && grep -q '^REASON=CONTROL_APPROVAL_STALE' <<<"$out" || {
+    echo "recorded, no version: rc=$rc out=$out"
     return 1
   }
 }
@@ -3225,10 +3227,11 @@ test_cf_implement_policy_for_this_plan_version_passes() {
     return 1
   }
 }
-test_cf_implement_no_helper_is_today_plus_one_line() {
+test_cf_implement_no_helper_refuses_with_one_line() {
   local out
   out=$(_cf_implement_version missing)
-  grep -qx 'IMPLEMENT_AUTH=approved' <<<"$out" && grep -qx 'rc=0' <<<"$out" &&
+  grep -qx 'IMPLEMENT_AUTH=none' <<<"$out" && grep -qx 'rc=1' <<<"$out" &&
+    grep -q '^REASON=CONTROL_APPROVAL_STALE' <<<"$out" &&
     [ "$(grep -c "gate-check: fleetd's plan id helper" <<<"$out")" = 1 ] || {
     echo "missing: $out"
     return 1
@@ -5796,7 +5799,7 @@ for fn in \
   test_cf_implement_unreleased_refused \
   test_cf_implement_policy_for_another_plan_version_refused \
   test_cf_implement_policy_for_this_plan_version_passes \
-  test_cf_implement_no_helper_is_today_plus_one_line \
+  test_cf_implement_no_helper_refuses_with_one_line \
   test_cf_implement_human_observed_not_compared \
   test_cf_gate_unset_names_under_nounset \
   test_implement_policy_rework_after_prior_implementation_refused \

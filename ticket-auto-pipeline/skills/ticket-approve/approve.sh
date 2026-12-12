@@ -798,7 +798,7 @@ if [ -n "$CF_TD" ] && { [ "$ALREADY_APPROVED" != "true" ] || [ "$CF_RELEASE" = "
   failed)
     CONTROL_DECISION="failed"
     if [ "$CF_RELEASE" = "true" ]; then
-      echo "ticket-approve: fleetd's ledger did not record the release (${_cd_code:-unknown}); the approval stands in the manifest." >&2
+      echo "ticket-approve: fleetd's ledger did not record the release (${_cd_code:-unknown}); no question was released." >&2
     else
       echo "ticket-approve: fleetd's ledger did not record the decision (${_cd_code:-unknown}); the approval stands in the manifest." >&2
     fi
@@ -806,15 +806,15 @@ if [ -n "$CF_TD" ] && { [ "$ALREADY_APPROVED" != "true" ] || [ "$CF_RELEASE" = "
   esac
 fi
 # questions_ack: the prefixes the person was shown, and questions_unreleased
-# cleared, in one write. On a question release always (fleetd may have no
-# ledger to read the decision from); on a fresh approval after a recorded
-# decision or none (no ledger directory). Never for a list that changed
-# while on screen.
+# cleared, in one write, after a recorded decision or none (no ledger
+# directory: fleetd has no ledger to read it from). Never after a decision
+# the ledger refused (PLAN_CHANGED and the like: the person was shown
+# another plan), and never for a list that changed while on screen.
 if [ "$CF_QSTEP" = "true" ]; then
   if [ "$CF_QCHANGED" = "true" ]; then
     echo "ticket-approve: the open questions of $TICKET_ID changed while they were on screen; no question was released. Run approve.sh again to see the new list." >&2
     CF_Q_OUT="0"
-  elif [ "$CF_RELEASE" = "true" ] || [ -z "$CONTROL_DECISION" ] || [ "$CONTROL_DECISION" = "recorded" ]; then
+  elif [ -z "$CONTROL_DECISION" ] || [ "$CONTROL_DECISION" = "recorded" ]; then
     _qa_rc=0
     set_ticket_questions_ack "$TICKET_ID" "$_cf_shown_keys" || _qa_rc=$?
     if [ "$_qa_rc" -eq 0 ]; then

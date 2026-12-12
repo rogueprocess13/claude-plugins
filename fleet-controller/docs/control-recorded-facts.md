@@ -653,9 +653,11 @@ never recorded releases nothing):
    prefixes the person was shown (`ext.via` is `question-release` on the
    already-approved path). fleetd judges each new person decision once, at
    the release step: it counts only when no worker of the ticket is in
-   fleetd's child table at that moment and its seq is above the ticket's
-   `reap_seq` (the ledger head fleetd read when it last reaped a worker of
-   the ticket). A counted approval releases the keys it names: a
+   fleetd's child table at that moment, no process of the last worker's
+   process group lives, and its seq is above the ticket's `reap_seq` (the
+   ledger head fleetd read when it last reaped a worker of the ticket).
+   Aux workers (the inspector, prescans) open and close a bracket like
+   phase workers: their reap moves `reap_seq` and the process group. A counted approval releases the keys it names: a
    `question-release` note (`keys`, `via: ledger`, `decision_seq`). One that
    does not count is an `approval-during-run` note and one notice ("run
    approve.sh again after the worker finishes"). A decision is applied
@@ -663,8 +665,8 @@ never recorded releases nothing):
 2. **The manifest path.** A change of a field only a person writes
    (`questions_ack`, a `human` `last_approval`, `last_reject`) that fleetd
    first sees at a release step counts only when its previous look at the
-   manifest was taken while no worker ran, no worker runs now, no process
-   of the last worker's process group lives (`spawn_backend` starts each
+   manifest was taken while no worker ran and no process of the last
+   worker's group lived, no worker runs now, no process of that group lives (`spawn_backend` starts each
    worker as its own group), and no person decision of that field's group
    was seen since the ticket's latest spawn. A change first seen at a reap
    happened inside the bracket: it is taken as the new snapshot and never
@@ -719,8 +721,10 @@ ask the person to run the script again.
 rule still gives policy, fleetd moves a policy approval's content id to
 the plan as it is now and writes the facts file before the worker starts.
 `gate-check.sh --mode implement` computes the plan's current `plan-v1` id
-(`terminal_decision.py plan-id`) for a policy approval with a content id;
-a different id refuses with `CONTROL_APPROVAL_STALE`. A person's approval
+(`terminal_decision.py plan-id`) for a policy approval; a different id, no
+recorded id, or no id computed now refuses with `CONTROL_APPROVAL_STALE`
+(fail closed). fleetd's rule at the spawn reads the open bullet count from
+`notes.md`, as the drain's `plan-changed` check does. A person's approval
 keeps the bash plan binding.
 
 **Health.** `question_unmatched` (open keys no bullet matched at the last
@@ -976,8 +980,11 @@ script prints it only with the setting on) to a `PR_UNVERIFIED` detail.
 - One Linux user: a worker can write the manifest fields, the facts file
   and the ledger. The rules make an accidental or a lagging write harmless
   (a write during a run never counts), not a deliberate one.
-- A worker's left-over process in its own group blocks the manifest path
-  until it ends; the ledger path still works.
+- A worker's left-over process in its own group blocks both paths until
+  it ends; an approval first seen then is not counted (one note, one
+  notice), and the person runs `approve.sh` again.
+- A process that left the worker's group (its own session) is not seen;
+  that is the one-Linux-user limit above.
 - An approval made while a worker ran releases nothing: the person runs
   `approve.sh` again after the worker finishes (one notice says so).
 - After a restart with a worker that ran unseen, a decision since its

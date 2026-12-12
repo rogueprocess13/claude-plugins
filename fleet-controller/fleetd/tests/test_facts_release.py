@@ -288,6 +288,94 @@ class LedgerRelease(unittest.TestCase):
                              again.take_notices()), 1)
 
 
+class ReviewFixes(unittest.TestCase):
+    """The #1002 review: aux workers bracket like phase workers; a live
+    process of the worker's group blocks the ledger path; a decision that
+    fails to judge is kept; a release read before its key on rebuild."""
+
+    def test_an_aux_worker_s_decision_does_not_count(self):
+        env = _env(self)
+        rec = _started(env)
+        keys = _open_keys(rec)
+        _spawn_and_reap(env, rec)
+        # An inspector runs; it appends a decision and exits before any
+        # release step saw it running.
+        env.running.add(TID)
+        rec.bracket_open(TID)
+        _decide(env, self, questions=_prefixes(keys))
+        env.running.discard(TID)
+        rec.bracket_closed(TID, 2, pgid=777)
+        rec.drain_once()
+        self.assertEqual(rec.release(TID), set())
+        self.assertEqual(_open_keys(rec), keys)
+
+    def test_a_live_group_blocks_the_ledger_path(self):
+        env = _env(self)
+        rec = _started(env)
+        keys = _open_keys(rec)
+        _spawn_and_reap(env, rec, pgid=4242)
+        env.alive.add(4242)          # a process the worker left behind
+        _decide(env, self, questions=_prefixes(keys))
+        self.assertEqual(rec.release(TID), set())
+        rec.drain_once()
+        self.assertEqual(_open_keys(rec), keys)
+        self.assertEqual(len(env.notes_of(f.TOPIC_APPROVAL_DURING_RUN)), 1)
+
+    def test_a_snapshot_taken_while_the_group_lives_is_not_between(self):
+        env = _env(self)
+        env.manifest = {'stage': 'Approve'}
+        rec = _started(env)
+        keys = _open_keys(rec)
+        _spawn_and_reap(env, rec, pgid=4242)
+        env.alive.add(4242)
+        rec.release(TID)                 # snapshot while the group lives
+        env.manifest = dict(env.manifest, questions_ack={
+            'at': '2026-12-12T10:00:00Z', 'keys': _prefixes(keys)})
+        env.alive.discard(4242)          # the leftover exits
+        self.assertEqual(rec.release(TID), set())
+        self.assertEqual(_open_keys(rec), keys)
+
+    def test_a_decision_that_fails_to_judge_is_kept(self):
+        env = _env(self)
+        rec = _started(env)
+        keys = _open_keys(rec)
+        _spawn_and_reap(env, rec)
+        _decide(env, self, questions=_prefixes(keys))
+        real = rec._judge
+        rec._judge = lambda *a: (_ for _ in ()).throw(RuntimeError('x'))
+        self.assertEqual(rec.release(TID), set())
+        rec._judge = real
+        self.assertEqual(rec.release(TID), {TID})
+        self.assertEqual(_open_keys(rec), [])
+
+    def test_a_release_read_before_its_key_applies_on_rebuild(self):
+        index = f.FactsIndex()
+        key = 'a' * 64
+        index.apply_question_release({
+            'ticket': TID, 'epoch': 0, 'generation': None, 'keys': [key],
+            'via': f.VIA_LEDGER, 'decision_seq': 5})
+        index.apply_fact({
+            'ticket': TID, 'epoch': 0, 'fact': f.FACT_QUESTIONS,
+            'value': {'key': key, 'text': 'Which store is used?',
+                      'state': f.OPEN},
+            'from': None, 'source': 'boundary', 'generation': 1})
+        self.assertEqual(index.ticket(TID).open_unreleased(), 0)
+
+    def test_reap_mark_lands_after_its_spawn_record(self):
+        env = _env(self)
+        rec = _started(env)
+        env.running.add(TID)
+        rec.spawned(TID, 'STEP_4', 2)    # not drained yet
+        env.running.discard(TID)
+        rec.reaped(TID, 'STEP_4', 2, env.obs(), pgid=None)
+        rec.drain_once()
+        kinds = [(r['kind'], r.get('topic') or r.get('type'))
+                 for r in env.records()]
+        spawn = kinds.index(('policy', 'phase-spawn'))
+        mark = kinds.index(('note', f.TOPIC_REAP_MARK))
+        self.assertLess(spawn, mark)
+
+
 class ManifestRelease(unittest.TestCase):
 
     def _ack(self, env, keys, at='2026-12-12T10:00:00Z'):
@@ -469,6 +557,20 @@ class PolicyFollowsThePlan(unittest.TestCase):
         moved = env.facts_file()['CONTROL_APPROVAL_CONTENT_ID']
         self.assertNotEqual(moved, first)
         self.assertEqual(env.facts_file()['CONTROL_APPROVAL'], 'policy')
+
+    def test_complex_auto_with_an_answered_question_follows_the_plan(self):
+        # The rule at the spawn reads notes.md's open count, as the drain's
+        # `plan-changed` check does (review of #1002).
+        env = _env(self, questions=(), complexity='complex')
+        rec = _started(env, 'auto')
+        self.assertEqual(
+            rec.gate(TID, 'entry-gate', 0, 2, 'STEP_2_5', env.obs()),
+            'policy')
+        first = env.facts_file()['CONTROL_APPROVAL_CONTENT_ID']
+        (env.tdir / 'simple-fix.md').write_bytes(b'# Simple fix\nmore\n')
+        rec.spawned(TID, 'STEP_4', 3)
+        self.assertNotEqual(env.facts_file()['CONTROL_APPROVAL_CONTENT_ID'],
+                            first)
 
     def test_a_spawn_before_the_gate_moves_nothing(self):
         env = _env(self, questions=())

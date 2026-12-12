@@ -181,6 +181,23 @@ class FlagOn(unittest.TestCase):
             self.assertEqual(len(marks), len(reaps))
             self.assertEqual(h.rec.health()['release_errors'], 0)
 
+    def test_an_aux_reap_moves_the_bracket(self):
+        # Review of #1002: an inspector or prescan worker brackets like a
+        # phase worker (reap-mark, process group), without facts.
+        complexity, script = ct.scenarios()['auto-simple']
+        with FactsHarness(complexity) as h:
+            _run(h, script[:3])
+            before = len([r for r in h.records() if r['kind'] == 'note'
+                          and r.get('topic') == 'reap-mark'])
+            h.sup._facts_bracket_open(ct.TID)
+            h.sup._facts_aux_reaped(ct.TID, {'pid': 990777,
+                                             'generation': 9, 'aux': {}})
+            h.drain()
+            marks = [r for r in h.records() if r['kind'] == 'note'
+                     and r.get('topic') == 'reap-mark']
+            self.assertEqual(len(marks), before + 1)
+            self.assertEqual(h.rec._pgid[ct.TID], 990777)
+
     def test_a_ledger_fault_never_stops_a_spawn(self):
         # D4: the ledger directory is a file; every spawn still happens.
         complexity, script = ct.scenarios()['auto-simple']
