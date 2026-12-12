@@ -104,6 +104,7 @@ Debt: the `FLEET_`/`TICKET_` pass is by prefix, not by name. A credential stored
 | `fleet-dispatch.sh`, `epic-branch.sh` | branch create, sync and push in every working repository |
 | `run_auto_merge` (`_gh`) | `gh pr view`, `gh pr merge`; the repository name comes from the log |
 | `merge-poll.sh` | `gh pr view` |
+| `facts.read_pr_gh` (`pr-verify` row; `FLEET_CONTROL_FACTS` only, fleet 0.109.0) | `gh pr view --repo=<r>`, run in fleetd's own folder, not a worker repository; the repository name comes from the log |
 
 ### The read-only wrapper and the one legacy entry point (0.99.0, with ticket-auto-pipeline 0.202.0)
 
@@ -153,7 +154,7 @@ So the plan's criterion "no control-side git outside the wrapper" is met only in
 
 In every option control passes URLs and repository names from control-owned data, never a remote name read from a worker repository. This needs the control GitHub identity (the second GitHub App) and the owner's answer; it is not decided here.
 
-**`gh`.** Every `gh` call of a control-run script (`_gh` in `orchestration.py`; `auto-merge.sh`, `merge-poll.sh`, `pr-feedback-check.sh`, `pr-evidence.sh`, `epic-branch.sh`) sets `GH_PROMPT_DISABLED=1` and `GH_PAGER=cat`. Not changed: `GH_CONFIG_DIR` and `GH_HOST` are the operator's, so `gh` reads the settings folder and the aliases of the user fleetd runs as (owner: Phase 13, with the control identity). **The repository name `gh --repo` gets is worker-written**: it comes from `remote get-url` in a worker repository or from the pipeline log (`META|pr-created`). A worker can point a merge, a pull request read or a feedback check at another repository the credential can reach. No code change here; owner: Phase 9 (the name from control-owned data) and Phase 13.
+**`gh`.** Every `gh` call of a control-run script (`_gh` in `orchestration.py`; `facts.read_pr_gh`; `auto-merge.sh`, `merge-poll.sh`, `pr-feedback-check.sh`, `pr-evidence.sh`, `epic-branch.sh`) sets `GH_PROMPT_DISABLED=1` and `GH_PAGER=cat`. Not changed: `GH_CONFIG_DIR` and `GH_HOST` are the operator's, so `gh` reads the settings folder and the aliases of the user fleetd runs as (owner: Phase 13, with the control identity). **The repository name `gh --repo` gets is worker-written**: it comes from `remote get-url` in a worker repository or from the pipeline log (`META|pr-created`). A worker can point a merge, a pull request read or a feedback check at another repository the credential can reach. No code change here; owner: Phase 9 (the name from control-owned data) and Phase 13.
 
 ## 4. Scripts that source or evaluate worker-reachable content (S, R)
 

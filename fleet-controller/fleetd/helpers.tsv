@@ -17,6 +17,7 @@ lib-script	(a read-only lib script; callers name their own id)	control	none	-	in
 phase-route	phase-route.sh	control	none	-	inherit	30	pipeline log	-
 pr-repo	manifest-read.sh ticket_pipeline_pr_repo	control	none	MR_LIB MR_LOG MR_PR	inherit	30	pipeline log; manifest	-
 gh	gh	control	github	-	inherit	120	-	-
+pr-verify	gh pr view <n> --repo=<r> --json headRefName,baseRefName,state,isCrossRepository (facts.read_pr_gh; FLEET_CONTROL_FACTS only)	control	github	GH_PROMPT_DISABLED GH_PAGER	inherit	30	-	-
 worktree	worktree.sh release_worktree	worker-step	none	WT_HELPER WT_TID	inherit	120	working repository	working repository
 pipeline-finalize	pipeline-finalize.sh	control	untraced	-	inherit	120	pipeline log	pipeline log
 phase-terminal-write	spawn-helper.sh phase_terminal_write	control	none	PTW_*	inherit	30	pipeline log	pipeline log; heartbeat log

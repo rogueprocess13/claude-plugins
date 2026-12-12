@@ -23,7 +23,7 @@ FLEETD = _PLUGIN_ROOT / 'fleetd'
 DISPATCH_TABLE = (_PLUGIN_ROOT.parent / 'ticket-auto-pipeline' / 'skills'
                   / 'ticket-flow' / 'dispatch-table.json')
 MOVED = ('orchestration.py', 'phase_dispatch.py', 'preamble.py',
-         'router_step.py', 'lib_sync.py', '__main__.py')
+         'router_step.py', 'lib_sync.py', '__main__.py', 'facts.py')
 # Scripts the group runner starts by a name built in code, not read from the
 # dispatch table.
 GROUP_SCRIPTS = ('router-step', 'prescan-run', 'plan-review',
