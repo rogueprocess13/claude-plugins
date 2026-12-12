@@ -19,6 +19,7 @@ import os
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -379,6 +380,62 @@ class DecideMergeTest(unittest.TestCase):
                 decision = orchestration.decide_merge(self._inputs(**over))
                 self.assertEqual((decision.action, decision.code),
                                  (action, code), decision)
+
+    def test_the_control_answers_of_the_live_read(self):
+        # Slice 5 review S1 and S2, control facts only. With the flag off
+        # (`control` None) the same live values answer as before.
+        control = {'loaded': True, 'branch': 'feat', 'integration': 'epic/x',
+                   'base': 'main', 'epoch_since': '2026-12-01T00:00:00Z'}
+
+        def live(**over):
+            value = {'head': 'feat', 'state': 'OPEN', 'base': 'main',
+                     'cross': False, 'merged_at': ''}
+            value.update(over)
+            return value
+        cases = (
+            (live(), 'merge', ''),
+            (live(base='epic/x'), 'merge', ''),
+            (live(base='develop'), 'skip', 'PR_BASE_MISMATCH'),
+            (live(base=''), 'skip', 'PR_BASE_MISMATCH'),
+            (live(cross=True), 'skip', 'PR_UNKNOWN'),
+            (live(cross=None), 'skip', 'PR_UNKNOWN'),
+            (live(state='MERGED', merged_at='2026-12-02T00:00:00Z'),
+             'observed', ''),
+            (live(state='MERGED', merged_at='2026-12-01T00:00:00Z'),
+             'observed', ''),
+            (live(state='MERGED', merged_at='2026-11-30T23:59:59Z'), 'skip',
+             'PR_MERGED_EARLIER'),
+            (live(state='MERGED'), 'skip', 'MERGE_INPUT_MISSING'),
+        )
+        for value, action, code in cases:
+            with self.subTest(live=value):
+                decision = orchestration.decide_merge(self._inputs(
+                    live=value, control=control))
+                self.assertEqual((decision.action, decision.code),
+                                 (action, code), decision)
+        for over in ({'base': ''}, {'base': '', 'integration': ''},
+                     {'epoch_since': ''}):
+            with self.subTest(control=over):
+                value = live(state='MERGED', merged_at='2026-12-02T00:00:00Z',
+                             base='main')
+                decision = orchestration.decide_merge(self._inputs(
+                    live=value, control=dict(control, **over)))
+                # A base, or an epoch start, control does not hold is a
+                # skip, never a merge or "already merged".
+                self.assertEqual(decision.action, orchestration.MERGE_SKIP,
+                                 decision)
+        # Flag off: the extra values are not looked at.
+        for value in (live(base='develop', cross=True),
+                      live(state='MERGED', merged_at='')):
+            decision = orchestration.decide_merge(self._inputs(live=value))
+            self.assertIn(decision.action, (orchestration.MERGE,
+                                            orchestration.MERGE_OBSERVED))
+
+    def test_a_leading_zero_is_unchanged_with_the_flag_off(self):
+        # B-N2: only the control path refuses `012`.
+        self.assertEqual(
+            orchestration.decide_merge(self._inputs(pr_raw='012')).action,
+            orchestration.MERGE_LIVE)
 
     def test_a_complex_ticket_merges_only_when_allowed(self):
         decision = orchestration.decide_merge(self._inputs(
@@ -971,6 +1028,336 @@ class OffLockTest(_Base):
             self.sup._dispatch_phase_locked(TID, 'orphan-reconcile')
             self.sup._drain_offlock()
 
+
+
+# ── slice 5 review M3: a merge fleetd could not verify yet is retried ──────
+
+class _Facts:
+    """A flag-on recorder as the merge sees it: `loaded` False is before
+    the first ledger read; `verified` is the control set."""
+
+    def __init__(self, loaded=True):
+        self.loaded = loaded
+        self.verified = set()
+        self.floor = None
+        # fleetd's recorded lines, as the ledger keeps them across a
+        # restart: `{'kind', 'line', 'at', 'generation'?}` per tid.
+        self.lines = {}
+
+    def loading(self):
+        return not self.loaded
+
+    def line_written(self, tid, kind, line, extra=None):
+        entry = {'kind': kind, 'line': line,
+                 'at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}
+        entry.update({k: v for k, v in (extra or {}).items()
+                      if k == 'generation'})
+        self.lines.setdefault(tid, []).append(entry)
+
+    def line_notes(self, tid, kind):
+        if not self.loaded:
+            return None
+        return [dict(e) for e in self.lines.get(tid, [])
+                if e['kind'] == kind]
+
+    def line_tickets(self, kind):
+        if not self.loaded:
+            return None
+        return sorted(t for t, es in self.lines.items()
+                      if any(e['kind'] == kind for e in es))
+
+    def epoch_floor(self, tid):
+        return self.floor if self.loaded else None
+
+    def merge_facts(self, tid):
+        if not self.loaded:
+            return None
+        return {'mode': '', 'class': '', 'outcomes': [],
+                'branch': {'ticket': 'feat', 'base': 'main',
+                           'integration': ''},
+                'prs_verified': sorted(self.verified), 'pr_settled': {},
+                'epoch_since': '2026-01-01T00:00:00Z'}
+
+    def verify_for_use(self, tid, repo, number, timeout=30,
+                       inactive_ok=False):
+        if self.loaded and (repo, number) in self.verified:
+            return 'verified', None
+        return 'PR_UNVERIFIED', None
+
+    def __getattr__(self, name):
+        # Every other recorder hook the supervisor calls: nothing to do.
+        return lambda *a, **k: None
+
+
+class DeferredMergeTest(_Base):
+    """A STEP_4_6 merge skipped with PR_UNVERIFIED is tried again from the
+    cycle (`Supervisor._merge_deferred_pass`), with a back-off and a
+    maximum age, and never with the flag off."""
+
+    PAIR = ('acme/web', 12)
+    MERGE = 'pr merge 12 --repo acme/web --squash --auto'
+
+    def setUp(self):
+        super().setUp()
+        self.facts = _Facts()
+        self.sup._facts = self.facts
+        # The recorder's line seam, as `control_facts_start` installs it.
+        sup_mod._control_lines.install(
+            lambda tid, kind, line, extra: self.facts.line_written(
+                tid, kind, line, extra),
+            lambda tid, kind: self.facts.line_notes(tid, kind))
+        self.addCleanup(sup_mod._control_lines.uninstall)
+        # The log dir is the tickets' (a restarted fleetd builds the log
+        # path from it).
+        env = mock.patch.dict(os.environ, {
+            'FLEET_PIPELINE_LOG_DIR': str(self.tickets / 'logs')})
+        env.start()
+        self.addCleanup(env.stop)
+        self._ticket(case='multi-repo')
+        self.pr_json.write_text(json.dumps(
+            {'headRefName': 'feat', 'state': 'OPEN', 'baseRefName': 'main',
+             'isCrossRepository': False, 'comments': []}))
+
+    def _later(self, seconds):
+        entry = self.sup._merge_deferred[TID]
+        return entry['next'] + seconds
+
+    def test_a_pull_request_verified_later_is_merged(self):
+        self._reap()
+        self.assertEqual(self._gh_calls('pr merge'), [])
+        self.assertIn('|META|pr-auto-merge|skip|PR_UNVERIFIED: ', self._log())
+        self.assertIn('|META|pr-auto-merge|info|deferred: ', self._log())
+        entry = self.sup._merge_deferred[TID]
+        self.assertEqual(entry['generation'], 1)
+        # Not due yet: nothing is tried.
+        self.sup._merge_deferred_pass(now=entry['next'] - 1)
+        self.assertEqual(self._gh_calls('pr '), [])
+        self.facts.verified.add(self.PAIR)
+        self.sup._merge_deferred_pass(now=self._later(1))
+        self.assertEqual(self._gh_calls('pr merge'), [self.MERGE])
+        self.assertIn('|META|pr-auto-merge|done|12', self._log())
+        self.assertNotIn(TID, self.sup._merge_deferred)
+
+    def test_a_retry_that_still_waits_backs_off_and_writes_nothing(self):
+        self._reap()
+        lines = self._log().count('|META|pr-auto-merge|')
+        now = self._later(1)
+        self.sup._merge_deferred_pass(now=now)
+        entry = self.sup._merge_deferred[TID]
+        self.assertEqual(entry['delay'], 2 * sup_mod.MERGE_DEFER_FIRST_S)
+        self.assertEqual(entry['next'], now + entry['delay'])
+        self.assertEqual(self._log().count('|META|pr-auto-merge|'), lines)
+        for _ in range(10):
+            self.sup._merge_deferred_pass(now=self._later(1))
+        self.assertEqual(self.sup._merge_deferred[TID]['delay'],
+                         sup_mod.MERGE_DEFER_MAX_S)
+        self.assertEqual(self._gh_calls('pr merge'), [])
+
+    def test_a_superseded_ticket_is_never_merged(self):
+        self._reap()
+        (self.state_dir / f'{TID}-fence').write_text(
+            json.dumps({'fenced_generation': 1}))
+        self.facts.verified.add(self.PAIR)
+        self.sup._merge_deferred_pass(now=self._later(1))
+        self.assertEqual(self._gh_calls('pr merge'), [])
+        self.assertNotIn(TID, self.sup._merge_deferred)
+
+    def test_a_new_dispatch_ends_the_entry(self):
+        self._reap()
+        self.sup._facts_first_dispatch(TID, {}, str(self.log_file))
+        self.assertNotIn(TID, self.sup._merge_deferred)
+
+    def test_a_busy_ticket_waits(self):
+        self._reap()
+        self.facts.verified.add(self.PAIR)
+        with mock.patch.object(self.sup._children, 'get',
+                               return_value={'pid': 1}):
+            self.sup._merge_deferred_pass(now=self._later(1))
+        self.assertEqual(self._gh_calls('pr merge'), [])
+        self.assertIn(TID, self.sup._merge_deferred)
+        self.sup._merge_deferred_pass(now=self._later(1))
+        self.assertEqual(self._gh_calls('pr merge'), [self.MERGE])
+
+    def test_another_answer_ends_the_entry(self):
+        self._reap()
+        self.facts.verified.add(self.PAIR)
+        self._pr(state='CLOSED')
+        self.sup._merge_deferred_pass(now=self._later(1))
+        self.assertEqual(self._gh_calls('pr merge'), [])
+        self.assertNotIn(TID, self.sup._merge_deferred)
+
+    def test_after_the_maximum_age_one_line_and_one_notice(self):
+        self._reap()
+        entry = self.sup._merge_deferred[TID]
+        entry['first'] -= sup_mod.MERGE_DEFER_MAX_AGE_S
+        posted = []
+        with mock.patch.object(self.sup, '_notify_control',
+                               lambda t, x: posted.append((t, x))):
+            self.sup._merge_deferred_pass(now=self._later(1))
+            self.sup._merge_deferred_pass(now=10 ** 12)
+        self.assertEqual(self._gh_calls('pr merge'), [])
+        self.assertNotIn(TID, self.sup._merge_deferred)
+        self.assertEqual(self._log().count(
+            '|META|pr-auto-merge|warn|left for a person: the pull request '
+            'was never verified by fleetd in 24h'), 1)
+        self.assertEqual(len(posted), 1)
+        self.assertEqual(posted[0][0], TID)
+        self.assertIn('left for a person', posted[0][1])
+
+    def test_a_restart_replays_the_open_record_and_defers_again(self):
+        self._reap(drain=False)
+        self.assertIsNotNone(post_dispatch.open_for(self.state_dir, TID))
+        # fleetd stops before the merge ran. A new one has not read its
+        # ledger yet when the record is resumed.
+        self.sup = sup_mod.Supervisor(
+            state_dir=str(self.state_dir),
+            pidfile=str(self.state_dir / 'again.pid'))
+        self.facts.loaded = False   # the ledger (and its notes) kept
+        self.sup._facts = self.facts
+        OffLockTest._resume(self)
+        self.assertEqual(self._gh_calls('pr merge'), [])
+        self.assertIn("fleetd's facts are not read yet", self._log())
+        self.assertIn(TID, self.sup._merge_deferred)
+        # Nothing is tried before the ledger is read.
+        self.sup._merge_deferred_pass(now=self._later(1))
+        self.assertEqual(self._gh_calls('pr merge'), [])
+        self.facts.loaded = True
+        self.facts.verified.add(self.PAIR)
+        self.sup._merge_deferred_pass(now=self._later(1))
+        self.assertEqual(self._gh_calls('pr merge'), [self.MERGE])
+
+    # ── a restart rebuilds the set from the merge-attempt notes ────────────
+
+    def _merge_notes(self):
+        return [e for e in self.facts.lines.get(TID, [])
+                if e['kind'] == 'merge-attempt']
+
+    def _restart(self):
+        self.sup = sup_mod.Supervisor(
+            state_dir=str(self.state_dir),
+            pidfile=str(self.state_dir / 'again.pid'))
+        self.sup._facts = self.facts
+
+    def test_the_note_text_the_rebuild_matches_is_stable(self):
+        self._reap()
+        notes = self._merge_notes()
+        self.assertTrue(notes[-2]['line'].startswith(
+            'META|pr-auto-merge|skip|PR_UNVERIFIED: '), notes)
+        self.assertTrue(notes[-1]['line'].startswith(
+            'META|pr-auto-merge|info|deferred: '), notes)
+        self.assertEqual([n.get('generation') for n in notes[-2:]], [1, 1])
+        self.assertTrue(notes[-1]['line'].startswith(
+            sup_mod.MERGE_DEFER_DEFERRED_LINE))
+        self.assertTrue(notes[-2]['line'].startswith(
+            sup_mod._merge_defer_skip_line()))
+
+    def test_a_restart_after_the_record_closed_rebuilds_and_merges(self):
+        self._reap()
+        self.assertIsNone(post_dispatch.open_for(self.state_dir, TID))
+        # Where the preamble writes the ticket's env file (ticket_tmp_path).
+        (self.root / 'scratch' / f'ticket-auto-{TID}-env.sh').write_text(
+            self.env_file.read_text())
+        deferred_at = self._merge_notes()[-1]['at']
+        self._restart()
+        self.assertEqual(self.sup._merge_deferred, {})
+        # Not read yet: nothing rebuilt, nothing tried.
+        self.facts.loaded = False
+        self.sup._merge_deferred_pass(now=time.time())
+        self.assertEqual(self.sup._merge_deferred, {})
+        self.facts.loaded = True
+        with mock.patch.object(self.sup, '_merge_deferred_try') as tried:
+            self.sup._merge_deferred_pass(now=time.time())
+        entry = self.sup._merge_deferred[TID]
+        self.assertEqual(entry['generation'], 1)
+        self.assertEqual(time.strftime('%Y-%m-%dT%H:%M:%SZ',
+                                       time.gmtime(entry['first'])),
+                         deferred_at)
+        tried.assert_called_once()
+        # A later verified retry merges.
+        self.facts.verified.add(self.PAIR)
+        self.sup._merge_deferred_pass(now=time.time())
+        self.assertEqual(self._gh_calls('pr merge'), [self.MERGE])
+        self.assertNotIn(TID, self.sup._merge_deferred)
+        # The next start finds the merge as the last note: nothing again.
+        self._restart()
+        self.sup._merge_deferred_pass(now=time.time())
+        self.assertEqual(self.sup._merge_deferred, {})
+        self.assertEqual(len(self._gh_calls('pr merge')), 1)
+
+    def test_a_restart_past_the_maximum_age_gives_the_one_notice_once(self):
+        self._reap()
+        old = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(
+            time.time() - sup_mod.MERGE_DEFER_MAX_AGE_S - 3600))
+        for note in self._merge_notes():
+            note['at'] = old
+        posted = []
+        for _ in range(2):
+            self._restart()
+            with mock.patch.object(self.sup, '_notify_control',
+                                   lambda t, x: posted.append((t, x))):
+                self.sup._merge_deferred_pass(now=time.time())
+                self.sup._merge_deferred_pass(now=time.time() + 10 ** 6)
+        self.assertEqual(len(posted), 1, posted)
+        self.assertIn('left for a person', posted[0][1])
+        self.assertEqual(self._log().count('|META|pr-auto-merge|warn|left '
+                                           'for a person'), 1)
+        self.assertEqual(self._gh_calls('pr merge'), [])
+
+    def test_the_rebuild_adds_nothing_it_cannot_judge(self):
+        self._reap()
+        notes = self._merge_notes()
+        cases = (
+            ('no generation', lambda: notes[-1].pop('generation')),
+            ('bad time', lambda: [n.__setitem__('at', 'soon')
+                                  for n in notes]),
+            ('earlier epoch', lambda: setattr(self.facts, 'floor', 1)),
+            ('new run', lambda: sup_mod._store_record_position(
+                str(self.state_dir), TID, 'STEP_2')),
+            ('fenced', lambda: (self.state_dir / f'{TID}-fence').write_text(
+                json.dumps({'fenced_generation': 1}))),
+        )
+        saved = [dict(n) for n in notes]
+        for name, spoil in cases:
+            with self.subTest(case=name):
+                notes[:] = [dict(n) for n in saved]
+                self.facts.lines[TID] = list(
+                    e for e in self.facts.lines[TID]
+                    if e['kind'] != 'merge-attempt') + notes
+                self.facts.floor = None
+                (self.state_dir / f'{TID}-fence').unlink(missing_ok=True)
+                sup_mod._store_record_position(str(self.state_dir), TID,
+                                               'STEP_6')
+                spoil()
+                self.facts.verified.add(self.PAIR)
+                self._restart()
+                self.sup._merge_deferred_pass(now=time.time())
+                self.assertEqual(self.sup._merge_deferred, {})
+                self.assertEqual(self._gh_calls('pr merge'), [])
+
+    def test_flag_off_rebuilds_nothing(self):
+        self._reap()
+        self._restart()
+        self.sup._facts = None
+        self.sup._merge_deferred_pass(now=time.time())
+        self.assertEqual(self.sup._merge_deferred, {})
+        self.assertFalse(self.sup._merge_deferred_rebuilt)
+
+    def test_flag_off_never_defers(self):
+        self.sup._facts = None
+        real_ctx = self.sup._post_dispatch_ctx
+
+        def _ctx(tid, record):
+            ctx = real_ctx(tid, record)
+            ctx['control_facts'] = _NoFacts()
+            return ctx
+        with mock.patch.object(self.sup, '_post_dispatch_ctx',
+                               side_effect=_ctx):
+            self._reap()
+        self.assertIn('|META|pr-auto-merge|skip|PR_UNVERIFIED: ', self._log())
+        self.assertEqual(self.sup._merge_deferred, {})
+        self.assertNotIn('deferred:', self._log())
+        self.sup._merge_deferred_pass(now=10 ** 12)
+        self.assertEqual(self._gh_calls('pr merge'), [])
 
 # ── carried from PR 1's review: a narrower environment per item ─────────────
 

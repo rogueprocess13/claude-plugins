@@ -57,16 +57,22 @@ def _review(number=12):
 
 class _Gh:
     """The merge's own `gh` calls (`orchestration._gh`): `pr view` answers
-    `view`, `pr merge` succeeds."""
+    the fields of `view` it asks for, `pr merge` succeeds."""
 
-    def __init__(self, head=BRANCH, state='OPEN'):
-        self.view = {'headRefName': head, 'state': state}
+    def __init__(self, head=BRANCH, state='OPEN', base='develop',
+                 cross=False, merged_at=None):
+        self.view = {'headRefName': head, 'state': state,
+                     'baseRefName': base, 'isCrossRepository': cross}
+        if merged_at is not None:
+            self.view['mergedAt'] = merged_at
         self.calls = []
 
     def __call__(self, args, timeout, env=None):
         self.calls.append(list(args))
         if args[:2] == ['pr', 'view']:
-            return json.dumps(self.view)
+            fields = args[args.index('--json') + 1].split(',')
+            return json.dumps({k: v for k, v in self.view.items()
+                               if k in fields})
         return ''
 
     def merges(self):
@@ -232,6 +238,225 @@ class MergeVerifiesFirst(_Base):
                       self.text())
 
 
+
+class ControlLiveRead(_Base):
+    """Slice 5 review: the live read before the merge checks the base and
+    the repository (S1) and the merge time (S2); a dropped read is not a
+    verdict (S8); a leading zero is refused (B-N2); a verify read of a
+    merged or closed pull request, and a timed-out one (B-N5)."""
+
+    def _verified(self, extra=()):
+        self.ticket(extra=extra)
+        self.env.gh.answers[PAIR] = _head(BRANCH)
+        self.rec._verify_for_use(TID, 'o/app', 12, 5, False)
+        self.assertIn(PAIR, self.rec.facts_of(TID)['prs_verified'])
+
+    def test_s1_the_live_read_asks_base_repository_and_merge_time(self):
+        self._verified()
+        result, gh = self.merge()
+        self.assertEqual(len(gh.merges()), 1, self.text())
+        self.assertEqual(gh.views()[0][-1],
+                         'headRefName,state,baseRefName,isCrossRepository,'
+                         'mergedAt')
+
+    def test_s1_a_retargeted_pull_request_is_not_merged(self):
+        self._verified()
+        result, gh = self.merge(_Gh(base='main'))
+        self.assertEqual(result.status, orchestration.SKIPPED)
+        self.assertEqual(gh.merges(), [])
+        self.assertIn("|META|pr-auto-merge|skip|PR_BASE_MISMATCH: PR 12 "
+                      "base 'main' ", self.text())
+        result, gh = self.merge(_Gh(base=None))
+        self.assertEqual(gh.merges(), [])
+        self.assertIn("PR_BASE_MISMATCH: PR 12 base '(unread)'", self.text())
+
+    def test_s1_another_repository_or_an_unread_one_is_not_merged(self):
+        self._verified()
+        for cross in (True, None):
+            with self.subTest(cross=cross):
+                result, gh = self.merge(_Gh(cross=cross))
+                self.assertEqual(result.status, orchestration.SKIPPED)
+                self.assertEqual(gh.merges(), [])
+        self.assertEqual(self.text().count(
+            '|META|pr-auto-merge|skip|PR_UNKNOWN: PR 12 is from another '
+            'repository'), 2)
+
+    def test_s2_merged_in_this_epoch_is_observed(self):
+        self.ticket()   # the pair is a bracket pair: merged may verify
+        since = self.rec.merge_facts(TID)['epoch_since']
+        self.assertEqual(since, '1970-01-01T00:16:40Z')
+        self.env.gh.answers[PAIR] = _head(BRANCH, state='MERGED')
+        result, gh = self.merge(_Gh(state='MERGED',
+                                    merged_at='2026-12-01T10:00:00Z'))
+        self.assertEqual(result.status, orchestration.OK, self.text())
+        self.assertEqual(gh.merges(), [])
+        # fleetd's verify read carries no merge time: read again for it.
+        self.assertEqual(len(gh.views()), 1)
+        self.assertIn('|META|auto-merge|info|observed: merged by worker',
+                      self.text())
+
+    def test_s2_merged_before_the_epoch_or_at_an_unknown_time_skips(self):
+        self._verified()
+        for merged_at, code in (('1970-01-01T00:00:01Z', 'PR_MERGED_EARLIER'),
+                                (None, 'MERGE_INPUT_MISSING'),
+                                ('yesterday', 'MERGE_INPUT_MISSING')):
+            with self.subTest(merged_at=merged_at):
+                result, gh = self.merge(_Gh(state='MERGED',
+                                            merged_at=merged_at))
+                self.assertEqual(result.status, orchestration.SKIPPED)
+                self.assertIn(f'|META|pr-auto-merge|skip|{code}: ',
+                              self.text())
+        self.assertNotIn('observed: merged by worker', self.text())
+        # No epoch start known: never "already merged" either.
+        with mock.patch.object(self.rec, 'merge_facts', side_effect=lambda t:
+                               dict(f.Recorder.merge_facts(self.rec, t),
+                                    epoch_since='')):
+            result, gh = self.merge(_Gh(state='MERGED',
+                                        merged_at='2026-12-01T10:00:00Z'))
+        self.assertEqual(result.status, orchestration.SKIPPED)
+
+    def test_s2_epoch_since_is_rebuilt_from_the_ledger(self):
+        self.ticket()
+        self.rec.drain_once()
+        first = min(r['ts'] for r in self.env.records()
+                    if r['kind'] == 'note'
+                    and (r.get('ext') or {}).get('ticket') == TID
+                    and (r.get('ext') or {}).get('epoch') == 0)
+        again = self.env.recorder()
+        again.drain_once()
+        self.assertEqual(again.merge_facts(TID)['epoch_since'], first)
+        self.assertEqual(again.merge_facts('TST-999')['epoch_since'], '')
+
+    def test_s8_a_result_dropped_during_the_read_is_not_a_verdict(self):
+        self.ticket()
+
+        def leaves(repo, number, timeout):
+            self.rec._active.discard(TID)
+            return _head(BRANCH)
+        self.rec._pr_read = leaves
+        code, found = self.rec.verify_for_use(TID, 'o/app', 12, timeout=5)
+        self.assertEqual(code, f.PR_DROPPED)
+        self.assertEqual(found['head'], BRANCH)
+        self.assertNotIn(PAIR, self.rec.facts_of(TID)['prs_verified'])
+        # An epoch roll during the read drops it too.
+        self.rec._active.add(TID)
+
+        def rolls(repo, number, timeout):
+            with self.rec._lock:
+                self.rec.index.tickets[TID] = (
+                    self.rec.index.tickets[TID].next_epoch())
+            return _head(BRANCH)
+        self.rec._pr_read = rolls
+        code, _found = self.rec.verify_for_use(TID, 'o/app', 12, timeout=5)
+        self.assertEqual(code, f.PR_DROPPED)
+        # The merge reads it as PR_UNVERIFIED (a deferral), never verified.
+        stub = types.SimpleNamespace(
+            verify_for_use=lambda *a, **k: (f.PR_DROPPED, _head(BRANCH)))
+        inputs = orchestration.MergeInputs(
+            tid=TID, log_file='', requested='', mode='', merge_policy='',
+            integration_branch='', complexity='', complex_allowed=False,
+            outcome='', review_terminal='', route_verdict='',
+            route_source='', pr_raw='12', ticket_branch='', repo='o/app',
+            live=None, sources={})
+        self.assertEqual(orchestration.control_pr_check(stub, inputs),
+                         (orchestration.PR_UNVERIFIED, None))
+
+    def test_bn2_a_leading_zero_is_refused_on_the_control_path(self):
+        self.ticket()
+        self.env.gh.answers[PAIR] = _head(BRANCH)
+        self.log_path.write_text(self.text().replace(
+            'checkout-pr|done|12', 'checkout-pr|done|012'))
+        result, gh = self.merge()
+        self.assertEqual(result.status, orchestration.SKIPPED)
+        self.assertEqual((gh.calls, self.env.gh.calls), ([], []))
+        self.assertIn('|META|pr-auto-merge|skip|PR_NUMBER_INVALID: PR 012 ',
+                      self.text())
+
+    def test_bn5_a_verify_read_of_a_merged_or_closed_pull_request(self):
+        # Merged, outside every bracket: maybe an earlier epoch's.
+        self.ticket(bracket_prs=False)
+        self.env.gh.answers[PAIR] = _head(BRANCH, state='MERGED')
+        result, gh = self.merge()
+        self.assertEqual((result.status, gh.calls),
+                         (orchestration.SKIPPED, []))
+        self.assertIn('|META|pr-auto-merge|skip|PR_NOT_OPEN: PR 12 ',
+                      self.text())
+        # Closed, in a bracket: the pair stays unsettled (a reopen may
+        # verify it), but the merge ends: PR_CLOSED, not a deferral.
+        self.setUp()
+        self.ticket()
+        self.env.gh.answers[PAIR] = _head(BRANCH, state='CLOSED')
+        result, gh = self.merge()
+        self.assertEqual((result.status, gh.calls),
+                         (orchestration.SKIPPED, []))
+        self.assertIn('|META|pr-auto-merge|skip|PR_CLOSED: PR 12 ',
+                      self.text())
+        self.assertNotIn(PAIR, self.rec.facts_of(TID)['pr_settled'])
+
+    def test_bn5_a_verify_read_that_times_out_waits(self):
+        import subprocess
+        from fleetd import helper
+        self.ticket()
+        calls = []
+
+        def times_out(repo, number, timeout):
+            calls.append((repo, number, timeout))
+            with mock.patch.object(helper, 'run_helper', side_effect=(
+                    subprocess.TimeoutExpired('gh', timeout))):
+                return f.read_pr_gh(repo, number, timeout)
+        self.rec._pr_read = times_out
+        result, gh = self.merge()
+        self.assertEqual(calls, [('o/app', 12, 30)])
+        self.assertEqual((result.status, gh.calls),
+                         (orchestration.SKIPPED, []))
+        self.assertIn('|META|pr-auto-merge|skip|PR_UNVERIFIED: PR 12 ',
+                      self.text())
+        self.assertIn((TID, 0, PAIR), self.rec._backoff)
+
+
+class DeferredMergeRecorder(_Base):
+    """Slice 5 review M3 with a real recorder: a retry of a deferred merge
+    works for a ticket whose run has ended, and the recorder answers what
+    the restart rebuild asks."""
+
+    def test_a_retry_judges_an_ended_ticket(self):
+        self.ticket()
+        self.env.gh.answers[PAIR] = _head(BRANCH)
+        self.rec._active.discard(TID)          # the run ended
+        result, gh = self.merge()
+        self.assertEqual(result.status, orchestration.SKIPPED)
+        self.assertIn('PR_UNVERIFIED', self.text())
+        self.assertEqual(self.env.gh.calls, [])
+        with mock.patch.object(orchestration, '_gh', _Gh()) as gh:
+            result = orchestration.run_auto_merge(
+                {'kind': 'auto_merge'},
+                {'tid': TID, 'LOG_FILE': str(self.log_path),
+                 'autonomy': 'auto', 'complexity': 'simple',
+                 'integration_branch': '', 'merge_policy': '',
+                 'control_facts': self.rec, 'merge_retry': True},
+                lib_dir=TICKET_AUTO_LIB)
+        self.assertEqual(result.status, orchestration.OK, self.text())
+        self.assertEqual(len(gh.merges()), 1)
+
+    def test_line_tickets_and_epoch_floor(self):
+        fresh = self.env.recorder()
+        self.assertIsNone(fresh.line_tickets('merge-attempt'))
+        self.assertIsNone(fresh.epoch_floor(TID))
+        self.ticket()
+        self.assertEqual(self.rec.line_tickets('merge-attempt'), [])
+        self.rec.line_written(TID, 'merge-attempt',
+                              'META|pr-auto-merge|info|deferred: x',
+                              {'generation': 4})
+        self.assertEqual(self.rec.line_tickets('merge-attempt'), [TID])
+        self.assertEqual(self.rec.line_notes(TID, 'merge-attempt')[-1]
+                         ['generation'], 4)
+        self.assertIsNone(self.rec.epoch_floor(TID))
+        with self.rec._lock:
+            self.rec.index.tickets[TID] = (
+                self.rec.index.tickets[TID].next_epoch())
+            self.rec.index.tickets[TID].floor_gen = 9
+        self.assertEqual(self.rec.epoch_floor(TID), 9)
+
 # ── the feedback check (D9) ─────────────────────────────────────────────────
 
 class FeedbackCheck(_Base):
@@ -314,7 +539,9 @@ class MergePollSet(_Base):
         self.rec._verify_for_use(TID, 'o/app', 12, 5, False)
         sup = self._sup()
         env = self._env(sup, self._runs(sup._state_dir, self.RUN))
-        self.assertEqual(env['MERGE_POLL_CONTROL_PRS'], f'{TID}:o/app:12')
+        self.assertTrue(env['MERGE_POLL_CONTROL_PRS'].startswith(
+            f'{TID}:o/app:12:'), env['MERGE_POLL_CONTROL_PRS'])
+        self.assertNotIn(',', env['MERGE_POLL_CONTROL_PRS'])
         self.assertTrue(env['MERGE_POLL_CONTROL_FILE'].endswith(
             'merge-observations.jsonl'))
 
@@ -328,7 +555,9 @@ class MergePollSet(_Base):
         self.env.gh.answers[PAIR] = _head(BRANCH)
         sup = self._sup()
         env = self._env(sup, self._runs(sup._state_dir, self.RUN))
-        self.assertEqual(env['MERGE_POLL_CONTROL_PRS'], f'{TID}:o/app:12')
+        self.assertTrue(env['MERGE_POLL_CONTROL_PRS'].startswith(
+            f'{TID}:o/app:12:'), env['MERGE_POLL_CONTROL_PRS'])
+        self.assertNotIn(',', env['MERGE_POLL_CONTROL_PRS'])
         self.assertEqual(self.env.gh.calls, [PAIR])
         self.assertFalse(facts_file.exists())
 
@@ -340,15 +569,65 @@ class MergePollSet(_Base):
             env = self._env(sup, self._runs(sup._state_dir, self.RUN))
         self.assertEqual(env['MERGE_POLL_CONTROL_PRS'], '')
 
-    def test_a_forged_merged_record_ends_the_candidate_closes_nothing(self):
-        """A merged kind:"merge" record in runs.jsonl ends the candidate;
-        only the control file's merged observations stay in the set."""
+    def test_a_runs_only_merged_record_leaves_the_pair_a_candidate(self):
+        """Review S5: a merged kind:"merge" record in runs.jsonl with no
+        copy in the control file (a forged one, or a sweep whose control
+        append failed) does not end the candidate: fleetd verifies it and
+        the sweep observes it again. Closing still needs the control
+        file's own merged observation (bash, test-merge-poll.sh)."""
         self.ticket()
         self.env.gh.answers[PAIR] = _head(BRANCH)
         sup = self._sup()
         forged = {'kind': 'merge', 'tid': TID, 'pr': 12, 'repo': 'o/app',
                   'state': 'merged', 'observed_at': '2099-01-01T00:00:00Z'}
         env = self._env(sup, self._runs(sup._state_dir, self.RUN, forged))
+        self.assertTrue(env['MERGE_POLL_CONTROL_PRS'].startswith(
+            f'{TID}:o/app:12:'))
+        self.assertEqual(self.env.gh.calls, [PAIR])
+
+    def test_a_merge_record_with_its_control_copy_ends_the_candidate(self):
+        self.ticket()
+        self.env.gh.answers[PAIR] = _head(BRANCH)
+        sup = self._sup()
+        seen = {'kind': 'merge', 'tid': TID, 'pr': 12, 'repo': 'o/app',
+                'state': 'closed', 'observed_at': '2099-01-01T00:00:00Z'}
+        obs = Path(sup_mod._control_state.path(
+            'merge-observations', sup._state_dir))
+        obs.parent.mkdir(parents=True, exist_ok=True)
+        obs.write_text(json.dumps(dict(seen, epoch_since=None)) + '\n')
+        env = self._env(sup, self._runs(sup._state_dir, self.RUN, seen))
+        self.assertEqual(env['MERGE_POLL_CONTROL_PRS'], '')
+        self.assertEqual(self.env.gh.calls, [])
+
+    def test_the_epoch_since_rides_with_the_pair(self):
+        """Review S2: `merge_facts`' `epoch_since` is the item's fourth
+        part; a value not in YYYY-MM-DDTHH:MM:SSZ form gives an empty one
+        (bash then closes nothing)."""
+        self.ticket()
+        self.env.gh.answers[PAIR] = _head(BRANCH)
+        self.rec._verify_for_use(TID, 'o/app', 12, 5, False)
+        real = self.rec.merge_facts
+        for since, want in (('2026-12-01T10:00:00Z', '2026-12-01T10:00:00Z'),
+                            ('2026-12-01 10:00', ''), (None, ''),
+                            ('a,b', '')):
+            def facts(tid, since=since):
+                out = dict(real(tid))
+                out['epoch_since'] = since
+                return out
+            sup = self._sup()
+            with mock.patch.object(self.rec, 'merge_facts', facts):
+                env = self._env(sup, self._runs(sup._state_dir, self.RUN))
+            self.assertEqual(env['MERGE_POLL_CONTROL_PRS'],
+                             f'{TID}:o/app:12:{want}')
+
+    def test_a_run_past_the_age_limit_is_not_read(self):
+        """Review S3: a pair whose run ended more than 14 days ago needs no
+        verification read (the bash sweep writes it stale)."""
+        self.ticket()
+        self.env.gh.answers[PAIR] = _head(BRANCH)
+        sup = self._sup()
+        old = dict(self.RUN, ended_at='2000-01-01T00:00:00Z')
+        env = self._env(sup, self._runs(sup._state_dir, old))
         self.assertEqual(env['MERGE_POLL_CONTROL_PRS'], '')
         self.assertEqual(self.env.gh.calls, [])
 
@@ -358,6 +637,139 @@ class MergePollSet(_Base):
         env = self._env(sup, self._runs(sup._state_dir, self.RUN))
         self.assertEqual(env['MERGE_POLL_CONTROL_PRS'], '')
 
+
+
+# ── the merge-poll pair list and its read slots (review S3, S4, A-N2) ──
+
+class MergePollPairs(unittest.TestCase):
+
+    def setUp(self):
+        import tempfile
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(__import__('shutil').rmtree, self.tmp, True)
+        self.runs = self.tmp / 'runs.jsonl'
+        self.obs = self.tmp / 'merge-observations.jsonl'
+
+    def _write(self, path, *lines):
+        path.write_text(''.join(
+            (ln if isinstance(ln, str) else json.dumps(ln)) + '\n'
+            for ln in lines))
+
+    def test_a_bad_tid_line_never_empties_the_set(self):
+        good = {'kind': 'run', 'tid': 'TST-1', 'pr': {'pr': 3, 'repo': 'o/a'}}
+        self._write(self.runs,
+                    {'kind': 'run', 'tid': ['x'], 'pr': {'pr': 4,
+                                                          'repo': 'o/a'}},
+                    {'kind': 'merge', 'tid': {'a': 1}, 'state': 'merged'},
+                    {'kind': 'run', 'tid': 7, 'pr': {'pr': 5, 'repo': 'o/a'}},
+                    {'kind': 'run', 'tid': 'bad tid!', 'pr': {'pr': 6,
+                                                               'repo': 'o/a'}},
+                    good,
+                    {'kind': 'merge', 'tid': 'TST-1', 'state': ['merged']})
+        self._write(self.obs, {'kind': 'merge', 'tid': [1], 'state': 'merged',
+                               'observed_at': '2099-01-01T00:00:00Z'})
+        self.assertEqual(
+            sup_mod._merge_poll_control_pairs(self.runs, self.obs),
+            [('TST-1', 'o/a', 3)])
+
+    def test_a_refused_runs_read_is_said(self):
+        refused = sup_mod._worker_file.Result(False, None, 'oversize')
+        err = __import__('io').StringIO()
+        with mock.patch.object(sup_mod._worker_file, 'read_text_path',
+                               return_value=refused), \
+                mock.patch('sys.stderr', err):
+            pairs = sup_mod._merge_poll_control_pairs(
+                self.tmp / 'over-limit-runs.jsonl', self.obs)
+        self.assertEqual(pairs, [])
+        self.assertIn('merge-poll read refused (oversize)', err.getvalue())
+
+    def test_a_slot_is_spent_only_on_a_real_read(self):
+        """Pairs that answer without a read (back-off, budget, no branch
+        record) leave the slots to later pairs."""
+        tids = ['TST-A', 'TST-B', 'TST-C', 'TST-D', 'TST-E']
+        self._write(self.runs, *[
+            {'kind': 'run', 'tid': t, 'pr': {'pr': 1, 'repo': 'o/a'}}
+            for t in tids])
+        calls = []
+
+        class Rec:
+            counts = {'pr_reads': 0}
+
+            def merge_facts(self, tid):
+                return {'prs_verified': [], 'pr_settled': {},
+                        'epoch_since': '2026-12-01T00:00:00Z'}
+
+            def verify_for_use(self, tid, repo, number, timeout,
+                               inactive_ok):
+                calls.append(tid)
+                if tid in ('TST-A', 'TST-B'):
+                    return f.PR_UNVERIFIED, None
+                self.counts['pr_reads'] += 1
+                return f.PR_VERIFIED, {'state': 'OPEN'}
+
+        state = self.tmp / 'state'
+        state.mkdir()
+        (state / 'runs.jsonl').write_text(self.runs.read_text())
+        sup = sup_mod.Supervisor.__new__(sup_mod.Supervisor)
+        sup._facts = Rec()
+        sup._state_dir = state
+        with mock.patch('sys.stderr'):
+            env = sup._merge_poll_control_env(state / 'runs.jsonl')
+        self.assertEqual(calls, ['TST-A', 'TST-B', 'TST-C', 'TST-D'])
+        self.assertEqual(env['MERGE_POLL_CONTROL_PRS'],
+                         'TST-C:o/a:1:2026-12-01T00:00:00Z,'
+                         'TST-D:o/a:1:2026-12-01T00:00:00Z')
+
+    def test_parity_with_bash_merge_poll_candidates(self):
+        """The same runs.jsonl and control file: Python's pairs (from
+        runs.jsonl) equal bash `merge_poll_candidates`' under the control
+        rules with every pair in the set."""
+        import shutil
+        import subprocess
+        if shutil.which('jq') is None or shutil.which('bash') is None:
+            self.skipTest('needs bash and jq')
+        now = '2099-01-01T00:00:00Z'
+
+        def run(t, pr=1, repo='o/a', **kw):
+            return dict({'kind': 'run', 'tid': t, 'ended_at': now,
+                         'pr': ({'pr': pr, 'repo': repo} if pr else None)},
+                        **kw)
+
+        def merge(t, state, at, pr=1, repo='o/a'):
+            return {'kind': 'merge', 'tid': t, 'pr': pr, 'repo': repo,
+                    'state': state, 'observed_at': at}
+
+        copied_closed = merge('P-3', 'closed', '2099-01-01T00:00:03Z')
+        copied_old_merged = merge('P-7', 'merged', '2000-01-01T00:00:00Z')
+        events = [
+            run('P-1'),                                     # candidate
+            run('P-2', pr=None),                            # no pull request
+            run('P-3'), copied_closed,                      # ended (copied)
+            run('P-4'), merge('P-4', 'merged', now),        # runs.jsonl alone
+            run('P-5'), merge('P-5', 'open', now),          # open: candidate
+            merge('P-6', 'merged', now), run('P-6'),        # merge before run
+            run('P-7'), copied_old_merged,                  # ended (copied)
+            run('P-8', pr=2), run('P-8', pr=3),             # latest run wins
+        ]
+        self._write(self.runs, *events)
+        self._write(self.obs, copied_closed, copied_old_merged)
+        py = sup_mod._merge_poll_control_pairs(self.runs, self.obs)
+        prs = ','.join(f'{t}:{r}:{n}' for t, r, n in py) + \
+            ',P-3:o/a:1,P-7:o/a:1'
+        script = TICKET_AUTO_LIB / 'merge-poll.sh'
+        out = subprocess.run(
+            ['bash', '-c', 'source "$1" && merge_poll_candidates "$2"',
+             'x', str(script), str(self.runs)],
+            capture_output=True, text=True, timeout=60, check=True,
+            env={'PATH': __import__('os').environ.get('PATH', ''),
+                 'FLEET_CONTROL_FACTS_DIR': str(self.tmp / 'facts'),
+                 'MERGE_POLL_CONTROL_FILE': str(self.obs),
+                 'MERGE_POLL_CONTROL_PRS': prs})
+        sh = sorted((c['tid'], c['pr']['repo'], c['pr']['pr'])
+                    for c in json.loads(out.stdout))
+        self.assertEqual(sorted(py), sh)
+        self.assertEqual(sorted(t for t, _r, _n in py),
+                         ['P-1', 'P-4', 'P-5', 'P-6', 'P-8'])
 
 if __name__ == '__main__':
     unittest.main()

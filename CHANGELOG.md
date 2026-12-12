@@ -17,6 +17,19 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## fleet-controller 0.111.1, ticket-auto-pipeline 0.208.1 (2026-12-12) — control-recorded-facts slice 5 review fixes
+
+Fixes from the post-merge review of slice 5 (`openspec/changes/control-recorded-facts/review-5.md`). Every finding was flag-on only; with `FLEET_CONTROL_FACTS` off nothing changes and the frozen `control-facts-off` fixtures pass unchanged. `requires-flags.tsv`: `FLEET_CONTROL_FACTS` needs ticket-auto-pipeline 0.208.1. Reference: `fleet-controller/docs/control-recorded-facts.md`, "Slice 5 review fixes".
+
+- **`PR_UNVERIFIED` is a deferral, never a person's stop in `auto`** (M1, M2, M3, S8). Step 6a fires the flag-off trigger for a reason that is only `PR_UNVERIFIED` and logs `merge deferred to fleetd`; Step 6b skips with no PR comment and no `gh` call; fleetd retries a STEP_4_6 merge skipped with `PR_UNVERIFIED` (including "facts not read yet" and a dropped read) from its cycle, 60 s doubling to 15 min, rebuilt after a restart from its merge-attempt ledger notes, with one log line and one notice after 24 h.
+- **One pull request for Steps 6a and 6b** (S6): `pr-review-transition.sh --pr OWNER/REPO:N`; a pair that differs from the log's `checkout-pr` pair is `PR_UNVERIFIED` in both.
+- **Missing control lib is strict** (S9): with `FLEET_CONTROL_FACTS_DIR` set and no `lib/control-facts.sh`, the bash merge rule, `auto-merge.sh` and `pr-feedback-check.sh` treat every pull request as unverified.
+- **Live read at the merge** (S1, S2): also `baseRefName`, `isCrossRepository`, `mergedAt`; new skip codes `PR_BASE_MISMATCH`, `PR_MERGED_EARLIER`; `Recorder.merge_facts` gains `epoch_since`. Leading-zero pull request numbers are refused on the control path (B-N2).
+- **Workers never inherit `MERGE_POLL_CONTROL_FILE` / `MERGE_POLL_CONTROL_PRS`** (M4); fleetd drops them at start.
+- **Merge-poll** (S2–S5, A-N2): `MERGE_POLL_CONTROL_PRS` items carry `:<since>`; observations carry `merged_at` and `epoch_since`; close only on a merge in the current epoch; control file written first and a `runs.jsonl`-only merge record keeps the pair a candidate; a bad `runs.jsonl` line is skipped; read slots charged only for real reads; candidates past 14 days are written `stale`.
+- **Docs:** "a worker can only delay a merge" reworded with the limits that remain (S7); `--match-head-commit` debt row (A-N1); worst-case bound counts the verify reads (A-N4); bash switch and outside-bracket merge limits (B-N1, B-N6).
+- **Tests:** three pipeline suites now unset the control-facts names at their top (they failed with the names exported, before this change too).
+
 ## fleet-controller 0.111.0, ticket-auto-pipeline 0.208.0 (2026-12-12) — control-recorded-facts slice 5: the merge rule and the merge observation
 
 Slice 5 of Phase 9 of the trusted-control-plane programme (tasks 5.1–5.6). With `FLEET_CONTROL_FACTS` on, every merge path takes each input as the stricter of fleetd's record and the worker's files, and a pull request is merged, read for feedback or closed as Done only when fleetd verified it itself. A merge that waits for a person because a pull request is not verified is the designed fail-safe, not a hold: no notice, no new stop in `auto`. With the setting off nothing changes; every slice-0 frozen fixture passes unchanged. Not a security boundary: fleetd and its workers are one Linux user. Reference: `fleet-controller/docs/control-recorded-facts.md`, "The merge rule and the merge observation (slice 5)".

@@ -13,7 +13,9 @@
 #   5 control mode (CONTROL_MODE)
 #   6 control class (CONTROL_CLASS)
 #   7 control outcome labels (CONTROL_OUTCOMES, comma-separated)
-#   8 the reviewed pull request (acme/app #12) in the control set: in | out
+#   8 the reviewed pull request (acme/app #12) in the control set: in | out,
+#     or unavailable (the facts file says CONTROL_FACTS_STATE=unavailable;
+#     fleetd: the ledger is not read yet)
 #   9 merge: yes | no
 # Every other condition holds: PR review OK, the env file's MERGE_POLICY is
 # empty, checks pass, the head is the ticket branch. Each control input can
@@ -39,3 +41,6 @@ complex	auto	auto	Smooth	semi-auto	-	-	in	no
 complex	semi-auto	semi-auto	Smooth	auto	complex	Smooth	in	no
 complex	auto	auto	Smooth	auto	complex	Smooth	out	no
 complex	auto	auto	Smooth	auto	simple	Smooth	in	yes
+simple	-	auto	Smooth	manual	-	-	in	no
+simple	auto	auto	Smooth	auto	simple	Smooth	unavailable	no
+complex	auto	auto	Smooth	auto	complex	Smooth	unavailable	no

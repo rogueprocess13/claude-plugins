@@ -438,6 +438,24 @@ test_control_pr_of_unknown_repository_is_unavailable() {
   return $ok
 }
 
+# A lib synced before control-facts.sh existed, with the name set: not
+# listed (never looser), one stderr line, no pr view.
+test_control_lib_absent_is_unavailable() {
+  _ws merged
+  echo "$_WEB" >>"$LOG"
+  _cf "acme/web:12"
+  cp -r "$PFC_LIB_DIR" "$WS/lib"
+  rm -f "$WS/lib/control-facts.sh"
+  local ok=0 err
+  err=$(cd "$WS" && FLEET_CONTROL_FACTS_DIR="$WS/facts" HOME="$WS/home" TICKET_TMP_DIR="$WS/scratch" \
+    CLAUDE_SKILLS_LIB="$WS/lib" PATH="$(_path)" bash "$WS/lib/router-step.sh" pr-feedback-check "$TID" \
+    --log-file "$LOG" 2>&1 >"$WS/out")
+  [ "$(cat "$WS/out")" = "NEXT=UNAVAILABLE" ] && ! grep -q '^pr view' "$WS/gh.calls" &&
+    grep -q 'lib/control-facts.sh is missing' <<<"$err" || ok=1
+  _ws_rm
+  return $ok
+}
+
 TESTS=(
   test_merged_goes_to_the_report_step
   test_closed_goes_to_the_report_step
@@ -470,6 +488,7 @@ TESTS=(
   test_control_unverified_pr_is_unavailable_and_not_read
   test_control_verified_pr_is_read_as_before
   test_control_pr_of_unknown_repository_is_unavailable
+  test_control_lib_absent_is_unavailable
 )
 
 for t in "${TESTS[@]}"; do
