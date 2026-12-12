@@ -445,7 +445,8 @@ class Recording(unittest.TestCase):
         after = again.facts_of(TID)
         self.assertEqual(after, before)
         self.assertEqual(after['outcomes'], ['Rough'])
-        self.assertEqual(after['prs'], [('o/a', 4)])
+        self.assertEqual(after['prs_seen'], [('o/a', 4)])
+        self.assertEqual(after['prs_verified'], [])
         self.assertEqual(len(after['questions']), 1)
 
     def test_outcome_labels_stay_when_deleted_from_the_log(self):
@@ -470,11 +471,14 @@ class Recording(unittest.TestCase):
         rec.reaped(TID, 'STEP_4', 4, env.obs(prs, step='STEP_4',
                                              bracket=prs))
         rec.drain_once()
-        self.assertEqual(rec.facts_of(TID)['prs'], [])
+        self.assertEqual(rec.facts_of(TID)['prs_seen'], [])
         rec.reaped(TID, 'STEP_4_5', 5, env.obs(prs, step='STEP_4_5',
                                                bracket=prs))
         rec.drain_once()
-        self.assertEqual(rec.facts_of(TID)['prs'], [('o/a', 1), ('o/b', 2)])
+        # Seen, not verified (slice 4a): this recorder reads nothing.
+        self.assertEqual(rec.facts_of(TID)['prs_seen'],
+                         [('o/a', 1), ('o/b', 2)])
+        self.assertEqual(rec.facts_of(TID)['prs_verified'], [])
 
     def test_phase_spawn_record_and_its_idempotence(self):
         env = _Env(self)
@@ -801,9 +805,11 @@ class Recording(unittest.TestCase):
         facts = again.facts_of(TID)
         self.assertEqual(facts['class'], 'complex')
         self.assertEqual(facts['outcomes'], ['Smooth', 'Rough'])
-        # Pull requests come from the whole log only for a ticket with no
-        # facts at all (M1).
-        self.assertEqual(facts['prs'], [('o/a', 9)])
+        # Slice 4a: a start reads pull requests on GitHub, so the whole
+        # log's candidates join the seen set (M1 held only until slice 4a);
+        # none is verified without fleetd's own read.
+        self.assertEqual(facts['prs_seen'], [('o/a', 9), ('o/b', 7)])
+        self.assertEqual(facts['prs_verified'], [])
         # Watched the whole time: no second baseline.
         third = env.recorder()
         third.start_tickets([(TID, 6, env.obs(
@@ -870,8 +876,9 @@ class Recording(unittest.TestCase):
                               if n['fact'] == 'questions']), 1)
 
     def test_a_pr_line_in_another_bracket_never_enters_after_redispatch(self):
-        # M1: a worker of STEP_4 writes a pr-created line; neither its reap
-        # nor a later re-dispatch (whole-log read) takes it.
+        # M1, as slice 4a changed it: a worker of STEP_4 writes a pr-created
+        # line; its reap does not take it, a later re-dispatch takes it as
+        # a seen candidate only, and it is never verified (CONTROL_PRS).
         env = _Env(self)
         rec = env.recorder()
         rec.first_dispatch(TID, 1, env.obs(whole=True))
@@ -881,9 +888,11 @@ class Recording(unittest.TestCase):
         rec.reaped(TID, 'STEP_4', 2, env.obs(planted, step='STEP_4',
                                              bracket=planted))
         rec.drain_once()
+        self.assertEqual(rec.facts_of(TID)['prs_seen'], [])
         rec.first_dispatch(TID, 3, env.obs(planted, whole=True))
         rec.drain_once()
-        self.assertEqual(rec.facts_of(TID)['prs'], [])
+        self.assertEqual(rec.facts_of(TID)['prs_seen'], [('evil/x', 66)])
+        self.assertEqual(rec.facts_of(TID)['prs_verified'], [])
         self.assertEqual(env.facts_file()['CONTROL_PRS'], '')
 
     def test_a_question_struck_before_the_gate_never_becomes_a_key(self):
@@ -971,7 +980,7 @@ class Recording(unittest.TestCase):
 
     def test_long_values_drop_whole_entries(self):
         facts = f.TicketFacts()
-        facts.prs = [('owner/repo', 10000 + i) for i in range(60)]
+        facts.prs_verified = [('owner/repo', 10000 + i) for i in range(60)]
         text = f.render(facts)
         value = dict(line.split('=', 1)
                      for line in text.splitlines())['CONTROL_PRS']

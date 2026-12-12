@@ -4817,7 +4817,8 @@ class Supervisor:
                 repos_root=self._facts_repos_root,
                 manifest=self._facts_manifest, worker_seen=worker_seen,
                 position_of=position_of, notify=self._facts_notify,
-                threaded=threaded, latest_generation=latest_generation)
+                threaded=threaded, latest_generation=latest_generation,
+                pr_read=facts_mod.read_pr_gh)
             self._facts_mod = facts_mod
             _CONTROL_FACTS_DIR = facts_dir
             os.environ[CONTROL_FACTS_DIR_SETTING] = facts_dir
@@ -4925,15 +4926,17 @@ class Supervisor:
         self._notify_control(tid, text)
 
     def _facts_obs(self, tid, log_file, step='', offset=None, whole=False,
-                   explicit='', preamble_mode=''):
+                   explicit='', preamble_mode='', preamble_branch=None):
         """What a boundary sees: the log (whole, and the reaped bracket from
-        `offset`), notes.md through the hardened reader."""
+        `offset`), notes.md through the hardened reader, and at a dispatch
+        the preamble's branch fields (slice 4a)."""
         lines = _log_lines(log_file) if log_file else []
         bracket = lines[offset:] if isinstance(offset, int) else None
         notes = self._facts_mod.read_notes(tid, self._facts_repos_root(tid))
         return self._facts_mod.gather(
             lines, notes, step=step, bracket=bracket, explicit=explicit,
-            preamble_mode=preamble_mode, whole=whole)
+            preamble_mode=preamble_mode, whole=whole,
+            preamble_branch=preamble_branch)
 
     def _facts_say(self, what, tid, exc):
         print(f"fleetd[{os.getpid()}]: control facts: {what} for {tid} not "
@@ -4985,7 +4988,11 @@ class Supervisor:
                 tid, log_file, whole=True,
                 explicit=(FLEET_WORKER_AUTONOMY
                           if FLEET_WORKER_AUTONOMY_EXPLICIT else ''),
-                preamble_mode=fields.get('AUTONOMY', ''))
+                preamble_mode=fields.get('AUTONOMY', ''),
+                preamble_branch={
+                    'ticket': fields.get('TICKET_BRANCH', ''),
+                    'base': fields.get('BASE_BRANCH', ''),
+                    'integration': fields.get('INTEGRATION_BRANCH', '')})
             self._facts.first_dispatch(tid, self._resolve_generation(tid),
                                        obs)
         except Exception as exc:  # noqa: BLE001
