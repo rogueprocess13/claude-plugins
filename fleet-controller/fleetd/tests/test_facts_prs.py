@@ -62,8 +62,8 @@ class _GitHub:
         return answer
 
 
-def _head(head, base='develop'):
-    return {'head': head, 'base': base, 'state': 'OPEN'}
+def _head(head, base='develop', state='OPEN', cross=False):
+    return {'head': head, 'base': base, 'state': state, 'cross': cross}
 
 
 class _Clock:
@@ -145,6 +145,40 @@ class VerifyPr(unittest.TestCase):
         self.assertEqual(self._verify(_head('epic/E-1', 'develop'),
                                       EPIC).code, f.PR_INTEGRATION)
 
+    def test_a_fork_is_unknown(self):
+        # A cross-repository pull request's bare head name proves nothing.
+        self.assertEqual(self._verify(_head('feat/TST-7-x',
+                                            cross=True)).code, f.PR_UNKNOWN)
+        self.assertEqual(self._verify({'head': 'feat/TST-7-x',
+                                       'base': 'develop',
+                                       'state': 'OPEN'}).code,
+                         f.PR_UNVERIFIED)
+
+    def test_state_open_verifies_merged_only_in_a_bracket(self):
+        merged = _head('feat/TST-7-x', state='MERGED')
+        self.assertEqual(self._verify(merged).code, f.PR_NOT_OPEN)
+        self.assertEqual(f.verify_pr('o/app', 12, BRANCH, read=lambda *a:
+                                     merged, in_bracket=True).code,
+                         f.PR_VERIFIED)
+        for state in ('CLOSED', '', 'DRAFT'):
+            with self.subTest(state=state):
+                self.assertEqual(f.verify_pr(
+                    'o/app', 12, BRANCH, in_bracket=True,
+                    read=lambda *a, s=state: _head('feat/TST-7-x',
+                                                   state=s)).code,
+                    f.PR_NOT_OPEN)
+        self.assertEqual(self._verify(_head('feat/TST-7-x')).state, 'OPEN')
+
+    def test_integration_of_a_kept_record_is_not_integration(self):
+        # Only the `branch` fact's own integration branch stays out as
+        # PR_INTEGRATION; a kept changed record comes from a worker line.
+        changed = [{'ticket': 'feat/TST-7-y', 'base': 'release',
+                    'integration': 'epic/X'}]
+        self.assertEqual(self._verify(_head('epic/X', 'develop'),
+                                      changed=changed).code, f.PR_UNKNOWN)
+        self.assertEqual(self._verify(_head('epic/E-1', 'develop'),
+                                      EPIC).code, f.PR_INTEGRATION)
+
     def test_a_kept_changed_record_matches_as_a_pair(self):
         # F24 and F24d (revision 11): head and base of one kept record.
         changed = [{'ticket': 'feat/TST-7-y', 'base': 'release',
@@ -167,17 +201,19 @@ class ReadThroughTheHelperRow(unittest.TestCase):
     def test_the_call(self):
         done = subprocess.CompletedProcess(
             [], 0, json.dumps({'headRefName': 'feat/a', 'baseRefName': 'dev',
-                               'state': 'MERGED'}), '')
+                               'state': 'MERGED',
+                               'isCrossRepository': False}), '')
         with mock.patch.object(helper, 'run_helper',
                                return_value=done) as run:
             got = f.read_pr_gh('o/app', 12)
         self.assertEqual(got, {'head': 'feat/a', 'base': 'dev',
-                               'state': 'MERGED'})
+                               'cross': False, 'state': 'MERGED'})
         (helper_id, argv), options = run.call_args
         self.assertEqual(helper_id, 'pr-verify')
         self.assertEqual(helper_id, f.PR_VERIFY_HELPER)
         self.assertEqual(argv, ['gh', 'pr', 'view', '12', '--repo=o/app',
-                                '--json', 'headRefName,baseRefName,state'])
+                                '--json', 'headRefName,baseRefName,state,'
+                                'isCrossRepository'])
         self.assertEqual(options['env']['GH_PROMPT_DISABLED'], '1')
         self.assertEqual(options['env']['GH_PAGER'], 'cat')
         self.assertNotIn('shell', options)
@@ -187,13 +223,28 @@ class ReadThroughTheHelperRow(unittest.TestCase):
         for proc in (subprocess.CompletedProcess([], 1, '{}', 'no auth'),
                      subprocess.CompletedProcess([], 0, 'not json', ''),
                      subprocess.CompletedProcess([], 0, '[]', ''),
-                     subprocess.CompletedProcess([], 0, '{"state":"x"}', '')):
+                     subprocess.CompletedProcess([], 0, '{"state":"x"}', ''),
+                     # No isCrossRepository: a fork cannot be told apart.
+                     subprocess.CompletedProcess([], 0, json.dumps(
+                         {'headRefName': 'a', 'baseRefName': 'b',
+                          'state': 'OPEN'}), '')):
             with self.subTest(proc=proc), mock.patch.object(
                     helper, 'run_helper', return_value=proc):
                 self.assertIsNone(f.read_pr_gh('o/app', 12))
         with mock.patch.object(helper, 'run_helper',
                                side_effect=subprocess.TimeoutExpired('gh', 30)):
             self.assertIsNone(f.read_pr_gh('o/app', 12))
+
+    def test_a_dash_repository_stays_one_argument(self):
+        # A repository name that starts with `-` is never an option of
+        # `gh`: it is joined to `--repo=` in one argument.
+        done = subprocess.CompletedProcess([], 1, '', '')
+        with mock.patch.object(helper, 'run_helper',
+                               return_value=done) as run:
+            self.assertIsNone(f.read_pr_gh('-x/y', 12))
+        (_helper_id, argv), _options = run.call_args
+        self.assertIn('--repo=-x/y', argv)
+        self.assertNotIn('-x/y', argv)
 
     def test_a_bad_pair_starts_nothing(self):
         with mock.patch.object(helper, 'run_helper') as run:
@@ -231,6 +282,11 @@ class Gather(unittest.TestCase):
 
     def test_an_unusable_record_is_none(self):
         self.assertIsNone(f.branch_record('', 'develop', ''))
+        # Nothing to verify against: no base and no integration branch.
+        self.assertIsNone(f.branch_record('feat/a', '', ''))
+        self.assertEqual(f.branch_record('feat/a', '', 'epic/E'),
+                         {'ticket': 'feat/a', 'base': '',
+                          'integration': 'epic/E'})
         self.assertIsNone(f.branch_record('feat/a b', 'develop', ''))
         self.assertIsNone(f.branch_record('feat/a', 'dev\nX=1', ''))
         self.assertEqual(f.branch_lines([_line(
@@ -275,6 +331,22 @@ class ExtShapes(unittest.TestCase):
         self.assertTrue(f.pr_check_ext_ok(check))
         self.assertFalse(f.pr_check_ext_ok({**check, 'code': 'verified'}))
         self.assertFalse(f.pr_check_ext_ok({**check, 'head': 'a b'}))
+        self.assertTrue(f.pr_check_ext_ok({**check,
+                                           'code': f.PR_NOT_OPEN}))
+        roll = {**good, 'previous': {'ticket': 'feat/o', 'base': 'develop',
+                                     'integration': ''}}
+        self.assertTrue(f.branch_changed_ext_ok(roll))
+        self.assertFalse(f.branch_changed_ext_ok(
+            {**good, 'previous': {'ticket': ''}}))
+
+    def test_bracket_and_state_on_pull_request_notes_only(self):
+        self.assertTrue(f.fact_ext_ok(self._fact(bracket=True,
+                                                 pr_state='MERGED')))
+        self.assertFalse(f.fact_ext_ok(self._fact(bracket=False)))
+        self.assertFalse(f.fact_ext_ok(self._fact(pr_state='WEIRD')))
+        self.assertFalse(f.fact_ext_ok(self._fact(
+            fact=f.FACT_MODE, value='auto', source='boundary',
+            bracket=True)))
 
 
 # ── the recorder ────────────────────────────────────────────────────────────
@@ -585,6 +657,207 @@ class BranchFact(unittest.TestCase):
         self.assertEqual(facts['branch_changed'], [])
 
 
+class EpochAndState(unittest.TestCase):
+    """Review fixes: an earlier epoch's merged pull request, the state
+    recorded, the seen limit and the epoch roll's branch note."""
+
+    def _done(self, rec, generation=3):
+        rec.terminal(TID, generation, 'done')
+        rec.drain_once()
+
+    def test_an_epoch_1_merged_pr_is_not_verified_in_epoch_2(self):
+        env = _PrEnv(self, _GitHub({('o/app', 12): [
+            _head('feat/TST-7-x'),
+            _head('feat/TST-7-x', state='MERGED'),
+            _head('feat/TST-7-x', state='MERGED')]}))
+        rec = env.recorder()
+        env.to_review(rec, [_ctx(), _pr(12)])
+        self.assertEqual(rec.facts_of(TID)['prs_verified'], [('o/app', 12)])
+        verified = [n for n in env.notes_of()
+                    if n.get('source') == f.SOURCE_VERIFIED]
+        self.assertEqual([n['pr_state'] for n in verified], ['OPEN'])
+        self._done(rec, 4)
+        # Epoch 2: the same branch name, the old line still in the log.
+        log = [_ctx(), _pr(12), _ctx()]
+        rec.first_dispatch(TID, 5, env.obs(log, whole=True))
+        rec.drain_once()
+        facts = rec.facts_of(TID)
+        self.assertEqual(facts['epoch'], 1)
+        self.assertEqual(facts['prs_verified'], [])
+        self.assertEqual(facts['pr_settled'], {('o/app', 12):
+                                               f.PR_NOT_OPEN})
+        self.assertEqual(env.facts_file()['CONTROL_PRS'], '')
+        self.assertEqual(rec.health()['pr_not_open'], 1)
+        # A bracket of this epoch records it: read again, and merged in
+        # this epoch's own bracket verifies.
+        rec.reaped(TID, 'STEP_4_5', 6, env.obs(log, step='STEP_4_5',
+                                               bracket=[_pr(12)]))
+        rec.drain_once()
+        self.assertEqual(rec.facts_of(TID)['prs_verified'], [('o/app', 12)])
+        self.assertEqual(len(env.gh.calls), 3)
+        # A rebuild agrees.
+        again = env.recorder(read=False)
+        again.drain_once()
+        self.assertEqual(again.facts_of(TID)['prs_verified'],
+                         [('o/app', 12)])
+        self.assertEqual(again.facts_of(TID)['pr_settled'], {})
+
+    def test_a_fork_pr_stays_out(self):
+        env = _PrEnv(self, _GitHub({('o/app', 12): _head('feat/TST-7-x',
+                                                         cross=True)}))
+        rec = env.recorder()
+        env.to_review(rec, [_ctx(), _pr(12)])
+        facts = rec.facts_of(TID)
+        self.assertEqual(facts['prs_verified'], [])
+        self.assertEqual(facts['pr_settled'], {('o/app', 12): f.PR_UNKNOWN})
+
+    def test_no_base_and_no_integration_is_no_record(self):
+        env = _PrEnv(self, _GitHub({('o/app', 12): _head('feat/TST-7-x')}))
+        rec = env.recorder()
+        env.to_review(rec, [_ctx(base='', integration=''), _pr(12)])
+        facts = rec.facts_of(TID)
+        self.assertIsNone(facts['branch'])
+        self.assertEqual(env.gh.calls, [])
+        self.assertEqual(facts['pr_settled'], {})
+        self.assertEqual(rec.health()['pr_unknown'], 0)
+
+    def test_pair_65_from_a_bracket_is_still_seen(self):
+        flood = [_ctx()] + [_pr(n, 'o/flood') for n in range(1, 71)]
+        env = _PrEnv(self, _GitHub({('o/app', 999): _head('feat/TST-7-x')}))
+        rec = env.recorder()
+        rec.first_dispatch(TID, 1, env.obs(flood, whole=True))
+        rec.drain_once()
+        facts = rec.facts_of(TID)
+        self.assertEqual(len(facts['prs_seen']), f.PR_SEEN_LIMIT)
+        self.assertEqual(rec.health()['pr_seen_over'], 6)
+        notices = rec.take_notices()
+        self.assertEqual(len(notices), 1)
+        self.assertIn('more than 64', notices[0][1])
+        self.assertEqual(sum('more than 64' in line for line in env.lines),
+                         1)
+        # The same flood again: counted once per distinct pair, no second
+        # notice.
+        rec.reaped(TID, 'STEP_4_6', 3, env.obs(flood, step='STEP_4_6',
+                                               bracket=[]))
+        rec.drain_once()
+        self.assertEqual(rec.health()['pr_seen_over'], 6)
+        self.assertEqual(rec.take_notices(), [])
+        # The ticket's own pull request, in its bracket, is still taken.
+        log = flood + [_pr(999)]
+        rec.reaped(TID, 'STEP_4_5', 4, env.obs(log, step='STEP_4_5',
+                                               bracket=[_pr(999)]))
+        for _ in range(20):
+            rec.drain_once()
+        self.assertIn(('o/app', 999), rec.facts_of(TID)['prs_verified'])
+
+    def test_epoch_roll_to_another_branch_always_tells(self):
+        env = _PrEnv(self)
+        rec = env.recorder()
+        rec.first_dispatch(TID, 1, env.obs([_ctx()], whole=True))
+        rec.drain_once()
+        rec.reaped(TID, 'STEP_4', 2, env.obs([_ctx(), _ctx('feat/TST-7-y')]))
+        rec.drain_once()
+        self.assertEqual(len(rec.take_notices()), 1)   # the one per ticket
+        self._done(rec)
+        later = {'ticket': 'feat/TST-7-again', 'base': 'develop',
+                 'integration': ''}
+        obs = f.gather([_ctx('feat/TST-7-again')],
+                       f.read_notes(TID, str(env.repos)), whole=True,
+                       preamble_branch=dict(later))
+        rec.first_dispatch(TID, 4, obs)
+        rec.drain_once()
+        roll = [n for n in env.notes_of(f.TOPIC_BRANCH_CHANGED)
+                if 'previous' in n]
+        self.assertEqual(len(roll), 1)
+        self.assertEqual((roll[0]['epoch'], roll[0]['record'],
+                          roll[0]['previous']), (1, later, BRANCH))
+        notices = rec.take_notices()
+        self.assertEqual(len(notices), 1)
+        self.assertIn('runs again on another branch', notices[0][1])
+        self.assertEqual(rec.facts_of(TID)['branch'], later)
+        # The same branch again in a third epoch: no note, no notice.
+        self._done(rec, 5)
+        rec.first_dispatch(TID, 6, obs)
+        rec.drain_once()
+        self.assertEqual(len([n for n in env.notes_of(
+            f.TOPIC_BRANCH_CHANGED) if 'previous' in n]), 1)
+        self.assertEqual(rec.take_notices(), [])
+
+
+class ReadBudget(unittest.TestCase):
+    """Review fixes: the hourly read budget, the back-off pair cap, and
+    reads that run after the appends within a time budget."""
+
+    def _flood(self, count, answer=None):
+        log = [_ctx()] + [_pr(n) for n in range(1, count + 1)]
+        env = _PrEnv(self, _GitHub({('o/app', n): answer
+                                    for n in range(1, count + 1)}))
+        rec = env.recorder()
+        rec.first_dispatch(TID, 1, env.obs(log[:1], whole=True))
+        rec.drain_once()
+        rec.reaped(TID, 'STEP_4_5', 4, env.obs(log, step='STEP_4_5',
+                                               bracket=log))
+        return env, rec, log
+
+    def test_hourly_budget_and_back_off_pair_cap(self):
+        env, rec, log = self._flood(20)
+        for _ in range(10):
+            rec.drain_once()
+        self.assertEqual(len(env.gh.calls), f.PR_READS_PER_HOUR)
+        health = rec.health()
+        self.assertEqual(health['pr_budget_spent'], 1)
+        self.assertEqual(len(rec._backoff), f.PR_BACKOFF_PAIRS)
+        self.assertEqual(health['pr_backoff_over'],
+                         f.PR_READS_PER_HOUR - f.PR_BACKOFF_PAIRS)
+        # A dispatch always reads (up to the per-pass cap).
+        rec.first_dispatch(TID, 5, env.obs(log, whole=True))
+        rec.drain_once()
+        self.assertEqual(len(env.gh.calls),
+                         f.PR_READS_PER_HOUR + f.PR_READS_PER_CYCLE)
+        # An hour later the budget is back.
+        env.clock.now += 3601
+        rec.drain_once()
+        self.assertGreater(len(env.gh.calls),
+                           f.PR_READS_PER_HOUR + f.PR_READS_PER_CYCLE)
+
+    def test_reads_run_after_the_appends_within_the_pass_budget(self):
+        mono = [0.0]
+        timeouts = []
+        env = _PrEnv(self)
+        appended_before = []
+
+        def slow(repo, number, timeout):
+            timeouts.append(timeout)
+            # The seen notes of this pass are in the ledger already.
+            appended_before.append(sum(
+                1 for n in env.notes_of() if n['fact'] == f.FACT_PRS))
+            mono[0] += 20
+            return None
+        env.gh = slow
+        log = [_ctx()] + [_pr(n) for n in range(1, 4)]
+        rec = env.recorder()
+        rec._monotonic = lambda: mono[0]
+        rec.first_dispatch(TID, 1, env.obs(log[:1], whole=True))
+        rec.drain_once()
+        rec.reaped(TID, 'STEP_4_5', 4, env.obs(log, step='STEP_4_5',
+                                               bracket=log))
+        rec.drain_once()
+        # 30 s for the pass: the first read gets 30, the second the 10
+        # left, the third waits for the next pass.
+        self.assertEqual(timeouts, [30, 10])
+        self.assertEqual(appended_before, [3, 3])
+        self.assertEqual(rec.health()['pr_reads_deferred'], 1)
+        rec.drain_once()
+        self.assertEqual(len(timeouts), 3)
+
+    def test_stop_reads_nothing_more(self):
+        env, rec, _log = self._flood(3, _head('feat/TST-7-x'))
+        rec._stop.set()
+        rec.drain_once()
+        self.assertEqual(env.gh.calls, [])
+        self.assertEqual(rec.facts_of(TID)['prs_verified'], [])
+
+
 class Supervisor(unittest.TestCase):
     """The real Supervisor: with the setting on, the reap of STEP_4_5 reads
     the pull request through the `pr-verify` helper row; with it off, no
@@ -601,7 +874,7 @@ class Supervisor(unittest.TestCase):
                 reads.append(argv)
                 return subprocess.CompletedProcess(argv, 0, json.dumps({
                     'headRefName': 'feat/TST-1-x', 'baseRefName': 'develop',
-                    'state': 'OPEN'}), '')
+                    'state': 'OPEN', 'isCrossRepository': False}), '')
             return real(helper_id, argv, **options)
 
         complexity, script = ct.scenarios()['auto-simple']
@@ -617,7 +890,8 @@ class Supervisor(unittest.TestCase):
             else:
                 steps.append((label, op))
         with mock.patch.object(helper, 'run_helper', run_helper):
-            with FactsHarness(complexity, flag=flag) as h:
+            with FactsHarness(complexity, flag=flag,
+                              real_pr_read=True) as h:
                 _run(h, steps[:7])
                 state = (h.rec.facts_of(ct.TID) if h.rec is not None
                          else None)
@@ -628,9 +902,20 @@ class Supervisor(unittest.TestCase):
         reads, state, _ledger = self._run(True)
         self.assertEqual(reads, [['gh', 'pr', 'view', '12', '--repo=o/app',
                                   '--json',
-                                  'headRefName,baseRefName,state']])
+                                  'headRefName,baseRefName,state,'
+                                  'isCrossRepository']])
         self.assertEqual(state['prs_verified'], [('o/app', 12)])
         self.assertEqual(state['branch']['ticket'], 'feat/TST-1-x')
+
+    def test_the_harness_never_reaches_gh(self):
+        from fleetd.tests import _cycle_trace as ct
+        from fleetd.tests.test_facts_supervisor import FactsHarness
+        complexity, _script = ct.scenarios()['auto-simple']
+        with mock.patch.object(helper, 'run_helper') as run:
+            with FactsHarness(complexity) as h:
+                self.assertIsNone(h.rec._pr_read('o/app', 1, 30))
+                self.assertEqual(h.pr_reads, [('o/app', 1)])
+        run.assert_not_called()
 
     def test_flag_off_reads_nothing(self):
         saved = os.environ.pop('FLEET_CONTROL_FACTS', None)

@@ -158,15 +158,28 @@ PR_BRANCH_CHANGED = 'PR_BRANCH_CHANGED'
 # The head is the epic's integration branch: the epic's pull request, not
 # the ticket's. Stays out, no pause, no contradiction.
 PR_INTEGRATION = 'PR_INTEGRATION'
-PR_SETTLED_CODES = (PR_UNKNOWN, PR_BRANCH_CHANGED, PR_INTEGRATION)
+# Head and base match, but the pull request is closed, or merged and not
+# recorded in a STEP_4_5/PR_ITERATE bracket of this epoch, or of unreadable
+# state: it may be an earlier epoch's pull request of the same branch name.
+# Settled until a bracket of this epoch records the pair.
+PR_NOT_OPEN = 'PR_NOT_OPEN'
+PR_SETTLED_CODES = (PR_UNKNOWN, PR_BRANCH_CHANGED, PR_INTEGRATION,
+                    PR_NOT_OPEN)
 PR_READS_PER_CYCLE = 4            # reads per ticket per drain pass
 PR_BACKOFF_FIRST = 60.0           # seconds after a failed read
 PR_BACKOFF_MAX = 900.0            # the back-off doubles up to this
 PR_READ_TIMEOUT = 30              # seconds of one `gh pr view`
 PR_SEEN_LIMIT = 64                # seen pairs kept per epoch (more counted)
+# Room past PR_SEEN_LIMIT kept for pairs a bracket of this epoch records, so
+# a flood of whole-log candidates cannot crowd out the ticket's own.
+PR_BRACKET_RESERVE = 16
 BRANCH_CHANGED_LIMIT = 8          # branch-changed records kept per epoch
 # The helper row (`fleetd/helpers.tsv`) of the read.
 PR_VERIFY_HELPER = 'pr-verify'
+PR_JSON_FIELDS = 'headRefName,baseRefName,state,isCrossRepository'
+PR_READS_PER_HOUR = 16            # reads per ticket in any rolling hour
+PR_BACKOFF_PAIRS = 8              # pairs per ticket kept in back-off
+PR_PASS_BUDGET_SECS = 30.0        # time for all reads of one drain pass
 # Steps at or before the entry gate: a spawn there checks no plan approval.
 BEFORE_GATE = ('STEP_1', 'STEP_1_5', 'STEP_2', 'STEP_2_2', 'STEP_2_5',
                'STEP_3', 'STEP_3_5')
@@ -427,10 +440,15 @@ def pr_candidates(lines):
 
 def branch_record(ticket, base, integration):
     """One branch record `{ticket, base, integration}`, or None when the
-    ticket branch is missing or a field is not a plain branch word."""
+    ticket branch is missing, when both the base and the integration branch
+    are empty (nothing a pull request could be verified against: every
+    honest one would read `PR_UNKNOWN`), or when a field is not a plain
+    branch word."""
     record = {'ticket': ticket or '', 'base': base or '',
               'integration': integration or ''}
     if not isinstance(record['ticket'], str) or not record['ticket']:
+        return None
+    if not record['base'] and not record['integration']:
         return None
     for value in record.values():
         if not isinstance(value, str) or (value and not _BRANCH.match(value)):
@@ -480,15 +498,19 @@ def _ref_word(value):
     return text if _BRANCH.match(text) else '?'
 
 
-VerifyResult = collections.namedtuple('VerifyResult', 'code head base')
+VerifyResult = collections.namedtuple('VerifyResult',
+                                      'code head base state',
+                                      defaults=('',))
+PR_STATES = ('OPEN', 'MERGED', 'CLOSED')
 
 
 def read_pr_gh(repo, number, timeout=PR_READ_TIMEOUT):
     """fleetd's own read of one pull request: `gh pr view <n> --repo=<r>
-    --json headRefName,baseRefName,state` through the `pr-verify` helper row
-    (`fleetd/helper.py`; an argument list, no shell). Returns
-    `{'head', 'base', 'state'}`, or None on any failure (a timeout, a
-    non-zero exit, unreadable output, no head). `gh` never prompts and never
+    --json headRefName,baseRefName,state,isCrossRepository` through the
+    `pr-verify` helper row (`fleetd/helper.py`; an argument list, no
+    shell). Returns `{'head', 'base', 'cross', 'state'}`, or None on any
+    failure (a timeout, a non-zero exit, unreadable output, no head, no
+    `isCrossRepository`). `gh` never prompts and never
     starts a pager; its settings folder and host are the operator's
     (docs/control-trust-debt.md, section 3)."""
     if not (isinstance(repo, str) and _REPO.match(repo)
@@ -503,7 +525,7 @@ def read_pr_gh(repo, number, timeout=PR_READ_TIMEOUT):
         proc = _helper.run_helper(
             'pr-verify',  # == PR_VERIFY_HELPER; a literal for the table test
             ['gh', 'pr', 'view', str(number), f'--repo={repo}', '--json',
-             'headRefName,baseRefName,state'],
+             PR_JSON_FIELDS],
             capture_output=True, text=True, timeout=timeout, env=env)
     except (subprocess.TimeoutExpired, OSError):
         return None
@@ -516,13 +538,16 @@ def read_pr_gh(repo, number, timeout=PR_READ_TIMEOUT):
     if not isinstance(data, dict):
         return None
     head, base = data.get('headRefName'), data.get('baseRefName')
-    if not (isinstance(head, str) and head and isinstance(base, str)):
+    cross = data.get('isCrossRepository')
+    if not (isinstance(head, str) and head and isinstance(base, str)
+            and isinstance(cross, bool)):
         return None
-    return {'head': head, 'base': base, 'state': str(data.get('state') or '')}
+    return {'head': head, 'base': base, 'cross': cross,
+            'state': str(data.get('state') or '')}
 
 
 def verify_pr(repo, number, branch, changed=(), read=None,
-              timeout=PR_READ_TIMEOUT):
+              timeout=PR_READ_TIMEOUT, in_bracket=False):
     """Judge one candidate pull request by fleetd's own GitHub read (slice
     4a, D3 "Verification"). `branch` is the epoch's `branch` record,
     `changed` the records kept in its `branch-changed` notes, `read` the
@@ -530,10 +555,22 @@ def verify_pr(repo, number, branch, changed=(), read=None,
 
     - `PR_UNVERIFIED`: no `branch` record, or the read failed. The pair
       stays seen; the caller reads it again after a back-off.
-    - `verified`: the head is the record's `ticket` and the base is its
-      `base` or `integration`.
-    - `PR_INTEGRATION`: the head is the epic's integration branch (of the
-      record or of a kept changed record). Stays out.
+    - `verified`: the head is the record's `ticket`, the base is its
+      `base` or `integration`, the pull request is from the same
+      repository (not a fork), and it is `OPEN`, or `MERGED` with
+      `in_bracket` (the pair was recorded in a STEP_4_5/PR_ITERATE bracket
+      of this epoch).
+    - `PR_NOT_OPEN`: head and base match, but the pull request is `CLOSED`,
+      or `MERGED` without `in_bracket`, or its state is unreadable. It may
+      be an earlier epoch's pull request of the same branch name (fleetd
+      does not know where the epoch starts in the log, nor when a pull
+      request was created), so it stays out until a bracket of this epoch
+      records it.
+    - `PR_UNKNOWN` also for a cross-repository (fork) pull request, whose
+      bare head name proves nothing.
+    - `PR_INTEGRATION`: the head is the record's own integration branch
+      (never a kept changed record's, which a worker line supplies). Stays
+      out.
     - `PR_BRANCH_CHANGED`: head and base match one kept changed record as a
       pair, the same test as for `branch` (revision 11). Stays seen.
     - `PR_UNKNOWN`: any other head or base. Never verified in this epoch.
@@ -549,8 +586,13 @@ def verify_pr(repo, number, branch, changed=(), read=None,
     if not isinstance(found, dict):
         return VerifyResult(PR_UNVERIFIED, '', '')
     head, base = found.get('head'), found.get('base')
-    if not (isinstance(head, str) and head and isinstance(base, str)):
+    cross = found.get('cross')
+    state = found.get('state') if found.get('state') in PR_STATES else ''
+    if not (isinstance(head, str) and head and isinstance(base, str)
+            and isinstance(cross, bool)):
         return VerifyResult(PR_UNVERIFIED, '', '')
+    if cross:
+        return VerifyResult(PR_UNKNOWN, head, base, state)
 
     def matches(rec):
         return head == rec['ticket'] and base in (
@@ -558,13 +600,14 @@ def verify_pr(repo, number, branch, changed=(), read=None,
 
     kept = [r for r in (_branch_ok(c) for c in changed) if r is not None]
     if matches(record):
-        return VerifyResult(PR_VERIFIED, head, base)
-    if any(head == rec['integration'] for rec in [record] + kept
-           if rec['integration']):
-        return VerifyResult(PR_INTEGRATION, head, base)
+        if not (state == 'OPEN' or (state == 'MERGED' and in_bracket)):
+            return VerifyResult(PR_NOT_OPEN, head, base, state)
+        return VerifyResult(PR_VERIFIED, head, base, state)
+    if record['integration'] and head == record['integration']:
+        return VerifyResult(PR_INTEGRATION, head, base, state)
     if any(matches(rec) for rec in kept):
-        return VerifyResult(PR_BRANCH_CHANGED, head, base)
-    return VerifyResult(PR_UNKNOWN, head, base)
+        return VerifyResult(PR_BRANCH_CHANGED, head, base, state)
+    return VerifyResult(PR_UNKNOWN, head, base, state)
 
 
 # ── Whose approval a ticket needs ───────────────────────────────────────────
@@ -804,9 +847,17 @@ def fact_ext_ok(ext):
         return False
     need = {'ticket', 'fact', 'value', 'from', 'source', 'generation',
             'position', 'epoch', 'intent'}
+    # Slice 4a: a pull-request note may say it came from a bracket and, when
+    # verified, the state read.
+    optional = ({'bracket', 'pr_state'} if ext.get('fact') == FACT_PRS
+                else set())
     # Keys that start with `_` are the ledger writer's own (`_clock_back`).
     if not need <= set(ext) or any(not key.startswith('_')
-                                   for key in set(ext) - need):
+                                   for key in set(ext) - need - optional):
+        return False
+    if 'bracket' in ext and ext['bracket'] is not True:
+        return False
+    if 'pr_state' in ext and ext['pr_state'] not in PR_STATES + ('',):
         return False
     if not (isinstance(ext['ticket'], str) and _TICKET.match(ext['ticket'])):
         return False
@@ -880,10 +931,14 @@ def _ext_keys_ok(ext, need, optional=()):
 
 def branch_changed_ext_ok(ext):
     """A `branch-changed` note (slice 4a): the ticket, its epoch and the
-    later branch record that differs from the `branch` fact."""
+    later branch record that differs from the `branch` fact; at an epoch
+    roll, `previous` is the earlier epoch's `branch` fact and `record` the
+    new epoch's."""
     return (isinstance(ext, dict)
             and _ext_keys_ok(ext, ('ticket', 'epoch', 'generation',
-                                   'record'), ('position',))
+                                   'record'), ('position', 'previous'))
+            and ('previous' not in ext
+                 or _branch_ok(ext['previous']) == ext['previous'])
             and isinstance(ext['ticket'], str)
             and _TICKET.match(ext['ticket']) is not None
             and _int_ok(ext['epoch']) and _int_ok(ext['generation'], True)
@@ -892,7 +947,7 @@ def branch_changed_ext_ok(ext):
 
 def pr_check_ext_ok(ext):
     """A `pr-check` note (slice 4a): a read of one pull request that
-    settled it as `PR_UNKNOWN`, `PR_BRANCH_CHANGED` or `PR_INTEGRATION`, with
+    settled it as one of PR_SETTLED_CODES, with
     the head and base read (one word each)."""
     return (isinstance(ext, dict)
             and _ext_keys_ok(ext, ('ticket', 'epoch', 'generation', 'repo',
@@ -1086,7 +1141,12 @@ class TicketFacts:
         self.branch_changed = []
         self.branch_changed_over = 0
         self.branch_over_keys = set()
-        self.prs_seen_over = 0
+        self.prs_seen_over = 0         # distinct pairs past the limit
+        self.prs_over_keys = set()     # those pairs (at most 100 kept)
+        self.prs_over_told = False     # the one notice of this epoch
+        # Pairs a STEP_4_5/PR_ITERATE bracket of this epoch recorded (the
+        # seen note's `bracket`): only such a pair may verify when merged.
+        self.prs_bracket = set()
         self.policy_plan = None    # content id of the latest policy approval
         self.terminal_gen = None   # generation of the epoch's `done`
         self.recorded = False      # any fact in this epoch
@@ -1305,6 +1365,10 @@ class FactsIndex:
             # baseline) rebuilds as seen (revision 10, F23).
             if pair not in facts.prs_seen:
                 facts.prs_seen.append(pair)
+            if ext.get('bracket') is True:
+                facts.prs_bracket.add(pair)
+                if facts.pr_settled.get(pair) == PR_NOT_OPEN:
+                    del facts.pr_settled[pair]
             if (ext['source'] == SOURCE_VERIFIED
                     and pair not in facts.prs_verified):
                 facts.prs_verified.append(pair)
@@ -1331,8 +1395,10 @@ class FactsIndex:
         pair = (ext['repo'], ext['number'])
         if pair not in facts.prs_seen:
             facts.prs_seen.append(pair)
-        if pair not in facts.prs_verified:
-            facts.pr_settled.setdefault(pair, ext['code'])
+        if pair in facts.prs_verified or (ext['code'] == PR_NOT_OPEN
+                                          and pair in facts.prs_bracket):
+            return
+        facts.pr_settled.setdefault(pair, ext['code'])
 
     def apply_terminal(self, ext):
         """Only a `done` terminal ends the epoch (D3a); a `stopped` one is
@@ -1435,6 +1501,11 @@ class Job:
         self.plan_known = False
         self.intent = secrets.token_hex(16)
         self.check = False         # look for the intent before appending
+        # A notice sent once the note is appended (a `branch-changed`
+        # note): only when the ticket had none yet, or always with
+        # `notice_force` (an epoch roll). Not kept in the pending file.
+        self.notice = None
+        self.notice_force = False
 
     def pending_line(self):
         """The pending-file line of this job, or None for a job that is
@@ -1529,6 +1600,15 @@ class Recorder:
         self._backoff = {}
         self._deferred = set()
         self._reads = collections.Counter()
+        # The reads planned in this pass (run after its appends, outside
+        # the drain lock), their keys, each ticket's read times of the
+        # last hour, and the tickets whose hourly budget is spent.
+        self._read_tasks = []
+        self._planned = set()
+        self._read_times = {}
+        self._budget_told = set()
+        self._read_lock = threading.Lock()
+        self._monotonic = time.monotonic
 
     # ── lifecycle ──
 
@@ -1840,6 +1920,11 @@ class Recorder:
                 'pr_unverified': self.counts['pr_unverified'],
                 'pr_unknown': self.counts['pr_unknown'],
                 'pr_branch_changed': self.counts['pr_branch_changed'],
+                'pr_integration': self.counts['pr_integration'],
+                'pr_not_open': self.counts['pr_not_open'],
+                'pr_budget_spent': self.counts['pr_budget_spent'],
+                'pr_backoff_over': self.counts['pr_backoff_over'],
+                'pr_reads_deferred': self.counts['pr_reads_deferred'],
                 'pr_seen_over': sum(f.prs_seen_over for f in
                                     self.index.tickets.values()),
                 'branch_changed_over': sum(
@@ -1916,6 +2001,7 @@ class Recorder:
         appended. Returns the number of records appended."""
         with self._drain_lock:
             self._reads.clear()
+            self._planned.clear()
             if not self._pending_read:
                 self._read_pending()
             self._open()
@@ -1927,7 +2013,20 @@ class Recorder:
                 self._verify_due()
             appended = self._append_all() if self.state == 'ok' else 0
             self._write_pending()
+            tasks, self._read_tasks = self._read_tasks, []
+        if not tasks:
             return appended
+        # The pull-request reads (slice 4a) run after this pass's appends
+        # and outside the drain lock, so a slow `gh` delays no append that
+        # was waiting; intents submitted meanwhile wait for the next pass.
+        with self._read_lock:
+            results = self._do_reads(tasks)
+        with self._drain_lock:
+            self._apply_reads(results)
+            if self.state == 'ok':
+                appended += self._append_all()
+            self._write_pending()
+        return appended
 
     def _open(self):
         if self.state == 'ok':
@@ -2190,6 +2289,7 @@ class Recorder:
 
     def _apply_dispatch(self, tid, intent):
         generation = intent.get('gen')
+        previous = None
         with self._lock:
             facts = self.index.ticket(tid)
             if (facts.terminal_gen is not None and _int_ok(generation)
@@ -2197,34 +2297,19 @@ class Recorder:
                 # A dispatch after fleetd's own `done` record: a new
                 # epoch. A worker writes neither the store row nor the
                 # terminal record, so it cannot start one (D3a).
+                previous = dict(facts.branch) if facts.branch else None
                 facts = self.index.tickets[tid] = facts.next_epoch()
             self._generation[tid] = generation
             self._active.add(tid)
             baseline = not facts.has_facts()
         source = 'boundary' if not baseline else 'baseline'
-        obs = self._with_candidates(self._baseline_obs(intent, baseline))
+        obs = self._baseline_obs(intent, baseline)
         self._observe(tid, obs, source, generation, None,
-                      first_mode=not facts.mode)
-        self._observe_branch(tid, obs, generation, None, source)
+                      first_mode=not facts.mode, candidates=True)
+        self._observe_branch(tid, obs, generation, None, source,
+                             previous=previous)
         self._approval_check(tid, obs, generation, baseline)
-        self._verify_prs(tid, generation, None)
-
-    @staticmethod
-    def _with_candidates(obs):
-        """At a point where fleetd reads pull requests on GitHub (start,
-        dispatch, the reap of a VERIFY_STEPS bracket): the whole log's
-        candidates join the observation's pull requests, so they enter the
-        seen set and are read (slice 4a, D3 "Candidates"). Seen is not
-        trusted: only a verified pair is `CONTROL_PRS`."""
-        obs = dict(obs)
-        prs = [list(p) for p in obs.get('prs') or [] if isinstance(
-            p, (list, tuple))]
-        for pair in obs.get('pr_candidates') or []:
-            if isinstance(pair, (list, tuple)) and list(pair) not in prs:
-                prs.append(list(pair))
-        if prs:
-            obs['prs'] = prs
-        return obs
+        self._verify_prs(tid, generation, None, at_dispatch=True)
 
     @staticmethod
     def _baseline_obs(intent, baseline):
@@ -2293,9 +2378,10 @@ class Recorder:
             # baseline, taken only where it is stricter. Whole-log pull
             # requests only when it has no facts at all.
             position = intent.get('pos')
-            obs = self._with_candidates(self._baseline_obs(intent, baseline))
+            obs = self._baseline_obs(intent, baseline)
             position = position if isinstance(position, str) else None
-            self._observe(tid, obs, 'baseline', generation, position)
+            self._observe(tid, obs, 'baseline', generation, position,
+                          candidates=True)
             self._observe_branch(tid, obs, generation, position, 'baseline')
             self._approval_check(tid, obs, generation, True)
         else:
@@ -2305,10 +2391,10 @@ class Recorder:
             # records are taken at this start (slice 4a); every other fact
             # keeps what fleetd recorded while it watched (D3a).
             whole = intent.get('obs') or {}
-            obs = self._with_candidates(
-                {key: whole[key] for key in ('pr_candidates', 'branch_first',
-                                             'branch_last') if key in whole})
-            self._observe(tid, obs, 'boundary', generation, position)
+            obs = {key: whole[key] for key in ('pr_candidates', 'branch_first',
+                                               'branch_last') if key in whole}
+            self._observe(tid, obs, 'boundary', generation, position,
+                          candidates=True)
             self._observe_branch(tid, obs, generation, position, 'boundary')
             self._approval_check(tid, intent.get('obs') or {}, generation,
                                  False)
@@ -2358,9 +2444,8 @@ class Recorder:
         obs = intent.get('obs') or {}
         verify = (isinstance(position, str) and _POSITION.match(position)
                   and _STEP_OF.match(position).group(0) in VERIFY_STEPS)
-        if verify:
-            obs = self._with_candidates(obs)
-        self._observe(tid, obs, 'boundary', generation, position)
+        self._observe(tid, obs, 'boundary', generation, position,
+                      candidates=verify, bracket=True)
         self._observe_branch(tid, obs, generation, position, 'boundary')
         self._approval_check(tid, intent.get('obs') or {}, generation, False)
         if verify:
@@ -2537,9 +2622,20 @@ class Recorder:
         self._remove_file(tid)
 
     def _observe(self, tid, obs, source, generation, position,
-                 first_mode=False):
+                 first_mode=False, candidates=False, bracket=False):
         """Apply one observation: every rule only tightens. Queues one
-        note per changed fact."""
+        note per changed fact.
+
+        Pull requests (slice 4a): `obs['prs']` first, marked `bracket` when
+        they came from the reaped worker's own STEP_4_5/PR_ITERATE bracket
+        (`bracket`), then, with `candidates` (a point where fleetd reads
+        pull requests on GitHub: start, dispatch, the reap of a
+        VERIFY_STEPS bracket), the whole log's `pr_candidates`. Seen is not
+        trusted: only a verified pair is `CONTROL_PRS`. Past PR_SEEN_LIMIT
+        pairs a candidate is counted, never read; a bracket pair has
+        PR_BRACKET_RESERVE more room. The first time the limit is reached in
+        an epoch, one log line and one notice."""
+        over_new = False
         with self._lock:
             facts = self.index.ticket(tid)
             epoch = facts.epoch
@@ -2595,9 +2691,15 @@ class Recorder:
                         added[:OUTCOME_LIMIT - len(facts.outcomes)])
                     notes.append((FACT_OUTCOME, list(facts.outcomes), before,
                                   source))
-            prs = obs.get('prs')
-            if isinstance(prs, list):
-                for pair in prs:
+            groups = []
+            if isinstance(obs.get('prs'), list):
+                groups.append((obs['prs'], bracket))
+            if candidates and isinstance(obs.get('pr_candidates'), list):
+                groups.append((obs['pr_candidates'], False))
+            for group, in_bracket in groups:
+                limit = PR_SEEN_LIMIT + (PR_BRACKET_RESERVE if in_bracket
+                                         else 0)
+                for pair in group:
                     if not (isinstance(pair, (list, tuple))
                             and len(pair) == 2):
                         continue
@@ -2605,42 +2707,77 @@ class Recorder:
                     value = {'repo': repo, 'number': number}
                     if not _value_ok(FACT_PRS, value):
                         continue
-                    if (repo, number) in facts.prs_seen:
+                    key = (repo, number)
+                    if key in facts.prs_seen:
+                        if in_bracket and key not in facts.prs_bracket:
+                            # Seen as a candidate, now in a bracket of
+                            # this epoch: it may verify when merged.
+                            facts.prs_bracket.add(key)
+                            if facts.pr_settled.get(key) == PR_NOT_OPEN:
+                                del facts.pr_settled[key]
+                            notes.append((FACT_PRS, value, None, source,
+                                          True))
                         continue
-                    if len(facts.prs_seen) >= PR_SEEN_LIMIT:
-                        # A flood of planted lines: counted, never read.
-                        facts.prs_seen_over += 1
+                    if len(facts.prs_seen) >= limit:
+                        # A flood of planted lines: counted once per
+                        # distinct pair, never read.
+                        if (key not in facts.prs_over_keys
+                                and len(facts.prs_over_keys) < 100):
+                            facts.prs_over_keys.add(key)
+                            facts.prs_seen_over += 1
+                        if not facts.prs_over_told:
+                            facts.prs_over_told = True
+                            over_new = True
                         continue
-                    facts.prs_seen.append((repo, number))
-                    notes.append((FACT_PRS, value, None, source))
+                    facts.prs_seen.append(key)
+                    if in_bracket:
+                        facts.prs_bracket.add(key)
+                    notes.append((FACT_PRS, value, None, source,
+                                  in_bracket))
             if notes:
                 facts.recorded = True
-        for fact, value, before, src in notes:
-            self._queue_job(Job('note', tid, {
-                'topic': TOPIC,
-                'ext': {'ticket': tid, 'fact': fact, 'value': value,
-                        'from': before, 'source': src,
-                        'generation': generation if _int_ok(generation)
-                        else None,
-                        'position': position if isinstance(position, str)
-                        and _POSITION.match(position) else None,
-                        'epoch': epoch}}))
+        for note in notes:
+            fact, value, before, src = note[:4]
+            ext = {'ticket': tid, 'fact': fact, 'value': value,
+                   'from': before, 'source': src,
+                   'generation': generation if _int_ok(generation)
+                   else None,
+                   'position': position if isinstance(position, str)
+                   and _POSITION.match(position) else None,
+                   'epoch': epoch}
+            if len(note) > 4 and note[4]:
+                ext['bracket'] = True
+            self._queue_job(Job('note', tid, {'topic': TOPIC, 'ext': ext}))
+        if over_new:
+            text = (f'control facts: {tid} has more than {PR_SEEN_LIMIT} '
+                    'pull-request candidates in this run; the rest are '
+                    'counted, never read on GitHub. Nothing is held.')
+            self._log(text)
+            with self._lock:
+                self._notices.append((tid, text))
 
-    def _observe_branch(self, tid, obs, generation, position, source):
+    def _observe_branch(self, tid, obs, generation, position, source,
+                        previous=None):
         """The `branch` fact and the `branch-changed` notes (slice 4a, D3).
 
         The epoch's first branch record stands: for the first epoch (and a
         baseline of it) the first `META|branch-context` line; for a later
         epoch the preamble's output at its first dispatch (else the last
-        line). A later record that differs (the last line, the preamble's
-        output) is kept in a `branch-changed` note (at most
+        line). "The preamble's output" is what `ticket-preamble.sh`
+        rehydrates: the log's last `META|branch-context` line, read at the
+        dispatch. A later record that differs (the last line, the
+        preamble's output) is kept in a `branch-changed` note (at most
         BRANCH_CHANGED_LIMIT per epoch) and changes nothing else. The first
-        such note of a ticket sends one notice."""
+        such note of a ticket sends one notice, once it is appended.
+
+        At an epoch roll (`previous`, the earlier epoch's `branch` fact): a
+        new epoch's record that differs from it is a `branch-changed` note
+        with both records, and a notice even when the ticket had one
+        already."""
         first = _branch_ok(obs.get('branch_first'))
         last = _branch_ok(obs.get('branch_last'))
         pre = _branch_ok(obs.get('branch_preamble'))
         jobs = []
-        notice = None
         with self._lock:
             facts = self.index.ticket(tid)
             epoch = facts.epoch
@@ -2660,6 +2797,21 @@ class Recorder:
                         'source': ('baseline' if source == 'baseline'
                                    else 'first-sight'),
                         'position': where}}))
+                    rolled = _branch_ok(previous)
+                    if rolled is not None and rolled != facts.branch:
+                        job = Job('note', tid, {
+                            'topic': TOPIC_BRANCH_CHANGED,
+                            'ext': {**ext_common, 'record': dict(pick),
+                                    'previous': rolled}})
+                        job.notice = (
+                            f'control facts: {tid} runs again on another '
+                            f'branch ({rolled["ticket"]} into '
+                            f'{rolled["base"] or "-"} last run, now '
+                            f'{pick["ticket"]} into {pick["base"] or "-"}).'
+                            ' The new branch stands for this run. Nothing '
+                            'is held.')
+                        job.notice_force = True
+                        jobs.append(job)
             if facts.branch is not None:
                 for later in (last, pre):
                     if later is None or not keep_branch_changed(facts, later):
@@ -2667,11 +2819,12 @@ class Recorder:
                     ext = {**ext_common, 'record': dict(later)}
                     if where is not None:
                         ext['position'] = where
-                    jobs.append(Job('note', tid, {
-                        'topic': TOPIC_BRANCH_CHANGED, 'ext': ext}))
+                    job = Job('note', tid, {
+                        'topic': TOPIC_BRANCH_CHANGED, 'ext': ext})
+                    jobs.append(job)
                     if tid not in self.index.branch_told:
-                        self.index.branch_told.add(tid)
-                        notice = (
+                        # Sent when the note is appended (`_append_note`).
+                        job.notice = (
                             f'control facts: the branch of {tid} changed '
                             f'within this run (first {facts.branch["ticket"]}'
                             f' into {facts.branch["base"] or "-"}, now '
@@ -2683,18 +2836,21 @@ class Recorder:
                             'for a person. Nothing is held.')
         for job in jobs:
             self._queue_job(job)
-        if notice is not None:
-            with self._lock:
-                self._notices.append((tid, notice))
 
-    def _verify_prs(self, tid, generation, position, retry_only=False):
-        """Read the ticket's seen, unsettled pull requests on GitHub
-        (slice 4a, D3 "Verification"), in the drain thread with no lock
-        held during a read. At most PR_READS_PER_CYCLE reads per ticket per
-        drain pass; a pair the cap left over is read at the next pass. A
+    def _verify_prs(self, tid, generation, position, retry_only=False,
+                    at_dispatch=False):
+        """Plan the reads of the ticket's seen, unsettled pull requests on
+        GitHub (slice 4a, D3 "Verification"). Nothing is read here: the
+        reads are collected and run by `drain_once` after the pass's
+        appends, outside the drain lock (`_do_reads`). Limits per ticket:
+        PR_READS_PER_CYCLE reads per drain pass (a pair left over is read
+        at the next pass; this epoch's bracket pairs go first) and
+        PR_READS_PER_HOUR in any rolling hour, except at a dispatch and
+        for a bracket pair at the boundary that recorded it, which always
+        read (up to the per-pass cap). A
         failed read backs off PR_BACKOFF_FIRST seconds, doubling up to
-        PR_BACKOFF_MAX. `retry_only` reads only pairs that are due again
-        (a back-off ended, or the cap left them over). Never raises."""
+        PR_BACKOFF_MAX. `retry_only` plans only pairs that are due again (a
+        back-off ended, or a limit left them over). Never raises."""
         if self._pr_read is None:
             return
         now = self._clock()
@@ -2705,11 +2861,17 @@ class Recorder:
             epoch = facts.epoch
             branch = dict(facts.branch) if facts.branch else None
             changed = [dict(r) for r in facts.branch_changed]
+            bracket = set(facts.prs_bracket)
             todo = [pair for pair in facts.prs_seen
                     if pair not in facts.prs_verified
                     and pair not in facts.pr_settled]
+        # This epoch's bracket pairs first, so whole-log candidates never
+        # crowd them out of a pass.
+        todo.sort(key=lambda pair: pair not in bracket)
         for pair in todo:
             key = (tid, epoch, pair)
+            if key in self._planned:
+                continue
             due = self._backoff.get(key)
             if retry_only and due is None and key not in self._deferred:
                 continue
@@ -2727,24 +2889,91 @@ class Recorder:
                 self._deferred.add(key)
                 self.counts['pr_reads_deferred'] += 1
                 continue
+            window = self._read_times.setdefault(tid, collections.deque())
+            while window and window[0] <= now - 3600:
+                window.popleft()
+            exempt = at_dispatch or (not retry_only and pair in bracket)
+            if not exempt and len(window) >= PR_READS_PER_HOUR:
+                # The hourly budget is spent: left over for a later pass,
+                # counted once until the ticket reads again.
+                self._deferred.add(key)
+                if tid not in self._budget_told:
+                    self._budget_told.add(tid)
+                    self.counts['pr_budget_spent'] += 1
+                continue
+            self._budget_told.discard(tid)
+            window.append(now)
             self._reads[tid] += 1
             self._deferred.discard(key)
+            self._planned.add(key)
+            self._read_tasks.append({
+                'tid': tid, 'epoch': epoch, 'pair': pair, 'due': due,
+                'branch': branch, 'changed': changed,
+                'bracket': pair in bracket, 'generation': generation,
+                'position': position})
+
+    def _do_reads(self, tasks):
+        """Run the planned reads, with no lock held, within
+        PR_PASS_BUDGET_SECS for the whole pass (each read's timeout is the
+        smaller of PR_READ_TIMEOUT and the time left). A read that does not
+        fit, or that `stop` overtakes, is left for the next pass (None).
+        Returns [(task, VerifyResult or None)]."""
+        deadline = self._monotonic() + PR_PASS_BUDGET_SECS
+        results = []
+        for task in tasks:
+            left = deadline - self._monotonic()
+            if self._stop.is_set() or left < 1:
+                results.append((task, None))
+                continue
+            repo, number = task['pair']
+            try:
+                result = verify_pr(repo, number, task['branch'],
+                                   task['changed'], read=self._pr_read,
+                                   timeout=max(1, min(PR_READ_TIMEOUT,
+                                                      int(left))),
+                                   in_bracket=task['bracket'])
+            except Exception:  # noqa: BLE001 - verify_pr never raises
+                result = VerifyResult(PR_UNVERIFIED, '', '')
+            results.append((task, result))
+        return results
+
+    def _apply_reads(self, results):
+        """Record what the reads found (drain lock held): a back-off for a
+        failed read (at most PR_BACKOFF_PAIRS pairs per ticket; more are
+        counted and read again at the next boundary), a settled pair
+        otherwise. A read left over goes to the next pass."""
+        now = self._clock()
+        for task, result in results:
+            tid = task['tid']
+            key = (tid, task['epoch'], task['pair'])
+            self._planned.discard(key)
+            if result is None:
+                self._deferred.add(key)
+                self.counts['pr_reads_deferred'] += 1
+                continue
             self.counts['pr_reads'] += 1
-            result = verify_pr(pair[0], pair[1], branch, changed,
-                               read=self._pr_read)
             if result.code == PR_UNVERIFIED:
+                self.counts['pr_unverified'] += 1
+                due = task['due']
+                if due is None and key not in self._backoff and sum(
+                        1 for k in self._backoff
+                        if k[0] == tid) >= PR_BACKOFF_PAIRS:
+                    self.counts['pr_backoff_over'] += 1
+                    continue
                 delay = (PR_BACKOFF_FIRST if due is None
                          else min(due[1] * 2, PR_BACKOFF_MAX))
                 self._backoff[key] = (now + delay, delay)
-                self.counts['pr_unverified'] += 1
                 continue
             self._backoff.pop(key, None)
-            self._settle_pr(tid, epoch, pair, result, generation, position)
+            self._settle_pr(tid, task['epoch'], task['pair'], result,
+                            task['generation'], task['position'])
 
     def _settle_pr(self, tid, epoch, pair, result, generation, position):
         """Record what a read found: a `verified` pull-request note, or a
         `pr-check` note for a pair that stays out for the epoch."""
         with self._lock:
+            if tid not in self._active:
+                return
             facts = self.index.ticket(tid)
             if facts.epoch != epoch:
                 return
@@ -2761,14 +2990,15 @@ class Recorder:
                     'generation': gen,
                     'position': position if isinstance(position, str)
                     and _POSITION.match(position) else None,
-                    'epoch': epoch}})
+                    'epoch': epoch, 'pr_state': result.state}})
             else:
                 if pair in facts.pr_settled:
                     return
                 facts.pr_settled[pair] = result.code
                 self.counts[{PR_UNKNOWN: 'pr_unknown',
                              PR_BRANCH_CHANGED: 'pr_branch_changed',
-                             PR_INTEGRATION: 'pr_integration'}[
+                             PR_INTEGRATION: 'pr_integration',
+                             PR_NOT_OPEN: 'pr_not_open'}[
                                  result.code]] += 1
                 job = Job('note', tid, {'topic': TOPIC_PR_CHECK, 'ext': {
                     'ticket': tid, 'epoch': epoch, 'generation': gen,
@@ -2892,6 +3122,10 @@ class Recorder:
         if code == 'done':
             with self._lock:
                 self.index.intents.add(job.intent)
+                if job.notice and (job.notice_force or job.tid
+                                   not in self.index.branch_told):
+                    self.index.branch_told.add(job.tid)
+                    self._notices.append((job.tid, job.notice))
         return code
 
     def _plan_of(self, job):

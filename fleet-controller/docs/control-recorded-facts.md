@@ -229,7 +229,8 @@ With the setting on, `GET /health` has `control_facts.ledger`: `state`
 (`opening`, `ok`, `fault`), `fault`, `pending`, `appended`, `gap`,
 `dropped_intents`, `skipped_notes`, `tickets`, `rule_mismatch`, and since
 slice 4a `pr_reads`, `pr_unverified`, `pr_unknown`, `pr_branch_changed`,
-`pr_seen_over` and `branch_changed_over` (below). fleetd also
+`pr_integration`, `pr_not_open`, `pr_budget_spent`, `pr_backoff_over`,
+`pr_reads_deferred`, `pr_seen_over` and `branch_changed_over` (below). fleetd also
 writes `<control root>/control-facts-status.json` (state-file kind
 `facts-status`), which the dashboard and report read only while its pid is
 the pid in fleetd's pidfile, and show as one "Control facts" line of numbers
@@ -450,46 +451,83 @@ its own read of GitHub, against a branch record it keeps itself.
 on with a ticket in flight), it is the first `META|branch-context` line of
 the log. For a later epoch it is the preamble's `TICKET_BRANCH`,
 `BASE_BRANCH` and `INTEGRATION_BRANCH` at that epoch's first dispatch
-(else the last line). The first record stands for the epoch. A later
+(else the last line). "The preamble's output" is what `ticket-preamble.sh`
+rehydrates: the log's last `META|branch-context` line, read at that
+dispatch. The first record stands for the epoch. A later
 record that differs (the log's last `branch-context` line, the preamble's
 output) is a `branch-changed` note (`ext`: `ticket`, `epoch`, `generation`,
 `record`) and changes nothing else. At most 8 such records are kept per
 epoch; later ones are counted (`branch_changed_over`) and not matched. The
-first `branch-changed` note of a ticket sends one notice; later ones send
-none. A record whose ticket branch is empty, or with a field that is not a
-plain branch word, is no record.
+first `branch-changed` note of a ticket sends one notice, once the note is
+appended; later ones send none. At an epoch roll, a new epoch's record
+that differs from the earlier epoch's `branch` fact is a `branch-changed`
+note with both (`record`, `previous`) and always sends a notice, even when
+the ticket had one already; the new record still stands for the new
+epoch. A record whose ticket branch is empty, whose base and integration
+branch are both empty (nothing to verify against), or with a field that is
+not a plain branch word, is no record.
 
 **Seen and verified.** Every candidate fleetd records is *seen*: the pairs
 of a `STEP_4_5` or `PR_ITERATE` bracket and of a baseline (slice 2's rule),
 and, where fleetd reads pull requests, every `pr-created` pair of the whole
 log and the `PR-REVIEW|checkout-pr|done|<N>` number paired with the one
 repository the `pr-created` lines name (none when they name several). At
-most 64 seen pairs per epoch; more are counted (`pr_seen_over`) and never
-read. A seen pair becomes *verified* only by fleetd's read below, and only
+most 64 seen pairs per epoch; more candidates are counted once per distinct
+pair (`pr_seen_over`) and never read, and the first time the limit is
+reached in an epoch fleetd writes one log line and sends one notice. The
+pairs of this epoch's own brackets are taken before the whole-log
+candidates and have 16 more places, so a flood of candidates cannot hide
+the ticket's own pull request. A seen note of a bracket pair carries
+`bracket: true`. A seen pair becomes *verified* only by fleetd's read below, and only
 verified pairs are `CONTROL_PRS`. A pair never moves back. A slice-2
 ledger rebuilt by 0.109.0 gives seen pairs and an empty `CONTROL_PRS`
 until the first read (at start). A `verified` note is never taken as a
 duplicate of an earlier seen one.
 
 **The read** (`facts.verify_pr`, `facts.read_pr_gh`). fleetd runs `gh pr
-view <n> --repo=<r> --json headRefName,baseRefName,state` through the
-`pr-verify` helper row (`fleetd/helpers.tsv`; `helper.run_helper`, an
-argument list, no shell, `GH_PROMPT_DISABLED=1`, `GH_PAGER=cat`, 30 s). It
-runs in the recorder's thread, never on the main loop, at the reaps of
-`STEP_4_5`, `PR_ITERATE` and `STEP_4_6`, at start and at every dispatch,
-for each seen pair that is neither verified nor settled:
+view <n> --repo=<r> --json headRefName,baseRefName,state,isCrossRepository`
+through the `pr-verify` helper row (`fleetd/helpers.tsv`;
+`helper.run_helper`, an argument list, no shell, `GH_PROMPT_DISABLED=1`,
+`GH_PAGER=cat`, 30 s). It runs in the recorder's thread, never on the main
+loop, at the reaps of `STEP_4_5`, `PR_ITERATE` and `STEP_4_6`, at start and
+at every dispatch, for each seen pair that is neither verified nor
+settled:
 
 | Read | Result | Note |
 |---|---|---|
-| head = the record's `ticket`, base = its `base` or `integration` | verified, in `CONTROL_PRS` | `ticket-fact`, source `verified` |
-| fails (`gh` fails, times out, no head), or no `branch` record | stays seen; read again after 60 s, then 120 s, doubling to 15 minutes (no read without a record) | none; counted `pr_unverified` |
-| head = the epic's integration branch | stays out; settled for the epoch | `pr-check`, code `PR_INTEGRATION` |
+| head = the record's `ticket`, base = its `base` or `integration`, same repository, state `OPEN`, or `MERGED` and the pair is in a bracket of this epoch | verified, in `CONTROL_PRS` | `ticket-fact`, source `verified`, with `pr_state` (the state read) |
+| head and base match, but `CLOSED`, or `MERGED` and not in a bracket of this epoch, or the state unreadable | stays out until a bracket of this epoch records the pair, then read again | `pr-check`, code `PR_NOT_OPEN` |
+| fails (`gh` fails, times out, no head, no `isCrossRepository`), or no `branch` record | stays seen; read again after 60 s, then 120 s, doubling to 15 minutes (no read without a record) | none; counted `pr_unverified` |
+| a cross-repository (fork) pull request | `PR_UNKNOWN`: its bare head name proves nothing | `pr-check`, code `PR_UNKNOWN` |
+| head = the `branch` fact's own integration branch (never a kept `branch-changed` record's) | stays out; settled for the epoch | `pr-check`, code `PR_INTEGRATION` |
 | head and base match one kept `branch-changed` record as a pair | stays seen; settled (`PR_BRANCH_CHANGED`) | `pr-check`, code `PR_BRANCH_CHANGED` |
 | any other head or base | `PR_UNKNOWN`: never verified in this epoch | `pr-check`, code `PR_UNKNOWN`, with the head and base read |
 
-At most 4 reads per ticket per drain pass; a pair the cap left over, or
-whose back-off ended, is read at the next pass (about every second). The
-back-off lives in memory: a restart reads again at once. A settled pair is
+**The epoch and state rule.** fleetd does not know where an epoch starts
+in the log, and `gh` gives no creation time in this read, so the whole
+log's candidates still include an earlier epoch's pull requests. The rule
+that keeps an old one out is the state: an `OPEN` pull request verifies
+(a re-claimed ticket whose earlier pull request is still open is the same
+work), a `MERGED` one only when this epoch's own `STEP_4_5` or
+`PR_ITERATE` bracket recorded the pair (a bracket is this epoch's by
+construction: fleetd spawned it after the epoch's dispatch), and a
+`CLOSED` one never. An earlier epoch's merged pull request is therefore
+`PR_NOT_OPEN` in a later epoch.
+
+**Read limits.** Per ticket: at most 4 reads per drain pass (this epoch's
+bracket pairs first); a pair the cap left over, or whose back-off ended,
+is read at the next pass (about every second). At most 16 reads in any
+rolling hour (`PR_READS_PER_HOUR`), except at a dispatch and for a
+bracket pair at the boundary that recorded it, which always read up to
+the per-pass cap; a spent budget is counted once (`pr_budget_spent`) until
+the ticket reads again. At most 8 pairs in back-off (`PR_BACKOFF_PAIRS`);
+a further failed pair is counted (`pr_backoff_over`) and read again at the
+next boundary. The reads of a pass run after that pass's appends and
+pending-file write, outside the drain lock, within 30 s for the whole pass
+(`PR_PASS_BUDGET_SECS`; each read's timeout is the smaller of 30 s and the
+time left); a read that does not fit, or that `stop` overtakes, waits for
+the next pass (`pr_reads_deferred`). The back-off, the budget and the
+deferred set live in memory: a restart reads again at once. A settled pair is
 not read again in the epoch (after a restart either: the `pr-check` note
 is read back). No pause, no hold and no notice come from a read in this
 slice: the `PR_UNKNOWN` hold and pause are slice 4c, and the merge and
@@ -503,8 +541,11 @@ rehydration of it (trust on first use, like the mode); the repository name
 is the one the worker recorded; and a worker can change `gh`'s settings
 folder or host so that the read answers falsely
 (`docs/control-trust-debt.md`, section 3; the control GitHub identity is
-Phase 13). A worker can also cause up to 4 reads per pass of pull requests
-of a repository the credential reaches, by recording candidates.
+Phase 13). A worker can also cause reads of pull requests of a repository
+the credential reaches, by recording candidates: bounded by the per-pass
+cap, the hourly budget and the boundaries fleetd itself reaches. An
+earlier epoch's pull request that is still open verifies in a later epoch
+when the branch names match.
 
 ## approve.sh and the switch file
 
@@ -708,8 +749,11 @@ the `pr-verify` row, which only `facts.read_pr_gh` uses.
 - The back-off, the per-pass cap and the count of `branch-changed` records
   past the cap live in memory. A restart reads every unsettled pair again
   at once and starts the over-cap count from zero.
-- The verify runs in the recorder's thread while it holds the drain lock,
-  so a slow `gh` (up to 30 s per read, at most 4 per ticket per pass)
-  delays the appending of other records; it never delays a spawn, a reap
-  or a gate.
+- The reads run in the recorder's thread after the pass's appends,
+  outside the drain lock, at most 30 s per pass. The main thread never
+  waits for them: a spawn, a reap or a gate decision is not delayed. An
+  intent submitted during the reads (a gate's record, a terminal) is
+  applied and appended at the next pass, up to about 30 s later than
+  without reads. `stop` does not wait for a read in progress (it joins the
+  thread for 2 s); reads not yet started are skipped.
 - One Linux user: see the first section and the section above.

@@ -25,11 +25,20 @@ from fleetd import supervisor as sup_mod  # noqa: E402
 
 class FactsHarness(ct.Harness):
     """The cycle-trace harness with the flag on and a synchronous
-    recorder."""
+    recorder. fleetd's GitHub read (`facts.read_pr_gh`) is replaced by one
+    that refuses (returns None, so nothing verifies) and records the call,
+    unless `real_pr_read` (a test that stubs `helper.run_helper` itself):
+    no test of this harness can reach `gh`."""
 
-    def __init__(self, complexity, flag=True):
+    def __init__(self, complexity, flag=True, real_pr_read=False):
         super().__init__(complexity)
         self.flag = flag
+        self.real_pr_read = real_pr_read
+        self.pr_reads = []
+
+    def _refuse_pr_read(self, repo, number, timeout=None):
+        self.pr_reads.append((repo, number))
+        return None
 
     def _env(self):
         super()._env()
@@ -41,6 +50,10 @@ class FactsHarness(ct.Harness):
         # No ledger on the main loop in production; here the recorder runs
         # in this thread so a test can read what each boundary recorded.
         self._stack.callback(self._clear_dir)
+        if not self.real_pr_read:
+            from fleetd import facts as facts_mod
+            self._stack.enter_context(mock.patch.object(
+                facts_mod, 'read_pr_gh', self._refuse_pr_read))
         self.rec = self.sup.control_facts_start(threaded=False)
         return self
 
