@@ -583,13 +583,21 @@ MergeInputs = namedtuple(
     'MergeInputs',
     'tid log_file requested mode merge_policy integration_branch complexity '
     'complex_allowed outcome review_terminal route_verdict route_source '
-    'pr_raw ticket_branch repo live sources')
+    'pr_raw ticket_branch repo live sources control',
+    defaults=(None,))
 MergeInputs.__doc__ = """Everything the merge rule reads, gathered once.
 
 `sources` names where each value came from (`ctx`, `env-file`, `notes`,
 `log`, `script`, or `missing`). `live` is None until the pull request was
 read from GitHub, then `{'head': ..., 'state': ...}` (empty strings when the
 read failed). `decide_merge` reads this record and nothing else.
+
+`control` is None with `FLEET_CONTROL_FACTS` off. With it on (slice 5,
+design D9) it is fleetd's own record for the ticket: `{'loaded', 'branch',
+'integration'}`. The mode, the class and the outcome above are then already
+the stricter of control and today's source, `ticket_branch` is the control
+`branch` record's (never `META|branch-context`), and the merge needs the
+pull request in the control set (`control_pr_check`).
 """
 
 MergeDecision = namedtuple('MergeDecision', 'action code reason')
@@ -602,6 +610,23 @@ MERGE_LIVE = 'live'
 MERGE_INPUT_MISSING = 'MERGE_INPUT_MISSING'
 MERGE_NOT_ELIGIBLE = 'NOT_ELIGIBLE'
 PR_REVIEW_NOT_OK = 'PR_REVIEW_NOT_OK'
+
+# What fleetd's control check of a pull request answers (slice 5; the words
+# of `facts.verify_for_use`, kept here so that this module imports no
+# ledger code). Every answer but `verified` means no merge call.
+PR_VERIFIED = 'verified'
+PR_UNVERIFIED = 'PR_UNVERIFIED'
+PR_UNKNOWN = 'PR_UNKNOWN'
+PR_CONTROL_REASONS = {
+    PR_UNVERIFIED: 'is not in fleetd\'s verified set (not read yet, or the '
+                   'read failed); the merge waits',
+    PR_UNKNOWN: 'has a head or base that is not the ticket\'s branch '
+                'record; no merge',
+    'PR_BRANCH_CHANGED': 'matches an earlier branch record of this epoch '
+                         'only; the merge waits',
+    'PR_INTEGRATION': 'is the epic\'s integration pull request',
+    'PR_NOT_OPEN': 'is closed, or merged outside this epoch\'s brackets',
+}
 
 _REVIEW_TERMINAL_RE = re.compile(
     r'^[^|]*\|PR-REVIEW\|pr-review\|(done|fail)\|')
@@ -745,6 +770,18 @@ def gather_merge_inputs(ctx, lib_dir=None):
     sources['pr_number'] = 'log' if pr_raw else 'missing'
     ticket_branch = _recorded_ticket_branch(log_file)
     sources['ticket_branch'] = 'log' if ticket_branch else 'missing'
+    control = None
+    recorder = ctx.get('control_facts')
+    if recorder is not None:
+        # FLEET_CONTROL_FACTS on (slice 5, D9): each input is the stricter
+        # of fleetd's own record and today's source, and the branch the
+        # live head must equal is the control record's.
+        mode, complexity, complex_allowed, outcome, ticket_branch, control \
+            = _control_merge_inputs(
+                recorder, tid, requested, mode, complexity, complex_allowed,
+                outcome, sources,
+                lambda: merge_complex_allowed(requested, log_file, lib,
+                                              env=env))
     verdict, route_source = _review_route(log_file, lib, env)
     sources['review_route'] = 'script'
     repo_status, repo = _pr_repo(log_file, pr_raw, lib, env)
@@ -756,7 +793,76 @@ def gather_merge_inputs(ctx, lib_dir=None):
         complexity=complexity, complex_allowed=complex_allowed,
         outcome=outcome, review_terminal=_review_terminal(log_file, tid),
         route_verdict=verdict, route_source=route_source, pr_raw=pr_raw,
-        ticket_branch=ticket_branch, repo=repo, live=None, sources=sources)
+        ticket_branch=ticket_branch, repo=repo, live=None, sources=sources,
+        control=control)
+
+
+def _control_merge_inputs(recorder, tid, requested, mode, complexity,
+                          complex_allowed, outcome, sources, allowed=None):
+    """The merge inputs with fleetd's control facts folded in (slice 5,
+    D9). Only ever stricter: a control mode stricter than today's wins; a
+    control class `complex` wins over `simple`; a control outcome that is not
+    `Smooth` is the outcome (every label control recorded, so a label a
+    worker deleted from the log still counts, F5); a complex ticket merges
+    by policy only when the control mode, if any, is `auto` and every
+    control outcome is `Smooth`. The ticket branch is the control `branch`
+    record's `ticket`, '' when fleetd holds none. Facts not read yet change
+    none of the first four and leave the branch empty. `allowed` asks
+    today's complex rule (`merge_complex_allowed`) for a class control
+    raised to `complex`, as the bash copies do."""
+    facts = None
+    try:
+        facts = recorder.merge_facts(tid)
+    except Exception:  # noqa: BLE001 - not read: the merge waits
+        facts = None
+    if not isinstance(facts, dict):
+        sources['ticket_branch'] = 'control-missing'
+        return (mode, complexity, complex_allowed, outcome, '',
+                {'loaded': False, 'branch': '', 'integration': ''})
+    cmode = facts.get('mode') if facts.get('mode') in AUTO_MERGE_MODES + (
+        'manual',) else ''
+    if cmode and requested and _autonomy_rank(cmode) > _autonomy_rank(mode):
+        mode = cmode
+        sources['mode'] = 'control'
+    if facts.get('class') == 'complex' and complexity != 'complex':
+        complexity = 'complex'
+        sources['complexity'] = 'control'
+        try:
+            complex_allowed = bool(allowed()) if allowed else False
+        except Exception:  # noqa: BLE001 - the complex rule stands
+            complex_allowed = False
+    outcomes = [str(o) for o in facts.get('outcomes') or []]
+    bad = [o for o in outcomes if o != SMOOTH]
+    if bad and outcome in ('', SMOOTH):
+        outcome = bad[0]
+        sources['outcome'] = 'control'
+    if complex_allowed and ((cmode and cmode != 'auto') or bad):
+        complex_allowed = False
+    branch = facts.get('branch') if isinstance(facts.get('branch'),
+                                               dict) else {}
+    ticket_branch = str(branch.get('ticket') or '')
+    sources['ticket_branch'] = 'control' if ticket_branch else (
+        'control-missing')
+    return (mode, complexity, complex_allowed, outcome, ticket_branch,
+            {'loaded': True, 'branch': ticket_branch,
+             'integration': str(branch.get('integration') or '')})
+
+
+def control_pr_check(recorder, inputs, timeout=120):
+    """Whether the merge may use its pull request (slice 5, D9): `(code,
+    found)` from `recorder.verify_for_use`. A pull request whose repository
+    the log does not name cannot be paired, so it is never in the control
+    set (`PR_UNVERIFIED`)."""
+    if not inputs.repo or not _PR_NUMBER_RE.fullmatch(inputs.pr_raw or ''):
+        return PR_UNVERIFIED, None
+    try:
+        code, found = recorder.verify_for_use(
+            inputs.tid, inputs.repo, int(inputs.pr_raw),
+            timeout=min(timeout, 30))
+    except Exception:  # noqa: BLE001 - not judged: the merge waits
+        return PR_UNVERIFIED, None
+    return (code if isinstance(code, str) else PR_UNVERIFIED,
+            found if isinstance(found, dict) else None)
 
 
 def _skip(code, reason):
@@ -814,7 +920,15 @@ def decide_merge(inputs):
     if not _PR_NUMBER_RE.fullmatch(inputs.pr_raw):
         return _skip('PR_NUMBER_INVALID',
                      f'recorded PR number {inputs.pr_raw!r} is not numeric')
+    if inputs.control is not None and not inputs.control.get('loaded'):
+        return _skip(PR_UNVERIFIED,
+                     f'PR {inputs.pr_raw}: fleetd\'s facts are not read yet; '
+                     f'the merge waits')
     if not inputs.ticket_branch:
+        if inputs.control is not None:
+            return _skip('PR_BRANCH_UNRECORDED',
+                         f'no control branch record to check PR '
+                         f'{inputs.pr_raw} against')
         return _skip('PR_BRANCH_UNRECORDED',
                      f'no ticket branch in META|branch-context to check PR '
                      f'{inputs.pr_raw} against')
@@ -831,7 +945,9 @@ def decide_merge(inputs):
         # undoable by the pipeline, so refusing is the only safe reading.
         return _skip('PR_HEAD_UNREADABLE',
                      f'could not read PR {inputs.pr_raw} head ref')
-    if inputs.integration_branch and head == inputs.integration_branch:
+    integration = [b for b in (inputs.integration_branch, (
+        inputs.control or {}).get('integration')) if b]
+    if head in integration:
         return _skip('INTEGRATION_PR_GUARD',
                      f'{inputs.pr_raw} is an integration PR')
     if head != inputs.ticket_branch:
@@ -901,6 +1017,21 @@ def run_auto_merge(item, ctx, lib_dir=None, timeout=120):
     """
     inputs = gather_merge_inputs(ctx, lib_dir)
     decision = decide_merge(inputs)
+    if decision.action == MERGE_LIVE and inputs.control is not None:
+        # FLEET_CONTROL_FACTS on (slice 5, D9): the pull request must be in
+        # the control set. A pair not judged yet is read now; that read is
+        # also the live read. A pair already verified is read live as
+        # before: verified is not merged, nor open.
+        code, found = control_pr_check(ctx.get('control_facts'), inputs,
+                                       timeout)
+        if code != PR_VERIFIED:
+            decision = _skip(code, f'PR {inputs.pr_raw} '
+                                   f'{PR_CONTROL_REASONS.get(code, code)}')
+        elif found is not None:
+            inputs = inputs._replace(live={
+                'head': str(found.get('head') or ''),
+                'state': str(found.get('state') or '')})
+            decision = decide_merge(inputs)
     if decision.action == MERGE_LIVE:
         inputs = inputs._replace(live=read_pr_live(inputs, ctx, timeout))
         decision = decide_merge(inputs)
@@ -968,17 +1099,56 @@ def run_pr_feedback_check(item, ctx, lib_dir=None, timeout=None):
     subcommand is `UNAVAILABLE`, never a route (design D14).
     """
     kind = 'pr_feedback_check'
+    recorder = ctx.get('control_facts')
+    if recorder is not None:
+        # FLEET_CONTROL_FACTS on (slice 5, D9): a pull request fleetd has
+        # not verified is never read as merged or closed (STEP_6), nor as a
+        # person's feedback. The check is not made; the route is today's
+        # fallback for a check that could not be made.
+        unverified = _feedback_pr_unverified(recorder, ctx, lib_dir)
+        if unverified:
+            _append(ctx.get('LOG_FILE'),
+                    f'|META|pr-feedback-check|warn|{_one_line(unverified)} '
+                    f'— falling back to STEP_5')
+            return StepResult(kind, OK, 'STEP_5', False, None)
     answer = _router_step.pr_feedback_check(
         ctx['tid'], ctx.get('LOG_FILE') or '', _item_env(ctx, {'kind': kind}),
         cwd=ctx.get('cwd') or None, lib_dir=lib_dir, timeout=timeout)
     if answer.ok:
         return StepResult(kind, OK, answer.next, False, 0)
-    if 'timed out' in answer.detail:
+    if 'timed out' in answer.detail or answer.detail.startswith(
+            PR_UNVERIFIED):
         _append(ctx.get('LOG_FILE'),
                 f'|META|pr-feedback-check|warn|{_one_line(answer.detail)} '
                 f'— falling back to STEP_5')
         return StepResult(kind, OK, 'STEP_5', False, None)
     return StepResult(kind, UNAVAILABLE, answer.detail, True, None)
+
+
+def _feedback_pr_unverified(recorder, ctx, lib_dir=None):
+    """'' when the pull request the feedback check would read is in the
+    control set (read now when it was not judged yet), else the reason it
+    is not (slice 5). With no recorded number there is nothing to read and
+    the script answers STEP_5 itself: ''."""
+    log_file = ctx.get('LOG_FILE') or ''
+    pr_raw = _last_log_msg(log_file, '|PR-REVIEW|checkout-pr|done|')
+    pr = re.sub(r'^\s*#?|\s+$', '', pr_raw or '')
+    if not pr:
+        return ''
+    if not _PR_NUMBER_RE.fullmatch(pr):
+        return f'{PR_UNVERIFIED}: recorded PR number is not a number'
+    lib = Path(lib_dir) if lib_dir else phase_dispatch.ticket_auto_lib_dir()
+    _status, repo = _pr_repo(log_file, pr, lib, _item_env(ctx))
+    inputs = MergeInputs(
+        tid=ctx.get('tid') or '', log_file=log_file, requested='', mode='',
+        merge_policy='', integration_branch='', complexity='',
+        complex_allowed=False, outcome='', review_terminal='',
+        route_verdict='', route_source='', pr_raw=pr, ticket_branch='',
+        repo=repo, live=None, sources={})
+    code, _found = control_pr_check(recorder, inputs)
+    if code == PR_VERIFIED:
+        return ''
+    return f'{code}: PR {pr} {PR_CONTROL_REASONS.get(code, code)}'
 
 
 def _gh(args, timeout, env):

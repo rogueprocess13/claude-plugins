@@ -1,0 +1,41 @@
+# merge-rule/table-control.tsv — the merge rule with control facts
+# (control-recorded-facts slice 5, design D9). Asked, like table.tsv, of
+# lib/pr-merge-gate.sh (merge_blocked_reason) and lib/auto-merge.sh by
+# lib/tests/test-pr-merge-gate.sh, and of fleetd's run_auto_merge by
+# fleet-controller/fleetd/tests/test_orchestration.py. FLEET_CONTROL_FACTS is
+# on in every row.
+#
+# Columns (tab-separated; - = none):
+#   1 complexity score in notes.md
+#   2 requested mode (AUTONOMY)
+#   3 mode the log records (META|autonomy)
+#   4 outcome label in the log
+#   5 control mode (CONTROL_MODE)
+#   6 control class (CONTROL_CLASS)
+#   7 control outcome labels (CONTROL_OUTCOMES, comma-separated)
+#   8 the reviewed pull request (acme/app #12) in the control set: in | out
+#   9 merge: yes | no
+# Every other condition holds: PR review OK, the env file's MERGE_POLICY is
+# empty, checks pass, the head is the ticket branch. Each control input can
+# only make the rule stricter: a stricter control mode wins (on both branches
+# of merge_blocked_reason), a control class `complex` wins, every control
+# outcome label must be Smooth (a label deleted from the log still counts),
+# and a pull request outside the control set is never merged. A simple
+# ticket appears with Smooth control outcomes only, as in table.tsv (the
+# outcome rule for a simple ticket is auto-merge.sh's alone).
+simple	auto	auto	Smooth	auto	simple	Smooth	in	yes
+simple	auto	auto	Smooth	manual	-	-	in	no
+simple	auto	-	Smooth	manual	-	-	in	no
+simple	auto	auto	Smooth	semi-auto	-	-	in	yes
+simple	semi-auto	semi-auto	Smooth	auto	-	Smooth	in	yes
+simple	auto	auto	Smooth	-	-	-	out	no
+simple	auto	auto	Smooth	auto	simple	Smooth	out	no
+simple	semi-auto	semi-auto	Smooth	-	complex	-	in	no
+simple	auto	auto	Smooth	-	complex	Smooth	in	yes
+complex	auto	auto	Smooth	auto	complex	Smooth	in	yes
+complex	auto	auto	Smooth	-	-	Rough	in	no
+complex	auto	auto	Smooth	-	-	Smooth,Hard	in	no
+complex	auto	auto	Smooth	semi-auto	-	-	in	no
+complex	semi-auto	semi-auto	Smooth	auto	complex	Smooth	in	no
+complex	auto	auto	Smooth	auto	complex	Smooth	out	no
+complex	auto	auto	Smooth	auto	simple	Smooth	in	yes

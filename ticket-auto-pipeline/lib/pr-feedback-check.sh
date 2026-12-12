@@ -17,6 +17,13 @@
 #                   of github-actions[bot])
 #   NEXT=STEP_5     anything else: no new comment, no recorded PR number, or
 #                   `gh` is not there, not signed in, or its call failed
+#   NEXT=UNAVAILABLE  FLEET_CONTROL_FACTS on (control-recorded-facts slice 5,
+#                   D9) and the pull request is not in fleetd's verified set
+#                   (CONTROL_PRS), its repository is not known, or the facts
+#                   file cannot be read: not read at all, never a route
+#                   (detect-resume.sh then stays at STEP_5; fleetd falls back
+#                   to STEP_5 as for a timeout). One warn line per call:
+#                   META|pr-feedback-check|warn|PR_UNVERIFIED: ...
 #
 # The PR number is the last `PR-REVIEW|checkout-pr|done|<n>` message. The
 # repository is the `META|pr-created` record's, when that record names the
@@ -58,6 +65,31 @@ _pfc_info_once() {
   fi
 }
 
+# _pfc_control_listed <LOG> <REPO> <PR> — rc 0 when the pair is in fleetd's
+# verified set (CONTROL_PRS of the ticket the log names, <tid>-pipeline.log).
+# rc 1 when it is not, when the repository is not known, or when the facts
+# file cannot be read (never looser). A lib synced before control-facts.sh
+# existed: rc 0 (today's check) and one stderr line.
+_pfc_control_listed() {
+  local log="${1:-}" repo="${2:-}" pr="${3:-}" base tid=""
+  base="${log##*/}"
+  case "$base" in
+  *-pipeline.log) tid="${base%-pipeline.log}" ;;
+  esac
+  if ! declare -f control_facts_load >/dev/null 2>&1; then
+    if [ ! -f "$_PFC_DIR/control-facts.sh" ]; then
+      echo "pr-feedback-check: FLEET_CONTROL_FACTS_DIR is set but lib/control-facts.sh is missing (an older synced lib?); checking as before" >&2
+      return 0
+    fi
+    # shellcheck source=control-facts.sh
+    source "$_PFC_DIR/control-facts.sh" 2>/dev/null || return 1
+  fi
+  # shellcheck disable=SC2086 # the list of names, split on purpose
+  local $CONTROL_FACTS_NAMES KV_READ_SEEN
+  control_facts_load "$tid" || return 1
+  control_facts_pr_listed "$repo" "$pr"
+}
+
 pr_feedback_check() {
   local log="$1" pr="" state="" bot="" comments="" counts="" trusted="" ignored="" has_new="" ref="" repo_args=()
   pr=$(grep '^[^|]*|PR-REVIEW|checkout-pr|done|' "$log" 2>/dev/null | tail -1 | awk -F'|' '{print $5}' || true)
@@ -96,6 +128,14 @@ pr_feedback_check() {
     esac
   fi
 
+  # FLEET_CONTROL_FACTS on (control-recorded-facts slice 5, D9): a pull
+  # request that is not in fleetd's verified set is not read at all, and
+  # never routes to STEP_6 (merged or closed) or STEP_5_5 (feedback).
+  if [ -n "${FLEET_CONTROL_FACTS_DIR:-}" ] && ! _pfc_control_listed "$log" "${repo_args[1]:-}" "$pr"; then
+    _pfc_warn "$log" "PR_UNVERIFIED: PR $pr is not in fleetd's verified set — not read"
+    echo "NEXT=UNAVAILABLE"
+    return 0
+  fi
   state=$(GH_PROMPT_DISABLED=1 GH_PAGER=cat gh pr view "$pr" "${repo_args[@]}" --json state --jq '.state' 2>/dev/null) || state=""
   if [ -z "$state" ]; then
     _pfc_warn "$log" "gh pr view failed — falling back to STEP_5"

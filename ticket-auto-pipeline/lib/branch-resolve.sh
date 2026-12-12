@@ -279,7 +279,7 @@ resolve_merge_policy() {
   echo "${_EBD_MERGE_POLICY:-}"
 }
 
-# merge_blocked_reason [--skip-complexity] [--log-file <LOG>] <TICKET_ID>
+# merge_blocked_reason [--skip-complexity] [--log-file <LOG>] [--pr <REPO:N>] <TICKET_ID>
 # Echoes why this pipeline run must NOT merge a passing PR itself (a human
 # has to), or an empty string when the run may merge directly. Always
 # returns 0.
@@ -310,13 +310,27 @@ resolve_merge_policy() {
 # complexity cannot be read, is left for a human with the same reason text
 # as before. auto-merge.sh passes --skip-complexity because it applies the
 # same two checks itself in its step 2, silently, as fleetd's mirror does.
+#
+# Control facts (control-recorded-facts slice 5, D9; FLEET_CONTROL_FACTS_DIR
+# set): mode, class and outcome are each the stricter of fleetd's record and
+# the sources above (see "Control facts in the merge rule" below), and an
+# otherwise empty answer becomes "pull request not in fleetd's verified set
+# (PR_UNVERIFIED) requires human merge" unless the pull request is in
+# CONTROL_PRS. --pr names it (pr-merge-gate.sh passes the pair it merges);
+# without it the log's latest checkout-pr number and its one recorded
+# repository are used. Unset: no change.
 merge_blocked_reason() {
-  local skip_complexity=0 log_file="${TAP_LOG:-}"
+  local skip_complexity=0 log_file="${TAP_LOG:-}" pr_pair=""
   while [ $# -gt 0 ]; do
     case "$1" in
     --skip-complexity)
       skip_complexity=1
       shift
+      ;;
+    --pr)
+      pr_pair="${2:-}"
+      shift
+      [ $# -eq 0 ] || shift
       ;;
     --log-file)
       log_file="${2:-}"
@@ -329,7 +343,7 @@ merge_blocked_reason() {
   local ticket_id="${1:-}"
   local env_autonomy="${AUTONOMY:-}"
   local autonomy
-  autonomy=$(merge_autonomy_mode "$env_autonomy" "$log_file")
+  autonomy=$(merge_autonomy_mode "$env_autonomy" "$log_file" "$ticket_id")
   local merge_policy="${MERGE_POLICY:-}"
   if [ -z "$env_autonomy" ] && [ -z "$merge_policy" ] && [ -n "$ticket_id" ]; then
     merge_policy=$(resolve_merge_policy "$ticket_id" 2>/dev/null) || merge_policy=""
@@ -342,19 +356,119 @@ merge_blocked_reason() {
   elif [ "$skip_complexity" = 1 ]; then
     echo ""
   else
+    local reason=""
     case "$(_merge_ticket_complexity "$ticket_id")" in
-    simple) echo "" ;;
+    simple) reason="" ;;
     complex)
-      if merge_complex_allowed "$env_autonomy" "$log_file"; then
-        echo ""
+      if merge_complex_allowed "$env_autonomy" "$log_file" "$ticket_id"; then
+        reason=""
       else
-        echo "complex ticket (no merge policy) requires human merge"
+        reason="complex ticket (no merge policy) requires human merge"
       fi
       ;;
-    *) echo "ticket complexity unknown requires human merge" ;;
+    *) reason="ticket complexity unknown requires human merge" ;;
     esac
+    # FLEET_CONTROL_FACTS on (control-recorded-facts slice 5, D9): the pull
+    # request must be one fleetd verified itself (CONTROL_PRS). Not in the
+    # set, not known, or no facts to say: a person merges. Off: nothing.
+    [ -n "$reason" ] || reason=$(_merge_cf_pr_reason "$ticket_id" "$log_file" "$pr_pair")
+    echo "$reason"
   fi
   return 0
+}
+
+# ── Control facts in the merge rule (control-recorded-facts, slice 5, D9) ──
+# With FLEET_CONTROL_FACTS=true fleetd sets FLEET_CONTROL_FACTS_DIR and keeps
+# one facts file per active ticket (lib/control-facts.sh). Each input of the
+# rule is then the stricter of fleetd's record and today's source: the mode
+# (CONTROL_MODE), the class (CONTROL_CLASS complex wins), the outcome (every
+# CONTROL_OUTCOMES label must be Smooth, so a label deleted from the log
+# still counts), and the pull request must be in CONTROL_PRS. A facts file
+# that cannot be read leaves mode, class and outcome as today and keeps
+# every pull request out of the set (the merge waits for a person; never
+# looser). FLEET_CONTROL_FACTS_DIR unset: nothing here reads a file. A lib
+# synced before control-facts.sh existed: today's rule plus one stderr line.
+# Not a security boundary: fleetd and its workers are one Linux user.
+_MERGE_CF="off"
+_MERGE_CF_MODE=""
+_MERGE_CF_CLASS=""
+_MERGE_CF_BAD=""
+_MERGE_CF_PRS=""
+_MERGE_CF_TOLD=""
+
+# _merge_cf_load <TID> [LOG] — sets _MERGE_CF (off | ok | unavailable) and
+# the _MERGE_CF_* values. The ticket is TID, else the one the log names
+# (<tid>-pipeline.log), as autonomy.sh reads it.
+_merge_cf_load() {
+  local tid="${1:-}" log="${2:-}" base lib
+  _MERGE_CF="off" _MERGE_CF_MODE="" _MERGE_CF_CLASS="" _MERGE_CF_BAD="" _MERGE_CF_PRS=""
+  [ -n "${FLEET_CONTROL_FACTS_DIR:-}" ] || return 0
+  if [ -z "$tid" ]; then
+    base="${log##*/}"
+    case "$base" in
+    *-pipeline.log) tid="${base%-pipeline.log}" ;;
+    esac
+  fi
+  if ! declare -f control_facts_load >/dev/null 2>&1; then
+    lib="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)" || lib=""
+    if [ -z "$lib" ] || [ ! -f "$lib/control-facts.sh" ]; then
+      if [ -z "$_MERGE_CF_TOLD" ]; then
+        _MERGE_CF_TOLD=1
+        echo "merge rule: FLEET_CONTROL_FACTS_DIR is set but lib/control-facts.sh is not next to branch-resolve.sh (an older synced lib?); using today's inputs" >&2
+      fi
+      return 0
+    fi
+    # shellcheck source=control-facts.sh
+    source "$lib/control-facts.sh" 2>/dev/null || return 0
+  fi
+  _MERGE_CF="unavailable"
+  # shellcheck disable=SC2086 # the list of names, split on purpose
+  local $CONTROL_FACTS_NAMES KV_READ_SEEN
+  control_facts_load "$tid" || return 0
+  _MERGE_CF="ok"
+  _MERGE_CF_MODE="${CONTROL_MODE:-}"
+  _MERGE_CF_CLASS="${CONTROL_CLASS:-}"
+  _MERGE_CF_BAD="$(control_facts_outcome_bad)"
+  _MERGE_CF_PRS="${CONTROL_PRS:-}"
+}
+
+# _merge_cf_pr_listed <REPO> <NUMBER> — rc 0 when the pair is in the set
+# _merge_cf_load read.
+_merge_cf_pr_listed() {
+  declare -f control_facts_pr_listed >/dev/null 2>&1 || return 1
+  CONTROL_PRS="$_MERGE_CF_PRS" control_facts_pr_listed "${1:-}" "${2:-}"
+}
+
+# _merge_cf_pr_reason <TID> <LOG> [<owner/repo>:<number>] — prints the merge
+# block for a pull request outside fleetd's verified set, or nothing. The
+# pair is the one given, else the log's last PR-REVIEW|checkout-pr number
+# with the repository ticket_pipeline_pr_repo names for it.
+_merge_cf_pr_reason() {
+  local tid="${1:-}" log="${2:-}" pair="${3:-}" repo="" number="" ref="" lib
+  _merge_cf_load "$tid" "$log"
+  [ "$_MERGE_CF" != "off" ] || return 0
+  if [ -n "$pair" ]; then
+    repo="${pair%:*}"
+    number="${pair##*:}"
+  elif _merge_log_readable "$log"; then
+    number=$(grep '^[^|]*|PR-REVIEW|checkout-pr|done|' "$log" 2>/dev/null | tail -1 |
+      awk -F'|' '{print $5}' | sed -E 's/^[[:space:]]*#?//; s/[[:space:]]+$//') || number=""
+    if [[ "$number" =~ ^[0-9]+$ ]]; then
+      if ! declare -f ticket_pipeline_pr_repo >/dev/null 2>&1; then
+        lib="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)" || lib=""
+        # shellcheck source=manifest-read.sh
+        [ -z "$lib" ] || source "$lib/manifest-read.sh" 2>/dev/null || true
+      fi
+      if declare -f ticket_pipeline_pr_repo >/dev/null 2>&1; then
+        ref=$(ticket_pipeline_pr_repo "$log" "$number" 2>/dev/null) || ref=""
+        [ "${ref%%$'\t'*}" = one ] && repo="${ref#*$'\t'}"
+      fi
+    fi
+  fi
+  if [ "$_MERGE_CF" = ok ] && _merge_cf_pr_listed "$repo" "$number"; then
+    return 0
+  fi
+  echo "pull request not in fleetd's verified set (PR_UNVERIFIED) requires human merge"
 }
 
 # _merge_log_readable <LOG> — rc 0 when LOG names a readable regular file.
@@ -362,12 +476,15 @@ _merge_log_readable() {
   [ -n "${1:-}" ] && [ -f "$1" ] && [ -r "$1" ]
 }
 
-# merge_autonomy_mode <AUTONOMY> <LOG>
+# merge_autonomy_mode <AUTONOMY> <LOG> [TID]
 # Prints the mode the merge rules judge. An empty AUTONOMY stays empty (a
-# standalone review has no mode). A set AUTONOMY is replaced by the log's
+# standalone review has no mode), unless fleetd's facts record one (below). A set AUTONOMY is replaced by the log's
 # effective mode only when the log records a mode and that mode is stricter.
 # With no readable log, no recorded mode or no autonomy.sh, AUTONOMY is
 # printed as given — the behaviour before the log was read at all.
+# With control facts (slice 5) fleetd's CONTROL_MODE for TID (else the
+# ticket the log names) replaces the result when it is stricter, also when
+# AUTONOMY is empty.
 merge_autonomy_mode() {
   local mode="${1:-}" log="${2:-}" eff
   if [ -n "$mode" ] && _merge_log_readable "$log" &&
@@ -378,7 +495,27 @@ merge_autonomy_mode() {
       mode="$eff"
     fi
   fi
+  # FLEET_CONTROL_FACTS on (slice 5, D9): fleetd's recorded mode, when
+  # stricter, on both branches (AUTONOMY set or empty).
+  _merge_cf_load "${3:-}" "$log"
+  case "$_MERGE_CF_MODE" in
+  auto | semi-auto | manual)
+    if [ -z "$mode" ] || [ "$(_merge_mode_rank "$_MERGE_CF_MODE")" -gt "$(_merge_mode_rank "$mode")" ]; then
+      mode="$_MERGE_CF_MODE"
+    fi
+    ;;
+  esac
   printf '%s\n' "$mode"
+}
+
+# _merge_mode_rank <MODE> — 0 auto, 1 semi-auto, 2 anything else (the rank
+# autonomy.sh uses, here so that no autonomy.sh is needed for it).
+_merge_mode_rank() {
+  case "${1:-}" in
+  auto) echo 0 ;;
+  semi-auto) echo 1 ;;
+  *) echo 2 ;;
+  esac
 }
 
 # merge_outcome_label <LOG>
@@ -391,7 +528,7 @@ merge_outcome_label() {
     awk -F'|' '{s=$5; for(i=6;i<=NF;i++) s=s"|"$i; print s}' || true
 }
 
-# merge_complex_allowed <AUTONOMY> <LOG>
+# merge_complex_allowed <AUTONOMY> <LOG> [TID]
 # rc 0 only when the pipeline may merge a COMPLEX ticket's PR
 # (auto-mode-no-complexity-hold, design D6). All of these must hold:
 #   - AUTONOMY (the env file's or the caller's flag) is exactly `auto`;
@@ -402,26 +539,36 @@ merge_outcome_label() {
 #     `Smooth` (merge_outcome_all_smooth), not only the latest.
 # Everything else — semi-auto, manual, an empty or unknown mode, no log,
 # Rough, Hard, no label, autonomy.sh not loaded — is rc 1: the complexity
-# rule stands. The one predicate merge_blocked_reason and auto-merge.sh
+# rule stands. With control facts (slice 5) CONTROL_MODE must also be empty
+# or `auto`, and every CONTROL_OUTCOMES label Smooth (TID as above). The one predicate merge_blocked_reason and auto-merge.sh
 # share; fleetd's orchestration.merge_complex_allowed mirrors it.
 merge_complex_allowed() {
-  local mode="${1:-}" log="${2:-}"
+  local mode="${1:-}" log="${2:-}" tid="${3:-}"
   [ "$mode" = "auto" ] || return 1
   _merge_log_readable "$log" || return 1
   declare -f autonomy_effective >/dev/null 2>&1 || return 1
   [ "$(autonomy_effective "$log")" = "auto" ] || return 1
-  merge_outcome_all_smooth "$log" || return 1
+  merge_outcome_all_smooth "$log" "$tid" || return 1
+  # FLEET_CONTROL_FACTS on (slice 5): a control mode other than auto keeps
+  # the complexity rule.
+  _merge_cf_load "$tid" "$log"
+  [ -z "$_MERGE_CF_MODE" ] || [ "$_MERGE_CF_MODE" = auto ] || return 1
   return 0
 }
 
-# merge_outcome_all_smooth <LOG>
+# merge_outcome_all_smooth <LOG> [TID]
 # rc 0 only when LOG has at least one `ISO|META|outcome-label|info|` line and
 # the message of every one is exactly `Smooth`. Any Rough, Hard or other
-# value anywhere, no label, no log or a failing awk is rc 1.
+# value anywhere, no label, no log or a failing awk is rc 1. With control
+# facts (slice 5) a non-Smooth CONTROL_OUTCOMES label for TID is rc 1 too.
 # Why the worst label and not the latest: agents can append to the log, so a
 # trailing `Smooth` after a real Rough or Hard must not allow the merge.
 merge_outcome_all_smooth() {
   _merge_log_readable "${1:-}" || return 1
+  # FLEET_CONTROL_FACTS on (slice 5): every label fleetd recorded counts
+  # too, so a label deleted from the log still blocks.
+  _merge_cf_load "${2:-}" "$1"
+  [ -z "$_MERGE_CF_BAD" ] || return 1
   awk -F'|' '
     NF >= 5 && $2 == "META" && $3 == "outcome-label" && $4 == "info" {
       n++; s = $5
@@ -457,7 +604,10 @@ _merge_ticket_complexity() {
       head -1 | awk '{print tolower($2)}' | tr -d '\r') || notes_val=""
   fi
   env_val=$(printf '%s' "${COMPLEXITY:-}" | tr '[:upper:]' '[:lower:]')
-  if [ "$notes_val" = complex ] || [ "$env_val" = complex ]; then
+  # FLEET_CONTROL_FACTS on (slice 5): fleetd's recorded class is a third
+  # source; only its `complex` counts (never looser).
+  _merge_cf_load "$tid" ""
+  if [ "$notes_val" = complex ] || [ "$env_val" = complex ] || [ "$_MERGE_CF_CLASS" = complex ]; then
     echo complex
   elif [ "$notes_val" = simple ] || [ "$env_val" = simple ]; then
     echo simple

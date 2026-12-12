@@ -2983,15 +2983,19 @@ class Recorder:
                 # planned): read again at the next pass.
                 self._deferred.add(key)
 
-    def _settle_pr(self, tid, epoch, pair, result, generation, position):
+    def _settle_pr(self, tid, epoch, pair, result, generation, position,
+                   inactive_ok=False):
         """Record what a read found: a `verified` pull-request note, or a
         `pr-check` note for a pair that stays out for the epoch. Returns
         False only for a `PR_NOT_OPEN` result dropped because the pair is a
         bracket pair by now (a read planned before a bracket of the same
         pass recorded it): the pair stays unsettled, as `apply_pr_check`
-        would rebuild it, and a later read decides."""
+        would rebuild it, and a later read decides. `inactive_ok` (slice 5,
+        the merge-poll sweep) records for a ticket that has no facts file
+        any more, and writes none."""
         with self._lock:
-            if tid not in self._active:
+            active = tid in self._active
+            if not active and not inactive_ok:
                 return True
             facts = self.index.ticket(tid)
             if facts.epoch != epoch:
@@ -3002,6 +3006,10 @@ class Recorder:
             if result.code == PR_VERIFIED:
                 if pair in facts.prs_verified:
                     return True
+                if pair not in facts.prs_seen:
+                    # A pair first named at a merge entry point (slice 5):
+                    # the rebuild of its verified note adds it to both.
+                    facts.prs_seen.append(pair)
                 facts.prs_verified.append(pair)
                 facts.recorded = True
                 job = Job('note', tid, {'topic': TOPIC, 'ext': {
@@ -3027,7 +3035,8 @@ class Recorder:
                     'code': result.code, 'head': _ref_word(result.head),
                     'base': _ref_word(result.base)}})
         self._queue_job(job)
-        self._write_file(tid)
+        if active:
+            self._write_file(tid)
         return True
 
     def _verify_due(self):
@@ -3053,6 +3062,137 @@ class Recorder:
             except Exception as exc:  # noqa: BLE001
                 self._log(f'pull-request read for {tid} failed '
                           f'({type(exc).__name__}: {exc})')
+
+    # ── slice 5: the merge rule and the merge observation (D9, D12) ──
+
+    def merge_facts(self, tid):
+        """The control inputs of the merge rule for `tid` (slice 5, D9): a
+        dict with `mode`, `class`, `outcomes`, `branch`, `prs_verified`
+        and `pr_settled`, or None before the first ledger read of this
+        process (nothing is known yet: a merge entry point then finds no
+        pull request in the control set, and the merge waits). A ticket the
+        index does not hold gives empty values. Never raises."""
+        try:
+            if not self._loaded_once:
+                return None
+            with self._lock:
+                facts = self.index.tickets.get(tid)
+                if facts is None:
+                    return {'mode': '', 'class': '', 'outcomes': [],
+                            'branch': None, 'prs_verified': [],
+                            'pr_settled': {}}
+                return {'mode': facts.mode or '', 'class': facts.cls or '',
+                        'outcomes': list(facts.outcomes),
+                        'branch': (dict(facts.branch) if facts.branch
+                                   else None),
+                        'prs_verified': list(facts.prs_verified),
+                        'pr_settled': dict(facts.pr_settled)}
+        except Exception as exc:  # noqa: BLE001
+            self._log(f'merge facts of {tid} not read '
+                      f'({type(exc).__name__}: {exc})')
+            return None
+
+    def verify_for_use(self, tid, repo, number, timeout=PR_READ_TIMEOUT,
+                       inactive_ok=False):
+        """Judge one pull request right before a merge entry point uses it
+        (slice 5, D9 and D12): the merge, the feedback check, the
+        merge-poll sweep. Returns `(code, found)`:
+
+        - `(verified, None)`: the pair is in the control set already. No
+          read is made; "verified" is not "merged": the caller reads the
+          state and the head itself.
+        - `(<settled code>, None)`: the pair stays out for the epoch
+          (`PR_UNKNOWN`, `PR_BRANCH_CHANGED`, `PR_INTEGRATION`,
+          `PR_NOT_OPEN`). No read.
+        - `(<code>, found)`: fleetd read it now through the `pr-verify`
+          helper (`found` is the read: head, base, cross, state, or None
+          when it failed) and recorded what it found as `verify_pr` and
+          `_settle_pr` do. A merge may use `found` as its live read.
+        - `(PR_UNVERIFIED, None)`: nothing to judge by: the ledger is not
+          read yet, no `branch` record, the pair is backing off after a
+          failed read, the ticket's hourly read budget is spent, or no
+          reader. The merge waits (no pause, no hold).
+
+        The read counts in the ticket's PR_READS_PER_HOUR window like any
+        other; a failed read starts the same back-off. `inactive_ok` lets
+        the merge-poll sweep judge a ticket whose run has ended (no facts
+        file is written for it). Never raises."""
+        try:
+            return self._verify_for_use(tid, repo, number, timeout,
+                                        inactive_ok)
+        except Exception as exc:  # noqa: BLE001
+            self._log(f'pull-request check for {tid} failed '
+                      f'({type(exc).__name__}: {exc})')
+            return PR_UNVERIFIED, None
+
+    def _verify_for_use(self, tid, repo, number, timeout, inactive_ok):
+        if not self._loaded_once or self._pr_read is None:
+            return PR_UNVERIFIED, None
+        if not (isinstance(repo, str) and _REPO.match(repo)
+                and _int_ok(number) and number > 0):
+            return PR_UNVERIFIED, None
+        pair = (repo, number)
+        now = self._clock()
+        with self._lock:
+            if tid not in self._active and not inactive_ok:
+                return PR_UNVERIFIED, None
+            facts = self.index.tickets.get(tid)
+            if facts is None:
+                return PR_UNVERIFIED, None
+            if pair in facts.prs_verified:
+                return PR_VERIFIED, None
+            if pair in facts.pr_settled:
+                return facts.pr_settled[pair], None
+            if not facts.branch:
+                self.counts['pr_unverified'] += 1
+                return PR_UNVERIFIED, None
+            epoch = facts.epoch
+            branch = dict(facts.branch)
+            changed = [dict(r) for r in facts.branch_changed]
+            in_bracket = pair in facts.prs_bracket
+            key = (tid, epoch, pair)
+            due = self._backoff.get(key)
+            if due is not None and due[0] > now:
+                return PR_UNVERIFIED, None
+            window = self._read_times.setdefault(tid, collections.deque())
+            while window and window[0] <= now - 3600:
+                window.popleft()
+            if len(window) >= PR_READS_PER_HOUR:
+                if tid not in self._budget_told:
+                    self._budget_told.add(tid)
+                    self.counts['pr_budget_spent'] += 1
+                return PR_UNVERIFIED, None
+            window.append(now)
+        captured = {}
+
+        def reader(r, n, t):
+            captured['found'] = self._pr_read(r, n, t)
+            return captured['found']
+
+        result = verify_pr(repo, number, branch, changed, read=reader,
+                           timeout=timeout, in_bracket=in_bracket)
+        found = captured.get('found')
+        found = found if isinstance(found, dict) else None
+        with self._lock:
+            self.counts['pr_reads'] += 1
+            if result.code == PR_UNVERIFIED:
+                self.counts['pr_unverified'] += 1
+                if due is None and key not in self._backoff and sum(
+                        1 for k in self._backoff
+                        if k[0] == tid) >= PR_BACKOFF_PAIRS:
+                    self.counts['pr_backoff_over'] += 1
+                else:
+                    delay = (PR_BACKOFF_FIRST if due is None
+                             else min(due[1] * 2, PR_BACKOFF_MAX))
+                    self._backoff[key] = (now + delay, delay)
+                return PR_UNVERIFIED, found
+            self._backoff.pop(key, None)
+            generation = self._generation.get(tid)
+        if not self._settle_pr(tid, epoch, pair, result, generation, None,
+                               inactive_ok=inactive_ok):
+            return PR_UNVERIFIED, found
+        return result.code, found
+
 
     # ── appending ──
 
