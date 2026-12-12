@@ -1763,6 +1763,15 @@ class Recorder:
                     'generation': generation if _int_ok(generation)
                     else None}})
 
+    def faulted_unread(self):
+        """True when the ledger faulted before this process read it once:
+        fleetd holds no facts, and the merge entry points decide on today's
+        inputs (D4, as `_gate_now` and LEDGER_BUSY do; the one notice per
+        fault is `_fault`'s). False before the first read with no fault (the
+        merge waits: a deferral) and after a read (a later fault keeps the
+        facts already read)."""
+        return not self._loaded_once and self.state == 'fault'
+
     def loading(self):
         """True before the first ledger read of this process, unless the
         ledger is faulted (then today's inputs, D4)."""

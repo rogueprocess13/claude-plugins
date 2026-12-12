@@ -45,8 +45,8 @@ MERGE_POLL_MAX_AGE_DAYS="${MERGE_POLL_MAX_AGE_DAYS:-14}"
 #   - each observation goes to the control file first (with `epoch_since`),
 #     then to runs.jsonl; when the control append fails, one stderr line and
 #     nothing else is written, so the next sweep observes it again;
-#   - a terminal runs.jsonl merge record for a pair in the set ends the
-#     candidate only when the control file holds the same observation;
+#   - a terminal runs.jsonl merge record ends a candidate (in or out of the
+#     set) only when the control file holds the same observation;
 #   - a ticket is closed as Done only when the control file holds a merged
 #     observation for a pair in the set whose merged_at is at or after that
 #     pair's <since> (no <since>, or no merged_at: no close). A forged
@@ -142,28 +142,27 @@ _merge_poll_stale_ev() {
 # append-only, so file position is monotonic with observation time.
 #
 # Under the control rules (FLEET_CONTROL_FACTS_DIR set), a terminal merge
-# record for a pair in MERGE_POLL_CONTROL_PRS ends the candidate only when
-# MERGE_POLL_CONTROL_FILE holds the same observation (tid, repo, pr, state,
-# observed_at): one that reached runs.jsonl alone leaves it a candidate.
+# record ends the candidate only when MERGE_POLL_CONTROL_FILE holds the same
+# observation (tid, repo, pr, state, observed_at), whether or not the pair
+# is in MERGE_POLL_CONTROL_PRS: one that reached runs.jsonl alone leaves it a
+# candidate (fleetd's _merge_poll_control_pairs applies the same rule). An
+# out-of-set candidate is then skipped until its run is past the age limit
+# and recorded stale, which ends it.
 merge_poll_candidates() {
   local runs_file="$1"
   [ -f "$runs_file" ] || return 0
 
-  local ctl=false prs="" cfile=/dev/null
+  local ctl=false cfile=/dev/null
   if _merge_poll_control; then
     ctl=true
-    prs="${MERGE_POLL_CONTROL_PRS:-}"
     if [ -n "${MERGE_POLL_CONTROL_FILE:-}" ] && [ -f "$MERGE_POLL_CONTROL_FILE" ] &&
       [ ! -L "$MERGE_POLL_CONTROL_FILE" ]; then
       cfile="$MERGE_POLL_CONTROL_FILE"
     fi
   fi
 
-  jq -sc --argjson ctl "$ctl" --arg prs "$prs" --rawfile ctlraw "$cfile" '
+  jq -sc --argjson ctl "$ctl" --rawfile ctlraw "$cfile" '
     (if $ctl then
-      ($prs | split(",") | map(select(. != "") | split(":") | .[0:3] | join(":")))
-    else [] end) as $set
-    | (if $ctl then
       ($ctlraw | split("\n") | map(fromjson? | objects | select(.kind == "merge")
         | [.tid, .repo, .pr, .state, .observed_at] | map(tojson) | join("\t")))
     else [] end) as $copied
@@ -176,12 +175,8 @@ merge_poll_candidates() {
         | if ($run == null) or ($run.pr == null) then empty else
           ($events | map(select(.kind == "merge")) | sort_by(._idx)) as $merges
           | ($merges | map(select(._idx > $run._idx))) as $later
-          | (if $ctl then
-              (try "\($run.tid):\($run.pr.repo):\($run.pr.pr)" catch "") as $pair
-              | any($set[]; . == $pair)
-            else false end) as $needs_copy
           | if ($later | map(select(.state == "merged" or .state == "closed" or .state == "stale" or .state == "unknown-repo"))
-              | map(select(($needs_copy | not) or
+              | map(select(($ctl | not) or
                   (([.tid, .repo, .pr, .state, .observed_at] | map(tojson) | join("\t")) as $k
                     | any($copied[]; . == $k))))
               | length) > 0 then empty else
@@ -250,7 +245,10 @@ merge_poll_one() {
 # GitHub #765. A child of a `UAT Policy: epic` epic whose PR waits for a human
 # merge passes review with pr-review-pass-merge-pending: it is marked
 # `reviewed` and stays in Review. This fires the `merge-observed` trigger
-# (Review → Done) for each such ticket once its merge is on record.
+# (Review → Done) for each such ticket once its merge is on record. With
+# control facts on, a ticket whose only merge block was PR_UNVERIFIED takes
+# the same trigger (per-ticket with no UAT URL too) and is closed the same way
+# once fleetd has merged its pull request.
 #
 # A ticket is closed only when all three hold:
 #   1. runs.jsonl has a `merged` merge event for it, observed within the last

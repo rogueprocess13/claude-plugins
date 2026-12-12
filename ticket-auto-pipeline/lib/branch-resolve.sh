@@ -345,6 +345,9 @@ merge_blocked_reason() {
   local ticket_id="${1:-}"
   local env_autonomy="${AUTONOMY:-}"
   local autonomy
+  # Read the facts once in this shell, so a facts file that cannot be read
+  # is reported once per call, not once per command substitution below.
+  _merge_cf_load "$ticket_id" "$log_file"
   autonomy=$(merge_autonomy_mode "$env_autonomy" "$log_file" "$ticket_id")
   local merge_policy="${MERGE_POLICY:-}"
   if [ -z "$env_autonomy" ] && [ -z "$merge_policy" ] && [ -n "$ticket_id" ]; then
@@ -643,7 +646,7 @@ _merge_ticket_complexity() {
 }
 
 # uat_decide_trigger [--policy <policy>] [--uat-url <url>] [--ticket <TICKET_ID>]
-#                    [--project-dir <dir>] [--merge-pending]
+#                    [--project-dir <dir>] [--merge-pending] [--merge-deferred]
 # Echoes the ticket-flow trigger to fire after a passing PR review:
 #   pr-review-pass-done           (Review → Done)
 #   pr-review-pass-uat            (Review → UAT)
@@ -673,11 +676,21 @@ _merge_ticket_complexity() {
 # marks the ticket reviewed and leaves it in Review. lib/merge-poll.sh fires
 # merge-observed (Review → Done) once it sees the merge. Without the flag an
 # epic child still goes straight to Done.
+#
+# --merge-deferred (control-recorded-facts slice 5, R2-1): this run will not
+# merge, but fleetd will once it has verified the pull request (the reason
+# is only PR_UNVERIFIED); no person is involved. The ticket must not show
+# Done while its PR is open, and must not park in UAT for a person either:
+# pr-review-pass-merge-pending under epic policy and under per-ticket policy
+# with no UAT target (merge-poll.sh fires merge-observed after the merge).
+# Per-ticket with a UAT target is unchanged (pr-review-pass-uat, as with no
+# flag). --merge-pending wins when both are given.
 uat_decide_trigger() {
   local policy=""
   local uat_url=""
   local uat_url_given=false
   local merge_pending=false
+  local merge_deferred=false
   local ticket_id=""
   local project_dir="."
 
@@ -704,6 +717,10 @@ uat_decide_trigger() {
       merge_pending=true
       shift
       ;;
+    --merge-deferred)
+      merge_deferred=true
+      shift
+      ;;
     *)
       echo "uat_decide_trigger: unknown option: $1" >&2
       shift
@@ -722,7 +739,7 @@ uat_decide_trigger() {
   local _uat_required=false
   local _trigger
   if [ "$policy" = "epic" ]; then
-    if $merge_pending; then
+    if $merge_pending || $merge_deferred; then
       _trigger="pr-review-pass-merge-pending"
     else
       _trigger="pr-review-pass-done"
@@ -735,6 +752,8 @@ uat_decide_trigger() {
     if [ -n "$uat_url" ] || $merge_pending; then
       _trigger="pr-review-pass-uat"
       _uat_required=true
+    elif $merge_deferred; then
+      _trigger="pr-review-pass-merge-pending"
     else
       _trigger="pr-review-pass-done"
     fi

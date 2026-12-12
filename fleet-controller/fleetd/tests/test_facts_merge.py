@@ -423,7 +423,7 @@ class DeferredMergeRecorder(_Base):
         self.ticket()
         self.env.gh.answers[PAIR] = _head(BRANCH)
         self.rec._active.discard(TID)          # the run ended
-        result, gh = self.merge()
+        result, _ = self.merge()
         self.assertEqual(result.status, orchestration.SKIPPED)
         self.assertIn('PR_UNVERIFIED', self.text())
         self.assertEqual(self.env.gh.calls, [])
@@ -456,6 +456,79 @@ class DeferredMergeRecorder(_Base):
                 self.rec.index.tickets[TID].next_epoch())
             self.rec.index.tickets[TID].floor_gen = 9
         self.assertEqual(self.rec.epoch_floor(TID), 9)
+
+
+class LedgerFault(_Base):
+    """Slice 5 review R2-3 (design D4): a ledger that faults before fleetd
+    read it once means today's inputs for the merge and the feedback
+    check, with the fault's one notice; "not read yet, no fault" waits; a
+    fault after a read keeps the facts already read."""
+
+    def _unread(self):
+        self.log_path.write_text('\n'.join(self.head + [_pr(12)]
+                                           + _review()) + '\n')
+        self.rec = self.env.recorder()   # never drained: not read
+
+    def test_a_fault_before_the_first_read_is_today_s_inputs(self):
+        self._unread()
+        self.assertFalse(self.rec.faulted_unread())
+        self.rec._fault('LEDGER_UNREADABLE')
+        self.assertTrue(self.rec.faulted_unread())
+        for _ in range(2):
+            result, gh = self.merge(_Gh(base=None, cross=None))
+            self.assertEqual(result.status, orchestration.OK, self.text())
+            self.assertEqual(len(gh.merges()), 1)
+            # The read is the flag-off one: no control fields.
+            self.assertEqual(gh.views()[0][-1], 'headRefName,state')
+        self.assertEqual(self.env.gh.calls, [])
+        # One notice for the fault (the recorder's own), none per merge.
+        self.assertEqual(len(self.env.notices), 1, self.env.notices)
+        self.assertNotIn('PR_UNVERIFIED', self.text())
+
+    def test_not_read_with_no_fault_waits(self):
+        self._unread()
+        result, gh = self.merge()
+        self.assertEqual((result.status, gh.calls),
+                         (orchestration.SKIPPED, []))
+        self.assertIn("PR_UNVERIFIED: PR 12: fleetd's facts are not read "
+                      "yet", self.text())
+        self.assertEqual(self.env.notices, [])
+
+    def test_a_fault_after_a_read_keeps_the_facts(self):
+        self.ticket()
+        self.rec._pr_read = None            # nothing verifies now
+        self.rec._fault('LEDGER_UNREADABLE')
+        self.assertFalse(self.rec.faulted_unread())
+        result, gh = self.merge()
+        self.assertEqual((result.status, gh.merges()),
+                         (orchestration.SKIPPED, []))
+        self.assertIn('|META|pr-auto-merge|skip|PR_UNVERIFIED: PR 12 ',
+                      self.text())
+
+    def test_the_feedback_check_follows_the_same_rule(self):
+        self._unread()
+        self.rec._fault('LEDGER_UNREADABLE')
+        calls = []
+        ctx = {'tid': TID, 'LOG_FILE': str(self.log_path),
+               'control_facts': self.rec}
+        with mock.patch.object(
+                orchestration._router_step, 'pr_feedback_check',
+                side_effect=lambda *a, **k: calls.append(a) or
+                orchestration._router_step.PrFeedback(True, 'STEP_6', '')):
+            result = orchestration.run_pr_feedback_check(
+                {'kind': 'pr_feedback_check'}, ctx, lib_dir=TICKET_AUTO_LIB)
+        self.assertEqual(result.detail, 'STEP_6')
+        self.assertEqual(len(calls), 1)
+
+    def test_no_repository_in_the_log_says_so(self):
+        self.ticket()
+        self.log_path.write_text('\n'.join(
+            line for line in self.text().splitlines()
+            if '|META|pr-created|' not in line) + '\n')
+        result, gh = self.merge()
+        self.assertEqual(result.status, orchestration.SKIPPED)
+        self.assertIn('PR_UNVERIFIED: PR 12: the log names no repository '
+                      'for it, so fleetd cannot verify it', self.text())
 
 # ── the feedback check (D9) ─────────────────────────────────────────────────
 
@@ -723,7 +796,7 @@ class MergePollPairs(unittest.TestCase):
     def test_parity_with_bash_merge_poll_candidates(self):
         """The same runs.jsonl and control file: Python's pairs (from
         runs.jsonl) equal bash `merge_poll_candidates`' under the control
-        rules with every pair in the set."""
+        rules, whatever the set holds."""
         import shutil
         import subprocess
         if shutil.which('jq') is None or shutil.which('bash') is None:
@@ -754,20 +827,25 @@ class MergePollPairs(unittest.TestCase):
         self._write(self.runs, *events)
         self._write(self.obs, copied_closed, copied_old_merged)
         py = sup_mod._merge_poll_control_pairs(self.runs, self.obs)
-        prs = ','.join(f'{t}:{r}:{n}' for t, r, n in py) + \
-            ',P-3:o/a:1,P-7:o/a:1'
         script = TICKET_AUTO_LIB / 'merge-poll.sh'
-        out = subprocess.run(
-            ['bash', '-c', 'source "$1" && merge_poll_candidates "$2"',
-             'x', str(script), str(self.runs)],
-            capture_output=True, text=True, timeout=60, check=True,
-            env={'PATH': __import__('os').environ.get('PATH', ''),
-                 'FLEET_CONTROL_FACTS_DIR': str(self.tmp / 'facts'),
-                 'MERGE_POLL_CONTROL_FILE': str(self.obs),
-                 'MERGE_POLL_CONTROL_PRS': prs})
-        sh = sorted((c['tid'], c['pr']['repo'], c['pr']['pr'])
-                    for c in json.loads(out.stdout))
-        self.assertEqual(sorted(py), sh)
+        every = ','.join(f'{t}:{r}:{n}' for t, r, n in py) + \
+            ',P-3:o/a:1,P-7:o/a:1'
+        # Round 2 (N-a): the same answer with every pair in the set, with
+        # none, and with the runs-only P-4 out of it: a terminal runs.jsonl
+        # record ends a candidate only with its control copy, in or out of
+        # the set.
+        for prs in (every, '', 'P-1:o/a:1,P-5:o/a:1'):
+            out = subprocess.run(
+                ['bash', '-c', 'source "$1" && merge_poll_candidates "$2"',
+                 'x', str(script), str(self.runs)],
+                capture_output=True, text=True, timeout=60, check=True,
+                env={'PATH': __import__('os').environ.get('PATH', ''),
+                     'FLEET_CONTROL_FACTS_DIR': str(self.tmp / 'facts'),
+                     'MERGE_POLL_CONTROL_FILE': str(self.obs),
+                     'MERGE_POLL_CONTROL_PRS': prs})
+            sh = sorted((c['tid'], c['pr']['repo'], c['pr']['pr'])
+                        for c in json.loads(out.stdout))
+            self.assertEqual(sorted(py), sh, prs)
         self.assertEqual(sorted(t for t, _r, _n in py),
                          ['P-1', 'P-4', 'P-5', 'P-6', 'P-8'])
 

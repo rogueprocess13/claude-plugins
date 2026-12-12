@@ -670,6 +670,7 @@ test_merge_rule_control_table_both_bash_paths() {
       _both_paths "$score" "$logmode" "$outcome" "$_PR_CREATED")
     exp="3 3"
     [ "$want" != yes ] || exp="0 0"
+    [ "$want" != 6b-only ] || exp="3 0"
     if [ "$got" != "$exp" ]; then
       echo "  $score req=$req log=$logmode outcome=$outcome control=$cmode/$cclass/$couts/$cprs: want $want, got '$got'" >&2
       ok=0
@@ -681,6 +682,11 @@ test_merge_rule_control_table_both_bash_paths() {
     # A "no" is the rule's (a skip with its reason), never a later block.
     if [ "$want" = no ] && ! grep -q '|PR-REVIEW|merge-decision|done|skipped: .' "$_ws/log"; then
       echo "  no row: pr-merge-gate.sh did not skip with a reason" >&2
+      ok=0
+    fi
+    # In the set, a "no" is the mode, class or outcome rule, never the PR.
+    if [ "$want" = no ] && [ "$cprs" = in ] && grep -q '|PR-REVIEW|merge-decision|done|skipped: pull request not in' "$_ws/log"; then
+      echo "  no row in the set: pr-merge-gate.sh blamed the pull request" >&2
       ok=0
     fi
     if [ "$cprs" != in ] && ! grep -q "|PR-REVIEW|merge-decision|done|skipped: pull request not in fleetd's verified set (PR_UNVERIFIED)" "$_ws/log"; then
@@ -759,6 +765,51 @@ test_pr_other_than_log_checkout_is_unverified() {
   FLEET_CONTROL_FACTS_DIR="$_ws/facts" _pmg
   [ "$_rc" = 0 ] && _merge_called || ok=0
   _teardown
+  [ "$ok" = 1 ]
+}
+
+# B N4/N5: a facts file that cannot be used (a link, mode 000, another
+# version) keeps the pull request out of the set at every bash merge entry
+# point: merge_blocked_reason gives PR_UNVERIFIED with one stderr line (N-b:
+# once per call), and neither pr-merge-gate.sh nor auto-merge.sh merges. The
+# same file, usable, merges.
+test_unusable_facts_file_never_merges() {
+  local ok=1 kind out err got
+  for kind in usable link mode000 v2; do
+    if [ "$kind" = mode000 ] && [ "$(id -u)" = 0 ]; then
+      continue # root reads a mode 000 file
+    fi
+    _setup
+    _facts auto simple Smooth in
+    case "$kind" in
+    link)
+      mv "$_ws/facts/TEST-7.facts" "$_ws/facts/real"
+      ln -s real "$_ws/facts/TEST-7.facts"
+      ;;
+    mode000) chmod 000 "$_ws/facts/TEST-7.facts" ;;
+    v2) sed -i 's/^CONTROL_FACTS_V=1$/CONTROL_FACTS_V=2/' "$_ws/facts/TEST-7.facts" ;;
+    esac
+    err=$(cd "$_ws" && FLEET_CONTROL_FACTS_DIR="$_ws/facts" AUTONOMY=auto MERGE_POLICY="" COMPLEXITY=simple \
+      bash -c 'source "$1/branch-resolve.sh"; merge_blocked_reason --pr acme/app:12 TEST-7' _ "$LIB_DIR" 2>&1 >"$_ws/mbr.out")
+    out=$(cat "$_ws/mbr.out")
+    got=$(FLEET_CONTROL_FACTS_DIR="$_ws/facts" _both_paths simple auto Smooth "$_PR_CREATED")
+    if [ "$kind" = usable ]; then
+      [ -z "$out" ] && [ -z "$err" ] && [ "$got" = "0 0" ] || {
+        echo "  usable facts: reason='$out' err='$err' got='$got'" >&2
+        ok=0
+      }
+    else
+      [ "$out" = "pull request not in fleetd's verified set (PR_UNVERIFIED) requires human merge" ] &&
+        [ "$(grep -c '^control-facts: ' <<<"$err")" = 1 ] && [ "$got" = "3 3" ] &&
+        grep -q '|META|pr-auto-merge|skip|PR_UNVERIFIED: PR 12 ' "$_ws/am.log" &&
+        grep -q "merge-decision|done|skipped: pull request not in fleetd's verified set (PR_UNVERIFIED)" "$_ws/log" || {
+        echo "  $kind facts: reason='$out' err='$err' got='$got'" >&2
+        ok=0
+      }
+    fi
+    chmod 600 "$_ws/facts/TEST-7.facts" 2>/dev/null || true
+    _teardown
+  done
   [ "$ok" = 1 ]
 }
 

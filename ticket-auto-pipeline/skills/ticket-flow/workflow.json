@@ -114,7 +114,7 @@
       "removes": [
         "rejected"
       ],
-      "description": "PR approved on an epic-policy child whose PR waits for a human merge — mark reviewed and stay in Review until merge-observed (GitHub #765)",
+      "description": "PR approved on an epic-policy child whose PR waits for a human merge, or (control facts on) on any ticket whose PR waits for fleetd to verify and merge it — mark reviewed and stay in Review until merge-observed (GitHub #765)",
       "precondition": "must_not_be_epic",
       "verdict_gate": true,
       "emits": { "event": "pr-review-passed-merge-pending", "data": {} }

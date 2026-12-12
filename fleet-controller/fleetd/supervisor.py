@@ -208,6 +208,9 @@ MERGE_POLL_CONTROL_SETTINGS = ('MERGE_POLL_CONTROL_FILE',
 MERGE_DEFER_FIRST_S = 60.0
 MERGE_DEFER_MAX_S = 900.0
 MERGE_DEFER_MAX_AGE_S = 24 * 3600.0
+# Deferred merges tried per main-loop pass (round robin): each try is
+# bounded like the STEP_4_6 merge item, so a pass adds at most this many.
+MERGE_DEFER_PER_PASS = 2
 # Where a ticket with a deferred merge may stand (after its review passed);
 # anywhere else a new run or a review iteration decides its own merge.
 MERGE_DEFER_POSITIONS = ('STEP_5', 'STEP_5_5', 'STEP_6')
@@ -220,6 +223,38 @@ MERGE_DEFER_DEFERRED_LINE = 'META|pr-auto-merge|info|deferred: '
 def _merge_defer_skip_line():
     code = getattr(_orchestration_mod, 'PR_UNVERIFIED', 'PR_UNVERIFIED')
     return f'META|pr-auto-merge|skip|{code}: '
+
+
+def _merge_defer_note_is_deferral(note):
+    """A merge-attempt note that is the PR_UNVERIFIED skip or the
+    `deferred:` line."""
+    line = note.get('line') if isinstance(note, dict) else None
+    return isinstance(line, str) and (
+        line.startswith(MERGE_DEFER_DEFERRED_LINE)
+        or line.startswith(_merge_defer_skip_line()))
+
+
+def _merge_defer_run_first(notes, generation, marked_only=False):
+    """The time (epoch seconds) a deferral of `generation` began: the
+    earliest `deferred:` note of the trailing run of deferral notes of that
+    generation, else (unless `marked_only`) the run's earliest note. None
+    when there is no such note or a time does not parse."""
+    run = []
+    for note in reversed(notes or []):
+        if (not _merge_defer_note_is_deferral(note)
+                or note.get('generation') != generation):
+            break
+        run.append(note)
+    marked = [n for n in run
+              if n['line'].startswith(MERGE_DEFER_DEFERRED_LINE)]
+    pick = marked or ([] if marked_only else run)
+    if not pick:
+        return None
+    try:
+        return float(min(calendar.timegm(time.strptime(
+            n.get('at', ''), '%Y-%m-%dT%H:%M:%SZ')) for n in pick))
+    except (TypeError, ValueError):
+        return None
 
 
 def _one_line_text(text):
@@ -4571,6 +4606,8 @@ class Supervisor:
         # (`_merge_deferred_rebuild`).
         self._merge_deferred = {}
         self._merge_deferred_rebuilt = False
+        # The last ticket a pass tried (round robin over the sorted ids).
+        self._merge_deferred_cursor = ''
         self._facts_gate_retry = {}
         self._facts_switch = None
         self._facts_repos = {}
@@ -7966,7 +8003,13 @@ class Supervisor:
             return
         now = time.time()
         old = self._merge_deferred.get(tid)
+        noted_first = None
         if old is None:
+            # A record replayed after a restart: the deferral of the same
+            # generation may have begun before it (its `deferred:` note).
+            noted_first = self._merge_deferred_noted_first(
+                tid, record.get('generation'))
+        if old is None and noted_first is None:
             _orchestration_mod._append(
                 record.get('log_file', ''),
                 '|' + MERGE_DEFER_DEFERRED_LINE + 'the pull request is not '
@@ -7978,7 +8021,9 @@ class Supervisor:
             'hb_log_file': record.get('hb_log_file', ''),
             'env_file': record.get('env_file', ''),
             'generation': record.get('generation') or 0,
-            'first': old['first'] if old else now,
+            'first': (old['first'] if old else
+                      min(noted_first, now) if noted_first is not None
+                      else now),
             'delay': MERGE_DEFER_FIRST_S,
             'next': now + MERGE_DEFER_FIRST_S,
         }
@@ -8052,30 +8097,52 @@ class Supervisor:
                       f"({type(exc).__name__}: {exc})", file=sys.stderr)
         if not self._merge_deferred:
             return
-        for tid in sorted(self._merge_deferred):
+        # Round robin from the ticket after the last one tried, at most
+        # MERGE_DEFER_PER_PASS tries that reach GitHub or a notice: after a
+        # restart every rebuilt entry is due at once, and the main loop
+        # must not wait for all of them (R2-2).
+        tids = sorted(self._merge_deferred)
+        cursor = getattr(self, '_merge_deferred_cursor', '')
+        start = next((i for i, t in enumerate(tids) if t > cursor), 0)
+        shutdown = getattr(self, '_shutdown_event', None)
+        tried = 0
+        for tid in tids[start:] + tids[:start]:
+            if tried >= MERGE_DEFER_PER_PASS:
+                break
+            if shutdown is not None and shutdown.is_set():
+                break
             entry = self._merge_deferred.get(tid)
             if entry is None or entry['next'] > now:
                 continue
             try:
-                self._merge_deferred_try(tid, entry, now)
+                worked = self._merge_deferred_try(tid, entry, now)
             except Exception as exc:  # noqa: BLE001 - one ticket
                 print(f"fleetd[{os.getpid()}]: {tid} deferred merge not "
                       f"tried ({type(exc).__name__}: {exc})", file=sys.stderr)
                 entry['delay'] = min(entry['delay'] * 2, MERGE_DEFER_MAX_S)
                 entry['next'] = now + entry['delay']
+                worked = True
+            if worked:
+                tried += 1
+                self._merge_deferred_cursor = tid
 
     def _merge_deferred_try(self, tid, entry, now):
-        with self._state_lock:
-            busy = self._merge_deferred_busy_locked(tid)
-        if busy:
-            return
+        """One due entry. True when it reached GitHub or sent a notice
+        (counted against MERGE_DEFER_PER_PASS); False for a busy ticket or
+        a stale drop. The age is checked before the busy check, so a ticket
+        that stays busy still ages out."""
         stale = self._merge_deferred_stale(tid, entry)
         if stale:
             self._merge_deferred.pop(tid, None)
             print(f"fleetd[{os.getpid()}]: {tid} deferred merge dropped "
                   f"({stale})", file=sys.stderr)
-            return
-        if now - entry['first'] >= MERGE_DEFER_MAX_AGE_S:
+            return False
+        if now - entry['first'] < MERGE_DEFER_MAX_AGE_S:
+            with self._state_lock:
+                busy = self._merge_deferred_busy_locked(tid)
+            if busy:
+                return False
+        else:
             self._merge_deferred.pop(tid, None)
             hours = int(MERGE_DEFER_MAX_AGE_S // 3600)
             _orchestration_mod._append(
@@ -8088,22 +8155,26 @@ class Supervisor:
             print(f"fleetd[{os.getpid()}]: {tid} deferred merge given up "
                   f"after {hours}h (pull request never verified)",
                   file=sys.stderr)
+            last = entry.get('last') or ''
             self._notify_control(
                 tid, f'{tid}: the pull request was never verified by fleetd '
                      f'in {hours}h, so fleetd did not merge it. The merge is '
-                     f'left for a person.')
-            return
+                     f'left for a person.'
+                     + (f' Last answer: {_one_line_text(last)}.' if last
+                        else ''))
+            return True
         ctx = self._post_dispatch_ctx(tid, entry)
         ctx['superseded'] = lambda: self._merge_deferred_stale(tid, entry)
         ctx['merge_retry'] = True
         result = _orchestration_mod.run_auto_merge({'kind': 'auto_merge'},
                                                    ctx)
         if self._merge_deferred.get(tid) is not entry:
-            return
+            return True
         if self._merge_deferred_skip(result):
             entry['delay'] = min(entry['delay'] * 2, MERGE_DEFER_MAX_S)
             entry['next'] = now + entry['delay']
-            return
+            entry['last'] = str(result.detail or '')
+            return True
         self._merge_deferred.pop(tid, None)
         print(f"fleetd[{os.getpid()}]: {tid} deferred merge: "
               f"{result.status} ({result.detail})", file=sys.stderr)
@@ -8115,6 +8186,19 @@ class Supervisor:
                 tid, f'{tid}: fleetd did not merge the pull request after '
                      f'waiting to verify it ({_one_line_text(result.detail)}). '
                      f'The merge is left for a person.')
+        return True
+
+    def _merge_deferred_noted_first(self, tid, generation):
+        """When the noted deferral of `generation` began (its earliest
+        `deferred:` note in the trailing run), or None."""
+        if not (isinstance(generation, int)
+                and not isinstance(generation, bool)):
+            return None
+        try:
+            notes = self._facts.line_notes(tid, _control_lines.MERGE_ATTEMPT)
+        except Exception:  # noqa: BLE001 - none known
+            return None
+        return _merge_defer_run_first(notes, generation, marked_only=True)
 
     @staticmethod
     def _merge_deferred_gen(value):
@@ -8161,12 +8245,7 @@ class Supervisor:
     def _merge_deferred_from_notes(self, tid, notes):
         """The entry the notes describe, or None (see
         `_merge_deferred_rebuild`)."""
-        def deferral(note):
-            line = note.get('line') if isinstance(note, dict) else None
-            return isinstance(line, str) and (
-                line.startswith(MERGE_DEFER_DEFERRED_LINE)
-                or line.startswith(_merge_defer_skip_line()))
-        if not notes or not deferral(notes[-1]):
+        if not notes or not _merge_defer_note_is_deferral(notes[-1]):
             return None
         generation = notes[-1].get('generation')
         if not (isinstance(generation, int)
@@ -8175,18 +8254,8 @@ class Supervisor:
         floor = self._facts.epoch_floor(tid)
         if floor is not None and generation <= floor:
             return None
-        run = []
-        for note in reversed(notes):
-            if not deferral(note) or note.get('generation') != generation:
-                break
-            run.append(note)
-        marked = [n for n in run
-                  if n['line'].startswith(MERGE_DEFER_DEFERRED_LINE)]
-        try:
-            first = min(calendar.timegm(time.strptime(
-                n.get('at', ''), '%Y-%m-%dT%H:%M:%SZ'))
-                for n in (marked or run))
-        except (TypeError, ValueError):
+        first = _merge_defer_run_first(notes, generation)
+        if first is None:
             return None
         log_file = str(_pipeline_log_path(self._state_dir, tid))
         env_file = ''

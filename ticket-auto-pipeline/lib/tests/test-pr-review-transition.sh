@@ -260,7 +260,7 @@ test_simple_ticket_unchanged_by_recorded_mode() {
   [ "$ok" = 1 ]
 }
 
-# ── control facts (control-recorded-facts slice 5, M1/S6) ──────────────────
+# ── control facts (control-recorded-facts slice 5, M1/S6, R2-1) ────────────
 
 # _cf <prs> — fleetd's facts file for TEST-7 under $_ws/facts.
 _cf() {
@@ -268,35 +268,62 @@ _cf() {
   printf 'CONTROL_FACTS_V=1\nCONTROL_FACTS_STATE=ok\nCONTROL_MODE=auto\nCONTROL_PRS=%s\n' "$1" >"$_ws/facts/TEST-7.facts"
 }
 _PRT_PR12='2026-10-01T00:00:00Z|META|pr-created|info|{"pr":12,"url":"https://github.com/acme/app/pull/12","repo":"acme/app"}'
-_PRT_DEFERRED="|META|uat-decision|info|trigger=pr-review-pass-done; merge deferred to fleetd: pull request not in fleetd's verified set (PR_UNVERIFIED) requires human merge"
+_PRT_UNVERIFIED="pull request not in fleetd's verified set (PR_UNVERIFIED) requires human merge"
+# _deferred_is <trigger> — the decision line for a deferral with that trigger.
+_deferred_is() {
+  grep -qF "|META|uat-decision|info|trigger=$1; merge deferred to fleetd: $_PRT_UNVERIFIED" "$_ws/log" &&
+    ! grep -q 'merge pending:' "$_ws/log"
+}
+# _cf_case <checkout-pr> <prs> <env...> -- <args...> — a log naming acme/app
+# PR 12 and checkout <checkout-pr>, facts listing <prs>, then _prt.
+_cf_case() {
+  local checkout="$1" prs="$2"
+  shift 2
+  _setup
+  printf '%s\n' "$_PRT_PR12" "2026-10-01T00:00:02Z|PR-REVIEW|checkout-pr|done|$checkout" >>"$_ws/log"
+  _cf "$prs"
+  _prt FLEET_CONTROL_FACTS_DIR="$_ws/facts" AUTONOMY=auto COMPLEXITY=simple "$@"
+}
 
-# M1: a pull request fleetd has not verified yet (auto, per-ticket, no UAT
-# URL) is a deferral to fleetd's merge, never a person's UAT stop: the
-# trigger is the flag-off one, and the log says why.
+# M1/R2-1: a pull request fleetd has not verified yet is a deferral to
+# fleetd's merge, never a person's stop and never Done with the PR open:
+# epic policy and per-ticket with no UAT URL stay in Review
+# (pr-review-pass-merge-pending; merge-poll.sh closes it after the merge);
+# per-ticket with a UAT URL is the flag-off trigger (UAT).
 test_control_unverified_pr_is_deferred_not_pending() {
   local ok=1
-  _setup
-  printf '%s\n' "$_PRT_PR12" '2026-10-01T00:00:02Z|PR-REVIEW|checkout-pr|done|12' >>"$_ws/log"
-  _cf "acme/app:99"
-  _prt FLEET_CONTROL_FACTS_DIR="$_ws/facts" UAT_POLICY=per-ticket AUTONOMY=auto COMPLEXITY=simple -- --verdict pass
-  [ "$_rc" = 0 ] && _flow_once pr-review-pass-done && grep -qF "$_PRT_DEFERRED" "$_ws/log" &&
-    ! grep -q 'merge pending:' "$_ws/log" && grep -q '|META|uat-policy|info|per-ticket$' "$_ws/log" || ok=0
+  _cf_case 12 acme/app:99 UAT_POLICY=per-ticket -- --verdict pass
+  [ "$_rc" = 0 ] && _flow_once pr-review-pass-merge-pending && _deferred_is pr-review-pass-merge-pending &&
+    grep -q '|META|uat-policy|info|per-ticket$' "$_ws/log" || ok=0
+  _teardown
+  _cf_case 12 acme/app:99 UAT_POLICY=epic -- --verdict pass
+  [ "$_rc" = 0 ] && _flow_once pr-review-pass-merge-pending && _deferred_is pr-review-pass-merge-pending &&
+    grep -q '|META|uat-policy|info|epic$' "$_ws/log" || ok=0
+  _teardown
+  _cf_case 12 acme/app:99 UAT_POLICY=epic UAT_URL=https://uat.example.com -- --verdict pass
+  [ "$_rc" = 0 ] && _flow_once pr-review-pass-merge-pending && _deferred_is pr-review-pass-merge-pending || ok=0
+  _teardown
+  _cf_case 12 acme/app:99 UAT_POLICY=per-ticket UAT_URL=https://uat.example.com -- --verdict pass
+  [ "$_rc" = 0 ] && _flow_once pr-review-pass-uat && _deferred_is pr-review-pass-uat || ok=0
   _teardown
   # The same pull request verified: Done and no decision line.
-  _setup
-  printf '%s\n' "$_PRT_PR12" '2026-10-01T00:00:02Z|PR-REVIEW|checkout-pr|done|12' >>"$_ws/log"
-  _cf "acme/app:12"
-  _prt FLEET_CONTROL_FACTS_DIR="$_ws/facts" UAT_POLICY=per-ticket AUTONOMY=auto COMPLEXITY=simple -- --verdict pass
+  _cf_case 12 acme/app:12 UAT_POLICY=per-ticket -- --verdict pass
   [ "$_rc" = 0 ] && _flow_once pr-review-pass-done && ! grep -q 'uat-decision' "$_ws/log" || ok=0
   _teardown
   # A real block next to an unverified pull request is still merge pending.
-  _setup
-  printf '%s\n' "$_PRT_PR12" '2026-10-01T00:00:02Z|PR-REVIEW|checkout-pr|done|12' >>"$_ws/log"
-  _cf "acme/app:99"
-  _prt FLEET_CONTROL_FACTS_DIR="$_ws/facts" UAT_POLICY=per-ticket AUTONOMY=manual COMPLEXITY=simple -- --verdict pass
+  _cf_case 12 acme/app:99 UAT_POLICY=per-ticket AUTONOMY=manual -- --verdict pass
   [ "$_rc" = 0 ] && _flow_once pr-review-pass-uat && grep -q 'merge pending: pipeline autonomy=manual' "$_ws/log" ||
     ok=0
   _teardown
+  # Flag off, the same inputs: Done (per-ticket) and Done (epic), no line.
+  local pol
+  for pol in per-ticket epic; do
+    _setup
+    printf '%s\n' "$_PRT_PR12" '2026-10-01T00:00:02Z|PR-REVIEW|checkout-pr|done|12' >>"$_ws/log"
+    _prt UAT_POLICY=$pol AUTONOMY=auto COMPLEXITY=simple -- --verdict pass
+    [ "$_rc" = 0 ] && _flow_once pr-review-pass-done && ! grep -q 'uat-decision' "$_ws/log" || ok=0
+    _teardown
+  done
   [ "$ok" = 1 ]
 }
 
@@ -305,18 +332,10 @@ test_control_unverified_pr_is_deferred_not_pending() {
 # the log's own pair, verified, is Done with no decision line.
 test_control_pr_other_than_log_checkout_is_deferred() {
   local ok=1
-  _setup
-  printf '%s\n' "$_PRT_PR12" '2026-10-01T00:00:02Z|PR-REVIEW|checkout-pr|done|13' >>"$_ws/log"
-  _cf "acme/app:12,acme/app:13"
-  _prt FLEET_CONTROL_FACTS_DIR="$_ws/facts" UAT_POLICY=per-ticket AUTONOMY=auto COMPLEXITY=simple -- \
-    --pr acme/app:12 --verdict pass
-  [ "$_rc" = 0 ] && _flow_once pr-review-pass-done && grep -qF "$_PRT_DEFERRED" "$_ws/log" || ok=0
+  _cf_case 13 acme/app:12,acme/app:13 UAT_POLICY=per-ticket -- --pr acme/app:12 --verdict pass
+  [ "$_rc" = 0 ] && _flow_once pr-review-pass-merge-pending && _deferred_is pr-review-pass-merge-pending || ok=0
   _teardown
-  _setup
-  printf '%s\n' "$_PRT_PR12" '2026-10-01T00:00:02Z|PR-REVIEW|checkout-pr|done|12' >>"$_ws/log"
-  _cf "acme/app:12"
-  _prt FLEET_CONTROL_FACTS_DIR="$_ws/facts" UAT_POLICY=per-ticket AUTONOMY=auto COMPLEXITY=simple -- \
-    --pr acme/app:12 --verdict pass
+  _cf_case 12 acme/app:12 UAT_POLICY=per-ticket -- --pr acme/app:12 --verdict pass
   [ "$_rc" = 0 ] && _flow_once pr-review-pass-done && ! grep -q 'uat-decision' "$_ws/log" || ok=0
   _teardown
   # Flag off: --pr changes nothing, no decision line.
@@ -325,10 +344,14 @@ test_control_pr_other_than_log_checkout_is_deferred() {
   _prt UAT_POLICY=per-ticket AUTONOMY=auto COMPLEXITY=simple -- --pr acme/app:12 --verdict pass
   [ "$_rc" = 0 ] && _flow_once pr-review-pass-done && ! grep -q 'uat-decision' "$_ws/log" || ok=0
   _teardown
-  # A placeholder --pr is ignored (the log's pair is judged).
-  _setup
-  _prt UAT_POLICY=per-ticket AUTONOMY=auto COMPLEXITY=simple -- --pr '{REPO}:{PR}' --verdict pass
-  [ "$_rc" = 0 ] && _flow_once pr-review-pass-done || ok=0
+  # A placeholder --pr is ignored, so the log's pair is judged (flag on): a
+  # verified log pair is Done, where a placeholder taken as a pair would
+  # differ from the log's and defer.
+  _cf_case 12 acme/app:12 UAT_POLICY=per-ticket -- --pr '{REPO}:{PR}' --verdict pass
+  [ "$_rc" = 0 ] && _flow_once pr-review-pass-done && ! grep -q 'uat-decision' "$_ws/log" || ok=0
+  _teardown
+  _cf_case 12 acme/app:12 UAT_POLICY=per-ticket -- --pr '{owner}/{repo}:{number}' --verdict pass
+  [ "$_rc" = 0 ] && _flow_once pr-review-pass-done && ! grep -q 'uat-decision' "$_ws/log" || ok=0
   _teardown
   [ "$ok" = 1 ]
 }

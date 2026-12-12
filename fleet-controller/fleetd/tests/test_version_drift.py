@@ -496,7 +496,13 @@ class RunLoopTest(_Base):
             fake = mock.Mock()
             fake.exit_code = code
             fake.run_observe.side_effect = lambda: order.append('loop done')
-            with mock.patch.object(main_mod, 'Supervisor', return_value=fake), \
+            # With FLEET_CONTROL_FACTS exported, main() runs a gate this test
+            # is not about: the flag is unset here (review-5 N-e).
+            env = {k: v for k, v in os.environ.items()
+                   if k not in ('FLEET_CONTROL_FACTS',
+                                'FLEET_CONTROL_FACTS_DIR')}
+            with mock.patch.dict(os.environ, env, clear=True), \
+                    mock.patch.object(main_mod, 'Supervisor', return_value=fake), \
                     mock.patch.object(main_mod, '_run_startup_env_check'), \
                     mock.patch.object(main_mod, '_run_phase_dispatch_gate'), \
                     mock.patch.object(sys, 'argv', ['fleetd']):

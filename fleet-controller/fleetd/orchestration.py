@@ -784,7 +784,7 @@ def gather_merge_inputs(ctx, lib_dir=None):
     ticket_branch = _recorded_ticket_branch(log_file)
     sources['ticket_branch'] = 'log' if ticket_branch else 'missing'
     control = None
-    recorder = ctx.get('control_facts')
+    recorder = control_recorder(ctx)
     if recorder is not None:
         # FLEET_CONTROL_FACTS on (slice 5, D9): each input is the stricter
         # of fleetd's own record and today's source, and the branch the
@@ -863,6 +863,22 @@ def _control_merge_inputs(recorder, tid, requested, mode, complexity,
              'integration': str(branch.get('integration') or ''),
              'base': str(branch.get('base') or ''),
              'epoch_since': since if isinstance(since, str) else ''})
+
+
+def control_recorder(ctx):
+    """The recorder a merge entry point judges by, or None for today's
+    inputs: None with the flag off, and None when the ledger faulted before
+    fleetd read it once (D4; slice 5 review R2-3). A recorder that cannot
+    answer the question is kept (the stricter reading)."""
+    recorder = (ctx or {}).get('control_facts')
+    if recorder is None:
+        return None
+    try:
+        if recorder.faulted_unread() is True:
+            return None
+    except Exception:  # noqa: BLE001 - unknown: keep the control facts
+        pass
+    return recorder
 
 
 def _note_generation(ctx):
@@ -1137,7 +1153,11 @@ def run_auto_merge(item, ctx, lib_dir=None, timeout=120):
             # fleetd's own read found it closed (a bracket pair stays
             # unsettled for a reopen): no merge, and nothing to wait for.
             code = 'PR_CLOSED'
-        if code != PR_VERIFIED:
+        if code == PR_UNVERIFIED and not inputs.repo:
+            decision = _skip(code, f'PR {inputs.pr_raw}: the log names no '
+                                   f'repository for it, so fleetd cannot '
+                                   f'verify it; the merge waits')
+        elif code != PR_VERIFIED:
             decision = _skip(code, f'PR {inputs.pr_raw} '
                                    f'{PR_CONTROL_REASONS.get(code, code)}')
         elif found is not None and str(
@@ -1225,7 +1245,7 @@ def run_pr_feedback_check(item, ctx, lib_dir=None, timeout=None):
     subcommand is `UNAVAILABLE`, never a route (design D14).
     """
     kind = 'pr_feedback_check'
-    recorder = ctx.get('control_facts')
+    recorder = control_recorder(ctx)
     if recorder is not None:
         # FLEET_CONTROL_FACTS on (slice 5, D9): a pull request fleetd has
         # not verified is never read as merged or closed (STEP_6), nor as a

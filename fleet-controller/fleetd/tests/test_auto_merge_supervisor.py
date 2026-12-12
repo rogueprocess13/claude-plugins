@@ -1342,6 +1342,101 @@ class DeferredMergeTest(_Base):
         self.assertEqual(self.sup._merge_deferred, {})
         self.assertFalse(self.sup._merge_deferred_rebuilt)
 
+    # ── round 2 (R2-2 and nits) ─────────────────────────────────────────────
+
+    def _due(self, tids):
+        for tid in tids:
+            self.sup._merge_deferred[tid] = {
+                'log_file': str(self.log_file), 'hb_log_file': '',
+                'env_file': str(self.env_file), 'generation': 1,
+                'first': time.time(), 'delay': 60.0, 'next': 0.0}
+
+    def test_a_pass_tries_at_most_two_round_robin(self):
+        tids = ['TEST-1', 'TEST-2', 'TEST-3', 'TEST-4', 'TEST-5']
+        self._due(tids)
+        tried = []
+        with mock.patch.object(self.sup, '_merge_deferred_try',
+                               side_effect=lambda t, e, n:
+                               tried.append(t) or True):
+            for _ in range(3):
+                self.sup._merge_deferred_pass(now=time.time())
+        self.assertEqual(sup_mod.MERGE_DEFER_PER_PASS, 2)
+        self.assertEqual(tried, ['TEST-1', 'TEST-2', 'TEST-3', 'TEST-4',
+                                 'TEST-5', 'TEST-1'])
+
+    def test_a_busy_or_stale_entry_does_not_use_a_slot(self):
+        self._due(['TEST-1', 'TEST-2', 'TEST-3'])
+        seen = []
+        with mock.patch.object(self.sup, '_merge_deferred_try',
+                               side_effect=lambda t, e, n:
+                               seen.append(t) or t != 'TEST-1'):
+            self.sup._merge_deferred_pass(now=time.time())
+        self.assertEqual(seen, ['TEST-1', 'TEST-2', 'TEST-3'])
+
+    def test_a_shutdown_stops_the_pass(self):
+        self._due(['TEST-1', 'TEST-2'])
+        tried = []
+
+        def _try(tid, entry, now):
+            tried.append(tid)
+            self.sup._shutdown_event.set()
+            return True
+        with mock.patch.object(self.sup, '_merge_deferred_try',
+                               side_effect=_try):
+            self.sup._merge_deferred_pass(now=time.time())
+        self.assertEqual(tried, ['TEST-1'])
+
+    def test_a_ticket_busy_for_good_still_ages_out(self):
+        self._reap()
+        self.sup._merge_deferred[TID]['first'] -= (
+            sup_mod.MERGE_DEFER_MAX_AGE_S)
+        posted = []
+        with mock.patch.object(self.sup._children, 'get',
+                               return_value={'pid': 1}), \
+                mock.patch.object(self.sup, '_notify_control',
+                                  lambda t, x: posted.append((t, x))):
+            self.sup._merge_deferred_pass(now=self._later(1))
+        self.assertEqual(len(posted), 1)
+        self.assertNotIn(TID, self.sup._merge_deferred)
+
+    def test_the_last_answer_is_in_the_notice(self):
+        self._reap()
+        self.sup._merge_deferred_pass(now=self._later(1))   # still waits
+        entry = self.sup._merge_deferred[TID]
+        self.assertTrue(entry['last'].startswith('PR_UNVERIFIED: '))
+        entry['last'] = ('PR_UNVERIFIED: PR 12: the log names no repository '
+                         'for it, so fleetd cannot verify it; the merge waits')
+        entry['first'] -= sup_mod.MERGE_DEFER_MAX_AGE_S
+        posted = []
+        with mock.patch.object(self.sup, '_notify_control',
+                               lambda t, x: posted.append((t, x))):
+            self.sup._merge_deferred_pass(now=self._later(1))
+        self.assertIn('Last answer: PR_UNVERIFIED: PR 12: the log names no '
+                      'repository for it', posted[0][1])
+
+    def test_a_replayed_record_keeps_the_noted_start(self):
+        self._reap()
+        old = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(
+            time.time() - 5 * 3600))
+        for note in self._merge_notes():
+            note['at'] = old
+        self._restart()
+        record = {'log_file': str(self.log_file), 'hb_log_file': '',
+                  'env_file': str(self.env_file), 'generation': 1}
+        # The replayed merge writes its skip again, then the result lands.
+        self.facts.line_written(TID, 'merge-attempt',
+                                'META|pr-auto-merge|skip|PR_UNVERIFIED: x',
+                                {'generation': 1})
+        self.sup._merge_deferred_note(TID, record, [orchestration.StepResult(
+            'auto_merge', orchestration.SKIPPED, 'PR_UNVERIFIED: x', False,
+            None)])
+        entry = self.sup._merge_deferred[TID]
+        self.assertEqual(time.strftime('%Y-%m-%dT%H:%M:%SZ',
+                                       time.gmtime(entry['first'])), old)
+        # No second `deferred:` line for the same deferral.
+        self.assertEqual(self._log().count('|META|pr-auto-merge|info|'
+                                           'deferred: '), 1)
+
     def test_flag_off_never_defers(self):
         self.sup._facts = None
         real_ctx = self.sup._post_dispatch_ctx

@@ -643,10 +643,16 @@ The post-merge review of slice 5 (`openspec/changes/control-recorded-facts/revie
 found flag-on defects only. With the setting off nothing below changes.
 
 - **`PR_UNVERIFIED` is a deferral, never a person's stop** (M1, M3). Step
-  6a (`pr-review-transition.sh`) treats a reason that is only
-  `PR_UNVERIFIED` as no pending merge: the trigger is the one the setting
-  off would give, with the line `META|uat-decision|info|trigger=<t>; merge
-  deferred to fleetd: <reason>`. Step 6b skips the merge with its log line
+  6a (`pr-review-transition.sh`) keeps a ticket whose only reason is
+  `PR_UNVERIFIED` in Review (`uat_decide_trigger --merge-deferred`):
+  `pr-review-pass-merge-pending` under UAT Policy `epic` and for a
+  per-ticket ticket with no UAT URL, so the ticket is not Done (and its
+  `blocked-by` dependents are not released) before its pull request is
+  merged; merge-poll fires `merge-observed` once fleetd has merged it, with
+  no person involved. A per-ticket ticket with a UAT URL goes to UAT as with
+  the setting off (it reaches UAT before fleetd's merge, and nothing stops
+  a `uat-pass` before the merge). The line is
+  `META|uat-decision|info|trigger=<t>; merge deferred to fleetd: <reason>`. Step 6b skips the merge with its log line
   and posts no PR comment (M2). fleetd's STEP_4_6 merge then retries: a
   skip with `PR_UNVERIFIED` (not in the set, facts not read yet, or a read
   whose result was dropped because the ticket ended or its epoch changed
@@ -658,7 +664,24 @@ found flag-on defects only. With the setting off nothing below changes.
   a fence, stop pin or cancel. After 24 hours fleetd writes one
   `META|pr-auto-merge|warn|left for a person …` line and sends one notice.
   A retry that ends in another skip or a failed merge call also sends one
-  notice, so a deferral ends in a merge, a supersede or a notice. A retry of
+  notice. A deferral ends in a merge, a notice (24 h, or a retry that ends
+  in another skip or a failed merge), or a drop when the ticket was
+  superseded (fence, stop pin, cancel, or a new run or review iteration by
+  stored position); a drop writes one stderr line and no notice. fleetd
+  tries at most two deferred merges per main-loop pass, round robin, and
+  checks for shutdown before each. The 24 h age is checked before the busy
+  check, so a ticket that stays busy still ages out; a replayed STEP_4_6
+  record keeps the first deferral time its notes hold. With no repository
+  in the log the skip says so, and the 24 h notice ends with the last
+  answer.
+- **A ledger fault before the first read** (design D4, as at the gate). A
+  ledger that faults before fleetd has read it once (for example
+  `LEDGER_BUSY`, or an unreadable ledger) means today's inputs for the merge
+  and the feedback check: the merge rule runs as with the setting off, with
+  no check of fleetd's pull-request set, and the fault's one notice says so
+  (`Recorder.faulted_unread`, `orchestration.control_recorder`). Before the
+  first read with no fault the merge waits (a deferral, tried again). A
+  fault after a read keeps the facts fleetd read. A retry of
   an ended ticket may read GitHub (as merge-poll does); an entry is dropped
   when the stored position is not STEP_5, STEP_5_5 or STEP_6 (a new run
   decides its own merge). A restart rebuilds the set once the ledger is
@@ -708,7 +731,11 @@ found flag-on defects only. With the setting off nothing below changes.
   fleetd can verify its pair, which needs the control branch record (in
   practice a run with the setting on) and a merge in the current epoch. A
   ticket from before the flip is skipped with one stderr line until its run
-  is 14 days old, is then recorded `stale`, and a person closes it.
+  is 14 days old, is then recorded `stale`, and a person closes it. A
+  `runs.jsonl` terminal record with no control copy ends no candidate, in
+  or out of the set, so the first sweep after the flip writes one `stale`
+  record per older ticket whose run ended more than 14 days ago (no `gh`
+  call, nothing closed).
 
 ## approve.sh and the switch file
 

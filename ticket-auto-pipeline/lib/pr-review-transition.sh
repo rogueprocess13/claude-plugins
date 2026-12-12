@@ -24,9 +24,12 @@
 #          so both steps judge one pull request (control facts on: a pair
 #          that differs from the log's is PR_UNVERIFIED). Without it the
 #          log's checkout-pr pair is judged.
-#          Control facts on, a reason that is only PR_UNVERIFIED is not
-#          merge pending: fleetd's own merge (STEP_4_6) decides once it has
-#          verified the pull request, so the trigger is the flag-off one.
+#          Control facts on, a reason that is only PR_UNVERIFIED is a
+#          deferral to fleetd's own merge (STEP_4_6), never a person's stop:
+#          uat_decide_trigger --merge-deferred keeps the ticket in Review
+#          (pr-review-pass-merge-pending; merge-poll.sh fires merge-observed
+#          after fleetd merges), except per-ticket with a UAT target, which
+#          stays pr-review-pass-uat as with the flag off.
 # flow-run.sh is called exactly once.
 #
 # Environment: UAT_POLICY / AUTONOMY / MERGE_POLICY as the ticket env file
@@ -116,6 +119,7 @@ else
     _prt_reason=""
   fi
   [ -z "$_prt_reason" ] || _prt_pending=(--merge-pending)
+  [ -z "$_prt_deferred" ] || _prt_pending=(--merge-deferred)
 
   _prt_trigger=$(uat_decide_trigger --policy "$_prt_policy" "${_prt_pending[@]}")
 

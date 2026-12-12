@@ -645,9 +645,12 @@ test_control_runs_only_merge_record_stays_candidate() {
   [ "$(merge_poll_candidates "$_ws/logs/runs.jsonl")" = "[]" ] || ok=0
   _ctl_on "EPC-13:acme/repo:7:2026-09-01T00:00:00Z"
   merge_poll_candidates "$_ws/logs/runs.jsonl" | jq -e 'length == 1 and .[0].tid == "EPC-13"' >/dev/null || ok=0
-  # Another pair's set entry does not revive it.
-  MERGE_POLL_CONTROL_PRS="EPC-13:acme/repo:8" merge_poll_candidates "$_ws/logs/runs.jsonl" | jq -e 'length == 0' >/dev/null || ok=0
+  # Out of the set (round 2, N-a): still a candidate, as in fleetd's
+  # _merge_poll_control_pairs; the sweep skips it without a gh call.
+  MERGE_POLL_CONTROL_PRS="EPC-13:acme/repo:8" merge_poll_candidates "$_ws/logs/runs.jsonl" | jq -e 'length == 1 and .[0].tid == "EPC-13"' >/dev/null || ok=0
   _gh_logged MERGED
+  MERGE_POLL_CONTROL_PRS="EPC-13:acme/repo:8" _sweep 2>/dev/null
+  [ ! -s "$_ws/gh.calls" ] && [ "$(_stage EPC-13)" = "Review" ] || ok=0
   _sweep
   [ "$(_stage EPC-13)" = "Done" ] || ok=0
   [ "$(merge_poll_candidates "$_ws/logs/runs.jsonl")" = "[]" ] || ok=0
@@ -675,6 +678,32 @@ test_control_out_of_set_past_age_written_stale() {
   jq -e 'select(.kind == "merge" and .tid == "EPC-14" and .state == "stale")' "$_ws/logs/runs.jsonl" >/dev/null || ok=0
   [ "$(merge_poll_candidates "$_ws/logs/runs.jsonl")" = "[]" ] || ok=0
   [ "$(_stage EPC-14)" = "Review" ] || ok=0
+  _ctl_off
+  _close_teardown
+  [ "$ok" = 1 ]
+}
+
+# Round 2: a per-ticket ticket (no epic) that Step 6a left in Review with
+# `reviewed` (pr-review-pass-merge-pending, its merge left to a person) is
+# closed by a verified merge in its current epoch, exactly as an epic child.
+test_control_per_ticket_merge_pending_closed() {
+  _setup
+  _close_setup
+  local ok=1 recent_ts
+  recent_ts=$(date -u -d "1 hour ago" +%Y-%m-%dT%H:%M:%SZ)
+  _flow PTK-1 implement-complete
+  _flow PTK-1 pr-review-pass-merge-pending
+  {
+    echo '2026-01-01T00:00:00Z|META|branch-context|info|base=develop;integration=;source=default;ticket=feat/y;uat-policy=per-ticket;merge-policy='
+    echo '2026-01-01T00:00:01Z|META|pr-created|info|{"pr":7,"url":"https://github.com/acme/repo/pull/7","repo":"acme/repo"}'
+    echo '2026-01-01T00:00:09Z|META|outcome|info|completed: STEP_6'
+  } >"$_ws/logs/PTK-1-pipeline.log"
+  echo "{\"kind\":\"run\",\"tid\":\"PTK-1\",\"run_id\":\"r-PTK-1\",\"ended_at\":\"$recent_ts\",\"pr\":{\"pr\":7,\"url\":\"https://x\",\"repo\":\"acme/repo\"},\"observed_at\":\"$recent_ts\"}" >>"$_ws/logs/runs.jsonl"
+  [ "$(_stage PTK-1)" = "Review" ] || ok=0
+  _gh_logged MERGED develop
+  _ctl_on "PTK-1:acme/repo:7:2026-09-01T00:00:00Z"
+  _sweep
+  [ "$(_stage PTK-1)" = "Done" ] && [ "$(_n_event PTK-1 merge-observed)" = 1 ] || ok=0
   _ctl_off
   _close_teardown
   [ "$ok" = 1 ]
@@ -708,7 +737,8 @@ for fn in \
   test_control_merge_before_epoch_closes_nothing \
   test_control_append_failure_is_retried \
   test_control_runs_only_merge_record_stays_candidate \
-  test_control_out_of_set_past_age_written_stale; do
+  test_control_out_of_set_past_age_written_stale \
+  test_control_per_ticket_merge_pending_closed; do
   [ -z "$FILTER" ] || [[ "$fn" == *"$FILTER"* ]] || continue
   _run "$fn" "$fn"
 done
