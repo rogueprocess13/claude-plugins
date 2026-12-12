@@ -98,6 +98,22 @@
 #     stderr line); no fleet-controller, no python3 or no ledger directory:
 #     nothing printed. The approval in the manifest stands either way, and
 #     the gate's rule is unchanged.
+#   - open questions (slice 4b, design D3): terminal_decision.py questions
+#     lists the open [needs-human] questions fleetd counts (key prefix and
+#     text, marked "no longer an open bullet in notes.md" when no open
+#     bullet carries it) above the question. A fresh approval's decision
+#     carries those prefixes (--questions/--expect-keys) and writes
+#     questions_ack {at, keys} into the manifest. On a ticket already
+#     approved for this plan, when the facts file's CONTROL_OPEN_UNRELEASED
+#     or the manifest's questions_unreleased is above 0, it does not stop at
+#     "already approved": it shows the questions, asks the usual question
+#     (the ticket id), records a question-release decision (plan-approval
+#     --release) and always questions_ack, with no flow.sh trigger and no
+#     second human-approved event (#767). An empty list writes an empty
+#     questions_ack (clears the gate's count) without asking. A list that
+#     changed while on screen records no decision and no questions_ack.
+#     Output `questions_released=<n>` (the prefixes acknowledged) when the
+#     step ran. A list that cannot be read releases nothing (one line).
 # Not a security boundary: fleetd, its workers and the person are one Linux
 # user.
 #
@@ -443,16 +459,37 @@ _reading_lines() {
   return 0
 }
 
+# The facts directory name is control_state's `facts` kind (ticket-facts);
+# test_facts_consumers.py holds the two equal.
+CF_FACTS_KIND_DIR="ticket-facts"
+
+# ── Open questions (control-recorded-facts slice 4b, design D3) ─────────────
+# Only with a live switch. CF_QNEED: fleetd's facts file counts open
+# [needs-human] questions no person has released (CONTROL_OPEN_UNRELEASED),
+# or the gate wrote questions_unreleased into the manifest when it held on
+# them. On a ticket already approved that is not "nothing to do": this run
+# shows the questions and records their release (CF_RELEASE) instead of
+# stopping at "already approved".
+CF_QNEED="false"
+CF_RELEASE="false"
+if [ "$CF_LIVE" = "true" ]; then
+  if FLEET_CONTROL_FACTS_DIR="$CF_ROOT/$CF_FACTS_KIND_DIR" control_facts_load "$TICKET_ID" 2>/dev/null &&
+    [[ "${CONTROL_OPEN_UNRELEASED:-}" =~ ^[0-9]+$ ]] && [ "$CONTROL_OPEN_UNRELEASED" -gt 0 ]; then
+    CF_QNEED="true"
+  fi
+  _cf_qu=$(get_ticket_manifest_field "$TICKET_ID" questions_unreleased 2>/dev/null || true)
+  if [[ "$_cf_qu" =~ ^[0-9]{1,9}$ ]] && [ "$((10#$_cf_qu))" -gt 0 ]; then
+    CF_QNEED="true"
+  fi
+fi
+
 # A worker of this ticket running now under a flag-on fleetd: an approval
 # made now is recorded by nothing (control-recorded-facts D3). Checked before
 # the question and again after the answer. Exit 21 (not 9: flow.sh's
 # generation-fence exit 9 passes through this script).
-# The facts directory name is control_state's `facts` kind (ticket-facts);
-# test_facts_consumers.py holds the two equal.
-CF_FACTS_KIND_DIR="ticket-facts"
 _cf_worker_running() {
   [ "$CF_LIVE" = "true" ] || return 1
-  { [ "$ALREADY_APPROVED" != "true" ] || [ "$NEEDS_INFO_SET" = "true" ]; } || return 1
+  { [ "$ALREADY_APPROVED" != "true" ] || [ "$NEEDS_INFO_SET" = "true" ] || [ "$CF_QNEED" = "true" ]; } || return 1
   FLEET_CONTROL_FACTS_DIR="$CF_ROOT/$CF_FACTS_KIND_DIR" control_facts_load "$TICKET_ID" || return 1
   [ "$CONTROL_WORKER_RUNNING" = "1" ]
 }
@@ -462,14 +499,15 @@ if _cf_worker_running; then
 fi
 
 # The ledger entry and the plan it will bind to (design D5), only with a live
-# switch and a fresh approval: fleetd's terminal_decision.py, found through
-# plugin_root fleet-controller, and the plan's plan-v1 id taken now, before
-# the plan is shown, so the decision recorded later names the plan the person
-# read (`--expect-content-id`; a plan changed since records nothing).
+# switch, for a fresh approval or a question release: fleetd's
+# terminal_decision.py, found through plugin_root fleet-controller, and the
+# plan's plan-v1 id taken now, before the plan is shown, so the decision
+# recorded later names the plan the person read (`--expect-content-id`; a
+# plan changed since records nothing).
 CF_TD=""
 CF_EXPECT=""
 _cd_args=()
-if [ "$CF_LIVE" = "true" ] && [ "$ALREADY_APPROVED" != "true" ]; then
+if [ "$CF_LIVE" = "true" ] && { [ "$ALREADY_APPROVED" != "true" ] || [ "$CF_QNEED" = "true" ]; }; then
   _cd_root=""
   declare -f plugin_root >/dev/null 2>&1 ||
     source "$LIB_DIR/plugin-root.sh" 2>/dev/null ||
@@ -503,12 +541,88 @@ if [ "$CF_LIVE" = "true" ] && [ "$ALREADY_APPROVED" != "true" ]; then
   fi
 fi
 
-if [ "$ALREADY_APPROVED" != "true" ] || [ "$NEEDS_INFO_SET" = "true" ]; then
+# _cf_questions_list — runs terminal_decision.py questions for the ticket and
+# sets CF_Q_KEYS (the comma-separated prefixes), CF_Q_N (how many) and
+# CF_Q_SHOWN (one display line per question: the prefix, then the text, cut
+# like any other row; marked when no open bullet in notes.md carries it).
+# Its output is read as text, never run. rc 1 when it cannot be listed.
+CF_Q_KEYS=""
+CF_Q_N=0
+CF_Q_SHOWN=()
+_cf_questions_list() {
+  local out QUESTIONS="" KEYS="" line rest prefix mark text n=0
+  CF_Q_KEYS=""
+  CF_Q_N=0
+  CF_Q_SHOWN=()
+  [ -n "$CF_TD" ] || return 1
+  out=$(python3 "$CF_TD" questions --ticket "$TICKET_ID" --repos-root "${REPOS_ROOT:-}" \
+    --facts-dir "$CF_ROOT/$CF_FACTS_KIND_DIR" 2>/dev/null) || return 1
+  kv_read QUESTIONS KEYS <<<"$out" || true
+  [[ "$QUESTIONS" =~ ^[0-9]{1,6}$ ]] || return 1
+  [[ "$KEYS" =~ ^([0-9a-f]{12}(,[0-9a-f]{12})*)?$ ]] || return 1
+  while IFS= read -r line; do
+    case "$line" in
+    Q$'\t'*) ;;
+    *) continue ;;
+    esac
+    rest="${line#Q$'\t'}"
+    prefix="${rest%%$'\t'*}" rest="${rest#*$'\t'}"
+    mark="${rest%%$'\t'*}" text="${rest#*$'\t'}"
+    [[ "$prefix" =~ ^[0-9a-f]{12}$ ]] || return 1
+    case "$mark" in
+    answered | stored) CF_Q_SHOWN+=("$(_shown_row "  $prefix  $text (no longer an open bullet in notes.md)")") ;;
+    prefix) CF_Q_SHOWN+=("  $prefix (no longer an open bullet in notes.md)") ;;
+    *) CF_Q_SHOWN+=("$(_shown_row "  $prefix  $text")") ;;
+    esac
+    n=$((n + 1))
+  done <<<"$out"
+  [ "$n" -eq "$QUESTIONS" ] || return 1
+  CF_Q_KEYS="$KEYS"
+  CF_Q_N="$n"
+  return 0
+}
+
+# _cf_keys_sorted <comma list> — the prefixes one per line, sorted.
+_cf_keys_sorted() { printf '%s\n' "${1//,/$'\n'}" | LC_ALL=C sort | grep -v '^$' || true; }
+
+CF_Q_LISTED="false"
+CF_Q_OUT=""
+if [ -n "$CF_TD" ]; then
+  if _cf_questions_list; then
+    CF_Q_LISTED="true"
+  elif [ "$CF_QNEED" = "true" ]; then
+    echo "ticket-approve: the open questions of $TICKET_ID could not be listed (fleet-controller's terminal_decision.py questions failed); no question is released by this run." >&2
+  fi
+elif [ "$CF_QNEED" = "true" ]; then
+  echo "ticket-approve: the open questions of $TICKET_ID could not be listed (fleet-controller's terminal_decision.py or python3 not found); no question is released by this run." >&2
+fi
+# A ticket already approved with questions waiting: release them (a list to
+# show), or, when fleetd's list is empty, clear the gate's count with an
+# empty questions_ack (fleetd releases nothing from an empty list).
+if [ "$ALREADY_APPROVED" = "true" ] && [ "$CF_QNEED" = "true" ] && [ "$CF_Q_LISTED" = "true" ]; then
+  if [ "$CF_Q_N" -gt 0 ]; then
+    CF_RELEASE="true"
+  else
+    echo "ticket-approve: no open question of $TICKET_ID is waiting for a release; the gate's count is cleared."
+    _qa_rc=0
+    set_ticket_questions_ack "$TICKET_ID" "" || _qa_rc=$?
+    if [ "$_qa_rc" -eq 0 ]; then
+      CF_Q_OUT="0"
+    else
+      echo "ticket-approve: questions_ack could not be written (exit $_qa_rc)." >&2
+    fi
+  fi
+fi
+
+if [ "$ALREADY_APPROVED" != "true" ] || [ "$NEEDS_INFO_SET" = "true" ] || [ "$CF_RELEASE" = "true" ]; then
   _stage=$(get_ticket_manifest_field "$TICKET_ID" stage 2>/dev/null || true)
   [[ "$_stage" =~ ^[A-Za-z]+$ ]] || _stage="unknown"
   _lines=("Approve $TICKET_ID — current stage: $_stage.")
   _lines+=("Recording in: $MANIFEST_PATH (REPOS_ROOT from the $OPERATOR_ROOT_SOURCE)")
-  if [ "$ALREADY_APPROVED" = "true" ]; then
+  if [ "$ALREADY_APPROVED" = "true" ] && [ "$CF_RELEASE" = "true" ]; then
+    _lines+=("It is already approved. This releases its open questions below, so the gate can pass.")
+    [ "$NEEDS_INFO_SET" != "true" ] || _lines+=("It also clears the needs-info flag.")
+  elif [ "$ALREADY_APPROVED" = "true" ]; then
     _lines+=("It is already approved. This clears its needs-info flag.")
   else
     _lines+=("This records your approval of its plan and moves it to Ready.")
@@ -529,6 +643,14 @@ if [ "$ALREADY_APPROVED" != "true" ] || [ "$NEEDS_INFO_SET" = "true" ]; then
   done < <(jq -r '.files[] | "\(.path) (\(.size) bytes)"' <<<"$PLAN_RECORD")
   [ "$ALREADY_APPROVED" = "true" ] || _lines+=("Your approval is bound to this plan: a later edit to it holds the ticket until you approve again.")
   _lines+=("Read the plan and the appraisal comment first; answer open questions before you approve.")
+  # Slice 4b: the open questions fleetd counts, with their key prefixes. The
+  # text is the worker's, shown as data. Your answer releases these and no
+  # other; an approval made while a worker ran releases nothing.
+  if [ "$CF_Q_LISTED" = "true" ] && [ "$CF_Q_N" -gt 0 ]; then
+    _lines+=("" "Open questions for $TICKET_ID ($CF_Q_N):")
+    _lines+=("${CF_Q_SHOWN[@]}")
+    _lines+=("Your answer releases these questions in fleetd.")
+  fi
   if [ "$ALREADY_APPROVED" != "true" ] && [ "$RISK_MODE" = "ack" ]; then
     # Exactly what regression_ack_collect checked, and nothing else: these are
     # the versions this answer acknowledges. Never cut.
@@ -620,15 +742,47 @@ if [ "$ALREADY_APPROVED" != "true" ]; then
 fi
 
 # The person's decision in fleetd's ledger (design D5), only with a live
-# switch and only after a fresh approval stands in the manifest. Its result
-# never changes what was recorded above or the exit code.
+# switch, after a fresh approval stands in the manifest or for a question
+# release on a ticket already approved (`--release`: a plan-approval
+# decision with ext.via question-release; no flow.sh trigger and no second
+# human-approved event, #767). Slice 4b: the decision carries the question
+# prefixes shown (`--questions`), and the list must still be the one shown
+# (`--expect-keys`, and a second listing here, which also covers a host with
+# no ledger directory): a list that changed records no decision and no
+# questions_ack. Its result never changes what was recorded above or the
+# exit code.
+CF_QSTEP="false"
+if [ "$CF_Q_LISTED" = "true" ]; then
+  if [ "$CF_RELEASE" = "true" ]; then
+    CF_QSTEP="true"
+  elif [ "$ALREADY_APPROVED" != "true" ] && { [ "$CF_Q_N" -gt 0 ] || [ "$CF_QNEED" = "true" ]; }; then
+    CF_QSTEP="true"
+  fi
+fi
+CF_QCHANGED="false"
+_cf_shown_keys="$CF_Q_KEYS"
+if [ "$CF_QSTEP" = "true" ]; then
+  if ! _cf_questions_list || [ "$(_cf_keys_sorted "$CF_Q_KEYS")" != "$(_cf_keys_sorted "$_cf_shown_keys")" ]; then
+    CF_QCHANGED="true"
+  fi
+fi
 CONTROL_DECISION=""
-if [ -n "$CF_TD" ] && [ "$ALREADY_APPROVED" != "true" ]; then
+if [ -n "$CF_TD" ] && { [ "$ALREADY_APPROVED" != "true" ] || [ "$CF_RELEASE" = "true" ]; }; then
   TERMINAL_DECISION=""
   CODE=""
-  if [ -n "$CF_EXPECT" ]; then
+  _cd_q=()
+  if [ "$CF_QSTEP" = "true" ] && [ -n "$_cf_shown_keys" ]; then
+    _cd_q=(--questions "$_cf_shown_keys" --expect-keys "$_cf_shown_keys")
+  fi
+  [ "$CF_RELEASE" != "true" ] || _cd_q+=(--release)
+  [ "${#_cd_q[@]}" -eq 0 ] || _cd_q+=(--facts-dir "$CF_ROOT/$CF_FACTS_KIND_DIR")
+  if [ "$CF_QCHANGED" = "true" ]; then
+    # The entry would refuse it the same way; nothing is asked of it.
+    TERMINAL_DECISION="failed"
+    CODE="QUESTIONS_CHANGED"
+  elif [ -n "$CF_EXPECT" ]; then
     _cd_out=$(python3 "$CF_TD" plan-approval --ticket "$TICKET_ID" \
-      --repos-root "${REPOS_ROOT:-}" "${_cd_args[@]}" \
+      --repos-root "${REPOS_ROOT:-}" "${_cd_args[@]}" "${_cd_q[@]}" \
       --expect-content-id "$CF_EXPECT" 2>/dev/null) || true
     kv_read TERMINAL_DECISION CODE <<<"$_cd_out" || true
   else
@@ -637,14 +791,41 @@ if [ -n "$CF_TD" ] && [ "$ALREADY_APPROVED" != "true" ]; then
     TERMINAL_DECISION="failed"
     CODE="PLAN_ID_UNKNOWN"
   fi
+  _cd_code="${CODE//[^A-Z_]/}"
+  [ "$_cd_code" != "QUESTIONS_CHANGED" ] || CF_QCHANGED="true"
   case "$TERMINAL_DECISION" in
   recorded) CONTROL_DECISION="recorded" ;;
   failed)
     CONTROL_DECISION="failed"
-    _cd_code="${CODE//[^A-Z_]/}"
-    echo "ticket-approve: fleetd's ledger did not record the decision (${_cd_code:-unknown}); the approval stands in the manifest." >&2
+    if [ "$CF_RELEASE" = "true" ]; then
+      echo "ticket-approve: fleetd's ledger did not record the release (${_cd_code:-unknown}); the approval stands in the manifest." >&2
+    else
+      echo "ticket-approve: fleetd's ledger did not record the decision (${_cd_code:-unknown}); the approval stands in the manifest." >&2
+    fi
     ;;
   esac
+fi
+# questions_ack: the prefixes the person was shown, and questions_unreleased
+# cleared, in one write. On a question release always (fleetd may have no
+# ledger to read the decision from); on a fresh approval after a recorded
+# decision or none (no ledger directory). Never for a list that changed
+# while on screen.
+if [ "$CF_QSTEP" = "true" ]; then
+  if [ "$CF_QCHANGED" = "true" ]; then
+    echo "ticket-approve: the open questions of $TICKET_ID changed while they were on screen; no question was released. Run approve.sh again to see the new list." >&2
+    CF_Q_OUT="0"
+  elif [ "$CF_RELEASE" = "true" ] || [ -z "$CONTROL_DECISION" ] || [ "$CONTROL_DECISION" = "recorded" ]; then
+    _qa_rc=0
+    set_ticket_questions_ack "$TICKET_ID" "$_cf_shown_keys" || _qa_rc=$?
+    if [ "$_qa_rc" -eq 0 ]; then
+      CF_Q_OUT=$(_cf_keys_sorted "$_cf_shown_keys" | grep -c . || true)
+    else
+      CF_Q_OUT="0"
+      echo "ticket-approve: questions_ack could not be written (exit $_qa_rc); no question was released." >&2
+    fi
+  else
+    CF_Q_OUT="0"
+  fi
 fi
 
 APPROVED=$(get_ticket_manifest_field "$TICKET_ID" approved 2>/dev/null || true)
@@ -660,6 +841,7 @@ echo "regression_risk=${RISK_OUT}"
 echo "regression_risk_versions=${RISK_N}"
 [ -z "$RISK_EVENT" ] || echo "regression_ack_event=${RISK_EVENT}"
 [ -z "$CONTROL_DECISION" ] || echo "control_decision=${CONTROL_DECISION}"
+[ -z "$CF_Q_OUT" ] || echo "questions_released=${CF_Q_OUT}"
 
 if [ "$APPROVED" != "true" ]; then
   echo "ticket-approve: manifest does not reflect the approval after flow.sh succeeded" >&2

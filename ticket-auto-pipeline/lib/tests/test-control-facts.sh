@@ -518,6 +518,426 @@ test_approve_plan_changed_on_screen_records_no_decision() {
   ! grep -qh '"kind": *"decision"\|"kind":"decision"' "$t/repos/control-ledger"/*.jsonl 2>/dev/null
 }
 
+# ── Slice 4b: approve.sh's question step ───────────────────────────────────
+FC_DIR="$REPO_ROOT/fleet-controller"
+# _qkey <bullet line> — the 12-character key prefix fleetd gives its text.
+_qkey() {
+  python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); from fleetd import facts; print(facts.question_key(facts.normalise_question(sys.argv[2]))[:12])' "$FC_DIR" "$1"
+}
+# The question tests keep the ticket dir under REPOS_ROOT, where fleetd's
+# facts (and terminal_decision.py questions) look for notes.md.
+_apf_build_q() {
+  _apf_build "$1" || return 1
+  mv "$1/$APF--test" "$1/repos/"
+}
+_apf_ready_live() {
+  local t="$1"
+  _apf_build_q "$t" || return 1
+  _apf_live "$t"
+  printf '%s\n' "$CFF_PLUGIN_DIR" >"$t/home/.claude/skills/lib/.plugin-root"
+  _facts "$t/repos/ticket-facts" "$APF" CONTROL_WORKER_RUNNING=0
+  [ "$(_apf_run "$t")" = 0 ] || return 1
+  grep -q '^already_approved=false' "$t/shown"
+}
+_apf_outbox_approvals() { grep -c '"human-approved"' "$1/logs/$APF-outbox.jsonl" 2>/dev/null || true; }
+_apf_decisions() { cat "$1/repos/control-ledger"/*.jsonl 2>/dev/null | jq -c 'select(.kind == "decision")' 2>/dev/null || true; }
+_apf_mf() { cat "$1/repos/.ticket-auto/initiatives/_adhoc/tickets/$APF/planner/manifest.json"; }
+
+# F11c2: a person approved; a worker appended a question; approve.sh asks
+# once and records the release (ext.questions, via question-release) and
+# questions_ack; no flow.sh call, no second human-approved event.
+test_approve_release_on_an_approved_ticket() {
+  [ -r /proc/self/stat ] || return 0
+  local t="$WORK/q-a" q k rc before
+  _apf_ready_live "$t" || return 1
+  mkdir -p "$t/repos/control-ledger"
+  q='- [needs-human] Which currency applies to refunds?'
+  printf '\n## Open Questions\n%s\n' "$q" >>"$t/repos/$APF--test/notes.md"
+  k=$(_qkey "$q")
+  _facts "$t/repos/ticket-facts" "$APF" CONTROL_WORKER_RUNNING=0 CONTROL_OPEN_UNRELEASED=1 "CONTROL_OPEN_KEYS=$k"
+  before=$(_apf_outbox_approvals "$t")
+  rc=$(_apf_run "$t")
+  [ "$rc" = 0 ] && grep -q '^already_approved=true' "$t/shown" &&
+    grep -q "Open questions for $APF (1):" "$t/shown" &&
+    grep -qF "  $k  Which currency applies to refunds?" "$t/shown" &&
+    grep -q "Type $APF to confirm" "$t/shown" &&
+    grep -q '^control_decision=recorded' "$t/shown" &&
+    grep -q '^questions_released=1' "$t/shown" || {
+    echo "rc=$rc"
+    cat "$t/shown"
+    return 1
+  }
+  [ "$(_apf_mf "$t" | jq -c '.questions_ack.keys')" = "[\"$k\"]" ] &&
+    [ "$(_apf_mf "$t" | jq -r 'has("questions_unreleased")')" = false ] || {
+    echo "manifest: $(_apf_mf "$t")"
+    return 1
+  }
+  [ "$(_apf_outbox_approvals "$t")" = "$before" ] || {
+    echo "a second human-approved event"
+    return 1
+  }
+  _apf_decisions "$t" | jq -e --arg k "$k" --arg tid "$APF" \
+    'select(.ext.via == "question-release" and .ext.questions == [$k])' >/dev/null || {
+    echo "decisions: $(_apf_decisions "$t")"
+    return 1
+  }
+}
+
+# The manifest's questions_unreleased alone (no count in the facts file)
+# also opens the step; a worker running records nothing (exit 21).
+test_approve_release_worker_running_records_nothing() {
+  [ -r /proc/self/stat ] || return 0
+  local t="$WORK/q-b" rc before
+  _apf_ready_live "$t" || return 1
+  printf '\n## Open Questions\n- [needs-human] Which currency applies?\n' >>"$t/repos/$APF--test/notes.md"
+  local mp="$t/repos/.ticket-auto/initiatives/_adhoc/tickets/$APF/planner/manifest.json"
+  jq '.questions_unreleased = 1' "$mp" >"$mp.tmp" && mv "$mp.tmp" "$mp"
+  _facts "$t/repos/ticket-facts" "$APF" CONTROL_WORKER_RUNNING=1
+  before=$(_apf_manifest "$t")
+  rc=$(_apf_run "$t")
+  [ "$rc" = 21 ] && grep -q "a worker of $APF is running" "$t/shown" &&
+    [ "$before" = "$(_apf_manifest "$t")" ] || {
+    echo "rc=$rc"
+    cat "$t/shown"
+    return 1
+  }
+}
+
+# A worker that starts while the questions are on screen: nothing written.
+test_approve_release_worker_started_during_the_prompt() {
+  [ -r /proc/self/stat ] || return 0
+  local t="$WORK/q-c" rc=0 before
+  _apf_ready_live "$t" || return 1
+  mkdir -p "$t/repos/control-ledger"
+  printf '\n## Open Questions\n- [needs-human] Which currency applies?\n' >>"$t/repos/$APF--test/notes.md"
+  _facts "$t/repos/ticket-facts" "$APF" CONTROL_WORKER_RUNNING=0 CONTROL_OPEN_UNRELEASED=1
+  before=$(_apf_manifest "$t")
+  HUMAN_PTY_BEFORE_ANSWER="printf 'CONTROL_FACTS_V=1\nCONTROL_FACTS_STATE=ok\nCONTROL_WORKER_RUNNING=1\n' >'$t/repos/ticket-facts/$APF.facts'" \
+    _tenv "$t" human_pty "$APF" bash "$APPROVE_SH" "$APF" >"$t/shown" 2>&1 || rc=$?
+  [ "$rc" = 21 ] && [ "$before" = "$(_apf_manifest "$t")" ] && [ -z "$(_apf_decisions "$t")" ] || {
+    echo "rc=$rc"
+    cat "$t/shown"
+    return 1
+  }
+}
+
+# F11m2: a prefix planted in CONTROL_OPEN_KEYS with no bullet and no stored
+# text is shown (marked) and goes into questions_ack; no ledger directory:
+# no control_decision line, questions_ack still written.
+test_approve_planted_prefix_shown_and_acknowledged() {
+  [ -r /proc/self/stat ] || return 0
+  local t="$WORK/q-d" rc
+  _apf_ready_live "$t" || return 1
+  _facts "$t/repos/ticket-facts" "$APF" CONTROL_WORKER_RUNNING=0 CONTROL_OPEN_UNRELEASED=1 CONTROL_OPEN_KEYS=aaaaaaaaaaaa
+  rc=$(_apf_run "$t")
+  [ "$rc" = 0 ] && grep -qx '  aaaaaaaaaaaa (no longer an open bullet in notes.md)' <(tr -d '\r' <"$t/shown") &&
+    ! grep -q 'control_decision' "$t/shown" &&
+    grep -q '^questions_released=1' "$t/shown" &&
+    [ "$(_apf_mf "$t" | jq -c '.questions_ack.keys')" = '["aaaaaaaaaaaa"]' ] || {
+    echo "rc=$rc"
+    cat "$t/shown"
+    return 1
+  }
+}
+
+# F19: a deleted bullet, a reworded one and a short one struck with an
+# answer tail: all three keys shown with the mark (plus the reworded text
+# as a new bullet), all acknowledged.
+test_approve_deleted_reworded_struck_shown_with_the_mark() {
+  [ -r /proc/self/stat ] || return 0
+  local t="$WORK/q-e" rc k1 k2 k3 k4
+  _apf_ready_live "$t" || return 1
+  k1=$(_qkey '- [needs-human] Should archived handovers be included?')
+  k2=$(_qkey '- [needs-human] Which currency applies to refunds?')
+  k3=$(_qkey '- [needs-human] Q2?')
+  k4=$(_qkey '- [needs-human] Which currency do refunds use?')
+  printf '\n## Open Questions\n- [needs-human] Which currency do refunds use?\n- ~~[needs-human] Q2?~~ yes\n' >>"$t/repos/$APF--test/notes.md"
+  _facts "$t/repos/ticket-facts" "$APF" CONTROL_WORKER_RUNNING=0 CONTROL_OPEN_UNRELEASED=3 "CONTROL_OPEN_KEYS=$k1,$k2,$k3"
+  rc=$(_apf_run "$t")
+  local shown
+  shown=$(tr -d '\r' <"$t/shown")
+  [ "$rc" = 0 ] && grep -q "Open questions for $APF (4):" <<<"$shown" &&
+    [ "$(grep -c '(no longer an open bullet in notes.md)' <<<"$shown")" = 3 ] &&
+    grep -qx "  $k4  Which currency do refunds use?" <<<"$shown" &&
+    [ "$(_apf_mf "$t" | jq -c '.questions_ack.keys | sort')" = "$(jq -nc --arg a "$k1" --arg b "$k2" --arg c "$k3" --arg d "$k4" '[$a,$b,$c,$d] | sort')" ] || {
+    echo "rc=$rc"
+    cat "$t/shown"
+    _apf_mf "$t"
+    return 1
+  }
+}
+
+# The list changes while it is on screen: no decision, no questions_ack.
+test_approve_questions_changed_records_no_release() {
+  [ -r /proc/self/stat ] || return 0
+  local t="$WORK/q-f" rc=0 k
+  _apf_ready_live "$t" || return 1
+  mkdir -p "$t/repos/control-ledger"
+  printf '\n## Open Questions\n- [needs-human] Which currency applies?\n' >>"$t/repos/$APF--test/notes.md"
+  k=$(_qkey '- [needs-human] Which currency applies?')
+  _facts "$t/repos/ticket-facts" "$APF" CONTROL_WORKER_RUNNING=0 CONTROL_OPEN_UNRELEASED=1 "CONTROL_OPEN_KEYS=$k"
+  HUMAN_PTY_BEFORE_ANSWER="printf -- '- [needs-human] And which rounding rule?\n' >>'$t/repos/$APF--test/notes.md'" \
+    _tenv "$t" human_pty "$APF" bash "$APPROVE_SH" "$APF" >"$t/shown" 2>&1 || rc=$?
+  [ "$rc" = 0 ] && grep -q 'changed while they were on screen' "$t/shown" &&
+    grep -q '^questions_released=0' "$t/shown" &&
+    [ "$(_apf_mf "$t" | jq -r 'has("questions_ack")')" = false ] &&
+    ! _apf_decisions "$t" | grep -q 'question-release' || {
+    echo "rc=$rc"
+    cat "$t/shown"
+    return 1
+  }
+}
+
+# A fresh approval with questions open: the block is shown, the decision
+# carries ext.questions, questions_ack is written.
+test_approve_fresh_with_questions() {
+  [ -r /proc/self/stat ] || return 0
+  local t="$WORK/q-g" rc k
+  _apf_build_q "$t" || return 1
+  _apf_live "$t"
+  printf '%s\n' "$CFF_PLUGIN_DIR" >"$t/home/.claude/skills/lib/.plugin-root"
+  mkdir -p "$t/repos/control-ledger"
+  printf '\n## Open Questions\n- [needs-human] Which currency applies?\n' >>"$t/repos/$APF--test/notes.md"
+  k=$(_qkey '- [needs-human] Which currency applies?')
+  _facts "$t/repos/ticket-facts" "$APF" CONTROL_WORKER_RUNNING=0 CONTROL_OPEN_UNRELEASED=1 "CONTROL_OPEN_KEYS=$k"
+  rc=$(_apf_run "$t")
+  [ "$rc" = 0 ] && grep -q '^already_approved=false' "$t/shown" &&
+    grep -q "Open questions for $APF (1):" "$t/shown" &&
+    grep -q '^control_decision=recorded' "$t/shown" &&
+    grep -q '^questions_released=1' "$t/shown" &&
+    [ "$(_apf_mf "$t" | jq -c '.questions_ack.keys')" = "[\"$k\"]" ] &&
+    _apf_decisions "$t" | jq -e --arg k "$k" 'select(.ext.questions == [$k] and (.ext.via // "") != "question-release")' >/dev/null || {
+    echo "rc=$rc"
+    cat "$t/shown"
+    _apf_decisions "$t"
+    return 1
+  }
+}
+
+# Already approved, unreleased count but fleetd lists nothing: no prompt,
+# an empty questions_ack clears the gate's count.
+test_approve_empty_list_clears_the_count() {
+  [ -r /proc/self/stat ] || return 0
+  local t="$WORK/q-h" rc
+  _apf_ready_live "$t" || return 1
+  local mp="$t/repos/.ticket-auto/initiatives/_adhoc/tickets/$APF/planner/manifest.json"
+  jq '.questions_unreleased = 2' "$mp" >"$mp.tmp" && mv "$mp.tmp" "$mp"
+  rc=$(_apf_run "$t")
+  [ "$rc" = 0 ] && grep -q 'no open question of' "$t/shown" &&
+    ! grep -q 'Type .* to confirm' "$t/shown" &&
+    grep -q '^questions_released=0' "$t/shown" &&
+    [ "$(_apf_mf "$t" | jq -c '.questions_ack.keys')" = '[]' ] &&
+    [ "$(_apf_mf "$t" | jq -r 'has("questions_unreleased")')" = false ] || {
+    echo "rc=$rc"
+    cat "$t/shown"
+    return 1
+  }
+}
+
+# F11l: flag off, a manifest with questions_unreleased on a ticket already
+# approved, a stale switch (dead pid): output, exit and manifest as with no
+# switch at all.
+test_approve_stale_switch_with_questions_unreleased() {
+  local a="$WORK/q-la" b="$WORK/q-lb" ra rb x mp
+  for x in "$a" "$b"; do
+    _apf_build "$x" || return 1
+    [ "$(_apf_run "$x")" = 0 ] || return 1
+    mp="$x/repos/.ticket-auto/initiatives/_adhoc/tickets/$APF/planner/manifest.json"
+    jq '.questions_unreleased = 2' "$mp" >"$mp.tmp" && mv "$mp.tmp" "$mp"
+    printf '\n## Open Questions\n- [needs-human] Which currency applies?\n' >>"$x/$APF--test/notes.md"
+  done
+  printf 'FLEETD_PID=999999999\nFLEETD_START=12\n' >"$b/repos/control-facts.on"
+  mkdir -p "$b/repos/control-ledger"
+  _facts "$b/repos/ticket-facts" "$APF" CONTROL_OPEN_UNRELEASED=2 CONTROL_OPEN_KEYS=aaaaaaaaaaaa
+  ra=$(_apf_run "$a")
+  rb=$(_apf_run "$b")
+  [ "$ra" = 0 ] && [ "$ra" = "$rb" ] && grep -q '^already_approved=true' "$a/shown" || {
+    echo "exit $ra vs $rb"
+    return 1
+  }
+  diff <(sed "s#$a#@W@#g" "$a/shown") <(sed "s#$b#@W@#g" "$b/shown") || {
+    echo "terminal differs"
+    return 1
+  }
+  [ "$(_apf_manifest "$a" | sed "s#$a#@W@#g")" = "$(_apf_manifest "$b" | sed "s#$b#@W@#g")" ] &&
+    [ -z "$(ls -A "$b/repos/control-ledger")" ]
+}
+
+# approve.sh with lib/control-facts.sh absent (an older synced lib) and a
+# live switch: today's output.
+test_approve_without_the_lib_is_today() {
+  [ -r /proc/self/stat ] || return 0
+  local a="$WORK/q-ma" b="$WORK/q-mb" ra rb
+  _apf_build "$a" && _apf_build "$b" || return 1
+  _apf_live "$b"
+  rm -f "$b/home/.claude/skills/lib/control-facts.sh"
+  _facts "$b/repos/ticket-facts" "$APF" CONTROL_WORKER_RUNNING=1 CONTROL_OPEN_UNRELEASED=1
+  # approve.sh also looks beside itself; a copy of the skill dir without the
+  # lib next to it makes the lib truly absent.
+  mkdir -p "$b/skill/skills/ticket-approve"
+  cp "$APPROVE_SH" "$b/skill/skills/ticket-approve/approve.sh"
+  ra=$(_apf_run "$a")
+  local rc=0
+  _tenv "$b" human_pty "$APF" bash "$b/skill/skills/ticket-approve/approve.sh" "$APF" >"$b/shown" 2>&1 || rc=$?
+  sed -i 's/\x1b\[[0-9;]*m//g' "$b/shown"
+  [ "$ra" = 0 ] && [ "$rc" = 0 ] &&
+    diff <(sed "s#$a#@W@#g" "$a/shown") <(sed "s#$b#@W@#g" "$b/shown") >/dev/null || {
+    echo "rc $ra vs $rc"
+    diff <(sed "s#$a#@W@#g" "$a/shown") <(sed "s#$b#@W@#g" "$b/shown")
+    return 1
+  }
+}
+
+# ── Slice 4b: reject.sh (F20, F20b, F22, D3a) ──────────────────────────────
+REJECT_TEST="$CFF_TESTS_DIR/test-control-facts-off-reject.sh"
+# _rj <dir> <setup> — in a subshell with the frozen fixture's helpers: build
+# the reject-approve case, run <setup> (a function name here), run reject.sh
+# as the fixture does; prints the recording.
+_rj() {
+  local t="$1" setup="$2"
+  (
+    # shellcheck source=test-control-facts-off-reject.sh
+    _hp="$HUMAN_PTY_DIR"
+    REJECT_FIXTURE_LIB=1 source "$REJECT_TEST"
+    HUMAN_PTY_DIR="$_hp"
+    rm -rf "$t"
+    mkdir -p "$t"
+    reject_fixture_build "$t" approve || exit 1
+    "$setup" "$t"
+    reject_fixture_run "$t" reject-approve approve tid pty
+  )
+}
+_rj_none() { :; }
+_rj_leftover() { mkdir -p "$1/repos/control-ledger" "$1/repos/ticket-facts"; }
+_rj_stale() {
+  printf 'FLEETD_PID=999999999\nFLEETD_START=12\n' >"$1/repos/control-facts.on"
+  mkdir -p "$1/repos/control-ledger"
+}
+_rj_live_common() {
+  _fake_fleetd "$1/fake"
+  printf 'FLEETD_PID=%s\nFLEETD_START=%s\n' "$FAKE_PID" "$FAKE_START" >"$1/repos/control-facts.on"
+  printf '%s\n' "$CFF_PLUGIN_DIR" >"$1/home/.claude/skills/lib/.plugin-root"
+}
+_rj_live() {
+  _rj_live_common "$1"
+  mkdir -p "$1/repos/control-ledger"
+}
+_rj_live_noledger() { _rj_live_common "$1"; }
+_rj_fixture() { cat "$CFF_FIX_ROOT/reject/reject-approve.txt"; }
+_rj_mp() { echo "$1/repos/.ticket-auto/initiatives/_adhoc/tickets/RJF-1/planner/manifest.json"; }
+
+# F20 + F22: no switch, with and without a leftover ledger directory: the
+# frozen recording, byte for byte.
+test_reject_flag_off_matches_the_fixture() {
+  local out
+  out=$(_rj "$WORK/rj-a" _rj_none)
+  diff <(_rj_fixture) <(printf '%s\n' "$out") >/dev/null || {
+    echo "no switch differs"
+    diff <(_rj_fixture) <(printf '%s\n' "$out")
+    return 1
+  }
+  out=$(_rj "$WORK/rj-b" _rj_leftover)
+  diff <(_rj_fixture) <(printf '%s\n' "$out") >/dev/null &&
+    [ -z "$(ls -A "$WORK/rj-b/repos/control-ledger")" ] || {
+    echo "leftover ledger differs"
+    diff <(_rj_fixture) <(printf '%s\n' "$out")
+    return 1
+  }
+}
+
+# F20b: a stale switch: the rejection stands as today, one stderr line, no
+# decision, no last_reject.
+test_reject_stale_switch_one_line_nothing_new() {
+  local out
+  out=$(_rj "$WORK/rj-c" _rj_stale)
+  diff <(_rj_fixture) <(printf '%s\n' "$out" | grep -v 'fleetd is not running with control facts') >/dev/null &&
+    [ "$(grep -c '^ticket-reject: fleetd is not running with control facts; the class was not reset' <<<"$out")" = 1 ] &&
+    [ "$(jq -r 'has("last_reject")' "$(_rj_mp "$WORK/rj-c")")" = false ] &&
+    [ -z "$(ls -A "$WORK/rj-c/repos/control-ledger")" ] || {
+    echo "$out"
+    return 1
+  }
+}
+
+# A live switch with a ledger: a plan-approval decision with answer reject
+# in the ledger, last_reject in the manifest, control_decision=recorded.
+test_reject_live_records_decision_and_last_reject() {
+  [ -r /proc/self/stat ] || return 0
+  local out t="$WORK/rj-d"
+  out=$(_rj "$t" _rj_live)
+  grep -q '^## exit$' <<<"$out" && [ "$(sed -n '/^## exit$/{n;p;}' <<<"$out")" = 0 ] &&
+    grep -q '^control_decision=recorded' <<<"$out" &&
+    [[ "$(jq -r '.last_reject.at // empty' "$(_rj_mp "$t")")" =~ ^[0-9]{4}-.*Z$ ]] &&
+    cat "$t/repos/control-ledger"/*.jsonl | jq -e 'select(.kind == "decision" and .ticket == "RJF-1" and .answer == "reject")' >/dev/null || {
+    echo "$out"
+    cat "$t/repos/control-ledger"/*.jsonl 2>/dev/null
+    return 1
+  }
+}
+
+# A live switch with no ledger directory: last_reject written, the entry
+# silent, the terminal as the fixture.
+test_reject_live_no_ledger_writes_last_reject_only() {
+  [ -r /proc/self/stat ] || return 0
+  local out t="$WORK/rj-e"
+  out=$(_rj "$t" _rj_live_noledger)
+  [ -n "$(jq -r '.last_reject.at // empty' "$(_rj_mp "$t")")" ] &&
+    ! grep -q 'control_decision' <<<"$out" &&
+    diff <(_rj_fixture | sed -n '/^## terminal$/,/^## manifest after$/p') \
+      <(printf '%s\n' "$out" | sed -n '/^## terminal$/,/^## manifest after$/p') >/dev/null || {
+    echo "$out"
+    return 1
+  }
+}
+
+# reject.sh with lib/control-facts.sh absent and a live switch: the frozen
+# recording (nothing new), and reject.sh under `set -u` with the names unset.
+test_reject_without_the_lib_and_under_nounset() {
+  [ -r /proc/self/stat ] || return 0
+  local out t="$WORK/rj-f"
+  _rj_nolib() {
+    _rj_live "$1"
+    rm -f "$1/home/.claude/skills/lib/control-facts.sh"
+    mkdir -p "$1/skill/skills/ticket-reject"
+    cp "$CFF_PLUGIN_DIR/skills/ticket-reject/reject.sh" "$1/skill/skills/ticket-reject/reject.sh"
+  }
+  out=$(
+    # shellcheck source=test-control-facts-off-reject.sh
+    _hp="$HUMAN_PTY_DIR"
+    REJECT_FIXTURE_LIB=1 source "$REJECT_TEST"
+    HUMAN_PTY_DIR="$_hp"
+    rm -rf "$t"
+    mkdir -p "$t"
+    reject_fixture_build "$t" approve || exit 1
+    _rj_nolib "$t"
+    REJECT_SH="$t/skill/skills/ticket-reject/reject.sh"
+    reject_fixture_run "$t" reject-approve approve tid pty
+  )
+  diff <(_rj_fixture) <(printf '%s\n' "$out") >/dev/null || {
+    echo "no lib differs"
+    diff <(_rj_fixture) <(printf '%s\n' "$out")
+    return 1
+  }
+  local u="$WORK/rj-g"
+  out=$(
+    _hp="$HUMAN_PTY_DIR"
+    REJECT_FIXTURE_LIB=1 source "$REJECT_TEST"
+    HUMAN_PTY_DIR="$_hp"
+    rm -rf "$u"
+    mkdir -p "$u"
+    reject_fixture_build "$u" approve || exit 1
+    REJECT_SH_ORIG="$REJECT_SH"
+    printf '#!/usr/bin/env bash\nset -u\nunset CONTROL_DECISION TERMINAL_DECISION CODE\nsource "%s" "$@"\n' "$REJECT_SH_ORIG" >"$u/nounset.sh"
+    REJECT_SH="$u/nounset.sh"
+    reject_fixture_run "$u" reject-approve approve tid pty
+  )
+  diff <(_rj_fixture) <(printf '%s\n' "$out") >/dev/null || {
+    echo "set -u differs"
+    diff <(_rj_fixture) <(printf '%s\n' "$out")
+    return 1
+  }
+}
+
 human_pty_init
 for t in test_load_unset_is_silent_and_reads_nothing test_load_ok_sets_the_names \
   test_load_unknown_words_are_no_value test_load_missing_unusable_is_today_plus_one_line \
@@ -529,7 +949,22 @@ for t in test_load_unset_is_silent_and_reads_nothing test_load_ok_sets_the_names
   test_approve_running_worker_records_nothing \
   test_approve_worker_started_during_the_prompt_records_nothing \
   test_approve_records_the_terminal_decision \
-  test_approve_plan_changed_on_screen_records_no_decision; do
+  test_approve_plan_changed_on_screen_records_no_decision \
+  test_approve_release_on_an_approved_ticket \
+  test_approve_release_worker_running_records_nothing \
+  test_approve_release_worker_started_during_the_prompt \
+  test_approve_planted_prefix_shown_and_acknowledged \
+  test_approve_deleted_reworded_struck_shown_with_the_mark \
+  test_approve_questions_changed_records_no_release \
+  test_approve_fresh_with_questions \
+  test_approve_empty_list_clears_the_count \
+  test_approve_stale_switch_with_questions_unreleased \
+  test_approve_without_the_lib_is_today \
+  test_reject_flag_off_matches_the_fixture \
+  test_reject_stale_switch_one_line_nothing_new \
+  test_reject_live_records_decision_and_last_reject \
+  test_reject_live_no_ledger_writes_last_reject_only \
+  test_reject_without_the_lib_and_under_nounset; do
   _run "$t"
 done
 

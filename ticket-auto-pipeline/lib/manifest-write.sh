@@ -604,6 +604,88 @@ set_ticket_regression_ack() {
     --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 }
 
+# set_ticket_questions_unreleased <TID> <n>
+# Records how many open [needs-human] questions fleetd has not seen a person
+# release (control-recorded-facts slice 4b, design D3): the entry,
+# reapprove and implement gates write it when they hold on
+# CONTROL_OPEN_UNRELEASED, so approve.sh knows to ask about them on a ticket
+# already approved. `n` is a non-negative integer; 0 removes the field.
+# Callable from any context: the gate runs inside fleetd workers. A worker
+# that lowers or clears it only delays the prompt by one hold pass (the gate
+# writes it again); raising it only adds a prompt. Never a gate input.
+# Exit 3 on a bad argument, 1 when no manifest exists yet or the write fails.
+set_ticket_questions_unreleased() {
+  local tid="$1" n="${2:-}"
+  if ! [[ "$n" =~ ^[0-9]{1,9}$ ]]; then
+    echo "manifest-write: questions_unreleased must be a non-negative integer" >&2
+    return 3
+  fi
+  n=$((10#$n))
+  local manifest_path
+  manifest_path=$(get_ticket_manifest_path "$tid" 2>/dev/null) || return 1
+  [ -f "$manifest_path" ] || return 1
+  if [ "$n" -eq 0 ]; then
+    _manifest_update "$manifest_path" 'del(.questions_unreleased)'
+  else
+    _manifest_update "$manifest_path" '.questions_unreleased = $n' --argjson n "$n"
+  fi
+}
+
+# set_ticket_questions_ack <TID> <prefixes>
+# Records the questions a person released with approve.sh (slice 4b, design
+# D3 manifest path): `questions_ack` = {at, keys}, `keys` the 12-character
+# lowercase hex key prefixes the person was shown (comma- or space-separated;
+# an empty list is allowed and clears the gate's prompt), and removes
+# `questions_unreleased` in the same write. fleetd releases only keys it had
+# recorded before this write; a prefix that names none releases nothing.
+# Refused (exit 4) in an agent or fleetd-worker context, like
+# set_ticket_approved_plan. Exit 3 on a prefix that is not 12 lowercase hex,
+# 1 when no manifest exists yet or the write fails.
+set_ticket_questions_ack() {
+  local tid="$1" list="${2:-}" k keys="[]"
+  local -a _qa_items=()
+  if [ -n "${CLAUDE_CODE_SESSION_ID:-}" ] || [ -n "${FLEET_WORKER_PID:-}" ] || [ -n "${FLEET_GENERATION:-}" ]; then
+    echo "manifest-write: a question release is a person's — refused in an agent or fleetd-worker context" >&2
+    return 4
+  fi
+  IFS=$', \t\n' read -r -d '' -a _qa_items <<<"$list" || true
+  for k in ${_qa_items[@]+"${_qa_items[@]}"}; do
+    [ -n "$k" ] || continue
+    if ! [[ "$k" =~ ^[0-9a-f]{12}$ ]]; then
+      echo "manifest-write: invalid question key prefix (expected 12 lowercase hex)" >&2
+      return 3
+    fi
+    keys=$(jq -c --arg k "$k" 'if index($k) then . else . + [$k] end' <<<"$keys") || return 1
+  done
+  local manifest_path
+  manifest_path=$(get_ticket_manifest_path "$tid" 2>/dev/null) || return 1
+  [ -f "$manifest_path" ] || return 1
+  _manifest_update "$manifest_path" \
+    '.questions_ack = {at: $at, keys: $k} | del(.questions_unreleased)' \
+    --argjson k "$keys" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+}
+
+# set_ticket_last_reject <TID>
+# Records that a person rejected the ticket's plan (slice 4b, design D3a
+# manifest path): `last_reject` = {at}. Written only by reject.sh, after
+# flow.sh human-reject and the approval clear, and only while a flag-on
+# fleetd runs; fleetd resets the ticket's class from it when the change is
+# first seen between worker brackets. Refused (exit 4) in an agent or
+# fleetd-worker context. Exit 1 when no manifest exists yet or the write
+# fails.
+set_ticket_last_reject() {
+  local tid="$1"
+  if [ -n "${CLAUDE_CODE_SESSION_ID:-}" ] || [ -n "${FLEET_WORKER_PID:-}" ] || [ -n "${FLEET_GENERATION:-}" ]; then
+    echo "manifest-write: a rejection is a person's — refused in an agent or fleetd-worker context" >&2
+    return 4
+  fi
+  local manifest_path
+  manifest_path=$(get_ticket_manifest_path "$tid" 2>/dev/null) || return 1
+  [ -f "$manifest_path" ] || return 1
+  _manifest_update "$manifest_path" '.last_reject = {at: $at}' \
+    --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+}
+
 # set_ticket_transition <TID> <STAGE> <FLAGS_JSON> <PENDING_JSON>
 # The transition executor's one write (tracker-flow-projection-cutover):
 # `stage`, `flags` (sorted), `rev` (current + 1) and `pending_event` land in

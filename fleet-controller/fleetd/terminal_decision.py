@@ -45,6 +45,37 @@ Command line (`approve.sh` calls it from slice 3 of the change, only when
     `TERMINAL_DECISION=failed` and a `CODE` when there is no readable
     plan.
 
+    python3 fleetd/terminal_decision.py questions --ticket T \\
+        [--repos-root DIR] [--facts-dir DIR] [--root LEDGER_DIR]
+
+    Slice 4b (design D3): what `approve.sh` shows before a person releases
+    questions. Every open control key (`CONTROL_OPEN_KEYS` of the ticket's
+    facts file) with the bullet that matches it, else an answered bullet,
+    else its stored text from the ledger (read without a lock, only when
+    the ledger directory exists), else its prefix alone; then every open
+    bullet of notes.md that no key took. Output: `QUESTIONS=<n>`,
+    `KEYS=<comma-separated prefixes>`, then one line per question,
+    `Q<TAB><prefix><TAB><mark><TAB><text>` (`facts.list_questions`; the
+    text is worker text, printable characters only). No terminal needed,
+    nothing written. Exit 0, or 1 with `TERMINAL_DECISION=failed`.
+
+    `plan-approval` also takes `--questions P1,P2` (the prefixes shown,
+    recorded as `ext.questions`), `--expect-keys P1,P2` (the list must
+    still be the one shown, else `CODE=QUESTIONS_CHANGED` and nothing is
+    recorded) and `--release` (the already-approved path: `ext.via` is
+    `question-release`; the decision is a plan-approval of the plan as it
+    stands, the one the person was shown).
+
+    python3 fleetd/terminal_decision.py plan-rejection --ticket T \\
+        [--root LEDGER_DIR | --repos-root DIR] \\
+        [--ticket-dir DIR --plan simple-fix|openspec [--change-dir DIR]]
+
+    Slice 4b (design D5): `reject.sh`'s entry. The same resolver, terminal
+    check and silence as `plan-approval`; records a `plan-approval`
+    decision with answer `reject` for the rejected plan. fleetd resets the
+    ticket's class from it (D3a). `TERMINAL_DECISION=recorded`, else
+    `failed` with a `CODE`.
+
 How a person's shell finds the ledger (`state_dir`): `FLEET_CONTROL_STATE_DIR`
 when absolute, else `FLEET_STATE_DIR`, else `FLEETD_WORKSPACE`, else the
 person's `REPOS_ROOT` (fleetd started from the tickets root uses `.`). A
@@ -257,18 +288,45 @@ def _plan_id(args, out):
     return 0
 
 
-def _plan_approval(args, out):
+def _ledger_dir(args):
+    """(Path, None), or (None, exit code) when there is nothing to do (no
+    ledger directory: silent) or the root cannot be used."""
     if args.root:
         root = Path(args.root)
     else:
         found = ledger_root(repos_root=args.repos_root)
         if found is None:
-            return 0
+            return None, 0
         root = Path(found)
+    if not os.path.lexists(root):
+        return None, 0
+    return root, None
+
+
+def _shown_keys(args):
+    """The prefixes `questions` lists now for this ticket (the list a
+    person is shown), or None when it cannot be read."""
+    try:
+        facts_dir = getattr(args, 'facts_dir', None) or control_path(
+            'facts', repos_root=args.repos_root)
+        prefixes = _open_keys(args.ticket, facts_dir)
+        notes = _notes(args.ticket, args.repos_root,
+                       getattr(args, 'ticket_dir', None))
+        bullets = _facts_module().read_questions(notes) if notes else []
+        stored = _stored_texts(args.ticket, getattr(args, 'root', None),
+                               args.repos_root)
+        return [p for p, _m, _t in _facts_module().list_questions(
+            prefixes, bullets, stored)]
+    except Exception:  # noqa: BLE001 - read as "cannot tell"
+        return None
+
+
+def _plan_approval(args, out, answer='approve'):
+    root, done = _ledger_dir(args)
     # No ledger directory (the flag off): nothing to record, nothing said,
     # whoever runs it (design D5). Checked first, so it is always silent.
-    if not os.path.lexists(root):
-        return 0
+    if root is None:
+        return done
     # A root that is there and cannot be used is a failure, never silence.
     if root.is_symlink() or not root.is_dir():
         out.write('TERMINAL_DECISION=failed\nCODE=LEDGER_ROOT_REFUSED\n')
@@ -280,7 +338,22 @@ def _plan_approval(args, out):
     sources = _plan_sources(args, out)
     if sources is None:
         return 1
-    expect = args.expect_content_id
+    expect = getattr(args, 'expect_content_id', None)
+    questions = _facts_module().parse_prefixes(
+        getattr(args, 'questions', None) or '')
+    ext = {}
+    if answer == 'approve' and (questions or getattr(args, 'release',
+                                                     False)):
+        ext['questions'] = questions
+    if getattr(args, 'release', False):
+        ext['via'] = 'question-release'
+    expect_keys = getattr(args, 'expect_keys', None)
+    if expect_keys is not None:
+        now = _shown_keys(args)
+        if now is None or sorted(now) != sorted(
+                _facts_module().parse_prefixes(expect_keys)):
+            out.write('TERMINAL_DECISION=failed\nCODE=QUESTIONS_CHANGED\n')
+            return 1
     changed = []
 
     def compute():
@@ -299,7 +372,7 @@ def _plan_approval(args, out):
     ledger = lg.Ledger(str(root), log=lambda line: None)
     outcome = decide(
         ledger, args.ticket, 'plan-approval', compute,
-        PLAN_QUESTION, PLAN_OPTIONS, 'approve')
+        PLAN_QUESTION, PLAN_OPTIONS, answer, ext=ext or None)
     if changed:
         out.write('TERMINAL_DECISION=failed\nCODE=PLAN_CHANGED\n')
         return 1
@@ -308,6 +381,91 @@ def _plan_approval(args, out):
         return 1
     out.write(f"TERMINAL_DECISION=recorded\n"
               f"CONTENT_ID={outcome.record['content_id']}\n")
+    return 0
+
+
+def _facts_module():
+    try:
+        from . import facts as _facts
+    except ImportError:  # run as a plain script
+        from fleetd import facts as _facts
+    return _facts
+
+
+def _open_keys(tid, facts_dir):
+    """`CONTROL_OPEN_KEYS` of the ticket's facts file, as prefixes; [] when
+    there is no readable file. The file is fleetd's, read as text through
+    the hardened reader (a worker can write it: a planted prefix only adds
+    a line to what the person is shown, F11m2)."""
+    if not facts_dir or not _facts_module()._TICKET.match(tid or ''):
+        return []
+    try:
+        from . import worker_file as _wf
+    except ImportError:  # run as a plain script
+        from fleetd import worker_file as _wf
+    try:
+        read = _wf.read_one_shot_path(
+            os.path.join(str(facts_dir), f'{tid}.facts'), limit=64 * 1024)
+    except Exception:  # noqa: BLE001
+        return []
+    if not read.ok:
+        return []
+    for line in read.data.decode('utf-8', 'replace').splitlines():
+        if line.startswith('CONTROL_OPEN_KEYS='):
+            return _facts_module().parse_prefixes(line.split('=', 1)[1])
+    return []
+
+
+def _notes(tid, repos_root, ticket_dir=None):
+    """notes.md through the hardened reader: of `ticket_dir` when given,
+    else of the ticket's directory under the tickets root."""
+    if ticket_dir:
+        try:
+            from . import worker_file as _wf
+        except ImportError:  # run as a plain script
+            from fleetd import worker_file as _wf
+        read = _wf.read_one_shot_path(os.path.join(ticket_dir,
+                                                   cid.NOTES_FILE))
+        return read.data if read.ok else None
+    return _facts_module().read_notes(tid, repos_root or '')
+
+
+def _stored_texts(tid, root, repos_root):
+    """{key: stored text} from the ledger, read without a lock, or {}
+    when the person's side does not reach it."""
+    if root:
+        found = Path(root)
+    else:
+        path = ledger_root(repos_root=repos_root)
+        if path is None:
+            return {}
+        found = Path(path)
+    if not found.is_dir() or found.is_symlink():
+        return {}
+    scan = lg.scan(str(found), keep=lg.KEEP_ALL)
+    return _facts_module().stored_question_texts(scan.records, tid)
+
+
+def _questions(args, out):
+    if not _facts_module()._TICKET.match(args.ticket or ''):
+        out.write('TERMINAL_DECISION=failed\nCODE=BAD_TICKET\n')
+        return 1
+    facts_dir = args.facts_dir or control_path('facts',
+                                               repos_root=args.repos_root)
+    try:
+        prefixes = _open_keys(args.ticket, facts_dir)
+        notes = _notes(args.ticket, args.repos_root, args.ticket_dir)
+        facts = _facts_module()
+        bullets = facts.read_questions(notes) if notes else []
+        stored = _stored_texts(args.ticket, args.root, args.repos_root)
+        listed = facts.list_questions(prefixes, bullets, stored)
+    except Exception:  # noqa: BLE001 - a listing never raises out
+        out.write('TERMINAL_DECISION=failed\nCODE=QUESTIONS_UNREADABLE\n')
+        return 1
+    out.write(f'QUESTIONS={len(listed)}\n')
+    out.write('KEYS=' + ','.join(p for p, _m, _t in listed) + '\n')
+    for prefix, mark, text in listed:
+        out.write(f'Q\t{prefix}\t{mark}\t{text}\n')
     return 0
 
 
@@ -328,6 +486,24 @@ def main(argv=None, out=None):
                       choices=(cid.PLAN_SIMPLE, cid.PLAN_OPENSPEC))
     plan.add_argument('--change-dir')
     plan.add_argument('--expect-content-id')
+    plan.add_argument('--questions')
+    plan.add_argument('--expect-keys')
+    plan.add_argument('--release', action='store_true')
+    plan.add_argument('--facts-dir')
+    reject = sub.add_parser('plan-rejection')
+    reject.add_argument('--ticket', required=True)
+    reject.add_argument('--root')
+    reject.add_argument('--repos-root')
+    reject.add_argument('--ticket-dir')
+    reject.add_argument('--plan',
+                        choices=(cid.PLAN_SIMPLE, cid.PLAN_OPENSPEC))
+    reject.add_argument('--change-dir')
+    listing = sub.add_parser('questions')
+    listing.add_argument('--ticket', required=True)
+    listing.add_argument('--repos-root')
+    listing.add_argument('--facts-dir')
+    listing.add_argument('--root')
+    listing.add_argument('--ticket-dir')
     ident = sub.add_parser('plan-id')
     ident.add_argument('--ticket', required=True)
     ident.add_argument('--repos-root')
@@ -341,9 +517,13 @@ def main(argv=None, out=None):
         return 2 if exc.code else 0
     if args.command == 'plan-id':
         return _plan_id(args, out)
+    if args.command == 'questions':
+        return _questions(args, out)
     if not args.root and not args.repos_root and not state_dir():
         # Nowhere to look: the same silence as an absent ledger.
         return 0
+    if args.command == 'plan-rejection':
+        return _plan_approval(args, out, answer='reject')
     return _plan_approval(args, out)
 
 

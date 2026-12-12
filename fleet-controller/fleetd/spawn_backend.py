@@ -197,6 +197,29 @@ def kill_group(pgid, sig):
     return True
 
 
+def group_alive(pgid):
+    """Whether a process of the process group `pgid` lives (signal 0; no
+    signal is delivered). Used by the control-facts recorder's manifest
+    path: a worker's group outliving its reap means a process of the
+    worker may still write (control-recorded-facts slice 4b). An unknown
+    answer (permission refused) is True, the stricter one."""
+    try:
+        pgid = int(pgid)
+    except (TypeError, ValueError):
+        return False
+    if pgid <= 1 or pgid == os.getpgrp():
+        return False
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
 def _exit_info(pid, status):
     if os.WIFEXITED(status):
         return ExitInfo(pid, True, 'exit', os.WEXITSTATUS(status))

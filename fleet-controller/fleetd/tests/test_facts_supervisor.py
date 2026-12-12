@@ -152,6 +152,35 @@ class FlagOn(unittest.TestCase):
                 'facts-status', str(h.state_dir)).read_text())
             self.assertEqual(status['pid'], os.getpid())
 
+    def test_slice_4b_release_runs_at_boundaries_and_reaps_are_marked(self):
+        # The release step runs on the main thread before a step is
+        # dispatched (and so before any bash gate reads the facts file);
+        # every reap stores its ledger seq as a `reap-mark` note and hands
+        # the worker's pid as its process group.
+        complexity, script = ct.scenarios()['auto-simple']
+        with FactsHarness(complexity) as h:
+            calls, reaps = [], []
+            real_release, real_reaped = h.rec.release, h.rec.reaped
+
+            def release(tid=None):
+                calls.append(tid)
+                return real_release(tid)
+
+            def reaped(tid, position, generation, obs, pgid=None):
+                reaps.append(pgid)
+                return real_reaped(tid, position, generation, obs, pgid=pgid)
+
+            with mock.patch.object(h.rec, 'release', release), \
+                    mock.patch.object(h.rec, 'reaped', reaped):
+                _run(h, script)
+            self.assertIn(ct.TID, calls)
+            self.assertTrue(reaps)
+            self.assertTrue(all(isinstance(p, int) for p in reaps), reaps)
+            marks = [r for r in h.records() if r['kind'] == 'note'
+                     and r.get('topic') == 'reap-mark']
+            self.assertEqual(len(marks), len(reaps))
+            self.assertEqual(h.rec.health()['release_errors'], 0)
+
     def test_a_ledger_fault_never_stops_a_spawn(self):
         # D4: the ledger directory is a file; every spawn still happens.
         complexity, script = ct.scenarios()['auto-simple']

@@ -33,6 +33,7 @@ question is still the worker's claim (trust on first use).
 - [Readers (slice 3)](#readers-slice-3)
 - [Pull requests and the branch fact (slice 4a)](#pull-requests-and-the-branch-fact-slice-4a)
 - [The merge rule and the merge observation (slice 5)](#the-merge-rule-and-the-merge-observation-slice-5)
+- [Questions, the class reset and the approval's plan (slice 4b)](#questions-the-class-reset-and-the-approvals-plan-slice-4b)
 - [approve.sh and the switch file](#approvesh-and-the-switch-file)
 - [With the setting off](#with-the-setting-off)
 - [Known limits of slice 2](#known-limits-of-slice-2)
@@ -40,6 +41,7 @@ question is still the worker's claim (trust on first use).
 - [Known limits of slice 3](#known-limits-of-slice-3)
 - [Known limits of slice 4a](#known-limits-of-slice-4a)
 - [Known limits of slice 5](#known-limits-of-slice-5)
+- [Known limits of slice 4b](#known-limits-of-slice-4b)
 
 ## The setting
 
@@ -636,6 +638,97 @@ the last 14 days stay in the set so the close can retry. Under the setting:
 - a worker's own one-shot sweep (pipeline-finalize; the facts directory is
   set and the control file is not) observes and closes nothing.
 
+## Questions, the class reset and the approval's plan (slice 4b)
+
+fleet-controller 0.112.0 with ticket-auto-pipeline 0.209.0, setting on
+only (tasks 4.3c, 4.3d, 4.4b).
+
+**Open and released keys.** Each `[needs-human]` question fleetd recorded
+is a key (slice 2). A key is `open` or `released`. Only a person releases
+it, in one of two ways, and only for keys fleetd had recorded (a prefix it
+never recorded releases nothing):
+
+1. **The ledger path.** `approve.sh` records a `plan-approval` decision on
+   the terminal channel whose `ext.questions` lists the 12-character key
+   prefixes the person was shown (`ext.via` is `question-release` on the
+   already-approved path). fleetd judges each new person decision once, at
+   the release step: it counts only when no worker of the ticket is in
+   fleetd's child table at that moment and its seq is above the ticket's
+   `reap_seq` (the ledger head fleetd read when it last reaped a worker of
+   the ticket). A counted approval releases the keys it names: a
+   `question-release` note (`keys`, `via: ledger`, `decision_seq`). One that
+   does not count is an `approval-during-run` note and one notice ("run
+   approve.sh again after the worker finishes"). A decision is applied
+   once: its seq is in the note, and a restart never applies it again.
+2. **The manifest path.** A change of a field only a person writes
+   (`questions_ack`, a `human` `last_approval`, `last_reject`) that fleetd
+   first sees at a release step counts only when its previous look at the
+   manifest was taken while no worker ran, no worker runs now, no process
+   of the last worker's process group lives (`spawn_backend` starts each
+   worker as its own group), and no person decision of that field's group
+   was seen since the ticket's latest spawn. A change first seen at a reap
+   happened inside the bracket: it is taken as the new snapshot and never
+   counts. `rev`, `questions_unreleased`, `pending_event` and a policy
+   approval are never compared. A `questions_ack` releases the keys it
+   lists that were open at the previous look; a new human `last_approval`
+   releases every key open at the previous look. A `question-release` note
+   with `via: manifest` and no `decision_seq`.
+
+**Where the release runs.** First, before anything reads the facts file:
+at the start of every step fleetd dispatches (`_dispatch_step_locked`,
+before a bash gate or a spawn), before every gate fleetd judges, before
+each probe of the hold passes, and once at the start of the hold reconcile
+pass. It reads the ledger only when the head moved past what fleetd has
+read and the new records are not all its own appends.
+
+**What the gates count.** The facts file carries `CONTROL_OPEN_UNRELEASED`
+and `CONTROL_OPEN_KEYS` (the open keys' prefixes, comma-separated). The
+entry gate, the reapprove gate and `gate-check.sh --mode implement` hold on
+a value above 0 in every mode, and a manifest approval does not pass it;
+fleetd's own gate answer is `mismatch` (counted as `gate_unreleased_hold`).
+Otherwise today's rule over the open bullets applies. A question a worker
+adds after a person's approval therefore gates; an edit of `notes.md` after
+an approval does not (release is by key, not by plan content).
+
+**What a person sees.** `terminal_decision.py questions` lists every open
+key with the bullet that matches it, else an answered bullet, else its
+stored text from the ledger, else its prefix alone; then every open bullet
+fleetd has not recorded yet (`new`). The text is worker text, shown as
+data: printable characters only, at most 200. `approve.sh` shows the list,
+asks its one question and passes the same list as `--questions` and
+`--expect-keys`; a list that changed while it was on screen is refused
+(`QUESTIONS_CHANGED`), nothing recorded.
+
+**The class reset (D3a).** `reject.sh`, with a live switch file, records a
+`plan-approval` decision with answer `reject` (`terminal_decision.py
+plan-rejection`) and writes `last_reject` in the manifest. fleetd counts it
+by the same rules as an approval and writes a `class-reset` note: the class
+is cleared and is recorded again at the next first entry gate as it is,
+even when looser (the first-gate mark of the class is cleared; the
+questions' mark is not). A rejection while a worker runs resets nothing.
+
+**A restart.** Releases and resets replay from their notes. Each ticket's
+`reap_seq` is its latest `reap-mark` note after its latest `phase-spawn`
+record, else the ledger's highest seq at the first read; a person decision
+above it is judged at the first release step. A decision made since the
+latest spawn of a ticket with no such `reap-mark` (fleetd stopped while a
+worker ran) is not counted: an `approval-not-watched` note and one notice
+ask the person to run the script again.
+
+**The approval's plan (4.4b).** At a spawn past the gate, while fleetd's
+rule still gives policy, fleetd moves a policy approval's content id to
+the plan as it is now and writes the facts file before the worker starts.
+`gate-check.sh --mode implement` computes the plan's current `plan-v1` id
+(`terminal_decision.py plan-id`) for a policy approval with a content id;
+a different id refuses with `CONTROL_APPROVAL_STALE`. A person's approval
+keeps the bash plan binding.
+
+**Health.** `question_unmatched` (open keys no bullet matched at the last
+boundary; no note, no notice), `questions_open`, `released_ledger`,
+`released_manifest`, `manifest_releases`, `class_reset`,
+`approval_during_run`, `reject_not_counted`, `gate_unreleased_hold`,
+`release_errors`.
+
 ## approve.sh and the switch file
 
 With the setting on, fleetd writes `<control root>/control-facts.on`
@@ -877,3 +970,17 @@ script prints it only with the setting on) to a `PR_UNVERIFIED` detail.
   `run` record naming it, is not a merge-poll candidate (as before).
 - The control file grows; merge-poll's 14-day window bounds what fleetd
   reads, not the file. One Linux user: see the first section.
+
+## Known limits of slice 4b
+
+- One Linux user: a worker can write the manifest fields, the facts file
+  and the ledger. The rules make an accidental or a lagging write harmless
+  (a write during a run never counts), not a deliberate one.
+- A worker's left-over process in its own group blocks the manifest path
+  until it ends; the ledger path still works.
+- An approval made while a worker ran releases nothing: the person runs
+  `approve.sh` again after the worker finishes (one notice says so).
+- After a restart with a worker that ran unseen, a decision since its
+  spawn is not counted (one note, one notice).
+- A prefix shown for a key the worker planted in `CONTROL_OPEN_KEYS`
+  releases nothing (fleetd never recorded it), but is shown to the person.

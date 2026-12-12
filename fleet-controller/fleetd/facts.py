@@ -84,13 +84,41 @@ TOPIC_APPROVAL_BASELINE = 'approval-baseline'
 TOPIC_APPROVAL_CLEARED = 'approval-cleared'
 TOPIC_BRANCH_CHANGED = 'branch-changed'    # slice 4a: a later branch record
 TOPIC_PR_CHECK = 'pr-check'                # slice 4a: a read that settled
+# Slice 4b (design D3 "Release", D3a): a person's release of question keys,
+# a person's rejection that resets the class, the ledger seq fleetd stored at
+# a reap, and an approval made while a worker of the ticket ran.
+TOPIC_QUESTION_RELEASE = 'question-release'
+TOPIC_CLASS_RESET = 'class-reset'
+TOPIC_REAP_MARK = 'reap-mark'
+TOPIC_APPROVAL_DURING_RUN = 'approval-during-run'
+TOPIC_APPROVAL_IGNORED = 'approval-not-watched'
 TOPIC_LINE = cl.TOPIC              # slice 7: fleetd's own deciding lines
 TOPIC_LINES_START = 'fleetd-lines-start'   # slice 7: from when it records
 NOTE_TOPICS = (TOPIC, TOPIC_TERMINAL, TOPIC_RULE_MISMATCH,
                TOPIC_PLAN_UNREADABLE, TOPIC_GAP, TOPIC_FILE_MISSING,
                TOPIC_LINE, TOPIC_LINES_START, TOPIC_APPROVAL_OBSERVED,
                TOPIC_APPROVAL_BASELINE, TOPIC_APPROVAL_CLEARED,
-               TOPIC_BRANCH_CHANGED, TOPIC_PR_CHECK)
+               TOPIC_BRANCH_CHANGED, TOPIC_PR_CHECK, TOPIC_QUESTION_RELEASE,
+               TOPIC_CLASS_RESET, TOPIC_REAP_MARK, TOPIC_APPROVAL_DURING_RUN,
+               TOPIC_APPROVAL_IGNORED)
+# How a release or a class reset was made: a person's terminal decision in
+# the ledger, or a change of a person-written manifest field seen between
+# brackets (design D3 "Manifest path").
+VIA_LEDGER = 'ledger'
+VIA_MANIFEST = 'manifest'
+VIAS = (VIA_LEDGER, VIA_MANIFEST)
+# The decision a person's terminal entry records (terminal_decision.py):
+# type `plan-approval`, answer `approve` (approve.sh; its `ext.questions`
+# lists the key prefixes shown, `ext.via` is `question-release` on the
+# already-approved path) or `reject` (the ticket-reject script).
+DECISION_TYPE = 'plan-approval'
+ANSWER_APPROVE = 'approve'
+ANSWER_REJECT = 'reject'
+# The manifest-path group each answer disables (revision 11): approve and
+# question-release write `questions_ack` and `last_approval`; reject writes
+# `last_reject`.
+FIELD_APPROVE = 'approve'
+FIELD_REJECT = 'reject'
 # Why the approval in the facts went to `none` (an `approval-cleared` note).
 CLEAR_MISMATCH = 'mismatch'
 CLEAR_MANIFEST = 'manifest-cleared'
@@ -288,6 +316,20 @@ _LABEL = re.compile(r'[A-Za-z0-9 ._-]{1,64}\Z')
 # no record (the stricter side: nothing verifies against it).
 _BRANCH = re.compile(r'[A-Za-z0-9._/+@-]{1,255}\Z')
 _PR_NUMBER = re.compile(r'#?([0-9]{1,9})\Z')
+
+
+def _group_alive(pgid):
+    """Whether a process of the process group `pgid` lives: the probe is
+    `spawn_backend.group_alive`, the one module that signals workers.
+    `spawn_backend` starts each worker in its own group, whose id is the
+    worker's pid (design D3, "Manifest path")."""
+    if not _int_ok(pgid) or pgid <= 1:
+        return False
+    try:
+        from . import spawn_backend as _sb
+    except ImportError:  # run as a plain script
+        from fleetd import spawn_backend as _sb
+    return _sb.group_alive(pgid)
 
 
 def _log_default(line):
@@ -803,6 +845,122 @@ def match_questions(keys, bullets):
     return changes, taken
 
 
+# ── What a person is shown and releases (slice 4b, design D3) ──────────────
+
+KEY_PREFIX = 12                   # characters of a key a person sees
+_PREFIX = re.compile(r'[0-9a-f]{12}\Z')
+SHOWN_LIMIT = 200                 # characters of one displayed question
+# Marks of a listed question (`list_questions`): the open bullet that
+# matches the key; an answered bullet of the key; the key's stored text from
+# the ledger; the key's prefix alone; an open bullet that matches no key.
+SHOWN_OPEN, SHOWN_ANSWERED, SHOWN_STORED, SHOWN_PREFIX, SHOWN_NEW = (
+    'open', 'answered', 'stored', 'prefix', 'new')
+
+
+def key_prefix(key):
+    return key[:KEY_PREFIX]
+
+
+def parse_prefixes(value):
+    """The 12-character key prefixes of a comma-separated list (the facts
+    file's `CONTROL_OPEN_KEYS`, a `--keys` argument, a manifest
+    `questions_ack.keys` list joined): distinct, in order; anything that is
+    not one is dropped."""
+    if isinstance(value, (list, tuple)):
+        items = value
+    elif isinstance(value, str):
+        items = value.split(',')
+    else:
+        return []
+    out = []
+    for item in items:
+        item = item.strip() if isinstance(item, str) else ''
+        if _PREFIX.match(item) and item not in out:
+            out.append(item)
+    return out
+
+
+def shown_text(text):
+    """A question's text as a terminal may show it: printable characters
+    only (no control, no format or bidi characters), at most SHOWN_LIMIT.
+    The text is worker text, shown as data."""
+    if not isinstance(text, str):
+        return ''
+    clean = ''.join(ch for ch in text if ch.isprintable() and ch != '\t')
+    if len(clean) > SHOWN_LIMIT:
+        clean = clean[:SHOWN_LIMIT - 3] + '...'
+    return clean
+
+
+def list_questions(prefixes, bullets, stored=None):
+    """What `approve.sh` shows (design D3, "What `terminal_decision.py
+    questions` lists"): `[(prefix, mark, text)]`.
+
+    `prefixes`: the open control keys (`CONTROL_OPEN_KEYS`). `bullets`:
+    `read_questions` of notes.md. `stored`: {full key: stored text} from
+    the ledger, or None when the person's side does not reach it. Each key
+    is shown by the open bullet that matches it (its own text's key, or the
+    stored text by the matching rule), else an answered bullet of the key
+    (its text's key, or one that starts with the stored text), else the
+    stored text, else the prefix alone. Every open bullet no key took is
+    listed after them as `new`, under its own text's prefix."""
+    stored = stored or {}
+    by_prefix = {}
+    for key, text in stored.items():
+        if isinstance(key, str) and isinstance(text, str):
+            by_prefix.setdefault(key_prefix(key), text)
+    opens = [t for s, t in bullets if s == OPEN and t]
+    answered = [t for s, t in bullets if s == ANSWERED and t]
+    used = set()
+    out = []
+    for prefix in parse_prefixes(prefixes):
+        text = by_prefix.get(prefix)
+        found = None
+        for index, bullet in enumerate(opens):
+            if index in used:
+                continue
+            if key_prefix(question_key(bullet)) == prefix or (
+                    text is not None and (bullet == text
+                                          or _prefix_len(text, bullet))):
+                found = index
+                break
+        if found is not None:
+            used.add(found)
+            out.append((prefix, SHOWN_OPEN, shown_text(opens[found])))
+            continue
+        hit = next((b for b in answered
+                    if key_prefix(question_key(b)) == prefix
+                    or (text is not None and len(text) >= QUESTION_MIN
+                        and b.startswith(text))), None)
+        if hit is not None:
+            out.append((prefix, SHOWN_ANSWERED, shown_text(hit)))
+        elif text is not None:
+            out.append((prefix, SHOWN_STORED, shown_text(text)))
+        else:
+            out.append((prefix, SHOWN_PREFIX, ''))
+    for index, bullet in enumerate(opens):
+        if index not in used:
+            prefix = key_prefix(question_key(bullet))
+            if all(prefix != p for p, _m, _t in out):
+                out.append((prefix, SHOWN_NEW, shown_text(bullet)))
+    return out
+
+
+def stored_question_texts(records, tid):
+    """{full key: latest stored text} of `tid`'s question keys, from the
+    ledger's `ticket-fact` notes (the person's side reads the ledger
+    without a lock; a note that fails `fact_ext_ok` is passed over)."""
+    texts = {}
+    for record in records:
+        if record.get('kind') != 'note' or record.get('topic') != TOPIC:
+            continue
+        ext = record.get('ext')
+        if (fact_ext_ok(ext) and ext['ticket'] == tid
+                and ext['fact'] == FACT_QUESTIONS):
+            texts[ext['value']['key']] = ext['value']['text']
+    return texts
+
+
 # ── The note's `ext` ────────────────────────────────────────────────────────
 
 def _int_ok(value, allow_none=False):
@@ -998,6 +1156,73 @@ def approval_cleared_ext_ok(ext):
             and _int_ok(ext.get('generation'), True))
 
 
+def _ticket_epoch_ok(ext):
+    return (isinstance(ext.get('ticket'), str)
+            and _TICKET.match(ext['ticket']) is not None
+            and _int_ok(ext.get('epoch'))
+            and _int_ok(ext.get('generation'), True))
+
+
+def question_release_ext_ok(ext):
+    """A `question-release` note (slice 4b): the full keys released, how
+    (`ledger` or `manifest`) and the decision's seq it acted on (None for
+    the manifest path)."""
+    return (isinstance(ext, dict)
+            and _ext_keys_ok(ext, ('ticket', 'epoch', 'generation', 'keys',
+                                   'via', 'decision_seq'))
+            and _ticket_epoch_ok(ext)
+            and isinstance(ext['keys'], list) and len(ext['keys']) <= 500
+            and all(isinstance(k, str) and _HEX64.match(k)
+                    for k in ext['keys'])
+            and ext['via'] in VIAS
+            and _int_ok(ext['decision_seq'], True))
+
+
+def class_reset_ext_ok(ext):
+    """A `class-reset` note (slice 4b, D3a)."""
+    return (isinstance(ext, dict)
+            and _ext_keys_ok(ext, ('ticket', 'epoch', 'generation', 'via',
+                                   'decision_seq'))
+            and _ticket_epoch_ok(ext) and ext['via'] in VIAS
+            and _int_ok(ext['decision_seq'], True))
+
+
+def reap_mark_ext_ok(ext):
+    """A `reap-mark` note (slice 4b, revision 10): the ledger seq fleetd
+    had read when it reaped a worker of the ticket."""
+    return (isinstance(ext, dict)
+            and _ext_keys_ok(ext, ('ticket', 'epoch', 'generation',
+                                   'reap_seq'))
+            and _ticket_epoch_ok(ext) and _int_ok(ext['reap_seq']))
+
+
+def decision_seq_ext_ok(ext):
+    """An `approval-during-run` or `approval-not-watched` note."""
+    return (isinstance(ext, dict)
+            and _ext_keys_ok(ext, ('ticket', 'epoch', 'generation',
+                                   'decision_seq'))
+            and _ticket_epoch_ok(ext) and _int_ok(ext['decision_seq']))
+
+
+def person_decision(record):
+    """`(tid, answer, prefixes)` of a person's terminal decision that the
+    release rules read (type `plan-approval`, channel `terminal`, answer
+    `approve` or `reject`), else None. `prefixes` is the decision's
+    `ext.questions` (a decision without it, such as one slice 3's
+    approve.sh wrote, releases no key)."""
+    if (not isinstance(record, dict) or record.get('kind') != 'decision'
+            or record.get('type') != DECISION_TYPE
+            or record.get('channel') != dc.TERMINAL_CHANNEL
+            or record.get('answer') not in (ANSWER_APPROVE, ANSWER_REJECT)
+            or not _int_ok(record.get('seq'))):
+        return None
+    tid = record.get('ticket')
+    if not isinstance(tid, str) or not _TICKET.match(tid):
+        return None
+    ext = record.get('ext') if isinstance(record.get('ext'), dict) else {}
+    return tid, record['answer'], parse_prefixes(ext.get('questions') or [])
+
+
 def ticket_dir(tid, repos_root):
     """The one directory under `repos_root` (depth <= 2) named
     `{tid}--[a-z0-9-]+`, as `resolve_ticket_dir` finds it; None for none
@@ -1150,7 +1375,18 @@ class TicketFacts:
         self.policy_plan = None    # content id of the latest policy approval
         self.terminal_gen = None   # generation of the epoch's `done`
         self.recorded = False      # any fact in this epoch
-        self.gate_seen = False     # class and questions are recorded
+        # Class and questions are recorded from the first entry gate on
+        # (slice 2's one `gate_seen`, split in slice 4b): a person's
+        # rejection clears the class's mark only, so the next first entry
+        # gate records the class again as first sight (D3a).
+        self.class_gate_seen = False
+        self.questions_gate_seen = False
+        # After a `class-reset`: the next class recorded is set as it is,
+        # even when looser than the class before the reset.
+        self.cls_reset = False
+        # Open keys no bullet of notes.md matched at the last boundary
+        # (`GET /health` `question_unmatched`; no note, no notice).
+        self.question_unmatched = 0
         # The approval the last passing gate rested on, as fleetd saw it:
         # (`policy`|`human`|`human-observed`|`none`, content id or None).
         # None until a gate passed under this fleetd or a baseline found
@@ -1213,6 +1449,13 @@ class FactsIndex:
         self.branch_told = set()
         self.skipped = 0
         self.records = 0
+        # Slice 4b, the release rules (design D3 "Release", revision 10):
+        self.max_seq = -1          # the highest seq read
+        self.spawn_seq = {}        # tid -> seq of the latest phase-spawn
+        self.done_seq = {}         # tid -> seq of the latest `done` note
+        self.reap_marks = {}       # tid -> (note seq, reap_seq)
+        self.applied = {}          # tid -> decision seqs a note acted on
+        self.decisions = []        # [(seq, tid, answer, prefixes)]
 
     def ticket(self, tid):
         if tid not in self.tickets:
@@ -1227,8 +1470,18 @@ class FactsIndex:
         ext = record.get('ext') or {}
         if isinstance(ext, dict) and isinstance(ext.get('intent'), str):
             self.intents.add(ext['intent'])
+        seq = record.get('seq')
+        if _int_ok(seq):
+            self.max_seq = max(self.max_seq, seq)
         if kind == 'policy':
             self._policy(record, ext)
+            if (record.get('type') == 'phase-spawn' and _int_ok(seq)
+                    and isinstance(record.get('ticket'), str)):
+                self.spawn_seq[record['ticket']] = seq
+        elif kind == 'decision':
+            found = person_decision(record)
+            if found is not None:
+                self.decisions.append((seq,) + found)
         elif kind == 'note':
             topic = record.get('topic')
             if topic == TOPIC:
@@ -1239,6 +1492,29 @@ class FactsIndex:
             elif topic == TOPIC_TERMINAL:
                 if terminal_ext_ok(ext):
                     self.apply_terminal(ext)
+                    if ext.get('outcome') == OUTCOME_DONE and _int_ok(seq):
+                        self.done_seq[ext['ticket']] = seq
+                else:
+                    self.skipped += 1
+            elif topic == TOPIC_QUESTION_RELEASE:
+                if question_release_ext_ok(ext):
+                    self.apply_question_release(ext)
+                else:
+                    self.skipped += 1
+            elif topic == TOPIC_CLASS_RESET:
+                if class_reset_ext_ok(ext):
+                    self.apply_class_reset(ext)
+                else:
+                    self.skipped += 1
+            elif topic == TOPIC_REAP_MARK:
+                if reap_mark_ext_ok(ext) and _int_ok(seq):
+                    self.reap_marks[ext['ticket']] = (seq, ext['reap_seq'])
+                else:
+                    self.skipped += 1
+            elif topic in (TOPIC_APPROVAL_DURING_RUN, TOPIC_APPROVAL_IGNORED):
+                if decision_seq_ext_ok(ext):
+                    self.applied.setdefault(ext['ticket'], set()).add(
+                        ext['decision_seq'])
                 else:
                     self.skipped += 1
             elif topic == TOPIC_APPROVAL_BASELINE:
@@ -1341,12 +1617,18 @@ class FactsIndex:
             return
         facts.recorded = True
         fact, value = ext['fact'], ext['value']
-        if fact in (FACT_CLASS, FACT_QUESTIONS):
-            facts.gate_seen = True
+        if fact == FACT_CLASS:
+            facts.class_gate_seen = True
+        elif fact == FACT_QUESTIONS:
+            facts.questions_gate_seen = True
         if fact == FACT_MODE:
             facts.mode = stricter_mode(facts.mode, value)
         elif fact == FACT_CLASS:
-            facts.cls = stricter_class(facts.cls, value)
+            # After a `class-reset` (ledger order) the class is set as it is
+            # (F18e); otherwise only stricter.
+            facts.cls = (value if facts.cls_reset
+                         else stricter_class(facts.cls, value))
+            facts.cls_reset = False
         elif fact == FACT_QUESTIONS:
             entry = facts.questions.get(value['key'])
             state = value['state']
@@ -1377,6 +1659,55 @@ class FactsIndex:
             # `branch-changed` note, never a second fact.
             if facts.branch is None:
                 facts.branch = dict(value)
+
+    def apply_question_release(self, ext):
+        """A `question-release` note: its keys are released for the epoch
+        (a released key stays released), and the decision it acted on is
+        never applied again."""
+        if ext.get('decision_seq') is not None:
+            self.applied.setdefault(ext['ticket'], set()).add(
+                ext['decision_seq'])
+        facts = self._epoch(ext['ticket'], ext['epoch'])
+        if facts is None:
+            return
+        for key in ext['keys']:
+            entry = facts.questions.get(key)
+            if entry is not None:
+                entry['state'] = RELEASED
+
+    def apply_class_reset(self, ext):
+        """A `class-reset` note (D3a, F18e): the class and its first-gate
+        mark are cleared; the next class note sets the class as it is."""
+        if ext.get('decision_seq') is not None:
+            self.applied.setdefault(ext['ticket'], set()).add(
+                ext['decision_seq'])
+        facts = self._epoch(ext['ticket'], ext['epoch'])
+        if facts is None:
+            return
+        facts.cls = ''
+        facts.class_gate_seen = False
+        facts.cls_reset = True
+
+    def reap_seq_of(self, tid, head):
+        """The `reap_seq` a rebuild gives `tid` (revision 10): the latest
+        `reap-mark` written after the ticket's latest `phase-spawn` record,
+        else `head` (the ledger's highest seq at start: every decision
+        already in it counts as seen before)."""
+        mark = self.reap_marks.get(tid)
+        spawn = self.spawn_seq.get(tid)
+        if mark is not None and (spawn is None or mark[0] > spawn):
+            return mark[1], True
+        return head, False
+
+    def decided_since(self, tid, field):
+        """Whether a person-side decision of the field's group (approve:
+        `questions_ack`, `last_approval`; reject: `last_reject`) was
+        appended since the ticket's latest `phase-spawn` record, else
+        since its epoch began (revision 11)."""
+        anchor = max(self.spawn_seq.get(tid, -1), self.done_seq.get(tid, -1))
+        want = ANSWER_REJECT if field == FIELD_REJECT else ANSWER_APPROVE
+        return any(seq > anchor and t == tid and answer == want
+                   for seq, t, answer, _p in self.decisions)
 
     def apply_branch_changed(self, ext):
         """A `branch-changed` note: the later record is kept (at most
@@ -1415,7 +1746,8 @@ class FactsIndex:
 FILE_NAMES = (
     'CONTROL_FACTS_V', 'CONTROL_FACTS_STATE', 'CONTROL_FACTS_REV',
     'CONTROL_FACTS_GEN', 'CONTROL_MODE', 'CONTROL_CLASS',
-    'CONTROL_OPEN_UNRELEASED', 'CONTROL_POSITION', 'CONTROL_WORKER_RUNNING',
+    'CONTROL_OPEN_UNRELEASED', 'CONTROL_OPEN_KEYS', 'CONTROL_POSITION',
+    'CONTROL_WORKER_RUNNING',
     'CONTROL_APPROVAL', 'CONTROL_APPROVAL_CONTENT_ID', 'CONTROL_OUTCOMES',
     'CONTROL_PRS', 'CONTROL_DIRECTIVE_STATE', 'CONTROL_MERGE_POLICY',
     'CONTROL_UAT_POLICY', 'CONTROL_INTEGRATION_BRANCH')
@@ -1462,6 +1794,12 @@ def render(facts=None, state=STATE_OK, rev=0, generation=None,
             'CONTROL_MODE': facts.mode,
             'CONTROL_CLASS': facts.cls,
             'CONTROL_OPEN_UNRELEASED': str(facts.open_unreleased()),
+            # Slice 4b: the 12-character prefixes of the open keys, comma-
+            # separated (a facts-file value is one word), whole items only;
+            # `terminal_decision.py questions` lists them for approve.sh.
+            'CONTROL_OPEN_KEYS': _join_whole(
+                key_prefix(key) for key, entry in facts.questions.items()
+                if entry['state'] == OPEN),
             'CONTROL_OUTCOMES': _join_whole(facts.outcomes),
             # `owner/repo:number`, comma-separated: verified pairs only
             # (slice 4a). A seen pair is not listed until fleetd's own read
@@ -1538,12 +1876,19 @@ class Recorder:
       pr_read(repo, n, t)    fleetd's GitHub read of one pull request
                              (`read_pr_gh`), or None: no pull request is
                              read, so none becomes verified (slice 4a)
+      worker_running(tid)    whether fleetd's child table holds a worker of
+                             the ticket now (slice 4b: a person's act counts
+                             only when first seen while none runs); None:
+                             no release is ever made
+      group_alive(pgid)      whether a process of that process group lives
+                             (default: signal 0 to the group)
     """
 
     def __init__(self, root, pending_path, facts_dir, repos_root=None,
                  manifest=None, worker_seen=None, position_of=None,
                  notify=None, log=None, clock=None, threaded=True,
-                 interval=1.0, latest_generation=None, pr_read=None):
+                 interval=1.0, latest_generation=None, pr_read=None,
+                 worker_running=None, group_alive=None):
         self.root = str(root)
         self.pending_path = str(pending_path)
         self.facts_dir = str(facts_dir)
@@ -1610,6 +1955,21 @@ class Recorder:
         self._fresh = {}           # tid -> pairs new at this boundary
         self._read_lock = threading.Lock()
         self._monotonic = time.monotonic
+        # The release rules (slice 4b, design D3 "Release", D3a). All of it
+        # runs on the main thread in `release`, `reaped` and `spawned`.
+        self._worker_running = worker_running
+        self._group_alive = group_alive or _group_alive
+        self._known_seq = -1       # every record up to here was read
+        self._release_lock = threading.Lock()
+        self._reap_seq = {}        # tid -> ledger seq read at the last reap
+        self._reap_pending = set()  # reaped while the head could not be read
+        self._unclassified = []    # decisions not yet judged (after a start)
+        self._decided = {}         # tid -> {field: True} since the spawn
+        self._during = {}          # tid -> decision seqs seen during a run
+        self._snap = {}            # tid -> the last manifest snapshot
+        self._pgid = {}            # tid -> process group of the last worker
+        self._start_head = None    # the ledger's highest seq at the first read
+        self._own_seqs = set()     # seqs this process appended, not yet read
 
     # ── lifecycle ──
 
@@ -1682,14 +2042,96 @@ class Recorder:
     def spawned(self, tid, position, generation):
         """A step worker started; the store already holds its position.
         The plan is read here, at the spawn, not when the record is
-        appended."""
-        self._submit({'k': 'spawn', 'tid': tid, 'pos': position,
-                      'gen': generation,
-                      'plan': self._plan_snapshot(tid)})
+        appended.
 
-    def reaped(self, tid, position, generation, obs):
+        Slice 4b: from here on a person's act is judged against this
+        spawn (the manifest path's "since the latest phase-spawn", the
+        snapshot's bracket). Task 4.4b: when the step is past the gate,
+        the facts hold a policy approval and fleetd's rule still gives
+        policy, a plan that moved since that approval moves the approval
+        with it now, before the worker's `gate-check.sh --mode implement`
+        compares it with the plan (the policy record follows, rule
+        `plan-changed`, T92). The facts file is written before this
+        returns."""
+        snap = self._plan_snapshot(tid)
+        self._submit({'k': 'spawn', 'tid': tid, 'pos': position,
+                      'gen': generation, 'plan': snap})
+        try:
+            self._spawned_now(tid, position, generation, snap)
+        except Exception as exc:  # noqa: BLE001 - a spawn never waits
+            self._log(f'spawn bookkeeping for {tid} not done '
+                      f'({type(exc).__name__}: {exc})')
+
+    def _spawned_now(self, tid, position, generation, snap):
+        with self._release_lock:
+            self._decided.pop(tid, None)
+            snapshot = self._snap.get(tid)
+            if snapshot is not None:
+                snapshot['between'] = False
+        if not (isinstance(position, str) and _POSITION.match(position)
+                and _int_ok(generation)):
+            return
+        content = (snap.content_id if snap is not None
+                   and getattr(snap, 'ok', False) else None)
+        with self._lock:
+            self._running[tid] = True
+            self._position[tid] = position
+            self._generation[tid] = generation
+            self._active.add(tid)
+            facts = self.index.tickets.get(tid)
+            if (facts is not None and self._loaded_once and content
+                    and _STEP_OF.match(position).group(0) not in BEFORE_GATE
+                    and facts.approval is not None
+                    and facts.approval[0] == POLICY
+                    and facts.approval[1] != content):
+                _mode, _cls, need = self._need_of(facts, {})
+                if need == POLICY:
+                    facts.approval = (POLICY, content)
+        self._write_file(tid)
+
+    def reaped(self, tid, position, generation, obs, pgid=None):
+        """A worker of the ticket was reaped. Slice 4b: `reap_seq` is the
+        ledger's head seq now (a decision at or below it was appended
+        before this reap, so during the bracket or earlier, and never
+        counts as a person's act between brackets); a `reap-mark` note
+        keeps it for a restart; `pgid` is the worker's process group for
+        the manifest path's probe; a decision seen while the worker ran
+        gets its `approval-during-run` note and notice now."""
         self._submit({'k': 'reap', 'tid': tid, 'pos': position,
                       'gen': generation, 'obs': obs})
+        try:
+            self._reaped_now(tid, generation, pgid)
+        except Exception as exc:  # noqa: BLE001 - a reap never waits
+            self._log(f'reap bookkeeping for {tid} not done '
+                      f'({type(exc).__name__}: {exc})')
+
+    def _reaped_now(self, tid, generation, pgid):
+        if not _TICKET.match(tid or ''):
+            return
+        head = self._head_seq()
+        with self._release_lock:
+            if _int_ok(pgid):
+                self._pgid[tid] = pgid
+            if head is None:
+                # Set at the first good read after this reap (`release`).
+                self._reap_pending.add(tid)
+            else:
+                self._reap_seq[tid] = head
+                self._reap_pending.discard(tid)
+            during = self._during.pop(tid, [])
+        # A change first seen at a reap happened inside the bracket: taken
+        # in as the new snapshot, never counted.
+        self._take_snapshot(tid, between=True)
+        with self._lock:
+            epoch = self.index.ticket(tid).epoch
+        gen = generation if _int_ok(generation) else None
+        if head is not None:
+            self._queue_job(Job('note', tid, {
+                'topic': TOPIC_REAP_MARK,
+                'ext': {'ticket': tid, 'epoch': epoch, 'generation': gen,
+                        'reap_seq': head}}))
+        for seq in during:
+            self._during_note(tid, seq, epoch, gen)
 
     def gate(self, tid, rule, exit_code, generation, position, obs):
         """The entry (`entry-gate`) or reapprove (`reapprove-gate`) gate
@@ -1777,7 +2219,15 @@ class Recorder:
         with self._lock:
             facts = self.index.ticket(tid)
             _mode, _cls, need = self._need_of(facts, obs)
-            if need == POLICY:
+            if facts.open_unreleased() > 0:
+                # Slice 4b (design D3): an open control key no person has
+                # released holds the ticket in every mode, whatever the
+                # manifest shows; only the release step releases it.
+                cleared = self._clear_approval_locked(
+                    tid, facts, CLEAR_MISMATCH, generation)
+                self.counts['gate_unreleased_hold'] += 1
+                answer = 'mismatch'
+            elif need == POLICY:
                 facts.approval = (POLICY, content)
                 answer = POLICY
             elif prov == HUMAN:
@@ -1803,6 +2253,288 @@ class Recorder:
                           'ext': cleared.data['ext']})
         self._write_file(tid)
         return answer
+
+    # ── the release step (slice 4b, design D3 "Release", D3a) ──
+
+    def _head_seq(self):
+        """The ledger head's seq now, or None (no head, unreadable)."""
+        try:
+            head, code = lg.read_head(self.root)
+        except Exception:  # noqa: BLE001
+            return None
+        if code is not None or not isinstance(head, dict):
+            return None
+        seq = head.get('seq')
+        return seq if _int_ok(seq) else None
+
+    def release(self, tid=None):
+        """The release step: first at every boundary and in every hold
+        pass, before any probe or bash gate reads the facts file (design
+        D3 "Where the release runs"). Main thread only; reads the ledger
+        only when its head moved past what fleetd has read. Never raises.
+
+        1. New person decisions in the ledger are judged now, once: a
+           decision counts as a person's act between brackets only when
+           no worker of its ticket is in fleetd's child table now and its
+           seq is above the ticket's latest `reap_seq`. A counted approval
+           releases the open keys it names (`ext.questions`) that fleetd
+           had recorded; a counted rejection resets the class. One that
+           does not count is an `approval-during-run` (note and notice at
+           the reap, or now when no worker runs).
+        2. With `tid`: the manifest path for that ticket (person-written
+           fields seen to change between brackets).
+        Every ticket whose facts changed gets its facts file rewritten.
+        Returns the tickets whose facts changed."""
+        if self._worker_running is None or not self._loaded_once \
+                or self.state == 'fault':
+            return set()
+        changed = set()
+        try:
+            changed |= self._release_ledger()
+        except Exception as exc:  # noqa: BLE001 - one pass, never a crash
+            self.counts['release_errors'] += 1
+            self._log(f'release read failed ({type(exc).__name__}: {exc})')
+        if tid is not None and _TICKET.match(tid or ''):
+            try:
+                if self._release_manifest(tid):
+                    changed.add(tid)
+            except Exception as exc:  # noqa: BLE001
+                self.counts['release_errors'] += 1
+                self._log(f'manifest release for {tid} failed '
+                          f'({type(exc).__name__}: {exc})')
+        for item in sorted(changed):
+            self._write_file(item)
+        return changed
+
+    def _running_now(self, tid):
+        try:
+            return bool(self._worker_running(tid))
+        except Exception:  # noqa: BLE001 - unknown: the stricter answer
+            return True
+
+    def _release_ledger(self):
+        head = self._head_seq()
+        with self._release_lock:
+            pending = list(self._unclassified)
+            self._unclassified = []
+            if head is not None:
+                for tid in list(self._reap_pending):
+                    self._reap_seq[tid] = head
+                    self._reap_pending.discard(tid)
+            known = self._known_seq
+            # Records only this process appended since the last read: no
+            # person decision among them, no scan needed.
+            while head is not None and known < head \
+                    and known + 1 in self._own_seqs:
+                known += 1
+            self._own_seqs = {q for q in self._own_seqs if q > known}
+            self._known_seq = known
+        found = list(pending)
+        if head is not None and head > known:
+            scan = lg.scan(self.root, head_seq=head, keep=lg.KEEP_TO_HEAD)
+            last = known
+            for record in scan.records:
+                seq = record.get('seq')
+                if not _int_ok(seq) or seq <= known:
+                    continue
+                last = max(last, seq)
+                decision = person_decision(record)
+                if decision is not None:
+                    found.append((seq,) + decision)
+            if scan.error is None:
+                last = max(last, head)
+            with self._release_lock:
+                self._known_seq = max(self._known_seq, last)
+        changed = set()
+        for seq, tid, answer, prefixes in found:
+            if self._judge(seq, tid, answer, prefixes):
+                changed.add(tid)
+        return changed
+
+    def _judge(self, seq, tid, answer, prefixes):
+        """One person decision, first seen now. Returns whether the
+        ticket's facts changed."""
+        with self._release_lock:
+            field = FIELD_REJECT if answer == ANSWER_REJECT else FIELD_APPROVE
+            # Made since the latest spawn: the manifest path is off for
+            # its field until the next spawn (revision 11), counted or not.
+            self._decided.setdefault(tid, {})[field] = True
+            # A ticket with no reap by this fleetd and none in the ledger:
+            # the ledger's highest seq at the first read (revision 10).
+            reap_seq = self._reap_seq.get(tid, self._start_head)
+        with self._lock:
+            if seq in self.index.applied.get(tid, set()):
+                return False
+            facts = self.index.ticket(tid)
+            epoch = facts.epoch
+            gen = self._generation.get(tid)
+        running = self._running_now(tid)
+        counted = (not running and reap_seq is not None and seq > reap_seq)
+        gen = gen if _int_ok(gen) else None
+        if not counted:
+            if answer != ANSWER_APPROVE:
+                with self._lock:
+                    self.index.applied.setdefault(tid, set()).add(seq)
+                self.counts['reject_not_counted'] += 1
+                self._log(f'{tid}: a rejection made while a worker ran '
+                          '(or before the last reap) resets no class')
+                return False
+            if running:
+                with self._release_lock:
+                    kept = self._during.setdefault(tid, [])
+                    if seq not in kept:
+                        kept.append(seq)
+            else:
+                self._during_note(tid, seq, epoch, gen)
+            return False
+        if answer == ANSWER_REJECT:
+            return self._reset_class(tid, VIA_LEDGER, seq, epoch, gen)
+        return self._release_keys(tid, prefixes, VIA_LEDGER, seq, epoch,
+                                  gen)
+
+    def _during_note(self, tid, seq, epoch, gen):
+        with self._lock:
+            applied = self.index.applied.setdefault(tid, set())
+            if seq in applied:
+                return
+            applied.add(seq)
+            self.counts['approval_during_run'] += 1
+            self._notices.append((tid, (
+                f'control facts: an approval of {tid} made while a worker '
+                'of it ran does not release a question; run approve.sh '
+                f'{tid} again after the worker finishes.')))
+        self._queue_job(Job('note', tid, {
+            'topic': TOPIC_APPROVAL_DURING_RUN,
+            'ext': {'ticket': tid, 'epoch': epoch, 'generation': gen,
+                    'decision_seq': seq}}))
+
+    def _release_keys(self, tid, prefixes, via, seq, epoch, gen,
+                      only=None):
+        """Release the open keys of `tid` whose prefix is in `prefixes`
+        (all open keys with `prefixes` None), limited to `only` (the keys
+        recorded at the previous snapshot) when given. Keys fleetd had not
+        recorded release nothing (F11m)."""
+        wanted = None if prefixes is None else set(prefixes)
+        with self._lock:
+            facts = self.index.ticket(tid)
+            if facts.epoch != epoch:
+                return False
+            keys = [key for key, entry in facts.questions.items()
+                    if entry['state'] == OPEN
+                    and (wanted is None or key_prefix(key) in wanted)
+                    and (only is None or key in only)]
+            for key in keys:
+                facts.questions[key]['state'] = RELEASED
+            if seq is not None:
+                self.index.applied.setdefault(tid, set()).add(seq)
+            self.counts['released_' + via] += len(keys)
+        if not keys and seq is None:
+            return False
+        self._queue_job(Job('note', tid, {
+            'topic': TOPIC_QUESTION_RELEASE,
+            'ext': {'ticket': tid, 'epoch': epoch, 'generation': gen,
+                    'keys': keys, 'via': via, 'decision_seq': seq}}))
+        return bool(keys)
+
+    def _reset_class(self, tid, via, seq, epoch, gen):
+        with self._lock:
+            facts = self.index.ticket(tid)
+            if facts.epoch != epoch:
+                return False
+            facts.cls = ''
+            facts.class_gate_seen = False
+            facts.cls_reset = True
+            if seq is not None:
+                self.index.applied.setdefault(tid, set()).add(seq)
+            self.counts['class_reset'] += 1
+        self._queue_job(Job('note', tid, {
+            'topic': TOPIC_CLASS_RESET,
+            'ext': {'ticket': tid, 'epoch': epoch, 'generation': gen,
+                    'via': via, 'decision_seq': seq}}))
+        return True
+
+    @staticmethod
+    def _person_fields(manifest):
+        """The fields only a person writes (design D3 "Manifest path"): a
+        `human` `last_approval`, `questions_ack`, `last_reject`. `rev`,
+        `questions_unreleased`, `pending_event` and a policy approval are
+        never compared."""
+        if not isinstance(manifest, dict):
+            return None, None, None
+        last = manifest.get('last_approval')
+        approval = None
+        if isinstance(last, dict) and last.get('provenance') == HUMAN:
+            approval = json.dumps({k: last.get(k) for k in ('at', 'by',
+                                                            'plan')},
+                                  sort_keys=True)
+        ack = manifest.get('questions_ack')
+        ack_value = None
+        if isinstance(ack, dict):
+            ack_value = (str(ack.get('at')),
+                         tuple(parse_prefixes(ack.get('keys') or [])))
+        reject = manifest.get('last_reject')
+        reject_value = (str(reject.get('at')) if isinstance(reject, dict)
+                        else None)
+        return approval, ack_value, reject_value
+
+    def _take_snapshot(self, tid, between):
+        try:
+            manifest = self._manifest(tid)
+        except Exception:  # noqa: BLE001
+            manifest = None
+        approval, ack, reject = self._person_fields(manifest)
+        with self._lock:
+            facts = self.index.tickets.get(tid)
+            keys = ({k for k, e in facts.questions.items()
+                     if e['state'] == OPEN} if facts is not None else set())
+        snapshot = {'approval': approval, 'ack': ack, 'reject': reject,
+                    'keys': keys, 'between': between}
+        with self._release_lock:
+            previous = self._snap.get(tid)
+            self._snap[tid] = snapshot
+        return previous, snapshot
+
+    def _release_manifest(self, tid):
+        """The manifest path for one ticket (design D3, D3a; revisions 9 to
+        11). A change of a person-written field first seen now counts only
+        when the previous snapshot was taken while no worker ran, no
+        worker runs now, no process of the last worker's group lives, and
+        no person-side decision of that field's group was seen since the
+        latest spawn."""
+        running = self._running_now(tid)
+        with self._release_lock:
+            pgid = self._pgid.get(tid)
+            decided = dict(self._decided.get(tid, {}))
+        previous, now = self._take_snapshot(tid, between=not running)
+        if previous is None or not previous['between'] or running:
+            return False
+        if pgid is not None and self._group_alive(pgid):
+            return False
+        with self._lock:
+            facts = self.index.ticket(tid)
+            epoch = facts.epoch
+            gen = self._generation.get(tid)
+        gen = gen if _int_ok(gen) else None
+        changed = False
+        if not decided.get(FIELD_APPROVE):
+            if now['ack'] is not None and now['ack'] != previous['ack']:
+                changed |= self._release_keys(
+                    tid, now['ack'][1], VIA_MANIFEST, None, epoch, gen,
+                    only=previous['keys'])
+            elif (now['approval'] is not None
+                  and now['approval'] != previous['approval']):
+                changed |= self._release_keys(
+                    tid, None, VIA_MANIFEST, None, epoch, gen,
+                    only=previous['keys'])
+        if (not decided.get(FIELD_REJECT) and now['reject'] is not None
+                and now['reject'] != previous['reject']):
+            changed |= self._reset_class(tid, VIA_MANIFEST, None, epoch, gen)
+        if changed:
+            # What a person reads on GET /health: released by manifest only.
+            self.counts['manifest_releases'] += 1
+            # The snapshot's keys follow the facts after the release.
+            self._take_snapshot(tid, between=True)
+        return changed
 
     def terminal(self, tid, generation, outcome):
         """fleetd recorded the ticket's terminal (`done` or `stopped`)."""
@@ -1931,6 +2663,20 @@ class Recorder:
                 'branch_changed_over': sum(
                     f.branch_changed_over
                     for f in self.index.tickets.values()),
+                # Slice 4b: questions and the class reset.
+                'question_unmatched': sum(
+                    f.question_unmatched
+                    for f in self.index.tickets.values()),
+                'questions_open': sum(f.open_unreleased() for f in
+                                      self.index.tickets.values()),
+                'released_ledger': self.counts['released_ledger'],
+                'released_manifest': self.counts['released_manifest'],
+                'manifest_releases': self.counts['manifest_releases'],
+                'class_reset': self.counts['class_reset'],
+                'approval_during_run': self.counts['approval_during_run'],
+                'reject_not_counted': self.counts['reject_not_counted'],
+                'gate_unreleased_hold': self.counts['gate_unreleased_hold'],
+                'release_errors': self.counts['release_errors'],
             }
 
     def last_spawn_step(self, tid):
@@ -2103,7 +2849,14 @@ class Recorder:
                 elif (job.data.get('topic') == TOPIC_PR_CHECK
                       and pr_check_ext_ok(ext)):
                     index.apply_pr_check(ext)
+                elif (job.data.get('topic') == TOPIC_QUESTION_RELEASE
+                      and question_release_ext_ok(ext)):
+                    index.apply_question_release(ext)
+                elif (job.data.get('topic') == TOPIC_CLASS_RESET
+                      and class_reset_ext_ok(ext)):
+                    index.apply_class_reset(ext)
             self.index = index
+            self._release_state(index)
             # Every start begins a new recording period: fleetd may have
             # run with the flag off since the last one, writing lines with
             # no note. Something older than this start is read from the
@@ -2116,6 +2869,61 @@ class Recorder:
         self._loaded_once = True
         self.state = 'ok'
         self._fault_told = None
+
+    def _release_state(self, index):
+        """At the first read of the ledger (caller holds `_lock`): what the
+        release rules take from it (revision 10). Each ticket's `reap_seq`
+        is its latest `reap-mark` after its latest spawn, else the ledger's
+        highest seq now; a person decision above it that no note names is
+        judged at the first release step (whether a worker runs is known
+        then). A decision made since the latest spawn of a ticket with no
+        such `reap-mark` is not counted: one note and one notice ask the
+        person to run the script again."""
+        head = index.max_seq
+        tids = (set(index.tickets) | set(index.spawn_seq)
+                | set(index.reap_marks)
+                | {t for _s, t, _a, _p in index.decisions})
+        ignored = []
+        with self._release_lock:
+            self._known_seq = max(self._known_seq, head)
+            self._start_head = head
+            marked = {}
+            for tid in tids:
+                reap_seq, has_mark = index.reap_seq_of(tid, head)
+                self._reap_seq.setdefault(tid, reap_seq)
+                marked[tid] = has_mark
+                decided = {field: True for field in (FIELD_APPROVE,
+                                                     FIELD_REJECT)
+                           if index.decided_since(tid, field)}
+                if decided:
+                    self._decided.setdefault(tid, {}).update(decided)
+            for seq, tid, answer, prefixes in index.decisions:
+                if seq in index.applied.get(tid, set()):
+                    continue
+                if seq > self._reap_seq.get(tid, head):
+                    self._unclassified.append((seq, tid, answer, prefixes))
+                elif not marked.get(tid) and seq > max(
+                        index.spawn_seq.get(tid, -1),
+                        index.done_seq.get(tid, -1)):
+                    ignored.append((seq, tid, answer))
+        told = set()
+        for seq, tid, answer in ignored:
+            index.applied.setdefault(tid, set()).add(seq)
+            facts = index.tickets.get(tid)
+            self._jobs.append(Job('note', tid, {
+                'topic': TOPIC_APPROVAL_IGNORED,
+                'ext': {'ticket': tid,
+                        'epoch': facts.epoch if facts is not None else 0,
+                        'generation': None, 'decision_seq': seq}}))
+            if tid not in told:
+                told.add(tid)
+                script = ('the ticket-reject script' if answer
+                          == ANSWER_REJECT else 'the ticket-approve script')
+                self._notices.append((tid, (
+                    f'control facts: a decision on {tid} recorded while '
+                    'fleetd could not tell whether a worker of it ran is '
+                    f'not counted; run {script} {tid} again if it still '
+                    'applies.')))
 
     def _ledger_log(self, line):
         self._log(f'ledger: {line}')
@@ -2522,8 +3330,11 @@ class Recorder:
         generation, position = intent.get('gen'), intent.get('pos')
         obs = intent.get('obs') or {}
         with self._lock:
-            # Class and questions are recorded from the first entry gate on.
-            self.index.ticket(tid).gate_seen = True
+            # Class and questions are recorded from the first entry gate on
+            # (after a class reset, the class again as first sight).
+            facts = self.index.ticket(tid)
+            facts.class_gate_seen = True
+            facts.questions_gate_seen = True
         self._observe(tid, obs, 'boundary', generation, position)
         if intent.get('exit') != 0:
             return
@@ -2642,13 +3453,14 @@ class Recorder:
             facts = self.index.ticket(tid)
             epoch = facts.epoch
             notes = []
-            if (not facts.gate_seen and isinstance(position, str)
-                    and _POSITION.match(position)
+            if (isinstance(position, str) and _POSITION.match(position)
                     and _STEP_OF.match(position).group(0) not in PRE_GATE):
                 # A boundary past the entry gate (an adopted ticket fleetd
                 # never saw at its gate).
-                facts.gate_seen = True
-            gated = facts.gate_seen
+                facts.class_gate_seen = True
+                facts.questions_gate_seen = True
+            gated = facts.class_gate_seen
+            gated_q = facts.questions_gate_seen
             mode = obs.get('mode')
             if mode in MODES:
                 new = stricter_mode(facts.mode, mode)
@@ -2659,19 +3471,29 @@ class Recorder:
                     facts.mode = new
             cls = obs.get('class') if gated else None
             if cls in CLASSES:
-                new = stricter_class(facts.cls, cls)
+                # After a class reset the next class is set as it is (D3a,
+                # F18e); otherwise only stricter.
+                new = (cls if facts.cls_reset
+                       else stricter_class(facts.cls, cls))
+                facts.cls_reset = False
                 if new != facts.cls:
                     src = ('first-sight' if not facts.cls
                            and source == 'boundary' else source)
                     notes.append((FACT_CLASS, new, facts.cls or None, src))
                     facts.cls = new
-            bullets = obs.get('questions') if gated else None
+            bullets = obs.get('questions') if gated_q else None
             if isinstance(bullets, list):
                 clean = [(s, t) for s, t in (tuple(b) for b in bullets
                                              if isinstance(b, (list, tuple))
                                              and len(b) == 2)
                          if s in (OPEN, ANSWERED) and isinstance(t, str)]
-                changes, _present = match_questions(facts.questions, clean)
+                changes, present = match_questions(facts.questions, clean)
+                # Open keys no bullet matched (the bullet was deleted or
+                # reworded past matching): still open, counted on health.
+                facts.question_unmatched = sum(
+                    1 for key, entry in facts.questions.items()
+                    if entry['state'] == OPEN and key not in present
+                    and all(c[0] != key for c in changes))
                 for key, text, state, new_key in changes:
                     before = facts.questions.get(key)
                     facts.questions[key] = {'text': text, 'state': state}
@@ -3212,6 +4034,10 @@ class Recorder:
                 if code == 'done':
                     appended += 1
                     self.counts['appended'] += 1
+                    seq = getattr(self.ledger, 'seq', None)
+                    if _int_ok(seq):
+                        with self._release_lock:
+                            self._own_seqs.add(seq)
                 continue
             if code == 'unknown':
                 job.check = True

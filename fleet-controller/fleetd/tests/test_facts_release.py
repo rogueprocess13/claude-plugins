@@ -1,0 +1,485 @@
+"""Tests for the release rules of fleetd/facts.py (control-recorded-facts,
+slice 4b: tasks 4.3c, 4.3d, 4.4b).
+
+A person's terminal decision releases the question keys it names only when
+fleetd first sees it while no worker of the ticket runs and its seq is
+above the ticket's last reap (F18, F18b, F18c, F25); an approval made while
+a worker ran releases nothing and is told once (F18d); a change of a
+person-written manifest field releases only between brackets, with the
+worker's process group gone and no person decision of that field's group
+since the spawn (F18f, F18g, F18h); a rejection resets the class (F18e,
+F21); keys fleetd never recorded release nothing (F11m); a restart rebuilds
+releases, resets and the reap mark from the ledger (F25b, F25c); the gate
+holds on an unreleased key in every mode (F11*); the facts file names the
+open keys (CONTROL_OPEN_KEYS); 4.4b moves a policy approval's content id to
+the plan at a spawn past the gate. No network, no model, no host setting.
+"""
+
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
+
+from fleetd import facts as f  # noqa: E402
+from fleetd import ledger as lg  # noqa: E402
+from fleetd import terminal_decision as td  # noqa: E402
+from fleetd.tests import test_facts as tf  # noqa: E402
+from fleetd.tests.test_terminal_decision import Pty  # noqa: E402
+
+TID = tf.TID
+_line = tf._line
+Q1 = b'- [needs-human] Which store holds the session tokens?\n'
+Q2 = b'- [needs-human] Should the export include archived rows?\n'
+
+
+def _env(test, questions=(Q1, Q2), complexity='simple'):
+    extra = b'\n## Open Questions\n' + b''.join(questions)
+    env = tf._Env(test, complexity=complexity, notes_extra=extra)
+    env.running = set()
+    env.alive = set()
+    return env
+
+
+def _recorder(env):
+    return f.Recorder(
+        env.ledger_dir, env.pending, env.facts_dir,
+        repos_root=lambda tid: str(env.repos),
+        manifest=lambda tid: env.manifest,
+        worker_seen=lambda tid, gen: env.seen.get((tid, gen), False),
+        position_of=lambda tid: env.position.get(tid, ''),
+        latest_generation=lambda tid: env.latest.get(tid),
+        notify=lambda tid, text: env.notices.append((tid, text)),
+        log=env.lines.append, threaded=False,
+        worker_running=lambda tid: tid in env.running,
+        group_alive=lambda pgid: pgid in env.alive)
+
+
+def _started(env, mode='auto'):
+    """A recorder that has read the ledger, the ticket seen at its first
+    entry gate (failing), its questions recorded."""
+    rec = _recorder(env)
+    rec.first_dispatch(TID, 1, env.obs(
+        [_line(f'META|autonomy|info|{mode}')], whole=True))
+    env.gated(rec)
+    rec.drain_once()
+    return rec
+
+
+def _open_keys(rec):
+    return sorted(k for k, e in rec.facts_of(TID)['questions'].items()
+                  if e['state'] == f.OPEN)
+
+
+def _prefixes(keys):
+    return [f.key_prefix(k) for k in keys]
+
+
+def _decide(env, test, answer='approve', questions=None, via=None):
+    """A person's terminal decision, as approve.sh / reject.sh record it."""
+    pty = Pty(test)
+    sources = f.plan_sources(TID, str(env.repos))
+    ext = {}
+    if questions is not None:
+        ext['questions'] = list(questions)
+    if via:
+        ext['via'] = via
+    made = td.decide(
+        lg.Ledger(str(env.ledger_dir), log=lambda line: None), TID,
+        'plan-approval',
+        lambda: td.cid.compute(TID, 'plan-approval', 'plan-v1', sources),
+        td.PLAN_QUESTION, td.PLAN_OPTIONS, answer, environ={},
+        opener=pty.opener, ext=ext or None)
+    test.assertTrue(made.ok, (made.code, made.detail))
+    return made.record['seq']
+
+
+def _spawn_and_reap(env, rec, gen=2, position='STEP_1', pgid=None):
+    env.running.add(TID)
+    rec.spawned(TID, position, gen)
+    rec.drain_once()
+    env.running.discard(TID)
+    rec.reaped(TID, position, gen, env.obs(), pgid=pgid)
+    rec.drain_once()
+
+
+class Prefixes(unittest.TestCase):
+
+    def test_parse_prefixes_keeps_whole_hex_items_once(self):
+        a, b = 'a' * 12, '0123456789ab'
+        self.assertEqual(f.parse_prefixes(f'{a},{b},{a}'), [a, b])
+        self.assertEqual(f.parse_prefixes(f' {a} ,zz,{"A" * 12}'), [a])
+        self.assertEqual(f.parse_prefixes([a, 3, b]), [a, b])
+        self.assertEqual(f.parse_prefixes(None), [])
+
+    def test_shown_text_drops_control_and_format_characters(self):
+        self.assertEqual(f.shown_text('a\x1b[31mb‮c\td'), 'a[31mbcd')
+        self.assertEqual(len(f.shown_text('x' * 500)), f.SHOWN_LIMIT)
+
+    def test_list_questions_marks(self):
+        notes = (b'## Open Questions\n'
+                 b'- [needs-human] Which store holds the session tokens?\n'
+                 b'- ~~[needs-human] Should the export include rows?~~\n'
+                 b'- [needs-human] A brand new question nobody keyed?\n')
+        bullets = f.read_questions(notes)
+        k_open = f.question_key(f.normalise_question(
+            '[needs-human] Which store holds the session tokens?'))
+        k_answered = f.question_key(
+            'Should the export include rows?')
+        k_stored = 'c' * 64
+        k_bare = 'd' * 64
+        listed = f.list_questions(
+            ','.join(_prefixes([k_open, k_answered, k_stored, k_bare])),
+            bullets, {k_stored: 'A question since deleted from notes'})
+        marks = [(p, m) for p, m, _t in listed]
+        self.assertEqual(marks[:4], [
+            (f.key_prefix(k_open), f.SHOWN_OPEN),
+            (f.key_prefix(k_answered), f.SHOWN_ANSWERED),
+            (f.key_prefix(k_stored), f.SHOWN_STORED),
+            (f.key_prefix(k_bare), f.SHOWN_PREFIX)])
+        self.assertEqual(listed[4][1], f.SHOWN_NEW)
+        self.assertEqual(len(listed), 5)
+
+
+class FactsFile(unittest.TestCase):
+
+    def test_open_keys_are_named_comma_separated(self):
+        env = _env(self)
+        rec = _started(env)
+        keys = _open_keys(rec)
+        self.assertEqual(len(keys), 2)
+        found = env.facts_file()
+        self.assertEqual(found['CONTROL_OPEN_UNRELEASED'], '2')
+        self.assertEqual(sorted(found['CONTROL_OPEN_KEYS'].split(',')),
+                         sorted(_prefixes(keys)))
+
+    def test_no_questions_empty_list(self):
+        env = _env(self, questions=())
+        _started(env)
+        self.assertEqual(env.facts_file()['CONTROL_OPEN_KEYS'], '')
+
+
+class LedgerRelease(unittest.TestCase):
+
+    def test_f18_a_decision_between_brackets_releases_the_keys_it_names(self):
+        env = _env(self)
+        rec = _started(env)
+        keys = _open_keys(rec)
+        _spawn_and_reap(env, rec)
+        seq = _decide(env, self, questions=_prefixes(keys[:1]))
+        self.assertEqual(rec.release(TID), {TID})
+        rec.drain_once()
+        self.assertEqual(_open_keys(rec), keys[1:])
+        self.assertEqual(env.facts_file()['CONTROL_OPEN_UNRELEASED'], '1')
+        notes = env.notes_of(f.TOPIC_QUESTION_RELEASE)
+        self.assertEqual(len(notes), 1)
+        self.assertEqual(notes[0]['keys'], keys[:1])
+        self.assertEqual((notes[0]['via'], notes[0]['decision_seq']),
+                         (f.VIA_LEDGER, seq))
+        # Applied once: a second release step changes nothing.
+        self.assertEqual(rec.release(TID), set())
+        rec.drain_once()
+        self.assertEqual(len(env.notes_of(f.TOPIC_QUESTION_RELEASE)), 1)
+
+    def test_f18d_a_decision_while_a_worker_runs_releases_nothing(self):
+        env = _env(self)
+        rec = _started(env)
+        keys = _open_keys(rec)
+        env.running.add(TID)
+        rec.spawned(TID, 'STEP_4', 2)
+        rec.drain_once()
+        _decide(env, self, questions=_prefixes(keys))
+        self.assertEqual(rec.release(TID), set())
+        env.running.discard(TID)
+        rec.reaped(TID, 'STEP_4', 2, env.obs())
+        rec.drain_once()
+        # Still nothing released after the reap: seen during the run.
+        self.assertEqual(rec.release(TID), set())
+        rec.drain_once()
+        self.assertEqual(_open_keys(rec), keys)
+        self.assertEqual(len(env.notes_of(f.TOPIC_APPROVAL_DURING_RUN)), 1)
+        self.assertEqual(sum('while a worker' in t for _t, t in
+                             rec.take_notices()), 1)
+
+    def test_f18c_a_decision_before_the_last_reap_is_not_counted(self):
+        # Appended while the worker ran but first read after its reap:
+        # its seq is not above the reap's, so it releases nothing.
+        env = _env(self)
+        rec = _started(env)
+        keys = _open_keys(rec)
+        env.running.add(TID)
+        rec.spawned(TID, 'STEP_4', 2)
+        rec.drain_once()
+        _decide(env, self, questions=_prefixes(keys))
+        env.running.discard(TID)
+        rec.reaped(TID, 'STEP_4', 2, env.obs())
+        rec.drain_once()
+        rec.release(TID)
+        rec.drain_once()
+        self.assertEqual(_open_keys(rec), keys)
+        self.assertEqual(len(env.notes_of(f.TOPIC_APPROVAL_DURING_RUN)), 1)
+        marks = env.notes_of(f.TOPIC_REAP_MARK)
+        self.assertEqual(len(marks), 1)
+
+    def test_f11m_a_prefix_fleetd_never_recorded_releases_nothing(self):
+        env = _env(self)
+        rec = _started(env)
+        keys = _open_keys(rec)
+        _spawn_and_reap(env, rec)
+        _decide(env, self, questions=['e' * 12])
+        self.assertEqual(rec.release(TID), set())
+        self.assertEqual(_open_keys(rec), keys)
+
+    def test_a_decision_without_questions_releases_nothing(self):
+        # Slice 3's approve.sh wrote no `ext.questions`.
+        env = _env(self)
+        rec = _started(env)
+        keys = _open_keys(rec)
+        _spawn_and_reap(env, rec)
+        _decide(env, self)
+        rec.release(TID)
+        self.assertEqual(_open_keys(rec), keys)
+
+    def test_f25b_restart_rebuilds_releases_and_does_not_reapply(self):
+        env = _env(self)
+        rec = _started(env)
+        keys = _open_keys(rec)
+        _spawn_and_reap(env, rec)
+        _decide(env, self, questions=_prefixes(keys))
+        rec.release(TID)
+        rec.drain_once()
+        again = _recorder(env)
+        again.drain_once()
+        self.assertEqual(_open_keys(again), [])
+        self.assertEqual(again.release(TID), set())
+        again.drain_once()
+        self.assertEqual(len(env.notes_of(f.TOPIC_QUESTION_RELEASE)), 1)
+
+    def test_f25c_restart_after_a_reap_counts_a_later_decision(self):
+        env = _env(self)
+        rec = _started(env)
+        keys = _open_keys(rec)
+        _spawn_and_reap(env, rec)
+        # fleetd stops; a person approves; fleetd starts again.
+        _decide(env, self, questions=_prefixes(keys))
+        again = _recorder(env)
+        again.drain_once()
+        self.assertEqual(again.release(TID), {TID})
+        self.assertEqual(_open_keys(again), [])
+
+    def test_f25d_restart_with_a_decision_after_a_spawn_and_no_mark(self):
+        # A spawn record, no reap mark (fleetd died with the worker), then
+        # a decision: fleetd cannot tell whether a worker ran. Not counted,
+        # one note and one notice.
+        env = _env(self)
+        rec = _started(env)
+        keys = _open_keys(rec)
+        env.running.add(TID)
+        rec.spawned(TID, 'STEP_4', 2)
+        rec.drain_once()
+        _decide(env, self, questions=_prefixes(keys))
+        again = _recorder(env)
+        again.drain_once()
+        self.assertEqual(again.release(TID), set())
+        again.drain_once()
+        self.assertEqual(_open_keys(again), keys)
+        self.assertEqual(len(env.notes_of(f.TOPIC_APPROVAL_IGNORED)), 1)
+        self.assertEqual(sum('could not tell' in t for _t, t in
+                             again.take_notices()), 1)
+
+
+class ManifestRelease(unittest.TestCase):
+
+    def _ack(self, env, keys, at='2026-12-12T10:00:00Z'):
+        env.manifest = dict(env.manifest or {})
+        env.manifest['questions_ack'] = {'at': at, 'keys': _prefixes(keys)}
+
+    def test_f18f_an_ack_between_brackets_releases(self):
+        env = _env(self)
+        env.manifest = {'stage': 'Approve'}
+        rec = _started(env)
+        keys = _open_keys(rec)
+        _spawn_and_reap(env, rec, pgid=4242)
+        rec.release(TID)                     # snapshot between brackets
+        self._ack(env, keys[:1])
+        self.assertEqual(rec.release(TID), {TID})
+        rec.drain_once()
+        self.assertEqual(_open_keys(rec), keys[1:])
+        note = env.notes_of(f.TOPIC_QUESTION_RELEASE)[-1]
+        self.assertEqual((note['via'], note['decision_seq']),
+                         (f.VIA_MANIFEST, None))
+
+    def test_f18g_a_live_process_group_blocks_the_manifest_path(self):
+        env = _env(self)
+        env.manifest = {'stage': 'Approve'}
+        rec = _started(env)
+        keys = _open_keys(rec)
+        _spawn_and_reap(env, rec, pgid=4242)
+        rec.release(TID)
+        env.alive.add(4242)                  # a grandchild still lives
+        self._ack(env, keys)
+        self.assertEqual(rec.release(TID), set())
+        self.assertEqual(_open_keys(rec), keys)
+
+    def test_a_change_first_seen_at_a_reap_never_counts(self):
+        env = _env(self)
+        env.manifest = {'stage': 'Approve'}
+        rec = _started(env)
+        keys = _open_keys(rec)
+        rec.release(TID)
+        env.running.add(TID)
+        rec.spawned(TID, 'STEP_4', 2)
+        rec.drain_once()
+        self._ack(env, keys)                 # written during the run
+        env.running.discard(TID)
+        rec.reaped(TID, 'STEP_4', 2, env.obs())
+        rec.drain_once()
+        self.assertEqual(rec.release(TID), set())
+        self.assertEqual(_open_keys(rec), keys)
+
+    def test_f18h_a_ledger_decision_disables_the_field_until_the_spawn(self):
+        # A decision during the run (not counted) plus the ack it wrote:
+        # the ack must not release by the manifest path either.
+        env = _env(self)
+        env.manifest = {'stage': 'Approve'}
+        rec = _started(env)
+        keys = _open_keys(rec)
+        _spawn_and_reap(env, rec)
+        rec.release(TID)
+        env.running.add(TID)
+        _decide(env, self, questions=_prefixes(keys))
+        rec.release(TID)                     # judged now: during a run
+        env.running.discard(TID)
+        self._ack(env, keys)
+        self.assertEqual(rec.release(TID), set())
+        self.assertEqual(_open_keys(rec), keys)
+
+    def test_rev_and_policy_fields_are_never_compared(self):
+        env = _env(self)
+        env.manifest = {'stage': 'Approve', 'rev': 1}
+        rec = _started(env)
+        keys = _open_keys(rec)
+        _spawn_and_reap(env, rec)
+        rec.release(TID)
+        env.manifest = {'stage': 'Approve', 'rev': 7,
+                        'questions_unreleased': 2,
+                        'last_approval': {'provenance': 'policy',
+                                          'at': 'x'}}
+        self.assertEqual(rec.release(TID), set())
+        self.assertEqual(_open_keys(rec), keys)
+
+
+class ClassReset(unittest.TestCase):
+
+    def test_f18e_a_rejection_resets_the_class_and_the_next_is_taken(self):
+        env = _env(self, questions=(), complexity='complex')
+        rec = _started(env)
+        self.assertEqual(rec.facts_of(TID)['class'], 'complex')
+        _spawn_and_reap(env, rec)
+        _decide(env, self, answer='reject')
+        self.assertEqual(rec.release(TID), {TID})
+        rec.drain_once()
+        self.assertEqual(rec.facts_of(TID)['class'], '')
+        self.assertEqual(len(env.notes_of(f.TOPIC_CLASS_RESET)), 1)
+        # Re-appraised as simple: before the entry gate, no class yet.
+        env.write_notes('simple')
+        rec.reaped(TID, 'STEP_2', 3, env.obs())
+        rec.drain_once()
+        self.assertEqual(rec.facts_of(TID)['class'], '')
+        env.gated(rec, generation=3)
+        rec.drain_once()
+        self.assertEqual(rec.facts_of(TID)['class'], 'simple')
+        # And a restart replays it the same way.
+        again = _recorder(env)
+        again.drain_once()
+        self.assertEqual(again.facts_of(TID)['class'], 'simple')
+
+    def test_a_rejection_during_a_run_resets_nothing(self):
+        env = _env(self, questions=(), complexity='complex')
+        rec = _started(env)
+        env.running.add(TID)
+        rec.spawned(TID, 'STEP_4', 2)
+        _decide(env, self, answer='reject')
+        self.assertEqual(rec.release(TID), set())
+        self.assertEqual(rec.facts_of(TID)['class'], 'complex')
+
+    def test_manifest_last_reject_resets_between_brackets(self):
+        env = _env(self, questions=(), complexity='complex')
+        env.manifest = {'stage': 'Approve'}
+        rec = _started(env)
+        _spawn_and_reap(env, rec)
+        rec.release(TID)
+        env.manifest = {'stage': 'Todo',
+                        'last_reject': {'at': '2026-12-12T11:00:00Z'}}
+        self.assertEqual(rec.release(TID), {TID})
+        self.assertEqual(rec.facts_of(TID)['class'], '')
+
+
+class Gate(unittest.TestCase):
+
+    def test_an_unreleased_key_holds_in_auto_even_with_a_human_approval(self):
+        env = _env(self)
+        rec = _started(env, 'auto')
+        env.manifest = {'stage': 'Approve', 'approved': True,
+                        'approval_provenance': 'human'}
+        self.assertEqual(
+            rec.gate(TID, 'entry-gate', 0, 2, 'STEP_2_5', env.obs()),
+            'mismatch')
+        self.assertEqual(rec.health()['gate_unreleased_hold'], 1)
+
+    def test_released_keys_leave_today_s_rule(self):
+        # Released: today's rule over the open bullets applies again (a
+        # person's approval in the manifest passes it).
+        env = _env(self)
+        rec = _started(env, 'auto')
+        keys = _open_keys(rec)
+        _spawn_and_reap(env, rec)
+        _decide(env, self, questions=_prefixes(keys))
+        rec.release(TID)
+        env.manifest = {'stage': 'Approve', 'approved': True,
+                        'approval_provenance': 'human'}
+        self.assertEqual(
+            rec.gate(TID, 'entry-gate', 0, 3, 'STEP_2_5', env.obs()),
+            'human')
+
+    def test_question_unmatched_is_counted_on_health(self):
+        env = _env(self)
+        rec = _started(env)
+        env.write_notes('simple', b'\n## Open Questions\n')
+        rec.reaped(TID, 'STEP_4', 2, env.obs())
+        rec.drain_once()
+        health = rec.health()
+        self.assertEqual(health['question_unmatched'], 2)
+        self.assertEqual(health['questions_open'], 2)
+
+
+class PolicyFollowsThePlan(unittest.TestCase):
+    """4.4b: a policy approval's content id moves to the plan at a spawn
+    past the gate while fleetd's rule still gives policy."""
+
+    def test_spawn_past_the_gate_moves_the_policy_content_id(self):
+        env = _env(self, questions=())
+        rec = _started(env, 'auto')
+        self.assertEqual(
+            rec.gate(TID, 'entry-gate', 0, 2, 'STEP_2_5', env.obs()),
+            'policy')
+        first = env.facts_file()['CONTROL_APPROVAL_CONTENT_ID']
+        (env.tdir / 'simple-fix.md').write_bytes(b'# Simple fix\nmore\n')
+        rec.spawned(TID, 'STEP_4', 3)
+        moved = env.facts_file()['CONTROL_APPROVAL_CONTENT_ID']
+        self.assertNotEqual(moved, first)
+        self.assertEqual(env.facts_file()['CONTROL_APPROVAL'], 'policy')
+
+    def test_a_spawn_before_the_gate_moves_nothing(self):
+        env = _env(self, questions=())
+        rec = _started(env, 'auto')
+        rec.gate(TID, 'entry-gate', 0, 2, 'STEP_2_5', env.obs())
+        first = env.facts_file()['CONTROL_APPROVAL_CONTENT_ID']
+        (env.tdir / 'simple-fix.md').write_bytes(b'# Simple fix\nmore\n')
+        rec.spawned(TID, 'STEP_2', 3)
+        self.assertEqual(env.facts_file()['CONTROL_APPROVAL_CONTENT_ID'],
+                         first)
+
+
+if __name__ == '__main__':
+    unittest.main()

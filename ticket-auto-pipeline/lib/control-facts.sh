@@ -16,6 +16,14 @@
 #                              control value yet"). rc 1 otherwise, with
 #                              every name empty: the caller uses today's
 #                              inputs.
+#                              Slice 4b: CONTROL_OPEN_UNRELEASED is kept
+#                              only as a plain non-negative integer (fleetd's
+#                              count of open [needs-human] questions no
+#                              person has released; above 0 holds every gate
+#                              for a person) and CONTROL_OPEN_KEYS only as
+#                              comma-separated 12-hex key prefixes (what
+#                              approve.sh lists through terminal_decision.py
+#                              questions); any other value reads as empty.
 #   control_facts_control_root <repos-root>
 #                              prints fleetd's control directory as a
 #                              person's shell finds it (design D5):
@@ -68,7 +76,7 @@
 
 CONTROL_FACTS_NAMES="CONTROL_FACTS_V CONTROL_FACTS_STATE CONTROL_FACTS_REV
 CONTROL_FACTS_GEN CONTROL_MODE CONTROL_CLASS CONTROL_OPEN_UNRELEASED
-CONTROL_POSITION CONTROL_WORKER_RUNNING CONTROL_APPROVAL
+CONTROL_OPEN_KEYS CONTROL_POSITION CONTROL_WORKER_RUNNING CONTROL_APPROVAL
 CONTROL_APPROVAL_CONTENT_ID CONTROL_OUTCOMES CONTROL_PRS
 CONTROL_DIRECTIVE_STATE CONTROL_MERGE_POLICY CONTROL_UAT_POLICY
 CONTROL_INTEGRATION_BRANCH"
@@ -145,6 +153,12 @@ control_facts_load() {
   case "${CONTROL_APPROVAL:-}" in policy | human | human-observed | none) ;; *) CONTROL_APPROVAL="" ;; esac
   [[ "${CONTROL_POSITION:-}" =~ ^[A-Za-z0-9_#]{1,64}$ ]] || CONTROL_POSITION=""
   case "${CONTROL_WORKER_RUNNING:-}" in 1) ;; *) CONTROL_WORKER_RUNNING="0" ;; esac
+  # Slice 4b: the open, unreleased question count (a plain non-negative
+  # integer) and the 12-hex prefixes of those keys (comma-separated). Any
+  # other shape is "no control value".
+  [[ "${CONTROL_OPEN_UNRELEASED:-}" =~ ^[0-9]{1,9}$ ]] || CONTROL_OPEN_UNRELEASED=""
+  [ -z "$CONTROL_OPEN_UNRELEASED" ] || CONTROL_OPEN_UNRELEASED=$((10#$CONTROL_OPEN_UNRELEASED))
+  [[ "${CONTROL_OPEN_KEYS:-}" =~ ^([0-9a-f]{12}(,[0-9a-f]{12})*)?$ ]] || CONTROL_OPEN_KEYS=""
   return 0
 }
 

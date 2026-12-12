@@ -4889,7 +4889,8 @@ class Supervisor:
                 manifest=self._facts_manifest, worker_seen=worker_seen,
                 position_of=position_of, notify=self._facts_notify,
                 threaded=threaded, latest_generation=latest_generation,
-                pr_read=facts_mod.read_pr_gh)
+                pr_read=facts_mod.read_pr_gh,
+                worker_running=self._facts_worker_running)
             self._facts_mod = facts_mod
             _CONTROL_FACTS_DIR = facts_dir
             os.environ[CONTROL_FACTS_DIR_SETTING] = facts_dir
@@ -5106,9 +5107,29 @@ class Supervisor:
                 tid, log_file, step=entry.get('step_id', ''),
                 offset=(None if adopted
                         else entry.get('log_line_offset', 0)))
-            self._facts.reaped(tid, position, generation, obs)
+            # Slice 4b: the worker's process group (spawn_backend starts
+            # each worker as its own group leader) for the manifest path.
+            pid = entry.get('pid')
+            self._facts.reaped(tid, position, generation, obs,
+                               pgid=pid if isinstance(pid, int) else None)
         except Exception as exc:  # noqa: BLE001
             self._facts_say('reap', tid, exc)
+
+    def _facts_worker_running(self, tid):
+        """Slice 4b: whether fleetd's child table holds a worker of `tid`
+        now (a person's act first seen then is not between brackets)."""
+        return tid in self._children._workers
+
+    def _facts_release(self, tid=None):
+        """Slice 4b, design D3 "Where the release runs": the release step,
+        first at every boundary and in every hold pass, before a probe or a
+        bash gate reads the facts file. Nothing with the flag off."""
+        if self._facts is None:
+            return
+        try:
+            self._facts.release(tid)
+        except Exception as exc:  # noqa: BLE001
+            self._facts_say('release', tid or '-', exc)
 
     def _facts_gate(self, tid, rule, exit_code, log_file, position):
         """Record a gate run; for a passing gate return fleetd's own answer
@@ -5116,6 +5137,7 @@ class Supervisor:
         None with the flag off or on any failure."""
         if self._facts is None:
             return None
+        self._facts_release(tid)
         try:
             obs = self._facts_obs(tid, log_file)
             return self._facts.gate(
@@ -5219,6 +5241,8 @@ class Supervisor:
 
         def wrap(real, rule):
             def probe(tid_, **kwargs):
+                # Release first: the bash gate reads the facts file.
+                self._facts_release(tid_)
                 exit_code, lines = real(tid_, **kwargs)
                 if exit_code == _gate_hold_mod.GATE_ENTRY_PASS and (
                         self._facts_gate(tid_, rule, exit_code, log_file,
@@ -6896,6 +6920,9 @@ class Supervisor:
         # The one seam every step passes before anything is spawned or run.
         if not self._transition_allowed_locked(tid, step_from, step_id):
             return False
+        # Slice 4b: a person's release is taken in before a bash gate or a
+        # worker reads the facts file (nothing with the flag off).
+        self._facts_release(tid)
 
         if step_id == _phase_mod.PR_ITERATE:
             try:
@@ -8952,6 +8979,8 @@ class Supervisor:
         """
         if _gate_hold_mod is None or _phase_mod is None:
             return
+        # Slice 4b: new person decisions are judged before any probe.
+        self._facts_release()
         rows = _store_held_tickets(self._state_dir)
         if not rows:
             return
