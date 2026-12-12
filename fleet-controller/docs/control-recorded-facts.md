@@ -517,9 +517,12 @@ construction: fleetd spawned it after the epoch's dispatch), and a
 **Read limits.** Per ticket: at most 4 reads per drain pass (this epoch's
 bracket pairs first); a pair the cap left over, or whose back-off ended,
 is read at the next pass (about every second). At most 16 reads in any
-rolling hour (`PR_READS_PER_HOUR`), except at a dispatch and for a
-bracket pair at the boundary that recorded it, which always read up to
-the per-pass cap; a spent budget is counted once (`pr_budget_spent`) until
+rolling hour (`PR_READS_PER_HOUR`). The one exemption is a pair new to the
+seen set or to this epoch's bracket set at the boundary that added it: it
+is read there, within the per-pass cap, even with the budget spent. A pair
+is new at most twice per epoch and the seen set is capped, so the exempt
+reads have a fixed ceiling; every other read, at a dispatch or a reap
+included, counts. A spent budget is counted once (`pr_budget_spent`) until
 the ticket reads again. At most 8 pairs in back-off (`PR_BACKOFF_PAIRS`);
 a further failed pair is counted (`pr_backoff_over`) and read again at the
 next boundary. The reads of a pass run after that pass's appends and
@@ -545,7 +548,14 @@ Phase 13). A worker can also cause reads of pull requests of a repository
 the credential reaches, by recording candidates: bounded by the per-pass
 cap, the hourly budget and the boundaries fleetd itself reaches. An
 earlier epoch's pull request that is still open verifies in a later epoch
-when the branch names match.
+when the branch names match. And a `pr-created` line inside a later
+epoch's `STEP_4_5` or `PR_ITERATE` bracket that names an earlier epoch's
+merged pull request (written by a worker, or by a backfill that runs
+inside a bracket) still makes that pull request verified: the bracket rule
+proves only where the line was written, not when the pull request was
+made. So slice 5 must read the state and the head again when it observes
+a merge, and must never take "verified" to mean "merged" (or merged in
+this epoch).
 
 ## approve.sh and the switch file
 

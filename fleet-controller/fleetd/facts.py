@@ -1607,6 +1607,7 @@ class Recorder:
         self._planned = set()
         self._read_times = {}
         self._budget_told = set()
+        self._fresh = {}           # tid -> pairs new at this boundary
         self._read_lock = threading.Lock()
         self._monotonic = time.monotonic
 
@@ -2309,7 +2310,7 @@ class Recorder:
         self._observe_branch(tid, obs, generation, None, source,
                              previous=previous)
         self._approval_check(tid, obs, generation, baseline)
-        self._verify_prs(tid, generation, None, at_dispatch=True)
+        self._verify_prs(tid, generation, None)
 
     @staticmethod
     def _baseline_obs(intent, baseline):
@@ -2636,6 +2637,7 @@ class Recorder:
         PR_BRACKET_RESERVE more room. The first time the limit is reached in
         an epoch, one log line and one notice."""
         over_new = False
+        fresh = set()
         with self._lock:
             facts = self.index.ticket(tid)
             epoch = facts.epoch
@@ -2713,6 +2715,7 @@ class Recorder:
                             # Seen as a candidate, now in a bracket of
                             # this epoch: it may verify when merged.
                             facts.prs_bracket.add(key)
+                            fresh.add(key)
                             if facts.pr_settled.get(key) == PR_NOT_OPEN:
                                 del facts.pr_settled[key]
                             notes.append((FACT_PRS, value, None, source,
@@ -2730,12 +2733,17 @@ class Recorder:
                             over_new = True
                         continue
                     facts.prs_seen.append(key)
+                    fresh.add(key)
                     if in_bracket:
                         facts.prs_bracket.add(key)
                     notes.append((FACT_PRS, value, None, source,
                                   in_bracket))
             if notes:
                 facts.recorded = True
+            # The pairs new to the seen or the bracket set at this
+            # boundary: the only reads the hourly budget does not count
+            # (`_verify_prs`).
+            self._fresh[tid] = fresh
         for note in notes:
             fact, value, before, src = note[:4]
             ext = {'ticket': tid, 'fact': fact, 'value': value,
@@ -2837,17 +2845,20 @@ class Recorder:
         for job in jobs:
             self._queue_job(job)
 
-    def _verify_prs(self, tid, generation, position, retry_only=False,
-                    at_dispatch=False):
+    def _verify_prs(self, tid, generation, position, retry_only=False):
         """Plan the reads of the ticket's seen, unsettled pull requests on
         GitHub (slice 4a, D3 "Verification"). Nothing is read here: the
         reads are collected and run by `drain_once` after the pass's
         appends, outside the drain lock (`_do_reads`). Limits per ticket:
         PR_READS_PER_CYCLE reads per drain pass (a pair left over is read
         at the next pass; this epoch's bracket pairs go first) and
-        PR_READS_PER_HOUR in any rolling hour, except at a dispatch and
-        for a bracket pair at the boundary that recorded it, which always
-        read (up to the per-pass cap). A
+        PR_READS_PER_HOUR in any rolling hour. The one exemption: a pair
+        new to the seen set or the bracket set at this boundary (the
+        `_observe` just before) is read at that boundary even when the
+        budget is spent (still within the per-pass cap). Each pair is new
+        at most twice per epoch (seen, then bracket) and the seen set is
+        capped, so the exempt reads have a fixed ceiling; every other read,
+        a dispatch's or a reap's included, counts. A
         failed read backs off PR_BACKOFF_FIRST seconds, doubling up to
         PR_BACKOFF_MAX. `retry_only` plans only pairs that are due again (a
         back-off ended, or a limit left them over). Never raises."""
@@ -2862,6 +2873,8 @@ class Recorder:
             branch = dict(facts.branch) if facts.branch else None
             changed = [dict(r) for r in facts.branch_changed]
             bracket = set(facts.prs_bracket)
+            fresh = (set() if retry_only
+                     else set(self._fresh.pop(tid, set())))
             todo = [pair for pair in facts.prs_seen
                     if pair not in facts.prs_verified
                     and pair not in facts.pr_settled]
@@ -2892,8 +2905,7 @@ class Recorder:
             window = self._read_times.setdefault(tid, collections.deque())
             while window and window[0] <= now - 3600:
                 window.popleft()
-            exempt = at_dispatch or (not retry_only and pair in bracket)
-            if not exempt and len(window) >= PR_READS_PER_HOUR:
+            if pair not in fresh and len(window) >= PR_READS_PER_HOUR:
                 # The hourly budget is spent: left over for a later pass,
                 # counted once until the ticket reads again.
                 self._deferred.add(key)
@@ -2965,22 +2977,31 @@ class Recorder:
                 self._backoff[key] = (now + delay, delay)
                 continue
             self._backoff.pop(key, None)
-            self._settle_pr(tid, task['epoch'], task['pair'], result,
-                            task['generation'], task['position'])
+            if not self._settle_pr(tid, task['epoch'], task['pair'], result,
+                                   task['generation'], task['position']):
+                # Dropped (the pair became a bracket pair after the read was
+                # planned): read again at the next pass.
+                self._deferred.add(key)
 
     def _settle_pr(self, tid, epoch, pair, result, generation, position):
         """Record what a read found: a `verified` pull-request note, or a
-        `pr-check` note for a pair that stays out for the epoch."""
+        `pr-check` note for a pair that stays out for the epoch. Returns
+        False only for a `PR_NOT_OPEN` result dropped because the pair is a
+        bracket pair by now (a read planned before a bracket of the same
+        pass recorded it): the pair stays unsettled, as `apply_pr_check`
+        would rebuild it, and a later read decides."""
         with self._lock:
             if tid not in self._active:
-                return
+                return True
             facts = self.index.ticket(tid)
             if facts.epoch != epoch:
-                return
+                return True
+            if result.code == PR_NOT_OPEN and pair in facts.prs_bracket:
+                return False
             gen = generation if _int_ok(generation) else None
             if result.code == PR_VERIFIED:
                 if pair in facts.prs_verified:
-                    return
+                    return True
                 facts.prs_verified.append(pair)
                 facts.recorded = True
                 job = Job('note', tid, {'topic': TOPIC, 'ext': {
@@ -2993,7 +3014,7 @@ class Recorder:
                     'epoch': epoch, 'pr_state': result.state}})
             else:
                 if pair in facts.pr_settled:
-                    return
+                    return True
                 facts.pr_settled[pair] = result.code
                 self.counts[{PR_UNKNOWN: 'pr_unknown',
                              PR_BRANCH_CHANGED: 'pr_branch_changed',
@@ -3007,6 +3028,7 @@ class Recorder:
                     'base': _ref_word(result.base)}})
         self._queue_job(job)
         self._write_file(tid)
+        return True
 
     def _verify_due(self):
         """Each drain pass: read again the pairs whose back-off ended or

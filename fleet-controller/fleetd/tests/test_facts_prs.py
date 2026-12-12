@@ -809,16 +809,75 @@ class ReadBudget(unittest.TestCase):
         self.assertEqual(len(rec._backoff), f.PR_BACKOFF_PAIRS)
         self.assertEqual(health['pr_backoff_over'],
                          f.PR_READS_PER_HOUR - f.PR_BACKOFF_PAIRS)
-        # A dispatch always reads (up to the per-pass cap).
+        # A dispatch that brings nothing new reads nothing more.
         rec.first_dispatch(TID, 5, env.obs(log, whole=True))
         rec.drain_once()
-        self.assertEqual(len(env.gh.calls),
-                         f.PR_READS_PER_HOUR + f.PR_READS_PER_CYCLE)
+        self.assertEqual(len(env.gh.calls), f.PR_READS_PER_HOUR)
+        # A pair new at a boundary is read there even with the budget
+        # spent.
+        rec.reaped(TID, 'STEP_4_5', 6, env.obs(
+            log + [_pr(99)], step='STEP_4_5', bracket=[_pr(99)]))
+        rec.drain_once()
+        self.assertEqual(env.gh.calls[-1], ('o/app', 99))
+        self.assertEqual(len(env.gh.calls), f.PR_READS_PER_HOUR + 1)
         # An hour later the budget is back.
         env.clock.now += 3601
         rec.drain_once()
-        self.assertGreater(len(env.gh.calls),
-                           f.PR_READS_PER_HOUR + f.PR_READS_PER_CYCLE)
+        self.assertGreater(len(env.gh.calls), f.PR_READS_PER_HOUR + 1)
+
+    def test_planted_pairs_stay_within_the_hourly_budget(self):
+        # 72 planted, never-settling pairs (reads fail), re-presented at
+        # many dispatches and VERIFY reaps within one hour: beyond the
+        # one read each pair may get when it is new (seen, then bracket),
+        # every read counts against PR_READS_PER_HOUR.
+        planted = [_pr(n, 'o/planted') for n in range(1, 73)]
+        log = [_ctx()] + planted
+        env = _PrEnv(self, _GitHub())
+        rec = env.recorder()
+        rec.first_dispatch(TID, 1, env.obs(log, whole=True))
+        rec.drain_once()
+        new_reads = len(env.gh.calls)
+        gen = 2
+        for _ in range(30):
+            env.clock.now += 60
+            rec.first_dispatch(TID, gen, env.obs(log, whole=True))
+            rec.drain_once()
+            rec.reaped(TID, 'STEP_4_6', gen + 1, env.obs(
+                log, step='STEP_4_6', bracket=[]))
+            rec.drain_once()
+            gen += 2
+        # The first dispatch read at most the per-pass cap as new pairs;
+        # everything after is within the hourly budget.
+        self.assertLessEqual(new_reads, f.PR_READS_PER_CYCLE)
+        self.assertLessEqual(len(env.gh.calls),
+                             new_reads + f.PR_READS_PER_HOUR)
+
+    def test_a_not_open_read_planned_before_a_bracket_is_dropped(self):
+        # Same pass: a dispatch plans a read of a candidate (not a bracket
+        # pair), then a STEP_4_5 reap records the pair in its bracket. The
+        # read says MERGED: not settled as PR_NOT_OPEN (the pair is a
+        # bracket pair by now), and read again; memory and a rebuild agree.
+        env = _PrEnv(self, _GitHub({('o/app', 12): [
+            _head('feat/TST-7-x', state='MERGED'),
+            _head('feat/TST-7-x', state='MERGED')]}))
+        rec = env.recorder()
+        rec.first_dispatch(TID, 1, env.obs([_ctx()], whole=True))
+        rec.drain_once()
+        log = [_ctx(), _pr(12)]
+        rec.first_dispatch(TID, 2, env.obs(log))
+        rec.reaped(TID, 'STEP_4_5', 3, env.obs(log, step='STEP_4_5',
+                                               bracket=[_pr(12)]))
+        rec.drain_once()
+        self.assertEqual(len(env.gh.calls), 1)
+        self.assertEqual(rec.facts_of(TID)['pr_settled'], {})
+        self.assertEqual(env.notes_of(f.TOPIC_PR_CHECK), [])
+        rebuilt = env.recorder(read=False)
+        rebuilt.drain_once()
+        self.assertEqual(rebuilt.facts_of(TID)['pr_settled'], {})
+        # The next pass reads it again, as a bracket pair: verified.
+        rec.drain_once()
+        self.assertEqual(len(env.gh.calls), 2)
+        self.assertEqual(rec.facts_of(TID)['prs_verified'], [('o/app', 12)])
 
     def test_reads_run_after_the_appends_within_the_pass_budget(self):
         mono = [0.0]
