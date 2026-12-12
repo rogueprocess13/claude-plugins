@@ -371,6 +371,16 @@ class SameLogLinesFlagOn(unittest.TestCase):
                 with self.subTest(scenario=name), \
                         FactsHarness(complexity) as h:
                     self.assertTrue(cl.installed())
+                    if name == 'semi-auto-hold-release':
+                        # The stub gate passes this semi-auto complex
+                        # ticket at the release; the real gate passes it
+                        # only on a person's approval in the manifest.
+                        # Without one fleetd's rule holds it (slice 3, S2:
+                        # the stricter wins), so the scenario gets the
+                        # manifest the real gate would have read.
+                        h.rec._manifest = lambda tid: {
+                            'stage': 'Ready', 'approved': True,
+                            'approval_provenance': 'human'}
                     logs = []
                     for label, op in script:
                         before = len(h.log.read_text().splitlines())

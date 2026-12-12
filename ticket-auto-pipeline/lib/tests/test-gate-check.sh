@@ -11,6 +11,10 @@ set -eo pipefail
 # fleetd-worker session, so the suite drops those variables: the environment
 # of a person, the same seam test-regression-risk.sh uses.
 unset CLAUDE_CODE_SESSION_ID FLEET_WORKER_PID FLEET_GENERATION
+# fleetd's facts directory (control-recorded-facts): a value left in the
+# shell that runs the suite would tighten every gate below. The `test_cf_*`
+# cases set it themselves.
+unset FLEET_CONTROL_FACTS_DIR
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LIB_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -3004,6 +3008,25 @@ test_cf_class_only_tightens() {
   rm -rf "$d"
   [ "$out" = simple ]
 }
+# S6: the name set and an older synced lib with no control-facts.sh: today's
+# rule plus one stderr line; nothing with the name unset.
+test_cf_old_lib_says_one_line() {
+  local d err err_off
+  d=$(mktemp -d)
+  cp -R "$LIB_DIR" "$d/lib"
+  rm -f "$d/lib/control-facts.sh"
+  err=$(cd "$d" && FLEET_CONTROL_FACTS_DIR="$d/facts" CLAUDE_SKILLS_LIB="$d/lib" REPOS_ROOT="$d" \
+    bash "$d/lib/gate-check.sh" CFO-1 - - --mode implement 2>&1 >/dev/null) || true
+  err_off=$(cd "$d" && env -u FLEET_CONTROL_FACTS_DIR CLAUDE_SKILLS_LIB="$d/lib" REPOS_ROOT="$d" \
+    bash "$d/lib/gate-check.sh" CFO-1 - - --mode implement 2>&1 >/dev/null) || true
+  rm -rf "$d"
+  [ "$(grep -c 'control-facts.sh was not found' <<<"$err")" -eq 1 ] &&
+    ! grep -q 'control-facts' <<<"$err_off" || {
+    echo "on: $err"
+    echo "off: $err_off"
+    return 1
+  }
+}
 # GitHub #820: ticket-pr-iterate's policy re-approval after a first
 # implementation is no exception: a ticket that needs a person is refused,
 # as the reapprove gate holds it; a simple auto ticket still goes on.
@@ -5534,6 +5557,7 @@ for fn in \
   test_cf_implement_missing_facts_is_today \
   test_cf_implement_human_unchanged \
   test_cf_class_only_tightens \
+  test_cf_old_lib_says_one_line \
   test_implement_policy_rework_after_prior_implementation_refused \
   test_implement_open_question_and_unreadable_complexity_need_a_person \
   test_implement_agrees_with_entry_gate_on_policy_approvals \

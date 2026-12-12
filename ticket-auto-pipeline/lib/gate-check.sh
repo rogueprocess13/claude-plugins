@@ -85,6 +85,9 @@ _gate_cf_init() {
     elif [ -f "$LIB_DIR/control-facts.sh" ]; then
       source "$LIB_DIR/control-facts.sh"
     else
+      # A lib synced before control-facts.sh existed: today's rule, said
+      # once so a host on an old copy is visible.
+      echo "gate-check: FLEET_CONTROL_FACTS_DIR is set but lib/control-facts.sh was not found (an older synced lib?); using today's inputs" >&2
       return 0
     fi
   fi

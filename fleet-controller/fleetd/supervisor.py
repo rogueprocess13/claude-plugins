@@ -188,6 +188,8 @@ except ImportError:  # pragma: no cover - pusher unavailable
 # flag on only. None with the flag off: a worker gets no such name from here.
 _CONTROL_FACTS_DIR = None
 CONTROL_FACTS_DIR_SETTING = 'FLEET_CONTROL_FACTS_DIR'
+# `Recorder.gate` answers on which a passing gate is held (slice 3).
+_FACTS_GATE_HOLDS = ('mismatch', 'hold')
 
 
 # ── Configuration ──────────────────────────────────────────────────────────
@@ -4372,6 +4374,14 @@ class Supervisor:
         # FLEET_CONTROL_FACTS, read once here (control-recorded-facts D1).
         # Off: no health key, no file read, nothing changes.
         self._control_facts = _control_facts_flag.enabled()
+        # The facts directory name is fleetd's own to set
+        # (`control_facts_start`, flag on). A value inherited from the
+        # service unit or the shell would reach every helper through
+        # fleetd's environment and tighten bash decisions from leftover
+        # files with the flag off, so it is dropped here, whatever the flag.
+        global _CONTROL_FACTS_DIR
+        _CONTROL_FACTS_DIR = None
+        os.environ.pop(CONTROL_FACTS_DIR_SETTING, None)
         self._control_facts_home_lib = None
         # The recorder of control facts (fleetd/facts.py), made by
         # `control_facts_start` with the flag on. None with the flag off:
@@ -5040,7 +5050,7 @@ class Supervisor:
                 exit_code, lines = real(tid_, **kwargs)
                 if exit_code == _gate_hold_mod.GATE_ENTRY_PASS and (
                         self._facts_gate(tid_, rule, exit_code, log_file,
-                                         position) == 'mismatch'):
+                                         position) in _FACTS_GATE_HOLDS):
                     return _gate_hold_mod.GATE_ENTRY_HELD, []
                 return exit_code, lines
             return probe
@@ -5052,15 +5062,17 @@ class Supervisor:
 
     def _facts_lower_adopted(self, tid, step_id):
         """Design D7 (A-N1): with the flag on, an adopted position past the
-        entry gate is lowered to the last step with a `phase-spawn` record,
-        else `STEP_3`, so the gate runs again on its own rule. Returns the
+        entry gate is lowered to the earlier, in step-table order, of
+        itself and the ticket's last `phase-spawn` record of the current
+        epoch; `STEP_3` when there is none or the result is at or before
+        the gate (`facts.lower_adopted`). Never moved forward. Returns the
         position to use (recorded in the store when it changed)."""
         if self._facts is None or not self._facts_mod.past_gate(step_id):
             return step_id
         try:
-            lowered = self._facts.last_spawn_step(tid) or 'STEP_3'
+            lowered = self._facts.lowered_position(tid, step_id)
         except Exception:  # noqa: BLE001
-            lowered = 'STEP_3'
+            lowered = self._facts_mod.ADOPT_FLOOR
         if lowered != step_id:
             _store_record_position(str(self._state_dir), tid, lowered,
                                    source='adopted')
@@ -6749,10 +6761,12 @@ class Supervisor:
             exit_code = _phase_mod.run_gate_check(
                 tid, log_file, hb_log_file=hb_log_file)
             if self._facts_gate(tid, 'entry-gate', exit_code, log_file,
-                                step_id) == 'mismatch':
-                # control-recorded-facts D4, slice 3: the gate passed on a
-                # policy approval where fleetd's rule over its own facts
-                # needs a person. Held through the existing gate hold.
+                                step_id) in _FACTS_GATE_HOLDS:
+                # control-recorded-facts D4, slice 3: the gate passed where
+                # fleetd's rule over its own facts needs a person and the
+                # manifest shows none (`mismatch`), or before the ledger was
+                # read (`hold`, decided again by the hold's next probe).
+                # Held through the existing gate hold.
                 exit_code = 1
             decision = _phase_mod.next_step(table, step_id, exit_code, counters)
             return self._act_on_next_step_locked(
@@ -7419,7 +7433,7 @@ class Supervisor:
             reapprove_exit = _phase_mod.run_gate_check(
                 tid, log_file, hb_log_file=hb_log_file, mode='reapprove')
             if self._facts_gate(tid, 'reapprove-gate', reapprove_exit,
-                                log_file, step_id) == 'mismatch':
+                                log_file, step_id) in _FACTS_GATE_HOLDS:
                 reapprove_exit = 1
         strict = self._facts is not None
         if strict and step_id == 'STEP_3_5' and entry.get('adopted'):
@@ -8678,6 +8692,7 @@ class Supervisor:
             try:
                 decision = _gate_hold_mod.reconcile_hold(
                     table, tid, row, str(log_file),
+                    facts_on=self._facts is not None,
                     **self._facts_hold_probes(tid, row, str(log_file)))
             except Exception as exc:  # noqa: BLE001 - one ticket must not sink the pass
                 print(f"fleetd[{os.getpid()}]: hold reconcile failed for "

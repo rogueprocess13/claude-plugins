@@ -288,7 +288,7 @@ def _gate_stop_recorded_for_hold(log_file, hold_id, held_at, tid=''):
 
 def reconcile_hold(table, tid, ticket_row, log_file, hb_log_file='',
                    lib_dir=None, entry_gate=None, answer_probe=None,
-                   reapprove_gate=None):
+                   reapprove_gate=None, facts_on=False):
     """Decide the fate of one held ticket, dispatched by its `hold_kind`.
 
     An unregistered kind resolves to `UNAVAILABLE` rather than a guess —
@@ -306,6 +306,11 @@ def reconcile_hold(table, tid, ticket_row, log_file, hb_log_file='',
     both kwargs regardless of which one it actually uses.
     `reapprove_gate` is the `'gate'` predicate's probe for a reapprove hold
     (`REAPPROVE_HOLD_REASONS`), defaulting to `run_reapprove_gate`.
+    `facts_on` is the caller's own answer to "does fleetd run with control
+    facts on" (control-recorded-facts D7): True turns the gate predicate's
+    log-plus-manifest shortcut off. It is never read from the environment,
+    so a facts directory name inherited by a flag-off fleetd changes
+    nothing here.
     """
     kind = (ticket_row or {}).get('hold_kind') or ''
     hold_id = (ticket_row or {}).get('hold_id') or ''
@@ -337,14 +342,16 @@ def reconcile_hold(table, tid, ticket_row, log_file, hb_log_file='',
         log_file=log_file, hb_log_file=hb_log_file, lib_dir=lib_dir,
         entry_gate=entry_gate, held_at=held_at,
         fenced_generation=fenced_generation, answer_probe=answer_probe,
-        hold_reason=hold_reason, reapprove_gate=reapprove_gate)
+        hold_reason=hold_reason, reapprove_gate=reapprove_gate,
+        facts_on=bool(facts_on))
 
 
 def _reconcile_gate_hold(table, tid, cycle, position, hold_id,
                          hold_generation, log_file, hb_log_file='',
                          lib_dir=None, entry_gate=None, held_at='',
                          fenced_generation=None, answer_probe=None,
-                         hold_reason='', reapprove_gate=None):
+                         hold_reason='', reapprove_gate=None,
+                         facts_on=False):
     """The `'gate'` release predicate: today's `run_entry_gate`, unchanged.
 
     A hold the reapprove gate set (`hold_reason` in
@@ -394,11 +401,11 @@ def _reconcile_gate_hold(table, tid, cycle, position, hold_id,
     # log, so the line alone releases nothing: the manifest must record the
     # approval too (`_manifest_confirms_gate_pass`). Without that the probe
     # decides, which is safe: the entry gate writes no approval past Ready.
-    # With control facts on (fleetd with FLEET_CONTROL_FACTS=true sets
-    # FLEET_CONTROL_FACTS_DIR) the shortcut is off: a log line and the
-    # manifest are both worker-writable, so the hold releases only through
-    # the probe (control-recorded-facts D7). Stricter, never looser.
-    if (not os.environ.get('FLEET_CONTROL_FACTS_DIR')
+    # With control facts on (`facts_on`, the supervisor's own flag) the
+    # shortcut is off: a log line and the manifest are both worker-
+    # writable, so the hold releases only through the probe
+    # (control-recorded-facts D7). Stricter, never looser.
+    if (not facts_on
             and _gate_passed_since_hold(log_file, held_at, reapprove)
             and _manifest_confirms_gate_pass(tid, hold_reason, held_at,
                                              log_file, lib_dir)):
@@ -835,7 +842,8 @@ def _reconcile_human_hold(table, tid, cycle, position, hold_id,
                           hold_generation, log_file, hb_log_file='',
                           lib_dir=None, entry_gate=None, held_at='',
                           fenced_generation=None, answer_probe=None,
-                          hold_reason='', reapprove_gate=None):
+                          hold_reason='', reapprove_gate=None,
+                          facts_on=False):
     """The `'human'` release predicate (human-hold-protocol).
 
     Mirrors `_reconcile_gate_hold`'s shape for the cap and the resume

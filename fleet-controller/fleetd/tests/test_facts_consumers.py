@@ -64,16 +64,44 @@ class GateAnswer(unittest.TestCase):
         # Written by the call itself: the spawn that follows reads it.
         self.assertEqual(env.facts_file()['CONTROL_APPROVAL'], 'policy')
 
-    def test_no_answer_for_a_failed_gate_or_before_the_ledger_is_read(self):
+    def test_hold_before_the_ledger_is_read_none_for_a_failed_gate(self):
         env = tf._Env(self)
         rec = env.recorder()
         rec.first_dispatch(TID, 1, env.obs(
             [_line('META|autonomy|info|auto')], whole=True))
-        self.assertIsNone(
-            rec.gate(TID, 'entry-gate', 0, 2, 'STEP_2_5', env.obs()))
+        # S2: before the first read the pass must not rest on worker
+        # inputs: `hold`, decided again by the gate hold's next probe.
+        self.assertEqual(
+            rec.gate(TID, 'entry-gate', 0, 2, 'STEP_2_5', env.obs()),
+            'hold')
         rec.drain_once()
         self.assertIsNone(
             rec.gate(TID, 'entry-gate', 1, 2, 'STEP_2_5', env.obs()))
+        self.assertEqual(
+            rec.gate(TID, 'entry-gate', 0, 2, 'STEP_2_5', env.obs()),
+            'policy')
+
+    def test_a_faulted_ledger_is_today_s_inputs(self):
+        env = tf._Env(self)
+        rec = env.recorder()
+        rec.state = 'fault'
+        self.assertIsNone(
+            rec.gate(TID, 'entry-gate', 0, 2, 'STEP_2_5', env.obs()))
+
+    def test_threaded_gate_waits_for_the_first_read(self):
+        env = tf._Env(self)
+        rec = f.Recorder(
+            env.ledger_dir, env.pending, env.facts_dir,
+            repos_root=lambda tid: str(env.repos),
+            manifest=lambda tid: env.manifest, threaded=True,
+            interval=0.05, log=env.lines.append)
+        rec.start()
+        self.addCleanup(rec.stop)
+        rec.first_dispatch(TID, 1, env.obs(
+            [_line('META|autonomy|info|auto')], whole=True))
+        self.assertEqual(
+            rec.gate(TID, 'entry-gate', 0, 2, 'STEP_2_5', env.obs()),
+            'policy')
 
     def test_ensure_file_says_unavailable_before_the_first_read(self):
         env = tf._Env(self)
@@ -93,8 +121,44 @@ class GateAnswer(unittest.TestCase):
         self.assertEqual(
             rec.gate(TID, 'entry-gate', 0, 2, 'STEP_2_5', env.obs()),
             'mismatch')
-        self.assertNotIn(env.facts_file().get('CONTROL_APPROVAL'),
-                         ('policy', 'human', 'human-observed'))
+        # S3: no approval stands in the facts while the ticket is held.
+        self.assertEqual(env.facts_file().get('CONTROL_APPROVAL'), 'none')
+        rec.drain_once()
+        self.assertEqual(env.facts_file().get('CONTROL_APPROVAL'), 'none')
+
+    def test_mismatch_after_a_policy_approval_clears_it(self):
+        env = tf._Env(self, complexity='complex')
+        rec = _loaded(env, 'auto')
+        self.assertEqual(
+            rec.gate(TID, 'entry-gate', 0, 2, 'STEP_2_5', env.obs()),
+            'policy')
+        rec.drain_once()
+        self.assertEqual(env.facts_file()['CONTROL_APPROVAL'], 'policy')
+        # The mode tightens; the bash gate passes on the policy approval.
+        env.manifest = {'stage': 'Ready', 'approved': True,
+                        'approval_provenance': 'policy'}
+        self.assertEqual(
+            rec.gate(TID, 'reapprove-gate', 0, 3, 'STEP_4',
+                     env.obs([_line('META|autonomy|info|semi-auto')])),
+            'mismatch')
+        self.assertEqual(env.facts_file()['CONTROL_APPROVAL'], 'none')
+
+    def test_mismatch_when_a_person_is_needed_and_no_approval_shows(self):
+        """S2: fleetd needs a person; a manifest with no person's approval
+        (unreadable, not approved, no provenance) never lets the bash pass
+        stand."""
+        for manifest in (None, {'stage': 'Ready', 'approved': False,
+                                'approval_provenance': 'human'},
+                         {'stage': 'Ready', 'approved': True}):
+            with self.subTest(manifest=manifest):
+                env = tf._Env(self, complexity='complex')
+                rec = _loaded(env, 'semi-auto')
+                env.manifest = manifest
+                self.assertEqual(
+                    rec.gate(TID, 'entry-gate', 0, 2, 'STEP_2_5',
+                             env.obs()), 'mismatch')
+                self.assertEqual(env.facts_file()['CONTROL_APPROVAL'],
+                                 'none')
 
     def test_human_observed_then_a_note(self):
         env = tf._Env(self, complexity='complex')
@@ -133,6 +197,165 @@ class GateAnswer(unittest.TestCase):
         self.assertEqual(env.notes_of(f.TOPIC_APPROVAL_OBSERVED), [])
 
 
+class ApprovalInStep(unittest.TestCase):
+    """S3: the approval in the facts follows the manifest and the latest
+    policy record."""
+
+    def _policy_ids(self, env):
+        return [r['content_id'] for r in env.policies('plan-approval')]
+
+    def test_cleared_when_the_manifest_approval_clears(self):
+        env = tf._Env(self)
+        rec = _loaded(env)
+        env.manifest = {'stage': 'Ready', 'approved': True,
+                        'approval_provenance': 'policy'}
+        rec.gate(TID, 'entry-gate', 0, 2, 'STEP_2_5', env.obs())
+        rec.spawned(TID, 'STEP_4', 2)
+        rec.drain_once()
+        self.assertEqual(env.facts_file()['CONTROL_APPROVAL'], 'policy')
+        # implement-complete clears the approval; fleetd sees it at the reap.
+        env.manifest = {'stage': 'Review', 'approved': False}
+        rec.reaped(TID, 'STEP_4', 2, env.obs())
+        rec.drain_once()
+        self.assertEqual(env.facts_file()['CONTROL_APPROVAL'], 'none')
+        self.assertEqual(env.facts_file()['CONTROL_APPROVAL_CONTENT_ID'], '')
+        # A start (restart) sees the same, also with only a policy record
+        # in the ledger.
+        again = env.recorder()
+        again.drain_once()
+        again.start_tickets([(TID, 2, env.obs(), 'STEP_4_5')])
+        again.drain_once()
+        self.assertEqual(env.facts_file()['CONTROL_APPROVAL'], 'none')
+
+    def test_content_id_follows_the_latest_policy_record(self):
+        """Plan A, then B, then A again: the facts name the plan as it is
+        now, never a stale id."""
+        env = tf._Env(self, plan_bytes=b'# A\n')
+        rec = _loaded(env)
+        env.manifest = {'stage': 'Ready', 'approved': True,
+                        'approval_provenance': 'policy'}
+        rec.gate(TID, 'entry-gate', 0, 2, 'STEP_2_5', env.obs())
+        rec.drain_once()
+        a_id = env.facts_file()['CONTROL_APPROVAL_CONTENT_ID']
+        self.assertEqual(self._policy_ids(env), [a_id])
+        (env.tdir / 'simple-fix.md').write_bytes(b'# B\n')
+        rec.spawned(TID, 'STEP_4', 3)
+        rec.drain_once()
+        b_id = env.facts_file()['CONTROL_APPROVAL_CONTENT_ID']
+        self.assertNotEqual(b_id, a_id)
+        self.assertEqual(self._policy_ids(env)[-1], b_id)
+        (env.tdir / 'simple-fix.md').write_bytes(b'# A\n')
+        rec.spawned(TID, 'STEP_4_5', 4)
+        rec.drain_once()
+        self.assertEqual(env.facts_file()['CONTROL_APPROVAL_CONTENT_ID'],
+                         a_id)
+        self.assertEqual(env.facts_file()['CONTROL_APPROVAL'], 'policy')
+
+
+class Baseline(unittest.TestCase):
+    """M2 (design D3a): a ticket already past the gate when the flag is
+    turned on, auto and semi-auto at STEP_4: no hold at implement."""
+
+    def _start(self, env, mode, provenance, position='STEP_4'):
+        env.manifest = {'stage': 'Ready', 'approved': True,
+                        'approval_provenance': provenance}
+        rec = env.recorder()
+        rec.drain_once()
+        rec.start_tickets([(TID, 3, env.obs(
+            [_line(f'META|autonomy|info|{mode}')], whole=True), position)])
+        rec.drain_once()
+        return rec
+
+    def test_policy_approval_at_step_4_auto_and_semi_auto(self):
+        for mode in ('auto', 'semi-auto'):
+            with self.subTest(mode=mode):
+                env = tf._Env(self)
+                self._start(env, mode, 'policy')
+                plan = td.cid.compute(TID, 'plan-approval', 'plan-v1',
+                                      f.plan_sources(TID, str(env.repos)))
+                facts = env.facts_file()
+                self.assertEqual(facts['CONTROL_APPROVAL'], 'policy')
+                self.assertEqual(facts['CONTROL_APPROVAL_CONTENT_ID'],
+                                 plan.content_id)
+                notes = env.notes_of(f.TOPIC_APPROVAL_BASELINE)
+                self.assertEqual([(n['provenance'], n['plan_id'])
+                                  for n in notes],
+                                 [('policy', plan.content_id)])
+                self.assertEqual(_implement_gate(env), 0)
+                # Without the baseline approval the same gate refuses
+                # (CONTROL_APPROVAL_MISSING): the test means something.
+                path = env.facts_dir / f'{TID}.facts'
+                path.write_text(''.join(
+                    line + '\n' for line in path.read_text().splitlines()
+                    if not line.startswith('CONTROL_APPROVAL')))
+                self.assertEqual(_implement_gate(env), 1)
+
+    def test_person_s_approval_is_human_observed(self):
+        env = tf._Env(self, complexity='complex')
+        self._start(env, 'semi-auto', 'human')
+        self.assertEqual(env.facts_file()['CONTROL_APPROVAL'],
+                         f.HUMAN_OBSERVED)
+
+    def test_policy_approval_where_a_person_is_needed_gets_no_note(self):
+        env = tf._Env(self, complexity='complex')
+        self._start(env, 'semi-auto', 'policy')
+        self.assertEqual(env.notes_of(f.TOPIC_APPROVAL_BASELINE), [])
+        self.assertNotIn(env.facts_file()['CONTROL_APPROVAL'],
+                         ('policy', 'human', 'human-observed'))
+
+    def test_a_restart_reads_the_note_back(self):
+        env = tf._Env(self)
+        self._start(env, 'auto', 'policy')
+        before = env.facts_file()['CONTROL_APPROVAL_CONTENT_ID']
+        again = env.recorder()
+        again.drain_once()
+        self.assertEqual(again.facts_of(TID)['approval'], ('policy', before))
+        # A ticket with facts gets no second baseline note.
+        again.start_tickets([(TID, 3, env.obs(), 'STEP_4')])
+        again.drain_once()
+        self.assertEqual(len(env.notes_of(f.TOPIC_APPROVAL_BASELINE)), 1)
+        self.assertEqual(env.facts_file()['CONTROL_APPROVAL'], 'policy')
+
+
+def _implement_gate(env):
+    """gate-check.sh --mode implement (the CLI ticket-implement Step 1
+    runs) over the facts file fleetd wrote and a manifest with a policy
+    approval at Ready: its exit code."""
+    root = env.root / 'gc'
+    ws = env.root / 'ws'
+    tdir = ws / f'{TID}--thing'
+    tdir.mkdir(parents=True, exist_ok=True)
+    (tdir / 'notes.md').write_bytes((env.tdir / 'notes.md').read_bytes())
+    (tdir / 'simple-fix.md').write_bytes(
+        (env.tdir / 'simple-fix.md').read_bytes())
+    root.mkdir(exist_ok=True)
+    log = ws / f'{TID}-pipeline.log'
+    log.write_text('2026-01-01T00:00:00Z|META|autonomy|info|auto\n')
+    home = env.root / 'home'
+    home.mkdir(exist_ok=True)
+    base = {'PATH': os.environ.get('PATH', '/usr/bin:/bin'),
+            'HOME': str(home), 'REPOS_ROOT': str(root),
+            'CLAUDE_SKILLS_LIB': str(LIB)}
+    made = subprocess.run(
+        ['bash', '-c', 'source "$1/manifest-write.sh" && '
+         'write_ticket_manifest "$2" INIT-1 feature "[]" >/dev/null && '
+         'set_ticket_approval "$2" true policy >/dev/null && '
+         'set_ticket_stage "$2" Ready >/dev/null', '_', str(LIB), TID],
+        capture_output=True, text=True, env=base)
+    if made.returncode != 0:
+        print(made.stdout, made.stderr)
+        return -1
+    out = subprocess.run(
+        ['bash', str(LIB / 'gate-check.sh'), TID, '-', '-', '--mode',
+         'implement'],
+        cwd=str(ws), capture_output=True, text=True,
+        env=dict(base, TAP_LOG=str(log),
+                 FLEET_CONTROL_FACTS_DIR=str(env.facts_dir)))
+    if out.returncode != 0:
+        print(out.stdout, out.stderr)
+    return out.returncode
+
+
 class Positions(unittest.TestCase):
 
     def test_past_gate(self):
@@ -152,6 +375,78 @@ class Positions(unittest.TestCase):
         self.assertEqual(rec.last_spawn_step(TID), 'STEP_4')
         rec.drain_once()
         self.assertEqual(rec.last_spawn_step(TID), 'STEP_4')
+
+    def test_step_order_is_the_table_s(self):
+        table = pd.DispatchTable.load()
+        self.assertEqual(
+            f.STEP_ORDER,
+            tuple(s for s in table.step_ids() if s not in ('done', '*')))
+
+    def test_lower_adopted_never_moves_forward(self):
+        cases = (
+            ('STEP_4', 'STEP_5', 'STEP_4'),       # never forward (A, B, C)
+            ('STEP_5', 'STEP_4', 'STEP_4'),
+            ('STEP_5#2', 'STEP_5#1', 'STEP_5#1'),
+            ('STEP_5#1', 'STEP_5#2', 'STEP_5#1'),
+            ('STEP_5', 'STEP_2', 'STEP_3'),       # pre-gate: the gate
+            ('STEP_5', 'STEP_3_5', 'STEP_3'),
+            ('STEP_5', None, 'STEP_3'),           # no spawn
+            ('STEP_5', 'BOGUS', 'STEP_3'),
+            ('STEP_2', 'STEP_5', 'STEP_2'),       # not past the gate
+        )
+        for adopted, last, want in cases:
+            with self.subTest(adopted=adopted, last=last):
+                self.assertEqual(f.lower_adopted(adopted, last), want)
+
+    def test_scenario_a_a_done_epoch_s_spawns_do_not_count(self):
+        """Epoch 1 ended `done` after a STEP_5 spawn; a person ran the
+        ticket again while fleetd was down and fleetd adopts it at STEP_4:
+        the gate, not STEP_5."""
+        env = tf._Env(self)
+        rec = _loaded(env)
+        rec.spawned(TID, 'STEP_4', 2)
+        rec.spawned(TID, 'STEP_5', 3)
+        rec.terminal(TID, 3, 'done')
+        rec.drain_once()
+        self.assertIsNone(rec.last_spawn_step(TID))
+        self.assertEqual(rec.lowered_position(TID, 'STEP_4'), 'STEP_3')
+        # A new epoch's dispatch: still none of the old spawns.
+        rec.first_dispatch(TID, 4, env.obs())
+        self.assertEqual(rec.lowered_position(TID, 'STEP_4'), 'STEP_3')
+        rec.drain_once()
+        self.assertEqual(rec.lowered_position(TID, 'STEP_4'), 'STEP_3')
+        # After a restart, from the ledger alone.
+        again = env.recorder()
+        again.drain_once()
+        self.assertEqual(again.lowered_position(TID, 'STEP_4'), 'STEP_3')
+        # The new epoch's own spawn counts.
+        rec.spawned(TID, 'STEP_4', 5)
+        self.assertEqual(rec.lowered_position(TID, 'STEP_5'), 'STEP_4')
+
+    def test_scenario_b_a_reject_then_an_old_step_5_spawn(self):
+        env = tf._Env(self)
+        rec = _loaded(env)
+        rec.spawned(TID, 'STEP_5', 3)
+        rec.drain_once()
+        # A reject starts no epoch; the old STEP_5 spawn is the last one.
+        self.assertEqual(rec.lowered_position(TID, 'STEP_4'), 'STEP_4')
+
+    def test_scenario_c_verify_failed_back_to_step_4_then_restart(self):
+        env = tf._Env(self)
+        rec = _loaded(env)
+        rec.spawned(TID, 'STEP_4', 2)
+        rec.spawned(TID, 'STEP_5', 3)
+        rec.drain_once()
+        again = env.recorder()
+        again.drain_once()
+        self.assertEqual(again.lowered_position(TID, 'STEP_4'), 'STEP_4')
+
+    def test_pre_gate_and_no_spawn_go_to_the_gate(self):
+        env = tf._Env(self)
+        rec = _loaded(env)
+        self.assertEqual(rec.lowered_position(TID, 'STEP_5'), 'STEP_3')
+        rec.spawned(TID, 'STEP_2', 2)
+        self.assertEqual(rec.lowered_position(TID, 'STEP_5'), 'STEP_3')
 
     def test_strict_reconcile_holds_without_a_clean_line(self):
         held = ['2026|GATE|reconcile|done|cycle#1|held: 1 open']
@@ -202,6 +497,74 @@ class Switch(unittest.TestCase):
         with FactsHarness(self._complexity(), flag=False) as h:
             self.assertEqual(h.sup._facts_lower_adopted(TID, 'STEP_5'),
                              'STEP_5')
+
+
+class _InheritingHarness(FactsHarness):
+    """A harness whose fleetd inherits a stale FLEET_CONTROL_FACTS_DIR."""
+
+    def _env(self):
+        super()._env()
+        os.environ['FLEET_CONTROL_FACTS_DIR'] = '/nonexistent'
+
+
+class InheritedFactsDir(unittest.TestCase):
+    """S1: a FLEET_CONTROL_FACTS_DIR fleetd inherited (a service unit, a
+    shell) is dropped at start: no helper of a flag-off fleetd sees it, and
+    the hold reconcile keeps its shortcut (`facts_on=False`)."""
+
+    def _complexity(self):
+        from fleetd.tests import _cycle_trace as ct
+        return ct.scenarios()['auto-simple'][0]
+
+    def test_flag_off_drops_the_name(self):
+        from fleetd import helper, store
+        self.addCleanup(os.environ.pop, 'FLEET_CONTROL_FACTS_DIR', None)
+        with _InheritingHarness(self._complexity(), flag=False) as h:
+            self.assertIsNone(h.rec)
+            self.assertNotIn('FLEET_CONTROL_FACTS_DIR', os.environ)
+            self.assertNotIn('FLEET_CONTROL_FACTS_DIR',
+                             helper.environ_with({}))
+            self.assertEqual(h.sup._facts_hold_probes(TID, {}, ''), {})
+            with store.open_store(str(h.state_dir)) as st:
+                st.set_hold(TID, 'gate', f'hold:{TID}:g0:a1', 'complex')
+            seen = []
+            gh = sup_mod._gate_hold_mod
+            with mock.patch.object(
+                    gh, 'reconcile_hold',
+                    lambda *a, **k: seen.append(k.get('facts_on'))
+                    or mock.Mock(action=gh.HOLD)):
+                h.sup.acquire_lock()
+                try:
+                    h.sup._hold_reconcile_pass()
+                finally:
+                    h.sup.release_lock()
+            self.assertEqual(seen, [False])
+
+    def test_flag_on_sets_fleetd_s_own_value(self):
+        self.addCleanup(os.environ.pop, 'FLEET_CONTROL_FACTS_DIR', None)
+        with _InheritingHarness(self._complexity()) as h:
+            self.assertEqual(
+                os.environ['FLEET_CONTROL_FACTS_DIR'],
+                str(control_state.path('facts', str(h.state_dir))))
+
+
+class HoldAnswers(unittest.TestCase):
+
+    def test_hold_and_mismatch_keep_a_probe_held(self):
+        from fleetd.tests import _cycle_trace as ct
+        complexity = ct.scenarios()['auto-simple'][0]
+        gh = sup_mod._gate_hold_mod
+        for answer, held in (('hold', True), ('mismatch', True),
+                             ('policy', False), (None, False)):
+            with self.subTest(answer=answer), FactsHarness(complexity) as h:
+                with mock.patch.object(gh, 'run_entry_gate',
+                                       lambda tid, **kw: (
+                                           gh.GATE_ENTRY_PASS, ['x'])), \
+                        mock.patch.object(h.sup, '_facts_gate',
+                                          lambda *a, **kw: answer):
+                    probes = h.sup._facts_hold_probes(TID, {}, '')
+                    code, _lines = probes['entry_gate'](TID)
+                self.assertEqual(code == gh.GATE_ENTRY_HELD, held)
 
 
 class NeverInherited(unittest.TestCase):
@@ -295,6 +658,17 @@ class LedgerResolution(unittest.TestCase):
         state, _detail = cff.ledger_path_state(
             {'FLEET_CONTROL_STATE_DIR': 'rel'})
         self.assertEqual(state, 'unknown')
+
+    def test_approve_sh_facts_dir_is_control_state_s(self):
+        """approve.sh names the facts directory itself (ticket-facts);
+        it must be control_state's `facts` kind."""
+        text = (REPO / 'ticket-auto-pipeline' / 'skills' / 'ticket-approve'
+                / 'approve.sh').read_text()
+        import re
+        found = re.search(r'^CF_FACTS_KIND_DIR="([^"]+)"$', text, re.M)
+        self.assertIsNotNone(found)
+        self.assertEqual(found.group(1),
+                         control_state.path('facts', '/x').name)
 
     def test_cli_is_silent_with_no_ledger(self):
         with tempfile.TemporaryDirectory() as tmp:

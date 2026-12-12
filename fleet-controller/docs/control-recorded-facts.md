@@ -317,11 +317,14 @@ readable file (no link) with `CONTROL_FACTS_V=1` and
   even sourced and nothing is read. Every script behaves as before.
 - **Missing or unusable file** (setting set): today's behaviour plus one
   stderr line per ticket and process (design D5).
+- **No `lib/control-facts.sh`** (setting set, a home copy synced before
+  0.206.0): `autonomy.sh` and `gate-check.sh` use today's inputs and print
+  one stderr line.
 - **File read:** the result is the stricter of today's input and the fact.
 
 | Reader | Today's input | With a fact |
 |---|---|---|
-| `autonomy.sh effective` | the strictest `META\|autonomy` line | the stricter of that and `CONTROL_MODE` |
+| `autonomy.sh effective` | the strictest `META\|autonomy` line | the stricter of that and `CONTROL_MODE` (the ticket from the log's name only) |
 | `gate-check.sh` `_get_complexity` | notes.md class | `complex` when `CONTROL_CLASS=complex`; an empty class keeps the `COMPLEXITY_MISSING` stop |
 | `gate-check.sh --mode implement` (T52) | a policy approval at Ready passes when the rule allows policy | refused (`REASON=CONTROL_APPROVAL_MISSING`) unless `CONTROL_APPROVAL` is `policy`, `human` or `human-observed`; a person's approval keeps today's rule (the plan binding) |
 | `detect-resume.sh` | a gate-done line or a later phase's line routes past the gate | routes past the gate only when `CONTROL_POSITION` is past it; else `STEP_3` (the gate runs again) |
@@ -331,24 +334,66 @@ fleetd's own side, with the setting on:
 - **The gate answers at once.** `Recorder.gate` takes fleetd's rule over its
   facts synchronously, before the next spawn, and rewrites the facts file:
   `policy` (`CONTROL_APPROVAL=policy` is in the file before STEP_4 starts),
-  `human` (a person's manifest approval: `human-observed`), `mismatch`, or
-  nothing (the ledger not read yet).
-- **`mismatch` holds.** A gate that passed on a policy approval where fleetd's
-  rule needs a person is treated as held, on the dispatch, the reapprove and
-  the hold-release paths (`_facts_hold_probes`). The note and the one notice
-  of slice 2 are unchanged; the notice now says the ticket waits for a person.
+  `human` (a person's manifest approval: `human-observed`), `mismatch`,
+  `hold`, or nothing (the gate did not pass, or the ledger is faulted:
+  today's inputs, design D4).
+- **`mismatch` holds.** A gate that passed where fleetd's rule needs a
+  person and the manifest shows no person's approval (a policy approval,
+  no approval, or a manifest fleetd cannot read) is treated as held, on the
+  dispatch, the reapprove and the hold-release paths (`_facts_hold_probes`).
+  The facts then say `CONTROL_APPROVAL=none`. For a policy approval the note
+  and the one notice of slice 2 are unchanged; the notice now says the
+  ticket waits for a person.
+- **`hold` before the first ledger read.** Right after fleetd starts, a gate
+  that passes before the ledger was read waits up to 5 seconds for the read
+  (`GATE_LOAD_WAIT_SECS`). If the read has still not happened, the pass is
+  held through the gate hold; the hold's next probe decides again with the
+  facts loaded. A faulted ledger is not waited on: today's inputs, as D4
+  says (a fault must not stop the fleet).
+- **The approval in the facts follows the manifest.** At each boundary
+  (dispatch, reap, start) an approval the manifest no longer holds
+  (implement-complete, re-claim and reject clear it; an unreadable manifest
+  counts as cleared) makes the facts say `CONTROL_APPROVAL=none`. A
+  `plan-changed` policy record moves a policy approval's
+  `CONTROL_APPROVAL_CONTENT_ID` to that record's plan, so it names the plan
+  as it is now. fleetd sees a clear only at its next boundary: between a
+  person's `/ticket-reject` and that boundary the facts may still name the
+  old approval, which the implement gate never reads without the manifest
+  approval itself.
+- **Baseline approval (D3a).** At a baseline (fleetd's first record of a
+  ticket, or a start after a period it did not watch), when the manifest
+  holds an approval at Ready (or Review, UAT) that today's check accepts,
+  fleetd writes one `approval-baseline` note (`ext`: `ticket`, `provenance`,
+  `plan_id`, `generation`, `epoch`) and the facts carry it:
+  `CONTROL_APPROVAL=policy` for a policy approval where fleetd's rule gives
+  `policy`, `human-observed` for a person's, with the plan's `plan-v1` id.
+  So a ticket already past the gate when the flag is turned on is not
+  refused at implement. The note counts as today's manifest check, no more;
+  the implement gate still checks a person's plan binding itself. A
+  restart reads the note back.
 - **A person's approval.** The background thread looks in the ledger for the
   person's terminal decision for this plan (`find_decision`, `plan-v1`).
   Found: `CONTROL_APPROVAL=human`. Not found: one `approval-observed` note,
   and `human-observed` stays (it counts as today's manifest check).
 - **Adoption.** An adopted worker's position past the gate is lowered to the
-  last step with a `phase-spawn` record, else `STEP_3`, and recorded in the
-  store with source `adopted` (D7).
+  earlier, in step-table order (`facts.STEP_ORDER`), of itself and the step
+  of the ticket's last `phase-spawn` record of the current epoch (a spawn at
+  or below the generation of the epoch's `done` does not count); `STEP_3`
+  when there is no such record or the result is at or before the gate. It
+  is never moved forward. The result is recorded in the store with source
+  `adopted` (D7).
 - **Reconcile.** For a STEP_3_5 worker this fleetd spawned, only a clean
   `GATE|reconcile|done` line inside its bracket advances; no line holds. An
   adopted STEP_3_5 worker has no bracket, so it holds.
 - **The gate-hold shortcut** (a hold released by its own log lines) is off
-  while `FLEET_CONTROL_FACTS_DIR` is set: the probe always runs.
+  when the supervisor runs with the setting on (`reconcile_hold(...,
+  facts_on=True)`): the probe always runs. It is never read from the
+  environment.
+- **An inherited facts directory name is dropped.** fleetd removes
+  `FLEET_CONTROL_FACTS_DIR` from its own environment at start, whatever
+  the setting, and sets it again only in `control_facts_start` (setting
+  on). So a value from a service unit or a shell reaches no helper of a
+  flag-off fleetd.
 
 ## approve.sh and the switch file
 
@@ -366,11 +411,18 @@ once. It acts only when the file names a live process whose command line
 holds `fleetd/__main__.py` and whose start time matches; a file left by a
 stopped fleetd changes nothing. Then:
 
-- **A worker is running** (`CONTROL_WORKER_RUNNING=1`): exit 9, one stderr
-  line, nothing recorded. Run it again after the worker finishes.
+- **A worker is running** (`CONTROL_WORKER_RUNNING=1`), checked before the
+  question and again after the answer: exit 21, one stderr line, nothing
+  recorded. Run it again after the worker finishes. (Not 9: flow.sh's
+  generation-fence exit 9 passes through approve.sh.)
+- **Before the plan is shown**, `fleetd/terminal_decision.py plan-id`
+  (found with `plugin_root fleet-controller`) prints the plan's `plan-v1`
+  id.
 - **After a fresh approval**, with a ledger directory: `approve.sh` runs
-  `fleetd/terminal_decision.py plan-approval` (found with `plugin_root
-  fleet-controller`) on the plan it bound, and prints
+  `terminal_decision.py plan-approval --expect-content-id <that id>` on the
+  plan it bound. A plan whose id differs now records nothing
+  (`CODE=PLAN_CHANGED`); an id that could not be taken before the plan was
+  shown records nothing either (`PLAN_ID_UNKNOWN`). It prints
   `control_decision=recorded` or `control_decision=failed` (one stderr line).
   The approval in the manifest and the exit code do not depend on it.
 
@@ -416,7 +468,9 @@ Slice 3, with the setting off:
   earlier flag-on fleetd changes nothing (`lib/tests/test-control-facts.sh`).
 - `autonomy.sh`, `gate-check.sh`, `detect-resume.sh`: the new code runs only
   when `FLEET_CONTROL_FACTS_DIR` is set; fleetd sets it with the flag on
-  only.
+  only, and removes an inherited value at start.
+- `gate_hold.reconcile_hold` takes `facts_on` (default False); the
+  supervisor passes False with the setting off.
 - `supervisor.py`: the switch file, the hold probes, the adoption lowering
   and the strict reconcile run only when `self._facts` is set;
   `phase_dispatch.next_step(reconcile_strict=False)` and `gate_hold`'s
@@ -481,3 +535,27 @@ Slice 3, with the setting off:
 - A worker that writes a facts file, the switch file or the ledger can make
   a reader stricter or, with a forged file, as loose as today. One Linux
   user: not a security boundary.
+- A facts file of an older epoch, or one renamed from another ticket, is
+  read as it stands. Its values can only make a reader stricter (a stricter
+  mode, `complex`, a refused policy approval), never looser. Over-tightening
+  in that case is accepted: fleetd rewrites the file at the ticket's next
+  boundary.
+- **The implement gate does not compare the plan** (slice 4/5 debt).
+  `gate-check.sh --mode implement` accepts any `CONTROL_APPROVAL` of
+  `policy`, `human` or `human-observed` and never compares
+  `CONTROL_APPROVAL_CONTENT_ID` with the plan on disk: bash cannot compute
+  `plan-v1` cheaply. A plan rewritten after a policy approval and before
+  implement Step 1 is not refused there; fleetd's `plan-changed` record at
+  the next spawn makes it visible.
+- **Adoption after a reject.** fleetd does not see a `/ticket-reject` in
+  this slice (the class reset is slice 4). A ticket rejected and run again
+  while fleetd was down, then adopted past the gate, keeps the earlier of
+  its adopted position and its last spawn of the epoch (which may predate
+  the reject); it never moves forward.
+- `autonomy.sh` takes the ticket from the log's name only, not from
+  `TICKET_ID` as design D7 allows: `auto-merge.sh` sources it, and its
+  env-file read list (`test-auto-merge-env-diff.sh`) would need a new name,
+  a change with the flag off. Every caller passes `<tid>-pipeline.log`.
+- The warning dedupe of `lib/control-facts.sh` is per shell: a caller that
+  runs `autonomy_effective` in a command substitution says a missing file
+  once per substitution.

@@ -188,9 +188,46 @@ test_autonomy_control_mode_only_tightens() {
   printf '2026|META|autonomy|info|semi-auto\n' >"$log"
   _facts "$d/f" T-7 CONTROL_MODE=auto
   [ "$(FLEET_CONTROL_FACTS_DIR="$d/f" _eff "$CFF_LIB_DIR" "$log")" = semi-auto ] || return 1
-  # The ticket is the log's: TICKET_ID is not read.
+  # The ticket is the log's: TICKET_ID is not read (auto-merge.sh sources
+  # autonomy.sh and its env-file read list stays as it is).
   _facts "$d/f" T-8 CONTROL_MODE=manual
   [ "$(TICKET_ID=T-8 FLEET_CONTROL_FACTS_DIR="$d/f" _eff "$CFF_LIB_DIR" "$log")" = semi-auto ]
+}
+
+# A facts file of an older epoch, or one renamed from another ticket, can
+# only tighten (over-tightening is accepted; fleetd rewrites the file at the
+# next boundary).
+test_stale_or_renamed_file_only_tightens() {
+  local d="$WORK/a5" log="$WORK/a5/T-5-pipeline.log" m
+  mkdir -p "$d"
+  for m in auto semi-auto manual; do
+    printf '2026|META|autonomy|info|%s\n' "$m" >"$log"
+    # Another ticket's file renamed to this one, with every possible mode.
+    for c in auto semi-auto manual; do
+      _facts "$d/f" T-5 CONTROL_MODE="$c" CONTROL_FACTS_GEN=1 CONTROL_FACTS_REV=99
+      local got
+      got=$(FLEET_CONTROL_FACTS_DIR="$d/f" _eff "$CFF_LIB_DIR" "$log")
+      # Never looser than the log's own mode.
+      case "$m:$got" in
+      auto:*) ;;
+      semi-auto:semi-auto | semi-auto:manual) ;;
+      manual:manual) ;;
+      *)
+        echo "log $m, file $c: $got"
+        return 1
+        ;;
+      esac
+    done
+  done
+}
+
+# The warning is said once per shell, also over repeated calls.
+test_autonomy_missing_file_said_once_per_shell() {
+  local d="$WORK/a6" log="$WORK/a6/T-6-pipeline.log" n
+  mkdir -p "$d/f"
+  printf '2026|META|autonomy|info|auto\n' >"$log"
+  n=$(FLEET_CONTROL_FACTS_DIR="$d/f" bash -c 'source "$1"; autonomy_effective "$2" >/dev/null; autonomy_effective "$2" >/dev/null' _ "$CFF_LIB_DIR/autonomy.sh" "$log" 2>&1 | grep -c '^control-facts: ')
+  [ "$n" -eq 1 ]
 }
 
 test_autonomy_missing_file_is_the_log_plus_one_line() {
@@ -207,7 +244,10 @@ test_autonomy_without_the_lib_is_the_log() {
   cp "$CFF_LIB_DIR/autonomy.sh" "$d/lib/"
   printf '2026|META|autonomy|info|auto\n' >"$log"
   _facts "$d/f" T-1 CONTROL_MODE=manual
-  [ "$(FLEET_CONTROL_FACTS_DIR="$d/f" bash -u "$d/lib/autonomy.sh" effective "$log" 2>/dev/null)" = auto ]
+  [ "$(FLEET_CONTROL_FACTS_DIR="$d/f" bash -u "$d/lib/autonomy.sh" effective "$log" 2>/dev/null)" = auto ] || return 1
+  # S6: one stderr line names the old lib; none with the name unset.
+  [ "$(FLEET_CONTROL_FACTS_DIR="$d/f" bash -u "$d/lib/autonomy.sh" effective "$log" 2>&1 >/dev/null | grep -c 'lib/control-facts.sh is not next to')" -eq 1 ] || return 1
+  [ -z "$(env -u FLEET_CONTROL_FACTS_DIR bash -u "$d/lib/autonomy.sh" effective "$log" 2>&1 >/dev/null)" ]
 }
 
 # ── detect-resume.sh ────────────────────────────────────────────────────────
@@ -385,8 +425,31 @@ test_approve_running_worker_records_nothing() {
   local before
   before=$(_apf_manifest "$t")
   rc=$(_apf_run "$t")
-  [ "$rc" = 9 ] && grep -q "a worker of $APF is running" "$t/shown" &&
+  [ "$rc" = 21 ] && grep -q "a worker of $APF is running" "$t/shown" &&
     [ "$before" = "$(_apf_manifest "$t")" ]
+}
+
+# S4: a worker that starts while the question is on screen: the answer
+# records nothing (checked again after the answer).
+test_approve_worker_started_during_the_prompt_records_nothing() {
+  [ -r /proc/self/stat ] || return 0
+  local t="$WORK/ap-f" rc before
+  _apf_build "$t" || return 1
+  _apf_live "$t"
+  _facts "$t/repos/ticket-facts" "$APF" CONTROL_WORKER_RUNNING=0
+  printf '%s\n' "$CFF_PLUGIN_DIR" >"$t/home/.claude/skills/lib/.plugin-root"
+  mkdir -p "$t/repos/control-ledger"
+  before=$(_apf_manifest "$t")
+  rc=0
+  HUMAN_PTY_BEFORE_ANSWER="printf 'CONTROL_FACTS_V=1\nCONTROL_FACTS_STATE=ok\nCONTROL_WORKER_RUNNING=1\n' >'$t/repos/ticket-facts/$APF.facts'" \
+    _tenv "$t" human_pty "$APF" bash "$APPROVE_SH" "$APF" >"$t/shown" 2>&1 || rc=$?
+  [ "$rc" = 21 ] && grep -q "a worker of $APF is running" "$t/shown" &&
+    [ "$before" = "$(_apf_manifest "$t")" ] || {
+    echo "rc=$rc"
+    cat "$t/shown"
+    return 1
+  }
+  ! grep -qh '"kind": *"decision"\|"kind":"decision"' "$t/repos/control-ledger"/*.jsonl 2>/dev/null
 }
 
 # F14: with a live switch and a ledger directory, the person's decision is in
@@ -410,6 +473,16 @@ test_approve_records_the_terminal_decision() {
     echo "no decision record"
     return 1
   }
+  # The decision names the plan approve.sh showed (plan-id before the
+  # prompt, --expect-content-id at the record).
+  local shown_id
+  shown_id=$(python3 "$REPO_ROOT/fleet-controller/fleetd/terminal_decision.py" plan-id \
+    --ticket "$APF" --ticket-dir "$t/$APF--test" --plan simple-fix | sed -n 's/^CONTENT_ID=//p')
+  [ -n "$shown_id" ] && grep -h '"kind": *"decision"\|"kind":"decision"' "$t/repos/control-ledger"/*.jsonl |
+    grep -q "$shown_id" || {
+    echo "decision not bound to the shown plan ($shown_id)"
+    return 1
+  }
   # The same run with no ledger directory: no control_decision line.
   local u="$WORK/ap-e"
   _apf_build "$u" || return 1
@@ -424,9 +497,12 @@ for t in test_load_unset_is_silent_and_reads_nothing test_load_ok_sets_the_names
   test_load_unknown_words_are_no_value test_load_missing_unusable_is_today_plus_one_line \
   test_past_gate test_control_root_rule test_switch_live_only_for_a_live_fleetd \
   test_autonomy_control_mode_only_tightens test_autonomy_missing_file_is_the_log_plus_one_line \
-  test_autonomy_without_the_lib_is_the_log test_detect_resume_no_gate_skip_from_lines \
+  test_autonomy_without_the_lib_is_the_log test_stale_or_renamed_file_only_tightens \
+  test_autonomy_missing_file_said_once_per_shell test_detect_resume_no_gate_skip_from_lines \
   test_detect_resume_missing_file_is_today test_approve_stale_switch_changes_nothing \
-  test_approve_running_worker_records_nothing test_approve_records_the_terminal_decision; do
+  test_approve_running_worker_records_nothing \
+  test_approve_worker_started_during_the_prompt_records_nothing \
+  test_approve_records_the_terminal_decision; do
   _run "$t"
 done
 
