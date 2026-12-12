@@ -371,6 +371,16 @@ class SameLogLinesFlagOn(unittest.TestCase):
                 with self.subTest(scenario=name), \
                         FactsHarness(complexity) as h:
                     self.assertTrue(cl.installed())
+                    if name == 'semi-auto-hold-release':
+                        # The stub gate passes this semi-auto complex
+                        # ticket at the release; the real gate passes it
+                        # only on a person's approval in the manifest.
+                        # Without one fleetd's rule holds it (slice 3, S2:
+                        # the stricter wins), so the scenario gets the
+                        # manifest the real gate would have read.
+                        h.rec._manifest = lambda tid: {
+                            'stage': 'Ready', 'approved': True,
+                            'approval_provenance': 'human'}
                     logs = []
                     for label, op in script:
                         before = len(h.log.read_text().splitlines())
@@ -378,8 +388,19 @@ class SameLogLinesFlagOn(unittest.TestCase):
                         h.drain()
                         step = h.snapshot(label, before)
                         logs.append(step['log'])
-                    self.assertEqual(logs,
-                                     [s['log'] for s in fixture[name]])
+                    expected = [list(s['log']) for s in fixture[name]]
+                    if name == 'adoption':
+                        # Slice 3 (D7): an adopted position past the gate
+                        # is lowered to STEP_3 with the flag on, so the
+                        # entry gate runs again before the next spawn. Its
+                        # two lines are the only difference.
+                        gate = ['@TS@|GATE|gate|start|',
+                                '@TS@|GATE|gate|done|auto-approved']
+                        at = next(i for i, step in enumerate(logs)
+                                  if step[:2] == gate)
+                        self.assertEqual(logs[at][2:], expected[at])
+                        expected[at] = gate + expected[at]
+                    self.assertEqual(logs, expected)
                     review = [ln for step in logs for ln in step
                               if '|PR-REVIEW|pr-review|' in ln]
                     noted = cl.lines(ct.TID, cl.STEP_RESULT) or []

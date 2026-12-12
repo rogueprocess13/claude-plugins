@@ -69,6 +69,34 @@ elif [ -f "$LIB_DIR/autonomy.sh" ]; then
   source "$LIB_DIR/autonomy.sh"
 fi
 
+# control-facts.sh (control-recorded-facts, slice 3): fleetd's own record of
+# the ticket, read only when fleetd set FLEET_CONTROL_FACTS_DIR. Unset, it is
+# not even sourced, and this gate runs exactly as before.
+_GC_FACTS_INIT=0
+_GC_FACTS_OK=0
+_gate_cf_init() {
+  [ "$_GC_FACTS_INIT" = 1 ] && return 0
+  _GC_FACTS_INIT=1
+  _GC_FACTS_OK=0
+  [ -n "${FLEET_CONTROL_FACTS_DIR:-}" ] || return 0
+  if ! declare -f control_facts_load >/dev/null 2>&1; then
+    if [ -f "$SCRIPT_DIR/control-facts.sh" ]; then
+      source "$SCRIPT_DIR/control-facts.sh"
+    elif [ -f "$LIB_DIR/control-facts.sh" ]; then
+      source "$LIB_DIR/control-facts.sh"
+    else
+      # A lib synced before control-facts.sh existed: today's rule, said
+      # once so a host on an old copy is visible.
+      echo "gate-check: FLEET_CONTROL_FACTS_DIR is set but lib/control-facts.sh was not found (an older synced lib?); using today's inputs" >&2
+      return 0
+    fi
+  fi
+  if control_facts_load "${TICKET_ID:-}"; then
+    _GC_FACTS_OK=1
+  fi
+  return 0
+}
+
 # verify-readiness.sh is Check 2.6's scorer, and it sources verify-mode.sh,
 # the one ticket-mode classifier verify Step 1e also runs (skill-
 # deterministic-extraction, decisions 1 and 3). Sibling first: a stale synced
@@ -417,6 +445,12 @@ _get_complexity() {
   # Seam audit Track 0.3: never default to `simple` — an unreadable
   # ## Complexity block prints empty and the entry gate stops on it
   # (COMPLEXITY_MISSING) instead of auto-approving.
+  # Control facts: `complex` when fleetd recorded it, whatever notes.md says
+  # now (the stricter class). An empty class stays empty: the stop stands.
+  _gate_cf_init
+  if [ -n "$complexity" ] && [ "$_GC_FACTS_OK" = 1 ] && [ "${CONTROL_CLASS:-}" = "complex" ]; then
+    complexity="complex"
+  fi
   echo "$complexity"
 }
 
@@ -1571,9 +1605,29 @@ _gate_implement() {
   # passes, also a person's approval of an older plan. The plan binding
   # guards a person's approval only where a person's approval is needed.
   verdict=$(_gate_manifest_approved "$TICKET_ID" "Ready" "$need")
-  if [ "$verdict" = "pass" ]; then
+  # Control facts (T52, policy provenance only in this phase): a policy
+  # approval counts only when fleetd recorded an approval too. One written
+  # into the manifest alone is refused. A person's approval keeps today's
+  # rule (the plan binding).
+  local cf_refused=0 cf_prov=""
+  _gate_cf_init
+  if [ "$verdict" = "pass" ] && [ "$need" = "policy" ] && [ "$_GC_FACTS_OK" = 1 ]; then
+    cf_prov=$(get_ticket_manifest_field "$TICKET_ID" approval_provenance 2>/dev/null) || cf_prov=""
+    if [ "$cf_prov" != "human" ]; then
+      case "${CONTROL_APPROVAL:-}" in
+      policy | human | human-observed) ;;
+      *) cf_refused=1 ;;
+      esac
+    fi
+  fi
+  if [ "$verdict" = "pass" ] && [ "$cf_refused" = 0 ]; then
     echo "IMPLEMENT_AUTH=approved"
     return 0
+  fi
+  if [ "$cf_refused" = 1 ]; then
+    echo "IMPLEMENT_AUTH=none"
+    echo "REASON=CONTROL_APPROVAL_MISSING — the manifest records a policy approval at Ready that fleetd did not record (control facts: approval ${CONTROL_APPROVAL:-none}). The entry gate must pass under fleetd again; re-dispatch the ticket."
+    return 1
   fi
   echo "IMPLEMENT_AUTH=none"
   if [ "$verdict" = "hold-plan" ]; then
@@ -1619,6 +1673,9 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
     echo "Invalid mode: $MODE (expected entry, reapprove, planned or implement)" >&2
     exit 1
   }
+
+  # Read fleetd's facts once, in this shell (nothing when the name is unset).
+  _gate_cf_init
 
   if [ "$MODE" = "implement" ]; then
     case "$LOG_FILE" in - | "{"*"}") LOG_FILE="${TAP_LOG:-}" ;; esac

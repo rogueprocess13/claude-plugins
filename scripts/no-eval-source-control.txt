@@ -57,6 +57,7 @@ ticket-auto-pipeline/lib/claude-md-field.sh
 ticket-auto-pipeline/lib/complexity-score.sh
 ticket-auto-pipeline/lib/confidence.sh
 ticket-auto-pipeline/lib/config.sh
+ticket-auto-pipeline/lib/control-facts.sh
 ticket-auto-pipeline/lib/control-git.sh
 ticket-auto-pipeline/lib/corrections-parse.sh
 ticket-auto-pipeline/lib/design-ref.sh

@@ -75,6 +75,32 @@
 # It binds the approval to one plan version and makes a later rewrite of
 # that plan visible and blocking.
 #
+# Control facts (control-recorded-facts, slice 3). All of this runs only
+# when a fleetd with FLEET_CONTROL_FACTS=true is running now: fleetd writes
+# <control root>/control-facts.on (its pid and start time) at start and
+# removes it at exit. The control root is found as fleetd finds its state
+# directory (lib/control-facts.sh control_facts_control_root:
+# FLEET_CONTROL_STATE_DIR, else FLEET_STATE_DIR, else FLEETD_WORKSPACE, else
+# REPOS_ROOT). With the flag off the only extra work is one stat of that
+# file; a stale file (a crash) names a dead or other process and changes
+# nothing. With a live switch:
+#   - a worker of this ticket running now (CONTROL_WORKER_RUNNING=1 in its
+#     facts file), checked before the question and again after the answer:
+#     nothing is recorded, one line says to run this again after the worker
+#     finishes, exit 21;
+#   - before the plan is shown, fleetd/terminal_decision.py plan-id takes the
+#     plan's plan-v1 id (found through plugin_root fleet-controller);
+#   - after a fresh approval is recorded, terminal_decision.py plan-approval
+#     --expect-content-id <that id> records the person's decision in the
+#     decision ledger from this terminal; a plan that differs from the one
+#     shown records nothing (PLAN_CHANGED). Output
+#     `control_decision=recorded` or `control_decision=failed` (and one
+#     stderr line); no fleet-controller, no python3 or no ledger directory:
+#     nothing printed. The approval in the manifest stands either way, and
+#     the gate's rule is unchanged.
+# Not a security boundary: fleetd, its workers and the person are one Linux
+# user.
+#
 # Exit: 0 approved (or already approved for this exact plan), 1 usage,
 #       2 flow.sh or a library not found, 3 REPOS_ROOT unresolved or disagreeing with
 #       ./CLAUDE.md, or no manifest for the ticket under it,
@@ -84,7 +110,8 @@
 #       cannot be hashed or shown (nothing recorded), 8 the plan binding
 #       could not be recorded (the ticket stays held), 20 the plan is
 #       approved but the Regression Risk acknowledgement was not recorded
-#       (run lib/regression-ack.sh), else flow.sh's code.
+#       (run lib/regression-ack.sh), 21 a worker of the ticket is running
+#       under a flag-on fleetd (nothing recorded), else flow.sh's code.
 # -u (nounset) intentionally omitted: Claude Code shell snapshots inject
 # ZSH_VERSION references that trigger false-positive "unbound variable"
 # errors in this bash version when nounset is active.
@@ -168,6 +195,21 @@ fi
 # for a planned and an ad-hoc ticket alike. A missing one means the wrong
 # root, so it is an error here, never a create.
 MANIFEST_PATH=$(operator_require_manifest "ticket-approve" "$TICKET_ID") || exit 3
+
+# ── Control facts switch (control-recorded-facts, slice 3) ──────────────────
+# One stat of <control root>/control-facts.on; everything below that reads
+# control state runs only when it names a live flag-on fleetd (header).
+CF_LIVE="false"
+CF_ROOT=""
+source "$LIB_DIR/control-facts.sh" 2>/dev/null ||
+  source "$SCRIPT_DIR/../../lib/control-facts.sh" 2>/dev/null || true
+if declare -f control_facts_control_root >/dev/null 2>&1; then
+  CF_ROOT=$(control_facts_control_root "${REPOS_ROOT:-}") || CF_ROOT=""
+  if [ -n "$CF_ROOT" ] && [ -f "$CF_ROOT/control-facts.on" ] &&
+    control_facts_switch_live "$CF_ROOT/control-facts.on"; then
+    CF_LIVE="true"
+  fi
+fi
 
 # One approval is one fact (GitHub #767). flow.sh emits an event on every
 # invocation by design, so a second /ticket-approve on a ticket this script
@@ -401,6 +443,66 @@ _reading_lines() {
   return 0
 }
 
+# A worker of this ticket running now under a flag-on fleetd: an approval
+# made now is recorded by nothing (control-recorded-facts D3). Checked before
+# the question and again after the answer. Exit 21 (not 9: flow.sh's
+# generation-fence exit 9 passes through this script).
+# The facts directory name is control_state's `facts` kind (ticket-facts);
+# test_facts_consumers.py holds the two equal.
+CF_FACTS_KIND_DIR="ticket-facts"
+_cf_worker_running() {
+  [ "$CF_LIVE" = "true" ] || return 1
+  { [ "$ALREADY_APPROVED" != "true" ] || [ "$NEEDS_INFO_SET" = "true" ]; } || return 1
+  FLEET_CONTROL_FACTS_DIR="$CF_ROOT/$CF_FACTS_KIND_DIR" control_facts_load "$TICKET_ID" || return 1
+  [ "$CONTROL_WORKER_RUNNING" = "1" ]
+}
+if _cf_worker_running; then
+  echo "ticket-approve: a worker of $TICKET_ID is running; run approve.sh again after it finishes. Nothing was recorded." >&2
+  exit 21
+fi
+
+# The ledger entry and the plan it will bind to (design D5), only with a live
+# switch and a fresh approval: fleetd's terminal_decision.py, found through
+# plugin_root fleet-controller, and the plan's plan-v1 id taken now, before
+# the plan is shown, so the decision recorded later names the plan the person
+# read (`--expect-content-id`; a plan changed since records nothing).
+CF_TD=""
+CF_EXPECT=""
+_cd_args=()
+if [ "$CF_LIVE" = "true" ] && [ "$ALREADY_APPROVED" != "true" ]; then
+  _cd_root=""
+  declare -f plugin_root >/dev/null 2>&1 ||
+    source "$LIB_DIR/plugin-root.sh" 2>/dev/null ||
+    source "$SCRIPT_DIR/../../lib/plugin-root.sh" 2>/dev/null || true
+  if declare -f plugin_root >/dev/null 2>&1; then
+    _cd_root=$(plugin_root fleet-controller 2>/dev/null) || _cd_root=""
+  fi
+  if [ -n "$_cd_root" ] && [ -f "$_cd_root/fleetd/terminal_decision.py" ] &&
+    command -v python3 >/dev/null 2>&1 && declare -f kv_read >/dev/null 2>&1; then
+    CF_TD="$_cd_root/fleetd/terminal_decision.py"
+    # The plan this run bound (its record above), so the ledger's decision
+    # names the same content; fleetd matches it against the plan it reads.
+    _cd_type=$(jq -r '.type // empty' <<<"$PLAN_RECORD" 2>/dev/null) || _cd_type=""
+    _cd_dir=$(jq -r '.dir // empty' <<<"$PLAN_RECORD" 2>/dev/null) || _cd_dir=""
+    case "$_cd_type" in
+    simple-fix) [ -z "$_cd_dir" ] || _cd_args=(--ticket-dir "$_cd_dir" --plan simple-fix) ;;
+    openspec)
+      _cd_tdir=""
+      if declare -f resolve_ticket_dir >/dev/null 2>&1; then
+        _cd_tdir=$(resolve_ticket_dir "$TICKET_ID" 2>/dev/null) || _cd_tdir=""
+      fi
+      [ -z "$_cd_tdir" ] || [ -z "$_cd_dir" ] ||
+        _cd_args=(--ticket-dir "$_cd_tdir" --plan openspec --change-dir "$_cd_dir")
+      ;;
+    esac
+    _cd_out=$(python3 "$CF_TD" plan-id --ticket "$TICKET_ID" \
+      --repos-root "${REPOS_ROOT:-}" "${_cd_args[@]}" 2>/dev/null) || _cd_out=""
+    CONTENT_ID=""
+    kv_read CONTENT_ID <<<"$_cd_out" || true
+    [[ "$CONTENT_ID" =~ ^[A-Za-z0-9:._-]{8,128}$ ]] && CF_EXPECT="$CONTENT_ID"
+  fi
+fi
+
 if [ "$ALREADY_APPROVED" != "true" ] || [ "$NEEDS_INFO_SET" = "true" ]; then
   _stage=$(get_ticket_manifest_field "$TICKET_ID" stage 2>/dev/null || true)
   [[ "$_stage" =~ ^[A-Za-z]+$ ]] || _stage="unknown"
@@ -448,6 +550,11 @@ if [ "$ALREADY_APPROVED" != "true" ] || [ "$NEEDS_INFO_SET" = "true" ]; then
   elif [ "$_c_rc" -ne 0 ]; then
     echo "ticket-approve: not approved — the id typed did not match. Nothing was recorded." >&2
     exit 6
+  fi
+  # A worker may have started while the question was on screen.
+  if _cf_worker_running; then
+    echo "ticket-approve: a worker of $TICKET_ID is running; run approve.sh again after it finishes. Nothing was recorded." >&2
+    exit 21
   fi
 fi
 
@@ -512,6 +619,34 @@ if [ "$ALREADY_APPROVED" != "true" ]; then
   fi
 fi
 
+# The person's decision in fleetd's ledger (design D5), only with a live
+# switch and only after a fresh approval stands in the manifest. Its result
+# never changes what was recorded above or the exit code.
+CONTROL_DECISION=""
+if [ -n "$CF_TD" ] && [ "$ALREADY_APPROVED" != "true" ]; then
+  TERMINAL_DECISION=""
+  CODE=""
+  if [ -n "$CF_EXPECT" ]; then
+    _cd_out=$(python3 "$CF_TD" plan-approval --ticket "$TICKET_ID" \
+      --repos-root "${REPOS_ROOT:-}" "${_cd_args[@]}" \
+      --expect-content-id "$CF_EXPECT" 2>/dev/null) || true
+    kv_read TERMINAL_DECISION CODE <<<"$_cd_out" || true
+  else
+    # The plan's id could not be taken before it was shown: a decision
+    # now could name another plan than the one read, so none is recorded.
+    TERMINAL_DECISION="failed"
+    CODE="PLAN_ID_UNKNOWN"
+  fi
+  case "$TERMINAL_DECISION" in
+  recorded) CONTROL_DECISION="recorded" ;;
+  failed)
+    CONTROL_DECISION="failed"
+    _cd_code="${CODE//[^A-Z_]/}"
+    echo "ticket-approve: fleetd's ledger did not record the decision (${_cd_code:-unknown}); the approval stands in the manifest." >&2
+    ;;
+  esac
+fi
+
 APPROVED=$(get_ticket_manifest_field "$TICKET_ID" approved 2>/dev/null || true)
 PROVENANCE=$(get_ticket_manifest_field "$TICKET_ID" approval_provenance 2>/dev/null || true)
 STAGE=$(get_ticket_manifest_field "$TICKET_ID" stage 2>/dev/null || true)
@@ -524,6 +659,7 @@ echo "plan_id=${PLAN_ID}"
 echo "regression_risk=${RISK_OUT}"
 echo "regression_risk_versions=${RISK_N}"
 [ -z "$RISK_EVENT" ] || echo "regression_ack_event=${RISK_EVENT}"
+[ -z "$CONTROL_DECISION" ] || echo "control_decision=${CONTROL_DECISION}"
 
 if [ "$APPROVED" != "true" ]; then
   echo "ticket-approve: manifest does not reflect the approval after flow.sh succeeded" >&2

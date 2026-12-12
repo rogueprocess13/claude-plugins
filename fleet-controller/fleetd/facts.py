@@ -31,8 +31,12 @@ fleetd's store holds a worker of that ticket and generation at that
 position; every other intent is re-derived from the files at the next
 boundary (the start baseline, the next gate, the next spawn).
 
-Nothing in this slice reads the facts to decide. Slice 3 adds the readers,
-slice 4 the question release and the contradictions.
+Slice 3 adds the readers: the bash consumers read the facts file
+(`ticket-auto-pipeline/lib/control-facts.sh`), and fleetd reads this
+module's answers synchronously where a decision is taken at once
+(`Recorder.gate` gives fleetd's own approval rule before the next spawn,
+`Recorder.last_spawn_step` lowers an adopted position). Slice 4 adds the
+question release and the contradictions.
 
 **It is not a security boundary.** fleetd and its workers are one Linux
 user. A worker can write the ledger, the pending file and the facts files.
@@ -74,11 +78,22 @@ TOPIC_RULE_MISMATCH = 'rule-mismatch'
 TOPIC_PLAN_UNREADABLE = 'plan-unreadable'
 TOPIC_GAP = 'gap'
 TOPIC_FILE_MISSING = 'facts-file-missing'
+TOPIC_APPROVAL_OBSERVED = 'approval-observed'
+TOPIC_APPROVAL_BASELINE = 'approval-baseline'
+TOPIC_APPROVAL_CLEARED = 'approval-cleared'
 TOPIC_LINE = cl.TOPIC              # slice 7: fleetd's own deciding lines
 TOPIC_LINES_START = 'fleetd-lines-start'   # slice 7: from when it records
 NOTE_TOPICS = (TOPIC, TOPIC_TERMINAL, TOPIC_RULE_MISMATCH,
                TOPIC_PLAN_UNREADABLE, TOPIC_GAP, TOPIC_FILE_MISSING,
-               TOPIC_LINE, TOPIC_LINES_START)
+               TOPIC_LINE, TOPIC_LINES_START, TOPIC_APPROVAL_OBSERVED,
+               TOPIC_APPROVAL_BASELINE, TOPIC_APPROVAL_CLEARED)
+# Why the approval in the facts went to `none` (an `approval-cleared` note).
+CLEAR_MISMATCH = 'mismatch'
+CLEAR_MANIFEST = 'manifest-cleared'
+CLEAR_REASONS = (CLEAR_MISMATCH, CLEAR_MANIFEST)
+# Policy records whose rule is a passing gate: on replay, one that comes
+# after an `approval-cleared` note sets the approval again, as the gate did.
+GATE_RULES = ('entry-gate', 'reapprove-gate')
 
 FACT_MODE = 'mode'
 FACT_CLASS = 'class'
@@ -99,6 +114,18 @@ QUESTION_STATES = (OPEN, RELEASED)
 
 POLICY = 'policy'
 HUMAN = 'human'
+HUMAN_OBSERVED = 'human-observed'
+# CONTROL_APPROVAL values (design D5, D7): `policy` (fleetd's own rule gave
+# policy at a gate), `human` (a person's terminal decision in the ledger for
+# the plan the gate passed on), `human-observed` (the gate accepted a
+# person's manifest approval and the ledger holds no decision for it: counts
+# exactly as today's manifest check), `none` (fleetd holds no approval it
+# saw: a gate it held as a mismatch, or a manifest approval that has been
+# cleared since).
+APPROVALS = (POLICY, HUMAN, HUMAN_OBSERVED, NONE)
+# Manifest stages at which an approval stands (D3a "at Ready"; the stages
+# after it keep `approved` only until implement-complete clears it).
+APPROVAL_STAGES = ('Ready', 'Review', 'UAT')
 
 # Steps whose bracket adds pull requests to the set (D3).
 PR_STEPS = ('STEP_4_5', 'PR_ITERATE')
@@ -113,6 +140,74 @@ PRE_GATE = ('STEP_1', 'STEP_1_5', 'STEP_2', 'STEP_2_2')
 # failure, a gate-stop) is recorded and changes no epoch.
 OUTCOME_DONE = 'done'
 OUTCOME_STOPPED = 'stopped'
+
+# The step table's order (`dispatch-table.json`, terminal and error rows
+# left out): an adopted position is lowered to the earlier of itself and
+# the last spawn, by this order (D7). `test_facts_consumers` holds it equal
+# to the table.
+STEP_ORDER = ('STEP_1', 'STEP_1_5', 'STEP_2', 'STEP_2_2', 'STEP_2_5',
+              'STEP_3', 'STEP_3_5', 'STEP_4', 'STEP_4_5', 'STEP_4_6',
+              'PR_ITERATE', 'STEP_5', 'STEP_5_5', 'STEP_6')
+# Where an adopted ticket goes when fleetd holds no spawn record of it past
+# the gate in the current epoch: the entry gate (D7).
+ADOPT_FLOOR = 'STEP_3'
+
+
+def _parse_position(position):
+    try:
+        from . import phase_dispatch as _pd
+    except ImportError:  # loaded as a plain module
+        from fleetd import phase_dispatch as _pd
+    return _pd.parse_position(position)
+
+
+def position_rank(position):
+    """(table index, sub-step) of a stored position, or None for a step
+    the table does not hold."""
+    if not isinstance(position, str):
+        return None
+    step, index = _parse_position(position)
+    if step not in STEP_ORDER:
+        return None
+    return (STEP_ORDER.index(step), index)
+
+
+def lower_adopted(adopted, last_spawn):
+    """Design D7 (A-N1): where an adopted position past the entry gate
+    resumes. The earlier, in step-table order, of the adopted position and
+    the position of the ticket's last `phase-spawn` record of the current
+    epoch; `ADOPT_FLOOR` when there is no such record or the result is at
+    or before the gate (a pre-gate step would run the appraisal again, the
+    gate is where it is checked). Never later than `adopted`. A position
+    not past the gate is returned as it is."""
+    if not past_gate(adopted):
+        return adopted
+    rank_adopted = position_rank(adopted)
+    rank_last = position_rank(last_spawn)
+    if rank_last is None:
+        return ADOPT_FLOOR
+    result = (last_spawn if rank_adopted is None or rank_last < rank_adopted
+              else adopted)
+    return result if past_gate(result) else ADOPT_FLOOR
+
+
+def past_gate(position):
+    """Whether a position (the store's form, with a sub-step index for a
+    sequence step; `phase_dispatch.parse_position`) is past the entry gate: STEP_4*, STEP_5*, STEP_6,
+    PR_ITERATE. The twin of `control_facts_past_gate` in
+    ticket-auto-pipeline/lib/control-facts.sh."""
+    if not isinstance(position, str):
+        return False
+    step, _index = _parse_position(position)
+    return (step in ('STEP_4', 'STEP_5', 'STEP_6', 'PR_ITERATE')
+            or step.startswith('STEP_4_') or step.startswith('STEP_5_'))
+
+
+# A ledger busy (its lock held by another process) for this long before
+# fleetd's first read of it counts as faulted: today's inputs (D4), one
+# log line and one notice. A later drain still reads it when it frees.
+OPEN_BUSY_FAULT_SECS = 60.0
+LEDGER_BUSY = 'LEDGER_BUSY'
 
 VALUE_LIMIT = 16 * 1024           # bytes of one fact's `value` (D2)
 FILE_VALUE_LIMIT = 512            # characters of one facts-file value
@@ -574,6 +669,30 @@ def terminal_ext_ok(ext):
 
 # ── Plan sources ────────────────────────────────────────────────────────────
 
+def approval_baseline_ext_ok(ext):
+    """The `ext` of an `approval-baseline` note (D3a)."""
+    if not isinstance(ext, dict):
+        return False
+    plan_id = ext.get('plan_id')
+    return (isinstance(ext.get('ticket'), str)
+            and _TICKET.match(ext['ticket']) is not None
+            and ext.get('provenance') in (POLICY, HUMAN)
+            and (plan_id is None or (isinstance(plan_id, str)
+                                     and len(plan_id) <= 128))
+            and _int_ok(ext.get('epoch'))
+            and _int_ok(ext.get('generation'), True))
+
+
+def approval_cleared_ext_ok(ext):
+    """The `ext` of an `approval-cleared` note (S3)."""
+    return (isinstance(ext, dict)
+            and isinstance(ext.get('ticket'), str)
+            and _TICKET.match(ext['ticket']) is not None
+            and ext.get('reason') in CLEAR_REASONS
+            and _int_ok(ext.get('epoch'))
+            and _int_ok(ext.get('generation'), True))
+
+
 def ticket_dir(tid, repos_root):
     """The one directory under `repos_root` (depth <= 2) named
     `{tid}--[a-z0-9-]+`, as `resolve_ticket_dir` finds it; None for none
@@ -673,8 +792,12 @@ class TicketFacts:
     """The current epoch's facts of one ticket, and fleetd's own spawn
     and approval bookkeeping."""
 
-    def __init__(self, epoch=0):
+    def __init__(self, epoch=0, floor_gen=None):
         self.epoch = epoch
+        # The generation of the `done` that ended the epoch before this
+        # one: a spawn at or below it belongs to an earlier epoch (D7's
+        # adoption lowering counts only this epoch's spawns).
+        self.floor_gen = floor_gen
         self.mode = ''
         self.cls = ''
         self.questions = {}        # key -> {'text', 'state'}
@@ -684,9 +807,28 @@ class TicketFacts:
         self.terminal_gen = None   # generation of the epoch's `done`
         self.recorded = False      # any fact in this epoch
         self.gate_seen = False     # class and questions are recorded
+        # The approval the last passing gate rested on, as fleetd saw it:
+        # (`policy`|`human`|`human-observed`|`none`, content id or None).
+        # None until a gate passed under this fleetd or a baseline found
+        # one (then `policy_plan`, from the ledger, says `policy`). `none`:
+        # a gate fleetd held as a mismatch, or a manifest approval fleetd
+        # saw cleared since (implement-complete, re-claim, reject).
+        self.approval = None
 
     def has_facts(self):
         return self.recorded
+
+    def spawn_floor(self):
+        """Spawns at or below this generation are not of this epoch:
+        this epoch's own `done` when it has ended, else the end of the
+        one before."""
+        if self.terminal_gen is not None:
+            return self.terminal_gen
+        return self.floor_gen
+
+    def next_epoch(self):
+        """The facts of the epoch after this one."""
+        return TicketFacts(self.epoch + 1, self.spawn_floor())
 
     def open_unreleased(self):
         return sum(1 for entry in self.questions.values()
@@ -735,6 +877,16 @@ class FactsIndex:
                     self.apply_terminal(ext)
                 else:
                     self.skipped += 1
+            elif topic == TOPIC_APPROVAL_BASELINE:
+                if approval_baseline_ext_ok(ext):
+                    self.apply_approval_baseline(ext)
+                else:
+                    self.skipped += 1
+            elif topic == TOPIC_APPROVAL_CLEARED:
+                if approval_cleared_ext_ok(ext):
+                    self.apply_approval_cleared(ext)
+                else:
+                    self.skipped += 1
             elif topic == TOPIC_LINES_START:
                 at = ext.get('at') if isinstance(ext, dict) else None
                 if isinstance(at, str) and _ISO.match(at):
@@ -767,13 +919,47 @@ class FactsIndex:
             epoch = ext.get('epoch') if isinstance(ext, dict) else None
             facts = self.ticket(tid)
             if epoch == facts.epoch or epoch is None:
-                facts.policy_plan = record.get('content_id')
+                content_id = record.get('content_id')
+                facts.policy_plan = content_id
+                known = facts.approval
+                if known is not None and known[0] == POLICY:
+                    # The approval names the latest policy record.
+                    facts.approval = (POLICY, content_id)
+                elif (known is not None and known[0] == NONE
+                      and record.get('rule') in GATE_RULES
+                      and not (isinstance(ext, dict) and ext.get('late'))):
+                    # A gate that passed on policy after the approval was
+                    # cleared (ledger order): the approval stands again.
+                    facts.approval = (POLICY, content_id)
 
     def _epoch(self, tid, epoch):
         facts = self.ticket(tid)
         if epoch > facts.epoch:
-            facts = self.tickets[tid] = TicketFacts(epoch)
+            facts = self.tickets[tid] = TicketFacts(epoch,
+                                                    facts.spawn_floor())
         return facts if epoch == facts.epoch else None
+
+    def apply_approval_baseline(self, ext):
+        """An `approval-baseline` note (D3a): the approval it names is the
+        epoch's, unless a gate under this fleetd decided since. Never after
+        an `approval-cleared` note of the same epoch: only a gate that
+        passes after the clear sets the approval again."""
+        facts = self._epoch(ext['ticket'], ext['epoch'])
+        if facts is None:
+            return
+        if facts.approval is not None and facts.approval[0] == NONE:
+            return
+        kind = POLICY if ext['provenance'] == POLICY else HUMAN_OBSERVED
+        facts.approval = (kind, ext.get('plan_id'))
+
+    def apply_approval_cleared(self, ext):
+        """An `approval-cleared` note (S3): the epoch's approval is `none`
+        from here on in ledger order, so a restart never brings back an
+        approval fleetd saw cleared."""
+        facts = self._epoch(ext['ticket'], ext['epoch'])
+        if facts is None:
+            return
+        facts.approval = (NONE, None)
 
     def apply_fact(self, ext):
         facts = self._epoch(ext['ticket'], ext['epoch'])
@@ -870,9 +1056,12 @@ def render(facts=None, state=STATE_OK, rev=0, generation=None,
             'CONTROL_PRS': _join_whole(f'{repo}:{number}'
                                        for repo, number in facts.prs),
         })
-        if facts.policy_plan:
-            values['CONTROL_APPROVAL'] = POLICY
-            values['CONTROL_APPROVAL_CONTENT_ID'] = facts.policy_plan
+        approval = facts.approval
+        if approval is None and facts.policy_plan:
+            approval = (POLICY, facts.policy_plan)
+        if approval is not None and approval[0] in APPROVALS:
+            values['CONTROL_APPROVAL'] = approval[0]
+            values['CONTROL_APPROVAL_CONTENT_ID'] = approval[1] or ''
     return ''.join(f'{name}={_one_line(values[name])}\n'
                    for name in FILE_NAMES)
 
@@ -969,6 +1158,8 @@ class Recorder:
         self.ledger = None
         self.state = 'closed'
         self._loaded_once = False
+        # When the first open found the ledger busy (OPEN_BUSY_FAULT_SECS).
+        self._busy_since = None
         self._pending_read = False
         self._fault_told = None
         self._running = {}         # tid -> bool
@@ -1063,12 +1254,116 @@ class Recorder:
 
     def gate(self, tid, rule, exit_code, generation, position, obs):
         """The entry (`entry-gate`) or reapprove (`reapprove-gate`) gate
-        ran; `exit_code` is gate-check.sh's."""
+        ran; `exit_code` is gate-check.sh's.
+
+        Returns fleetd's own answer for a passing gate, taken now (slice 3),
+        before the caller spawns the next step: `policy` (fleetd's rule over
+        its facts gives policy: the facts file says `CONTROL_APPROVAL=policy`
+        before this returns), `human` (a person's approval is needed and
+        the manifest holds one), `mismatch` (a person's approval is needed
+        and the manifest holds no person's approval: a policy one, none,
+        or a manifest that cannot be read; the caller holds the ticket for
+        a person, D4 "the stricter wins"), `hold` (the ledger has not been
+        read yet, so fleetd has no facts to judge the pass by: the caller
+        leaves the ticket at its step, with no hold row and nothing said
+        to a person, and runs the gate again on a later cycle), or None
+        (the gate did not pass, or the ledger is faulted: today's inputs,
+        D4). Never raises."""
+        plan = self._plan_snapshot(tid) if exit_code == 0 else None
         self._submit({'k': 'gate', 'tid': tid, 'rule': rule,
                       'exit': exit_code, 'gen': generation,
-                      'pos': position, 'obs': obs,
-                      'plan': (self._plan_snapshot(tid) if exit_code == 0
-                               else None)})
+                      'pos': position, 'obs': obs, 'plan': plan})
+        if exit_code != 0 or rule not in ('entry-gate', 'reapprove-gate'):
+            return None
+        try:
+            return self._gate_now(tid, obs or {}, plan, generation)
+        except Exception as exc:  # noqa: BLE001
+            self._log(f'gate decision for {tid} not taken '
+                      f'({type(exc).__name__}: {exc})')
+            return None
+
+    def _clear_approval_locked(self, tid, facts, reason, generation):
+        """Set the epoch's approval to `none` (caller holds the lock) and
+        return the `approval-cleared` note job to queue, or None when it
+        already was `none` (one note per clear). The note makes the clear
+        survive a restart (S3)."""
+        if facts.approval is not None and facts.approval[0] == NONE:
+            return None
+        facts.approval = (NONE, None)
+        return Job('note', tid, {
+            'topic': TOPIC_APPROVAL_CLEARED,
+            'ext': {'ticket': tid, 'reason': reason, 'epoch': facts.epoch,
+                    'generation': generation if _int_ok(generation)
+                    else None}})
+
+    def loading(self):
+        """True before the first ledger read of this process, unless the
+        ledger is faulted (then today's inputs, D4)."""
+        return not self._loaded_once and self.state != 'fault'
+
+    def _need_of(self, facts, obs):
+        """fleetd's approval rule over its facts and the boundary's
+        observation, each rule only stricter (D3)."""
+        mode = stricter_mode(facts.mode, obs.get('mode')
+                             if obs.get('mode') in MODES else '')
+        cls = facts.cls
+        if obs.get('class') in CLASSES:
+            cls = stricter_class(cls, obs['class'])
+        return mode, cls, approval_need(cls, mode, open_human_for_need(
+            cls, mode, obs.get('open_count')))
+
+    def _gate_now(self, tid, obs, plan, generation=None):
+        if not self._loaded_once:
+            # The window after a start before the ledger is read. The pass
+            # must not rest on worker inputs alone: `hold`, which the
+            # supervisor takes as "run this gate again on a later cycle"
+            # (no hold row, nothing said to a person). No wait here: the
+            # caller holds the supervisor lock. A faulted ledger is today's
+            # inputs (D4): a fault never stops the fleet.
+            if self.state == 'fault':
+                return None
+            with self._lock:
+                self.counts['gate_unloaded_hold'] += 1
+            return 'hold'
+        manifest = None
+        try:
+            manifest = self._manifest(tid)
+        except Exception:  # noqa: BLE001
+            manifest = None
+        prov = (manifest.get('approval_provenance')
+                if isinstance(manifest, dict)
+                and manifest.get('approved') is True else None)
+        content = getattr(plan, 'content_id', None) if getattr(
+            plan, 'ok', False) else None
+        with self._lock:
+            facts = self.index.ticket(tid)
+            _mode, _cls, need = self._need_of(facts, obs)
+            if need == POLICY:
+                facts.approval = (POLICY, content)
+                answer = POLICY
+            elif prov == HUMAN:
+                # Counted as today's manifest check until the drain finds
+                # the person's terminal decision for this plan (`human`).
+                facts.approval = (HUMAN_OBSERVED, content)
+                answer = HUMAN
+            else:
+                # fleetd's rule needs a person and the manifest shows no
+                # person's approval (a policy one, none, or no readable
+                # manifest): the stricter wins, the ticket is held (D4).
+                # No approval stands in the facts while it is held, also
+                # after a restart (an `approval-cleared` note).
+                cleared = self._clear_approval_locked(
+                    tid, facts, CLEAR_MISMATCH, generation)
+                answer = 'mismatch'
+        if answer == 'mismatch' and cleared is not None:
+            # Through the intent queue, not straight to the jobs: an
+            # earlier gate's policy record becomes a job only when its
+            # intent drains, and the note must land after it (on replay a
+            # later policy record would set the approval again).
+            self._submit({'k': 'approval-cleared', 'tid': tid,
+                          'ext': cleared.data['ext']})
+        self._write_file(tid)
+        return answer
 
     def terminal(self, tid, generation, outcome):
         """fleetd recorded the ticket's terminal (`done` or `stopped`)."""
@@ -1155,7 +1450,9 @@ class Recorder:
                 if os.path.lexists(path):
                     return True
                 result = wf.write_atomic_path(
-                    path, render(None, rev=0), mode=0o644)
+                    path, render(None, STATE_OK if self._loaded_once
+                                 else STATE_UNAVAILABLE, rev=0),
+                    mode=0o644)
                 ok = bool(getattr(result, 'ok', False))
                 if ok:
                     with self._lock:
@@ -1182,6 +1479,44 @@ class Recorder:
                 'rule_mismatch': self.counts['rule_mismatch'],
             }
 
+    def last_spawn_step(self, tid):
+        """The position of the ticket's latest `phase-spawn` record of the
+        current epoch (the highest generation above the epoch's floor,
+        appended or queued), or None (D7: an adopted position past the
+        gate is lowered to the earlier of itself and this one,
+        `lower_adopted`). A spawn of an epoch that ended with `done` is
+        never counted: a ticket run again while fleetd was down would
+        otherwise resume past steps it never ran in this epoch."""
+        with self._lock:
+            facts = self.index.tickets.get(tid)
+            floor = facts.spawn_floor() if facts is not None else None
+
+            def counts(generation):
+                return (isinstance(generation, int)
+                        and (floor is None or generation > floor))
+
+            best = None
+            for (position, generation) in self.index.spawns.get(tid, {}):
+                if counts(generation) and (best is None
+                                           or generation > best[1]):
+                    best = (position, generation)
+            for job in self._jobs:
+                if job.kind == 'spawn' and job.tid == tid and counts(
+                        job.spawn[1]) and (best is None
+                                           or job.spawn[1] > best[1]):
+                    best = job.spawn
+            # A spawn the drain has not turned into a job yet.
+            for intent in self._intents:
+                if (intent.get('k') == 'spawn' and intent.get('tid') == tid
+                        and counts(intent.get('gen'))
+                        and (best is None or intent['gen'] > best[1])):
+                    best = (intent.get('pos'), intent['gen'])
+            return best[0] if best else None
+
+    def lowered_position(self, tid, adopted):
+        """`lower_adopted` over this ticket's last spawn of the epoch."""
+        return lower_adopted(adopted, self.last_spawn_step(tid))
+
     def facts_of(self, tid):
         """A copy of the current facts of `tid` (tests, health)."""
         with self._lock:
@@ -1195,6 +1530,7 @@ class Recorder:
                     'outcomes': list(facts.outcomes),
                     'prs': list(facts.prs),
                     'policy_plan': facts.policy_plan,
+                    'approval': facts.approval,
                     'terminal_gen': facts.terminal_gen}
 
     # ── the drain (background thread) ──
@@ -1240,8 +1576,18 @@ class Recorder:
         if isinstance(found, lg.Result):
             if self.ledger.fault:
                 self._fault(self.ledger.fault)
-            # Busy: try again at the next drain.
+                return
+            # Busy: try again at the next drain. Before the first read a
+            # busy that lasts counts as a fault (today's inputs, D4), so
+            # fleetd never waits on another process's lock without end.
+            if not self._loaded_once and self.state != 'fault':
+                now = self._clock()
+                if self._busy_since is None:
+                    self._busy_since = now
+                elif now - self._busy_since >= OPEN_BUSY_FAULT_SECS:
+                    self._fault(LEDGER_BUSY)
             return
+        self._busy_since = None
         if found.error:
             self._fault(found.error.get('code', 'LEDGER_UNREADABLE'))
             return
@@ -1268,6 +1614,12 @@ class Recorder:
                     index.apply_fact(ext)
                 elif job.data.get('topic') == TOPIC_TERMINAL:
                     index.apply_terminal(ext)
+                elif (job.data.get('topic') == TOPIC_APPROVAL_BASELINE
+                      and approval_baseline_ext_ok(ext)):
+                    index.apply_approval_baseline(ext)
+                elif (job.data.get('topic') == TOPIC_APPROVAL_CLEARED
+                      and approval_cleared_ext_ok(ext)):
+                    index.apply_approval_cleared(ext)
             self.index = index
             # Every start begins a new recording period: fleetd may have
             # run with the flag off since the last one, writing lines with
@@ -1289,11 +1641,20 @@ class Recorder:
         self.state = 'fault'
         if self._fault_told != code:
             self._fault_told = code
-            text = (f'control facts: the ledger is not usable ({code}). '
-                    'Nothing waits on it: records are kept in the pending '
-                    'file. Run `python3 -m fleetd.ledger verify --root '
-                    f'{self.root}`, repair or move the ledger aside and '
-                    'restart fleetd.')
+            if code == LEDGER_BUSY:
+                text = (f'control facts: the ledger at {self.root} has been '
+                        f'locked by another process for '
+                        f'{int(OPEN_BUSY_FAULT_SECS)} seconds before fleetd '
+                        'could read it. fleetd goes on with today\'s inputs '
+                        'and reads the ledger when the lock is released; '
+                        'find the process that holds it (a long '
+                        '`python3 -m fleetd.ledger verify`?).')
+            else:
+                text = (f'control facts: the ledger is not usable ({code}). '
+                        'Nothing waits on it: records are kept in the '
+                        'pending file. Run `python3 -m fleetd.ledger verify '
+                        f'--root {self.root}`, repair or move the ledger '
+                        'aside and restart fleetd.')
             self._log(f'ledger fault {code}')
             try:
                 self._notify('fleetd-control-facts', text)
@@ -1417,7 +1778,8 @@ class Recorder:
                    'gate': self._apply_gate,
                    'terminal': self._apply_terminal,
                    'start': self._apply_start,
-                   'forget': self._apply_forget}.get(kind)
+                   'forget': self._apply_forget,
+                   'approval-cleared': self._apply_cleared}.get(kind)
         if handler is None:
             return None
         handler(tid, intent)
@@ -1426,6 +1788,22 @@ class Recorder:
     def _facts(self, tid):
         with self._lock:
             return self.index.ticket(tid)
+
+    def _apply_cleared(self, tid, intent):
+        """A clear `_gate_now` took on the main thread, in intent order:
+        the approval is `none` again (an earlier gate's intent drained
+        before it may have set it) and the note is queued after that
+        gate's policy record."""
+        ext = intent.get('ext')
+        if not approval_cleared_ext_ok(ext) or ext['ticket'] != tid:
+            return
+        with self._lock:
+            facts = self.index.ticket(tid)
+            if facts.epoch != ext['epoch']:
+                return
+            facts.approval = (NONE, None)
+        self._queue_job(Job('note', tid, {'topic': TOPIC_APPROVAL_CLEARED,
+                                          'ext': dict(ext)}))
 
     def _apply_dispatch(self, tid, intent):
         generation = intent.get('gen')
@@ -1436,14 +1814,15 @@ class Recorder:
                 # A dispatch after fleetd's own `done` record: a new
                 # epoch. A worker writes neither the store row nor the
                 # terminal record, so it cannot start one (D3a).
-                facts = self.index.tickets[tid] = TicketFacts(
-                    facts.epoch + 1)
+                facts = self.index.tickets[tid] = facts.next_epoch()
             self._generation[tid] = generation
             self._active.add(tid)
             baseline = not facts.has_facts()
         source = 'boundary' if not baseline else 'baseline'
-        self._observe(tid, self._baseline_obs(intent, baseline), source,
-                      generation, None, first_mode=not facts.mode)
+        obs = self._baseline_obs(intent, baseline)
+        self._observe(tid, obs, source, generation, None,
+                      first_mode=not facts.mode)
+        self._approval_check(tid, obs, generation, baseline)
 
     @staticmethod
     def _baseline_obs(intent, baseline):
@@ -1497,6 +1876,12 @@ class Recorder:
             self._active.add(tid)
             if _int_ok(generation):
                 self._generation.setdefault(tid, generation)
+            position = intent.get('pos')
+            if (isinstance(position, str) and _POSITION.match(position)
+                    and tid not in self._position):
+                # The store's position at start: CONTROL_POSITION before
+                # the next spawn.
+                self._position[tid] = position
         gap = (_int_ok(generation) and last is not None
                and generation > last + 1)
         baseline = not facts.has_facts()
@@ -1506,9 +1891,13 @@ class Recorder:
             # baseline, taken only where it is stricter. Whole-log pull
             # requests only when it has no facts at all.
             position = intent.get('pos')
-            self._observe(tid, self._baseline_obs(intent, baseline),
-                          'baseline', generation,
+            obs = self._baseline_obs(intent, baseline)
+            self._observe(tid, obs, 'baseline', generation,
                           position if isinstance(position, str) else None)
+            self._approval_check(tid, obs, generation, True)
+        else:
+            self._approval_check(tid, intent.get('obs') or {}, generation,
+                                 False)
 
     def _apply_spawn(self, tid, intent):
         position, generation = intent.get('pos'), intent.get('gen')
@@ -1553,6 +1942,73 @@ class Recorder:
                                 spawn=(position, generation)))
         self._observe(tid, intent.get('obs') or {}, 'boundary', generation,
                       position)
+        self._approval_check(tid, intent.get('obs') or {}, generation, False)
+
+    def _approval_check(self, tid, obs, generation, baseline):
+        """The approval in the facts, kept in step with the manifest at a
+        boundary (D3a, D7):
+
+        - `baseline` (fleetd's first record of the ticket in this epoch, or
+          a start after a period it did not watch) and no approval known:
+          when the manifest holds an approval at Ready or later that
+          today's check accepts (provenance `policy` where fleetd's rule
+          over its facts gives `policy`, or `human`), one
+          `approval-baseline` note, and the facts carry it
+          (`CONTROL_APPROVAL` `policy` or `human-observed`, with the plan's
+          `plan-v1` id). It counts as today's manifest check, no more;
+          `gate-check.sh --mode implement` still checks a person's plan
+          binding itself.
+        - an approval that the manifest no longer holds (implement-complete,
+          re-claim and reject clear it; an unreadable manifest counts as
+          cleared): the facts say `none`, so a policy approval later
+          written into the manifest alone is refused at implement (T52).
+        """
+        try:
+            manifest = self._manifest(tid)
+        except Exception:  # noqa: BLE001
+            manifest = None
+        standing = (isinstance(manifest, dict)
+                    and manifest.get('approved') is True
+                    and manifest.get('stage') in APPROVAL_STAGES)
+        prov = manifest.get('approval_provenance') if standing else None
+        with self._lock:
+            facts = self.index.ticket(tid)
+            known = facts.approval
+            shown = (known is not None and known[0] != NONE) or (
+                known is None and facts.policy_plan is not None)
+            cleared = None
+            if not standing and shown:
+                cleared = self._clear_approval_locked(
+                    tid, facts, CLEAR_MANIFEST, generation)
+        if not standing:
+            if cleared is not None:
+                self._queue_job(cleared)
+            return
+        with self._lock:
+            facts = self.index.ticket(tid)
+            known = facts.approval
+            if not baseline or known is not None or prov not in (POLICY,
+                                                                 HUMAN):
+                return
+            if prov == POLICY:
+                _mode, _cls, need = self._need_of(facts, obs)
+                if need != POLICY:
+                    return
+            epoch = facts.epoch
+        plan = self._plan_snapshot(tid)
+        content = getattr(plan, 'content_id', None) if getattr(
+            plan, 'ok', False) else None
+        with self._lock:
+            facts = self.index.ticket(tid)
+            if facts.epoch != epoch or facts.approval is not None:
+                return
+            facts.approval = (POLICY if prov == POLICY else HUMAN_OBSERVED,
+                              content)
+        self._queue_job(Job('note', tid, {
+            'topic': TOPIC_APPROVAL_BASELINE,
+            'ext': {'ticket': tid, 'provenance': prov, 'plan_id': content,
+                    'generation': generation if _int_ok(generation)
+                    else None, 'epoch': epoch}}))
 
     def _apply_gate(self, tid, intent):
         generation, position = intent.get('gen'), intent.get('pos')
@@ -1574,11 +2030,16 @@ class Recorder:
         # never leaves `open`.
         need = approval_need(cls, mode, open_human_for_need(
             cls, mode, obs.get('open_count')))
+        plan = intent.get('plan')
+        content = getattr(plan, 'content_id', None) if getattr(
+            plan, 'ok', False) else None
         if need == POLICY:
+            with self._lock:
+                facts.approval = (POLICY, content)
             job = Job('plan', tid, {
                 'rule': rule, 'gen': generation, 'pos': position,
                 'check_only': False})
-            self._hold_plan(job, intent.get('plan'))
+            self._hold_plan(job, plan)
             self._queue_job(job)
             return
         manifest = None
@@ -1587,11 +2048,32 @@ class Recorder:
         except Exception:  # noqa: BLE001
             manifest = None
         if (isinstance(manifest, dict)
+                and manifest.get('approval_provenance') == HUMAN
+                and manifest.get('approved') is True):
+            # The gate accepted a person's manifest approval (D5): `human`
+            # when the ledger holds the person's terminal decision for this
+            # plan, else an `approval-observed` note and `human-observed`.
+            with self._lock:
+                facts = self.index.ticket(tid)
+                if facts.approval is None or facts.approval[0] != HUMAN:
+                    facts.approval = (HUMAN_OBSERVED, content)
+            job = Job('human', tid, {'rule': rule, 'gen': generation,
+                                     'epoch': facts.epoch})
+            self._hold_plan(job, plan)
+            self._queue_job(job)
+            return
+        if (isinstance(manifest, dict)
                 and manifest.get('approval_provenance') == POLICY
                 and manifest.get('approved') is True):
             # The bash gate passed on a policy approval where fleetd's own
-            # rule over its facts needs a person. A note only in this
-            # slice (slice 3 holds the ticket through the gate hold).
+            # rule over its facts needs a person. The note records it; the
+            # supervisor holds the ticket through the gate hold (slice 3,
+            # from `gate`'s synchronous answer `mismatch`).
+            with self._lock:
+                cleared = self._clear_approval_locked(
+                    tid, self.index.ticket(tid), CLEAR_MISMATCH, generation)
+            if cleared is not None:
+                self._queue_job(cleared)
             self.counts['rule_mismatch'] += 1
             self._queue_job(Job('note', tid, {
                 'topic': TOPIC_RULE_MISMATCH,
@@ -1608,8 +2090,8 @@ class Recorder:
                         f'{tid}: the gate passed on a policy approval, '
                         f'fleetd\'s rule over its own facts (mode '
                         f'{mode or "-"}, class {cls or "-"}) needs a '
-                        'person. Recorded only; nothing is held in this '
-                        'version.')))
+                        'person. The ticket is held for a person: run '
+                        f'approve.sh {tid} in your own terminal.')))
 
     def _apply_terminal(self, tid, intent):
         generation = intent.get('gen')
@@ -1791,6 +2273,8 @@ class Recorder:
                 return self._append_spawn(job)
             if job.kind == 'plan':
                 return self._append_plan(job)
+            if job.kind == 'human':
+                return self._append_human(job)
         except Exception as exc:  # noqa: BLE001 - a job never stops the drain
             self.counts['append_errors'] += 1
             self._log(f'{job.kind} record for {job.tid} failed '
@@ -1844,6 +2328,34 @@ class Recorder:
                 self.index.intents.add(job.intent)
         return code
 
+    def _append_human(self, job):
+        """A person's manifest approval the gate accepted: look for the
+        person's terminal decision for this plan (`find_decision` never
+        returns a note). Found: `CONTROL_APPROVAL=human`. Not found: one
+        `approval-observed` note, and `human-observed` stays (D5)."""
+        tid = job.tid
+        _computed, plan_id = self._plan_of(job)
+        found = None
+        if plan_id is not None:
+            outcome = dc.find_decision(self.ledger, tid, 'plan-approval',
+                                       'plan-v1', plan_id, 'approve')
+            if getattr(outcome, 'ok', False):
+                found = outcome.record
+            elif outcome.code != dc.NO_DECISION:
+                return self._outcome(outcome)
+        if found is not None:
+            with self._lock:
+                facts = self.index.ticket(tid)
+                if facts.epoch == job.data.get('epoch'):
+                    facts.approval = (HUMAN, plan_id)
+            self._write_file(tid)
+            return 'skip'
+        return self._append_note(Job('note', tid, {
+            'topic': TOPIC_APPROVAL_OBSERVED,
+            'ext': {'ticket': tid, 'rule': job.data.get('rule'),
+                    'plan_id': plan_id,
+                    'generation': job.data.get('gen')}}))
+
     def _append_plan(self, job):
         tid = job.tid
         computed, plan_id = self._plan_of(job)
@@ -1892,6 +2404,12 @@ class Recorder:
                 facts = self.index.ticket(tid)
                 if facts.epoch == epoch:
                     facts.policy_plan = record['content_id']
+                    if (facts.approval is not None
+                            and facts.approval[0] == POLICY):
+                        # The approval names the latest policy record for
+                        # the plan as it is now (a plan A, then B, then A
+                        # again names A's latest record, never a stale id).
+                        facts.approval = (POLICY, record['content_id'])
                 if code == 'done':
                     self.index.intents.add(job.intent)
             self._write_file(tid)

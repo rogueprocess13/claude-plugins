@@ -334,6 +334,17 @@ else
   missing | different) _var "CONTROL_FACTS_HOME_LIB" "warn" "$_cf_state" "home-copy" "$_cf_detail" ;;
   *) _var "CONTROL_FACTS_HOME_LIB" "warn" "unknown" "home-copy" "${_cf_detail:-the check did not run}" ;;
   esac
+  # Where a person's approve.sh finds fleetd's control directory (slice 3,
+  # design D5): `warn` when a shell that holds only REPOS_ROOT finds another
+  # one (a service unit sets FLEET_STATE_DIR or FLEET_CONTROL_STATE_DIR).
+  # Never an issue: the approval itself is unchanged.
+  _cf_lp=$(python3 "$_cf_py" ledger-path 2>/dev/null) || _cf_lp=""
+  _cf_lp_state="${_cf_lp%%$'\t'*}"
+  _cf_lp_detail="${_cf_lp#*$'\t'}"
+  case "$_cf_lp_state" in
+  ok) _var "CONTROL_FACTS_LEDGER_PATH" "ok" "ok" "env" "$_cf_lp_detail" ;;
+  *) _var "CONTROL_FACTS_LEDGER_PATH" "warn" "${_cf_lp_state:-unknown}" "env" "${_cf_lp_detail:-the check did not run}" ;;
+  esac
 fi
 
 # ── Script root (FLEET_SCRIPT_ROOT, control-trust-audit) ─────────────────────

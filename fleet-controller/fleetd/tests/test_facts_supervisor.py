@@ -157,6 +157,192 @@ class FlagOn(unittest.TestCase):
             self.assertGreaterEqual(h.rec.health()['pending'], 1)
 
 
+class GateBeforeTheFirstRead(unittest.TestCase):
+    """MUST-FIX 1 (round 2): an auto ticket that reaches the entry gate
+    before the recorder's first ledger read is not held for a person: no
+    hold row, no announce or notice, no reconcile spawn; the gate passes on
+    a later cycle once the ledger is read."""
+
+    QUIET = ('announce_gate_hold', 'notify_gate_held', 'notify_gate_stop')
+
+    def _assert_quiet(self, h):
+        self.assertFalse(sup_mod._store_ticket_is_held(h.state_dir, ct.TID))
+        for event in h.events:
+            for key in self.QUIET:
+                self.assertNotIn(key, event)
+            self.assertNotEqual(event.get('spawn'), 'STEP_3_5')
+
+    def _cycle(self, h):
+        """One later cycle's reap pass with no worker exiting."""
+        with mock.patch.object(h.sup._reaper, 'reap', return_value=[]):
+            with h.sup._state_lock:
+                h.sup._reap_children_locked()
+        h.sup._drain_offlock()
+
+    def _spawned(self, h):
+        return [e['spawn'] for e in h.events if 'spawn' in e]
+
+    def test_a_reap_before_the_read_waits_then_passes(self):
+        complexity, script = ct.scenarios()['auto-simple']
+        with FactsHarness(complexity) as h:
+            _run(h, script[:4])        # seed, dispatch, appraise, gate rc
+            spawned = len(self._spawned(h))
+            # The ledger not read yet (a fleetd that just started).
+            h.rec._loaded_once = False
+            self.assertTrue(h.sup._facts_loading())
+            drain = h.drain
+            h.drain = lambda: None
+            script[4][1](h)            # exec reaped
+            self.assertIn(ct.TID, h.sup._facts_wait_reaps)
+            self.assertEqual(len(self._spawned(h)), spawned)
+            self._cycle(h)             # still not read: still waiting
+            self.assertIn(ct.TID, h.sup._facts_wait_reaps)
+            self.assertEqual(len(self._spawned(h)), spawned)
+            self._assert_quiet(h)
+            # The read ends; the next cycle advances, the gate passes.
+            h.rec._loaded_once = True
+            h.drain = drain
+            self._cycle(h)
+            h.drain()
+            self.assertEqual(h.sup._facts_wait_reaps, {})
+            self.assertGreater(len(self._spawned(h)), spawned)
+            self._assert_quiet(h)
+            self.assertEqual(h.facts_file()['CONTROL_APPROVAL'], 'policy')
+
+    def test_a_gate_answering_hold_runs_again_silently(self):
+        complexity, script = ct.scenarios()['auto-simple']
+        with FactsHarness(complexity) as h:
+            _run(h, script[:3])        # seed, dispatch, appraise
+            h.gate(0, 0)               # the gate runs twice
+            spawned = len(self._spawned(h))
+            real = h.sup._facts_gate
+            with mock.patch.object(
+                    h.sup, '_facts_gate',
+                    lambda tid, rule, *a, **k: 'hold'
+                    if rule == 'entry-gate' else real(tid, rule, *a, **k)):
+                script[4][1](h)        # exec reaped, the gate says hold
+                self.assertIn(ct.TID, h.sup._facts_gate_retry)
+                self.assertEqual(len(self._spawned(h)), spawned)
+                self._assert_quiet(h)
+            self._cycle(h)             # fleetd's own answer now: runs again
+            h.drain()
+            self.assertEqual(h.sup._facts_gate_retry, {})
+            self.assertGreater(len(self._spawned(h)), spawned)
+            self._assert_quiet(h)
+
+
+class WaitingForTheRead(unittest.TestCase):
+    """Round 3: what waits for the first ledger read is re-checked before
+    it goes on (S3), holds a version-drain exit (S2), shows on /health
+    (S1), and a queued first dispatch on the real loading recorder keeps
+    its entry and passes after the load (N1)."""
+
+    def _wait_at_exec(self, h, script):
+        _run(h, script[:4])            # seed, dispatch, appraise, gate rc
+        h.rec._loaded_once = False
+        drain = h.drain
+        h.drain = lambda: None
+        script[4][1](h)                # exec reaped: waits
+        self.assertIn(ct.TID, h.sup._facts_wait_reaps)
+        return drain
+
+    def _load_and_cycle(self, h, drain):
+        h.rec._loaded_once = True
+        h.drain = drain
+        with mock.patch.object(h.sup._reaper, 'reap', return_value=[]):
+            with h.sup._state_lock:
+                h.sup._reap_children_locked()
+        h.sup._drain_offlock()
+
+    def _spawned(self, h):
+        return [e['spawn'] for e in h.events if 'spawn' in e]
+
+    def test_a_stop_or_cancel_during_the_wait_drops_it(self):
+        gh = sup_mod._gate_hold_mod
+        real_read = gh._read_ticket_manifest
+        for how in ('stop', 'cancel', 'terminal'):
+            with self.subTest(how=how):
+                complexity, script = ct.scenarios()['auto-simple']
+                with FactsHarness(complexity) as h:
+                    drain = self._wait_at_exec(h, script)
+                    spawned = len(self._spawned(h))
+                    patches = []
+                    if how == 'stop':
+                        patches.append(mock.patch.object(
+                            sup_mod, '_collect_stop_pinned_tids',
+                            lambda sd: {ct.TID}))
+                    elif how == 'cancel':
+                        patches.append(mock.patch.object(
+                            gh, '_read_ticket_manifest',
+                            lambda tid, **kw: {'stage': 'Canceled'}
+                            if tid == ct.TID else real_read(tid, **kw)))
+                    else:
+                        patches.append(mock.patch.object(
+                            sup_mod, '_log_reached_terminal',
+                            lambda sd, tid: tid == ct.TID))
+                    with patches[0]:
+                        self._load_and_cycle(h, drain)
+                    self.assertEqual(h.sup._facts_wait_reaps, {})
+                    self.assertEqual(len(self._spawned(h)), spawned)
+                    self.assertIsNone(h.sup._children.get(ct.TID))
+
+    def test_a_waiting_reap_holds_a_version_exit_and_shows_on_health(self):
+        complexity, script = ct.scenarios()['auto-simple']
+        with FactsHarness(complexity) as h:
+            drain = self._wait_at_exec(h, script)
+            self.assertIn('wait for the control-facts ledger',
+                          h.sup._version_exit_blocker())
+            self.assertFalse(h.sup._version_drain)
+            h.sup._facts_health()
+            block = h.sup._health_state['control_facts']
+            self.assertEqual(block['waiting_reaps'], [ct.TID])
+            self.assertEqual(block['gate_retries'], [])
+            self._load_and_cycle(h, drain)
+            h.sup._facts_health()
+            self.assertEqual(
+                h.sup._health_state['control_facts']['waiting_reaps'], [])
+
+    def test_a_queued_first_dispatch_at_the_gate_on_the_loading_recorder(self):
+        complexity, script = ct.scenarios()['auto-simple']
+        with FactsHarness(complexity) as h:
+            script[0][1](h)            # seed
+            sup_mod._store_record_position(str(h.state_dir), ct.TID,
+                                           'STEP_2_5', source='dispatch')
+            h.gate(0, 0)
+            # The real recorder, never read yet (no drain before this).
+            self.assertTrue(h.rec.loading())
+            qfile = (h.state_dir
+                     / f'fleet-{sup_mod.FLEET_INSTANCE_ID}-spawn-queue.jsonl')
+            qfile.write_text(json.dumps({'tid': ct.TID, 'reason': 'dispatched',
+                                         'queued_at': ct.TS}) + '\n')
+            with h.sup._state_lock:
+                h.sup._consume_queue_locked()
+            h.sup._drain_offlock()
+            # Kept its entry, took no slot, nothing held or said.
+            self.assertIn(ct.TID, qfile.read_text())
+            self.assertIsNone(h.sup._children.get(ct.TID))
+            self.assertFalse(sup_mod._store_ticket_is_held(h.state_dir,
+                                                           ct.TID))
+            self.assertEqual(self._spawned(h), [])
+            quiet = ('announce_gate_hold', 'notify_gate_held',
+                     'notify_gate_stop')
+            self.assertFalse([e for e in h.events
+                              if any(k in e for k in quiet)])
+            # The read; the next queue pass passes the gate.
+            h.drain()
+            self.assertFalse(h.rec.loading())
+            with h.sup._state_lock:
+                h.sup._consume_queue_locked()
+            h.sup._drain_offlock()
+            h.drain()
+            self.assertFalse(qfile.exists()
+                             and ct.TID in qfile.read_text())
+            self.assertTrue(self._spawned(h))
+            self.assertFalse([e for e in h.events
+                              if any(k in e for k in quiet)])
+            self.assertEqual(h.facts_file()['CONTROL_APPROVAL'], 'policy')
+
+
 class Restarts(unittest.TestCase):
 
     def test_an_adopted_worker_reaped_gets_its_late_spawn_record(self):

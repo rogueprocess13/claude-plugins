@@ -25,6 +25,8 @@ them with the flag off):
     control-hold        the tickets paused by a contradiction
     merge-observations  the control copy of merge-poll's observations
     facts-status        fleetd's control-facts health, for the dashboard
+    facts-switch        `control-facts.on`: a running flag-on fleetd's pid
+                        and start time, read by a person's approve.sh
 
 These are in the control root in both layouts. The migration of an
 existing deployment (a later phase) moves the whole state directory, the
@@ -241,6 +243,7 @@ _KINDS = {
                            'merge-observations.jsonl'),
     'facts-status': ('control', 'control-facts-status.json',
                      'control-facts-status.json'),
+    'facts-switch': ('control', 'control-facts.on', 'control-facts.on'),
 }
 
 # Where each of these kinds is today, when it is not the state directory.
@@ -291,7 +294,7 @@ def path(kind, state_dir=None, environ=None, **parts):
       pidfile        scratch (the private per-user scratch directory;
                      needed in today's layout only)
       ledger, ledger-blobs, ledger-pending, facts, control-hold,
-      merge-observations, facts-status
+      merge-observations, facts-status, facts-switch
                      none
 
     Today's layout: the state directory as given (`log_dir` for the cursor,

@@ -12,18 +12,47 @@ same three names and on the same missing terminal.
     confirm(expected, lines)        the typed confirmation: 0, 4 or 6
     decide(ledger, ...)             request and decision under one lock
 
-Command line (no caller yet; `approve.sh` calls it from slice 3 of the
-change, which also adds how the ledger directory is found):
+Command line (`approve.sh` calls it from slice 3 of the change, only when
+`control-facts.on` names a live flag-on fleetd):
 
     python3 fleetd/terminal_decision.py plan-approval --ticket T \\
-        --root LEDGER_DIR --ticket-dir DIR --plan simple-fix|openspec \\
-        [--change-dir DIR]
+        [--root LEDGER_DIR | --repos-root DIR] \\
+        [--ticket-dir DIR --plan simple-fix|openspec [--change-dir DIR]]
 
-    Exit 0: recorded, or `--root` does not exist (the flag off: nothing
-    done, nothing printed, checked before anything else). 4: not a
-    person at a terminal. 1: not recorded (one `TERMINAL_DECISION=failed`
-    line with the code; a root that is a link or not a directory is
-    `LEDGER_ROOT_REFUSED`). 2: usage.
+    Without `--root` the ledger directory is found the way fleetd finds
+    it (`ledger_root`: `control_state.path('ledger', state_dir)` with the
+    state directory of `state_dir`), from the environment and
+    `--repos-root`. Without `--ticket-dir` the plan is found the way
+    fleetd's facts find it (`facts.plan_sources`), so both compute the
+    same `plan-v1` id.
+
+    `--expect-content-id ID` binds the decision to the plan the person was
+    shown: when the plan's `plan-v1` id now differs, nothing is recorded
+    and the code is `PLAN_CHANGED`.
+
+    Exit 0: recorded, or the ledger directory does not exist (the flag
+    off: nothing done, nothing printed, checked before anything else). 4:
+    not a person at a terminal. 1: not recorded (one
+    `TERMINAL_DECISION=failed` line with the code; a root that is a link
+    or not a directory is `LEDGER_ROOT_REFUSED`, no plan `NO_PLAN`, a plan
+    other than the one expected `PLAN_CHANGED`). 2: usage.
+
+    python3 fleetd/terminal_decision.py plan-id --ticket T \\
+        [--repos-root DIR] [--ticket-dir DIR --plan P [--change-dir DIR]]
+
+    The plan's `plan-v1` id now (`CONTENT_ID=<id>`, exit 0), computed as
+    `plan-approval` computes it; no ledger, no terminal. 1 with
+    `TERMINAL_DECISION=failed` and a `CODE` when there is no readable
+    plan.
+
+How a person's shell finds the ledger (`state_dir`): `FLEET_CONTROL_STATE_DIR`
+when absolute, else `FLEET_STATE_DIR`, else `FLEETD_WORKSPACE`, else the
+person's `REPOS_ROOT` (fleetd started from the tickets root uses `.`). A
+host whose fleetd sets these in a service unit needs the same values in the
+person's shell; `fleet-env-check.sh` reports a host where the two differ
+(`CONTROL_FACTS_LEDGER_PATH`). The bash twin is
+`ticket-auto-pipeline/lib/control-facts.sh` `control_facts_control_root`;
+`fleetd/tests/test_terminal_decision.py` holds the three together.
 
 **It is not a security boundary.** fleetd, its workers and the person
 are one Linux user. A process that unsets the three names and runs this
@@ -38,11 +67,15 @@ from pathlib import Path
 
 try:
     from . import content_id as cid
+    from . import control_facts_flag as _cff
+    from . import control_state as cs
     from . import decisions as dc
     from . import ledger as lg
 except ImportError:  # run as a plain script
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
     from fleetd import content_id as cid
+    from fleetd import control_facts_flag as _cff
+    from fleetd import control_state as cs
     from fleetd import decisions as dc
     from fleetd import ledger as lg
 
@@ -62,6 +95,29 @@ PLAN_OPTIONS = ['approve', 'reject']
 CONFIRMED = 0
 NO_TERMINAL = 4
 NOT_CONFIRMED = 6
+
+
+def state_dir(environ=None, repos_root=None):
+    """fleetd's state directory as a person's shell finds it, or None
+    (`control_facts_flag.person_state_dir`)."""
+    return _cff.person_state_dir(environ, repos_root)
+
+
+def control_path(kind, environ=None, repos_root=None):
+    """`control_state.path(kind, state_dir)` for a person's shell, or
+    None when no state directory can be found."""
+    base = state_dir(environ, repos_root)
+    if base is None:
+        return None
+    try:
+        return cs.path(kind, str(base), environ)
+    except (cs.ControlStateError, KeyError):
+        return None
+
+
+def ledger_root(environ=None, repos_root=None):
+    """The ledger directory fleetd uses, as a person's shell finds it."""
+    return control_path('ledger', environ, repos_root)
 
 
 def agent_context(environ=None):
@@ -161,8 +217,54 @@ def decide(ledger, ticket, type_, compute, question, options, answer,
         ext=extra)
 
 
+def _plan_sources(args, out):
+    """The plan's sources from the arguments (`--ticket-dir`/`--plan`/
+    `--change-dir`, else the way fleetd's facts find it), or None after
+    writing the failure lines."""
+    if args.ticket_dir:
+        if not args.plan:
+            out.write('TERMINAL_DECISION=failed\nCODE=NO_PLAN\n')
+            return None
+        return cid.PlanSources(args.ticket_dir, args.plan, args.change_dir)
+    try:
+        from . import facts as _facts
+    except ImportError:  # run as a plain script
+        from fleetd import facts as _facts
+    sources = _facts.plan_sources(args.ticket, args.repos_root or '')
+    if sources is None:
+        out.write('TERMINAL_DECISION=failed\nCODE=NO_PLAN\n')
+    return sources
+
+
+def _plan_id(args, out):
+    """`plan-id`: the plan's `plan-v1` content id now, as `plan-approval`
+    would compute it (approve.sh takes it before the plan is shown, and
+    passes it back as `--expect-content-id`). Reads no ledger and needs no
+    terminal. Exit 0 with `CONTENT_ID=<id>`, else 1 with
+    `TERMINAL_DECISION=failed` and a `CODE`."""
+    sources = _plan_sources(args, out)
+    if sources is None:
+        return 1
+    try:
+        computed = cid.compute(args.ticket, 'plan-approval', 'plan-v1',
+                               sources)
+    except Exception:  # noqa: BLE001 - a failed compute is a refusal
+        computed = None
+    if computed is None or not getattr(computed, 'ok', False):
+        out.write('TERMINAL_DECISION=failed\nCODE=CONTENT_UNREADABLE\n')
+        return 1
+    out.write(f'CONTENT_ID={computed.content_id}\n')
+    return 0
+
+
 def _plan_approval(args, out):
-    root = Path(args.root)
+    if args.root:
+        root = Path(args.root)
+    else:
+        found = ledger_root(repos_root=args.repos_root)
+        if found is None:
+            return 0
+        root = Path(found)
     # No ledger directory (the flag off): nothing to record, nothing said,
     # whoever runs it (design D5). Checked first, so it is always silent.
     if not os.path.lexists(root):
@@ -175,13 +277,32 @@ def _plan_approval(args, out):
     if problem is not None:
         print(f'terminal_decision: {problem}', file=sys.stderr)
         return NO_TERMINAL
-    sources = cid.PlanSources(args.ticket_dir, args.plan, args.change_dir)
+    sources = _plan_sources(args, out)
+    if sources is None:
+        return 1
+    expect = args.expect_content_id
+    changed = []
+
+    def compute():
+        # Computed once, before the ledger's lock (decisions.
+        # request_and_decide). With `--expect-content-id` the decision is
+        # bound to the plan the person was shown: a plan that differs now
+        # is refused and nothing is recorded.
+        computed = cid.compute(args.ticket, 'plan-approval', 'plan-v1',
+                               sources)
+        if (expect and getattr(computed, 'ok', False)
+                and computed.content_id != expect):
+            changed.append(computed.content_id)
+            raise _PlanChanged()
+        return computed
+
     ledger = lg.Ledger(str(root), log=lambda line: None)
     outcome = decide(
-        ledger, args.ticket, 'plan-approval',
-        lambda: cid.compute(args.ticket, 'plan-approval', 'plan-v1',
-                            sources),
+        ledger, args.ticket, 'plan-approval', compute,
         PLAN_QUESTION, PLAN_OPTIONS, 'approve')
+    if changed:
+        out.write('TERMINAL_DECISION=failed\nCODE=PLAN_CHANGED\n')
+        return 1
     if not outcome.ok:
         out.write(f'TERMINAL_DECISION=failed\nCODE={outcome.code}\n')
         return 1
@@ -190,21 +311,39 @@ def _plan_approval(args, out):
     return 0
 
 
+class _PlanChanged(Exception):
+    """The plan's content id differs from `--expect-content-id`."""
+
+
 def main(argv=None, out=None):
     out = out or sys.stdout
     parser = argparse.ArgumentParser(prog='terminal_decision.py')
     sub = parser.add_subparsers(dest='command', required=True)
     plan = sub.add_parser('plan-approval')
     plan.add_argument('--ticket', required=True)
-    plan.add_argument('--root', required=True)
-    plan.add_argument('--ticket-dir', required=True)
-    plan.add_argument('--plan', required=True,
+    plan.add_argument('--root')
+    plan.add_argument('--repos-root')
+    plan.add_argument('--ticket-dir')
+    plan.add_argument('--plan',
                       choices=(cid.PLAN_SIMPLE, cid.PLAN_OPENSPEC))
     plan.add_argument('--change-dir')
+    plan.add_argument('--expect-content-id')
+    ident = sub.add_parser('plan-id')
+    ident.add_argument('--ticket', required=True)
+    ident.add_argument('--repos-root')
+    ident.add_argument('--ticket-dir')
+    ident.add_argument('--plan',
+                       choices=(cid.PLAN_SIMPLE, cid.PLAN_OPENSPEC))
+    ident.add_argument('--change-dir')
     try:
         args = parser.parse_args(argv)
     except SystemExit as exc:
         return 2 if exc.code else 0
+    if args.command == 'plan-id':
+        return _plan_id(args, out)
+    if not args.root and not args.repos_root and not state_dir():
+        # Nowhere to look: the same silence as an absent ledger.
+        return 0
     return _plan_approval(args, out)
 
 

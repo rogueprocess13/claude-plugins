@@ -1904,7 +1904,7 @@ class TestGatePassedSinceHold(GateHoldTestBase):
             'CRE-9', reason, self.HELD_AT, str(self.log),
             lib_dir=TICKET_AUTO_LIB, manifest=manifest)
 
-    def _reconcile_with(self, manifest, reason, lines=None):
+    def _reconcile_with(self, manifest, reason, lines=None, facts_on=False):
         """reconcile_hold over a log with a pass line; returns (decision,
         probe calls)."""
         self._write(*(lines or [HELD_LINE, self.PASS_AFTER]))
@@ -1923,10 +1923,30 @@ class TestGatePassedSinceHold(GateHoldTestBase):
                  'held_at': self.HELD_AT, 'reconcile_cycle': 1,
                  'hold_reason': reason, 'position': 'STEP_2_5'},
                 str(self.log), entry_gate=probe, reapprove_gate=probe,
-                lib_dir=TICKET_AUTO_LIB)
+                lib_dir=TICKET_AUTO_LIB, facts_on=facts_on)
         finally:
             gate_hold._read_ticket_manifest = real
         return d, ran
+
+    def test_shortcut_is_the_caller_s_flag_never_the_environment(self):
+        """control-recorded-facts slice 3, S1: a FLEET_CONTROL_FACTS_DIR
+        left in fleetd's environment with the flag off changes nothing; the
+        shortcut is off only when the supervisor says facts are on."""
+        human = self._manifest('human')
+        saved = os.environ.get('FLEET_CONTROL_FACTS_DIR')
+        os.environ['FLEET_CONTROL_FACTS_DIR'] = '/nonexistent'
+        try:
+            d, ran = self._reconcile_with(human, 'complex-ticket')
+            self.assertEqual(d.action, gate_hold.RELEASE)
+            self.assertEqual(ran, [])
+        finally:
+            if saved is None:
+                os.environ.pop('FLEET_CONTROL_FACTS_DIR', None)
+            else:
+                os.environ['FLEET_CONTROL_FACTS_DIR'] = saved
+        d, ran = self._reconcile_with(human, 'complex-ticket', facts_on=True)
+        self.assertEqual(d.action, gate_hold.HOLD)
+        self.assertEqual(ran, ['CRE-9'])
 
     def test_forged_pass_line_with_no_manifest_approval_is_probed(self):
         for manifest in (None, {}, {'stage': 'Approve'},

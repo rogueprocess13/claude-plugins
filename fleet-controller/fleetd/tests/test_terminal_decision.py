@@ -196,11 +196,12 @@ class Cli(unittest.TestCase):
         Path(self.ticket_dir, 'simple-fix.md').write_bytes(SIMPLE)
         Path(self.ticket_dir, 'notes.md').write_bytes(NOTES)
 
-    def args(self, root):
+    def args(self, root, extra=()):
         return ['plan-approval', '--ticket', TICKET, '--root', root,
-                '--ticket-dir', self.ticket_dir, '--plan', 'simple-fix']
+                '--ticket-dir', self.ticket_dir, '--plan', 'simple-fix',
+                *extra]
 
-    def run_main(self, root, environ, opener):
+    def run_main(self, root, environ, opener, extra=()):
         out = io.StringIO()
         err = io.StringIO()
         saved = dict(os.environ)
@@ -211,7 +212,7 @@ class Cli(unittest.TestCase):
             td._open_tty = opener
             try:
                 with redirect_stderr(err):
-                    code = td.main(self.args(root), out)
+                    code = td.main(self.args(root, extra), out)
             finally:
                 td._open_tty = real
         finally:
@@ -271,6 +272,47 @@ class Cli(unittest.TestCase):
 
     def test_usage_is_exit_2(self):
         self.assertEqual(td.main(['plan-approval'], io.StringIO()), 2)
+        self.assertEqual(td.main(['plan-id'], io.StringIO()), 2)
+
+    def _plan_id(self):
+        out = io.StringIO()
+        code = td.main(['plan-id', '--ticket', TICKET, '--ticket-dir',
+                        self.ticket_dir, '--plan', 'simple-fix'], out)
+        return code, out.getvalue()
+
+    def test_plan_id_prints_the_id_plan_approval_records(self):
+        code, out = self._plan_id()
+        self.assertEqual(code, 0)
+        self.assertRegex(out, r'^CONTENT_ID=\S+\n$')
+        expect = out.split('=', 1)[1].strip()
+        root = os.path.join(self.tmp, 'ledger')
+        os.mkdir(root)
+        code, out, _ = self.run_main(root, {}, Pty(self).opener,
+                                     ('--expect-content-id', expect))
+        self.assertEqual(code, 0, out)
+        self.assertIn(f'CONTENT_ID={expect}\n', out)
+
+    def test_plan_id_without_a_plan_fails(self):
+        os.remove(os.path.join(self.ticket_dir, 'simple-fix.md'))
+        code, out = self._plan_id()
+        self.assertEqual(code, 1)
+        self.assertIn('TERMINAL_DECISION=failed\n', out)
+
+    def test_a_plan_changed_since_it_was_shown_records_nothing(self):
+        """S4: the decision is bound to the plan approve.sh showed."""
+        _code, out = self._plan_id()
+        shown = out.split('=', 1)[1].strip()
+        Path(self.ticket_dir, 'simple-fix.md').write_bytes(
+            SIMPLE + b'\nchanged after the prompt\n')
+        root = os.path.join(self.tmp, 'ledger')
+        os.mkdir(root)
+        code, out, _ = self.run_main(root, {}, Pty(self).opener,
+                                     ('--expect-content-id', shown))
+        self.assertEqual((code, out),
+                         (1, 'TERMINAL_DECISION=failed\nCODE=PLAN_CHANGED\n'))
+        found = lg.scan(root)
+        self.assertEqual([r for r in found.records
+                          if r.get('kind') in ('request', 'decision')], [])
 
 
 if __name__ == '__main__':

@@ -12,6 +12,17 @@
 # line whose value is not exactly one of the three words (trailing blanks and
 # a CR are ignored) all read as `manual`.
 #
+# Control facts (control-recorded-facts, slice 3): when fleetd runs with
+# FLEET_CONTROL_FACTS=true it sets FLEET_CONTROL_FACTS_DIR for its helpers
+# and workers, and the effective mode is the stricter of the log's and
+# fleetd's own record (CONTROL_MODE, lib/control-facts.sh). The ticket is
+# the one the log names (`<TID>-pipeline.log`). Another log name: nothing
+# else is read, and the mode is the log's alone (D7's TICKET_ID fallback is
+# not taken: auto-merge.sh sources this file, and reading TICKET_ID would
+# add a name to its env-file read list). A missing facts file, or a lib synced before control-facts.sh
+# existed: the log's alone, plus one stderr line. A control mode can only
+# make the result stricter.
+#
 #   autonomy_effective <log-file>     prints auto|semi-auto|manual; always rc 0
 #   autonomy_recorded <log-file>      rc 0 when the log holds at least one
 #                                     META|autonomy|info| line, else rc 1
@@ -43,8 +54,48 @@ autonomy_recorded() {
   grep -q '^[^|]*|META|autonomy|info|' "$log" 2>/dev/null
 }
 
+# _autonomy_control_mode <log-file> — sets _AUTONOMY_CONTROL_MODE to
+# fleetd's recorded mode for the ticket, or to nothing. Reads no file while
+# FLEET_CONTROL_FACTS_DIR is unset. Called in the current shell (not in a
+# command substitution), so the one-line notices below are said once per
+# shell.
+_AUTONOMY_CONTROL_MODE=""
+_AUTONOMY_CF_TOLD=""
+_autonomy_control_mode() {
+  _AUTONOMY_CONTROL_MODE=""
+  [ -n "${FLEET_CONTROL_FACTS_DIR:-}" ] || return 0
+  # The ticket is the one the log names (<tid>-pipeline.log): no other
+  # input, so auto-merge.sh's env-file list needs no new name.
+  local log="${1:-}" tid="" base lib
+  base="${log##*/}"
+  case "$base" in
+  *-pipeline.log) tid="${base%-pipeline.log}" ;;
+  esac
+  [ -n "$tid" ] || return 0
+  if ! declare -f control_facts_load >/dev/null 2>&1; then
+    lib="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)" || lib=""
+    if [ -z "$lib" ] || [ ! -f "$lib/control-facts.sh" ]; then
+      # A lib synced before control-facts.sh existed: no control mode,
+      # said once, so a host on an old copy is visible.
+      if [ -z "$_AUTONOMY_CF_TOLD" ]; then
+        _AUTONOMY_CF_TOLD=1
+        echo "autonomy: FLEET_CONTROL_FACTS_DIR is set but lib/control-facts.sh is not next to autonomy.sh (an older synced lib?); using the log's mode alone" >&2
+      fi
+      return 0
+    fi
+    # shellcheck source=control-facts.sh
+    source "$lib/control-facts.sh" 2>/dev/null || return 0
+  fi
+  # The names are local here, so a caller's own CONTROL_* values (gate-check
+  # loads them once for its decision) are left as they were.
+  # shellcheck disable=SC2086 # the list of names, split on purpose
+  local $CONTROL_FACTS_NAMES KV_READ_SEEN
+  control_facts_load "$tid" || return 0
+  _AUTONOMY_CONTROL_MODE="${CONTROL_MODE:-}"
+}
+
 autonomy_effective() {
-  local log="${1:-}" mode=""
+  local log="${1:-}" mode="" control=""
   if [ -n "$log" ] && [ -f "$log" ] && [ -r "$log" ]; then
     mode=$(awk -F'|' '
       $2 == "META" && $3 == "autonomy" && $4 == "info" {
@@ -68,6 +119,15 @@ autonomy_effective() {
   case "$mode" in
   auto | semi-auto | manual) ;;
   *) mode="manual" ;;
+  esac
+  if [ -n "${FLEET_CONTROL_FACTS_DIR:-}" ]; then
+    _autonomy_control_mode "$log" || true
+    control="$_AUTONOMY_CONTROL_MODE"
+  fi
+  case "$control" in
+  auto | semi-auto | manual)
+    if autonomy_stricter "$control" "$mode"; then mode="$control"; fi
+    ;;
   esac
   printf '%s\n' "$mode"
   return 0
