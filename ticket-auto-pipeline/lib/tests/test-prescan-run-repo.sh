@@ -149,11 +149,28 @@ exec 7>&-
 out=$(bash "$PRR" gate "$WS/repos/App_One")
 grep -qx 'RESULT=scan' <<<"$out" && _ok "lock: free -> scan" || _ko "lock free: $out"
 (exec 8>"$lock" && flock -n 8) && _ok "lock: released after the probe" || _ko "lock left held"
-# Killed while holding the lock: stdout is a FIFO whose 64 KiB buffer the
-# test fills first, so the script blocks on its first write after the probe.
+# Killed while holding the lock: stdout is a FIFO whose buffer the test
+# fills first, so the script blocks on its first write after the probe.
+# Filled until the kernel refuses a byte, not by a fixed 64 KiB: once the
+# user's pipe buffers pass pipe-user-pages-soft (a parallel `make test`),
+# a new pipe gets a smaller buffer, and a fixed-size fill with no reader
+# blocked here for ever.
 mkfifo "$WS/fifo"
 exec 9<>"$WS/fifo"
-head -c 65536 /dev/zero >&9
+python3 -c '
+import fcntl, os
+flags = fcntl.fcntl(9, fcntl.F_GETFL)
+fcntl.fcntl(9, fcntl.F_SETFL, flags | os.O_NONBLOCK)
+try:
+    for size in (4096, 1):
+        try:
+            while True:
+                os.write(9, b"\0" * size)
+        except BlockingIOError:
+            pass
+finally:
+    fcntl.fcntl(9, fcntl.F_SETFL, flags)
+'
 bash "$PRR" gate "$WS/repos/App_One" >&9 &
 pid=$!
 held=0
