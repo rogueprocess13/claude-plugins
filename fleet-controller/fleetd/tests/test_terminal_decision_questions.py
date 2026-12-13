@@ -209,6 +209,29 @@ class PlanRejection(_Base):
         self.assertEqual((record['type'], record['answer']),
                          ('plan-approval', 'reject'))
         self.assertEqual(f.person_decision(record)[1], 'reject')
+        self.assertIsNone(f.person_decision(record)[3])
+
+    def test_r2_1_the_stage_before_the_reject_goes_into_ext(self):
+        # Round 2 of the slice 4b review, R2-1: reject.sh passes the stage
+        # it read before `flow.sh human-reject`.
+        os.mkdir(self.root)
+        code, out, _ = self.main(self.plan_args('plan-rejection')
+                                 + ['--stage', 'Review'])
+        self.assertEqual(code, 0, out)
+        record = self.decisions()[-1]
+        self.assertEqual(record['ext']['stage'], 'Review')
+        self.assertEqual(f.person_decision(record)[3], 'Review')
+        # Not one word: left out, the decision still recorded.
+        code, out, _ = self.main(self.plan_args('plan-rejection')
+                                 + ['--stage', 'Re view;x'])
+        self.assertEqual(code, 0, out)
+        self.assertNotIn('stage', self.decisions()[-1]['ext'])
+
+    def test_r2_1_an_approval_takes_no_stage(self):
+        record = {'kind': 'decision', 'type': 'plan-approval',
+                  'channel': td.CHANNEL, 'answer': 'approve', 'seq': 3,
+                  'ticket': TICKET, 'ext': {'stage': 'Review'}}
+        self.assertIsNone(f.person_decision(record)[3])
 
     def test_no_ledger_is_silent_for_anyone(self):
         for environ, opener in (({}, None),
@@ -223,6 +246,15 @@ class PlanRejection(_Base):
                                  {'CLAUDE_CODE_SESSION_ID': 'x'})
         self.assertEqual((code, out), (td.NO_TERMINAL, ''))
         self.assertEqual(self.decisions(), [])
+
+
+class Docstring(unittest.TestCase):
+
+    def test_the_reject_usage_keeps_its_line_breaks(self):
+        # Review of #1004: a single backslash at a line end in the
+        # docstring joined two usage lines.
+        from fleetd import terminal_decision as td
+        self.assertIn('        [--stage STAGE]', td.__doc__.splitlines())
 
 
 if __name__ == '__main__':

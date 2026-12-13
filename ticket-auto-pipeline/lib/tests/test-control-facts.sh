@@ -927,6 +927,8 @@ test_reject_stale_switch_one_line_nothing_new() {
 
 # A live switch with a ledger: a plan-approval decision with answer reject
 # in the ledger, last_reject in the manifest, control_decision=recorded.
+# R2-1 (round 2 of the slice 4b review): the decision carries the stage
+# reject.sh read before human-reject (`ext.stage`, Approve here).
 test_reject_live_records_decision_and_last_reject() {
   [ -r /proc/self/stat ] || return 0
   local out t="$WORK/rj-d"
@@ -934,7 +936,7 @@ test_reject_live_records_decision_and_last_reject() {
   grep -q '^## exit$' <<<"$out" && [ "$(sed -n '/^## exit$/{n;p;}' <<<"$out")" = 0 ] &&
     grep -q '^control_decision=recorded' <<<"$out" &&
     [[ "$(jq -r '.last_reject.at // empty' "$(_rj_mp "$t")")" =~ ^[0-9]{4}-.*Z$ ]] &&
-    cat "$t/repos/control-ledger"/*.jsonl | jq -e 'select(.kind == "decision" and .ticket == "RJF-1" and .answer == "reject")' >/dev/null || {
+    cat "$t/repos/control-ledger"/*.jsonl | jq -e 'select(.kind == "decision" and .ticket == "RJF-1" and .answer == "reject" and .ext.stage == "Approve")' >/dev/null || {
     echo "$out"
     cat "$t/repos/control-ledger"/*.jsonl 2>/dev/null
     return 1

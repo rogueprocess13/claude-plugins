@@ -3201,7 +3201,11 @@ _cf_implement_version() {
       # The ticket folder below terminal_decision's depth-2 lookup under
       # REPOS_ROOT, found by the gate from its working directory (S5 of the
       # review of #1002): the gate passes the folder it resolved, so the id
-      # is still computed.
+      # is still computed. The facts file's id is written by hand here:
+      # fleetd's own lookup (facts.plan_sources, the same depth 2) finds no
+      # plan for this folder, so in a real run fleetd records the policy
+      # approval with no id and the gate refuses (R2-2, a known limit in
+      # fleet-controller/docs/control-recorded-facts.md).
       mkdir -p "$_ws/a/b/c"
       mv "${_ws}/${_tid}--test" "$_ws/a/b/c/"
       python3 "$fc/fleetd/terminal_decision.py" plan-id --ticket "$_tid" --repos-root "$_ws" >/dev/null 2>&1 &&
@@ -3240,7 +3244,7 @@ test_cf_implement_policy_for_this_plan_version_passes() {
     return 1
   }
 }
-test_cf_implement_folder_outside_fleetd_s_lookup_still_compared() {
+test_cf_implement_gate_computes_the_id_of_a_deep_folder_it_resolved() {
   local out
   out=$(_cf_implement_version deep)
   grep -qx 'IMPLEMENT_AUTH=approved' <<<"$out" && grep -qx 'rc=0' <<<"$out" &&
@@ -5821,7 +5825,7 @@ for fn in \
   test_cf_implement_unreleased_refused \
   test_cf_implement_policy_for_another_plan_version_refused \
   test_cf_implement_policy_for_this_plan_version_passes \
-  test_cf_implement_folder_outside_fleetd_s_lookup_still_compared \
+  test_cf_implement_gate_computes_the_id_of_a_deep_folder_it_resolved \
   test_cf_implement_no_helper_refuses_with_one_line \
   test_cf_implement_human_observed_not_compared \
   test_cf_gate_unset_names_under_nounset \

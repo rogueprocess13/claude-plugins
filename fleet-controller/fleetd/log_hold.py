@@ -113,6 +113,76 @@ def _int(value, low, high):
             and low <= value <= high)
 
 
+def encode_jobs(jobs):
+    """The file form of `jobs` (see `save_deferred`): a dict of ticket id
+    to `{how, ...}`. Of a reap only the generation, the exit code and the
+    exit type are kept. Shared with `control_hold`."""
+    out = {}
+    for tid, job in jobs.items():
+        if job and job[0] in ('reap', 'replay') and len(job) == 4:
+            generation = (job[1].get('generation', 0)
+                          if job[0] == 'reap' else job[1])
+            out[str(tid)] = {'how': 'reap', 'generation': generation,
+                             'exit_code': job[2], 'exit_type': job[3]}
+        else:
+            out[str(tid)] = {'how': 'reconcile'}
+    return out
+
+
+def check_jobs(raw, known=None, exit_record=None):
+    """The jobs of a file's `jobs` dict that pass the rules of
+    `load_deferred`, as `(jobs, dropped)`. Shared with `control_hold`.
+    May raise on input of a shape no rule expected; the callers catch."""
+    jobs, dropped = {}, []
+    for tid, job in raw.items():
+        if not isinstance(tid, str) or not _TID_RE.match(tid):
+            dropped.append('ticket-id')
+            continue
+        if not isinstance(job, dict):
+            dropped.append('wrong-shape')
+            continue
+        if known is None or not known(tid):
+            dropped.append('unknown-ticket')
+            continue
+        how = job.get('how')
+        if how == 'reconcile':
+            if set(job) != _RECONCILE_KEYS:
+                dropped.append('keys')
+                continue
+            jobs[tid] = ('reconcile',)
+            continue
+        if how != 'reap':
+            dropped.append('how')
+            continue
+        if set(job) != _REAP_KEYS:
+            dropped.append('keys')
+            continue
+        generation, code, etype = (
+            job['generation'], job['exit_code'], job['exit_type'])
+        if (not _int(generation, 1, 10 ** 9)
+                or not _int(code, -255, 255)
+                or etype not in _EXIT_TYPES):
+            dropped.append('types')
+            continue
+        record = exit_record(tid, generation) if exit_record else None
+        if (not isinstance(record, dict)
+                or record.get('tid') != tid
+                or record.get('generation') != generation
+                or record.get('exit_code') != code
+                or record.get('exit_type') != etype):
+            dropped.append('generation')
+            continue
+        action = record.get('action')
+        if action in _TAKEN_UP or (
+                isinstance(action, str) and action.startswith('skipped')):
+            # fleetd's own record says this reap was already taken up
+            # (a job kept for another try, then a restart).
+            dropped.append('done')
+            continue
+        jobs[tid] = ('replay', generation, code, etype)
+    return jobs, dropped
+
+
 def save_deferred(state_dir, jobs):
     """Write the jobs a hold put off. A job is `('reap', entry, exit_code,
     exit_type)` (put off in this process), `('replay', generation,
@@ -126,16 +196,8 @@ def save_deferred(state_dir, jobs):
         if not jobs:
             result = worker_file.remove_path(path)
             return bool(result.ok or result.reason == worker_file.ABSENT)
-        out = {}
-        for tid, job in jobs.items():
-            if job and job[0] in ('reap', 'replay') and len(job) == 4:
-                generation = (job[1].get('generation', 0)
-                              if job[0] == 'reap' else job[1])
-                out[str(tid)] = {'how': 'reap', 'generation': generation,
-                                 'exit_code': job[2], 'exit_type': job[3]}
-            else:
-                out[str(tid)] = {'how': 'reconcile'}
-        data = (json.dumps({'jobs': out}, sort_keys=True) + '\n').encode()
+        data = (json.dumps({'jobs': encode_jobs(jobs)}, sort_keys=True)
+                + '\n').encode()
         return bool(worker_file.write_atomic_path(path, data, 0o600).ok)
     except Exception:  # noqa: BLE001 - bookkeeping never raises
         return False
@@ -174,52 +236,7 @@ def load_deferred(state_dir, known=None, exit_record=None):
             return {}, ['file:wrong-shape']
         if len(raw) > DEFERRED_MAX_JOBS:
             return {}, ['file:too-many-jobs']
-        for tid, job in raw.items():
-            if not isinstance(tid, str) or not _TID_RE.match(tid):
-                dropped.append('ticket-id')
-                continue
-            if not isinstance(job, dict):
-                dropped.append('wrong-shape')
-                continue
-            if known is None or not known(tid):
-                dropped.append('unknown-ticket')
-                continue
-            how = job.get('how')
-            if how == 'reconcile':
-                if set(job) != _RECONCILE_KEYS:
-                    dropped.append('keys')
-                    continue
-                jobs[tid] = ('reconcile',)
-                continue
-            if how != 'reap':
-                dropped.append('how')
-                continue
-            if set(job) != _REAP_KEYS:
-                dropped.append('keys')
-                continue
-            generation, code, etype = (
-                job['generation'], job['exit_code'], job['exit_type'])
-            if (not _int(generation, 1, 10 ** 9)
-                    or not _int(code, -255, 255)
-                    or etype not in _EXIT_TYPES):
-                dropped.append('types')
-                continue
-            record = exit_record(tid, generation) if exit_record else None
-            if (not isinstance(record, dict)
-                    or record.get('tid') != tid
-                    or record.get('generation') != generation
-                    or record.get('exit_code') != code
-                    or record.get('exit_type') != etype):
-                dropped.append('generation')
-                continue
-            action = record.get('action')
-            if action in _TAKEN_UP or (
-                    isinstance(action, str) and action.startswith('skipped')):
-                # fleetd's own record says this reap was already taken up
-                # (a job kept for another try, then a restart).
-                dropped.append('done')
-                continue
-            jobs[tid] = ('replay', generation, code, etype)
+        jobs, dropped = check_jobs(raw, known, exit_record)
     except Exception:  # noqa: BLE001 - bookkeeping never raises
         return {}, ['file:error']
     return jobs, dropped

@@ -75,8 +75,10 @@ def _prefixes(keys):
     return [f.key_prefix(k) for k in keys]
 
 
-def _decide(env, test, answer='approve', questions=None, via=None):
-    """A person's terminal decision, as approve.sh / reject.sh record it."""
+def _decide(env, test, answer='approve', questions=None, via=None,
+            stage=None):
+    """A person's terminal decision, as approve.sh / reject.sh record it
+    (`stage`: the stage reject.sh read before the reject, R2-1)."""
     pty = Pty(test)
     sources = f.plan_sources(TID, str(env.repos))
     ext = {}
@@ -84,6 +86,8 @@ def _decide(env, test, answer='approve', questions=None, via=None):
         ext['questions'] = list(questions)
     if via:
         ext['via'] = via
+    if stage is not None:
+        ext['stage'] = stage
     made = td.decide(
         lg.Ledger(str(env.ledger_dir), log=lambda line: None), TID,
         'plan-approval',
@@ -510,24 +514,88 @@ class ClassReset(unittest.TestCase):
         self.assertEqual(rec.release(TID), {TID})
         self.assertEqual(rec.facts_of(TID)['class'], '')
 
-    def test_s1_a_rejection_past_the_gate_not_at_todo_resets_nothing(self):
-        # Review of #1002, S1: past the gate, manifest not back at Todo.
+    def test_r2_1_a_rejection_read_past_the_gate_resets_nothing(self):
+        # Round 2 of the slice 4b review, R2-1: reject.sh runs `flow.sh
+        # human-reject` first, so the manifest is Todo when fleetd judges.
+        # The decision carries the stage reject.sh read before it.
+        for stage in ('Review', 'UAT', 'Ready'):
+            with self.subTest(stage=stage):
+                env = _env(self, questions=(), complexity='complex')
+                env.manifest = {'stage': 'Todo'}
+                rec = _started(env, 'semi-auto')
+                _spawn_and_reap(env, rec, position='STEP_4')
+                _decide(env, self, answer='reject', stage=stage)
+                self.assertEqual(rec.release(TID), set())
+                rec.drain_once()
+                self.assertEqual(rec.facts_of(TID)['class'], 'complex')
+                self.assertEqual(
+                    len(env.notes_of(f.TOPIC_REJECT_IGNORED)), 1)
+                self.assertEqual(len(rec.take_notices()), 1)
+                self.assertEqual(rec.health()['reject_not_counted'], 1)
+                # A restart keeps it not counted.
+                again = _recorder(env)
+                again.drain_once()
+                self.assertEqual(again.release(TID), set())
+                self.assertEqual(again.facts_of(TID)['class'], 'complex')
+
+    def test_r2_1_a_rejection_read_before_the_gate_resets(self):
+        for stage in ('Approve', 'Todo'):
+            with self.subTest(stage=stage):
+                env = _env(self, questions=(), complexity='complex')
+                env.manifest = {'stage': 'Todo'}
+                rec = _started(env, 'semi-auto')
+                _spawn_and_reap(env, rec, position='STEP_4')
+                _decide(env, self, answer='reject', stage=stage)
+                self.assertEqual(rec.release(TID), {TID})
+                self.assertEqual(rec.facts_of(TID)['class'], '')
+                self.assertEqual(rec.health()['reject_not_counted'], 0)
+
+    def test_r2_1_a_decision_without_a_stage_is_judged_as_before(self):
+        # An older pipeline's reject.sh: no `ext.stage`; the manifest at
+        # Todo is the test, so the class resets past the gate.
+        env = _env(self, questions=(), complexity='complex')
+        env.manifest = {'stage': 'Todo'}
+        rec = _started(env, 'semi-auto')
+        _spawn_and_reap(env, rec, position='STEP_4')
+        _decide(env, self, answer='reject')
+        self.assertEqual(rec.release(TID), {TID})
+        self.assertEqual(rec.facts_of(TID)['class'], '')
+
+    def test_s1_the_manifest_path_past_the_gate_not_at_todo_resets_nothing(
+            self):
+        # The manifest path (`last_reject`) keeps the Todo test.
         env = _env(self, questions=(), complexity='complex')
         env.manifest = {'stage': 'Ready'}
         rec = _started(env, 'semi-auto')
         _spawn_and_reap(env, rec, position='STEP_4')
-        _decide(env, self, answer='reject')
+        rec.release(TID)
+        env.manifest = {'stage': 'Ready',
+                        'last_reject': {'at': '2026-12-12T11:00:00Z'}}
         self.assertEqual(rec.release(TID), set())
-        rec.drain_once()
         self.assertEqual(rec.facts_of(TID)['class'], 'complex')
-        self.assertEqual(len(env.notes_of(f.TOPIC_REJECT_IGNORED)), 1)
-        self.assertEqual(len(rec.take_notices()), 1)
         self.assertEqual(rec.health()['reject_not_counted'], 1)
-        # A restart keeps it not counted.
-        again = _recorder(env)
-        again.drain_once()
-        self.assertEqual(again.release(TID), set())
-        self.assertEqual(again.facts_of(TID)['class'], 'complex')
+
+    def test_a_failed_fork_closes_the_bracket_again(self):
+        # Round 2 of the slice 4b review, nit: `prepare_spawn` opens the
+        # bracket before the fork; when the fork raises, `spawn_failed`
+        # puts the state back, so a person's change after it still counts.
+        env = _env(self, questions=(), complexity='complex')
+        env.manifest = {'stage': 'Approve'}
+        rec = _started(env)
+        _spawn_and_reap(env, rec)
+        rec.release(TID)
+        rec.prepare_spawn(TID, 'STEP_2', 3)
+        rec.spawn_failed(TID)
+        env.manifest = {'stage': 'Todo',
+                        'last_reject': {'at': '2026-12-12T11:00:00Z'}}
+        self.assertEqual(rec.release(TID), {TID})
+        self.assertEqual(rec.facts_of(TID)['class'], '')
+
+    def test_a_spawn_failure_with_no_preparation_changes_nothing(self):
+        env = _env(self, questions=(), complexity='complex')
+        rec = _started(env)
+        rec.spawn_failed(TID)
+        self.assertEqual(rec.facts_of(TID)['class'], 'complex')
 
     def test_s1_after_a_reset_the_class_waits_for_the_gate(self):
         # A reset, then a boundary past the gate that is not a gate: the
@@ -549,6 +617,56 @@ class ClassReset(unittest.TestCase):
         env.gated(rec, generation=4)
         rec.drain_once()
         self.assertEqual(rec.facts_of(TID)['class'], 'simple')
+
+
+class FaultReplay(unittest.TestCase):
+    """Round 2 of the slice 4b review, nit: notes queued before the first
+    read (a fault) are laid over the ledger as a rebuild would read them."""
+
+    def test_queued_release_notes_are_replayed_at_the_first_read(self):
+        env = _env(self, questions=())
+        rec = _recorder(env)
+        ext = {'ticket': TID, 'epoch': 0, 'generation': None}
+        rec._jobs.append(f.Job('spawn', TID, {'late': False},
+                               spawn=('STEP_4', 2)))
+        rec._jobs.append(f.Job('note', TID, {
+            'topic': f.TOPIC_REAP_MARK, 'ext': dict(ext, reap_seq=7)}))
+        for topic, seq in ((f.TOPIC_REJECT_IGNORED, 11),
+                           (f.TOPIC_APPROVAL_DURING_RUN, 12),
+                           (f.TOPIC_APPROVAL_IGNORED, 13)):
+            rec._jobs.append(f.Job('note', TID, {
+                'topic': topic, 'ext': dict(ext, decision_seq=seq)}))
+        rec._open()
+        self.assertEqual(rec.state, 'ok')
+        self.assertTrue({11, 12, 13} <= rec.index.applied.get(TID, set()))
+        mark_seq, reap_seq = rec.index.reap_marks[TID]
+        self.assertEqual(reap_seq, 7)
+        self.assertGreater(mark_seq, rec.index.spawn_seq[TID])
+        self.assertEqual(rec.index.reap_seq_of(TID, 99), (7, True))
+
+
+class JudgeCap(unittest.TestCase):
+
+    def test_a_decision_whose_judging_always_raises_is_given_up(self):
+        # Round 2 of the slice 4b review, nit: no judging without end.
+        env = _env(self)
+        rec = _started(env)
+        _spawn_and_reap(env, rec)
+        rec.release(TID)
+
+        def boom(*_a, **_kw):
+            raise RuntimeError('cannot judge')
+        rec._judge = boom
+        _decide(env, self, questions=_prefixes(_open_keys(rec)))
+        for _ in range(f.JUDGE_TRIES + 3):
+            self.assertEqual(rec.release(TID), set())
+        health = rec.health()
+        self.assertEqual(health['release_errors'], f.JUDGE_TRIES)
+        self.assertEqual(health['release_given_up'], 1)
+        told = [m for _t, m in rec.take_notices() if 'could not be' in m]
+        self.assertEqual(len(told), 1)
+        self.assertEqual(rec._unclassified, [])
+        self.assertEqual(len(_open_keys(rec)), 2)
 
 
 class PrefixCollision(unittest.TestCase):
@@ -654,6 +772,45 @@ class PolicyFollowsThePlan(unittest.TestCase):
         self.assertEqual(env.facts_file()['CONTROL_APPROVAL_CONTENT_ID'],
                          moved)
         self.assertEqual(env.facts_file()['CONTROL_WORKER_RUNNING'], '1')
+
+    def test_an_unreleased_key_keeps_the_record_from_moving_too(self):
+        # Round 2 of the slice 4b review, nit: the drain's `plan-changed`
+        # record has the `open_unreleased() == 0` condition `prepare_spawn`
+        # has, so a rebuild cannot adopt a plan the file did not move to.
+        env = _env(self, questions=())
+        rec = _started(env, 'auto')
+        rec.gate(TID, 'entry-gate', 0, 2, 'STEP_2_5', env.obs())
+        rec.drain_once()
+        first = env.facts_file()['CONTROL_APPROVAL_CONTENT_ID']
+        before = len(env.policies('plan-approval'))
+        rec.index.tickets[TID].questions['ab' * 32] = {'state': f.OPEN}
+        (env.tdir / 'simple-fix.md').write_bytes(b'# Simple fix\nmore\n')
+        rec.spawned(TID, 'STEP_4', 3)
+        rec.drain_once()
+        self.assertEqual(env.facts_file()['CONTROL_APPROVAL_CONTENT_ID'],
+                         first)
+        self.assertEqual(len(env.policies('plan-approval')), before)
+        # A restart rebuilds the same approval from the records.
+        again = _recorder(env)
+        again.drain_once()
+        self.assertEqual(again.index.tickets[TID].policy_plan, first)
+
+    def test_r2_2_a_folder_deeper_than_two_levels_records_no_plan_id(self):
+        # Round 2 of the slice 4b review, R2-2, a known limit: fleetd's
+        # lookup (depth 2 under REPOS_ROOT) finds no plan in a deeper
+        # ticket folder, so the policy approval carries no id, and the
+        # implement gate refuses it (CONTROL_APPROVAL_STALE).
+        env = _env(self, questions=())
+        rec = _started(env, 'auto')
+        deep = env.repos / 'a' / 'b'
+        deep.mkdir(parents=True)
+        env.tdir.rename(deep / env.tdir.name)
+        self.assertIsNone(f.plan_sources(TID, str(env.repos)))
+        self.assertEqual(
+            rec.gate(TID, 'entry-gate', 0, 2, 'STEP_2_5', env.obs()),
+            'policy')
+        self.assertEqual(
+            env.facts_file().get('CONTROL_APPROVAL_CONTENT_ID', ''), '')
 
     def test_a_spawn_before_the_gate_moves_nothing(self):
         env = _env(self, questions=())
