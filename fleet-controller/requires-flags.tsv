@@ -26,4 +26,7 @@
 # 0.210.1: slice 5 review fixes, rounds 3-6: merge-poll observes and closes a
 # ticket fleetd gave up on (MERGE_POLL_CONTROL_GIVEN_UP) and its --observe
 # pass; fleetd's give-up path relies on both.
+# Not raised for 0.210.2 (slice 5 follow-up): its pipeline changes are
+# --observe (a person's command) and runs_append's stderr; fleetd with the
+# flag on runs neither differently.
 FLEET_CONTROL_FACTS	ticket-auto-pipeline	0.210.1

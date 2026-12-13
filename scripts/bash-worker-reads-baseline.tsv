@@ -48,7 +48,8 @@ ticket-auto-pipeline/lib/hold-question.sh	log	2	display	-	hold message text from
 ticket-auto-pipeline/lib/manifest-read.sh	log	7	decides	phase-9	pull request evidence and last outcome (a wz_guard seam); the PR set moves to control (slice 5)
 ticket-auto-pipeline/lib/manifest-read.sh	manifest	2	decides	phase-9	the one manifest reader (a wz_guard seam): approval, stage, dispatch; approval moves to the ledger, the rest to phase 7
 ticket-auto-pipeline/lib/manifest-write.sh	manifest	12	decides	phase-7	read-modify-write under the manifest lock; rev and the human-approval check before a plan binding
-ticket-auto-pipeline/lib/merge-poll.sh	runs	1	decides	phase-9	merge records decide the merge-poll close; moves to control (slice 5)
+# allow-growth: slice 5 follow-up R8-2: --observe (a person's command) counts its own fresh observation line before and after the append; it can only refuse a close
+ticket-auto-pipeline/lib/merge-poll.sh	runs	3	decides	phase-9	merge records decide the merge-poll close; moves to control (slice 5)
 ticket-auto-pipeline/lib/notes-parse.sh	notes	14	decides	phase-9	class and open questions for the gate (slice 3); critique and blast radius stay to phase 7
 ticket-auto-pipeline/lib/outcome-label-check.sh	log	2	decides	phase-7	outcome label check after implement
 ticket-auto-pipeline/lib/phase-inspector.sh	log	7	display	-	inspector verdict for retro guidance; no routing
