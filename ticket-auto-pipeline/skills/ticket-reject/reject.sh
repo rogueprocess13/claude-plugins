@@ -200,6 +200,10 @@ if declare -f control_facts_control_root >/dev/null 2>&1; then
             ;;
           esac
         fi
+        # The stage read before human-reject moved the ticket to Todo:
+        # fleetd resets the class only when it is at or before the gate
+        # (round 2 of the slice 4b review, R2-1). "unknown" is left out.
+        [ "$_stage" = "unknown" ] || _cd_args+=(--stage "$_stage")
         _cd_out=$(python3 "$_cd_root/fleetd/terminal_decision.py" plan-rejection \
           --ticket "$TICKET_ID" --repos-root "${REPOS_ROOT:-}" "${_cd_args[@]}" 2>/dev/null) || true
         kv_read TERMINAL_DECISION CODE <<<"$_cd_out" || true

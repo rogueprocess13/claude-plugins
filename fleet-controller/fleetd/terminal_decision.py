@@ -68,13 +68,17 @@ Command line (`approve.sh` calls it from slice 3 of the change, only when
 
     python3 fleetd/terminal_decision.py plan-rejection --ticket T \\
         [--root LEDGER_DIR | --repos-root DIR] \\
-        [--ticket-dir DIR --plan simple-fix|openspec [--change-dir DIR]]
+        [--ticket-dir DIR --plan simple-fix|openspec [--change-dir DIR]] \\
+        [--stage STAGE]
 
     Slice 4b (design D5): `reject.sh`'s entry. The same resolver, terminal
     check and silence as `plan-approval`; records a `plan-approval`
     decision with answer `reject` for the rejected plan. fleetd resets the
-    ticket's class from it (D3a). `TERMINAL_DECISION=recorded`, else
-    `failed` with a `CODE`.
+    ticket's class from it (D3a). `--stage` is the manifest stage reject.sh
+    read before the reject; it goes into the decision's `ext.stage` (one
+    word of letters, else left out), and fleetd resets the class only when
+    it is at or before the gate or fleetd's position is. `TERMINAL_DECISION=
+    recorded`, else `failed` with a `CODE`.
 
 How a person's shell finds the ledger (`state_dir`): `FLEET_CONTROL_STATE_DIR`
 when absolute, else `FLEET_STATE_DIR`, else `FLEETD_WORKSPACE`, else the
@@ -93,6 +97,7 @@ act; it guards against accidents.
 """
 import argparse
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -121,6 +126,8 @@ OPERATOR = {'id': 'terminal', 'team': 'local'}
 CHANNEL = dc.TERMINAL_CHANNEL
 PLAN_QUESTION = 'approve-plan'
 PLAN_OPTIONS = ['approve', 'reject']
+# One stage name, as reject.sh passes it with `--stage` (facts._STAGE).
+_STAGE_WORD = re.compile(r'[A-Za-z]{1,32}\Z')
 
 # Exit codes and results of `confirm`, as `human_terminal_confirm`.
 CONFIRMED = 0
@@ -350,6 +357,14 @@ def _plan_approval(args, out, answer='approve'):
         ext['questions'] = questions
     if getattr(args, 'release', False):
         ext['via'] = 'question-release'
+    # A rejection carries the stage reject.sh read before `flow.sh
+    # human-reject` moved the ticket to Todo (round 2 of the slice 4b
+    # review, R2-1): fleetd judges whether the reset is plausible on it.
+    # A word that is not one stage name is left out, never refused.
+    stage = getattr(args, 'stage', None)
+    if (answer == 'reject' and isinstance(stage, str)
+            and _STAGE_WORD.match(stage)):
+        ext['stage'] = stage
     expect_keys = getattr(args, 'expect_keys', None)
     if expect_keys is not None:
         now = _shown_keys(args)
@@ -501,6 +516,7 @@ def main(argv=None, out=None):
     reject.add_argument('--plan',
                         choices=(cid.PLAN_SIMPLE, cid.PLAN_OPENSPEC))
     reject.add_argument('--change-dir')
+    reject.add_argument('--stage')
     listing = sub.add_parser('questions')
     listing.add_argument('--ticket', required=True)
     listing.add_argument('--repos-root')

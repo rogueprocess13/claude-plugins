@@ -206,6 +206,9 @@ MERGE_POLL_CONTROL_SETTINGS = ('MERGE_POLL_CONTROL_FILE',
 # MERGE_DEFER_FIRST_S, the wait doubling up to MERGE_DEFER_MAX_S. After
 # MERGE_DEFER_MAX_AGE_S the merge is left for a person, with one log line
 # and one operator notice.
+# At most this many held tickets are written to the dashboard's status file
+# (control-recorded-facts slice 4c-C); `control_holds_total` counts them all.
+CONTROL_HOLD_STATUS_MAX = 20
 MERGE_DEFER_FIRST_S = 60.0
 MERGE_DEFER_MAX_S = 900.0
 MERGE_DEFER_MAX_AGE_S = 24 * 3600.0
@@ -3022,7 +3025,7 @@ def _remove_consumed_entries(state_dir, consumed_tids):
     """
     if not consumed_tids:
         return
-    queue_file = Path(state_dir) / f'fleet-{FLEET_INSTANCE_ID}-spawn-queue.jsonl'
+    queue_file = _queue_file_path(state_dir)
     if not queue_file.is_file():
         return
 
@@ -3050,6 +3053,31 @@ def _remove_consumed_entries(state_dir, consumed_tids):
                 tmp.rename(queue_file)
             else:
                 queue_file.unlink()
+        finally:
+            fcntl.flock(lock_fd.fileno(), fcntl.LOCK_UN)
+
+
+def _queue_file_path(state_dir):
+    """The spawn queue file (the queue rewrite and the control hold's
+    direct re-queue)."""
+    return Path(state_dir) / f'fleet-{FLEET_INSTANCE_ID}-spawn-queue.jsonl'
+
+
+def _queue_append_entry(state_dir, entry):
+    """Append one entry to the spawn queue under the same sidecar lock as
+    `_fleet_queue_append` (fleet-dispatch.sh), unless the ticket already has
+    an entry (checked under the lock). True when appended."""
+    queue_file = _queue_file_path(state_dir)
+    lock_file = Path(str(queue_file) + '.lock')
+    with open(lock_file, 'a') as lock_fd:
+        fcntl.flock(lock_fd.fileno(), fcntl.LOCK_EX)
+        try:
+            entries, _malformed = _parse_queue_with_malformed(state_dir)
+            if any(e.get('tid') == entry.get('tid') for e in entries):
+                return False
+            with open(queue_file, 'a') as f:
+                f.write(json.dumps(entry, separators=(',', ':')) + '\n')
+            return True
         finally:
             fcntl.flock(lock_fd.fileno(), fcntl.LOCK_UN)
 
@@ -3844,6 +3872,16 @@ def spawn_worker(tid, generation, state_dir, reason='dispatched',
     return pid, session_id
 
 
+# `_replay_held_reap_locked`'s answer when its own release step found the
+# ticket under a control hold: the job was put off to the hold (slice 4c,
+# review of #1004).
+_CONTROL_HELD = object()
+# The key a control hold's reap job carries in its entry: the bracket check
+# of that reap ran already (review of #1004, C2). In memory only; a job
+# read back after a restart is a replay, which runs no bracket check.
+BRACKET_DONE = 'control_bracket_done'
+
+
 # A parked job that closes a sequence step (see `_close_sequence_offlock`).
 _SEQUENCE_CLOSE_JOB = 'sequence-close'
 
@@ -4302,6 +4340,40 @@ def _log_reached_terminal(state_dir, tid):
     return False
 
 
+def _log_parked_for_person(state_dir, tid):
+    """Whether `fleet_ticket_terminal_state` would read the log as
+    `gate-stopped` or `gate-held` rather than `incomplete`: the last
+    effective line is a `held: ` or `stopped: gate-stop` outcome or a
+    `gate-held` marker, or a `META|gate-stop|fail` line is anywhere in the
+    log. An unreadable log answers True (let the reconcile decide). Used by
+    the control hold's direct re-queue, which takes only what the
+    reconcile would resume (review of #1004, A2)."""
+    read = _worker_file.LogLines(_pipeline_log_path(state_dir, tid),
+                                 what='control hold resume')
+    last, stopped = '', False
+    for line in read:
+        line = line.rstrip('\n')
+        if not line:
+            continue
+        fields = line.split('|')
+        if (len(fields) >= 4 and fields[1] == 'META'
+                and fields[2] == 'gate-stop' and fields[3] == 'fail'):
+            stopped = True
+        if len(fields) >= 3 and fields[2] in _HARMLESS_TRAILING_META_STEPS:
+            continue
+        last = line
+    if not read.ok:
+        return True
+    fields = last.split('|')
+    if len(fields) >= 3 and fields[2] == 'outcome':
+        msg = '|'.join(fields[4:])
+        if msg.startswith('held: ') or 'stopped: gate-stop' in msg:
+            return True
+    if len(fields) >= 3 and fields[2] == 'gate-held':
+        return True
+    return stopped
+
+
 def _find_unreleased_human_hold(state_dir, tid):
     """The latest valid, unreleased `META|human-hold` record for `tid`, or
     `None`.
@@ -4711,6 +4783,39 @@ class Supervisor:
         self._facts_switch = None
         self._facts_repos = {}
         self._facts_spawn_pos = {}
+        # Slice 4c-B (design D6, revision 9 S2), flag on only: the bracket
+        # of each worker this process spawned, `(tid, generation)` ->
+        # offset, prefix hash, step, log and the class at the spawn; the
+        # checks that wait for a release step whose ledger read was good;
+        # counts for health; the control holds (`fleetd/control_hold.py`)
+        # and the modules, loaded by `control_facts_start`.
+        self._facts_brackets = {}
+        self._facts_bracket_pending = []
+        self._facts_bracket_counts = {}
+        # The release step runs on the main loop and, through `POST
+        # /dispatch`, on the HTTP thread: the waiting checks, the counts
+        # and the hold state are taken under this lock (re-entrant: a count
+        # is taken inside a check). Order: `_state_lock`, then this, then
+        # the recorder's own locks.
+        self._facts_bracket_lock = threading.RLock()
+        # The status file's last text: written only when it changes.
+        self._facts_status_last = None
+        self._facts_table = None
+        self._control_holds = None
+        self._brackets_mod = None
+        self._control_hold_mod = None
+        # Slice 4c-C (design D6 "The control hold"), flag on only: what a
+        # control hold put off, per ticket, as log_hold's jobs (`('reap',
+        # entry, exit_code, exit_type)` in this process, `('replay', ...)`
+        # read back after a restart, `('reconcile',)`), kept in the hold
+        # file (`ControlHolds.save_deferred`); the tickets told about once;
+        # the failed resumes, tried again at the next passes.
+        self._control_hold_redrive = {}
+        self._control_hold_told = set()
+        self._control_hold_tries = {}
+        # A job whose resume failed CONTROL_HOLD_RESUME_TRIES times: kept,
+        # and tried again at this time (review of #1004, A4).
+        self._control_hold_retry_at = {}
         # Human-hold intake pass's own cadence (#305) — the CREATE half of
         # the hold lifecycle, tracked independently of the RELEASE half's
         # timer above so either can be retuned without moving the other.
@@ -5133,6 +5238,7 @@ class Supervisor:
             _CONTROL_FACTS_DIR = facts_dir
             os.environ[CONTROL_FACTS_DIR_SETTING] = facts_dir
             self._facts.start()
+            self._facts_brackets_start()
             self._facts_start_tickets()
             # Slice 7: fleetd's deciding log lines go to the recorder, and
             # its own readers decide from them once the ledger was read.
@@ -5153,7 +5259,24 @@ class Supervisor:
             self._facts = None
             _CONTROL_FACTS_DIR = None
             os.environ.pop(CONTROL_FACTS_DIR_SETTING, None)
+            # And the control hold `_facts_brackets_start` set up: a half
+            # start behaves like the flag off. Kept, its put-off jobs would
+            # never run (the pass needs the recorder) and the queue pass
+            # would hold their tickets for good (review of #1004, R3-2).
+            self._facts_hold_off()
         return self._facts
+
+    def _facts_hold_off(self):
+        """Forget every piece of control-hold state (the flag-off shape)."""
+        self._brackets_mod = None
+        self._control_hold_mod = None
+        self._control_holds = None
+        self._control_hold_redrive = {}
+        self._control_hold_told = set()
+        self._control_hold_tries = {}
+        self._control_hold_retry_at = {}
+        with self._facts_bracket_lock:
+            self._facts_bracket_pending = []
 
     def control_facts_stop(self):
         """Stop the recorder's thread; what it could not append stays in
@@ -5327,6 +5450,14 @@ class Supervisor:
             self._facts_say('spawn preparation', tid, exc)
             return None
 
+    def _facts_spawn_failed(self, tid):
+        if self._facts is None:
+            return
+        try:
+            self._facts.spawn_failed(tid)
+        except Exception as exc:  # noqa: BLE001
+            self._facts_say('spawn failure', tid, exc)
+
     def _facts_spawned(self, tid, step_id, sequence_index, generation,
                        snap=None):
         if self._facts is None:
@@ -5345,7 +5476,10 @@ class Supervisor:
         except Exception as exc:  # noqa: BLE001
             self._facts_say('spawn', tid, exc)
 
-    def _facts_reaped(self, tid, entry):
+    def _facts_reaped(self, tid, entry, bracket=True):
+        """A worker of `tid` was reaped (or killed, or an adopted one was
+        polled gone). `bracket` False: the bracket check waits for the
+        replay of a reap a log hold put off (slice 4c-B)."""
         if self._facts is None:
             return
         try:
@@ -5373,6 +5507,8 @@ class Supervisor:
                                pgid=pid if isinstance(pid, int) else None)
         except Exception as exc:  # noqa: BLE001
             self._facts_say('reap', tid, exc)
+        if bracket:
+            self._facts_bracket_reaped(tid, entry)
 
     def _facts_bracket_open(self, tid):
         if self._facts is None:
@@ -5381,6 +5517,896 @@ class Supervisor:
             self._facts.bracket_open(tid)
         except Exception as exc:  # noqa: BLE001
             self._facts_say('aux spawn', tid, exc)
+
+    # ── Watched brackets and contradictions (slice 4c-B, design D6) ──
+    #
+    # A phase worker this process spawns gets a bracket: the count of the
+    # log's newline-terminated lines and their sha256, taken in one pass
+    # before the fork, and the class notes.md gave then. At its reap (by
+    # this process, deferred reaps included) the first `offset` lines are
+    # hashed again; a match makes the bracket watched, and its gate and
+    # mode lines are compared with the step table and the control mode.
+    # Every other bracket (adopted, from before a restart, offset 0, a log
+    # rewritten before the offset) is unwatched: what a watched bracket
+    # would have reported goes into one `unwatched-lines` note. The checks
+    # run at the release step after the reap (the reap runs one itself):
+    # the gate and mode half once the control mode is known, the class
+    # half only after a good ledger read of that ticket's release step
+    # (D3a "Order"), so a person's class reset comes first.
+    # Contradictions go to `control_hold.ControlHolds.record`; its notes
+    # and notices go out through the recorder; the pause is checked by
+    # `_control_held_locked` (slice 4c-C).
+
+    BRACKET_PENDING_MAX = 256
+
+    def _facts_brackets_start(self):
+        """Flag on: load the bracket and hold modules and the control
+        holds. A failure leaves detection off (one line)."""
+        try:
+            try:
+                from fleetd import brackets as brackets_mod
+                from fleetd import control_hold as hold_mod
+            except ImportError:  # pragma: no cover - run as a script
+                import brackets as brackets_mod
+                import control_hold as hold_mod
+            self._brackets_mod = brackets_mod
+            self._control_hold_mod = hold_mod
+            self._control_holds = hold_mod.ControlHolds(str(self._state_dir))
+            self._control_hold_load_deferred()
+        except Exception as exc:  # noqa: BLE001 - never a reason not to run
+            self._brackets_mod = None
+            self._control_holds = None
+            print(f"fleetd[{os.getpid()}]: control facts: contradiction "
+                  f"detection not started ({type(exc).__name__}: {exc})",
+                  file=sys.stderr)
+
+    def _facts_bracket_count(self, name, by=1):
+        with self._facts_bracket_lock:
+            self._facts_bracket_counts[name] = (
+                self._facts_bracket_counts.get(name, 0) + by)
+
+    def _facts_bracket_health(self):
+        """Counts for `GET /health` `control_facts.holds.brackets`."""
+        with self._facts_bracket_lock:
+            return dict(self._facts_bracket_counts,
+                        pending=len(self._facts_bracket_pending))
+
+    # ── control hold (slice 4c-C, design D6 "The control hold") ─────────
+
+    def _control_held_locked(self, tid):
+        """The code of the ticket's control-hold pause, '' when it is not
+        paused (and always with the flag off). Checked where
+        `LOG_UNREADABLE` is: queue dispatch, the reap, the next step, the
+        hold reconcile."""
+        holds = self._control_holds
+        if holds is None:
+            return ''
+        try:
+            return holds.pause_code(tid) if holds.is_held(tid) else ''
+        except Exception:  # noqa: BLE001 - a broken hold holds nothing
+            return ''
+
+    def _control_hold_say_once_locked(self, tid, code):
+        """One "deferring" line per pause or put-off job (`code` None: a
+        queue entry waits for the job of a ticket that is not paused), not
+        one per cycle. Told again after the pause ends or the job is run
+        or dropped."""
+        if tid in self._control_hold_told:
+            return
+        self._control_hold_told.add(tid)
+        if code is None:
+            print(f"fleetd[{os.getpid()}]: deferring {tid} — a job a "
+                  f"control hold put off is still to run")
+            return
+        print(f"fleetd[{os.getpid()}]: deferring {tid} — control hold "
+              f"({code})")
+
+    def _control_hold_defer_locked(self, tid, how=('reconcile',)):
+        """Remember what to do for a ticket when its control hold ends: the
+        first thing put off wins, except that a reconcile is replaced by
+        anything more exact (a reap, a replay, a put-off decision or step;
+        review of #1004, round 2: a log hold's reconcile handed over first
+        must not discard a reap) and is never put over one. Kept in the
+        hold file; a put-off decision or step (`('next', …)`,
+        `('step', …)`) is kept in memory and written as a reconcile job,
+        which is what it reads back as after a restart."""
+        held = self._control_hold_redrive.get(tid)
+        if held is not None and (held[0] != 'reconcile'
+                                 or how[0] == 'reconcile'):
+            return
+        self._control_hold_redrive[tid] = how
+        self._control_hold_save_deferred_locked()
+
+    def _control_hold_save_deferred_locked(self):
+        holds = self._control_holds
+        if holds is None:
+            return
+        with self._facts_bracket_lock:
+            saved = holds.save_deferred(self._control_hold_redrive)
+        if not saved:
+            print(f"fleetd[{os.getpid()}]: the jobs a control hold put off "
+                  f"could not be saved; a restart before the pause ends "
+                  f"loses them", file=sys.stderr)
+
+    def _control_hold_load_deferred(self):
+        """Read back what a control hold put off before a restart, by
+        `log_hold.load_deferred`'s rules (`ControlHolds.load_deferred`): a
+        known ticket, and a reap only with fleetd's own exit record of
+        that generation, which comes back as a replay (no phase advance).
+        Never raises."""
+        holds = self._control_holds
+        if holds is None or _log_hold_mod is None:
+            return
+        try:
+            queued = {e['tid'] for e in _read_queue_entries(self._state_dir)}
+
+            def known(tid):
+                if tid in queued:
+                    return True
+                if _log_hold_mod.exit_records(self._state_dir, tid):
+                    return True
+                return bool(_store_do(
+                    str(self._state_dir), lambda st: st.get_ticket(tid),
+                    'control hold deferred lookup'))
+
+            def exit_record(tid, generation):
+                return _log_hold_mod.latest_exit_record(
+                    self._state_dir, tid, generation)
+
+            jobs, dropped = holds.load_deferred(known, exit_record)
+            self._control_hold_redrive = dict(jobs)
+            if dropped:
+                print(f"fleetd[{os.getpid()}]: control hold: "
+                      f"{len(dropped)} put-off job(s) not used "
+                      f"({', '.join(sorted(set(dropped)))})",
+                      file=sys.stderr)
+                self._control_hold_save_deferred_locked()
+        except Exception:  # noqa: BLE001 - never a reason not to start
+            self._control_hold_redrive = {}
+
+    def _control_hold_record_prs(self):
+        """The `PR_UNKNOWN` finds of fleetd's own pull-request reads
+        (the recorder's queue: a settled `PR_UNKNOWN` pair, and the merge's
+        live read of a fork or of a base that is not the branch record's,
+        `PR_BASE_MISMATCH`), recorded as contradictions. Pauses in every
+        mode. The merge block does not depend on what `record` returns.
+        Each item is recorded on its own: the queue is already emptied, so
+        one that raises must not lose the rest."""
+        holds, hm = self._control_holds, self._control_hold_mod
+        try:
+            found = self._facts.take_pr_contradictions()
+        except Exception:  # noqa: BLE001
+            return
+        for item in found:
+            try:
+                self._control_hold_record_pr(holds, hm, item)
+            except Exception as exc:  # noqa: BLE001 - one item
+                self._facts_say('pull request contradiction',
+                                item.get('tid', '-'), exc)
+
+    def _control_hold_record_pr(self, holds, hm, item):
+        tid = item['tid']
+        facts = self._facts.facts_of(tid) or {}
+        # The control mode (the stricter-wins fact), never a log line.
+        mode = facts.get('mode') or None
+        evidence = hm.evidence_pr(item['repo'], item['number'],
+                                  item['head'])
+        detail = hm.DETAIL_BASE if item.get('detail') == 'base' else None
+        with self._facts_bracket_lock:
+            result = holds.record(tid, hm.PR_UNKNOWN, evidence, mode=mode,
+                                  detail=detail)
+        self._facts_bracket_count(f"pr_unknown_{result['status']}")
+        if result.get('note'):
+            ext = dict(result['note'])
+            ext.update(epoch=item['epoch'], generation=item['generation'],
+                       step=item['step'])
+            self._facts.note(tid, self._facts_mod.TOPIC_CONTRADICTION, ext)
+        if result.get('notice'):
+            self._facts.notice(tid, result['notice'])
+
+    def _control_hold_pass(self):
+        """Once per cycle, after the log hold pass (flag on only): record
+        the `PR_UNKNOWN` finds, run `ControlHolds.run_pass` (pauses past
+        their end clear, summaries of the keys past the budget become
+        `fact-contradiction-summary` notes and their notices go to the
+        recorder's notice queue), and take up what was put off: the jobs of
+        every ticket that is not paused now (an ended pause, a job read
+        back after a restart, a job whose resume failed and is due again;
+        review of #1004, A3), each on its own. Never raises."""
+        holds = self._control_holds
+        if holds is None or self._facts is None:
+            return
+        try:
+            self._control_hold_record_prs()
+            with self._facts_bracket_lock:
+                due = holds.run_pass()
+            for tid, value in due['summaries']:
+                self._facts.note(
+                    tid, self._facts_mod.TOPIC_CONTRADICTION_SUMMARY, value)
+            for tid, text in due['notices']:
+                self._facts.notice(tid, text)
+            for tid in due['released']:
+                print(f"fleetd[{os.getpid()}]: {tid} — control hold ended; "
+                      f"the ticket resumes at its stored position")
+                self._control_hold_told.discard(tid)
+            now = holds._now()
+            with self._state_lock:
+                resume = [
+                    tid for tid in sorted(self._control_hold_redrive)
+                    if not holds.is_held(tid)
+                    and self._control_hold_retry_at.get(tid, now) <= now]
+        except Exception as exc:  # noqa: BLE001 - never stop the loop
+            print(f"fleetd[{os.getpid()}]: control hold pass failed: "
+                  f"{type(exc).__name__}: {exc}", file=sys.stderr)
+            return
+        for tid in resume:
+            try:
+                self._control_hold_resume(tid)
+            except Exception as exc:  # noqa: BLE001 - one ticket
+                print(f"fleetd[{os.getpid()}]: {tid}: control hold resume "
+                      f"failed: {type(exc).__name__}: {exc}",
+                      file=sys.stderr)
+        self._facts_health()
+
+    CONTROL_HOLD_RESUME_TRIES = 3
+
+    def _control_hold_resume(self, tid):
+        """A ticket that is not paused has a put-off job: do it, as
+        log_hold's resume does. A ticket with a live worker is left to that
+        worker's reap (the job is dropped); a queued ticket's entry waits
+        in the queue pass until the job has run (review of #1004, R2-1),
+        and is spent when the job started a worker, judged after the
+        off-lock drain (R3-3); a paused one waits for its pause.
+
+        - A put-off reap of this process runs the terminal check and the
+          step it leads to, unless it is stale: older than the ticket's
+          last reaped generation, or of a step other than the stored
+          position (the ticket moved on; R2-1). A stale reap is dropped.
+        - A put-off decision (`('next', …)`) is acted on as the reap that
+          made it would have (`_act_on_next_step_locked`: a terminal
+          decision is finalized once, a hold row is created, an advance
+          dispatches); a put-off step (`('step', …)`) is dispatched
+          (R2-2).
+        - A replay read back after a restart notices; its reconcile, like
+          a reconcile job, queues the ticket directly, not through
+          `fleet-reconcile.sh`, whose restart cap (`FLEET_MAX_RESTARTS`) a
+          pause must not spend (A2). A log the reconcile would not resume
+          (gate-stopped, gate-held, unreadable) goes to the scoped
+          reconcile, which spends no restart there.
+
+        A job whose own check finds a new hold stays put off (for a
+        decision or step: the job it puts off then). A resume that raises
+        keeps its job: tried again at the next passes,
+        CONTROL_HOLD_RESUME_TRIES times in all, then every
+        `log_hold.REPLAY_RETRY_SECS` with one notice (A4)."""
+        reconcile = False
+        # The job of this resume can start a worker (a reap, a put-off
+        # decision or step), here or in the off-lock drain below.
+        worked = False
+        generation = self._last_reaped_generation.get(tid, 0)
+        try:
+            with self._state_lock:
+                job = self._control_hold_redrive.get(tid)
+                if job is None:
+                    self._control_hold_tries.pop(tid, None)
+                    self._control_hold_retry_at.pop(tid, None)
+                    return
+                if self._control_held_locked(tid):
+                    return
+                if self._children.get(tid) is not None:
+                    self._control_hold_drop_locked(tid)
+                    return
+                log_held = self._log_hold_reason_locked(tid)
+                if log_held and job[0] in ('next', 'step'):
+                    # A decision made from the log is not acted on while
+                    # the log cannot be read: the log hold reconciles.
+                    self._log_hold_defer_locked(tid)
+                    self._control_hold_drop_locked(tid)
+                    return
+                if log_held:
+                    # The log cannot be read now: the log hold takes the
+                    # job over and replays it when the log is back. A reap
+                    # job carries BRACKET_DONE (its check ran at the reap),
+                    # so the replay does not check it again (review of
+                    # #1004, C2).
+                    self._log_hold_defer_locked(tid, job)
+                    self._control_hold_drop_locked(tid)
+                    return
+                if job[0] in ('next', 'step'):
+                    # Done (or put off again) by the run itself; its
+                    # off-lock work is drained below.
+                    worked = True
+                    self._control_hold_run_locked(tid, job)
+                    job = None
+                queued = {e['tid']
+                          for e in _read_queue_entries(self._state_dir)}
+                if job is None:
+                    pass
+                elif job[0] == 'reap':
+                    generation = job[1].get('generation', generation)
+                    stale = self._control_hold_stale_reap_locked(
+                        tid, job[1])
+                    if stale:
+                        print(f"fleetd[{os.getpid()}]: {tid}: a put-off "
+                              f"reap is dropped — {stale}")
+                        _update_exit_record_action(
+                            str(self._state_dir), tid, generation,
+                            f'skipped: stale ({stale})')
+                        self._control_hold_drop_locked(tid)
+                        return
+                    worked = True
+                    reconcile = self._replay_held_reap_locked(
+                        tid, *job[1:])
+                elif job[0] == 'replay':
+                    generation = job[1]
+                    reconcile = self._replay_held_reap_locked(
+                        tid, {'generation': generation}, job[2], job[3],
+                        advance=False, bracket=False)
+                    if reconcile is True and tid not in queued:
+                        # The replay's reconcile, done as a reconcile job's
+                        # is: queued directly, no restart spent.
+                        reconcile = not self._control_hold_requeue_locked(
+                            tid)
+                        if not reconcile:
+                            _update_exit_record_action(
+                                str(self._state_dir), tid, generation,
+                                'requeued: control-hold-resume')
+                else:
+                    if (tid not in queued and not _log_reached_terminal(
+                            str(self._state_dir), tid)):
+                        reconcile = not self._control_hold_requeue_locked(
+                            tid)
+                if reconcile is _CONTROL_HELD:
+                    # Paused again by what the replay's release found: the
+                    # job stays for that pause.
+                    return
+                if reconcile and tid in queued:
+                    reconcile = False
+                if job is not None:
+                    self._control_hold_drop_locked(tid)
+        except Exception as exc:  # noqa: BLE001 - one ticket, never the loop
+            self._control_hold_failed(tid, type(exc).__name__)
+            return
+        self._drain_offlock()
+        if worked:
+            self._control_hold_spend_entry(tid)
+        if reconcile:
+            self.reconcile_orphaned_tickets(scope_tids=[tid])
+            _update_exit_record_action(
+                str(self._state_dir), tid, generation,
+                'reconcile-attempted')
+
+    def _control_hold_spend_entry(self, tid):
+        """After a resumed reap, decision or step and the off-lock drain
+        (the usual route of STEP_4/4_5/4_6/5_5 with a `flow_trigger`): when
+        it started a worker, a queue entry added while the job waited is
+        spent; dispatched later it would run the stored position again
+        (review of #1004, R2-1, R3-3). Decided after the drain, so the
+        off-lock route counts too."""
+        with self._state_lock:
+            if self._children.get(tid) is None:
+                return
+            if tid in {e['tid'] for e in
+                       _read_queue_entries(self._state_dir)}:
+                _remove_consumed_entries(self._state_dir, {tid})
+
+    def _control_hold_run_locked(self, tid, job):
+        """Act on a put-off decision or step. The job is taken out first,
+        so a new hold found on the way puts off its own job; one that
+        raises is put back (kept for the retry) and the error goes to the
+        caller, unless a terminal decision was already finalized: that
+        job is done for good (review of #1004, round 3)."""
+        self._control_hold_redrive.pop(tid, None)
+        self._control_hold_told.discard(tid)
+        finalized = []
+        try:
+            if job[0] == 'next':
+                (_how, decision, table, log_file, hb_log_file, env_file,
+                 reason, counters, step_from) = job
+                self._act_on_next_step_locked(
+                    tid, decision, table, log_file, hb_log_file, env_file,
+                    reason, counters, step_from=step_from,
+                    finalized=finalized)
+            else:
+                _how, table, kw = job
+                self._dispatch_step_locked(
+                    tid, kw['step_id'], table, kw['log_file'],
+                    kw['hb_log_file'], kw['env_file'], kw['reason'],
+                    step_from=kw['step_from'],
+                    sequence_index=kw['sequence_index'])
+        except Exception as exc:
+            if not finalized:
+                self._control_hold_redrive.setdefault(tid, job)
+                raise
+            # The terminal decision was finalized before the error: a
+            # retry would finalize it again. Done for good.
+            print(f"fleetd[{os.getpid()}]: {tid}: finalized; what failed "
+                  f"after it ({type(exc).__name__}) is not tried again",
+                  file=sys.stderr)
+        if tid not in self._control_hold_redrive:
+            self._control_hold_tries.pop(tid, None)
+            self._control_hold_retry_at.pop(tid, None)
+        self._control_hold_save_deferred_locked()
+
+    def _control_hold_stale_reap_locked(self, tid, entry):
+        """Why a put-off reap must not run now, '' when it may: a later
+        generation of the ticket was reaped since, or the stored position
+        is no longer the reaped worker's step (the ticket was dispatched on
+        while the job waited). An auxiliary worker, an entry with no step
+        and a ticket with no stored position are not judged here."""
+        generation = entry.get('generation', 0)
+        last = self._last_reaped_generation.get(tid, 0)
+        if isinstance(generation, int) and generation < last:
+            return f'generation {generation} is older than {last}'
+        step = entry.get('step_id') or ''
+        if not step or entry.get('aux') or _phase_mod is None:
+            return ''
+        stored = _store_get_position(str(self._state_dir), tid)
+        if not isinstance(stored, dict) or not stored.get('position'):
+            return ''
+        at = _phase_mod.parse_position(stored['position'])
+        mine = (step, int(entry.get('sequence_index') or 0))
+        if tuple(at) != mine:
+            return (f"the stored position is {stored['position']}, "
+                    f"the reap is of {step}")
+        return ''
+
+    def _control_hold_requeue_locked(self, tid):
+        """A reconcile job of an ended pause: queue the ticket so the queue
+        pass dispatches it from its stored position. True when it was
+        queued or needs nothing; False when the scoped reconcile must
+        decide instead: a log `fleet-reconcile.sh` would not read as
+        `incomplete` (gate-stopped, gate-held, or unreadable), which the
+        reconcile leaves alone without spending a restart (and notifies),
+        exactly as before. A stopped ticket is left alone."""
+        if self._children.get(tid) is not None:
+            return True
+        if tid in _collect_stop_pinned_tids(self._state_dir):
+            print(f"fleetd[{os.getpid()}]: {tid}: control hold ended; the "
+                  f"ticket is stopped (stop pin), left alone")
+            return True
+        if _log_parked_for_person(str(self._state_dir), tid):
+            return False
+        entry = {'tid': tid, 'reason': 'control-hold-resume',
+                 'timestamp': datetime.now(timezone.utc).strftime(
+                     '%Y-%m-%dT%H:%M:%SZ'),
+                 'restarts': 0, 'dispatch_type': 'initial',
+                 'generation': self._resolve_generation(tid)}
+        if _queue_append_entry(self._state_dir, entry):
+            print(f"fleetd[{os.getpid()}]: {tid}: control hold ended; "
+                  f"queued to resume at its stored position")
+        return True
+
+    def _control_hold_failed(self, tid, error):
+        """The put-off job of `tid` raised (`error` is the type's name).
+        The job is kept (review of #1004, A4)."""
+        said = (f"fleetd[{os.getpid()}]: {tid}: what the control hold put "
+                f"off failed ({error}); ")
+        retry = _log_hold_mod.REPLAY_RETRY_SECS
+        with self._state_lock:
+            if tid in self._control_hold_retry_at:
+                self._control_hold_retry_at[tid] = (
+                    self._control_holds._now() + retry)
+                print(said + f"tried again in {retry // 60} minutes",
+                      file=sys.stderr)
+                return
+            tries = self._control_hold_tries.get(tid, 0) + 1
+            if tries < self.CONTROL_HOLD_RESUME_TRIES:
+                self._control_hold_tries[tid] = tries
+                print(said + "tried again at the next pass",
+                      file=sys.stderr)
+                return
+            self._control_hold_tries.pop(tid, None)
+            self._control_hold_retry_at[tid] = (
+                self._control_holds._now() + retry)
+        print(said + f"kept and tried again every {retry // 60} minutes; a "
+              f"fleetd restart reconciles the ticket", file=sys.stderr)
+        tries = self.CONTROL_HOLD_RESUME_TRIES
+        self._notify_control(tid, (
+            f'{tid}: what a control hold put off failed {tries} times '
+            f'({error}). fleetd keeps it and tries again every '
+            f'{retry // 60} minutes; a fleetd restart reconciles the '
+            f'ticket.'))
+
+    def _control_hold_drop_locked(self, tid):
+        self._control_hold_told.discard(tid)
+        self._control_hold_tries.pop(tid, None)
+        self._control_hold_retry_at.pop(tid, None)
+        if self._control_hold_redrive.pop(tid, None) is not None:
+            self._control_hold_save_deferred_locked()
+
+    def _control_hold_forget_spawn(self, tid):
+        """A terminal reap or decision: the ticket's spawn position is not
+        needed any more. Flag off: nothing."""
+        holds = self._control_holds
+        if holds is None:
+            return
+        try:
+            with self._facts_bracket_lock:
+                holds.forget_spawn(tid)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _control_hold_now_locked(self, tid):
+        """Run the release step (which runs the waiting bracket checks of
+        the ticket) and return the ticket's control-hold code, '' when it
+        is not paused. Flag off, or no hold module: '' and nothing run."""
+        if self._control_holds is None:
+            return ''
+        self._facts_release(tid)
+        return self._control_held_locked(tid)
+
+    def _facts_notes_class(self, tid):
+        """The class notes.md gives now (`get_complexity`'s rule), '' when
+        it has none or cannot be read."""
+        try:
+            data = self._facts_mod.read_notes(tid,
+                                              self._facts_repos_root(tid))
+            return self._facts_mod.class_from_notes(data) if data else ''
+        except Exception:  # noqa: BLE001
+            return ''
+
+    def _facts_dispatch_table(self):
+        """The dispatch table for the gate-line rule, or None."""
+        if self._facts_table is None and _phase_mod is not None:
+            try:
+                self._facts_table = _phase_mod.DispatchTable.load()
+            except Exception:  # noqa: BLE001 - asked again at the next reap
+                self._facts_table = None
+        return self._facts_table
+
+    def _facts_bracket_prefix(self, tid, log_file):
+        """Before a phase worker's fork, flag on: `{offset, digest, class}`
+        (`brackets.prefix`, one pass; offset 0 for a refused read). None
+        with the flag off: the caller counts lines as before."""
+        if self._facts is None or self._brackets_mod is None:
+            return None
+        try:
+            offset, digest = self._brackets_mod.prefix(log_file)
+        except Exception:  # noqa: BLE001 - an unwatched bracket
+            offset, digest = 0, None
+        return {'offset': offset, 'digest': digest,
+                'class': self._facts_notes_class(tid)}
+
+    def _facts_bracket_queue(self, item):
+        dropped = None
+        with self._facts_bracket_lock:
+            pending = self._facts_bracket_pending
+            if len(pending) >= self.BRACKET_PENDING_MAX:
+                dropped = pending.pop(0)
+                self._facts_bracket_count('pending_dropped')
+                first = self._facts_bracket_counts['pending_dropped'] == 1
+            pending.append(item)
+        if dropped is not None and first:
+            # One line and one notice per process (review of #1004, D2);
+            # the count is on `GET /health` (`brackets.pending_dropped`).
+            print(f"fleetd[{os.getpid()}]: control facts: bracket checks "
+                  f"wait for a ledger read; the oldest are dropped",
+                  file=sys.stderr)
+            try:
+                # A fleet-wide problem (the ledger), so fleetd's own
+                # control-facts thread, never one ticket's.
+                self._facts.notice('fleetd-control-facts', (
+                    f"control facts: more than {self.BRACKET_PENDING_MAX} "
+                    f"bracket checks waited for a good ledger read; the "
+                    f"oldest are dropped unchecked (count on GET /health, "
+                    f"control_facts.holds.brackets.pending_dropped). Check "
+                    f"the ledger."))
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _facts_watch_open(self, tid, generation, step_id, sequence_index,
+                          log_file, bracket):
+        """After a phase worker's spawn: keep its bracket, and check the
+        class at the spawn (a looser one is a `class-loosen-seen`). The
+        offset is also kept in the hold file (`note_spawn`): an unwatched
+        reap of this worker after a restart starts there."""
+        if bracket is None or self._brackets_mod is None:
+            return
+        try:
+            for key in [k for k in self._facts_brackets if k[0] == tid]:
+                # One live worker per ticket: an older bracket was left by
+                # a reap that never came back (a kill on another path).
+                del self._facts_brackets[key]
+            self._facts_brackets[(tid, generation)] = {
+                'offset': bracket['offset'], 'digest': bracket['digest'],
+                'step': step_id or '', 'sequence_index': sequence_index,
+                'log_file': log_file or '', 'class': bracket['class']}
+            if self._control_holds is not None and bracket['offset']:
+                with self._facts_bracket_lock:
+                    self._control_holds.note_spawn(
+                        tid, generation, bracket['offset'],
+                        step=step_id or '', index=sequence_index or 0)
+            self._facts_bracket_queue({
+                'kind': 'spawn', 'tid': tid, 'generation': generation,
+                'step': step_id or '', 'notes_class': bracket['class']})
+        except Exception as exc:  # noqa: BLE001
+            self._facts_say('bracket open', tid, exc)
+
+    def _facts_bracket_reaped(self, tid, entry):
+        """A phase worker's reap (a held reap at its replay): read the
+        bracket, decide watched or not, and queue its check. Flag off:
+        nothing. Never raises."""
+        if self._facts is None or self._brackets_mod is None:
+            return
+        try:
+            self._facts_bracket_reaped_inner(tid, entry)
+        except Exception as exc:  # noqa: BLE001
+            self._facts_say('bracket check', tid, exc)
+
+    def _facts_unwatched_offset(self, tid, generation, entry):
+        """Where an unwatched bracket starts (review of #1004, A6/D3): the
+        offset this process kept in the child entry, else the one the hold
+        file kept at the spawn of this worker (`note_spawn`: same
+        generation, and same step and sub-step when the entry names them),
+        else None (not known: the note then gives a count and no keys)."""
+        offset = entry.get('log_line_offset')
+        if (isinstance(offset, int) and not isinstance(offset, bool)
+                and offset > 0 and not entry.get('adopted')):
+            return offset
+        holds = self._control_holds
+        if holds is None:
+            return None
+        with self._facts_bracket_lock:
+            return holds.spawn_offset(
+                tid, generation, step=entry.get('step_id') or '',
+                index=entry.get('sequence_index') or 0)
+
+    def _facts_bracket_reaped_inner(self, tid, entry):
+        bm = self._brackets_mod
+        generation = entry.get('generation', 0)
+        info = self._facts_brackets.pop((tid, generation), None)
+        adopted = bool(entry.get('adopted'))
+        if info is None:
+            step = entry.get('step_id', '') or ''
+            sequence_index = entry.get('sequence_index', 0) or 0
+            log_file = entry.get('log_file', '') or str(
+                _pipeline_log_path(self._state_dir, tid))
+            offset, digest, spawn_class = 0, None, ''
+        else:
+            step, sequence_index = info['step'], info['sequence_index']
+            log_file = info['log_file'] or str(
+                _pipeline_log_path(self._state_dir, tid))
+            offset, digest = info['offset'], info['digest']
+            spawn_class = info['class']
+        if adopted:
+            why = 'adopted'
+        elif info is None:
+            # Restored after a restart, or reaped from exit records.
+            why = 'not-spawned-here'
+        elif not offset or not digest:
+            why = 'no-offset'
+        else:
+            why = None
+        # An unwatched bracket starts at the spawn position fleetd knows;
+        # with none known its lines are counted and listed by no key.
+        scope = 'bracket'
+        if why is None:
+            scan = bm.reap(log_file, offset, digest)
+        else:
+            start = self._facts_unwatched_offset(tid, generation, entry)
+            if start is None:
+                scope = 'unknown'
+                start = 0
+            scan = bm.reap(log_file, start, None)
+            if scan.state == bm.SHORTER:
+                scope = 'unknown'
+        if scan.state == bm.REFUSED:
+            self._facts_bracket_count('read_refused')
+            if why is None:
+                # A bracket fleetd spawned and could read at spawn: the
+                # refused read is said, never skipped (security review S-2).
+                why = 'log-rewritten'
+                self._facts_log_rewritten(tid, generation, step, offset,
+                                          scan.state)
+        elif why is None and scan.state in (bm.MISMATCH, bm.SHORTER):
+            why = 'log-rewritten'
+            self._facts_log_rewritten(tid, generation, step, offset,
+                                      scan.state)
+        if why is None:
+            self._facts_bracket_count('watched')
+        table = self._facts_dispatch_table()
+        found = bm.candidates(scan.lines, step,
+                              bm.allowed_gate_steps(table, step,
+                                                    sequence_index)
+                              if table is not None else frozenset())
+        if table is None:
+            # Without the step table no gate line can be judged: none is
+            # reported (a reconcile line in STEP_3_5 is honest).
+            found['gates'] = []
+            self._facts_bracket_count('no_table')
+        self._facts_bracket_queue({
+            'kind': 'reap', 'tid': tid, 'generation': generation,
+            'step': step, 'watched': why is None, 'why': why,
+            'scope': scope,
+            'found': found, 'notes_class': self._facts_notes_class(tid),
+            'spawn_class': spawn_class})
+
+    _FACTS_REWRITTEN_WORDS = {'mismatch': 'rewritten', 'shorter': 'shortened',
+                              'refused': 'no longer readable'}
+
+    def _facts_log_rewritten(self, tid, generation, step, offset, state):
+        """The first `offset` lines changed since the spawn, or the log is
+        shorter: one note and one notice, no pause; the bracket is
+        unwatched."""
+        self._facts_bracket_count('log_rewritten')
+        ext = {'ticket': tid, 'epoch': self._facts.epoch_of(tid),
+               'generation': (generation if isinstance(generation, int)
+                              else None),
+               'step': step, 'offset': offset, 'why': state}
+        self._facts.note(tid, self._facts_mod.TOPIC_LOG_REWRITTEN, ext)
+        self._facts.notice(tid, (
+            f'control facts: {tid}: the pipeline log changed before the '
+            f'lines of its {step or "last"} worker '
+            f'({self._FACTS_REWRITTEN_WORDS.get(state, state)}); '
+            f'fleetd does not check that worker\'s lines. No pause.'))
+
+    def _facts_bracket_pass(self, tid=None):
+        """The waiting bracket checks, in order (review of #1004, D2):
+
+        - the gate and mode half of a reap runs once the control mode is
+          known (or the release step's ledger read was good);
+        - the class half (and a spawn's class check) waits for a good
+          ledger read of a release step of that ticket, so a person's class
+          reset is taken in first.
+
+        `tid` given: that ticket's release just ran. Another ticket's
+        waiting class half gets its own release first (its manifest path),
+        and only while no worker of it runs; else it waits. `tid` None (the
+        ledger-only release of the hold reconcile pass): the same, for
+        every waiting ticket."""
+        if self._facts is None or not self._facts_bracket_pending:
+            return
+        own_ok = bool(getattr(self._facts, 'release_read_ok', False))
+        with self._facts_bracket_lock:
+            pending, self._facts_bracket_pending = (
+                self._facts_bracket_pending, [])
+            keep, read_ok = [], {}
+            for item in pending:
+                item_tid = item.get('tid', '')
+                try:
+                    if item_tid not in read_ok:
+                        read_ok[item_tid] = self._facts_bracket_read_ok(
+                            item_tid, tid, own_ok)
+                    if not self._facts_bracket_check(item,
+                                                     read_ok[item_tid]):
+                        keep.append(item)
+                except Exception as exc:  # noqa: BLE001 - one item
+                    self._facts_say('bracket check', item_tid or '-', exc)
+            self._facts_bracket_pending = keep + self._facts_bracket_pending
+
+    def _facts_bracket_read_ok(self, item_tid, released_tid, own_ok):
+        """Whether `item_tid`'s class half may run now: its own release
+        step ran with a good ledger read."""
+        if released_tid is not None and item_tid == released_tid:
+            return own_ok
+        if self._facts_worker_running(item_tid):
+            return False
+        try:
+            self._facts.release(item_tid)
+            return bool(getattr(self._facts, 'release_read_ok', False))
+        except Exception as exc:  # noqa: BLE001
+            self._facts_say('release', item_tid, exc)
+            return False
+
+    def _facts_bracket_check(self, item, read_ok):
+        """Run what of `item` can run now; True when it is finished (see
+        `_facts_bracket_pass`)."""
+        bm, hm, fm = (self._brackets_mod, self._control_hold_mod,
+                      self._facts_mod)
+        tid = item['tid']
+        facts = self._facts.facts_of(tid) or {}
+        mode = facts.get('mode') or ''
+        cls = facts.get('class') or ''
+        generation = item['generation']
+        step = item['step']
+        base = {'ticket': tid, 'epoch': facts.get('epoch', 0),
+                'generation': (generation if isinstance(generation, int)
+                               and not isinstance(generation, bool)
+                               else None),
+                'step': step}
+        if item['kind'] == 'reap' and not item.get('lines_done'):
+            if not read_ok and mode not in bm.MODES:
+                return False
+            self._facts_bracket_lines(item, mode, base)
+            item['lines_done'] = True
+        if not read_ok:
+            return False
+        self._facts_bracket_class(item, mode, cls, base)
+        return True
+
+    def _facts_bracket_lines(self, item, mode, base):
+        """The gate and mode half of a reap's check."""
+        bm, hm, fm = (self._brackets_mod, self._control_hold_mod,
+                      self._facts_mod)
+        tid = item['tid']
+        found = bm.findings(item['found'], mode)
+        over = item['found'].get('over', 0)
+        if item['watched']:
+            for code, evidence in found:
+                self._facts_contradiction(tid, code, evidence, mode, base)
+            if over:
+                # Past CANDIDATES_MAX distinct forged gate lines: the
+                # first ones are contradictions already; the rest are
+                # counted (health), as past the flood budget.
+                self._facts_bracket_count('candidates_over')
+            return
+        if not found and not over:
+            return
+        keys = [{'code': code, 'key': hm.key_of(evidence)}
+                for code, evidence in found]
+        if item.get('scope') == 'unknown':
+            # No known spawn position: the lines may be anyone's, from any
+            # time. Counted, listed by no key (review of #1004, A6/D3).
+            keys_out = []
+        else:
+            keys_out = keys[:fm.NOTE_KEYS_MAX]
+        self._facts_bracket_count('unwatched_lines')
+        self._facts.note(tid, fm.TOPIC_UNWATCHED_LINES, dict(
+            base, why=item['why'], keys=keys_out,
+            count=len(keys) + over))
+
+    def _facts_bracket_class(self, item, mode, cls, base):
+        """The class half: `CLASS_LOOSENED` or `class-loosen-seen`."""
+        bm, hm, fm = (self._brackets_mod, self._control_hold_mod,
+                      self._facts_mod)
+        tid, step = item['tid'], item['step']
+        value = item['notes_class']
+        if not bm.looser_class(value, cls):
+            return
+        spawn_class = item.get('spawn_class', '')
+        if (item['kind'] == 'reap' and item['watched']
+                and step != bm.APPRAISE_STEP and spawn_class
+                and not bm.looser_class(spawn_class, cls)):
+            self._facts_contradiction(tid, hm.CLASS_LOOSENED,
+                                      hm.evidence_class(value), mode, base)
+            return
+        if item['kind'] == 'spawn':
+            where = 'spawn'
+        elif step == bm.APPRAISE_STEP:
+            where = 'appraise-reap'
+        elif not item['watched']:
+            where = 'unwatched-reap'
+        elif not spawn_class:
+            # The class at the spawn could not be read: whether the value
+            # is new in this bracket cannot be told (review of #1004).
+            where = 'spawn-unknown'
+        else:
+            where = 'spawn-looser'
+        key = hm.key_of(hm.evidence_class(value))
+        if not self._facts.loosen_seen_mark(tid, base['epoch'], key):
+            return
+        self._facts_bracket_count('class_loosen_seen')
+        self._facts.note(tid, fm.TOPIC_CLASS_LOOSEN_SEEN, dict(
+            base, value=value, **{'class': cls}, key=key, where=where))
+        self._facts.notice(tid, (
+            f'control facts: {tid}: the ticket notes give the complexity '
+            f'class {value}, looser than the {cls} fleetd recorded; fleetd '
+            f'keeps {cls}. A person\'s /ticket-reject is the way to lower '
+            f'it. No pause.'))
+
+    def _facts_contradiction(self, tid, code, evidence, mode, base):
+        """One contradiction found at a watched bracket: the control hold
+        records it (edge-triggered, the flood budget, the pause by mode);
+        a new key's `fact-contradiction` note and notice go out through
+        the recorder. A `CLASS_LOOSENED` value is also marked seen for the
+        epoch, so the next spawn gives no `class-loosen-seen` for it."""
+        holds = self._control_holds
+        if holds is None:
+            self._facts_bracket_count('no_holds')
+            return
+        with self._facts_bracket_lock:
+            result = holds.record(tid, code, evidence, mode=mode or None)
+        self._facts_bracket_count(f"{code.lower()}_{result['status']}")
+        if code == self._control_hold_mod.CLASS_LOOSENED and result['key']:
+            self._facts.loosen_seen_mark(tid, base['epoch'], result['key'])
+        if result.get('note'):
+            ext = dict(result['note'])
+            ext.update(epoch=base['epoch'], generation=base['generation'],
+                       step=base['step'])
+            self._facts.note(tid, self._facts_mod.TOPIC_CONTRADICTION, ext)
+        if result.get('notice'):
+            self._facts.notice(tid, result['notice'])
 
     def _facts_aux_reaped(self, tid, entry):
         """Slice 4b: an aux worker's reap moves `reap_seq`, the process
@@ -5422,6 +6448,9 @@ class Supervisor:
             self._facts.release(tid)
         except Exception as exc:  # noqa: BLE001
             self._facts_say('release', tid or '-', exc)
+        # Slice 4c-B: the bracket checks run after the release step (a
+        # class reset first); the class half only after a good ledger read.
+        self._facts_bracket_pass(tid)
 
     def _facts_gate(self, tid, rule, exit_code, log_file, position):
         """Record a gate run; for a passing gate return fleetd's own answer
@@ -5582,6 +6611,26 @@ class Supervisor:
         except Exception as exc:  # noqa: BLE001
             self._facts_say('terminal', tid, exc)
 
+    def _control_hold_health(self):
+        """`GET /health` `control_facts.holds` (slice 4c-C):
+        `ControlHolds.health()`, the `unwatched_lines` count and the
+        bracket counts of slice 4c-B, and the tickets with a put-off job.
+        None with the flag off or no hold module."""
+        holds = self._control_holds
+        if holds is None:
+            return None
+        # Lock order: the state lock, then the bracket lock (review of
+        # #1004: the job table was read with neither).
+        with self._state_lock:
+            with self._facts_bracket_lock:
+                block = holds.health()
+                brackets = self._facts_bracket_health()
+            block['deferred'] = sorted(self._control_hold_redrive)
+            block['resume_failed'] = sorted(self._control_hold_retry_at)
+        block['unwatched_lines'] = brackets.get('unwatched_lines', 0)
+        block['brackets'] = brackets
+        return block
+
     def control_facts_notices(self):
         """Post the recorder's ticket notices (a rule mismatch). Called
         once per cycle from the main loop, outside the supervisor lock:
@@ -5609,11 +6658,28 @@ class Supervisor:
             block['gate_retries'] = sorted(self._facts_gate_retry)
             # Merges waiting for fleetd to verify their pull request (M3).
             block['deferred_merges'] = sorted(self._merge_deferred)
+            holds = self._control_hold_health()
+            if holds is not None:
+                block['holds'] = holds
             self._health_state['control_facts'] = block
-            path = _control_state.path('facts-status', str(self._state_dir))
-            _worker_file.write_atomic_path(
-                path, json.dumps({'pid': os.getpid(), **health},
-                                 sort_keys=True) + '\n', mode=0o644)
+            status = {'pid': os.getpid(), **health}
+            if holds is not None:
+                # The dashboard's line (`fleet_control_hold_line`): ticket
+                # ids, codes and seconds only.
+                status['control_holds'] = [
+                    {'tid': h['tid'], 'code': h['code'],
+                     'remaining_secs': h['remaining_secs']}
+                    for h in holds['held'][:CONTROL_HOLD_STATUS_MAX]]
+                status['control_holds_total'] = len(holds['held'])
+            # Written only when it changed (review of #1004: the hold pass
+            # and `_sync_health` both call this in one cycle).
+            text = json.dumps(status, sort_keys=True) + '\n'
+            if text != self._facts_status_last:
+                path = _control_state.path('facts-status',
+                                           str(self._state_dir))
+                if _worker_file.write_atomic_path(path, text,
+                                                  mode=0o644).ok:
+                    self._facts_status_last = text
         except Exception:  # noqa: BLE001 - a health row, never a crash
             pass
 
@@ -6114,6 +7180,20 @@ class Supervisor:
                 job = self._log_hold_derive_locked(tid, queued)
                 if job is None:
                     return True
+            if tid in self._control_hold_redrive:
+                # A job a control hold put off is still to run: the ticket
+                # is busy with it, as with a live worker. The log hold's
+                # job is handed over by the control hold's rule (it
+                # replaces only a reconcile; review of #1004, round 3).
+                self._control_hold_defer_locked(tid, job)
+                return True
+            ctl_held = self._control_held_locked(tid)
+            if job[0] == 'reconcile' and ctl_held:
+                # Under a control hold too (slice 4c): the control hold
+                # takes the job over and runs it when its pause ends.
+                self._control_hold_say_once_locked(tid, ctl_held)
+                self._control_hold_defer_locked(tid, job)
+                return True
             if job[0] in ('reap', 'replay'):
                 if job[0] == 'reap':
                     generation = job[1].get('generation', generation)
@@ -6128,6 +7208,10 @@ class Supervisor:
                     reconcile = self._replay_held_reap_locked(
                         tid, {'generation': generation}, job[2], job[3],
                         advance=False)
+                if reconcile is _CONTROL_HELD:
+                    # The replay found a control hold (slice 4c): its job
+                    # is the control hold's now; the log hold's is done.
+                    reconcile = False
                 if reconcile and tid in queued:
                     # Already taken up (a start-up reconcile after a
                     # restart): the notice was sent above, and the
@@ -6185,12 +7269,20 @@ class Supervisor:
         return None
 
     def _replay_held_reap_locked(self, tid, entry, exit_code, exit_type,
-                                 advance=True):
-        """The second half of a reap that found the log unreadable: the
-        terminal check and the step it leads to, exactly as
-        `_reap_children_locked` does them. True when the caller must run
-        the scoped reconcile (a whole-ticket worker over a log that is not
-        terminal)."""
+                                 advance=True, bracket=True):
+        """The second half of a reap that found the log unreadable (or
+        the ticket under a control hold, slice 4c-C): the terminal check
+        and the step it leads to, exactly as `_reap_children_locked` does
+        them. True when the caller must run the scoped reconcile (a
+        whole-ticket worker over a log that is not terminal). Flag on: the
+        bracket check the reap put off (slice 4c-B, once per generation);
+        watched only when this process spawned the worker. `bracket`
+        False: the reap ran the bracket check already. Flag on, before the
+        step: the release step, and when the ticket is under a control
+        hold now (its own bracket check may have set it) the job goes to
+        the hold and `_CONTROL_HELD` is returned; nothing else runs."""
+        if bracket and not entry.get(BRACKET_DONE):
+            self._facts_bracket_reaped(tid, entry)
         generation = entry.get('generation', 0)
         terminal = _log_reached_terminal(str(self._state_dir), tid)
         skip_127 = (exit_type == 'exit' and exit_code == 127)
@@ -6198,6 +7290,7 @@ class Supervisor:
             _update_exit_record_action(
                 str(self._state_dir), tid, generation, 'terminal',
                 terminal=True)
+            self._control_hold_forget_spawn(tid)
             return False
         if skip_127:
             _update_exit_record_action(
@@ -6209,6 +7302,17 @@ class Supervisor:
                 str(self._state_dir), tid, generation,
                 f'skipped: circuit-breaker ({self._circuit_breaker_reason})')
             return False
+        ctl_held = self._control_hold_now_locked(tid)
+        if ctl_held:
+            _update_exit_record_action(
+                str(self._state_dir), tid, generation,
+                f'control-held: {ctl_held}')
+            self._control_hold_say_once_locked(tid, ctl_held)
+            self._control_hold_defer_locked(
+                tid, ('reap', dict(entry, **{BRACKET_DONE: True}), exit_code,
+                      exit_type) if advance
+                else ('replay', generation, exit_code, exit_type))
+            return _CONTROL_HELD
         _update_exit_record_action(
             str(self._state_dir), tid, generation, 'reconcile-pending')
         if (advance and entry.get('phase', '')
@@ -6697,8 +7801,15 @@ class Supervisor:
                     # terminal check and the next step wait for the log
                     # (`_log_hold_pass` takes them up).
                     log_held = self._log_hold_reason_locked(tid)
-                    terminal = (False if log_held else _log_reached_terminal(
-                        str(self._state_dir), tid))
+                    # A control hold (slice 4c-C, flag on only) puts off the
+                    # same half: the terminal check and the next step run
+                    # when the pause ends. The log is readable, so the
+                    # bracket check still runs now.
+                    ctl_held = ('' if log_held
+                                else self._control_held_locked(tid))
+                    terminal = (False if log_held or ctl_held
+                                else _log_reached_terminal(
+                                    str(self._state_dir), tid))
                     skip_127 = (exit_type == 'exit' and exit_code == 127)
                     action = 'terminal' if terminal else None
                     suppressed = 'exec-failure (exit 127)' if skip_127 else None
@@ -6710,6 +7821,8 @@ class Supervisor:
                         action = f'skipped: circuit-breaker ({self._circuit_breaker_reason})'
                     if log_held:
                         action = f'held: {_log_hold_mod.CODE} ({log_held})'
+                    elif ctl_held:
+                        action = f'control-held: {ctl_held}'
 
                     hook_capture = _read_hook_capture(str(self._state_dir), tid, generation)
                     phase = entry.get('phase', '')
@@ -6746,7 +7859,8 @@ class Supervisor:
                     _sweep_stale_generation_files(str(self._state_dir), tid, generation, phase=phase)
                     self._board_exit_note(tid)
                     if phase and not entry.get('aux'):
-                        self._facts_reaped(tid, entry)
+                        self._facts_reaped(tid, entry,
+                                           bracket=not log_held)
                     elif entry.get('aux'):
                         self._facts_aux_reaped(tid, entry)
 
@@ -6755,9 +7869,33 @@ class Supervisor:
                         f"fleetd[{os.getpid()}]: worker {tid} (pid {pid}) "
                         f"exited ({exit_type}, code={exit_code})"
                     )
+                    if terminal:
+                        self._control_hold_forget_spawn(tid)
+                    if (not log_held and not ctl_held and not terminal
+                            and not skip_127
+                            and not self._circuit_breaker_tripped):
+                        # `_facts_reaped` above only queued this reap's
+                        # bracket check; the release step runs it now, so a
+                        # contradiction in the worker's own bracket holds
+                        # this reap's next step, terminal decision and
+                        # post-dispatch work too (review of #1004, A2/D1).
+                        # Flag off: '' and nothing run.
+                        ctl_held = self._control_hold_now_locked(tid)
+                        if ctl_held:
+                            _update_exit_record_action(
+                                str(self._state_dir), tid, generation,
+                                f'control-held: {ctl_held}')
                     if log_held:
                         self._log_hold_defer_locked(
                             tid, ('reap', dict(entry), exit_code, exit_type))
+                    elif ctl_held:
+                        # The bracket check ran above (the log was
+                        # readable): marked, so a hand-off to the log hold
+                        # does not run it again (review of #1004, C2).
+                        self._control_hold_say_once_locked(tid, ctl_held)
+                        self._control_hold_defer_locked(
+                            tid, ('reap', dict(entry, **{BRACKET_DONE: True}),
+                                  exit_code, exit_type))
                     elif not terminal and not skip_127 and not self._circuit_breaker_tripped:
                         # A phase-dispatch worker's own step transition is
                         # decided by next_step (task 10.1.9), never by the
@@ -6866,6 +8004,20 @@ class Supervisor:
             log_held = self._log_hold_reason_locked(tid)
             if log_held:
                 self._log_hold_say_once_locked(tid, log_held)
+                continue
+            # A control hold (slice 4c-C, flag on only) holds it the same
+            # way: the entry stays until the pause ends.
+            ctl_held = self._control_held_locked(tid)
+            if ctl_held:
+                self._control_hold_say_once_locked(tid, ctl_held)
+                continue
+            # A job a control hold put off is still to run (its resume
+            # failed and is tried again, or the pause ended this cycle):
+            # the entry waits for it. Dispatching first would let the
+            # job's later run replay an older step's reap over a ticket
+            # that moved on (review of #1004, R2-1). Flag off: no jobs.
+            if tid in self._control_hold_redrive:
+                self._control_hold_say_once_locked(tid, None)
                 continue
 
             # Skip entries whose ticket already reached a terminal state.
@@ -7220,6 +8372,24 @@ class Supervisor:
         # Slice 4b: a person's release is taken in before a bash gate or a
         # worker reads the facts file (nothing with the flag off).
         self._facts_release(tid)
+        # Slice 4c-C: the release step ran the waiting bracket checks; a
+        # contradiction they found holds the ticket before anything runs.
+        # A queued ticket keeps its entry (the queue pass asks again); a
+        # reap-driven step is taken up when the pause ends.
+        ctl_held = self._control_held_locked(tid)
+        if ctl_held:
+            self._control_hold_say_once_locked(tid, ctl_held)
+            if tid not in {e['tid']
+                           for e in _read_queue_entries(self._state_dir)}:
+                # The step itself, dispatched when the pause ends (review
+                # of #1004, R2-2); a reconcile after a restart.
+                self._control_hold_defer_locked(tid, (
+                    'step', table, {
+                        'step_id': step_id, 'log_file': log_file,
+                        'hb_log_file': hb_log_file, 'env_file': env_file,
+                        'reason': reason, 'step_from': step_from,
+                        'sequence_index': sequence_index}))
+            return False
 
         if step_id == _phase_mod.PR_ITERATE:
             try:
@@ -7765,19 +8935,41 @@ class Supervisor:
 
     def _act_on_next_step_locked(self, tid, decision, table, log_file,
                                  hb_log_file, env_file, reason, counters,
-                                 step_from=''):
+                                 step_from='', finalized=None):
         """Act on one `phase_dispatch.next_step` decision (task 10.1.9).
 
         `counters` is passed through unchanged, never re-derived: a
         synchronous bash-gate/retro-check decision writes no new
         loop-relevant log line of its own, so the caller's count — already
         current as of the phase that just finished — still is.
+
+        `finalized` (a list, a put-off decision's run only): True is
+        appended once `finalize_terminal` returned, so an error after it
+        does not keep the job for a second finalize.
         """
         # The decision was made from the log. When the log cannot be read
         # now, it may have been made from "no lines": act on nothing, and
         # let the reconcile take the ticket up when the log is back.
         if self._log_hold_reason_locked(tid):
             self._log_hold_defer_locked(tid)
+            return False
+        # Under a control hold (slice 4c-C) nothing is acted on either.
+        # The decision itself is put off and acted on when the pause ends
+        # (review of #1004, R2-2: a reconcile in its place would spawn a
+        # finished step again and never finalize a terminal one). A queued
+        # ticket keeps the decision too: its queue entry waits in the queue
+        # pass until the job has run (R2-1), and is spent when the job
+        # starts a worker (R3-1). After a restart the job reads back as a
+        # reconcile.
+        ctl_held = self._control_held_locked(tid)
+        if ctl_held:
+            self._control_hold_say_once_locked(tid, ctl_held)
+            if decision is None:
+                self._control_hold_defer_locked(tid)
+            else:
+                self._control_hold_defer_locked(tid, (
+                    'next', decision, table, log_file, hb_log_file,
+                    env_file, reason, counters, step_from))
             return False
         if decision.kind == _phase_mod.NEXT_TERMINAL:
             if not self._transition_allowed_locked(
@@ -7786,7 +8978,10 @@ class Supervisor:
             _orchestration_mod.finalize_terminal(
                 table, tid, decision.exit_code, decision.gate_stop_code,
                 log_file, already_logged=decision.already_logged)
+            if finalized is not None:
+                finalized.append(True)
             self._facts_terminal(tid, decision.exit_code)
+            self._control_hold_forget_spawn(tid)
             _notify_gate_stop(
                 self._fleet_lib_dir, self._state_dir, tid,
                 decision.gate_stop_code, decision.detail)
@@ -8333,6 +9528,11 @@ class Supervisor:
         it has post-dispatch work open or in flight."""
         if self._children.get(tid) is not None:
             return self.MERGE_DEFER_WORKER_BUSY
+        ctl_held = self._control_held_locked(tid)
+        if ctl_held:
+            # Review of #1004, C1: no step of a paused ticket runs, the
+            # merge included; it waits for the pause to end.
+            return f'the ticket is under a control hold ({ctl_held})'
         if tid in self._offlock_busy:
             return 'post-dispatch work is in flight'
         if (_post_dispatch_mod is not None and _post_dispatch_mod.open_for(
@@ -9606,19 +10806,31 @@ class Supervisor:
         # would corrupt the very thing this offset exists to give
         # `_advance_phase_dispatch_locked` (task 10.1.9) — this phase's own
         # lines, scoped away from an earlier attempt's.
+        # Flag on (slice 4c-B): the offset and the hash of the lines before
+        # it in one pass, and the class at the spawn; off: as before.
+        # The bracket's own offset (newline-terminated lines only) is kept
+        # with the bracket, apart from `log_line_offset`, which stays
+        # `_count_log_lines`'s for `classify_phase` (review of #1004, C3).
+        bracket = self._facts_bracket_prefix(tid, log_file)
         log_line_offset = _count_log_lines(log_file)
         # Slice 4b (review of #1002, S3): the facts file holds the plan id
         # the worker's implement gate compares with before the fork.
         prepared = self._facts_prepare(tid, step_id,
                                        kwargs.get('sequence_index'),
                                        generation)
-        pid, session_id, spawn = spawn_phase_worker(
-            tid, step_id, generation, str(self._state_dir), log_file,
-            table=table, reason=reason,
-            claude_bin=kwargs.pop('claude_bin', self._claude_bin),
-            claude_cmd=kwargs.pop('claude_cmd', self._claude_cmd),
-            **kwargs,
-        )
+        try:
+            pid, session_id, spawn = spawn_phase_worker(
+                tid, step_id, generation, str(self._state_dir), log_file,
+                table=table, reason=reason,
+                claude_bin=kwargs.pop('claude_bin', self._claude_bin),
+                claude_cmd=kwargs.pop('claude_cmd', self._claude_cmd),
+                **kwargs,
+            )
+        except Exception:
+            # No worker started: the bracket the preparation opened closes
+            # again (round 2 of the slice 4b review). Flag off: nothing.
+            self._facts_spawn_failed(tid)
+            raise
         self._children.add(
             tid=tid, pid=pid, generation=generation, reason=reason,
             adopted=False, phase=spawn.phase, session_id=session_id,
@@ -9629,6 +10841,9 @@ class Supervisor:
         )
         self._facts_spawned(tid, step_id, kwargs.get('sequence_index'),
                             generation, snap=prepared)
+        self._facts_watch_open(tid, generation, step_id,
+                               kwargs.get('sequence_index') or 0,
+                               log_file, bracket)
         return pid, session_id, spawn
 
     def emit_phase_liveness_heartbeats(self):
@@ -10230,8 +11445,13 @@ class Supervisor:
             # A log that cannot be read releases nothing and probes
             # nothing: the gate would be asked about an empty log.
             with self._state_lock:
-                log_held = self._log_hold_reason_locked(tid)
+                log_held = (self._log_hold_reason_locked(tid)
+                            or self._control_held_locked(tid)
+                            or tid in self._control_hold_redrive)
             if log_held:
+                # A control hold (slice 4c-C) releases nothing either, nor
+                # does a ticket whose put-off job is still to run: the job
+                # acts on the ticket first (review of #1004, round 3).
                 continue
             try:
                 decision = _gate_hold_mod.reconcile_hold(
@@ -10752,6 +11972,8 @@ class Supervisor:
                 _worker_file.dir_pass_begin()
                 # 0. Logs fleetd cannot read hold their tickets (log_hold.py).
                 self._log_hold_pass()
+                # 0b. Control holds (flag on only; off: returns at once).
+                self._control_hold_pass()
                 # 1. Reap any exited children (always, even in observe mode).
                 self._reap_children()
 

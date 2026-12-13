@@ -95,13 +95,43 @@ TOPIC_APPROVAL_IGNORED = 'approval-not-watched'
 TOPIC_REJECT_IGNORED = 'reject-not-counted'
 TOPIC_LINE = cl.TOPIC              # slice 7: fleetd's own deciding lines
 TOPIC_LINES_START = 'fleetd-lines-start'   # slice 7: from when it records
+# Slice 4c (design D6): a contradiction found at a watched bracket and the
+# hourly summary of the ones past the budget (`control_hold`), a bracket
+# whose log was rewritten before its offset, the gate and mode lines of an
+# unwatched bracket, and a looser class seen where it is no contradiction.
+TOPIC_CONTRADICTION = 'fact-contradiction'
+TOPIC_CONTRADICTION_SUMMARY = 'fact-contradiction-summary'
+TOPIC_LOG_REWRITTEN = 'log-rewritten'
+TOPIC_UNWATCHED_LINES = 'unwatched-lines'
+TOPIC_CLASS_LOOSEN_SEEN = 'class-loosen-seen'
 NOTE_TOPICS = (TOPIC, TOPIC_TERMINAL, TOPIC_RULE_MISMATCH,
                TOPIC_PLAN_UNREADABLE, TOPIC_GAP, TOPIC_FILE_MISSING,
                TOPIC_LINE, TOPIC_LINES_START, TOPIC_APPROVAL_OBSERVED,
                TOPIC_APPROVAL_BASELINE, TOPIC_APPROVAL_CLEARED,
                TOPIC_BRANCH_CHANGED, TOPIC_PR_CHECK, TOPIC_QUESTION_RELEASE,
                TOPIC_CLASS_RESET, TOPIC_REAP_MARK, TOPIC_APPROVAL_DURING_RUN,
-               TOPIC_APPROVAL_IGNORED, TOPIC_REJECT_IGNORED)
+               TOPIC_APPROVAL_IGNORED, TOPIC_REJECT_IGNORED,
+               TOPIC_CONTRADICTION, TOPIC_CONTRADICTION_SUMMARY,
+               TOPIC_LOG_REWRITTEN, TOPIC_UNWATCHED_LINES,
+               TOPIC_CLASS_LOOSEN_SEEN)
+# The codes of `control_hold.CODES` (a test holds the two equal; this
+# module does not import control_hold).
+CONTRADICTION_CODES = ('MODE_LOOSENED', 'GATE_LINE_FORGED', 'PR_UNKNOWN',
+                       'CLASS_LOOSENED')
+# Why a bracket was unwatched (`unwatched-lines`).
+UNWATCHED_WHY = ('adopted', 'not-spawned-here', 'no-offset',
+                 'log-rewritten')
+# Why a bracket's log no longer matched its spawn (`log-rewritten`).
+REWRITTEN_WHY = ('mismatch', 'shorter', 'refused')
+# Where a looser class was seen (`class-loosen-seen`).
+# `spawn-unknown` (review of #1004): a watched reap whose class at the
+# spawn could not be read, so "first seen at this bracket" cannot be told.
+LOOSEN_WHERE = ('spawn', 'appraise-reap', 'unwatched-reap', 'spawn-looser',
+                'spawn-unknown')
+EVIDENCE_FIELDS_MAX = 8           # fields of one evidence tuple
+EVIDENCE_FIELD_LIMIT = 256        # characters of one evidence field
+NOTE_KEYS_MAX = 100               # keys listed in one note
+PR_CONTRADICTIONS_MAX = 256       # PR_UNKNOWN finds waiting (slice 4c-C)
 # How a release or a class reset was made: a person's terminal decision in
 # the ledger, or a change of a person-written manifest field seen between
 # brackets (design D3 "Manifest path").
@@ -120,6 +150,12 @@ ANSWER_REJECT = 'reject'
 # `last_reject`.
 FIELD_APPROVE = 'approve'
 FIELD_REJECT = 'reject'
+# The manifest stages at or before the entry gate (workflow.json). A
+# rejection's decision may carry, in `ext.stage`, the stage reject.sh read
+# before `flow.sh human-reject` moved the ticket to Todo (review of #1002,
+# round 2, R2-1); a decision without it is judged as before.
+STAGES_BEFORE_GATE = ('Backlog', 'Todo', 'Approve')
+_STAGE = re.compile(r'[A-Za-z]{1,32}\Z')
 # Why the approval in the facts went to `none` (an `approval-cleared` note).
 CLEAR_MISMATCH = 'mismatch'
 CLEAR_MANIFEST = 'manifest-cleared'
@@ -215,6 +251,9 @@ PR_JSON_FIELDS = 'headRefName,baseRefName,state,isCrossRepository'
 PR_READS_PER_HOUR = 16            # reads per ticket in any rolling hour
 PR_BACKOFF_PAIRS = 8              # pairs per ticket kept in back-off
 PR_PASS_BUDGET_SECS = 30.0        # time for all reads of one drain pass
+# A person decision whose judging raises this many times is not judged
+# again: one notice, one log line (round 2 of the slice 4b review).
+JUDGE_TRIES = 5
 # Steps at or before the entry gate: a spawn there checks no plan approval.
 BEFORE_GATE = ('STEP_1', 'STEP_1_5', 'STEP_2', 'STEP_2_2', 'STEP_2_5',
                'STEP_3', 'STEP_3_5')
@@ -1224,12 +1263,120 @@ def decision_seq_ext_ok(ext):
             and _ticket_epoch_ok(ext) and _int_ok(ext['decision_seq']))
 
 
+def _step_ok(value):
+    """A bracket's step (a step id, '' when unknown)."""
+    return isinstance(value, str) and (value == '' or bool(
+        _POSITION.match(value)))
+
+
+def _keys_list_ok(value, limit=NOTE_KEYS_MAX):
+    return (isinstance(value, list) and len(value) <= limit
+            and all(isinstance(k, str) and _HEX64.match(k) for k in value))
+
+
+def contradiction_ext_ok(ext):
+    """A `fact-contradiction` note (slice 4c, D6): `control_hold.record`'s
+    note value (ticket, code, key, evidence, paused, mode) with the epoch,
+    the worker's generation and the bracket's step."""
+    return (isinstance(ext, dict)
+            and _ext_keys_ok(ext, ('ticket', 'epoch', 'generation', 'step',
+                                   'code', 'key', 'evidence', 'paused',
+                                   'mode'))
+            and _ticket_epoch_ok(ext) and _step_ok(ext['step'])
+            and ext['code'] in CONTRADICTION_CODES
+            and isinstance(ext['key'], str)
+            and _HEX64.match(ext['key']) is not None
+            and isinstance(ext['evidence'], list)
+            and 0 < len(ext['evidence']) <= EVIDENCE_FIELDS_MAX
+            and all(isinstance(f, str) and len(f) <= EVIDENCE_FIELD_LIMIT
+                    for f in ext['evidence'])
+            and isinstance(ext['paused'], bool)
+            and (ext['mode'] is None or isinstance(ext['mode'], str)
+                 and len(ext['mode']) <= 32))
+
+
+def _class_contradiction(ext):
+    """A well-formed `fact-contradiction` note of code `CLASS_LOOSENED`."""
+    return contradiction_ext_ok(ext) and ext['code'] == 'CLASS_LOOSENED'
+
+
+def contradiction_summary_ext_ok(ext):
+    """A `fact-contradiction-summary` note (slice 4c): the keys of one code
+    past the hourly budget, counted (`control_hold.run_pass`)."""
+    return (isinstance(ext, dict)
+            and _ext_keys_ok(ext, ('ticket', 'code', 'count', 'keys',
+                                   'window_secs'), ('epoch', 'generation'))
+            and isinstance(ext['ticket'], str)
+            and _TICKET.match(ext['ticket']) is not None
+            and _int_ok(ext.get('epoch'), True)
+            and _int_ok(ext.get('generation'), True)
+            and ext['code'] in CONTRADICTION_CODES
+            and _int_ok(ext['count']) and _int_ok(ext['window_secs'])
+            and _keys_list_ok(ext['keys']))
+
+
+def log_rewritten_ext_ok(ext):
+    """A `log-rewritten` note (slice 4c, revision 9 S2): the first `offset`
+    lines of the log no longer hash as at the spawn, or the log is now
+    shorter; the bracket is unwatched."""
+    return (isinstance(ext, dict)
+            and _ext_keys_ok(ext, ('ticket', 'epoch', 'generation', 'step',
+                                   'offset', 'why'))
+            and _ticket_epoch_ok(ext) and _step_ok(ext['step'])
+            and _int_ok(ext['offset']) and ext['why'] in REWRITTEN_WHY)
+
+
+def unwatched_lines_ext_ok(ext):
+    """An `unwatched-lines` note (slice 4c, D6): the evidence keys of the
+    gate and mode lines of one unwatched bracket that a watched bracket
+    would have reported; `count` is every one, `keys` at most
+    NOTE_KEYS_MAX of them as `{code, key}`."""
+    return (isinstance(ext, dict)
+            and _ext_keys_ok(ext, ('ticket', 'epoch', 'generation', 'step',
+                                   'why', 'count', 'keys'))
+            and _ticket_epoch_ok(ext) and _step_ok(ext['step'])
+            and ext['why'] in UNWATCHED_WHY and _int_ok(ext['count'])
+            and isinstance(ext['keys'], list)
+            and len(ext['keys']) <= NOTE_KEYS_MAX
+            and all(isinstance(k, dict) and set(k) == {'code', 'key'}
+                    and k['code'] in CONTRADICTION_CODES
+                    and isinstance(k['key'], str)
+                    and _HEX64.match(k['key']) is not None
+                    for k in ext['keys']))
+
+
+def class_loosen_seen_ext_ok(ext):
+    """A `class-loosen-seen` note (slice 4c, D6): a `## Complexity` value
+    looser than the control class, seen where it is no contradiction. The
+    class fact does not change."""
+    return (isinstance(ext, dict)
+            and _ext_keys_ok(ext, ('ticket', 'epoch', 'generation', 'step',
+                                   'value', 'class', 'key', 'where'))
+            and _ticket_epoch_ok(ext) and _step_ok(ext['step'])
+            and ext['value'] in CLASSES and ext['class'] in CLASSES
+            and isinstance(ext['key'], str)
+            and _HEX64.match(ext['key']) is not None
+            and ext['where'] in LOOSEN_WHERE)
+
+
+# The ext check of every topic a caller may record through
+# `Recorder.note` (slice 4c).
+NOTE_CHECKS = {
+    TOPIC_CONTRADICTION: contradiction_ext_ok,
+    TOPIC_CONTRADICTION_SUMMARY: contradiction_summary_ext_ok,
+    TOPIC_LOG_REWRITTEN: log_rewritten_ext_ok,
+    TOPIC_UNWATCHED_LINES: unwatched_lines_ext_ok,
+    TOPIC_CLASS_LOOSEN_SEEN: class_loosen_seen_ext_ok,
+}
+
+
 def person_decision(record):
-    """`(tid, answer, prefixes)` of a person's terminal decision that the
-    release rules read (type `plan-approval`, channel `terminal`, answer
-    `approve` or `reject`), else None. `prefixes` is the decision's
+    """`(tid, answer, prefixes, stage)` of a person's terminal decision
+    that the release rules read (type `plan-approval`, channel `terminal`,
+    answer `approve` or `reject`), else None. `prefixes` is the decision's
     `ext.questions` (a decision without it, such as one slice 3's
-    approve.sh wrote, releases no key)."""
+    approve.sh wrote, releases no key). `stage` is a rejection's
+    `ext.stage` (the stage reject.sh read before the reject), else None."""
     if (not isinstance(record, dict) or record.get('kind') != 'decision'
             or record.get('type') != DECISION_TYPE
             or record.get('channel') != dc.TERMINAL_CHANNEL
@@ -1240,7 +1387,12 @@ def person_decision(record):
     if not isinstance(tid, str) or not _TICKET.match(tid):
         return None
     ext = record.get('ext') if isinstance(record.get('ext'), dict) else {}
-    return tid, record['answer'], parse_prefixes(ext.get('questions') or [])
+    stage = ext.get('stage')
+    if (record['answer'] != ANSWER_REJECT or not isinstance(stage, str)
+            or not _STAGE.match(stage)):
+        stage = None
+    return (tid, record['answer'], parse_prefixes(ext.get('questions') or []),
+            stage)
 
 
 def ticket_dir(tid, repos_root):
@@ -1415,6 +1567,9 @@ class TicketFacts:
         # Keys a `question-release` note named before their fact note was
         # read (a rebuild only).
         self.released_early = set()
+        # Slice 4c: the evidence keys of the `class-loosen-seen` notes of
+        # this epoch (one note and one notice per key).
+        self.loosen_seen = set()
         # The approval the last passing gate rested on, as fleetd saw it:
         # (`policy`|`human`|`human-observed`|`none`, content id or None).
         # None until a gate passed under this fleetd or a baseline found
@@ -1483,7 +1638,7 @@ class FactsIndex:
         self.done_seq = {}         # tid -> seq of the latest `done` note
         self.reap_marks = {}       # tid -> (note seq, reap_seq)
         self.applied = {}          # tid -> decision seqs a note acted on
-        self.decisions = []        # [(seq, tid, answer, prefixes)]
+        self.decisions = []        # [(seq, tid, answer, prefixes, stage)]
 
     def ticket(self, tid):
         if tid not in self.tickets:
@@ -1583,6 +1738,20 @@ class FactsIndex:
                 if pr_check_ext_ok(ext):
                     self.apply_pr_check(ext)
                 else:
+                    self.skipped += 1
+            elif topic == TOPIC_CLASS_LOOSEN_SEEN:
+                if class_loosen_seen_ext_ok(ext):
+                    self.apply_loosen_seen(ext)
+                else:
+                    self.skipped += 1
+            elif topic == TOPIC_CONTRADICTION and _class_contradiction(ext):
+                # A CLASS_LOOSENED value counts as seen in its epoch too
+                # (review of #1004): no later `class-loosen-seen` for it.
+                self.apply_loosen_seen(ext)
+            elif topic in NOTE_CHECKS:
+                # Slice 4c: recorded for the operator (health, the record);
+                # nothing is rebuilt from them.
+                if not NOTE_CHECKS[topic](ext):
                     self.skipped += 1
             elif topic == TOPIC_LINES_START:
                 at = ext.get('at') if isinstance(ext, dict) else None
@@ -1727,6 +1896,13 @@ class FactsIndex:
                 # threads queue them); applied when it comes.
                 facts.released_early.add(key)
 
+    def apply_loosen_seen(self, ext):
+        """A `class-loosen-seen` note of the ticket's current epoch: its
+        key is not noticed again in the epoch."""
+        facts = self.ticket(ext['ticket'])
+        if facts.epoch == ext['epoch']:
+            facts.loosen_seen.add(ext['key'])
+
     def apply_class_reset(self, ext):
         """A `class-reset` note (D3a, F18e): the class and its first-gate
         mark are cleared; the next class note sets the class as it is."""
@@ -1759,7 +1935,7 @@ class FactsIndex:
         anchor = max(self.spawn_seq.get(tid, -1), self.done_seq.get(tid, -1))
         want = ANSWER_REJECT if field == FIELD_REJECT else ANSWER_APPROVE
         return any(seq > anchor and t == tid and answer == want
-                   for seq, t, answer, _p in self.decisions)
+                   for seq, t, answer, _p, _s in self.decisions)
 
     def apply_branch_changed(self, ext):
         """A `branch-changed` note: the later record is kept (at most
@@ -1955,6 +2131,10 @@ class Recorder:
         # not race fleetd's own notices on the ticket's Slack thread file.
         self._notices = collections.deque()
         self._noticed = set()
+        # Slice 4c-C: pull requests fleetd's own read found to be another
+        # branch's (`PR_UNKNOWN`), for the main thread's control hold pass
+        # (`take_pr_contradictions`). Capped; more are counted.
+        self._pr_contradictions = collections.deque()
         # ensure_file bumps a ticket's number; a `forget` queued before the
         # latest ensure_file does nothing (the file must exist before the
         # next preamble, D7).
@@ -2017,11 +2197,20 @@ class Recorder:
         self._reap_pending = set()  # reaped while the head could not be read
         self._unclassified = []    # decisions not yet judged (after a start)
         self._decided = {}         # tid -> {field: True} since the spawn
+        # tid -> (decided, between) as they were before the last
+        # `bracket_open`, kept until the spawn or reap so a failed fork
+        # can put them back (`spawn_failed`).
+        self._opened = {}
         self._during = {}          # tid -> decision seqs seen during a run
+        self._judge_failed = {}    # decision seq -> times its judging raised
         self._snap = {}            # tid -> the last manifest snapshot
         self._pgid = {}            # tid -> process group of the last worker
         self._start_head = None    # the ledger's highest seq at the first read
         self._own_seqs = set()     # seqs this process appended, not yet read
+        # Slice 4c: whether the last release step read the ledger to its
+        # head (design D3a "Order": the class comparison waits for a pass
+        # whose read was good).
+        self.release_read_ok = False
 
     # ── lifecycle ──
 
@@ -2079,11 +2268,86 @@ class Recorder:
         except Exception:  # noqa: BLE001
             return None
 
+    def note(self, tid, topic, ext):
+        """Record one note of a slice 4c topic (`NOTE_CHECKS`) for `tid`,
+        in order after the boundaries submitted before it. False (nothing
+        queued) for an unknown topic or an `ext` that fails its check.
+        Main thread; never raises."""
+        try:
+            check = NOTE_CHECKS.get(topic)
+            if (check is None or not isinstance(ext, dict)
+                    or ext.get('ticket') != tid or not check(ext)):
+                self.counts['notes_refused'] += 1
+                return False
+            self._submit({'k': 'note', 'tid': tid, 'topic': topic,
+                          'ext': dict(ext)})
+            return True
+        except Exception as exc:  # noqa: BLE001
+            self._log(f'{topic} note for {tid} not queued '
+                      f'({type(exc).__name__}: {exc})')
+            return False
+
+    def notice(self, tid, text):
+        """One ticket notice for the main thread to post
+        (`take_notices`)."""
+        with self._lock:
+            self._notices.append((tid, text))
+
+    def epoch_of(self, tid):
+        """The ticket's current epoch (0 for a ticket with no facts)."""
+        with self._lock:
+            facts = self.index.tickets.get(tid)
+            return facts.epoch if facts is not None else 0
+
+    def loosen_seen_mark(self, tid, epoch, key):
+        """True the first time `key` is marked for the ticket's epoch
+        `epoch` (a `class-loosen-seen` note is then due); False when it was
+        seen before or the epoch moved on."""
+        with self._lock:
+            facts = self.index.ticket(tid)
+            if facts.epoch != epoch or key in facts.loosen_seen:
+                return False
+            facts.loosen_seen.add(key)
+            return True
+
     def take_notices(self):
         """The ticket notices waiting, for the main thread to post."""
         with self._lock:
             out = list(self._notices)
             self._notices.clear()
+        return out
+
+    def pr_contradiction(self, tid, repo, number, head, epoch=None,
+                         generation=None, step='', detail=''):
+        """Slice 4c-C: one pull request whose control-side read shows a
+        head (or base) that is not the ticket's: `PR_UNKNOWN` for the
+        control hold. Queued for the main thread
+        (`take_pr_contradictions`); the hold module is not thread-safe and
+        is used there only. `epoch` None: the ticket's current epoch. At
+        most PR_CONTRADICTIONS_MAX wait; more are counted and dropped (the
+        merge block does not depend on them: the pair is settled or the
+        live read refuses it). `detail` 'base': the base, not the head, is
+        not the ticket's (the notice says so)."""
+        with self._lock:
+            if epoch is None:
+                facts = self.index.tickets.get(tid)
+                epoch = facts.epoch if facts is not None else 0
+            if len(self._pr_contradictions) >= PR_CONTRADICTIONS_MAX:
+                self.counts['pr_contradictions_over'] += 1
+                return
+            self._pr_contradictions.append({
+                'tid': tid, 'repo': str(repo), 'number': number,
+                'head': str(head or ''), 'epoch': epoch,
+                'generation': generation if _int_ok(generation) else None,
+                'step': step if isinstance(step, str)
+                and _POSITION.match(step) else '',
+                'detail': 'base' if detail == 'base' else ''})
+
+    def take_pr_contradictions(self):
+        """The `PR_UNKNOWN` pull requests waiting for the control hold."""
+        with self._lock:
+            out = list(self._pr_contradictions)
+            self._pr_contradictions.clear()
         return out
 
     def first_dispatch(self, tid, generation, obs):
@@ -2134,10 +2398,32 @@ class Recorder:
         environment): from here on a person's act is judged against this
         bracket. Main thread; never raises."""
         with self._release_lock:
-            self._decided.pop(tid, None)
+            decided = self._decided.pop(tid, None)
             snapshot = self._snap.get(tid)
+            self._opened[tid] = (decided, None if snapshot is None
+                                 else snapshot.get('between'))
             if snapshot is not None:
                 snapshot['between'] = False
+
+    def spawn_failed(self, tid):
+        """The fork after `prepare_spawn` raised: no worker started
+        (round 2 of the slice 4b review). The bracket `prepare_spawn`
+        opened closes again: the person-decision marks and the snapshot's
+        `between` from before it come back. Main thread; never raises."""
+        try:
+            with self._release_lock:
+                saved = self._opened.pop(tid, None)
+                if saved is None:
+                    return
+                decided, between = saved
+                if decided:
+                    self._decided.setdefault(tid, {}).update(decided)
+                snapshot = self._snap.get(tid)
+                if snapshot is not None and between is not None:
+                    snapshot['between'] = between
+        except Exception as exc:  # noqa: BLE001
+            self._log(f'spawn failure bookkeeping for {tid} not done '
+                      f'({type(exc).__name__}: {exc})')
 
     def bracket_closed(self, tid, generation, pgid=None):
         """An aux worker of `tid` was reaped: the same `reap_seq`, process
@@ -2182,6 +2468,8 @@ class Recorder:
         if not (isinstance(position, str) and _POSITION.match(position)
                 and _int_ok(generation)):
             return
+        with self._release_lock:
+            self._opened.pop(tid, None)
         with self._lock:
             self._running[tid] = True
             self._position[tid] = position
@@ -2210,6 +2498,7 @@ class Recorder:
             return
         head = self._head_seq()
         with self._release_lock:
+            self._opened.pop(tid, None)
             if _int_ok(pgid):
                 self._pgid[tid] = pgid
             if head is None:
@@ -2396,6 +2685,7 @@ class Recorder:
            fields seen to change between brackets).
         Every ticket whose facts changed gets its facts file rewritten.
         Returns the tickets whose facts changed."""
+        self.release_read_ok = False
         if self._worker_running is None or not self._loaded_once \
                 or self.state == 'fault':
             return set()
@@ -2403,6 +2693,7 @@ class Recorder:
         try:
             changed |= self._release_ledger()
         except Exception as exc:  # noqa: BLE001 - one pass, never a crash
+            self.release_read_ok = False
             self.counts['release_errors'] += 1
             self._log(f'release read failed ({type(exc).__name__}: {exc})')
         if tid is not None and _TICKET.match(tid or ''):
@@ -2453,6 +2744,7 @@ class Recorder:
             self._own_seqs = {q for q in self._own_seqs if q > known}
             self._known_seq = known
         found = list(pending)
+        read_ok = head is not None
         if head is not None and head > known:
             scan = lg.scan(self.root, head_seq=head, keep=lg.KEEP_TO_HEAD)
             last = known
@@ -2466,8 +2758,11 @@ class Recorder:
                     found.append((seq,) + decision)
             if scan.error is None:
                 last = max(last, head)
+            else:
+                read_ok = False
             with self._release_lock:
                 self._known_seq = max(self._known_seq, last)
+        self.release_read_ok = read_ok
         changed = set()
         for item in found:
             try:
@@ -2475,13 +2770,33 @@ class Recorder:
                     changed.add(item[1])
             except Exception as exc:  # noqa: BLE001 - kept, judged again
                 self.counts['release_errors'] += 1
-                self._log(f'decision {item[0]} of {item[1]} not judged '
-                          f'({type(exc).__name__}: {exc}); kept')
+                seq, tid = item[0], item[1]
                 with self._release_lock:
-                    self._unclassified.append(item)
+                    tries = self._judge_failed.get(seq, 0) + 1
+                    self._judge_failed[seq] = tries
+                    if tries < JUDGE_TRIES:
+                        self._unclassified.append(item)
+                if tries < JUDGE_TRIES:
+                    self._log(f'decision {seq} of {tid} not judged '
+                              f'({type(exc).__name__}: {exc}); kept')
+                    continue
+                # Given up: never judged again by this process, so it
+                # releases nothing and resets nothing (the stricter way).
+                with self._release_lock:
+                    self._judge_failed.pop(seq, None)
+                with self._lock:
+                    self.index.applied.setdefault(tid, set()).add(seq)
+                    self.counts['release_given_up'] += 1
+                    self._notices.append((tid, (
+                        f'control facts: a decision about {tid} could not be '
+                        f'judged after {JUDGE_TRIES} tries and is not '
+                        'counted; run the approve or reject script again.')))
+                self._log(f'decision {seq} of {tid} not judged after '
+                          f'{JUDGE_TRIES} tries ({type(exc).__name__}: '
+                          f'{exc}); not judged again')
         return changed
 
-    def _judge(self, seq, tid, answer, prefixes):
+    def _judge(self, seq, tid, answer, prefixes, stage=None):
         """One person decision, first seen now. Returns whether the
         ticket's facts changed."""
         with self._release_lock:
@@ -2525,7 +2840,8 @@ class Recorder:
                 self._during_note(tid, seq, epoch, gen)
             return False
         if answer == ANSWER_REJECT:
-            return self._reset_class(tid, VIA_LEDGER, seq, epoch, gen)
+            return self._reset_class(tid, VIA_LEDGER, seq, epoch, gen,
+                                     stage=stage)
         return self._release_keys(tid, prefixes, VIA_LEDGER, seq, epoch,
                                   gen)
 
@@ -2592,32 +2908,45 @@ class Recorder:
                     'keys': keys, 'via': via, 'decision_seq': seq}}))
         return bool(keys)
 
-    def _reject_plausible(self, tid):
+    def _reject_plausible(self, tid, stage=None):
         """A rejection resets the class only where `reject.sh` could have
-        made it honestly (review of #1002, S1): the manifest's stage is
-        `Todo` (human-reject moves Approve to Todo), or fleetd's last
-        position for the ticket is before the gate."""
-        try:
-            manifest = self._manifest(tid)
-        except Exception:  # noqa: BLE001
-            manifest = None
-        if isinstance(manifest, dict) and manifest.get('stage') == 'Todo':
-            return True
+        made it honestly (review of #1002, S1): the stage before the reject
+        is at or before the gate, or fleetd's last position for the ticket
+        is before the gate.
+
+        `stage` is the stage a ledger decision carries (`ext.stage`, the
+        stage reject.sh read before `flow.sh human-reject`; round 2, R2-1).
+        Without it (the manifest path, or a decision an older pipeline
+        wrote) the manifest's stage now must be `Todo`. reject.sh moves
+        every ticket to Todo first (the from-check only warns), so for a
+        ledger decision without `stage` this test restricts almost
+        nothing; only the position test does."""
+        if stage is not None:
+            if stage in STAGES_BEFORE_GATE:
+                return True
+        else:
+            try:
+                manifest = self._manifest(tid)
+            except Exception:  # noqa: BLE001
+                manifest = None
+            if (isinstance(manifest, dict)
+                    and manifest.get('stage') == 'Todo'):
+                return True
         with self._lock:
             position = self._position.get(tid)
         return (isinstance(position, str) and bool(_POSITION.match(position))
                 and _STEP_OF.match(position).group(0) in BEFORE_GATE)
 
-    def _reset_class(self, tid, via, seq, epoch, gen):
-        if not self._reject_plausible(tid):
+    def _reset_class(self, tid, via, seq, epoch, gen, stage=None):
+        if not self._reject_plausible(tid, stage):
             with self._lock:
                 if seq is not None:
                     self.index.applied.setdefault(tid, set()).add(seq)
                 self.counts['reject_not_counted'] += 1
                 self._notices.append((tid, (
                     f'control facts: a rejection of {tid} was recorded while '
-                    'the ticket was past its entry gate and not back at '
-                    'Todo; the complexity class was not reset.')))
+                    'the ticket was past its entry gate; the complexity '
+                    'class was not reset.')))
             if seq is not None:
                 self._queue_job(Job('note', tid, {
                     'topic': TOPIC_REJECT_IGNORED,
@@ -2902,6 +3231,7 @@ class Recorder:
                 'reject_not_counted': self.counts['reject_not_counted'],
                 'gate_unreleased_hold': self.counts['gate_unreleased_hold'],
                 'release_errors': self.counts['release_errors'],
+                'release_given_up': self.counts['release_given_up'],
                 'release_prefix_shared':
                     self.counts['release_prefix_shared'],
             }
@@ -3058,12 +3388,37 @@ class Recorder:
         with self._lock:
             # Facts taken in memory while the ledger could not be read
             # (a fault before the first read) are laid over what it holds.
+            # Each queued job is given the seq it will have when appended
+            # (after everything read, in queue order), so a queued
+            # `reap-mark` is judged against the queued spawns as a rebuild
+            # would (round 2 of the slice 4b review).
+            virtual = index.max_seq
             for job in self._jobs:
+                virtual += 1
                 ext = job.data.get('ext') if job.kind == 'note' else None
-                if job.data.get('topic') == TOPIC and isinstance(ext, dict):
+                if job.kind == 'spawn' and _TICKET.match(job.tid or ''):
+                    index.spawn_seq[job.tid] = virtual
+                elif (job.data.get('topic') == TOPIC_REAP_MARK
+                      and reap_mark_ext_ok(ext)):
+                    index.reap_marks[ext['ticket']] = (virtual,
+                                                       ext['reap_seq'])
+                elif (job.data.get('topic') in (TOPIC_APPROVAL_DURING_RUN,
+                                                TOPIC_APPROVAL_IGNORED,
+                                                TOPIC_REJECT_IGNORED)
+                      and decision_seq_ext_ok(ext)):
+                    index.applied.setdefault(ext['ticket'], set()).add(
+                        ext['decision_seq'])
+                elif job.data.get('topic') == TOPIC and isinstance(ext,
+                                                                   dict):
                     index.apply_fact(ext)
                 elif job.data.get('topic') == TOPIC_TERMINAL:
                     index.apply_terminal(ext)
+                elif (job.data.get('topic') == TOPIC_CLASS_LOOSEN_SEEN
+                      and class_loosen_seen_ext_ok(ext)):
+                    index.apply_loosen_seen(ext)
+                elif (job.data.get('topic') == TOPIC_CONTRADICTION
+                      and _class_contradiction(ext)):
+                    index.apply_loosen_seen(ext)
                 elif (job.data.get('topic') == TOPIC_APPROVAL_BASELINE
                       and approval_baseline_ext_ok(ext)):
                     index.apply_approval_baseline(ext)
@@ -3115,7 +3470,7 @@ class Recorder:
         head = index.max_seq
         tids = (set(index.tickets) | set(index.spawn_seq)
                 | set(index.reap_marks)
-                | {t for _s, t, _a, _p in index.decisions})
+                | {t for _s, t, _a, _p, _st in index.decisions})
         ignored = []
         with self._release_lock:
             self._known_seq = max(self._known_seq, head)
@@ -3130,11 +3485,12 @@ class Recorder:
                            if index.decided_since(tid, field)}
                 if decided:
                     self._decided.setdefault(tid, {}).update(decided)
-            for seq, tid, answer, prefixes in index.decisions:
+            for seq, tid, answer, prefixes, stage in index.decisions:
                 if seq in index.applied.get(tid, set()):
                     continue
                 if seq > self._reap_seq.get(tid, head):
-                    self._unclassified.append((seq, tid, answer, prefixes))
+                    self._unclassified.append((seq, tid, answer, prefixes,
+                                               stage))
                 elif not marked.get(tid) and seq > max(
                         index.spawn_seq.get(tid, -1),
                         index.done_seq.get(tid, -1)):
@@ -3310,11 +3666,13 @@ class Recorder:
                    'start': self._apply_start,
                    'forget': self._apply_forget,
                    'approval-cleared': self._apply_cleared,
-                   'reap-mark': self._apply_reap_mark}.get(kind)
+                   'reap-mark': self._apply_reap_mark,
+                   'note': self._apply_note}.get(kind)
         if handler is None:
             return None
         handler(tid, intent)
-        return tid
+        # A note changes no fact: no facts-file rewrite (no rev bump).
+        return None if kind == 'note' else tid
 
     def _facts(self, tid):
         with self._lock:
@@ -3324,6 +3682,15 @@ class Recorder:
         ext = intent.get('ext')
         if reap_mark_ext_ok(ext) and ext['ticket'] == tid:
             self._queue_job(Job('note', tid, {'topic': TOPIC_REAP_MARK,
+                                              'ext': dict(ext)}))
+
+    def _apply_note(self, tid, intent):
+        """A slice 4c note (`note`), checked again here."""
+        topic, ext = intent.get('topic'), intent.get('ext')
+        check = NOTE_CHECKS.get(topic)
+        if (check is not None and isinstance(ext, dict)
+                and ext.get('ticket') == tid and check(ext)):
+            self._queue_job(Job('note', tid, {'topic': topic,
                                               'ext': dict(ext)}))
 
     def _apply_cleared(self, tid, intent):
@@ -4113,6 +4480,10 @@ class Recorder:
                 if pair in facts.pr_settled:
                     return True
                 facts.pr_settled[pair] = result.code
+                if result.code == PR_UNKNOWN:
+                    # Slice 4c-C: the control hold's pause and notice.
+                    self._pr_contradictions_add(
+                        tid, pair, result.head, epoch, gen, position)
                 self.counts[{PR_UNKNOWN: 'pr_unknown',
                              PR_BRANCH_CHANGED: 'pr_branch_changed',
                              PR_INTEGRATION: 'pr_integration',
@@ -4127,6 +4498,19 @@ class Recorder:
         if active:
             self._write_file(tid)
         return True
+
+    def _pr_contradictions_add(self, tid, pair, head, epoch, generation,
+                               position):
+        """`pr_contradiction` with the lock held (`_settle_pr`)."""
+        if len(self._pr_contradictions) >= PR_CONTRADICTIONS_MAX:
+            self.counts['pr_contradictions_over'] += 1
+            return
+        self._pr_contradictions.append({
+            'tid': tid, 'repo': pair[0], 'number': pair[1],
+            'head': str(head or ''), 'epoch': epoch,
+            'generation': generation,
+            'step': position if isinstance(position, str)
+            and _POSITION.match(position) else ''})
 
     def _verify_due(self):
         """Each drain pass: read again the pairs whose back-off ended or
@@ -4469,13 +4853,18 @@ class Recorder:
             facts = self.index.ticket(tid)
             latest, epoch = facts.policy_plan, facts.epoch
             mode, cls = facts.mode, facts.cls
+            unreleased = facts.open_unreleased()
         rule = job.data['rule']
         if job.data.get('check_only'):
             # At a spawn past the gate (D4, T92): only when the plan moved
             # since the latest policy approval, and only when fleetd's rule
             # still gives `policy` (else a person's approval stands, and
             # Phase 10 judges its drift). Re-derives a gate record a crash
-            # lost when there is none yet.
+            # lost when there is none yet. An unreleased key keeps it from
+            # moving, as in `_prepare_now` (round 2 of the slice 4b
+            # review): a rebuild never adopts a plan the file did not.
+            if unreleased:
+                return 'skip'
             notes = read_notes(tid, self._repos_root(tid))
             count = open_count(notes) if notes is not None else None
             if approval_need(cls, mode, open_human_for_need(
