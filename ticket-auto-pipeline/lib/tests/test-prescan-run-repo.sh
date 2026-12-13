@@ -149,11 +149,27 @@ exec 7>&-
 out=$(bash "$PRR" gate "$WS/repos/App_One")
 grep -qx 'RESULT=scan' <<<"$out" && _ok "lock: free -> scan" || _ko "lock free: $out"
 (exec 8>"$lock" && flock -n 8) && _ok "lock: released after the probe" || _ko "lock left held"
-# Killed while holding the lock: stdout is a FIFO whose 64 KiB buffer the
-# test fills first, so the script blocks on its first write after the probe.
+# Killed while holding the lock: stdout is a FIFO whose buffer the test
+# fills first, so the script blocks on its first write after the probe. The
+# buffer is filled without blocking until the pipe says it is full: its size
+# is not always 64 KiB (Linux gives a new pipe one page once the user holds
+# more than fs.pipe-user-pages-soft, as in a full parallel test run), and a
+# blocking fill of a smaller pipe with no reader would hang the test. The
+# flag is shared with fd 9, so it is set back to blocking afterwards.
 mkfifo "$WS/fifo"
 exec 9<>"$WS/fifo"
-head -c 65536 /dev/zero >&9
+python3 -c '
+import os, sys
+fd = int(sys.argv[1])
+os.set_blocking(fd, False)
+for size in (4096, 1):
+    try:
+        while True:
+            os.write(fd, b"\0" * size)
+    except BlockingIOError:
+        pass
+os.set_blocking(fd, True)
+' 9 9>&9
 bash "$PRR" gate "$WS/repos/App_One" >&9 &
 pid=$!
 held=0

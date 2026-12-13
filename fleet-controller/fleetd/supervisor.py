@@ -22,6 +22,7 @@ import signal
 import subprocess
 import sys
 import threading
+import calendar
 import time
 import uuid
 from datetime import datetime, timezone
@@ -194,6 +195,70 @@ CONTROL_FACTS_DIR_SETTING = 'FLEET_CONTROL_FACTS_DIR'
 # (`_facts_gate_retry`), and a reap waits for the read (`_facts_wait_reaps`).
 _FACTS_GATE_HOLDS = ('mismatch',)
 _FACTS_GATE_RETRY = 'hold'
+# The merge-poll control names (slice 5, D12): fleetd sets them for its own
+# merge-poll helper only; never taken from fleetd's own environment.
+MERGE_POLL_CONTROL_SETTINGS = ('MERGE_POLL_CONTROL_FILE',
+                               'MERGE_POLL_CONTROL_PRS')
+# A STEP_4_6 merge skipped with PR_UNVERIFIED (the pull request is not in
+# fleetd's verified set yet, or fleetd's facts are not read yet) is a
+# deferral (slice 5 review, M3): tried again from the cycle after
+# MERGE_DEFER_FIRST_S, the wait doubling up to MERGE_DEFER_MAX_S. After
+# MERGE_DEFER_MAX_AGE_S the merge is left for a person, with one log line
+# and one operator notice.
+MERGE_DEFER_FIRST_S = 60.0
+MERGE_DEFER_MAX_S = 900.0
+MERGE_DEFER_MAX_AGE_S = 24 * 3600.0
+# Deferred merges tried per main-loop pass (round robin): each try is
+# bounded like the STEP_4_6 merge item, so a pass adds at most this many.
+MERGE_DEFER_PER_PASS = 2
+# Where a ticket with a deferred merge may stand (after its review passed);
+# anywhere else a new run or a review iteration decides its own merge.
+MERGE_DEFER_POSITIONS = ('STEP_5', 'STEP_5_5', 'STEP_6')
+# The merge-attempt lines a restarted fleetd rebuilds the set from, as
+# `control_lines` keeps them (no timestamp, no leading `|`). The skip line
+# is `orchestration.run_auto_merge`'s; a test holds both stable.
+MERGE_DEFER_DEFERRED_LINE = 'META|pr-auto-merge|info|deferred: '
+
+
+def _merge_defer_skip_line():
+    code = getattr(_orchestration_mod, 'PR_UNVERIFIED', 'PR_UNVERIFIED')
+    return f'META|pr-auto-merge|skip|{code}: '
+
+
+def _merge_defer_note_is_deferral(note):
+    """A merge-attempt note that is the PR_UNVERIFIED skip or the
+    `deferred:` line."""
+    line = note.get('line') if isinstance(note, dict) else None
+    return isinstance(line, str) and (
+        line.startswith(MERGE_DEFER_DEFERRED_LINE)
+        or line.startswith(_merge_defer_skip_line()))
+
+
+def _merge_defer_run_first(notes, generation, marked_only=False):
+    """The time (epoch seconds) a deferral of `generation` began: the
+    earliest `deferred:` note of the trailing run of deferral notes of that
+    generation, else (unless `marked_only`) the run's earliest note. None
+    when there is no such note or a time does not parse."""
+    run = []
+    for note in reversed(notes or []):
+        if (not _merge_defer_note_is_deferral(note)
+                or note.get('generation') != generation):
+            break
+        run.append(note)
+    marked = [n for n in run
+              if n['line'].startswith(MERGE_DEFER_DEFERRED_LINE)]
+    pick = marked or ([] if marked_only else run)
+    if not pick:
+        return None
+    try:
+        return float(min(calendar.timegm(time.strptime(
+            n.get('at', ''), '%Y-%m-%dT%H:%M:%SZ')) for n in pick))
+    except (TypeError, ValueError):
+        return None
+
+
+def _one_line_text(text):
+    return str(text or '').replace('|', '/').replace('\n', ' ')[:300]
 
 
 # ── Configuration ──────────────────────────────────────────────────────────
@@ -300,9 +365,15 @@ _MERGE_POLL_REPO = re.compile(r'[A-Za-z0-9._-]{1,100}/[A-Za-z0-9._-]{1,100}\Z')
 
 def _merge_poll_jsonl(path):
     """The JSON objects of one JSON Lines file, read once without following
-    a link at the name (`worker_file`); [] when it cannot be read."""
+    a link at the name (`worker_file`); [] when it cannot be read. A read
+    refused for any reason but "not there" (over the read limit, a link)
+    gives one stderr line per case (`worker_file.report_read`)."""
     read = _worker_file.read_text_path(str(path))
     if not getattr(read, 'ok', False):
+        try:
+            _worker_file.report_read('merge-poll read', path, read)
+        except Exception:  # noqa: BLE001 - a report stops nothing
+            pass
         return []
     out = []
     for line in (read.data or '').splitlines():
@@ -324,34 +395,87 @@ def _merge_poll_pair(tid, repo, number):
     return (tid, repo, number)
 
 
+_MERGE_POLL_TS = re.compile(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\Z')
+
+
+def _merge_poll_tid_ok(tid):
+    return isinstance(tid, str) and bool(_MERGE_POLL_TID.match(tid))
+
+
+def _merge_poll_obs_key(ev):
+    """What makes a runs.jsonl merge record and its control-file copy the
+    same observation: tid, repo, pr, state and observed_at, as JSON text
+    (hashable whatever a line holds)."""
+    return tuple(json.dumps(ev.get(k), sort_keys=True)
+                 for k in ('tid', 'repo', 'pr', 'state', 'observed_at'))
+
+
+def _merge_poll_reads_made(recorder):
+    """The recorder's count of pull-request reads made, or None when it has
+    none (then every verification call is charged a slot)."""
+    try:
+        value = getattr(recorder, 'counts', {}).get('pr_reads')
+    except Exception:  # noqa: BLE001
+        return None
+    return value if isinstance(value, int) else None
+
+
+def _merge_poll_epoch_since(facts):
+    """`merge_facts`' `epoch_since` (the current epoch's first dispatch,
+    `YYYY-MM-DDTHH:MM:SSZ`), or '' when missing or not in that form."""
+    value = (facts or {}).get('epoch_since') or ''
+    return value if (isinstance(value, str)
+                     and _MERGE_POLL_TS.match(value)) else ''
+
+
 def _merge_poll_control_pairs(runs_file, obs_file):
     """The pairs one merge-poll sweep may touch (control-recorded-facts
     slice 5, D12), as `(tid, repo, number)`: each ticket's latest `run`
     record's pull request when no later merge record in runs.jsonl ends it
     (`merge_poll_candidates`' rule), then each merged observation in the
-    control file (to close). Order kept, no repeats."""
+    control file (to close). Order kept, no repeats.
+
+    - A line whose tid is not a well-formed ticket id is skipped; one bad
+      line never empties the set.
+    - A terminal runs.jsonl merge record ends a ticket only when the
+      control file holds the same observation; one written to runs.jsonl
+      alone (an older sweep whose control append failed) leaves the pair a
+      candidate, so the next sweep observes it again.
+    - A pair whose run ended more than _MERGE_POLL_MAX_AGE_DAYS ago is left
+      out: it needs no verification read, and the bash sweep writes
+      `stale` for it."""
     events = _merge_poll_jsonl(runs_file)
+    observations = _merge_poll_jsonl(obs_file)
+    copied = {_merge_poll_obs_key(ev) for ev in observations
+              if ev.get('kind') == 'merge'}
     latest_run, ended = {}, set()
     for idx, ev in enumerate(events):
         tid = ev.get('tid')
-        if ev.get('kind') == 'run':
-            latest_run[tid] = (idx, ev.get('pr'))
+        if ev.get('kind') == 'run' and _merge_poll_tid_ok(tid):
+            latest_run[tid] = (idx, ev)
     for idx, ev in enumerate(events):
         tid = ev.get('tid')
-        if (ev.get('kind') == 'merge' and tid in latest_run
+        if (ev.get('kind') == 'merge' and _merge_poll_tid_ok(tid)
+                and tid in latest_run
                 and idx > latest_run[tid][0]
-                and ev.get('state') in _MERGE_POLL_TERMINAL):
+                and ev.get('state') in _MERGE_POLL_TERMINAL
+                and _merge_poll_obs_key(ev) in copied):
             ended.add(tid)
+    since = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(
+        time.time() - _MERGE_POLL_MAX_AGE_DAYS * 86400))
     pairs = []
-    for tid, (_idx, pr) in latest_run.items():
+    for tid, (_idx, run) in latest_run.items():
+        pr = run.get('pr')
         if tid in ended or not isinstance(pr, dict):
+            continue
+        ended_at = run.get('ended_at')
+        if (isinstance(ended_at, str) and _MERGE_POLL_TS.match(ended_at)
+                and ended_at < since):
             continue
         pair = _merge_poll_pair(tid, pr.get('repo'), pr.get('pr'))
         if pair and pair not in pairs:
             pairs.append(pair)
-    since = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(
-        time.time() - _MERGE_POLL_MAX_AGE_DAYS * 86400))
-    for ev in _merge_poll_jsonl(obs_file):
+    for ev in observations:
         if ev.get('kind') != 'merge' or ev.get('state') != 'merged':
             continue
         if str(ev.get('observed_at') or '') < since:
@@ -4457,6 +4581,12 @@ class Supervisor:
         global _CONTROL_FACTS_DIR
         _CONTROL_FACTS_DIR = None
         os.environ.pop(CONTROL_FACTS_DIR_SETTING, None)
+        # The merge-poll control set and file (slice 5, D12) likewise:
+        # fleetd builds them for its own merge-poll helper on each sweep
+        # (`_merge_poll_control_env`). A leftover value would reach a
+        # worker's finalize sweep and judge against a stale set.
+        for name in MERGE_POLL_CONTROL_SETTINGS:
+            os.environ.pop(name, None)
         self._control_facts_home_lib = None
         # The recorder of control facts (fleetd/facts.py), made by
         # `control_facts_start` with the flag on. None with the flag off:
@@ -4469,6 +4599,15 @@ class Supervisor:
         # to the start-up reconcile, as a stop between a reap and the next
         # spawn does.
         self._facts_wait_reaps = {}
+        # STEP_4_6 merges skipped with PR_UNVERIFIED (flag on only): tried
+        # again from the cycle with a back-off (`_merge_deferred_pass`).
+        # In memory; after a restart the set is rebuilt once from fleetd's
+        # merge-attempt notes, when the ledger has been read
+        # (`_merge_deferred_rebuild`).
+        self._merge_deferred = {}
+        self._merge_deferred_rebuilt = False
+        # The last ticket a pass tried (round robin over the sorted ids).
+        self._merge_deferred_cursor = ''
         self._facts_gate_retry = {}
         self._facts_switch = None
         self._facts_repos = {}
@@ -5050,6 +5189,9 @@ class Supervisor:
             self._facts_say('forget', tid, exc)
 
     def _facts_first_dispatch(self, tid, fields, log_file):
+        # A new dispatch supersedes a deferred merge of the run before: the
+        # run reaches STEP_4_6 again and decides its own merge.
+        getattr(self, '_merge_deferred', {}).pop(tid, None)
         if self._facts is None:
             return
         try:
@@ -5291,6 +5433,8 @@ class Supervisor:
             # What waits for the first ledger read (round 3 S1).
             block['waiting_reaps'] = sorted(self._facts_wait_reaps)
             block['gate_retries'] = sorted(self._facts_gate_retry)
+            # Merges waiting for fleetd to verify their pull request (M3).
+            block['deferred_merges'] = sorted(self._merge_deferred)
             self._health_state['control_facts'] = block
             path = _control_state.path('facts-status', str(self._state_dir))
             _worker_file.write_atomic_path(
@@ -7799,6 +7943,7 @@ class Supervisor:
         """What a run of post-dispatch items means for the transition: None
         (go on), 'blocked' (a blocking item failed) or a terminal `NextStep`
         (a script entry is not there)."""
+        self._merge_deferred_note(tid, record, results)
         for res in results:
             if res.status not in (_orchestration_mod.OK,
                                   _orchestration_mod.SKIPPED):
@@ -7822,6 +7967,307 @@ class Supervisor:
         if _post_dispatch_mod.blocking_failure(results) is not None:
             return 'blocked'
         return None
+
+    # ── Deferred merges (control-recorded-facts slice 5 review, M3) ──────────
+
+    @staticmethod
+    def _merge_deferred_skip(result):
+        """Whether an `auto_merge` result is a PR_UNVERIFIED skip: the
+        pull request is not in fleetd's verified set yet, or fleetd's facts
+        are not read yet. A deferral, never a person's merge."""
+        unverified = getattr(_orchestration_mod, 'PR_UNVERIFIED',
+                             'PR_UNVERIFIED')
+        return (result.status == _orchestration_mod.SKIPPED
+                and str(result.detail or '').startswith(unverified + ':'))
+
+    def _merge_deferred_note(self, tid, record, results):
+        """Keep or end a ticket's deferred merge after an `auto_merge`
+        result (flag on only). A PR_UNVERIFIED skip is kept with what the
+        merge's ctx is rebuilt from (the record's log, heartbeat log and
+        env file, and its generation); any other answer (merged, observed,
+        another skip, failed, superseded) ends it. The first deferral of an
+        entry starts its age; a later one keeps it.
+
+        After a restart: a record still open (the merge had not run, or
+        its mark was not written) runs its merge again when the ticket is
+        dispatched, and a PR_UNVERIFIED answer adds the entry again; for a
+        record that had closed, `_merge_deferred_rebuild` takes the entry
+        up from the merge-attempt notes."""
+        if self._facts is None or _orchestration_mod is None:
+            return
+        merges = [r for r in results or [] if r.kind == 'auto_merge']
+        if not merges:
+            return
+        if not self._merge_deferred_skip(merges[-1]):
+            self._merge_deferred.pop(tid, None)
+            return
+        now = time.time()
+        old = self._merge_deferred.get(tid)
+        noted_first = None
+        if old is None:
+            # A record replayed after a restart: the deferral of the same
+            # generation may have begun before it (its `deferred:` note).
+            noted_first = self._merge_deferred_noted_first(
+                tid, record.get('generation'))
+        if old is None and noted_first is None:
+            _orchestration_mod._append(
+                record.get('log_file', ''),
+                '|' + MERGE_DEFER_DEFERRED_LINE + 'the pull request is not '
+                'verified by fleetd yet; fleetd tries the merge again',
+                note=_control_lines.MERGE_ATTEMPT, tid=tid,
+                **self._merge_deferred_gen(record.get('generation')))
+        self._merge_deferred[tid] = {
+            'log_file': record.get('log_file', ''),
+            'hb_log_file': record.get('hb_log_file', ''),
+            'env_file': record.get('env_file', ''),
+            'generation': record.get('generation') or 0,
+            'first': (old['first'] if old else
+                      min(noted_first, now) if noted_first is not None
+                      else now),
+            'delay': MERGE_DEFER_FIRST_S,
+            'next': now + MERGE_DEFER_FIRST_S,
+        }
+
+    def _merge_deferred_busy_locked(self, tid):
+        """Why a deferred merge waits this cycle, or '': a worker of the
+        ticket runs, the ticket is queued (its dispatch ends the entry), or
+        it has post-dispatch work open or in flight."""
+        if self._children.get(tid) is not None:
+            return 'a worker of the ticket is running'
+        if tid in self._offlock_busy:
+            return 'post-dispatch work is in flight'
+        if (_post_dispatch_mod is not None and _post_dispatch_mod.open_for(
+                str(self._state_dir), tid) is not None):
+            return 'a post-dispatch record is open'
+        if any(e.get('tid') == tid
+               for e in _read_queue_entries(self._state_dir)):
+            return 'the ticket has a queue entry'
+        return ''
+
+    def _merge_deferred_stale(self, tid, entry):
+        """Why a deferred merge must never run, or '': its generation is
+        fenced (the ticket was restarted or killed), the ticket is stopped,
+        or it is cancelled. Read fresh on each call; also the merge's own
+        last check before the merge call (`ctx['superseded']`)."""
+        try:
+            generation = int(entry.get('generation') or 0)
+        except (TypeError, ValueError):
+            return 'its generation is not a number'
+        fenced = self._fenced_generation(tid)
+        if fenced and generation <= fenced:
+            return f'generation {generation} is superseded (fence at {fenced})'
+        if tid in _collect_stop_pinned_tids(self._state_dir):
+            return 'the ticket is stopped (stop pin)'
+        stored = _store_get_position(str(self._state_dir), tid)
+        position = (str(stored.get('position') or '')
+                    if isinstance(stored, dict) else '')
+        if position and _phase_mod is not None:
+            position = _phase_mod.parse_position(position)[0]
+        if position and position not in MERGE_DEFER_POSITIONS:
+            # A new run is under way (it reaches STEP_4_6 and decides its
+            # own merge), or the ticket is in a review iteration again.
+            return f'the ticket is at {position}'
+        if _gate_hold_mod is not None:
+            manifest = _gate_hold_mod._read_ticket_manifest(
+                tid, repos_root=self._record_repos_root(entry))
+            if isinstance(manifest, dict) and manifest.get(
+                    'stage') == 'Canceled':
+                return 'the ticket is cancelled'
+        return ''
+
+    def _merge_deferred_pass(self, now=None):
+        """Try the deferred merges whose wait is over (main loop, no lock
+        held: the merge talks to GitHub). Flag off, or before the ledger is
+        read: nothing. Each try is `run_auto_merge` with a fresh ctx, the
+        control facts and the stale check; a PR_UNVERIFIED answer waits
+        twice as long (at most MERGE_DEFER_MAX_S), any other ends the
+        entry. An entry older than MERGE_DEFER_MAX_AGE_S ends with one log
+        line and one operator notice: the merge is left for a person.
+        Never raises."""
+        if (self._facts is None or _orchestration_mod is None
+                or self._facts_loading()):
+            return
+        now = time.time() if now is None else now
+        if not self._merge_deferred_rebuilt:
+            try:
+                self._merge_deferred_rebuild()
+            except Exception as exc:  # noqa: BLE001 - rebuild adds nothing
+                self._merge_deferred_rebuilt = True
+                print(f"fleetd[{os.getpid()}]: deferred merges not rebuilt "
+                      f"({type(exc).__name__}: {exc})", file=sys.stderr)
+        if not self._merge_deferred:
+            return
+        # Round robin from the ticket after the last one tried, at most
+        # MERGE_DEFER_PER_PASS tries that reach GitHub or a notice: after a
+        # restart every rebuilt entry is due at once, and the main loop
+        # must not wait for all of them (R2-2).
+        tids = sorted(self._merge_deferred)
+        cursor = getattr(self, '_merge_deferred_cursor', '')
+        start = next((i for i, t in enumerate(tids) if t > cursor), 0)
+        shutdown = getattr(self, '_shutdown_event', None)
+        tried = 0
+        for tid in tids[start:] + tids[:start]:
+            if tried >= MERGE_DEFER_PER_PASS:
+                break
+            if shutdown is not None and shutdown.is_set():
+                break
+            entry = self._merge_deferred.get(tid)
+            if entry is None or entry['next'] > now:
+                continue
+            try:
+                worked = self._merge_deferred_try(tid, entry, now)
+            except Exception as exc:  # noqa: BLE001 - one ticket
+                print(f"fleetd[{os.getpid()}]: {tid} deferred merge not "
+                      f"tried ({type(exc).__name__}: {exc})", file=sys.stderr)
+                entry['delay'] = min(entry['delay'] * 2, MERGE_DEFER_MAX_S)
+                entry['next'] = now + entry['delay']
+                worked = True
+            if worked:
+                tried += 1
+                self._merge_deferred_cursor = tid
+
+    def _merge_deferred_try(self, tid, entry, now):
+        """One due entry. True when it reached GitHub or sent a notice
+        (counted against MERGE_DEFER_PER_PASS); False for a busy ticket or
+        a stale drop. The age is checked before the busy check, so a ticket
+        that stays busy still ages out."""
+        stale = self._merge_deferred_stale(tid, entry)
+        if stale:
+            self._merge_deferred.pop(tid, None)
+            print(f"fleetd[{os.getpid()}]: {tid} deferred merge dropped "
+                  f"({stale})", file=sys.stderr)
+            return False
+        if now - entry['first'] < MERGE_DEFER_MAX_AGE_S:
+            with self._state_lock:
+                busy = self._merge_deferred_busy_locked(tid)
+            if busy:
+                return False
+        else:
+            self._merge_deferred.pop(tid, None)
+            hours = int(MERGE_DEFER_MAX_AGE_S // 3600)
+            _orchestration_mod._append(
+                entry['log_file'],
+                f'|META|pr-auto-merge|warn|left for a person: the pull '
+                f'request was never verified by fleetd in {hours}h; not '
+                f'auto-merging',
+                note=_control_lines.MERGE_ATTEMPT, tid=tid,
+                **self._merge_deferred_gen(entry.get('generation')))
+            print(f"fleetd[{os.getpid()}]: {tid} deferred merge given up "
+                  f"after {hours}h (pull request never verified)",
+                  file=sys.stderr)
+            last = entry.get('last') or ''
+            self._notify_control(
+                tid, f'{tid}: the pull request was never verified by fleetd '
+                     f'in {hours}h, so fleetd did not merge it. The merge is '
+                     f'left for a person.'
+                     + (f' Last answer: {_one_line_text(last)}.' if last
+                        else ''))
+            return True
+        ctx = self._post_dispatch_ctx(tid, entry)
+        ctx['superseded'] = lambda: self._merge_deferred_stale(tid, entry)
+        ctx['merge_retry'] = True
+        result = _orchestration_mod.run_auto_merge({'kind': 'auto_merge'},
+                                                   ctx)
+        if self._merge_deferred.get(tid) is not entry:
+            return True
+        if self._merge_deferred_skip(result):
+            entry['delay'] = min(entry['delay'] * 2, MERGE_DEFER_MAX_S)
+            entry['next'] = now + entry['delay']
+            entry['last'] = str(result.detail or '')
+            return True
+        self._merge_deferred.pop(tid, None)
+        print(f"fleetd[{os.getpid()}]: {tid} deferred merge: "
+              f"{result.status} ({result.detail})", file=sys.stderr)
+        if result.status in (_orchestration_mod.SKIPPED,
+                             _orchestration_mod.FAILED):
+            # The wait ended in a stop: the merge is a person's now, and
+            # the person is told (the log line alone is not enough).
+            self._notify_control(
+                tid, f'{tid}: fleetd did not merge the pull request after '
+                     f'waiting to verify it ({_one_line_text(result.detail)}). '
+                     f'The merge is left for a person.')
+        return True
+
+    def _merge_deferred_noted_first(self, tid, generation):
+        """When the noted deferral of `generation` began (its earliest
+        `deferred:` note in the trailing run), or None."""
+        if not (isinstance(generation, int)
+                and not isinstance(generation, bool)):
+            return None
+        try:
+            notes = self._facts.line_notes(tid, _control_lines.MERGE_ATTEMPT)
+        except Exception:  # noqa: BLE001 - none known
+            return None
+        return _merge_defer_run_first(notes, generation, marked_only=True)
+
+    @staticmethod
+    def _merge_deferred_gen(value):
+        """`{'generation': n}` for a note, or {}."""
+        return ({'generation': value} if isinstance(value, int)
+                and not isinstance(value, bool) and value >= 0 else {})
+
+    def _merge_deferred_rebuild(self):
+        """Take up again, once per start and once the ledger is read, the
+        deferred merges a stopped fleetd held in memory (flag on only).
+
+        Rule, per ticket with merge-attempt notes: the LAST note is the
+        PR_UNVERIFIED skip or the `deferred:` line and carries a
+        generation; that generation is above the floor of the ticket's
+        current epoch; and the fence, the stop pin, the cancel and the
+        stored position (`_merge_deferred_stale`) still allow it. Then the
+        entry is added with `first` the time of the earliest `deferred:`
+        note of the same generation in the trailing run of such notes (the
+        earliest note of the run when there is none), so the 24 h bound
+        carries on across restarts. A note that does not parse adds
+        nothing; an added entry only ever leads to a full merge decision.
+        Leaves `_merge_deferred_rebuilt` False while the notes are not
+        readable yet."""
+        kind = _control_lines.MERGE_ATTEMPT
+        tids = self._facts.line_tickets(kind)
+        if tids is None:
+            return
+        self._merge_deferred_rebuilt = True
+        for tid in tids:
+            if tid in self._merge_deferred:
+                continue
+            entry = self._merge_deferred_from_notes(
+                tid, self._facts.line_notes(tid, kind) or [])
+            if entry is None:
+                continue
+            stale = self._merge_deferred_stale(tid, entry)
+            if stale:
+                continue
+            self._merge_deferred[tid] = entry
+            print(f"fleetd[{os.getpid()}]: {tid} deferred merge taken up "
+                  f"again (generation {entry['generation']})",
+                  file=sys.stderr)
+
+    def _merge_deferred_from_notes(self, tid, notes):
+        """The entry the notes describe, or None (see
+        `_merge_deferred_rebuild`)."""
+        if not notes or not _merge_defer_note_is_deferral(notes[-1]):
+            return None
+        generation = notes[-1].get('generation')
+        if not (isinstance(generation, int)
+                and not isinstance(generation, bool) and generation > 0):
+            return None
+        floor = self._facts.epoch_floor(tid)
+        if floor is not None and generation <= floor:
+            return None
+        first = _merge_defer_run_first(notes, generation)
+        if first is None:
+            return None
+        log_file = str(_pipeline_log_path(self._state_dir, tid))
+        env_file = ''
+        try:
+            env_file = str(_phase_mod.ticket_tmp_dir()
+                           / f'ticket-auto-{tid}-env.sh')
+        except Exception:  # noqa: BLE001 - the merge reads it as missing
+            env_file = ''
+        return {'log_file': log_file, 'hb_log_file': '',
+                'env_file': env_file, 'generation': generation,
+                'first': float(first), 'delay': MERGE_DEFER_FIRST_S,
+                'next': 0.0}
 
     def _run_post_dispatch_locked(self, tid, record, table, stage):
         """Run the open record's remaining items of `stage` that may run
@@ -8859,7 +9305,10 @@ class Supervisor:
         """The control set and the control observation file for one
         merge-poll sweep (slice 5, D12): `MERGE_POLL_CONTROL_FILE` (the
         `merge-observations` file) and `MERGE_POLL_CONTROL_PRS`
-        (`<tid>:<owner/repo>:<number>`, comma-separated). The pairs are the
+        (`<tid>:<owner/repo>:<number>:<since>`, comma-separated; `since`
+        is the current epoch's first dispatch from `merge_facts`'
+        `epoch_since`, empty when unknown, and a merge observed before it
+        closes nothing). The pairs are the
         sweep's candidates (latest `run` with a pull request and no later
         terminal merge record in runs.jsonl) and those with a merged
         observation in the control file still to close. Each is in the set
@@ -8891,12 +9340,19 @@ class Supervisor:
             elif (repo, number) in settled:
                 code = settled[(repo, number)]
             elif reads < self.MERGE_POLL_VERIFY_READS:
-                reads += 1
+                # A slot is spent only on a real read: a pair backing off,
+                # over its hourly budget or with no branch record answers
+                # without one and leaves the slot to the next pair.
+                before = _merge_poll_reads_made(self._facts)
                 code, _found = self._facts.verify_for_use(
                     tid, repo, number, timeout=self.MERGE_POLL_VERIFY_TIMEOUT,
                     inactive_ok=True)
+                after = _merge_poll_reads_made(self._facts)
+                if before is None or after is None or after != before:
+                    reads += 1
             if code == 'verified':
-                keep.append(f'{tid}:{repo}:{number}')
+                keep.append(f'{tid}:{repo}:{number}:'
+                            f'{_merge_poll_epoch_since(facts)}')
                 continue
             key = (tid, repo, number)
             if key not in told and len(told) < 4096:
@@ -9517,6 +9973,9 @@ class Supervisor:
                 # 4-1. Post-dispatch work a dispatch parked (a record resumed
                 # after a restart): run it with the lock released.
                 self._drain_offlock()
+                # 4-1b. Merges deferred because fleetd had not verified the
+                # pull request yet (flag on only; off: returns at once).
+                self._merge_deferred_pass()
 
                 # 4a. Hold-reconciliation pass, on its own cadence — a Linear
                 # round trip per held ticket, not the 30s detection interval

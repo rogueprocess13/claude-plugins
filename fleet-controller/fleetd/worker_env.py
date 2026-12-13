@@ -82,7 +82,13 @@ _NEVER_INHERITED = ('FLEET_PLAYWRIGHT_MCP_CONFIG',
                     # recorder started. A copy from fleetd's own environment
                     # (a sidecar, or a value left in the service unit) would
                     # point a reader at facts fleetd does not keep.
-                    'FLEET_CONTROL_FACTS_DIR')
+                    'FLEET_CONTROL_FACTS_DIR',
+                    # control-recorded-facts slice 5 (D12): fleetd sets
+                    # them for its own merge-poll helper only. A leftover
+                    # value would make a worker's finalize sweep judge
+                    # against a stale control set.
+                    'MERGE_POLL_CONTROL_FILE',
+                    'MERGE_POLL_CONTROL_PRS')
 
 # ── The lists (allowlist mode) ──────────────────────────────────────────────
 

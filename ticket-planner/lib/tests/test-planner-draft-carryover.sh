@@ -446,12 +446,14 @@ planner_state_write "$INIT2" "Crosscheck" "check" "done" "clean"
 planner_state_write "$INIT2" "EpicGen" "create" "done" "EPIC_ID=CRE-20"
 leak=0
 for s in a-schema b-api; do
-  planner_ticketgen_body "$INIT2" "CRE-20" "$s" 2>/dev/null | grep -q 'Revised by draft readiness' && leak=1
+  # Output captured first: `| grep -q` under pipefail can fail the pipe on
+  # SIGPIPE when grep exits early, hiding a match.
+  grep -q 'Revised by draft readiness' <<<"$(planner_ticketgen_body "$INIT2" "CRE-20" "$s" 2>/dev/null)" && leak=1
 done
 [ "$leak" = 0 ] && pass "no ticket body carries the summary" || fail "ticket body" "summary leaked"
 source "${LIB_DIR}/planner-phase-prompts.sh"
-if planner_prompt_epicgen "$INIT2" "export invoices" "${REPOS_ROOT}/.ticket-auto/initiatives/${INIT2}" 2>/dev/null |
-  grep -q 'planner_draft_readiness_epic_summary "INIT-DC2"'; then
+_epicgen_prompt=$(planner_prompt_epicgen "$INIT2" "export invoices" "${REPOS_ROOT}/.ticket-auto/initiatives/${INIT2}" 2>/dev/null) || true
+if grep -q 'planner_draft_readiness_epic_summary "INIT-DC2"' <<<"$_epicgen_prompt"; then
   pass "EpicGen prompt appends the summary to the epic description"
 else
   fail "epicgen prompt" "not wired"

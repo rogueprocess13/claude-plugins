@@ -635,7 +635,13 @@ class TestMergeRuleControlParity(unittest.TestCase):
         def fake_gh(args, timeout, env=None):
             calls.append(args)
             if args[:2] == ['pr', 'view']:
-                return _merge_rule.pr_view_json('')
+                # With control facts the live read also asks the base and
+                # whether the pull request is from another repository.
+                self.assertIn('baseRefName,isCrossRepository,mergedAt',
+                              args[args.index('--json') + 1])
+                return json.dumps({'headRefName': 'feat', 'state': 'OPEN',
+                                   'baseRefName': 'main',
+                                   'isCrossRepository': False})
             return ''
 
         orchestration._gh = fake_gh
@@ -651,7 +657,7 @@ class TestMergeRuleControlParity(unittest.TestCase):
                     lines = _merge_rule.log_lines(logmode, outcome)
                     lines.insert(0, PR_CREATED_12)
                     log.write_text('\n'.join(lines) + '\n')
-                    stub = _ControlStub({
+                    stub = _ControlStub(None if cprs == 'unavailable' else {
                         'mode': cmode, 'class': cclass,
                         'outcomes': [o for o in couts.split(',') if o],
                         'branch': {'ticket': 'feat', 'base': 'main',
@@ -659,6 +665,8 @@ class TestMergeRuleControlParity(unittest.TestCase):
                         'prs_verified': ([('acme/app', 12)] if cprs == 'in'
                                          else [('acme/app', 99)]),
                         'pr_settled': {}})
+                    if cprs == 'unavailable':
+                        stub.facts = None  # the ledger is not read yet
                     ctx = {'tid': 'TEST-7', 'LOG_FILE': str(log),
                            'autonomy': req, 'complexity': score,
                            'integration_branch': '', 'merge_policy': '',
@@ -672,6 +680,12 @@ class TestMergeRuleControlParity(unittest.TestCase):
                         self.assertIn('|META|pr-auto-merge|skip|'
                                       'PR_UNVERIFIED: PR 12 ',
                                       log.read_text())
+                    if cprs == 'unavailable':
+                        # fleetd's half of CONTROL_FACTS_STATE=unavailable:
+                        # the ledger is not read yet, so the merge waits.
+                        self.assertIn('|META|pr-auto-merge|skip|'
+                                      "PR_UNVERIFIED: PR 12: fleetd's facts "
+                                      'are not read yet', log.read_text())
         finally:
             orchestration._gh = real_gh
 

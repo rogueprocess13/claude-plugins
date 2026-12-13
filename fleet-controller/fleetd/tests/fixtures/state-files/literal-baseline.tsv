@@ -24,7 +24,8 @@ phase_dispatch.py	3
 post_dispatch.py	1
 pusher.py	4
 store.py	4
-supervisor.py	32
+# supervisor.py: 33 since the slice 5 review fixes: a deferred merge rebuilt after a restart names the worker env file (ticket-auto-{tid}-env.sh in the ticket tmp dir) so its retry can read the merge inputs; read only, through the merge, never written.
+supervisor.py	33
 version_drift.py	2
 # The helper kind's names-only report (helper-env-report.json): a control file with no resolver kind, as the worker report beside it. Written only under the control directory.
 worker_env.py	2

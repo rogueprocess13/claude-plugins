@@ -639,15 +639,16 @@ test_skill_step6b_calls_the_gate() {
 _MERGE_RULE_CONTROL="$SCRIPT_DIR/fixtures/merge-rule/table-control.tsv"
 _PR_CREATED='2026-10-01T00:00:00Z|META|pr-created|info|{"pr":12,"url":"https://github.com/acme/app/pull/12","repo":"acme/app"}'
 
-# _facts <mode> <class> <outcomes> <in|out> — fleetd's facts file for TEST-7
-# under $_ws/facts (`-` = no value).
+# _facts <mode> <class> <outcomes> <in|out|unavailable> — fleetd's facts
+# file for TEST-7 under $_ws/facts (`-` = no value).
 _facts() {
-  local prs="acme/app:99"
+  local prs="acme/app:99" state=ok
   [ "$4" != in ] || prs="acme/app:12,acme/app:99"
+  [ "$4" != unavailable ] || state=unavailable
   mkdir -p "$_ws/facts"
   {
     echo "CONTROL_FACTS_V=1"
-    echo "CONTROL_FACTS_STATE=ok"
+    echo "CONTROL_FACTS_STATE=$state"
     echo "CONTROL_MODE=${1#-}"
     echo "CONTROL_CLASS=${2#-}"
     echo "CONTROL_OUTCOMES=${3#-}"
@@ -669,12 +670,27 @@ test_merge_rule_control_table_both_bash_paths() {
       _both_paths "$score" "$logmode" "$outcome" "$_PR_CREATED")
     exp="3 3"
     [ "$want" != yes ] || exp="0 0"
+    [ "$want" != 6b-only ] || exp="3 0"
     if [ "$got" != "$exp" ]; then
       echo "  $score req=$req log=$logmode outcome=$outcome control=$cmode/$cclass/$couts/$cprs: want $want, got '$got'" >&2
       ok=0
     fi
     if [ "$cprs" = out ] && ! grep -q '|META|pr-auto-merge|skip|PR_UNVERIFIED: PR 12 ' "$_ws/am.log"; then
       echo "  out-of-set row: auto-merge.sh did not say PR_UNVERIFIED" >&2
+      ok=0
+    fi
+    # A "no" is the rule's (a skip with its reason), never a later block.
+    if [ "$want" = no ] && ! grep -q '|PR-REVIEW|merge-decision|done|skipped: .' "$_ws/log"; then
+      echo "  no row: pr-merge-gate.sh did not skip with a reason" >&2
+      ok=0
+    fi
+    # In the set, a "no" is the mode, class or outcome rule, never the PR.
+    if [ "$want" = no ] && [ "$cprs" = in ] && grep -q '|PR-REVIEW|merge-decision|done|skipped: pull request not in' "$_ws/log"; then
+      echo "  no row in the set: pr-merge-gate.sh blamed the pull request" >&2
+      ok=0
+    fi
+    if [ "$cprs" != in ] && ! grep -q "|PR-REVIEW|merge-decision|done|skipped: pull request not in fleetd's verified set (PR_UNVERIFIED)" "$_ws/log"; then
+      echo "  $cprs row: pr-merge-gate.sh did not say PR_UNVERIFIED" >&2
       ok=0
     fi
     _teardown
@@ -701,22 +717,105 @@ test_deleted_rough_label_still_blocks() {
   [ "$ok" = 1 ]
 }
 
-# PR_UNVERIFIED: the review agent's gate makes no checks call and no merge,
-# and says why in its log line.
+# PR_UNVERIFIED: the review agent's gate makes no gh call at all (no checks,
+# no merge, no "requires a human" comment: fleetd merges once it has
+# verified the pull request), and says why in its log line.
 test_pr_outside_control_set_gate_skips() {
   local ok=1
   _setup
   _facts auto simple Smooth out
   printf '%s\n' "$_PR_CREATED" >>"$_ws/log"
   FLEET_CONTROL_FACTS_DIR="$_ws/facts" _pmg
-  [ "$_rc" = 3 ] && ! _merge_called && ! grep -q 'pr checks' "$_ws/gh.calls" &&
+  [ "$_rc" = 3 ] && ! _merge_called && ! _comment_posted && [ ! -s "$_ws/gh.calls" ] &&
     grep -q "merge-decision|done|skipped: pull request not in fleetd's verified set (PR_UNVERIFIED) requires human merge" "$_ws/log" || ok=0
   _teardown
   [ "$ok" = 1 ]
 }
 
-# A lib synced before control-facts.sh existed, with the name set: today's
-# rule, one stderr line. And with every new name unset under set -u: today's.
+# S6: Step 6b is given a pull request other than the one the log checked out
+# (both in the verified set): never merged, no comment, PR_UNVERIFIED. The
+# repository differing is the same. Without control facts: merged as today.
+test_pr_other_than_log_checkout_is_unverified() {
+  local ok=1 line
+  for line in '2026-10-01T00:00:00Z|PR-REVIEW|checkout-pr|done|13' \
+    '2026-10-01T00:00:00Z|PR-REVIEW|checkout-pr|done|12'; do
+    _setup
+    mkdir -p "$_ws/facts"
+    printf 'CONTROL_FACTS_V=1\nCONTROL_FACTS_STATE=ok\nCONTROL_PRS=acme/app:12,acme/app:13,acme/web:12\n' \
+      >"$_ws/facts/TEST-7.facts"
+    if [ "${line##*|}" = 12 ]; then
+      # Number agrees, repository differs.
+      printf '%s\n' '2026-10-01T00:00:00Z|META|pr-created|info|{"pr":12,"url":"https://github.com/acme/web/pull/12","repo":"acme/web"}' >>"$_ws/log"
+    else
+      printf '%s\n' "$_PR_CREATED" >>"$_ws/log"
+    fi
+    printf '%s\n' "$line" >>"$_ws/log"
+    FLEET_CONTROL_FACTS_DIR="$_ws/facts" _pmg
+    [ "$_rc" = 3 ] && [ ! -s "$_ws/gh.calls" ] &&
+      grep -q "merge-decision|done|skipped: pull request not in fleetd's verified set (PR_UNVERIFIED)" "$_ws/log" || ok=0
+    : >"$_ws/gh.calls"
+    _pmg
+    [ "$_rc" = 0 ] && _merge_called || ok=0
+    _teardown
+  done
+  # The same pair as the log's: merged.
+  _setup
+  _facts auto simple Smooth in
+  printf '%s\n' "$_PR_CREATED" '2026-10-01T00:00:00Z|PR-REVIEW|checkout-pr|done|12' >>"$_ws/log"
+  FLEET_CONTROL_FACTS_DIR="$_ws/facts" _pmg
+  [ "$_rc" = 0 ] && _merge_called || ok=0
+  _teardown
+  [ "$ok" = 1 ]
+}
+
+# B N4/N5: a facts file that cannot be used (a link, mode 000, another
+# version) keeps the pull request out of the set at every bash merge entry
+# point: merge_blocked_reason gives PR_UNVERIFIED with one stderr line (N-b:
+# once per call), and neither pr-merge-gate.sh nor auto-merge.sh merges. The
+# same file, usable, merges.
+test_unusable_facts_file_never_merges() {
+  local ok=1 kind out err got
+  for kind in usable link mode000 v2; do
+    if [ "$kind" = mode000 ] && [ "$(id -u)" = 0 ]; then
+      continue # root reads a mode 000 file
+    fi
+    _setup
+    _facts auto simple Smooth in
+    case "$kind" in
+    link)
+      mv "$_ws/facts/TEST-7.facts" "$_ws/facts/real"
+      ln -s real "$_ws/facts/TEST-7.facts"
+      ;;
+    mode000) chmod 000 "$_ws/facts/TEST-7.facts" ;;
+    v2) sed -i 's/^CONTROL_FACTS_V=1$/CONTROL_FACTS_V=2/' "$_ws/facts/TEST-7.facts" ;;
+    esac
+    err=$(cd "$_ws" && FLEET_CONTROL_FACTS_DIR="$_ws/facts" AUTONOMY=auto MERGE_POLICY="" COMPLEXITY=simple \
+      bash -c 'source "$1/branch-resolve.sh"; merge_blocked_reason --pr acme/app:12 TEST-7' _ "$LIB_DIR" 2>&1 >"$_ws/mbr.out")
+    out=$(cat "$_ws/mbr.out")
+    got=$(FLEET_CONTROL_FACTS_DIR="$_ws/facts" _both_paths simple auto Smooth "$_PR_CREATED")
+    if [ "$kind" = usable ]; then
+      [ -z "$out" ] && [ -z "$err" ] && [ "$got" = "0 0" ] || {
+        echo "  usable facts: reason='$out' err='$err' got='$got'" >&2
+        ok=0
+      }
+    else
+      [ "$out" = "pull request not in fleetd's verified set (PR_UNVERIFIED) requires human merge" ] &&
+        [ "$(grep -c '^control-facts: ' <<<"$err")" = 1 ] && [ "$got" = "3 3" ] &&
+        grep -q '|META|pr-auto-merge|skip|PR_UNVERIFIED: PR 12 ' "$_ws/am.log" &&
+        grep -q "merge-decision|done|skipped: pull request not in fleetd's verified set (PR_UNVERIFIED)" "$_ws/log" || {
+        echo "  $kind facts: reason='$out' err='$err' got='$got'" >&2
+        ok=0
+      }
+    fi
+    chmod 600 "$_ws/facts/TEST-7.facts" 2>/dev/null || true
+    _teardown
+  done
+  [ "$ok" = 1 ]
+}
+
+# A lib synced before control-facts.sh existed, with the name set: never
+# looser, so PR_UNVERIFIED (no pull request counts as verified) and one
+# stderr line. And with every new name unset under set -u: today's.
 test_control_facts_lib_absent_and_names_unset() {
   local ok=1 lib out err
   _setup
@@ -727,10 +826,11 @@ test_control_facts_lib_absent_and_names_unset() {
     bash -c 'source "$1/branch-resolve.sh"; merge_blocked_reason TEST-7' _ "$lib" 2>&1 >/dev/null)
   out=$(cd "$_ws" && FLEET_CONTROL_FACTS_DIR="$_ws/facts" AUTONOMY=auto MERGE_POLICY="" COMPLEXITY=simple \
     bash -c 'source "$1/branch-resolve.sh"; merge_blocked_reason TEST-7' _ "$lib" 2>/dev/null)
-  [ -z "$out" ] && grep -q 'control-facts.sh is not next to branch-resolve.sh' <<<"$err" || ok=0
+  [ "$out" = "pull request not in fleetd's verified set (PR_UNVERIFIED) requires human merge" ] &&
+    grep -q 'control-facts.sh is not next to branch-resolve.sh' <<<"$err" || ok=0
   out=$(cd "$_ws" && env -u FLEET_CONTROL_FACTS_DIR -u FLEET_CONTROL_FACTS AUTONOMY=auto MERGE_POLICY="" COMPLEXITY=simple \
     bash -uc 'source "$1/branch-resolve.sh"; merge_blocked_reason TEST-7; echo "rc=$?"' _ "$LIB_DIR" 2>&1)
-  [ "$out" = "" ] || [ "$out" = $'\nrc=0' ] || [ "$out" = "rc=0" ] || ok=0
+  [ "$out" = $'\nrc=0' ] || [ "$out" = "rc=0" ] || ok=0
   _teardown
   [ "$ok" = 1 ]
 }

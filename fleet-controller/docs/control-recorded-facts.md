@@ -581,8 +581,9 @@ takes every input as the stricter of fleetd's record and today's source:
 
 A merge that a person must make is not a hold: no notice, no question, no
 stop. The pull request waits for a person's merge, as any complex ticket's
-does in `semi-auto`. `auto` gets no new stop (`PR_UNVERIFIED` is the
-designed fail-safe). Tables: `lib/tests/fixtures/merge-rule/table.tsv`
+does in `semi-auto`. `auto` gets no new stop: since 0.111.1 a
+`PR_UNVERIFIED` merge is deferred and retried by fleetd ("Slice 5 review
+fixes" below). Tables: `lib/tests/fixtures/merge-rule/table.tsv`
 gains the case `ledger-absent` (setting on, no facts: no merge), and
 `table-control.tsv` lists rows with control values, among them an empty
 `MERGE_POLICY` with control mode `manual`.
@@ -635,6 +636,106 @@ the last 14 days stay in the set so the close can retry. Under the setting:
   nothing;
 - a worker's own one-shot sweep (pipeline-finalize; the facts directory is
   set and the control file is not) observes and closes nothing.
+
+### Slice 5 review fixes (fleet-controller 0.111.1, pipeline 0.208.1)
+
+The post-merge review of slice 5 (`openspec/changes/control-recorded-facts/review-5.md`)
+found flag-on defects only. With the setting off nothing below changes.
+
+- **`PR_UNVERIFIED` is a deferral, never a person's stop** (M1, M3). Step
+  6a (`pr-review-transition.sh`) keeps a ticket whose only reason is
+  `PR_UNVERIFIED` in Review (`uat_decide_trigger --merge-deferred`):
+  `pr-review-pass-merge-pending` under UAT Policy `epic` and for a
+  per-ticket ticket with no UAT URL, so the ticket is not Done (and its
+  `blocked-by` dependents are not released) before its pull request is
+  merged; merge-poll fires `merge-observed` once fleetd has merged it, with
+  no person involved. A per-ticket ticket with a UAT URL goes to UAT as with
+  the setting off (it reaches UAT before fleetd's merge, and nothing stops
+  a `uat-pass` before the merge). The line is
+  `META|uat-decision|info|trigger=<t>; merge deferred to fleetd: <reason>`. Step 6b skips the merge with its log line
+  and posts no PR comment (M2). fleetd's STEP_4_6 merge then retries: a
+  skip with `PR_UNVERIFIED` (not in the set, facts not read yet, or a read
+  whose result was dropped because the ticket ended or its epoch changed
+  during the read, S8) writes `META|pr-auto-merge|info|deferred: …` once and
+  is tried again from fleetd's cycle, after 60 s and then doubling to
+  15 minutes, each time a full merge decision with fresh inputs and the
+  supersede check. A retry waits while a worker runs, a record is open or
+  the ticket is queued. The entry ends on any other answer, a new dispatch,
+  a fence, stop pin or cancel. After 24 hours fleetd writes one
+  `META|pr-auto-merge|warn|left for a person …` line and sends one notice.
+  A retry that ends in another skip or a failed merge call also sends one
+  notice. A deferral ends in a merge, a notice (24 h, or a retry that ends
+  in another skip or a failed merge), or a drop when the ticket was
+  superseded (fence, stop pin, cancel, or a new run or review iteration by
+  stored position); a drop writes one stderr line and no notice. fleetd
+  tries at most two deferred merges per main-loop pass, round robin, and
+  checks for shutdown before each. The 24 h age is checked before the busy
+  check, so a ticket that stays busy still ages out; a replayed STEP_4_6
+  record keeps the first deferral time its notes hold. With no repository
+  in the log the skip says so, and the 24 h notice ends with the last
+  answer.
+- **A ledger fault before the first read** (design D4, as at the gate). A
+  ledger that faults before fleetd has read it once (for example
+  `LEDGER_BUSY`, or an unreadable ledger) means today's inputs for the merge
+  and the feedback check: the merge rule runs as with the setting off, with
+  no check of fleetd's pull-request set, and the fault's one notice says so
+  (`Recorder.faulted_unread`, `orchestration.control_recorder`). Before the
+  first read with no fault the merge waits (a deferral, tried again). A
+  fault after a read keeps the facts fleetd read. A retry of
+  an ended ticket may read GitHub (as merge-poll does); an entry is dropped
+  when the stored position is not STEP_5, STEP_5_5 or STEP_6 (a new run
+  decides its own merge). A restart rebuilds the set once the ledger is
+  read, from fleetd's own merge-attempt notes (each carries the generation):
+  the last note being the `PR_UNVERIFIED` skip or `deferred:` line of a
+  current-epoch generation re-adds the entry with its first deferral time,
+  so the 24 hours run on. Limit: a rebuilt entry reads the worker's env
+  file from the scratch dir; once the tmp sweep removed it (24 h untouched)
+  the retry skips with `MERGE_INPUT_MISSING` and the notice goes out
+  instead of a merge. `/health` lists the waiting tickets
+  (`control_facts.deferred_merges`).
+- **One pull request for Steps 6a and 6b** (S6).
+  `pr-review-transition.sh --pr OWNER/REPO:N` takes the pair Step 6b
+  merges. A given pair that differs from the log's `checkout-pr` pair is
+  `PR_UNVERIFIED` in both steps.
+- **Missing control lib** (S9). With `FLEET_CONTROL_FACTS_DIR` set and no
+  `lib/control-facts.sh`, the bash merge rule, `auto-merge.sh` and
+  `pr-feedback-check.sh` keep every pull request out of the set, as fleetd
+  does.
+- **The live read at the merge** (S1, S2). It also asks `baseRefName`,
+  `isCrossRepository` and `mergedAt`. A fork or an unreadable answer is
+  `PR_UNKNOWN`. A base that is neither the record's base nor its
+  integration branch is `PR_BASE_MISMATCH`. A merged pull request counts as
+  merged only when `mergedAt` is at or after the epoch's start
+  (`merge_facts`' `epoch_since`); otherwise `PR_MERGED_EARLIER`, or
+  `MERGE_INPUT_MISSING` when either time is unknown. A pull request number
+  with a leading zero is `PR_NUMBER_INVALID` on the control path, as in
+  bash.
+- **Workers never inherit the merge-poll names** (M4).
+  `MERGE_POLL_CONTROL_FILE` and `MERGE_POLL_CONTROL_PRS` are in
+  `worker_env._NEVER_INHERITED` and are dropped from fleetd's environment
+  at start. fleetd passes them only to its own merge-poll helper.
+- **The merge observation** (S2-S5). `MERGE_POLL_CONTROL_PRS` items are
+  `<tid>:<owner/repo>:<number>:<since>` (`since` may be empty; the old
+  three-part form is still read). The control copy of each observation
+  carries `merged_at` and `epoch_since`. A ticket closes only on a merged
+  observation whose `merged_at` is at or after its pair's `since`. The
+  control file is written first, then `runs.jsonl`; a failed control append
+  writes one stderr line, and a `runs.jsonl` merge record with no control
+  copy keeps the pair a candidate, so the next sweep observes it again. A
+  bad `runs.jsonl` line (a `tid` that is not a ticket id) is skipped, never
+  fatal for the set; a refused read of `runs.jsonl` writes one stderr line.
+  A read slot (2 per sweep) is charged only for a real read. A candidate
+  past `MERGE_POLL_MAX_AGE_DAYS` (14) is written `stale`, in or out of the
+  set, with no `gh` call; `stale` never closes a ticket.
+- **Tickets in Review at the flag flip.** The sweep closes one only when
+  fleetd can verify its pair, which needs the control branch record (in
+  practice a run with the setting on) and a merge in the current epoch. A
+  ticket from before the flip is skipped with one stderr line until its run
+  is 14 days old, is then recorded `stale`, and a person closes it. A
+  `runs.jsonl` terminal record with no control copy ends no candidate, in
+  or out of the set, so the first sweep after the flip writes one `stale`
+  record per older ticket whose run ended more than 14 days ago (no `gh`
+  call, nothing closed).
 
 ## approve.sh and the switch file
 
@@ -860,11 +961,23 @@ script prints it only with the setting on) to a `PR_UNVERIFIED` detail.
 
 ## Known limits of slice 5
 
-- The pull request number and its repository are still found in the log.
-  A worker can name another pull request; fleetd then reads it against the
-  control branch record and it is settled (`PR_UNKNOWN`), or it is not in
-  the set. Either way the merge waits: a worker can delay a merge, not
-  cause one.
+- The pull request number and its repository are still found in the log,
+  and a worker chooses them. A pull request that does not match the control
+  branch record (head, base, same repository) is settled (`PR_UNKNOWN`,
+  `PR_BASE_MISMATCH`) or stays out of the set, and the merge waits. What a
+  worker can still steer: which repository fleetd reads, and, within the
+  record's own branches, which of the ticket's pull requests is merged.
+  Since 0.111.1 the base is read again at the merge and a merged pull
+  request counts only when it merged in the current epoch; before, a
+  retargeted pull request could be merged and an earlier epoch's merge could
+  close the ticket.
+- `gh pr merge` has no `--match-head-commit` (`control-trust-debt.md`).
+- The bash switch is `FLEET_CONTROL_FACTS_DIR`, not `FLEET_CONTROL_FACTS`:
+  fleetd sets the first only with the second on. A person who sets the
+  directory by hand only makes the bash paths stricter.
+- A pull request made outside every bracket and merged before fleetd
+  verified it is never in the set, so the sweep never observes or closes it;
+  it goes `stale` after 14 days and a person closes the ticket.
 - `PR_UNKNOWN` makes no merge call and pauses nothing; the pause and its
   notice are slice 4c's.
 - The PR-review agent keeps its merge tool (`control-trust-debt.md`,

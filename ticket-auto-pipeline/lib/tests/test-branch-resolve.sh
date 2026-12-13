@@ -790,6 +790,32 @@ test_trigger_epic_no_merge_pending_still_done() {
 }
 _run "uat_decide_trigger: epic policy without --merge-pending goes to Done" test_trigger_epic_no_merge_pending_still_done
 
+# R2-1 (control-recorded-facts slice 5): --merge-deferred (fleetd will merge
+# once it has verified the PR) stays in Review under epic policy and under
+# per-ticket with no UAT target; per-ticket with a UAT target is UAT, as
+# without the flag; --merge-pending wins over it.
+test_trigger_merge_deferred() {
+  local got want pol url extra
+  while read -r pol url extra want; do
+    [ "$url" != - ] || url=""
+    [ "$extra" != - ] || extra=""
+    # shellcheck disable=SC2086 # the optional flag, split on purpose
+    got=$(uat_decide_trigger --policy "$pol" --uat-url "$url" --merge-deferred $extra)
+    [ "$got" = "$want" ] || {
+      echo "  --merge-deferred $pol url='$url' $extra: expected $want, got '$got'" >&2
+      return 1
+    }
+  done <<'ROWS'
+epic - - pr-review-pass-merge-pending
+epic https://uat.example.com - pr-review-pass-merge-pending
+per-ticket - - pr-review-pass-merge-pending
+per-ticket https://uat.example.com - pr-review-pass-uat
+per-ticket - --merge-pending pr-review-pass-uat
+ROWS
+  return 0
+}
+_run "uat_decide_trigger: --merge-deferred stays in Review unless per-ticket has a UAT target" test_trigger_merge_deferred
+
 # ── merge_blocked_reason (GitHub #412) ───────────────────────────────────────
 
 # _mbr_log [<mode>] [<outcome>] [extra line...] — a scratch pipeline log in

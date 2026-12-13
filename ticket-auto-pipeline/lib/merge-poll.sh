@@ -33,16 +33,31 @@ MERGE_POLL_MAX_AGE_DAYS="${MERGE_POLL_MAX_AGE_DAYS:-14}"
 # its own sweep also:
 #   MERGE_POLL_CONTROL_FILE  the control copy of the observations
 #                            (<control root>/merge-observations.jsonl)
-#   MERGE_POLL_CONTROL_PRS   <tid>:<owner/repo>:<number>, comma-separated:
-#                            the pull requests fleetd verified itself
-# Then a candidate not in that set is skipped (one stderr line), each
-# observation is appended to the control file as well as to runs.jsonl, and
-# a ticket is closed as Done only when the control file holds a merged
-# observation for a pair in the set (a forged runs.jsonl merge record closes
-# nothing). With FLEET_CONTROL_FACTS_DIR set and no MERGE_POLL_CONTROL_FILE
-# (a worker's one-shot sweep at finalize) nothing is observed or closed:
-# fleetd's next sweep does both. FLEET_CONTROL_FACTS_DIR unset: as before.
+#   MERGE_POLL_CONTROL_PRS   <tid>:<owner/repo>:<number>[:<since>],
+#                            comma-separated: the pull requests fleetd
+#                            verified itself; <since> (YYYY-MM-DDTHH:MM:SSZ,
+#                            may be empty) is the first dispatch of the
+#                            ticket's current epoch
+# Then:
+#   - a candidate not in that set is skipped (one stderr line), except that
+#     a candidate whose run ended more than MERGE_POLL_MAX_AGE_DAYS ago is
+#     recorded `stale` (in or out of the set), so it is not retried forever;
+#   - each observation goes to the control file first (with `epoch_since`),
+#     then to runs.jsonl; when the control append fails, one stderr line and
+#     nothing else is written, so the next sweep observes it again;
+#   - a terminal runs.jsonl merge record ends a candidate (in or out of the
+#     set) only when the control file holds the same observation;
+#   - a ticket is closed as Done only when the control file holds a merged
+#     observation for a pair in the set whose merged_at is at or after that
+#     pair's <since> (no <since>, or no merged_at: no close). A forged
+#     runs.jsonl merge record, or an earlier epoch's merge, closes nothing.
+# With FLEET_CONTROL_FACTS_DIR set and no MERGE_POLL_CONTROL_FILE (a worker's
+# one-shot sweep at finalize) nothing is observed or closed: fleetd's next
+# sweep does both. FLEET_CONTROL_FACTS_DIR unset: as before. A stale record
+# never closes a ticket.
 # Not a security boundary: fleetd and its workers are one Linux user.
+
+_MP_TS_RE='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
 
 # _merge_poll_control — rc 0 when the control rules above apply.
 _merge_poll_control() {
@@ -50,14 +65,67 @@ _merge_poll_control() {
 }
 
 # _merge_poll_in_set <tid> <repo> <number> — rc 0 when the pair is in
-# MERGE_POLL_CONTROL_PRS.
+# MERGE_POLL_CONTROL_PRS (with or without a <since> part).
 _merge_poll_in_set() {
   local want="${1:-}:${2:-}:${3:-}" item
   [ -n "${1:-}" ] && [ -n "${2:-}" ] && [ -n "${3:-}" ] || return 1
   while IFS= read -r item; do
-    [ "$item" = "$want" ] && return 0
+    case "$item" in
+    "$want" | "$want:"*) return 0 ;;
+    esac
   done < <(printf '%s\n' "${MERGE_POLL_CONTROL_PRS:-}" | tr ',' '\n')
   return 1
+}
+
+# _merge_poll_set_since <tid> <repo> <number> — prints the pair's <since>
+# from MERGE_POLL_CONTROL_PRS, or nothing when the pair is not in the set or
+# its <since> is empty or not YYYY-MM-DDTHH:MM:SSZ. Always rc 0.
+_merge_poll_set_since() {
+  local want="${1:-}:${2:-}:${3:-}" item s
+  [ -n "${1:-}" ] && [ -n "${2:-}" ] && [ -n "${3:-}" ] || return 0
+  while IFS= read -r item; do
+    case "$item" in
+    "$want:"*)
+      s="${item#"$want:"}"
+      if [[ "$s" =~ $_MP_TS_RE ]]; then printf '%s' "$s"; fi
+      return 0
+      ;;
+    esac
+  done < <(printf '%s\n' "${MERGE_POLL_CONTROL_PRS:-}" | tr ',' '\n')
+  return 0
+}
+
+# _merge_poll_at_or_after <a> <b> — rc 0 when both are YYYY-MM-DDTHH:MM:SSZ
+# and a is at or after b; rc 1 otherwise (a missing value never passes).
+_merge_poll_at_or_after() {
+  [[ "${1:-}" =~ $_MP_TS_RE ]] && [[ "${2:-}" =~ $_MP_TS_RE ]] || return 1
+  local a="${1//[!0-9]/}" b="${2//[!0-9]/}"
+  [ "$((10#$a))" -ge "$((10#$b))" ]
+}
+
+# _merge_poll_control_append <tid> <repo> <number> <event json> — appends
+# the event to MERGE_POLL_CONTROL_FILE with `epoch_since` (the pair's
+# <since>, null when none) under the same lock runs_append uses. rc 1 and
+# one stderr line when it was not written.
+_merge_poll_control_append() {
+  local file="${MERGE_POLL_CONTROL_FILE:-}" since line
+  since=$(_merge_poll_set_since "$1" "$2" "$3")
+  line=$(jq -c --arg s "$since" '. + {epoch_since: (if $s == "" then null else $s end)}' <<<"$4" 2>/dev/null) || line=""
+  if [ -n "$file" ] && [ -n "$line" ] && [ ! -L "$file" ] &&
+    { mkdir -p "$(dirname "$file")" && (
+      flock -w 5 8 || exit 1
+      printf '%s\n' "$line" >>"$file"
+    ) 8>"$file.lock"; } 2>/dev/null; then
+    return 0
+  fi
+  echo "merge-poll: $1 ${2:-?}#${3:-?} control observation not written to ${file:-?}; nothing recorded, the next sweep observes it again" >&2
+  return 1
+}
+
+# _merge_poll_stale_ev <tid> <pr number> <repo> — the stale merge record.
+_merge_poll_stale_ev() {
+  jq -nc --arg tid "$1" --argjson pr "${2:-null}" --arg repo "$3" \
+    '{kind:"merge",tid:$tid,pr:$pr,repo:(if $repo == "" then null else $repo end),state:"stale",merged_at:null,merge_sha:null,observed_at:(now|strftime("%Y-%m-%dT%H:%M:%SZ"))}'
 }
 
 # ── merge_poll_candidates ─────────────────────────────────────────────────────
@@ -72,12 +140,33 @@ _merge_poll_in_set() {
 # skipped forever).
 # Order in the file is used as the chronology proxy — runs.jsonl is
 # append-only, so file position is monotonic with observation time.
+#
+# Under the control rules (FLEET_CONTROL_FACTS_DIR set), a terminal merge
+# record ends the candidate only when MERGE_POLL_CONTROL_FILE holds the same
+# observation (tid, repo, pr, state, observed_at), whether or not the pair
+# is in MERGE_POLL_CONTROL_PRS: one that reached runs.jsonl alone leaves it a
+# candidate (fleetd's _merge_poll_control_pairs applies the same rule). An
+# out-of-set candidate is then skipped until its run is past the age limit
+# and recorded stale, which ends it.
 merge_poll_candidates() {
   local runs_file="$1"
   [ -f "$runs_file" ] || return 0
 
-  jq -sc '
-    to_entries
+  local ctl=false cfile=/dev/null
+  if _merge_poll_control; then
+    ctl=true
+    if [ -n "${MERGE_POLL_CONTROL_FILE:-}" ] && [ -f "$MERGE_POLL_CONTROL_FILE" ] &&
+      [ ! -L "$MERGE_POLL_CONTROL_FILE" ]; then
+      cfile="$MERGE_POLL_CONTROL_FILE"
+    fi
+  fi
+
+  jq -sc --argjson ctl "$ctl" --rawfile ctlraw "$cfile" '
+    (if $ctl then
+      ($ctlraw | split("\n") | map(fromjson? | objects | select(.kind == "merge")
+        | [.tid, .repo, .pr, .state, .observed_at] | map(tojson) | join("\t")))
+    else [] end) as $copied
+    | to_entries
     | map(.value + {_idx: .key})
     | group_by(.tid)
     | map(
@@ -86,7 +175,11 @@ merge_poll_candidates() {
         | if ($run == null) or ($run.pr == null) then empty else
           ($events | map(select(.kind == "merge")) | sort_by(._idx)) as $merges
           | ($merges | map(select(._idx > $run._idx))) as $later
-          | if ($later | map(select(.state == "merged" or .state == "closed" or .state == "stale" or .state == "unknown-repo")) | length) > 0 then empty else
+          | if ($later | map(select(.state == "merged" or .state == "closed" or .state == "stale" or .state == "unknown-repo"))
+              | map(select(($ctl | not) or
+                  (([.tid, .repo, .pr, .state, .observed_at] | map(tojson) | join("\t")) as $k
+                    | any($copied[]; . == $k))))
+              | length) > 0 then empty else
             ($later | sort_by(._idx) | last) as $last_merge
             | {
                 tid: $run.tid,
@@ -152,7 +245,10 @@ merge_poll_one() {
 # GitHub #765. A child of a `UAT Policy: epic` epic whose PR waits for a human
 # merge passes review with pr-review-pass-merge-pending: it is marked
 # `reviewed` and stays in Review. This fires the `merge-observed` trigger
-# (Review → Done) for each such ticket once its merge is on record.
+# (Review → Done) for each such ticket once its merge is on record. With
+# control facts on, a ticket whose only merge block was PR_UNVERIFIED takes
+# the same trigger (per-ticket with no UAT URL too) and is closed the same way
+# once fleetd has merged its pull request.
 #
 # A ticket is closed only when all three hold:
 #   1. runs.jsonl has a `merged` merge event for it, observed within the last
@@ -187,22 +283,26 @@ merge_poll_close_merged() {
   local since tids
   since=$(date -u -d "@$(($(date +%s) - MERGE_POLL_MAX_AGE_DAYS * 86400))" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null) || since=""
   if _merge_poll_control; then
-    # Only the control file's merged observations, and only for a pair in
-    # fleetd's verified set (D12).
-    local cfile="${MERGE_POLL_CONTROL_FILE:-}" t r n
+    # Only the control file's merged observations, only for a pair in
+    # fleetd's verified set (D12), and only a merge made in the ticket's
+    # current epoch: merged_at at or after the pair's <since>.
+    local cfile="${MERGE_POLL_CONTROL_FILE:-}" t r n m epoch
     [ -n "$cfile" ] && [ -f "$cfile" ] && [ ! -L "$cfile" ] || return 0
     tids=""
-    while IFS=$'\t' read -r t r n; do
+    while IFS=$'\t' read -r t r n m; do
       [ -n "$t" ] || continue
       _merge_poll_in_set "$t" "$r" "$n" || continue
+      epoch=$(_merge_poll_set_since "$t" "$r" "$n")
+      _merge_poll_at_or_after "$m" "$epoch" || continue
       tids="$tids$t"$'\n'
     done < <(jq -rRs --arg since "$since" --arg only "$only_tid" '
       [split("\n")[] | fromjson? | objects
         | select(.kind == "merge" and .state == "merged")
-        | select((.tid // "") | test("^[A-Za-z0-9_-]+$"))
+        | select((.tid // "") | strings | test("^[A-Za-z0-9_-]+$"))
         | select($only == "" or .tid == $only)
-        | select((.observed_at // "") >= $since)
-        | [.tid, (.repo // "" | tostring), (.pr // "" | tostring)] | @tsv]
+        | select((.observed_at // "") | strings | . >= $since)
+        | [.tid, (.repo // "" | tostring), (.pr // "" | tostring),
+          (.merged_at // "" | tostring)] | @tsv]
       | unique | .[]' "$cfile" 2>/dev/null || true)
     tids=$(printf '%s' "$tids" | sort -u)
   else
@@ -277,9 +377,30 @@ _merge_poll_observe() {
     c_ended=$(jq -r '.run_ended_at // empty' <<<"$cand" 2>/dev/null) || true
     c_last_merge_ts=$(jq -r '.last_merge_observed_at // empty' <<<"$cand" 2>/dev/null) || true
 
-    if _merge_poll_control && ! _merge_poll_in_set "$c_tid" "$c_pr_repo" "$c_pr_num"; then
-      echo "merge-poll: $c_tid ${c_pr_repo:-?}#${c_pr_num:-?} is not in fleetd's verified set; skipped" >&2
-      continue
+    local is_stale=0
+    if [ -n "$c_ended" ]; then
+      local ended_epoch
+      ended_epoch=$(date -d "$c_ended" +%s 2>/dev/null || echo 0)
+      if [ "$ended_epoch" -gt 0 ] 2>/dev/null && [ $((now_epoch - ended_epoch)) -gt "$max_age_secs" ]; then
+        is_stale=1
+      fi
+    fi
+
+    if _merge_poll_control; then
+      # Under the control rules the age rule comes first, in or out of the
+      # set: a pair fleetd never verifies would otherwise be retried for
+      # good. Control file first; nothing else when that append fails.
+      if [ "$is_stale" = 1 ]; then
+        local ctl_stale_ev
+        ctl_stale_ev=$(_merge_poll_stale_ev "$c_tid" "$c_pr_num" "$c_pr_repo") || continue
+        _merge_poll_control_append "$c_tid" "$c_pr_repo" "$c_pr_num" "$ctl_stale_ev" || continue
+        runs_append "$runs_file" "$ctl_stale_ev"
+        continue
+      fi
+      if ! _merge_poll_in_set "$c_tid" "$c_pr_repo" "$c_pr_num"; then
+        echo "merge-poll: $c_tid ${c_pr_repo:-?}#${c_pr_num:-?} is not in fleetd's verified set; skipped" >&2
+        continue
+      fi
     fi
     if [ -z "$c_pr_repo" ]; then
       local unknown_ev
@@ -297,26 +418,23 @@ _merge_poll_observe() {
       fi
     fi
 
-    if [ -n "$c_ended" ]; then
-      local ended_epoch
-      ended_epoch=$(date -d "$c_ended" +%s 2>/dev/null || echo 0)
-      if [ "$ended_epoch" -gt 0 ] 2>/dev/null && [ $((now_epoch - ended_epoch)) -gt "$max_age_secs" ]; then
-        local stale_ev
-        stale_ev=$(jq -nc --arg tid "$c_tid" --argjson pr "${c_pr_num:-null}" --arg repo "$c_pr_repo" \
-          '{kind:"merge",tid:$tid,pr:$pr,repo:$repo,state:"stale",merged_at:null,merge_sha:null,observed_at:(now|strftime("%Y-%m-%dT%H:%M:%SZ"))}')
-        runs_append "$runs_file" "$stale_ev"
-        continue
-      fi
+    if [ "$is_stale" = 1 ]; then
+      local stale_ev
+      stale_ev=$(_merge_poll_stale_ev "$c_tid" "$c_pr_num" "$c_pr_repo")
+      runs_append "$runs_file" "$stale_ev"
+      continue
     fi
 
     local merge_event
     merge_event=$(merge_poll_one "$c_tid" "$c_pr_num" "$c_pr_repo") || continue
     [ -n "$merge_event" ] || continue
-    runs_append "$runs_file" "$merge_event"
     if _merge_poll_control; then
-      # The control copy (D12): what merge_poll_close_merged closes from.
-      runs_append "$MERGE_POLL_CONTROL_FILE" "$merge_event"
+      # The control copy (D12), written first: what merge_poll_close_merged
+      # closes from. When it fails nothing else is written, and the
+      # candidate is observed again at the next sweep.
+      _merge_poll_control_append "$c_tid" "$c_pr_repo" "$c_pr_num" "$merge_event" || continue
     fi
+    runs_append "$runs_file" "$merge_event"
 
     # Dual-write (tracker-event-vocabulary-and-emitter): pr-merged{pr,sha}.
     # Source of truth is this exact runs.jsonl merge event — pr/sha are read
