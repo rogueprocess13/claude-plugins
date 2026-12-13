@@ -457,6 +457,38 @@ class DeferredMergeRecorder(_Base):
             self.rec.index.tickets[TID].floor_gen = 9
         self.assertEqual(self.rec.epoch_floor(TID), 9)
 
+    def test_spawn_positions(self):
+        # Round 4 (R4-1): a give-up mark ends only at a spawn of a new run,
+        # judged from the spawns' positions and generations.
+        fresh = self.env.recorder()
+        self.assertIsNone(fresh.spawn_positions(TID))
+        self.ticket()
+        with self.rec._lock:
+            self.rec.index.spawns[TID] = {('STEP_6', 3): None,
+                                          ('STEP_5', 2): 'p',
+                                          ('STEP_4_6', 1): None}
+        self.assertEqual(self.rec.spawn_positions(TID),
+                         [('STEP_4_6', 1), ('STEP_5', 2), ('STEP_6', 3)])
+        self.assertEqual(self.rec.spawn_positions('OTHER-1'), [])
+
+    def test_a_give_up_note_keeps_its_pull_request(self):
+        # Round 4 (R4-3): the frozen pair is note data (`ext`), so a
+        # restart rebuilds the mark with it; a bad value drops the note.
+        self.ticket()
+        self.assertTrue(self.rec.line_written(
+            TID, 'merge-attempt', 'META|pr-auto-merge|warn|left for a '
+            'person: x', {'generation': 4, 'pr_repo': 'acme/web',
+                          'pr_number': 12}))
+        last = self.rec.line_notes(TID, 'merge-attempt')[-1]
+        self.assertEqual((last['pr_repo'], last['pr_number']),
+                         ('acme/web', 12))
+        for bad in ({'pr_repo': 'no-slash'}, {'pr_repo': 'a/b\nc'},
+                    {'pr_number': 0}, {'pr_number': '12'},
+                    {'pr_number': True}):
+            with self.subTest(bad=bad):
+                self.assertFalse(self.rec.line_written(
+                    TID, 'merge-attempt', 'META|pr-auto-merge|warn|x', bad))
+
 
 class LedgerFault(_Base):
     """Slice 5 review R2-3 (design D4): a ledger that faults before fleetd
@@ -484,6 +516,18 @@ class LedgerFault(_Base):
         # One notice for the fault (the recorder's own), none per merge.
         self.assertEqual(len(self.env.notices), 1, self.env.notices)
         self.assertNotIn('PR_UNVERIFIED', self.text())
+
+    def test_the_fault_notice_says_what_it_means_for_merges(self):
+        # Round 3 (R3-2): before the first read the notice says the merge
+        # and merge-poll's close follow today's rule; after a read it does
+        # not (the facts read are kept).
+        self._unread()
+        self.rec._fault('LEDGER_UNREADABLE')
+        self.assertIn("merge-poll close of merged tickets follow today's "
+                      "rule", self.env.notices[-1][-1])
+        self.ticket()
+        self.rec._fault('LEDGER_OTHER')
+        self.assertNotIn('merge-poll close', self.env.notices[-1][-1])
 
     def test_not_read_with_no_fault_waits(self):
         self._unread()
@@ -594,7 +638,8 @@ class MergePollSet(_Base):
             MERGE_POLL_VERIFY_READS=sup_mod.Supervisor.MERGE_POLL_VERIFY_READS,
             MERGE_POLL_VERIFY_TIMEOUT=(
                 sup_mod.Supervisor.MERGE_POLL_VERIFY_TIMEOUT),
-            MERGE_POLL_CONTROL_LIMIT=sup_mod.Supervisor.MERGE_POLL_CONTROL_LIMIT)
+            MERGE_POLL_CONTROL_LIMIT=sup_mod.Supervisor.MERGE_POLL_CONTROL_LIMIT,
+            _merge_poll_given_up_env=lambda: '')
 
     def _runs(self, state, *events):
         runs = state / 'runs.jsonl'

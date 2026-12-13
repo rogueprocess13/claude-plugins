@@ -209,9 +209,16 @@ def _write(state_dir, tid, record):
 
 
 def open_record(state_dir, tid, step_id, generation, next_step, table,
-                log_file='', hb_log_file='', env_file='', reason=''):
+                log_file='', hb_log_file='', env_file='', reason='',
+                log_line_offset=None):
     """Open the pending record for one finished phase. Returns the record,
-    or None when the step has no item or the record cannot be written."""
+    or None when the step has no item or the record cannot be written.
+
+    `log_line_offset` is the log's line count when fleetd spawned the
+    finished worker (its own position, not a line the worker wrote): kept
+    as `log_line_offset` when it is a whole number, so a reader of the
+    worker's own lines (the merge's deferral check, control-recorded-facts
+    slice 5 review round 6, R6-3) has them after a restart too."""
     items = plan_items(table, step_id) if applies(step_id, next_step) else []
     if not items:
         return None
@@ -227,6 +234,10 @@ def open_record(state_dir, tid, step_id, generation, next_step, table,
         'opened_at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
         'items': items,
     }
+    if (isinstance(log_line_offset, int)
+            and not isinstance(log_line_offset, bool)
+            and log_line_offset >= 0):
+        record['log_line_offset'] = log_line_offset
     return record if _write(state_dir, tid, record) else None
 
 
