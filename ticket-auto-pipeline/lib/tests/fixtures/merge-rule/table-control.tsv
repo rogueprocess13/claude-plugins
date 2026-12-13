@@ -13,8 +13,13 @@
 #   5 control mode (CONTROL_MODE)
 #   6 control class (CONTROL_CLASS)
 #   7 control outcome labels (CONTROL_OUTCOMES, comma-separated)
-#   8 the reviewed pull request (acme/app #12) in the control set: in | out
-#   9 merge: yes | no
+#   8 the reviewed pull request (acme/app #12) in the control set: in | out,
+#     or unavailable (the facts file says CONTROL_FACTS_STATE=unavailable;
+#     fleetd: the ledger is not read yet)
+#   9 merge: yes | no | 6b-only (Step 6b merges, auto-merge.sh and fleetd
+#     do not: with AUTONOMY empty, a standalone review, Step 6b does not
+#     block on the mode while auto-merge.sh and fleetd need `auto`, as in
+#     table.tsv's no-mode row; a control mode `auto` loosens neither)
 # Every other condition holds: PR review OK, the env file's MERGE_POLICY is
 # empty, checks pass, the head is the ticket branch. Each control input can
 # only make the rule stricter: a stricter control mode wins (on both branches
@@ -39,3 +44,7 @@ complex	auto	auto	Smooth	semi-auto	-	-	in	no
 complex	semi-auto	semi-auto	Smooth	auto	complex	Smooth	in	no
 complex	auto	auto	Smooth	auto	complex	Smooth	out	no
 complex	auto	auto	Smooth	auto	simple	Smooth	in	yes
+simple	-	auto	Smooth	manual	-	-	in	no
+simple	auto	auto	Smooth	auto	simple	Smooth	unavailable	no
+complex	auto	auto	Smooth	auto	complex	Smooth	unavailable	no
+simple	-	auto	Smooth	auto	-	Smooth	in	6b-only

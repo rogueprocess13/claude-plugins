@@ -492,5 +492,46 @@ class FlagOff(unittest.TestCase):
             self.assertNotIn('FLEET_CONTROL_FACTS_DIR', env)
 
 
+class _MergePollInheritingHarness(FactsHarness):
+    """A harness whose fleetd inherits stale merge-poll control names."""
+
+    def _env(self):
+        super()._env()
+        os.environ['MERGE_POLL_CONTROL_FILE'] = '/nonexistent/obs.jsonl'
+        os.environ['MERGE_POLL_CONTROL_PRS'] = 'TST-1:o/app:12'
+
+
+class InheritedMergePollNames(unittest.TestCase):
+    """Slice 5 review M4: `MERGE_POLL_CONTROL_FILE` and
+    `MERGE_POLL_CONTROL_PRS` fleetd inherited (a service unit, a shell) are
+    dropped at start, with the flag off or on: no helper and no worker sees
+    a stale control set. fleetd's own merge-poll helper still gets the
+    values it builds (`_merge_poll_control_env`)."""
+
+    NAMES = ('MERGE_POLL_CONTROL_FILE', 'MERGE_POLL_CONTROL_PRS')
+
+    def test_both_flag_states_drop_the_names(self):
+        from fleetd import helper
+        for name in self.NAMES:
+            self.addCleanup(os.environ.pop, name, None)
+        complexity = ct.scenarios()['auto-simple'][0]
+        for flag in (False, True):
+            with self.subTest(flag=flag), \
+                    _MergePollInheritingHarness(complexity, flag=flag) as h:
+                for name in self.NAMES:
+                    self.assertNotIn(name, os.environ)
+                    self.assertNotIn(name, helper.environ_with({}))
+                env = sup_mod._build_worker_env(
+                    ['claude'], ct.TID, 3, str(h.state_dir),
+                    str(h.state_dir), 'run', 'implement', {})
+                for name in self.NAMES:
+                    self.assertNotIn(name, env)
+                if flag:
+                    built = h.sup._merge_poll_control_env(
+                        h.state_dir / 'runs.jsonl')
+                    self.assertEqual(sorted(built), sorted(self.NAMES))
+                    self.assertEqual(built['MERGE_POLL_CONTROL_PRS'], '')
+
+
 if __name__ == '__main__':
     unittest.main()

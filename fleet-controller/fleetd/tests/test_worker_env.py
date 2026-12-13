@@ -165,6 +165,17 @@ class Order(unittest.TestCase):
             self.assertEqual(
                 build({'FLEET_SCRIPT_ROOT': '/srv/root'}, mode=mode), {}, mode)
 
+    def test_the_merge_poll_control_names_never_reach_a_worker(self):
+        # control-recorded-facts slice 5 review (M4): fleetd sets them for
+        # its own merge-poll helper only.
+        for name in ('MERGE_POLL_CONTROL_FILE', 'MERGE_POLL_CONTROL_PRS'):
+            self.assertIn(name, worker_env._NEVER_INHERITED)
+            self.assertNotIn(name, worker_env.listed_names())
+            for mode in (worker_env.MODE_INHERIT,
+                         worker_env.MODE_ALLOWLIST):
+                self.assertEqual(build({name: 'stale'}, mode=mode), {},
+                                 (name, mode))
+
     def test_a_phase_can_set_log_file_but_not_the_identity_pair(self):
         env = build({}, extra_env={'LOG_FILE': '/phase.log',
                                    'FLEET_WORKER_PID': '1'})

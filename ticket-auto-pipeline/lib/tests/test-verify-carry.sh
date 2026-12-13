@@ -100,7 +100,7 @@ test_app_docs_only_move_carries() {
   _ws_new
   _commit app docs/d.md
   local rc=0
-  _check | grep -qx 'VERIFY_CARRY=yes' || rc=1
+  grep -qx 'VERIFY_CARRY=yes' <<<"$(_check)" || rc=1
   _ws_rm
   return $rc
 }
@@ -122,7 +122,7 @@ test_nested_docs_dir_is_code() {
   echo r >"$(_wt app)/src/docs/route.ts"
   _git -C "$(_wt app)" add -A
   _git -C "$(_wt app)" commit -qm "nested docs"
-  _check | grep -qx 'REASON=code-changed'
+  grep -qx 'REASON=code-changed' <<<"$(_check)"
   local rc=$?
   _ws_rm
   return $rc
@@ -132,7 +132,7 @@ test_code_renamed_to_md_is_code() {
   _ws_new
   _git -C "$(_wt app)" mv src/a.ts src/a.md
   _git -C "$(_wt app)" commit -qm "rename"
-  _check | grep -qx 'REASON=code-changed'
+  grep -qx 'REASON=code-changed' <<<"$(_check)"
   local rc=$?
   _ws_rm
   return $rc
@@ -141,7 +141,7 @@ test_code_renamed_to_md_is_code() {
 test_unaddressed_does_not_carry() {
   _ws_new "break-glass not seen live"
   _commit wiki docs/d.md
-  _check | grep -qx 'REASON=unaddressed'
+  grep -qx 'REASON=unaddressed' <<<"$(_check)"
   local rc=$?
   _ws_rm
   return $rc
@@ -150,7 +150,7 @@ test_unaddressed_does_not_carry() {
 test_no_record_does_not_carry() {
   _ws_new
   sed -i '/|META|verify-heads|/d' "$LOG"
-  _check | grep -qx 'REASON=no-record'
+  grep -qx 'REASON=no-record' <<<"$(_check)"
   local rc=$?
   _ws_rm
   return $rc
@@ -159,7 +159,7 @@ test_no_record_does_not_carry() {
 test_fail_does_not_carry() {
   _ws_new
   printf '%s\n' '2026-12-06T10:20:00Z|VERIFY|verify|fail|FAIL — 18/19' >>"$LOG"
-  _check | grep -qx 'REASON=not-pass'
+  grep -qx 'REASON=not-pass' <<<"$(_check)"
   local rc=$?
   _ws_rm
   return $rc
@@ -173,7 +173,7 @@ test_new_worktree_does_not_carry() {
   _git -C "$WS/api" add -A
   _git -C "$WS/api" commit -q -m init
   _git -C "$WS/api" worktree add -q -b feat "$(_wt api)"
-  _check | grep -qx 'REASON=new-worktree'
+  grep -qx 'REASON=new-worktree' <<<"$(_check)"
   local rc=$?
   _ws_rm
   return $rc
@@ -185,9 +185,9 @@ test_carry_twice_needs_a_fresh_record() {
   _check >/dev/null
   _commit wiki docs/d.md
   local rc=0
-  _check | grep -qx 'VERIFY_CARRY=yes' || rc=1
+  grep -qx 'VERIFY_CARRY=yes' <<<"$(_check)" || rc=1
   _commit app src/a.ts
-  _check | grep -qx 'REASON=code-changed' || rc=1
+  grep -qx 'REASON=code-changed' <<<"$(_check)" || rc=1
   _ws_rm
   return $rc
 }
@@ -198,7 +198,7 @@ test_detect_resume_routes_a_carried_pass_to_pr_review() {
   printf '%s\n' '2026-12-06T10:30:00Z|PR-REVIEW|pr-review|done|WARN — 22/23' \
     '2026-12-06T10:40:00Z|IMPLEMENT|implement|done|iteration 1' >>"$LOG"
   _commit wiki docs/d.md
-  _check | grep -qx 'VERIFY_CARRY=yes' || rc=1
+  grep -qx 'VERIFY_CARRY=yes' <<<"$(_check)" || rc=1
   out=$(cd "$WS" && REPOS_ROOT="$WS" CLAUDE_SKILLS_LIB="$LIB_DIR" bash "$dr" $TID 2>&1) || true
   grep -q '^  RESUME_STEP: *STEP_4_6$' <<<"$out" || {
     echo "$out" | tail -20 >&2

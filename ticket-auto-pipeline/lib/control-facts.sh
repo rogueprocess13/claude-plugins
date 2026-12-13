@@ -103,7 +103,7 @@ _control_facts_say() {
   *" $tid "*) return 0 ;;
   esac
   _CONTROL_FACTS_TOLD="$_CONTROL_FACTS_TOLD $tid"
-  echo "control-facts: $why for $tid; using today's inputs" >&2
+  echo "control-facts: $why for $tid; no control value is used (today's inputs) and no pull request counts as verified" >&2
 }
 
 control_facts_load() {

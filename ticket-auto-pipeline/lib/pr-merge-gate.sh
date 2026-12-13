@@ -25,6 +25,9 @@
 #      `Smooth`. This script adds no rule for it; it only passes its log
 #      (--log-file, else LOG_FILE / TAP_LOG) so the function can read the
 #      mode and the outcome. With no log the complexity rule stands.
+#      Control facts on: a reason that is only PR_UNVERIFIED (also a --pr
+#      pair that differs from the log's) skips with its log line and no PR
+#      comment; fleetd's merge decides once it has verified the pull request.
 #   2. `gh pr checks --json name,state,bucket` (#365: there is no status or
 #      conclusion field). A checkless PR exits non-zero with "no checks
 #      reported" — that alone is not a failure. Any other non-zero exit, output
@@ -159,6 +162,12 @@ _pmg_mbr_args=()
 # be in fleetd's verified set (control-recorded-facts slice 5); off, unused.
 _pmg_mbr_args+=(--pr "${_pmg_repo}:${_pmg_pr}")
 _pmg_reason=$(merge_blocked_reason "${_pmg_mbr_args[@]}" "$_pmg_tid") || _pmg_reason="merge authorization could not be determined"
+# PR_UNVERIFIED alone: fleetd merges once it has verified the pull request,
+# so no "requires a human" comment and no gh call; the log line says why.
+if declare -f merge_reason_pr_unverified >/dev/null 2>&1 &&
+  merge_reason_pr_unverified "$_pmg_reason"; then
+  _pmg_finish skipped "$_pmg_reason" done "skipped: $_pmg_reason" 3
+fi
 if [ -n "$_pmg_reason" ]; then
   _pmg_finish skipped "$_pmg_reason" done "skipped: $_pmg_reason" 3 \
     "✅ PR #${_pmg_pr} passed review and is ready to merge, but requires a human: ${_pmg_reason}.

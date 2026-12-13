@@ -69,7 +69,7 @@ _pfc_info_once() {
 # verified set (CONTROL_PRS of the ticket the log names, <tid>-pipeline.log).
 # rc 1 when it is not, when the repository is not known, or when the facts
 # file cannot be read (never looser). A lib synced before control-facts.sh
-# existed: rc 0 (today's check) and one stderr line.
+# existed: rc 1 as well (not listed), and one stderr line.
 _pfc_control_listed() {
   local log="${1:-}" repo="${2:-}" pr="${3:-}" base tid=""
   base="${log##*/}"
@@ -78,8 +78,8 @@ _pfc_control_listed() {
   esac
   if ! declare -f control_facts_load >/dev/null 2>&1; then
     if [ ! -f "$_PFC_DIR/control-facts.sh" ]; then
-      echo "pr-feedback-check: FLEET_CONTROL_FACTS_DIR is set but lib/control-facts.sh is missing (an older synced lib?); checking as before" >&2
-      return 0
+      echo "pr-feedback-check: FLEET_CONTROL_FACTS_DIR is set but lib/control-facts.sh is missing (an older synced lib?); no pull request counts as verified" >&2
+      return 1
     fi
     # shellcheck source=control-facts.sh
     source "$_PFC_DIR/control-facts.sh" 2>/dev/null || return 1

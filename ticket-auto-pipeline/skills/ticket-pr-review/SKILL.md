@@ -285,12 +285,12 @@ Leave out `--impact` / `--next-steps` when you wrote no such file.
 
 ```bash
 source ~/.claude/skills/lib/ticket-env.sh {TICKET_ID}
-bash ~/.claude/skills/lib/pr-review-transition.sh --log-file "{LOG_FILE}" --verdict {VERDICT} {TICKET-ID}
+bash ~/.claude/skills/lib/pr-review-transition.sh --log-file "{LOG_FILE}" --pr {owner}/{repo}:{number} --verdict {VERDICT} {TICKET-ID}
 ```
 
-`{VERDICT}` is Step 5.6's `pass` (✅ in the log line below) or `gaps` (⚠️). Exit `11` (it prints
-`GATE_BLOCKED=true`): the verdict gate refused the transition, another verifier's FAIL/BLOCK is
-still latest. `_gate_blocked=true` carries into Steps 6b/7/8. Other flow failures are logged, non-fatal.
+`--pr` is Step 6b's pair. `{VERDICT}` is Step 5.6's `pass` (✅) or `gaps` (⚠️). Exit `11`
+(`GATE_BLOCKED=true`): the verdict gate refused it (another verifier's FAIL/BLOCK is latest);
+`_gate_blocked=true` holds for Steps 6b/7/8. Other flow failures: logged, non-fatal.
 
 bash ~/.claude/skills/lib/plog.sh PR-REVIEW post-findings done "Verdict: {✅|⚠️}"
 

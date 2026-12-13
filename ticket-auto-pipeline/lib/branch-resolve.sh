@@ -316,9 +316,11 @@ resolve_merge_policy() {
 # the sources above (see "Control facts in the merge rule" below), and an
 # otherwise empty answer becomes "pull request not in fleetd's verified set
 # (PR_UNVERIFIED) requires human merge" unless the pull request is in
-# CONTROL_PRS. --pr names it (pr-merge-gate.sh passes the pair it merges);
-# without it the log's latest checkout-pr number and its one recorded
-# repository are used. Unset: no change.
+# CONTROL_PRS. --pr names it (pr-merge-gate.sh and pr-review-transition.sh
+# pass the pair the agent merges); without it the log's latest checkout-pr
+# number and its one recorded repository are used. A --pr pair that differs
+# from the log's gets the same reason. That reason is
+# $MERGE_PR_UNVERIFIED_REASON (merge_reason_pr_unverified). Unset: no change.
 merge_blocked_reason() {
   local skip_complexity=0 log_file="${TAP_LOG:-}" pr_pair=""
   while [ $# -gt 0 ]; do
@@ -343,6 +345,9 @@ merge_blocked_reason() {
   local ticket_id="${1:-}"
   local env_autonomy="${AUTONOMY:-}"
   local autonomy
+  # Read the facts once in this shell, so a facts file that cannot be read
+  # is reported once per call, not once per command substitution below.
+  _merge_cf_load "$ticket_id" "$log_file"
   autonomy=$(merge_autonomy_mode "$env_autonomy" "$log_file" "$ticket_id")
   local merge_policy="${MERGE_POLICY:-}"
   if [ -z "$env_autonomy" ] && [ -z "$merge_policy" ] && [ -n "$ticket_id" ]; then
@@ -387,8 +392,16 @@ merge_blocked_reason() {
 # that cannot be read leaves mode, class and outcome as today and keeps
 # every pull request out of the set (the merge waits for a person; never
 # looser). FLEET_CONTROL_FACTS_DIR unset: nothing here reads a file. A lib
-# synced before control-facts.sh existed: today's rule plus one stderr line.
+# synced before control-facts.sh existed reads as a facts file that cannot
+# be read (no pull request verified), plus one stderr line.
 # Not a security boundary: fleetd and its workers are one Linux user.
+#
+# MERGE_PR_UNVERIFIED_REASON is the one reason text for a pull request
+# outside the verified set. merge_blocked_reason gives it only when every
+# other rule allowed the merge, so a caller can tell "fleetd has not
+# verified this pull request yet" (a deferral, never a person's stop) from
+# a real block with merge_reason_pr_unverified.
+MERGE_PR_UNVERIFIED_REASON="pull request not in fleetd's verified set (PR_UNVERIFIED) requires human merge"
 _MERGE_CF="off"
 _MERGE_CF_MODE=""
 _MERGE_CF_CLASS=""
@@ -403,6 +416,8 @@ _merge_cf_load() {
   local tid="${1:-}" log="${2:-}" base lib
   _MERGE_CF="off" _MERGE_CF_MODE="" _MERGE_CF_CLASS="" _MERGE_CF_BAD="" _MERGE_CF_PRS=""
   [ -n "${FLEET_CONTROL_FACTS_DIR:-}" ] || return 0
+  # From here on a failure leaves "unavailable": no pull request verified.
+  _MERGE_CF="unavailable"
   if [ -z "$tid" ]; then
     base="${log##*/}"
     case "$base" in
@@ -414,14 +429,13 @@ _merge_cf_load() {
     if [ -z "$lib" ] || [ ! -f "$lib/control-facts.sh" ]; then
       if [ -z "$_MERGE_CF_TOLD" ]; then
         _MERGE_CF_TOLD=1
-        echo "merge rule: FLEET_CONTROL_FACTS_DIR is set but lib/control-facts.sh is not next to branch-resolve.sh (an older synced lib?); using today's inputs" >&2
+        echo "merge rule: FLEET_CONTROL_FACTS_DIR is set but lib/control-facts.sh is not next to branch-resolve.sh (an older synced lib?); no pull request counts as verified" >&2
       fi
       return 0
     fi
     # shellcheck source=control-facts.sh
     source "$lib/control-facts.sh" 2>/dev/null || return 0
   fi
-  _MERGE_CF="unavailable"
   # shellcheck disable=SC2086 # the list of names, split on purpose
   local $CONTROL_FACTS_NAMES KV_READ_SEEN
   control_facts_load "$tid" || return 0
@@ -442,15 +456,14 @@ _merge_cf_pr_listed() {
 # _merge_cf_pr_reason <TID> <LOG> [<owner/repo>:<number>] — prints the merge
 # block for a pull request outside fleetd's verified set, or nothing. The
 # pair is the one given, else the log's last PR-REVIEW|checkout-pr number
-# with the repository ticket_pipeline_pr_repo names for it.
+# with the repository ticket_pipeline_pr_repo names for it. A given pair
+# that differs from the log's (the number, or the repository when the log
+# names one) is never verified (S6: Step 6a and Step 6b judge one PR).
 _merge_cf_pr_reason() {
   local tid="${1:-}" log="${2:-}" pair="${3:-}" repo="" number="" ref="" lib
   _merge_cf_load "$tid" "$log"
   [ "$_MERGE_CF" != "off" ] || return 0
-  if [ -n "$pair" ]; then
-    repo="${pair%:*}"
-    number="${pair##*:}"
-  elif _merge_log_readable "$log"; then
+  if _merge_log_readable "$log"; then
     number=$(grep '^[^|]*|PR-REVIEW|checkout-pr|done|' "$log" 2>/dev/null | tail -1 |
       awk -F'|' '{print $5}' | sed -E 's/^[[:space:]]*#?//; s/[[:space:]]+$//') || number=""
     if [[ "$number" =~ ^[0-9]+$ ]]; then
@@ -463,12 +476,29 @@ _merge_cf_pr_reason() {
         ref=$(ticket_pipeline_pr_repo "$log" "$number" 2>/dev/null) || ref=""
         [ "${ref%%$'\t'*}" = one ] && repo="${ref#*$'\t'}"
       fi
+    else
+      number=""
     fi
+  fi
+  if [ -n "$pair" ]; then
+    if [ -n "$number" ] && { [ "$number" != "${pair##*:}" ] ||
+      { [ -n "$repo" ] && [ "$repo" != "${pair%:*}" ]; }; }; then
+      echo "$MERGE_PR_UNVERIFIED_REASON"
+      return 0
+    fi
+    repo="${pair%:*}"
+    number="${pair##*:}"
   fi
   if [ "$_MERGE_CF" = ok ] && _merge_cf_pr_listed "$repo" "$number"; then
     return 0
   fi
-  echo "pull request not in fleetd's verified set (PR_UNVERIFIED) requires human merge"
+  echo "$MERGE_PR_UNVERIFIED_REASON"
+}
+
+# merge_reason_pr_unverified <REASON> — rc 0 when REASON is only the
+# PR_UNVERIFIED reason (every other rule allowed the merge).
+merge_reason_pr_unverified() {
+  [ -n "${1:-}" ] && [ "$1" = "$MERGE_PR_UNVERIFIED_REASON" ]
 }
 
 # _merge_log_readable <LOG> — rc 0 when LOG names a readable regular file.
@@ -616,7 +646,7 @@ _merge_ticket_complexity() {
 }
 
 # uat_decide_trigger [--policy <policy>] [--uat-url <url>] [--ticket <TICKET_ID>]
-#                    [--project-dir <dir>] [--merge-pending]
+#                    [--project-dir <dir>] [--merge-pending] [--merge-deferred]
 # Echoes the ticket-flow trigger to fire after a passing PR review:
 #   pr-review-pass-done           (Review → Done)
 #   pr-review-pass-uat            (Review → UAT)
@@ -646,11 +676,21 @@ _merge_ticket_complexity() {
 # marks the ticket reviewed and leaves it in Review. lib/merge-poll.sh fires
 # merge-observed (Review → Done) once it sees the merge. Without the flag an
 # epic child still goes straight to Done.
+#
+# --merge-deferred (control-recorded-facts slice 5, R2-1): this run will not
+# merge, but fleetd will once it has verified the pull request (the reason
+# is only PR_UNVERIFIED); no person is involved. The ticket must not show
+# Done while its PR is open, and must not park in UAT for a person either:
+# pr-review-pass-merge-pending under epic policy and under per-ticket policy
+# with no UAT target (merge-poll.sh fires merge-observed after the merge).
+# Per-ticket with a UAT target is unchanged (pr-review-pass-uat, as with no
+# flag). --merge-pending wins when both are given.
 uat_decide_trigger() {
   local policy=""
   local uat_url=""
   local uat_url_given=false
   local merge_pending=false
+  local merge_deferred=false
   local ticket_id=""
   local project_dir="."
 
@@ -677,6 +717,10 @@ uat_decide_trigger() {
       merge_pending=true
       shift
       ;;
+    --merge-deferred)
+      merge_deferred=true
+      shift
+      ;;
     *)
       echo "uat_decide_trigger: unknown option: $1" >&2
       shift
@@ -695,7 +739,7 @@ uat_decide_trigger() {
   local _uat_required=false
   local _trigger
   if [ "$policy" = "epic" ]; then
-    if $merge_pending; then
+    if $merge_pending || $merge_deferred; then
       _trigger="pr-review-pass-merge-pending"
     else
       _trigger="pr-review-pass-done"
@@ -708,6 +752,8 @@ uat_decide_trigger() {
     if [ -n "$uat_url" ] || $merge_pending; then
       _trigger="pr-review-pass-uat"
       _uat_required=true
+    elif $merge_deferred; then
+      _trigger="pr-review-pass-merge-pending"
     else
       _trigger="pr-review-pass-done"
     fi

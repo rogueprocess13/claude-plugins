@@ -194,6 +194,12 @@ PR_INTEGRATION = 'PR_INTEGRATION'
 PR_NOT_OPEN = 'PR_NOT_OPEN'
 PR_SETTLED_CODES = (PR_UNKNOWN, PR_BRANCH_CHANGED, PR_INTEGRATION,
                     PR_NOT_OPEN)
+# `verify_for_use` read the pair, but the ticket went inactive or its epoch
+# changed during the read, so nothing was recorded (slice 5 review, S8).
+# Never a verdict: a merge entry point treats it as PR_UNVERIFIED.
+PR_DROPPED = 'dropped'
+# What `_settle_pr` returns for such a result.
+SETTLE_DROPPED = 'dropped'
 PR_READS_PER_CYCLE = 4            # reads per ticket per drain pass
 PR_BACKOFF_FIRST = 60.0           # seconds after a failed read
 PR_BACKOFF_MAX = 900.0            # the back-off doubles up to this
@@ -1376,6 +1382,11 @@ class TicketFacts:
         self.policy_plan = None    # content id of the latest policy approval
         self.terminal_gen = None   # generation of the epoch's `done`
         self.recorded = False      # any fact in this epoch
+        # When the epoch began (ISO-8601 UTC, `YYYY-MM-DDTHH:MM:SSZ`), ''
+        # when unknown: the dispatch or start that opened it in this
+        # process, else the ledger time of the epoch's first record (slice
+        # 5 review, S2: a merge observed before it is not this epoch's).
+        self.since = ''
         # Class and questions are recorded from the first entry gate on
         # (slice 2's one `gate_seen`, split in slice 4b): a person's
         # rejection clears the class's mark only, so the next first entry
@@ -1477,6 +1488,24 @@ class FactsIndex:
         seq = record.get('seq')
         if _int_ok(seq):
             self.max_seq = max(self.max_seq, seq)
+        self._add(record, kind, ext)
+        self._note_since(record, ext)
+
+    def _note_since(self, record, ext):
+        """The ledger time of an epoch's first record is when the epoch
+        began, as far as the ledger tells (`TicketFacts.since`)."""
+        ts = record.get('ts')
+        if not (isinstance(ext, dict) and isinstance(ts, str)
+                and _ISO.match(ts)):
+            return
+        tid = ext.get('ticket')
+        facts = self.tickets.get(tid) if isinstance(tid, str) else None
+        if (facts is not None and not facts.since
+                and ext.get('epoch') == facts.epoch):
+            facts.since = ts
+
+    def _add(self, record, kind, ext):
+        seq = record.get('seq')
         if kind == 'policy':
             self._policy(record, ext)
             if (record.get('type') == 'phase-spawn' and _int_ok(seq)
@@ -2237,6 +2266,15 @@ class Recorder:
                     'generation': generation if _int_ok(generation)
                     else None}})
 
+    def faulted_unread(self):
+        """True when the ledger faulted before this process read it once:
+        fleetd holds no facts, and the merge entry points decide on today's
+        inputs (D4, as `_gate_now` and LEDGER_BUSY do; the one notice per
+        fault is `_fault`'s). False before the first read with no fault (the
+        merge waits: a deferral) and after a read (a later fault keeps the
+        facts already read)."""
+        return not self._loaded_once and self.state == 'fault'
+
     def loading(self):
         """True before the first ledger read of this process, unless the
         ledger is faulted (then today's inputs, D4)."""
@@ -2714,6 +2752,31 @@ class Recorder:
                        + self._lines.get(tid, []))
             return [dict(e) for e in entries if e['kind'] == kind]
 
+    def line_tickets(self, kind):
+        """The tickets with recorded lines of `kind`, sorted; None until
+        the ledger was read once (slice 5 review, M3: the deferred merges
+        a restarted fleetd takes up again)."""
+        with self._lock:
+            if not self._loaded_once:
+                return None
+            tids = set(self._lines) | set(self.index.lines)
+            return sorted(
+                tid for tid in tids
+                if any(e['kind'] == kind for e in
+                       self.index.lines.get(tid, []) + self._lines.get(tid, [])))
+
+    def epoch_floor(self, tid):
+        """The generation of the `done` that ended the epoch before the
+        ticket's current one, or None (no earlier epoch, not known, or the
+        ledger not read yet). A merge-attempt note at or below it is an
+        earlier epoch's."""
+        with self._lock:
+            if not self._loaded_once:
+                return None
+            facts = self.index.tickets.get(tid)
+            floor = facts.floor_gen if facts is not None else None
+            return floor if _int_ok(floor) else None
+
     def lines_since(self):
         """The ISO time from which fleetd records its lines: this start's
         (one `fleetd-lines-start` note per start). None until the ledger
@@ -2992,6 +3055,12 @@ class Recorder:
                 elif (job.data.get('topic') == TOPIC_CLASS_RESET
                       and class_reset_ext_ok(ext)):
                     index.apply_class_reset(ext)
+            for tid, old in self.index.tickets.items():
+                # An epoch start taken in memory before the read, for an
+                # epoch the ledger holds no record of yet.
+                new = index.tickets.get(tid)
+                if new is not None and not new.since and old.since:
+                    new.since = old.since
             self.index = index
             self._release_state(index)
             # Every start begins a new recording period: fleetd may have
@@ -3240,6 +3309,15 @@ class Recorder:
         self._queue_job(Job('note', tid, {'topic': TOPIC_APPROVAL_CLEARED,
                                           'ext': dict(ext)}))
 
+    def _mark_since(self, facts):
+        """An epoch fleetd watches from a dispatch or a start of this
+        process, and whose start the ledger does not tell, began now
+        (caller holds the lock). A later time than the true one only ever
+        makes a merge observation stricter (S2)."""
+        if not facts.since:
+            facts.since = time.strftime('%Y-%m-%dT%H:%M:%SZ',
+                                        time.gmtime(self._clock()))
+
     def _apply_dispatch(self, tid, intent):
         generation = intent.get('gen')
         previous = None
@@ -3252,6 +3330,7 @@ class Recorder:
                 # terminal record, so it cannot start one (D3a).
                 previous = dict(facts.branch) if facts.branch else None
                 facts = self.index.tickets[tid] = facts.next_epoch()
+            self._mark_since(facts)
             self._generation[tid] = generation
             self._active.add(tid)
             baseline = not facts.has_facts()
@@ -3309,6 +3388,7 @@ class Recorder:
         generation = intent.get('gen')
         with self._lock:
             facts = self.index.ticket(tid)
+            self._mark_since(facts)
             last = self.index.last_spawn_gen.get(tid)
             for job in self._jobs:
                 if job.kind == 'spawn' and job.tid == tid:
@@ -3965,14 +4045,17 @@ class Recorder:
         pass recorded it): the pair stays unsettled, as `apply_pr_check`
         would rebuild it, and a later read decides. `inactive_ok` (slice 5,
         the merge-poll sweep) records for a ticket that has no facts file
-        any more, and writes none."""
+        any more, and writes none. Returns SETTLE_DROPPED, recording
+        nothing, when the ticket is not active (without `inactive_ok`) or
+        its epoch changed during the read: the result is of no use then
+        (S8)."""
         with self._lock:
             active = tid in self._active
             if not active and not inactive_ok:
-                return True
+                return SETTLE_DROPPED
             facts = self.index.ticket(tid)
             if facts.epoch != epoch:
-                return True
+                return SETTLE_DROPPED
             if result.code == PR_NOT_OPEN and pair in facts.prs_bracket:
                 return False
             gen = generation if _int_ok(generation) else None
@@ -4040,8 +4123,11 @@ class Recorder:
 
     def merge_facts(self, tid):
         """The control inputs of the merge rule for `tid` (slice 5, D9): a
-        dict with `mode`, `class`, `outcomes`, `branch`, `prs_verified`
-        and `pr_settled`, or None before the first ledger read of this
+        dict with `mode`, `class`, `outcomes`, `branch`, `prs_verified`,
+        `pr_settled` and `epoch_since` (when the current epoch began,
+        ISO-8601 UTC `YYYY-MM-DDTHH:MM:SSZ`, '' when unknown: a pull
+        request merged before it is not this epoch's), or None before the
+        first ledger read of this
         process (nothing is known yet: a merge entry point then finds no
         pull request in the control set, and the merge waits). A ticket the
         index does not hold gives empty values. Never raises."""
@@ -4053,13 +4139,16 @@ class Recorder:
                 if facts is None:
                     return {'mode': '', 'class': '', 'outcomes': [],
                             'branch': None, 'prs_verified': [],
-                            'pr_settled': {}}
+                            'pr_settled': {}, 'epoch_since': ''}
                 return {'mode': facts.mode or '', 'class': facts.cls or '',
                         'outcomes': list(facts.outcomes),
                         'branch': (dict(facts.branch) if facts.branch
                                    else None),
                         'prs_verified': list(facts.prs_verified),
-                        'pr_settled': dict(facts.pr_settled)}
+                        'pr_settled': dict(facts.pr_settled),
+                        'epoch_since': (facts.since if isinstance(
+                            facts.since, str) and _ISO.match(facts.since)
+                            else '')}
         except Exception as exc:  # noqa: BLE001
             self._log(f'merge facts of {tid} not read '
                       f'({type(exc).__name__}: {exc})')
@@ -4081,6 +4170,9 @@ class Recorder:
           helper (`found` is the read: head, base, cross, state, or None
           when it failed) and recorded what it found as `verify_pr` and
           `_settle_pr` do. A merge may use `found` as its live read.
+        - `(PR_DROPPED, found)`: read, but the ticket went inactive or its
+          epoch changed during the read, so nothing was recorded. Not a
+          verdict: a merge entry point treats it as `PR_UNVERIFIED`.
         - `(PR_UNVERIFIED, None)`: nothing to judge by: the ledger is not
           read yet, no `branch` record, the pair is backing off after a
           failed read, the ticket's hourly read budget is spent, or no
@@ -4161,9 +4253,14 @@ class Recorder:
                 return PR_UNVERIFIED, found
             self._backoff.pop(key, None)
             generation = self._generation.get(tid)
-        if not self._settle_pr(tid, epoch, pair, result, generation, None,
-                               inactive_ok=inactive_ok):
+        settled = self._settle_pr(tid, epoch, pair, result, generation, None,
+                                  inactive_ok=inactive_ok)
+        if settled is False:
             return PR_UNVERIFIED, found
+        if settled == SETTLE_DROPPED:
+            # Not recorded: the ticket went inactive or its epoch changed
+            # during the read. Never the read's own code (S8).
+            return PR_DROPPED, found
         return result.code, found
 
 

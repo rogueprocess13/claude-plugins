@@ -14,6 +14,8 @@
 # Usage: bash test-auto-merge-env-diff.sh [test_name_filter]
 # -u (nounset) intentionally omitted (repo convention).
 set -eo pipefail
+# Control facts (slice 5) change the merge and the sweep; these cases are flag-off.
+unset FLEET_CONTROL_FACTS FLEET_CONTROL_FACTS_DIR MERGE_POLL_CONTROL_FILE MERGE_POLL_CONTROL_PRS
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LIB_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"

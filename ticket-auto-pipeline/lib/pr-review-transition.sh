@@ -3,7 +3,7 @@
 # transition a review verdict calls for (skill-deterministic-extraction 2).
 #
 # Usage:
-#   pr-review-transition.sh [--log-file F] --verdict pass|gaps <TICKET-ID>
+#   pr-review-transition.sh [--log-file F] [--pr OWNER/REPO:N] --verdict pass|gaps <TICKET-ID>
 #
 # Replaces the Step 6a prose block:
 #   gaps → flow-run.sh pr-review-fail (no verdict gate, so never exit 11).
@@ -20,6 +20,16 @@
 #          Under `epic` a pending merge selects pr-review-pass-merge-pending
 #          (stay in Review; merge-poll.sh fires merge-observed later, #765),
 #          otherwise pr-review-pass-done.
+#          --pr is the pair Step 6b passes to pr-merge-gate.sh (--repo/--pr),
+#          so both steps judge one pull request (control facts on: a pair
+#          that differs from the log's is PR_UNVERIFIED). Without it the
+#          log's checkout-pr pair is judged.
+#          Control facts on, a reason that is only PR_UNVERIFIED is a
+#          deferral to fleetd's own merge (STEP_4_6), never a person's stop:
+#          uat_decide_trigger --merge-deferred keeps the ticket in Review
+#          (pr-review-pass-merge-pending; merge-poll.sh fires merge-observed
+#          after fleetd merges), except per-ticket with a UAT target, which
+#          stays pr-review-pass-uat as with the flag off.
 # flow-run.sh is called exactly once.
 #
 # Environment: UAT_POLICY / AUTONOMY / MERGE_POLICY as the ticket env file
@@ -29,6 +39,8 @@
 # Log lines (pass only; byte-identical to the prose):
 #   META|uat-policy|info|<policy>
 #   META|uat-decision|info|trigger=<trigger>; merge pending: <reason>   (merge pending only)
+#   META|uat-decision|info|trigger=<trigger>; merge deferred to fleetd: <reason>
+#                                         (control facts on, PR_UNVERIFIED only)
 # flow-run.sh writes its own failure records (META|flow-error, or
 # META|gate-stop|fail|VERDICT_GATE_BLOCKED on exit 11).
 #
@@ -45,18 +57,20 @@ set -eo pipefail
 _PRT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 _prt_usage() {
-  echo "Usage: pr-review-transition.sh [--log-file F] --verdict pass|gaps <TICKET-ID>" >&2
+  echo "Usage: pr-review-transition.sh [--log-file F] [--pr OWNER/REPO:N] --verdict pass|gaps <TICKET-ID>" >&2
   exit 2
 }
 
 _prt_log_file="${LOG_FILE:-${TAP_LOG:-}}"
-_prt_verdict="" _prt_tid=""
+_prt_verdict="" _prt_tid="" _prt_pr=""
 while [ $# -gt 0 ]; do
   case "$1" in
-  --log-file | --verdict)
+  --log-file | --verdict | --pr)
     [ $# -ge 2 ] || _prt_usage
     if [ "$1" = --verdict ]; then
       _prt_verdict="$2"
+    elif [ "$1" = --pr ]; then
+      case "$2" in "" | "{"*"}" | *":{"*"}") ;; *) _prt_pr="$2" ;; esac
     else
       case "$2" in "" | "{"*"}") ;; *) _prt_log_file="$2" ;; esac
     fi
@@ -94,8 +108,18 @@ else
   _prt_pending=()
   _prt_mbr_args=()
   [ -z "$_prt_log_file" ] || _prt_mbr_args=(--log-file "$_prt_log_file")
+  [ -z "$_prt_pr" ] || _prt_mbr_args+=(--pr "$_prt_pr")
   _prt_reason=$(merge_blocked_reason "${_prt_mbr_args[@]}" "$_prt_tid") || _prt_reason=""
+  # PR_UNVERIFIED alone (control facts on) is a deferral to fleetd's merge,
+  # never a person's stop: no --merge-pending.
+  _prt_deferred=""
+  if declare -f merge_reason_pr_unverified >/dev/null 2>&1 &&
+    merge_reason_pr_unverified "$_prt_reason"; then
+    _prt_deferred="$_prt_reason"
+    _prt_reason=""
+  fi
   [ -z "$_prt_reason" ] || _prt_pending=(--merge-pending)
+  [ -z "$_prt_deferred" ] || _prt_pending=(--merge-deferred)
 
   _prt_trigger=$(uat_decide_trigger --policy "$_prt_policy" "${_prt_pending[@]}")
 
@@ -104,6 +128,8 @@ else
   _prt_plog META uat-policy info "$_prt_policy"
   if [ -n "$_prt_reason" ]; then
     _prt_plog META uat-decision info "trigger=${_prt_trigger}; merge pending: ${_prt_reason}"
+  elif [ -n "$_prt_deferred" ]; then
+    _prt_plog META uat-decision info "trigger=${_prt_trigger}; merge deferred to fleetd: ${_prt_deferred}"
   fi
 fi
 

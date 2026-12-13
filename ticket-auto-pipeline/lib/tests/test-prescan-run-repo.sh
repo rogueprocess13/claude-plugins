@@ -150,27 +150,26 @@ out=$(bash "$PRR" gate "$WS/repos/App_One")
 grep -qx 'RESULT=scan' <<<"$out" && _ok "lock: free -> scan" || _ko "lock free: $out"
 (exec 8>"$lock" && flock -n 8) && _ok "lock: released after the probe" || _ko "lock left held"
 # Killed while holding the lock: stdout is a FIFO whose buffer the test
-# fills first, so the script blocks on its first write after the probe.
-# Filled until the kernel refuses a byte, not by a fixed 64 KiB: once the
-# user's pipe buffers pass pipe-user-pages-soft (a parallel `make test`),
-# a new pipe gets a smaller buffer, and a fixed-size fill with no reader
-# blocked here for ever.
+# fills first, so the script blocks on its first write after the probe. The
+# buffer is filled without blocking until the pipe says it is full: its size
+# is not always 64 KiB (Linux gives a new pipe one page once the user holds
+# more than fs.pipe-user-pages-soft, as in a full parallel test run), and a
+# blocking fill of a smaller pipe with no reader would hang the test. The
+# flag is shared with fd 9, so it is set back to blocking afterwards.
 mkfifo "$WS/fifo"
 exec 9<>"$WS/fifo"
 python3 -c '
-import fcntl, os
-flags = fcntl.fcntl(9, fcntl.F_GETFL)
-fcntl.fcntl(9, fcntl.F_SETFL, flags | os.O_NONBLOCK)
-try:
-    for size in (4096, 1):
-        try:
-            while True:
-                os.write(9, b"\0" * size)
-        except BlockingIOError:
-            pass
-finally:
-    fcntl.fcntl(9, fcntl.F_SETFL, flags)
-'
+import os, sys
+fd = int(sys.argv[1])
+os.set_blocking(fd, False)
+for size in (4096, 1):
+    try:
+        while True:
+            os.write(fd, b"\0" * size)
+    except BlockingIOError:
+        pass
+os.set_blocking(fd, True)
+' 9 9>&9
 bash "$PRR" gate "$WS/repos/App_One" >&9 &
 pid=$!
 held=0

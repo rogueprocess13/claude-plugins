@@ -16,6 +16,8 @@
 # gate-check.sh, detect-resume.sh, approve.sh).
 # 0.208.0: slice 5: the merge rule (branch-resolve.sh, auto-merge.sh,
 # pr-merge-gate.sh), pr-feedback-check.sh and merge-poll.sh read the facts.
+# 0.208.1: slice 5 review fixes: Step 6a/6b defer PR_UNVERIFIED and judge
+# one pair, a missing control lib is strict, merge-poll epoch and write order.
 # 0.209.0: slice 4b: CONTROL_OPEN_KEYS (control-facts.sh), the unreleased-
 # question hold and the policy content check (gate-check.sh), approve.sh's
 # question step and reject.sh's class reset; the manifest setters.
