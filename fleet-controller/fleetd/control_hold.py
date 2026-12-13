@@ -8,6 +8,11 @@ that contradicts fleetd's own facts (control-recorded-facts, design D6).
                                the ticket's
              CLASS_LOOSENED    a complexity class looser than the control
                                class
+             DIRECTIVE_CHANGED an epic's Branch Directive loosened (slice
+                               6b); a person code (`PERSON_CODES`): no
+                               timer, no budget, no note or notice of its
+                               own (the caller sends one per epic and
+                               episode), ended by `release(tid, code)`
     key      (ticket, code, sha256 of the evidence). The evidence has no
              timestamp and no free text (`evidence_*` below), so one
              offending line is one key however often it is seen. A key
@@ -87,14 +92,18 @@ MODE_LOOSENED = 'MODE_LOOSENED'
 GATE_LINE_FORGED = 'GATE_LINE_FORGED'
 PR_UNKNOWN = 'PR_UNKNOWN'
 CLASS_LOOSENED = 'CLASS_LOOSENED'
-CODES = (MODE_LOOSENED, GATE_LINE_FORGED, PR_UNKNOWN, CLASS_LOOSENED)
+DIRECTIVE_CHANGED = 'DIRECTIVE_CHANGED'
+CODES = (MODE_LOOSENED, GATE_LINE_FORGED, PR_UNKNOWN, CLASS_LOOSENED,
+         DIRECTIVE_CHANGED)
 #: Codes that pause only in these modes; every other code in every mode.
 CLASS_CODES = (CLASS_LOOSENED,)
 CLASS_PAUSE_MODES = ('semi-auto', 'manual')
-#: Codes whose pause a person ends (`release`), never the timer. Empty
-#: until slice 6 adds `DIRECTIVE_CHANGED`: a code added here must be added
-#: to `CODES` as well.
-PERSON_CODES = ()
+#: Codes whose pause a person ends (`release`), never the timer (slice
+#: 6b). A code here is in `CODES` as well. A person code skips the flood
+#: budget, and `record` returns no note and no notice for it: it is no
+#: contradiction (`facts.CONTRADICTION_CODES` leaves it out), and the
+#: caller sends one notice per epic and episode (design revision 13).
+PERSON_CODES = (DIRECTIVE_CHANGED,)
 
 #: The ledger note topics the caller records the returned notes under.
 TOPIC_NOTE = 'fact-contradiction'
@@ -222,6 +231,14 @@ def evidence_class(value):
     """`CLASS_LOOSENED` (and the `class-loosen-seen` note): the
     normalised `## Complexity` value."""
     return (_collapse(value).lower(),)
+
+
+def evidence_directive(epic, episode, to_sha):
+    """`DIRECTIVE_CHANGED` (slice 6b): the epic, the change episode (the
+    ledger seq of the note that opened it) and the hash of the pending
+    directive. One key per ticket, epic and episode, so the level-triggered
+    step that records it every pass finds it KNOWN after the first."""
+    return (_collapse(epic), _collapse(episode), _collapse(to_sha).lower())
 
 
 def key_of(evidence):
@@ -690,7 +707,9 @@ class ControlHolds:
                     pause)
 
         A COUNTED key goes into the code's next summary, which `run_pass`
-        returns. `detail` picks a fixed variant of the notice sentence
+        returns. A person code (`PERSON_CODES`) is never COUNTED and has no
+        note and no notice: it holds the ticket when NEW, and also when
+        KNOWN or REFUSED (level-triggered; `paused` is True). `detail` picks a fixed variant of the notice sentence
         (`DETAIL_BASE`). A key that set or restarted a pause is written
         before this returns; every other change at the next `run_pass`
         (review of #1004, round 2: one write per cycle, not per record)."""
@@ -708,14 +727,28 @@ class ControlHolds:
         row['touched'] = now
         self._dirty = True
         item = f'{code}:{key}'
+        person = code in PERSON_CODES
         if item in row['keys']:
             out['status'] = KNOWN
+            if person:
+                # Level-triggered (slice 6b): a known person key still
+                # holds, so a pause a lost or edited file dropped is made
+                # again at the next pass.
+                out['paused'] = self._person_pause(row, code, key, now)
             return out
         if self._code_keys(row, code) >= KEYS_MAX:
             row['refused'] += 1
             out['status'] = REFUSED
+            if person:
+                # A full key set never lets a person code go by unheld.
+                out['paused'] = self._person_pause(row, code, key, now)
             return out
         row['keys'].append(item)
+        if person:
+            # No flood budget, no note, no notice of its own (slice 6b).
+            self._person_pause(row, code, key, now)
+            out.update(status=NEW, paused=True)
+            return out
         recent = [t for t in row['recent'].get(code, [])
                   if now - t < WINDOW_SECS]
         if len(recent) >= BUDGET:
@@ -749,9 +782,26 @@ class ControlHolds:
             row['pause'] = {'code': code, 'key': key, 'since': now,
                             'started': now, 'person': person}
             return
+        if pause['person'] and not person:
+            # A timed key during a person pause (slice 6b): the person's
+            # code and key stay, so `release(tid, code)` still finds them.
+            # The timed key has its note and notice; it adds no time after
+            # the person's release.
+            return
         pause['started'] = now
         pause['code'], pause['key'] = code, key
         pause['person'] = pause['person'] or person
+
+    def _person_pause(self, row, code, key, now):
+        """Hold the ticket for a person code; written at once when it
+        changed. True (the ticket is held for it)."""
+        pause = row['pause']
+        if pause and pause['person'] and pause['code'] == code \
+                and pause['key'] == key:
+            return True
+        self._pause(row, code, key, now)
+        self.save()
+        return True
 
     def pause_end(self, tid):
         """When the ticket's pause ends (epoch seconds), None when it has
@@ -779,11 +829,14 @@ class ControlHolds:
         pause = row and row['pause']
         return pause['code'] if pause else ''
 
-    def release(self, tid):
-        """End a pause a person ends (a `PERSON_CODES` code). True when the
-        ticket was held."""
+    def release(self, tid, code):
+        """End the ticket's person pause of `code` (a `PERSON_CODES`
+        code). True when it was held so; a timed pause, or a person pause
+        of another code, is left as it is (False)."""
         row = self._tickets.get(tid)
-        if not row or not row['pause']:
+        pause = row['pause'] if row else None
+        if (code not in PERSON_CODES or not pause or not pause['person']
+                or pause['code'] != code):
             return False
         row['pause'] = None
         self._dirty = True

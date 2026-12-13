@@ -85,6 +85,13 @@ TOPIC_APPROVAL_CLEARED = 'approval-cleared'
 TOPIC_BRANCH_CHANGED = 'branch-changed'    # slice 4a: a later branch record
 TOPIC_PR_CHECK = 'pr-check'                # slice 4a: a read that settled
 TOPIC_DIRECTIVE = 'epic-directive'         # slice 6a: an epic's directive
+# Slice 6b (design revision 13): the epic's effective record, one hold note
+# per epic and change episode, a malformed directive after a good one, and a
+# ticket whose parent epic changed or was lost (recorded, not followed).
+TOPIC_DIRECTIVE_EFFECTIVE = 'directive-effective'
+TOPIC_DIRECTIVE_HOLD = 'directive-hold'
+TOPIC_DIRECTIVE_MALFORMED = 'directive-malformed'
+TOPIC_DIRECTIVE_PARENT = 'directive-parent-changed'
 # Slice 4b (design D3 "Release", D3a): a person's release of question keys,
 # a person's rejection that resets the class, the ledger seq fleetd stored at
 # a reap, and an approval made while a worker of the ticket ran.
@@ -114,9 +121,13 @@ NOTE_TOPICS = (TOPIC, TOPIC_TERMINAL, TOPIC_RULE_MISMATCH,
                TOPIC_APPROVAL_IGNORED, TOPIC_REJECT_IGNORED,
                TOPIC_CONTRADICTION, TOPIC_CONTRADICTION_SUMMARY,
                TOPIC_LOG_REWRITTEN, TOPIC_UNWATCHED_LINES,
-               TOPIC_CLASS_LOOSEN_SEEN, TOPIC_DIRECTIVE)
-# The codes of `control_hold.CODES` (a test holds the two equal; this
-# module does not import control_hold).
+               TOPIC_CLASS_LOOSEN_SEEN, TOPIC_DIRECTIVE,
+               TOPIC_DIRECTIVE_EFFECTIVE, TOPIC_DIRECTIVE_HOLD,
+               TOPIC_DIRECTIVE_MALFORMED, TOPIC_DIRECTIVE_PARENT)
+# The timed codes of `control_hold.CODES`, that is `CODES` minus
+# `PERSON_CODES` (a test holds the two equal; this module does not import
+# control_hold). `DIRECTIVE_CHANGED` (slice 6b) is a person code and no
+# contradiction: a `fact-contradiction` note never carries it.
 CONTRADICTION_CODES = ('MODE_LOOSENED', 'GATE_LINE_FORGED', 'PR_UNKNOWN',
                        'CLASS_LOOSENED')
 # Why a bracket was unwatched (`unwatched-lines`).
@@ -714,11 +725,11 @@ FETCH_STATES = (FETCH_OK, FETCH_ABSENT, FETCH_NO_PARENT, FETCH_MALFORMED,
                 FETCH_FAILED)
 # CONTROL_DIRECTIVE_STATE. `verified`: fleetd holds an effective record of
 # the epic's directive (slice 6b: the first good fetch compared with the
-# epic manifest, design revision 13; it does not mean a person confirmed
-# it, and nothing in slice 6a writes it). `unverified`: an epic directive
-# is recorded but has no effective record yet, or the first fetch failed.
-# `none`: no fetch yet, the ticket has no parent, or its parent carries no
-# directive.
+# epic manifest, design revision 13). It does not mean a person confirmed
+# it: CONTROL_DIRECTIVE_CONFIRMED says that. `unverified`: the ticket's
+# epic has no effective record (a 6a-era first sight not yet compared with
+# the manifest, an epic past the memory limit), or the first fetch failed
+# or was malformed. `none`: no fetch yet, or the ticket has no parent.
 DIRECTIVE_VERIFIED = 'verified'
 DIRECTIVE_UNVERIFIED = 'unverified'
 DIRECTIVE_NONE = 'none'
@@ -882,7 +893,13 @@ def directive_ext_ok(ext):
     return (isinstance(ext, dict)
             and _ext_keys_ok(ext, ('epic', 'ticket', 'generation', 'present',
                                    'fields', 'extra', 'sha256', 'source'),
-                             ('previous',))
+                             ('previous', 'compared'))
+            # Slice 6b: a first sight compared with the epic manifest says
+            # how (`directive_change_kind(manifest, fetch)`); a 6a-era first
+            # sight has no `compared` and is never taken as effective.
+            and ('compared' not in ext or (
+                ext['source'] == DIRECTIVE_FIRST
+                and ext['compared'] in DIRECTIVE_KINDS))
             and isinstance(ext['epic'], str)
             and _TICKET.match(ext['epic']) is not None
             and isinstance(ext['ticket'], str)
@@ -898,6 +915,387 @@ def directive_ext_ok(ext):
             and ('previous' not in ext or (
                 isinstance(ext['previous'], str)
                 and _HEX64.match(ext['previous']) is not None)))
+
+
+# ── The directive model (slice 6b, design revision 13) ──────────────────────
+
+# `directive_change_kind`: how a directive compares with the epic's
+# effective record (plan-6b 3.1).
+KIND_SAME = 'same'
+KIND_TIGHTEN = 'tighten'
+KIND_LOOSEN = 'loosen'
+DIRECTIVE_KINDS = (KIND_SAME, KIND_TIGHTEN, KIND_LOOSEN)
+# Strictness, higher is stricter. Any non-empty Merge Policy blocks a
+# child's pipeline merge (`merge_blocked_reason`), so empty is the loosest;
+# `manual` is stricter than `on-all-children-done` (D8). An absent UAT
+# Policy is the default `per-ticket`, stricter than `epic`.
+_MERGE_RANK = {'': 0, 'on-all-children-done': 1, 'manual': 2}
+_UAT_RANK = {'epic': 0, UAT_POLICY_DEFAULT: 1}
+# How a `directive-effective` note made its record the effective one: the
+# epic manifest at first sight (the fetch was looser), a tightening fetch,
+# or a person's confirm of a change episode.
+HOW_MANIFEST = 'manifest'
+HOW_TIGHTENED = 'tightened'
+HOW_CONFIRMED = 'confirmed'
+DIRECTIVE_HOWS = (HOW_MANIFEST, HOW_TIGHTENED, HOW_CONFIRMED)
+# Children listed in one `directive-hold` note (the count says the rest).
+DIRECTIVE_HOLD_TICKETS_MAX = 50
+# Change episodes per epic whose `directive-hold` note is remembered.
+DIRECTIVE_HELD_KEPT = 8
+# The control-side read of an epic manifest (decision 3.2).
+EPIC_MANIFEST_LIMIT = 64 * 1024
+MANIFEST_OK = 'ok'
+MANIFEST_MISSING = 'missing'
+MANIFEST_UNREADABLE = 'unreadable'
+MANIFEST_INVALID = 'invalid'
+# manifest-read.sh's `_MANIFEST_ID_RE`: the epic's folder name.
+_MANIFEST_ID = re.compile(r'_?[A-Za-z0-9][-A-Za-z0-9]{0,63}\Z')
+
+
+def absent_directive():
+    """The record of an epic with no Branch Directive (every field its
+    default)."""
+    fields = {'branch': '', 'merge_policy': '',
+              'uat_policy': UAT_POLICY_DEFAULT}
+    return {'present': False, 'fields': fields, 'extra': {},
+            'sha256': directive_hash(False, fields)}
+
+
+def _directive_view(record):
+    """(present, branch, merge policy, UAT policy) of a record, an absent
+    UAT policy read as its default; None for a record of the wrong shape."""
+    if not isinstance(record, dict):
+        return None
+    fields = record.get('fields')
+    present = record.get('present')
+    if not (isinstance(fields, dict) and isinstance(present, bool)):
+        return None
+    values = [fields.get(k, '') for k in DIRECTIVE_FIELDS]
+    if not all(isinstance(v, str) for v in values):
+        return None
+    branch, merge, uat = values
+    return (present, branch, merge, uat or UAT_POLICY_DEFAULT)
+
+
+def directive_change_kind(old, new):
+    """How directive record `new` compares with `old` (plan-6b 3.1):
+    `same` (equal fields), `tighten` (stricter, nothing looser) or
+    `loosen`. A change whose fields include one loosening is a loosening;
+    any change of Branch (empty included, so a directive added or removed)
+    is a loosening; a Merge Policy to empty is a loosening and from empty a
+    tightening; `manual` to `on-all-children-done` loosens, the reverse
+    tightens; UAT Policy `per-ticket` to `epic` loosens, the reverse
+    tightens. An absent field equals its default; a value outside the
+    table, or a record of the wrong shape, makes the change a loosening."""
+    a, b = _directive_view(old), _directive_view(new)
+    if a is None or b is None:
+        return KIND_LOOSEN
+    if a == b:
+        return KIND_SAME
+    if a[0] != b[0] or a[1] != b[1]:
+        return KIND_LOOSEN
+    tighter = False
+    for x, y, rank in ((a[2], b[2], _MERGE_RANK), (a[3], b[3], _UAT_RANK)):
+        if x == y:
+            continue
+        if x not in rank or y not in rank or rank[y] < rank[x]:
+            return KIND_LOOSEN
+        tighter = True
+    return KIND_TIGHTEN if tighter else KIND_SAME
+
+
+def epic_manifest_path(repos_root, epic):
+    """`$REPOS_ROOT/.ticket-auto/initiatives/<epic>/epic/manifest.json`
+    (manifest-read.sh), or None for an id that cannot name that folder."""
+    if not (isinstance(repos_root, str) and repos_root
+            and isinstance(epic, str) and _TICKET.match(epic)
+            and _MANIFEST_ID.match(epic)):
+        return None
+    return (Path(repos_root) / '.ticket-auto' / 'initiatives' / epic / 'epic'
+            / 'manifest.json')
+
+
+def read_epic_manifest(repos_root, epic):
+    """The epic manifest's directive, read on the control side (decision
+    3.2): `(record, status)`. The fields `branch`, `merge_policy` and
+    `uat_policy` (empty UAT policy: the default) through the hardened
+    reader (regular file, no link at the name, `EPIC_MANIFEST_LIMIT`),
+    checked with `directive_fields_ok`. A missing, unreadable or invalid
+    manifest reads as no directive (`absent_directive()`), which is what
+    the flag-off path falls back to; `status` (MANIFEST_*) says which.
+    Never raises.
+
+    Worker-writable content: a worker that edits the manifest before
+    fleetd's first fetch makes the compare accept a looser tracker value,
+    never looser than the flag-off path, which reads the same file."""
+    absent = absent_directive()
+    path = epic_manifest_path(repos_root, epic)
+    if path is None:
+        return absent, MANIFEST_MISSING
+    try:
+        res = wf.read_json_path(str(path), limit=EPIC_MANIFEST_LIMIT)
+    except Exception:  # noqa: BLE001
+        return absent, MANIFEST_UNREADABLE
+    if not res.ok:
+        return absent, (MANIFEST_MISSING if res.reason == wf.ABSENT
+                        else MANIFEST_UNREADABLE)
+    data = res.data
+    values = {}
+    for key in DIRECTIVE_FIELDS:
+        value = data.get(key)
+        if value is None:
+            value = ''
+        if not isinstance(value, str):
+            return absent, MANIFEST_INVALID
+        values[key] = value
+    if not values['uat_policy']:
+        values['uat_policy'] = UAT_POLICY_DEFAULT
+    if not values['branch'] and not values['merge_policy'] and (
+            values['uat_policy'] == UAT_POLICY_DEFAULT):
+        return absent, MANIFEST_OK
+    if not directive_fields_ok(True, values):
+        return absent, MANIFEST_INVALID
+    return ({'present': True, 'fields': values, 'extra': {},
+             'sha256': directive_hash(True, values)}, MANIFEST_OK)
+
+
+def _record_of(ext):
+    return {'present': ext['present'], 'fields': dict(ext['fields']),
+            'extra': dict(ext['extra']), 'sha256': ext['sha256']}
+
+
+def directive_effective_ext_ok(ext):
+    """A `directive-effective` note (slice 6b): the epic's effective
+    record from now on, and how (`DIRECTIVE_HOWS`). `confirmed` carries
+    the change episode it confirms and the person's decision seq; the other
+    two carry neither. `previous`: the earlier effective record's hash."""
+    if not (isinstance(ext, dict)
+            and _ext_keys_ok(ext, ('epic', 'present', 'fields', 'extra',
+                                   'sha256', 'how'),
+                             ('ticket', 'generation', 'episode',
+                              'decision_seq', 'previous'))):
+        return False
+    confirmed = ext['how'] == HOW_CONFIRMED
+    return (isinstance(ext['epic'], str)
+            and _TICKET.match(ext['epic']) is not None
+            and directive_fields_ok(ext['present'], ext['fields'])
+            and directive_extra_ok(ext['extra'])
+            and isinstance(ext['sha256'], str)
+            and ext['sha256'] == directive_hash(ext['present'],
+                                                ext['fields'])
+            and ext['how'] in DIRECTIVE_HOWS
+            and ('episode' in ext) == confirmed
+            and ('decision_seq' in ext) == confirmed
+            and (not confirmed or (_int_ok(ext['episode'])
+                                   and _int_ok(ext['decision_seq'])))
+            and ('ticket' not in ext or (
+                isinstance(ext['ticket'], str)
+                and _TICKET.match(ext['ticket']) is not None))
+            and ('generation' not in ext
+                 or _int_ok(ext['generation'], True))
+            and ('previous' not in ext or (
+                isinstance(ext['previous'], str)
+                and _HEX64.match(ext['previous']) is not None)))
+
+
+def directive_hold_ext_ok(ext):
+    """A `directive-hold` note (slice 6b): one per epic and change episode
+    (not per child). `to`: the pending record's hash; `tickets`: at most
+    `DIRECTIVE_HOLD_TICKETS_MAX` held children; `count`: all of them."""
+    return (isinstance(ext, dict)
+            and _ext_keys_ok(ext, ('epic', 'episode', 'to', 'tickets',
+                                   'count'))
+            and isinstance(ext['epic'], str)
+            and _TICKET.match(ext['epic']) is not None
+            and _int_ok(ext['episode'])
+            and isinstance(ext['to'], str)
+            and _HEX64.match(ext['to']) is not None
+            and isinstance(ext['tickets'], list)
+            and len(ext['tickets']) <= DIRECTIVE_HOLD_TICKETS_MAX
+            and all(isinstance(t, str) and _TICKET.match(t) is not None
+                    for t in ext['tickets'])
+            and len(set(ext['tickets'])) == len(ext['tickets'])
+            and _int_ok(ext['count'])
+            and ext['count'] >= len(ext['tickets']))
+
+
+def directive_malformed_ext_ok(ext):
+    """A `directive-malformed` note (slice 6b, owner decision 2): the
+    epic's directive did not read after a good one; the last good fields
+    stand. `fetch_hash`: sha256 of the raw block lines the fetch printed,
+    '' when it printed none."""
+    return (isinstance(ext, dict)
+            and _ext_keys_ok(ext, ('epic', 'ticket', 'fetch_hash',
+                                   'generation'))
+            and isinstance(ext['epic'], str)
+            and _TICKET.match(ext['epic']) is not None
+            and isinstance(ext['ticket'], str)
+            and _TICKET.match(ext['ticket']) is not None
+            and isinstance(ext['fetch_hash'], str)
+            and (ext['fetch_hash'] == ''
+                 or _HEX64.match(ext['fetch_hash']) is not None)
+            and _int_ok(ext['generation'], True))
+
+
+def directive_parent_ext_ok(ext):
+    """A `directive-parent-changed` note (slice 6b, owner decision 3): the
+    ticket's fetch named another epic (`to_epic`) or none ('': the parent
+    was lost). Recorded only: the ticket keeps its old epic's link and
+    values."""
+    return (isinstance(ext, dict)
+            and _ext_keys_ok(ext, ('ticket', 'from_epic', 'to_epic',
+                                   'generation'))
+            and isinstance(ext['ticket'], str)
+            and _TICKET.match(ext['ticket']) is not None
+            and isinstance(ext['from_epic'], str)
+            and _TICKET.match(ext['from_epic']) is not None
+            and isinstance(ext['to_epic'], str)
+            and (ext['to_epic'] == ''
+                 or _TICKET.match(ext['to_epic']) is not None)
+            and ext['to_epic'] != ext['from_epic']
+            and _int_ok(ext['generation'], True))
+
+
+def new_directive_entry(record, seq=None):
+    """One epic's directive state (slice 6b):
+
+        first      the first record seen (slice 6a)
+        latest     the last fetched record, `latest_seq` the seq of its note
+        effective  the record that decides, or None (a 6a-era first sight
+                   not yet compared with the manifest, or a looser first
+                   sight whose manifest note is not in yet)
+        how        what made it effective: `first-sight`, or `DIRECTIVE_HOWS`
+        confirmed  True when a person's confirm made it effective
+        pending    {'record', 'episode_seq'} while `latest` is looser than
+                   `effective` (a change episode, opened by the note at
+                   `episode_seq`), else None
+        held       the episodes with a `directive-hold` note (last few)
+        malformed  the `fetch_hash` of the last `directive-malformed` note
+        seen_seq   the seq of the epic's last directive note
+    """
+    return {'first': record, 'latest': record,
+            'latest_seq': seq if _int_ok(seq) else None,
+            'effective': None, 'how': None, 'confirmed': False,
+            'pending': None, 'held': [], 'malformed': None,
+            'seen_seq': seq if _int_ok(seq) else -1}
+
+
+def _directive_fill(entry):
+    """An entry made by slice 6a's recorder (`first`, `latest` only) with
+    every slice 6b key."""
+    for key, value in new_directive_entry(entry.get('latest')).items():
+        if key not in entry:
+            entry[key] = value if not isinstance(value, list) else []
+    return entry
+
+
+def directive_recompute(entry):
+    """`pending` from `effective` and `latest`: the latest record while it
+    is looser than the effective one. A pending record that is still the
+    same keeps its episode; another one opens a new episode at the seq of
+    the note that set `latest` (decision 3.9: it supersedes the old one).
+    Equal or stricter: no pending (a put-back ends the episode)."""
+    eff, latest = entry.get('effective'), entry.get('latest')
+    if (eff is None or latest is None
+            or directive_change_kind(eff, latest) != KIND_LOOSEN):
+        entry['pending'] = None
+        return
+    pending = entry.get('pending')
+    if pending is not None and (pending['record']['sha256']
+                                == latest['sha256']):
+        return
+    entry['pending'] = {'record': latest,
+                        'episode_seq': entry.get('latest_seq')}
+
+
+def _directive_evict(entries, limit):
+    """Make room for one more epic while rebuilding: drop the epic with
+    no pending episode whose last note is oldest. False when every epic
+    kept has a pending episode (nothing can be dropped)."""
+    if len(entries) < limit:
+        return True
+    idle = [(e.get('seen_seq', -1), epic) for epic, e in entries.items()
+            if e.get('pending') is None]
+    if not idle:
+        return False
+    del entries[min(idle)[1]]
+    return True
+
+
+def directive_apply(entries, topic, ext, seq=None, limit=None):
+    """Apply one checked directive note to `entries` (epic -> entry,
+    `new_directive_entry`), the one rule for `FactsIndex` and the confirm
+    command. Returns 'applied', 'ignored' or 'over' (a new epic past
+    `limit` with nothing to drop).
+
+    - `epic-directive` `first-sight`: a new epic's first record. With
+      `compared` other than `loosen` it is the effective record; with
+      `loosen` the `directive-effective` (`manifest`) note that follows
+      makes the manifest effective, and the fetch is pending. Without
+      `compared` (a 6a-era note, never compared with the manifest) no
+      record is effective (`unverified`). On an epic that has no effective
+      record yet, a compared first sight is the comparison 6b makes later.
+    - `epic-directive` `changed`: moves `latest`.
+    - `directive-effective`: the effective record; `confirmed` for `how:
+      confirmed`.
+    - `directive-hold`, `directive-malformed`: remembered for one note
+      per episode and per fetched version.
+    Each recomputes `pending`. `limit`: DIRECTIVE_EPICS_LIMIT when None."""
+    if limit is None:
+        limit = DIRECTIVE_EPICS_LIMIT
+    epic = ext.get('epic') if isinstance(ext, dict) else None
+    if not isinstance(epic, str):
+        return 'ignored'
+    entry = entries.get(epic)
+    if entry is not None:
+        _directive_fill(entry)
+    if topic == TOPIC_DIRECTIVE:
+        record = _record_of(ext)
+        compared = ext.get('compared')
+        if entry is None:
+            if not _directive_evict(entries, limit):
+                return 'over'
+            entry = entries[epic] = new_directive_entry(record, seq)
+            if compared in (KIND_SAME, KIND_TIGHTEN):
+                entry.update(effective=record, how=DIRECTIVE_FIRST,
+                             confirmed=False)
+        elif ext['source'] == DIRECTIVE_CHANGED:
+            entry['latest'] = record
+            entry['latest_seq'] = seq if _int_ok(seq) else None
+        elif compared is not None and entry['effective'] is None:
+            entry['latest'] = record
+            entry['latest_seq'] = seq if _int_ok(seq) else None
+            if compared in (KIND_SAME, KIND_TIGHTEN):
+                entry.update(effective=record, how=DIRECTIVE_FIRST,
+                             confirmed=False)
+        else:
+            return 'ignored'
+    elif topic == TOPIC_DIRECTIVE_EFFECTIVE:
+        record = _record_of(ext)
+        if entry is None:
+            if not _directive_evict(entries, limit):
+                return 'over'
+            entry = entries[epic] = new_directive_entry(record, seq)
+        entry.update(effective=record, how=ext['how'],
+                     confirmed=ext['how'] == HOW_CONFIRMED)
+    elif topic == TOPIC_DIRECTIVE_HOLD:
+        if entry is None:
+            return 'ignored'
+        if ext['episode'] not in entry['held']:
+            entry['held'] = (entry['held']
+                             + [ext['episode']])[-DIRECTIVE_HELD_KEPT:]
+        return 'applied'
+    elif topic == TOPIC_DIRECTIVE_MALFORMED:
+        if entry is None:
+            return 'ignored'
+        entry['malformed'] = ext['fetch_hash']
+        return 'applied'
+    else:
+        return 'ignored'
+    if _int_ok(seq):
+        entry['seen_seq'] = max(entry.get('seen_seq', -1), seq)
+    directive_recompute(entry)
+    return 'applied'
 
 
 # ── Whose approval a ticket needs ───────────────────────────────────────────
@@ -1563,7 +1961,17 @@ NOTE_CHECKS = {
     TOPIC_LOG_REWRITTEN: log_rewritten_ext_ok,
     TOPIC_UNWATCHED_LINES: unwatched_lines_ext_ok,
     TOPIC_CLASS_LOOSEN_SEEN: class_loosen_seen_ext_ok,
+    # Slice 6b: the directive notes. `directive-effective` and
+    # `directive-hold` name an epic, not one ticket: the recorder queues
+    # them as jobs of its own (`Recorder.note` needs `ext.ticket`).
+    TOPIC_DIRECTIVE_EFFECTIVE: directive_effective_ext_ok,
+    TOPIC_DIRECTIVE_HOLD: directive_hold_ext_ok,
+    TOPIC_DIRECTIVE_MALFORMED: directive_malformed_ext_ok,
+    TOPIC_DIRECTIVE_PARENT: directive_parent_ext_ok,
 }
+# The directive topics `directive_apply` rebuilds from.
+DIRECTIVE_TOPICS = (TOPIC_DIRECTIVE, TOPIC_DIRECTIVE_EFFECTIVE,
+                    TOPIC_DIRECTIVE_HOLD, TOPIC_DIRECTIVE_MALFORMED)
 
 
 def person_decision(record):
@@ -1841,10 +2249,17 @@ class FactsIndex:
         self.reap_marks = {}       # tid -> (note seq, reap_seq)
         self.applied = {}          # tid -> decision seqs a note acted on
         self.decisions = []        # [(seq, tid, answer, prefixes, stage)]
-        # Slice 6a, per epic: {'first': record, 'latest': record}, a record
-        # being {'present', 'fields', 'extra', 'sha256'}. `first` is the
-        # fact (the epic's first sight); `latest` the last differing one.
+        # Per epic (slice 6a, 6b): `new_directive_entry`, a record being
+        # {'present', 'fields', 'extra', 'sha256'}. `effective` decides;
+        # `pending` is a change episode waiting for a person.
         self.directives = {}
+        # Slice 6b: (ticket, from epic, to epic) moves with a
+        # `directive-parent-changed` note (one note per ticket and move),
+        # epics dropped from memory (`prune_directives`), and epics past
+        # the limit with nothing to drop while rebuilding.
+        self.directive_moves = set()
+        self.directive_pruned = 0
+        self.directive_over = 0
 
     def ticket(self, tid):
         if tid not in self.tickets:
@@ -1947,7 +2362,19 @@ class FactsIndex:
                     self.skipped += 1
             elif topic == TOPIC_DIRECTIVE:
                 if directive_ext_ok(ext):
-                    self.apply_directive(ext)
+                    self.apply_directive(ext, seq)
+                else:
+                    self.skipped += 1
+            elif topic in DIRECTIVE_TOPICS:
+                # Slice 6b: the effective record, holds, malformed fetches.
+                if NOTE_CHECKS[topic](ext):
+                    self.apply_directive_note(topic, ext, seq)
+                else:
+                    self.skipped += 1
+            elif topic == TOPIC_DIRECTIVE_PARENT:
+                if directive_parent_ext_ok(ext):
+                    self.directive_moves.add((ext['ticket'], ext['from_epic'],
+                                              ext['to_epic']))
                 else:
                     self.skipped += 1
             elif topic == TOPIC_CLASS_LOOSEN_SEEN:
@@ -2176,40 +2603,80 @@ class FactsIndex:
             return
         facts.pr_settled.setdefault(pair, ext['code'])
 
-    def apply_directive(self, ext):
-        """An `epic-directive` note: the epic's first record is its fact;
-        a `changed` one becomes its latest record (slice 6a records it and
-        decides nothing; slice 6b compares)."""
-        record = {'present': ext['present'], 'fields': dict(ext['fields']),
-                  'extra': dict(ext['extra']), 'sha256': ext['sha256']}
-        entry = self.directives.get(ext['epic'])
-        if entry is None:
-            if len(self.directives) >= DIRECTIVE_EPICS_LIMIT:
-                return
-            self.directives[ext['epic']] = {'first': record,
-                                            'latest': record}
-        elif ext['source'] == DIRECTIVE_CHANGED:
-            entry['latest'] = record
+    def apply_directive(self, ext, seq=None):
+        """An `epic-directive` note (`directive_apply`)."""
+        self.apply_directive_note(TOPIC_DIRECTIVE, ext, seq)
+
+    def apply_directive_note(self, topic, ext, seq=None):
+        """One checked directive note (`DIRECTIVE_TOPICS`), by the one
+        rule of `directive_apply`."""
+        if directive_apply(self.directives, topic, ext, seq) == 'over':
+            self.directive_over += 1
+
+    def directive_entry(self, epic):
+        """The epic's entry with every slice 6b key, or None."""
+        entry = self.directives.get(epic)
+        return _directive_fill(entry) if entry is not None else None
+
+    def directive_pending(self, epic):
+        """The epic's pending change (`{'record', 'episode_seq'}`), or
+        None."""
+        entry = self.directive_entry(epic)
+        return entry['pending'] if entry is not None else None
+
+    def prune_directives(self, keep=(), last_check=None, room=1,
+                         limit=None):
+        """Decision 3.12: make room for `room` more epics. Epics in `keep`
+        (those with an active linked ticket) and epics with a pending
+        episode stay; the others go, the oldest check first (`last_check`:
+        epic -> clock time, else the seq of their last note), until there
+        is room. They rebuild from their notes at the next start. Returns
+        how many went (also counted in `directive_pruned`); the caller
+        counts an epic it still cannot keep as over the limit."""
+        if limit is None:
+            limit = DIRECTIVE_EPICS_LIMIT
+        need = len(self.directives) + room - limit
+        if need <= 0:
+            return 0
+        last_check = last_check or {}
+        keep = set(keep)
+        idle = sorted(
+            (last_check.get(epic, float('-inf')),
+             entry.get('seen_seq', -1), epic)
+            for epic, entry in self.directives.items()
+            if epic not in keep and entry.get('pending') is None)
+        gone = [epic for _, _, epic in idle[:need]]
+        for epic in gone:
+            del self.directives[epic]
+        self.directive_pruned += len(gone)
+        return len(gone)
 
     def directive_values(self, facts):
-        """CONTROL_DIRECTIVE_STATE and the three directive values of the
-        facts file for one ticket's facts. Slice 6a never writes
-        `verified`: slice 6b does, once fleetd holds an effective record
-        (design revision 13)."""
+        """CONTROL_DIRECTIVE_STATE, the three directive values and
+        CONTROL_DIRECTIVE_CONFIRMED of the facts file for one ticket's
+        facts (slice 6b, decision 3.2): `verified` with the effective
+        record's values whenever the ticket's epic has one; `unverified`
+        with no values when the epic has none (a 6a-era first sight not yet
+        compared, an epic past the memory limit) or the first fetch failed
+        or was malformed; else `none`."""
         out = {'state': DIRECTIVE_NONE, 'merge_policy': '',
-               'uat_policy': '', 'integration': ''}
+               'uat_policy': '', 'integration': '', 'confirmed': False}
         if facts is None:
             return out
         link = facts.directive
-        entry = (self.directives.get(link['epic'])
-                 if isinstance(link, dict) else None)
-        if entry is not None and entry['first']['present']:
-            fields = entry['first']['fields']
-            out.update(state=DIRECTIVE_UNVERIFIED,
-                       merge_policy=fields['merge_policy'],
-                       uat_policy=fields['uat_policy'],
-                       integration=fields['branch'])
-        elif link is None and facts.directive_failed:
+        if isinstance(link, dict):
+            entry = self.directive_entry(link.get('epic'))
+            effective = entry['effective'] if entry is not None else None
+            if effective is not None:
+                fields = effective['fields']
+                out.update(state=DIRECTIVE_VERIFIED,
+                           merge_policy=fields['merge_policy'],
+                           uat_policy=fields['uat_policy'],
+                           integration=fields['branch'],
+                           confirmed=bool(entry['confirmed']))
+            else:
+                out['state'] = DIRECTIVE_UNVERIFIED
+        elif facts.directive_failed:
             out['state'] = DIRECTIVE_UNVERIFIED
         return out
 
@@ -2232,7 +2699,8 @@ FILE_NAMES = (
     'CONTROL_WORKER_RUNNING',
     'CONTROL_APPROVAL', 'CONTROL_APPROVAL_CONTENT_ID', 'CONTROL_OUTCOMES',
     'CONTROL_PRS', 'CONTROL_DIRECTIVE_STATE', 'CONTROL_MERGE_POLICY',
-    'CONTROL_UAT_POLICY', 'CONTROL_INTEGRATION_BRANCH')
+    'CONTROL_UAT_POLICY', 'CONTROL_INTEGRATION_BRANCH',
+    'CONTROL_DIRECTIVE_CONFIRMED')
 
 
 def _one_line(value):
@@ -2269,6 +2737,7 @@ def render(facts=None, state=STATE_OK, rev=0, generation=None,
         'CONTROL_POSITION': position or '',
         'CONTROL_WORKER_RUNNING': '1' if running else '0',
         'CONTROL_DIRECTIVE_STATE': 'none',
+        'CONTROL_DIRECTIVE_CONFIRMED': '0',
         'CONTROL_APPROVAL': 'none',
     })
     if facts is not None and state == STATE_OK:
@@ -2290,8 +2759,9 @@ def render(facts=None, state=STATE_OK, rev=0, generation=None,
                                        for repo, number in facts.prs_verified),
         })
         # Slice 6a (D8): the epic's recorded directive. Only `verified`
-        # (an effective record, slice 6b; never written by slice 6a) lets
-        # branch-resolve.sh read the three values before the epic manifest.
+        # (an effective record, slice 6b) lets branch-resolve.sh read the
+        # three values before the epic manifest; CONTROL_DIRECTIVE_CONFIRMED
+        # is `1` when a person's confirm made the record effective.
         if isinstance(directive, dict) and directive.get('state') in (
                 DIRECTIVE_VERIFIED, DIRECTIVE_UNVERIFIED, DIRECTIVE_NONE):
             values.update({
@@ -2300,6 +2770,8 @@ def render(facts=None, state=STATE_OK, rev=0, generation=None,
                 'CONTROL_UAT_POLICY': directive.get('uat_policy', ''),
                 'CONTROL_INTEGRATION_BRANCH': directive.get('integration',
                                                             ''),
+                'CONTROL_DIRECTIVE_CONFIRMED': (
+                    '1' if directive.get('confirmed') is True else '0'),
             })
         approval = facts.approval
         if approval is None and facts.policy_plan:

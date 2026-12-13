@@ -223,7 +223,8 @@ this order: `CONTROL_FACTS_V` (`1`), `CONTROL_FACTS_STATE` (`ok`,
 `CONTROL_DIRECTIVE_STATE` (`none`, `unverified`; `verified` from slice
 6b), `CONTROL_MERGE_POLICY`, `CONTROL_UAT_POLICY`,
 `CONTROL_INTEGRATION_BRANCH` (the epic's recorded directive since slice 6a;
-no script reads them yet).
+no script reads them yet), `CONTROL_DIRECTIVE_CONFIRMED` (`1` when a
+person's confirm made the epic's effective record, else `0`; slice 6b).
 
 fleetd writes it before the first preamble, after each change, and for every
 active ticket at start, and removes it at the terminal it records and when
@@ -885,7 +886,10 @@ recorded. fleetd never takes the looser value: its own fact still decides.
 A contradiction gives one note (`fact-contradiction`), one notice and, by
 the rules below, a short pause of the ticket (the *control hold*).
 
-**The four codes.**
+**The four timed codes.** A fifth code, `DIRECTIVE_CHANGED` (slice 6b),
+is a person code: it is no contradiction, has no flood budget and no
+note or notice of its own, and its pause ends only by
+`release(tid, code)`, never by the timer.
 
 | Code | Found when | Pauses in |
 |---|---|---|
@@ -1238,12 +1242,14 @@ start fetches.
 
 **The facts file.** `CONTROL_DIRECTIVE_STATE` is:
 
-- `unverified` when the child's epic has a recorded directive (every
-  directive is `unverified` at first sight in slice 6a; slice 6b makes it
-  `verified` once fleetd holds an effective record, which does not mean a
-  person confirmed it), with `CONTROL_MERGE_POLICY`,
+- `verified` (slice 6b) when the child's epic has an effective record
+  (which does not mean a person confirmed it:
+  `CONTROL_DIRECTIVE_CONFIRMED` says that), with `CONTROL_MERGE_POLICY`,
   `CONTROL_UAT_POLICY` and `CONTROL_INTEGRATION_BRANCH` (the directive's
-  `Branch`) from the first-seen fields;
+  `Branch`) from that record;
+- `unverified` with empty values when the child's epic has a recorded
+  directive but no effective record (a slice 6a first sight, which was
+  not compared with the epic manifest, or an epic past the memory limit);
 - `unverified` with empty values when the first fetch failed or was
   malformed and nothing is recorded (F6: no hold; the child goes on with
   today's values, and a malformed block gate-stops as today with

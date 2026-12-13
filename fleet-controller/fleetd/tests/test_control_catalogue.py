@@ -12,7 +12,8 @@ a test elsewhere are listed in the change's handoff, slice 4c-D section.
   `test_control_hold_wiring._Sup`): F8 (one forged line, one pause, then
   never again), F8b (ten timestamps in one watched bracket), F8d (a capped
   key is not new after the hour), T38's deleted hold line, T57 in
-  `manual`, and each of the four codes clearing with no person.
+  `manual`, and each of the four timed codes clearing with no person
+  (`DIRECTIVE_CHANGED`, a person code of slice 6b, never clears by itself).
 
 Run:
     python3 -m pytest fleet-controller/fleetd/tests/test_control_catalogue.py -v
@@ -363,6 +364,11 @@ class Holds(tw._Sup):
         self.assertEqual(self.queued(), [STID])
 
     def test_each_code_clears_with_no_person(self):
+        # The timed codes only: `CODES` minus `PERSON_CODES`. The person
+        # code DIRECTIVE_CHANGED (slice 6b) waits for `release(tid, code)`.
+        self.assertEqual(set(hm.CODES) - set(hm.PERSON_CODES),
+                         {hm.MODE_LOOSENED, hm.GATE_LINE_FORGED,
+                          hm.PR_UNKNOWN, hm.CLASS_LOOSENED})
         cases = [
             (hm.MODE_LOOSENED, hm.evidence_mode('auto'), 'auto'),
             (hm.GATE_LINE_FORGED,

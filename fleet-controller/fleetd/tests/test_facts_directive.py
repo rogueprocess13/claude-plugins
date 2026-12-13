@@ -318,12 +318,14 @@ class Recording(unittest.TestCase):
         self.assertIsNone(link['from'])
         self.assertEqual(link['source'], 'first-sight')
         got = env.facts_file()
-        # Never `verified` in slice 6a: only a person's confirmation is.
+        # Slice 6b-A: a first sight not compared with the epic manifest
+        # (no `compared`, as 6a's recorder writes it) has no effective
+        # record: `unverified`, no values (today's are used).
         self.assertEqual(got['CONTROL_DIRECTIVE_STATE'],
                          f.DIRECTIVE_UNVERIFIED)
-        self.assertEqual(got['CONTROL_MERGE_POLICY'], 'on-all-children-done')
-        self.assertEqual(got['CONTROL_UAT_POLICY'], 'epic')
-        self.assertEqual(got['CONTROL_INTEGRATION_BRANCH'], 'epic/e-1')
+        self.assertEqual(got['CONTROL_MERGE_POLICY'], '')
+        self.assertEqual(got['CONTROL_UAT_POLICY'], '')
+        self.assertEqual(got['CONTROL_INTEGRATION_BRANCH'], '')
         self.assertEqual(rec.facts_of(TID)['directive'], {'epic': EPIC})
         self.assertEqual(env.notices, [])
 
@@ -335,7 +337,9 @@ class Recording(unittest.TestCase):
         (note,) = env.directive_notes()
         self.assertFalse(note['present'])
         got = env.facts_file()
-        self.assertEqual(got['CONTROL_DIRECTIVE_STATE'], f.DIRECTIVE_NONE)
+        # Slice 6b-A: uncompared, so `unverified` (was `none`).
+        self.assertEqual(got['CONTROL_DIRECTIVE_STATE'],
+                         f.DIRECTIVE_UNVERIFIED)
         self.assertEqual(got['CONTROL_MERGE_POLICY'], '')
 
     def test_no_parent_records_nothing(self):
@@ -358,8 +362,8 @@ class Recording(unittest.TestCase):
         self.assertEqual(len(env.directive_notes()), 1)
         self.assertEqual(sorted(n['ticket'] for n in env.link_notes()),
                          [TID, OTHER])
-        self.assertEqual(env.facts_file_of(OTHER)['CONTROL_MERGE_POLICY'],
-                         'manual')
+        self.assertEqual(env.facts_file_of(OTHER)['CONTROL_DIRECTIVE_STATE'],
+                         f.DIRECTIVE_UNVERIFIED)
 
     def test_the_check_interval(self):
         env = _DirEnv(self, _Tracker({TID: _ok(), OTHER: _ok()}))
@@ -413,8 +417,9 @@ class Recording(unittest.TestCase):
         # Slice 6a records only: the facts keep the first-seen fields, no
         # hold, no notice; one log line.
         got = env.facts_file()
-        self.assertEqual(got['CONTROL_MERGE_POLICY'], 'manual')
-        self.assertEqual(got['CONTROL_UAT_POLICY'], 'per-ticket')
+        # Slice 6b-A: uncompared first sight, no values.
+        self.assertEqual(got['CONTROL_MERGE_POLICY'], '')
+        self.assertEqual(got['CONTROL_UAT_POLICY'], '')
         self.assertEqual(env.notices, [])
         self.assertEqual(rec.health()['directive_changed'], 1)
         self.assertTrue(any('recorded only' in line for line in env.lines))
@@ -437,7 +442,9 @@ class Recording(unittest.TestCase):
         again.start_tickets([(TID, 2, env.obs([]), 'STEP_2')])
         again.drain_once()
         self.assertEqual(env.tracker.calls, [TID, TID, TID])
-        self.assertEqual(again.directive_of(EPIC), rec.directive_of(EPIC))
+        self.assertEqual(
+            {k: again.directive_of(EPIC)[k] for k in ('first', 'latest')},
+            {k: rec.directive_of(EPIC)[k] for k in ('first', 'latest')})
         self.assertEqual(again.facts_of(TID)['directive'], {'epic': EPIC})
         # The same fields as the latest record: no third note.
         self.assertEqual(len(env.directive_notes()), 2)
@@ -515,7 +522,7 @@ class BeforeTheMerge(unittest.TestCase):
         self.assertEqual(env.tracker.calls, [TID, TID])
         rec.drain_once()
         self.assertEqual(len(env.directive_notes()), 1)
-        self.assertEqual(env.facts_file()['CONTROL_MERGE_POLICY'], 'manual')
+        self.assertEqual(env.link_notes()[0]['value'], {'epic': EPIC})
 
     def test_the_same_answer_does_not_rewrite_the_facts_file(self):
         # D7: the facts file is written after a change only.
