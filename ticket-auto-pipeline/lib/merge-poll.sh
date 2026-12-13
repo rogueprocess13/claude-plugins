@@ -548,8 +548,10 @@ _merge_poll_record() {
 # order (R5 nit): the reads come before the candidates and the close pass
 # inside fleetd's 60 s helper timeout (each `gh` call has its own 20 s
 # limit), so many given-up pairs must not use it up, and a pair whose read
-# keeps failing must not keep the others from being read. fleetd stops
-# passing a pair 14 days after the give-up. Always rc 0.
+# keeps failing must not keep the others from being read. The order comes
+# from awk's rand() (no `shuf` on macOS, R6 nit). A cap that is not a whole
+# number above 0 is the default: 0 would read no given-up pair at all (R6
+# nit). fleetd stops passing a pair 14 days after the give-up. Always rc 0.
 MERGE_POLL_GIVEN_UP_PER_SWEEP="${MERGE_POLL_GIVEN_UP_PER_SWEEP:-2}"
 _merge_poll_observe_given_up() {
   local runs_file="$1" only_tid="${2:-}" item t rest r n since
@@ -594,20 +596,99 @@ _merge_poll_observe_given_up() {
   done < <(printf '%s\n' "${MERGE_POLL_CONTROL_GIVEN_UP}" | tr ',' '\n')
   [ -n "$due" ] || return 0
   local read_n=0 cap="$MERGE_POLL_GIVEN_UP_PER_SWEEP"
-  [[ "$cap" =~ ^[0-9]+$ ]] || cap=2
+  [[ "$cap" =~ ^[1-9][0-9]*$ ]] || cap=2
   while IFS=$'\t' read -r t r n; do
     [ -n "$t" ] || continue
     [ "$read_n" -lt "$cap" ] || break
     read_n=$((read_n + 1))
     _merge_poll_record "$runs_file" "$t" "$n" "$r" || true
-  done < <(printf '%s' "$due" | { shuf 2>/dev/null || cat; })
+  done < <(printf '%s' "$due" | _merge_poll_shuffle)
   return 0
+}
+
+# _merge_poll_shuffle — stdin lines in a random order (awk rand(), seeded
+# from the time and the shell's pid: portable where `shuf` is missing).
+_merge_poll_shuffle() {
+  awk -v seed="$$" 'BEGIN { srand(); srand(srand() + seed) } { printf "%.9f\t%s\n", rand(), $0 }' |
+    sort -k1,1 | cut -f2-
+}
+
+# ── merge_poll_observe_pair ───────────────────────────────────────────────────
+# Usage: merge_poll_observe_pair TID OWNER/REPO NUMBER RUNS_FILE
+# A person's one step after a merge fleetd left to them (control-recorded-
+# facts slice 5 review round 6, R6-1, R6-5; CLI: merge-poll.sh --observe).
+# Reads the pull request from GitHub (merge_poll_one), appends that
+# observation to runs.jsonl (a pr-merged event when it is merged), then runs
+# merge_poll_close_merged for the ticket. A `merged` observation of the
+# pull request the ticket log names is what ticket_pipeline_merge_state
+# reads first (before any META|manual-merge line, and over an earlier `open`
+# or `closed` observation), so the ticket moves to Done and its blocked-by
+# dependents are released. The log must name that pull request (latest
+# META|pr-created, else PR-REVIEW|checkout-pr); when it names another one,
+# record the merged one first (META|pr-created {"pr":N,"repo":"o/r"}).
+# Today's rule, as any person's own run (design D4): the control settings
+# are not used, and the control copy of the observations is not written.
+# Refused in an agent session or a fleetd worker and without a terminal
+# (human-terminal.sh), so a worker cannot close its own ticket with it.
+# Prints OBSERVED=<state>, MERGE_STATE=<ticket_pipeline_merge_state> and
+# STAGE=<manifest stage>. Exit 0 when the ticket is Done afterwards, 1 when
+# it is not, 2 usage, 3 the pull request could not be read, 4 refused.
+merge_poll_observe_pair() {
+  local tid="${1:-}" repo="${2:-}" n="${3:-}" runs_file="${4:-}"
+  if ! [[ "$tid" =~ ^[A-Za-z0-9_-]+$ ]] || ! [[ "$repo" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] ||
+    ! [[ "$n" =~ ^[1-9][0-9]*$ ]] || [ -z "$runs_file" ] || [ ! -f "$runs_file" ] || [ -L "$runs_file" ]; then
+    echo "Usage: merge-poll.sh --observe TID OWNER/REPO NUMBER RUNS_FILE (an existing runs.jsonl)" >&2
+    return 2
+  fi
+  if ! declare -f human_terminal_require >/dev/null 2>&1; then
+    # shellcheck source=human-terminal.sh
+    source "$_MP_LIB_DIR/human-terminal.sh" 2>/dev/null || {
+      echo "merge-poll: human-terminal.sh not found; refusing" >&2
+      return 4
+    }
+  fi
+  human_terminal_require merge-poll "record a pull request's merge for $tid" || return 4
+  (
+    unset FLEET_CONTROL_FACTS_DIR MERGE_POLL_CONTROL_FILE MERGE_POLL_CONTROL_PRS MERGE_POLL_CONTROL_GIVEN_UP
+    local ev state workspace merge_state stage
+    ev=$(merge_poll_one "$tid" "$n" "$repo") || ev=""
+    if [ -z "$ev" ]; then
+      echo "merge-poll: $repo#$n could not be read from GitHub; nothing recorded" >&2
+      exit 3
+    fi
+    runs_append "$runs_file" "$ev"
+    state=$(jq -r '.state // empty' <<<"$ev" 2>/dev/null) || state=""
+    if [ "$state" = merged ] && declare -f emit_event >/dev/null 2>&1; then
+      FLEET_PIPELINE_LOG_DIR="$(dirname "$runs_file")" \
+        emit_event "$tid" pr-merged \
+        "$(jq -nc --argjson pr "$n" --arg sha "$(jq -r '.merge_sha // empty' <<<"$ev")" \
+          '{pr: $pr, sha: (if $sha == "" then null else $sha end)}')" 2>/dev/null || true
+    fi
+    merge_poll_close_merged "$runs_file" "$tid" || true
+    workspace=$(cd "$(dirname "$runs_file")" 2>/dev/null && pwd) || workspace=""
+    merge_state=$(ticket_pipeline_merge_state "$tid" "$workspace" 2>/dev/null) || true
+    stage=$(get_ticket_manifest_field "$tid" stage 2>/dev/null) || stage=""
+    echo "OBSERVED=$state"
+    echo "MERGE_STATE=$merge_state"
+    echo "STAGE=$stage"
+    if [ "$stage" != Done ]; then
+      echo "merge-poll: $tid is not Done (observed $state, merge state ${merge_state:-unknown}, stage ${stage:-unknown}). When the merge state is not merged, the ticket log may name another pull request: record the merged one with META|pr-created and run this again." >&2
+      exit 1
+    fi
+    exit 0
+  )
 }
 
 # ── CLI entrypoint ────────────────────────────────────────────────────────────
 # Usage: merge-poll.sh [--tid TID] RUNS_FILE
+#        merge-poll.sh --observe TID OWNER/REPO NUMBER RUNS_FILE
 
 if [ "${BASH_SOURCE[0]}" = "${0}" ]; then
+  if [ "${1:-}" = --observe ]; then
+    shift
+    merge_poll_observe_pair "$@"
+    exit $?
+  fi
   _MP_TID=""
   while [ $# -gt 0 ]; do
     case "$1" in

@@ -92,13 +92,20 @@ def item_executor(item):
     return str(item.get('fleetd') or '')
 
 
-StepResult = namedtuple('StepResult', 'kind status detail blocking exit_code')
+StepResult = namedtuple('StepResult',
+                        'kind status detail blocking exit_code code',
+                        defaults=('',))
 StepResult.__doc__ = """The outcome of one declared orchestration item.
 
 blocking — whether a `failed` status should stop the pipeline. Read from the
            table's own `on_failure`/`blocking`/`enforcement` fields rather
            than decided here, so the escalation policy lives beside the step
            it governs.
+code     — an `auto_merge` skip's decision code (`NOT_ELIGIBLE`,
+           `PR_UNVERIFIED`, ...), '' otherwise. The detail of a
+           NOT_ELIGIBLE or MERGE_AUTHORIZATION skip has no code prefix, so a
+           reader that needs the code reads it here (control-recorded-facts
+           slice 5 review round 6, R6-2).
 """
 
 
@@ -1204,7 +1211,7 @@ def run_auto_merge(item, ctx, lib_dir=None, timeout=120):
             # first skip wrote the line; a retry that still waits adds none.
             return StepResult('auto_merge', SKIPPED,
                               f'{decision.code}: {decision.reason}', False,
-                              None)
+                              None, decision.code)
         _append(log_file, f'|META|pr-auto-merge|skip|{decision.code}: '
                           f'{_one_line(decision.reason)}, not auto-merging',
                 note=_control_lines.MERGE_ATTEMPT, tid=inputs.tid, **noted)
@@ -1214,7 +1221,8 @@ def run_auto_merge(item, ctx, lib_dir=None, timeout=120):
         detail = (decision.reason if decision.code in (
             MERGE_NOT_ELIGIBLE, 'MERGE_AUTHORIZATION')
             else f'{decision.code}: {decision.reason}')
-        return StepResult('auto_merge', SKIPPED, detail, False, None)
+        return StepResult('auto_merge', SKIPPED, detail, False, None,
+                          decision.code)
     if decision.action == MERGE_OBSERVED:
         _append(log_file, '|META|auto-merge|info|observed: merged by worker',
                 note=_control_lines.MERGE_ATTEMPT, tid=inputs.tid, **noted)

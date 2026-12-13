@@ -1052,6 +1052,7 @@ def fact_ext_ok(ext):
 
 _ISO = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z\Z')
 _LINE_REPO = re.compile(r'[A-Za-z0-9._-]{1,100}/[A-Za-z0-9._-]{1,100}\Z')
+_LINE_CODE = re.compile(r'[A-Z][A-Z_]{0,39}\Z')
 _LINE_EXTRA = {'hold_id': lambda v: isinstance(v, str) and 0 < len(v) <= 128
                and '\n' not in v,
                'generation': lambda v: _int_ok(v),
@@ -1060,7 +1061,12 @@ _LINE_EXTRA = {'hold_id': lambda v: isinstance(v, str) and 0 < len(v) <= 128
                # give-up, so a restart rebuilds the mark with it.
                'pr_repo': lambda v: isinstance(v, str)
                and bool(_LINE_REPO.match(v)),
-               'pr_number': lambda v: _int_ok(v) and v > 0}
+               'pr_number': lambda v: _int_ok(v) and v > 0,
+               # The merge answer's code a give-up carries (slice 5 review
+               # round 6, R6-6): a restart that finds the give-up untold
+               # sends its notice with it. Upper-case words only.
+               'code': lambda v: isinstance(v, str)
+               and bool(_LINE_CODE.match(v))}
 
 
 def line_ext_ok(ext):
