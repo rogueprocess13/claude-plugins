@@ -221,6 +221,9 @@ MERGE_DEFER_CEILING_S = 7 * 24 * 3600.0
 # Deferred merges tried per main-loop pass (round robin): each try is
 # bounded like the STEP_4_6 merge item, so a pass adds at most this many.
 MERGE_DEFER_PER_PASS = 2
+# Tries of a give-up notice the notifier did not send (R7-1), one per
+# deferred-merge pass; then it waits for a restart's rebuild.
+MERGE_NOTICE_TRIES = 3
 # Where a ticket with a deferred merge may stand (after its review passed);
 # anywhere else a new run or a review iteration decides its own merge.
 MERGE_DEFER_POSITIONS = ('STEP_5', 'STEP_5_5', 'STEP_6')
@@ -311,6 +314,14 @@ def _merge_answer_code(status, detail, code=''):
     code = (str(code or '').strip()
             or str(detail or '').partition(':')[0].strip())
     return code if code in MERGE_NOTICE_CODES else MERGE_NOTICE_OTHER
+
+
+def _merge_offset_given(offset):
+    """Whether a record's `log_line_offset` is a stored line count (an int,
+    not a bool, not negative). A record of an older fleetd and an adopted
+    worker have none."""
+    return (isinstance(offset, int) and not isinstance(offset, bool)
+            and offset >= 0)
 
 
 def _merge_defer_skip_line():
@@ -9425,8 +9436,14 @@ class Supervisor:
         code = _merge_answer_code(result.status, result.detail,
                                   getattr(result, 'code', ''))
         log_file = record.get('log_file', '')
-        if not self._merge_worker_deferred(log_file,
-                                           record.get('log_line_offset')):
+        offset = record.get('log_line_offset')
+        if code == 'PR_REVIEW_NOT_OK' and not _merge_offset_given(offset):
+            # No stored offset (an adopted worker, an older fleetd's
+            # record): the whole log is read, and an earlier run's deferral
+            # line would make a failed review a "merge it" notice. Round-5
+            # behaviour for this code (R7-2): no give-up.
+            return
+        if not self._merge_worker_deferred(log_file, offset):
             return
         generation = record.get('generation') or 0
         held = self._merge_given_up.get(tid)
@@ -9465,15 +9482,26 @@ class Supervisor:
         record of an older fleetd, an adopted worker) the whole log is read:
         a give-up and its notice rather than a silent wait. False when the
         log cannot be read."""
+        if not log_file:
+            return False
+        # The lines as `_count_log_lines` counted them (one splitter for
+        # the offset and the slice, R7 nit), in constant memory.
+        decisions = []
+        count = 0
         try:
-            lines = _log_lines(log_file)
+            log = _worker_file.LogLines(log_file)
+            for line in log:
+                if '|META|uat-decision|info|' in line:
+                    decisions.append((count, line))
+                count += 1
+            if log.reason:
+                return False
         except Exception:  # noqa: BLE001 - not known: no give-up
             return False
-        start = (offset if isinstance(offset, int)
-                 and not isinstance(offset, bool)
-                 and 0 <= offset <= len(lines) else 0)
-        for line in reversed(lines[start:]):
-            if '|META|uat-decision|info|' in line:
+        start = (offset if _merge_offset_given(offset)
+                 and offset <= count else 0)
+        for index, line in reversed(decisions):
+            if index >= start:
                 return MERGE_DEFERRED_BY_WORKER in line
         return False
 
@@ -9515,7 +9543,9 @@ class Supervisor:
         a notice whose mark has ended since (a new run, a fence) is
         dropped. Returns how many were sent."""
         sent = 0
-        for tid in sorted(self._merge_given_up_notices):
+        with self._state_lock:
+            tids = sorted(self._merge_given_up_notices)
+        for tid in tids:
             if sent >= budget:
                 break
             if self._merge_notice_send(tid):
@@ -9714,7 +9744,7 @@ class Supervisor:
 
     def _merge_notice_send(self, tid):
         """Send the ticket's waiting give-up notice, if its mark still holds
-        (same generation). True when it was sent."""
+        (same generation). True when it was tried (sent or not)."""
         notice = self._merge_given_up_notices.pop(tid, None)
         mark = self._merge_given_up.get(tid)
         if (notice is None or mark is None
@@ -9724,7 +9754,20 @@ class Supervisor:
         head = notice.get('head') or (
             lambda pr, c=code: f'fleetd did not merge the pull request{pr} '
                                f'({c or MERGE_NOTICE_OTHER}).')
-        self._merge_tell(tid, mark, head, code)
+        if self._merge_tell(tid, mark, head, code):
+            return True
+        # Not sent (R7-1): left untold. Tried again at the next passes, at
+        # most MERGE_NOTICE_TRIES times; then one stderr line, and the
+        # rebuild after a restart tells it (no told note was written).
+        tries = notice.get('tries', 0) + 1
+        if tries < MERGE_NOTICE_TRIES:
+            with self._state_lock:
+                self._merge_given_up_notices.setdefault(
+                    tid, dict(notice, tries=tries))
+        else:
+            print(f"fleetd[{os.getpid()}]: {tid} give-up notice not sent "
+                  f"after {tries} tries; it is sent after a restart",
+                  file=sys.stderr)
         return True
 
     def _merge_tell(self, tid, mark, head, code=''):
@@ -9733,15 +9776,17 @@ class Supervisor:
         when it was read), the log and runs.jsonl paths fleetd names itself
         (`_merge_notice_path`) and a code from MERGE_NOTICE_CODES reach it
         (R5-6).
-        Then the `told` note (R6-6): a give-up without one is told again
-        after a restart."""
+        Then, only when the notifier ran (R7-1), the `told` mark and note
+        (R6-6): a give-up without one is told again after a restart.
+        Returns whether the notice was sent."""
         pair = mark.get('pair')
         pair_text = (' (%s#%d, as the ticket log names it at the give-up)'
                      % tuple(pair) if pair else '')
         stage = self._merge_given_up_stage(tid, mark)
-        self._notify_control(
-            tid, f'{tid}: {head(pair_text)}'
-                 + self._merge_given_up_advice(tid, pair, stage, code))
+        if not self._notify_control(
+                tid, f'{tid}: {head(pair_text)}'
+                     + self._merge_given_up_advice(tid, pair, stage, code)):
+            return False
         mark['told'] = True
         told = code if code in MERGE_NOTICE_CODES else MERGE_NOTICE_OTHER
         _orchestration_mod._append(
@@ -9750,6 +9795,7 @@ class Supervisor:
             '|' + MERGE_GIVEN_UP_TOLD_LINE + told,
             note=_control_lines.MERGE_ATTEMPT, tid=tid,
             **self._merge_deferred_gen(mark.get('generation')))
+        return True
 
     def _merge_give_up(self, tid, entry, why, code='', head=None):
         """Write the give-up line (a merge-attempt note) and set the
@@ -9853,7 +9899,8 @@ class Supervisor:
                     f'pull request only, for '
                     f'{int(MERGE_GIVEN_UP_WATCH_S // 86400)} days). If it '
                     f'is not Done after an hour, record the merge from '
-                    f'your own terminal: `{MERGE_OBSERVE_COMMAND} {tid} '
+                    f'your own terminal, in the tickets root with '
+                    f'REPOS_ROOT set: `{MERGE_OBSERVE_COMMAND} {tid} '
                     f'{pair[0]} {pair[1]} {runs}`.' + cancel)
         if code in MERGE_PR_CLOSED_CODES:
             why = (f' The pull request the ticket log names is closed, so '
@@ -9875,7 +9922,8 @@ class Supervisor:
                 + f' The ticket stays in Review and its blocked-by '
                   f'dependents stay held until a merge is on record. After '
                   f'a person merges the ticket\'s pull request, record it '
-                  f'from your own terminal with `{MERGE_OBSERVE_COMMAND} '
+                  f'from your own terminal, in the tickets root with '
+                  f'REPOS_ROOT set, with `{MERGE_OBSERVE_COMMAND} '
                   f'{tid} OWNER/REPO NUMBER {runs}`: it reads the pull '
                   f'request from GitHub, records the merge and moves {tid} '
                   f'to Done, which releases the dependents. When the '

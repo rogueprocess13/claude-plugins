@@ -616,28 +616,44 @@ _merge_poll_shuffle() {
 # ── merge_poll_observe_pair ───────────────────────────────────────────────────
 # Usage: merge_poll_observe_pair TID OWNER/REPO NUMBER RUNS_FILE
 # A person's one step after a merge fleetd left to them (control-recorded-
-# facts slice 5 review round 6, R6-1, R6-5; CLI: merge-poll.sh --observe).
-# Reads the pull request from GitHub (merge_poll_one), appends that
-# observation to runs.jsonl (a pr-merged event when it is merged), then runs
-# merge_poll_close_merged for the ticket. A `merged` observation of the
-# pull request the ticket log names is what ticket_pipeline_merge_state
-# reads first (before any META|manual-merge line, and over an earlier `open`
-# or `closed` observation), so the ticket moves to Done and its blocked-by
-# dependents are released. The log must name that pull request (latest
-# META|pr-created, else PR-REVIEW|checkout-pr); when it names another one,
-# record the merged one first (META|pr-created {"pr":N,"repo":"o/r"}).
+# facts slice 5 review rounds 6 and 7, R6-1, R6-5, R7-3, R7-4, R7-6; CLI:
+# merge-poll.sh --observe). Run it from the tickets root, with REPOS_ROOT set.
+#
+# It closes on GitHub's fresh answer only, never on what runs.jsonl already
+# holds:
+#   1. REPOS_ROOT must be set (exit 2, nothing read or written).
+#   2. The ticket log's pull request (ticket_pipeline_pr_ref: the latest
+#      META|pr-created, else PR-REVIEW|checkout-pr) must be exactly NUMBER,
+#      and its repository (that record's repo, else ticket_pipeline_pr_repo)
+#      exactly OWNER/REPO. Otherwise exit 1, nothing read or written: record
+#      the merged one first (META|pr-created {"pr":N,"repo":"o/r"}).
+#   3. The pull request is read from GitHub (merge_poll_one) and that
+#      observation is appended to runs.jsonl (a pr-merged event when it is
+#      merged). When the fresh read is not `merged`, exit 1 ("not merged
+#      yet") and nothing is closed, whatever runs.jsonl already holds.
+#   4. Only then merge_poll_close_merged runs for the ticket. The fresh
+#      `merged` observation is what ticket_pipeline_merge_state reads first
+#      (over an earlier `open` or `closed` one and any META|manual-merge
+#      line), so the ticket moves to Done and its blocked-by dependents are
+#      released.
 # Today's rule, as any person's own run (design D4): the control settings
 # are not used, and the control copy of the observations is not written.
 # Refused in an agent session or a fleetd worker and without a terminal
 # (human-terminal.sh), so a worker cannot close its own ticket with it.
 # Prints OBSERVED=<state>, MERGE_STATE=<ticket_pipeline_merge_state> and
-# STAGE=<manifest stage>. Exit 0 when the ticket is Done afterwards, 1 when
-# it is not, 2 usage, 3 the pull request could not be read, 4 refused.
+# STAGE=<manifest stage> once GitHub was read. Exit 0 when the ticket is
+# Done afterwards, 1 when it is not (or step 2 refused), 2 usage or REPOS_ROOT
+# unset, 3 the pull request could not be read, 4 refused.
 merge_poll_observe_pair() {
   local tid="${1:-}" repo="${2:-}" n="${3:-}" runs_file="${4:-}"
-  if ! [[ "$tid" =~ ^[A-Za-z0-9_-]+$ ]] || ! [[ "$repo" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] ||
+  if ! [[ "$tid" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]] ||
+    ! [[ "$repo" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$ ]] ||
     ! [[ "$n" =~ ^[1-9][0-9]*$ ]] || [ -z "$runs_file" ] || [ ! -f "$runs_file" ] || [ -L "$runs_file" ]; then
     echo "Usage: merge-poll.sh --observe TID OWNER/REPO NUMBER RUNS_FILE (an existing runs.jsonl)" >&2
+    return 2
+  fi
+  if [ -z "${REPOS_ROOT:-}" ] || [ ! -d "$REPOS_ROOT" ]; then
+    echo "merge-poll: REPOS_ROOT is not set (or not a directory); run this from the tickets root, with REPOS_ROOT set. Nothing read or written." >&2
     return 2
   fi
   if ! declare -f human_terminal_require >/dev/null 2>&1; then
@@ -650,32 +666,60 @@ merge_poll_observe_pair() {
   human_terminal_require merge-poll "record a pull request's merge for $tid" || return 4
   (
     unset FLEET_CONTROL_FACTS_DIR MERGE_POLL_CONTROL_FILE MERGE_POLL_CONTROL_PRS MERGE_POLL_CONTROL_GIVEN_UP
-    local ev state workspace merge_state stage
+    local ev state workspace merge_state stage pr_ref log_n log_repo
+    workspace=$(cd "$(dirname "$runs_file")" 2>/dev/null && pwd) || {
+      echo "merge-poll: the folder of $runs_file cannot be read; nothing recorded" >&2
+      exit 2
+    }
+    runs_file="$workspace/$(basename "$runs_file")"
+    # The ticket log's own pull request, number and repository, exactly.
+    pr_ref=$(ticket_pipeline_pr_ref "$workspace/$tid-pipeline.log" 2>/dev/null) || pr_ref=""
+    log_n=$(printf '%s\n' "$pr_ref" | cut -f2)
+    log_repo=$(printf '%s\n' "$pr_ref" | cut -f3)
+    if [ -n "$log_n" ] && [ -z "$log_repo" ]; then
+      log_repo=$(ticket_pipeline_pr_repo "$workspace/$tid-pipeline.log" "$log_n" 2>/dev/null |
+        awk -F'\t' '$1 == "one" { print $2 }') || log_repo=""
+    fi
+    if [ "$log_n" != "$n" ] || [ "$log_repo" != "$repo" ]; then
+      echo "merge-poll: the log of $tid names pull request ${log_repo:-?}#${log_n:-?}, not $repo#$n; nothing read or recorded. When $repo#$n is the ticket's merged pull request, record it in the ticket log first (META|pr-created {\"pr\":$n,\"repo\":\"$repo\"}) and run this again." >&2
+      exit 1
+    fi
     ev=$(merge_poll_one "$tid" "$n" "$repo") || ev=""
     if [ -z "$ev" ]; then
       echo "merge-poll: $repo#$n could not be read from GitHub; nothing recorded" >&2
       exit 3
     fi
-    runs_append "$runs_file" "$ev"
+    # In a subshell: runs_append's `exec 8>lock 2>/dev/null` would otherwise
+    # send this shell's own stderr (the messages below) to /dev/null.
+    (runs_append "$runs_file" "$ev")
     state=$(jq -r '.state // empty' <<<"$ev" 2>/dev/null) || state=""
-    if [ "$state" = merged ] && declare -f emit_event >/dev/null 2>&1; then
-      FLEET_PIPELINE_LOG_DIR="$(dirname "$runs_file")" \
-        emit_event "$tid" pr-merged \
-        "$(jq -nc --argjson pr "$n" --arg sha "$(jq -r '.merge_sha // empty' <<<"$ev")" \
-          '{pr: $pr, sha: (if $sha == "" then null else $sha end)}')" 2>/dev/null || true
+    if [ "$state" = merged ]; then
+      if declare -f emit_event >/dev/null 2>&1; then
+        FLEET_PIPELINE_LOG_DIR="$workspace" \
+          emit_event "$tid" pr-merged \
+          "$(jq -nc --argjson pr "$n" --arg sha "$(jq -r '.merge_sha // empty' <<<"$ev")" \
+            '{pr: $pr, sha: (if $sha == "" then null else $sha end)}')" 2>/dev/null || true
+      fi
+      # GitHub's fresh answer is `merged` for exactly the log's pull
+      # request: only now may anything close.
+      merge_poll_close_merged "$runs_file" "$tid" || true
     fi
-    merge_poll_close_merged "$runs_file" "$tid" || true
-    workspace=$(cd "$(dirname "$runs_file")" 2>/dev/null && pwd) || workspace=""
     merge_state=$(ticket_pipeline_merge_state "$tid" "$workspace" 2>/dev/null) || true
     stage=$(get_ticket_manifest_field "$tid" stage 2>/dev/null) || stage=""
     echo "OBSERVED=$state"
     echo "MERGE_STATE=$merge_state"
     echo "STAGE=$stage"
-    if [ "$stage" != Done ]; then
-      echo "merge-poll: $tid is not Done (observed $state, merge state ${merge_state:-unknown}, stage ${stage:-unknown}). When the merge state is not merged, the ticket log may name another pull request: record the merged one with META|pr-created and run this again." >&2
-      exit 1
+    [ "$state" = merged ] && [ "$stage" = Done ] && exit 0
+    if [ "$state" != merged ]; then
+      echo "merge-poll: $repo#$n is not merged yet (GitHub says ${state:-unknown}); nothing closed. Run this again after it is merged." >&2
+    elif [ "$merge_state" = not-complete ]; then
+      echo "merge-poll: the run of $tid has not ended; run this again after it does." >&2
+    elif [ -z "$stage" ]; then
+      echo "merge-poll: no manifest stage for $tid under REPOS_ROOT=$REPOS_ROOT; check REPOS_ROOT." >&2
+    else
+      echo "merge-poll: $tid is not Done (merge state ${merge_state:-unknown}, stage $stage); it closes only from Review with a passing review." >&2
     fi
-    exit 0
+    exit 1
   )
 }
 

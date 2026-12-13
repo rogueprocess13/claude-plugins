@@ -746,11 +746,13 @@ found flag-on defects only. With the setting off nothing below changes.
   record per older ticket whose run ended more than 14 days ago (no `gh`
   call, nothing closed).
 
-### Slice 5 review fixes, rounds 3 to 6 (fleet-controller 0.113.1, pipeline 0.210.1)
+### Slice 5 review fixes, rounds 3 to 7 (fleet-controller 0.113.1, pipeline 0.210.1)
 
-Rounds 3 to 6 of `review-5.md`. Flag-on only; with the setting off
+Rounds 3 to 7 of `review-5.md`. Flag-on only; with the setting off
 nothing changes, except one new person's command (`merge-poll.sh
---observe`, below), which follows today's rule.
+--observe`, below), and the `log_line_offset` field fleetd writes into
+every post-dispatch record, with the setting off too (nothing reads it
+then).
 
 **A defect that predates this change** (found in round 6, R6-3; not fixed
 here). Under phase dispatch neither fleetd nor the STEP_4_6 worker writes a
@@ -761,7 +763,10 @@ here). Under phase dispatch neither fleetd nor the STEP_4_6 worker writes a
 off too. With the setting off the worker's own Step 6b merges, so the only
 loss is fleetd's second try. With the setting on the worker defers every
 merge to fleetd, so every deferral ends in `PR_REVIEW_NOT_OK`; since round 6
-that is a give-up with a notice (below), never a silent wait.
+that is a give-up with a notice (below), never a silent wait. **This defect
+is why, with the setting on, every merge fleetd defers currently goes to a
+person**: the retry and 24-hour paths below are not reached. It is tracked
+as its own issue and blocks any change of the setting's default (R7-5).
 
 - **A ticket fleetd gave up on still closes** (R3-1, R4-3). Since round 2
   a ticket whose merge fleetd defers waits in Review with `reviewed`, and
@@ -814,16 +819,27 @@ that is a give-up with a notice (below), never a silent wait.
     before any `META|manual-merge` line is read. So a `manual-merge` line
     releases nothing once an observation exists, and the round-5 advice did
     not work. The one step now, after a person merges the ticket's pull
-    request, run from the person's own terminal:
+    request, run from the person's own terminal, in the tickets root with
+    `REPOS_ROOT` set:
     `bash ~/.claude/skills/lib/merge-poll.sh --observe <ID> <owner/repo> <number> <log dir>/runs.jsonl`.
-    It reads the pull request from GitHub, appends that observation to
-    `runs.jsonl` (a `merged` one outranks every `open` or `closed` one),
-    and runs the close for the ticket (Review with `reviewed` and
-    `merged` to Done, `merge-observed`), which releases the dependents.
-    It prints `OBSERVED=`, `MERGE_STATE=` and `STAGE=`, and exits 0 only
-    when the ticket is Done. When the ticket log names another pull
-    request than the merged one, `ticket_pipeline_merge_state` looks for
-    the other one: the notice says to record the merged one first, with
+    It closes on GitHub's fresh answer only (R7-6): it first checks that
+    the ticket log's pull request (`ticket_pipeline_pr_ref`: the latest
+    `META|pr-created`, else `PR-REVIEW|checkout-pr`; its repository from
+    that record, else `ticket_pipeline_pr_repo`) is exactly `<number>` in
+    `<owner/repo>` (else exit 1, nothing read or written: R7-3). Then it
+    reads the pull request from GitHub and appends that observation to
+    `runs.jsonl` (a `merged` one outranks every `open` or `closed` one).
+    Only when that fresh read is `merged` does it run the close for the
+    ticket (Review with `reviewed` and `merged` to Done,
+    `merge-observed`), which releases the dependents; a `merged` record
+    already in `runs.jsonl` (which a worker can write) closes nothing
+    when GitHub says the pull request is open. It prints `OBSERVED=`,
+    `MERGE_STATE=` and `STAGE=`, and exits 0 only when the ticket is Done;
+    exit 1 says why: not merged yet, the run has not ended
+    (`MERGE_STATE=not-complete`: run it again after the run ends), no
+    manifest stage (check `REPOS_ROOT`), or not in Review with `reviewed`.
+    When the ticket log names another pull request than the merged one,
+    it refuses: the notice says to record the merged one first, with
     `bash ~/.claude/skills/lib/plog.sh --log-file <the ticket's log> META pr-created info '{"pr":N,"repo":"owner/repo"}'`
     (the latest `pr-created` is the log's pull request). The notice names
     both paths as they are when every character is plain (letters,
@@ -834,8 +850,11 @@ that is a give-up with a notice (below), never a silent wait.
     names and writes no control copy. It is refused (exit 4) in an agent
     session or a fleetd worker and without a terminal
     (`human-terminal.sh`), so a worker cannot close its own ticket with
-    it; exit 2 is a bad argument, 3 a pull request GitHub did not answer
-    for, 1 a ticket that is not Done afterwards.
+    it; exit 2 is a bad argument or `REPOS_ROOT` not set (refused before
+    anything is read or written, R7-4), 3 a pull request GitHub did not
+    answer for, 1 a ticket that is not Done afterwards or a pull request
+    the log does not name. It uses the absolute folder of the runs file
+    it is given as the log folder.
   - **A ticket no longer in Review.** When the manifest stage is known
     and is not Review (for example a per-ticket ticket already in UAT), the
     notice says only that the merge is left for a person.
@@ -929,8 +948,14 @@ that is a give-up with a notice (below), never a silent wait.
     gave up and an old manual-router line brought the stale-line case back.
     An earlier run's line gives nothing up. A record without the offset (an
     adopted worker, a record of an older fleetd) reads the whole log: a
-    give-up and a notice rather than a silent wait.
-  - `PR_REVIEW_NOT_OK` with the worker's deferral gives up too (R6-3): the
+    give-up and a notice rather than a silent wait, except for
+    `PR_REVIEW_NOT_OK`, which without the offset gives nothing up (round-5
+    behaviour, R7-2): an earlier run's deferral line must not turn a failed
+    review into a "merge it" notice. The offset is counted and the log
+    sliced with one line splitter (the hardened reader's lines), so a line
+    with a character `str.splitlines` also splits on cannot move it.
+  - `PR_REVIEW_NOT_OK` with the worker's deferral (and a stored offset,
+    R7-2) gives up too (R6-3): the
     worker's review passed and fleetd's check of it did not, so a person
     decides. The pair is frozen and the notice says fleetd could not
     confirm the review from the log, so the person checks the review before
@@ -945,7 +970,20 @@ that is a give-up with a notice (below), never a silent wait.
     notice is followed by `META|pr-auto-merge|info|a person was told:
     <CODE>` (a merge-attempt note of the same generation, R6-6). A restart
     before the notice finds the give-up without that note and sends it
-    then, once (the rebuild, or a replayed record).
+    then, once (the rebuild, or a replayed record). The notice counts as
+    sent, and the `told` mark and note are written, only when the notifier
+    ran (`_notify_control` True; R7-1). When it did not (no script, it
+    could not start, or it timed out), the notice stays untold and is tried
+    again at the next deferred-merge passes, at most `MERGE_NOTICE_TRIES`
+    (3) times, then one stderr line; a restart's rebuild sends it.
+  - These lines (the give-up and the `a person was told` line) are written
+    after the run ended, so they can follow `META|outcome`. Readers take the
+    last `META|outcome` line, not the last line, so the outcome stays the
+    same. `pipeline-finalize.sh`'s tail guard looks at the last line only:
+    a finalize of the same run called again after such a line writes one
+    more `META|outcome` line, with a summary derived from the same log
+    (fleetd's lines match none of its patterns). Finalize runs once per
+    router exit, so this needs a retried finalize after fleetd's line.
   - A replayed record whose give-up of the same generation is on record,
     or held by this fleetd (also when its line could not be written),
     writes no second line; it sends the notice only when none was sent
@@ -1682,8 +1720,22 @@ script prints it only with the setting on) to a `PR_UNVERIFIED` detail.
   apply, so it can end in a second give-up line and a second notice.
 - **`--observe` is a person's command, not a protection.** It refuses an
   agent session or a fleetd worker and needs a terminal; a process with its
-  own pseudo-terminal passes. It records only what GitHub answers and
-  closes only by today's rule (Review, `reviewed`, merged).
+  own pseudo-terminal passes. It records only what GitHub answers, closes
+  only when GitHub's fresh answer is `merged` for exactly the pull request
+  the ticket log names (R7-6), and then by today's rule (Review,
+  `reviewed`, merged). The log's pull request is still a worker's choice.
+  A repeated `--observe` appends another observation (no idempotency key).
+- **Flag-on merges go to a person today** (R7-5). The `no-bracket` defect
+  above answers `PR_REVIEW_NOT_OK` before `PR_UNVERIFIED` under phase
+  dispatch, so every deferral gives up at once and the retry and 24-hour
+  paths are not reached. Tracked as its own issue; it blocks any change of
+  the setting's default.
+- **runs.jsonl and the pipeline log folder.** fleetd's runs file is
+  `<state dir>/runs.jsonl`; merge-poll (the sweep and `--observe`) reads
+  the ticket log beside the runs file. With the control-state split the
+  absolute `FLEET_PIPELINE_LOG_DIR` can be another folder: then no ticket
+  log is found there, the sweep closes nothing and `--observe` refuses
+  (the log names no pull request). Not changed in this slice.
 - **A record in `runs.jsonl` alone during a fault window.** When the ledger
   faulted before the first read, the sweep runs by today's rule and writes
   its merge observation to `runs.jsonl` only. If the close of that sweep

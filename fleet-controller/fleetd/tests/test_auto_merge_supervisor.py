@@ -14,6 +14,8 @@ the reap path here, row by row. `test_orchestration.py` asks it of
 Kept out of `test_supervisor.py`, which is not to grow.
 """
 
+import contextlib
+import io
 import json
 import os
 import sys
@@ -1206,7 +1208,7 @@ class DeferredMergeTest(_Base):
         entry['first'] -= sup_mod.MERGE_DEFER_MAX_AGE_S
         posted = []
         with mock.patch.object(self.sup, '_notify_control',
-                               lambda t, x: posted.append((t, x))):
+                               lambda t, x: posted.append((t, x)) or True):
             self.sup._merge_deferred_pass(now=self._later(1))
             self.sup._merge_deferred_pass(now=10 ** 12)
         self.assertEqual(self._gh_calls('pr merge'), [])
@@ -1308,7 +1310,7 @@ class DeferredMergeTest(_Base):
         for _ in range(2):
             self._restart()
             with mock.patch.object(self.sup, '_notify_control',
-                                   lambda t, x: posted.append((t, x))):
+                                   lambda t, x: posted.append((t, x)) or True):
                 self.sup._merge_deferred_pass(now=time.time())
                 self.sup._merge_deferred_pass(now=time.time() + 10 ** 6)
         self.assertEqual(len(posted), 1, posted)
@@ -1408,7 +1410,7 @@ class DeferredMergeTest(_Base):
         with mock.patch.object(self.sup._children, 'get',
                                return_value={'pid': 1}), \
                 mock.patch.object(self.sup, '_notify_control',
-                                  lambda t, x: posted.append((t, x))):
+                                  lambda t, x: posted.append((t, x)) or True):
             self.sup._merge_deferred_pass(now=self._later(1))
         self.assertEqual(len(posted), 1)
         self.assertNotIn(TID, self.sup._merge_deferred)
@@ -1423,7 +1425,7 @@ class DeferredMergeTest(_Base):
         entry['first'] -= sup_mod.MERGE_DEFER_MAX_AGE_S
         posted = []
         with mock.patch.object(self.sup, '_notify_control',
-                               lambda t, x: posted.append((t, x))):
+                               lambda t, x: posted.append((t, x)) or True):
             self.sup._merge_deferred_pass(now=self._later(1))
         # R5-6: the notice names the code only; the answer's text (which
         # can carry what a worker wrote) stays out of it.
@@ -1485,7 +1487,7 @@ class DeferredMergeTest(_Base):
             by or sup_mod.MERGE_DEFER_MAX_AGE_S)
         posted = []
         with mock.patch.object(self.sup, '_notify_control',
-                               lambda t, x: posted.append((t, x))):
+                               lambda t, x: posted.append((t, x)) or True):
             self.sup._merge_deferred_pass(now=self._later(1))
         return posted
 
@@ -1533,7 +1535,7 @@ class DeferredMergeTest(_Base):
         (self.root / 'merge.fail').write_text('')
         posted = []
         with mock.patch.object(self.sup, '_notify_control',
-                               lambda t, x: posted.append((t, x))):
+                               lambda t, x: posted.append((t, x)) or True):
             self.sup._merge_deferred_pass(now=self._later(1))
         self.assertNotIn(TID, self.sup._merge_deferred)
         self.assertEqual(self.sup._merge_given_up[TID]['pair'],
@@ -1668,7 +1670,7 @@ class DeferredMergeTest(_Base):
         self.assertIn('|META|pr-auto-merge|skip|PR_BRANCH_CHANGED', self._log())
         posted = []
         with mock.patch.object(self.sup, '_notify_control',
-                               lambda t, x: posted.append((t, x))):
+                               lambda t, x: posted.append((t, x)) or True):
             self.sup._merge_deferred_pass(now=time.time())
             self.sup._merge_deferred_pass(now=time.time() + 10 ** 6)
         self.assertEqual(len(posted), 1)
@@ -1685,7 +1687,7 @@ class DeferredMergeTest(_Base):
         self.assertNotIn(TID, self.sup._merge_deferred)
         posted = []
         with mock.patch.object(self.sup, '_notify_control',
-                               lambda t, x: posted.append((t, x))):
+                               lambda t, x: posted.append((t, x)) or True):
             self.sup._merge_deferred_pass(now=time.time())
         self.assertEqual(posted, [])
         self.assertNotIn(TID, self.sup._merge_given_up)
@@ -1848,7 +1850,7 @@ class DeferredMergeTest(_Base):
         self.sup._merge_deferred_note(TID, self._record(),
                                       [self._answer(detail, status)])
         with mock.patch.object(self.sup, '_notify_control',
-                               lambda t, x: posted.append((t, x))):
+                               lambda t, x: posted.append((t, x)) or True):
             self.sup._merge_deferred_pass(now=time.time())
         return posted
 
@@ -1862,7 +1864,7 @@ class DeferredMergeTest(_Base):
         self._reap()
         posted = []
         with mock.patch.object(self.sup, '_notify_control',
-                               lambda t, x: posted.append((t, x))):
+                               lambda t, x: posted.append((t, x)) or True):
             self.sup._merge_deferred_pass(now=time.time())
         self.assertEqual(posted, [])
         self.assertNotIn(TID, self.sup._merge_given_up)
@@ -1895,7 +1897,7 @@ class DeferredMergeTest(_Base):
         self.assertIsNone(record)
         posted = []
         with mock.patch.object(self.sup, '_notify_control',
-                               lambda t, x: posted.append((t, x))):
+                               lambda t, x: posted.append((t, x)) or True):
             self.sup._merge_deferred_pass(now=time.time())
             self.sup._merge_deferred_pass(now=time.time() + 10 ** 6)
         self.assertEqual(len(posted), 1)
@@ -2051,7 +2053,7 @@ class DeferredMergeTest(_Base):
         self._restart()
         posted = []
         with mock.patch.object(self.sup, '_notify_control',
-                               lambda t, x: posted.append((t, x))):
+                               lambda t, x: posted.append((t, x)) or True):
             self.sup._merge_deferred_pass(now=time.time())
             # Told once: a second pass and a second restart send nothing.
             self.sup._merge_deferred_pass(now=time.time())
@@ -2076,6 +2078,89 @@ class DeferredMergeTest(_Base):
         posted = self._settle(detail)
         self.assertEqual(len(posted), 1)
         self.assertEqual(self._log().count(sup_mod.MERGE_GIVEN_UP_LINE), 1)
+
+    def test_a_notice_the_notifier_did_not_send_is_not_marked_told(self):
+        # R7-1: the notifier did not run (no script, OSError, timeout):
+        # no `told` mark and no told note. The next pass tries again, at
+        # most MERGE_NOTICE_TRIES times with one stderr line at the end;
+        # then a restart's rebuild sends it.
+        with open(self.log_file, 'a') as fh:
+            fh.write(self._deferral_line())
+        self.facts.settled_code = 'PR_BRANCH_CHANGED'
+        self._reap()
+        tried = []
+        err = io.StringIO()
+        with mock.patch.object(self.sup, '_notify_control',
+                               lambda t, x: (tried.append(t), False)[1]), \
+                contextlib.redirect_stderr(err):
+            for _ in range(sup_mod.MERGE_NOTICE_TRIES + 2):
+                self.sup._merge_deferred_pass(now=time.time())
+        self.assertEqual(len(tried), sup_mod.MERGE_NOTICE_TRIES)
+        self.assertEqual(err.getvalue().count('give-up notice not sent'), 1)
+        self.assertFalse(self.sup._merge_given_up[TID]['told'])
+        self.assertEqual(
+            self._log().count(sup_mod.MERGE_GIVEN_UP_TOLD_LINE), 0)
+        self._restart()
+        posted = []
+        with mock.patch.object(self.sup, '_notify_control',
+                               lambda t, x: posted.append((t, x)) or True):
+            self.sup._merge_deferred_pass(now=time.time())
+            self.sup._merge_deferred_pass(now=time.time())
+        self.assertEqual(len(posted), 1)
+        self.assertEqual(
+            self._log().count(sup_mod.MERGE_GIVEN_UP_TOLD_LINE), 1)
+
+    def test_a_notice_not_sent_once_is_sent_at_the_next_pass(self):
+        # R7-1: one failed send leaves the notice waiting; the next pass
+        # sends it and writes the told note.
+        with open(self.log_file, 'a') as fh:
+            fh.write(self._deferral_line())
+        self.facts.settled_code = 'PR_BRANCH_CHANGED'
+        self._reap()
+        with mock.patch.object(self.sup, '_notify_control',
+                               lambda t, x: False):
+            self.sup._merge_deferred_pass(now=time.time())
+        self.assertIn(TID, self.sup._merge_given_up_notices)
+        posted = []
+        with mock.patch.object(self.sup, '_notify_control',
+                               lambda t, x: posted.append((t, x)) or True):
+            self.sup._merge_deferred_pass(now=time.time())
+        self.assertEqual(len(posted), 1)
+        self.assertTrue(self.sup._merge_given_up[TID]['told'])
+        self.assertEqual(
+            self._log().count(sup_mod.MERGE_GIVEN_UP_TOLD_LINE), 1)
+
+    def test_no_offset_never_gives_up_on_review_not_ok(self):
+        # R7-2: an adopted worker or an older fleetd's record has no
+        # `log_line_offset`, so the whole log is read; an earlier run's
+        # deferral line and the current run's failed review must not make
+        # a "merge it" notice.
+        with open(self.log_file, 'a') as fh:
+            fh.write(self._deferral_line())
+        posted = self._settle('PR_REVIEW_NOT_OK: latest PR review terminal '
+                              'is fail|FAIL')
+        self.assertEqual(posted, [])
+        self.assertNotIn(TID, self.sup._merge_given_up)
+        self.assertNotIn(sup_mod.MERGE_GIVEN_UP_LINE, self._log())
+        # Another code without an offset still gives up (round 5).
+        posted = self._settle('PR_BRANCH_CHANGED: PR 12 matches an earlier '
+                              'branch record')
+        self.assertEqual(len(posted), 1)
+
+    def test_the_offset_and_the_slice_split_lines_alike(self):
+        # R7 nit: a line with a character `str.splitlines` splits on (and
+        # the line count does not) must not move the slice: the earlier
+        # run's deferral line stays before fleetd's position.
+        self.log_file.write_text('2026-10-01T00:00:00Z|META|title|info|a'
+                                 '\u2028b\n' + self._deferral_line())
+        offset = sup_mod._count_log_lines(str(self.log_file))
+        self.assertEqual(offset, 2)
+        self.assertFalse(self.sup._merge_worker_deferred(
+            str(self.log_file), offset))
+        with open(self.log_file, 'a') as fh:
+            fh.write(self._deferral_line())
+        self.assertTrue(self.sup._merge_worker_deferred(
+            str(self.log_file), offset))
 
     def test_a_give_up_line_not_written_gives_up_once(self):
         # R6 nit: `_append` False leaves the mark with no note; a replay in
@@ -2180,7 +2265,7 @@ class DeferredMergeTest(_Base):
                     mock.patch.object(self.sup, '_merge_deferred_busy_locked',
                                       return_value=busy), \
                     mock.patch.object(self.sup, '_notify_control',
-                                      lambda t, x: posted.append((t, x))):
+                                      lambda t, x: posted.append((t, x)) or True):
                 self.sup._merge_deferred_pass(now=self._later(1))
                 self.assertIn(TID, self.sup._merge_deferred)
         self.assertEqual(posted, [])

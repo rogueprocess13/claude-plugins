@@ -951,6 +951,87 @@ test_observe_refused_outside_a_persons_terminal() {
   [ "$ok" = 1 ]
 }
 
+# R7-6: a planted `merged` record in runs.jsonl never closes. GitHub says the
+# log's pull request is still open: the fresh `open` observation is
+# recorded, nothing closes, exit 1.
+test_observe_planted_merged_record_with_github_open_closes_nothing() {
+  _setup
+  _close_setup
+  local ok=1 out rc=0
+  _close_ticket OBS-4 pr-review-pass-merge-pending
+  echo '{"kind":"merge","tid":"OBS-4","pr":7,"repo":"acme/repo","state":"merged","merged_at":"2026-09-02T00:00:00Z","observed_at":"2026-09-02T00:00:00Z"}' >>"$_ws/logs/runs.jsonl"
+  _gh_state OPEN
+  human_terminal_require() { return 0; }
+  out=$(merge_poll_observe_pair OBS-4 acme/repo 7 "$_ws/logs/runs.jsonl" 2>"$_ws/err") || rc=$?
+  unset -f human_terminal_require
+  [ "$rc" = 1 ] && grep -qx 'OBSERVED=open' <<<"$out" || ok=0
+  grep -q 'not merged yet' "$_ws/err" || ok=0
+  [ "$(_stage OBS-4)" = Review ] && [ "$(_n_event OBS-4 merge-observed)" = 0 ] || ok=0
+  _close_teardown
+  [ "$ok" = 1 ]
+}
+
+# R7-3, R7-6: the pull request must be exactly the log's one. Another number,
+# or the same number in another repository, is refused before GitHub is read
+# and nothing is written, even when GitHub says merged.
+test_observe_refuses_a_pull_request_the_log_does_not_name() {
+  _setup
+  _close_setup
+  local ok=1 rc=0 before
+  _close_ticket OBS-5 pr-review-pass-merge-pending
+  _gh_logged MERGED
+  before=$(wc -l <"$_ws/logs/runs.jsonl")
+  human_terminal_require() { return 0; }
+  merge_poll_observe_pair OBS-5 acme/repo 9 "$_ws/logs/runs.jsonl" >/dev/null 2>"$_ws/err" || rc=$?
+  [ "$rc" = 1 ] && grep -q 'META|pr-created' "$_ws/err" || ok=0
+  rc=0
+  merge_poll_observe_pair OBS-5 other/repo 7 "$_ws/logs/runs.jsonl" >/dev/null 2>&1 || rc=$?
+  [ "$rc" = 1 ] || ok=0
+  unset -f human_terminal_require
+  [ ! -s "$_ws/gh.calls" ] && [ "$(wc -l <"$_ws/logs/runs.jsonl")" = "$before" ] || ok=0
+  [ "$(_stage OBS-5)" = Review ] && [ "$(_n_event OBS-5 merge-observed)" = 0 ] || ok=0
+  _close_teardown
+  [ "$ok" = 1 ]
+}
+
+# R7-4: with REPOS_ROOT unset `--observe` is refused up front (exit 2):
+# GitHub is not read and runs.jsonl is not written.
+test_observe_refused_without_repos_root() {
+  _setup
+  _close_setup
+  local ok=1 rc=0 before
+  _close_ticket OBS-6 pr-review-pass-merge-pending
+  _gh_logged MERGED
+  before=$(wc -l <"$_ws/logs/runs.jsonl")
+  human_terminal_require() { return 0; }
+  (
+    unset REPOS_ROOT
+    merge_poll_observe_pair OBS-6 acme/repo 7 "$_ws/logs/runs.jsonl"
+  ) >/dev/null 2>"$_ws/err" || rc=$?
+  unset -f human_terminal_require
+  [ "$rc" = 2 ] && grep -q 'REPOS_ROOT set' "$_ws/err" || ok=0
+  [ ! -s "$_ws/gh.calls" ] && [ "$(wc -l <"$_ws/logs/runs.jsonl")" = "$before" ] || ok=0
+  [ "$(_stage OBS-6)" = Review ] || ok=0
+  _close_teardown
+  [ "$ok" = 1 ]
+}
+
+# R7 nit: a run that has not ended (no completed outcome) is told so.
+test_observe_run_not_ended_says_so() {
+  _setup
+  _close_setup
+  local ok=1 rc=0
+  _close_ticket OBS-7 pr-review-pass-merge-pending
+  sed -i '/META|outcome/d' "$_ws/logs/OBS-7-pipeline.log"
+  _gh_state MERGED
+  human_terminal_require() { return 0; }
+  merge_poll_observe_pair OBS-7 acme/repo 7 "$_ws/logs/runs.jsonl" >/dev/null 2>"$_ws/err" || rc=$?
+  unset -f human_terminal_require
+  [ "$rc" = 1 ] && grep -q 'has not ended' "$_ws/err" && [ "$(_stage OBS-7)" = Review ] || ok=0
+  _close_teardown
+  [ "$ok" = 1 ]
+}
+
 # R6 nits: the given-up order needs no `shuf` (macOS has none), and a cap
 # of 0 is the default, never "read nothing".
 test_control_given_up_order_and_zero_cap() {
@@ -1019,6 +1100,10 @@ for fn in \
   test_observe_releases_dependents_over_open_and_closed \
   test_observe_another_pull_request_needs_pr_created \
   test_observe_refused_outside_a_persons_terminal \
+  test_observe_planted_merged_record_with_github_open_closes_nothing \
+  test_observe_refuses_a_pull_request_the_log_does_not_name \
+  test_observe_refused_without_repos_root \
+  test_observe_run_not_ended_says_so \
   test_control_given_up_order_and_zero_cap; do
   [ -z "$FILTER" ] || [[ "$fn" == *"$FILTER"* ]] || continue
   _run "$fn" "$fn"
