@@ -4612,6 +4612,23 @@ class Supervisor:
         self._facts_switch = None
         self._facts_repos = {}
         self._facts_spawn_pos = {}
+        # Slice 4c-B (design D6, revision 9 S2), flag on only: the bracket
+        # of each worker this process spawned, `(tid, generation)` ->
+        # offset, prefix hash, step, log and the class at the spawn; the
+        # checks that wait for a release step whose ledger read was good;
+        # counts for health; the control holds (`fleetd/control_hold.py`)
+        # and the modules, loaded by `control_facts_start`.
+        self._facts_brackets = {}
+        self._facts_bracket_pending = []
+        self._facts_bracket_counts = {}
+        # The release step runs on the main loop and, through `POST
+        # /dispatch`, on the HTTP thread: the waiting checks and the hold
+        # state are taken under this lock.
+        self._facts_bracket_lock = threading.Lock()
+        self._facts_table = None
+        self._control_holds = None
+        self._brackets_mod = None
+        self._control_hold_mod = None
         # Human-hold intake pass's own cadence (#305) — the CREATE half of
         # the hold lifecycle, tracked independently of the RELEASE half's
         # timer above so either can be retuned without moving the other.
@@ -5034,6 +5051,7 @@ class Supervisor:
             _CONTROL_FACTS_DIR = facts_dir
             os.environ[CONTROL_FACTS_DIR_SETTING] = facts_dir
             self._facts.start()
+            self._facts_brackets_start()
             self._facts_start_tickets()
             # Slice 7: fleetd's deciding log lines go to the recorder, and
             # its own readers decide from them once the ledger was read.
@@ -5251,7 +5269,10 @@ class Supervisor:
         except Exception as exc:  # noqa: BLE001
             self._facts_say('spawn', tid, exc)
 
-    def _facts_reaped(self, tid, entry):
+    def _facts_reaped(self, tid, entry, bracket=True):
+        """A worker of `tid` was reaped (or killed, or an adopted one was
+        polled gone). `bracket` False: the bracket check waits for the
+        replay of a reap a log hold put off (slice 4c-B)."""
         if self._facts is None:
             return
         try:
@@ -5279,6 +5300,8 @@ class Supervisor:
                                pgid=pid if isinstance(pid, int) else None)
         except Exception as exc:  # noqa: BLE001
             self._facts_say('reap', tid, exc)
+        if bracket:
+            self._facts_bracket_reaped(tid, entry)
 
     def _facts_bracket_open(self, tid):
         if self._facts is None:
@@ -5287,6 +5310,291 @@ class Supervisor:
             self._facts.bracket_open(tid)
         except Exception as exc:  # noqa: BLE001
             self._facts_say('aux spawn', tid, exc)
+
+    # ── Watched brackets and contradictions (slice 4c-B, design D6) ──
+    #
+    # A phase worker this process spawns gets a bracket: the count of the
+    # log's newline-terminated lines and their sha256, taken in one pass
+    # before the fork, and the class notes.md gave then. At its reap (by
+    # this process, deferred reaps included) the first `offset` lines are
+    # hashed again; a match makes the bracket watched, and its gate and
+    # mode lines are compared with the step table and the control mode.
+    # Every other bracket (adopted, from before a restart, offset 0, a log
+    # rewritten before the offset) is unwatched: what a watched bracket
+    # would have reported goes into one `unwatched-lines` note. The checks
+    # run after the release step of the next pass whose ledger read was
+    # good (D3a "Order"), so a person's class reset comes first.
+    # Contradictions go to `control_hold.ControlHolds.record`; its notes
+    # and notices go out through the recorder. Pausing on a hold is not
+    # wired here (slice 4c-C).
+
+    BRACKET_PENDING_MAX = 256
+
+    def _facts_brackets_start(self):
+        """Flag on: load the bracket and hold modules and the control
+        holds. A failure leaves detection off (one line)."""
+        try:
+            try:
+                from fleetd import brackets as brackets_mod
+                from fleetd import control_hold as hold_mod
+            except ImportError:  # pragma: no cover - run as a script
+                import brackets as brackets_mod
+                import control_hold as hold_mod
+            self._brackets_mod = brackets_mod
+            self._control_hold_mod = hold_mod
+            self._control_holds = hold_mod.ControlHolds(str(self._state_dir))
+        except Exception as exc:  # noqa: BLE001 - never a reason not to run
+            self._brackets_mod = None
+            self._control_holds = None
+            print(f"fleetd[{os.getpid()}]: control facts: contradiction "
+                  f"detection not started ({type(exc).__name__}: {exc})",
+                  file=sys.stderr)
+
+    def _facts_bracket_count(self, name, by=1):
+        self._facts_bracket_counts[name] = (
+            self._facts_bracket_counts.get(name, 0) + by)
+
+    def _facts_bracket_health(self):
+        """Counts for `GET /health` (wired in slice 4c-C)."""
+        return dict(self._facts_bracket_counts,
+                    pending=len(self._facts_bracket_pending))
+
+    def _facts_notes_class(self, tid):
+        """The class notes.md gives now (`get_complexity`'s rule), '' when
+        it has none or cannot be read."""
+        try:
+            data = self._facts_mod.read_notes(tid,
+                                              self._facts_repos_root(tid))
+            return self._facts_mod.class_from_notes(data) if data else ''
+        except Exception:  # noqa: BLE001
+            return ''
+
+    def _facts_dispatch_table(self):
+        """The dispatch table for the gate-line rule, or None."""
+        if self._facts_table is None and _phase_mod is not None:
+            try:
+                self._facts_table = _phase_mod.DispatchTable.load()
+            except Exception:  # noqa: BLE001 - asked again at the next reap
+                self._facts_table = None
+        return self._facts_table
+
+    def _facts_bracket_prefix(self, tid, log_file):
+        """Before a phase worker's fork, flag on: `{offset, digest, class}`
+        (`brackets.prefix`, one pass; offset 0 for a refused read). None
+        with the flag off: the caller counts lines as before."""
+        if self._facts is None or self._brackets_mod is None:
+            return None
+        try:
+            offset, digest = self._brackets_mod.prefix(log_file)
+        except Exception:  # noqa: BLE001 - an unwatched bracket
+            offset, digest = 0, None
+        return {'offset': offset, 'digest': digest,
+                'class': self._facts_notes_class(tid)}
+
+    def _facts_bracket_queue(self, item):
+        with self._facts_bracket_lock:
+            pending = self._facts_bracket_pending
+            if len(pending) >= self.BRACKET_PENDING_MAX:
+                pending.pop(0)
+                self._facts_bracket_count('pending_dropped')
+                if self._facts_bracket_counts['pending_dropped'] == 1:
+                    print(f"fleetd[{os.getpid()}]: control facts: bracket "
+                          f"checks wait for a ledger read; the oldest are "
+                          f"dropped", file=sys.stderr)
+            pending.append(item)
+
+    def _facts_watch_open(self, tid, generation, step_id, sequence_index,
+                          log_file, bracket):
+        """After a phase worker's spawn: keep its bracket, and check the
+        class at the spawn (a looser one is a `class-loosen-seen`)."""
+        if bracket is None or self._brackets_mod is None:
+            return
+        try:
+            for key in [k for k in self._facts_brackets if k[0] == tid]:
+                # One live worker per ticket: an older bracket was left by
+                # a reap that never came back (a kill on another path).
+                del self._facts_brackets[key]
+            self._facts_brackets[(tid, generation)] = {
+                'offset': bracket['offset'], 'digest': bracket['digest'],
+                'step': step_id or '', 'sequence_index': sequence_index,
+                'log_file': log_file or '', 'class': bracket['class']}
+            self._facts_bracket_queue({
+                'kind': 'spawn', 'tid': tid, 'generation': generation,
+                'step': step_id or '', 'notes_class': bracket['class']})
+        except Exception as exc:  # noqa: BLE001
+            self._facts_say('bracket open', tid, exc)
+
+    def _facts_bracket_reaped(self, tid, entry):
+        """A phase worker's reap (a held reap at its replay): read the
+        bracket, decide watched or not, and queue its check. Flag off:
+        nothing. Never raises."""
+        if self._facts is None or self._brackets_mod is None:
+            return
+        try:
+            self._facts_bracket_reaped_inner(tid, entry)
+        except Exception as exc:  # noqa: BLE001
+            self._facts_say('bracket check', tid, exc)
+
+    def _facts_bracket_reaped_inner(self, tid, entry):
+        bm = self._brackets_mod
+        generation = entry.get('generation', 0)
+        info = self._facts_brackets.pop((tid, generation), None)
+        adopted = bool(entry.get('adopted'))
+        if info is None:
+            step = entry.get('step_id', '') or ''
+            sequence_index = entry.get('sequence_index', 0) or 0
+            log_file = entry.get('log_file', '') or str(
+                _pipeline_log_path(self._state_dir, tid))
+            offset, digest, spawn_class = 0, None, ''
+        else:
+            step, sequence_index = info['step'], info['sequence_index']
+            log_file = info['log_file'] or str(
+                _pipeline_log_path(self._state_dir, tid))
+            offset, digest = info['offset'], info['digest']
+            spawn_class = info['class']
+        if adopted:
+            why = 'adopted'
+        elif info is None:
+            # Restored after a restart, or reaped from exit records.
+            why = 'not-spawned-here'
+        elif not offset or not digest:
+            why = 'no-offset'
+        else:
+            why = None
+        scan = bm.reap(log_file, offset if why is None else 0, digest)
+        if scan.state == bm.REFUSED:
+            self._facts_bracket_count('read_refused')
+            if why is None:
+                why = 'no-offset'
+        elif why is None and scan.state in (bm.MISMATCH, bm.SHORTER):
+            why = 'log-rewritten'
+            self._facts_log_rewritten(tid, generation, step, offset,
+                                      scan.state)
+        if why is None:
+            self._facts_bracket_count('watched')
+        table = self._facts_dispatch_table()
+        found = bm.candidates(scan.lines, step,
+                              bm.allowed_gate_steps(table, step,
+                                                    sequence_index)
+                              if table is not None else frozenset())
+        if table is None:
+            # Without the step table no gate line can be judged: none is
+            # reported (a reconcile line in STEP_3_5 is honest).
+            found['gates'] = []
+            self._facts_bracket_count('no_table')
+        self._facts_bracket_queue({
+            'kind': 'reap', 'tid': tid, 'generation': generation,
+            'step': step, 'watched': why is None, 'why': why,
+            'found': found, 'notes_class': self._facts_notes_class(tid),
+            'spawn_class': spawn_class})
+
+    def _facts_log_rewritten(self, tid, generation, step, offset, state):
+        """The first `offset` lines changed since the spawn, or the log is
+        shorter: one note and one notice, no pause; the bracket is
+        unwatched."""
+        self._facts_bracket_count('log_rewritten')
+        ext = {'ticket': tid, 'epoch': self._facts.epoch_of(tid),
+               'generation': (generation if isinstance(generation, int)
+                              else None),
+               'step': step, 'offset': offset, 'why': state}
+        self._facts.note(tid, self._facts_mod.TOPIC_LOG_REWRITTEN, ext)
+        self._facts.notice(tid, (
+            f'control facts: {tid}: the pipeline log changed before the '
+            f'lines of its {step or "last"} worker '
+            f'({"rewritten" if state == "mismatch" else "shortened"}); '
+            f'fleetd does not check that worker\'s lines. No pause.'))
+
+    def _facts_bracket_pass(self):
+        """The waiting bracket checks, in order, when the release step's
+        ledger read was good; otherwise they wait for the next pass."""
+        if (self._facts is None or not self._facts_bracket_pending
+                or not getattr(self._facts, 'release_read_ok', False)):
+            return
+        with self._facts_bracket_lock:
+            pending, self._facts_bracket_pending = (
+                self._facts_bracket_pending, [])
+            for item in pending:
+                try:
+                    self._facts_bracket_check(item)
+                except Exception as exc:  # noqa: BLE001 - one item
+                    self._facts_say('bracket check', item.get('tid', '-'),
+                                    exc)
+
+    def _facts_bracket_check(self, item):
+        bm, hm, fm = (self._brackets_mod, self._control_hold_mod,
+                      self._facts_mod)
+        tid = item['tid']
+        facts = self._facts.facts_of(tid) or {}
+        mode = facts.get('mode') or ''
+        cls = facts.get('class') or ''
+        generation = item['generation']
+        step = item['step']
+        base = {'ticket': tid, 'epoch': facts.get('epoch', 0),
+                'generation': (generation if isinstance(generation, int)
+                               and not isinstance(generation, bool)
+                               else None),
+                'step': step}
+        if item['kind'] == 'reap':
+            found = bm.findings(item['found'], mode)
+            if item['watched']:
+                for code, evidence in found:
+                    self._facts_contradiction(tid, code, evidence, mode,
+                                              base)
+            elif found or item['found'].get('over'):
+                keys = [{'code': code, 'key': hm.key_of(evidence)}
+                        for code, evidence in found]
+                if keys:
+                    self._facts_bracket_count('unwatched_lines')
+                    self._facts.note(tid, fm.TOPIC_UNWATCHED_LINES, dict(
+                        base, why=item['why'], keys=keys[:fm.NOTE_KEYS_MAX],
+                        count=len(keys) + item['found'].get('over', 0)))
+        value = item['notes_class']
+        if not bm.looser_class(value, cls):
+            return
+        if (item['kind'] == 'reap' and item['watched']
+                and step != bm.APPRAISE_STEP
+                and not bm.looser_class(item['spawn_class'], cls)):
+            self._facts_contradiction(tid, hm.CLASS_LOOSENED,
+                                      hm.evidence_class(value), mode, base)
+            return
+        if item['kind'] == 'spawn':
+            where = 'spawn'
+        elif step == bm.APPRAISE_STEP:
+            where = 'appraise-reap'
+        elif not item['watched']:
+            where = 'unwatched-reap'
+        else:
+            where = 'spawn-looser'
+        key = hm.key_of(hm.evidence_class(value))
+        if not self._facts.loosen_seen_mark(tid, base['epoch'], key):
+            return
+        self._facts_bracket_count('class_loosen_seen')
+        self._facts.note(tid, fm.TOPIC_CLASS_LOOSEN_SEEN, dict(
+            base, value=value, **{'class': cls}, key=key, where=where))
+        self._facts.notice(tid, (
+            f'control facts: {tid}: the ticket notes give the complexity '
+            f'class {value}, looser than the {cls} fleetd recorded; fleetd '
+            f'keeps {cls}. A person\'s /ticket-reject is the way to lower '
+            f'it. No pause.'))
+
+    def _facts_contradiction(self, tid, code, evidence, mode, base):
+        """One contradiction found at a watched bracket: the control hold
+        records it (edge-triggered, the flood budget, the pause by mode);
+        a new key's `fact-contradiction` note and notice go out through
+        the recorder."""
+        holds = self._control_holds
+        if holds is None:
+            self._facts_bracket_count('no_holds')
+            return
+        result = holds.record(tid, code, evidence, mode=mode or None)
+        self._facts_bracket_count(f"{code.lower()}_{result['status']}")
+        if result.get('note'):
+            ext = dict(result['note'])
+            ext.update(epoch=base['epoch'], generation=base['generation'],
+                       step=base['step'])
+            self._facts.note(tid, self._facts_mod.TOPIC_CONTRADICTION, ext)
+        if result.get('notice'):
+            self._facts.notice(tid, result['notice'])
 
     def _facts_aux_reaped(self, tid, entry):
         """Slice 4b: an aux worker's reap moves `reap_seq`, the process
@@ -5328,6 +5636,9 @@ class Supervisor:
             self._facts.release(tid)
         except Exception as exc:  # noqa: BLE001
             self._facts_say('release', tid or '-', exc)
+        # Slice 4c-B: the bracket checks run after the release step (a
+        # class reset first), and only after a good ledger read.
+        self._facts_bracket_pass()
 
     def _facts_gate(self, tid, rule, exit_code, log_file, position):
         """Record a gate run; for a passing gate return fleetd's own answer
@@ -6096,7 +6407,9 @@ class Supervisor:
         terminal check and the step it leads to, exactly as
         `_reap_children_locked` does them. True when the caller must run
         the scoped reconcile (a whole-ticket worker over a log that is not
-        terminal)."""
+        terminal). Flag on: the bracket check the reap put off (slice
+        4c-B); watched only when this process spawned the worker."""
+        self._facts_bracket_reaped(tid, entry)
         generation = entry.get('generation', 0)
         terminal = _log_reached_terminal(str(self._state_dir), tid)
         skip_127 = (exit_type == 'exit' and exit_code == 127)
@@ -6652,7 +6965,8 @@ class Supervisor:
                     _sweep_stale_generation_files(str(self._state_dir), tid, generation, phase=phase)
                     self._board_exit_note(tid)
                     if phase and not entry.get('aux'):
-                        self._facts_reaped(tid, entry)
+                        self._facts_reaped(tid, entry,
+                                           bracket=not log_held)
                     elif entry.get('aux'):
                         self._facts_aux_reaped(tid, entry)
 
@@ -9029,7 +9343,11 @@ class Supervisor:
         # would corrupt the very thing this offset exists to give
         # `_advance_phase_dispatch_locked` (task 10.1.9) — this phase's own
         # lines, scoped away from an earlier attempt's.
-        log_line_offset = _count_log_lines(log_file)
+        # Flag on (slice 4c-B): the offset and the hash of the lines before
+        # it in one pass, and the class at the spawn; off: as before.
+        bracket = self._facts_bracket_prefix(tid, log_file)
+        log_line_offset = (bracket['offset'] if bracket is not None
+                           else _count_log_lines(log_file))
         # Slice 4b (review of #1002, S3): the facts file holds the plan id
         # the worker's implement gate compares with before the fork.
         prepared = self._facts_prepare(tid, step_id,
@@ -9058,6 +9376,9 @@ class Supervisor:
         )
         self._facts_spawned(tid, step_id, kwargs.get('sequence_index'),
                             generation, snap=prepared)
+        self._facts_watch_open(tid, generation, step_id,
+                               kwargs.get('sequence_index') or 0,
+                               log_file, bracket)
         return pid, session_id, spawn
 
     def emit_phase_liveness_heartbeats(self):
