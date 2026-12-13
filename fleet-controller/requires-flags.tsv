@@ -23,4 +23,7 @@
 # question step and reject.sh's class reset; the manifest setters.
 # 0.210.0: slice 4c: reject.sh passes the stage it read before the reject
 # (--stage); fleetd resets the class only from a stage before the gate.
-FLEET_CONTROL_FACTS	ticket-auto-pipeline	0.210.0
+# 0.210.1: slice 5 review fixes, rounds 3-6: merge-poll observes and closes a
+# ticket fleetd gave up on (MERGE_POLL_CONTROL_GIVEN_UP) and its --observe
+# pass; fleetd's give-up path relies on both.
+FLEET_CONTROL_FACTS	ticket-auto-pipeline	0.210.1

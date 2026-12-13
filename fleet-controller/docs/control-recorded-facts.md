@@ -746,7 +746,7 @@ found flag-on defects only. With the setting off nothing below changes.
   record per older ticket whose run ended more than 14 days ago (no `gh`
   call, nothing closed).
 
-### Slice 5 review fixes, rounds 3 to 6 (fleet-controller 0.112.1, pipeline 0.209.1)
+### Slice 5 review fixes, rounds 3 to 6 (fleet-controller 0.113.1, pipeline 0.210.1)
 
 Rounds 3 to 6 of `review-5.md`. Flag-on only; with the setting off
 nothing changes, except one new person's command (`merge-poll.sh

@@ -17,7 +17,7 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
-## fleet-controller 0.112.1, ticket-auto-pipeline 0.209.1 (2026-12-13) — control-recorded-facts slice 5 review fixes, rounds 3 to 6
+## fleet-controller 0.113.1, ticket-auto-pipeline 0.210.1 (2026-12-13) — control-recorded-facts slice 5 review fixes, rounds 3 to 6
 
 Rounds 3 to 6 of the slice 5 review (`review-5.md`, post-merge check of #1001 and the reviews of this pull request). Flag-on only: with `FLEET_CONTROL_FACTS` off nothing changes. Not a security boundary: fleetd and its workers are one Linux user. Reference: `fleet-controller/docs/control-recorded-facts.md`, "Slice 5 review fixes, rounds 3 to 6".
 
@@ -25,7 +25,7 @@ Rounds 3 to 6 of the slice 5 review (`review-5.md`, post-merge check of #1001 an
 - **R3-2: a ledger fault before the first read.** The merge-poll sweep then runs without `FLEET_CONTROL_FACTS_DIR` and the `MERGE_POLL_CONTROL_*` names (today's rule, D4), and the fault notice says what that means for merges and the close.
 - **R3-3: a queued ticket does not age out.** A deferred merge of a queued ticket, or one with post-dispatch work open or in flight, waits without the 24 h check; a running worker still ages out.
 - **Nits:** the give-up notices name `owner/repo#n`; the worst-case paragraph in `fleet-controller/CLAUDE.md` mentions the stale check before the per-pass cap.
-- **`requires-flags.tsv`:** `FLEET_CONTROL_FACTS` needs ticket-auto-pipeline 0.209.1.
+- **`requires-flags.tsv`:** `FLEET_CONTROL_FACTS` needs ticket-auto-pipeline 0.210.1 (above slice 4c's 0.210.0).
 - **Tests:** round-3 cases in `fleetd/tests/test_auto_merge_supervisor.py`, `test_facts_merge.py`, `test_worker_env.py`, and two in `lib/tests/test-merge-poll.sh` (give up, a person merges, the sweep reaches Done; the epoch, control-copy and no-repository limits).
 - **R4-1, R4-7: one rule for the end of a give-up mark.** The mark ends only at a spawn of a new run (a later generation at a position other than STEP_5, STEP_5_5 or STEP_6), in memory (`_merge_given_up_spawned`, from `_facts_spawned`) and on rebuild (`Recorder.spawn_positions`, which replaces `last_spawn_generation`). A new dispatch alone no longer clears it, and the STEP_5..STEP_6 spawns after the deferral keep it across a restart.
 - **R4-2: a settled first answer is not silent.** When the worker left the merge to fleetd (`merge deferred to fleetd`) and fleetd's first merge answers with another skip code (`PR_BRANCH_CHANGED`, `PR_UNKNOWN`, `PR_NOT_OPEN`, …) or a failed merge call, the next deferred-merge pass gives up: one line, the mark, one notice.
