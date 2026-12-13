@@ -1051,9 +1051,16 @@ def fact_ext_ok(ext):
 
 
 _ISO = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z\Z')
+_LINE_REPO = re.compile(r'[A-Za-z0-9._-]{1,100}/[A-Za-z0-9._-]{1,100}\Z')
 _LINE_EXTRA = {'hold_id': lambda v: isinstance(v, str) and 0 < len(v) <= 128
                and '\n' not in v,
-               'generation': lambda v: _int_ok(v)}
+               'generation': lambda v: _int_ok(v),
+               # The pull request a give-up froze (slice 5 review round 4,
+               # R4-3): fleetd's own reading of the ticket log at the
+               # give-up, so a restart rebuilds the mark with it.
+               'pr_repo': lambda v: isinstance(v, str)
+               and bool(_LINE_REPO.match(v)),
+               'pr_number': lambda v: _int_ok(v) and v > 0}
 
 
 def line_ext_ok(ext):
@@ -2777,16 +2784,19 @@ class Recorder:
             floor = facts.floor_gen if facts is not None else None
             return floor if _int_ok(floor) else None
 
-    def last_spawn_generation(self, tid):
-        """The highest generation of the ticket's `phase-spawn` records in
-        the ledger as read, or None (none, or the ledger not read yet). A
-        give-up mark of a lower generation is a dispatch's before
-        (slice 5 review round 3, R3-1)."""
+    def spawn_positions(self, tid):
+        """The ticket's `phase-spawn` records in the ledger as read, as
+        `(position, generation)` sorted by generation; None when the ledger
+        is not read yet. A give-up mark ends only at a spawn of a new run
+        (slice 5 review round 4, R4-1)."""
         with self._lock:
             if not self._loaded_once:
                 return None
-            generation = self.index.last_spawn_gen.get(tid)
-            return generation if _int_ok(generation) else None
+            return sorted(
+                ((position, generation) for position, generation in
+                 self.index.spawns.get(tid, {})
+                 if isinstance(position, str) and _int_ok(generation)),
+                key=lambda item: (item[1], item[0]))
 
     def lines_since(self):
         """The ISO time from which fleetd records its lines: this start's

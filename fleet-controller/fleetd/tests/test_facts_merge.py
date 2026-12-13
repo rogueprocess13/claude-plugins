@@ -457,17 +457,37 @@ class DeferredMergeRecorder(_Base):
             self.rec.index.tickets[TID].floor_gen = 9
         self.assertEqual(self.rec.epoch_floor(TID), 9)
 
-    def test_last_spawn_generation(self):
-        # Round 3 (R3-1): a give-up mark below it is a dispatch's before.
+    def test_spawn_positions(self):
+        # Round 4 (R4-1): a give-up mark ends only at a spawn of a new run,
+        # judged from the spawns' positions and generations.
         fresh = self.env.recorder()
-        self.assertIsNone(fresh.last_spawn_generation(TID))
+        self.assertIsNone(fresh.spawn_positions(TID))
         self.ticket()
         with self.rec._lock:
-            self.rec.index.last_spawn_gen.pop(TID, None)
-        self.assertIsNone(self.rec.last_spawn_generation(TID))
-        with self.rec._lock:
-            self.rec.index.last_spawn_gen[TID] = 7
-        self.assertEqual(self.rec.last_spawn_generation(TID), 7)
+            self.rec.index.spawns[TID] = {('STEP_6', 3): None,
+                                          ('STEP_5', 2): 'p',
+                                          ('STEP_4_6', 1): None}
+        self.assertEqual(self.rec.spawn_positions(TID),
+                         [('STEP_4_6', 1), ('STEP_5', 2), ('STEP_6', 3)])
+        self.assertEqual(self.rec.spawn_positions('OTHER-1'), [])
+
+    def test_a_give_up_note_keeps_its_pull_request(self):
+        # Round 4 (R4-3): the frozen pair is note data (`ext`), so a
+        # restart rebuilds the mark with it; a bad value drops the note.
+        self.ticket()
+        self.assertTrue(self.rec.line_written(
+            TID, 'merge-attempt', 'META|pr-auto-merge|warn|left for a '
+            'person: x', {'generation': 4, 'pr_repo': 'acme/web',
+                          'pr_number': 12}))
+        last = self.rec.line_notes(TID, 'merge-attempt')[-1]
+        self.assertEqual((last['pr_repo'], last['pr_number']),
+                         ('acme/web', 12))
+        for bad in ({'pr_repo': 'no-slash'}, {'pr_repo': 'a/b\nc'},
+                    {'pr_number': 0}, {'pr_number': '12'},
+                    {'pr_number': True}):
+            with self.subTest(bad=bad):
+                self.assertFalse(self.rec.line_written(
+                    TID, 'merge-attempt', 'META|pr-auto-merge|warn|x', bad))
 
 
 class LedgerFault(_Base):

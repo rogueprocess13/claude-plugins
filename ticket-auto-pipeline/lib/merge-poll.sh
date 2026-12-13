@@ -38,10 +38,12 @@ MERGE_POLL_MAX_AGE_DAYS="${MERGE_POLL_MAX_AGE_DAYS:-14}"
 #                            verified itself; <since> (YYYY-MM-DDTHH:MM:SSZ,
 #                            may be empty) is the first dispatch of the
 #                            ticket's current epoch
-#   MERGE_POLL_CONTROL_GIVEN_UP  <tid>:<since>, comma-separated: tickets
-#                            whose deferred merge fleetd gave up on (its
-#                            `left for a person` line), with the first
-#                            dispatch of the current epoch
+#   MERGE_POLL_CONTROL_GIVEN_UP  <tid>:<owner/repo>:<number>:<since>,
+#                            comma-separated: tickets whose deferred merge
+#                            fleetd gave up on (its `left for a person`
+#                            line), each with the pull request fleetd read
+#                            from the ticket log at the give-up and the
+#                            first dispatch of the current epoch
 # Then:
 #   - a candidate not in that set is skipped (one stderr line), except that
 #     a candidate whose run ended more than MERGE_POLL_MAX_AGE_DAYS ago is
@@ -55,11 +57,15 @@ MERGE_POLL_MAX_AGE_DAYS="${MERGE_POLL_MAX_AGE_DAYS:-14}"
 #     observation for a pair in the set whose merged_at is at or after that
 #     pair's <since> (no <since>, or no merged_at: no close). A forged
 #     runs.jsonl merge record, or an earlier epoch's merge, closes nothing.
-#   - a ticket in MERGE_POLL_CONTROL_GIVEN_UP is treated as in the set for
-#     its candidate pair (with that <since>), so a merge a person made
-#     after fleetd gave up is observed (control file first) and closes the
-#     ticket (slice 5 review round 3, R3-1). A given-up candidate with no
-#     repository is skipped like an out-of-set one.
+#   - each pair in MERGE_POLL_CONTROL_GIVEN_UP (not in the verified set) is
+#     observed by itself, whatever runs.jsonl names for the ticket (control
+#     file first, at most once per MERGE_POLL_MIN_INTERVAL_SECS, never again
+#     once the control file holds a merged or closed observation of it), and
+#     a merged observation of exactly that pair at or after its <since>
+#     closes the ticket: a merge a person made after fleetd gave up moves it
+#     to Done (slice 5 review rounds 3 and 4, R3-1, R4-3). A runs.jsonl
+#     candidate of a given-up ticket that is not in the verified set is
+#     skipped like any other out-of-set one.
 # With FLEET_CONTROL_FACTS_DIR set and no MERGE_POLL_CONTROL_FILE (a worker's
 # one-shot sweep at finalize) nothing is observed or closed: fleetd's next
 # sweep does both. FLEET_CONTROL_FACTS_DIR unset: as before. A stale record
@@ -104,12 +110,13 @@ _merge_poll_set_since() {
   return 0
 }
 
-# _merge_poll_given_up_since <tid> — prints the ticket's <since> from
-# MERGE_POLL_CONTROL_GIVEN_UP and returns 0 when the ticket is listed with a
-# well-formed <since>; rc 1 (nothing printed) otherwise.
+# _merge_poll_given_up_since <tid> <repo> <number> — prints the pair's
+# <since> from MERGE_POLL_CONTROL_GIVEN_UP and returns 0 when exactly that
+# pair is listed for the ticket with a well-formed <since>; rc 1 (nothing
+# printed) otherwise.
 _merge_poll_given_up_since() {
-  local want="${1:-}" item s
-  [ -n "$want" ] || return 1
+  local want="${1:-}:${2:-}:${3:-}" item s
+  [ -n "${1:-}" ] && [ -n "${2:-}" ] && [ -n "${3:-}" ] || return 1
   while IFS= read -r item; do
     case "$item" in
     "$want:"*)
@@ -126,13 +133,14 @@ _merge_poll_given_up_since() {
 }
 
 # _merge_poll_since <tid> <repo> <number> — the pair's <since>: from
-# MERGE_POLL_CONTROL_PRS when the pair is in the set, else the ticket's
-# give-up <since>, else nothing. Always rc 0.
+# MERGE_POLL_CONTROL_PRS when the pair is in the set, else from
+# MERGE_POLL_CONTROL_GIVEN_UP when the ticket's given-up pair is exactly
+# this one, else nothing. Always rc 0.
 _merge_poll_since() {
   if _merge_poll_in_set "$1" "$2" "$3"; then
     _merge_poll_set_since "$1" "$2" "$3"
   else
-    _merge_poll_given_up_since "$1" || true
+    _merge_poll_given_up_since "$1" "$2" "$3" || true
   fi
   return 0
 }
@@ -334,9 +342,10 @@ merge_poll_close_merged() {
     while IFS=$'\t' read -r t r n m; do
       [ -n "$t" ] || continue
       if ! _merge_poll_in_set "$t" "$r" "$n"; then
-        # A ticket fleetd gave up on closes on a merged observation in
-        # the control file made in its current epoch (R3-1).
-        _merge_poll_given_up_since "$t" >/dev/null || continue
+        # A ticket fleetd gave up on closes on a merged observation of
+        # its given-up pair in the control file, made in its current
+        # epoch (R3-1, R4-3); a merge of any other pull request does not.
+        _merge_poll_given_up_since "$t" "$r" "$n" >/dev/null || continue
       fi
       epoch=$(_merge_poll_since "$t" "$r" "$n")
       _merge_poll_at_or_after "$m" "$epoch" || continue
@@ -404,6 +413,11 @@ _merge_poll_observe() {
   local runs_file="$1" only_tid="${2:-}"
   [ -n "$runs_file" ] && [ -f "$runs_file" ] || return 0
 
+  if _merge_poll_control; then
+    # The given-up pairs do not depend on runs.jsonl's candidates (R4-3).
+    _merge_poll_observe_given_up "$runs_file" "$only_tid" || true
+  fi
+
   local candidates
   candidates=$(merge_poll_candidates "$runs_file") || return 0
   [ -n "$candidates" ] && [ "$candidates" != "[]" ] || return 0
@@ -444,12 +458,9 @@ _merge_poll_observe() {
         continue
       fi
       if ! _merge_poll_in_set "$c_tid" "$c_pr_repo" "$c_pr_num"; then
-        if [ -n "$c_pr_repo" ] && _merge_poll_given_up_since "$c_tid" >/dev/null; then
-          : # fleetd gave up on its merge: observed for a person's merge (R3-1)
-        else
-          echo "merge-poll: $c_tid ${c_pr_repo:-?}#${c_pr_num:-?} is not in fleetd's verified set; skipped" >&2
-          continue
-        fi
+        # A given-up ticket's own pair is observed below, by itself (R4-3).
+        echo "merge-poll: $c_tid ${c_pr_repo:-?}#${c_pr_num:-?} is not in fleetd's verified set; skipped" >&2
+        continue
       fi
     fi
     if [ -z "$c_pr_repo" ]; then
@@ -475,40 +486,99 @@ _merge_poll_observe() {
       continue
     fi
 
-    local merge_event
-    merge_event=$(merge_poll_one "$c_tid" "$c_pr_num" "$c_pr_repo") || continue
-    [ -n "$merge_event" ] || continue
-    if _merge_poll_control; then
-      # The control copy (D12), written first: what merge_poll_close_merged
-      # closes from. When it fails nothing else is written, and the
-      # candidate is observed again at the next sweep.
-      _merge_poll_control_append "$c_tid" "$c_pr_repo" "$c_pr_num" "$merge_event" || continue
-    fi
-    runs_append "$runs_file" "$merge_event"
-
-    # Dual-write (tracker-event-vocabulary-and-emitter): pr-merged{pr,sha}.
-    # Source of truth is this exact runs.jsonl merge event — pr/sha are read
-    # straight out of it, never independently reconstructed — and this site
-    # runs strictly after META|outcome, since merge_poll_candidates only
-    # ever surfaces a tid whose own `run` event (itself written post-outcome
-    # by pipeline-finalize.sh) already exists.
-    if [ "$(jq -r '.state // empty' <<<"$merge_event" 2>/dev/null)" = "merged" ] &&
-      declare -f emit_event >/dev/null 2>&1; then
-      local _pm_pr _pm_sha
-      _pm_pr=$(jq -r '.pr // empty' <<<"$merge_event" 2>/dev/null)
-      _pm_sha=$(jq -r '.merge_sha // empty' <<<"$merge_event" 2>/dev/null)
-      # FLEET_PIPELINE_LOG_DIR is overridden to this call only, to the
-      # directory RUNS_FILE actually lives in — a caller invoking this sweep
-      # (fleetd's periodic sweep, the CLI entrypoint) may not have that env
-      # var set to match, and every outbox writer for a ticket must resolve
-      # the identical directory.
-      FLEET_PIPELINE_LOG_DIR="$(dirname "$runs_file")" \
-        emit_event "$c_tid" pr-merged \
-        "$(jq -nc --argjson pr "${_pm_pr:-null}" --arg sha "${_pm_sha:-}" \
-          '{pr: $pr, sha: (if $sha == "" then null else $sha end)}')" 2>/dev/null || true
-    fi
+    _merge_poll_record "$runs_file" "$c_tid" "$c_pr_num" "$c_pr_repo" || continue
   done < <(jq -c '.[]' <<<"$candidates" 2>/dev/null || true)
 
+  return 0
+}
+
+# _merge_poll_record <runs file> <tid> <pr number> <repo> — one read of the
+# pull request (merge_poll_one); its observation goes to the control file
+# first (control rules on: when that append fails nothing else is
+# written, rc 1), then to runs.jsonl, and a merged one emits pr-merged.
+# rc 1 when nothing was recorded.
+_merge_poll_record() {
+  local runs_file="$1" c_tid="$2" c_pr_num="$3" c_pr_repo="$4"
+  local merge_event
+  merge_event=$(merge_poll_one "$c_tid" "$c_pr_num" "$c_pr_repo") || return 1
+  [ -n "$merge_event" ] || return 1
+  if _merge_poll_control; then
+    # The control copy (D12), written first: what merge_poll_close_merged
+    # closes from. When it fails nothing else is written, and the
+    # candidate is observed again at the next sweep.
+    _merge_poll_control_append "$c_tid" "$c_pr_repo" "$c_pr_num" "$merge_event" || return 1
+  fi
+  runs_append "$runs_file" "$merge_event"
+
+  # Dual-write (tracker-event-vocabulary-and-emitter): pr-merged{pr,sha}.
+  # Source of truth is this exact runs.jsonl merge event — pr/sha are read
+  # straight out of it, never independently reconstructed — and this site
+  # runs strictly after META|outcome, since merge_poll_candidates only
+  # ever surfaces a tid whose own `run` event (itself written post-outcome
+  # by pipeline-finalize.sh) already exists. A given-up pair (fleetd's
+  # sweep only) is a ticket whose merge fleetd left for a person.
+  if [ "$(jq -r '.state // empty' <<<"$merge_event" 2>/dev/null)" = "merged" ] &&
+    declare -f emit_event >/dev/null 2>&1; then
+    local _pm_pr _pm_sha
+    _pm_pr=$(jq -r '.pr // empty' <<<"$merge_event" 2>/dev/null)
+    _pm_sha=$(jq -r '.merge_sha // empty' <<<"$merge_event" 2>/dev/null)
+    # FLEET_PIPELINE_LOG_DIR is overridden to this call only, to the
+    # directory RUNS_FILE actually lives in — a caller invoking this sweep
+    # (fleetd's periodic sweep, the CLI entrypoint) may not have that env
+    # var set to match, and every outbox writer for a ticket must resolve
+    # the identical directory.
+    FLEET_PIPELINE_LOG_DIR="$(dirname "$runs_file")" \
+      emit_event "$c_tid" pr-merged \
+      "$(jq -nc --argjson pr "${_pm_pr:-null}" --arg sha "${_pm_sha:-}" \
+        '{pr: $pr, sha: (if $sha == "" then null else $sha end)}')" 2>/dev/null || true
+  fi
+  return 0
+}
+
+# _merge_poll_observe_given_up <runs file> [TID] — control rules only. Each
+# pair in MERGE_POLL_CONTROL_GIVEN_UP that is not in the verified set is
+# observed by itself (R4-3): skipped when the control file already holds a
+# merged or closed observation of it (merge_poll_close_merged closes from
+# that), or one younger than MERGE_POLL_MIN_INTERVAL_SECS. Always rc 0.
+_merge_poll_observe_given_up() {
+  local runs_file="$1" only_tid="${2:-}" item t rest r n since
+  local cfile="${MERGE_POLL_CONTROL_FILE:-}"
+  [ -n "${MERGE_POLL_CONTROL_GIVEN_UP:-}" ] || return 0
+  [ -n "$cfile" ] || return 0
+  local now_epoch
+  now_epoch=$(date +%s)
+  while IFS= read -r item; do
+    [ -n "$item" ] || continue
+    t="${item%%:*}"
+    rest="${item#*:}"
+    r="${rest%%:*}"
+    rest="${rest#*:}"
+    n="${rest%%:*}"
+    since="${rest#*:}"
+    [[ "$t" =~ ^[A-Za-z0-9_-]+$ ]] || continue
+    [[ "$r" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || continue
+    [[ "$n" =~ ^[1-9][0-9]*$ ]] || continue
+    [[ "$since" =~ $_MP_TS_RE ]] || continue
+    [ -z "$only_tid" ] || [ "$t" = "$only_tid" ] || continue
+    _merge_poll_in_set "$t" "$r" "$n" && continue
+    local seen=""
+    if [ -f "$cfile" ] && [ ! -L "$cfile" ]; then
+      seen=$(jq -rRs --arg t "$t" --arg r "$r" --argjson n "$n" '
+        [split("\n")[] | fromjson? | objects
+          | select(.kind == "merge" and .tid == $t and .repo == $r and .pr == $n)]
+        | if any(.[]; .state == "merged" or .state == "closed") then "terminal"
+          else (map(.observed_at // "" | strings) | max // "") end' "$cfile" 2>/dev/null) || seen=""
+    fi
+    [ "$seen" = "terminal" ] && continue
+    if [ -n "$seen" ]; then
+      local last_epoch
+      last_epoch=$(date -d "$seen" +%s 2>/dev/null || echo 0)
+      if [ "$last_epoch" -gt 0 ] 2>/dev/null && [ $((now_epoch - last_epoch)) -lt "$MERGE_POLL_MIN_INTERVAL_SECS" ]; then
+        continue
+      fi
+    fi
+    _merge_poll_record "$runs_file" "$t" "$n" "$r" || true
+  done < <(printf '%s\n' "${MERGE_POLL_CONTROL_GIVEN_UP}" | tr ',' '\n')
   return 0
 }
 

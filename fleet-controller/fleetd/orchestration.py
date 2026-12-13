@@ -731,6 +731,28 @@ def _pr_repo(log_file, pr, lib, env):
     return ('ambiguous', '') if status == 'ambiguous' else ('none', '')
 
 
+def log_pr_pair(log_file, env, lib_dir=None):
+    """`(repo, number)` of the pull request the ticket log names, read as
+    the merge reads it (`gather_merge_inputs`): the last
+    `PR-REVIEW|checkout-pr|done|` number and `_pr_repo`'s repository for
+    it. None when the log names no number or no single repository. The
+    pair a give-up freezes (control-recorded-facts slice 5 review round 4,
+    R4-3). Never raises."""
+    try:
+        lib = (Path(lib_dir) if lib_dir
+               else phase_dispatch.ticket_auto_lib_dir())
+        pr = _last_log_msg(log_file, '|PR-REVIEW|checkout-pr|done|')
+        pr = (pr or '').strip()
+        if not _PR_NUMBER_RE.fullmatch(pr) or pr.startswith('0'):
+            return None
+        status, repo = _pr_repo(log_file, pr, lib, env)
+        if status != 'one' or not repo:
+            return None
+        return repo, int(pr)
+    except Exception:  # noqa: BLE001 - no pair known
+        return None
+
+
 def gather_merge_inputs(ctx, lib_dir=None):
     """Read every input of the merge rule (design D6). The only function of
     the merge that reads the pipeline log, the worker's env file and notes.

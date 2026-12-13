@@ -1051,7 +1051,7 @@ class _Facts:
         entry = {'kind': kind, 'line': line,
                  'at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}
         entry.update({k: v for k, v in (extra or {}).items()
-                      if k == 'generation'})
+                      if k in ('generation', 'pr_repo', 'pr_number')})
         self.lines.setdefault(tid, []).append(entry)
 
     def line_notes(self, tid, kind):
@@ -1082,7 +1082,13 @@ class _Facts:
                        inactive_ok=False):
         if self.loaded and (repo, number) in self.verified:
             return 'verified', None
-        return 'PR_UNVERIFIED', None
+        return getattr(self, 'settled_code', 'PR_UNVERIFIED'), None
+
+    def spawn_positions(self, tid):
+        # The ledger's `phase-spawn` records (round 4, R4-1).
+        if not self.loaded:
+            return None
+        return list(getattr(self, 'spawns', []))
 
     def __getattr__(self, name):
         # Every other recorder hook the supervisor calls: nothing to do.
@@ -1454,7 +1460,9 @@ class DeferredMergeTest(_Base):
         self.sup._merge_deferred_pass(now=10 ** 12)
         self.assertEqual(self._gh_calls('pr merge'), [])
 
-    # ── round 3 (R3-1, R3-2, R3-3 and the nits) ──────────────────────────────
+    # ── rounds 3 and 4 (R3-1 .. R3-3, R4-1 .. R4-8 and the nits) ────────────
+
+    GIVEN_UP = f'{TID}:acme/web:12:2026-01-01T00:00:00Z'
 
     def _runs(self, repo='acme/web', number=12):
         (self.state_dir / 'runs.jsonl').write_text(json.dumps(
@@ -1462,9 +1470,9 @@ class DeferredMergeTest(_Base):
              'ended_at': time.strftime('%Y-%m-%dT%H:%M:%SZ',
                                        time.gmtime())}) + '\n')
 
-    def _age_out(self):
+    def _age_out(self, by=None):
         self.sup._merge_deferred[TID]['first'] -= (
-            sup_mod.MERGE_DEFER_MAX_AGE_S)
+            by or sup_mod.MERGE_DEFER_MAX_AGE_S)
         posted = []
         with mock.patch.object(self.sup, '_notify_control',
                                lambda t, x: posted.append((t, x))):
@@ -1473,23 +1481,34 @@ class DeferredMergeTest(_Base):
 
     def test_a_give_up_sets_the_mark_and_the_notice_says_what_to_do(self):
         self._reap()
-        self._runs()
+        # runs.jsonl (any process can write it) names another pull request:
+        # the pair is fleetd's own reading of the log (R4-3).
+        self._runs(repo='acme/evil', number=99)
         posted = self._age_out()
         self.assertEqual(len(posted), 1)
         text = posted[0][1]
-        self.assertIn('(acme/web#12)', text)
+        self.assertIn('(acme/web#12, as the ticket log names it', text)
+        self.assertNotIn('acme/evil', text)
         self.assertIn('stays in Review', text)
         self.assertIn('blocked-by dependents stay held', text)
+        self.assertIn('merge acme/web#12', text)
+        self.assertIn('within about 15 minutes', text)
+        self.assertNotIn('about 10 minutes', text)
         self.assertIn(f'/ticket-cancel {TID}', text)
-        self.assertEqual(self.sup._merge_given_up[TID]['generation'], 1)
+        # R4-5: a cancelled blocker never releases its dependents.
+        self.assertIn('A cancelled ticket does not release its blocked-by '
+                      'dependents', text)
+        mark = self.sup._merge_given_up[TID]
+        self.assertEqual((mark['generation'], mark['pair']),
+                         (1, ('acme/web', 12)))
         last = self._merge_notes()[-1]
         self.assertTrue(last['line'].startswith(sup_mod.MERGE_GIVEN_UP_LINE),
                         last)
-        self.assertEqual(last.get('generation'), 1)
+        self.assertEqual((last.get('generation'), last.get('pr_repo'),
+                          last.get('pr_number')), (1, 'acme/web', 12))
 
     def test_a_retry_that_ends_in_a_stop_also_sets_the_mark(self):
         self._reap()
-        self._runs()
         self.facts.verified.add(self.PAIR)
         (self.root / 'merge.fail').write_text('')
         posted = []
@@ -1497,19 +1516,48 @@ class DeferredMergeTest(_Base):
                                lambda t, x: posted.append((t, x))):
             self.sup._merge_deferred_pass(now=self._later(1))
         self.assertNotIn(TID, self.sup._merge_deferred)
-        self.assertIn(TID, self.sup._merge_given_up)
+        self.assertEqual(self.sup._merge_given_up[TID]['pair'],
+                         ('acme/web', 12))
         self.assertEqual(len(posted), 1)
-        self.assertIn('(acme/web#12)', posted[0][1])
+        self.assertIn('(acme/web#12', posted[0][1])
         self.assertIn('stays in Review', posted[0][1])
+
+    def test_no_pair_in_the_log_says_merge_poll_cannot_close_it(self):
+        # R4-4: the log names no repository for the pull request.
+        self.log_file.write_text(''.join(
+            line for line in self.log_file.read_text().splitlines(True)
+            if '|META|pr-created|' not in line))
+        self._reap()
+        self.assertIn('the log names no repository', self._log())
+        posted = self._age_out()
+        self.assertEqual(len(posted), 1)
+        text = posted[0][1]
+        self.assertIn('merge-poll sweep cannot close', text)
+        self.assertIn(f'flow-run.sh {TID} merge-observed', text)
+        self.assertNotIn('moves', text)
+        self.assertIsNone(self.sup._merge_given_up[TID]['pair'])
+        self.assertNotIn('pr_repo', self._merge_notes()[-1])
+        env = self.sup._merge_poll_control_env(self.state_dir / 'runs.jsonl')
+        self.assertEqual(env['MERGE_POLL_CONTROL_GIVEN_UP'], '')
 
     def test_the_mark_reaches_the_merge_poll_sweep(self):
         self._reap()
         self._age_out()
         env = self.sup._merge_poll_control_env(self.state_dir / 'runs.jsonl')
-        self.assertEqual(env['MERGE_POLL_CONTROL_GIVEN_UP'],
-                         f'{TID}:2026-01-01T00:00:00Z')
+        self.assertEqual(env['MERGE_POLL_CONTROL_GIVEN_UP'], self.GIVEN_UP)
         self.assertIn('MERGE_POLL_CONTROL_GIVEN_UP',
                       sup_mod.MERGE_POLL_CONTROL_SETTINGS)
+        # An unknown `since` is left out (the mark stays).
+        with mock.patch.object(self.facts, 'merge_facts',
+                               return_value={'epoch_since': ''}):
+            self.assertEqual(self.sup._merge_poll_given_up_env(), '')
+        self.assertIn(TID, self.sup._merge_given_up)
+        # The candidates cannot be read: the name is still set (R4 nit).
+        with mock.patch.object(sup_mod, '_merge_poll_control_pairs',
+                               side_effect=OSError('boom')):
+            env = self.sup._merge_poll_control_env(
+                self.state_dir / 'runs.jsonl')
+        self.assertEqual(env['MERGE_POLL_CONTROL_GIVEN_UP'], self.GIVEN_UP)
         # A fence that supersedes the give-up drops the mark.
         (self.state_dir / f'{TID}-fence').write_text(
             json.dumps({'fenced_generation': 1}))
@@ -1517,33 +1565,143 @@ class DeferredMergeTest(_Base):
         self.assertEqual(env['MERGE_POLL_CONTROL_GIVEN_UP'], '')
         self.assertNotIn(TID, self.sup._merge_given_up)
 
-    def test_a_new_dispatch_clears_the_mark(self):
+    def test_the_mark_ends_only_at_a_spawn_of_a_new_run(self):
+        # R4-1, R4-7: one rule in memory and on rebuild.
         self._reap()
         self._age_out()
         self.sup._facts_first_dispatch(TID, {}, str(self.log_file))
+        self.assertIn(TID, self.sup._merge_given_up)
+        for step, generation in (('STEP_5', 2), ('STEP_5_5', 3),
+                                 ('STEP_6', 4), ('STEP_1', 1)):
+            with self.subTest(step=step, generation=generation):
+                self.sup._facts_spawned(TID, step, None, generation)
+                self.assertIn(TID, self.sup._merge_given_up)
+        self.sup._facts_spawned(TID, 'STEP_1', None, 5)
         self.assertNotIn(TID, self.sup._merge_given_up)
 
     def test_a_restart_rebuilds_the_mark_from_the_notes(self):
         self._reap()
         self._age_out()
         cases = (
-            ('kept', lambda: None, True),
-            ('later spawn', lambda: setattr(
-                self.facts, 'last_spawn_generation', lambda tid: 2), False),
-            ('earlier epoch', lambda: setattr(self.facts, 'floor', 1), False),
-            ('fenced', lambda: (self.state_dir / f'{TID}-fence').write_text(
-                json.dumps({'fenced_generation': 1})), False),
+            ('kept', [], None, None, True),
+            ('later STEP_5 spawn keeps', [('STEP_5', 2), ('STEP_6', 3)],
+             None, None, True),
+            ('equal generation keeps', [('STEP_1', 1), ('STEP_4_6', 1)],
+             None, None, True),
+            ('STEP_1 spawn drops', [('STEP_5', 2), ('STEP_1', 3)],
+             None, None, False),
+            ('STEP_4 spawn drops', [('STEP_4', 2)], None, None, False),
+            ('earlier epoch', [], 1, None, False),
+            ('fenced', [], None, 1, False),
         )
-        for name, spoil, kept in cases:
+        for name, spawns, floor, fence, kept in cases:
             with self.subTest(case=name):
-                self.facts.floor = None
-                self.facts.__dict__.pop('last_spawn_generation', None)
+                self.facts.floor = floor
+                self.facts.spawns = spawns
                 (self.state_dir / f'{TID}-fence').unlink(missing_ok=True)
-                spoil()
+                if fence:
+                    (self.state_dir / f'{TID}-fence').write_text(
+                        json.dumps({'fenced_generation': fence}))
                 self._restart()
                 self.sup._merge_deferred_pass(now=time.time())
                 self.assertEqual(TID in self.sup._merge_given_up, kept)
+                if kept:
+                    self.assertEqual(self.sup._merge_given_up[TID]['pair'],
+                                     ('acme/web', 12))
                 self.assertEqual(self.sup._merge_deferred, {})
+
+    def test_a_settled_code_on_a_deferred_ticket_gives_up_once(self):
+        # R4-2: the worker left the merge to fleetd; fleetd's first merge
+        # answer is PR_BRANCH_CHANGED, not PR_UNVERIFIED.
+        with open(self.log_file, 'a') as fh:
+            fh.write('2026-10-01T00:00:01Z|META|uat-decision|info|'
+                     'trigger=pr-review-pass-merge-pending; merge deferred '
+                     'to fleetd: PR_UNVERIFIED\n')
+        self.facts.settled_code = 'PR_BRANCH_CHANGED'
+        self._reap()
+        self.assertIn('|META|pr-auto-merge|skip|PR_BRANCH_CHANGED', self._log())
+        posted = []
+        with mock.patch.object(self.sup, '_notify_control',
+                               lambda t, x: posted.append((t, x))):
+            self.sup._merge_deferred_pass(now=time.time())
+            self.sup._merge_deferred_pass(now=time.time() + 10 ** 6)
+        self.assertEqual(len(posted), 1)
+        self.assertIn('PR_BRANCH_CHANGED', posted[0][1])
+        self.assertIn('stays in Review', posted[0][1])
+        self.assertEqual(self.sup._merge_given_up[TID]['pair'],
+                         ('acme/web', 12))
+        self.assertEqual(self._log().count(sup_mod.MERGE_GIVEN_UP_LINE), 1)
+        self.assertEqual(self._gh_calls('pr merge'), [])
+
+    def test_a_settled_code_without_the_workers_deferral_is_left_alone(self):
+        self.facts.settled_code = 'PR_BRANCH_CHANGED'
+        self._reap()
+        self.assertNotIn(TID, self.sup._merge_deferred)
+        posted = []
+        with mock.patch.object(self.sup, '_notify_control',
+                               lambda t, x: posted.append((t, x))):
+            self.sup._merge_deferred_pass(now=time.time())
+        self.assertEqual(posted, [])
+        self.assertNotIn(TID, self.sup._merge_given_up)
+
+    def test_a_mark_with_nothing_left_to_do_is_pruned(self):
+        # R4-6: closed (stage Done), or its pull request observed closed:
+        # neither the sweep's environment nor a restart carries it.
+        self._reap()
+        self._age_out()
+        with mock.patch.object(sup_mod._gate_hold_mod,
+                               '_read_ticket_manifest',
+                               return_value={'stage': 'Done'}):
+            env = self.sup._merge_poll_control_env(
+                self.state_dir / 'runs.jsonl')
+            self.assertEqual(env['MERGE_POLL_CONTROL_GIVEN_UP'], '')
+            self.assertNotIn(TID, self.sup._merge_given_up)
+            self._restart()
+            self.sup._merge_deferred_pass(now=time.time())
+            self.assertNotIn(TID, self.sup._merge_given_up)
+        obs = sup_mod._control_state.path('merge-observations',
+                                          self.state_dir)
+        obs.parent.mkdir(parents=True, exist_ok=True)
+        old = time.strftime('%Y-%m-%dT%H:%M:%SZ',
+                            time.gmtime(time.time() - 20 * 86400))
+        for state, at, kept in (
+                ('merged', time.strftime('%Y-%m-%dT%H:%M:%SZ',
+                                         time.gmtime()), True),
+                ('merged', old, False),
+                ('closed', old, False)):
+            with self.subTest(state=state, at=at):
+                obs.write_text(json.dumps(
+                    {'kind': 'merge', 'tid': TID, 'repo': 'acme/web',
+                     'pr': 12, 'state': state, 'observed_at': at}) + '\n')
+                self._restart()
+                self.sup._merge_deferred_pass(now=time.time())
+                self.assertEqual(TID in self.sup._merge_given_up, kept)
+                env = self.sup._merge_poll_control_env(
+                    self.state_dir / 'runs.jsonl')
+                self.assertEqual(env['MERGE_POLL_CONTROL_GIVEN_UP'],
+                                 self.GIVEN_UP if kept else '')
+
+    def test_a_ticket_busy_for_good_gives_up_at_the_ceiling(self):
+        # R4-8: queued (or a record open) for 7 days: given up anyway.
+        self.assertEqual(sup_mod.MERGE_DEFER_CEILING_S,
+                         post_dispatch.MAX_AGE_S)
+        self._reap()
+        with mock.patch.object(self.sup, '_merge_deferred_busy_locked',
+                               return_value='the ticket has a queue entry'):
+            posted = self._age_out(by=sup_mod.MERGE_DEFER_CEILING_S - 3600)
+            self.assertEqual(posted, [])
+            posted = self._age_out(by=3600)
+        self.assertEqual(len(posted), 1)
+        self.assertIn('168h', posted[0][1])
+        self.assertIn(TID, self.sup._merge_given_up)
+        self.assertIn('the ticket still waits: the ticket has a queue entry',
+                      self._log())
+
+    def test_a_running_worker_is_the_busy_answer_that_ages(self):
+        with mock.patch.object(self.sup._children, 'get',
+                               return_value={'pid': 1}):
+            self.assertIs(self.sup._merge_deferred_busy_locked(TID),
+                          self.sup.MERGE_DEFER_WORKER_BUSY)
 
     def test_a_queued_ticket_does_not_age_out(self):
         self._reap()

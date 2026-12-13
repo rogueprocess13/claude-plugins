@@ -709,11 +709,12 @@ test_control_per_ticket_merge_pending_closed() {
   [ "$ok" = 1 ]
 }
 
-# Round 3 (R3-1): fleetd gave up on the deferred merge of a pull request it
-# never verified (not in the set). A person merges it as the notice asks;
-# with the ticket in MERGE_POLL_CONTROL_GIVEN_UP the sweep observes the
-# merge (control file first) and closes the ticket. Without the mark it
-# stays in Review, as before.
+# Rounds 3 and 4 (R3-1, R4-3): fleetd gave up on the deferred merge of a
+# pull request it never verified (not in the set). A person merges it as the
+# notice asks; with the ticket's pair in MERGE_POLL_CONTROL_GIVEN_UP the
+# sweep observes that pair (control file first) and closes the ticket.
+# Without the mark it stays in Review, as before. Once the control file
+# holds the merged observation the pair is not read again.
 test_control_given_up_ticket_closed_after_a_persons_merge() {
   _setup
   _close_setup
@@ -723,13 +724,51 @@ test_control_given_up_ticket_closed_after_a_persons_merge() {
   _ctl_on ""
   _sweep 2>/dev/null
   [ ! -s "$_ws/gh.calls" ] && [ "$(_stage GUP-1)" = "Review" ] || ok=0
-  export MERGE_POLL_CONTROL_GIVEN_UP="OTHER-1:2026-09-01T00:00:00Z,GUP-1:2026-09-01T00:00:00Z"
-  _sweep
+  export MERGE_POLL_CONTROL_GIVEN_UP="OTHER-1:acme/other:3:2026-09-01T00:00:00Z,GUP-1:acme/repo:7:2026-09-01T00:00:00Z"
+  _sweep 2>/dev/null
   [ "$(_stage GUP-1)" = "Done" ] && [ "$(_n_event GUP-1 merge-observed)" = 1 ] || ok=0
-  grep -q '^pr view 7 --repo acme/repo ' "$_ws/gh.calls" || ok=0
+  [ "$(grep -c '^pr view 7 --repo acme/repo ' "$_ws/gh.calls")" = 1 ] || ok=0
   jq -e 'select(.tid == "GUP-1" and .state == "merged" and .epoch_since == "2026-09-01T00:00:00Z")' "$_ws/state/merge-observations.jsonl" >/dev/null || ok=0
-  _sweep
+  _sweep 2>/dev/null
   [ "$(_n_event GUP-1 merge-observed)" = 1 ] || ok=0
+  [ "$(grep -c '^pr view 7 --repo acme/repo ' "$_ws/gh.calls")" = 1 ] || ok=0
+  _ctl_off
+  _close_teardown
+  [ "$ok" = 1 ]
+}
+
+# Round 4 (R4-3): the pair is the one fleetd froze at the give-up, whatever
+# runs.jsonl names. runs.jsonl's latest run names PR 7 (a worker can write
+# it); the mark names PR 9. Only PR 9 is read, and a merged observation of
+# PR 7 closes nothing. A given-up ticket with no run record at all is
+# observed too. (The close still needs the log's pull request to be the
+# merged one, `ticket_pipeline_merge_state`.)
+test_control_given_up_observes_only_the_frozen_pair() {
+  _setup
+  _close_setup
+  local ok=1
+  _close_ticket GUP-5 pr-review-pass-merge-pending
+  # The log (what fleetd froze the pair from) names PR 9.
+  sed -i 's|"pr":7,"url":"https://github.com/acme/repo/pull/7"|"pr":9,"url":"https://github.com/acme/repo/pull/9"|' "$_ws/logs/GUP-5-pipeline.log"
+  _gh_logged MERGED
+  _ctl_on ""
+  # A control copy of a merged PR 7 (not the frozen pair): closes nothing.
+  echo '{"kind":"merge","tid":"GUP-5","pr":7,"repo":"acme/repo","state":"merged","merged_at":"2026-09-02T00:00:00Z","observed_at":"'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'","epoch_since":"2026-09-01T00:00:00Z"}' >>"$_ws/state/merge-observations.jsonl"
+  export MERGE_POLL_CONTROL_GIVEN_UP="GUP-5:acme/repo:9:2026-09-01T00:00:00Z"
+  merge_poll_close_merged "$_ws/logs/runs.jsonl"
+  [ "$(_stage GUP-5)" = "Review" ] || ok=0
+  _sweep 2>/dev/null
+  grep -q '^pr view 9 --repo acme/repo ' "$_ws/gh.calls" || ok=0
+  ! grep -q '^pr view 7 ' "$_ws/gh.calls" || ok=0
+  [ "$(_stage GUP-5)" = "Done" ] || ok=0
+  # No run record for GUP-6: the frozen pair is observed all the same.
+  _flow GUP-6 implement-complete
+  _flow GUP-6 pr-review-pass-merge-pending
+  cp "$_ws/logs/GUP-5-pipeline.log" "$_ws/logs/GUP-6-pipeline.log"
+  export MERGE_POLL_CONTROL_GIVEN_UP="GUP-6:acme/repo:9:2026-09-01T00:00:00Z"
+  _sweep 2>/dev/null
+  [ "$(grep -c '^pr view 9 --repo acme/repo ' "$_ws/gh.calls")" = 2 ] || ok=0
+  [ "$(_stage GUP-6)" = "Done" ] || ok=0
   _ctl_off
   _close_teardown
   [ "$ok" = 1 ]
@@ -737,7 +776,8 @@ test_control_given_up_ticket_closed_after_a_persons_merge() {
 
 # A give-up mark still needs a merge of the current epoch, a control-file
 # observation (a forged runs.jsonl record closes nothing), a well-formed
-# <since>, and a repository (no repository: skipped, no unknown-repo loop).
+# <since> and a pair (the round-3 two-part form, or a pair with no
+# repository, observes and closes nothing; no unknown-repo loop).
 test_control_given_up_needs_epoch_and_control_copy() {
   _setup
   _close_setup
@@ -746,15 +786,17 @@ test_control_given_up_needs_epoch_and_control_copy() {
   _close_ticket GUP-2 pr-review-pass-merge-pending
   _gh_logged MERGED
   _ctl_on ""
-  for bad in "GUP-2:" "GUP-2:junk" "GUP-2"; do
+  for bad in "GUP-2:acme/repo:7:" "GUP-2:acme/repo:7:junk" "GUP-2:acme/repo:07:2026-09-01T00:00:00Z" \
+    "GUP-2:2026-09-01T00:00:00Z" "GUP-2::7:2026-09-01T00:00:00Z" "GUP-2"; do
     export MERGE_POLL_CONTROL_GIVEN_UP="$bad"
     _sweep 2>/dev/null
   done
   [ ! -s "$_ws/gh.calls" ] && [ "$(_stage GUP-2)" = "Review" ] || ok=0
   # merged 2026-09-02, epoch from 2026-09-03: an earlier epoch's merge.
-  export MERGE_POLL_CONTROL_GIVEN_UP="GUP-2:2026-09-03T00:00:00Z"
-  _sweep
+  export MERGE_POLL_CONTROL_GIVEN_UP="GUP-2:acme/repo:7:2026-09-03T00:00:00Z"
+  _sweep 2>/dev/null
   [ "$(_stage GUP-2)" = "Review" ] || ok=0
+  _ctl_off
   _close_teardown
   _setup
   _close_setup
@@ -762,9 +804,10 @@ test_control_given_up_needs_epoch_and_control_copy() {
   echo "{\"kind\":\"merge\",\"tid\":\"GUP-3\",\"pr\":7,\"repo\":\"acme/repo\",\"state\":\"merged\",\"base\":\"epic/x\",\"merged_at\":\"2026-09-02T00:00:00Z\",\"observed_at\":\"$now\"}" >>"$_ws/logs/runs.jsonl"
   _gh_logged OPEN
   _ctl_on ""
-  export MERGE_POLL_CONTROL_GIVEN_UP="GUP-3:2026-09-01T00:00:00Z"
-  _sweep
+  export MERGE_POLL_CONTROL_GIVEN_UP="GUP-3:acme/repo:7:2026-09-01T00:00:00Z"
+  _sweep 2>/dev/null
   [ "$(_stage GUP-3)" = "Review" ] || ok=0
+  _ctl_off
   _close_teardown
   _setup
   _close_setup
@@ -814,6 +857,7 @@ for fn in \
   test_control_out_of_set_past_age_written_stale \
   test_control_per_ticket_merge_pending_closed \
   test_control_given_up_ticket_closed_after_a_persons_merge \
+  test_control_given_up_observes_only_the_frozen_pair \
   test_control_given_up_needs_epoch_and_control_copy; do
   [ -z "$FILTER" ] || [[ "$fn" == *"$FILTER"* ]] || continue
   _run "$fn" "$fn"
