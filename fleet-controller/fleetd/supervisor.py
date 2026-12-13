@@ -276,8 +276,8 @@ MERGE_PR_CLOSED_CODES = ('PR_CLOSED', 'PR_NOT_OPEN')
 MERGE_NOTICE_CODES = (
     'PR_UNVERIFIED', 'PR_BRANCH_CHANGED', 'PR_BRANCH_UNRECORDED',
     'PR_REVIEW_NOT_OK', 'MERGE_INPUT_MISSING', 'MERGE_AUTHORIZATION',
-    'NOT_ELIGIBLE', 'MERGE_CALL_FAILED') + MERGE_NOT_THIS_PR_CODES \
-    + MERGE_PR_CLOSED_CODES
+    'NOT_ELIGIBLE', 'MERGE_CALL_FAILED', 'DIRECTIVE_CHANGED') \
+    + MERGE_NOT_THIS_PR_CODES + MERGE_PR_CLOSED_CODES
 MERGE_NOTICE_OTHER = 'UNLISTED'
 _MERGE_STEP_RE = re.compile(r'[A-Za-z0-9_]*')
 
@@ -329,13 +329,22 @@ def _merge_defer_skip_line():
     return f'META|pr-auto-merge|skip|{code}: '
 
 
+def _merge_defer_codes():
+    """The merge skips that are a deferral: PR_UNVERIFIED (slice 5) and
+    DIRECTIVE_CHANGED (slice 6b-B2: the epic's directive change waits for
+    a person; the deferred merge is busy while the hold stands)."""
+    return getattr(_orchestration_mod, 'MERGE_DEFER_CODES',
+                   ('PR_UNVERIFIED', 'DIRECTIVE_CHANGED'))
+
+
 def _merge_defer_note_is_deferral(note):
-    """A merge-attempt note that is the PR_UNVERIFIED skip or the
-    `deferred:` line."""
+    """A merge-attempt note that is a deferral skip (`_merge_defer_codes`)
+    or the `deferred:` line."""
     line = note.get('line') if isinstance(note, dict) else None
     return isinstance(line, str) and (
         line.startswith(MERGE_DEFER_DEFERRED_LINE)
-        or line.startswith(_merge_defer_skip_line()))
+        or any(line.startswith(f'META|pr-auto-merge|skip|{code}: ')
+               for code in _merge_defer_codes()))
 
 
 def _merge_defer_run_first(notes, generation, marked_only=False):
@@ -5783,6 +5792,10 @@ class Supervisor:
         queued = {e['tid'] for e in _read_queue_entries(self._state_dir)}
         with self._state_lock:
             waiting = set(self._control_hold_redrive)
+            # Slice 6b-B2: a ticket with a deferred merge is in scope by its
+            # recorded link too (after its run it is not active): held, its
+            # deferred merge is busy and does not age.
+            waiting |= set(getattr(self, '_merge_deferred', {}) or {})
         view = view_of(queued, waiting)
         if not view:
             return
@@ -6728,6 +6741,35 @@ class Supervisor:
         block['brackets'] = brackets
         return block
 
+    def _directive_health(self, holds):
+        """`GET /health` `control_facts.directive` (slice 6b-B2):
+        `Recorder.directive_health` with the number of tickets under a
+        `DIRECTIVE_CHANGED` person pause. None when the recorder has no
+        such call."""
+        ask = getattr(self._facts, 'directive_health', None)
+        if ask is None:
+            return None
+        code = getattr(self._control_hold_mod, 'DIRECTIVE_CHANGED', None)
+        held = sum(1 for h in (holds or {}).get('held') or ()
+                   if code is not None and h.get('code') == code)
+        return ask(held)
+
+    def _control_hold_status_row(self, held):
+        """One row of the dashboard's status file: the ticket, its code
+        and seconds left; for a `DIRECTIVE_CHANGED` pause also the epic
+        its recorded link names (a checked id, '' when none is known)."""
+        row = {'tid': held['tid'], 'code': held['code'],
+               'remaining_secs': held['remaining_secs']}
+        code = getattr(self._control_hold_mod, 'DIRECTIVE_CHANGED', None)
+        if code is not None and held['code'] == code:
+            ask = getattr(self._facts, 'directive_epic_of', None)
+            try:
+                epic = ask(held['tid']) if ask is not None else ''
+            except Exception:  # noqa: BLE001 - not known
+                epic = ''
+            row['epic'] = epic if isinstance(epic, str) else ''
+        return row
+
     def control_facts_notices(self):
         """Post the recorder's ticket notices (a rule mismatch). Called
         once per cycle from the main loop, outside the supervisor lock:
@@ -6758,14 +6800,17 @@ class Supervisor:
             holds = self._control_hold_health()
             if holds is not None:
                 block['holds'] = holds
+            directive = self._directive_health(holds)
+            if directive is not None:
+                block['directive'] = directive
             self._health_state['control_facts'] = block
             status = {'pid': os.getpid(), **health}
             if holds is not None:
                 # The dashboard's line (`fleet_control_hold_line`): ticket
-                # ids, codes and seconds only.
+                # ids, codes and seconds only, and for a directive hold the
+                # epic a person confirms (slice 6b-B2).
                 status['control_holds'] = [
-                    {'tid': h['tid'], 'code': h['code'],
-                     'remaining_secs': h['remaining_secs']}
+                    self._control_hold_status_row(h)
                     for h in holds['held'][:CONTROL_HOLD_STATUS_MAX]]
                 status['control_holds_total'] = len(holds['held'])
             # Written only when it changed (review of #1004: the hold pass
@@ -9450,13 +9495,15 @@ class Supervisor:
 
     @staticmethod
     def _merge_deferred_skip(result):
-        """Whether an `auto_merge` result is a PR_UNVERIFIED skip: the
-        pull request is not in fleetd's verified set yet, or fleetd's facts
-        are not read yet. A deferral, never a person's merge."""
-        unverified = getattr(_orchestration_mod, 'PR_UNVERIFIED',
-                             'PR_UNVERIFIED')
+        """Whether an `auto_merge` result is a deferral skip: PR_UNVERIFIED
+        (the pull request is not in fleetd's verified set yet, or fleetd's
+        facts are not read yet) or DIRECTIVE_CHANGED (slice 6b-B2: the
+        epic's directive change waits for a person). A deferral, never a
+        person's merge, and never the give-up of `_merge_deferred_settled`."""
+        detail = str(result.detail or '')
         return (result.status == _orchestration_mod.SKIPPED
-                and str(result.detail or '').startswith(unverified + ':'))
+                and any(detail.startswith(code + ':')
+                        for code in _merge_defer_codes()))
 
     def _merge_deferred_note(self, tid, record, results):
         """Keep or end a ticket's deferred merge after an `auto_merge`
@@ -9489,10 +9536,15 @@ class Supervisor:
             noted_first = self._merge_deferred_noted_first(
                 tid, record.get('generation'))
         if old is None and noted_first is None:
+            directive = str(merges[-1].detail or '').startswith(
+                'DIRECTIVE_CHANGED:')
             _orchestration_mod._append(
                 record.get('log_file', ''),
-                '|' + MERGE_DEFER_DEFERRED_LINE + 'the pull request is not '
-                'verified by fleetd yet; fleetd tries the merge again',
+                '|' + MERGE_DEFER_DEFERRED_LINE + (
+                    "the epic's Branch Directive change waits for a person"
+                    if directive else
+                    'the pull request is not verified by fleetd yet')
+                + '; fleetd tries the merge again',
                 note=_control_lines.MERGE_ATTEMPT, tid=tid,
                 **self._merge_deferred_gen(record.get('generation')))
         self._merge_deferred[tid] = {
@@ -9665,6 +9717,16 @@ class Supervisor:
             return 'the ticket has a queue entry'
         return ''
 
+    def _merge_deferred_person_held_locked(self, tid):
+        """The code of the ticket's person pause (`PERSON_CODES`, slice
+        6b: DIRECTIVE_CHANGED), '' when it has none (state lock held)."""
+        hm = getattr(self, '_control_hold_mod', None)
+        code = self._control_held_locked(tid)
+        if code and hm is not None and code in getattr(
+                hm, 'PERSON_CODES', ()):
+            return code
+        return ''
+
     def _merge_deferred_stale(self, tid, entry):
         """Why a deferred merge must never run, or '': its generation is
         fenced (the ticket was restarted or killed), the ticket is stopped,
@@ -9763,9 +9825,18 @@ class Supervisor:
             print(f"fleetd[{os.getpid()}]: {tid} deferred merge dropped "
                   f"({stale})", file=sys.stderr)
             return False
-        age = now - entry['first']
         with self._state_lock:
             busy = self._merge_deferred_busy_locked(tid)
+            person = self._merge_deferred_person_held_locked(tid)
+        if person:
+            # Slice 6b-B2: a person pause (DIRECTIVE_CHANGED) has no timer
+            # and its own reminders; the deferral neither ages nor gives up
+            # under it. When it ends the wait starts again.
+            entry['person_held'] = person
+            return False
+        if entry.pop('person_held', None):
+            entry['first'] = now
+        age = now - entry['first']
         if age < MERGE_DEFER_CEILING_S:
             if busy and busy != self.MERGE_DEFER_WORKER_BUSY:
                 return False
@@ -9787,6 +9858,19 @@ class Supervisor:
             last = entry.get('last') or ''
             last_code = (_merge_answer_code(_orchestration_mod.SKIPPED, last)
                          if last else '')
+            if last_code == 'DIRECTIVE_CHANGED':
+                # The epic's change stayed pending with no hold on the
+                # ticket (a hold keeps the deferral from ageing).
+                why = (f"the epic's Branch Directive change was not settled "
+                       f"in {hours}h")
+                self._merge_give_up_and_tell(
+                    tid, entry, f'{why}; not auto-merging',
+                    lambda pr: f"the epic's Branch Directive change was not "
+                               f"settled in {hours}h, so fleetd did not "
+                               f"merge the pull request{pr}. Last answer: "
+                               f"{last_code}.",
+                    code=last_code)
+                return True
             self._merge_give_up_and_tell(
                 tid, entry, f'{why}; not auto-merging',
                 lambda pr: f'the pull request{pr} was never verified by '

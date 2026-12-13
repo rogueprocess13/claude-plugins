@@ -15,7 +15,8 @@ fetch, the `directive-change` request per episode, the level-triggered
 `DIRECTIVE_CHANGED` hold in the supervisor's control-hold pass, the
 dispatch wait of a queued ticket, malformed fetches, parent changes, the
 per-epic notices and the fetch planning of the 6a review (6A-7, 6A-8).
-B2 adds the merge skip and health.
+Slice 6b-B2: the merge skip (`Merge`), `GET /health`
+`control_facts.directive` and the dashboard's status rows (`Health`).
 
 Run:
     python3 -m pytest fleet-controller/fleetd/tests/test_facts_directive_hold.py -v
@@ -642,6 +643,7 @@ if __name__ == '__main__':
 # ════════════════════════════════════════════════════════════════════════
 
 import threading  # noqa: E402
+import types  # noqa: E402
 
 from fleetd import control_hold as hm  # noqa: E402
 from fleetd import ledger as lg  # noqa: E402
@@ -1350,6 +1352,234 @@ class RecorderLimit(_B1):
             'CONTROL_DIRECTIVE_STATE'], f.DIRECTIVE_UNVERIFIED)
         self.assertEqual(self.rec.health()['directive_epics_over'], 1)
         self.assertEqual(len(self.notices()), 1)
+
+
+# ── slice 6b-B2: the merge skip and health ─────────────────────────────────
+
+class _GhCalls:
+    def __init__(self):
+        self.calls = []
+
+    def __call__(self, args, timeout, env=None):
+        self.calls.append(list(args))
+        return ''
+
+
+class Merge(_B1):
+    """Plan-6b 6b-B2: fleetd's merge step skips with DIRECTIVE_CHANGED
+    while the ticket's epic has a change episode; no pull request is read
+    and no merge call is made."""
+
+    def setUp(self):
+        super().setUp()
+        _manifest(self.env, merge='manual')
+        self.log = self.env.root / 'merge.log'
+        self.log.write_text('')
+
+    def _inputs(self, tid):
+        return orchestration.MergeInputs(
+            tid=tid, log_file=str(self.log), requested='auto', mode='auto',
+            merge_policy='', integration_branch='', complexity='simple',
+            complex_allowed=False, outcome='Smooth', review_terminal='OK',
+            route_verdict='', route_source='', pr_raw='12', ticket_branch='',
+            repo='o/app', live=None, sources={})
+
+    def merge(self, tid=RTID, retry=False, action=orchestration.MERGE_LIVE):
+        gh = _GhCalls()
+        ctx = {'tid': tid, 'control_facts': self.rec}
+        if retry:
+            ctx['merge_retry'] = True
+        decision = orchestration.MergeDecision(action, '', 'x')
+        with mock.patch.object(orchestration, 'gather_merge_inputs',
+                               lambda c, lib_dir=None: self._inputs(tid)), \
+                mock.patch.object(orchestration, 'decide_merge',
+                                  lambda inputs: decision), \
+                mock.patch.object(orchestration, 'read_pr_live',
+                                  lambda *a, **k: {}), \
+                mock.patch.object(orchestration, '_gh', gh):
+            result = orchestration.run_auto_merge({'kind': 'auto_merge'},
+                                                  ctx)
+        return result, gh
+
+    def _loosen(self):
+        self.answer(RTID, _got(), _got(merge='on-all-children-done'))
+        self.dispatch()
+        self.reap()
+        self.assertIsNotNone(self.rec.directive_pending_of(EPIC))
+
+    def test_merge_skips_with_directive_changed_while_pending(self):
+        self._loosen()
+        result, gh = self.merge()
+        self.assertEqual(result.status, orchestration.SKIPPED)
+        self.assertEqual(result.code, orchestration.DIRECTIVE_CHANGED)
+        self.assertTrue(result.detail.startswith('DIRECTIVE_CHANGED: '))
+        self.assertEqual(gh.calls, [])
+        text = self.log.read_text()
+        self.assertIn('|META|pr-auto-merge|skip|DIRECTIVE_CHANGED: epic '
+                      f'{EPIC}\'s Branch Directive changed (episode '
+                      f'{self.rec.directive_pending_of(EPIC)[0]})', text)
+        # A retry of the deferred merge that still waits adds no line.
+        result, gh = self.merge(retry=True)
+        self.assertEqual(result.code, orchestration.DIRECTIVE_CHANGED)
+        self.assertEqual(self.log.read_text(), text)
+        self.assertEqual(gh.calls, [])
+
+    def test_the_merge_goes_on_once_the_tracker_is_put_back(self):
+        self._loosen()
+        self.answer(RTID, _got())
+        self.reap(gen=3)
+        self.assertIsNone(self.rec.directive_pending_of(EPIC))
+        result, gh = self.merge()
+        self.assertEqual(result.status, orchestration.OK)
+        self.assertEqual([c[:2] for c in gh.calls], [['pr', 'merge']])
+
+    def test_a_merge_the_worker_made_is_still_observed(self):
+        # Only fleetd's own merge call is skipped: a pull request merged
+        # already is observed as before.
+        self._loosen()
+        result, gh = self.merge(action=orchestration.MERGE_OBSERVED)
+        self.assertEqual(result.status, orchestration.OK)
+        self.assertEqual(gh.calls, [])
+
+    def test_a_never_fetched_running_child_is_compared_before_merge(self):
+        # OTHER runs, but fleetd never fetched its directive in this
+        # process: the merge step's fetch is its first sight, compared with
+        # the manifest; a looser one opens an episode and the merge skips.
+        read = self.rec._directive_read
+        self.rec._directive_read = None
+        self.dispatch(OTHER)
+        self.rec._directive_read = read
+        self.assertNotIn(OTHER, self.env.tracker.calls)
+        self.answer(OTHER, _got(merge='on-all-children-done'))
+        result, gh = self.merge(OTHER)
+        self.assertEqual(self.env.tracker.calls.count(OTHER), 1)
+        self.assertEqual(result.code, orchestration.DIRECTIVE_CHANGED)
+        self.assertEqual(gh.calls, [])
+
+    def test_a_retried_merge_after_the_run_is_judged_by_the_link(self):
+        # The ticket is not active any more (a deferred merge retried after
+        # its run): the recorded link still names the pending epic.
+        self._loosen()
+        self.rec.terminal(RTID, 2, 'done')
+        self.rec.drain_once()
+        self.rec.forget(RTID)
+        self.rec.drain_once()
+        self.assertEqual(self.rec.directive_merge_pending(RTID)[0], EPIC)
+        result, gh = self.merge(retry=True)
+        self.assertEqual(result.code, orchestration.DIRECTIVE_CHANGED)
+        self.assertEqual(gh.calls, [])
+
+    def test_flag_off_or_an_old_recorder_skips_nothing(self):
+        self.assertEqual(orchestration.directive_merge_skip({'tid': RTID}),
+                         '')
+
+        class _Old:
+            def faulted_unread(self):
+                return False
+        self.assertEqual(orchestration.directive_merge_skip(
+            {'tid': RTID, 'control_facts': _Old()}), '')
+
+        class _Raises(_Old):
+            def directive_merge_pending(self, tid):
+                raise RuntimeError('x')
+        self.assertEqual(orchestration.directive_merge_skip(
+            {'tid': RTID, 'control_facts': _Raises()}), '')
+
+    def test_before_the_first_read_nothing_is_pending(self):
+        self._loosen()
+        self.rec._loaded_once = False
+        self.assertIsNone(self.rec.directive_merge_pending(RTID))
+
+
+class Health(_B1):
+    """`GET /health` `control_facts.directive` and the dashboard rows."""
+
+    def test_pending_held_and_requests(self):
+        _manifest(self.env, merge='manual')
+        self.answer(RTID, _got(), _got(merge='on-all-children-done'))
+        self.dispatch()
+        self.reap()
+        self.step()
+        got = self.rec.directive_health(held=1)
+        (row,) = got['pending']
+        self.assertEqual(row['epic'], EPIC)
+        self.assertEqual(row['episode'],
+                         self.rec.directive_pending_of(EPIC)[0])
+        self.assertEqual(row['age_secs'], 0)
+        self.assertEqual(got['held'], 1)
+        self.assertEqual(got['requests'], 1)
+        self.assertEqual(got['pending_total'], 1)
+        self.env.clock.now += 7200
+        self.assertEqual(self.rec.directive_health()['pending'][0][
+            'age_secs'], 7200)
+        self.assertEqual(self.rec.directive_epic_of(RTID), EPIC)
+        self.assertEqual(self.rec.directive_epic_of('NOPE-1'), '')
+        # A put-back: nothing pending.
+        self.answer(RTID, _got())
+        self.reap(gen=3)
+        self.assertEqual(self.rec.directive_health()['pending'], [])
+
+    def test_health_says_unreadable(self):
+        _manifest(self.env)
+        self.answer(RTID, _got(), _malformed())
+        self.dispatch()
+        self.reap()
+        self.env.clock.now += 3 * 3600
+        got = self.rec.directive_health()
+        (row,) = got['malformed']
+        self.assertEqual(row['epic'], EPIC)
+        self.assertEqual(row['line'],
+                         f'epic {EPIC}: directive unreadable for 3 hours')
+        self.assertEqual(got['pending'], [])
+
+    def test_at_most_twenty_epics_are_listed(self):
+        for i in range(25):
+            entry = f._directive_fill({})
+            entry['pending'] = {'record': _rec(), 'episode_seq': i + 1}
+            self.rec.index.directives[f'E-{i + 10}'] = entry
+        got = self.rec.directive_health()
+        self.assertEqual(len(got['pending']), f.DIRECTIVE_HEALTH_MAX)
+        self.assertEqual(got['pending_total'], 25)
+
+    def test_the_supervisor_block_and_the_status_rows(self):
+        _manifest(self.env, merge='manual')
+        self.answer(RTID, _got(), _got(merge='on-all-children-done'))
+        self.dispatch()
+        self.reap()
+        self.step()
+        sup = self.sup
+        sup._directive_health = types.MethodType(
+            sup_mod.Supervisor._directive_health, sup)
+        row_of = types.MethodType(
+            sup_mod.Supervisor._control_hold_status_row, sup)
+        holds = sup._control_holds.health()
+        block = sup._directive_health(holds)
+        self.assertEqual(block['held'], 1)
+        (held,) = holds['held']
+        self.assertEqual(row_of(held), {
+            'tid': RTID, 'code': hm.DIRECTIVE_CHANGED,
+            'remaining_secs': None, 'epic': EPIC})
+        timed = {'tid': OTHER, 'code': hm.PR_UNKNOWN, 'remaining_secs': 5}
+        self.assertEqual(row_of(timed), timed)
+
+    def test_a_deferred_merge_ticket_is_in_scope_by_its_link(self):
+        # After its run the ticket is not active; its deferred merge keeps
+        # it in the level step's scope, so it stays held (and the deferral
+        # does not age) until the change is settled.
+        _manifest(self.env, merge='manual')
+        self.answer(RTID, _got(), _got(merge='on-all-children-done'))
+        self.dispatch()
+        self.reap()
+        self.rec.terminal(RTID, 2, 'done')
+        self.rec.drain_once()
+        self.rec.forget(RTID)
+        self.rec.drain_once()
+        self.sup._merge_deferred = {RTID: {'first': 0}}
+        self.step()
+        self.assertTrue(self.held())
+        self.sup._merge_deferred = {}
+        self.step()
+        self.assertFalse(self.sup._control_holds.is_held(RTID))
 
 
 class EndToEnd(unittest.TestCase):

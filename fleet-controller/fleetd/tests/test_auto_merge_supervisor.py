@@ -2297,6 +2297,142 @@ class DeferredMergeTest(_Base):
         self.assertIn('MERGE_POLL_CONTROL_FILE', seen[1])
         self.assertIn('MERGE_POLL_CONTROL_GIVEN_UP', seen[1])
 
+# ── slice 6b-B2: a directive hold defers the merge ──────────────────────────
+
+class DirectiveDeferredMergeTest(_Base):
+    """A STEP_4_6 merge skipped with DIRECTIVE_CHANGED (the epic's Branch
+    Directive changed to a looser one, waiting for a person) is a deferral
+    like PR_UNVERIFIED: never slice 5's give-up as if the merge had failed,
+    no ageing while a person pause holds the ticket, and the merge is tried
+    again once the change is settled."""
+
+    PENDING = ('EP-4', 5, 'a' * 64)
+    PAIR = DeferredMergeTest.PAIR
+    MERGE = DeferredMergeTest.MERGE
+    _later = DeferredMergeTest._later
+    _merge_notes = DeferredMergeTest._merge_notes
+    _restart = DeferredMergeTest._restart
+
+    def setUp(self):
+        super().setUp()
+        self.facts = _Facts()
+        self.sup._facts = self.facts
+        sup_mod._control_lines.install(
+            lambda tid, kind, line, extra: self.facts.line_written(
+                tid, kind, line, extra),
+            lambda tid, kind: self.facts.line_notes(tid, kind))
+        self.addCleanup(sup_mod._control_lines.uninstall)
+        env = mock.patch.dict(os.environ, {
+            'FLEET_PIPELINE_LOG_DIR': str(self.tickets / 'logs')})
+        env.start()
+        self.addCleanup(env.stop)
+        self._ticket(case='multi-repo')
+        self.pr_json.write_text(json.dumps(
+            {'headRefName': 'feat', 'state': 'OPEN', 'baseRefName': 'main',
+             'isCrossRepository': False, 'comments': []}))
+        self.pending = self.PENDING
+        self.facts.directive_merge_pending = lambda tid: self.pending
+        self.facts.verified.add(self.PAIR)
+
+    def _worker_deferred(self):
+        with open(self.log_file, 'a') as fh:
+            fh.write('2026-10-01T00:00:01Z|META|uat-decision|info|Review; '
+                     'merge deferred to fleetd: auto-merge\n')
+
+    def test_a_directive_skip_is_deferred_not_given_up(self):
+        # The worker left the merge to fleetd: any other first skip would
+        # give the merge up here (R4-2). DIRECTIVE_CHANGED waits instead.
+        self._worker_deferred()
+        posted = []
+        with mock.patch.object(self.sup, '_notify_control',
+                               lambda t, x: posted.append((t, x)) or True):
+            self._reap()
+            self.sup._merge_deferred_pass(now=time.time())
+        self.assertEqual(self._gh_calls('pr merge'), [])
+        log = self._log()
+        self.assertIn('|META|pr-auto-merge|skip|DIRECTIVE_CHANGED: epic '
+                      "EP-4's Branch Directive changed (episode 5)", log)
+        self.assertIn("|META|pr-auto-merge|info|deferred: the epic's Branch "
+                      'Directive change waits for a person', log)
+        self.assertNotIn('left for a person', log)
+        self.assertIn(TID, self.sup._merge_deferred)
+        self.assertNotIn(TID, self.sup._merge_given_up)
+        self.assertEqual(posted, [])
+
+    def test_a_person_pause_stops_the_age_and_the_release_merges(self):
+        self._reap()
+        entry = self.sup._merge_deferred[TID]
+        entry['first'] -= 2 * sup_mod.MERGE_DEFER_CEILING_S
+        with mock.patch.object(self.sup, '_merge_deferred_person_held_locked',
+                               return_value='DIRECTIVE_CHANGED'), \
+                mock.patch.object(sup_mod._orchestration_mod,
+                                  'run_auto_merge') as merge:
+            for _ in range(3):
+                self.sup._merge_deferred_pass(now=self._later(1) + 10 ** 7)
+        merge.assert_not_called()
+        self.assertIn(TID, self.sup._merge_deferred)
+        self.assertNotIn('left for a person', self._log())
+        # The person confirms (or the tracker is put back): the wait starts
+        # again and the next try merges.
+        self.pending = None
+        now = self._later(1) + 10 ** 7
+        self.sup._merge_deferred_pass(now=now)
+        self.assertEqual(self._gh_calls('pr merge'), [self.MERGE])
+        self.assertNotIn(TID, self.sup._merge_deferred)
+
+    def test_a_retry_that_still_waits_backs_off_and_writes_nothing(self):
+        self._reap()
+        lines = self._log().count('|META|pr-auto-merge|')
+        now = self._later(1)
+        self.sup._merge_deferred_pass(now=now)
+        entry = self.sup._merge_deferred[TID]
+        self.assertEqual(entry['delay'], 2 * sup_mod.MERGE_DEFER_FIRST_S)
+        self.assertTrue(entry['last'].startswith('DIRECTIVE_CHANGED: '))
+        self.assertEqual(self._log().count('|META|pr-auto-merge|'), lines)
+        self.assertEqual(self._gh_calls('pr merge'), [])
+
+    def test_unheld_for_the_maximum_age_the_notice_names_the_directive(self):
+        self._reap()
+        self.sup._merge_deferred_pass(now=self._later(1))
+        entry = self.sup._merge_deferred[TID]
+        entry['first'] -= sup_mod.MERGE_DEFER_MAX_AGE_S
+        posted = []
+        with mock.patch.object(self.sup, '_notify_control',
+                               lambda t, x: posted.append((t, x)) or True):
+            self.sup._merge_deferred_pass(now=self._later(1))
+        self.assertNotIn(TID, self.sup._merge_deferred)
+        self.assertIn("|META|pr-auto-merge|warn|left for a person: the epic's"
+                      ' Branch Directive change was not settled in 24h',
+                      self._log())
+        (notice,) = posted
+        self.assertIn('DIRECTIVE_CHANGED', notice[1])
+        self.assertNotIn('never verified', notice[1])
+
+    def test_a_restart_rebuilds_a_directive_deferral(self):
+        self._reap()
+        notes = self._merge_notes()
+        self.assertTrue(notes[-2]['line'].startswith(
+            'META|pr-auto-merge|skip|DIRECTIVE_CHANGED: '), notes)
+        self.assertTrue(sup_mod._merge_defer_note_is_deferral(notes[-2]))
+        self.assertTrue(sup_mod._merge_defer_note_is_deferral(
+            {'line': 'META|pr-auto-merge|skip|DIRECTIVE_CHANGED: x'}))
+        self.assertFalse(sup_mod._merge_defer_note_is_deferral(
+            {'line': 'META|pr-auto-merge|skip|PR_UNKNOWN: x'}))
+        (self.root / 'scratch' / f'ticket-auto-{TID}-env.sh').write_text(
+            self.env_file.read_text())
+        self._restart()
+        self.facts.directive_merge_pending = lambda tid: self.pending
+        with mock.patch.object(self.sup, '_merge_deferred_try'):
+            self.sup._merge_deferred_pass(now=time.time())
+        self.assertIn(TID, self.sup._merge_deferred)
+
+    def test_the_notice_codes_name_the_directive(self):
+        self.assertIn('DIRECTIVE_CHANGED', sup_mod.MERGE_NOTICE_CODES)
+        self.assertEqual(sup_mod._merge_answer_code(
+            sup_mod._orchestration_mod.SKIPPED, 'DIRECTIVE_CHANGED: x'),
+            'DIRECTIVE_CHANGED')
+
+
 # ── carried from PR 1's review: a narrower environment per item ─────────────
 
 class ItemEnvironmentTest(_Base):

@@ -979,6 +979,9 @@ DIRECTIVE_NOTICES_PER_HOUR = 6
 DIRECTIVE_REMIND_SECS = 86400
 DIRECTIVE_REMINDERS = 7
 DIRECTIVE_NOTICE_TICKETS = 10
+# Epics listed by `GET /health` `control_facts.directive` (slice 6b-B2);
+# the rest are counted.
+DIRECTIVE_HEALTH_MAX = 20
 
 
 def absent_directive():
@@ -3051,6 +3054,11 @@ class Recorder:
         self._directive_notice_times = {}
         self._directive_malformed_since = {}
         self._directive_over_told = False
+        # Slice 6b-B2: when this process first saw each epic's change
+        # episode (epic -> (episode, sha, clock time)), for the age on
+        # `GET /health`. In memory only: after a restart the age counts
+        # from the first health read.
+        self._directive_pending_since = {}
         # Slice 4c: whether the last release step read the ledger to its
         # head (design D3a "Order": the class comparison waits for a pass
         # whose read was good).
@@ -6179,6 +6187,108 @@ class Recorder:
         with self._lock:
             entry = self.index.directives.get(epic)
             return json.loads(json.dumps(entry)) if entry else None
+
+    # ── slice 6b-B2: the merge skip and health ──
+
+    def directive_merge_pending(self, tid):
+        """`(epic, episode, to_sha)` when the ticket's recorded epic link
+        names an epic with a change episode, else None (plan-6b 6b-B2):
+        fleetd's merge step then skips with `DIRECTIVE_CHANGED`. The link
+        is read whether or not the ticket is active, so a deferred merge
+        retried after the ticket's run ended is judged too. None before
+        the first ledger read (the merge waits for that read anyway). The
+        episode is `unrecorded` until its note is appended. Never raises."""
+        try:
+            if not self._loaded_once:
+                return None
+            with self._lock:
+                facts = self.index.tickets.get(tid)
+                link = facts.directive if facts is not None else None
+                epic = link.get('epic') if isinstance(link, dict) else ''
+                if not isinstance(epic, str) or not _TICKET.match(epic):
+                    return None
+                pending = self.index.directive_pending(epic)
+                if pending is None:
+                    return None
+                seq = pending.get('episode_seq')
+                return (epic, seq if _int_ok(seq)
+                        else DIRECTIVE_EPISODE_UNRECORDED,
+                        pending['record']['sha256'])
+        except Exception as exc:  # noqa: BLE001 - not known: no skip
+            self._log(f'directive merge check of {tid} failed '
+                      f'({type(exc).__name__}: {exc})')
+            return None
+
+    def directive_epic_of(self, tid):
+        """The epic the ticket's recorded link names, '' for none (the
+        dashboard's person-pause line). Only a checked id. Never raises."""
+        try:
+            with self._lock:
+                facts = self.index.tickets.get(tid)
+                link = facts.directive if facts is not None else None
+            epic = link.get('epic') if isinstance(link, dict) else ''
+            return epic if isinstance(epic, str) and _TICKET.match(
+                epic) else ''
+        except Exception:  # noqa: BLE001
+            return ''
+
+    def directive_health(self, held=0):
+        """`GET /health` `control_facts.directive` (plan-6b 6b-B2): the
+        epics with a change episode (at most DIRECTIVE_HEALTH_MAX, with the
+        episode and the seconds since this process first saw it), the
+        number of tickets `held` (the supervisor counts its person pauses),
+        the requests appended, the epics whose directive does not read now
+        and for how long (one line each, "epic E: directive unreadable for
+        N hours"), the epics over the memory limit and those pruned. Only
+        checked ids, numbers and fixed words. None on any failure."""
+        try:
+            now = self._clock()
+            with self._lock:
+                pending = []
+                seen = {}
+                for epic in sorted(self.index.directives):
+                    found = self.index.directive_pending(epic)
+                    if found is None or not _TICKET.match(epic):
+                        continue
+                    seq = found.get('episode_seq')
+                    episode = (seq if _int_ok(seq)
+                               else DIRECTIVE_EPISODE_UNRECORDED)
+                    sha = found['record']['sha256']
+                    old = self._directive_pending_since.get(epic)
+                    since = (old[2] if old is not None and old[1] == sha
+                             and (old[0] == episode or old[0]
+                                  == DIRECTIVE_EPISODE_UNRECORDED)
+                             else now)
+                    seen[epic] = (episode, sha, since)
+                    pending.append({'epic': epic, 'episode': episode,
+                                    'age_secs': max(0, int(now - since))})
+                self._directive_pending_since = seen
+                malformed = []
+                for epic in sorted(self._directive_malformed_since):
+                    if not _TICKET.match(epic):
+                        continue
+                    secs = max(0, int(now - self._directive_malformed_since[
+                        epic]))
+                    malformed.append({
+                        'epic': epic, 'secs': secs,
+                        'line': f'epic {epic}: directive unreadable for '
+                                f'{secs // 3600} hours'})
+                return {
+                    'pending': pending[:DIRECTIVE_HEALTH_MAX],
+                    'pending_total': len(pending),
+                    'held': held if _int_ok(held) else 0,
+                    'requests': self.counts['directive_requests'],
+                    'malformed': malformed[:DIRECTIVE_HEALTH_MAX],
+                    'malformed_total': len(malformed),
+                    'epics_over': (self.counts['directive_epics_over']
+                                   + self.index.directive_over),
+                    'pruned': self.index.directive_pruned,
+                    'notices_over': self.counts['directive_notices_over'],
+                }
+        except Exception as exc:  # noqa: BLE001 - a health row only
+            self._log(f'directive health failed ({type(exc).__name__}: '
+                      f'{exc})')
+            return None
 
     # ── slice 5: the merge rule and the merge observation (D9, D12) ──
 
