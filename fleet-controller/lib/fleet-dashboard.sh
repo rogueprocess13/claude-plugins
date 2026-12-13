@@ -250,6 +250,11 @@ fleet_render_dashboard_from_data() {
   if [ -n "$facts_line" ]; then
     echo "Control facts: ${facts_line}"
   fi
+  local hold_line
+  hold_line=$(fleet_control_hold_line "$workspace" 2>/dev/null) || hold_line=""
+  if [ -n "$hold_line" ]; then
+    echo "Control hold: ${hold_line}"
+  fi
   echo ""
 
   if [ "$total" -eq 0 ]; then
@@ -391,9 +396,12 @@ _fleet_fleetd_pidfile_pid() {
 # pid is the pid in fleetd's own pidfile; only numbers and fixed words are
 # printed. Nothing with the flag off (fleetd never writes the file). Never
 # fails.
-fleet_control_facts_line() {
-  local workspace="${1:-.}" dir file="" fsize pid state pending gap tickets
-  command -v jq >/dev/null 2>&1 || return 0
+# _fleet_control_facts_status_file <workspace> — the path of a live
+# fleetd's control-facts-status.json: a regular file (not a link) of at most
+# 64 KiB whose pid is the pid in fleetd's own pidfile. Prints nothing
+# otherwise. Needs jq.
+_fleet_control_facts_status_file() {
+  local workspace="${1:-.}" dir file="" fsize pid
   for dir in "${FLEET_CONTROL_STATE_DIR:-}" "${FLEET_STATE_DIR:-}" "$workspace"; do
     if [ -n "$dir" ] && [ -f "$dir/control-facts-status.json" ] && [ ! -L "$dir/control-facts-status.json" ]; then
       file="$dir/control-facts-status.json"
@@ -407,6 +415,14 @@ fleet_control_facts_line() {
   pid=$(jq -r '.pid // "" | tostring' "$file" 2>/dev/null) || pid=""
   case "$pid" in '' | *[!0-9]*) return 0 ;; esac
   [ "$pid" = "$(_fleet_fleetd_pidfile_pid)" ] || return 0
+  echo "$file"
+}
+
+fleet_control_facts_line() {
+  local workspace="${1:-.}" file state pending gap tickets
+  command -v jq >/dev/null 2>&1 || return 0
+  file=$(_fleet_control_facts_status_file "$workspace") || file=""
+  [ -n "$file" ] || return 0
   state=$(jq -r '.state // "" | tostring' "$file" 2>/dev/null) || state=""
   case "$state" in ok | opening | fault | closed) ;; *) state="unknown" ;; esac
   pending=$(jq -r '.pending // 0 | tostring' "$file" 2>/dev/null) || pending=0
@@ -420,6 +436,46 @@ fleet_control_facts_line() {
   else
     echo "recording (ledger ${state}, ${tickets} ticket(s), ${pending} record(s) waiting, ${gap} dropped). Observe only: no decision reads them yet."
   fi
+  return 0
+}
+
+# fleet_control_hold_line <workspace> — one line when a live fleetd with
+# FLEET_CONTROL_FACTS on pauses tickets under a control hold (a
+# contradiction between a worker's lines and fleetd's control facts;
+# control-recorded-facts slice 4c, fleetd/control_hold.py). Read from the
+# same status file as fleet_control_facts_line. Only ticket ids, codes of a
+# fixed shape and seconds are printed, at most five tickets. Never fails.
+fleet_control_hold_line() {
+  local workspace="${1:-.}" file rows="" total tid code secs n=0 shown="" more=0
+  command -v jq >/dev/null 2>&1 || return 0
+  file=$(_fleet_control_facts_status_file "$workspace") || file=""
+  [ -n "$file" ] || return 0
+  rows=$(jq -r '(.control_holds // [])[] | [(.tid // "" | tostring), (.code // "" | tostring), (.remaining_secs // "" | tostring)] | join("\u001f")' "$file" 2>/dev/null) || rows=""
+  total=$(jq -r '.control_holds_total // 0 | tostring' "$file" 2>/dev/null) || total=0
+  case "$total" in '' | *[!0-9]*) total=0 ;; esac
+  while IFS=$'\x1f' read -r tid code secs; do
+    case "$tid" in '' | *[!A-Za-z0-9_-]*) continue ;; esac
+    [ "${#tid}" -le 64 ] || continue
+    case "$code" in '' | *[!A-Z_]*) continue ;; esac
+    [ "${#code}" -le 32 ] || continue
+    case "$secs" in *[!0-9]*) secs="" ;; esac
+    [ "${#secs}" -le 6 ] || secs=""
+    n=$((n + 1))
+    if [ "$n" -le 5 ]; then
+      if [ -n "$secs" ]; then
+        shown="${shown}${shown:+, }${tid} (${code}, ${secs}s left)"
+      else
+        shown="${shown}${shown:+, }${tid} (${code}, until a person releases it)"
+      fi
+    fi
+  done <<<"$rows"
+  [ "$n" -gt 0 ] || return 0
+  [ "$total" -ge "$n" ] || total=$n
+  more=$((total - (n < 5 ? n : 5)))
+  if [ "$more" -gt 0 ]; then
+    shown="${shown} and ${more} more"
+  fi
+  echo "${total} ticket(s) paused by a control hold: ${shown}. A worker's lines contradict fleetd's control facts; no step is dispatched for them until the pause ends. A running worker is not stopped."
   return 0
 }
 
@@ -576,6 +632,11 @@ fleet_write_report_from_data() {
     facts_line=$(fleet_control_facts_line "$workspace" 2>/dev/null) || facts_line=""
     if [ -n "$facts_line" ]; then
       echo "**Control facts:** ${facts_line}"
+    fi
+    local hold_line
+    hold_line=$(fleet_control_hold_line "$workspace" 2>/dev/null) || hold_line=""
+    if [ -n "$hold_line" ]; then
+      echo "**Control hold:** ${hold_line}"
     fi
     echo ""
 

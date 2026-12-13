@@ -229,6 +229,28 @@ class FlagOn(unittest.TestCase):
             h.sup._facts_killed(ct.TID, {'pid': 1, 'phase': 'x'})
             h.sup._facts = saved
 
+    def test_a_fork_that_raises_closes_the_prepared_bracket(self):
+        # Round 2 of the slice 4b review, nit: `spawn_phase` prepares
+        # before the fork; a fork that raises calls `spawn_failed`.
+        complexity, script = ct.scenarios()['auto-simple']
+        with FactsHarness(complexity) as h:
+            _run(h, script[:3])
+            calls = []
+            real = h.rec.spawn_failed
+            h.rec.spawn_failed = lambda tid: (calls.append(tid), real(tid))
+
+            def boom(*_a, **_kw):
+                raise sup_mod.SpawnError('no fork')
+            with mock.patch.object(sup_mod, 'spawn_phase_worker', boom):
+                with self.assertRaises(sup_mod.SpawnError):
+                    h.sup.spawn_phase(ct.TID, 'STEP_4', '/dev/null')
+            self.assertEqual(calls, [ct.TID])
+            self.assertNotIn(ct.TID, h.rec._opened)
+            # Flag off: nothing to close.
+            h.sup._facts, saved = None, h.sup._facts
+            h.sup._facts_spawn_failed(ct.TID)
+            h.sup._facts = saved
+
     def test_a_ledger_fault_never_stops_a_spawn(self):
         # D4: the ledger directory is a file; every spawn still happens.
         complexity, script = ct.scenarios()['auto-simple']

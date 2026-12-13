@@ -21,4 +21,6 @@
 # 0.209.0: slice 4b: CONTROL_OPEN_KEYS (control-facts.sh), the unreleased-
 # question hold and the policy content check (gate-check.sh), approve.sh's
 # question step and reject.sh's class reset; the manifest setters.
-FLEET_CONTROL_FACTS	ticket-auto-pipeline	0.209.0
+# 0.210.0: slice 4c: reject.sh passes the stage it read before the reject
+# (--stage); fleetd resets the class only from a stage before the gate.
+FLEET_CONTROL_FACTS	ticket-auto-pipeline	0.210.0

@@ -7,7 +7,9 @@
 # Covers: no file and a dead fleetd print nothing; a live fleetd's state is
 # one line of numbers and fixed words; a fault says the ledger is not
 # usable; foreign text is never printed; a link and an oversized file are
-# not read.
+# not read. The "Control hold" line (fleet_control_hold_line, slice 4c-C):
+# held tickets with their code and seconds left, at most five, the same
+# file checks.
 #
 # Run: bash fleet-controller/lib/tests/test-fleet-dashboard-control-facts.sh
 
@@ -85,6 +87,52 @@ rm -f "$F"
   printf '"}\n'
 } >"$F"
 expect "over 64 KiB: nothing" "" "$(line)"
+
+# ── fleet_control_hold_line (slice 4c-C) ──
+rm -f "$F"
+hold() { fleet_control_hold_line "$TMP/ws"; }
+expect "hold: no file: nothing" "" "$(hold)"
+
+printf '{"pid": %s, "state": "ok", "control_holds": [], "control_holds_total": 0}\n' "$$" >"$F"
+expect "hold: none held: nothing" "" "$(hold)"
+
+printf '{"pid": %s, "state": "ok", "control_holds": [{"tid": "TST-1", "code": "PR_UNKNOWN", "remaining_secs": 120}, {"tid": "TST-2", "code": "MODE_LOOSENED", "remaining_secs": null}], "control_holds_total": 2}\n' "$$" >"$F"
+out=$(hold)
+case "$out" in
+"2 ticket(s) paused by a control hold: TST-1 (PR_UNKNOWN, 120s left), TST-2 (MODE_LOOSENED, until a person releases it)."*"no step is dispatched"*) pass "hold: one line with ids, codes and seconds" ;;
+*) fail "hold: one line with ids, codes and seconds" "$out" ;;
+esac
+
+printf '{"pid": 999999999, "control_holds": [{"tid": "TST-1", "code": "PR_UNKNOWN", "remaining_secs": 1}]}\n' >"$F"
+expect "hold: a fleetd that no longer runs: nothing" "" "$(hold)"
+
+printf '{"pid": %s, "control_holds": [{"tid": "TST-1; rm -rf /", "code": "PR_UNKNOWN", "remaining_secs": 1}, {"tid": "TST-3", "code": "<b>x</b>", "remaining_secs": 1}, {"tid": "TST-4", "code": "GATE_LINE_FORGED", "remaining_secs": "9; ls"}], "control_holds_total": 3}\n' "$$" >"$F"
+out=$(hold)
+case "$out" in
+*"rm -rf"* | *"<b>"* | *"; ls"*) fail "hold: no foreign text is printed" "$out" ;;
+"3 ticket(s) paused by a control hold: TST-4 (GATE_LINE_FORGED, until a person releases it) and 2 more."*) pass "hold: no foreign text is printed" ;;
+*) fail "hold: no foreign text is printed" "$out" ;;
+esac
+
+{
+  printf '{"pid": %s, "control_holds_total": 9, "control_holds": [' "$$"
+  for i in 1 2 3 4 5 6 7; do
+    printf '{"tid": "TST-%s", "code": "PR_UNKNOWN", "remaining_secs": 5}' "$i"
+    [ "$i" = 7 ] || printf ','
+  done
+  printf ']}\n'
+} >"$F"
+out=$(hold)
+case "$out" in
+"9 ticket(s) paused by a control hold: TST-1 (PR_UNKNOWN, 5s left), "*"TST-5 (PR_UNKNOWN, 5s left) and 4 more."*) pass "hold: at most five, the rest counted" ;;
+*) fail "hold: at most five, the rest counted" "$out" ;;
+esac
+
+rm -f "$F"
+printf '{"pid": %s, "control_holds": [{"tid": "TST-1", "code": "PR_UNKNOWN", "remaining_secs": 1}]}\n' "$$" >"$TMP/real.json"
+ln -s "$TMP/real.json" "$F"
+expect "hold: a link: nothing" "" "$(hold)"
+rm -f "$F"
 
 echo ""
 echo "Results: ${PASS} passed, ${FAIL} failed"

@@ -521,6 +521,10 @@ test-fleetd:
 	python3 -m pytest fleet-controller/fleetd/tests/test_question_parity.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_facts_merge.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_control_lines.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_control_hold.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_facts_brackets.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_control_hold_wiring.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_control_catalogue.py -v
 	python3 -m pytest ticket-auto-pipeline/skills/ticket-auto/tests/test_dashboard_fleet.py -v
 
 test-planner:
