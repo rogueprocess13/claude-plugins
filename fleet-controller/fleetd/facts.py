@@ -739,6 +739,17 @@ DIRECTIVE_TIMEOUT = 30            # seconds of one fetch
 DIRECTIVE_CHECK_SECS = 300        # FLEET_DIRECTIVE_CHECK_SECS default
 DIRECTIVE_CHECK_MIN = 30          # a smaller setting reads as this
 DIRECTIVE_EPICS_LIMIT = 1024      # epics kept in memory (more counted)
+# Review of 6b-B1 (B1-M4, SEC-1): the entries of epics dropped from memory
+# (pruned, or evicted while rebuilding) are kept as tombstones, so an epic
+# seen again is judged against its last effective record, never against
+# its manifest. Past this many the oldest tombstone goes (that epic is
+# compared with its manifest again, as a new one).
+DIRECTIVE_TOMBS_MAX = 4096
+# Review of 6b-B1 (nit): `directive-malformed` notes per epic in a day.
+DIRECTIVE_MALFORMED_PER_DAY = 6
+# Review of 6b-B1 (B1-S3): the longest a queued ticket waits for its
+# dispatch fetch before it is dispatched with its recorded epic.
+DIRECTIVE_WAIT_BOUND_SECS = 2 * DIRECTIVE_TIMEOUT
 # The note sources of an `epic-directive` note: the epic's first record,
 # or a later fetch whose fields differ from the epic's latest record.
 DIRECTIVE_FIRST = 'first-sight'
@@ -1270,21 +1281,35 @@ def directive_recompute(entry):
                         'episode_seq': entry.get('latest_seq')}
 
 
-def _directive_evict(entries, limit):
+def directive_tomb(tombs, epic, entry):
+    """Keep a dropped epic's entry as a tombstone (review of 6b-B1,
+    B1-M4), at most DIRECTIVE_TOMBS_MAX, the oldest dropped first. Only an
+    entry with an effective record is kept: one without was never judged."""
+    if tombs is None or entry is None or entry.get('effective') is None:
+        return
+    tombs.pop(epic, None)
+    tombs[epic] = entry
+    while len(tombs) > DIRECTIVE_TOMBS_MAX:
+        tombs.pop(next(iter(tombs)))
+
+
+def _directive_evict(entries, limit, tombs=None):
     """Make room for one more epic while rebuilding: drop the epic with
-    no pending episode whose last note is oldest. False when every epic
-    kept has a pending episode (nothing can be dropped)."""
+    no pending episode whose last note is oldest (kept as a tombstone in
+    `tombs`). False when every epic kept has a pending episode (nothing can
+    be dropped)."""
     if len(entries) < limit:
         return True
     idle = [(e.get('seen_seq', -1), epic) for epic, e in entries.items()
             if e.get('pending') is None]
     if not idle:
         return False
-    del entries[min(idle)[1]]
+    epic = min(idle)[1]
+    directive_tomb(tombs, epic, entries.pop(epic))
     return True
 
 
-def directive_apply(entries, topic, ext, seq=None, limit=None):
+def directive_apply(entries, topic, ext, seq=None, limit=None, tombs=None):
     """Apply one checked directive note to `entries` (epic -> entry,
     `new_directive_entry`), the one rule for `FactsIndex` and the confirm
     command. Returns 'applied', 'ignored' or 'over' (a new epic past
@@ -1303,13 +1328,23 @@ def directive_apply(entries, topic, ext, seq=None, limit=None):
       confirmed`.
     - `directive-hold`, `directive-malformed`: remembered for one note
       per episode and per fetched version.
-    Each recomputes `pending`. `limit`: DIRECTIVE_EPICS_LIMIT when None."""
+    Each recomputes `pending`. `limit`: DIRECTIVE_EPICS_LIMIT when None.
+
+    Review of 6b-B1: an epic dropped from `entries` whose tombstone is in
+    `tombs` (epic -> entry) comes back from it before the note applies, so
+    it is never judged as new (B1-M4); a `directive-effective` `manifest`
+    note on an entry that has an effective record already is ignored (a
+    manifest is only ever the first record, B1-M3)."""
     if limit is None:
         limit = DIRECTIVE_EPICS_LIMIT
     epic = ext.get('epic') if isinstance(ext, dict) else None
     if not isinstance(epic, str):
         return 'ignored'
     entry = entries.get(epic)
+    if entry is None and tombs and epic in tombs:
+        if not _directive_evict(entries, limit, tombs):
+            return 'over'
+        entry = entries[epic] = tombs.pop(epic)
     if entry is not None:
         _directive_fill(entry)
     if topic == TOPIC_DIRECTIVE:
@@ -1320,7 +1355,7 @@ def directive_apply(entries, topic, ext, seq=None, limit=None):
             # (review 6A-1).
             return 'ignored'
         if entry is None:
-            if not _directive_evict(entries, limit):
+            if not _directive_evict(entries, limit, tombs):
                 return 'over'
             entry = entries[epic] = new_directive_entry(record, seq)
             if compared in (KIND_SAME, KIND_TIGHTEN):
@@ -1339,8 +1374,14 @@ def directive_apply(entries, topic, ext, seq=None, limit=None):
             return 'ignored'
     elif topic == TOPIC_DIRECTIVE_EFFECTIVE:
         record = _record_of(ext)
+        if (ext['how'] == HOW_MANIFEST and entry is not None
+                and entry.get('effective') is not None):
+            # A manifest note is the first record only: one written from a
+            # comparison made before the ledger was read (review of 6b-B1,
+            # B1-M3) never replaces a real effective record.
+            return 'ignored'
         if entry is None:
-            if not _directive_evict(entries, limit):
+            if not _directive_evict(entries, limit, tombs):
                 return 'over'
             entry = entries[epic] = new_directive_entry(record, seq)
         entry.update(effective=record, how=ext['how'],
@@ -2341,6 +2382,9 @@ class FactsIndex:
         self.directive_moves = set()
         self.directive_pruned = 0
         self.directive_over = 0
+        # Review of 6b-B1 (B1-M4): epic -> the entry of an epic dropped from
+        # `directives` (`directive_tomb`), so it comes back as it was.
+        self.directive_tombs = collections.OrderedDict()
 
     def ticket(self, tid):
         if tid not in self.tickets:
@@ -2693,7 +2737,8 @@ class FactsIndex:
     def apply_directive_note(self, topic, ext, seq=None):
         """One checked directive note (`DIRECTIVE_TOPICS`), by the one
         rule of `directive_apply`."""
-        if directive_apply(self.directives, topic, ext, seq) == 'over':
+        if directive_apply(self.directives, topic, ext, seq,
+                           tombs=self.directive_tombs) == 'over':
             self.directive_over += 1
 
     def directive_entry(self, epic):
@@ -2713,7 +2758,8 @@ class FactsIndex:
         (those with an active linked ticket) and epics with a pending
         episode stay; the others go, the oldest check first (`last_check`:
         epic -> clock time, else the seq of their last note), until there
-        is room. They rebuild from their notes at the next start. Returns
+        is room. They rebuild from their notes at the next start, and are
+        kept as tombstones meanwhile (`directive_tomb`). Returns
         how many went (also counted in `directive_pruned`); the caller
         counts an epic it still cannot keep as over the limit."""
         if limit is None:
@@ -2730,9 +2776,21 @@ class FactsIndex:
             if epic not in keep and entry.get('pending') is None)
         gone = [epic for _, _, epic in idle[:need]]
         for epic in gone:
-            del self.directives[epic]
+            # Review of 6b-B1 (B1-M4): kept as a tombstone, so the epic
+            # seen again is judged against its effective record.
+            directive_tomb(self.directive_tombs, epic,
+                           self.directives.pop(epic))
         self.directive_pruned += len(gone)
         return len(gone)
+
+    def directive_restore(self, epic):
+        """Bring a dropped epic back from its tombstone (review of 6b-B1,
+        B1-M4); the caller made room. The entry, or None."""
+        entry = self.directive_tombs.pop(epic, None)
+        if entry is None:
+            return None
+        self.directives[epic] = entry
+        return _directive_fill(entry)
 
     def directive_values(self, facts):
         """CONTROL_DIRECTIVE_STATE, the three directive values and
@@ -3059,6 +3117,21 @@ class Recorder:
         # `GET /health`. In memory only: after a restart the age counts
         # from the first health read.
         self._directive_pending_since = {}
+        # Review of 6b-B1: when each epic was last fetched well in this
+        # process (B1-S2: no `DIRECTIVE_CHANGED` release before one); when
+        # the hold's periodic fetch of each epic was last planned (B1-M1);
+        # the epic each held ticket's pause is for (tid -> epic, from the
+        # hold store, given by the supervisor's step; B1-M2); the epics the
+        # last hold view linked (queued and waiting tickets too: kept at a
+        # prune, B1-M4); when a queued ticket began to wait for its dispatch
+        # fetch (B1-S3); the `directive-malformed` notes per epic in the last
+        # day (nit).
+        self._directive_good = {}
+        self._directive_refetch_at = {}
+        self._directive_hold_epic = {}
+        self._directive_view_epics = set()
+        self._directive_wait_since = {}
+        self._directive_malformed_times = {}
         # Slice 4c: whether the last release step read the ledger to its
         # head (design D3a "Order": the class comparison waits for a pass
         # whose read was good).
@@ -4121,6 +4194,13 @@ class Recorder:
                 'directive_notices_over':
                     self.counts['directive_notices_over'],
                 'directive_pruned': self.index.directive_pruned,
+                # Review of 6b-B1.
+                'directive_refetches': self.counts['directive_refetches'],
+                'directive_wait_bounded':
+                    self.counts['directive_wait_bounded'],
+                'directive_malformed_over':
+                    self.counts['directive_malformed_over'],
+                'directive_tombs': len(self.index.directive_tombs),
             }
 
     def last_spawn_step(self, tid):
@@ -4212,7 +4292,14 @@ class Recorder:
             with self._lock:
                 self._prune_directive()
             tasks, self._read_tasks = self._read_tasks, []
-            fetches, self._directive_tasks = self._directive_tasks, []
+            if self._loaded_once:
+                fetches, self._directive_tasks = self._directive_tasks, []
+            else:
+                # Review of 6b-B1 (B1-M3): no directive fetch is judged
+                # before the ledger's first read (it would be compared with
+                # the epic manifest, not the effective record the ledger
+                # holds); the tasks wait for that read.
+                fetches = []
         if not tasks and not fetches:
             return appended
         # The pull-request reads (slice 4a) and the directive fetches
@@ -5530,6 +5617,10 @@ class Recorder:
             if parsed is None:
                 with self._lock:
                     self.counts['directive_fetches_dropped'] += 1
+                    if task.get('refetch'):
+                        # The hold's periodic fetch is planned again at the
+                        # next view, not after a whole interval.
+                        self._directive_refetch_at.pop(task['refetch'], None)
                     if (task.get('force') or task.get('precheck')) and (
                             not self._stop.is_set()):
                         # Review 6A-7: a dropped first-sight (forced) or
@@ -5588,6 +5679,9 @@ class Recorder:
         precheck)."""
         tid, epoch = task['tid'], task['epoch']
         precheck = bool(task.get('precheck'))
+        if not self._loaded_once:
+            # B1-M3: never judged before the ledger's first read.
+            return None
         gen = task['generation'] if _int_ok(task['generation']) else None
         state = parsed.get('state') if isinstance(parsed, dict) else None
         if state not in FETCH_STATES:
@@ -5672,10 +5766,23 @@ class Recorder:
             if precheck:
                 # The queue pass's answer: the epic named (a malformed
                 # block still names its parent), '' for none.
-                self._directive_prechecked[tid] = {
-                    'epic': fetched_epic if state in (
-                        FETCH_OK, FETCH_ABSENT, FETCH_MALFORMED) else '',
-                    'at': now}
+                answer = fetched_epic if state in (
+                    FETCH_OK, FETCH_ABSENT, FETCH_MALFORMED) else ''
+                prev = self._directive_prechecked.get(tid)
+                for held in (self._directive_hold_epic.get(tid),
+                             prev['epic'] if prev else ''):
+                    # Review of 6b-B1 (B1-M2, SEC-2): while the epic the
+                    # ticket was held for (or last named) has a change
+                    # waiting, a failed, no-parent, not-kept or other-epic
+                    # answer never moves the ticket off it: the tracker's
+                    # text cannot end a hold by naming another parent.
+                    if (held and held != answer
+                            and self.index.directive_pending(held)
+                            is not None):
+                        answer = held
+                        break
+                self._directive_prechecked[tid] = {'epic': answer,
+                                                   'at': now}
             after = self._directive_values_of_locked(
                 {fetched_epic, link_epic}, tid if facts is not None else None)
             result = after[tid]['state'] if tid in after else None
@@ -5711,7 +5818,8 @@ class Recorder:
         (`directive_apply`, the rule of the rebuild too) and queue it as a
         job of its own (slice 6b-A: `Recorder.note` needs `ext.ticket`).
         The note's seq is learned at its append (`_directive_seq`)."""
-        directive_apply(self.index.directives, topic, ext, None)
+        directive_apply(self.index.directives, topic, ext, None,
+                        tombs=self.index.directive_tombs)
         jobs.append(Job('note', tid, {'topic': topic, 'ext': ext}))
 
     def _directive_epic_locked(self, tid, gen, epic, record, jobs, now):
@@ -5729,11 +5837,15 @@ class Recorder:
         self._directive_malformed_since.pop(epic, None)
         if entry is None and len(self.index.directives) >= (
                 DIRECTIVE_EPICS_LIMIT):
-            # Decision 3.12: make room by dropping idle epics.
+            # Decision 3.12: make room by dropping idle epics. Kept: the
+            # epics of active tickets, and (review of 6b-B1, B1-M4) of
+            # queued, waiting and held ones.
             keep = {self.index.tickets[t].directive.get('epic')
                     for t in self._active
                     if t in self.index.tickets and isinstance(
                         self.index.tickets[t].directive, dict)}
+            keep |= self._directive_view_epics
+            keep |= set(self._directive_hold_epic.values())
             self.index.prune_directives(
                 keep=keep, last_check={
                     key[1]: when for key, when in self._directive_last.items()
@@ -5750,6 +5862,14 @@ class Recorder:
                         f'today\'s values (unverified). GET /health counts '
                         f'them.')))
                 return False
+        if entry is None:
+            # Review of 6b-B1 (B1-M4, SEC-1): an epic dropped from memory
+            # comes back from its tombstone and is judged against its
+            # effective record, never against the manifest.
+            entry = self.index.directive_restore(epic)
+            if entry is not None:
+                entry['malformed'] = None
+        self._directive_good[epic] = now
         if entry is None or entry['effective'] is None:
             manifest, status = read_epic_manifest(self._repos_root(tid), epic)
             kind = directive_change_kind(manifest, record)
@@ -5828,6 +5948,16 @@ class Recorder:
         self._directive_malformed_since.setdefault(epic, now)
         if entry['malformed'] == fetch_hash:
             return
+        # Review of 6b-B1 (nit): at most DIRECTIVE_MALFORMED_PER_DAY notes
+        # (and their notices) per epic in a day; more are counted.
+        times = self._directive_malformed_times.setdefault(
+            epic, collections.deque())
+        while times and times[0] <= now - 86400:
+            times.popleft()
+        if len(times) >= DIRECTIVE_MALFORMED_PER_DAY:
+            self.counts['directive_malformed_over'] += 1
+            return
+        times.append(now)
         self.counts['directive_malformed_noted'] += 1
         self._directive_note_locked(tid, TOPIC_DIRECTIVE_MALFORMED, {
             'epic': epic, 'ticket': tid, 'fetch_hash': fetch_hash,
@@ -5940,6 +6070,22 @@ class Recorder:
         for epic in list(self._directive_malformed_since):
             if epic not in self.index.directives:
                 del self._directive_malformed_since[epic]
+        # Review of 6b-B1: bounded by the epics kept in memory or held for.
+        known = (set(self.index.directives) | set(self.index.directive_tombs)
+                 | set(self._directive_hold_epic.values()))
+        for epic in list(self._directive_good):
+            if epic not in known:
+                del self._directive_good[epic]
+        for epic in list(self._directive_refetch_at):
+            if (self.index.directive_pending(epic) is None
+                    and epic not in self._directive_hold_epic.values()):
+                del self._directive_refetch_at[epic]
+        for epic in list(self._directive_malformed_times):
+            times = self._directive_malformed_times[epic]
+            while times and times[0] <= self._clock() - 86400:
+                times.popleft()
+            if not times:
+                del self._directive_malformed_times[epic]
 
     # ── slice 6b-B1: the dispatch wait and the level-triggered hold ──
 
@@ -5953,7 +6099,15 @@ class Recorder:
         An answer older than FLEET_DIRECTIVE_CHECK_SECS is fetched again in
         the background while the old one is used. A ticket already active
         and fetched in this process is ready with its link. No fetcher:
-        ready, ''. Never raises."""
+        ready, ''. Never raises.
+
+        Review of 6b-B1: before the ledger's first read no answer is given
+        from memory (B1-M3: the fetch waits for that read); a fault before
+        that read dispatches at once with today's inputs (D4). The wait is
+        bounded (B1-S3): after DIRECTIVE_WAIT_BOUND_SECS with no answer (a
+        drain thread that is wedged, a ledger that is never read) the
+        ticket is ready with its recorded link, one log line and
+        `directive_wait_bounded` counted."""
         try:
             if self._directive_read is None:
                 return True, ''
@@ -5963,11 +6117,19 @@ class Recorder:
                 link = facts.directive if facts is not None else None
                 link_epic = (link.get('epic') if isinstance(link, dict)
                              else '')
-                if tid in self._active and ('ticket', tid) in (
-                        self._directive_last):
+                loaded = self._loaded_once
+                if not loaded and self.state == 'fault':
+                    # A fault before the first read: today's inputs (D4),
+                    # no wait; nothing is fetched until the read.
+                    self._directive_wait_since.pop(tid, None)
                     return True, link_epic
-                got = self._directive_prechecked.get(tid)
+                if loaded and tid in self._active and ('ticket', tid) in (
+                        self._directive_last):
+                    self._directive_wait_since.pop(tid, None)
+                    return True, link_epic
+                got = self._directive_prechecked.get(tid) if loaded else None
                 if got is not None:
+                    self._directive_wait_since.pop(tid, None)
                     if (now - got['at'] >= self._directive_secs
                             and tid not in self._directive_planned):
                         self._directive_planned.add(tid)
@@ -5975,13 +6137,25 @@ class Recorder:
                             'tid': tid, 'epoch': None, 'generation': None,
                             'precheck': True})
                     return True, link_epic or got['epic']
-                if tid in self._directive_planned:
-                    return False, ''
-                self._directive_planned.add(tid)
-                self._directive_tasks.append({
-                    'tid': tid, 'epoch': None, 'generation': None,
-                    'precheck': True})
-                self.counts['directive_prechecks'] += 1
+                since = self._directive_wait_since.setdefault(tid, now)
+                if now - since >= DIRECTIVE_WAIT_BOUND_SECS:
+                    del self._directive_wait_since[tid]
+                    self.counts['directive_wait_bounded'] += 1
+                    bounded = True
+                else:
+                    bounded = False
+                    if tid not in self._directive_planned:
+                        self._directive_planned.add(tid)
+                        self._directive_tasks.append({
+                            'tid': tid, 'epoch': None, 'generation': None,
+                            'precheck': True})
+                        self.counts['directive_prechecks'] += 1
+            if bounded:
+                self._log(f'directive check before the dispatch of {tid} '
+                          f'had no answer in {DIRECTIVE_WAIT_BOUND_SECS}s; '
+                          'dispatched with its recorded epic '
+                          f"({link_epic or 'none'})")
+                return True, link_epic
             self._wake.set()
             return False, ''
         except Exception as exc:  # noqa: BLE001 - never blocks a dispatch
@@ -6001,9 +6175,11 @@ class Recorder:
             return (seq if _int_ok(seq) else DIRECTIVE_EPISODE_UNRECORDED,
                     pending['record']['sha256'])
 
-    def directive_hold_view(self, queued=(), waiting=()):
+    def directive_hold_view(self, queued=(), waiting=(), held=None):
         """What the supervisor's level-triggered step needs (slice 6b-B1,
-        P17), or None before the facts are usable. A dict:
+        P17), or None before the facts are usable. `held`: tid -> the epic
+        of every ticket with a `DIRECTIVE_CHANGED` pause (the hold store's
+        `pause_ref`, '' when it names none). A dict:
 
             links        tid -> epic for every active ticket with a link,
                          and every queued ticket or ticket with a job a
@@ -6012,18 +6188,39 @@ class Recorder:
                          link, else the epic its dispatch fetch named
             pending      epic -> {'episode', 'to'} of the linked epics with
                          a change episode
+            release      the held tickets whose pause may end now
             release_ok   True only when the ledger was read and is usable
                          now: nothing is released otherwise (P5)
+
+        Review of 6b-B1. A held ticket's pause ends only when the epic it
+        is for (the pause's own epic, else its link) has no change episode
+        and was fetched well in this process (B1-M2, B1-S2), or its run is
+        done; never because it has no link this pass. A held ticket with no
+        known epic that is neither active, queued nor waiting ends too
+        (nothing could end it otherwise). For every epic with a change
+        episode, and every epic a pause is for that was not fetched well
+        yet, one fetch per FLEET_DIRECTIVE_CHECK_SECS is planned through
+        one of its tickets, the one checked longest ago (B1-M1): an active
+        ticket's fetch as at a boundary, any other one's as a dispatch
+        fetch. So a put-back, a tightening or a re-parent is seen with no
+        boundary.
 
         Drops the dispatch answers of tickets neither queued nor active,
         and fetches a queued ticket's answer again once it is older than
         FLEET_DIRECTIVE_CHECK_SECS. Never raises."""
         try:
             queued = set(queued)
+            waiting = set(waiting)
+            held = {t: (e if isinstance(e, str) else '')
+                    for t, e in (held or {}).items()}
+            planned = False
             with self._lock:
                 for tid in list(self._directive_prechecked):
                     if tid not in queued and tid not in self._active:
                         del self._directive_prechecked[tid]
+                for tid in list(self._directive_wait_since):
+                    if tid not in queued:
+                        del self._directive_wait_since[tid]
                 links = {}
                 for tid in self._active:
                     facts = self.index.tickets.get(tid)
@@ -6031,7 +6228,7 @@ class Recorder:
                     if isinstance(link, dict) and link.get('epic'):
                         links[tid] = link['epic']
                 now = self._clock()
-                for tid in sorted(queued | set(waiting)):
+                for tid in sorted(queued | waiting):
                     if tid in links:
                         continue
                     facts = self.index.tickets.get(tid)
@@ -6043,7 +6240,8 @@ class Recorder:
                         continue
                     if got['epic'] and tid not in links:
                         links[tid] = got['epic']
-                    if (now - got['at'] >= self._directive_secs
+                    if (self._loaded_once
+                            and now - got['at'] >= self._directive_secs
                             and tid not in self._directive_planned
                             and self._directive_read is not None):
                         # A queued ticket fetches nothing at a boundary:
@@ -6053,8 +6251,15 @@ class Recorder:
                         self._directive_tasks.append({
                             'tid': tid, 'epoch': None, 'generation': None,
                             'precheck': True})
+                        planned = True
+                hold_epic = {t: (e or links.get(t, '')) for t, e in
+                             held.items()}
+                self._directive_hold_epic = {t: e for t, e in
+                                             hold_epic.items() if e}
+                self._directive_view_epics = set(links.values())
                 pending = {}
-                for epic in set(links.values()):
+                for epic in set(links.values()) | set(
+                        self._directive_hold_epic.values()):
                     found = self.index.directive_pending(epic)
                     if found is None:
                         continue
@@ -6063,13 +6268,81 @@ class Recorder:
                         'episode': (seq if _int_ok(seq)
                                     else DIRECTIVE_EPISODE_UNRECORDED),
                         'to': found['record']['sha256']}
-                return {'links': links, 'pending': pending,
-                        'release_ok': bool(self._loaded_once
-                                           and self.state == 'ok')}
+                release = []
+                scope = self._active | queued | waiting
+                for tid in sorted(held):
+                    epic = hold_epic[tid]
+                    if links.get(tid) in pending:
+                        continue    # held (again) for the linked epic
+                    facts = self.index.tickets.get(tid)
+                    if facts is not None and facts.terminal_gen is not None:
+                        release.append(tid)     # its run is done
+                    elif not epic:
+                        if tid not in scope:
+                            release.append(tid)
+                    elif (epic not in pending
+                          and epic in self._directive_good):
+                        release.append(tid)
+                if self._loaded_once and self._directive_read is not None:
+                    planned |= self._directive_refetch_locked(
+                        links, hold_epic, pending, now)
+                out = {'links': links, 'pending': pending,
+                       'release': release,
+                       'release_ok': bool(self._loaded_once
+                                          and self.state == 'ok')}
+            if planned:
+                self._wake.set()
+            return out
         except Exception as exc:  # noqa: BLE001
             self._log(f'directive hold view failed ({type(exc).__name__}: '
                       f'{exc})')
             return None
+
+    def _directive_refetch_locked(self, links, hold_epic, pending, now):
+        """The hold's periodic fetch (review of 6b-B1, B1-M1; lock held):
+        for each epic with a change episode, and each epic a pause is for
+        that has had no good fetch in this process (B1-S2), one fetch per
+        FLEET_DIRECTIVE_CHECK_SECS through the ticket of that epic checked
+        longest ago, so a ticket whose fetch names another parent (it was
+        re-parented) is passed over while another one is there. An active
+        ticket's fetch is a boundary's (its epoch); any other one's is a
+        dispatch fetch (no epoch, links nothing). True when one was
+        planned. Known limit: an epic none of whose tickets still names it
+        in the tracker is not fetched; its hold ends with a person's
+        confirm (slice 6b-C) or with the tickets' runs."""
+        targets = set(pending) | {
+            e for e in hold_epic.values()
+            if e and e not in self._directive_good}
+        planned = False
+        for epic in sorted(targets):
+            last = max(self._directive_good.get(epic, float('-inf')),
+                       self._directive_refetch_at.get(epic, float('-inf')))
+            if now - last < self._directive_secs:
+                continue
+            tids = ({t for t, e in links.items() if e == epic}
+                    | {t for t, e in hold_epic.items() if e == epic})
+            tids = sorted(
+                (t for t in tids if t not in self._directive_planned),
+                key=lambda t: (self._directive_last.get(('ticket', t),
+                                                        float('-inf')), t))
+            if not tids:
+                continue
+            tid = tids[0]
+            self._directive_refetch_at[epic] = now
+            self._directive_planned.add(tid)
+            if tid in self._active:
+                facts = self.index.ticket(tid)
+                gen = self._generation.get(tid)
+                task = {'tid': tid, 'epoch': facts.epoch,
+                        'generation': gen if _int_ok(gen) else None,
+                        'force': False, 'refetch': epic}
+            else:
+                task = {'tid': tid, 'epoch': None, 'generation': None,
+                        'precheck': True, 'refetch': epic}
+            self._directive_tasks.append(task)
+            self.counts['directive_refetches'] += 1
+            planned = True
+        return planned
 
     def directive_held(self, held):
         """After the level-triggered step held `held` (epic -> [tid]):
@@ -6205,9 +6478,17 @@ class Recorder:
                 facts = self.index.tickets.get(tid)
                 link = facts.directive if facts is not None else None
                 epic = link.get('epic') if isinstance(link, dict) else ''
-                if not isinstance(epic, str) or not _TICKET.match(epic):
-                    return None
-                pending = self.index.directive_pending(epic)
+                # Review of 6b-B1 (item 7): the epic the ticket's pause is
+                # for comes first, so a ticket held for epic A whose link
+                # (or tracker parent) moved is still judged by A.
+                pending = None
+                for name in (self._directive_hold_epic.get(tid), epic):
+                    if not isinstance(name, str) or not _TICKET.match(name):
+                        continue
+                    pending = self.index.directive_pending(name)
+                    if pending is not None:
+                        epic = name
+                        break
                 if pending is None:
                     return None
                 seq = pending.get('episode_seq')
@@ -6284,6 +6565,10 @@ class Recorder:
                                    + self.index.directive_over),
                     'pruned': self.index.directive_pruned,
                     'notices_over': self.counts['directive_notices_over'],
+                    # Review of 6b-B1: the hold's own fetches (B1-M1) and
+                    # the dispatch waits that ran out (B1-S3).
+                    'refetches': self.counts['directive_refetches'],
+                    'wait_bounded': self.counts['directive_wait_bounded'],
                 }
         except Exception as exc:  # noqa: BLE001 - a health row only
             self._log(f'directive health failed ({type(exc).__name__}: '

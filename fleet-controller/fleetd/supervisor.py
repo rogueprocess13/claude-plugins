@@ -5777,11 +5777,14 @@ class Supervisor:
         such an epic, is recorded as `DIRECTIVE_CHANGED` (a person code:
         KNOWN after the first pass, and a pause a lost or edited hold file
         dropped is made again). A person pause of that code ends when the
-        ticket's epic has no change episode any more (a put-back, a
-        tightening; a person's confirm in slice 6b-C) or the ticket is
-        neither active, queued nor waiting with a put-off job (Done,
-        cancelled, stopped); never while
-        the ledger is not read or not usable (P5). The recorder writes one
+        epic it is for (the pause's own epic, kept in the hold store) has
+        no change episode any more (a put-back, a tightening; a person's
+        confirm in slice 6b-C) and was fetched well in this process, or
+        when the ticket's run is done (`Recorder.directive_hold_view`,
+        review of 6b-B1: never because it has no link this pass); never
+        while the ledger is not read or not usable (P5). The recorder
+        plans one fetch per check interval of each epic that waits, so the
+        put-back is seen with no boundary (B1-M1). The recorder writes one
         `directive-hold` note per epic and episode and sends the per-epic
         notices. The pass's resume step then takes up what the pause put
         off. A running worker is not stopped (D6)."""
@@ -5796,10 +5799,14 @@ class Supervisor:
             # recorded link too (after its run it is not active): held, its
             # deferred merge is busy and does not age.
             waiting |= set(getattr(self, '_merge_deferred', {}) or {})
-        view = view_of(queued, waiting)
+        code = hm.DIRECTIVE_CHANGED
+        with self._facts_bracket_lock:
+            paused = {tid: holds.pause_ref(tid)
+                      for tid in holds.held_tids()
+                      if holds.pause_code(tid) == code}
+        view = view_of(queued, waiting, paused)
         if not view:
             return
-        code = hm.DIRECTIVE_CHANGED
         held, released = {}, []
         with self._facts_bracket_lock:
             for tid in sorted(view['links']):
@@ -5807,14 +5814,16 @@ class Supervisor:
                 found = view['pending'].get(epic)
                 if found is None:
                     continue
+                # The episode reads `unrecorded` until the note that opened
+                # it is appended; the pause's key then moves to the seq in
+                # place (`_person_pause`), with no release between: release
+                # goes by code, never by key.
                 holds.record(tid, code, hm.evidence_directive(
                     epic, found['episode'], found['to']))
                 held.setdefault(epic, []).append(tid)
             if view['release_ok']:
-                for tid in sorted(holds.held_tids()):
+                for tid in view.get('release', ()):
                     if holds.pause_code(tid) != code:
-                        continue
-                    if view['links'].get(tid) in view['pending']:
                         continue
                     if holds.release(tid, code):
                         released.append(tid)

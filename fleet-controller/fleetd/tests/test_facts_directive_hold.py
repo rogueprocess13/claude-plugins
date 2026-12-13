@@ -1026,7 +1026,13 @@ class Level(_B1):
         self.sup._control_hold_redrive = {RTID: ('replay', 2, 0, 'exit')}
         self.step()
         self.assertTrue(self.held())
+        # Review of 6b-B1 (B1-M2): out of scope alone no longer ends the
+        # pause while the epic it is for still waits; a done run does.
         self.sup._control_hold_redrive = {}
+        self.step()
+        self.assertTrue(self.held())
+        rec.terminal(RTID, 2, 'done')
+        rec.drain_once()
         self.step()
         self.assertFalse(self.sup._control_holds.is_held(RTID))
 
@@ -1580,6 +1586,351 @@ class Health(_B1):
         self.sup._merge_deferred = {}
         self.step()
         self.assertFalse(self.sup._control_holds.is_held(RTID))
+
+
+# ── review of 6b-B1 ────────────────────────────────────────────────────────
+
+FOURTH = 'TST-11'
+
+
+class ReviewB1(_B1):
+    """The review of 6b-B1 (review-6b.md): every hold has an exit, and no
+    release comes from a missing answer."""
+
+    def always(self, tid, answer):
+        # The tracker gives the same answer to every fetch (None: failed).
+        self.env.tracker.answers[tid] = answer
+
+    def interval(self):
+        self.env.clock.now += self.rec._directive_secs + 1
+
+    def _held(self):
+        _manifest(self.env, merge='manual')
+        self.answer(RTID, _got(), _got(merge='on-all-children-done'))
+        self.dispatch()
+        self.reap()
+        self.step()
+        self.assertTrue(self.held())
+
+    def restart(self):
+        self.rec.stop()
+        rec = self.env.recorder()
+        self.sup._facts = self.rec = rec
+        return rec
+
+    # B1-M1: the hold's own fetch, with no boundary.
+
+    def test_m1_an_active_held_ticket_sees_a_put_back(self):
+        self._held()
+        self.always(RTID, _got())
+        calls = len(self.env.tracker.calls)
+        self.step()
+        self.step()
+        self.assertEqual(len(self.env.tracker.calls), calls)   # not yet
+        self.assertTrue(self.held())
+        self.interval()
+        self.step()
+        self.step()
+        self.assertEqual(len(self.env.tracker.calls), calls + 1)
+        self.assertIsNone(self.rec.directive_pending_of(EPIC))
+        self.assertFalse(self.sup._control_holds.is_held(RTID))
+        self.assertEqual(self.rec.health()['directive_refetches'], 1)
+        self.assertEqual(self.rec.directive_health()['refetches'], 1)
+
+    def test_m1_a_waiting_held_ticket_sees_a_put_back(self):
+        # After its run the ticket is held by a put-off job only.
+        self._held()
+        self.rec.forget(RTID)
+        self.rec.drain_once()
+        self.sup._control_hold_redrive = {RTID: ('replay', 2, 0, 'exit')}
+        self.always(RTID, _got())
+        self.interval()
+        self.step()
+        self.step()
+        self.assertFalse(self.sup._control_holds.is_held(RTID))
+
+    def test_m1_a_re_parented_ticket_is_passed_over(self):
+        # Two children of E-1; the one checked longest ago was moved to
+        # another epic in the tracker: E-1 is fetched through the other
+        # one at the next interval.
+        _manifest(self.env, merge='manual')
+        self.answer(RTID, _got(), _got(merge='on-all-children-done'))
+        self.dispatch()
+        self.reap()
+        self.answer(OTHER, _got(merge='on-all-children-done'))
+        self.dispatch(OTHER)
+        self.step()
+        self.assertTrue(self.held(RTID) and self.held(OTHER))
+        self.always(RTID, _got(epic='E-9'))
+        self.always(OTHER, _got())
+        self.rec._directive_last[('ticket', OTHER)] = self.env.clock.now + 1
+        self.interval()
+        self.step()
+        self.step()
+        self.assertEqual(self.env.tracker.calls[-1], RTID)
+        self.assertTrue(self.held(RTID) and self.held(OTHER))
+        self.interval()
+        self.step()
+        self.step()
+        self.assertEqual(self.env.tracker.calls[-1], OTHER)
+        self.assertFalse(self.sup._control_holds.is_held(RTID))
+        self.assertFalse(self.sup._control_holds.is_held(OTHER))
+
+    def test_m1_known_limit_an_epic_no_ticket_names_stays_held(self):
+        # Its only child names another parent: E-1 cannot be fetched, the
+        # hold stays (a person's confirm, slice 6b-C, ends it); one fetch
+        # per interval, not one per pass.
+        self._held()
+        self.always(RTID, _got(epic='E-9'))
+        calls = len(self.env.tracker.calls)
+        for _ in range(3):
+            self.interval()
+            self.step()
+            self.step()
+            self.step()
+        self.assertEqual(len(self.env.tracker.calls), calls + 3)
+        self.assertTrue(self.held())
+
+    # B1-M2 / SEC-2: no release from a missing answer.
+
+    def _queued_held(self):
+        _manifest(self.env, merge='manual')
+        self.sup.queue(RTID)
+        self.answer(RTID, _got(merge='on-all-children-done'))
+        self.assertTrue(self.sup._directive_dispatch_wait_locked(RTID))
+        self.rec.drain_once()
+        self.assertTrue(self.sup._directive_dispatch_wait_locked(RTID))
+        self.step()
+        self.assertTrue(self.held())
+
+    def test_m2_a_failed_refetch_keeps_the_hold(self):
+        # The reviewer's probe: the tracker is down at the re-fetch.
+        self._queued_held()
+        for answer in (None, _got('no-parent')):
+            with self.subTest(answer=answer):
+                self.always(RTID, answer)
+                self.interval()
+                for _ in range(3):
+                    self.step()
+                self.assertIsNotNone(self.rec.directive_pending_of(EPIC))
+                self.assertTrue(self.held())
+                self.assertEqual(
+                    self.rec._directive_prechecked[RTID]['epic'], EPIC)
+
+    def test_m2_a_tracker_re_parent_of_a_never_run_ticket_keeps_it(self):
+        self._queued_held()
+        self.always(RTID, _got('absent', epic='E-9'))
+        for _ in range(2):
+            self.interval()
+            self.step()
+            self.step()
+        self.assertTrue(self.held())
+        self.assertEqual(self.rec._directive_prechecked[RTID]['epic'], EPIC)
+
+    def test_m2_s4_restart_with_the_tracker_down_keeps_it(self):
+        # A held queued ticket (never ran: no link) after a restart, with
+        # no answer at all: its pause names its epic; it stays held.
+        self._queued_held()
+        self.assertEqual(self.sup._control_holds.pause_ref(RTID), EPIC)
+        rec = self.restart()
+        rec.drain_once()
+        self.always(RTID, None)
+        for _ in range(3):
+            self.step()
+            self.interval()
+        self.assertTrue(self.held())
+        # The tracker comes back, still loose: held; put back: released.
+        self.always(RTID, _got(merge='on-all-children-done'))
+        self.interval()
+        self.step()
+        self.step()
+        self.assertTrue(self.held())
+        self.always(RTID, _got())
+        self.interval()
+        self.step()
+        self.step()
+        self.assertFalse(self.sup._control_holds.is_held(RTID))
+
+    def test_s2_no_release_before_a_good_fetch_of_this_process(self):
+        # The loosening's notes never reached the ledger (a fault, then a
+        # restart): the rebuilt epic has no change, but the ticket is not
+        # released before its epic is fetched again, and then it is held.
+        _manifest(self.env, merge='manual')
+        self.answer(RTID, _got())
+        self.dispatch()
+        self.rec.ledger.fault = 'TEST'
+        self.rec.state = 'fault'
+        self.answer(RTID, _got(merge='on-all-children-done'))
+        self.reap()
+        self.step()
+        self.assertTrue(self.held())
+        self.sup._control_hold_redrive = {RTID: ('replay', 2, 0, 'exit')}
+        rec = self.restart()
+        rec.drain_once()
+        self.assertIsNone(rec.directive_pending_of(EPIC))
+        self.always(RTID, None)
+        self.step()
+        self.step()
+        self.assertTrue(self.held())
+        self.always(RTID, _got(merge='on-all-children-done'))
+        self.interval()
+        self.step()
+        self.step()
+        self.assertIsNotNone(rec.directive_pending_of(EPIC))
+        self.assertTrue(self.held())
+
+    # B1-M3: nothing judged before the ledger's first read.
+
+    def test_m3_a_replayed_manifest_note_never_replaces_the_effective(self):
+        led = _Ledger()
+        led.seen(_rec(merge='on-all-children-done'), compared=f.KIND_SAME)
+        led.note(f.TOPIC_DIRECTIVE, _seen(_rec(merge='manual'),
+                                         source=f.DIRECTIVE_CHANGED))
+        led.effective(_rec(merge='manual'), f.HOW_TIGHTENED)
+        led.effective(_rec(merge='on-all-children-done'), f.HOW_MANIFEST)
+        self.assertEqual(led.entry()['effective']['fields']['merge_policy'],
+                         'manual')
+
+    def test_m3_no_fetch_before_the_first_read(self):
+        # The reviewer's replay probe: the epic was tightened to `manual`
+        # (its manifest says `on-all-children-done`); after a restart the
+        # ledger cannot be read at first, and the tracker says a looser
+        # value: nothing is fetched or judged until the read, then the fetch
+        # is judged against `manual`.
+        _manifest(self.env, merge='on-all-children-done')
+        self.answer(RTID, _got(merge='on-all-children-done'),
+                    _got(merge='manual'))
+        self.dispatch()
+        self.reap()
+        rec = self.restart()
+        self.always(RTID, _got(merge='on-all-children-done', uat='epic'))
+
+        def faulted():
+            rec.state = 'fault'
+        calls = len(self.env.tracker.calls)
+        # Never judged before the read, whoever calls.
+        self.assertIsNone(rec._record_directive(
+            {'tid': THIRD, 'epoch': None, 'generation': None,
+             'precheck': True}, _got(merge='on-all-children-done', uat='epic')))
+        with mock.patch.object(rec, '_open', faulted):
+            rec.first_dispatch(RTID, 3, self.env.obs([], whole=True))
+            rec.drain_once()
+            # A fault before the first read: today's inputs, no wait (D4).
+            self.assertEqual(rec.directive_precheck(THIRD), (True, ''))
+            rec.drain_once()
+        with mock.patch.object(rec, '_open',
+                               lambda: setattr(rec, 'state', 'opening')):
+            # Busy before the first read: the dispatch waits, nothing is
+            # answered from memory.
+            rec.state = 'opening'
+            self.assertEqual(rec.directive_precheck(THIRD), (False, ''))
+            rec.drain_once()
+            self.assertEqual(rec.directive_precheck(THIRD), (False, ''))
+        self.assertEqual(len(self.env.tracker.calls), calls)
+        self.assertNotIn(THIRD, rec._directive_prechecked)
+        rec.state = 'closed'
+        rec.drain_once()
+        self.assertGreater(len(self.env.tracker.calls), calls)
+        entry = rec.directive_of(EPIC)
+        self.assertEqual(entry['effective']['fields']['merge_policy'],
+                         'manual')
+        self.assertIsNotNone(rec.directive_pending_of(EPIC))
+        self.assertEqual([n['how'] for n in self.env.notes_of(
+            f.TOPIC_DIRECTIVE_EFFECTIVE)], [f.HOW_TIGHTENED])
+        again = self.restart()
+        again.drain_once()
+        self.assertEqual(again.directive_of(EPIC)['effective']['fields'][
+            'merge_policy'], 'manual')
+
+    # B1-M4 / SEC-1: an epic dropped from memory comes back as it was.
+
+    def test_m4_a_pruned_tightened_epic_seen_again_loose_is_held(self):
+        _manifest(self.env, merge='on-all-children-done')
+        self.answer(RTID, _got(merge='on-all-children-done'),
+                    _got(merge='manual'))
+        self.answer(OTHER, _got('absent', epic='E-2'))
+        self.answer(THIRD, _got('absent', epic='E-3'))
+        self.answer(FOURTH, _got(merge='on-all-children-done'))
+        with mock.patch.object(f, 'DIRECTIVE_EPICS_LIMIT', 2):
+            self.dispatch()
+            self.reap()                                  # tightened
+            self.rec.forget(RTID)
+            self.rec.drain_once()
+            self.dispatch(OTHER)
+            self.rec.forget(OTHER)
+            self.rec.drain_once()
+            self.dispatch(THIRD)                         # E-1 pruned
+            self.assertIsNone(self.rec.directive_of(EPIC))
+            self.assertEqual(self.rec.health()['directive_tombs'], 1)
+            self.dispatch(FOURTH)                        # E-1 again, loose
+            self.assertEqual(self.rec.directive_of(EPIC)['effective'][
+                'fields']['merge_policy'], 'manual')
+            self.assertIsNotNone(self.rec.directive_pending_of(EPIC))
+            self.step()
+            self.assertTrue(self.held(FOURTH))
+            self.assertEqual(self.env.facts_file_of(FOURTH)[
+                'CONTROL_MERGE_POLICY'], 'manual')
+            # The rebuild follows the same rule.
+            again = self.restart()
+            again.drain_once()
+            self.assertEqual(again.directive_of(EPIC)['effective'][
+                'fields']['merge_policy'], 'manual')
+            self.assertIsNotNone(again.directive_pending_of(EPIC))
+
+    def test_m4_queued_and_waiting_epics_are_kept_at_a_prune(self):
+        # A queued ticket (not held) whose dispatch fetch named E-1.
+        _manifest(self.env, merge='manual')
+        self.sup.queue(RTID)
+        self.answer(RTID, _got())
+        self.assertTrue(self.sup._directive_dispatch_wait_locked(RTID))
+        self.rec.drain_once()
+        self.assertFalse(self.sup._directive_dispatch_wait_locked(RTID))
+        self.step()
+        self.answer(OTHER, _got('absent', epic='E-2'))
+        with mock.patch.object(f, 'DIRECTIVE_EPICS_LIMIT', 1):
+            self.dispatch(OTHER)
+        self.assertIsNotNone(self.rec.directive_of(EPIC))
+        self.assertEqual(self.rec.health()['directive_pruned'], 0)
+
+    # B1-S3: the dispatch wait is bounded.
+
+    def test_s3_the_dispatch_wait_is_bounded(self):
+        self.rec._directive_read = lambda tid, timeout: None
+        self.sup.queue(RTID)
+        self.assertTrue(self.sup._directive_dispatch_wait_locked(RTID))
+        # The drain never runs (wedged).
+        self.env.clock.now += f.DIRECTIVE_WAIT_BOUND_SECS - 1
+        self.assertTrue(self.sup._directive_dispatch_wait_locked(RTID))
+        self.env.clock.now += 1
+        self.assertFalse(self.sup._directive_dispatch_wait_locked(RTID))
+        self.assertEqual(self.rec.health()['directive_wait_bounded'], 1)
+        self.assertEqual(self.rec.directive_health()['wait_bounded'], 1)
+        self.assertEqual(len([ln for ln in self.env.lines
+                              if 'had no answer' in ln]), 1)
+
+    # Nit: a per-epic daily cap on `directive-malformed` notes.
+
+    def test_malformed_notes_are_capped_per_epic_and_day(self):
+        _manifest(self.env, merge='manual')
+        n = f.DIRECTIVE_MALFORMED_PER_DAY + 2
+        self.answer(RTID, _got(), *[_malformed(f'{i:064x}') for i in
+                                    range(n)])
+        self.dispatch()
+        for gen in range(2, n + 2):
+            self.reap(gen=gen)
+        self.assertEqual(len(self.env.notes_of(f.TOPIC_DIRECTIVE_MALFORMED)),
+                         f.DIRECTIVE_MALFORMED_PER_DAY)
+        self.assertEqual(self.rec.health()['directive_malformed_over'], 2)
+
+    # Item 7: the merge skip judges by the hold's own epic.
+
+    def test_the_merge_skip_follows_the_hold_epic(self):
+        self._queued_held()
+        # The ticket never ran: no recorded link, only the pause's epic.
+        self.assertIsNone(self.rec.index.tickets[RTID].directive
+                          if RTID in self.rec.index.tickets else None)
+        found = self.rec.directive_merge_pending(RTID)
+        self.assertEqual(found[0], EPIC)
 
 
 class EndToEnd(unittest.TestCase):

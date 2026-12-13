@@ -404,6 +404,46 @@ class Person(_Base):
         self.assertIsNone(again.pause_end(TID))
         self.assertEqual(again.health()['held'][0]['person'], True)
 
+    # Review of 6b-B1.
+
+    def test_b1_s1_release_falls_back_to_an_absorbed_timed_pause(self):
+        # A timed pause the person pause took over still holds after the
+        # person's release while its end is to come, and only then.
+        self.holds.record(TID, ch.MODE_LOOSENED, ('auto',))
+        end = self.holds.pause_end(TID)
+        self.clock = T0 + 10
+        self.holds.record(TID, ch.DIRECTIVE_CHANGED, self.ev())
+        # Kept across a load too.
+        self.holds = self.make()
+        self.assertTrue(self.holds.release(TID, ch.DIRECTIVE_CHANGED))
+        self.assertTrue(self.holds.is_held(TID))
+        self.assertEqual(self.holds.pause_code(TID), ch.MODE_LOOSENED)
+        self.assertEqual(self.holds.pause_end(TID), end)
+        self.clock = end
+        self.assertEqual(self.holds.run_pass()['released'], [TID])
+        self.assertFalse(self.holds.is_held(TID))
+
+    def test_b1_s1_an_absorbed_pause_past_its_end_is_gone(self):
+        self.holds.record(TID, ch.MODE_LOOSENED, ('auto',))
+        self.holds.record(TID, ch.DIRECTIVE_CHANGED, self.ev())
+        self.clock = T0 + 10 * 3600
+        self.assertTrue(self.holds.release(TID, ch.DIRECTIVE_CHANGED))
+        self.assertFalse(self.holds.is_held(TID))
+
+    def test_b1_m2_a_person_pause_keeps_its_epic(self):
+        self.holds.record(TID, ch.DIRECTIVE_CHANGED, self.ev())
+        self.assertEqual(self.holds.pause_ref(TID), 'E-1')
+        self.assertEqual(self.make().pause_ref(TID), 'E-1')
+        self.holds.record(TID, ch.DIRECTIVE_CHANGED,
+                          ch.evidence_directive('E-2', 11, 'b' * 64))
+        self.assertEqual(self.make().pause_ref(TID), 'E-2')
+        self.holds.record('WIL-8', ch.MODE_LOOSENED, ('auto',))
+        self.assertEqual(self.holds.pause_ref('WIL-8'), '')
+        # Not a ticket's shape: kept as none.
+        self.holds.record('WIL-9', ch.DIRECTIVE_CHANGED, ('../x', '1', 'a'))
+        self.assertTrue(self.holds.is_held('WIL-9'))
+        self.assertEqual(self.holds.pause_ref('WIL-9'), '')
+
 
 class PersonFlagOnLoad(_Base):
 

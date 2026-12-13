@@ -304,6 +304,11 @@ def _int(value, high=10 ** 9):
             and 0 <= value <= high)
 
 
+def _ref_ok(value):
+    return (isinstance(value, str) and 0 < len(value) <= TID_MAX
+            and bool(_TID_RE.match(value)))
+
+
 def _new_ticket():
     return {'keys': [], 'refused': 0, 'counted': 0, 'recent': {},
             'over': {}, 'summary_at': {}, 'notice_at': None, 'pause': None,
@@ -410,8 +415,21 @@ class ControlHolds:
         if (code in CODES + PERSON_CODES and isinstance(key, str)
                 and _HASH_RE.match(key) and _num(since, now)
                 and _num(started, now) and since <= started):
-            return {'code': code, 'key': key, 'since': since,
-                    'started': started, 'person': code in PERSON_CODES}
+            out = {'code': code, 'key': key, 'since': since,
+                   'started': started, 'person': code in PERSON_CODES}
+            if out['person']:
+                # Review of 6b-B1 (B1-M2): what the person pause is for
+                # (the epic of a `DIRECTIVE_CHANGED` hold), so a restart
+                # knows the hold's own epic; and a timed pause it absorbed
+                # (B1-S1), whose end still holds after the person's release.
+                ref = pause.get('ref')
+                if _ref_ok(ref):
+                    out['ref'] = ref
+                under = ControlHolds._pause_of({'pause': pause.get('under')},
+                                               now)
+                if under is not None and not under['person']:
+                    out['under'] = under
+            return out
         return None
 
     def _load_order(self, tickets, now):
@@ -728,25 +746,29 @@ class ControlHolds:
         self._dirty = True
         item = f'{code}:{key}'
         person = code in PERSON_CODES
+        # A person pause names what it is for: the evidence's first field
+        # (the epic of `evidence_directive`), when it has a ticket's shape.
+        ref = str(evidence[0]) if person and evidence else None
+        ref = ref if _ref_ok(ref) else None
         if item in row['keys']:
             out['status'] = KNOWN
             if person:
                 # Level-triggered (slice 6b): a known person key still
                 # holds, so a pause a lost or edited file dropped is made
                 # again at the next pass.
-                out['paused'] = self._person_pause(row, code, key, now)
+                out['paused'] = self._person_pause(row, code, key, now, ref)
             return out
         if self._code_keys(row, code) >= KEYS_MAX:
             row['refused'] += 1
             out['status'] = REFUSED
             if person:
                 # A full key set never lets a person code go by unheld.
-                out['paused'] = self._person_pause(row, code, key, now)
+                out['paused'] = self._person_pause(row, code, key, now, ref)
             return out
         row['keys'].append(item)
         if person:
             # No flood budget, no note, no notice of its own (slice 6b).
-            self._person_pause(row, code, key, now)
+            self._person_pause(row, code, key, now, ref)
             out.update(status=NEW, paused=True)
             return out
         recent = [t for t in row['recent'].get(code, [])
@@ -775,12 +797,14 @@ class ControlHolds:
             self.save()
         return out
 
-    def _pause(self, row, code, key, now):
+    def _pause(self, row, code, key, now, ref=None):
         pause = row['pause']
         person = code in PERSON_CODES
         if pause is None:
             row['pause'] = {'code': code, 'key': key, 'since': now,
                             'started': now, 'person': person}
+            if person and ref is not None:
+                row['pause']['ref'] = ref
             return
         if pause['person'] and not person:
             # A timed key during a person pause (slice 6b): the person's
@@ -788,18 +812,31 @@ class ControlHolds:
             # The timed key has its note and notice; it adds no time after
             # the person's release.
             return
+        if person and not pause['person']:
+            # Review of 6b-B1 (B1-S1): a person pause over a timed one
+            # keeps the timed pause beside it; `release` falls back to it
+            # while its end is still to come.
+            under = {k: pause[k] for k in ('code', 'key', 'since',
+                                           'started')}
+            under['person'] = False
+            pause['under'] = under
         pause['started'] = now
         pause['code'], pause['key'] = code, key
         pause['person'] = pause['person'] or person
+        if person:
+            if ref is not None:
+                pause['ref'] = ref
+            else:
+                pause.pop('ref', None)
 
-    def _person_pause(self, row, code, key, now):
+    def _person_pause(self, row, code, key, now, ref=None):
         """Hold the ticket for a person code; written at once when it
         changed. True (the ticket is held for it)."""
         pause = row['pause']
         if pause and pause['person'] and pause['code'] == code \
-                and pause['key'] == key:
+                and pause['key'] == key and pause.get('ref') == ref:
             return True
-        self._pause(row, code, key, now)
+        self._pause(row, code, key, now, ref)
         self.save()
         return True
 
@@ -829,16 +866,32 @@ class ControlHolds:
         pause = row and row['pause']
         return pause['code'] if pause else ''
 
-    def release(self, tid, code):
+    def pause_ref(self, tid):
+        """What the ticket's person pause is for (the epic of a
+        `DIRECTIVE_CHANGED` hold), '' when it has none or is not held so."""
+        row = self._tickets.get(tid)
+        pause = row and row['pause']
+        return (pause.get('ref') or '') if pause and pause['person'] else ''
+
+    def release(self, tid, code, now=None):
         """End the ticket's person pause of `code` (a `PERSON_CODES`
         code). True when it was held so; a timed pause, or a person pause
-        of another code, is left as it is (False)."""
+        of another code, is left as it is (False). A timed pause the person
+        pause absorbed and whose end is still to come holds on (review of
+        6b-B1, B1-S1); one past its end is gone with it."""
         row = self._tickets.get(tid)
         pause = row['pause'] if row else None
         if (code not in PERSON_CODES or not pause or not pause['person']
                 or pause['code'] != code):
             return False
+        now = self._now() if now is None else now
+        under = pause.get('under')
         row['pause'] = None
+        if under is not None:
+            row['pause'] = dict(under, person=False)
+            end = self.pause_end(tid)
+            if end is None or now >= end:
+                row['pause'] = None
         self._dirty = True
         self.save()
         return True
