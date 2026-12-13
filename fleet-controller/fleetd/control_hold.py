@@ -513,6 +513,13 @@ class ControlHolds:
     def held_tids(self):
         return {t for t, r in self._tickets.items() if r['pause']}
 
+    def pause_code(self, tid):
+        """The code of the key that set or last restarted the ticket's
+        pause, '' when it is not held."""
+        row = self._tickets.get(tid)
+        pause = row and row['pause']
+        return pause['code'] if pause else ''
+
     def release(self, tid):
         """End a pause a person ends (a `PERSON_CODES` code). True when the
         ticket was held."""

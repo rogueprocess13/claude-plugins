@@ -1177,6 +1177,7 @@ def run_auto_merge(item, ctx, lib_dir=None, timeout=120):
         decision = decide_merge(inputs)
     log_file = inputs.log_file
     if decision.action == MERGE_SKIP:
+        _control_pr_contradiction(ctx, inputs, decision)
         if ctx.get('merge_retry') and decision.code == PR_UNVERIFIED:
             # fleetd's retry of a deferred merge (slice 5 review, M3): the
             # first skip wrote the line; a retry that still waits adds none.
@@ -1216,6 +1217,37 @@ def run_auto_merge(item, ctx, lib_dir=None, timeout=120):
     _append(log_file, f'|META|pr-auto-merge|done|{inputs.pr_raw}',
             note=_control_lines.MERGE_ATTEMPT, tid=inputs.tid, **noted)
     return StepResult('auto_merge', OK, f'merged {inputs.pr_raw}', False, 0)
+
+
+def _control_pr_contradiction(ctx, inputs, decision):
+    """FLEET_CONTROL_FACTS on (slice 4c-C): a skip of the control live
+    read that shows the pull request is not the ticket's (`_control_live_
+    skip`: a fork, `PR_UNKNOWN`, or a base that is neither recorded branch,
+    `PR_BASE_MISMATCH`) goes to the control hold as `PR_UNKNOWN` (design
+    D9: "another head or base is PR_UNKNOWN"; one pause, a notice). A value
+    the read did not give (cross or base unread) is not a contradiction.
+    A pair fleetd's verification settled as `PR_UNKNOWN` was queued by the
+    recorder when it settled, so it is not queued again here. The skip
+    itself never depends on this. Never raises."""
+    recorder = (ctx or {}).get('control_facts')
+    live = inputs.live
+    if recorder is None or inputs.control is None or not live:
+        return
+    if decision.code == PR_UNKNOWN:
+        if live.get('cross') is not True:
+            return
+    elif decision.code == PR_BASE_MISMATCH:
+        if not live.get('base'):
+            return
+    else:
+        return
+    try:
+        recorder.pr_contradiction(
+            inputs.tid, inputs.repo, int(inputs.pr_raw),
+            live.get('head') or '',
+            generation=_note_generation(ctx).get('generation'))
+    except Exception:  # noqa: BLE001 - a record, never the merge
+        pass
 
 
 def _one_line(text):

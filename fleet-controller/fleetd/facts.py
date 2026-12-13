@@ -128,6 +128,7 @@ LOOSEN_WHERE = ('spawn', 'appraise-reap', 'unwatched-reap', 'spawn-looser')
 EVIDENCE_FIELDS_MAX = 8           # fields of one evidence tuple
 EVIDENCE_FIELD_LIMIT = 256        # characters of one evidence field
 NOTE_KEYS_MAX = 100               # keys listed in one note
+PR_CONTRADICTIONS_MAX = 256       # PR_UNKNOWN finds waiting (slice 4c-C)
 # How a release or a class reset was made: a person's terminal decision in
 # the ledger, or a change of a person-written manifest field seen between
 # brackets (design D3 "Manifest path").
@@ -2105,6 +2106,10 @@ class Recorder:
         # not race fleetd's own notices on the ticket's Slack thread file.
         self._notices = collections.deque()
         self._noticed = set()
+        # Slice 4c-C: pull requests fleetd's own read found to be another
+        # branch's (`PR_UNKNOWN`), for the main thread's control hold pass
+        # (`take_pr_contradictions`). Capped; more are counted.
+        self._pr_contradictions = collections.deque()
         # ensure_file bumps a ticket's number; a `forget` queued before the
         # latest ensure_file does nothing (the file must exist before the
         # next preamble, D7).
@@ -2285,6 +2290,37 @@ class Recorder:
         with self._lock:
             out = list(self._notices)
             self._notices.clear()
+        return out
+
+    def pr_contradiction(self, tid, repo, number, head, epoch=None,
+                         generation=None, step=''):
+        """Slice 4c-C: one pull request whose control-side read shows a
+        head (or base) that is not the ticket's: `PR_UNKNOWN` for the
+        control hold. Queued for the main thread
+        (`take_pr_contradictions`); the hold module is not thread-safe and
+        is used there only. `epoch` None: the ticket's current epoch. At
+        most PR_CONTRADICTIONS_MAX wait; more are counted and dropped (the
+        merge block does not depend on them: the pair is settled or the
+        live read refuses it)."""
+        with self._lock:
+            if epoch is None:
+                facts = self.index.tickets.get(tid)
+                epoch = facts.epoch if facts is not None else 0
+            if len(self._pr_contradictions) >= PR_CONTRADICTIONS_MAX:
+                self.counts['pr_contradictions_over'] += 1
+                return
+            self._pr_contradictions.append({
+                'tid': tid, 'repo': str(repo), 'number': number,
+                'head': str(head or ''), 'epoch': epoch,
+                'generation': generation if _int_ok(generation) else None,
+                'step': step if isinstance(step, str)
+                and _POSITION.match(step) else ''})
+
+    def take_pr_contradictions(self):
+        """The `PR_UNKNOWN` pull requests waiting for the control hold."""
+        with self._lock:
+            out = list(self._pr_contradictions)
+            self._pr_contradictions.clear()
         return out
 
     def first_dispatch(self, tid, generation, obs):
@@ -4394,6 +4430,10 @@ class Recorder:
                 if pair in facts.pr_settled:
                     return True
                 facts.pr_settled[pair] = result.code
+                if result.code == PR_UNKNOWN:
+                    # Slice 4c-C: the control hold's pause and notice.
+                    self._pr_contradictions_add(
+                        tid, pair, result.head, epoch, gen, position)
                 self.counts[{PR_UNKNOWN: 'pr_unknown',
                              PR_BRANCH_CHANGED: 'pr_branch_changed',
                              PR_INTEGRATION: 'pr_integration',
@@ -4408,6 +4448,19 @@ class Recorder:
         if active:
             self._write_file(tid)
         return True
+
+    def _pr_contradictions_add(self, tid, pair, head, epoch, generation,
+                               position):
+        """`pr_contradiction` with the lock held (`_settle_pr`)."""
+        if len(self._pr_contradictions) >= PR_CONTRADICTIONS_MAX:
+            self.counts['pr_contradictions_over'] += 1
+            return
+        self._pr_contradictions.append({
+            'tid': tid, 'repo': pair[0], 'number': pair[1],
+            'head': str(head or ''), 'epoch': epoch,
+            'generation': generation,
+            'step': position if isinstance(position, str)
+            and _POSITION.match(position) else ''})
 
     def _verify_due(self):
         """Each drain pass: read again the pairs whose back-off ended or

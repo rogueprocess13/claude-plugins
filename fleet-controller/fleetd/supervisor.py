@@ -205,6 +205,9 @@ MERGE_POLL_CONTROL_SETTINGS = ('MERGE_POLL_CONTROL_FILE',
 # MERGE_DEFER_FIRST_S, the wait doubling up to MERGE_DEFER_MAX_S. After
 # MERGE_DEFER_MAX_AGE_S the merge is left for a person, with one log line
 # and one operator notice.
+# At most this many held tickets are written to the dashboard's status file
+# (control-recorded-facts slice 4c-C); `control_holds_total` counts them all.
+CONTROL_HOLD_STATUS_MAX = 20
 MERGE_DEFER_FIRST_S = 60.0
 MERGE_DEFER_MAX_S = 900.0
 MERGE_DEFER_MAX_AGE_S = 24 * 3600.0
@@ -4629,6 +4632,15 @@ class Supervisor:
         self._control_holds = None
         self._brackets_mod = None
         self._control_hold_mod = None
+        # Slice 4c-C (design D6 "The control hold"), flag on only: what a
+        # control hold put off, per ticket, as log_hold's jobs (`('reap',
+        # entry, exit_code, exit_type)` in this process, `('replay', ...)`
+        # read back after a restart, `('reconcile',)`), kept in the hold
+        # file (`ControlHolds.save_deferred`); the tickets told about once;
+        # the failed resumes, tried again at the next passes.
+        self._control_hold_redrive = {}
+        self._control_hold_told = set()
+        self._control_hold_tries = {}
         # Human-hold intake pass's own cadence (#305) — the CREATE half of
         # the hold lifecycle, tracked independently of the RELEASE half's
         # timer above so either can be retuned without moving the other.
@@ -5343,6 +5355,7 @@ class Supervisor:
             self._brackets_mod = brackets_mod
             self._control_hold_mod = hold_mod
             self._control_holds = hold_mod.ControlHolds(str(self._state_dir))
+            self._control_hold_load_deferred()
         except Exception as exc:  # noqa: BLE001 - never a reason not to run
             self._brackets_mod = None
             self._control_holds = None
@@ -5355,9 +5368,228 @@ class Supervisor:
             self._facts_bracket_counts.get(name, 0) + by)
 
     def _facts_bracket_health(self):
-        """Counts for `GET /health` (wired in slice 4c-C)."""
+        """Counts for `GET /health` `control_facts.holds.brackets`."""
         return dict(self._facts_bracket_counts,
                     pending=len(self._facts_bracket_pending))
+
+    # ── control hold (slice 4c-C, design D6 "The control hold") ─────────
+
+    def _control_held_locked(self, tid):
+        """The code of the ticket's control-hold pause, '' when it is not
+        paused (and always with the flag off). Checked where
+        `LOG_UNREADABLE` is: queue dispatch, the reap, the next step, the
+        hold reconcile."""
+        holds = self._control_holds
+        if holds is None:
+            return ''
+        try:
+            return holds.pause_code(tid) if holds.is_held(tid) else ''
+        except Exception:  # noqa: BLE001 - a broken hold holds nothing
+            return ''
+
+    def _control_hold_say_once_locked(self, tid, code):
+        """One "deferring" line per pause, not one per cycle."""
+        if tid in self._control_hold_told:
+            return
+        self._control_hold_told.add(tid)
+        print(f"fleetd[{os.getpid()}]: deferring {tid} — control hold "
+              f"({code})")
+
+    def _control_hold_defer_locked(self, tid, how=('reconcile',)):
+        """Remember what to do for a ticket when its control hold ends
+        (log_hold's rule: the first thing put off wins, a reap is never
+        replaced by a reconcile). Kept in the hold file."""
+        if tid in self._control_hold_redrive:
+            return
+        self._control_hold_redrive[tid] = how
+        self._control_hold_save_deferred_locked()
+
+    def _control_hold_save_deferred_locked(self):
+        holds = self._control_holds
+        if holds is None:
+            return
+        with self._facts_bracket_lock:
+            saved = holds.save_deferred(self._control_hold_redrive)
+        if not saved:
+            print(f"fleetd[{os.getpid()}]: the jobs a control hold put off "
+                  f"could not be saved; a restart before the pause ends "
+                  f"loses them", file=sys.stderr)
+
+    def _control_hold_load_deferred(self):
+        """Read back what a control hold put off before a restart, by
+        `log_hold.load_deferred`'s rules (`ControlHolds.load_deferred`): a
+        known ticket, and a reap only with fleetd's own exit record of
+        that generation, which comes back as a replay (no phase advance).
+        Never raises."""
+        holds = self._control_holds
+        if holds is None or _log_hold_mod is None:
+            return
+        try:
+            queued = {e['tid'] for e in _read_queue_entries(self._state_dir)}
+
+            def known(tid):
+                if tid in queued:
+                    return True
+                if _log_hold_mod.exit_records(self._state_dir, tid):
+                    return True
+                return bool(_store_do(
+                    str(self._state_dir), lambda st: st.get_ticket(tid),
+                    'control hold deferred lookup'))
+
+            def exit_record(tid, generation):
+                return _log_hold_mod.latest_exit_record(
+                    self._state_dir, tid, generation)
+
+            jobs, dropped = holds.load_deferred(known, exit_record)
+            self._control_hold_redrive = dict(jobs)
+            if dropped:
+                print(f"fleetd[{os.getpid()}]: control hold: "
+                      f"{len(dropped)} put-off job(s) not used "
+                      f"({', '.join(sorted(set(dropped)))})",
+                      file=sys.stderr)
+                self._control_hold_save_deferred_locked()
+        except Exception:  # noqa: BLE001 - never a reason not to start
+            self._control_hold_redrive = {}
+
+    def _control_hold_record_prs(self):
+        """The `PR_UNKNOWN` finds of fleetd's own pull-request reads
+        (the recorder's queue: a settled `PR_UNKNOWN` pair, and the merge's
+        live read of a fork or of a base that is not the branch record's,
+        `PR_BASE_MISMATCH`), recorded as contradictions. Pauses in every
+        mode. The merge block does not depend on what `record` returns."""
+        holds, hm = self._control_holds, self._control_hold_mod
+        try:
+            found = self._facts.take_pr_contradictions()
+        except Exception:  # noqa: BLE001
+            return
+        for item in found:
+            tid = item['tid']
+            facts = self._facts.facts_of(tid) or {}
+            # The control mode (the stricter-wins fact), never a log line.
+            mode = facts.get('mode') or None
+            evidence = hm.evidence_pr(item['repo'], item['number'],
+                                      item['head'])
+            with self._facts_bracket_lock:
+                result = holds.record(tid, hm.PR_UNKNOWN, evidence,
+                                      mode=mode)
+            self._facts_bracket_count(f"pr_unknown_{result['status']}")
+            if result.get('note'):
+                ext = dict(result['note'])
+                ext.update(epoch=item['epoch'],
+                           generation=item['generation'],
+                           step=item['step'])
+                self._facts.note(tid, self._facts_mod.TOPIC_CONTRADICTION,
+                                 ext)
+            if result.get('notice'):
+                self._facts.notice(tid, result['notice'])
+
+    def _control_hold_pass(self):
+        """Once per cycle, after the log hold pass (flag on only): record
+        the `PR_UNKNOWN` finds, run `ControlHolds.run_pass` (pauses past
+        their end clear, summaries of the keys past the budget become
+        `fact-contradiction-summary` notes and their notices go to the
+        recorder's notice queue), and take up what an ended pause put off.
+        Never raises."""
+        holds = self._control_holds
+        if holds is None or self._facts is None:
+            return
+        try:
+            self._control_hold_record_prs()
+            with self._facts_bracket_lock:
+                due = holds.run_pass()
+            for tid, value in due['summaries']:
+                self._facts.note(
+                    tid, self._facts_mod.TOPIC_CONTRADICTION_SUMMARY, value)
+            for tid, text in due['notices']:
+                self._facts.notice(tid, text)
+            resume = list(due['released'])
+            resume += [t for t in sorted(self._control_hold_tries)
+                       if t not in resume and not holds.is_held(t)]
+            for tid in due['released']:
+                print(f"fleetd[{os.getpid()}]: {tid} — control hold ended; "
+                      f"the ticket resumes at its stored position")
+                self._control_hold_told.discard(tid)
+            for tid in resume:
+                self._control_hold_resume(tid)
+            self._facts_health()
+        except Exception as exc:  # noqa: BLE001 - never stop the loop
+            print(f"fleetd[{os.getpid()}]: control hold pass failed: "
+                  f"{type(exc).__name__}: {exc}", file=sys.stderr)
+
+    CONTROL_HOLD_RESUME_TRIES = 3
+
+    def _control_hold_resume(self, tid):
+        """A pause ended: do what it put off, as log_hold's resume does.
+        A ticket with a live worker is left to that worker's reap, a
+        queued one to the queue pass; with nothing put off the ticket
+        stays at its stored position. A put-off reap of this process runs
+        the terminal check and the step it leads to; a replay read back
+        after a restart notices and reconciles (never a phase advance). An
+        action that raises is tried at the next passes, at most
+        CONTROL_HOLD_RESUME_TRIES times, then left to a fleetd restart's
+        reconcile (one line)."""
+        reconcile = False
+        generation = self._last_reaped_generation.get(tid, 0)
+        try:
+            with self._state_lock:
+                job = self._control_hold_redrive.get(tid)
+                if job is None:
+                    self._control_hold_tries.pop(tid, None)
+                    return
+                if self._children.get(tid) is not None:
+                    self._control_hold_drop_locked(tid)
+                    return
+                log_held = self._log_hold_reason_locked(tid)
+                if log_held:
+                    # The log cannot be read now: the log hold takes the
+                    # job over and replays it when the log is back.
+                    self._log_hold_defer_locked(tid, job)
+                    self._control_hold_drop_locked(tid)
+                    return
+                queued = {e['tid']
+                          for e in _read_queue_entries(self._state_dir)}
+                if job[0] == 'reap':
+                    generation = job[1].get('generation', generation)
+                    reconcile = self._replay_held_reap_locked(
+                        tid, *job[1:], bracket=False)
+                elif job[0] == 'replay':
+                    generation = job[1]
+                    reconcile = self._replay_held_reap_locked(
+                        tid, {'generation': generation}, job[2], job[3],
+                        advance=False, bracket=False)
+                else:
+                    reconcile = (tid not in queued
+                                 and not _log_reached_terminal(
+                                     str(self._state_dir), tid))
+                if reconcile and tid in queued:
+                    reconcile = False
+                self._control_hold_drop_locked(tid)
+        except Exception as exc:  # noqa: BLE001 - one ticket, never the loop
+            tries = self._control_hold_tries.get(tid, 0) + 1
+            if tries < self.CONTROL_HOLD_RESUME_TRIES:
+                self._control_hold_tries[tid] = tries
+                print(f"fleetd[{os.getpid()}]: {tid}: what the control hold "
+                      f"put off failed ({type(exc).__name__}); tried again "
+                      f"at the next pass", file=sys.stderr)
+            else:
+                with self._state_lock:
+                    self._control_hold_drop_locked(tid)
+                print(f"fleetd[{os.getpid()}]: {tid}: what the control hold "
+                      f"put off failed ({type(exc).__name__}); given up, a "
+                      f"fleetd restart reconciles the ticket",
+                      file=sys.stderr)
+            return
+        self._drain_offlock()
+        if reconcile:
+            self.reconcile_orphaned_tickets(scope_tids=[tid])
+            _update_exit_record_action(
+                str(self._state_dir), tid, generation,
+                'reconcile-attempted')
+
+    def _control_hold_drop_locked(self, tid):
+        self._control_hold_tries.pop(tid, None)
+        if self._control_hold_redrive.pop(tid, None) is not None:
+            self._control_hold_save_deferred_locked()
 
     def _facts_notes_class(self, tid):
         """The class notes.md gives now (`get_complexity`'s rule), '' when
@@ -5799,6 +6031,22 @@ class Supervisor:
         except Exception as exc:  # noqa: BLE001
             self._facts_say('terminal', tid, exc)
 
+    def _control_hold_health(self):
+        """`GET /health` `control_facts.holds` (slice 4c-C):
+        `ControlHolds.health()`, the `unwatched_lines` count and the
+        bracket counts of slice 4c-B, and the tickets with a put-off job.
+        None with the flag off or no hold module."""
+        holds = self._control_holds
+        if holds is None:
+            return None
+        with self._facts_bracket_lock:
+            block = holds.health()
+            brackets = self._facts_bracket_health()
+        block['unwatched_lines'] = brackets.get('unwatched_lines', 0)
+        block['brackets'] = brackets
+        block['deferred'] = sorted(self._control_hold_redrive)
+        return block
+
     def control_facts_notices(self):
         """Post the recorder's ticket notices (a rule mismatch). Called
         once per cycle from the main loop, outside the supervisor lock:
@@ -5826,11 +6074,23 @@ class Supervisor:
             block['gate_retries'] = sorted(self._facts_gate_retry)
             # Merges waiting for fleetd to verify their pull request (M3).
             block['deferred_merges'] = sorted(self._merge_deferred)
+            holds = self._control_hold_health()
+            if holds is not None:
+                block['holds'] = holds
             self._health_state['control_facts'] = block
+            status = {'pid': os.getpid(), **health}
+            if holds is not None:
+                # The dashboard's line (`fleet_control_hold_line`): ticket
+                # ids, codes and seconds only.
+                status['control_holds'] = [
+                    {'tid': h['tid'], 'code': h['code'],
+                     'remaining_secs': h['remaining_secs']}
+                    for h in holds['held'][:CONTROL_HOLD_STATUS_MAX]]
+                status['control_holds_total'] = len(holds['held'])
             path = _control_state.path('facts-status', str(self._state_dir))
             _worker_file.write_atomic_path(
-                path, json.dumps({'pid': os.getpid(), **health},
-                                 sort_keys=True) + '\n', mode=0o644)
+                path, json.dumps(status, sort_keys=True) + '\n',
+                mode=0o644)
         except Exception:  # noqa: BLE001 - a health row, never a crash
             pass
 
@@ -6402,14 +6662,17 @@ class Supervisor:
         return None
 
     def _replay_held_reap_locked(self, tid, entry, exit_code, exit_type,
-                                 advance=True):
-        """The second half of a reap that found the log unreadable: the
-        terminal check and the step it leads to, exactly as
-        `_reap_children_locked` does them. True when the caller must run
-        the scoped reconcile (a whole-ticket worker over a log that is not
-        terminal). Flag on: the bracket check the reap put off (slice
-        4c-B); watched only when this process spawned the worker."""
-        self._facts_bracket_reaped(tid, entry)
+                                 advance=True, bracket=True):
+        """The second half of a reap that found the log unreadable (or
+        the ticket under a control hold, slice 4c-C): the terminal check
+        and the step it leads to, exactly as `_reap_children_locked` does
+        them. True when the caller must run the scoped reconcile (a
+        whole-ticket worker over a log that is not terminal). Flag on: the
+        bracket check the reap put off (slice 4c-B); watched only when
+        this process spawned the worker. `bracket` False: the reap ran the
+        bracket check already (a control hold does not stop the read)."""
+        if bracket:
+            self._facts_bracket_reaped(tid, entry)
         generation = entry.get('generation', 0)
         terminal = _log_reached_terminal(str(self._state_dir), tid)
         skip_127 = (exit_type == 'exit' and exit_code == 127)
@@ -6916,8 +7179,15 @@ class Supervisor:
                     # terminal check and the next step wait for the log
                     # (`_log_hold_pass` takes them up).
                     log_held = self._log_hold_reason_locked(tid)
-                    terminal = (False if log_held else _log_reached_terminal(
-                        str(self._state_dir), tid))
+                    # A control hold (slice 4c-C, flag on only) puts off the
+                    # same half: the terminal check and the next step run
+                    # when the pause ends. The log is readable, so the
+                    # bracket check still runs now.
+                    ctl_held = ('' if log_held
+                                else self._control_held_locked(tid))
+                    terminal = (False if log_held or ctl_held
+                                else _log_reached_terminal(
+                                    str(self._state_dir), tid))
                     skip_127 = (exit_type == 'exit' and exit_code == 127)
                     action = 'terminal' if terminal else None
                     suppressed = 'exec-failure (exit 127)' if skip_127 else None
@@ -6929,6 +7199,8 @@ class Supervisor:
                         action = f'skipped: circuit-breaker ({self._circuit_breaker_reason})'
                     if log_held:
                         action = f'held: {_log_hold_mod.CODE} ({log_held})'
+                    elif ctl_held:
+                        action = f'control-held: {ctl_held}'
 
                     hook_capture = _read_hook_capture(str(self._state_dir), tid, generation)
                     phase = entry.get('phase', '')
@@ -6977,6 +7249,14 @@ class Supervisor:
                     )
                     if log_held:
                         self._log_hold_defer_locked(
+                            tid, ('reap', dict(entry), exit_code, exit_type))
+                    elif ctl_held or (not terminal
+                                      and self._control_held_locked(tid)):
+                        # Held now, or by what this reap's own bracket
+                        # check found (`_facts_reaped` above).
+                        self._control_hold_say_once_locked(
+                            tid, ctl_held or self._control_held_locked(tid))
+                        self._control_hold_defer_locked(
                             tid, ('reap', dict(entry), exit_code, exit_type))
                     elif not terminal and not skip_127 and not self._circuit_breaker_tripped:
                         # A phase-dispatch worker's own step transition is
@@ -7086,6 +7366,12 @@ class Supervisor:
             log_held = self._log_hold_reason_locked(tid)
             if log_held:
                 self._log_hold_say_once_locked(tid, log_held)
+                continue
+            # A control hold (slice 4c-C, flag on only) holds it the same
+            # way: the entry stays until the pause ends.
+            ctl_held = self._control_held_locked(tid)
+            if ctl_held:
+                self._control_hold_say_once_locked(tid, ctl_held)
                 continue
 
             # Skip entries whose ticket already reached a terminal state.
@@ -7440,6 +7726,17 @@ class Supervisor:
         # Slice 4b: a person's release is taken in before a bash gate or a
         # worker reads the facts file (nothing with the flag off).
         self._facts_release(tid)
+        # Slice 4c-C: the release step ran the waiting bracket checks; a
+        # contradiction they found holds the ticket before anything runs.
+        # A queued ticket keeps its entry (the queue pass asks again); a
+        # reap-driven step is taken up when the pause ends.
+        ctl_held = self._control_held_locked(tid)
+        if ctl_held:
+            self._control_hold_say_once_locked(tid, ctl_held)
+            if tid not in {e['tid']
+                           for e in _read_queue_entries(self._state_dir)}:
+                self._control_hold_defer_locked(tid)
+            return False
 
         if step_id == _phase_mod.PR_ITERATE:
             try:
@@ -7998,6 +8295,13 @@ class Supervisor:
         # let the reconcile take the ticket up when the log is back.
         if self._log_hold_reason_locked(tid):
             self._log_hold_defer_locked(tid)
+            return False
+        # Under a control hold (slice 4c-C) nothing is acted on either;
+        # the reconcile takes the ticket up when the pause ends.
+        ctl_held = self._control_held_locked(tid)
+        if ctl_held:
+            self._control_hold_say_once_locked(tid, ctl_held)
+            self._control_hold_defer_locked(tid)
             return False
         if decision.kind == _phase_mod.NEXT_TERMINAL:
             if not self._transition_allowed_locked(
@@ -9850,8 +10154,10 @@ class Supervisor:
             # A log that cannot be read releases nothing and probes
             # nothing: the gate would be asked about an empty log.
             with self._state_lock:
-                log_held = self._log_hold_reason_locked(tid)
+                log_held = (self._log_hold_reason_locked(tid)
+                            or self._control_held_locked(tid))
             if log_held:
+                # A control hold (slice 4c-C) releases nothing either.
                 continue
             try:
                 decision = _gate_hold_mod.reconcile_hold(
@@ -10372,6 +10678,8 @@ class Supervisor:
                 _worker_file.dir_pass_begin()
                 # 0. Logs fleetd cannot read hold their tickets (log_hold.py).
                 self._log_hold_pass()
+                # 0b. Control holds (flag on only; off: returns at once).
+                self._control_hold_pass()
                 # 1. Reap any exited children (always, even in observe mode).
                 self._reap_children()
 

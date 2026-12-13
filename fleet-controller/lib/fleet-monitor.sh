@@ -266,6 +266,13 @@ fleet_monitor_cycle() {
       fl_write "WARN" "monitor" "Log unreadable: ${unreadable_line}"
     fi
   fi
+  if declare -f fleet_control_hold_line >/dev/null 2>&1; then
+    local hold_line
+    hold_line=$(fleet_control_hold_line "$workspace" 2>/dev/null) || hold_line=""
+    if [ -n "$hold_line" ]; then
+      fl_write "WARN" "monitor" "Control hold: ${hold_line}"
+    fi
+  fi
 
   # Execute interventions for KILL and KILL+RESTART severities
   local pipelines_json
