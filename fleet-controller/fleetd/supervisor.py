@@ -5160,7 +5160,24 @@ class Supervisor:
             self._facts = None
             _CONTROL_FACTS_DIR = None
             os.environ.pop(CONTROL_FACTS_DIR_SETTING, None)
+            # And the control hold `_facts_brackets_start` set up: a half
+            # start behaves like the flag off. Kept, its put-off jobs would
+            # never run (the pass needs the recorder) and the queue pass
+            # would hold their tickets for good (review of #1004, R3-2).
+            self._facts_hold_off()
         return self._facts
+
+    def _facts_hold_off(self):
+        """Forget every piece of control-hold state (the flag-off shape)."""
+        self._brackets_mod = None
+        self._control_hold_mod = None
+        self._control_holds = None
+        self._control_hold_redrive = {}
+        self._control_hold_told = set()
+        self._control_hold_tries = {}
+        self._control_hold_retry_at = {}
+        with self._facts_bracket_lock:
+            self._facts_bracket_pending = []
 
     def control_facts_stop(self):
         """Stop the recorder's thread; what it could not append stays in
@@ -5468,10 +5485,17 @@ class Supervisor:
             return ''
 
     def _control_hold_say_once_locked(self, tid, code):
-        """One "deferring" line per pause, not one per cycle."""
+        """One "deferring" line per pause or put-off job (`code` None: a
+        queue entry waits for the job of a ticket that is not paused), not
+        one per cycle. Told again after the pause ends or the job is run
+        or dropped."""
         if tid in self._control_hold_told:
             return
         self._control_hold_told.add(tid)
+        if code is None:
+            print(f"fleetd[{os.getpid()}]: deferring {tid} — a job a "
+                  f"control hold put off is still to run")
+            return
         print(f"fleetd[{os.getpid()}]: deferring {tid} — control hold "
               f"({code})")
 
@@ -5628,8 +5652,9 @@ class Supervisor:
         """A ticket that is not paused has a put-off job: do it, as
         log_hold's resume does. A ticket with a live worker is left to that
         worker's reap (the job is dropped); a queued ticket's entry waits
-        in the queue pass until the job has run (review of #1004, R2-1); a
-        paused one waits for its pause.
+        in the queue pass until the job has run (review of #1004, R2-1),
+        and is spent when the job started a worker, judged after the
+        off-lock drain (R3-3); a paused one waits for its pause.
 
         - A put-off reap of this process runs the terminal check and the
           step it leads to, unless it is stale: older than the ticket's
@@ -5653,6 +5678,9 @@ class Supervisor:
         CONTROL_HOLD_RESUME_TRIES times in all, then every
         `log_hold.REPLAY_RETRY_SECS` with one notice (A4)."""
         reconcile = False
+        # The job of this resume can start a worker (a reap, a put-off
+        # decision or step), here or in the off-lock drain below.
+        worked = False
         generation = self._last_reaped_generation.get(tid, 0)
         try:
             with self._state_lock:
@@ -5685,6 +5713,7 @@ class Supervisor:
                 if job[0] in ('next', 'step'):
                     # Done (or put off again) by the run itself; its
                     # off-lock work is drained below.
+                    worked = True
                     self._control_hold_run_locked(tid, job)
                     job = None
                 queued = {e['tid']
@@ -5703,14 +5732,9 @@ class Supervisor:
                             f'skipped: stale ({stale})')
                         self._control_hold_drop_locked(tid)
                         return
+                    worked = True
                     reconcile = self._replay_held_reap_locked(
                         tid, *job[1:])
-                    if (tid in queued
-                            and self._children.get(tid) is not None):
-                        # The reap's step is running: a queue entry added
-                        # while the job waited would dispatch the stored
-                        # position again after it (R2-1).
-                        _remove_consumed_entries(self._state_dir, {tid})
                 elif job[0] == 'replay':
                     generation = job[1]
                     reconcile = self._replay_held_reap_locked(
@@ -5742,25 +5766,45 @@ class Supervisor:
             self._control_hold_failed(tid, type(exc).__name__)
             return
         self._drain_offlock()
+        if worked:
+            self._control_hold_spend_entry(tid)
         if reconcile:
             self.reconcile_orphaned_tickets(scope_tids=[tid])
             _update_exit_record_action(
                 str(self._state_dir), tid, generation,
                 'reconcile-attempted')
 
+    def _control_hold_spend_entry(self, tid):
+        """After a resumed reap, decision or step and the off-lock drain
+        (the usual route of STEP_4/4_5/4_6/5_5 with a `flow_trigger`): when
+        it started a worker, a queue entry added while the job waited is
+        spent; dispatched later it would run the stored position again
+        (review of #1004, R2-1, R3-3). Decided after the drain, so the
+        off-lock route counts too."""
+        with self._state_lock:
+            if self._children.get(tid) is None:
+                return
+            if tid in {e['tid'] for e in
+                       _read_queue_entries(self._state_dir)}:
+                _remove_consumed_entries(self._state_dir, {tid})
+
     def _control_hold_run_locked(self, tid, job):
         """Act on a put-off decision or step. The job is taken out first,
         so a new hold found on the way puts off its own job; one that
         raises is put back (kept for the retry) and the error goes to the
-        caller."""
+        caller, unless a terminal decision was already finalized: that
+        job is done for good (review of #1004, round 3)."""
         self._control_hold_redrive.pop(tid, None)
+        self._control_hold_told.discard(tid)
+        finalized = []
         try:
             if job[0] == 'next':
                 (_how, decision, table, log_file, hb_log_file, env_file,
                  reason, counters, step_from) = job
                 self._act_on_next_step_locked(
                     tid, decision, table, log_file, hb_log_file, env_file,
-                    reason, counters, step_from=step_from)
+                    reason, counters, step_from=step_from,
+                    finalized=finalized)
             else:
                 _how, table, kw = job
                 self._dispatch_step_locked(
@@ -5768,15 +5812,15 @@ class Supervisor:
                     kw['hb_log_file'], kw['env_file'], kw['reason'],
                     step_from=kw['step_from'],
                     sequence_index=kw['sequence_index'])
-        except Exception:
-            self._control_hold_redrive.setdefault(tid, job)
-            raise
-        if (self._children.get(tid) is not None
-                and tid in {e['tid'] for e in
-                            _read_queue_entries(self._state_dir)}):
-            # As for a reap job (R2-1): the step runs, a queue entry added
-            # while the job waited is spent.
-            _remove_consumed_entries(self._state_dir, {tid})
+        except Exception as exc:
+            if not finalized:
+                self._control_hold_redrive.setdefault(tid, job)
+                raise
+            # The terminal decision was finalized before the error: a
+            # retry would finalize it again. Done for good.
+            print(f"fleetd[{os.getpid()}]: {tid}: finalized; what failed "
+                  f"after it ({type(exc).__name__}) is not tried again",
+                  file=sys.stderr)
         if tid not in self._control_hold_redrive:
             self._control_hold_tries.pop(tid, None)
             self._control_hold_retry_at.pop(tid, None)
@@ -5863,6 +5907,7 @@ class Supervisor:
             f'ticket.'))
 
     def _control_hold_drop_locked(self, tid):
+        self._control_hold_told.discard(tid)
         self._control_hold_tries.pop(tid, None)
         self._control_hold_retry_at.pop(tid, None)
         if self._control_hold_redrive.pop(tid, None) is not None:
@@ -7033,6 +7078,13 @@ class Supervisor:
                 job = self._log_hold_derive_locked(tid, queued)
                 if job is None:
                     return True
+            if tid in self._control_hold_redrive:
+                # A job a control hold put off is still to run: the ticket
+                # is busy with it, as with a live worker. The log hold's
+                # job is handed over by the control hold's rule (it
+                # replaces only a reconcile; review of #1004, round 3).
+                self._control_hold_defer_locked(tid, job)
+                return True
             ctl_held = self._control_held_locked(tid)
             if job[0] == 'reconcile' and ctl_held:
                 # Under a control hold too (slice 4c): the control hold
@@ -7863,7 +7915,7 @@ class Supervisor:
             # job's later run replay an older step's reap over a ticket
             # that moved on (review of #1004, R2-1). Flag off: no jobs.
             if tid in self._control_hold_redrive:
-                self._control_hold_say_once_locked(tid, 'put-off job')
+                self._control_hold_say_once_locked(tid, None)
                 continue
 
             # Skip entries whose ticket already reached a terminal state.
@@ -8781,13 +8833,17 @@ class Supervisor:
 
     def _act_on_next_step_locked(self, tid, decision, table, log_file,
                                  hb_log_file, env_file, reason, counters,
-                                 step_from=''):
+                                 step_from='', finalized=None):
         """Act on one `phase_dispatch.next_step` decision (task 10.1.9).
 
         `counters` is passed through unchanged, never re-derived: a
         synchronous bash-gate/retro-check decision writes no new
         loop-relevant log line of its own, so the caller's count — already
         current as of the phase that just finished — still is.
+
+        `finalized` (a list, a put-off decision's run only): True is
+        appended once `finalize_terminal` returned, so an error after it
+        does not keep the job for a second finalize.
         """
         # The decision was made from the log. When the log cannot be read
         # now, it may have been made from "no lines": act on nothing, and
@@ -8799,13 +8855,14 @@ class Supervisor:
         # The decision itself is put off and acted on when the pause ends
         # (review of #1004, R2-2: a reconcile in its place would spawn a
         # finished step again and never finalize a terminal one). A queued
-        # ticket keeps the reconcile: its queue entry takes it up. After a
-        # restart the job reads back as a reconcile.
+        # ticket keeps the decision too: its queue entry waits in the queue
+        # pass until the job has run (R2-1), and is spent when the job
+        # starts a worker (R3-1). After a restart the job reads back as a
+        # reconcile.
         ctl_held = self._control_held_locked(tid)
         if ctl_held:
             self._control_hold_say_once_locked(tid, ctl_held)
-            queued = {e['tid'] for e in _read_queue_entries(self._state_dir)}
-            if decision is None or tid in queued:
+            if decision is None:
                 self._control_hold_defer_locked(tid)
             else:
                 self._control_hold_defer_locked(tid, (
@@ -8819,6 +8876,8 @@ class Supervisor:
             _orchestration_mod.finalize_terminal(
                 table, tid, decision.exit_code, decision.gate_stop_code,
                 log_file, already_logged=decision.already_logged)
+            if finalized is not None:
+                finalized.append(True)
             self._facts_terminal(tid, decision.exit_code)
             self._control_hold_forget_spawn(tid)
             _notify_gate_stop(
@@ -10672,9 +10731,12 @@ class Supervisor:
             # nothing: the gate would be asked about an empty log.
             with self._state_lock:
                 log_held = (self._log_hold_reason_locked(tid)
-                            or self._control_held_locked(tid))
+                            or self._control_held_locked(tid)
+                            or tid in self._control_hold_redrive)
             if log_held:
-                # A control hold (slice 4c-C) releases nothing either.
+                # A control hold (slice 4c-C) releases nothing either, nor
+                # does a ticket whose put-off job is still to run: the job
+                # acts on the ticket first (review of #1004, round 3).
                 continue
             try:
                 decision = _gate_hold_mod.reconcile_hold(

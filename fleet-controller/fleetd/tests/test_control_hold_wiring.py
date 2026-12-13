@@ -992,3 +992,177 @@ class ReviewRound2(_Sup):
         with self.sup._state_lock:
             self.sup._control_hold_defer_locked(TID)
         self.assertEqual(self.sup._control_hold_redrive[TID][0], 'reap')
+
+
+class ReviewRound3(_Sup):
+    """Review of #1004, round 3: R3-1 (a queued ticket keeps its put-off
+    decision), R3-2 (a half start is the flag off), R3-3 (a queue entry
+    is spent after the off-lock drain) and the nits."""
+
+    spawns = ReviewRound2.spawns
+    terminals = ReviewRound2.terminals
+    _reap_under_a_hold = ReviewRound2._reap_under_a_hold
+    _fail_once = ReviewRound2._fail_once
+    _to_review = ReviewRound2._to_review
+    _review_reaped_with_a_hold_during_the_merge = (
+        ReviewRound2._review_reaped_with_a_hold_during_the_merge)
+
+    def _finalize_writes_the_outcome(self):
+        """As `pipeline-finalize.sh` does: a finished ticket's log ends in
+        its outcome line (the harness only records the call)."""
+        real = orchestration.finalize_terminal
+
+        def finalize(*a, **kw):
+            found = real(*a, **kw)
+            if a[2] == 0:
+                self.h.add('META|outcome|done|completed')
+            return found
+        return mock.patch.object(orchestration, 'finalize_terminal',
+                                 finalize)
+
+    def add_entry(self, reason='dispatched'):
+        """A queue entry, with no queue pass (as another process adds
+        one)."""
+        qfile = (self.h.state_dir
+                 / f'fleet-{sup_mod.FLEET_INSTANCE_ID}-spawn-queue.jsonl')
+        with open(qfile, 'a') as fh:
+            fh.write(json.dumps({'tid': TID, 'reason': reason,
+                                 'queued_at': ct.TS}) + '\n')
+
+    def consume(self):
+        with self.sup._state_lock:
+            self.sup._consume_queue_locked()
+        self.sup._drain_offlock()
+
+    def test_r3_1_a_queued_ticket_keeps_its_terminal_decision(self):
+        real_hold = self.hold
+
+        def hold_and_queue(*a, **kw):
+            if not self.queued():
+                self.add_entry()
+            return real_hold(*a, **kw)
+        with mock.patch.object(self, 'hold', hold_and_queue):
+            self._review_reaped_with_a_hold_during_the_merge(
+                sup_mod._phase_mod._terminal(0, '', 'pipeline complete'))
+        self.assertEqual(self.queued(), [TID])
+        self.assertEqual(self.sup._control_hold_redrive[TID][0], 'next')
+        spawns = self.spawns()
+        # The queue pass waits for the job while the pause lasts.
+        self.consume()
+        self.assertEqual(self.spawns(), spawns)
+        with self._finalize_writes_the_outcome():
+            self.pass_at(self.clock.now + PAUSE)
+            self.sup._drain_offlock()
+            self.consume()
+        self.assertEqual(len(self.terminals()), 1)
+        self.assertEqual(self.spawns(), spawns)
+        self.assertIsNone(self.child())
+        self.assertEqual(self.sup._control_hold_redrive, {})
+        self.pass_at(self.clock.now + PAUSE)
+        self.consume()
+        self.assertEqual(len(self.terminals()), 1)
+        self.assertEqual(self.spawns(), spawns)
+
+    def test_r3_1_a_finalized_decision_is_not_finalized_again(self):
+        self._review_reaped_with_a_hold_during_the_merge(
+            sup_mod._phase_mod._terminal(0, '', 'pipeline complete'))
+        with mock.patch.object(sup_mod, '_notify_gate_stop',
+                               side_effect=OSError('boom')), \
+                mock.patch('sys.stderr'):
+            self.pass_at(self.clock.now + PAUSE)
+        self.assertEqual(len(self.terminals()), 1)
+        self.assertEqual(self.sup._control_hold_redrive, {})
+        for _ in range(3):
+            self.pass_at(self.clock.now + PAUSE)
+        self.assertEqual(len(self.terminals()), 1)
+
+    def test_r3_2_a_half_start_is_the_flag_off(self):
+        _run(self.h, self.script[:1])           # seed
+        with self.sup._state_lock:
+            self.sup._control_hold_defer_locked(TID)
+        # A new process: the hold file has the job; a later start step
+        # fails.
+        self.sup.control_facts_stop()
+        self.sup._facts = None
+        self.sup._control_holds = None
+        self.sup._control_hold_redrive = {}
+        with mock.patch.object(self.sup, '_facts_start_tickets',
+                               side_effect=OSError('boom')), \
+                mock.patch('sys.stderr'):
+            self.assertIsNone(self.sup.control_facts_start(threaded=False))
+        self.h.rec = None
+        self.assertIsNone(self.sup._control_holds)
+        self.assertEqual(self.sup._control_hold_redrive, {})
+        # The queue pass dispatches the ticket.
+        self.h.queue()
+        self.assertIsNotNone(self.child())
+        self.assertEqual(self.queued(), [])
+
+    def test_r3_3_an_entry_is_spent_after_the_off_lock_drain(self):
+        _run(self.h, self.script[:5])           # implement (STEP_4) running
+        self.assertEqual(self.child()['step_id'], 'STEP_4')
+        self.hold()
+        self.h.worker(ct.IMPLEMENT, 'PASS')
+        self.assertIsNone(self.child())
+        self.assertEqual(self.sup._control_hold_redrive[TID][0], 'reap')
+        self.add_entry()
+        # The replayed reap reads the worker's result again (the harness
+        # writes it from `verdict`).
+        self.h.verdict = 'PASS'
+        before = self.spawns()
+        offlock = []
+        real = self.sup._run_offlock_job
+
+        def run(job):
+            offlock.append(job['tid'])
+            # The worker is not started yet: the entry is still there.
+            self.assertIsNone(self.child())
+            return real(job)
+        with mock.patch.object(self.sup, '_run_offlock_job', run):
+            self.pass_at(self.clock.now + PAUSE)
+        self.assertEqual(offlock, [TID])
+        self.assertIsNotNone(self.child())
+        nxt = self.child()['step_id']
+        self.assertEqual(self.spawns(), before + [nxt])
+        self.assertEqual(self.queued(), [])
+        self.consume()
+        self.assertEqual(self.spawns(), before + [nxt])
+
+    def test_the_job_wait_line_is_not_a_control_hold_and_is_said_again(self):
+        self._reap_under_a_hold()
+        self._fail_once()
+        self.sup._control_hold_told.discard(TID)
+        self.add_entry()
+        with mock.patch('builtins.print') as out:
+            self.consume()
+        said = ' '.join(str(c.args[0]) for c in out.call_args_list)
+        self.assertIn('a job a control hold put off is still to run', said)
+        self.assertNotIn('control hold (', said)
+        # The job runs: the next deferring line is said again.
+        self.pass_at(self.clock.now + 1)
+        self.assertNotIn(TID, self.sup._control_hold_told)
+
+    def test_a_ticket_with_a_job_is_busy_for_the_hold_reconcile(self):
+        self._reap_under_a_hold()
+        self._fail_once()
+        probed = []
+        with mock.patch.object(sup_mod, '_store_held_tickets',
+                               return_value=[{'tid': TID, 'hold_id': 1}]), \
+                mock.patch.object(sup_mod._gate_hold_mod, 'reconcile_hold',
+                                  side_effect=lambda *a, **k:
+                                  probed.append(a) or None):
+            self.sup._hold_reconcile_pass()
+        self.assertEqual(probed, [])
+
+    def test_a_ticket_with_a_job_is_busy_for_the_log_hold_resume(self):
+        self._reap_under_a_hold()
+        self._fail_once()
+        job = self.sup._control_hold_redrive[TID]
+        before = self.spawns()
+        with self.sup._state_lock:
+            self.sup._log_hold_redrive[TID] = ('reconcile',)
+        with mock.patch.object(self.sup, 'reconcile_orphaned_tickets') as rc:
+            self.assertTrue(self.sup._log_hold_resume_once(TID))
+        rc.assert_not_called()
+        self.assertEqual(self.spawns(), before)
+        self.assertEqual(self.sup._control_hold_redrive[TID], job)

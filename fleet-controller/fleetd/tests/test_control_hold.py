@@ -721,3 +721,36 @@ class Health(_Base):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class ReviewRound3(_Base):
+    """Review of #1004, round 3: `_fit` sizes a stored key with its
+    separator and measures the state before it drops a spawn position."""
+
+    def test_trimming_keys_that_is_enough_keeps_the_spawn_rows(self):
+        self.holds.record(TID, ch.PR_UNKNOWN, ch.evidence_pr('o/r', 1, 'h'),
+                          mode='auto')
+        row = self.holds._tickets[TID]
+        row['keys'] += [f'{ch.MODE_LOOSENED}:{j:064x}' for j in range(2000)]
+        for t in range(20):
+            self.holds.note_spawn(f'WIL-{t}', 1, 10, step='STEP_4',
+                                  now=T0)
+        self.holds._dirty = True
+        full = len(json.dumps(self.holds._payload(), sort_keys=True))
+        own = f"{row['pause']['code']}:{row['pause']['key']}"
+        bare = dict(row, keys=[own])
+        self.holds._tickets[TID] = bare
+        without = len(json.dumps(self.holds._payload(), sort_keys=True))
+        self.holds._tickets[TID] = row
+        # Too large by 99 % of what the stored keys take: trimming keys
+        # alone is enough.
+        limit = without + (full - without) // 100 + 1
+        with mock.patch.object(ch, 'STATE_LIMIT', limit + 1), \
+                mock.patch('sys.stderr'):
+            self.assertTrue(self.holds.save())
+        self.assertLessEqual(os.path.getsize(self.path), limit + 1)
+        self.assertEqual(len(self.holds._spawns), 20)
+        self.assertEqual(self.holds.write_refused, 0)
+        again = self.make()
+        self.assertTrue(again.is_held(TID))
+        self.assertIn(own, again._tickets[TID]['keys'])

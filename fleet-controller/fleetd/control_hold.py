@@ -50,8 +50,8 @@ job are written at once, every other change at the next `run_pass` (once a
 cycle), never as a full dump per record. A state that does not fit
 `STATE_LIMIT` is trimmed (`_fit`): idle tickets first, then the stored keys
 of paused tickets (never a pause; counted, `keys_trimmed`), then spawn
-positions, then put-off jobs; a state that still does not fit is not
-written, and the previous file stays (review of #1004, R2-3). The file also
+positions; put-off jobs are never trimmed. A state that still does not
+fit is not written, and the previous file stays (review of #1004, R2-3). The file also
 keeps the jobs a reap under a hold put off (`save_deferred`/`load_deferred`,
 the rules of `log_hold`), and per ticket the log line count of its last
 phase worker's spawn, with the spawn time, step and sub-step
@@ -510,8 +510,10 @@ class ControlHolds:
 
         The put-off jobs are never trimmed (at most `DEFERRED_MAX_JOBS`,
         a few hundred bytes each). Each item is sized once, from its own
-        JSON, and the state is dumped once more to confirm (review of
-        #1004, A1: never a whole-state dump per dropped item)."""
+        JSON; the state is dumped again after steps 1 and 2 (so an estimate
+        never costs a spawn position; review of #1004, round 3), and once
+        more only when spawn positions were dropped (A1: never a
+        whole-state dump per dropped item; at most three in all)."""
         limit = STATE_LIMIT - 1     # the newline written after the text
         excess = len(text.encode()) - limit
         if excess <= 0:
@@ -537,6 +539,10 @@ class ControlHolds:
                 excess, count = self._trim_keys(self._tickets[tid], excess)
                 trimmed += count
             self.keys_trimmed += trimmed
+        # The estimates above are per item: measure before a spawn position
+        # goes (and keep the text when none has to).
+        text = json.dumps(self._payload(), sort_keys=True)
+        excess = len(text.encode()) - limit
         spawns = 0
         if excess > 0:
             for tid in sorted(self._spawns,
@@ -552,7 +558,8 @@ class ControlHolds:
                   f'keys of {dropped} idle ticket(s), {trimmed} stored '
                   f'key(s) of paused tickets and {spawns} spawn '
                   f'position(s)', file=sys.stderr)
-        text = json.dumps(self._payload(), sort_keys=True)
+        if spawns:
+            text = json.dumps(self._payload(), sort_keys=True)
         if len(text.encode()) > limit:
             self.write_refused += 1
             _say(('write-refused',),
@@ -565,14 +572,14 @@ class ControlHolds:
     def _trim_keys(row, excess):
         """Trim a paused ticket's stored keys (oldest first, never the
         pause's own key) and summary hashes until `excess` bytes are gone.
-        Each item counts its JSON string only (no separator), so at least
-        `excess` bytes go. Returns `(excess left, keys trimmed)`."""
+        Each item counts its JSON string and its `, ` separator (`len + 4`
+        for an ASCII key; the caller measures the state again after). Returns `(excess left, keys trimmed)`."""
         pause = row['pause']
         own = f"{pause['code']}:{pause['key']}"
         kept, count = [], 0
         for item in row['keys']:
             if excess > 0 and item != own:
-                excess -= len(item) + 2
+                excess -= len(item) + 4
                 count += 1
             else:
                 kept.append(item)
@@ -580,7 +587,7 @@ class ControlHolds:
         for code in sorted(row['over']):
             hashes = row['over'][code]['keys']
             while hashes and excess > 0:
-                excess -= len(hashes.pop(0)) + 2
+                excess -= len(hashes.pop(0)) + 4
         return excess, count
 
     def save(self):

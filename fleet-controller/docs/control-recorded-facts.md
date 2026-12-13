@@ -1023,8 +1023,8 @@ checks them at five points:
    record's action is `control-held: <code>` (not `held:`, so the log hold
    never takes it as its own);
 3. `_act_on_next_step_locked`: the decision is put off as it is, and
-   acted on when the pause ends (a queued ticket puts off a reconcile:
-   its queue entry takes it up);
+   acted on when the pause ends, also for a queued ticket (its queue
+   entry waits for the job; review of #1004, R3-1);
 4. `_dispatch_step_locked`, right after the release step (the release
    step runs the bracket checks, so a contradiction found there stops the
    very next spawn); the step is put off as it is (a queued ticket keeps
@@ -1050,7 +1050,12 @@ is taken up on its own, so one that raises does not stop the others.
 - While a ticket has a job, its queue entry waits in the queue pass: a
   queue dispatch before the job ran would let the job later replay an
   older step over a ticket that moved on. When the job then starts a
-  worker, a queue entry added meanwhile is spent.
+  worker, a queue entry added meanwhile is spent; this is decided after
+  the off-lock drain, so a step reached through an off-lock item (a
+  `flow_trigger`, the merge) counts too (R3-3). The hold reconcile pass
+  and the log hold's resume treat a ticket with a job as busy: the
+  first skips its row, the second hands its own job to the control hold
+  (which keeps its job unless that is a reconcile).
 - An in-process reap runs its terminal check and next step. Its bracket
   check ran at the reap and is not run again, also when the job goes to
   the log hold first. A reap job is dropped (exit record `skipped: stale
@@ -1060,8 +1065,15 @@ is taken up on its own, so one that raises does not stop the others.
 - A put-off decision is acted on as the reap that made it would have: a
   terminal decision runs `finalize_terminal` and the terminal fact once,
   a hold decision creates its hold row, an advance dispatches its step. A
-  put-off step is dispatched. Both are kept in memory; the hold file keeps
-  them as reconcile jobs, which is what they are after a restart.
+  put-off step is dispatched. A terminal decision finalized once is not
+  kept for a retry when what follows it raises. Both are kept in memory;
+  the hold file keeps them as reconcile jobs, which is what they are
+  after a restart. So after a restart a put-off terminal decision reads
+  back as a reconcile: the ticket is queued at its stored position (the
+  step whose reap made the decision) and that step runs again; its next
+  reap makes the terminal decision again. A put-off retry of a failed
+  step likewise runs the failed step again. This is a known limit: the
+  file keeps no decision.
 - A reap read back from the file after a restart only notices; no phase
   advance from a stored job (the log hold's rule).
 - A reconcile job, and the reconcile of a replay, queue the ticket
@@ -1130,6 +1142,11 @@ is taken up on its own, so one that raises does not stop the others.
 - A worker can write the spawn positions in the hold file (where the file
   is in a directory it can write): an unwatched bracket's note then covers
   other lines. It is a note's scope, not a decision.
+- A worker can write valid-looking pauses and spawn rows (with an `at` up
+  to a minute ahead) into the hold file. The load ranks those first and
+  the trimming drops older rows before them, so they can push real
+  pauses and spawn positions out: the same as deleting them, which a
+  worker can do anyway.
 
 **A person's run on a ticket fleetd runs.** A person's `/ticket-auto`,
 `/ticket-appraise` or other pipeline skill on a ticket that fleetd is
