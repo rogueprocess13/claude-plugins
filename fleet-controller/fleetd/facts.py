@@ -124,7 +124,10 @@ UNWATCHED_WHY = ('adopted', 'not-spawned-here', 'no-offset',
 # Why a bracket's log no longer matched its spawn (`log-rewritten`).
 REWRITTEN_WHY = ('mismatch', 'shorter', 'refused')
 # Where a looser class was seen (`class-loosen-seen`).
-LOOSEN_WHERE = ('spawn', 'appraise-reap', 'unwatched-reap', 'spawn-looser')
+# `spawn-unknown` (review of #1004): a watched reap whose class at the
+# spawn could not be read, so "first seen at this bracket" cannot be told.
+LOOSEN_WHERE = ('spawn', 'appraise-reap', 'unwatched-reap', 'spawn-looser',
+                'spawn-unknown')
 EVIDENCE_FIELDS_MAX = 8           # fields of one evidence tuple
 EVIDENCE_FIELD_LIMIT = 256        # characters of one evidence field
 NOTE_KEYS_MAX = 100               # keys listed in one note
@@ -1279,6 +1282,11 @@ def contradiction_ext_ok(ext):
                  and len(ext['mode']) <= 32))
 
 
+def _class_contradiction(ext):
+    """A well-formed `fact-contradiction` note of code `CLASS_LOOSENED`."""
+    return contradiction_ext_ok(ext) and ext['code'] == 'CLASS_LOOSENED'
+
+
 def contradiction_summary_ext_ok(ext):
     """A `fact-contradiction-summary` note (slice 4c): the keys of one code
     past the hourly budget, counted (`control_hold.run_pass`)."""
@@ -1723,6 +1731,10 @@ class FactsIndex:
                     self.apply_loosen_seen(ext)
                 else:
                     self.skipped += 1
+            elif topic == TOPIC_CONTRADICTION and _class_contradiction(ext):
+                # A CLASS_LOOSENED value counts as seen in its epoch too
+                # (review of #1004): no later `class-loosen-seen` for it.
+                self.apply_loosen_seen(ext)
             elif topic in NOTE_CHECKS:
                 # Slice 4c: recorded for the operator (health, the record);
                 # nothing is rebuilt from them.
@@ -2293,7 +2305,7 @@ class Recorder:
         return out
 
     def pr_contradiction(self, tid, repo, number, head, epoch=None,
-                         generation=None, step=''):
+                         generation=None, step='', detail=''):
         """Slice 4c-C: one pull request whose control-side read shows a
         head (or base) that is not the ticket's: `PR_UNKNOWN` for the
         control hold. Queued for the main thread
@@ -2301,7 +2313,8 @@ class Recorder:
         is used there only. `epoch` None: the ticket's current epoch. At
         most PR_CONTRADICTIONS_MAX wait; more are counted and dropped (the
         merge block does not depend on them: the pair is settled or the
-        live read refuses it)."""
+        live read refuses it). `detail` 'base': the base, not the head, is
+        not the ticket's (the notice says so)."""
         with self._lock:
             if epoch is None:
                 facts = self.index.tickets.get(tid)
@@ -2314,7 +2327,8 @@ class Recorder:
                 'head': str(head or ''), 'epoch': epoch,
                 'generation': generation if _int_ok(generation) else None,
                 'step': step if isinstance(step, str)
-                and _POSITION.match(step) else ''})
+                and _POSITION.match(step) else '',
+                'detail': 'base' if detail == 'base' else ''})
 
     def take_pr_contradictions(self):
         """The `PR_UNKNOWN` pull requests waiting for the control hold."""
@@ -3374,6 +3388,9 @@ class Recorder:
                     index.apply_terminal(ext)
                 elif (job.data.get('topic') == TOPIC_CLASS_LOOSEN_SEEN
                       and class_loosen_seen_ext_ok(ext)):
+                    index.apply_loosen_seen(ext)
+                elif (job.data.get('topic') == TOPIC_CONTRADICTION
+                      and _class_contradiction(ext)):
                     index.apply_loosen_seen(ext)
                 elif (job.data.get('topic') == TOPIC_APPROVAL_BASELINE
                       and approval_baseline_ext_ok(ext)):

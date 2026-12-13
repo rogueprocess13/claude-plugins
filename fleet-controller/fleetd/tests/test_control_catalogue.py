@@ -354,6 +354,13 @@ class Holds(tw._Sup):
         again = hm.ControlHolds(str(self.h.state_dir), now=self.clock,
                                 pause=tw.PAUSE)
         self.assertTrue(again.is_held(STID))
+        # And the hold still decides: the log gone, a queue entry of the
+        # ticket is not dispatched (review of #1004: the hold is never
+        # read from the log).
+        self.h.log.unlink()
+        self.h.queue()
+        self.assertIsNone(self.sup._children.get(STID))
+        self.assertEqual(self.queued(), [STID])
 
     def test_each_code_clears_with_no_person(self):
         cases = [

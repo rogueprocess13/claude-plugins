@@ -455,7 +455,10 @@ class Unwatched(_Sup):
                           if 'unwatched' in t.lower()], [])
         return ext
 
-    def test_f16_an_adopted_worker(self):
+    def test_f16_an_adopted_worker_with_no_known_spawn_position(self):
+        # Review of #1004, A6/D3: with no spawn position the lines may be
+        # anyone's from any time (fleetd's own gate lines included): they
+        # are counted and listed by no key.
         self.control()
         self.h.add('GATE|gate|done|x', 'GATE|reapprove|done|',
                    'META|autonomy|info|auto')
@@ -463,8 +466,39 @@ class Unwatched(_Sup):
         self.settle()
         ext = self._unwatched('adopted')
         self.assertEqual(ext['count'], 3)
-        self.assertEqual({k['code'] for k in ext['keys']},
-                         {hm.GATE_LINE_FORGED, hm.MODE_LOOSENED})
+        self.assertEqual(ext['keys'], [])
+
+    def test_a6_an_adopted_worker_is_read_from_its_spawn_position(self):
+        # The hold file kept the offset of the worker's spawn: only the
+        # lines after it are listed, not fleetd's own gate line before it.
+        self.control()
+        self.h.add('GATE|gate|done|fleetd own entry gate')
+        self.spawn()
+        self.h.add('GATE|reapprove|done|', 'META|autonomy|info|auto')
+        # A restart: this process has no bracket, the hold file the offset.
+        self.sup._facts_brackets.clear()
+        self.sup._control_holds = hm.ControlHolds(str(self.h.state_dir))
+        self.reap(step='STEP_4', adopted=True)
+        self.settle()
+        ext = self._unwatched('adopted')
+        self.assertEqual(ext['count'], 2)
+        self.assertEqual(
+            sorted(k['key'] for k in ext['keys']),
+            sorted([hm.key_of(hm.evidence_gate('x|GATE|reapprove|done|',
+                                               'STEP_4')),
+                    hm.key_of(hm.evidence_mode('auto'))]))
+
+    def test_a6_a_replay_after_a_restart_is_read_from_the_spawn(self):
+        self.control()
+        self.h.add('GATE|gate|done|fleetd own entry gate')
+        self.spawn()
+        self.h.add('IMPLEMENT|implement|done|ok')
+        self.sup._facts_brackets.clear()
+        with self.sup._state_lock:
+            self.sup._replay_held_reap_locked(
+                TID, {'generation': self.gen}, 0, 'exit', advance=False)
+        self.settle()
+        self.assertEqual(self.notes('unwatched-lines'), [])
 
     def test_restored_or_exit_record_reap_after_a_restart(self):
         # No bracket in this process: a restored worker, or the replay of
@@ -654,6 +688,121 @@ class ClassRule(_Sup):
         self.settle()
         self.assertEqual(len(self.notes(hm.TOPIC_NOTE)), 1)
         self.assertEqual(self.sup._facts_bracket_pending, [])
+
+
+class ReviewRound1(_Sup):
+    """Review of #1004, round 1: D2 (only the class half waits for a good
+    ledger read), one ticket's release runs only its own waiting class
+    checks, and the class nits."""
+
+    def failed_release(self, tid=TID):
+        real = self.rec.release
+
+        def failed(t=None):
+            real(t)
+            self.rec.release_read_ok = False
+        with mock.patch.object(self.rec, 'release', failed):
+            self.sup._facts_release(tid)
+        self.h.drain()
+
+    def test_d2_gate_and_mode_findings_do_not_wait_for_the_ledger(self):
+        self.control(mode='semi-auto')
+        self.spawn('STEP_4')
+        self.notes_class('simple')
+        self.h.add('GATE|gate|done|forged', 'META|autonomy|info|auto')
+        self.reap('STEP_4')
+        self.failed_release()
+        self.assertEqual(sorted(n['ext']['code']
+                                for n in self.notes(hm.TOPIC_NOTE)),
+                         [hm.GATE_LINE_FORGED, hm.MODE_LOOSENED])
+        self.assertTrue(self.held())
+        # The class half waits (the spawn's check and the reap's).
+        self.assertEqual(len(self.sup._facts_bracket_pending), 2)
+        self.settle()
+        codes = [n['ext']['code'] for n in self.notes(hm.TOPIC_NOTE)]
+        self.assertEqual(codes.count(hm.CLASS_LOOSENED), 1)
+        self.assertEqual(codes.count(hm.GATE_LINE_FORGED), 1)
+        self.assertEqual(self.sup._facts_bracket_pending, [])
+
+    def test_d2_with_no_control_mode_the_lines_wait_too(self):
+        self.spawn('STEP_4')
+        self.h.add('GATE|gate|done|forged')
+        self.reap('STEP_4')
+        with self.rec._lock:
+            self.rec.index.ticket(TID).mode = None
+        self.failed_release()
+        self.assertEqual(self.notes(hm.TOPIC_NOTE), [])
+        self.assertEqual(len(self.sup._facts_bracket_pending), 2)
+
+    def _other(self, tid='OTH-1'):
+        self.sup._facts_bracket_queue({
+            'kind': 'spawn', 'tid': tid, 'generation': 1, 'step': 'STEP_4',
+            'notes_class': 'simple'})
+
+    def test_another_tickets_check_waits_while_its_worker_runs(self):
+        self.control()
+        self._other()
+        with mock.patch.object(self.sup, '_facts_worker_running',
+                               lambda t: t == 'OTH-1'), \
+                mock.patch.object(self.rec, 'release',
+                                  wraps=self.rec.release) as release:
+            self.sup._facts_release(TID)
+        self.assertEqual([c.args for c in release.call_args_list], [(TID,)])
+        self.assertEqual([i['tid'] for i in self.sup._facts_bracket_pending],
+                         ['OTH-1'])
+
+    def test_another_tickets_check_gets_its_own_release_first(self):
+        self.control()
+        self._other()
+        with mock.patch.object(self.rec, 'release',
+                               wraps=self.rec.release) as release:
+            self.sup._facts_release(TID)
+        self.assertEqual([c.args for c in release.call_args_list],
+                         [(TID,), ('OTH-1',)])
+        self.assertEqual(self.sup._facts_bracket_pending, [])
+
+    def test_class_loosened_marks_the_value_seen_for_the_epoch(self):
+        self.control(mode='semi-auto')
+        self.spawn('STEP_4')
+        self.notes_class('simple')
+        self.reap('STEP_4')
+        self.settle()
+        self.assertEqual([n['ext']['code'] for n in self.notes(
+            hm.TOPIC_NOTE)], [hm.CLASS_LOOSENED])
+        self.notices()
+        # The next spawn still reads `simple`: no class-loosen-seen.
+        self.spawn('STEP_4_5', gen=6)
+        self.settle()
+        self.assertEqual(self.notes('class-loosen-seen'), [])
+        self.assertEqual([t for t in self.notices()
+                          if 'looser than the complex' in t], [])
+
+    def test_class_loosened_is_marked_seen_again_after_a_restart(self):
+        self.control(mode='semi-auto')
+        self.spawn('STEP_4')
+        self.notes_class('simple')
+        self.reap('STEP_4')
+        self.settle()
+        # The index a restart builds from the ledger: the CLASS_LOOSENED
+        # note marks the value seen, as a class-loosen-seen note does.
+        key = hm.key_of(hm.evidence_class('simple'))
+        index = fm.FactsIndex()
+        for record in self.h.records():
+            index.add(record)
+        self.assertIn(key, index.ticket(TID).loosen_seen)
+
+    def test_an_unread_class_at_the_spawn_is_seen_not_a_contradiction(self):
+        self.control(mode='semi-auto')
+        (self.h.ticket_dir / 'notes.md').unlink(missing_ok=True)
+        bracket = self.spawn('STEP_4')
+        self.assertEqual(bracket['class'], '')
+        self.notes_class('simple')
+        self.reap('STEP_4')
+        self.settle()
+        self.assertEqual(self.notes(hm.TOPIC_NOTE), [])
+        self.assertFalse(self.held())
+        self.assertEqual([n['ext']['where'] for n in self.notes(
+            'class-loosen-seen')], ['spawn-unknown'])
 
 
 class EndToEnd(unittest.TestCase):

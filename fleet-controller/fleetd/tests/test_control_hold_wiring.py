@@ -302,6 +302,13 @@ class Pause(_Sup):
         summaries = self.notes(hm.TOPIC_SUMMARY)
         self.assertEqual([(s['ext']['code'], s['ext']['count'])
                           for s in summaries], [(hm.PR_UNKNOWN, 1)])
+        # Five pauses, one bound: the ticket goes on by itself after it
+        # (review of #1004: F8 did not show that it proceeds).
+        self.pass_at(self.clock.now + 2 * PAUSE)
+        self.assertFalse(self.holds.is_held(TID))
+        _run(self.h, self.script[:1])
+        self.h.queue()
+        self.assertIsNotNone(self.child())
 
 
 class Health(_Sup):
@@ -341,6 +348,358 @@ class FlagOff(unittest.TestCase):
             self.assertNotIn('control_facts', h.sup._health_state)
             self.assertFalse(os.path.exists(
                 hm.state_path(str(h.state_dir))))
+
+
+# ── review of #1004, round 1 ────────────────────────────────────────────────
+
+
+class ReapOwnBracket(_Sup):
+    """A2/D1: a contradiction in the reaped worker's own bracket holds that
+    reap: no next step, no post-dispatch item (the merge), no terminal."""
+
+    def _to_review(self):
+        _run(self.h, self.script[:8])
+        self.assertEqual(self.child()['step_id'], 'STEP_4_6')
+
+    def merges(self):
+        return [e for e in self.h.events if 'auto_merge' in e]
+
+    def test_a2_a_forged_line_in_step_4_6_holds_the_reap_and_its_merge(self):
+        self._to_review()
+        gen = self.child()['generation']
+        merges = len(self.merges())
+        self.h.worker(('GATE|gate|done|forged',), 'PASS')
+        self.assertIsNone(self.child())
+        self.assertTrue(self.holds.is_held(TID))
+        job = self.sup._control_hold_redrive.get(TID)
+        self.assertEqual(job[0], 'reap')
+        self.assertTrue(job[1][sup_mod.BRACKET_DONE])
+        self.assertEqual(len(self.merges()), merges)
+        record = sup_mod._log_hold_mod.latest_exit_record(
+            self.h.state_dir, TID, gen)
+        self.assertEqual(record['action'],
+                         'control-held: GATE_LINE_FORGED')
+        # The pause ends: the reap's step and its merge run once (the
+        # harness's post-spawn writes the review's verdict then).
+        self.h.verdict = 'PASS'
+        self.pass_at(self.clock.now + PAUSE)
+        self.sup._drain_offlock()
+        self.assertEqual(len(self.merges()), merges + 1)
+        self.assertEqual(self.sup._control_hold_redrive, {})
+        self.assertEqual(self.notes('unwatched-lines'), [])
+
+
+class ReconcileJob(_Sup):
+    """A2: the reconcile job of an ended pause queues the ticket directly;
+    no restart of `FLEET_MAX_RESTARTS` is spent."""
+
+    def _defer(self, value='auto'):
+        self.hold(value=value, mode='manual')
+        with self.sup._state_lock:
+            self.sup._act_on_next_step_locked(
+                TID, None, None, str(self.h.log), '', '', 'test', {})
+        self.assertEqual(self.sup._control_hold_redrive,
+                         {TID: ('reconcile',)})
+
+    def test_two_pauses_queue_twice_and_spend_no_restart(self):
+        _run(self.h, self.script[:1])
+        with mock.patch.object(self.sup,
+                               'reconcile_orphaned_tickets') as rec:
+            for value in ('auto', 'semi-auto'):
+                self._defer(value)
+                self.pass_at(self.clock.now + PAUSE)
+                self.assertEqual(self.queued(), [TID])
+                self.assertEqual(self.sup._control_hold_redrive, {})
+                entry = next(sup_mod._read_queue_entries(self.h.state_dir))
+                self.assertEqual(entry['reason'], 'control-hold-resume')
+                sup_mod._remove_consumed_entries(self.h.state_dir, {TID})
+            self.assertFalse(rec.called)
+        self.assertNotIn('fleet-restart', self.h.log.read_text())
+
+    def test_a_gate_stopped_log_goes_to_the_reconcile(self):
+        _run(self.h, self.script[:1])
+        self._defer()
+        self.h.add('META|gate-stop|fail|EXEC_NO_ARTIFACT')
+        with mock.patch.object(self.sup,
+                               'reconcile_orphaned_tickets') as rec:
+            self.pass_at(self.clock.now + PAUSE)
+        rec.assert_called_once_with(scope_tids=[TID])
+        self.assertEqual(self.queued(), [])
+
+    def test_a_stopped_ticket_is_left_alone(self):
+        _run(self.h, self.script[:1])
+        self._defer()
+        with mock.patch.object(sup_mod, '_collect_stop_pinned_tids',
+                               return_value={TID}), \
+                mock.patch.object(self.sup,
+                                  'reconcile_orphaned_tickets') as rec:
+            self.pass_at(self.clock.now + PAUSE)
+        self.assertFalse(rec.called)
+        self.assertEqual(self.queued(), [])
+        self.assertEqual(self.sup._control_hold_redrive, {})
+
+
+class Liveness(_Sup):
+    """A3, A4, C4: put-off jobs are taken up whenever their ticket is not
+    paused, each on its own, and a failing one is kept."""
+
+    def test_a3_a_job_of_a_ticket_not_paused_is_taken_up(self):
+        # A restart between the hold file's save and the resume: the job
+        # is read back, the ticket has no pause.
+        _run(self.h, self.script[:1])
+        with self.sup._state_lock:
+            self.sup._control_hold_defer_locked(TID)
+        self.assertFalse(self.holds.is_held(TID))
+        self.pass_at(self.clock.now + 1)
+        self.assertEqual(self.queued(), [TID])
+        self.assertEqual(self.sup._control_hold_redrive, {})
+
+    def test_a3_one_failing_resume_does_not_stop_the_others(self):
+        _run(self.h, self.script[:1])
+        with self.sup._state_lock:
+            self.sup._control_hold_redrive['AAA-1'] = ('reconcile',)
+            self.sup._control_hold_defer_locked(TID)
+        real = self.sup._control_hold_requeue_locked
+
+        def requeue(tid):
+            if tid == 'AAA-1':
+                raise OSError('boom')
+            return real(tid)
+        with mock.patch.object(self.sup, '_control_hold_requeue_locked',
+                               requeue):
+            self.pass_at(self.clock.now + 1)
+        self.assertEqual(self.queued(), [TID])
+        self.assertEqual(self.sup._control_hold_redrive,
+                         {'AAA-1': ('reconcile',)})
+        self.assertEqual(self.sup._control_hold_tries, {'AAA-1': 1})
+
+    def test_a4_a_job_that_keeps_failing_is_kept_with_a_slow_retry(self):
+        _run(self.h, self.script[:1])
+        with self.sup._state_lock:
+            self.sup._control_hold_defer_locked(TID)
+        tried = []
+
+        def requeue(tid):
+            tried.append(tid)
+            raise OSError('boom')
+        with mock.patch.object(self.sup, '_control_hold_requeue_locked',
+                               requeue), \
+                mock.patch.object(self.sup, '_notify_control') as notify:
+            for _ in range(self.sup.CONTROL_HOLD_RESUME_TRIES):
+                self.pass_at(self.clock.now + 1)
+            self.assertEqual(len(tried), 3)
+            self.assertEqual(notify.call_count, 1)
+            self.assertIn(TID, self.sup._control_hold_redrive)
+            self.assertIn(TID, self.sup._control_hold_retry_at)
+            self.sup._facts_health()
+            block = self.sup._health_state['control_facts']['holds']
+            self.assertEqual(block['resume_failed'], [TID])
+            # Not again before the slow retry is due.
+            self.pass_at(self.clock.now + 60)
+            self.assertEqual(len(tried), 3)
+            self.pass_at(self.clock.now
+                         + sup_mod._log_hold_mod.REPLAY_RETRY_SECS)
+            self.assertEqual(len(tried), 4)
+            self.assertEqual(notify.call_count, 1)
+        # It works again: done, and the retry is cleared.
+        self.pass_at(self.clock.now
+                     + sup_mod._log_hold_mod.REPLAY_RETRY_SECS)
+        self.assertEqual(self.sup._control_hold_redrive, {})
+        self.assertEqual(self.sup._control_hold_retry_at, {})
+        self.assertEqual(self.queued(), [TID])
+
+    def test_c4_a_job_of_a_ticket_with_a_live_worker_is_dropped(self):
+        _run(self.h, self.script[:4])
+        pid = self.child()['pid']
+        with self.sup._state_lock:
+            self.sup._control_hold_defer_locked(TID)
+        self.pass_at(self.clock.now + 1)
+        self.assertEqual(self.sup._control_hold_redrive, {})
+        self.assertEqual(self.child()['pid'], pid)
+        self.assertEqual(self.queued(), [])
+
+    def test_c4_a_replay_after_a_restart_reconciles_and_never_advances(self):
+        _run(self.h, self.script[:4])
+        gen = self.child()['generation']
+        self.hold()
+        self.h.worker(ct.EXEC, 'PASS')
+        self.sup._control_holds = hm.ControlHolds(
+            str(self.h.state_dir), now=self.clock, pause=PAUSE)
+        self.holds = self.sup._control_holds
+        self.sup._control_hold_redrive = {}
+        self.sup._control_hold_load_deferred()
+        self.assertEqual(self.sup._control_hold_redrive[TID][0], 'replay')
+        with mock.patch.object(self.sup,
+                               'reconcile_orphaned_tickets') as rec:
+            self.pass_at(self.clock.now + PAUSE)
+        rec.assert_called_once_with(scope_tids=[TID])
+        self.assertIsNone(self.child())
+        record = sup_mod._log_hold_mod.latest_exit_record(
+            self.h.state_dir, TID, gen)
+        self.assertEqual(record['action'], 'reconcile-attempted')
+
+
+class LogHoldHandOff(_Sup):
+    """C2, and the log hold's replay under a control hold."""
+
+    def _to_implement(self):
+        _run(self.h, self.script[:5])
+        self.assertEqual(self.child()['step_id'], 'STEP_4')
+
+    def test_c2_a_job_handed_to_the_log_hold_is_not_checked_again(self):
+        self._to_implement()
+        self.h.worker(('GATE|gate|done|forged',) + ct.IMPLEMENT, 'PASS')
+        self.assertEqual(self.sup._control_hold_redrive[TID][0], 'reap')
+        self.h.drain()
+        self.assertEqual(len(self.notes(hm.TOPIC_NOTE)), 1)
+        # The log is unreadable when the pause ends: the log hold takes
+        # the job over.
+        with mock.patch.object(self.sup, '_log_hold_reason_locked',
+                               return_value='refused'):
+            self.pass_at(self.clock.now + PAUSE)
+        self.assertEqual(self.sup._control_hold_redrive, {})
+        self.assertEqual(self.sup._log_hold_redrive[TID][0], 'reap')
+        # The log is back: the replay advances and checks nothing again.
+        self.sup._log_hold_resume(TID)
+        self.h.drain()
+        self.assertEqual(self.notes('unwatched-lines'), [])
+        self.assertEqual(len(self.notes(hm.TOPIC_NOTE)), 1)
+        self.assertIsNotNone(self.child())
+        self.assertEqual(self.child()['step_id'], 'STEP_4_5')
+
+    def test_the_log_hold_replay_goes_to_a_control_hold(self):
+        self._to_implement()
+        with mock.patch.object(self.sup, '_log_hold_reason_locked',
+                               return_value='refused'):
+            self.h.worker(ct.IMPLEMENT, 'PASS')
+        self.assertEqual(self.sup._log_hold_redrive[TID][0], 'reap')
+        self.hold()
+        self.sup._log_hold_resume(TID)
+        self.assertIsNone(self.child())
+        self.assertEqual(self.sup._log_hold_redrive, {})
+        job = self.sup._control_hold_redrive[TID]
+        self.assertEqual(job[0], 'reap')
+        self.assertTrue(job[1][sup_mod.BRACKET_DONE])
+        self.pass_at(self.clock.now + PAUSE)
+        self.assertEqual(self.child()['step_id'], 'STEP_4_5')
+
+    def test_a_log_hold_reconcile_job_goes_to_a_control_hold(self):
+        _run(self.h, self.script[:1])
+        with self.sup._state_lock:
+            self.sup._log_hold_defer_locked(TID)
+        self.hold()
+        with mock.patch.object(self.sup,
+                               'reconcile_orphaned_tickets') as rec:
+            self.sup._log_hold_resume(TID)
+        self.assertFalse(rec.called)
+        self.assertEqual(self.sup._control_hold_redrive,
+                         {TID: ('reconcile',)})
+
+
+class DeferredMergeUnderAHold(_Sup):
+
+    def test_c1_a_paused_ticket_is_busy_for_the_deferred_merge(self):
+        _run(self.h, self.script[:1])
+        with self.sup._state_lock:
+            self.assertEqual(self.sup._merge_deferred_busy_locked(TID), '')
+        self.hold()
+        with self.sup._state_lock:
+            busy = self.sup._merge_deferred_busy_locked(TID)
+        self.assertIn('control hold', busy)
+        entry = {'first': self.clock.now, 'next': 0, 'delay': 1,
+                 'generation': 1, 'log_file': str(self.h.log)}
+        with mock.patch.object(self.sup, '_merge_deferred_stale',
+                               return_value=''), \
+                mock.patch.object(sup_mod._orchestration_mod,
+                                  'run_auto_merge') as merge:
+            self.assertFalse(self.sup._merge_deferred_try(
+                TID, entry, self.clock.now))
+        self.assertFalse(merge.called)
+
+
+class PrItems(_Sup):
+
+    def test_one_failing_item_does_not_lose_the_rest(self):
+        _run(self.h, self.script[:1])
+        self.rec.pr_contradiction(TID, 'o/app', 1, 'feat/a')
+        self.rec.pr_contradiction(TID, 'o/app', 2, 'feat/b')
+        real = self.holds.record
+        calls = []
+
+        def record(tid, code, evidence, **kw):
+            calls.append(evidence)
+            if len(calls) == 1:
+                raise ValueError('boom')
+            return real(tid, code, evidence, **kw)
+        with mock.patch.object(self.holds, 'record', record):
+            self.sup._control_hold_pass()
+        self.h.drain()
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(self.notes(hm.TOPIC_NOTE)), 1)
+
+    def test_a_base_item_gets_the_base_sentence(self):
+        _run(self.h, self.script[:1])
+        self.rec.pr_contradiction(TID, 'o/app', 1, 'feat/a', detail='base')
+        self.sup._control_hold_pass()
+        texts = [t for _tid, t in self.rec.take_notices()]
+        self.assertTrue(any('base is neither branch' in t for t in texts),
+                        texts)
+
+
+class StatusFile(_Sup):
+
+    def test_written_once_when_nothing_changed(self):
+        self.hold()
+        writes = []
+        real = sup_mod._worker_file.write_atomic_path
+
+        def write(path, data, mode=0o644):
+            if 'facts-status' in str(path) or str(path).endswith(
+                    'control-facts-status.json'):
+                writes.append(path)
+            return real(path, data, mode=mode)
+        with mock.patch.object(sup_mod._worker_file, 'write_atomic_path',
+                               write):
+            with mock.patch.object(sup_mod.os, 'getpid', return_value=1):
+                self.sup._facts_status_last = None
+                self.sup._control_hold_pass()
+                self.sup._sync_health()
+        self.assertEqual(len(writes), 1)
+
+
+class PerCodeClearing(_Sup):
+    """Each code's pause clears by itself through the supervisor's pass,
+    and what it put off is taken up (review of #1004: this was tested at
+    module level only, and through the supervisor for MODE_LOOSENED
+    alone)."""
+
+    def test_each_timed_code_clears_and_its_job_is_taken_up(self):
+        _run(self.h, self.script[:1])
+        cases = {hm.MODE_LOOSENED: hm.evidence_mode('auto'),
+                 hm.GATE_LINE_FORGED: ('GATE', 'gate', 'done', 'STEP_4'),
+                 hm.PR_UNKNOWN: hm.evidence_pr('o/app', 9, 'x'),
+                 hm.CLASS_LOOSENED: hm.evidence_class('simple')}
+        for code, evidence in cases.items():
+            with self.subTest(code=code):
+                result = self.holds.record(TID, code, evidence,
+                                           mode='semi-auto')
+                self.assertTrue(result['paused'])
+                with self.sup._state_lock:
+                    self.sup._act_on_next_step_locked(
+                        TID, None, None, str(self.h.log), '', '', 'test', {})
+                self.assertEqual(self.sup._control_hold_redrive,
+                                 {TID: ('reconcile',)})
+                self.pass_at(self.clock.now + PAUSE - 1)
+                self.assertTrue(self.holds.is_held(TID))
+                self.assertEqual(self.queued(), [])
+                self.pass_at(self.clock.now + 1)
+                self.assertFalse(self.holds.is_held(TID))
+                self.assertEqual(self.sup._control_hold_redrive, {})
+                self.assertEqual(self.queued(), [TID])
+                sup_mod._remove_consumed_entries(self.h.state_dir, {TID})
+        # The ticket goes on.
+        self.h.queue()
+        self.assertIsNotNone(self.child())
 
 
 # ── the merge (D9) ──────────────────────────────────────────────────────────

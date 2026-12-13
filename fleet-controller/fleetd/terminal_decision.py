@@ -68,7 +68,7 @@ Command line (`approve.sh` calls it from slice 3 of the change, only when
 
     python3 fleetd/terminal_decision.py plan-rejection --ticket T \\
         [--root LEDGER_DIR | --repos-root DIR] \\
-        [--ticket-dir DIR --plan simple-fix|openspec [--change-dir DIR]] \
+        [--ticket-dir DIR --plan simple-fix|openspec [--change-dir DIR]] \\
         [--stage STAGE]
 
     Slice 4b (design D5): `reject.sh`'s entry. The same resolver, terminal

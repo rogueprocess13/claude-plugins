@@ -19,7 +19,9 @@ first `offset` lines still hash as they did at the spawn.
                               first `offset` lines, and the lines after
                               them. `OK`, `MISMATCH` (rewritten),
                               `SHORTER` (fewer than `offset` lines) or
-                              `REFUSED`.
+                              `REFUSED`. With `digest` None the first lines
+                              are not compared (an unwatched bracket read
+                              from a known spawn position).
     candidates(lines, ...)    the lines a watched bracket reports: every
                               `META|autonomy` value (compared with the
                               control mode later), and every
@@ -131,7 +133,10 @@ def prefix(log_file):
 
 def reap(log_file, offset=0, digest=None):
     """The reap's read: see `Scan`. With `offset` 0 (an unwatched bracket
-    with no offset) the lines are the whole log and the state is OK."""
+    with no offset) the lines are the whole log and the state is OK. With
+    `digest` None the first `offset` lines are skipped and not compared.
+    Lines before the offset are not kept (review of #1004); a SHORTER log
+    is read a second time for its lines (a rare path)."""
     if not log_file:
         return Scan(REFUSED, [])
     log = _open(log_file)
@@ -143,17 +148,26 @@ def reap(log_file, offset=0, digest=None):
             if count < offset and line.endswith('\n'):
                 hashed.update(_bytes(line))
                 count += 1
+                continue
             lines.append(line.rstrip('\r\n'))
     finally:
         log.close()
     if log.reason:
         return Scan(REFUSED, [])
     if count < offset:
-        return Scan(SHORTER, lines)
-    after = lines[count:]
-    if offset and hashed.hexdigest() != digest:
-        return Scan(MISMATCH, after)
-    return Scan(OK, after)
+        return Scan(SHORTER, _all_lines(log_file))
+    if offset and digest is not None and hashed.hexdigest() != digest:
+        return Scan(MISMATCH, lines)
+    return Scan(OK, lines)
+
+
+def _all_lines(log_file):
+    log = _open(log_file)
+    try:
+        out = [line.rstrip('\r\n') for line in log]
+    finally:
+        log.close()
+    return [] if log.reason else out
 
 
 def allowed_gate_steps(table, step_id, sequence_index=0):

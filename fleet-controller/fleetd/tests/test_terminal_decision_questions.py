@@ -248,5 +248,14 @@ class PlanRejection(_Base):
         self.assertEqual(self.decisions(), [])
 
 
+class Docstring(unittest.TestCase):
+
+    def test_the_reject_usage_keeps_its_line_breaks(self):
+        # Review of #1004: a single backslash at a line end in the
+        # docstring joined two usage lines.
+        from fleetd import terminal_decision as td
+        self.assertIn('        [--stage STAGE]', td.__doc__.splitlines())
+
+
 if __name__ == '__main__':
     unittest.main()

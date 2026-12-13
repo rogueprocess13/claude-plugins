@@ -189,6 +189,23 @@ class KeySet(_Base):
         self.assertEqual(self.holds.health()['refused'], 2)
         self.assertEqual(self.holds.health()['keys'], ch.KEYS_MAX)
 
+    def test_the_cap_is_per_code(self):
+        # Review of #1004: a flood of PR_UNKNOWN pairs fills its own set
+        # and does not silence a later mode or class find.
+        for n in range(ch.KEYS_MAX):
+            self.holds.record(TID, ch.PR_UNKNOWN, self.pr(n))
+        self.assertEqual(self.holds.record(TID, ch.PR_UNKNOWN,
+                                           self.pr(9_999))['status'],
+                         ch.REFUSED)
+        r = self.holds.record(TID, ch.MODE_LOOSENED, ('auto',))
+        self.assertIn(r['status'], (ch.NEW, ch.COUNTED))
+        self.assertTrue(self.holds.known(TID, ch.MODE_LOOSENED, r['key']))
+        # And the per-code sets survive a reload.
+        again = self.make()
+        self.assertEqual(again.health()['keys'], ch.KEYS_MAX + 1)
+        self.assertEqual(again.record(TID, ch.MODE_LOOSENED,
+                                      ('auto',))['status'], ch.KNOWN)
+
 
 class Pause(_Base):
 
@@ -298,6 +315,43 @@ class PersonCode(_Base):
             self.assertFalse(self.holds.is_held(TID))
 
 
+class PersonFlagOnLoad(_Base):
+
+    def test_a_stored_person_flag_of_a_timed_code_is_not_kept(self):
+        # Review of #1004, A5: nothing calls `release` for a timed code, so
+        # a stored `person: true` would hold the ticket for ever.
+        data = {'v': 1, 'tickets': {TID: {'keys': [], 'pause': {
+            'code': ch.MODE_LOOSENED, 'key': 'a' * 64, 'since': T0,
+            'started': T0, 'person': True}}}}
+        with open(self.path, 'w') as f:
+            json.dump(data, f)
+        holds = self.make()
+        self.assertTrue(holds.is_held(TID))
+        self.assertEqual(holds.pause_end(TID), T0 + 300)
+        self.clock = T0 + 300
+        self.assertEqual(holds.run_pass()['released'], [TID])
+
+    def test_a_person_code_is_a_person_pause_whatever_the_file_says(self):
+        with mock.patch.object(ch, 'PERSON_CODES', ('DIRECTIVE_CHANGED',)):
+            data = {'v': 1, 'tickets': {TID: {'keys': [], 'pause': {
+                'code': 'DIRECTIVE_CHANGED', 'key': 'a' * 64, 'since': T0,
+                'started': T0, 'person': False}}}}
+            with open(self.path, 'w') as f:
+                json.dump(data, f)
+            self.assertIsNone(self.make().pause_end(TID))
+
+
+class BaseNotice(_Base):
+
+    def test_a_base_mismatch_has_its_own_sentence(self):
+        r = self.holds.record(TID, ch.PR_UNKNOWN, self.pr(1),
+                              detail=ch.DETAIL_BASE)
+        self.assertIn('base is neither branch', r['notice'])
+        self.assertNotIn('head is not', r['notice'])
+        r = self.holds.record(TID, ch.PR_UNKNOWN, self.pr(2))
+        self.assertIn('head is not a branch', r['notice'])
+
+
 class StateFile(_Base):
 
     def test_persists_across_a_reload(self):
@@ -389,6 +443,71 @@ class StateFile(_Base):
                 self.assertLessEqual(len(f.read()), 4001)
             self.assertTrue(self.make().is_held('HELD-1'))
 
+    def _plant(self, n):
+        tickets = {f'T{i}': {} for i in range(n)}
+        tickets['HELD-1'] = {'keys': [], 'touched': 1, 'pause': {
+            'code': ch.PR_UNKNOWN, 'key': 'a' * 64, 'since': T0,
+            'started': T0, 'person': False}}
+        with open(self.path, 'w') as f:
+            json.dump({'v': 1, 'tickets': tickets}, f)
+
+    def test_a1_a_planted_file_of_many_tickets_is_capped_at_load(self):
+        # Review of #1004, A1: ~650k `{}` tickets under the size limit made
+        # the load and every write take hours. At most TICKETS_MAX are
+        # read, paused ones first; the rest are counted.
+        self._plant(ch.TICKETS_MAX * 5)
+        ch._said.clear()
+        with mock.patch('sys.stderr') as err:
+            holds = self.make()
+        self.assertEqual(len(holds._tickets), ch.TICKETS_MAX)
+        self.assertEqual(holds.tickets_refused, ch.TICKETS_MAX * 4 + 1)
+        self.assertEqual(holds.health()['tickets_refused'],
+                         ch.TICKETS_MAX * 4 + 1)
+        self.assertTrue(holds.is_held('HELD-1'))
+        self.assertEqual(sum('left out' in str(c) for c in
+                             err.write.call_args_list), 1)
+        # The next write leaves the planted rest out of the file.
+        self.assertTrue(holds.save())
+        with open(self.path) as f:
+            self.assertEqual(len(json.load(f)['tickets']), ch.TICKETS_MAX)
+
+    def test_a1_fit_dumps_the_whole_state_a_bounded_number_of_times(self):
+        # The old `_fit` re-dumped the whole state once per dropped ticket
+        # (quadratic). Now: one dump to measure, one per ticket of its own
+        # row, one to confirm.
+        self._plant(ch.TICKETS_MAX - 1)
+        holds = self.make()
+        whole = []
+        real = json.dumps
+
+        def counting(obj, *a, **kw):
+            if isinstance(obj, dict) and 'tickets' in obj:
+                whole.append(1)
+            return real(obj, *a, **kw)
+        holds._dirty = True
+        with mock.patch.object(ch, 'STATE_LIMIT', 2000), \
+                mock.patch.object(ch.json, 'dumps', counting), \
+                mock.patch('sys.stderr') as err:
+            holds.save()
+        self.assertLessEqual(len(whole), 2)
+        self.assertIn('HELD-1', holds._tickets)
+        self.assertLess(len(holds._tickets), 20)
+        with open(self.path) as f:
+            self.assertLessEqual(len(f.read()), 2001)
+        self.assertEqual(sum('idle ticket' in str(c) for c in
+                             err.write.call_args_list), 1)
+
+    def test_the_file_is_written_only_when_the_state_changed(self):
+        self.holds.record(TID, ch.MODE_LOOSENED, ('auto',))
+        with mock.patch.object(ch.worker_file, 'write_atomic_path') as w:
+            self.clock = T0 + 10
+            self.holds.run_pass()
+            self.holds.save()
+            self.assertFalse(w.called)
+            self.clock = T0 + 400
+            self.assertEqual(self.holds.run_pass()['released'], [TID])
+            self.assertTrue(w.called)
+
 
 class Deferred(_Base):
 
@@ -443,7 +562,8 @@ class Health(_Base):
         self.clock = T0 + 100
         h = self.holds.health()
         self.assertEqual(set(h), {'held', 'tickets', 'keys', 'counted',
-                                  'refused', 'pause_secs', 'state_file'})
+                                  'refused', 'tickets_refused', 'pause_secs',
+                                  'state_file'})
         self.assertEqual(h['tickets'], 1)
         self.assertEqual(h['pause_secs'], 300)
         row = h['held'][0]

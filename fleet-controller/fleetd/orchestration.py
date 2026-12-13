@@ -1237,7 +1237,12 @@ def _control_pr_contradiction(ctx, inputs, decision):
         if live.get('cross') is not True:
             return
     elif decision.code == PR_BASE_MISMATCH:
-        if not live.get('base'):
+        # A base fleetd read against a base it recorded: with no base
+        # recorded the skip is an absence, not a contradiction (review of
+        # #1004).
+        control = inputs.control or {}
+        if not live.get('base') or not (control.get('base')
+                                        or control.get('integration')):
             return
     else:
         return
@@ -1245,7 +1250,8 @@ def _control_pr_contradiction(ctx, inputs, decision):
         recorder.pr_contradiction(
             inputs.tid, inputs.repo, int(inputs.pr_raw),
             live.get('head') or '',
-            generation=_note_generation(ctx).get('generation'))
+            generation=_note_generation(ctx).get('generation'),
+            detail='base' if decision.code == PR_BASE_MISMATCH else '')
     except Exception:  # noqa: BLE001 - a record, never the merge
         pass
 
