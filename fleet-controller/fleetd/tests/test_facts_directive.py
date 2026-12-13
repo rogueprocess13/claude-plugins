@@ -6,9 +6,10 @@ fleetd fetches a ticket's parent epic and its Branch Directive through the
 first sight, as an `epic-directive` note; a later fetch with other hashed
 fields is one more note (`changed`); the ticket's own `directive` fact names
 its epic, once per epoch (a re-parented ticket keeps its old epic's link and
-values; slice 6b adds the note and the notice). Slice 6a never writes
-`verified`: slice 6b does, once fleetd holds an effective record (design
-revision 13). Nothing decides from it in this slice: no hold, no notice.
+values; slice 6b-B1 adds the note and the notice). Slice 6a wrote no
+`verified`; since slice 6b-B1 the first good fetch is compared with the
+epic manifest and is `verified` (design revision 13). The hold, the
+notices and the comparison are tested in `test_facts_directive_hold.py`.
 
 When: the first dispatch of each child always; a later boundary (start, a
 reap) and fleetd's merge step (`orchestration.directive_before_merge`) when
@@ -159,8 +160,11 @@ class ParseDirective(unittest.TestCase):
     def test_other_states(self):
         self.assertEqual(f.parse_directive(_out('no-parent')),
                          {'state': f.FETCH_NO_PARENT, 'epic': ''})
+        # Slice 6b-B1: a malformed answer carries the block's hash ('' from
+        # a script that prints none).
         self.assertEqual(f.parse_directive(_out('malformed')),
-                         {'state': f.FETCH_MALFORMED, 'epic': EPIC})
+                         {'state': f.FETCH_MALFORMED, 'epic': EPIC,
+                          'fetch_hash': ''})
         self.assertEqual(f.parse_directive(_out('failed')),
                          {'state': f.FETCH_FAILED, 'epic': ''})
 
@@ -322,13 +326,15 @@ class Recording(unittest.TestCase):
         self.assertIsNone(link['from'])
         self.assertEqual(link['source'], 'first-sight')
         got = env.facts_file()
-        # Slice 6b-A: a first sight not compared with the epic manifest
-        # (no `compared`, as 6a's recorder writes it) has no effective
-        # record: `unverified`, no values (today's are used).
+        # Slice 6b-B1: the first sight is compared with the epic manifest.
+        # There is none here, so the fetch (a directive added) is looser:
+        # the manifest's values (no directive) are effective, `verified`,
+        # and the fetch waits for a person (test_facts_directive_hold.py).
+        self.assertEqual(note['compared'], f.KIND_LOOSEN)
         self.assertEqual(got['CONTROL_DIRECTIVE_STATE'],
-                         f.DIRECTIVE_UNVERIFIED)
+                         f.DIRECTIVE_VERIFIED)
         self.assertEqual(got['CONTROL_MERGE_POLICY'], '')
-        self.assertEqual(got['CONTROL_UAT_POLICY'], '')
+        self.assertEqual(got['CONTROL_UAT_POLICY'], 'per-ticket')
         self.assertEqual(got['CONTROL_INTEGRATION_BRANCH'], '')
         self.assertEqual(rec.facts_of(TID)['directive'], {'epic': EPIC})
         self.assertEqual(env.notices, [])
@@ -341,9 +347,11 @@ class Recording(unittest.TestCase):
         (note,) = env.directive_notes()
         self.assertFalse(note['present'])
         got = env.facts_file()
-        # Slice 6b-A: uncompared, so `unverified` (was `none`).
+        # Slice 6b-B1: compared with no manifest: the same, `verified`
+        # with no values (was `none` in 6a).
+        self.assertEqual(note['compared'], f.KIND_SAME)
         self.assertEqual(got['CONTROL_DIRECTIVE_STATE'],
-                         f.DIRECTIVE_UNVERIFIED)
+                         f.DIRECTIVE_VERIFIED)
         self.assertEqual(got['CONTROL_MERGE_POLICY'], '')
 
     def test_no_parent_records_nothing(self):
@@ -367,7 +375,7 @@ class Recording(unittest.TestCase):
         self.assertEqual(sorted(n['ticket'] for n in env.link_notes()),
                          [TID, OTHER])
         self.assertEqual(env.facts_file_of(OTHER)['CONTROL_DIRECTIVE_STATE'],
-                         f.DIRECTIVE_UNVERIFIED)
+                         f.DIRECTIVE_VERIFIED)
 
     def test_the_check_interval(self):
         env = _DirEnv(self, _Tracker({TID: _ok(), OTHER: _ok()}))
@@ -418,15 +426,16 @@ class Recording(unittest.TestCase):
         self.assertEqual([n['source'] for n in notes],
                          [f.DIRECTIVE_FIRST, f.DIRECTIVE_CHANGED])
         self.assertEqual(notes[1]['previous'], first)
-        # Slice 6a records only: the facts keep the first-seen fields, no
-        # hold, no notice; one log line.
+        # Slice 6b-B1: no epic manifest, so the effective record is "no
+        # directive" (the first sight was looser) and the change, looser
+        # still, does not move it; the hold is the supervisor's step
+        # (test_facts_directive_hold.py). One log line.
         got = env.facts_file()
-        # Slice 6b-A: uncompared first sight, no values.
         self.assertEqual(got['CONTROL_MERGE_POLICY'], '')
-        self.assertEqual(got['CONTROL_UAT_POLICY'], '')
+        self.assertEqual(got['CONTROL_UAT_POLICY'], 'per-ticket')
         self.assertEqual(env.notices, [])
         self.assertEqual(rec.health()['directive_changed'], 1)
-        self.assertTrue(any('recorded only' in line for line in env.lines))
+        self.assertTrue(any('loosened' in line for line in env.lines))
         entry = rec.directive_of(EPIC)
         self.assertEqual(entry['first']['sha256'], first)
         self.assertEqual(entry['latest']['sha256'], notes[1]['sha256'])
@@ -460,11 +469,11 @@ class Recording(unittest.TestCase):
             env = _DirEnv(self, _Tracker({TID: _ok()}))
             rec = env.recorder()
         self._dispatch(env, rec)
-        # Slice 6b-A: an uncompared first sight has no values; the
-        # recorder still ran: the link and the state are written.
+        # The recorder still ran: the link and the state are written
+        # (slice 6b-B1: compared, `verified`).
         self.assertEqual(env.link_notes()[0]['value'], {'epic': EPIC})
         self.assertEqual(env.facts_file()['CONTROL_DIRECTIVE_STATE'],
-                         f.DIRECTIVE_UNVERIFIED)
+                         f.DIRECTIVE_VERIFIED)
 
     def test_a_reparented_ticket_keeps_its_epic(self):
         # Review 6A-1 (revision 13, owner decision 3): once linked in an
@@ -504,12 +513,12 @@ class Recording(unittest.TestCase):
         again.drain_once()
         self.assertEqual(again.facts_of(TID)['directive'], {'epic': EPIC})
         self.assertIsNone(again.directive_of('E-9'))
-        # Slice 6b-A: the first epic's sight is uncompared, so the facts
-        # file has no values; the kept record is still the first epic's.
+        # The kept record is still the first epic's (slice 6b-B1: compared
+        # with no manifest, so the manifest's "no directive" is effective).
         self.assertEqual({k: env.facts_file()[k] for k in keys},
                          {k: before[k] for k in keys})
         self.assertEqual(before['CONTROL_DIRECTIVE_STATE'],
-                         f.DIRECTIVE_UNVERIFIED)
+                         f.DIRECTIVE_VERIFIED)
         self.assertEqual(
             again.directive_of(EPIC)['first']['fields']['merge_policy'],
             'manual')
@@ -654,7 +663,7 @@ class BeforeTheMerge(unittest.TestCase):
         # Past the interval the merge fetches now.
         env.clock.now += 301
         self.assertEqual(rec.directive_before_merge(TID),
-                         f.DIRECTIVE_UNVERIFIED)
+                         f.DIRECTIVE_VERIFIED)
         self.assertEqual(env.tracker.calls, [TID, TID])
         rec.drain_once()
         self.assertEqual(len(env.directive_notes()), 1)
@@ -689,7 +698,7 @@ class BeforeTheMerge(unittest.TestCase):
         rec.drain_once()
         rev = env.facts_file()['CONTROL_FACTS_REV']
         self.assertEqual(rec.directive_before_merge(TID),
-                         f.DIRECTIVE_UNVERIFIED)
+                         f.DIRECTIVE_VERIFIED)
         self.assertEqual(env.facts_file()['CONTROL_FACTS_REV'], rev)
 
     def test_nothing_before_the_ledger_was_read_or_for_another_ticket(self):

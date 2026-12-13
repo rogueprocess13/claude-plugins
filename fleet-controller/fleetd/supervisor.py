@@ -5730,6 +5730,7 @@ class Supervisor:
             return
         try:
             self._control_hold_record_prs()
+            self._control_hold_directive_step()
             with self._facts_bracket_lock:
                 due = holds.run_pass()
             for tid, value in due['summaries']:
@@ -5759,6 +5760,90 @@ class Supervisor:
                       f"failed: {type(exc).__name__}: {exc}",
                       file=sys.stderr)
         self._facts_health()
+
+    def _control_hold_directive_step(self):
+        """Slice 6b-B1 (plan-6b P17, decision 3.7): the directive hold,
+        level-triggered. Every active ticket linked to an epic with a
+        change episode, and every queued ticket whose dispatch fetch named
+        such an epic, is recorded as `DIRECTIVE_CHANGED` (a person code:
+        KNOWN after the first pass, and a pause a lost or edited hold file
+        dropped is made again). A person pause of that code ends when the
+        ticket's epic has no change episode any more (a put-back, a
+        tightening; a person's confirm in slice 6b-C) or the ticket is
+        neither active, queued nor waiting with a put-off job (Done,
+        cancelled, stopped); never while
+        the ledger is not read or not usable (P5). The recorder writes one
+        `directive-hold` note per epic and episode and sends the per-epic
+        notices. The pass's resume step then takes up what the pause put
+        off. A running worker is not stopped (D6)."""
+        holds, hm = self._control_holds, self._control_hold_mod
+        view_of = getattr(self._facts, 'directive_hold_view', None)
+        if view_of is None or hm is None:
+            return
+        queued = {e['tid'] for e in _read_queue_entries(self._state_dir)}
+        with self._state_lock:
+            waiting = set(self._control_hold_redrive)
+        view = view_of(queued, waiting)
+        if not view:
+            return
+        code = hm.DIRECTIVE_CHANGED
+        held, released = {}, []
+        with self._facts_bracket_lock:
+            for tid in sorted(view['links']):
+                epic = view['links'][tid]
+                found = view['pending'].get(epic)
+                if found is None:
+                    continue
+                holds.record(tid, code, hm.evidence_directive(
+                    epic, found['episode'], found['to']))
+                held.setdefault(epic, []).append(tid)
+            if view['release_ok']:
+                for tid in sorted(holds.held_tids()):
+                    if holds.pause_code(tid) != code:
+                        continue
+                    if view['links'].get(tid) in view['pending']:
+                        continue
+                    if holds.release(tid, code):
+                        released.append(tid)
+        self._facts.directive_held(held)
+        for tid in released:
+            print(f"fleetd[{os.getpid()}]: {tid} — directive hold ended; "
+                  f"the ticket resumes at its stored position")
+            self._control_hold_told.discard(tid)
+
+    def _directive_dispatch_wait_locked(self, tid):
+        """Slice 6b-B1 (plan-6b P1): True when a queued ticket must not be
+        dispatched yet. Its first directive fetch of this process has not
+        returned (the entry waits one fetch; a deferral, not a hold), or it
+        named an epic with a change episode: the ticket is held as
+        `DIRECTIVE_CHANGED` now, and the level-triggered step keeps it
+        held. Any other answer (no parent, absent, failed, malformed)
+        dispatches. Flag off, or no control hold: False at once."""
+        holds, hm = self._control_holds, self._control_hold_mod
+        if self._facts is None or holds is None or hm is None:
+            return False
+        precheck = getattr(self._facts, 'directive_precheck', None)
+        if precheck is None:
+            return False
+        try:
+            ready, epic = precheck(tid)
+            if not ready:
+                print(f"fleetd[{os.getpid()}]: deferring {tid} — waits for "
+                      f"its first directive fetch")
+                return True
+            found = self._facts.directive_pending_of(epic) if epic else None
+            if found is None:
+                return False
+            with self._facts_bracket_lock:
+                holds.record(tid, hm.DIRECTIVE_CHANGED,
+                             hm.evidence_directive(epic, *found))
+            self._control_hold_say_once_locked(tid, hm.DIRECTIVE_CHANGED)
+            return True
+        except Exception as exc:  # noqa: BLE001 - never blocks the queue
+            print(f"fleetd[{os.getpid()}]: {tid}: directive check before "
+                  f"the dispatch failed: {type(exc).__name__}: {exc}",
+                  file=sys.stderr)
+            return False
 
     CONTROL_HOLD_RESUME_TRIES = 3
 
@@ -8090,6 +8175,12 @@ class Supervisor:
                 print(
                     f"fleetd[{os.getpid()}]: deferring {tid} — held"
                 )
+                continue
+
+            # Slice 6b-B1 (flag on only): a ticket waits for its first
+            # directive fetch, and one whose epic has a change waiting for
+            # a person is held (`DIRECTIVE_CHANGED`).
+            if self._directive_dispatch_wait_locked(tid):
                 continue
 
             reason = entry.get('reason', 'dispatched')

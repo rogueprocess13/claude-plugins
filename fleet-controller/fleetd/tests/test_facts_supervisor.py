@@ -81,8 +81,20 @@ class FactsHarness(ct.Harness):
         self.drain()
 
     def queue(self, *a, **kw):
+        # Slice 6b-B1: a queued ticket waits for its first directive fetch
+        # of this process (one drain pass); the harness's recorder runs in
+        # this thread, so the fetch is made here first, as the background
+        # drain would between two cycles.
+        self.prefetch()
         super().queue(*a, **kw)
         self.drain()
+
+    def prefetch(self, tid=None):
+        """The dispatch fetch of `tid` (default the harness ticket), made
+        and applied now (flag on only)."""
+        if self.rec is not None:
+            self.rec.directive_precheck(tid or ct.TID)
+            self.rec.drain_once()
 
     def records(self):
         from fleetd import ledger as lg
