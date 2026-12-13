@@ -817,8 +817,12 @@ is cleared and is recorded again at the next entry gate as it is, even
 when looser (the first-gate mark of the class is cleared; the questions'
 mark is not); a boundary past the gate that is not a gate leaves it unset.
 A rejection counts only where `reject.sh` could have made it honestly: the
-manifest's stage is `Todo` (`human-reject` moves `Approve` to `Todo`), or
-fleetd's last position for the ticket is before the gate. Any other one
+stage before the reject is `Backlog`, `Todo` or `Approve`, or fleetd's last
+position for the ticket is before the gate. `reject.sh` passes the stage it
+read before `flow.sh human-reject` with `--stage`, and the decision keeps it
+in `ext.stage`. A decision without it (an older `reject.sh`) and the
+manifest path use the manifest's stage now, which must be `Todo`; see the
+known limits. Any other one
 resets nothing: a `reject-not-counted` note and one notice. A rejection
 while a worker runs resets nothing either: `reject.sh` says so in one line
 when the facts file shows a running worker, and fleetd sends one notice.
@@ -854,7 +858,10 @@ keeps the bash plan binding.
 boundary; no note, no notice), `questions_open`, `released_ledger`,
 `released_manifest`, `manifest_releases`, `class_reset`,
 `approval_during_run`, `reject_not_counted`, `gate_unreleased_hold`,
-`release_errors`, `release_prefix_shared`.
+`release_errors`, `release_given_up` (a decision whose judging raised
+`JUDGE_TRIES` times, 5: one notice and one log line, and this process does
+not judge it again, so it releases nothing and resets nothing),
+`release_prefix_shared`.
 
 ## approve.sh and the switch file
 
@@ -1112,6 +1119,27 @@ script prints it only with the setting on) to a `PR_UNVERIFIED` detail.
 
 ## Known limits of slice 4b
 
+- fleetd finds a ticket's plan only in a ticket folder at most two levels
+  below `REPOS_ROOT` (`facts.plan_sources`). A worker's gate looks from its
+  working directory first. When the gate finds the folder and fleetd does
+  not, fleetd records the policy approval with no plan id, and
+  `gate-check.sh --mode implement` refuses every policy approval of that
+  ticket (`CONTROL_APPROVAL_STALE`). Keep ticket folders at most two levels
+  below `REPOS_ROOT`.
+- A rejection made by an older `reject.sh` (no `stage` in the decision's
+  `ext`), and every rejection seen on the manifest path (`last_reject`),
+  is judged on the manifest's stage now: `Todo`, or fleetd's position
+  before the gate, resets the class. `reject.sh` moves every ticket to
+  `Todo` before it records, so for these only the position test restricts
+  the reset. A current `reject.sh` passes the stage it read before the
+  reject, and fleetd resets the class only when that stage is `Backlog`,
+  `Todo` or `Approve`, or fleetd's position is before the gate.
+- fleetd opens the bracket and writes the facts file before the fork, and
+  sets `CONTROL_WORKER_RUNNING=1` only after it. In that short window
+  `approve.sh` and `reject.sh` read `0` and do not print their "a worker
+  is running" line. fleetd judges the decision later on its main thread,
+  when the worker is in its table, so the decision does not count. When
+  the fork raises, the bracket closes again (`spawn_failed`).
 - One Linux user: a worker can write the manifest fields, the facts file
   and the ledger. The rules make an accidental or a lagging write harmless
   (a write during a run never counts), not a deliberate one.

@@ -5226,6 +5226,14 @@ class Supervisor:
             self._facts_say('spawn preparation', tid, exc)
             return None
 
+    def _facts_spawn_failed(self, tid):
+        if self._facts is None:
+            return
+        try:
+            self._facts.spawn_failed(tid)
+        except Exception as exc:  # noqa: BLE001
+            self._facts_say('spawn failure', tid, exc)
+
     def _facts_spawned(self, tid, step_id, sequence_index, generation,
                        snap=None):
         if self._facts is None:
@@ -9027,13 +9035,19 @@ class Supervisor:
         prepared = self._facts_prepare(tid, step_id,
                                        kwargs.get('sequence_index'),
                                        generation)
-        pid, session_id, spawn = spawn_phase_worker(
-            tid, step_id, generation, str(self._state_dir), log_file,
-            table=table, reason=reason,
-            claude_bin=kwargs.pop('claude_bin', self._claude_bin),
-            claude_cmd=kwargs.pop('claude_cmd', self._claude_cmd),
-            **kwargs,
-        )
+        try:
+            pid, session_id, spawn = spawn_phase_worker(
+                tid, step_id, generation, str(self._state_dir), log_file,
+                table=table, reason=reason,
+                claude_bin=kwargs.pop('claude_bin', self._claude_bin),
+                claude_cmd=kwargs.pop('claude_cmd', self._claude_cmd),
+                **kwargs,
+            )
+        except Exception:
+            # No worker started: the bracket the preparation opened closes
+            # again (round 2 of the slice 4b review). Flag off: nothing.
+            self._facts_spawn_failed(tid)
+            raise
         self._children.add(
             tid=tid, pid=pid, generation=generation, reason=reason,
             adopted=False, phase=spawn.phase, session_id=session_id,

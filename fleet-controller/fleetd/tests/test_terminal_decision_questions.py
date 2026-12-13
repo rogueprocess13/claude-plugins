@@ -209,6 +209,29 @@ class PlanRejection(_Base):
         self.assertEqual((record['type'], record['answer']),
                          ('plan-approval', 'reject'))
         self.assertEqual(f.person_decision(record)[1], 'reject')
+        self.assertIsNone(f.person_decision(record)[3])
+
+    def test_r2_1_the_stage_before_the_reject_goes_into_ext(self):
+        # Round 2 of the slice 4b review, R2-1: reject.sh passes the stage
+        # it read before `flow.sh human-reject`.
+        os.mkdir(self.root)
+        code, out, _ = self.main(self.plan_args('plan-rejection')
+                                 + ['--stage', 'Review'])
+        self.assertEqual(code, 0, out)
+        record = self.decisions()[-1]
+        self.assertEqual(record['ext']['stage'], 'Review')
+        self.assertEqual(f.person_decision(record)[3], 'Review')
+        # Not one word: left out, the decision still recorded.
+        code, out, _ = self.main(self.plan_args('plan-rejection')
+                                 + ['--stage', 'Re view;x'])
+        self.assertEqual(code, 0, out)
+        self.assertNotIn('stage', self.decisions()[-1]['ext'])
+
+    def test_r2_1_an_approval_takes_no_stage(self):
+        record = {'kind': 'decision', 'type': 'plan-approval',
+                  'channel': td.CHANNEL, 'answer': 'approve', 'seq': 3,
+                  'ticket': TICKET, 'ext': {'stage': 'Review'}}
+        self.assertIsNone(f.person_decision(record)[3])
 
     def test_no_ledger_is_silent_for_anyone(self):
         for environ, opener in (({}, None),
