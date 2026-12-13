@@ -21,4 +21,6 @@
 # 0.209.0: slice 4b: CONTROL_OPEN_KEYS (control-facts.sh), the unreleased-
 # question hold and the policy content check (gate-check.sh), approve.sh's
 # question step and reject.sh's class reset; the manifest setters.
-FLEET_CONTROL_FACTS	ticket-auto-pipeline	0.209.0
+# 0.209.1: slice 5 review round 3: merge-poll observes and closes a ticket
+# fleetd gave up on (MERGE_POLL_CONTROL_GIVEN_UP).
+FLEET_CONTROL_FACTS	ticket-auto-pipeline	0.209.1

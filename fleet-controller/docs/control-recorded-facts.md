@@ -671,8 +671,9 @@ found flag-on defects only. With the setting off nothing below changes.
   superseded (fence, stop pin, cancel, or a new run or review iteration by
   stored position); a drop writes one stderr line and no notice. fleetd
   tries at most two deferred merges per main-loop pass, round robin, and
-  checks for shutdown before each. The 24 h age is checked before the busy
-  check, so a ticket that stays busy still ages out; a replayed STEP_4_6
+  checks for shutdown before each. For a running worker the 24 h age is
+  checked before the busy check, so a ticket whose worker stays busy still
+  ages out (a queued ticket does not: round 3); a replayed STEP_4_6
   record keeps the first deferral time its notes hold. With no repository
   in the log the skip says so, and the 24 h notice ends with the last
   answer.
@@ -738,6 +739,54 @@ found flag-on defects only. With the setting off nothing below changes.
   or out of the set, so the first sweep after the flip writes one `stale`
   record per older ticket whose run ended more than 14 days ago (no `gh`
   call, nothing closed).
+
+### Slice 5 review fixes, round 3 (fleet-controller 0.112.1, pipeline 0.209.1)
+
+Round 3 of `review-5.md`. Flag-on only; with the setting off nothing
+changes.
+
+- **A ticket fleetd gave up on still closes** (R3-1). Since round 2 a
+  ticket whose merge fleetd defers waits in Review with `reviewed`, and its
+  `blocked-by` dependents stay held. When fleetd gives the deferral up (24
+  hours with no verification, or a retry that ends in another skip or a
+  failed merge call), it writes
+  `META|pr-auto-merge|warn|left for a person: …` and sets a give-up mark
+  for the ticket. The one notice names the pull request (`owner/repo#n`,
+  from the ticket's latest `run` record) and says what the person does:
+  merge the pull request, and fleetd's next merge-poll sweep (about 10
+  minutes) moves the ticket to Done; or cancel it with
+  `/ticket-cancel <ID>`. Until one of those happens the ticket stays in
+  Review and its dependents stay held.
+  - fleetd passes the marked tickets to its merge-poll sweep as
+    `MERGE_POLL_CONTROL_GIVEN_UP` (`<tid>:<since>`, `since` the first
+    dispatch of the current epoch; a ticket whose `since` is not known is
+    left out). For such a ticket the sweep observes the candidate pair
+    from `runs.jsonl` although fleetd never verified it (control file
+    first, then `runs.jsonl`) and closes the ticket on a merged
+    observation in the control file whose `merged_at` is at or after
+    `since`. The other close conditions stay: stage Review with
+    `reviewed`, and `ticket_pipeline_merge_state` says `merged`. A forged
+    `runs.jsonl` record still closes nothing. A candidate with no
+    repository is skipped, as one outside the set is.
+  - This is the one place where the sweep observes a pull request fleetd
+    did not verify: only for a ticket fleetd itself gave up on, and only
+    to fire `merge-observed` after a merge, which is what the setting off
+    does for every ticket.
+  - The mark ends with a new dispatch of the ticket and with a fence of
+    its generation. After a restart it is rebuilt with the deferred set,
+    once the ledger is read: the ticket's last merge-attempt note is the
+    `left for a person` line, of a generation above the epoch floor, with
+    no `phase-spawn` of a later generation in the ledger and no fence.
+- **A ledger fault before the first read** (R3-2). The sweep now follows
+  D4 fully: with `Recorder.faulted_unread()` it runs without
+  `FLEET_CONTROL_FACTS_DIR` and the `MERGE_POLL_CONTROL_*` names, so it
+  observes and closes from `runs.jsonl` as with the setting off. The
+  fault's one notice says so. Before the first read with no fault the
+  sweep still observes and closes nothing.
+- **A queued ticket does not age out** (R3-3). A deferred merge of a
+  ticket that has a queue entry, or post-dispatch work open or in flight,
+  waits without the 24-hour check: its own dispatch or record decides the
+  merge. A running worker still does not stop the age.
 
 ## Questions, the class reset and the approval's plan (slice 4b)
 

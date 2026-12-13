@@ -2777,6 +2777,17 @@ class Recorder:
             floor = facts.floor_gen if facts is not None else None
             return floor if _int_ok(floor) else None
 
+    def last_spawn_generation(self, tid):
+        """The highest generation of the ticket's `phase-spawn` records in
+        the ledger as read, or None (none, or the ledger not read yet). A
+        give-up mark of a lower generation is a dispatch's before
+        (slice 5 review round 3, R3-1)."""
+        with self._lock:
+            if not self._loaded_once:
+                return None
+            generation = self.index.last_spawn_gen.get(tid)
+            return generation if _int_ok(generation) else None
+
     def lines_since(self):
         """The ISO time from which fleetd records its lines: this start's
         (one `fleetd-lines-start` note per start). None until the ledger
@@ -3152,6 +3163,12 @@ class Recorder:
                         'pending file. Run `python3 -m fleetd.ledger verify '
                         f'--root {self.root}`, repair or move the ledger '
                         'aside and restart fleetd.')
+            if not self._loaded_once:
+                # D4 before the first read (slice 5 review, R3-2).
+                text += (' Until fleetd has read the ledger, merges and '
+                         'the merge-poll close of merged tickets follow '
+                         'today\'s rule, with no check of '
+                         'fleetd\'s pull-request set.')
             self._log(f'ledger fault {code}')
             try:
                 self._notify('fleetd-control-facts', text)

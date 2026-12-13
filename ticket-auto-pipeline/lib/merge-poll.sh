@@ -38,6 +38,10 @@ MERGE_POLL_MAX_AGE_DAYS="${MERGE_POLL_MAX_AGE_DAYS:-14}"
 #                            verified itself; <since> (YYYY-MM-DDTHH:MM:SSZ,
 #                            may be empty) is the first dispatch of the
 #                            ticket's current epoch
+#   MERGE_POLL_CONTROL_GIVEN_UP  <tid>:<since>, comma-separated: tickets
+#                            whose deferred merge fleetd gave up on (its
+#                            `left for a person` line), with the first
+#                            dispatch of the current epoch
 # Then:
 #   - a candidate not in that set is skipped (one stderr line), except that
 #     a candidate whose run ended more than MERGE_POLL_MAX_AGE_DAYS ago is
@@ -51,6 +55,11 @@ MERGE_POLL_MAX_AGE_DAYS="${MERGE_POLL_MAX_AGE_DAYS:-14}"
 #     observation for a pair in the set whose merged_at is at or after that
 #     pair's <since> (no <since>, or no merged_at: no close). A forged
 #     runs.jsonl merge record, or an earlier epoch's merge, closes nothing.
+#   - a ticket in MERGE_POLL_CONTROL_GIVEN_UP is treated as in the set for
+#     its candidate pair (with that <since>), so a merge a person made
+#     after fleetd gave up is observed (control file first) and closes the
+#     ticket (slice 5 review round 3, R3-1). A given-up candidate with no
+#     repository is skipped like an out-of-set one.
 # With FLEET_CONTROL_FACTS_DIR set and no MERGE_POLL_CONTROL_FILE (a worker's
 # one-shot sweep at finalize) nothing is observed or closed: fleetd's next
 # sweep does both. FLEET_CONTROL_FACTS_DIR unset: as before. A stale record
@@ -95,6 +104,39 @@ _merge_poll_set_since() {
   return 0
 }
 
+# _merge_poll_given_up_since <tid> — prints the ticket's <since> from
+# MERGE_POLL_CONTROL_GIVEN_UP and returns 0 when the ticket is listed with a
+# well-formed <since>; rc 1 (nothing printed) otherwise.
+_merge_poll_given_up_since() {
+  local want="${1:-}" item s
+  [ -n "$want" ] || return 1
+  while IFS= read -r item; do
+    case "$item" in
+    "$want:"*)
+      s="${item#"$want:"}"
+      if [[ "$s" =~ $_MP_TS_RE ]]; then
+        printf '%s' "$s"
+        return 0
+      fi
+      return 1
+      ;;
+    esac
+  done < <(printf '%s\n' "${MERGE_POLL_CONTROL_GIVEN_UP:-}" | tr ',' '\n')
+  return 1
+}
+
+# _merge_poll_since <tid> <repo> <number> — the pair's <since>: from
+# MERGE_POLL_CONTROL_PRS when the pair is in the set, else the ticket's
+# give-up <since>, else nothing. Always rc 0.
+_merge_poll_since() {
+  if _merge_poll_in_set "$1" "$2" "$3"; then
+    _merge_poll_set_since "$1" "$2" "$3"
+  else
+    _merge_poll_given_up_since "$1" || true
+  fi
+  return 0
+}
+
 # _merge_poll_at_or_after <a> <b> — rc 0 when both are YYYY-MM-DDTHH:MM:SSZ
 # and a is at or after b; rc 1 otherwise (a missing value never passes).
 _merge_poll_at_or_after() {
@@ -109,7 +151,7 @@ _merge_poll_at_or_after() {
 # one stderr line when it was not written.
 _merge_poll_control_append() {
   local file="${MERGE_POLL_CONTROL_FILE:-}" since line
-  since=$(_merge_poll_set_since "$1" "$2" "$3")
+  since=$(_merge_poll_since "$1" "$2" "$3")
   line=$(jq -c --arg s "$since" '. + {epoch_since: (if $s == "" then null else $s end)}' <<<"$4" 2>/dev/null) || line=""
   if [ -n "$file" ] && [ -n "$line" ] && [ ! -L "$file" ] &&
     { mkdir -p "$(dirname "$file")" && (
@@ -291,8 +333,12 @@ merge_poll_close_merged() {
     tids=""
     while IFS=$'\t' read -r t r n m; do
       [ -n "$t" ] || continue
-      _merge_poll_in_set "$t" "$r" "$n" || continue
-      epoch=$(_merge_poll_set_since "$t" "$r" "$n")
+      if ! _merge_poll_in_set "$t" "$r" "$n"; then
+        # A ticket fleetd gave up on closes on a merged observation in
+        # the control file made in its current epoch (R3-1).
+        _merge_poll_given_up_since "$t" >/dev/null || continue
+      fi
+      epoch=$(_merge_poll_since "$t" "$r" "$n")
       _merge_poll_at_or_after "$m" "$epoch" || continue
       tids="$tids$t"$'\n'
     done < <(jq -rRs --arg since "$since" --arg only "$only_tid" '
@@ -398,8 +444,12 @@ _merge_poll_observe() {
         continue
       fi
       if ! _merge_poll_in_set "$c_tid" "$c_pr_repo" "$c_pr_num"; then
-        echo "merge-poll: $c_tid ${c_pr_repo:-?}#${c_pr_num:-?} is not in fleetd's verified set; skipped" >&2
-        continue
+        if [ -n "$c_pr_repo" ] && _merge_poll_given_up_since "$c_tid" >/dev/null; then
+          : # fleetd gave up on its merge: observed for a person's merge (R3-1)
+        else
+          echo "merge-poll: $c_tid ${c_pr_repo:-?}#${c_pr_num:-?} is not in fleetd's verified set; skipped" >&2
+          continue
+        fi
       fi
     fi
     if [ -z "$c_pr_repo" ]; then

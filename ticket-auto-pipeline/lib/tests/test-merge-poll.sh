@@ -8,7 +8,7 @@
 # errors in this bash version when nounset is active.
 set -eo pipefail
 # The flag-off cases must not see a caller's control-facts names (slice 5).
-unset FLEET_CONTROL_FACTS FLEET_CONTROL_FACTS_DIR MERGE_POLL_CONTROL_FILE MERGE_POLL_CONTROL_PRS
+unset FLEET_CONTROL_FACTS FLEET_CONTROL_FACTS_DIR MERGE_POLL_CONTROL_FILE MERGE_POLL_CONTROL_PRS MERGE_POLL_CONTROL_GIVEN_UP
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LIB_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -496,7 +496,7 @@ _ctl_on() {
   export MERGE_POLL_CONTROL_PRS="${1:-}"
   mkdir -p "$_ws/facts" "$_ws/state"
 }
-_ctl_off() { unset FLEET_CONTROL_FACTS_DIR MERGE_POLL_CONTROL_FILE MERGE_POLL_CONTROL_PRS; }
+_ctl_off() { unset FLEET_CONTROL_FACTS_DIR MERGE_POLL_CONTROL_FILE MERGE_POLL_CONTROL_PRS MERGE_POLL_CONTROL_GIVEN_UP; }
 _gh_logged() {
   _gh_state "$@"
   mv "$_ws/bin/gh" "$_ws/bin/gh.real"
@@ -709,6 +709,80 @@ test_control_per_ticket_merge_pending_closed() {
   [ "$ok" = 1 ]
 }
 
+# Round 3 (R3-1): fleetd gave up on the deferred merge of a pull request it
+# never verified (not in the set). A person merges it as the notice asks;
+# with the ticket in MERGE_POLL_CONTROL_GIVEN_UP the sweep observes the
+# merge (control file first) and closes the ticket. Without the mark it
+# stays in Review, as before.
+test_control_given_up_ticket_closed_after_a_persons_merge() {
+  _setup
+  _close_setup
+  local ok=1
+  _close_ticket GUP-1 pr-review-pass-merge-pending
+  _gh_logged MERGED
+  _ctl_on ""
+  _sweep 2>/dev/null
+  [ ! -s "$_ws/gh.calls" ] && [ "$(_stage GUP-1)" = "Review" ] || ok=0
+  export MERGE_POLL_CONTROL_GIVEN_UP="OTHER-1:2026-09-01T00:00:00Z,GUP-1:2026-09-01T00:00:00Z"
+  _sweep
+  [ "$(_stage GUP-1)" = "Done" ] && [ "$(_n_event GUP-1 merge-observed)" = 1 ] || ok=0
+  grep -q '^pr view 7 --repo acme/repo ' "$_ws/gh.calls" || ok=0
+  jq -e 'select(.tid == "GUP-1" and .state == "merged" and .epoch_since == "2026-09-01T00:00:00Z")' "$_ws/state/merge-observations.jsonl" >/dev/null || ok=0
+  _sweep
+  [ "$(_n_event GUP-1 merge-observed)" = 1 ] || ok=0
+  _ctl_off
+  _close_teardown
+  [ "$ok" = 1 ]
+}
+
+# A give-up mark still needs a merge of the current epoch, a control-file
+# observation (a forged runs.jsonl record closes nothing), a well-formed
+# <since>, and a repository (no repository: skipped, no unknown-repo loop).
+test_control_given_up_needs_epoch_and_control_copy() {
+  _setup
+  _close_setup
+  local ok=1 now
+  now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  _close_ticket GUP-2 pr-review-pass-merge-pending
+  _gh_logged MERGED
+  _ctl_on ""
+  for bad in "GUP-2:" "GUP-2:junk" "GUP-2"; do
+    export MERGE_POLL_CONTROL_GIVEN_UP="$bad"
+    _sweep 2>/dev/null
+  done
+  [ ! -s "$_ws/gh.calls" ] && [ "$(_stage GUP-2)" = "Review" ] || ok=0
+  # merged 2026-09-02, epoch from 2026-09-03: an earlier epoch's merge.
+  export MERGE_POLL_CONTROL_GIVEN_UP="GUP-2:2026-09-03T00:00:00Z"
+  _sweep
+  [ "$(_stage GUP-2)" = "Review" ] || ok=0
+  _close_teardown
+  _setup
+  _close_setup
+  _close_ticket GUP-3 pr-review-pass-merge-pending
+  echo "{\"kind\":\"merge\",\"tid\":\"GUP-3\",\"pr\":7,\"repo\":\"acme/repo\",\"state\":\"merged\",\"base\":\"epic/x\",\"merged_at\":\"2026-09-02T00:00:00Z\",\"observed_at\":\"$now\"}" >>"$_ws/logs/runs.jsonl"
+  _gh_logged OPEN
+  _ctl_on ""
+  export MERGE_POLL_CONTROL_GIVEN_UP="GUP-3:2026-09-01T00:00:00Z"
+  _sweep
+  [ "$(_stage GUP-3)" = "Review" ] || ok=0
+  _close_teardown
+  _setup
+  _close_setup
+  local recent_ts
+  recent_ts=$(date -u -d "1 hour ago" +%Y-%m-%dT%H:%M:%SZ)
+  echo "{\"kind\":\"run\",\"tid\":\"GUP-4\",\"run_id\":\"r\",\"ended_at\":\"$recent_ts\",\"pr\":{\"pr\":7,\"url\":\"https://x\",\"repo\":null},\"observed_at\":\"$recent_ts\"}" >>"$_ws/logs/runs.jsonl"
+  _gh_logged MERGED
+  _ctl_on ""
+  export MERGE_POLL_CONTROL_GIVEN_UP="GUP-4:2026-09-01T00:00:00Z"
+  _sweep 2>/dev/null
+  _sweep 2>/dev/null
+  [ ! -s "$_ws/gh.calls" ] || ok=0
+  ! grep -q '"unknown-repo"' "$_ws/logs/runs.jsonl" || ok=0
+  _ctl_off
+  _close_teardown
+  [ "$ok" = 1 ]
+}
+
 for fn in \
   test_merge_poll_one_success_emits_merged_with_sha \
   test_merge_poll_one_gh_failure_emits_nothing \
@@ -738,7 +812,9 @@ for fn in \
   test_control_append_failure_is_retried \
   test_control_runs_only_merge_record_stays_candidate \
   test_control_out_of_set_past_age_written_stale \
-  test_control_per_ticket_merge_pending_closed; do
+  test_control_per_ticket_merge_pending_closed \
+  test_control_given_up_ticket_closed_after_a_persons_merge \
+  test_control_given_up_needs_epoch_and_control_copy; do
   [ -z "$FILTER" ] || [[ "$fn" == *"$FILTER"* ]] || continue
   _run "$fn" "$fn"
 done

@@ -17,6 +17,17 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## fleet-controller 0.112.1, ticket-auto-pipeline 0.209.1 (2026-12-13) — control-recorded-facts slice 5 review fixes, round 3
+
+Round 3 of the slice 5 review (`review-5.md`, post-merge check of #1001). Flag-on only: with `FLEET_CONTROL_FACTS` off nothing changes. Not a security boundary: fleetd and its workers are one Linux user. Reference: `fleet-controller/docs/control-recorded-facts.md`, "Slice 5 review fixes, round 3".
+
+- **R3-1: a ticket fleetd gave up on still closes.** A give-up (24 h, or a retry that ends in another skip or a failed merge call) writes `META|pr-auto-merge|warn|left for a person: …` and sets a per-ticket give-up mark, cleared by a new dispatch or a fence and rebuilt after a restart from the merge-attempt notes (`Recorder.last_spawn_generation`). fleetd passes the marked tickets to its merge-poll sweep as `MERGE_POLL_CONTROL_GIVEN_UP` (`<tid>:<since>`); `merge-poll.sh` observes such a ticket's candidate pair (control file first) and closes it on a merged observation of the current epoch. The notice names the pull request and says the ticket stays in Review with its dependents held until a person merges it or cancels the ticket. Workers never inherit the new name.
+- **R3-2: a ledger fault before the first read.** The merge-poll sweep then runs without `FLEET_CONTROL_FACTS_DIR` and the `MERGE_POLL_CONTROL_*` names (today's rule, D4), and the fault notice says what that means for merges and the close.
+- **R3-3: a queued ticket does not age out.** A deferred merge of a queued ticket, or one with post-dispatch work open or in flight, waits without the 24 h check; a running worker still ages out.
+- **Nits:** the give-up notices name `owner/repo#n`; the worst-case paragraph in `fleet-controller/CLAUDE.md` mentions the stale check before the per-pass cap.
+- **`requires-flags.tsv`:** `FLEET_CONTROL_FACTS` needs ticket-auto-pipeline 0.209.1.
+- **Tests:** round-3 cases in `fleetd/tests/test_auto_merge_supervisor.py`, `test_facts_merge.py`, `test_worker_env.py`, and two in `lib/tests/test-merge-poll.sh` (give up, a person merges, the sweep reaches Done; the epoch, control-copy and no-repository limits).
+
 ## fleet-controller 0.112.0, ticket-auto-pipeline 0.209.0 (2026-12-12) — control-recorded-facts slice 4b: questions, the class reset and the approval's plan
 
 Slice 4b of Phase 9 of the trusted-control-plane programme (tasks 4.1b, 4.3c, 4.3d, 4.4b). With `FLEET_CONTROL_FACTS` on, an open `[needs-human]` question holds the ticket in every mode until a person releases it, a person's rejection resets the complexity class, and a policy approval at implement must be for the plan on disk. With the setting off nothing changes; every frozen fixture passes unchanged, and a new frozen fixture pins `reject.sh`. Not a security boundary: fleetd and its workers are one Linux user. Reference: `fleet-controller/docs/control-recorded-facts.md`, "Questions, the class reset and the approval's plan (slice 4b)".
