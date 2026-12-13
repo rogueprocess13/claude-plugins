@@ -229,6 +229,7 @@ The preamble writes the env file into the scratch folder; a worker can write it.
 | Supersede check | manifest stage `Canceled`, stop pins in the state dir | `Supervisor._record_stale_reason` | 9 |
 | What a ledger decision is bound to (no production caller yet) | the plan files and `notes.md`, read once each through `worker_file`; the worker can change them after the read | `content_id.compute`, called by `decisions.create_request` and `record_decision` | 9; enforced in 10 |
 | Which open question a decision answers (no production caller yet) | the `- [needs-human]` bullets the worker wrote in `notes.md`; a question the worker never writes is never asked | `content_id.open_questions` | 9 |
+| Control-hold pause (`FLEET_CONTROL_FACTS` on only, fleet 0.113.0) | gate and mode lines in a watched bracket of the pipeline log, the `## Complexity` value in `notes.md`, the head and base GitHub reports for a pull request the log names | `brackets.candidates`, `Supervisor._facts_bracket_check`, `control_hold.ControlHolds.record` | 9. A worker can only cause a bounded pause (at most 5 per ticket and code an hour, each at most twice `FLEET_CONTROL_HOLD_PAUSE_SECS`); it cannot loosen a fact or end a pause early except by editing the hold file before a restart (`control-recorded-facts.md`, "The control hold and contradictions") |
 
 The owning phase is the phase of the programme that replaces the input with a fact control records itself, or that enforces the decision. A row marked in bold is one where a worker chooses which repository or pull request control acts on with its own credential: reading the value as text does not close it, only a name taken from control-owned data does (Phase 9, and the control identity of Phase 13).
 
@@ -298,6 +299,7 @@ Notes for the work that removes the list:
 | `orchestration.py`: `_last_log_msg`, `_log_text` (behind `gather_merge_inputs`) | the pipeline log |
 | `phase_dispatch.py`: `last_activity_epoch`, `read_verify_ctl`, `needs_retro`, `_parse_env_file` | the pipeline log, the heartbeat log, the verify control file, the worker's env file (section 8) |
 | `pusher.py`: `_read_outbox_entries`, `_outbox_tail_seq` | the outbox |
+| `brackets.py`: `prefix`, `reap` (`FLEET_CONTROL_FACTS` on only, fleet 0.113.0: the line count and sha256 of the log's first lines at a spawn, the same hash and the lines after it at the reap) | the pipeline log |
 
 What a hardened read does **not** give:
 

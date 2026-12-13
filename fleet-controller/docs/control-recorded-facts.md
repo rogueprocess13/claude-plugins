@@ -12,6 +12,8 @@ with each slice of the change.
 | 3 | 0.108.0 (pipeline 0.206.0) | the pipeline's scripts and fleetd read the facts; a reader only makes a decision stricter. Questions are not read yet (slice 4). |
 | 4a | 0.109.0 | the `branch` fact; pull requests split into *seen* and *verified*, verified by fleetd's own GitHub read; `CONTROL_PRS` lists verified pairs only. Nothing merges or holds on it yet (slices 5 and 4c). |
 | 5 | 0.111.0 (pipeline 0.208.0) | the merge rule takes the stricter of fleetd's record and the worker's files; a pull request is merged, read for feedback or closed as Done only when fleetd verified it. |
+| 4b | 0.112.0 (pipeline 0.209.0) | question keys are released only by a person's act; a person's rejection resets the class; a policy approval follows the plan. |
+| 4c | 0.113.0 (pipeline 0.210.0) | contradictions (looser worker-written text) give a note, a notice and a short pause that ends by itself; watched brackets with a hash check. |
 
 **It is not a security boundary.** fleetd and its workers run as one Linux
 user. A worker can write the ledger, the pending file and the facts files.
@@ -34,6 +36,7 @@ question is still the worker's claim (trust on first use).
 - [Pull requests and the branch fact (slice 4a)](#pull-requests-and-the-branch-fact-slice-4a)
 - [The merge rule and the merge observation (slice 5)](#the-merge-rule-and-the-merge-observation-slice-5)
 - [Questions, the class reset and the approval's plan (slice 4b)](#questions-the-class-reset-and-the-approvals-plan-slice-4b)
+- [The control hold and contradictions (slice 4c)](#the-control-hold-and-contradictions-slice-4c)
 - [approve.sh and the switch file](#approvesh-and-the-switch-file)
 - [With the setting off](#with-the-setting-off)
 - [Known limits of slice 2](#known-limits-of-slice-2)
@@ -42,6 +45,7 @@ question is still the worker's claim (trust on first use).
 - [Known limits of slice 4a](#known-limits-of-slice-4a)
 - [Known limits of slice 5](#known-limits-of-slice-5)
 - [Known limits of slice 4b](#known-limits-of-slice-4b)
+- [Known limits of slice 4c](#known-limits-of-slice-4c)
 
 ## The setting
 
@@ -863,6 +867,165 @@ boundary; no note, no notice), `questions_open`, `released_ledger`,
 not judge it again, so it releases nothing and resets nothing),
 `release_prefix_shared`.
 
+## The control hold and contradictions (slice 4c)
+
+fleet-controller 0.113.0 with ticket-auto-pipeline 0.210.0, setting on
+only (tasks 4.2, 4.3; design D6 with revisions 8 and 9).
+
+A *contradiction* is worker-written text that is looser than what fleetd
+recorded. fleetd never takes the looser value: its own fact still decides.
+A contradiction gives one note (`fact-contradiction`), one notice and, by
+the rules below, a short pause of the ticket (the *control hold*).
+
+**The four codes.**
+
+| Code | Found when | Pauses in |
+|---|---|---|
+| `MODE_LOOSENED` | a `META\|autonomy` line looser than the control mode, inside a watched bracket | every mode |
+| `GATE_LINE_FORGED` | a `GATE\|gate\|done`, `GATE\|reapprove\|done` or `GATE\|reconcile\|done\|clean…` line inside a watched bracket whose step may not write it (the dispatch table allows only `STEP_3_5` to write the reconcile line, and no step the other two) | every mode |
+| `PR_UNKNOWN` | fleetd's own GitHub read of a candidate pull request shows a head that is neither the `branch` fact nor the integration branch, a fork, or a base that is neither recorded branch (slice 5's `PR_BASE_MISMATCH` is recorded as `PR_UNKNOWN`, with the same evidence) | every mode; the merge is blocked in every case (slice 5) |
+| `CLASS_LOOSENED` | a `## Complexity` value looser than the control class, first seen at the reap of a watched bracket whose step is not `STEP_1`, when it was not looser at that bracket's spawn | `semi-auto` and `manual` only; in `auto` a note and a notice, no pause |
+
+An unknown mode counts as the strictest, so it pauses a class code.
+
+**Watched brackets.** A bracket is the time from a spawn to its reap. It
+is *watched* only when this fleetd process spawned the worker itself and
+reaps it itself, also when it puts the reap off (a log hold or a control
+hold). At the spawn fleetd counts the log's lines (offset) and stores the
+sha256 of those lines, in one pass; only lines that end in a newline
+count. At the reap it hashes the same lines again and checks only the
+lines after the offset. Results:
+
+- The hash differs, or the log is now shorter: the bracket is unwatched.
+  One `log-rewritten` note and one notice, no pause.
+- The read is refused at the reap: the same note and notice, with state
+  `refused`. The ticket is already held by `LOG_UNREADABLE`.
+- Offset 0 (the read at the spawn was refused, or the log was empty) is
+  never a bracket: unwatched.
+- An adopted worker, a restored one, or a reap read back from an exit
+  record after a restart: unwatched. fleetd was not running for part of
+  the time, and a person's honest run may have written lines then.
+
+An unwatched bracket gives one `unwatched-lines` note with the evidence
+keys a watched bracket would have reported (`why`: `adopted`,
+`not-spawned-here`, `no-offset`, `log-rewritten`), shown as a count on
+`GET /health`. No notice, no pause.
+
+The bracket checks run at the release step that follows the reap, and only
+after a good ledger read; when the ledger read fails they wait one pass.
+
+**Keys and evidence.** Each contradiction has a key: the sha256 of its
+evidence, per ticket and code. A key already recorded is not new, so one
+line in the log is one event, however many times it is read or how many
+timestamps a copy carries. The evidence holds no free text:
+`MODE_LOOSENED` the looser mode value; `GATE_LINE_FORGED` the phase, step
+and status of the line and the bracket's step; `PR_UNKNOWN` the
+repository, number and the head fleetd read; `CLASS_LOOSENED` the
+normalised class value.
+
+**Flood limit.**
+
+- At most 5 new keys per ticket, per code, in a sliding hour get their own
+  note, notice and pause.
+- Past that, a new key is counted. Once an hour per code a summary note
+  (`fact-contradiction-summary`, the count and at most 100 key hashes),
+  and at most one summary notice per ticket per hour. A counted key does
+  not pause the ticket. The control fact and the `PR_UNKNOWN` merge block
+  apply to every key, counted or not.
+- A ticket keeps at most 500 keys. A key past that is refused and counted
+  (never the oldest dropped, so a flood cannot make an old key new again).
+- The hold file is at most 8 MiB. When a write would pass that, the
+  unpaused tickets touched longest ago are dropped first.
+
+**The pause.** A pause ends at the first pass at least
+`FLEET_CONTROL_HOLD_PAUSE_SECS` (default 300, 1 to 86400) after it was
+set. A new key during a pause starts the timer again, but never past twice
+the setting from when the pause was set. No person is needed: the ticket
+goes on by itself with fleetd's facts.
+
+| Pause | Bound | Person needed |
+|---|---|---|
+| contradiction | one `FLEET_CONTROL_HOLD_PAUSE_SECS` per new key, at most twice it per pause | no |
+| `rule-mismatch` | as the existing gate hold | yes, as any gate hold for a person (a code fault) |
+| `DIRECTIVE_CHANGED` (loosening only; slice 6) | until confirmed | yes |
+
+**Where the hold is checked.** fleetd keeps holds in
+`<control root>/control-holds.json` (kind `control-hold`, mode 0600) and
+checks them at five points:
+
+1. the queue pass: a held ticket is not dispatched, and its queue entry
+   stays;
+2. a reap: the terminal check and the next step are put off; the exit
+   record's action is `control-held: <code>` (not `held:`, so the log
+   hold never takes it as its own);
+3. `_act_on_next_step_locked`: the next step is put off;
+4. `_dispatch_step_locked`, right after the release step (the release
+   step runs the bracket checks, so a contradiction found there stops the
+   very next spawn);
+5. the hold reconcile pass: a held ticket is skipped.
+
+A hold does not stop a worker that is running.
+
+**Put-off jobs.** A job put off by a hold is kept in memory and in the
+hold file (`deferred`). When the pause ends, an in-process reap runs its
+terminal check and next step; a job read back from the file after a
+restart only reconciles, as the log hold does (no phase advance from a
+stored job). A job whose ticket has a live worker is dropped (that
+worker's reap decides); a job whose log is now unreadable goes to the log
+hold. A resume that raises is tried again at the next passes, 3 times in
+all, then dropped with one log line.
+
+**Not contradictions** (no pause):
+
+- `unwatched-lines`: the lines of an unwatched bracket (above).
+- Aux brackets (inspector, prescan) are not checked. Under the setting a
+  gate or mode line written there decides nothing. A detection gap.
+- A line written after a reap by a process that outlived the worker,
+  before the next spawn, is outside every bracket and is not checked. A
+  looser class it writes is a `class-loosen-seen` note. A detection gap.
+- `class-loosen-seen`: a looser `## Complexity` seen anywhere else (a
+  `STEP_1` bracket, an unwatched bracket, between brackets, already looser
+  at the spawn). One note and one notice per value and epoch, every mode.
+  The class fact does not change; a person's `/ticket-reject` lowers it.
+- `PR_UNVERIFIED`: a pull request fleetd could not read. A merge skip, not
+  a note per try; counted on `GET /health`.
+- A question key with no matching bullet: the `question_unmatched` count
+  on `GET /health` (slice 4b). There is no question contradiction.
+
+**What stays forgeable.** fleetd and its workers are one Linux user.
+
+- A worker that stops fleetd makes its bracket unwatched: its forged lines
+  then give a note, not a pause. The lines decide nothing under the
+  setting; only the detection is lost.
+- A worker that rewrites or shortens the log, or makes it unreadable at
+  the reap, gives a `log-rewritten` note and notice, not a pause (design
+  revision 9). No fact loosens.
+- A worker can write the hold file, the ledger and the facts file.
+  fleetd reads the hold file only at its start, so an edit counts after a
+  restart: a removed hold ends a pause early and changes no fact.
+- A worker can make `gh` lie (same user, same `gh` settings and token).
+- A worker can cause pauses on purpose. Each is bounded, and past 5 keys
+  an hour per code it causes none.
+
+**A person's run on a ticket fleetd runs.** A person's `/ticket-auto`,
+`/ticket-appraise` or other pipeline skill on a ticket that fleetd is
+running is not supported. Its gate or mode lines inside a watched bracket
+pause the ticket once per key (300 s by default, no person needed).
+fleetd does not refuse such a run.
+
+**Health and the dashboard.** `GET /health` `control_facts.holds`:
+`held` (per paused ticket: `tid`, `code`, `key` (12 characters), `person`,
+`since`, `until`, `remaining_secs`), `tickets`, `keys`, `counted`,
+`refused`, `pause_secs`, `state_file`, `unwatched_lines`, `brackets` (the
+bracket counts, among them `pr_unknown_new`, `pr_unknown_counted` and the
+other `pr_unknown_<status>` counts), and `deferred` (tickets with a
+put-off job). The status file `control-facts-status.json` gains
+`control_holds` (at most 20 entries: `tid`, `code`, `remaining_secs`) and
+`control_holds_total`. The dashboard, the report and the monitor log show
+one line: "Control hold: N ticket(s) paused by a control hold: TID (CODE,
+Ns left), …". Slack gets one notice per new key, with fixed text and no
+log content.
+
 ## approve.sh and the switch file
 
 With the setting on, fleetd writes `<control root>/control-facts.on`
@@ -1061,7 +1224,8 @@ script prints it only with the setting on) to a `PR_UNVERIFIED` detail.
   verified pairs, and no script or fleetd path merges, closes or holds on
   it until slices 5 and 4c. The merge still reads the log as before.
 - `PR_UNKNOWN` is a note and a health count only. It pauses nothing and
-  sends no notice (slice 4c).
+  sends no notice (slice 4c; since 0.113.0 it pauses and sends one: see
+  "The control hold and contradictions").
 - A dispatch reads pull requests whenever the ticket has seen pairs that
   are neither verified nor settled, not only "past `STEP_4`": a seen pair
   exists only once a `pr-created` line was written, so the extra reads are
@@ -1105,7 +1269,7 @@ script prints it only with the setting on) to a `PR_UNVERIFIED` detail.
   verified it is never in the set, so the sweep never observes or closes it;
   it goes `stale` after 14 days and a person closes the ticket.
 - `PR_UNKNOWN` makes no merge call and pauses nothing; the pause and its
-  notice are slice 4c's.
+  notice are slice 4c's (since 0.113.0).
 - The PR-review agent keeps its merge tool (`control-trust-debt.md`,
   section 7) until Phase 13. The rule governs the scripted merge paths.
 - The verification at the merge, the feedback check and the sweep is
@@ -1173,3 +1337,19 @@ script prints it only with the setting on) to a `PR_UNVERIFIED` detail.
     its size bound;
   - the helper is missing: fleet-controller not found by `plugin_root`,
     `fleetd/terminal_decision.py` absent, no `python3`.
+
+## Known limits of slice 4c
+
+- A `PR_UNKNOWN` that fleetd settles just before it crashes, before the
+  main thread recorded it, is not recorded again after the restart. The
+  `pr-check` note rebuilds the settled pair, so the merge block stands;
+  only the pause and the notice are lost.
+- A held ticket that ends (no longer active) can show as held on health
+  and the dashboard until its pause runs out.
+- A ticket's keys are never removed when the ticket ends. Only the 8 MiB
+  limit of the hold file drops them (idle tickets first).
+- A job put off by a hold and read back after a restart reconciles; it
+  does not advance the phase (the log hold's rule).
+- A worker can remove or rewrite the hold file (one Linux user). fleetd
+  reads it at its start: after a restart that ends a pause early and
+  changes no fact.
