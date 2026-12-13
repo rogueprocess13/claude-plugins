@@ -122,7 +122,7 @@ CONTRADICTION_CODES = ('MODE_LOOSENED', 'GATE_LINE_FORGED', 'PR_UNKNOWN',
 UNWATCHED_WHY = ('adopted', 'not-spawned-here', 'no-offset',
                  'log-rewritten')
 # Why a bracket's log no longer matched its spawn (`log-rewritten`).
-REWRITTEN_WHY = ('mismatch', 'shorter')
+REWRITTEN_WHY = ('mismatch', 'shorter', 'refused')
 # Where a looser class was seen (`class-loosen-seen`).
 LOOSEN_WHERE = ('spawn', 'appraise-reap', 'unwatched-reap', 'spawn-looser')
 EVIDENCE_FIELDS_MAX = 8           # fields of one evidence tuple

@@ -200,32 +200,31 @@ def candidates(lines, step_id, allowed):
     'gates': [evidence, ...], 'over': n}`. Mode values are compared with
     the control mode when the check runs; a gate line is a candidate when
     its STEP field is not in `allowed`. Distinct values and evidence keys
-    only, in order of first sight, at most CANDIDATES_MAX of them."""
+    only, in order of first sight, at most CANDIDATES_MAX gate keys.
+
+    Only a known mode value is a mode candidate: an unknown one reads as
+    `manual` (`looser_mode`), never looser, so it cannot be a finding, and
+    it must not use up the gate budget (security review S-1). Modes and
+    gates have their own limits."""
     modes, gates, seen = [], [], set()
     over = 0
     for line in lines:
         value = mode_value(line)
         if value is not None:
-            item = ('mode', value)
-            if item in seen:
-                continue
-            if len(seen) >= CANDIDATES_MAX:
-                over += 1
-                continue
-            seen.add(item)
-            modes.append(value)
+            if value in MODES and value not in modes:
+                modes.append(value)
             continue
         step = gate_step(line)
         if step is None or step in allowed:
             continue
         evidence = control_hold.evidence_gate(line, step_id)
-        item = ('gate', control_hold.key_of(evidence))
-        if item in seen:
+        key = control_hold.key_of(evidence)
+        if key in seen:
             continue
         if len(seen) >= CANDIDATES_MAX:
             over += 1
             continue
-        seen.add(item)
+        seen.add(key)
         gates.append(evidence)
     return {'modes': modes, 'gates': gates, 'over': over}
 

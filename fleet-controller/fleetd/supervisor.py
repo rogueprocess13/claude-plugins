@@ -5697,7 +5697,11 @@ class Supervisor:
         if scan.state == bm.REFUSED:
             self._facts_bracket_count('read_refused')
             if why is None:
-                why = 'no-offset'
+                # A bracket fleetd spawned and could read at spawn: the
+                # refused read is said, never skipped (security review S-2).
+                why = 'log-rewritten'
+                self._facts_log_rewritten(tid, generation, step, offset,
+                                          scan.state)
         elif why is None and scan.state in (bm.MISMATCH, bm.SHORTER):
             why = 'log-rewritten'
             self._facts_log_rewritten(tid, generation, step, offset,
@@ -5720,6 +5724,9 @@ class Supervisor:
             'found': found, 'notes_class': self._facts_notes_class(tid),
             'spawn_class': spawn_class})
 
+    _FACTS_REWRITTEN_WORDS = {'mismatch': 'rewritten', 'shorter': 'shortened',
+                              'refused': 'no longer readable'}
+
     def _facts_log_rewritten(self, tid, generation, step, offset, state):
         """The first `offset` lines changed since the spawn, or the log is
         shorter: one note and one notice, no pause; the bracket is
@@ -5733,7 +5740,7 @@ class Supervisor:
         self._facts.notice(tid, (
             f'control facts: {tid}: the pipeline log changed before the '
             f'lines of its {step or "last"} worker '
-            f'({"rewritten" if state == "mismatch" else "shortened"}); '
+            f'({self._FACTS_REWRITTEN_WORDS.get(state, state)}); '
             f'fleetd does not check that worker\'s lines. No pause.'))
 
     def _facts_bracket_pass(self):
@@ -5772,6 +5779,11 @@ class Supervisor:
                 for code, evidence in found:
                     self._facts_contradiction(tid, code, evidence, mode,
                                               base)
+                if item['found'].get('over'):
+                    # Past CANDIDATES_MAX distinct forged gate lines: the
+                    # first ones are contradictions already; the rest are
+                    # counted (health), as past the flood budget.
+                    self._facts_bracket_count('candidates_over')
             elif found or item['found'].get('over'):
                 keys = [{'code': code, 'key': hm.key_of(evidence)}
                         for code, evidence in found]

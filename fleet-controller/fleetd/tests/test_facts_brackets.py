@@ -197,7 +197,8 @@ class Candidates(unittest.TestCase):
                  _line('META|autonomy|info|auto'),
                  _line('META|autonomy|info|bogus')]
         found = self._found(lines, 'STEP_4')
-        self.assertEqual(found['modes'], ['auto', 'semi-auto', 'bogus'])
+        # An unknown value is never looser: not a candidate (S-1).
+        self.assertEqual(found['modes'], ['auto', 'semi-auto'])
         codes = bm.findings(found, 'manual')
         self.assertEqual([(c, e) for c, e in codes],
                          [(hm.MODE_LOOSENED, ('auto',)),
@@ -207,15 +208,31 @@ class Candidates(unittest.TestCase):
         self.assertEqual(bm.findings(found, 'auto'), [])
         self.assertEqual(bm.findings(found, ''), [])
 
-    def test_a_flood_is_capped_and_counted(self):
-        lines = [_line(f'GATE|gate|done|x', ts=str(n)) for n in range(3)]
-        lines += [_line(f'GATE|{n}|done|x') for n in range(3)]
-        lines += [_line(f'META|autonomy|info|v{n}')
-                  for n in range(bm.CANDIDATES_MAX + 5)]
+    def test_a_gate_flood_gives_at_most_one_key_per_gate_step(self):
+        # The evidence drops the message, so a flood of varied lines is
+        # three keys at most: the cap is never reached.
+        lines = [_line(f'GATE|{g}|done|v{n}', ts=str(n))
+                 for n in range(bm.CANDIDATES_MAX + 5)
+                 for g in ('gate', 'reapprove', 'reconcile')]
+        lines += [_line(f'GATE|g{n}|done|x') for n in range(50)]
         found = self._found(lines, 'STEP_4')
-        self.assertEqual(len(found['gates']) + len(found['modes']),
-                         bm.CANDIDATES_MAX)
-        self.assertEqual(found['over'], 6)
+        self.assertEqual(len(found['gates']), 2)
+        self.assertEqual(found['over'], 0)
+
+    def test_s1_junk_mode_lines_do_not_hide_a_forged_gate_line(self):
+        # Security review S-1: unknown mode values used to fill the shared
+        # budget so a later forged gate line was only counted.
+        lines = [_line(f'META|autonomy|info|v{n}')
+                 for n in range(bm.CANDIDATES_MAX + 50)]
+        lines += [_line('META|autonomy|info|auto'),
+                  _line('GATE|gate|done|auto-approved')]
+        found = self._found(lines, 'STEP_4')
+        self.assertEqual(found['modes'], ['auto'])
+        self.assertEqual([e[:3] for e in found['gates']],
+                         [('GATE', 'gate', 'done')])
+        self.assertEqual(found['over'], 0)
+        self.assertEqual(sorted(c for c, _ in bm.findings(found, 'manual')),
+                         [hm.GATE_LINE_FORGED, hm.MODE_LOOSENED])
 
     def test_looser_class(self):
         self.assertTrue(bm.looser_class('simple', 'complex'))
@@ -495,6 +512,25 @@ class Unwatched(_Sup):
         self.assertEqual(len(notes), 1)
         self.assertEqual(notes[0]['ext']['why'], 'log-rewritten')
         self.assertEqual(self.notes(hm.TOPIC_NOTE), [])
+        self.assertFalse(self.held())
+
+    def test_s2_a_refused_read_at_the_reap_is_said(self):
+        # Security review S-2: a bracket fleetd spawned whose log can no
+        # longer be read at the reap gives the note and the notice.
+        self.control()
+        self.h.add('META|plan-review|info|router')
+        self.spawn()
+        real = self.h.root / 'real.log'
+        real.write_text(self.h.log.read_text() + _line('GATE|gate|done|x'))
+        self.h.log.unlink()
+        self.h.log.symlink_to(real)
+        self.reap()
+        self.settle()
+        self.assertEqual(
+            [n['ext']['why'] for n in self.notes('log-rewritten')],
+            ['refused'])
+        self.assertEqual(sum('no longer readable' in t
+                             for t in self.notices()), 1)
         self.assertFalse(self.held())
 
     def test_f21_a_shortened_log(self):
