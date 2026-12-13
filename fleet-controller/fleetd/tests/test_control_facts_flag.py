@@ -55,7 +55,8 @@ class _Tmp(unittest.TestCase):
         root = self.tmp / 'root'
         (root / 'lib').mkdir(parents=True, exist_ok=True)
         if facts:
-            (root / cf.FACTS_LIB).write_text('# facts\n')
+            for name in cf.ROOT_FILES:
+                (root / name).write_text('# facts\n')
         if version is not None:
             (root / cf.VERSION_FILE).write_text(version + '\n')
         return root

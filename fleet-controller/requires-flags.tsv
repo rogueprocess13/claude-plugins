@@ -26,4 +26,6 @@
 # 0.210.1: slice 5 review fixes, rounds 3-6: merge-poll observes and closes a
 # ticket fleetd gave up on (MERGE_POLL_CONTROL_GIVEN_UP) and its --observe
 # pass; fleetd's give-up path relies on both.
-FLEET_CONTROL_FACTS	ticket-auto-pipeline	0.210.1
+# 0.211.0: slice 6a: control_facts_flag.ROOT_FILES asks a script root for
+# lib/directive-fetch.sh, which fleetd runs to fetch each epic's directive.
+FLEET_CONTROL_FACTS	ticket-auto-pipeline	0.211.0

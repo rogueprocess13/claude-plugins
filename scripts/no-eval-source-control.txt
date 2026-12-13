@@ -61,6 +61,7 @@ ticket-auto-pipeline/lib/control-facts.sh
 ticket-auto-pipeline/lib/control-git.sh
 ticket-auto-pipeline/lib/corrections-parse.sh
 ticket-auto-pipeline/lib/design-ref.sh
+ticket-auto-pipeline/lib/directive-fetch.sh
 ticket-auto-pipeline/lib/dor-body-v2.sh
 ticket-auto-pipeline/lib/dor-check.sh
 ticket-auto-pipeline/lib/epic-branch.sh
