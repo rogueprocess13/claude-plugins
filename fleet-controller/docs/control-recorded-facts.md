@@ -874,8 +874,8 @@ as its own issue (#1012) and blocks any change of the setting's default
     it is given as the log folder. The log's repository and the manifest
     stage are a worker's text: it prints a repository only when it is a
     plain `owner/repo` (else `(not a plain owner/repo)`) and a stage only
-    when it is one of `workflow.json`'s stage words (else `(not a known
-    stage)`), so no escape sequence or free text from them reaches the
+    when it is one of its known stage words, a copy of `workflow.json`'s
+    stage words kept equal by a test (else `(not a known stage)`), so no escape sequence or free text from them reaches the
     person's terminal (R8-3).
   - **A ticket no longer in Review.** When the manifest stage is known
     and is not Review (for example a per-ticket ticket already in UAT), the
@@ -1882,6 +1882,8 @@ only, so a root built from an older pipeline still starts with it off.
   no `log_line_offset` reads the lines after the last `META|outcome` line;
   an earlier run that ended without one (a crash before its finalize) is
   read with the running one, so its deferral line can still give up.
+  The effect is a give-up line, the mark and the notice only, never a
+  close: a close needs the `reviewed` flag.
 - **Flag-on merges go to a person today** (R7-5). The `no-bracket` defect
   above answers `PR_REVIEW_NOT_OK` before `PR_UNVERIFIED` under phase
   dispatch, so every deferral gives up at once and the retry and 24-hour

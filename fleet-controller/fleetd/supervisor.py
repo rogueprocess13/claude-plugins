@@ -9891,7 +9891,9 @@ class Supervisor:
         runs = _merge_notice_path(self._merge_poll_runs_file(),
                                   '<runs file>')
         review = (' fleetd could not confirm from the ticket log that the '
-                  'review passed, so check the review before merging.'
+                  'review passed, so check the review before merging. '
+                  'If the review failed, the ticket does not close on the '
+                  'merge: re-run the review or cancel the ticket.'
                   if code == 'PR_REVIEW_NOT_OK' else '')
         if pair:
             pr_text = '%s#%d' % tuple(pair)

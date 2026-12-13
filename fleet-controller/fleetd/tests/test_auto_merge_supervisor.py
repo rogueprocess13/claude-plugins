@@ -1904,6 +1904,8 @@ class DeferredMergeTest(_Base):
         text = posted[0][1]
         self.assertIn('(PR_REVIEW_NOT_OK)', text)
         self.assertIn('check the review before merging', text)
+        self.assertIn('If the review failed, the ticket does not close on '
+                      'the merge', text)
         self.assertIn('merge acme/web#12', text)
         self.assertEqual(self.sup._merge_given_up[TID]['pair'],
                          ('acme/web', 12))

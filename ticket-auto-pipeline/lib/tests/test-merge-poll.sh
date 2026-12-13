@@ -1040,7 +1040,8 @@ test_observe_run_not_ended_says_so() {
 # R8-3: the log's repository is a worker's text. One with an escape
 # sequence (OSC 8) and free text never reaches the person's terminal: the
 # refusal names it as `(not a plain owner/repo)`. A stage is printed only
-# from the known stage words, and those are workflow.json's stages.
+# from the known stage words, a copy of workflow.json's stages kept equal
+# by this test.
 test_observe_prints_no_worker_text_to_the_terminal() {
   _setup
   _close_setup
@@ -1057,10 +1058,20 @@ test_observe_prints_no_worker_text_to_the_terminal() {
   [ "$(_merge_poll_plain_stage $'Review\e]0;x\a')" = '(not a known stage)' ] || ok=0
   [ "$(_merge_poll_plain_stage '')" = '(none)' ] || ok=0
   [ "$(_merge_poll_plain_repo 'acme/repo')" = acme/repo ] || ok=0
-  while IFS= read -r st; do
-    [ "$(_merge_poll_plain_stage "$st")" = "$st" ] || ok=0
-  done < <(jq -r '[.initial_state, .well_known_states[], .tombstone_stages[], (.triggers[] | .to // empty)] | unique | .[]' \
+  # Both directions: every workflow.json stage is a known word, and every
+  # known word (the case list in merge-poll.sh) is a workflow.json stage.
+  local wf_stages known_stages n=0
+  wf_stages=$(jq -r '[.initial_state, .well_known_states[], .tombstone_stages[], (.triggers[] | .to // empty)] | unique | .[]' \
     "$LIB_DIR/../skills/ticket-flow/workflow.json")
+  while IFS= read -r st; do
+    [ -n "$st" ] || continue
+    n=$((n + 1))
+    [ "$(_merge_poll_plain_stage "$st")" = "$st" ] || ok=0
+  done <<<"$wf_stages"
+  [ "$n" -ge 7 ] || ok=0
+  known_stages=$(declare -f _merge_poll_plain_stage | grep -m1 'Backlog' | sed 's/).*//' | tr -d ' ' | tr '|' '\n' | sort -u)
+  [ "$(printf '%s\n' "$known_stages" | grep -c .)" -ge 7 ] || ok=0
+  [ "$known_stages" = "$(printf '%s\n' "$wf_stages" | sort -u)" ] || ok=0
   _close_teardown
   [ "$ok" = 1 ]
 }
