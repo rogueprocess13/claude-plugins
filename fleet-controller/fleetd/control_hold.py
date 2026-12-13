@@ -45,12 +45,18 @@ stderr line; an entry of the wrong shape is skipped. At most `TICKETS_MAX`
 tickets are read (paused ones first, then the most recently touched); the
 rest are counted (`tickets_refused`) and left out, so a planted file of
 many small tickets cannot make the load or the write slow. The file is
-written only when the state changed (a dirty flag), never as a full dump
-per cycle. The file also keeps
-the jobs a reap under a hold put off (`save_deferred`/`load_deferred`, the
-rules of `log_hold`), and per ticket the log line count of its last phase
-worker's spawn (`note_spawn`/`spawn_offset`): where an unwatched bracket
-(an adopted worker, a reap read back after a restart) starts, so its
+written only when the state changed (a dirty flag): a new pause and a put-off
+job are written at once, every other change at the next `run_pass` (once a
+cycle), never as a full dump per record. A state that does not fit
+`STATE_LIMIT` is trimmed (`_fit`): idle tickets first, then the stored keys
+of paused tickets (never a pause; counted, `keys_trimmed`), then spawn
+positions, then put-off jobs; a state that still does not fit is not
+written, and the previous file stays (review of #1004, R2-3). The file also
+keeps the jobs a reap under a hold put off (`save_deferred`/`load_deferred`,
+the rules of `log_hold`), and per ticket the log line count of its last
+phase worker's spawn, with the spawn time, step and sub-step
+(`note_spawn`/`spawn_offset`/`forget_spawn`): where an unwatched bracket (an
+adopted worker, a reap read back after a restart) starts, so its
 `unwatched-lines` note lists that worker's lines and not the whole log's.
 
 **Not a protection.** fleetd and its workers are one Linux user. Where the
@@ -117,6 +123,8 @@ SUMMARY_HASHES_MAX = 100
 #: One field of the evidence is kept in a note to at most this length.
 EVIDENCE_FIELD_MAX = 256
 TID_MAX = 64
+# A spawn position's step id (`STEP_4_6`, `PR_ITERATE`).
+STEP_MAX = 32
 DEFERRED_MAX_JOBS = log_hold.DEFERRED_MAX_JOBS
 
 # What `record` says about a key.
@@ -128,6 +136,7 @@ INVALID = 'invalid'    # not a ticket id or not a code: nothing
 
 _TID_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_-]*$')
 _HASH_RE = re.compile(r'^[0-9a-f]{64}$')
+_STEP_RE = re.compile(r'^[A-Z0-9_]+$')
 
 _said = set()
 
@@ -302,13 +311,16 @@ class ControlHolds:
         else:
             self._path = os.fspath(state_path(state_dir, environ))
         self._tickets = {}
-        self._spawns = {}           # tid -> [generation, offset]
+        # tid -> {generation, offset, at, step, index}
+        self._spawns = {}
         self._deferred = {}
         self._deferred_raw = {}     # the file's jobs, until save_deferred
         self._saved = None
         self._dirty = False
         self.state_refused = ''
         self.tickets_refused = 0
+        self.keys_trimmed = 0
+        self.write_refused = 0
         self._load()
 
     # ── file ───────────────────────────────────────────────────────────
@@ -328,7 +340,7 @@ class ControlHolds:
                 self._refuse('wrong-shape')
                 return
             now = self._now()
-            for tid, row in self._load_order(tickets):
+            for tid, row in self._load_order(tickets, now):
                 parsed = self._parse_ticket(tid, row, now)
                 if parsed is not None:
                     self._tickets[tid] = parsed
@@ -337,21 +349,61 @@ class ControlHolds:
                 self._deferred_raw = raw
             spawns = data.get('spawns', {})
             if isinstance(spawns, dict):
-                for tid, row in list(spawns.items())[:TICKETS_MAX]:
-                    if (isinstance(tid, str) and len(tid) <= TID_MAX
-                            and _TID_RE.match(tid) and isinstance(row, list)
-                            and len(row) == 2 and _int(row[0])
-                            and _int(row[1])):
-                        self._spawns[tid] = [row[0], row[1]]
+                self._load_spawns(spawns, now)
         except Exception:  # noqa: BLE001 - bookkeeping never raises
             self._tickets = {}
             self._refuse('error')
 
-    def _load_order(self, tickets):
+    def _load_spawns(self, spawns, now):
+        """The file's spawn positions: rows of the right shape only, at
+        most TICKETS_MAX, the most recent spawns kept."""
+        rows = []
+        for tid, row in spawns.items():
+            parsed = self._parse_spawn(tid, row, now)
+            if parsed is not None:
+                rows.append((tid, parsed))
+        rows.sort(key=lambda item: item[1]['at'])
+        for tid, parsed in rows[-TICKETS_MAX:]:
+            self._spawns[tid] = parsed
+
+    @staticmethod
+    def _parse_spawn(tid, row, now):
+        if (not isinstance(tid, str) or len(tid) > TID_MAX
+                or not _TID_RE.match(tid) or not isinstance(row, dict)
+                or set(row) != {'generation', 'offset', 'at', 'step',
+                                'index'}):
+            return None
+        step = row['step']
+        if (not _int(row['generation']) or not _int(row['offset'])
+                or not _num(row['at'], now) or not _int(row['index'])
+                or not isinstance(step, str) or len(step) > STEP_MAX
+                or (step and not _STEP_RE.match(step))):
+            return None
+        return dict(row)
+
+    @staticmethod
+    def _pause_of(row, now):
+        """The stored pause of a ticket row when it passes the load's
+        checks, else None."""
+        pause = row.get('pause') if isinstance(row, dict) else None
+        if not isinstance(pause, dict):
+            return None
+        code, key = pause.get('code'), pause.get('key')
+        since, started = pause.get('since'), pause.get('started')
+        if (code in CODES + PERSON_CODES and isinstance(key, str)
+                and _HASH_RE.match(key) and _num(since, now)
+                and _num(started, now) and since <= started):
+            return {'code': code, 'key': key, 'since': since,
+                    'started': started, 'person': code in PERSON_CODES}
+        return None
+
+    def _load_order(self, tickets, now):
         """The file's tickets to parse: at most TICKETS_MAX, paused ones
-        first, then the most recently touched. The rest are counted
-        (`tickets_refused`, one stderr line) and the file is rewritten
-        without them at the next write."""
+        first (a pause that passes `_parse_ticket`'s checks, so junk
+        `pause: {}` rows cannot push a real one out), then the most
+        recently touched (a `touched` in the future counts as 0). The rest
+        are counted (`tickets_refused`, one stderr line) and the file is
+        rewritten without them at the next write."""
         if len(tickets) <= TICKETS_MAX:
             return list(tickets.items())
 
@@ -360,10 +412,9 @@ class ControlHolds:
             if not isinstance(row, dict):
                 return (False, 0)
             touched = row.get('touched')
-            if not isinstance(touched, (int, float)) \
-                    or isinstance(touched, bool) or touched != touched:
+            if not _num(touched, now):
                 touched = 0
-            return (isinstance(row.get('pause'), dict), touched)
+            return (self._pause_of(row, now) is not None, touched)
         ordered = sorted(tickets.items(), key=rank, reverse=True)
         self.tickets_refused = len(ordered) - TICKETS_MAX
         self._dirty = True
@@ -427,19 +478,10 @@ class ControlHolds:
             out['notice_at'] = row['notice_at']
         if _num(row.get('touched'), now):
             out['touched'] = row['touched']
-        pause = row.get('pause')
-        if isinstance(pause, dict):
-            code, key = pause.get('code'), pause.get('key')
-            since, started = pause.get('since'), pause.get('started')
-            # Who ends a pause follows its code, never the file (review
-            # of #1004, A5): a stored `person: true` of a timed code would
-            # never end, as nothing calls `release` for it.
-            person = code in PERSON_CODES
-            if (code in CODES + PERSON_CODES and isinstance(key, str)
-                    and _HASH_RE.match(key) and _num(since, now)
-                    and _num(started, now) and since <= started):
-                out['pause'] = {'code': code, 'key': key, 'since': since,
-                                'started': started, 'person': person}
+        # Who ends a pause follows its code, never the file (review of
+        # #1004, A5): a stored `person: true` of a timed code would never
+        # end, as nothing calls `release` for it.
+        out['pause'] = ControlHolds._pause_of(row, now)
         return out
 
     def _payload(self):
@@ -449,14 +491,29 @@ class ControlHolds:
                              if self._deferred else self._deferred_raw)}
 
     def _fit(self, text):
-        """Make the state fit `STATE_LIMIT`: drop the tickets with no pause
-        that were touched longest ago, in one step. Each ticket is sized
-        once (its JSON plus the separators around it), enough of the oldest
-        idle ones are dropped to fit, and the state is dumped once more to
-        confirm (review of #1004, A1: the old loop re-dumped the whole
-        state per dropped ticket). A dropped ticket's keys can be new
-        again; that costs notes, never a missed pause."""
-        excess = len(text.encode()) - STATE_LIMIT
+        """Make the state fit `STATE_LIMIT`, or return None when it cannot
+        (the caller then keeps the previous file: a file the next load
+        refuses as too large would lose every pause and job; review of
+        #1004, R2-3). In this order, each step only while the state is
+        still too large:
+
+        1. drop the tickets with no pause, touched longest ago first (a
+           dropped ticket's keys can be new again: that costs notes, never
+           a missed pause);
+        2. trim the stored keys of paused tickets, touched longest ago
+           first, oldest keys first, and their summary hashes; every
+           `pause` record and the key it names are kept, the summary
+           counts too (counted, `keys_trimmed`). A trimmed key can be new
+           again: a note, a notice and perhaps one more pause;
+        3. drop spawn positions, oldest spawn first (an unwatched bracket
+           of that ticket is then counted with no keys).
+
+        The put-off jobs are never trimmed (at most `DEFERRED_MAX_JOBS`,
+        a few hundred bytes each). Each item is sized once, from its own
+        JSON, and the state is dumped once more to confirm (review of
+        #1004, A1: never a whole-state dump per dropped item)."""
+        limit = STATE_LIMIT - 1     # the newline written after the text
+        excess = len(text.encode()) - limit
         if excess <= 0:
             return text
         idle = sorted((r['touched'], t) for t, r in self._tickets.items()
@@ -470,19 +527,73 @@ class ControlHolds:
             del self._tickets[tid]
             excess -= size
             dropped += 1
-        if dropped:
-            print(f'fleetd: the control hold file is full; the keys of '
-                  f'{dropped} idle ticket(s) were dropped', file=sys.stderr)
-        return json.dumps(self._payload(), sort_keys=True)
+        trimmed = 0
+        if excess > 0:
+            paused = sorted((r['touched'], t) for t, r in
+                            self._tickets.items() if r['pause'] is not None)
+            for _touched, tid in paused:
+                if excess <= 0:
+                    break
+                excess, count = self._trim_keys(self._tickets[tid], excess)
+                trimmed += count
+            self.keys_trimmed += trimmed
+        spawns = 0
+        if excess > 0:
+            for tid in sorted(self._spawns,
+                              key=lambda t: self._spawns[t]['at']):
+                if excess <= 0:
+                    break
+                excess -= len(json.dumps({tid: self._spawns[tid]},
+                                         sort_keys=True).encode())
+                del self._spawns[tid]
+                spawns += 1
+        if dropped or trimmed or spawns:
+            print(f'fleetd: the control hold file is full; dropped the '
+                  f'keys of {dropped} idle ticket(s), {trimmed} stored '
+                  f'key(s) of paused tickets and {spawns} spawn '
+                  f'position(s)', file=sys.stderr)
+        text = json.dumps(self._payload(), sort_keys=True)
+        if len(text.encode()) > limit:
+            self.write_refused += 1
+            _say(('write-refused',),
+                 'fleetd: the control hold state does not fit the file '
+                 'limit even trimmed; the previous file is kept')
+            return None
+        return text
+
+    @staticmethod
+    def _trim_keys(row, excess):
+        """Trim a paused ticket's stored keys (oldest first, never the
+        pause's own key) and summary hashes until `excess` bytes are gone.
+        Each item counts its JSON string only (no separator), so at least
+        `excess` bytes go. Returns `(excess left, keys trimmed)`."""
+        pause = row['pause']
+        own = f"{pause['code']}:{pause['key']}"
+        kept, count = [], 0
+        for item in row['keys']:
+            if excess > 0 and item != own:
+                excess -= len(item) + 2
+                count += 1
+            else:
+                kept.append(item)
+        row['keys'] = kept
+        for code in sorted(row['over']):
+            hashes = row['over'][code]['keys']
+            while hashes and excess > 0:
+                excess -= len(hashes.pop(0)) + 2
+        return excess, count
 
     def save(self):
         """Write the state file when it changed (the dirty flag: set by
-        every change, cleared by a good write). True when it is current.
-        Never raises."""
+        every change, cleared by a good write). True when it is current;
+        False when it could not be written, or did not fit even trimmed
+        (`_fit`; the previous file stays). Never raises."""
         try:
             if not self._dirty:
                 return True
             text = self._fit(json.dumps(self._payload(), sort_keys=True))
+            if text is None:
+                return False
             if text == self._saved:
                 self._dirty = False
                 return True
@@ -502,31 +613,53 @@ class ControlHolds:
 
     # ── spawn positions ────────────────────────────────────────────────
 
-    def note_spawn(self, tid, generation, offset):
+    def note_spawn(self, tid, generation, offset, step='', index=0,
+                   now=None):
         """Keep the log line count at the spawn of the ticket's phase
-        worker of `generation` (one per ticket, the latest; at most
-        TICKETS_MAX tickets, the oldest dropped). Written now. Never
+        worker of `generation`, with the spawn time, the step and the
+        sub-step (one per ticket, the latest; at most TICKETS_MAX tickets,
+        the oldest spawn dropped). Written at the next `run_pass` (a
+        restart before it reads that bracket as of unknown start). Never
         raises."""
         try:
+            now = self._now() if now is None else now
+            step = step or ''
+            index = index or 0
             if (not isinstance(tid, str) or len(tid) > TID_MAX
                     or not _TID_RE.match(tid) or not _int(generation)
-                    or not _int(offset)):
+                    or not _int(offset) or not _int(index)
+                    or not isinstance(step, str) or len(step) > STEP_MAX
+                    or (step and not _STEP_RE.match(step))):
                 return
-            self._spawns.pop(tid, None)
-            self._spawns[tid] = [generation, offset]
-            while len(self._spawns) > TICKETS_MAX:
-                del self._spawns[next(iter(self._spawns))]
+            self._spawns[tid] = {'generation': generation, 'offset': offset,
+                                 'at': now, 'step': step, 'index': index}
+            if len(self._spawns) > TICKETS_MAX:
+                ordered = sorted(self._spawns,
+                                 key=lambda t: self._spawns[t]['at'])
+                for old in ordered[:len(self._spawns) - TICKETS_MAX]:
+                    del self._spawns[old]
             self._dirty = True
-            self.save()
         except Exception:  # noqa: BLE001
             pass
 
-    def spawn_offset(self, tid, generation):
-        """The offset `note_spawn` kept for this generation, else None."""
+    def spawn_offset(self, tid, generation, step='', index=0):
+        """The offset `note_spawn` kept for this generation, else None.
+        With `step` given, the kept row must be of that step and sub-step
+        too: every phase worker of one dispatch shares a generation, so an
+        earlier worker's row (a crash before the later spawn was kept)
+        must not be read as this one's (review of #1004, round 2)."""
         row = self._spawns.get(tid)
-        if row and row[0] == generation:
-            return row[1]
-        return None
+        if not row or row['generation'] != generation:
+            return None
+        if step and (row['step'] != step or row['index'] != (index or 0)):
+            return None
+        return row['offset']
+
+    def forget_spawn(self, tid):
+        """Drop the ticket's spawn position (its terminal reap). Written
+        at the next `run_pass`."""
+        if self._spawns.pop(tid, None) is not None:
+            self._dirty = True
 
     # ── keys ───────────────────────────────────────────────────────────
 
@@ -551,7 +684,9 @@ class ControlHolds:
 
         A COUNTED key goes into the code's next summary, which `run_pass`
         returns. `detail` picks a fixed variant of the notice sentence
-        (`DETAIL_BASE`). The state file is written before this returns."""
+        (`DETAIL_BASE`). A key that set or restarted a pause is written
+        before this returns; every other change at the next `run_pass`
+        (review of #1004, round 2: one write per cycle, not per record)."""
         now = self._now() if now is None else now
         out = {'status': INVALID, 'key': '', 'note': None, 'notice': None,
                'paused': False}
@@ -564,15 +699,14 @@ class ControlHolds:
         out['key'] = key
         row = self._tickets.setdefault(tid, _new_ticket())
         row['touched'] = now
+        self._dirty = True
         item = f'{code}:{key}'
         if item in row['keys']:
             out['status'] = KNOWN
             return out
-        self._dirty = True
         if self._code_keys(row, code) >= KEYS_MAX:
             row['refused'] += 1
             out['status'] = REFUSED
-            self.save()
             return out
         row['keys'].append(item)
         recent = [t for t in row['recent'].get(code, [])
@@ -585,7 +719,6 @@ class ControlHolds:
             if len(over['keys']) < SUMMARY_HASHES_MAX:
                 over['keys'].append(key)
             out['status'] = COUNTED
-            self.save()
             return out
         recent.append(now)
         row['recent'][code] = recent
@@ -598,7 +731,8 @@ class ControlHolds:
                 'evidence': [str(f)[:EVIDENCE_FIELD_MAX] for f in evidence],
                 'paused': paused, 'mode': mode if isinstance(mode, str)
                 else None})
-        self.save()
+        if paused:
+            self.save()
         return out
 
     def _pause(self, row, code, key, now):
@@ -757,6 +891,8 @@ class ControlHolds:
                 'counted': sum(r['counted'] for r in rows),
                 'refused': sum(r['refused'] for r in rows),
                 'tickets_refused': self.tickets_refused,
+                'keys_trimmed': self.keys_trimmed,
+                'write_refused': self.write_refused,
                 'pause_secs': self.pause,
                 'state_file': self.state_refused or 'ok'}
 

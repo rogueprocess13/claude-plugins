@@ -475,7 +475,9 @@ class Unwatched(_Sup):
         self.h.add('GATE|gate|done|fleetd own entry gate')
         self.spawn()
         self.h.add('GATE|reapprove|done|', 'META|autonomy|info|auto')
-        # A restart: this process has no bracket, the hold file the offset.
+        # A pass wrote the spawn position (once a cycle), then a restart:
+        # this process has no bracket, the hold file the offset.
+        self.sup._control_holds.save()
         self.sup._facts_brackets.clear()
         self.sup._control_holds = hm.ControlHolds(str(self.h.state_dir))
         self.reap(step='STEP_4', adopted=True)
@@ -487,6 +489,22 @@ class Unwatched(_Sup):
             sorted([hm.key_of(hm.evidence_gate('x|GATE|reapprove|done|',
                                                'STEP_4')),
                     hm.key_of(hm.evidence_mode('auto'))]))
+
+    def test_r2_a_spawn_row_of_another_step_is_not_this_workers(self):
+        # Review of #1004, round 2: every phase worker of one dispatch
+        # shares a generation. A row kept at an earlier worker's spawn
+        # (STEP_4) is not the position of a later worker (STEP_4_5) whose
+        # spawn was never kept: its lines are counted with no keys.
+        self.control()
+        self.h.add('GATE|gate|done|fleetd own entry gate')
+        self.spawn(step='STEP_4')
+        self.h.add('GATE|reapprove|done|', 'META|autonomy|info|auto')
+        self.sup._facts_brackets.clear()
+        self.reap(step='STEP_4_5', adopted=True)
+        self.settle()
+        ext = self._unwatched('adopted')
+        self.assertEqual(ext['count'], 3)
+        self.assertEqual(ext['keys'], [])
 
     def test_a6_a_replay_after_a_restart_is_read_from_the_spawn(self):
         self.control()
@@ -688,6 +706,20 @@ class ClassRule(_Sup):
         self.settle()
         self.assertEqual(len(self.notes(hm.TOPIC_NOTE)), 1)
         self.assertEqual(self.sup._facts_bracket_pending, [])
+
+
+class ReviewRound2(_Sup):
+
+    def test_the_dropped_checks_notice_is_fleet_wide(self):
+        # A ledger problem of the whole fleet: fleetd's own control-facts
+        # thread, never the thread of the ticket whose check was dropped.
+        with mock.patch.object(self.sup, 'BRACKET_PENDING_MAX', 1), \
+                mock.patch('sys.stderr'):
+            self.sup._facts_bracket_queue({'kind': 'spawn', 'tid': 'AAA-1'})
+            self.sup._facts_bracket_queue({'kind': 'spawn', 'tid': TID})
+        threads = [tid for tid, text in self.rec.take_notices()
+                   if 'dropped unchecked' in text]
+        self.assertEqual(threads, ['fleetd-control-facts'])
 
 
 class ReviewRound1(_Sup):

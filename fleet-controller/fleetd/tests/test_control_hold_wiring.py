@@ -518,7 +518,7 @@ class Liveness(_Sup):
         self.assertEqual(self.child()['pid'], pid)
         self.assertEqual(self.queued(), [])
 
-    def test_c4_a_replay_after_a_restart_reconciles_and_never_advances(self):
+    def _replay(self):
         _run(self.h, self.script[:4])
         gen = self.child()['generation']
         self.hold()
@@ -529,11 +529,33 @@ class Liveness(_Sup):
         self.sup._control_hold_redrive = {}
         self.sup._control_hold_load_deferred()
         self.assertEqual(self.sup._control_hold_redrive[TID][0], 'replay')
+        return gen
+
+    def test_c4_a_replay_after_a_restart_queues_and_never_advances(self):
+        # Round 2 nit: the replay's reconcile is the direct re-queue (no
+        # `fleet-reconcile.sh`, no restart of FLEET_MAX_RESTARTS spent).
+        gen = self._replay()
+        with mock.patch.object(self.sup,
+                               'reconcile_orphaned_tickets') as rec:
+            self.pass_at(self.clock.now + PAUSE)
+        self.assertFalse(rec.called)
+        self.assertIsNone(self.child())
+        self.assertEqual(self.queued(), [TID])
+        self.assertEqual(self.sup._control_hold_redrive, {})
+        record = sup_mod._log_hold_mod.latest_exit_record(
+            self.h.state_dir, TID, gen)
+        self.assertEqual(record['action'], 'requeued: control-hold-resume')
+        self.assertNotIn('fleet-restart', self.h.log.read_text())
+
+    def test_c4_a_replay_over_a_gate_stopped_log_goes_to_the_reconcile(self):
+        gen = self._replay()
+        self.h.add('META|gate-stop|fail|EXEC_NO_ARTIFACT')
         with mock.patch.object(self.sup,
                                'reconcile_orphaned_tickets') as rec:
             self.pass_at(self.clock.now + PAUSE)
         rec.assert_called_once_with(scope_tids=[TID])
         self.assertIsNone(self.child())
+        self.assertEqual(self.queued(), [])
         record = sup_mod._log_hold_mod.latest_exit_record(
             self.h.state_dir, TID, gen)
         self.assertEqual(record['action'], 'reconcile-attempted')
@@ -789,3 +811,184 @@ del _MergeBase    # not collected on its own here
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class ReviewRound2(_Sup):
+    """Review of #1004, round 2: R2-1 (a kept job never rewinds a
+    ticket), R2-2 (a put-off decision is not lost), and the hand-off and
+    replay nits."""
+
+    def spawns(self):
+        return [e['spawn'] for e in self.h.events if 'spawn' in e]
+
+    def terminals(self):
+        return [e for e in self.h.events if 'terminal' in e]
+
+    def _reap_under_a_hold(self):
+        _run(self.h, self.script[:4])           # exec (STEP_2) running
+        self.assertEqual(self.child()['step_id'], 'STEP_2')
+        gen = self.child()['generation']
+        self.hold()
+        self.h.worker(ct.EXEC, 'PASS')
+        self.assertEqual(self.sup._control_hold_redrive[TID][0], 'reap')
+        return gen
+
+    def _fail_once(self):
+        with mock.patch.object(self.sup, '_replay_held_reap_locked',
+                               side_effect=OSError('boom')):
+            self.pass_at(self.clock.now + PAUSE)
+        self.assertFalse(self.holds.is_held(TID))
+        self.assertEqual(self.sup._control_hold_redrive[TID][0], 'reap')
+
+    def test_r2_1_a_queued_ticket_waits_for_its_kept_job(self):
+        self._reap_under_a_hold()
+        self._fail_once()
+        before = self.spawns()
+        # Something queues the ticket while the job is kept: the queue
+        # pass must not dispatch it before the job has run.
+        self.h.queue()
+        self.assertIsNone(self.child())
+        self.assertEqual(self.queued(), [TID])
+        self.assertEqual(self.spawns(), before)
+        # The retry runs the reap: the step after EXEC, once; the queue
+        # entry added meanwhile is spent, not dispatched again later.
+        self.pass_at(self.clock.now + 1)
+        self.assertIsNotNone(self.child())
+        nxt = self.child()['step_id']
+        self.assertNotEqual(nxt, 'STEP_2')
+        self.assertEqual(self.spawns(), before + [nxt])
+        self.assertEqual(self.queued(), [])
+        self.assertEqual(self.sup._control_hold_redrive, {})
+
+    def test_r2_1_a_reap_job_of_a_ticket_that_moved_on_is_dropped(self):
+        gen = self._reap_under_a_hold()
+        self._fail_once()
+        before = self.spawns()
+        # The ticket was dispatched on while the job waited (the stored
+        # position is a later step): the kept reap would rewind it.
+        sup_mod._store_record_position(str(self.h.state_dir), TID,
+                                       'STEP_4_5')
+        self.pass_at(self.clock.now + 1)
+        self.assertIsNone(self.child())
+        self.assertEqual(self.spawns(), before)
+        self.assertEqual(self.sup._control_hold_redrive, {})
+        record = sup_mod._log_hold_mod.latest_exit_record(
+            self.h.state_dir, TID, gen)
+        self.assertTrue(record['action'].startswith('skipped: stale'),
+                        record['action'])
+
+    def test_r2_1_a_reap_job_older_than_the_last_reap_is_dropped(self):
+        self._reap_under_a_hold()
+        self._fail_once()
+        before = self.spawns()
+        self.sup._last_reaped_generation[TID] = (
+            self.sup._control_hold_redrive[TID][1]['generation'] + 1)
+        self.pass_at(self.clock.now + 1)
+        self.assertIsNone(self.child())
+        self.assertEqual(self.spawns(), before)
+        self.assertEqual(self.sup._control_hold_redrive, {})
+
+    def _to_review(self):
+        _run(self.h, self.script[:8])
+        self.assertEqual(self.child()['step_id'], 'STEP_4_6')
+
+    def _review_reaped_with_a_hold_during_the_merge(self, decision):
+        # `route_pr_feedback`: the review passed (next_step, under the
+        # lock), then the feedback check's answer gives `decision` (the
+        # settle after the off-lock items).
+        passed = sup_mod._phase_mod._advance('STEP_5', 'pr-review passed')
+        self._to_review()
+        merge = orchestration.run_auto_merge
+        feedback = orchestration.run_pr_feedback_check
+        ran = []
+
+        def held(real):
+            def run(*a, **kw):
+                # The hold is set while the post-dispatch items (the merge,
+                # the feedback check) run off the lock.
+                ran.append(real)
+                self.hold()
+                return real(*a, **kw)
+            return run
+        with mock.patch.object(orchestration, 'run_auto_merge',
+                               held(merge)), \
+                mock.patch.object(orchestration, 'run_pr_feedback_check',
+                                  held(feedback)), \
+                mock.patch.object(sup_mod._phase_mod, 'route_pr_feedback',
+                                  side_effect=[passed, decision]):
+            self.h.worker((), 'PASS')
+            self.sup._drain_offlock()
+        self.assertTrue(ran)
+        self.assertIsNone(self.child())
+        self.assertEqual(self.sup._control_hold_redrive[TID][0], 'next')
+
+    def test_r2_2_a_terminal_decision_is_finalized_once_after_the_pause(self):
+        self._review_reaped_with_a_hold_during_the_merge(
+            sup_mod._phase_mod._terminal(0, '', 'pipeline complete'))
+        spawns = self.spawns()
+        self.assertEqual(self.terminals(), [])
+        # Kept in the hold file as a reconcile job (a restart reads that).
+        saved = json.loads(Path(hm.state_path(
+            str(self.h.state_dir))).read_text())
+        self.assertEqual(saved['deferred'][TID], {'how': 'reconcile'})
+        self.pass_at(self.clock.now + PAUSE)
+        self.sup._drain_offlock()
+        self.assertEqual(len(self.terminals()), 1)
+        self.assertEqual(self.terminals()[0]['terminal'], 0)
+        # No respawn of the finished review, nothing queued.
+        self.assertEqual(self.spawns(), spawns)
+        self.assertIsNone(self.child())
+        self.assertEqual(self.queued(), [])
+        self.assertEqual(self.sup._control_hold_redrive, {})
+        self.pass_at(self.clock.now + PAUSE)
+        self.assertEqual(len(self.terminals()), 1)
+
+    def test_r2_2_an_advance_decision_dispatches_its_step_once(self):
+        self._review_reaped_with_a_hold_during_the_merge(
+            sup_mod._phase_mod._advance('STEP_5', 'pr-review passed'))
+        spawns = self.spawns()
+        self.pass_at(self.clock.now + PAUSE)
+        self.sup._drain_offlock()
+        self.assertEqual(self.spawns(), spawns + ['STEP_5'])
+        self.assertEqual(self.child()['step_id'], 'STEP_5')
+
+    def test_r2_2_a_put_off_step_is_dispatched_when_the_pause_ends(self):
+        # A contradiction found by the release step of a reap-driven
+        # dispatch: the step itself is put off, not a reconcile.
+        self._reap_under_a_hold()
+        self.pass_at(self.clock.now + PAUSE)
+        before = self.child()['step_id']
+        real = self.sup._facts_release
+        calls = []
+
+        def release(tid=None):
+            real(tid)
+            calls.append(tid)
+            if len(calls) == 2:
+                # The reap's own release found nothing; the release of the
+                # dispatch it leads to finds the contradiction.
+                self.hold(value='semi-auto', mode='manual')
+        with mock.patch.object(self.sup, '_facts_release', release):
+            self.h.worker((), 'PASS')
+        self.assertIsNone(self.child())
+        job = self.sup._control_hold_redrive.get(TID)
+        self.assertEqual(job[0], 'step')
+        self.assertNotEqual(job[2]['step_id'], before)
+        spawns = self.spawns()
+        self.pass_at(self.clock.now + PAUSE)
+        self.sup._drain_offlock()
+        self.assertIsNotNone(self.child())
+        self.assertEqual(self.spawns(), spawns + [job[2]['step_id']])
+        self.assertEqual(self.queued(), [])
+        self.assertEqual(self.sup._control_hold_redrive, {})
+
+    def test_a_reap_job_replaces_a_handed_over_reconcile(self):
+        _run(self.h, self.script[:1])
+        with self.sup._state_lock:
+            self.sup._control_hold_defer_locked(TID)
+            self.sup._control_hold_defer_locked(
+                TID, ('reap', {'generation': 1}, 0, 'exit'))
+        self.assertEqual(self.sup._control_hold_redrive[TID][0], 'reap')
+        with self.sup._state_lock:
+            self.sup._control_hold_defer_locked(TID)
+        self.assertEqual(self.sup._control_hold_redrive[TID][0], 'reap')

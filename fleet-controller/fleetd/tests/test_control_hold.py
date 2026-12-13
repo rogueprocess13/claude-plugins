@@ -358,6 +358,9 @@ class StateFile(_Base):
         self.holds.record(TID, ch.MODE_LOOSENED, ('auto',))
         for n in range(6):
             self.holds.record(TID, ch.PR_UNKNOWN, self.pr(n))
+        # A key past the budget is written at the next pass's save (one
+        # write a cycle, review of #1004 round 2); the pause was at once.
+        self.holds.save()
         self.assertEqual(os.stat(self.path).st_mode & 0o777, 0o600)
         again = self.make()
         self.assertTrue(again.is_held(TID))
@@ -439,6 +442,7 @@ class StateFile(_Base):
                 self.clock = T0 + i
                 self.holds.record(f'IDLE-{i}', ch.CLASS_LOOSENED, ('s',),
                                   mode='auto')
+            self.holds.save()
             with open(self.path) as f:
                 self.assertLessEqual(len(f.read()), 4001)
             self.assertTrue(self.make().is_held('HELD-1'))
@@ -509,6 +513,136 @@ class StateFile(_Base):
             self.assertTrue(w.called)
 
 
+class ReviewRound2(_Base):
+    """Review of #1004, round 2: R2-3 (never write a file the next load
+    refuses), the load ranking, spawn rows, the dirty flag and one write
+    a cycle."""
+
+    def _paused(self, n, keys_per_code):
+        """`n` paused tickets with `keys_per_code` stored keys of every
+        code (what `record` accumulates under a flood)."""
+        for t in range(n):
+            tid = f'WIL-{t}'
+            self.holds.record(tid, ch.PR_UNKNOWN,
+                              ch.evidence_pr('o/r', t, 'h'), mode='auto')
+            row = self.holds._tickets[tid]
+            row['keys'] += [f'{c}:{(t * 10_000 + ci * 1_000 + j):064x}'
+                            for ci, c in enumerate(ch.CODES)
+                            for j in range(keys_per_code)]
+        self.holds._dirty = True
+
+    def test_r2_3_paused_tickets_over_the_limit_keep_every_pause(self):
+        # adv4.py: 60 paused tickets x 4 codes x 500 keys gave a 9.9 MB
+        # file that the next load refused as too large: every pause and
+        # every put-off job lost. Scaled down with a smaller limit.
+        with mock.patch.object(ch, 'STATE_LIMIT', 200_000), \
+                mock.patch('sys.stderr'):
+            self._paused(8, 500)
+            self.holds.save_deferred({'WIL-0': ('reconcile',)})
+            self.assertLessEqual(os.path.getsize(self.path), 200_000)
+            again = self.make()
+            self.assertEqual(again.state_refused, '')
+            for t in range(8):
+                tid = f'WIL-{t}'
+                self.assertTrue(again.is_held(tid), tid)
+                pause = again._tickets[tid]['pause']
+                self.assertIn(f"{pause['code']}:{pause['key']}",
+                              again._tickets[tid]['keys'])
+            self.assertEqual(again.load_deferred(lambda t: True)[0],
+                             {'WIL-0': ('reconcile',)})
+        self.assertGreater(self.holds.keys_trimmed, 0)
+        self.assertEqual(self.holds.health()['keys_trimmed'],
+                         self.holds.keys_trimmed)
+
+    def test_r2_3_a_state_that_cannot_fit_keeps_the_previous_file(self):
+        self.holds.record(TID, ch.MODE_LOOSENED, ('auto',))
+        with open(self.path) as f:
+            before = f.read()
+        ch._said.clear()
+        with mock.patch.object(ch, 'STATE_LIMIT', 300), \
+                mock.patch('sys.stderr'):
+            for t in range(10):
+                self.holds.record(f'WIL-{t}', ch.MODE_LOOSENED, ('auto',))
+            self.assertFalse(self.holds.save())
+        with open(self.path) as f:
+            self.assertEqual(f.read(), before)
+        self.assertGreaterEqual(self.holds.write_refused, 1)
+        self.assertTrue(self.make().is_held(TID))
+
+    def test_junk_pause_rows_do_not_push_a_real_pause_out(self):
+        tickets = {f'J{i}': {'pause': {}, 'touched': T0}
+                   for i in range(ch.TICKETS_MAX + 10)}
+        tickets['HELD-1'] = {'keys': [], 'touched': 1, 'pause': {
+            'code': ch.PR_UNKNOWN, 'key': 'a' * 64, 'since': T0 - 10,
+            'started': T0 - 10}}
+        with open(self.path, 'w') as f:
+            json.dump({'v': 1, 'tickets': tickets}, f)
+        with mock.patch('sys.stderr'):
+            self.assertTrue(self.make().is_held('HELD-1'))
+
+    def test_a_touched_in_the_future_does_not_rank_first(self):
+        tickets = {f'F{i}': {'touched': T0 + 10 ** 6}
+                   for i in range(ch.TICKETS_MAX)}
+        tickets['RECENT'] = {'keys': [], 'touched': T0 - 5}
+        with open(self.path, 'w') as f:
+            json.dump({'v': 1, 'tickets': tickets}, f)
+        with mock.patch('sys.stderr'):
+            holds = self.make()
+        self.assertIn('RECENT', holds._tickets)
+
+    def test_known_marks_the_state_changed(self):
+        self.holds.record(TID, ch.MODE_LOOSENED, ('auto',))
+        self.assertTrue(self.holds.save())
+        self.clock = T0 + 50
+        self.assertEqual(self.holds.record(TID, ch.MODE_LOOSENED,
+                                           ('auto',))['status'], ch.KNOWN)
+        self.assertTrue(self.holds._dirty)
+        self.holds.save()
+        self.assertEqual(self.make()._tickets[TID]['touched'], T0 + 50)
+
+    def test_one_write_a_cycle_and_at_once_for_a_new_pause(self):
+        with mock.patch.object(ch.worker_file, 'write_atomic_path',
+                               wraps=ch.worker_file.write_atomic_path) as w:
+            # Not paused (the class code in auto): written at the pass.
+            self.holds.record(TID, ch.CLASS_LOOSENED, ('s',), mode='auto')
+            self.holds.note_spawn(TID, 1, 4, step='STEP_4')
+            self.assertEqual(w.call_count, 0)
+            self.holds.run_pass()
+            self.assertEqual(w.call_count, 1)
+            # A new pause: at once.
+            self.holds.record(TID, ch.MODE_LOOSENED, ('auto',))
+            self.assertEqual(w.call_count, 2)
+
+    def test_spawn_rows_carry_the_step_and_go_at_the_end(self):
+        self.holds.note_spawn(TID, 3, 40, step='STEP_4', index=0)
+        self.assertEqual(self.holds.spawn_offset(TID, 3), 40)
+        self.assertEqual(self.holds.spawn_offset(TID, 3, step='STEP_4'), 40)
+        self.assertIsNone(self.holds.spawn_offset(TID, 3, step='STEP_4_5'))
+        self.assertIsNone(self.holds.spawn_offset(TID, 3, step='STEP_4',
+                                                  index=1))
+        self.assertIsNone(self.holds.spawn_offset(TID, 2))
+        self.holds.save()
+        self.assertEqual(self.make().spawn_offset(TID, 3, step='STEP_4'), 40)
+        self.holds.forget_spawn(TID)
+        self.assertIsNone(self.holds.spawn_offset(TID, 3))
+        self.holds.save()
+        self.assertIsNone(self.make().spawn_offset(TID, 3))
+
+    def test_spawn_rows_are_ranked_by_time(self):
+        with mock.patch.object(ch, 'TICKETS_MAX', 3):
+            for i, tid in enumerate(('Z-1', 'A-1', 'M-1', 'B-1')):
+                self.holds.note_spawn(tid, 1, 1, now=T0 + i)
+            # The oldest spawn (Z-1) went, not the first by name.
+            self.assertEqual(sorted(self.holds._spawns),
+                             ['A-1', 'B-1', 'M-1'])
+            self.holds.save()
+            data = json.loads(Path(self.path).read_text())
+            data['spawns']['Y-1'] = dict(data['spawns']['A-1'], at=T0 - 99)
+            Path(self.path).write_text(json.dumps(data))
+            self.assertEqual(sorted(self.make()._spawns),
+                             ['A-1', 'B-1', 'M-1'])
+
+
 class Deferred(_Base):
 
     def known(self, tid):
@@ -562,8 +696,9 @@ class Health(_Base):
         self.clock = T0 + 100
         h = self.holds.health()
         self.assertEqual(set(h), {'held', 'tickets', 'keys', 'counted',
-                                  'refused', 'tickets_refused', 'pause_secs',
-                                  'state_file'})
+                                  'refused', 'tickets_refused',
+                                  'keys_trimmed', 'write_refused',
+                                  'pause_secs', 'state_file'})
         self.assertEqual(h['tickets'], 1)
         self.assertEqual(h['pause_secs'], 300)
         row = h['held'][0]

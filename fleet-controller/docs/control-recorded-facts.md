@@ -916,8 +916,13 @@ keys a watched bracket would have reported (`why`: `adopted`,
 - any other unwatched bracket: the lines after the worker's spawn
   position, from the child entry of this process or, after a restart, from
   the hold file, which keeps the line count of each ticket's latest phase
-  spawn (`spawns`). The hash is not compared there: it is a scope, not a
-  check;
+  spawn (`spawns`, with the spawn time, step and sub-step). That row is
+  used only for a worker of the same generation and, when the reaped
+  entry names it, the same step and sub-step: every phase worker of one
+  dispatch shares a generation, so an earlier worker's row is not a later
+  one's. Rows are kept for the 2,000 latest spawns, written at the next
+  pass, and dropped at the ticket's terminal reap. The hash is not
+  compared there: it is a scope, not a check;
 - no spawn position known (a worker spawned before this version, or a lost
   hold file): the note gives the `count` only and lists no key, because
   the lines may be anyone's (fleetd's own `STEP_2_5` gate lines, a
@@ -934,7 +939,9 @@ halves:
   waiting class checks; another ticket's waiting check first gets its own
   release step (its manifest path), and only while no worker of it runs.
 - At most 256 checks wait. Past that the oldest is dropped: one stderr
-  line, one notice, and the count `pending_dropped` on `GET /health`
+  line, one notice in fleetd's own `fleetd-control-facts` thread (a
+  ledger problem of the whole fleet, not of the ticket whose check was
+  dropped), and the count `pending_dropped` on `GET /health`
   (`control_facts.holds.brackets`).
 
 **Keys and evidence.** Each contradiction has a key: the sha256 of its
@@ -961,13 +968,28 @@ normalised class value.
   `PR_UNKNOWN` pairs) does not silence a later mode or class find. It is
   never reset, also not at a new epoch: a kept key is never new again
   (design D6).
-- The hold file is at most 8 MiB. When a write would pass that, enough of
-  the unpaused tickets touched longest ago are dropped in one step (each
-  ticket sized once). At most 2,000 tickets are read from the file at
-  start (paused ones first, then the most recently touched); the rest are
-  counted (`tickets_refused` on `GET /health`) and left out, so a planted
-  file of many small tickets cannot make fleetd's start slow. The file is
-  written only when the state changed.
+- The hold file is at most 8 MiB. When a write would pass that, it is
+  trimmed in one step, each item sized once: first the unpaused tickets
+  touched longest ago; then the stored keys of paused tickets (oldest
+  first, and their summary hashes; every pause and the key it names stay,
+  counted as `keys_trimmed` on `GET /health`; a trimmed key can be new
+  again, which costs a note, a notice and perhaps one more pause); then
+  spawn positions, oldest spawn first. The put-off jobs are never trimmed.
+  A state that still does not fit is not written: the previous file stays
+  (`write_refused` on `GET /health`, one stderr line), so fleetd never
+  writes a file its next start would refuse as too large and lose every
+  pause with. At most 2,000 tickets are read from the file at start
+  (paused ones first, counting only a pause that passes the load's
+  checks, then the most recently touched, a time in the future counting
+  as none); the rest are counted (`tickets_refused` on `GET /health`) and
+  left out, so a planted file of many small tickets cannot make fleetd's
+  start slow.
+- The file is written only when the state changed, and at most once a
+  cycle (the hold pass): a key that sets or restarts a pause, and a
+  put-off job, are written at once; every other change (a counted or known
+  key, a spawn position) at the next pass. A crash before that pass loses
+  only those: a key can be new again, a bracket's spawn position is
+  unknown.
 
 **The pause.** A pause ends at the first pass at least
 `FLEET_CONTROL_HOLD_PAUSE_SECS` (default 300, 1 to 86400) after it was
@@ -987,17 +1009,26 @@ checks them at five points:
 
 1. the queue pass: a held ticket is not dispatched, and its queue entry
    stays;
-2. a reap: the reap runs the release step itself, right after the worker
+2. a reap: a reap of a ticket held already (by an earlier key) puts off
+   its terminal check, its next step and every post-dispatch item of that
+   step (the flow trigger, the merge). A reap that would go on to a next
+   step (a log that is not terminal, not exit 127, the circuit breaker not
+   tripped) also runs the release step itself, right after the worker
    leaves the child table, so a contradiction in that worker's own bracket
-   holds this reap too. A reap of a ticket held then (by an earlier key or
-   by this bracket) puts off its terminal check, its next step and every
-   post-dispatch item of that step (the flow trigger, the merge); the exit
+   holds this reap's next step and post-dispatch items too. A terminal
+   reap, an exit 127 and a reap under a tripped breaker are not held by
+   their own bracket: they start no next step, so there is nothing to put
+   off; their bracket is still checked at the next release step and its
+   contradiction recorded (note, notice, pause of the ticket). The exit
    record's action is `control-held: <code>` (not `held:`, so the log hold
    never takes it as its own);
-3. `_act_on_next_step_locked`: the next step is put off;
+3. `_act_on_next_step_locked`: the decision is put off as it is, and
+   acted on when the pause ends (a queued ticket puts off a reconcile:
+   its queue entry takes it up);
 4. `_dispatch_step_locked`, right after the release step (the release
    step runs the bracket checks, so a contradiction found there stops the
-   very next spawn);
+   very next spawn); the step is put off as it is (a queued ticket keeps
+   its queue entry instead);
 5. the hold reconcile pass: a held ticket is skipped;
 6. the deferred merge retry (slice 5): a held ticket is busy, and its
    merge waits for the pause to end;
@@ -1012,19 +1043,42 @@ not paused: a pause that ended, a job read back after a restart whose
 ticket has no pause, a job whose resume failed and is due again. Each job
 is taken up on its own, so one that raises does not stop the others.
 
+- One job per ticket. The first job put off wins, except that a reconcile
+  job is replaced by a more exact one (a reap, a replay, a decision, a
+  step), so a reconcile handed over from the log hold does not discard a
+  later reap.
+- While a ticket has a job, its queue entry waits in the queue pass: a
+  queue dispatch before the job ran would let the job later replay an
+  older step over a ticket that moved on. When the job then starts a
+  worker, a queue entry added meanwhile is spent.
 - An in-process reap runs its terminal check and next step. Its bracket
   check ran at the reap and is not run again, also when the job goes to
-  the log hold first.
-- A reap read back from the file after a restart only notices and
-  reconciles, as the log hold does (no phase advance from a stored job).
-- A reconcile job queues the ticket itself, to resume at its stored
-  position. It does not go through `fleet-reconcile.sh`, whose restart cap
-  (`FLEET_MAX_RESTARTS`, default 2) a pause must not spend: two pauses
-  must not dead-letter a ticket. A log the reconcile would not resume
-  (gate-stopped, gate-held, unreadable) still goes to the scoped
-  reconcile, which leaves it alone (and notifies) without spending a
-  restart. A stopped ticket is left alone.
-- A replay whose release step finds a new hold stays put off.
+  the log hold first. A reap job is dropped (exit record `skipped: stale
+  (…)`) when a later generation of the ticket was reaped since, or when
+  the stored position is no longer the reaped worker's step and sub-step:
+  the ticket was dispatched on, and the reap would take it back.
+- A put-off decision is acted on as the reap that made it would have: a
+  terminal decision runs `finalize_terminal` and the terminal fact once,
+  a hold decision creates its hold row, an advance dispatches its step. A
+  put-off step is dispatched. Both are kept in memory; the hold file keeps
+  them as reconcile jobs, which is what they are after a restart.
+- A reap read back from the file after a restart only notices; no phase
+  advance from a stored job (the log hold's rule).
+- A reconcile job, and the reconcile of a replay, queue the ticket
+  directly, to resume at its stored position. They do not go through
+  `fleet-reconcile.sh`, whose restart cap (`FLEET_MAX_RESTARTS`, default
+  2) a pause must not spend: two pauses must not dead-letter a ticket. A
+  log the reconcile would not resume (gate-stopped, gate-held, unreadable)
+  still goes to the scoped reconcile, which leaves it alone (and notifies)
+  without spending a restart. A stopped ticket is left alone. The direct
+  queue entry does not ask `fleet_can_restart`: `FLEET_AUTO_RESTART` is
+  about restarts after a failure, and a pause that ended is not one; the
+  flow.sh mutex is held only for one transition and the worker's own
+  flow.sh calls wait on it; a person's run of the ticket is caught by the
+  queue pass's dual-invocation check (`_foreign_run_for_tid`), which
+  leaves the entry in place.
+- A job whose own release step finds a new hold stays put off (a decision
+  or step: as the job that new hold puts off).
 - A job whose ticket has a live worker is dropped (that worker's reap
   decides); a job whose log is now unreadable goes to the log hold.
 - A resume that raises keeps its job: it is tried at the next passes, 3
@@ -1086,7 +1140,8 @@ fleetd does not refuse such a run.
 **Health and the dashboard.** `GET /health` `control_facts.holds`:
 `held` (per paused ticket: `tid`, `code`, `key` (12 characters), `person`,
 `since`, `until`, `remaining_secs`), `tickets`, `keys`, `counted`,
-`refused`, `tickets_refused`, `pause_secs`, `state_file`,
+`refused`, `tickets_refused`, `keys_trimmed`, `write_refused`,
+`pause_secs`, `state_file`,
 `unwatched_lines`, `brackets` (the bracket counts, among them
 `pending_dropped`, `pr_unknown_new`, `pr_unknown_counted` and the other
 `pr_unknown_<status>` counts), `deferred` (tickets with a put-off job) and
@@ -1420,9 +1475,11 @@ script prints it only with the setting on) to a `PR_UNVERIFIED` detail.
   and the dashboard until its pause runs out.
 - A ticket's keys are never removed when the ticket ends. Only the 8 MiB
   limit and the 2,000-ticket read limit of the hold file drop them (idle
-  tickets first).
+  tickets first, then stored keys of paused tickets).
 - A job put off by a hold and read back after a restart reconciles; it
-  does not advance the phase (the log hold's rule).
+  does not advance the phase (the log hold's rule). A put-off decision is
+  one of these after a restart: a terminal decision then reads as a
+  reconcile, and the ticket is taken up from its log.
 - A worker can remove or rewrite the hold file (one Linux user). fleetd
   reads it at its start: after a restart that ends a pause early and
   changes no fact.
