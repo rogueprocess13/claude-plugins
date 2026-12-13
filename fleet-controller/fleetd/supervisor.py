@@ -9438,12 +9438,11 @@ class Supervisor:
                                   getattr(result, 'code', ''))
         log_file = record.get('log_file', '')
         offset = record.get('log_line_offset')
-        if code == 'PR_REVIEW_NOT_OK' and not _merge_offset_given(offset):
-            # No stored offset (an adopted worker, an older fleetd's
-            # record): the whole log is read, and an earlier run's deferral
-            # line would make a failed review a "merge it" notice. Round-5
-            # behaviour for this code (R7-2): no give-up.
-            return
+        # No stored offset (an adopted worker, an older fleetd's record):
+        # only the lines after the log's last `META|outcome` line are read,
+        # so an earlier run's deferral line never makes a failed review a
+        # "merge it" notice (R7-2), and this run's own deferral line still
+        # gives up with the code's advice (R8-1).
         if not self._merge_worker_deferred(log_file, offset):
             return
         generation = record.get('generation') or 0
@@ -9480,27 +9479,32 @@ class Supervisor:
         spawned it (the record's `log_line_offset`, fleetd's own position,
         R6-3): a fleetd-dispatched worker opens no `|waiting|` bracket, and
         an earlier run's line is before it (R5-2). Without an offset (a
-        record of an older fleetd, an adopted worker) the whole log is read:
-        a give-up and its notice rather than a silent wait. False when the
-        log cannot be read."""
+        record of an older fleetd, an adopted worker) the lines after the
+        log's last `META|outcome` line are read (R8-1): an earlier run that
+        ended wrote that line after its own deferral, and the running one
+        has not written it yet. A give-up and its notice rather than a
+        silent wait. False when the log cannot be read."""
         if not log_file:
             return False
         # The lines as `_count_log_lines` counted them (one splitter for
         # the offset and the slice, R7 nit), in constant memory.
         decisions = []
         count = 0
+        after_outcome = 0
         try:
             log = _worker_file.LogLines(log_file)
             for line in log:
                 if '|META|uat-decision|info|' in line:
                     decisions.append((count, line))
+                elif '|META|outcome|info|' in line:
+                    after_outcome = count + 1
                 count += 1
             if log.reason:
                 return False
         except Exception:  # noqa: BLE001 - not known: no give-up
             return False
-        start = (offset if _merge_offset_given(offset)
-                 and offset <= count else 0)
+        start = (offset if _merge_offset_given(offset) and offset <= count
+                 else after_outcome)
         for index, line in reversed(decisions):
             if index >= start:
                 return MERGE_DEFERRED_BY_WORKER in line
@@ -9887,7 +9891,9 @@ class Supervisor:
         runs = _merge_notice_path(self._merge_poll_runs_file(),
                                   '<runs file>')
         review = (' fleetd could not confirm from the ticket log that the '
-                  'review passed, so check the review before merging.'
+                  'review passed, so check the review before merging. '
+                  'If the review failed, the ticket does not close on the '
+                  'merge: re-run the review or cancel the ticket.'
                   if code == 'PR_REVIEW_NOT_OK' else '')
         if pair:
             pr_text = '%s#%d' % tuple(pair)

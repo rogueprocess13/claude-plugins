@@ -380,7 +380,9 @@ runs_append() {
   mkdir -p "$(dirname "$runs_file")" 2>/dev/null || true
 
   local lockfile="${runs_file}.lock"
-  exec 8>"$lockfile" 2>/dev/null || return 0
+  # The group scopes 2>/dev/null to the open. A bare `exec 8>lock 2>/dev/null`
+  # would send the caller's own stderr to /dev/null for the rest of its life.
+  { exec 8>"$lockfile"; } 2>/dev/null || return 0
   if ! flock -w 5 8 2>/dev/null; then
     echo "runs_append: lock timeout (5s) for $runs_file" >&2
     exec 8>&-

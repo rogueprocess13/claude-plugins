@@ -648,6 +648,22 @@ test_runs_append_concurrent_writers_all_valid() {
   [ "$total" -eq 12 ] && [ "$bad" -eq 0 ]
 }
 
+# A caller's own stderr outlives runs_append: the lock-file open must not
+# redirect the calling shell's stderr to /dev/null (pipeline-finalize.sh and
+# merge-poll.sh print their messages after it).
+test_runs_append_keeps_the_callers_stderr() {
+  _setup
+  local runs="$_ws/runs.jsonl" err
+  err=$(
+    bash -c 'source "$1"; runs_append "$2" "{\"kind\":\"run\"}"; echo "after-append" >&2' \
+      _ "$LIB_DIR/run-summary.sh" "$runs" 2>&1 >/dev/null
+  )
+  local n
+  n=$(wc -l <"$runs")
+  _teardown
+  [ "$err" = after-append ] && [ "$n" -eq 1 ]
+}
+
 # ── review_notes / review_rule (review-finding-rule) ────────────────────────
 # One case per scenario of "Each review leaves evidence of its severity rule".
 
@@ -766,7 +782,8 @@ for fn in \
   test_json_versions_groupable_by_skill_revision \
   test_json_dor_quality_score_present \
   test_json_dor_quality_score_null_without_manifest_score \
-  test_runs_append_concurrent_writers_all_valid; do
+  test_runs_append_concurrent_writers_all_valid \
+  test_runs_append_keeps_the_callers_stderr; do
   [ -z "$FILTER" ] || [[ "$fn" == *"$FILTER"* ]] || continue
   _run "$fn" "$fn"
 done

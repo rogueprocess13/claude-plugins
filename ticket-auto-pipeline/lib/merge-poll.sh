@@ -640,10 +640,16 @@ _merge_poll_shuffle() {
 # are not used, and the control copy of the observations is not written.
 # Refused in an agent session or a fleetd worker and without a terminal
 # (human-terminal.sh), so a worker cannot close its own ticket with it.
-# Prints OBSERVED=<state>, MERGE_STATE=<ticket_pipeline_merge_state> and
-# STAGE=<manifest stage> once GitHub was read. Exit 0 when the ticket is
-# Done afterwards, 1 when it is not (or step 2 refused), 2 usage or REPOS_ROOT
-# unset, 3 the pull request could not be read, 4 refused.
+# Prints OBSERVED=<state>, MERGED_AT=<GitHub's merged_at> and
+# MERGE_STATE=<ticket_pipeline_merge_state> (the last two only when GitHub
+# says merged) and STAGE=<manifest stage> once GitHub was read. There is no
+# epoch check: MERGED_AT is printed so the person sees when the merge was.
+# What the ticket log and the manifest hold is a worker's text: a repository
+# is printed only as a plain owner/repo and a stage only from the known
+# stage words (R8-3). Exit 0 when the ticket is Done afterwards, 1 when it
+# is not (or step 2 refused), 2 usage or REPOS_ROOT unset, 3 the pull request
+# could not be read or its observation is not in RUNS_FILE afterwards (R8-2:
+# nothing closed), 4 refused.
 merge_poll_observe_pair() {
   local tid="${1:-}" repo="${2:-}" n="${3:-}" runs_file="${4:-}"
   if ! [[ "$tid" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]] ||
@@ -681,7 +687,15 @@ merge_poll_observe_pair() {
         awk -F'\t' '$1 == "one" { print $2 }') || log_repo=""
     fi
     if [ "$log_n" != "$n" ] || [ "$log_repo" != "$repo" ]; then
-      echo "merge-poll: the log of $tid names pull request ${log_repo:-?}#${log_n:-?}, not $repo#$n; nothing read or recorded. When $repo#$n is the ticket's merged pull request, record it in the ticket log first (META|pr-created {\"pr\":$n,\"repo\":\"$repo\"}) and run this again." >&2
+      local named
+      if [ -z "$log_n" ] || [ -z "$log_repo" ]; then
+        named="no pull request with its repository"
+      else
+        # log_n is digits only (ticket_pipeline_pr_ref); the repository is
+        # a worker's text, printed only as a plain owner/repo (R8-3).
+        named="pull request $(_merge_poll_plain_repo "$log_repo")#$log_n, not $repo#$n"
+      fi
+      echo "merge-poll: the log of $tid names $named; nothing read or recorded. When $repo#$n is the ticket's merged pull request, record it in the ticket log first (META|pr-created {\"pr\":$n,\"repo\":\"$repo\"}) and run this again." >&2
       exit 1
     fi
     ev=$(merge_poll_one "$tid" "$n" "$repo") || ev=""
@@ -689,9 +703,18 @@ merge_poll_observe_pair() {
       echo "merge-poll: $repo#$n could not be read from GitHub; nothing recorded" >&2
       exit 3
     fi
-    # In a subshell: runs_append's `exec 8>lock 2>/dev/null` would otherwise
-    # send this shell's own stderr (the messages below) to /dev/null.
-    (runs_append "$runs_file" "$ev")
+    # The fresh observation must be in the file afterwards (R8-2):
+    # runs_append returns 0 on a lock timeout or a failed write, and then an
+    # older `merged` record (which a worker can write) would decide the
+    # merge state. Not on record: nothing closes.
+    local before after
+    before=$(grep -cxF -- "$ev" "$runs_file" 2>/dev/null) || before=0
+    runs_append "$runs_file" "$ev"
+    after=$(grep -cxF -- "$ev" "$runs_file" 2>/dev/null) || after=0
+    if [ "$after" -le "$before" ]; then
+      echo "merge-poll: the observation of $repo#$n was not written to $runs_file; nothing closed. Run this again." >&2
+      exit 3
+    fi
     state=$(jq -r '.state // empty' <<<"$ev" 2>/dev/null) || state=""
     if [ "$state" = merged ]; then
       if declare -f emit_event >/dev/null 2>&1; then
@@ -706,9 +729,16 @@ merge_poll_observe_pair() {
     fi
     merge_state=$(ticket_pipeline_merge_state "$tid" "$workspace" 2>/dev/null) || true
     stage=$(get_ticket_manifest_field "$tid" stage 2>/dev/null) || stage=""
+    local shown_stage merged_at
+    shown_stage=$(_merge_poll_plain_stage "$stage")
     echo "OBSERVED=$state"
-    echo "MERGE_STATE=$merge_state"
-    echo "STAGE=$stage"
+    if [ "$state" = merged ]; then
+      merged_at=$(jq -r '.merged_at // empty' <<<"$ev" 2>/dev/null) || merged_at=""
+      [[ "$merged_at" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || merged_at="(unknown)"
+      echo "MERGED_AT=$merged_at"
+      echo "MERGE_STATE=$merge_state"
+    fi
+    echo "STAGE=$shown_stage"
     [ "$state" = merged ] && [ "$stage" = Done ] && exit 0
     if [ "$state" != merged ]; then
       echo "merge-poll: $repo#$n is not merged yet (GitHub says ${state:-unknown}); nothing closed. Run this again after it is merged." >&2
@@ -717,10 +747,31 @@ merge_poll_observe_pair() {
     elif [ -z "$stage" ]; then
       echo "merge-poll: no manifest stage for $tid under REPOS_ROOT=$REPOS_ROOT; check REPOS_ROOT." >&2
     else
-      echo "merge-poll: $tid is not Done (merge state ${merge_state:-unknown}, stage $stage); it closes only from Review with a passing review." >&2
+      echo "merge-poll: $tid is not Done (merge state ${merge_state:-unknown}, stage $shown_stage); it closes only from Review with a passing review." >&2
     fi
     exit 1
   )
+}
+
+# _merge_poll_plain_repo <text> — the text when it is a plain owner/repo,
+# else a placeholder: a worker-written repository never reaches a person's
+# terminal with an escape sequence or free text in it (R8-3).
+_merge_poll_plain_repo() {
+  if [[ "${1:-}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+    printf '%s' "$1"
+  else
+    printf '%s' "(not a plain owner/repo)"
+  fi
+}
+
+# _merge_poll_plain_stage <text> — a known stage word (workflow.json's
+# stages), `(none)` when empty, else a placeholder (R8-3).
+_merge_poll_plain_stage() {
+  case "${1:-}" in
+  Backlog | Blocked | Todo | Approve | Ready | Review | UAT | Done | Canceled) printf '%s' "$1" ;;
+  "") printf '%s' "(none)" ;;
+  *) printf '%s' "(not a known stage)" ;;
+  esac
 }
 
 # ── CLI entrypoint ────────────────────────────────────────────────────────────
