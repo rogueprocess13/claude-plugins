@@ -826,6 +826,59 @@ test_control_given_up_needs_epoch_and_control_copy() {
   [ "$ok" = 1 ]
 }
 
+# Round 5 (nit): a `closed` observation ends the reads of a given-up pair
+# only when it was made in the pair's current epoch (at or after <since>);
+# one from before says nothing of a reopen since, so the pair is read again
+# and a merge closes the ticket.
+test_control_given_up_closed_only_after_since_is_terminal() {
+  _setup
+  _close_setup
+  local ok=1 now
+  now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  _close_ticket GUP-7 pr-review-pass-merge-pending
+  _close_ticket GUP-8 pr-review-pass-merge-pending
+  _gh_logged MERGED
+  _ctl_on ""
+  {
+    echo '{"kind":"merge","tid":"GUP-7","pr":7,"repo":"acme/repo","state":"closed","observed_at":"2026-08-01T00:00:00Z"}'
+    echo '{"kind":"merge","tid":"GUP-8","pr":7,"repo":"acme/repo","state":"closed","observed_at":"'"$now"'"}'
+  } >>"$_ws/state/merge-observations.jsonl"
+  export MERGE_POLL_CONTROL_GIVEN_UP="GUP-7:acme/repo:7:2026-09-01T00:00:00Z,GUP-8:acme/repo:7:2026-09-01T00:00:00Z"
+  _sweep 2>/dev/null
+  [ "$(grep -c '^pr view 7 --repo acme/repo ' "$_ws/gh.calls")" = 1 ] || ok=0
+  [ "$(_stage GUP-7)" = "Done" ] || ok=0
+  [ "$(_stage GUP-8)" = "Review" ] || ok=0
+  _ctl_off
+  _close_teardown
+  [ "$ok" = 1 ]
+}
+
+# Round 5 (nit): at most MERGE_POLL_GIVEN_UP_PER_SWEEP given-up pairs are
+# read per sweep (default 2), so many of them cannot use up the helper
+# timeout before the close pass; the others are read at the next sweeps.
+test_control_given_up_reads_are_capped_per_sweep() {
+  _setup
+  _close_setup
+  local ok=1
+  : >"$_ws/logs/runs.jsonl"
+  _gh_logged OPEN
+  _ctl_on ""
+  export MERGE_POLL_CONTROL_GIVEN_UP="CAP-1:acme/repo:1:2026-09-01T00:00:00Z,CAP-2:acme/repo:2:2026-09-01T00:00:00Z,CAP-3:acme/repo:3:2026-09-01T00:00:00Z"
+  merge_poll_sweep "$_ws/logs/runs.jsonl" 2>/dev/null
+  [ "$(grep -c '^pr view ' "$_ws/gh.calls")" = 2 ] || ok=0
+  merge_poll_sweep "$_ws/logs/runs.jsonl" 2>/dev/null
+  [ "$(grep -c '^pr view ' "$_ws/gh.calls")" = 3 ] || ok=0
+  [ "$(grep '^pr view ' "$_ws/gh.calls" | cut -d' ' -f3 | sort -u | tr -d '\n')" = 123 ] || ok=0
+  merge_poll_sweep "$_ws/logs/runs.jsonl" 2>/dev/null
+  [ "$(grep -c '^pr view ' "$_ws/gh.calls")" = 3 ] || ok=0
+  : >"$_ws/gh.calls"
+  MERGE_POLL_GIVEN_UP_PER_SWEEP=1 MERGE_POLL_MIN_INTERVAL_SECS=0 merge_poll_sweep "$_ws/logs/runs.jsonl" 2>/dev/null
+  [ "$(grep -c '^pr view ' "$_ws/gh.calls")" = 1 ] || ok=0
+  _ctl_off
+  _close_teardown
+  [ "$ok" = 1 ]
+}
+
 for fn in \
   test_merge_poll_one_success_emits_merged_with_sha \
   test_merge_poll_one_gh_failure_emits_nothing \
@@ -858,7 +911,9 @@ for fn in \
   test_control_per_ticket_merge_pending_closed \
   test_control_given_up_ticket_closed_after_a_persons_merge \
   test_control_given_up_observes_only_the_frozen_pair \
-  test_control_given_up_needs_epoch_and_control_copy; do
+  test_control_given_up_needs_epoch_and_control_copy \
+  test_control_given_up_closed_only_after_since_is_terminal \
+  test_control_given_up_reads_are_capped_per_sweep; do
   [ -z "$FILTER" ] || [[ "$fn" == *"$FILTER"* ]] || continue
   _run "$fn" "$fn"
 done

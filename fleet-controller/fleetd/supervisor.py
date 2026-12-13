@@ -240,6 +240,49 @@ MERGE_DEFERRED_BY_WORKER = '; merge deferred to fleetd: '
 # FLEET_MERGE_POLL_CYCLES cycles, and merge-poll.sh observes a pair at most
 # once per MERGE_POLL_MIN_INTERVAL_SECS (600 s).
 MERGE_GIVEN_UP_CLOSE_WITHIN = 'within about 15 minutes'
+# How long a give-up mark is watched (slice 5 review round 5, nit): past it
+# the mark is dropped, merge-poll stops reading the pull request and a
+# merge made later is closed by hand. merge-poll.sh's own close window.
+MERGE_GIVEN_UP_WATCH_S = 14 * 86400.0
+# Merge answers that say the pull request the log names is not this
+# ticket's to merge (R5-5): the give-up freezes no pair for them, and the
+# notice never tells a person to merge that pull request.
+MERGE_NOT_THIS_PR_CODES = (
+    'PR_HEAD_MISMATCH', 'PR_UNKNOWN', 'PR_BASE_MISMATCH',
+    'INTEGRATION_PR_GUARD', 'PR_INTEGRATION', 'PR_MERGED_EARLIER',
+    'PR_NUMBER_INVALID', 'PR_HEAD_UNREADABLE')
+# Merge answers that say the pull request is closed (R5-5): no pair either;
+# the notice says to reopen it or cancel the ticket.
+MERGE_PR_CLOSED_CODES = ('PR_CLOSED', 'PR_NOT_OPEN')
+# The only words a give-up notice carries about the merge answer (R5-6):
+# the code, from this list, never the answer's text (which can hold what a
+# worker wrote). Anything else is MERGE_NOTICE_OTHER.
+MERGE_NOTICE_CODES = (
+    'PR_UNVERIFIED', 'PR_BRANCH_CHANGED', 'PR_BRANCH_UNRECORDED',
+    'PR_REVIEW_NOT_OK', 'MERGE_INPUT_MISSING', 'MERGE_AUTHORIZATION',
+    'NOT_ELIGIBLE', 'MERGE_CALL_FAILED') + MERGE_NOT_THIS_PR_CODES \
+    + MERGE_PR_CLOSED_CODES
+MERGE_NOTICE_OTHER = 'UNLISTED'
+_MERGE_STEP_RE = re.compile(r'[A-Za-z0-9_]*')
+
+
+def _merge_step(position):
+    """The step id of a stored or recorded position (`STEP_5` of a
+    sub-step position too), also without the phase module (R5 nit)."""
+    text = str(position or '')
+    if _phase_mod is not None:
+        return _phase_mod.parse_position(text)[0]
+    return _MERGE_STEP_RE.match(text).group(0)
+
+
+def _merge_answer_code(status, detail):
+    """The code of a merge answer for a notice (R5-6): one of
+    MERGE_NOTICE_CODES, else MERGE_NOTICE_OTHER. A failed merge call is
+    MERGE_CALL_FAILED."""
+    if _orchestration_mod is not None and status == _orchestration_mod.FAILED:
+        return 'MERGE_CALL_FAILED'
+    code = str(detail or '').partition(':')[0].strip()
+    return code if code in MERGE_NOTICE_CODES else MERGE_NOTICE_OTHER
 
 
 def _merge_defer_skip_line():
@@ -4631,9 +4674,14 @@ class Supervisor:
         # The last ticket a pass tried (round robin over the sorted ids).
         self._merge_deferred_cursor = ''
         # Tickets whose deferred merge fleetd gave up on (R3-1): tid ->
-        # {'generation', 'pair'}. Cleared by a new dispatch; rebuilt with
-        # the deferred set from the merge-attempt notes after a restart.
+        # {'generation', 'pair', 'repos_root', 'at'}. Ended by a spawn of a
+        # new run (`_merge_spawned`); rebuilt with the deferred set from the
+        # merge-attempt notes after a restart.
         self._merge_given_up = {}
+        # Give-up notices still to send from the main loop (R5-3): tid ->
+        # {'generation', 'code', 'kind'}. In memory only: a restart before
+        # the next pass loses the notice, never the line or the mark.
+        self._merge_given_up_notices = {}
         self._facts_gate_retry = {}
         self._facts_switch = None
         self._facts_repos = {}
@@ -5216,12 +5264,11 @@ class Supervisor:
             self._facts_say('forget', tid, exc)
 
     def _facts_first_dispatch(self, tid, fields, log_file):
-        # A new dispatch supersedes a deferred merge of the run before: the
-        # run reaches STEP_4_6 again and decides its own merge.
-        getattr(self, '_merge_deferred', {}).pop(tid, None)
-        # A give-up mark is not ended here: it ends at the first spawn of a
-        # new run (`_merge_given_up_spawned`), the rule the rebuild applies
-        # (R4-1, R4-7). A dispatch that resumes at STEP_5 keeps it.
+        # Neither a deferred merge nor a give-up mark ends here: both end at
+        # the first spawn of a new run (`_merge_spawned`), the rule the
+        # rebuild applies (R4-1, R4-7, R5-1). A dispatch that resumes at
+        # STEP_5 keeps them; one that resumes at STEP_4_5 ends them at its
+        # spawn (the run reaches STEP_4_6 again and decides its own merge).
         if self._facts is None:
             return
         try:
@@ -5259,7 +5306,7 @@ class Supervisor:
                        snap=None):
         if self._facts is None:
             return
-        self._merge_given_up_spawned(tid, step_id, generation)
+        self._merge_spawned(tid, step_id, generation)
         try:
             position = (step_id if sequence_index is None
                         else _phase_mod.sequence_position(step_id,
@@ -8139,33 +8186,105 @@ class Supervisor:
 
     def _merge_deferred_settled(self, tid, record, result):
         """A first merge answer other than PR_UNVERIFIED (R4-2). When the
-        worker left the merge to fleetd (its Step 6a `merge deferred to
-        fleetd` line) and the answer is a skip or a failed merge call (for
-        example PR_BRANCH_CHANGED, PR_UNKNOWN, PR_NOT_OPEN, PR_HEAD_MISMATCH
-        or PR_BASE_MISMATCH), the ticket would wait in Review for a merge
-        nobody makes: an entry marked `give_up` is added, and the next
-        deferred-merge pass (main loop, no lock) writes the give-up line,
-        sets the mark and sends the one notice. Under the lock here: no
-        GitHub, no notice."""
+        worker left the merge to fleetd in this record's own review bracket
+        (its Step 6a `merge deferred to fleetd` line after the last
+        `PR-REVIEW|pr-review|waiting|` line, R5-2) and the answer is a skip
+        (other than PR_REVIEW_NOT_OK: the review did not pass, nothing is
+        left for a person to merge) or a failed merge call, the ticket would
+        wait in Review for a merge nobody makes: the merge is given up here
+        and now, the give-up line and the mark written at once (R5-3), and
+        only the notice waits for the next deferred-merge pass (main loop,
+        no lock: no Slack call under the lock). An answer that says the
+        pull request is not this ticket's, or is closed, freezes no pair
+        (R5-5). A replayed record whose give-up of the same generation is
+        on record already gives up nothing twice (R5-4)."""
         if result.status not in (_orchestration_mod.SKIPPED,
                                  _orchestration_mod.FAILED):
             return
-        log_file = record.get('log_file', '')
-        try:
-            decision = _orchestration_mod._last_log_msg(
-                log_file, '|META|uat-decision|info|')
-        except Exception:  # noqa: BLE001 - not known: no give-up
-            decision = ''
-        if MERGE_DEFERRED_BY_WORKER not in (decision or ''):
+        code = _merge_answer_code(result.status, result.detail)
+        if code == getattr(_orchestration_mod, 'PR_REVIEW_NOT_OK',
+                           'PR_REVIEW_NOT_OK'):
             return
-        now = time.time()
-        self._merge_deferred[tid] = {
-            'log_file': log_file,
-            'hb_log_file': record.get('hb_log_file', ''),
-            'env_file': record.get('env_file', ''),
-            'generation': record.get('generation') or 0,
-            'first': now, 'delay': MERGE_DEFER_FIRST_S, 'next': 0.0,
-            'give_up': f'{result.status}: {result.detail or ""}'}
+        log_file = record.get('log_file', '')
+        if not self._merge_worker_deferred(log_file):
+            return
+        generation = record.get('generation') or 0
+        noted = self._merge_given_up_noted(tid, generation)
+        if noted is not None:
+            # A replay: the give-up is on record (and was told). Keep the
+            # mark as the note says; no second line, no second notice.
+            if noted.get('generation') == generation:
+                self._merge_given_up.setdefault(tid, noted)
+            return
+        entry = {'log_file': log_file,
+                 'hb_log_file': record.get('hb_log_file', ''),
+                 'env_file': record.get('env_file', ''),
+                 'generation': generation}
+        self._merge_deferred.pop(tid, None)
+        mark = self._merge_give_up(
+            tid, entry,
+            f'fleetd did not merge the pull request ({result.status}: '
+            f'{_one_line_text(result.detail)}); not auto-merging',
+            code=code)
+        self._merge_given_up_notices[tid] = {
+            'generation': mark.get('generation'), 'code': code,
+            'kind': 'settled'}
+
+    def _merge_worker_deferred(self, log_file):
+        """Whether the log's last `META|uat-decision` line after its last
+        `PR-REVIEW|pr-review|waiting|` line (the review bracket the record
+        belongs to) is the worker's `merge deferred to fleetd` line (R4-2,
+        R5-2). False when the log cannot be read or has no such bracket."""
+        try:
+            lines = _log_lines(log_file)
+        except Exception:  # noqa: BLE001 - not known: no give-up
+            return False
+        start = None
+        for index in range(len(lines) - 1, -1, -1):
+            if '|PR-REVIEW|pr-review|waiting|' in lines[index]:
+                start = index
+                break
+        if start is None:
+            return False
+        for line in reversed(lines[start + 1:]):
+            if '|META|uat-decision|info|' in line:
+                return MERGE_DEFERRED_BY_WORKER in line
+        return False
+
+    def _merge_given_up_noted(self, tid, generation):
+        """The mark a give-up note of `generation` describes, when one is on
+        record (`_merge_given_up_mark_of`), else None (R5-4)."""
+        try:
+            notes = self._facts.line_notes(tid, _control_lines.MERGE_ATTEMPT)
+        except Exception:  # noqa: BLE001 - none known
+            return None
+        for note in reversed(notes or []):
+            line = note.get('line') if isinstance(note, dict) else None
+            if (isinstance(line, str) and line.startswith(MERGE_GIVEN_UP_LINE)
+                    and note.get('generation') == generation):
+                return self._merge_given_up_mark_of(tid, note)
+        return None
+
+    def _merge_given_up_notice_pass(self, budget):
+        """Send the waiting give-up notices (R5-3), at most `budget`; a
+        notice whose mark has ended since (a new run, a fence) is dropped.
+        Returns how many were sent."""
+        notices = self._merge_given_up_notices
+        sent = 0
+        for tid in sorted(notices):
+            if sent >= budget:
+                break
+            notice = notices.pop(tid)
+            mark = self._merge_given_up.get(tid)
+            if mark is None or mark.get('generation') != notice['generation']:
+                continue
+            code = notice['code']
+            self._merge_tell(
+                tid, mark,
+                lambda pr, c=code: f'fleetd did not merge the pull request'
+                                   f'{pr} ({c}).', code)
+            sent += 1
+        return sent
 
     def _merge_deferred_busy_locked(self, tid):
         """Why a deferred merge waits this cycle, or '': a worker of the
@@ -8188,20 +8307,16 @@ class Supervisor:
         fenced (the ticket was restarted or killed), the ticket is stopped,
         or it is cancelled. Read fresh on each call; also the merge's own
         last check before the merge call (`ctx['superseded']`)."""
-        try:
-            generation = int(entry.get('generation') or 0)
-        except (TypeError, ValueError):
-            return 'its generation is not a number'
-        fenced = self._fenced_generation(tid)
-        if fenced and generation <= fenced:
-            return f'generation {generation} is superseded (fence at {fenced})'
+        fenced = self._merge_fence_ends(tid, entry.get('generation'))
+        if fenced:
+            return fenced
         if tid in _collect_stop_pinned_tids(self._state_dir):
             return 'the ticket is stopped (stop pin)'
         stored = _store_get_position(str(self._state_dir), tid)
         position = (str(stored.get('position') or '')
                     if isinstance(stored, dict) else '')
-        if position and _phase_mod is not None:
-            position = _phase_mod.parse_position(position)[0]
+        if position:
+            position = _merge_step(position)
         if position and position not in MERGE_DEFER_POSITIONS:
             # A new run is under way (it reaches STEP_4_6 and decides its
             # own merge), or the ticket is in a review iteration again.
@@ -8234,6 +8349,9 @@ class Supervisor:
                 self._merge_deferred_rebuilt = True
                 print(f"fleetd[{os.getpid()}]: deferred merges not rebuilt "
                       f"({type(exc).__name__}: {exc})", file=sys.stderr)
+        # Notices of give-ups made under the lock first (R5-3), out of the
+        # same budget as the tries.
+        tried = self._merge_given_up_notice_pass(MERGE_DEFER_PER_PASS)
         if not self._merge_deferred:
             return
         # Round robin from the ticket after the last one tried, at most
@@ -8244,7 +8362,6 @@ class Supervisor:
         cursor = getattr(self, '_merge_deferred_cursor', '')
         start = next((i for i, t in enumerate(tids) if t > cursor), 0)
         shutdown = getattr(self, '_shutdown_event', None)
-        tried = 0
         for tid in tids[start:] + tids[:start]:
             if tried >= MERGE_DEFER_PER_PASS:
                 break
@@ -8275,25 +8392,14 @@ class Supervisor:
         the merge (R3-3), up to MERGE_DEFER_CEILING_S (R4-8), past which it
         is given up whatever keeps it waiting. A running worker does not
         stop the age: a ticket whose worker runs for good still ages out.
-        An entry marked `give_up` (R4-2) is given up at once."""
+        The notice names a code only (R5-6); the log line keeps the
+        answer."""
         stale = self._merge_deferred_stale(tid, entry)
         if stale:
             self._merge_deferred.pop(tid, None)
             print(f"fleetd[{os.getpid()}]: {tid} deferred merge dropped "
                   f"({stale})", file=sys.stderr)
             return False
-        if entry.get('give_up'):
-            self._merge_deferred.pop(tid, None)
-            answer = _one_line_text(entry['give_up'])
-            print(f"fleetd[{os.getpid()}]: {tid} merge given up "
-                  f"({answer})", file=sys.stderr)
-            self._merge_give_up_and_tell(
-                tid, entry,
-                f'fleetd did not merge the pull request ({answer}); not '
-                f'auto-merging',
-                lambda pr: f'fleetd did not merge the pull request{pr} '
-                           f'({answer}).')
-            return True
         age = now - entry['first']
         with self._state_lock:
             busy = self._merge_deferred_busy_locked(tid)
@@ -8316,12 +8422,14 @@ class Supervisor:
                   f"after {hours}h (pull request never verified)",
                   file=sys.stderr)
             last = entry.get('last') or ''
+            last_code = (_merge_answer_code(_orchestration_mod.SKIPPED, last)
+                         if last else '')
             self._merge_give_up_and_tell(
                 tid, entry, f'{why}; not auto-merging',
                 lambda pr: f'the pull request{pr} was never verified by '
                            f'fleetd in {hours}h, so fleetd did not merge it.'
-                           + (f' Last answer: {_one_line_text(last)}.'
-                              if last else ''))
+                           + (f' Last answer: {last_code}.'
+                              if last_code else ''))
             return True
         ctx = self._post_dispatch_ctx(tid, entry)
         ctx['superseded'] = lambda: self._merge_deferred_stale(tid, entry)
@@ -8342,39 +8450,50 @@ class Supervisor:
                              _orchestration_mod.FAILED):
             # The wait ended in a stop: the merge is a person's now, and
             # the person is told (the log line alone is not enough).
-            detail = _one_line_text(result.detail)
+            code = _merge_answer_code(result.status, result.detail)
             self._merge_give_up_and_tell(
                 tid, entry, f'fleetd did not merge the pull request after '
-                            f'waiting to verify it ({result.status}); not '
+                            f'waiting to verify it ({result.status}: '
+                            f'{_one_line_text(result.detail)}); not '
                             f'auto-merging',
                 lambda pr: f'fleetd did not merge the pull request{pr} '
-                           f'after waiting to verify it ({detail}).')
+                           f'after waiting to verify it ({code}).', code)
         return True
 
     # What `_merge_deferred_busy_locked` answers for a running worker: the
     # one busy reason that does not stop the age (R3-3).
     MERGE_DEFER_WORKER_BUSY = 'a worker of the ticket is running'
 
-    def _merge_give_up_and_tell(self, tid, entry, why, head):
-        """Give the merge up (`_merge_give_up`) and send the one notice:
-        `<tid>: ` + `head(<pair text>)` + the person's step."""
-        mark = self._merge_give_up(tid, entry, why)
+    def _merge_give_up_and_tell(self, tid, entry, why, head, code=''):
+        """Give the merge up (`_merge_give_up`) and send the one notice
+        (`_merge_tell`)."""
+        mark = self._merge_give_up(tid, entry, why, code=code)
+        self._merge_tell(tid, mark, head, code)
+
+    def _merge_tell(self, tid, mark, head, code=''):
+        """The one give-up notice: `<tid>: ` + `head(<pair text>)` + the
+        person's step. Only fleetd's own words, the frozen pair (checked
+        when it was read) and a code from MERGE_NOTICE_CODES reach it
+        (R5-6)."""
         pair = mark.get('pair')
         pair_text = (' (%s#%d, as the ticket log names it at the give-up)'
                      % tuple(pair) if pair else '')
         stage = self._merge_given_up_stage(tid, mark)
         self._notify_control(
             tid, f'{tid}: {head(pair_text)}'
-                 + self._merge_given_up_advice(tid, pair, stage))
+                 + self._merge_given_up_advice(tid, pair, stage, code))
 
-    def _merge_give_up(self, tid, entry, why):
+    def _merge_give_up(self, tid, entry, why, code=''):
         """Write the give-up line (a merge-attempt note) and set the
         ticket's give-up mark (R3-1). The mark and the note carry the pull
         request fleetd reads from the ticket log now, as the merge reads it
         (R4-3): the one pair merge-poll observes and closes for the ticket.
-        Returns the mark."""
+        An answer `code` that says the pull request is not this ticket's or
+        is closed freezes no pair (R5-5). Returns the mark."""
         generation = entry.get('generation')
-        pair = self._merge_give_up_log_pair(tid, entry)
+        pair = (None if code in MERGE_NOT_THIS_PR_CODES
+                or code in MERGE_PR_CLOSED_CODES
+                else self._merge_give_up_log_pair(tid, entry))
         extra = dict(self._merge_deferred_gen(generation))
         if pair:
             extra.update(pr_repo=pair[0], pr_number=pair[1])
@@ -8384,7 +8503,8 @@ class Supervisor:
         mark = {'generation': (generation if isinstance(generation, int)
                                and not isinstance(generation, bool) else 0),
                 'pair': pair,
-                'repos_root': self._record_repos_root(entry)}
+                'repos_root': self._record_repos_root(entry),
+                'at': time.time()}
         self._merge_given_up[tid] = mark
         return mark
 
@@ -8420,9 +8540,9 @@ class Supervisor:
                  else '')
         return stage if isinstance(stage, str) else ''
 
-    @staticmethod
-    def _merge_given_up_advice(tid, pair, stage=''):
-        """What a give-up notice tells the person (R3-1, R4-4, R4-5)."""
+    def _merge_given_up_advice(self, tid, pair, stage='', code=''):
+        """What a give-up notice tells the person (R3-1, R4-4, R4-5, R5-5,
+        R5-7)."""
         cancel = (f' If the ticket should not be finished, cancel it with '
                   f'/ticket-cancel {tid}. A cancelled ticket does not '
                   f'release its blocked-by dependents: they stay held until '
@@ -8438,15 +8558,32 @@ class Supervisor:
                     f'the pull request is merged: merge {pr_text} and '
                     f'fleetd\'s merge-poll sweep moves {tid} to Done '
                     f'{MERGE_GIVEN_UP_CLOSE_WITHIN} (for this ticket it '
-                    f'watches that pull request only).' + cancel)
-        return (f' The merge is left for a person. fleetd could not read '
-                f'the pull request\'s number and repository from the ticket '
-                f'log, so its merge-poll sweep cannot close {tid}: the '
-                f'ticket stays in Review and its blocked-by dependents stay '
-                f'held. After a person merges the pull request, close the '
-                f'ticket from the tickets root with '
-                f'`bash ~/.claude/skills/lib/flow-run.sh {tid} '
-                f'merge-observed`.' + cancel)
+                    f'watches that pull request only, for '
+                    f'{int(MERGE_GIVEN_UP_WATCH_S // 86400)} days).' + cancel)
+        if code in MERGE_PR_CLOSED_CODES:
+            why = (f' The pull request the ticket log names is closed, so '
+                   f'fleetd\'s merge-poll sweep cannot close {tid}: reopen '
+                   f'and merge it, or cancel the ticket.')
+        elif code in MERGE_NOT_THIS_PR_CODES:
+            why = (f' The pull request the ticket log names is not one '
+                   f'fleetd may merge for {tid} ({code}), so fleetd\'s '
+                   f'merge-poll sweep cannot close it: find the ticket\'s '
+                   f'own pull request before merging anything.')
+        else:
+            why = (f' fleetd could not read the pull request\'s number and '
+                   f'repository from the ticket log, so its merge-poll '
+                   f'sweep cannot close {tid}.')
+        log = _pipeline_log_path(self._state_dir, tid)
+        return (f' The merge is left for a person.' + why
+                + f' The ticket stays in Review and its blocked-by '
+                  f'dependents stay held until the merge is on record. '
+                  f'After a person merges the ticket\'s pull request, record '
+                  f'the merge in the ticket log (what releases the '
+                  f'dependents) with `bash ~/.claude/skills/lib/plog.sh '
+                  f'--log-file {log} META manual-merge info "merged by '
+                  f'NAME"`, then close the ticket from the tickets root '
+                  f'with `bash ~/.claude/skills/lib/flow-run.sh {tid} '
+                  f'merge-observed`.' + cancel)
 
     def _merge_deferred_noted_first(self, tid, generation):
         """When the noted deferral of `generation` began (its earliest
@@ -8521,32 +8658,65 @@ class Supervisor:
             return False
         if generation <= (mark_generation or 0):
             return False
-        step = str(position or '')
-        if _phase_mod is not None:
-            step = _phase_mod.parse_position(step)[0]
-        return step not in MERGE_DEFER_POSITIONS
+        return _merge_step(position) not in MERGE_DEFER_POSITIONS
 
-    def _merge_given_up_spawned(self, tid, step_id, generation):
-        """A spawn of the ticket: end its give-up mark when the spawn
-        belongs to a new run (`_merge_given_up_ends`). Never raises."""
+    def _merge_fence_ends(self, tid, generation):
+        """Why the ticket's fence ends a deferred merge or a give-up mark
+        of `generation`, or '' (R5-1). A fence that supersedes `generation`
+        ends it, except a fence of a later STEP_5, STEP_5_5 or STEP_6
+        worker of the same dispatch (a kill of the worker after the
+        deferral): only a spawn of a new run ends it then, the rule of
+        `_merge_given_up_ends`. A fence whose generation has no recorded
+        spawn, or one that cannot be read, still ends it."""
         try:
-            mark = getattr(self, '_merge_given_up', {}).get(tid)
-            if mark is not None and self._merge_given_up_ends(
-                    mark.get('generation'), step_id, generation):
-                self._merge_given_up.pop(tid, None)
-        except Exception:  # noqa: BLE001 - the mark stays
-            pass
+            generation = int(generation or 0)
+        except (TypeError, ValueError):
+            return 'its generation is not a number'
+        fenced = self._fenced_generation(tid)
+        if not fenced or generation > fenced:
+            return ''
+        if fenced > generation and self._facts is not None:
+            try:
+                spawns = self._facts.spawn_positions(tid) or []
+            except Exception:  # noqa: BLE001 - not known: the fence ends it
+                spawns = []
+            steps = {_merge_step(position) for position, spawned in spawns
+                     if spawned == fenced}
+            if steps and steps <= set(MERGE_DEFER_POSITIONS):
+                return ''
+        return f'generation {generation} is superseded (fence at {fenced})'
+
+    def _merge_spawned(self, tid, step_id, generation):
+        """A spawn of the ticket: end its deferred merge and its give-up
+        mark when the spawn belongs to a new run (`_merge_given_up_ends`;
+        R4-1, R5-1). Never raises."""
+        for name in ('_merge_deferred', '_merge_given_up'):
+            try:
+                held = getattr(self, name, {})
+                item = held.get(tid)
+                if item is not None and self._merge_given_up_ends(
+                        item.get('generation'), step_id, generation):
+                    held.pop(tid, None)
+            except Exception:  # noqa: BLE001 - the entry stays
+                pass
 
     def _merge_given_up_from_notes(self, tid, notes):
         """The give-up mark the notes describe (R3-1), or None: the LAST
-        merge-attempt note is the give-up line with a generation above the
-        epoch floor, no spawn of a new run is on record after it
-        (`_merge_given_up_ends`, the rule a running fleetd applies), and
-        the fence does not supersede it. The mark's pull request is the
-        note's (`pr_repo`, `pr_number`, R4-3), None when it has none."""
+        merge-attempt note is the give-up line (after it, only a replayed
+        record's skip or failed-merge notes of the same generation, R5-4)
+        with a generation above the epoch floor, no spawn of a new run is
+        on record after it (`_merge_given_up_ends`, the rule a running
+        fleetd applies), and the fence does not end it
+        (`_merge_fence_ends`, R5-1). The mark's pull request is the note's
+        (`pr_repo`, `pr_number`, R4-3), None when it has none."""
         if not notes:
             return None
-        last = notes[-1]
+        index = len(notes) - 1
+        while index >= 0 and self._merge_replay_note(notes[index]):
+            index -= 1
+        if index < 0:
+            return None
+        last = notes[index]
         line = last.get('line') if isinstance(last, dict) else None
         if not (isinstance(line, str)
                 and line.startswith(MERGE_GIVEN_UP_LINE)):
@@ -8554,6 +8724,9 @@ class Supervisor:
         generation = last.get('generation')
         if not (isinstance(generation, int)
                 and not isinstance(generation, bool) and generation > 0):
+            return None
+        if any(note.get('generation') != generation
+               for note in notes[index + 1:]):
             return None
         floor = self._facts.epoch_floor(tid)
         if floor is not None and generation <= floor:
@@ -8565,14 +8738,37 @@ class Supervisor:
         for position, spawned in spawns:
             if self._merge_given_up_ends(generation, position, spawned):
                 return None
-        fenced = self._fenced_generation(tid)
-        if fenced and generation <= fenced:
+        if self._merge_fence_ends(tid, generation):
             return None
-        found = _merge_poll_pair(tid, last.get('pr_repo'),
-                                 last.get('pr_number'))
-        return {'generation': generation,
+        return self._merge_given_up_mark_of(tid, last)
+
+    @staticmethod
+    def _merge_replay_note(note):
+        """Whether a merge-attempt note is a skip or a failed merge call: a
+        replayed record writes one after a give-up of its generation
+        (R5-4)."""
+        line = note.get('line') if isinstance(note, dict) else None
+        return isinstance(line, str) and (
+            line.startswith('META|pr-auto-merge|skip|')
+            or line.startswith('META|pr-auto-merge|warn|gh pr merge '))
+
+    @staticmethod
+    def _merge_given_up_mark_of(tid, note):
+        """The mark a give-up note describes: its generation, its pull
+        request (None when it has none) and its time (`at`, epoch seconds;
+        None when it does not parse)."""
+        found = _merge_poll_pair(tid, note.get('pr_repo'),
+                                 note.get('pr_number'))
+        try:
+            at = float(calendar.timegm(time.strptime(
+                note.get('at') or '', '%Y-%m-%dT%H:%M:%SZ')))
+        except (TypeError, ValueError):
+            at = None
+        generation = note.get('generation')
+        return {'generation': (generation if isinstance(generation, int)
+                               and not isinstance(generation, bool) else 0),
                 'pair': (found[1], found[2]) if found else None,
-                'repos_root': ''}
+                'repos_root': '', 'at': at}
 
     def _merge_deferred_from_notes(self, tid, notes):
         """The entry the notes describe, or None (see
@@ -8585,6 +8781,14 @@ class Supervisor:
             return None
         floor = self._facts.epoch_floor(tid)
         if floor is not None and generation <= floor:
+            return None
+        try:
+            spawns = self._facts.spawn_positions(tid) or []
+        except Exception:  # noqa: BLE001 - not known: the notes decide
+            spawns = []
+        if any(self._merge_given_up_ends(generation, position, spawned)
+               for position, spawned in spawns):
+            # A spawn of a new run since: it decides its own merge (R5-1).
             return None
         first = _merge_defer_run_first(notes, generation)
         if first is None:
@@ -9748,32 +9952,50 @@ class Supervisor:
     def _merge_given_up_dropped(self, tid, mark, observations):
         """Why a give-up mark has nothing left to do, or '' (R4-6): the
         ticket's manifest stage is known and is not Review (closed, or
-        moved on), its pull request was observed closed, or its merged
-        observation is older than merge-poll's close window
+        moved on), the give-up is older than MERGE_GIVEN_UP_WATCH_S (R5
+        nit: merge-poll stops reading its pull request), its pull request
+        was observed closed after the current epoch began (R5 nit: an
+        earlier epoch's `closed` says nothing of a reopen since), or its
+        merged observation is older than merge-poll's close window
         (_MERGE_POLL_MAX_AGE_DAYS). A merged observation inside that window
         keeps the mark, so a close that failed (a busy lock) is tried
         again."""
         stage = self._merge_given_up_stage(tid, mark)
         if stage and stage != 'Review':
             return f'the ticket is at {stage}'
+        at = (mark or {}).get('at')
+        if (isinstance(at, (int, float)) and not isinstance(at, bool)
+                and time.time() - at > MERGE_GIVEN_UP_WATCH_S):
+            return (f'given up more than '
+                    f'{int(MERGE_GIVEN_UP_WATCH_S // 86400)} days ago')
         pair = (mark or {}).get('pair')
         if not pair:
             return ''
+        since = None
         floor = time.time() - _MERGE_POLL_MAX_AGE_DAYS * 86400
         for ev in observations or []:
             if (ev.get('kind') != 'merge' or ev.get('tid') != tid
                     or ev.get('repo') != pair[0]
                     or ev.get('pr') != pair[1]):
                 continue
+            seen = ev.get('observed_at') or ''
             if ev.get('state') == 'closed':
-                return 'its pull request was observed closed'
+                if since is None:
+                    try:
+                        since = _merge_poll_epoch_since(
+                            self._facts.merge_facts(tid))
+                    except Exception:  # noqa: BLE001 - not known
+                        since = ''
+                if (since and isinstance(seen, str)
+                        and _MERGE_POLL_TS.match(seen) and seen >= since):
+                    return 'its pull request was observed closed'
             if ev.get('state') == 'merged':
                 try:
-                    seen = calendar.timegm(time.strptime(
-                        ev.get('observed_at') or '', '%Y-%m-%dT%H:%M:%SZ'))
+                    seen_at = calendar.timegm(time.strptime(
+                        seen, '%Y-%m-%dT%H:%M:%SZ'))
                 except (TypeError, ValueError):
                     continue
-                if seen < floor:
+                if seen_at < floor:
                     return 'its merge was observed too long ago to close'
         return ''
 
@@ -9795,8 +10017,7 @@ class Supervisor:
         for tid in sorted(marks):
             try:
                 mark = marks.get(tid) or {}
-                fenced = self._fenced_generation(tid)
-                if fenced and int(mark.get('generation') or 0) <= fenced:
+                if self._merge_fence_ends(tid, mark.get('generation')):
                     marks.pop(tid, None)
                     continue
                 dropped = self._merge_given_up_dropped(tid, mark,

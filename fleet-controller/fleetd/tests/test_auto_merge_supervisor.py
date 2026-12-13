@@ -1168,9 +1168,15 @@ class DeferredMergeTest(_Base):
         self.assertEqual(self._gh_calls('pr merge'), [])
         self.assertNotIn(TID, self.sup._merge_deferred)
 
-    def test_a_new_dispatch_ends_the_entry(self):
+    def test_a_new_dispatch_ends_the_entry_at_its_first_spawn(self):
+        # R5-1: a dispatch alone ends nothing (it may resume at STEP_5); a
+        # spawn of a new run (STEP_4_5 at a later generation) does.
         self._reap()
         self.sup._facts_first_dispatch(TID, {}, str(self.log_file))
+        self.assertIn(TID, self.sup._merge_deferred)
+        self.sup._facts_spawned(TID, 'STEP_5', None, 2)
+        self.assertIn(TID, self.sup._merge_deferred)
+        self.sup._facts_spawned(TID, 'STEP_4_5', None, 3)
         self.assertNotIn(TID, self.sup._merge_deferred)
 
     def test_a_busy_ticket_waits(self):
@@ -1417,8 +1423,10 @@ class DeferredMergeTest(_Base):
         with mock.patch.object(self.sup, '_notify_control',
                                lambda t, x: posted.append((t, x))):
             self.sup._merge_deferred_pass(now=self._later(1))
-        self.assertIn('Last answer: PR_UNVERIFIED: PR 12: the log names no '
-                      'repository for it', posted[0][1])
+        # R5-6: the notice names the code only; the answer's text (which
+        # can carry what a worker wrote) stays out of it.
+        self.assertIn('Last answer: PR_UNVERIFIED.', posted[0][1])
+        self.assertNotIn('the log names no repository', posted[0][1])
 
     def test_a_replayed_record_keeps_the_noted_start(self):
         self._reap()
@@ -1534,6 +1542,13 @@ class DeferredMergeTest(_Base):
         text = posted[0][1]
         self.assertIn('merge-poll sweep cannot close', text)
         self.assertIn(f'flow-run.sh {TID} merge-observed', text)
+        # R5-7: what releases the dependents (`ticket_pipeline_merge_state`
+        # reads a `META|manual-merge` line after the pull request) comes
+        # first, with the log fleetd itself names.
+        self.assertIn(f'plog.sh --log-file {self.log_file} META manual-merge '
+                      f'info', text)
+        self.assertLess(text.index('manual-merge'),
+                        text.index('merge-observed'))
         self.assertNotIn('moves', text)
         self.assertIsNone(self.sup._merge_given_up[TID]['pair'])
         self.assertNotIn('pr_repo', self._merge_notes()[-1])
@@ -1668,7 +1683,10 @@ class DeferredMergeTest(_Base):
                 ('merged', time.strftime('%Y-%m-%dT%H:%M:%SZ',
                                          time.gmtime()), True),
                 ('merged', old, False),
-                ('closed', old, False)):
+                ('closed', old, False),
+                # R5 nit: a `closed` seen before the current epoch began
+                # (since 2026-01-01) says nothing of a reopen since.
+                ('closed', '2025-12-01T00:00:00Z', True)):
             with self.subTest(state=state, at=at):
                 obs.write_text(json.dumps(
                     {'kind': 'merge', 'tid': TID, 'repo': 'acme/web',
@@ -1680,6 +1698,256 @@ class DeferredMergeTest(_Base):
                     self.state_dir / 'runs.jsonl')
                 self.assertEqual(env['MERGE_POLL_CONTROL_GIVEN_UP'],
                                  self.GIVEN_UP if kept else '')
+
+    # ── round 5 (R5-1 .. R5-7 and the nits) ─────────────────────────────────
+
+    def _fence(self, generation):
+        (self.state_dir / f'{TID}-fence').write_text(
+            json.dumps({'fenced_generation': generation}))
+
+    def test_a_kill_of_a_later_step_5_worker_keeps_the_entry(self):
+        # R5-1: the deferral is at generation 1; the same dispatch's
+        # STEP_5 worker (generation 2) is killed: fence at 2.
+        self._reap()
+        cases = (('STEP_5 worker killed', [('STEP_5', 2)], 2, True),
+                 ('STEP_6 worker killed', [('STEP_5', 2), ('STEP_6#1', 3)],
+                  3, True),
+                 ('own generation fenced', [], 1, False),
+                 ('fence of no recorded spawn', [], 2, False),
+                 ('new run killed', [('STEP_4_5', 2)], 2, False))
+        for name, spawns, fence, kept in cases:
+            with self.subTest(case=name):
+                self.facts.spawns = spawns
+                self._fence(fence)
+                entry = self.sup._merge_deferred[TID]
+                self.assertEqual(
+                    self.sup._merge_deferred_stale(TID, entry) == '', kept)
+                # A restart takes it up again by the same rule.
+                saved = self.sup._merge_deferred
+                self._restart()
+                self.sup._merge_deferred_rebuild()
+                self.assertEqual(TID in self.sup._merge_deferred, kept)
+                self.sup._merge_deferred = saved
+
+    def test_a_kill_of_a_later_step_5_worker_keeps_the_mark(self):
+        self._reap()
+        self._age_out()
+        self.facts.spawns = [('STEP_5', 2)]
+        self._fence(2)
+        env = self.sup._merge_poll_control_env(self.state_dir / 'runs.jsonl')
+        self.assertEqual(env['MERGE_POLL_CONTROL_GIVEN_UP'], self.GIVEN_UP)
+        self._restart()
+        self.sup._merge_deferred_pass(now=time.time())
+        self.assertEqual(self.sup._merge_given_up[TID]['pair'],
+                         ('acme/web', 12))
+        # A fence of a new run's worker ends it, live and on rebuild.
+        self.facts.spawns = [('STEP_5', 2), ('STEP_1', 3)]
+        self._fence(3)
+        env = self.sup._merge_poll_control_env(self.state_dir / 'runs.jsonl')
+        self.assertEqual(env['MERGE_POLL_CONTROL_GIVEN_UP'], '')
+        self._restart()
+        self.sup._merge_deferred_pass(now=time.time())
+        self.assertNotIn(TID, self.sup._merge_given_up)
+
+    def test_a_redispatch_keeps_the_entry_unless_it_starts_a_new_run(self):
+        # R5-1: the entry ends at the first spawn of a new run, never at the
+        # dispatch; a restart applies the same rule.
+        for step, kept in (('STEP_5', True), ('STEP_5_5', True),
+                           ('STEP_4_5', False), ('STEP_1', False)):
+            with self.subTest(step=step):
+                self._reap()
+                self.facts.spawns = []
+                self.sup._facts_first_dispatch(TID, {}, str(self.log_file))
+                self.sup._facts_spawned(TID, step, None, 2)
+                self.assertEqual(TID in self.sup._merge_deferred, kept)
+                self.facts.spawns = [(step, 2)]
+                self._restart()
+                self.sup._merge_deferred_rebuild()
+                self.assertEqual(TID in self.sup._merge_deferred, kept)
+
+    def test_without_the_phase_module_a_sub_step_position_still_parses(self):
+        # R5 nit: `STEP_5#1` is a STEP_5 spawn with or without the module.
+        position = phase_mod.sequence_position('STEP_5', 1)
+        with mock.patch.object(sup_mod, '_phase_mod', None):
+            self.assertFalse(sup_mod.Supervisor._merge_given_up_ends(
+                1, position, 3))
+            self.assertTrue(sup_mod.Supervisor._merge_given_up_ends(
+                1, phase_mod.sequence_position('STEP_1', 1), 3))
+            self.assertEqual(sup_mod._merge_step(position), 'STEP_5')
+
+    def _deferral_line(self):
+        return ('2026-10-01T00:00:01Z|META|uat-decision|info|'
+                'trigger=pr-review-pass-merge-pending; merge deferred '
+                'to fleetd: PR_UNVERIFIED\n')
+
+    def _record(self, generation=1):
+        return {'log_file': str(self.log_file), 'hb_log_file': '',
+                'env_file': str(self.env_file), 'generation': generation}
+
+    def _answer(self, detail, status=None):
+        return orchestration.StepResult(
+            'auto_merge', status or orchestration.SKIPPED, detail, False,
+            None)
+
+    def _settle(self, detail, status=None):
+        posted = []
+        self.sup._merge_deferred_note(TID, self._record(),
+                                      [self._answer(detail, status)])
+        with mock.patch.object(self.sup, '_notify_control',
+                               lambda t, x: posted.append((t, x))):
+            self.sup._merge_deferred_pass(now=time.time())
+        return posted
+
+    def test_an_earlier_runs_deferral_line_gives_nothing_up(self):
+        # R5-2: the worker's line is before this record's review bracket
+        # (the log's last `PR-REVIEW|pr-review|waiting|`).
+        self.log_file.write_text(self._deferral_line() + self._log())
+        self.facts.settled_code = 'PR_BRANCH_CHANGED'
+        self._reap()
+        posted = []
+        with mock.patch.object(self.sup, '_notify_control',
+                               lambda t, x: posted.append((t, x))):
+            self.sup._merge_deferred_pass(now=time.time())
+        self.assertEqual(posted, [])
+        self.assertNotIn(TID, self.sup._merge_given_up)
+        self.assertNotIn(sup_mod.MERGE_GIVEN_UP_LINE, self._log())
+
+    def test_a_review_that_did_not_pass_gives_nothing_up(self):
+        # R5-2: PR_REVIEW_NOT_OK is never a merge left for a person.
+        with open(self.log_file, 'a') as fh:
+            fh.write(self._deferral_line())
+        posted = self._settle('PR_REVIEW_NOT_OK: latest PR review terminal '
+                              'is not done|OK')
+        self.assertEqual(posted, [])
+        self.assertNotIn(TID, self.sup._merge_given_up)
+
+    def test_a_settled_give_up_survives_a_restart_before_the_pass(self):
+        # R5-3: the line and the mark are written when the answer settles;
+        # only the notice waits for the main loop.
+        with open(self.log_file, 'a') as fh:
+            fh.write(self._deferral_line())
+        self.facts.settled_code = 'PR_BRANCH_CHANGED'
+        self._reap()
+        self.assertEqual(self._log().count(sup_mod.MERGE_GIVEN_UP_LINE), 1)
+        self.assertEqual(self.sup._merge_given_up[TID]['pair'],
+                         ('acme/web', 12))
+        self.assertNotIn(TID, self.sup._merge_deferred)
+        self._restart()
+        self.sup._merge_deferred_pass(now=time.time())
+        self.assertEqual(self.sup._merge_given_up[TID]['pair'],
+                         ('acme/web', 12))
+        env = self.sup._merge_poll_control_env(self.state_dir / 'runs.jsonl')
+        self.assertEqual(env['MERGE_POLL_CONTROL_GIVEN_UP'], self.GIVEN_UP)
+
+    def test_a_replayed_record_gives_up_once(self):
+        # R5-4: the record is replayed after the give-up (its merge writes
+        # another skip note of the same generation).
+        with open(self.log_file, 'a') as fh:
+            fh.write(self._deferral_line())
+        detail = 'PR_BRANCH_CHANGED: PR 12 matches an earlier branch record'
+        posted = self._settle(detail)
+        orchestration._append(
+            str(self.log_file), '|META|pr-auto-merge|skip|' + detail,
+            note=sup_mod._control_lines.MERGE_ATTEMPT, tid=TID, generation=1)
+        posted += self._settle(detail)
+        self.assertEqual(len(posted), 1)
+        self.assertEqual(self._log().count(sup_mod.MERGE_GIVEN_UP_LINE), 1)
+        # A restart still finds the mark behind the replay's skip note.
+        self._restart()
+        self.sup._merge_deferred_pass(now=time.time())
+        self.assertEqual(self.sup._merge_given_up[TID]['pair'],
+                         ('acme/web', 12))
+        # A replay in a new process (the mark not in memory) neither.
+        self._restart()
+        self.sup._merge_deferred_rebuilt = True
+        posted = self._settle(detail)
+        self.assertEqual(posted, [])
+        self.assertEqual(self._log().count(sup_mod.MERGE_GIVEN_UP_LINE), 1)
+        self.assertEqual(self.sup._merge_given_up[TID]['pair'],
+                         ('acme/web', 12))
+
+    def test_not_this_tickets_pull_request_freezes_no_pair(self):
+        # R5-5: fleetd refused the pull request the log names as not this
+        # ticket's (or found it closed): no pair, no "merge acme/web#12".
+        for code, words in (
+                ('INTEGRATION_PR_GUARD', 'not one fleetd may merge'),
+                ('PR_HEAD_MISMATCH', 'not one fleetd may merge'),
+                ('PR_BASE_MISMATCH', 'not one fleetd may merge'),
+                ('PR_UNKNOWN', 'not one fleetd may merge'),
+                ('PR_MERGED_EARLIER', 'not one fleetd may merge'),
+                ('PR_NUMBER_INVALID', 'not one fleetd may merge'),
+                ('PR_CLOSED', 'reopen and merge it, or cancel'),
+                ('PR_NOT_OPEN', 'reopen and merge it, or cancel')):
+            with self.subTest(code=code):
+                self.facts.lines.clear()
+                self.sup._merge_given_up.clear()
+                self._ticket(case='multi-repo')
+                with open(self.log_file, 'a') as fh:
+                    fh.write(self._deferral_line())
+                posted = self._settle(f'{code}: PR 12 is not it')
+                self.assertEqual(len(posted), 1)
+                text = posted[0][1]
+                self.assertIn(code, text)
+                self.assertIn(words, text)
+                self.assertNotIn('merge acme/web#12', text)
+                self.assertNotIn('acme/web#12', text)
+                self.assertIn('META manual-merge', text)
+                self.assertIsNone(self.sup._merge_given_up[TID]['pair'])
+                self.assertNotIn('pr_repo', self._merge_notes()[-1])
+                env = self.sup._merge_poll_control_env(
+                    self.state_dir / 'runs.jsonl')
+                self.assertEqual(env['MERGE_POLL_CONTROL_GIVEN_UP'], '')
+
+    def test_the_notice_carries_a_listed_code_only(self):
+        # R5-6: a worker-chosen text in the answer stays in the log line.
+        with open(self.log_file, 'a') as fh:
+            fh.write(self._deferral_line())
+        posted = self._settle('PR_BRANCH_CHANGED: PR 12 <!channel> '
+                              'https://evil.example')
+        self.assertIn('(PR_BRANCH_CHANGED)', posted[0][1])
+        self.assertNotIn('<!channel>', posted[0][1])
+        self.assertNotIn('evil.example', posted[0][1])
+        self.assertIn('<!channel>', self._log())
+        self.facts.lines.clear()
+        self.sup._merge_given_up.clear()
+        self._ticket(case='multi-repo')
+        with open(self.log_file, 'a') as fh:
+            fh.write(self._deferral_line())
+        posted = self._settle('<!channel>: whatever')
+        self.assertIn('(UNLISTED)', posted[0][1])
+        self.assertNotIn('<!channel>', posted[0][1])
+        self.facts.lines.clear()
+        self.sup._merge_given_up.clear()
+        self._ticket(case='multi-repo')
+        with open(self.log_file, 'a') as fh:
+            fh.write(self._deferral_line())
+        posted = self._settle('gh pr merge 12 <!here> failed',
+                              status=orchestration.FAILED)
+        self.assertIn('(MERGE_CALL_FAILED)', posted[0][1])
+        self.assertNotIn('<!here>', posted[0][1])
+        self.assertEqual(sup_mod._merge_answer_code(
+            orchestration.SKIPPED, 'PR_UNVERIFIED: x'), 'PR_UNVERIFIED')
+
+    def test_a_give_up_is_watched_for_fourteen_days(self):
+        # R5 nit: the given-up pair is not read from GitHub for good.
+        self._reap()
+        self._age_out()
+        mark = self.sup._merge_given_up[TID]
+        mark['at'] -= sup_mod.MERGE_GIVEN_UP_WATCH_S - 3600
+        env = self.sup._merge_poll_control_env(self.state_dir / 'runs.jsonl')
+        self.assertEqual(env['MERGE_POLL_CONTROL_GIVEN_UP'], self.GIVEN_UP)
+        mark['at'] -= 7200
+        env = self.sup._merge_poll_control_env(self.state_dir / 'runs.jsonl')
+        self.assertEqual(env['MERGE_POLL_CONTROL_GIVEN_UP'], '')
+        self.assertNotIn(TID, self.sup._merge_given_up)
+        # The rebuilt mark ages from its note's time.
+        note = [n for n in self._merge_notes()
+                if n['line'].startswith(sup_mod.MERGE_GIVEN_UP_LINE)][-1]
+        note['at'] = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(
+            time.time() - sup_mod.MERGE_GIVEN_UP_WATCH_S - 3600))
+        self._restart()
+        self.sup._merge_deferred_pass(now=time.time())
+        self.assertNotIn(TID, self.sup._merge_given_up)
 
     def test_a_ticket_busy_for_good_gives_up_at_the_ceiling(self):
         # R4-8: queued (or a record open) for 7 days: given up anyway.

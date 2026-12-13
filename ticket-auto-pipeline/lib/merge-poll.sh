@@ -60,7 +60,9 @@ MERGE_POLL_MAX_AGE_DAYS="${MERGE_POLL_MAX_AGE_DAYS:-14}"
 #   - each pair in MERGE_POLL_CONTROL_GIVEN_UP (not in the verified set) is
 #     observed by itself, whatever runs.jsonl names for the ticket (control
 #     file first, at most once per MERGE_POLL_MIN_INTERVAL_SECS, never again
-#     once the control file holds a merged or closed observation of it), and
+#     once the control file holds a merged observation of it or a closed one
+#     made at or after its <since>; at most MERGE_POLL_GIVEN_UP_PER_SWEEP
+#     pairs per sweep), and
 #     a merged observation of exactly that pair at or after its <since>
 #     closes the ticket: a merge a person made after fleetd gave up moves it
 #     to Done (slice 5 review rounds 3 and 4, R3-1, R4-3). A runs.jsonl
@@ -538,14 +540,23 @@ _merge_poll_record() {
 # _merge_poll_observe_given_up <runs file> [TID] — control rules only. Each
 # pair in MERGE_POLL_CONTROL_GIVEN_UP that is not in the verified set is
 # observed by itself (R4-3): skipped when the control file already holds a
-# merged or closed observation of it (merge_poll_close_merged closes from
-# that), or one younger than MERGE_POLL_MIN_INTERVAL_SECS. Always rc 0.
+# merged observation of it, or a closed one made at or after its <since>
+# (merge_poll_close_merged closes from a merged one; a closed one of an
+# earlier epoch says nothing of a reopen since, R5 nit), or one younger
+# than MERGE_POLL_MIN_INTERVAL_SECS. At most MERGE_POLL_GIVEN_UP_PER_SWEEP
+# (default 2) of the pairs left are read per sweep, picked in a random
+# order (R5 nit): the reads come before the candidates and the close pass
+# inside fleetd's 60 s helper timeout (each `gh` call has its own 20 s
+# limit), so many given-up pairs must not use it up, and a pair whose read
+# keeps failing must not keep the others from being read. fleetd stops
+# passing a pair 14 days after the give-up. Always rc 0.
+MERGE_POLL_GIVEN_UP_PER_SWEEP="${MERGE_POLL_GIVEN_UP_PER_SWEEP:-2}"
 _merge_poll_observe_given_up() {
   local runs_file="$1" only_tid="${2:-}" item t rest r n since
   local cfile="${MERGE_POLL_CONTROL_FILE:-}"
   [ -n "${MERGE_POLL_CONTROL_GIVEN_UP:-}" ] || return 0
   [ -n "$cfile" ] || return 0
-  local now_epoch
+  local now_epoch due=""
   now_epoch=$(date +%s)
   while IFS= read -r item; do
     [ -n "$item" ] || continue
@@ -563,10 +574,12 @@ _merge_poll_observe_given_up() {
     _merge_poll_in_set "$t" "$r" "$n" && continue
     local seen=""
     if [ -f "$cfile" ] && [ ! -L "$cfile" ]; then
-      seen=$(jq -rRs --arg t "$t" --arg r "$r" --argjson n "$n" '
+      seen=$(jq -rRs --arg t "$t" --arg r "$r" --argjson n "$n" --arg since "$since" '
         [split("\n")[] | fromjson? | objects
           | select(.kind == "merge" and .tid == $t and .repo == $r and .pr == $n)]
-        | if any(.[]; .state == "merged" or .state == "closed") then "terminal"
+        | if any(.[]; .state == "merged"
+            or (.state == "closed" and ((.observed_at // "") | strings) >= $since))
+          then "terminal"
           else (map(.observed_at // "" | strings) | max // "") end' "$cfile" 2>/dev/null) || seen=""
     fi
     [ "$seen" = "terminal" ] && continue
@@ -577,8 +590,17 @@ _merge_poll_observe_given_up() {
         continue
       fi
     fi
-    _merge_poll_record "$runs_file" "$t" "$n" "$r" || true
+    due="$due$t"$'\t'"$r"$'\t'"$n"$'\n'
   done < <(printf '%s\n' "${MERGE_POLL_CONTROL_GIVEN_UP}" | tr ',' '\n')
+  [ -n "$due" ] || return 0
+  local read_n=0 cap="$MERGE_POLL_GIVEN_UP_PER_SWEEP"
+  [[ "$cap" =~ ^[0-9]+$ ]] || cap=2
+  while IFS=$'\t' read -r t r n; do
+    [ -n "$t" ] || continue
+    [ "$read_n" -lt "$cap" ] || break
+    read_n=$((read_n + 1))
+    _merge_poll_record "$runs_file" "$t" "$n" "$r" || true
+  done < <(printf '%s' "$due" | { shuf 2>/dev/null || cat; })
   return 0
 }
 
