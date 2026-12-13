@@ -5,12 +5,15 @@ fleetd fetches a ticket's parent epic and its Branch Directive through the
 (`facts.parse_directive`). Each epic's directive is recorded once, at its
 first sight, as an `epic-directive` note; a later fetch with other hashed
 fields is one more note (`changed`); the ticket's own `directive` fact names
-its epic. Every directive is `unverified` until a person confirms it (slice
-6b), and nothing decides from it in this slice: no hold, no notice.
+its epic, once per epoch (a re-parented ticket keeps its old epic's link and
+values; slice 6b adds the note and the notice). Slice 6a never writes
+`verified`: slice 6b does, once fleetd holds an effective record (design
+revision 13). Nothing decides from it in this slice: no hold, no notice.
 
 When: the first dispatch of each child always; a later boundary (start, a
-reap) when the epic's last check is older than FLEET_DIRECTIVE_CHECK_SECS;
-and fleetd's merge step (`orchestration.directive_before_merge`).
+reap) and fleetd's merge step (`orchestration.directive_before_merge`) when
+the ticket's or its epic's last check is older than
+FLEET_DIRECTIVE_CHECK_SECS.
 
 Catalogue ids (design "New tests for the catalogue"): F6 (a fetch that fails
 at first sight: `unverified`, no hold). The rest of section 6's ids (T66 H
@@ -198,7 +201,8 @@ class ParseDirective(unittest.TestCase):
             {'FLEET_DIRECTIVE_CHECK_SECS': '5'}), f.DIRECTIVE_CHECK_MIN)
         self.assertEqual(f.directive_check_secs(
             {'FLEET_DIRECTIVE_CHECK_SECS': '999999'}), 86400)
-        for bad in ('', 'x', '-1', '1.5'):
+        # '²' is a digit to `str.isdigit` and not to `int` (review 6A-2).
+        for bad in ('', 'x', '-1', '1.5', '\u00b2', '\u0663\u0660'):
             with self.subTest(bad=bad):
                 self.assertEqual(f.directive_check_secs(
                     {'FLEET_DIRECTIVE_CHECK_SECS': bad}), 300)
@@ -450,6 +454,136 @@ class Recording(unittest.TestCase):
         self.assertEqual(len(env.directive_notes()), 2)
         self.assertEqual(len(env.link_notes()), 1)
 
+    def test_a_bad_check_secs_never_stops_the_recorder(self):
+        with mock.patch.dict(os.environ,
+                             {'FLEET_DIRECTIVE_CHECK_SECS': '\u00b2'}):
+            env = _DirEnv(self, _Tracker({TID: _ok()}))
+            rec = env.recorder()
+        self._dispatch(env, rec)
+        # Slice 6b-A: an uncompared first sight has no values; the
+        # recorder still ran: the link and the state are written.
+        self.assertEqual(env.link_notes()[0]['value'], {'epic': EPIC})
+        self.assertEqual(env.facts_file()['CONTROL_DIRECTIVE_STATE'],
+                         f.DIRECTIVE_UNVERIFIED)
+
+    def test_a_reparented_ticket_keeps_its_epic(self):
+        # Review 6A-1 (revision 13, owner decision 3): once linked in an
+        # epoch, a fetch that names another epic records nothing for it.
+        env = _DirEnv(self, _Tracker({TID: [
+            _ok(merge='manual', uat='per-ticket'),
+            _ok(epic='E-9', branch='epic/evil', merge='on-all-children-done',
+                uat='epic'),
+            _ok(epic='E-9', branch='epic/evil', merge='on-all-children-done',
+                uat='epic')]}))
+        rec = env.recorder()
+        self._dispatch(env, rec)
+        before = env.facts_file()
+        env.clock.now += 301
+        rec.reaped(TID, 'STEP_1', 2, env.obs([], step='STEP_1'))
+        rec.drain_once()
+        self.assertEqual(env.tracker.calls, [TID, TID])
+        self.assertEqual([n['epic'] for n in env.directive_notes()], [EPIC])
+        self.assertEqual([n['value'] for n in env.link_notes()],
+                         [{'epic': EPIC}])
+        keys = ('CONTROL_DIRECTIVE_STATE', 'CONTROL_MERGE_POLICY',
+                'CONTROL_UAT_POLICY', 'CONTROL_INTEGRATION_BRANCH')
+        self.assertEqual({k: env.facts_file()[k] for k in keys},
+                         {k: before[k] for k in keys})
+        self.assertIsNone(rec.directive_of('E-9'))
+        self.assertEqual(rec.health()['directive_parent_changed'], 1)
+        # Once more in the epoch: counted again, logged once.
+        env.clock.now += 301
+        rec.reaped(TID, 'STEP_2', 3, env.obs([], step='STEP_2'))
+        rec.drain_once()
+        self.assertEqual(rec.health()['directive_parent_changed'], 2)
+        self.assertEqual(len([ln for ln in env.lines
+                              if 'keeps its epic' in ln]), 1)
+        rec.stop()
+        # A rebuild: still the first epic's link and values.
+        again = env.recorder()
+        again.drain_once()
+        self.assertEqual(again.facts_of(TID)['directive'], {'epic': EPIC})
+        self.assertIsNone(again.directive_of('E-9'))
+        # Slice 6b-A: the first epic's sight is uncompared, so the facts
+        # file has no values; the kept record is still the first epic's.
+        self.assertEqual({k: env.facts_file()[k] for k in keys},
+                         {k: before[k] for k in keys})
+        self.assertEqual(before['CONTROL_DIRECTIVE_STATE'],
+                         f.DIRECTIVE_UNVERIFIED)
+        self.assertEqual(
+            again.directive_of(EPIC)['first']['fields']['merge_policy'],
+            'manual')
+        self.assertEqual(
+            again.directive_of(EPIC)['first']['fields']['uat_policy'],
+            'per-ticket')
+
+    def test_a_second_link_in_the_ledger_is_not_taken(self):
+        # A link note from before the fix (source `boundary`) is skipped,
+        # and a second first-sight link in the epoch does not move it.
+        index = f.FactsIndex()
+        base = {'ticket': TID, 'fact': f.FACT_DIRECTIVE, 'from': None,
+                'source': 'first-sight', 'generation': 1, 'position': None,
+                'epoch': 0, 'intent': '0' * 32}
+        index.add({'kind': 'note', 'topic': f.TOPIC, 'seq': 1,
+                   'ext': {**base, 'value': {'epic': EPIC}}})
+        index.add({'kind': 'note', 'topic': f.TOPIC, 'seq': 2,
+                   'ext': {**base, 'value': {'epic': 'E-9'},
+                           'from': {'epic': EPIC}, 'source': 'boundary'}})
+        index.add({'kind': 'note', 'topic': f.TOPIC, 'seq': 3,
+                   'ext': {**base, 'value': {'epic': 'E-9'}}})
+        self.assertEqual(index.ticket(TID).directive, {'epic': EPIC})
+
+    def test_a_changed_note_with_no_first_record_is_no_first_record(self):
+        changed = {'epic': EPIC, 'ticket': TID, 'generation': 1,
+                   'present': True, 'fields': dict(_ok()['fields']),
+                   'extra': dict(_ok()['extra']), 'sha256': _ok()['sha256'],
+                   'source': f.DIRECTIVE_CHANGED, 'previous': 'a' * 64}
+        index = f.FactsIndex()
+        index.add({'kind': 'note', 'topic': f.TOPIC_DIRECTIVE, 'seq': 1,
+                   'ext': changed})
+        self.assertEqual(index.directives, {})
+
+    def test_check_times_are_pruned_for_inactive_tickets(self):
+        env = _DirEnv(self, _Tracker({TID: _ok()}))
+        rec = env.recorder()
+        self._dispatch(env, rec)
+        self.assertIn(('ticket', TID), rec._directive_last)
+        rec.terminal(TID, 1, 'done')
+        rec.drain_once()
+        self.assertEqual(rec._directive_last, {})
+
+    def test_a_raising_pass_leaves_nothing_planned(self):
+        env = _DirEnv(self, _Tracker({TID: _ok()}))
+        rec = env.recorder()
+        rec.first_dispatch(TID, 1, env.obs([], whole=True))
+
+        def boom(tasks, deadline=None):
+            raise RuntimeError('x')
+        with mock.patch.object(rec, '_do_fetches', boom), \
+                self.assertRaises(RuntimeError):
+            rec.drain_once()
+        self.assertEqual(rec._directive_planned, set())
+
+    def test_reads_and_fetches_share_one_budget(self):
+        # Review 6A-6: the fetches get what the reads left, not a new 30 s.
+        env = _DirEnv(self, _Tracker({TID: _ok()}))
+        rec = env.recorder()
+        seen = []
+
+        def fetches(tasks, deadline=None):
+            seen.append(deadline)
+            return []
+        rec.first_dispatch(TID, 1, env.obs([], whole=True))
+        ticks = iter([100.0, 125.0, 125.0, 125.0])
+        rec._read_tasks.append({'tid': TID})
+        with mock.patch.object(rec, '_monotonic', lambda: next(ticks)), \
+                mock.patch.object(rec, '_do_reads',
+                                  lambda tasks, deadline=None: (
+                                      seen.append(deadline) or [])), \
+                mock.patch.object(rec, '_do_fetches', fetches):
+            rec.drain_once()
+        self.assertEqual(seen, [100.0 + f.PR_PASS_BUDGET_SECS] * 2)
+
     def test_a_note_of_the_wrong_shape_is_skipped(self):
         good = {'epic': EPIC, 'ticket': TID, 'generation': 1,
                 'present': True, 'fields': dict(_ok()['fields']),
@@ -484,7 +618,8 @@ class Recording(unittest.TestCase):
         self.assertTrue(f.fact_ext_ok(ext))
         for bad in ({'value': {'epic': 'E 1'}}, {'value': 'E-1'},
                     {'value': {'epic': EPIC, 'x': 1}},
-                    {'source': 'baseline'}, {'from': {'epic': ''}}):
+                    {'source': 'baseline'}, {'source': 'boundary'},
+                    {'from': {'epic': ''}}):
             with self.subTest(bad=bad):
                 self.assertFalse(f.fact_ext_ok({**ext, **bad}))
 
@@ -516,13 +651,35 @@ class BeforeTheMerge(unittest.TestCase):
         rec.first_dispatch(TID, 1, env.obs([], whole=True))
         rec.drain_once()
         self.assertEqual(env.directive_notes(), [])
-        # Inside the interval: the merge fetches all the same.
+        # Past the interval the merge fetches now.
+        env.clock.now += 301
         self.assertEqual(rec.directive_before_merge(TID),
                          f.DIRECTIVE_UNVERIFIED)
         self.assertEqual(env.tracker.calls, [TID, TID])
         rec.drain_once()
         self.assertEqual(len(env.directive_notes()), 1)
         self.assertEqual(env.link_notes()[0]['value'], {'epic': EPIC})
+
+    def test_a_recent_check_is_not_fetched_again(self):
+        # Review 6A-3: a failed fetch, then two merge attempts within the
+        # interval: one fetch call in all; `force` fetches all the same.
+        env = _DirEnv(self, _Tracker({TID: [None, None, _ok()]}))
+        rec = env.recorder()
+        rec.first_dispatch(TID, 1, env.obs([], whole=True))
+        rec.drain_once()
+        for _ in range(2):
+            env.clock.now += 100
+            self.assertEqual(rec.directive_before_merge(TID),
+                             f.DIRECTIVE_UNVERIFIED)
+        self.assertEqual(env.tracker.calls, [TID])
+        self.assertEqual(rec.directive_before_merge(TID, force=True),
+                         f.DIRECTIVE_UNVERIFIED)
+        self.assertEqual(env.tracker.calls, [TID, TID])
+        ctx = {'tid': TID, 'control_facts': rec}
+        orchestration.directive_before_merge(ctx, 30)
+        self.assertEqual(env.tracker.calls, [TID, TID])
+        orchestration.directive_before_merge(ctx, 30, force=True)
+        self.assertEqual(env.tracker.calls, [TID, TID, TID])
 
     def test_the_same_answer_does_not_rewrite_the_facts_file(self):
         # D7: the facts file is written after a change only.

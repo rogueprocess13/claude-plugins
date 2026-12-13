@@ -73,12 +73,17 @@ directive_fetch_main() {
     echo "usage: directive-fetch.sh <TID>" >&2
     return 2
   fi
-  if ! declare -f get_issue >/dev/null 2>&1 ||
-    ! declare -f check_branch_directive_description >/dev/null 2>&1; then
-    echo "directive-fetch: linear-api.sh or branch-directive-check.sh not found beside this script" >&2
+  # Every function this script or the checker calls from a sourced file:
+  # a missing one is `failed`, never `absent` (the checker reads a missing
+  # section helper as "no block").
+  local fn
+  for fn in get_issue check_branch_directive_description \
+    _validate_branch_name _extract_md_section _extract_field; do
+    declare -f "$fn" >/dev/null 2>&1 && continue
+    echo "directive-fetch: $fn not defined (linear-api.sh, planned-ticket-check.sh or branch-directive-check.sh not found beside this script)" >&2
     _df_print failed
     return 0
-  fi
+  done
 
   local issue_json
   issue_json=$(get_issue "$tid" 2>/dev/null) || issue_json=""

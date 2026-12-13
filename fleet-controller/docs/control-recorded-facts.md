@@ -1206,15 +1206,24 @@ fails its rule makes the answer `malformed`.
 
 - The first dispatch of each child: always.
 - A later boundary (fleetd's start, a reap): when the last check of the
-  child's epic is older than `FLEET_DIRECTIVE_CHECK_SECS` (default 300,
-  at least 30, at most 86400). Before the epic is known, the interval
-  counts per ticket.
+  child's epic is older than `FLEET_DIRECTIVE_CHECK_SECS` (default 300; a
+  smaller number reads as 30, a larger one as 86400, and anything that is
+  not plain ASCII digits, a negative number included, as the default
+  300). Before the epic is known, the interval counts per ticket.
 - fleetd's merge step (`run_auto_merge`, `orchestration.directive_before_merge`):
-  always, synchronously, at most 30 seconds.
+  synchronously, at most 30 seconds, unless the ticket or its epic was
+  checked within `FLEET_DIRECTIVE_CHECK_SECS` (a failed check included).
+  The worst case is one fetch of up to 30 seconds per ticket per check
+  interval at merge, on fleetd's main loop. The call takes `force=True`,
+  which slice 6b uses for a fresh fetch.
 
 A boundary's fetch runs after the drain pass's appends, outside the drain
-lock, within the same 30-second pass budget as the pull-request reads; a
-fetch that does not fit is dropped and the next boundary plans it again.
+lock. The pull-request reads and the directive fetches of one pass share
+one 30-second budget (one deadline; the fetches get what the reads left),
+so the read lock is held at most 30 seconds; a fetch that does not fit is
+dropped and the next boundary plans it again. The check times of tickets
+no longer active, and of epics no active ticket links, are dropped at each
+pass.
 The check times are kept in memory only: after a restart, every ticket's
 start fetches.
 
@@ -1234,9 +1243,15 @@ start fetches.
   tightening and the `DIRECTIVE_CHANGED` hold are slice 6b. The epic's fact
   keeps its first-seen fields.
 - A `ticket-fact` note with fact `directive` and value `{"epic": "<E>"}`
-  names the child's epic, once per epoch and again if it names another one.
-  It does not make an epoch "watched" (a later start still takes a
-  baseline).
+  names the child's epic, once per epoch (`source: first-sight`, the only
+  source the reader takes for this fact). It does not make an epoch
+  "watched" (a later start still takes a baseline).
+- A fetch that names another epic than the ticket's link (the ticket was
+  re-parented) records nothing for the new epic: no `epic-directive` note,
+  no link, no facts-file change. The ticket keeps its old epic's link and
+  values for the epoch (design revision 13, owner decision 3). It is
+  counted in `directive_parent_changed` and logged once per ticket and
+  epoch; the note and the notice are slice 6b.
 - `no-parent`, `malformed` and `failed` record nothing. The fields already
   recorded stand.
 
@@ -1610,10 +1625,17 @@ only, so a root built from an older pipeline still starts with it off.
 - First sight is trust on first use: the directive fleetd first sees is
   what it records, whoever wrote it to the tracker.
 - The ticket and its parent come from one tracker read. A child that loses
-  its parent keeps naming its old epic (counted as
-  `directive_parent_changed`, not recorded).
+  its parent, or is moved under another epic, keeps naming its old epic and
+  its values for the epoch (counted as `directive_parent_changed` and
+  logged once, nothing recorded for the new epic; the note and the notice
+  are slice 6b).
 - At most 1024 epics are kept in memory; a later epic is not recorded
   (counted as `directive_epics_over`), and its children read as a failed
   fetch.
-- The merge step's fetch adds up to 30 seconds to each merge attempt,
-  retries of a deferred merge included.
+- The merge step's fetch adds up to 30 seconds to a merge attempt, once
+  per ticket per check interval (a ticket or epic checked within
+  `FLEET_DIRECTIVE_CHECK_SECS`, a failed check included, is not fetched
+  again).
+- A `curl` the fetch started can outlive the 30-second timeout that ends
+  the helper (as for `pr-verify`): fleetd stops waiting, the orphan ends at
+  its own `LINEAR_MAX_TIME` and retry limits, and its answer is not read.

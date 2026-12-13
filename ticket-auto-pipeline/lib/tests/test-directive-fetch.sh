@@ -159,6 +159,26 @@ _run "$TMP/oddid.json"
 _read
 _eq "odd parent id: failed" failed "$DIRECTIVE_FETCH"
 
+# A helper missing from the sourced files is `failed`, never `absent`
+# (review 6A-5): without planned-ticket-check.sh the checker would read a
+# parent that carries a directive as one with no block.
+cp -R "$LIB_DIR" "$TMP/lib-nohelper"
+rm -f "$TMP/lib-nohelper/planned-ticket-check.sh"
+: >"$TMP/calls"
+OUT=$(env -i PATH="$TMP/bin:$PATH" HOME="$TMP/home" LINEAR_API_KEY=test-key \
+  LINEAR_MAX_RETRIES=1 DF_TEST_BODY="$TMP/ok.json" DF_TEST_CALLS="$TMP/calls" \
+  bash "$TMP/lib-nohelper/directive-fetch.sh" TST-7 2>"$TMP/err")
+RC=$?
+_read
+_eq "missing section helper: exit 0" 0 "$RC"
+_eq "missing section helper: failed" failed "$DIRECTIVE_FETCH"
+_eq "missing section helper: no tracker call" 0 "$(wc -l <"$TMP/calls" | tr -d ' ')"
+if grep -q '_extract_md_section not defined' "$TMP/err"; then
+  _ok "missing section helper: named"
+else
+  _bad "missing section helper: named ($(cat "$TMP/err"))"
+fi
+
 # ── usage ──────────────────────────────────────────────────────────────────
 _run "$TMP/ok.json" '-x;rm'
 _eq "bad ticket id: exit 2" 2 "$RC"
