@@ -8,7 +8,7 @@
 # errors in this bash version when nounset is active.
 set -eo pipefail
 # The flag-off cases must not see a caller's control-facts names (slice 5).
-unset FLEET_CONTROL_FACTS FLEET_CONTROL_FACTS_DIR MERGE_POLL_CONTROL_FILE MERGE_POLL_CONTROL_PRS
+unset FLEET_CONTROL_FACTS FLEET_CONTROL_FACTS_DIR MERGE_POLL_CONTROL_FILE MERGE_POLL_CONTROL_PRS MERGE_POLL_CONTROL_GIVEN_UP
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LIB_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -496,7 +496,7 @@ _ctl_on() {
   export MERGE_POLL_CONTROL_PRS="${1:-}"
   mkdir -p "$_ws/facts" "$_ws/state"
 }
-_ctl_off() { unset FLEET_CONTROL_FACTS_DIR MERGE_POLL_CONTROL_FILE MERGE_POLL_CONTROL_PRS; }
+_ctl_off() { unset FLEET_CONTROL_FACTS_DIR MERGE_POLL_CONTROL_FILE MERGE_POLL_CONTROL_PRS MERGE_POLL_CONTROL_GIVEN_UP; }
 _gh_logged() {
   _gh_state "$@"
   mv "$_ws/bin/gh" "$_ws/bin/gh.real"
@@ -709,6 +709,359 @@ test_control_per_ticket_merge_pending_closed() {
   [ "$ok" = 1 ]
 }
 
+# Rounds 3 and 4 (R3-1, R4-3): fleetd gave up on the deferred merge of a
+# pull request it never verified (not in the set). A person merges it as the
+# notice asks; with the ticket's pair in MERGE_POLL_CONTROL_GIVEN_UP the
+# sweep observes that pair (control file first) and closes the ticket.
+# Without the mark it stays in Review, as before. Once the control file
+# holds the merged observation the pair is not read again.
+test_control_given_up_ticket_closed_after_a_persons_merge() {
+  _setup
+  _close_setup
+  local ok=1
+  _close_ticket GUP-1 pr-review-pass-merge-pending
+  _gh_logged MERGED
+  _ctl_on ""
+  _sweep 2>/dev/null
+  [ ! -s "$_ws/gh.calls" ] && [ "$(_stage GUP-1)" = "Review" ] || ok=0
+  export MERGE_POLL_CONTROL_GIVEN_UP="OTHER-1:acme/other:3:2026-09-01T00:00:00Z,GUP-1:acme/repo:7:2026-09-01T00:00:00Z"
+  _sweep 2>/dev/null
+  [ "$(_stage GUP-1)" = "Done" ] && [ "$(_n_event GUP-1 merge-observed)" = 1 ] || ok=0
+  [ "$(grep -c '^pr view 7 --repo acme/repo ' "$_ws/gh.calls")" = 1 ] || ok=0
+  jq -e 'select(.tid == "GUP-1" and .state == "merged" and .epoch_since == "2026-09-01T00:00:00Z")' "$_ws/state/merge-observations.jsonl" >/dev/null || ok=0
+  _sweep 2>/dev/null
+  [ "$(_n_event GUP-1 merge-observed)" = 1 ] || ok=0
+  [ "$(grep -c '^pr view 7 --repo acme/repo ' "$_ws/gh.calls")" = 1 ] || ok=0
+  _ctl_off
+  _close_teardown
+  [ "$ok" = 1 ]
+}
+
+# Round 4 (R4-3): the pair is the one fleetd froze at the give-up, whatever
+# runs.jsonl names. runs.jsonl's latest run names PR 7 (a worker can write
+# it); the mark names PR 9. Only PR 9 is read, and a merged observation of
+# PR 7 closes nothing. A given-up ticket with no run record at all is
+# observed too. (The close still needs the log's pull request to be the
+# merged one, `ticket_pipeline_merge_state`.)
+test_control_given_up_observes_only_the_frozen_pair() {
+  _setup
+  _close_setup
+  local ok=1
+  _close_ticket GUP-5 pr-review-pass-merge-pending
+  # The log (what fleetd froze the pair from) names PR 9.
+  sed -i 's|"pr":7,"url":"https://github.com/acme/repo/pull/7"|"pr":9,"url":"https://github.com/acme/repo/pull/9"|' "$_ws/logs/GUP-5-pipeline.log"
+  _gh_logged MERGED
+  _ctl_on ""
+  # A control copy of a merged PR 7 (not the frozen pair): closes nothing.
+  echo '{"kind":"merge","tid":"GUP-5","pr":7,"repo":"acme/repo","state":"merged","merged_at":"2026-09-02T00:00:00Z","observed_at":"'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'","epoch_since":"2026-09-01T00:00:00Z"}' >>"$_ws/state/merge-observations.jsonl"
+  export MERGE_POLL_CONTROL_GIVEN_UP="GUP-5:acme/repo:9:2026-09-01T00:00:00Z"
+  merge_poll_close_merged "$_ws/logs/runs.jsonl"
+  [ "$(_stage GUP-5)" = "Review" ] || ok=0
+  _sweep 2>/dev/null
+  grep -q '^pr view 9 --repo acme/repo ' "$_ws/gh.calls" || ok=0
+  ! grep -q '^pr view 7 ' "$_ws/gh.calls" || ok=0
+  [ "$(_stage GUP-5)" = "Done" ] || ok=0
+  # No run record for GUP-6: the frozen pair is observed all the same.
+  _flow GUP-6 implement-complete
+  _flow GUP-6 pr-review-pass-merge-pending
+  cp "$_ws/logs/GUP-5-pipeline.log" "$_ws/logs/GUP-6-pipeline.log"
+  export MERGE_POLL_CONTROL_GIVEN_UP="GUP-6:acme/repo:9:2026-09-01T00:00:00Z"
+  _sweep 2>/dev/null
+  [ "$(grep -c '^pr view 9 --repo acme/repo ' "$_ws/gh.calls")" = 2 ] || ok=0
+  [ "$(_stage GUP-6)" = "Done" ] || ok=0
+  _ctl_off
+  _close_teardown
+  [ "$ok" = 1 ]
+}
+
+# A give-up mark still needs a merge of the current epoch, a control-file
+# observation (a forged runs.jsonl record closes nothing), a well-formed
+# <since> and a pair (the round-3 two-part form, or a pair with no
+# repository, observes and closes nothing; no unknown-repo loop).
+test_control_given_up_needs_epoch_and_control_copy() {
+  _setup
+  _close_setup
+  local ok=1 now
+  now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  _close_ticket GUP-2 pr-review-pass-merge-pending
+  _gh_logged MERGED
+  _ctl_on ""
+  for bad in "GUP-2:acme/repo:7:" "GUP-2:acme/repo:7:junk" "GUP-2:acme/repo:07:2026-09-01T00:00:00Z" \
+    "GUP-2:2026-09-01T00:00:00Z" "GUP-2::7:2026-09-01T00:00:00Z" "GUP-2"; do
+    export MERGE_POLL_CONTROL_GIVEN_UP="$bad"
+    _sweep 2>/dev/null
+  done
+  [ ! -s "$_ws/gh.calls" ] && [ "$(_stage GUP-2)" = "Review" ] || ok=0
+  # merged 2026-09-02, epoch from 2026-09-03: an earlier epoch's merge.
+  export MERGE_POLL_CONTROL_GIVEN_UP="GUP-2:acme/repo:7:2026-09-03T00:00:00Z"
+  _sweep 2>/dev/null
+  [ "$(_stage GUP-2)" = "Review" ] || ok=0
+  _ctl_off
+  _close_teardown
+  _setup
+  _close_setup
+  _close_ticket GUP-3 pr-review-pass-merge-pending
+  echo "{\"kind\":\"merge\",\"tid\":\"GUP-3\",\"pr\":7,\"repo\":\"acme/repo\",\"state\":\"merged\",\"base\":\"epic/x\",\"merged_at\":\"2026-09-02T00:00:00Z\",\"observed_at\":\"$now\"}" >>"$_ws/logs/runs.jsonl"
+  _gh_logged OPEN
+  _ctl_on ""
+  export MERGE_POLL_CONTROL_GIVEN_UP="GUP-3:acme/repo:7:2026-09-01T00:00:00Z"
+  _sweep 2>/dev/null
+  [ "$(_stage GUP-3)" = "Review" ] || ok=0
+  _ctl_off
+  _close_teardown
+  _setup
+  _close_setup
+  local recent_ts
+  recent_ts=$(date -u -d "1 hour ago" +%Y-%m-%dT%H:%M:%SZ)
+  echo "{\"kind\":\"run\",\"tid\":\"GUP-4\",\"run_id\":\"r\",\"ended_at\":\"$recent_ts\",\"pr\":{\"pr\":7,\"url\":\"https://x\",\"repo\":null},\"observed_at\":\"$recent_ts\"}" >>"$_ws/logs/runs.jsonl"
+  _gh_logged MERGED
+  _ctl_on ""
+  export MERGE_POLL_CONTROL_GIVEN_UP="GUP-4:2026-09-01T00:00:00Z"
+  _sweep 2>/dev/null
+  _sweep 2>/dev/null
+  [ ! -s "$_ws/gh.calls" ] || ok=0
+  ! grep -q '"unknown-repo"' "$_ws/logs/runs.jsonl" || ok=0
+  _ctl_off
+  _close_teardown
+  [ "$ok" = 1 ]
+}
+
+# Round 5 (nit): a `closed` observation ends the reads of a given-up pair
+# only when it was made in the pair's current epoch (at or after <since>);
+# one from before says nothing of a reopen since, so the pair is read again
+# and a merge closes the ticket.
+test_control_given_up_closed_only_after_since_is_terminal() {
+  _setup
+  _close_setup
+  local ok=1 now
+  now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  _close_ticket GUP-7 pr-review-pass-merge-pending
+  _close_ticket GUP-8 pr-review-pass-merge-pending
+  _gh_logged MERGED
+  _ctl_on ""
+  {
+    echo '{"kind":"merge","tid":"GUP-7","pr":7,"repo":"acme/repo","state":"closed","observed_at":"2026-08-01T00:00:00Z"}'
+    echo '{"kind":"merge","tid":"GUP-8","pr":7,"repo":"acme/repo","state":"closed","observed_at":"'"$now"'"}'
+  } >>"$_ws/state/merge-observations.jsonl"
+  export MERGE_POLL_CONTROL_GIVEN_UP="GUP-7:acme/repo:7:2026-09-01T00:00:00Z,GUP-8:acme/repo:7:2026-09-01T00:00:00Z"
+  _sweep 2>/dev/null
+  [ "$(grep -c '^pr view 7 --repo acme/repo ' "$_ws/gh.calls")" = 1 ] || ok=0
+  [ "$(_stage GUP-7)" = "Done" ] || ok=0
+  [ "$(_stage GUP-8)" = "Review" ] || ok=0
+  _ctl_off
+  _close_teardown
+  [ "$ok" = 1 ]
+}
+
+# Round 5 (nit): at most MERGE_POLL_GIVEN_UP_PER_SWEEP given-up pairs are
+# read per sweep (default 2), so many of them cannot use up the helper
+# timeout before the close pass; the others are read at the next sweeps.
+test_control_given_up_reads_are_capped_per_sweep() {
+  _setup
+  _close_setup
+  local ok=1
+  : >"$_ws/logs/runs.jsonl"
+  _gh_logged OPEN
+  _ctl_on ""
+  export MERGE_POLL_CONTROL_GIVEN_UP="CAP-1:acme/repo:1:2026-09-01T00:00:00Z,CAP-2:acme/repo:2:2026-09-01T00:00:00Z,CAP-3:acme/repo:3:2026-09-01T00:00:00Z"
+  merge_poll_sweep "$_ws/logs/runs.jsonl" 2>/dev/null
+  [ "$(grep -c '^pr view ' "$_ws/gh.calls")" = 2 ] || ok=0
+  merge_poll_sweep "$_ws/logs/runs.jsonl" 2>/dev/null
+  [ "$(grep -c '^pr view ' "$_ws/gh.calls")" = 3 ] || ok=0
+  [ "$(grep '^pr view ' "$_ws/gh.calls" | cut -d' ' -f3 | sort -u | tr -d '\n')" = 123 ] || ok=0
+  merge_poll_sweep "$_ws/logs/runs.jsonl" 2>/dev/null
+  [ "$(grep -c '^pr view ' "$_ws/gh.calls")" = 3 ] || ok=0
+  : >"$_ws/gh.calls"
+  MERGE_POLL_GIVEN_UP_PER_SWEEP=1 MERGE_POLL_MIN_INTERVAL_SECS=0 merge_poll_sweep "$_ws/logs/runs.jsonl" 2>/dev/null
+  [ "$(grep -c '^pr view ' "$_ws/gh.calls")" = 1 ] || ok=0
+  _ctl_off
+  _close_teardown
+  [ "$ok" = 1 ]
+}
+
+# Round 6 (R6-1, R6-5): the person's step after a give-up. An `open` and a
+# `closed` observation of the log's pull request are on record (the
+# finalize one-shot and fleetd's sweep write them); they outrank a
+# META|manual-merge line, so that line releases nothing. `--observe`
+# records GitHub's `merged` observation, which wins over both: the ticket
+# goes to Done and its dependents are released. The control settings in
+# the caller's environment are not used and the control file is not written.
+test_observe_releases_dependents_over_open_and_closed() {
+  _setup
+  _close_setup
+  local ok=1 out rc=0
+  _close_ticket OBS-1 pr-review-pass-merge-pending
+  {
+    echo '{"kind":"merge","tid":"OBS-1","pr":7,"repo":"acme/repo","state":"open","merged_at":null,"observed_at":"2026-09-01T00:00:00Z"}'
+    echo '{"kind":"merge","tid":"OBS-1","pr":7,"repo":"acme/repo","state":"closed","merged_at":null,"observed_at":"2026-09-01T01:00:00Z"}'
+  } >>"$_ws/logs/runs.jsonl"
+  echo '2026-09-02T00:00:00Z|META|manual-merge|info|merged by a person' >>"$_ws/logs/OBS-1-pipeline.log"
+  [ "$(ticket_pipeline_merge_state OBS-1 "$_ws/logs" 2>/dev/null)" = closed ] || ok=0
+  _gh_state MERGED
+  human_terminal_require() { return 0; }
+  _ctl_on "OTHER-1:acme/repo:1:2026-09-01T00:00:00Z"
+  out=$(merge_poll_observe_pair OBS-1 acme/repo 7 "$_ws/logs/runs.jsonl" 2>/dev/null) || rc=$?
+  _ctl_off
+  unset -f human_terminal_require
+  [ "$rc" = 0 ] || ok=0
+  grep -qx 'OBSERVED=merged' <<<"$out" && grep -qx 'MERGE_STATE=merged' <<<"$out" && grep -qx 'STAGE=Done' <<<"$out" || ok=0
+  [ "$(_stage OBS-1)" = Done ] && [ "$(_n_event OBS-1 merge-observed)" = 1 ] || ok=0
+  ticket_pipeline_terminal_done OBS-1 "$_ws/logs" || ok=0
+  [ ! -e "$_ws/state/merge-observations.jsonl" ] || ok=0
+  _close_teardown
+  [ "$ok" = 1 ]
+}
+
+# R6-1: the log names PR 7, the person merged the ticket's real PR 9. The
+# observation of 9 alone closes nothing (rc 1, still Review); once the log
+# records PR 9 (META|pr-created) the same step closes it.
+test_observe_another_pull_request_needs_pr_created() {
+  _setup
+  _close_setup
+  local ok=1 rc=0
+  _close_ticket OBS-2 pr-review-pass-merge-pending
+  _gh_state MERGED
+  human_terminal_require() { return 0; }
+  merge_poll_observe_pair OBS-2 acme/repo 9 "$_ws/logs/runs.jsonl" >/dev/null 2>&1 || rc=$?
+  [ "$rc" = 1 ] && [ "$(_stage OBS-2)" = Review ] || ok=0
+  echo '2026-09-02T00:00:00Z|META|pr-created|info|{"pr":9,"repo":"acme/repo"}' >>"$_ws/logs/OBS-2-pipeline.log"
+  rc=0
+  merge_poll_observe_pair OBS-2 acme/repo 9 "$_ws/logs/runs.jsonl" >/dev/null 2>&1 || rc=$?
+  unset -f human_terminal_require
+  [ "$rc" = 0 ] && [ "$(_stage OBS-2)" = Done ] || ok=0
+  _close_teardown
+  [ "$ok" = 1 ]
+}
+
+# `--observe` is a person's step: refused in an agent session or a fleetd
+# worker (exit 4, nothing read or written), and a bad argument is usage.
+test_observe_refused_outside_a_persons_terminal() {
+  _setup
+  _close_setup
+  local ok=1 rc=0
+  _close_ticket OBS-3 pr-review-pass-merge-pending
+  _gh_logged MERGED
+  unset -f human_terminal_require
+  CLAUDE_CODE_SESSION_ID=x bash "$LIB_DIR/merge-poll.sh" --observe OBS-3 acme/repo 7 "$_ws/logs/runs.jsonl" >/dev/null 2>&1 || rc=$?
+  [ "$rc" = 4 ] && [ ! -s "$_ws/gh.calls" ] && [ "$(_stage OBS-3)" = Review ] || ok=0
+  rc=0
+  bash "$LIB_DIR/merge-poll.sh" --observe OBS-3 'acme/repo;x' 7 "$_ws/logs/runs.jsonl" >/dev/null 2>&1 || rc=$?
+  [ "$rc" = 2 ] || ok=0
+  _close_teardown
+  [ "$ok" = 1 ]
+}
+
+# R7-6: a planted `merged` record in runs.jsonl never closes. GitHub says the
+# log's pull request is still open: the fresh `open` observation is
+# recorded, nothing closes, exit 1.
+test_observe_planted_merged_record_with_github_open_closes_nothing() {
+  _setup
+  _close_setup
+  local ok=1 out rc=0
+  _close_ticket OBS-4 pr-review-pass-merge-pending
+  echo '{"kind":"merge","tid":"OBS-4","pr":7,"repo":"acme/repo","state":"merged","merged_at":"2026-09-02T00:00:00Z","observed_at":"2026-09-02T00:00:00Z"}' >>"$_ws/logs/runs.jsonl"
+  _gh_state OPEN
+  human_terminal_require() { return 0; }
+  out=$(merge_poll_observe_pair OBS-4 acme/repo 7 "$_ws/logs/runs.jsonl" 2>"$_ws/err") || rc=$?
+  unset -f human_terminal_require
+  [ "$rc" = 1 ] && grep -qx 'OBSERVED=open' <<<"$out" || ok=0
+  grep -q 'not merged yet' "$_ws/err" || ok=0
+  [ "$(_stage OBS-4)" = Review ] && [ "$(_n_event OBS-4 merge-observed)" = 0 ] || ok=0
+  _close_teardown
+  [ "$ok" = 1 ]
+}
+
+# R7-3, R7-6: the pull request must be exactly the log's one. Another number,
+# or the same number in another repository, is refused before GitHub is read
+# and nothing is written, even when GitHub says merged.
+test_observe_refuses_a_pull_request_the_log_does_not_name() {
+  _setup
+  _close_setup
+  local ok=1 rc=0 before
+  _close_ticket OBS-5 pr-review-pass-merge-pending
+  _gh_logged MERGED
+  before=$(wc -l <"$_ws/logs/runs.jsonl")
+  human_terminal_require() { return 0; }
+  merge_poll_observe_pair OBS-5 acme/repo 9 "$_ws/logs/runs.jsonl" >/dev/null 2>"$_ws/err" || rc=$?
+  [ "$rc" = 1 ] && grep -q 'META|pr-created' "$_ws/err" || ok=0
+  rc=0
+  merge_poll_observe_pair OBS-5 other/repo 7 "$_ws/logs/runs.jsonl" >/dev/null 2>&1 || rc=$?
+  [ "$rc" = 1 ] || ok=0
+  unset -f human_terminal_require
+  [ ! -s "$_ws/gh.calls" ] && [ "$(wc -l <"$_ws/logs/runs.jsonl")" = "$before" ] || ok=0
+  [ "$(_stage OBS-5)" = Review ] && [ "$(_n_event OBS-5 merge-observed)" = 0 ] || ok=0
+  _close_teardown
+  [ "$ok" = 1 ]
+}
+
+# R7-4: with REPOS_ROOT unset `--observe` is refused up front (exit 2):
+# GitHub is not read and runs.jsonl is not written.
+test_observe_refused_without_repos_root() {
+  _setup
+  _close_setup
+  local ok=1 rc=0 before
+  _close_ticket OBS-6 pr-review-pass-merge-pending
+  _gh_logged MERGED
+  before=$(wc -l <"$_ws/logs/runs.jsonl")
+  human_terminal_require() { return 0; }
+  (
+    unset REPOS_ROOT
+    merge_poll_observe_pair OBS-6 acme/repo 7 "$_ws/logs/runs.jsonl"
+  ) >/dev/null 2>"$_ws/err" || rc=$?
+  unset -f human_terminal_require
+  [ "$rc" = 2 ] && grep -q 'REPOS_ROOT set' "$_ws/err" || ok=0
+  [ ! -s "$_ws/gh.calls" ] && [ "$(wc -l <"$_ws/logs/runs.jsonl")" = "$before" ] || ok=0
+  [ "$(_stage OBS-6)" = Review ] || ok=0
+  _close_teardown
+  [ "$ok" = 1 ]
+}
+
+# R7 nit: a run that has not ended (no completed outcome) is told so.
+test_observe_run_not_ended_says_so() {
+  _setup
+  _close_setup
+  local ok=1 rc=0
+  _close_ticket OBS-7 pr-review-pass-merge-pending
+  sed -i '/META|outcome/d' "$_ws/logs/OBS-7-pipeline.log"
+  _gh_state MERGED
+  human_terminal_require() { return 0; }
+  merge_poll_observe_pair OBS-7 acme/repo 7 "$_ws/logs/runs.jsonl" >/dev/null 2>"$_ws/err" || rc=$?
+  unset -f human_terminal_require
+  [ "$rc" = 1 ] && grep -q 'has not ended' "$_ws/err" && [ "$(_stage OBS-7)" = Review ] || ok=0
+  _close_teardown
+  [ "$ok" = 1 ]
+}
+
+# R6 nits: the given-up order needs no `shuf` (macOS has none), and a cap
+# of 0 is the default, never "read nothing".
+test_control_given_up_order_and_zero_cap() {
+  _setup
+  _close_setup
+  local ok=1 got
+  got=$(printf 'a\tx\nb\ty\nc\tz\n' | _merge_poll_shuffle_portable)
+  [ "$(sort <<<"$got" | tr '\n' ' ')" = "a	x b	y c	z " ] || ok=0
+  : >"$_ws/logs/runs.jsonl"
+  _gh_logged OPEN
+  _ctl_on ""
+  export MERGE_POLL_CONTROL_GIVEN_UP="CAP-1:acme/repo:1:2026-09-01T00:00:00Z,CAP-2:acme/repo:2:2026-09-01T00:00:00Z,CAP-3:acme/repo:3:2026-09-01T00:00:00Z"
+  MERGE_POLL_GIVEN_UP_PER_SWEEP=0 merge_poll_sweep "$_ws/logs/runs.jsonl" 2>/dev/null
+  [ "$(grep -c '^pr view ' "$_ws/gh.calls")" = 2 ] || ok=0
+  _ctl_off
+  _close_teardown
+  [ "$ok" = 1 ]
+}
+
+# The shuffle with only the commands it names (awk, sort, cut) on PATH.
+_merge_poll_shuffle_portable() {
+  local d
+  d=$(mktemp -d)
+  ln -s "$(command -v awk)" "$d/awk"
+  ln -s "$(command -v sort)" "$d/sort"
+  ln -s "$(command -v cut)" "$d/cut"
+  PATH="$d" _merge_poll_shuffle
+  rm -rf "$d"
+}
+
 for fn in \
   test_merge_poll_one_success_emits_merged_with_sha \
   test_merge_poll_one_gh_failure_emits_nothing \
@@ -738,7 +1091,20 @@ for fn in \
   test_control_append_failure_is_retried \
   test_control_runs_only_merge_record_stays_candidate \
   test_control_out_of_set_past_age_written_stale \
-  test_control_per_ticket_merge_pending_closed; do
+  test_control_per_ticket_merge_pending_closed \
+  test_control_given_up_ticket_closed_after_a_persons_merge \
+  test_control_given_up_observes_only_the_frozen_pair \
+  test_control_given_up_needs_epoch_and_control_copy \
+  test_control_given_up_closed_only_after_since_is_terminal \
+  test_control_given_up_reads_are_capped_per_sweep \
+  test_observe_releases_dependents_over_open_and_closed \
+  test_observe_another_pull_request_needs_pr_created \
+  test_observe_refused_outside_a_persons_terminal \
+  test_observe_planted_merged_record_with_github_open_closes_nothing \
+  test_observe_refuses_a_pull_request_the_log_does_not_name \
+  test_observe_refused_without_repos_root \
+  test_observe_run_not_ended_says_so \
+  test_control_given_up_order_and_zero_cap; do
   [ -z "$FILTER" ] || [[ "$fn" == *"$FILTER"* ]] || continue
   _run "$fn" "$fn"
 done

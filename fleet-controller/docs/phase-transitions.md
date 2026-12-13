@@ -32,7 +32,7 @@ Words used below:
 | `pr-review-pass-uat` | `lib/pr-review-transition.sh` | worker (STEP_4_6) | yes | reap of STEP_4_6 | as above |
 | `pr-review-pass-merge-pending` | `lib/pr-review-transition.sh` | worker (STEP_4_6) | yes | reap of STEP_4_6 | as above, plus the merge rule |
 | `pr-review-fail` | `lib/pr-review-transition.sh` | worker (STEP_4_6) | yes | reap of STEP_4_6 | the reviewer's verdict |
-| `merge-observed` | `lib/merge-poll.sh` | control (fleetd cycle) | no | none needed | pull request state read from GitHub |
+| `merge-observed` | `lib/merge-poll.sh`; `merge-poll.sh --observe <ID> <owner/repo> <n> <runs.jsonl>` by hand, after a merge fleetd gave up on and cannot observe (the give-up notice gives the step) | control (fleetd cycle), or a person's terminal | no | none needed | pull request state read from GitHub; the manual call (run in the tickets root with `REPOS_ROOT` set) closes only on its own fresh `merged` read of exactly the pull request the ticket log names, never on a `runs.jsonl` record |
 | `pr-iterate` (provenance `policy`) | ticket-pr-iterate | worker (`PR_ITERATE`) | yes | reap of `PR_ITERATE`, then the reapprove gate | review findings in the log |
 | `uat-pass` | ticket-verify, ticket-batch-verify | worker (STEP_4_5) | yes | reap of STEP_4_5 | the worker's own verify result |
 | `uat-fail` | ticket-verify, ticket-batch-verify | worker (STEP_4_5) | yes | reap of STEP_4_5 | the worker's own verify result |
