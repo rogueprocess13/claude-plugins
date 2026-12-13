@@ -24,10 +24,19 @@ FILTER="${1:-}"
 PASS=0
 FAIL=0
 WORK=$(mktemp -d)
-FAKES=()
+# Fake fleetd pids, one per line. A file, not an array: _rj starts fakes in
+# a subshell (inside a command substitution), whose array changes never
+# reach this shell's EXIT trap, so those fakes outlived the run.
+FAKES_FILE="$WORK/fake-fleetd.pids"
 _cleanup() {
   local p
-  for p in "${FAKES[@]:-}"; do [ -z "$p" ] || kill "$p" 2>/dev/null || true; done
+  if [ -f "$FAKES_FILE" ]; then
+    while read -r p; do
+      # Only a fake of this run: a pid can be reused once its fake is gone.
+      [ -n "$p" ] && grep -qF "$WORK/" "/proc/$p/cmdline" 2>/dev/null &&
+        kill "$p" 2>/dev/null || true
+    done <"$FAKES_FILE"
+  fi
   human_pty_cleanup
   rm -rf "$WORK"
 }
@@ -139,7 +148,8 @@ test_control_root_rule() {
 
 # A process whose command line names fleetd/__main__.py, as the live check
 # wants. Sets FAKE_PID and FAKE_START. Run in this shell (never in a
-# command substitution), so the EXIT trap stops it.
+# command substitution) or in a subshell: the pid goes to FAKES_FILE, so
+# the EXIT trap stops it either way.
 FAKE_PID=""
 FAKE_START=""
 _fake_fleetd() {
@@ -148,7 +158,7 @@ _fake_fleetd() {
   printf 'import time\ntime.sleep(600)\n' >"$d/fleetd/__main__.py"
   python3 "$d/fleetd/__main__.py" </dev/null >/dev/null 2>&1 &
   FAKE_PID=$!
-  FAKES+=("$FAKE_PID")
+  printf '%s\n' "$FAKE_PID" >>"$FAKES_FILE"
   sleep 0.2
   stat=$(cat "/proc/$FAKE_PID/stat")
   rest="${stat##*) }"
