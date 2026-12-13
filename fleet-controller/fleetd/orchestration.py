@@ -881,20 +881,25 @@ def control_recorder(ctx):
     return recorder
 
 
-def directive_before_merge(ctx, timeout=120):
+def directive_before_merge(ctx, timeout=120, force=False):
     """FLEET_CONTROL_FACTS on (slice 6a, design D8 "always before the merge
-    step"): fetch the ticket's parent epic and its Branch Directive now and
-    record it, through `Recorder.directive_before_merge`. Slice 6a records
-    only: the answer is returned for the caller's log and tests, and
-    nothing here decides on it (slice 6b does). None with the flag off, a
-    recorder without the call, or any failure. Never raises."""
+    step"): fetch the ticket's parent epic and its Branch Directive and
+    record it, through `Recorder.directive_before_merge`; a ticket or epic
+    checked within FLEET_DIRECTIVE_CHECK_SECS is not fetched again unless
+    `force` (slice 6b's hook for a fresh fetch). Slice 6a records only:
+    the answer is returned for the caller's log and tests, and nothing here
+    decides on it (slice 6b does). None with the flag off, a recorder
+    without the call, or any failure. Never raises."""
     recorder = control_recorder(ctx)
     tid = (ctx or {}).get('tid')
     fetch = getattr(recorder, 'directive_before_merge', None)
     if fetch is None or not isinstance(tid, str) or not tid:
         return None
     try:
-        return fetch(tid, timeout=max(1, min(int(timeout), 30)))
+        timeout = max(1, min(int(timeout), 30))
+        if force:
+            return fetch(tid, timeout=timeout, force=True)
+        return fetch(tid, timeout=timeout)
     except Exception:  # noqa: BLE001 - a fetch never stops a merge
         return None
 
