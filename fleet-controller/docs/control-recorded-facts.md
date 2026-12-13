@@ -14,7 +14,7 @@ with each slice of the change.
 | 5 | 0.111.0 (pipeline 0.208.0) | the merge rule takes the stricter of fleetd's record and the worker's files; a pull request is merged, read for feedback or closed as Done only when fleetd verified it. |
 | 4b | 0.112.0 (pipeline 0.209.0) | question keys are released only by a person's act; a person's rejection resets the class; a policy approval follows the plan. |
 | 4c | 0.113.0 (pipeline 0.210.0) | contradictions (looser worker-written text) give a note, a notice and a short pause that ends by itself; watched brackets with a hash check. |
-| 6a | (not released) | the directive as a fact: fleetd fetches each child's parent epic and its Branch Directive and records it per epic. Nothing decides from it yet (slice 6b). |
+| 6a | 0.114.0 (pipeline 0.211.0) | the directive as a fact: fleetd fetches each child's parent epic and its Branch Directive and records it per epic. Nothing decides from it yet (slice 6b). |
 
 **It is not a security boundary.** fleetd and its workers run as one Linux
 user. A worker can write the ledger, the pending file and the facts files.
@@ -1239,8 +1239,9 @@ start fetches.
 **The facts file.** `CONTROL_DIRECTIVE_STATE` is:
 
 - `unverified` when the child's epic has a recorded directive (every
-  directive is `unverified` at first sight; only a person's confirmation in
-  slice 6b makes it `verified`), with `CONTROL_MERGE_POLICY`,
+  directive is `unverified` at first sight in slice 6a; slice 6b makes it
+  `verified` once fleetd holds an effective record, which does not mean a
+  person confirmed it), with `CONTROL_MERGE_POLICY`,
   `CONTROL_UAT_POLICY` and `CONTROL_INTEGRATION_BRANCH` (the directive's
   `Branch`) from the first-seen fields;
 - `unverified` with empty values when the first fetch failed or was

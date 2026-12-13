@@ -712,11 +712,13 @@ FETCH_MALFORMED = 'malformed'
 FETCH_FAILED = 'failed'
 FETCH_STATES = (FETCH_OK, FETCH_ABSENT, FETCH_NO_PARENT, FETCH_MALFORMED,
                 FETCH_FAILED)
-# CONTROL_DIRECTIVE_STATE. `verified`: the recorded fields are the ones a
-# person confirmed (slice 6b's `fleet-directive-confirm.sh`; nothing in
-# slice 6a writes it). `unverified`: an epic directive is recorded but no
-# person confirmed it, or the first fetch failed. `none`: no fetch yet, the
-# ticket has no parent, or its parent carries no directive.
+# CONTROL_DIRECTIVE_STATE. `verified`: fleetd holds an effective record of
+# the epic's directive (slice 6b: the first good fetch compared with the
+# epic manifest, design revision 13; it does not mean a person confirmed
+# it, and nothing in slice 6a writes it). `unverified`: an epic directive
+# is recorded but has no effective record yet, or the first fetch failed.
+# `none`: no fetch yet, the ticket has no parent, or its parent carries no
+# directive.
 DIRECTIVE_VERIFIED = 'verified'
 DIRECTIVE_UNVERIFIED = 'unverified'
 DIRECTIVE_NONE = 'none'
@@ -2192,7 +2194,8 @@ class FactsIndex:
     def directive_values(self, facts):
         """CONTROL_DIRECTIVE_STATE and the three directive values of the
         facts file for one ticket's facts. Slice 6a never writes
-        `verified`: only a person's confirmation does (slice 6b)."""
+        `verified`: slice 6b does, once fleetd holds an effective record
+        (design revision 13)."""
         out = {'state': DIRECTIVE_NONE, 'merge_policy': '',
                'uat_policy': '', 'integration': ''}
         if facts is None:
@@ -2287,7 +2290,7 @@ def render(facts=None, state=STATE_OK, rev=0, generation=None,
                                        for repo, number in facts.prs_verified),
         })
         # Slice 6a (D8): the epic's recorded directive. Only `verified`
-        # (a person confirmed it; never written by slice 6a) lets
+        # (an effective record, slice 6b; never written by slice 6a) lets
         # branch-resolve.sh read the three values before the epic manifest.
         if isinstance(directive, dict) and directive.get('state') in (
                 DIRECTIVE_VERIFIED, DIRECTIVE_UNVERIFIED, DIRECTIVE_NONE):
