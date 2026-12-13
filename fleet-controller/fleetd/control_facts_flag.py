@@ -34,15 +34,16 @@ Start refusals, flag on only (each one stderr line in `__main__`, exit 1):
                                         unreadable or has no line for the
                                         flag ("no minimum")
     CONTROL_FACTS_ROOT_STALE            `FLEET_SCRIPT_ROOT` is set and the
-                                        root lacks `lib/control-facts.sh`, or
+                                        root lacks `lib/control-facts.sh`
+                                        or `lib/directive-fetch.sh`, or
                                         its `pipeline-version` is missing or
                                         below the flag's own minimum
 
 The pipeline ships `lib/control-facts.sh` from 0.206.0 (slice 3). A script
 root built from an older pipeline lacks it, so the flag cannot be turned on
-together with such a root. The file is not on `script_root_files.txt`: it
-is checked here, with the flag on only, so an older root still starts with
-the flag off.
+together with such a root. `lib/directive-fetch.sh` (slice 6a) is the
+same. Neither file is on `script_root_files.txt`: they are checked here,
+with the flag on only, so an older root still starts with the flag off.
 
 **It is not a security boundary.** fleetd and its workers are one Linux
 user. These checks stop a configuration that would record nothing, or whose
@@ -78,6 +79,12 @@ REQUIRES_FLAGS = Path(__file__).resolve().parent.parent / 'requires-flags.tsv'
 FACTS_LIB = 'lib/control-facts.sh'
 VERSION_FILE = 'pipeline-version'  # written by the script-root build
 HOME_LIB = Path('.claude') / 'skills' / 'lib' / 'control-facts.sh'
+# Every pipeline file the flag needs in a script root, checked here with
+# the flag on only and kept off script_root_files.txt (an older root still
+# starts with the flag off, F15): the facts lib, and fleetd's own directive
+# fetch (slice 6a, `directive-fetch` helper row).
+DIRECTIVE_FETCH = 'lib/directive-fetch.sh'
+ROOT_FILES = (FACTS_LIB, DIRECTIVE_FETCH)
 
 NEEDS_PHASE_DISPATCH = 'CONTROL_FACTS_NEEDS_PHASE_DISPATCH'
 PIPELINE_TOO_OLD = 'CONTROL_FACTS_PIPELINE_TOO_OLD'
@@ -176,6 +183,9 @@ def _root_problem(root, minimum):
     if not _regular(root / FACTS_LIB):
         return (f'the folder lacks {FACTS_LIB}, which the flag\'s scripts '
                 f'source; old scripts in it would never read the facts')
+    if not _regular(root / DIRECTIVE_FETCH):
+        return (f'the folder lacks {DIRECTIVE_FETCH}, which fleetd runs to '
+                f'fetch an epic\'s Branch Directive')
     if minimum is None:
         return 'the flag has no minimum, so the age of the folder cannot be told'
     marker = root / VERSION_FILE

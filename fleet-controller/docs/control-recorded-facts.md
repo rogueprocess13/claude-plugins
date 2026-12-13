@@ -14,6 +14,7 @@ with each slice of the change.
 | 5 | 0.111.0 (pipeline 0.208.0) | the merge rule takes the stricter of fleetd's record and the worker's files; a pull request is merged, read for feedback or closed as Done only when fleetd verified it. |
 | 4b | 0.112.0 (pipeline 0.209.0) | question keys are released only by a person's act; a person's rejection resets the class; a policy approval follows the plan. |
 | 4c | 0.113.0 (pipeline 0.210.0) | contradictions (looser worker-written text) give a note, a notice and a short pause that ends by itself; watched brackets with a hash check. |
+| 6a | 0.114.0 (pipeline 0.211.0) | the directive as a fact: fleetd fetches each child's parent epic and its Branch Directive and records it per epic. Nothing decides from it yet (slice 6b). |
 
 **It is not a security boundary.** fleetd and its workers run as one Linux
 user. A worker can write the ledger, the pending file and the facts files.
@@ -37,6 +38,7 @@ question is still the worker's claim (trust on first use).
 - [The merge rule and the merge observation (slice 5)](#the-merge-rule-and-the-merge-observation-slice-5)
 - [Questions, the class reset and the approval's plan (slice 4b)](#questions-the-class-reset-and-the-approvals-plan-slice-4b)
 - [The control hold and contradictions (slice 4c)](#the-control-hold-and-contradictions-slice-4c)
+- [The directive as a fact (slice 6a)](#the-directive-as-a-fact-slice-6a)
 - [approve.sh and the switch file](#approvesh-and-the-switch-file)
 - [With the setting off](#with-the-setting-off)
 - [Known limits of slice 2](#known-limits-of-slice-2)
@@ -46,6 +48,7 @@ question is still the worker's claim (trust on first use).
 - [Known limits of slice 5](#known-limits-of-slice-5)
 - [Known limits of slice 4b](#known-limits-of-slice-4b)
 - [Known limits of slice 4c](#known-limits-of-slice-4c)
+- [Known limits of slice 6a](#known-limits-of-slice-6a)
 
 ## The setting
 
@@ -217,8 +220,10 @@ this order: `CONTROL_FACTS_V` (`1`), `CONTROL_FACTS_STATE` (`ok`,
 `CONTROL_CLASS`, `CONTROL_OPEN_UNRELEASED`, `CONTROL_POSITION`,
 `CONTROL_WORKER_RUNNING`, `CONTROL_APPROVAL` (`policy`, `human`,
 `human-observed` or `none`), `CONTROL_APPROVAL_CONTENT_ID`, `CONTROL_OUTCOMES` (comma-separated labels), `CONTROL_PRS` (comma-separated `owner/repo:number`; verified pairs only since slice 4a),
-`CONTROL_DIRECTIVE_STATE` (`none` in slice 2), `CONTROL_MERGE_POLICY`,
-`CONTROL_UAT_POLICY`, `CONTROL_INTEGRATION_BRANCH` (empty in slice 2).
+`CONTROL_DIRECTIVE_STATE` (`none`, `unverified`; `verified` from slice
+6b), `CONTROL_MERGE_POLICY`, `CONTROL_UAT_POLICY`,
+`CONTROL_INTEGRATION_BRANCH` (the epic's recorded directive since slice 6a;
+no script reads them yet).
 
 fleetd writes it before the first preamble, after each change, and for every
 active ticket at start, and removes it at the terminal it records and when
@@ -239,7 +244,10 @@ With the setting on, `GET /health` has `control_facts.ledger`: `state`
 `dropped_intents`, `skipped_notes`, `tickets`, `rule_mismatch`, and since
 slice 4a `pr_reads`, `pr_unverified`, `pr_unknown`, `pr_branch_changed`,
 `pr_integration`, `pr_not_open`, `pr_budget_spent`, `pr_backoff_over`,
-`pr_reads_deferred`, `pr_seen_over` and `branch_changed_over` (below). fleetd also
+`pr_reads_deferred`, `pr_seen_over` and `branch_changed_over` (below), and
+since slice 6a `directive_fetches`, `directive_failed`, `directive_malformed`,
+`directive_no_parent`, `directive_changed`, `directive_parent_changed`,
+`directive_epics`, `directive_epics_over` and `directive_fetches_dropped`. fleetd also
 writes `<control root>/control-facts-status.json` (state-file kind
 `facts-status`), which the dashboard and report read only while its pid is
 the pid in fleetd's pidfile, and show as one "Control facts" line of numbers
@@ -1452,6 +1460,98 @@ one line: "Control hold: N ticket(s) paused by a control hold: TID (CODE,
 Ns left), …". Slack gets one notice per new key, with fixed text and no
 log content.
 
+## The directive as a fact (slice 6a)
+
+Slice 6a records the directive; nothing decides from it yet. Design D8.
+
+**The fetch.** fleetd runs the pipeline's `lib/directive-fetch.sh <TID>`
+through the `directive-fetch` helper row (`fleetd/helpers.tsv`, control,
+tracker group; `facts.read_directive`), as an argument list with no shell.
+The script fetches the ticket once (`get_issue`, which also returns the
+parent's identifier and description), checks the parent's `## Branch
+Directive` block with `branch-directive-check.sh`, and prints eight
+`NAME=value` lines: `DIRECTIVE_FETCH` (`ok`, `absent`, `no-parent`,
+`malformed`, `failed`), `DIRECTIVE_EPIC`, and the fields `DIRECTIVE_BRANCH`,
+`DIRECTIVE_MERGE_POLICY`, `DIRECTIVE_UAT_POLICY` (an absent `UAT Policy` is
+printed as `per-ticket`), `DIRECTIVE_BASE`, `DIRECTIVE_SYNC_POLICY`,
+`DIRECTIVE_SCHEMA_VERSION`. fleetd reads them with its own parser
+(`facts.parse_directive`): only these names, one printable word each, each
+field checked again against the directive's own rules. Nothing is sourced
+or evaluated. Output that does not read cleanly is `failed`; a field that
+fails its rule makes the answer `malformed`.
+
+**When.**
+
+- The first dispatch of each child: always.
+- A later boundary (fleetd's start, a reap): when the last check of the
+  child's epic is older than `FLEET_DIRECTIVE_CHECK_SECS` (default 300; a
+  smaller number reads as 30, a larger one as 86400, and anything that is
+  not plain ASCII digits, a negative number included, as the default
+  300). Before the epic is known, the interval counts per ticket.
+- fleetd's merge step (`run_auto_merge`, `orchestration.directive_before_merge`):
+  synchronously, at most 30 seconds, unless the ticket or its epic was
+  checked within `FLEET_DIRECTIVE_CHECK_SECS` (a failed check included).
+  The worst case is one fetch of up to 30 seconds per ticket per check
+  interval at merge, on fleetd's main loop. The call takes `force=True`,
+  which slice 6b uses for a fresh fetch.
+
+A boundary's fetch runs after the drain pass's appends, outside the drain
+lock. The pull-request reads and the directive fetches of one pass share
+one 30-second budget (one deadline; the fetches get what the reads left),
+so the read lock is held at most 30 seconds; a fetch that does not fit is
+dropped and the next boundary plans it again. The check times of tickets
+no longer active, and of epics no active ticket links, are dropped at each
+pass.
+The check times are kept in memory only: after a restart, every ticket's
+start fetches.
+
+**What is recorded.**
+
+- An `epic-directive` note (ext `epic`, `ticket`, `generation`, `present`,
+  `fields`, `extra`, `sha256`, `source`, and `previous` on a change) at the
+  epic's first sight (`source: first-sight`). `fields` are the three hashed
+  fields of AC 9.4 (`branch`, `merge_policy`, `uat_policy`); `extra` keeps
+  `base`, `sync_policy` and `schema_version`, not hashed. `sha256` is the
+  hash of `present` and the three fields. An epic with no directive block
+  is recorded too (`present: false`, the defaults).
+- A later fetch whose hash differs from the epic's latest record writes one
+  more note (`source: changed`, `previous` = the latest record's hash) and
+  one log line, `directive of epic <E> changed (<old> to <new>, seen for
+  <tid>); recorded only`. There is no hold and no notice: loosening,
+  tightening and the `DIRECTIVE_CHANGED` hold are slice 6b. The epic's fact
+  keeps its first-seen fields.
+- A `ticket-fact` note with fact `directive` and value `{"epic": "<E>"}`
+  names the child's epic, once per epoch (`source: first-sight`, the only
+  source the reader takes for this fact). It does not make an epoch
+  "watched" (a later start still takes a baseline).
+- A fetch that names another epic than the ticket's link (the ticket was
+  re-parented) records nothing for the new epic: no `epic-directive` note,
+  no link, no facts-file change. The ticket keeps its old epic's link and
+  values for the epoch (design revision 13, owner decision 3). It is
+  counted in `directive_parent_changed` and logged once per ticket and
+  epoch; the note and the notice are slice 6b.
+- `no-parent`, `malformed` and `failed` record nothing. The fields already
+  recorded stand.
+
+**The facts file.** `CONTROL_DIRECTIVE_STATE` is:
+
+- `unverified` when the child's epic has a recorded directive (every
+  directive is `unverified` at first sight in slice 6a; slice 6b makes it
+  `verified` once fleetd holds an effective record, which does not mean a
+  person confirmed it), with `CONTROL_MERGE_POLICY`,
+  `CONTROL_UAT_POLICY` and `CONTROL_INTEGRATION_BRANCH` (the directive's
+  `Branch`) from the first-seen fields;
+- `unverified` with empty values when the first fetch failed or was
+  malformed and nothing is recorded (F6: no hold; the child goes on with
+  today's values, and a malformed block gate-stops as today with
+  `BRANCH_DIRECTIVE_INVALID`); the next good fetch is the first sight;
+- `none` otherwise (no fetch yet, no parent, or a parent with no
+  directive).
+
+No script reads these four names to decide yet: `branch-resolve.sh` reads
+them from slice 6b on, and then only when `verified`. A fetch whose answer
+changes none of the four values does not rewrite the file.
+
 ## approve.sh and the switch file
 
 With the setting on, fleetd writes `<control root>/control-facts.on`
@@ -1558,6 +1658,16 @@ no `control_facts` key (`MergeInputs.control` stays None), the feedback
 check has no recorder, and the sweep's environment has no new name.
 `router_step.pr_feedback_check` maps a `NEXT=UNAVAILABLE` answer (the
 script prints it only with the setting on) to a `PR_UNVERIFIED` detail.
+
+Slice 6a, with the setting off: nothing new runs. `facts.py` (not loaded)
+gains the directive parser and records; the supervisor passes
+`directive_read` to the recorder inside the flag-on start;
+`orchestration.directive_before_merge` returns at once when the merge's ctx
+has no `control_facts` recorder; `helpers.tsv` gains the `directive-fetch`
+row, which only `facts.read_directive` uses. `lib/directive-fetch.sh` is not
+on `script_root_files.txt`: the flag's own start check
+(`CONTROL_FACTS_ROOT_STALE`) asks a script root for it, with the setting on
+only, so a root built from an older pipeline still starts with it off.
 
 ## Known limits of slice 2
 
@@ -1871,3 +1981,26 @@ script prints it only with the setting on) to a `PR_UNVERIFIED` detail.
 - A worker can remove or rewrite the hold file (one Linux user). fleetd
   reads it at its start: after a restart that ends a pause early and
   changes no fact.
+
+## Known limits of slice 6a
+
+- Record only. A loosening change holds nothing and sends no notice; a
+  tightening change does not reach the facts; the merge rule and
+  `branch-resolve.sh` still read today's values. All of this is slice 6b.
+- First sight is trust on first use: the directive fleetd first sees is
+  what it records, whoever wrote it to the tracker.
+- The ticket and its parent come from one tracker read. A child that loses
+  its parent, or is moved under another epic, keeps naming its old epic and
+  its values for the epoch (counted as `directive_parent_changed` and
+  logged once, nothing recorded for the new epic; the note and the notice
+  are slice 6b).
+- At most 1024 epics are kept in memory; a later epic is not recorded
+  (counted as `directive_epics_over`), and its children read as a failed
+  fetch.
+- The merge step's fetch adds up to 30 seconds to a merge attempt, once
+  per ticket per check interval (a ticket or epic checked within
+  `FLEET_DIRECTIVE_CHECK_SECS`, a failed check included, is not fetched
+  again).
+- A `curl` the fetch started can outlive the 30-second timeout that ends
+  the helper (as for `pr-verify`): fleetd stops waiting, the orphan ends at
+  its own `LINEAR_MAX_TIME` and retry limits, and its answer is not read.

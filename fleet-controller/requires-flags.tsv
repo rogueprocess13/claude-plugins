@@ -29,4 +29,6 @@
 # Not raised for 0.210.2 (slice 5 follow-up): its pipeline changes are
 # --observe (a person's command) and runs_append's stderr; fleetd with the
 # flag on runs neither differently.
-FLEET_CONTROL_FACTS	ticket-auto-pipeline	0.210.1
+# 0.211.0: slice 6a: control_facts_flag.ROOT_FILES asks a script root for
+# lib/directive-fetch.sh, which fleetd runs to fetch each epic's directive.
+FLEET_CONTROL_FACTS	ticket-auto-pipeline	0.211.0

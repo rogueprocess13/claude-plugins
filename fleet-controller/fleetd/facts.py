@@ -84,6 +84,7 @@ TOPIC_APPROVAL_BASELINE = 'approval-baseline'
 TOPIC_APPROVAL_CLEARED = 'approval-cleared'
 TOPIC_BRANCH_CHANGED = 'branch-changed'    # slice 4a: a later branch record
 TOPIC_PR_CHECK = 'pr-check'                # slice 4a: a read that settled
+TOPIC_DIRECTIVE = 'epic-directive'         # slice 6a: an epic's directive
 # Slice 4b (design D3 "Release", D3a): a person's release of question keys,
 # a person's rejection that resets the class, the ledger seq fleetd stored at
 # a reap, and an approval made while a worker of the ticket ran.
@@ -113,7 +114,7 @@ NOTE_TOPICS = (TOPIC, TOPIC_TERMINAL, TOPIC_RULE_MISMATCH,
                TOPIC_APPROVAL_IGNORED, TOPIC_REJECT_IGNORED,
                TOPIC_CONTRADICTION, TOPIC_CONTRADICTION_SUMMARY,
                TOPIC_LOG_REWRITTEN, TOPIC_UNWATCHED_LINES,
-               TOPIC_CLASS_LOOSEN_SEEN)
+               TOPIC_CLASS_LOOSEN_SEEN, TOPIC_DIRECTIVE)
 # The codes of `control_hold.CODES` (a test holds the two equal; this
 # module does not import control_hold).
 CONTRADICTION_CODES = ('MODE_LOOSENED', 'GATE_LINE_FORGED', 'PR_UNKNOWN',
@@ -170,8 +171,11 @@ FACT_QUESTIONS = 'questions'
 FACT_OUTCOME = 'outcome'
 FACT_PRS = 'pull-requests'
 FACT_BRANCH = 'branch'
+# Slice 6a: the epic a child's directive fetch named (`{'epic': id}`). The
+# epic's own fields are in `epic-directive` notes, one record per epic.
+FACT_DIRECTIVE = 'directive'
 FACTS = (FACT_MODE, FACT_CLASS, FACT_QUESTIONS, FACT_OUTCOME, FACT_PRS,
-         FACT_BRANCH)
+         FACT_BRANCH, FACT_DIRECTIVE)
 
 # `verified` (slice 4a, revision 10): a pull request fleetd's own GitHub
 # read matched to the `branch` fact. Only a `pull-requests` note may carry
@@ -698,6 +702,211 @@ def verify_pr(repo, number, branch, changed=(), read=None,
     return VerifyResult(PR_UNKNOWN, head, base, state)
 
 
+# ── The directive (slice 6a, design D8) ─────────────────────────────────────
+
+# What `directive-fetch.sh` says it found.
+FETCH_OK = 'ok'
+FETCH_ABSENT = 'absent'
+FETCH_NO_PARENT = 'no-parent'
+FETCH_MALFORMED = 'malformed'
+FETCH_FAILED = 'failed'
+FETCH_STATES = (FETCH_OK, FETCH_ABSENT, FETCH_NO_PARENT, FETCH_MALFORMED,
+                FETCH_FAILED)
+# CONTROL_DIRECTIVE_STATE. `verified`: fleetd holds an effective record of
+# the epic's directive (slice 6b: the first good fetch compared with the
+# epic manifest, design revision 13; it does not mean a person confirmed
+# it, and nothing in slice 6a writes it). `unverified`: an epic directive
+# is recorded but has no effective record yet, or the first fetch failed.
+# `none`: no fetch yet, the ticket has no parent, or its parent carries no
+# directive.
+DIRECTIVE_VERIFIED = 'verified'
+DIRECTIVE_UNVERIFIED = 'unverified'
+DIRECTIVE_NONE = 'none'
+DIRECTIVE_HELPER = 'directive-fetch'
+DIRECTIVE_SCRIPT = 'directive-fetch.sh'
+DIRECTIVE_TIMEOUT = 30            # seconds of one fetch
+DIRECTIVE_CHECK_SECS = 300        # FLEET_DIRECTIVE_CHECK_SECS default
+DIRECTIVE_CHECK_MIN = 30          # a smaller setting reads as this
+DIRECTIVE_EPICS_LIMIT = 1024      # epics kept in memory (more counted)
+# The note sources of an `epic-directive` note: the epic's first record,
+# or a later fetch whose fields differ from the epic's latest record.
+DIRECTIVE_FIRST = 'first-sight'
+DIRECTIVE_CHANGED = 'changed'
+DIRECTIVE_SOURCES = (DIRECTIVE_FIRST, DIRECTIVE_CHANGED)
+MERGE_POLICIES = ('manual', 'on-all-children-done')
+UAT_POLICIES = ('per-ticket', 'epic')
+UAT_POLICY_DEFAULT = 'per-ticket'
+SYNC_POLICIES = ('rebase-on-base-change', 'none')
+# The three hashed fields (AC 9.4) and the three kept but not hashed.
+DIRECTIVE_FIELDS = ('branch', 'merge_policy', 'uat_policy')
+DIRECTIVE_EXTRA = ('base', 'sync_policy', 'schema_version')
+# The directive's own branch rule (branch-directive-check.sh,
+# BRANCH_NAME_RE, no `..`, no trailing `/`).
+_DIRECTIVE_BRANCH = re.compile(r'[a-z0-9][a-z0-9._/-]{0,98}\Z')
+_SCHEMA_VERSION = re.compile(r'[0-9]{1,9}\Z')
+_FETCH_LINE = re.compile(r'(DIRECTIVE_[A-Z_]+)=([\x21-\x7e]{0,255})\Z')
+_FETCH_KEYS = {
+    'DIRECTIVE_FETCH': 'state', 'DIRECTIVE_EPIC': 'epic',
+    'DIRECTIVE_BRANCH': 'branch', 'DIRECTIVE_MERGE_POLICY': 'merge_policy',
+    'DIRECTIVE_UAT_POLICY': 'uat_policy', 'DIRECTIVE_BASE': 'base',
+    'DIRECTIVE_SYNC_POLICY': 'sync_policy',
+    'DIRECTIVE_SCHEMA_VERSION': 'schema_version'}
+
+
+def directive_check_secs(environ=None):
+    """FLEET_DIRECTIVE_CHECK_SECS: how old an epic's last check may be
+    before a boundary fetches again (default 300, at least 30)."""
+    env = os.environ if environ is None else environ
+    raw = str(env.get('FLEET_DIRECTIVE_CHECK_SECS', '') or '').strip()
+    # ASCII digits only: `str.isdigit` is true for `²`, which `int` refuses,
+    # and a bad value must never stop the Recorder (review 6A-2).
+    if not (raw.isascii() and raw.isdigit()):
+        return DIRECTIVE_CHECK_SECS
+    try:
+        return max(DIRECTIVE_CHECK_MIN, min(int(raw), 86400))
+    except ValueError:
+        return DIRECTIVE_CHECK_SECS
+
+
+def _directive_branch_ok(value):
+    return (isinstance(value, str) and _DIRECTIVE_BRANCH.match(value)
+            is not None and '..' not in value and not value.endswith('/'))
+
+
+def directive_fields_ok(present, fields):
+    """The three hashed fields as fleetd keeps them. A present directive
+    has a valid branch and both policies; an absent one (the parent carries
+    no block) has an empty branch and merge policy and the default UAT
+    policy (an absent field equals its default)."""
+    if not (isinstance(fields, dict) and set(fields) == set(DIRECTIVE_FIELDS)
+            and isinstance(present, bool)):
+        return False
+    if not present:
+        return fields == {'branch': '', 'merge_policy': '',
+                          'uat_policy': UAT_POLICY_DEFAULT}
+    return (_directive_branch_ok(fields['branch'])
+            and fields['merge_policy'] in MERGE_POLICIES
+            and fields['uat_policy'] in UAT_POLICIES)
+
+
+def directive_extra_ok(extra):
+    if not (isinstance(extra, dict) and set(extra) <= set(DIRECTIVE_EXTRA)):
+        return False
+    return all(isinstance(v, str) and (
+        v == '' or (k == 'base' and _directive_branch_ok(v))
+        or (k == 'sync_policy' and v in SYNC_POLICIES)
+        or (k == 'schema_version' and _SCHEMA_VERSION.match(v)))
+        for k, v in extra.items())
+
+
+def directive_hash(present, fields):
+    """sha256 (hex) of the hashed fields: `present` and the three of AC
+    9.4, as canonical JSON. `Base`, `Sync Policy` and `Schema-Version` are
+    not in it (design D8)."""
+    text = json.dumps({'present': bool(present),
+                       **{k: fields.get(k, '') for k in DIRECTIVE_FIELDS}},
+                      sort_keys=True, separators=(',', ':'))
+    return hashlib.sha256(text.encode('utf-8')).hexdigest()
+
+
+def parse_directive(text):
+    """`directive-fetch.sh`'s output read as data: `NAME=value` lines, only
+    the known names, each value one printable word. Returns a dict with
+    `state` (one of FETCH_STATES), `epic` ('' when none), and for `ok` and
+    `absent` also `present`, `fields`, `extra` and `sha256`. Anything that
+    does not read cleanly is `failed`; a field that fails its rule makes an
+    `ok` answer `malformed`. Never raises."""
+    failed = {'state': FETCH_FAILED, 'epic': ''}
+    if not isinstance(text, str) or len(text) > 8192:
+        return failed
+    found = {}
+    # '\n' only: `splitlines` would also split on characters the script
+    # never prints (a form feed, U+2028), and such a line is no line.
+    for line in text.split('\n'):
+        m = _FETCH_LINE.match(line)
+        if m is None or m.group(1) not in _FETCH_KEYS:
+            continue
+        found.setdefault(_FETCH_KEYS[m.group(1)], m.group(2))
+    state = found.get('state')
+    if state not in FETCH_STATES:
+        return failed
+    epic = found.get('epic', '')
+    if epic and not _TICKET.match(epic):
+        return failed
+    if state in (FETCH_OK, FETCH_ABSENT, FETCH_MALFORMED) and not epic:
+        return failed
+    out = {'state': state, 'epic': epic if state in (
+        FETCH_OK, FETCH_ABSENT, FETCH_MALFORMED) else ''}
+    if state == FETCH_ABSENT:
+        fields = {'branch': '', 'merge_policy': '',
+                  'uat_policy': UAT_POLICY_DEFAULT}
+        out.update(present=False, fields=fields, extra={},
+                   sha256=directive_hash(False, fields))
+    elif state == FETCH_OK:
+        fields = {k: found.get(k, '') for k in DIRECTIVE_FIELDS}
+        extra = {k: found.get(k, '') for k in DIRECTIVE_EXTRA}
+        if not (directive_fields_ok(True, fields)
+                and directive_extra_ok(extra)):
+            return {'state': FETCH_MALFORMED, 'epic': epic}
+        out.update(present=True, fields=fields, extra=extra,
+                   sha256=directive_hash(True, fields))
+    return out
+
+
+def read_directive(tid, timeout=DIRECTIVE_TIMEOUT):
+    """fleetd's fetch of `tid`'s parent epic and its Branch Directive:
+    ticket-auto-pipeline's `lib/directive-fetch.sh <tid>` through the
+    `directive-fetch` helper row (tracker group; an argument list, no
+    shell), its output read by `parse_directive`, never sourced. Returns
+    the parsed dict, or None when the script is missing, times out or
+    exits non-zero. Never raises."""
+    if not (isinstance(tid, str) and _TICKET.match(tid)):
+        return None
+    try:
+        from . import helper as _helper
+    except ImportError:  # run as a plain script
+        from fleetd import helper as _helper
+    try:
+        script = Path(_helper.script_lib_dir()) / DIRECTIVE_SCRIPT
+        if not script.is_file():
+            return None
+        proc = _helper.run_helper(
+            'directive-fetch',  # == DIRECTIVE_HELPER; for the table test
+            ['bash', str(script), tid], stdin=subprocess.DEVNULL,
+            capture_output=True, text=True, timeout=timeout)
+    except (subprocess.TimeoutExpired, OSError, ValueError, TypeError):
+        return None
+    if proc.returncode != 0:
+        return None
+    return parse_directive(proc.stdout or '')
+
+
+def directive_ext_ok(ext):
+    """An `epic-directive` note (slice 6a): one epic's directive as a
+    fetch for `ticket` found it, at the epic's first sight or when it
+    differs from the epic's latest record (`previous`, that record's
+    hash)."""
+    return (isinstance(ext, dict)
+            and _ext_keys_ok(ext, ('epic', 'ticket', 'generation', 'present',
+                                   'fields', 'extra', 'sha256', 'source'),
+                             ('previous',))
+            and isinstance(ext['epic'], str)
+            and _TICKET.match(ext['epic']) is not None
+            and isinstance(ext['ticket'], str)
+            and _TICKET.match(ext['ticket']) is not None
+            and _int_ok(ext['generation'], True)
+            and directive_fields_ok(ext['present'], ext['fields'])
+            and directive_extra_ok(ext['extra'])
+            and isinstance(ext['sha256'], str)
+            and ext['sha256'] == directive_hash(ext['present'],
+                                                ext['fields'])
+            and ext['source'] in DIRECTIVE_SOURCES
+            and (ext['source'] == DIRECTIVE_CHANGED) == ('previous' in ext)
+            and ('previous' not in ext or (
+                isinstance(ext['previous'], str)
+                and _HEX64.match(ext['previous']) is not None)))
+
+
 # ── Whose approval a ticket needs ───────────────────────────────────────────
 
 def open_human_for_need(complexity, autonomy, count):
@@ -1040,6 +1249,10 @@ def _value_ok(fact, value):
                 and _int_ok(value['number']) and value['number'] > 0)
     if fact == FACT_BRANCH:
         return _branch_ok(value) == value
+    if fact == FACT_DIRECTIVE:
+        return (isinstance(value, dict) and set(value) == {'epic'}
+                and isinstance(value['epic'], str)
+                and _TICKET.match(value['epic']) is not None)
     return False
 
 
@@ -1068,6 +1281,10 @@ def fact_ext_ok(ext):
     if ext['fact'] not in FACTS or ext['source'] not in SOURCES:
         return False
     if ext['source'] == SOURCE_VERIFIED and ext['fact'] != FACT_PRS:
+        return False
+    # A ticket's directive link is written once per epoch, at its first
+    # sight (review 6A-1: a fetch that names another epic records nothing).
+    if ext['fact'] == FACT_DIRECTIVE and ext['source'] != 'first-sight':
         return False
     if not _int_ok(ext['epoch']) or not _int_ok(ext['generation'], True):
         return False
@@ -1538,6 +1755,12 @@ class TicketFacts:
         self.branch_changed = []
         self.branch_changed_over = 0
         self.branch_over_keys = set()
+        # Slice 6a: the epic this ticket's directive fetch named
+        # (`{'epic': id}`, from a `directive` fact), and whether the first
+        # fetch failed with nothing recorded (CONTROL_DIRECTIVE_STATE
+        # `unverified`; in memory only, the next good fetch is first sight).
+        self.directive = None
+        self.directive_failed = False
         self.prs_seen_over = 0         # distinct pairs past the limit
         self.prs_over_keys = set()     # those pairs (at most 100 kept)
         self.prs_over_told = False     # the one notice of this epoch
@@ -1639,6 +1862,10 @@ class FactsIndex:
         self.reap_marks = {}       # tid -> (note seq, reap_seq)
         self.applied = {}          # tid -> decision seqs a note acted on
         self.decisions = []        # [(seq, tid, answer, prefixes, stage)]
+        # Slice 6a, per epic: {'first': record, 'latest': record}, a record
+        # being {'present', 'fields', 'extra', 'sha256'}. `first` is the
+        # fact (the epic's first sight); `latest` the last differing one.
+        self.directives = {}
 
     def ticket(self, tid):
         if tid not in self.tickets:
@@ -1739,6 +1966,11 @@ class FactsIndex:
                     self.apply_pr_check(ext)
                 else:
                     self.skipped += 1
+            elif topic == TOPIC_DIRECTIVE:
+                if directive_ext_ok(ext):
+                    self.apply_directive(ext)
+                else:
+                    self.skipped += 1
             elif topic == TOPIC_CLASS_LOOSEN_SEEN:
                 if class_loosen_seen_ext_ok(ext):
                     self.apply_loosen_seen(ext)
@@ -1830,6 +2062,14 @@ class FactsIndex:
     def apply_fact(self, ext):
         facts = self._epoch(ext['ticket'], ext['epoch'])
         if facts is None:
+            return
+        if ext['fact'] == FACT_DIRECTIVE:
+            # Not a fact of the ticket's own run: it does not make the
+            # epoch "watched" (a later start still takes a baseline). The
+            # epoch's first link stands (review 6A-1).
+            if facts.directive is None:
+                facts.directive = dict(ext['value'])
+            facts.directive_failed = False
             return
         facts.recorded = True
         fact, value = ext['fact'], ext['value']
@@ -1959,6 +2199,45 @@ class FactsIndex:
             return
         facts.pr_settled.setdefault(pair, ext['code'])
 
+    def apply_directive(self, ext):
+        """An `epic-directive` note: the epic's first record is its fact;
+        a `changed` one becomes its latest record (slice 6a records it and
+        decides nothing; slice 6b compares)."""
+        record = {'present': ext['present'], 'fields': dict(ext['fields']),
+                  'extra': dict(ext['extra']), 'sha256': ext['sha256']}
+        entry = self.directives.get(ext['epic'])
+        if entry is None:
+            # A `changed` note with no first record is no first record.
+            if (ext['source'] != DIRECTIVE_FIRST
+                    or len(self.directives) >= DIRECTIVE_EPICS_LIMIT):
+                return
+            self.directives[ext['epic']] = {'first': record,
+                                            'latest': record}
+        elif ext['source'] == DIRECTIVE_CHANGED:
+            entry['latest'] = record
+
+    def directive_values(self, facts):
+        """CONTROL_DIRECTIVE_STATE and the three directive values of the
+        facts file for one ticket's facts. Slice 6a never writes
+        `verified`: slice 6b does, once fleetd holds an effective record
+        (design revision 13)."""
+        out = {'state': DIRECTIVE_NONE, 'merge_policy': '',
+               'uat_policy': '', 'integration': ''}
+        if facts is None:
+            return out
+        link = facts.directive
+        entry = (self.directives.get(link['epic'])
+                 if isinstance(link, dict) else None)
+        if entry is not None and entry['first']['present']:
+            fields = entry['first']['fields']
+            out.update(state=DIRECTIVE_UNVERIFIED,
+                       merge_policy=fields['merge_policy'],
+                       uat_policy=fields['uat_policy'],
+                       integration=fields['branch'])
+        elif link is None and facts.directive_failed:
+            out['state'] = DIRECTIVE_UNVERIFIED
+        return out
+
     def apply_terminal(self, ext):
         """Only a `done` terminal ends the epoch (D3a); a `stopped` one is
         a record and nothing more."""
@@ -2002,7 +2281,7 @@ def _join_whole(items):
 
 
 def render(facts=None, state=STATE_OK, rev=0, generation=None,
-           position='', running=False):
+           position='', running=False, directive=None):
     """The text of one facts file (design D7): `NAME=value` lines in a
     fixed order, `CONTROL_FACTS_V=1` first, values of one printable word
     (nothing else survives), read by `kv_read` from slice 3 on. With
@@ -2035,6 +2314,18 @@ def render(facts=None, state=STATE_OK, rev=0, generation=None,
             'CONTROL_PRS': _join_whole(f'{repo}:{number}'
                                        for repo, number in facts.prs_verified),
         })
+        # Slice 6a (D8): the epic's recorded directive. Only `verified`
+        # (an effective record, slice 6b; never written by slice 6a) lets
+        # branch-resolve.sh read the three values before the epic manifest.
+        if isinstance(directive, dict) and directive.get('state') in (
+                DIRECTIVE_VERIFIED, DIRECTIVE_UNVERIFIED, DIRECTIVE_NONE):
+            values.update({
+                'CONTROL_DIRECTIVE_STATE': directive['state'],
+                'CONTROL_MERGE_POLICY': directive.get('merge_policy', ''),
+                'CONTROL_UAT_POLICY': directive.get('uat_policy', ''),
+                'CONTROL_INTEGRATION_BRANCH': directive.get('integration',
+                                                            ''),
+            })
         approval = facts.approval
         if approval is None and facts.policy_plan:
             approval = (POLICY, facts.policy_plan)
@@ -2110,13 +2401,17 @@ class Recorder:
                              no release is ever made
       group_alive(pgid)      whether a process of that process group lives
                              (default: signal 0 to the group)
+      directive_read(tid, t) fleetd's fetch of the ticket's parent epic and
+                             its Branch Directive (`read_directive`), or
+                             None: no directive is fetched (slice 6a)
     """
 
     def __init__(self, root, pending_path, facts_dir, repos_root=None,
                  manifest=None, worker_seen=None, position_of=None,
                  notify=None, log=None, clock=None, threaded=True,
                  interval=1.0, latest_generation=None, pr_read=None,
-                 worker_running=None, group_alive=None):
+                 worker_running=None, group_alive=None,
+                 directive_read=None):
         self.root = str(root)
         self.pending_path = str(pending_path)
         self.facts_dir = str(facts_dir)
@@ -2207,6 +2502,17 @@ class Recorder:
         self._pgid = {}            # tid -> process group of the last worker
         self._start_head = None    # the ledger's highest seq at the first read
         self._own_seqs = set()     # seqs this process appended, not yet read
+        # The directive (slice 6a, D8): the fetcher, the fetches planned in
+        # this pass (run with the pull-request reads, outside the drain
+        # lock), the tickets with one planned, and when each epic (and each
+        # ticket whose epic is not known yet) was last checked. In memory
+        # only: after a restart every first boundary fetches.
+        self._directive_read = directive_read
+        self._directive_tasks = []
+        self._directive_planned = set()
+        self._directive_last = {}
+        self._directive_told = set()   # (tid, epoch): parent change logged
+        self._directive_secs = directive_check_secs()
         # Slice 4c: whether the last release step read the ledger to its
         # head (design D3a "Order": the class comparison waits for a pass
         # whose read was good).
@@ -3234,6 +3540,18 @@ class Recorder:
                 'release_given_up': self.counts['release_given_up'],
                 'release_prefix_shared':
                     self.counts['release_prefix_shared'],
+                # Slice 6a: the directive fetches.
+                'directive_fetches': self.counts['directive_fetches'],
+                'directive_failed': self.counts['directive_failed'],
+                'directive_malformed': self.counts['directive_malformed'],
+                'directive_no_parent': self.counts['directive_no_parent'],
+                'directive_changed': self.counts['directive_changed'],
+                'directive_parent_changed':
+                    self.counts['directive_parent_changed'],
+                'directive_epics': len(self.index.directives),
+                'directive_epics_over': self.counts['directive_epics_over'],
+                'directive_fetches_dropped':
+                    self.counts['directive_fetches_dropped'],
             }
 
     def last_spawn_step(self, tid):
@@ -3295,7 +3613,12 @@ class Recorder:
                     'branch_changed_over': facts.branch_changed_over,
                     'policy_plan': facts.policy_plan,
                     'approval': facts.approval,
-                    'terminal_gen': facts.terminal_gen}
+                    'terminal_gen': facts.terminal_gen,
+                    'directive': (dict(facts.directive) if facts.directive
+                                  else None),
+                    'directive_failed': facts.directive_failed,
+                    'directive_state': self.index.directive_values(
+                        facts)['state']}
 
     # ── the drain (background thread) ──
 
@@ -3317,19 +3640,39 @@ class Recorder:
                 self._verify_due()
             appended = self._append_all() if self.state == 'ok' else 0
             self._write_pending()
+            with self._lock:
+                self._prune_directive()
             tasks, self._read_tasks = self._read_tasks, []
-        if not tasks:
+            fetches, self._directive_tasks = self._directive_tasks, []
+        if not tasks and not fetches:
             return appended
-        # The pull-request reads (slice 4a) run after this pass's appends
-        # and outside the drain lock, so a slow `gh` delays no append that
-        # was waiting; intents submitted meanwhile wait for the next pass.
-        with self._read_lock:
-            results = self._do_reads(tasks)
-        with self._drain_lock:
-            self._apply_reads(results)
-            if self.state == 'ok':
-                appended += self._append_all()
-            self._write_pending()
+        # The pull-request reads (slice 4a) and the directive fetches
+        # (slice 6a) run after this pass's appends and outside the drain
+        # lock, so a slow `gh` or tracker delays no append that was
+        # waiting; intents submitted meanwhile wait for the next pass.
+        # One PR_PASS_BUDGET_SECS for the reads and the fetches together, so
+        # `_read_lock` is held at most that long (review 6A-6).
+        applied = False
+        try:
+            with self._read_lock:
+                deadline = self._monotonic() + PR_PASS_BUDGET_SECS
+                results = self._do_reads(tasks, deadline) if tasks else []
+                fetched = (self._do_fetches(fetches, deadline)
+                           if fetches else [])
+            with self._drain_lock:
+                self._apply_reads(results)
+                self._apply_fetches(fetched)
+                applied = True
+                if self.state == 'ok':
+                    appended += self._append_all()
+                self._write_pending()
+        finally:
+            # A pass that raised before its fetches were applied leaves no
+            # ticket planned forever (`_apply_fetches` discards its own).
+            if fetches and not applied:
+                with self._lock:
+                    for task in fetches:
+                        self._directive_planned.discard(task['tid'])
         return appended
 
     def _open(self):
@@ -3742,6 +4085,8 @@ class Recorder:
                              previous=previous)
         self._approval_check(tid, obs, generation, baseline)
         self._verify_prs(tid, generation, None)
+        # D8: the first dispatch of each child always fetches.
+        self._plan_directive(tid, generation, force=True)
 
     @staticmethod
     def _baseline_obs(intent, baseline):
@@ -3832,6 +4177,7 @@ class Recorder:
             self._approval_check(tid, intent.get('obs') or {}, generation,
                                  False)
         self._verify_prs(tid, generation, position)
+        self._plan_directive(tid, generation)
 
     def _apply_spawn(self, tid, intent):
         position, generation = intent.get('pos'), intent.get('gen')
@@ -3883,6 +4229,7 @@ class Recorder:
         self._approval_check(tid, intent.get('obs') or {}, generation, False)
         if verify:
             self._verify_prs(tid, generation, position)
+        self._plan_directive(tid, generation)
 
     def _approval_check(self, tid, obs, generation, baseline):
         """The approval in the facts, kept in step with the manifest at a
@@ -4377,13 +4724,15 @@ class Recorder:
                 'bracket': pair in bracket, 'generation': generation,
                 'position': position})
 
-    def _do_reads(self, tasks):
+    def _do_reads(self, tasks, deadline=None):
         """Run the planned reads, with no lock held, within
-        PR_PASS_BUDGET_SECS for the whole pass (each read's timeout is the
-        smaller of PR_READ_TIMEOUT and the time left). A read that does not
-        fit, or that `stop` overtakes, is left for the next pass (None).
-        Returns [(task, VerifyResult or None)]."""
-        deadline = self._monotonic() + PR_PASS_BUDGET_SECS
+        PR_PASS_BUDGET_SECS for the whole pass, the directive fetches
+        included (`deadline`, shared with `_do_fetches`; each read's
+        timeout is the smaller of PR_READ_TIMEOUT and the time left). A
+        read that does not fit, or that `stop` overtakes, is left for the
+        next pass (None). Returns [(task, VerifyResult or None)]."""
+        if deadline is None:
+            deadline = self._monotonic() + PR_PASS_BUDGET_SECS
         results = []
         for task in tasks:
             left = deadline - self._monotonic()
@@ -4535,6 +4884,284 @@ class Recorder:
             except Exception as exc:  # noqa: BLE001
                 self._log(f'pull-request read for {tid} failed '
                           f'({type(exc).__name__}: {exc})')
+
+    # ── slice 6a: the directive (D8) ──
+
+    def _directive_key(self, tid, facts):
+        link = facts.directive if facts is not None else None
+        return ('epic', link['epic']) if isinstance(link, dict) else (
+            'ticket', tid)
+
+    def _plan_directive(self, tid, generation, force=False):
+        """Plan a fetch of the ticket's parent epic and its directive
+        (run by `drain_once` after the pass's appends, outside the drain
+        lock): always with `force` (a first dispatch), otherwise only when
+        the last check of the ticket's epic (of the ticket itself while its
+        epic is not known) is older than FLEET_DIRECTIVE_CHECK_SECS. One
+        fetch per ticket per pass. Never raises."""
+        if self._directive_read is None:
+            return
+        now = self._clock()
+        with self._lock:
+            if tid not in self._active or tid in self._directive_planned:
+                return
+            facts = self.index.ticket(tid)
+            epoch = facts.epoch
+            last = self._directive_last.get(self._directive_key(tid, facts))
+            if (not force and last is not None
+                    and now - last < self._directive_secs):
+                return
+            self._directive_planned.add(tid)
+        self._directive_tasks.append({'tid': tid, 'epoch': epoch,
+                                      'generation': generation})
+
+    def _do_fetches(self, tasks, deadline=None):
+        """Run the planned directive fetches, no lock held, within what is
+        left of the pass's PR_PASS_BUDGET_SECS after the pull-request reads
+        (`deadline`, shared with `_do_reads`). A fetch that does not fit, or
+        that `stop` overtakes, is dropped (None): the next boundary plans it
+        again, since nothing was recorded as checked."""
+        if deadline is None:
+            deadline = self._monotonic() + PR_PASS_BUDGET_SECS
+        out = []
+        for task in tasks:
+            left = deadline - self._monotonic()
+            if self._stop.is_set() or left < 1:
+                out.append((task, None))
+                continue
+            try:
+                parsed = self._directive_read(
+                    task['tid'], max(1, min(DIRECTIVE_TIMEOUT, int(left))))
+            except Exception:  # noqa: BLE001 - a fetch never stops a pass
+                parsed = {'state': FETCH_FAILED, 'epic': ''}
+            out.append((task, parsed if parsed is not None
+                        else {'state': FETCH_FAILED, 'epic': ''}))
+        return out
+
+    def _apply_fetches(self, fetched):
+        for task, parsed in fetched:
+            with self._lock:
+                self._directive_planned.discard(task['tid'])
+            if parsed is None:
+                with self._lock:
+                    self.counts['directive_fetches_dropped'] += 1
+                continue
+            try:
+                self._record_directive(task, parsed)
+            except Exception as exc:  # noqa: BLE001
+                self._log(f"directive of {task['tid']} not recorded "
+                          f'({type(exc).__name__}: {exc})')
+
+    def _record_directive(self, task, parsed):
+        """Record what one fetch found (slice 6a: record only, no hold,
+        no change of any decision):
+
+        - `failed`: nothing recorded; with no epic known yet the ticket's
+          CONTROL_DIRECTIVE_STATE is `unverified` (today's values are used).
+        - `malformed`: nothing recorded; the recorded fields stand; with
+          none, `unverified` as for `failed` (today's values gate-stop on
+          it with BRANCH_DIRECTIVE_INVALID, as without the flag).
+        - `no-parent`: nothing recorded.
+        - `ok` / `absent`: the epic's first record is an `epic-directive`
+          note (`first-sight`); a later fetch whose hashed fields differ
+          from the epic's latest record is one more (`changed`, with the
+          previous hash), and the epic's fact keeps its first record. The
+          ticket's own `directive` fact names its epic, once per epoch.
+        - a fetch that names another epic than the ticket's link (the
+          ticket was re-parented): nothing recorded for the new epic (no
+          note, no link, no facts-file change); the ticket keeps its old
+          epic's link and values (design revision 13, owner decision 3;
+          slice 6b adds the note and the notice). Counted in
+          `directive_parent_changed`, logged once per ticket and epoch.
+
+        Returns the ticket's CONTROL_DIRECTIVE_STATE after it, or None
+        when the result was of no use (ticket inactive, epoch changed)."""
+        tid, epoch = task['tid'], task['epoch']
+        gen = task['generation'] if _int_ok(task['generation']) else None
+        state = parsed.get('state') if isinstance(parsed, dict) else None
+        if state not in FETCH_STATES:
+            parsed, state = {'state': FETCH_FAILED, 'epic': ''}, FETCH_FAILED
+        now = self._clock()
+        jobs = []
+        with self._lock:
+            self.counts['directive_fetches'] += 1
+            if tid not in self._active:
+                return None
+            facts = self.index.ticket(tid)
+            if facts.epoch != epoch:
+                return None
+            before_values = self.index.directive_values(facts)
+            if state == FETCH_FAILED:
+                self.counts['directive_failed'] += 1
+                if facts.directive is None:
+                    facts.directive_failed = True
+                # A failed fetch is tried again after the same interval.
+                self._directive_last[self._directive_key(tid, facts)] = now
+            elif state == FETCH_MALFORMED:
+                # The recorded fields stand; with none, today's values (which
+                # gate-stop on it as today: BRANCH_DIRECTIVE_INVALID) and
+                # `unverified`, as for a failed fetch.
+                self.counts['directive_malformed'] += 1
+                if facts.directive is None:
+                    facts.directive_failed = True
+                self._directive_last[self._directive_key(tid, facts)] = now
+            elif state == FETCH_NO_PARENT:
+                self.counts['directive_no_parent'] += 1
+                facts.directive_failed = False
+                self._directive_last[('ticket', tid)] = now
+                if facts.directive is not None:
+                    # The ticket lost its parent: recorded nowhere in slice
+                    # 6a (its `directive` fact still names the epic).
+                    self._directive_last[self._directive_key(tid, facts)] = now
+                    self._parent_changed(tid, facts, 'no parent')
+            elif (facts.directive is not None
+                  and facts.directive.get('epic') != parsed['epic']):
+                # Re-parented (review 6A-1): the epoch's link stands and the
+                # new epic gets no record from this ticket's fetch.
+                self._directive_last[('ticket', tid)] = now
+                self._directive_last[self._directive_key(tid, facts)] = now
+                self._parent_changed(tid, facts, f"epic {parsed['epic']}")
+            else:
+                epic = parsed['epic']
+                facts.directive_failed = False
+                self._directive_last[('epic', epic)] = now
+                self._directive_last[('ticket', tid)] = now
+                record = {'present': parsed['present'],
+                          'fields': dict(parsed['fields']),
+                          'extra': dict(parsed['extra']),
+                          'sha256': parsed['sha256']}
+                note = {'epic': epic, 'ticket': tid, 'generation': gen,
+                        'present': record['present'],
+                        'fields': dict(record['fields']),
+                        'extra': dict(record['extra']),
+                        'sha256': record['sha256']}
+                entry = self.index.directives.get(epic)
+                if entry is None:
+                    if len(self.index.directives) >= DIRECTIVE_EPICS_LIMIT:
+                        self.counts['directive_epics_over'] += 1
+                    else:
+                        self.index.directives[epic] = {'first': record,
+                                                       'latest': record}
+                        jobs.append(Job('note', tid, {
+                            'topic': TOPIC_DIRECTIVE,
+                            'ext': dict(note, source=DIRECTIVE_FIRST)}))
+                elif record['sha256'] != entry['latest']['sha256']:
+                    previous = entry['latest']['sha256']
+                    entry['latest'] = record
+                    self.counts['directive_changed'] += 1
+                    jobs.append(Job('note', tid, {
+                        'topic': TOPIC_DIRECTIVE,
+                        'ext': dict(note, source=DIRECTIVE_CHANGED,
+                                    previous=previous)}))
+                    self._log(f'directive of epic {epic} changed '
+                              f'({previous[:12]} to {record["sha256"][:12]},'
+                              f' seen for {tid}); recorded only')
+                if epic not in self.index.directives:
+                    # Past DIRECTIVE_EPICS_LIMIT: not recorded, as a
+                    # failed fetch.
+                    facts.directive_failed = facts.directive is None
+                if epic in self.index.directives:
+                    link = {'epic': epic}
+                    if facts.directive != link:
+                        before = facts.directive
+                        facts.directive = link
+                        jobs.append(Job('note', tid, {'topic': TOPIC, 'ext': {
+                            'ticket': tid, 'fact': FACT_DIRECTIVE,
+                            'value': link, 'from': before,
+                            'source': ('first-sight' if before is None
+                                       else 'boundary'),
+                            'generation': gen, 'position': None,
+                            'epoch': epoch}}))
+            after_values = self.index.directive_values(facts)
+            result = after_values['state']
+        for job in jobs:
+            self._queue_job(job)
+        if after_values != before_values:
+            # D7: the facts file is written after a change only.
+            self._write_file(tid)
+        return result
+
+    def _parent_changed(self, tid, facts, found):
+        """Count a fetch that names another parent than the ticket's link
+        (lock held) and log it once per ticket and epoch."""
+        self.counts['directive_parent_changed'] += 1
+        key = (tid, facts.epoch)
+        if key in self._directive_told:
+            return
+        self._directive_told.add(key)
+        self._log(f"directive fetch of {tid} found {found}, not its "
+                  f"recorded epic {facts.directive.get('epic')}; recorded "
+                  'nothing (the ticket keeps its epic)')
+
+    def _prune_directive(self):
+        """Drop the check times and logged parent changes of tickets that
+        are no longer active, and of epics no active ticket links (lock
+        held), so neither grows without bound."""
+        epics = set()
+        for tid in self._active:
+            link = self.index.ticket(tid).directive
+            if isinstance(link, dict):
+                epics.add(link.get('epic'))
+        for key in list(self._directive_last):
+            kind, name = key
+            if (kind == 'ticket' and name not in self._active) or (
+                    kind == 'epic' and name not in epics):
+                del self._directive_last[key]
+        self._directive_told = {k for k in self._directive_told
+                                if k[0] in self._active}
+
+    def directive_before_merge(self, tid, timeout=DIRECTIVE_TIMEOUT,
+                               force=False):
+        """Fetch the ticket's directive right before fleetd's merge step
+        (D8: "always before the merge step") and record it as a boundary's
+        fetch would. Slice 6a records only: the caller decides nothing on
+        it. Without `force`, a ticket or epic checked within
+        FLEET_DIRECTIVE_CHECK_SECS (a failed check included) is not fetched
+        again (review 6A-3): the fetch runs on fleetd's main loop, so the
+        worst case is one fetch of up to 30 s per ticket per check
+        interval at merge. Slice 6b passes `force` for a fresh fetch.
+        Returns the ticket's CONTROL_DIRECTIVE_STATE after the fetch (as
+        recorded when skipped), or None when nothing was fetched (the
+        ledger not read yet, no fetcher, the ticket not active). Never
+        raises."""
+        try:
+            if not self._loaded_once or self._directive_read is None:
+                return None
+            with self._lock:
+                if tid not in self._active:
+                    return None
+                facts = self.index.ticket(tid)
+                epoch = facts.epoch
+                generation = self._generation.get(tid)
+                if not force:
+                    now = self._clock()
+                    for key in {('ticket', tid),
+                                self._directive_key(tid, facts)}:
+                        last = self._directive_last.get(key)
+                        if (last is not None
+                                and now - last < self._directive_secs):
+                            return self.index.directive_values(
+                                facts)['state']
+            try:
+                parsed = self._directive_read(tid, timeout)
+            except Exception:  # noqa: BLE001
+                parsed = None
+            if parsed is None:
+                parsed = {'state': FETCH_FAILED, 'epic': ''}
+            return self._record_directive(
+                {'tid': tid, 'epoch': epoch, 'generation': generation},
+                parsed)
+        except Exception as exc:  # noqa: BLE001
+            self._log(f'directive fetch before merge of {tid} failed '
+                      f'({type(exc).__name__}: {exc})')
+            return None
+
+    def directive_of(self, epic):
+        """A copy of the epic's recorded directive (`first`, `latest`),
+        or None (tests, health)."""
+        with self._lock:
+            entry = self.index.directives.get(epic)
+            return json.loads(json.dumps(entry)) if entry else None
 
     # ── slice 5: the merge rule and the merge observation (D9, D12) ──
 
@@ -4945,7 +5572,8 @@ class Recorder:
                 STATE_OK if self._loaded_once else STATE_UNAVAILABLE,
                 rev=self._rev[tid], generation=self._generation.get(tid),
                 position=self._position.get(tid, ''),
-                running=self._running.get(tid, False))
+                running=self._running.get(tid, False),
+                directive=self.index.directive_values(facts))
         path = self._facts_path(tid)
         with self._file_lock:
             if not self._facts_dir_ok():

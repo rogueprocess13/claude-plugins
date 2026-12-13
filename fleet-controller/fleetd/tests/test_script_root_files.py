@@ -39,6 +39,13 @@ if str(_PLUGIN_ROOT) not in sys.path:
 
 from fleetd import helper, phase_dispatch, script_root  # noqa: E402
 from fleetd import supervisor  # noqa: E402
+from fleetd import control_facts_flag  # noqa: E402
+
+# Pipeline files the flag needs, checked by its own start gate with the flag
+# on only (control_facts_flag.ROOT_FILES, CONTROL_FACTS_ROOT_STALE). On the
+# list they would refuse a root built from an older pipeline with the flag
+# off (design D1, F15).
+_FLAG_ONLY = {Path(name).name for name in control_facts_flag.ROOT_FILES}
 
 SETTING = helper.SCRIPT_ROOT_SETTING
 _PIPELINE = _PLUGIN_ROOT.parent / 'ticket-auto-pipeline'
@@ -611,6 +618,8 @@ class ListHoldsEveryLookup(unittest.TestCase):
 
     def test_every_pipeline_script_of_the_helper_table_is_on_the_list(self):
         own = {'fleet-env-check', 'lib-sync-check'}
+        # A flag-on helper's script is checked by the flag's own start gate
+        # instead (control_facts_flag.ROOT_FILES; F15).
         seen = 0
         for helper_id, row in helper.read_table().items():
             if helper_id in own or "fleet-controller's own lib" in row['script']:
@@ -618,6 +627,8 @@ class ListHoldsEveryLookup(unittest.TestCase):
             for name in re.findall(r'[A-Za-z0-9_<>/-]+\.sh', row['script']):
                 if name == 'board-drivers/<name>.sh':
                     continue  # read from FLEET_BOARD_DRIVERS at start
+                if name in _FLAG_ONLY:
+                    continue
                 self.assertIn(name, self.names, f'helpers.tsv row '
                               f'{helper_id} runs {name}: add it to '
                               f'script_root_files.txt')
@@ -633,7 +644,7 @@ class ListHoldsEveryLookup(unittest.TestCase):
         # only (control_facts_flag.py, CONTROL_FACTS_ROOT_STALE). On the
         # list it would refuse a root built from an older pipeline with the
         # flag off (design D1, F15).
-        shipped -= {'control-facts.sh'}
+        shipped -= _FLAG_ONLY
         seen = 0
         for path in sorted((_PLUGIN_ROOT / 'fleetd').glob('*.py')):
             for name in set(re.findall(

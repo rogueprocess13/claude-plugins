@@ -373,6 +373,7 @@ test-lib:
 	bash ticket-auto-pipeline/lib/tests/test-github-issues.sh
 	# shared-branch programme tests (Phases 1-3)
 	bash ticket-auto-pipeline/lib/tests/test-branch-directive-check.sh
+	bash ticket-auto-pipeline/lib/tests/test-directive-fetch.sh
 	bash ticket-auto-pipeline/lib/tests/test-branch-resolve.sh
 	bash ticket-auto-pipeline/lib/tests/test-worktree.sh
 	bash ticket-auto-pipeline/lib/tests/test-epic-branch.sh
@@ -514,6 +515,7 @@ test-fleetd:
 	python3 -m pytest fleet-controller/fleetd/tests/test_facts_supervisor.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_facts_consumers.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_facts_prs.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_facts_directive.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_facts_release.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_terminal_decision_questions.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_question_parity.py -v
