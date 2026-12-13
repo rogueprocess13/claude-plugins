@@ -5029,7 +5029,8 @@ class Supervisor:
                 position_of=position_of, notify=self._facts_notify,
                 threaded=threaded, latest_generation=latest_generation,
                 pr_read=facts_mod.read_pr_gh,
-                worker_running=self._facts_worker_running)
+                worker_running=self._facts_worker_running,
+                directive_read=facts_mod.read_directive)
             self._facts_mod = facts_mod
             _CONTROL_FACTS_DIR = facts_dir
             os.environ[CONTROL_FACTS_DIR_SETTING] = facts_dir

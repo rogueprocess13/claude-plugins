@@ -35,6 +35,11 @@ class FactsHarness(ct.Harness):
         self.flag = flag
         self.real_pr_read = real_pr_read
         self.pr_reads = []
+        self.directive_reads = []
+
+    def _refuse_directive(self, tid, timeout=None):
+        self.directive_reads.append(tid)
+        return None
 
     def _refuse_pr_read(self, repo, number, timeout=None):
         self.pr_reads.append((repo, number))
@@ -54,6 +59,11 @@ class FactsHarness(ct.Harness):
             from fleetd import facts as facts_mod
             self._stack.enter_context(mock.patch.object(
                 facts_mod, 'read_pr_gh', self._refuse_pr_read))
+        # The directive fetch (slice 6a) never reaches the tracker here:
+        # it answers `failed` (nothing recorded) and records the call.
+        from fleetd import facts as facts_mod
+        self._stack.enter_context(mock.patch.object(
+            facts_mod, 'read_directive', self._refuse_directive))
         self.rec = self.sup.control_facts_start(threaded=False)
         return self
 
