@@ -1,0 +1,229 @@
+"""Tests for terminal_decision.py's slice 4b entries (control-recorded-facts,
+tasks 4.3c and 4.3d): `questions` (what approve.sh shows), `plan-approval`
+with `--questions`, `--expect-keys` and `--release`, and `plan-rejection`
+(reject.sh's entry). No network, no model, no host setting read.
+"""
+
+import io
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stderr
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
+
+from fleetd import facts as f  # noqa: E402
+from fleetd import ledger as lg  # noqa: E402
+from fleetd import terminal_decision as td  # noqa: E402
+from fleetd.tests.test_terminal_decision import Pty, no_tty  # noqa: E402
+
+TICKET = 'TST-1'
+Q_OPEN = '[needs-human] Which store holds the session tokens?'
+NOTES = ('# Notes\n\n## Complexity\n\n**Score:** simple\n\n'
+         '## Open Questions\n- ' + Q_OPEN + '\n'
+         '- [needs-human] A question fleetd has not recorded yet?\n')
+
+
+def _key(text):
+    return f.question_key(f.normalise_question(text))
+
+
+class _Base(unittest.TestCase):
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix='terminal-q-')
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.ticket_dir = os.path.join(self.tmp, f'{TICKET}--work')
+        os.mkdir(self.ticket_dir)
+        Path(self.ticket_dir, 'simple-fix.md').write_bytes(b'# Simple fix\n')
+        Path(self.ticket_dir, 'notes.md').write_text(NOTES)
+        self.facts_dir = os.path.join(self.tmp, 'ticket-facts')
+        os.mkdir(self.facts_dir)
+        self.root = os.path.join(self.tmp, 'ledger')
+
+    def write_facts(self, keys):
+        Path(self.facts_dir, f'{TICKET}.facts').write_text(
+            'CONTROL_FACTS_VERSION=1\n'
+            f'CONTROL_OPEN_UNRELEASED={len(keys)}\n'
+            'CONTROL_OPEN_KEYS=' + ','.join(keys) + '\n')
+
+    def main(self, argv, environ=None, opener=None):
+        out, err = io.StringIO(), io.StringIO()
+        saved = dict(os.environ)
+        real = td._open_tty
+        try:
+            os.environ.clear()
+            os.environ.update(environ or {})
+            td._open_tty = opener or Pty(self).opener
+            with redirect_stderr(err):
+                code = td.main(argv, out)
+        finally:
+            td._open_tty = real
+            os.environ.clear()
+            os.environ.update(saved)
+        return code, out.getvalue(), err.getvalue()
+
+    def plan_args(self, command='plan-approval', extra=()):
+        return [command, '--ticket', TICKET, '--root', self.root,
+                '--ticket-dir', self.ticket_dir, '--plan', 'simple-fix',
+                *extra]
+
+    def decisions(self):
+        return [r for r in lg.scan(self.root).records
+                if r['kind'] == 'decision']
+
+
+class Questions(_Base):
+
+    def listing(self):
+        return self.main(['questions', '--ticket', TICKET,
+                          '--facts-dir', self.facts_dir,
+                          '--ticket-dir', self.ticket_dir])
+
+    def test_lists_open_keys_then_new_bullets(self):
+        known = f.key_prefix(_key(Q_OPEN))
+        planted = 'f' * 12
+        self.write_facts([known, planted])
+        code, out, err = self.listing()
+        self.assertEqual((code, err), (0, ''))
+        lines = out.splitlines()
+        self.assertEqual(lines[0], 'QUESTIONS=3')
+        self.assertEqual(lines[1].split('=', 1)[1].split(',')[:2],
+                         [known, planted])
+        rows = [line.split('\t') for line in lines[2:]]
+        self.assertEqual([r[0] for r in rows], ['Q', 'Q', 'Q'])
+        self.assertEqual((rows[0][1], rows[0][2]), (known, f.SHOWN_OPEN))
+        self.assertIn('session tokens', rows[0][3])
+        # F11m2: a prefix with no bullet is shown, marked.
+        self.assertEqual((rows[1][1], rows[1][2], rows[1][3]),
+                         (planted, f.SHOWN_PREFIX, ''))
+        self.assertEqual(rows[2][2], f.SHOWN_NEW)
+
+    def test_no_facts_file_lists_the_open_bullets_only(self):
+        code, out, _ = self.listing()
+        self.assertEqual(code, 0)
+        self.assertTrue(out.startswith('QUESTIONS=2\n'))
+        self.assertEqual(out.count('\tnew\t'), 2)
+
+    def test_a_bad_ticket_id_fails(self):
+        code, out, _ = self.main(['questions', '--ticket', '../x'])
+        self.assertEqual(code, 1)
+        self.assertIn('CODE=BAD_TICKET', out)
+
+    def test_a_planted_control_character_is_not_shown(self):
+        Path(self.ticket_dir, 'notes.md').write_text(
+            '## Open Questions\n- [needs-human] Which \x1b[2Jstore is it?\n')
+        code, out, _ = self.listing()
+        self.assertEqual(code, 0)
+        self.assertNotIn('\x1b', out)
+
+
+class PlanApprovalWithQuestions(_Base):
+
+    def test_questions_are_recorded_in_ext(self):
+        os.mkdir(self.root)
+        known = f.key_prefix(_key(Q_OPEN))
+        self.write_facts([known])
+        code, out, _ = self.main(self.plan_args(extra=(
+            '--questions', known, '--facts-dir', self.facts_dir)))
+        self.assertEqual(code, 0, out)
+        ext = self.decisions()[-1]['ext']
+        self.assertEqual(ext['questions'], [known])
+        self.assertNotIn('via', ext)
+
+    def test_release_marks_via(self):
+        os.mkdir(self.root)
+        code, out, _ = self.main(self.plan_args(extra=('--release',)))
+        self.assertEqual(code, 0, out)
+        ext = self.decisions()[-1]['ext']
+        self.assertEqual((ext['via'], ext['questions']),
+                         ('question-release', []))
+
+    def test_a_second_approval_of_the_same_plan_records_again(self):
+        os.mkdir(self.root)
+        self.main(self.plan_args())
+        code, out, _ = self.main(self.plan_args(extra=('--release',)))
+        self.assertEqual(code, 0, out)
+        self.assertEqual(len(self.decisions()), 2)
+
+    def test_expect_keys_refuses_a_changed_list(self):
+        os.mkdir(self.root)
+        known = f.key_prefix(_key(Q_OPEN))
+        self.write_facts([known])
+        code, out, _ = self.main(self.plan_args(extra=(
+            '--questions', known, '--expect-keys', known,
+            '--facts-dir', self.facts_dir)))
+        # The list also holds the unrecorded bullet: it differs.
+        self.assertEqual(code, 1)
+        self.assertIn('CODE=QUESTIONS_CHANGED', out)
+        self.assertEqual(self.decisions(), [])
+
+    def test_expect_keys_takes_the_list_as_shown(self):
+        os.mkdir(self.root)
+        known = f.key_prefix(_key(Q_OPEN))
+        self.write_facts([known])
+        _c, listed, _e = self.main([
+            'questions', '--ticket', TICKET, '--facts-dir', self.facts_dir,
+            '--ticket-dir', self.ticket_dir])
+        keys = listed.splitlines()[1].split('=', 1)[1]
+        code, out, _ = self.main(self.plan_args(extra=(
+            '--questions', keys, '--expect-keys', keys,
+            '--facts-dir', self.facts_dir)))
+        self.assertEqual(code, 0, out)
+
+    def test_no_ledger_is_silent_with_the_new_options(self):
+        code, out, err = self.main(self.plan_args(extra=(
+            '--questions', 'a' * 12, '--expect-keys', 'b' * 12)))
+        self.assertEqual((code, out, err), (0, '', ''))
+
+
+class PlanIdBigPlan(_Base):
+    """Review of #1002 M2: a plan over the display limit has a plan-id,
+    the same id fleetd's policy record computes (display off)."""
+
+    def test_a_plan_over_256_kib_has_an_id(self):
+        Path(self.ticket_dir, 'simple-fix.md').write_bytes(
+            b'# Simple fix\n' + b'x' * (300 * 1024) + b'\n')
+        code, out, _ = self.main([
+            'plan-id', '--ticket', TICKET, '--ticket-dir', self.ticket_dir,
+            '--plan', 'simple-fix'])
+        self.assertEqual(code, 0, out)
+        sources = td.cid.PlanSources(self.ticket_dir, 'simple-fix')
+        fleetd = td.cid.compute(TICKET, 'plan-approval', 'plan-v1', sources,
+                                display=False)
+        self.assertTrue(fleetd.ok)
+        self.assertEqual(out.strip(), f'CONTENT_ID={fleetd.content_id}')
+
+
+class PlanRejection(_Base):
+
+    def test_records_a_reject_decision(self):
+        os.mkdir(self.root)
+        code, out, _ = self.main(self.plan_args('plan-rejection'))
+        self.assertEqual(code, 0, out)
+        self.assertTrue(out.startswith('TERMINAL_DECISION=recorded\n'))
+        record = self.decisions()[-1]
+        self.assertEqual((record['type'], record['answer']),
+                         ('plan-approval', 'reject'))
+        self.assertEqual(f.person_decision(record)[1], 'reject')
+
+    def test_no_ledger_is_silent_for_anyone(self):
+        for environ, opener in (({}, None),
+                                ({'FLEET_WORKER_PID': '1'}, no_tty)):
+            code, out, err = self.main(self.plan_args('plan-rejection'),
+                                       environ, opener)
+            self.assertEqual((code, out, err), (0, '', ''))
+
+    def test_an_agent_is_refused(self):
+        os.mkdir(self.root)
+        code, out, _ = self.main(self.plan_args('plan-rejection'),
+                                 {'CLAUDE_CODE_SESSION_ID': 'x'})
+        self.assertEqual((code, out), (td.NO_TERMINAL, ''))
+        self.assertEqual(self.decisions(), [])
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -405,6 +405,7 @@ test-lib:
 	bash ticket-auto-pipeline/lib/tests/test-control-facts-off-pr-feedback-check.sh
 	bash ticket-auto-pipeline/lib/tests/test-control-facts-off-pr-merge-gate.sh
 	bash ticket-auto-pipeline/lib/tests/test-control-facts-off-approve.sh
+	bash ticket-auto-pipeline/lib/tests/test-control-facts-off-reject.sh
 	# control facts read by the bash consumers (control-recorded-facts slice 3)
 	bash ticket-auto-pipeline/lib/tests/test-control-facts.sh
 	bash ticket-auto-pipeline/lib/tests/test-plugin-requires.sh
@@ -513,6 +514,9 @@ test-fleetd:
 	python3 -m pytest fleet-controller/fleetd/tests/test_facts_supervisor.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_facts_consumers.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_facts_prs.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_facts_release.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_terminal_decision_questions.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_question_parity.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_facts_merge.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_control_lines.py -v
 	python3 -m pytest ticket-auto-pipeline/skills/ticket-auto/tests/test_dashboard_fleet.py -v

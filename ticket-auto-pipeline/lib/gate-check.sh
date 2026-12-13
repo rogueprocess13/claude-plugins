@@ -97,6 +97,106 @@ _gate_cf_init() {
   return 0
 }
 
+# _gate_cf_unreleased — prints fleetd's count of open [needs-human]
+# questions no person has released (CONTROL_OPEN_UNRELEASED, slice 4b,
+# design D3) and returns 0 when it is above 0. Returns 1, printing nothing,
+# with no facts (the flag off: nothing changes) or a count of 0.
+_gate_cf_unreleased() {
+  _gate_cf_init
+  [ "$_GC_FACTS_OK" = 1 ] || return 1
+  local n="${CONTROL_OPEN_UNRELEASED:-}"
+  [[ "$n" =~ ^[0-9]{1,9}$ ]] && [ "$n" -gt 0 ] || return 1
+  printf '%s' "$n"
+}
+
+# _gate_cf_plan_id — prints the plan's plan-v1 content id as fleetd computes
+# it (fleet-controller's fleetd/terminal_decision.py plan-id, found through
+# plugin_root fleet-controller; its output read with kv_read, never run).
+# rc 1 with one stderr line when it cannot be taken (no fleet-controller, no
+# python3, no reader, a failed helper): the caller then refuses (fail
+# closed, review of #1002).
+_gate_cf_plan_id() {
+  local tdir="${1:-}" root="" td="" out="" CONTENT_ID="" pargs=()
+  if ! declare -f plugin_root >/dev/null 2>&1; then
+    if [ -f "$SCRIPT_DIR/plugin-root.sh" ]; then
+      source "$SCRIPT_DIR/plugin-root.sh" >/dev/null 2>&1 || true
+    elif [ -f "$LIB_DIR/plugin-root.sh" ]; then
+      source "$LIB_DIR/plugin-root.sh" >/dev/null 2>&1 || true
+    fi
+  fi
+  if ! declare -f kv_read >/dev/null 2>&1; then
+    if [ -f "$SCRIPT_DIR/ticket-tmp.sh" ]; then
+      source "$SCRIPT_DIR/ticket-tmp.sh" >/dev/null 2>&1 || true
+    elif [ -f "$LIB_DIR/ticket-tmp.sh" ]; then
+      source "$LIB_DIR/ticket-tmp.sh" >/dev/null 2>&1 || true
+    fi
+  fi
+  if declare -f plugin_root >/dev/null 2>&1; then
+    root=$(plugin_root fleet-controller 2>/dev/null) || root=""
+  fi
+  td="$root/fleetd/terminal_decision.py"
+  if [ -z "$root" ] || [ ! -f "$td" ] || ! command -v python3 >/dev/null 2>&1 ||
+    ! declare -f kv_read >/dev/null 2>&1; then
+    echo "gate-check: fleetd's plan id helper (fleet-controller fleetd/terminal_decision.py) was not found; fleetd's policy approval cannot be compared with the plan" >&2
+    return 1
+  fi
+  # The plan this gate resolved (plan-binding.sh's resolver, the one the
+  # person's approval uses), so a ticket folder outside fleetd's depth-2
+  # lookup still has an id; else terminal_decision's own lookup.
+  if declare -f plan_binding_resolve >/dev/null 2>&1 &&
+    plan_binding_resolve "$TICKET_ID" >/dev/null 2>&1; then
+    case "${PB_TYPE:-}" in
+    simple-fix) [ -z "${PB_DIR:-}" ] || pargs=(--ticket-dir "$PB_DIR" --plan simple-fix) ;;
+    openspec)
+      [ -z "$tdir" ] || [ -z "${PB_DIR:-}" ] ||
+        pargs=(--ticket-dir "$tdir" --plan openspec --change-dir "$PB_DIR")
+      ;;
+    esac
+  fi
+  out=$(python3 "$td" plan-id --ticket "$TICKET_ID" --repos-root "${REPOS_ROOT:-}" "${pargs[@]}" 2>/dev/null) || out=""
+  kv_read CONTENT_ID <<<"$out" 2>/dev/null || true
+  if ! [[ "$CONTENT_ID" =~ ^[A-Za-z0-9:._-]{8,128}$ ]]; then
+    echo "gate-check: fleetd's plan id helper gave no plan id for $TICKET_ID; fleetd's policy approval cannot be compared with the plan" >&2
+    return 1
+  fi
+  printf '%s' "$CONTENT_ID"
+}
+
+# _gate_cf_unreleased_text <n> — the hold line for unreleased questions.
+_gate_cf_unreleased_text() {
+  printf '%s' "held: $1 open [needs-human] question(s) not yet released by a person — answer them, then run in your own terminal, from the tickets root: bash ~/.claude/skills/ticket-approve/approve.sh $TICKET_ID. An approval made while a worker ran does not release a question, and an approval recorded before this release step needs approve.sh once more."
+}
+
+# _gate_cf_unreleased_hold <gate|reapprove> <n> — the entry or reapprove
+# gate's hold on unreleased questions: records the count in the manifest
+# (questions_unreleased, so approve.sh asks about them on a ticket already
+# approved; a failed write changes nothing here), one GATE|<step>|fail line,
+# the heartbeat and one gate-held event. The reasons are ones gate_hold.py
+# already knows: `open-human-questions` for the entry gate, and
+# `reapprove-needs-human` for the reapprove gate (so its probe runs
+# --mode reapprove again).
+_gate_cf_unreleased_hold() {
+  local step="$1" n="$2"
+  if ! declare -f set_ticket_questions_unreleased >/dev/null 2>&1; then
+    if [ -f "$SCRIPT_DIR/manifest-write.sh" ]; then
+      source "$SCRIPT_DIR/manifest-write.sh" >/dev/null 2>&1 || true
+    elif [ -f "$LIB_DIR/manifest-write.sh" ]; then
+      source "$LIB_DIR/manifest-write.sh" >/dev/null 2>&1 || true
+    fi
+  fi
+  if declare -f set_ticket_questions_unreleased >/dev/null 2>&1; then
+    set_ticket_questions_unreleased "$TICKET_ID" "$n" >/dev/null 2>&1 || true
+  fi
+  _plog "$LOG_FILE" "GATE" "$step" "fail" "$(_gate_cf_unreleased_text "$n")"
+  if [ "$step" = "reapprove" ]; then
+    hb_gate "reapprove-gate" "fail" "held: open needs-human questions not released" "{\"unreleased\":\"$n\"}" || true
+    _gate_emit_held "reapprove-needs-human"
+  else
+    hb_gate "entry-gate" "fail" "held: open needs-human questions not released" "{\"unreleased\":\"$n\"}" || true
+    _gate_emit_held "open-human-questions"
+  fi
+}
+
 # verify-readiness.sh is Check 2.6's scorer, and it sources verify-mode.sh,
 # the one ticket-mode classifier verify Step 1e also runs (skill-
 # deterministic-extraction, decisions 1 and 3). Sibling first: a stale synced
@@ -1173,6 +1273,16 @@ _gate_entry() {
   # edited between the two, and this is the authoritative gate.
   _gate_planned_checks "$issue_json" "$complexity" || return $?
 
+  # Control facts (slice 4b, design D3): fleetd's count of open
+  # [needs-human] questions no person has released holds the ticket for a
+  # person in every mode, also over a person's approval in the manifest.
+  # With no facts (the flag off) nothing happens here.
+  local _cf_unrel=""
+  if _cf_unrel=$(_gate_cf_unreleased); then
+    _gate_cf_unreleased_hold gate "$_cf_unrel"
+    return 1
+  fi
+
   # Auto mode (auto-mode-no-complexity-hold D3): one branch decides for a
   # ticket of any class, and nothing below this line runs for it. The checks
   # below are semi-auto's and manual's and are unchanged; their `auto`
@@ -1530,6 +1640,14 @@ _gate_reapprove() {
     # reason `reapprove-plan-changed`), no done line and no release. A write
     # that did not take is never a pass. The next run of this gate tries the
     # write again. semi-auto and manual never reach this block.
+    # Control facts (slice 4b): unreleased questions hold here too, also
+    # over a person's approval, and before the auto-mode policy rewrite below
+    # (a hold never rewrites a person's approval). Nothing with no facts.
+    local _ra_unrel=""
+    if _ra_unrel=$(_gate_cf_unreleased); then
+      _gate_cf_unreleased_hold reapprove "$_ra_unrel"
+      return 1
+    fi
     if [ "$_ra_need" = "policy" ] && [ "$_ra_au" = "auto" ] && [ "$_ra_prov" = "human" ] &&
       [ "$(_gate_manifest_approved "$TICKET_ID" "Ready" human)" != "pass" ]; then
       local _ra_cause="" _ra_flow_rc=0
@@ -1609,8 +1727,15 @@ _gate_implement() {
   # approval counts only when fleetd recorded an approval too. One written
   # into the manifest alone is refused. A person's approval keeps today's
   # rule (the plan binding).
-  local cf_refused=0 cf_prov=""
+  local cf_refused=0 cf_prov="" cf_unrel=""
   _gate_cf_init
+  # Slice 4b (design D3): open [needs-human] questions fleetd has not seen a
+  # person release refuse the work, whatever approval the manifest holds.
+  if cf_unrel=$(_gate_cf_unreleased); then
+    echo "IMPLEMENT_AUTH=none"
+    echo "REASON=CONTROL_QUESTIONS_UNRELEASED — $(_gate_cf_unreleased_text "$cf_unrel")"
+    return 1
+  fi
   if [ "$verdict" = "pass" ] && [ "$need" = "policy" ] && [ "$_GC_FACTS_OK" = 1 ]; then
     cf_prov=$(get_ticket_manifest_field "$TICKET_ID" approval_provenance 2>/dev/null) || cf_prov=""
     if [ "$cf_prov" != "human" ]; then
@@ -1618,6 +1743,21 @@ _gate_implement() {
       policy | human | human-observed) ;;
       *) cf_refused=1 ;;
       esac
+    fi
+    # Task 4.4b: fleetd's policy approval is for one version of the plan
+    # (CONTROL_APPROVAL_CONTENT_ID, plan-v1). A plan that is another version
+    # now is refused, and so is one whose version cannot be told: no id
+    # recorded, or no id computed now (fail closed; with the flag on
+    # fleet-controller is installed, so the helper is there). A person's
+    # approval (human, human-observed) is not compared here: the bash plan
+    # binding covers it.
+    if [ "$cf_refused" = 0 ] && [ "${CONTROL_APPROVAL:-}" = "policy" ]; then
+      local cf_now=""
+      if [ -z "${CONTROL_APPROVAL_CONTENT_ID:-}" ] || ! cf_now=$(_gate_cf_plan_id "$td"); then
+        cf_refused=3
+      elif [ "$cf_now" != "$CONTROL_APPROVAL_CONTENT_ID" ]; then
+        cf_refused=2
+      fi
     fi
   fi
   if [ "$verdict" = "pass" ] && [ "$cf_refused" = 0 ]; then
@@ -1627,6 +1767,16 @@ _gate_implement() {
   if [ "$cf_refused" = 1 ]; then
     echo "IMPLEMENT_AUTH=none"
     echo "REASON=CONTROL_APPROVAL_MISSING — the manifest records a policy approval at Ready that fleetd did not record (control facts: approval ${CONTROL_APPROVAL:-none}). The entry gate must pass under fleetd again; re-dispatch the ticket."
+    return 1
+  fi
+  if [ "$cf_refused" = 3 ]; then
+    echo "IMPLEMENT_AUTH=none"
+    echo "REASON=CONTROL_APPROVAL_STALE — fleetd's policy approval names no plan version, or the plan's version on disk could not be computed (control facts: plan ${CONTROL_APPROVAL_CONTENT_ID:-none}). The entry gate must pass under fleetd again for this plan; re-dispatch the ticket."
+    return 1
+  fi
+  if [ "$cf_refused" = 2 ]; then
+    echo "IMPLEMENT_AUTH=none"
+    echo "REASON=CONTROL_APPROVAL_STALE — fleetd's policy approval is for another version of the plan than the one on disk now (control facts: plan ${CONTROL_APPROVAL_CONTENT_ID:0:19}, on disk ${cf_now:0:19}). The entry gate must pass under fleetd again for this plan; re-dispatch the ticket."
     return 1
   fi
   echo "IMPLEMENT_AUTH=none"

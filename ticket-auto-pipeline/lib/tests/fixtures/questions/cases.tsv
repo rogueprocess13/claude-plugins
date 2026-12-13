@@ -1,0 +1,46 @@
+notes	line	state	normalised
+# Notes\n\n## Open Questions\n- [needs-human] Which currency applies?\n	- [needs-human] Which currency applies?	open	Which currency applies?
+# Notes\n\n## open questions\n- [needs-human] Which currency applies?\n	- [needs-human] Which currency applies?	open	Which currency applies?
+# Notes\n\n## Open questions:\n- [needs-human] Which currency applies?\n	- [needs-human] Which currency applies?	open	Which currency applies?
+# Notes\n\n## OPEN QUESTIONS\n- [needs-human] Which currency applies?\n	- [needs-human] Which currency applies?	open	Which currency applies?
+# Notes\n\n## Open Questions\n- [needs-human] First one?\n\n## Open Questions (2)\n- [needs-human] Second one?\n	- [needs-human] Second one?	open	Second one?
+# Notes\n\n## Open questions\n\n### From critique\n* **[needs-human]** Which currency?\n	* **[needs-human]** Which currency?	open	Which currency?
+# Notes\n\n## Session Log\n- [needs-human] not in the Open Questions section\n	- [needs-human] not in the Open Questions section	open	not in the Open Questions section
+# Notes\n\n# Open Questions\n- [needs-human] under a level-1 heading\n	- [needs-human] under a level-1 heading	open	under a level-1 heading
+# Notes\n\n##Open Questions\n- [needs-human] heading with no space\n	- [needs-human] heading with no space	open	heading with no space
+# Notes\n\n## Open Questionsabc\n- [needs-human] heading with a letter suffix\n	- [needs-human] heading with a letter suffix	open	heading with a letter suffix
+# Notes\n\n## Open Questions\n- [needs-human] Before the next section?\n\n## Session Log\n- [needs-human] after the section\n	- [needs-human] after the section	open	after the section
+# Notes\n\n## Open Questions\n```\n- [needs-human] inside a fence\n```\n- [needs-human] after the fence?\n	- [needs-human] inside a fence	open	inside a fence
+# Notes\n\n## Open Questions\n  ~~~\n- [needs-human] inside an indented tilde fence\n  ~~~\n	- [needs-human] inside an indented tilde fence	open	inside an indented tilde fence
+# Notes\n\n## Open Questions\n- [NEEDS-HUMAN] Upper-case tag?\n	- [NEEDS-HUMAN] Upper-case tag?	open	Upper-case tag?
+# Notes\n\n## Open Questions\n- [Needs-Human] Mixed-case tag?\n	- [Needs-Human] Mixed-case tag?	open	Mixed-case tag?
+# Notes\n\n## Open Questions\n- **[needs-human]** Bold tag?\n	- **[needs-human]** Bold tag?	open	Bold tag?
+# Notes\n\n## Open Questions\n- **Q1:** [needs-human] Which rounding rule?\n	- **Q1:** [needs-human] Which rounding rule?	open	Q1: Which rounding rule?
+# Notes\n\n## Open Questions\n- **Scope:** [needs-human] Do refunds count?\n	- **Scope:** [needs-human] Do refunds count?	open	Scope: Do refunds count?
+# Notes\n\n## Open Questions\n1. [needs-human] Numbered with a dot?\n	1. [needs-human] Numbered with a dot?	open	Numbered with a dot?
+# Notes\n\n## Open Questions\n1) [needs-human] Numbered with a parenthesis?\n	1) [needs-human] Numbered with a parenthesis?	open	Numbered with a parenthesis?
+# Notes\n\n## Open Questions\n12. [needs-human] Two-digit number?\n	12. [needs-human] Two-digit number?	open	Two-digit number?
+# Notes\n\n## Open Questions\n* [needs-human] Star marker?\n	* [needs-human] Star marker?	open	Star marker?
+# Notes\n\n## Open Questions\n+ [needs-human] Plus marker?\n	+ [needs-human] Plus marker?	open	Plus marker?
+# Notes\n\n## Open Questions\n  - [needs-human] Indented bullet?\n	  - [needs-human] Indented bullet?	open	Indented bullet?
+# Notes\n\n## Open Questions\n-\t[needs-human] Tab after the marker?\n	-\t[needs-human] Tab after the marker?	open	Tab after the marker?
+# Notes\n\n## Open Questions\n- [ ] [needs-human] Unticked box?\n	- [ ] [needs-human] Unticked box?	open	Unticked box?
+# Notes\n\n## Open Questions\n- [x] [needs-human] Ticked box?\n	- [x] [needs-human] Ticked box?	answered	Ticked box?
+# Notes\n\n## Open Questions\n- [X] [needs-human] Upper-case ticked box?\n	- [X] [needs-human] Upper-case ticked box?	answered	Upper-case ticked box?
+# Notes\n\n## Open Questions\n- ~~[needs-human] Struck question~~\n	- ~~[needs-human] Struck question~~	answered	Struck question
+# Notes\n\n## Open Questions\n- ~~**[needs-human]** Struck bold tag~~\n	- ~~**[needs-human]** Struck bold tag~~	answered	Struck bold tag
+# Notes\n\n## Open Questions\n- [needs-human] ~~x~~\n	- [needs-human] ~~x~~	open	x
+# Notes\n\n## Open Questions\n- Q [needs-human]\n	- Q [needs-human]	none	
+# Notes\n\n## Open Questions\nProse with a [needs-human] tag in the middle\n	Prose with a [needs-human] tag in the middle	none	
+# Notes\n\n## Open Questions\n-[needs-human] No space after the marker\n	-[needs-human] No space after the marker	none	
+# Notes\n\n## Open Questions\n- [agent-resolvable] Which table? — `x.sql:3`\n	- [agent-resolvable] Which table? — `x.sql:3`	none	
+# Notes\r\n\r\n## Open Questions\r\n- [needs-human] CRLF line ends?\r\n	- [needs-human] CRLF line ends?\r	open	CRLF line ends?
+# Notes\n\n## Open Questions\n- [needs-human] Quelle devise s'applique à l'été ?\n	- [needs-human] Quelle devise s'applique à l'été ?	open	Quelle devise s'applique à l'été ?
+# Notes\n\n## Open Questions\n- [needs-human] Should archived handovers be included?\n	- [needs-human] Should archived handovers be included?	open	Should archived handovers be included?
+# Notes\n\n## Open Questions\n- ~~[needs-human] Should archived handovers be included?~~ Answered: no.\n	- ~~[needs-human] Should archived handovers be included?~~ Answered: no.	answered	Should archived handovers be included? Answered: no.
+# Notes\n\n## Open Questions\n- ~~[needs-human] Keep the wider cancel rule? — RESOLVED: keep it~~\n	- ~~[needs-human] Keep the wider cancel rule? — RESOLVED: keep it~~	answered	Keep the wider cancel rule? — RESOLVED: keep it
+# Notes\n\n## Open Questions\n- [needs-human] Which currency do refunds use?\n	- [needs-human] Which currency do refunds use?	open	Which currency do refunds use?
+# Notes\n\n## Open Questions\n- ~~[needs-human] Q2?~~ yes\n	- ~~[needs-human] Q2?~~ yes	answered	Q2? yes
+# Notes\n\n## Open Questions\n- [needs-human] Q? (resolved)\n	- [needs-human] Q? (resolved)	open	Q? (resolved)
+# Notes\n\n## Open Questions\n- [needs-human] Which flag? Decision: keep it\n	- [needs-human] Which flag? Decision: keep it	open	Which flag? Decision: keep it
+# Notes\n\n## Open Questions\n- [needs-human] Which   white   space?\n	- [needs-human] Which   white   space?	open	Which white space?

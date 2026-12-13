@@ -25,6 +25,19 @@
 # with its own pseudo-terminal, or one that writes the manifest directly, is
 # not stopped.
 #
+# Control facts (control-recorded-facts slice 4b, design D3a, D5). After the
+# rejection and the approval clear, one stat of <control root>/control-facts.on
+# (found as approve.sh finds it, lib/control-facts.sh). Only when it names a
+# live fleetd with FLEET_CONTROL_FACTS=true: fleet-controller's
+# fleetd/terminal_decision.py plan-rejection records the rejection in the
+# decision ledger (silent with no ledger directory; `control_decision=recorded`
+# or `failed` plus one stderr line otherwise), and `last_reject` {at} is
+# written into the manifest; fleetd resets the ticket's class from either.
+# A file that names no live fleetd (a crash) writes nothing new and prints
+# one stderr line. No file (the flag off): nothing new is read, written or
+# printed, also with a leftover ledger directory. The exit code never
+# depends on this.
+#
 # Exit: 0 rejected, 1 usage, 2 flow.sh or a library not found, 3 REPOS_ROOT
 #       unresolved, disagreeing with ./CLAUDE.md or not plain text, or no
 #       manifest under it, 4 agent context or no terminal, 5 the manifest still
@@ -136,6 +149,88 @@ fi
 
 set_ticket_approval "$TICKET_ID" false 2>/dev/null || true
 
+# ── Control facts (control-recorded-facts slice 4b, design D3a, D5) ─────────
+# One stat of <control root>/control-facts.on, resolved as approve.sh does.
+# Only when it names a live flag-on fleetd: the person's rejection goes into
+# fleetd's ledger (terminal_decision.py plan-rejection; silent with no
+# ledger directory) and `last_reject` into the manifest, so fleetd resets
+# the ticket's class for its re-appraisal. A stale file writes nothing new
+# and says so in one line. Nothing here changes the exit code.
+CONTROL_DECISION=""
+source "$LIB_DIR/control-facts.sh" 2>/dev/null ||
+  source "$SCRIPT_DIR/../../lib/control-facts.sh" 2>/dev/null || true
+if declare -f control_facts_control_root >/dev/null 2>&1; then
+  _cf_root=$(control_facts_control_root "${REPOS_ROOT:-}") || _cf_root=""
+  if [ -n "$_cf_root" ] && [ -f "$_cf_root/control-facts.on" ]; then
+    if control_facts_switch_live "$_cf_root/control-facts.on"; then
+      _cd_root=""
+      declare -f plugin_root >/dev/null 2>&1 ||
+        source "$LIB_DIR/plugin-root.sh" 2>/dev/null ||
+        source "$SCRIPT_DIR/../../lib/plugin-root.sh" 2>/dev/null || true
+      if declare -f plugin_root >/dev/null 2>&1; then
+        _cd_root=$(plugin_root fleet-controller 2>/dev/null) || _cd_root=""
+      fi
+      if [ -n "$_cd_root" ] && [ -f "$_cd_root/fleetd/terminal_decision.py" ] &&
+        command -v python3 >/dev/null 2>&1 && declare -f kv_read >/dev/null 2>&1; then
+        TERMINAL_DECISION=""
+        CODE=""
+        # The rejected plan, found the way approve.sh finds it (from the
+        # tickets root: lib/plan-binding.sh); else terminal_decision.py
+        # finds it itself, as fleetd's facts do.
+        _cd_args=()
+        declare -f plan_binding_compute >/dev/null 2>&1 ||
+          source "$LIB_DIR/plan-binding.sh" 2>/dev/null ||
+          source "$SCRIPT_DIR/../../lib/plan-binding.sh" 2>/dev/null || true
+        _cd_rec=""
+        if declare -f plan_binding_compute >/dev/null 2>&1; then
+          _cd_rec=$(plan_binding_compute "$TICKET_ID" 2>/dev/null) || _cd_rec=""
+        fi
+        if [ -n "$_cd_rec" ]; then
+          _cd_type=$(jq -r '.type // empty' <<<"$_cd_rec" 2>/dev/null) || _cd_type=""
+          _cd_dir=$(jq -r '.dir // empty' <<<"$_cd_rec" 2>/dev/null) || _cd_dir=""
+          case "$_cd_type" in
+          simple-fix) [ -z "$_cd_dir" ] || _cd_args=(--ticket-dir "$_cd_dir" --plan simple-fix) ;;
+          openspec)
+            _cd_tdir=""
+            if declare -f resolve_ticket_dir >/dev/null 2>&1; then
+              _cd_tdir=$(resolve_ticket_dir "$TICKET_ID" 2>/dev/null) || _cd_tdir=""
+            fi
+            [ -z "$_cd_tdir" ] || [ -z "$_cd_dir" ] ||
+              _cd_args=(--ticket-dir "$_cd_tdir" --plan openspec --change-dir "$_cd_dir")
+            ;;
+          esac
+        fi
+        _cd_out=$(python3 "$_cd_root/fleetd/terminal_decision.py" plan-rejection \
+          --ticket "$TICKET_ID" --repos-root "${REPOS_ROOT:-}" "${_cd_args[@]}" 2>/dev/null) || true
+        kv_read TERMINAL_DECISION CODE <<<"$_cd_out" || true
+        case "$TERMINAL_DECISION" in
+        recorded) CONTROL_DECISION="recorded" ;;
+        failed)
+          CONTROL_DECISION="failed"
+          _cd_code="${CODE//[^A-Z_]/}"
+          echo "ticket-reject: fleetd's ledger did not record the rejection (${_cd_code:-unknown}); the rejection stands in the manifest." >&2
+          ;;
+        esac
+      fi
+      # A worker of this ticket running now: fleetd counts no rejection
+      # made during a run (D3a), so the class is not reset (review of
+      # #1002, S4). The rejection stands in the manifest; the exit code is
+      # unchanged.
+      CONTROL_WORKER_RUNNING=""
+      if FLEET_CONTROL_FACTS_DIR="$_cf_root/ticket-facts" control_facts_load "$TICKET_ID" 2>/dev/null &&
+        [ "$CONTROL_WORKER_RUNNING" = "1" ]; then
+        echo "ticket-reject: a worker of $TICKET_ID is running; fleetd does not count this rejection and the class was not reset. Run reject.sh again after it finishes." >&2
+      fi
+      _lr_rc=0
+      set_ticket_last_reject "$TICKET_ID" 2>/dev/null || _lr_rc=$?
+      [ "$_lr_rc" -eq 0 ] ||
+        echo "ticket-reject: last_reject could not be written (exit $_lr_rc); fleetd may not reset the class." >&2
+    else
+      echo "ticket-reject: fleetd is not running with control facts; the class was not reset" >&2
+    fi
+  fi
+fi
+
 APPROVED=$(get_ticket_manifest_field "$TICKET_ID" approved 2>/dev/null || true)
 PROVENANCE=$(get_ticket_manifest_field "$TICKET_ID" approval_provenance 2>/dev/null || true)
 STAGE=$(get_ticket_manifest_field "$TICKET_ID" stage 2>/dev/null || true)
@@ -143,6 +238,7 @@ STAGE=$(get_ticket_manifest_field "$TICKET_ID" stage 2>/dev/null || true)
 echo "approved=${APPROVED:-false}"
 echo "approval_provenance=${PROVENANCE:-}"
 echo "stage=${STAGE:-}"
+[ -z "$CONTROL_DECISION" ] || echo "control_decision=${CONTROL_DECISION}"
 
 if [ -n "$APPROVED" ] && [ "$APPROVED" != "false" ]; then
   echo "ticket-reject: manifest still records an approval after clearing" >&2

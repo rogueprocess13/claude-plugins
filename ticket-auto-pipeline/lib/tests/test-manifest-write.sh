@@ -690,6 +690,81 @@ cu_mark=$(get_ticket_manifest_field "TST-77" cleanup 2>/dev/null) || cu_mark=""
 [ "$cu_mark" != "true" ] && _pass "cleanup: a ticket with no manifest reads as not a cleanup ticket" ||
   _fail "cleanup: a missing manifest should not read as a cleanup ticket"
 
+# ── control-recorded-facts slice 4b: question and reject fields ─────────────
+
+write_ticket_manifest "TST-QF" "INIT-1" "bug" '[]'
+set_ticket_questions_unreleased TST-QF 2 &&
+  [ "$(jq -r '.questions_unreleased' "$(get_ticket_manifest_path TST-QF)")" = "2" ] &&
+  [ "$(jq -r '.questions_unreleased | type' "$(get_ticket_manifest_path TST-QF)")" = "number" ] &&
+  _pass "set_ticket_questions_unreleased: writes an integer" ||
+  _fail "set_ticket_questions_unreleased: should write 2 as a number"
+set_ticket_questions_unreleased TST-QF 0 &&
+  [ "$(jq -r 'has("questions_unreleased")' "$(get_ticket_manifest_path TST-QF)")" = "false" ] &&
+  _pass "set_ticket_questions_unreleased: 0 removes the field" ||
+  _fail "set_ticket_questions_unreleased: 0 should remove the field"
+for bad in "" -1 x 1.5 "2 3"; do
+  rc=0
+  set_ticket_questions_unreleased TST-QF "$bad" 2>/dev/null || rc=$?
+  [ "$rc" = "3" ] && _pass "set_ticket_questions_unreleased: '$bad' is exit 3" ||
+    _fail "set_ticket_questions_unreleased: '$bad' should be exit 3 (rc $rc)"
+done
+rc=0
+set_ticket_questions_unreleased TST-NOPE 1 2>/dev/null || rc=$?
+[ "$rc" = "1" ] && _pass "set_ticket_questions_unreleased: no manifest is exit 1" ||
+  _fail "set_ticket_questions_unreleased: no manifest should be exit 1 (rc $rc)"
+rc=0
+(FLEET_WORKER_PID=1 FLEET_GENERATION=g CLAUDE_CODE_SESSION_ID=s set_ticket_questions_unreleased TST-QF 3) 2>/dev/null || rc=$?
+[ "$rc" = "0" ] && [ "$(get_ticket_manifest_field TST-QF questions_unreleased)" = "3" ] &&
+  _pass "set_ticket_questions_unreleased: allowed inside a worker (the gate writes it)" ||
+  _fail "set_ticket_questions_unreleased: should be allowed in a worker context (rc $rc)"
+
+QF_MP=$(get_ticket_manifest_path TST-QF)
+set_ticket_questions_ack TST-QF "0123456789ab,ba9876543210 0123456789ab" &&
+  [ "$(jq -c '.questions_ack.keys' "$QF_MP")" = '["0123456789ab","ba9876543210"]' ] &&
+  [[ "$(jq -r '.questions_ack.at' "$QF_MP")" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z$ ]] &&
+  [ "$(jq -r 'has("questions_unreleased")' "$QF_MP")" = "false" ] &&
+  _pass "set_ticket_questions_ack: keys and at written, questions_unreleased cleared in the same write" ||
+  _fail "set_ticket_questions_ack: keys/at/clear ($(jq -c '{questions_ack, questions_unreleased}' "$QF_MP"))"
+set_ticket_questions_unreleased TST-QF 1
+set_ticket_questions_ack TST-QF "" &&
+  [ "$(jq -c '.questions_ack.keys' "$QF_MP")" = '[]' ] &&
+  [ "$(jq -r 'has("questions_unreleased")' "$QF_MP")" = "false" ] &&
+  _pass "set_ticket_questions_ack: an empty list writes keys [] and clears the count" ||
+  _fail "set_ticket_questions_ack: an empty list should write keys []"
+before=$(cat "$QF_MP")
+for bad in "0123456789AB" "0123456789a" "0123456789abc" "zzzzzzzzzzzz" "0123456789ab,*"; do
+  rc=0
+  set_ticket_questions_ack TST-QF "$bad" 2>/dev/null || rc=$?
+  [ "$rc" = "3" ] && [ "$before" = "$(cat "$QF_MP")" ] &&
+    _pass "set_ticket_questions_ack: '$bad' is exit 3, nothing written" ||
+    _fail "set_ticket_questions_ack: '$bad' should be exit 3 with nothing written (rc $rc)"
+done
+for var in CLAUDE_CODE_SESSION_ID FLEET_WORKER_PID FLEET_GENERATION; do
+  rc=0
+  (export "$var=x" && set_ticket_questions_ack TST-QF 0123456789ab) 2>/dev/null || rc=$?
+  [ "$rc" = "4" ] && [ "$before" = "$(cat "$QF_MP")" ] &&
+    _pass "set_ticket_questions_ack: refused with $var set" ||
+    _fail "set_ticket_questions_ack: should be exit 4 with $var set (rc $rc)"
+  rc=0
+  (export "$var=x" && set_ticket_last_reject TST-QF) 2>/dev/null || rc=$?
+  [ "$rc" = "4" ] && [ "$before" = "$(cat "$QF_MP")" ] &&
+    _pass "set_ticket_last_reject: refused with $var set" ||
+    _fail "set_ticket_last_reject: should be exit 4 with $var set (rc $rc)"
+done
+rc=0
+set_ticket_questions_ack TST-NOPE 0123456789ab 2>/dev/null || rc=$?
+[ "$rc" = "1" ] && _pass "set_ticket_questions_ack: no manifest is exit 1" ||
+  _fail "set_ticket_questions_ack: no manifest should be exit 1 (rc $rc)"
+set_ticket_last_reject TST-QF &&
+  [[ "$(jq -r '.last_reject.at' "$QF_MP")" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z$ ]] &&
+  [ "$(jq -c '.last_reject | keys' "$QF_MP")" = '["at"]' ] &&
+  _pass "set_ticket_last_reject: writes last_reject {at}" ||
+  _fail "set_ticket_last_reject: should write last_reject {at}"
+rc=0
+set_ticket_last_reject TST-NOPE 2>/dev/null || rc=$?
+[ "$rc" = "1" ] && _pass "set_ticket_last_reject: no manifest is exit 1" ||
+  _fail "set_ticket_last_reject: no manifest should be exit 1 (rc $rc)"
+
 # ── atomic write leaves no .tmp artifacts ────────────────────────────────────
 
 leftover=$(find "$REPOS_ROOT/.ticket-auto" -name '*.tmp.*' 2>/dev/null | wc -l | tr -d ' ')

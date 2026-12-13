@@ -2952,12 +2952,14 @@ test_cf_implement_policy_needs_fleetd_s_record() {
     rm -rf "$d"
     return 1
   }
+  # Recorded with no plan version (review of #1002: fail closed). The pass
+  # with a matching version is test_cf_implement_policy_for_this_plan_version_passes.
   _cf_facts "$d" CONTROL_MODE=auto CONTROL_CLASS=simple CONTROL_APPROVAL=policy
   rc=0
   out=$(FLEET_CONTROL_FACTS_DIR="$d" _GC_FACTS_INIT=0 _implement_auth simple auto policy Ready) || rc=$?
   rm -rf "$d"
-  [ "$rc" -eq 0 ] && [ "$out" = "IMPLEMENT_AUTH=approved" ] || {
-    echo "recorded: rc=$rc out=$out"
+  [ "$rc" -eq 1 ] && grep -q '^REASON=CONTROL_APPROVAL_STALE' <<<"$out" || {
+    echo "recorded, no version: rc=$rc out=$out"
     return 1
   }
 }
@@ -3027,6 +3029,259 @@ test_cf_old_lib_says_one_line() {
     return 1
   }
 }
+# ── Control facts, slice 4b: unreleased questions and the plan's version ───
+_CF_KEYS="0123456789ab,ba9876543210"
+# Entry gate: CONTROL_OPEN_UNRELEASED above 0 holds for a person in auto
+# mode even over a person's approval bound to the plan; the gate writes
+# questions_unreleased into the manifest and emits the open-question reason.
+test_cf_entry_unreleased_holds_over_human_approval() {
+  local d out
+  d=$(mktemp -d)
+  _cf_facts "$d" CONTROL_MODE=auto CONTROL_CLASS=complex CONTROL_APPROVAL=human \
+    CONTROL_OPEN_UNRELEASED=2 "CONTROL_OPEN_KEYS=$_CF_KEYS"
+  out=$(FLEET_CONTROL_FACTS_DIR="$d" _GC_FACTS_INIT=0 _auto_entry complex human)
+  rm -rf "$d"
+  _auto_held "$out" open-human-questions "2 open [needs-human] question(s) not yet released by a person" &&
+    grep -qF 'bash ~/.claude/skills/ticket-approve/approve.sh CRE-47. An approval made while a worker ran does not release a question, and an approval recorded before this release step needs approve.sh once more.' <<<"$out" &&
+    grep -q '^MANIFEST=.*"questions_unreleased":2' <<<"$out" &&
+    grep -q '^MANIFEST=.*"approval_provenance":"human"' <<<"$out" &&
+    [ "$(_auto_flow_calls "$out")" = "0" ] || {
+    echo "auto, human approval, unreleased=2: expected a hold, got: $out"
+    return 1
+  }
+}
+# The same in semi-auto (simple, which would pass by policy) and manual.
+test_cf_entry_unreleased_holds_every_mode() {
+  local d out au
+  d=$(mktemp -d)
+  _cf_facts "$d" CONTROL_CLASS=simple CONTROL_OPEN_UNRELEASED=1 CONTROL_OPEN_KEYS=0123456789ab
+  for au in semi-auto manual; do
+    out=$(
+      _setup
+      _scaffold_exec_done simple "$au" simple-fix "${_ws}/simple-fix.md"
+      _fake_issue='{"id":"CRE-47","title":"Test","state":{"name":"Backlog"},"labels":{"nodes":[{"name":"bug"}]}}'
+      _fake_manifest_exists_override="false"
+      write_ticket_manifest "$_tid" "INIT-1" "feature" '[]' >/dev/null
+      rc=0
+      FLEET_CONTROL_FACTS_DIR="$d" _GC_FACTS_INIT=0 _gate_entry >/dev/null 2>&1 || rc=$?
+      printf '%s|%s\n' "$rc" "$(cat "$LOG_FILE")"
+      cat "${_ws}/emit-calls.log" 2>/dev/null || true
+      cat "$_flow_log"
+      printf 'MANIFEST=%s\n' "$(jq -c . "$(get_ticket_manifest_path "$_tid")")"
+      _teardown
+    )
+    _auto_held "$out" open-human-questions "1 open [needs-human] question(s) not yet released" &&
+      grep -q '^MANIFEST=.*"questions_unreleased":1' <<<"$out" &&
+      [ "$(_auto_flow_calls "$out")" = "0" ] || {
+      rm -rf "$d"
+      echo "$au: expected a hold, got: $out"
+      return 1
+    }
+  done
+  rm -rf "$d"
+}
+# A count of 0 (and a malformed count) is today's rule: auto passes on a
+# person's approval, no questions_unreleased written.
+test_cf_entry_unreleased_zero_is_today() {
+  local d out v
+  d=$(mktemp -d)
+  for v in 0 "" x -1; do
+    _cf_facts "$d" CONTROL_MODE=auto CONTROL_CLASS=complex CONTROL_APPROVAL=human "CONTROL_OPEN_UNRELEASED=$v"
+    out=$(FLEET_CONTROL_FACTS_DIR="$d" _GC_FACTS_INIT=0 _auto_entry complex human)
+    _auto_passed "$out" complex human 0 && ! grep -q 'questions_unreleased' <<<"$out" || {
+      rm -rf "$d"
+      echo "unreleased='$v': expected today's pass, got: $out"
+      return 1
+    }
+  done
+  rm -rf "$d"
+}
+# Reapprove: held with the reapprove reason gate_hold.py probes with
+# --mode reapprove, over a person's approval of the amended plan.
+test_cf_reapprove_unreleased_holds() {
+  local d out
+  d=$(mktemp -d)
+  _cf_facts "$d" CONTROL_MODE=auto CONTROL_CLASS=complex CONTROL_OPEN_UNRELEASED=3 "CONTROL_OPEN_KEYS=$_CF_KEYS"
+  out=$(FLEET_CONTROL_FACTS_DIR="$d" _GC_FACTS_INIT=0 _reapprove_case complex auto human)
+  [ "${out%%|*}" = "1" ] &&
+    grep -qF '|GATE|reapprove|fail|held: 3 open [needs-human] question(s) not yet released by a person' <<<"$out" &&
+    grep -q 'gate-held|{"reason":"reapprove-needs-human"}' <<<"$out" &&
+    ! grep -q 'gate-released' <<<"$out" &&
+    ! grep -q '|GATE|reapprove|done|' <<<"$out" &&
+    ! grep -q 'PASS' <<<"${out##*|}" || {
+    rm -rf "$d"
+    echo "reapprove, unreleased=3: expected a hold, got: $out"
+    return 1
+  }
+  _cf_facts "$d" CONTROL_MODE=auto CONTROL_CLASS=complex CONTROL_OPEN_UNRELEASED=0
+  out=$(FLEET_CONTROL_FACTS_DIR="$d" _GC_FACTS_INIT=0 _reapprove_case complex auto human)
+  rm -rf "$d"
+  [ "${out%%|*}" = "0" ] && grep -q '|GATE|reapprove|done|' <<<"$out" || {
+    echo "reapprove, unreleased=0: expected today's pass, got: $out"
+    return 1
+  }
+}
+# The reapprove hold writes questions_unreleased too.
+test_cf_reapprove_unreleased_writes_the_count() {
+  local d mp
+  d=$(mktemp -d)
+  _cf_facts "$d" CONTROL_OPEN_UNRELEASED=4
+  _setup
+  _scaffold_exec_done complex auto simple-fix "${_ws}/${_tid}--test/simple-fix.md"
+  write_ticket_manifest "$_tid" "INIT-1" "feature" '[]' >/dev/null
+  set_ticket_approval "$_tid" true policy >/dev/null
+  set_ticket_stage "$_tid" Ready >/dev/null
+  FLEET_CONTROL_FACTS_DIR="$d" _GC_FACTS_INIT=0 _gate_reapprove >/dev/null 2>&1 || true
+  mp=$(get_ticket_manifest_path "$_tid")
+  local n
+  n=$(jq -r '.questions_unreleased // "absent"' "$mp")
+  _teardown
+  rm -rf "$d"
+  [ "$n" = 4 ] || {
+    echo "questions_unreleased=$n"
+    return 1
+  }
+}
+# Implement: refused with CONTROL_QUESTIONS_UNRELEASED over a person's and
+# a recorded policy approval; read-only (no manifest write here).
+test_cf_implement_unreleased_refused() {
+  local d out rc=0
+  d=$(mktemp -d)
+  _cf_facts "$d" CONTROL_MODE=auto CONTROL_CLASS=complex CONTROL_APPROVAL=human CONTROL_OPEN_UNRELEASED=1
+  out=$(FLEET_CONTROL_FACTS_DIR="$d" _GC_FACTS_INIT=0 _implement_auth complex auto human Ready) || rc=$?
+  [ "$rc" -eq 1 ] && grep -qx 'IMPLEMENT_AUTH=none' <<<"$out" &&
+    grep -qF 'REASON=CONTROL_QUESTIONS_UNRELEASED — held: 1 open [needs-human] question(s) not yet released by a person' <<<"$out" || {
+    rm -rf "$d"
+    echo "human: rc=$rc out=$out"
+    return 1
+  }
+  _cf_facts "$d" CONTROL_MODE=auto CONTROL_CLASS=simple CONTROL_APPROVAL=policy CONTROL_OPEN_UNRELEASED=2
+  rc=0
+  out=$(FLEET_CONTROL_FACTS_DIR="$d" _GC_FACTS_INIT=0 _implement_auth simple auto policy Ready) || rc=$?
+  [ "$rc" -eq 1 ] && grep -q '^REASON=CONTROL_QUESTIONS_UNRELEASED' <<<"$out" || {
+    rm -rf "$d"
+    echo "policy: rc=$rc out=$out"
+    return 1
+  }
+  _cf_facts "$d" CONTROL_MODE=auto CONTROL_CLASS=complex CONTROL_APPROVAL=human CONTROL_OPEN_UNRELEASED=0
+  FLEET_CONTROL_FACTS_DIR="$d" _GC_FACTS_INIT=0 _implement_allowed complex auto human Ready
+  rc=$?
+  rm -rf "$d"
+  return $rc
+}
+# Task 4.4b. _cf_implement_version <equal|stale|missing|human>: a simple
+# auto ticket with a policy approval at Ready that fleetd recorded for the
+# plan's plan-v1 id (equal), another id (stale), with no helper to compute
+# the id (missing), or fleetd's approval `human` with another id (human: not
+# compared). Prints the output, then `rc=<n>` and the stderr lines.
+_cf_implement_version() {
+  local how="$1" d id out rc=0 err
+  d=$(mktemp -d)
+  (
+    _setup
+    _scaffold_exec_done simple auto simple-fix "${_ws}/${_tid}--test/simple-fix.md"
+    printf '# Plan\n- [ ] step one\n' >"${_ws}/${_tid}--test/simple-fix.md"
+    export REPOS_ROOT="$_ws"
+    write_ticket_manifest "$_tid" "INIT-1" "feature" '[]' >/dev/null
+    set_ticket_approval "$_tid" true policy >/dev/null
+    set_ticket_stage "$_tid" Ready >/dev/null
+    local fc
+    fc="$(cd "$LIB_DIR/../.." && pwd)/fleet-controller"
+    id=$(python3 "$fc/fleetd/terminal_decision.py" plan-id --ticket "$_tid" --repos-root "$_ws" | sed -n 's/^CONTENT_ID=//p')
+    [ -n "$id" ] || {
+      echo "no plan id"
+      exit 1
+    }
+    case "$how" in
+    equal | deep) _cf_facts "$d" CONTROL_MODE=auto CONTROL_CLASS=simple CONTROL_APPROVAL=policy "CONTROL_APPROVAL_CONTENT_ID=$id" ;;
+    stale | missing) _cf_facts "$d" CONTROL_MODE=auto CONTROL_CLASS=simple CONTROL_APPROVAL=policy "CONTROL_APPROVAL_CONTENT_ID=plan-v1:0000000000000000000000000000000000000000000000000000000000000000" ;;
+    human) _cf_facts "$d" CONTROL_MODE=auto CONTROL_CLASS=simple CONTROL_APPROVAL=human-observed "CONTROL_APPROVAL_CONTENT_ID=plan-v1:00000000" ;;
+    esac
+    if [ "$how" = deep ]; then
+      # The ticket folder below terminal_decision's depth-2 lookup under
+      # REPOS_ROOT, found by the gate from its working directory (S5 of the
+      # review of #1002): the gate passes the folder it resolved, so the id
+      # is still computed.
+      mkdir -p "$_ws/a/b/c"
+      mv "${_ws}/${_tid}--test" "$_ws/a/b/c/"
+      python3 "$fc/fleetd/terminal_decision.py" plan-id --ticket "$_tid" --repos-root "$_ws" >/dev/null 2>&1 &&
+        echo "fleetd's own lookup found it" >&2
+      cd "$_ws/a/b" || exit 1
+      # shellcheck disable=SC2317
+      resolve_ticket_dir() { echo "${_ws}/a/b/c/${1}--test"; }
+    fi
+    if [ "$how" = missing ]; then
+      plugin_root() { return 1; }
+    else
+      # shellcheck disable=SC2317
+      plugin_root() { printf '%s\n' "$fc"; }
+    fi
+    out=$(FLEET_CONTROL_FACTS_DIR="$d" _GC_FACTS_INIT=0 _gate_implement 2>"$d/err") || rc=$?
+    err=$(cat "$d/err")
+    printf '%s\nrc=%s\n%s\n' "$out" "$rc" "$err"
+    _teardown
+  )
+  rm -rf "$d"
+}
+test_cf_implement_policy_for_another_plan_version_refused() {
+  local out
+  out=$(_cf_implement_version stale)
+  grep -qx 'IMPLEMENT_AUTH=none' <<<"$out" && grep -qx 'rc=1' <<<"$out" &&
+    grep -q "^REASON=CONTROL_APPROVAL_STALE — fleetd's policy approval is for another version of the plan" <<<"$out" || {
+    echo "stale: $out"
+    return 1
+  }
+}
+test_cf_implement_policy_for_this_plan_version_passes() {
+  local out
+  out=$(_cf_implement_version equal)
+  grep -qx 'IMPLEMENT_AUTH=approved' <<<"$out" && grep -qx 'rc=0' <<<"$out" || {
+    echo "equal: $out"
+    return 1
+  }
+}
+test_cf_implement_folder_outside_fleetd_s_lookup_still_compared() {
+  local out
+  out=$(_cf_implement_version deep)
+  grep -qx 'IMPLEMENT_AUTH=approved' <<<"$out" && grep -qx 'rc=0' <<<"$out" &&
+    ! grep -q "fleetd's own lookup found it" <<<"$out" || {
+    echo "deep: $out"
+    return 1
+  }
+}
+test_cf_implement_no_helper_refuses_with_one_line() {
+  local out
+  out=$(_cf_implement_version missing)
+  grep -qx 'IMPLEMENT_AUTH=none' <<<"$out" && grep -qx 'rc=1' <<<"$out" &&
+    grep -q '^REASON=CONTROL_APPROVAL_STALE' <<<"$out" &&
+    [ "$(grep -c "gate-check: fleetd's plan id helper" <<<"$out")" = 1 ] || {
+    echo "missing: $out"
+    return 1
+  }
+}
+test_cf_implement_human_observed_not_compared() {
+  local out
+  out=$(_cf_implement_version human)
+  grep -qx 'IMPLEMENT_AUTH=approved' <<<"$out" && grep -qx 'rc=0' <<<"$out" &&
+    ! grep -q "plan id helper" <<<"$out" || {
+    echo "human-observed: $out"
+    return 1
+  }
+}
+# The gate script run as a process under `set -u` with the slice 4b names
+# unset: today's answers.
+test_cf_gate_unset_names_under_nounset() {
+  local d rc=0 out
+  d=$(mktemp -d)
+  out=$(cd "$d" && env -u FLEET_CONTROL_FACTS_DIR -u CONTROL_OPEN_UNRELEASED -u CONTROL_OPEN_KEYS REPOS_ROOT="$d" \
+    bash -u "$LIB_DIR/gate-check.sh" CFO-1 - - --mode implement 2>&1) || rc=$?
+  rm -rf "$d"
+  [ "$rc" -eq 1 ] && grep -qx 'IMPLEMENT_AUTH=none' <<<"$out" && ! grep -qi 'unbound' <<<"$out" || {
+    echo "rc=$rc out=$out"
+    return 1
+  }
+}
+
 # GitHub #820: ticket-pr-iterate's policy re-approval after a first
 # implementation is no exception: a ticket that needs a person is refused,
 # as the reapprove gate holds it; a simple auto ticket still goes on.
@@ -5558,6 +5813,18 @@ for fn in \
   test_cf_implement_human_unchanged \
   test_cf_class_only_tightens \
   test_cf_old_lib_says_one_line \
+  test_cf_entry_unreleased_holds_over_human_approval \
+  test_cf_entry_unreleased_holds_every_mode \
+  test_cf_entry_unreleased_zero_is_today \
+  test_cf_reapprove_unreleased_holds \
+  test_cf_reapprove_unreleased_writes_the_count \
+  test_cf_implement_unreleased_refused \
+  test_cf_implement_policy_for_another_plan_version_refused \
+  test_cf_implement_policy_for_this_plan_version_passes \
+  test_cf_implement_folder_outside_fleetd_s_lookup_still_compared \
+  test_cf_implement_no_helper_refuses_with_one_line \
+  test_cf_implement_human_observed_not_compared \
+  test_cf_gate_unset_names_under_nounset \
   test_implement_policy_rework_after_prior_implementation_refused \
   test_implement_open_question_and_unreadable_complexity_need_a_person \
   test_implement_agrees_with_entry_gate_on_policy_approvals \

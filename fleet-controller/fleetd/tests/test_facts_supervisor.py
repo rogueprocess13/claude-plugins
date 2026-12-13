@@ -152,6 +152,73 @@ class FlagOn(unittest.TestCase):
                 'facts-status', str(h.state_dir)).read_text())
             self.assertEqual(status['pid'], os.getpid())
 
+    def test_slice_4b_release_runs_at_boundaries_and_reaps_are_marked(self):
+        # The release step runs on the main thread before a step is
+        # dispatched (and so before any bash gate reads the facts file);
+        # every reap stores its ledger seq as a `reap-mark` note and hands
+        # the worker's pid as its process group.
+        complexity, script = ct.scenarios()['auto-simple']
+        with FactsHarness(complexity) as h:
+            calls, reaps = [], []
+            real_release, real_reaped = h.rec.release, h.rec.reaped
+
+            def release(tid=None):
+                calls.append(tid)
+                return real_release(tid)
+
+            def reaped(tid, position, generation, obs, pgid=None):
+                reaps.append(pgid)
+                return real_reaped(tid, position, generation, obs, pgid=pgid)
+
+            with mock.patch.object(h.rec, 'release', release), \
+                    mock.patch.object(h.rec, 'reaped', reaped):
+                _run(h, script)
+            self.assertIn(ct.TID, calls)
+            self.assertTrue(reaps)
+            self.assertTrue(all(isinstance(p, int) for p in reaps), reaps)
+            marks = [r for r in h.records() if r['kind'] == 'note'
+                     and r.get('topic') == 'reap-mark']
+            self.assertEqual(len(marks), len(reaps))
+            self.assertEqual(h.rec.health()['release_errors'], 0)
+
+    def test_an_aux_reap_moves_the_bracket(self):
+        # Review of #1002: an inspector or prescan worker brackets like a
+        # phase worker (reap-mark, process group), without facts.
+        complexity, script = ct.scenarios()['auto-simple']
+        with FactsHarness(complexity) as h:
+            _run(h, script[:3])
+            before = len([r for r in h.records() if r['kind'] == 'note'
+                          and r.get('topic') == 'reap-mark'])
+            h.sup._facts_bracket_open(ct.TID)
+            h.sup._facts_aux_reaped(ct.TID, {'pid': 990777,
+                                             'generation': 9, 'aux': {}})
+            h.drain()
+            marks = [r for r in h.records() if r['kind'] == 'note'
+                     and r.get('topic') == 'reap-mark']
+            self.assertEqual(len(marks), before + 1)
+            self.assertEqual(h.rec._pgid[ct.TID], 990777)
+
+    def test_a_killed_worker_closes_its_bracket(self):
+        # S2 of the review of #1002: a kill does the reap bookkeeping.
+        complexity, script = ct.scenarios()['auto-simple']
+        with FactsHarness(complexity) as h:
+            _run(h, script[:3])
+            before = len([r for r in h.records() if r['kind'] == 'note'
+                          and r.get('topic') == 'reap-mark'])
+            h.sup._facts_killed(ct.TID, {'pid': 990888, 'generation': 9,
+                                         'phase': 'implement', 'aux': None,
+                                         'log_file': '', 'step_id': 'STEP_4',
+                                         'log_line_offset': 0})
+            h.drain()
+            marks = [r for r in h.records() if r['kind'] == 'note'
+                     and r.get('topic') == 'reap-mark']
+            self.assertEqual(len(marks), before + 1)
+            self.assertEqual(h.rec._pgid[ct.TID], 990888)
+            # Flag off: nothing.
+            h.sup._facts, saved = None, h.sup._facts
+            h.sup._facts_killed(ct.TID, {'pid': 1, 'phase': 'x'})
+            h.sup._facts = saved
+
     def test_a_ledger_fault_never_stops_a_spawn(self):
         # D4: the ledger directory is a file; every spawn still happens.
         complexity, script = ct.scenarios()['auto-simple']
