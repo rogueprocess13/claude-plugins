@@ -1710,9 +1710,22 @@ def fact_ext_ok(ext):
 
 
 _ISO = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z\Z')
+_LINE_REPO = re.compile(r'[A-Za-z0-9._-]{1,100}/[A-Za-z0-9._-]{1,100}\Z')
+_LINE_CODE = re.compile(r'[A-Z][A-Z_]{0,39}\Z')
 _LINE_EXTRA = {'hold_id': lambda v: isinstance(v, str) and 0 < len(v) <= 128
                and '\n' not in v,
-               'generation': lambda v: _int_ok(v)}
+               'generation': lambda v: _int_ok(v),
+               # The pull request a give-up froze (slice 5 review round 4,
+               # R4-3): fleetd's own reading of the ticket log at the
+               # give-up, so a restart rebuilds the mark with it.
+               'pr_repo': lambda v: isinstance(v, str)
+               and bool(_LINE_REPO.match(v)),
+               'pr_number': lambda v: _int_ok(v) and v > 0,
+               # The merge answer's code a give-up carries (slice 5 review
+               # round 6, R6-6): a restart that finds the give-up untold
+               # sends its notice with it. Upper-case words only.
+               'code': lambda v: isinstance(v, str)
+               and bool(_LINE_CODE.match(v))}
 
 
 def line_ext_ok(ext):
@@ -3887,6 +3900,20 @@ class Recorder:
             floor = facts.floor_gen if facts is not None else None
             return floor if _int_ok(floor) else None
 
+    def spawn_positions(self, tid):
+        """The ticket's `phase-spawn` records in the ledger as read, as
+        `(position, generation)` sorted by generation; None when the ledger
+        is not read yet. A give-up mark ends only at a spawn of a new run
+        (slice 5 review round 4, R4-1)."""
+        with self._lock:
+            if not self._loaded_once:
+                return None
+            return sorted(
+                ((position, generation) for position, generation in
+                 self.index.spawns.get(tid, {})
+                 if isinstance(position, str) and _int_ok(generation)),
+                key=lambda item: (item[1], item[0]))
+
     def lines_since(self):
         """The ISO time from which fleetd records its lines: this start's
         (one `fleetd-lines-start` note per start). None until the ledger
@@ -4326,6 +4353,12 @@ class Recorder:
                         'pending file. Run `python3 -m fleetd.ledger verify '
                         f'--root {self.root}`, repair or move the ledger '
                         'aside and restart fleetd.')
+            if not self._loaded_once:
+                # D4 before the first read (slice 5 review, R3-2).
+                text += (' Until fleetd has read the ledger, merges and '
+                         'the merge-poll close of merged tickets follow '
+                         'today\'s rule, with no check of '
+                         'fleetd\'s pull-request set.')
             self._log(f'ledger fault {code}')
             try:
                 self._notify('fleetd-control-facts', text)

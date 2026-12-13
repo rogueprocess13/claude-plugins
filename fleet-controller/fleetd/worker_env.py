@@ -88,7 +88,8 @@ _NEVER_INHERITED = ('FLEET_PLAYWRIGHT_MCP_CONFIG',
                     # value would make a worker's finalize sweep judge
                     # against a stale control set.
                     'MERGE_POLL_CONTROL_FILE',
-                    'MERGE_POLL_CONTROL_PRS')
+                    'MERGE_POLL_CONTROL_PRS',
+                    'MERGE_POLL_CONTROL_GIVEN_UP')
 
 # ── The lists (allowlist mode) ──────────────────────────────────────────────
 

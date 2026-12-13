@@ -168,7 +168,8 @@ class Order(unittest.TestCase):
     def test_the_merge_poll_control_names_never_reach_a_worker(self):
         # control-recorded-facts slice 5 review (M4): fleetd sets them for
         # its own merge-poll helper only.
-        for name in ('MERGE_POLL_CONTROL_FILE', 'MERGE_POLL_CONTROL_PRS'):
+        for name in ('MERGE_POLL_CONTROL_FILE', 'MERGE_POLL_CONTROL_PRS',
+                     'MERGE_POLL_CONTROL_GIVEN_UP'):
             self.assertIn(name, worker_env._NEVER_INHERITED)
             self.assertNotIn(name, worker_env.listed_names())
             for mode in (worker_env.MODE_INHERIT,

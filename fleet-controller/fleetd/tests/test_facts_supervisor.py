@@ -540,7 +540,8 @@ class InheritedMergePollNames(unittest.TestCase):
     a stale control set. fleetd's own merge-poll helper still gets the
     values it builds (`_merge_poll_control_env`)."""
 
-    NAMES = ('MERGE_POLL_CONTROL_FILE', 'MERGE_POLL_CONTROL_PRS')
+    NAMES = ('MERGE_POLL_CONTROL_FILE', 'MERGE_POLL_CONTROL_PRS',
+             'MERGE_POLL_CONTROL_GIVEN_UP')
 
     def test_both_flag_states_drop_the_names(self):
         from fleetd import helper
@@ -563,6 +564,8 @@ class InheritedMergePollNames(unittest.TestCase):
                         h.state_dir / 'runs.jsonl')
                     self.assertEqual(sorted(built), sorted(self.NAMES))
                     self.assertEqual(built['MERGE_POLL_CONTROL_PRS'], '')
+                    self.assertEqual(
+                        built['MERGE_POLL_CONTROL_GIVEN_UP'], '')
 
 
 if __name__ == '__main__':
