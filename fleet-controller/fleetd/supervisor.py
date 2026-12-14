@@ -4835,6 +4835,10 @@ class Supervisor:
         # {'generation', 'code', 'kind'}. In memory only: a restart before
         # the next pass loses the notice, never the line or the mark.
         self._merge_given_up_notices = {}
+        # Directive hold notices not sent yet (review M1 of #1015):
+        # [(thread, text, tell, tries)], tried again at the next passes.
+        # In memory only: a restart tells the hold again (no told note).
+        self._facts_notice_retry = []
         self._facts_gate_retry = {}
         self._facts_switch = None
         self._facts_repos = {}
@@ -6904,12 +6908,39 @@ class Supervisor:
     def control_facts_notices(self):
         """Post the recorder's ticket notices (a rule mismatch). Called
         once per cycle from the main loop, outside the supervisor lock:
-        each is a Slack subprocess. Flag off: nothing. Never raises."""
+        each is a Slack subprocess. Flag off: nothing. Never raises.
+
+        A directive hold's start or "still held" notice carries a tell mark
+        (review M1 of #1015, as the merge give-up notice, R7-1): only when
+        `_notify_control` returns True (the notifier started;
+        `fleet_slack_post`'s exit is not checked) does the recorder write
+        its `directive-hold-told` note (`directive_told`). Not sent: tried
+        again at the next passes, at most MERGE_NOTICE_TRIES times while
+        the hold waits; then one stderr line and no told note, so a restart
+        tells the hold again."""
         if self._facts is None:
             return
         try:
-            for tid, text in self._facts.take_notices():
-                self._notify_control(tid, text)
+            retry = self._facts_notice_retry
+            self._facts_notice_retry = []
+            due = [r for r in retry
+                   if self._facts.directive_tell_due(*r[2])]
+            due += [(tid, text, tell, 0) for tid, text, tell
+                    in self._facts.take_notices_told()]
+            for tid, text, tell, tries in due:
+                sent = self._notify_control(tid, text)
+                if tell is None:
+                    continue
+                if sent:
+                    self._facts.directive_told(*tell)
+                    continue
+                tries += 1
+                if tries < MERGE_NOTICE_TRIES:
+                    self._facts_notice_retry.append((tid, text, tell, tries))
+                else:
+                    print(f"fleetd[{os.getpid()}]: epic {tell[0]} directive "
+                          f"hold notice not sent after {tries} tries; it is "
+                          f"sent after a restart", file=sys.stderr)
         except Exception:  # noqa: BLE001
             pass
 

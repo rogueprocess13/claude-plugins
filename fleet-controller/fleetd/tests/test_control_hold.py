@@ -484,6 +484,35 @@ class Person(_Base):
         self.assertTrue(self.holds.release(TID, ch.DIRECTIVE_CHANGED))
         self.assertFalse(self.holds.is_held(TID))
 
+    def test_fu_s1_a_timed_key_after_the_kept_pause_ended_starts_anew(self):
+        # Follow-up FU-S1 (the reviewer's probe, run A): a long person
+        # pause, timed K1, then after K1's pause would have ended (> 2P) a
+        # timed K2. K2 starts a fresh kept pause, not a restart of K1's
+        # (whose PAUSE_BOUND, counted from K1, has passed), so the release
+        # holds the ticket until K2 + P; a load agrees.
+        self.holds.record(TID, ch.DIRECTIVE_CHANGED, self.ev())
+        self.clock = T0 + 10
+        self.holds.record(TID, ch.MODE_LOOSENED, ('auto',))
+        self.clock = T0 + 10 + ch.PAUSE_BOUND * 300 + 600
+        k2 = self.clock
+        self.assertEqual(self.holds.run_pass()['released'], [])
+        out = self.holds.record(TID, ch.GATE_LINE_FORGED, self.gate(1))
+        self.assertTrue(out['paused'])
+        self.clock = k2 + 10
+        self.assertTrue(self.holds.release(TID, ch.DIRECTIVE_CHANGED))
+        self.assertTrue(self.holds.is_held(TID))
+        self.assertEqual(self.holds.pause_code(TID), ch.GATE_LINE_FORGED)
+        self.assertEqual(self.holds.pause_end(TID), k2 + 300)
+        self.assertEqual(self.holds._tickets[TID]['pause']['since'], k2)
+        self.holds.save()
+        loaded = self.make()
+        self.assertTrue(loaded.is_held(TID))
+        self.assertEqual(loaded.pause_end(TID), k2 + 300)
+        self.clock = k2 + 299
+        self.assertEqual(loaded.run_pass()['released'], [])
+        self.clock = k2 + 300
+        self.assertEqual(loaded.run_pass()['released'], [TID])
+
     def test_n2_the_ticket_id_rule_is_the_recorders(self):
         from fleetd import facts
         for tid in ('WIL-7', 'A.1', 'a_b-c.d', 'X' * 64, 'X' * 65, '.A',

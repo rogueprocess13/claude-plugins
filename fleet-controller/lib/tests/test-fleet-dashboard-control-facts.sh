@@ -158,6 +158,16 @@ case "$out" in
 *) fail "directive: a foreign epic is not printed; mixed codes" "$out" ;;
 esac
 
+# Follow-up FU-N2: a dotted ticket id is shown (the recorder's rule); one
+# that starts with a dot is not.
+printf '{"pid": %s, "state": "ok", "control_holds": [{"tid": "A.1", "code": "DIRECTIVE_CHANGED", "remaining_secs": null, "epic": "EP.4"}, {"tid": ".A", "code": "PR_UNKNOWN", "remaining_secs": 3}], "control_holds_total": 2}\n' "$$" >"$F"
+out=$(hold)
+case "$out" in
+*"(PR_UNKNOWN"*) fail "directive: a dotted id is shown, a leading dot is not" "$out" ;;
+"2 ticket(s) paused by a control hold: A.1 (DIRECTIVE_CHANGED, waits for a person: fleet-directive-confirm.sh EP.4) and 1 more."*) pass "directive: a dotted id is shown, a leading dot is not" ;;
+*) fail "directive: a dotted id is shown, a leading dot is not" "$out" ;;
+esac
+
 printf '{"pid": 999999999, "state": "ok", "control_holds": [{"tid": "TST-1", "code": "DIRECTIVE_CHANGED", "remaining_secs": null, "epic": "EP-4"}]}\n' >"$F"
 expect "directive: a fleetd that no longer runs: nothing" "" "$(hold)"
 

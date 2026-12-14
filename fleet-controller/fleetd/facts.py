@@ -92,6 +92,10 @@ TOPIC_DIRECTIVE_EFFECTIVE = 'directive-effective'
 TOPIC_DIRECTIVE_HOLD = 'directive-hold'
 TOPIC_DIRECTIVE_MALFORMED = 'directive-malformed'
 TOPIC_DIRECTIVE_PARENT = 'directive-parent-changed'
+# Slice 6b review of the follow-up (FU-N1): the start or "still held"
+# notice of an epic's hold episode was queued, so a restart does not send
+# it again.
+TOPIC_DIRECTIVE_HOLD_TOLD = 'directive-hold-told'
 # Slice 4b (design D3 "Release", D3a): a person's release of question keys,
 # a person's rejection that resets the class, the ledger seq fleetd stored at
 # a reap, and an approval made while a worker of the ticket ran.
@@ -123,7 +127,8 @@ NOTE_TOPICS = (TOPIC, TOPIC_TERMINAL, TOPIC_RULE_MISMATCH,
                TOPIC_LOG_REWRITTEN, TOPIC_UNWATCHED_LINES,
                TOPIC_CLASS_LOOSEN_SEEN, TOPIC_DIRECTIVE,
                TOPIC_DIRECTIVE_EFFECTIVE, TOPIC_DIRECTIVE_HOLD,
-               TOPIC_DIRECTIVE_MALFORMED, TOPIC_DIRECTIVE_PARENT)
+               TOPIC_DIRECTIVE_MALFORMED, TOPIC_DIRECTIVE_PARENT,
+               TOPIC_DIRECTIVE_HOLD_TOLD)
 # The timed codes of `control_hold.CODES`, that is `CODES` minus
 # `PERSON_CODES` (a test holds the two equal; this module does not import
 # control_hold). `DIRECTIVE_CHANGED` (slice 6b) is a person code and no
@@ -1212,6 +1217,31 @@ def directive_hold_ext_ok(ext):
             and ext['count'] >= len(ext['tickets']))
 
 
+# `_parent_changed`'s `running` for a ticket that is not active but whose
+# run has not ended (review of follow-up FU-N3).
+RUN_UNFINISHED = 'unfinished'
+
+
+def _precheck_running(facts):
+    """`_parent_changed`'s `running` for a precheck's fetch: False when the
+    ticket has no unfinished run (no facts, or its epoch's `done` is
+    recorded), else RUN_UNFINISHED (a held ticket, say)."""
+    if facts is None or facts.terminal_gen is not None:
+        return False
+    return RUN_UNFINISHED
+
+
+def directive_hold_told_ext_ok(ext):
+    """A `directive-hold-told` note (slice 6b follow-up review, FU-N1):
+    the start or "still held" notice of the epic's change episode was
+    queued. A restart that finds it sends no "still held" notice."""
+    return (isinstance(ext, dict)
+            and _ext_keys_ok(ext, ('epic', 'episode'))
+            and isinstance(ext['epic'], str)
+            and _TICKET.match(ext['epic']) is not None
+            and _int_ok(ext['episode']))
+
+
 def directive_malformed_ext_ok(ext):
     """A `directive-malformed` note (slice 6b, owner decision 2): the
     epic's directive did not read after a good one; the last good fields
@@ -1292,6 +1322,8 @@ def new_directive_entry(record, seq=None):
                    `effective` (a change episode, opened by the note at
                    `episode_seq`), else None
         held       the episodes with a `directive-hold` note (last few)
+        told       the episodes with a `directive-hold-told` note (last
+                   few): their start or "still held" notice was queued
         malformed  the `fetch_hash` of the last `directive-malformed` note
         seen_seq   the seq of the epic's last directive note
     """
@@ -1299,7 +1331,7 @@ def new_directive_entry(record, seq=None):
             'latest_seq': seq if _int_ok(seq) else None,
             'effective': None, 'how': None, 'confirmed': False,
             'manifest_unread': False,
-            'pending': None, 'held': [], 'malformed': None,
+            'pending': None, 'held': [], 'told': [], 'malformed': None,
             'seen_seq': seq if _int_ok(seq) else -1}
 
 
@@ -1376,8 +1408,8 @@ def directive_apply(entries, topic, ext, seq=None, limit=None, tombs=None):
       with no first record (review 6A-1).
     - `directive-effective`: the effective record; `confirmed` for `how:
       confirmed`.
-    - `directive-hold`, `directive-malformed`: remembered for one note
-      per episode and per fetched version.
+    - `directive-hold`, `directive-hold-told`, `directive-malformed`:
+      remembered for one note per episode and per fetched version.
     Each recomputes `pending`. `limit`: DIRECTIVE_EPICS_LIMIT when None.
 
     Review of 6b-B1: an epic dropped from `entries` whose tombstone is in
@@ -1455,6 +1487,15 @@ def directive_apply(entries, topic, ext, seq=None, limit=None, tombs=None):
             return 'ignored'
         if ext['episode'] not in entry['held']:
             entry['held'] = (entry['held']
+                             + [ext['episode']])[-DIRECTIVE_HELD_KEPT:]
+        return 'applied'
+    elif topic == TOPIC_DIRECTIVE_HOLD_TOLD:
+        # The rebuild relies on the hold note preceding this one in the
+        # ledger: `directive_held` reads `told` only for an episode `held`.
+        if entry is None:
+            return 'ignored'
+        if ext['episode'] not in entry['told']:
+            entry['told'] = (entry['told']
                              + [ext['episode']])[-DIRECTIVE_HELD_KEPT:]
         return 'applied'
     elif topic == TOPIC_DIRECTIVE_MALFORMED:
@@ -2202,12 +2243,14 @@ NOTE_CHECKS = {
     # them as jobs of its own (`Recorder.note` needs `ext.ticket`).
     TOPIC_DIRECTIVE_EFFECTIVE: directive_effective_ext_ok,
     TOPIC_DIRECTIVE_HOLD: directive_hold_ext_ok,
+    TOPIC_DIRECTIVE_HOLD_TOLD: directive_hold_told_ext_ok,
     TOPIC_DIRECTIVE_MALFORMED: directive_malformed_ext_ok,
     TOPIC_DIRECTIVE_PARENT: directive_parent_ext_ok,
 }
 # The directive topics `directive_apply` rebuilds from.
 DIRECTIVE_TOPICS = (TOPIC_DIRECTIVE, TOPIC_DIRECTIVE_EFFECTIVE,
-                    TOPIC_DIRECTIVE_HOLD, TOPIC_DIRECTIVE_MALFORMED)
+                    TOPIC_DIRECTIVE_HOLD, TOPIC_DIRECTIVE_MALFORMED,
+                    TOPIC_DIRECTIVE_HOLD_TOLD)
 
 
 def person_decision(record):
@@ -3485,9 +3528,18 @@ class Recorder:
             return True
 
     def take_notices(self):
-        """The ticket notices waiting, for the main thread to post."""
+        """The ticket notices waiting, for the main thread to post, as
+        `(thread, text)` pairs (a directive hold's tell mark dropped)."""
+        return [(n[0], n[1]) for n in self.take_notices_told()]
+
+    def take_notices_told(self):
+        """The ticket notices waiting, as `(thread, text, tell)`: `tell` is
+        `(epic, episode, sha)` for a directive hold's start or "still held"
+        notice, whose `directive-hold-told` note is written only once the
+        main thread sent it (`directive_told`), else None."""
         with self._lock:
-            out = list(self._notices)
+            out = [(n[0], n[1], n[2] if len(n) > 2 else None)
+                   for n in self._notices]
             self._notices.clear()
         return out
 
@@ -5992,7 +6044,8 @@ class Recorder:
                     if link_epic is not None:
                         self._parent_changed(tid, facts, '', gen, jobs, now)
                 elif pfacts is not None:
-                    self._parent_changed(tid, pfacts, '', gen, jobs, now)
+                    self._parent_changed(tid, pfacts, '', gen, jobs, now,
+                                         running=_precheck_running(pfacts))
             elif link_epic is not None and link_epic != fetched_epic:
                 # Re-parented (review 6A-1): the epoch's link stands and the
                 # new epic gets no record from this ticket's fetch.
@@ -6295,9 +6348,11 @@ class Recorder:
         if facts.directive.get('epic') == found:
             self._parent_back_locked(tid, facts, gen, jobs)
         else:
-            self._parent_changed(tid, facts, found, gen, jobs, now)
+            self._parent_changed(tid, facts, found, gen, jobs, now,
+                                 running=_precheck_running(facts))
 
-    def _parent_changed(self, tid, facts, found, gen, jobs, now):
+    def _parent_changed(self, tid, facts, found, gen, jobs, now,
+                        running=True):
         """A fetch that names another parent than the ticket's link, or
         none (`found` ''), lock held. Slice 6b-B1 (decision 3.10): the
         ticket keeps its old epic's link and values, and no hold starts.
@@ -6308,7 +6363,15 @@ class Recorder:
         once per ticket and epoch. The notes are bounded by the fetches
         (one per ticket per FLEET_DIRECTIVE_CHECK_SECS, plus a forced one
         at an epoch's first dispatch), and each needs a tracker change;
-        no cap, since a dropped note would make the rebuild looser."""
+        no cap, since a dropped note would make the rebuild looser.
+        `running` (follow-up FU-N3 and its review): True for an active
+        ticket. A precheck's fetch (the ticket is not active) passes
+        `_precheck_running`: RUN_UNFINISHED for a ticket whose run has not
+        ended (held, say), whose notice says fleetd keeps the old epic's
+        values for that run and a new run is judged by the parent the
+        tracker names then; False for a ticket with no unfinished run,
+        whose notice says the directive is fetched again when a run starts
+        (D8)."""
         self.counts['directive_parent_changed'] += 1
         from_epic = facts.directive.get('epic')
         if facts.directive_parent != found:
@@ -6323,11 +6386,21 @@ class Recorder:
         if move not in self.index.directive_moves:
             self.index.directive_moves.add(move)
             where = f'epic {found}' if found else 'no parent'
-            self._directive_notice_locked(from_epic, (
-                f'{tid}: its parent is now {where} (it was epic '
-                f'{from_epic}). fleetd keeps epic {from_epic}\'s directive '
-                f'values for {tid} and holds nothing for the move.'), now,
-                thread=tid)
+            head = f'{tid}: its parent is now {where} (it was epic ' \
+                f'{from_epic}). '
+            if running == RUN_UNFINISHED:
+                text = (f'{head}fleetd keeps epic {from_epic}\'s directive '
+                        f'values for the unfinished run of {tid} and holds '
+                        f'nothing for the move. A new run of {tid} is '
+                        f'judged by the parent the tracker names then.')
+            elif running:
+                text = (f'{head}fleetd keeps epic {from_epic}\'s directive '
+                        f'values for {tid} and holds nothing for the move.')
+            else:
+                text = (f'{head}{tid} has no run now: fleetd records the '
+                        f'move and holds nothing for it. When a run of '
+                        f'{tid} starts, fleetd fetches its directive again.')
+            self._directive_notice_locked(from_epic, text, now, thread=tid)
         key = (tid, facts.epoch)
         if key in self._directive_told:
             return
@@ -6337,10 +6410,22 @@ class Recorder:
                   f"recorded epic {from_epic}; recorded the move only (the "
                   'ticket keeps its epic)')
 
-    def _directive_notice_locked(self, epic, text, now, thread=None):
+    def _directive_told_locked(self, epic, episode, entry, jobs):
+        """One `directive-hold-told` note per epic and episode (lock
+        held), once the hold note is in memory and the episode's seq is
+        known (review of the follow-up, FU-N1)."""
+        if (_int_ok(episode) and episode in entry['held']
+                and episode not in entry.get('told', ())):
+            self._directive_note_locked('', TOPIC_DIRECTIVE_HOLD_TOLD, {
+                'epic': epic, 'episode': episode}, jobs)
+
+    def _directive_notice_locked(self, epic, text, now, thread=None,
+                                 tell=None):
         """One directive notice (lock held), at most
         DIRECTIVE_NOTICES_PER_HOUR per epic in an hour across episodes;
-        more are counted (`directive_notices_over`). True when queued."""
+        more are counted (`directive_notices_over`). True when queued.
+        `tell` (`(epic, episode, sha)`) rides with a hold's start or "still
+        held" notice to the main thread (`take_notices_told`)."""
         times = self._directive_notice_times.setdefault(
             epic, collections.deque())
         while times and times[0] <= now - 3600:
@@ -6349,9 +6434,62 @@ class Recorder:
             self.counts['directive_notices_over'] += 1
             return False
         times.append(now)
-        self._notices.append((thread or epic, text))
+        if tell is None:
+            self._notices.append((thread or epic, text))
+        else:
+            self._notices.append((thread or epic, text, tell))
         self.counts['directive_notices'] += 1
         return True
+
+    def _directive_tell_state_locked(self, epic, episode, sha):
+        """The epic's notice state when it is still the one a tell mark
+        names (same change, same or not yet known episode), else None."""
+        state = self._directive_notice_state.get(epic)
+        if state is None or state.get('sha') != sha:
+            return None
+        if _int_ok(episode) and state.get('episode') != episode:
+            return None
+        return state
+
+    def directive_tell_due(self, epic, episode, sha):
+        """True while the hold a tell mark names still waits (a retry of
+        its notice is still worth sending). Never raises."""
+        try:
+            with self._lock:
+                entry = self.index.directive_entry(epic)
+                pending = entry['pending'] if entry is not None else None
+                return (pending is not None
+                        and pending['record']['sha256'] == sha
+                        and self._directive_tell_state_locked(
+                            epic, episode, sha) is not None)
+        except Exception:  # noqa: BLE001
+            return False
+
+    def directive_told(self, epic, episode, sha):
+        """The main thread sent a hold's start or "still held" notice
+        (review M1 of #1015: `_notify_control` returned True, which means
+        the notifier started, not that Slack took it). Marks it sent and
+        queues the `directive-hold-told` note once the episode's seq is
+        known; a notice queued before the seq was known is recorded by
+        `directive_held` when it is. Never raises."""
+        try:
+            jobs = []
+            with self._lock:
+                state = self._directive_tell_state_locked(epic, episode, sha)
+                if state is None:
+                    return
+                state['sent'] = True
+                entry = self.index.directive_entry(epic)
+                if entry is not None:
+                    self._directive_told_locked(
+                        epic, state.get('episode'), entry, jobs)
+            for job in jobs:
+                self._queue_job(job)
+            if jobs:
+                self._wake.set()
+        except Exception as exc:  # noqa: BLE001
+            self._log(f'directive told note failed ({type(exc).__name__}: '
+                      f'{exc})')
 
     def _directive_seq(self, ext, seq):
         """An `epic-directive` note was appended at `seq`: the in-memory
@@ -6745,7 +6883,14 @@ class Recorder:
         3.6): one when the hold starts, a reminder every
         DIRECTIVE_REMIND_SECS, at most DIRECTIVE_REMINDERS. An episode
         whose hold note is in the ledger already (told before a restart)
-        gets no second start notice. Never raises."""
+        gets one "still held" notice instead of a start notice (follow-up
+        FU-N1: the start notice may have waited for the budget when fleetd
+        stopped). Once the start or "still held" notice is sent (the main
+        thread's `_notify_control` returned True, `directive_told`), a
+        `directive-hold-told` note records it; a restart that finds that
+        note sends neither (review of the follow-up: a crash loop sent one
+        per restart). A notice not sent, or a crash between the send and
+        the note's append, is told again after a restart. Never raises."""
         try:
             now = self._clock()
             jobs = []
@@ -6760,6 +6905,8 @@ class Recorder:
                     sha = pending['record']['sha256']
                     told_before = _int_ok(episode) and (
                         episode in entry['held'])
+                    noticed = told_before and episode in entry.get(
+                        'told', ())
                     if _int_ok(episode) and not told_before:
                         self._directive_note_locked('', TOPIC_DIRECTIVE_HOLD, {
                             'epic': epic, 'episode': episode, 'to': sha,
@@ -6771,10 +6918,22 @@ class Recorder:
                         or state['episode'] is None)
                     if same:
                         state['episode'] = episode
-                    elif told_before:
+                    elif noticed:
+                        # Review of the follow-up (FU-N1): the start or
+                        # "still held" notice of this episode went out
+                        # before a restart: none again; reminders count
+                        # from now.
                         self._directive_notice_state[epic] = {
                             'sha': sha, 'episode': episode, 'count': 0,
                             'last': now, 'started': True}
+                    elif told_before:
+                        # Follow-up FU-N1: the hold note is in the ledger,
+                        # but whether its start notice went out (or still
+                        # waited for the hourly budget) is not: this
+                        # process says once that the epic is still held.
+                        self._directive_notice_state[epic] = {
+                            'sha': sha, 'episode': episode, 'count': 0,
+                            'last': now, 'started': False, 'still': True}
                     else:
                         self._directive_notice_state[epic] = {
                             'sha': sha, 'episode': episode, 'count': 0,
@@ -6787,13 +6946,23 @@ class Recorder:
                         # moves) is not marked sent: each later pass tries
                         # again until the budget allows, within the hour.
                         # The hold note above does not count as told.
+                        text = _directive_hold_text(
+                            epic, entry['effective'], pending['record'],
+                            tids)
+                        if state.get('still'):
+                            text = 'Still held after a fleetd restart: ' + text
+                        # Review M1 of #1015: the told note waits for the
+                        # send (`directive_told`), never for the queue.
                         if self._directive_notice_locked(
-                                epic, _directive_hold_text(
-                                    epic, entry['effective'],
-                                    pending['record'], tids), now):
+                                epic, text, now, tell=(epic, episode, sha)):
                             state['started'] = True
                             state['last'] = now
                         continue
+                    # A start notice sent before the episode's seq was
+                    # known is recorded once the seq is.
+                    if state.get('sent'):
+                        self._directive_told_locked(epic, episode, entry,
+                                                    jobs)
                     if (now - state['last'] >= DIRECTIVE_REMIND_SECS
                             and state['count'] < DIRECTIVE_REMINDERS):
                         state['count'] += 1
