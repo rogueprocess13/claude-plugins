@@ -262,7 +262,8 @@ class NoteShapes(unittest.TestCase):
                       'unwatched-lines', 'class-loosen-seen',
                       # slice 6b
                       'directive-effective', 'directive-hold',
-                      'directive-malformed', 'directive-parent-changed'):
+                      'directive-malformed', 'directive-parent-changed',
+                      'directive-hold-told'):
             self.assertIn(topic, fm.NOTE_TOPICS)
             self.assertIn(topic, fm.NOTE_CHECKS)
 
