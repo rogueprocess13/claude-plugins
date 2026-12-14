@@ -53,7 +53,8 @@ uat_policy_guard() {
   # Control facts (control-recorded-facts 6b-D): fleetd's verified directive
   # applies to $UAT_POLICY too. Off or not verified: unchanged.
   if declare -f branch_cf_uat_policy >/dev/null 2>&1; then
-    policy=$(branch_cf_uat_policy "$tid" "$policy" 2>/dev/null) || policy="per-ticket"
+    # branch_cf_uat_policy always returns 0 and prints a policy.
+    policy=$(branch_cf_uat_policy "$tid" "$policy" 2>/dev/null)
   fi
 
   [ "$policy" = "epic" ] || return 0

@@ -253,7 +253,8 @@ class FirstSight(unittest.TestCase):
         self.assertIsNone(entry['pending'])
         self.assertEqual(led.values(), {
             'state': f.DIRECTIVE_UNVERIFIED, 'merge_policy': '',
-            'uat_policy': '', 'integration': '', 'confirmed': False})
+            'uat_policy': '', 'integration': '', 'confirmed': False,
+            'epic': ''})
         # 6b's first good fetch compares it with the manifest (B1 writes a
         # compared first sight and the manifest note): held.
         opened = led.seen(_rec(False), compared=f.KIND_LOOSEN)
@@ -577,7 +578,7 @@ class FactsFile(unittest.TestCase):
         self.assertEqual(led.values(), {
             'state': f.DIRECTIVE_VERIFIED, 'merge_policy': '',
             'uat_policy': 'per-ticket', 'integration': '',
-            'confirmed': False})
+            'confirmed': False, 'epic': EPIC})
 
     def test_a_link_to_an_epic_not_in_memory_is_unverified(self):
         # Decision 3.12: an epic dropped or past the limit runs with
@@ -2292,3 +2293,186 @@ class EndToEnd(unittest.TestCase):
             h.drain()
             self.assertEqual(calls, [ct.TID, ct.TID, ct.TID])
             self.assertFalse(h.sup._control_holds.is_held(ct.TID))
+
+
+# ════════════════════════════════════════════════════════════════════════
+# Review of 6b-D (review-6b.md): D-S2, a first sight compared with no
+# readable epic manifest is never `verified` before a confirm; D-S3, a
+# tightening keeps a person's confirm.
+# ════════════════════════════════════════════════════════════════════════
+
+class ReviewD(unittest.TestCase):
+    """The index rule (`directive_apply`), live and rebuilt alike."""
+
+    def setUp(self):
+        self.records = []
+        self.index = f.FactsIndex()
+
+    def note(self, topic, ext):
+        record = {'kind': 'note', 'topic': topic, 'ext': ext,
+                  'seq': len(self.records) + 1}
+        self.records.append(record)
+        self.index.add(record)
+        return record['seq']
+
+    def values(self):
+        facts = self.index.ticket(TID)
+        facts.directive = {'epic': EPIC}
+        return self.index.directive_values(facts)
+
+    def rebuilt(self):
+        index = f.FactsIndex()
+        for record in self.records:
+            index.add(record)
+        facts = index.ticket(TID)
+        facts.directive = {'epic': EPIC}
+        return (index.directive_values(facts),
+                f.directive_entry_from_records(self.records, EPIC))
+
+    def confirm(self, first, loose):
+        opened = self.note(f.TOPIC_DIRECTIVE, _seen(
+            loose, source=f.DIRECTIVE_CHANGED, previous=first['sha256']))
+        self.note(f.TOPIC_DIRECTIVE_EFFECTIVE, _effective(
+            loose, f.HOW_CONFIRMED, episode=opened, decision_seq=opened + 1))
+
+    def test_ds3_a_tightening_keeps_a_confirmed_uat_epic(self):
+        oacd = 'on-all-children-done'
+        first = _rec(merge=oacd, uat='per-ticket')
+        self.note(f.TOPIC_DIRECTIVE, _seen(first, compared=f.KIND_SAME))
+        loose = _rec(merge=oacd, uat='epic')
+        self.confirm(first, loose)
+        self.assertTrue(self.values()['confirmed'])
+        tight = _rec(merge='manual', uat='epic')
+        self.note(f.TOPIC_DIRECTIVE, _seen(
+            tight, source=f.DIRECTIVE_CHANGED, previous=loose['sha256']))
+        self.note(f.TOPIC_DIRECTIVE_EFFECTIVE, _effective(
+            tight, f.HOW_TIGHTENED, previous=loose['sha256']))
+        want = {'state': f.DIRECTIVE_VERIFIED, 'merge_policy': 'manual',
+                'uat_policy': 'epic', 'integration': 'epic/e-1',
+                'confirmed': True, 'epic': EPIC}
+        self.assertEqual(self.values(), want)
+        values, entry = self.rebuilt()
+        self.assertEqual(values, want)
+        self.assertTrue(entry['confirmed'])
+        self.assertEqual(entry['how'], f.HOW_TIGHTENED)
+
+    def test_ds3_a_looser_tightened_note_is_not_confirmed(self):
+        # A `tightened` note whose record is looser than the confirmed one
+        # (never written by fleetd) does not carry the confirm over.
+        first = _rec(merge='manual', uat='per-ticket')
+        self.note(f.TOPIC_DIRECTIVE, _seen(first, compared=f.KIND_SAME))
+        loose = _rec(merge='on-all-children-done', uat='per-ticket')
+        self.confirm(first, loose)
+        self.assertTrue(self.values()['confirmed'])
+        looser = _rec(merge='on-all-children-done', uat='epic')
+        self.note(f.TOPIC_DIRECTIVE_EFFECTIVE, _effective(
+            looser, f.HOW_TIGHTENED, previous=loose['sha256']))
+        self.assertFalse(self.values()['confirmed'])
+        self.assertFalse(self.rebuilt()[0]['confirmed'])
+
+    def test_ds3_an_unconfirmed_tightening_stays_unconfirmed(self):
+        first = _rec(merge='on-all-children-done', uat='epic')
+        self.note(f.TOPIC_DIRECTIVE, _seen(first, compared=f.KIND_SAME))
+        tight = _rec(merge='manual', uat='epic')
+        self.note(f.TOPIC_DIRECTIVE_EFFECTIVE, _effective(
+            tight, f.HOW_TIGHTENED, previous=first['sha256']))
+        self.assertFalse(self.values()['confirmed'])
+
+    def test_ds2_no_manifest_read_is_unverified_until_a_confirm(self):
+        for status in f.MANIFEST_NOT_READ:
+            for kind in (f.KIND_SAME, f.KIND_TIGHTEN, f.KIND_LOOSEN):
+                with self.subTest(status=status, kind=kind):
+                    self.setUp()
+                    first = _rec(merge='on-all-children-done')
+                    ext = _seen(first, compared=kind)
+                    ext['manifest'] = status
+                    self.assertTrue(f.directive_ext_ok(ext))
+                    self.note(f.TOPIC_DIRECTIVE, ext)
+                    if kind == f.KIND_LOOSEN:
+                        self.note(f.TOPIC_DIRECTIVE_EFFECTIVE, _effective(
+                            f.absent_directive(), f.HOW_MANIFEST))
+                    want = {'state': f.DIRECTIVE_UNVERIFIED,
+                            'merge_policy': '', 'uat_policy': '',
+                            'integration': '', 'confirmed': False,
+                            'epic': ''}
+                    self.assertEqual(self.values(), want)
+                    self.assertEqual(self.rebuilt()[0], want)
+                    if kind == f.KIND_LOOSEN:
+                        continue
+                    # A tightening keeps it unverified.
+                    tight = _rec(merge='manual', uat='per-ticket')
+                    self.note(f.TOPIC_DIRECTIVE_EFFECTIVE, _effective(
+                        tight, f.HOW_TIGHTENED, previous=first['sha256']))
+                    self.assertEqual(self.values(), want)
+                    self.assertEqual(self.rebuilt()[0], want)
+        # A person's confirm makes it verified.
+        self.setUp()
+        absent = f.absent_directive()
+        ext = _seen(_rec(), compared=f.KIND_LOOSEN)
+        ext['manifest'] = f.MANIFEST_MISSING
+        self.note(f.TOPIC_DIRECTIVE, ext)
+        self.note(f.TOPIC_DIRECTIVE_EFFECTIVE, _effective(
+            absent, f.HOW_MANIFEST))
+        self.confirm(absent, _rec(merge='on-all-children-done'))
+        got = self.values()
+        self.assertEqual((got['state'], got['merge_policy'], got['confirmed']),
+                         (f.DIRECTIVE_VERIFIED, 'on-all-children-done', True))
+        self.assertEqual(self.rebuilt()[0], got)
+
+    def test_ds2_the_manifest_key_is_checked(self):
+        ext = _seen(_rec(), compared=f.KIND_SAME)
+        for bad in ('ok', 'gone', None, 3):
+            with self.subTest(bad=bad):
+                self.assertFalse(f.directive_ext_ok(dict(ext, manifest=bad)))
+        # Only with `compared`.
+        no_compare = _seen(_rec())
+        self.assertFalse(f.directive_ext_ok(
+            dict(no_compare, manifest=f.MANIFEST_MISSING)))
+
+
+class ReviewDRecorder(_B1):
+    """D-S2 through the recorder: the first sight says why no manifest
+    was read, and the facts file says `unverified`."""
+
+    def test_ds2_a_missing_manifest_is_unverified_and_a_loosening_holds(self):
+        self.env.no_manifest(EPIC)
+        self.answer(RTID, _got(merge='on-all-children-done'))
+        self.dispatch()
+        (seen,) = self.env.directive_notes()
+        self.assertEqual(seen['manifest'], f.MANIFEST_MISSING)
+        self.assertEqual(seen['compared'], f.KIND_LOOSEN)
+        got = self.env.facts_file()
+        self.assertEqual(got['CONTROL_DIRECTIVE_STATE'],
+                         f.DIRECTIVE_UNVERIFIED)
+        self.assertEqual(got['CONTROL_MERGE_POLICY'], '')
+        self.assertEqual(got['CONTROL_DIRECTIVE_EPIC'], '')
+        self.assertIsNotNone(self.rec.directive_pending_of(EPIC))
+        # The rebuild agrees.
+        self.rec.stop()
+        again = self.env.recorder()
+        again.drain_once()
+        self.assertEqual(again.merge_facts(RTID)['directive']['state'],
+                         f.DIRECTIVE_UNVERIFIED)
+
+    def test_ds2_a_same_compare_with_an_unreadable_manifest(self):
+        path = self.env.manifest_path(EPIC)
+        path.write_text('{not json')
+        self.answer(RTID, _got('absent'))
+        self.dispatch()
+        (seen,) = self.env.directive_notes()
+        self.assertEqual(seen['compared'], f.KIND_SAME)
+        self.assertEqual(seen['manifest'], f.MANIFEST_UNREADABLE)
+        self.assertEqual(self.env.facts_file()['CONTROL_DIRECTIVE_STATE'],
+                         f.DIRECTIVE_UNVERIFIED)
+        self.assertIsNone(self.rec.directive_pending_of(EPIC))
+
+    def test_ds2_a_readable_manifest_has_no_manifest_key(self):
+        _manifest(self.env, merge='manual')
+        self.answer(RTID, _got(merge='manual'))
+        self.dispatch()
+        (seen,) = self.env.directive_notes()
+        self.assertNotIn('manifest', seen)
+        got = self.env.facts_file()
+        self.assertEqual(got['CONTROL_DIRECTIVE_STATE'],
+                         f.DIRECTIVE_VERIFIED)
+        self.assertEqual(got['CONTROL_DIRECTIVE_EPIC'], EPIC)

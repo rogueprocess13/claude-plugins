@@ -623,9 +623,9 @@ class TestMergeRuleControlParity(unittest.TestCase):
             if not line or line.startswith('#'):
                 continue
             cells = ['' if c == '-' else c for c in line.split('\t')]
-            # Slice 6b-D columns 10-12 (env Merge Policy, directive state,
-            # control Merge Policy) may be left out.
-            cells += [''] * (12 - len(cells))
+            # Slice 6b-D columns 10-13 (env Merge Policy, directive state,
+            # control Merge Policy, confirmed) may be left out.
+            cells += [''] * (13 - len(cells))
             out.append(cells)
         return out
 
@@ -650,11 +650,11 @@ class TestMergeRuleControlParity(unittest.TestCase):
         orchestration._gh = fake_gh
         try:
             for (score, req, logmode, outcome, cmode, cclass, couts, cprs,
-                 want, envmp, dstate, cmp) in rows:
+                 want, envmp, dstate, cmp, conf) in rows:
                 with self.subTest(score=score, requested=req, log=logmode,
                                   outcome=outcome, control=(cmode, cclass,
                                                             couts, cprs),
-                                  directive=(envmp, dstate, cmp)), \
+                                  directive=(envmp, dstate, cmp, conf)), \
                         tempfile.TemporaryDirectory() as tmp:
                     del calls[:]
                     log = Path(tmp) / 'TEST-7-pipeline.log'
@@ -673,7 +673,7 @@ class TestMergeRuleControlParity(unittest.TestCase):
                         stub.facts['directive'] = {
                             'state': dstate, 'merge_policy': cmp,
                             'uat_policy': '', 'integration': '',
-                            'confirmed': False}
+                            'confirmed': conf == '1'}
                     if cprs == 'unavailable':
                         stub.facts = None  # the ledger is not read yet
                     ctx = {'tid': 'TEST-7', 'LOG_FILE': str(log),
@@ -706,21 +706,49 @@ class TestControlDirectiveMerge(unittest.TestCase):
 
     def test_only_a_verified_known_merge_policy_counts(self):
         cdm = orchestration._control_directive_merge
+        no = (False, '', False)
         cases = (
-            (None, (False, '')), ({}, (False, '')), ('verified', (False, '')),
-            ({'state': 'unverified', 'merge_policy': 'manual'}, (False, '')),
-            ({'state': 'none', 'merge_policy': 'manual'}, (False, '')),
-            ({'state': 'verified', 'merge_policy': 'yolo'}, (False, '')),
-            ({'state': 'verified', 'merge_policy': 5}, (False, '')),
-            ({'state': 'verified', 'merge_policy': ''}, (True, '')),
+            (None, no), ({}, no), ('verified', no),
+            ({'state': 'unverified', 'merge_policy': 'manual'}, no),
+            ({'state': 'none', 'merge_policy': 'manual'}, no),
+            ({'state': 'verified', 'merge_policy': 'yolo'}, no),
+            ({'state': 'verified', 'merge_policy': 5}, no),
+            ({'state': 'verified', 'merge_policy': ''}, (True, '', False)),
             ({'state': 'verified', 'merge_policy': 'manual'},
-             (True, 'manual')),
+             (True, 'manual', False)),
             ({'state': 'verified', 'merge_policy': 'on-all-children-done'},
-             (True, 'on-all-children-done')),
+             (True, 'on-all-children-done', False)),
+            ({'state': 'verified', 'merge_policy': '', 'confirmed': True},
+             (True, '', True)),
+            ({'state': 'verified', 'merge_policy': '', 'confirmed': 1},
+             (True, '', False)),
         )
         for value, want in cases:
             with self.subTest(value=value):
                 self.assertEqual(cdm(value), want)
+
+    def test_unconfirmed_is_the_stricter_confirmed_is_control(self):
+        """Review of 6b-D (D-S1): before a person's confirm the control
+        Merge Policy is never looser than today's; after it, it applies
+        (D9)."""
+        cmp = orchestration.control_merge_policy
+        oacd = 'on-all-children-done'
+        cases = (
+            ('manual', '', False, 'manual'),
+            ('manual', oacd, False, 'manual'),
+            (oacd, 'manual', False, 'manual'),
+            ('', oacd, False, oacd),
+            ('', '', False, ''),
+            ('odd', '', False, 'odd'),
+            ('odd', 'manual', False, 'odd'),
+            ('manual', '', True, ''),
+            ('manual', oacd, True, oacd),
+            ('', 'manual', True, 'manual'),
+        )
+        for today, control, confirmed, want in cases:
+            with self.subTest(today=today, control=control,
+                              confirmed=confirmed):
+                self.assertEqual(cmp(today, control, confirmed), want)
 
 
 class TestComplexMergeOutcomeLabels(unittest.TestCase):

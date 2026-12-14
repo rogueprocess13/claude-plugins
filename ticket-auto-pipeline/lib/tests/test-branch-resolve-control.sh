@@ -3,10 +3,13 @@
 # 6.4, plan-6b decision 3.11): the bash readers of the epic's Branch
 # Directive take fleetd's values from the ticket's facts file.
 #
-#   - integration branch and Merge Policy: the control value when
-#     CONTROL_DIRECTIVE_STATE=verified (D9), empty included;
-#   - UAT policy: the stricter of control and the manifest (`per-ticket`
-#     wins) until CONTROL_DIRECTIVE_CONFIRMED=1, then the control value;
+#   - Merge Policy and UAT policy: the stricter of control and the
+#     manifest (`manual` > `on-all-children-done` > empty; `per-ticket`
+#     wins) until CONTROL_DIRECTIVE_CONFIRMED=1, then the control value
+#     (D9), empty included (review of 6b-D, D-S1);
+#   - integration branch: the control value when the record is of the
+#     epic the manifest lookup finds (CONTROL_DIRECTIVE_EPIC) or confirmed,
+#     else the manifest's (a re-parented ticket);
 #   - `unverified`, `none`, a bad value, no file, FLEET_CONTROL_FACTS_DIR
 #     unset, or lib/control-facts.sh absent: the manifest's values;
 #   - `--branch` stays first.
@@ -71,6 +74,7 @@ _root() {
 
 # _facts <root> <state> <merge> <uat> <integration> <confirmed> — fleetd's
 # facts file for TID under <root>/facts (`-` = the line is left out).
+# CONTROL_DIRECTIVE_EPIC is $FACTS_EPIC, else $EPIC (`-`: left out).
 _facts() {
   local dir="$1/facts" name value i=0
   mkdir -p "$dir"
@@ -84,6 +88,8 @@ _facts() {
       value="${!i}"
       [ "$value" = - ] || echo "$name=$value"
     done
+    value="${FACTS_EPIC:-$EPIC}"
+    [ "$value" = - ] || echo "CONTROL_DIRECTIVE_EPIC=$value"
   } >"$dir/$TID.facts"
 }
 
@@ -133,9 +139,74 @@ test_verified_wins() {
   _facts "$root" verified "" per-ticket epic/new 1
   _is "$(_ctx "$root")" "base=epic/new int=epic/new src=epic-directive uat=per-ticket merge=" || ok=0
   _is "$(_call "$root" resolve_merge_policy "$TID")" "" || ok=0
+  # Not confirmed: the stricter of control and the manifest (D-S1).
+  _facts "$root" verified on-all-children-done per-ticket epic/new 0
+  _is "$(_ctx "$root")" "base=epic/new int=epic/new src=epic-directive uat=per-ticket merge=manual" || ok=0
+  _is "$(_call "$root" resolve_merge_policy "$TID")" "manual" || ok=0
+  root=$(_root epic/old per-ticket "")
   _facts "$root" verified on-all-children-done per-ticket epic/new 0
   _is "$(_ctx "$root")" "base=epic/new int=epic/new src=epic-directive uat=per-ticket merge=on-all-children-done" || ok=0
   _is "$(_call "$root" resolve_merge_policy "$TID")" "on-all-children-done" || ok=0
+  [ "$ok" = 1 ]
+}
+
+# ── Merge Policy: stricter until a person confirmed (review of 6b-D) ──────
+
+# D-S1 (a): the epic manifest tightened to `manual` after fleetd's first
+# sight; fleetd's record still says empty. Before a confirm nothing loosens.
+test_merge_stricter_until_confirmed() {
+  local ok=1 root got spec mf cm cc want
+  # manifest | control | confirmed | want
+  for spec in "manual||0|manual" "manual|on-all-children-done|0|manual" \
+    "on-all-children-done|manual|0|manual" "|on-all-children-done|0|on-all-children-done" \
+    "manual||1|" "manual|on-all-children-done|1|on-all-children-done" "||0|"; do
+    IFS='|' read -r mf cm cc want <<<"$spec"
+    root=$(_root epic/one per-ticket "$mf")
+    _facts "$root" verified "$cm" per-ticket epic/one "$cc"
+    got=$(_ctx "$root")
+    _is "${got#*merge=}" "$want" || {
+      echo "  resolve_branch_context $spec" >&2
+      ok=0
+    }
+    _is "$(_call "$root" resolve_merge_policy "$TID")" "$want" || {
+      echo "  resolve_merge_policy $spec" >&2
+      ok=0
+    }
+    # The env file holds the manifest's value of the run's start.
+    got=$(AUTONOMY=auto MERGE_POLICY="$mf" _call "$root" merge_blocked_reason --skip-complexity "$TID")
+    _is "$got" "${want:+epic Branch Directive Merge Policy: $want requires human merge}" || {
+      echo "  merge_blocked_reason $spec" >&2
+      ok=0
+    }
+    # Standalone (no AUTONOMY, no env file): the manifest lookup.
+    got=$(AUTONOMY="" MERGE_POLICY="" _call "$root" merge_blocked_reason --skip-complexity "$TID")
+    _is "$got" "${want:+epic Branch Directive Merge Policy: $want requires human merge}" || {
+      echo "  merge_blocked_reason standalone $spec" >&2
+      ok=0
+    }
+  done
+  [ "$ok" = 1 ]
+}
+
+# D-S1 (b), plan-6b 3.10: a ticket re-parented to an epic with `manual`
+# keeps its old epic's record (Merge Policy empty, its own Branch). Before
+# a confirm: today's branch and the stricter Merge Policy; after: control.
+test_reparented_ticket_keeps_todays_until_confirmed() {
+  local ok=1 root
+  root=$(_root epic/new epic manual)
+  FACTS_EPIC=OLD-1 _facts "$root" verified on-all-children-done epic epic/old 0
+  _is "$(_ctx "$root")" "base=epic/new int=epic/new src=epic-directive uat=epic merge=manual" || ok=0
+  _is "$(_call "$root" resolve_merge_policy "$TID")" manual || ok=0
+  # Same epic: the control branch.
+  _facts "$root" verified on-all-children-done epic epic/old 0
+  _is "$(_ctx "$root")" "base=epic/old int=epic/old src=epic-directive uat=epic merge=manual" || ok=0
+  # Confirmed: the control values, whatever the epic.
+  FACTS_EPIC=OLD-1 _facts "$root" verified on-all-children-done epic epic/old 1
+  _is "$(_ctx "$root")" "base=epic/old int=epic/old src=epic-directive uat=epic merge=on-all-children-done" || ok=0
+  # No tracker parent today (no epic found), the record of OLD-1: today's
+  # default branch.
+  FACTS_EPIC=OLD-1 _facts "$root" verified "" per-ticket epic/old 0
+  _is "$(PARENT='{}' BASE_BRANCH=develop _ctx "$root")" "base=develop int= src=default uat=per-ticket merge=" || ok=0
   [ "$ok" = 1 ]
 }
 
@@ -175,6 +246,15 @@ test_bad_values_are_ignored() {
     _facts "$root" "$s" "$m" "$u" "$b" "$c"
     _is "$(_ctx "$root")" "$want" || {
       echo "  spec $spec" >&2
+      ok=0
+    }
+  done
+  # Review of 6b-D: a verified record names its epic (CONTROL_DIRECTIVE_EPIC).
+  for spec in - "" "E 1" "-x" "a/b"; do
+    FACTS_EPIC="$spec" _facts "$root" verified "" epic epic/new 1
+    [ -n "$spec" ] || sed -i 's/^CONTROL_DIRECTIVE_EPIC=.*/CONTROL_DIRECTIVE_EPIC=/' "$root/facts/$TID.facts"
+    _is "$(_ctx "$root")" "$want" || {
+      echo "  epic '$spec'" >&2
       ok=0
     }
   done
@@ -356,6 +436,36 @@ test_control_facts_lib_absent() {
   [ "$ok" = 1 ]
 }
 
+# Review of 6b-D (N1): the UAT readers in $(...) do not repeat the older-lib
+# line on every call (the told-once flag does not survive a subshell).
+test_older_lib_line_not_repeated_by_uat_readers() {
+  local ok=1 root lib err n
+  root=$(_root epic/old epic manual)
+  _facts "$root" verified "" per-ticket epic/new 1
+  lib="$WORK/oldlib2"
+  rm -rf "$lib"
+  mkdir -p "$lib"
+  cp "$CFF_LIB_DIR"/*.sh "$lib/"
+  rm -f "$lib/control-facts.sh"
+  err="$WORK/oldlib2.err"
+  (
+    exec 2>"$err"
+    export REPOS_ROOT="$root" FLEET_CONTROL_FACTS_DIR="$root/facts"
+    source "$lib/branch-resolve.sh"
+    for _ in 1 2 3; do
+      uat_decide_trigger --ticket "$TID" --uat-url http://uat.example >/dev/null
+      uat_decide_trigger --ticket "$TID" --policy epic --uat-url http://uat.example >/dev/null
+      : "$(resolve_uat_policy "$TID")"
+    done
+  )
+  n=$(grep -c 'lib/control-facts.sh is not next to branch-resolve.sh' "$err")
+  [ "$n" -le 1 ] || {
+    echo "  the line came $n times" >&2
+    ok=0
+  }
+  [ "$ok" = 1 ]
+}
+
 test_no_facts_file_is_todays() {
   local ok=1 root
   root=$(_root epic/old epic manual)
@@ -382,13 +492,16 @@ _run "verified: integration branch and Merge Policy are fleetd's" test_verified_
 _run "verified with an empty Branch: the default branch" test_verified_empty_branch_is_the_default
 _run "unverified and none: the manifest's values" test_unverified_and_none_are_ignored
 _run "a bad value: the manifest's values, never a refusal" test_bad_values_are_ignored
-_run "control_facts_load checks the five directive values" test_load_checks_the_values
+_run "control_facts_load checks the six directive values" test_load_checks_the_values
+_run "Merge Policy: stricter until a person confirmed (D-S1)" test_merge_stricter_until_confirmed
+_run "a re-parented ticket: today's branch until confirmed (D-S1)" test_reparented_ticket_keeps_todays_until_confirmed
 _run "--branch stays first" test_branch_flag_stays_first
 _run "UAT policy: stricter until a person confirmed" test_uat_stricter_until_confirmed
 _run "uat-policy-guard.sh reads fleetd's directive" test_uat_policy_guard_reads_control
 _run "merge_blocked_reason: the verified Merge Policy" test_merge_rule_reads_the_verified_merge_policy
 _run "flag off under set -u: today's values" test_flag_off_under_set_u
 _run "lib/control-facts.sh absent: today's values and one line" test_control_facts_lib_absent
+_run "older lib: the UAT readers do not repeat its line (N1)" test_older_lib_line_not_repeated_by_uat_readers
 _run "no facts file: today's values" test_no_facts_file_is_todays
 _run "CONTROL_FACTS_NAMES is fleetd's FILE_NAMES" test_names_match_fleetd
 

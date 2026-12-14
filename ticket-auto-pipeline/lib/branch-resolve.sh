@@ -60,25 +60,33 @@ _epic_branch_directive() {
 # it fetched and judged it (design D8, D9; plan-6b decisions 3.2, 3.11) and
 # writes it to the ticket's facts file (lib/control-facts.sh). The readers
 # below use it only when CONTROL_DIRECTIVE_STATE is `verified`:
-#   - integration branch and Merge Policy: the control value (D9), empty
-#     included (an empty value after a person confirmed a loosening);
-#   - UAT policy: the stricter of the control value and today's
-#     (`per-ticket` wins) until CONTROL_DIRECTIVE_CONFIRMED=1, then the
-#     control value (a confirmed `epic` must win, or children park in UAT).
+#   - Merge Policy: the stricter of the control value and today's (''
+#     < on-all-children-done < manual) until CONTROL_DIRECTIVE_CONFIRMED=1,
+#     then the control value, empty included (D9: a person confirmed the
+#     loosening). Review of 6b-D (D-S1): an epic manifest tightened after
+#     fleetd's first sight, or a re-parented ticket, is never loosened by an
+#     unconfirmed control value;
+#   - UAT policy: the same rule (`per-ticket` wins) until confirmed, then
+#     the control value (a confirmed `epic` must win, or children park in
+#     UAT);
+#   - integration branch: the control value when the record is of the
+#     epic today's lookup finds (CONTROL_DIRECTIVE_EPIC equals the epic
+#     manifest's id) or a person confirmed it; else today's branch (a
+#     re-parented ticket keeps its old epic's record, plan-6b 3.10).
 # `unverified`, `none`, a bad value, no facts file, or
-# FLEET_CONTROL_FACTS_DIR unset: today's manifest values, as before. fleetd's
-# first-sight rule keeps an unconfirmed control value from being looser than
-# the manifest. Not a security boundary: fleetd and its workers are one
-# Linux user.
+# FLEET_CONTROL_FACTS_DIR unset: today's manifest values, as before. Not a
+# security boundary: fleetd and its workers are one Linux user.
 _BR_CF_STATE=""
 _BR_CF_MERGE=""
 _BR_CF_UAT=""
 _BR_CF_INTEGRATION=""
 _BR_CF_CONFIRMED=""
+_BR_CF_EPIC=""
 _BR_CF_TOLD=""
 
 _branch_cf_clear() {
   _BR_CF_STATE="" _BR_CF_MERGE="" _BR_CF_UAT="" _BR_CF_INTEGRATION="" _BR_CF_CONFIRMED=""
+  _BR_CF_EPIC=""
 }
 
 # _branch_cf_take — copy the directive values control_facts_load has just
@@ -91,6 +99,7 @@ _branch_cf_take() {
   _BR_CF_UAT="${CONTROL_UAT_POLICY:-}"
   _BR_CF_INTEGRATION="${CONTROL_INTEGRATION_BRANCH:-}"
   _BR_CF_CONFIRMED="${CONTROL_DIRECTIVE_CONFIRMED:-}"
+  _BR_CF_EPIC="${CONTROL_DIRECTIVE_EPIC:-}"
   return 0
 }
 
@@ -138,6 +147,47 @@ _branch_cf_uat() {
   else
     printf '%s\n' per-ticket
   fi
+}
+
+# _branch_cf_merge_rank <policy> — strictness of a Merge Policy: '' 0,
+# on-all-children-done 1, manual 2; any other (today's only, the control
+# value is checked) 3, so it is never replaced before a confirm.
+_branch_cf_merge_rank() {
+  case "${1:-}" in
+  "") echo 0 ;;
+  on-all-children-done) echo 1 ;;
+  manual) echo 2 ;;
+  *) echo 3 ;;
+  esac
+}
+
+# _branch_cf_merge <today's policy> — prints the Merge Policy to use after
+# _branch_cf_directive (or _merge_cf_load) set the _BR_CF_* values: today's
+# unless the state is `verified`; then the control value when confirmed
+# (D9), else the stricter of both, today's on a tie (review of 6b-D,
+# D-S1). fleetd's twin: orchestration.control_merge_policy.
+_branch_cf_merge() {
+  local today="${1:-}"
+  if [ "$_BR_CF_STATE" != verified ]; then
+    printf '%s\n' "$today"
+  elif [ "$_BR_CF_CONFIRMED" = 1 ]; then
+    printf '%s\n' "$_BR_CF_MERGE"
+  elif [ "$(_branch_cf_merge_rank "$_BR_CF_MERGE")" -gt "$(_branch_cf_merge_rank "$today")" ]; then
+    printf '%s\n' "$_BR_CF_MERGE"
+  else
+    printf '%s\n' "$today"
+  fi
+}
+
+# _branch_cf_branch_ok <epic today's lookup found> — rc 0 when the control
+# integration branch may be used: the state is `verified` and either a
+# person confirmed the record or it is of the same epic (review of 6b-D,
+# D-S1 branch). A re-parented ticket keeps its old epic's record (plan-6b
+# 3.10), so its branch is today's until a confirm.
+_branch_cf_branch_ok() {
+  [ "$_BR_CF_STATE" = verified ] || return 1
+  [ "$_BR_CF_CONFIRMED" = 1 ] && return 0
+  [ -n "$_BR_CF_EPIC" ] && [ "$_BR_CF_EPIC" = "${1:-}" ]
 }
 
 # branch_cf_uat_policy <TID> <today's policy> — the UAT policy a decision
@@ -256,9 +306,10 @@ resolve_branch_context() {
     branch_source="flag"
     parent_id="" # explicit override, ignore parent
 
-  # Precedence 2, control facts on and fleetd's directive verified: its
-  # Branch (empty: no epic branch, the default below).
-  elif [ "$_brc_cf" = 1 ]; then
+  # Precedence 2, control facts on and fleetd's directive verified, of the
+  # epic today's lookup finds or confirmed: its Branch (empty: no epic
+  # branch, the default below). Another epic, unconfirmed: today's, below.
+  elif [ "$_brc_cf" = 1 ] && _branch_cf_branch_ok "$epic_ref"; then
     # Today's values too: the UAT policy below is the stricter of both.
     _epic_branch_directive "$epic_ref" "$parent_description" >/dev/null 2>&1 || true
     _brc_ebd=1
@@ -319,7 +370,7 @@ resolve_branch_context() {
   # treat empty as "auto" (that would defeat the point of the field).
   local merge_policy="${_EBD_MERGE_POLICY:-}"
   if [ "$_brc_cf" = 1 ]; then
-    merge_policy="$_BR_CF_MERGE"
+    merge_policy=$(_branch_cf_merge "$merge_policy")
     uat_policy=$(_branch_cf_uat "$uat_policy")
   fi
 
@@ -365,8 +416,10 @@ resolve_uat_policy() {
 
   _epic_branch_directive "$parent_id" >/dev/null 2>&1 || true
   # Control facts (slice 6b-D): stricter of fleetd's verified value and
-  # the manifest's until a person confirmed (branch_cf_uat_policy).
-  branch_cf_uat_policy "$ticket_id" "${_EBD_UAT_POLICY:-per-ticket}"
+  # the manifest's until a person confirmed (branch_cf_uat_policy). Its
+  # one-line notice goes nowhere here: callers read this in $(...), where
+  # the told-once flag would not stick (review of 6b-D, N1).
+  branch_cf_uat_policy "$ticket_id" "${_EBD_UAT_POLICY:-per-ticket}" 2>/dev/null
 }
 
 # resolve_merge_policy <TICKET_ID>
@@ -392,12 +445,14 @@ resolve_merge_policy() {
     parent_id=$(resolve_ticket_epic "$ticket_id" 2>/dev/null) || parent_id=""
   fi
 
-  # Control facts (slice 6b-D): fleetd's verified value replaces it.
+  _epic_branch_directive "$parent_id" >/dev/null 2>&1 || true
+  # Control facts (slice 6b-D; review of 6b-D, D-S1): with fleetd's
+  # directive verified, the stricter of its value and the manifest's until
+  # a person confirmed, then its value (_branch_cf_merge).
   if _branch_cf_directive "$ticket_id"; then
-    echo "$_BR_CF_MERGE"
+    _branch_cf_merge "${_EBD_MERGE_POLICY:-}"
     return 0
   fi
-  _epic_branch_directive "$parent_id" >/dev/null 2>&1 || true
   echo "${_EBD_MERGE_POLICY:-}"
 }
 
@@ -472,14 +527,13 @@ merge_blocked_reason() {
   _merge_cf_load "$ticket_id" "$log_file"
   autonomy=$(merge_autonomy_mode "$env_autonomy" "$log_file" "$ticket_id")
   local merge_policy="${MERGE_POLICY:-}"
-  if [ "$_BR_CF_STATE" = verified ]; then
-    # Control facts (slice 6b-D, D9): fleetd's verified Merge Policy,
-    # read by _merge_cf_load above, replaces the env file's and the
-    # manifest's.
-    merge_policy="$_BR_CF_MERGE"
-  elif [ -z "$env_autonomy" ] && [ -z "$merge_policy" ] && [ -n "$ticket_id" ]; then
+  if [ -z "$env_autonomy" ] && [ -z "$merge_policy" ] && [ -n "$ticket_id" ]; then
     merge_policy=$(resolve_merge_policy "$ticket_id" 2>/dev/null) || merge_policy=""
   fi
+  # Control facts (slice 6b-D, D9; review of 6b-D, D-S1): fleetd's
+  # verified Merge Policy, read by _merge_cf_load above, once a person
+  # confirmed it; before that the stricter of it and today's.
+  merge_policy=$(_branch_cf_merge "$merge_policy")
 
   if [ -n "$autonomy" ] && [ "$autonomy" != "auto" ] && [ "$autonomy" != "semi-auto" ]; then
     echo "pipeline autonomy=${autonomy} requires human merge"
@@ -866,7 +920,8 @@ uat_decide_trigger() {
   # Control facts (slice 6b-D): with --ticket, fleetd's verified directive
   # is applied at decision time, whatever the policy's source.
   if [ -n "$ticket_id" ]; then
-    policy=$(branch_cf_uat_policy "$ticket_id" "$policy")
+    # 2>/dev/null: in $(...) the told-once flag would not stick (N1).
+    policy=$(branch_cf_uat_policy "$ticket_id" "$policy" 2>/dev/null)
   fi
 
   # Epic policy wins outright — there is no environment in which one child of a

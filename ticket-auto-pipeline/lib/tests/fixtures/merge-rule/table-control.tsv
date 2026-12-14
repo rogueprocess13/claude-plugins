@@ -20,20 +20,27 @@
 #     do not: with AUTONOMY empty, a standalone review, Step 6b does not
 #     block on the mode while auto-merge.sh and fleetd need `auto`, as in
 #     table.tsv's no-mode row; a control mode `auto` loosens neither)
-#  10 the env file's MERGE_POLICY (slice 6b-D; - = empty, the default)
+#  10 today's Merge Policy: the env file's MERGE_POLICY, which the run's
+#     start took from the epic manifest (slice 6b-D; - = empty, the default)
 #  11 fleetd's directive state (CONTROL_DIRECTIVE_STATE: verified |
 #     unverified | none; - = no directive values in the facts, which reads
 #     as none)
 #  12 fleetd's Merge Policy (CONTROL_MERGE_POLICY; - = empty)
-#  Columns 10-12 may be left out (all `-`). Slice 6b-D (decision 3.11, D9):
-#  the control Merge Policy replaces the env file's only when the state is
-#  `verified`, empty included (a person confirmed the loosening); with
-#  `unverified` or `none` the env file's value stands and the control value
-#  is not read. fleetd's first-sight rule keeps an unconfirmed control
-#  value from being looser than the epic manifest the env file came from.
+#  13 a person confirmed fleetd's directive (CONTROL_DIRECTIVE_CONFIRMED:
+#     1, or - / 0 = not confirmed)
+#  Columns 10-13 may be left out (all `-`). Slice 6b-D (decision 3.11, D9)
+#  and its review (D-S1): the control Merge Policy is read only when the
+#  state is `verified`. Not confirmed, the stricter of today's and the
+#  control value counts ('' < on-all-children-done < manual), so it is
+#  never looser than the flag-off value: an epic manifest tightened after
+#  fleetd's first sight, and a re-parented ticket whose control record is
+#  its old epic's (plan-6b 3.10), keep today's stricter value. Confirmed,
+#  the control value replaces today's, empty included (D9: a person
+#  confirmed the loosening). With `unverified` or `none` today's value
+#  stands.
 # Every other condition holds: PR review OK, the env file's MERGE_POLICY is
-# as column 10 says, checks pass, the head is the ticket branch. Each control input can
-# only make the rule stricter: a stricter control mode wins (on both branches
+# as column 10 says, checks pass, the head is the ticket branch. Each control
+# input other than a confirmed Merge Policy can only make the rule stricter: a stricter control mode wins (on both branches
 # of merge_blocked_reason), a control class `complex` wins, every control
 # outcome label must be Smooth (a label deleted from the log still counts),
 # and a pull request outside the control set is never merged. A simple
@@ -59,7 +66,13 @@ simple	-	auto	Smooth	manual	-	-	in	no
 simple	auto	auto	Smooth	auto	simple	Smooth	unavailable	no
 complex	auto	auto	Smooth	auto	complex	Smooth	unavailable	no
 simple	-	auto	Smooth	auto	-	Smooth	in	6b-only
-simple	auto	auto	Smooth	auto	simple	Smooth	in	yes	manual	verified	-
+simple	auto	auto	Smooth	auto	simple	Smooth	in	yes	manual	verified	-	1
+simple	auto	auto	Smooth	auto	simple	Smooth	in	no	manual	verified	-	0
+simple	auto	auto	Smooth	auto	simple	Smooth	in	no	manual	verified	on-all-children-done	0
+simple	auto	auto	Smooth	auto	simple	Smooth	in	no	on-all-children-done	verified	-	0
+simple	auto	auto	Smooth	auto	simple	Smooth	in	yes	on-all-children-done	verified	-	1
+simple	auto	auto	Smooth	auto	simple	Smooth	in	no	manual	verified	on-all-children-done	1
+simple	auto	auto	Smooth	auto	simple	Smooth	in	no	-	verified	manual	1
 simple	auto	auto	Smooth	auto	simple	Smooth	in	no	-	verified	manual
 simple	auto	auto	Smooth	auto	simple	Smooth	in	no	-	verified	on-all-children-done
 simple	auto	auto	Smooth	auto	simple	Smooth	in	no	manual	verified	manual
@@ -68,5 +81,6 @@ simple	auto	auto	Smooth	auto	simple	Smooth	in	yes	-	unverified	manual
 simple	auto	auto	Smooth	auto	simple	Smooth	in	no	manual	none	-
 simple	auto	auto	Smooth	auto	simple	Smooth	in	yes	-	none	manual
 simple	auto	auto	Smooth	auto	simple	Smooth	in	no	manual	-	-
-complex	auto	auto	Smooth	auto	complex	Smooth	in	yes	manual	verified	-
-complex	auto	auto	Smooth	auto	complex	Smooth	out	no	manual	verified	-
+complex	auto	auto	Smooth	auto	complex	Smooth	in	yes	manual	verified	-	1
+complex	auto	auto	Smooth	auto	complex	Smooth	in	no	manual	verified	-	0
+complex	auto	auto	Smooth	auto	complex	Smooth	out	no	manual	verified	-	1

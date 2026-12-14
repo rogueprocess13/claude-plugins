@@ -27,6 +27,7 @@ Run:
     python3 -m pytest fleet-controller/fleetd/tests/test_facts_directive.py -v
 """
 
+import json
 import os
 import subprocess
 import sys
@@ -84,11 +85,33 @@ class _Clock:
         return self.now
 
 
+# The epics a `_DirEnv` gives an epic manifest with no directive.
+DIR_ENV_EPICS = ('E-1', 'E-2')
+
+
 class _DirEnv(_Env):
     def __init__(self, test, tracker=None):
         super().__init__(test)
         self.tracker = tracker if tracker is not None else _Tracker()
         self.clock = _Clock()
+        # Review of 6b-D (D-S2): fleetd compares a first sight with an epic
+        # manifest it can read, else the record is `unverified`. Each epic
+        # these tests name has one with no directive (what a missing one
+        # read as before); `no_manifest` takes it away.
+        for epic in DIR_ENV_EPICS:
+            self.write_manifest(epic, {})
+
+    def manifest_path(self, epic):
+        return (self.repos / '.ticket-auto' / 'initiatives' / epic / 'epic'
+                / 'manifest.json')
+
+    def write_manifest(self, epic, data):
+        path = self.manifest_path(epic)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(data))
+
+    def no_manifest(self, epic):
+        self.manifest_path(epic).unlink()
 
     def recorder(self, fetch=True):
         return f.Recorder(

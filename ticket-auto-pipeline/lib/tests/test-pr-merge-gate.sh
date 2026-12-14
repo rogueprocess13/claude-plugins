@@ -640,8 +640,9 @@ _MERGE_RULE_CONTROL="$SCRIPT_DIR/fixtures/merge-rule/table-control.tsv"
 _PR_CREATED='2026-10-01T00:00:00Z|META|pr-created|info|{"pr":12,"url":"https://github.com/acme/app/pull/12","repo":"acme/app"}'
 
 # _facts <mode> <class> <outcomes> <in|out|unavailable> [<directive state>
-# <control Merge Policy>] — fleetd's facts file for TEST-7 under $_ws/facts
-# (`-` = no value; no directive state: no directive lines, slice 6b-D).
+# <control Merge Policy> [<confirmed>]] — fleetd's facts file for TEST-7
+# under $_ws/facts (`-` = no value; no directive state: no directive lines,
+# slice 6b-D; confirmed `-` = 0).
 _facts() {
   local prs="acme/app:99" state=ok
   [ "$4" != in ] || prs="acme/app:12,acme/app:99"
@@ -659,30 +660,31 @@ _facts() {
       echo "CONTROL_MERGE_POLICY=${6#-}"
       echo "CONTROL_UAT_POLICY="
       echo "CONTROL_INTEGRATION_BRANCH="
-      echo "CONTROL_DIRECTIVE_CONFIRMED=0"
+      echo "CONTROL_DIRECTIVE_CONFIRMED=$([ "${7:--}" = 1 ] && echo 1 || echo 0)"
+      echo "CONTROL_DIRECTIVE_EPIC=EPIC-1"
     fi
   } >"$_ws/facts/TEST-7.facts"
 }
 
 test_merge_rule_control_table_both_bash_paths() {
-  local ok=1 n=0 score req logmode outcome cmode cclass couts cprs want envmp dstate cmp got exp
+  local ok=1 n=0 score req logmode outcome cmode cclass couts cprs want envmp dstate cmp conf got exp
   [ -f "$_MERGE_RULE_CONTROL" ] || return 1
-  while IFS=$'\t' read -r score req logmode outcome cmode cclass couts cprs want envmp dstate cmp; do
+  while IFS=$'\t' read -r score req logmode outcome cmode cclass couts cprs want envmp dstate cmp conf; do
     case "$score" in "" | "#"*) continue ;; esac
     [ "$req" != - ] || req=""
     [ "$logmode" != - ] || logmode=""
     [ "$outcome" != - ] || outcome=""
-    # Slice 6b-D columns 10-12 (may be left out).
+    # Slice 6b-D columns 10-13 (may be left out).
     [ "${envmp:--}" != - ] || envmp=""
     _setup
-    _facts "$cmode" "$cclass" "$couts" "$cprs" "${dstate:--}" "${cmp:--}"
+    _facts "$cmode" "$cclass" "$couts" "$cprs" "${dstate:--}" "${cmp:--}" "${conf:--}"
     got=$(FLEET_CONTROL_FACTS_DIR="$_ws/facts" _BP_AUTONOMY="$req" _BP_CASE="" _BP_MERGE_POLICY="$envmp" \
       _both_paths "$score" "$logmode" "$outcome" "$_PR_CREATED")
     exp="3 3"
     [ "$want" != yes ] || exp="0 0"
     [ "$want" != 6b-only ] || exp="3 0"
     if [ "$got" != "$exp" ]; then
-      echo "  $score req=$req log=$logmode outcome=$outcome control=$cmode/$cclass/$couts/$cprs env-merge=$envmp directive=${dstate:--}/${cmp:--}: want $want, got '$got'" >&2
+      echo "  $score req=$req log=$logmode outcome=$outcome control=$cmode/$cclass/$couts/$cprs env-merge=$envmp directive=${dstate:--}/${cmp:--}/confirmed=${conf:--}: want $want, got '$got'" >&2
       ok=0
     fi
     if [ "$cprs" = out ] && ! grep -q '|META|pr-auto-merge|skip|PR_UNVERIFIED: PR 12 ' "$_ws/am.log"; then

@@ -31,8 +31,10 @@
 #                              CONTROL_UAT_POLICY is empty, per-ticket or
 #                              epic; CONTROL_INTEGRATION_BRANCH is empty or
 #                              a name the directive's branch rule accepts;
-#                              CONTROL_DIRECTIVE_CONFIRMED is 0 or 1. One
-#                              bad value empties all five and makes the
+#                              CONTROL_DIRECTIVE_CONFIRMED is 0 or 1;
+#                              CONTROL_DIRECTIVE_EPIC is a ticket id when
+#                              the state is verified. One
+#                              bad value empties all six and makes the
 #                              state `none`, and a state other than
 #                              `verified` carries no values: the reader then
 #                              uses today's values. Never a refusal (the
@@ -93,7 +95,7 @@ CONTROL_FACTS_GEN CONTROL_MODE CONTROL_CLASS CONTROL_OPEN_UNRELEASED
 CONTROL_OPEN_KEYS CONTROL_POSITION CONTROL_WORKER_RUNNING CONTROL_APPROVAL
 CONTROL_APPROVAL_CONTENT_ID CONTROL_OUTCOMES CONTROL_PRS
 CONTROL_DIRECTIVE_STATE CONTROL_MERGE_POLICY CONTROL_UAT_POLICY
-CONTROL_INTEGRATION_BRANCH CONTROL_DIRECTIVE_CONFIRMED"
+CONTROL_INTEGRATION_BRANCH CONTROL_DIRECTIVE_CONFIRMED CONTROL_DIRECTIVE_EPIC"
 
 # The tickets this process already said something about (one line each).
 _CONTROL_FACTS_TOLD=""
@@ -178,14 +180,19 @@ control_facts_load() {
 }
 
 # _control_facts_directive_check — slice 6b (decision 3.11, P16): keep the
-# five directive values only as fleetd writes them (facts.directive_values).
-# A bad value is "no control directive": all five empty, the state `none`.
+# six directive values only as fleetd writes them (facts.directive_values).
+# A bad value is "no control directive": all six empty, the state `none`.
 _control_facts_directive_check() {
   local ok=1 b="${CONTROL_INTEGRATION_BRANCH:-}"
   case "${CONTROL_DIRECTIVE_STATE:-}" in verified | unverified | none) ;; *) ok=0 ;; esac
   case "${CONTROL_MERGE_POLICY:-}" in "" | manual | on-all-children-done) ;; *) ok=0 ;; esac
   case "${CONTROL_UAT_POLICY:-}" in "" | per-ticket | epic) ;; *) ok=0 ;; esac
   case "${CONTROL_DIRECTIVE_CONFIRMED:-}" in 0 | 1) ;; *) ok=0 ;; esac
+  # Review of 6b-D (D-S1 branch): the epic the record is of
+  # (facts._TICKET); a verified record names one.
+  if [ "${CONTROL_DIRECTIVE_STATE:-}" = verified ]; then
+    [[ "${CONTROL_DIRECTIVE_EPIC:-}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]] || ok=0
+  fi
   # The directive's branch rule (branch-directive-check.sh BRANCH_NAME_RE,
   # facts._directive_branch_ok): no `..`, no trailing `/`.
   if [ -n "$b" ]; then
@@ -197,7 +204,7 @@ _control_facts_directive_check() {
   fi
   [ "$ok" = 1 ] || CONTROL_DIRECTIVE_STATE="none"
   CONTROL_MERGE_POLICY="" CONTROL_UAT_POLICY="" CONTROL_INTEGRATION_BRANCH=""
-  CONTROL_DIRECTIVE_CONFIRMED="0"
+  CONTROL_DIRECTIVE_CONFIRMED="0" CONTROL_DIRECTIVE_EPIC=""
   return 0
 }
 

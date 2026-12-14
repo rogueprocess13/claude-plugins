@@ -926,13 +926,19 @@ def directive_ext_ok(ext):
     return (isinstance(ext, dict)
             and _ext_keys_ok(ext, ('epic', 'ticket', 'generation', 'present',
                                    'fields', 'extra', 'sha256', 'source'),
-                             ('previous', 'compared'))
+                             ('previous', 'compared', 'manifest'))
             # Slice 6b: a first sight compared with the epic manifest says
             # how (`directive_change_kind(manifest, fetch)`); a 6a-era first
             # sight has no `compared` and is never taken as effective.
             and ('compared' not in ext or (
                 ext['source'] == DIRECTIVE_FIRST
                 and ext['compared'] in DIRECTIVE_KINDS))
+            # Review of 6b-D (D-S2): a compare made while fleetd could not
+            # read the epic manifest names why (`MANIFEST_*` other than
+            # ok); its record is then `unverified` until a person confirms.
+            and ('manifest' not in ext or (
+                'compared' in ext
+                and ext['manifest'] in MANIFEST_NOT_READ))
             and isinstance(ext['epic'], str)
             and _TICKET.match(ext['epic']) is not None
             and isinstance(ext['ticket'], str)
@@ -981,6 +987,7 @@ MANIFEST_OK = 'ok'
 MANIFEST_MISSING = 'missing'
 MANIFEST_UNREADABLE = 'unreadable'
 MANIFEST_INVALID = 'invalid'
+MANIFEST_NOT_READ = (MANIFEST_MISSING, MANIFEST_UNREADABLE, MANIFEST_INVALID)
 # manifest-read.sh's `_MANIFEST_ID_RE`: the epic's folder name.
 _MANIFEST_ID = re.compile(r'_?[A-Za-z0-9][-A-Za-z0-9]{0,63}\Z')
 # Slice 6b-B1: the change episode's request (decision 3.9), the hold's
@@ -1244,7 +1251,12 @@ def new_directive_entry(record, seq=None):
                    not yet compared with the manifest, or a looser first
                    sight whose manifest note is not in yet)
         how        what made it effective: `first-sight`, or `DIRECTIVE_HOWS`
-        confirmed  True when a person's confirm made it effective
+        confirmed  True when a person's confirm made it effective, kept
+                   across a later tightening (review of 6b-D, D-S3: a
+                   tightening is never looser than what was confirmed)
+        manifest_unread  True when the first-sight compare was made with
+                   no readable epic manifest (review of 6b-D, D-S2): the
+                   effective record is then `unverified` until a confirm
         pending    {'record', 'episode_seq'} while `latest` is looser than
                    `effective` (a change episode, opened by the note at
                    `episode_seq`), else None
@@ -1255,6 +1267,7 @@ def new_directive_entry(record, seq=None):
     return {'first': record, 'latest': record,
             'latest_seq': seq if _int_ok(seq) else None,
             'effective': None, 'how': None, 'confirmed': False,
+            'manifest_unread': False,
             'pending': None, 'held': [], 'malformed': None,
             'seen_seq': seq if _int_ok(seq) else -1}
 
@@ -1364,6 +1377,8 @@ def directive_apply(entries, topic, ext, seq=None, limit=None, tombs=None):
             if not _directive_evict(entries, limit, tombs):
                 return 'over'
             entry = entries[epic] = new_directive_entry(record, seq)
+            if compared is not None:
+                entry['manifest_unread'] = 'manifest' in ext
             if compared in (KIND_SAME, KIND_TIGHTEN):
                 entry.update(effective=record, how=DIRECTIVE_FIRST,
                              confirmed=False)
@@ -1373,6 +1388,7 @@ def directive_apply(entries, topic, ext, seq=None, limit=None, tombs=None):
         elif compared is not None and entry['effective'] is None:
             entry['latest'] = record
             entry['latest_seq'] = seq if _int_ok(seq) else None
+            entry['manifest_unread'] = 'manifest' in ext
             if compared in (KIND_SAME, KIND_TIGHTEN):
                 entry.update(effective=record, how=DIRECTIVE_FIRST,
                              confirmed=False)
@@ -1390,8 +1406,19 @@ def directive_apply(entries, topic, ext, seq=None, limit=None, tombs=None):
             if not _directive_evict(entries, limit, tombs):
                 return 'over'
             entry = entries[epic] = new_directive_entry(record, seq)
-        entry.update(effective=record, how=ext['how'],
-                     confirmed=ext['how'] == HOW_CONFIRMED)
+        confirmed = ext['how'] == HOW_CONFIRMED
+        if (ext['how'] == HOW_TIGHTENED and entry.get('confirmed')
+                and entry.get('effective') is not None
+                and directive_change_kind(entry['effective'], record)
+                != KIND_LOOSEN):
+            # Review of 6b-D (D-S3): a tightening of a confirmed record
+            # stays confirmed. It is no looser than what the person
+            # confirmed in any field, so a confirmed UAT `epic` is not
+            # undone by a stricter Merge Policy.
+            confirmed = True
+        entry.update(effective=record, how=ext['how'], confirmed=confirmed)
+        if ext['how'] == HOW_CONFIRMED:
+            entry['manifest_unread'] = False
     elif topic == TOPIC_DIRECTIVE_HOLD:
         if entry is None:
             return 'ignored'
@@ -2886,20 +2913,28 @@ class FactsIndex:
         compared, an epic past the memory limit) or the first fetch failed
         or was malformed; else `none`."""
         out = {'state': DIRECTIVE_NONE, 'merge_policy': '',
-               'uat_policy': '', 'integration': '', 'confirmed': False}
+               'uat_policy': '', 'integration': '', 'confirmed': False,
+               'epic': ''}
         if facts is None:
             return out
         link = facts.directive
         if isinstance(link, dict):
             entry = self.directive_entry(link.get('epic'))
             effective = entry['effective'] if entry is not None else None
-            if effective is not None:
+            if effective is not None and entry.get('manifest_unread') and (
+                    not entry['confirmed']):
+                # Review of 6b-D (D-S2): fleetd compared with no readable
+                # epic manifest (bash may find one fleetd does not), so
+                # its record is not known to be no looser than today's.
+                out['state'] = DIRECTIVE_UNVERIFIED
+            elif effective is not None:
                 fields = effective['fields']
                 out.update(state=DIRECTIVE_VERIFIED,
                            merge_policy=fields['merge_policy'],
                            uat_policy=fields['uat_policy'],
                            integration=fields['branch'],
-                           confirmed=bool(entry['confirmed']))
+                           confirmed=bool(entry['confirmed']),
+                           epic=link.get('epic'))
             else:
                 out['state'] = DIRECTIVE_UNVERIFIED
         elif facts.directive_failed:
@@ -2931,7 +2966,7 @@ FILE_NAMES = (
     'CONTROL_APPROVAL', 'CONTROL_APPROVAL_CONTENT_ID', 'CONTROL_OUTCOMES',
     'CONTROL_PRS', 'CONTROL_DIRECTIVE_STATE', 'CONTROL_MERGE_POLICY',
     'CONTROL_UAT_POLICY', 'CONTROL_INTEGRATION_BRANCH',
-    'CONTROL_DIRECTIVE_CONFIRMED')
+    'CONTROL_DIRECTIVE_CONFIRMED', 'CONTROL_DIRECTIVE_EPIC')
 
 
 def _one_line(value):
@@ -3003,6 +3038,9 @@ def render(facts=None, state=STATE_OK, rev=0, generation=None,
                                                             ''),
                 'CONTROL_DIRECTIVE_CONFIRMED': (
                     '1' if directive.get('confirmed') is True else '0'),
+                # Review of 6b-D (D-S1 branch): the epic the record is of,
+                # so branch-resolve.sh can tell a re-parented ticket.
+                'CONTROL_DIRECTIVE_EPIC': directive.get('epic') or '',
             })
         approval = facts.approval
         if approval is None and facts.policy_plan:
@@ -5976,9 +6014,13 @@ class Recorder:
             manifest, status = read_epic_manifest(self._repos_root(tid), epic)
             kind = directive_change_kind(manifest, record)
             self.counts['directive_first_sight'] += 1
-            self._directive_note_locked(
-                tid, TOPIC_DIRECTIVE,
-                dict(base, source=DIRECTIVE_FIRST, compared=kind), jobs)
+            first = dict(base, source=DIRECTIVE_FIRST, compared=kind)
+            if status != MANIFEST_OK:
+                # Review of 6b-D (D-S2): fleetd looks only under the epic
+                # id, bash also by parent UUID, initiative and children[];
+                # a compare with no manifest read is never `verified`.
+                first['manifest'] = status
+            self._directive_note_locked(tid, TOPIC_DIRECTIVE, first, jobs)
             if kind == KIND_LOOSEN:
                 self.counts['directive_first_looser'] += 1
                 self._directive_note_locked(tid, TOPIC_DIRECTIVE_EFFECTIVE, {

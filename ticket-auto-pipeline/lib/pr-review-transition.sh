@@ -107,7 +107,8 @@ else
   # Control facts (control-recorded-facts 6b-D): fleetd's verified directive
   # applies to $UAT_POLICY too, at decision time. Off: unchanged.
   if declare -f branch_cf_uat_policy >/dev/null 2>&1; then
-    _prt_policy=$(branch_cf_uat_policy "$_prt_tid" "$_prt_policy" 2>/dev/null) || _prt_policy="per-ticket"
+    # branch_cf_uat_policy always returns 0 and prints a policy.
+    _prt_policy=$(branch_cf_uat_policy "$_prt_tid" "$_prt_policy" 2>/dev/null)
   fi
 
   _prt_pending=()

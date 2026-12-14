@@ -19,6 +19,7 @@ Run:
 """
 import io
 import os
+import subprocess
 import sys
 import unittest
 from contextlib import redirect_stderr
@@ -145,13 +146,17 @@ class Release(_Release):
         self.assertEqual((got['state'], got['merge_policy'], got['confirmed']),
                          (f.DIRECTIVE_VERIFIED, 'manual', False))
         self.assertEqual(orchestration._control_directive_merge(got),
-                         (True, 'manual'))
+                         (True, 'manual', False))
         code, out, _ = self.person()
         self.assertEqual(code, 0, out)
         self.step()
         got = self.rec.merge_facts(RTID)['directive']
         self.assertEqual((got['state'], got['merge_policy'], got['confirmed']),
                          (f.DIRECTIVE_VERIFIED, self.LOOSE, True))
+        # Review of 6b-D (D-S1): confirmed, so the merge takes it over a
+        # stricter value today's env file still holds (D9).
+        self.assertEqual(orchestration._control_directive_merge(got),
+                         (True, self.LOOSE, True))
         self.assertEqual(self.rec.merge_facts('TST-404')['directive'][
             'state'], f.DIRECTIVE_NONE)
 
@@ -580,3 +585,64 @@ class FactNote(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class ReviewD(_B1):
+    """Review of 6b-D (D-S3): a person's confirm of UAT Policy `epic`
+    survives a later tightening of another field, in fleetd's memory, the
+    facts file, the ledger rebuild and the bash reader."""
+
+    OACD = 'on-all-children-done'
+
+    def person(self, **kw):
+        return person(self, self.env.ledger_dir, **kw)
+
+    def bash_uat(self, today):
+        lib = (Path(__file__).resolve().parents[3] / 'ticket-auto-pipeline'
+               / 'lib')
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith('CONTROL_')}
+        env.update(FLEET_CONTROL_FACTS_DIR=str(self.env.facts_dir),
+                   REPOS_ROOT=str(self.env.repos))
+        out = subprocess.run(
+            ['bash', '-c', 'source "$1/branch-resolve.sh" && '
+             'branch_cf_uat_policy "$2" "$3"', '_', str(lib), RTID, today],
+            env=env, capture_output=True, text=True, timeout=30, check=True)
+        return out.stdout.strip()
+
+    def test_ds3_confirmed_uat_epic_survives_a_merge_tightening(self):
+        _manifest(self.env, merge=self.OACD, uat='per-ticket')
+        self.answer(RTID, _got(merge=self.OACD),
+                    _got(merge=self.OACD, uat='epic'),
+                    _got(merge='manual', uat='epic'))
+        self.dispatch()
+        self.reap()
+        self.step()
+        self.assertTrue(self.held())
+        code, out, _ = self.person()
+        self.assertEqual(code, 0, out)
+        self.step()
+        self.assertFalse(self.sup._control_holds.is_held(RTID))
+        got = self.env.facts_file()
+        self.assertEqual((got['CONTROL_UAT_POLICY'],
+                          got['CONTROL_DIRECTIVE_CONFIRMED']), ('epic', '1'))
+        self.reap(gen=3)
+        (tight,) = [n for n in self.env.notes_of(f.TOPIC_DIRECTIVE_EFFECTIVE)
+                    if n['how'] == f.HOW_TIGHTENED]
+        self.assertEqual(tight['fields']['merge_policy'], 'manual')
+        got = self.env.facts_file()
+        self.assertEqual((got['CONTROL_DIRECTIVE_STATE'],
+                          got['CONTROL_MERGE_POLICY'],
+                          got['CONTROL_UAT_POLICY'],
+                          got['CONTROL_DIRECTIVE_CONFIRMED']),
+                         (f.DIRECTIVE_VERIFIED, 'manual', 'epic', '1'))
+        # The bash reader: the env file's (and the manifest's) per-ticket
+        # does not park the children in UAT.
+        self.assertEqual(self.bash_uat('per-ticket'), 'epic')
+        # The ledger rebuild agrees.
+        self.rec.stop()
+        again = self.env.recorder()
+        again.drain_once()
+        values = again.merge_facts(RTID)['directive']
+        self.assertEqual((values['uat_policy'], values['merge_policy'],
+                          values['confirmed']), ('epic', 'manual', True))
