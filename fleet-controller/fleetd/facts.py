@@ -2334,6 +2334,9 @@ class TicketFacts:
         self.prs_bracket = set()
         self.policy_plan = None    # content id of the latest policy approval
         self.terminal_gen = None   # generation of the epoch's `done`
+        # Generation of the epoch's latest `stopped` terminal (review of
+        # 6b-B2, B2-S3: a stopped held ticket out of scope is released).
+        self.stopped_gen = None
         self.recorded = False      # any fact in this epoch
         # When the epoch began (ISO-8601 UTC, `YYYY-MM-DDTHH:MM:SSZ`), ''
         # when unknown: the dispatch or start that opened it in this
@@ -2906,6 +2909,11 @@ class FactsIndex:
     def apply_terminal(self, ext):
         """Only a `done` terminal ends the epoch (D3a); a `stopped` one is
         a record and nothing more."""
+        if ext.get('outcome') == OUTCOME_STOPPED:
+            facts = self._epoch(ext['ticket'], ext['epoch'])
+            if facts is not None:
+                facts.stopped_gen = ext['generation']
+            return
         if ext.get('outcome') != OUTCOME_DONE:
             return
         facts = self._epoch(ext['ticket'], ext['epoch'])
@@ -4288,6 +4296,8 @@ class Recorder:
                 'directive_refetches': self.counts['directive_refetches'],
                 'directive_wait_bounded':
                     self.counts['directive_wait_bounded'],
+                'directive_wait_unread':
+                    self.counts['directive_wait_unread'],
                 'directive_malformed_over':
                     self.counts['directive_malformed_over'],
                 'directive_tombs': len(self.index.directive_tombs),
@@ -5152,6 +5162,8 @@ class Recorder:
                 # Only `done` ends the epoch (D3a). A failure or a
                 # gate-stop keeps the facts as strict as they are.
                 facts.terminal_gen = generation
+            else:
+                facts.stopped_gen = generation
             epoch = facts.epoch
             self._running[tid] = False
             self._active.discard(tid)
@@ -6197,7 +6209,10 @@ class Recorder:
         bounded (B1-S3): after DIRECTIVE_WAIT_BOUND_SECS with no answer (a
         drain thread that is wedged, a ledger that is never read) the
         ticket is ready with its recorded link, one log line and
-        `directive_wait_bounded` counted."""
+        `directive_wait_bounded` counted. When the bound passes before the
+        ledger's first read (review of 6b-B2, nit) the line says the ledger
+        was not read and `directive_wait_unread` is counted instead: the
+        dispatch is then unchecked, as with the flag off."""
         try:
             if self._directive_read is None:
                 return True, ''
@@ -6226,11 +6241,13 @@ class Recorder:
                         self._directive_tasks.append({
                             'tid': tid, 'epoch': None, 'generation': None,
                             'precheck': True})
-                    return True, link_epic or got['epic']
+                    return True, self._directive_precheck_epic_locked(
+                        facts, link_epic, got['epic'])
                 since = self._directive_wait_since.setdefault(tid, now)
                 if now - since >= DIRECTIVE_WAIT_BOUND_SECS:
                     del self._directive_wait_since[tid]
-                    self.counts['directive_wait_bounded'] += 1
+                    self.counts['directive_wait_unread' if not loaded
+                                else 'directive_wait_bounded'] += 1
                     bounded = True
                 else:
                     bounded = False
@@ -6240,6 +6257,12 @@ class Recorder:
                             'tid': tid, 'epoch': None, 'generation': None,
                             'precheck': True})
                         self.counts['directive_prechecks'] += 1
+            if bounded and not loaded:
+                self._log(f'directive check before the dispatch of {tid} '
+                          f'had no answer in {DIRECTIVE_WAIT_BOUND_SECS}s: '
+                          'ledger not read yet; dispatched with its '
+                          f"recorded epic ({link_epic or 'none'}) unchecked")
+                return True, link_epic
             if bounded:
                 self._log(f'directive check before the dispatch of {tid} '
                           f'had no answer in {DIRECTIVE_WAIT_BOUND_SECS}s; '
@@ -6253,6 +6276,20 @@ class Recorder:
                       f'({type(exc).__name__}: {exc})')
             return True, ''
 
+    def _directive_precheck_epic_locked(self, facts, link_epic, fetched):
+        """The epic a dispatch is judged by (review of 6b-B2, B2-M2 and
+        SEC-3; lock held). Either epic with a change episode holds: the
+        fetched one first, then the recorded link. Else a link of a finished
+        run (`terminal_gen` set) is that run's and never outranks the
+        parent the tracker names now (a re-parented ticket is judged by its
+        new epic); any other link comes first, as before."""
+        for epic in (fetched, link_epic):
+            if epic and self.index.directive_pending(epic) is not None:
+                return epic
+        if facts is not None and facts.terminal_gen is not None:
+            return fetched or ''
+        return link_epic or fetched or ''
+
     def directive_pending_of(self, epic):
         """`(episode, to_sha)` of the epic's change episode, or None. The
         episode is the ledger seq of the note that opened it, `unrecorded`
@@ -6265,7 +6302,8 @@ class Recorder:
             return (seq if _int_ok(seq) else DIRECTIVE_EPISODE_UNRECORDED,
                     pending['record']['sha256'])
 
-    def directive_hold_view(self, queued=(), waiting=(), held=None):
+    def directive_hold_view(self, queued=(), waiting=(), held=None,
+                            ended=()):
         """What the supervisor's level-triggered step needs (slice 6b-B1,
         P17), or None before the facts are usable. `held`: tid -> the epic
         of every ticket with a `DIRECTIVE_CHANGED` pause (the hold store's
@@ -6281,6 +6319,9 @@ class Recorder:
             release      the held tickets whose pause may end now
             release_ok   True only when the ledger was read and is usable
                          now: nothing is released otherwise (P5)
+
+        `ended`: held tickets the supervisor found stopped (a stop pin) or
+        cancelled (manifest stage `Canceled`).
 
         Review of 6b-B1. A held ticket's pause ends only when the epic it
         is for (the pause's own epic, else its link) has no change episode
@@ -6328,7 +6369,11 @@ class Recorder:
                     got = self._directive_prechecked.get(tid)
                     if tid not in queued or not got:
                         continue
-                    if got['epic'] and tid not in links:
+                    if got['epic'] and tid in links:
+                        # B2-M2: the dispatch is judged by this epic.
+                        links[tid] = self._directive_precheck_epic_locked(
+                            facts, links[tid], got['epic']) or links[tid]
+                    elif got['epic']:
                         links[tid] = got['epic']
                     if (self._loaded_once
                             and now - got['at'] >= self._directive_secs
@@ -6360,13 +6405,26 @@ class Recorder:
                         'to': found['record']['sha256']}
                 release = []
                 scope = self._active | queued | waiting
+                ended = set(ended or ())
                 for tid in sorted(held):
                     epic = hold_epic[tid]
                     if links.get(tid) in pending:
                         continue    # held (again) for the linked epic
                     facts = self.index.tickets.get(tid)
-                    if facts is not None and facts.terminal_gen is not None:
-                        release.append(tid)     # its run is done
+                    out = tid not in scope
+                    done = facts is not None and facts.terminal_gen is not None
+                    stopped = facts is not None and _int_ok(
+                        facts.stopped_gen) and not (
+                        done and facts.terminal_gen >= facts.stopped_gen)
+                    if out and (tid in ended or stopped):
+                        # Review of 6b-B2 (B2-S3): a stopped or cancelled
+                        # ticket out of scope runs nothing; a re-queue
+                        # holds it again at the dispatch wait.
+                        release.append(tid)
+                    elif out and done and epic not in pending:
+                        # Its run is done (SEC-3: only out of scope, and
+                        # never while the pause's own epic waits).
+                        release.append(tid)
                     elif not epic:
                         if tid not in scope:
                             release.append(tid)
@@ -6659,6 +6717,7 @@ class Recorder:
                     # the dispatch waits that ran out (B1-S3).
                     'refetches': self.counts['directive_refetches'],
                     'wait_bounded': self.counts['directive_wait_bounded'],
+                    'wait_unread': self.counts['directive_wait_unread'],
                     # Slice 6b-C: a person's confirms and rejects fleetd
                     # took up, and the branch records a confirm replaced.
                     'confirmed': self.counts['directive_confirmed'],

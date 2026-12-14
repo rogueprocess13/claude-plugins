@@ -2391,22 +2391,82 @@ class DirectiveDeferredMergeTest(_Base):
         self.assertEqual(self._log().count('|META|pr-auto-merge|'), lines)
         self.assertEqual(self._gh_calls('pr merge'), [])
 
-    def test_unheld_for_the_maximum_age_the_notice_names_the_directive(self):
+    def _aged(self, pending, restart=False):
+        """Reap, one retry (`last` = DIRECTIVE_CHANGED), optionally a
+        restart, then the entry past MERGE_DEFER_MAX_AGE_S with the change
+        `pending` (None: settled); one more pass. Returns the notices."""
         self._reap()
         self.sup._merge_deferred_pass(now=self._later(1))
+        if restart:
+            (self.root / 'scratch' / f'ticket-auto-{TID}-env.sh').write_text(
+                self.env_file.read_text())
+            self._restart()
+            self.facts.directive_merge_pending = lambda tid: self.pending
+            self.facts.verified.add(self.PAIR)
+            with mock.patch.object(self.sup, '_merge_deferred_try'):
+                self.sup._merge_deferred_pass(now=time.time())
         entry = self.sup._merge_deferred[TID]
-        entry['first'] -= sup_mod.MERGE_DEFER_MAX_AGE_S
+        now = max(entry['next'], time.time()) + 1
+        entry['first'] = now - sup_mod.MERGE_DEFER_MAX_AGE_S - 60
+        entry['next'] = now
+        self.pending = pending
         posted = []
         with mock.patch.object(self.sup, '_notify_control',
                                lambda t, x: posted.append((t, x)) or True):
-            self.sup._merge_deferred_pass(now=self._later(1))
-        self.assertNotIn(TID, self.sup._merge_deferred)
-        self.assertIn("|META|pr-auto-merge|warn|left for a person: the epic's"
-                      ' Branch Directive change was not settled in 24h',
-                      self._log())
+            self.sup._merge_deferred_pass(now=now)
+        return posted
+
+    def test_b2_m1_still_pending_at_the_maximum_age_never_gives_up(self):
+        # Review of 6b-B2 (B2-M1): no pause stops the age (the hold store
+        # did not start) and the change is still pending at 24 h. fleetd
+        # keeps deferring and tells the confirm step once, never a merge.
+        posted = self._aged(self.PENDING)
+        self.assertIn(TID, self.sup._merge_deferred)
+        self.assertNotIn(TID, self.sup._merge_given_up)
+        self.assertEqual(self._gh_calls('pr merge'), [])
+        self.assertNotIn('left for a person', self._log())
         (notice,) = posted
+        self.assertIn('fleet-directive-confirm.sh EP-4', notice[1])
         self.assertIn('DIRECTIVE_CHANGED', notice[1])
+        self.assertNotIn('merge-poll', notice[1])
+        self.assertNotIn('merge it', notice[1].lower())
+        self.assertNotIn('merge ', notice[1].replace('the merge ', ''))
         self.assertNotIn('never verified', notice[1])
+        # A second pass at the next due time tells nothing again.
+        posted = []
+        with mock.patch.object(self.sup, '_notify_control',
+                               lambda t, x: posted.append((t, x)) or True):
+            self.sup._merge_deferred_pass(
+                now=self._later(sup_mod.MERGE_DEFER_MAX_AGE_S + 1))
+        self.assertEqual(posted, [])
+        self.assertIn(TID, self.sup._merge_deferred)
+        # Settled later: the next try merges.
+        self.pending = None
+        self.sup._merge_deferred_pass(now=self._later(1))
+        self.assertEqual(self._gh_calls('pr merge'), [self.MERGE])
+
+    def test_b2_m1_settled_at_the_maximum_age_merges_now(self):
+        posted = self._aged(None)
+        self.assertEqual(posted, [])
+        self.assertEqual(self._gh_calls('pr merge'), [self.MERGE])
+        self.assertNotIn('left for a person', self._log())
+
+    def test_b2_s5_settled_after_a_restart_merges_on_the_next_try(self):
+        # The deferral's age is rebuilt from the notes (it includes the
+        # held time); its last answer is rebuilt too, so the change is
+        # asked again instead of a give-up.
+        posted = self._aged(None, restart=True)
+        self.assertEqual(posted, [])
+        self.assertEqual(self._gh_calls('pr merge'), [self.MERGE])
+        self.assertNotIn('left for a person', self._log())
+
+    def test_b2_s5_still_pending_after_a_restart_never_gives_up(self):
+        posted = self._aged(self.PENDING, restart=True)
+        self.assertIn(TID, self.sup._merge_deferred)
+        self.assertEqual(self._gh_calls('pr merge'), [])
+        self.assertNotIn('left for a person', self._log())
+        (notice,) = posted
+        self.assertIn('fleet-directive-confirm.sh EP-4', notice[1])
 
     def test_a_restart_rebuilds_a_directive_deferral(self):
         self._reap()

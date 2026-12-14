@@ -725,6 +725,8 @@ class _Sup:
         sup_mod.Supervisor._directive_dispatch_wait_locked)
     _control_hold_say_once_locked = (
         sup_mod.Supervisor._control_hold_say_once_locked)
+    _directive_paused_ended = sup_mod.Supervisor._directive_paused_ended
+    _record_repos_root = sup_mod.Supervisor._record_repos_root
 
     def __init__(self, rec, state_dir, clock):
         self._facts = rec
@@ -1027,13 +1029,21 @@ class Level(_B1):
         self.step()
         self.assertTrue(self.held())
         # Review of 6b-B1 (B1-M2): out of scope alone no longer ends the
-        # pause while the epic it is for still waits; a done run does.
+        # pause while the epic it is for still waits. Review of 6b-B2
+        # (SEC-3): a done run neither, while that epic waits; the put-back
+        # (seen by the hold's own fetch) does.
         self.sup._control_hold_redrive = {}
         self.step()
         self.assertTrue(self.held())
         rec.terminal(RTID, 2, 'done')
         rec.drain_once()
         self.step()
+        self.assertTrue(self.held())
+        self.env.tracker.answers[RTID] = _got()
+        self.env.clock.now += rec._directive_secs + 1
+        self.step()
+        self.step()
+        self.assertIsNone(rec.directive_pending_of(EPIC))
         self.assertFalse(self.sup._control_holds.is_held(RTID))
 
     def test_a_held_child_stays_held_after_a_restart(self):
@@ -1084,11 +1094,18 @@ class Release(_B1):
         self.step()
         self.assertFalse(self.sup._control_holds.is_held(RTID))
 
-    def test_a_done_or_cancelled_child_is_released(self):
+    def test_a_done_child_is_released_once_its_epic_settles(self):
+        # Review of 6b-B2 (SEC-3): a done run alone never ends the pause
+        # while the epic it is for waits.
         self.rec.terminal(RTID, 2, 'done')
         self.rec.drain_once()
         self.rec.forget(RTID)
         self.rec.drain_once()
+        self.step()
+        self.assertTrue(self.held())
+        self.env.tracker.answers[RTID] = _got()
+        self.env.clock.now += self.rec._directive_secs + 1
+        self.step()
         self.step()
         self.assertFalse(self.sup._control_holds.is_held(RTID))
 
@@ -1583,7 +1600,14 @@ class Health(_B1):
         self.sup._merge_deferred = {RTID: {'first': 0}}
         self.step()
         self.assertTrue(self.held())
+        # Out of scope, its run done: held while the epic waits (SEC-3),
+        # released by the put-back.
         self.sup._merge_deferred = {}
+        self.step()
+        self.assertTrue(self.held())
+        self.env.tracker.answers[RTID] = _got()
+        self.env.clock.now += self.rec._directive_secs + 1
+        self.step()
         self.step()
         self.assertFalse(self.sup._control_holds.is_held(RTID))
 
@@ -1896,6 +1920,8 @@ class ReviewB1(_B1):
 
     def test_s3_the_dispatch_wait_is_bounded(self):
         self.rec._directive_read = lambda tid, timeout: None
+        self.rec.drain_once()   # the ledger's first read (else: unread)
+        self.assertTrue(self.rec._loaded_once)
         self.sup.queue(RTID)
         self.assertTrue(self.sup._directive_dispatch_wait_locked(RTID))
         # The drain never runs (wedged).
@@ -1931,6 +1957,264 @@ class ReviewB1(_B1):
                           if RTID in self.rec.index.tickets else None)
         found = self.rec.directive_merge_pending(RTID)
         self.assertEqual(found[0], EPIC)
+
+
+class ReviewB2(_B1):
+    """The review of 6b-B2 and the B1 fixes (review-6b.md): B2-M2 and
+    SEC-3 (a done run's link never outranks the tracker's parent), B2-S3
+    (a stopped or cancelled held ticket out of scope is released), B2-S4
+    (the dashboard row names the pause's epic) and the wait-bound nit.
+    The first two cases are the reviewer's probes."""
+
+    E2 = 'E-2'
+    LOOSE = 'on-all-children-done'
+
+    def always(self, tid, answer):
+        self.env.tracker.answers[tid] = answer
+
+    def interval(self):
+        self.env.clock.now += self.rec._directive_secs + 1
+
+    def _loose2(self, **kw):
+        return _got(epic=self.E2, branch='epic/e-2', **kw)
+
+    def _done_in_e1_then_e2_pending(self):
+        # E-1: manual, as its manifest. E-2: loosened by another child.
+        _manifest(self.env, merge='manual')
+        _manifest(self.env, merge='manual', branch='epic/e-2', epic=self.E2)
+        self.answer(RTID, _got())
+        self.dispatch()
+        self.rec.terminal(RTID, 1, 'done')
+        self.rec.drain_once()
+        self.answer(FOURTH, self._loose2(merge=self.LOOSE))
+        self.dispatch(FOURTH, gen=5)
+        self.assertIsNotNone(self.rec.directive_pending_of(self.E2))
+        self.assertIsNone(self.rec.directive_pending_of(EPIC))
+
+    # B2-M2: the dispatch check of a re-parented ticket.
+
+    def test_m2_precheck_uses_the_trackers_epic_over_a_done_runs_link(self):
+        self._done_in_e1_then_e2_pending()
+        # RTID is re-parented to E-2 in the tracker and queued again.
+        self.sup.queue(RTID)
+        self.always(RTID, self._loose2(merge=self.LOOSE))
+        self.assertTrue(self.sup._directive_dispatch_wait_locked(RTID))
+        self.rec.drain_once()
+        self.assertEqual(self.rec.directive_precheck(RTID), (True, self.E2))
+        self.assertTrue(self.sup._directive_dispatch_wait_locked(RTID))
+        self.assertTrue(self.held())
+        self.assertEqual(self.sup._control_holds.pause_ref(RTID), self.E2)
+        # The level step keeps it held for E-2 (its view's link too).
+        self.step()
+        self.assertTrue(self.held())
+
+    def test_m2_the_level_step_holds_a_queued_re_parented_ticket(self):
+        # No pause yet (a lost hold file, P26): the level step's view
+        # judges the queued ticket by the tracker's epic too.
+        self._done_in_e1_then_e2_pending()
+        self.sup.queue(RTID)
+        self.always(RTID, self._loose2(merge=self.LOOSE))
+        self.assertTrue(self.sup._directive_dispatch_wait_locked(RTID))
+        self.rec.drain_once()
+        self.assertFalse(self.held())
+        self.step()
+        self.assertTrue(self.held())
+        self.assertEqual(self.sup._control_holds.pause_ref(RTID), self.E2)
+
+    def test_m2_a_pending_recorded_link_still_holds(self):
+        # Either epic with a change holds: the done run's epic waits, the
+        # tracker names a settled one.
+        _manifest(self.env, merge='manual')
+        _manifest(self.env, merge='manual', branch='epic/e-2', epic=self.E2)
+        self.answer(RTID, _got())
+        self.dispatch()
+        self.rec.terminal(RTID, 1, 'done')
+        self.rec.drain_once()
+        self.answer(FOURTH, _got(merge=self.LOOSE))
+        self.dispatch(FOURTH, gen=5)
+        self.assertIsNotNone(self.rec.directive_pending_of(EPIC))
+        self.sup.queue(RTID)
+        self.always(RTID, self._loose2(merge='manual'))
+        self.sup._directive_dispatch_wait_locked(RTID)
+        self.rec.drain_once()
+        self.assertEqual(self.rec.directive_precheck(RTID), (True, EPIC))
+        self.assertTrue(self.sup._directive_dispatch_wait_locked(RTID))
+
+    def test_m2_a_settled_re_parent_answers_the_fetched_epic(self):
+        _manifest(self.env, merge='manual')
+        _manifest(self.env, merge='manual', branch='epic/e-2', epic=self.E2)
+        self.answer(RTID, _got())
+        self.dispatch()
+        self.rec.terminal(RTID, 1, 'done')
+        self.rec.drain_once()
+        self.sup.queue(RTID)
+        self.always(RTID, self._loose2(merge='manual'))
+        self.sup._directive_dispatch_wait_locked(RTID)
+        self.rec.drain_once()
+        self.assertEqual(self.rec.directive_precheck(RTID), (True, self.E2))
+        self.assertFalse(self.sup._directive_dispatch_wait_locked(RTID))
+
+    # SEC-3: a done run releases only out of scope, and never while the
+    # pause's own epic waits.
+
+    def test_sec3_a_done_run_is_not_released_while_queued(self):
+        self._done_in_e1_then_e2_pending()
+        # Held for E-2 (a hold made at an earlier dispatch wait).
+        seq = self.rec.directive_pending_of(self.E2)
+        self.sup._control_holds.record(RTID, hm.DIRECTIVE_CHANGED,
+                                       hm.evidence_directive(self.E2, *seq))
+        self.sup.queue(RTID)
+        self.always(RTID, self._loose2(merge=self.LOOSE))
+        self.step()
+        self.assertEqual(self.sup._control_holds.pause_ref(RTID), self.E2)
+        self.assertTrue(self.held())
+        self.assertTrue(self.sup._directive_dispatch_wait_locked(RTID))
+        self.rec.drain_once()
+        self.assertTrue(self.sup._directive_dispatch_wait_locked(RTID))
+        self.step()
+        self.assertTrue(self.held())
+
+    def test_sec3_a_done_run_out_of_scope_waits_for_its_epic(self):
+        self._done_in_e1_then_e2_pending()
+        seq = self.rec.directive_pending_of(self.E2)
+        self.sup._control_holds.record(RTID, hm.DIRECTIVE_CHANGED,
+                                       hm.evidence_directive(self.E2, *seq))
+        self.always(RTID, self._loose2(merge=self.LOOSE))
+        self.step()
+        self.interval()
+        self.step()
+        self.assertTrue(self.held())
+        # The tracker puts E-2 back: the hold's own fetch sees it.
+        self.always(RTID, self._loose2(merge='manual'))
+        self.always(FOURTH, self._loose2(merge='manual'))
+        self.interval()
+        self.step()
+        self.step()
+        self.assertIsNone(self.rec.directive_pending_of(self.E2))
+        self.assertFalse(self.sup._control_holds.is_held(RTID))
+
+    # B2-S3: a stopped or cancelled held ticket out of scope.
+
+    def _held_then_out_of_scope(self):
+        _manifest(self.env, merge='manual')
+        self.answer(RTID, _got(), *[_got(merge=self.LOOSE)] * 20)
+        self.dispatch()
+        self.reap()
+        self.step()
+        self.assertTrue(self.held())
+        self.notices()
+
+    def test_s3_a_stopped_run_out_of_scope_is_released_and_re_held(self):
+        self._held_then_out_of_scope()
+        self.rec.terminal(RTID, 3, 'stopped')
+        self.rec.drain_once()
+        self.step()
+        self.assertFalse(self.sup._control_holds.is_held(RTID))
+        # A re-queue holds it again at the dispatch wait.
+        self.sup.queue(RTID)
+        self.always(RTID, _got(merge=self.LOOSE))
+        self.assertTrue(self.sup._directive_dispatch_wait_locked(RTID))
+        self.rec.drain_once()
+        self.assertTrue(self.sup._directive_dispatch_wait_locked(RTID))
+        self.assertTrue(self.held())
+
+    def test_s3_a_stop_survives_a_restart(self):
+        self._held_then_out_of_scope()
+        self.rec.terminal(RTID, 3, 'stopped')
+        self.rec.drain_once()
+        self.rec.stop()
+        rec = self.env.recorder()
+        rec.drain_once()
+        self.sup._facts = self.rec = rec
+        self.step()
+        self.assertFalse(self.sup._control_holds.is_held(RTID))
+
+    def test_s3_a_stopped_run_in_scope_stays_held(self):
+        self._held_then_out_of_scope()
+        self.rec.terminal(RTID, 3, 'stopped')
+        self.rec.drain_once()
+        self.sup._control_hold_redrive = {RTID: ('replay', 3, 0, 'exit')}
+        self.step()
+        self.assertTrue(self.held())
+
+    def test_s3_a_stop_pin_releases_out_of_scope(self):
+        self._held_then_out_of_scope()
+        self.rec.forget(RTID)
+        self.rec.drain_once()
+        self.step()
+        self.assertTrue(self.held())
+        (self.state_dir / 'stop-x.json').write_text(
+            json.dumps({'tickets': [RTID]}))
+        self.step()
+        self.assertFalse(self.sup._control_holds.is_held(RTID))
+
+    def test_s3_a_cancelled_ticket_out_of_scope_is_released(self):
+        # `/ticket-cancel`: the manifest stage is Canceled, no terminal.
+        self._held_then_out_of_scope()
+        self.rec.forget(RTID)
+        self.rec.drain_once()
+        stage = {'stage': 'Review'}
+        gate = types.SimpleNamespace(
+            _read_ticket_manifest=lambda tid, repos_root='': dict(stage))
+        with mock.patch.object(sup_mod, '_gate_hold_mod', gate):
+            self.step()
+            self.assertTrue(self.held())
+            stage['stage'] = 'Canceled'
+            self.step()     # read at most once a minute
+            self.assertTrue(self.held())
+            self.sup._directive_ended_seen.clear()
+            self.step()
+        self.assertFalse(self.sup._control_holds.is_held(RTID))
+
+    def test_s3_a_cancelled_ticket_in_scope_stays_held(self):
+        self._held_then_out_of_scope()
+        gate = types.SimpleNamespace(
+            _read_ticket_manifest=lambda tid, repos_root='': {
+                'stage': 'Canceled'})
+        with mock.patch.object(sup_mod, '_gate_hold_mod', gate):
+            self.step()     # still active
+        self.assertTrue(self.held())
+
+    # B2-S4: the dashboard row's epic.
+
+    def test_s4_a_ticket_held_at_dispatch_names_its_epic(self):
+        _manifest(self.env, merge='manual')
+        self.sup.queue(RTID)
+        self.always(RTID, _got(merge=self.LOOSE))
+        self.sup._directive_dispatch_wait_locked(RTID)
+        self.rec.drain_once()
+        self.assertTrue(self.sup._directive_dispatch_wait_locked(RTID))
+        self.step()
+        self.assertEqual(self.rec.directive_epic_of(RTID), '')
+        row_of = types.MethodType(
+            sup_mod.Supervisor._control_hold_status_row, self.sup)
+        (held,) = self.sup._control_holds.health()['held']
+        self.assertEqual(row_of(held)['epic'], EPIC)
+
+    def test_s4_the_pause_epic_comes_before_the_link(self):
+        self._done_in_e1_then_e2_pending()
+        seq = self.rec.directive_pending_of(self.E2)
+        self.sup._control_holds.record(RTID, hm.DIRECTIVE_CHANGED,
+                                       hm.evidence_directive(self.E2, *seq))
+        self.assertEqual(self.rec.directive_epic_of(RTID), EPIC)
+        row_of = types.MethodType(
+            sup_mod.Supervisor._control_hold_status_row, self.sup)
+        (held,) = self.sup._control_holds.health()['held']
+        self.assertEqual(row_of(held)['epic'], self.E2)
+
+    # Nit: the wait bound before the ledger's first read.
+
+    def test_nit_the_bound_before_the_first_read_says_so(self):
+        self.rec._loaded_once = False
+        self.sup.queue(RTID)
+        self.assertTrue(self.sup._directive_dispatch_wait_locked(RTID))
+        self.env.clock.now += f.DIRECTIVE_WAIT_BOUND_SECS
+        self.assertFalse(self.sup._directive_dispatch_wait_locked(RTID))
+        self.assertEqual(self.rec.health()['directive_wait_unread'], 1)
+        self.assertEqual(self.rec.health()['directive_wait_bounded'], 0)
+        self.assertEqual(self.rec.directive_health()['wait_unread'], 1)
+        self.assertEqual(len([ln for ln in self.env.lines
+                              if 'ledger not read' in ln]), 1)
 
 
 class EndToEnd(unittest.TestCase):
