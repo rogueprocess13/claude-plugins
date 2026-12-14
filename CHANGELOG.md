@@ -17,6 +17,16 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## fleet-controller 0.115.5 (2026-12-14) — control-recorded facts: tests for the coverage gaps
+
+Tests only; no code or behaviour change. Closes the test gaps the Phase 9 coverage table found.
+
+- **Reject and release rules** (`fleetd/tests/test_facts_release.py`, `GapsA`): F18h (a reject decision appended after the next spawn resets nothing), F18g (`last_reject` written inside a bracket or by a live worker-group process resets nothing), F25c and F25d (a counted decision releases, a manifest change beside it does not; a `questions_ack` change still releases after a reject), F18e (the class and the first-gate mark after a rebuild).
+- **Flag on, off, on** (`test_facts_supervisor.py`, `OnOffOn`): no contradiction and no pause.
+- **T52** (`ticket-auto-pipeline/lib/tests/test-gate-check.sh`): a worker's `flow.sh human-approve --provenance policy` writes the manifest, and with the flag on `gate-check.sh --mode implement` refuses it (`CONTROL_APPROVAL_MISSING`).
+- **T38** (`test_gate_hold.py`): a `META|human-hold` line deleted after intake releases nothing; a pin test for the accepted residual (deleted before intake, never seen).
+- **Two expected failures, recorded as findings:** after a restart the rebuild loses the questions' first-gate mark when the gate saw no open question (F18e); under phase dispatch `_resolve_generation` reads `{tid}-run.json` while phase workers write `{tid}-<phase>-run.json`, so the start gap check never fires and the on-off-on baseline is not taken (F13).
+
 ## fleet-controller 0.115.3 (2026-12-14) — open the PR-review bracket under phase dispatch (#1012)
 
 Under phase dispatch fleetd's own merge after a passing PR review could never pass: `phase-route.sh PR-REVIEW` reads only the lines after the last `PR-REVIEW|pr-review|waiting|` line, and nothing wrote one, so `decide_merge` always answered `PR_REVIEW_NOT_OK` (`no-bracket`). With `FLEET_CONTROL_FACTS` off the worker's own Step 6b still merged and only fleetd's second try was lost; with it on every deferred merge ended in a give-up notice.

@@ -823,5 +823,236 @@ class PolicyFollowsThePlan(unittest.TestCase):
                          first)
 
 
+class GapsA(unittest.TestCase):
+    """Design rows the 8.4 coverage audit found missing or partial (Table
+    C, "Gaps"): F18h, F18g (`last_reject`), F25c, F25d, F18e (first-gate
+    mark after a rebuild)."""
+
+    def _ack(self, env, keys, at='2026-12-12T10:00:00Z'):
+        env.manifest = dict(env.manifest or {})
+        env.manifest['questions_ack'] = {'at': at, 'keys': _prefixes(keys)}
+
+    def test_f18h_a_reject_appended_after_the_next_spawn_resets_nothing(self):
+        """F18h: a reject decision whose ledger append was delayed by a
+        held lock until after the next spawn -> no reset (first seen while
+        a worker runs)."""
+        env = _env(self, questions=(), complexity='complex')
+        env.manifest = {'stage': 'Todo'}
+        rec = _started(env, 'semi-auto')
+        _spawn_and_reap(env, rec, gen=2, position='STEP_1')
+        rec.release(TID)
+        # The person ran reject.sh between brackets, but its append waited
+        # on the ledger lock; the next worker started before it landed.
+        env.running.add(TID)
+        rec.spawned(TID, 'STEP_2', 3)
+        rec.drain_once()
+        _decide(env, self, answer='reject', stage='Todo')
+        self.assertEqual(rec.release(TID), set())   # first seen: running
+        rec.drain_once()
+        self.assertEqual(rec.facts_of(TID)['class'], 'complex')
+        env.running.discard(TID)
+        rec.reaped(TID, 'STEP_2', 3, env.obs())
+        rec.drain_once()
+        self.assertEqual(rec.release(TID), set())
+        rec.drain_once()
+        self.assertEqual(rec.facts_of(TID)['class'], 'complex')
+        self.assertEqual(env.notes_of(f.TOPIC_CLASS_RESET), [])
+        self.assertEqual(rec.health()['reject_not_counted'], 1)
+        # A restart does not count it either.
+        again = _recorder(env)
+        again.drain_once()
+        self.assertEqual(again.release(TID), set())
+        again.drain_once()
+        self.assertEqual(again.facts_of(TID)['class'], 'complex')
+        self.assertEqual(env.notes_of(f.TOPIC_CLASS_RESET), [])
+
+    def test_f18h_control_the_same_reject_between_brackets_resets(self):
+        """F18h control: the same decision first seen between brackets
+        resets (so the test above fails if the running check is lost)."""
+        env = _env(self, questions=(), complexity='complex')
+        env.manifest = {'stage': 'Todo'}
+        rec = _started(env, 'semi-auto')
+        _spawn_and_reap(env, rec, gen=2, position='STEP_1')
+        rec.release(TID)
+        _decide(env, self, answer='reject', stage='Todo')
+        self.assertEqual(rec.release(TID), {TID})
+        self.assertEqual(rec.facts_of(TID)['class'], '')
+
+    def test_f18g_last_reject_written_inside_a_bracket_resets_nothing(self):
+        """F18g: `last_reject` written inside a worker's bracket -> no
+        reset."""
+        env = _env(self, questions=(), complexity='complex')
+        env.manifest = {'stage': 'Todo'}
+        rec = _started(env)
+        rec.release(TID)                     # snapshot between brackets
+        env.running.add(TID)
+        rec.spawned(TID, 'STEP_1', 2)
+        rec.drain_once()
+        env.manifest = {'stage': 'Todo',
+                        'last_reject': {'at': '2026-12-12T11:00:00Z'}}
+        self.assertEqual(rec.release(TID), set())   # during the run
+        env.running.discard(TID)
+        rec.reaped(TID, 'STEP_1', 2, env.obs())
+        rec.drain_once()
+        self.assertEqual(rec.release(TID), set())   # first seen at the reap
+        rec.drain_once()
+        self.assertEqual(rec.facts_of(TID)['class'], 'complex')
+        self.assertEqual(env.notes_of(f.TOPIC_CLASS_RESET), [])
+
+    def test_f18g_a_live_worker_group_blocks_last_reject(self):
+        """F18g: `last_reject` written by a surviving worker-group process
+        -> no reset; once the group is gone a later change counts."""
+        env = _env(self, questions=(), complexity='complex')
+        env.manifest = {'stage': 'Todo'}
+        rec = _started(env)
+        _spawn_and_reap(env, rec, position='STEP_1', pgid=4242)
+        rec.release(TID)                     # snapshot between brackets
+        env.alive.add(4242)                  # a grandchild still lives
+        env.manifest = {'stage': 'Todo',
+                        'last_reject': {'at': '2026-12-12T11:00:00Z'}}
+        self.assertEqual(rec.release(TID), set())
+        self.assertEqual(rec.facts_of(TID)['class'], 'complex')
+        # The group exits: the change it was seen with is not counted later.
+        env.alive.discard(4242)
+        self.assertEqual(rec.release(TID), set())
+        rec.drain_once()
+        self.assertEqual(rec.facts_of(TID)['class'], 'complex')
+        self.assertEqual(env.notes_of(f.TOPIC_CLASS_RESET), [])
+
+    def test_f25c_a_counted_decision_releases_and_the_manifest_does_not(
+            self):
+        """F25c: a person-side decision since the latest spawn and a
+        manifest change -> only the decision releases."""
+        env = _env(self)
+        env.manifest = {'stage': 'Approve'}
+        rec = _started(env)
+        keys = _open_keys(rec)
+        _spawn_and_reap(env, rec)
+        rec.release(TID)                     # snapshot between brackets
+        seq = _decide(env, self, questions=_prefixes(keys[:1]))
+        self._ack(env, keys[1:])
+        self.assertEqual(rec.release(TID), {TID})
+        rec.drain_once()
+        self.assertEqual(_open_keys(rec), keys[1:])
+        notes = env.notes_of(f.TOPIC_QUESTION_RELEASE)
+        self.assertEqual([(n['via'], n['decision_seq'], n['keys'])
+                          for n in notes],
+                         [(f.VIA_LEDGER, seq, keys[:1])])
+        # Later passes do not let the manifest change in either.
+        self.assertEqual(rec.release(TID), set())
+        self.assertEqual(_open_keys(rec), keys[1:])
+
+    def test_f25c_after_a_restart_the_rebuilt_decision_still_disables(self):
+        """F25c (restart): the rebuild marks the approve field decided
+        since the spawn; the decision releases, the manifest does not."""
+        env = _env(self)
+        env.manifest = {'stage': 'Approve'}
+        rec = _started(env)
+        keys = _open_keys(rec)
+        _spawn_and_reap(env, rec)
+        _decide(env, self, questions=_prefixes(keys[:1]))
+        again = _recorder(env)
+        again.drain_once()
+        self.assertEqual(again.release(TID), {TID})  # snapshot taken too
+        again.drain_once()
+        self.assertEqual(_open_keys(again), keys[1:])
+        self._ack(env, keys[1:])
+        self.assertEqual(again.release(TID), set())
+        self.assertEqual(_open_keys(again), keys[1:])
+
+    def test_f25d_a_reject_does_not_disable_questions_ack(self):
+        """F25d: a reject decision since the latest spawn; `questions_ack`
+        changed between brackets -> the ack still releases."""
+        env = _env(self, complexity='complex')
+        env.manifest = {'stage': 'Todo'}
+        rec = _started(env, 'semi-auto')
+        keys = _open_keys(rec)
+        _spawn_and_reap(env, rec, position='STEP_1')
+        rec.release(TID)                     # snapshot between brackets
+        _decide(env, self, answer='reject', stage='Todo')
+        self._ack(env, keys[:1])
+        self.assertEqual(rec.release(TID), {TID})
+        rec.drain_once()
+        self.assertEqual(rec.facts_of(TID)['class'], '')
+        self.assertEqual(_open_keys(rec), keys[1:])
+        note = env.notes_of(f.TOPIC_QUESTION_RELEASE)[-1]
+        self.assertEqual((note['via'], note['keys']),
+                         (f.VIA_MANIFEST, keys[:1]))
+
+    def test_f25d_after_a_restart_a_reject_does_not_disable_the_ack(self):
+        """F25d (restart): a rebuilt reject decision disables only
+        `last_reject`; a later `questions_ack` change releases."""
+        env = _env(self, complexity='complex')
+        env.manifest = {'stage': 'Todo'}
+        rec = _started(env, 'semi-auto')
+        keys = _open_keys(rec)
+        _spawn_and_reap(env, rec, position='STEP_1')
+        _decide(env, self, answer='reject', stage='Todo')
+        again = _recorder(env)
+        again.drain_once()
+        again.release(TID)                   # judged; snapshot between
+        again.drain_once()
+        self.assertEqual(again.facts_of(TID)['class'], '')
+        self._ack(env, keys[:1])
+        self.assertEqual(again.release(TID), {TID})
+        self.assertEqual(_open_keys(again), keys[1:])
+
+    def test_f18e_a_rebuild_keeps_the_class_and_the_questions_gate_mark(
+            self):
+        """F18e: F18, then a restart rebuilds the index -> the class is
+        still `simple`; the questions' first-gate mark is unchanged."""
+        env = _env(self, complexity='complex')
+        rec = _started(env)
+        keys = _open_keys(rec)
+        live = rec.index.tickets[TID]
+        self.assertTrue(live.questions_gate_seen)
+        _spawn_and_reap(env, rec)
+        _decide(env, self, answer='reject')
+        self.assertEqual(rec.release(TID), {TID})
+        rec.drain_once()
+        # The reset clears the class's mark only.
+        self.assertFalse(live.class_gate_seen)
+        self.assertTrue(live.questions_gate_seen)
+        env.write_notes('simple', b'\n## Open Questions\n' + Q1 + Q2)
+        rec.reaped(TID, 'STEP_2', 3, env.obs())
+        rec.drain_once()
+        env.gated(rec, generation=3)
+        rec.drain_once()
+        self.assertEqual(rec.facts_of(TID)['class'], 'simple')
+        again = _recorder(env)
+        again.drain_once()
+        rebuilt = again.index.tickets[TID]
+        self.assertEqual(again.facts_of(TID)['class'], 'simple')
+        self.assertEqual(rebuilt.questions_gate_seen,
+                         live.questions_gate_seen)
+        self.assertEqual(rebuilt.class_gate_seen, live.class_gate_seen)
+        self.assertEqual(_open_keys(again), keys)
+
+    # Finding: FactsIndex rebuilds questions_gate_seen from question facts
+    # only, so a gate with no open question loses the mark on a restart.
+    @unittest.expectedFailure
+    def test_f18e_a_rebuild_keeps_the_gate_mark_with_no_questions(self):
+        """F18e, no open questions: the questions' first-gate mark after
+        the rebuild equals the live one."""
+        env = _env(self, questions=(), complexity='complex')
+        rec = _started(env)
+        _spawn_and_reap(env, rec)
+        _decide(env, self, answer='reject')
+        rec.release(TID)
+        rec.drain_once()
+        env.write_notes('simple')
+        rec.reaped(TID, 'STEP_2', 3, env.obs())
+        rec.drain_once()
+        env.gated(rec, generation=3)
+        rec.drain_once()
+        live = rec.index.tickets[TID]
+        again = _recorder(env)
+        again.drain_once()
+        rebuilt = again.index.tickets[TID]
+        self.assertEqual(again.facts_of(TID)['class'], 'simple')
+        self.assertEqual(rebuilt.questions_gate_seen,
+                         live.questions_gate_seen)
+
+
 if __name__ == '__main__':
     unittest.main()

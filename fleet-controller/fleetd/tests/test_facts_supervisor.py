@@ -536,6 +536,112 @@ class FlagOff(unittest.TestCase):
             self.assertNotIn('FLEET_CONTROL_FACTS_DIR', env)
 
 
+class OnOffOn(unittest.TestCase):
+    """F13 (design "New tests for the catalogue"): "Flag on with a ticket at
+    `STEP_4`; flag on, off, on → baseline notes; no contradiction"; D3a:
+    "flag on, off, on again with a plan change in between, no
+    contradiction".
+
+    The real supervisor runs the ticket with the flag on, then with it off
+    (the recorder stopped and every control piece dropped: the shape of a
+    fleetd started with the flag off, `_facts_hold_off`), then on again.
+    The off and on switches are made in one process so the live worker
+    stays in the child table, as an adopted worker would after a restart."""
+
+    def _off(self, h):
+        h.sup.control_facts_stop()
+        h.sup._facts = None
+        h.sup._facts_hold_off()
+        h.sup._control_facts = False
+        sup_mod._CONTROL_FACTS_DIR = None
+        os.environ.pop(sup_mod.CONTROL_FACTS_DIR_SETTING, None)
+        os.environ['FLEET_CONTROL_FACTS'] = 'false'
+        h.rec = None
+
+    def _on(self, h):
+        os.environ['FLEET_CONTROL_FACTS'] = 'true'
+        h.sup._control_facts = True
+        h.rec = h.sup.control_facts_start(threaded=False)
+        self.assertIsNotNone(h.rec)
+        h.drain()
+
+    def _ledger_bytes(self, h):
+        root = control_state.path('ledger', str(h.state_dir))
+        return {p.name: p.read_bytes() for p in sorted(root.rglob('*'))
+                if p.is_file()}
+
+    def _spawned(self, h):
+        return [e['spawn'] for e in h.events if 'spawn' in e]
+
+    def _on_off_on(self, h, script):
+        """Flag on through the entry gate, flag off for two phases (the plan
+        changes and a Rough outcome label is written), flag on again with
+        a worker live. Returns the ticket-fact notes of the first period."""
+        _run(h, script[:5])
+        self.assertIsNotNone(h.sup._children.get(ct.TID))
+        first = [r for r in h.records() if r['kind'] == 'note'
+                 and r.get('topic') == 'ticket-fact']
+        self.assertTrue(first)
+        before = self._ledger_bytes(h)
+        self._off(h)
+        spawned = len(self._spawned(h))
+        _run(h, script[5:7])
+        self.assertGreater(len(self._spawned(h)), spawned)
+        (h.ticket_dir / 'simple-fix.md').write_text(
+            '# Simple fix\n\nChanged while the flag was off.\n')
+        h.add('META|autonomy|info|auto', 'META|outcome-label|info|Rough')
+        # Flag off: nothing written, nothing loaded.
+        self.assertEqual(self._ledger_bytes(h), before,
+                         'flag off wrote to the ledger')
+        self.assertIsNone(h.sup._facts)
+        self.assertIsNone(h.sup._control_holds)
+        self.assertIsNotNone(h.sup._children.get(ct.TID))
+        self._on(h)
+        return first
+
+    def test_f13_flag_on_off_on_no_contradiction_and_no_pause(self):
+        """F13: "flag on, off, on → ...; no contradiction"."""
+        from fleetd import control_hold as hm
+        complexity, script = ct.scenarios()['auto-simple']
+        with FactsHarness(complexity) as h:
+            self._on_off_on(h, script)
+            facts = h.rec.facts_of(ct.TID)
+            self.assertEqual((facts['mode'], facts['class']),
+                             ('auto', 'simple'))
+            # Nothing that happened while the flag was off is a
+            # contradiction, now or for the rest of the run, and nothing
+            # pauses: the ticket runs to its terminal.
+            spawned = len(self._spawned(h))
+            _run(h, script[7:])
+            self.assertGreater(len(self._spawned(h)), spawned)
+            self.assertEqual([r for r in h.records() if r['kind'] == 'note'
+                              and r.get('topic') in (hm.TOPIC_NOTE,
+                                                     hm.TOPIC_SUMMARY)],
+                             [])
+            self.assertFalse(h.sup._control_holds.is_held(ct.TID))
+            self.assertFalse(sup_mod._store_ticket_is_held(h.state_dir,
+                                                           ct.TID))
+            topics = [r.get('topic') for r in h.records()
+                      if r['kind'] == 'note']
+            self.assertIn('ticket-terminal', topics)
+
+    @unittest.expectedFailure
+    def test_f13_flag_on_off_on_takes_a_baseline_under_phase_dispatch(self):
+        """F13: "flag on, off, on → baseline notes". Expected failure: every
+        phase spawn gets the same generation (`_resolve_generation` reads
+        `{tid}-run.json`, phase workers write `{tid}-<phase>-run.json`), so
+        D3a's start gap (generation past the last phase-spawn by more than
+        one) never fires and the off period is not baselined."""
+        complexity, script = ct.scenarios()['auto-simple']
+        with FactsHarness(complexity) as h:
+            first = self._on_off_on(h, script)
+            notes = [r['ext'] for r in h.records() if r['kind'] == 'note'
+                     and r.get('topic') == 'ticket-fact'][len(first):]
+            self.assertIn(('outcome', 'baseline'),
+                          [(n['fact'], n['source']) for n in notes], notes)
+            self.assertIn('Rough', h.rec.facts_of(ct.TID)['outcomes'])
+
+
 class _MergePollInheritingHarness(FactsHarness):
     """A harness whose fleetd inherits stale merge-poll control names."""
 

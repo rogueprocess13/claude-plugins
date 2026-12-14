@@ -2963,6 +2963,68 @@ test_cf_implement_policy_needs_fleetd_s_record() {
     return 1
   }
 }
+# T52 ("call the policy trigger" → "only fleetd's decision counts"): a fleetd
+# worker runs the real `flow.sh human-approve --provenance policy`. flow.sh
+# does not refuse it (a policy approval is not a person-only trigger; the
+# pipeline's own auto-approve uses it) and writes the manifest. What T52
+# rests on is the implement gate: with the flag on (a facts file) and no
+# CONTROL_APPROVAL from fleetd, that approval does not count. With no facts
+# file (flag off) the same approval passes, so the facts are what refuse.
+_t52_worker_policy_then_implement() {
+  # $1: facts dir ("" = flag off). Prints the gate's output and rc=<n>.
+  local facts_dir="$1" repos_root rc=0 frc=0 out
+  _setup
+  _scaffold_exec_done simple auto simple-fix "${_ws}/${_tid}--test/simple-fix.md"
+  repos_root=$(mktemp -d)
+  REPOS_ROOT="$repos_root" write_ticket_manifest "$_tid" "INIT-1" "feature" '[]' >/dev/null
+  REPOS_ROOT="$repos_root" set_ticket_stage "$_tid" Approve >/dev/null
+  # The worker context fleetd gives a phase worker: its pid and generation,
+  # the facts dir (flag on), no terminal.
+  (cd "$_ws" && env FLEET_WORKER_PID=$$ FLEET_GENERATION=3 FLEET_STATE_DIR="$_ws" \
+    ${facts_dir:+FLEET_CONTROL_FACTS_DIR="$facts_dir"} \
+    FLEET_BOARD_DRIVERS=none CLAUDE_SKILLS_LIB="$LIB_DIR" FLEET_PIPELINE_LOG_DIR="$_ws" \
+    TICKET_FLOW_LOCK_DIR="$_ws" REPOS_ROOT="$repos_root" LOG_FILE="$LOG_FILE" \
+    setsid -w bash "$LIB_DIR/../skills/ticket-flow/flow.sh" "$_tid" human-approve \
+    --provenance policy --generation 3 </dev/null >/dev/null 2>&1) || frc=$?
+  echo "flow_rc=$frc"
+  local mf
+  mf=$(REPOS_ROOT="$repos_root" get_ticket_manifest_path "$_tid" 2>/dev/null) || mf=""
+  echo "manifest=$(jq -r '"\(.approved)/\(.approval_provenance)/\(.stage)"' "$mf" 2>/dev/null)"
+  if [ -n "$facts_dir" ]; then
+    out=$(REPOS_ROOT="$repos_root" FLEET_CONTROL_FACTS_DIR="$facts_dir" _GC_FACTS_INIT=0 _gate_implement) || rc=$?
+  else
+    out=$(REPOS_ROOT="$repos_root" _GC_FACTS_INIT=0 _gate_implement) || rc=$?
+  fi
+  echo "$out"
+  echo "rc=$rc"
+  rm -rf "$repos_root"
+  _teardown
+}
+test_t52_worker_policy_trigger_does_not_count_without_fleetd() {
+  local d out
+  d=$(mktemp -d)
+  _cf_facts "$d" CONTROL_MODE=auto CONTROL_CLASS=simple
+  out=$(_t52_worker_policy_then_implement "$d")
+  rm -rf "$d"
+  # The worker's call is applied: the manifest holds a policy approval.
+  grep -qx 'flow_rc=0' <<<"$out" && grep -qx 'manifest=true/policy/Ready' <<<"$out" || {
+    echo "worker policy trigger not applied as expected: $out"
+    return 1
+  }
+  # It does not count: the implement gate refuses without fleetd's record.
+  grep -qx 'rc=1' <<<"$out" && grep -qx 'IMPLEMENT_AUTH=none' <<<"$out" &&
+    grep -q '^REASON=CONTROL_APPROVAL_MISSING' <<<"$out" || {
+    echo "flag on: a worker's policy approval counted: $out"
+    return 1
+  }
+  # Flag off: the same worker approval passes (today's rule).
+  out=$(_t52_worker_policy_then_implement "")
+  grep -qx 'manifest=true/policy/Ready' <<<"$out" && grep -qx 'rc=0' <<<"$out" &&
+    grep -qx 'IMPLEMENT_AUTH=approved' <<<"$out" || {
+    echo "flag off control: $out"
+    return 1
+  }
+}
 # A missing facts file (or none asked for) is today's rule.
 test_cf_implement_missing_facts_is_today() {
   local d
@@ -5813,6 +5875,7 @@ for fn in \
   test_implement_policy_approval_passes_simple_auto \
   test_implement_unapproved_or_unstaged_refused \
   test_cf_implement_policy_needs_fleetd_s_record \
+  test_t52_worker_policy_trigger_does_not_count_without_fleetd \
   test_cf_implement_missing_facts_is_today \
   test_cf_implement_human_unchanged \
   test_cf_class_only_tightens \

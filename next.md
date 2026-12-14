@@ -3335,6 +3335,9 @@ proved by the frozen fixtures of slice 0.
 ledger readiness and the start-up refusals behind `FLEET_CONTROL_FACTS`). In the product
 repository: Phases 5 and 6, then Phase 7.
 Phase 1's live check is still open.
+- **Phase 9 coverage-gap findings (2026-12-14, test PR on `test/control-facts-gaps`):**
+  - **F13 (fix first, before O.2):** under phase dispatch `Supervisor._resolve_generation` reads `{tid}-run.json` but phase workers write `{tid}-<phase>-run.json`, so the generation does not advance per spawn and `facts._apply_start`'s gap check (`generation > last + 1`) never fires: turning the flag on, off, on takes no baseline, and a stricter fact a worker wrote while it was off (e.g. a `Rough` label) is not recorded. Test: `test_facts_supervisor.py::OnOffOn::test_f13_flag_on_off_on_takes_a_baseline_under_phase_dispatch` (expected failure until fixed).
+  - **F18e (low):** a restart's rebuild sets `questions_gate_seen` only from a stored `questions` fact note; a gate that saw no open question stores none, so the mark is lost until the next boundary past the gate. Questions seen at a pre-gate re-appraisal in between are not recorded. No loosening found. Test: `test_facts_release.py::GapsA::test_f18e_a_rebuild_keeps_the_gate_mark_with_no_questions` (expected failure).
 Known flake to triage separately: `ticket-auto-pipeline/lib/tests/test-verify-mode.sh` exited
 141 once in a full local run and passes alone.
 
