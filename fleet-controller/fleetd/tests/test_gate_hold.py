@@ -1563,6 +1563,66 @@ class TestGateHoldIntakeNotify(_IntakeBase):
         self.assertEqual((self.comments, self.notifies), ([], []))
 
 
+class TestT38DeletedHumanHoldLine(_IntakeBase):
+    """T38 (design D6): "A hold is a store row or a control-hold entry, not
+    a log line, so deleting a hold line releases nothing. The one residual:
+    a `META|human-hold` line deleted before fleetd's intake reads it is
+    never seen.\""""
+
+    TID = 'TST-T38'
+
+    def _record(self):
+        return {'schema_version': 1, 'phase': 'IMPLEMENT',
+                'reason': 'CREDENTIALS_MISSING', 'blocks': 'AC1',
+                'supersedes': '', 'parse_status': 'ok', 'parse_error': '',
+                'questions': [{'id': 1, 'text': 'Which user?'}]}
+
+    def _log(self, with_hold):
+        lines = '2026-12-14T00:00:00Z|META|schema|info|1\n'
+        if with_hold:
+            lines += ('2026-12-14T00:01:00Z|META|human-hold|waiting|'
+                      f'{json.dumps(self._record())}\n')
+        (self.workspace / f'{self.TID}-pipeline.log').write_text(lines)
+
+    def _held(self):
+        return self.supervisor_mod._store_ticket_is_held(
+            self.workspace, self.TID)
+
+    def test_t38_a_hold_line_deleted_after_intake_releases_nothing(self):
+        """T38: deleting the hold line after intake leaves the hold."""
+        self._log(with_hold=True)
+        sup = self._sup()
+        sup._human_hold_intake_pass()
+        self.assertTrue(self._held())
+        hold_id = self._row(self.TID).get('hold_id')
+        self.assertTrue(hold_id)
+        # The line goes; later passes and a restart still see the row.
+        self._log(with_hold=False)
+        sup._human_hold_intake_pass()
+        self.assertTrue(self._held())
+        again = self._sup()
+        again._human_hold_intake_pass()
+        row = self._row(self.TID)
+        self.assertEqual((row.get('held'), row.get('hold_kind'),
+                          row.get('hold_id')), (1, 'human', hold_id))
+        self.assertTrue(self._held())
+        # One comment and one notice, from the first intake only.
+        self.assertEqual([k for k, _ in self.human], ['comment', 'notify'])
+
+    def test_t38_residual_a_hold_line_deleted_before_intake_is_never_seen(self):
+        """Pins an accepted residual (design D6), not desired behaviour: a
+        `META|human-hold` line deleted before fleetd's intake reads it
+        creates no hold, no comment and no notice. If this starts failing
+        because the hold is now seen, the residual is closed: update D6."""
+        self._log(with_hold=True)
+        self._log(with_hold=False)   # deleted before any intake pass
+        sup = self._sup()
+        sup._human_hold_intake_pass()
+        self.assertFalse(self._held())
+        self.assertNotEqual(self._row(self.TID).get('held'), 1)
+        self.assertEqual(self.human, [])
+
+
 # ── auto mode: hold rows versus the gate's own rule ───────────────────────
 # (auto-mode-no-complexity-hold). A stand-in for `gate-check.sh` in effective
 # mode `auto`: an open question holds until a person approves, a policy

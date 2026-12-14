@@ -11,6 +11,7 @@ endpoint. It does not spawn or kill workers yet — that lands in groups 6-7.
 """
 
 import fcntl
+import glob
 import hmac
 import http.server
 import json
@@ -993,11 +994,21 @@ def _write_last_generation(state_dir, tid, generation):
     in the same state dir — the only durable trace of how many generations a
     ticket has been through once the run-registry file is gone. Fail-soft:
     a lost side record degrades to pre-change behavior, never blocks startup.
+
+    A ticket under phase dispatch has one registry file per phase, so the
+    record keeps the highest generation written, never the last one: the
+    files are deleted one after another in name order, not in spawn order
+    (F13, 0.115.5).
     """
     try:
         last_file = Path(state_dir) / f'{tid}-last-generation'
+        read = _worker_file.read_json_path(str(last_file))
+        kept = read.data.get('generation', 0) if read.ok else 0
+        if isinstance(kept, int) and not isinstance(kept, bool) \
+                and kept > generation:
+            return
         last_file.write_text(json.dumps({'generation': generation}))
-    except OSError:
+    except (OSError, TypeError):
         pass
 
 
@@ -7829,16 +7840,21 @@ class Supervisor:
         except (json.JSONDecodeError, OSError):
             pass
 
-        # Check the run registry (may survive a daemon restart).
-        run_file = self._state_dir / f'{tid}-run.json'
-        try:
-            if run_file.is_file():
+        # Check the run registry (may survive a daemon restart): the
+        # ticket-level `{tid}-run.json` and, under phase dispatch, every
+        # `{tid}-{phase}-run.json` (F13, 0.115.5). A phase file counts only
+        # when its own `tid` is this ticket, so `A-1` never reads the file
+        # of a ticket named `A-1-2`.
+        for run_file, phase_file in self._run_registry_files(tid):
+            try:
                 run_data = json.loads(run_file.read_text())
+                if phase_file and run_data.get('tid') != tid:
+                    continue
                 prev = run_data.get('generation', 0)
-                if prev > prior_gen:
+                if isinstance(prev, int) and prev > prior_gen:
                     prior_gen = prev
-        except (json.JSONDecodeError, OSError):
-            pass
+            except (json.JSONDecodeError, OSError, AttributeError):
+                pass
 
         # Check the preserved last-known generation (written by
         # scan_registry before deleting a stale registry entry — the record
@@ -7854,6 +7870,34 @@ class Supervisor:
             pass
 
         return prior_gen + 1
+
+    def _run_registry_files(self, tid):
+        """The run registry files of `tid`: `({path}, is_phase_file)`."""
+        files = []
+        run_file = self._state_dir / f'{tid}-run.json'
+        if run_file.is_file():
+            files.append((run_file, False))
+        try:
+            # One more `-run.json` name: the phase-file shape of the run
+            # record the resolver must read (F13, 0.115.5).
+            for path in self._state_dir.glob(f'{glob.escape(tid)}-*-run.json'):
+                if path.is_file():
+                    files.append((path, True))
+        except OSError:
+            pass
+        return files
+
+    def _current_generation(self, tid):
+        """The generation an aux worker (inspector, prescan) runs at: the
+        ticket's latest spawn's, so an aux spawn consumes no generation and
+        the next phase spawn is one past the last recorded one (F13). A new
+        ticket, or a latest generation that was fenced, gets the next one,
+        as any spawn would."""
+        nxt = self._resolve_generation(tid)
+        cur = nxt - 1
+        if cur < 1 or self._fenced_generation(tid) >= cur:
+            return nxt
+        return cur
 
     # ── CLI alignment (group 10) ─────────────────────────────────────────
 
@@ -11424,8 +11468,10 @@ class Supervisor:
                          cmd_override=None):
         """Fork an inspector or prescan agent worker (`router_step.build_*_
         spawn`). No dispatch-table row, so no phase contract, and the
-        position is left where the caller put it."""
-        generation = self._resolve_generation(tid)
+        position is left where the caller put it. It runs at the ticket's
+        current generation (`_current_generation`): it records no
+        `phase-spawn`, so taking a new one would read as a gap (F13)."""
+        generation = self._current_generation(tid)
         log_line_offset = _count_log_lines(log_file)
         session_id = str(uuid.uuid4())
         _phase_write_identity(tid, spawn, session_id)

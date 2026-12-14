@@ -116,6 +116,11 @@ TOPIC_CONTRADICTION_SUMMARY = 'fact-contradiction-summary'
 TOPIC_LOG_REWRITTEN = 'log-rewritten'
 TOPIC_UNWATCHED_LINES = 'unwatched-lines'
 TOPIC_CLASS_LOOSEN_SEEN = 'class-loosen-seen'
+# F18e (0.115.5): fleetd saw the ticket's entry gate, or a boundary past it,
+# and that observation wrote no `class` fact (the class did not read, or a
+# class reset left it to the gate). A rebuild sets both first-gate marks
+# from it, as from a `class` fact (TicketFacts.questions_gate_seen).
+TOPIC_GATE_SEEN = 'gate-seen'
 NOTE_TOPICS = (TOPIC, TOPIC_TERMINAL, TOPIC_RULE_MISMATCH,
                TOPIC_PLAN_UNREADABLE, TOPIC_GAP, TOPIC_FILE_MISSING,
                TOPIC_LINE, TOPIC_LINES_START, TOPIC_APPROVAL_OBSERVED,
@@ -128,7 +133,7 @@ NOTE_TOPICS = (TOPIC, TOPIC_TERMINAL, TOPIC_RULE_MISMATCH,
                TOPIC_CLASS_LOOSEN_SEEN, TOPIC_DIRECTIVE,
                TOPIC_DIRECTIVE_EFFECTIVE, TOPIC_DIRECTIVE_HOLD,
                TOPIC_DIRECTIVE_MALFORMED, TOPIC_DIRECTIVE_PARENT,
-               TOPIC_DIRECTIVE_HOLD_TOLD)
+               TOPIC_DIRECTIVE_HOLD_TOLD, TOPIC_GATE_SEEN)
 # The timed codes of `control_hold.CODES`, that is `CODES` minus
 # `PERSON_CODES` (a test holds the two equal; this module does not import
 # control_hold). `DIRECTIVE_CHANGED` (slice 6b) is a person code and no
@@ -2117,6 +2122,14 @@ def class_reset_ext_ok(ext):
             and _int_ok(ext['decision_seq'], True))
 
 
+def gate_seen_ext_ok(ext):
+    """A `gate-seen` note (F18e): the boundary's step ('' when unknown)."""
+    return (isinstance(ext, dict)
+            and _ext_keys_ok(ext, ('ticket', 'epoch', 'generation',
+                                   'position'))
+            and _ticket_epoch_ok(ext) and _step_ok(ext['position']))
+
+
 def reap_mark_ext_ok(ext):
     """A `reap-mark` note (slice 4b, revision 10): the ledger seq fleetd
     had read when it reaped a worker of the ticket."""
@@ -2652,6 +2665,11 @@ class FactsIndex:
                     self.apply_class_reset(ext)
                 else:
                     self.skipped += 1
+            elif topic == TOPIC_GATE_SEEN:
+                if gate_seen_ext_ok(ext):
+                    self.apply_gate_seen(ext)
+                else:
+                    self.skipped += 1
             elif topic == TOPIC_REAP_MARK:
                 if reap_mark_ext_ok(ext) and _int_ok(seq):
                     self.reap_marks[ext['ticket']] = (seq, ext['reap_seq'])
@@ -2807,7 +2825,11 @@ class FactsIndex:
         facts.recorded = True
         fact, value = ext['fact'], ext['value']
         if fact == FACT_CLASS:
+            # A class is recorded only once the class's mark is set, and
+            # the live path never sets that mark without the questions'
+            # one (F18e): a gate whose only note is its class keeps both.
             facts.class_gate_seen = True
+            facts.questions_gate_seen = True
         elif fact == FACT_QUESTIONS:
             facts.questions_gate_seen = True
         if fact == FACT_MODE:
@@ -2891,6 +2913,16 @@ class FactsIndex:
         facts.cls = ''
         facts.class_gate_seen = False
         facts.cls_reset = True
+
+    def apply_gate_seen(self, ext):
+        """A `gate-seen` note (F18e): both first-gate marks are set for the
+        epoch, as the live gate set them. Not a fact: the epoch is not made
+        "watched" by it."""
+        facts = self._epoch(ext['ticket'], ext['epoch'])
+        if facts is None:
+            return
+        facts.class_gate_seen = True
+        facts.questions_gate_seen = True
 
     def reap_seq_of(self, tid, head):
         """The `reap_seq` a rebuild gives `tid` (revision 10): the latest
@@ -4742,6 +4774,9 @@ class Recorder:
                 elif (job.data.get('topic') == TOPIC_CLASS_RESET
                       and class_reset_ext_ok(ext)):
                     index.apply_class_reset(ext)
+                elif (job.data.get('topic') == TOPIC_GATE_SEEN
+                      and gate_seen_ext_ok(ext)):
+                    index.apply_gate_seen(ext)
                 elif (job.data.get('topic') == TOPIC_DIRECTIVE
                       and directive_ext_ok(ext)):
                     # Slice 6b-B1: a directive seen while the ledger could
@@ -5278,10 +5313,11 @@ class Recorder:
             # Class and questions are recorded from the first entry gate on
             # (after a class reset, the class again as first sight).
             facts = self.index.ticket(tid)
+            marked = not (facts.class_gate_seen and facts.questions_gate_seen)
             facts.class_gate_seen = True
             facts.questions_gate_seen = True
         self._observe(tid, obs, 'boundary', generation, position,
-                      at_gate=True)
+                      at_gate=True, marked=marked)
         if intent.get('exit') != 0:
             return
         rule = intent.get('rule')
@@ -5383,7 +5419,7 @@ class Recorder:
 
     def _observe(self, tid, obs, source, generation, position,
                  first_mode=False, candidates=False, bracket=False,
-                 at_gate=False):
+                 at_gate=False, marked=False):
         """Apply one observation: every rule only tightens. Queues one
         note per changed fact.
 
@@ -5406,6 +5442,8 @@ class Recorder:
                     and _STEP_OF.match(position).group(0) not in PRE_GATE):
                 # A boundary past the entry gate (an adopted ticket fleetd
                 # never saw at its gate).
+                marked = marked or not (facts.class_gate_seen
+                                        and facts.questions_gate_seen)
                 facts.class_gate_seen = True
                 facts.questions_gate_seen = True
             gated = facts.class_gate_seen
@@ -5520,6 +5558,16 @@ class Recorder:
             # boundary: the only reads the hourly budget does not count
             # (`_verify_prs`).
             self._fresh[tid] = fresh
+        if marked and not any(note[0] == FACT_CLASS for note in notes):
+            # A first-gate mark was set here and no `class` fact records it
+            # (F18e): the `gate-seen` note keeps it across a restart.
+            self._queue_job(Job('note', tid, {
+                'topic': TOPIC_GATE_SEEN,
+                'ext': {'ticket': tid, 'epoch': epoch,
+                        'generation': generation if _int_ok(generation)
+                        else None,
+                        'position': position if isinstance(position, str)
+                        and _POSITION.match(position) else ''}}))
         for note in notes:
             fact, value, before, src = note[:4]
             ext = {'ticket': tid, 'fact': fact, 'value': value,
