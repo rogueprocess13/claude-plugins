@@ -938,7 +938,21 @@ def _control_directive_merge(directive):
     value = '' if value is None else value
     if not isinstance(value, str) or value not in _CONTROL_MERGE_POLICIES:
         return False, '', False
-    return True, value, directive.get('confirmed') is True
+    return True, value, (directive.get('confirmed') is True
+                         and _control_directive_parent_ok(directive))
+
+
+def _control_directive_parent_ok(directive):
+    """Round R (R-S1): a confirm counts for the ticket only while its
+    parent as fleetd knows it (`parent`: '' none, the link's epic, or the
+    epic a later fetch named) is empty or the confirmed epic (`epic`).
+    `merge_facts` gives both (`facts.directive_parent_ok` gates
+    `confirmed` there already); a dict without `parent` is the link's own.
+    The bash twin is `_branch_cf_confirmed` (branch-resolve.sh)."""
+    parent = directive.get('parent', directive.get('epic'))
+    if parent is None or parent == '':
+        return True
+    return isinstance(parent, str) and parent == directive.get('epic')
 
 
 def _merge_policy_rank(value):

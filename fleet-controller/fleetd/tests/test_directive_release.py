@@ -29,6 +29,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
 from fleetd import control_hold as hm  # noqa: E402
+from fleetd import control_lines as cl  # noqa: E402
 from fleetd import facts as f  # noqa: E402
 from fleetd import ledger as lg  # noqa: E402
 from fleetd import orchestration  # noqa: E402
@@ -543,6 +544,141 @@ class Branch(_Release):
         self._old_and_new_base(self.facts(rec))
 
 
+    # Round R of the 6b review.
+
+    def _replaced_notes(self):
+        return [n for n in self.env.notes_of(f.TOPIC)
+                if n['source'] == f.SOURCE_CONFIRMED]
+
+    def test_r_s1_a_confirm_of_the_old_epic_is_not_a_moved_tickets(self):
+        # The reviewer's scenario: the ticket is re-parented to E-9 (its
+        # link stays E-1, plan-6b 3.10), then a person confirms E-1's
+        # loosening. The ticket keeps its branch record and reads E-1's
+        # values unconfirmed (the stricter rule); the facts file and the
+        # merge say so. A rebuild agrees.
+        self._first_sight_in_ledger()
+        self.answer(RTID, _got(epic='E-9', branch='epic/e-9'), _got(
+            branch='epic/e-2'))
+        self.reap(gen=3)
+        self.assertEqual(self.facts().directive_parent, 'E-9')
+        self.person()
+        self.step()
+        self.assertIsNone(self.rec.directive_pending_of(EPIC))
+        self.assertEqual(self.facts().branch, self.OLD)
+        self.assertEqual(self._replaced_notes(), [])
+        self.assertEqual(self.rec.directive_health()['branch_skipped'], 1)
+        values = self.rec.merge_facts(RTID)['directive']
+        self.assertEqual((values['confirmed'], values['epic'],
+                          values['parent'], values['merge_policy']),
+                         (False, EPIC, 'E-9', 'manual'))
+        self.assertEqual(self.env.facts_file()['CONTROL_DIRECTIVE_CONFIRMED'],
+                         '0')
+        # fleetd's merge: unconfirmed, so the stricter of today's and E-1's.
+        self.assertEqual(orchestration._control_directive_merge(values),
+                         (True, 'manual', False))
+        rec = self.restart()
+        rec.drain_once()
+        self.assertEqual(self.facts(rec).directive_parent, 'E-9')
+        self.assertEqual(self.facts(rec).branch, self.OLD)
+        self.assertFalse(rec.merge_facts(RTID)['directive']['confirmed'])
+
+    def test_r_s1_a_fetch_of_the_linked_epic_again_ends_the_move(self):
+        self.answer(RTID, _got(epic='E-9'), _got(branch='epic/e-2'))
+        self.reap(gen=3)
+        self.person()
+        self.step()
+        self.assertFalse(self.rec.merge_facts(RTID)['directive']['confirmed'])
+        self.reap(gen=4)
+        self.assertIsNone(self.facts().directive_parent)
+        values = self.rec.merge_facts(RTID)['directive']
+        self.assertEqual((values['confirmed'], values['parent']),
+                         (True, EPIC))
+        # A lost parent: the confirm counts too.
+        self.answer(RTID, _got('no-parent'))
+        self.reap(gen=5)
+        self.assertEqual(self.facts().directive_parent, '')
+        self.assertTrue(self.rec.merge_facts(RTID)['directive']['confirmed'])
+
+    def test_n1_a_record_of_another_branch_is_left_alone(self):
+        # A `--branch hotfix/x` run: its record is not the old Branch's.
+        hotfix = {'ticket': 'feature/wil-7', 'base': 'hotfix/x',
+                  'integration': 'hotfix/x'}
+        with self.rec._lock:
+            self.rec.index.ticket(RTID).branch = dict(hotfix)
+        self.person()
+        self.step()
+        self.assertFalse(self.sup._control_holds.is_held(RTID))
+        self.assertEqual(self.facts().branch, hotfix)
+        self.assertEqual(self._replaced_notes(), [])
+        self.assertEqual(self.rec.directive_health()['branch_skipped'], 1)
+
+    def test_n1_a_done_and_merged_epoch_is_left_alone(self):
+        self._first_sight_in_ledger()
+        self.rec.terminal(RTID, 2, 'done')
+        self.rec.line_written(RTID, cl.MERGE_ATTEMPT,
+                              'META|pr-auto-merge|done|o/r#5',
+                              {'generation': 2})
+        self.rec.drain_once()
+        self.person()
+        self.step()
+        self.assertEqual(self.facts().branch, self.OLD)
+        self.assertEqual(self._replaced_notes(), [])
+        rec = self.restart()
+        rec.drain_once()
+        self.assertEqual(self.facts(rec).branch, self.OLD)
+
+    def test_n1_a_merge_of_an_earlier_epoch_does_not_count(self):
+        self._first_sight_in_ledger()
+        with self.rec._lock:
+            self.rec.index.ticket(RTID).floor_gen = 2
+        self.rec.terminal(RTID, 3, 'done')
+        self.rec.line_written(RTID, cl.MERGE_ATTEMPT,
+                              'META|pr-auto-merge|done|o/r#5',
+                              {'generation': 2})
+        self.rec.drain_once()
+        self.person()
+        self.step()
+        self.assertEqual(self.facts().branch, self.NEW)
+
+    def test_n2_a_crash_then_a_put_back_keeps_the_old_record(self):
+        # Review of 6b-D fixes, N2: only the confirm's branch note is
+        # appended, then fleetd stops; the tracker is put back before it
+        # starts again. The rebuild does not apply the branch note (no
+        # effective note of its decision), so the record stays the old
+        # one, as the effective directive (the old one) says.
+        self._first_sight_in_ledger()
+        self.person()
+        with self.rec._lock:
+            before = len(self.rec._jobs)
+        self.assertEqual(self.rec.directive_decisions()['confirmed'], [EPIC])
+        with self.rec._lock:
+            queued = list(self.rec._jobs)[before:]
+            for job in queued[1:]:
+                self.rec._jobs.remove(job)
+        self.rec.drain_once()
+        self.assertEqual(len(self._replaced_notes()), 1)
+        rec = self.restart()
+        rec.drain_once()
+        self.assertEqual(self.facts(rec).branch, self.OLD)
+        self.assertIsNotNone(rec.directive_pending_of(EPIC))
+        # The put-back is fetched before the confirm is taken up again.
+        with mock.patch.object(rec, 'directive_decisions',
+                               return_value=None):
+            self.answer(RTID, _got())
+            rec.first_dispatch(RTID, 3, self.env.obs([], whole=True))
+            rec.drain_once()
+            self.assertIsNone(rec.directive_pending_of(EPIC))
+            self.step()
+        self.assertEqual(self.confirmed_notes(), [])
+        self.assertEqual(self.facts(rec).branch, self.OLD)
+        self.assertEqual(rec.merge_facts(RTID)['branch'], self.OLD)
+        self.assertEqual(self.verify(self.facts(rec), base='epic/e-1'),
+                         f.PR_VERIFIED)
+        rec = self.restart()
+        rec.drain_once()
+        self.assertEqual(self.facts(rec).branch, self.OLD)
+
+
 class FactNote(unittest.TestCase):
     """The `confirmed` source is for `branch` notes only."""
 
@@ -565,22 +701,59 @@ class FactNote(unittest.TestCase):
         bad['decision_seq'] = 9
         self.assertFalse(f.fact_ext_ok(bad))
 
+    @staticmethod
+    def effective(decision_seq, how=f.HOW_CONFIRMED):
+        fields = {'branch': 'epic/e-2', 'merge_policy': 'manual',
+                  'uat_policy': 'per-ticket'}
+        ext = {'epic': EPIC, 'present': True, 'fields': fields, 'extra': {},
+               'sha256': f.directive_hash(True, fields), 'how': how}
+        if how == f.HOW_CONFIRMED:
+            ext.update(episode=1, decision_seq=decision_seq)
+        return ext
+
     def test_an_index_replays_it(self):
+        # Round R (N2): the confirmed note waits for the effective note of
+        # its decision, then applies.
         index = f.FactsIndex()
         first = self.ext(source='first-sight', value=dict(Branch.OLD),
                          **{'from': None})
         index.add({'kind': 'note', 'topic': f.TOPIC, 'ext': first, 'seq': 1})
         facts = index.ticket(RTID)
         facts.pr_settled[('o/r', 1)] = f.PR_UNKNOWN
-        index.add({'kind': 'note', 'topic': f.TOPIC, 'ext': self.ext(),
-                   'seq': 2})
+        index.add({'kind': 'note', 'topic': f.TOPIC,
+                   'ext': self.ext(decision_seq=9), 'seq': 2})
+        self.assertEqual(facts.branch, Branch.OLD)
+        index.add({'kind': 'note', 'topic': f.TOPIC_DIRECTIVE_EFFECTIVE,
+                   'ext': self.effective(9), 'seq': 3})
         self.assertEqual(facts.branch, Branch.NEW)
         self.assertEqual(facts.branch_changed, [Branch.OLD])
         self.assertEqual(facts.pr_settled, {})
+        self.assertEqual(index.branch_waiting, {})
         # A plain later record still does not replace the first.
         index.add({'kind': 'note', 'topic': f.TOPIC, 'ext': self.ext(
-            source='boundary', value=dict(Branch.OLD)), 'seq': 3})
+            source='boundary', value=dict(Branch.OLD)), 'seq': 4})
         self.assertEqual(facts.branch, Branch.NEW)
+
+    def test_n2_no_matching_effective_note_applies_nothing(self):
+        """Round R (N2): a confirmed note with no decision seq, or whose
+        decision's effective note never came (a crash, then a put-back),
+        or came for another decision, never replaces the record."""
+        index = f.FactsIndex()
+        first = self.ext(source='first-sight', value=dict(Branch.OLD),
+                         **{'from': None})
+        index.add({'kind': 'note', 'topic': f.TOPIC, 'ext': first, 'seq': 1})
+        facts = index.ticket(RTID)
+        index.add({'kind': 'note', 'topic': f.TOPIC, 'ext': self.ext(),
+                   'seq': 2})
+        index.add({'kind': 'note', 'topic': f.TOPIC,
+                   'ext': self.ext(decision_seq=9), 'seq': 3})
+        index.add({'kind': 'note', 'topic': f.TOPIC_DIRECTIVE_EFFECTIVE,
+                   'ext': self.effective(10), 'seq': 4})
+        index.add({'kind': 'note', 'topic': f.TOPIC_DIRECTIVE_EFFECTIVE,
+                   'ext': self.effective(None, how=f.HOW_TIGHTENED),
+                   'seq': 5})
+        self.assertEqual(facts.branch, Branch.OLD)
+        self.assertEqual(list(index.branch_waiting), [9])
 
 
 if __name__ == '__main__':

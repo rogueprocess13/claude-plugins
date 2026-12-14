@@ -200,13 +200,53 @@ test_reparented_ticket_keeps_todays_until_confirmed() {
   # Same epic: the control branch.
   _facts "$root" verified on-all-children-done epic epic/old 0
   _is "$(_ctx "$root")" "base=epic/old int=epic/old src=epic-directive uat=epic merge=manual" || ok=0
-  # Confirmed: the control values, whatever the epic.
-  FACTS_EPIC=OLD-1 _facts "$root" verified on-all-children-done epic epic/old 1
+  # Confirmed on the same epic: the control values.
+  _facts "$root" verified on-all-children-done epic epic/old 1
   _is "$(_ctx "$root")" "base=epic/old int=epic/old src=epic-directive uat=epic merge=on-all-children-done" || ok=0
+  # Confirmed on another epic (round R, R-S1): not this ticket's confirm.
+  FACTS_EPIC=OLD-1 _facts "$root" verified on-all-children-done epic epic/old 1
+  _is "$(_ctx "$root")" "base=epic/new int=epic/new src=epic-directive uat=epic merge=manual" || ok=0
   # No tracker parent today (no epic found), the record of OLD-1: today's
   # default branch.
   FACTS_EPIC=OLD-1 _facts "$root" verified "" per-ticket epic/old 0
   _is "$(PARENT='{}' BASE_BRANCH=develop _ctx "$root")" "base=develop int= src=default uat=per-ticket merge=" || ok=0
+  [ "$ok" = 1 ]
+}
+
+# Round R of the 6b review (R-S1), the reviewer's scenario: TID moved from
+# epic OLD-1 to $EPIC; a person confirmed OLD-1's loosening (Branch
+# epic/old, no Merge Policy, UAT epic). fleetd's record for TID is still
+# OLD-1's. The confirm is not TID's: $EPIC's branch and the stricter Merge
+# Policy and UAT policy, in every reader. With no parent (lost) or the same
+# epic, the confirm counts.
+test_confirm_of_another_epic_does_not_count() {
+  local ok=1 root
+  root=$(_root epic/new per-ticket manual)
+  FACTS_EPIC=OLD-1 _facts "$root" verified "" epic epic/old 1
+  _is "$(_ctx "$root")" "base=epic/new int=epic/new src=epic-directive uat=per-ticket merge=manual" || ok=0
+  _is "$(_call "$root" resolve_merge_policy "$TID")" manual || ok=0
+  _is "$(_call "$root" resolve_uat_policy "$TID")" per-ticket || ok=0
+  _is "$(_call "$root" branch_cf_uat_policy "$TID" per-ticket)" per-ticket || ok=0
+  _is "$(_call "$root" uat_decide_trigger --ticket "$TID" --policy per-ticket --uat-url http://uat.test)" pr-review-pass-uat || ok=0
+  # A stricter control value still counts (stricter-of, not today's alone).
+  FACTS_EPIC=OLD-1 _facts "$root" verified "" per-ticket epic/old 1
+  (
+    export REPOS_ROOT="$root"
+    # shellcheck source=../manifest-write.sh
+    source "$CFF_LIB_DIR/manifest-write.sh"
+    write_epic_manifest "$EPIC" epic/new epic on-all-children-done "[\"$TID\"]" >/dev/null
+  )
+  _is "$(_ctx "$root")" "base=epic/new int=epic/new src=epic-directive uat=per-ticket merge=on-all-children-done" || ok=0
+  FACTS_EPIC=OLD-1 _facts "$root" verified manual epic epic/old 1
+  _is "$(_call "$root" resolve_merge_policy "$TID")" manual || ok=0
+  # Lost parent: no tracker parent, so the confirm counts.
+  FACTS_EPIC=OLD-1 _facts "$root" verified "" epic epic/old 1
+  _is "$(PARENT='{}' _ctx "$root")" "base=epic/old int=epic/old src=epic-directive uat=epic merge=" || ok=0
+  # The same epic: the confirm counts.
+  _facts "$root" verified "" epic epic/old 1
+  _is "$(_ctx "$root")" "base=epic/old int=epic/old src=epic-directive uat=epic merge=" || ok=0
+  _is "$(_call "$root" resolve_merge_policy "$TID")" "" || ok=0
+  _is "$(_call "$root" resolve_uat_policy "$TID")" epic || ok=0
   [ "$ok" = 1 ]
 }
 
@@ -495,6 +535,7 @@ _run "a bad value: the manifest's values, never a refusal" test_bad_values_are_i
 _run "control_facts_load checks the six directive values" test_load_checks_the_values
 _run "Merge Policy: stricter until a person confirmed (D-S1)" test_merge_stricter_until_confirmed
 _run "a re-parented ticket: today's branch until confirmed (D-S1)" test_reparented_ticket_keeps_todays_until_confirmed
+_run "a confirm of another epic does not count (round R, R-S1)" test_confirm_of_another_epic_does_not_count
 _run "--branch stays first" test_branch_flag_stays_first
 _run "UAT policy: stricter until a person confirmed" test_uat_stricter_until_confirmed
 _run "uat-policy-guard.sh reads fleetd's directive" test_uat_policy_guard_reads_control

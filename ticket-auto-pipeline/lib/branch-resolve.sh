@@ -73,6 +73,11 @@ _epic_branch_directive() {
 #     epic today's lookup finds (CONTROL_DIRECTIVE_EPIC equals the epic
 #     manifest's id) or a person confirmed it; else today's branch (a
 #     re-parented ticket keeps its old epic's record, plan-6b 3.10).
+# "Confirmed" (round R of the 6b review, R-S1): CONTROL_DIRECTIVE_CONFIRMED=1
+# and the ticket's current epic (resolve_ticket_epic; in
+# resolve_branch_context its epic_ref) is empty (the parent was lost) or
+# CONTROL_DIRECTIVE_EPIC. A confirm of a re-parented ticket's old epic does
+# not count for it: today's Branch, the stricter Merge Policy and UAT.
 # `unverified`, `none`, a bad value, no facts file, or
 # FLEET_CONTROL_FACTS_DIR unset: today's manifest values, as before. Not a
 # security boundary: fleetd and its workers are one Linux user.
@@ -82,15 +87,19 @@ _BR_CF_UAT=""
 _BR_CF_INTEGRATION=""
 _BR_CF_CONFIRMED=""
 _BR_CF_EPIC=""
+_BR_CF_CUR=""
 _BR_CF_TOLD=""
 
 _branch_cf_clear() {
   _BR_CF_STATE="" _BR_CF_MERGE="" _BR_CF_UAT="" _BR_CF_INTEGRATION="" _BR_CF_CONFIRMED=""
-  _BR_CF_EPIC=""
+  _BR_CF_EPIC="" _BR_CF_CUR=""
 }
 
-# _branch_cf_take — copy the directive values control_facts_load has just
-# read (and checked). rc 0 when the state is `verified`.
+# _branch_cf_take [<TID> [<current epic>]] — copy the directive values
+# control_facts_load has just read (and checked). rc 0 when the state is
+# `verified`. With a confirm, the ticket's current epic (_BR_CF_CUR, round
+# R): <current epic> when given (even empty), else resolve_ticket_epic
+# <TID>; nothing found reads as empty.
 _branch_cf_take() {
   _branch_cf_clear
   [ "${CONTROL_DIRECTIVE_STATE:-}" = verified ] || return 1
@@ -100,14 +109,31 @@ _branch_cf_take() {
   _BR_CF_INTEGRATION="${CONTROL_INTEGRATION_BRANCH:-}"
   _BR_CF_CONFIRMED="${CONTROL_DIRECTIVE_CONFIRMED:-}"
   _BR_CF_EPIC="${CONTROL_DIRECTIVE_EPIC:-}"
+  if [ $# -ge 2 ]; then
+    _BR_CF_CUR="${2:-}"
+  elif [ "$_BR_CF_CONFIRMED" = 1 ] && [ -n "${1:-}" ] && declare -f resolve_ticket_epic >/dev/null 2>&1; then
+    _BR_CF_CUR=$(resolve_ticket_epic "$1" 2>/dev/null) || _BR_CF_CUR=""
+  fi
   return 0
 }
 
-# _branch_cf_directive <TID> — read the ticket's facts file; rc 0 and the
-# _BR_CF_* values set when fleetd's directive state is `verified`, rc 1 with
-# them empty otherwise. FLEET_CONTROL_FACTS_DIR unset: rc 1, no file read.
+# _branch_cf_confirmed — rc 0 when a person's confirm counts for this
+# ticket (round R, R-S1): CONTROL_DIRECTIVE_CONFIRMED=1 and its current
+# epic is empty (a lost parent) or the confirmed one. fleetd's twins:
+# facts.directive_parent_ok, orchestration._control_directive_parent_ok.
+_branch_cf_confirmed() {
+  [ "$_BR_CF_CONFIRMED" = 1 ] || return 1
+  [ -z "$_BR_CF_CUR" ] || [ "$_BR_CF_CUR" = "$_BR_CF_EPIC" ]
+}
+
+# _branch_cf_directive <TID> [<current epic>] — read the ticket's facts
+# file; rc 0 and the _BR_CF_* values set when fleetd's directive state is
+# `verified`, rc 1 with them empty otherwise. FLEET_CONTROL_FACTS_DIR
+# unset: rc 1, no file read. <current epic>: as _branch_cf_take.
 _branch_cf_directive() {
   local tid="${1:-}" lib
+  local -a cur=()
+  [ $# -lt 2 ] || cur=("$2")
   _branch_cf_clear
   [ -n "${FLEET_CONTROL_FACTS_DIR:-}" ] || return 1
   [ -n "$tid" ] || return 1
@@ -126,7 +152,7 @@ _branch_cf_directive() {
   # shellcheck disable=SC2086 # the list of names, split on purpose
   local $CONTROL_FACTS_NAMES KV_READ_SEEN
   control_facts_load "$tid" || return 1
-  _branch_cf_take
+  _branch_cf_take "$tid" "${cur[@]}"
 }
 
 # _branch_cf_uat <today's policy> — prints the UAT policy to use after
@@ -140,7 +166,7 @@ _branch_cf_uat() {
     return 0
   fi
   ctl="${_BR_CF_UAT:-per-ticket}"
-  if [ "$_BR_CF_CONFIRMED" = 1 ]; then
+  if _branch_cf_confirmed; then
     printf '%s\n' "$ctl"
   elif [ "$ctl" = epic ] && [ "$today" = epic ]; then
     printf '%s\n' epic
@@ -170,7 +196,7 @@ _branch_cf_merge() {
   local today="${1:-}"
   if [ "$_BR_CF_STATE" != verified ]; then
     printf '%s\n' "$today"
-  elif [ "$_BR_CF_CONFIRMED" = 1 ]; then
+  elif _branch_cf_confirmed; then
     printf '%s\n' "$_BR_CF_MERGE"
   elif [ "$(_branch_cf_merge_rank "$_BR_CF_MERGE")" -gt "$(_branch_cf_merge_rank "$today")" ]; then
     printf '%s\n' "$_BR_CF_MERGE"
@@ -181,12 +207,15 @@ _branch_cf_merge() {
 
 # _branch_cf_branch_ok <epic today's lookup found> — rc 0 when the control
 # integration branch may be used: the state is `verified` and either a
-# person confirmed the record or it is of the same epic (review of 6b-D,
-# D-S1 branch). A re-parented ticket keeps its old epic's record (plan-6b
-# 3.10), so its branch is today's until a confirm.
+# person's confirm counts for it (_branch_cf_confirmed, with the epic given
+# as its current one) or it is of the same epic (review of 6b-D, D-S1
+# branch). A re-parented ticket keeps its old epic's record (plan-6b 3.10),
+# so its branch is today's: a confirm of the old epic does not count for it
+# (round R, R-S1).
 _branch_cf_branch_ok() {
   [ "$_BR_CF_STATE" = verified ] || return 1
-  [ "$_BR_CF_CONFIRMED" = 1 ] && return 0
+  _BR_CF_CUR="${1:-}"
+  ! _branch_cf_confirmed || return 0
   [ -n "$_BR_CF_EPIC" ] && [ "$_BR_CF_EPIC" = "${1:-}" ]
 }
 
@@ -291,7 +320,9 @@ resolve_branch_context() {
   # Control facts (slice 6b-D): fleetd's verified directive replaces the
   # manifest's integration branch and Merge Policy; --branch stays first.
   local _brc_cf=0 _brc_ebd=0
-  if _branch_cf_directive "$ticket_id"; then
+  # Round R (R-S1): the ticket's current epic is epic_ref (empty with no
+  # tracker parent): a confirm of another epic does not count for it.
+  if _branch_cf_directive "$ticket_id" "$epic_ref"; then
     _brc_cf=1
   fi
 
@@ -449,7 +480,7 @@ resolve_merge_policy() {
   # Control facts (slice 6b-D; review of 6b-D, D-S1): with fleetd's
   # directive verified, the stricter of its value and the manifest's until
   # a person confirmed, then its value (_branch_cf_merge).
-  if _branch_cf_directive "$ticket_id"; then
+  if _branch_cf_directive "$ticket_id" "$parent_id"; then
     _branch_cf_merge "${_EBD_MERGE_POLICY:-}"
     return 0
   fi
@@ -627,7 +658,7 @@ _merge_cf_load() {
   _MERGE_CF_BAD="$(control_facts_outcome_bad)"
   _MERGE_CF_PRS="${CONTROL_PRS:-}"
   # Slice 6b-D: the epic's directive from the same read (_BR_CF_*).
-  _branch_cf_take || true
+  _branch_cf_take "$tid" || true
 }
 
 # _merge_cf_pr_listed <REPO> <NUMBER> — rc 0 when the pair is in the set

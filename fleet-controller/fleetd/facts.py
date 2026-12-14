@@ -266,6 +266,13 @@ PR_SEEN_LIMIT = 64                # seen pairs kept per epoch (more counted)
 # a flood of whole-log candidates cannot crowd out the ticket's own.
 PR_BRACKET_RESERVE = 16
 BRANCH_CHANGED_LIMIT = 8          # branch-changed records kept per epoch
+# Confirms whose `confirmed` branch notes wait for their effective note
+# (FactsIndex.branch_waiting, round R N2); the oldest go first.
+BRANCH_WAITING_LIMIT = 256
+# fleetd's own merge-attempt lines that say the pull request merged
+# (orchestration.run_auto_merge), as recorded (no timestamp).
+MERGED_LINES = ('META|pr-auto-merge|done|',
+                'META|auto-merge|info|observed:')
 # The helper row (`fleetd/helpers.tsv`) of the read.
 PR_VERIFY_HELPER = 'pr-verify'
 PR_JSON_FIELDS = 'headRefName,baseRefName,state,isCrossRepository'
@@ -1240,6 +1247,30 @@ def directive_parent_ext_ok(ext):
                  or _TICKET.match(ext['to_epic']) is not None)
             and ext['to_epic'] != ext['from_epic']
             and _int_ok(ext['generation'], True))
+
+
+def directive_parent_of(facts):
+    """The ticket's parent as fleetd knows it (round R, R-S1): the epic its
+    latest fetch named when that is not the link's ('' for no parent),
+    else the link's epic ('' with no link)."""
+    if facts is None:
+        return ''
+    if isinstance(facts.directive_parent, str):
+        return facts.directive_parent
+    link = facts.directive
+    epic = link.get('epic') if isinstance(link, dict) else ''
+    return epic if isinstance(epic, str) else ''
+
+
+def directive_parent_ok(facts):
+    """Whether a confirm of the ticket's linked epic counts for it (round
+    R, R-S1): its parent is that epic, or it has none (lost). The bash
+    twin is `_branch_cf_confirmed` (branch-resolve.sh), fleetd's merge
+    twin `orchestration._control_directive_merge`."""
+    link = facts.directive if facts is not None else None
+    epic = link.get('epic') if isinstance(link, dict) else None
+    parent = directive_parent_of(facts)
+    return parent == '' or (isinstance(epic, str) and parent == epic)
 
 
 def new_directive_entry(record, seq=None):
@@ -2353,6 +2384,12 @@ class TicketFacts:
         # `unverified`; in memory only, the next good fetch is first sight).
         self.directive = None
         self.directive_failed = False
+        # Slice 6b review round R (R-S1): the parent the latest fetch named
+        # when it is not the link's epic ('' for no parent), None while the
+        # fetches name the link's epic. From the `directive-parent-changed`
+        # notes at a rebuild (a move back is not a note, so a rebuild keeps
+        # the move: the strict side).
+        self.directive_parent = None
         self.prs_seen_over = 0         # distinct pairs past the limit
         self.prs_over_keys = set()     # those pairs (at most 100 kept)
         self.prs_over_told = False     # the one notice of this epoch
@@ -2494,6 +2531,12 @@ class FactsIndex:
         # Review of 6b-B1 (B1-M4): epic -> the entry of an epic dropped from
         # `directives` (`directive_tomb`), so it comes back as it was.
         self.directive_tombs = collections.OrderedDict()
+        # Slice 6b review round R (N2): decision seq -> the `confirmed`
+        # branch notes of that confirm, applied only when its
+        # `directive-effective` `how: confirmed` note comes (they are
+        # appended before it, C-S1). A crash between the two, then a
+        # put-back in the tracker, leaves them here, never applied.
+        self.branch_waiting = collections.OrderedDict()
 
     def ticket(self, tid):
         if tid not in self.tickets:
@@ -2541,10 +2584,13 @@ class FactsIndex:
         elif kind == 'note':
             topic = record.get('topic')
             if topic == TOPIC:
-                if fact_ext_ok(ext):
-                    self.apply_fact(ext)
-                else:
+                if not fact_ext_ok(ext):
                     self.skipped += 1
+                elif (ext['fact'] == FACT_BRANCH
+                      and ext['source'] == SOURCE_CONFIRMED):
+                    self.wait_branch_confirmed(ext)
+                else:
+                    self.apply_fact(ext)
             elif topic == TOPIC_TERMINAL:
                 if terminal_ext_ok(ext):
                     self.apply_terminal(ext)
@@ -2609,6 +2655,7 @@ class FactsIndex:
                 if directive_parent_ext_ok(ext):
                     self.directive_moves.add((ext['ticket'], ext['from_epic'],
                                               ext['to_epic']))
+                    self.apply_directive_parent(ext)
                 else:
                     self.skipped += 1
             elif topic == TOPIC_CLASS_LOOSEN_SEEN:
@@ -2849,9 +2896,48 @@ class FactsIndex:
     def apply_directive_note(self, topic, ext, seq=None):
         """One checked directive note (`DIRECTIVE_TOPICS`), by the one
         rule of `directive_apply`."""
-        if directive_apply(self.directives, topic, ext, seq,
-                           tombs=self.directive_tombs) == 'over':
+        result = directive_apply(self.directives, topic, ext, seq,
+                                 tombs=self.directive_tombs)
+        if result == 'over':
             self.directive_over += 1
+        self.after_directive_note(topic, ext, result)
+
+    def after_directive_note(self, topic, ext, result):
+        """Slice 6b review round R (N2), the one rule of the rebuild and the
+        live confirm: an applied `directive-effective` `how: confirmed`
+        note applies the `confirmed` branch notes of its decision seq."""
+        if (result == 'applied' and topic == TOPIC_DIRECTIVE_EFFECTIVE
+                and ext.get('how') == HOW_CONFIRMED
+                and _int_ok(ext.get('decision_seq'))):
+            for waiting in self.branch_waiting.pop(ext['decision_seq'], []):
+                self.apply_fact(waiting)
+
+    def wait_branch_confirmed(self, ext):
+        """Keep a `confirmed` branch note until the `directive-effective`
+        note of its decision (`after_directive_note`). One without a
+        decision seq is never applied. False when the same note (ticket,
+        epoch, value) of that decision already waits."""
+        seq = ext.get('decision_seq')
+        if not _int_ok(seq):
+            return False
+        waiting = self.branch_waiting.setdefault(seq, [])
+        if any(w['ticket'] == ext['ticket'] and w['epoch'] == ext['epoch']
+               and w['value'] == ext['value'] for w in waiting):
+            return False
+        waiting.append(dict(ext))
+        while len(self.branch_waiting) > BRANCH_WAITING_LIMIT:
+            self.branch_waiting.popitem(last=False)
+        return True
+
+    def apply_directive_parent(self, ext):
+        """A `directive-parent-changed` note (round R, R-S1): the ticket's
+        parent is `to_epic` while its link is `from_epic`. The note names
+        no epoch: it counts for the current one only when that epoch's
+        link is `from_epic`."""
+        facts = self.tickets.get(ext['ticket'])
+        link = facts.directive if facts is not None else None
+        if isinstance(link, dict) and link.get('epic') == ext['from_epic']:
+            facts.directive_parent = ext['to_epic']
 
     def directive_entry(self, epic):
         """The epic's entry with every slice 6b key, or None."""
@@ -2929,11 +3015,16 @@ class FactsIndex:
                 out['state'] = DIRECTIVE_UNVERIFIED
             elif effective is not None:
                 fields = effective['fields']
+                # Round R (R-S1): a confirm counts for the ticket only
+                # while its parent is the confirmed epic, or it has none.
+                # A re-parented ticket keeps its old epic's values, so it
+                # reads them unconfirmed (the stricter rule) until then.
                 out.update(state=DIRECTIVE_VERIFIED,
                            merge_policy=fields['merge_policy'],
                            uat_policy=fields['uat_policy'],
                            integration=fields['branch'],
-                           confirmed=bool(entry['confirmed']),
+                           confirmed=bool(entry['confirmed'])
+                           and directive_parent_ok(facts),
                            epic=link.get('epic'))
             else:
                 out['state'] = DIRECTIVE_UNVERIFIED
@@ -5871,6 +5962,8 @@ class Recorder:
                 if facts is not None:
                     if facts.directive is None:
                         facts.directive_failed = True
+                    # The fetch names the link's epic again (round R).
+                    facts.directive_parent = None
                     self._directive_last[('ticket', tid)] = now
                 self._directive_last[('epic', fetched_epic)] = now
                 self._directive_malformed_locked(
@@ -5878,6 +5971,10 @@ class Recorder:
                     jobs, now)
             else:
                 epic = fetched_epic
+                if facts is not None:
+                    # The fetch names the link's epic (or the first link
+                    # follows): no move stands (round R, R-S1).
+                    facts.directive_parent = None
                 self._directive_last[('epic', epic)] = now
                 record = {'present': parsed['present'],
                           'fields': dict(parsed['fields']),
@@ -5958,8 +6055,11 @@ class Recorder:
         (`directive_apply`, the rule of the rebuild too) and queue it as a
         job of its own (slice 6b-A: `Recorder.note` needs `ext.ticket`).
         The note's seq is learned at its append (`_directive_seq`)."""
-        directive_apply(self.index.directives, topic, ext, None,
-                        tombs=self.index.directive_tombs)
+        result = directive_apply(self.index.directives, topic, ext, None,
+                                 tombs=self.index.directive_tombs)
+        # Round R (N2): the confirm's branch notes apply here, by the
+        # rebuild's rule.
+        self.index.after_directive_note(topic, ext, result)
         jobs.append(Job('note', tid, {'topic': topic, 'ext': ext}))
 
     def _directive_epic_locked(self, tid, gen, epic, record, jobs, now):
@@ -6120,6 +6220,9 @@ class Recorder:
         the ticket keeps its old epic's link and values, and no hold
         starts. Logged once per ticket and epoch."""
         self.counts['directive_parent_changed'] += 1
+        # Round R (R-S1): what the ticket's parent is now, so a confirm of
+        # its old epic does not count for it (`directive_parent_ok`).
+        facts.directive_parent = found
         from_epic = facts.directive.get('epic')
         move = (tid, from_epic, found)
         if move not in self.index.directive_moves:
@@ -6766,6 +6869,10 @@ class Recorder:
                     'rejected': self.counts['directive_rejected'],
                     'branch_replaced':
                         self.counts['directive_branch_replaced'],
+                    # Round R: records a confirm left alone (another
+                    # parent, another branch, a merged done epoch).
+                    'branch_skipped':
+                        self.counts['directive_branch_skipped'],
                 }
         except Exception as exc:  # noqa: BLE001 - a health row only
             self._log(f'directive health failed ({type(exc).__name__}: '
@@ -6984,22 +7091,40 @@ class Recorder:
         `branch` record gets a `confirmed` one (review of 6b-C, C-M1: not
         only the active ones; a done epoch's record is what a deferred
         merge reads, and a held child is not active after a restart): its
-        own ticket
-        branch, the new Branch as base and integration branch (as
-        `resolve_branch_context` sets them from a directive). A directive
-        removed replaces nothing (a stated limit). Lock held. Returns the
-        tickets whose record was replaced."""
+        own ticket branch, the new Branch as base and integration branch
+        (as `resolve_branch_context` sets them from a directive). A
+        directive removed replaces nothing (a stated limit).
+
+        Round R: a ticket whose parent is now another epic is left alone
+        (R-S1: the confirm does not count for it); so is one whose record's
+        integration branch is not the old Branch (N1: a `--branch` run, or
+        a record of another directive) and one whose epoch is done with its
+        merge recorded by fleetd (N1). The notes wait in the index for the
+        `directive-effective` note that applies them (N2,
+        `FactsIndex.after_directive_note`); one already waiting from before
+        a crash is not queued again. Lock held. Returns the tickets whose
+        record is replaced."""
         new_view, old_view = _directive_view(record), _directive_view(old)
         if (new_view is None or not new_view[0] or not new_view[1]
                 or (old_view is not None and old_view[1] == new_view[1])):
             return []
         branch = new_view[1]
+        old_branch = old_view[1] if old_view is not None and (
+            old_view[0]) else ''
         replaced = []
         for tid in sorted(self.index.tickets):
             facts = self.index.tickets[tid]
             link = facts.directive if facts is not None else None
             if not (isinstance(link, dict) and link.get('epic') == epic
                     and isinstance(facts.branch, dict)):
+                continue
+            if not directive_parent_ok(facts):
+                self.counts['directive_branch_skipped'] += 1
+                continue
+            if (facts.branch.get('integration') or '') != old_branch or (
+                    facts.terminal_gen is not None
+                    and self._dc_merged_locked(tid, facts)):
+                self.counts['directive_branch_skipped'] += 1
                 continue
             value = branch_record(facts.branch.get('ticket'), branch, branch)
             if value is None or value == facts.branch:
@@ -7010,11 +7135,28 @@ class Recorder:
                    'generation': gen if _int_ok(gen) else None,
                    'position': None, 'epoch': facts.epoch,
                    'decision_seq': decision_seq}
-            self.index.apply_fact(ext)
-            jobs.append(Job('note', tid, {'topic': TOPIC, 'ext': ext}))
+            if self.index.wait_branch_confirmed(ext):
+                jobs.append(Job('note', tid, {'topic': TOPIC, 'ext': ext}))
             self.counts['directive_branch_replaced'] += 1
             replaced.append(tid)
         return replaced
+
+    def _dc_merged_locked(self, tid, facts):
+        """Whether fleetd recorded a merge of `tid`'s pull request in the
+        epoch of `facts` (round R, N1): a `merge-attempt` line of its own
+        that says merged, of a generation past the epoch's floor. A person's
+        merge fleetd did not make or observe is not known here (the record
+        is then replaced, as before). Lock held."""
+        floor = facts.floor_gen if _int_ok(facts.floor_gen) else -1
+        for entry in (self.index.lines.get(tid, [])
+                      + self._lines.get(tid, [])):
+            line = entry.get('line') or ''
+            gen = entry.get('generation')
+            if (entry.get('kind') == cl.MERGE_ATTEMPT
+                    and line.startswith(MERGED_LINES)
+                    and _int_ok(gen) and gen > floor):
+                return True
+        return False
 
     def _dc_reject(self, epic, episode, decision_seq):
         """A reject of the episode, first seen in this process: one notice
@@ -7054,6 +7196,10 @@ class Recorder:
             with self._lock:
                 facts = self.index.tickets.get(tid)
                 directive = self.index.directive_values(facts)
+                # Round R (R-S1): the parent fleetd knows of, for the
+                # merge's own check (`_control_directive_parent_ok`);
+                # `confirmed` is gated by it already.
+                directive['parent'] = directive_parent_of(facts)
                 if facts is None:
                     return {'mode': '', 'class': '', 'outcomes': [],
                             'branch': None, 'prs_verified': [],

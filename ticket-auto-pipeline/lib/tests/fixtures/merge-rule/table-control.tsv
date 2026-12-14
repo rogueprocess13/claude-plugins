@@ -28,7 +28,14 @@
 #  12 fleetd's Merge Policy (CONTROL_MERGE_POLICY; - = empty)
 #  13 a person confirmed fleetd's directive (CONTROL_DIRECTIVE_CONFIRMED:
 #     1, or - / 0 = not confirmed)
-#  Columns 10-13 may be left out (all `-`). Slice 6b-D (decision 3.11, D9)
+#  14 the ticket's current epic against fleetd's directive epic (EPIC-1):
+#     same, other (the ticket was re-parented to EPIC-2), or none (- : the
+#     parent was lost). Bash finds it with resolve_ticket_epic (an epic
+#     manifest listing the ticket), fleetd from its fetches (`parent` in
+#     merge_facts' directive). Round R of the 6b review (R-S1): a confirm
+#     counts only with same or none; with other the stricter of today's and
+#     the control value counts, as unconfirmed.
+#  Columns 10-14 may be left out (all `-`). Slice 6b-D (decision 3.11, D9)
 #  and its review (D-S1): the control Merge Policy is read only when the
 #  state is `verified`. Not confirmed, the stricter of today's and the
 #  control value counts ('' < on-all-children-done < manual), so it is
@@ -84,3 +91,10 @@ simple	auto	auto	Smooth	auto	simple	Smooth	in	no	manual	-	-
 complex	auto	auto	Smooth	auto	complex	Smooth	in	yes	manual	verified	-	1
 complex	auto	auto	Smooth	auto	complex	Smooth	in	no	manual	verified	-	0
 complex	auto	auto	Smooth	auto	complex	Smooth	out	no	manual	verified	-	1
+simple	auto	auto	Smooth	auto	simple	Smooth	in	yes	manual	verified	-	1	same
+simple	auto	auto	Smooth	auto	simple	Smooth	in	no	manual	verified	-	1	other
+simple	auto	auto	Smooth	auto	simple	Smooth	in	no	on-all-children-done	verified	-	1	other
+simple	auto	auto	Smooth	auto	simple	Smooth	in	no	-	verified	manual	1	other
+simple	auto	auto	Smooth	auto	simple	Smooth	in	yes	-	verified	-	1	other
+complex	auto	auto	Smooth	auto	complex	Smooth	in	yes	manual	verified	-	1	same
+complex	auto	auto	Smooth	auto	complex	Smooth	in	no	manual	verified	-	1	other

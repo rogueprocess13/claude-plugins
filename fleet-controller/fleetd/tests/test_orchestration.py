@@ -624,8 +624,9 @@ class TestMergeRuleControlParity(unittest.TestCase):
                 continue
             cells = ['' if c == '-' else c for c in line.split('\t')]
             # Slice 6b-D columns 10-13 (env Merge Policy, directive state,
-            # control Merge Policy, confirmed) may be left out.
-            cells += [''] * (13 - len(cells))
+            # control Merge Policy, confirmed) and round R's column 14 (the
+            # ticket's current epic) may be left out.
+            cells += [''] * (14 - len(cells))
             out.append(cells)
         return out
 
@@ -650,11 +651,12 @@ class TestMergeRuleControlParity(unittest.TestCase):
         orchestration._gh = fake_gh
         try:
             for (score, req, logmode, outcome, cmode, cclass, couts, cprs,
-                 want, envmp, dstate, cmp, conf) in rows:
+                 want, envmp, dstate, cmp, conf, cur) in rows:
                 with self.subTest(score=score, requested=req, log=logmode,
                                   outcome=outcome, control=(cmode, cclass,
                                                             couts, cprs),
-                                  directive=(envmp, dstate, cmp, conf)), \
+                                  directive=(envmp, dstate, cmp, conf,
+                                             cur)), \
                         tempfile.TemporaryDirectory() as tmp:
                     del calls[:]
                     log = Path(tmp) / 'TEST-7-pipeline.log'
@@ -673,7 +675,9 @@ class TestMergeRuleControlParity(unittest.TestCase):
                         stub.facts['directive'] = {
                             'state': dstate, 'merge_policy': cmp,
                             'uat_policy': '', 'integration': '',
-                            'confirmed': conf == '1'}
+                            'confirmed': conf == '1', 'epic': 'EPIC-1',
+                            'parent': {'same': 'EPIC-1',
+                                       'other': 'EPIC-2'}.get(cur, '')}
                     if cprs == 'unavailable':
                         stub.facts = None  # the ledger is not read yet
                     ctx = {'tid': 'TEST-7', 'LOG_FILE': str(log),
@@ -749,6 +753,20 @@ class TestControlDirectiveMerge(unittest.TestCase):
             with self.subTest(today=today, control=control,
                               confirmed=confirmed):
                 self.assertEqual(cmp(today, control, confirmed), want)
+
+    def test_r_s1_a_confirm_counts_for_its_own_epic_only(self):
+        """Round R (R-S1): `confirmed` counts only when the ticket's parent
+        as fleetd knows it is the confirmed epic, or none (lost); a dict
+        without `parent` is the link's own."""
+        cdm = orchestration._control_directive_merge
+        base = {'state': 'verified', 'merge_policy': '', 'confirmed': True,
+                'epic': 'E-1'}
+        for parent, want in (('E-1', True), ('', True), (None, True),
+                             ('E-2', False), (5, False)):
+            with self.subTest(parent=parent):
+                d = dict(base, parent=parent)
+                self.assertEqual(cdm(d), (True, '', want))
+        self.assertEqual(cdm(base), (True, '', True))
 
 
 class TestComplexMergeOutcomeLabels(unittest.TestCase):
