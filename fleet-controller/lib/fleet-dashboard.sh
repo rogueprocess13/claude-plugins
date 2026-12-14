@@ -444,25 +444,44 @@ fleet_control_facts_line() {
 # contradiction between a worker's lines and fleetd's control facts;
 # control-recorded-facts slice 4c, fleetd/control_hold.py). Read from the
 # same status file as fleet_control_facts_line. Only ticket ids, codes of a
-# fixed shape and seconds are printed, at most five tickets. Never fails.
+# fixed shape and seconds are printed, at most five tickets. A
+# DIRECTIVE_CHANGED pause (slice 6b-B2, a person code) names the epic and
+# the confirm command; with the ledger in fault it says to repair the ledger
+# first (the confirm command refuses a faulted ledger). Never fails.
 fleet_control_hold_line() {
-  local workspace="${1:-.}" file rows="" total tid code secs n=0 shown="" more=0
+  local workspace="${1:-.}" file rows="" total tid code secs epic n=0 shown="" more=0
+  local state="" directive=0 other=0 confirm
   command -v jq >/dev/null 2>&1 || return 0
   file=$(_fleet_control_facts_status_file "$workspace") || file=""
   [ -n "$file" ] || return 0
-  rows=$(jq -r '(.control_holds // [])[] | [(.tid // "" | tostring), (.code // "" | tostring), (.remaining_secs // "" | tostring)] | join("\u001f")' "$file" 2>/dev/null) || rows=""
+  rows=$(jq -r '(.control_holds // [])[] | [(.tid // "" | tostring), (.code // "" | tostring), (.remaining_secs // "" | tostring), (.epic // "" | tostring)] | join("\u001f")' "$file" 2>/dev/null) || rows=""
   total=$(jq -r '.control_holds_total // 0 | tostring' "$file" 2>/dev/null) || total=0
+  state=$(jq -r '.state // "" | tostring' "$file" 2>/dev/null) || state=""
   case "$total" in '' | *[!0-9]*) total=0 ;; esac
-  while IFS=$'\x1f' read -r tid code secs; do
+  while IFS=$'\x1f' read -r tid code secs epic; do
     case "$tid" in '' | *[!A-Za-z0-9_-]*) continue ;; esac
     [ "${#tid}" -le 64 ] || continue
     case "$code" in '' | *[!A-Z_]*) continue ;; esac
     [ "${#code}" -le 32 ] || continue
     case "$secs" in *[!0-9]*) secs="" ;; esac
     [ "${#secs}" -le 6 ] || secs=""
+    case "$epic" in *[!A-Za-z0-9._-]* | [._-]*) epic="" ;; esac
+    [ "${#epic}" -le 64 ] || epic=""
     n=$((n + 1))
+    if [ "$code" = "DIRECTIVE_CHANGED" ]; then
+      directive=$((directive + 1))
+    else
+      other=$((other + 1))
+    fi
     if [ "$n" -le 5 ]; then
-      if [ -n "$secs" ]; then
+      if [ "$code" = "DIRECTIVE_CHANGED" ]; then
+        confirm="fleet-directive-confirm.sh ${epic:-<epic>}"
+        if [ "$state" = "fault" ]; then
+          shown="${shown}${shown:+, }${tid} (${code}, ledger fault: repair it, then confirm: ${confirm})"
+        else
+          shown="${shown}${shown:+, }${tid} (${code}, waits for a person: ${confirm})"
+        fi
+      elif [ -n "$secs" ]; then
         shown="${shown}${shown:+, }${tid} (${code}, ${secs}s left)"
       else
         shown="${shown}${shown:+, }${tid} (${code}, until a person releases it)"
@@ -475,7 +494,13 @@ fleet_control_hold_line() {
   if [ "$more" -gt 0 ]; then
     shown="${shown} and ${more} more"
   fi
-  echo "${total} ticket(s) paused by a control hold: ${shown}. A worker's lines contradict fleetd's control facts; no step is dispatched for them until the pause ends. A running worker is not stopped."
+  if [ "$directive" -gt 0 ] && [ "$other" -eq 0 ]; then
+    echo "${total} ticket(s) paused by a control hold: ${shown}. Their epic's Branch Directive changed to a looser one: a person confirms it in their own terminal, or puts the directive back in the tracker. No step is dispatched and fleetd merges nothing for them until then. A running worker is not stopped."
+  elif [ "$directive" -gt 0 ]; then
+    echo "${total} ticket(s) paused by a control hold: ${shown}. A worker's lines contradict fleetd's control facts, or an epic's Branch Directive changed to a looser one (a person confirms it); no step is dispatched for them until the pause ends. A running worker is not stopped."
+  else
+    echo "${total} ticket(s) paused by a control hold: ${shown}. A worker's lines contradict fleetd's control facts; no step is dispatched for them until the pause ends. A running worker is not stopped."
+  fi
   return 0
 }
 

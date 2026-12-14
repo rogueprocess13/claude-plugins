@@ -55,6 +55,183 @@ _epic_branch_directive() {
   return 0
 }
 
+# ── Control facts: the epic's directive (control-recorded-facts 6b-D) ───────
+# With FLEET_CONTROL_FACTS=true fleetd keeps the epic's Branch Directive as
+# it fetched and judged it (design D8, D9; plan-6b decisions 3.2, 3.11) and
+# writes it to the ticket's facts file (lib/control-facts.sh). The readers
+# below use it only when CONTROL_DIRECTIVE_STATE is `verified`:
+#   - Merge Policy: the stricter of the control value and today's (''
+#     < on-all-children-done < manual) until CONTROL_DIRECTIVE_CONFIRMED=1,
+#     then the control value, empty included (D9: a person confirmed the
+#     loosening). Review of 6b-D (D-S1): an epic manifest tightened after
+#     fleetd's first sight, or a re-parented ticket, is never loosened by an
+#     unconfirmed control value;
+#   - UAT policy: the same rule (`per-ticket` wins) until confirmed, then
+#     the control value (a confirmed `epic` must win, or children park in
+#     UAT);
+#   - integration branch: the control value when the record is of the
+#     epic today's lookup finds (CONTROL_DIRECTIVE_EPIC equals the epic
+#     manifest's id) or a person confirmed it; else today's branch (a
+#     re-parented ticket keeps its old epic's record, plan-6b 3.10).
+# "Confirmed" (round R of the 6b review, R-S1): CONTROL_DIRECTIVE_CONFIRMED=1
+# and the ticket's current epic (resolve_ticket_epic; in
+# resolve_branch_context its epic_ref) is empty (the parent was lost) or
+# CONTROL_DIRECTIVE_EPIC. A confirm of a re-parented ticket's old epic does
+# not count for it: today's Branch, the stricter Merge Policy and UAT.
+# `unverified`, `none`, a bad value, no facts file, or
+# FLEET_CONTROL_FACTS_DIR unset: today's manifest values, as before. Not a
+# security boundary: fleetd and its workers are one Linux user.
+_BR_CF_STATE=""
+_BR_CF_MERGE=""
+_BR_CF_UAT=""
+_BR_CF_INTEGRATION=""
+_BR_CF_CONFIRMED=""
+_BR_CF_EPIC=""
+_BR_CF_CUR=""
+_BR_CF_TOLD=""
+
+_branch_cf_clear() {
+  _BR_CF_STATE="" _BR_CF_MERGE="" _BR_CF_UAT="" _BR_CF_INTEGRATION="" _BR_CF_CONFIRMED=""
+  _BR_CF_EPIC="" _BR_CF_CUR=""
+}
+
+# _branch_cf_take [<TID> [<current epic>]] — copy the directive values
+# control_facts_load has just read (and checked). rc 0 when the state is
+# `verified`. With a confirm, the ticket's current epic (_BR_CF_CUR, round
+# R): <current epic> when given (even empty), else resolve_ticket_epic
+# <TID>; nothing found reads as empty.
+_branch_cf_take() {
+  _branch_cf_clear
+  [ "${CONTROL_DIRECTIVE_STATE:-}" = verified ] || return 1
+  _BR_CF_STATE="verified"
+  _BR_CF_MERGE="${CONTROL_MERGE_POLICY:-}"
+  _BR_CF_UAT="${CONTROL_UAT_POLICY:-}"
+  _BR_CF_INTEGRATION="${CONTROL_INTEGRATION_BRANCH:-}"
+  _BR_CF_CONFIRMED="${CONTROL_DIRECTIVE_CONFIRMED:-}"
+  _BR_CF_EPIC="${CONTROL_DIRECTIVE_EPIC:-}"
+  if [ $# -ge 2 ]; then
+    _BR_CF_CUR="${2:-}"
+  elif [ "$_BR_CF_CONFIRMED" = 1 ] && [ -n "${1:-}" ] && declare -f resolve_ticket_epic >/dev/null 2>&1; then
+    _BR_CF_CUR=$(resolve_ticket_epic "$1" 2>/dev/null) || _BR_CF_CUR=""
+  fi
+  return 0
+}
+
+# _branch_cf_confirmed — rc 0 when a person's confirm counts for this
+# ticket (round R, R-S1): CONTROL_DIRECTIVE_CONFIRMED=1 and its current
+# epic is empty (a lost parent) or the confirmed one. fleetd's twins:
+# facts.directive_parent_ok, orchestration._control_directive_parent_ok.
+_branch_cf_confirmed() {
+  [ "$_BR_CF_CONFIRMED" = 1 ] || return 1
+  [ -z "$_BR_CF_CUR" ] || [ "$_BR_CF_CUR" = "$_BR_CF_EPIC" ]
+}
+
+# _branch_cf_directive <TID> [<current epic>] — read the ticket's facts
+# file; rc 0 and the _BR_CF_* values set when fleetd's directive state is
+# `verified`, rc 1 with them empty otherwise. FLEET_CONTROL_FACTS_DIR
+# unset: rc 1, no file read. <current epic>: as _branch_cf_take.
+_branch_cf_directive() {
+  local tid="${1:-}" lib
+  local -a cur=()
+  [ $# -lt 2 ] || cur=("$2")
+  _branch_cf_clear
+  [ -n "${FLEET_CONTROL_FACTS_DIR:-}" ] || return 1
+  [ -n "$tid" ] || return 1
+  if ! declare -f control_facts_load >/dev/null 2>&1; then
+    lib="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)" || lib=""
+    if [ -z "$lib" ] || [ ! -f "$lib/control-facts.sh" ]; then
+      if [ -z "$_BR_CF_TOLD" ]; then
+        _BR_CF_TOLD=1
+        echo "branch-resolve: FLEET_CONTROL_FACTS_DIR is set but lib/control-facts.sh is not next to branch-resolve.sh (an older synced lib?); the epic's manifest values are used" >&2
+      fi
+      return 1
+    fi
+    # shellcheck source=control-facts.sh
+    source "$lib/control-facts.sh" 2>/dev/null || return 1
+  fi
+  # shellcheck disable=SC2086 # the list of names, split on purpose
+  local $CONTROL_FACTS_NAMES KV_READ_SEEN
+  control_facts_load "$tid" || return 1
+  _branch_cf_take "$tid" "${cur[@]}"
+}
+
+# _branch_cf_uat <today's policy> — prints the UAT policy to use after
+# _branch_cf_directive (or _merge_cf_load) set the _BR_CF_* values: today's
+# unless the state is `verified`; then the control value when confirmed,
+# else `epic` only when both say `epic`.
+_branch_cf_uat() {
+  local today="${1:-}" ctl
+  if [ "$_BR_CF_STATE" != verified ]; then
+    printf '%s\n' "$today"
+    return 0
+  fi
+  ctl="${_BR_CF_UAT:-per-ticket}"
+  if _branch_cf_confirmed; then
+    printf '%s\n' "$ctl"
+  elif [ "$ctl" = epic ] && [ "$today" = epic ]; then
+    printf '%s\n' epic
+  else
+    printf '%s\n' per-ticket
+  fi
+}
+
+# _branch_cf_merge_rank <policy> — strictness of a Merge Policy: '' 0,
+# on-all-children-done 1, manual 2; any other (today's only, the control
+# value is checked) 3, so it is never replaced before a confirm.
+_branch_cf_merge_rank() {
+  case "${1:-}" in
+  "") echo 0 ;;
+  on-all-children-done) echo 1 ;;
+  manual) echo 2 ;;
+  *) echo 3 ;;
+  esac
+}
+
+# _branch_cf_merge <today's policy> — prints the Merge Policy to use after
+# _branch_cf_directive (or _merge_cf_load) set the _BR_CF_* values: today's
+# unless the state is `verified`; then the control value when confirmed
+# (D9), else the stricter of both, today's on a tie (review of 6b-D,
+# D-S1). fleetd's twin: orchestration.control_merge_policy.
+_branch_cf_merge() {
+  local today="${1:-}"
+  if [ "$_BR_CF_STATE" != verified ]; then
+    printf '%s\n' "$today"
+  elif _branch_cf_confirmed; then
+    printf '%s\n' "$_BR_CF_MERGE"
+  elif [ "$(_branch_cf_merge_rank "$_BR_CF_MERGE")" -gt "$(_branch_cf_merge_rank "$today")" ]; then
+    printf '%s\n' "$_BR_CF_MERGE"
+  else
+    printf '%s\n' "$today"
+  fi
+}
+
+# _branch_cf_branch_ok <epic today's lookup found> — rc 0 when the control
+# integration branch may be used: the state is `verified` and either a
+# person's confirm counts for it (_branch_cf_confirmed, with the epic given
+# as its current one) or it is of the same epic (review of 6b-D, D-S1
+# branch). A re-parented ticket keeps its old epic's record (plan-6b 3.10),
+# so its branch is today's: a confirm of the old epic does not count for it
+# (round R, R-S1).
+_branch_cf_branch_ok() {
+  [ "$_BR_CF_STATE" = verified ] || return 1
+  _BR_CF_CUR="${1:-}"
+  ! _branch_cf_confirmed || return 0
+  [ -n "$_BR_CF_EPIC" ] && [ "$_BR_CF_EPIC" = "${1:-}" ]
+}
+
+# branch_cf_uat_policy <TID> <today's policy> [<current epic>] — the UAT
+# policy a decision uses: today's with FLEET_CONTROL_FACTS_DIR unset or no
+# verified control directive, else as _branch_cf_uat says. <current epic>:
+# as _branch_cf_take (a caller that has already resolved the ticket's epic
+# passes it, so resolve_ticket_epic is not run twice; round R2, N-c).
+# Always rc 0.
+branch_cf_uat_policy() {
+  local -a cur=()
+  [ $# -lt 3 ] || cur=("$3")
+  _branch_cf_directive "${1:-}" "${cur[@]}" || true
+  _branch_cf_uat "${2:-}"
+}
+
 # ── Public API ──────────────────────────────────────────────────────────────
 
 # resolve_branch_context <TICKET_ID> [--branch <override>] [--title <title>] [--parent-json <json>]
@@ -145,6 +322,14 @@ resolve_branch_context() {
   local base_branch
   local integration_branch=""
   local branch_source=""
+  # Control facts (slice 6b-D): fleetd's verified directive replaces the
+  # manifest's integration branch and Merge Policy; --branch stays first.
+  local _brc_cf=0 _brc_ebd=0
+  # Round R (R-S1): the ticket's current epic is epic_ref (empty with no
+  # tracker parent): a confirm of another epic does not count for it.
+  if _branch_cf_directive "$ticket_id" "$epic_ref"; then
+    _brc_cf=1
+  fi
 
   # Precedence 1: --branch flag
   if [ -n "$branch_override" ]; then
@@ -156,6 +341,19 @@ resolve_branch_context() {
     integration_branch="$branch_override"
     branch_source="flag"
     parent_id="" # explicit override, ignore parent
+
+  # Precedence 2, control facts on and fleetd's directive verified, of the
+  # epic today's lookup finds or confirmed: its Branch (empty: no epic
+  # branch, the default below). Another epic, unconfirmed: today's, below.
+  elif [ "$_brc_cf" = 1 ] && _branch_cf_branch_ok "$epic_ref"; then
+    # Today's values too: the UAT policy below is the stricter of both.
+    _epic_branch_directive "$epic_ref" "$parent_description" >/dev/null 2>&1 || true
+    _brc_ebd=1
+    if [ -n "$_BR_CF_INTEGRATION" ]; then
+      base_branch="$_BR_CF_INTEGRATION"
+      integration_branch="$_BR_CF_INTEGRATION"
+      branch_source="epic-directive"
+    fi
 
   # Precedence 2: parent epic directive — epic manifest first
   # (tracker-local-facts-read-migration), live description parse as fallback.
@@ -199,7 +397,7 @@ resolve_branch_context() {
   # _epic_branch_directive already resolved above when the branch itself came
   # from precedence 2; re-resolves (manifest-first, same helper) otherwise,
   # since a --branch/default branch_source never populated _EBD_*.
-  if [ "$branch_source" != "epic-directive" ]; then
+  if [ "$branch_source" != "epic-directive" ] && [ "$_brc_ebd" != 1 ]; then
     _epic_branch_directive "$epic_ref" "$parent_description" >/dev/null 2>&1 || true
   fi
   local uat_policy="${_EBD_UAT_POLICY:-per-ticket}"
@@ -207,6 +405,10 @@ resolve_branch_context() {
   # no epic directive has no Merge Policy opinion at all, and callers must not
   # treat empty as "auto" (that would defeat the point of the field).
   local merge_policy="${_EBD_MERGE_POLICY:-}"
+  if [ "$_brc_cf" = 1 ]; then
+    merge_policy=$(_branch_cf_merge "$merge_policy")
+    uat_policy=$(_branch_cf_uat "$uat_policy")
+  fi
 
   # ── Emit result block ─────────────────────────────────────────────────────
   cat <<EOF
@@ -249,7 +451,11 @@ resolve_uat_policy() {
   fi
 
   _epic_branch_directive "$parent_id" >/dev/null 2>&1 || true
-  echo "${_EBD_UAT_POLICY:-per-ticket}"
+  # Control facts (slice 6b-D): stricter of fleetd's verified value and
+  # the manifest's until a person confirmed (branch_cf_uat_policy). Its
+  # one-line notice goes nowhere here: callers read this in $(...), where
+  # the told-once flag would not stick (review of 6b-D, N1).
+  branch_cf_uat_policy "$ticket_id" "${_EBD_UAT_POLICY:-per-ticket}" "$parent_id" 2>/dev/null
 }
 
 # resolve_merge_policy <TICKET_ID>
@@ -276,6 +482,13 @@ resolve_merge_policy() {
   fi
 
   _epic_branch_directive "$parent_id" >/dev/null 2>&1 || true
+  # Control facts (slice 6b-D; review of 6b-D, D-S1): with fleetd's
+  # directive verified, the stricter of its value and the manifest's until
+  # a person confirmed, then its value (_branch_cf_merge).
+  if _branch_cf_directive "$ticket_id" "$parent_id"; then
+    _branch_cf_merge "${_EBD_MERGE_POLICY:-}"
+    return 0
+  fi
   echo "${_EBD_MERGE_POLICY:-}"
 }
 
@@ -353,6 +566,10 @@ merge_blocked_reason() {
   if [ -z "$env_autonomy" ] && [ -z "$merge_policy" ] && [ -n "$ticket_id" ]; then
     merge_policy=$(resolve_merge_policy "$ticket_id" 2>/dev/null) || merge_policy=""
   fi
+  # Control facts (slice 6b-D, D9; review of 6b-D, D-S1): fleetd's
+  # verified Merge Policy, read by _merge_cf_load above, once a person
+  # confirmed it; before that the stricter of it and today's.
+  merge_policy=$(_branch_cf_merge "$merge_policy")
 
   if [ -n "$autonomy" ] && [ "$autonomy" != "auto" ] && [ "$autonomy" != "semi-auto" ]; then
     echo "pipeline autonomy=${autonomy} requires human merge"
@@ -415,6 +632,7 @@ _MERGE_CF_TOLD=""
 _merge_cf_load() {
   local tid="${1:-}" log="${2:-}" base lib
   _MERGE_CF="off" _MERGE_CF_MODE="" _MERGE_CF_CLASS="" _MERGE_CF_BAD="" _MERGE_CF_PRS=""
+  _branch_cf_clear
   [ -n "${FLEET_CONTROL_FACTS_DIR:-}" ] || return 0
   # From here on a failure leaves "unavailable": no pull request verified.
   _MERGE_CF="unavailable"
@@ -444,6 +662,8 @@ _merge_cf_load() {
   _MERGE_CF_CLASS="${CONTROL_CLASS:-}"
   _MERGE_CF_BAD="$(control_facts_outcome_bad)"
   _MERGE_CF_PRS="${CONTROL_PRS:-}"
+  # Slice 6b-D: the epic's directive from the same read (_BR_CF_*).
+  _branch_cf_take "$tid" || true
 }
 
 # _merge_cf_pr_listed <REPO> <NUMBER> — rc 0 when the pair is in the set
@@ -733,6 +953,12 @@ uat_decide_trigger() {
     policy=$(resolve_uat_policy "$ticket_id" 2>/dev/null) || true
   fi
   policy="${policy:-per-ticket}"
+  # Control facts (slice 6b-D): with --ticket, fleetd's verified directive
+  # is applied at decision time, whatever the policy's source.
+  if [ -n "$ticket_id" ]; then
+    # 2>/dev/null: in $(...) the told-once flag would not stick (N1).
+    policy=$(branch_cf_uat_policy "$ticket_id" "$policy" 2>/dev/null)
+  fi
 
   # Epic policy wins outright — there is no environment in which one child of a
   # shared epic branch can be observed, so a UAT target is irrelevant.

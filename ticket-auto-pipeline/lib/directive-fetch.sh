@@ -22,6 +22,9 @@
 #   DIRECTIVE_BASE=            | printed as its default, `per-ticket`.
 #   DIRECTIVE_SYNC_POLICY=     |
 #   DIRECTIVE_SCHEMA_VERSION= /
+#   DIRECTIVE_BLOCK_SHA256=   sha256 of the `## Branch Directive` block's
+#                             text (malformed only; empty otherwise), so
+#                             fleetd notes each unreadable version once
 #
 # States:
 #   ok         the parent carries a valid directive
@@ -56,6 +59,24 @@ _df_print() {
   printf 'DIRECTIVE_BASE=%s\n' "${_DF_BASE:-}"
   printf 'DIRECTIVE_SYNC_POLICY=%s\n' "${_DF_SYNC_POLICY:-}"
   printf 'DIRECTIVE_SCHEMA_VERSION=%s\n' "${_DF_SCHEMA_VERSION:-}"
+  printf 'DIRECTIVE_BLOCK_SHA256=%s\n' "${_DF_BLOCK_SHA256:-}"
+}
+
+# _df_block_sha <description> — sha256 (hex) of the description's
+# `## Branch Directive` block, or nothing when there is no block or no
+# sha256 tool. Only the hash is printed, never the text.
+_df_block_sha() {
+  local block sum=""
+  block=$(_extract_md_section "$1" "Branch Directive" 2>/dev/null) || block=""
+  [ -n "$block" ] || return 0
+  if command -v sha256sum >/dev/null 2>&1; then
+    sum=$(printf '%s' "$block" | sha256sum 2>/dev/null) || sum=""
+  elif command -v shasum >/dev/null 2>&1; then
+    sum=$(printf '%s' "$block" | shasum -a 256 2>/dev/null) || sum=""
+  fi
+  sum="${sum%% *}"
+  [[ "$sum" =~ ^[0-9a-f]{64}$ ]] && printf '%s' "$sum"
+  return 0
 }
 
 # _df_one_word <value> — the value when it is one printable word (what a
@@ -68,7 +89,7 @@ _df_one_word() {
 directive_fetch_main() {
   local tid="${1:-}"
   _DF_BRANCH="" _DF_MERGE_POLICY="" _DF_UAT_POLICY="" _DF_BASE=""
-  _DF_SYNC_POLICY="" _DF_SCHEMA_VERSION=""
+  _DF_SYNC_POLICY="" _DF_SCHEMA_VERSION="" _DF_BLOCK_SHA256=""
   if ! [[ "$tid" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]]; then
     echo "usage: directive-fetch.sh <TID>" >&2
     return 2
@@ -78,7 +99,8 @@ directive_fetch_main() {
   # section helper as "no block").
   local fn
   for fn in get_issue check_branch_directive_description \
-    _validate_branch_name _extract_md_section _extract_field; do
+    _validate_branch_name _extract_md_section _extract_field \
+    _validate_enum _validate_iso8601; do
     declare -f "$fn" >/dev/null 2>&1 && continue
     echo "directive-fetch: $fn not defined (linear-api.sh, planned-ticket-check.sh or branch-directive-check.sh not found beside this script)" >&2
     _df_print failed
@@ -118,6 +140,7 @@ directive_fetch_main() {
     return 0
     ;;
   *)
+    _DF_BLOCK_SHA256=$(_df_block_sha "$parent_desc")
     _df_print malformed "$epic"
     return 0
     ;;
@@ -145,6 +168,7 @@ directive_fetch_main() {
   if [ -z "$_DF_BRANCH" ] || [ -z "$_DF_MERGE_POLICY" ] || [ -z "$_DF_UAT_POLICY" ]; then
     _DF_BRANCH="" _DF_MERGE_POLICY="" _DF_UAT_POLICY="" _DF_BASE=""
     _DF_SYNC_POLICY="" _DF_SCHEMA_VERSION=""
+    _DF_BLOCK_SHA256=$(_df_block_sha "$parent_desc")
     _df_print malformed "$epic"
     return 0
   fi

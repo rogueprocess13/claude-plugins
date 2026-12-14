@@ -630,6 +630,13 @@ PR_DROPPED = 'dropped'
 # Control-only skips of the live read (slice 5 review, S1 and S2).
 PR_BASE_MISMATCH = 'PR_BASE_MISMATCH'
 PR_MERGED_EARLIER = 'PR_MERGED_EARLIER'
+# The epic's Branch Directive changed to a looser one and waits for a
+# person (slice 6b-B2): fleetd merges none of its children. A deferral,
+# like PR_UNVERIFIED: the supervisor tries the merge again once the hold
+# ends.
+DIRECTIVE_CHANGED = 'DIRECTIVE_CHANGED'
+# The skips a retry of a deferred merge writes no second line for.
+MERGE_DEFER_CODES = (PR_UNVERIFIED, DIRECTIVE_CHANGED)
 PR_CONTROL_REASONS = {
     PR_UNVERIFIED: 'is not in fleetd\'s verified set (not read yet, or the '
                    'read failed); the merge waits',
@@ -824,6 +831,18 @@ def gather_merge_inputs(ctx, lib_dir=None):
                 outcome, sources,
                 lambda: merge_complex_allowed(requested, log_file, lib,
                                               env=env))
+        # Slice 6b-D (decision 3.11, D9; review of 6b-D, D-S1): with the
+        # epic's directive `verified`, fleetd's Merge Policy once a person
+        # confirmed it (empty included), else the stricter of fleetd's and
+        # today's (the env file's). The bash copies read the same values
+        # from the facts file (branch-resolve.sh `_branch_cf_merge`).
+        if control.get('directive_verified'):
+            chosen = control_merge_policy(
+                merge_policy, control['merge_policy'],
+                control.get('directive_confirmed') is True)
+            if chosen != merge_policy:
+                merge_policy = chosen
+                sources['merge_policy'] = 'control'
     verdict, route_source = _review_route(log_file, lib, env)
     sources['review_route'] = 'script'
     repo_status, repo = _pr_repo(log_file, pr_raw, lib, env)
@@ -861,7 +880,9 @@ def _control_merge_inputs(recorder, tid, requested, mode, complexity,
         sources['ticket_branch'] = 'control-missing'
         return (mode, complexity, complex_allowed, outcome, '',
                 {'loaded': False, 'branch': '', 'integration': '',
-                 'base': '', 'epoch_since': ''})
+                 'base': '', 'epoch_since': '',
+                 'directive_verified': False, 'merge_policy': '',
+                 'directive_confirmed': False})
     cmode = facts.get('mode') if facts.get('mode') in AUTO_MERGE_MODES + (
         'manual',) else ''
     if cmode and requested and _autonomy_rank(cmode) > _autonomy_rank(mode):
@@ -887,11 +908,70 @@ def _control_merge_inputs(recorder, tid, requested, mode, complexity,
     sources['ticket_branch'] = 'control' if ticket_branch else (
         'control-missing')
     since = facts.get('epoch_since')
+    verified, merge_policy, confirmed = _control_directive_merge(
+        facts.get('directive'))
     return (mode, complexity, complex_allowed, outcome, ticket_branch,
             {'loaded': True, 'branch': ticket_branch,
              'integration': str(branch.get('integration') or ''),
              'base': str(branch.get('base') or ''),
-             'epoch_since': since if isinstance(since, str) else ''})
+             'epoch_since': since if isinstance(since, str) else '',
+             'directive_verified': verified, 'merge_policy': merge_policy,
+             'directive_confirmed': confirmed})
+
+
+# The Merge Policy values fleetd's facts may carry (facts.MERGE_POLICIES
+# plus empty: no directive).
+_CONTROL_MERGE_POLICIES = ('', 'manual', 'on-all-children-done')
+
+
+def _control_directive_merge(directive):
+    """`(verified, merge_policy, confirmed)` from `merge_facts`'
+    `directive` (slice 6b-D, decision 3.11): `(True, value, confirmed)`
+    only for the state `verified` with a known Merge Policy, else
+    `(False, '', False)` and today's value stands. `confirmed` is True only
+    for `confirmed is True`. The bash twin is `_control_facts_directive_check`
+    plus `_branch_cf_take` (control-facts.sh, branch-resolve.sh);
+    `table-control.tsv` holds them together."""
+    if not isinstance(directive, dict) or directive.get('state') != 'verified':
+        return False, '', False
+    value = directive.get('merge_policy')
+    value = '' if value is None else value
+    if not isinstance(value, str) or value not in _CONTROL_MERGE_POLICIES:
+        return False, '', False
+    return True, value, (directive.get('confirmed') is True
+                         and _control_directive_parent_ok(directive))
+
+
+def _control_directive_parent_ok(directive):
+    """Round R (R-S1): a confirm counts for the ticket only while its
+    parent as fleetd knows it (`parent`: '' none, the link's epic, or the
+    epic a later fetch named) is empty or the confirmed epic (`epic`).
+    `merge_facts` gives both (`facts.directive_parent_ok` gates
+    `confirmed` there already); a dict without `parent` is the link's own.
+    The bash twin is `_branch_cf_confirmed` (branch-resolve.sh)."""
+    parent = directive.get('parent', directive.get('epic'))
+    if parent is None or parent == '':
+        return True
+    return isinstance(parent, str) and parent == directive.get('epic')
+
+
+def _merge_policy_rank(value):
+    """Strictness of a Merge Policy: '' < on-all-children-done < manual; a
+    value outside the table (today's only: fleetd's are checked) is the
+    strictest, so it is never replaced before a confirm."""
+    return {'': 0, 'on-all-children-done': 1, 'manual': 2}.get(value, 3)
+
+
+def control_merge_policy(today, control, confirmed):
+    """The Merge Policy the merge rule uses with a verified directive
+    (review of 6b-D, D-S1; D9): fleetd's once a person confirmed it, else
+    the stricter of fleetd's and today's, today's on a tie. The bash twin
+    is `_branch_cf_merge` (branch-resolve.sh)."""
+    if confirmed:
+        return control
+    if _merge_policy_rank(control) > _merge_policy_rank(today):
+        return control
+    return today
 
 
 def control_recorder(ctx):
@@ -915,9 +995,11 @@ def directive_before_merge(ctx, timeout=120, force=False):
     step"): fetch the ticket's parent epic and its Branch Directive and
     record it, through `Recorder.directive_before_merge`; a ticket or epic
     checked within FLEET_DIRECTIVE_CHECK_SECS is not fetched again unless
-    `force` (slice 6b's hook for a fresh fetch). Slice 6a records only:
-    the answer is returned for the caller's log and tests, and nothing here
-    decides on it (slice 6b does). None with the flag off, a recorder
+    `force` (slice 6b's hook for a fresh fetch). The answer is returned
+    for the caller's log and tests; the merge decides on the recorded
+    change episode instead (`directive_merge_skip`, slice 6b-B2), which
+    this fetch brings up to date (a running child fleetd never fetched
+    gets its first fetch here). None with the flag off, a recorder
     without the call, or any failure. Never raises."""
     recorder = control_recorder(ctx)
     tid = (ctx or {}).get('tid')
@@ -931,6 +1013,32 @@ def directive_before_merge(ctx, timeout=120, force=False):
         return fetch(tid, timeout=timeout)
     except Exception:  # noqa: BLE001 - a fetch never stops a merge
         return None
+
+
+def directive_merge_skip(ctx):
+    """FLEET_CONTROL_FACTS on (slice 6b-B2): the reason fleetd must not
+    merge the ticket's pull request because its epic's Branch Directive
+    changed to a looser one that waits for a person
+    (`Recorder.directive_merge_pending`), else ''. Read from the recorder
+    by the ticket's recorded epic link, active or not, so a retried
+    deferred merge is judged too. '' with the flag off, a recorder without
+    the call, or any failure (the hold itself still stands). Only the
+    checked epic id and the episode reach the reason."""
+    recorder = control_recorder(ctx)
+    tid = (ctx or {}).get('tid')
+    ask = getattr(recorder, 'directive_merge_pending', None)
+    if ask is None or not isinstance(tid, str) or not tid:
+        return ''
+    try:
+        found = ask(tid)
+    except Exception:  # noqa: BLE001 - not known: the hold decides
+        return ''
+    if not found:
+        return ''
+    epic, episode = found[0], found[1]
+    return (f"epic {epic}'s Branch Directive changed (episode {episode}) "
+            f"and waits for a person to confirm it; fleetd merges none of "
+            f"its children until then")
 
 
 def _note_generation(ctx):
@@ -1191,6 +1299,11 @@ def run_auto_merge(item, ctx, lib_dir=None, timeout=120):
     # with it off a note is not kept), so a restarted fleetd can tell which
     # run a deferral belongs to (slice 5 review, M3).
     noted = _note_generation(ctx)
+    held = directive_merge_skip(ctx) if decision.action == MERGE_LIVE else ''
+    if held:
+        # Slice 6b-B2: a held epic's child is never merged by fleetd; no
+        # pull request is read for it.
+        decision = _skip(DIRECTIVE_CHANGED, held)
     if decision.action == MERGE_LIVE and inputs.control is not None:
         # FLEET_CONTROL_FACTS on (slice 5, D9): the pull request must be in
         # the control set. A pair not judged yet is read now; that read is
@@ -1228,10 +1341,16 @@ def run_auto_merge(item, ctx, lib_dir=None, timeout=120):
     if decision.action == MERGE_LIVE:
         inputs = inputs._replace(live=read_pr_live(inputs, ctx, timeout))
         decision = decide_merge(inputs)
+    if decision.action == MERGE_LIVE:
+        # Asked again after the reads, which take seconds: a change seen
+        # in that time also stops the merge.
+        held = directive_merge_skip(ctx)
+        if held:
+            decision = _skip(DIRECTIVE_CHANGED, held)
     log_file = inputs.log_file
     if decision.action == MERGE_SKIP:
         _control_pr_contradiction(ctx, inputs, decision)
-        if ctx.get('merge_retry') and decision.code == PR_UNVERIFIED:
+        if ctx.get('merge_retry') and decision.code in MERGE_DEFER_CODES:
             # fleetd's retry of a deferred merge (slice 5 review, M3): the
             # first skip wrote the line; a retry that still waits adds none.
             return StepResult('auto_merge', SKIPPED,

@@ -623,6 +623,10 @@ class TestMergeRuleControlParity(unittest.TestCase):
             if not line or line.startswith('#'):
                 continue
             cells = ['' if c == '-' else c for c in line.split('\t')]
+            # Slice 6b-D columns 10-13 (env Merge Policy, directive state,
+            # control Merge Policy, confirmed) and round R's column 14 (the
+            # ticket's current epic) may be left out.
+            cells += [''] * (14 - len(cells))
             out.append(cells)
         return out
 
@@ -647,10 +651,12 @@ class TestMergeRuleControlParity(unittest.TestCase):
         orchestration._gh = fake_gh
         try:
             for (score, req, logmode, outcome, cmode, cclass, couts, cprs,
-                 want) in rows:
+                 want, envmp, dstate, cmp, conf, cur) in rows:
                 with self.subTest(score=score, requested=req, log=logmode,
                                   outcome=outcome, control=(cmode, cclass,
-                                                            couts, cprs)), \
+                                                            couts, cprs),
+                                  directive=(envmp, dstate, cmp, conf,
+                                             cur)), \
                         tempfile.TemporaryDirectory() as tmp:
                     del calls[:]
                     log = Path(tmp) / 'TEST-7-pipeline.log'
@@ -665,11 +671,18 @@ class TestMergeRuleControlParity(unittest.TestCase):
                         'prs_verified': ([('acme/app', 12)] if cprs == 'in'
                                          else [('acme/app', 99)]),
                         'pr_settled': {}})
+                    if dstate and stub.facts is not None:
+                        stub.facts['directive'] = {
+                            'state': dstate, 'merge_policy': cmp,
+                            'uat_policy': '', 'integration': '',
+                            'confirmed': conf == '1', 'epic': 'EPIC-1',
+                            'parent': {'same': 'EPIC-1',
+                                       'other': 'EPIC-2'}.get(cur, '')}
                     if cprs == 'unavailable':
                         stub.facts = None  # the ledger is not read yet
                     ctx = {'tid': 'TEST-7', 'LOG_FILE': str(log),
                            'autonomy': req, 'complexity': score,
-                           'integration_branch': '', 'merge_policy': '',
+                           'integration_branch': '', 'merge_policy': envmp,
                            'control_facts': stub}
                     orchestration.run_auto_merge(
                         {'kind': 'auto_merge'}, ctx, lib_dir=TICKET_AUTO_LIB)
@@ -688,6 +701,72 @@ class TestMergeRuleControlParity(unittest.TestCase):
                                       'are not read yet', log.read_text())
         finally:
             orchestration._gh = real_gh
+
+
+class TestControlDirectiveMerge(unittest.TestCase):
+    """Slice 6b-D (decision 3.11): the control Merge Policy counts only for
+    the state `verified` and a value fleetd can write; anything else leaves
+    today's value (the bash twin empties a bad value and reads `none`)."""
+
+    def test_only_a_verified_known_merge_policy_counts(self):
+        cdm = orchestration._control_directive_merge
+        no = (False, '', False)
+        cases = (
+            (None, no), ({}, no), ('verified', no),
+            ({'state': 'unverified', 'merge_policy': 'manual'}, no),
+            ({'state': 'none', 'merge_policy': 'manual'}, no),
+            ({'state': 'verified', 'merge_policy': 'yolo'}, no),
+            ({'state': 'verified', 'merge_policy': 5}, no),
+            ({'state': 'verified', 'merge_policy': ''}, (True, '', False)),
+            ({'state': 'verified', 'merge_policy': 'manual'},
+             (True, 'manual', False)),
+            ({'state': 'verified', 'merge_policy': 'on-all-children-done'},
+             (True, 'on-all-children-done', False)),
+            ({'state': 'verified', 'merge_policy': '', 'confirmed': True},
+             (True, '', True)),
+            ({'state': 'verified', 'merge_policy': '', 'confirmed': 1},
+             (True, '', False)),
+        )
+        for value, want in cases:
+            with self.subTest(value=value):
+                self.assertEqual(cdm(value), want)
+
+    def test_unconfirmed_is_the_stricter_confirmed_is_control(self):
+        """Review of 6b-D (D-S1): before a person's confirm the control
+        Merge Policy is never looser than today's; after it, it applies
+        (D9)."""
+        cmp = orchestration.control_merge_policy
+        oacd = 'on-all-children-done'
+        cases = (
+            ('manual', '', False, 'manual'),
+            ('manual', oacd, False, 'manual'),
+            (oacd, 'manual', False, 'manual'),
+            ('', oacd, False, oacd),
+            ('', '', False, ''),
+            ('odd', '', False, 'odd'),
+            ('odd', 'manual', False, 'odd'),
+            ('manual', '', True, ''),
+            ('manual', oacd, True, oacd),
+            ('', 'manual', True, 'manual'),
+        )
+        for today, control, confirmed, want in cases:
+            with self.subTest(today=today, control=control,
+                              confirmed=confirmed):
+                self.assertEqual(cmp(today, control, confirmed), want)
+
+    def test_r_s1_a_confirm_counts_for_its_own_epic_only(self):
+        """Round R (R-S1): `confirmed` counts only when the ticket's parent
+        as fleetd knows it is the confirmed epic, or none (lost); a dict
+        without `parent` is the link's own."""
+        cdm = orchestration._control_directive_merge
+        base = {'state': 'verified', 'merge_policy': '', 'confirmed': True,
+                'epic': 'E-1'}
+        for parent, want in (('E-1', True), ('', True), (None, True),
+                             ('E-2', False), (5, False)):
+            with self.subTest(parent=parent):
+                d = dict(base, parent=parent)
+                self.assertEqual(cdm(d), (True, '', want))
+        self.assertEqual(cdm(base), (True, '', True))
 
 
 class TestComplexMergeOutcomeLabels(unittest.TestCase):

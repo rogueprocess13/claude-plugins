@@ -245,7 +245,13 @@ class Candidates(unittest.TestCase):
 class NoteShapes(unittest.TestCase):
 
     def test_codes_match_the_hold_module(self):
-        self.assertEqual(fm.CONTRADICTION_CODES, hm.CODES)
+        # The timed codes only: a person code (DIRECTIVE_CHANGED, slice
+        # 6b) is no contradiction and never in a `fact-contradiction` note.
+        self.assertEqual(fm.CONTRADICTION_CODES,
+                         tuple(c for c in hm.CODES
+                               if c not in hm.PERSON_CODES))
+        self.assertIn('DIRECTIVE_CHANGED', hm.PERSON_CODES)
+        self.assertNotIn('DIRECTIVE_CHANGED', fm.CONTRADICTION_CODES)
 
     def test_mode_rank_matches_facts(self):
         for value in ('auto', 'semi-auto', 'manual', 'x', ''):
@@ -253,7 +259,10 @@ class NoteShapes(unittest.TestCase):
 
     def test_the_new_topics_are_note_topics(self):
         for topic in (hm.TOPIC_NOTE, hm.TOPIC_SUMMARY, 'log-rewritten',
-                      'unwatched-lines', 'class-loosen-seen'):
+                      'unwatched-lines', 'class-loosen-seen',
+                      # slice 6b
+                      'directive-effective', 'directive-hold',
+                      'directive-malformed', 'directive-parent-changed'):
             self.assertIn(topic, fm.NOTE_TOPICS)
             self.assertIn(topic, fm.NOTE_CHECKS)
 

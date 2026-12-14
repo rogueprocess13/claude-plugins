@@ -276,8 +276,8 @@ MERGE_PR_CLOSED_CODES = ('PR_CLOSED', 'PR_NOT_OPEN')
 MERGE_NOTICE_CODES = (
     'PR_UNVERIFIED', 'PR_BRANCH_CHANGED', 'PR_BRANCH_UNRECORDED',
     'PR_REVIEW_NOT_OK', 'MERGE_INPUT_MISSING', 'MERGE_AUTHORIZATION',
-    'NOT_ELIGIBLE', 'MERGE_CALL_FAILED') + MERGE_NOT_THIS_PR_CODES \
-    + MERGE_PR_CLOSED_CODES
+    'NOT_ELIGIBLE', 'MERGE_CALL_FAILED', 'DIRECTIVE_CHANGED') \
+    + MERGE_NOT_THIS_PR_CODES + MERGE_PR_CLOSED_CODES
 MERGE_NOTICE_OTHER = 'UNLISTED'
 _MERGE_STEP_RE = re.compile(r'[A-Za-z0-9_]*')
 
@@ -329,13 +329,22 @@ def _merge_defer_skip_line():
     return f'META|pr-auto-merge|skip|{code}: '
 
 
+def _merge_defer_codes():
+    """The merge skips that are a deferral: PR_UNVERIFIED (slice 5) and
+    DIRECTIVE_CHANGED (slice 6b-B2: the epic's directive change waits for
+    a person; the deferred merge is busy while the hold stands)."""
+    return getattr(_orchestration_mod, 'MERGE_DEFER_CODES',
+                   ('PR_UNVERIFIED', 'DIRECTIVE_CHANGED'))
+
+
 def _merge_defer_note_is_deferral(note):
-    """A merge-attempt note that is the PR_UNVERIFIED skip or the
-    `deferred:` line."""
+    """A merge-attempt note that is a deferral skip (`_merge_defer_codes`)
+    or the `deferred:` line."""
     line = note.get('line') if isinstance(note, dict) else None
     return isinstance(line, str) and (
         line.startswith(MERGE_DEFER_DEFERRED_LINE)
-        or line.startswith(_merge_defer_skip_line()))
+        or any(line.startswith(f'META|pr-auto-merge|skip|{code}: ')
+               for code in _merge_defer_codes()))
 
 
 def _merge_defer_run_first(notes, generation, marked_only=False):
@@ -359,6 +368,42 @@ def _merge_defer_run_first(notes, generation, marked_only=False):
             n.get('at', ''), '%Y-%m-%dT%H:%M:%SZ')) for n in pick))
     except (TypeError, ValueError):
         return None
+
+
+# How often a `DIRECTIVE_CHANGED`-paused ticket's manifest is read for a
+# `Canceled` stage (review of 6b-B2, B2-S3): one helper process per ticket
+# per interval.
+DIRECTIVE_ENDED_CHECK_SECS = 60.0
+# Review of 6b-C (nit): at most this many manifest reads (one helper
+# process each) per DIRECTIVE_ENDED_CHECK_SECS for the held out-of-scope
+# tickets of `_directive_paused_ended`; the rest are read in a later window,
+# the longest unread first.
+DIRECTIVE_ENDED_READS_MAX = 10
+# The (epic, episode) keys of the deferred-merge directive notice
+# (`_merge_directive_tell`) kept before the set starts again.
+MERGE_DIRECTIVE_TOLD_LIMIT = 1024
+
+_DIRECTIVE_EPIC_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z')
+
+
+def _directive_epic_ok(epic):
+    """Whether `epic` is a checked epic id (the shape `facts._TICKET`
+    checks) that may reach a notice or the dashboard."""
+    return isinstance(epic, str) and bool(_DIRECTIVE_EPIC_RE.match(epic))
+
+
+def _merge_defer_run_last(notes, generation):
+    """The answer of the latest deferral skip line in the trailing run of
+    deferral notes of `generation` (what `entry['last']` held before a
+    restart, B2-S5), or ''."""
+    for note in reversed(notes or []):
+        if (not _merge_defer_note_is_deferral(note)
+                or note.get('generation') != generation):
+            break
+        head = 'META|pr-auto-merge|skip|'
+        if note['line'].startswith(head):
+            return note['line'][len(head):]
+    return ''
 
 
 def _one_line_text(text):
@@ -5730,6 +5775,7 @@ class Supervisor:
             return
         try:
             self._control_hold_record_prs()
+            self._control_hold_directive_step()
             with self._facts_bracket_lock:
                 due = holds.run_pass()
             for tid, value in due['summaries']:
@@ -5759,6 +5805,177 @@ class Supervisor:
                       f"failed: {type(exc).__name__}: {exc}",
                       file=sys.stderr)
         self._facts_health()
+
+    def _control_hold_directive_step(self):
+        """Slice 6b-B1 (plan-6b P17, decision 3.7): the directive hold,
+        level-triggered. Every active ticket linked to an epic with a
+        change episode, and every queued ticket whose dispatch fetch named
+        such an epic, is recorded as `DIRECTIVE_CHANGED` (a person code:
+        KNOWN after the first pass, and a pause a lost or edited hold file
+        dropped is made again). A person pause of that code ends when the
+        epic it is for (the pause's own epic, kept in the hold store) has
+        no change episode any more (a put-back, a tightening; a person's
+        confirm in slice 6b-C) and was fetched well in this process, or
+        when the ticket's run is done (`Recorder.directive_hold_view`,
+        review of 6b-B1: never because it has no link this pass); never
+        while the ledger is not read or not usable (P5). The recorder
+        plans one fetch per check interval of each epic that waits, so the
+        put-back is seen with no boundary (B1-M1). The recorder writes one
+        `directive-hold` note per epic and episode and sends the per-epic
+        notices. The pass's resume step then takes up what the pause put
+        off. A running worker is not stopped (D6)."""
+        holds, hm = self._control_holds, self._control_hold_mod
+        view_of = getattr(self._facts, 'directive_hold_view', None)
+        if view_of is None or hm is None:
+            return
+        # Slice 6b-C: a person's confirm of an epic's change episode ends
+        # the episode first (one `directive-effective` note), so this
+        # pass's view releases its children; a reject is told once and
+        # holds on.
+        decisions = getattr(self._facts, 'directive_decisions', None)
+        if decisions is not None:
+            decisions()
+        queued = {e['tid'] for e in _read_queue_entries(self._state_dir)}
+        with self._state_lock:
+            waiting = set(self._control_hold_redrive)
+            # Slice 6b-B2: a ticket with a deferred merge is in scope by its
+            # recorded link too (after its run it is not active): held, its
+            # deferred merge is busy and does not age.
+            waiting |= set(getattr(self, '_merge_deferred', {}) or {})
+        code = hm.DIRECTIVE_CHANGED
+        with self._facts_bracket_lock:
+            paused = {tid: holds.pause_ref(tid)
+                      for tid in holds.held_tids()
+                      if holds.pause_code(tid) == code}
+        ended = self._directive_paused_ended(
+            set(paused) - queued - waiting)
+        try:
+            view = view_of(queued, waiting, paused, ended)
+        except TypeError:   # a recorder without `ended`
+            view = view_of(queued, waiting, paused)
+        if not view:
+            return
+        held, released = {}, []
+        with self._facts_bracket_lock:
+            for tid in sorted(view['links']):
+                epic = view['links'][tid]
+                found = view['pending'].get(epic)
+                if found is None:
+                    continue
+                # The episode reads `unrecorded` until the note that opened
+                # it is appended; the pause's key then moves to the seq in
+                # place (`_person_pause`), with no release between: release
+                # goes by code, never by key.
+                holds.record(tid, code, hm.evidence_directive(
+                    epic, found['episode'], found['to']))
+                held.setdefault(epic, []).append(tid)
+            if view['release_ok']:
+                for tid in view.get('release', ()):
+                    if holds.pause_code(tid) != code:
+                        continue
+                    if holds.release(tid, code):
+                        # N4 (whole-PR review of #1014): a timed pause the
+                        # hold kept under it may still hold the ticket.
+                        released.append((tid, holds.pause_end(tid)
+                                         if holds.is_held(tid) else None))
+        self._facts.directive_held(held)
+        for tid, until in released:
+            if until is None:
+                print(f"fleetd[{os.getpid()}]: {tid} — directive hold "
+                      f"ended; the ticket resumes at its stored position")
+            else:
+                when = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(until))
+                print(f"fleetd[{os.getpid()}]: {tid} — directive hold "
+                      f"ended; the ticket stays paused by its timed pause "
+                      f"until {when}, then resumes at its stored position")
+            self._control_hold_told.discard(tid)
+
+    def _directive_paused_ended(self, tids):
+        """Of the `DIRECTIVE_CHANGED`-paused tickets `tids` (neither queued
+        nor waiting), those that are stopped (a stop pin) or cancelled
+        (manifest stage `Canceled`, `/ticket-cancel`): review of 6b-B2,
+        B2-S3, such a ticket out of scope is released and a re-queue holds
+        it again at the dispatch wait. Never raises."""
+        if not tids:
+            return set()
+        try:
+            out = set(tids) & set(_collect_stop_pinned_tids(self._state_dir))
+        except Exception:  # noqa: BLE001 - not known: none
+            out = set()
+        if _gate_hold_mod is None:
+            return out
+        # One manifest read (a helper process) per ticket per
+        # DIRECTIVE_ENDED_CHECK_SECS, at most DIRECTIVE_ENDED_READS_MAX in
+        # all per DIRECTIVE_ENDED_CHECK_SECS, and none for a ticket with a
+        # worker.
+        seen = getattr(self, '_directive_ended_seen', None)
+        if seen is None:
+            seen = self._directive_ended_seen = {}
+        now = time.time()
+        children = getattr(self, '_children', {}) or {}
+        for tid in list(seen):
+            if tid not in tids:
+                del seen[tid]
+        # Review of 6b-C (nit): at most DIRECTIVE_ENDED_READS_MAX reads per
+        # DIRECTIVE_ENDED_CHECK_SECS, never-read tickets first, then the
+        # longest unread.
+        reads = [at for at in (getattr(self, '_directive_ended_reads', None)
+                               or []) if now - at < DIRECTIVE_ENDED_CHECK_SECS]
+        self._directive_ended_reads = reads
+        order = sorted(set(tids) - out, key=lambda t: (
+            seen[t][0] if t in seen else float('-inf'), t))
+        for tid in order:
+            if children.get(tid) is not None:
+                continue
+            at, cancelled = seen.get(tid, (None, False))
+            if (at is None or now - at >= DIRECTIVE_ENDED_CHECK_SECS) and (
+                    len(reads) < DIRECTIVE_ENDED_READS_MAX):
+                reads.append(now)
+                try:
+                    manifest = _gate_hold_mod._read_ticket_manifest(
+                        tid, repos_root=self._record_repos_root({}))
+                except Exception:  # noqa: BLE001 - not known: not ended
+                    manifest = None
+                cancelled = isinstance(manifest, dict) and manifest.get(
+                    'stage') == 'Canceled'
+                seen[tid] = (now, cancelled)
+            if cancelled:
+                out.add(tid)
+        return out
+
+    def _directive_dispatch_wait_locked(self, tid):
+        """Slice 6b-B1 (plan-6b P1): True when a queued ticket must not be
+        dispatched yet. Its first directive fetch of this process has not
+        returned (the entry waits one fetch; a deferral, not a hold), or it
+        named an epic with a change episode: the ticket is held as
+        `DIRECTIVE_CHANGED` now, and the level-triggered step keeps it
+        held. Any other answer (no parent, absent, failed, malformed)
+        dispatches. Flag off, or no control hold: False at once."""
+        holds, hm = self._control_holds, self._control_hold_mod
+        if self._facts is None or holds is None or hm is None:
+            return False
+        precheck = getattr(self._facts, 'directive_precheck', None)
+        if precheck is None:
+            return False
+        try:
+            ready, epic = precheck(tid)
+            if not ready:
+                print(f"fleetd[{os.getpid()}]: deferring {tid} — waits for "
+                      f"its first directive fetch")
+                return True
+            found = self._facts.directive_pending_of(epic) if epic else None
+            if found is None:
+                return False
+            with self._facts_bracket_lock:
+                holds.record(tid, hm.DIRECTIVE_CHANGED,
+                             hm.evidence_directive(epic, *found))
+            self._control_hold_say_once_locked(tid, hm.DIRECTIVE_CHANGED)
+            return True
+        except Exception as exc:  # noqa: BLE001 - never blocks the queue
+            print(f"fleetd[{os.getpid()}]: {tid}: directive check before "
+                  f"the dispatch failed: {type(exc).__name__}: {exc}",
+                  file=sys.stderr)
+            return False
 
     CONTROL_HOLD_RESUME_TRIES = 3
 
@@ -6643,6 +6860,47 @@ class Supervisor:
         block['brackets'] = brackets
         return block
 
+    def _directive_health(self, holds):
+        """`GET /health` `control_facts.directive` (slice 6b-B2):
+        `Recorder.directive_health` with the number of tickets under a
+        `DIRECTIVE_CHANGED` person pause. None when the recorder has no
+        such call."""
+        ask = getattr(self._facts, 'directive_health', None)
+        if ask is None:
+            return None
+        code = getattr(self._control_hold_mod, 'DIRECTIVE_CHANGED', None)
+        held = sum(1 for h in (holds or {}).get('held') or ()
+                   if code is not None and h.get('code') == code)
+        return ask(held)
+
+    def _control_hold_status_row(self, held):
+        """One row of the dashboard's status file: the ticket, its code
+        and seconds left; for a `DIRECTIVE_CHANGED` pause also the epic the
+        pause is for (the hold store's `pause_ref`, review of 6b-B2,
+        B2-S4: a ticket held at the dispatch wait has no link), else the
+        epic its recorded link names (a checked id, '' when none is
+        known)."""
+        row = {'tid': held['tid'], 'code': held['code'],
+               'remaining_secs': held['remaining_secs']}
+        code = getattr(self._control_hold_mod, 'DIRECTIVE_CHANGED', None)
+        if code is not None and held['code'] == code:
+            epic = ''
+            holds = self._control_holds
+            try:
+                if holds is not None:
+                    with self._facts_bracket_lock:
+                        epic = holds.pause_ref(held['tid'])
+            except Exception:  # noqa: BLE001 - not known
+                epic = ''
+            if not _directive_epic_ok(epic):
+                ask = getattr(self._facts, 'directive_epic_of', None)
+                try:
+                    epic = ask(held['tid']) if ask is not None else ''
+                except Exception:  # noqa: BLE001 - not known
+                    epic = ''
+            row['epic'] = epic if _directive_epic_ok(epic) else ''
+        return row
+
     def control_facts_notices(self):
         """Post the recorder's ticket notices (a rule mismatch). Called
         once per cycle from the main loop, outside the supervisor lock:
@@ -6673,14 +6931,17 @@ class Supervisor:
             holds = self._control_hold_health()
             if holds is not None:
                 block['holds'] = holds
+            directive = self._directive_health(holds)
+            if directive is not None:
+                block['directive'] = directive
             self._health_state['control_facts'] = block
             status = {'pid': os.getpid(), **health}
             if holds is not None:
                 # The dashboard's line (`fleet_control_hold_line`): ticket
-                # ids, codes and seconds only.
+                # ids, codes and seconds only, and for a directive hold the
+                # epic a person confirms (slice 6b-B2).
                 status['control_holds'] = [
-                    {'tid': h['tid'], 'code': h['code'],
-                     'remaining_secs': h['remaining_secs']}
+                    self._control_hold_status_row(h)
                     for h in holds['held'][:CONTROL_HOLD_STATUS_MAX]]
                 status['control_holds_total'] = len(holds['held'])
             # Written only when it changed (review of #1004: the hold pass
@@ -8092,6 +8353,12 @@ class Supervisor:
                 )
                 continue
 
+            # Slice 6b-B1 (flag on only): a ticket waits for its first
+            # directive fetch, and one whose epic has a change waiting for
+            # a person is held (`DIRECTIVE_CHANGED`).
+            if self._directive_dispatch_wait_locked(tid):
+                continue
+
             reason = entry.get('reason', 'dispatched')
 
             # Phase-level dispatch (task 10.1.8, design.md D22): this
@@ -9359,13 +9626,15 @@ class Supervisor:
 
     @staticmethod
     def _merge_deferred_skip(result):
-        """Whether an `auto_merge` result is a PR_UNVERIFIED skip: the
-        pull request is not in fleetd's verified set yet, or fleetd's facts
-        are not read yet. A deferral, never a person's merge."""
-        unverified = getattr(_orchestration_mod, 'PR_UNVERIFIED',
-                             'PR_UNVERIFIED')
+        """Whether an `auto_merge` result is a deferral skip: PR_UNVERIFIED
+        (the pull request is not in fleetd's verified set yet, or fleetd's
+        facts are not read yet) or DIRECTIVE_CHANGED (slice 6b-B2: the
+        epic's directive change waits for a person). A deferral, never a
+        person's merge, and never the give-up of `_merge_deferred_settled`."""
+        detail = str(result.detail or '')
         return (result.status == _orchestration_mod.SKIPPED
-                and str(result.detail or '').startswith(unverified + ':'))
+                and any(detail.startswith(code + ':')
+                        for code in _merge_defer_codes()))
 
     def _merge_deferred_note(self, tid, record, results):
         """Keep or end a ticket's deferred merge after an `auto_merge`
@@ -9398,10 +9667,15 @@ class Supervisor:
             noted_first = self._merge_deferred_noted_first(
                 tid, record.get('generation'))
         if old is None and noted_first is None:
+            directive = str(merges[-1].detail or '').startswith(
+                'DIRECTIVE_CHANGED:')
             _orchestration_mod._append(
                 record.get('log_file', ''),
-                '|' + MERGE_DEFER_DEFERRED_LINE + 'the pull request is not '
-                'verified by fleetd yet; fleetd tries the merge again',
+                '|' + MERGE_DEFER_DEFERRED_LINE + (
+                    "the epic's Branch Directive change waits for a person"
+                    if directive else
+                    'the pull request is not verified by fleetd yet')
+                + '; fleetd tries the merge again',
                 note=_control_lines.MERGE_ATTEMPT, tid=tid,
                 **self._merge_deferred_gen(record.get('generation')))
         self._merge_deferred[tid] = {
@@ -9578,6 +9852,16 @@ class Supervisor:
             return 'the ticket has a queue entry'
         return ''
 
+    def _merge_deferred_person_held_locked(self, tid):
+        """The code of the ticket's person pause (`PERSON_CODES`, slice
+        6b: DIRECTIVE_CHANGED), '' when it has none (state lock held)."""
+        hm = getattr(self, '_control_hold_mod', None)
+        code = self._control_held_locked(tid)
+        if code and hm is not None and code in getattr(
+                hm, 'PERSON_CODES', ()):
+            return code
+        return ''
+
     def _merge_deferred_stale(self, tid, entry):
         """Why a deferred merge must never run, or '': its generation is
         fenced (the ticket was restarted or killed), the ticket is stopped,
@@ -9676,9 +9960,36 @@ class Supervisor:
             print(f"fleetd[{os.getpid()}]: {tid} deferred merge dropped "
                   f"({stale})", file=sys.stderr)
             return False
-        age = now - entry['first']
         with self._state_lock:
             busy = self._merge_deferred_busy_locked(tid)
+            person = self._merge_deferred_person_held_locked(tid)
+        if person:
+            # Slice 6b-B2: a person pause (DIRECTIVE_CHANGED) has no timer
+            # and its own reminders; the deferral neither ages nor gives up
+            # under it. When it ends the wait starts again.
+            entry['person_held'] = person
+            return False
+        if entry.pop('person_held', None):
+            entry['first'] = now
+        age = now - entry['first']
+        if age >= MERGE_DEFER_MAX_AGE_S:
+            # Review of 6b-B2 (B2-M1, B2-S5): a deferral is never given up
+            # while the merge skip still finds the epic's directive change
+            # pending (the hold store did not start, so no pause stops the
+            # age): it keeps deferring and a person is told the confirm
+            # step once per episode, never a merge step. A directive
+            # deferral whose change is settled now (a release fleetd did
+            # not see, a restart after the release) starts its wait again
+            # and the merge is tried now.
+            pending = self._merge_directive_pending(tid)
+            if pending is not None:
+                entry['first'] = now
+                entry['delay'] = min(entry['delay'] * 2, MERGE_DEFER_MAX_S)
+                entry['next'] = now + entry['delay']
+                return self._merge_directive_tell(tid, entry, pending)
+            if self._merge_deferred_last_code(entry) == 'DIRECTIVE_CHANGED':
+                entry['first'] = now
+                age = 0
         if age < MERGE_DEFER_CEILING_S:
             if busy and busy != self.MERGE_DEFER_WORKER_BUSY:
                 return False
@@ -9697,9 +10008,7 @@ class Supervisor:
             print(f"fleetd[{os.getpid()}]: {tid} deferred merge given up "
                   f"after {hours}h (pull request never verified)",
                   file=sys.stderr)
-            last = entry.get('last') or ''
-            last_code = (_merge_answer_code(_orchestration_mod.SKIPPED, last)
-                         if last else '')
+            last_code = self._merge_deferred_last_code(entry)
             self._merge_give_up_and_tell(
                 tid, entry, f'{why}; not auto-merging',
                 lambda pr: f'the pull request{pr} was never verified by '
@@ -9736,6 +10045,68 @@ class Supervisor:
                             f'auto-merging',
                 lambda pr: f'fleetd did not merge the pull request{pr} '
                            f'after waiting to verify it ({code}).', code)
+        return True
+
+    @staticmethod
+    def _merge_deferred_last_code(entry):
+        """The code of the entry's last deferral answer, '' for none."""
+        last = entry.get('last') or ''
+        return (_merge_answer_code(_orchestration_mod.SKIPPED, last)
+                if last else '')
+
+    def _merge_directive_pending(self, tid):
+        """`(epic, episode, to_sha)` when the merge skip still finds the
+        ticket's epic change pending (`Recorder.directive_merge_pending`,
+        the call `orchestration.directive_merge_skip` asks), else None.
+        Never raises."""
+        ask = getattr(self._facts, 'directive_merge_pending', None)
+        if ask is None:
+            return None
+        try:
+            found = ask(tid)
+        except Exception:  # noqa: BLE001 - not known: the merge decides
+            return None
+        if not found or not _directive_epic_ok(found[0]):
+            return None
+        return found
+
+    def _merge_directive_tell(self, tid, entry, pending):
+        """The one notice of a deferred merge whose epic change still
+        waits after MERGE_DEFER_MAX_AGE_S (B2-M1): it names the confirm
+        command, never a merge step. Once per (epic, episode) per entry.
+        True when it was sent."""
+        epic, episode = pending[0], pending[1]
+        key = f'{epic}:{episode}'
+        if entry.get('directive_told') == key:
+            return False
+        # Review of 6b-C (nit): one notice per (epic, episode) for all the
+        # epic's deferred children, not one per ticket (an epic of 20
+        # deferred children sent 20, past the per-epic notice budget).
+        told = getattr(self, '_merge_directive_told', None)
+        if told is None:
+            told = self._merge_directive_told = set()
+        if key in told:
+            entry['directive_told'] = key
+            return False
+        hours = int(MERGE_DEFER_MAX_AGE_S // 3600)
+        print(f"fleetd[{os.getpid()}]: {tid} deferred merge still waits "
+              f"after {hours}h: epic {epic}'s directive change (episode "
+              f"{episode}) is not settled", file=sys.stderr)
+        if not self._notify_control(
+                tid, f"{tid}: DIRECTIVE_CHANGED: fleetd has kept the "
+                     f"merge of this ticket's pull request waiting for "
+                     f"{hours}h, because epic {epic}'s Branch Directive "
+                     f"change (episode {episode}) waits for a person. A "
+                     f"person confirms or rejects it in their own terminal: "
+                     f"bash <fleet-controller>/bin/fleet-directive-confirm.sh"
+                     f" {epic}. Or put the directive back in the tracker. "
+                     f"fleetd keeps the merge and tries it again once the "
+                     f"change is settled."):
+            return False
+        entry['directive_told'] = key
+        if len(told) >= MERGE_DIRECTIVE_TOLD_LIMIT:
+            told.clear()
+        told.add(key)
         return True
 
     # What `_merge_deferred_busy_locked` answers for a running worker: the
@@ -10171,6 +10542,7 @@ class Supervisor:
         first = _merge_defer_run_first(notes, generation)
         if first is None:
             return None
+        last = _merge_defer_run_last(notes, generation)
         log_file = str(_pipeline_log_path(self._state_dir, tid))
         env_file = ''
         try:
@@ -10181,7 +10553,7 @@ class Supervisor:
         return {'log_file': log_file, 'hb_log_file': '',
                 'env_file': env_file, 'generation': generation,
                 'first': float(first), 'delay': MERGE_DEFER_FIRST_S,
-                'next': 0.0}
+                'next': 0.0, **({'last': last} if last else {})}
 
     def _run_post_dispatch_locked(self, tid, record, table, stage):
         """Run the open record's remaining items of `stage` that may run

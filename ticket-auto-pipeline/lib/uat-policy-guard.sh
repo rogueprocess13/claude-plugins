@@ -12,7 +12,8 @@
 # UAT decision site).
 #
 # Policy: $UAT_POLICY when set, else resolve_uat_policy (branch-resolve.sh,
-# manifest-only, never fails), else per-ticket.
+# manifest-only, never fails), else per-ticket. With control facts on,
+# fleetd's verified directive applies (branch_cf_uat_policy).
 #
 # Exit codes:
 #   0  proceed — local verification (policy never consulted), or a UAT run
@@ -49,6 +50,12 @@ uat_policy_guard() {
     policy=$(resolve_uat_policy "$tid" 2>/dev/null)
   fi
   policy="${policy:-per-ticket}"
+  # Control facts (control-recorded-facts 6b-D): fleetd's verified directive
+  # applies to $UAT_POLICY too. Off or not verified: unchanged.
+  if declare -f branch_cf_uat_policy >/dev/null 2>&1; then
+    # branch_cf_uat_policy always returns 0 and prints a policy.
+    policy=$(branch_cf_uat_policy "$tid" "$policy" 2>/dev/null)
+  fi
 
   [ "$policy" = "epic" ] || return 0
   echo "ticket-verify: refusing --env uat for ${tid} — its epic declares 'UAT Policy: epic'." >&2

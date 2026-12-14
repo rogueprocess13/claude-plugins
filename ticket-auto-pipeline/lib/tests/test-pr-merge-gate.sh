@@ -93,7 +93,7 @@ _pmg() {
   _rc=0
   # Complexity defaults to simple (#903); _COMPLEXITY= / _REPOS_ROOT override.
   # The cwd is the temp workspace, so no stray ticket dir is ever found.
-  _out=$(cd "$_ws" && PATH="$_ws/bin:$PATH" AUTONOMY="${_AUTONOMY-auto}" MERGE_POLICY="" \
+  _out=$(cd "$_ws" && PATH="$_ws/bin:$PATH" AUTONOMY="${_AUTONOMY-auto}" MERGE_POLICY="${_BP_MERGE_POLICY-}" \
     COMPLEXITY="${_COMPLEXITY-simple}" REPOS_ROOT="${_REPOS_ROOT-}" TICKET_DIR="" \
     bash "$PMG" --log-file "$_ws/log" --repo acme/app --pr 12 --base main --head feat \
     --worktree "$_ws/wt" "$@" TEST-7 2>/dev/null) || _rc=$?
@@ -520,7 +520,7 @@ _both_paths() {
   : >"$_ws/env.sh"
   local am_score="$score"
   [ "$score" != none ] || am_score=""
-  (cd "$_ws" && PATH="$_ws/bin:$PATH" AUTONOMY="" MERGE_POLICY="" INTEGRATION_BRANCH="" \
+  (cd "$_ws" && PATH="$_ws/bin:$PATH" AUTONOMY="" MERGE_POLICY="${_BP_MERGE_POLICY-}" INTEGRATION_BRANCH="" \
     REPOS_ROOT="$_ws/root" bash "$LIB_DIR/auto-merge.sh" --env-file "$_ws/env.sh" --autonomy "${_BP_AUTONOMY-auto}" \
     --complexity "$am_score" --dry-run TEST-7 "$log" >/dev/null 2>&1) || am_rc=$?
   if [ -n "${_BP_CASE:-}" ]; then
@@ -639,8 +639,13 @@ test_skill_step6b_calls_the_gate() {
 _MERGE_RULE_CONTROL="$SCRIPT_DIR/fixtures/merge-rule/table-control.tsv"
 _PR_CREATED='2026-10-01T00:00:00Z|META|pr-created|info|{"pr":12,"url":"https://github.com/acme/app/pull/12","repo":"acme/app"}'
 
-# _facts <mode> <class> <outcomes> <in|out|unavailable> — fleetd's facts
-# file for TEST-7 under $_ws/facts (`-` = no value).
+# _facts <mode> <class> <outcomes> <in|out|unavailable> [<directive state>
+# <control Merge Policy> [<confirmed>]] — fleetd's facts file for TEST-7
+# under $_ws/facts (`-` = no value; no directive state: no directive lines,
+# slice 6b-D; confirmed `-` = 0). The directive's epic is EPIC-1.
+#
+# _current_epic <same|other|-> — the epic manifest that lists TEST-7 under
+# $_ws/root (round R, R-S1): EPIC-1, EPIC-2, or none.
 _facts() {
   local prs="acme/app:99" state=ok
   [ "$4" != in ] || prs="acme/app:12,acme/app:99"
@@ -653,26 +658,49 @@ _facts() {
     echo "CONTROL_CLASS=${2#-}"
     echo "CONTROL_OUTCOMES=${3#-}"
     echo "CONTROL_PRS=$prs"
+    if [ -n "${5:-}" ] && [ "$5" != - ]; then
+      echo "CONTROL_DIRECTIVE_STATE=$5"
+      echo "CONTROL_MERGE_POLICY=${6#-}"
+      echo "CONTROL_UAT_POLICY="
+      echo "CONTROL_INTEGRATION_BRANCH="
+      echo "CONTROL_DIRECTIVE_CONFIRMED=$([ "${7:--}" = 1 ] && echo 1 || echo 0)"
+      echo "CONTROL_DIRECTIVE_EPIC=EPIC-1"
+    fi
   } >"$_ws/facts/TEST-7.facts"
 }
 
+_current_epic() {
+  local epic=""
+  case "${1:--}" in
+  same) epic=EPIC-1 ;;
+  other) epic=EPIC-2 ;;
+  esac
+  [ -n "$epic" ] || return 0
+  mkdir -p "$_ws/root/.ticket-auto/initiatives/$epic/epic"
+  printf '{"branch":"","merge_policy":"","uat_policy":"per-ticket","children":["TEST-7"]}\n' \
+    >"$_ws/root/.ticket-auto/initiatives/$epic/epic/manifest.json"
+}
+
 test_merge_rule_control_table_both_bash_paths() {
-  local ok=1 n=0 score req logmode outcome cmode cclass couts cprs want got exp
+  local ok=1 n=0 score req logmode outcome cmode cclass couts cprs want envmp dstate cmp conf cur got exp
   [ -f "$_MERGE_RULE_CONTROL" ] || return 1
-  while IFS=$'\t' read -r score req logmode outcome cmode cclass couts cprs want; do
+  while IFS=$'\t' read -r score req logmode outcome cmode cclass couts cprs want envmp dstate cmp conf cur; do
     case "$score" in "" | "#"*) continue ;; esac
     [ "$req" != - ] || req=""
     [ "$logmode" != - ] || logmode=""
     [ "$outcome" != - ] || outcome=""
+    # Slice 6b-D columns 10-13 and round R column 14 (may be left out).
+    [ "${envmp:--}" != - ] || envmp=""
     _setup
-    _facts "$cmode" "$cclass" "$couts" "$cprs"
-    got=$(FLEET_CONTROL_FACTS_DIR="$_ws/facts" _BP_AUTONOMY="$req" _BP_CASE="" \
+    _facts "$cmode" "$cclass" "$couts" "$cprs" "${dstate:--}" "${cmp:--}" "${conf:--}"
+    _current_epic "${cur:--}"
+    got=$(FLEET_CONTROL_FACTS_DIR="$_ws/facts" _BP_AUTONOMY="$req" _BP_CASE="" _BP_MERGE_POLICY="$envmp" \
       _both_paths "$score" "$logmode" "$outcome" "$_PR_CREATED")
     exp="3 3"
     [ "$want" != yes ] || exp="0 0"
     [ "$want" != 6b-only ] || exp="3 0"
     if [ "$got" != "$exp" ]; then
-      echo "  $score req=$req log=$logmode outcome=$outcome control=$cmode/$cclass/$couts/$cprs: want $want, got '$got'" >&2
+      echo "  $score req=$req log=$logmode outcome=$outcome control=$cmode/$cclass/$couts/$cprs env-merge=$envmp directive=${dstate:--}/${cmp:--}/confirmed=${conf:--}/epic=${cur:--}: want $want, got '$got'" >&2
       ok=0
     fi
     if [ "$cprs" = out ] && ! grep -q '|META|pr-auto-merge|skip|PR_UNVERIFIED: PR 12 ' "$_ws/am.log"; then

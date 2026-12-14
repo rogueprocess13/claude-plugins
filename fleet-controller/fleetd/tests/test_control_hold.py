@@ -306,13 +306,196 @@ class ModeRule(_Base):
 class PersonCode(_Base):
 
     def test_person_code_waits_for_release(self):
-        with mock.patch.object(ch, 'PERSON_CODES', ('DIRECTIVE_CHANGED',)):
-            self.holds.record(TID, 'DIRECTIVE_CHANGED', ('x',))
-            self.assertIsNone(self.holds.pause_end(TID))
-            self.clock = T0 + 10 * 3600
-            self.assertEqual(self.holds.run_pass()['released'], [])
-            self.assertTrue(self.holds.release(TID))
-            self.assertFalse(self.holds.is_held(TID))
+        self.holds.record(TID, 'DIRECTIVE_CHANGED', ('x',))
+        self.assertIsNone(self.holds.pause_end(TID))
+        self.clock = T0 + 10 * 3600
+        self.assertEqual(self.holds.run_pass()['released'], [])
+        self.assertTrue(self.holds.release(TID, ch.DIRECTIVE_CHANGED))
+        self.assertFalse(self.holds.is_held(TID))
+
+
+class Person(_Base):
+    """Slice 6b-A: `DIRECTIVE_CHANGED` is a person code (plan-6b 6b-A)."""
+
+    def ev(self, n=1, episode=10):
+        return ch.evidence_directive('E-1', episode, f'{n:064x}')
+
+    def test_directive_changed_is_a_person_code(self):
+        self.assertIn(ch.DIRECTIVE_CHANGED, ch.CODES)
+        self.assertIn(ch.DIRECTIVE_CHANGED, ch.PERSON_CODES)
+        self.assertEqual(ch.evidence_directive('E-1', 10, 'A' * 64),
+                         ('E-1', '10', 'a' * 64))
+
+    def test_person_codes_skip_the_budget(self):
+        # A timed code past the budget is COUNTED and does not pause; a
+        # person code is never counted, has no note and no notice of its
+        # own (the caller sends one per epic and episode), and pauses.
+        for n in range(ch.BUDGET + 3):
+            out = self.holds.record(f'WIL-{n}', ch.DIRECTIVE_CHANGED,
+                                    self.ev(n))
+            self.assertEqual(out['status'], ch.NEW)
+            self.assertTrue(out['paused'])
+            self.assertIsNone(out['note'])
+            self.assertIsNone(out['notice'])
+        for n in range(ch.BUDGET + 3):
+            out = self.holds.record(TID, ch.DIRECTIVE_CHANGED,
+                                    self.ev(n, episode=n))
+            self.assertEqual(out['status'], ch.NEW, n)
+            self.assertTrue(self.holds.is_held(TID))
+        self.assertEqual(self.holds._tickets[TID]['counted'], 0)
+        self.assertEqual(self.holds.run_pass()['summaries'], [])
+
+    def test_a_refused_person_key_still_pauses(self):
+        row = self.holds._tickets.setdefault(TID, ch._new_ticket())
+        row['keys'] += [f'{ch.DIRECTIVE_CHANGED}:{n:064x}'
+                        for n in range(ch.KEYS_MAX)]
+        out = self.holds.record(TID, ch.DIRECTIVE_CHANGED, self.ev(9999))
+        self.assertEqual(out['status'], ch.REFUSED)
+        self.assertTrue(out['paused'])
+        self.assertTrue(self.holds.is_held(TID))
+        self.assertEqual(self.holds.pause_code(TID), ch.DIRECTIVE_CHANGED)
+
+    def test_a_known_person_key_makes_a_lost_pause_again(self):
+        # Level-triggered: a pause a lost or edited file dropped comes back
+        # at the next record of the same key.
+        self.holds.record(TID, ch.DIRECTIVE_CHANGED, self.ev())
+        self.holds._tickets[TID]['pause'] = None
+        out = self.holds.record(TID, ch.DIRECTIVE_CHANGED, self.ev())
+        self.assertEqual(out['status'], ch.KNOWN)
+        self.assertTrue(out['paused'])
+        self.assertTrue(self.make().is_held(TID))
+
+    def test_a_timed_key_keeps_the_person_pause(self):
+        first = self.holds.record(TID, ch.DIRECTIVE_CHANGED, self.ev())
+        self.clock = T0 + 10
+        out = self.holds.record(TID, ch.MODE_LOOSENED, ('auto',))
+        self.assertEqual(out['status'], ch.NEW)
+        self.assertIsNotNone(out['notice'])
+        pause = self.holds._tickets[TID]['pause']
+        self.assertEqual((pause['code'], pause['key'], pause['person']),
+                         (ch.DIRECTIVE_CHANGED, first['key'], True))
+        self.assertIsNone(self.holds.pause_end(TID))
+        self.clock = T0 + 10 * 3600
+        self.assertEqual(self.holds.run_pass()['released'], [])
+        self.assertTrue(self.holds.release(TID, ch.DIRECTIVE_CHANGED))
+        self.assertFalse(self.holds.is_held(TID))
+
+    def test_a_person_key_during_a_timed_pause_takes_it_over(self):
+        self.holds.record(TID, ch.MODE_LOOSENED, ('auto',))
+        self.holds.record(TID, ch.DIRECTIVE_CHANGED, self.ev())
+        self.assertEqual(self.holds.pause_code(TID), ch.DIRECTIVE_CHANGED)
+        self.assertIsNone(self.holds.pause_end(TID))
+
+    def test_release_ends_only_a_person_pause_of_that_code(self):
+        self.holds.record(TID, ch.MODE_LOOSENED, ('auto',))
+        self.assertFalse(self.holds.release(TID, ch.MODE_LOOSENED))
+        self.assertFalse(self.holds.release(TID, ch.DIRECTIVE_CHANGED))
+        self.assertTrue(self.holds.is_held(TID))
+        self.assertFalse(self.holds.release('WIL-404', ch.DIRECTIVE_CHANGED))
+        self.holds.record('WIL-8', ch.DIRECTIVE_CHANGED, self.ev())
+        self.assertFalse(self.holds.release('WIL-8', 'OTHER_CODE'))
+        self.assertTrue(self.holds.release('WIL-8', ch.DIRECTIVE_CHANGED))
+        self.assertFalse(self.holds.release('WIL-8', ch.DIRECTIVE_CHANGED))
+
+    def test_a_person_pause_loads_as_a_person_pause(self):
+        self.holds.record(TID, ch.DIRECTIVE_CHANGED, self.ev())
+        again = self.make()
+        self.assertTrue(again.is_held(TID))
+        self.assertIsNone(again.pause_end(TID))
+        self.assertEqual(again.health()['held'][0]['person'], True)
+
+    # Review of 6b-B1.
+
+    def test_b1_s1_release_falls_back_to_an_absorbed_timed_pause(self):
+        # A timed pause the person pause took over still holds after the
+        # person's release while its end is to come, and only then.
+        self.holds.record(TID, ch.MODE_LOOSENED, ('auto',))
+        end = self.holds.pause_end(TID)
+        self.clock = T0 + 10
+        self.holds.record(TID, ch.DIRECTIVE_CHANGED, self.ev())
+        # Kept across a load too.
+        self.holds = self.make()
+        self.assertTrue(self.holds.release(TID, ch.DIRECTIVE_CHANGED))
+        self.assertTrue(self.holds.is_held(TID))
+        self.assertEqual(self.holds.pause_code(TID), ch.MODE_LOOSENED)
+        self.assertEqual(self.holds.pause_end(TID), end)
+        self.clock = end
+        self.assertEqual(self.holds.run_pass()['released'], [TID])
+        self.assertFalse(self.holds.is_held(TID))
+
+    def test_b1_s1_an_absorbed_pause_past_its_end_is_gone(self):
+        self.holds.record(TID, ch.MODE_LOOSENED, ('auto',))
+        self.holds.record(TID, ch.DIRECTIVE_CHANGED, self.ev())
+        self.clock = T0 + 10 * 3600
+        self.assertTrue(self.holds.release(TID, ch.DIRECTIVE_CHANGED))
+        self.assertFalse(self.holds.is_held(TID))
+
+    def test_b1_m2_a_person_pause_keeps_its_epic(self):
+        self.holds.record(TID, ch.DIRECTIVE_CHANGED, self.ev())
+        self.assertEqual(self.holds.pause_ref(TID), 'E-1')
+        self.assertEqual(self.make().pause_ref(TID), 'E-1')
+        self.holds.record(TID, ch.DIRECTIVE_CHANGED,
+                          ch.evidence_directive('E-2', 11, 'b' * 64))
+        self.assertEqual(self.make().pause_ref(TID), 'E-2')
+        self.holds.record('WIL-8', ch.MODE_LOOSENED, ('auto',))
+        self.assertEqual(self.holds.pause_ref('WIL-8'), '')
+        # Not a ticket's shape: kept as none.
+        self.holds.record('WIL-9', ch.DIRECTIVE_CHANGED, ('../x', '1', 'a'))
+        self.assertTrue(self.holds.is_held('WIL-9'))
+        self.assertEqual(self.holds.pause_ref('WIL-9'), '')
+
+    # Whole-PR review of #1014.
+
+    def test_pr_s3_a_timed_pause_during_a_person_pause_outlives_it(self):
+        # The reviewer's probe: a timed key arriving while a person pause
+        # holds the ticket is kept under it; the release falls back to it
+        # (across a load too) until its own end.
+        self.holds.record(TID, ch.DIRECTIVE_CHANGED, self.ev())
+        self.clock = T0 + 10
+        out = self.holds.record(TID, ch.MODE_LOOSENED, ('auto',))
+        self.assertTrue(out['paused'])
+        self.assertEqual(self.holds.pause_code(TID), ch.DIRECTIVE_CHANGED)
+        self.holds = self.make()
+        self.clock = T0 + 20
+        self.assertTrue(self.holds.release(TID, ch.DIRECTIVE_CHANGED))
+        self.assertTrue(self.holds.is_held(TID))
+        self.assertEqual(self.holds.pause_code(TID), ch.MODE_LOOSENED)
+        self.assertEqual(self.holds.pause_end(TID), T0 + 10 + 300)
+        self.clock = T0 + 310
+        self.assertEqual(self.holds.run_pass()['released'], [TID])
+        self.assertFalse(self.holds.is_held(TID))
+
+    def test_pr_s3_a_second_timed_key_restarts_the_kept_pause(self):
+        self.holds.record(TID, ch.DIRECTIVE_CHANGED, self.ev())
+        self.clock = T0 + 10
+        self.holds.record(TID, ch.MODE_LOOSENED, ('auto',))
+        self.clock = T0 + 200
+        self.holds.record(TID, ch.GATE_LINE_FORGED, self.gate(1))
+        self.assertTrue(self.holds.release(TID, ch.DIRECTIVE_CHANGED))
+        self.assertEqual(self.holds.pause_code(TID), ch.GATE_LINE_FORGED)
+        self.assertEqual(self.holds.pause_end(TID), T0 + 200 + 300)
+        # Its first start stays: PAUSE_BOUND counts from it.
+        self.assertEqual(self.holds._tickets[TID]['pause']['since'], T0 + 10)
+
+    def test_pr_s3_a_kept_pause_past_its_end_is_gone_at_release(self):
+        self.holds.record(TID, ch.DIRECTIVE_CHANGED, self.ev())
+        self.holds.record(TID, ch.MODE_LOOSENED, ('auto',))
+        self.clock = T0 + 301
+        self.assertTrue(self.holds.release(TID, ch.DIRECTIVE_CHANGED))
+        self.assertFalse(self.holds.is_held(TID))
+
+    def test_n2_the_ticket_id_rule_is_the_recorders(self):
+        from fleetd import facts
+        for tid in ('WIL-7', 'A.1', 'a_b-c.d', 'X' * 64, 'X' * 65, '.A',
+                    '-A', 'A-1\n', 'A 1', 'A/1', ''):
+            ok = (len(tid) <= ch.TID_MAX
+                  and bool(ch._TID_RE.match(tid)))
+            self.assertEqual(ok, bool(facts._TICKET.match(tid)), repr(tid))
+        self.assertTrue(self.holds.record('A.1', ch.DIRECTIVE_CHANGED,
+                                          self.ev())['paused'])
+        self.assertEqual(self.holds.record('A-1\n', ch.DIRECTIVE_CHANGED,
+                                           self.ev())['status'], ch.INVALID)
+        self.assertTrue(self.make().is_held('A.1'))
 
 
 class PersonFlagOnLoad(_Base):

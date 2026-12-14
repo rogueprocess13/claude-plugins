@@ -31,4 +31,8 @@
 # 0.211.1: slice 5 follow-up: fleetd's give-up notice sends a person to
 # merge-poll.sh --observe, whose safeguards (the own-write check, printing
 # only plain text) ship in this release.
-FLEET_CONTROL_FACTS	ticket-auto-pipeline	0.211.1
+# 0.212.0: slice 6b: branch-resolve.sh and control-facts.sh read the
+# directive (CONTROL_DIRECTIVE_CONFIRMED, CONTROL_DIRECTIVE_EPIC), and so do
+# pr-review-transition.sh and uat-policy-guard.sh; directive-fetch.sh prints
+# DIRECTIVE_BLOCK_SHA256 for the directive-malformed note.
+FLEET_CONTROL_FACTS	ticket-auto-pipeline	0.212.0

@@ -9,7 +9,8 @@
 # usable; foreign text is never printed; a link and an oversized file are
 # not read. The "Control hold" line (fleet_control_hold_line, slice 4c-C):
 # held tickets with their code and seconds left, at most five, the same
-# file checks.
+# file checks; a DIRECTIVE_CHANGED person pause names its epic and the
+# confirm command, and says to repair a faulted ledger first (slice 6b-B2).
 #
 # Run: bash fleet-controller/lib/tests/test-fleet-dashboard-control-facts.sh
 
@@ -133,6 +134,38 @@ printf '{"pid": %s, "control_holds": [{"tid": "TST-1", "code": "PR_UNKNOWN", "re
 ln -s "$TMP/real.json" "$F"
 expect "hold: a link: nothing" "" "$(hold)"
 rm -f "$F"
+
+# ── the directive hold (slice 6b-B2): a person pause ──
+printf '{"pid": %s, "state": "ok", "control_holds": [{"tid": "TST-1", "code": "DIRECTIVE_CHANGED", "remaining_secs": null, "epic": "EP-4"}], "control_holds_total": 1}\n' "$$" >"$F"
+out=$(hold)
+case "$out" in
+"1 ticket(s) paused by a control hold: TST-1 (DIRECTIVE_CHANGED, waits for a person: fleet-directive-confirm.sh EP-4). Their epic's Branch Directive changed to a looser one: a person confirms it"*"fleetd merges nothing for them"*) pass "directive: waits for a person, names the epic and the command" ;;
+*) fail "directive: waits for a person, names the epic and the command" "$out" ;;
+esac
+
+printf '{"pid": %s, "state": "fault", "control_holds": [{"tid": "TST-1", "code": "DIRECTIVE_CHANGED", "remaining_secs": null, "epic": "EP-4"}], "control_holds_total": 1}\n' "$$" >"$F"
+out=$(hold)
+case "$out" in
+"1 ticket(s) paused by a control hold: TST-1 (DIRECTIVE_CHANGED, ledger fault: repair it, then confirm: fleet-directive-confirm.sh EP-4)."*) pass "directive: a ledger fault says repair it first" ;;
+*) fail "directive: a ledger fault says repair it first" "$out" ;;
+esac
+
+printf '{"pid": %s, "state": "ok", "control_holds": [{"tid": "TST-1", "code": "DIRECTIVE_CHANGED", "remaining_secs": null, "epic": "EP-4; rm -rf /"}, {"tid": "TST-2", "code": "PR_UNKNOWN", "remaining_secs": 30}], "control_holds_total": 2}\n' "$$" >"$F"
+out=$(hold)
+case "$out" in
+*"rm -rf"*) fail "directive: a foreign epic is not printed" "$out" ;;
+"2 ticket(s) paused by a control hold: TST-1 (DIRECTIVE_CHANGED, waits for a person: fleet-directive-confirm.sh <epic>), TST-2 (PR_UNKNOWN, 30s left). A worker's lines contradict fleetd's control facts, or an epic's Branch Directive changed"*) pass "directive: a foreign epic is not printed; mixed codes" ;;
+*) fail "directive: a foreign epic is not printed; mixed codes" "$out" ;;
+esac
+
+printf '{"pid": 999999999, "state": "ok", "control_holds": [{"tid": "TST-1", "code": "DIRECTIVE_CHANGED", "remaining_secs": null, "epic": "EP-4"}]}\n' >"$F"
+expect "directive: a fleetd that no longer runs: nothing" "" "$(hold)"
+
+# Flag off: fleetd writes no status file, and nothing else is read.
+rm -f "$F"
+printf '{"pid": %s, "control_holds": [{"tid": "TST-1", "code": "DIRECTIVE_CHANGED", "epic": "EP-4"}]}\n' "$$" >"$TMP/ws/control-holds.json"
+expect "directive: flag off (no status file): nothing, the hold file is not read" "" "$(hold)"
+rm -f "$TMP/ws/control-holds.json"
 
 echo ""
 echo "Results: ${PASS} passed, ${FAIL} failed"
