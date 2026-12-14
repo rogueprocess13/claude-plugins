@@ -659,6 +659,15 @@ For the `fetch` schemes the display is the canonical JSON of the facts.
   else `TERMINAL_DECISION=recorded` and `CONTENT_ID=…` (exit
   0) or `TERMINAL_DECISION=failed` and `CODE=…` (exit 1). Not a
   protection: a process that opens its own pseudo-terminal passes.
+  Since 0.115.0 (control-recorded-facts slice 6b) also `terminal_decision.py
+  directive-change --epic E [--reject] [--root DIR | --repos-root DIR]`,
+  which `bin/fleet-directive-confirm.sh` runs: a person's `confirm` or
+  `reject` of an epic's directive change episode, type `directive-change`,
+  content `directive-v1`, `ext` `episode`, `to`, `from`. Unlike
+  `plan-approval` it is never silent: no ledger is exit 1
+  `CODE=NO_LEDGER`; 3 nothing to confirm. See
+  `docs/control-recorded-facts.md`, "The directive hold and the confirm
+  (slice 6b)".
 
 Pure functions over a `Ledger`. Each returns an `Outcome`: `ok` (the
 call has its record), `code`, `detail`, `record`, `duplicate` (nothing
@@ -917,8 +926,10 @@ Kept here so that no phase loses them.
   file name that is not in Unicode NFC form is flagged, and the card
   hashes the stored copy again when it is drawn.
 
-**Phases 13 and 14:** the fetch functions for `merge-v1`, `epic-v1` and
-`directive-v1`; the `revoke` writer.
+**Phases 13 and 14:** the fetch functions for `merge-v1` and `epic-v1`;
+the `revoke` writer. (`directive-v1` got its control-side fetch in
+control-recorded-facts slice 6b: it returns the pending record from the
+ledger.)
 
 ## The plan's Phase 8 criteria and tests
 

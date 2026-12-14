@@ -15,6 +15,7 @@ with each slice of the change.
 | 4b | 0.112.0 (pipeline 0.209.0) | question keys are released only by a person's act; a person's rejection resets the class; a policy approval follows the plan. |
 | 4c | 0.113.0 (pipeline 0.210.0) | contradictions (looser worker-written text) give a note, a notice and a short pause that ends by itself; watched brackets with a hash check. |
 | 6a | 0.114.0 (pipeline 0.211.0) | the directive as a fact: fleetd fetches each child's parent epic and its Branch Directive and records it per epic. Nothing decides from it yet (slice 6b). |
+| 6b | 0.115.0 (pipeline 0.212.0) | the directive decides: a looser change of an epic's Branch Directive holds the epic's children until a person confirms it (`bin/fleet-directive-confirm.sh`) or puts it back; a tighter one takes effect at once; the merge rule and `branch-resolve.sh` read the directive fleetd holds. |
 
 **It is not a security boundary.** fleetd and its workers run as one Linux
 user. A worker can write the ledger, the pending file and the facts files.
@@ -39,6 +40,7 @@ question is still the worker's claim (trust on first use).
 - [Questions, the class reset and the approval's plan (slice 4b)](#questions-the-class-reset-and-the-approvals-plan-slice-4b)
 - [The control hold and contradictions (slice 4c)](#the-control-hold-and-contradictions-slice-4c)
 - [The directive as a fact (slice 6a)](#the-directive-as-a-fact-slice-6a)
+- [The directive hold and the confirm (slice 6b)](#the-directive-hold-and-the-confirm-slice-6b)
 - [approve.sh and the switch file](#approvesh-and-the-switch-file)
 - [With the setting off](#with-the-setting-off)
 - [Known limits of slice 2](#known-limits-of-slice-2)
@@ -49,6 +51,7 @@ question is still the worker's claim (trust on first use).
 - [Known limits of slice 4b](#known-limits-of-slice-4b)
 - [Known limits of slice 4c](#known-limits-of-slice-4c)
 - [Known limits of slice 6a](#known-limits-of-slice-6a)
+- [Known limits of slice 6b](#known-limits-of-slice-6b)
 
 ## The setting
 
@@ -220,11 +223,14 @@ this order: `CONTROL_FACTS_V` (`1`), `CONTROL_FACTS_STATE` (`ok`,
 `CONTROL_CLASS`, `CONTROL_OPEN_UNRELEASED`, `CONTROL_POSITION`,
 `CONTROL_WORKER_RUNNING`, `CONTROL_APPROVAL` (`policy`, `human`,
 `human-observed` or `none`), `CONTROL_APPROVAL_CONTENT_ID`, `CONTROL_OUTCOMES` (comma-separated labels), `CONTROL_PRS` (comma-separated `owner/repo:number`; verified pairs only since slice 4a),
-`CONTROL_DIRECTIVE_STATE` (`none`, `unverified`; `verified` from slice
-6b), `CONTROL_MERGE_POLICY`, `CONTROL_UAT_POLICY`,
-`CONTROL_INTEGRATION_BRANCH` (the epic's recorded directive since slice 6a;
-no script reads them yet), `CONTROL_DIRECTIVE_CONFIRMED` (`1` when a
-person's confirm made the epic's effective record, else `0`; slice 6b).
+`CONTROL_DIRECTIVE_STATE` (`none`, `unverified`, `verified`),
+`CONTROL_MERGE_POLICY`, `CONTROL_UAT_POLICY`,
+`CONTROL_INTEGRATION_BRANCH` (the epic's directive as fleetd holds it;
+since slice 6b `branch-resolve.sh` reads them, only when `verified`),
+`CONTROL_DIRECTIVE_CONFIRMED` (`1` when a person's confirm made the epic's
+effective record and it counts for this ticket, else `0`; slice 6b) and
+`CONTROL_DIRECTIVE_EPIC` (the epic the values are of, written only with
+`verified`; slice 6b).
 
 fleetd writes it before the first preamble, after each change, and for every
 active ticket at start, and removes it at the terminal it records and when
@@ -248,7 +254,10 @@ slice 4a `pr_reads`, `pr_unverified`, `pr_unknown`, `pr_branch_changed`,
 `pr_reads_deferred`, `pr_seen_over` and `branch_changed_over` (below), and
 since slice 6a `directive_fetches`, `directive_failed`, `directive_malformed`,
 `directive_no_parent`, `directive_changed`, `directive_parent_changed`,
-`directive_epics`, `directive_epics_over` and `directive_fetches_dropped`. fleetd also
+`directive_epics`, `directive_epics_over` and `directive_fetches_dropped`,
+and since slice 6b the directive counters and the block
+`control_facts.directive` of "The directive hold and the confirm (slice
+6b)". fleetd also
 writes `<control root>/control-facts-status.json` (state-file kind
 `facts-status`), which the dashboard and report read only while its pid is
 the pid in fleetd's pidfile, and show as one "Control facts" line of numbers
@@ -1478,7 +1487,9 @@ Directive` block with `branch-directive-check.sh`, and prints eight
 `malformed`, `failed`), `DIRECTIVE_EPIC`, and the fields `DIRECTIVE_BRANCH`,
 `DIRECTIVE_MERGE_POLICY`, `DIRECTIVE_UAT_POLICY` (an absent `UAT Policy` is
 printed as `per-ticket`), `DIRECTIVE_BASE`, `DIRECTIVE_SYNC_POLICY`,
-`DIRECTIVE_SCHEMA_VERSION`. fleetd reads them with its own parser
+`DIRECTIVE_SCHEMA_VERSION` (since slice 6b a ninth line,
+`DIRECTIVE_BLOCK_SHA256`, the sha256 of a malformed block). fleetd reads
+them with its own parser
 (`facts.parse_directive`): only these names, one printable word each, each
 field checked again against the directive's own rules. Nothing is sourced
 or evaluated. Output that does not read cleanly is `failed`; a field that
@@ -1546,7 +1557,9 @@ start fetches.
   `Branch`) from that record;
 - `unverified` with empty values when the child's epic has a recorded
   directive but no effective record (a slice 6a first sight, which was
-  not compared with the epic manifest, or an epic past the memory limit);
+  not compared with the epic manifest, or an epic past the memory limit),
+  or when slice 6b's first-sight compare could not read the epic manifest
+  and no person confirmed a change since;
 - `unverified` with empty values when the first fetch failed or was
   malformed and nothing is recorded (F6: no hold; the child goes on with
   today's values, and a malformed block gate-stops as today with
@@ -1554,9 +1567,424 @@ start fetches.
 - `none` otherwise (no fetch yet, no parent, or a parent with no
   directive).
 
-No script reads these four names to decide yet: `branch-resolve.sh` reads
-them from slice 6b on, and then only when `verified`. A fetch whose answer
+Since slice 6b `branch-resolve.sh` and fleetd's merge read these values,
+only when `verified` (see "The directive hold and the confirm (slice
+6b)"). A fetch whose answer
 changes none of the four values does not rewrite the file.
+
+## The directive hold and the confirm (slice 6b)
+
+fleet-controller 0.115.0 with ticket-auto-pipeline 0.212.0, setting on
+only (tasks 6.2 to 6.4; design D8 and D9, revision 13). In slice 6b the
+directive decides. A change that loosens an epic's Branch Directive holds
+the epic's children until a person confirms it or the directive is put
+back in the tracker. A change that tightens it takes effect at once. The
+merge rule and `branch-resolve.sh` read the directive that fleetd holds.
+
+**The effective record.** For each epic fleetd keeps an *effective*
+record: the directive the epic's children run with. The facts file says
+`CONTROL_DIRECTIVE_STATE=verified` when the ticket's epic has one. That
+does not mean a person saw it: `CONTROL_DIRECTIVE_CONFIRMED=1` says that.
+fleetd compares each good fetch with the effective record
+(`facts.directive_change_kind`):
+
+| Field | From | To | Kind |
+|---|---|---|---|
+| Merge Policy | empty (no directive) | `manual` or `on-all-children-done` | tighten |
+| Merge Policy | `on-all-children-done` | `manual` | tighten |
+| Merge Policy | `manual` | `on-all-children-done` | loosen |
+| Merge Policy | any | empty | loosen |
+| UAT Policy | `epic` | `per-ticket` | tighten |
+| UAT Policy | `per-ticket` | `epic` | loosen |
+| Branch | any | any other, empty included | loosen |
+
+- An absent field equals its default: an absent `UAT Policy` is
+  `per-ticket`. A value fleetd does not know, or a record of a bad shape,
+  counts as a loosening.
+- A change with one loosening field is a loosening. A directive added to
+  an epic after its children were seen (Branch from empty to a value) is a
+  loosening, so it holds them. The hold notice says so.
+- `same` means the three hashed fields are equal. `Base`, `Sync Policy` and
+  `Schema-Version` are not compared.
+
+**First sight.** fleetd compares the first good fetch of an epic (`ok` or
+`absent`) with the epic manifest,
+`$REPOS_ROOT/.ticket-auto/initiatives/<epic>/epic/manifest.json`. That is
+the file the flag-off path reads. fleetd reads it itself through the
+hardened reader (a regular file, no link, at most 64 KiB;
+`facts.read_epic_manifest`). A manifest that is missing, unreadable or
+invalid reads as no directive.
+
+- The fetch is equal to the manifest or stricter: the fetch becomes the
+  effective record. The `epic-directive` first-sight note carries
+  `compared` (`same` or `tighten`).
+- The fetch is looser: the manifest's record becomes the effective record
+  (a `directive-effective` note with `how: manifest`), and the fetch opens
+  a change episode, so the children are held.
+- fleetd could not read the manifest: the first-sight note also carries
+  `manifest` (`missing`, `unreadable` or `invalid`). The epic then reads
+  `unverified` (no control values; the readers use today's values) until a
+  person confirms a change. The episode and the hold work as above. So an
+  epic with no manifest and no directive is `unverified`, and its readers
+  get today's values, which are the same.
+- A slice 6a first sight (a note without `compared`) makes nothing
+  effective. fleetd compares that epic with its manifest at its next good
+  fetch.
+- A failed or malformed first fetch stays `unverified` with today's values
+  (F6). The next good fetch is the first sight.
+- After a start, fleetd fetches and judges nothing until it has read the
+  ledger once. The fetches wait in the queue.
+
+**Later fetches** are compared with the effective record:
+
+- **Tighten.** A `changed` note, a `directive-effective` note with `how:
+  tightened` and `previous`, and one notice. An open episode ends. fleetd
+  writes the facts file of every active child of the epic again. A
+  tightening keeps a person's confirm when the new record is not looser
+  than the confirmed one, so a confirmed UAT `epic` stays after a Merge
+  Policy tightening.
+- **Same while an episode is open.** The directive was put back in the
+  tracker. The episode ends with one notice, and the children are released
+  at the next pass. No person is needed.
+- **Loosen.** A `changed` note. When no episode is open, or the open one is
+  for another record, this note opens a new episode.
+
+**The change episode.** An episode is the ledger seq of the note that
+opened it. fleetd appends one `directive-change` request per episode
+(content `directive-v1`, `{epic, directive_sha256}`, valid 30 days). A new
+episode supersedes the open request. Before the opening note is appended
+(for example while the ledger is in fault), the episode reads `unrecorded`.
+The children are held all the same, and the `directive-hold` note waits
+until the seq is known.
+
+**The hold.** `DIRECTIVE_CHANGED` is a person code of the control hold
+(see "The control hold and contradictions"). It has no timer, no flood
+budget and no `fact-contradiction` note. Each control-hold pass,
+`_control_hold_directive_step` holds every ticket that is linked to an
+epic with an open episode: active tickets by their link; queued tickets,
+tickets with a put-off job and tickets with a deferred merge by their
+recorded link, else by the epic their dispatch fetch named. The step is
+level-triggered: a pause that a lost or edited hold file dropped comes
+back at the next pass. fleetd finds children only from its own links,
+never from the manifest's `children[]`. A running worker is not stopped:
+its next boundary (reap, next step, queue) is held, and fleetd's merge is
+skipped (below). The hold file keeps the epic each pause is for (`ref`),
+so after a restart fleetd still knows what a held ticket waits for. One
+`directive-hold` note is written per epic and episode (at most 50 ticket
+ids, and the count).
+
+A pause ends at a pass, and only when fleetd read the ledger and the
+ledger is usable now:
+
+- the epic it is for has no open episode, and fleetd had a good fetch of
+  that epic in this process (a person's confirm counts as one);
+- the ticket is out of scope (not active, queued or waiting) and is stopped
+  (a `stopped` terminal, a stop pin, or manifest stage `Canceled` after
+  `/ticket-cancel`). A re-queue holds it again at the dispatch wait;
+- the ticket's run is done, it is out of scope, and its epic has no open
+  episode;
+- no epic is known for the pause and the ticket is out of scope.
+
+A held ticket that is no longer active, queued or waiting stays held while
+its epic waits. The pause costs nothing.
+
+**The hold's own fetch.** A held ticket reaches no boundary, so each pass
+fleetd plans one fetch per `FLEET_DIRECTIVE_CHECK_SECS` for every epic
+with an open episode, and for every epic a pause is for that had no good
+fetch in this process. It fetches through the linked or held ticket
+checked longest ago, so a put-back, a tightening or a re-parent is seen
+without a boundary (`refetches` on `GET /health`).
+
+**The dispatch wait.** A queued ticket whose first directive fetch has not
+returned in this fleetd process is not dispatched yet: the entry stays in
+the queue and fleetd plans the fetch. This is a deferral, not a hold.
+
+- The answer names an epic with an open episode: the ticket is held.
+- Any other answer (no parent, absent, failed, malformed, or an epic with
+  no episode): the ticket is dispatched.
+- No answer after `DIRECTIVE_WAIT_BOUND_SECS` (60 s): the ticket is
+  dispatched with its recorded link, with one log line (`wait_bounded`).
+  When that happens before fleetd's first ledger read, the line says "ledger
+  not read yet" (`wait_unread`).
+- A queued ticket's answer older than `FLEET_DIRECTIVE_CHECK_SECS` is
+  fetched again, so a put-back also releases a child that never ran.
+- A dispatch answer never moves a held ticket off the epic it is held for
+  while that epic waits: a failed, no-parent or other-epic answer keeps
+  it. A finished run's link never outranks the tracker's current parent.
+
+**The merge.** `orchestration.directive_before_merge` still fetches first,
+so a running child fleetd never fetched is compared before any merge.
+Then `directive_merge_skip` asks the recorder: while the ticket's epic
+(its pause's epic, else its recorded link) has an open episode, and fleetd
+would call `gh pr merge`, the merge is skipped with
+`META|pr-auto-merge|skip|DIRECTIVE_CHANGED: epic E's Branch Directive
+changed (episode N) and waits for a person …`. A merge the worker already
+made is still recorded. The skip is a deferral, like `PR_UNVERIFIED`
+(slice 5):
+
+- the deferred merge stays and is busy while the hold stands;
+- under a person pause it is not tried, does not age and is never given
+  up. The first try after the pause ends starts the wait again;
+- at 24 hours fleetd asks the recorder again. While the change still waits,
+  the merge is never given up: the wait starts again, and one notice per
+  epic and episode (for all of its deferred children) names the confirm
+  command or a put-back, never a merge step. When the change is settled,
+  the merge is tried in the same pass;
+- after a restart the rebuild restores the deferral's last code, so a
+  deferral rebuilt after a release is tried, not given up.
+
+**The person's step.** The person checks the epic in the tracker, then
+runs, in their own terminal:
+
+```
+bash <fleet-controller>/bin/fleet-directive-confirm.sh <EPIC> [--reject] [--root LEDGER_DIR | --repos-root DIR]
+```
+
+The script runs `python3 <its folder>/../fleetd/terminal_decision.py
+directive-change --epic <EPIC> …`. It sources and reads nothing itself.
+In order:
+
+1. The terminal check: any of `CLAUDE_CODE_SESSION_ID`,
+   `FLEET_WORKER_PID`, `FLEET_GENERATION`, or no terminal: exit 4, nothing
+   read.
+2. The ledger directory. None (the setting off): exit 1, `CODE=NO_LEDGER`
+   and one stderr line. A link or a file: `CODE=LEDGER_ROOT_REFUSED`. A
+   ledger that cannot be read: `CODE=LEDGER_UNAVAILABLE`, "repair the
+   ledger, then run this again".
+3. The epic's directive notes, read without the lock by fleetd's own rule
+   (`facts.directive_entry_from_records`). No open episode: exit 3,
+   `TERMINAL_DECISION=none`. But when fleetd's hold file shows a child held
+   for this epic, the opening note is not in the ledger yet: exit 1,
+   `CODE=EPISODE_NOT_RECORDED`, "try again in a minute".
+4. What is shown: the old (effective) and new Branch, Merge Policy and UAT
+   Policy, with a `(loosens)` mark; Base and Sync Policy, marked `(not
+   compared)`; the episode and when fleetd saw it; the held children from
+   `control-holds.json` (read only, best effort). The command does not read
+   the tracker, and says so.
+5. The person types the first 12 characters of the new record's sha256.
+   `--reject` asks for the same token, so a reject is bound to what was
+   shown. Another answer: exit 6, `CODE=NOT_CONFIRMED`.
+6. The request and the decision (type `directive-change`; `ext`:
+   `episode`, `to`, `from`, `request_by: terminal`) are written under one
+   hold of the ledger lock. The ledger is read again just before: a record
+   or episode that changed since it was shown writes nothing, exit 1,
+   `CODE=DIRECTIVE_CHANGED_AGAIN`. Another refusal of the rule layer is
+   exit 1 with its own `CODE`.
+7. Exit 0: `TERMINAL_DECISION=recorded`, `ANSWER=confirm|reject`,
+   `EPISODE=<n>`. When the switch file names no live fleetd, it says
+   "nothing is released until it runs".
+
+Exit codes: 0 recorded, 1 failed (a `CODE` line), 2 usage, 3 nothing to
+confirm, 4 not a person at a terminal, 6 not confirmed. fleetd never runs
+the script; a person does.
+
+**fleetd takes up the decision.** At each control-hold pass, after the
+first ledger read and while the ledger is usable, fleetd looks up a
+decision for each epic whose episode has a seq (never `unrecorded`). It
+opens one ledger reader per pass, and only when the ledger grew past its
+own appends or the episodes changed. `find_decision` gives the latest
+confirm, then the latest reject. A decision counts only when it came from
+the terminal channel, its seq is above the episode's, and its
+`ext.episode` is the episode. A confirm of an earlier episode, even of the
+same fields, does not count.
+
+- **Confirm.** fleetd writes a `directive-effective` note with `how:
+  confirmed`, `episode`, `decision_seq` and `previous`. The episode ends,
+  and the facts files of the active children are written again with
+  `CONTROL_DIRECTIVE_CONFIRMED=1`. One log line and one notice. The same
+  pass releases the children; the put-off jobs then run, and a deferred
+  merge is tried. fleetd writes this note once and never derives it again
+  from the decisions.
+- **Reject.** One notice and one log line per epic, episode and decision
+  in this process. The hold stays. A later confirm of the same episode
+  releases, and so does a put-back.
+
+**The branch record after a confirm.** When the confirmed record is
+present and its Branch changed, fleetd replaces the `branch` record of
+each ticket whose link names the epic and whose current epoch has a
+branch record, done epochs and held children after a restart included.
+The new record is `{ticket: <old ticket branch>, base: <new Branch>,
+integration: <new Branch>}`, in a `ticket-fact` note with `source:
+confirmed` and `decision_seq`. The old record is kept as a changed record
+(at most 8), so a pull request on the old base reads `PR_BRANCH_CHANGED`
+and waits for a person. The ticket's `PR_BRANCH_CHANGED` and `PR_UNKNOWN`
+entries are read again within slice 4a's budgets. A record is left alone
+(counted as `branch_skipped`) when the ticket's current parent is another
+epic, when its integration branch is not the old Branch (a child run with
+`--branch`), or when its run is done and fleetd recorded its merge. A
+`confirmed` branch note waits until the `directive-effective` note with
+the same `decision_seq` is applied, live and at a rebuild (at most 256
+decisions wait). fleetd queues the branch notes before the effective
+note, so after a crash between the two appends the confirm is taken up
+again, the replacement is not repeated, and a put-back that came first
+keeps the old record.
+
+**The bash readers.** `control_facts_load` checks the six directive
+values: the state (`verified`, `unverified`, `none`), the Merge Policy
+(empty, `manual`, `on-all-children-done`), the UAT policy (empty,
+`per-ticket`, `epic`), the integration branch (empty or the directive's
+branch rule), confirmed (`0` or `1`), and the epic (a ticket id, needed
+when `verified`). One bad value empties all six and makes the state
+`none`. A state other than `verified` carries no values. It is never a
+refusal, because `approve.sh`, the gates and `detect-resume.sh` read the
+same file. `branch-resolve.sh` uses the control values only when the
+state is `verified`:
+
+- **Merge Policy** (`resolve_branch_context`, `resolve_merge_policy`,
+  `merge_blocked_reason`, and through it `auto-merge.sh`): the stricter of
+  the control value and today's (empty < `on-all-children-done` <
+  `manual`; today's on a tie, and a value of today's outside the table is
+  the strictest) until a person's confirm counts; then the control value,
+  empty included (D9).
+- **UAT policy** (`resolve_uat_policy`, `uat_decide_trigger --ticket`,
+  `pr-review-transition.sh`, `uat-policy-guard.sh`; `branch_cf_uat_policy`
+  is the shared call): the stricter (`per-ticket` wins) until a confirm
+  counts; then the control value, so a confirmed `epic` wins and the
+  children do not park in UAT.
+- **Branch** (`resolve_branch_context`; `--branch` stays first): the
+  control Branch (empty means the default branch) when a confirm counts or
+  `CONTROL_DIRECTIVE_EPIC` is the epic that today's lookup found
+  (`epic_ref`); else today's manifest path.
+- **A confirm counts** for a ticket when `CONTROL_DIRECTIVE_CONFIRMED=1`
+  and the ticket's current epic is empty (the parent was lost) or is
+  `CONTROL_DIRECTIVE_EPIC`. In `resolve_branch_context` the current epic
+  is `epic_ref`; elsewhere `resolve_ticket_epic`, asked only when the
+  facts say confirmed.
+
+`unverified`, `none`, a bad value, no facts file, `FLEET_CONTROL_FACTS_DIR`
+unset, or no `lib/control-facts.sh` (one stderr line): today's values, the
+same bytes as before.
+
+fleetd's own merge reads the same values from its index, never from the
+file: `Recorder.merge_facts` carries the directive, and
+`gather_merge_inputs` replaces `merge_policy` with
+`orchestration.control_merge_policy(today, control, confirmed)`, the twin
+of the bash rule. fleetd's integration-branch guard is not taken from the
+directive: it uses the control `branch` record, which a confirm replaces.
+`table-control.tsv` gains columns 10 to 14 (today's Merge Policy, the
+state, the control Merge Policy, confirmed, and the ticket's current epic
+against the directive's), read by the bash readers and by fleetd.
+
+**Where fleetd learns the current parent.** `TicketFacts.directive_parent`
+is the epic the ticket's latest directive fetch named, when that is not
+the link's epic (`''` for no parent). A fetch that names the link's epic
+again clears it. The rebuild takes it from the `directive-parent-changed`
+notes. `directive_values` writes `CONTROL_DIRECTIVE_CONFIRMED=0` for a
+moved ticket, and `merge_facts` carries `parent`, which
+`_control_directive_merge` checks again. fleetd has no fetch of its own at
+merge time: it uses the last fetch (dispatch, reap, the hold's fetch, the
+merge-time fetch of a never-fetched child).
+
+**Malformed after a good fetch** (owner decision 2). No stop and no hold:
+the last good fields stand. One `directive-malformed` note and one notice
+per epic and fetched text (`fetch_hash`, the sha256 of the block, which
+`directive-fetch.sh` now prints as a ninth line, `DIRECTIVE_BLOCK_SHA256`);
+at most 6 such notes per epic a day, more counted (`malformed_over`).
+`GET /health` shows "epic E: directive unreadable for N hours" while it
+stays unreadable. An invalid field value (`Merge Policy: yolo`) is
+malformed too, never a hold.
+
+**A changed or lost parent** (owner decision 3, deferred). A fetch that
+names another epic, or none, writes one `directive-parent-changed` note
+(`ticket`, `from_epic`, `to_epic`, `generation`) and one notice per
+ticket and move. The ticket keeps its old epic's link and values. There is
+no hold and no confirm per ticket. A confirm of the old epic does not
+count for the moved ticket.
+
+**Notices.** A person code sends no notice per child (a stated deviation
+from D6's one notice per key). Per epic and episode: one notice when the
+hold starts ("DIRECTIVE_CHANGED: epic E's Branch Directive changed (old
+to new), which loosens it. N child tickets are held: T1, … (at most 10).
+A person confirms in their own terminal: bash
+<fleet-controller>/bin/fleet-directive-confirm.sh E. Or put the directive
+back in the tracker."), then a reminder every 24 hours, at most 7. After
+that only the dashboard and `GET /health` show it. A rejected episode is
+reminded within the same cap. All directive notices share a budget of 6
+per epic an hour; more are counted (`notices_over`). The other notices:
+tightening, put-back, malformed, parent change, confirm, reject, the epic
+limit, and the deferred merge at 24 hours. Field values in a notice are
+checked words only.
+
+**The epic limit.** At `DIRECTIVE_EPICS_LIMIT` (1024) epics in memory,
+fleetd drops the epics that have no active, queued, waiting or held
+ticket and no open episode, oldest check first (`pruned`). A dropped epic
+with an effective record is kept as a tombstone (at most 4096), so an
+epic seen again is judged against its last effective record, never
+against its manifest. When nothing can be dropped, the new epic is
+counted (`epics_over`), one notice is sent per process, and its child
+runs with today's values (`unverified`). This is not "fail toward the
+hold": a hold on an epic fleetd cannot record has no way out.
+
+**Ledger fault.** A change found while the ledger is in fault still holds
+the children (episode `unrecorded`). Nothing is released while the ledger
+cannot be read, and the confirm command refuses. The ways out: repair
+the ledger, `/ticket-cancel`, or the setting off. Directive notes and
+requests wait in memory during a fault, not in the pending file: a
+restart drops them, and the next fetch derives them again.
+
+**New notes.** Topics `directive-effective` (`epic`, `present`, `fields`,
+`extra`, `sha256`, `how`; `episode` and `decision_seq` with `how:
+confirmed`; optional `previous`, `ticket`, `generation`),
+`directive-hold` (`epic`, `episode`, `to`, `tickets`, `count`),
+`directive-malformed` (`epic`, `ticket`, `fetch_hash`, `generation`) and
+`directive-parent-changed` (`ticket`, `from_epic`, `to_epic`,
+`generation`). The `epic-directive` first-sight note gains the optional
+keys `compared` (`same`, `tighten`, `loosen`) and `manifest`. A
+`ticket-fact` note with fact `branch` may have `source: confirmed` with
+`decision_seq`. Every directive note goes through one rule,
+`facts.directive_apply`, live, at the rebuild and in the confirm command.
+
+**Health and the dashboard.** `GET /health` `control_facts.directive`:
+`pending` (at most 20 epics, each with `episode` and `age_secs`, counted
+from when this process first saw it), `pending_total`, `held` (tickets
+under a `DIRECTIVE_CHANGED` pause), `requests`, `malformed` (at most 20:
+`epic`, `secs` and the "unreadable for N hours" line), `malformed_total`,
+`epics_over`, `pruned`, `notices_over`, `refetches`, `wait_bounded`,
+`wait_unread`, `confirmed`, `rejected`, `branch_replaced`,
+`branch_skipped`. `control_facts.ledger` gains `directive_fetches_put_back`,
+`directive_prechecks`, `directive_first_sight`, `directive_first_looser`,
+`directive_tightened`, `directive_loosened`, `directive_put_back`,
+`directive_requests`, `directive_holds`, `directive_pending`,
+`directive_malformed_noted`, `directive_unreadable`, `directive_notices`,
+`directive_notices_over`, `directive_pruned`, `directive_refetches`,
+`directive_wait_bounded`, `directive_wait_unread`,
+`directive_malformed_over` and `directive_tombs`. The dashboard, the report
+and the monitor's "Control hold" line show a directive pause as "TID
+(DIRECTIVE_CHANGED, waits for a person: fleet-directive-confirm.sh EPIC)",
+or, with the ledger in fault, "TID (DIRECTIVE_CHANGED, ledger fault:
+repair it, then confirm: fleet-directive-confirm.sh EPIC)". The epic is
+the pause's own (`ref`), else the ticket's link; anything that is not an
+issue id prints as `<epic>`.
+
+**How long a hold lasts.** A person pause has no timer. It ends by a
+confirm, a put-back (or a tightening), the ticket's stop or cancel, or the
+setting off.
+
+**What stays forgeable.** fleetd and its workers are one Linux user.
+
+- Workers have the tracker key, so a worker can edit the epic in the
+  tracker. A loosening is held; a tightening or a put-back takes effect at
+  once.
+- A worker can edit the epic manifest before fleetd's first fetch. The
+  compare then accepts a looser tracker value, but never one looser than
+  the flag-off path, which reads the same manifest.
+- A worker can replace `directive-fetch.sh` in the synced lib so that it
+  always prints the old fields, or `malformed`: no hold starts.
+  `FLEET_SCRIPT_ROOT` makes this harder (a layout step only).
+- A worker can run the confirm command in its own pseudo-terminal with the
+  three names unset.
+- A worker can write the facts file. `CONTROL_DIRECTIVE_CONFIRMED=1`
+  loosens every bash reader above (`control-trust-debt.md`, section 5).
+- A worker can write the hold file and the ledger. The level step creates
+  a removed pause again at the next pass, but a forged `directive-effective`
+  note with `how: confirmed` is believed at the next start: its
+  `decision_seq` is not checked against a decision.
+- `Base` and `Sync Policy` are not compared, so a change of them is not
+  seen.
+- A worker can re-parent its ticket: one notice, and the old epic's values
+  stay.
+- The PR-review agent can still merge with its own merge tool (until
+  Phase 13).
 
 ## approve.sh and the switch file
 
@@ -1674,6 +2102,16 @@ row, which only `facts.read_directive` uses. `lib/directive-fetch.sh` is not
 on `script_root_files.txt`: the flag's own start check
 (`CONTROL_FACTS_ROOT_STALE`) asks a script root for it, with the setting on
 only, so a root built from an older pipeline still starts with it off.
+
+Slice 6b, with the setting off: nothing new runs. The new bash code in
+`branch-resolve.sh`, `pr-review-transition.sh` and `uat-policy-guard.sh`
+reads a facts file only when `FLEET_CONTROL_FACTS_DIR` is set, and the
+nine `test-control-facts-off-*.sh` fixtures, slice 0's `branch-resolve/`
+fixtures and `merge-rule/table.tsv` are unchanged. `directive-fetch.sh`
+prints one more line, which only `facts.parse_directive` reads.
+`bin/fleet-directive-confirm.sh` with no ledger directory prints one line
+and exits 1 (`CODE=NO_LEDGER`). `control_hold.py` and `facts.py` are not
+loaded; the supervisor's directive steps return at once with no recorder.
 
 ## Known limits of slice 2
 
@@ -2012,3 +2450,97 @@ only, so a root built from an older pipeline still starts with it off.
 - A `curl` the fetch started can outlive the 30-second timeout that ends
   the helper (as for `pr-verify`): fleetd stops waiting, the orphan ends at
   its own `LINEAR_MAX_TIME` and retry limits, and its answer is not read.
+
+## Known limits of slice 6b
+
+- **Not compared.** `Base`, `Sync Policy` and `Schema-Version` are not
+  hashed, so a change of them holds nothing.
+- **Honest holds.** A person who loosens an epic on purpose confirms once
+  per epic. A planner re-plan with looser fields holds the children (equal
+  fields: no hold). A directive added to an epic after its children were
+  seen holds them. Tightening and then putting back the looser value is a
+  hold again. Each new ticket waits up to one fetch (at most 60 s) at its
+  first dispatch.
+- **An epic manifest under another name.** fleetd reads the manifest only
+  under the epic's own id. bash's `resolve_ticket_epic` also tries the
+  parent UUID, the ticket's `initiative` and an epic's `children[]`
+  (#524). For such an epic fleetd sees no manifest: a valid directive
+  holds its children until one confirm, and the epic reads `unverified`
+  (today's values) until then. A manifest with an empty Branch but a Merge
+  Policy is invalid as a directive record and reads the same way.
+- **A confirmed Merge Policy wins** over a later tightening of the epic
+  manifest (D9). Only a tightening in the tracker changes it.
+- **A changed parent is deferred** (owner decision 3). The ticket keeps its
+  old epic's link and values. Nothing holds it for the new epic, and its
+  own confirm is not asked for.
+  - fleetd knows the current parent only from its last fetch of the
+    ticket. A move that fleetd has not fetched yet reads as the link's
+    epic.
+  - Outside `resolve_branch_context`, the bash readers
+    (`resolve_uat_policy`, `resolve_merge_policy`, `merge_blocked_reason`,
+    `branch_cf_uat_policy`, `uat_decide_trigger --ticket`,
+    `uat-policy-guard.sh`, `pr-review-transition.sh`) find the current
+    epic from the local manifests, which a tracker re-parent does not
+    change. With no manifest, with `REPOS_ROOT` unset, or under a new
+    tracker parent that has no manifest, they read the old epic or an
+    empty one, so a confirm of the old epic counts for them. There, only
+    fleetd's `CONTROL_DIRECTIVE_CONFIRMED=0` protects, and only once a
+    fetch has seen the move.
+  - A lost parent (empty) counts as the confirmed epic.
+  - A move back to the linked epic writes no note, so a rebuild keeps the
+    move until the next fetch. This is the strict side.
+  - An operator symbolic link that gives `epic_ref` another folder name
+    than the tracker id reads, before a confirm, as another epic: today's
+    branch (the strict side).
+- **No epic-level fetch.** fleetd fetches a directive only through a
+  child (`directive-fetch.sh <TID>`). An epic that no ticket names in the
+  tracker any more cannot be fetched: its hold ends by a confirm, a stop
+  or cancel, or the setting off. After a restart, a confirmed epic whose
+  children were all re-parented still needs one good fetch before its
+  pauses end.
+- **Cancelled and stopped tickets.** A held ticket out of scope is
+  released when it is stopped or cancelled. A done ticket out of scope
+  whose epic still waits stays paused, with no reminders of its own, until
+  the put-back or a confirm. The pause costs nothing.
+- **Tracker down for days.** The children stay held: one start notice and
+  7 reminders, then only the dashboard and `GET /health`.
+- **Decision lookup.** `find_decision` gives only the latest confirm (or
+  reject) for the content. When that one is of another episode, fleetd
+  does not look for an earlier one that would count. This happens when a
+  person runs the command twice while fleetd is down and the later run was
+  shown an older episode: run it again.
+- **`EPISODE_NOT_RECORDED`** is found only when the ledger has no open
+  episode for the epic and the hold file shows a pause for it. When the
+  ledger has an older episode while fleetd holds a newer one in memory
+  (`unrecorded`), the command records against the older one, fleetd does
+  not count it, and the person runs it again.
+- **In memory only.** The pending age on `GET /health`, the "told" state
+  of a reject (after a restart a standing reject is told once more) and
+  the check times. Directive notes and requests during a ledger fault wait
+  in memory (see "Ledger fault").
+- **A malformed text told once.** The rebuild keeps the last malformed
+  hash even after a good fetch, so after a restart the same malformed
+  text is not told again.
+- **Tombstones.** An epic dropped beyond 4096 tombstones is compared with
+  its manifest again, as a new one.
+- **The branch record.** A confirm does not replace it when the directive
+  was removed (the new record is absent), or for a child with no branch
+  record. fleetd's "merged" skip of a done epoch counts a fleetd
+  `META|pr-auto-merge|done|` line (which may only arm GitHub's auto-merge)
+  or an observed merge, and does not check which pull request merged. It
+  is not looser in practice, because fleetd merges one pull request per
+  run. A merge that fleetd neither made nor observed (a person's merge
+  seen only by `merge-poll.sh`) is not known to it, so that done epoch's
+  record is still replaced: a re-read, never a wrong merge.
+- **An in-flight ticket's branch target.** A running ticket takes its
+  branch values from its log (`ticket-preamble.sh` rehydration). A
+  confirmed Branch change reaches it only through the merge rule and the
+  UAT decision, which read at decision time. `auto-merge.sh`'s
+  integration-branch guard (the env file's `INTEGRATION_BRANCH`) is
+  unchanged.
+- **Downgrade.** fleet-controller 0.114.x reads a slice 6b `epic-directive`
+  first-sight note (it carries `compared`, sometimes `manifest`) and a
+  `confirmed` branch note as invalid (`skipped_notes`), and passes over
+  the four new topics. After a downgrade such an epic reads as never seen
+  and is recorded again at its next fetch; no hold or confirm of slice 6b
+  carries over.
