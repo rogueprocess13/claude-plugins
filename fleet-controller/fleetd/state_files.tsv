@@ -84,6 +84,7 @@ merge-observations	merge-observations.jsonl	control	state	fleet-script	-	merge-p
 merge-observations	merge-observations.jsonl.lock	control	state	fleet-script	-	the lock runs_append takes beside the control copy (FLEET_CONTROL_FACTS=true only)
 facts-status	control-facts-status.json	control	state	fleetd	-	fleetd's control-facts health (ledger state, pending records, gap); read by the dashboard only while its pid is fleetd's (written from slice 2 of control-recorded-facts, flag on only)
 facts-switch	control-facts.on	control-readable	state	fleetd	-	the person-side switch (control-recorded-facts slice 3): the pid and start time of a running fleetd with FLEET_CONTROL_FACTS=true, written at start and removed at exit; approve.sh acts on control facts only while it names a live fleetd/__main__.py (flag on only)
+self-check	fleetd-self-check.json	control	state	fleetd	-	the self-check's result and its once-per-item notice marks (two-user-split P1); written only when a deployment file is present; read by the dashboard and the monitor only while its pid is fleetd's
 hook-record	*-gen*-hook.json	exchange	state	worker	one-shot:1048576	the stop-capture record; feeds exit diagnostics and notification text
 stop-file	ticket-auto-*-*-stop	exchange	state	fleetd,fleet-script,worker	-	pinger and watchdog stop files; control creates them, the worker creates and removes them
 bg-ledger	ticket-auto-*-bgpids.txt	exchange	state	worker	-	the worker's own background-process ledger

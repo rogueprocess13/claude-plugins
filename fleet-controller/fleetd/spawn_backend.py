@@ -11,6 +11,7 @@ one Linux user, a worker can read fleetd's environment and state directly.
 
 Pure stdlib. This module must not import `fleetd.supervisor`.
 """
+import errno
 import os
 import sys
 import threading
@@ -239,8 +240,26 @@ class LocalBackend(SpawnBackend):
         # reaped. `collect` and `reap` remove an entry when they take the
         # exit.
         self._started = {}
+        # Two-user deployment (fleetd/assurance.py): a worker must run as
+        # the other user, which this backend cannot do. Sidecars still
+        # start here, as control.
+        self._refuse_workers = False
+
+    def refuse_workers(self):
+        """From now on refuse every `worker` start (a two-user deployment).
+        One way: nothing turns it off in this fleetd life."""
+        self._refuse_workers = True
+
+    @property
+    def starts_workers(self):
+        """False once `refuse_workers` was called."""
+        return not self._refuse_workers
 
     def start(self, spec):
+        if self._refuse_workers and spec.kind == KIND_WORKER:
+            raise OSError(errno.EPERM,
+                          'two-user deployment: the local backend does not '
+                          'start a worker (it would run as control)')
         # Never trust a copy of the identity pair that came with the spec.
         env = {k: str(v) for k, v in spec.env.items()
                if k not in BACKEND_INJECTED}

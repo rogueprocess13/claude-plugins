@@ -414,6 +414,17 @@ These states hold after the control-trust audit (Phase 4 of the programme; fleet
 | Control parses worker-written values and decides on them (section 5) | Reading a value as text removes execution, not steering. Phase 9 is built (fleet-controller 0.104.0 to 0.115.3, ticket-auto-pipeline 0.205.0 to 0.212.0) behind `FLEET_CONTROL_FACTS`, default `false`: with it on, fleetd's own record is the stricter input for the decisions section 5 marks as moved; with it off nothing changed. Still open: the rows of section 5 marked 7, 10 or 13, the worker output capture and the epic and initiative manifests (section 5), the ledger, facts file and hold file a worker can write (one Linux user, `cooperative`), and R-AUTO | Phase 10 (the setting mandatory in a managed deployment, fail closed on a missing record, fleetd's lines removed from the log); Phase 7 for the files; R-AUTO after programme acceptance |
 | The bash readers and the guard `wz_guard` (section 11); the plain reads of section 9 | An accident guard on the last path component only. Phase 9 moved decisions, not reads, and added no guard; the rest is the static baseline `scripts/bash-worker-reads-baseline.tsv` (section 11) | Phase 7 (ownership) |
 
+### 13a. The deployment file and the self-check (two-user-split P1, fleet-controller 0.116.0)
+
+A two-user image carries the root-owned file `/etc/fleet-controller/deployment.json` (`fleetd/assurance.py`). With no file nothing on this page changes. With the file present:
+
+- fleetd trusts it only when it and every folder above it are root-owned and not group- or other-writable, it is a regular file and not a link, and it parses as version 1 with strict keys. A bad file counts as two-user and failed.
+- fleetd runs a self-check at start and every `FLEET_SELF_CHECK_SECONDS` seconds (default 300). The items it measures in this version: the file itself; workers run under another user id than fleetd (plan item 1); phase dispatch is on (item 6); the worker environment is `allowlist` (item 7); fleetd's control token is in place and `DASHBOARD_AUTH_DISABLED` is not set to a true value (item 8); `FLEET_CONTROL_STATE_DIR` is set; `FLEET_SCRIPT_ROOT` is set and complete; the spawn backend can start a worker.
+- While any item fails, fleetd dispatches nothing. Each failed item gets one notice; `GET /health` (`self_check`), the dashboard and the monitor name the failed items. A failure is never a fallback to the single-user path.
+- `LocalBackend` refuses every worker start, because it would start the worker as control. Sidecars (the exporter, the observer) still start on it, as control. Until slice P2 adds the spawner backend, a two-user deployment therefore dispatches nothing.
+
+What it does not do yet: the probe items that only the worker can measure (2 to 5, 9 to 13), the spawner backend, the narrowed helper environment, the legacy git check and the Unix socket are later slices (P2 to P8 of the Dexter change `two-user-split`). The four requirements below are partly covered by the items above (`control-dir`, `script-root`); the helper environment and the legacy git baseline are not checked yet. It is structure, not a security boundary, until the split is on and the self-check passes on the built image.
+
 **Requirement for Phase 7, not built.** A managed deployment refuses to start when any of these holds:
 
 - a helper would get fleetd's whole environment;

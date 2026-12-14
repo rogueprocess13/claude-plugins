@@ -190,6 +190,7 @@ class Catalogue(unittest.TestCase):
             'merge-observations': {},
             'facts-status': {},
             'facts-switch': {},
+            'self-check': {},
         }
         self.assertEqual(sorted(samples), cs.kinds())
         for kind, parts in samples.items():

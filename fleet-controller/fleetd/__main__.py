@@ -57,6 +57,7 @@ from fleetd import control_state as _control_state  # noqa: E402
 from fleetd import helper as _helper  # noqa: E402
 from fleetd import script_root as _script_root  # noqa: E402
 from fleetd import control_facts_flag as _control_facts_flag  # noqa: E402
+from fleetd import assurance as _assurance  # noqa: E402
 
 _ENV_CHECK_SCRIPT = _fleetd_dir.parent / 'lib' / 'fleet-env-check.sh'
 
@@ -305,7 +306,10 @@ def _line_buffer_stdio():
         pass  # e.g. stdout already closed/redirected in a way reconfigure rejects
 
 
-def main():
+def main(deployment_file=None):
+    """`deployment_file`: the deployment file to read (two-user-split P1);
+    None means the fixed path `assurance.DEPLOYMENT_FILE`. Never read from
+    the environment or the command line."""
     _line_buffer_stdio()
     args = sys.argv[1:]
     port = None
@@ -343,6 +347,7 @@ def main():
         pidfile=pidfile,
         port=port,
         bind=bind,
+        deployment_file=deployment_file or _assurance.DEPLOYMENT_FILE,
     )
     supervisor.run_observe()
     # After the run loop's `finally` (lock released, health server down): a
