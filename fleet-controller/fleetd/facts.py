@@ -1490,6 +1490,8 @@ def directive_apply(entries, topic, ext, seq=None, limit=None, tombs=None):
                              + [ext['episode']])[-DIRECTIVE_HELD_KEPT:]
         return 'applied'
     elif topic == TOPIC_DIRECTIVE_HOLD_TOLD:
+        # The rebuild relies on the hold note preceding this one in the
+        # ledger: `directive_held` reads `told` only for an episode `held`.
         if entry is None:
             return 'ignored'
         if ext['episode'] not in entry['told']:
@@ -3526,9 +3528,18 @@ class Recorder:
             return True
 
     def take_notices(self):
-        """The ticket notices waiting, for the main thread to post."""
+        """The ticket notices waiting, for the main thread to post, as
+        `(thread, text)` pairs (a directive hold's tell mark dropped)."""
+        return [(n[0], n[1]) for n in self.take_notices_told()]
+
+    def take_notices_told(self):
+        """The ticket notices waiting, as `(thread, text, tell)`: `tell` is
+        `(epic, episode, sha)` for a directive hold's start or "still held"
+        notice, whose `directive-hold-told` note is written only once the
+        main thread sent it (`directive_told`), else None."""
         with self._lock:
-            out = list(self._notices)
+            out = [(n[0], n[1], n[2] if len(n) > 2 else None)
+                   for n in self._notices]
             self._notices.clear()
         return out
 
@@ -6408,10 +6419,13 @@ class Recorder:
             self._directive_note_locked('', TOPIC_DIRECTIVE_HOLD_TOLD, {
                 'epic': epic, 'episode': episode}, jobs)
 
-    def _directive_notice_locked(self, epic, text, now, thread=None):
+    def _directive_notice_locked(self, epic, text, now, thread=None,
+                                 tell=None):
         """One directive notice (lock held), at most
         DIRECTIVE_NOTICES_PER_HOUR per epic in an hour across episodes;
-        more are counted (`directive_notices_over`). True when queued."""
+        more are counted (`directive_notices_over`). True when queued.
+        `tell` (`(epic, episode, sha)`) rides with a hold's start or "still
+        held" notice to the main thread (`take_notices_told`)."""
         times = self._directive_notice_times.setdefault(
             epic, collections.deque())
         while times and times[0] <= now - 3600:
@@ -6420,9 +6434,62 @@ class Recorder:
             self.counts['directive_notices_over'] += 1
             return False
         times.append(now)
-        self._notices.append((thread or epic, text))
+        if tell is None:
+            self._notices.append((thread or epic, text))
+        else:
+            self._notices.append((thread or epic, text, tell))
         self.counts['directive_notices'] += 1
         return True
+
+    def _directive_tell_state_locked(self, epic, episode, sha):
+        """The epic's notice state when it is still the one a tell mark
+        names (same change, same or not yet known episode), else None."""
+        state = self._directive_notice_state.get(epic)
+        if state is None or state.get('sha') != sha:
+            return None
+        if _int_ok(episode) and state.get('episode') != episode:
+            return None
+        return state
+
+    def directive_tell_due(self, epic, episode, sha):
+        """True while the hold a tell mark names still waits (a retry of
+        its notice is still worth sending). Never raises."""
+        try:
+            with self._lock:
+                entry = self.index.directive_entry(epic)
+                pending = entry['pending'] if entry is not None else None
+                return (pending is not None
+                        and pending['record']['sha256'] == sha
+                        and self._directive_tell_state_locked(
+                            epic, episode, sha) is not None)
+        except Exception:  # noqa: BLE001
+            return False
+
+    def directive_told(self, epic, episode, sha):
+        """The main thread sent a hold's start or "still held" notice
+        (review M1 of #1015: `_notify_control` returned True, which means
+        the notifier started, not that Slack took it). Marks it sent and
+        queues the `directive-hold-told` note once the episode's seq is
+        known; a notice queued before the seq was known is recorded by
+        `directive_held` when it is. Never raises."""
+        try:
+            jobs = []
+            with self._lock:
+                state = self._directive_tell_state_locked(epic, episode, sha)
+                if state is None:
+                    return
+                state['sent'] = True
+                entry = self.index.directive_entry(epic)
+                if entry is not None:
+                    self._directive_told_locked(
+                        epic, state.get('episode'), entry, jobs)
+            for job in jobs:
+                self._queue_job(job)
+            if jobs:
+                self._wake.set()
+        except Exception as exc:  # noqa: BLE001
+            self._log(f'directive told note failed ({type(exc).__name__}: '
+                      f'{exc})')
 
     def _directive_seq(self, ext, seq):
         """An `epic-directive` note was appended at `seq`: the in-memory
@@ -6818,11 +6885,12 @@ class Recorder:
         whose hold note is in the ledger already (told before a restart)
         gets one "still held" notice instead of a start notice (follow-up
         FU-N1: the start notice may have waited for the budget when fleetd
-        stopped). Once the start or "still held" notice is queued, a
+        stopped). Once the start or "still held" notice is sent (the main
+        thread's `_notify_control` returned True, `directive_told`), a
         `directive-hold-told` note records it; a restart that finds that
         note sends neither (review of the follow-up: a crash loop sent one
-        per restart). A crash between the queue and the note's append
-        repeats it once. Never raises."""
+        per restart). A notice not sent, or a crash between the send and
+        the note's append, is told again after a restart. Never raises."""
         try:
             now = self._clock()
             jobs = []
@@ -6883,15 +6951,18 @@ class Recorder:
                             tids)
                         if state.get('still'):
                             text = 'Still held after a fleetd restart: ' + text
-                        if self._directive_notice_locked(epic, text, now):
+                        # Review M1 of #1015: the told note waits for the
+                        # send (`directive_told`), never for the queue.
+                        if self._directive_notice_locked(
+                                epic, text, now, tell=(epic, episode, sha)):
                             state['started'] = True
                             state['last'] = now
-                            self._directive_told_locked(epic, episode, entry,
-                                                        jobs)
                         continue
-                    # A start notice queued before the episode's seq was
+                    # A start notice sent before the episode's seq was
                     # known is recorded once the seq is.
-                    self._directive_told_locked(epic, episode, entry, jobs)
+                    if state.get('sent'):
+                        self._directive_told_locked(epic, episode, entry,
+                                                    jobs)
                     if (now - state['last'] >= DIRECTIVE_REMIND_SECS
                             and state['count'] < DIRECTIVE_REMINDERS):
                         state['count'] += 1

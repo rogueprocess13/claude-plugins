@@ -1937,16 +1937,24 @@ reminded within the same cap. All directive notices share a budget of 6
 per epic an hour; more are counted (`notices_over`). A start notice the
 budget refuses is not marked sent: each later pass tries again, so it
 goes out within the hour, once per epic and episode (whole-PR review of
-#1014). When the start notice is queued, a `directive-hold-told` note
-(`epic`, `episode`) records it. After a restart, an epic whose hold note
-is in the ledger but has no told note for the episode gets one notice
-"Still held after a fleetd restart: DIRECTIVE_CHANGED: …" in place of a
-start notice, under the same budget, and the told note follows it
-(follow-up FU-N1 and its review), so a start notice that waited for the
-budget when fleetd stopped is not lost and a crash loop does not repeat
-it. An episode with a told note gets no start or "still held" notice
-again; its reminders count from the restart. A crash between queueing
-the notice and appending the told note sends it once more. The budget of
+#1014). When the start notice is sent, a `directive-hold-told` note
+(`epic`, `episode`) records it. "Sent" means the main loop's
+`_notify_control` returned True, which says the notifier started;
+`fleet_slack_post`'s exit is not checked, as for the merge give-up
+notice. A notice not sent (no `fleet-notify.sh`, an OSError, the helper's
+time limit) is tried again at the next passes, at most
+`MERGE_NOTICE_TRIES` (3) times while the hold waits, then one stderr line
+and no told note (review M1 of #1015). After a restart, an epic whose
+hold note is in the ledger but has no told note for the episode gets one
+notice "Still held after a fleetd restart: DIRECTIVE_CHANGED: …" in place
+of a start notice, under the same budget, and the told note follows its
+send (follow-up FU-N1 and its review), so a start notice that waited for
+the budget, or was never sent, when fleetd stopped is not lost and a
+crash loop does not repeat it. An episode with a told note gets no start
+or "still held" notice again; its reminders count from the restart. A
+crash between the send and the told note's append sends it once more. A
+start notice sent before the episode's seq was known gets its told note
+once the seq is. The budget of
 6 notices per epic an hour is kept in memory, so it holds within one
 process only; across restarts the start and "still held" notices are
 bounded by the told note (at most one, worst case two, per epic and
@@ -1977,7 +1985,7 @@ restart drops them, and the next fetch derives them again.
 confirmed`; optional `previous`, `ticket`, `generation`),
 `directive-hold` (`epic`, `episode`, `to`, `tickets`, `count`),
 `directive-hold-told` (`epic`, `episode`; the episode's start or "still
-held" notice was queued),
+held" notice was sent),
 `directive-malformed` (`epic`, `ticket`, `fetch_hash`, `generation`) and
 `directive-parent-changed` (`ticket`, `from_epic`, `to_epic`,
 `generation`). The `epic-directive` first-sight note gains the optional

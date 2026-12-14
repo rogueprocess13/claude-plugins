@@ -689,6 +689,7 @@ class _B1(unittest.TestCase):
         self.state_dir = self.env.root / 'state'
         self.state_dir.mkdir()
         self.sup = _Sup(self.rec, self.state_dir, self.env.clock)
+        self.notify_ok = True
 
     def answer(self, tid, *answers):
         self.env.tracker.answers[tid] = list(answers)
@@ -703,7 +704,18 @@ class _B1(unittest.TestCase):
         self.rec.drain_once()
 
     def notices(self):
-        return self.rec.take_notices()
+        """The notices the main loop's pass sends (`control_facts_notices`,
+        notifier answering `self.notify_ok`), then the told notes drained."""
+        sent = []
+
+        def notify(thread, text):
+            sent.append((thread, text))
+            return self.notify_ok
+
+        with mock.patch.object(self.sup, '_notify_control', notify):
+            self.sup.control_facts_notices()
+        self.sup._facts.drain_once()
+        return sent
 
     def records(self, kind):
         return [r for r in self.env.records() if r['kind'] == kind]
@@ -730,6 +742,10 @@ class _Sup:
         sup_mod.Supervisor._control_hold_say_once_locked)
     _directive_paused_ended = sup_mod.Supervisor._directive_paused_ended
     _record_repos_root = sup_mod.Supervisor._record_repos_root
+    control_facts_notices = sup_mod.Supervisor.control_facts_notices
+
+    def _notify_control(self, thread, text):
+        return True
 
     def __init__(self, rec, state_dir, clock):
         self._facts = rec
@@ -741,6 +757,7 @@ class _Sup:
         self._state_lock = threading.RLock()
         self._control_hold_told = set()
         self._control_hold_redrive = {}
+        self._facts_notice_retry = []
 
     def queue(self, *tids):
         qfile = (self._state_dir
@@ -2684,6 +2701,69 @@ class WholePRReview(_B1):
             'Still held after a fleetd restart: DIRECTIVE_CHANGED'), sent)
         self.assertEqual(
             len(self.env.notes_of(f.TOPIC_DIRECTIVE_HOLD_TOLD)), 1)
+
+    def test_m1_a_notice_not_sent_is_told_after_a_restart(self):
+        # Review M1 of #1015: the notifier did not run (no script, an
+        # OSError, a timeout). No told note is written, the notice is tried
+        # MERGE_NOTICE_TRIES times, and a restart sends exactly one "still
+        # held" notice, which is then recorded.
+        _manifest(self.env, merge='manual')
+        self.answer(RTID, _got(), _got(merge='on-all-children-done'))
+        self.dispatch()
+        self.reap()
+        self.notify_ok = False
+        self.step()
+        self.step()
+        self.assertTrue(self.held())
+        tried = []
+        for _ in range(sup_mod.MERGE_NOTICE_TRIES + 2):
+            tried += self.notices()
+            self.step()
+        self.assertEqual(len(tried), sup_mod.MERGE_NOTICE_TRIES, tried)
+        self.assertTrue(all(t.startswith('DIRECTIVE_CHANGED')
+                            for _e, t in tried), tried)
+        self.assertEqual(self.sup._facts_notice_retry, [])
+        self.assertEqual(
+            self.env.notes_of(f.TOPIC_DIRECTIVE_HOLD_TOLD), [])
+        self.notify_ok = True
+        self.env.clock.now += 60
+        sent = self._crash_loop(restarts=3)
+        self.assertEqual(len(sent), 1, sent)
+        self.assertTrue(sent[0][1].startswith(
+            'Still held after a fleetd restart: DIRECTIVE_CHANGED'), sent)
+        self.assertEqual(
+            len(self.env.notes_of(f.TOPIC_DIRECTIVE_HOLD_TOLD)), 1)
+
+    def test_m1_a_send_that_fails_once_is_retried_and_then_told(self):
+        _manifest(self.env, merge='manual')
+        self.answer(RTID, _got(), _got(merge='on-all-children-done'))
+        self.dispatch()
+        self.reap()
+        self.step()
+        self.step()
+        self.notify_ok = False
+        self.assertEqual(len(self.notices()), 1)
+        self.assertEqual(
+            self.env.notes_of(f.TOPIC_DIRECTIVE_HOLD_TOLD), [])
+        self.notify_ok = True
+        again = self.notices()
+        self.assertEqual(len(again), 1, again)
+        self.assertTrue(again[0][1].startswith('DIRECTIVE_CHANGED'), again)
+        self.assertEqual(
+            len(self.env.notes_of(f.TOPIC_DIRECTIVE_HOLD_TOLD)), 1)
+        self.assertEqual(self._crash_loop(restarts=3), [])
+
+    def test_m1_a_sent_notice_is_not_sent_again_on_restart(self):
+        _manifest(self.env, merge='manual')
+        self.answer(RTID, _got(), _got(merge='on-all-children-done'))
+        self.dispatch()
+        self.reap()
+        self.step()
+        self.step()
+        self.assertEqual(len(self.notices()), 1)
+        self.assertEqual(
+            len(self.env.notes_of(f.TOPIC_DIRECTIVE_HOLD_TOLD)), 1)
+        self.assertEqual(self._crash_loop(restarts=1), [])
 
     def test_fu_n1_the_told_note_rebuilds(self):
         ext = {'epic': EPIC, 'episode': 7}
