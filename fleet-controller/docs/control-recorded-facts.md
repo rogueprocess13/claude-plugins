@@ -773,7 +773,7 @@ every post-dispatch record, with the setting off too (nothing reads it
 then).
 
 **A defect that predates this change** (found in round 6, R6-3; fixed in
-fleet-controller 0.115.1, #1012: fleetd now writes the
+fleet-controller 0.115.3, #1012: fleetd now writes the
 `PR-REVIEW|pr-review|waiting|` line at the STEP_4_6 spawn, and
 `router-step.sh post-spawn` writes the anchor inside it at the reap, so a
 passed review routes `OK` from `phase-result` and fleetd's merge reaches the
@@ -789,7 +789,7 @@ merge to fleetd, so every deferral ends in `PR_REVIEW_NOT_OK`; since round 6
 that is a give-up with a notice (below), never a silent wait. **This defect
 was why, with the setting on, every merge fleetd deferred went to a
 person**: the retry and 24-hour paths below were not reached. It blocked any
-change of the setting's default (R7-5) until 0.115.1.
+change of the setting's default (R7-5) until 0.115.3.
 
 - **A ticket fleetd gave up on still closes** (R3-1, R4-3). Since round 2
   a ticket whose merge fleetd defers waits in Review with `reviewed`, and
@@ -2401,10 +2401,10 @@ loaded; the supervisor's directive steps return at once with no recorder.
   read with the running one, so its deferral line can still give up.
   The effect is a give-up line, the mark and the notice only, never a
   close: a close needs the `reviewed` flag.
-- **Flag-on merges went to a person** (R7-5; fixed in 0.115.1, #1012). The
+- **Flag-on merges went to a person** (R7-5; fixed in 0.115.3, #1012). The
   `no-bracket` defect above answered `PR_REVIEW_NOT_OK` before
   `PR_UNVERIFIED` under phase dispatch, so every deferral gave up at once
-  and the retry and 24-hour paths were not reached. Since 0.115.1 a passed
+  and the retry and 24-hour paths were not reached. Since 0.115.3 a passed
   review reaches them.
 - **runs.jsonl and the pipeline log folder.** fleetd's runs file is
   `<state dir>/runs.jsonl`; merge-poll (the sweep and `--observe`) reads

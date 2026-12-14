@@ -9581,8 +9581,10 @@ class Supervisor:
         own terminal line at the reap closes. Only the line: the
         `phase-route-anchor` inside it is `router-step.sh post-spawn`'s,
         written after the worker returned. The review passes only when that
-        post-spawn completed at this reap (`_review_post_spawn_gate`), so
-        its anchor and `META|phase-result` are the last ones in the bracket
+        post-spawn completed at this reap and the bracket holds a
+        `META|phase-result` after its last route anchor
+        (`_review_post_spawn_gate`, `review_record_after_anchor`), so
+        post-spawn's anchor and record are the last ones in the bracket
         and an anchor or record the worker wrote never decides the route.
 
         A failed write is a warning, `META|review-bracket|warn|`. The route

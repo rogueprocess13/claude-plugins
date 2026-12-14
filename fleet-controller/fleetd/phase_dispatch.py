@@ -2405,6 +2405,9 @@ REVIEW_BRACKET_STEPS = ('STEP_4_6',)
 GATE_STOP_PR_REVIEW_POST_SPAWN_FAILED = 'PR_REVIEW_POST_SPAWN_FAILED'
 
 
+# Keep in step with `phase-route.sh` (the FIRST record after the last
+# anchor) while post-spawn's parser writes one record, so first and last
+# are the same line.
 def review_record_after_anchor(phase, log_lines):
     """True when the last `META|phase-result` in `log_lines` comes after the
     last `META|phase-route-anchor|info|<phase>` line. Pure.
