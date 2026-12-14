@@ -818,7 +818,15 @@ class ControlHolds:
             # starts now, one already there restarts (its first start, and
             # so PAUSE_BOUND, stays). `release` falls back to it while its
             # end is still to come.
+            # A kept timed pause already past its end is gone: the new key
+            # starts a fresh one (follow-up FU-S1), as a timed key after a
+            # timed pause ended does, so it is not swallowed by the old
+            # pause's PAUSE_BOUND.
             under = pause.get('under')
+            if under is not None and now >= min(
+                    under['started'] + self.pause,
+                    under['since'] + PAUSE_BOUND * self.pause):
+                under = None
             if under is None:
                 pause['under'] = {'code': code, 'key': key, 'since': now,
                                   'started': now, 'person': False}

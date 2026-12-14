@@ -17,6 +17,16 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## fleet-controller 0.115.2 (2026-12-14) — control-recorded-facts slice 6b follow-up fixes
+
+The four follow-up items of the review of #1014's whole-PR fixes (`review-6b.md`, "Review of 7e57c927"). Flag-on only; ticket-auto-pipeline is unchanged and the ledger format is unchanged. Not a security boundary: fleetd and its workers are one Linux user. Reference: `fleet-controller/docs/control-recorded-facts.md`, "How long a hold lasts", "Notices" and "Known limits of slice 6b".
+
+- **FU-S1: a late timed key during a person pause is not swallowed.** A timed key that comes while a person pause holds the ticket, after the timed pause kept under it has passed its own end (`min(started + P, since + PAUSE_BOUND * P)`), starts a fresh kept pause (`since` and `started` now) instead of restarting the old one, whose `PAUSE_BOUND` had run out. After the person's release the ticket stays paused until that key + P; a reload agrees (`control_hold._pause`).
+- **FU-N1: a restart does not lose the start notice.** Whether the start notice went out was in memory only, so a restart inside the hour whose budget held it back sent nothing. Now an epic whose `directive-hold` note is in the ledger gets one "Still held after a fleetd restart: DIRECTIVE_CHANGED: …" notice per process, under the same budget (`Recorder.directive_held`). Chosen over a new ext field: the note is written before the notice is sent, and no format change is needed. Known limit: each restart repeats it once per held epic.
+- **FU-N2: dotted ticket ids on the dashboard.** `fleet_control_hold_line` accepts `.` in a ticket id and still refuses a leading `.`, `_` or `-` (the recorder's `facts._TICKET` rule).
+- **FU-N3: an accurate move notice for a ticket with no run.** A move seen by the hold's fetch of a ticket that is not active no longer says fleetd keeps the old epic's values; it says fleetd records the move and fetches the directive again when a run starts. Still one notice per ticket and move.
+- **Tests:** cases in `test_control_hold.py`, `test_facts_directive_hold.py` and `test-fleet-dashboard-control-facts.sh`, each failing without its fix.
+
 ## fleet-controller 0.115.0, ticket-auto-pipeline 0.212.0 (2026-12-14) — control-recorded-facts slice 6b: the directive hold and the confirm
 
 Slice 6b of Phase 9 of the trusted-control-plane programme (tasks 6.2 to 6.6). With `FLEET_CONTROL_FACTS` on, the epic's Branch Directive that fleetd fetched in slice 6a now decides. With the setting off nothing changes: the nine `test-control-facts-off-*.sh` fixtures, slice 0's `branch-resolve/` fixtures and `merge-rule/table.tsv` are unchanged.

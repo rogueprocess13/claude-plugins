@@ -1905,7 +1905,11 @@ the link's epic again after a move is a note with `to_epic` equal to
 three notes; a move to E-9 and back to the link is two. The same parent
 again writes nothing. The notice is sent once per ticket and move in a
 process (none for a move back to the link: the ticket is under its own
-epic again), and the log line once per ticket and epoch. A dispatch
+epic again), and the log line once per ticket and epoch. For a running
+ticket the notice says fleetd keeps the old epic's values; for a ticket
+with no run (the hold's fetch of a ticket that is not active) it says
+fleetd records the move and fetches the directive again when a run starts
+(follow-up FU-N3). A dispatch
 fetch, or the hold's fetch of a ticket that is not active, writes the
 same notes when the ticket's facts hold a link (a held ticket that waits
 on a put-off job, say): it links nothing, but the live parent and the
@@ -1929,7 +1933,12 @@ reminded within the same cap. All directive notices share a budget of 6
 per epic an hour; more are counted (`notices_over`). A start notice the
 budget refuses is not marked sent: each later pass tries again, so it
 goes out within the hour, once per epic and episode (whole-PR review of
-#1014). The budget stays a hard cap: an epic whose directive flips back
+#1014). Whether a start notice went out is kept in memory only: after a
+restart, an epic whose hold note is in the ledger already gets one notice
+"Still held after a fleetd restart: DIRECTIVE_CHANGED: …" per process in
+place of a start notice, under the same budget (follow-up FU-N1), so a
+start notice that waited for the budget when fleetd stopped is not lost.
+The budget stays a hard cap: an epic whose directive flips back
 and forth gets at most 6 notices an hour, start notices included. The other notices:
 tightening, put-back, malformed, parent change, confirm, reject, the epic
 limit, and the deferred merge at 24 hours. Field values in a notice are
@@ -1984,13 +1993,17 @@ and the monitor's "Control hold" line show a directive pause as "TID
 or, with the ledger in fault, "TID (DIRECTIVE_CHANGED, ledger fault:
 repair it, then confirm: fleet-directive-confirm.sh EPIC)". The epic is
 the pause's own (`ref`), else the ticket's link; anything that is not an
-issue id prints as `<epic>`.
+issue id prints as `<epic>`. A ticket id or epic may hold `.` (the
+recorder's rule, `facts._TICKET`); one that starts with `.`, `_` or `-`
+is not shown (follow-up FU-N2).
 
 **How long a hold lasts.** A person pause has no timer. It ends by a
 confirm, a put-back (or a tightening), the ticket's stop or cancel, or the
 setting off. A timed pause (for example `MODE_LOOSENED`) that starts
 while a person pause holds the ticket is kept under it, and a later timed
-key restarts it as it would restart a timed pause. When the person pause
+key restarts it as it would restart a timed pause. A timed key that comes
+after the kept pause's own end starts a new one (its `since` is now, so
+`PAUSE_BOUND` counts from it; follow-up FU-S1). When the person pause
 ends before the timed pause's own end, the ticket stays paused until that
 end, and fleetd's log line says so ("stays paused by its timed pause
 until …"); otherwise it says the ticket resumes.
@@ -2017,7 +2030,7 @@ until …"); otherwise it says the ticket resumes.
 - `Base` and `Sync Policy` are not compared, so a change of them is not
   seen.
 - A worker can re-parent its ticket: one notice, and the old epic's values
-  stay.
+  stay for its running epoch.
 - The PR-review agent can still merge with its own merge tool (until
   Phase 13).
 
@@ -2543,6 +2556,10 @@ loaded; the supervisor's directive steps return at once with no recorder.
   the put-back or a confirm. The pause costs nothing.
 - **Tracker down for days.** The children stay held: one start notice and
   7 reminders, then only the dashboard and `GET /health`.
+- **A restart repeats the hold's notice.** Whether the start notice went
+  out is not in the ledger (its format is frozen), so each restart sends
+  one "Still held after a fleetd restart" notice per held epic, even when
+  the start notice was sent before. The reminder count starts again too.
 - **Decision lookup.** `find_decision` gives only the latest confirm (or
   reject) for the content. When that one is of another episode, fleetd
   does not look for an earlier one that would count. This happens when a

@@ -5992,7 +5992,8 @@ class Recorder:
                     if link_epic is not None:
                         self._parent_changed(tid, facts, '', gen, jobs, now)
                 elif pfacts is not None:
-                    self._parent_changed(tid, pfacts, '', gen, jobs, now)
+                    self._parent_changed(tid, pfacts, '', gen, jobs, now,
+                                         running=False)
             elif link_epic is not None and link_epic != fetched_epic:
                 # Re-parented (review 6A-1): the epoch's link stands and the
                 # new epic gets no record from this ticket's fetch.
@@ -6295,9 +6296,11 @@ class Recorder:
         if facts.directive.get('epic') == found:
             self._parent_back_locked(tid, facts, gen, jobs)
         else:
-            self._parent_changed(tid, facts, found, gen, jobs, now)
+            self._parent_changed(tid, facts, found, gen, jobs, now,
+                                 running=False)
 
-    def _parent_changed(self, tid, facts, found, gen, jobs, now):
+    def _parent_changed(self, tid, facts, found, gen, jobs, now,
+                        running=True):
         """A fetch that names another parent than the ticket's link, or
         none (`found` ''), lock held. Slice 6b-B1 (decision 3.10): the
         ticket keeps its old epic's link and values, and no hold starts.
@@ -6308,7 +6311,11 @@ class Recorder:
         once per ticket and epoch. The notes are bounded by the fetches
         (one per ticket per FLEET_DIRECTIVE_CHECK_SECS, plus a forced one
         at an epoch's first dispatch), and each needs a tracker change;
-        no cap, since a dropped note would make the rebuild looser."""
+        no cap, since a dropped note would make the rebuild looser.
+        `running` False (a precheck's fetch: the ticket is not active):
+        the notice does not say fleetd keeps the old epic's values, as no
+        run uses them now (follow-up FU-N3); it says the directive is
+        fetched again when a run starts (D8)."""
         self.counts['directive_parent_changed'] += 1
         from_epic = facts.directive.get('epic')
         if facts.directive_parent != found:
@@ -6323,11 +6330,16 @@ class Recorder:
         if move not in self.index.directive_moves:
             self.index.directive_moves.add(move)
             where = f'epic {found}' if found else 'no parent'
-            self._directive_notice_locked(from_epic, (
-                f'{tid}: its parent is now {where} (it was epic '
-                f'{from_epic}). fleetd keeps epic {from_epic}\'s directive '
-                f'values for {tid} and holds nothing for the move.'), now,
-                thread=tid)
+            head = f'{tid}: its parent is now {where} (it was epic ' \
+                f'{from_epic}). '
+            if running:
+                text = (f'{head}fleetd keeps epic {from_epic}\'s directive '
+                        f'values for {tid} and holds nothing for the move.')
+            else:
+                text = (f'{head}{tid} has no run now: fleetd records the '
+                        f'move and holds nothing for it. When a run of '
+                        f'{tid} starts, fleetd fetches its directive again.')
+            self._directive_notice_locked(from_epic, text, now, thread=tid)
         key = (tid, facts.epoch)
         if key in self._directive_told:
             return
@@ -6745,7 +6757,9 @@ class Recorder:
         3.6): one when the hold starts, a reminder every
         DIRECTIVE_REMIND_SECS, at most DIRECTIVE_REMINDERS. An episode
         whose hold note is in the ledger already (told before a restart)
-        gets no second start notice. Never raises."""
+        gets one "still held" notice per process instead of a start notice
+        (follow-up FU-N1: the start notice may have waited for the budget
+        when fleetd stopped). Never raises."""
         try:
             now = self._clock()
             jobs = []
@@ -6772,9 +6786,13 @@ class Recorder:
                     if same:
                         state['episode'] = episode
                     elif told_before:
+                        # Follow-up FU-N1: the hold note is in the ledger,
+                        # but whether its start notice went out (or still
+                        # waited for the hourly budget) is not: this
+                        # process says once that the epic is still held.
                         self._directive_notice_state[epic] = {
                             'sha': sha, 'episode': episode, 'count': 0,
-                            'last': now, 'started': True}
+                            'last': now, 'started': False, 'still': True}
                     else:
                         self._directive_notice_state[epic] = {
                             'sha': sha, 'episode': episode, 'count': 0,
@@ -6787,10 +6805,12 @@ class Recorder:
                         # moves) is not marked sent: each later pass tries
                         # again until the budget allows, within the hour.
                         # The hold note above does not count as told.
-                        if self._directive_notice_locked(
-                                epic, _directive_hold_text(
-                                    epic, entry['effective'],
-                                    pending['record'], tids), now):
+                        text = _directive_hold_text(
+                            epic, entry['effective'], pending['record'],
+                            tids)
+                        if state.get('still'):
+                            text = 'Still held after a fleetd restart: ' + text
+                        if self._directive_notice_locked(epic, text, now):
                             state['started'] = True
                             state['last'] = now
                         continue
