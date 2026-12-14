@@ -1817,7 +1817,11 @@ the same `decision_seq` is applied, live and at a rebuild (at most 256
 decisions wait). fleetd queues the branch notes before the effective
 note, so after a crash between the two appends the confirm is taken up
 again, the replacement is not repeated, and a put-back that came first
-keeps the old record.
+keeps the old record. A waiting note is applied only while its ticket's
+parent is not another epic, so a move fetched between the crash and the
+retake keeps the old record too. The "done and merged" skip is checked
+when the note is queued only, not again when it is applied, since it
+reads fleetd's lines that are not in the ledger yet.
 
 **The bash readers.** `control_facts_load` checks the six directive
 values: the state (`verified`, `unverified`, `none`), the Merge Policy
@@ -1848,8 +1852,9 @@ state is `verified`:
 - **A confirm counts** for a ticket when `CONTROL_DIRECTIVE_CONFIRMED=1`
   and the ticket's current epic is empty (the parent was lost) or is
   `CONTROL_DIRECTIVE_EPIC`. In `resolve_branch_context` the current epic
-  is `epic_ref`; elsewhere `resolve_ticket_epic`, asked only when the
-  facts say confirmed.
+  is `epic_ref`; in `resolve_merge_policy` and `resolve_uat_policy` the
+  epic they already resolved; elsewhere `resolve_ticket_epic`, asked only
+  when the facts say confirmed.
 
 `unverified`, `none`, a bad value, no facts file, `FLEET_CONTROL_FACTS_DIR`
 unset, or no `lib/control-facts.sh` (one stderr line): today's values, the
@@ -1885,11 +1890,18 @@ stays unreadable. An invalid field value (`Merge Policy: yolo`) is
 malformed too, never a hold.
 
 **A changed or lost parent** (owner decision 3, deferred). A fetch that
-names another epic, or none, writes one `directive-parent-changed` note
-(`ticket`, `from_epic`, `to_epic`, `generation`) and one notice per
-ticket and move. The ticket keeps its old epic's link and values. There is
-no hold and no confirm per ticket. A confirm of the old epic does not
-count for the moved ticket.
+names another epic, or none, writes a `directive-parent-changed` note
+(`ticket`, `from_epic`, `to_epic`, `generation`) each time the parent
+fleetd knows changes, so the rebuild's last note is the live parent: a
+move from E-9 to no parent and back to E-9 is three notes. The same
+parent again writes nothing. The notice is sent once per ticket and move
+in a process, and the log line once per ticket and epoch. The notes have
+no cap: there is at most one fetch per ticket per
+`FLEET_DIRECTIVE_CHECK_SECS` (plus the forced fetch of an epoch's first
+dispatch), and each note needs a change in the tracker; a cap would drop
+a note the rebuild needs. The ticket keeps its old epic's link and
+values. There is no hold and no confirm per ticket. A confirm of the old
+epic does not count for the moved ticket.
 
 **Notices.** A person code sends no notice per child (a stated deviation
 from D6's one notice per key). Per epic and episode: one notice when the
@@ -2488,7 +2500,11 @@ loaded; the supervisor's directive steps return at once with no recorder.
     fetch has seen the move.
   - A lost parent (empty) counts as the confirmed epic.
   - A move back to the linked epic writes no note, so a rebuild keeps the
-    move until the next fetch. This is the strict side.
+    move until the next fetch. This is the strict side. Every other change
+    of the parent is a note (round R2), so the rebuild never ends on a
+    looser parent than the live one.
+  - A ticket whose parent flaps in the tracker writes one note per fetch
+    that sees a change; there is no cap (see "A changed or lost parent").
   - An operator symbolic link that gives `epic_ref` another folder name
     than the tracker id reads, before a confirm, as another epic: today's
     branch (the strict side).

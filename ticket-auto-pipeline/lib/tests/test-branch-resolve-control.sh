@@ -250,6 +250,28 @@ test_confirm_of_another_epic_does_not_count() {
   [ "$ok" = 1 ]
 }
 
+# Round R2 of the 6b review (N-c): resolve_uat_policy has already resolved
+# the ticket's epic, so a confirmed directive does not look it up again.
+# resolve_ticket_epic is a counting stub; the answer is unchanged.
+test_uat_policy_resolves_the_epic_once() {
+  local ok=1 root out
+  root=$(_root epic/new per-ticket manual)
+  _facts "$root" verified "" epic epic/old 1
+  out=$(
+    export REPOS_ROOT="$root" FLEET_CONTROL_FACTS_DIR="$root/facts"
+    # shellcheck source=../branch-resolve.sh
+    source "$CFF_LIB_DIR/branch-resolve.sh"
+    resolve_ticket_epic() {
+      echo x >>"$root/epic-lookups"
+      printf '%s\n' "$EPIC"
+    }
+    resolve_uat_policy "$TID"
+  )
+  _is "$out" epic || ok=0
+  _is "$(wc -l <"$root/epic-lookups" | tr -d ' ')" 1 || ok=0
+  [ "$ok" = 1 ]
+}
+
 test_verified_empty_branch_is_the_default() {
   local root ok=1
   root=$(_root epic/old per-ticket manual)
@@ -536,6 +558,7 @@ _run "control_facts_load checks the six directive values" test_load_checks_the_v
 _run "Merge Policy: stricter until a person confirmed (D-S1)" test_merge_stricter_until_confirmed
 _run "a re-parented ticket: today's branch until confirmed (D-S1)" test_reparented_ticket_keeps_todays_until_confirmed
 _run "a confirm of another epic does not count (round R, R-S1)" test_confirm_of_another_epic_does_not_count
+_run "resolve_uat_policy resolves the epic once (round R2, N-c)" test_uat_policy_resolves_the_epic_once
 _run "--branch stays first" test_branch_flag_stays_first
 _run "UAT policy: stricter until a person confirmed" test_uat_stricter_until_confirmed
 _run "uat-policy-guard.sh reads fleetd's directive" test_uat_policy_guard_reads_control

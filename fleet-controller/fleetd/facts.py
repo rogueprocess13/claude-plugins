@@ -2521,8 +2521,8 @@ class FactsIndex:
         # {'present', 'fields', 'extra', 'sha256'}. `effective` decides;
         # `pending` is a change episode waiting for a person.
         self.directives = {}
-        # Slice 6b: (ticket, from epic, to epic) moves with a
-        # `directive-parent-changed` note (one note per ticket and move),
+        # Slice 6b: (ticket, from epic, to epic) moves already told (one
+        # notice per ticket and move; round R2: the notes are not deduped),
         # epics dropped from memory (`prune_directives`), and epics past
         # the limit with nothing to drop while rebuilding.
         self.directive_moves = set()
@@ -2905,12 +2905,20 @@ class FactsIndex:
     def after_directive_note(self, topic, ext, result):
         """Slice 6b review round R (N2), the one rule of the rebuild and the
         live confirm: an applied `directive-effective` `how: confirmed`
-        note applies the `confirmed` branch notes of its decision seq."""
+        note applies the `confirmed` branch notes of its decision seq, each
+        only while `directive_parent_ok` holds for its ticket (round R2,
+        N-a). The merged-done-epoch skip (N1) is not repeated here: it
+        reads fleetd's unappended lines too, so it is not the same on both
+        paths."""
         if (result == 'applied' and topic == TOPIC_DIRECTIVE_EFFECTIVE
                 and ext.get('how') == HOW_CONFIRMED
                 and _int_ok(ext.get('decision_seq'))):
             for waiting in self.branch_waiting.pop(ext['decision_seq'], []):
-                self.apply_fact(waiting)
+                # Round R2 (N-a): not for a ticket whose parent is now
+                # another epic (a move fetched after a crash between the
+                # two appends); the confirm does not count for it.
+                if directive_parent_ok(self.tickets.get(waiting['ticket'])):
+                    self.apply_fact(waiting)
 
     def wait_branch_confirmed(self, ext):
         """Keep a `confirmed` branch note until the `directive-effective`
@@ -5897,9 +5905,10 @@ class Recorder:
           ticket was re-parented), or none: nothing recorded for the new
           epic (no `epic-directive` note, no link, no facts-file change);
           the ticket keeps its old epic's link and values (design revision
-          13, owner decision 3). One `directive-parent-changed` note and
-          one notice per ticket and move; logged once per ticket and
-          epoch; the old epic's check time is not stamped.
+          13, owner decision 3). A `directive-parent-changed` note each
+          time the parent fleetd knows changes (round R2), one notice per
+          ticket and move; logged once per ticket and epoch; the old
+          epic's check time is not stamped.
 
         A task with `precheck` (a queued ticket not active yet,
         `directive_precheck`) records what it learns of the epic and keeps
@@ -6215,22 +6224,29 @@ class Recorder:
 
     def _parent_changed(self, tid, facts, found, gen, jobs, now):
         """A fetch that names another parent than the ticket's link, or
-        none (`found` ''), lock held. Slice 6b-B1 (decision 3.10): one
-        `directive-parent-changed` note and one notice per ticket and move;
-        the ticket keeps its old epic's link and values, and no hold
-        starts. Logged once per ticket and epoch."""
+        none (`found` ''), lock held. Slice 6b-B1 (decision 3.10): the
+        ticket keeps its old epic's link and values, and no hold starts.
+        A `directive-parent-changed` note each time the parent fleetd
+        knows changes (round R2, R2-M1: the rebuild's last note must be
+        the live parent, so a move back to an epic seen before is a note
+        too); one notice per ticket and move (`directive_moves`). Logged
+        once per ticket and epoch. The notes are bounded by the fetches
+        (one per ticket per FLEET_DIRECTIVE_CHECK_SECS, plus a forced one
+        at an epoch's first dispatch), and each needs a tracker change;
+        no cap, since a dropped note would make the rebuild looser."""
         self.counts['directive_parent_changed'] += 1
-        # Round R (R-S1): what the ticket's parent is now, so a confirm of
-        # its old epic does not count for it (`directive_parent_ok`).
-        facts.directive_parent = found
         from_epic = facts.directive.get('epic')
-        move = (tid, from_epic, found)
-        if move not in self.index.directive_moves:
-            self.index.directive_moves.add(move)
+        if facts.directive_parent != found:
+            # Round R (R-S1): what the ticket's parent is now, so a confirm
+            # of its old epic does not count for it (`directive_parent_ok`).
+            facts.directive_parent = found
             jobs.append(Job('note', tid, {
                 'topic': TOPIC_DIRECTIVE_PARENT,
                 'ext': {'ticket': tid, 'from_epic': from_epic,
                         'to_epic': found, 'generation': gen}}))
+        move = (tid, from_epic, found)
+        if move not in self.index.directive_moves:
+            self.index.directive_moves.add(move)
             where = f'epic {found}' if found else 'no parent'
             self._directive_notice_locked(from_epic, (
                 f'{tid}: its parent is now {where} (it was epic '

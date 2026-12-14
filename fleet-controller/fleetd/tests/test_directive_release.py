@@ -679,6 +679,119 @@ class Branch(_Release):
         self.assertEqual(self.facts(rec).branch, self.OLD)
 
 
+    # Round R2 of the 6b review.
+
+    def _parents_noted(self):
+        return [(n['from_epic'], n['to_epic'])
+                for n in self.env.notes_of(f.TOPIC_DIRECTIVE_PARENT)]
+
+    def test_r2_m1_a_repeat_move_is_noted_so_the_rebuild_agrees(self):
+        # R2-M1, the reviewer's probe: E-1 -> E-9 -> no parent -> E-9
+        # again. The second move to E-9 is a note too (the notice is not
+        # repeated), so the rebuild ends on E-9, and a confirm of E-1 does
+        # not count for the ticket after a restart.
+        self._first_sight_in_ledger()
+        self.answer(RTID, _got(epic='E-9', branch='epic/e-9'))
+        self.reap(gen=3)
+        self.answer(RTID, _got('no-parent'))
+        self.reap(gen=4)
+        self.notices()
+        self.answer(RTID, _got(epic='E-9', branch='epic/e-9'),
+                    _got(branch='epic/e-2'))
+        self.reap(gen=5)
+        self.assertEqual(self.facts().directive_parent, 'E-9')
+        self.assertEqual(self._parents_noted(),
+                         [(EPIC, 'E-9'), (EPIC, ''), (EPIC, 'E-9')])
+        # The notice of the move to E-9 is not repeated.
+        self.assertEqual([n for n in self.notices() if 'E-9' in str(n)], [])
+        # The same parent again writes nothing.
+        self.answer(RTID, _got(epic='E-9', branch='epic/e-9'))
+        self.reap(gen=6)
+        self.assertEqual(len(self._parents_noted()), 3)
+        rec = self.restart()
+        rec.drain_once()
+        self.assertEqual(self.facts(rec).directive_parent, 'E-9')
+        self.assertFalse(rec.merge_facts(RTID)['directive']['confirmed'])
+        self.person()
+        self.step()
+        self.assertIsNone(rec.directive_pending_of(EPIC))
+        self.assertEqual(self.facts(rec).branch, self.OLD)
+        self.assertEqual(self._replaced_notes(), [])
+        values = rec.merge_facts(RTID)['directive']
+        self.assertEqual((values['confirmed'], values['parent']),
+                         (False, 'E-9'))
+        rec = self.restart()
+        rec.drain_once()
+        self.assertEqual(self.facts(rec).directive_parent, 'E-9')
+        self.assertEqual(self.facts(rec).branch, self.OLD)
+        self.assertFalse(rec.merge_facts(RTID)['directive']['confirmed'])
+
+    def test_r2_m1_a_move_of_an_earlier_epoch_does_not_hide_this_ones(self):
+        # The cross-epoch variant: the move E-1 -> E-9 was noted in the
+        # first epoch; the next epoch links E-1 again and the ticket moves
+        # to E-9 again. That move is a note too.
+        self._first_sight_in_ledger()
+        self.answer(RTID, _got(epic='E-9', branch='epic/e-9'))
+        self.reap(gen=3)
+        self.rec.terminal(RTID, 3, 'done')
+        self.rec.drain_once()
+        self.answer(RTID, _got(branch='epic/e-2'))
+        self.dispatch(gen=4)
+        self.assertEqual(self.facts().epoch, 1)
+        self.assertIsNone(self.facts().directive_parent)
+        self.answer(RTID, _got(epic='E-9', branch='epic/e-9'),
+                    _got(branch='epic/e-2'))
+        self.reap(gen=5)
+        self.assertEqual(self.facts().directive_parent, 'E-9')
+        self.assertEqual(self._parents_noted(),
+                         [(EPIC, 'E-9'), (EPIC, 'E-9')])
+        rec = self.restart()
+        rec.drain_once()
+        self.assertEqual(self.facts(rec).epoch, 1)
+        self.assertEqual(self.facts(rec).directive_parent, 'E-9')
+        self.assertFalse(rec.merge_facts(RTID)['directive']['confirmed'])
+        self.person()
+        self.step()
+        self.assertFalse(rec.merge_facts(RTID)['directive']['confirmed'])
+        self.assertEqual(self._replaced_notes(), [])
+
+    def test_r2_na_a_waiting_note_of_a_moved_ticket_is_not_applied(self):
+        # N-a: only the confirm's branch note is appended, then fleetd
+        # stops; after the restart the ticket's fetch names E-9 before the
+        # confirm is taken up again. The waiting note is not applied when
+        # the effective note comes (the ticket's parent is another epic),
+        # live and at the rebuild.
+        self._first_sight_in_ledger()
+        self.person()
+        with self.rec._lock:
+            before = len(self.rec._jobs)
+        self.assertEqual(self.rec.directive_decisions()['confirmed'], [EPIC])
+        with self.rec._lock:
+            queued = list(self.rec._jobs)[before:]
+            for job in queued[1:]:
+                self.rec._jobs.remove(job)
+        self.rec.drain_once()
+        self.assertEqual(len(self._replaced_notes()), 1)
+        rec = self.restart()
+        rec.drain_once()
+        self.assertEqual(self.facts(rec).branch, self.OLD)
+        with mock.patch.object(rec, 'directive_decisions',
+                               return_value=None):
+            self.answer(RTID, _got(epic='E-9', branch='epic/e-9'))
+            rec.first_dispatch(RTID, 3, self.env.obs([], whole=True))
+            rec.drain_once()
+        self.assertEqual(self.facts(rec).directive_parent, 'E-9')
+        self.step()
+        self.assertIsNone(rec.directive_pending_of(EPIC))
+        self.assertEqual(len(self.confirmed_notes()), 1)
+        self.assertEqual(self.facts(rec).branch, self.OLD)
+        rec = self.restart()
+        rec.drain_once()
+        self.assertEqual(self.facts(rec).branch, self.OLD)
+        with rec._lock:
+            self.assertEqual(dict(rec.index.branch_waiting), {})
+
+
 class FactNote(unittest.TestCase):
     """The `confirmed` source is for `branch` notes only."""
 

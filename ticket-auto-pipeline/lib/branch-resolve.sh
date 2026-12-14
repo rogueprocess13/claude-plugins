@@ -219,11 +219,16 @@ _branch_cf_branch_ok() {
   [ -n "$_BR_CF_EPIC" ] && [ "$_BR_CF_EPIC" = "${1:-}" ]
 }
 
-# branch_cf_uat_policy <TID> <today's policy> — the UAT policy a decision
-# uses: today's with FLEET_CONTROL_FACTS_DIR unset or no verified control
-# directive, else as _branch_cf_uat says. Always rc 0.
+# branch_cf_uat_policy <TID> <today's policy> [<current epic>] — the UAT
+# policy a decision uses: today's with FLEET_CONTROL_FACTS_DIR unset or no
+# verified control directive, else as _branch_cf_uat says. <current epic>:
+# as _branch_cf_take (a caller that has already resolved the ticket's epic
+# passes it, so resolve_ticket_epic is not run twice; round R2, N-c).
+# Always rc 0.
 branch_cf_uat_policy() {
-  _branch_cf_directive "${1:-}" || true
+  local -a cur=()
+  [ $# -lt 3 ] || cur=("$3")
+  _branch_cf_directive "${1:-}" "${cur[@]}" || true
   _branch_cf_uat "${2:-}"
 }
 
@@ -450,7 +455,7 @@ resolve_uat_policy() {
   # the manifest's until a person confirmed (branch_cf_uat_policy). Its
   # one-line notice goes nowhere here: callers read this in $(...), where
   # the told-once flag would not stick (review of 6b-D, N1).
-  branch_cf_uat_policy "$ticket_id" "${_EBD_UAT_POLICY:-per-ticket}" 2>/dev/null
+  branch_cf_uat_policy "$ticket_id" "${_EBD_UAT_POLICY:-per-ticket}" "$parent_id" 2>/dev/null
 }
 
 # resolve_merge_policy <TICKET_ID>
