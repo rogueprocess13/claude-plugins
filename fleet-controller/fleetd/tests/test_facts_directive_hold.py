@@ -689,6 +689,7 @@ class _B1(unittest.TestCase):
         self.state_dir = self.env.root / 'state'
         self.state_dir.mkdir()
         self.sup = _Sup(self.rec, self.state_dir, self.env.clock)
+        self.notify_ok = True
 
     def answer(self, tid, *answers):
         self.env.tracker.answers[tid] = list(answers)
@@ -703,7 +704,18 @@ class _B1(unittest.TestCase):
         self.rec.drain_once()
 
     def notices(self):
-        return self.rec.take_notices()
+        """The notices the main loop's pass sends (`control_facts_notices`,
+        notifier answering `self.notify_ok`), then the told notes drained."""
+        sent = []
+
+        def notify(thread, text):
+            sent.append((thread, text))
+            return self.notify_ok
+
+        with mock.patch.object(self.sup, '_notify_control', notify):
+            self.sup.control_facts_notices()
+        self.sup._facts.drain_once()
+        return sent
 
     def records(self, kind):
         return [r for r in self.env.records() if r['kind'] == kind]
@@ -730,6 +742,10 @@ class _Sup:
         sup_mod.Supervisor._control_hold_say_once_locked)
     _directive_paused_ended = sup_mod.Supervisor._directive_paused_ended
     _record_repos_root = sup_mod.Supervisor._record_repos_root
+    control_facts_notices = sup_mod.Supervisor.control_facts_notices
+
+    def _notify_control(self, thread, text):
+        return True
 
     def __init__(self, rec, state_dir, clock):
         self._facts = rec
@@ -741,6 +757,7 @@ class _Sup:
         self._state_lock = threading.RLock()
         self._control_hold_told = set()
         self._control_hold_redrive = {}
+        self._facts_notice_retry = []
 
     def queue(self, *tids):
         qfile = (self._state_dir
@@ -2573,6 +2590,260 @@ class WholePRReview(_B1):
         self.step()
         self.assertEqual(self.notices(), [])
         self.assertEqual(self.rec.health()['directive_holds'], 1)
+
+    def test_fu_n1_a_restart_before_the_budget_frees_still_tells(self):
+        # Follow-up FU-N1: the start notice waits for the spent budget and
+        # fleetd restarts inside that hour. The hold note is in the ledger
+        # (told before), so the new process sends one "still held" notice
+        # for the epic, and only one.
+        _manifest(self.env, merge='manual')
+        self.answer(RTID, _got(), _got(merge='on-all-children-done'))
+        self.dispatch()
+        self.notices()
+        with self.rec._lock:
+            for i in range(f.DIRECTIVE_NOTICES_PER_HOUR):
+                self.rec._directive_notice_locked(EPIC, f'move {i}',
+                                                  self.env.clock.now)
+        self.notices()
+        self.reap()
+        self.step()
+        self.step()
+        self.assertTrue(self.held())
+        self.assertEqual(self.notices(), [])
+        self.assertEqual(len(self.env.notes_of(f.TOPIC_DIRECTIVE_HOLD)), 1)
+        self.rec.stop()
+        rec = self.env.recorder()
+        rec.start_tickets([(RTID, 2, self.env.obs([]), 'STEP_2')])
+        self.env.tracker.answers[RTID] = [_got(merge='on-all-children-done')]
+        rec.drain_once()
+        self.rec = self.sup._facts = rec
+        self.env.clock.now += 60
+        self.step()
+        self.step()
+        got = self.notices()
+        self.assertEqual(len(got), 1, got)
+        self.assertTrue(got[0][1].startswith(
+            'Still held after a fleetd restart: DIRECTIVE_CHANGED'), got)
+        self.step()
+        self.step()
+        self.assertEqual(self.notices(), [])
+        self.assertEqual(len(self.env.notes_of(f.TOPIC_DIRECTIVE_HOLD)), 1)
+        self.assertEqual(self.rec.health()['directive_holds'], 0)
+
+    def _restart_rec(self):
+        self.rec.stop()
+        rec = self.env.recorder()
+        rec.start_tickets([(RTID, 2, self.env.obs([]), 'STEP_2')])
+        self.env.tracker.answers[RTID] = [_got(merge='on-all-children-done')]
+        rec.drain_once()
+        self.rec = self.sup._facts = rec
+
+    def _crash_loop(self, restarts=20):
+        """Restart fleetd `restarts` times, 30 s apart; the notices the
+        loop sent."""
+        sent = []
+        for _ in range(restarts):
+            self._restart_rec()
+            self.env.clock.now += 30
+            self.step()
+            self.step()
+            sent += self.notices()
+        return sent
+
+    def test_fu_n1_a_crash_loop_tells_the_hold_once(self):
+        # Review of the follow-up (FU-N1): the start notice went out and a
+        # `directive-hold-told` note records it, so twenty restarts within
+        # ten minutes send no "still held" notice at all.
+        _manifest(self.env, merge='manual')
+        self.answer(RTID, _got(), _got(merge='on-all-children-done'))
+        self.dispatch()
+        self.reap()
+        self.step()
+        self.step()
+        self.assertTrue(self.held())
+        first = self.notices()
+        self.assertEqual(len(first), 1, first)
+        self.assertTrue(first[0][1].startswith('DIRECTIVE_CHANGED'), first)
+        (told,) = self.env.notes_of(f.TOPIC_DIRECTIVE_HOLD_TOLD)
+        (hold,) = self.env.notes_of(f.TOPIC_DIRECTIVE_HOLD)
+        self.assertEqual(told['epic'], EPIC)
+        self.assertEqual(told['episode'], hold['episode'])
+        self.assertEqual(self._crash_loop(), [])
+        self.assertTrue(self.held())
+        self.assertEqual(len(self.env.notes_of(f.TOPIC_DIRECTIVE_HOLD)), 1)
+        self.assertEqual(
+            len(self.env.notes_of(f.TOPIC_DIRECTIVE_HOLD_TOLD)), 1)
+
+    def test_fu_n1_a_crash_loop_after_a_refused_start_tells_once(self):
+        # The start notice waited for the spent budget when fleetd stopped:
+        # the first restart sends one "still held" notice and records it;
+        # the rest of the loop sends nothing.
+        _manifest(self.env, merge='manual')
+        self.answer(RTID, _got(), _got(merge='on-all-children-done'))
+        self.dispatch()
+        self.notices()
+        with self.rec._lock:
+            for i in range(f.DIRECTIVE_NOTICES_PER_HOUR):
+                self.rec._directive_notice_locked(EPIC, f'move {i}',
+                                                  self.env.clock.now)
+        self.notices()
+        self.reap()
+        self.step()
+        self.step()
+        self.assertTrue(self.held())
+        self.assertEqual(self.notices(), [])
+        self.assertEqual(
+            self.env.notes_of(f.TOPIC_DIRECTIVE_HOLD_TOLD), [])
+        self.env.clock.now += 60
+        sent = self._crash_loop()
+        self.assertEqual(len(sent), 1, sent)
+        self.assertTrue(sent[0][1].startswith(
+            'Still held after a fleetd restart: DIRECTIVE_CHANGED'), sent)
+        self.assertEqual(
+            len(self.env.notes_of(f.TOPIC_DIRECTIVE_HOLD_TOLD)), 1)
+
+    def test_m1_a_notice_not_sent_is_told_after_a_restart(self):
+        # Review M1 of #1015: the notifier did not run (no script, an
+        # OSError, a timeout). No told note is written, the notice is tried
+        # MERGE_NOTICE_TRIES times, and a restart sends exactly one "still
+        # held" notice, which is then recorded.
+        _manifest(self.env, merge='manual')
+        self.answer(RTID, _got(), _got(merge='on-all-children-done'))
+        self.dispatch()
+        self.reap()
+        self.notify_ok = False
+        self.step()
+        self.step()
+        self.assertTrue(self.held())
+        tried = []
+        for _ in range(sup_mod.MERGE_NOTICE_TRIES + 2):
+            tried += self.notices()
+            self.step()
+        self.assertEqual(len(tried), sup_mod.MERGE_NOTICE_TRIES, tried)
+        self.assertTrue(all(t.startswith('DIRECTIVE_CHANGED')
+                            for _e, t in tried), tried)
+        self.assertEqual(self.sup._facts_notice_retry, [])
+        self.assertEqual(
+            self.env.notes_of(f.TOPIC_DIRECTIVE_HOLD_TOLD), [])
+        self.notify_ok = True
+        self.env.clock.now += 60
+        sent = self._crash_loop(restarts=3)
+        self.assertEqual(len(sent), 1, sent)
+        self.assertTrue(sent[0][1].startswith(
+            'Still held after a fleetd restart: DIRECTIVE_CHANGED'), sent)
+        self.assertEqual(
+            len(self.env.notes_of(f.TOPIC_DIRECTIVE_HOLD_TOLD)), 1)
+
+    def test_m1_a_send_that_fails_once_is_retried_and_then_told(self):
+        _manifest(self.env, merge='manual')
+        self.answer(RTID, _got(), _got(merge='on-all-children-done'))
+        self.dispatch()
+        self.reap()
+        self.step()
+        self.step()
+        self.notify_ok = False
+        self.assertEqual(len(self.notices()), 1)
+        self.assertEqual(
+            self.env.notes_of(f.TOPIC_DIRECTIVE_HOLD_TOLD), [])
+        self.notify_ok = True
+        again = self.notices()
+        self.assertEqual(len(again), 1, again)
+        self.assertTrue(again[0][1].startswith('DIRECTIVE_CHANGED'), again)
+        self.assertEqual(
+            len(self.env.notes_of(f.TOPIC_DIRECTIVE_HOLD_TOLD)), 1)
+        self.assertEqual(self._crash_loop(restarts=3), [])
+
+    def test_m1_a_sent_notice_is_not_sent_again_on_restart(self):
+        _manifest(self.env, merge='manual')
+        self.answer(RTID, _got(), _got(merge='on-all-children-done'))
+        self.dispatch()
+        self.reap()
+        self.step()
+        self.step()
+        self.assertEqual(len(self.notices()), 1)
+        self.assertEqual(
+            len(self.env.notes_of(f.TOPIC_DIRECTIVE_HOLD_TOLD)), 1)
+        self.assertEqual(self._crash_loop(restarts=1), [])
+
+    def test_fu_n1_the_told_note_rebuilds(self):
+        ext = {'epic': EPIC, 'episode': 7}
+        self.assertTrue(f.directive_hold_told_ext_ok(ext))
+        self.assertFalse(f.directive_hold_told_ext_ok(dict(ext, x=1)))
+        self.assertFalse(f.directive_hold_told_ext_ok(dict(ext, episode='7')))
+        self.assertFalse(f.directive_hold_told_ext_ok({'epic': EPIC}))
+        self.assertIn(f.TOPIC_DIRECTIVE_HOLD_TOLD, f.NOTE_TOPICS)
+        self.assertIn(f.TOPIC_DIRECTIVE_HOLD_TOLD, f.DIRECTIVE_TOPICS)
+
+    def _precheck_move(self, done):
+        """A held ticket, no longer active, moved to E-9 and fetched by a
+        precheck; `done`: its epoch's `done` is recorded (its run ended).
+        The move notices sent, then those of a second fetch."""
+        _manifest(self.env, merge='manual')
+        self.answer(RTID, _got(), _got(merge='on-all-children-done'))
+        self.dispatch()
+        self.reap()
+        self.step()
+        self.rec.forget(RTID)
+        self.rec.drain_once()
+        facts = self.rec.index.tickets[RTID]
+        self.assertIsNone(facts.terminal_gen)
+        if done:
+            facts.terminal_gen = 2
+        self.sup._control_hold_redrive = {RTID: ('replay', 2, 0, 'exit')}
+        self.notices()
+        self.always(RTID, _got(epic='E-9'))
+        self.interval()
+        self.step()
+        self.step()
+        first = [t for _e, t in self.notices() if 'parent is now' in t]
+        self.interval()
+        self.step()
+        self.step()
+        again = [t for _e, t in self.notices() if 'parent is now' in t]
+        return first, again
+
+    def test_fu_n3_a_move_of_a_ticket_with_no_run_is_told_as_such(self):
+        # Follow-up FU-N3: a ticket whose run ended (its `done` recorded),
+        # fetched by a precheck, moved to another epic. The notice does not
+        # say fleetd keeps the old epic's values for it; it is sent once
+        # for the move.
+        first, again = self._precheck_move(done=True)
+        self.assertEqual(first, [
+            f'{RTID}: its parent is now epic E-9 (it was epic {EPIC}). '
+            f'{RTID} has no run now: fleetd records the move and holds '
+            f'nothing for it. When a run of {RTID} starts, fleetd fetches '
+            'its directive again.'])
+        self.assertEqual(again, [])
+
+    def test_fu_n3_a_held_tickets_unfinished_run_keeps_the_old_values(self):
+        # Review of FU-N3: a held ticket that is not active but whose run
+        # has not ended (no `done` in its epoch) is told that fleetd keeps
+        # the old epic's values for that run, not that it has no run.
+        first, again = self._precheck_move(done=False)
+        self.assertEqual(first, [
+            f'{RTID}: its parent is now epic E-9 (it was epic {EPIC}). '
+            f'fleetd keeps epic {EPIC}\'s directive values for the '
+            f'unfinished run of {RTID} and holds nothing for the move. A '
+            f'new run of {RTID} is judged by the parent the tracker names '
+            'then.'])
+        self.assertEqual(again, [])
+
+    def test_fu_n3_precheck_running(self):
+        self.assertIs(f._precheck_running(None), False)
+        facts = f.TicketFacts()
+        self.assertEqual(f._precheck_running(facts), f.RUN_UNFINISHED)
+        facts.terminal_gen = 3
+        self.assertIs(f._precheck_running(facts), False)  # run ended
+
+    def test_fu_n3_a_running_tickets_move_keeps_its_text(self):
+        _manifest(self.env, merge='manual')
+        self.answer(RTID, _got(), _got(epic='E-9'))
+        self.dispatch()
+        self.reap()
+        moves = [t for _e, t in self.notices() if 'parent is now' in t]
+        self.assertEqual(len(moves), 1, moves)
+        self.assertIn(f'fleetd keeps epic {EPIC}\'s directive values for '
+                      f'{RTID}', moves[0])
 
     # N1: a precheck that sees a re-parent records it.
 

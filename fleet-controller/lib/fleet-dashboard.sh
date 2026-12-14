@@ -459,7 +459,7 @@ fleet_control_hold_line() {
   state=$(jq -r '.state // "" | tostring' "$file" 2>/dev/null) || state=""
   case "$total" in '' | *[!0-9]*) total=0 ;; esac
   while IFS=$'\x1f' read -r tid code secs epic; do
-    case "$tid" in '' | *[!A-Za-z0-9_-]*) continue ;; esac
+    case "$tid" in '' | *[!A-Za-z0-9._-]* | [._-]*) continue ;; esac
     [ "${#tid}" -le 64 ] || continue
     case "$code" in '' | *[!A-Z_]*) continue ;; esac
     [ "${#code}" -le 32 ] || continue
