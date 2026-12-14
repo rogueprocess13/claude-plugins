@@ -2073,6 +2073,33 @@ class TestNextStep(unittest.TestCase):
         r = next_step(self.table, 'STEP_4_6', self._fail('BLOCK'), {'ITERATION': 0})
         self.assertEqual(r.kind, NEXT_TERMINAL)
 
+    def test_pr_review_post_spawn_fail_is_a_named_gate_stop(self):
+        # #1012 review S1: a review not passed for want of post-spawn's own
+        # record stops with a code, so the outcome and the notice name it.
+        result = PhaseOutcome('fail', '', 'post-spawn', 'post-spawn failed')
+        r = next_step(self.table, 'STEP_4_6', result, {'ITERATION': 0})
+        self.assertEqual((r.kind, r.exit_code, r.gate_stop_code),
+                         (NEXT_TERMINAL, 1, 'PR_REVIEW_POST_SPAWN_FAILED'))
+        self.assertEqual(r.detail, 'post-spawn failed')
+        self.assertFalse(r.already_logged)
+
+    def test_pr_review_record_must_follow_the_route_anchor(self):
+        # #1012 review M1: only a record after post-spawn's anchor is its.
+        rec = ('2026-10-01T00:00:01Z|META|phase-result|info|'
+               '{"phase":"PR-REVIEW","claimed_verdict":"PASS",'
+               '"parse_status":"ok"}')
+        anchor = ('2026-10-01T00:00:02Z|META|phase-route-anchor|info|'
+                  'PR-REVIEW attempt=1')
+        verify_anchor = anchor.replace('|PR-REVIEW ', '|VERIFY ')
+        after = phase_dispatch.review_record_after_anchor
+        self.assertTrue(after('PR-REVIEW', [anchor, rec]))
+        self.assertTrue(after('PR-REVIEW', [rec, anchor, rec]))
+        self.assertFalse(after('PR-REVIEW', [rec, anchor]))
+        self.assertFalse(after('PR-REVIEW', [rec]))
+        self.assertFalse(after('PR-REVIEW', [anchor]))
+        self.assertFalse(after('PR-REVIEW', []))
+        self.assertFalse(after('PR-REVIEW', [verify_anchor, rec]))
+
     def test_pr_iterate_done_goes_back_to_implement(self):
         r = next_step(self.table, PR_ITERATE, self._done(), {})
         self.assertEqual((r.kind, r.step_id), (NEXT_ADVANCE, 'STEP_4'))

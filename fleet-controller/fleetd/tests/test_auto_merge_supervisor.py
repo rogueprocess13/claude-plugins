@@ -18,6 +18,8 @@ import contextlib
 import io
 import json
 import os
+import re
+import subprocess
 import sys
 import tempfile
 import threading
@@ -42,6 +44,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent.parent.parent
 TABLE_PATH = (REPO_ROOT / 'ticket-auto-pipeline' / 'skills' / 'ticket-flow'
               / 'dispatch-table.json')
 TID = 'TEST-7'
+LIB = REPO_ROOT / 'ticket-auto-pipeline' / 'lib'
 
 _GH = '''#!/usr/bin/env bash
 printf '%s\\n' "$*" >> "@CALLS@"
@@ -152,9 +155,26 @@ class _Base(unittest.TestCase):
         if requested:
             lines.append(f'export AUTONOMY="{requested}"')
         self.env_file.write_text('\n'.join(lines) + '\n')
-        self.log_file.write_text('\n'.join(_merge_rule.log_lines(
-            logmode, outcome, case, review=False)) + '\n')
+        self.log_file.write_text('\n'.join(_merge_rule.head_lines(
+            logmode, outcome, case)) + '\n')
+        # The review's bracket is fleetd's own (#1012): the STEP_4_6 spawn
+        # writes the `|waiting|` line; the fork itself is a stub.
+        self._spawn_review()
+        with open(self.log_file, 'a') as fh:
+            fh.writelines(line + '\n' for line in _merge_rule.agent_lines(case))
         self._pr(state='MERGED' if case == 'already-merged' else 'OPEN')
+
+    def _spawn_review(self):
+        """`spawn_phase(STEP_4_6)` with the fork stubbed out; keeps the
+        spawn's line offset for the reap's entry and forgets the child."""
+        spawn = mock.Mock(phase='PR-REVIEW')
+        with mock.patch.object(sup_mod, 'spawn_phase_worker',
+                               return_value=(2 ** 22 + 7, 'sess', spawn)):
+            self.sup.spawn_phase(TID, 'STEP_4_6', str(self.log_file),
+                                 table=self.table,
+                                 env_file=str(self.env_file))
+        self.entry_offset = self.sup._children.get(TID)['log_line_offset']
+        self.sup._children.remove(TID)
 
     def _entry(self, step_id):
         return {'phase': 'PR-REVIEW', 'step_id': step_id,
@@ -171,9 +191,11 @@ class _Base(unittest.TestCase):
                 if line.startswith(prefix)]
 
     def _reap(self, step_id='STEP_4_6', verdict='PASS', exit_code=0,
-              drain=True):
+              drain=True, return_text=None):
         """Reap one PR-REVIEW worker whose post-spawn recorded `verdict`.
-        Returns `(spawned step ids, finalize mock)`."""
+        With `return_text`, the real `router-step.sh post-spawn` runs on it
+        as the worker's return instead. Returns `(spawned step ids,
+        finalize mock)`."""
         def _post_spawn(phase_arg, tid, log_file, text, **kw):
             with open(log_file, 'a') as fh:
                 fh.write('2026-10-01T00:00:02Z|META|phase-route-anchor|info|'
@@ -190,8 +212,13 @@ class _Base(unittest.TestCase):
         skip = router_step.Inspector(True, 'skip', '', '')
         no_retro = router_step.RetroCheck(False, (), False, True, '')
         spawned = []
-        with mock.patch.object(router_step, 'post_spawn',
-                               side_effect=_post_spawn), \
+        if return_text is None:
+            post = mock.patch.object(router_step, 'post_spawn',
+                                     side_effect=_post_spawn)
+        else:
+            post = mock.patch.object(phase_mod, 'worker_return_text',
+                                     return_value=return_text)
+        with post, \
                 mock.patch.object(router_step, 'inspector',
                                   return_value=skip), \
                 mock.patch.object(router_step, 'retro_check',
@@ -331,6 +358,243 @@ class MergeRuleTableTest(_Base):
         self.assertIn('|META|pr-auto-merge|skip|PR_HEAD_MISMATCH',
                       self._log())
         self.assertEqual(self._gh_calls('pr merge'), [])
+
+
+# ── #1012: the PR-review bracket fleetd opens at the spawn ──────────────────
+
+class ReviewBracketTest(_Base):
+    """Under phase dispatch fleetd writes the `PR-REVIEW|pr-review|waiting|`
+    line at the STEP_4_6 spawn; `router-step.sh post-spawn` writes the anchor
+    after the worker returned. No line here is written by hand but the
+    worker's own `checkout-pr` line."""
+
+    BLOCK = ('summary\n=== PHASE_RESULT ===\nSCHEMA_VERSION: 1\n'
+             'PHASE: PR-REVIEW\nVERIFIER: pr_review\nVERDICT: {v}\n'
+             '=== END PHASE_RESULT ===\n')
+
+    def _route(self, shell):
+        env = dict(os.environ, FLEET_ROUTER_STEP_SHELL=shell)
+        out = subprocess.run(
+            ['bash', str(LIB / 'phase-route.sh'), 'PR-REVIEW',
+             str(self.log_file)], capture_output=True, text=True, env=env,
+            check=False).stdout
+        found = dict(re.findall(r'^(ROUTE_[A-Z]+)=(.*)$', out, re.M))
+        return found.get('ROUTE_VERDICT'), found.get('ROUTE_SOURCE')
+
+    def _decide(self):
+        ctx = self.sup._post_dispatch_ctx(
+            TID, {'log_file': str(self.log_file), 'hb_log_file': '',
+                  'env_file': str(self.env_file)})
+        return orchestration.decide_merge(
+            orchestration.gather_merge_inputs(ctx))
+
+    def test_the_spawn_opens_the_bracket_and_writes_no_anchor(self):
+        with mock.patch.dict(os.environ, {'ANTHROPIC_MODEL': 'test-model'}):
+            self._ticket()
+        lines = self._log().splitlines()
+        self.assertTrue(any('|META|model|info|{"phase":"PR-REVIEW",'
+                            '"model":"test-model"}' in line
+                            for line in lines), lines)
+        waiting = [i for i, line in enumerate(lines)
+                   if '|PR-REVIEW|pr-review|waiting|' in line]
+        self.assertEqual(len(waiting), 1, lines)
+        # Before the spawn's line offset: not one of the worker's lines.
+        self.assertLess(waiting[0], self.entry_offset)
+        self.assertFalse(any('phase-route-anchor' in line for line in lines))
+        # Before the reap the review has no verdict.
+        self.assertEqual(self._route('true'), ('BLOCK', 'no-anchor'))
+
+    def test_a_passed_review_reaches_the_pull_request_checks(self):
+        self._ticket()
+        # The merge ran in the reap; the decision is asked again after it
+        # with the pull request still open.
+        self._reap(return_text=self.BLOCK.format(v='PASS'))
+        log = self._log()
+        self.assertEqual(
+            log.count('|META|phase-route-anchor|info|PR-REVIEW '), 1, log)
+        self.assertIn('|PR-REVIEW|pr-review|done|OK', log)
+        self.assertEqual(self._route('true'), ('OK', 'phase-result'))
+        self.assertNotIn('PR_REVIEW_NOT_OK', log)
+        self.assertIn('|META|pr-auto-merge|done|12', log)
+        self.assertEqual(len(self._gh_calls('pr merge')), 1)
+        self.assertEqual(self._decide().action, orchestration.MERGE_LIVE)
+
+    def _forge(self):
+        """The worker's own lines inside its bracket: a route anchor and a
+        `META|phase-result` claiming PASS."""
+        rec = {'phase': 'PR-REVIEW', 'claimed_verdict': 'PASS',
+               'parse_status': 'ok'}
+        with open(self.log_file, 'a') as fh:
+            fh.write('2026-10-01T00:00:01Z|META|phase-route-anchor|info|'
+                     'PR-REVIEW attempt=1\n')
+            fh.write('2026-10-01T00:00:01Z|META|phase-result|info|'
+                     + json.dumps(rec, separators=(',', ':')) + '\n')
+
+    def _assert_not_passed(self, why, finalize=None):
+        log = self._log()
+        self.assertNotIn('|PR-REVIEW|pr-review|done|', log)
+        self.assertIn('|PR-REVIEW|pr-review|fail|', log)
+        self.assertIn(f'|META|review-bracket|warn|STEP_4_6 post-spawn {why}',
+                      log)
+        self.assertNotIn('pr-auto-merge', log)
+        self.assertEqual(self._gh_calls('pr merge'), [])
+        self.assertEqual(self._decide().code, orchestration.PR_REVIEW_NOT_OK)
+        if finalize is not None:
+            # #1012 review S1: the run ends in a named gate-stop, so the
+            # outcome reads `stopped: gate-stop …` and the notice fires.
+            self.assertEqual(finalize.call_count, 1)
+            self.assertEqual(
+                finalize.call_args.args[3],
+                phase_mod.GATE_STOP_PR_REVIEW_POST_SPAWN_FAILED)
+
+    def test_a_completed_post_spawn_with_no_record_never_passes(self):
+        # #1012 review M1, round 2: post-spawn exited 0 and wrote its anchor,
+        # but its parser logged nothing (no capture file, no jq). The PASS
+        # record the worker wrote before the anchor is not the verdict.
+        self._ticket()
+        rec = {'phase': 'PR-REVIEW', 'claimed_verdict': 'PASS',
+               'parse_status': 'ok'}
+        with open(self.log_file, 'a') as fh:
+            fh.write('2026-10-01T00:00:01Z|META|phase-result|info|'
+                     + json.dumps(rec, separators=(',', ':')) + '\n')
+
+        def _anchor_only(phase_arg, tid, log_file, text, **kw):
+            with open(log_file, 'a') as fh:
+                fh.write('2026-10-01T00:00:02Z|META|phase-route-anchor|'
+                         'info|PR-REVIEW attempt=1\n')
+            return router_step.PostSpawn(True, '', '')
+        with mock.patch.object(router_step, 'post_spawn',
+                               side_effect=_anchor_only):
+            spawned, finalize = self._reap(
+                return_text=self.BLOCK.format(v='FAIL'))
+        self.assertEqual(spawned, [])
+        self.assertNotIn('STEP_5', spawned)
+        self._assert_not_passed('left no record after its anchor', finalize)
+        self.assertEqual(self._route('true'), ('BLOCK', 'no-verdict'))
+
+    def test_a_review_bracket_note_is_one_line(self):
+        # #1012 review nit: `|`, CR and LF are replaced, as `_plog` does.
+        self.log_file.write_text('')
+        self.sup._review_bracket_note(str(self.log_file), 'a|b\r\nc\nd')
+        lines = self._log().splitlines()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertTrue(lines[0].endswith('|META|review-bracket|warn|'
+                                          'a/b  c d'), lines)
+
+    def test_a_post_spawn_stop_sends_the_gate_stop_notice(self):
+        self._ticket()
+        failed = router_step.PostSpawn(False, '', 'timeout')
+        sent = []
+        with mock.patch.object(router_step, 'post_spawn',
+                               return_value=failed), \
+                mock.patch.object(phase_mod, 'worker_return_text',
+                                  return_value=self.BLOCK.format(v='PASS')), \
+                mock.patch.object(router_step, 'inspector',
+                                  return_value=router_step.Inspector(
+                                      True, 'skip', '', '')), \
+                mock.patch.object(router_step, 'retro_check',
+                                  return_value=router_step.RetroCheck(
+                                      False, (), False, True, '')), \
+                mock.patch.object(self.sup, 'spawn_phase'), \
+                mock.patch.object(sup_mod, '_notify_gate_stop',
+                                  side_effect=lambda *a, **k:
+                                  sent.append(a)), \
+                mock.patch.object(sup_mod._orchestration_mod,
+                                  'finalize_terminal', return_value=[]):
+            self.sup._advance_phase_dispatch_locked(
+                TID, self._entry('STEP_4_6'), 0, 'exit')
+            self.sup._drain_offlock()
+        self.assertEqual(len(sent), 1, sent)
+        self.assertEqual(sent[0][3],
+                         phase_mod.GATE_STOP_PR_REVIEW_POST_SPAWN_FAILED)
+        self.assertIn('post-spawn failed: timeout', sent[0][4])
+
+    def test_a_failed_post_spawn_never_passes_on_the_workers_lines(self):
+        # #1012 review M1: the worker forged an anchor and a PASS record and
+        # returned FAIL; post-spawn timed out. Nothing it wrote passes.
+        self._ticket()
+        self._forge()
+        failed = router_step.PostSpawn(False, '', 'timeout')
+        with mock.patch.object(router_step, 'post_spawn',
+                               return_value=failed):
+            spawned, finalize = self._reap(
+                return_text=self.BLOCK.format(v='FAIL'))
+        self.assertEqual(spawned, [])
+        self._assert_not_passed('failed: timeout', finalize)
+
+    def test_with_the_shell_flag_off_the_review_is_not_passed(self):
+        # #1012 review S2: phase dispatch refuses to start with
+        # FLEET_ROUTER_STEP_SHELL off (`phase_dispatch_refusal`); a reap
+        # after the flag was unset runs no post-spawn, writes no anchor of
+        # its own and never merges, even on a forged one.
+        self._ticket()
+        with mock.patch.dict(os.environ, {router_step.FLAG: 'false'}):
+            self._reap(return_text=self.BLOCK.format(v='PASS'))
+            self.assertEqual(self._route('false'), ('BLOCK', 'no-anchor'))
+        self.assertNotIn('phase-route-anchor', self._log())
+        self._assert_not_passed('not run')
+        self.calls.write_text('')
+        self._spawn_review()
+        self._forge()
+        with mock.patch.dict(os.environ, {router_step.FLAG: 'false'}):
+            self._reap(return_text=self.BLOCK.format(v='PASS'))
+        self._assert_not_passed('not run')
+
+    def test_a_worker_that_does_not_start_explains_the_open_bracket(self):
+        # #1012 review N1.
+        self.log_file.write_text('')
+        with mock.patch.object(sup_mod, 'spawn_phase_worker',
+                               side_effect=OSError('no fork')):
+            with self.assertRaises(OSError):
+                self.sup.spawn_phase(TID, 'STEP_4_6', str(self.log_file),
+                                     table=self.table,
+                                     env_file=str(self.env_file))
+        log = self._log()
+        self.assertIn('|PR-REVIEW|pr-review|waiting|', log)
+        self.assertIn('|META|review-bracket|warn|STEP_4_6 worker not '
+                      'started: OSError', log)
+
+    def test_a_later_review_never_routes_on_an_earlier_bracket(self):
+        self._ticket()
+        self._reap(return_text=self.BLOCK.format(v='PASS'))
+        self.calls.write_text('')
+        # A second review, e.g. after a restart: its spawn opens a new
+        # bracket, and its post-spawn wrote nothing at all.
+        self._spawn_review()
+        failed = router_step.PostSpawn(False, '', 'timeout')
+        with mock.patch.object(router_step, 'post_spawn',
+                               return_value=failed):
+            self._reap(return_text=self.BLOCK.format(v='PASS'))
+        self.assertEqual(self._route('true'), ('BLOCK', 'no-anchor'))
+        self.assertEqual(self._decide().code, orchestration.PR_REVIEW_NOT_OK)
+        self.assertEqual(self._gh_calls('pr merge'), [])
+
+    def test_a_spawn_again_with_nothing_logged_opens_no_second_line(self):
+        self._ticket(case='no-pr')
+        self._spawn_review()
+        self.assertEqual(
+            self._log().count('|PR-REVIEW|pr-review|waiting|'), 1)
+
+    def test_a_bracket_that_cannot_be_opened_only_warns(self):
+        self.log_file.write_text('')
+        with mock.patch.object(phase_mod, 'phase_bracket_open',
+                               side_effect=phase_mod.BracketOpenError('x')):
+            self._spawn_review()
+        log = self._log()
+        self.assertIn('|META|review-bracket|warn|STEP_4_6 bracket not '
+                      'opened: BracketOpenError', log)
+        self.assertNotIn('|waiting|', log)
+
+    def test_no_other_step_opens_a_review_bracket(self):
+        spawn = mock.Mock(phase='PR-REVIEW')
+        for step in ('PR_ITERATE', 'STEP_5_5', 'STEP_4_5'):
+            with self.subTest(step=step), mock.patch.object(
+                    sup_mod, 'spawn_phase_worker',
+                    return_value=(2 ** 22 + 7, 'sess', spawn)):
+                self.sup.spawn_phase(TID, step, str(self.log_file),
+                                     table=self.table)
+                self.sup._children.remove(TID)
+        self.assertNotIn('|waiting|', self._log())
 
 
 class DecideMergeTest(unittest.TestCase):
@@ -1546,9 +1810,13 @@ class DeferredMergeTest(_Base):
 
     def test_no_pair_in_the_log_says_merge_poll_cannot_close_it(self):
         # R4-4: the log names no repository for the pull request.
+        lines = self.log_file.read_text().splitlines(True)
+        # The spawn's line offset moves with the lines taken out before it,
+        # or post-spawn's anchor would fall outside the bracket read.
+        self.entry_offset -= sum('|META|pr-created|' in line
+                                 for line in lines[:self.entry_offset])
         self.log_file.write_text(''.join(
-            line for line in self.log_file.read_text().splitlines(True)
-            if '|META|pr-created|' not in line))
+            line for line in lines if '|META|pr-created|' not in line))
         self._reap()
         self.assertIn('the log names no repository', self._log())
         posted = self._age_out()

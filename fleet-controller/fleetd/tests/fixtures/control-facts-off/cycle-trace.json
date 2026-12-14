@@ -475,6 +475,8 @@
    "log": [
     "@TS@|META|worker-exit|done|code=0 type=exit gen=1 killed_by_fleet=false",
     "@TS@|META|post-dispatch|info|done STEP_4_5 gen=1",
+    "@TS@|PR-REVIEW|pr-review|waiting|Agent launched \u2014 Review the PR for code quality and correctness",
+    "@TS@|META|model|info|{\"phase\":\"PR-REVIEW\",\"model\":\"unknown\"}",
     "@TS@|META|trace-context|info|{\"run_id\": \"TST-1-@TS@-@PID@\", \"session_id\": \"@UUID@\", \"gen\": 1, \"phase\": \"PR-REVIEW\", \"propagate\": false}"
    ],
    "op": "verify reaped",
@@ -1070,6 +1072,8 @@
    "log": [
     "@TS@|META|worker-exit|done|code=0 type=exit gen=1 killed_by_fleet=false",
     "@TS@|META|post-dispatch|info|done STEP_4_5 gen=1",
+    "@TS@|PR-REVIEW|pr-review|waiting|Agent launched \u2014 Review the PR for code quality and correctness",
+    "@TS@|META|model|info|{\"phase\":\"PR-REVIEW\",\"model\":\"unknown\"}",
     "@TS@|META|trace-context|info|{\"run_id\": \"TST-1-@TS@-@PID@\", \"session_id\": \"@UUID@\", \"gen\": 1, \"phase\": \"PR-REVIEW\", \"propagate\": false}"
    ],
    "op": "verify reaped",
@@ -2030,6 +2034,8 @@
    "log": [
     "@TS@|META|worker-exit|done|code=0 type=exit gen=1 killed_by_fleet=false",
     "@TS@|META|post-dispatch|info|done STEP_4_5 gen=1",
+    "@TS@|PR-REVIEW|pr-review|waiting|Agent launched \u2014 Review the PR for code quality and correctness",
+    "@TS@|META|model|info|{\"phase\":\"PR-REVIEW\",\"model\":\"unknown\"}",
     "@TS@|META|trace-context|info|{\"run_id\": \"TST-1-@TS@-@PID@\", \"session_id\": \"@UUID@\", \"gen\": 1, \"phase\": \"PR-REVIEW\", \"propagate\": false}"
    ],
    "op": "verify reaped",
@@ -2315,6 +2321,8 @@
    "log": [
     "@TS@|META|worker-exit|done|code=0 type=exit gen=1 killed_by_fleet=false",
     "@TS@|META|post-dispatch|info|done STEP_4_5 gen=1",
+    "@TS@|PR-REVIEW|pr-review|waiting|Agent launched \u2014 Review the PR for code quality and correctness",
+    "@TS@|META|model|info|{\"phase\":\"PR-REVIEW\",\"model\":\"unknown\"}",
     "@TS@|META|trace-context|info|{\"run_id\": \"TST-1-@TS@-@PID@\", \"session_id\": \"@UUID@\", \"gen\": 1, \"phase\": \"PR-REVIEW\", \"propagate\": false}"
    ],
    "op": "verify reaped again",
@@ -3223,6 +3231,8 @@
    "log": [
     "@TS@|META|worker-exit|done|code=0 type=exit gen=1 killed_by_fleet=false",
     "@TS@|META|post-dispatch|info|done STEP_4_5 gen=1",
+    "@TS@|PR-REVIEW|pr-review|waiting|Agent launched \u2014 Review the PR for code quality and correctness",
+    "@TS@|META|model|info|{\"phase\":\"PR-REVIEW\",\"model\":\"unknown\"}",
     "@TS@|META|trace-context|info|{\"run_id\": \"TST-1-@TS@-@PID@\", \"session_id\": \"@UUID@\", \"gen\": 1, \"phase\": \"PR-REVIEW\", \"propagate\": false}"
    ],
    "op": "verify reaped",

@@ -52,7 +52,7 @@ Two actions change the outside world and are not `flow.sh` triggers:
 |---|---|---|---|---|---|
 | Pull request opened (`gh pr create`, `META\|pr-created`) | ticket-verify Step 6 | worker (STEP_4_5) | yes | reap of STEP_4_5 | the worker's branch |
 | Pull request merged | the review agent's merge tool (ticket-pr-review Step 6b) | worker (STEP_4_6) | yes | reap of STEP_4_6 | the merge rule, read by the worker |
-| Pull request merged | `orchestration.run_auto_merge` | control, off the lock | no | the item runs at the boundary | `gather_merge_inputs`: mode, Merge Policy and integration branch from the worker's env file; class from `notes.md`; outcome, pull request number and branch from the log; the repository from `META\|pr-created`; the pull request's head and state from GitHub |
+| Pull request merged | `orchestration.run_auto_merge` | control, off the lock | no | the item runs at the boundary | `gather_merge_inputs`: mode, Merge Policy and integration branch from the worker's env file; class from `notes.md`; outcome, pull request number and branch from the log; the review route from `phase-route.sh`, inside the bracket fleetd opened at the STEP_4_6 spawn (#1012); the repository from `META\|pr-created`; the pull request's head and state from GitHub |
 
 When the worker has already merged, fleetd writes `META|auto-merge|info|observed: merged by worker` and merges nothing.
 
@@ -72,7 +72,7 @@ fleetd stores the position of a ticket in its own store before it spawns a step.
 | `STEP_3_5` | worker (gate reconcile) | `next_step`, loop cap | STEP_4, gate hold, gate-stop |
 | `STEP_4` | worker (implement), then post-dispatch items | `next_step` | STEP_4_5 |
 | `STEP_4_5` | worker (verify), then post-dispatch items | `next_step`, loop cap | STEP_4_6, STEP_4 (retry), gate-stop |
-| `STEP_4_6` | worker (PR review), then merge and feedback check | `next_step`, `route_pr_feedback` | STEP_5, STEP_5_5, STEP_6, `PR_ITERATE`, terminal |
+| `STEP_4_6` | control opens the `PR-REVIEW\|pr-review\|waiting\|` bracket, then worker (PR review), then `router-step.sh post-spawn` (anchor and verdict), merge and feedback check | `next_step`, `route_pr_feedback`; no post-spawn record after its anchor is a fail (`_review_post_spawn_gate`) | STEP_5, STEP_5_5, STEP_6, `PR_ITERATE`, terminal, gate-stop `PR_REVIEW_POST_SPAWN_FAILED` |
 | `PR_ITERATE` | worker (PR iterate), then the reapprove gate | `next_step` on the gate's exit code | STEP_4, gate hold, terminal |
 | `STEP_5_5` | worker (PR comment reconcile), then the feedback check | `route_pr_feedback`, loop cap | STEP_5, STEP_5_5, STEP_6, gate-stop |
 | `STEP_5` | two workers in sequence, then the closing work | `_advance_sequence_locked`, `_close_sequence_offlock` | next sub-step (`STEP_5#<i>`), then STEP_6 |

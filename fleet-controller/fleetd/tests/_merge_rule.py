@@ -43,9 +43,8 @@ PR_CREATED = {
 REPO_UNKNOWN = ('multi-repo-none', 'multi-repo-same-number')
 
 
-def log_lines(logmode, outcome, case='', review=True):
-    """The fixture log of one row, as a list of lines. With `review=False`
-    it ends where the review agent returned: no anchor, result or terminal."""
+def head_lines(logmode, outcome, case=''):
+    """The lines of one row written before the review is spawned."""
     lines = []
     if logmode:
         lines.append(f'{TS}0Z|META|autonomy|info|{logmode}')
@@ -57,14 +56,28 @@ def log_lines(logmode, outcome, case='', review=True):
             f'{TS}0Z|META|branch-context|info|base=main;integration=;'
             f'source=default;ticket=feat;uat-policy=per-ticket;merge-policy=')
     for number, repo in PR_CREATED.get(case, ()):
-        if True:
-            lines.append(f'{TS}0Z|META|pr-created|info|' + json.dumps(
-                {'pr': number,
-                 'url': f'https://github.com/{repo}/pull/{number}',
-                 'repo': repo}, separators=(',', ':')))
-    lines.append(f'{TS}1Z|PR-REVIEW|pr-review|waiting|Agent launched')
-    if case != 'no-pr':
-        lines.append(f'{TS}1Z|PR-REVIEW|checkout-pr|done|12')
+        lines.append(f'{TS}0Z|META|pr-created|info|' + json.dumps(
+            {'pr': number,
+             'url': f'https://github.com/{repo}/pull/{number}',
+             'repo': repo}, separators=(',', ':')))
+    return lines
+
+
+def agent_lines(case=''):
+    """The lines the review agent itself writes inside its bracket."""
+    return [] if case == 'no-pr' else [f'{TS}1Z|PR-REVIEW|checkout-pr|done|12']
+
+
+def log_lines(logmode, outcome, case='', review=True, bracket=True):
+    """The fixture log of one row, as a list of lines. With `review=False`
+    it ends where the review agent returned: no anchor, result or terminal.
+    With `bracket=False` the `PR-REVIEW|pr-review|waiting|` line is left
+    out, for a caller whose bracket fleetd itself opens (#1012): use
+    `head_lines`, the spawn, then `agent_lines` there."""
+    lines = head_lines(logmode, outcome, case)
+    if bracket:
+        lines.append(f'{TS}1Z|PR-REVIEW|pr-review|waiting|Agent launched')
+    lines += agent_lines(case)
     if not review:
         return lines
     verdict, terminal = 'PASS', 'OK — Verdict: all requirements addressed'

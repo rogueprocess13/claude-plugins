@@ -401,8 +401,11 @@ class SameLogLinesFlagOn(unittest.TestCase):
                         self.assertEqual(logs[at][2:], expected[at])
                         expected[at] = gate + expected[at]
                     self.assertEqual(logs, expected)
+                    # The review terminals; the `waiting` line fleetd
+                    # writes at the STEP_4_6 spawn (#1012) is no note.
                     review = [ln for step in logs for ln in step
-                              if '|PR-REVIEW|pr-review|' in ln]
+                              if '|PR-REVIEW|pr-review|done|' in ln
+                              or '|PR-REVIEW|pr-review|fail|' in ln]
                     noted = cl.lines(ct.TID, cl.STEP_RESULT) or []
                     self.assertEqual(
                         len([e for e in noted

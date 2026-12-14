@@ -2390,6 +2390,47 @@ PR_FEEDBACK_STEPS = ('STEP_5', 'STEP_5_5', 'STEP_6')
 # `…|pr-reconcile|done|cycle#`. No other step's bracket is closed by fleetd.
 REVIEW_TERMINAL_STEPS = ('STEP_4_6', 'STEP_5_5')
 
+# The step whose bracket fleetd opens at the spawn (#1012): `phase-route.sh
+# PR-REVIEW` reads only the lines after the last `PR-REVIEW|pr-review|
+# waiting|` line, and the merge re-derives the review route from it. The
+# anchor inside it stays `router-step.sh post-spawn`'s, written after the
+# worker returned. Plan review (STEP_2_2) opens its own bracket elsewhere.
+REVIEW_BRACKET_STEPS = ('STEP_4_6',)
+
+# A STEP_4_6 reap whose `router-step.sh post-spawn` failed, did not run, or
+# left no `META|phase-result` after its own route anchor (#1012 review M1/S1).
+# The review is not passed on lines the worker wrote; the run stops here so
+# a person sees it (the outcome names the code and the gate-stop notice
+# fires), the same way the manual router's `phase-route.sh` answers BLOCK.
+GATE_STOP_PR_REVIEW_POST_SPAWN_FAILED = 'PR_REVIEW_POST_SPAWN_FAILED'
+
+
+# Keep in step with `phase-route.sh` (the FIRST record after the last
+# anchor) while post-spawn's parser writes one record, so first and last
+# are the same line.
+def review_record_after_anchor(phase, log_lines):
+    """True when the last `META|phase-result` in `log_lines` comes after the
+    last `META|phase-route-anchor|info|<phase>` line. Pure.
+
+    `router-step.sh post-spawn` writes the anchor after the worker returned
+    and then runs the parser, so its record is the one after the anchor;
+    `classify_phase` reads the last record, which is the parser's only when
+    this holds. No anchor, or no record after it, is False: a record the
+    worker wrote inside its own bracket is then the one rung 2 would read
+    (#1012 review M1)."""
+    phase = (phase or '').upper()
+    anchor = record = -1
+    for idx, line in enumerate(log_lines):
+        fields = line.split('|', 4)
+        if len(fields) != 5 or fields[1] != 'META':
+            continue
+        if fields[2] == 'phase-route-anchor' and fields[3] == 'info' \
+                and fields[4].strip().split(' ', 1)[0] == phase:
+            anchor = idx
+        elif fields[2] == 'phase-result':
+            record = idx
+    return anchor >= 0 and record > anchor
+
 
 def review_terminal_outcome(step_id, result, exit_code, counters):
     """`(result, outcome)` for a finished STEP_4_6 or STEP_5_5: the
@@ -2749,6 +2790,10 @@ def next_step(table, step_id, result, counters, log_lines=(), is_bug=False,
         return _advance('STEP_4', 'verify failed, retry implement')
 
     if step_id == 'STEP_4_6':
+        if getattr(result, 'source', '') == 'post-spawn':
+            # #1012 review S1: no verdict of post-spawn's own to route on.
+            return _terminal(1, GATE_STOP_PR_REVIEW_POST_SPAWN_FAILED,
+                             result.detail)
         verdict = result.verdict
         if verdict == 'OK':
             return route_pr_feedback(table, pr_feedback, counters)
