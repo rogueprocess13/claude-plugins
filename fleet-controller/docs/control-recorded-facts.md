@@ -125,7 +125,12 @@ read back; it is counted (`skipped_notes`).
 first boundary past it for a ticket fleetd never saw at its gate. What the
 appraisal writes and changes before the gate (`STEP_1` to `STEP_2_2`) is
 its draft: a `[needs-human]` bullet struck before the gate never becomes a
-key.
+key. A restart's rebuild sets these first-gate marks for the current epoch
+from a `class` fact (both marks) or a `questions` fact (the questions'
+mark), and since 0.115.5 (F18e) from a `gate-seen` note (`ticket`, `epoch`,
+`generation`, `position`), written only when the gate or boundary that set
+a mark wrote no `class` fact; a `class-reset` note clears the class's mark
+and a new epoch both, as live.
 
 `source` is `first-sight` (the first value fleetd sees in an epoch),
 `boundary` (a later change seen at a reap or a gate) or `baseline` (a value
@@ -219,6 +224,15 @@ start for each ticket with a live worker or a hold, when it has no facts for
 it, or when the ticket's generation moved by more than one spawn since the
 last `phase-spawn` record (fleetd did not watch it in between). A ticket
 fleetd watched the whole time gets no baseline.
+
+Since 0.115.5 (F13) a ticket's generation moves by one at every phase
+spawn under phase dispatch: `_resolve_generation` reads the per-phase run
+records (`{tid}-<phase>-run.json`) as well as `{tid}-run.json`, and the
+last-generation record keeps the highest generation. Before, every spawn
+of a ticket had the same generation, so the gap never showed and a flag
+on, off, on took no baseline. An inspector or prescan worker records no
+`phase-spawn` and runs at the ticket's current generation, so it opens no
+gap.
 
 ## Nothing waits on the ledger
 
