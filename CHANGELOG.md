@@ -17,6 +17,14 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## fleet-controller 0.115.4 (2026-12-14) — control-recorded facts: closing docs (slice 8)
+
+Docs only; no code or behaviour change. `FLEET_CONTROL_FACTS` stays off by default.
+
+- **`docs/control-recorded-facts.md`** is complete: a status note (slices 1 to 7 merged), "Before you turn it on" (the start refusals and the pipeline minimum), "Pauses and their bounds" (every bounded pause with its notice, and what still waits for a person in `auto` mode), "The operator's directive step", "Rollback", "A rewritten facts file" and "Not a security boundary". "Five facts per ticket" corrected to six.
+- **`docs/control-trust-debt.md`** sections 5, 9, 11 and 13 say what Phase 9 moved (flag on only) and to which control fact, and give each remaining row its owner phase. New hostile-input rows: the worker output capture and the epic and initiative manifests. Section 11 no longer claims Phase 9 retires `wz_guard`: Phase 9 moved decisions, not reads; the remaining reads are in `scripts/bash-worker-reads-baseline.tsv`.
+- **`CLAUDE.md`** (root) and **`fleet-controller/CLAUDE.md`**: the control-recorded-facts paragraphs brought up to date.
+
 ## fleet-controller 0.115.3 (2026-12-14) — open the PR-review bracket under phase dispatch (#1012)
 
 Under phase dispatch fleetd's own merge after a passing PR review could never pass: `phase-route.sh PR-REVIEW` reads only the lines after the last `PR-REVIEW|pr-review|waiting|` line, and nothing wrote one, so `decide_merge` always answered `PR_REVIEW_NOT_OK` (`no-bracket`). With `FLEET_CONTROL_FACTS` off the worker's own Step 6b still merged and only fleetd's second try was lost; with it on every deferred merge ended in a give-up notice.
