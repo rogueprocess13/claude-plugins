@@ -28,4 +28,7 @@
 # pass; fleetd's give-up path relies on both.
 # 0.211.0: slice 6a: control_facts_flag.ROOT_FILES asks a script root for
 # lib/directive-fetch.sh, which fleetd runs to fetch each epic's directive.
-FLEET_CONTROL_FACTS	ticket-auto-pipeline	0.211.0
+# 0.211.1: slice 5 follow-up: fleetd's give-up notice sends a person to
+# merge-poll.sh --observe, whose safeguards (the own-write check, printing
+# only plain text) ship in this release.
+FLEET_CONTROL_FACTS	ticket-auto-pipeline	0.211.1

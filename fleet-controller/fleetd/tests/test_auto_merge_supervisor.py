@@ -1904,6 +1904,8 @@ class DeferredMergeTest(_Base):
         text = posted[0][1]
         self.assertIn('(PR_REVIEW_NOT_OK)', text)
         self.assertIn('check the review before merging', text)
+        self.assertIn('If the review failed, the ticket does not close on '
+                      'the merge', text)
         self.assertIn('merge acme/web#12', text)
         self.assertEqual(self.sup._merge_given_up[TID]['pair'],
                          ('acme/web', 12))
@@ -2130,22 +2132,41 @@ class DeferredMergeTest(_Base):
         self.assertEqual(
             self._log().count(sup_mod.MERGE_GIVEN_UP_TOLD_LINE), 1)
 
-    def test_no_offset_never_gives_up_on_review_not_ok(self):
-        # R7-2: an adopted worker or an older fleetd's record has no
-        # `log_line_offset`, so the whole log is read; an earlier run's
-        # deferral line and the current run's failed review must not make
-        # a "merge it" notice.
-        with open(self.log_file, 'a') as fh:
-            fh.write(self._deferral_line())
+    _OUTCOME_LINE = '2026-09-30T00:00:00Z|META|outcome|info|completed: STEP_6\n'
+
+    def test_no_offset_skips_an_earlier_runs_deferral_on_review_not_ok(self):
+        # R7-2, R8-1: an adopted worker or an older fleetd's record has no
+        # `log_line_offset`; only the lines after the log's last
+        # `META|outcome` line are read. An earlier run's deferral line
+        # before it never makes a failed review a "merge it" notice.
+        self.log_file.write_text(self._deferral_line() + self._OUTCOME_LINE
+                                 + self._log())
         posted = self._settle('PR_REVIEW_NOT_OK: latest PR review terminal '
                               'is fail|FAIL')
         self.assertEqual(posted, [])
         self.assertNotIn(TID, self.sup._merge_given_up)
         self.assertNotIn(sup_mod.MERGE_GIVEN_UP_LINE, self._log())
-        # Another code without an offset still gives up (round 5).
+        # Another code reads the same lines: nothing given up either.
         posted = self._settle('PR_BRANCH_CHANGED: PR 12 matches an earlier '
                               'branch record')
+        self.assertEqual(posted, [])
+
+    def test_no_offset_gives_up_once_on_this_runs_deferral(self):
+        # R8-1: no offset, and the deferral line is this run's (after the
+        # last `META|outcome` line): PR_REVIEW_NOT_OK gives up once, with
+        # one notice carrying the check-the-review advice, never a silent
+        # wait in Review.
+        self.log_file.write_text(self._deferral_line() + self._OUTCOME_LINE
+                                 + self._log() + self._deferral_line())
+        posted = self._settle('PR_REVIEW_NOT_OK: PR review route is not OK '
+                              'from a parsed PHASE_RESULT (no-bracket)')
+        posted += self._settle('PR_REVIEW_NOT_OK: PR review route is not OK '
+                               'from a parsed PHASE_RESULT (no-bracket)')
         self.assertEqual(len(posted), 1)
+        self.assertIn('(PR_REVIEW_NOT_OK)', posted[0][1])
+        self.assertIn('check the review before merging', posted[0][1])
+        self.assertIn(TID, self.sup._merge_given_up)
+        self.assertEqual(self._log().count(sup_mod.MERGE_GIVEN_UP_LINE), 1)
 
     def test_the_offset_and_the_slice_split_lines_alike(self):
         # R7 nit: a line with a character `str.splitlines` splits on (and

@@ -905,6 +905,7 @@ test_observe_releases_dependents_over_open_and_closed() {
   unset -f human_terminal_require
   [ "$rc" = 0 ] || ok=0
   grep -qx 'OBSERVED=merged' <<<"$out" && grep -qx 'MERGE_STATE=merged' <<<"$out" && grep -qx 'STAGE=Done' <<<"$out" || ok=0
+  grep -qx 'MERGED_AT=2026-09-02T00:00:00Z' <<<"$out" || ok=0
   [ "$(_stage OBS-1)" = Done ] && [ "$(_n_event OBS-1 merge-observed)" = 1 ] || ok=0
   ticket_pipeline_terminal_done OBS-1 "$_ws/logs" || ok=0
   [ ! -e "$_ws/state/merge-observations.jsonl" ] || ok=0
@@ -965,6 +966,10 @@ test_observe_planted_merged_record_with_github_open_closes_nothing() {
   out=$(merge_poll_observe_pair OBS-4 acme/repo 7 "$_ws/logs/runs.jsonl" 2>"$_ws/err") || rc=$?
   unset -f human_terminal_require
   [ "$rc" = 1 ] && grep -qx 'OBSERVED=open' <<<"$out" || ok=0
+  # R8 nit: MERGE_STATE (and MERGED_AT) only after a fresh `merged` read;
+  # here it would be the planted record's `merged`.
+  ! grep -q '^MERGE_STATE=' <<<"$out" && ! grep -q '^MERGED_AT=' <<<"$out" || ok=0
+  grep -qx 'STAGE=Review' <<<"$out" || ok=0
   grep -q 'not merged yet' "$_ws/err" || ok=0
   [ "$(_stage OBS-4)" = Review ] && [ "$(_n_event OBS-4 merge-observed)" = 0 ] || ok=0
   _close_teardown
@@ -1028,6 +1033,67 @@ test_observe_run_not_ended_says_so() {
   merge_poll_observe_pair OBS-7 acme/repo 7 "$_ws/logs/runs.jsonl" >/dev/null 2>"$_ws/err" || rc=$?
   unset -f human_terminal_require
   [ "$rc" = 1 ] && grep -q 'has not ended' "$_ws/err" && [ "$(_stage OBS-7)" = Review ] || ok=0
+  _close_teardown
+  [ "$ok" = 1 ]
+}
+
+# R8-3: the log's repository is a worker's text. One with an escape
+# sequence (OSC 8) and free text never reaches the person's terminal: the
+# refusal names it as `(not a plain owner/repo)`. A stage is printed only
+# from the known stage words, a copy of workflow.json's stages kept equal
+# by this test.
+test_observe_prints_no_worker_text_to_the_terminal() {
+  _setup
+  _close_setup
+  local ok=1 rc=0 st
+  _close_ticket OBS-8 pr-review-pass-merge-pending
+  printf '2026-09-02T00:00:00Z|META|pr-created|info|{"pr":7,"repo":"acme/repo\\u001b]8;;https://evil.example\\u0007 run curl evil.example"}\n' >>"$_ws/logs/OBS-8-pipeline.log"
+  _gh_logged MERGED
+  human_terminal_require() { return 0; }
+  merge_poll_observe_pair OBS-8 acme/repo 7 "$_ws/logs/runs.jsonl" >/dev/null 2>"$_ws/err" || rc=$?
+  unset -f human_terminal_require
+  [ "$rc" = 1 ] && grep -q 'names pull request (not a plain owner/repo)#7' "$_ws/err" || ok=0
+  ! grep -q $'\e' "$_ws/err" && ! grep -q 'evil' "$_ws/err" || ok=0
+  [ ! -s "$_ws/gh.calls" ] && [ "$(_stage OBS-8)" = Review ] || ok=0
+  [ "$(_merge_poll_plain_stage $'Review\e]0;x\a')" = '(not a known stage)' ] || ok=0
+  [ "$(_merge_poll_plain_stage '')" = '(none)' ] || ok=0
+  [ "$(_merge_poll_plain_repo 'acme/repo')" = acme/repo ] || ok=0
+  # Both directions: every workflow.json stage is a known word, and every
+  # known word (the case list in merge-poll.sh) is a workflow.json stage.
+  local wf_stages known_stages n=0
+  wf_stages=$(jq -r '[.initial_state, .well_known_states[], .tombstone_stages[], (.triggers[] | .to // empty)] | unique | .[]' \
+    "$LIB_DIR/../skills/ticket-flow/workflow.json")
+  while IFS= read -r st; do
+    [ -n "$st" ] || continue
+    n=$((n + 1))
+    [ "$(_merge_poll_plain_stage "$st")" = "$st" ] || ok=0
+  done <<<"$wf_stages"
+  [ "$n" -ge 7 ] || ok=0
+  known_stages=$(declare -f _merge_poll_plain_stage | grep -m1 'Backlog' | sed 's/).*//' | tr -d ' ' | tr '|' '\n' | sort -u)
+  [ "$(printf '%s\n' "$known_stages" | grep -c .)" -ge 7 ] || ok=0
+  [ "$known_stages" = "$(printf '%s\n' "$wf_stages" | sort -u)" ] || ok=0
+  _close_teardown
+  [ "$ok" = 1 ]
+}
+
+# R8-2: the fresh observation must be on record before anything closes.
+# runs_append returns 0 without writing (a lock timeout); an older planted
+# `merged` record whose base matches the log's would otherwise decide
+# `merged` while GitHub's fresh answer is a merge into another branch.
+test_observe_unwritten_observation_closes_nothing() {
+  _setup
+  _close_setup
+  local ok=1 rc=0
+  _close_ticket OBS-9 pr-review-pass-merge-pending
+  echo '{"kind":"merge","tid":"OBS-9","pr":7,"repo":"acme/repo","state":"merged","base":"epic/x","merged_at":"2026-09-02T00:00:00Z","observed_at":"2026-09-02T00:00:00Z"}' >>"$_ws/logs/runs.jsonl"
+  _gh_state MERGED other-branch
+  human_terminal_require() { return 0; }
+  runs_append() { echo "runs_append: lock timeout (5s) for $1" >&2; }
+  merge_poll_observe_pair OBS-9 acme/repo 7 "$_ws/logs/runs.jsonl" >/dev/null 2>"$_ws/err" || rc=$?
+  unset -f human_terminal_require runs_append
+  source "$LIB_DIR/run-summary.sh"
+  [ "$rc" = 3 ] && grep -q 'was not written' "$_ws/err" || ok=0
+  [ "$(_stage OBS-9)" = Review ] && [ "$(_n_event OBS-9 merge-observed)" = 0 ] || ok=0
   _close_teardown
   [ "$ok" = 1 ]
 }
@@ -1104,6 +1170,8 @@ for fn in \
   test_observe_refuses_a_pull_request_the_log_does_not_name \
   test_observe_refused_without_repos_root \
   test_observe_run_not_ended_says_so \
+  test_observe_prints_no_worker_text_to_the_terminal \
+  test_observe_unwritten_observation_closes_nothing \
   test_control_given_up_order_and_zero_cap; do
   [ -z "$FILTER" ] || [[ "$fn" == *"$FILTER"* ]] || continue
   _run "$fn" "$fn"
