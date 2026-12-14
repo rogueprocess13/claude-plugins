@@ -104,6 +104,11 @@ else
   _prt_policy="${UAT_POLICY:-}"
   [ -n "$_prt_policy" ] || _prt_policy=$(resolve_uat_policy "$_prt_tid" 2>/dev/null) || _prt_policy=""
   _prt_policy="${_prt_policy:-per-ticket}"
+  # Control facts (control-recorded-facts 6b-D): fleetd's verified directive
+  # applies to $UAT_POLICY too, at decision time. Off: unchanged.
+  if declare -f branch_cf_uat_policy >/dev/null 2>&1; then
+    _prt_policy=$(branch_cf_uat_policy "$_prt_tid" "$_prt_policy" 2>/dev/null) || _prt_policy="per-ticket"
+  fi
 
   _prt_pending=()
   _prt_mbr_args=()

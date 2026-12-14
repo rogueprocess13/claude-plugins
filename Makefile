@@ -375,6 +375,7 @@ test-lib:
 	bash ticket-auto-pipeline/lib/tests/test-branch-directive-check.sh
 	bash ticket-auto-pipeline/lib/tests/test-directive-fetch.sh
 	bash ticket-auto-pipeline/lib/tests/test-branch-resolve.sh
+	bash ticket-auto-pipeline/lib/tests/test-branch-resolve-control.sh
 	bash ticket-auto-pipeline/lib/tests/test-worktree.sh
 	bash ticket-auto-pipeline/lib/tests/test-epic-branch.sh
 	# ticket-verify isolated worktrees + single-flight lock (#333)

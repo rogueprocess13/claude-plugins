@@ -831,6 +831,13 @@ def gather_merge_inputs(ctx, lib_dir=None):
                 outcome, sources,
                 lambda: merge_complex_allowed(requested, log_file, lib,
                                               env=env))
+        # Slice 6b-D (decision 3.11, D9): the epic's Merge Policy is
+        # fleetd's own when its directive is `verified`, empty included;
+        # else today's (the env file's). The bash copies read the same
+        # value from the facts file (branch-resolve.sh, merge_blocked_reason).
+        if control.get('directive_verified'):
+            merge_policy = control['merge_policy']
+            sources['merge_policy'] = 'control'
     verdict, route_source = _review_route(log_file, lib, env)
     sources['review_route'] = 'script'
     repo_status, repo = _pr_repo(log_file, pr_raw, lib, env)
@@ -868,7 +875,8 @@ def _control_merge_inputs(recorder, tid, requested, mode, complexity,
         sources['ticket_branch'] = 'control-missing'
         return (mode, complexity, complex_allowed, outcome, '',
                 {'loaded': False, 'branch': '', 'integration': '',
-                 'base': '', 'epoch_since': ''})
+                 'base': '', 'epoch_since': '',
+                 'directive_verified': False, 'merge_policy': ''})
     cmode = facts.get('mode') if facts.get('mode') in AUTO_MERGE_MODES + (
         'manual',) else ''
     if cmode and requested and _autonomy_rank(cmode) > _autonomy_rank(mode):
@@ -894,11 +902,34 @@ def _control_merge_inputs(recorder, tid, requested, mode, complexity,
     sources['ticket_branch'] = 'control' if ticket_branch else (
         'control-missing')
     since = facts.get('epoch_since')
+    verified, merge_policy = _control_directive_merge(facts.get('directive'))
     return (mode, complexity, complex_allowed, outcome, ticket_branch,
             {'loaded': True, 'branch': ticket_branch,
              'integration': str(branch.get('integration') or ''),
              'base': str(branch.get('base') or ''),
-             'epoch_since': since if isinstance(since, str) else ''})
+             'epoch_since': since if isinstance(since, str) else '',
+             'directive_verified': verified, 'merge_policy': merge_policy})
+
+
+# The Merge Policy values fleetd's facts may carry (facts.MERGE_POLICIES
+# plus empty: no directive).
+_CONTROL_MERGE_POLICIES = ('', 'manual', 'on-all-children-done')
+
+
+def _control_directive_merge(directive):
+    """`(verified, merge_policy)` from `merge_facts`' `directive` (slice
+    6b-D, decision 3.11): `(True, value)` only for the state `verified`
+    with a known Merge Policy, else `(False, '')` and today's value stands.
+    The bash twin is `_control_facts_directive_check` plus `_branch_cf_take`
+    (control-facts.sh, branch-resolve.sh); `table-control.tsv` holds them
+    together."""
+    if not isinstance(directive, dict) or directive.get('state') != 'verified':
+        return False, ''
+    value = directive.get('merge_policy')
+    value = '' if value is None else value
+    if not isinstance(value, str) or value not in _CONTROL_MERGE_POLICIES:
+        return False, ''
+    return True, value
 
 
 def control_recorder(ctx):

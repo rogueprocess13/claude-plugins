@@ -623,6 +623,9 @@ class TestMergeRuleControlParity(unittest.TestCase):
             if not line or line.startswith('#'):
                 continue
             cells = ['' if c == '-' else c for c in line.split('\t')]
+            # Slice 6b-D columns 10-12 (env Merge Policy, directive state,
+            # control Merge Policy) may be left out.
+            cells += [''] * (12 - len(cells))
             out.append(cells)
         return out
 
@@ -647,10 +650,11 @@ class TestMergeRuleControlParity(unittest.TestCase):
         orchestration._gh = fake_gh
         try:
             for (score, req, logmode, outcome, cmode, cclass, couts, cprs,
-                 want) in rows:
+                 want, envmp, dstate, cmp) in rows:
                 with self.subTest(score=score, requested=req, log=logmode,
                                   outcome=outcome, control=(cmode, cclass,
-                                                            couts, cprs)), \
+                                                            couts, cprs),
+                                  directive=(envmp, dstate, cmp)), \
                         tempfile.TemporaryDirectory() as tmp:
                     del calls[:]
                     log = Path(tmp) / 'TEST-7-pipeline.log'
@@ -665,11 +669,16 @@ class TestMergeRuleControlParity(unittest.TestCase):
                         'prs_verified': ([('acme/app', 12)] if cprs == 'in'
                                          else [('acme/app', 99)]),
                         'pr_settled': {}})
+                    if dstate and stub.facts is not None:
+                        stub.facts['directive'] = {
+                            'state': dstate, 'merge_policy': cmp,
+                            'uat_policy': '', 'integration': '',
+                            'confirmed': False}
                     if cprs == 'unavailable':
                         stub.facts = None  # the ledger is not read yet
                     ctx = {'tid': 'TEST-7', 'LOG_FILE': str(log),
                            'autonomy': req, 'complexity': score,
-                           'integration_branch': '', 'merge_policy': '',
+                           'integration_branch': '', 'merge_policy': envmp,
                            'control_facts': stub}
                     orchestration.run_auto_merge(
                         {'kind': 'auto_merge'}, ctx, lib_dir=TICKET_AUTO_LIB)
@@ -688,6 +697,30 @@ class TestMergeRuleControlParity(unittest.TestCase):
                                       'are not read yet', log.read_text())
         finally:
             orchestration._gh = real_gh
+
+
+class TestControlDirectiveMerge(unittest.TestCase):
+    """Slice 6b-D (decision 3.11): the control Merge Policy counts only for
+    the state `verified` and a value fleetd can write; anything else leaves
+    today's value (the bash twin empties a bad value and reads `none`)."""
+
+    def test_only_a_verified_known_merge_policy_counts(self):
+        cdm = orchestration._control_directive_merge
+        cases = (
+            (None, (False, '')), ({}, (False, '')), ('verified', (False, '')),
+            ({'state': 'unverified', 'merge_policy': 'manual'}, (False, '')),
+            ({'state': 'none', 'merge_policy': 'manual'}, (False, '')),
+            ({'state': 'verified', 'merge_policy': 'yolo'}, (False, '')),
+            ({'state': 'verified', 'merge_policy': 5}, (False, '')),
+            ({'state': 'verified', 'merge_policy': ''}, (True, '')),
+            ({'state': 'verified', 'merge_policy': 'manual'},
+             (True, 'manual')),
+            ({'state': 'verified', 'merge_policy': 'on-all-children-done'},
+             (True, 'on-all-children-done')),
+        )
+        for value, want in cases:
+            with self.subTest(value=value):
+                self.assertEqual(cdm(value), want)
 
 
 class TestComplexMergeOutcomeLabels(unittest.TestCase):

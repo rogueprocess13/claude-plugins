@@ -24,6 +24,20 @@
 #                              comma-separated 12-hex key prefixes (what
 #                              approve.sh lists through terminal_decision.py
 #                              questions); any other value reads as empty.
+#                              Slice 6b: the epic's directive values are
+#                              checked: CONTROL_DIRECTIVE_STATE is verified,
+#                              unverified or none; CONTROL_MERGE_POLICY is
+#                              empty, manual or on-all-children-done;
+#                              CONTROL_UAT_POLICY is empty, per-ticket or
+#                              epic; CONTROL_INTEGRATION_BRANCH is empty or
+#                              a name the directive's branch rule accepts;
+#                              CONTROL_DIRECTIVE_CONFIRMED is 0 or 1. One
+#                              bad value empties all five and makes the
+#                              state `none`, and a state other than
+#                              `verified` carries no values: the reader then
+#                              uses today's values. Never a refusal (the
+#                              same file is read by approve.sh, the gates
+#                              and detect-resume.sh).
 #   control_facts_control_root <repos-root>
 #                              prints fleetd's control directory as a
 #                              person's shell finds it (design D5):
@@ -79,7 +93,7 @@ CONTROL_FACTS_GEN CONTROL_MODE CONTROL_CLASS CONTROL_OPEN_UNRELEASED
 CONTROL_OPEN_KEYS CONTROL_POSITION CONTROL_WORKER_RUNNING CONTROL_APPROVAL
 CONTROL_APPROVAL_CONTENT_ID CONTROL_OUTCOMES CONTROL_PRS
 CONTROL_DIRECTIVE_STATE CONTROL_MERGE_POLICY CONTROL_UAT_POLICY
-CONTROL_INTEGRATION_BRANCH"
+CONTROL_INTEGRATION_BRANCH CONTROL_DIRECTIVE_CONFIRMED"
 
 # The tickets this process already said something about (one line each).
 _CONTROL_FACTS_TOLD=""
@@ -159,6 +173,31 @@ control_facts_load() {
   [[ "${CONTROL_OPEN_UNRELEASED:-}" =~ ^[0-9]{1,9}$ ]] || CONTROL_OPEN_UNRELEASED=""
   [ -z "$CONTROL_OPEN_UNRELEASED" ] || CONTROL_OPEN_UNRELEASED=$((10#$CONTROL_OPEN_UNRELEASED))
   [[ "${CONTROL_OPEN_KEYS:-}" =~ ^([0-9a-f]{12}(,[0-9a-f]{12})*)?$ ]] || CONTROL_OPEN_KEYS=""
+  _control_facts_directive_check
+  return 0
+}
+
+# _control_facts_directive_check — slice 6b (decision 3.11, P16): keep the
+# five directive values only as fleetd writes them (facts.directive_values).
+# A bad value is "no control directive": all five empty, the state `none`.
+_control_facts_directive_check() {
+  local ok=1 b="${CONTROL_INTEGRATION_BRANCH:-}"
+  case "${CONTROL_DIRECTIVE_STATE:-}" in verified | unverified | none) ;; *) ok=0 ;; esac
+  case "${CONTROL_MERGE_POLICY:-}" in "" | manual | on-all-children-done) ;; *) ok=0 ;; esac
+  case "${CONTROL_UAT_POLICY:-}" in "" | per-ticket | epic) ;; *) ok=0 ;; esac
+  case "${CONTROL_DIRECTIVE_CONFIRMED:-}" in 0 | 1) ;; *) ok=0 ;; esac
+  # The directive's branch rule (branch-directive-check.sh BRANCH_NAME_RE,
+  # facts._directive_branch_ok): no `..`, no trailing `/`.
+  if [ -n "$b" ]; then
+    [[ "$b" =~ ^[a-z0-9][a-z0-9._/-]{0,98}$ ]] || ok=0
+    case "$b" in *..* | */) ok=0 ;; esac
+  fi
+  if [ "$ok" = 1 ] && [ "$CONTROL_DIRECTIVE_STATE" = verified ]; then
+    return 0
+  fi
+  [ "$ok" = 1 ] || CONTROL_DIRECTIVE_STATE="none"
+  CONTROL_MERGE_POLICY="" CONTROL_UAT_POLICY="" CONTROL_INTEGRATION_BRANCH=""
+  CONTROL_DIRECTIVE_CONFIRMED="0"
   return 0
 }
 

@@ -30,6 +30,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 from fleetd import control_hold as hm  # noqa: E402
 from fleetd import facts as f  # noqa: E402
 from fleetd import ledger as lg  # noqa: E402
+from fleetd import orchestration  # noqa: E402
 from fleetd import terminal_decision as td  # noqa: E402
 from fleetd.tests.test_facts import TID as RTID  # noqa: E402
 from fleetd.tests.test_facts_directive import OTHER  # noqa: E402
@@ -135,6 +136,24 @@ class Release(_Release):
         self.step()
         self.assertFalse(self.sup._control_holds.is_held(RTID))
         self.assertEqual(len(self.confirmed_notes()), 1)
+
+    def test_merge_facts_carry_the_effective_directive(self):
+        """Slice 6b-D: fleetd's merge reads the directive values the facts
+        file carries (`directive_values`), from the index: the manifest's
+        Merge Policy while the loosening waits, the confirmed one after."""
+        got = self.rec.merge_facts(RTID)['directive']
+        self.assertEqual((got['state'], got['merge_policy'], got['confirmed']),
+                         (f.DIRECTIVE_VERIFIED, 'manual', False))
+        self.assertEqual(orchestration._control_directive_merge(got),
+                         (True, 'manual'))
+        code, out, _ = self.person()
+        self.assertEqual(code, 0, out)
+        self.step()
+        got = self.rec.merge_facts(RTID)['directive']
+        self.assertEqual((got['state'], got['merge_policy'], got['confirmed']),
+                         (f.DIRECTIVE_VERIFIED, self.LOOSE, True))
+        self.assertEqual(self.rec.merge_facts('TST-404')['directive'][
+            'state'], f.DIRECTIVE_NONE)
 
     def test_reject_keeps_the_hold_and_sends_one_notice(self):
         code, out, _ = self.person(reject=True)

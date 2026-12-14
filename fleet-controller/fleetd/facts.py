@@ -6981,7 +6981,9 @@ class Recorder:
     def merge_facts(self, tid):
         """The control inputs of the merge rule for `tid` (slice 5, D9): a
         dict with `mode`, `class`, `outcomes`, `branch`, `prs_verified`,
-        `pr_settled` and `epoch_since` (when the current epoch began,
+        `pr_settled`, `directive` (slice 6b-D: `directive_values`, the
+        same values the facts file carries) and `epoch_since` (when the
+        current epoch began,
         ISO-8601 UTC `YYYY-MM-DDTHH:MM:SSZ`, '' when unknown: a pull
         request merged before it is not this epoch's), or None before the
         first ledger read of this
@@ -6993,11 +6995,14 @@ class Recorder:
                 return None
             with self._lock:
                 facts = self.index.tickets.get(tid)
+                directive = self.index.directive_values(facts)
                 if facts is None:
                     return {'mode': '', 'class': '', 'outcomes': [],
                             'branch': None, 'prs_verified': [],
-                            'pr_settled': {}, 'epoch_since': ''}
+                            'pr_settled': {}, 'epoch_since': '',
+                            'directive': directive}
                 return {'mode': facts.mode or '', 'class': facts.cls or '',
+                        'directive': directive,
                         'outcomes': list(facts.outcomes),
                         'branch': (dict(facts.branch) if facts.branch
                                    else None),
