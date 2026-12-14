@@ -36,6 +36,8 @@ EUID = os.geteuid()
 class _FakeBackend(sb.SpawnBackend):
     """Starts nothing; counts the starts."""
 
+    starts_workers = True
+
     def __init__(self):
         self.starts = []
 
@@ -70,7 +72,8 @@ class _Base(unittest.TestCase):
 
     def deployment(self, **over):
         data = {'version': 1, 'two_user': True, 'managed': False,
-                'worker_uid': EUID + 1, 'control_uid': EUID}
+                'worker_uid': EUID + 1, 'control_uid': EUID,
+                'dashboard_auth': 'required'}
         data.update(over)
         path = self.root / 'deployment.json'
         path.write_text(json.dumps(data))
@@ -304,6 +307,43 @@ class PassingTest(_Base):
         sup.self_check_cycle(force=True)
         self.assertEqual(sup._self_check_blocks(), 'fail spawn-backend')
         self.assertEqual(self.consume(sup), [])
+
+
+class ContinuationGateTest(_Base):
+    """A failed self-check refuses a phase or router spawn before anything
+    is prepared for it; no file never refuses."""
+
+    def test_failed_check_refuses_phase_spawn(self):
+        self.passing()
+        os.environ['FLEET_WORKER_ENV_MODE'] = 'inherit'
+        sup = self.sup(self.deployment())
+        sup.self_check_cycle(force=True)
+        with mock.patch.object(sup_mod, 'spawn_phase_worker') as worker, \
+                mock.patch.object(sup, '_facts_prepare') as prepare:
+            with self.assertRaises(sup_mod.SpawnError):
+                sup.spawn_phase('T-1', 'STEP_1', str(self.state / 'x.log'))
+            with self.assertRaises(sup_mod.SpawnError):
+                sup.spawn_router_aux('T-1', mock.Mock(),
+                                     str(self.state / 'x.log'))
+        worker.assert_not_called()
+        prepare.assert_not_called()
+
+    def test_backend_without_the_attribute_cannot_start(self):
+        class Bare(sb.SpawnBackend):
+            pass
+        sb.set_for_test(Bare())
+        self.passing()
+        sup = self.sup(self.deployment())
+        sup.self_check_cycle(force=True)
+        self.assertEqual(sup._self_check_blocks(), 'fail spawn-backend')
+
+    def test_no_file_never_refuses(self):
+        sup = self.sup(None)
+        with mock.patch.object(sup_mod, 'spawn_phase_worker',
+                               side_effect=OSError('reached')):
+            with self.assertRaises(OSError) as raised:
+                sup.spawn_phase('T-1', 'STEP_1', str(self.state / 'x.log'))
+        self.assertEqual(str(raised.exception), 'reached')
 
 
 class LocalBackendRefusalTest(unittest.TestCase):

@@ -27,6 +27,8 @@ key or a value of the wrong type makes the file bad.
     secret_paths   secret files the probe tries to read
     control_ports  TCP ports only control may bind
     sockets        Unix socket paths the probe tries to reach
+    dashboard_auth "required" when the image's dashboard requires
+                   authentication; item 8 fails without it
 
 Later slices read the keys they need and fail their own item when one is
 missing; this slice requires only the five above.
@@ -50,8 +52,11 @@ Items measured by fleetd in this slice (plan 3.3 numbers in brackets):
     phase-dispatch   [6] phase dispatch is on (whole-ticket spawn is then
                      refused by `spawn_whole_ticket`)
     worker-env       [7] the worker environment is built in `allowlist` mode
-    dashboard-auth   [8] fleetd's control token is in place and
-                     `DASHBOARD_AUTH_DISABLED` is not set to a true value
+    dashboard-auth   [8] the file says `dashboard_auth: "required"`,
+                     fleetd's control token is in place and
+                     `DASHBOARD_AUTH_DISABLED` is not set to a true value in
+                     fleetd's environment (fail closed: the dashboard is
+                     another process, so the image build declares it)
     control-dir      `FLEET_CONTROL_STATE_DIR` is set (the control and
                      exchange directories)
     script-root      `FLEET_SCRIPT_ROOT` is set, usable and complete
@@ -104,7 +109,11 @@ KEYS = {
     'secret_paths': _PATHS,
     'control_ports': _PORTS,
     'sockets': _PATHS,
+    'dashboard_auth': 'dashboard_auth',
 }
+# The one value `dashboard_auth` may hold. The image build writes it when
+# the dashboard it ships requires authentication (plan item 8).
+DASHBOARD_AUTH_REQUIRED = 'required'
 REQUIRED = ('version', 'two_user', 'managed')
 REQUIRED_TWO_USER = ('worker_uid', 'control_uid')
 _MAX_LIST = 256
@@ -171,6 +180,8 @@ def _check_value(kind, value):
             and 0 <= value <= 2 ** 31
     if kind == _BOOL:
         return isinstance(value, bool)
+    if kind == 'dashboard_auth':
+        return value == DASHBOARD_AUTH_REQUIRED
     if kind == _PATH:
         return (isinstance(value, str) and value.startswith('/')
                 and 0 < len(value) <= _MAX_PATH and '\x00' not in value)
@@ -221,6 +232,15 @@ def load(path=DEPLOYMENT_FILE, owner_uid=0, top=None):
     production, the test's own uid in a test. `top` (tests only) ends the
     walk of the folders above the file at that folder, so a test checks
     the folders of its own scratch tree; None walks up to `/`.
+
+    The file itself is looked up first. No such file, a folder on the way
+    that is not a folder, or a folder that cannot be searched means
+    `absent`, and no folder is judged: a host whose `/` or `/etc` is not
+    root-owned (a sandbox, a user-namespace remap) and has no file stays
+    as today. A folder fleetd cannot search reads as no file because on a
+    split image every folder above the file is root-owned, and a worker
+    cannot change the mode of a root-owned folder. Folders are judged only
+    once the file is known to exist.
     """
     if not path:
         return NO_FILE
@@ -228,6 +248,10 @@ def load(path=DEPLOYMENT_FILE, owner_uid=0, top=None):
         path = os.path.abspath(str(path))
         if top is not None:
             top = os.path.abspath(str(top))
+        try:
+            os.lstat(path)
+        except (FileNotFoundError, NotADirectoryError, PermissionError):
+            return NO_FILE
         for parent in reversed(_parents(path, top)):
             try:
                 st = os.lstat(parent)
@@ -358,7 +382,9 @@ def evaluate(deployment, facts):
         'PHASE_DISPATCH_OFF')
     mode, valid = facts.worker_env_mode
     add('worker-env', mode == 'allowlist' and valid, 'NOT_ALLOWLIST')
-    if facts.dashboard_auth_off:
+    if data.get('dashboard_auth') != DASHBOARD_AUTH_REQUIRED:
+        add('dashboard-auth', False, 'DASHBOARD_AUTH_NOT_DECLARED')
+    elif facts.dashboard_auth_off:
         add('dashboard-auth', False, 'DASHBOARD_AUTH_DISABLED')
     else:
         add('dashboard-auth', facts.control_token, 'NO_CONTROL_TOKEN')

@@ -24,7 +24,8 @@ EUID = os.geteuid()
 
 def good(**over):
     data = {'version': 1, 'two_user': True, 'managed': False,
-            'worker_uid': EUID + 1, 'control_uid': EUID}
+            'worker_uid': EUID + 1, 'control_uid': EUID,
+            'dashboard_auth': 'required'}
     data.update(over)
     return data
 
@@ -68,6 +69,43 @@ class LoadTest(_Files):
     def test_absent_folder_is_no_file(self):
         shutil.rmtree(self.etc)
         self.assertEqual(self.load(), a.NO_FILE)
+
+    def test_missing_file_under_bad_parents_is_no_file(self):
+        """No file: no folder is judged (a host whose / or /etc is not
+        root-owned, or is group-writable, stays as today)."""
+        self.assertEqual(self.load(owner=UID + 1), a.NO_FILE)
+        os.chmod(self.etc, 0o777)
+        self.assertEqual(self.load(), a.NO_FILE)
+        self.assertEqual(
+            a.load(self.root / 'nope' / 'x.json', owner_uid=UID + 1),
+            a.NO_FILE)
+        self.assertEqual(
+            a.load('/etc/fleet-controller-missing/deployment.json',
+                   owner_uid=UID + 1), a.NO_FILE)
+
+    def test_path_through_a_file_is_no_file(self):
+        (self.etc / 'plain').write_text('x')
+        self.assertEqual(
+            a.load(self.etc / 'plain' / 'deployment.json',
+                   owner_uid=UID, top=self.root), a.NO_FILE)
+
+    @unittest.skipIf(EUID == 0, 'root searches any folder')
+    def test_unsearchable_parent_is_no_file(self):
+        self.write(good())
+        os.chmod(self.etc, 0o600)
+        try:
+            self.assertEqual(self.load(), a.NO_FILE)
+        finally:
+            os.chmod(self.etc, 0o755)
+
+    def test_existing_file_under_bad_parent_is_bad(self):
+        self.write(good())
+        os.chmod(self.etc, 0o777)
+        self._bad('PARENT_WRITABLE')
+
+    def test_dashboard_auth_value(self):
+        self.write(good(dashboard_auth='off'))
+        self._bad('BAD_VALUE')
 
     def test_no_path_reads_nothing(self):
         self.assertEqual(a.load(None), a.NO_FILE)
@@ -234,7 +272,8 @@ class ItemsTest(unittest.TestCase):
         dep = a.Deployment(a.BAD, True, False, {}, 'FILE_WRITABLE')
         self.assertEqual(self.failed(dep), {
             'deployment-file': 'FILE_WRITABLE',
-            'worker-user': 'NO_TRUSTED_FILE'})
+            'worker-user': 'NO_TRUSTED_FILE',
+            'dashboard-auth': 'DASHBOARD_AUTH_NOT_DECLARED'})
 
     def test_worker_user_same(self):
         dep = a.Deployment(a.TRUSTED, True, False,
@@ -253,7 +292,9 @@ class ItemsTest(unittest.TestCase):
         dep = a.Deployment(a.TRUSTED, False, False,
                            {'version': 1, 'two_user': False,
                             'managed': False}, '')
-        self.assertEqual(self.failed(dep), {'worker-user': 'NOT_TWO_USER'})
+        self.assertEqual(self.failed(dep), {
+            'worker-user': 'NOT_TWO_USER',
+            'dashboard-auth': 'DASHBOARD_AUTH_NOT_DECLARED'})
 
     def test_phase_dispatch_off(self):
         self.assertEqual(self.failed(phase_dispatch=False),
@@ -270,6 +311,13 @@ class ItemsTest(unittest.TestCase):
     def test_dashboard_auth_disabled(self):
         self.assertEqual(self.failed(dashboard_auth_off=True),
                          {'dashboard-auth': 'DASHBOARD_AUTH_DISABLED'})
+
+    def test_dashboard_auth_not_declared(self):
+        data = good()
+        del data['dashboard_auth']
+        dep = a.Deployment(a.TRUSTED, True, False, data, '')
+        self.assertEqual(self.failed(dep),
+                         {'dashboard-auth': 'DASHBOARD_AUTH_NOT_DECLARED'})
 
     def test_no_control_token(self):
         self.assertEqual(self.failed(control_token=False),

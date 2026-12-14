@@ -7090,7 +7090,9 @@ class Supervisor:
             control_token=self._self_check_control_token(),
             control_dir=_control_state.split(),
             script_root=self._self_check_script_root(),
-            starts_workers=bool(getattr(backend, 'starts_workers', True)),
+            # A backend that does not say it can start a worker is taken
+            # as one that cannot (fail closed).
+            starts_workers=bool(getattr(backend, 'starts_workers', False)),
         )
 
     def _self_check_blocks(self):
@@ -11471,6 +11473,11 @@ class Supervisor:
         position is left where the caller put it. It runs at the ticket's
         current generation (`_current_generation`): it records no
         `phase-spawn`, so taking a new one would read as a gap (F13)."""
+        # Deployment file present and the self-check not passed: no worker
+        # starts, before anything is prepared for it (no file: '' always).
+        blocked = self._self_check_blocks()
+        if blocked:
+            raise SpawnError(f'{tid}: self-check {blocked}; no worker starts')
         generation = self._current_generation(tid)
         log_line_offset = _count_log_lines(log_file)
         session_id = str(uuid.uuid4())
@@ -11548,6 +11555,11 @@ class Supervisor:
         kept on the child record — `emit_phase_liveness_heartbeats` (task
         4.18) needs it every cycle, not just at spawn time.
         """
+        # Deployment file present and the self-check not passed: no worker
+        # starts, before anything is prepared for it (no file: '' always).
+        blocked = self._self_check_blocks()
+        if blocked:
+            raise SpawnError(f'{tid}: self-check {blocked}; no worker starts')
         generation = self._resolve_generation(tid)
         reason = kwargs.pop('reason', 'phase-dispatch')
         hb_log_file = kwargs.get('hb_log_file', '')
