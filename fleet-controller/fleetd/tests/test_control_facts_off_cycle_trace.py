@@ -57,6 +57,8 @@ class FrozenFixtureTest(unittest.TestCase):
     def test_the_flag_names_are_unset_while_recording(self):
         self.assertIn('FLEET_CONTROL_FACTS', _cycle_trace.UNSET)
         self.assertIn('FLEET_CONTROL_FACTS_DIR', _cycle_trace.UNSET)
+        # #1012 review S1: the bracket's `META|model` line names it.
+        self.assertIn('ANTHROPIC_MODEL', _cycle_trace.UNSET)
 
 
 class CycleTraceTest(unittest.TestCase):

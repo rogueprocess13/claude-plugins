@@ -9401,6 +9401,10 @@ class Supervisor:
             phase_token, bracket_lines, exit_code=exit_code,
             overrides=_phase_mod.verifier_overrides(
                 phase_token, bracket_lines))
+        # #1012 review M1: no pass for STEP_4_6 without post-spawn's own
+        # anchor and record from this reap.
+        result = self._review_post_spawn_gate(tid, step_id, post, result,
+                                              log_file)
 
         if step_id in _phase_mod.REVIEW_TERMINAL_STEPS:
             # fleetd writes these two terminals itself; the merge check and
@@ -9545,14 +9549,17 @@ class Supervisor:
         (#1012), the bracket `phase-route.sh PR-REVIEW` reads and fleetd's
         own terminal line at the reap closes. Only the line: the
         `phase-route-anchor` inside it is `router-step.sh post-spawn`'s,
-        written after the worker returned, so no line the worker wrote is
-        read as the verdict.
+        written after the worker returned. The review passes only when that
+        post-spawn completed at this reap (`_review_post_spawn_gate`), so
+        its anchor and `META|phase-result` are the last ones in the bracket
+        and an anchor or record the worker wrote never decides the route.
 
         A failed write is a warning, `META|review-bracket|warn|`. The route
         is then read from an earlier review's bracket or none (no merge):
         post-spawn's anchor for this spawn still comes last in it, and the
         merge also needs the `done|OK` terminal fleetd classifies from this
-        spawn's own lines, so an earlier review's verdict never merges."""
+        spawn's own lines, so an earlier review's verdict never merges.
+        Returns True when the line was written."""
         try:
             table = table or _phase_mod.DispatchTable.load()
             spawn = (table.get(step_id) or {}).get('spawn') or {}
@@ -9569,12 +9576,41 @@ class Supervisor:
         except Exception as exc:
             print(f'fleetd[{os.getpid()}]: review bracket not opened for '
                   f'{tid}/{step_id}: {exc}', file=sys.stderr)
-            try:
-                _orchestration_mod._append(
-                    log_file, f'|META|review-bracket|warn|{step_id} bracket '
-                              f'not opened: {type(exc).__name__}')
-            except Exception:
-                pass
+            self._review_bracket_note(
+                log_file, f'{step_id} bracket not opened: '
+                          f'{type(exc).__name__}')
+            return False
+        return True
+
+    @staticmethod
+    def _review_bracket_note(log_file, msg):
+        """One `META|review-bracket|warn|` line; never raises."""
+        try:
+            _orchestration_mod._append(
+                log_file, '|META|review-bracket|warn|'
+                          + str(msg).replace('|', '/'))
+        except Exception:
+            pass
+
+    def _review_post_spawn_gate(self, tid, step_id, post, result, log_file):
+        """Fail closed when STEP_4_6's post-spawn did not complete at this
+        reap (#1012 review M1). Only `router-step.sh post-spawn` writes the
+        route anchor and the `META|phase-result` record after the worker
+        returned; without it the bracket holds only the worker's own lines,
+        and an anchor or record found there must never pass the review (and
+        so never reach the merge). A gate-stop stays as classified."""
+        if (step_id not in _phase_mod.REVIEW_BRACKET_STEPS
+                or (post is not None and post.ok)
+                or result.source == 'gate-stop'):
+            return result
+        why = ('not run (FLEET_ROUTER_STEP_SHELL is off)' if post is None
+               else f'failed: {post.detail or "no detail"}')
+        detail = (f'post-spawn {why}; the review is not passed on lines '
+                  f'the worker wrote')
+        print(f'fleetd[{os.getpid()}]: {tid} {step_id} {detail}',
+              file=sys.stderr)
+        self._review_bracket_note(log_file, f'{step_id} {detail}')
+        return _phase_mod.PhaseOutcome('fail', '', 'post-spawn', detail)
 
     def _post_dispatch_ctx(self, tid, record):
         """The explicit `ctx` of a record's items: the ticket's own values
@@ -11265,13 +11301,14 @@ class Supervisor:
         reason = kwargs.pop('reason', 'phase-dispatch')
         hb_log_file = kwargs.get('hb_log_file', '')
         env_file = kwargs.get('env_file', '')
+        review_bracket = False
         if (_phase_mod is not None
                 and step_id in _phase_mod.REVIEW_BRACKET_STEPS):
             # The bracket first, then the fork, as the manual router's
             # spawn_agent_pre does (#1012). Before the line count below, so
             # the `|waiting|` line is not one of the worker's own lines.
-            self._review_open_bracket(tid, step_id, table, log_file,
-                                      hb_log_file, env_file)
+            review_bracket = self._review_open_bracket(
+                tid, step_id, table, log_file, hb_log_file, env_file)
         # Captured before the fork, not after: a race where the child starts
         # writing its own bracket before the parent reads the line count
         # would corrupt the very thing this offset exists to give
@@ -11297,10 +11334,16 @@ class Supervisor:
                 claude_cmd=kwargs.pop('claude_cmd', self._claude_cmd),
                 **kwargs,
             )
-        except Exception:
+        except Exception as exc:
             # No worker started: the bracket the preparation opened closes
             # again (round 2 of the slice 4b review). Flag off: nothing.
             self._facts_spawn_failed(tid)
+            if review_bracket:
+                # The open `|waiting|` line has no worker behind it; say so.
+                # The next spawn opens a new bracket (#1012 review N1).
+                self._review_bracket_note(
+                    log_file, f'{step_id} worker not started: '
+                              f'{type(exc).__name__}')
             raise
         self._children.add(
             tid=tid, pid=pid, generation=generation, reason=reason,

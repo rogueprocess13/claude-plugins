@@ -94,7 +94,10 @@ UNSET = ('FLEET_CONTROL_FACTS', 'FLEET_CONTROL_FACTS_DIR',
          'FLEET_SCRIPT_ROOT', 'FLEET_OBSERVER_ENABLE',
          'FLEET_TRACE_PROPAGATE_ENABLE', 'TICKET_ROUTER_PLAN_REVIEW',
          'FLEET_WORKER_ENV_MODE', 'FLEET_INSTANCE_ID', 'FLEET_GENERATION',
-         'FLEET_WORKER_PID', 'FLEET_DETECT_RESUME_SCRIPT')
+         'FLEET_WORKER_PID', 'FLEET_DETECT_RESUME_SCRIPT',
+         # The `META|model` value of the PR-REVIEW bracket fleetd opens
+         # (#1012): the host's model would otherwise be frozen.
+         'ANTHROPIC_MODEL')
 
 # Scripts replaced by a stub that logs its call. `gate-check.sh` answers
 # with the next exit code the scenario queued.

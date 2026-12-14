@@ -1648,7 +1648,17 @@ class PhaseDispatchRegressionPassTest(unittest.TestCase):
             'log_file': str(log_file), 'hb_log_file': '', 'env_file': '',
             'reason': 'dispatched', 'log_line_offset': 0,
         }
-        with mock.patch.object(
+        from fleetd import router_step
+        # The WARN record stands for post-spawn's own: a STEP_4_6 reap
+        # without a completed post-spawn is a fail (#1012 review M1).
+        with mock.patch.dict(os.environ, {router_step.FLAG: 'true'}), \
+             mock.patch.object(router_step, 'post_spawn',
+                               return_value=router_step.PostSpawn(
+                                   True, '', '')), \
+             mock.patch.object(router_step, 'inspector',
+                               return_value=router_step.Inspector(
+                                   True, 'skip', '', '')), \
+             mock.patch.object(
                 phase_mod, 'resolve_loop_counters',
                 return_value={'ITERATION': cap, 'RECONCILE_CYCLE': 0,
                               'VERIFY_ATTEMPTS': 0, 'PR_FEEDBACK_CYCLE': 0}), \
