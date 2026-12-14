@@ -525,7 +525,9 @@ class Notes(unittest.TestCase):
                 'generation': 2}
         self.assertTrue(ok(good))
         self.assertTrue(ok(dict(good, to_epic='')))      # a lost parent
-        for change in ({'to_epic': EPIC}, {'from_epic': ''},
+        # Round R3 (R3-M1): back to the link's epic.
+        self.assertTrue(ok(dict(good, to_epic=EPIC)))
+        for change in ({'from_epic': ''},
                        {'to_epic': '../x'}):
             with self.subTest(change=change):
                 self.assertFalse(ok(dict(good, **change)))

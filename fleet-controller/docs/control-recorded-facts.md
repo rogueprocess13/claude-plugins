@@ -1873,8 +1873,10 @@ against the directive's), read by the bash readers and by fleetd.
 **Where fleetd learns the current parent.** `TicketFacts.directive_parent`
 is the epic the ticket's latest directive fetch named, when that is not
 the link's epic (`''` for no parent). A fetch that names the link's epic
-again clears it. The rebuild takes it from the `directive-parent-changed`
-notes. `directive_values` writes `CONTROL_DIRECTIVE_CONFIRMED=0` for a
+again (good or malformed) clears it and, when a move stood, writes a
+`directive-parent-changed` note with `to_epic` equal to `from_epic`
+("back to the link"). The rebuild takes it from those notes, so it ends on
+the live parent. `directive_values` writes `CONTROL_DIRECTIVE_CONFIRMED=0` for a
 moved ticket, and `merge_facts` carries `parent`, which
 `_control_directive_merge` checks again. fleetd has no fetch of its own at
 merge time: it uses the last fetch (dispatch, reap, the hold's fetch, the
@@ -1889,13 +1891,17 @@ at most 6 such notes per epic a day, more counted (`malformed_over`).
 stays unreadable. An invalid field value (`Merge Policy: yolo`) is
 malformed too, never a hold.
 
-**A changed or lost parent** (owner decision 3, deferred). A fetch that
-names another epic, or none, writes a `directive-parent-changed` note
-(`ticket`, `from_epic`, `to_epic`, `generation`) each time the parent
-fleetd knows changes, so the rebuild's last note is the live parent: a
-move from E-9 to no parent and back to E-9 is three notes. The same
-parent again writes nothing. The notice is sent once per ticket and move
-in a process, and the log line once per ticket and epoch. The notes have
+**A changed or lost parent** (owner decision 3, deferred). Each time the
+parent fleetd knows changes, fleetd writes a `directive-parent-changed`
+note (`ticket`, `from_epic`, `to_epic`, `generation`), so the rebuild's
+last note is the live parent. A fetch that names another epic, or none,
+is a note with that epic (`to_epic`, `''` for none). A fetch that names
+the link's epic again after a move is a note with `to_epic` equal to
+`from_epic` (round R3). A move from E-9 to no parent and back to E-9 is
+three notes; a move to E-9 and back to the link is two. The same parent
+again writes nothing. The notice is sent once per ticket and move in a
+process (none for a move back to the link: the ticket is under its own
+epic again), and the log line once per ticket and epoch. The notes have
 no cap: there is at most one fetch per ticket per
 `FLEET_DIRECTIVE_CHECK_SECS` (plus the forced fetch of an epoch's first
 dispatch), and each note needs a change in the tracker; a cap would drop
@@ -2499,10 +2505,10 @@ loaded; the supervisor's directive steps return at once with no recorder.
     fleetd's `CONTROL_DIRECTIVE_CONFIRMED=0` protects, and only once a
     fetch has seen the move.
   - A lost parent (empty) counts as the confirmed epic.
-  - A move back to the linked epic writes no note, so a rebuild keeps the
-    move until the next fetch. This is the strict side. Every other change
-    of the parent is a note (round R2), so the rebuild never ends on a
-    looser parent than the live one.
+  - Every change of the parent fleetd knows is a note, a move back to the
+    linked epic included (round R3), so the live parent and the rebuilt
+    one agree, and a confirmed branch note that waits for its effective
+    note is applied on both paths or on neither.
   - A ticket whose parent flaps in the tracker writes one note per fetch
     that sees a change; there is no cap (see "A changed or lost parent").
   - An operator symbolic link that gives `epic_ref` another folder name
@@ -2559,4 +2565,8 @@ loaded; the supervisor's directive steps return at once with no recorder.
   `confirmed` branch note as invalid (`skipped_notes`), and passes over
   the four new topics. After a downgrade such an epic reads as never seen
   and is recorded again at its next fetch; no hold or confirm of slice 6b
-  carries over.
+  carries over. A build of this change from before round R3 reads a
+  `directive-parent-changed` note with `to_epic` equal to `from_epic` as
+  invalid (`skipped_notes`), so its rebuild keeps the move (the strict
+  side) until the next fetch; no release reads that topic with the older
+  check.

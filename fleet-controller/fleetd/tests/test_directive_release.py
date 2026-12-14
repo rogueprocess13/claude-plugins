@@ -37,7 +37,7 @@ from fleetd import terminal_decision as td  # noqa: E402
 from fleetd.tests.test_facts import TID as RTID  # noqa: E402
 from fleetd.tests.test_facts_directive import OTHER  # noqa: E402
 from fleetd.tests.test_facts_directive_hold import (  # noqa: E402
-    EPIC, _B1, _got, _manifest)
+    EPIC, _B1, _got, _malformed, _manifest)
 from fleetd.tests.test_terminal_decision import Pty  # noqa: E402
 
 
@@ -790,6 +790,98 @@ class Branch(_Release):
         self.assertEqual(self.facts(rec).branch, self.OLD)
         with rec._lock:
             self.assertEqual(dict(rec.index.branch_waiting), {})
+
+    # Round R3 of the 6b review.
+
+    def _live_and_rebuild_agree(self, parent, branch):
+        """The live index and one rebuilt from the ledger as it stands
+        (without stopping the live recorder) name the same parent and
+        branch record."""
+        self.rec.drain_once()
+        index = f.FactsIndex()
+        for record in lg.open_reader(str(self.env.ledger_dir)).records:
+            index.add(record)
+        for facts in (self.facts(), index.tickets.get(RTID)):
+            self.assertEqual(facts.directive_parent, parent)
+            self.assertEqual(facts.branch, branch)
+
+    def test_r3_m1_a_move_back_to_the_link_is_noted_so_the_rebuild_agrees(
+            self):
+        # R3-M1, the reviewer's probe: E-1 -> E-9 -> E-1 again, then a
+        # person confirms E-1's loosening and fleetd restarts. The move
+        # back is a note (`to_epic` equal to `from_epic`) with no notice,
+        # so the rebuild ends on the link (parent None), the waiting
+        # confirmed branch note is applied on both paths, and a pull
+        # request on the new base verifies.
+        self._first_sight_in_ledger()
+        self.answer(RTID, _got(epic='E-9', branch='epic/e-9'))
+        self.reap(gen=3)
+        self.assertEqual(self.facts().directive_parent, 'E-9')
+        self._live_and_rebuild_agree('E-9', self.OLD)
+        self.notices()
+        self.answer(RTID, _got(branch='epic/e-2'))
+        self.reap(gen=4)
+        self.assertIsNone(self.facts().directive_parent)
+        self.assertEqual(self._parents_noted(),
+                         [(EPIC, 'E-9'), (EPIC, EPIC)])
+        # No notice for the move back.
+        self.assertEqual([n for n in self.notices() if 'parent' in str(n)],
+                         [])
+        # The same link again writes nothing more.
+        self.answer(RTID, _got(branch='epic/e-2'))
+        self.reap(gen=5)
+        self.assertEqual(len(self._parents_noted()), 2)
+        self._live_and_rebuild_agree(None, self.OLD)
+        self.assertFalse(self.rec.merge_facts(RTID)['directive']['confirmed'])
+        self.person()
+        self.step()
+        self.assertIsNone(self.rec.directive_pending_of(EPIC))
+        self.assertEqual(len(self._replaced_notes()), 1)
+        self._live_and_rebuild_agree(None, self.NEW)
+        self.assertTrue(self.rec.merge_facts(RTID)['directive']['confirmed'])
+        rec = self.restart()
+        rec.drain_once()
+        self.assertIsNone(self.facts(rec).directive_parent)
+        self.assertTrue(rec.merge_facts(RTID)['directive']['confirmed'])
+        self._old_and_new_base(self.facts(rec))
+        # The next fetch of the link changes nothing.
+        with mock.patch.object(rec, 'directive_decisions',
+                               return_value=None):
+            self.answer(RTID, _got(branch='epic/e-2'))
+            rec.first_dispatch(RTID, 6, self.env.obs([], whole=True))
+            rec.drain_once()
+        self.assertEqual(len(self._parents_noted()), 2)
+        self._live_and_rebuild_agree(None, self.NEW)
+        self.assertTrue(rec.merge_facts(RTID)['directive']['confirmed'])
+        self.assertEqual(self.verify(self.facts(rec)), f.PR_VERIFIED)
+
+    def test_r3_m1_a_malformed_fetch_of_the_link_ends_the_move_too(self):
+        self._first_sight_in_ledger()
+        self.answer(RTID, _got(epic='E-9', branch='epic/e-9'))
+        self.reap(gen=3)
+        self.answer(RTID, _malformed())
+        self.reap(gen=4)
+        self.assertIsNone(self.facts().directive_parent)
+        self.assertEqual(self._parents_noted(),
+                         [(EPIC, 'E-9'), (EPIC, EPIC)])
+        rec = self.restart()
+        rec.drain_once()
+        self.assertIsNone(self.facts(rec).directive_parent)
+
+    def test_r3_m1_a_note_back_of_another_link_is_not_applied(self):
+        # A move back names its own link; a rebuild applies it only while
+        # the epoch's link is that epic.
+        with self.rec._lock:
+            facts = self.rec.index.ticket(RTID)
+            facts.directive_parent = 'E-9'
+        self.rec.index.apply_directive_parent(
+            {'ticket': RTID, 'from_epic': 'E-5', 'to_epic': 'E-5',
+             'generation': 1})
+        self.assertEqual(self.facts().directive_parent, 'E-9')
+        self.rec.index.apply_directive_parent(
+            {'ticket': RTID, 'from_epic': EPIC, 'to_epic': EPIC,
+             'generation': 1})
+        self.assertIsNone(self.facts().directive_parent)
 
 
 class FactNote(unittest.TestCase):

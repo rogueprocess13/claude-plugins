@@ -1234,7 +1234,8 @@ def directive_parent_ext_ok(ext):
     """A `directive-parent-changed` note (slice 6b, owner decision 3): the
     ticket's fetch named another epic (`to_epic`) or none ('': the parent
     was lost). Recorded only: the ticket keeps its old epic's link and
-    values."""
+    values. `to_epic` equal to `from_epic` (round R3, R3-M1): the fetch
+    names the link's epic again, so no move stands."""
     return (isinstance(ext, dict)
             and _ext_keys_ok(ext, ('ticket', 'from_epic', 'to_epic',
                                    'generation'))
@@ -1245,7 +1246,6 @@ def directive_parent_ext_ok(ext):
             and isinstance(ext['to_epic'], str)
             and (ext['to_epic'] == ''
                  or _TICKET.match(ext['to_epic']) is not None)
-            and ext['to_epic'] != ext['from_epic']
             and _int_ok(ext['generation'], True))
 
 
@@ -2387,8 +2387,9 @@ class TicketFacts:
         # Slice 6b review round R (R-S1): the parent the latest fetch named
         # when it is not the link's epic ('' for no parent), None while the
         # fetches name the link's epic. From the `directive-parent-changed`
-        # notes at a rebuild (a move back is not a note, so a rebuild keeps
-        # the move: the strict side).
+        # notes at a rebuild (a move back to the link's epic is a note with
+        # `to_epic` equal to `from_epic` since round R3, so the rebuild
+        # ends on the live parent).
         self.directive_parent = None
         self.prs_seen_over = 0         # distinct pairs past the limit
         self.prs_over_keys = set()     # those pairs (at most 100 kept)
@@ -2653,8 +2654,10 @@ class FactsIndex:
                     self.skipped += 1
             elif topic == TOPIC_DIRECTIVE_PARENT:
                 if directive_parent_ext_ok(ext):
-                    self.directive_moves.add((ext['ticket'], ext['from_epic'],
-                                              ext['to_epic']))
+                    if ext['to_epic'] != ext['from_epic']:
+                        # A move back to the link is no move (round R3).
+                        self.directive_moves.add(
+                            (ext['ticket'], ext['from_epic'], ext['to_epic']))
                     self.apply_directive_parent(ext)
                 else:
                     self.skipped += 1
@@ -2941,11 +2944,16 @@ class FactsIndex:
         """A `directive-parent-changed` note (round R, R-S1): the ticket's
         parent is `to_epic` while its link is `from_epic`. The note names
         no epoch: it counts for the current one only when that epoch's
-        link is `from_epic`."""
+        link is `from_epic`. `to_epic` equal to `from_epic` (round R3,
+        R3-M1): the parent is the link's epic again (None), as the live
+        good or malformed fetch of the link's epic sets it."""
         facts = self.tickets.get(ext['ticket'])
         link = facts.directive if facts is not None else None
         if isinstance(link, dict) and link.get('epic') == ext['from_epic']:
-            facts.directive_parent = ext['to_epic']
+            if ext['to_epic'] == ext['from_epic']:
+                facts.directive_parent = None
+            else:
+                facts.directive_parent = ext['to_epic']
 
     def directive_entry(self, epic):
         """The epic's entry with every slice 6b key, or None."""
@@ -4684,6 +4692,10 @@ class Recorder:
                 elif (job.data.get('topic') in DIRECTIVE_TOPICS
                       and NOTE_CHECKS[job.data['topic']](ext)):
                     index.apply_directive_note(job.data['topic'], ext, None)
+                # No TOPIC_DIRECTIVE_PARENT branch: that note is queued only
+                # by `_record_directive`, which returns before anything is
+                # queued until the ledger's first read (B1-M3), so none can
+                # wait here (slice 6b review round R3, N2).
             for tid, old in self.index.tickets.items():
                 # An epoch start taken in memory before the read, for an
                 # epoch the ledger holds no record of yet.
@@ -5971,8 +5983,9 @@ class Recorder:
                 if facts is not None:
                     if facts.directive is None:
                         facts.directive_failed = True
-                    # The fetch names the link's epic again (round R).
-                    facts.directive_parent = None
+                    # The fetch names the link's epic again (round R; a
+                    # note when a move stood, round R3).
+                    self._parent_back_locked(tid, facts, gen, jobs)
                     self._directive_last[('ticket', tid)] = now
                 self._directive_last[('epic', fetched_epic)] = now
                 self._directive_malformed_locked(
@@ -5982,8 +5995,9 @@ class Recorder:
                 epic = fetched_epic
                 if facts is not None:
                     # The fetch names the link's epic (or the first link
-                    # follows): no move stands (round R, R-S1).
-                    facts.directive_parent = None
+                    # follows): no move stands (round R, R-S1; a note when
+                    # one stood, round R3).
+                    self._parent_back_locked(tid, facts, gen, jobs)
                 self._directive_last[('epic', epic)] = now
                 record = {'present': parsed['present'],
                           'fields': dict(parsed['fields']),
@@ -6221,6 +6235,29 @@ class Recorder:
             f'epic {epic}: its Branch Directive does not read (seen for '
             f'{tid}). fleetd keeps the last good values and holds nothing; '
             'fix the block in the tracker.'), now)
+
+    def _parent_back_locked(self, tid, facts, gen, jobs):
+        """A fetch that names the link's epic again, lock held (round R3,
+        R3-M1). When a move stood (`directive_parent` not None), a
+        `directive-parent-changed` note with `to_epic` equal to
+        `from_epic` ("back to the link"), so the rebuild's last note is the
+        live parent and a waiting confirmed branch note is applied on both
+        paths. No notice: the ticket is under its own epic again, and the
+        move's notice said the link was kept. With no link the parent is
+        None already."""
+        if facts.directive_parent is None:
+            return
+        facts.directive_parent = None
+        link = facts.directive
+        epic = link.get('epic') if isinstance(link, dict) else None
+        if not isinstance(epic, str) or not epic:
+            return
+        # Not counted in `directive_parent_changed` (fetches that found
+        # another parent than the link's).
+        jobs.append(Job('note', tid, {
+            'topic': TOPIC_DIRECTIVE_PARENT,
+            'ext': {'ticket': tid, 'from_epic': epic, 'to_epic': epic,
+                    'generation': gen}}))
 
     def _parent_changed(self, tid, facts, found, gen, jobs, now):
         """A fetch that names another parent than the ticket's link, or
