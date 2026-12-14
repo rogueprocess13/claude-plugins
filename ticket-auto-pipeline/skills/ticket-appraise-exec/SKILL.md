@@ -304,7 +304,7 @@ After derivation (full, or partial with override), write the notes.md `## Verifi
 
 | Feature area | Affected roles | Scope type | Confidence | Basis |
 |-------------|---------------|-----------|-----------|-------|
-| {feature area} | {role list or "all"} | {global|role-specific} | {high|medium|low} | {explicit mention|code path|app-knowledge|heuristic} |
+| {feature area} | {role list or "all"} | {global|role-specific} | {high|medium|low} | {explicit mention|code path|app-knowledge|route-map|heuristic} |
 
 ### Per-Criterion Verification
 
@@ -316,24 +316,11 @@ After derivation (full, or partial with override), write the notes.md `## Verifi
 
 **Verifiable column:** `✓` if role scope, nav path, expected behavior and test data are all set; `✗` otherwise (only in interactive override mode, since a gap triggers push-back).
 
-### Wiki ingestion — Role Scope Registry
+### Record role scope (app knowledge)
 
-Then append role scope findings to `{TICKETS_ROOT}/app-knowledge.md` under `## Role Scope Registry`, for future appraisals.
+Then record the role scope findings for future appraisals, in `APP_KNOWLEDGE_FILE`: a `role rule` erratum in wiki mode, the `## Role Scope Registry` entry in tickets mode, per `references/verification-plan.md` § Recording role scope.
 
-**Entry format:**
-```markdown
-### {TICKET-ID} — {feature area}
-- **Role scope:** {global | role-specific: {roles}}
-- **Confidence:** {high|medium|low}
-- **Source:** verification plan derivation (ticket-appraise-exec Step 3.7)
-- **Date:** {today}
-```
-
-**Section creation:** If the file or its `## Role Scope Registry` is missing, create it at the end of the file before appending the entry.
-
-**Duplicate handling:** If a prior role scope entry exists for the same ticket ID (re-appraisal), strike through the old entry (`~~...~~`) and append the new entry below it.
-
-**Non-blocking:** Wiki write failure is non-blocking. If `app-knowledge.md` cannot be written (permissions, disk full), log a warning and continue:
+**Non-blocking:** If the file cannot be written (permissions, disk full), log a warning and continue:
 ```bash
 bash ~/.claude/skills/lib/plog.sh EXEC verify-plan-derived skip "Wiki write failed: {reason} — continuing"
 ```

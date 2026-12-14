@@ -232,7 +232,7 @@ Moved to `references/full-investigation.md` (persona, scoring run, routing and t
 
 | Axis | Weight | Fires when |
 | --- | --- | --- |
-| **Multi-service** | 2 | Description mentions more than one service, or the affected area is ambiguous (e.g. "payment flow", "attorney assignment", "reporting") |
+| **Multi-service** | 2 | Description mentions more than one service, or the affected area is ambiguous (e.g. "payment flow", "user assignment", "reporting") |
 | **Cross-layer** | 2 (3 with the framework-migration marker) | Fix clearly requires both frontend AND backend changes, OR touches Feign clients, PDF generation, async jobs, or framework-version migrations (Spring Boot / Java upgrade) that touch `@Configuration`, security, or bean-wiring classes |
 | **Reversibility** | 3 | Any of: a database schema migration; a destructive or irreversible change to persisted data (backfills, deletions); a change on the payment or billing execution path; a breaking change to a public or externally-consumed API contract (removed endpoint or field, changed response shape); new or changed authentication or authorization logic (**Auth trigger** below); any change with no revert path, or one needing a coordinated multi-service deploy to revert |
 | **Prior rejection** | 3 | Comments contain a previous appraisal that was marked `rejected`, or the ticket description says "tried X, didn't work" |

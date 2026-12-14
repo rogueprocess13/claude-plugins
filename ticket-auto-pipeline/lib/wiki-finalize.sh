@@ -22,7 +22,10 @@
 #      pass). Any other violation -> adr-check|warn|<N> violation(s): <CODE
 #      file>; … (first 3, +K more), setup error (rc 2) -> adr-check|warn|setup
 #      error (rc 2): <first line>; the commit goes ahead (GitHub #909).
-#   4. `wiki-lock.sh commit`: 0 ok; 6 nothing of this run's; 5 lock not held
+#   4. `wiki-lock.sh commit --include .wiki-manifest.json --include
+#      app/navigation.md --include app/knowledge.md` (files bootstrap
+#      scaffolds are committed while they are not yet in HEAD, though
+#      bootstrap wrote them before the lock was taken): 0 ok; 6 nothing of this run's; 5 lock not held
 #      -> wiki-commit|fail; anything else -> wiki-commit|fail|git commit failed.
 #   5. `wiki-lock.sh release` (stdout shown), when R is a directory.
 #   6. wiki-verify.sh when R is a directory: rc 2 -> wiki-verify|fail|setup
@@ -175,7 +178,14 @@ else
     # Scoped commit, never `git add -A`: only paths new or changed since this
     # run acquired the lock. Refuses (rc 5) unless the ticket owns the lock.
     _wcommit_rc=0
-    bash "$_wlock" commit --wiki-root "$_WF_ROOT" --ticket "$_WF_TID" --message "$_WF_MSG" || _wcommit_rc=$?
+    # The wiki manifest and the two app files are written by
+    # wiki-bootstrap.sh at the start of a ticket run, before this run took
+    # the lock, so the baseline would keep them out of every commit.
+    # --include commits each while it is not yet in HEAD
+    # (app-knowledge-in-wiki).
+    bash "$_wlock" commit --wiki-root "$_WF_ROOT" --ticket "$_WF_TID" --message "$_WF_MSG" \
+      --include .wiki-manifest.json --include app/navigation.md \
+      --include app/knowledge.md || _wcommit_rc=$?
     case "$_wcommit_rc" in
     0) ;;
     6) echo "Nothing of this run's to commit in WIKI_ROOT — skipping commit." ;;

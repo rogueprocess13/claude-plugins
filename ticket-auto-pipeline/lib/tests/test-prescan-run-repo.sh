@@ -232,6 +232,33 @@ bash "$PRR" verify "$WS/repos/App_One" --cadence missing >/dev/null 2>&1 || rc=$
 _same "verify: no docs exits 1" 1 "$rc"
 grep -qE '\|META\|gate-stop\|fail\|PRESCAN_NO_DOCS — quality violations: [1-9][0-9]*$' "$HOME/.claude/logs/prescan-app-one.log" &&
   _ok "verify: gate-stop with a real count" || _ko "verify: $(_log app-one)"
+grep -q '|PRESCAN|ui-routes|' "$HOME/.claude/logs/prescan-app-one.log" &&
+  _ko "verify: no route files must log nothing" || _ok "verify: no route files, no ui-routes line"
+[ ! -e "$WS/repos/.ticket-auto/app-one/docs/ui-routes.md" ] &&
+  _ok "verify: no route files, no ui-routes.md" || _ko "verify: ui-routes.md written for a repo with no routes"
+# A repo with Angular route files gets the map and its INDEX.md row.
+cp -R "$PR_TEST_DIR/fixtures/ui-routes/angular/." "$WS/repos/App_One/"
+printf '# Index\n\n## Lookup by Topic\n\n| Topic | File |\n|-------|------|\n| Overview | overview.md |\n\n## Lookup by Service\n\n| Service | File |\n|---------|------|\n' \
+  >"$WS/repos/.ticket-auto/app-one/docs/INDEX.md"
+bash "$PRR" verify "$WS/repos/App_One" --cadence missing >/dev/null 2>&1 || true
+grep -q '| /admin/user-management/:login/edit | UserManagementUpdateComponent | ROLE_ADMIN, ROLE_USER_EDITOR |' \
+  "$WS/repos/.ticket-auto/app-one/docs/ui-routes.md" 2>/dev/null &&
+  _ok "verify: ui-routes.md written" || _ko "verify: ui-routes.md missing or wrong"
+grep -qx '| UI route / screen / page | ui-routes.md |' "$WS/repos/.ticket-auto/app-one/docs/INDEX.md" &&
+  _ok "verify: INDEX.md row added" || _ko "verify: INDEX.md $(cat "$WS/repos/.ticket-auto/app-one/docs/INDEX.md")"
+grep -qE '\|PRESCAN\|ui-routes\|done\|app-one: [1-9][0-9]* routes \(angular\)$' "$HOME/.claude/logs/prescan-app-one.log" &&
+  _ok "verify: ui-routes logged" || _ko "verify: $(_log app-one)"
+_ws_rm
+
+echo "=== verify: a frontend whose routes are not read ==="
+_ws_new
+mkdir -p "$WS/repos/.ticket-auto/app-one/docs"
+cp "$PR_TEST_DIR/fixtures/ui-routes/react/package.json" "$WS/repos/App_One/"
+bash "$PRR" verify "$WS/repos/App_One" --cadence missing >/dev/null 2>&1 || true
+grep -q '|PRESCAN|ui-routes|skip|app-one: react-router routes are not read, no ui-routes.md$' "$HOME/.claude/logs/prescan-app-one.log" &&
+  _ok "verify: unknown framework logged as skip" || _ko "verify: $(_log app-one)"
+[ ! -e "$WS/repos/.ticket-auto/app-one/docs/ui-routes.md" ] &&
+  _ok "verify: unknown framework, no ui-routes.md" || _ko "verify: ui-routes.md written for react"
 _ws_rm
 
 echo "=== --write-meta (Step 6) ==="

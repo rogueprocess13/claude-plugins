@@ -55,9 +55,20 @@ _build_haystack() {
 }
 
 # Check if a topic keyword matches the ticket haystack
-# Uses case-insensitive substring matching — deterministic, no LLM
+# Uses case-insensitive substring matching — deterministic, no LLM.
+# A topic of " / "-separated keywords (the UI route map's row,
+# "UI route / screen / page") matches when any one keyword does.
 _topic_matches() {
   local topic="$1" haystack="$2"
+  if [[ "$topic" == *" / "* ]]; then
+    local alt rest="$topic"
+    while [ -n "$rest" ]; do
+      alt="${rest%% / *}"
+      if [ "$alt" = "$rest" ]; then rest=""; else rest="${rest#* / }"; fi
+      if _topic_matches "$alt" "$haystack"; then return 0; fi
+    done
+    return 1
+  fi
   local topic_lower
   topic_lower=$(echo "$topic" | tr '[:upper:]' '[:lower:]')
   # Strip leading/trailing whitespace and punctuation for cleaner matching
@@ -127,7 +138,8 @@ _route_index() {
 
       if _topic_matches "$topic" "$haystack"; then
         local full_path="$docs_dir/$file_path"
-        if [ -f "$full_path" ]; then
+        # One file listed under several topics is emitted once.
+        if [ -f "$full_path" ] && [[ " ${matched_files[*]} " != *" $full_path "* ]]; then
           matched_files+=("$full_path")
           ((route_count++)) || true
         fi

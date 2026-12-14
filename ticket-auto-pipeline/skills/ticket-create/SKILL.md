@@ -42,7 +42,7 @@ Read the template for the type: `~/.claude/skills/ticket-create/templates/<type>
 
 **Title rules**
 - Business: `<Actor> can <capability>` or a short outcome statement, at most ~80 characters, readable without repository knowledge. No file paths, routes, code symbols, phase codes or process terms.
-- Enabler: may be technical ("Migrate BOM microservice to Java 17").
+- Enabler: may be technical ("Migrate billing service to Java 17").
 
 **Do not invent.** No made-up actors, business value, metrics, ROI, customer commitments or regulatory requirements. If you do not know who needs the change or why, say so plainly in the body (`Who: not established — <the question a human must answer>`) rather than guessing. Do not add a `## Planner Context` block — this ticket is not planned.
 

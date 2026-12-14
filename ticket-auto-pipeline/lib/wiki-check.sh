@@ -22,6 +22,16 @@
 # entry (not per line), and the class-name check is capped, short-circuits per identifier,
 # skips worktree/scratch/build trees, and runs under a hard wall-clock budget.
 #
+# Navigation hints (app-knowledge-in-wiki, 4.4): in app/navigation.md every
+# `## <Area>` entry outside `## Errata` is a hint, and its `Last verified:
+# YYYY-MM-DD` line dates it. A hint older than the hint threshold is reported
+# as decayed, a hint with no such date as undated, one
+# `WIKI_CHECK_HINT|app/navigation.md|area=<Area>|last_verified=<date|none>|age_days=<n|>|status=decayed|undated`
+# line each, after that file's WIKI_CHECK line. The threshold is
+# WIKI_CHECK_HINT_STALE_DAYS, else the file's own `stale_after`, else 90: the
+# same decayed threshold the file itself has. Either kind counts as an issue
+# (exit 1) and in the summary's hints_decayed / hints_undated fields.
+#
 # -u (nounset) intentionally omitted: Claude Code shell snapshots inject
 # ZSH_VERSION references that trigger false-positive "unbound variable"
 # errors in this bash version when nounset is active.
@@ -88,7 +98,9 @@ Options:
   --help, -h            Show this message
 
 Output: one `WIKI_CHECK|...` line per file, then one `WIKI_CHECK_SUMMARY|...`
-line. See the field list in each line — this is a flat, greppable format, not
+line. app/navigation.md also gets one `WIKI_CHECK_HINT|...` line per hint
+whose `Last verified` is past the hint threshold (WIKI_CHECK_HINT_STALE_DAYS,
+else the file's stale_after, else 90 days) or missing. See the field list in each line — this is a flat, greppable format, not
 JSON, to match this plugin's other lib scripts.
 
 Exit: 0 no issues found, 1 issues found (incomplete frontmatter, broken
@@ -251,6 +263,62 @@ _class_resolves() {
   124 | 137) return 3 ;; # timeout fired (TERM, or KILL after -k)
   *) return 1 ;;
   esac
+}
+
+# ── Navigation hints (app/navigation.md) ─────────────────────────────────────
+# _hint_dates <file>: one `<area>\t<date or empty>` line per `## <Area>` entry,
+# skipping frontmatter, fenced code and the `## Errata` section.
+_hint_dates() {
+  awk '
+    function flush() { if (area != "") printf "%s\t%s\n", area, date; area = ""; date = "" }
+    NR == 1 && $0 == "---" { fm = 1; next }
+    fm { if ($0 == "---") fm = 0; next }
+    /^[ \t]*(```|~~~)/ { fence = !fence; next }
+    fence { next }
+    /^## / {
+      flush()
+      h = substr($0, 4); sub(/[ \t]+$/, "", h)
+      if (h == "Errata") { errata = 1; next }
+      errata = 0; area = h; next
+    }
+    /^# / { flush(); errata = 0; next }
+    errata || area == "" { next }
+    date == "" && /Last verified/ {
+      if (match($0, /[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]/)) date = substr($0, RSTART, RLENGTH)
+    }
+    END { flush() }
+  ' "$1"
+}
+
+# _check_hints <file> <rel> <stale_after>: prints WIKI_CHECK_HINT lines;
+# returns 1 when any hint is decayed or undated.
+_check_hints() {
+  local file="$1" rel="$2" limit="${WIKI_CHECK_HINT_STALE_DAYS:-}"
+  [[ "$limit" =~ ^[0-9]+$ ]] || limit="$3"
+  [[ "$limit" =~ ^[0-9]+$ ]] || limit=90
+  local now area d ep age flagged=0
+  now=$(date -u +%s)
+  while IFS=$'\t' read -r area d; do
+    [ -n "$area" ] || continue
+    area="${area//|//}"
+    if [ -z "$d" ]; then
+      echo "WIKI_CHECK_HINT|${rel}|area=${area}|last_verified=none|age_days=|status=undated"
+      flagged=1
+      continue
+    fi
+    ep=$(date -u -d "$d" +%s 2>/dev/null || date -u -jf "%Y-%m-%d" "$d" +%s 2>/dev/null || echo "")
+    if [ -z "$ep" ]; then
+      echo "WIKI_CHECK_HINT|${rel}|area=${area}|last_verified=none|age_days=|status=undated"
+      flagged=1
+      continue
+    fi
+    age=$(((now - ep) / 86400))
+    if [ "$age" -gt "$limit" ]; then
+      echo "WIKI_CHECK_HINT|${rel}|area=${area}|last_verified=${d}|age_days=${age}|status=decayed"
+      flagged=1
+    fi
+  done < <(_hint_dates "$file")
+  [ "$flagged" -eq 0 ]
 }
 
 # ── Per-file check ───────────────────────────────────────────────────────────
@@ -418,8 +486,13 @@ _check_file() {
 
   echo "WIKI_CHECK|${rel}|lines=${lines}|frontmatter=${fm_status}|broken_related=${broken_field}|unknown_classes=${unknown_field}|freshness=${freshness}"
 
+  local hints_ok=0
+  if [ "$rel" = "app/navigation.md" ]; then
+    _check_hints "$file" "$rel" "$stale_after" || hints_ok=1
+  fi
+
   # Return non-zero (caller tallies) if anything is flagged.
-  if [ "$fm_status" != "complete" ] || [ "$broken_field" != "0" ] || [ "$freshness" = "decayed" ]; then
+  if [ "$fm_status" != "complete" ] || [ "$broken_field" != "0" ] || [ "$freshness" = "decayed" ] || [ "$hints_ok" -ne 0 ]; then
     return 1
   fi
   return 0
@@ -496,6 +569,7 @@ main() {
   fi
 
   local total=0 decayed=0 stale=0 fresh=0 incomplete=0 broken=0 unknown_total=0
+  local hints_decayed=0 hints_undated=0 hn
   local any_issue=0
 
   for f in "${files[@]}"; do
@@ -504,6 +578,11 @@ main() {
     out=$(_check_file "$f" "$wiki_root" "$repos_root") || rc=$?
     echo "$out"
     [ "$rc" -ne 0 ] && any_issue=1
+
+    hn=$(grep -c '^WIKI_CHECK_HINT|.*|status=decayed$' <<<"$out" || true)
+    hints_decayed=$((hints_decayed + ${hn:-0}))
+    hn=$(grep -c '^WIKI_CHECK_HINT|.*|status=undated$' <<<"$out" || true)
+    hints_undated=$((hints_undated + ${hn:-0}))
 
     case "$out" in
     *"freshness=decayed"*) decayed=$((decayed + 1)) ;;
@@ -521,7 +600,7 @@ main() {
     unknown_total=$((unknown_total + ${uc:-0}))
   done
 
-  echo "WIKI_CHECK_SUMMARY|files=${total}|decayed=${decayed}|stale=${stale}|fresh=${fresh}|incomplete_frontmatter=${incomplete}|broken_links=${broken}|unknown_classes_total=${unknown_total}"
+  echo "WIKI_CHECK_SUMMARY|files=${total}|decayed=${decayed}|stale=${stale}|fresh=${fresh}|incomplete_frontmatter=${incomplete}|broken_links=${broken}|unknown_classes_total=${unknown_total}|hints_decayed=${hints_decayed}|hints_undated=${hints_undated}"
 
   [ "$any_issue" -eq 0 ]
 }

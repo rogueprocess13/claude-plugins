@@ -485,6 +485,122 @@ test_va_empty_block_is_incomplete() {
   [[ "$out" == *"frontmatter=incomplete:verified_against"* ]]
 }
 
+# ── Navigation hints (app-knowledge-in-wiki 4.4) ──────────────────────────────
+
+_days_ago() { date -u -d "-$1 days" +%Y-%m-%d 2>/dev/null || date -u -v-"$1"d +%Y-%m-%d; }
+
+# app/navigation.md with a fresh, an old and an undated hint, a hint-like
+# entry inside a fence, and errata (never hints). stale_after from $1.
+_nav_file() {
+  cat <<NAV
+---
+verified_at: "$(date -u +%Y-%m-%d)"
+verified_against: {repo: "bom", sha: "$_sha_v2"}
+stale_after: ${1:-90}
+verified: machine-verified
+---
+
+# Navigation Hints — test
+
+## Login
+- **Path:** \`/login\`
+- **Steps:**
+  1. Click "Sign in" in the nav bar
+- **Last verified:** $(_days_ago 5)
+- **Learned from:** ABC-1
+
+## Invoice List
+- **Path:** \`/invoice\`
+- **Steps:**
+  1. Click "Billing", then "Invoices"
+- **Last verified:** $(_days_ago 120)
+- **Learned from:** ABC-2, ABC-7
+
+## Audit Log
+- **Path:** \`/admin/audits\`
+- **Steps:**
+  1. Click "Admin", then "Audits"
+- **Learned from:** ABC-3
+
+\`\`\`markdown
+## Not A Hint
+- **Last verified:** 2001-01-01
+\`\`\`
+
+## Errata
+
+### ABC-9 — new hint: Payments
+- **Path:** \`/payments\`
+- **Date:** 2001-01-01
+NAV
+}
+
+test_hints_decayed_and_undated_reported() {
+  _setup
+  _write_wiki_file "app/navigation.md" "$(_nav_file)"
+  local out rc=0 ok=1
+  out=$(bash "$CHECK" --wiki-root "$_ws/wiki" --repos-root "$_ws/repos" --file app/navigation.md) || rc=$?
+  if grep -qE '^WIKI_CHECK_HINT\|app/navigation\.md\|area=Invoice List\|last_verified=[0-9-]{10}\|age_days=12[0-9]\|status=decayed$' <<<"$out" &&
+    grep -qx 'WIKI_CHECK_HINT|app/navigation.md|area=Audit Log|last_verified=none|age_days=|status=undated' <<<"$out" &&
+    ! grep -q 'area=Login' <<<"$out" && ! grep -q 'Not A Hint\|Payments\|area=Errata' <<<"$out" &&
+    [ "$(grep -c '^WIKI_CHECK_HINT|' <<<"$out")" = "2" ] &&
+    grep -q '|hints_decayed=1|hints_undated=1$' <<<"$out" &&
+    grep -q '^WIKI_CHECK|app/navigation.md|.*|freshness=fresh$' <<<"$out" &&
+    [ "$rc" -eq 1 ]; then
+    ok=0
+  else
+    echo "$out" >&2
+  fi
+  _teardown
+  [ "$ok" -eq 0 ]
+}
+
+test_hints_threshold_follows_stale_after() {
+  # stale_after 200: the 120-day hint is inside the threshold.
+  _setup
+  _write_wiki_file "app/navigation.md" "$(_nav_file 200)"
+  local out ok=1
+  out=$(bash "$CHECK" --wiki-root "$_ws/wiki" --repos-root "$_ws/repos" --file app/navigation.md || true)
+  if ! grep -q 'area=Invoice List' <<<"$out" && grep -q '|hints_decayed=0|hints_undated=1$' <<<"$out"; then ok=0; fi
+  _teardown
+  [ "$ok" -eq 0 ]
+}
+
+test_hints_threshold_env_override() {
+  _setup
+  _write_wiki_file "app/navigation.md" "$(_nav_file)"
+  local out ok=1
+  out=$(WIKI_CHECK_HINT_STALE_DAYS=3 bash "$CHECK" --wiki-root "$_ws/wiki" --repos-root "$_ws/repos" --file app/navigation.md || true)
+  if grep -q 'area=Login|.*|status=decayed$' <<<"$out" && grep -q '|hints_decayed=2|hints_undated=1$' <<<"$out"; then ok=0; fi
+  _teardown
+  [ "$ok" -eq 0 ]
+}
+
+test_hints_all_fresh_is_clean() {
+  # Only the fresh Login hint is left: no hint line, exit 0.
+  _setup
+  _write_wiki_file "app/navigation.md" "$(_nav_file | awk '/^## Invoice List/ { skip = 1 } /^## Errata/ { skip = 0 } !skip')"
+  local out rc=0 ok=1
+  out=$(bash "$CHECK" --wiki-root "$_ws/wiki" --repos-root "$_ws/repos" --file app/navigation.md) || rc=$?
+  if ! grep -q '^WIKI_CHECK_HINT|' <<<"$out" && grep -q '|hints_decayed=0|hints_undated=0$' <<<"$out" && [ "$rc" -eq 0 ]; then
+    ok=0
+  else
+    echo "$out" >&2
+  fi
+  _teardown
+  [ "$ok" -eq 0 ]
+}
+
+test_hints_only_in_navigation_md() {
+  # The same entries in another file are not hints.
+  _setup
+  _write_wiki_file "flows/nav-like.md" "$(_nav_file)"
+  local out
+  out=$(bash "$CHECK" --wiki-root "$_ws/wiki" --repos-root "$_ws/repos" --file flows/nav-like.md || true)
+  _teardown
+  ! grep -q '^WIKI_CHECK_HINT|' <<<"$out"
+}
+
 # ── Runner ───────────────────────────────────────────────────────────────────
 
 for t in test_complete_frontmatter_fresh test_stale_after_one_commit \
@@ -504,7 +620,12 @@ for t in test_complete_frontmatter_fresh test_stale_after_one_commit \
   test_va_map_worst_entry_wins_decayed \
   test_va_map_unresolvable_repo_is_stale \
   test_va_map_bad_sha_is_incomplete \
-  test_va_empty_block_is_incomplete; do
+  test_va_empty_block_is_incomplete \
+  test_hints_decayed_and_undated_reported \
+  test_hints_threshold_follows_stale_after \
+  test_hints_threshold_env_override \
+  test_hints_all_fresh_is_clean \
+  test_hints_only_in_navigation_md; do
   if "$t"; then
     _pass "$t"
   else

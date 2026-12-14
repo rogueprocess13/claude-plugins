@@ -176,8 +176,8 @@ test_orphaned_registry_row() {
 import sys
 p = sys.argv[1]
 s = open(p).read()
-s = s.replace("| (no entries yet) | |\n\n## Lookup by Topic",
-              "| ghost.md | never existed |\n\n## Lookup by Topic")
+s = s.replace(" |\n\n## Lookup by Topic",
+              " |\n| ghost.md | never existed |\n\n## Lookup by Topic", 1)
 open(p, "w").write(s)
 PY
   _verify
@@ -210,8 +210,8 @@ EOF
 import sys
 p = sys.argv[1]
 s = open(p).read()
-s = s.replace("| (no entries yet) | |\n\n## Lookup by Topic",
-              "| flow-a.md | test |\n\n## Lookup by Topic")
+s = s.replace(" |\n\n## Lookup by Topic",
+              " |\n| flow-a.md | test |\n\n## Lookup by Topic", 1)
 open(p, "w").write(s)
 PY
   _verify
@@ -316,8 +316,8 @@ EOF
 import sys
 p = sys.argv[1]
 s = open(p).read()
-s = s.replace("| (no entries yet) | |\n\n## Lookup by Topic",
-              "| flow-b.md | test |\n\n## Lookup by Topic")
+s = s.replace(" |\n\n## Lookup by Topic",
+              " |\n| flow-b.md | test |\n\n## Lookup by Topic", 1)
 open(p, "w").write(s)
 PY
   _verify
@@ -369,6 +369,57 @@ test_usage_error_missing_flag() {
   [ "$_RC" -eq 2 ]
 }
 
+# ── manifest (app-knowledge-in-wiki) ────────────────────────────────────────
+
+_manifest_finding_count() { grep -c '^WIKI_VERIFY|MANIFEST_' <<<"$_OUT" || true; }
+
+test_manifest_ok_no_finding() {
+  _setup
+  _verify
+  local ok=1
+  [ "$_RC" -eq 0 ] || ok=0
+  [ "$(_manifest_finding_count)" = 0 ] || ok=0
+  _teardown
+  [ "$ok" = "1" ]
+}
+
+test_manifest_missing() {
+  _setup
+  rm -f "$_wiki/.wiki-manifest.json"
+  _verify
+  local ok=1
+  [ "$_RC" -eq 1 ] || ok=0
+  grep -q '^WIKI_VERIFY|MANIFEST_MISSING|.*\.wiki-manifest\.json|' <<<"$_OUT" || ok=0
+  [ "$(_manifest_finding_count)" = 1 ] || ok=0
+  _teardown
+  [ "$ok" = "1" ]
+}
+
+test_manifest_invalid() {
+  _setup
+  printf '{\n  "format": "someone-else",\n  "schema_version": 1,\n  "generator": "x",\n  "generator_version": "1"\n}\n' >"$_wiki/.wiki-manifest.json"
+  _verify
+  local ok=1
+  [ "$_RC" -eq 1 ] || ok=0
+  grep -q '^WIKI_VERIFY|MANIFEST_INVALID|' <<<"$_OUT" || ok=0
+  printf 'not json\n' >"$_wiki/.wiki-manifest.json"
+  _verify
+  grep -q '^WIKI_VERIFY|MANIFEST_INVALID|' <<<"$_OUT" || ok=0
+  _teardown
+  [ "$ok" = "1" ]
+}
+
+test_manifest_newer() {
+  _setup
+  sed -i 's/"schema_version": 1/"schema_version": 2/' "$_wiki/.wiki-manifest.json"
+  _verify
+  local ok=1
+  [ "$_RC" -eq 1 ] || ok=0
+  grep -q '^WIKI_VERIFY|MANIFEST_NEWER|.*schema_version 2 ' <<<"$_OUT" || ok=0
+  _teardown
+  [ "$ok" = "1" ]
+}
+
 # ── run ──────────────────────────────────────────────────────────────────────
 
 FILTER="${1:-}"
@@ -376,7 +427,9 @@ for t in test_clean_wiki_verifies test_unregistered_file test_orphaned_registry_
   test_broken_related_link test_adr_schema_violation_forwarded \
   test_adr_duplicate_source_forwarded test_unindexed_adr test_index_orphan_row \
   test_glossary_term_drift test_glossary_entry_rot \
-  test_setup_failure_distinguishable_from_clean test_usage_error_missing_flag; do
+  test_setup_failure_distinguishable_from_clean test_usage_error_missing_flag \
+  test_manifest_ok_no_finding test_manifest_missing test_manifest_invalid \
+  test_manifest_newer; do
   if [ -n "$FILTER" ] && [[ "$t" != *"$FILTER"* ]]; then continue; fi
   _run "$t" "$t"
 done

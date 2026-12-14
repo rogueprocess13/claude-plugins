@@ -53,5 +53,5 @@ flowchart TD
 
 - [`/ticket-setup`](ticket-setup.md) — creates the workspace at Step 1
 - [`/ticket-appraise`](ticket-appraise.md) — uses reproduce.md output as prior art
-- [`/nav-hints`](nav-hints.md) — click paths used during Playwright navigation
+- [`/nav-hints`](nav-hints.md) — click paths used during Playwright navigation (read from `APP_NAV_FILE`, which `lib/app-knowledge-path.sh` resolves)
 - [`/ticket-auto`](ticket-auto.md) — can call this skill as an optional pre-appraise step

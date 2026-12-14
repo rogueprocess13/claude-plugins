@@ -17,14 +17,14 @@ Manages a project-scoped knowledge base of click-by-click UI navigation paths. S
 | Input | Source | Required |
 |-------|--------|----------|
 | Area name | CLI argument (for lookup) | Yes (for lookup mode) |
-| nav-hints.md | {TICKETS_ROOT}/nav-hints.md | Yes |
+| Navigation hints, `## Errata` included | `APP_NAV_FILE` (from `lib/app-knowledge-path.sh`: `WIKI_ROOT/app/navigation.md`, else `{TICKETS_ROOT}/nav-hints.md`) | Yes |
 
 ## Outputs / Artifacts
 
 | Artifact | Location | Description |
 |----------|----------|-------------|
 | Navigation path | stdout | Click-by-click instructions for the matched area |
-| New hint entry | {TICKETS_ROOT}/nav-hints.md | Appended hint with path, steps, source, date |
+| New hint entry | `APP_NAV_FILE` | Wiki mode: a `new hint` erratum under `## Errata` that `wiki-maintenance` folds in (no commit here). Tickets mode: a hint appended to the file |
 | Area listing | stdout | All known areas with one-line summaries |
 
 ## How it works

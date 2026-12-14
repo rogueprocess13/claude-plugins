@@ -88,10 +88,14 @@ TRACE
 
 ## Step 2 — Load app knowledge and credentials
 
-Read in parallel:
-1. `{TICKETS_ROOT}/app-knowledge.md` — the project's recorded roles, states, navigation patterns and quirks. It may be missing or empty (the plugin ships a skeleton); never assume it holds role rules
-2. `{TICKETS_ROOT}/nav-hints.md` — click-by-click navigation paths for feature areas (never use `page.goto()` for in-app nav)
-3. `$HOME/.claude/skills/ticket-reproduce/credentials.md` — environment-specific passwords
+Read the credentials (above), and the two files whose paths come from one script, never from you:
+
+```bash
+eval "$(bash ~/.claude/skills/lib/app-knowledge-path.sh)"; echo "NAV=$APP_NAV_FILE KNOWLEDGE=$APP_KNOWLEDGE_FILE"; cat "$APP_KNOWLEDGE_FILE" "$APP_NAV_FILE" 2>/dev/null
+if [ "$APP_KNOWLEDGE_REASON" = not-moved ]; then bash ~/.claude/skills/lib/plog.sh REPRODUCE setup warning "App knowledge not moved to WIKI_ROOT/app: using the tickets-folder files"; fi
+```
+
+Knowledge: roles, states, quirks by feature area. Navigation: click paths per area. Either may be empty (never assume role rules). Their `## Errata` entries count too.
 
 From the ticket-setup output (or context.md), extract:
 - **User** to log in as (look for a "User:" or "Log in as" field in the description)
@@ -102,16 +106,16 @@ From the ticket-setup output (or context.md), extract:
 
 ## Step 3 — Derive the reproduction plan
 
-Using the steps from context.md and the navigation knowledge from app-knowledge, enrich each step into a concrete navigation action.
+Using context.md's steps and the two files, make each step a concrete navigation action.
 
 For each original step, produce:
 - **Action**: what to do in the browser (navigate to URL, click element by label, fill field, select option)
-- **Path/selector hint**: known URL path or UI element label from app-knowledge
+- **Path/selector hint**: known URL path or UI element label
 - **Prerequisite** (if any): what state the system must be in first
 
 Apply these navigation rules:
-- **Never use `page.goto()` for in-app navigation** — Angular loses session state on full reload. Always click through the UI.
-- Use `{TICKETS_ROOT}/nav-hints.md` for known area → click-path mappings. If the feature area isn't listed, derive navigation from app-knowledge patterns if any are recorded, else from the UI itself.
+- **Never use `page.goto()` for in-app navigation** — the app loses session state on a full reload. Always click through the UI.
+- Use the navigation file (entries and errata) for known area → click paths. If the area isn't listed, derive navigation from the knowledge file if it records any, else from the UI itself.
 - If the nav bar is missing menu items this user's role should see after login, navigate to the root URL (`/`) to restore the session, then log in again
 
 For the **assertion step** (the final "observe" step), be explicit about:
@@ -119,7 +123,7 @@ For the **assertion step** (the final "observe" step), be explicit about:
 - What value should be shown (the expected)
 - Where exactly to look in the UI (page, section, field name)
 
-If any step is ambiguous or requires a specific handover record that may not exist, note it as a **prerequisite gap**.
+If any step is ambiguous or requires a specific record that may not exist, note it as a **prerequisite gap**.
 
 ---
 
@@ -128,16 +132,12 @@ If any step is ambiguous or requires a specific handover record that may not exi
 Before writing the plan, assess whether the ticket provides enough detail to actually execute the reproduction without guessing.
 
 **Required information checklist:**
-- [ ] Which specific record to use (e.g. which handover, which case, which debtor) — OR explicit instruction to create a new one
+- [ ] Which specific record to use (e.g. which order, which case, which customer) — OR explicit instruction to create a new one
 - [ ] Which user to log in as
 - [ ] Clear assertion: what to observe and where (page/section/field)
-- [ ] Any prerequisite state the record must be in (e.g. handover state = LEGAL)
+- [ ] Any prerequisite state the record must be in (e.g. order state = SHIPPED)
 
-**Examples of missing info that block reproduction:**
-- "Navigate to Handovers" without specifying which handover (reference number, debtor name, etc.)
-- "Record a payment" without specifying whether to use an existing payment or create a new one
-- "Observe the progress entry" without specifying which entry (newest, specific date, etc.)
-- No user specified
+**Missing info that blocks reproduction**, e.g.: "Open the orders list" with no order named (reference, customer); "Record a payment" without saying new or existing; "Observe the entry" without saying which; no user.
 
 **If any required information is missing:**
 
@@ -152,7 +152,7 @@ Before writing the plan, assess whether the ticket provides enough detail to act
 
    To reproduce this issue I need the following details:
 
-   - {gap 1: e.g. "Which handover should I use? Please provide the reference number or debtor name."}
+   - {gap 1: e.g. "Which order should I use? Please provide the reference number or customer name."}
    - {gap 2: e.g. "Should I record a new payment or look at an existing one? If existing, which one?"}
    - {gap 3: etc.}
 
@@ -197,7 +197,7 @@ Write the plan to `{ticket-dir}/reproduce.md`:
 
 ## Prerequisites
 
-- {List any required system state — e.g. "A handover in LEGAL state must exist and be assigned to the attorney's organisation"}
+- {List any required system state — e.g. "An order in SHIPPED state must exist and belong to the user's organisation"}
 
 ---
 

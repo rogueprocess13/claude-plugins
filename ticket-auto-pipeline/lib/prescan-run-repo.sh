@@ -34,7 +34,11 @@
 # corrections (Step 4.0) collect_corrections_by_source prescan over the
 #          ticket workspaces under .; logs corrections-collect with the
 #          count; prints the `  - fact: corrected` lines.
-# verify   (scaffold-verify gate) prescan-verify.sh on the repo's docs.
+# verify   (scaffold-verify gate) first the UI route map: prescan-docs.sh
+#          --ui-routes-only writes ui-routes.md and its INDEX.md row
+#          (PRESCAN|ui-routes|done|<slug>: N routes (angular), or
+#          ui-routes|skip naming a frontend whose routes are not read; no
+#          route files logs nothing). Then prescan-verify.sh on the repo's docs.
 #          Violations -> META|gate-stop|fail|PRESCAN_NO_DOCS — quality
 #          violations: N, the prescan-scaffold fail heartbeat, exit 1; clean ->
 #          the ok heartbeat. The verifier output is printed.
@@ -176,6 +180,27 @@ _pr_corrections() {
   fi
 }
 
+# The UI route map (ui-routes.md and its INDEX.md row), built here so that
+# both scan paths get it: Path A's INDEX.md is an agent's, Path B's is
+# prescan-docs.sh's. Never stops the scan: no route files is silent, a
+# frontend whose routes are not read is one skip line naming it.
+_pr_ui_routes() {
+  local repo="$1" slug="$2" out st fw n
+  [ -d "$repo" ] || return 0
+  out=$(bash "$_PR_DIR/prescan-docs.sh" --repos-root "$REPOS_ROOT" --repo-slug "$slug" \
+    --repo-path "$repo" --ui-routes-only 2>/dev/null) || return 0
+  st=$(sed -n 's/^PRESCAN_DOCS_UI_ROUTES=//p' <<<"$out")
+  fw=$(sed -n 's/^PRESCAN_DOCS_UI_FRAMEWORK=//p' <<<"$out")
+  case "$st" in
+  written)
+    n=$(grep -c '^| /' "$REPOS_ROOT/.ticket-auto/$slug/docs/ui-routes.md" 2>/dev/null) || n=0
+    _pr_log "$slug" PRESCAN ui-routes done "$slug: $n routes ($fw)"
+    ;;
+  unsupported) _pr_log "$slug" PRESCAN ui-routes skip "$slug: $fw routes are not read, no ui-routes.md" ;;
+  esac
+  return 0
+}
+
 _pr_verify() {
   local repo="$1" cadence="" slug out rc=0 n
   shift
@@ -183,6 +208,7 @@ _pr_verify() {
   cadence="$2"
   _pr_need_root
   slug=$(_pr_slug "$repo")
+  _pr_ui_routes "$repo" "$slug"
   out=$(bash "$_PR_DIR/prescan-verify.sh" --docs-dir "$REPOS_ROOT/.ticket-auto/$slug/docs" --cadence "$cadence" 2>&1) || rc=$?
   printf '%s\n' "$out"
   if [ "$rc" -ne 0 ]; then
