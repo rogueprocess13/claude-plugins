@@ -2166,6 +2166,32 @@ class ReviewB2(_B1):
             self.step()
         self.assertFalse(self.sup._control_holds.is_held(RTID))
 
+    def test_cnit_manifest_reads_are_bounded_per_minute(self):
+        # Review of 6b-C (nit): at most DIRECTIVE_ENDED_READS_MAX helper
+        # reads per DIRECTIVE_ENDED_CHECK_SECS; the rest wait, the
+        # longest unread first.
+        reads = []
+        gate = types.SimpleNamespace(
+            _read_ticket_manifest=lambda tid, repos_root='': (
+                reads.append(tid) or {'stage': 'Review'}))
+        tids = {f'EP-{n}' for n in range(100, 125)}
+        cap = sup_mod.DIRECTIVE_ENDED_READS_MAX
+        now = [1000.0]
+        with mock.patch.object(sup_mod, '_gate_hold_mod', gate), \
+                mock.patch.object(sup_mod.time, 'time', lambda: now[0]):
+            self.sup._directive_paused_ended(tids)
+            self.assertEqual(len(reads), cap)
+            self.sup._directive_paused_ended(tids)
+            self.assertEqual(len(reads), cap)
+            now[0] += sup_mod.DIRECTIVE_ENDED_CHECK_SECS
+            self.sup._directive_paused_ended(tids)
+            self.assertEqual(len(reads), 2 * cap)
+            # The second window read tickets the first did not.
+            self.assertEqual(len(set(reads)), 2 * cap)
+            now[0] += sup_mod.DIRECTIVE_ENDED_CHECK_SECS
+            self.sup._directive_paused_ended(tids)
+        self.assertEqual(set(reads), tids)
+
     def test_s3_a_cancelled_ticket_in_scope_stays_held(self):
         self._held_then_out_of_scope()
         gate = types.SimpleNamespace(

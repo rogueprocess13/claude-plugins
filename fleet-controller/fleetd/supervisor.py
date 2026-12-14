@@ -374,6 +374,14 @@ def _merge_defer_run_first(notes, generation, marked_only=False):
 # `Canceled` stage (review of 6b-B2, B2-S3): one helper process per ticket
 # per interval.
 DIRECTIVE_ENDED_CHECK_SECS = 60.0
+# Review of 6b-C (nit): at most this many manifest reads (one helper
+# process each) per DIRECTIVE_ENDED_CHECK_SECS for the held out-of-scope
+# tickets of `_directive_paused_ended`; the rest are read in a later window,
+# the longest unread first.
+DIRECTIVE_ENDED_READS_MAX = 10
+# The (epic, episode) keys of the deferred-merge directive notice
+# (`_merge_directive_tell`) kept before the set starts again.
+MERGE_DIRECTIVE_TOLD_LIMIT = 1024
 
 _DIRECTIVE_EPIC_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z')
 
@@ -5888,7 +5896,9 @@ class Supervisor:
         if _gate_hold_mod is None:
             return out
         # One manifest read (a helper process) per ticket per
-        # DIRECTIVE_ENDED_CHECK_SECS, and none for a ticket with a worker.
+        # DIRECTIVE_ENDED_CHECK_SECS, at most DIRECTIVE_ENDED_READS_MAX in
+        # all per DIRECTIVE_ENDED_CHECK_SECS, and none for a ticket with a
+        # worker.
         seen = getattr(self, '_directive_ended_seen', None)
         if seen is None:
             seen = self._directive_ended_seen = {}
@@ -5897,11 +5907,21 @@ class Supervisor:
         for tid in list(seen):
             if tid not in tids:
                 del seen[tid]
-        for tid in sorted(set(tids) - out):
+        # Review of 6b-C (nit): at most DIRECTIVE_ENDED_READS_MAX reads per
+        # DIRECTIVE_ENDED_CHECK_SECS, never-read tickets first, then the
+        # longest unread.
+        reads = [at for at in (getattr(self, '_directive_ended_reads', None)
+                               or []) if now - at < DIRECTIVE_ENDED_CHECK_SECS]
+        self._directive_ended_reads = reads
+        order = sorted(set(tids) - out, key=lambda t: (
+            seen[t][0] if t in seen else float('-inf'), t))
+        for tid in order:
             if children.get(tid) is not None:
                 continue
             at, cancelled = seen.get(tid, (None, False))
-            if at is None or now - at >= DIRECTIVE_ENDED_CHECK_SECS:
+            if (at is None or now - at >= DIRECTIVE_ENDED_CHECK_SECS) and (
+                    len(reads) < DIRECTIVE_ENDED_READS_MAX):
+                reads.append(now)
                 try:
                     manifest = _gate_hold_mod._read_ticket_manifest(
                         tid, repos_root=self._record_repos_root({}))
@@ -10046,6 +10066,15 @@ class Supervisor:
         key = f'{epic}:{episode}'
         if entry.get('directive_told') == key:
             return False
+        # Review of 6b-C (nit): one notice per (epic, episode) for all the
+        # epic's deferred children, not one per ticket (an epic of 20
+        # deferred children sent 20, past the per-epic notice budget).
+        told = getattr(self, '_merge_directive_told', None)
+        if told is None:
+            told = self._merge_directive_told = set()
+        if key in told:
+            entry['directive_told'] = key
+            return False
         hours = int(MERGE_DEFER_MAX_AGE_S // 3600)
         print(f"fleetd[{os.getpid()}]: {tid} deferred merge still waits "
               f"after {hours}h: epic {epic}'s directive change (episode "
@@ -10062,6 +10091,9 @@ class Supervisor:
                      f"change is settled."):
             return False
         entry['directive_told'] = key
+        if len(told) >= MERGE_DIRECTIVE_TOLD_LIMIT:
+            told.clear()
+        told.add(key)
         return True
 
     # What `_merge_deferred_busy_locked` answers for a running worker: the

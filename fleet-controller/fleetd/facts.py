@@ -6794,7 +6794,8 @@ class Recorder:
         effective record from decisions again (a later reject would undo a
         confirm that took effect, `find_decision` rule 2). A confirmed
         change whose new directive is present and whose Branch changed
-        replaces the `branch` record of each active child (3.8).
+        replaces the `branch` record of each child the index holds, done
+        epochs included (3.8; review of 6b-C, C-M1).
 
         A reject of the episode, first seen in this process: one notice;
         the hold stays (the put-back in the tracker is the person's fix).
@@ -6860,6 +6861,11 @@ class Recorder:
                     return False
                 continue
             record = outcome.record
+            # A known limit (review of 6b-C, for 6b-F): `find_decision`
+            # gives the latest decision only. When it does not count for
+            # this episode (two terminal runs while fleetd was down, the
+            # later one shown an older episode), an earlier one that would
+            # count is not searched for; the person runs the command again.
             if not self._dc_counts(record, episode):
                 continue
             if answer == 'confirm':
@@ -6894,6 +6900,14 @@ class Recorder:
                    'episode': episode, 'decision_seq': decision_seq}
             if isinstance(old, dict) and isinstance(old.get('sha256'), str):
                 ext['previous'] = old['sha256']
+            # Review of 6b-C (C-S1): the branch notes are queued before the
+            # effective note. A crash between the two appends then leaves
+            # the episode pending: the confirm is taken up again at the next
+            # pass and the replacement, already in the ledger, is not
+            # repeated (`value == facts.branch`). The other order lost the
+            # replacement for good (the episode had ended).
+            replaced = self._dc_branch_locked(epic, old, record,
+                                              decision_seq, jobs)
             self._directive_note_locked('', TOPIC_DIRECTIVE_EFFECTIVE, ext,
                                         jobs)
             # The person's answer stands for a good fetch of the epic in
@@ -6902,8 +6916,6 @@ class Recorder:
             # tracker ends too (the 6b-B1 known limit).
             self._directive_good[epic] = now
             self.counts['directive_confirmed'] += 1
-            replaced = self._dc_branch_locked(epic, old, record,
-                                              decision_seq, jobs)
             after = self._directive_values_of_locked({epic})
         for job in jobs:
             self._queue_job(job)
@@ -6925,8 +6937,12 @@ class Recorder:
 
     def _dc_branch_locked(self, epic, old, record, decision_seq, jobs):
         """Plan-6b 3.8: for a confirmed change whose new directive is
-        present and whose Branch changed, each active child of the epic
-        with a `branch` record gets a `confirmed` one: its own ticket
+        present and whose Branch changed, each ticket of the index whose
+        directive link names the epic and whose current epoch has a
+        `branch` record gets a `confirmed` one (review of 6b-C, C-M1: not
+        only the active ones; a done epoch's record is what a deferred
+        merge reads, and a held child is not active after a restart): its
+        own ticket
         branch, the new Branch as base and integration branch (as
         `resolve_branch_context` sets them from a directive). A directive
         removed replaces nothing (a stated limit). Lock held. Returns the
@@ -6937,8 +6953,8 @@ class Recorder:
             return []
         branch = new_view[1]
         replaced = []
-        for tid in sorted(self._active):
-            facts = self.index.tickets.get(tid)
+        for tid in sorted(self.index.tickets):
+            facts = self.index.tickets[tid]
             link = facts.directive if facts is not None else None
             if not (isinstance(link, dict) and link.get('epic') == epic
                     and isinstance(facts.branch, dict)):

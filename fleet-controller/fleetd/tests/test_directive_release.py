@@ -454,6 +454,89 @@ class Branch(_Release):
         self.assertFalse(self.sup._control_holds.is_held(RTID))
         self.assertEqual(self.facts().branch, self.OLD)
 
+    # Review of 6b-C, C-M1, C-S2: every child the index holds is replaced,
+    # done epochs (a deferred merge reads them) and held children after a
+    # restart included.
+
+    def _first_sight_in_ledger(self):
+        """Put the OLD branch record in the ledger as a first-sight note
+        (setUp set it in memory only), so a rebuild has it."""
+        with self.rec._lock:
+            facts = self.rec.index.ticket(RTID)
+            ext = {'ticket': RTID, 'fact': f.FACT_BRANCH,
+                   'value': dict(self.OLD), 'from': None,
+                   'source': 'first-sight', 'generation': None,
+                   'position': None, 'epoch': facts.epoch}
+        self.rec._queue_job(f.Job('note', RTID, {'topic': f.TOPIC,
+                                                 'ext': ext}))
+        self.rec.drain_once()
+
+    def _old_and_new_base(self, facts):
+        self.assertEqual(facts.branch, self.NEW)
+        self.assertEqual(self.verify(facts, base='epic/e-1'),
+                         f.PR_BRANCH_CHANGED)
+        self.assertEqual(self.verify(facts), f.PR_VERIFIED)
+
+    def test_cm1_a_done_child_with_a_deferred_merge_is_replaced(self):
+        # The child's run finished before the person confirms; its merge
+        # is deferred and reads the done epoch's record.
+        self._first_sight_in_ledger()
+        self.rec.terminal(RTID, 2, 'done')
+        self.rec.drain_once()
+        self.assertNotIn(RTID, self.rec._active)
+        self.person()
+        self.step()
+        self._old_and_new_base(self.facts())
+        self.assertEqual(self.rec.merge_facts(RTID)['branch'], self.NEW)
+        self.assertEqual(self.rec.directive_health()['branch_replaced'], 1)
+        # The rebuild agrees.
+        rec = self.restart()
+        rec.drain_once()
+        self._old_and_new_base(self.facts(rec))
+
+    def test_cm1_a_held_child_after_a_restart_is_replaced(self):
+        self._first_sight_in_ledger()
+        rec = self.restart()
+        rec.drain_once()
+        self.assertNotIn(RTID, rec._active)
+        self.assertEqual(self.facts(rec).branch, self.OLD)
+        self.step()
+        self.person()
+        self.step()
+        self._old_and_new_base(self.facts(rec))
+        self.assertFalse(self.sup._control_holds.is_held(RTID))
+        rec = self.restart()
+        rec.drain_once()
+        self._old_and_new_base(self.facts(rec))
+
+    def test_cs1_a_crash_between_the_two_appends_keeps_the_replacement(self):
+        # Review of 6b-C, C-S1: only the first record the confirm queued
+        # is appended, then fleetd stops without the rest (a note job is
+        # not kept in the pending file).
+        self._first_sight_in_ledger()
+        self.person()
+        with self.rec._lock:
+            before = len(self.rec._jobs)
+        self.assertEqual(self.rec.directive_decisions()['confirmed'], [EPIC])
+        with self.rec._lock:
+            queued = list(self.rec._jobs)[before:]
+            self.assertGreaterEqual(len(queued), 2)
+            for job in queued[1:]:
+                self.rec._jobs.remove(job)
+        self.rec.drain_once()
+        rec = self.restart()
+        rec.drain_once()
+        self.step()
+        self.step()
+        self.assertFalse(self.sup._control_holds.is_held(RTID))
+        self._old_and_new_base(self.facts(rec))
+        self.assertEqual(len(self.confirmed_notes()), 1)
+        self.assertEqual(len([n for n in self.env.notes_of(f.TOPIC)
+                              if n['source'] == f.SOURCE_CONFIRMED]), 1)
+        rec = self.restart()
+        rec.drain_once()
+        self._old_and_new_base(self.facts(rec))
+
 
 class FactNote(unittest.TestCase):
     """The `confirmed` source is for `branch` notes only."""

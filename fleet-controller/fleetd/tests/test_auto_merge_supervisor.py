@@ -2445,6 +2445,23 @@ class DirectiveDeferredMergeTest(_Base):
         self.sup._merge_deferred_pass(now=self._later(1))
         self.assertEqual(self._gh_calls('pr merge'), [self.MERGE])
 
+    def test_cnit_one_directive_notice_per_epic_and_episode(self):
+        # Review of 6b-C (nit): an epic with 20 deferred children sends one
+        # 24 h notice per episode, not one per child.
+        posted = []
+        with mock.patch.object(self.sup, '_notify_control',
+                               lambda t, x: posted.append((t, x)) or True):
+            sent = [self.sup._merge_directive_tell(f'EP-{n}', {},
+                                                   self.PENDING)
+                    for n in range(10, 30)]
+            self.assertEqual(sent, [True] + [False] * 19)
+            # A new episode of the epic is told again, once.
+            later = ('EP-4', 6, 'b' * 64)
+            sent = [self.sup._merge_directive_tell(f'EP-{n}', {}, later)
+                    for n in range(10, 13)]
+            self.assertEqual(sent, [True, False, False])
+        self.assertEqual(len(posted), 2)
+
     def test_b2_m1_settled_at_the_maximum_age_merges_now(self):
         posted = self._aged(None)
         self.assertEqual(posted, [])
