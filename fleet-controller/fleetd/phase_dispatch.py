@@ -2390,6 +2390,13 @@ PR_FEEDBACK_STEPS = ('STEP_5', 'STEP_5_5', 'STEP_6')
 # `…|pr-reconcile|done|cycle#`. No other step's bracket is closed by fleetd.
 REVIEW_TERMINAL_STEPS = ('STEP_4_6', 'STEP_5_5')
 
+# The step whose bracket fleetd opens at the spawn (#1012): `phase-route.sh
+# PR-REVIEW` reads only the lines after the last `PR-REVIEW|pr-review|
+# waiting|` line, and the merge re-derives the review route from it. The
+# anchor inside it stays `router-step.sh post-spawn`'s, written after the
+# worker returned. Plan review (STEP_2_2) opens its own bracket elsewhere.
+REVIEW_BRACKET_STEPS = ('STEP_4_6',)
+
 
 def review_terminal_outcome(step_id, result, exit_code, counters):
     """`(result, outcome)` for a finished STEP_4_6 or STEP_5_5: the

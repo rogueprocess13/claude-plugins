@@ -9539,6 +9539,43 @@ class Supervisor:
                 pass
         return result
 
+    def _review_open_bracket(self, tid, step_id, table, log_file,
+                             hb_log_file, env_file):
+        """Write the `PR-REVIEW|pr-review|waiting|` line of a STEP_4_6 spawn
+        (#1012), the bracket `phase-route.sh PR-REVIEW` reads and fleetd's
+        own terminal line at the reap closes. Only the line: the
+        `phase-route-anchor` inside it is `router-step.sh post-spawn`'s,
+        written after the worker returned, so no line the worker wrote is
+        read as the verdict.
+
+        A failed write is a warning, `META|review-bracket|warn|`. The route
+        is then read from an earlier review's bracket or none (no merge):
+        post-spawn's anchor for this spawn still comes last in it, and the
+        merge also needs the `done|OK` terminal fleetd classifies from this
+        spawn's own lines, so an earlier review's verdict never merges."""
+        try:
+            table = table or _phase_mod.DispatchTable.load()
+            spawn = (table.get(step_id) or {}).get('spawn') or {}
+            ctx = self._post_dispatch_ctx(
+                tid, {'log_file': log_file, 'hb_log_file': hb_log_file,
+                      'env_file': env_file})
+            _phase_mod.phase_bracket_open(
+                spawn.get('phase') or 'PR-REVIEW',
+                spawn.get('step') or 'pr-review', tid, log_file,
+                description=spawn.get('description') or '',
+                # The model the spawn-meta names (`write_spawn_meta`): the
+                # named environment carries no ANTHROPIC_MODEL.
+                model=os.environ.get('ANTHROPIC_MODEL', ''), env=ctx['env'])
+        except Exception as exc:
+            print(f'fleetd[{os.getpid()}]: review bracket not opened for '
+                  f'{tid}/{step_id}: {exc}', file=sys.stderr)
+            try:
+                _orchestration_mod._append(
+                    log_file, f'|META|review-bracket|warn|{step_id} bracket '
+                              f'not opened: {type(exc).__name__}')
+            except Exception:
+                pass
+
     def _post_dispatch_ctx(self, tid, record):
         """The explicit `ctx` of a record's items: the ticket's own values
         and an environment built by name, never fleetd's whole one."""
@@ -11228,6 +11265,13 @@ class Supervisor:
         reason = kwargs.pop('reason', 'phase-dispatch')
         hb_log_file = kwargs.get('hb_log_file', '')
         env_file = kwargs.get('env_file', '')
+        if (_phase_mod is not None
+                and step_id in _phase_mod.REVIEW_BRACKET_STEPS):
+            # The bracket first, then the fork, as the manual router's
+            # spawn_agent_pre does (#1012). Before the line count below, so
+            # the `|waiting|` line is not one of the worker's own lines.
+            self._review_open_bracket(tid, step_id, table, log_file,
+                                      hb_log_file, env_file)
         # Captured before the fork, not after: a race where the child starts
         # writing its own bracket before the parent reads the line count
         # would corrupt the very thing this offset exists to give
