@@ -517,6 +517,7 @@ test-fleetd:
 	python3 -m pytest fleet-controller/fleetd/tests/test_terminal_decision.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_facts.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_facts_supervisor.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_generation_resolve.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_facts_consumers.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_facts_prs.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_facts_directive.py -v

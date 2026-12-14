@@ -29,7 +29,8 @@ post_dispatch.py	1
 pusher.py	4
 store.py	4
 # supervisor.py: 33 since the slice 5 review fixes: a deferred merge rebuilt after a restart names the worker env file (ticket-auto-{tid}-env.sh in the ticket tmp dir) so its retry can read the merge inputs; read only, through the merge, never written.
-supervisor.py	33
+# supervisor.py: 34 since F13 (0.115.5): `_run_registry_files` globs the phase-file shape `{tid}-*-run.json` of the run record, so `_resolve_generation` sees phase workers' generations.
+supervisor.py	34
 version_drift.py	2
 # The helper kind's names-only report (helper-env-report.json): a control file with no resolver kind, as the worker report beside it. Written only under the control directory.
 worker_env.py	2
