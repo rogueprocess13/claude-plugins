@@ -92,7 +92,12 @@ read back; it is counted (`skipped_notes`).
 first boundary past it for a ticket fleetd never saw at its gate. What the
 appraisal writes and changes before the gate (`STEP_1` to `STEP_2_2`) is
 its draft: a `[needs-human]` bullet struck before the gate never becomes a
-key.
+key. A restart's rebuild sets these first-gate marks for the current epoch
+from a `class` fact (both marks) or a `questions` fact (the questions'
+mark), and since 0.115.5 (F18e) from a `gate-seen` note (`ticket`, `epoch`,
+`generation`, `position`), written only when the gate or boundary that set
+a mark wrote no `class` fact; a `class-reset` note clears the class's mark
+and a new epoch both, as live.
 
 `source` is `first-sight` (the first value fleetd sees in an epoch),
 `boundary` (a later change seen at a reap or a gate) or `baseline` (a value

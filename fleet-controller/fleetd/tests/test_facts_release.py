@@ -1028,9 +1028,6 @@ class GapsA(unittest.TestCase):
         self.assertEqual(rebuilt.class_gate_seen, live.class_gate_seen)
         self.assertEqual(_open_keys(again), keys)
 
-    # Finding: FactsIndex rebuilds questions_gate_seen from question facts
-    # only, so a gate with no open question loses the mark on a restart.
-    @unittest.expectedFailure
     def test_f18e_a_rebuild_keeps_the_gate_mark_with_no_questions(self):
         """F18e, no open questions: the questions' first-gate mark after
         the rebuild equals the live one."""
@@ -1053,6 +1050,108 @@ class GapsA(unittest.TestCase):
         self.assertEqual(rebuilt.questions_gate_seen,
                          live.questions_gate_seen)
 
+
+
+Q3 = b'- [needs-human] May the report run on weekends?\n'
+
+
+class GateMarkParity(unittest.TestCase):
+    """F18e (0.115.5): the first-gate marks a rebuild gives equal the live
+    ones, through a gate with no open question (with and without a class
+    that reads), a class reset and a new epoch; a question seen at a
+    pre-gate boundary after the restart is recorded as it is live."""
+
+    def _no_class(self, env, questions=b''):
+        # notes.md with no `## Complexity` section: no class reads.
+        extra = b'\n## Open Questions\n' + questions if questions else b''
+        (env.tdir / 'notes.md').write_bytes(b'# Notes\n' + extra)
+
+    def _marks(self, rec):
+        facts = rec.index.tickets[TID]
+        return (facts.class_gate_seen, facts.questions_gate_seen)
+
+    def _same(self, rec, env):
+        again = _recorder(env)
+        again.drain_once()
+        self.assertEqual(self._marks(again), self._marks(rec))
+        return again
+
+    def _reappraise_with_q3(self, env, rec, gen=2):
+        """A pre-gate boundary (the reap of a STEP_1 re-appraisal) that
+        sees a new open question."""
+        env.write_notes('simple', b'\n## Open Questions\n' + Q3)
+        _spawn_and_reap(env, rec, gen=gen, position='STEP_1')
+        return [e['text'] for e in rec.facts_of(TID)['questions'].values()]
+
+    def test_a_gate_with_a_class_and_no_question_then_a_restart(self):
+        env = _env(self, questions=(), complexity='complex')
+        rec = _started(env)
+        self.assertEqual(self._marks(rec), (True, True))
+        self.assertEqual(env.notes_of(f.TOPIC_GATE_SEEN), [])  # class note
+        again = self._same(rec, env)
+        live = self._reappraise_with_q3(env, rec)
+        rebuilt = self._reappraise_with_q3(env, again, gen=3)
+        self.assertEqual(len(live), 1)
+        self.assertEqual(rebuilt, live)
+
+    def test_a_gate_with_no_class_and_no_question_then_a_restart(self):
+        env = _env(self, questions=())
+        self._no_class(env)
+        rec = _started(env)
+        self.assertEqual(self._marks(rec), (True, True))
+        (note,) = env.notes_of(f.TOPIC_GATE_SEEN)
+        self.assertEqual((note['epoch'], note['position']), (0, 'STEP_2_5'))
+        self.assertTrue(f.gate_seen_ext_ok(note))
+        self.assertFalse(f.gate_seen_ext_ok(dict(note, x=1)))
+        self.assertIn(f.TOPIC_GATE_SEEN, f.NOTE_TOPICS)
+        again = self._same(rec, env)
+        live = self._reappraise_with_q3(env, rec)
+        rebuilt = self._reappraise_with_q3(env, again, gen=3)
+        self.assertEqual(len(live), 1)
+        self.assertEqual(rebuilt, live)
+        # A second gate sets no mark: no second note.
+        env.gated(rec, generation=4)
+        rec.drain_once()
+        self.assertEqual(len(env.notes_of(f.TOPIC_GATE_SEEN)), 1)
+
+    def test_a_class_reset_clears_the_class_mark_in_both(self):
+        env = _env(self, questions=(), complexity='complex')
+        rec = _started(env)
+        _spawn_and_reap(env, rec)
+        _decide(env, self, answer='reject')
+        self.assertEqual(rec.release(TID), {TID})
+        rec.drain_once()
+        self.assertEqual(self._marks(rec), (False, True))
+        self._same(rec, env)
+        # The next gate, its class not read: the class mark is back, from
+        # the `gate-seen` note after a restart.
+        self._no_class(env)
+        rec.reaped(TID, 'STEP_2', 3, env.obs())
+        rec.drain_once()
+        env.gated(rec, generation=3)
+        rec.drain_once()
+        self.assertEqual(self._marks(rec), (True, True))
+        self.assertEqual(len(env.notes_of(f.TOPIC_GATE_SEEN)), 1)
+        self._same(rec, env)
+
+    def test_a_new_epoch_starts_with_no_mark_in_both(self):
+        env = _env(self, questions=(), complexity='complex')
+        self._no_class(env)
+        rec = _started(env)
+        self.assertEqual(self._marks(rec), (True, True))
+        rec.terminal(TID, 1, 'done')
+        rec.drain_once()
+        rec.first_dispatch(TID, 2, env.obs(
+            [_line('META|autonomy|info|auto')], whole=True))
+        rec.drain_once()
+        self.assertEqual(rec.facts_of(TID)['epoch'], 1)
+        self.assertEqual(self._marks(rec), (False, False))
+        again = self._same(rec, env)
+        self.assertEqual(again.facts_of(TID)['epoch'], 1)
+        # Before the new epoch's gate a pre-gate question is not recorded,
+        # live or rebuilt.
+        self.assertEqual(self._reappraise_with_q3(env, rec, gen=3), [])
+        self.assertEqual(self._reappraise_with_q3(env, again, gen=4), [])
 
 if __name__ == '__main__':
     unittest.main()
