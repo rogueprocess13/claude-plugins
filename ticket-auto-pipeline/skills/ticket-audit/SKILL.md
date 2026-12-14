@@ -239,7 +239,7 @@ When auditing a parent:
 
 Combine findings from Steps 6 and 7 into a 2-3 sentence summary:
 - Total findings by type (BLOCKERs, WARNINGs, split candidates, duplicates, drift)
-- Notable patterns (e.g., "3 tickets reference attorney-service with overlapping ACs")
+- Notable patterns (e.g., "3 tickets reference order-service with overlapping ACs")
 - Whether drift was detected (re-run only)
 
 ### Write recommendation checklist
@@ -272,7 +272,7 @@ Phase: needs-info
 ## Ticket Inventory (snapshot at audit time)
 | ID | Title | State | Assignee | Last Updated |
 |---|---|---|---|---|
-| WIL-78 | Attorney assignment UI | Todo | — | 2026-05-01T14:22:05.000Z |
+| WIL-78 | User assignment UI | Todo | — | 2026-05-01T14:22:05.000Z |
 
 ## Needs Info (run 1 — delegate to ticket-critique)
 - [ ] WIL-123 — needs-info: missing repro steps
@@ -282,7 +282,7 @@ Phase: needs-info
 - [ ] WIL-100 — split candidate: 6 ACs, 2 services. Suggested: API + UI
 
 ## Drift
-- [ ] WIL-55 — drift: description now references payment flow; milestone goal is attorney assignment
+- [ ] WIL-55 — drift: description now references payment flow; milestone goal is user assignment
 ```
 
 ### Update scan cache

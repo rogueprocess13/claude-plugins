@@ -111,11 +111,8 @@ If no unresolved entries exist across all files, report:
 ```
 No unresolved errata — skipping to Step 2.5 (ai-context.md synthesis).
 ```
-then proceed directly to **Step 2.5** — do NOT stop the skill here. Step 2.5's
-ai-context.md promotion must run independently of whether any ticket in this
-window logged an errata gap; gating it on errata existence silently drops
-successful-ticket findings (patterns/decisions/gotchas) whenever no sibling
-ticket happened to also log a failure in the same window.
+then go on to **Step 2.5**; do NOT stop here. Gating Step 2.5 on errata would drop the
+findings of successful tickets whenever no ticket logged a gap.
 
 If entries exist, summarize:
 ```
@@ -123,7 +120,6 @@ If entries exist, summarize:
 
 | File | Ticket | Gap (summary) |
 |------|--------|---------------|
-| flows/handover.md | ABC-47 | BomFeignClient.getCommission() not in payment flow |
 | flows/billing.md | ABC-52 | BodyServiceResourceUsage.reference field use undocumented |
 ```
 
@@ -132,9 +128,7 @@ what the code does and where it lives (repo-relative paths, never line numbers �
 the moment the file changes); ticket IDs only as `(ABC-XX)`-style provenance tags on the
 content they support, never as a standalone changelog entry; no dates, outcome labels
 (Smooth/Rough/Hard, predicted-vs-actual), adversarial-review counts, or "not yet
-merged/fixed" status lines — this kind of content rots in days (a ABC-69 section once
-described a fix mechanism that was never merged in that form, and stayed wrong for months
-because nothing re-checked it). If you're about to write something that will read as false in
+merged/fixed" status lines — this kind of content rots in days. If you're about to write something that will read as false in
 three months, cut it.
 
 Proceed to Step 2.
@@ -153,6 +147,8 @@ Work through unresolved entries in order. For each:
 ### 2b — Apply the fix
 
 Only when Step 1 found unresolved errata, or Step 2.6 has a `source=wiki` or `source=prescan` correction to incorporate: run `bash ~/.claude/skills/lib/skill-ref.sh wiki-maintenance references/errata-fix.md`, read the printed path in full and follow it (gap-type patterns, new-file frontmatter, the `verified_at` refresh). If `skill-ref.sh` exits non-zero, run `bash ~/.claude/skills/lib/plog.sh META reference-missing fail "references/errata-fix.md"` and leave every errata entry and correction in place for the next run: never apply a fix from memory.
+
+If an entry is in `app/navigation.md` or `app/knowledge.md` (navigation hints, app knowledge), fold it by its own rules instead: run `bash ~/.claude/skills/lib/skill-ref.sh wiki-maintenance references/app-knowledge-upkeep.md`, read the printed path in full and follow it (entry and erratum formats, merges, `Last verified`). If `skill-ref.sh` exits non-zero, run `bash ~/.claude/skills/lib/plog.sh META reference-missing fail "references/app-knowledge-upkeep.md"` and leave those entries in place: never fold them from memory.
 
 ### 2c — Mark resolved
 
@@ -268,11 +264,9 @@ When `ticket-document` writes ai-context.md, it carries forward CORRECTIONS bloc
 
 4. **source=exec**: Describes a plan-artifact gap. Skip — exec-level corrections are plan-specific, not wiki-material.
 
-For every correction actually incorporated (sources 1 and 2 above), no further write is needed
-once Step 2b's edit lands — the fix itself, committed to `WIKI_ROOT` (§4), is the audit trail.
-Do not create a separate struck-through record in the wiki for it, and do not edit the
-originating `ai-context.md`/notes.md — those are immutable per-ticket historical records, not a
-work queue this skill maintains.
+For a correction incorporated (sources 1 and 2), the committed fix (§4) is the audit trail: no
+struck-through record in the wiki, and no edit to the originating `ai-context.md`/notes.md
+(immutable per-ticket records, not a work queue).
 
 Track resolved correction count separately from errata count. Include both in the Step 5 report.
 

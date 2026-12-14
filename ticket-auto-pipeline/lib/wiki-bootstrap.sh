@@ -28,6 +28,8 @@ set -eo pipefail
 _WB_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=./adr-store.sh
 source "${_WB_SCRIPT_DIR}/adr-store.sh"
+# shellcheck source=./wiki-manifest.sh
+source "${_WB_SCRIPT_DIR}/wiki-manifest.sh"
 
 WIKI_BOOTSTRAP_SCHEMA_VERSION=1
 
@@ -92,17 +94,129 @@ prose — the gate uses the preferred term, not a new synonym.
 EOF
 }
 
+# app/navigation.md and app/knowledge.md (app-knowledge-in-wiki, D1). The
+# header holds no `##` heading: lib/app-knowledge-path.sh reads a file with
+# no `##`/`###` heading other than `## Errata` as "nothing moved here yet".
+_wb_app_template() {
+  local kind="$1" today title keyword body
+  today=$(_adr_now_date)
+  case "$kind" in
+  navigation)
+    title="Navigation Hints"
+    keyword="navigation"
+    body="Click paths to the app's pages, one \`##\` entry per feature area, each
+with \`Path\`, \`Steps\`, \`Last verified\` and \`Learned from\`.
+\`wiki-maintenance\` owns this file: skills do not edit entries here, they
+append under \`## Errata\`, and \`wiki-maintenance\` folds those in. Never
+use a hint's URL for direct navigation; follow its clicks."
+    ;;
+  knowledge)
+    title="App Knowledge"
+    keyword="app-knowledge"
+    body="Business rules, role rules and quirks of the app, one \`##\` section per
+feature area. Each rule keeps the ticket it was \`Learned from\`.
+\`wiki-maintenance\` owns this file: skills do not edit sections here, they
+append under \`## Errata\`, naming the feature area, and \`wiki-maintenance\`
+folds those in."
+    ;;
+  esac
+  cat <<EOF
+---
+services: []
+entities: []
+flows: []
+keywords: [${keyword}]
+related: []
+verified_at: "${today}"
+verified_against: {repo: "", sha: ""}
+stale_after: 90
+verified: machine-verified
+---
+
+# ${title}
+
+${body}
+EOF
+}
+
+# Registry rows bootstrap adds to index.md for the app files.
+_wb_app_row() {
+  case "$1" in
+  app/navigation.md) echo '| app/navigation.md | Navigation hints: click paths to the app'"'"'s pages, by feature area |' ;;
+  app/knowledge.md) echo '| app/knowledge.md | App knowledge: business, role and UI rules, by feature area |' ;;
+  esac
+}
+
+# _wb_link_app_file <index> <relpath>: adds the File Registry row for relpath
+# when index.md has a `## File Registry` section and no row for it yet. The
+# row goes after the section's last table row; the `(no entries yet)`
+# placeholder row of that section is dropped. Any other index.md is left
+# alone. rc 0 always.
+_wb_link_app_file() {
+  local index="$1" rel="$2" row
+  [ -f "$index" ] || return 0
+  grep -qE '^## File Registry[[:space:]]*$' "$index" || return 0
+  if awk -v p="$rel" '
+    /^## File Registry[[:space:]]*$/ { on = 1; next }
+    on && /^## / { on = 0 }
+    on && /^\|/ {
+      split($0, c, "|"); v = c[2]
+      gsub(/^[ \t`]+|[ \t`]+$/, "", v)
+      if (v == p) { found = 1 }
+    }
+    END { exit found ? 0 : 1 }' "$index"; then
+    return 0
+  fi
+  row=$(_wb_app_row "$rel")
+  [ -n "$row" ] || return 0
+  awk -v row="$row" '
+    { line[NR] = $0 }
+    /^## File Registry[[:space:]]*$/ { start = NR; next }
+    start && !stop && /^## / { stop = NR }
+    END {
+      if (!stop) stop = NR + 1
+      last = 0
+      for (i = start + 1; i < stop; i++) if (line[i] ~ /^\|/) last = i
+      for (i = 1; i <= NR; i++) {
+        if (i > start && i < stop && line[i] ~ /^\|[ \t]*\(no entries yet\)[ \t]*\|/) {
+          if (i == last) print row
+          continue
+        }
+        if (last == 0 && i == start) { print line[i]; print ""; print row; continue }
+        print line[i]
+        if (i == last) print row
+      }
+    }' "$index" >"$index.tmp.$$" && mv "$index.tmp.$$" "$index"
+  rm -f "$index.tmp.$$" 2>/dev/null || true
+  return 0
+}
+
+# rc 0 when index.md carries the two headings this plugin writes and parses
+# (lib/wiki-verify.sh's File Registry, lib/prescan-route.sh's Lookup by
+# Topic). A folder without them is not marked as this plugin's wiki (D11).
+_wb_index_is_ours() {
+  [ -f "$1" ] || return 1
+  grep -qE '^## File Registry[[:space:]]*$' "$1" && grep -qE '^## Lookup by Topic[[:space:]]*$' "$1"
+}
+
 # ── bootstrap ────────────────────────────────────────────────────────────────
 
 _wb_usage() {
   cat >&2 <<'EOF'
 Usage: wiki-bootstrap.sh [--wiki-root <path>]
 
-Scaffolds {WIKI_ROOT}/index.md, {WIKI_ROOT}/decisions/index.md, and
-{WIKI_ROOT}/glossary.md from fixed templates. No-op when WIKI_ROOT is unset
-(--wiki-root omitted and no WIKI_ROOT env var) — a project with no wiki is
-unaffected. No-op per artifact that already exists — only what is missing is
-scaffolded.
+Scaffolds {WIKI_ROOT}/index.md, {WIKI_ROOT}/decisions/index.md,
+{WIKI_ROOT}/glossary.md, {WIKI_ROOT}/app/navigation.md and
+{WIKI_ROOT}/app/knowledge.md from fixed templates, and adds a File Registry
+row in index.md for each app file that has none. No-op when WIKI_ROOT is
+unset (--wiki-root omitted and no WIKI_ROOT env var) — a project with no wiki
+is unaffected. No-op per artifact that already exists — only what is missing
+is scaffolded.
+
+Writes {WIKI_ROOT}/.wiki-manifest.json (lib/wiki-manifest.sh) when it is
+missing and either index.md was created in this run or the existing index.md
+has the `## File Registry` and `## Lookup by Topic` headings. Never changes a
+manifest that exists.
 
 Output:
   WIKI_BOOTSTRAP_STATUS   ok | skipped
@@ -142,9 +256,11 @@ wiki_bootstrap() {
 
   local created=()
 
+  local index_created=0
   if [ ! -f "$wiki_root/index.md" ]; then
     _wb_index_template >"$wiki_root/index.md.tmp.$$" && mv "$wiki_root/index.md.tmp.$$" "$wiki_root/index.md"
     created+=("index.md")
+    index_created=1
   fi
 
   local decisions_dir
@@ -158,6 +274,31 @@ wiki_bootstrap() {
   if [ ! -f "$wiki_root/glossary.md" ]; then
     _wb_glossary_template >"$wiki_root/glossary.md.tmp.$$" && mv "$wiki_root/glossary.md.tmp.$$" "$wiki_root/glossary.md"
     created+=("glossary.md")
+  fi
+
+  local kind rel
+  for kind in navigation knowledge; do
+    rel="app/${kind}.md"
+    if [ ! -f "$wiki_root/$rel" ]; then
+      mkdir -p "$wiki_root/app" 2>/dev/null || true
+      if _wb_app_template "$kind" >"$wiki_root/$rel.tmp.$$" 2>/dev/null &&
+        mv "$wiki_root/$rel.tmp.$$" "$wiki_root/$rel" 2>/dev/null; then
+        created+=("$rel")
+      fi
+      rm -f "$wiki_root/$rel.tmp.$$" 2>/dev/null || true
+    fi
+    [ ! -f "$wiki_root/$rel" ] || _wb_link_app_file "$wiki_root/index.md" "$rel"
+  done
+
+  # Manifest last, so a wiki is marked only once it holds what layout 1
+  # promises. Checked against the index.md as it was before this run added
+  # rows: the rows never add the headings.
+  if [ ! -e "$wiki_root/$WIKI_MANIFEST_NAME" ] && [ ! -L "$wiki_root/$WIKI_MANIFEST_NAME" ]; then
+    if [ "$index_created" = 1 ] || _wb_index_is_ours "$wiki_root/index.md"; then
+      if wiki_manifest_write "$wiki_root" >/dev/null 2>&1; then
+        created+=("$WIKI_MANIFEST_NAME")
+      fi
+    fi
   fi
 
   echo "WIKI_BOOTSTRAP_STATUS=ok"

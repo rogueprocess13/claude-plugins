@@ -422,7 +422,9 @@ agent_body() {
 # required_actions <skill> — kind<TAB>name per action the skill requires:
 #   commit  a committing lib script it runs (`~/.claude/skills/lib/X.sh`)
 #   linear  a non-read op in its preamble LINEAR_OPS
-#   write   a `{..._ROOT}/file` it tells the agent to append, write or create
+#   write   a `{..._ROOT}/file` it tells the agent to append, write or create,
+#           or a file named by app-knowledge-path.sh (`APP_KNOWLEDGE_FILE`,
+#           `APP_NAV_FILE`: app-knowledge-in-wiki)
 required_actions() {
   local skill_dir="$PLUGIN_DIR/skills/$1" files pre=()
   mapfile -t pre < <(preamble_files "$1")
@@ -433,7 +435,7 @@ required_actions() {
     grep -ohE 'LINEAR_OPS=[a-z_,]+' "$skill_dir/SKILL.md" | sed 's/^LINEAR_OPS=//' |
       tr ',' '\n' | grep -vE '^(get_|$)' | sed 's/^/linear\t/'
     grep -hiE '\b(append|write|create)' "${files[@]}" |
-      grep -oE '`\{[A-Z_]*ROOT\}/[^`]+`' | tr -d '`' | sed 's|.*/||; s/^/write\t/'
+      grep -oE '`\{[A-Z_]*ROOT\}/[^`]+`|`APP_(KNOWLEDGE|NAV)_FILE`' | tr -d '`' | sed 's|.*/||; s/^/write\t/'
   } | sort -u
 }
 
@@ -490,9 +492,10 @@ You are a ticket appraisal agent in the ticket-auto-pipeline. Your scope is inve
 EOF
 got=$(prohibition_conflicts ticket-appraise-exec "$TMP/old-appraise-agent.md" | sort | tr '\n' ' ')
 # GitHub #912: Step 3.4 no longer commits (the router's plan-commit.sh does),
-# so only the comment and app-knowledge.md conflict now.
-if [ "$got" = "linear:save_comment write:app-knowledge.md " ]; then
-  _ok "detector finds the pre-#816 appraise agent forbidding the comment and app-knowledge.md"
+# so only the comment and the app knowledge file conflict now. Since
+# app-knowledge-in-wiki the file is named by app-knowledge-path.sh.
+if [ "$got" = "linear:save_comment write:APP_KNOWLEDGE_FILE " ]; then
+  _ok "detector finds the pre-#816 appraise agent forbidding the comment and the app knowledge file"
 else
   _bad "detector on the pre-#816 appraise agent returned: $got"
 fi

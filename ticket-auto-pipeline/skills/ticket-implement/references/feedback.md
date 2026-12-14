@@ -36,7 +36,7 @@ This is scoring feedback for `ticket-appraise`, not wiki knowledge: it goes to n
   ```
 
   - If the file already has an `## Errata` section, append to it. If not, create the section.
-  - If multiple wiki files were loaded, append to the most specific flow file. If the gap is cross-service (e.g. credit-report → BOM interaction), append to both.
+  - If multiple wiki files were loaded, append to the most specific flow file. If the gap is cross-service (e.g. orders → invoicing), append to both.
   - Also write a `source=wiki` correction to notes.md (Part 4 below) — unconditionally when a
     gap was found here, regardless of whether this ticket's outcome matched its predicted
     complexity.

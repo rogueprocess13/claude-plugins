@@ -41,9 +41,14 @@
 #       0 released or not held; 5 held by another ticket (left in place).
 #   status --wiki-root R
 #       0 always; prints WIKI_LOCK_HOLDER / WIKI_LOCK_AGE (empty when free).
-#   commit --wiki-root R --ticket T --message M
+#   commit --wiki-root R --ticket T --message M [--include P]...
 #       0 committed (WIKI_LOCK_COMMIT=<sha>), 6 nothing of this run's to
 #       commit, 5 lock not held by T, 1 git failure.
+#       --include P (a path relative to R) is committed too when it is dirty
+#       and not yet in HEAD, even if it was already dirty at acquire time.
+#       For a file whose content is fixed and owned by no ticket: the wiki
+#       manifest, which wiki-bootstrap.sh writes before the lock is taken
+#       (app-knowledge-in-wiki). Once committed it follows the normal rule.
 #   2 usage error on any subcommand.
 #   7 unsafe lock location (non-git wiki only): the private per-user base is
 #     a symlink, not owned by the current user, or cannot be created.
@@ -242,8 +247,14 @@ _wiki_lock_log() {
 
 _wiki_lock_parse_args() {
   _WL_ROOT="" _WL_TICKET="" _WL_LOG="${LOG_FILE:-${TAP_LOG:-}}" _WL_MSG=""
+  _WL_INCLUDE=()
   while [ $# -gt 0 ]; do
     case "${1}" in
+    --include)
+      [ -n "${2:-}" ] || return 2
+      _WL_INCLUDE+=("${2}")
+      shift 2 || return 2
+      ;;
     --wiki-root)
       _WL_ROOT="${2:-}"
       shift 2 || return 2
@@ -414,6 +425,21 @@ wiki_lock_commit() {
       paths+=("$path")
     fi
   done < <(_wiki_lock_dirty_snapshot "$root")
+  # --include: dirty, not yet in HEAD, not already listed.
+  local inc p listed
+  for inc in "${_WL_INCLUDE[@]}"; do
+    [ -n "$inc" ] || continue
+    listed=0
+    for p in "${paths[@]}"; do
+      if [ "$p" = "$inc" ]; then listed=1; fi
+    done
+    [ "$listed" = 0 ] || continue
+    [ -e "$root/$inc" ] || continue
+    if git -C "$root" cat-file -e "HEAD:$inc" 2>/dev/null; then
+      continue
+    fi
+    paths+=("$inc")
+  done
   if [ "${#paths[@]}" -eq 0 ]; then
     echo "WIKI_LOCK_STATUS=nothing-to-commit"
     return 6
@@ -441,7 +467,7 @@ if [ "${BASH_SOURCE[0]}" = "${0}" ]; then
   status) wiki_lock_status "$@" ;;
   commit) wiki_lock_commit "$@" ;;
   *)
-    echo "usage: wiki-lock.sh acquire|release|status|commit --wiki-root <dir> [--ticket <id>] [--log-file <f>] [--message <m>]" >&2
+    echo "usage: wiki-lock.sh acquire|release|status|commit --wiki-root <dir> [--ticket <id>] [--log-file <f>] [--message <m>] [--include <path>]" >&2
     exit 2
     ;;
   esac

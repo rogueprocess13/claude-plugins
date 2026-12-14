@@ -73,7 +73,8 @@ flowchart TD
 | `prescan-check.sh` | Freshness gate — missing marker, schema version, integrity, SHA ancestry, source changes, decay detection |
 | `prescan-docs.sh` | Graph→markdown distiller — gitnexus JSON to `services/*.md`, `routes.md`, `processes.md`, `INDEX.md` |
 | `prescan-route.sh` | INDEX.md keyword→file router — deterministic keyword matching for appraise Tier 1 consumption |
-| `prescan-verify.sh` | Post-scan quality assertions — file existence, content quality, security warning, INDEX.md tables |
+| `prescan-verify.sh` | Post-scan quality assertions — file existence, content quality, security warning, INDEX.md tables; a missing `ui-routes.md` is reported (`PRESCAN_VERIFY_UI_ROUTES=absent`), never a failure |
+| `prescan-ui-routes.sh` | UI route map — Angular route files to `ui-routes.md` (path, component, authorities, source), written at the `verify` step with an INDEX.md row; other frameworks are logged as skipped |
 | `prescan-wire-claude-md.sh` | Managed block injection — idempotent CLAUDE.md `<!-- ticket-auto:agent-knowledge -->` block, plus an idempotent `Cross-repo` row in INDEX.md's Lookup by Topic table when `--wiki-root` is given |
 
 ## Related skills

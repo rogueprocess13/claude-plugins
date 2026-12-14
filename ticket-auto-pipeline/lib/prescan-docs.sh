@@ -37,6 +37,17 @@ Output options:
   --repo-slug <slug>    Repo slug for subdirectory (required)
   --update-meta          Update meta.json gitnexus stats after writing
 
+UI route map (prescan-ui-routes.sh, no model call):
+  --repo-path <path>    The repo itself. Also writes docs/ui-routes.md from its
+                         frontend route files (removed when it has none) and
+                         prints PRESCAN_DOCS_UI_ROUTES=written|none|unsupported
+                         and PRESCAN_DOCS_UI_FRAMEWORK. `unsupported` (a
+                         frontend whose routes are not read) also prints a
+                         PRESCAN_DOCS_NOTE line naming it; `none` is silent.
+  --ui-routes-only      With --repo-path: write only ui-routes.md and add or
+                         drop its INDEX.md row in place; no other doc and no
+                         INDEX.md rebuild. No gitnexus input needed.
+
 Flags:
   --help, -h            Show this help
 EOF
@@ -202,6 +213,60 @@ MD
   _write_if_changed "$docs_dir/processes.md" "$content"
 }
 
+# The one INDEX.md row for the UI route map. prescan-route.sh matches any of
+# the " / "-separated keywords, so a ticket about a screen, page or UI route
+# routes to it.
+_UI_ROUTES_ROW="| UI route / screen / page | ui-routes.md |"
+
+# Writes docs/ui-routes.md from the repo's route files and prints the two
+# PRESCAN_DOCS_UI_* lines (plus a NOTE line for a framework it cannot read).
+_write_ui_routes() {
+  local docs_dir="$1" repo_path="$2" out status framework
+  out=$(bash "$_PD_SCRIPT_DIR/prescan-ui-routes.sh" --repo "$repo_path" --out "$docs_dir/ui-routes.md") || {
+    _hb_fallback "ui-routes" "route map script failed"
+    printf 'PRESCAN_DOCS_UI_ROUTES=%q\n' "none"
+    printf 'PRESCAN_DOCS_UI_FRAMEWORK=%q\n' "none"
+    return 0
+  }
+  status=$(sed -n 's/^UI_ROUTES_STATUS=//p' <<<"$out")
+  framework=$(sed -n 's/^UI_ROUTES_FRAMEWORK=//p' <<<"$out")
+  printf 'PRESCAN_DOCS_UI_ROUTES=%q\n' "${status:-none}"
+  printf 'PRESCAN_DOCS_UI_FRAMEWORK=%q\n' "${framework:-none}"
+  if [ "$status" = unsupported ]; then
+    printf 'PRESCAN_DOCS_NOTE=%q\n' "ui-routes skipped: $framework routes are not read"
+    _hb_fallback "ui-routes" "$framework routes are not read"
+  fi
+  return 0
+}
+
+# Adds the UI route map row to an existing INDEX.md's Lookup by Topic table,
+# or drops it when ui-routes.md is gone. Idempotent; the rest of the file is
+# left as it is (INDEX.md may be the technical-writer agent's own).
+_sync_index_ui_routes_row() {
+  local docs_dir="$1" index="$1/INDEX.md" want=0 tmp
+  [ -f "$index" ] || return 0
+  [ -f "$docs_dir/ui-routes.md" ] && want=1
+  tmp="${index}.tmp.$$"
+  awk -v row="$_UI_ROUTES_ROW" -v want="$want" '
+    BEGIN { in_topic = 0; done = 0 }
+    $0 == row { next }
+    {
+      print
+      if ($0 == "## Lookup by Topic") in_topic = 1
+      else if (in_topic && $0 ~ /^\|[- ]+\|[- ]+\|$/ && !done) {
+        if (want == 1) print row
+        done = 1
+        in_topic = 0
+      }
+    }
+  ' "$index" >"$tmp" || {
+    rm -f "$tmp"
+    return 0
+  }
+  if cmp -s "$tmp" "$index"; then rm -f "$tmp"; else mv "$tmp" "$index"; fi
+  return 0
+}
+
 # Write INDEX.md with lookup tables
 # This is the critical file: appraise Step 3a reads it for Tier 1 routing.
 _write_index() {
@@ -282,6 +347,11 @@ _write_index() {
     service_entries="${service_entries}| API Routes | routes.md |\n"
   fi
 
+  # Add the UI route map
+  if [ -f "$docs_dir/ui-routes.md" ]; then
+    topic_entries="${topic_entries}${_UI_ROUTES_ROW}\n"
+  fi
+
   # Add overview
   if [ -f "$docs_dir/overview.md" ]; then
     topic_entries="${topic_entries}| Architecture Overview | overview.md |\n"
@@ -347,7 +417,7 @@ _update_meta() {
 
 main() {
   local repos_root="" repo_slug="" clusters_file="" routes_file="" processes_file="" tools_file=""
-  local update_meta="false"
+  local update_meta="false" repo_path="" ui_only="false"
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -379,6 +449,14 @@ main() {
       update_meta="true"
       shift
       ;;
+    --repo-path)
+      repo_path="${2:-}"
+      shift 2
+      ;;
+    --ui-routes-only)
+      ui_only="true"
+      shift
+      ;;
     --help | -h)
       usage
       ;;
@@ -394,10 +472,27 @@ main() {
     usage
   fi
 
+  if [ "$ui_only" = "true" ] && [ -z "$repo_path" ]; then
+    echo "ERROR: --ui-routes-only needs --repo-path" >&2
+    usage
+  fi
+  if [ -n "$repo_path" ] && [ ! -d "$repo_path" ]; then
+    echo "ERROR: --repo-path not found: $repo_path" >&2
+    exit 1
+  fi
+
   local docs_dir="$repos_root/.ticket-auto/$repo_slug/docs"
   local meta_path="$repos_root/.ticket-auto/$repo_slug/meta.json"
 
   _ensure_dir "$docs_dir"
+
+  if [ "$ui_only" = "true" ]; then
+    _write_ui_routes "$docs_dir" "$repo_path"
+    _sync_index_ui_routes_row "$docs_dir"
+    printf 'PRESCAN_DOCS_STATUS=%q\n' "done"
+    printf 'PRESCAN_DOCS_DIR=%q\n' "$docs_dir"
+    return 0
+  fi
   _ensure_dir "$docs_dir/services"
 
   # Write structural docs from available gitnexus data
@@ -411,6 +506,11 @@ main() {
 
   if [ -n "$processes_file" ]; then
     _write_processes "$docs_dir" "$processes_file"
+  fi
+
+  # The UI route map goes before INDEX.md, which lists it.
+  if [ -n "$repo_path" ]; then
+    _write_ui_routes "$docs_dir" "$repo_path"
   fi
 
   # Always rebuild INDEX.md from what we have

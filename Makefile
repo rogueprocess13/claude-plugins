@@ -184,6 +184,8 @@ test-lib:
 	bash ticket-auto-pipeline/lib/tests/test-wiki-bootstrap.sh
 	bash ticket-auto-pipeline/lib/tests/test-wiki-verify.sh
 	bash ticket-auto-pipeline/lib/tests/test-wiki-lock.sh
+	bash ticket-auto-pipeline/lib/tests/test-wiki-manifest.sh
+	bash ticket-auto-pipeline/lib/tests/test-app-knowledge-path.sh
 	bash ticket-auto-pipeline/lib/tests/test-adr-gate-parse.sh
 	# tracker-event-vocabulary-and-emitter
 	bash ticket-auto-pipeline/lib/tests/test-fence-check.sh
@@ -357,6 +359,7 @@ test-lib:
 	bash ticket-auto-pipeline/lib/tests/test-wiki-route.sh
 	bash ticket-auto-pipeline/lib/tests/test-index-schema-contract.sh
 	bash ticket-auto-pipeline/lib/tests/test-prescan-docs.sh
+	bash ticket-auto-pipeline/lib/tests/test-prescan-ui-routes.sh
 	bash ticket-auto-pipeline/lib/tests/test-prescan-wire-claude-md.sh
 	bash ticket-auto-pipeline/lib/tests/test-wiki-check.sh
 	bash ticket-auto-pipeline/lib/tests/test-openspec-tracking-check.sh

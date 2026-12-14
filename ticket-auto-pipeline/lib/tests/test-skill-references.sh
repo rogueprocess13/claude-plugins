@@ -673,6 +673,15 @@ test_wiki_errata_adr_conditions() {
       return 1
     }
   done
+  # Step 2b: app-knowledge upkeep, read only for errata in the two app files.
+  line=$(_section "$md" '^### 2b ' '^### 2c ' | grep -F 'references/app-knowledge-upkeep.md' | grep -F 'skill-ref.sh')
+  for tok in 'If an entry is in `app/navigation.md` or `app/knowledge.md`' \
+    'reference-missing fail "references/app-knowledge-upkeep.md"' 'never fold them from memory'; do
+    grep -qF -- "$tok" <<<"$line" || {
+      echo "  app-knowledge-upkeep conditional line (under 2b) lacks: $tok"
+      return 1
+    }
+  done
   # 2.5c Decisions: read only for a surviving Decisions-section finding.
   line=$(_section "$md" '^#### Decisions-section findings' '^#### Ordinary prose path' |
     grep -F 'references/adr-decisions.md' | grep -F 'skill-ref.sh')
@@ -698,7 +707,10 @@ test_wiki_errata_adr_conditions() {
     adr-decisions.md:'ARCH_COMMITMENT' adr-decisions.md:'gate-stop per § 8' \
     adr-decisions.md:'**One finding per gate run.**' \
     adr-decisions.md:'loop or a shell function' \
-    adr-decisions.md:'do not retry it in another form'; do
+    adr-decisions.md:'do not retry it in another form' \
+    app-knowledge-upkeep.md:'### {TICKET-ID} — failed hint: {Area}' \
+    app-knowledge-upkeep.md:'- **Last verified:** {YYYY-MM-DD}' \
+    app-knowledge-upkeep.md:'### Roles: {ROLE_A}, {ROLE_B}'; do
     tok="${ref#*:}"
     grep -qF -- "$tok" "$dir/${ref%%:*}" || {
       echo "  ${ref%%:*} lost: $tok"
@@ -709,6 +721,115 @@ test_wiki_errata_adr_conditions() {
       return 1
     }
   done
+}
+
+# ticket-verify navigation (app-knowledge-in-wiki 6.1, 6.2, 6.3, 3.1, 4.3):
+# browser mode reads references/navigation.md before Step 1.7b and on a
+# Step 3 resume; Step 2a and the reference name no project's screens; the
+# target order is explicit, hint, route map; the errata forms are the ones
+# wiki-maintenance folds.
+test_verify_navigation_condition() {
+  local md="$REPO_ROOT/ticket-auto-pipeline/skills/ticket-verify/SKILL.md"
+  local ref upkeep sec line tok h n_exp n_hint n_route
+  ref="$(dirname "$md")/references/navigation.md"
+  upkeep="$REPO_ROOT/ticket-auto-pipeline/skills/wiki-maintenance/references/app-knowledge-upkeep.md"
+  # shellcheck source=skill-text.sh
+  source "$SCRIPT_DIR/skill-text.sh"
+  line=$(_section "$md" '^### 1[.]7b ' '^### 1[.]7c ' | grep -F 'references/navigation.md' | grep -F 'skill-ref.sh')
+  for tok in 'VERIFY_MODE=browser' 'before this step' 'Step 3 via `--from-step`' \
+    'Read the printed path in full' 'reference-missing fail "references/navigation.md"'; do
+    grep -qF -- "$tok" <<<"$line" || {
+      echo "  navigation conditional line (under 1.7b) lacks: $tok"
+      return 1
+    }
+  done
+  for h in '^### 2a ' '^### Save new navigation knowledge'; do
+    sec=$(_section "$md" "$h" '^##')
+    grep -q '^Moved to `references/navigation.md`' <<<"$(sed 1d <<<"$sec")" || {
+      echo "  no navigation stub under $h"
+      return 1
+    }
+  done
+  # No built-in keyword-to-screen list and no project screen, route or role.
+  sec="$(_section "$md" '^### 2a ' '^### 2b ')$(cat "$ref")"
+  ! grep -qiE 'handover|attorney|correspondent|credit report|debtor|LEGAL state|accessdenied' <<<"$sec" || {
+    echo "  Step 2a or references/navigation.md names a project screen, route or role"
+    return 1
+  }
+  ! grep -qE '^ *- "[^"]+"( / "[^"]+")* → ' <<<"$sec" || {
+    echo "  Step 2a or references/navigation.md carries a keyword-to-screen list"
+    return 1
+  }
+  # Target order: explicit, then hint, then route map.
+  n_exp=$(grep -n '^1[.] \*\*explicit\*\*' "$ref" | cut -d: -f1)
+  n_hint=$(grep -n '^2[.] \*\*nav-hints\*\*' "$ref" | cut -d: -f1)
+  n_route=$(grep -n '^3[.] \*\*route-map\*\*' "$ref" | cut -d: -f1)
+  [ -n "$n_exp" ] && [ -n "$n_hint" ] && [ -n "$n_route" ] &&
+    [ "$n_exp" -lt "$n_hint" ] && [ "$n_hint" -lt "$n_route" ] || {
+    echo "  references/navigation.md does not order explicit < nav-hints < route-map"
+    return 1
+  }
+  for tok in 'docs/ui-routes.md' '| Path | Component | Authorities | Source |' \
+    '**Required authority:**' 'nearest parent route' 'APP_KNOWLEDGE_HOME=wiki' \
+    'APP_KNOWLEDGE_HOME=tickets' 'never `git add` or commit the wiki'; do
+    grep -qF -- "$tok" "$ref" || {
+      echo "  references/navigation.md lacks: $tok"
+      return 1
+    }
+  done
+  grep -qF '(source: {explicit|nav-hints|route-map})' "$md" || {
+    echo "  the plan template does not record source: explicit|nav-hints|route-map"
+    return 1
+  }
+  # The erratum forms match the ones wiki-maintenance folds.
+  for tok in '### {TICKET-ID} — new hint: {Area}' '### {TICKET-ID} — verified: {Area}' \
+    '### {TICKET-ID} — failed hint: {Area}' '- **Working path:** `{URL pattern}`' \
+    '- **Working steps:**' '- **Steps:**'; do
+    grep -qF -- "$tok" "$ref" && grep -qF -- "$tok" "$upkeep" || {
+      echo "  erratum form differs from app-knowledge-upkeep.md: $tok"
+      return 1
+    }
+  done
+}
+
+# app-knowledge-in-wiki 2.x, 3.x: every skill that reads or writes the two
+# files takes the paths from app-knowledge-path.sh and builds none itself.
+test_app_knowledge_paths_resolved() {
+  local skills="$REPO_ROOT/ticket-auto-pipeline/skills" f
+  for f in ticket-verify/SKILL.md ticket-reproduce/SKILL.md nav-hints/SKILL.md \
+    app-knowledge/SKILL.md ticket-appraise-exec/references/verification-plan.md; do
+    grep -qF 'eval "$(bash ~/.claude/skills/lib/app-knowledge-path.sh)"' "$skills/$f" || {
+      echo "  $f does not resolve the paths with app-knowledge-path.sh"
+      return 1
+    }
+  done
+  # No skill file builds a tickets-folder path to either file.
+  ! grep -rlF -e '{TICKETS_ROOT}/nav-hints.md' -e '{TICKETS_ROOT}/app-knowledge.md' \
+    -e '$TICKETS_ROOT/nav-hints.md' "$skills" "$REPO_ROOT/ticket-auto-pipeline/agents" || {
+    echo "  a skill or agent still builds a tickets-folder knowledge path"
+    return 1
+  }
+  # Readers read the Errata section too; the hints header no longer says
+  # "Never hand-edit".
+  for f in ticket-verify/SKILL.md ticket-reproduce/SKILL.md nav-hints/SKILL.md app-knowledge/SKILL.md; do
+    grep -qF '## Errata' "$skills/$f" || {
+      echo "  $f does not read the ## Errata section"
+      return 1
+    }
+  done
+  ! grep -qi 'never hand-edit' "$skills/nav-hints/SKILL.md" || {
+    echo "  nav-hints header still says Never hand-edit"
+    return 1
+  }
+  grep -qF '`wiki-maintenance` owns the file' "$skills/nav-hints/SKILL.md" || {
+    echo "  nav-hints does not say wiki-maintenance owns the file in wiki mode"
+    return 1
+  }
+  # The appraise-exec role rule is the form wiki-maintenance folds.
+  grep -qF '### {TICKET-ID} — role rule: {Feature area}' "$skills/ticket-appraise-exec/references/verification-plan.md" || {
+    echo "  verification-plan.md lacks the role rule erratum form"
+    return 1
+  }
 }
 
 test_shared_section_ref_helper() {

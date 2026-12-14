@@ -5,7 +5,7 @@ description: Verifies a Linear ticket fix by loading its requirements, then navi
 
 # Ticket Verify
 
-You have been given a ticket ID as the argument (e.g. `CRE-39`), with optional flags:
+You have been given a ticket ID as the argument (e.g. `ABC-39`), with optional flags:
 - `--user <email>` — login email override. If omitted, derived from the ticket description.
 - `--password <password>` — login password override. If omitted, resolved from the `UAT_TEST_PASSWORD` environment variable, else the `UAT_TEST_PASSWORD` field in `./CLAUDE.md` (see Step 1b5). There is no built-in default password. On local, the login gate is typically bypassed.
 - `--env local|uat` — which environment to test against (default: `local`)
@@ -63,21 +63,16 @@ It prints the highest `N` with a `VERIFY|checkpoint|done|criterion-N-pass` line 
 
 ### 1a — Load app knowledge and navigation hints
 
-Read both knowledge sources before fetching the ticket:
+Read both files before fetching the ticket (directly: this agent has no Skill tool). Their paths come from one script, never from you:
 
 ```bash
-cat "{TICKETS_ROOT}/app-knowledge.md" 2>/dev/null
+eval "$(bash ~/.claude/skills/lib/app-knowledge-path.sh)"
+echo "APP_NAV_FILE=$APP_NAV_FILE APP_KNOWLEDGE_FILE=$APP_KNOWLEDGE_FILE APP_KNOWLEDGE_HOME=$APP_KNOWLEDGE_HOME"
+cat "$APP_KNOWLEDGE_FILE" "$APP_NAV_FILE" 2>/dev/null
+if [ "$APP_KNOWLEDGE_REASON" = not-moved ]; then bash ~/.claude/skills/lib/plog.sh VERIFY pre-flight warning "App knowledge not moved to WIKI_ROOT/app: using the tickets-folder files"; fi
 ```
 
-Then load the project nav hints (read the file directly — this agent has no Skill tool, and Step 2a reads the same file):
-
-```bash
-cat "{TICKETS_ROOT}/nav-hints.md" 2>/dev/null || echo "(no nav-hints.md yet)"
-```
-
-`app-knowledge.md` contains business rules, role-based UI behaviour, state mappings, and navigation patterns confirmed across sessions. Use it to interpret what you see in Playwright snapshots and to derive correct navigation without guessing.
-
-`nav-hints.md` holds area → click-path mappings learned during previous ticket verification and reproduction sessions. **Never use direct URLs for in-app navigation** — always click through the UI because Angular loses session state on full page reload.
+Keep the three printed values: later steps use them. Either file may be missing. Read each file's `## Errata` entries too: they are newer than the entries above and not folded in yet. The knowledge file holds business rules, role rules and UI quirks by feature area: use it to read Playwright snapshots. The navigation file holds area → click paths. **Never use direct URLs for in-app navigation**: a single-page app loses session state on a full page reload.
 
 ### 1b — Fetch from Linear
 
@@ -307,7 +302,7 @@ Use this priority chain (stop at first match):
 1. **`--user` flag** — if explicitly passed on the command line, use it verbatim
 2. **notes.md `## Verification Readiness` section** — if present, extract the test user from the prerequisite table
 3. **context.md `**User:**` field** — if present in the ticket context
-4. **Linear ticket description** — scan for `**User:**`, email addresses, or role mentions ("as an attorney", "log in as admin")
+4. **Linear ticket description** — scan for `**User:**`, email addresses, or role mentions ("as a {role}", "log in as admin")
 5. **`test-users.json` catalog** — resolve the catalog, find a user matching any role mentioned in the ticket. If no specific role is mentioned in the ticket, catalog lookup SHALL return empty (do NOT default to admin — a ticket with zero role mentions is underspecified and should have been blocked earlier in the pipeline)
 
 **If no test user is found:**
@@ -333,12 +328,9 @@ Use this priority chain (stop at first match):
 
 ### 1.7b — Resolve navigation target
 
-Use this priority chain (stop at first match):
+If `VERIFY_MODE=browser`, before this step, or resuming at Step 3 via `--from-step`, run `bash ~/.claude/skills/lib/skill-ref.sh ticket-verify references/navigation.md`, then Read the printed path in full. If `skill-ref.sh` exits non-zero, run `bash ~/.claude/skills/lib/plog.sh META reference-missing fail "references/navigation.md"` and stop: never pick a target or write a hint from memory.
 
-1. **notes.md `## Verification Readiness`** — if present, extract the navigation target
-2. **nav-hints.md** — match the ticket's feature area against known nav-hints entries
-3. **context.md** — scan for URL patterns (`/handover/`, `/admin/`, etc.)
-4. **Linear ticket description** — scan for URL patterns or navigation instructions
+Resolve the target per its § Navigation target (explicit path, then hint, then route map), then its § Required authority, before the browser opens.
 
 **If no navigation target is found:**
 
@@ -379,27 +371,14 @@ Moved to `references/live-backend.md` (running-system checks and plan template; 
 
 ### 2a — Derive the navigation path
 
-Using the ticket title, labels, description, and context.md, determine where in the app to navigate. Use this priority order:
-
-1. **Explicit URL** — if the ticket description or notes.md contains a path (e.g. `/handover/123`, `/admin/users`), use it. **Only** use it to identify the URL pattern — the actual navigation must still be done via UI clicks (Step 4), never `page.goto()`.
-2. **Nav hints** — read `{TICKETS_ROOT}/nav-hints.md` and match the ticket's feature area (e.g. "Handover Payments", "Handover Progress") against known area headings. The hint provides the exact click-by-click path. **Do not use the URL from the hint for `page.goto()`** — use it only to verify you landed in the right place. Always execute the click-by-click steps.
-3. **Inference from labels and title** — derive the likely feature area from keywords:
-   - "Handover" / "correspondent" → Handover Correspondents
-   - "Attorney" / "Legal" → Handover List (Active filter = LEGAL state)
-   - "Payment" → Handover Payments (receipt icon on handover row)
-   - "Progress" → Handover Progress
-   - "Administration" / "User" / "Organisation" → Administration
-   - "Credit report" → Credit Report
-   - If uncertain, start from the handover list and explore via the action icons
-
-Record the **derived area** and its **source** (explicit / nav-hints / inferred). Include this in the plan.
+Moved to `references/navigation.md` (§ Navigation target: an explicit path, then a hint, then the route map; no built-in screen list), read per the Step 1.7b condition. Put the area, its path and its `source` in the plan.
 
 ### 2b — Expand acceptance criteria into atomic items
 
 Before writing the plan, extract every requirement from the ticket description and **expand compound requirements into individual atomic items**. A criterion is atomic if it describes exactly one observable fact that can be independently confirmed in the UI.
 
 Rules for expansion:
-- A list with N items → N separate criteria (e.g. "dropdown offers Plaintiff, Defendant, and Attorney" → three criteria, one per type)
+- A list with N items → N separate criteria (e.g. "dropdown offers Red, Green and Blue" → three criteria, one per type)
 - "A and B" in a single sentence → two criteria
 - "Only X may be added" → one criterion confirming X is present AND one confirming non-permitted types are absent (if testable)
 - Vague phrases like "works correctly" or "is enabled" → replace with the specific observable: element label, disabled/enabled state, visible/absent element
@@ -415,7 +394,8 @@ Construct and print the **Verification Plan**:
 
 **Environment:** {env} ({base URL})
 **Test user:** {--user value}
-**Navigation path:** {derived path} (source: {explicit|nav-hints|inferred})
+**Navigation path:** {derived path} (source: {explicit|nav-hints|route-map})
+**Required authority:** {per references/navigation.md}
 
 **What was broken:** {one sentence from Actual Behaviour}
 **What should be true now:** {one sentence from Expected Behaviour / AC}
@@ -486,9 +466,9 @@ Take a snapshot. If the nav already shows an authenticated user name, skip 3b.
 Use the credentials from Step 1b5 (derived or explicit).
 
 Reach the login form using this project's own login path — never a hard-coded one:
-1. If `nav-hints.md` has a `## Login` entry, follow its click-by-click steps.
-2. Otherwise use the login path described in app-knowledge.
-3. Otherwise read the snapshot and click the control that opens sign-in (a link or button labelled e.g. "Sign in" / "Log in", possibly inside an account or user menu). After a successful login, save the path you used as a `## Login` entry in `nav-hints.md` (Step 4a format) so the next run does not have to search.
+1. If the navigation file has a `Login` hint (an entry or an erratum), follow its click-by-click steps.
+2. Otherwise use the login path the knowledge file describes.
+3. Otherwise read the snapshot and click the control that opens sign-in (a link or button labelled e.g. "Sign in" / "Log in", possibly inside an account or user menu). After a successful login, record the path you used as area `Login` (references/navigation.md § Recording) so the next run does not have to search; after following a `Login` hint, record it verified or failed the same way.
 
 Fill the login form with `{derived_user}` and the resolved password, and submit it (click the submit button, or `mcp__playwright__browser_press_key` `Enter` in the password field). Then wait for the page to settle (see **Wait for settle** in Step 4) and take a snapshot. Confirm the nav shows the authenticated user (name, avatar or account menu — whatever app-knowledge names as the logged-in marker).
 
@@ -515,11 +495,11 @@ Maintain a counter `nav_attempts = 0`. Each time you try a click path and it doe
 
 **For each attempt (up to 3):**
 
-1. Execute the click-by-click steps from the nav-hints entry (or the inferred path from Step 2a). **Never use `page.goto()` for in-app navigation** — Angular loses session state on full reload.
+1. Execute the click-by-click steps from the hint (or the Step 2a target). **Never use `page.goto()` for in-app navigation** — the app loses session state on a full reload.
 2. Wait for settle (below), then take a snapshot.
 3. Evaluate the snapshot:
    - **Success** — the page shows content related to the ticket's feature area (relevant headings, buttons, forms, or list items mentioned in the ticket). Proceed to Step 4b.
-   - **Wrong page** — the page looks unrelated, shows a 404, redirects to `/accessdenied`, or the expected component is absent. Increment `nav_attempts`. Try the next candidate path.
+   - **Wrong page** — the page looks unrelated, shows a 404, redirects to an access-denied page, or the expected component is absent. Increment `nav_attempts`. Try the next candidate path.
 
 **Wait for settle.** The app is an async SPA: a click returns before the XHRs it triggers finish, so a snapshot taken immediately can show a loading spinner or the previous view. After every click that navigates, opens a dialog or submits a form, call `mcp__playwright__browser_wait_for` before the snapshot:
 - with `text` set to a heading, label or value the plan expects on the next view (preferred), or
@@ -529,41 +509,29 @@ Maintain a counter `nav_attempts = 0`. Each time you try a click path and it doe
 Bound every wait (no more than ~15 s). A wait that times out is evidence, not a crash: take the snapshot anyway and judge the page from it — a still-loading page counts as a **Wrong page** attempt, not a FAIL.
 
 **Candidate click paths to try in order (if the first fails):**
-1. The exact click path from the matched nav-hints entry.
-2. A parent/sibling click path (e.g. if "Handover Progress" fails, go to "Handover Payments" first using its nav-hints entry, then look for tabs/links to Progress).
+1. The exact click path from the matched hint. A `route-map` target with no hint: start from the nearest parent route (references/navigation.md § Route but no hint).
+2. A parent or sibling area's hint, then the tabs or links from there to the target.
 3. Explore the nav: start from the root page (click Home), then click through nav bar items that match the feature area until reaching the target.
 
-If any attempt results in an `/accessdenied` redirect, do NOT try that URL or click path again. The nav bar will likely be broken after `/accessdenied` — navigate to the root URL (`/`) to restore session, then continue with the next attempt.
+If any attempt results in an access-denied redirect, do NOT try that URL or click path again. The nav bar will likely be broken after it — navigate to the root URL (`/`) to restore session, then continue with the next attempt.
 
 ### After 3 failed attempts
 
 If `nav_attempts == 3` and the correct page has not been reached:
 
-- **If `--from-auto`** → record the 3 attempted paths and proceed directly to Step 7 (failure report). Include nav diagnostics in WHAT_FAILED:
+- **If `--from-auto`** → record a followed hint as failed (Step 4a) and the 3 attempted paths, and proceed directly to Step 7 (failure report). Include nav diagnostics in WHAT_FAILED:
   ```
   Navigation failed after 3 attempts. Tried: {path1}, {path2}, {path3}. Target area: {feature area}.
   ```
 - **Otherwise** → stop and ask:
 
-  > "I tried {list the 3 paths attempted} but couldn't find the {feature area} section. Where should I navigate to test this? (e.g. `/handover/456` or click path through the UI)"
+  > "I tried {list the 3 paths attempted} but couldn't find the {feature area} section. Where should I navigate to test this? (e.g. `/orders/456` or click path through the UI)"
 
   Wait for the user's answer. Use the provided path as attempt 4 and proceed.
 
 ### Save new navigation knowledge (Step 4a)
 
-Once the correct page is reached, **if the area was not already in `{TICKETS_ROOT}/nav-hints.md`**, save it now.
-
-Append to `{TICKETS_ROOT}/nav-hints.md` (create the file if it doesn't exist):
-
-```markdown
-## {feature area label}
-- **Path:** {exact URL pattern, e.g. `/handover-payment/{id}`}
-- **How to reach:** {numbered click-by-click steps — no `page.goto()` references}
-- **Learned from:** {TICKET-ID}
-- **Date:** {today's date}
-```
-
-Tell the user: `"Saved navigation hint for '{feature area}' to nav-hints.md for future tickets."`
+Moved to `references/navigation.md` (§ Recording: a new hint, a verified hint or a failed hint, as an erratum in wiki mode or in the file itself in tickets mode), read per the Step 1.7b condition. Once the page is reached, or the budget is spent after following a hint, record it there.
 
 bash ~/.claude/skills/lib/plog.sh VERIFY navigate done "Reached {feature area}"
 

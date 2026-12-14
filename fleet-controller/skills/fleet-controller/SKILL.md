@@ -52,9 +52,9 @@ With fleetd running, `GET http://127.0.0.1:21001/health` gives the live worker s
 Manual kill or restart for a specific ticket. Useful for operator-driven recovery.
 
 ```
-/fleet-controller intervene CRE-47           # kill + attempt restart if eligible
-/fleet-controller intervene CRE-47 --kill     # kill only, no restart
-/fleet-controller intervene CRE-47 --restart  # restart if eligible (implies kill first)
+/fleet-controller intervene ABC-47           # kill + attempt restart if eligible
+/fleet-controller intervene ABC-47 --kill     # kill only, no restart
+/fleet-controller intervene ABC-47 --restart  # restart if eligible (implies kill first)
 ```
 
 ### Dispatch (`dispatch`)

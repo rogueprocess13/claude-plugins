@@ -53,8 +53,11 @@ test_full_scaffold() {
   local ok=1
   [ "$_RC" -eq 0 ] || ok=0
   grep -q "^WIKI_BOOTSTRAP_STATUS=ok$" <<<"$_OUT" || ok=0
-  grep -q "^WIKI_BOOTSTRAP_CREATED=index.md,decisions/index.md,glossary.md$" <<<"$_OUT" || ok=0
+  grep -q "^WIKI_BOOTSTRAP_CREATED=index.md,decisions/index.md,glossary.md,app/navigation.md,app/knowledge.md,.wiki-manifest.json$" <<<"$_OUT" || ok=0
   [ -f "$_wiki/index.md" ] || ok=0
+  [ -f "$_wiki/app/navigation.md" ] || ok=0
+  [ -f "$_wiki/app/knowledge.md" ] || ok=0
+  [ -f "$_wiki/.wiki-manifest.json" ] || ok=0
   [ -f "$_wiki/decisions/index.md" ] || ok=0
   [ -f "$_wiki/glossary.md" ] || ok=0
   _teardown
@@ -239,6 +242,170 @@ PY
   [ "$ok" = "1" ]
 }
 
+# ── app-knowledge-in-wiki: app/ files, index rows, manifest ─────────────────
+
+_sha() { sha256sum "$1" | cut -d' ' -f1; }
+# Every file under the wiki with its hash, for "nothing else changed".
+_tree_sums() { (cd "$_wiki" && find . -type f -print0 | sort -z | xargs -0 sha256sum); }
+
+# ── test: app files scaffolded with headers and linked from index.md ────────
+test_app_files_scaffolded() {
+  _setup
+  _bootstrap
+  local ok=1 f
+  grep -q '^# Navigation Hints$' "$_wiki/app/navigation.md" || ok=0
+  grep -q '^# App Knowledge$' "$_wiki/app/knowledge.md" || ok=0
+  # The header names the entry keys of app-knowledge-upkeep.md (Steps, not
+  # the old How to reach) and says wiki-maintenance owns the file.
+  grep -qF '`Steps`' "$_wiki/app/navigation.md" || ok=0
+  ! grep -qF 'How to reach' "$_wiki/app/navigation.md" || ok=0
+  for f in navigation knowledge; do
+    grep -qF '`wiki-maintenance` owns this file' "$_wiki/app/$f.md" || ok=0
+    ! grep -qi 'never hand-edit' "$_wiki/app/$f.md" || ok=0
+    grep -q '^verified_at: ' "$_wiki/app/$f.md" || ok=0
+    grep -q '^stale_after: ' "$_wiki/app/$f.md" || ok=0
+    # No entry heading: app-knowledge-path.sh reads the scaffold as empty.
+    if grep -E '^#{2,3} ' "$_wiki/app/$f.md" | grep -qv '^## Errata$'; then ok=0; fi
+    grep -qE "^\| app/$f\.md \| " "$_wiki/index.md" || ok=0
+  done
+  # The File Registry placeholder row is gone; the other tables keep theirs.
+  [ "$(awk '/^## File Registry/{on=1;next} /^## /{on=0} on' "$_wiki/index.md" | grep -c 'no entries yet' || true)" = 0 ] || ok=0
+  [ "$(grep -c 'no entries yet' "$_wiki/index.md")" = 2 ] || ok=0
+  # The scaffold is clean for wiki-verify (rows match files, manifest ok).
+  bash "$LIB_DIR/wiki-verify.sh" --wiki-root "$_wiki" >/dev/null 2>&1 || ok=0
+  _teardown
+  [ "$ok" = "1" ]
+}
+
+# ── test: existing app files are left alone, rows not duplicated ────────────
+test_app_files_left_alone() {
+  _setup
+  _bootstrap
+  printf '# Mine\n\n## Orders\n- **Path:** /orders\n' >"$_wiki/app/navigation.md"
+  printf '# Mine too\n' >"$_wiki/app/knowledge.md"
+  local nav_sha know_sha idx_sha
+  nav_sha=$(_sha "$_wiki/app/navigation.md")
+  know_sha=$(_sha "$_wiki/app/knowledge.md")
+  idx_sha=$(_sha "$_wiki/index.md")
+  _bootstrap
+  local ok=1
+  grep -q "^WIKI_BOOTSTRAP_CREATED=$" <<<"$_OUT" || ok=0
+  [ "$(_sha "$_wiki/app/navigation.md")" = "$nav_sha" ] || ok=0
+  [ "$(_sha "$_wiki/app/knowledge.md")" = "$know_sha" ] || ok=0
+  [ "$(_sha "$_wiki/index.md")" = "$idx_sha" ] || ok=0
+  [ "$(grep -c '^| app/navigation.md |' "$_wiki/index.md")" = 1 ] || ok=0
+  _teardown
+  [ "$ok" = "1" ]
+}
+
+# ── test: an existing wiki that lacks app/ gets the files and the rows ──────
+test_app_files_added_to_existing_wiki() {
+  _setup
+  _bootstrap
+  rm -rf "$_wiki/app"
+  grep -v '^| app/' "$_wiki/index.md" | sed 's#^|---|---|$#|---|---|\n| flows/a.md | A flow |#' >"$_ws/idx"
+  mv "$_ws/idx" "$_wiki/index.md"
+  local ok=1
+  _bootstrap
+  grep -q "^WIKI_BOOTSTRAP_CREATED=app/navigation.md,app/knowledge.md$" <<<"$_OUT" || ok=0
+  # Rows go after the last registry row, which stays.
+  [ "$(awk '/^## File Registry/{on=1;next} /^## /{on=0} on && /^\| /' "$_wiki/index.md" | cut -d'|' -f2 | tr -d ' ' | paste -sd, -)" = "File,flows/a.md,app/navigation.md,app/knowledge.md" ] || ok=0
+  _teardown
+  [ "$ok" = "1" ]
+}
+
+# ── test: an index.md without a File Registry is not edited ─────────────────
+test_foreign_index_not_edited() {
+  _setup
+  mkdir -p "$_wiki"
+  printf '# Somebody else\n\nNotes.\n' >"$_wiki/index.md"
+  local idx_sha
+  idx_sha=$(_sha "$_wiki/index.md")
+  _bootstrap
+  local ok=1
+  [ "$(_sha "$_wiki/index.md")" = "$idx_sha" ] || ok=0
+  _teardown
+  [ "$ok" = "1" ]
+}
+
+# ── test: a wiki made before the manifest gets one, nothing else changes ────
+test_manifest_for_wiki_with_headings() {
+  _setup
+  _bootstrap
+  rm -f "$_wiki/.wiki-manifest.json"
+  local before after
+  before=$(_tree_sums)
+  _bootstrap
+  local ok=1
+  grep -q "^WIKI_BOOTSTRAP_CREATED=.wiki-manifest.json$" <<<"$_OUT" || ok=0
+  [ -f "$_wiki/.wiki-manifest.json" ] || ok=0
+  after=$(_tree_sums | grep -v ' ./.wiki-manifest.json$')
+  [ "$before" = "$after" ] || ok=0
+  _teardown
+  [ "$ok" = "1" ]
+}
+
+# ── test: someone else's folder is never marked ─────────────────────────────
+test_manifest_not_for_foreign_folder() {
+  _setup
+  mkdir -p "$_wiki"
+  printf '# Notes\n\n## Things\n\nA list.\n' >"$_wiki/index.md"
+  _bootstrap
+  local ok=1
+  [ ! -e "$_wiki/.wiki-manifest.json" ] || ok=0
+  if grep -q '^WIKI_BOOTSTRAP_CREATED=.*wiki-manifest' <<<"$_OUT"; then ok=0; fi
+  # One heading of the two is not enough.
+  printf '# Notes\n\n## File Registry\n\n| File | Description |\n|---|---|\n' >"$_wiki/index.md"
+  _bootstrap
+  [ ! -e "$_wiki/.wiki-manifest.json" ] || ok=0
+  _teardown
+  [ "$ok" = "1" ]
+}
+
+# ── test: an existing manifest is left alone by a newer plugin version ──────
+test_manifest_existing_left_alone() {
+  _setup
+  _bootstrap
+  printf '{\n  "format": "ticket-auto-wiki",\n  "schema_version": 1,\n  "generator": "ticket-auto-pipeline",\n  "generator_version": "0.0.1"\n}\n' >"$_wiki/.wiki-manifest.json"
+  local m_sha
+  m_sha=$(_sha "$_wiki/.wiki-manifest.json")
+  _bootstrap
+  local ok=1
+  [ "$(_sha "$_wiki/.wiki-manifest.json")" = "$m_sha" ] || ok=0
+  grep -q '^WIKI_BOOTSTRAP_CREATED=$' <<<"$_OUT" || ok=0
+  _teardown
+  [ "$ok" = "1" ]
+}
+
+# ── test: a manifest a person wrote is kept by a later bootstrap ────────────
+test_manifest_person_marks_older_wiki() {
+  _setup
+  mkdir -p "$_wiki"
+  printf '# Old wiki\n' >"$_wiki/index.md"
+  local ok=1 m_sha
+  bash "$LIB_DIR/wiki-manifest.sh" write --wiki-root "$_wiki" | grep -q '^WIKI_MANIFEST_WRITE=written$' || ok=0
+  m_sha=$(_sha "$_wiki/.wiki-manifest.json")
+  _bootstrap
+  [ "$(_sha "$_wiki/.wiki-manifest.json")" = "$m_sha" ] || ok=0
+  if grep -q '^WIKI_BOOTSTRAP_CREATED=.*wiki-manifest' <<<"$_OUT"; then ok=0; fi
+  _teardown
+  [ "$ok" = "1" ]
+}
+
+# ── test: no WIKI_ROOT, no manifest anywhere ────────────────────────────────
+test_manifest_not_written_without_wiki_root() {
+  _setup
+  mkdir -p "$_ws/cwd"
+  set +e
+  _OUT=$(cd "$_ws/cwd" && env -u WIKI_ROOT bash "$BOOTSTRAP" 2>&1)
+  set -e
+  local ok=1
+  [ -z "$(find "$_ws" -name '.wiki-manifest.json')" ] || ok=0
+  grep -q '^WIKI_BOOTSTRAP_STATUS=skipped$' <<<"$_OUT" || ok=0
+  _teardown
+  [ "$ok" = "1" ]
+}
+
 # ── run ──────────────────────────────────────────────────────────────────────
 
 FILTER="${1:-}"
@@ -246,7 +413,12 @@ for t in test_full_scaffold test_index_schema test_glossary_frontmatter \
   test_noop_existing_wiki test_partial_scaffold test_noop_unset_wiki_root \
   test_wiki_root_env_var test_decisions_index_matches_adr_store_shape \
   test_term_drift_clean test_term_drift_violation \
-  test_term_drift_ignores_glossary_itself; do
+  test_term_drift_ignores_glossary_itself test_app_files_scaffolded \
+  test_app_files_left_alone test_app_files_added_to_existing_wiki \
+  test_foreign_index_not_edited test_manifest_for_wiki_with_headings \
+  test_manifest_not_for_foreign_folder test_manifest_existing_left_alone \
+  test_manifest_person_marks_older_wiki \
+  test_manifest_not_written_without_wiki_root; do
   if [ -n "$FILTER" ] && [[ "$t" != *"$FILTER"* ]]; then continue; fi
   _run "$t" "$t"
 done

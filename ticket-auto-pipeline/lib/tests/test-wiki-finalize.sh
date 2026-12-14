@@ -57,6 +57,9 @@ _ws_new() {
   git -C "$WIKI" init -q
   printf '# Index\n' >"$WIKI/index.md"
   printf 'a\n' >"$WIKI/flows/a.md"
+  # A marked wiki (app-knowledge-in-wiki): keeps MANIFEST_MISSING out of the
+  # wiki-verify findings these cases count.
+  bash "$WF_LIB_DIR/wiki-manifest.sh" write --wiki-root "$WIKI" >/dev/null
   git -C "$WIKI" add -A
   git -C "$WIKI" commit -q -m init
 }
@@ -283,6 +286,51 @@ done
 kill -TERM -- "-$_pid" 2>/dev/null || true
 wait "$_pid" 2>/dev/null || true
 [ -z "$(_holder)" ] && _ok "killed run releases the lock" || _ko "killed run left the lock with $(_holder)"
+_ws_rm
+
+echo "=== wiki-finalize: the manifest bootstrap wrote is committed (app-knowledge-in-wiki) ==="
+# A wiki made before the manifest: index.md has the plugin's headings, no
+# manifest in HEAD. Bootstrap runs at the start of the ticket run, before
+# wiki-maintenance takes the lock, so the lock's baseline already lists the
+# manifest as dirty; the scoped commit must still include it.
+_ws_unmarked() {
+  _ws_new
+  git -C "$WIKI" rm -q .wiki-manifest.json
+  printf '# Index\n\n## File Registry\n\n| File | Description |\n|---|---|\n| flows/a.md | A |\n\n## Lookup by Topic\n\n## Lookup by Service\n' >"$WIKI/index.md"
+  git -C "$WIKI" add -A
+  git -C "$WIKI" commit -q -m unmarked
+  boot_out=$(bash "$WF_LIB_DIR/wiki-bootstrap.sh" --wiki-root "$WIKI")
+}
+_ws_unmarked
+grep -q '^WIKI_BOOTSTRAP_CREATED=.*\.wiki-manifest\.json' <<<"$boot_out" &&
+  _ok "fixture: bootstrap wrote the manifest" || _ko "fixture: bootstrap output $boot_out"
+root=$(_case committed)
+_run_new "$root"
+_files=$(git -C "$WIKI" show --name-only --format= HEAD)
+[ "$NEW_HEAD" = "$MSG" ] && grep -qx '.wiki-manifest.json' <<<"$_files" && grep -qx 'flows/a.md' <<<"$_files" &&
+  _ok "manifest committed with this run's edits" || _ko "commit holds: $_files (head $NEW_HEAD)"
+grep -qx 'app/navigation.md' <<<"$_files" && grep -qx 'app/knowledge.md' <<<"$_files" &&
+  _ok "scaffolded app files committed while not in HEAD" || _ko "app files missing from commit: $_files"
+! grep -qx 'index.md' <<<"$_files" &&
+  _ok "other pre-lock files stay out of the scoped commit" || _ko "commit swept in pre-lock files: $_files"
+_ws_rm
+
+_ws_unmarked
+root=$(_case nothing)
+_run_new "$root"
+[ "$NEW_HEAD" = "$MSG" ] && [ "$(git -C "$WIKI" show --name-only --format= HEAD | LC_ALL=C sort | tr '\n' ' ')" = ".wiki-manifest.json app/knowledge.md app/navigation.md " ] &&
+  _ok "bootstrap's new files alone are committed when nothing else changed" || _ko "head=$NEW_HEAD files=$(git -C "$WIKI" show --name-only --format= HEAD)"
+_ws_rm
+
+# Once in HEAD it follows the normal rule: an edit made before the lock was
+# taken is someone else's and stays out.
+_ws_new
+printf '{}\n' >"$WIKI/.wiki-manifest.json"
+root=$(_case committed)
+_run_new "$root"
+_files=$(git -C "$WIKI" show --name-only --format= HEAD)
+! grep -qx '.wiki-manifest.json' <<<"$_files" && [ -n "$(git -C "$WIKI" status --porcelain -- .wiki-manifest.json)" ] &&
+  _ok "tracked manifest edited before the lock is not committed" || _ko "commit holds: $_files"
 _ws_rm
 
 echo "=== wiki-finalize: warn lines name their findings (#909) ==="

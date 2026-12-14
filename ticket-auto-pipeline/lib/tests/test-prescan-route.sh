@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # test-prescan-route.sh — tests for lib/prescan-route.sh
 # Covers INDEX.md keyword routing (mode=index) and repo enumeration (mode=repos).
+# The runner once printed PASS for every name without calling the test, and
+# ran the script without `bash` (it is not executable), so no test ran; `_t`
+# runs each one.
 set -eo pipefail
 
 TEST_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -30,7 +33,7 @@ _route_index() {
   [ -n "$desc" ] && args+=(--ticket-desc "$desc")
   local _tmp="$_ws/route-out.env"
   set +e
-  "$ROUTE" "${args[@]}" >"$_tmp" 2>/dev/null
+  bash "$ROUTE" "${args[@]}" >"$_tmp" 2>/dev/null
   ROUTE_RC=$?
   set -e
   source "$_tmp" 2>/dev/null || true
@@ -164,6 +167,7 @@ EOF
 
 test_index_empty_no_entries() {
   _setup
+  mkdir -p "$_ws/docs"
   cat >"$_ws/docs/INDEX.md" <<'EOF'
 # Empty Index
 
@@ -179,7 +183,6 @@ test_index_empty_no_entries() {
 |---------|------|
 | (no entries yet) | |
 EOF
-  mkdir -p "$_ws/docs"
   _route_index "$_ws/docs/INDEX.md" "test anything" ""
   [ "$ROUTE_RC" = "1" ] && [ "$PRESCAN_ROUTE_COUNT" = "0" ]
   local rc=$?
@@ -190,8 +193,8 @@ EOF
 test_index_combined_text_matches() {
   _setup
   _write_index "$_ws/docs"
-  # Title doesn't match but labels do
-  _route_index "$_ws/docs/INDEX.md" "Fix stuff" "payment,billing"
+  # Title doesn't match but labels do (a topic matches as a whole phrase)
+  _route_index "$_ws/docs/INDEX.md" "Fix stuff" "payment processing,billing"
   [ "$ROUTE_RC" = "0" ] && grep -q "services/payment.md" <<<"$ROUTE_FILES"
   local rc=$?
   _teardown
@@ -225,7 +228,7 @@ test_repos_finds_git_repos() {
   mkdir -p "$_ws/repo2" && cd "$_ws/repo2" && git init -q && echo "x" >f && git add f && git commit -q -m "init" && cd /
   local _tmp="$_ws/route-out.env"
   set +e
-  "$ROUTE" --mode repos --repos-root "$_ws" >"$_tmp" 2>/dev/null
+  bash "$ROUTE" --mode repos --repos-root "$_ws" >"$_tmp" 2>/dev/null
   set -e
   source "$_tmp" 2>/dev/null || true
   [ "$PRESCAN_ROUTE_COUNT" -ge 2 ]
@@ -238,7 +241,7 @@ test_repos_no_repos() {
   _setup
   local _tmp="$_ws/route-out.env"
   set +e
-  "$ROUTE" --mode repos --repos-root "$_ws" >"$_tmp" 2>/dev/null
+  bash "$ROUTE" --mode repos --repos-root "$_ws" >"$_tmp" 2>/dev/null
   set -e
   source "$_tmp" 2>/dev/null || true
   [ "$PRESCAN_ROUTE_COUNT" = "0" ] || [ "$ROUTE_RC" = "1" ]
@@ -250,7 +253,7 @@ test_repos_no_repos() {
 test_repos_missing_root() {
   _setup
   set +e
-  "$ROUTE" --mode repos --repos-root "$_ws/nonexistent" >/dev/null 2>/dev/null
+  bash "$ROUTE" --mode repos --repos-root "$_ws/nonexistent" >/dev/null 2>/dev/null
   local rc=$?
   set -e
   [ "$rc" = "2" ]
@@ -264,7 +267,7 @@ test_repos_missing_root() {
 test_invalid_mode() {
   _setup
   set +e
-  "$ROUTE" --mode invalid 2>/dev/null
+  bash "$ROUTE" --mode invalid 2>/dev/null
   local rc=$?
   set -e
   [ "$rc" = "2" ]
@@ -276,7 +279,7 @@ test_invalid_mode() {
 test_mode_index_requires_index() {
   _setup
   set +e
-  "$ROUTE" --mode index 2>/dev/null
+  bash "$ROUTE" --mode index 2>/dev/null
   local rc=$?
   set -e
   [ "$rc" = "2" ]
@@ -288,7 +291,7 @@ test_mode_index_requires_index() {
 test_mode_repos_requires_root() {
   _setup
   set +e
-  "$ROUTE" --mode repos 2>/dev/null
+  bash "$ROUTE" --mode repos 2>/dev/null
   local rc=$?
   set -e
   [ "$rc" = "2" ]
@@ -297,27 +300,79 @@ test_mode_repos_requires_root() {
   return $rc
 }
 
+# ── Tests: UI route map row (app-knowledge-in-wiki 5.3) ───────────────────────
+
+# The row prescan-docs.sh writes for ui-routes.md, taken from the script so a
+# change there shows here.
+_ui_row() { sed -n 's/^_UI_ROUTES_ROW="\(.*\)"$/\1/p' "$LIB_DIR/prescan-docs.sh"; }
+
+_write_ui_index() {
+  _write_index "$_ws/docs"
+  echo "# UI Routes" >"$_ws/docs/ui-routes.md"
+  awk -v row="$(_ui_row)" '{ print } /^\|-------\|------\|$/ && !d { print row; d = 1 }' \
+    "$_ws/docs/INDEX.md" >"$_ws/docs/INDEX.tmp" && mv "$_ws/docs/INDEX.tmp" "$_ws/docs/INDEX.md"
+}
+
+test_ui_routes_screen_ticket() {
+  _setup
+  _write_ui_index
+  _route_index "$_ws/docs/INDEX.md" "Invoice screen shows the wrong total"
+  [ "$ROUTE_RC" = "0" ] && grep -qx "$_ws/docs/ui-routes.md" <<<"$ROUTE_FILES"
+  local rc=$?
+  _teardown
+  return $rc
+}
+
+test_ui_routes_page_and_route_ticket() {
+  _setup
+  _write_ui_index
+  _route_index "$_ws/docs/INDEX.md" "New admin page" "frontend" "Add a UI route for audits"
+  # Two keywords match; the file is listed once.
+  [ "$ROUTE_RC" = "0" ] && [ "$(grep -cx "$_ws/docs/ui-routes.md" <<<"$ROUTE_FILES")" = "1" ] &&
+    [ "$PRESCAN_ROUTE_COUNT" = "1" ]
+  local rc=$?
+  _teardown
+  return $rc
+}
+
+test_ui_routes_backend_ticket_not_routed() {
+  _setup
+  _write_ui_index
+  _route_index "$_ws/docs/INDEX.md" "Add payment processing to checkout" "backend"
+  [ "$ROUTE_RC" = "0" ] && ! grep -q "ui-routes.md" <<<"$ROUTE_FILES"
+  local rc=$?
+  _teardown
+  return $rc
+}
+
 # ── Runner ─────────────────────────────────────────────────────────────────────
+
+_t() {
+  if "$2"; then _pass "$1"; else _fail "$1"; fi
+}
 
 echo "=== prescan-route.sh tests ==="
 echo ""
 
-_pass "exact match (payment)" test_index_exact_match_one
-_pass "multiple matches (auth + security)" test_index_match_multiple
-_pass "case insensitive match" test_index_case_insensitive
-_pass "no match returns empty" test_index_no_match
-_pass "short topic (< 3 chars) filtered" test_index_short_topic_filtered
-_pass "missing referenced file filtered" test_index_missing_referenced_file_filtered
-_pass "empty INDEX.md (no entries)" test_index_empty_no_entries
-_pass "combined text (title + labels)" test_index_combined_text_matches
-_pass "table separator line skipped" test_index_table_separator_skipped
-_pass "missing INDEX.md file" test_index_missing_file
-_pass "repos: finds git repos" test_repos_finds_git_repos
-_pass "repos: no repos found" test_repos_no_repos
-_pass "repos: missing root" test_repos_missing_root
-_pass "invalid mode" test_invalid_mode
-_pass "index mode requires --index" test_mode_index_requires_index
-_pass "repos mode requires --repos-root" test_mode_repos_requires_root
+_t "exact match (payment)" test_index_exact_match_one
+_t "multiple matches (auth + security)" test_index_match_multiple
+_t "case insensitive match" test_index_case_insensitive
+_t "no match returns empty" test_index_no_match
+_t "short topic (< 3 chars) filtered" test_index_short_topic_filtered
+_t "missing referenced file filtered" test_index_missing_referenced_file_filtered
+_t "empty INDEX.md (no entries)" test_index_empty_no_entries
+_t "combined text (title + labels)" test_index_combined_text_matches
+_t "table separator line skipped" test_index_table_separator_skipped
+_t "missing INDEX.md file" test_index_missing_file
+_t "repos: finds git repos" test_repos_finds_git_repos
+_t "repos: no repos found" test_repos_no_repos
+_t "repos: missing root" test_repos_missing_root
+_t "invalid mode" test_invalid_mode
+_t "index mode requires --index" test_mode_index_requires_index
+_t "repos mode requires --repos-root" test_mode_repos_requires_root
+_t "ui-routes: a screen ticket routes to the map" test_ui_routes_screen_ticket
+_t "ui-routes: page + UI route, listed once" test_ui_routes_page_and_route_ticket
+_t "ui-routes: a backend ticket does not" test_ui_routes_backend_ticket_not_routed
 
 echo ""
 echo "=== $PASS passed, $FAIL failed ==="

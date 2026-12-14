@@ -5,7 +5,7 @@ description: Validates a Linear ticket's requirements for completeness before im
 
 # Ticket Critique
 
-Given a ticket ID (e.g. `CRE-40`), validate that the ticket contains enough information to plan, implement, and verify it. This runs on the ticket text only — no codebase reads.
+Given a ticket ID (e.g. `ABC-40`), validate that the ticket contains enough information to plan, implement, and verify it. This runs on the ticket text only — no codebase reads.
 
 ## Pipeline Preamble
 
@@ -71,7 +71,7 @@ Count distinct acceptance criteria in the description. Detect by:
 Scan the description for test user identification. Detect by:
 - Email address patterns (e.g., `user@example.com`, `name@example.org`)
 - `**User:**` field with a value
-- Role mentions: "as an attorney", "as an admin", "as a [role]", "log in as", "test as", "with user"
+- Role mentions: "as an admin", "as a [role]", "log in as", "test as", "with user"
 - Named test users from the test user catalog (`test-users.json` — project-local, not bundled; absent if not yet configured)
 
 - **No test user email AND no role mention** → `[BLOCKER] No test user or role specified. Cannot determine who should verify this ticket.`
@@ -79,7 +79,7 @@ Scan the description for test user identification. Detect by:
 
 **0c. Navigation target scan:**
 Scan the description for navigation instructions. Detect by:
-- URL path patterns: `/handover/`, `/admin/`, `/user-permission/`, `/organisation/`
+- URL path patterns: `/admin/`, `/orders/{id}`, any `/segment/` path
 - Navigation verbs: "Navigate to", "Go to", "Open"
 - Menu path descriptions: "[Menu] → [Submenu]"
 
@@ -91,7 +91,7 @@ Record all Check 0 findings.
 ### Check 1 — Multi-role credential completeness
 
 Scan the ticket description, acceptance criteria, and comments for role mentions. Look for patterns such as:
-- "as an attorney", "as a debtor", "admin role", "attorney user", "debtor user"
+- "as a [role]", "admin role", "[role] user"
 - "X role", "Y role", "test as X", "log in as X", "with user X"
 - "3 roles", "two users", "each user type", "different accounts"
 
@@ -124,8 +124,8 @@ Record:
 ### Check 3 — Test data / pre-existing state assumptions
 
 Scan AC and description for phrases that assume data already exists:
-- "an existing handover", "a case in state X", "when there is already", "after creating"
-- "the record created in CRE-XX", "use the handover from", "existing attorney"
+- "an existing order", "a case in state X", "when there is already", "after creating"
+- "the record created in ABC-XX", "use the order from", "existing customer"
 
 For each assumption: check if the ticket describes how to set up that state, or references a ticket that provides the data. Bullets under `## Decisions` are records of how a decision was made, not data the ticket assumes exists.
 
@@ -201,7 +201,7 @@ Record:
 
 If the feature has a UI component (most features do), check whether the ticket specifies:
 
-- **Which page/component** is affected (e.g., "the handover list page", "the admin user-permission table")
+- **Which page/component** is affected (e.g., "the order list page", "the admin users table")
 - **What changes** visually (e.g., "add a new column 'Case Count' to the table", "replace the dropdown with radio buttons")
 - **What the new behavior** is (e.g., "clicking the row opens a detail panel", "the button is disabled when no items are selected")
 
@@ -216,9 +216,9 @@ Record:
 **6d. Edge case awareness:**
 
 Check whether the ticket addresses at least one of these edge case categories:
-- **Empty state**: what happens when there's no data? (e.g., "show 'No handovers' message")
+- **Empty state**: what happens when there's no data? (e.g., "show 'No orders' message")
 - **Error state**: what happens when an operation fails? (e.g., "show error toast on API failure")
-- **Permission boundaries**: what happens when a user without the right role tries to access? (e.g., "hide the button for non-attorneys")
+- **Permission boundaries**: what happens when a user without the right role tries to access? (e.g., "hide the button for non-admins")
 - **Loading state**: what does the user see while data loads?
 
 If the ticket mentions NONE of these → WARNING. The implementer will have to guess.
