@@ -80,6 +80,30 @@ Command line (`approve.sh` calls it from slice 3 of the change, only when
     it is at or before the gate or fleetd's position is. `TERMINAL_DECISION=
     recorded`, else `failed` with a `CODE`.
 
+    python3 fleetd/terminal_decision.py directive-change --epic E \\
+        [--reject] [--root LEDGER_DIR | --repos-root DIR]
+
+    Slice 6b-C (plan-6b 3.5): a person confirms (or, with `--reject`,
+    rejects) the change episode of epic E's Branch Directive that holds
+    its children. `bin/fleet-directive-confirm.sh` runs it. In order:
+    the terminal check (any of `AGENT_NAMES`, or no terminal: exit 4,
+    nothing read); the ledger directory (none: exit 1 `CODE=NO_LEDGER`;
+    a link or a file: `LEDGER_ROOT_REFUSED`; faulted:
+    `LEDGER_UNAVAILABLE`); the epic's directive notes read without the
+    lock by fleetd's own rule (`facts.directive_entry_from_records`). No
+    change episode: exit 3, unless fleetd holds a child for the epic (its
+    hold file) and the note that opened the episode is not in the ledger
+    yet: exit 1 `CODE=EPISODE_NOT_RECORDED`. Then what changes is shown
+    (no tracker read), and the person types the first 12 characters of
+    the new record's sha256 (the same token for `--reject`, so a reject is
+    bound to what was shown): exit 6 on another answer. The request and
+    the decision (type `directive-change`, content `directive-v1` of the
+    pending record, `ext`: `episode`, `from`, `to`, `request_by:
+    terminal`) are written under one hold of the lock; a pending record
+    or episode that changed since it was shown records nothing (exit 1
+    `CODE=DIRECTIVE_CHANGED_AGAIN`). Exit 0 `TERMINAL_DECISION=recorded`;
+    fleetd takes it up at its next control-hold pass. Exit 2: usage.
+
 How a person's shell finds the ledger (`state_dir`): `FLEET_CONTROL_STATE_DIR`
 when absolute, else `FLEET_STATE_DIR`, else `FLEETD_WORKSPACE`, else the
 person's `REPOS_ROOT` (fleetd started from the tickets root uses `.`). A
@@ -96,6 +120,7 @@ write the ledger files by hand. The check makes a bypass a deliberate
 act; it guards against accidents.
 """
 import argparse
+import json
 import os
 import re
 import sys
@@ -491,6 +516,262 @@ class _PlanChanged(Exception):
     """The plan's content id differs from `--expect-content-id`."""
 
 
+# ── slice 6b-C: the directive change (plan-6b 3.5) ──────────────────────────
+
+# Exit 3: no change episode to decide.
+NOTHING_PENDING = 3
+DIRECTIVE_ANSWERS = {False: 'confirm', True: 'reject'}
+_SHOWN_HELD = 20
+
+
+class _DirectiveChangedAgain(Exception):
+    """The epic's pending record or episode moved since it was shown."""
+
+
+def _directive_pending(root, epic):
+    """(reader, entry, pending) from the ledger at `root`, read without the
+    lock. `pending` is None when the epic has no change episode."""
+    reader = lg.open_reader(str(root))
+    if reader.fault:
+        return reader, None, None
+    entry = _facts_module().directive_entry_from_records(reader.records,
+                                                         epic)
+    pending = entry.get('pending') if entry is not None else None
+    return reader, entry, pending
+
+
+def _held_children(epic, repos_root):
+    """The tickets fleetd's hold file shows paused as `DIRECTIVE_CHANGED`
+    for `epic` (read only, best effort: [] on any failure)."""
+    try:
+        try:
+            from . import worker_file as _wf
+        except ImportError:  # run as a plain script
+            from fleetd import worker_file as _wf
+        path = control_path('control-hold', repos_root=repos_root)
+        if path is None:
+            return []
+        read = _wf.read_one_shot_path(str(path), limit=8 * 1024 * 1024)
+        if not read.ok:
+            return []
+        data = json.loads(read.data.decode('utf-8', 'replace'))
+        tickets = data.get('tickets') if isinstance(data, dict) else None
+        if not isinstance(tickets, dict):
+            return []
+        ticket_re = _facts_module()._TICKET
+        out = []
+        for tid, row in tickets.items():
+            pause = row.get('pause') if isinstance(row, dict) else None
+            if (isinstance(tid, str) and ticket_re.match(tid)
+                    and isinstance(pause, dict)
+                    and pause.get('code') == 'DIRECTIVE_CHANGED'
+                    and pause.get('ref') == epic):
+                out.append(tid)
+        return sorted(out)
+    except Exception:  # noqa: BLE001 - a display aid only
+        return []
+
+
+def switch_live(path):
+    """True when `control-facts.on` at `path` names a live fleetd (pid and
+    start time as /proc shows them): the Python twin of
+    `control_facts_switch_live` in `lib/control-facts.sh`."""
+    try:
+        try:
+            from . import worker_file as _wf
+        except ImportError:  # run as a plain script
+            from fleetd import worker_file as _wf
+        read = _wf.read_one_shot_path(str(path), limit=256)
+        if not read.ok:
+            return False
+        values = {}
+        for line in read.data.decode('ascii', 'replace').splitlines():
+            name, sep, value = line.partition('=')
+            if sep and name in ('FLEETD_PID', 'FLEETD_START'):
+                values.setdefault(name, value)
+        pid, start = values.get('FLEETD_PID', ''), values.get(
+            'FLEETD_START', '')
+        if not (re.fullmatch(r'[1-9][0-9]{0,9}', pid)
+                and re.fullmatch(r'[0-9]{1,20}', start)):
+            return False
+        with open(f'/proc/{pid}/cmdline', 'rb') as handle:
+            cmd = handle.read().replace(b'\0', b' ').decode('utf-8',
+                                                              'replace')
+        if 'fleetd/__main__.py' not in cmd:
+            return False
+        with open(f'/proc/{pid}/stat', encoding='ascii',
+                  errors='replace') as handle:
+            stat = handle.read()
+        return stat.rsplit(') ', 1)[1].split()[19] == start
+    except Exception:  # noqa: BLE001 - not live
+        return False
+
+
+def _directive_lines(epic, entry, pending, reader, held):
+    """What the person is shown before typing the token: validated words,
+    ids and numbers only (the fields passed fleetd's checks)."""
+    facts = _facts_module()
+    old = entry.get('effective') or facts.absent_directive()
+    new = pending['record']
+    marks = facts.directive_field_marks(old, new)
+    names = {'branch': 'Branch', 'merge_policy': 'Merge Policy',
+             'uat_policy': 'UAT Policy'}
+    episode = pending['episode_seq']
+    when = ''
+    for record in reader.records:
+        if record.get('seq') == episode:
+            when = record.get('ts') or ''
+            break
+    lines = [f'Epic {epic}: its Branch Directive changed and fleetd holds '
+             'its children until a person decides.',
+             f'Change episode {episode}' + (f', seen by fleetd at {when}'
+                                            if when else '') + '.', '']
+    for key in facts.DIRECTIVE_FIELDS:
+        before = old['fields'].get(key, '') or 'none'
+        after = new['fields'].get(key, '') or 'none'
+        mark = '  (loosens)' if marks.get(key) == facts.KIND_LOOSEN else ''
+        lines.append(f'  {names[key]:<13} {before} -> {after}{mark}')
+    for key, label in (('base', 'Base'), ('sync_policy', 'Sync Policy')):
+        before = (old.get('extra') or {}).get(key, '') or 'none'
+        after = (new.get('extra') or {}).get(key, '') or 'none'
+        lines.append(f'  {label:<13} {before} -> {after}  (not compared)')
+    lines.append('')
+    if held:
+        shown = ', '.join(held[:_SHOWN_HELD])
+        more = len(held) - _SHOWN_HELD
+        lines.append(f'Held children ({len(held)}): {shown}'
+                     + (f' and {more} more' if more > 0 else '') + '.')
+    else:
+        lines.append('Held children: none shown in fleetd\'s hold file.')
+    lines.append('fleetd did not read the tracker for this: check the epic '
+                 'in the tracker before you decide.')
+    return lines
+
+
+def _directive_change(args, out):
+    facts = _facts_module()
+    epic = args.epic
+    if not isinstance(epic, str) or not facts._TICKET.match(epic):
+        print('terminal_decision: --epic needs an issue id such as ABC-12',
+              file=sys.stderr)
+        return 2
+    answer = DIRECTIVE_ANSWERS[bool(args.reject)]
+    # 1. A person, first: nothing is read before this (F10).
+    problem = terminal_check()
+    if problem is not None:
+        print(f'terminal_decision: {problem}', file=sys.stderr)
+        return NO_TERMINAL
+    # 2. The ledger directory.
+    if args.root:
+        root = Path(args.root)
+    else:
+        found = ledger_root(repos_root=args.repos_root)
+        root = Path(found) if found is not None else None
+    if root is None or not os.path.lexists(root):
+        out.write('TERMINAL_DECISION=failed\nCODE=NO_LEDGER\n')
+        print('fleet-directive-confirm: no control-facts ledger here; fleetd '
+              'does not run with FLEET_CONTROL_FACTS, so there is nothing to '
+              'confirm.', file=sys.stderr)
+        return 1
+    if root.is_symlink() or not root.is_dir():
+        out.write('TERMINAL_DECISION=failed\nCODE=LEDGER_ROOT_REFUSED\n')
+        return 1
+    # 3. The epic's change episode, by fleetd's own rule.
+    reader, entry, pending = _directive_pending(root, epic)
+    if reader.fault:
+        if reader.fault == lg.NO_LEDGER:
+            out.write('TERMINAL_DECISION=failed\nCODE=NO_LEDGER\n')
+            return 1
+        out.write('TERMINAL_DECISION=failed\nCODE=LEDGER_UNAVAILABLE\n')
+        print('fleet-directive-confirm: the ledger cannot be read; repair '
+              'the ledger, then run this again.', file=sys.stderr)
+        return 1
+    held = _held_children(epic, args.repos_root)
+    if pending is None:
+        if held:
+            out.write('TERMINAL_DECISION=failed\n'
+                      'CODE=EPISODE_NOT_RECORDED\n')
+            print(f'fleet-directive-confirm: fleetd holds children of {epic}'
+                  ' but has not written the change to its ledger yet; try '
+                  'again in a minute.', file=sys.stderr)
+            return 1
+        out.write('TERMINAL_DECISION=none\n')
+        print(f'fleet-directive-confirm: epic {epic} has no Branch Directive '
+              'change waiting for a person; nothing to confirm.',
+              file=sys.stderr)
+        return NOTHING_PENDING
+    episode = pending['episode_seq']
+    if not isinstance(episode, int) or isinstance(episode, bool):
+        out.write('TERMINAL_DECISION=failed\nCODE=EPISODE_NOT_RECORDED\n')
+        return 1
+    record = pending['record']
+    sha = record['sha256']
+    effective = entry.get('effective')
+    from_sha = (effective.get('sha256') if isinstance(effective, dict)
+                else None)
+    # 4. and 5. Show, then the token.
+    lines = _directive_lines(epic, entry, pending, reader, held)
+    lines.append('')
+    lines.append(f'This records: {answer} the change '
+                 f'(episode {episode}).')
+    token = sha[:12]
+    typed = confirm(token, lines)
+    if typed != CONFIRMED:
+        out.write('TERMINAL_DECISION=failed\nCODE=NOT_CONFIRMED\n'
+                  if typed == NOT_CONFIRMED else '')
+        return typed
+    # 6. The request and the decision, bound to the episode shown.
+
+    moved = []
+
+    def fetch(_ticket, _type, _scheme):
+        # Read again just before the lock: the decision is bound to the
+        # episode and record shown, or nothing is recorded.
+        _r, _e, now = _directive_pending(root, epic)
+        if (now is None or now['episode_seq'] != episode
+                or now['record']['sha256'] != sha):
+            moved.append(True)
+            raise _DirectiveChangedAgain()
+        return {'epic': epic, 'directive_sha256': sha}
+
+    def compute():
+        return cid.compute(epic, facts.DIRECTIVE_REQUEST_TYPE,
+                           facts.DIRECTIVE_REQUEST_SCHEME, fetch=fetch,
+                           display=False)
+
+    ledger = lg.Ledger(str(root), log=lambda line: None)
+    ext = {'episode': episode, 'to': sha}
+    if from_sha:
+        ext['from'] = from_sha
+    outcome = decide(
+        ledger, epic, facts.DIRECTIVE_REQUEST_TYPE, compute,
+        facts.DIRECTIVE_REQUEST_QUESTION,
+        list(facts.DIRECTIVE_REQUEST_OPTIONS), answer, ext=ext)
+    if moved:
+        out.write('TERMINAL_DECISION=failed\nCODE=DIRECTIVE_CHANGED_AGAIN\n')
+        print('fleet-directive-confirm: the change moved since it was shown;'
+              ' nothing recorded. Run this again.', file=sys.stderr)
+        return 1
+    if not outcome.ok:
+        out.write(f'TERMINAL_DECISION=failed\nCODE={outcome.code}\n')
+        return 1
+    out.write(f'TERMINAL_DECISION=recorded\nANSWER={answer}\n'
+              f'EPISODE={episode}\n')
+    switch = control_path('facts-switch', repos_root=args.repos_root)
+    if switch is None or not switch_live(switch):
+        print('fleet-directive-confirm: fleetd is not running with control '
+              'facts; nothing is released until it runs.', file=sys.stderr)
+    elif answer == 'confirm':
+        print(f'fleet-directive-confirm: recorded. fleetd releases the '
+              f'children of {epic} at its next control-hold pass.',
+              file=sys.stderr)
+    else:
+        print(f'fleet-directive-confirm: recorded. The children of {epic} '
+              'stay held until the directive is put back in the tracker.',
+              file=sys.stderr)
+    return 0
+
+
 def main(argv=None, out=None):
     out = out or sys.stdout
     parser = argparse.ArgumentParser(prog='terminal_decision.py')
@@ -530,10 +811,18 @@ def main(argv=None, out=None):
     ident.add_argument('--plan',
                        choices=(cid.PLAN_SIMPLE, cid.PLAN_OPENSPEC))
     ident.add_argument('--change-dir')
+    change = sub.add_parser('directive-change')
+    change.add_argument('--epic', required=True)
+    change.add_argument('--reject', action='store_true')
+    change.add_argument('--root')
+    change.add_argument('--repos-root')
     try:
         args = parser.parse_args(argv)
     except SystemExit as exc:
         return 2 if exc.code else 0
+    if args.command == 'directive-change':
+        # Never silent: a person ran it on purpose (plan-6b 3.5).
+        return _directive_change(args, out)
     if args.command == 'plan-id':
         return _plan_id(args, out)
     if args.command == 'questions':

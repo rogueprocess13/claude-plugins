@@ -1,0 +1,480 @@
+"""A person's confirm or reject of a Branch Directive change, and the
+release that follows (control-recorded-facts slice 6b-C; plan-6b 3.5 to
+3.8, section 7).
+
+fleetd's side: `Recorder.directive_decisions`, called by the supervisor's
+control-hold pass before the level-triggered step, finds the person's
+`directive-change` decision for the epic's pending record with
+`find_decision` and counts it only for its own episode (P18). A confirm is
+one `directive-effective` note (`how: confirmed`): the episode ends and the
+level step releases the children. A reject is told once; the hold stays.
+A confirmed change of Branch replaces the active children's `branch`
+record (3.8, F24, F24b, F24c, F24e).
+
+The decisions are made by the real command (`terminal_decision.py
+directive-change`) on a pseudo-terminal, as a person would.
+
+Run:
+    python3 -m pytest fleet-controller/fleetd/tests/test_directive_release.py -v
+"""
+import io
+import os
+import sys
+import unittest
+from contextlib import redirect_stderr
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
+
+from fleetd import control_hold as hm  # noqa: E402
+from fleetd import facts as f  # noqa: E402
+from fleetd import ledger as lg  # noqa: E402
+from fleetd import terminal_decision as td  # noqa: E402
+from fleetd.tests.test_facts import TID as RTID  # noqa: E402
+from fleetd.tests.test_facts_directive import OTHER  # noqa: E402
+from fleetd.tests.test_facts_directive_hold import (  # noqa: E402
+    EPIC, _B1, _got, _manifest)
+from fleetd.tests.test_terminal_decision import Pty  # noqa: E402
+
+
+def person(test, ledger_dir, epic=EPIC, reject=False, token=None,
+           environ=None, state_dir=None):
+    """Run the confirm command as a person at a terminal: the token typed
+    is the pending record's first 12 characters unless `token` is given.
+    Returns (exit code, stdout, stderr)."""
+    if token is None:
+        reader = lg.open_reader(str(ledger_dir))
+        entry = f.directive_entry_from_records(reader.records, epic)
+        pending = entry['pending'] if entry else None
+        token = pending['record']['sha256'][:12] if pending else 'x'
+    pty = Pty(test)
+    pty.type(token + '\n')
+    env = {k: v for k, v in os.environ.items() if k not in td.AGENT_NAMES}
+    for name in ('FLEET_CONTROL_STATE_DIR', 'FLEET_STATE_DIR',
+                 'FLEETD_WORKSPACE', 'REPOS_ROOT'):
+        env.pop(name, None)
+    if state_dir is not None:
+        env['FLEET_STATE_DIR'] = str(state_dir)
+    env.update(environ or {})
+    args = ['directive-change', '--epic', epic, '--root', str(ledger_dir)]
+    if reject:
+        args.append('--reject')
+    out, err = io.StringIO(), io.StringIO()
+    with mock.patch.dict(os.environ, env, clear=True), \
+            mock.patch.object(td, '_open_tty', pty.opener), \
+            redirect_stderr(err):
+        code = td.main(args, out)
+    return code, out.getvalue(), err.getvalue()
+
+
+class _Release(_B1):
+    """One child held for epic E-1's loosening (Merge Policy `manual` to
+    `on-all-children-done`), episode recorded."""
+
+    LOOSE = 'on-all-children-done'
+
+    def setUp(self):
+        super().setUp()
+        _manifest(self.env, merge='manual')
+        self.answer(RTID, _got(), _got(merge=self.LOOSE))
+        self.dispatch()
+        self.reap()
+        self.step()
+        self.assertTrue(self.held())
+        self.notices()
+
+    def person(self, **kw):
+        return person(self, self.env.ledger_dir, **kw)
+
+    def decisions(self):
+        return [r for r in self.env.records() if r['kind'] == 'decision']
+
+    def confirmed_notes(self):
+        return [n for n in self.env.notes_of(f.TOPIC_DIRECTIVE_EFFECTIVE)
+                if n['how'] == f.HOW_CONFIRMED]
+
+    def restart(self):
+        self.rec.stop()
+        rec = self.env.recorder()
+        self.sup._facts = self.rec = rec
+        return rec
+
+
+class Release(_Release):
+
+    def test_confirm_releases_every_child_and_resumes(self):
+        self.answer(OTHER, _got(merge=self.LOOSE))
+        self.dispatch(OTHER)
+        self.step()
+        self.assertTrue(self.held(OTHER))
+        episode, sha = self.rec.directive_pending_of(EPIC)
+        code, out, _ = self.person()
+        self.assertEqual(code, 0, out)
+        self.assertIn('TERMINAL_DECISION=recorded', out)
+        self.assertTrue(self.held() and self.held(OTHER))   # not yet
+        self.step()
+        self.assertIsNone(self.rec.directive_pending_of(EPIC))
+        self.assertFalse(self.sup._control_holds.is_held(RTID))
+        self.assertFalse(self.sup._control_holds.is_held(OTHER))
+        (note,) = self.confirmed_notes()
+        (decision,) = self.decisions()
+        self.assertEqual((note['episode'], note['decision_seq'],
+                          note['sha256']), (episode, decision['seq'], sha))
+        self.assertEqual(decision['ext']['episode'], episode)
+        self.assertEqual(decision['ext']['to'], sha)
+        self.assertEqual(decision['ext']['request_by'], 'terminal')
+        got = self.env.facts_file()
+        self.assertEqual(got['CONTROL_DIRECTIVE_CONFIRMED'], '1')
+        self.assertEqual(got['CONTROL_MERGE_POLICY'], self.LOOSE)
+        self.assertTrue(any('a person confirmed' in t
+                            for _tid, t in self.notices()))
+        health = self.rec.directive_health()
+        self.assertEqual((health['confirmed'], health['rejected']), (1, 0))
+        # The next pass looks at nothing more and holds nothing again.
+        self.step()
+        self.assertFalse(self.sup._control_holds.is_held(RTID))
+        self.assertEqual(len(self.confirmed_notes()), 1)
+
+    def test_reject_keeps_the_hold_and_sends_one_notice(self):
+        code, out, _ = self.person(reject=True)
+        self.assertEqual(code, 0, out)
+        self.assertIn('ANSWER=reject', out)
+        for _ in range(3):
+            self.step()
+        self.assertTrue(self.held())
+        self.assertIsNotNone(self.rec.directive_pending_of(EPIC))
+        told = [t for _tid, t in self.notices() if 'rejected' in t]
+        self.assertEqual(len(told), 1)
+        self.assertEqual(self.rec.directive_health()['rejected'], 1)
+        self.assertEqual(self.confirmed_notes(), [])
+
+    def test_confirm_after_reject_releases(self):
+        self.person(reject=True)
+        self.step()
+        self.assertTrue(self.held())
+        code, out, _ = self.person()
+        self.assertEqual(code, 0, out)
+        self.step()
+        self.assertFalse(self.sup._control_holds.is_held(RTID))
+
+    def test_a_later_reject_does_not_undo_a_confirm_that_took_effect(self):
+        self.person()
+        self.step()
+        self.assertFalse(self.sup._control_holds.is_held(RTID))
+        # Nothing pending now: the command finds nothing to reject.
+        code, out, _ = self.person(reject=True, token='x')
+        self.assertEqual(code, td.NOTHING_PENDING, out)
+        rec = self.restart()
+        rec.drain_once()
+        entry = rec.directive_of(EPIC)
+        self.assertTrue(entry['confirmed'])
+        self.assertIsNone(entry['pending'])
+
+    def test_a_past_confirm_of_the_same_fields_does_not_release(self):
+        # P18. Episode 1 loosens to X and is confirmed; the tracker then
+        # tightens back and loosens to X again: episode 2 has the same
+        # content id, and the old confirm (ext.episode 1) does not count.
+        self.person()
+        self.step()
+        self.assertFalse(self.sup._control_holds.is_held(RTID))
+        self.answer(RTID, _got(merge='manual'))
+        self.reap(gen=3)
+        self.answer(RTID, _got(merge=self.LOOSE))
+        self.reap(gen=4)
+        self.step()
+        self.assertTrue(self.held())
+        for _ in range(2):
+            self.step()
+        self.assertTrue(self.held())
+        self.assertEqual(len(self.confirmed_notes()), 1)
+        code, out, _ = self.person()
+        self.assertEqual(code, 0, out)
+        self.step()
+        self.assertFalse(self.sup._control_holds.is_held(RTID))
+        self.assertEqual(len(self.confirmed_notes()), 2)
+
+    def test_a_confirm_shown_an_older_episode_of_the_same_fields(self):
+        # The person was shown episode 1 (X); meanwhile the tracker went
+        # back and to X again (episode 2, same content id). Their decision
+        # lands after episode 2's note but names episode 1: not counted.
+        old, sha = self.rec.directive_pending_of(EPIC)
+        self.answer(RTID, _got(merge='manual'))
+        self.reap(gen=3)
+        self.answer(RTID, _got(merge=self.LOOSE))
+        self.reap(gen=4)
+        self.step()
+        new, same = self.rec.directive_pending_of(EPIC)
+        self.assertEqual(same, sha)
+        self.assertGreater(new, old)
+        from fleetd import content_id as cid
+        pty = Pty(self)
+        ledger = lg.Ledger(str(self.env.ledger_dir), log=lambda line: None)
+        outcome = td.decide(
+            ledger, EPIC, f.DIRECTIVE_REQUEST_TYPE,
+            lambda: cid.compute(EPIC, f.DIRECTIVE_REQUEST_TYPE,
+                                f.DIRECTIVE_REQUEST_SCHEME,
+                                fetch=lambda *_: {'epic': EPIC,
+                                                  'directive_sha256': sha},
+                                display=False),
+            f.DIRECTIVE_REQUEST_QUESTION, ['confirm', 'reject'], 'confirm',
+            environ={}, opener=pty.opener, ext={'episode': old, 'to': sha})
+        self.assertTrue(outcome.ok, outcome.code)
+        self.assertGreater(outcome.record['seq'], new)
+        self.step()
+        self.step()
+        self.assertTrue(self.held())
+        self.assertEqual(self.confirmed_notes(), [])
+
+    def test_a_confirm_of_an_older_episode_releases_nothing(self):
+        # The person confirms X; before fleetd's pass the tracker moves to
+        # another looser record Z (a new episode): nothing is released.
+        code, out, _ = self.person()
+        self.assertEqual(code, 0, out)
+        self.answer(RTID, _got(merge=self.LOOSE, branch='epic/other'))
+        self.reap(gen=3)
+        self.step()
+        self.step()
+        self.assertTrue(self.held())
+        self.assertEqual(self.confirmed_notes(), [])
+
+    def test_a_held_child_stays_held_after_a_restart(self):
+        self.restart().drain_once()
+        self.step()
+        self.assertTrue(self.held())
+
+    def test_a_confirm_made_while_fleetd_was_down_releases(self):
+        self.rec.stop()
+        code, out, _ = self.person()
+        self.assertEqual(code, 0, out)
+        rec = self.env.recorder()
+        self.sup._facts = self.rec = rec
+        rec.drain_once()
+        self.step()
+        self.step()
+        self.assertIsNone(rec.directive_pending_of(EPIC))
+        self.assertFalse(self.sup._control_holds.is_held(RTID))
+        self.assertEqual(len(self.confirmed_notes()), 1)
+
+    def test_a_faulted_ledger_holds_and_releases_nothing(self):
+        self.person()
+        self.rec.ledger.fault = 'TEST'
+        self.rec.state = 'fault'
+        self.step()
+        self.assertTrue(self.held())
+        self.assertIsNotNone(self.rec.directive_pending_of(EPIC))
+        self.rec.ledger.fault = None
+        self.rec.state = 'ok'
+        self.step()
+        self.assertFalse(self.sup._control_holds.is_held(RTID))
+
+    def test_a_confirm_releases_an_epic_no_ticket_names_any_more(self):
+        # The 6b-B1 known limit: the only child names another parent in the
+        # tracker, so the epic is never fetched well again; a person's
+        # confirm still ends the hold.
+        self.env.tracker.answers[RTID] = _got(epic='E-9')
+        self.interval = self.rec._directive_secs + 1
+        self.env.clock.now += self.interval
+        self.step()
+        self.step()
+        self.rec._directive_good.pop(EPIC, None)
+        self.person()
+        self.step()
+        self.assertFalse(self.sup._control_holds.is_held(RTID))
+
+    def test_no_new_reader_while_the_head_moved_only_by_fleetd(self):
+        self.step()
+        with mock.patch.object(lg, 'open_reader',
+                               wraps=lg.open_reader) as opened:
+            for _ in range(3):
+                self.step()
+            self.assertEqual(opened.call_count, 0)
+            self.person(reject=True)    # a record fleetd did not append
+            opened.reset_mock()
+            self.step()
+            self.assertEqual(opened.call_count, 1)
+            self.step()
+            self.assertEqual(opened.call_count, 1)
+
+    def test_flag_off_recorder_shape_skips_the_look(self):
+        # A recorder with no `directive_decisions` (an older one): the step
+        # runs as in 6b-B1.
+        rec = self.rec
+
+        class Old:
+            def __getattr__(self, name):
+                if name == 'directive_decisions':
+                    raise AttributeError(name)
+                return getattr(rec, name)
+        self.sup._facts = Old()
+        self.step()
+        self.assertTrue(self.held())
+
+
+class Branch(_Release):
+    """Plan-6b 3.8: a confirmed change of Branch replaces the children's
+    `branch` record (D3 revision 10, F24b)."""
+
+    LOOSE = 'manual'
+    OLD = {'ticket': 'feature/wil-7', 'base': 'epic/e-1',
+           'integration': 'epic/e-1'}
+    NEW = {'ticket': 'feature/wil-7', 'base': 'epic/e-2',
+           'integration': 'epic/e-2'}
+    PR = ('o/r', 5)
+
+    def setUp(self):
+        super(_Release, self).setUp()
+        _manifest(self.env, merge='manual')
+        self.answer(RTID, _got(), _got(branch='epic/e-2'))
+        self.dispatch()
+        with self.rec._lock:
+            facts = self.rec.index.ticket(RTID)
+            facts.branch = dict(self.OLD)
+            # A worker line said the ticket now merges into the new branch
+            # (kept, F24); its pull request read PR_BRANCH_CHANGED.
+            f.keep_branch_changed(facts, dict(self.NEW))
+            facts.pr_settled[self.PR] = f.PR_BRANCH_CHANGED
+            facts.pr_settled[('o/r', 6)] = f.PR_UNKNOWN
+            facts.pr_settled[('o/r', 7)] = f.PR_NOT_OPEN
+        self.reap()
+        self.step()
+        self.assertTrue(self.held())
+        self.notices()
+
+    def read(self, head, base):
+        return lambda repo, number, timeout: {
+            'head': head, 'base': base, 'cross': False, 'state': 'OPEN'}
+
+    def facts(self, rec=None):
+        rec = rec or self.rec
+        with rec._lock:
+            return rec.index.ticket(RTID)
+
+    def verify(self, facts, head='feature/wil-7', base='epic/e-2'):
+        return f.verify_pr(*self.PR, facts.branch, facts.branch_changed,
+                           read=self.read(head, base)).code
+
+    def test_f24_a_branch_changed_pair_stays_until_confirmed(self):
+        facts = self.facts()
+        self.assertEqual(facts.branch, self.OLD)
+        self.assertEqual(self.verify(facts), f.PR_BRANCH_CHANGED)
+        self.step()
+        self.assertEqual(self.facts().branch, self.OLD)
+        self.assertEqual(self.facts().pr_settled[self.PR],
+                         f.PR_BRANCH_CHANGED)
+
+    def test_f24b_confirm_replaces_the_record_and_the_pair_verifies(self):
+        self.person()
+        self.step()
+        facts = self.facts()
+        self.assertEqual(facts.branch, self.NEW)
+        self.assertIn(self.OLD, facts.branch_changed)
+        self.assertNotIn(self.PR, facts.pr_settled)
+        self.assertNotIn(('o/r', 6), facts.pr_settled)
+        self.assertEqual(facts.pr_settled[('o/r', 7)], f.PR_NOT_OPEN)
+        self.assertEqual(self.verify(facts), f.PR_VERIFIED)
+        # A pull request on the old base is a changed pair now.
+        self.assertEqual(self.verify(facts, base='epic/e-1'),
+                         f.PR_BRANCH_CHANGED)
+        (note,) = [n for n in self.env.notes_of(f.TOPIC)
+                   if n['fact'] == f.FACT_BRANCH
+                   and n['source'] == f.SOURCE_CONFIRMED]
+        self.assertEqual(note['value'], self.NEW)
+        self.assertEqual(note['from'], self.OLD)
+        self.assertTrue(f.fact_ext_ok(note))
+        self.assertEqual(self.rec.directive_health()['branch_replaced'], 1)
+        # The rebuild follows the same rule (the first record of this test
+        # was set in memory only, so the rebuild has the confirmed one).
+        rec = self.restart()
+        rec.drain_once()
+        self.assertEqual(self.facts(rec).branch, self.NEW)
+
+    def test_f24c_a_baseline_changed_record_stays_after_a_replacement(self):
+        base = {'ticket': 'feature/x', 'base': 'develop',
+                'integration': ''}
+        with self.rec._lock:
+            facts = self.rec.index.ticket(RTID)
+            facts.branch_changed.insert(0, dict(base))
+            for n in range(f.BRANCH_CHANGED_LIMIT - 2):
+                f.keep_branch_changed(facts, {'ticket': f'feature/f{n}',
+                                              'base': 'develop',
+                                              'integration': ''})
+            self.assertEqual(len(facts.branch_changed),
+                             f.BRANCH_CHANGED_LIMIT)
+        self.person()
+        self.step()
+        facts = self.facts()
+        self.assertEqual(facts.branch, self.NEW)
+        self.assertIn(base, facts.branch_changed)
+        # F24e: the cap of 8 holds; the old record is counted, not kept.
+        self.assertEqual(len(facts.branch_changed), f.BRANCH_CHANGED_LIMIT)
+        self.assertNotIn(self.OLD, facts.branch_changed)
+        self.assertGreaterEqual(facts.branch_changed_over, 1)
+
+    def test_a_confirm_that_keeps_the_branch_replaces_nothing(self):
+        # A Merge Policy change alone (no Branch change): no record.
+        with self.rec._lock:
+            self.rec.index.ticket(RTID).branch = dict(self.OLD)
+        self.answer(RTID, _got(branch='epic/e-1',
+                               merge='on-all-children-done'))
+        self.reap(gen=3)
+        self.step()
+        self.person()
+        self.step()
+        self.assertFalse(self.sup._control_holds.is_held(RTID))
+        self.assertEqual(self.facts().branch, self.OLD)
+        self.assertEqual([n for n in self.env.notes_of(f.TOPIC)
+                          if n['source'] == f.SOURCE_CONFIRMED], [])
+
+    def test_a_removed_directive_replaces_nothing(self):
+        self.answer(RTID, _got(state='absent'))
+        self.reap(gen=3)
+        self.step()
+        self.person()
+        self.step()
+        self.assertFalse(self.sup._control_holds.is_held(RTID))
+        self.assertEqual(self.facts().branch, self.OLD)
+
+
+class FactNote(unittest.TestCase):
+    """The `confirmed` source is for `branch` notes only."""
+
+    def ext(self, **kw):
+        ext = {'ticket': RTID, 'fact': f.FACT_BRANCH,
+               'value': dict(Branch.NEW), 'from': dict(Branch.OLD),
+               'source': f.SOURCE_CONFIRMED, 'generation': None,
+               'position': None, 'epoch': 0, 'intent': 'a' * 32}
+        ext.update(kw)
+        return ext
+
+    def test_confirmed_is_for_branch_only(self):
+        self.assertTrue(f.fact_ext_ok(self.ext()))
+        self.assertTrue(f.fact_ext_ok(self.ext(decision_seq=9)))
+        self.assertFalse(f.fact_ext_ok(self.ext(decision_seq='9')))
+        self.assertFalse(f.fact_ext_ok(self.ext(
+            fact=f.FACT_MODE, value='auto', **{'from': None})))
+        bad = self.ext()
+        bad['source'] = 'boundary'
+        bad['decision_seq'] = 9
+        self.assertFalse(f.fact_ext_ok(bad))
+
+    def test_an_index_replays_it(self):
+        index = f.FactsIndex()
+        first = self.ext(source='first-sight', value=dict(Branch.OLD),
+                         **{'from': None})
+        index.add({'kind': 'note', 'topic': f.TOPIC, 'ext': first, 'seq': 1})
+        facts = index.ticket(RTID)
+        facts.pr_settled[('o/r', 1)] = f.PR_UNKNOWN
+        index.add({'kind': 'note', 'topic': f.TOPIC, 'ext': self.ext(),
+                   'seq': 2})
+        self.assertEqual(facts.branch, Branch.NEW)
+        self.assertEqual(facts.branch_changed, [Branch.OLD])
+        self.assertEqual(facts.pr_settled, {})
+        # A plain later record still does not replace the first.
+        index.add({'kind': 'note', 'topic': f.TOPIC, 'ext': self.ext(
+            source='boundary', value=dict(Branch.OLD)), 'seq': 3})
+        self.assertEqual(facts.branch, Branch.NEW)
+
+
+if __name__ == '__main__':
+    unittest.main()

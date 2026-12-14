@@ -5792,6 +5792,13 @@ class Supervisor:
         view_of = getattr(self._facts, 'directive_hold_view', None)
         if view_of is None or hm is None:
             return
+        # Slice 6b-C: a person's confirm of an epic's change episode ends
+        # the episode first (one `directive-effective` note), so this
+        # pass's view releases its children; a reject is told once and
+        # holds on.
+        decisions = getattr(self._facts, 'directive_decisions', None)
+        if decisions is not None:
+            decisions()
         queued = {e['tid'] for e in _read_queue_entries(self._state_dir)}
         with self._state_lock:
             waiting = set(self._control_hold_redrive)

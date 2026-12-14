@@ -192,7 +192,13 @@ FACTS = (FACT_MODE, FACT_CLASS, FACT_QUESTIONS, FACT_OUTCOME, FACT_PRS,
 # read matched to the `branch` fact. Only a `pull-requests` note may carry
 # it; every other source rebuilds a pull request as *seen*.
 SOURCE_VERIFIED = 'verified'
-SOURCES = ('first-sight', 'boundary', 'baseline', SOURCE_VERIFIED)
+# `confirmed` (slice 6b-C, plan-6b 3.8): a `branch` record fleetd replaced
+# after a person confirmed an epic's Branch Directive change whose Branch
+# changed. Only a `branch` note may carry it (with an optional
+# `decision_seq`).
+SOURCE_CONFIRMED = 'confirmed'
+SOURCES = ('first-sight', 'boundary', 'baseline', SOURCE_VERIFIED,
+           SOURCE_CONFIRMED)
 
 MODES = ('auto', 'semi-auto', 'manual')
 CLASSES = ('simple', 'complex')
@@ -1406,6 +1412,49 @@ def directive_apply(entries, topic, ext, seq=None, limit=None, tombs=None):
     return 'applied'
 
 
+def directive_entry_from_records(records, epic):
+    """One epic's directive entry rebuilt from ledger records by the rule
+    `FactsIndex` uses (`directive_apply`), or None when no note names the
+    epic. Slice 6b-C: what the confirm command reads (plan-6b 3.5 step 3).
+    Only notes of `epic` that pass their ext check are applied, in seq
+    order. Also returns nothing for a bad epic id."""
+    if not isinstance(epic, str) or not _TICKET.match(epic):
+        return None
+    entries = {}
+    for record in records:
+        if not isinstance(record, dict) or record.get('kind') != 'note':
+            continue
+        topic = record.get('topic')
+        ext = record.get('ext')
+        if (topic not in DIRECTIVE_TOPICS or not isinstance(ext, dict)
+                or ext.get('epic') != epic):
+            continue
+        check = (directive_ext_ok if topic == TOPIC_DIRECTIVE
+                 else NOTE_CHECKS.get(topic))
+        if check is None or not check(ext):
+            continue
+        directive_apply(entries, topic, ext, record.get('seq'))
+    entry = entries.get(epic)
+    return _directive_fill(entry) if entry is not None else None
+
+
+def directive_field_marks(old, new):
+    """{field: kind} of each hashed field of `new` against `old` with
+    only that field changed (`directive_change_kind`): what the confirm
+    command marks as `loosens` (plan-6b 3.5 step 4)."""
+    marks = {}
+    old_view, new_view = _directive_view(old), _directive_view(new)
+    if old_view is None or new_view is None:
+        return {name: KIND_LOOSEN for name in DIRECTIVE_FIELDS}
+    for name in DIRECTIVE_FIELDS:
+        mixed = {'present': old['present'], 'fields': dict(old['fields'])}
+        mixed['fields'][name] = new['fields'].get(name, '')
+        if name == 'branch':
+            mixed['present'] = new['present']
+        marks[name] = directive_change_kind(old, mixed)
+    return marks
+
+
 # ── Whose approval a ticket needs ───────────────────────────────────────────
 
 def open_human_for_need(complexity, autonomy, count):
@@ -1767,6 +1816,9 @@ def fact_ext_ok(ext):
     # verified, the state read.
     optional = ({'bracket', 'pr_state'} if ext.get('fact') == FACT_PRS
                 else set())
+    # Slice 6b-C: a confirmed branch record may name the person's decision.
+    if ext.get('source') == SOURCE_CONFIRMED:
+        optional = {'decision_seq'}
     # Keys that start with `_` are the ledger writer's own (`_clock_back`).
     if not need <= set(ext) or any(not key.startswith('_')
                                    for key in set(ext) - need - optional):
@@ -1780,6 +1832,10 @@ def fact_ext_ok(ext):
     if ext['fact'] not in FACTS or ext['source'] not in SOURCES:
         return False
     if ext['source'] == SOURCE_VERIFIED and ext['fact'] != FACT_PRS:
+        return False
+    if ext['source'] == SOURCE_CONFIRMED and (
+            ext['fact'] != FACT_BRANCH
+            or ('decision_seq' in ext and not _int_ok(ext['decision_seq']))):
         return False
     # A ticket's directive link is written once per epoch, at its first
     # sight (review 6A-1: a fetch that names another epic records nothing).
@@ -2330,6 +2386,29 @@ class TicketFacts:
                    if entry['state'] == OPEN)
 
 
+def branch_confirmed(facts, record):
+    """Slice 6b-C (plan-6b 3.8, design D3 revision 10, F24b): a person
+    confirmed an epic's Branch Directive change whose Branch changed, so
+    the epoch's `branch` record is replaced by `record`. The old record
+    joins the kept changed records (`keep_branch_changed`, cap
+    BRANCH_CHANGED_LIMIT, F24e), so a pull request on the old base reads
+    `PR_BRANCH_CHANGED`; a record kept there before stays (F24c). The
+    pairs settled as `PR_BRANCH_CHANGED` or `PR_UNKNOWN` are dropped from
+    `pr_settled`, so they are read again against the new record (within
+    slice 4a's read budgets). True when the record changed."""
+    record = dict(record)
+    old = facts.branch
+    if old == record:
+        return False
+    facts.branch = record
+    if old is not None:
+        keep_branch_changed(facts, old)
+    for pair in [p for p, code in facts.pr_settled.items()
+                 if code in (PR_BRANCH_CHANGED, PR_UNKNOWN)]:
+        del facts.pr_settled[pair]
+    return True
+
+
 def keep_branch_changed(facts, record):
     """Keep one later branch record in `facts` (revision 11): False when it
     is the `branch` fact or already kept, or when the epoch's
@@ -2644,8 +2723,11 @@ class FactsIndex:
                 facts.prs_verified.append(pair)
         elif fact == FACT_BRANCH:
             # The epoch's first branch record stands; a later one is a
-            # `branch-changed` note, never a second fact.
-            if facts.branch is None:
+            # `branch-changed` note, never a second fact. Slice 6b-C: a
+            # `confirmed` record replaces it (`branch_confirmed`).
+            if ext['source'] == SOURCE_CONFIRMED:
+                branch_confirmed(facts, value)
+            elif facts.branch is None:
                 facts.branch = dict(value)
 
     def apply_question_release(self, ext):
@@ -3132,6 +3214,14 @@ class Recorder:
         self._directive_view_epics = set()
         self._directive_wait_since = {}
         self._directive_malformed_times = {}
+        # Slice 6b-C: the person's confirm or reject of a change episode
+        # (`directive_decisions`). The ledger head and the pending episodes
+        # the last complete look was for (no second look while neither
+        # moved but for this process's own appends); the seqs this process
+        # appended since; the rejects already told (epic, episode, seq).
+        self._dc_looked = None
+        self._dc_own = set()
+        self._dc_rejects_told = set()
         # Slice 4c: whether the last release step read the ledger to its
         # head (design D3a "Order": the class comparison waits for a pass
         # whose read was good).
@@ -6569,11 +6659,263 @@ class Recorder:
                     # the dispatch waits that ran out (B1-S3).
                     'refetches': self.counts['directive_refetches'],
                     'wait_bounded': self.counts['directive_wait_bounded'],
+                    # Slice 6b-C: a person's confirms and rejects fleetd
+                    # took up, and the branch records a confirm replaced.
+                    'confirmed': self.counts['directive_confirmed'],
+                    'rejected': self.counts['directive_rejected'],
+                    'branch_replaced':
+                        self.counts['directive_branch_replaced'],
                 }
         except Exception as exc:  # noqa: BLE001 - a health row only
             self._log(f'directive health failed ({type(exc).__name__}: '
                       f'{exc})')
             return None
+
+    # ── slice 6b-C: a person's confirm or reject of a change episode ──
+
+    def _dc_wanted_locked(self):
+        """(epic, episode, to_sha) of every epic whose change episode has a
+        recorded seq (lock held). An `unrecorded` episode is never looked
+        up: nothing can be bound to it (plan-6b 3.5, EPISODE_NOT_RECORDED)."""
+        wanted = []
+        for epic, entry in self.index.directives.items():
+            pending = entry.get('pending') if isinstance(entry, dict) else None
+            if pending is None or not _TICKET.match(epic or ''):
+                continue
+            episode = pending.get('episode_seq')
+            if _int_ok(episode):
+                wanted.append((epic, episode, pending['record']['sha256']))
+        return tuple(sorted(wanted))
+
+    def _dc_head_moved(self, head, wanted):
+        """Whether a new look is needed: the pending episodes changed, or
+        the ledger head moved past records this process did not append."""
+        looked = self._dc_looked
+        if looked is None or looked[1] != wanted:
+            return True
+        known = looked[0]
+        with self._release_lock:
+            while known < head and known + 1 in self._dc_own:
+                known += 1
+            self._dc_own = {q for q in self._dc_own if q > known}
+        if known >= head:
+            self._dc_looked = (known, wanted)
+            return False
+        return True
+
+    @staticmethod
+    def _dc_counts(record, episode):
+        """A decision counts for its episode only (plan-6b 3.7, P18): a
+        person's terminal decision whose seq is above the episode's and
+        whose `ext.episode` is the episode."""
+        ext = record.get('ext') if isinstance(record.get('ext'), dict) else {}
+        seq = record.get('seq')
+        return (record.get('kind') == 'decision'
+                and record.get('channel') == dc.TERMINAL_CHANNEL
+                and _int_ok(seq) and seq > episode
+                and ext.get('episode') == episode
+                and not isinstance(ext.get('episode'), bool))
+
+    def directive_decisions(self):
+        """Take up a person's confirm or reject of each epic's change
+        episode (slice 6b-C, plan-6b 3.5 to 3.8). Called by the
+        supervisor's control-hold pass before the level-triggered step, only
+        while an epic has a recorded change episode and the ledger is read
+        and usable; one ledger reader per pass, opened only when the head
+        moved past this process's own appends or the episodes changed.
+
+        For each epic: `find_decision` of the `directive-change` type and
+        `directive-v1` content of the pending record (epic, sha), answer
+        `confirm`; it counts only when its seq is above the episode's and
+        its `ext.episode` is the episode (a past confirm of the same fields
+        in an earlier episode does not count, P18). Then one
+        `directive-effective` note (`how: confirmed`, `episode`,
+        `decision_seq`, `previous`): the epic's pending episode ends and the
+        level step releases its children. fleetd never derives the
+        effective record from decisions again (a later reject would undo a
+        confirm that took effect, `find_decision` rule 2). A confirmed
+        change whose new directive is present and whose Branch changed
+        replaces the `branch` record of each active child (3.8).
+
+        A reject of the episode, first seen in this process: one notice;
+        the hold stays (the put-back in the tracker is the person's fix).
+
+        Returns {'confirmed': [epic], 'rejected': [epic]}, or None when
+        nothing was looked at. Never raises."""
+        try:
+            if not self._loaded_once or self.state != 'ok' or (
+                    self.ledger is None):
+                return None
+            with self._lock:
+                wanted = self._dc_wanted_locked()
+            if not wanted:
+                self._dc_looked = None
+                with self._release_lock:
+                    self._dc_own.clear()
+                return None
+            head = self._head_seq()
+            if head is None or not self._dc_head_moved(head, wanted):
+                return None
+            reader = lg.open_reader(self.root)
+            if reader.fault:
+                return None
+            got = {'confirmed': [], 'rejected': []}
+            complete = True
+            for epic, episode, sha in wanted:
+                done = self._dc_one(reader, epic, episode, sha, got)
+                complete = complete and done
+            if complete:
+                read_head = reader.head.get('seq') if isinstance(
+                    reader.head, dict) else None
+                if _int_ok(read_head):
+                    with self._lock:
+                        after = self._dc_wanted_locked()
+                    self._dc_looked = (read_head, after if got['confirmed']
+                                       else wanted)
+                    with self._release_lock:
+                        self._dc_own = {q for q in self._dc_own
+                                        if q > read_head}
+            return got
+        except Exception as exc:  # noqa: BLE001 - one pass, never a crash
+            self._log(f'directive decision read failed ({type(exc).__name__}'
+                      f': {exc})')
+            return None
+
+    def _dc_one(self, reader, epic, episode, sha, got):
+        """One epic's look (`directive_decisions`). False when the ledger
+        answered with something else than a decision or none (read again
+        at the next pass)."""
+        computed = cid.compute(
+            epic, DIRECTIVE_REQUEST_TYPE, DIRECTIVE_REQUEST_SCHEME,
+            fetch=lambda *_: {'epic': epic, 'directive_sha256': sha},
+            display=False)
+        if not getattr(computed, 'ok', False):
+            return False
+        content = computed.content_id
+        for answer in DIRECTIVE_REQUEST_OPTIONS:
+            outcome = dc.find_decision(reader, epic, DIRECTIVE_REQUEST_TYPE,
+                                       DIRECTIVE_REQUEST_SCHEME, content,
+                                       answer)
+            if not getattr(outcome, 'ok', False):
+                if outcome.code != dc.NO_DECISION:
+                    return False
+                continue
+            record = outcome.record
+            if not self._dc_counts(record, episode):
+                continue
+            if answer == 'confirm':
+                if self._dc_confirm(epic, episode, sha, record['seq']):
+                    got['confirmed'].append(epic)
+            else:
+                self._dc_reject(epic, episode, record['seq'])
+                got['rejected'].append(epic)
+            return True
+        return True
+
+    def _dc_confirm(self, epic, episode, sha, decision_seq):
+        """The confirm of `epic`'s episode: one `directive-effective` note
+        (`how: confirmed`), applied in memory by the shared rule, the
+        branch records of 3.8, the facts files of the epic's active
+        children, one log line and one notice. False when the epic's
+        pending episode is not that one any more."""
+        jobs = []
+        now = self._clock()
+        with self._lock:
+            entry = self.index.directive_entry(epic)
+            pending = entry.get('pending') if entry is not None else None
+            if (pending is None or pending.get('episode_seq') != episode
+                    or pending['record']['sha256'] != sha):
+                return False
+            record = pending['record']
+            old = entry['effective']
+            ext = {'epic': epic, 'present': record['present'],
+                   'fields': dict(record['fields']),
+                   'extra': dict(record['extra']),
+                   'sha256': record['sha256'], 'how': HOW_CONFIRMED,
+                   'episode': episode, 'decision_seq': decision_seq}
+            if isinstance(old, dict) and isinstance(old.get('sha256'), str):
+                ext['previous'] = old['sha256']
+            self._directive_note_locked('', TOPIC_DIRECTIVE_EFFECTIVE, ext,
+                                        jobs)
+            # The person's answer stands for a good fetch of the epic in
+            # this process (B1-S2): the record confirmed is the one fleetd
+            # fetched. So a hold whose epic no ticket names any more in the
+            # tracker ends too (the 6b-B1 known limit).
+            self._directive_good[epic] = now
+            self.counts['directive_confirmed'] += 1
+            replaced = self._dc_branch_locked(epic, old, record,
+                                              decision_seq, jobs)
+            after = self._directive_values_of_locked({epic})
+        for job in jobs:
+            self._queue_job(job)
+        for tid in sorted(after):
+            self._write_file(tid)
+        self._log(f'directive of epic {epic}: a person confirmed the change '
+                  f'of episode {episode} (decision {decision_seq}); its '
+                  f'held children go on'
+                  + (f'; branch record replaced for {len(replaced)} '
+                     f'ticket(s)' if replaced else ''))
+        with self._lock:
+            self._directive_notice_locked(epic, (
+                f'epic {epic}: a person confirmed its Branch Directive '
+                f'change ({_directive_words(old)} to '
+                f'{_directive_words(record)}). fleetd uses the new values '
+                'now and its held children go on.'), now)
+        self._wake.set()
+        return True
+
+    def _dc_branch_locked(self, epic, old, record, decision_seq, jobs):
+        """Plan-6b 3.8: for a confirmed change whose new directive is
+        present and whose Branch changed, each active child of the epic
+        with a `branch` record gets a `confirmed` one: its own ticket
+        branch, the new Branch as base and integration branch (as
+        `resolve_branch_context` sets them from a directive). A directive
+        removed replaces nothing (a stated limit). Lock held. Returns the
+        tickets whose record was replaced."""
+        new_view, old_view = _directive_view(record), _directive_view(old)
+        if (new_view is None or not new_view[0] or not new_view[1]
+                or (old_view is not None and old_view[1] == new_view[1])):
+            return []
+        branch = new_view[1]
+        replaced = []
+        for tid in sorted(self._active):
+            facts = self.index.tickets.get(tid)
+            link = facts.directive if facts is not None else None
+            if not (isinstance(link, dict) and link.get('epic') == epic
+                    and isinstance(facts.branch, dict)):
+                continue
+            value = branch_record(facts.branch.get('ticket'), branch, branch)
+            if value is None or value == facts.branch:
+                continue
+            gen = self._generation.get(tid)
+            ext = {'ticket': tid, 'fact': FACT_BRANCH, 'value': value,
+                   'from': dict(facts.branch), 'source': SOURCE_CONFIRMED,
+                   'generation': gen if _int_ok(gen) else None,
+                   'position': None, 'epoch': facts.epoch,
+                   'decision_seq': decision_seq}
+            self.index.apply_fact(ext)
+            jobs.append(Job('note', tid, {'topic': TOPIC, 'ext': ext}))
+            self.counts['directive_branch_replaced'] += 1
+            replaced.append(tid)
+        return replaced
+
+    def _dc_reject(self, epic, episode, decision_seq):
+        """A reject of the episode, first seen in this process: one notice
+        and one log line; the hold stays (plan-6b 6b-C)."""
+        key = (epic, episode, decision_seq)
+        with self._lock:
+            if key in self._dc_rejects_told:
+                return
+            self._dc_rejects_told.add(key)
+            self.counts['directive_rejected'] += 1
+            self._directive_notice_locked(epic, (
+                f'epic {epic}: a person rejected its Branch Directive change '
+                f'(episode {episode}). Its children stay held until the '
+                'directive is put back in the tracker, or a person confirms '
+                'it after all.'), self._clock())
+        self._log(f'directive of epic {epic}: a person rejected the change '
+                  f'of episode {episode} (decision {decision_seq}); its '
+                  'children stay held')
 
     # ── slice 5: the merge rule and the merge observation (D9, D12) ──
 
@@ -6742,6 +7084,7 @@ class Recorder:
                     if _int_ok(seq):
                         with self._release_lock:
                             self._own_seqs.add(seq)
+                            self._dc_own.add(seq)
                 continue
             if code == 'unknown':
                 job.check = True
