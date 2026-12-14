@@ -3330,10 +3330,47 @@ proved by the frozen fixtures of slice 0.
   confirmation" in code and docs); (h) whether the set of files `plan-v1` covers is right;
   (i) whether a `## PR Review #N` block that ticket-pr-iterate appends to the plan makes a new
   approval request (Phase 10 decides; today the append changes the content id).
+- Slice 1 MERGED (#991, fleet 0.104.0). Task 8.1 MERGED out of order (#992, no plugin version):
+  `scripts/bash-worker-reads-baseline.tsv` (55 rows, counts only go down) and its static test; a
+  slice that moves a read to a control fact lowers its row in the same change. The same scanner
+  bug fixed in `test-no-eval-source.sh` (#994).
+- **STOP before slice 4 (evidence 4.1, 2026-12-11).** Honest work can raise four of D6's five
+  contradiction codes; only `MODE_LOOSENED` is clean. Owner decision (j), part of O.1: how D6
+  treats each of these:
+  - `GATE_LINE_FORGED`: a person's `/ticket-auto` while fleetd is down lands its gate lines
+    inside a worker bracket fleetd has not reaped (the bracket is read to end of file at reap).
+    Also: an adopted worker's bracket starts at offset 0, so brackets must come from
+    `phase-spawn` records.
+  - `PR_UNKNOWN`: the same person's run records the pull request outside fleetd's brackets, the
+    run-window dedupe then stops fleetd's own verify from recording it, and the finalize
+    backfill (#525) writes it outside brackets.
+  - `CLASS_LOOSENED`: after `/ticket-reject`, a person's `/ticket-appraise` (Resume mode)
+    re-scores and can turn complex into simple.
+  - `QUESTION_REMOVED`: a struck question under 12 characters with an answer tail matches no
+    key, and so does a bullet a person deletes or rewords. Risk of a permanent hold: a deleted
+    open key may have no release path.
+  Details: `openspec/changes/control-recorded-facts/evidence-4.1.md` and `handoff.md`. Evidence
+  7.1 (slice 7) is in `evidence-7.1.md`: D11's reader table is wrong in places; slice 7 uses
+  that file.
 
-**Next.** In this repository: Phase 9 slices 1 to 8 (`control-recorded-facts`; slice 1 is
-ledger readiness and the start-up refusals behind `FLEET_CONTROL_FACTS`). In the product
-repository: Phases 5 and 6, then Phase 7.
+- Merged since: slice 2 (#995), slice 7 (#996), slice 3 (#997), 4a (#999), slice 5 (#1000)
+  and its review fixes (#1001), 4b (#1002). main is e3fe3304 (fleet 0.112.0, pipeline 0.209.0).
+- **State after the 2026-12-13 host crash** (three parallel sessions; nothing pushed, no PR open):
+  - `../cp-slice4c`, `feat/control-facts-4c`: commit e141d56c = review-4b.md round 2 fixes
+    (tests green). 4c proper (4.2 `control_hold.py`, 4.3 the four codes, rest of 4.4, 4.5) not started.
+  - `../cp-slice5-fix`, new branch `fix/control-facts-5-round3` at origin/main: nothing done.
+    To do: review-5.md Round 3 (R3-1 must-fix: give-up mark so merge-poll closes the ticket
+    after a person merges; R3-2, R3-3, nits).
+  - `../cp-slice6a`, `feat/control-facts-6a`: WIP commit c9c04546 (directive-fetch.sh,
+    facts.py directive parser and fetch plumbing). Missing: helpers.tsv row (test fails),
+    script_root_files.txt line, supervisor wiring, 6.2–6.6. Started early: tasks.md says slice 6
+    follows 4c, so merge 4c first; 6a takes the versions after it.
+  - Read-only agents for 8.4 (coverage table) and the O.2/O.3 runbook left nothing; redo later.
+
+**Next.** In this repository: slice 8 (8.1 already merged as #992; 8.2–8.6 left), then the three follow-ups below.
+  - Slice 6b plan (2026-12-13): `openspec/changes/control-recorded-facts/plan-6b.md`. Sub-slices 6b-A model (person code `DIRECTIVE_CHANGED`), 6b-B detection + hold, 6b-C confirm + release, 6b-D bash reader (`branch-resolve.sh`), 6b-E tests/docs/versions. Order: #1003 → #1004 → 6a PR → 6b on the 6a head. Reviewed by 3 agents (review-plan-6b.md), owner answered all three questions, plan revised; design Revision 13. Sub-slices now A, B1, B2, C, D, E, F. Starts after 4c (with round-2 fixes) is on main and main is merged into 6a.
+  - **Blocker for any `FLEET_CONTROL_FACTS` flip (2026-12-13):** under phase dispatch fleetd never writes the `PR-REVIEW|pr-review|waiting|` bracket or the `phase-route-anchor`, so `decide_merge` always answers `PR_REVIEW_NOT_OK` (`no-bracket`). Flag off: harmless (the worker merges). Flag on: every deferred merge gives up with a person notice. Filed as #1012; fix before the O.3 live check. Status: #1004 (4c) merged a4710af4; #1003 (5 fixes) merged f3247466; #1011 (6a) merged c66348ea; #1013 (5 follow-up) merged fdee42d5; #1014 (6b) merged f5ce9eab (fleet 0.115.0, pipeline 0.212.0); #1015 (6b follow-up) merged afee3b42 (fleet 0.115.2); #1016 (#1012 fix, fleet 0.115.3) merged 14061f5c; owner approved the re-recorded flag-off cycle trace (+2 lines per STEP_4_6 spawn) 2026-12-14; #1012 closed. Follow-ups: fleet_slack_post always exits 0 so a Slack failure counts as a sent hold notice (add a checked mode); VERIFY/IMPLEMENT reaps read worker-written phase-result when post-spawn fails (UAT evidence, not merge); notice nits from the #1015 round-2 review. Next: slice 8.
+In the product repository: Phases 5 and 6, then Phase 7.
 Phase 1's live check is still open.
 - **Phase 9 coverage-gap findings (2026-12-14, test PR on `test/control-facts-gaps`):**
   - **F13 (fixed in 0.115.5):** under phase dispatch `Supervisor._resolve_generation` reads `{tid}-run.json` but phase workers write `{tid}-<phase>-run.json`, so the generation does not advance per spawn and `facts._apply_start`'s gap check (`generation > last + 1`) never fires: turning the flag on, off, on takes no baseline, and a stricter fact a worker wrote while it was off (e.g. a `Rough` label) is not recorded. **Fixed in fleet 0.115.5** (`_resolve_generation` reads the phase run records, the last-generation record keeps the highest, inspector/prescan run at the current generation; frozen cycle trace re-recorded, owner-approved 2026-12-14). Test: `test_facts_supervisor.py::OnOffOn::test_f13_flag_on_off_on_takes_a_baseline_under_phase_dispatch` passes; `fleetd/tests/test_generation_resolve.py`.

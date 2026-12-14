@@ -30,6 +30,14 @@ Closes the test gaps the Phase 9 coverage table found, and fixes two of them (F1
 - **T38** (`test_gate_hold.py`): a `META|human-hold` line deleted after intake releases nothing; a pin test for the accepted residual (deleted before intake, never seen).
 - **F18e fix: the first-gate marks survive a restart** (`fleetd/facts.py`). A rebuild set `questions_gate_seen` only from a stored `questions` fact, so after a gate that saw no open question the mark was lost and a question seen at a pre-gate re-appraisal before the next boundary past the gate was not recorded. A `class` fact now sets both marks at a rebuild (live, the class is recorded only once both are set), and a gate or boundary past it that sets a mark and writes no `class` fact (the class did not read) writes one new `gate-seen` note (`ticket`, `epoch`, `generation`, `position`), from which the rebuild sets both marks. A class reset and a new epoch clear the marks at the rebuild as live. Flag off nothing changes (the module is not loaded). Tests: `test_facts_release.py` (`GapsA` F18e no longer an expected failure; `GateMarkParity`: live against rebuilt marks with and without a class, a class reset, a new epoch, and a pre-gate question after the restart).
 
+## fleet-controller 0.115.4 (2026-12-14) — control-recorded facts: closing docs (slice 8)
+
+Docs only; no code or behaviour change. `FLEET_CONTROL_FACTS` stays off by default.
+
+- **`docs/control-recorded-facts.md`** is complete: a status note (slices 1 to 7 merged), "Before you turn it on" (the start refusals and the pipeline minimum), "Pauses and their bounds" (every bounded pause with its notice, and what still waits for a person in `auto` mode), "The operator's directive step", "Rollback", "A rewritten facts file" and "Not a security boundary". "Five facts per ticket" corrected to six.
+- **`docs/control-trust-debt.md`** sections 5, 9, 11 and 13 say what Phase 9 moved (flag on only) and to which control fact, and give each remaining row its owner phase. New hostile-input rows: the worker output capture and the epic and initiative manifests. Section 11 no longer claims Phase 9 retires `wz_guard`: Phase 9 moved decisions, not reads; the remaining reads are in `scripts/bash-worker-reads-baseline.tsv`.
+- **`CLAUDE.md`** (root) and **`fleet-controller/CLAUDE.md`**: the control-recorded-facts paragraphs brought up to date.
+
 ## fleet-controller 0.115.3 (2026-12-14) — open the PR-review bracket under phase dispatch (#1012)
 
 Under phase dispatch fleetd's own merge after a passing PR review could never pass: `phase-route.sh PR-REVIEW` reads only the lines after the last `PR-REVIEW|pr-review|waiting|` line, and nothing wrote one, so `decide_merge` always answered `PR_REVIEW_NOT_OK` (`no-bracket`). With `FLEET_CONTROL_FACTS` off the worker's own Step 6b still merged and only fleetd's second try was lost; with it on every deferred merge ended in a give-up notice.

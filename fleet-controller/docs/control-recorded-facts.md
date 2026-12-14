@@ -1,8 +1,14 @@
 # Control-recorded facts
 
 Phase 9 of the trusted-control-plane programme (openspec change
-`control-recorded-facts`). This page describes what is shipped. It grows
-with each slice of the change.
+`control-recorded-facts`). This page describes what is shipped.
+
+**Status.** Slices 1 to 7 are merged (fleet-controller 0.115.3,
+ticket-auto-pipeline 0.212.0). The setting is off by default. The sections
+named "(slice N)" and "Known limits of slice N" are the detail of each
+slice. For a quick view, read "The setting", "What fleetd records",
+"Pauses and their bounds", "The operator's directive step", "Rollback",
+"A rewritten facts file" and "Not a security boundary".
 
 | Slice | fleet-controller | What it adds |
 |---|---|---|
@@ -43,6 +49,11 @@ question is still the worker's claim (trust on first use).
 - [The directive hold and the confirm (slice 6b)](#the-directive-hold-and-the-confirm-slice-6b)
 - [approve.sh and the switch file](#approvesh-and-the-switch-file)
 - [With the setting off](#with-the-setting-off)
+- [Pauses and their bounds](#pauses-and-their-bounds)
+- [The operator's directive step](#the-operators-directive-step)
+- [Rollback](#rollback)
+- [A rewritten facts file](#a-rewritten-facts-file)
+- [Not a security boundary](#not-a-security-boundary)
 - [Known limits of slice 2](#known-limits-of-slice-2)
 - [Known limits of slice 7](#known-limits-of-slice-7)
 - [Known limits of slice 3](#known-limits-of-slice-3)
@@ -64,6 +75,26 @@ reads it once at start. The start checks of slice 1 still apply
 `requires-flags.tsv`), the readers below use the facts; each one only makes
 a decision stricter.
 
+**Before you turn it on.** fleetd refuses to start with the setting on
+(one stderr line, exit 1; `fleetd/control_facts_flag.py`) when:
+
+- phase dispatch is off: `FLEET_PHASE_DISPATCH_ENABLE` is not `true`
+  (`CONTROL_FACTS_NEEDS_PHASE_DISPATCH`). Phase dispatch itself needs
+  `FLEET_ROUTER_STEP_SHELL=true`. A whole-ticket run has no fleetd
+  boundary to record at.
+- the installed ticket-auto-pipeline is below the `FLEET_CONTROL_FACTS`
+  line of `fleet-controller/requires-flags.tsv` (0.212.0 today), cannot be
+  read, or that file or line is missing (`CONTROL_FACTS_PIPELINE_TOO_OLD`).
+  The shared `requires.tsv` line is not raised for the setting.
+- `FLEET_SCRIPT_ROOT` is set and the root lacks `lib/control-facts.sh` or
+  `lib/directive-fetch.sh`, or was built from a pipeline below that line
+  (`CONTROL_FACTS_ROOT_STALE`). Build the root again after the update.
+
+A person who runs `approve.sh`, `reject.sh` or
+`bin/fleet-directive-confirm.sh` needs a shell that finds fleetd's control
+root ("approve.sh and the switch file"). To turn the setting off again,
+read "Rollback".
+
 With the setting on, fleetd loads `fleetd/facts.py` and starts one
 background thread. The main loop hands that thread what each boundary saw
 and goes on at once. The thread opens the ledger
@@ -72,7 +103,9 @@ facts files and appends the records.
 
 ## What fleetd records
 
-Five facts per ticket. Each change of a fact is one ledger `note` record
+Six facts per ticket (five since slice 2; `branch` since slice 4a). fleetd
+also keeps one fact per epic, its Branch Directive (slice 6a, "The
+directive as a fact"), and the policy records below. Each change of a fact is one ledger `note` record
 with topic `ticket-fact`. The record's `ext` holds `ticket`, `fact`,
 `value`, `from` (the value before), `source`, `generation`, `position`,
 `epoch` and `intent` (a random id that makes the append idempotent). A
@@ -110,7 +143,8 @@ least 12 characters in common, ending at a word boundary) is that question:
 its text is updated in the record, the key stays. Two stored questions that
 match equally well match neither, and the bullet is a new key. A struck-out
 bullet with a tail (`~~question~~ Decision: x`) is the same question. In
-slice 2 a key never leaves `open`: the release of a question is slice 4.
+slice 2 a key never leaves `open`: the release of a question is slice 4
+("Questions, the class reset and the approval's plan (slice 4b)").
 
 All reads of `notes.md` and of the pipeline log go through the hardened
 reader (`fleetd/worker_file.py`).
@@ -2199,6 +2233,126 @@ prints one more line, which only `facts.parse_directive` reads.
 `bin/fleet-directive-confirm.sh` with no ledger directory prints one line
 and exits 1 (`CODE=NO_LEDGER`). `control_hold.py` and `facts.py` are not
 loaded; the supervisor's directive steps return at once with no recorder.
+
+## Pauses and their bounds
+
+Design plan amendment 5: in `auto` mode, with no open question, nothing in
+this change waits for a person without a bound, except the two cases at
+the end of this section. Every pause below is bounded and comes with a
+notice or a log line. The detail is in the section named in each row.
+
+| Pause | Mode | Bound | Notice | Section |
+|---|---|---|---|---|
+| contradiction (`MODE_LOOSENED`, `GATE_LINE_FORGED`, `PR_UNKNOWN`; `CLASS_LOOSENED` in `semi-auto` and `manual` only) | every mode | `FLEET_CONTROL_HOLD_PAUSE_SECS` (default 300, 1 to 86400) per new key, never past twice that from when the pause was set; past 5 keys an hour per code, no pause | one per key | "The control hold and contradictions (slice 4c)" |
+| before the first ledger read after a start | every mode | the gate runs again on a later cycle; a ledger busy for 60 s before that counts as faulted, and a faulted ledger gives today's inputs | none (silent) | "Readers (slice 3)" |
+| `PR_UNVERIFIED` merge deferral | every mode | tried again after 60 s, doubling to 15 minutes; after 24 hours left for a person | one notice when left for a person, or when a retry ends in another skip or a failed merge | "Slice 5 review fixes" |
+| directive dispatch wait (a queued ticket's first directive fetch) | every mode | `DIRECTIVE_WAIT_BOUND_SECS` (60 s), then dispatched with its recorded link | one log line (`wait_bounded`) | "The directive hold and the confirm (slice 6b)" |
+| pull-request read back-off | every mode | 60 s, doubling to 15 minutes; 16 reads per ticket an hour | none; counted on `GET /health` | "Pull requests and the branch fact (slice 4a)" |
+
+**What waits for a person, also in `auto`.**
+
+- `DIRECTIVE_CHANGED`: a looser change of an epic's Branch Directive holds
+  the epic's children until a person confirms it or the directive is put
+  back (owner decision, design open question 1). It has no timer. One
+  notice per epic and episode, then a reminder every 24 hours, at most 7.
+  The merge of a held child is deferred and never given up while the change
+  waits. Read "The operator's directive step".
+- A merge fleetd leaves for a person: a `PR_UNVERIFIED` deferral after
+  24 hours, a settled code such as `PR_UNKNOWN`, or a merge input that
+  needs a person (the merge rule, "The merge rule and the merge observation
+  (slice 5)"). The ticket waits in Review as any merge left for a person
+  does; it is not a hold.
+
+A ticket that needs a person's approval under today's rules (`semi-auto`
+complex, `manual`, an open `[needs-human]` question) still waits for that
+approval. fleetd's facts can make it need one: when the gate passed on a
+policy approval and fleetd's rule (`facts.approval_need`, over its own
+mode, class and open question count) says a person is needed, fleetd
+writes a `rule-mismatch` note and the ticket is held as a gate hold for a
+person, with its notice ("Readers (slice 3)"). With fleetd's mode `auto`,
+a known class and no open question the rule gives `policy`, so this does
+not happen. A question fleetd recorded stays open until a person releases
+it ("Questions, the class reset and the approval's plan (slice 4b)").
+
+## The operator's directive step
+
+When an epic's children are held for `DIRECTIVE_CHANGED`, a person checks
+the epic in the tracker and runs, in their own terminal:
+
+```
+bash <fleet-controller>/bin/fleet-directive-confirm.sh <EPIC> [--reject] [--root LEDGER_DIR | --repos-root DIR]
+```
+
+The command shows the old and the new directive and asks for the first 12
+characters of the new record's sha256. Exit codes: 0 recorded, 1 failed (a
+`CODE` line), 2 usage, 3 nothing to confirm, 4 not a person at a terminal,
+6 not confirmed. fleetd releases the children at its next control-hold
+pass. With `--reject` the children stay held: put the directive back in
+the tracker to release them. fleetd never runs the command. The other way
+out is a put-back in the tracker, which needs no command. The full steps
+are in "The directive hold and the confirm (slice 6b)", "The person's
+step".
+
+## Rollback
+
+Set `FLEET_CONTROL_FACTS=false` and restart fleetd (design, "Rollback").
+
+- fleetd no longer sets `FLEET_CONTROL_FACTS_DIR`, so new workers and
+  helpers read the manifest, the log and `notes.md` as they do with the
+  setting off ("With the setting off").
+- A worker started before the restart keeps the variable and reads a facts
+  file that no longer changes. Its readers only make a decision stricter,
+  so the worst case is the implement gate asking for an approval the
+  manifest already has. A restart of that worker clears it.
+- fleetd does not load `control_hold.py`, so control holds, the directive
+  hold included, are not read and held tickets go on.
+- A merge that fleetd deferred (`PR_UNVERIFIED`, `DIRECTIVE_CHANGED`) is
+  not tried again: the deferral lives in fleetd's memory and the ledger,
+  which fleetd does not read with the setting off. The ticket stays in
+  Review with its merge pending; merge-poll closes it once a person merges
+  the pull request.
+- The ledger, the facts files, the hold file and the pending file stay on
+  disk and are not read. The switch file `control-facts.on` names a fleetd
+  that no longer runs, so `approve.sh` does nothing with it.
+- Every pipeline-log line was written throughout, so no reader sees a gap.
+- Turning the setting on again takes a baseline of each ticket
+  ("Epochs and baselines").
+
+## A rewritten facts file
+
+fleetd writes `<control root>/ticket-facts/<tid>.facts`; it does not
+watch it. A file that another process rewrites (a worker, since fleetd and
+its workers are one Linux user) is not detected (design F1, revision
+table item A-N2).
+
+- Readers in workers and helpers read the file as it stands. Each reader
+  takes the stricter of the file and today's inputs, so a rewritten file
+  can make a decision stricter, or at worst as loose as with the setting
+  off, never looser.
+- fleetd's own decisions (the gate answer, the merge, the holds) come from
+  its memory and the ledger, not from the file.
+- fleetd writes the file again at the ticket's next boundary: before and
+  at each phase spawn (`Recorder.prepare_spawn`, `Recorder.spawned`),
+  after each change, and for every active ticket at start. A file found missing while the
+  ticket is active is written again with a `facts-file-missing` note.
+- A file of an older epoch, or one renamed from another ticket, is read as
+  it stands until then ("Known limits of slice 3").
+
+## Not a security boundary
+
+fleetd and its workers run as one Linux user. A worker can write the
+ledger and its head, the pending file, the hold file, the switch file and
+the facts files, and it holds the tracker and GitHub credentials. Every
+ledger record is `assurance: cooperative`. The facts are fleetd's own
+record of what it saw, so a later change to a worker-written file becomes
+visible, and each reader only makes a decision stricter. The first sight
+of a class or a question is still the worker's claim (trust on first use).
+The terminal checks (`approve.sh`, `reject.sh`,
+`fleet-directive-confirm.sh`) guard against accidents, not against a
+determined process. What a worker can still do is listed per slice: the
+"Known limits" sections and "What stays forgeable" in the slice 4c and
+slice 6b sections. The control-side reads of worker-written content are
+in `docs/control-trust-debt.md`.
 
 ## Known limits of slice 2
 
