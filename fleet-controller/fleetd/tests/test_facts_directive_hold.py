@@ -2478,3 +2478,165 @@ class ReviewDRecorder(_B1):
         self.assertEqual(got['CONTROL_DIRECTIVE_STATE'],
                          f.DIRECTIVE_VERIFIED)
         self.assertEqual(got['CONTROL_DIRECTIVE_EPIC'], EPIC)
+
+
+class WholePRReview(_B1):
+    """The whole-PR review of #1014 (review-6b.md, head ce40aa3d)."""
+
+    def always(self, tid, answer):
+        self.env.tracker.answers[tid] = answer
+
+    def interval(self):
+        self.env.clock.now += self.rec._directive_secs + 1
+
+    def _two_waiting_held(self):
+        # Two children of E-1, both held and not active (each waits on a
+        # put-off job).
+        _manifest(self.env, merge='manual')
+        self.answer(RTID, _got(), _got(merge='on-all-children-done'))
+        self.dispatch()
+        self.reap()
+        self.answer(OTHER, _got(merge='on-all-children-done'))
+        self.dispatch(OTHER)
+        self.step()
+        self.assertTrue(self.held(RTID) and self.held(OTHER))
+        self.rec.forget(RTID)
+        self.rec.forget(OTHER)
+        self.rec.drain_once()
+        self.sup._control_hold_redrive = {RTID: ('replay', 2, 0, 'exit'),
+                                          OTHER: ('replay', 2, 0, 'exit')}
+
+    def _released_within_two_intervals(self):
+        calls = []
+        for _ in range(2):
+            self.interval()
+            self.step()
+            self.step()
+            calls.append(self.env.tracker.calls[-1])
+        self.assertEqual(calls, [RTID, OTHER])
+        self.assertIsNone(self.rec.directive_pending_of(EPIC))
+        self.assertFalse(self.sup._control_holds.is_held(OTHER))
+        self.assertFalse(self.sup._control_holds.is_held(RTID))
+
+    # PR-S1: the hold's refetch goes round the epic's tickets.
+
+    def test_pr_s1_a_re_parented_waiting_ticket_does_not_block_a_put_back(
+            self):
+        self._two_waiting_held()
+        self.always(RTID, _got(epic='E-9'))
+        self.always(OTHER, _got())
+        self._released_within_two_intervals()
+
+    def test_pr_s1_a_failing_waiting_ticket_does_not_block_a_put_back(self):
+        self._two_waiting_held()
+        self.always(RTID, None)
+        self.always(OTHER, _got())
+        self._released_within_two_intervals()
+
+    def test_pr_s1_the_stamps_are_pruned_with_their_tickets(self):
+        self._two_waiting_held()
+        self.assertIn(RTID, self.rec._directive_tid_fetched)
+        self.sup._control_holds.release(RTID, hm.DIRECTIVE_CHANGED)
+        self.sup._control_holds.release(OTHER, hm.DIRECTIVE_CHANGED)
+        self.sup._control_hold_redrive = {}
+        self.step()
+        with self.rec._lock:
+            self.rec._prune_directive()
+        self.assertEqual(self.rec._directive_tid_fetched, {})
+
+    # PR-S2: the start notice is not lost to the hourly budget.
+
+    def test_pr_s2_a_start_notice_the_budget_refused_is_sent_later(self):
+        _manifest(self.env, merge='manual')
+        self.answer(RTID, _got(), _got(merge='on-all-children-done'))
+        self.dispatch()
+        self.notices()
+        # The epic's hourly budget is spent (parent moves, say).
+        with self.rec._lock:
+            for i in range(f.DIRECTIVE_NOTICES_PER_HOUR):
+                self.rec._directive_notice_locked(EPIC, f'move {i}',
+                                                  self.env.clock.now)
+        self.notices()
+        self.reap()
+        self.step()
+        self.step()
+        self.assertTrue(self.held())
+        self.assertEqual(self.notices(), [])     # refused, not marked sent
+        self.env.clock.now += 3601
+        self.step()
+        self.step()
+        got = self.notices()
+        self.assertEqual(len(got), 1, got)
+        self.assertTrue(got[0][1].startswith('DIRECTIVE_CHANGED'), got)
+        # One per epic and episode.
+        self.step()
+        self.step()
+        self.assertEqual(self.notices(), [])
+        self.assertEqual(self.rec.health()['directive_holds'], 1)
+
+    # N1: a precheck that sees a re-parent records it.
+
+    def test_n1_a_precheck_records_the_move_and_the_rebuild_agrees(self):
+        _manifest(self.env, merge='manual')
+        self.answer(RTID, _got(), _got(merge='on-all-children-done'))
+        self.dispatch()
+        self.reap()
+        self.step()
+        self.rec.forget(RTID)
+        self.rec.drain_once()
+        self.sup._control_hold_redrive = {RTID: ('replay', 2, 0, 'exit')}
+        self.always(RTID, _got(epic='E-9'))
+        self.interval()
+        self.step()
+        self.step()
+        (note,) = self.env.notes_of(f.TOPIC_DIRECTIVE_PARENT)
+        note.pop('intent')
+        self.assertEqual(note, {'ticket': RTID, 'from_epic': EPIC,
+                                'to_epic': 'E-9', 'generation': None})
+        self.assertEqual(self.rec.index.tickets[RTID].directive_parent,
+                         'E-9')
+        self.rec.stop()
+        again = self.env.recorder()
+        again.drain_once()
+        self.assertEqual(again.index.tickets[RTID].directive_parent, 'E-9')
+        again.stop()
+        # Back under E-1: a move back, on both paths.
+        self.rec = self.sup._facts = self.env.recorder()
+        self.rec.drain_once()
+        self.always(RTID, _got(merge='on-all-children-done'))
+        self.interval()
+        self.step()
+        self.step()
+        moves = self.env.notes_of(f.TOPIC_DIRECTIVE_PARENT)
+        self.assertEqual([m['to_epic'] for m in moves], ['E-9', EPIC])
+        self.assertIsNone(self.rec.index.tickets[RTID].directive_parent)
+        self.rec.stop()
+        again = self.env.recorder()
+        again.drain_once()
+        self.assertIsNone(again.index.tickets[RTID].directive_parent)
+        again.stop()
+
+    # N4: the release line says when a kept timed pause still holds.
+
+    def test_n4_the_release_line_names_a_timed_pause_that_still_holds(self):
+        _manifest(self.env, merge='manual')
+        self.answer(RTID, _got(), _got(merge='on-all-children-done'))
+        self.dispatch()
+        self.reap()
+        self.step()
+        self.assertTrue(self.held())
+        self.always(RTID, _got())
+        self.interval()
+        self.sup._control_holds.record(RTID, hm.MODE_LOOSENED, ('auto',))
+        out = []
+        with mock.patch('builtins.print',
+                        lambda *a, **k: out.append(' '.join(map(str, a)))):
+            self.step()
+            self.step()
+        line = [x for x in out if 'directive hold ended' in x]
+        self.assertEqual(len(line), 1, out)
+        self.assertIn('stays paused by its timed pause until', line[0])
+        self.assertNotIn('the ticket resumes', line[0])
+        self.assertTrue(self.sup._control_holds.is_held(RTID))
+        self.assertEqual(self.sup._control_holds.pause_code(RTID),
+                         hm.MODE_LOOSENED)

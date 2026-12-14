@@ -3367,6 +3367,12 @@ class Recorder:
         self._directive_view_epics = set()
         self._directive_wait_since = {}
         self._directive_malformed_times = {}
+        # Whole-PR review of #1014 (PR-S1): when a fetch of each ticket was
+        # last handled (any task: boundary, dispatch fetch, the hold's
+        # refetch; any result), so the hold's periodic fetch goes round
+        # every ticket of an epic instead of picking the same one.
+        self._directive_tid_fetched = {}
+        self._directive_view_tids = set()   # the last hold view's tickets
         # Slice 6b-C: the person's confirm or reject of a change episode
         # (`directive_decisions`). The ledger head and the pending episodes
         # the last complete look was for (no second look while neither
@@ -5924,7 +5930,11 @@ class Recorder:
 
         A task with `precheck` (a queued ticket not active yet,
         `directive_precheck`) records what it learns of the epic and keeps
-        the answer for the queue pass; it links nothing.
+        the answer for the queue pass; it links nothing. When the ticket's
+        facts hold a link (a held ticket waiting on a put-off job), it
+        writes the parent notes a boundary's fetch would (whole-PR review
+        of #1014, N1). Every handled task stamps `_directive_tid_fetched`
+        (PR-S1).
 
         Returns the ticket's CONTROL_DIRECTIVE_STATE after it, or None
         when the result was of no use (ticket inactive, epoch changed, a
@@ -5942,8 +5952,19 @@ class Recorder:
         jobs = []
         with self._lock:
             self.counts['directive_fetches'] += 1
+            # PR-S1: every handled fetch of the ticket, whatever it found.
+            self._directive_tid_fetched[tid] = now
+            # N1 (whole-PR review of #1014): a precheck (a dispatch fetch,
+            # or the hold's refetch of a ticket that is not active) of a
+            # ticket whose facts hold a link records a parent change as a
+            # boundary's fetch does, so the live parent and the rebuild's
+            # (`apply_directive_parent`) agree. It links nothing.
+            pfacts = None
             if precheck:
                 facts = None
+                known = self.index.tickets.get(tid)
+                if known is not None and isinstance(known.directive, dict):
+                    pfacts = known
             else:
                 if tid not in self._active:
                     return None
@@ -5970,6 +5991,8 @@ class Recorder:
                     self._directive_last[('ticket', tid)] = now
                     if link_epic is not None:
                         self._parent_changed(tid, facts, '', gen, jobs, now)
+                elif pfacts is not None:
+                    self._parent_changed(tid, pfacts, '', gen, jobs, now)
             elif link_epic is not None and link_epic != fetched_epic:
                 # Re-parented (review 6A-1): the epoch's link stands and the
                 # new epic gets no record from this ticket's fetch.
@@ -5987,6 +6010,9 @@ class Recorder:
                     # note when a move stood, round R3).
                     self._parent_back_locked(tid, facts, gen, jobs)
                     self._directive_last[('ticket', tid)] = now
+                elif pfacts is not None:
+                    self._precheck_parent_locked(tid, pfacts, fetched_epic,
+                                                 gen, jobs, now)
                 self._directive_last[('epic', fetched_epic)] = now
                 self._directive_malformed_locked(
                     tid, gen, fetched_epic, parsed.get('fetch_hash') or '',
@@ -5998,6 +6024,9 @@ class Recorder:
                     # follows): no move stands (round R, R-S1; a note when
                     # one stood, round R3).
                     self._parent_back_locked(tid, facts, gen, jobs)
+                elif pfacts is not None:
+                    self._precheck_parent_locked(tid, pfacts, epic, gen,
+                                                 jobs, now)
                 self._directive_last[('epic', epic)] = now
                 record = {'present': parsed['present'],
                           'fields': dict(parsed['fields']),
@@ -6259,6 +6288,15 @@ class Recorder:
             'ext': {'ticket': tid, 'from_epic': epic, 'to_epic': epic,
                     'generation': gen}}))
 
+    def _precheck_parent_locked(self, tid, facts, found, gen, jobs, now):
+        """N1 (whole-PR review of #1014): a precheck's fetch named `found`
+        for a ticket whose facts hold a link (lock held): another epic is
+        a parent change, the link's epic a move back, as at a boundary."""
+        if facts.directive.get('epic') == found:
+            self._parent_back_locked(tid, facts, gen, jobs)
+        else:
+            self._parent_changed(tid, facts, found, gen, jobs, now)
+
     def _parent_changed(self, tid, facts, found, gen, jobs, now):
         """A fetch that names another parent than the ticket's link, or
         none (`found` ''), lock held. Slice 6b-B1 (decision 3.10): the
@@ -6376,6 +6414,11 @@ class Recorder:
         for epic in list(self._directive_good):
             if epic not in known:
                 del self._directive_good[epic]
+        keep = (set(self._active) | set(self._directive_prechecked)
+                | set(self._directive_hold_epic) | self._directive_view_tids)
+        for tid in list(self._directive_tid_fetched):
+            if tid not in keep:
+                del self._directive_tid_fetched[tid]
         for epic in list(self._directive_refetch_at):
             if (self.index.directive_pending(epic) is None
                     and epic not in self._directive_hold_epic.values()):
@@ -6590,6 +6633,7 @@ class Recorder:
                 self._directive_hold_epic = {t: e for t, e in
                                              hold_epic.items() if e}
                 self._directive_view_epics = set(links.values())
+                self._directive_view_tids = set(links) | set(hold_epic)
                 pending = {}
                 for epic in set(links.values()) | set(
                         self._directive_hold_epic.values()):
@@ -6648,9 +6692,13 @@ class Recorder:
         """The hold's periodic fetch (review of 6b-B1, B1-M1; lock held):
         for each epic with a change episode, and each epic a pause is for
         that has had no good fetch in this process (B1-S2), one fetch per
-        FLEET_DIRECTIVE_CHECK_SECS through the ticket of that epic checked
-        longest ago, so a ticket whose fetch names another parent (it was
-        re-parented) is passed over while another one is there. An active
+        FLEET_DIRECTIVE_CHECK_SECS through the ticket of that epic whose
+        fetch was handled longest ago (`_directive_tid_fetched`, stamped by
+        every handled fetch: boundary, dispatch fetch or this refetch, any
+        result; whole-PR review of #1014, PR-S1), so the fetches go round
+        the epic's tickets: one whose fetch names another parent (it was
+        re-parented) or fails is passed over at the next interval while
+        another one is there. An active
         ticket's fetch is a boundary's (its epoch); any other one's is a
         dispatch fetch (no epoch, links nothing). True when one was
         planned. Known limit: an epic none of whose tickets still names it
@@ -6669,8 +6717,8 @@ class Recorder:
                     | {t for t, e in hold_epic.items() if e == epic})
             tids = sorted(
                 (t for t in tids if t not in self._directive_planned),
-                key=lambda t: (self._directive_last.get(('ticket', t),
-                                                        float('-inf')), t))
+                key=lambda t: (self._directive_tid_fetched.get(
+                    t, float('-inf')), t))
             if not tids:
                 continue
             tid = tids[0]
@@ -6726,18 +6774,26 @@ class Recorder:
                     elif told_before:
                         self._directive_notice_state[epic] = {
                             'sha': sha, 'episode': episode, 'count': 0,
-                            'last': now}
+                            'last': now, 'started': True}
                     else:
                         self._directive_notice_state[epic] = {
                             'sha': sha, 'episode': episode, 'count': 0,
-                            'last': now}
+                            'last': now, 'started': False}
                         self.counts['directive_holds'] += 1
-                        self._directive_notice_locked(
-                            epic, _directive_hold_text(
-                                epic, entry['effective'], pending['record'],
-                                tids), now)
-                        continue
                     state = self._directive_notice_state[epic]
+                    if not state.get('started', True):
+                        # Whole-PR review of #1014 (PR-S2): a start notice
+                        # the hourly budget refused (spent, say, on parent
+                        # moves) is not marked sent: each later pass tries
+                        # again until the budget allows, within the hour.
+                        # The hold note above does not count as told.
+                        if self._directive_notice_locked(
+                                epic, _directive_hold_text(
+                                    epic, entry['effective'],
+                                    pending['record'], tids), now):
+                            state['started'] = True
+                            state['last'] = now
+                        continue
                     if (now - state['last'] >= DIRECTIVE_REMIND_SECS
                             and state['count'] < DIRECTIVE_REMINDERS):
                         state['count'] += 1

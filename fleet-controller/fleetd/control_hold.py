@@ -143,7 +143,11 @@ KNOWN = 'known'        # recorded before: nothing
 REFUSED = 'refused'    # the ticket's key set is full: counted only
 INVALID = 'invalid'    # not a ticket id or not a code: nothing
 
-_TID_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_-]*$')
+# The ticket id rule of `facts._TICKET` (whole-PR review of #1014, N2):
+# every ticket the recorder keeps facts for can be held, and a trailing
+# line break is refused (`\Z`, not `$`). With TID_MAX the two agree;
+# `tests/test_control_hold.py` holds them equal.
+_TID_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]*\Z')
 _HASH_RE = re.compile(r'^[0-9a-f]{64}$')
 _STEP_RE = re.compile(r'^[A-Z0-9_]+$')
 
@@ -809,8 +813,18 @@ class ControlHolds:
         if pause['person'] and not person:
             # A timed key during a person pause (slice 6b): the person's
             # code and key stay, so `release(tid, code)` still finds them.
-            # The timed key has its note and notice; it adds no time after
-            # the person's release.
+            # The timed pause is kept under it (whole-PR review of #1014,
+            # PR-S3), as a timed key restarts a timed pause: a new one
+            # starts now, one already there restarts (its first start, and
+            # so PAUSE_BOUND, stays). `release` falls back to it while its
+            # end is still to come.
+            under = pause.get('under')
+            if under is None:
+                pause['under'] = {'code': code, 'key': key, 'since': now,
+                                  'started': now, 'person': False}
+            else:
+                under['started'] = max(under['started'], now)
+                under['code'], under['key'] = code, key
             return
         if person and not pause['person']:
             # Review of 6b-B1 (B1-S1): a person pause over a timed one

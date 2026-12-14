@@ -444,6 +444,59 @@ class Person(_Base):
         self.assertTrue(self.holds.is_held('WIL-9'))
         self.assertEqual(self.holds.pause_ref('WIL-9'), '')
 
+    # Whole-PR review of #1014.
+
+    def test_pr_s3_a_timed_pause_during_a_person_pause_outlives_it(self):
+        # The reviewer's probe: a timed key arriving while a person pause
+        # holds the ticket is kept under it; the release falls back to it
+        # (across a load too) until its own end.
+        self.holds.record(TID, ch.DIRECTIVE_CHANGED, self.ev())
+        self.clock = T0 + 10
+        out = self.holds.record(TID, ch.MODE_LOOSENED, ('auto',))
+        self.assertTrue(out['paused'])
+        self.assertEqual(self.holds.pause_code(TID), ch.DIRECTIVE_CHANGED)
+        self.holds = self.make()
+        self.clock = T0 + 20
+        self.assertTrue(self.holds.release(TID, ch.DIRECTIVE_CHANGED))
+        self.assertTrue(self.holds.is_held(TID))
+        self.assertEqual(self.holds.pause_code(TID), ch.MODE_LOOSENED)
+        self.assertEqual(self.holds.pause_end(TID), T0 + 10 + 300)
+        self.clock = T0 + 310
+        self.assertEqual(self.holds.run_pass()['released'], [TID])
+        self.assertFalse(self.holds.is_held(TID))
+
+    def test_pr_s3_a_second_timed_key_restarts_the_kept_pause(self):
+        self.holds.record(TID, ch.DIRECTIVE_CHANGED, self.ev())
+        self.clock = T0 + 10
+        self.holds.record(TID, ch.MODE_LOOSENED, ('auto',))
+        self.clock = T0 + 200
+        self.holds.record(TID, ch.GATE_LINE_FORGED, self.gate(1))
+        self.assertTrue(self.holds.release(TID, ch.DIRECTIVE_CHANGED))
+        self.assertEqual(self.holds.pause_code(TID), ch.GATE_LINE_FORGED)
+        self.assertEqual(self.holds.pause_end(TID), T0 + 200 + 300)
+        # Its first start stays: PAUSE_BOUND counts from it.
+        self.assertEqual(self.holds._tickets[TID]['pause']['since'], T0 + 10)
+
+    def test_pr_s3_a_kept_pause_past_its_end_is_gone_at_release(self):
+        self.holds.record(TID, ch.DIRECTIVE_CHANGED, self.ev())
+        self.holds.record(TID, ch.MODE_LOOSENED, ('auto',))
+        self.clock = T0 + 301
+        self.assertTrue(self.holds.release(TID, ch.DIRECTIVE_CHANGED))
+        self.assertFalse(self.holds.is_held(TID))
+
+    def test_n2_the_ticket_id_rule_is_the_recorders(self):
+        from fleetd import facts
+        for tid in ('WIL-7', 'A.1', 'a_b-c.d', 'X' * 64, 'X' * 65, '.A',
+                    '-A', 'A-1\n', 'A 1', 'A/1', ''):
+            ok = (len(tid) <= ch.TID_MAX
+                  and bool(ch._TID_RE.match(tid)))
+            self.assertEqual(ok, bool(facts._TICKET.match(tid)), repr(tid))
+        self.assertTrue(self.holds.record('A.1', ch.DIRECTIVE_CHANGED,
+                                          self.ev())['paused'])
+        self.assertEqual(self.holds.record('A-1\n', ch.DIRECTIVE_CHANGED,
+                                           self.ev())['status'], ch.INVALID)
+        self.assertTrue(self.make().is_held('A.1'))
+
 
 class PersonFlagOnLoad(_Base):
 

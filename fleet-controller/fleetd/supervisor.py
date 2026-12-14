@@ -5874,11 +5874,20 @@ class Supervisor:
                     if holds.pause_code(tid) != code:
                         continue
                     if holds.release(tid, code):
-                        released.append(tid)
+                        # N4 (whole-PR review of #1014): a timed pause the
+                        # hold kept under it may still hold the ticket.
+                        released.append((tid, holds.pause_end(tid)
+                                         if holds.is_held(tid) else None))
         self._facts.directive_held(held)
-        for tid in released:
-            print(f"fleetd[{os.getpid()}]: {tid} — directive hold ended; "
-                  f"the ticket resumes at its stored position")
+        for tid, until in released:
+            if until is None:
+                print(f"fleetd[{os.getpid()}]: {tid} — directive hold "
+                      f"ended; the ticket resumes at its stored position")
+            else:
+                when = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(until))
+                print(f"fleetd[{os.getpid()}]: {tid} — directive hold "
+                      f"ended; the ticket stays paused by its timed pause "
+                      f"until {when}, then resumes at its stored position")
             self._control_hold_told.discard(tid)
 
     def _directive_paused_ended(self, tids):

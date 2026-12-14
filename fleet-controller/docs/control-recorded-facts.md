@@ -1692,8 +1692,12 @@ its epic waits. The pause costs nothing.
 fleetd plans one fetch per `FLEET_DIRECTIVE_CHECK_SECS` for every epic
 with an open episode, and for every epic a pause is for that had no good
 fetch in this process. It fetches through the linked or held ticket
-checked longest ago, so a put-back, a tightening or a re-parent is seen
-without a boundary (`refetches` on `GET /health`).
+whose last fetch was handled longest ago. Every handled fetch counts: a
+boundary's, a dispatch fetch, this fetch, with any result. So the fetches
+go round the epic's tickets: a ticket that was re-parented, or whose
+fetch fails, does not block a put-back seen through another one (whole-PR
+review of #1014). A put-back, a tightening or a re-parent is seen without
+a boundary (`refetches` on `GET /health`).
 
 **The dispatch wait.** A queued ticket whose first directive fetch has not
 returned in this fleetd process is not dispatched yet: the entry stays in
@@ -1901,7 +1905,11 @@ the link's epic again after a move is a note with `to_epic` equal to
 three notes; a move to E-9 and back to the link is two. The same parent
 again writes nothing. The notice is sent once per ticket and move in a
 process (none for a move back to the link: the ticket is under its own
-epic again), and the log line once per ticket and epoch. The notes have
+epic again), and the log line once per ticket and epoch. A dispatch
+fetch, or the hold's fetch of a ticket that is not active, writes the
+same notes when the ticket's facts hold a link (a held ticket that waits
+on a put-off job, say): it links nothing, but the live parent and the
+rebuilt one agree. The notes have
 no cap: there is at most one fetch per ticket per
 `FLEET_DIRECTIVE_CHECK_SECS` (plus the forced fetch of an epoch's first
 dispatch), and each note needs a change in the tracker; a cap would drop
@@ -1918,7 +1926,11 @@ A person confirms in their own terminal: bash
 back in the tracker."), then a reminder every 24 hours, at most 7. After
 that only the dashboard and `GET /health` show it. A rejected episode is
 reminded within the same cap. All directive notices share a budget of 6
-per epic an hour; more are counted (`notices_over`). The other notices:
+per epic an hour; more are counted (`notices_over`). A start notice the
+budget refuses is not marked sent: each later pass tries again, so it
+goes out within the hour, once per epic and episode (whole-PR review of
+#1014). The budget stays a hard cap: an epic whose directive flips back
+and forth gets at most 6 notices an hour, start notices included. The other notices:
 tightening, put-back, malformed, parent change, confirm, reject, the epic
 limit, and the deferred merge at 24 hours. Field values in a notice are
 checked words only.
@@ -1976,7 +1988,12 @@ issue id prints as `<epic>`.
 
 **How long a hold lasts.** A person pause has no timer. It ends by a
 confirm, a put-back (or a tightening), the ticket's stop or cancel, or the
-setting off.
+setting off. A timed pause (for example `MODE_LOOSENED`) that starts
+while a person pause holds the ticket is kept under it, and a later timed
+key restarts it as it would restart a timed pause. When the person pause
+ends before the timed pause's own end, the ticket stays paused until that
+end, and fleetd's log line says so ("stays paused by its timed pause
+until …"); otherwise it says the ticket resumes.
 
 **What stays forgeable.** fleetd and its workers are one Linux user.
 
