@@ -85,6 +85,17 @@ def _phase_result_line(phase, verdict):
             f'{json.dumps(payload)}\n')
 
 
+def _post_spawn_lines(phase, verdict):
+    """What `router-step.sh post-spawn` writes: for VERIFY and PR-REVIEW its
+    route anchor first, then the parser's record (#1012 review M1: a
+    STEP_4_6 record counts only after the anchor)."""
+    anchor = ''
+    if phase in ('VERIFY', 'PR-REVIEW'):
+        anchor = (f'2026-11-11T10:00:00Z|META|phase-route-anchor|info|'
+                  f'{phase} attempt=1\n')
+    return anchor + (_phase_result_line(phase, verdict) if verdict else '')
+
+
 class _Base(unittest.TestCase):
     """A supervisor over a scratch state dir, with a stub script directory
     in place of the pipeline's lib so a test sees exactly what fleetd ran."""
@@ -144,9 +155,8 @@ class _Base(unittest.TestCase):
         Returns the mocks a test reads: `spawn_phase`, `spawn_pr_iterate`
         and `finalize_terminal`."""
         def _post_spawn(phase_arg, tid, log_file, text, **kw):
-            if verdict:
-                with open(log_file, 'a') as fh:
-                    fh.write(_phase_result_line(phase_arg, verdict))
+            with open(log_file, 'a') as fh:
+                fh.write(_post_spawn_lines(phase_arg, verdict))
             return router_step.PostSpawn(True, '', '')
 
         skip = router_step.Inspector(True, 'skip', '', '')
@@ -519,9 +529,8 @@ class TransitionHookTest(_Base):
 
     def _advance(self, step_id, phase, verdict='PASS', exit_code=0):
         def _post_spawn(phase_arg, tid, log_file, text, **kw):
-            if verdict:
-                with open(log_file, 'a') as fh:
-                    fh.write(_phase_result_line(phase_arg, verdict))
+            with open(log_file, 'a') as fh:
+                fh.write(_post_spawn_lines(phase_arg, verdict))
             return router_step.PostSpawn(True, '', '')
 
         with mock.patch.object(router_step, 'post_spawn',

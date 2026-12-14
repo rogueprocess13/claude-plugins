@@ -9404,7 +9404,7 @@ class Supervisor:
         # #1012 review M1: no pass for STEP_4_6 without post-spawn's own
         # anchor and record from this reap.
         result = self._review_post_spawn_gate(tid, step_id, post, result,
-                                              log_file)
+                                              log_file, bracket_lines)
 
         if step_id in _phase_mod.REVIEW_TERMINAL_STEPS:
             # fleetd writes these two terminals itself; the merge check and
@@ -9584,27 +9584,42 @@ class Supervisor:
 
     @staticmethod
     def _review_bracket_note(log_file, msg):
-        """One `META|review-bracket|warn|` line; never raises."""
+        """One `META|review-bracket|warn|` line; never raises. A `|` or a
+        line break in `msg` is replaced, as `_plog` does."""
         try:
+            text = str(msg)
+            for ch in ('|', '\r', '\n'):
+                text = text.replace(ch, '/' if ch == '|' else ' ')
             _orchestration_mod._append(
-                log_file, '|META|review-bracket|warn|'
-                          + str(msg).replace('|', '/'))
+                log_file, '|META|review-bracket|warn|' + text)
         except Exception:
             pass
 
-    def _review_post_spawn_gate(self, tid, step_id, post, result, log_file):
+    def _review_post_spawn_gate(self, tid, step_id, post, result, log_file,
+                                bracket_lines=()):
         """Fail closed when STEP_4_6's post-spawn did not complete at this
         reap (#1012 review M1). Only `router-step.sh post-spawn` writes the
         route anchor and the `META|phase-result` record after the worker
-        returned; without it the bracket holds only the worker's own lines,
-        and an anchor or record found there must never pass the review (and
-        so never reach the merge). A gate-stop stays as classified."""
+        returned. The review is classified on post-spawn's record only:
+        when post-spawn failed or did not run, or completed but left no
+        record after its own anchor (no capture file, no `jq`, a parser
+        that wrote nothing), the last record in the bracket may be one the
+        worker wrote, and it must never pass the review (and so never reach
+        the merge). The fail carries source `post-spawn`, which `next_step`
+        turns into gate-stop `PR_REVIEW_POST_SPAWN_FAILED` (S1). A gate-stop
+        stays as classified."""
         if (step_id not in _phase_mod.REVIEW_BRACKET_STEPS
-                or (post is not None and post.ok)
                 or result.source == 'gate-stop'):
             return result
-        why = ('not run (FLEET_ROUTER_STEP_SHELL is off)' if post is None
-               else f'failed: {post.detail or "no detail"}')
+        if post is not None and post.ok:
+            if _phase_mod.review_record_after_anchor('PR-REVIEW',
+                                                     bracket_lines):
+                return result
+            why = 'left no record after its anchor'
+        elif post is None:
+            why = 'not run (FLEET_ROUTER_STEP_SHELL is off)'
+        else:
+            why = f'failed: {post.detail or "no detail"}'
         detail = (f'post-spawn {why}; the review is not passed on lines '
                   f'the worker wrote')
         print(f'fleetd[{os.getpid()}]: {tid} {step_id} {detail}',

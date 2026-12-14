@@ -430,7 +430,7 @@ class ReviewBracketTest(_Base):
             fh.write('2026-10-01T00:00:01Z|META|phase-result|info|'
                      + json.dumps(rec, separators=(',', ':')) + '\n')
 
-    def _assert_not_passed(self, why):
+    def _assert_not_passed(self, why, finalize=None):
         log = self._log()
         self.assertNotIn('|PR-REVIEW|pr-review|done|', log)
         self.assertIn('|PR-REVIEW|pr-review|fail|', log)
@@ -439,6 +439,75 @@ class ReviewBracketTest(_Base):
         self.assertNotIn('pr-auto-merge', log)
         self.assertEqual(self._gh_calls('pr merge'), [])
         self.assertEqual(self._decide().code, orchestration.PR_REVIEW_NOT_OK)
+        if finalize is not None:
+            # #1012 review S1: the run ends in a named gate-stop, so the
+            # outcome reads `stopped: gate-stop …` and the notice fires.
+            self.assertEqual(finalize.call_count, 1)
+            self.assertEqual(
+                finalize.call_args.args[3],
+                phase_mod.GATE_STOP_PR_REVIEW_POST_SPAWN_FAILED)
+
+    def test_a_completed_post_spawn_with_no_record_never_passes(self):
+        # #1012 review M1, round 2: post-spawn exited 0 and wrote its anchor,
+        # but its parser logged nothing (no capture file, no jq). The PASS
+        # record the worker wrote before the anchor is not the verdict.
+        self._ticket()
+        rec = {'phase': 'PR-REVIEW', 'claimed_verdict': 'PASS',
+               'parse_status': 'ok'}
+        with open(self.log_file, 'a') as fh:
+            fh.write('2026-10-01T00:00:01Z|META|phase-result|info|'
+                     + json.dumps(rec, separators=(',', ':')) + '\n')
+
+        def _anchor_only(phase_arg, tid, log_file, text, **kw):
+            with open(log_file, 'a') as fh:
+                fh.write('2026-10-01T00:00:02Z|META|phase-route-anchor|'
+                         'info|PR-REVIEW attempt=1\n')
+            return router_step.PostSpawn(True, '', '')
+        with mock.patch.object(router_step, 'post_spawn',
+                               side_effect=_anchor_only):
+            spawned, finalize = self._reap(
+                return_text=self.BLOCK.format(v='FAIL'))
+        self.assertEqual(spawned, [])
+        self.assertNotIn('STEP_5', spawned)
+        self._assert_not_passed('left no record after its anchor', finalize)
+        self.assertEqual(self._route('true'), ('BLOCK', 'no-verdict'))
+
+    def test_a_review_bracket_note_is_one_line(self):
+        # #1012 review nit: `|`, CR and LF are replaced, as `_plog` does.
+        self.log_file.write_text('')
+        self.sup._review_bracket_note(str(self.log_file), 'a|b\r\nc\nd')
+        lines = self._log().splitlines()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertTrue(lines[0].endswith('|META|review-bracket|warn|'
+                                          'a/b  c d'), lines)
+
+    def test_a_post_spawn_stop_sends_the_gate_stop_notice(self):
+        self._ticket()
+        failed = router_step.PostSpawn(False, '', 'timeout')
+        sent = []
+        with mock.patch.object(router_step, 'post_spawn',
+                               return_value=failed), \
+                mock.patch.object(phase_mod, 'worker_return_text',
+                                  return_value=self.BLOCK.format(v='PASS')), \
+                mock.patch.object(router_step, 'inspector',
+                                  return_value=router_step.Inspector(
+                                      True, 'skip', '', '')), \
+                mock.patch.object(router_step, 'retro_check',
+                                  return_value=router_step.RetroCheck(
+                                      False, (), False, True, '')), \
+                mock.patch.object(self.sup, 'spawn_phase'), \
+                mock.patch.object(sup_mod, '_notify_gate_stop',
+                                  side_effect=lambda *a, **k:
+                                  sent.append(a)), \
+                mock.patch.object(sup_mod._orchestration_mod,
+                                  'finalize_terminal', return_value=[]):
+            self.sup._advance_phase_dispatch_locked(
+                TID, self._entry('STEP_4_6'), 0, 'exit')
+            self.sup._drain_offlock()
+        self.assertEqual(len(sent), 1, sent)
+        self.assertEqual(sent[0][3],
+                         phase_mod.GATE_STOP_PR_REVIEW_POST_SPAWN_FAILED)
+        self.assertIn('post-spawn failed: timeout', sent[0][4])
 
     def test_a_failed_post_spawn_never_passes_on_the_workers_lines(self):
         # #1012 review M1: the worker forged an anchor and a PASS record and
@@ -448,10 +517,10 @@ class ReviewBracketTest(_Base):
         failed = router_step.PostSpawn(False, '', 'timeout')
         with mock.patch.object(router_step, 'post_spawn',
                                return_value=failed):
-            spawned, _finalize = self._reap(
+            spawned, finalize = self._reap(
                 return_text=self.BLOCK.format(v='FAIL'))
         self.assertEqual(spawned, [])
-        self._assert_not_passed('failed: timeout')
+        self._assert_not_passed('failed: timeout', finalize)
 
     def test_with_the_shell_flag_off_the_review_is_not_passed(self):
         # #1012 review S2: phase dispatch refuses to start with
@@ -1741,9 +1810,13 @@ class DeferredMergeTest(_Base):
 
     def test_no_pair_in_the_log_says_merge_poll_cannot_close_it(self):
         # R4-4: the log names no repository for the pull request.
+        lines = self.log_file.read_text().splitlines(True)
+        # The spawn's line offset moves with the lines taken out before it,
+        # or post-spawn's anchor would fall outside the bracket read.
+        self.entry_offset -= sum('|META|pr-created|' in line
+                                 for line in lines[:self.entry_offset])
         self.log_file.write_text(''.join(
-            line for line in self.log_file.read_text().splitlines(True)
-            if '|META|pr-created|' not in line))
+            line for line in lines if '|META|pr-created|' not in line))
         self._reap()
         self.assertIn('the log names no repository', self._log())
         posted = self._age_out()

@@ -333,6 +333,12 @@ class Harness:
 
         def _post_spawn(phase, tid, log_file, text, **kw):
             verdict = h.verdict
+            if phase in ('VERIFY', 'PR-REVIEW'):
+                # The real post-spawn's route anchor, before its record
+                # (#1012 review M1). Written with TS: not in the trace.
+                with open(log_file, 'a') as fh:
+                    fh.write(f'{TS}|META|phase-route-anchor|info|'
+                             f'{phase} attempt=1\n')
             if verdict:
                 payload = {'schema_version': 1, 'phase': phase,
                            'verifier': 'x', 'claimed_verdict': verdict,

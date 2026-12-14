@@ -1640,7 +1640,12 @@ class PhaseDispatchRegressionPassTest(unittest.TestCase):
             'schema_version': 1, 'phase': 'PR-REVIEW', 'verifier': 'pr_review',
             'claimed_verdict': 'WARN', 'parse_status': 'ok', 'parse_error': '',
         }
+        # The anchor and WARN record stand for post-spawn's own: a STEP_4_6
+        # reap passes only on a record after post-spawn's anchor (#1012
+        # review M1).
         log_file.write_text(
+            '2026-09-06T10:00:00Z|META|phase-route-anchor|info|PR-REVIEW '
+            'attempt=1\n'
             f'2026-09-06T10:00:00Z|META|phase-result|info|{json.dumps(payload)}\n')
         sup = self._supervisor()
         entry = {
@@ -1649,8 +1654,7 @@ class PhaseDispatchRegressionPassTest(unittest.TestCase):
             'reason': 'dispatched', 'log_line_offset': 0,
         }
         from fleetd import router_step
-        # The WARN record stands for post-spawn's own: a STEP_4_6 reap
-        # without a completed post-spawn is a fail (#1012 review M1).
+        # And post-spawn completed at this reap.
         with mock.patch.dict(os.environ, {router_step.FLAG: 'true'}), \
              mock.patch.object(router_step, 'post_spawn',
                                return_value=router_step.PostSpawn(
