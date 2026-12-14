@@ -625,13 +625,12 @@ class OnOffOn(unittest.TestCase):
                       if r['kind'] == 'note']
             self.assertIn('ticket-terminal', topics)
 
-    @unittest.expectedFailure
     def test_f13_flag_on_off_on_takes_a_baseline_under_phase_dispatch(self):
-        """F13: "flag on, off, on → baseline notes". Expected failure: every
-        phase spawn gets the same generation (`_resolve_generation` reads
-        `{tid}-run.json`, phase workers write `{tid}-<phase>-run.json`), so
-        D3a's start gap (generation past the last phase-spawn by more than
-        one) never fires and the off period is not baselined."""
+        """F13: "flag on, off, on → baseline notes". Each phase spawn takes
+        the next generation (`_resolve_generation` reads the
+        `{tid}-<phase>-run.json` files too, 0.115.5), so D3a's start gap
+        (generation past the last phase-spawn by more than one) fires and
+        the off period is baselined."""
         complexity, script = ct.scenarios()['auto-simple']
         with FactsHarness(complexity) as h:
             first = self._on_off_on(h, script)

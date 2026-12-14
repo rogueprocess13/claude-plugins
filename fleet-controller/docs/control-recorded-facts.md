@@ -186,6 +186,15 @@ it, or when the ticket's generation moved by more than one spawn since the
 last `phase-spawn` record (fleetd did not watch it in between). A ticket
 fleetd watched the whole time gets no baseline.
 
+Since 0.115.5 (F13) a ticket's generation moves by one at every phase
+spawn under phase dispatch: `_resolve_generation` reads the per-phase run
+records (`{tid}-<phase>-run.json`) as well as `{tid}-run.json`, and the
+last-generation record keeps the highest generation. Before, every spawn
+of a ticket had the same generation, so the gap never showed and a flag
+on, off, on took no baseline. An inspector or prescan worker records no
+`phase-spawn` and runs at the ticket's current generation, so it opens no
+gap.
+
 ## Nothing waits on the ledger
 
 A spawn, reap, gate or terminal never waits for the ledger, and a ledger
