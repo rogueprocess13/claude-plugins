@@ -523,6 +523,89 @@ test_readers_on_a_refused_manifest() {
   ok "control's copies are as they were" "Canceled Done" "$(jq -r .stage "$target" "$target-e" | xargs)"
 }
 
+# A refused name is never "there is none": nothing new is written over it.
+# plant <how> <path> — put something a worker can make at <path>.
+plant() {
+  mv "$2" "$TOP/control/kept" 2>/dev/null || true
+  case "$1" in
+  link) ln -s "$TOP/control/kept" "$2" ;;
+  dangling) ln -s "$TOP/zone/nowhere" "$2" ;;
+  fifo) mkfifo "$2" ;;
+  esac
+}
+tree() { (cd "$REPOS_ROOT/.ticket-auto/initiatives" && find . -not -name '*.lock' -printf '%p %y %l\n' | LC_ALL=C sort); }
+
+test_a_refused_name_is_not_made_anew() {
+  local how what path before body='{"initiative": "INIT-1", "type": "bug", "stage": "Review", "blocked_by": ["T-0"]}'
+  for what in index manifest; do
+    for how in link dangling fifo; do
+      fresh
+      deployment 4242
+      manifest ticket T-1 "$body"
+      path="$MANIFEST"
+      [ "$what" = manifest ] || path="$REPOS_ROOT/.ticket-auto/initiatives/_index/T-1.initiative"
+      plant "$how" "$path"
+      before=$(tree)
+      # A link to a readable manifest stays: every later read refuses it.
+      [ "$what-$how" = manifest-link ] ||
+        ok "$what $how: ensure refuses" 1 "$([ "$(rc with_lib manifest-write.sh 'ensure_ticket_manifest T-1')" -ne 0 ] && echo 1)"
+      rc with_lib manifest-write.sh 'ensure_ticket_manifest T-1' >/dev/null
+      ok "$what $how: exists says refused" 2 "$(rc with_lib manifest-read.sh 'ticket_manifest_exists T-1')"
+      ok "$what $how: a new manifest is refused" 1 "$(rc with_lib manifest-write.sh 'write_ticket_manifest T-1 INIT-1 chore')"
+      ok "$what $how: so is an ad-hoc one over the index" "$([ "$what" = index ] && echo 1 || echo 0)" \
+        "$([ "$what" = index ] && rc with_lib manifest-write.sh 'write_ticket_manifest T-1 _adhoc chore' || echo 0)"
+      ok "$what $how: the tree is as it was" "$before" "$(tree)"
+      # The cleanup sweep attaches a ticket whose manifest it cannot read: not at all.
+      with_lib manifest-write.sh "$(sed -n '/^_ecs_mark_attach() {/,/^}/p' "$ZLIB/epic-cleanup-sweep.sh")"'
+        EPIC=E-1 ST_ATTEMPTS=0
+        _ecs_err() { :; }; _ecs_out() { exit 0; }; _ecs_state_write_or_die() { :; }
+        _ecs_mark_attach T-1' >/dev/null || true
+      ok "$what $how: the sweep leaves it too" "$before" "$(tree)"
+    done
+  done
+  fresh
+  ok "no entry at all: made" 0 "$(rc with_lib manifest-write.sh 'ensure_ticket_manifest T-5')"
+  ok "as ad-hoc" _adhoc "$(cat "$REPOS_ROOT/.ticket-auto/initiatives/_index/T-5.initiative")"
+  # An epic id whose epic manifest is refused gets no ticket manifest.
+  manifest epic E-1 '{"stage": "Todo", "children": []}'
+  plant fifo "$MANIFEST"
+  before=$(tree)
+  ok "flow.sh on a refused epic" 13 \
+    "$(cd "$TOP/zone" && rc env CLAUDE_SKILLS_LIB="$ZLIB" bash "$TOP/plugin/skills/ticket-flow/flow.sh" E-1 appraise-start)"
+  ok "and the tree is as it was" "$before" "$(tree)"
+}
+
+# A person confirmed a looser directive of the ticket's OLD epic. While the
+# current epic cannot be read, that confirm does not count.
+test_a_refused_epic_confirms_nothing() {
+  local how what path idx mode
+  for what in index manifest epic; do
+    for how in none link dangling fifo; do
+      fresh
+      deployment 4242
+      mkdir -p "$TOP/control/facts"
+      printf '%s\n' CONTROL_FACTS_V=1 CONTROL_FACTS_STATE=ok CONTROL_DIRECTIVE_STATE=verified \
+        CONTROL_MERGE_POLICY= CONTROL_UAT_POLICY=epic CONTROL_INTEGRATION_BRANCH=epic/old \
+        CONTROL_DIRECTIVE_CONFIRMED=1 CONTROL_DIRECTIVE_EPIC=E-9 >"$TOP/control/facts/T-1.facts"
+      manifest epic E-1 '{"branch": "epic/x", "uat_policy": "per-ticket", "merge_policy": "manual", "children": ["T-1"]}'
+      path="$MANIFEST"
+      manifest ticket T-1 '{"initiative": "INIT-1", "stage": "Review"}'
+      idx="$REPOS_ROOT/.ticket-auto/initiatives/_index/T-1.initiative"
+      case "$what" in index) path="$idx" ;; manifest) path="$MANIFEST" ;; esac
+      [ "$how" = none ] || plant "$how" "$path"
+      export FLEET_CONTROL_FACTS_DIR="$TOP/control/facts"
+      ok "$what $how: merge policy" manual "$(with_lib branch-resolve.sh 'resolve_merge_policy T-1')"
+      ok "$what $how: UAT policy" per-ticket "$(with_lib branch-resolve.sh 'resolve_uat_policy T-1')"
+      ok "$what $how: UAT policy given today's" per-ticket "$(with_lib branch-resolve.sh 'branch_cf_uat_policy T-1 per-ticket')"
+      ok "$what $how: the merge rule stops" "epic Branch Directive Merge Policy: manual requires human merge" \
+        "$(with_lib branch-resolve.sh 'AUTONOMY=auto MERGE_POLICY=manual merge_blocked_reason T-1')"
+      ok "$what $how: the branch is not the old epic's" 0 \
+        "$(with_lib branch-resolve.sh 'resolve_branch_context T-1 --title x --parent-json "{\"id\":\"u\",\"identifier\":\"E-1\"}"' | grep -c epic/old || true)"
+      unset FLEET_CONTROL_FACTS_DIR
+    done
+  done
+}
+
 echo "worker zone ($LIB)"
 for t in $(declare -F | awk '{print $3}' | grep '^test_'); do
   [ -z "${1:-}" ] || [[ "$t" == *"$1"* ]] || continue

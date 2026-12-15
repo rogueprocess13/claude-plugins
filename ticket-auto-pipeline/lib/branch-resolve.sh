@@ -52,9 +52,16 @@ _epic_branch_directive() {
   local epic_id="$1"
   _EBD_BRANCH="" _EBD_UAT_POLICY="" _EBD_MERGE_POLICY="" _EBD_SOURCE=""
 
-  if [ -n "$epic_id" ] && declare -f epic_manifest_exists >/dev/null 2>&1 &&
-    epic_manifest_exists "$epic_id" 2>/dev/null; then
-    local _ebd_r=0
+  local _ebd_r=1
+  if [ -n "$epic_id" ] && declare -f epic_manifest_exists >/dev/null 2>&1; then
+    _ebd_r=0
+    epic_manifest_exists "$epic_id" 2>/dev/null || _ebd_r=$?
+    if manifest_refused "$_ebd_r"; then
+      _epic_directive_refused
+      return 2
+    fi
+  fi
+  if [ "$_ebd_r" -eq 0 ]; then
     _EBD_BRANCH=$(get_epic_manifest_field "$epic_id" branch 2>/dev/null) || _ebd_r=$?
     _EBD_UAT_POLICY=$(get_epic_manifest_field "$epic_id" uat_policy 2>/dev/null) || _ebd_r=$?
     _EBD_MERGE_POLICY=$(get_epic_manifest_field "$epic_id" merge_policy 2>/dev/null) || _ebd_r=$?
@@ -101,6 +108,11 @@ _BR_CF_CONFIRMED=""
 _BR_CF_EPIC=""
 _BR_CF_CUR=""
 _BR_CF_TOLD=""
+# The current epic when control was refused a manifest that names it
+# (two-user deployment). No epic has this id, so no confirm counts for it:
+# the stricter value of each policy is used. Never "" for a refusal, which
+# means "the parent was lost" and lets the confirm of an old epic count.
+_BR_CF_UNKNOWN="?"
 
 _branch_cf_clear() {
   _BR_CF_STATE="" _BR_CF_MERGE="" _BR_CF_UAT="" _BR_CF_INTEGRATION="" _BR_CF_CONFIRMED=""
@@ -111,7 +123,8 @@ _branch_cf_clear() {
 # control_facts_load has just read (and checked). rc 0 when the state is
 # `verified`. With a confirm, the ticket's current epic (_BR_CF_CUR, round
 # R): <current epic> when given (even empty), else resolve_ticket_epic
-# <TID>; nothing found reads as empty.
+# <TID>; nothing found reads as empty, a refused manifest as
+# _BR_CF_UNKNOWN.
 _branch_cf_take() {
   _branch_cf_clear
   [ "${CONTROL_DIRECTIVE_STATE:-}" = verified ] || return 1
@@ -124,7 +137,13 @@ _branch_cf_take() {
   if [ $# -ge 2 ]; then
     _BR_CF_CUR="${2:-}"
   elif [ "$_BR_CF_CONFIRMED" = 1 ] && [ -n "${1:-}" ] && declare -f resolve_ticket_epic >/dev/null 2>&1; then
-    _BR_CF_CUR=$(resolve_ticket_epic "$1" 2>/dev/null) || _BR_CF_CUR=""
+    local _cft_rc=0
+    _BR_CF_CUR=$(resolve_ticket_epic "$1" 2>/dev/null) || _cft_rc=$?
+    if manifest_refused "$_cft_rc"; then
+      _BR_CF_CUR="$_BR_CF_UNKNOWN"
+    elif [ "$_cft_rc" -ne 0 ]; then
+      _BR_CF_CUR=""
+    fi
   fi
   return 0
 }
@@ -470,7 +489,10 @@ resolve_uat_policy() {
   fi
 
   _epic_branch_directive "$parent_id" >/dev/null 2>&1 || true
-  ! manifest_refused "$_rte_rc" || _epic_directive_refused
+  if manifest_refused "$_rte_rc"; then
+    _epic_directive_refused
+    parent_id="$_BR_CF_UNKNOWN"
+  fi
   # Control facts (slice 6b-D): stricter of fleetd's verified value and
   # the manifest's until a person confirmed (branch_cf_uat_policy). Its
   # one-line notice goes nowhere here: callers read this in $(...), where
@@ -503,7 +525,10 @@ resolve_merge_policy() {
   fi
 
   _epic_branch_directive "$parent_id" >/dev/null 2>&1 || true
-  ! manifest_refused "$_rte_rc" || _epic_directive_refused
+  if manifest_refused "$_rte_rc"; then
+    _epic_directive_refused
+    parent_id="$_BR_CF_UNKNOWN"
+  fi
   # Control facts (slice 6b-D; review of 6b-D, D-S1): with fleetd's
   # directive verified, the stricter of its value and the manifest's until
   # a person confirmed, then its value (_branch_cf_merge).

@@ -806,9 +806,13 @@ _fleet_dispatch_initiative_locked() {
       _mc_missing="${DOR_MISSING:-}"
       _mc_semantic="${DOR_SEMANTIC:-}"
     fi
-    if declare -f ticket_dispatch_blocked_by_flags >/dev/null 2>&1 &&
-      ticket_dispatch_blocked_by_flags "$child_id" 2>/dev/null; then
-      _mc_flags_blocked=true
+    if declare -f ticket_dispatch_blocked_by_flags >/dev/null 2>&1; then
+      local _mc_flags_rc=0
+      ticket_dispatch_blocked_by_flags "$child_id" 2>/dev/null || _mc_flags_rc=$?
+      # Refused: the flag may be set.
+      if [ "$_mc_flags_rc" -eq 0 ] || _fleet_manifest_refused "$_mc_flags_rc"; then
+        _mc_flags_blocked=true
+      fi
     fi
     if [ "$_mc_readiness_rc" != "0" ] || [ "$_mc_flags_blocked" = "true" ]; then
       not_ready_count=$((not_ready_count + 1))

@@ -123,7 +123,16 @@ fi
 
 # An epic is refused before any manifest is touched: ensure_ticket_manifest
 # below would otherwise give the epic id an ad-hoc ticket manifest.
-if declare -f epic_manifest_exists >/dev/null 2>&1 && epic_manifest_exists "$TICKET_ID" 2>/dev/null; then
+_epic_rc=1
+if declare -f epic_manifest_exists >/dev/null 2>&1; then
+  _epic_rc=0
+  epic_manifest_exists "$TICKET_ID" 2>/dev/null || _epic_rc=$?
+fi
+if manifest_refused "$_epic_rc"; then
+  echo "ticket-cancel: an epic manifest for $TICKET_ID is there and was refused — nothing cancelled" >&2
+  exit 3
+fi
+if [ "$_epic_rc" -eq 0 ]; then
   echo "ticket-cancel: $TICKET_ID is an epic — cancel applies to tickets only. Stop the epic with fleet-controller, then cancel its children." >&2
   exit 5
 fi

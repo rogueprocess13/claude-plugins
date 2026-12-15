@@ -463,7 +463,9 @@ done < <(echo "$def" | jq -r '.removes[]? // empty')
 # practice.
 EPIC_PAYLOAD=$(jq -nc --arg id "$TICKET_ID" '{identifier: $id}')
 IS_EPIC=false
-is_epic_issue "$EPIC_PAYLOAD" && IS_EPIC=true
+_EPIC_RC=0
+is_epic_issue "$EPIC_PAYLOAD" || _EPIC_RC=$?
+[ "$_EPIC_RC" -ne 0 ] || IS_EPIC=true
 
 _manifest_get() {
   if $IS_EPIC; then
@@ -517,6 +519,7 @@ _stop_if_refused() {
   echo "flow.sh: the manifest of ${TICKET_ID} could not be read; '${TRIGGER}' not applied" >&2
   exit 13
 }
+_stop_if_refused "$_EPIC_RC" # a refused epic manifest: this may be an epic
 CURRENT_STAGE=$(_manifest_get stage) || _stop_if_refused $?
 CURRENT_FLAGS_JSON=$(_manifest_get flags) || _stop_if_refused $?
 # -s: on empty input (no manifest, or no flags in it) `jq -e` exits 0 on jq 1.6.

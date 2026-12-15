@@ -233,7 +233,9 @@ get_epic_manifest_field() {
   _manifest_read_field "$manifest_path" "$field"
 }
 
-# ticket_manifest_exists <TID> — exit 0 if a ticket manifest file exists.
+# ticket_manifest_exists <TID> — exit 0 if a ticket manifest file exists, 1
+# if none does. 2 (two-user deployment only): the index entry or the manifest
+# is there and is no file control reads, so a caller must not write a new one.
 ticket_manifest_exists() {
   local tid="$1"
   local repos_root
@@ -247,18 +249,23 @@ ticket_manifest_exists() {
   local _tme_path="$repos_root/.ticket-auto/initiatives/$init/tickets/$tid/planner/manifest.json"
   # A linked manifest is "no manifest" here as it is for the field read
   # (_manifest_read_field).
-  _manifest_guard "$_tme_path" 2>/dev/null || return 1
+  _manifest_guard "$_tme_path" 2>/dev/null || {
+    ! wz_on || return 2
+    return 1
+  }
   [ -f "$_tme_path" ]
 }
 
-# epic_manifest_exists <EPIC> — exit 0 if an epic manifest file exists.
+# epic_manifest_exists <EPIC> — exit 0 if an epic manifest file exists; 1 and
+# 2 as ticket_manifest_exists.
 epic_manifest_exists() {
   local epic="$1"
   local repos_root
   repos_root=$(_manifest_repos_root) || return 3
   [[ "$epic" =~ $_MANIFEST_ID_RE ]] || return 3
 
-  [ -f "$repos_root/.ticket-auto/initiatives/$epic/epic/manifest.json" ]
+  local _eme_path="$repos_root/.ticket-auto/initiatives/$epic/epic/manifest.json"
+  [ -f "$_eme_path" ] || _manifest_absent "$_eme_path"
 }
 
 # _manifest_canonical_epic <repos_root> <EPIC>
@@ -300,10 +307,13 @@ resolve_ticket_epic() {
   repos_root=$(_manifest_repos_root) || return 3
   [[ "$tid" =~ $_MANIFEST_ID_RE ]] || return 3
 
-  local cand
+  local cand cand_rc
   for cand in "$@"; do
     [ -n "$cand" ] || continue
-    if epic_manifest_exists "$cand" 2>/dev/null; then
+    cand_rc=0
+    epic_manifest_exists "$cand" 2>/dev/null || cand_rc=$?
+    ! manifest_refused "$cand_rc" || return 2
+    if [ "$cand_rc" -eq 0 ]; then
       _manifest_canonical_epic "$repos_root" "$cand"
       return 0
     fi
@@ -314,7 +324,10 @@ resolve_ticket_epic() {
   ! manifest_refused "$init_rc" || return 2
   [ "$init_rc" -eq 0 ] || init=""
   case "$init" in "" | null | _adhoc) ;; *)
-    if epic_manifest_exists "$init" 2>/dev/null; then
+    cand_rc=0
+    epic_manifest_exists "$init" 2>/dev/null || cand_rc=$?
+    ! manifest_refused "$cand_rc" || return 2
+    if [ "$cand_rc" -eq 0 ]; then
       _manifest_canonical_epic "$repos_root" "$init"
       return 0
     fi
@@ -323,6 +336,10 @@ resolve_ticket_epic() {
 
   local base="$repos_root/.ticket-auto/initiatives" m epic none=1
   [ -d "$base" ] || return 1
+  # Two-user deployment: a link or a FIFO at the name is listed too, so it is
+  # refused below and not taken for "no such epic".
+  local -a files=(-type f)
+  ! wz_on || files=()
   while IFS= read -r m; do
     [ -n "$m" ] || continue
     epic="${m#"$base"/}"
@@ -338,7 +355,7 @@ resolve_ticket_epic() {
       echo "$epic"
       return 0
     fi
-  done < <(find "$base" -mindepth 3 -maxdepth 3 -type f -path '*/epic/manifest.json' 2>/dev/null | sort)
+  done < <(find "$base" -mindepth 3 -maxdepth 3 "${files[@]}" -path '*/epic/manifest.json' 2>/dev/null | sort)
   return "$none"
 }
 
