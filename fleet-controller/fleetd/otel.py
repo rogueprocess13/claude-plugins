@@ -453,12 +453,12 @@ class TicketTranslator:
                 payload = json.loads(msg)
                 if payload.get('phase') and payload.get('model'):
                     self.phase_models[payload['phase']] = payload['model']
-            except (ValueError, TypeError):
+            except (ValueError, TypeError, RecursionError):
                 pass
         elif step == 'run-id':
             try:
                 payload = json.loads(msg)
-            except (ValueError, TypeError):
+            except (ValueError, TypeError, RecursionError):
                 payload = {}
             new_run_id = payload.get('run_id') or None
             if new_run_id:
@@ -471,7 +471,7 @@ class TicketTranslator:
         elif step == 'version':
             try:
                 payload = json.loads(msg)
-            except (ValueError, TypeError):
+            except (ValueError, TypeError, RecursionError):
                 payload = {}
             if payload.get('ticket_auto'):
                 self.pipeline_version = payload['ticket_auto']
@@ -489,7 +489,7 @@ class TicketTranslator:
         elif step == 'trace-context':
             try:
                 payload = json.loads(msg)
-            except (ValueError, TypeError):
+            except (ValueError, TypeError, RecursionError):
                 payload = {}
             phase = payload.get('phase')
             session_id = payload.get('session_id')
@@ -1072,7 +1072,7 @@ class Exporter:
                         continue
                     try:
                         event = json.loads(line)
-                    except ValueError:
+                    except (ValueError, RecursionError):
                         continue
                     if event.get('kind') != 'cost':
                         continue

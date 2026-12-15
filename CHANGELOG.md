@@ -25,9 +25,10 @@ Two-user deployments only (slice P3c). With no `/etc/fleet-controller/deployment
 - **One process per fleet scan** opens all manifests and logs, where each manifest read started its own.
 - **`ticket_manifest_exists` and `epic_manifest_exists` answer 2 for a refused manifest.** `ensure_ticket_manifest`, the epic cleanup sweep, `flow.sh` (exit 13), `cancel.sh` (exit 3) and dispatch stop on it. Nothing is created over a name control could not read.
 - **`pr-feedback-check` answers `NEXT=REFUSED`** for a log control does not read: not a route.
+- **One bad line stays with its ticket.** A verdict record `jq` cannot read counts as a BLOCK (it hid every recorded verdict before), and a line in `runs.jsonl` that is no JSON object is left out of the merge poll and the score export (it ended both for all tickets).
 - **fleetd does not start on an older pipeline** (`TWO_USER_PIPELINE_TOO_OLD`): the script root, or the installed pipeline, must have `lib/worker-zone.sh` with `wz_view` and be at least the `two-user-deployment` line of `requires-flags.tsv`.
 - **fleetd may be started in a folder of control's own.** The startup environment check, the ticket preamble, the resume lookup and the look for a project `playwright` server use the tickets root.
-- **Both modes:** `_count_restarts` and `_last_effective_line` return 1 for a refused log. A `flow.sh` beside an older `manifest-read.sh` no longer prints a missing function. `verdict-recompute.sh` takes the age of a linked evidence file from the file, not the link.
+- **Both modes:** one log, outbox or output line that a worker nested too deeply for the JSON parser is skipped as a malformed line; it raised out of fleetd's cycle before. `_count_restarts` and `_last_effective_line` return 1 for a refused log. A `flow.sh` beside an older `manifest-read.sh` no longer prints a missing function. `verdict-recompute.sh` takes the age of a linked evidence file from the file, not the link.
 
 ## 0.219.0 / fleet-controller 0.130.0 (2026-12-15) — control's git runs as the worker
 

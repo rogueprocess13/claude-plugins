@@ -703,7 +703,7 @@ class FleetStore:
             data = json.loads(payload)
             if not isinstance(data, dict):
                 raise ValueError('phase-result payload is not an object')
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, RecursionError):
             self.conn.execute(
                 'INSERT OR IGNORE INTO phase_results '
                 '(tid, line_no, iso, parse_status, parse_error, raw_json) '
@@ -797,7 +797,7 @@ class FleetStore:
                 continue
             try:
                 entry = json.loads(line)
-            except (ValueError, TypeError):
+            except (ValueError, TypeError, RecursionError):
                 continue
             tid = entry.get('tid')
             phase = entry.get('phase')

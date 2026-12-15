@@ -471,7 +471,7 @@ class PhaseStreamTranslator:
             return []
         try:
             frame = json.loads(line)
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, RecursionError):
             return [self._envelope(
                 {'kind': 'stream_error',
                  'raw': _truncate(self._redact(line), self._max_field)}, now)]
@@ -553,7 +553,7 @@ def _last_run_id(log_lines):
         if phase == 'META' and step == 'run-id':
             try:
                 payload = json.loads(msg)
-            except (ValueError, TypeError):
+            except (ValueError, TypeError, RecursionError):
                 continue
             run_id = payload.get('run_id') or run_id
     return run_id
@@ -573,7 +573,7 @@ def _last_phase_result_for(log_lines, phase):
         if log_phase == 'META' and step == 'phase-result':
             try:
                 payload = json.loads(msg)
-            except (ValueError, TypeError):
+            except (ValueError, TypeError, RecursionError):
                 continue
             if payload.get('phase') == phase:
                 result = payload
@@ -888,7 +888,7 @@ def _read_findings(path):
             continue
         try:
             entry = json.loads(line)
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, RecursionError):
             continue
         fingerprint = entry.get('fingerprint')
         if fingerprint:

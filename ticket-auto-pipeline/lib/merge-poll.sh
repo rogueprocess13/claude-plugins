@@ -29,6 +29,7 @@ if ! declare -f _wz_take >/dev/null 2>&1; then
       return 1
     }
     wz_view() { _WZ_PATH="$1" && _wz_absent "$1" || { _WZ_PATH=/dev/null/refused && return 1; }; }
+    wz_on() { ! _wz_absent 2>/dev/null; }
   fi
   unset _wz_dir
 fi
@@ -206,6 +207,19 @@ _merge_poll_stale_ev() {
     '{kind:"merge",tid:$tid,pr:$pr,repo:(if $repo == "" then null else $repo end),state:"stale",merged_at:null,merge_sha:null,observed_at:(now|strftime("%Y-%m-%dT%H:%M:%SZ"))}'
 }
 
+# _merge_poll_slurp VIEW JQ_ARGS... — `jq -s` over a runs.jsonl. Every ticket's
+# records are in that one file and a worker writes it: with two users a line
+# that is no JSON object is left out, or it would end the poll for all tickets.
+_merge_poll_slurp() {
+  local runs_view="$1"
+  shift
+  if wz_on; then
+    jq -cR 'fromjson? | objects' <"$runs_view" | jq -s "$@"
+  else
+    jq -s "$@" <"$runs_view"
+  fi
+}
+
 # ── merge_poll_candidates ─────────────────────────────────────────────────────
 # Usage: merge_poll_candidates RUNS_FILE
 # Prints a JSON array on stdout: one entry per tid whose latest `run` event
@@ -239,7 +253,7 @@ merge_poll_candidates() {
     fi
   fi
 
-  jq -sc --argjson ctl "$ctl" --rawfile ctlraw "$cfile" '
+  _merge_poll_slurp "$_WZ_PATH" -c --argjson ctl "$ctl" --rawfile ctlraw "$cfile" '
     (if $ctl then
       ($ctlraw | split("\n") | map(fromjson? | objects | select(.kind == "merge")
         | [.tid, .repo, .pr, .state, .observed_at] | map(tojson) | join("\t")))
@@ -268,7 +282,7 @@ merge_poll_candidates() {
           end
         end
       )
-  ' <"$_WZ_PATH" 2>/dev/null || echo "[]"
+  ' 2>/dev/null || echo "[]"
 }
 
 # ── merge_poll_one ────────────────────────────────────────────────────────────
@@ -393,7 +407,7 @@ merge_poll_close_merged() {
     tids=$(jq -rRs --arg since "$since" --arg only "$only_tid" '
       [split("\n")[] | fromjson? | objects
         | select(.kind == "merge" and .state == "merged")
-        | select((.tid // "") | test("^[A-Za-z0-9_-]+$"))
+        | select((.tid // "") | strings | test("^[A-Za-z0-9_-]+$"))
         | select($only == "" or .tid == $only)
         | select((.observed_at // "") >= $since)
         | .tid] | unique | .[]' "$_WZ_PATH" 2>/dev/null) || tids=""

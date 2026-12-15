@@ -185,6 +185,38 @@ class TestTicketsRoot(Base):
         self.two_users()
         self.assertFalse(supervisor._project_defines_playwright())
 
+    def test_a_deeply_nested_file_there_defines_nothing(self):
+        deep = '[' * 200000
+        (self.tickets / '.mcp.json').write_text(
+            '{"mcpServers": ' + deep + ']' * 200000 + '}')
+        self.two_users()
+        self.assertFalse(supervisor._project_defines_playwright())
+
+
+class TestDeepLines(unittest.TestCase):
+    """One line a worker nested too deeply is skipped as a malformed one."""
+
+    DEEP = '[' * 200000 + ']' * 200000
+
+    def test_json_itself_raises(self):
+        with self.assertRaises(RecursionError):
+            json.loads(self.DEEP)
+
+    def test_the_readers_skip_it(self):
+        from fleetd import facts, phase_dispatch, pusher
+        with tempfile.TemporaryDirectory() as tmp:
+            outbox = Path(tmp) / 'ABC-1-outbox.jsonl'
+            outbox.write_text(self.DEEP + '\n[1]\n{"seq": 7, "event": "x"}\n')
+            self.assertEqual(pusher._outbox_tail_seq(tmp, 'ABC-1'), 7)
+            capture = Path(tmp) / 'out.json'
+            capture.write_text(self.DEEP)
+            phase_dispatch.worker_return_text(str(capture))
+        line = f'2026-01-01T00:00:00Z|META|phase-result|info|{self.DEEP}'
+        self.assertIsNone(phase_dispatch._last_ndjson_result_frame(self.DEEP))
+        self.assertEqual(
+            facts.pr_pairs([line.replace('phase-result', 'pr-created')]), [])
+        self.assertIsNone(phase_dispatch._last_phase_result([line]))
+
 
 if __name__ == '__main__':
     unittest.main()

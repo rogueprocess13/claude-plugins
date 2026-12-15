@@ -524,7 +524,7 @@ def pr_pairs(lines):
             continue
         try:
             payload = json.loads(parts[4])
-        except ValueError:
+        except (ValueError, RecursionError):
             continue
         if not isinstance(payload, dict):
             continue

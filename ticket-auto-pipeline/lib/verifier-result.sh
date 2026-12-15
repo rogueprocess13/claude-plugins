@@ -41,6 +41,7 @@ if ! declare -f _wz_take >/dev/null 2>&1; then
     }
     wz_append() { _wz_absent "$1" && printf '%s\n' "$2" >>"$1"; }
     wz_view() { _WZ_PATH="$1" && _wz_absent "$1" || { _WZ_PATH=/dev/null/refused && return 1; }; }
+    wz_on() { ! _wz_absent 2>/dev/null; }
   fi
   unset _wz_dir
 fi
@@ -258,7 +259,8 @@ verify_record_verdict() {
 # Prints nothing (and always returns 0) when the log is missing, empty, has
 # no verdict-bearing records, or every pair's latest verdict is PASS/WARN.
 # The one exception is a log control is refused (two-user deployment): its
-# verdicts are not known, so one BLOCK of its own is printed.
+# verdicts are not known, so one BLOCK of its own is printed. The same, with
+# two users only, for a log with a record jq cannot read.
 # Absence of evidence is deliberately not failure — a ticket with zero
 # verifier-results must transition exactly as it did before this reader
 # existed.
@@ -296,5 +298,9 @@ verifier_latest_verdict() {
         and ($m["pr_review|PR-REVIEW"].v // "") == "PASS"
         and ($m["pr_review|PR-REVIEW"].i // -1) > .value.i) | not)
     | .key + "|" + .value.v
-  ' 2>/dev/null || true
+  ' 2>/dev/null || {
+    # A record jq cannot read hides every other one. With two users a worker
+    # could clear a BLOCK so: no verdict is known then, as for a refused log.
+    ! wz_on || echo 'pipeline_log|REFUSED|BLOCK'
+  }
 }

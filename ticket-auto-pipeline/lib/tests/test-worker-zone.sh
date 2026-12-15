@@ -387,6 +387,13 @@ test_zsh_knows_who_asks() {
   : >"$TOP/plugin/fleetd/zone_io.py"
   ok "another user's zsh finds the tool" "zone $ZLIB/../fleetd/zone_io.py" "$(zsh_judge "$ZLIB")"
   rm -rf "$TOP/plugin/fleetd"
+  # A view in zsh: read by a program, by a redirection, and a planted link.
+  z 'wz_append logs/a one; wz_append logs/b two'
+  zsh_view() { (cd "$TOP/zone" && timeout 60 zsh -f -c "source \"\$1/worker-zone.sh\"; $1" _ "$ZLIB" 2>/dev/null | xargs); }
+  ok "zsh: two views, each read twice" "one two one two" \
+    "$(zsh_view 'wz_view logs/a; a="$_WZ_PATH"; wz_view logs/b; b="$_WZ_PATH"; cat "$a" "$b"; read -r x <"$a"; echo "$x"; (cat "$b")')"
+  ln -sf "$TOP/control/secret" "$TOP/zone/logs/a"
+  ok "zsh: a link is refused" "rc 1" "$(zsh_view 'r=0; wz_view logs/a || r=$?; cat "$_WZ_PATH"; echo "rc $r"')"
 }
 
 test_a_library_by_a_name_with_no_folder() {
@@ -722,6 +729,7 @@ EOF
     good_ticket
     sed -i '/|MAINTENANCE|/d; /|META|outcome|/d' "$LOGF"
     echo '7Z|META|pr-created|info|{"pr":7,"url":"https://github.com/acme/web/pull/7","repo":"acme/web"}' >>"$LOGF"
+    chmod 664 "$LOGF" # both users write a log, whatever this shell's umask is
     printf 'CONTROL_FACTS_V=1\nCONTROL_FACTS_STATE=ok\nCONTROL_POSITION=STEP_4_6\nCONTROL_PRS=%s\n' "$how" >"$TOP/control/facts/T-1.facts"
     got=$(cd "$TOP/zone" && PATH="$TOP/bin:$PATH" FLEET_CONTROL_FACTS_DIR="$TOP/control/facts" CLAUDE_SKILLS_LIB="$ZLIB" \
       bash "$ZLIB/../skills/ticket-detect-resume/detect-resume.sh" T-1 | sed -n 's/.*RESUME_STEP: *//p') || true
@@ -748,6 +756,47 @@ test_views_of_two_files() {
     wz_view logs/a; mine_view="$_WZ_PATH"
     for i in $(seq 30); do echo "$i" >"logs/n$i"; wz_view "logs/n$i"; done
     cat "$mine_view"')"
+}
+
+# One manifest jq cannot parse, of three opened together: it is refused, and
+# only it.
+test_one_bad_manifest_of_three() {
+  local t names=()
+  fresh
+  deployment 4242
+  for t in T-1 T-2 T-3; do
+    manifest ticket "$t" "{\"tid\": \"$t\", \"stage\": \"Todo\"}"
+    names+=("$MANIFEST")
+    [ "$t" != T-2 ] || python3 -c 'print("{\"stage\": " + "[" * 100000 + "]" * 100000 + "}")' >"$MANIFEST"
+  done
+  ok "each ticket has its own answer" "Todo 0 2 refused Todo 0" "$(export L="$ZLIB" NAMES="${names[*]}" && with_lib manifest-read.sh '
+    wz_view_scan $NAMES
+    for t in T-1 T-2 T-3; do
+      r=0; v=$(get_ticket_manifest_field "$t" stage 2>/dev/null) || r=$?
+      echo "$v $r"; ! manifest_refused "$r" || echo refused
+    done' | xargs)"
+}
+
+# One line of one ticket: it may not clear a recorded BLOCK, and in the file
+# all tickets share it may not end the poll for the others.
+test_one_bad_line() {
+  local runs verdict='x|META|verifier-result|info|{"verifier":"pr_review","phase":"PR-REVIEW","verdict":"BLOCK"}'
+  fresh
+  deployment 4242
+  runs="$TOP/zone/logs/runs.jsonl"
+  z "wz_append logs/T-1-pipeline.log '$verdict'"
+  latest() { LOG="$TOP/zone/logs/T-1-pipeline.log" with_lib verifier-result.sh 'verifier_latest_verdict "$LOG"'; }
+  export L="$ZLIB"
+  ok "the verdict" "pr_review|PR-REVIEW|BLOCK" "$(latest)"
+  echo 'x|META|verifier-result|info|{bad' >>"$TOP/zone/logs/T-1-pipeline.log"
+  ok "a record that is no JSON clears nothing" "pipeline_log|REFUSED|BLOCK" "$(latest)"
+  printf '%s\n' '{"kind":"run","tid":"T-1","pr":{"pr":1}}' '{bad' '[1]' '{"kind":"run","tid":"T-2","pr":{"pr":2}}' >"$runs"
+  python3 -c 'print("[" * 100000 + "]" * 100000)' >>"$runs"
+  ok "the others are still polled" "T-1 T-2" "$(RUNS="$runs" with_lib merge-poll.sh 'merge_poll_candidates "$RUNS" | jq -r ".[].tid"' 2>/dev/null | xargs)"
+  rm -f "$TOP/etc/deployment.json"
+  ok "one user: as before" "[]" "$(RUNS="$runs" with_lib merge-poll.sh 'merge_poll_candidates "$RUNS"' 2>/dev/null)"
+  ok "one user: as before, verdict" "" "$(latest)"
+  unset L
 }
 
 # A log swapped for a link after the first look: its restarts are not "none".

@@ -417,7 +417,7 @@ def verifier_overrides(phase, log_lines):
                     and fields[2] == 'claim-delta':
                 try:
                     payload = json.loads(fields[4])
-                except ValueError:
+                except (ValueError, RecursionError):
                     break
                 direction = (payload.get('direction') or '') \
                     if isinstance(payload, dict) else ''
@@ -451,7 +451,7 @@ def _last_phase_result(log_lines):
                 and fields[2] == 'phase-result':
             try:
                 payload = json.loads(fields[4])
-            except ValueError:
+            except (ValueError, RecursionError):
                 return None
             return payload if isinstance(payload, dict) else None
     return None
@@ -900,7 +900,7 @@ def worker_return_text(stdout_path):
         return ''
     try:
         payload = json.loads(stripped)
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, RecursionError):
         frame = _last_ndjson_result_frame(raw)
         if frame is not None and isinstance(frame.get('result'), str):
             return frame['result']
@@ -930,7 +930,7 @@ def _last_ndjson_result_frame(raw):
             continue
         try:
             obj = json.loads(line)
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, RecursionError):
             continue
         if isinstance(obj, dict) and obj.get('type') == 'result':
             last = obj
@@ -960,7 +960,7 @@ def worker_cost_usd(stdout_path):
         return None
     try:
         payload = json.loads(stripped)
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, RecursionError):
         payload = _last_ndjson_result_frame(raw)
         if payload is None:
             return None

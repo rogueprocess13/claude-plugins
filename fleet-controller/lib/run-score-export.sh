@@ -34,6 +34,7 @@ if ! declare -f _wz_take >/dev/null 2>&1; then
       return 1
     }
     wz_view() { _WZ_PATH="$1" && _wz_absent "$1" || { _WZ_PATH=/dev/null/refused && return 1; }; }
+    wz_on() { ! _wz_absent 2>/dev/null; }
   fi
   unset _wz_dir
 fi
@@ -501,6 +502,13 @@ run_score_export_sweep() {
   # Opened once: what is sent to the backend is the checked file's text.
   wz_view "$runs_file" || return 0
   runs_view="$_WZ_PATH"
+  # One bad line of one ticket would empty every `jq -s` below for all.
+  local runs_copy=""
+  if wz_on; then
+    runs_copy=$(mktemp) || return 0
+    jq -cR 'fromjson? | objects' "$runs_view" >"$runs_copy" 2>/dev/null || true
+    runs_view="$runs_copy"
+  fi
 
   local log_dir cursor_file
   log_dir="$(dirname "$runs_file")"
@@ -534,6 +542,7 @@ run_score_export_sweep() {
     fi
   done <"$runs_view"
 
+  [ -z "$runs_copy" ] || rm -f "$runs_copy"
   return 0
 }
 

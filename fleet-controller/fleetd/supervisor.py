@@ -542,7 +542,7 @@ def _merge_poll_jsonl(path):
     for line in (read.data or '').splitlines():
         try:
             obj = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):
             continue
         if isinstance(obj, dict):
             out.append(obj)
@@ -1296,7 +1296,7 @@ def _read_confidence_actual(pipeline_log_path):
             return float(val)
         except (TypeError, ValueError):
             return None
-    except (json.JSONDecodeError, OSError):
+    except (json.JSONDecodeError, OSError, RecursionError):
         return None
 
 
@@ -2462,7 +2462,7 @@ def _last_run_id_for_generation(state_dir, tid, generation):
         if len(parts) == 5 and parts[1] == 'META' and parts[2] == 'run-id':
             try:
                 payload = json.loads(parts[4])
-            except (ValueError, TypeError):
+            except (ValueError, TypeError, RecursionError):
                 return None
             if payload.get('gen') == generation:
                 return payload.get('run_id')
@@ -2493,7 +2493,7 @@ def _open_run_id(state_dir, tid, generation):
         if parts[2] == 'run-id':
             try:
                 open_run_id = json.loads(parts[4]).get('run_id') or None
-            except (ValueError, TypeError, AttributeError):
+            except (ValueError, TypeError, AttributeError, RecursionError):
                 open_run_id = None
         elif parts[2] == 'outcome':
             open_run_id = None  # the run that line closes is no longer open
@@ -3493,9 +3493,8 @@ def _project_defines_playwright(cwd=None):
     for d in (here, *here.parents):
         f = d / '.mcp.json'
         try:
-            if two_users:    # a worker's file: never a plain open of its name
-                data = json.loads(_worker_file.read_text_path(
-                    f, limit=1 << 20).data or 'null')
+            if two_users:    # a worker's file: a bad one defines nothing
+                data = _worker_file.read_json_path(f, limit=1 << 20).data
             else:
                 data = json.loads(f.read_text())
         except (OSError, ValueError):
@@ -4714,7 +4713,7 @@ def _find_unreleased_human_hold(state_dir, tid):
             msg = '|'.join(fields[4:]) if len(fields) > 4 else ''
             try:
                 record = json.loads(msg)
-            except (ValueError, TypeError):
+            except (ValueError, TypeError, RecursionError):
                 continue
             if isinstance(record, dict) and record.get('parse_status') == 'ok':
                 last_valid_idx = idx
@@ -4823,7 +4822,7 @@ def _find_unreleased_gate_hold(state_dir, tid):
             continue
         try:
             rec = json.loads(line)
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, RecursionError):
             continue
         event = rec.get('event')
         if event == 'gate-held':
@@ -8791,7 +8790,7 @@ class Supervisor:
                     entry = json.loads(match.group(1))
                     if entry.get('tid'):
                         queued.append(entry['tid'])
-                except json.JSONDecodeError:
+                except (json.JSONDecodeError, RecursionError):
                     pass
         queued = list(dict.fromkeys(queued))  # dedupe, preserve order
 
@@ -8882,7 +8881,7 @@ class Supervisor:
             for idx, field in enumerate((purged, killed, pinned)):
                 try:
                     field.extend(json.loads(match.group(idx + 1)) or [])
-                except (json.JSONDecodeError, TypeError):
+                except (json.JSONDecodeError, TypeError, RecursionError):
                     pass
 
         # Drop killed workers from the child table ONLY when their PID is

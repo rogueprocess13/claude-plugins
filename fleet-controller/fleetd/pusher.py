@@ -184,7 +184,9 @@ def _read_outbox_entries(log_dir, tid, after_seq):
             continue
         try:
             rec = json.loads(line)
-        except (json.JSONDecodeError, ValueError):
+        except (json.JSONDecodeError, ValueError, RecursionError):
+            continue
+        if not isinstance(rec, dict):
             continue
         seq = rec.get('seq')
         if not isinstance(seq, int) or seq <= after_seq:
@@ -307,7 +309,9 @@ def _outbox_tail_seq(log_dir, tid):
             continue
         try:
             rec = json.loads(line)
-        except (json.JSONDecodeError, ValueError):
+        except (json.JSONDecodeError, ValueError, RecursionError):
+            continue
+        if not isinstance(rec, dict):
             continue
         seq = rec.get('seq')
         if isinstance(seq, int) and seq > tail:
