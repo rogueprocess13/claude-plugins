@@ -3853,7 +3853,7 @@ CONTROL_GIT_CHECK_SECS = 10
 #: A read of the index and the removal of a branch that is never there.
 CONTROL_GIT_CHECK_FORMS = (
     ('read', 'diff', '--cached', '--quiet'),
-    ('git', 'branch', '-D', 'fleetd-self-check/none'),
+    ('git', 'branch', '-D', 'fleetd-self-check/none'),  # git-ok: words of a worker's job, control starts nothing
 )
 PROBE_RUNNING = 'PROBE_RUNNING'
 # The spawner item's code while the adoption waits for an answer to `held`.
@@ -7577,10 +7577,12 @@ class Supervisor:
             if not backend.remote_workers:
                 return 'NO_SPAWNER'
             lib = os.path.realpath(_helper.script_lib_dir())
-            with open(os.path.join(lib, 'control-git.sh'),
-                      encoding='utf-8') as f:
-                if '\ncontrol_git_two_user()' not in f.read():
-                    return 'CONTROL_GIT_TOO_OLD'
+            text = _worker_file.read_text_path(
+                os.path.join(lib, 'control-git.sh'))
+            if not text.ok:
+                return 'CONTROL_GIT_UNCHECKED'
+            if '\ncontrol_git_two_user()' not in text.data:
+                return 'CONTROL_GIT_TOO_OLD'
             script = os.path.join(lib, 'worker-job.sh')
             if not os.path.isfile(script):
                 return 'WORKER_JOB_MISSING'

@@ -3,6 +3,8 @@
 # a higher one than the base ref needs "# allow-growth: <reason>" above the row.
 # path	count
 fleet-controller/fleetd/helper.py	1
+# allow-growth: the self-check names one git form of worker-job.sh; the spawner runs it as the worker, fleetd starts no git
+fleet-controller/fleetd/supervisor.py	1
 fleet-controller/fleetd/worker_env.py	1
 ticket-auto-pipeline/lib/config.sh	2
 ticket-auto-pipeline/lib/epic-branch.sh	17
