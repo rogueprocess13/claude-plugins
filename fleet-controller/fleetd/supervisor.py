@@ -541,7 +541,7 @@ def _merge_poll_jsonl(path):
     out = []
     for line in (read.data or '').splitlines():
         try:
-            obj = json.loads(line)
+            obj = _worker_file.parse_json(line)
         except (ValueError, RecursionError):
             continue
         if isinstance(obj, dict):
@@ -4717,7 +4717,7 @@ def _find_unreleased_human_hold(state_dir, tid):
         if step == 'human-hold':
             msg = '|'.join(fields[4:]) if len(fields) > 4 else ''
             try:
-                record = json.loads(msg)
+                record = _worker_file.parse_json(msg)
             except (ValueError, TypeError, RecursionError):
                 continue
             if isinstance(record, dict) and record.get('parse_status') == 'ok':
@@ -8957,7 +8957,9 @@ class Supervisor:
         # hold the state lock.
         with self._state_lock:
             child = self._children.get(tid)
-            if child is None and not log_file.is_file():
+            if child is None and not (
+                    _worker_file.probe_log_path(log_file).ok
+                    if _worker_file.zones_active() else log_file.is_file()):
                 return None
 
             if child is not None:
@@ -12168,7 +12170,13 @@ class Supervisor:
         if prelude.ready == _router_step_mod.INSPECTOR_SKIP:
             return False
         try:
-            instructions = Path(prelude.instructions_file).read_text()
+            if _worker_file.zones_active():    # in the log directory
+                read = _worker_file.read_text_path(prelude.instructions_file)
+                if not read.ok:
+                    raise OSError(read.reason)
+                instructions = read.data
+            else:
+                instructions = Path(prelude.instructions_file).read_text()
         except OSError as exc:
             print(f"fleetd[{os.getpid()}]: {tid} inspector instructions "
                   f"unreadable, skipping: {exc}", file=sys.stderr)

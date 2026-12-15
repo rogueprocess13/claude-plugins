@@ -638,8 +638,23 @@ class FleetStore:
         than ingested half-written. A file whose size went backwards was
         truncated or rotated, so ingestion restarts from the top — the UNIQUE
         (tid, line_no) keys make that a no-op for rows already present.
+
+        Two users: None for a file the hardened reader refuses (a link, no
+        regular file, over the log limit), after one line on stderr. The
+        stored offset stays. A missing file is "nothing new".
         """
         path = Path(path)
+        if worker_file.zones_active():
+            lines_read, bytes_read = self._ingest_offset(path)
+            got = worker_file.read_from_path(path, bytes_read)
+            if not got.ok:
+                worker_file.report_read('store read', path, got)
+                return ((lines_read, [], bytes_read)
+                        if got.reason == worker_file.ABSENT else None)
+            start, chunk = got.data
+            if start != bytes_read:
+                lines_read = 0
+            return self._whole_lines(lines_read, start, chunk)
         try:
             size = path.stat().st_size
         except OSError:
@@ -658,7 +673,10 @@ class FleetStore:
                 chunk = fh.read()
         except OSError:
             return lines_read, [], bytes_read
+        return self._whole_lines(lines_read, bytes_read, chunk)
 
+    @staticmethod
+    def _whole_lines(lines_read, bytes_read, chunk):
         cut = chunk.rfind(b'\n')
         if cut < 0:
             return lines_read, [], bytes_read
@@ -679,7 +697,10 @@ class FleetStore:
         if not tid:
             return 0
 
-        start_line, lines, new_offset = self._read_new_lines(path)
+        new = self._read_new_lines(path)
+        if new is None:
+            return None
+        start_line, lines, new_offset = new
         if not lines:
             self._save_offset(path, tid, 'pipeline', start_line, new_offset)
             self.conn.commit()
@@ -765,7 +786,10 @@ class FleetStore:
         if not tid:
             return 0
 
-        start_line, lines, new_offset = self._read_new_lines(path)
+        new = self._read_new_lines(path)
+        if new is None:
+            return None
+        start_line, lines, new_offset = new
         if not lines:
             self._save_offset(path, tid, 'activity', start_line, new_offset)
             self.conn.commit()
@@ -804,7 +828,10 @@ class FleetStore:
         path = Path(path)
         if worker_file.zones_active():
             # A worker can make a file of this name in the log directory.
-            lines = worker_file.log_lines(path, what='findings read')
+            got = worker_file.log_lines_path(path, what='findings read')
+            if not got.ok:
+                return 0 if got.reason == worker_file.ABSENT else None
+            lines = got.data
         else:
             try:
                 lines = path.read_text(errors='replace').splitlines()
@@ -849,8 +876,11 @@ class FleetStore:
         counts = {'pipeline': 0, 'activity': 0, 'findings': 0, 'files': 0}
         if not workspace.is_dir():
             return counts
+        two_users = worker_file.zones_active()
         for entry in sorted(workspace.iterdir()):
-            if not entry.is_file():
+            # Two users: no check by name, which follows a link and can be
+            # out of date at the open. The reader judges the open file.
+            if not two_users and not entry.is_file():
                 continue
             if _PIPELINE_RE.match(entry.name):
                 kind, ingest = 'pipeline', self.ingest_pipeline_log
@@ -861,8 +891,10 @@ class FleetStore:
             else:
                 continue
             try:
-                counts[kind] += ingest(entry)
-                counts['files'] += 1
+                added = ingest(entry)
+                if added is not None:    # None: refused, nothing read
+                    counts[kind] += added
+                    counts['files'] += 1
             except sqlite3.OperationalError:
                 raise    # the store itself: locked, full, not writable
             except Exception as exc:  # noqa: BLE001 - this file only

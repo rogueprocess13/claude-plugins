@@ -50,6 +50,7 @@ from fleetd import helper as _helper
 from fleetd import log_dir as _log_dir_mod
 from fleetd import phase_dispatch
 from fleetd import spawn_backend
+from fleetd import worker_file
 
 FLAG = 'FLEET_ROUTER_STEP_SHELL'
 TIMEOUT_ENV = 'FLEET_ROUTER_STEP_TIMEOUT'
@@ -575,6 +576,12 @@ def read_instructions(path, cwd=None, limit=16384):
     target = Path(path)
     if not target.is_absolute() and cwd:
         target = Path(cwd) / target
+    if worker_file.zones_active():
+        # The file lies in the log directory, where a worker can put a link
+        # at its name; its text goes into a worker's prompt.
+        got = worker_file.report_read('instructions read', target,
+                                      worker_file.read_text_path(target))
+        return (got.data or '')[:limit].strip() if got.ok else ''
     try:
         return target.read_text(errors='replace')[:limit].strip()
     except OSError:

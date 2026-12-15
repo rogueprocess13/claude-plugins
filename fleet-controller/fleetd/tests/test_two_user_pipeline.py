@@ -162,11 +162,13 @@ class TestTicketsRoot(Base):
         lib.mkdir()
         (lib / 'ticket-preamble.sh').write_text(
             'printf "%s\\n%s\\n" "$PWD" "$*" >"$0.seen"\nexit 1\n')
-        preamble.run_preamble('ABC-1', project_dir=str(self.tickets),
-                              lib_dir=str(lib))
-        seen = (lib / 'ticket-preamble.sh.seen').read_text()
-        self.assertTrue(seen.startswith(f'{self.tickets}\n'))
-        self.assertIn(f'PROJECT_DIR={self.tickets} ', seen)
+        for two, folder in ((True, self.tickets), (False, self.tmp / 'own')):
+            self.two_users(two)
+            preamble.run_preamble('ABC-1', project_dir=str(self.tickets),
+                                  lib_dir=str(lib))
+            seen = (lib / 'ticket-preamble.sh.seen').read_text()
+            self.assertTrue(seen.startswith(f'{folder}\n'), seen)
+            self.assertIn(f'PROJECT_DIR={self.tickets} ', seen)
         preamble.run_preamble('ABC-1', lib_dir=str(lib))
         seen = (lib / 'ticket-preamble.sh.seen').read_text()
         self.assertTrue(seen.startswith(f"{self.tmp / 'own'}\n"))

@@ -72,6 +72,7 @@ import time
 from pathlib import Path
 
 from fleetd import orchestration
+from fleetd import worker_file
 
 try:
     from fleetd import router_step as _router_step_mod
@@ -387,7 +388,8 @@ def _log_once(log_file, status, text):
     text = str(text).replace('|', '/').replace('\n', ' ')
     tail = f'|META|post-dispatch|{status}|{text}'
     try:
-        with open(log_file, errors='replace') as fh:
+        with (worker_file.LogLines(log_file) if worker_file.zones_active()
+              else open(log_file, errors='replace')) as fh:
             if any(line.rstrip('\n').endswith(tail) for line in fh):
                 return
     except (OSError, TypeError):

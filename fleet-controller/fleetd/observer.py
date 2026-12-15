@@ -110,6 +110,10 @@ class ObserverConfig:
     # Where the .ndjson files are when the spawner writes them (two-user
     # deployment); None: in log_dir. Only fleetd sets it, by argument.
     capture_dir: str = None
+    # fleetd's own folder, with the contracts and the exit records, in a
+    # two-user deployment; None: log_dir. A file of such a name in the log
+    # directory could be a worker's.
+    control_dir: str = None
 
     @classmethod
     def from_env(cls, log_dir=None):
@@ -256,6 +260,8 @@ class TailReader:
         self.offset = 0
 
     def read_new_lines(self):
+        if _worker_file.zones_active():
+            return self._read_checked()
         try:
             size = os.path.getsize(self.path)
         except OSError:
@@ -274,8 +280,32 @@ class TailReader:
         if cut == -1:
             return []
         self.offset += cut + 1
-        text = chunk[:cut].decode('utf-8', errors='replace')
+        return self._lines(chunk[:cut])
+
+    @staticmethod
+    def _lines(chunk):
+        text = chunk.decode('utf-8', errors='replace')
         return [ln for ln in text.split('\n') if ln.strip()]
+
+    def _read_checked(self):
+        """Two users. The spawner writes the stream in its own folder
+        (`--capture-dir`), where a worker can make no file. Without that
+        folder the stream lies in the log directory, where it can, so the
+        read is the checked one in both cases. A stream has no size limit:
+        each poll reads at most one log limit of it."""
+        got = _worker_file.read_from_path(self.path, self.offset, whole=False)
+        if not got.ok:
+            _worker_file.report_read('stream read', self.path, got)
+            return []
+        start, chunk = got.data
+        self.offset = start
+        cut = chunk.rfind(b'\n')
+        if cut == -1:
+            if len(chunk) >= _worker_file.log_read_limit():
+                self.offset += len(chunk)    # one line over the limit
+            return []
+        self.offset += cut + 1
+        return self._lines(chunk[:cut])
 
 
 # ── Frame -> event translation (design.md "six event kinds") ────────────────
@@ -490,7 +520,7 @@ class PhaseStreamTranslator:
         if not line:
             return []
         try:
-            frame = json.loads(line)
+            frame = _worker_file.parse_json(line)
         except (ValueError, TypeError, RecursionError):
             return [self._envelope(
                 {'kind': 'stream_error',
@@ -548,7 +578,12 @@ _PIPELINE_LINE_RE = re.compile(r'^([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|(.*)$')
 
 
 def _read_contract(log_dir, tid, phase):
+    """The phase contract. fleetd writes it, in its state directory; the
+    caller names that folder."""
     path = Path(log_dir) / f'{tid}-{phase.lower()}-contract.json'
+    if _worker_file.zones_active():
+        return _worker_file.report_read(
+            'contract read', path, _worker_file.read_json_path(path)).data
     try:
         return json.loads(path.read_text())
     except (OSError, ValueError, TypeError):
@@ -557,6 +592,8 @@ def _read_contract(log_dir, tid, phase):
 
 def _read_pipeline_log_tail(log_dir, tid):
     path = Path(log_dir) / f'{tid}-pipeline.log'
+    if _worker_file.zones_active():
+        return _worker_file.log_lines(path, what='observer log read')
     try:
         return path.read_text(errors='replace').splitlines()
     except OSError:
@@ -872,20 +909,32 @@ def evaluate_rules(events, contract, log_lines, estimated_cost_usd, tid, phase, 
     """Every rule against the full accumulated event history for one phase
     generation. Returns a flat list of findings (possibly empty) — never
     raises; a rule that cannot resolve its inputs returns nothing rather
-    than guessing (design.md D4)."""
+    than guessing (design.md D4), and a rule that fails costs its own
+    finding only, with one line on stderr."""
+    rules = (
+        (rule_claim_contradiction,
+         (events, contract, log_lines, tid, phase, gen)),
+        (rule_repeated_failure, (events, log_lines, tid, phase, gen)),
+        (rule_scope_violation,
+         (events, contract, log_lines, tid, phase, gen)),
+        (rule_unexpected_tool,
+         (events, contract, log_lines, tid, phase, gen)),
+        (rule_runaway_cost,
+         (estimated_cost_usd, log_lines, tid, phase, gen, cost_warn_usd)),
+        (rule_long_tool_call,
+         (events, log_lines, tid, phase, gen, long_tool_secs)),
+        (rule_degraded_session, (events, log_lines, tid, phase, gen)),
+        (rule_permission_denied, (events, log_lines, tid, phase, gen)),
+    )
     findings = []
-    claim = rule_claim_contradiction(events, contract, log_lines, tid, phase, gen)
-    if claim:
-        findings.append(claim)
-    findings.extend(rule_repeated_failure(events, log_lines, tid, phase, gen))
-    findings.extend(rule_scope_violation(events, contract, log_lines, tid, phase, gen))
-    findings.extend(rule_unexpected_tool(events, contract, log_lines, tid, phase, gen))
-    runaway = rule_runaway_cost(estimated_cost_usd, log_lines, tid, phase, gen, cost_warn_usd)
-    if runaway:
-        findings.append(runaway)
-    findings.extend(rule_long_tool_call(events, log_lines, tid, phase, gen, long_tool_secs))
-    findings.extend(rule_degraded_session(events, log_lines, tid, phase, gen))
-    findings.extend(rule_permission_denied(events, log_lines, tid, phase, gen))
+    for rule, args in rules:
+        try:
+            found = rule(*args)
+        except Exception as exc:  # noqa: BLE001 - this rule only
+            print(f'agent-observer: {rule.__name__} failed for {tid}/{phase}: '
+                  f'{type(exc).__name__}', file=sys.stderr)
+            continue
+        findings.extend([found] if isinstance(found, dict) else found or [])
     return findings
 
 
@@ -1098,7 +1147,8 @@ class Observer:
         # Ticket-scoped, never phase-slugged — _write_exit_record (supervisor.py)
         # has no phase parameter, so this is the one file name both a
         # ticket-level and a phase-level worker's exit record share.
-        return Path(self.config.log_dir) / f'{ts.tid}-gen{ts.generation}-exit.json'
+        return (Path(self.config.control_dir or self.config.log_dir)
+                / f'{ts.tid}-gen{ts.generation}-exit.json')
 
     def _write_events(self, ts, events):
         if not events:
@@ -1125,7 +1175,9 @@ class Observer:
         (design.md Goals): the observer's own bugs must not become a second
         way to hurt a ticket."""
         try:
-            contract = _read_contract(self.config.log_dir, ts.tid, ts.phase)
+            contract = _read_contract(
+                self.config.control_dir or self.config.log_dir,
+                ts.tid, ts.phase)
             log_lines = _read_pipeline_log_tail(self.config.log_dir, ts.tid)
             findings = evaluate_rules(
                 ts.all_events, contract, log_lines, ts.translator.estimated_cost_usd,
@@ -1218,6 +1270,16 @@ def _open_zones(deployment_file, log_dir):
         return False
 
 
+def _control_dir(log_dir):
+    """The folder where fleetd writes its contracts and exit records."""
+    try:
+        from fleetd import control_state
+    except ImportError:
+        import control_state
+    return str(control_state.control_root(
+        os.environ.get('FLEET_STATE_DIR') or log_dir))
+
+
 def main(argv=None, deployment_file=None):
     """`deployment_file`: the deployment file to read (two-user-split);
     None, every test's call, reads nothing."""
@@ -1242,6 +1304,8 @@ def main(argv=None, deployment_file=None):
 
     if not _open_zones(deployment_file, config.log_dir):
         return 2
+    if _worker_file.zones_active():
+        config.control_dir = _control_dir(config.log_dir)
 
     observer = Observer(config)
     print(f'agent-observer: watching '

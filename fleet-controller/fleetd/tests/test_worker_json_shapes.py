@@ -276,16 +276,6 @@ class TestStore(Base):
                 with self.assertRaises(sqlite3.DatabaseError):
                     self.store.ingest_workspace(self.dir)
 
-    def test_two_users_the_findings_are_read_through_the_hardened_reader(self):
-        path = self.write('T-1-verify-findings.jsonl', b'')
-        with mock.patch.object(worker_file, 'zones_active',
-                               return_value=True), \
-                mock.patch.object(worker_file, 'log_lines', return_value=[
-                    '{"tid":"T-1","phase":"V","fingerprint":"f"}']) as read:
-            self.assertEqual(self.store.ingest_findings(path), 1)
-            self.assertIn('f', observer._read_findings(path))
-        self.assertEqual(read.call_count, 2)
-
 
 class TestIntakePasses(Base):
     """A bad ticket first (T-1), a good one after it (T-2)."""

@@ -1,0 +1,173 @@
+# plain-reads.tsv: the plain reads left in fleetd/*.py, per function
+# (two-user-split, slice P3c). Held by fleetd/tests/test_worker_plain_reads.py,
+# whose header says what is counted, what the first word of the third column
+# means and what the scan cannot see.
+#
+# A file a worker can write is read through fleetd/worker_file.py in a
+# two-user deployment. The counts only go down; a row that is new, or higher
+# than at origin/main, needs `# allow-growth: <reason>` directly above it, and
+# that line goes once origin/main holds the count.
+# Columns (tab-separated): module.py:function, count, word: what is read.
+__main__.py:_run_startup_env_check	1	control: whether a script or file of a plugin is there
+assurance.py:load	1	checked: the deployment file, O_NOFOLLOW, owner judged on the open file
+content_id.py:_walk	1	checked: no link followed, by descriptor
+content_id.py:read_blob	1	control: the ledger's folder
+content_id.py:store_blobs	1	control: the ledger's folder
+control_facts_flag.py:_bytes	3	control: the script root or an installed plugin
+control_facts_flag.py:_root_problem	1	control: the script root or an installed plugin
+control_facts_flag.py:flag_minimum	2	control: the script root or an installed plugin
+control_facts_flag.py:installed_version	1	control: the script root or an installed plugin
+control_facts_flag.py:is_plain_file	1	control: the script root or an installed plugin
+control_hold.py:save	1	control: its own state file
+control_state.py:_not_migrated	1	control: the old state directory
+control_state.py:_protected_hardlinks	1	control: /proc
+control_state.py:_requires_states	2	control: requires.tsv and plugin.json
+control_state.py:_unsafe_parent	1	control: the control directory's parents
+control_state.py:repos_root	1	one-user: CLAUDE.md is not read with FLEET_CONTROL_STATE_DIR set
+control_state.py:sync_projection_marker	1	one-user: only without FLEET_CONTROL_STATE_DIR; a name check, no content
+exchange.py:_ingest_split	1	control: whether control's own copy is there
+exchange.py:_read_accepted	1	control: control's own copy
+facts.py:_read_pending	1	control: its facts and pending files
+facts.py:_remove_file	1	control: its facts and pending files
+facts.py:_write_file	1	control: its facts and pending files
+facts.py:_write_pending	1	control: its facts and pending files
+facts.py:ensure_file	2	control: its facts and pending files
+facts.py:read_directive	1	control: whether a script or file of a plugin is there
+gate_hold.py:_emit_human_hold_released	1	control: whether a script or file of a plugin is there
+gate_hold.py:_read_ticket_manifest	1	control: whether a script or file of a plugin is there
+gate_hold.py:_run_gate_probe	2	control: the script, and the probe's own scratch log in a 0700 folder
+gate_hold.py:clear_needs_info_on_release	1	control: whether a script or file of a plugin is there
+gate_hold.py:hold_question	1	control: whether a script or file of a plugin is there
+gate_hold.py:post_gate_hold_comment	1	control: whether a script or file of a plugin is there
+gate_hold.py:post_human_hold_comment	2	control: whether a script or file of a plugin is there
+gate_hold.py:probe_human_answer	1	control: whether a script or file of a plugin is there
+helper.py:read_table	1	control: a file of a plugin
+helper.py:script_root_problem	1	control: the script root or an installed plugin
+ledger.py:_blob_state	1	control: the ledger's folder
+ledger.py:_own_version	1	control: the ledger's folder
+ledger.py:_sync_dir	1	control: the ledger's folder
+ledger.py:_tail_is_ours	1	control: the ledger's folder
+ledger.py:check_blobs	2	control: the ledger's folder
+ledger.py:lock_problem	1	control: the ledger's folder
+ledger.py:read_head	1	control: the ledger's folder
+ledger.py:scan	2	control: the ledger's folder
+lib_sync.py:_check	1	control: whether a script or file of a plugin is there
+listen.py:bind_unix	2	control: the socket's folder, by descriptor
+log_dir.py:read_anchor	1	one-user: not read with an absolute FLEET_PIPELINE_LOG_DIR, which FLEET_CONTROL_STATE_DIR requires
+log_hold.py:save	1	control: its own state file
+observer.py:_read_contract	1	one-user: the checked read is beside it
+observer.py:_read_findings	1	one-user: the checked read is beside it
+observer.py:_read_pipeline_log_tail	1	one-user: the checked read is beside it
+observer.py:discover	1	control: whether a stream already read is still there
+observer.py:poll_once	1	control: the exit record, in fleetd's own folder with two users
+observer.py:read_new_lines	2	one-user: the checked read is beside it
+openat2.py:available	1	control: /
+orchestration.py:_pr_repo	1	control: whether a script or file of a plugin is there
+orchestration.py:_review_route	1	control: whether a script or file of a plugin is there
+orchestration.py:effective_autonomy	1	control: whether a script or file of a plugin is there
+orchestration.py:run_bash_item	1	control: whether a script or file of a plugin is there
+orchestration.py:run_finalize	1	control: whether a script or file of a plugin is there
+orchestration.py:run_flow_trigger	1	control: whether a script or file of a plugin is there
+orchestration.py:run_worktree	1	control: whether a script or file of a plugin is there
+otel.py:_refresh_cost_index	2	one-user: with two users the checked read; the stat follows no link and only says whether runs.jsonl changed
+otel.py:read_new_lines	2	one-user: the checked read is beside it
+phase_dispatch.py:_parse_agent_frontmatter_tools	1	control: a file of a plugin
+phase_dispatch.py:_pid_alive	1	control: /proc
+phase_dispatch.py:adopt_position_via_detect_resume	1	control: whether a script or file of a plugin is there
+phase_dispatch.py:capture_phase_return	1	control: whether a script or file of a plugin is there
+phase_dispatch.py:detect_resume_script_path	1	control: whether a script or file of a plugin is there
+phase_dispatch.py:dispatch_table_path	1	control: whether a script or file of a plugin is there
+phase_dispatch.py:load	1	control: a file of a plugin
+phase_dispatch.py:phase_bracket_open	1	control: whether a script or file of a plugin is there
+phase_dispatch.py:phase_terminal_write	1	control: whether a script or file of a plugin is there
+phase_dispatch.py:run_gate_check	1	control: whether a script or file of a plugin is there
+phase_dispatch.py:ticket_flow_script	3	control: whether a script or file of a plugin is there
+plugin_root.py:__init__	1	control: the install record, the recorded root and the deployment file
+plugin_root.py:_marker	1	control: the install record, the recorded root and the deployment file
+plugin_root.py:_name_is	1	control: the install record, the recorded root and the deployment file
+plugin_root.py:ok	1	control: the install record, the recorded root and the deployment file
+plugin_root.py:records	1	control: the install record, the recorded root and the deployment file
+plugin_root.py:worker_uid_of	1	control: the install record, the recorded root and the deployment file
+post_dispatch.py:_log_once	1	one-user: the checked read is beside it
+post_dispatch.py:open_for	2	control: the step record in the state directory
+preamble.py:run_preamble	1	control: whether a script or file of a plugin is there
+pusher.py:_cursor_exists	1	control: the board cursor, in the control directory with FLEET_CONTROL_STATE_DIR set
+pusher.py:_cursor_seq_fast	1	control: the board cursor, in the control directory with FLEET_CONTROL_STATE_DIR set
+pusher.py:_driver_script	1	control: whether a script or file of a plugin is there
+pusher.py:_notify_stalled	1	control: whether a script or file of a plugin is there
+pusher.py:drain_ticket	1	control: whether a script or file of a plugin is there
+router_step.py:_call	1	control: whether a script or file of a plugin is there
+router_step.py:_plan_review_call	1	control: whether a script or file of a plugin is there
+router_step.py:gitnexus_refresh	1	control: whether a script or file of a plugin is there
+router_step.py:plan_review_state	1	control: whether a script or file of a plugin is there
+router_step.py:playwright_scrub	1	control: whether a script or file of a plugin is there
+router_step.py:pr_feedback_check	1	control: whether a script or file of a plugin is there
+router_step.py:read_instructions	1	one-user: the checked read is beside it
+script_root.py:listed_files	1	control: the script root or an installed plugin
+script_root.py:minimum_version	1	control: the script root or an installed plugin
+script_root.py:script_root_missing	1	control: the script root or an installed plugin
+script_root.py:stamp_files	1	control: the script root or an installed plugin
+script_root.py:table_files	1	control: the script root or an installed plugin
+script_root.py:table_problem	2	control: the script root or an installed plugin
+script_root.py:version_problem	2	control: the script root or an installed plugin
+spawn_backend.py:_child	1	control: /dev/null
+spawn_backend.py:_is_zombie	1	control: /proc
+spawn_backend.py:read_start_ticks	1	control: /proc
+spawn_hold.py:save	1	control: its own state file
+store.py:_ensure_schema	1	control: the schema in the plugin
+store.py:_read_new_lines	2	one-user: the checked read is beside it
+store.py:import_legacy_state	2	control: run records and fences in the state directory
+store.py:ingest_findings	1	one-user: the checked read is beside it
+store.py:ingest_workspace	1	one-user: with two users the reader judges the open file
+store.py:open	1	control: the store's own file
+supervisor.py:_boot_time_epoch	1	control: /proc
+supervisor.py:_cmdline_contains	1	control: /proc
+supervisor.py:_collect_stop_pinned_tids	1	control: files of the state directory (queue, run, fence, exit and stop records, kill requests)
+supervisor.py:_emit_verify_failed_retrying	1	control: whether a script or file of a plugin is there
+supervisor.py:_fenced_generation	2	control: files of the state directory (queue, run, fence, exit and stop records, kill requests)
+supervisor.py:_fleet_plugin_version	1	control: plugin.json
+supervisor.py:_held	1	checked: an old pidfile, O_NOFOLLOW, owner judged on the open file
+supervisor.py:_list_epics	1	control: files of the state directory (queue, run, fence, exit and stop records, kill requests)
+supervisor.py:_merge_poll_sweep	1	control: whether a script or file of a plugin is there
+supervisor.py:_notify_gate_held	1	control: whether a script or file of a plugin is there
+supervisor.py:_notify_gate_stop	1	control: whether a script or file of a plugin is there
+supervisor.py:_notify_hold	1	control: whether a script or file of a plugin is there
+supervisor.py:_notify_version_drift	1	control: whether a script or file of a plugin is there
+supervisor.py:_notify_worker_event	1	control: whether a script or file of a plugin is there
+supervisor.py:_open_worker_output	1	checked: opens the output for append, O_NOFOLLOW
+supervisor.py:_own_start_time	1	control: /proc
+supervisor.py:_parse_queue_with_malformed	2	control: files of the state directory (queue, run, fence, exit and stop records, kill requests)
+supervisor.py:_pid_start_time	1	control: /proc
+supervisor.py:_playwright_mcp_config_path	3	control: the operator's file or the plugin's
+supervisor.py:_project_defines_playwright	1	one-user: the checked read is beside it
+supervisor.py:_read_kill_requests	1	control: files of the state directory (queue, run, fence, exit and stop records, kill requests)
+supervisor.py:_record_start_ticks	1	control: files of the state directory (queue, run, fence, exit and stop records, kill requests)
+supervisor.py:_remove_capture	1	control: a name in the spawner's capture folder
+supervisor.py:_remove_consumed_entries	2	control: files of the state directory (queue, run, fence, exit and stop records, kill requests)
+supervisor.py:_resolve_generation	5	control: files of the state directory (queue, run, fence, exit and stop records, kill requests)
+supervisor.py:_router_step_inspect_locked	1	one-user: the checked read is beside it
+supervisor.py:_run_registry_files	2	control: files of the state directory (queue, run, fence, exit and stop records, kill requests)
+supervisor.py:_score_export_sweep	1	control: whether a script or file of a plugin is there
+supervisor.py:_update_exit_record_action	1	control: files of the state directory (queue, run, fence, exit and stop records, kill requests)
+supervisor.py:_worker_gen_file	1	control: which output file is there; read with read_capture_text_path
+supervisor.py:dispatch_epic	1	control: whether a script or file of a plugin is there
+supervisor.py:ensure_control_token	2	control: the HTTP token
+supervisor.py:get_queue_depth	2	control: files of the state directory (queue, run, fence, exit and stop records, kill requests)
+supervisor.py:get_worker_status	1	one-user: with two users probe_log_path, which follows no link
+supervisor.py:reconcile_orphaned_tickets	1	control: whether a script or file of a plugin is there
+supervisor.py:scan_registry	1	control: files of the state directory (queue, run, fence, exit and stop records, kill requests)
+supervisor.py:stop_epic	1	control: whether a script or file of a plugin is there
+terminal_decision.py:_directive_change	1	control: the ledger's folder
+terminal_decision.py:_ledger_dir	1	control: the ledger's folder
+terminal_decision.py:_open_tty	1	control: /dev/tty
+terminal_decision.py:switch_live	2	control: /proc
+two_user_pipeline.py:_why	2	control: the installed pipeline
+version_drift.py:_read_json	1	control: the install record and fleetd's guard file
+version_drift.py:own_version	1	control: plugin.json
+worker_dirs.py:_ensure_scratch	2	checked: folders, O_NOFOLLOW, by descriptor
+worker_env.py:_feature_names	1	control: the plugin's lists and fleetd's own report
+worker_env.py:_settings_file_names	1	control: the plugin's lists and fleetd's own report
+worker_env.py:scan_script_names	2	control: the plugin's lists and fleetd's own report
+worker_env.py:write_report	1	control: the plugin's lists and fleetd's own report
+zone_io.py:_hold_all	1	control: /dev/null
+zone_io.py:run	1	control: a name check before a write to its own file; no content

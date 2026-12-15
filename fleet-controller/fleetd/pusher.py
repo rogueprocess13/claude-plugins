@@ -183,7 +183,7 @@ def _read_outbox_entries(log_dir, tid, after_seq):
         if not line:
             continue
         try:
-            rec = json.loads(line)
+            rec = worker_file.parse_json(line)
         except (json.JSONDecodeError, ValueError, RecursionError):
             continue
         if not isinstance(rec, dict):
@@ -308,7 +308,7 @@ def _outbox_tail_seq(log_dir, tid):
         if not line:
             continue
         try:
-            rec = json.loads(line)
+            rec = worker_file.parse_json(line)
         except (json.JSONDecodeError, ValueError, RecursionError):
             continue
         if not isinstance(rec, dict):

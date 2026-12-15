@@ -523,7 +523,7 @@ def pr_pairs(lines):
         if len(parts) < 5 or parts[1:4] != ['META', 'pr-created', 'info']:
             continue
         try:
-            payload = json.loads(parts[4])
+            payload = wf.parse_json(parts[4])
         except (ValueError, RecursionError):
             continue
         if not isinstance(payload, dict):

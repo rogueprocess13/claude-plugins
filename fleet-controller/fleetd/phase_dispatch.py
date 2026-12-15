@@ -417,7 +417,7 @@ def verifier_overrides(phase, log_lines):
             if len(fields) == 5 and fields[1] == 'META' \
                     and fields[2] == 'claim-delta':
                 try:
-                    payload = json.loads(fields[4])
+                    payload = worker_file.parse_json(fields[4])
                 except (ValueError, RecursionError):
                     break
                 direction = (payload.get('direction') or '') \
@@ -451,7 +451,7 @@ def _last_phase_result(log_lines):
         if len(fields) == 5 and fields[1] == 'META' \
                 and fields[2] == 'phase-result':
             try:
-                payload = json.loads(fields[4])
+                payload = worker_file.parse_json(fields[4])
             except (ValueError, RecursionError):
                 return None
             if not isinstance(payload, dict):
@@ -906,7 +906,7 @@ def worker_return_text(stdout_path):
     if not stripped:
         return ''
     try:
-        payload = json.loads(stripped)
+        payload = worker_file.parse_json(stripped)
     except (ValueError, TypeError, RecursionError):
         frame = _last_ndjson_result_frame(raw)
         if frame is not None and isinstance(frame.get('result'), str):
@@ -936,7 +936,7 @@ def _last_ndjson_result_frame(raw):
         if not line:
             continue
         try:
-            obj = json.loads(line)
+            obj = worker_file.parse_json(line)
         except (ValueError, TypeError, RecursionError):
             continue
         if isinstance(obj, dict) and obj.get('type') == 'result':
@@ -966,7 +966,7 @@ def worker_cost_usd(stdout_path):
     if not stripped:
         return None
     try:
-        payload = json.loads(stripped)
+        payload = worker_file.parse_json(stripped)
     except (ValueError, TypeError, RecursionError):
         payload = _last_ndjson_result_frame(raw)
         if payload is None:
