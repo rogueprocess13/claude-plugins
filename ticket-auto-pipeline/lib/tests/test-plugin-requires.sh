@@ -227,6 +227,8 @@ while IFS=$'\t' read -r flag needs minimum _ || [ -n "$flag" ]; do
 done <"${REPO_ROOT}/fleet-controller/requires-flags.tsv"
 expect "requires-flags.tsv has a line for FLEET_CONTROL_FACTS" "1" \
   "$(grep -c $'^FLEET_CONTROL_FACTS\tticket-auto-pipeline\t' "${REPO_ROOT}/fleet-controller/requires-flags.tsv" || true)"
+expect "requires-flags.tsv has a line for a two-user deployment" "1" \
+  "$(grep -c $'^two-user-deployment\tticket-auto-pipeline\t' "${REPO_ROOT}/fleet-controller/requires-flags.tsv" || true)"
 expect "every requires-flags line names another plugin and a minimum" "" "$flag_unknown"
 expect "no setting's minimum is ahead of the version in this repository" "" "$flag_ahead"
 expect "requires-flags.tsv has at least one line" "yes" "$([ "$flag_lines" -gt 0 ] && echo yes || echo no)"

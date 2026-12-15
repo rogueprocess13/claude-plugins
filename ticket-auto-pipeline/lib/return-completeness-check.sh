@@ -182,27 +182,27 @@ _unchecked_reason() {
 }
 
 _count_boxes() {
-  local tasks_file="$1"
-  UNCHECKED_COUNT=$(grep -c '^- \[ \]' "$tasks_file" 2>/dev/null || true)
+  local tasks_view="$1"
+  UNCHECKED_COUNT=$(grep -c '^- \[ \]' "$tasks_view" 2>/dev/null || true)
   UNCHECKED_COUNT="${UNCHECKED_COUNT:-0}"
   local checked_count
-  checked_count=$(grep -c '^- \[x\]' "$tasks_file" 2>/dev/null || true)
+  checked_count=$(grep -c '^- \[x\]' "$tasks_view" 2>/dev/null || true)
   checked_count="${checked_count:-0}"
   TOTAL_COUNT=$((UNCHECKED_COUNT + checked_count))
-  UNCHECKED_ITEMS=$(grep '^- \[ \]' "$tasks_file" 2>/dev/null | head -5 | sed 's/^- \[ \] //' | paste -sd';' - || true)
-  _count_human_boxes <"$tasks_file"
+  UNCHECKED_ITEMS=$(grep '^- \[ \]' "$tasks_view" 2>/dev/null | head -5 | sed 's/^- \[ \] //' | paste -sd';' - || true)
+  _count_human_boxes <"$tasks_view"
 }
 
 # Count - [ ] and - [x] boxes within a named markdown section of a file.
 # Only counts items inside the section body between the heading and the next
 # ## heading or EOF. Sets: UNCHECKED_COUNT, TOTAL_COUNT, UNCHECKED_ITEMS.
 _count_checklist_boxes() {
-  local file="$1" section_heading="$2"
+  local file_view="$1" section_heading="$2"
   local section_content
   # Extract between the section heading and the next ## heading or EOF.
   # The sed range /^## Heading/,/^## / captures everything from the target
   # heading to the next ## heading inclusive; we delete the boundary lines.
-  section_content=$(sed -n "/^${section_heading}/,/^## /{ /^${section_heading}/d; /^## /d; p; }" "$file" 2>/dev/null || true)
+  section_content=$(sed -n "/^${section_heading}/,/^## /{ /^${section_heading}/d; /^## /d; p; }" "$file_view" 2>/dev/null || true)
   UNCHECKED_COUNT=$(echo "$section_content" | grep -c '^- \[ \]' 2>/dev/null || true)
   UNCHECKED_COUNT="${UNCHECKED_COUNT:-0}"
   local checked_count

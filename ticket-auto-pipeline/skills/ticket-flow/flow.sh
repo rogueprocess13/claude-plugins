@@ -514,6 +514,11 @@ _manifest_pending_snapshot() {
 #
 # A read that control was refused (two-user deployment) is not "no manifest":
 # the ticket may be Canceled, and the checks below could not see it.
+# Older copies of the two libraries (a half sync) have neither name; they also
+# give no such answer, so only wz_on is asked then.
+declare -f manifest_refused >/dev/null 2>&1 ||
+  manifest_refused() { [ "${1:-0}" -eq 2 ] && declare -f wz_on >/dev/null 2>&1 && wz_on; }
+declare -f _manifest_refused >/dev/null 2>&1 || _manifest_refused() { return 1; }
 _stop_if_refused() {
   manifest_refused "$1" || _manifest_refused "$1" || return 0
   echo "flow.sh: the manifest of ${TICKET_ID} could not be read; '${TRIGGER}' not applied" >&2

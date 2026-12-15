@@ -237,11 +237,14 @@ _last_msg() {
 # would restart a shipped ticket every time it re-scans). Arg: file
 _last_effective_line() {
   local file="$1"
-  if ! wz_view "$file" || [ ! -f "$file" ] || [ ! -s "$file" ]; then
+  # rc 1: the log is refused, which is not "no line".
+  wz_view "$file" || return 1
+  local file_view="$_WZ_PATH"
+  if [ ! -f "$file_view" ] || [ ! -s "$file_view" ]; then
     echo ""
     return
   fi
-  tac "$_WZ_PATH" | awk -F'|' -v allow="$_HARMLESS_TRAILING_META_STEPS" '$3 !~ allow {print; exit}'
+  tac "$file_view" | awk -F'|' -v allow="$_HARMLESS_TRAILING_META_STEPS" '$3 !~ allow {print; exit}'
 }
 
 # ── Outcome classification ──────────────────────────────────────────────────

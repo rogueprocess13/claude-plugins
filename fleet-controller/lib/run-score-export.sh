@@ -191,10 +191,10 @@ _score_export_submit_categorical() {
 # Sums every `cost` event's `usd` field for this run_id (a run can have one
 # per phase under phase dispatch). Empty output means no cost evidence.
 _score_export_cost_events_sum() {
-  local runs_file="$1" run_id="$2"
+  local runs_view="$1" run_id="$2"
   jq -sc --arg rid "$run_id" \
     '[.[] | select(.kind == "cost" and .run_id == $rid) | .usd] | select(length > 0) | add' \
-    "$runs_file" 2>/dev/null
+    "$runs_view" 2>/dev/null
 }
 
 # _score_export_pricing_rate MODEL
@@ -244,7 +244,7 @@ _score_export_token_derived_cost() {
 # auto-merge or a fast poll may already have recorded it there.
 
 _score_export_resolve_merge_decision() {
-  local run_json="$1" runs_file="$2"
+  local run_json="$1" runs_view="$2"
   local inline
   inline=$(echo "$run_json" | jq -r '.merge_decision // empty')
   if [ -n "$inline" ] && [ "$inline" != "null" ]; then
@@ -258,7 +258,7 @@ _score_export_resolve_merge_decision() {
   jq -rs --arg tid "$tid" --argjson pr "$pr_num" \
     '[.[] | select(.kind == "merge" and .tid == $tid and .pr == $pr)]
      | sort_by(.observed_at // "") | last | .state // empty' \
-    "$runs_file" 2>/dev/null
+    "$runs_view" 2>/dev/null
 }
 
 # ── Failure classification, scoped to this run's own log window ────────────
@@ -310,7 +310,7 @@ _score_export_classify() {
 # ── Per-run score mapping (task 11.2) ───────────────────────────────────────
 
 _score_export_ship_run() {
-  local run_json="$1" runs_file="$2" log_dir="$3"
+  local run_json="$1" runs_view="$2" log_dir="$3"
   local run_id tid outcome merge_decision verify_attempts review_iterations
   local fix_rounds reconcile_cycles started_at ended_at complexity gate_stops_len
   run_id=$(echo "$run_json" | jq -r '.run_id // empty')
@@ -318,7 +318,7 @@ _score_export_ship_run() {
   [ -n "$run_id" ] && [ -n "$tid" ] || return 0
 
   outcome=$(echo "$run_json" | jq -r '.outcome // empty')
-  merge_decision=$(_score_export_resolve_merge_decision "$run_json" "$runs_file")
+  merge_decision=$(_score_export_resolve_merge_decision "$run_json" "$runs_view")
   verify_attempts=$(echo "$run_json" | jq -r '.verify_attempts // 0')
   review_iterations=$(echo "$run_json" | jq -r '.review_iterations // 0')
   fix_rounds=$(echo "$run_json" | jq -r '.fix_rounds // 0')
@@ -344,7 +344,7 @@ _score_export_ship_run() {
 
   # Cost — envelope preferred, token-derived fallback, omitted otherwise (SC5).
   local cost cost_source
-  cost=$(_score_export_cost_events_sum "$runs_file" "$run_id")
+  cost=$(_score_export_cost_events_sum "$runs_view" "$run_id")
   if [ -n "$cost" ] && [ "$cost" != "null" ]; then
     cost_source="envelope"
   else
@@ -410,7 +410,7 @@ _score_export_iso_diff_ms() {
 # ── Ticket-level rollup (task 11.5, on the run whose merge decision landed) ─
 
 _score_export_ship_ticket_rollup() {
-  local run_json="$1" runs_file="$2"
+  local run_json="$1" runs_view="$2"
   local run_id tid ticket_created_at merged_at
   run_id=$(echo "$run_json" | jq -r '.run_id // empty')
   tid=$(echo "$run_json" | jq -r '.tid // empty')
@@ -421,7 +421,7 @@ _score_export_ship_ticket_rollup() {
   local ticket_runs_json
   ticket_runs_json=$(jq -sc --arg tid "$tid" \
     '[.[] | select(.kind == "run" and .tid == $tid)] | sort_by(.started_at // "")' \
-    "$runs_file" 2>/dev/null)
+    "$runs_view" 2>/dev/null)
   [ -n "$ticket_runs_json" ] && [ "$ticket_runs_json" != "null" ] || return 0
 
   local run_count
@@ -438,7 +438,7 @@ _score_export_ship_ticket_rollup() {
     one_run=$(echo "$ticket_runs_json" | jq -c ".[$i]")
     one_run_id=$(echo "$one_run" | jq -r '.run_id // empty')
     [ -n "$one_run_id" ] || continue
-    one_cost=$(_score_export_cost_events_sum "$runs_file" "$one_run_id")
+    one_cost=$(_score_export_cost_events_sum "$runs_view" "$one_run_id")
     if [ -z "$one_cost" ] || [ "$one_cost" = "null" ]; then
       one_cost=$(_score_export_token_derived_cost "$one_run")
     fi
@@ -453,7 +453,7 @@ _score_export_ship_ticket_rollup() {
   local merge_event
   merge_event=$(jq -sc --arg tid "$tid" \
     '[.[] | select(.kind == "merge" and .tid == $tid and .state == "merged")] | sort_by(.merged_at // "") | last' \
-    "$runs_file" 2>/dev/null)
+    "$runs_view" 2>/dev/null)
   if [ -n "$merge_event" ] && [ "$merge_event" != "null" ] && [ -n "$ticket_created_at" ]; then
     merged_at=$(echo "$merge_event" | jq -r '.merged_at // empty')
     if [ -n "$merged_at" ]; then

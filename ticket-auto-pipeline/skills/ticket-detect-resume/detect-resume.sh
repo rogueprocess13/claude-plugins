@@ -179,7 +179,7 @@ fi
 # The name every read below opens the log by. A log control is refused
 # (two-user deployment) resumes nothing: the same stop as a log of a schema
 # this script does not know.
-if ! wz_view "$LOG_FILE"; then
+_dr_unreadable() {
   cat <<EOF
 DETECT_RESUME_RESULT
   RESUME_STEP:        SCHEMA_MISMATCH
@@ -189,13 +189,14 @@ DETECT_RESUME_RESULT
 END_DETECT_RESUME_RESULT
 EOF
   exit 0
-fi
+}
+wz_view "$LOG_FILE" || _dr_unreadable
 LOG_VIEW="$_WZ_PATH"
 
 # ── Schema version check ─────────────────────────────────────────────────────
 # Must happen before any resume logic so a mismatch aborts cleanly.
 
-if [ -s "$LOG_FILE" ]; then
+if [ -s "$LOG_VIEW" ]; then
   schema_line=$(grep '^[^|]*|META|schema|info|' "$LOG_VIEW" 2>/dev/null | head -1 || true)
 
   if [ -n "$schema_line" ]; then
@@ -249,7 +250,7 @@ fi
 # read from the log alone (lib/plan-review.sh). `off` unless the preamble
 # recorded META|plan-review|info|router.
 PLAN_REVIEW="off"
-if [ -s "$LOG_FILE" ] && declare -f plan_review_state >/dev/null 2>&1; then
+if [ -s "$LOG_VIEW" ] && declare -f plan_review_state >/dev/null 2>&1; then
   PLAN_REVIEW=$(plan_review_state "$LOG_FILE" 2>/dev/null || echo off)
 fi
 
@@ -283,7 +284,7 @@ _reapprove_since_review() {
 # It is the AUTONOMY this script reports, and what decides the auto-mode
 # routes of a held gate below.
 _DR_MODE="manual"
-if [ -s "$LOG_FILE" ] && declare -f autonomy_effective >/dev/null 2>&1; then
+if [ -s "$LOG_VIEW" ] && declare -f autonomy_effective >/dev/null 2>&1; then
   _DR_MODE=$(autonomy_effective "$LOG_FILE") || _DR_MODE="manual"
 fi
 
@@ -316,7 +317,7 @@ _last_entry_hold_text() {
   return 0
 }
 
-if [ ! -s "$LOG_FILE" ]; then
+if [ ! -s "$LOG_VIEW" ]; then
   RESUME_STEP="STEP_1"
 else
   # Terminal state: pipeline-finalize.sh writes "completed: STEP_6" as the
@@ -388,8 +389,14 @@ else
     # (lib/pr-feedback-check.sh, `router-step.sh pr-feedback-check`).
     RESUME_STEP="STEP_5"
     if declare -f pr_feedback_check >/dev/null 2>&1; then
-      _pfc_next=$(pr_feedback_check "$LOG_VIEW" | sed -n 's/^NEXT=//p' | tail -1) || _pfc_next=""
-      case "$_pfc_next" in STEP_5 | STEP_5_5 | STEP_6) RESUME_STEP="$_pfc_next" ;; esac
+      # The log's name, not the view: the check reads the ticket id in it
+      # and writes its warnings there.
+      _pfc_next=$(pr_feedback_check "$LOG_FILE") || _pfc_next=""
+      _pfc_next="${_pfc_next##*NEXT=}"
+      case "$_pfc_next" in
+      STEP_5 | STEP_5_5 | STEP_6) RESUME_STEP="$_pfc_next" ;;
+      REFUSED) _dr_unreadable ;;
+      esac
     elif ! grep -q '|META|pr-feedback-check|warn|pr-feedback-check.sh not found' "$LOG_VIEW" 2>/dev/null; then
       # A lib dir synced before the check moved out of this script: say so
       # once per log, never route to STEP_5 without a word.
@@ -595,7 +602,7 @@ _ticket_worker_alive() {
 # ── Zombie detection ───────────────────────────────────────────────────────
 # Detect steps stuck on "waiting" where the agent process is gone.
 # A zombie is: status=waiting, timestamp > 5 min old, no agent process alive.
-if [ -s "$LOG_FILE" ]; then
+if [ -s "$LOG_VIEW" ]; then
   _zombie_cutoff=$(date -d "5 minutes ago" +%s 2>/dev/null || echo 0)
   if [ "$_zombie_cutoff" -gt 0 ]; then
     while IFS=: read -r _z_lineno _zline; do
@@ -883,7 +890,7 @@ VERIFY_CHECKPOINT=""
 PR_REVIEW_FROM=""
 PR_ITERATE_FROM=""
 
-if [ -s "$LOG_FILE" ]; then
+if [ -s "$LOG_VIEW" ]; then
   APPRAISE_FROM=$(grep '^[^|]*|APPRAISE|[^|]*|done|' "$LOG_VIEW" 2>/dev/null |
     grep -v '|APPRAISE|appraise|done|' |
     tail -1 | awk -F'|' '{print $3}' || true)
@@ -1010,7 +1017,7 @@ PR_FEEDBACK_CYCLE=0
 # Branch-context recovery is independent of RESUME_STEP — it's written at
 # the preamble (ticket-preamble.sh) before the first agent spawn and must be recoverable from any
 # resume state, including STEP_1 and GATE_STILL_HELD.
-if [ -s "$LOG_FILE" ]; then
+if [ -s "$LOG_VIEW" ]; then
   _branch_ctx=$(grep '^[^|]*|META|branch-context|info|' "$LOG_VIEW" 2>/dev/null |
     tail -1 | awk -F'|' '{for(i=5;i<=NF;i++) printf "%s%s", (i>5?"|":""), $i; print ""}' || true)
   if [ -n "$_branch_ctx" ]; then
@@ -1038,7 +1045,7 @@ if [ "$RESUME_STEP" != "STEP_1" ] && [ "$RESUME_STEP" != "GATE_STILL_HELD" ] &&
     COMPLEXITY=$(get_complexity "$TICKET_DIR" || true)
   fi
 
-  if [ -s "$LOG_FILE" ]; then
+  if [ -s "$LOG_VIEW" ]; then
     # Actual log line is EXEC|create-artifact|done|{simple-fix|openspec} —
     # "exec" is not a step name ticket-appraise-exec ever writes.
     ARTIFACT_TYPE=$(grep '^[^|]*|EXEC|create-artifact|done|' "$LOG_VIEW" 2>/dev/null |

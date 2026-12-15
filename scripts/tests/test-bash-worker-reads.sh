@@ -357,6 +357,7 @@ _view_faults() {
           v = substr(s, RSTART + RLENGTH)
           s = v
           if (v ~ /^"\$1"/) { takes[FILENAME "\t" fn] = 1; continue }
+          if (v ~ /^"\$[2-9]"/) continue # bash_view_rules.py, rule 6
           if (v !~ /^"\$_WZ_PATH"/) printf "%s:%d: a _view variable is set from something else than \"$_WZ_PATH\"\n", FILENAME, FNR
         }
         n = split($0, w, /[ \t()]+/)
@@ -382,6 +383,73 @@ test_views_come_from_the_checked_reader() {
   out=$(_view_faults "${files[@]}")
   [ -z "$out" ] || {
     printf '%s\n' "$out"
+    return 1
+  }
+}
+
+test_views_are_used_as_descriptors() { # bash_view_rules.py says the rules
+  local files=() out f
+  while IFS= read -r f; do
+    case "$f" in */worker-zone.sh | *.py) ;; *) files+=("$f") ;; esac
+  done < <(_control_files)
+  out=$(cd "$ROOT" && python3 -I "$SCRIPT_DIR/bash_view_rules.py" "${files[@]}") || {
+    printf '%s\n' "${out:-    bash_view_rules.py did not run}"
+    return 1
+  }
+}
+
+test_wrong_uses_of_a_view_are_found() {
+  _T=${_T:-$(mktemp -d)}
+  rm -rf "$_T/w" && mkdir -p "$_T/w"
+  cat >"$_T/w/a.sh" <<'EOF'
+reads() { wz_view "$1" && grep -q x "$_WZ_PATH"; }
+keeps() {
+  local a_view="$1"
+  grep -q x "$a_view"
+}
+good() {
+  wz_view "$log" || return 1
+  local log_view="$_WZ_PATH"
+  keeps "$log_view"
+  reads "$log"
+  grep -q x "$log_view"
+  n=$(reads "$other")
+  wz_open lock "$log" && exec 9>>"$_WZ_PATH"
+  wz_close
+}
+gives_a_name() {
+  wz_view "$log"
+  reads "$_WZ_PATH"
+}
+loses_it() {
+  wz_view "$log"
+  if reads "$other"; then :; fi
+  grep -q x "$_WZ_PATH"
+}
+cuts() {
+  local log_view="$_WZ_PATH"
+  tid="${log_view##*/}"
+  echo x >>"$log_view"
+  echo "cannot read $log_view"
+}
+global() {
+  wz_view "$log"
+  LOG_VIEW="$_WZ_PATH"
+}
+nested() {
+  wz_open read "$a"
+  locks
+  wz_close
+}
+locks() {
+  wz_open lock "$b"
+  wz_close
+}
+EOF
+  local out
+  out=$(cd "$_T/w" && python3 -I "$SCRIPT_DIR/bash_view_rules.py" a.sh | sed -E 's/^a.sh:([0-9]+): ([0-9]).*/\1-\2/' | sort -n | tr '\n' ' ')
+  [ "$out" = "18-1 23-3 27-2 28-2 29-2 33-5 37-4 " ] || {
+    echo "    got: $out"
     return 1
   }
 }
@@ -584,12 +652,14 @@ echo "=== bash reads of worker-written files (control-run scripts) ==="
 _run "baseline rows are well formed" test_rows_are_well_formed
 _run "counts match the baseline" test_counts_match_the_baseline
 _run "views come from the checked reader" test_views_come_from_the_checked_reader
+_run "views are used as descriptors, not as names" test_views_are_used_as_descriptors
 _run "the baseline only shrinks against the base ref" test_baseline_only_shrinks_against_the_base_ref
 if [ -z "${BASH_WORKER_READS_ROOT:-}" ]; then
   _run "scanner finds each kind, and not writes, comments, heredocs, a quoted or arithmetic <<" test_scanner_finds_each_kind
   _run "scanner counts each file on its own" test_scanner_counts_each_file_on_its_own
   _run "a new read fails and names the file and line" test_a_new_read_fails_and_names_the_line
   _run "a view that is not one is found" test_view_faults_are_found
+  _run "a view used as a name, and one that is lost, are found" test_wrong_uses_of_a_view_are_found
   _run "the base-ref check needs an allow-growth line" test_base_ref_check_needs_allow_growth
 fi
 

@@ -177,7 +177,7 @@ def _hold_all(names, stdout):
     worker_file.dir_pass_end()
     # The script's caller may wait for the end of this stream, and this
     # process can outlive the script by a moment.
-    null = os.open(os.devnull, os.O_WRONLY)
+    null = os.open(os.devnull, os.O_RDONLY)
     os.dup2(null, 2)
     os.close(null)
     try:
@@ -212,10 +212,12 @@ def run(args, stdin=None, stdout=1):
     except ValueError:
         return USAGE
     # `append`, `ensure` and `mkdir` ask this in worker_file before they make
-    # anything; `append-own` adds to a file of control's that is there.
+    # anything; `append-own` may add to a file of control's that is there,
+    # and makes none outside a zone.
     written = (rest if op == 'remove' else rest[:1]
                if op in ('put', 'new') else rest[1:]
-               if op == 'copy' else [])
+               if op == 'copy' else rest if op == 'append-own'
+               and not os.path.lexists(rest[0]) else [])
     for path in written:
         if _outside(path):
             worker_file.report(op, path, 'not-in-a-worker-zone')

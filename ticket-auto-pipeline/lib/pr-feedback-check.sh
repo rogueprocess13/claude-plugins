@@ -24,6 +24,11 @@
 #                   (detect-resume.sh then stays at STEP_5; fleetd falls back
 #                   to STEP_5 as for a timeout). One warn line per call:
 #                   META|pr-feedback-check|warn|PR_UNVERIFIED: ...
+#   NEXT=REFUSED    a two-user deployment, and the log is not one control
+#                   reads (a link, a FIFO): whether a person commented is not
+#                   known, so this is no route. fleetd stops the ticket with
+#                   the item open; detect-resume.sh answers as for a log it
+#                   cannot read
 #
 # The PR number is the last `PR-REVIEW|checkout-pr|done|<n>` message. The
 # repository is the `META|pr-created` record's, when that record names the
@@ -119,7 +124,10 @@ _pfc_control_listed() {
 
 pr_feedback_check() {
   local log="$1" pr="" state="" bot="" comments="" counts="" trusted="" ignored="" has_new="" ref="" repo_args=()
-  wz_view "$log" || true # refused: no pull request number, as for no log
+  if ! wz_view "$log"; then
+    echo "NEXT=REFUSED"
+    return 0
+  fi
   pr=$(grep '^[^|]*|PR-REVIEW|checkout-pr|done|' "$_WZ_PATH" 2>/dev/null | tail -1 | awk -F'|' '{print $5}' || true)
   if ! command -v gh >/dev/null 2>&1 || ! GH_PROMPT_DISABLED=1 GH_PAGER=cat gh auth status >/dev/null 2>&1; then
     _pfc_warn "$log" "gh unavailable — falling back to STEP_5"

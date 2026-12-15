@@ -159,6 +159,11 @@ def run_preamble(tid, project_dir=None, logs_dir=None, autonomy='',
     under way this is cheap and returns the identical block; on a ticket whose
     branch decision is already recorded it never touches Linear for it again.
 
+    `project_dir` is the tickets root, the folder that holds CLAUDE.md and
+    `logs/`; the script then runs in it too. None: fleetd's own working
+    directory, which is that folder unless a two-user deployment starts
+    fleetd elsewhere.
+
     `skip_preflight` exists for the second and later calls within one fleetd
     lifetime: the Linear config check is sentinel-cached anyway, but the
     `get_me` call is not, and paying one round trip per phase per ticket buys
@@ -186,7 +191,7 @@ def run_preamble(tid, project_dir=None, logs_dir=None, autonomy='',
     try:
         proc = _helper.run_helper(
             'ticket-preamble', args, capture_output=True, text=True,
-            timeout=timeout,
+            timeout=timeout, cwd=project_dir or None,
             env=_helper.environ_with({'TICKET_RUN_TRIGGER': 'fleetd',
                                       PLAN_REVIEW_DISPATCH_ENV: 'fleetd'}))
     except (subprocess.TimeoutExpired, OSError) as exc:

@@ -492,6 +492,14 @@ test_flow_stops_on_a_refused_read() {
   ln -s "$TOP/control/m" "$MANIFEST"
   echo 0 >"$TOP/refuse"
   ok "a linked manifest: exit 13" 13 "$(cd "$TOP/zone" && rc "${run[@]}")"
+  # A manifest-read.sh of before manifest_refused (a half sync), one user.
+  fresh
+  rm -f "$TOP/etc/deployment.json"
+  cp -R "$TOP/plugin" "$TOP/half"
+  sed -i '/^manifest_refused() /d' "$TOP/half/lib/manifest-read.sh"
+  manifest ticket T-1 '{"tid": "T-1", "stage": "Todo", "flags": [], "rev": 3}'
+  ok "an older manifest-read.sh: no word of a missing function" 0 \
+    "$(cd "$TOP/zone" && CLAUDE_SKILLS_LIB="$TOP/half/lib" bash "$TOP/half/skills/ticket-flow/flow.sh" T-1 nothing-like-it 2>&1 | grep -c 'manifest_refused')"
 }
 
 test_readers_on_a_refused_manifest() {
@@ -651,6 +659,7 @@ test_a_refused_file_gets_the_strict_answer() {
     'log~auto-merge.sh~_am_last_msg "$F" "|PR-REVIEW|checkout-pr|done|"~7~'
     'log~ticket-dir.sh~bash "$L/gate-check.sh" T-1 "$F" - --mode reapprove 2>&1 | grep -c 'log.*refused'~0~1'
     'log~ticket-dir.sh~bash "$L/../skills/ticket-detect-resume/detect-resume.sh" T-1 | sed -n "s/.*RESUME_STEP: *//p"~done~SCHEMA_MISMATCH'
+    'log~pr-feedback-check.sh~gh() { return 1; }; pr_feedback_check "$F"~NEXT=STEP_5~NEXT=REFUSED'
     'notes~notes-parse.sh~get_complexity "${F%/*}"~simple~'
     'notes~notes-parse.sh~get_open_needs_human_count "${F%/*}" >/dev/null && echo counted || echo unknown~counted~unknown'
     'outbox~ticket-dir.sh~source "$L/../skills/ticket-flow/outbox-drain.sh"; _outbox_drain_one_board T-1 b /bin/true && echo drained || echo stopped~drained~stopped'
@@ -694,6 +703,65 @@ test_view() {
   : >"$TOP/calls"
   ok "no deployment file: the name itself, no process" "$TOP/control/secret 0" \
     "$(z 'wz_view_scan logs/a; wz_view "'"$TOP"'/control/secret"; echo "$_WZ_PATH"; wz_view_end') $(wc -l <"$TOP/calls")"
+}
+
+# The feedback check gets the log's name from detect-resume.sh, never the
+# view: it reads the ticket id in it and writes its warnings there.
+test_resume_checks_the_pull_request() {
+  fresh
+  deployment 4242
+  mkdir -p "$TOP/bin" "$TOP/control/facts"
+  cp -R "$LIB/../skills/ticket-detect-resume" "$TOP/plugin/skills/"
+  cat >"$TOP/bin/gh" <<'EOF'
+#!/bin/bash
+case "$*" in *"pr view 7 --repo acme/web --json state"*) echo MERGED ;; esac
+EOF
+  chmod 755 "$TOP/bin/gh"
+  local how got
+  for how in acme/web:7 acme/web:8; do
+    good_ticket
+    sed -i '/|MAINTENANCE|/d; /|META|outcome|/d' "$LOGF"
+    echo '7Z|META|pr-created|info|{"pr":7,"url":"https://github.com/acme/web/pull/7","repo":"acme/web"}' >>"$LOGF"
+    printf 'CONTROL_FACTS_V=1\nCONTROL_FACTS_STATE=ok\nCONTROL_POSITION=STEP_4_6\nCONTROL_PRS=%s\n' "$how" >"$TOP/control/facts/T-1.facts"
+    got=$(cd "$TOP/zone" && PATH="$TOP/bin:$PATH" FLEET_CONTROL_FACTS_DIR="$TOP/control/facts" CLAUDE_SKILLS_LIB="$ZLIB" \
+      bash "$ZLIB/../skills/ticket-detect-resume/detect-resume.sh" T-1 | sed -n 's/.*RESUME_STEP: *//p') || true
+    case "$how" in
+    *:7) ok "a listed pull request is read: merged" "STEP_6 0" "$got $(grep -c PR_UNVERIFIED "$LOGF")" ;;
+    *) ok "one that is not listed: not read, and the log says so" "STEP_5 1" "$got $(grep -c PR_UNVERIFIED "$LOGF")" ;;
+    esac
+  done
+}
+
+# Two files at once: a function that opens its own view does not change or
+# close the caller's, and neither does a later wz_open and wz_close.
+test_views_of_two_files() {
+  fresh
+  deployment 4242
+  z 'wz_append logs/a one; wz_append logs/b two'
+  ok "the caller's view outlives the callee's" "two one one" "$(z '
+    callee() { wz_view logs/b; cat "$_WZ_PATH"; }
+    wz_view logs/a; mine_view="$_WZ_PATH"
+    callee; cat "$mine_view"
+    wz_open read logs/b; wz_close
+    cat "$mine_view"' | xargs)"
+  ok "many more do not close it" one "$(z '
+    wz_view logs/a; mine_view="$_WZ_PATH"
+    for i in $(seq 30); do echo "$i" >"logs/n$i"; wz_view "logs/n$i"; done
+    cat "$mine_view"')"
+}
+
+# A log swapped for a link after the first look: its restarts are not "none".
+test_restarts_of_a_refused_log() {
+  fresh
+  deployment 4242
+  cp -R "$FLEET/lib" "$TOP/fleetlib"
+  cp "$ZLIB/worker-zone.sh" "$TOP/fleetlib/"
+  good_ticket
+  local code='source "$TOP/fleetlib/fleet-log-dir.sh"; source "$TOP/fleetlib/fleet-detect.sh"; source "$TOP/fleetlib/fleet-intervene.sh"; '
+  ok "read" "0 rc 0" "$(export TOP LOGF && z "$code"'r=0; n=$(_count_restarts "$LOGF") || r=$?; echo "$n rc $r"' 2>/dev/null)"
+  plant link "$LOGF"
+  ok "refused" "0 rc 1" "$(export TOP LOGF && z "$code"'r=0; n=$(_count_restarts "$LOGF") || r=$?; echo "$n rc $r"' 2>/dev/null)"
+  ok "refused: no restart" 1 "$(export TOP LOGF && z "$code"'_flow_mutex_held() { return 1; }; fleet_can_restart T-1 "${LOGF%/*}"' 2>/dev/null | grep -c unreadable)"
 }
 
 echo "worker zone ($LIB)"

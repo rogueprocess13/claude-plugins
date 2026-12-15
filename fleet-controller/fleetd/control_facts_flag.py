@@ -119,7 +119,7 @@ def enabled(environ=None):
     return environ.get(FLAG, 'false') == 'true'
 
 
-def _version(text):
+def version_numbers(text):
     match = _VERSION.fullmatch(str(text).strip())
     return tuple(int(part) for part in match.groups()) if match else None
 
@@ -145,7 +145,7 @@ def flag_minimum(path=None, flag=FLAG, plugin=PIPELINE):
             found = parts[2]
     if found is None:
         return None, f'{target.name} has no line for {flag} and {plugin}'
-    if _version(found) is None:
+    if version_numbers(found) is None:
         return None, (f'{target.name}: the minimum for {flag} is not three '
                       f'numbers')
     return found, None
@@ -174,7 +174,7 @@ def installed_version(plugin=PIPELINE):
     return version if isinstance(version, str) and version else None
 
 
-def _regular(path):
+def is_plain_file(path):
     try:
         return path.is_file() and not path.is_symlink()
     except OSError:
@@ -183,25 +183,25 @@ def _regular(path):
 
 def _root_problem(root, minimum):
     """Why the script root is stale for the flag, or None."""
-    if not _regular(root / FACTS_LIB):
+    if not is_plain_file(root / FACTS_LIB):
         return (f'the folder lacks {FACTS_LIB}, which the flag\'s scripts '
                 f'source; old scripts in it would never read the facts')
-    if not _regular(root / DIRECTIVE_FETCH):
+    if not is_plain_file(root / DIRECTIVE_FETCH):
         return (f'the folder lacks {DIRECTIVE_FETCH}, which fleetd runs to '
                 f'fetch an epic\'s Branch Directive')
     if minimum is None:
         return 'the flag has no minimum, so the age of the folder cannot be told'
     marker = root / VERSION_FILE
     try:
-        if not _regular(marker):
+        if not is_plain_file(marker):
             raise OSError
         text = marker.read_text().strip()
     except (OSError, ValueError):
         return f'the folder has no {VERSION_FILE}, so its age cannot be told'
-    have = _version(text)
+    have = version_numbers(text)
     if have is None:
         return f'{VERSION_FILE} does not hold a version'
-    if have < _version(minimum):
+    if have < version_numbers(minimum):
         return (f'the folder was built from {PIPELINE} {text}; the flag '
                 f'needs {minimum} or later (requires-flags.tsv)')
     return None
@@ -227,12 +227,12 @@ def refusals(environ=None, requires_path=None, installed=None):
         if minimum is None:
             found.append((PIPELINE_TOO_OLD, FLAG,
                           f'{FLAG}=true and the flag has no minimum: {why}'))
-        elif have is None or _version(have) is None:
+        elif have is None or version_numbers(have) is None:
             found.append((PIPELINE_TOO_OLD, FLAG,
                           f'{FLAG}=true and {PIPELINE} is not installed or '
                           f'its version cannot be read; the flag needs '
                           f'{minimum} or later'))
-        elif _version(have) < _version(minimum):
+        elif version_numbers(have) < version_numbers(minimum):
             found.append((PIPELINE_TOO_OLD, FLAG,
                           f'{FLAG}=true and {PIPELINE} is {have}; the flag '
                           f'needs {minimum} or later (requires-flags.tsv)'))

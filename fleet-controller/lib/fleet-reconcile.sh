@@ -160,7 +160,10 @@ fleet_ticket_terminal_state() {
   # already-completed pipeline as `incomplete` on the very next call (e.g.
   # a stale queue entry would stop being recognized as already-done).
   local last_line last_step last_status last_msg
-  last_line=$(_last_effective_line "$log_view")
+  if ! last_line=$(_last_effective_line "$log_file"); then
+    echo "unreadable"
+    return 0
+  fi
   last_step=$(echo "$last_line" | awk -F'|' '{print $3}')
   last_status=$(echo "$last_line" | awk -F'|' '{print $4}')
   last_msg=$(echo "$last_line" | awk -F'|' '{for(i=5;i<=NF;i++) printf "%s%s", $i, (i<NF?"|":"")}')
@@ -556,7 +559,7 @@ fleet_reconcile_orphans() {
     local not_restartable_reason
     if ! not_restartable_reason=$(fleet_can_restart "$tid" "$state_dir" 2>&1); then
       local restarts max_restarts
-      restarts=$(_count_restarts "$log_file")
+      restarts=$(_count_restarts "$log_file") || restarts=0
       max_restarts="${FLEET_MAX_RESTARTS:-2}"
       if [ "${restarts:-0}" -ge "$max_restarts" ]; then
         if [ "$dry_run" = "1" ]; then

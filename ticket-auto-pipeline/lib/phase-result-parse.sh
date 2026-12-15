@@ -121,10 +121,10 @@ _pr_key_ok() {
 # Plain text is the common case and passes through untouched; anything jq cannot
 # read as an envelope is treated as plain text rather than rejected.
 _pr_unwrap() {
-  local file="$1" out
+  local file_view="$1" out
   # `--output-format json`: one object, `.result` holds the return.
   out=$(jq -r 'if type == "object" and (.result | type) == "string"
-               then .result else empty end' <"$file" 2>/dev/null) || out=""
+               then .result else empty end' <"$file_view" 2>/dev/null) || out=""
   if [ -n "$out" ]; then
     printf '%s\n' "$out"
     return 0
@@ -132,12 +132,12 @@ _pr_unwrap() {
   # `--output-format stream-json`: one object per line, the terminal one carries
   # `.result`. Take the last, matching the "last block wins" rule below.
   out=$(jq -sr '[.[] | select(type == "object" and (.result | type) == "string")
-                | .result] | last // empty' <"$file" 2>/dev/null) || out=""
+                | .result] | last // empty' <"$file_view" 2>/dev/null) || out=""
   if [ -n "$out" ]; then
     printf '%s\n' "$out"
     return 0
   fi
-  cat -- "$file"
+  cat -- "$file_view"
 }
 
 # Emit the canonical JSON record and append it to the pipeline log.

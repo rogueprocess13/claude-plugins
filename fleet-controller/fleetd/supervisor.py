@@ -2394,6 +2394,14 @@ def _tickets_root(state_dir):
     return ''
 
 
+def two_user_tickets_root(state_dir):
+    """`_tickets_root` in a two-user deployment, else None: a caller that
+    names the folder to a helper then names none, and the helper takes
+    fleetd's own working directory, as before. With two users fleetd may be
+    started in a folder of control's own (two-user-split D5)."""
+    return (_tickets_root(state_dir) or None) if _helper.two_user() else None
+
+
 def _capture_root(state_dir):
     """The folder of the workers' output files: the state directory, or the
     spawner's capture folder when the spawner writes them."""
@@ -3478,12 +3486,18 @@ def _playwright_mcp_config_path():
 
 def _project_defines_playwright(cwd=None):
     """True when a `.mcp.json` in `cwd` (default: fleetd's own, which workers
-    inherit) or any ancestor defines a server keyed `playwright`."""
-    here = Path(cwd or os.getcwd()).resolve()
+    inherit; with two Linux users the tickets root, where the spawner starts
+    them) or any ancestor defines a server keyed `playwright`."""
+    two_users = _helper.two_user()
+    here = Path(cwd or two_user_tickets_root('') or os.getcwd()).resolve()
     for d in (here, *here.parents):
         f = d / '.mcp.json'
         try:
-            data = json.loads(f.read_text())
+            if two_users:    # a worker's file: never a plain open of its name
+                data = json.loads(_worker_file.read_text_path(
+                    f, limit=1 << 20).data or 'null')
+            else:
+                data = json.loads(f.read_text())
         except (OSError, ValueError):
             continue
         servers = data.get('mcpServers') if isinstance(data, dict) else None
@@ -9467,6 +9481,7 @@ class Supervisor:
         try:
             result = _preamble_mod.run_preamble(
                 tid,
+                project_dir=two_user_tickets_root(self._state_dir),
                 autonomy=(FLEET_WORKER_AUTONOMY
                           if FLEET_WORKER_AUTONOMY_EXPLICIT else ''),
                 from_planned=from_planned)
@@ -9523,7 +9538,9 @@ class Supervisor:
         env_file = fields.get('ENV_FILE', '')
         self._facts_first_dispatch(tid, fields, log_file)
 
-        position = _store_resolve_dispatch_position(str(self._state_dir), tid)
+        position = _store_resolve_dispatch_position(
+            str(self._state_dir), tid,
+            project_dir=two_user_tickets_root(self._state_dir))
         if position is None:
             print(
                 f"fleetd[{os.getpid()}]: deferring {tid} — dispatch position "

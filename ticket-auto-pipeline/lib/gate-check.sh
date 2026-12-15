@@ -541,6 +541,7 @@ _get_artifact_path() {
 # (closed) === CRITIQUE_RESULT === block critique-status.sh writes. Empty
 # when the block is missing, unclosed, or has no such field.
 _gate_critique_field() {
+  local cr_view="$1"
   awk -v k="$2" '
     { sub(/\r$/, "") }
     $0 == "=== CRITIQUE_RESULT ===" { inb = 1; next }
@@ -549,7 +550,7 @@ _gate_critique_field() {
       v = substr($0, length(k) + 2); gsub(/^[ \t]+|[ \t]+$/, "", v)
     }
     END { if (closed) print v }
-  ' "$1" 2>/dev/null || true
+  ' "$cr_view" 2>/dev/null || true
 }
 
 # The ticket's effective autonomy mode: the strictest META|autonomy line the

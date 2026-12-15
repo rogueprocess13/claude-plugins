@@ -246,12 +246,16 @@ _flow_mutex_held() {
 # double-line failure mode cannot recur here.
 _count_restarts() {
   local file="$1"
-  # fleet_can_restart refuses a log that cannot be read before it counts.
-  if ! wz_view "$file" || [ ! -f "$file" ]; then
+  # rc 1 with the number: the log is refused and its restarts are not known.
+  if ! wz_view "$file"; then
+    echo "0"
+    return 1
+  fi
+  local file_view="$_WZ_PATH"
+  if [ ! -f "$file_view" ]; then
     echo "0"
     return
   fi
-  local file_view="$_WZ_PATH"
   local grace="${FLEET_ORPHAN_RESTART_GRACE_SECS:-60}"
 
   # One awk pass emits one tab-separated row per fleet-restart marker, in
@@ -735,11 +739,10 @@ fleet_can_restart() {
 
   # Check restart count against cap
   local restarts max_restarts
-  if ! wz_view "$log_file"; then
+  if ! restarts=$(_count_restarts "$log_file"); then
     echo "fleet_can_restart: log unreadable for ${tid}, so its restarts cannot be counted"
     return 1
   fi
-  restarts=$(_count_restarts "$_WZ_PATH")
   max_restarts="${FLEET_MAX_RESTARTS:-2}"
 
   if [ "$restarts" -ge "$max_restarts" ]; then

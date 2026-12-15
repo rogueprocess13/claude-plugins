@@ -54,7 +54,7 @@ if str(_fleetd_dir.parent) not in sys.path:
 
 from fleetd.supervisor import (  # noqa: E402
     Supervisor, _DEFAULT_FLEET_LIB, _notify_gate_stop, _resolve_state_dir,
-    fleetd_own_log_dir,
+    fleetd_own_log_dir, two_user_tickets_root,
 )
 
 from fleetd import control_state as _control_state  # noqa: E402
@@ -62,6 +62,7 @@ from fleetd import helper as _helper  # noqa: E402
 from fleetd import worker_dirs as _worker_dirs  # noqa: E402
 from fleetd import script_root as _script_root  # noqa: E402
 from fleetd import control_facts_flag as _control_facts_flag  # noqa: E402
+from fleetd import two_user_pipeline as _two_user_pipeline  # noqa: E402
 from fleetd import assurance as _assurance  # noqa: E402
 from fleetd import listen as _listen  # noqa: E402
 
@@ -115,8 +116,12 @@ def _run_startup_env_check(state_dir=None):
     # fleetd's own log dir (state-root-anchor D3/D4): the env check compares
     # it with `$REPOS_ROOT/.ticket-auto/log-dir` and fails the boot on a
     # mismatch (`log-dir-anchor-mismatch`), the two-roots bug itself.
+    # Two-user deployment: the folder that holds CLAUDE.md is named, because
+    # fleetd may run in a folder of control's own (two-user-split D5).
+    root = two_user_tickets_root(state_dir)
+    folder = [root] if root else []
     result = _helper.run_helper(
-        'fleet-env-check', ['bash', str(_ENV_CHECK_SCRIPT)],
+        'fleet-env-check', ['bash', str(_ENV_CHECK_SCRIPT), *folder],
         capture_output=True,
         text=True,
         env=_helper.environ_with(
@@ -124,7 +129,8 @@ def _run_startup_env_check(state_dir=None):
     )
     if result.returncode != 0:
         print('fleetd: startup env check failed — refusing to start.', file=sys.stderr)
-        print(f'Run `bash {_ENV_CHECK_SCRIPT} --show` for details.', file=sys.stderr)
+        show = ' '.join(['bash', str(_ENV_CHECK_SCRIPT), *folder, '--show'])
+        print(f'Run `{show}` for details.', file=sys.stderr)
         if result.stdout:
             print(result.stdout, file=sys.stderr)
         if result.stderr:
@@ -133,7 +139,7 @@ def _run_startup_env_check(state_dir=None):
         _notify_gate_stop(
             _DEFAULT_FLEET_LIB, resolved_state_dir, _STARTUP_PSEUDO_TID,
             'FLEETD_STARTUP_ENV_CHECK_FAILED',
-            f'Run `bash {_ENV_CHECK_SCRIPT} --show` on the host for details.')
+            f'Run `{show}` on the host for details.')
         sys.exit(1)
 
 
@@ -217,6 +223,18 @@ def script_root_gate(environ=None):
         return
     code, _setting, message = refusal
     print(f'fleetd: {code}: {message} — refusing to start.', file=sys.stderr)
+    sys.exit(1)
+
+
+def two_user_pipeline_gate(environ=None, requires_path=None, installed=None):
+    """Stop the start of a two-user deployment whose pipeline scripts come
+    from a folder with no `lib/worker-zone.sh` or from a version below the
+    one that uses it for every read (`two_user_pipeline.refusal`). One
+    stderr line, exit 1. With one Linux user nothing is read or printed."""
+    message = _two_user_pipeline.refusal(environ, requires_path, installed)
+    if message is None:
+        return
+    print(f'fleetd: {message} — refusing to start.', file=sys.stderr)
     sys.exit(1)
 
 
@@ -382,6 +400,7 @@ def main(deployment_file=None):
     # resolves that directory (two-user-split P4). No file: nothing.
     _worker_dirs.use_deployment(deployment)
     script_root_gate()
+    two_user_pipeline_gate()
     control_facts_gate()
     state_dir = control_state_gate(state_dir)
     _run_startup_env_check(state_dir)

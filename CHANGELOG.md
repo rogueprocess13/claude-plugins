@@ -17,6 +17,18 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.220.0 / fleet-controller 0.131.0 (2026-12-15) — control's bash reads of worker files
+
+Two-user deployments only (slice P3c). With no `/etc/fleet-controller/deployment.json` the scripts read by path as before, but for the two notes at the end.
+
+- **Every read of a pipeline, heartbeat or activity log, `notes.md`, the outbox, `runs.jsonl`, a worker's output or a manifest in a control-run script goes through `wz_view`** (`lib/worker-zone.sh`): the file is opened once by fleetd's hardened reader and read by its descriptor. A link, a linked folder or a FIFO at the name is refused. A refusal gives the strict answer (no merge, no resume, attempts used up, "not known"), never "nothing there". `scripts/bash-worker-reads-baseline.tsv` goes down to one row.
+- **One process per fleet scan** opens all manifests and logs, where each manifest read started its own.
+- **`ticket_manifest_exists` and `epic_manifest_exists` answer 2 for a refused manifest.** `ensure_ticket_manifest`, the epic cleanup sweep, `flow.sh` (exit 13), `cancel.sh` (exit 3) and dispatch stop on it. Nothing is created over a name control could not read.
+- **`pr-feedback-check` answers `NEXT=REFUSED`** for a log control does not read: not a route.
+- **fleetd does not start on an older pipeline** (`TWO_USER_PIPELINE_TOO_OLD`): the script root, or the installed pipeline, must have `lib/worker-zone.sh` with `wz_view` and be at least the `two-user-deployment` line of `requires-flags.tsv`.
+- **fleetd may be started in a folder of control's own.** The startup environment check, the ticket preamble, the resume lookup and the look for a project `playwright` server use the tickets root.
+- **Both modes:** `_count_restarts` and `_last_effective_line` return 1 for a refused log. A `flow.sh` beside an older `manifest-read.sh` no longer prints a missing function. `verdict-recompute.sh` takes the age of a linked evidence file from the file, not the link.
+
 ## 0.219.0 / fleet-controller 0.130.0 (2026-12-15) — control's git runs as the worker
 
 Two-user deployments only (slice P6). With no `/etc/fleet-controller/deployment.json` nothing changes.

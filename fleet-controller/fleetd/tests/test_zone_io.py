@@ -122,6 +122,8 @@ class Operations(_Base):
             self.call('append', outside / 'a', data=b'x')[0], zone_io.GONE)
         self.assertEqual(
             self.call('mkdir', outside / 'b' / 'c')[0], zone_io.GONE)
+        self.assertEqual(self.call('append-own', outside / 'a', data=b'x')[0],
+                         zone_io.REFUSED)
         self.assertEqual(os.listdir(outside), [])
 
     def test_each_write_needs_a_worker_zone(self):

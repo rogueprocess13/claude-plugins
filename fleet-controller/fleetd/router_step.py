@@ -343,6 +343,12 @@ def pr_feedback_check(tid, log_file, env, cwd=None, lib_dir=None,
         # a route; the caller falls back as for a check that timed out.
         return PrFeedback(False, '', 'PR_UNVERIFIED: '
                           + (fields.get('REASON', '') or 'not verified'))
+    if run.returncode == 0 and nxt == 'REFUSED':
+        # Two Linux users: whether a person commented is not known, so
+        # this is no route: the ticket stops with the item open, and it runs
+        # again at the next dispatch (two-user-split P3c).
+        return PrFeedback(False, '', 'the pipeline log is not a file control '
+                          'reads')
     if run.returncode != 0 or nxt not in PR_FEEDBACK_ROUTES:
         tail = (run.stderr.strip().splitlines() or [''])[-1]
         return PrFeedback(

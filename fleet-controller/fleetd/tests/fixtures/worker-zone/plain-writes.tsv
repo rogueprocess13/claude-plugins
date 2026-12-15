@@ -7,8 +7,7 @@
 # control's own files too. Bash: the lines that name a file in a worker's
 # folder. Those scripts write through lib/worker-zone.sh (slice P3b); what is
 # left here is its plain form where a caller keeps it ("with no deployment
-# file only"), a script only a worker or a person runs, and what slice P3c
-# has to convert.
+# file only"), or a script only a worker or a person runs.
 #
 # Columns (tab-separated): path, count, what is written.
 # The counts only go down: a higher count fails, a lower one fails until the
@@ -56,7 +55,7 @@ ticket-auto-pipeline/lib/record.sh	5	worker zone: a ticket's recordings (run in 
 ticket-auto-pipeline/lib/router-step.sh	3	worker zone: the inspector instructions by rename, with no deployment file only (2); a number in awk text (1)
 ticket-auto-pipeline/lib/run-summary.sh	4	the lock of runs.jsonl through the checked descriptor (1); numbers in awk text (3)
 ticket-auto-pipeline/lib/session-single-flight.sh	3	worker zone: the session claim (manual router only)
-ticket-auto-pipeline/lib/spawn-helper.sh	8	worker zone: the exchange folder (slice P4); the env file, with no deployment file only, and the mode of its temporary file; the spawn-meta file of the manual router (5, slice P3c)
+ticket-auto-pipeline/lib/spawn-helper.sh	8	worker zone: the exchange folder (slice P4); the env file, with no deployment file only, and the mode of its temporary file; the spawn-meta, ctx and progress files of spawn_agent_pre (5): only the manual router runs that, as the user who started it, never fleetd, so these stay plain
 ticket-auto-pipeline/lib/ticket-tmp.sh	1	worker zone: makes the scratch folder (slice P4)
 ticket-auto-pipeline/lib/verify-lock.sh	1	the verify lock's folder (run in a worker)
 ticket-auto-pipeline/lib/verify-readiness.sh	5	worker zone: the readiness block in notes.md; refused in control's process

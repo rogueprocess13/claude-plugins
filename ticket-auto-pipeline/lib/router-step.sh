@@ -92,7 +92,9 @@
 # prints NEXT=STEP_5 and writes META|pr-feedback-check|warn|. With
 # FLEET_CONTROL_FACTS on and the pull request outside fleetd's verified set
 # it prints NEXT=UNAVAILABLE (nothing read; detect-resume.sh stays at
-# STEP_5 and fleetd falls back to STEP_5). The check is pr_feedback_check
+# STEP_5 and fleetd falls back to STEP_5). In a two-user deployment a log
+# control does not read prints NEXT=REFUSED, no route: fleetd stops with the
+# item open. The check is pr_feedback_check
 # (lib/pr-feedback-check.sh), which detect-resume.sh calls too.
 #
 # No subcommand changes a log step name, a phase name or the grammar
