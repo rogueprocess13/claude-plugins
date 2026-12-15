@@ -28,6 +28,11 @@ them with the flag off):
     facts-switch        `control-facts.on`: a running flag-on fleetd's pid
                         and start time, read by a person's approve.sh
 
+and, only with a deployment file (two-user-split P1, `fleetd/assurance.py`):
+
+    self-check          the self-check's result and its notice marks, for
+                        the dashboard and the monitor
+
 These are in the control root in both layouts. The migration of an
 existing deployment (a later phase) moves the whole state directory, the
 ledger with it; `_IN_USE_PATTERNS` does not list them on purpose.
@@ -244,6 +249,10 @@ _KINDS = {
     'facts-status': ('control', 'control-facts-status.json',
                      'control-facts-status.json'),
     'facts-switch': ('control', 'control-facts.on', 'control-facts.on'),
+    # two-user-split P1: the self-check status and its notice marks, written
+    # only when a deployment file is present.
+    'self-check': ('control', 'fleetd-self-check.json',
+                   'fleetd-self-check.json'),
 }
 
 # Where each of these kinds is today, when it is not the state directory.
@@ -294,7 +303,7 @@ def path(kind, state_dir=None, environ=None, **parts):
       pidfile        scratch (the private per-user scratch directory;
                      needed in today's layout only)
       ledger, ledger-blobs, ledger-pending, facts, control-hold,
-      merge-observations, facts-status, facts-switch
+      merge-observations, facts-status, facts-switch, self-check
                      none
 
     Today's layout: the state directory as given (`log_dir` for the cursor,

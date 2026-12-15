@@ -1,0 +1,430 @@
+"""The deployment file and the self-check items (two-user-split P1,
+fleetd/assurance.py).
+
+Hermetic: every file is a scratch file, judged with the test's own uid as
+the owner and the scratch folder as the top of the walk (`load(path,
+owner_uid=..., top=...)`), so a deployment file on the host is never read.
+"""
+
+import json
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
+
+from fleetd import assurance as a  # noqa: E402
+
+UID = os.getuid()
+EUID = os.geteuid()
+
+
+def good(**over):
+    data = {'version': 1, 'two_user': True, 'managed': False,
+            'worker_uid': EUID + 1, 'control_uid': EUID,
+            'dashboard_auth': 'required'}
+    data.update(over)
+    return data
+
+
+def passing_facts(**over):
+    facts = dict(euid=EUID, phase_dispatch=True,
+                 worker_env_mode=('allowlist', True),
+                 dashboard_auth_off=False, control_token=True,
+                 control_dir=True, script_root='', starts_workers=True)
+    facts.update(over)
+    return a.Facts(**facts)
+
+
+class _Files(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(prefix='fleetd-assurance-'))
+        os.chmod(self.root, 0o755)
+        self.etc = self.root / 'etc' / 'fleet-controller'
+        self.etc.mkdir(parents=True)
+        os.chmod(self.root / 'etc', 0o755)
+        os.chmod(self.etc, 0o755)
+        self.path = self.etc / 'deployment.json'
+
+    def tearDown(self):
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def write(self, data, mode=0o644):
+        text = data if isinstance(data, str) else json.dumps(data)
+        self.path.write_text(text)
+        os.chmod(self.path, mode)
+
+    def load(self, owner=UID):
+        return a.load(self.path, owner_uid=owner, top=self.root)
+
+
+class LoadTest(_Files):
+    def test_absent_file_is_no_file(self):
+        self.assertEqual(self.load(), a.NO_FILE)
+        self.assertFalse(self.load().present)
+
+    def test_absent_folder_is_no_file(self):
+        shutil.rmtree(self.etc)
+        self.assertEqual(self.load(), a.NO_FILE)
+
+    def test_missing_file_under_bad_parents_is_no_file(self):
+        """No file: no folder is judged (a host whose / or /etc is not
+        root-owned, or is group-writable, stays as today)."""
+        self.assertEqual(self.load(owner=UID + 1), a.NO_FILE)
+        os.chmod(self.etc, 0o777)
+        self.assertEqual(self.load(), a.NO_FILE)
+        self.assertEqual(
+            a.load(self.root / 'nope' / 'x.json', owner_uid=UID + 1),
+            a.NO_FILE)
+        self.assertEqual(
+            a.load('/etc/fleet-controller-missing/deployment.json',
+                   owner_uid=UID + 1), a.NO_FILE)
+
+    def test_path_through_a_file_is_no_file(self):
+        (self.etc / 'plain').write_text('x')
+        self.assertEqual(
+            a.load(self.etc / 'plain' / 'deployment.json',
+                   owner_uid=UID, top=self.root), a.NO_FILE)
+
+    @unittest.skipIf(EUID == 0, 'root searches any folder')
+    def test_unsearchable_parent_is_no_file(self):
+        self.write(good())
+        os.chmod(self.etc, 0o600)
+        try:
+            self.assertEqual(self.load(), a.NO_FILE)
+        finally:
+            os.chmod(self.etc, 0o755)
+
+    def test_existing_file_under_bad_parent_is_bad(self):
+        self.write(good())
+        os.chmod(self.etc, 0o777)
+        self._bad('PARENT_WRITABLE')
+
+    def test_dashboard_auth_value(self):
+        self.write(good(dashboard_auth='off'))
+        self._bad('BAD_VALUE')
+
+    def test_no_path_reads_nothing(self):
+        self.assertEqual(a.load(None), a.NO_FILE)
+        self.assertEqual(a.load(''), a.NO_FILE)
+
+    def test_trusted_file(self):
+        self.write(good(managed=True))
+        dep = self.load()
+        self.assertEqual(dep.state, a.TRUSTED)
+        self.assertTrue(dep.two_user)
+        self.assertTrue(dep.managed)
+        self.assertEqual(dep.code, '')
+
+    def _bad(self, code):
+        dep = self.load()
+        self.assertEqual(dep.state, a.BAD)
+        self.assertTrue(dep.two_user, 'a bad file counts as two-user')
+        self.assertFalse(dep.managed)
+        self.assertEqual(dep.code, code)
+
+    def test_bad_owner(self):
+        self.write(good())
+        dep = self.load(owner=UID + 1)
+        self.assertEqual(dep.state, a.BAD)
+        self.assertTrue(dep.two_user)
+        # The topmost folder is judged first.
+        self.assertEqual(dep.code, 'PARENT_NOT_ROOT_OWNED')
+
+    def test_group_writable_file(self):
+        self.write(good(), mode=0o664)
+        self._bad('FILE_WRITABLE')
+
+    def test_other_writable_file(self):
+        self.write(good(), mode=0o646)
+        self._bad('FILE_WRITABLE')
+
+    def test_writable_parent(self):
+        self.write(good())
+        os.chmod(self.etc, 0o775)
+        self._bad('PARENT_WRITABLE')
+
+    def test_writable_top(self):
+        self.write(good())
+        os.chmod(self.root, 0o777)
+        self._bad('PARENT_WRITABLE')
+
+    def test_linked_file(self):
+        real = self.etc / 'real.json'
+        real.write_text(json.dumps(good()))
+        os.chmod(real, 0o644)
+        os.symlink(real, self.path)
+        self._bad('FILE_IS_LINK')
+
+    def test_linked_parent(self):
+        other = self.root / 'other'
+        other.mkdir(mode=0o755)
+        (other / 'deployment.json').write_text(json.dumps(good()))
+        os.chmod(other / 'deployment.json', 0o644)
+        shutil.rmtree(self.etc)
+        os.symlink(other, self.etc)
+        self._bad('PARENT_IS_LINK')
+
+    def test_not_regular(self):
+        self.path.mkdir(mode=0o755)
+        dep = self.load()
+        self.assertEqual(dep.state, a.BAD)
+
+    def test_too_large(self):
+        self.write(' ' * (a.MAX_BYTES + 1))
+        self._bad('TOO_LARGE')
+
+    def test_not_json(self):
+        self.write('{not json')
+        self._bad('NOT_JSON')
+
+    def test_unknown_key(self):
+        self.write(good(extra=1))
+        self._bad('UNKNOWN_KEY')
+
+    def test_missing_key(self):
+        data = good()
+        del data['managed']
+        self.write(data)
+        self._bad('MISSING_KEY')
+
+    def test_missing_two_user_key(self):
+        data = good()
+        del data['worker_uid']
+        self.write(data)
+        self._bad('MISSING_KEY')
+
+    def test_bool_is_not_an_int(self):
+        self.write(good(worker_uid=True))
+        self._bad('BAD_VALUE')
+
+    def test_string_is_not_a_bool(self):
+        self.write(good(two_user='true'))
+        self._bad('BAD_VALUE')
+
+    def test_relative_path_value(self):
+        self.write(good(spawner_socket='run/spawner.sock'))
+        self._bad('BAD_VALUE')
+
+    def test_port_out_of_range(self):
+        self.write(good(control_ports=[24005, 70000]))
+        self._bad('BAD_VALUE')
+
+    def test_bad_version(self):
+        self.write(good(version=2))
+        self._bad('BAD_VERSION')
+
+    def test_managed_without_two_user(self):
+        self.write({'version': 1, 'two_user': False, 'managed': True})
+        self._bad('MANAGED_NOT_TWO_USER')
+
+    def test_single_user_file(self):
+        self.write({'version': 1, 'two_user': False, 'managed': False})
+        dep = self.load()
+        self.assertEqual(dep.state, a.TRUSTED)
+        self.assertFalse(dep.two_user)
+
+    def test_every_optional_key(self):
+        self.write(good(
+            worker_gids=[1000, 1500], workspace_gid=1500,
+            spawner_socket='/run/dexter-spawner/spawner.sock',
+            probe='/opt/dexter-root/probe',
+            control_path=['/opt/dexter/scripts', '/usr/bin'],
+            control_paths=['/var/lib/dexter-control'],
+            secret_paths=['/var/lib/dexter-worker-secrets/env'],
+            control_ports=[24005, 8080], sockets=['/run/x.sock']))
+        self.assertEqual(self.load().state, a.TRUSTED)
+
+
+class CheckSecondsTest(unittest.TestCase):
+    def test_default(self):
+        self.assertEqual(a.check_seconds({}), 300)
+        self.assertEqual(a.check_seconds({'FLEET_SELF_CHECK_SECONDS': ''}),
+                         300)
+        self.assertEqual(a.check_seconds({'FLEET_SELF_CHECK_SECONDS': 'x'}),
+                         300)
+
+    def test_value_and_minimum(self):
+        self.assertEqual(
+            a.check_seconds({'FLEET_SELF_CHECK_SECONDS': '60'}), 60)
+        self.assertEqual(
+            a.check_seconds({'FLEET_SELF_CHECK_SECONDS': '1'}),
+            a.MIN_SELF_CHECK_SECONDS)
+
+
+class ItemsTest(unittest.TestCase):
+    """Each item failing alone (task P1.5)."""
+
+    dep = a.Deployment(a.TRUSTED, True, False, good(), '')
+
+    def failed(self, dep=None, **facts):
+        items = a.evaluate(dep or self.dep, passing_facts(**facts))
+        self.assertEqual([i.id for i in items], list(a.ITEMS))
+        return {i.id: i.code for i in items if not i.ok}
+
+    def test_all_pass(self):
+        self.assertEqual(self.failed(), {})
+
+    def test_bad_file(self):
+        dep = a.Deployment(a.BAD, True, False, {}, 'FILE_WRITABLE')
+        self.assertEqual(self.failed(dep), {
+            'deployment-file': 'FILE_WRITABLE',
+            'worker-user': 'NO_TRUSTED_FILE',
+            'dashboard-auth': 'DASHBOARD_AUTH_NOT_DECLARED'})
+
+    def test_worker_user_same(self):
+        dep = a.Deployment(a.TRUSTED, True, False,
+                           good(worker_uid=EUID), '')
+        self.assertEqual(self.failed(dep), {'worker-user': 'SAME_USER'})
+
+    def test_worker_user_root(self):
+        dep = a.Deployment(a.TRUSTED, True, False, good(worker_uid=0), '')
+        self.assertEqual(self.failed(dep), {'worker-user': 'ROOT_USER'})
+
+    def test_fleetd_not_control_user(self):
+        self.assertEqual(self.failed(euid=EUID + 7),
+                         {'worker-user': 'FLEETD_NOT_CONTROL_USER'})
+
+    def test_single_user_file(self):
+        dep = a.Deployment(a.TRUSTED, False, False,
+                           {'version': 1, 'two_user': False,
+                            'managed': False}, '')
+        self.assertEqual(self.failed(dep), {
+            'worker-user': 'NOT_TWO_USER',
+            'dashboard-auth': 'DASHBOARD_AUTH_NOT_DECLARED'})
+
+    def test_phase_dispatch_off(self):
+        self.assertEqual(self.failed(phase_dispatch=False),
+                         {'phase-dispatch': 'PHASE_DISPATCH_OFF'})
+
+    def test_worker_env_inherit(self):
+        self.assertEqual(self.failed(worker_env_mode=('inherit', True)),
+                         {'worker-env': 'NOT_ALLOWLIST'})
+
+    def test_worker_env_invalid(self):
+        self.assertEqual(self.failed(worker_env_mode=('allowlist', False)),
+                         {'worker-env': 'NOT_ALLOWLIST'})
+
+    def test_dashboard_auth_disabled(self):
+        self.assertEqual(self.failed(dashboard_auth_off=True),
+                         {'dashboard-auth': 'DASHBOARD_AUTH_DISABLED'})
+
+    def test_dashboard_auth_not_declared(self):
+        data = good()
+        del data['dashboard_auth']
+        dep = a.Deployment(a.TRUSTED, True, False, data, '')
+        self.assertEqual(self.failed(dep),
+                         {'dashboard-auth': 'DASHBOARD_AUTH_NOT_DECLARED'})
+
+    def test_no_control_token(self):
+        self.assertEqual(self.failed(control_token=False),
+                         {'dashboard-auth': 'NO_CONTROL_TOKEN'})
+
+    def test_control_dir_unset(self):
+        self.assertEqual(self.failed(control_dir=False),
+                         {'control-dir': 'CONTROL_DIR_UNSET'})
+
+    def test_script_root(self):
+        self.assertEqual(self.failed(script_root='SCRIPT_ROOT_UNSET'),
+                         {'script-root': 'SCRIPT_ROOT_UNSET'})
+
+    def test_backend_refuses_workers(self):
+        self.assertEqual(self.failed(starts_workers=False),
+                         {'spawn-backend': 'BACKEND_REFUSES_WORKERS'})
+
+    def test_auth_disabled_words(self):
+        for word in ('1', 'true', 'TRUE', 'yes', 'on'):
+            self.assertTrue(a.auth_disabled({'DASHBOARD_AUTH_DISABLED': word}))
+        for word in ('', '0', 'false', 'no'):
+            self.assertFalse(
+                a.auth_disabled({'DASHBOARD_AUTH_DISABLED': word}))
+        self.assertFalse(a.auth_disabled({}))
+
+
+class SelfCheckTest(unittest.TestCase):
+    dep = a.Deployment(a.TRUSTED, True, False, good(), '')
+
+    def test_not_run_is_not_passed(self):
+        check = a.SelfCheck(self.dep, interval=300)
+        self.assertFalse(check.passed)
+        self.assertEqual(check.summary(), 'fail not-run')
+        self.assertTrue(check.due(0))
+
+    def test_one_notice_per_item(self):
+        check = a.SelfCheck(self.dep, interval=300)
+        new = check.run(passing_facts(phase_dispatch=False), 0)
+        self.assertEqual([i.id for i in new], ['phase-dispatch'])
+        self.assertEqual(check.summary(), 'fail phase-dispatch')
+        # The same failure again: no second notice.
+        self.assertEqual(check.run(passing_facts(phase_dispatch=False), 400),
+                         [])
+        # A second item fails: one notice for it only.
+        new = check.run(passing_facts(phase_dispatch=False,
+                                      control_dir=False), 800)
+        self.assertEqual([i.id for i in new], ['control-dir'])
+        # It passes, then fails again: a new notice.
+        check.run(passing_facts(), 1200)
+        self.assertTrue(check.passed)
+        self.assertEqual(check.noticed, set())
+        new = check.run(passing_facts(phase_dispatch=False), 1600)
+        self.assertEqual([i.id for i in new], ['phase-dispatch'])
+
+    def test_unmark_retries(self):
+        check = a.SelfCheck(self.dep, interval=300)
+        new = check.run(passing_facts(control_dir=False), 0)
+        check.unmark(new[0].id)
+        self.assertEqual(
+            [i.id for i in check.run(passing_facts(control_dir=False), 1)],
+            ['control-dir'])
+
+    def test_due(self):
+        check = a.SelfCheck(self.dep, interval=300)
+        check.run(passing_facts(), 100)
+        self.assertFalse(check.due(399))
+        self.assertTrue(check.due(400))
+
+    def test_marks_survive_a_restart(self):
+        check = a.SelfCheck(self.dep, interval=300)
+        check.run(passing_facts(control_dir=False), 0)
+        text = json.dumps(check.status(123))
+        again = a.SelfCheck(self.dep, interval=300)
+        again.load_noticed(text)
+        self.assertEqual(again.run(passing_facts(control_dir=False), 0), [])
+
+    def test_marks_ignore_unknown_ids(self):
+        check = a.SelfCheck(self.dep, interval=300)
+        check.load_noticed(json.dumps({'noticed': ['control-dir', 'x', 3]}))
+        self.assertEqual(check.noticed, {'control-dir'})
+        check.load_noticed('not json')
+        self.assertEqual(check.noticed, {'control-dir'})
+
+    def test_health_shape(self):
+        check = a.SelfCheck(self.dep, interval=300)
+        check.run(passing_facts(dashboard_auth_off=True), 0)
+        health = check.health()
+        self.assertEqual(health['result'], 'fail')
+        self.assertEqual(health['summary'], 'fail dashboard-auth')
+        self.assertEqual(health['failed'], ['dashboard-auth'])
+        self.assertTrue(health['two_user'])
+        self.assertFalse(health['managed'])
+        row = [i for i in health['items'] if i['id'] == 'dashboard-auth'][0]
+        self.assertEqual(row['plan_item'], '8')
+        status = check.status(42)
+        self.assertEqual(status['pid'], 42)
+        self.assertEqual(status['noticed'], ['dashboard-auth'])
+
+    def test_notice_text_has_no_value(self):
+        item = a.Item('phase-dispatch', False, 'PHASE_DISPATCH_OFF')
+        text = a.notice_text(item)
+        self.assertIn('phase-dispatch (plan item 6)', text)
+        self.assertIn('PHASE_DISPATCH_OFF', text)
+        self.assertIn('dispatches nothing', text)
+        odd = a.Item('control-dir', False, 'value=/secret')
+        self.assertNotIn('/secret', a.notice_text(odd))
+
+
+if __name__ == '__main__':
+    unittest.main()

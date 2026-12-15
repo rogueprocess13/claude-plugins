@@ -58,6 +58,10 @@ from fleetd import worker_env as _worker_env  # noqa: E402
 # sidecar is not a helper: `_spawn_backend` starts those). Pure stdlib.
 from fleetd import helper as _helper  # noqa: E402
 
+# The deployment file and the self-check (two-user-split P1). Pure stdlib.
+# With no deployment file the supervisor never calls into it.
+from fleetd import assurance as _assurance  # noqa: E402
+
 # The OTel exporter module. otel.py is pure stdlib at import time — its
 # opentelemetry dependency is imported lazily inside the exporter *process*,
 # never here — so this only fails when the file itself is missing.
@@ -1527,6 +1531,10 @@ class HealthHandler(http.server.BaseHTTPRequestHandler):
             'installed_version': state.get('installed_version'),
             'version_drift': state.get('version_drift'),
         }
+        # Only with a deployment file (two-user-split P1): with no file the
+        # payload is unchanged.
+        if state.get('self_check') is not None:
+            payload['self_check'] = state.get('self_check')
         # Only with FLEET_CONTROL_FACTS on: the payload is unchanged off.
         if state.get('control_facts') is not None:
             payload['control_facts'] = state.get('control_facts')
@@ -4713,7 +4721,7 @@ class Supervisor:
     def __init__(self, state_dir=None, pidfile=None, port=None, bind=None,
                  fleet_lib_dir=None, cycle_interval=30,
                  spawn_enabled=None, max_concurrent=None, claude_bin=None,
-                 claude_cmd=None):
+                 claude_cmd=None, deployment_file=None):
         self._state_dir = Path(state_dir) if state_dir else _resolve_state_dir()
         self._pidfile = pidfile or DEFAULT_PIDFILE
         self._pidfile_is_default = not self._pidfile
@@ -4978,6 +4986,11 @@ class Supervisor:
             # Tickets held because their log cannot be read (log_hold.py).
             'log_unreadable': [],
         }
+        # Two-user-split P1: the deployment file. `deployment_file` is the
+        # path to read; `__main__` passes the fixed one
+        # (`assurance.DEPLOYMENT_FILE`), a test passes a scratch file, and
+        # None (every other caller) reads nothing: no file, as today.
+        self._self_check_init(deployment_file)
 
     # ── lock ────────────────────────────────────────────────────────────────
 
@@ -6998,6 +7011,147 @@ class Supervisor:
         except Exception:  # noqa: BLE001 - a health row, never a crash
             pass
 
+    # ── self-check (two-user-split P1, fleetd/assurance.py) ───────────────
+
+    def _self_check_init(self, deployment_file):
+        """Read the deployment file once. No path, or no file: nothing is
+        set up and no other self-check method does anything."""
+        if isinstance(deployment_file, _assurance.Deployment):
+            # A test's own reading (a scratch file it judged itself).
+            self._deployment = deployment_file
+        else:
+            self._deployment = (_assurance.load(deployment_file)
+                                if deployment_file else _assurance.NO_FILE)
+        self._self_check = None
+        self._self_check_status_last = None
+        if not self._deployment.present:
+            return
+        self._self_check = _assurance.SelfCheck(self._deployment)
+        print(f"fleetd[{os.getpid()}]: deployment file "
+              f"{self._deployment.state}"
+              + (f" ({self._deployment.code})" if self._deployment.code
+                 else '')
+              + f"; two_user={str(self._deployment.two_user).lower()}"
+              f" managed={str(self._deployment.managed).lower()}; the "
+              f"self-check gates dispatch", file=sys.stderr)
+        if self._deployment.two_user:
+            # A worker must not run as control: the local backend refuses
+            # every worker start from now on. Sidecars still start on it.
+            backend = _spawn_backend.get()
+            refuse = getattr(backend, 'refuse_workers', None)
+            if callable(refuse):
+                refuse()
+        try:
+            path = _control_state.path('self-check', str(self._state_dir))
+            got = _worker_file.read_text_path(path, limit=_assurance.MAX_BYTES)
+            if got.ok:
+                self._self_check.load_noticed(got.data)
+        except Exception:  # noqa: BLE001 - no marks: a notice may repeat
+            pass
+
+    def _self_check_control_token(self):
+        """Whether fleetd's POST control token file is in place: a regular
+        file, not a link, owned by fleetd's user, mode 0600 or stricter,
+        not empty."""
+        try:
+            st = os.lstat(control_token_path(self._state_dir))
+        except OSError:
+            return False
+        return (S_ISREG(st.st_mode) and st.st_uid == os.geteuid()
+                and not st.st_mode & 0o077 and st.st_size > 0)
+
+    @staticmethod
+    def _self_check_script_root():
+        """'' when `FLEET_SCRIPT_ROOT` is set, usable and complete, else a
+        fixed code."""
+        try:
+            if _helper.configured_root() is None:
+                return 'SCRIPT_ROOT_UNSET'
+            if _helper.script_root_problem() is not None:
+                return 'SCRIPT_ROOT_UNUSABLE'
+            from fleetd import script_root as _script_root_mod
+            if _script_root_mod.incomplete_refusal() is not None:
+                return 'SCRIPT_ROOT_INCOMPLETE'
+        except Exception:  # noqa: BLE001 - an unchecked root fails
+            return 'SCRIPT_ROOT_UNCHECKED'
+        return ''
+
+    def _self_check_facts(self):
+        try:
+            mode = _worker_env.fleetd_mode()
+        except Exception:  # noqa: BLE001
+            mode = ('', False)
+        backend = _spawn_backend.get()
+        return _assurance.Facts(
+            euid=os.geteuid(),
+            phase_dispatch=FLEET_PHASE_DISPATCH_ENABLE is True,
+            worker_env_mode=mode,
+            dashboard_auth_off=_assurance.auth_disabled(),
+            control_token=self._self_check_control_token(),
+            control_dir=_control_state.split(),
+            script_root=self._self_check_script_root(),
+            # A backend that does not say it can start a worker is taken
+            # as one that cannot (fail closed).
+            starts_workers=bool(getattr(backend, 'starts_workers', False)),
+        )
+
+    def _self_check_blocks(self):
+        """Why dispatch must wait, or ''. '' whenever no deployment file
+        is present."""
+        check = self._self_check
+        if check is None or check.passed:
+            return ''
+        return check.summary()
+
+    def self_check_cycle(self, force=False):
+        """Run the self-check when it is due (`FLEET_SELF_CHECK_SECONDS`)
+        or `force`. Deployment file absent: returns at once. A failed item
+        gets one notice (`fleet_slack_post`, pseudo-tid
+        `fleetd-self-check`) and one stderr line per run; `GET /health`
+        `self_check` and the status file (`fleetd-self-check.json`, read
+        by the dashboard and the monitor) are updated. Never raises."""
+        check = self._self_check
+        if check is None:
+            return
+        try:
+            now = time.monotonic()
+            if not force and not check.due(now):
+                return
+            new = check.run(self._self_check_facts(), now)
+            self._health_state['self_check'] = check.health()
+            if not check.passed:
+                print(f"fleetd[{os.getpid()}]: self-check "
+                      f"{check.summary()}; nothing is dispatched",
+                      file=sys.stderr)
+            for item in new:
+                if not self._notify_version_drift(
+                        _assurance.notice_text(item),
+                        thread='fleetd-self-check'):
+                    check.unmark(item.id)
+        except Exception as exc:  # noqa: BLE001 - never into the cycle
+            try:
+                print(f"fleetd[{os.getpid()}]: self-check could not run "
+                      f"({type(exc).__name__}); nothing is dispatched",
+                      file=sys.stderr)
+            except Exception:  # noqa: BLE001
+                pass
+            return
+        try:
+            text = json.dumps(check.status(os.getpid()),
+                              sort_keys=True) + '\n'
+            if text != self._self_check_status_last:
+                path = _control_state.path('self-check',
+                                           str(self._state_dir))
+                if _worker_file.write_atomic_path(path, text,
+                                                  mode=0o644).ok:
+                    self._self_check_status_last = text
+        except Exception as exc:  # noqa: BLE001 - a status row only
+            try:
+                print(f"fleetd[{os.getpid()}]: self-check status file not "
+                      f"written ({type(exc).__name__})", file=sys.stderr)
+            except Exception:  # noqa: BLE001
+                pass
+
     # ── version check (installed-root-resolution, PR B) ──────────────────
 
     def _version_exit_blocker(self):
@@ -8323,6 +8477,11 @@ class Supervisor:
         if self._version_drain:
             # fleetd is waiting to exit for a restart on the installed
             # version: the queue stays for the next fleetd.
+            return set()
+        if self._self_check_blocks():
+            # A deployment file is present and the self-check has not
+            # passed: nothing is dispatched, the queue stays as it is. No
+            # deployment file: never blocks.
             return set()
 
         active_count = len(self._children)
@@ -11314,6 +11473,11 @@ class Supervisor:
         position is left where the caller put it. It runs at the ticket's
         current generation (`_current_generation`): it records no
         `phase-spawn`, so taking a new one would read as a gap (F13)."""
+        # Deployment file present and the self-check not passed: no worker
+        # starts, before anything is prepared for it (no file: '' always).
+        blocked = self._self_check_blocks()
+        if blocked:
+            raise SpawnError(f'{tid}: self-check {blocked}; no worker starts')
         generation = self._current_generation(tid)
         log_line_offset = _count_log_lines(log_file)
         session_id = str(uuid.uuid4())
@@ -11391,6 +11555,11 @@ class Supervisor:
         kept on the child record — `emit_phase_liveness_heartbeats` (task
         4.18) needs it every cycle, not just at spawn time.
         """
+        # Deployment file present and the self-check not passed: no worker
+        # starts, before anything is prepared for it (no file: '' always).
+        blocked = self._self_check_blocks()
+        if blocked:
+            raise SpawnError(f'{tid}: self-check {blocked}; no worker starts')
         generation = self._resolve_generation(tid)
         reason = kwargs.pop('reason', 'phase-dispatch')
         hb_log_file = kwargs.get('hb_log_file', '')
@@ -12551,6 +12720,10 @@ class Supervisor:
         health = HealthServer(self._bind, self._port)
         health.start(self)
         print(f"fleetd[{os.getpid()}]: health endpoint on {self._bind}:{self._port}")
+        # Deployment file present: the first self-check, before any queue
+        # pass (the control token exists once the health server started).
+        # No file: returns at once.
+        self.self_check_cycle(force=True)
 
         # Telemetry starts after the health endpoint and before the first
         # detection cycle, so a trace exists for work this run does.
@@ -12604,6 +12777,9 @@ class Supervisor:
                     self._score_export_sweep()
 
                 # 4. Consume spawn queue (no-op when spawn is disabled).
+                # The self-check first, when it is due (deployment file
+                # present only; no file: returns at once).
+                self.self_check_cycle()
                 self._consume_queue(cmd_override=cmd_override)
                 # 4-1. Post-dispatch work a dispatch parked (a record resumed
                 # after a restart): run it with the lock released.
