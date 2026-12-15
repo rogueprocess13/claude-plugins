@@ -292,6 +292,21 @@ _PR_CLOSE = '=== END PHASE_RESULT ==='
 _VERDICT_RE = re.compile(r'^\s*VERDICT:\s*(\S+)', re.MULTILINE)
 
 
+def _text(value):
+    return value if isinstance(value, str) else ''
+
+
+def _list(value):
+    return value if isinstance(value, list) else []
+
+
+def _name(value):
+    """A tool's name or id, which the rules use as a key: text or None."""
+    if value is None or isinstance(value, str):
+        return value
+    return json.dumps(value, default=str)
+
+
 def _session_start_event(frame):
     return {
         'kind': 'session_start',
@@ -300,12 +315,13 @@ def _session_start_event(frame):
         'permission_mode': frame.get('permissionMode'),
         'cwd': frame.get('cwd'),
         'tools': frame.get('tools') or [],
-        'mcp_servers': frame.get('mcp_servers') or [],
+        'mcp_servers': _list(frame.get('mcp_servers')),
     }
 
 
 def _content_items(frame, item_type):
-    content = ((frame.get('message') or {}).get('content')) or []
+    message = frame.get('message')
+    content = message.get('content') if isinstance(message, dict) else None
     if not isinstance(content, list):
         return []
     return [c for c in content if isinstance(c, dict) and c.get('type') == item_type]
@@ -325,12 +341,12 @@ def _tool_call_events(frame, redact, max_field):
     parent = frame.get('parent_tool_use_id')
     events = []
     for item in _content_items(frame, 'tool_use'):
-        name = item.get('name')
+        name = _name(item.get('name'))
         raw_input_obj = item.get('input') or {}
         raw_input = json.dumps(raw_input_obj, default=str)
         event = {
             'kind': 'tool_call',
-            'tool_use_id': item.get('id'),
+            'tool_use_id': _name(item.get('id')),
             'name': name,
             'input': _truncate(redact(raw_input), max_field),
             'parent_tool_use_id': parent,
@@ -346,7 +362,7 @@ def _tool_call_events(frame, redact, max_field):
 def _tool_result_text(raw_content):
     if isinstance(raw_content, list):
         return ''.join(
-            block.get('text', '') for block in raw_content
+            _text(block.get('text')) for block in raw_content
             if isinstance(block, dict) and block.get('type') == 'text'
         )
     if isinstance(raw_content, str):
@@ -364,7 +380,7 @@ def _tool_result_events(frame, redact, max_field):
         exit_match = _EXIT_CODE_RE.match(text.strip()) if text else None
         events.append({
             'kind': 'tool_result',
-            'tool_use_id': item.get('tool_use_id'),
+            'tool_use_id': _name(item.get('tool_use_id')),
             'is_error': bool(item.get('is_error')),
             'content': _truncate(redact(text), max_field),
             # Nullable and text-parsed on purpose (design.md Risk): the CLI
@@ -404,7 +420,7 @@ def _session_end_event(frame):
         'num_turns': frame.get('num_turns'),
         'total_cost_usd': frame.get('total_cost_usd'),
         'duration_ms': frame.get('duration_ms'),
-        'permission_denials': frame.get('permission_denials') or [],
+        'permission_denials': _list(frame.get('permission_denials')),
     }
 
 
@@ -423,11 +439,15 @@ _EST_CACHE_READ_USD_PER_TOKEN = 0.30 / 1_000_000
 def _estimate_frame_cost(usage):
     if not isinstance(usage, dict):
         return 0.0
+
+    def tokens(key):
+        value = usage.get(key)
+        return value if isinstance(value, (int, float)) else 0
     return (
-        (usage.get('input_tokens') or 0) * _EST_INPUT_USD_PER_TOKEN
-        + (usage.get('cache_creation_input_tokens') or 0) * _EST_INPUT_USD_PER_TOKEN
-        + (usage.get('output_tokens') or 0) * _EST_OUTPUT_USD_PER_TOKEN
-        + (usage.get('cache_read_input_tokens') or 0) * _EST_CACHE_READ_USD_PER_TOKEN
+        tokens('input_tokens') * _EST_INPUT_USD_PER_TOKEN
+        + tokens('cache_creation_input_tokens') * _EST_INPUT_USD_PER_TOKEN
+        + tokens('output_tokens') * _EST_OUTPUT_USD_PER_TOKEN
+        + tokens('cache_read_input_tokens') * _EST_CACHE_READ_USD_PER_TOKEN
     )
 
 
@@ -485,11 +505,12 @@ class PhaseStreamTranslator:
         elif ftype == 'assistant':
             raw_events.extend(
                 _tool_call_events(frame, self._redact, self._max_field))
-            message = frame.get('message') or {}
+            message = frame.get('message')
+            message = message if isinstance(message, dict) else {}
             usage = message.get('usage')
             if usage:
                 cost = _estimate_frame_cost(usage)
-                msg_id = message.get('id')
+                msg_id = _name(message.get('id'))
                 if msg_id:
                     self.estimated_cost_usd += (
                         cost - self._cost_by_msg.get(msg_id, 0.0))
@@ -537,7 +558,7 @@ def _read_contract(log_dir, tid, phase):
 def _read_pipeline_log_tail(log_dir, tid):
     path = Path(log_dir) / f'{tid}-pipeline.log'
     try:
-        return path.read_text().splitlines()
+        return path.read_text(errors='replace').splitlines()
     except OSError:
         return []
 
@@ -551,11 +572,11 @@ def _last_run_id(log_lines):
             continue
         _iso, phase, step, _status, msg = match.groups()
         if phase == 'META' and step == 'run-id':
-            try:
-                payload = json.loads(msg)
-            except (ValueError, TypeError, RecursionError):
+            payload = _worker_file.json_object(msg)
+            if payload is None:
                 continue
-            run_id = payload.get('run_id') or run_id
+            found = payload.get('run_id')
+            run_id = found if found and isinstance(found, str) else run_id
     return run_id
 
 
@@ -571,11 +592,8 @@ def _last_phase_result_for(log_lines, phase):
             continue
         _iso, log_phase, step, _status, msg = match.groups()
         if log_phase == 'META' and step == 'phase-result':
-            try:
-                payload = json.loads(msg)
-            except (ValueError, TypeError, RecursionError):
-                continue
-            if payload.get('phase') == phase:
+            payload = _worker_file.json_object(msg)
+            if payload is not None and payload.get('phase') == phase:
                 result = payload
     return result
 
@@ -634,7 +652,7 @@ def rule_claim_contradiction(events, contract, log_lines, tid, phase, gen):
     claim = _last_phase_result_for(log_lines, phase)
     if not claim or claim.get('parse_status') != 'ok':
         return None
-    verdict = (claim.get('claimed_verdict') or '').upper()
+    verdict = _text(claim.get('claimed_verdict')).upper()
     if verdict not in passing:
         return None
 
@@ -812,8 +830,10 @@ def rule_degraded_session(events, log_lines, tid, phase, gen):
     run_id = _last_run_id(log_lines)
     findings = []
     for server in session_start.get('mcp_servers') or []:
-        name = (server.get('name') or '')
-        status = server.get('status')
+        if not isinstance(server, dict):
+            continue
+        name = _text(server.get('name'))
+        status = _text(server.get('status'))
         if status not in _DEGRADED_MCP_STATUSES:
             continue
         if not any(sub in name.lower() for sub in substrings):
@@ -877,21 +897,26 @@ def _findings_path(log_dir, tid, phase):
 
 def _read_findings(path):
     """{fingerprint: entry} from an existing findings.jsonl, or {}."""
-    try:
-        lines = Path(path).read_text().splitlines()
-    except OSError:
-        return {}
+    if _worker_file.zones_active():
+        # A worker can make a file of this name in the log directory.
+        lines = _worker_file.log_lines(path, what='findings read')
+    else:
+        try:
+            lines = Path(path).read_text(errors='replace').splitlines()
+        except OSError:
+            return {}
     out = {}
     for line in lines:
         line = line.strip()
         if not line:
             continue
-        try:
-            entry = json.loads(line)
-        except (ValueError, TypeError, RecursionError):
+        entry = _worker_file.json_object(line)
+        if entry is None:
             continue
         fingerprint = entry.get('fingerprint')
-        if fingerprint:
+        if fingerprint and isinstance(fingerprint, str):
+            if not isinstance(entry.get('count'), int):
+                entry['count'] = 1
             out[fingerprint] = entry
     return out
 
@@ -1128,7 +1153,12 @@ class Observer:
                 ts.last_activity = now
             events = []
             for line in lines:
-                events.extend(ts.translator.feed_line(line, now))
+                try:
+                    events.extend(ts.translator.feed_line(line, now))
+                except Exception as exc:  # noqa: BLE001 - this line only
+                    events.append(ts.translator._envelope(
+                        {'kind': 'stream_error',
+                         'raw': type(exc).__name__}, now))
             self._write_events(ts, events)
             if events:
                 ts.all_events.extend(events)

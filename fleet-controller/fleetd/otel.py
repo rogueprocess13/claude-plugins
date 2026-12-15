@@ -363,6 +363,25 @@ class DerivedSpan:
         return (self.end - self.start).total_seconds()
 
 
+def _payload(text, nested=False):
+    """The fields of one JSON object a worker wrote; {} for text that is
+    none. A list or an object as a value is left out (it could not be a key
+    or a span attribute) unless `nested`."""
+    try:
+        data = json.loads(text)
+    except (ValueError, TypeError, RecursionError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    out = {}
+    for key, value in data.items():
+        if isinstance(value, str):    # a lone surrogate cannot be sent
+            value = value.encode('utf-8', 'replace').decode('utf-8')
+        if nested or not isinstance(value, (list, dict)):
+            out[key] = value
+    return out
+
+
 class TicketTranslator:
     """Turns one ticket's pipeline-log lines into completed spans.
 
@@ -449,17 +468,11 @@ class TicketTranslator:
 
     def _feed_meta(self, step, status, msg, ts):
         if step == 'model':
-            try:
-                payload = json.loads(msg)
-                if payload.get('phase') and payload.get('model'):
-                    self.phase_models[payload['phase']] = payload['model']
-            except (ValueError, TypeError, RecursionError):
-                pass
+            payload = _payload(msg)
+            if payload.get('phase') and payload.get('model'):
+                self.phase_models[payload['phase']] = payload['model']
         elif step == 'run-id':
-            try:
-                payload = json.loads(msg)
-            except (ValueError, TypeError, RecursionError):
-                payload = {}
+            payload = _payload(msg)
             new_run_id = payload.get('run_id') or None
             if new_run_id:
                 self.run_id = new_run_id
@@ -469,15 +482,12 @@ class TicketTranslator:
             if payload.get('trigger'):
                 self.trigger = payload['trigger']
         elif step == 'version':
-            try:
-                payload = json.loads(msg)
-            except (ValueError, TypeError, RecursionError):
-                payload = {}
+            payload = _payload(msg)
             if payload.get('ticket_auto'):
                 self.pipeline_version = payload['ticket_auto']
             if payload.get('fleet'):
                 self.fleet_version = payload['fleet']
-            skills = payload.get('skills')
+            skills = _payload(msg, nested=True).get('skills')
             if isinstance(skills, dict) and skills:
                 self.skill_versions = skills
         elif step == 'complexity':
@@ -487,10 +497,7 @@ class TicketTranslator:
             if msg:
                 self.autonomy = msg
         elif step == 'trace-context':
-            try:
-                payload = json.loads(msg)
-            except (ValueError, TypeError, RecursionError):
-                payload = {}
+            payload = _payload(msg)
             phase = payload.get('phase')
             session_id = payload.get('session_id')
             if phase and session_id:
@@ -1065,15 +1072,12 @@ class Exporter:
         self._cost_index_mtime = mtime
         index = {}
         try:
-            with open(self._runs_jsonl_path) as fh:
+            with open(self._runs_jsonl_path, errors='replace') as fh:
                 for line in fh:
                     line = line.strip()
                     if not line:
                         continue
-                    try:
-                        event = json.loads(line)
-                    except (ValueError, RecursionError):
-                        continue
+                    event = _payload(line)
                     if event.get('kind') != 'cost':
                         continue
                     usd = event.get('usd')

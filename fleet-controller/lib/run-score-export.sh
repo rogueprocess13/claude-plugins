@@ -507,7 +507,8 @@ run_score_export_sweep() {
   if wz_on; then
     runs_copy=$(mktemp) || return 0
     jq -cR 'fromjson? | objects' "$runs_view" >"$runs_copy" 2>/dev/null || true
-    runs_view="$runs_copy"
+    wz_view "$runs_copy" || return 0
+    runs_view="$_WZ_PATH"
   fi
 
   local log_dir cursor_file

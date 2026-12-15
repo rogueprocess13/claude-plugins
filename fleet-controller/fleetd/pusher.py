@@ -283,7 +283,7 @@ def _cursor_seq_fast(log_dir, tid, board_id):
         data = json.loads(cursor_file.read_text())
         seq = data.get('seq', 0)
         return seq if isinstance(seq, int) else 0
-    except (OSError, ValueError, json.JSONDecodeError):
+    except (OSError, ValueError, AttributeError, RecursionError):
         return 0
 
 
@@ -329,7 +329,8 @@ def _driver_apply(env, driver_script, tid, event, seq, data):
              json.dumps(data if data is not None else {})],
             capture_output=True, text=True, timeout=60, env=env,
         )
-    except (subprocess.TimeoutExpired, OSError):
+    except (subprocess.TimeoutExpired, OSError, ValueError):
+        # ValueError: a NUL or a lone surrogate in the event's name.
         return False
     return proc.returncode == 0
 
@@ -452,7 +453,7 @@ def drain_ticket(tid, log_dir=None, lib_dir=None, driver_dir_override=None,
                     seq = rec['seq']
                     event = rec.get('event')
                     data = rec.get('data') or {}
-                    if not event:
+                    if not event or not isinstance(event, str):
                         continue
                     if deadline is not None and time.monotonic() >= deadline:
                         overall_ok = False

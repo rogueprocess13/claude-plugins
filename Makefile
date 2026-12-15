@@ -501,6 +501,7 @@ test-fleetd:
 	python3 -m pytest fleet-controller/fleetd/tests/test_plugin_root_parity.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_worker_home.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_two_user_pipeline.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_worker_json_shapes.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_version_drift.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_spawn_backend.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_assurance.py -v

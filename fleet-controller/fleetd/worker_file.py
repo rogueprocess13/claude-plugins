@@ -976,6 +976,18 @@ def read_text(dirfd, name, limit=None, where=None):
     return _ok(result.data.decode('utf-8', errors='replace'))
 
 
+def json_object(text):
+    """One line or file a worker wrote, parsed: a dict, or None for text
+    that does not parse, is nested too deeply, or is valid JSON and no
+    object. The fields can still be of any type: check one before it is a
+    dict key, looked up in a set, or given to SQL or a command line."""
+    try:
+        data = json.loads(text)
+    except (ValueError, TypeError, RecursionError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
 def read_json(dirfd, name, limit=None, kind=dict, where=None):
     """The file parsed as JSON. Refused when it does not parse (`malformed`)
     or its top level is not a `kind` (`wrong-type`). `kind=None` accepts

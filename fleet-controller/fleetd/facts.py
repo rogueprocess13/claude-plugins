@@ -4933,7 +4933,7 @@ class Recorder:
     def _pending_job(self, line):
         try:
             item = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):
             return None
         if not isinstance(item, dict) or item.get('k') != 'phase-spawn':
             return None

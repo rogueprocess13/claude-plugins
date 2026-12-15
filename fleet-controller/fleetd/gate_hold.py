@@ -614,7 +614,7 @@ def _manifest_confirms_gate_pass(tid, hold_reason, held_at, log_file,
         provenance = manifest.get('approval_provenance')
         if last.get('provenance') != provenance:
             return False
-    elif stage in _STAGES_PAST_READY:
+    elif isinstance(stage, str) and stage in _STAGES_PAST_READY:
         provenance = last.get('provenance')
     else:
         return False
