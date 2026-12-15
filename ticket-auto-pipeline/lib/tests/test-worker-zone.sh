@@ -415,6 +415,94 @@ c' "$(cat "$f")"
     source "$1/log-route.sh"; declare -f _wz_judge >/dev/null && echo real' _ "$alone")"
 }
 
+# A manifest read that control was refused is never "no manifest".
+manifest() { # <ticket|epic> <id> <json> — a manifest as fleetd's tool writes it
+  local dir="$REPOS_ROOT/.ticket-auto/initiatives/INIT-1/tickets/$2/planner"
+  [ "$1" = ticket ] || dir="$REPOS_ROOT/.ticket-auto/initiatives/$2/epic"
+  mkdir -p "$dir" "$REPOS_ROOT/.ticket-auto/initiatives/_index"
+  [ "$1" = epic ] || echo INIT-1 >"$REPOS_ROOT/.ticket-auto/initiatives/_index/$2.initiative"
+  printf '%s\n' "$3" >"$dir/manifest.json"
+  MANIFEST="$dir/manifest.json"
+}
+# with_lib <library> <code> — the code after sourcing one converted library.
+with_lib() {
+  (cd "$TOP/zone" && timeout 60 bash -c 'source "$1"; eval "$2"' _ "$ZLIB/$1" "$2" 2>/dev/null) # trust-ok: the code is this test's own text
+}
+
+# The tool refuses the next N opens, then works: the reads fail, the writes
+# after them would not.
+cat >"$TOP/flaky.py" <<PY
+import sys
+left = int(open('$TOP/refuse').read() or 0)
+if sys.argv[1:3] == ['hold', 'read'] and left:
+    open('$TOP/refuse', 'w').write(str(left - 1))
+    sys.exit(1)
+sys.argv[0] = '$TOP/tool.py'
+exec(open('$TOP/tool.py').read())
+PY
+
+test_flow_stops_on_a_refused_read() {
+  local n flow="$TOP/plugin/skills/ticket-flow/flow.sh" before
+  local run=(env CLAUDE_SKILLS_LIB="$ZLIB" FLEET_ZONE_TOOL="$TOP/flaky.py" bash "$flow" T-1 appraise-complete --data complexity=simple)
+  for n in 0 1 2 3 4 9; do
+    fresh
+    deployment 4242
+    manifest ticket T-1 '{"tid": "T-1", "stage": "Canceled", "flags": [], "rev": 3}'
+    before=$(cat "$MANIFEST")
+    echo "$n" >"$TOP/refuse"
+    case "$n" in 0) ok "a cancelled ticket is refused" 14 "$(cd "$TOP/zone" && rc "${run[@]}")" ;;
+    *) ok "$n reads refused: not applied" 0 "$(cd "$TOP/zone" && case "$(rc "${run[@]}")" in 13 | 14) echo 0 ;; *) echo applied ;; esac)" ;; esac
+    ok "$n: still Canceled" "$before" "$(cat "$MANIFEST")"
+    ok "$n: no event" 1 "$(rc test -e "$TOP/zone/logs/T-1-outbox.jsonl")"
+  done
+  fresh
+  manifest ticket T-1 '{"tid": "T-1", "stage": "Canceled", "flags": [], "rev": 3}'
+  echo 1 >"$TOP/refuse"
+  ok "the first read refused: exit 13" 13 "$(cd "$TOP/zone" && rc "${run[@]}")"
+  # A ticket that is not cancelled, so the pending event's read is reached.
+  for n in 1 2 3 4; do
+    fresh
+    manifest ticket T-1 '{"tid": "T-1", "stage": "Todo", "flags": [], "rev": 3}'
+    before=$(cat "$MANIFEST")
+    echo "$n" >"$TOP/refuse"
+    ok "Todo, $n refused: exit 13" 13 "$(cd "$TOP/zone" && rc "${run[@]}")"
+    ok "Todo, $n refused: as it was" "$before" "$(cat "$MANIFEST")"
+  done
+  mv "$MANIFEST" "$TOP/control/m"
+  ln -s "$TOP/control/m" "$MANIFEST"
+  echo 0 >"$TOP/refuse"
+  ok "a linked manifest: exit 13" 13 "$(cd "$TOP/zone" && rc "${run[@]}")"
+}
+
+test_readers_on_a_refused_manifest() {
+  local target="$TOP/control/m" log="$TOP/zone/logs/T-1-pipeline.log" mode
+  # plain: what each reader says today for a link, and for no manifest.
+  for mode in plain zone; do
+    fresh
+    rm -f "$TOP/etc/deployment.json"
+    [ "$mode" = plain ] || deployment 4242
+    manifest epic E-1 '{"branch": "epic/x", "uat_policy": "epic", "merge_policy": "manual", "children": ["T-1"], "cleanup_ticket": "T-9", "stage": "Done"}'
+    mv "$MANIFEST" "$target-e" && ln -s "$target-e" "$MANIFEST"
+    manifest ticket T-1 '{"initiative": "E-1", "stage": "Canceled", "rev": 1, "approved": true, "ready": {"status": "not-ready"}}'
+    mv "$MANIFEST" "$target" && ln -s "$target" "$MANIFEST"
+    printf '2026-01-01T00:00:00Z|META|outcome|info|completed:done\n' >"$log"
+    ok "$mode: field" "$([ "$mode" = plain ] && echo 1 || echo 2)" \
+      "$(rc with_lib manifest-read.sh 'get_ticket_manifest_field T-1 stage')"
+    ok "$mode: cancelled?" "$([ "$mode" = plain ] && echo 1 || echo 2)" \
+      "$(rc with_lib manifest-read.sh 'ticket_is_cancelled T-1')"
+    ok "$mode: resolve_ticket_epic" "$([ "$mode" = plain ] && echo 1 || echo 2)" \
+      "$(rc with_lib manifest-read.sh 'resolve_ticket_epic T-1')"
+    ok "$mode: merge policy" "$([ "$mode" = plain ] || echo manual)" "$(with_lib branch-resolve.sh 'resolve_merge_policy T-1')"
+    ok "$mode: epic directive" "$([ "$mode" = plain ] && echo "0 " || echo "2 manual")" \
+      "$(with_lib branch-resolve.sh 'r=0; _epic_branch_directive E-1 || r=$?; echo "$r $_EBD_MERGE_POLICY"')"
+    ok "$mode: an absent manifest" 1 "$(rc with_lib manifest-read.sh 'get_ticket_manifest_field T-7 stage')"
+  done
+  ok "a finished log of a refused ticket releases nothing" "unknown" "$(with_lib manifest-read.sh "ticket_pipeline_merge_state T-1 '$TOP/zone/logs'")"
+  ok "review notes: no partial list" 1 "$(rc with_lib epic-review-notes.sh 'epic_review_notes_collect E-1')"
+  ok "readiness is not computed again" "1 unavailable" "$(with_lib dor-check.sh 'r=0; ensure_ticket_readiness T-1 >/dev/null || r=$?; echo "$r $DOR_STATUS"')"
+  ok "control's copies are as they were" "Canceled Done" "$(jq -r .stage "$target" "$target-e" | xargs)"
+}
+
 echo "worker zone ($LIB)"
 for t in $(declare -F | awk '{print $3}' | grep '^test_'); do
   [ -z "${1:-}" ] || [[ "$t" == *"$1"* ]] || continue

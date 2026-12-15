@@ -229,9 +229,16 @@ epic_review_notes_collect() {
   fi
 
   local children="" cleanup_tid="" log_dir=""
-  children=$(get_epic_manifest_field "$epic" children 2>/dev/null) || children=""
+  # A manifest that control was refused: no partial list, rc 1.
+  children=$(get_epic_manifest_field "$epic" children 2>/dev/null) || {
+    ! manifest_refused $? || return 1
+    children=""
+  }
   [ -n "$children" ] || children='[]'
-  cleanup_tid=$(get_epic_manifest_field "$epic" cleanup_ticket 2>/dev/null) || cleanup_tid=""
+  cleanup_tid=$(get_epic_manifest_field "$epic" cleanup_ticket 2>/dev/null) || {
+    ! manifest_refused $? || return 1
+    cleanup_tid=""
+  }
   log_dir=$(ticket_log_dir_or "${FLEET_PIPELINE_LOG_DIR:-./logs}" 2>/dev/null) || log_dir="./logs"
 
   local max="$EPIC_REVIEW_NOTES_MAX" max_chars="$EPIC_REVIEW_NOTES_MAX_CHARS"
@@ -254,7 +261,10 @@ epic_review_notes_collect() {
     if [ -n "$cleanup_tid" ] && [ "$child" = "$cleanup_tid" ]; then
       continue
     fi
-    mark=$(get_ticket_manifest_field "$child" cleanup 2>/dev/null) || mark=""
+    mark=$(get_ticket_manifest_field "$child" cleanup 2>/dev/null) || {
+      ! manifest_refused $? || return 1
+      mark=""
+    }
     if [ "$mark" = "true" ]; then
       continue
     fi

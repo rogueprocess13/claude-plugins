@@ -477,7 +477,10 @@ if [ "$CF_LIVE" = "true" ]; then
     [[ "${CONTROL_OPEN_UNRELEASED:-}" =~ ^[0-9]+$ ]] && [ "$CONTROL_OPEN_UNRELEASED" -gt 0 ]; then
     CF_QNEED="true"
   fi
-  _cf_qu=$(get_ticket_manifest_field "$TICKET_ID" questions_unreleased 2>/dev/null || true)
+  _cf_qu_rc=0
+  _cf_qu=$(get_ticket_manifest_field "$TICKET_ID" questions_unreleased 2>/dev/null) || _cf_qu_rc=$?
+  # Refused (two-user deployment): the count is not known, so it is not zero.
+  ! manifest_refused "$_cf_qu_rc" || CF_QNEED="true"
   if [[ "$_cf_qu" =~ ^[0-9]{1,9}$ ]] && [ "$((10#$_cf_qu))" -gt 0 ]; then
     CF_QNEED="true"
   fi

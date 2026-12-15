@@ -502,17 +502,25 @@ _manifest_pending_snapshot() {
     _p=$(get_ticket_manifest_path "$TICKET_ID" 2>/dev/null) || return 1
   fi
   [ -f "$_p" ] || return 1
-  jq -c '{pending: (.pending_event // null), rev: ((.rev // 0) | tostring)}' "$_p" 2>/dev/null
+  _manifest_jq -c '{pending: (.pending_event // null), rev: ((.rev // 0) | tostring)}' "$_p" 2>/dev/null
 }
 
 # Guarded with `|| true` — get_ticket_manifest_field/get_epic_manifest_field
 # return 1 for "no manifest yet" (a brand-new ticket, before _ensure_manifest
 # has run below), and a bare `var=$(failing_cmd)` under `set -e` aborts the
 # whole script silently on that exit code (set-e-bare-and-guard-gotcha).
-CURRENT_STAGE=$(_manifest_get stage) || true
-CURRENT_FLAGS_JSON=$(_manifest_get flags) || true
+#
+# A read that control was refused (two-user deployment) is not "no manifest":
+# the ticket may be Canceled, and the checks below could not see it.
+_stop_if_refused() {
+  manifest_refused "$1" || _manifest_refused "$1" || return 0
+  echo "flow.sh: the manifest of ${TICKET_ID} could not be read; '${TRIGGER}' not applied" >&2
+  exit 13
+}
+CURRENT_STAGE=$(_manifest_get stage) || _stop_if_refused $?
+CURRENT_FLAGS_JSON=$(_manifest_get flags) || _stop_if_refused $?
 echo "$CURRENT_FLAGS_JSON" | jq -e 'type == "array"' >/dev/null 2>&1 || CURRENT_FLAGS_JSON='[]'
-CURRENT_REV=$(_manifest_get rev) || true
+CURRENT_REV=$(_manifest_get rev) || _stop_if_refused $?
 [[ "$CURRENT_REV" =~ ^[0-9]+$ ]] || CURRENT_REV=0
 
 # ── Enforced stage refusals (GitHub #770) ───────────────────────────────────
@@ -684,7 +692,7 @@ _ensure_manifest
 # exception is exit 3 (event not in workflow.json's vocabulary any more),
 # which no retry can fix — that is logged as EMIT_DROPPED and cleared, so a
 # vocabulary edit cannot wedge a ticket.
-_PENDING_SNAPSHOT=$(_manifest_pending_snapshot) || true
+_PENDING_SNAPSHOT=$(_manifest_pending_snapshot) || _stop_if_refused $?
 _PENDING_JSON=$(echo "${_PENDING_SNAPSHOT:-null}" | jq -c '.pending // empty' 2>/dev/null) || true
 _PENDING_REV=$(echo "${_PENDING_SNAPSHOT:-null}" | jq -r '.rev // empty' 2>/dev/null) || true
 [[ "$_PENDING_REV" =~ ^[0-9]+$ ]] || _PENDING_REV="$CURRENT_REV"

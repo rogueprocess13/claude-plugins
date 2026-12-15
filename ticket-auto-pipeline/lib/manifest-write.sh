@@ -286,8 +286,13 @@ set_epic_cleanup_ticket() {
     return 1
   fi
 
-  local current=""
-  current=$(get_epic_manifest_field "$epic" cleanup_ticket 2>/dev/null) || current=""
+  local current="" read_rc=0
+  current=$(get_epic_manifest_field "$epic" cleanup_ticket 2>/dev/null) || read_rc=$?
+  if manifest_refused "$read_rc"; then
+    echo "manifest-write: the manifest of $epic was refused; its cleanup ticket is not known" >&2
+    return 1
+  fi
+  [ "$read_rc" -eq 0 ] || current=""
   if [ "$current" = "null" ]; then
     current=""
   fi

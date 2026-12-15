@@ -759,7 +759,13 @@ _fleet_dispatch_initiative_locked() {
     fi
 
     # dispatch:false is the eligibility gate.
-    [ "$(get_ticket_manifest_field "$child_id" dispatch 2>/dev/null)" = "true" ] && continue
+    local _mc_dispatch="" _mc_read_rc=0
+    _mc_dispatch=$(get_ticket_manifest_field "$child_id" dispatch 2>/dev/null) || _mc_read_rc=$?
+    [ "$_mc_dispatch" = "true" ] && continue
+    if _fleet_manifest_refused "$_mc_read_rc"; then
+      echo "  skip ${child_id} (its manifest was refused: it may be dispatched already)"
+      continue
+    fi
 
     echo "  checking ${child_id} (manifest dispatch=false)..."
 
@@ -835,7 +841,12 @@ _fleet_dispatch_initiative_locked() {
     # shared implementation behind ticket_pipeline_terminal_done; it is
     # called directly here only to name WHY a blocker still blocks.
     local _mc_blocked_by_json _mc_is_blocked=false _mc_blocker_id _mc_bstate
-    _mc_blocked_by_json=$(get_ticket_manifest_field "$child_id" blocked_by 2>/dev/null)
+    _mc_read_rc=0
+    _mc_blocked_by_json=$(get_ticket_manifest_field "$child_id" blocked_by 2>/dev/null) || _mc_read_rc=$?
+    if _fleet_manifest_refused "$_mc_read_rc"; then
+      echo "  skip ${child_id} (its manifest was refused: its blockers are not known)"
+      continue
+    fi
     [ -z "$_mc_blocked_by_json" ] && _mc_blocked_by_json='[]'
     while IFS= read -r _mc_blocker_id; do
       [ -z "$_mc_blocker_id" ] && continue
