@@ -220,6 +220,59 @@ class PathHomeAndLib(_Case):
         self.assertNotIn('CLAUDE_SKILLS_LIB', got)
 
 
+class NothingPlantedIsImported(_Case):
+    """A helper's `python3 -c` runs in a folder a worker can write. Python
+    puts that folder first on its path unless `PYTHONSAFEPATH` is set, so a
+    planted `json.py` there would run as control."""
+
+    def test_the_safe_path_is_always_set(self):
+        for value in (None, '', '0', '1'):
+            names = {} if value is None else {'PYTHONSAFEPATH': value}
+            with self.subTest(value=value):
+                out, dropped = worker_env.narrow_helper_env(names)
+                self.assertEqual(out['PYTHONSAFEPATH'], '1')
+                self.assertNotIn('PYTHONSAFEPATH', dropped)
+        self.assertEqual(self.given('fleet-notify')['PYTHONSAFEPATH'], '1')
+
+    @unittest.skipIf(sys.version_info < (3, 11), 'PYTHONSAFEPATH is 3.11+')
+    def test_a_planted_module_does_not_run(self):
+        folder = self.tmp / 'project'
+        folder.mkdir()
+        ran = self.tmp / 'ran'
+        (folder / 'json.py').write_text(f'open({str(ran)!r}, "w").close()\n')
+        script = 'cd "$1" && "$2" -c "import json, sys"'
+        with self.env():
+            for env, planted_runs in (
+                    ({'PATH': '/usr/bin:/bin'}, True),
+                    (worker_env.narrow_helper_env(dict(os.environ))[0],
+                     False)):
+                ran.unlink(missing_ok=True)
+                subprocess.run(['bash', '-c', script, 'x', str(folder),
+                                sys.executable], env=env, check=True)
+                self.assertEqual(ran.exists(), planted_runs)
+
+    def test_fleetds_own_scripts_still_find_each_other(self):
+        fleetd = _PLUGIN_ROOT / 'fleetd'
+        scripts = sorted(p for p in fleetd.glob('*.py')
+                         if '\nif __name__ ==' in p.read_text())
+        self.assertGreater(len(scripts), 8)
+        for path in scripts:
+            with self.subTest(script=path.name):
+                done = subprocess.run(
+                    [sys.executable, str(path), '--help'], cwd=self.tmp,
+                    env={'PATH': '/usr/bin:/bin', 'HOME': str(self.tmp),
+                         'PYTHONSAFEPATH': '1'},
+                    stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                    timeout=60)
+                self.assertNotIn('ModuleNotFoundError', done.stderr)
+                self.assertNotIn('ImportError', done.stderr)
+
+    def test_a_cleared_environment_in_the_notifier_keeps_it(self):
+        text = (_PLUGIN_ROOT / 'lib' / 'fleet-notify.sh').read_text()
+        self.assertEqual(
+            text.count('env -i PYTHONSAFEPATH=1 '), text.count('env -i '))
+
+
 class CallSiteNamesArriveWhole(_Case):
     """Every recorded call site, started in `narrow`."""
 
