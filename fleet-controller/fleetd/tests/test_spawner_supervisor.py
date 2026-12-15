@@ -117,6 +117,9 @@ class _Base(unittest.TestCase):
             sb.set_for_test(None)
         sup = sup_mod.Supervisor(
             state_dir=str(self.state), pidfile=str(self.state / 'test.pid'),
+            # An absolute path: the spawner takes no other, and the machine
+            # that runs the tests may have no `claude` on PATH.
+            claude_bin='/bin/true',
             spawn_enabled=True, deployment_file=(
                 self.deployment() if deployment == 'default' else deployment))
         sup._notify_version_drift = mock.Mock(return_value=True)
