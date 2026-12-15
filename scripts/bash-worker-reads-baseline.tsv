@@ -22,7 +22,5 @@
 # Print the current counts: bash scripts/tests/test-bash-worker-reads.sh --counts
 # Print every read:         bash scripts/tests/test-bash-worker-reads.sh --lines
 ticket-auto-pipeline/lib/plan-review.sh	notes	1	display	-	the findings added to notes.md, one Linux user only: with two the function has returned before this line
-# allow-growth: a new kind; the file is on the control list for design_ref_root and design_ref_parse, which read no context.md
 ticket-auto-pipeline/lib/design-ref.sh	context	1	display	-	the design-ref.sh command line only, which agents run (ticket-verify, ticket-pr-review)
-# allow-growth: a new kind; the gate uses the manifest part of this file only
 ticket-auto-pipeline/lib/ticket-type.sh	context	1	display	-	the labels line, asked for by scripts agents run (critique-fetch, persona-select, qa-persona-wanted, pre-fix-fails) and by the command line
