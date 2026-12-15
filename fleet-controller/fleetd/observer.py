@@ -896,6 +896,9 @@ def _read_findings(path):
 def _write_findings(path, findings_by_fingerprint):
     lines = [json.dumps(entry) for entry in findings_by_fingerprint.values()]
     text = '\n'.join(lines) + ('\n' if lines else '')
+    if _worker_file.zones_active():
+        _worker_file.write_atomic_path(path, text, 0o640)
+        return
     try:
         Path(path).write_text(text)
     except OSError:
@@ -1072,6 +1075,13 @@ class Observer:
     def _write_events(self, ts, events):
         if not events:
             return
+        if _worker_file.zones_active():
+            written = _worker_file.append_control_file_path(
+                self._events_path(ts),
+                ''.join(json.dumps(event) + '\n' for event in events))
+            if written.ok:
+                self.events_written += len(events)
+            return
         try:
             with open(self._events_path(ts), 'a') as fh:
                 for event in events:
@@ -1153,7 +1163,31 @@ class Observer:
             pass
 
 
-def main(argv=None):
+def _open_zones(deployment_file, log_dir):
+    """Two-user deployment: this sidecar runs as control, so it follows the
+    same worker-zone rules as fleetd. With no deployment file nothing is
+    set up. False when the rules are needed and cannot be set up."""
+    if not deployment_file:
+        return True
+    try:
+        try:
+            from fleetd import assurance, control_state
+        except ImportError:
+            import assurance
+            import control_state
+        control_state.open_worker_zones(
+            assurance.load(deployment_file),
+            os.environ.get('FLEET_STATE_DIR') or log_dir)
+        return True
+    except Exception as exc:  # noqa: BLE001 - never run without the rules
+        print(f'agent-observer: worker-zone rules not set up '
+              f'({type(exc).__name__}: {exc})', file=sys.stderr)
+        return False
+
+
+def main(argv=None, deployment_file=None):
+    """`deployment_file`: the deployment file to read (two-user-split);
+    None, every test's call, reads nothing."""
     parser = argparse.ArgumentParser(
         description='Agent Observer sidecar for the ticket-auto pipeline')
     parser.add_argument('--log-dir', default=None,
@@ -1173,6 +1207,9 @@ def main(argv=None):
               file=sys.stderr)
         return 2
 
+    if not _open_zones(deployment_file, config.log_dir):
+        return 2
+
     observer = Observer(config)
     print(f'agent-observer: watching '
           f'{config.capture_dir or config.log_dir} for *-gen*.ndjson',
@@ -1182,4 +1219,8 @@ def main(argv=None):
 
 
 if __name__ == '__main__':
-    sys.exit(main())
+    try:
+        from fleetd.assurance import DEPLOYMENT_FILE
+    except ImportError:
+        from assurance import DEPLOYMENT_FILE
+    sys.exit(main(deployment_file=DEPLOYMENT_FILE))

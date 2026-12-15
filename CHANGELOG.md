@@ -17,7 +17,7 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
-## fleet-controller 0.117.0 (2026-12-15) — two-user-split P2: the spawner protocol and its client
+## fleet-controller 0.120.0 (2026-12-15) — two-user-split P2: the spawner protocol and its client
 
 Structure, not a security boundary, until the split is on and the self-check passes on the built image. **With no deployment file and `FLEET_SPAWN_BACKEND` unset nothing changes.**
 
@@ -29,6 +29,18 @@ Structure, not a security boundary, until the split is on and the self-check pas
 - **Settings**: `FLEET_SPAWN_BACKEND` (`local`), `FLEET_SPAWNER_SOCKET`, `FLEET_SPAWNER_CAPTURE_DIR`; all three are ignored in a two-user deployment.
 - **Flag-off proof:** `test_spawn_backend.py` and the frozen cycle trace pass unchanged; no fixture was re-recorded.
 - **Tests:** `test_spawner_protocol.py`, `test_spawner_backend.py`, `test_spawner_supervisor.py` (real processes; a fleetd restart in the middle of a worker).
+
+## fleet-controller 0.118.0 (2026-12-15) — two-user-split P3: worker zones walked by descriptor
+
+Not a security boundary until the split is on and the self-check passes on the built image. **With no deployment file nothing changes.** (Slice P2 is 0.120.0.)
+
+- **Worker-zone walk (`fleetd/worker_file.py`, `fleetd/openat2.py`).** In a two-user deployment fleetd, the observer and `terminal_decision.py` open each worker-zone root once and reach every folder below it by descriptor: `openat2` with `RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS`, or component by component with `O_NOFOLLOW` where that call is missing or refused. A link at any component, or a replaced root, is refused. The existing function signatures are unchanged; the `*_path` forms walk by themselves once `control_state.open_worker_zones` has run.
+- **One hardened writer.** Create or replace a file control owns (explicit mode with no group or world write whatever the umask, owner checked, `renameat`), and a separate append to a file the worker owns (never created, never replaced, `bad-owner` otherwise). `append_line` also takes the log control created for the ticket: control's own file with exactly one link, its group equal to `workspace_gid` of the deployment file and group-writable, with no world-write, setuid, setgid or execute bit, below a configured zone root and never in the control directory. A second hard link to that log refuses fleetd's line and holds the ticket with a notice (`LOG_UNREADABLE`, `hard-link`). `append_control_file` adds to a file control owns in a worker's folder.
+- **Call sites, in a two-user deployment only:** the spawn-meta file and the phase start stamp, the stop files, the observer's findings and events; the log-directory setting is no longer resolved through links; fleetd makes no `.ticket-auto` folder. The default path of each is unchanged and stays in the baseline.
+- **Plain-write baseline:** `fleetd/tests/fixtures/worker-zone/plain-writes.tsv`, shrink-only and compared with `origin/main` (`test_worker_zone_writes.py`).
+- **Log hold notices** name what to do for a replaced zone root, a parent that is not a folder and a second hard link.
+- **Open:** control-run bash has no descriptor walk (`docs/control-trust-debt.md`, section 10a).
+- **Tests:** `test_worker_zone.py` (T06 and T79 extended to a linked and a swapped parent folder, both walks). `test_worker_file*.py` and the frozen cycle trace are unchanged. `test_spawn_bypass.py` names `openat2.py` as the one other module with `ctypes`.
 
 ## 0.213.1 (2026-12-15) — wiki bootstrap rows and empty `verified_against`
 

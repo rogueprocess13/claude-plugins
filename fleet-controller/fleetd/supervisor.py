@@ -2369,8 +2369,13 @@ def _remove_capture(state_dir, name):
         if os.path.lexists(os.path.join(backend.capture_dir, name)):
             backend.capture_remove(name)
         return
+    _unlink_quietly(Path(state_dir) / name)
+
+
+def _unlink_quietly(path):
+    """Remove one file of the state directory, if it is there."""
     try:
-        (Path(state_dir) / name).unlink()
+        path.unlink()
     except OSError:
         pass
 
@@ -2849,10 +2854,7 @@ def _sweep_stale_generation_files(state_dir, tid, current_generation,
             for gen in range(1, cutoff + 1):
                 name = f'{tid}-gen{gen}{suffix}'
                 if suffix == '-exit.json':
-                    try:
-                        (Path(state_dir) / name).unlink()
-                    except OSError:
-                        pass
+                    _unlink_quietly(Path(state_dir) / name)
                 else:
                     _remove_capture(state_dir, name)
 
@@ -5259,10 +5261,7 @@ class Supervisor:
         for run_file, record in stale:
             _write_last_generation(self._state_dir, record['tid'],
                                    record.get('generation', 0))
-            try:
-                run_file.unlink()
-            except OSError:
-                pass
+            _unlink_quietly(run_file)
 
         adopted = 0
         # A running worker before an exited one, the newest generation first.
@@ -7292,6 +7291,14 @@ class Supervisor:
                                 if deployment_file else _assurance.NO_FILE)
         self._self_check = None
         self._self_check_status_last = None
+        # Two-user deployment (slice P3): from here on every path outside
+        # the control directory is walked by descriptor. Otherwise the
+        # rules of before.
+        # The tickets root is a worker's, whatever folder fleetd runs in.
+        workspace = os.environ.get('FLEETD_WORKSPACE') or ''
+        _control_state.open_worker_zones(
+            self._deployment, str(self._state_dir),
+            cwd=workspace if os.path.isabs(workspace) else None)
         self._probe_run = None
         self._probe_code = None
         self._adoption_pending = False

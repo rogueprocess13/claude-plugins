@@ -94,10 +94,13 @@ def write_anchor(path, env=None):
     value = read_anchor(anchor)
     if value is not None:
         return value
-    try:
-        os.makedirs(os.path.dirname(anchor), exist_ok=True)
-    except OSError:
-        return None
+    if not _worker_file.zones_active():
+        # In a two-user deployment the folder is in a worker's directory:
+        # control makes nothing there but through the hardened writer.
+        try:
+            os.makedirs(os.path.dirname(anchor), exist_ok=True)
+        except OSError:
+            return None
     # Write-once, relative to the directory's descriptor, and never
     # through a link: `.ticket-auto` is a directory a worker can write.
     made = _worker_file.create_new_path(anchor, path + '\n')

@@ -11,7 +11,10 @@ before it dispatches, advances or reconciles a ticket, and a ticket with an
 unreadable log is left where it is for that cycle.
 
     code     LOG_UNREADABLE
-    reason   link | not-regular | oversize | error
+    reason   link | not-regular | oversize | error | not-directory; in a
+             two-user deployment also root-replaced (the zone root's name
+             leads to another folder) and hard-link (a log control owns has
+             a second link, so fleetd's own lines in it are refused)
     scope    the one ticket; every other ticket goes on in the same cycle
     told     one line in fleetd's own log and one notice per (ticket,
              reason); nothing is written to the worker's log, which is the
@@ -59,7 +62,8 @@ _NOTICED_MAX = 512
 STATE_LIMIT = 256 * 1024
 #: A ticket id longer than this is not one.
 TID_MAX = 64
-_REASONS = ('link', 'not-regular', 'oversize', 'error')
+_REASONS = ('link', 'not-regular', 'oversize', 'error', 'not-directory',
+            'root-replaced', 'hard-link')
 _TID_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_-]*$')
 
 #: File names fleetd reads per ticket in the log directory. The longest
@@ -327,10 +331,21 @@ def notice_text(tid, reason, name):
         worker_file.OVERSIZE: (
             f'is larger than the read limit '
             f'({worker_file.LOG_READ_SETTING})'),
+        worker_file.NOT_DIRECTORY: 'is below a name that is not a folder',
+        worker_file.ROOT_REPLACED: (
+            'is in a folder that was replaced since fleetd started'),
+        worker_file.HARD_LINK: (
+            'has, or had, a second hard link, and fleetd does not add its '
+            'own lines to such a file'),
     }.get(reason, 'cannot be opened')
-    fix = ('Raise the limit or archive the file'
-           if reason == worker_file.OVERSIZE
-           else 'Put a regular file back at that name')
+    fix = {
+        worker_file.OVERSIZE: 'Raise the limit or archive the file',
+        worker_file.NOT_DIRECTORY: 'Put the folder back',
+        worker_file.ROOT_REPLACED: (
+            'Put the old folder back at its name, or restart fleetd'),
+        worker_file.HARD_LINK: (
+            'Find out who made the second link and remove it'),
+    }.get(reason, 'Put a regular file back at that name')
     return (f'{CODE}: {tid} is held. {name} {what}, so fleetd does not '
             f'dispatch or advance this ticket. {fix}; the hold clears by '
             f'itself at the next cycle.')
@@ -456,18 +471,21 @@ class LogHolds:
     def _noted_paths(self, tid):
         try:
             log_dir = self._log_dir()
-            return [p for p in worker_file.unreadable()
+            return [p for p in {**worker_file.unreadable(),
+                                **worker_file.append_refused()}
                     if tid_of(p, log_dir) == tid]
         except Exception:  # noqa: BLE001
             return []
 
     def noted_tids(self):
         """Tickets one of whose files a reader refused since its last good
-        read."""
+        read, or an append was refused for and nobody was told yet."""
         try:
             log_dir = self._log_dir()
             return {t for t in (tid_of(p, log_dir)
-                                for p in worker_file.unreadable()) if t}
+                                for p in {**worker_file.unreadable(),
+                                          **worker_file.append_refused()})
+                    if t}
         except Exception:  # noqa: BLE001
             return set()
 
@@ -497,15 +515,30 @@ class LogHolds:
             results = [self._probe(path) for path in paths]
         else:
             results = worker_file.probe_log_paths(paths)
+        held = self._holds.get(tid)
+        refused = worker_file.append_refused()
         for path, result in zip(paths, results):
             name = os.path.basename(path)
+            if path in refused and (result.ok or result.reason
+                                    in (worker_file.HARD_LINK,
+                                        worker_file.ABSENT)):
+                # A line of fleetd's own was refused since the last check.
+                # It holds the ticket until `take_new` has given it out,
+                # also when the second link is gone again.
+                told = (held is not None and tid not in self._new
+                        and (held['reason'], held['file'])
+                        == (worker_file.HARD_LINK, name))
+                if told:
+                    worker_file.forget_append_refused(path)
+                elif found is None:
+                    found = (refused[path], name)
+                    continue
             if result.ok:
                 if (path == primary and isinstance(result.data, int)
                         and result.data > self.largest[0]):
                     self.largest = (result.data, name)
             elif result.reason != worker_file.ABSENT and found is None:
                 found = (result.reason, name)
-        held = self._holds.get(tid)
         if found is None:
             if held is not None:
                 del self._holds[tid]

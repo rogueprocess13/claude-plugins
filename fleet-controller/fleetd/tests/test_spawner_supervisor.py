@@ -26,6 +26,7 @@ from fleetd import spawn_backend as sb  # noqa: E402
 from fleetd import spawner_backend as spb  # noqa: E402
 from fleetd import spawner_client as client  # noqa: E402
 from fleetd import supervisor as sup_mod  # noqa: E402
+from fleetd import worker_file  # noqa: E402
 from fleetd.tests import _hermetic  # noqa: E402
 from fleetd.tests._fake_spawner import FakeSpawner  # noqa: E402
 
@@ -52,10 +53,18 @@ class _Base(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
         os.chmod(self.root, 0o755)
         self.tickets = self.root / 'tickets'
-        self.state = self.tickets / 'logs'
-        self.state.mkdir(parents=True)
-        self.log = self.state / 'T-1-pipeline.log'
+        # The layout of a two-user image: control's directory, the exchange
+        # directory, and the logs below the tickets root.
+        self.state = self.root / 'control'
+        self.state.mkdir(mode=0o700)
+        (self.root / 'exchange').mkdir()
+        self.logs = self.tickets / 'logs'
+        self.logs.mkdir(parents=True)
+        self.log = self.logs / 'T-1-pipeline.log'
         self.log.write_text('')
+        # As the ticket log is made: control's, writable by the shared group.
+        os.chmod(self.log, 0o664)
+        self.addCleanup(worker_file.zones_close)
         # Nothing here may depend on fleetd's own working directory.
         self.addCleanup(os.chdir, os.getcwd())
         os.chdir('/')
@@ -71,7 +80,9 @@ class _Base(unittest.TestCase):
         stack.enter_context(redirect_stdout(self.out))
         stack.enter_context(redirect_stderr(self.err))
         stack.enter_context(mock.patch.dict(os.environ, {
-            'FLEET_PIPELINE_LOG_DIR': str(self.state),
+            'FLEET_CONTROL_STATE_DIR': str(self.state),
+            'FLEET_WORKER_EXCHANGE_DIR': str(self.root / 'exchange'),
+            'FLEET_PIPELINE_LOG_DIR': str(self.logs),
             'TICKET_TMP_DIR': str(self.root / 'tmp')}))
         (self.root / 'tmp').mkdir(mode=0o700)
         for name in SETTINGS:
@@ -84,6 +95,7 @@ class _Base(unittest.TestCase):
     def deployment(self, **over):
         data = {'version': 1, 'two_user': True, 'managed': False,
                 'worker_uid': os.geteuid() + 1, 'control_uid': os.geteuid(),
+                'workspace_gid': os.getegid(),
                 'spawner_socket': self.sp.socket_path,
                 'capture_dir': str(self.sp.capture_dir), **over}
         path = self.root / 'deployment.json'
