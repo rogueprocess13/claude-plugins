@@ -99,8 +99,11 @@ if mode == 'lost' and hit:         # never done, and no answer
     sys.exit(125)
 if mode == 'dead' and hit:         # not even a status
     sys.exit(1)
+if mode == 'nostart':              # as python3 or its file not there
+    sys.exit(127)
 argv[1] = argv[1].replace('/control/lib/', '/worker/lib/')
 env = dict(os.environ, PATH='$PATH')
+env.pop('GIT_TEST_ASSUME_DIFFERENT_OWNER', None)  # the worker owns it
 got = subprocess.run(argv, cwd=cwd, stdin=subprocess.DEVNULL, env=env,
                      capture_output=True)
 if mode == 'late' and hit:         # done, and the answer lost
@@ -234,7 +237,9 @@ ok "no git as control" "" "$(cat "$TOP/control-git")"
 : >"$TOP/control-protocol"
 ok "another read runs as control" "$(g rev-parse HEAD)" "$(c "control_git '$R' rev-parse HEAD")"
 has "with this folder as the one safe directory" "-c safe.directory=$R " "$(cat "$TOP/control-git")"
-ok "and no transport" none "$(sort -u "$TOP/control-protocol")"
+ok "and one random name as transport" yes "$([[ "$(cat "$TOP/control-protocol")" =~ ^[0-9a-f]{32}$ ]] && echo yes)"
+c "control_git '$R' rev-parse HEAD" >/dev/null
+ok "another one each time" 2 "$(sort -u "$TOP/control-protocol" | wc -l | tr -d ' ')"
 mkdir -p "$R/sub/deep"
 c "control_git '$R/sub/deep' rev-parse HEAD" >/dev/null
 has "the top folder, from below it" "-c safe.directory=$R " "$(cat "$TOP/control-git")"
@@ -259,6 +264,60 @@ ok "a write whose output is lost keeps its code" 0 "$(rc c "control_git_legacy -
 mode refuse
 ok "a refused read" 125 "$(rc c "control_git '$R' status --porcelain")"
 ok "a refused write" 125 "$(rc c "control_git_legacy -C '$R' fetch origin")"
+
+# A repository of the worker's that wants a program run as control: a missing
+# object of a partial clone, and a remote for each name git can be told.
+# Without git's own guard, so that the transport list is tested alone.
+fresh
+cp -R "$CL" "$TOP/control/lib-lazy"
+sed -i 's/ GIT_NO_LAZY_FETCH=1//' "$TOP/control/lib-lazy/control-git.sh"
+ok "git's own guard is out" 0 "$(grep -c 'GIT_NO_LAZY_FETCH=' "$TOP/control/lib-lazy/control-git.sh")"
+printf '#!/bin/bash\n: >"%s/hit"\n' "$TOP" >"$TOP/tell"
+chmod +x "$TOP/tell"
+g config core.repositoryFormatVersion 1
+g config extensions.partialClone evil
+g config remote.evil.promisor true
+g config protocol.allow always
+for p in none ext file foo; do
+  g config "protocol.$p.allow" always
+  g config "alias.remote-$p" "!$TOP/tell"
+done
+printf '[alias]\n\tremote- = !%s/tell\n' "$TOP" >>"$R/.git/config"
+missing=1111111111111111111111111111111111111111
+lazy() { # <library folder>: RAN when the repository's program ran
+  rm -f "$TOP/hit"
+  CL="$1" c "control_git '$R' cat-file -e $missing" >/dev/null 2>&1
+  [ -e "$TOP/hit" ] && echo RAN || echo no
+}
+for url in none::x "ext::$TOP/tell" ::x foo::x vcs=none vcs=; do
+  g config --unset remote.evil.vcs
+  case "$url" in
+  vcs=*) g config remote.evil.vcs "${url#vcs=}" && g config remote.evil.url x ;;
+  *) g config remote.evil.url "$url" ;;
+  esac
+  rm -f "$TOP/hit"
+  GIT_NO_LAZY_FETCH=0 g cat-file -e "$missing" >/dev/null 2>&1
+  ok "$url: plain git runs it" yes "$([ -e "$TOP/hit" ] && echo yes)"
+  ok "$url: control's read does not" no "$(lazy "$TOP/control/lib-lazy")"
+done
+g config remote.evil.url none::x
+g config --unset remote.evil.vcs
+cp -R "$TOP/control/lib-lazy" "$TOP/control/lib-norandom"
+sed -i 's|/dev/urandom 2>|/dev/null 2>|' "$TOP/control/lib-norandom/control-git.sh"
+ok "no random name: not read" 125 "$(CL="$TOP/control/lib-norandom" rc c "control_git '$R' rev-parse HEAD")"
+
+# A git folder itself, in a repository of another user.
+fresh
+mkdir -p "$R/.git/modules"
+git clone -q --bare "$R" "$R/.git/modules/sub" 2>/dev/null
+g worktree add -q "$TOP/app" -b app 2>/dev/null
+export GIT_TEST_ASSUME_DIFFERENT_OWNER=1
+ok "another user's repository: plain git refuses" 128 "$(rc g rev-parse HEAD)"
+for d in "$R" "$R/.git" "$R/.git/modules/sub" "$R/.git/worktrees/app" "$TOP/app"; do
+  ok "read: ${d#"$TOP/"}" 0 "$(rc c "control_git '$d' rev-parse HEAD")"
+done
+unset GIT_TEST_ASSUME_DIFFERENT_OWNER
+g worktree remove --force "$TOP/app"
 
 # ── a write that is not known ───────────────────────────────────────────────
 once() { ok "$1: asked once" 1 "$(grep -c "$2" "$TOP/jobs")"; }
@@ -288,6 +347,23 @@ mode late '^git fetch'
 ok "a fetch shows nothing: not known" 125 "$(rc c "control_git_legacy -C '$R' fetch origin")"
 mode late '^git'
 ok "a push whose look-up is not known either" 125 "$(rc c "control_git_legacy -C '$R' push origin feat")"
+
+# spawner-run that cannot start at all: not run, and nothing is looked up.
+mode nostart
+: >"$TOP/control-git"
+out=$(c "control_git_legacy -C '$R' push origin feat" 2>&1)
+ok "spawner-run does not start" 125 "$?"
+has "that is said" "push: not run: bin/spawner-run" "$out"
+ok "no look-up" "1 0" "$(wc -l <"$TOP/jobs" | tr -d ' ') $(wc -l <"$TOP/control-git" | tr -d ' ')"
+mv "$TOP/fc/bin/spawner-run" "$TOP/fc/bin/away"
+out=$(c "control_git_legacy -C '$R' push origin feat" 2>&1)
+ok "spawner-run is not there" 125 "$?"
+has "that is said too" "push: not run: bin/spawner-run" "$out"
+ok "and no look-up" "" "$(cat "$TOP/control-git")"
+mv "$TOP/fc/bin/away" "$TOP/fc/bin/spawner-run"
+mode late '^git fetch'
+limits=$(c 'echo $((CONTROL_GIT_JOB_LIMIT + _CONTROL_GIT_LOOKUP_LIMIT))')
+ok "a push and its look-up fit in a helper's 300 seconds" yes "$([ "$limits" -le 240 ] && echo yes)"
 
 # ── the scripts ─────────────────────────────────────────────────────────────
 cat >"$TOP/epic.sh" <<'SH'
@@ -322,7 +398,7 @@ WT="$TOP/ws/.ticket-auto/worktrees/T-9"
 mkdir -p "$WT"
 g worktree add -q "$WT/repo" -b t9 >/dev/null 2>&1
 echo secret >"$WT/left"
-(cd "$TOP" && PATH="$TOP/bin:$PATH" bash -c 'source "$1/worktree.sh"; release_worktree T-9' _ "$CL") 2>&1
+(cd "$TOP" && GIT_TEST_ASSUME_DIFFERENT_OWNER=1 PATH="$TOP/bin:$PATH" bash -c 'source "$1/worktree.sh"; release_worktree T-9' _ "$CL") 2>&1
 ok "a ticket's worktrees are removed" no "$([ -e "$WT" ] && echo yes || echo no)"
 ok "by the worker" 1 "$(grep -c 'worktrees rm-worktrees T-9$' "$TOP/jobs")"
 ok "and forgotten" 1 "$(g worktree list | wc -l | tr -d ' ')"
@@ -340,7 +416,7 @@ echo '- textbox "Password" [ref=f1]: hunter22' >"$W/.playwright-mcp/a.yml"
 ok "snapshots are scrubbed" "PLAYWRIGHT_SCRUB files=1 redacted=1" "$(cd "$W" && bash "$CL/playwright-scrub.sh" 2>/dev/null)"
 ok "the password is gone" 0 "$(grep -c hunter22 "$W/.playwright-mcp/a.yml")"
 mode refuse
-ok "no job: nothing is claimed" "PLAYWRIGHT_SCRUB files=0 redacted=0" "$(cd "$W" && bash "$CL/playwright-scrub.sh" 2>/dev/null)"
+ok "no job: that is said" "PLAYWRIGHT_SCRUB files=0 redacted=0 not-run" "$(cd "$W" && bash "$CL/playwright-scrub.sh" 2>/dev/null)"
 
 # ── who is alive: ticket-cancel and ticket-detect-resume ────────────────────
 fn() { sed -n "/^$2() {/,/^}/p" "$LIB/../skills/$1"; }

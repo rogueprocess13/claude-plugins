@@ -552,11 +552,31 @@ class SelfCheck(_Base):
             # The fake spawner's jobs run as the test's own user.
             self.assertEqual(code(), 'WORKER_JOB_BAD_ANSWER')
             uid = sup._deployment.data['worker_uid']
-            job.write_text(f'[ "$*" = check ] && echo "worker-job 1 {uid}"\n')
+            job.write_text(
+                f'[ "$*" != check ] || {{ echo "worker-job 1 {uid}"; exit; }}\n'
+                f'echo "$*" >>{lib}/forms\nexit 128\n')
             self.assertIsNone(code())
-            self.sp.allow = []
-            self.assertEqual(code(), 'WORKER_JOB_REFUSED')
+            self.assertEqual((lib / 'forms').read_text().splitlines()[-2:], [
+                'read diff --cached --quiet',
+                'git branch -D fleetd-self-check/none'])
+            for refused in ('read', 'git'):
+                with self.subTest(refused=refused):
+                    job.write_text(
+                        '[ "$1" != check ] || echo "worker-job 1 '
+                        f'{uid}"\n[ "$1" != {refused} ] || exit 126\n')
+                    self.assertEqual(code(), 'WORKER_JOB_BAD_ANSWER')
+            job.write_text(f'[ "$1" != check ] || echo "worker-job 1 {uid}"\n')
+            # A list that lacks one kind of row does not pass.
+            for rows in ([], ['check'], ['check', 'read'], ['check', 'git']):
+                with self.subTest(rows=rows):
+                    self.sp.allow = [
+                        ('job', '/bin/bash', [os.path.realpath(job), *words])
+                        for words in (['check'],
+                                      *map(list, sup_mod.CONTROL_GIT_CHECK_FORMS))
+                        if words[0] in rows]
+                    self.assertEqual(code(), 'WORKER_JOB_REFUSED')
             self.sp.allow = None
+            self.assertIsNone(code())
             self.sp.down = True
             self.assertEqual(code(), 'SPAWNER_UNREACHABLE')
             self.sp.down = False

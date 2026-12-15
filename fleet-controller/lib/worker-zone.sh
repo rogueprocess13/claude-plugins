@@ -24,8 +24,8 @@
 #   wz_open read|lock FILE set _WZ_PATH to a name that opens FILE itself:
 #                          FILE, or the checked file. `wz_close` after use
 #   wz_spawner ARGUMENT... fleet-controller's bin/spawner-run, found beside
-#                          the tool; 125 when it is not found. In a two-user
-#                          deployment only
+#                          the tool; 127 when it is not found, as from a
+#                          shell. In a two-user deployment only
 #
 # Who asks. The deployment file says which user the worker is. The worker's
 # own process (its user id is `worker_uid`) uses the plain commands: the
@@ -109,8 +109,14 @@ _wz_run() {
 }
 
 wz_spawner() {
-  _wz_tool || return 125
-  python3 -I "${_WZ_TOOL%/*}/../bin/spawner-run" "$@"
+  local run
+  _wz_tool || return 127
+  run="${_WZ_TOOL%/*}/../bin/spawner-run"
+  if [ ! -f "$run" ]; then
+    echo "worker-zone: two-user deployment and fleet-controller's bin/spawner-run not found; nothing was run" >&2
+    return 127
+  fi
+  python3 -I "$run" "$@"
 }
 
 wz_append() {

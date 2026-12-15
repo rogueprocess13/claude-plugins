@@ -68,7 +68,7 @@ fi
 # The scrub prints only `PLAYWRIGHT_SCRUB files=N redacted=M`; anything else
 # (or nothing, after a timeout) is not echoed.
 case "$_pss_out" in
-"PLAYWRIGHT_SCRUB files="*" redacted=0" | "") ;;
+"PLAYWRIGHT_SCRUB files="*" redacted=0" | *" not-run" | "") ;;
 "PLAYWRIGHT_SCRUB files="*" redacted="*)
   echo "ticket-auto: redacted typed passwords in Playwright snapshots (${_pss_out#PLAYWRIGHT_SCRUB })" >&2
   ;;

@@ -205,6 +205,20 @@ class Workers(_Base):
                     self.file, owner_uid=os.getuid(), top=self.root)), 125)
 
 
+class NotStarted(_Base):
+    def test_127_and_no_status_without_its_module(self):
+        bin_dir = Path(tempfile.mkdtemp()) / 'bin'
+        self.addCleanup(shutil.rmtree, bin_dir.parent)
+        bin_dir.mkdir()
+        tool = shutil.copy(
+            Path(spawner_run.__file__).parent.parent / 'bin' / 'spawner-run',
+            bin_dir)
+        run = subprocess.run([sys.executable, '-I', tool, 'mode'],
+                             capture_output=True, text=True)
+        self.assertEqual((run.returncode, run.stdout), (127, ''))
+        self.assertIn('not started (ModuleNotFoundError)', run.stderr)
+
+
 class Job(_Base):
     def test_what_passes_through(self):
         with mock.patch.dict(os.environ, {'JOB_A': 'x y', 'JOB_B': 'no'}):

@@ -122,10 +122,15 @@
 #   - control_git for a working-tree read does the same. The check for a
 #     filter and the read are two processes: as control, a worker that
 #     writes the settings between them would have its program run as control.
-#   - every other read runs as control with `-c safe.directory=<the folder>`
-#     for that one call, never a pattern, and with no transport allowed
-#     (GIT_ALLOW_PROTOCOL): a missing object starts no program named as a
-#     remote, whatever the version of git.
+#   - every other read runs as control with `-c safe.directory=` for that one
+#     call: the folder itself and the top of its repository, never a pattern.
+#     No transport is allowed, so a missing object starts no program named as
+#     a remote, whatever the version of git. GIT_ALLOW_PROTOCOL is a list of
+#     names that the repository's `protocol.*.allow` cannot widen, and git
+#     has no word for "none": a fixed name is a name a remote can have
+#     (`none::x` starts the repository's alias `remote-none`), and so is the
+#     empty one (`::x`). The one name allowed is therefore random, made for
+#     each call.
 #   - Exit 125 then also means: the spawner did not run the job, its answer
 #     was cut (32 KiB; a cut read is never a whole one), or what a write did
 #     is not known. Such a write is not repeated. Its effect is looked up
@@ -153,7 +158,7 @@ if ! declare -f _wz_judge >/dev/null 2>&1; then
       return 1
     }
     wz_on() { ! _wz_absent 2>/dev/null; }
-    wz_spawner() { return 125; }
+    wz_spawner() { return 127; }
   fi
   unset _wz_dir
 fi
@@ -173,9 +178,12 @@ CONTROL_GIT_TREE_REFUSED=125
 # value after sourcing.
 CONTROL_GIT_TIME_LIMIT=120
 
-# Seconds a job of the worker may run: a write or network call, and a read
-# (its own limit is the one above).
-CONTROL_GIT_JOB_LIMIT=240
+# Seconds a job of the worker may run: a write or network call, the look-up
+# of a push that is not known, and a read (its own limit is the one above).
+# The first two together stay well below the 300 seconds that fleetd gives
+# fleet-dispatch.sh: a helper stopped in between reports nothing.
+CONTROL_GIT_JOB_LIMIT=180
+_CONTROL_GIT_LOOKUP_LIMIT=30
 _CONTROL_GIT_READ_JOB_LIMIT=150
 
 # zsh has no BASH_SOURCE; there `$0` is the file being sourced.
@@ -195,16 +203,22 @@ _control_git_refuse() {
   return "$CONTROL_GIT_REFUSED"
 }
 
-# _control_git_top <folder> — the folder git compares with safe.directory:
-# the nearest one upward that holds a `.git`, else the folder itself.
-_control_git_top() {
+# _control_git_safe <folder> — add to _cgr_pre the folders git may compare
+# with safe.directory: the folder itself (a git folder: `.git`, one in
+# `.git/modules` or `.git/worktrees`, a bare repository) and the nearest one
+# upward that holds a `.git`. A folder that cannot be entered adds nothing;
+# git then gives its own answer.
+_control_git_safe() {
   local _cgo_start _cgo_dir
-  _cgo_start=$(CDPATH='' cd -P -- "${1:-.}" 2>/dev/null && pwd -P) || _cgo_start="${1:-.}"
+  _cgo_start=$(CDPATH='' cd -P -- "${1:-.}" 2>/dev/null && pwd -P) || return 0
+  _cgr_pre+=(-c "safe.directory=$_cgo_start")
   _cgo_dir="$_cgo_start"
   while [ -n "$_cgo_dir" ] && [ ! -e "$_cgo_dir/.git" ]; do
     case "$_cgo_dir" in */*) _cgo_dir="${_cgo_dir%/*}" ;; *) _cgo_dir="" ;; esac
   done
-  printf '%s' "${_cgo_dir:-$_cgo_start}"
+  if [ -n "$_cgo_dir" ] && [ "$_cgo_dir" != "$_cgo_start" ]; then
+    _cgr_pre+=(-c "safe.directory=$_cgo_dir")
+  fi
 }
 
 # _control_git_run_with <private index or ""> <repo> <command> [args...] —
@@ -228,8 +242,13 @@ _control_git_run_with() {
       _cgr_pre=(-c core.splitIndex=false)
     fi
     if wz_on; then
-      export GIT_ALLOW_PROTOCOL=none
-      _cgr_pre+=(-c "safe.directory=$(_control_git_top "$_cgr_repo")")
+      GIT_ALLOW_PROTOCOL=$(od -An -N16 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n') || :
+      if [ "${#GIT_ALLOW_PROTOCOL}" -ne 32 ]; then
+        echo "control_git: not read: ${_cgr_cmd}: no random name could be made (/dev/urandom)" >&2
+        exit "$CONTROL_GIT_TREE_REFUSED"
+      fi
+      export GIT_ALLOW_PROTOCOL
+      _control_git_safe "$_cgr_repo"
     fi
     _cgr_limit=()
     if command -v timeout >/dev/null 2>&1; then
@@ -511,20 +530,28 @@ _control_job_run() (
   _cj_env=()
   # The scrubber looks for the test password in what the worker wrote.
   [ "$1" != scrub ] || _cj_env=(--env UAT_TEST_PASSWORD --env REPOS_ROOT)
+  _cj_start=0
   wz_spawner job --status-fd 9 --cwd "$_cj_dir" --timeout "$_cj_secs" \
     ${_cj_env[@]+"${_cj_env[@]}"} -- /bin/bash "$_CONTROL_GIT_LIB/worker-job.sh" "$@" \
-    </dev/null >"$_cj_tmp/out" 2>"$_cj_tmp/err" 9>"$_cj_tmp/status" || :
-  _cj_result=unknown _cj_type="" _cj_code="" _cj_cut=0 _cj_end=0
+    </dev/null >"$_cj_tmp/out" 2>"$_cj_tmp/err" 9>"$_cj_tmp/status" || _cj_start=$?
+  if { [ "$_cj_start" -eq 126 ] || [ "$_cj_start" -eq 127 ]; } && [ ! -s "$_cj_tmp/status" ]; then
+    # spawner-run itself did not start: nothing was asked of the spawner.
+    cat "$_cj_tmp/err" >&2
+    _cj_say "not run: bin/spawner-run of fleet-controller (0.130.0 or newer) could not be started"
+    exit 125
+  fi
+  _cj_result=unknown _cj_late=0 _cj_type="" _cj_code="" _cj_cut=0 _cj_end=0
   while IFS= read -r _cj_line; do
     case "$_cj_line" in
     SPAWNER_RESULT=*) _cj_result="${_cj_line#*=}" ;;
     SPAWNER_EXIT_TYPE=*) _cj_type="${_cj_line#*=}" ;;
     SPAWNER_EXIT_CODE=*) _cj_code="${_cj_line#*=}" ;;
+    SPAWNER_TIMED_OUT=1) _cj_late=1 ;;
     SPAWNER_STDOUT_TRUNCATED=1) _cj_cut=1 ;;
     SPAWNER_STATUS=end) _cj_end=1 ;;
     esac
   done 2>/dev/null <"$_cj_tmp/status"
-  [ "$_cj_end" = 1 ] || _cj_result=unknown
+  if [ "$_cj_end" != 1 ] || [ "$_cj_late" = 1 ]; then _cj_result=unknown; fi
   _cj_reads=0
   case "$1:${2:-}" in read:* | check:* | git:ls-remote) _cj_reads=1 ;; esac
   case "$_cj_result" in
@@ -593,7 +620,7 @@ _control_git_done() {
     ;;
   "push "*)
     _cd_want=$(control_git "$_cd_dir" rev-parse --verify --quiet "refs/heads/$_cd_last" 2>/dev/null) || return 1
-    _cd_have=$(control_worker_job 60 "$_cd_dir" git ls-remote origin "refs/heads/$_cd_last" 2>/dev/null) || return 1
+    _cd_have=$(control_worker_job "$_CONTROL_GIT_LOOKUP_LIMIT" "$_cd_dir" git ls-remote origin "refs/heads/$_cd_last" 2>/dev/null) || return 1
     _cd_have="${_cd_have%%[[:space:]]*}"
     ;;
   esac

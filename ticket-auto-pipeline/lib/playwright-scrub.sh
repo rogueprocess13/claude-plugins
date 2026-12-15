@@ -75,8 +75,10 @@ if wz_on; then
       exit 0
     fi
   fi
-  echo "playwright-scrub: not run by control in a two-user deployment; the worker scrubs its own snapshots" >&2
-  echo "PLAYWRIGHT_SCRUB files=0 redacted=0"
+  # `not-run` is what router-step.sh and fleetd log: they drop stderr, and
+  # they log nothing for a line that ends in `redacted=0`.
+  echo "playwright-scrub: the worker's job did not run; a typed password may still be in the snapshots" >&2
+  echo "PLAYWRIGHT_SCRUB files=0 redacted=0 not-run"
   exit 0
 fi
 

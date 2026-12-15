@@ -46,7 +46,7 @@ if ! declare -f _wz_judge >/dev/null 2>&1; then
     wz_open() { _WZ_PATH="$2" && _wz_absent "$2"; }
     wz_close() { _WZ_PATH=""; }
     wz_on() { ! _wz_absent 2>/dev/null; }
-    wz_spawner() { return 125; }
+    wz_spawner() { return 127; }
   fi
   unset _wz_dir
 fi

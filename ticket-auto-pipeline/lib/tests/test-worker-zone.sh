@@ -334,7 +334,7 @@ test_the_section_writers_refuse_in_control() {
   deployment 4242
   echo '# Notes' >"$TOP/zone/notes.md"
   ok "verify-readiness" 1 "$(cd "$TOP/zone" && rc bash -c 'source "$1/verify-readiness.sh"; _vr_write_notes notes.md' _ "$ZLIB")"
-  ok "playwright-scrub" "PLAYWRIGHT_SCRUB files=0 redacted=0" "$(cd "$TOP/zone" && bash "$ZLIB/playwright-scrub.sh" . 2>/dev/null)"
+  ok "playwright-scrub" "PLAYWRIGHT_SCRUB files=0 redacted=0 not-run" "$(cd "$TOP/zone" && bash "$ZLIB/playwright-scrub.sh" . 2>/dev/null)"
   ok "notes.md is as it was" '# Notes' "$(cat "$TOP/zone/notes.md")"
 }
 

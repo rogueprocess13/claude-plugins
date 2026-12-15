@@ -3843,6 +3843,11 @@ SPAWNER_UID = 0
 PROBE_WAIT_SECS = 2.0
 # The time limit of the self-check's own job (no effect, no file read).
 CONTROL_GIT_CHECK_SECS = 10
+#: A read of the index and the removal of a branch that is never there.
+CONTROL_GIT_CHECK_FORMS = (
+    ('read', 'diff', '--cached', '--quiet'),
+    ('git', 'branch', '-D', 'fleetd-self-check/none'),
+)
 PROBE_RUNNING = 'PROBE_RUNNING'
 # The spawner item's code while the adoption waits for an answer to `held`.
 HELD_NOT_READ = 'HELD_NOT_READ'
@@ -7510,7 +7515,10 @@ class Supervisor:
     def _self_check_control_git(self):
         """'' when control's git runs as the worker, else a fixed code: the
         pipeline's `control-git.sh` has the two-user form, and the spawner
-        runs the job script beside it, as the worker, with no effect."""
+        runs the job script beside it, as the worker, with no effect. One
+        `read` and one `git` form are tried as well: an allow-list with the
+        `check` row only would pass while no git of control can run. What
+        git says there does not count, only that it was run."""
         try:
             backend = _spawn_backend.get()
             if not backend.remote_workers:
@@ -7523,13 +7531,20 @@ class Supervisor:
             script = os.path.join(lib, 'worker-job.sh')
             if not os.path.isfile(script):
                 return 'WORKER_JOB_MISSING'
-            reply = backend.job(['/bin/bash', script, 'check'], {},
-                                _tickets_root(self._state_dir),
-                                CONTROL_GIT_CHECK_SECS)
+
+            def job(*words):
+                return backend.job(['/bin/bash', script, *words], {},
+                                   _tickets_root(self._state_dir),
+                                   CONTROL_GIT_CHECK_SECS)
+            reply = job('check')
             said = base64.b64decode(reply['stdout']).decode('ascii').strip()
             if said != (f"worker-job 1 "
                         f"{self._deployment.data.get('worker_uid')}"):
                 return 'WORKER_JOB_BAD_ANSWER'
+            for words in CONTROL_GIT_CHECK_FORMS:
+                # 126: worker-job.sh refused the form. 127: no git there.
+                if job(*words)['exit_code'] in (126, 127):
+                    return 'WORKER_JOB_BAD_ANSWER'
             return ''
         except _spawner_client.SpawnerError as exc:
             return ('WORKER_JOB_REFUSED' if exc.code == 'EXECUTABLE_REFUSED'

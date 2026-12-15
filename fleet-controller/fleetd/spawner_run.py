@@ -54,7 +54,8 @@ higher), for `kv_read`:
     SPAWNER_STATUS            end
 
 With `output-lost`, `not-run` and `unknown` the exit code is 125. No `SPAWNER_STATUS=end`:
-read it as `unknown`.
+read it as `unknown`, but for exit 126 or 127 with no status line at all:
+this command itself did not start, and nothing was asked of the spawner.
 
 The socket comes from a trusted two-user deployment file only, never from
 the environment or an argument. The spawner answers the control user; uid 0

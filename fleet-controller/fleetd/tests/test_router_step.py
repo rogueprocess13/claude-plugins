@@ -374,6 +374,16 @@ class PlaywrightScrubTest(unittest.TestCase):
             'files=3 redacted=1'])
         self.assertNotIn(_FAKE_PW, err)
 
+    def test_a_scrub_that_did_not_run_is_logged(self):
+        # Two-user deployment, and the spawner did not run the job.
+        lib = self._stub_lib(
+            'echo "PLAYWRIGHT_SCRUB files=0 redacted=0 not-run"\n')
+        res, _err = self._call(lib_dir=lib)
+        self.assertEqual((res.ok, res.logged), (True, True))
+        self.assertEqual(self._scrub_lines(), [
+            '2026-01-01T00:00:00Z|META|playwright-scrub|info|'
+            'files=0 redacted=0 not-run'])
+
     def test_empty_output_logs_nothing(self):
         res, _err = self._call(lib_dir=self._stub_lib('exit 3\n'))
         self.assertEqual((res.ok, res.logged), (True, False))
