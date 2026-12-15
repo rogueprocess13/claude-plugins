@@ -1223,17 +1223,19 @@ class LogLines:
     during the loop, when the file grew past the limit: a caller that sums
     or counts must check `reason` after the loop and drop its partial
     result. Nothing here raises. `newline` is the `open()` argument: None
-    turns CR LF and CR into LF, '' keeps them.
+    turns CR LF and CR into LF, '' keeps them. `owner`: a user id; a file
+    of any other owner is refused (`bad-owner`), judged on the open file.
     """
 
     def __init__(self, path, limit=None, newline=None, what='log read',
-                 errors='replace'):
+                 errors='replace', owner=None):
         self.path = path
         self.reason = ''
         self._text = None
         self._raw = None
         self._what = what
         self._errors = errors
+        self._owner = owner
         limit = log_read_limit() if limit is None else limit
         try:
             opened = _with_parent_read(
@@ -1247,6 +1249,9 @@ class LogLines:
         fd, st = _open_regular(dirfd, name)
         if fd is None:
             return st
+        if self._owner is not None and st.st_uid != self._owner:
+            os.close(fd)
+            return _no(BAD_OWNER)
         if st.st_nlink > 1:
             warn_hard_link('the read', self.path)
         if st.st_size > limit:
@@ -1329,12 +1334,13 @@ class LogLines:
 
 
 def log_text_path(path, limit=None, newline=None, what='log read',
-                  errors='replace'):
+                  errors='replace', owner=None):
     """The whole log as text: what `Path.read_text()` gave for honest
     input. Refused over the limit; the text is held in memory, so use
     `LogLines` for a count or a sum. `errors='strict'` gives `malformed`
-    (no hold, no note) for bytes that are not UTF-8."""
-    log = LogLines(path, limit, newline, what, errors=errors)
+    (no hold, no note) for bytes that are not UTF-8. `owner`: see
+    `LogLines`."""
+    log = LogLines(path, limit, newline, what, errors=errors, owner=owner)
     data = log.read()
     if data is None:
         return _no(log.reason or ERROR)

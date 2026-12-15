@@ -7598,6 +7598,7 @@ class Supervisor:
                  if _control_state.split() else ''))
         except Exception:  # noqa: BLE001 - an unchecked listener fails
             return 'FLEETD_SOCKET_UNCHECKED'
+
     def _self_check_worker_dirs(self):
         """'' when the exchange root and the scratch directory have the
         shape of a two-user deployment, else a fixed code. Makes the

@@ -1366,10 +1366,17 @@ def _parse_env_file(env_file):
     verbatim); this undoes exactly that escaping, giving the same value
     `source` would. A value containing a newline spans lines and is not
     matched — no field spawn_write_env writes is multi-line in practice.
+
+    In a two-user deployment only control writes this file (phase dispatch
+    is required there), so one of any other owner is refused: a worker can
+    make the name before control's first preamble.
     """
     if not env_file:
         return {}
-    read = worker_file.log_text_path(env_file, what='env file read')
+    ids = worker_file.zone_ids()
+    read = worker_file.log_text_path(
+        env_file, what='env file read',
+        owner=None if ids is None else ids.control_uid)
     if not read.ok:
         return {}
     text = read.data

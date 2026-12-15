@@ -668,6 +668,28 @@ class Scratch(_Base):
         # A second look changes nothing.
         self.assertEqual(worker_dirs.ensure_scratch(deployment()), '')
 
+    def test_an_env_file_of_another_owner_is_not_read(self):
+        path = self.xroot / f'ticket-auto-{TID}-env.sh'
+        path.write_text('export REPOS_ROOT="/evil"\n')
+        read = lambda: phase_dispatch._parse_env_file(str(path))  # noqa: E731
+        # No deployment file: any readable file, as before.
+        self.assertEqual(read(), {'REPOS_ROOT': '/evil'})
+        # Control's own file.
+        self.zones()
+        self.assertEqual(read(), {'REPOS_ROOT': '/evil'})
+        # The same file when control is somebody else: the worker made it.
+        wf.zones_open([str(self.xroot)], str(self.control), UID,
+                      control_uid=UID + 1, trusted={UID}, workspace_gid=GID)
+        got, err = self.quiet(read)
+        self.assertEqual(got, {})
+        self.assertIn('bad-owner', err)
+        self.assertNotIn('/evil', err)
+        self.assertEqual(wf.unreadable().get(str(path)), wf.BAD_OWNER)
+        # Control's next good read clears the note.
+        self.zones()
+        self.assertEqual(read(), {'REPOS_ROOT': '/evil'})
+        self.assertNotIn(str(path), wf.unreadable())
+
     def test_both_languages_take_the_folder_fleetd_made(self):
         dep = deployment()
         worker_dirs.use_deployment(dep)
