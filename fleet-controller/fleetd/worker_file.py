@@ -126,6 +126,7 @@ WRONG_TYPE = 'wrong-type'      # JSON whose top level is not the kind asked
 NOT_DIRECTORY = 'not-directory'
 BAD_OWNER = 'bad-owner'        # a root another user owns
 BAD_MODE = 'bad-mode'          # a root other users can write
+BAD_GROUP = 'bad-group'        # a folder whose group is not the one named
 BAD_NAME = 'bad-name'          # a name with a slash, or `.`/`..`
 ROOT_REPLACED = 'root-replaced'  # a zone root's name leads to another folder
 ERROR = 'error'                # any other OS error
@@ -388,6 +389,7 @@ class _Zones:
         self.use_openat2 = use_openat2
         self.named = [_parts(root) for root in roots]
         self.control = None if control_root is None else _parts(control_root)
+        self.exchange = None    # the exchange root's parts (`zones_open`)
         self.anchors = []    # (parts, descriptor, (device, inode))
         seen = set()
         try:
@@ -500,7 +502,8 @@ class _Zones:
 
 
 def zones_open(roots, control_root, worker_uid, control_uid=None,
-               trusted=None, use_openat2=None, workspace_gid=None):
+               trusted=None, use_openat2=None, workspace_gid=None,
+               exchange_root=None):
     """Turn the worker-zone rules on for this process.
 
     `roots`: the folders a worker writes (the log directory, the exchange
@@ -510,7 +513,9 @@ def zones_open(roots, control_root, worker_uid, control_uid=None,
     accepts; None (a deployment file that cannot be trusted) accepts none.
     `workspace_gid`: the group control and the worker share, from the
     deployment file; without it `append_line` accepts no file of control's.
-    `trusted` and `use_openat2` are for tests: the users that may own a zone
+    `exchange_root`: which of the roots is the exchange root, so that a
+    ticket's folder in it is made by `open_ticket_folder` and by nothing
+    else (`make_shared_dir_path`). `trusted` and `use_openat2` are for tests: the users that may own a zone
     root (root and control by default), and which walk is used.
     """
     global _ZONES
@@ -521,6 +526,8 @@ def zones_open(roots, control_root, worker_uid, control_uid=None,
                    {0, control_uid} if trusted is None else set(trusted),
                    use_openat2,
                    None if workspace_gid is None else int(workspace_gid))
+    if exchange_root:
+        fresh.exchange = _parts(exchange_root)
     old, _ZONES = _ZONES, fresh
     if old is not None:
         old.close()
@@ -537,6 +544,36 @@ def zones_close():
 def zones_active():
     """Whether this process runs in a two-user deployment's zones."""
     return _ZONES is not None
+
+
+#: The users and the group of a two-user deployment, as `zones_open` got
+#: them from the deployment file. `worker_uid` and `workspace_gid` are None
+#: when the file does not name them.
+ZoneIds = namedtuple('ZoneIds', 'control_uid worker_uid workspace_gid')
+
+#: Owner, group and mode a folder must have, each exactly (slice P4).
+Shape = namedtuple('Shape', 'uid gid mode')
+
+
+def zone_ids():
+    """The ids of the two-user deployment this process runs in, or None
+    with no deployment file."""
+    zones = _ZONES
+    if zones is None:
+        return None
+    return ZoneIds(zones.control_uid, zones.worker_uid, zones.workspace_gid)
+
+
+def shape_reason(st, shape):
+    """Why a folder's `os.stat_result` is not `shape`, or ''. The mode is
+    compared whole (the set-group-id and sticky bits included)."""
+    if st.st_uid != shape.uid:
+        return BAD_OWNER
+    if st.st_gid != shape.gid:
+        return BAD_GROUP
+    if stat.S_IMODE(st.st_mode) != shape.mode:
+        return BAD_MODE
+    return ''
 
 
 def _zones_for(path):
@@ -580,7 +617,7 @@ def _dir_reason(exc, name, dirfd):
     return _reason(exc)
 
 
-def open_root(path, owner_uid=None, private=False):
+def open_root(path, owner_uid=None, private=False, shape=None):
     """Open a root directory. `data` is the descriptor; the caller closes it.
 
     `O_DIRECTORY | O_NOFOLLOW`: a root that is a symbolic link is refused.
@@ -592,6 +629,10 @@ def open_root(path, owner_uid=None, private=False):
 
     In a worker zone (`zones_open`) no component of the path may be a link,
     and root's and the worker's folders are accepted too.
+
+    With `shape` (a `Shape`: the exchange root of a two-user deployment)
+    the rule above is replaced: the owner, the group and the whole mode
+    must be exactly the ones named (`bad-owner`, `bad-group`, `bad-mode`).
     """
     zones = _zones_for(path)
     try:
@@ -605,6 +646,12 @@ def open_root(path, owner_uid=None, private=False):
                    else _dir_reason(exc, os.fspath(path), None))
     try:
         st = os.fstat(fd)
+        if shape is not None:
+            why = shape_reason(st, shape)
+            if why:
+                os.close(fd)
+                return _no(why)
+            return _ok(fd)
         allowed = {os.geteuid()}
         if zones is not None and not private:
             allowed |= zones.owners
@@ -628,17 +675,26 @@ def open_root(path, owner_uid=None, private=False):
     return _ok(fd)
 
 
-def open_child(root_fd, name, create=False, mode=0o700):
+def open_child(root_fd, name, create=False, mode=0o700, shape=None):
     """Open the directory `name` under `root_fd` without following a link.
 
     With `create`, the directory is made first when it is absent. `data` is
     the descriptor; the caller closes it.
+
+    With `shape` (a `Shape`: a ticket's folder in a two-user deployment)
+    the folder must have exactly that owner, group and mode. With `create`
+    too, a folder that is absent is made private (0700) and then given the
+    group and the mode, and a folder the named owner already owns gets them
+    again when they differ (a start that stopped half way); the result is
+    read back, because a set-group-id bit can be dropped without an error.
+    A folder of any other owner is refused and never changed.
     """
     if not _name_ok(name):
         return _no(BAD_NAME)
     if create:
         try:
-            os.mkdir(name, mode, dir_fd=root_fd)
+            os.mkdir(name, 0o700 if shape is not None else mode,
+                     dir_fd=root_fd)
         except FileExistsError:
             pass
         except OSError as exc:
@@ -647,7 +703,38 @@ def open_child(root_fd, name, create=False, mode=0o700):
         fd = os.open(name, _DIR_FLAGS | os.O_NOFOLLOW, dir_fd=root_fd)
     except OSError as exc:
         return _no(_dir_reason(exc, name, root_fd))
+    if shape is None:
+        return _ok(fd)
+    try:
+        why = _shape_apply(fd, shape, create)
+    except OSError as exc:
+        why = _reason(exc)
+    if why:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        return _no(why)
     return _ok(fd)
+
+
+def _shape_apply(fd, shape, repair):
+    """'' when the folder behind `fd` has `shape`, else the reason. With
+    `repair`, a folder the named owner owns is first given the group and
+    the mode. Only the owner of a folder (or root) can do either, and a
+    user that is not in the group cannot give it: the read back decides."""
+    st = os.fstat(fd)
+    if st.st_uid != shape.uid:
+        return BAD_OWNER
+    if repair and shape_reason(st, shape):
+        try:
+            if st.st_gid != shape.gid:
+                os.fchown(fd, -1, shape.gid)
+            os.fchmod(fd, shape.mode)
+        except OSError:
+            pass
+        st = os.fstat(fd)
+    return shape_reason(st, shape)
 
 
 def _open_parent(path):
@@ -1136,17 +1223,19 @@ class LogLines:
     during the loop, when the file grew past the limit: a caller that sums
     or counts must check `reason` after the loop and drop its partial
     result. Nothing here raises. `newline` is the `open()` argument: None
-    turns CR LF and CR into LF, '' keeps them.
+    turns CR LF and CR into LF, '' keeps them. `owner`: a user id; a file
+    of any other owner is refused (`bad-owner`), judged on the open file.
     """
 
     def __init__(self, path, limit=None, newline=None, what='log read',
-                 errors='replace'):
+                 errors='replace', owner=None):
         self.path = path
         self.reason = ''
         self._text = None
         self._raw = None
         self._what = what
         self._errors = errors
+        self._owner = owner
         limit = log_read_limit() if limit is None else limit
         try:
             opened = _with_parent_read(
@@ -1160,6 +1249,9 @@ class LogLines:
         fd, st = _open_regular(dirfd, name)
         if fd is None:
             return st
+        if self._owner is not None and st.st_uid != self._owner:
+            os.close(fd)
+            return _no(BAD_OWNER)
         if st.st_nlink > 1:
             warn_hard_link('the read', self.path)
         if st.st_size > limit:
@@ -1242,12 +1334,13 @@ class LogLines:
 
 
 def log_text_path(path, limit=None, newline=None, what='log read',
-                  errors='replace'):
+                  errors='replace', owner=None):
     """The whole log as text: what `Path.read_text()` gave for honest
     input. Refused over the limit; the text is held in memory, so use
     `LogLines` for a count or a sum. `errors='strict'` gives `malformed`
-    (no hold, no note) for bytes that are not UTF-8."""
-    log = LogLines(path, limit, newline, what, errors=errors)
+    (no hold, no note) for bytes that are not UTF-8. `owner`: see
+    `LogLines`."""
+    log = LogLines(path, limit, newline, what, errors=errors, owner=owner)
     data = log.read()
     if data is None:
         return _no(log.reason or ERROR)
@@ -1616,25 +1709,132 @@ def _unlink_quiet(dirfd, name):
         pass
 
 
+# ── A name a worker took first (two-user-split P4) ─────────────────────────
+#
+# In a two-user deployment a worker can make any name in a shared folder
+# that control has not used yet. A link, a FIFO or a file there is replaced
+# by control's own file. A folder is not: nothing can be renamed over it.
+# Control owns the shared folders, so it moves such an entry to a generated
+# name in the same folder (by descriptor, never following a link) and then
+# takes the name. The moved entries are removed when the folder is next
+# prepared (`sweep_aside`). Never in a folder another user owns, and never
+# with no deployment file.
+
+ASIDE_PREFIX = '.aside.'
+#: How often a name is moved aside before the write gives up.
+ASIDE_TRIES = 3
+#: `Result.reason` when the name could not be taken after those tries.
+PLANTED = 'planted'
+_ASIDE_ENTRIES = 4096    # entries one sweep removes at most
+_ASIDE_DEPTH = 16        # folders below a moved entry one sweep goes into
+
+
+def _own_folder(dirfd):
+    try:
+        return os.fstat(dirfd).st_uid == os.geteuid()
+    except OSError:
+        return False
+
+
+def set_aside(dirfd, name):
+    """Move whatever is at `name` to a generated name in the same folder.
+    Two-user deployment only, and only in a folder this process's user
+    owns; otherwise a refusal and nothing is touched. Absent is `ok`."""
+    if not _name_ok(name):
+        return _no(BAD_NAME)
+    if _ZONES is None or not _own_folder(dirfd):
+        return _no(NOT_REGULAR)
+    aside = f'{ASIDE_PREFIX}{secrets.token_hex(6)}.{name[:96]}'
+    try:
+        os.rename(name, aside, src_dir_fd=dirfd, dst_dir_fd=dirfd)
+    except FileNotFoundError:
+        return _ok()
+    except OSError:
+        return _no(ERROR)
+    _say(('aside', name), f'fleetd: {name}: an entry another user made at '
+                          f'this name was moved to {aside}')
+    return _ok(aside)
+
+
+def _remove_entry(dirfd, name, budget, depth):
+    try:
+        st = os.lstat(name, dir_fd=dirfd)
+    except OSError:
+        return
+    if not stat.S_ISDIR(st.st_mode):
+        _unlink_quiet(dirfd, name)
+        return
+    if depth > 0:
+        try:
+            fd = os.open(name, _DIR_FLAGS | os.O_NOFOLLOW, dir_fd=dirfd)
+        except OSError:
+            fd = None
+        if fd is not None:
+            try:
+                for child in os.listdir(fd):
+                    if budget[0] <= 0:
+                        break
+                    budget[0] -= 1
+                    _remove_entry(fd, child, budget, depth - 1)
+            except OSError:
+                pass
+            finally:
+                os.close(fd)
+    try:
+        os.rmdir(name, dir_fd=dirfd)
+    except OSError:
+        pass
+
+
+def sweep_aside(dirfd):
+    """Remove the entries `set_aside` left in this folder: each by
+    descriptor, no link followed, a bounded number per call. What cannot be
+    removed (a folder control cannot open) stays under its generated name.
+    Two-user deployment only, in a folder this process's user owns."""
+    if _ZONES is None or not _own_folder(dirfd):
+        return
+    try:
+        names = [n for n in os.listdir(dirfd) if n.startswith(ASIDE_PREFIX)]
+    except OSError:
+        return
+    budget = [_ASIDE_ENTRIES]
+    for name in names:
+        if budget[0] <= 0:
+            break
+        budget[0] -= 1
+        _remove_entry(dirfd, name, budget, _ASIDE_DEPTH)
+
+
 def write_atomic(dirfd, name, data, mode=0o644, where=None):
     """Replace `name` with `data`: a temporary file made with `O_EXCL |
     O_NOFOLLOW` in the same directory, then `renameat`. A link at `name` is
-    replaced by the new file, never written through."""
+    replaced by the new file, never written through. In a two-user
+    deployment a folder at `name`, in a folder control owns, is moved aside
+    first (`set_aside`); when the name still cannot be taken the reason is
+    `planted`."""
     if not _name_ok(name):
         return _no(BAD_NAME)
     tmp, refused = _write_tmp(dirfd, name, data, mode)
     if tmp is None:
         return refused
-    try:
-        os.rename(tmp, name, src_dir_fd=dirfd, dst_dir_fd=dirfd)
-    except OSError as exc:
+    tries = 0
+    while True:
+        try:
+            os.rename(tmp, name, src_dir_fd=dirfd, dst_dir_fd=dirfd)
+            return _ok()
+        except OSError as exc:
+            reason = NOT_REGULAR if exc.errno in (
+                errno.EISDIR, errno.ENOTEMPTY, errno.EEXIST) else ERROR
+        if (reason == NOT_REGULAR and tries < ASIDE_TRIES
+                and set_aside(dirfd, name).ok):
+            tries += 1
+            continue
         _unlink_quiet(dirfd, tmp)
-        reason = NOT_REGULAR if exc.errno in (
-            errno.EISDIR, errno.ENOTEMPTY, errno.EEXIST) else ERROR
         if reason == NOT_REGULAR:
+            if tries:
+                reason = PLANTED
             report('write', where or name, reason)
         return _no(reason)
-    return _ok()
 
 
 def create_new(dirfd, name, data, mode=0o666):
@@ -1688,6 +1888,23 @@ def remove(dirfd, name):
     except FileNotFoundError:
         return _ok()
     except OSError as exc:
+        # A folder at the name. In a two-user deployment, in a folder
+        # control owns, it is moved aside: the name is then free, which is
+        # what the caller asked for. Elsewhere it is a refusal, as before.
+        if exc.errno in (errno.EISDIR, errno.EPERM) and _ZONES is not None:
+            moved = False
+            for _ in range(ASIDE_TRIES):
+                if not set_aside(dirfd, name).ok:
+                    break
+                moved = True
+                try:
+                    os.lstat(name, dir_fd=dirfd)
+                except FileNotFoundError:
+                    return _ok()
+                except OSError:
+                    break
+            if moved:
+                return _no(PLANTED)
         return _no(_reason(exc))
     return _ok()
 
@@ -1842,10 +2059,78 @@ def open_read_path(path):
     return _with_parent_read(path, call)
 
 
+#: The exchange root and a ticket's folder in it, in a two-user deployment
+#: (slice P4): the whole mode, set-group-id and sticky bit included.
+EXCHANGE_ROOT_MODE = 0o711
+TICKET_DIR_MODE = 0o3770
+#: `Result.reason` when the deployment file names no workspace group.
+NO_GROUP = 'no-workspace-gid'
+
+
+def ticket_folder_shapes():
+    """(root shape, ticket folder shape) in a two-user deployment, None
+    with no deployment file, or the reason (a str) when the deployment
+    file names no workspace group."""
+    ids = zone_ids()
+    if ids is None:
+        return None
+    if ids.workspace_gid is None:
+        return NO_GROUP
+    return (Shape(ids.control_uid, ids.workspace_gid, EXCHANGE_ROOT_MODE),
+            Shape(ids.control_uid, ids.workspace_gid, TICKET_DIR_MODE))
+
+
+def open_ticket_folder(root_path, tid, create):
+    """Result whose data is a descriptor of `<root_path>/<tid>`, a ticket's
+    folder in the exchange root. The caller closes it.
+
+    The one place that makes this folder, for fleetd (`exchange.py`) and
+    for a control-run script (`make_shared_dir_path`, behind `wz_mkdir`).
+    In a two-user deployment the root must have its shape (control,
+    workspace group, 0711) and the folder gets or must have its own
+    (control, workspace group, 3770); with no deployment file both are
+    opened as before."""
+    named = ticket_folder_shapes()
+    if isinstance(named, str):
+        return _no(named)
+    root_shape, ticket_shape = named or (None, None)
+    root = open_root(root_path, shape=root_shape)
+    if not root.ok:
+        return root
+    try:
+        return open_child(root.data, tid, create=create, shape=ticket_shape)
+    finally:
+        try:
+            os.close(root.data)
+        except OSError:
+            pass
+
+
+def _ticket_folder_first(zones, parts, path):
+    """For `make_shared_dir_path`: when `path` is a ticket's folder in the
+    exchange root, or below one, that folder is made by `open_ticket_folder`
+    (3770), never as a shared folder (2775). Returns None to go on with the
+    folders below it, else the Result to return."""
+    root = zones.exchange
+    if root is None or parts[:len(root)] != root:
+        return None
+    if len(parts) == len(root):
+        return _ok() if os.path.isdir('/' + '/'.join(root)) else _no(ERROR)
+    opened = open_ticket_folder('/' + '/'.join(root), parts[len(root)],
+                                create=zones.control_uid == os.geteuid())
+    if not opened.ok:
+        report('mkdir', path, opened.reason)
+        return opened
+    os.close(opened.data)
+    return _ok() if len(parts) == len(root) + 1 else None
+
+
 def make_shared_dir_path(path):
     """The folder `path` and the missing ones above it, below a configured
     zone root, each shared. One that is there is left as it is, but it must
-    be a folder that a write may land in."""
+    be a folder that a write may land in. A ticket's folder in the exchange
+    root is the exception: `open_ticket_folder` makes it, with its own
+    shape."""
     zones = _ZONES
     if zones is None or _zones_for(path) is None:
         try:
@@ -1854,6 +2139,9 @@ def make_shared_dir_path(path):
         except OSError as exc:
             return _no(_reason(exc))
     parts = _parts(path)
+    first = _ticket_folder_first(zones, parts, path)
+    if first is not None:
+        return first
     missing = []
     fd = None
     try:

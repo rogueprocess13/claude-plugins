@@ -35,7 +35,7 @@ def passing_facts(**over):
                  worker_env_mode=('allowlist', True),
                  dashboard_auth_off=False, control_token=True,
                  control_dir=True, script_root='', spawner='', probe='',
-                 helper_env='', listen='')
+                 helper_env='', listen='', worker_dirs='')
     facts.update(over)
     return a.Facts(**facts)
 

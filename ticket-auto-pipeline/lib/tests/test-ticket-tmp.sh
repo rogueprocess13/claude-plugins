@@ -257,6 +257,92 @@ while IFS=$'\t' read -r cid what owner group explicit kind mode want _note; do
 done <"$CASES"
 if [ "$SKIPPED" -ge 1 ]; then pass "9: $SKIPPED two-user rows are listed and skipped (second user, Phase 6)"; else fail "9: two-user rows" "none in the table"; fi
 
+# ── 10. Two users: file mode and the log control created (two-user-split P4) ─
+# One user runs this, so the named owner is the caller; the rules read the
+# file's owner and group.
+NAMED=(TICKET_TMP_OWNER_UID="$EUID" TICKET_TMP_GROUP_GID="$MY_GID")
+BARE=(env -u TICKET_TMP_DIR -u TICKET_TMP_OWNER_UID -u TICKET_TMP_GROUP_GID)
+expect "10 file mode without the names" "600" "$("${BARE[@]}" bash -c 'source "$1"; ticket_tmp_file_mode' _ "$TT")"
+expect "10 file mode with the names" "640" "$("${BARE[@]}" "${NAMED[@]}" bash -c 'source "$1"; ticket_tmp_file_mode' _ "$TT")"
+expect "10 file mode with one name only" "600" "$("${BARE[@]}" TICKET_TMP_OWNER_UID="$EUID" bash -c 'source "$1"; ticket_tmp_file_mode' _ "$TT")"
+mkdir "$TMP/l"
+_log_case() { # label want mode [env...]
+  local label="$1" want="$2" mode="$3" rc=0 f
+  shift 3
+  f="$TMP/l/$RANDOM-$RANDOM-pipeline.log"
+  : >"$f"
+  chmod "$mode" "$f"
+  "${BARE[@]}" "$@" bash -c 'source "$1"; ticket_tmp_control_log "$2"' _ "$TT" "$f" 2>/dev/null || rc=$?
+  expect "10 control log: $label" "$want" "$rc"
+}
+_log_case "660 with the names" 0 660 "${NAMED[@]}"
+_log_case "664 with the names" 0 664 "${NAMED[@]}"
+_log_case "660 without the names" 1 660
+_log_case "660 with the owner only" 1 660 TICKET_TMP_OWNER_UID="$EUID"
+_log_case "640: the group may not write" 1 640 "${NAMED[@]}"
+_log_case "600: the private file" 1 600 "${NAMED[@]}"
+_log_case "666: others may write" 1 666 "${NAMED[@]}"
+_log_case "670: an execute bit" 1 670 "${NAMED[@]}"
+_log_case "661: an execute bit for others" 1 661 "${NAMED[@]}"
+_log_case "2660: set-group-id" 1 2660 "${NAMED[@]}"
+_log_case "4660: set-user-id" 1 4660 "${NAMED[@]}"
+_log_case "another owner named" 1 660 TICKET_TMP_OWNER_UID="$((EUID + 1))" TICKET_TMP_GROUP_GID="$MY_GID"
+_log_case "another group named" 1 660 TICKET_TMP_OWNER_UID="$EUID" TICKET_TMP_GROUP_GID="$((MY_GID + 1))"
+: >"$TMP/l/two-pipeline.log"
+chmod 660 "$TMP/l/two-pipeline.log"
+ln "$TMP/l/two-pipeline.log" "$TMP/l/two-second-name"
+rc=0
+"${BARE[@]}" "${NAMED[@]}" bash -c 'source "$1"; ticket_tmp_control_log "$2"' _ "$TT" "$TMP/l/two-pipeline.log" || rc=$?
+expect "10 control log: a second link" "1" "$rc"
+: >"$TMP/l/real-pipeline.log"
+chmod 660 "$TMP/l/real-pipeline.log"
+ln -s "$TMP/l/real-pipeline.log" "$TMP/l/link-pipeline.log"
+rc=0
+"${BARE[@]}" "${NAMED[@]}" bash -c 'source "$1"; ticket_tmp_control_log "$2"' _ "$TT" "$TMP/l/link-pipeline.log" || rc=$?
+expect "10 control log: a symbolic link" "1" "$rc"
+mkdir "$TMP/l/dir-pipeline.log"
+chmod 2770 "$TMP/l/dir-pipeline.log"
+rc=0
+"${BARE[@]}" "${NAMED[@]}" bash -c 'source "$1"; ticket_tmp_control_log "$2"' _ "$TT" "$TMP/l/dir-pipeline.log" || rc=$?
+expect "10 control log: a directory" "1" "$rc"
+
+# spawn_write_env takes the env file's mode from the same rule: 0600 in the
+# private directory, 0640 in the directory of the named pair, and the
+# reader of the pair (ticket_tmp_trusted) takes that file.
+SH="$LIB_DIR/spawn-helper.sh"
+mkdir "$TMP/s10p" "$TMP/s10n"
+chmod 700 "$TMP/s10p"
+chmod 3770 "$TMP/s10n"
+(umask 022 && "${BARE[@]}" TICKET_TMP_DIR="$TMP/s10p" bash -c 'source "$1"; spawn_write_env TICKET_ID=TST-10 REPOS_ROOT=/tmp/tst ISSUE_PREFIX=TST BE_SERVICES=svc1' _ "$SH" >/dev/null 2>&1) || true
+expect "10 env file in the private directory" "600" "$(mode_of "$TMP/s10p/ticket-auto-TST-10-env.sh")"
+(umask 022 && "${BARE[@]}" "${NAMED[@]}" TICKET_TMP_DIR="$TMP/s10n" bash -c 'source "$1"; spawn_write_env TICKET_ID=TST-10 REPOS_ROOT=/tmp/tst ISSUE_PREFIX=TST BE_SERVICES=svc1' _ "$SH" >/dev/null 2>&1) || true
+expect "10 env file with the names" "640" "$(mode_of "$TMP/s10n/ticket-auto-TST-10-env.sh")"
+rc=0
+"${BARE[@]}" "${NAMED[@]}" TICKET_TMP_DIR="$TMP/s10n" bash -c 'source "$1"; ticket_tmp_trusted "$2"' _ "$TT" "$TMP/s10n/ticket-auto-TST-10-env.sh" || rc=$?
+expect "10 env file with the names is trusted" "0" "$rc"
+# The scratch folder of a two-user deployment is one folder for all tickets,
+# and the env file is group-readable there. That is acceptable only while it
+# holds no credential (#578). Two guards: no name spawn_write_env writes
+# looks like a credential, and a credential in the caller's environment
+# never ends up in the file.
+ENV_NAMES=$(grep -o '_spawn_env_line [A-Za-z_][A-Za-z0-9_]*' "$SH" | awk '{print $2}' | sort -u)
+expect "10 env file: spawn_write_env writes some names" "yes" "$([ "$(printf '%s\n' "$ENV_NAMES" | grep -c .)" -ge 10 ] && echo yes || echo no)"
+SECRET_LIKE=$(printf '%s\n' "$ENV_NAMES" | grep -iE 'KEY|TOKEN|SECRET|PASSW|PASS$|CREDENTIAL|AUTH|COOKIE|PRIVATE|BEARER|SESSION' || true)
+expect "10 env file: no name it writes looks like a credential" "" "$SECRET_LIKE"
+CANARY="p4-canary-$RANDOM-$RANDOM"
+(umask 022 && "${BARE[@]}" "${NAMED[@]}" TICKET_TMP_DIR="$TMP/s10n" \
+  LINEAR_API_KEY="$CANARY" GITHUB_PERSONAL_ACCESS_TOKEN="$CANARY" GH_TOKEN="$CANARY" ANTHROPIC_API_KEY="$CANARY" \
+  CLAUDE_CODE_OAUTH_TOKEN="$CANARY" SLACK_BOT_TOKEN="$CANARY" UAT_TEST_PASSWORD="$CANARY" LOCAL_TEST_PASSWORD="$CANARY" \
+  FLEETD_TOKEN="$CANARY" DASHBOARD_TOKEN="$CANARY" LANGFUSE_SECRET_KEY="$CANARY" \
+  bash -c 'source "$1"; spawn_write_env TICKET_ID=TST-11 REPOS_ROOT=/tmp/tst ISSUE_PREFIX=TST BE_SERVICES=svc1 UAT_URL=https://uat.example LOCAL_URL=http://localhost:9000' _ "$SH" >/dev/null 2>&1) || true
+if [ -f "$TMP/s10n/ticket-auto-TST-11-env.sh" ]; then
+  expect "10 env file: no credential of the caller's environment is in it" "0" "$(grep -c -- "$CANARY" "$TMP/s10n/ticket-auto-TST-11-env.sh" || true)"
+else
+  fail "10 env file" "spawn_write_env wrote no file for the credential check"
+fi
+
+if grep -nE 'chmod 600 "\$(_tmp_env|meta_file)"' "$SH" >/dev/null; then fail "10 spawn-helper" "a fixed 600 is left on the env or meta file"; else pass "10 spawn-helper has no fixed 600 on the env or meta file"; fi
+
 echo ""
 echo "ticket-tmp: ${PASS} passed, ${FAIL} failed"
 [ "$FAIL" -eq 0 ]

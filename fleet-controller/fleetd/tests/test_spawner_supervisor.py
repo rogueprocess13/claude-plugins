@@ -28,6 +28,7 @@ from fleetd import spawner_backend as spb  # noqa: E402
 from fleetd import spawner_client as client  # noqa: E402
 from fleetd import spawn_hold  # noqa: E402
 from fleetd import supervisor as sup_mod  # noqa: E402
+from fleetd import worker_dirs  # noqa: E402
 from fleetd import worker_file  # noqa: E402
 from fleetd.tests import _hermetic  # noqa: E402
 from fleetd.tests._fake_spawner import FakeSpawner  # noqa: E402
@@ -60,6 +61,7 @@ class _Base(unittest.TestCase):
         self.state = self.root / 'control'
         self.state.mkdir(mode=0o700)
         (self.root / 'exchange').mkdir()
+        os.chmod(self.root / 'exchange', 0o711)
         self.logs = self.tickets / 'logs'
         self.logs.mkdir(parents=True)
         self.log = self.logs / 'T-1-pipeline.log'
@@ -80,6 +82,9 @@ class _Base(unittest.TestCase):
                         signal.getsignal(signal.SIGCHLD))
         stack = ExitStack()
         self.addCleanup(stack.close)
+        # A two-user Supervisor names the scratch directory's owner and
+        # group in fleetd's environment (slice P4); put that back first.
+        self.addCleanup(worker_dirs.reset_for_test)
         self.out, self.err = io.StringIO(), io.StringIO()
         stack.enter_context(redirect_stdout(self.out))
         stack.enter_context(redirect_stderr(self.err))
@@ -215,6 +220,16 @@ class WorkerStart(_Base):
                           sent['session_id']), ('T-1', 2, 'APPRAISE', session))
         self.assertEqual(sent['env']['FLEET_GENERATION'], '2')
         self.assertNotIn('PATH', sent['env'])
+        # Slice P4: the Stop hooks' identity and the scratch directory's
+        # named owner and group go to the spawner with the start.
+        self.assertEqual(sent['env']['FLEET_WORKER_SESSION_ID'], session)
+        self.assertEqual(sent['env']['FLEET_TICKET_ID'], 'T-1')
+        self.assertEqual(sent['env']['TICKET_TMP_OWNER_UID'],
+                         str(os.geteuid()))
+        self.assertEqual(sent['env']['TICKET_TMP_GROUP_GID'],
+                         str(os.getegid()))
+        self.assertEqual(sent['env']['TICKET_TMP_DIR'],
+                         str(self.root / 'tmp'))
         handle = sb.get().handle_for(pid)
         record = self.record()
         self.assertEqual(record['handle'], handle.handle_id)
