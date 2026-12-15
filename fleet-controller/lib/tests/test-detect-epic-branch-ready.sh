@@ -653,6 +653,42 @@ test_epic_not_regressed_across_repeated_cycles() {
   return 0
 }
 
+# two-user-split P3b: an epic whose stage control was refused may be past
+# integration already, so it is left alone. The same exit code with no
+# two-user deployment (a malformed file) goes on as before.
+_mock_refused_stage() { # runs in the detector's shell, after the libraries
+  _mock_open_pr_recorder "$1"
+  eval "real_$(declare -f get_epic_manifest_field)"
+  get_epic_manifest_field() {
+    [ "$2" != stage ] || return 2
+    real_get_epic_manifest_field "$@"
+  }
+  manifest_refused() { return "$refused"; }
+  # Sourced again by fleet-detect.sh: keep these two.
+  readonly -f get_epic_manifest_field manifest_refused
+}
+test_no_advance_when_the_epic_stage_is_refused() {
+  local refused count
+  for refused in 0 1; do
+    local ws repos_root
+    ws=$(mktemp -d)
+    repos_root="${ws}/repos"
+    _make_repos_root "$repos_root"
+    _seed_epic "$repos_root" "INIT-42" "epic/test-branch" '["CRE-1"]' "Backlog"
+    _seed_child_done "$ws" "CRE-1"
+    (
+      export refused
+      export -f _mock_refused_stage
+      _run_detector_recording_advance "$ws" "$repos_root" "$ws/calls" "$ws/advance" _mock_refused_stage >/dev/null
+    )
+    count=$(grep -c "INIT-42" "$ws/advance" 2>/dev/null || true)
+    [ "${count:-0}" = "$refused" ] || {
+      echo "  refused=$refused: advanced ${count:-0} times" >&2
+      return 1
+    }
+  done
+}
+
 test_advance_once_per_epic_not_per_repo() {
   local ws
   ws=$(mktemp -d)
@@ -1492,6 +1528,7 @@ _run "no_pr_when_not_ready" test_no_pr_when_not_ready
 _run "no_pr_when_auto_pr_disabled_but_finding_reported" test_no_pr_when_auto_pr_disabled_but_finding_reported
 _run "missing_control_git_says_so_once_per_run" test_missing_control_git_says_so_once_per_run
 _run "repeated_cycles_are_noops_via_helper_idempotency" test_repeated_cycles_are_noops_via_helper_idempotency
+_run "no_advance_when_the_epic_stage_is_refused" test_no_advance_when_the_epic_stage_is_refused
 _run "never_merges_regardless_of_config" test_never_merges_regardless_of_config
 _run "readiness_matches_children_done_helper" test_readiness_matches_children_done_helper
 _run "unstarted child blocks ready" test_unstarted_child_blocks_ready
