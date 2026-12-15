@@ -400,6 +400,47 @@ test_dispatch_skips_cancelled_child() {
   }
 }
 
+# two-user-split P3b: a child whose manifest control was refused is not
+# dispatched: "empty" must not read as "not dispatched" or "no blockers".
+# Without a two-user deployment exit 2 (malformed) changes nothing.
+_dispatch_with_refused_reads() { # <0 refused | 1 not two-user>
+  local ws repos_root
+  ws=$(_setup_workspace)
+  repos_root=$(mktemp -d)
+  bash -c "
+    FLEET_DRY_RUN=true FLEET_INSTANCE_ID=test-refused REPOS_ROOT='$repos_root'
+    source '$LIB_DIR/fleet-dispatch.sh'
+    $(declare -f _seed_epic _seed_readiness _seed_child)
+    _seed_epic '$repos_root' INIT-42 true CRE-101 CRE-102 CRE-103
+    _seed_child '$repos_root' CRE-101 INIT-42 false
+    _seed_child '$repos_root' CRE-102 INIT-42 false
+    _seed_child '$repos_root' CRE-103 INIT-42 false CRE-100
+    eval \"real_\$(declare -f get_ticket_manifest_field)\"
+    get_ticket_manifest_field() {
+      case \"\$1 \$2\" in 'CRE-102 dispatch' | 'CRE-103 blocked_by') return 2 ;; esac
+      real_get_ticket_manifest_field \"\$@\"
+    }
+    manifest_refused() { [ \"\$1\" -eq 2 ] && return $1; return 1; }
+    # The library is sourced again on the way: keep these two.
+    readonly -f get_ticket_manifest_field manifest_refused
+    fleet_dispatch_initiative 'INIT-42' '$ws' 2>&1
+  " 2>/dev/null || true
+  rm -rf "$repos_root" "$ws"
+}
+test_dispatch_skips_a_child_whose_manifest_is_refused() {
+  local output
+  output=$(_dispatch_with_refused_reads 0)
+  grep -q '^  skip CRE-102 (its manifest was refused' <<<"$output" &&
+    grep -q '^  skip CRE-103 (its manifest was refused' <<<"$output" &&
+    grep -q 'would enqueue: .*CRE-101' <<<"$output" &&
+    ! grep -Eq 'would enqueue: .*CRE-10[23]' <<<"$output" || {
+    echo "output: $output"
+    return 1
+  }
+  output=$(_dispatch_with_refused_reads 1)
+  grep -q 'would enqueue: .*CRE-102' <<<"$output" && grep -q 'would enqueue: .*CRE-103' <<<"$output"
+}
+
 # epic-cleanup-sweep: the cleanup ticket is created by create.sh, so its own
 # manifest says initiative `_adhoc`, dispatch false. It is dispatched because
 # the epic's children[] lists it, not because of its own initiative field.
@@ -1804,6 +1845,7 @@ _run "dispatch_epics_by_label_non_empty" test_dispatch_epics_by_label_site_yield
 _run "dispatch_blocker_done_unblocks" test_dispatch_blocker_done_unblocks
 _run "dispatch_cancelled_blocker_keeps_dependent_blocked" test_dispatch_cancelled_blocker_keeps_dependent_blocked
 _run "dispatch_skips_cancelled_child" test_dispatch_skips_cancelled_child
+_run "dispatch_skips_a_refused_child" test_dispatch_skips_a_child_whose_manifest_is_refused
 _run "dispatch enqueues an _adhoc child listed in children[]" test_dispatch_enqueues_adhoc_child_listed_in_children
 _run "cancelled cleanup ticket: no cannot-integrate message" test_dispatch_cancelled_cleanup_ticket_has_no_cannot_integrate_message
 _run "cancelled_outcome_is_terminal_for_fleet" test_cancelled_outcome_is_terminal_for_fleet

@@ -210,7 +210,7 @@ _linear_is_rate_limited() {
   local body="$2"
   [ "$http_code" = "429" ] && return 0
   [ -n "$body" ] || return 1
-  if echo "$body" | jq -e '[.errors[]?.extensions.code? // empty] | any(. == "RATELIMITED")' >/dev/null 2>&1; then
+  if echo "$body" | jq -es '.[] | [.errors[]?.extensions.code? // empty] | any(. == "RATELIMITED")' >/dev/null 2>&1; then
     return 0
   fi
   if echo "$body" | jq -e '.errors' >/dev/null 2>&1; then
@@ -428,7 +428,7 @@ linear_graphql() {
     fi
 
     # Check for GraphQL errors in the body — terminal, surface the message
-    if echo "$resp" | jq -e '.errors' >/dev/null 2>&1; then
+    if echo "$resp" | jq -es '.[] | .errors' >/dev/null 2>&1; then
       local gql_msg
       gql_msg=$(echo "$resp" | jq -r '.errors[0].message // "unknown"' 2>/dev/null || echo "unknown")
       echo "GraphQL error: $gql_msg" >&2
@@ -450,8 +450,8 @@ _jq_guard() {
   local json="$1"
   local filter="$2"
   local expected_type="$3"
-  echo "$json" | jq -e --arg t "$expected_type" \
-    "($filter) != null and (($filter) | type == \$t)" >/dev/null 2>&1
+  echo "$json" | jq -es --arg t "$expected_type" \
+    ".[] | ($filter) != null and (($filter) | type == \$t)" >/dev/null 2>&1
 }
 
 # Fetch an issue with all relevant fields. Returns JSON on stdout.
@@ -895,7 +895,7 @@ create_issue() {
   [ -n "$project_id" ] && input=$(echo "$input" | jq --arg v "$project_id" '. + {projectId: $v}')
   [ -n "$parent_id" ] && input=$(echo "$input" | jq --arg v "$parent_id" '. + {parentId: $v}')
   if [ -n "$label_ids" ]; then
-    if ! echo "$label_ids" | jq -e 'type == "array"' >/dev/null 2>&1; then
+    if ! echo "$label_ids" | jq -es '.[] | type == "array"' >/dev/null 2>&1; then
       echo "create_issue: label_ids must be a JSON array string, got: $label_ids" >&2
       return 1
     fi

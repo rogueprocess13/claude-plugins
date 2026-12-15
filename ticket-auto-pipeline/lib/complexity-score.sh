@@ -43,6 +43,30 @@
 # Exit codes: 0 ok, 2 usage / refused axes, 3 no score, 12 notes.md missing.
 set -eo pipefail
 
+# >>> worker-zone loader (worker_zone_loader.py --write)
+# Writes into a worker's folder go through worker-zone.sh, beside this file.
+# BASH_SOURCE is empty when an agent sources this from zsh: then the synced
+# folder, as in ticket-env.sh. While the file is not there yet (a sync copies
+# it late) the plain commands stand in; with a deployment file they refuse.
+if ! declare -f _wz_judge >/dev/null 2>&1; then
+  _wz_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
+  case "$_wz_dir" in */*) _wz_dir="${_wz_dir%/*}/" ;; *) _wz_dir=./ ;; esac
+  if [ -f "${_wz_dir}worker-zone.sh" ]; then
+    # shellcheck source=worker-zone.sh
+    source "${_wz_dir}worker-zone.sh"
+  else
+    _wz_absent() {
+      [ -e /etc/fleet-controller/deployment.json ] ||
+        [ -L /etc/fleet-controller/deployment.json ] || return 0
+      echo "worker-zone.sh is missing in a two-user deployment; refused: ${1:-}" >&2
+      return 1
+    }
+    wz_on() { ! _wz_absent 2>/dev/null; }
+  fi
+  unset _wz_dir
+fi
+# <<< worker-zone loader
+
 _CS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 _cs_usage() {
   sed -n '6,8p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
@@ -56,6 +80,10 @@ _cs_die() {
 # _cs_replace <notes> <block-file>: replace the first `## Complexity` section
 # (up to the next `## ` heading) with the block, or append it. tmp + mv.
 _cs_replace() {
+  if wz_on; then
+    echo "complexity-score: notes.md is the worker's file; it is not rewritten by control" >&2
+    return 1
+  fi
   local tmp="$1.cs.$$"
   awk -v bf="$2" '
     function emit(  l) { while ((getline l < bf) > 0) print l; close(bf); done = 1 }

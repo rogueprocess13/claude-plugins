@@ -39,7 +39,7 @@ _mk_workspace() {
   ws=$(mktemp -d)
   mkdir -p "$ws/lib/board-drivers" "$ws/skills/ticket-flow" "$ws/logs"
   cp "$PLUGIN_DIR/$DRIVER_REL" "$ws/lib/board-drivers/linear.sh"
-  cp "$PLUGIN_DIR/lib/heartbeat.sh" "$ws/lib/heartbeat.sh"
+  cp "$PLUGIN_DIR/lib/heartbeat.sh" "$PLUGIN_DIR/lib/worker-zone.sh" "$ws/lib/"
 
   cat >"$ws/lib/linear-api.sh" <<STUBEOF
 check_api_key() { return "\${STUB_CHECK_API_KEY_RC:-0}"; }

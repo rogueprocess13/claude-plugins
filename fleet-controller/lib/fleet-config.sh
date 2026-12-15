@@ -55,6 +55,63 @@ if ! declare -f fleet_log_dir_or >/dev/null 2>&1; then
   fi
 fi
 
+# ── Workers of another Linux user (two-user-split P2b) ──────────────────────────
+# With two users a worker runs as another user than these scripts: `kill -0`
+# fails for a live one, and no signal reaches it. The spawner is asked
+# instead, by handle, through bin/spawner-run (its commands, exit codes and
+# the rule "gone only on exit 3" are in fleetd/spawner_run.py).
+#
+# A constant, never read from the environment.
+_FLEET_DEPLOYMENT_FILE=/etc/fleet-controller/deployment.json
+_FLEET_SPAWNER_RUN="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/bin/spawner-run"
+_FLEET_TWO_USER=""
+_FLEET_WORKERS=""
+
+# The one call point, so that a test can put its own in place.
+_fleet_spawner_run() { "$_FLEET_SPAWNER_RUN" "$@"; }
+
+# fleet_two_user — 0 when control and workers are two Linux users. No
+# deployment file (the test here is the one of fleetd/assurance.py): 1, and
+# nothing is started. With a file, `spawner-run mode` judges it, once per
+# shell. No answer counts as two users: the pid way must not run then.
+fleet_two_user() {
+  [ -e "$_FLEET_DEPLOYMENT_FILE" ] || [ -L "$_FLEET_DEPLOYMENT_FILE" ] || return 1
+  if [ -z "$_FLEET_TWO_USER" ]; then
+    case "$(_fleet_spawner_run mode 2>/dev/null || true)" in
+    two_user=0*) _FLEET_TWO_USER=0 ;;
+    *) _FLEET_TWO_USER=1 ;;
+    esac
+  fi
+  [ "$_FLEET_TWO_USER" = 1 ]
+}
+
+# fleet_worker_alive <tid> — two users only: 1 when the spawner says that no
+# worker of the ticket runs, else 0. No answer is 0: unknown is alive.
+# A caller that asks for many tickets sets _FLEET_WORKERS first, from
+# fleet_workers_snapshot.
+fleet_worker_alive() {
+  local tid="$1" workers
+  workers="${_FLEET_WORKERS:-$(fleet_workers_snapshot)}"
+  case "$workers" in
+  unknown | *"|${tid}|"*) return 0 ;;
+  esac
+  return 1
+}
+
+# fleet_workers_snapshot — `|T-1|T-2|`, the tickets with a running worker,
+# `|` when there is none, `unknown` when the spawner gives no answer.
+fleet_workers_snapshot() {
+  local rows tid _rest out="|"
+  if ! rows=$(_fleet_spawner_run workers 2>/dev/null); then
+    echo unknown
+    return 0
+  fi
+  while read -r tid _rest; do
+    [ -z "$tid" ] || out="${out}${tid}|"
+  done <<<"$rows"
+  echo "$out"
+}
+
 # ── Kill escalation thresholds ──────────────────────────────────────────────────
 # How long to wait for cooperative shutdown (after touching stop-files) before
 # sending SIGTERM, and again after SIGTERM before sending SIGKILL.
@@ -336,6 +393,15 @@ _fleet_control_dir() {
   local state
   state=$(_fleet_state_dir_before "$@")
   _fleet_control_dir_or "$state"
+}
+
+# 0 when <rc>, of a manifest field read, means control was refused the
+# manifest in a two-user deployment (manifest_refused, the pipeline's
+# manifest-read.sh). The field is then unknown, not absent. A pipeline from
+# before that function never refuses.
+# Usage: _fleet_manifest_refused <rc>
+_fleet_manifest_refused() {
+  [ "${1:-0}" -eq 2 ] && declare -f manifest_refused >/dev/null 2>&1 && manifest_refused "$1"
 }
 
 # The directory a ticket's worker and fleetd hand files through: today's

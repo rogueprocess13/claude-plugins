@@ -96,7 +96,7 @@ RULES=()
 
 add_rule() {
   local rule="$1"
-  if jq -e --arg rule "$rule" '.permissions.allow // [] | map(select(. == $rule)) | length > 0' "$SETTINGS_FILE" >/dev/null 2>&1; then
+  if jq -es --arg rule "$rule" '.[] | .permissions.allow // [] | map(select(. == $rule)) | length > 0' "$SETTINGS_FILE" >/dev/null 2>&1; then
     SKIPPED=$((SKIPPED + 1))
     RULES+=("  - $rule (already present)")
     return 0

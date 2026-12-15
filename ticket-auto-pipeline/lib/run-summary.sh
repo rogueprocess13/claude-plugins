@@ -11,6 +11,33 @@
 # shell snapshots inject ZSH_VERSION references that trip it.
 set -eo pipefail
 
+# >>> worker-zone loader (worker_zone_loader.py --write)
+# Writes into a worker's folder go through worker-zone.sh, beside this file.
+# BASH_SOURCE is empty when an agent sources this from zsh: then the synced
+# folder, as in ticket-env.sh. While the file is not there yet (a sync copies
+# it late) the plain commands stand in; with a deployment file they refuse.
+if ! declare -f _wz_judge >/dev/null 2>&1; then
+  _wz_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
+  case "$_wz_dir" in */*) _wz_dir="${_wz_dir%/*}/" ;; *) _wz_dir=./ ;; esac
+  if [ -f "${_wz_dir}worker-zone.sh" ]; then
+    # shellcheck source=worker-zone.sh
+    source "${_wz_dir}worker-zone.sh"
+  else
+    _wz_absent() {
+      [ -e /etc/fleet-controller/deployment.json ] ||
+        [ -L /etc/fleet-controller/deployment.json ] || return 0
+      echo "worker-zone.sh is missing in a two-user deployment; refused: ${1:-}" >&2
+      return 1
+    }
+    wz_append() { _wz_absent "$1" && printf '%s\n' "$2" >>"$1"; }
+    wz_mkdir() { _wz_absent "$1" && mkdir -p "$1"; }
+    wz_open() { _WZ_PATH="$2" && _wz_absent "$2"; }
+    wz_close() { _WZ_PATH=""; }
+  fi
+  unset _wz_dir
+fi
+# <<< worker-zone loader
+
 _RS_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 if ! declare -f _plog >/dev/null 2>&1; then
@@ -123,7 +150,7 @@ run_summary_json() {
   local versions_json
   versions_json=$(grep '|META|version|info|' <<<"$window" 2>/dev/null | tail -1 | _rs_field5) || true
   [ -n "$versions_json" ] || versions_json="null"
-  echo "$versions_json" | jq -e . >/dev/null 2>&1 || versions_json="null"
+  echo "$versions_json" | jq -es '.[]' >/dev/null 2>&1 || versions_json="null"
 
   # ── outcome (within the window, i.e. this run's own outcome) ────────────────
   local outcome_line outcome ended_at
@@ -157,7 +184,7 @@ run_summary_json() {
   # A real record beats a backfilled one (lib/pr-evidence.sh, GitHub #525).
   pr_json=$(grep '|META|pr-created|info|' <<<"$window" 2>/dev/null | grep -v '"backfill":true' | tail -1 | _rs_field5) || true
   [ -n "$pr_json" ] || pr_json=$(grep '|META|pr-created|info|' <<<"$window" 2>/dev/null | tail -1 | _rs_field5) || true
-  if [ -z "$pr_json" ] || ! echo "$pr_json" | jq -e . >/dev/null 2>&1; then
+  if [ -z "$pr_json" ] || ! echo "$pr_json" | jq -es '.[]' >/dev/null 2>&1; then
     local checkout_pr_num
     checkout_pr_num=$(grep '|PR-REVIEW|checkout-pr|done|' <<<"$window" 2>/dev/null | tail -1 | _rs_field5) || true
     if [ -n "$checkout_pr_num" ]; then
@@ -377,19 +404,28 @@ runs_append() {
   local runs_file="$1" json="$2"
   [ -n "$runs_file" ] && [ -n "$json" ] || return 0
 
-  mkdir -p "$(dirname "$runs_file")" 2>/dev/null || true
+  wz_mkdir "$(dirname "$runs_file")" 2>/dev/null || true
 
   local lockfile="${runs_file}.lock"
   # The group scopes 2>/dev/null to the open. A bare `exec 8>lock 2>/dev/null`
   # would send the caller's own stderr to /dev/null for the rest of its life.
-  { exec 8>"$lockfile"; } 2>/dev/null || return 0
+  # wz_open fails only on a refusal in a two-user deployment.
+  wz_open lock "$lockfile" 2>/dev/null || {
+    echo "runs_append: lock refused for $runs_file" >&2
+    return 0
+  }
+  if ! { exec 8>"$_WZ_PATH"; } 2>/dev/null; then
+    wz_close
+    return 0
+  fi
+  wz_close
   if ! flock -w 5 8 2>/dev/null; then
     echo "runs_append: lock timeout (5s) for $runs_file" >&2
     exec 8>&-
     return 0
   fi
 
-  printf '%s\n' "$json" >>"$runs_file" 2>/dev/null || echo "runs_append: write failed for $runs_file" >&2
+  wz_append "$runs_file" "$json" 2>/dev/null || echo "runs_append: write failed for $runs_file" >&2
 
   exec 8>&-
   return 0

@@ -190,6 +190,7 @@ test-lib:
 	# tracker-event-vocabulary-and-emitter
 	bash ticket-auto-pipeline/lib/tests/test-fence-check.sh
 	bash ticket-auto-pipeline/lib/tests/test-events.sh
+	bash ticket-auto-pipeline/lib/tests/test-jq16-empty-input.sh
 	bash ticket-auto-pipeline/lib/tests/test-workflow-vocabulary.sh
 	# tracker-event-board-pusher
 	bash ticket-auto-pipeline/lib/tests/test-board-cursor.sh
@@ -201,6 +202,7 @@ test-lib:
 	# state-root-anchor
 	bash ticket-auto-pipeline/lib/tests/test-log-dir.sh
 	bash ticket-auto-pipeline/lib/tests/test-log-dir-readers.sh
+	bash ticket-auto-pipeline/lib/tests/test-worker-zone.sh
 	bash ticket-auto-pipeline/lib/tests/test-state-root-anchor.sh
 	# fleet-controller tests
 	bash fleet-controller/lib/tests/test-fleet-detect.sh
@@ -222,9 +224,11 @@ test-lib:
 	bash fleet-controller/lib/tests/test-fleet-dashboard-control-facts.sh
 	bash fleet-controller/lib/tests/test-fleet-dashboard-self-check.sh
 	bash fleet-controller/lib/tests/test-fleet-dashboard-spawn-hold.sh
+	bash fleet-controller/lib/tests/test-fleetd-http.sh
 	bash fleet-controller/lib/tests/test-fleet-dispatch.sh
 	bash fleet-controller/lib/tests/test-fleet-reconcile.sh
 	bash fleet-controller/lib/tests/test-fleet-feedback.sh
+	bash fleet-controller/lib/tests/test-fleet-jq16-empty-input.sh
 	bash fleet-controller/lib/tests/test-fleet-monitor.sh
 	bash fleet-controller/lib/tests/test-fleet-monitor-dispatch.sh
 	bash fleet-controller/lib/tests/test-plugin-structure.sh
@@ -465,7 +469,9 @@ test-fleetd:
 	python3 -m pytest fleet-controller/fleetd/tests/test_worker_file.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_worker_file_sites.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_worker_zone.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_worker_zone_loader.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_worker_zone_writes.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_zone_io.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_log_reads.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_log_hold_review.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_log_hold_review2.py -v
@@ -500,6 +506,8 @@ test-fleetd:
 	python3 -m pytest fleet-controller/fleetd/tests/test_spawner_protocol.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_spawner_backend.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_spawner_supervisor.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_spawner_run.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_listen.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_spawn_bypass.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_helpers_table.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_helper_parity.py -v
@@ -563,6 +571,7 @@ test-planner:
 	bash ticket-planner/lib/tests/test-planner-transitions.sh
 	bash ticket-planner/lib/tests/test-planner-generation.sh
 	bash ticket-planner/lib/tests/test-planner-replan.sh
+	bash ticket-planner/lib/tests/test-planner-jq16-empty-input.sh
 	bash ticket-planner/lib/tests/test-planner-integration.sh
 	bash ticket-planner/lib/tests/test-branch-decision.sh
 	bash ticket-planner/lib/tests/test-branch-directive-gen.sh

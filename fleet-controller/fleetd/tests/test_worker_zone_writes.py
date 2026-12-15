@@ -23,8 +23,10 @@ ones that are left, per file, against
   among its options whose target names something in a worker's folder
   (a log, the outbox, a manifest, notes, the run records, the scratch files,
   the ticket workspace), directly or through a variable set from such a name
-  in the same file. These scripts have no hardened writer; they run as
-  control and are the larger part of what is left.
+  in the same file. In a two-user deployment these scripts write through
+  `lib/worker-zone.sh` (slice P3b), which starts `fleetd/zone_io.py`; the
+  lines counted are the plain form a script or that library keeps for a
+  deployment with no deployment file, and the sites left for slice P3c.
 
 Rules, the same as the other baselines of this repository:
 
@@ -39,9 +41,13 @@ A baseline row is today's behaviour, not an approval: a site a two-user
 fleetd can reach in a worker's folder goes through `worker_file` there, and
 its plain form stays for a deployment with no deployment file.
 
+The block that loads `lib/worker-zone.sh` is left out: its text is fixed by
+test_worker_zone_loader.py.
+
 What the scan cannot see: a write by a program a script starts (`jq`,
-`python3`, `git`), a path that reaches a function as an argument, a name built
-at run time, a variable set from a command's output (but for `dirname`,
+`python3`, `git`), a path that reaches a function as an argument (`local
+f="$1"; echo x >>"$f"`) in a script that is not in `BASH_WRITERS` below (in
+those, every write line counts), a name built at run time, a variable set from a command's output (but for `dirname`,
 `mktemp` and functions named `…_path`, `…_file`, `…_dir`). It counts lines (bash) and calls (Python). It is a ratchet for
 honest code, not a security control.
 
@@ -56,15 +62,22 @@ import sys
 import unittest
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import worker_zone_loader  # noqa: E402
+
 REPO = Path(__file__).resolve().parents[3]
 FLEETD = REPO / 'fleet-controller' / 'fleetd'
 REL = 'fleet-controller/fleetd/tests/fixtures/worker-zone/plain-writes.tsv'
 BASELINE = REPO / REL
 CONTROL_LIST = REPO / 'scripts' / 'no-eval-source-control.txt'
 WRITER = 'worker_file.py'
-# Its one write function takes the path as an argument, so every write line
+# Their write functions take the path as an argument, so every write line
 # counts.
-BASH_WRITERS = ('ticket-auto-pipeline/lib/manifest-write.sh',)
+BASH_WRITERS = tuple(f'ticket-auto-pipeline/lib/{name}.sh' for name in (
+    'capture-transcript', 'events', 'heartbeat', 'log-route',
+    'manifest-write', 'plan-review', 'pr-evidence', 'router-step',
+    'run-summary', 'worker-zone')) + (
+        'fleet-controller/lib/fleet-intervene.sh',)
 
 # ── Python ──────────────────────────────────────────────────────────────────
 
@@ -279,8 +292,9 @@ def sites(repo=REPO):
                                 / 'no-eval-source-control.txt'):
         path = repo / name
         if path.is_file():
-            found[name] = bash_writes(path.read_text(),
-                                      every=name in BASH_WRITERS)
+            found[name] = bash_writes(
+                worker_zone_loader.without_block(path.read_text()),
+                every=name in BASH_WRITERS)
     return {name: hits for name, hits in found.items() if hits}
 
 
@@ -318,7 +332,8 @@ def check(counts, text, base_text=None):
             out.append(
                 f'{name}: {now} plain writes, the baseline holds {held}. '
                 f'Write into a worker\'s folder through '
-                f'fleetd/worker_file.py; for a write into control\'s own '
+                f'{"lib/worker-zone.sh" if name.endswith(".sh") else "fleetd/worker_file.py"}'
+                f'; for a write into control\'s own '
                 f'directory raise the row under an "# allow-growth: '
                 f'<reason>" line')
         elif now < held:
@@ -368,7 +383,7 @@ class Repository(unittest.TestCase):
         found = sites()
         self.assertGreater(
             len(found['fleet-controller/fleetd/supervisor.py']), 10)
-        self.assertIn('ticket-auto-pipeline/lib/events.sh', found)
+        self.assertIn('ticket-auto-pipeline/lib/log-dir.sh', found)
         self.assertNotIn(f'fleet-controller/fleetd/{WRITER}', found)
 
 
@@ -470,6 +485,23 @@ class BashScan(unittest.TestCase):
         source = ('path="$REPOS_ROOT/.ticket-auto/x"\n'
                   'tmp="$path.tmp"\necho x >"$tmp"\nmv "$tmp" "$path"\n')
         self.assertEqual([n for n, _t in bash_writes(source)], [3, 4])
+
+    def test_every_write_line_of_a_writer_is_counted(self):
+        source = ('f() { local f="$1"; echo x >>"$f"; }\n'
+                  'printf x >"$out"\ntouch "$_out"\ntouch "$stop_file"\n')
+        self.assertEqual(bash_writes(source), [])
+        self.assertEqual([n for n, _t in bash_writes(source, every=True)],
+                         [1, 2, 3, 4])
+        for name in ('ticket-auto-pipeline/lib/pr-evidence.sh',
+                     'ticket-auto-pipeline/lib/plan-review.sh',
+                     'ticket-auto-pipeline/lib/router-step.sh',
+                     'fleet-controller/lib/fleet-intervene.sh'):
+            self.assertIn(name, BASH_WRITERS)
+            self.assertIn(name, control_scripts())
+
+    def test_the_finding_names_the_way_to_write(self):
+        self.assertIn('lib/worker-zone.sh', check({'a.sh': 1}, '')[0])
+        self.assertIn('worker_file.py', check({'a.py': 1}, '')[0])
 
     def test_a_path_command_is_followed(self):
         source = ('p=$(get_ticket_manifest_path "$tid")\n'

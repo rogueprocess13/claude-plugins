@@ -68,6 +68,10 @@ Items (plan 3.3 numbers in brackets):
                      it reads the deployment file as fleetd does (`mode`)
     probe            [2 to 5, 7, 9 to 13] the probe, run by the spawner as
                      the worker, passed every one of its items
+    fleetd-socket    fleetd's HTTP API listens on a Unix socket in the
+                     control directory, owned by fleetd's user, with no
+                     group or other permission, and on no TCP port
+                     (`listen.socket_problem`; slice P8)
 
 This is structure, not a security boundary, until the split is on and the
 self-check passes on the built image.
@@ -129,7 +133,7 @@ _MAX_PATH = 4096
 # Item ids in the order they are checked and shown.
 ITEMS = ('deployment-file', 'worker-user', 'phase-dispatch', 'worker-env',
          'dashboard-auth', 'control-dir', 'script-root', 'helper-env',
-         'spawner', 'probe')
+         'spawner', 'probe', 'fleetd-socket')
 # The plan's numbers (section 3.3) where an item has one.
 PLAN_NUMBER = {'worker-user': '1', 'phase-dispatch': '6', 'worker-env': '7',
                'dashboard-auth': '8', 'probe': '2-5, 7, 9-13'}
@@ -358,6 +362,7 @@ Facts = namedtuple('Facts', [
     'helper_env',          # '' when helpers are narrowed, else a code
     'spawner',             # '' when the spawner is in use and answers, else a code
     'probe',               # '' when the probe passed, else a code
+    'listen',              # '' when fleetd is on its Unix socket, else a code
 ])
 
 
@@ -408,6 +413,7 @@ def evaluate(deployment, facts):
     add('helper-env', not facts.helper_env, facts.helper_env)
     add('spawner', not facts.spawner, facts.spawner)
     add('probe', not facts.probe, facts.probe)
+    add('fleetd-socket', not facts.listen, facts.listen)
     return out
 
 

@@ -42,7 +42,7 @@ _stub_lib_dir() {
   local from_id="$3" from_name="$4" to_id="$5" to_name="$6"
   local from_labels="$7" to_labels="$8"
   mkdir -p "$dir"
-  cp "$LIB_DIR/heartbeat.sh" "$LIB_DIR/epic-precondition.sh" "$LIB_DIR/manifest-write.sh" "$LIB_DIR/manifest-read.sh" "$dir/"
+  cp "$LIB_DIR/heartbeat.sh" "$LIB_DIR/epic-precondition.sh" "$LIB_DIR/manifest-write.sh" "$LIB_DIR/manifest-read.sh" "$LIB_DIR/worker-zone.sh" "$dir/"
   cat >"$dir/linear-api.sh" <<STUBEOF
 get_issue() {
   if [ -f "$marker" ]; then

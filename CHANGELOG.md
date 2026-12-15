@@ -17,7 +17,7 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
-## fleet-controller 0.122.0, ticket-auto-pipeline 0.215.0, ticket-planner 0.94.0 (2026-12-15) — two-user-split P7: nothing from the worker's home
+## fleet-controller 0.129.0, ticket-auto-pipeline 0.218.0, ticket-planner 0.94.0 (2026-12-15) — two-user-split P7: nothing from the worker's home
 
 Structure, not a security boundary, until the split is on and the self-check passes on the built image. **With no deployment file (`/etc/fleet-controller/deployment.json`) nothing changes**: no new file is looked at, no setting is added, and every earlier test passes unchanged.
 
@@ -28,6 +28,58 @@ Structure, not a security boundary, until the split is on and the self-check pas
 - **How bash knows.** These scripts never parse the deployment file: its presence at the fixed path turns the owner rule on (a bad file counts, and so does one that says one user, which is the stricter reading). The path and the user id are shell variables assigned in the file, never read from the environment; tests set them after sourcing.
 - **Tests:** `fleetd/tests/test_worker_home.py` (29), `test_plugin_root_parity.py` (+9: bash and Python agree on every shared case in four modes), `lib/tests/test-plugin-root.sh` section 6 (+36), `lib/tests/test-secret-file.sh` (10).
 - **Also:** the `# allow-growth:` line of `git-ok-baseline.tsv` that P5 added is removed, as that file asks once the count is on main.
+
+## fleet-controller 0.127.0 (2026-12-15) — two-user-split P8: fleetd on a Unix socket
+
+Structure, not a security boundary, until the split is on and the self-check passes on the built image. **With `FLEETD_LISTEN` unset nothing changes:** the same TCP listener on `FLEETD_BIND`:`FLEETD_PORT`, the same `GET /health` payload.
+
+- **`FLEETD_LISTEN=unix:<absolute path>`** (new `features.json` entry; also `--listen`): fleetd's HTTP API listens on a Unix socket and opens no TCP port. The socket is bound in a new 0700 folder, set to mode 0600 and listening before it gets its name, so no other user can connect at any moment; the umask is not changed. Any other value than `tcp` or a usable `unix:` path stops the start; fleetd never uses TCP in place of a socket.
+- **Peer check.** The kernel's record of every connection's peer (`SO_PEERCRED`) must name fleetd's own user id; any other user, root included, gets 403 before the request is parsed. The token check on the POST routes is unchanged. `GET /health` has `listen` (`kind`, `path`, `peer_refused`) on a socket only.
+- **A socket file already at the path** is replaced only when it is a socket of fleetd's user and a connection attempt is refused. A live listener, another kind of file or an unanswered attempt stops the start and removes nothing.
+- **Path length.** A path over 107 bytes, the most a Unix socket address holds, is refused with `LISTEN_PATH_TOO_LONG`.
+- **One helper for callers:** `fleet-controller/lib/fleetd-http.sh` (`fleetd_http METHOD PATH [BODY]`, or `bash fleetd-http.sh GET /health`). It reads the same settings, uses `curl --unix-socket` for the socket form, hands the token and the body to curl on descriptors, never on the command line, and never falls back to TCP. No script in this repository called the API before; the docs now name the helper.
+- **Self-check item `fleetd-socket`:** in a two-user deployment nothing is dispatched unless fleetd listens on a socket inside the control directory that is still its own, owned by its user, with no group or other permission.
+- **`fleet-env-check.sh`** has a `FLEETD_LISTEN` row when the setting is set (a value fleetd would refuse is a `fail` row).
+- **After review.** Two starts on one stale socket can no longer both bind: the check and the naming step hold a lock on the folder (`LISTEN_START_BUSY` after 10 seconds), and the socket gets its name by a hard link, so a file that appeared since the check is never replaced (`LISTEN_PATH_CHANGED`). The helper refuses TCP when the deployment file is present (exit 103), sources in zsh, passes `-g` to curl, says when the socket's folder cannot be entered, and uses exit codes 100 to 106 for its own errors so they cannot be taken for curl's.
+- **Tests:** `fleetd/tests/test_listen.py` (the hermetic half of the port-takeover test), `lib/tests/test-fleetd-http.sh`.
+
+## 0.216.1 / fleet-controller 0.125.2 / ticket-planner 0.93.1 (2026-12-15) — JSON checks on jq 1.6
+
+- **Fix: an empty value passed the JSON checks on jq 1.6** (Debian 12). `jq -e <filter>` on empty input exits 0 on jq 1.6 and 4 on jq 1.7. A check such as `echo "$X" | jq -e 'type == "array"'` therefore let an empty `X` through. Worst case: nothing that creates a manifest writes `flags`, so the first `flow.sh` transition of a ticket or an epic exited 2 ("invalid JSON text passed to --argjson") and so did each later try. Other cases: an empty manifest file read as a valid one, `merge-poll.sh` took a Review ticket with no `flags` as reviewed, and the merge gate took empty `gh pr checks` output as a list of checks.
+- The checks now read with `-s`: `jq -es '.[] | <filter>'`, which fails on empty input on both versions. On jq 1.7 nothing changes.
+- Tests: `jq16-shim.sh` makes the installed jq behave like 1.6 for this case, so the new tests fail on any jq version when a check loses its `-s`.
+
+## fleet-controller 0.125.1 (2026-12-15) — a helper never imports Python from a worker's folder
+
+- **Security, two-user split only** (found by the split image's level 4 check): the narrowed helper environment dropped every `PYTHON*` name, `PYTHONSAFEPATH` too. `fleet-notify.sh` runs `python3 -c "import json"` in the project folder, so a `json.py` planted there by a worker ran as control. The narrowed environment now always sets `PYTHONSAFEPATH=1`, and so do the notifier's two cleared environments.
+- Five fleetd scripts (`control_facts_flag`, `control_state`, `observer`, `otel`, `script_root`) add their own folder to the import path themselves, because that setting leaves it out.
+- With `FLEET_HELPER_ENV_MODE=inherit` (the default) no helper's environment changes.
+
+## 0.216.0, fleet-controller 0.125.0 (2026-12-15) — two-user-split P3b: control's bash writes into a worker's folder safely
+
+Structure, not a security boundary, until the split is on and the self-check passes on the built image. **With no deployment file nothing changes**: same bytes, same exit codes, no process added.
+
+- **`lib/worker-zone.sh`** (the same file in ticket-auto-pipeline and fleet-controller): `wz_append`, `wz_append_own`, `wz_put`, `wz_new`, `wz_stop`, `wz_ensure`, `wz_mkdir`, `wz_rm`, `wz_copy`, `wz_open`/`wz_close`. With no deployment file each is the plain command it replaced. In a two-user deployment control's process runs **`fleetd/zone_io.py`** for it, one process per call, which uses the rules of `fleetd/worker_file.py`: no link followed at any component, regular files only, owner, group, mode and link count checked. The worker's own process stays on the plain commands. When the tool or the deployment file cannot be used, nothing is written.
+- **Converted**: the writes, appends and locks of the control-run scripts in a worker's folder (pipeline log, heartbeat, outbox and its lock, manifests and their lock, `runs.jsonl`, corrections, plan review, spawn env file, stop files, planner feedback and others), and the reads of the ticket and epic manifests in `manifest-read.sh` and `manifest-write.sh`. A manifest that is refused stops a read-change-write; it is never taken for an empty one.
+- **Not done in control's process** with two users, because the file is the worker's and would be replaced: the readiness block and the complexity block in `notes.md`, and the browser snapshot scrub. A corrections block is appended instead of put in by a rewrite.
+- **`FLEET_ZONE_TOOL`**: the tool's path, set by fleetd for its helpers in a two-user deployment only, never given to a worker.
+- **Loading**: every script that calls these functions carries one loader block, rendered and checked by `fleetd/tests/worker_zone_loader.py`. It also works where `BASH_SOURCE` is empty (an agent's zsh), and while a sync has not copied the file yet: then the plain commands stand in, or refuse when there is a deployment file.
+- **Refused reads stop**: with two users, `flow.sh` ends with exit 13 when the manifest is refused, so a cancelled ticket is never moved on from an "empty" stage. The entry gate, the branch and merge policy, dispatch, epic readiness, the cleanup sweep and the readiness check stop or take the strictest value too (`manifest_refused`).
+- **Ratchets**: the bash rows of `plain-writes.tsv` hold the plain forms and what is left for slice P3c; the manifest rows of `bash-worker-reads-baseline.tsv` are gone. A new plain write or read fails. The other reads of worker files in bash are still by path (slice P3c).
+- **Fixes in `worker_file.py`**: the control directory is also recognised by device and inode, not by name alone, when a shared log is accepted; a refused append no longer prints "the write goes on" first.
+
+## fleet-controller 0.124.0 (2026-12-15) — two-user-split P2b: bash signals and liveness through the spawner
+
+Structure, not a security boundary, until the split is on and the self-check passes on the built image. **With no deployment file nothing changes**: the scripts test for the file and go on by pid as before.
+
+- **`bin/spawner-run`** (`fleetd/spawner_run.py`), the spawner protocol for bash: `mode`, `workers`, `alive`, `signal` and `job`. `mode` runs the deployment file's trust check and is how bash learns that there are two users. A worker is gone only on exit 3; every other failure means "not known". `job` passes the program's exit code and output through and reports on a descriptor of its own whether it ran, did not run, or may have run.
+- **`fleet_kill_pipeline`, `fleet_stop_initiative`, `_registry_pid_alive` and `_active_pipeline_count`** ask the spawner when there are two users. Until now `kill -0` failed for a live worker of another user and the kill was reported as done. A kill that cannot be checked is `kill-unverified`, with no outcome line and no fence.
+- **One worker the spawner answers with an error for** no longer keeps back the exits of the others. It counts as running, and a person is told once.
+- **A refused start goes the whole way to its step again after 6 hours**, as documented; every repeat had started the 6 hours anew.
+- **A missing worker program** is `WORKER_PROGRAM_NOT_FOUND` with its name, not `BAD_FIELD (argv)`. With two users it is looked for on the deployment file's `control_path`.
+- **`INTERNAL` on the first `start`** counts as "may have started" and is settled with the same id, so a ticket never gets a second worker.
+- **Tests:** `test_spawner_run.py` (the command, and the scripts with two users, with one, and with no file), new cases in `test_spawner_backend.py` and `test_spawner_supervisor.py`. The protocol page and its shared cases are unchanged.
+
 ## fleet-controller 0.120.0 (2026-12-15) — two-user-split P2: the spawner protocol and its client
 
 Structure, not a security boundary, until the split is on and the self-check passes on the built image. **With no deployment file and `FLEET_SPAWN_BACKEND` unset nothing changes.**

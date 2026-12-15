@@ -538,8 +538,8 @@ if [ "${_MODE:-full}" = "validate" ]; then
     [ -f "$SETTINGS_FILE" ] || continue
     START_OK=false
     STOP_OK=false
-    jq -e '.hooks.SubagentStart // [] | [.[].hooks[]? | select(.command | test("token-tracker-start"))] | length > 0' "$SETTINGS_FILE" >/dev/null 2>&1 && START_OK=true
-    jq -e '.hooks.SubagentStop // [] | [.[].hooks[]? | select(.command | test("token-tracker\\.sh"))] | length > 0' "$SETTINGS_FILE" >/dev/null 2>&1 && STOP_OK=true
+    jq -es '.[] | .hooks.SubagentStart // [] | [.[].hooks[]? | select(.command | test("token-tracker-start"))] | length > 0' "$SETTINGS_FILE" >/dev/null 2>&1 && START_OK=true
+    jq -es '.[] | .hooks.SubagentStop // [] | [.[].hooks[]? | select(.command | test("token-tracker\\.sh"))] | length > 0' "$SETTINGS_FILE" >/dev/null 2>&1 && STOP_OK=true
     if $START_OK && $STOP_OK; then
       HOOKS_FOUND=true
       HOOKS_LEVEL="$SETTINGS_FILE"
@@ -571,9 +571,9 @@ if [ "${_MODE:-full}" = "validate" ]; then
     SPAWN_OK=false
     HB_OK=false
     LOGS_OK=false
-    jq -e '.permissions.allow // [] | map(select(. | test("spawn-helper\\.sh"))) | length > 0' "$SETTINGS_FILE" >/dev/null 2>&1 && SPAWN_OK=true
-    jq -e '.permissions.allow // [] | map(select(. | test("heartbeat\\.sh"))) | length > 0' "$SETTINGS_FILE" >/dev/null 2>&1 && HB_OK=true
-    jq -e '.permissions.allow // [] | map(select(. | test("Write.*logs/\\*\\*"))) | length > 0' "$SETTINGS_FILE" >/dev/null 2>&1 && LOGS_OK=true
+    jq -es '.[] | .permissions.allow // [] | map(select(. | test("spawn-helper\\.sh"))) | length > 0' "$SETTINGS_FILE" >/dev/null 2>&1 && SPAWN_OK=true
+    jq -es '.[] | .permissions.allow // [] | map(select(. | test("heartbeat\\.sh"))) | length > 0' "$SETTINGS_FILE" >/dev/null 2>&1 && HB_OK=true
+    jq -es '.[] | .permissions.allow // [] | map(select(. | test("Write.*logs/\\*\\*"))) | length > 0' "$SETTINGS_FILE" >/dev/null 2>&1 && LOGS_OK=true
     if $SPAWN_OK && $HB_OK && $LOGS_OK; then
       PERMS_FOUND=true
       PERMS_LEVEL="$SETTINGS_FILE"
@@ -971,8 +971,8 @@ fi
 for SETTINGS_FILE in "$PROJECT_DIR/.claude/settings.json" "$HOME/.claude/settings.json"; do
   [ "$HOOKS_LEVEL" = "plugin" ] && break
   [ -f "$SETTINGS_FILE" ] || continue
-  jq -e '.hooks.SubagentStart // [] | [.[].hooks[]? | select(.command | test("token-tracker-start"))] | length > 0' "$SETTINGS_FILE" >/dev/null 2>&1 && START_OK=true
-  jq -e '.hooks.SubagentStop // [] | [.[].hooks[]? | select(.command | test("token-tracker\\.sh"))] | length > 0' "$SETTINGS_FILE" >/dev/null 2>&1 && STOP_OK=true
+  jq -es '.[] | .hooks.SubagentStart // [] | [.[].hooks[]? | select(.command | test("token-tracker-start"))] | length > 0' "$SETTINGS_FILE" >/dev/null 2>&1 && START_OK=true
+  jq -es '.[] | .hooks.SubagentStop // [] | [.[].hooks[]? | select(.command | test("token-tracker\\.sh"))] | length > 0' "$SETTINGS_FILE" >/dev/null 2>&1 && STOP_OK=true
   if $START_OK && $STOP_OK; then
     HOOKS_LEVEL="$SETTINGS_FILE"
     break
@@ -1006,9 +1006,9 @@ LOGS_OK=false
 PERMS_LEVEL=""
 for SETTINGS_FILE in "$PROJECT_DIR/.claude/settings.json" "$HOME/.claude/settings.json"; do
   [ -f "$SETTINGS_FILE" ] || continue
-  jq -e '.permissions.allow // [] | map(select(. | test("spawn-helper\\.sh"))) | length > 0' "$SETTINGS_FILE" >/dev/null 2>&1 && SPAWN_OK=true
-  jq -e '.permissions.allow // [] | map(select(. | test("heartbeat\\.sh"))) | length > 0' "$SETTINGS_FILE" >/dev/null 2>&1 && HB_OK=true
-  jq -e '.permissions.allow // [] | map(select(. | test("Write.*logs/\\*\\*"))) | length > 0' "$SETTINGS_FILE" >/dev/null 2>&1 && LOGS_OK=true
+  jq -es '.[] | .permissions.allow // [] | map(select(. | test("spawn-helper\\.sh"))) | length > 0' "$SETTINGS_FILE" >/dev/null 2>&1 && SPAWN_OK=true
+  jq -es '.[] | .permissions.allow // [] | map(select(. | test("heartbeat\\.sh"))) | length > 0' "$SETTINGS_FILE" >/dev/null 2>&1 && HB_OK=true
+  jq -es '.[] | .permissions.allow // [] | map(select(. | test("Write.*logs/\\*\\*"))) | length > 0' "$SETTINGS_FILE" >/dev/null 2>&1 && LOGS_OK=true
   if $SPAWN_OK && $HB_OK && $LOGS_OK; then
     PERMS_LEVEL="$SETTINGS_FILE"
     break

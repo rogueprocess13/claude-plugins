@@ -230,7 +230,7 @@ validate_phase_inspector() {
   local _phase="${3:-unknown}"
 
   # Deterministic side must be a JSON object; otherwise emit a WARN skeleton.
-  if ! jq -e 'type == "object"' <<<"$_inspect_json" >/dev/null 2>&1; then
+  if ! jq -es '.[] | type == "object"' <<<"$_inspect_json" >/dev/null 2>&1; then
     jq -cn --arg phase "$_phase" \
       '{phase: $phase, verdict: "WARN", signals: 0, detail: "Deterministic verdict unavailable",
         verifiers_consulted: [], patterns: [], bash_validated: true}'
@@ -238,7 +238,7 @@ validate_phase_inspector() {
   fi
 
   # If agent output is unparseable (or not an object), use the deterministic result
-  if [ -z "$_agent_json" ] || ! jq -e 'type == "object"' <<<"$_agent_json" >/dev/null 2>&1; then
+  if [ -z "$_agent_json" ] || ! jq -es '.[] | type == "object"' <<<"$_agent_json" >/dev/null 2>&1; then
     jq -c --arg phase "$_phase" \
       '. + {phase: $phase, verifiers_consulted: [], bash_validated: true, agent_overridden: "unparseable"}' \
       <<<"$_inspect_json"

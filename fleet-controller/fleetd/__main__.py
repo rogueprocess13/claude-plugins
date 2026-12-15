@@ -13,6 +13,10 @@ Environment variables (all optional):
     FLEET_INSTANCE_ID  — instance namespace (default: "default")
     FLEETD_PORT        — health endpoint port (default: 21001)
     FLEETD_BIND        — health endpoint bind address (default: 127.0.0.1)
+    FLEETD_LISTEN      — unset or "tcp": TCP on FLEETD_BIND:FLEETD_PORT.
+                         "unix:<absolute path>": a Unix socket and no TCP
+                         port; only fleetd's own user may connect
+                         (see listen.py). Any other value: no start.
     FLEETD_PIDFILE     — single-instance lock file (default: <ticket_tmp_dir>/fleetd.pid,
                          i.e. /tmp/ticket-auto-<euid>/fleetd.pid)
     FLEETD_WORKSPACE   — fallback workspace when FLEET_STATE_DIR is unset
@@ -58,6 +62,7 @@ from fleetd import helper as _helper  # noqa: E402
 from fleetd import script_root as _script_root  # noqa: E402
 from fleetd import control_facts_flag as _control_facts_flag  # noqa: E402
 from fleetd import assurance as _assurance  # noqa: E402
+from fleetd import listen as _listen  # noqa: E402
 
 _ENV_CHECK_SCRIPT = _fleetd_dir.parent / 'lib' / 'fleet-env-check.sh'
 
@@ -315,6 +320,22 @@ def _line_buffer_stdio():
         pass  # e.g. stdout already closed/redirected in a way reconfigure rejects
 
 
+def listen_gate(value=None, environ=None):
+    """Refuse to start on a `FLEETD_LISTEN` (or `--listen`) value that
+    cannot be used (two-user-split P8). Unset: returns at once. fleetd
+    never opens a TCP port in place of a socket that was asked for."""
+    if value is None:
+        value = (os.environ if environ is None else environ).get(
+            _listen.SETTING)
+    got = _listen.parse(value)
+    if got.kind != _listen.BAD:
+        return got
+    print(f"fleetd: {_listen.SETTING} cannot be used: {got.code}: "
+          f"{_listen.message(got.code)}. fleetd does not start.",
+          file=sys.stderr)
+    sys.exit(1)
+
+
 def main(deployment_file=None):
     """`deployment_file`: the deployment file to read (two-user-split P1);
     None means the fixed path `assurance.DEPLOYMENT_FILE`. Never read from
@@ -325,6 +346,7 @@ def main(deployment_file=None):
     state_dir = None
     pidfile = None
     bind = None
+    listen = None
 
     i = 0
     while i < len(args):
@@ -343,7 +365,12 @@ def main(deployment_file=None):
         elif arg == '--bind':
             i += 1
             bind = args[i] if i < len(args) else bind
+        elif arg == '--listen':
+            i += 1
+            listen = args[i] if i < len(args) else listen
         i += 1
+
+    listen_gate(listen)
 
     # Before the first helper: a two-user deployment narrows every helper's
     # environment, whatever FLEET_HELPER_ENV_MODE says (two-user-split P5).
@@ -360,6 +387,7 @@ def main(deployment_file=None):
         pidfile=pidfile,
         port=port,
         bind=bind,
+        listen=listen,
         deployment_file=deployment_file or _assurance.DEPLOYMENT_FILE,
     )
     supervisor.run_observe()

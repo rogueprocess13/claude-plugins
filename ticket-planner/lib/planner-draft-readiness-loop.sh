@@ -1071,7 +1071,7 @@ _pdl_converge() {
     fi
     local verdict=ready
     if [ "$(dor_semantic_blocking_codes "$new" | jq 'length')" -gt 0 ] ||
-      jq -e '(.missing // []) | length > 0' "${dir}/dor-result.json" >/dev/null 2>&1; then
+      jq -es '.[] | (.missing // []) | length > 0' "${dir}/dor-result.json" >/dev/null 2>&1; then
       verdict=blocked
     fi
     [ "$verdict" = "$v_status" ] ||

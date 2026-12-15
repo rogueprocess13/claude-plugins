@@ -130,7 +130,7 @@ planner_feedback_read_all() {
   while IFS= read -r f; do
     if [ -s "$f" ]; then
       # Skip files that aren't valid JSON
-      if ! jq -e . "$f" >/dev/null 2>&1; then
+      if ! jq -es '.[]' "$f" >/dev/null 2>&1; then
         echo "WARNING: skipping unparseable feedback file: $f" >&2
         continue
       fi
@@ -172,7 +172,7 @@ planner_feedback_status() {
   unreadable=""
   valid_files=""
   while IFS= read -r f; do
-    if jq -e . "$f" >/dev/null 2>&1; then
+    if jq -es '.[]' "$f" >/dev/null 2>&1; then
       valid_files="${valid_files}${f}\n"
     else
       unreadable="${unreadable}${f}\n"

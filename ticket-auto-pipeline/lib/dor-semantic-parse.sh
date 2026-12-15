@@ -692,7 +692,7 @@ _dsp_contract() {
     esac
   fi
   if [ -n "$req" ] && [ -f "$req" ] &&
-    jq -e 'type == "object" and has("blockers")' "$req" >/dev/null 2>&1; then
+    jq -es '.[] | type == "object" and has("blockers")' "$req" >/dev/null 2>&1; then
     printf '%s' "$_DSP_CONTRACT_SCAN_BLOCKERS"
   else
     printf '%s' "$_DSP_CONTRACT_SCAN"

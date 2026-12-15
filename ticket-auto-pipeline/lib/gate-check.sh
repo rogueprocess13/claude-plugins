@@ -1435,9 +1435,14 @@ _gate_entry() {
 # would set the stage back to Ready. Auto mode only; semi-auto's Check 5 is
 # unchanged.
 _gate_policy_write_stage_ok() {
-  local stage=""
+  local stage="" rc=0
   if declare -f get_ticket_manifest_field >/dev/null 2>&1; then
-    stage=$(get_ticket_manifest_field "$TICKET_ID" stage 2>/dev/null) || stage=""
+    stage=$(get_ticket_manifest_field "$TICKET_ID" stage 2>/dev/null) || rc=$?
+    if manifest_refused "$rc"; then
+      echo "the ticket's manifest was refused, so its stage is not known; no approval was written"
+      return 1
+    fi
+    [ "$rc" -eq 0 ] || stage=""
   fi
   case "$stage" in
   "" | null | Backlog | Todo | Approve | Ready) return 0 ;;

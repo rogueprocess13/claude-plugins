@@ -41,7 +41,7 @@ Runs detection in a continuous loop via `fleet_monitor_loop`, rendering the dash
 
 One-shot health check — renders the dashboard to terminal and writes a report to `logs/reports/fleet-dashboard.md`. Gate-stopped, exhausted and dead-lettered tickets appear in a separate **Needs Attention** section (from `fleet_detect_all`'s `attention` array) with their reason and next step; always relay that section to the operator when it is present.
 
-With fleetd running, `GET http://127.0.0.1:21001/health` gives the live worker set and `GET /workers/<tid>` one ticket's phase, anomalies and tokens (README § HTTP API).
+With fleetd running, `bash ~/.claude/skills/lib/fleetd-http.sh GET /health` gives the live workers, `GET /workers/<tid>` one ticket (README § HTTP API).
 
 ```
 /fleet-controller status

@@ -1903,6 +1903,12 @@ ensure_ticket_readiness() {
     return 1
   fi
 
+  # Refused in a two-user deployment: a verdict may be there and cannot be
+  # seen. Nothing is computed in its place.
+  if manifest_refused "$rc"; then
+    return 1
+  fi
+
   # rc==2/3 (malformed manifest / usage error) resolves the same as no cache
   # at all: compute live below rather than propagating an opaque failure —
   # the live computation either succeeds (and caches, if a manifest path

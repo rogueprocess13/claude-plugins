@@ -64,6 +64,7 @@ from fleetd import helper as _helper  # noqa: E402
 # The deployment file and the self-check (two-user-split P1). Pure stdlib.
 # With no deployment file the supervisor never calls into it.
 from fleetd import assurance as _assurance  # noqa: E402
+from fleetd import listen as _listen  # noqa: E402
 
 # The OTel exporter module. otel.py is pure stdlib at import time — its
 # opentelemetry dependency is imported lazily inside the exporter *process*,
@@ -432,6 +433,9 @@ FLEET_STATE_DIR = os.environ.get('FLEET_STATE_DIR', '')
 FLEET_INSTANCE_ID = os.environ.get('FLEET_INSTANCE_ID', 'default')
 FLEETD_PORT = _env_int('FLEETD_PORT', 21001)
 FLEETD_BIND = os.environ.get('FLEETD_BIND', '127.0.0.1')
+# Unset or `tcp`: TCP on FLEETD_BIND:FLEETD_PORT, as always. `unix:<path>`:
+# a Unix socket and no TCP port (two-user-split P8, fleetd/listen.py).
+FLEETD_LISTEN = os.environ.get('FLEETD_LISTEN', 'tcp')
 
 # Linear identifier shape — epic ids (INIT-42) and ticket ids (CRE-101).
 # Request-derived ids must match before reaching any file path or shell.
@@ -1543,6 +1547,15 @@ class HealthHandler(http.server.BaseHTTPRequestHandler):
         # payload is unchanged.
         if state.get('self_check') is not None:
             payload['self_check'] = state.get('self_check')
+        # Only on a Unix socket (FLEETD_LISTEN, two-user-split P8): on TCP
+        # the payload is unchanged.
+        refused = getattr(getattr(self, 'server', None), 'refused', None)
+        if refused is not None:
+            payload['listen'] = {
+                'kind': 'unix',
+                'path': getattr(self.server, 'listen_path', ''),
+                'peer_refused': refused,
+            }
         # Only with FLEET_CONTROL_FACTS on: the payload is unchanged off.
         if state.get('control_facts') is not None:
             payload['control_facts'] = state.get('control_facts')
@@ -1626,11 +1639,27 @@ class HealthServer:
     thread than the one running serve_forever().
     """
 
-    def __init__(self, bind_address='127.0.0.1', port=21001):
+    def __init__(self, bind_address='127.0.0.1', port=21001, listen=None):
+        """`listen`: a `listen.Listen`. None or kind `tcp`: TCP on
+        `bind_address`:`port`, as always. Kind `unix`: a Unix socket with
+        the peer check and no TCP port. Kind `bad`: `start` raises."""
         self._bind = bind_address
         self._port = port
+        self._listen = listen
         self._httpd = None
         self._thread = None
+
+    def describe(self):
+        if self._listen is not None and self._listen.kind != _listen.TCP:
+            return self._listen.describe()
+        return f'{self._bind}:{self._port}'
+
+    def socket_id(self):
+        """The bound Unix socket's identity, None on TCP or when down."""
+        return getattr(self._httpd, 'socket_id', None)
+
+    def peer_refused(self):
+        return getattr(self._httpd, 'refused', 0)
 
     def start(self, supervisor):
         """Start serving in a daemon thread.
@@ -1643,10 +1672,17 @@ class HealthServer:
         HealthHandler.supervisor = supervisor
         HealthHandler.control_token = ensure_control_token(
             supervisor._state_dir)
-        self._httpd = http.server.HTTPServer(
-            (self._bind, self._port),
-            HealthHandler,
-        )
+        if self._listen is not None and self._listen.kind == _listen.BAD:
+            # Never TCP in place of a socket that was asked for.
+            raise _listen.ListenError(self._listen.code)
+        if self._listen is not None and self._listen.kind == _listen.UNIX:
+            self._httpd = _listen.UnixHTTPServer(self._listen.path,
+                                                 HealthHandler)
+        else:
+            self._httpd = http.server.HTTPServer(
+                (self._bind, self._port),
+                HealthHandler,
+            )
         self._thread = threading.Thread(
             target=self._httpd.serve_forever,
             name='fleetd-health',
@@ -4846,7 +4882,7 @@ class Supervisor:
     def __init__(self, state_dir=None, pidfile=None, port=None, bind=None,
                  fleet_lib_dir=None, cycle_interval=30,
                  spawn_enabled=None, max_concurrent=None, claude_bin=None,
-                 claude_cmd=None, deployment_file=None):
+                 claude_cmd=None, deployment_file=None, listen=None):
         self._state_dir = Path(state_dir) if state_dir else _resolve_state_dir()
         self._pidfile = pidfile or DEFAULT_PIDFILE
         self._pidfile_is_default = not self._pidfile
@@ -4858,6 +4894,11 @@ class Supervisor:
                 sys.exit(1)
         self._port = port or FLEETD_PORT
         self._bind = bind or FLEETD_BIND
+        # `listen`: a FLEETD_LISTEN value (`--listen`); None reads the
+        # setting. Unset is TCP on the two values above.
+        self._listen = _listen.parse(
+            FLEETD_LISTEN if listen is None else listen)
+        self._health_server = None
         self._cycle_interval = cycle_interval
         self._spawn_enabled = (
             spawn_enabled if spawn_enabled is not None else FLEETD_SPAWN_ENABLED
@@ -7351,6 +7392,7 @@ class Supervisor:
         # Tickets whose worker the spawner does not start, and the spawn
         # each of them is to repeat. With the local backend both stay empty.
         self._spawn_retry = {}
+        self._unread_told = set()  # handle ids a person was told about
         remote = _spawn_backend.get().remote_workers
         self._spawn_holds = _spawn_hold.SpawnHolds(
             _control_state.path('spawn-hold', str(self._state_dir))
@@ -7406,7 +7448,9 @@ class Supervisor:
             data = self._deployment.data
             _spawn_backend.set_backend(_spawner_backend.SpawnerBackend(
                 data.get('spawner_socket'), data.get('capture_dir'),
-                local=backend, server_uid=SPAWNER_UID))
+                local=backend, server_uid=SPAWNER_UID,
+                program_path=os.pathsep.join(
+                    data.get('control_path') or ())))
             return
         if wanted == 'spawner' and default:
             _spawn_backend.set_backend(_spawner_backend.SpawnerBackend(
@@ -7506,6 +7550,19 @@ class Supervisor:
         except Exception:  # noqa: BLE001 - an unchecked mode fails
             return 'HELPER_ENV_UNCHECKED'
 
+    def _self_check_listen(self):
+        """'' when fleetd listens on a Unix socket in the control
+        directory that is still its own, else a fixed code."""
+        try:
+            server = self._health_server
+            return _listen.socket_problem(
+                self._listen,
+                server.socket_id() if server is not None else None,
+                (str(_control_state.control_root(self._state_dir))
+                 if _control_state.split() else ''))
+        except Exception:  # noqa: BLE001 - an unchecked listener fails
+            return 'FLEETD_SOCKET_UNCHECKED'
+
     def _self_check_facts(self):
         try:
             mode = _worker_env.fleetd_mode()
@@ -7523,6 +7580,7 @@ class Supervisor:
             spawner=spawner,
             probe=probe,
             helper_env=self._self_check_helper_env(),
+            listen=self._self_check_listen(),
         )
 
     def _self_check_blocks(self):
@@ -7606,6 +7664,10 @@ class Supervisor:
                              table=item['table'], **kwargs)
         except (OSError, SpawnError, _phase_mod.PhaseSpawnError,
                 _phase_mod.DispatchTableError) as exc:
+            # `spawn_phase` stored the spawn anew. Its age counts from the
+            # first try, or SPAWN_RETRY_SECS would never be reached.
+            if tid in self._spawn_retry:
+                self._spawn_retry[tid]['at'] = item['at']
             return self._phase_spawn_failed_locked(
                 tid, step_id, exc,
                 sequence_index=kwargs.get('sequence_index') or 0,
@@ -7640,6 +7702,34 @@ class Supervisor:
                 holds.save()
         except Exception as exc:  # noqa: BLE001 - never into the cycle
             print(f"fleetd[{os.getpid()}]: spawn hold pass failed: "
+                  f"{type(exc).__name__}", file=sys.stderr)
+
+    def _unread_exit_pass(self):
+        """Once per cycle: a worker whose requests the spawner answers with
+        an error counts as running, so its ticket stands still. Told to a
+        person once per worker; `problem()` does not see it, because the
+        spawner answers. Local backend: nothing. Never raises."""
+        try:
+            unread = getattr(_spawn_backend.get(), 'unread', dict)()
+            due = [(key, *row) for key, row in unread.items()
+                   if key not in self._unread_told]
+            for key, handle, ticket, code in due[
+                    :_spawn_hold.NOTICES_PER_CYCLE]:
+                with self._state_lock:
+                    tid = ticket or next(
+                        (w['tid'] for w in self._children.list_workers()
+                         if w['pid'] == handle.pid), 'fleetd-spawner')
+                if self._notify_control(tid, (
+                        f':warning: {tid}: the spawner answers {code} when '
+                        f'fleetd asks about its worker (pid {handle.pid}). '
+                        f'The worker counts as running and a ticket that '
+                        f'waits for its exit stands still. fleetd asks again '
+                        f'every cycle. Check the spawner '
+                        f'(fleet-controller docs/spawner-protocol.md).'
+                )) is not False:
+                    self._unread_told.add(key)
+        except Exception as exc:  # noqa: BLE001 - never into the cycle
+            print(f"fleetd[{os.getpid()}]: unread exit pass failed: "
                   f"{type(exc).__name__}", file=sys.stderr)
 
     def self_check_cycle(self, force=False):
@@ -13312,9 +13402,16 @@ class Supervisor:
         # the start baseline of every active ticket (D3a). Off: nothing.
         self.control_facts_start()
 
-        health = HealthServer(self._bind, self._port)
-        health.start(self)
-        print(f"fleetd[{os.getpid()}]: health endpoint on {self._bind}:{self._port}")
+        health = HealthServer(self._bind, self._port, listen=self._listen)
+        try:
+            health.start(self)
+        except _listen.ListenError as exc:
+            print(f"fleetd[{os.getpid()}]: {_listen.SETTING} cannot be "
+                  f"used: {exc}. fleetd does not start and opens no TCP "
+                  f"port in its place.", file=sys.stderr)
+            sys.exit(1)
+        self._health_server = health
+        print(f"fleetd[{os.getpid()}]: health endpoint on {health.describe()}")
         # Deployment file present: the first self-check, before any queue
         # pass (the control token exists once the health server started).
         # No file: returns at once.
@@ -13382,6 +13479,7 @@ class Supervisor:
                 self.self_check_cycle()
                 self._consume_queue(cmd_override=cmd_override)
                 self._spawn_hold_pass()
+                self._unread_exit_pass()
                 # 4-1. Post-dispatch work a dispatch parked (a record resumed
                 # after a restart): run it with the lock released.
                 self._drain_offlock()

@@ -35,7 +35,7 @@ def passing_facts(**over):
                  worker_env_mode=('allowlist', True),
                  dashboard_auth_off=False, control_token=True,
                  control_dir=True, script_root='', spawner='', probe='',
-                 helper_env='')
+                 helper_env='', listen='')
     facts.update(over)
     return a.Facts(**facts)
 
@@ -347,6 +347,10 @@ class ItemsTest(unittest.TestCase):
                          {'spawner': 'SPAWNER_UNREACHABLE'})
         self.assertEqual(self.failed(probe='PROBE_FAILED_2_11'),
                          {'probe': 'PROBE_FAILED_2_11'})
+
+    def test_fleetd_not_on_its_socket(self):
+        self.assertEqual(self.failed(listen='FLEETD_NOT_ON_SOCKET'),
+                         {'fleetd-socket': 'FLEETD_NOT_ON_SOCKET'})
 
     def test_helper_env_not_narrowed(self):
         self.assertEqual(self.failed(helper_env='HELPER_ENV_NOT_NARROW'),

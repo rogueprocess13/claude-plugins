@@ -48,6 +48,33 @@
 #
 # Sourceable library: no shell flags set here (see events.sh's note).
 
+# >>> worker-zone loader (worker_zone_loader.py --write)
+# Writes into a worker's folder go through worker-zone.sh, beside this file.
+# BASH_SOURCE is empty when an agent sources this from zsh: then the synced
+# folder, as in ticket-env.sh. While the file is not there yet (a sync copies
+# it late) the plain commands stand in; with a deployment file they refuse.
+if ! declare -f _wz_judge >/dev/null 2>&1; then
+  _wz_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
+  case "$_wz_dir" in */*) _wz_dir="${_wz_dir%/*}/" ;; *) _wz_dir=./ ;; esac
+  if [ -f "${_wz_dir}worker-zone.sh" ]; then
+    # shellcheck source=worker-zone.sh
+    source "${_wz_dir}worker-zone.sh"
+  else
+    _wz_absent() {
+      [ -e /etc/fleet-controller/deployment.json ] ||
+        [ -L /etc/fleet-controller/deployment.json ] || return 0
+      echo "worker-zone.sh is missing in a two-user deployment; refused: ${1:-}" >&2
+      return 1
+    }
+    wz_append() { _wz_absent "$1" && printf '%s\n' "$2" >>"$1"; }
+    wz_new() { _wz_absent "$1" && (set -o noclobber && printf '%s\n' "$2" >"$1"); }
+    wz_mkdir() { _wz_absent "$1" && mkdir -p "$1"; }
+    wz_on() { ! _wz_absent 2>/dev/null; }
+  fi
+  unset _wz_dir
+fi
+# <<< worker-zone loader
+
 TICKET_LOG_DIR_STRICT_MSG="log dir unresolvable: set FLEET_PIPELINE_LOG_DIR (absolute) or run /ticket-env-check"
 
 _tld_debug() {
@@ -118,19 +145,23 @@ ticket_log_dir_anchor_write() {
     return 0
   fi
   dir=$(dirname "$anchor")
-  if ! mkdir -p "$dir" 2>/dev/null; then
+  if ! wz_mkdir "$dir" 2>/dev/null; then
     echo "ticket_log_dir_anchor_write: cannot create ${dir}" >&2
     return 1
   fi
-  tmp="${anchor}.tmp.$$.${RANDOM}"
-  if ! (set -o noclobber && printf '%s\n' "$path" >"$tmp") 2>/dev/null; then
-    echo "ticket_log_dir_anchor_write: cannot write ${tmp}" >&2
-    return 1
-  fi
   # A present but unusable anchor (relative or empty line) is not replaced
-  # here: link and mv -n both refuse, and the read below reports it.
-  ln "$tmp" "$anchor" 2>/dev/null || mv -n "$tmp" "$anchor" 2>/dev/null || true
-  rm -f "$tmp" 2>/dev/null || true
+  # here: the create refuses, and the read below reports it.
+  if wz_on; then
+    wz_new "$anchor" "$path" || true
+  else
+    tmp="${anchor}.tmp.$$.${RANDOM}"
+    if ! (set -o noclobber && printf '%s\n' "$path" >"$tmp") 2>/dev/null; then
+      echo "ticket_log_dir_anchor_write: cannot write ${tmp}" >&2
+      return 1
+    fi
+    ln "$tmp" "$anchor" 2>/dev/null || mv -n "$tmp" "$anchor" 2>/dev/null || true
+    rm -f "$tmp" 2>/dev/null || true
+  fi
   if value=$(_tld_anchor_read "$anchor"); then
     printf '%s\n' "$value"
     return 0
@@ -208,17 +239,17 @@ ticket_log_dir_note_stray() {
   if [ -f "$marker" ] && grep -Fxq -- "$stray" "$marker" 2>/dev/null; then
     return 0
   fi
-  mkdir -p "$dir" 2>/dev/null || return 0
+  wz_mkdir "$dir" 2>/dev/null || return 0
   log="${dir}/${tid}-pipeline.log"
   ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   if [ ! -s "$log" ]; then
-    printf '%s|META|schema|info|1\n' "$ts" >>"$log" 2>/dev/null || return 0
+    wz_append "$log" "$ts|META|schema|info|1" 2>/dev/null || return 0
   fi
   local msg="path=${stray}"
   msg=${msg//|/ }
   msg=${msg//$'\n'/ }
-  printf '%s|META|state-root-stray|warn|%s\n' "$ts" "$msg" >>"$log" 2>/dev/null || return 0
-  printf '%s\n' "$stray" >>"$marker" 2>/dev/null || true
+  wz_append "$log" "$ts|META|state-root-stray|warn|$msg" 2>/dev/null || return 0
+  wz_append "$marker" "$stray" 2>/dev/null || true
   return 0
 }
 

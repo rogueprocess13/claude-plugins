@@ -827,7 +827,7 @@ _fleet_gate_held_question() {
     # environment gets the setting, and the root's lib folder under the name
     # the pipeline's scripts find their siblings by.
     dir=$(fleet_script_root_lib hold-question.sh) || return 0
-    out=$(env -i PATH="$PATH" HOME="${HOME:-}" REPOS_ROOT="${REPOS_ROOT:-}" \
+    out=$(env -i PYTHONSAFEPATH=1 PATH="$PATH" HOME="${HOME:-}" REPOS_ROOT="${REPOS_ROOT:-}" \
       FLEET_SCRIPT_ROOT="$FLEET_SCRIPT_ROOT" CLAUDE_SKILLS_LIB="$dir" \
       timeout 5 bash "$dir/hold-question.sh" text "$tid" auto "$log_file" </dev/null 2>/dev/null) || return 0
   else
@@ -837,7 +837,7 @@ _fleet_gate_held_question() {
       break
     done
     [ -n "$script" ] || return 0
-    out=$(env -i PATH="$PATH" HOME="${HOME:-}" REPOS_ROOT="${REPOS_ROOT:-}" \
+    out=$(env -i PYTHONSAFEPATH=1 PATH="$PATH" HOME="${HOME:-}" REPOS_ROOT="${REPOS_ROOT:-}" \
       timeout 5 bash "$script" text "$tid" auto "$log_file" </dev/null 2>/dev/null) || return 0
   fi
   [[ "$out" =~ ^[A-Za-z0-9\ \(\)\;:,.-]+$ ]] && [ "${#out}" -le 400 ] || return 0

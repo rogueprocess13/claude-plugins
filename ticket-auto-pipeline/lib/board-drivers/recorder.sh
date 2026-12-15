@@ -103,7 +103,7 @@ _recorder_log_dir() {
 # the card to (linear.sh's own from_data rule), or nothing.
 _recorder_column() {
   local data="$3"
-  printf '%s' "$data" | jq -e 'type == "object"' >/dev/null 2>&1 || data='{}'
+  printf '%s' "$data" | jq -es '.[] | type == "object"' >/dev/null 2>&1 || data='{}'
   jq -r --arg e "$2" --argjson d "$data" '
     (.board_drivers.linear.events[$e].column? // null) as $c
     | if $c == null then empty

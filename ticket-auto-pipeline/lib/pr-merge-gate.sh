@@ -185,7 +185,7 @@ if [ "$_pmg_checks_rc" -ne 0 ] && grep -qi "no checks reported" <<<"$_pmg_checks
 fi
 
 if [ "$_pmg_checks_none" = false ]; then
-  if [ "$_pmg_checks_rc" -ne 0 ] || ! jq -e 'type == "array"' >/dev/null 2>&1 <<<"$_pmg_checks_json"; then
+  if [ "$_pmg_checks_rc" -ne 0 ] || ! jq -es '.[] | type == "array"' >/dev/null 2>&1 <<<"$_pmg_checks_json"; then
     _pmg_finish blocked "checks command failed" done "blocked: checks command failed" 3 \
       "⛔ PR #${_pmg_pr} — could not read CI check status, merge blocked.
 
