@@ -444,8 +444,8 @@ def mark_changed($events; $log; $pre_change; $plan_amendments):
        else
          ([$log[] | select(.status == "start" and (.phase | IN(WORK_PHASES[])) and .t >= $h.released_t) | .t] | min) as $ps
          | ([$rows[] | select(.gate == $h.gate and .held_t > $h.held_t) | .held_t] | min) as $nh
-         | ([$ps, $nh] | map(select(. != null)) | min) as $end
-         | def inwin: . >= $h.held_t and ($end == null or . <= $end);
+         | ([$ps, $nh] | map(select(. != null)) | min) as $until
+         | def inwin: . >= $h.held_t and ($until == null or . <= $until);
            ([ (if $h.status == "rejected" or any($events[]; .event == "human-rejected" and (.t | inwin)) then "rejected" else empty end),
               (if any($log[]; .phase == "GATE" and .step == "reconcile" and .status == "info" and (.msg | startswith("amended")) and (.t | inwin)) then "plan-amended" else empty end),
               (if any($log[]; .phase == "GATE" and .step == "reconcile" and .status == "done" and (.msg | test("^clean . answers recorded")) and (.t | inwin)) then "answers-recorded" else empty end),

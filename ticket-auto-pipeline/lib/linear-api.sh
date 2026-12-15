@@ -709,9 +709,9 @@ get_epics_by_label() {
   esac
 
   local query
-  query=$(jq -n --arg label "$label" --arg extra "$epic_extra" '{
+  query=$(jq -n --arg name "$label" --arg extra "$epic_extra" '{
     query: ("query($label: String!) { issues(filter: {labels: {name: {eq: $label}}}) { nodes { id identifier title " + $extra + " labels { nodes { name } } children { nodes { id identifier title state { name } labels { nodes { name } } priority } } } } }"),
-    variables: {label: $label}
+    variables: {label: $name}
   }')
   local resp
   resp=$(linear_graphql "$query") || return $?

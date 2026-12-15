@@ -31,6 +31,12 @@ Structure, not a security boundary, until the split is on and the self-check pas
 - **A worker with no user entry refuses the script root.** `helper.worker_home` raises when the deployment file's `worker_uid` has no home folder in the user database, and the trust check then gives a reason (`SCRIPT_ROOT_NOT_TRUSTED`), where it left the worker's home out of the check.
 - **Tests:** `fleetd/tests/test_worker_home.py` (30), `test_plugin_root_parity.py` (bash and Python agree on every shared case, and on 15 cases a worker can bring about, in ten modes), `lib/tests/test-plugin-root.sh` sections 6 and 7 (+157), `lib/tests/test-secret-file.sh` (15).
 
+## 0.216.2 / fleet-controller 0.127.1 (2026-12-15) — zsh and jq 1.6
+
+- **Fix: five jq programs did not compile on jq 1.6** (Debian 12): jq 1.6 refuses a variable named like one of its keywords (`$def`, `$label`, `$end`). The human-hold parser lost every block of version 2, `get_epics_by_label` failed, and the run record of a person's approval, the human-cost report and the recording stitch failed too. The variables are renamed; `test-jq16-empty-input.sh` fails on a new one.
+- **Fix: `worker-zone.sh` in zsh** (two-user deployment only). zsh has no `BASH_SOURCE` and no `BASH_REMATCH`, so an agent's zsh was taken for control's process, the tool was looked for in the current folder, and every write was refused. The library now reads the sourced file's name and the match group where zsh puts them.
+- CI installs zsh, so the tests that source a library from zsh run there.
+
 ## fleet-controller 0.127.0 (2026-12-15) — two-user-split P8: fleetd on a Unix socket
 
 Structure, not a security boundary, until the split is on and the self-check passes on the built image. **With `FLEETD_LISTEN` unset nothing changes:** the same TCP listener on `FLEETD_BIND`:`FLEETD_PORT`, the same `GET /health` payload.

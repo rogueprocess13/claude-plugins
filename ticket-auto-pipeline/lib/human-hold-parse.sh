@@ -383,12 +383,12 @@ _hh_questions_v2_json() {
       --arg has_opts "${q_attrs[${n}_OPTIONS]+set}" \
       --arg opts "$(_hh_redact_options "${q_attrs[${n}_OPTIONS]:-}")" \
       --arg has_def "${q_attrs[${n}_DEFAULT]+set}" \
-      --arg def "$(_hh_redact "${q_attrs[${n}_DEFAULT]:-}")" \
+      --arg dflt "$(_hh_redact "${q_attrs[${n}_DEFAULT]:-}")" \
       --arg has_bind "${q_attrs[${n}_BINDING]+set}" \
       --arg bind "${q_attrs[${n}_BINDING]:-}" \
       '{id: (if $qid == "" then ($n|tonumber) else $qid end), n: ($n|tonumber), text: $text}
        + (if $has_opts == "set" then {options: ($opts | split("|") | map(gsub("^\\s+|\\s+$"; "")))} else {} end)
-       + (if $has_def == "set" then {default: $def} else {} end)
+       + (if $has_def == "set" then {default: $dflt} else {} end)
        + (if $has_bind == "set" then {binding: $bind} else {} end)') || return 1
     out=$(jq -nc --argjson a "$out" --argjson q "$q" '$a + [$q]') || return 1
   done

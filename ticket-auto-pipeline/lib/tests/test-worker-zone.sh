@@ -369,6 +369,26 @@ test_a_library_loads_with_bash_source_empty() {
   done
 }
 
+# A zsh has no BASH_SOURCE and no BASH_REMATCH: the worker's own shell must
+# still be told apart from control's, and control's must find the tool.
+test_zsh_knows_who_asks() {
+  local load='source "$1/worker-zone.sh"; wz_on && { _wz_tool; echo "zone $_WZ_TOOL"; } || echo "plain $_WZ_LIB"'
+  if ! command -v zsh >/dev/null 2>&1; then
+    echo "  note: zsh not installed; not run"
+    return 0
+  fi
+  fresh
+  zsh_judge() { (cd "$TOP/zone" && env -u FLEET_ZONE_TOOL timeout 60 zsh -f -c "$load" _ "$1" 2>&1); }
+  deployment "$ID"
+  ok "the worker's own zsh" "plain $ZLIB" "$(zsh_judge "$ZLIB")"
+  ok "its append is the plain command" "0 x" "$(rc zsh -f -c 'source "$1/worker-zone.sh"; wz_append "$2" x' _ "$ZLIB" "$TOP/zone/f") $(cat "$TOP/zone/f")"
+  deployment 4242
+  mkdir -p "$TOP/plugin/fleetd"
+  : >"$TOP/plugin/fleetd/zone_io.py"
+  ok "another user's zsh finds the tool" "zone $ZLIB/../fleetd/zone_io.py" "$(zsh_judge "$ZLIB")"
+  rm -rf "$TOP/plugin/fleetd"
+}
+
 test_a_library_by_a_name_with_no_folder() {
   ok "beside the file, not from PATH" real "$(cd "$LIB" && bash -c 'shopt -u sourcepath; source verifier-result.sh; declare -f _wz_judge >/dev/null && echo real')"
 }
