@@ -88,22 +88,25 @@ fi
 # Writes into a worker's folder go through worker-zone.sh, beside this file.
 # BASH_SOURCE is empty when an agent sources this from zsh: then the synced
 # folder, as in ticket-env.sh. While the file is not there yet (a sync copies
-# it late) the plain commands stand in; with a deployment file they refuse.
-if ! declare -f _wz_judge >/dev/null 2>&1; then
+# it late), or is an older one, the plain commands stand in; with a deployment
+# file they refuse. _wz_take: the newest function of worker-zone.sh.
+if ! declare -f _wz_take >/dev/null 2>&1; then
   _wz_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
   case "$_wz_dir" in */*) _wz_dir="${_wz_dir%/*}/" ;; *) _wz_dir=./ ;; esac
   if [ -f "${_wz_dir}worker-zone.sh" ]; then
     # shellcheck source=worker-zone.sh
     source "${_wz_dir}worker-zone.sh"
-  else
+  fi
+  if ! declare -f _wz_take >/dev/null 2>&1; then
     _wz_absent() {
       [ -e /etc/fleet-controller/deployment.json ] ||
         [ -L /etc/fleet-controller/deployment.json ] || return 0
-      echo "worker-zone.sh is missing in a two-user deployment; refused: ${1:-}" >&2
+      echo "worker-zone.sh is missing or too old in a two-user deployment; refused: ${1:-}" >&2
       return 1
     }
     wz_ensure() { _wz_absent "$1" && touch "$1"; }
     wz_mkdir() { _wz_absent "$1" && mkdir -p "$1"; }
+    wz_view() { _WZ_PATH="$1" && _wz_absent "$1" || { _WZ_PATH=/dev/null/refused && return 1; }; }
   fi
   unset _wz_dir
 fi
@@ -156,8 +159,8 @@ _TP_CONTEXT_FIELDS="REPOS_ROOT ISSUE_PREFIX BE_SERVICES WIKI_ROOT BE_TEST_CMD BE
 # META|version line, or nothing (no log, no such line, null, not JSON).
 _tp_last_version_field() {
   local _line=""
-  [ -f "${1:-}" ] || return 0
-  _line=$(grep '^[^|]*|META|version|info|' "$1" 2>/dev/null | tail -1) || _line=""
+  wz_view "${1:-}" && [ -f "${1:-}" ] || return 0
+  _line=$(grep '^[^|]*|META|version|info|' "$_WZ_PATH" 2>/dev/null | tail -1) || _line=""
   [ -n "$_line" ] || return 0
   printf '%s\n' "${_line#*|META|version|info|}" | jq -r '.ticket_auto // empty' 2>/dev/null || true
   return 0
@@ -330,8 +333,8 @@ ticket_preamble_preflight() {
 # That is why this reads by key and never by position.
 _tp_branch_field() {
   local log_file="$1" key="$2" line
-  [ -f "$log_file" ] || return 0
-  line="$(grep '^[^|]*|META|branch-context|info|' "$log_file" 2>/dev/null | tail -1 || true)"
+  wz_view "$log_file" && [ -f "$log_file" ] || return 0
+  line="$(grep '^[^|]*|META|branch-context|info|' "$_WZ_PATH" 2>/dev/null | tail -1 || true)"
   [ -n "$line" ] || return 0
   echo "${line#*|META|branch-context|info|}" | tr ';' '\n' |
     sed -n "s/^${key}=//p" | head -1
@@ -613,12 +616,15 @@ ticket_preamble_run() {
   # 0.1 — heartbeat first, so a preflight failure below leaves a trace.
   hb_init 2>/dev/null || true
   cl_init 2>/dev/null || true
-  if ! grep -q '|heartbeat|pipeline-start|' "$HB_LOG_FILE" 2>/dev/null; then
+  local HB_VIEW LOG_VIEW
+  wz_view "$HB_LOG_FILE" || true # refused: so are the two lines below
+  HB_VIEW="$_WZ_PATH"
+  if ! grep -q '|heartbeat|pipeline-start|' "$HB_VIEW" 2>/dev/null; then
     hb_heartbeat "pipeline-start" \
       "pipeline starting — autonomy=${AUTONOMY}, from-planned=${FROM_PLANNED}, ticket=${TICKET_ID}" \
       2>/dev/null || true
   fi
-  if ! grep -q '|decision|autonomy-resolution|' "$HB_LOG_FILE" 2>/dev/null; then
+  if ! grep -q '|decision|autonomy-resolution|' "$HB_VIEW" 2>/dev/null; then
     hb_decision "autonomy-resolution" "fired" "autonomy set to ${AUTONOMY}" \
       "{\"mode\":\"${AUTONOMY}\"}" 2>/dev/null || true
   fi
@@ -636,7 +642,14 @@ ticket_preamble_run() {
   # with it only because `>>` creates the file; a log whose first line is a
   # gate-stop reads to detect-resume.sh as a v0 log needing grace.
   wz_ensure "$LOG_FILE"
-  if ! grep -q '^[^|]*|META|schema|info|' "$LOG_FILE" 2>/dev/null; then
+  # A log control is refused (two-user deployment): nothing it records (mode,
+  # branches) is known, so the run stops here.
+  if ! wz_view "$LOG_FILE"; then
+    echo "ticket_preamble_run: the pipeline log was refused: $LOG_FILE" >&2
+    return $TP_USAGE
+  fi
+  LOG_VIEW="$_WZ_PATH"
+  if ! grep -q '^[^|]*|META|schema|info|' "$LOG_VIEW" 2>/dev/null; then
     _plog "$LOG_FILE" "META" "schema" "info" "1"
   fi
 
@@ -648,7 +661,7 @@ ticket_preamble_run() {
 
   # Recording: the line is the record, written once and never removed; every
   # later reader asks record_enabled (RECORD_DISABLE=true turns it off).
-  if [ "$_rec_on" = "true" ] && ! grep -q '^[^|]*|META|record|info|on$' "$LOG_FILE" 2>/dev/null; then
+  if [ "$_rec_on" = "true" ] && ! grep -q '^[^|]*|META|record|info|on$' "$LOG_VIEW" 2>/dev/null; then
     _plog "$LOG_FILE" "META" "record" "info" "on"
   fi
   local RECORD_STATE="false"
@@ -686,7 +699,7 @@ ticket_preamble_run() {
     ;;
   esac
   if [ "$_tp_prv" != "false" ] &&
-    ! grep -q '^[^|]*|META|plan-review|info|' "$LOG_FILE" 2>/dev/null; then
+    ! grep -q '^[^|]*|META|plan-review|info|' "$LOG_VIEW" 2>/dev/null; then
     if [ "$NEW_RUN" = "true" ] || [ "${TICKET_PLAN_REVIEW_DISPATCH:-}" = "fleetd" ]; then
       _plog "$LOG_FILE" "META" "plan-review" "info" "$_tp_prv_mark"
     else
@@ -715,7 +728,7 @@ ticket_preamble_run() {
     _tp_vc_msg="$_tp_vc_prev -> $_tp_vc_now"
     # Once per change: a re-entry into an open run writes no new META|version
     # line, so the same pair would otherwise be logged at every phase.
-    if ! grep -qF "|META|version-change|warn|$_tp_vc_msg" "$LOG_FILE" 2>/dev/null; then
+    if ! grep -qF "|META|version-change|warn|$_tp_vc_msg" "$LOG_VIEW" 2>/dev/null; then
       _plog "$LOG_FILE" "META" "version-change" "warn" "$_tp_vc_msg"
     fi
   fi
@@ -726,7 +739,7 @@ ticket_preamble_run() {
   if [ -f "$_TP_LIB_DIR/plugin-root.sh" ]; then
     while IFS= read -r _tp_rq_line; do
       _tp_rq_line="${_tp_rq_line//|/ }"
-      if [ -n "$_tp_rq_line" ] && ! grep -qF "|META|plugin-requires|warn|$_tp_rq_line" "$LOG_FILE" 2>/dev/null; then
+      if [ -n "$_tp_rq_line" ] && ! grep -qF "|META|plugin-requires|warn|$_tp_rq_line" "$LOG_VIEW" 2>/dev/null; then
         _plog "$LOG_FILE" "META" "plugin-requires" "warn" "$_tp_rq_line"
       fi
     done < <(bash "$_TP_LIB_DIR/plugin-root.sh" warnings 2>/dev/null || true)
@@ -857,12 +870,12 @@ ticket_preamble_run() {
       fi
     fi
   fi
-  if ! grep -q '^[^|]*|META|from-planned|' "$LOG_FILE" 2>/dev/null; then
+  if ! grep -q '^[^|]*|META|from-planned|' "$LOG_VIEW" 2>/dev/null; then
     _plog "$LOG_FILE" "META" "from-planned" "info" "$FROM_PLANNED"
   fi
 
   if [ "$ANNOUNCE_START" = "true" ] &&
-    ! grep -q '|gate|phase-transition|ok|START → APPRAISE' "$HB_LOG_FILE" 2>/dev/null; then
+    ! grep -q '|gate|phase-transition|ok|START → APPRAISE' "$HB_VIEW" 2>/dev/null; then
     hb_gate "phase-transition" "ok" "START → APPRAISE" 2>/dev/null || true
   fi
 
@@ -888,7 +901,8 @@ EOF
   # Appended after the fleetd fields, never interleaved: fleetd's parser
   # ignores fields it does not know, and fleetd never passes NEW_RUN anyway.
   if [ "$NEW_RUN" = "true" ]; then
-    printf '  DASHBOARD_CMD_LOG: python3 ~/.claude/skills/ticket-auto/dashboard.py %s\n' "$LOG_FILE"
+    printf '  DASHBOARD_CMD_LOG: python3 ~/.claude/skills/ticket-auto/dashboard.py %s\n' \
+      "$LOG_FILE"
     printf '  DASHBOARD_CMD_FLEET: python3 ~/.claude/skills/ticket-auto/dashboard.py --fleet %s\n' "$LOGS_DIR"
   fi
 }

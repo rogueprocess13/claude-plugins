@@ -24,6 +24,11 @@
 #                   (detect-resume.sh then stays at STEP_5; fleetd falls back
 #                   to STEP_5 as for a timeout). One warn line per call:
 #                   META|pr-feedback-check|warn|PR_UNVERIFIED: ...
+#   NEXT=REFUSED    a two-user deployment, and the log is not one control
+#                   reads (a link, a FIFO): whether a person commented is not
+#                   known, so this is no route. fleetd stops the ticket with
+#                   the item open; detect-resume.sh answers as for a log it
+#                   cannot read
 #
 # The PR number is the last `PR-REVIEW|checkout-pr|done|<n>` message. The
 # repository is the `META|pr-created` record's, when that record names the
@@ -41,6 +46,32 @@
 #
 # -u and -e intentionally omitted (sourceable lib; repo convention).
 
+# >>> worker-zone loader (worker_zone_loader.py --write)
+# Writes into a worker's folder go through worker-zone.sh, beside this file.
+# BASH_SOURCE is empty when an agent sources this from zsh: then the synced
+# folder, as in ticket-env.sh. While the file is not there yet (a sync copies
+# it late), or is an older one, the plain commands stand in; with a deployment
+# file they refuse. _wz_take: the newest function of worker-zone.sh.
+if ! declare -f _wz_take >/dev/null 2>&1; then
+  _wz_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
+  case "$_wz_dir" in */*) _wz_dir="${_wz_dir%/*}/" ;; *) _wz_dir=./ ;; esac
+  if [ -f "${_wz_dir}worker-zone.sh" ]; then
+    # shellcheck source=worker-zone.sh
+    source "${_wz_dir}worker-zone.sh"
+  fi
+  if ! declare -f _wz_take >/dev/null 2>&1; then
+    _wz_absent() {
+      [ -e /etc/fleet-controller/deployment.json ] ||
+        [ -L /etc/fleet-controller/deployment.json ] || return 0
+      echo "worker-zone.sh is missing or too old in a two-user deployment; refused: ${1:-}" >&2
+      return 1
+    }
+    wz_view() { _WZ_PATH="$1" && _wz_absent "$1" || { _WZ_PATH=/dev/null/refused && return 1; }; }
+  fi
+  unset _wz_dir
+fi
+# <<< worker-zone loader
+
 _PFC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 _pfc_warn() {
@@ -55,7 +86,8 @@ _pfc_warn() {
 # One info line per distinct message per log: the check runs at every resume.
 _pfc_info_once() {
   local log="$1" msg="$2"
-  if grep -qF "|META|pr-feedback-check|info|$msg" "$log" 2>/dev/null; then
+  wz_view "$log" || return 0
+  if grep -qF "|META|pr-feedback-check|info|$msg" "$_WZ_PATH" 2>/dev/null; then
     return 0
   fi
   if declare -f _plog >/dev/null 2>&1; then
@@ -92,7 +124,11 @@ _pfc_control_listed() {
 
 pr_feedback_check() {
   local log="$1" pr="" state="" bot="" comments="" counts="" trusted="" ignored="" has_new="" ref="" repo_args=()
-  pr=$(grep '^[^|]*|PR-REVIEW|checkout-pr|done|' "$log" 2>/dev/null | tail -1 | awk -F'|' '{print $5}' || true)
+  if ! wz_view "$log"; then
+    echo "NEXT=REFUSED"
+    return 0
+  fi
+  pr=$(grep '^[^|]*|PR-REVIEW|checkout-pr|done|' "$_WZ_PATH" 2>/dev/null | tail -1 | awk -F'|' '{print $5}' || true)
   if ! command -v gh >/dev/null 2>&1 || ! GH_PROMPT_DISABLED=1 GH_PAGER=cat gh auth status >/dev/null 2>&1; then
     _pfc_warn "$log" "gh unavailable — falling back to STEP_5"
     echo "NEXT=STEP_5"

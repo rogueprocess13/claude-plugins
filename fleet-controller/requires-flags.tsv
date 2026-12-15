@@ -36,3 +36,11 @@
 # pr-review-transition.sh and uat-policy-guard.sh; directive-fetch.sh prints
 # DIRECTIVE_BLOCK_SHA256 for the directive-malformed note.
 FLEET_CONTROL_FACTS	ticket-auto-pipeline	0.212.0
+#
+# two-user-deployment: no setting, but the root-owned deployment file that
+# says fleetd and its workers are two Linux users. Read by
+# fleetd/two_user_pipeline.py there only; a missing file or line refuses the
+# start (TWO_USER_PIPELINE_TOO_OLD).
+# 0.220.0: every control-run script reads a worker's files through
+# lib/worker-zone.sh (two-user-split P3c).
+two-user-deployment	ticket-auto-pipeline	0.220.0

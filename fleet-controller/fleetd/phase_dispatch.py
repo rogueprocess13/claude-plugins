@@ -32,6 +32,7 @@ Stdlib only. Third-party dependencies stay quarantined in `otel.py` (D11).
 """
 
 import json
+import math
 import os
 import re
 import stat
@@ -416,8 +417,8 @@ def verifier_overrides(phase, log_lines):
             if len(fields) == 5 and fields[1] == 'META' \
                     and fields[2] == 'claim-delta':
                 try:
-                    payload = json.loads(fields[4])
-                except ValueError:
+                    payload = worker_file.parse_json(fields[4])
+                except (ValueError, RecursionError):
                     break
                 direction = (payload.get('direction') or '') \
                     if isinstance(payload, dict) else ''
@@ -450,10 +451,16 @@ def _last_phase_result(log_lines):
         if len(fields) == 5 and fields[1] == 'META' \
                 and fields[2] == 'phase-result':
             try:
-                payload = json.loads(fields[4])
-            except ValueError:
+                payload = worker_file.parse_json(fields[4])
+            except (ValueError, RecursionError):
                 return None
-            return payload if isinstance(payload, dict) else None
+            if not isinstance(payload, dict):
+                return None
+            # A field that is no text is no claim.
+            return {**payload, **{
+                key: '' for key in ('claimed_verdict', 'verdict',
+                                    'parse_status')
+                if key in payload and not isinstance(payload[key], str)}}
     return None
 
 
@@ -899,8 +906,8 @@ def worker_return_text(stdout_path):
     if not stripped:
         return ''
     try:
-        payload = json.loads(stripped)
-    except (ValueError, TypeError):
+        payload = worker_file.parse_json(stripped)
+    except (ValueError, TypeError, RecursionError):
         frame = _last_ndjson_result_frame(raw)
         if frame is not None and isinstance(frame.get('result'), str):
             return frame['result']
@@ -929,8 +936,8 @@ def _last_ndjson_result_frame(raw):
         if not line:
             continue
         try:
-            obj = json.loads(line)
-        except (ValueError, TypeError):
+            obj = worker_file.parse_json(line)
+        except (ValueError, TypeError, RecursionError):
             continue
         if isinstance(obj, dict) and obj.get('type') == 'result':
             last = obj
@@ -959,8 +966,8 @@ def worker_cost_usd(stdout_path):
     if not stripped:
         return None
     try:
-        payload = json.loads(stripped)
-    except (ValueError, TypeError):
+        payload = worker_file.parse_json(stripped)
+    except (ValueError, TypeError, RecursionError):
         payload = _last_ndjson_result_frame(raw)
         if payload is None:
             return None
@@ -969,7 +976,12 @@ def worker_cost_usd(stdout_path):
     cost = payload.get('total_cost_usd')
     if isinstance(cost, bool) or not isinstance(cost, (int, float)):
         return None
-    return float(cost)
+    try:
+        cost = float(cost)
+    except OverflowError:
+        return None
+    # `Infinity` and `NaN` are no JSON: the record would not parse again.
+    return cost if math.isfinite(cost) else None
 
 
 def capture_phase_return(tid, phase, text, attempt=None, lib_dir=None,

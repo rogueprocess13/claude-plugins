@@ -181,9 +181,9 @@ design_ref_root() {
 
 # _dref_body <ticket-dir> <body-file> — the body text, or rc 1.
 _dref_body() {
-  local f="${2:-$1/context.md}"
-  [ -r "$f" ] || return 1
-  cat "$f"
+  local ctx="${2:-$1/context.md}"
+  [ -r "$ctx" ] || return 1
+  cat "$ctx"
 }
 
 _dref_args() { # sets DREF_DIR DREF_BODY DREF_FROM DREF_REST from "$@"

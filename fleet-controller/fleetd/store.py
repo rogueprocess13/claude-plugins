@@ -31,11 +31,12 @@ import json
 import os
 import re
 import sqlite3
+import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from fleetd import spawn_backend
+from fleetd import spawn_backend, worker_file
 
 # Bumped when the schema changes shape. fleetd refuses to operate against a
 # version it does not recognise rather than misreading tables that moved.
@@ -88,6 +89,23 @@ _PIPELINE_RE = re.compile(r'^(?P<tid>[A-Za-z][A-Za-z0-9_-]*)-pipeline\.log$')
 _ACTIVITY_RE = re.compile(r'^(?P<tid>[A-Za-z][A-Za-z0-9_-]*)-activity\.log$')
 
 _ISO_FMT = '%Y-%m-%dT%H:%M:%SZ'
+
+
+def _sql_int(value):
+    """`value` as a number SQLite can hold, else None."""
+    try:
+        value = int(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return value if -2 ** 63 <= value < 2 ** 63 else None
+
+
+def _sql_text(value):
+    """`value` as text SQLite can hold: '' for what is no text, and a lone
+    surrogate (JSON may hold one, UTF-8 may not) becomes '?'."""
+    if not isinstance(value, str):
+        return ''
+    return value.encode('utf-8', 'replace').decode('utf-8')
 
 
 class SchemaVersionError(RuntimeError):
@@ -620,8 +638,23 @@ class FleetStore:
         than ingested half-written. A file whose size went backwards was
         truncated or rotated, so ingestion restarts from the top — the UNIQUE
         (tid, line_no) keys make that a no-op for rows already present.
+
+        Two users: None for a file the hardened reader refuses (a link, no
+        regular file, over the log limit), after one line on stderr. The
+        stored offset stays. A missing file is "nothing new".
         """
         path = Path(path)
+        if worker_file.zones_active():
+            lines_read, bytes_read = self._ingest_offset(path)
+            got = worker_file.read_from_path(path, bytes_read)
+            if not got.ok:
+                worker_file.report_read('store read', path, got)
+                return ((lines_read, [], bytes_read)
+                        if got.reason == worker_file.ABSENT else None)
+            start, chunk = got.data
+            if start != bytes_read:
+                lines_read = 0
+            return self._whole_lines(lines_read, start, chunk)
         try:
             size = path.stat().st_size
         except OSError:
@@ -640,7 +673,10 @@ class FleetStore:
                 chunk = fh.read()
         except OSError:
             return lines_read, [], bytes_read
+        return self._whole_lines(lines_read, bytes_read, chunk)
 
+    @staticmethod
+    def _whole_lines(lines_read, bytes_read, chunk):
         cut = chunk.rfind(b'\n')
         if cut < 0:
             return lines_read, [], bytes_read
@@ -661,7 +697,10 @@ class FleetStore:
         if not tid:
             return 0
 
-        start_line, lines, new_offset = self._read_new_lines(path)
+        new = self._read_new_lines(path)
+        if new is None:
+            return None
+        start_line, lines, new_offset = new
         if not lines:
             self._save_offset(path, tid, 'pipeline', start_line, new_offset)
             self.conn.commit()
@@ -699,11 +738,8 @@ class FleetStore:
         payload that will not parse is still recorded, with parse_status
         marking it, because the log line exists and dropping it would hide it.
         """
-        try:
-            data = json.loads(payload)
-            if not isinstance(data, dict):
-                raise ValueError('phase-result payload is not an object')
-        except (ValueError, TypeError):
+        data = worker_file.json_object(payload)
+        if data is None:
             self.conn.execute(
                 'INSERT OR IGNORE INTO phase_results '
                 '(tid, line_no, iso, parse_status, parse_error, raw_json) '
@@ -713,11 +749,13 @@ class FleetStore:
             return
 
         def _int(key):
-            val = data.get(key)
+            return _sql_int(data.get(key))
+
+        def _str(key):
             try:
-                return int(val)
-            except (TypeError, ValueError):
-                return None
+                return _sql_text(str(data.get(key, '')))
+            except RecursionError:
+                return ''
 
         self.conn.execute(
             'INSERT OR IGNORE INTO phase_results '
@@ -726,11 +764,10 @@ class FleetStore:
             ' parse_status, parse_error, raw_json) '
             'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
             (tid, line_no, iso, _int('schema_version'),
-             str(data.get('phase', '')), str(data.get('verifier', '')),
-             str(data.get('claimed_verdict', '')),
+             _str('phase'), _str('verifier'), _str('claimed_verdict'),
              _int('criteria_met'), _int('criteria_total'), _int('attempt'),
-             str(data.get('evidence', '')), str(data.get('unaddressed', '')),
-             str(data.get('parse_status', '')), str(data.get('parse_error', '')),
+             _str('evidence'), _str('unaddressed'),
+             _str('parse_status'), _str('parse_error'),
              payload))
 
     def ingest_activity_log(self, path, tid=None):
@@ -749,7 +786,10 @@ class FleetStore:
         if not tid:
             return 0
 
-        start_line, lines, new_offset = self._read_new_lines(path)
+        new = self._read_new_lines(path)
+        if new is None:
+            return None
+        start_line, lines, new_offset = new
         if not lines:
             self._save_offset(path, tid, 'activity', start_line, new_offset)
             self.conn.commit()
@@ -786,33 +826,46 @@ class FleetStore:
         `observer.py`'s `_parse_ndjson_filename` exists to solve, for free.
         """
         path = Path(path)
-        try:
-            lines = path.read_text().splitlines()
-        except OSError:
-            return 0
+        if worker_file.zones_active():
+            # A worker can make a file of this name in the log directory.
+            got = worker_file.log_lines_path(path, what='findings read')
+            if not got.ok:
+                return 0 if got.reason == worker_file.ABSENT else None
+            lines = got.data
+        else:
+            try:
+                lines = path.read_text(errors='replace').splitlines()
+            except OSError:
+                return 0
         upserted = 0
         for line in lines:
             line = line.strip()
             if not line:
                 continue
+            entry = worker_file.json_object(line)
+            if entry is None:
+                continue
+            key = [entry.get(k) for k in ('tid', 'phase', 'fingerprint')]
+            if not all(isinstance(k, str) and k for k in key):
+                continue
+            tid, phase, fingerprint = (_sql_text(k) for k in key)
+            count = _sql_int(entry.get('count', 1))
             try:
-                entry = json.loads(line)
-            except (ValueError, TypeError):
-                continue
-            tid = entry.get('tid')
-            phase = entry.get('phase')
-            fingerprint = entry.get('fingerprint')
-            if not (tid and phase and fingerprint):
-                continue
+                evidence = json.dumps(entry.get('evidence') or {})
+            except RecursionError:
+                evidence = '{}'
             self.conn.execute(
                 'INSERT OR REPLACE INTO findings '
                 '(tid, phase, gen, type, severity, fingerprint, count, '
                 'first_seen, last_seen, evidence_json) '
                 'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-                (tid, phase, entry.get('gen'), entry.get('type', ''),
-                 entry.get('severity', ''), fingerprint, entry.get('count', 1),
-                 entry.get('first_seen', ''), entry.get('last_seen', ''),
-                 json.dumps(entry.get('evidence') or {})))
+                (tid, phase, _sql_int(entry.get('gen')),
+                 _sql_text(entry.get('type', '')),
+                 _sql_text(entry.get('severity', '')), fingerprint,
+                 1 if count is None else count,
+                 _sql_text(entry.get('first_seen', '')),
+                 _sql_text(entry.get('last_seen', '')),
+                 evidence))
             upserted += 1
         self.conn.commit()
         return upserted
@@ -823,18 +876,33 @@ class FleetStore:
         counts = {'pipeline': 0, 'activity': 0, 'findings': 0, 'files': 0}
         if not workspace.is_dir():
             return counts
+        two_users = worker_file.zones_active()
         for entry in sorted(workspace.iterdir()):
-            if not entry.is_file():
+            # Two users: no check by name, which follows a link and can be
+            # out of date at the open. The reader judges the open file.
+            if not two_users and not entry.is_file():
                 continue
             if _PIPELINE_RE.match(entry.name):
-                counts['pipeline'] += self.ingest_pipeline_log(entry)
-                counts['files'] += 1
+                kind, ingest = 'pipeline', self.ingest_pipeline_log
             elif _ACTIVITY_RE.match(entry.name):
-                counts['activity'] += self.ingest_activity_log(entry)
-                counts['files'] += 1
+                kind, ingest = 'activity', self.ingest_activity_log
             elif entry.name.endswith('-findings.jsonl'):
-                counts['findings'] += self.ingest_findings(entry)
-                counts['files'] += 1
+                kind, ingest = 'findings', self.ingest_findings
+            else:
+                continue
+            try:
+                added = ingest(entry)
+                if added is not None:    # None: refused, nothing read
+                    counts[kind] += added
+                    counts['files'] += 1
+            except sqlite3.OperationalError:
+                raise    # the store itself: locked, full, not writable
+            except Exception as exc:  # noqa: BLE001 - this file only
+                if type(exc) is sqlite3.DatabaseError:
+                    raise    # the store itself: a damaged database
+                self.conn.rollback()
+                print(f'fleetd: store: {entry.name} not ingested: '
+                      f'{type(exc).__name__}', file=sys.stderr)
         return counts
 
     def ingest_sources(self):

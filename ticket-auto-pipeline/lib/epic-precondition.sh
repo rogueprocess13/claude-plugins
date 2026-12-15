@@ -21,7 +21,8 @@ if ! declare -f epic_manifest_exists >/dev/null 2>&1; then
 fi
 
 # is_epic_issue <issue_json>
-# Returns 0 when the issue is an epic, 1 otherwise.
+# Returns 0 when the issue is an epic, 1 otherwise. 2 (two-user deployment
+# only): an epic manifest is there and was refused, so it may be an epic.
 #
 # tracker-planner-and-fallback-cutover (3.6): manifest-only — an epic
 # manifest existing for this issue's identifier IS proof of epic-ness
@@ -59,7 +60,13 @@ check_precondition() {
     return 8
     ;;
   must_not_be_epic)
-    if is_epic_issue "$issue_json"; then
+    local epic_rc=0
+    is_epic_issue "$issue_json" || epic_rc=$?
+    if declare -f manifest_refused >/dev/null 2>&1 && manifest_refused "$epic_rc"; then
+      echo "precondition failed — '${subject}': the epic manifest for this issue is there and was refused" >&2
+      return 8
+    fi
+    if [ "$epic_rc" -eq 0 ]; then
       echo "precondition failed — '${subject}' is a child lifecycle transition and cannot be applied to an epic issue" >&2
       return 8
     fi

@@ -76,21 +76,24 @@
 # Writes into a worker's folder go through worker-zone.sh, beside this file.
 # BASH_SOURCE is empty when an agent sources this from zsh: then the synced
 # folder, as in ticket-env.sh. While the file is not there yet (a sync copies
-# it late) the plain commands stand in; with a deployment file they refuse.
-if ! declare -f _wz_judge >/dev/null 2>&1; then
+# it late), or is an older one, the plain commands stand in; with a deployment
+# file they refuse. _wz_take: the newest function of worker-zone.sh.
+if ! declare -f _wz_take >/dev/null 2>&1; then
   _wz_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
   case "$_wz_dir" in */*) _wz_dir="${_wz_dir%/*}/" ;; *) _wz_dir=./ ;; esac
   if [ -f "${_wz_dir}worker-zone.sh" ]; then
     # shellcheck source=worker-zone.sh
     source "${_wz_dir}worker-zone.sh"
-  else
+  fi
+  if ! declare -f _wz_take >/dev/null 2>&1; then
     _wz_absent() {
       [ -e /etc/fleet-controller/deployment.json ] ||
         [ -L /etc/fleet-controller/deployment.json ] || return 0
-      echo "worker-zone.sh is missing in a two-user deployment; refused: ${1:-}" >&2
+      echo "worker-zone.sh is missing or too old in a two-user deployment; refused: ${1:-}" >&2
       return 1
     }
     wz_append() { _wz_absent "$1" && printf '%s\n' "$2" >>"$1"; }
+    wz_view() { _WZ_PATH="$1" && _wz_absent "$1" || { _WZ_PATH=/dev/null/refused && return 1; }; }
   fi
   unset _wz_dir
 fi
@@ -127,7 +130,8 @@ _pb_sha_stdin() {
 # plan_binding_normalize <file> — the file with every list-item task checkbox
 # `[x]`/`[X]` written as `[ ]`. Byte for byte otherwise.
 plan_binding_normalize() {
-  LC_ALL=C sed -E 's/^([[:space:]]*([-*+]|[0-9]+[.)])[[:space:]]+)\[[xX]\]/\1[ ]/' "$1"
+  wz_view "$1" || return 2
+  LC_ALL=C sed -E 's/^([[:space:]]*([-*+]|[0-9]+[.)])[[:space:]]+)\[[xX]\]/\1[ ]/' "$_WZ_PATH"
 }
 
 # plan_binding_display_name <name> — the name when it is plain text with no
@@ -224,7 +228,10 @@ plan_binding_resolve() {
   # must have a location and it must be the ticket's own; a log resolve that
   # fails, or gives no location, is a mismatch, never "no record".
   local rc=0 lrc=0 log_named=false log_bad=false
-  if [ -n "$log" ] && [ -f "$log" ] && grep -q '^[^|]*|META|artifact|info|plan:' "$log" 2>/dev/null; then
+  if [ -n "$log" ] && ! wz_view "$log"; then
+    log_named=true log_bad=true # refused (two-user deployment)
+  elif [ -n "$log" ] && [ -f "$log" ] &&
+    grep -q '^[^|]*|META|artifact|info|plan:' "$_WZ_PATH" 2>/dev/null; then
     log_named=true
     _pb_resolve_one "$tid" "$log" || lrc=$?
     PB_LOG_LOCATION="$PB_LOCATION"
@@ -317,7 +324,8 @@ _pb_recorded() {
   local path
   declare -f get_ticket_manifest_path >/dev/null 2>&1 || return 2
   path=$(get_ticket_manifest_path "$1" 2>/dev/null) || return 2
-  [ -f "$path" ] || return 2
+  wz_view "$path" && [ -f "$path" ] || return 2
+  path="$_WZ_PATH"
   jq -es '.[] | has("approved_plan") and .approved_plan != null' "$path" >/dev/null 2>&1 || {
     jq -es '.[] | type == "object"' "$path" >/dev/null 2>&1 && return 1
     return 2
@@ -338,7 +346,8 @@ _pb_log() {
   local log="$1" msg="$2"
   [ -n "$log" ] || return 0
   msg=$(printf '%s' "$msg" | tr '|\n\r' '/  ')
-  grep -qF -- "|META|plan-binding|info|$msg" "$log" 2>/dev/null && return 0
+  wz_view "$log" || return 0
+  grep -qF -- "|META|plan-binding|info|$msg" "$_WZ_PATH" 2>/dev/null && return 0
   wz_append "$log" "$(date -u +%Y-%m-%dT%H:%M:%SZ)|META|plan-binding|info|$msg" 2>/dev/null || true
 }
 

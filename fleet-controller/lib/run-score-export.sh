@@ -13,6 +13,33 @@
 # by fleetd's supervisor loop, which must not have its own shell flags
 # mutated by a library it shells out to.
 
+# >>> worker-zone loader (worker_zone_loader.py --write)
+# Writes into a worker's folder go through worker-zone.sh, beside this file.
+# BASH_SOURCE is empty when an agent sources this from zsh: then the synced
+# folder, as in ticket-env.sh. While the file is not there yet (a sync copies
+# it late), or is an older one, the plain commands stand in; with a deployment
+# file they refuse. _wz_take: the newest function of worker-zone.sh.
+if ! declare -f _wz_take >/dev/null 2>&1; then
+  _wz_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
+  case "$_wz_dir" in */*) _wz_dir="${_wz_dir%/*}/" ;; *) _wz_dir=./ ;; esac
+  if [ -f "${_wz_dir}worker-zone.sh" ]; then
+    # shellcheck source=worker-zone.sh
+    source "${_wz_dir}worker-zone.sh"
+  fi
+  if ! declare -f _wz_take >/dev/null 2>&1; then
+    _wz_absent() {
+      [ -e /etc/fleet-controller/deployment.json ] ||
+        [ -L /etc/fleet-controller/deployment.json ] || return 0
+      echo "worker-zone.sh is missing or too old in a two-user deployment; refused: ${1:-}" >&2
+      return 1
+    }
+    wz_view() { _WZ_PATH="$1" && _wz_absent "$1" || { _WZ_PATH=/dev/null/refused && return 1; }; }
+    wz_on() { ! _wz_absent 2>/dev/null; }
+  fi
+  unset _wz_dir
+fi
+# <<< worker-zone loader
+
 _SCORE_EXPORT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 if [ -f "$_SCORE_EXPORT_DIR/fleet-config.sh" ]; then
@@ -165,10 +192,10 @@ _score_export_submit_categorical() {
 # Sums every `cost` event's `usd` field for this run_id (a run can have one
 # per phase under phase dispatch). Empty output means no cost evidence.
 _score_export_cost_events_sum() {
-  local runs_file="$1" run_id="$2"
+  local runs_view="$1" run_id="$2"
   jq -sc --arg rid "$run_id" \
     '[.[] | select(.kind == "cost" and .run_id == $rid) | .usd] | select(length > 0) | add' \
-    "$runs_file" 2>/dev/null
+    "$runs_view" 2>/dev/null
 }
 
 # _score_export_pricing_rate MODEL
@@ -218,7 +245,7 @@ _score_export_token_derived_cost() {
 # auto-merge or a fast poll may already have recorded it there.
 
 _score_export_resolve_merge_decision() {
-  local run_json="$1" runs_file="$2"
+  local run_json="$1" runs_view="$2"
   local inline
   inline=$(echo "$run_json" | jq -r '.merge_decision // empty')
   if [ -n "$inline" ] && [ "$inline" != "null" ]; then
@@ -232,7 +259,7 @@ _score_export_resolve_merge_decision() {
   jq -rs --arg tid "$tid" --argjson pr "$pr_num" \
     '[.[] | select(.kind == "merge" and .tid == $tid and .pr == $pr)]
      | sort_by(.observed_at // "") | last | .state // empty' \
-    "$runs_file" 2>/dev/null
+    "$runs_view" 2>/dev/null
 }
 
 # ── Failure classification, scoped to this run's own log window ────────────
@@ -243,20 +270,21 @@ _score_export_resolve_merge_decision() {
 
 _score_export_run_window() {
   local log_file="$1" run_id="$2"
-  [ -f "$log_file" ] || return 1
+  wz_view "$log_file" && [ -f "$log_file" ] || return 1
+  local log_view="$_WZ_PATH"
   local run_id_lines start_line end_line total
-  run_id_lines=$(grep -n '|META|run-id|info|' "$log_file" 2>/dev/null)
+  run_id_lines=$(grep -n '|META|run-id|info|' "$log_view" 2>/dev/null)
   [ -n "$run_id_lines" ] || return 1
   start_line=$(echo "$run_id_lines" | grep -F "\"run_id\":\"${run_id}\"" | head -1 | cut -d: -f1)
   [ -n "$start_line" ] || return 1
-  total=$(wc -l <"$log_file")
+  total=$(wc -l <"$log_view")
   end_line=$(echo "$run_id_lines" | awk -F: -v s="$start_line" '$1 > s { print $1; exit }')
   if [ -n "$end_line" ]; then
     end_line=$((end_line - 1))
   else
     end_line="$total"
   fi
-  sed -n "${start_line},${end_line}p" "$log_file"
+  sed -n "${start_line},${end_line}p" "$log_view"
 }
 
 _score_export_classify() {
@@ -283,7 +311,7 @@ _score_export_classify() {
 # ── Per-run score mapping (task 11.2) ───────────────────────────────────────
 
 _score_export_ship_run() {
-  local run_json="$1" runs_file="$2" log_dir="$3"
+  local run_json="$1" runs_view="$2" log_dir="$3"
   local run_id tid outcome merge_decision verify_attempts review_iterations
   local fix_rounds reconcile_cycles started_at ended_at complexity gate_stops_len
   run_id=$(echo "$run_json" | jq -r '.run_id // empty')
@@ -291,7 +319,7 @@ _score_export_ship_run() {
   [ -n "$run_id" ] && [ -n "$tid" ] || return 0
 
   outcome=$(echo "$run_json" | jq -r '.outcome // empty')
-  merge_decision=$(_score_export_resolve_merge_decision "$run_json" "$runs_file")
+  merge_decision=$(_score_export_resolve_merge_decision "$run_json" "$runs_view")
   verify_attempts=$(echo "$run_json" | jq -r '.verify_attempts // 0')
   review_iterations=$(echo "$run_json" | jq -r '.review_iterations // 0')
   fix_rounds=$(echo "$run_json" | jq -r '.fix_rounds // 0')
@@ -317,7 +345,7 @@ _score_export_ship_run() {
 
   # Cost — envelope preferred, token-derived fallback, omitted otherwise (SC5).
   local cost cost_source
-  cost=$(_score_export_cost_events_sum "$runs_file" "$run_id")
+  cost=$(_score_export_cost_events_sum "$runs_view" "$run_id")
   if [ -n "$cost" ] && [ "$cost" != "null" ]; then
     cost_source="envelope"
   else
@@ -383,7 +411,7 @@ _score_export_iso_diff_ms() {
 # ── Ticket-level rollup (task 11.5, on the run whose merge decision landed) ─
 
 _score_export_ship_ticket_rollup() {
-  local run_json="$1" runs_file="$2"
+  local run_json="$1" runs_view="$2"
   local run_id tid ticket_created_at merged_at
   run_id=$(echo "$run_json" | jq -r '.run_id // empty')
   tid=$(echo "$run_json" | jq -r '.tid // empty')
@@ -394,7 +422,7 @@ _score_export_ship_ticket_rollup() {
   local ticket_runs_json
   ticket_runs_json=$(jq -sc --arg tid "$tid" \
     '[.[] | select(.kind == "run" and .tid == $tid)] | sort_by(.started_at // "")' \
-    "$runs_file" 2>/dev/null)
+    "$runs_view" 2>/dev/null)
   [ -n "$ticket_runs_json" ] && [ "$ticket_runs_json" != "null" ] || return 0
 
   local run_count
@@ -411,7 +439,7 @@ _score_export_ship_ticket_rollup() {
     one_run=$(echo "$ticket_runs_json" | jq -c ".[$i]")
     one_run_id=$(echo "$one_run" | jq -r '.run_id // empty')
     [ -n "$one_run_id" ] || continue
-    one_cost=$(_score_export_cost_events_sum "$runs_file" "$one_run_id")
+    one_cost=$(_score_export_cost_events_sum "$runs_view" "$one_run_id")
     if [ -z "$one_cost" ] || [ "$one_cost" = "null" ]; then
       one_cost=$(_score_export_token_derived_cost "$one_run")
     fi
@@ -426,7 +454,7 @@ _score_export_ship_ticket_rollup() {
   local merge_event
   merge_event=$(jq -sc --arg tid "$tid" \
     '[.[] | select(.kind == "merge" and .tid == $tid and .state == "merged")] | sort_by(.merged_at // "") | last' \
-    "$runs_file" 2>/dev/null)
+    "$runs_view" 2>/dev/null)
   if [ -n "$merge_event" ] && [ "$merge_event" != "null" ] && [ -n "$ticket_created_at" ]; then
     merged_at=$(echo "$merge_event" | jq -r '.merged_at // empty')
     if [ -n "$merged_at" ]; then
@@ -468,9 +496,20 @@ _score_export_ship_ticket_rollup() {
 # with a warning, an unreachable backend costs a warning and nothing more,
 # and the function always returns 0.
 run_score_export_sweep() {
-  local runs_file="$1"
+  local runs_file="$1" runs_view
   [ -f "$runs_file" ] || return 0
   _score_export_enabled || return 0
+  # Opened once: what is sent to the backend is the checked file's text.
+  wz_view "$runs_file" || return 0
+  runs_view="$_WZ_PATH"
+  # One bad line of one ticket would empty every `jq -s` below for all.
+  local runs_copy=""
+  if wz_on; then
+    runs_copy=$(mktemp) || return 0
+    jq -cR 'fromjson? | objects' "$runs_view" >"$runs_copy" 2>/dev/null || true
+    wz_view "$runs_copy" || return 0
+    runs_view="$_WZ_PATH"
+  fi
 
   local log_dir cursor_file
   log_dir="$(dirname "$runs_file")"
@@ -492,18 +531,19 @@ run_score_export_sweep() {
     [ -n "$run_id" ] || continue
 
     if [ "$(_score_export_cursor_get "$cursor_file" "$run_id" "run")" != "true" ]; then
-      _score_export_ship_run "$line" "$runs_file" "$log_dir"
+      _score_export_ship_run "$line" "$runs_view" "$log_dir"
       _score_export_cursor_set "$cursor_file" "$run_id" "run"
     fi
 
-    merge_decision=$(_score_export_resolve_merge_decision "$line" "$runs_file")
+    merge_decision=$(_score_export_resolve_merge_decision "$line" "$runs_view")
     if [ -n "$merge_decision" ] && [ "$merge_decision" != "null" ] &&
       [ "$(_score_export_cursor_get "$cursor_file" "$run_id" "rollup")" != "true" ]; then
-      _score_export_ship_ticket_rollup "$line" "$runs_file"
+      _score_export_ship_ticket_rollup "$line" "$runs_view"
       _score_export_cursor_set "$cursor_file" "$run_id" "rollup"
     fi
-  done <"$runs_file"
+  done <"$runs_view"
 
+  [ -z "$runs_copy" ] || rm -f "$runs_copy"
   return 0
 }
 

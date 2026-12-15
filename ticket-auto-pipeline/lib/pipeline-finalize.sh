@@ -20,21 +20,24 @@ set -eo pipefail
 # Writes into a worker's folder go through worker-zone.sh, beside this file.
 # BASH_SOURCE is empty when an agent sources this from zsh: then the synced
 # folder, as in ticket-env.sh. While the file is not there yet (a sync copies
-# it late) the plain commands stand in; with a deployment file they refuse.
-if ! declare -f _wz_judge >/dev/null 2>&1; then
+# it late), or is an older one, the plain commands stand in; with a deployment
+# file they refuse. _wz_take: the newest function of worker-zone.sh.
+if ! declare -f _wz_take >/dev/null 2>&1; then
   _wz_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
   case "$_wz_dir" in */*) _wz_dir="${_wz_dir%/*}/" ;; *) _wz_dir=./ ;; esac
   if [ -f "${_wz_dir}worker-zone.sh" ]; then
     # shellcheck source=worker-zone.sh
     source "${_wz_dir}worker-zone.sh"
-  else
+  fi
+  if ! declare -f _wz_take >/dev/null 2>&1; then
     _wz_absent() {
       [ -e /etc/fleet-controller/deployment.json ] ||
         [ -L /etc/fleet-controller/deployment.json ] || return 0
-      echo "worker-zone.sh is missing in a two-user deployment; refused: ${1:-}" >&2
+      echo "worker-zone.sh is missing or too old in a two-user deployment; refused: ${1:-}" >&2
       return 1
     }
     wz_append() { _wz_absent "$1" && printf '%s\n' "$2" >>"$1"; }
+    wz_view() { _WZ_PATH="$1" && _wz_absent "$1" || { _WZ_PATH=/dev/null/refused && return 1; }; }
   fi
   unset _wz_dir
 fi
@@ -64,7 +67,7 @@ fi
 # `detect_human_hold` without parking the ticket on a premise nothing could
 # parse.
 _pf_has_unreleased_human_hold() {
-  local log_file="$1"
+  local log_view="$1"
   local last_valid_lineno=0 lineno=0 line step msg
   while IFS= read -r line; do
     lineno=$((lineno + 1))
@@ -72,7 +75,7 @@ _pf_has_unreleased_human_hold() {
     [ "$step" = "human-hold" ] || continue
     msg=$(printf '%s' "$line" | awk -F'|' '{s=$5; for(i=6;i<=NF;i++) s=s"|"$i; print s}')
     case "$msg" in *'"parse_status":"ok"'*) last_valid_lineno=$lineno ;; esac
-  done <"$log_file"
+  done <"$log_view"
   [ "$last_valid_lineno" -gt 0 ] || return 1
 
   local released_lineno=0
@@ -81,7 +84,7 @@ _pf_has_unreleased_human_hold() {
     lineno=$((lineno + 1))
     step=$(printf '%s' "$line" | awk -F'|' '{print $3}')
     [ "$step" = "human-hold-released" ] && released_lineno=$lineno
-  done <"$log_file"
+  done <"$log_view"
 
   [ "$released_lineno" -gt "$last_valid_lineno" ] && return 1
   return 0
@@ -101,13 +104,13 @@ _pf_has_unreleased_human_hold() {
 # this function and the router's own resume logic never disagree about what
 # counts as "the hold is over".
 _pf_has_unreleased_gate_hold() {
-  local log_file="$1"
+  local log_view="$1"
   local last_held_lineno=0 lineno=0 line step
   while IFS= read -r line; do
     lineno=$((lineno + 1))
     step=$(printf '%s' "$line" | awk -F'|' '{print $3}')
     [ "$step" = "gate-held" ] && last_held_lineno=$lineno
-  done <"$log_file"
+  done <"$log_view"
   [ "$last_held_lineno" -gt 0 ] || return 1
 
   local resolved_lineno=0
@@ -117,7 +120,7 @@ _pf_has_unreleased_gate_hold() {
     if grep -qE '^[^|]*\|GATE\|(gate\|done\||reapprove\|done\||reconcile\|done\|clean)' <<<"$line"; then
       resolved_lineno=$lineno
     fi
-  done <"$log_file"
+  done <"$log_view"
 
   [ "$resolved_lineno" -gt "$last_held_lineno" ] && return 1
   return 0
@@ -139,11 +142,13 @@ _pf_post_outcome() {
   # Idempotency guard: skip the whole sequence if a run event for this
   # run_id already exists (F: idempotent re-run of finalize itself).
   local run_id
-  run_id=$(run_summary_window "$log_file" 2>/dev/null | grep '|META|run-id|info|' | tail -1 |
+  run_id=$(run_summary_window "$log_file" 2>/dev/null |
+    grep '|META|run-id|info|' | tail -1 |
     awk -F'|' '{s=$5; for(i=6;i<=NF;i++) s=s"|"$i; print s}' | jq -r '.run_id // empty' 2>/dev/null) || true
 
+  wz_view "$runs_file" || return 0
   if [ -n "$run_id" ] && [ -f "$runs_file" ] &&
-    jq -es --arg rid "$run_id" '.[] | select(.kind == "run" and .run_id == $rid)' "$runs_file" >/dev/null 2>&1; then
+    jq -es --arg rid "$run_id" '.[] | select(.kind == "run" and .run_id == $rid)' "$_WZ_PATH" >/dev/null 2>&1; then
     return 0
   fi
 
@@ -184,7 +189,7 @@ _pf_post_outcome() {
     if declare -f get_ticket_manifest_path >/dev/null 2>&1; then
       local _pf_mpath
       _pf_mpath=$(get_ticket_manifest_path "$tid" 2>/dev/null) || _pf_mpath=""
-      if [ -n "$_pf_mpath" ] && [ -f "$_pf_mpath" ]; then
+      if [ -n "$_pf_mpath" ] && wz_view "$_pf_mpath" && [ -f "$_pf_mpath" ]; then
         approval_json=$(jq -c '
           def s: if type == "string" and . != "" then . else null end;
           (if .approved_plan | type == "object" then .approved_plan else {} end) as $ap
@@ -199,7 +204,7 @@ _pf_post_outcome() {
                by: (($ap.by | s) // ($same.by | s)), state: "current"}
             elif ($la.provenance | s) != null then
               {provenance: ($la.provenance | s), at: ($la.at | s), by: ($la.by | s), state: "cleared"}
-            else {} end' "$_pf_mpath" 2>/dev/null) || approval_json="{}"
+            else {} end' "$_WZ_PATH" 2>/dev/null) || approval_json="{}"
         [ -n "$approval_json" ] || approval_json="{}"
       fi
     fi
@@ -275,6 +280,14 @@ fi
 # LAST substantive line in the log is an outcome — prevents stale outcomes
 # from crash-resume from blocking a fresh write (F10 fix).
 
+# Refused (two-user deployment): what the run did is not known, so no outcome
+# and no run record. Never "completed" from a log this side did not read.
+if ! wz_view "$LOG_FILE"; then
+  echo "[pipeline-finalize] WARN: the pipeline log was refused; no outcome written" >&2
+  exit "${EXIT_CODE}"
+fi
+LOG_VIEW="$_WZ_PATH"
+
 if [ ! -f "$LOG_FILE" ]; then
   exit "${EXIT_CODE}"
 fi
@@ -304,18 +317,18 @@ fi
 _outcome_summary=""
 if [ -n "$OUTCOME_OVERRIDE" ]; then
   _outcome_summary="$OUTCOME_OVERRIDE"
-elif _pf_has_unreleased_human_hold "$LOG_FILE"; then
+elif _pf_has_unreleased_human_hold "$LOG_VIEW"; then
   _outcome_summary="held: human"
-elif _pf_has_unreleased_gate_hold "$LOG_FILE"; then
+elif _pf_has_unreleased_gate_hold "$LOG_VIEW"; then
   _outcome_summary="held: gate"
 elif [ "$EXIT_CODE" -eq 0 ]; then
   _outcome_summary="completed: STEP_6"
-elif grep -q '|META|gate-stop|fail|' "$LOG_FILE" 2>/dev/null; then
-  _gs_code=$(grep '|META|gate-stop|fail|' "$LOG_FILE" | tail -1 | awk -F'|' '{for(i=5;i<=NF;i++) printf "%s%s", $i, (i==NF?"":"|")}')
+elif grep -q '|META|gate-stop|fail|' "$LOG_VIEW" 2>/dev/null; then
+  _gs_code=$(grep '|META|gate-stop|fail|' "$LOG_VIEW" | tail -1 | awk -F'|' '{for(i=5;i<=NF;i++) printf "%s%s", $i, (i==NF?"":"|")}')
   _outcome_summary="stopped: gate-stop ${_gs_code}"
-elif grep -q 'VERIFY_EXHAUSTED' "$LOG_FILE" 2>/dev/null; then
+elif grep -q 'VERIFY_EXHAUSTED' "$LOG_VIEW" 2>/dev/null; then
   _outcome_summary="stopped: VERIFY_EXHAUSTED"
-elif grep -q 'PR_FEEDBACK_EXHAUSTED' "$LOG_FILE" 2>/dev/null; then
+elif grep -q 'PR_FEEDBACK_EXHAUSTED' "$LOG_VIEW" 2>/dev/null; then
   _outcome_summary="stopped: PR_FEEDBACK_EXHAUSTED"
 else
   _outcome_summary="stopped: exit ${EXIT_CODE}"
@@ -328,7 +341,7 @@ fi
 # run_id idempotency key, independent of this outcome-write guard, so a
 # retried finalize call reaches it even when the outcome line was written by
 # an earlier call.
-_last_line=$(tail -1 "$LOG_FILE" 2>/dev/null || true)
+_last_line=$(tail -1 "$LOG_VIEW" 2>/dev/null || true)
 if ! grep -q '|META|outcome|info|' <<<"$_last_line"; then
   # GitHub #525: a PR the log names without a `META|pr-created` record (an
   # agent paraphrased ticket-verify's capture step) gets one now, before the

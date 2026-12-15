@@ -26,21 +26,24 @@
 # Writes into a worker's folder go through worker-zone.sh, beside this file.
 # BASH_SOURCE is empty when an agent sources this from zsh: then the synced
 # folder, as in ticket-env.sh. While the file is not there yet (a sync copies
-# it late) the plain commands stand in; with a deployment file they refuse.
-if ! declare -f _wz_judge >/dev/null 2>&1; then
+# it late), or is an older one, the plain commands stand in; with a deployment
+# file they refuse. _wz_take: the newest function of worker-zone.sh.
+if ! declare -f _wz_take >/dev/null 2>&1; then
   _wz_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
   case "$_wz_dir" in */*) _wz_dir="${_wz_dir%/*}/" ;; *) _wz_dir=./ ;; esac
   if [ -f "${_wz_dir}worker-zone.sh" ]; then
     # shellcheck source=worker-zone.sh
     source "${_wz_dir}worker-zone.sh"
-  else
+  fi
+  if ! declare -f _wz_take >/dev/null 2>&1; then
     _wz_absent() {
       [ -e /etc/fleet-controller/deployment.json ] ||
         [ -L /etc/fleet-controller/deployment.json ] || return 0
-      echo "worker-zone.sh is missing in a two-user deployment; refused: ${1:-}" >&2
+      echo "worker-zone.sh is missing or too old in a two-user deployment; refused: ${1:-}" >&2
       return 1
     }
     wz_append() { _wz_absent "$1" && printf '%s\n' "$2" >>"$1"; }
+    wz_view() { _WZ_PATH="$1" && _wz_absent "$1" || { _WZ_PATH=/dev/null/refused && return 1; }; }
   fi
   unset _wz_dir
 fi
@@ -79,8 +82,10 @@ _pi_write_verdict() {
   line=$(_pi_verdict_line "$phase" "$3" "$4") || line=""
   [ -n "$line" ] || return 0
   if [ -n "$log_file" ]; then
-    local last=""
-    last=$(tail -1 "$log_file" 2>/dev/null | awk -F'|' '$2 == "META" && $3 == "phase-inspector" {s=$5; for(i=6;i<=NF;i++) s=s"|"$i; print s}') || last=""
+    local last="" log_view
+    wz_view "$log_file" || true # refused: the append below is refused too
+    log_view="$_WZ_PATH"
+    last=$(tail -1 "$log_view" 2>/dev/null | awk -F'|' '$2 == "META" && $3 == "phase-inspector" {s=$5; for(i=6;i<=NF;i++) s=s"|"$i; print s}') || last=""
     if [ "$last" != "$line" ]; then
       wz_append "$log_file" "$(date -u +%Y-%m-%dT%H:%M:%SZ)|META|phase-inspector|info|$line" 2>/dev/null || true
     fi
@@ -89,14 +94,14 @@ _pi_write_verdict() {
   return 0
 }
 
-# _pi_vr_entries_ts LOG_FILE "PHASE [EXTRA ...]"
+# _pi_vr_entries_ts LOG_VIEW "PHASE [EXTRA ...]"
 # Prints "<ts>\t<json>" for every META|verifier-result line whose .phase is
 # one of the listed phases. Awk-join (never cut -f5) recovers JSON holding
 # pipes; per-line jq drops a torn line while its neighbours survive.
 _pi_vr_entries_ts() {
-  local log_file="$1" target_phases="$2"
-  [ -n "$log_file" ] && [ -f "$log_file" ] || return 0
-  grep '^[^|]*|META|verifier-result|info|' "$log_file" 2>/dev/null |
+  local log_view="$1" target_phases="$2"
+  [ -n "$log_view" ] && [ -f "$log_view" ] || return 0
+  grep '^[^|]*|META|verifier-result|info|' "$log_view" 2>/dev/null |
     awk -F'|' '{ts=$1; s=$5; for(i=6;i<=NF;i++) s=s"|"$i; print ts "\t" s}' |
     while IFS=$'\t' read -r _ts json_line; do
       _phase=$(echo "$json_line" | jq -r '.phase // empty' 2>/dev/null || true)
@@ -108,13 +113,13 @@ _pi_vr_entries_ts() {
   return 0
 }
 
-# _pi_return_incomplete_warn LOG_FILE FIRST_TS
+# _pi_return_incomplete_warn LOG_VIEW FIRST_TS
 # Prints the last RETURN_INCOMPLETE gate-warn at or after FIRST_TS (empty if
 # none). Only the IMPLEMENT inspector consults it (#418, see below).
 _pi_return_incomplete_warn() {
-  local log_file="$1" ts_first="$2"
-  [ -n "$ts_first" ] && [ -f "$log_file" ] || return 0
-  grep '^[^|]*|META|gate-warn|[^|]*|RETURN_INCOMPLETE' "$log_file" 2>/dev/null |
+  local log_view="$1" ts_first="$2"
+  [ -n "$ts_first" ] && [ -f "$log_view" ] || return 0
+  grep '^[^|]*|META|gate-warn|[^|]*|RETURN_INCOMPLETE' "$log_view" 2>/dev/null |
     awk -F'|' -v ts_first="$ts_first" '$1 >= ts_first {print}' | tail -1 || true
   return 0
 }
@@ -124,15 +129,19 @@ _pi_return_incomplete_warn() {
 # verdict assemble_inspector_context writes — without writing anything.
 # Prints nothing when the phases have no verifier results. Fail-soft.
 compute_inspector_verdict() {
-  local phase="$1" log_file="$2" extra="${3:-}"
+  local phase="$1" log_file="$2" extra="${3:-}" log_view
   command -v jq >/dev/null 2>&1 || return 0
+  # One view for both reads below: a refusal between them would drop a
+  # RETURN_INCOMPLETE from the verdict.
+  wz_view "$log_file" || return 0
+  log_view="$_WZ_PATH"
   local targets="$phase" entries_ts="" ts_first="" has_ri="false"
   [ -n "$extra" ] && targets="$targets $extra"
-  entries_ts=$(_pi_vr_entries_ts "$log_file" "$targets")
+  entries_ts=$(_pi_vr_entries_ts "$log_view" "$targets")
   [ -n "$entries_ts" ] || return 0
   if [ "$phase" = "IMPLEMENT" ]; then
     ts_first=$(printf '%s\n' "$entries_ts" | head -1 | cut -f1)
-    [ -z "$(_pi_return_incomplete_warn "$log_file" "$ts_first")" ] || has_ri="true"
+    [ -z "$(_pi_return_incomplete_warn "$log_view" "$ts_first")" ] || has_ri="true"
   fi
   _pi_verdict_line "$phase" \
     "$(printf '%s\n' "$entries_ts" | cut -f2- | jq -c -s '.' 2>/dev/null || echo '[]')" "$has_ri"
@@ -153,6 +162,13 @@ assemble_inspector_context() {
     echo "INSPECTOR_SKIP=true"
     return 0
   fi
+  local log_view
+  if ! wz_view "$LOG_FILE"; then
+    echo "[phase-inspector] WARN: the pipeline log was refused, skipping" >&2
+    echo "INSPECTOR_SKIP=true"
+    return 0
+  fi
+  log_view="$_WZ_PATH"
 
   # ── Extract verifier-result entries for this phase ──────────────────────
   # Use awk-join (never cut -f5) to recover full JSON from pipe-delimited log.
@@ -163,7 +179,7 @@ assemble_inspector_context() {
   local _vr_skipped_lines=0
   local _vr_total_lines=0
   if [ -n "$LOG_FILE" ] && [ -f "$LOG_FILE" ]; then
-    _vr_total_lines=$(grep -c '^[^|]*|META|verifier-result|info|' "$LOG_FILE" 2>/dev/null || true)
+    _vr_total_lines=$(grep -c '^[^|]*|META|verifier-result|info|' "$log_view" 2>/dev/null || true)
     _vr_total_lines="${_vr_total_lines:-0}"
     # Build target phase list for multi-phase context (P1-1/P1-2)
     local _target_phases="$PHASE"
@@ -173,7 +189,7 @@ assemble_inspector_context() {
     # every verifier-result in the whole log (P1-6 regression: a stale
     # gate-warn from an earlier phase kept reappearing in every later
     # phase's inspection context because the window was unscoped).
-    _vr_entries_ts=$(_pi_vr_entries_ts "$LOG_FILE" "$_target_phases")
+    _vr_entries_ts=$(_pi_vr_entries_ts "$log_view" "$_target_phases")
     if [ -n "$_vr_entries_ts" ]; then
       _vr_entries=$(printf '%s\n' "$_vr_entries_ts" | cut -f2-)
     fi
@@ -206,7 +222,7 @@ assemble_inspector_context() {
       "$PHASE" "$_skip_reason")
     if [ -n "$LOG_FILE" ]; then
       # P2-5: tail-check idempotency guard — skip duplicate on resume/rerun
-      if ! tail -1 "$LOG_FILE" 2>/dev/null | grep -q '|META|phase-inspector|'; then
+      if ! tail -1 "$log_view" 2>/dev/null | grep -q '|META|phase-inspector|'; then
         wz_append "$LOG_FILE" "$(date -u +%Y-%m-%dT%H:%M:%SZ)|META|phase-inspector|info|${_skip_json}" || true
       fi
     fi
@@ -236,11 +252,11 @@ assemble_inspector_context() {
       _vr_ts_last=$(printf '%s\n' "$_vr_entries_ts" | tail -1 | cut -f1 || true)
     fi
     if [ -n "$_vr_ts_first" ] && [ -n "$_vr_ts_last" ]; then
-      _gate_warns=$(grep '^[^|]*|META|gate-warn|' "$LOG_FILE" 2>/dev/null |
+      _gate_warns=$(grep '^[^|]*|META|gate-warn|' "$log_view" 2>/dev/null |
         awk -F'|' -v ts_first="$_vr_ts_first" -v ts_last="$_vr_ts_last" \
           '$1 >= ts_first && $1 <= ts_last {print}' || true)
     else
-      _gate_warns=$(grep '^[^|]*|META|gate-warn|' "$LOG_FILE" 2>/dev/null | tail -3 || true)
+      _gate_warns=$(grep '^[^|]*|META|gate-warn|' "$log_view" 2>/dev/null | tail -3 || true)
     fi
     # RETURN_INCOMPLETE is attributed by owning phase, not by time window (#418).
     # It is written only by the router's IMPLEMENT step, AFTER spawn_capture —
@@ -253,7 +269,7 @@ assemble_inspector_context() {
     _gate_warns=$(printf '%s\n' "$_gate_warns" | grep -v '|META|gate-warn|[^|]*|RETURN_INCOMPLETE' || true)
     if [ "$PHASE" = "IMPLEMENT" ]; then
       local _ri_warns=""
-      _ri_warns=$(_pi_return_incomplete_warn "$LOG_FILE" "$_vr_ts_first")
+      _ri_warns=$(_pi_return_incomplete_warn "$log_view" "$_vr_ts_first")
       if [ -n "$_ri_warns" ]; then
         _has_return_incomplete="true"
         if [ -n "$_gate_warns" ]; then

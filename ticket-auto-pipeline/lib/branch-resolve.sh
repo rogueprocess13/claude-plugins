@@ -14,6 +14,33 @@
 # Usage:
 #   source lib/branch-resolve.sh
 
+# >>> worker-zone loader (worker_zone_loader.py --write)
+# Writes into a worker's folder go through worker-zone.sh, beside this file.
+# BASH_SOURCE is empty when an agent sources this from zsh: then the synced
+# folder, as in ticket-env.sh. While the file is not there yet (a sync copies
+# it late), or is an older one, the plain commands stand in; with a deployment
+# file they refuse. _wz_take: the newest function of worker-zone.sh.
+if ! declare -f _wz_take >/dev/null 2>&1; then
+  _wz_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
+  case "$_wz_dir" in */*) _wz_dir="${_wz_dir%/*}/" ;; *) _wz_dir=./ ;; esac
+  if [ -f "${_wz_dir}worker-zone.sh" ]; then
+    # shellcheck source=worker-zone.sh
+    source "${_wz_dir}worker-zone.sh"
+  fi
+  if ! declare -f _wz_take >/dev/null 2>&1; then
+    _wz_absent() {
+      [ -e /etc/fleet-controller/deployment.json ] ||
+        [ -L /etc/fleet-controller/deployment.json ] || return 0
+      echo "worker-zone.sh is missing or too old in a two-user deployment; refused: ${1:-}" >&2
+      return 1
+    }
+    wz_view() { _WZ_PATH="$1" && _wz_absent "$1" || { _WZ_PATH=/dev/null/refused && return 1; }; }
+    wz_on() { ! _wz_absent 2>/dev/null; }
+  fi
+  unset _wz_dir
+fi
+# <<< worker-zone loader
+
 # Source dependencies (main path — previously only self-test mode did this,
 # leaving check_branch_directive_description undefined during real resolution).
 _BR_LIB_DIR="$(dirname "${BASH_SOURCE[0]}")"
@@ -52,9 +79,16 @@ _epic_branch_directive() {
   local epic_id="$1"
   _EBD_BRANCH="" _EBD_UAT_POLICY="" _EBD_MERGE_POLICY="" _EBD_SOURCE=""
 
-  if [ -n "$epic_id" ] && declare -f epic_manifest_exists >/dev/null 2>&1 &&
-    epic_manifest_exists "$epic_id" 2>/dev/null; then
-    local _ebd_r=0
+  local _ebd_r=1
+  if [ -n "$epic_id" ] && declare -f epic_manifest_exists >/dev/null 2>&1; then
+    _ebd_r=0
+    epic_manifest_exists "$epic_id" 2>/dev/null || _ebd_r=$?
+    if manifest_refused "$_ebd_r"; then
+      _epic_directive_refused
+      return 2
+    fi
+  fi
+  if [ "$_ebd_r" -eq 0 ]; then
     _EBD_BRANCH=$(get_epic_manifest_field "$epic_id" branch 2>/dev/null) || _ebd_r=$?
     _EBD_UAT_POLICY=$(get_epic_manifest_field "$epic_id" uat_policy 2>/dev/null) || _ebd_r=$?
     _EBD_MERGE_POLICY=$(get_epic_manifest_field "$epic_id" merge_policy 2>/dev/null) || _ebd_r=$?
@@ -101,6 +135,11 @@ _BR_CF_CONFIRMED=""
 _BR_CF_EPIC=""
 _BR_CF_CUR=""
 _BR_CF_TOLD=""
+# The current epic when control was refused a manifest that names it
+# (two-user deployment). No epic has this id, so no confirm counts for it:
+# the stricter value of each policy is used. Never "" for a refusal, which
+# means "the parent was lost" and lets the confirm of an old epic count.
+_BR_CF_UNKNOWN="?"
 
 _branch_cf_clear() {
   _BR_CF_STATE="" _BR_CF_MERGE="" _BR_CF_UAT="" _BR_CF_INTEGRATION="" _BR_CF_CONFIRMED=""
@@ -111,7 +150,8 @@ _branch_cf_clear() {
 # control_facts_load has just read (and checked). rc 0 when the state is
 # `verified`. With a confirm, the ticket's current epic (_BR_CF_CUR, round
 # R): <current epic> when given (even empty), else resolve_ticket_epic
-# <TID>; nothing found reads as empty.
+# <TID>; nothing found reads as empty, a refused manifest as
+# _BR_CF_UNKNOWN.
 _branch_cf_take() {
   _branch_cf_clear
   [ "${CONTROL_DIRECTIVE_STATE:-}" = verified ] || return 1
@@ -124,7 +164,13 @@ _branch_cf_take() {
   if [ $# -ge 2 ]; then
     _BR_CF_CUR="${2:-}"
   elif [ "$_BR_CF_CONFIRMED" = 1 ] && [ -n "${1:-}" ] && declare -f resolve_ticket_epic >/dev/null 2>&1; then
-    _BR_CF_CUR=$(resolve_ticket_epic "$1" 2>/dev/null) || _BR_CF_CUR=""
+    local _cft_rc=0
+    _BR_CF_CUR=$(resolve_ticket_epic "$1" 2>/dev/null) || _cft_rc=$?
+    if manifest_refused "$_cft_rc"; then
+      _BR_CF_CUR="$_BR_CF_UNKNOWN"
+    elif [ "$_cft_rc" -ne 0 ]; then
+      _BR_CF_CUR=""
+    fi
   fi
   return 0
 }
@@ -470,7 +516,10 @@ resolve_uat_policy() {
   fi
 
   _epic_branch_directive "$parent_id" >/dev/null 2>&1 || true
-  ! manifest_refused "$_rte_rc" || _epic_directive_refused
+  if manifest_refused "$_rte_rc"; then
+    _epic_directive_refused
+    parent_id="$_BR_CF_UNKNOWN"
+  fi
   # Control facts (slice 6b-D): stricter of fleetd's verified value and
   # the manifest's until a person confirmed (branch_cf_uat_policy). Its
   # one-line notice goes nowhere here: callers read this in $(...), where
@@ -503,7 +552,10 @@ resolve_merge_policy() {
   fi
 
   _epic_branch_directive "$parent_id" >/dev/null 2>&1 || true
-  ! manifest_refused "$_rte_rc" || _epic_directive_refused
+  if manifest_refused "$_rte_rc"; then
+    _epic_directive_refused
+    parent_id="$_BR_CF_UNKNOWN"
+  fi
   # Control facts (slice 6b-D; review of 6b-D, D-S1): with fleetd's
   # directive verified, the stricter of its value and the manifest's until
   # a person confirmed, then its value (_branch_cf_merge).
@@ -706,7 +758,7 @@ _merge_cf_pr_reason() {
   _merge_cf_load "$tid" "$log"
   [ "$_MERGE_CF" != "off" ] || return 0
   if _merge_log_readable "$log"; then
-    number=$(grep '^[^|]*|PR-REVIEW|checkout-pr|done|' "$log" 2>/dev/null | tail -1 |
+    number=$(grep '^[^|]*|PR-REVIEW|checkout-pr|done|' "$_WZ_PATH" 2>/dev/null | tail -1 |
       awk -F'|' '{print $5}' | sed -E 's/^[[:space:]]*#?//; s/[[:space:]]+$//') || number=""
     if [[ "$number" =~ ^[0-9]+$ ]]; then
       if ! declare -f ticket_pipeline_pr_repo >/dev/null 2>&1; then
@@ -743,9 +795,10 @@ merge_reason_pr_unverified() {
   [ -n "${1:-}" ] && [ "$1" = "$MERGE_PR_UNVERIFIED_REASON" ]
 }
 
-# _merge_log_readable <LOG> — rc 0 when LOG names a readable regular file.
+# _merge_log_readable <LOG> — rc 0 when LOG names a readable regular file,
+# and then _WZ_PATH is the name to read it by.
 _merge_log_readable() {
-  [ -n "${1:-}" ] && [ -f "$1" ] && [ -r "$1" ]
+  [ -n "${1:-}" ] && wz_view "$1" && [ -f "$1" ] && [ -r "$1" ]
 }
 
 # merge_autonomy_mode <AUTONOMY> <LOG> [TID]
@@ -767,6 +820,9 @@ merge_autonomy_mode() {
       mode="$eff"
     fi
   fi
+  # A log this side refuses (two-user deployment) may say anything: the
+  # strictest mode.
+  if [ -n "$log" ] && ! wz_view "$log"; then mode=manual; fi
   # FLEET_CONTROL_FACTS on (slice 5, D9): fleetd's recorded mode, when
   # stricter, on both branches (AUTONOMY set or empty).
   _merge_cf_load "${3:-}" "$log"
@@ -796,7 +852,7 @@ _merge_mode_rank() {
 # IMPLEMENT terminal line.
 merge_outcome_label() {
   _merge_log_readable "${1:-}" || return 0
-  grep '^[^|]*|META|outcome-label|info|' "$1" 2>/dev/null | tail -1 |
+  grep '^[^|]*|META|outcome-label|info|' "$_WZ_PATH" 2>/dev/null | tail -1 |
     awk -F'|' '{s=$5; for(i=6;i<=NF;i++) s=s"|"$i; print s}' || true
 }
 
@@ -837,6 +893,7 @@ merge_complex_allowed() {
 # trailing `Smooth` after a real Rough or Hard must not allow the merge.
 merge_outcome_all_smooth() {
   _merge_log_readable "${1:-}" || return 1
+  local log_view="$_WZ_PATH"
   # FLEET_CONTROL_FACTS on (slice 5): every label fleetd recorded counts
   # too, so a label deleted from the log still blocks.
   _merge_cf_load "${2:-}" "$1"
@@ -848,7 +905,7 @@ merge_outcome_all_smooth() {
       if (s != "Smooth") bad = 1
     }
     END { exit (n > 0 && !bad) ? 0 : 1 }
-  ' "$1" 2>/dev/null || return 1
+  ' "$log_view" 2>/dev/null || return 1
   return 0
 }
 
@@ -860,19 +917,29 @@ merge_outcome_all_smooth() {
 # detect-resume's value, which is read from the same notes.md). Either
 # source saying `complex` wins; `simple` needs one source and no `complex`.
 _merge_ticket_complexity() {
-  local tid="${1:-}" dir="${TICKET_DIR:-}" root matches notes_val="" env_val
+  local tid="${1:-}" dir="${TICKET_DIR:-}" root matches notes_val="" env_val refused=""
+  local kind=(-type d)
+  # Two-user deployment: a link with a ticket folder's name is looked at too,
+  # and refused. With `-type d` alone it would read as "no notes.md".
+  if wz_on; then
+    kind=(\( -type d -o -type l \))
+    [ -z "$dir" ] || wz_view "$dir/notes.md" || refused=1
+  fi
   if { [ -z "$dir" ] || [ ! -f "$dir/notes.md" ]; } && [[ "$tid" =~ ^[A-Za-z0-9_-]+$ ]]; then
     dir=""
     for root in . "${REPOS_ROOT:-}"; do
       [ -n "$root" ] && [ -d "$root" ] || continue
-      matches=$(find "$root" -maxdepth 2 -type d -iregex ".*/${tid}--[a-z0-9-]+$" 2>/dev/null || true)
+      matches=$(find "$root" -maxdepth 2 "${kind[@]}" -iregex ".*/${tid}--[a-z0-9-]+$" 2>/dev/null || true)
       [ "$(grep -c . <<<"$matches" || true)" -eq 1 ] || continue
       dir="$matches"
       break
     done
   fi
-  if [ -n "$dir" ] && [ -f "$dir/notes.md" ]; then
-    notes_val=$(grep -A3 '^## Complexity' "$dir/notes.md" 2>/dev/null | grep '^\*\*Score:' |
+  if [ -n "$refused" ] || { [ -n "$dir" ] && ! wz_view "$dir/notes.md"; }; then
+    # Refused (two-user deployment): its class is unknown, so the strict one.
+    notes_val=complex
+  elif [ -n "$dir" ] && [ -f "$dir/notes.md" ]; then
+    notes_val=$(grep -A3 '^## Complexity' "$_WZ_PATH" 2>/dev/null | grep '^\*\*Score:' |
       head -1 | awk '{print tolower($2)}' | tr -d '\r') || notes_val=""
   fi
   env_val=$(printf '%s' "${COMPLEXITY:-}" | tr '[:upper:]' '[:lower:]')

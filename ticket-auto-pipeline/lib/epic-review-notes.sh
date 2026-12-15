@@ -55,6 +55,32 @@
 #
 # Function definitions only when sourced. Sets no shell options.
 
+# >>> worker-zone loader (worker_zone_loader.py --write)
+# Writes into a worker's folder go through worker-zone.sh, beside this file.
+# BASH_SOURCE is empty when an agent sources this from zsh: then the synced
+# folder, as in ticket-env.sh. While the file is not there yet (a sync copies
+# it late), or is an older one, the plain commands stand in; with a deployment
+# file they refuse. _wz_take: the newest function of worker-zone.sh.
+if ! declare -f _wz_take >/dev/null 2>&1; then
+  _wz_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
+  case "$_wz_dir" in */*) _wz_dir="${_wz_dir%/*}/" ;; *) _wz_dir=./ ;; esac
+  if [ -f "${_wz_dir}worker-zone.sh" ]; then
+    # shellcheck source=worker-zone.sh
+    source "${_wz_dir}worker-zone.sh"
+  fi
+  if ! declare -f _wz_take >/dev/null 2>&1; then
+    _wz_absent() {
+      [ -e /etc/fleet-controller/deployment.json ] ||
+        [ -L /etc/fleet-controller/deployment.json ] || return 0
+      echo "worker-zone.sh is missing or too old in a two-user deployment; refused: ${1:-}" >&2
+      return 1
+    }
+    wz_view() { _WZ_PATH="$1" && _wz_absent "$1" || { _WZ_PATH=/dev/null/refused && return 1; }; }
+  fi
+  unset _wz_dir
+fi
+# <<< worker-zone loader
+
 _ERN_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 declare -f get_epic_manifest_field >/dev/null 2>&1 ||
@@ -71,7 +97,8 @@ EPIC_REVIEW_NOTES_MAX_CHARS=300
 
 # _ern_notes_file <TID>
 # Prints the path of the ticket's readable notes.md. Returns 1 when there is
-# no ticket directory, more than one, or no readable notes.md in it.
+# no ticket directory, more than one, or no readable notes.md in it, and 2
+# when control was refused it (two-user deployment).
 _ern_notes_file() {
   local tid="$1" root dir
   for root in "." "${REPOS_ROOT:-}"; do
@@ -79,6 +106,7 @@ _ern_notes_file() {
       continue
     fi
     dir=$(resolve_ticket_dir "$tid" "$root" 2>/dev/null) || dir=""
+    [ -z "$dir" ] || wz_view "$dir/notes.md" || return 2
     if [ -n "$dir" ] && [ -f "$dir/notes.md" ] && [ -r "$dir/notes.md" ]; then
       printf '%s\n' "$dir/notes.md"
       return 0
@@ -93,8 +121,8 @@ _ern_notes_file() {
 # Always returns 0.
 _ern_pr_repo() {
   local log_file="$1" pr="$2" repo=""
-  [ -f "$log_file" ] || return 0
-  repo=$(grep '|META|pr-created|info|' "$log_file" 2>/dev/null |
+  wz_view "$log_file" && [ -f "$log_file" ] || return 0
+  repo=$(grep '|META|pr-created|info|' "$_WZ_PATH" 2>/dev/null |
     awk -F'|' '{ s = $5; for (i = 6; i <= NF; i++) s = s "|" $i; print s }' |
     jq -rR --arg pr "$pr" 'fromjson? | objects
       | select(((.pr // "") | tostring) == $pr) | (.repo // empty) | strings' 2>/dev/null |
@@ -121,7 +149,8 @@ _ern_parse() {
   # Control characters go first, on the whole file: a carriage return or an
   # escape sequence never reaches the parser. A tab becomes a space, so it
   # cannot be read as a field separator below.
-  LC_ALL=C tr -d '\000-\010\013-\037\177' <"$notes" 2>/dev/null | LC_ALL=C tr '\t' ' ' |
+  wz_view "$notes" || return 1
+  LC_ALL=C tr -d '\000-\010\013-\037\177' <"$_WZ_PATH" 2>/dev/null | LC_ALL=C tr '\t' ' ' |
     LC_ALL=C awk -v room="$room" -v max="$max_chars" '
       # Zero-width and direction characters, as UTF-8 byte sequences:
       # U+200B-200F, U+2028-202E, U+2060, U+2066-2069, U+FEFF.
@@ -269,7 +298,12 @@ epic_review_notes_collect() {
       continue
     fi
 
-    notes_file=$(_ern_notes_file "$child") || notes_file=""
+    # Refused: the notes in it would be left out of the cleanup ticket, or no
+    # ticket made. The collection fails, as for a refused manifest.
+    notes_file=$(_ern_notes_file "$child") || {
+      [ $? -ne 2 ] || return 1
+      notes_file=""
+    }
     if [ -z "$notes_file" ]; then
       warnings+="_Warning: no readable notes.md for ${child}._"$'\n'
       continue

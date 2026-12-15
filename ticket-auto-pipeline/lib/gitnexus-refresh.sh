@@ -70,21 +70,24 @@
 # Writes into a worker's folder go through worker-zone.sh, beside this file.
 # BASH_SOURCE is empty when an agent sources this from zsh: then the synced
 # folder, as in ticket-env.sh. While the file is not there yet (a sync copies
-# it late) the plain commands stand in; with a deployment file they refuse.
-if ! declare -f _wz_judge >/dev/null 2>&1; then
+# it late), or is an older one, the plain commands stand in; with a deployment
+# file they refuse. _wz_take: the newest function of worker-zone.sh.
+if ! declare -f _wz_take >/dev/null 2>&1; then
   _wz_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
   case "$_wz_dir" in */*) _wz_dir="${_wz_dir%/*}/" ;; *) _wz_dir=./ ;; esac
   if [ -f "${_wz_dir}worker-zone.sh" ]; then
     # shellcheck source=worker-zone.sh
     source "${_wz_dir}worker-zone.sh"
-  else
+  fi
+  if ! declare -f _wz_take >/dev/null 2>&1; then
     _wz_absent() {
       [ -e /etc/fleet-controller/deployment.json ] ||
         [ -L /etc/fleet-controller/deployment.json ] || return 0
-      echo "worker-zone.sh is missing in a two-user deployment; refused: ${1:-}" >&2
+      echo "worker-zone.sh is missing or too old in a two-user deployment; refused: ${1:-}" >&2
       return 1
     }
     wz_append() { _wz_absent "$1" && printf '%s\n' "$2" >>"$1"; }
+    wz_view() { _WZ_PATH="$1" && _wz_absent "$1" || { _WZ_PATH=/dev/null/refused && return 1; }; }
     wz_on() { ! _wz_absent 2>/dev/null; }
   fi
   unset _wz_dir
@@ -151,7 +154,8 @@ _gr_timeout() {
 # _gr_branch_ctx <field> — a field of the log's last META|branch-context line.
 _gr_branch_ctx() {
   local line
-  line=$(grep '^[^|]*|META|branch-context|info|' "$_GR_LOG" 2>/dev/null | tail -1) || line=""
+  wz_view "$_GR_LOG" || return 0
+  line=$(grep '^[^|]*|META|branch-context|info|' "$_WZ_PATH" 2>/dev/null | tail -1) || line=""
   [ -n "$line" ] || return 0
   printf '%s\n' "${line#*|META|branch-context|info|}" | tr ';' '\n' | sed -n "s/^$1=//p" | head -1
 }
@@ -159,7 +163,8 @@ _gr_branch_ctx() {
 # _gr_targets — "repo<TAB>pr" per distinct repo across every META|pr-created
 # line (the latest PR per repo wins).
 _gr_targets() {
-  grep '|META|pr-created|info|' "$_GR_LOG" 2>/dev/null |
+  wz_view "$_GR_LOG" || return 0
+  grep '|META|pr-created|info|' "$_WZ_PATH" 2>/dev/null |
     awk -F'|' '{s=$5; for(i=6;i<=NF;i++) s=s"|"$i; print s}' |
     jq -r 'select(.repo != null and .repo != "") | [.repo, ((.pr // "") | tostring)] | @tsv' 2>/dev/null |
     awk -F'\t' '{last[$1]=$2; if (!($1 in seen)) {seen[$1]=1; order[++n]=$1}}

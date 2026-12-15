@@ -21,6 +21,32 @@
 # shell snapshots inject ZSH_VERSION references that trip it.
 set -eo pipefail
 
+# >>> worker-zone loader (worker_zone_loader.py --write)
+# Writes into a worker's folder go through worker-zone.sh, beside this file.
+# BASH_SOURCE is empty when an agent sources this from zsh: then the synced
+# folder, as in ticket-env.sh. While the file is not there yet (a sync copies
+# it late), or is an older one, the plain commands stand in; with a deployment
+# file they refuse. _wz_take: the newest function of worker-zone.sh.
+if ! declare -f _wz_take >/dev/null 2>&1; then
+  _wz_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
+  case "$_wz_dir" in */*) _wz_dir="${_wz_dir%/*}/" ;; *) _wz_dir=./ ;; esac
+  if [ -f "${_wz_dir}worker-zone.sh" ]; then
+    # shellcheck source=worker-zone.sh
+    source "${_wz_dir}worker-zone.sh"
+  fi
+  if ! declare -f _wz_take >/dev/null 2>&1; then
+    _wz_absent() {
+      [ -e /etc/fleet-controller/deployment.json ] ||
+        [ -L /etc/fleet-controller/deployment.json ] || return 0
+      echo "worker-zone.sh is missing or too old in a two-user deployment; refused: ${1:-}" >&2
+      return 1
+    }
+    wz_view() { _WZ_PATH="$1" && _wz_absent "$1" || { _WZ_PATH=/dev/null/refused && return 1; }; }
+  fi
+  unset _wz_dir
+fi
+# <<< worker-zone loader
+
 _RI_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 _RI_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-$_RI_LIB_DIR/..}"
 
@@ -52,22 +78,24 @@ fi
 # run_identity_current LOG_FILE
 # Prints the open run's run_id on stdout, or nothing if no run is open.
 run_identity_current() {
-  local log_file="$1"
+  local log_file="$1" log_view
+  wz_view "$log_file" || return 0
+  log_view="$_WZ_PATH"
   [ -f "$log_file" ] || return 0
 
   local run_line
-  run_line=$(grep -n '|META|run-id|info|' "$log_file" 2>/dev/null | tail -1 | cut -d: -f1) || true
+  run_line=$(grep -n '|META|run-id|info|' "$log_view" 2>/dev/null | tail -1 | cut -d: -f1) || true
   [ -n "$run_line" ] || return 0
 
   local outcome_line
-  outcome_line=$(grep -n '|META|outcome|' "$log_file" 2>/dev/null | tail -1 | cut -d: -f1) || true
+  outcome_line=$(grep -n '|META|outcome|' "$log_view" 2>/dev/null | tail -1 | cut -d: -f1) || true
 
   # An outcome at or after the last run-id line closes that run.
   if [ -n "$outcome_line" ] && [ "$outcome_line" -ge "$run_line" ]; then
     return 0
   fi
 
-  grep '|META|run-id|info|' "$log_file" 2>/dev/null | tail -1 |
+  grep '|META|run-id|info|' "$log_view" 2>/dev/null | tail -1 |
     awk -F'|' '{for(i=5;i<=NF;i++) printf "%s%s", $i, (i==NF?"":"|")}' |
     jq -r '.run_id // empty' 2>/dev/null
 }
@@ -216,7 +244,10 @@ run_identity_ticket_meta() {
   local tid="$1" log_file="$2"
   [ -n "$tid" ] && [ -n "$log_file" ] || return 0
   [ -n "${LINEAR_API_KEY:-}" ] || return 0
-  grep -q '|META|ticket-meta|' "$log_file" 2>/dev/null && return 0
+  local log_view
+  wz_view "$log_file" || return 0
+  log_view="$_WZ_PATH"
+  grep -q '|META|ticket-meta|' "$log_view" 2>/dev/null && return 0
 
   # get_issue is a shell function, not a binary `timeout` can exec directly,
   # so the timeout wraps a child bash that sources linear-api.sh fresh —

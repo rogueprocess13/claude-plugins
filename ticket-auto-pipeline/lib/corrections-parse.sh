@@ -10,23 +10,26 @@ set -eo pipefail
 # Writes into a worker's folder go through worker-zone.sh, beside this file.
 # BASH_SOURCE is empty when an agent sources this from zsh: then the synced
 # folder, as in ticket-env.sh. While the file is not there yet (a sync copies
-# it late) the plain commands stand in; with a deployment file they refuse.
-if ! declare -f _wz_judge >/dev/null 2>&1; then
+# it late), or is an older one, the plain commands stand in; with a deployment
+# file they refuse. _wz_take: the newest function of worker-zone.sh.
+if ! declare -f _wz_take >/dev/null 2>&1; then
   _wz_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
   case "$_wz_dir" in */*) _wz_dir="${_wz_dir%/*}/" ;; *) _wz_dir=./ ;; esac
   if [ -f "${_wz_dir}worker-zone.sh" ]; then
     # shellcheck source=worker-zone.sh
     source "${_wz_dir}worker-zone.sh"
-  else
+  fi
+  if ! declare -f _wz_take >/dev/null 2>&1; then
     _wz_absent() {
       [ -e /etc/fleet-controller/deployment.json ] ||
         [ -L /etc/fleet-controller/deployment.json ] || return 0
-      echo "worker-zone.sh is missing in a two-user deployment; refused: ${1:-}" >&2
+      echo "worker-zone.sh is missing or too old in a two-user deployment; refused: ${1:-}" >&2
       return 1
     }
     wz_append() { _wz_absent "$1" && printf '%s\n' "$2" >>"$1"; }
-    wz_open() { _WZ_PATH="$2" && _wz_absent "$2"; }
+    wz_open() { _WZ_PATH="$2" && _wz_absent "$2" || { _WZ_PATH=/dev/null/refused && return 1; }; }
     wz_close() { _WZ_PATH=""; }
+    wz_view() { _WZ_PATH="$1" && _wz_absent "$1" || { _WZ_PATH=/dev/null/refused && return 1; }; }
     wz_on() { ! _wz_absent 2>/dev/null; }
   fi
   unset _wz_dir
@@ -82,7 +85,8 @@ append_correction() {
   fi
 
   if [ -f "$notes" ]; then
-    cat "$notes" >"$notes_tmp" 2>/dev/null || {
+    wz_view "$notes" || true # one user from here on: the path itself
+    cat "$_WZ_PATH" >"$notes_tmp" 2>/dev/null || {
       echo "append_correction: failed to read $notes" >&2
       rm -f "$notes_tmp"
       return 1
@@ -134,7 +138,7 @@ get_corrections() {
     return 1
   fi
 
-  if [ ! -r "$notes" ]; then
+  if [ ! -r "$notes" ] || ! wz_view "$notes"; then
     echo "get_corrections: file unreadable: $notes" >&2
     printf 'CORRECTION_COUNT=%d\n' 0
     return 1
@@ -155,6 +159,7 @@ _corrections_load() {
   local notes="$1" filter="${2:-}"
   local in_marker=0 block_text="" line fact source corrected i found
   _CORR_FACT=() _CORR_SOURCE=() _CORR_CORRECTED=()
+  wz_view "$notes" || return 0 # both callers asked before
 
   while IFS= read -r line; do
     case "$line" in
@@ -196,7 +201,7 @@ _corrections_load() {
       fi
       ;;
     esac
-  done <"$notes"
+  done <"$_WZ_PATH"
 
   # Torn block at EOF (in_marker=1, no close): silently ignored
 

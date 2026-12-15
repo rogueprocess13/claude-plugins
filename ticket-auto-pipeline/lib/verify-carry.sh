@@ -35,6 +35,32 @@
 #   worktree-missing, new-worktree, no-repos-root. Always exits 0 on a
 #   decision; 2 on usage.
 
+# >>> worker-zone loader (worker_zone_loader.py --write)
+# Writes into a worker's folder go through worker-zone.sh, beside this file.
+# BASH_SOURCE is empty when an agent sources this from zsh: then the synced
+# folder, as in ticket-env.sh. While the file is not there yet (a sync copies
+# it late), or is an older one, the plain commands stand in; with a deployment
+# file they refuse. _wz_take: the newest function of worker-zone.sh.
+if ! declare -f _wz_take >/dev/null 2>&1; then
+  _wz_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
+  case "$_wz_dir" in */*) _wz_dir="${_wz_dir%/*}/" ;; *) _wz_dir=./ ;; esac
+  if [ -f "${_wz_dir}worker-zone.sh" ]; then
+    # shellcheck source=worker-zone.sh
+    source "${_wz_dir}worker-zone.sh"
+  fi
+  if ! declare -f _wz_take >/dev/null 2>&1; then
+    _wz_absent() {
+      [ -e /etc/fleet-controller/deployment.json ] ||
+        [ -L /etc/fleet-controller/deployment.json ] || return 0
+      echo "worker-zone.sh is missing or too old in a two-user deployment; refused: ${1:-}" >&2
+      return 1
+    }
+    wz_view() { _WZ_PATH="$1" && _wz_absent "$1" || { _WZ_PATH=/dev/null/refused && return 1; }; }
+  fi
+  unset _wz_dir
+fi
+# <<< worker-zone loader
+
 # control_git / control_git_legacy: the two names this file uses for git
 # (lib/control-git.sh, control-trust-audit S8). With that file missing both
 # names fail closed (exit 127): git is never run in its place.
@@ -148,26 +174,28 @@ _vc_docs_only() {
 }
 
 _vc_check() {
-  [ -f "$_vc_log" ] || _vc_no no-record
+  local _vc_view
+  wz_view "$_vc_log" && [ -f "$_vc_log" ] || _vc_no no-record
+  _vc_view="$_WZ_PATH"
   [ -n "$_vc_repos" ] || _vc_no no-repos-root
 
   # Line numbers of the last two VERIFY verdict lines and the last heads line.
   local verdicts last prev heads_ln heads_msg
-  verdicts=$(grep -nE '^[^|]*\|VERIFY\|verify\|(done|fail)\|' "$_vc_log" | tail -2)
+  verdicts=$(grep -nE '^[^|]*\|VERIFY\|verify\|(done|fail)\|' "$_vc_view" | tail -2)
   last=$(tail -1 <<<"$verdicts")
   [ -n "$last" ] || _vc_no not-pass
   [[ "$last" == *'|VERIFY|verify|done|PASS'* ]] || _vc_no not-pass
   local last_ln="${last%%:*}" prev_ln=0
   prev=$(head -1 <<<"$verdicts")
   [ "$prev" != "$last" ] && prev_ln="${prev%%:*}"
-  heads_ln=$(grep -n '^[^|]*|META|verify-heads|info|' "$_vc_log" | tail -1 | cut -d: -f1)
+  heads_ln=$(grep -n '^[^|]*|META|verify-heads|info|' "$_vc_view" | tail -1 | cut -d: -f1)
   [ -n "$heads_ln" ] && [ "$heads_ln" -gt "$prev_ln" ] && [ "$heads_ln" -lt "$last_ln" ] ||
     _vc_no no-record
-  heads_msg=$(sed -n "${heads_ln}p" "$_vc_log" | cut -d'|' -f5-)
+  heads_msg=$(sed -n "${heads_ln}p" "$_vc_view" | cut -d'|' -f5-)
 
   # The PASS must not have left anything unchecked.
   local pr unaddressed
-  pr=$(head -n "$last_ln" "$_vc_log" | grep '^[^|]*|META|phase-result|info|' |
+  pr=$(head -n "$last_ln" "$_vc_view" | grep '^[^|]*|META|phase-result|info|' |
     cut -d'|' -f5- | jq -c 'select(.phase == "VERIFY")' 2>/dev/null | tail -1)
   if [ -n "$pr" ]; then
     unaddressed=$(jq -r '.unaddressed // ""' <<<"$pr" 2>/dev/null)
@@ -195,7 +223,7 @@ _vc_check() {
 
   # Carry: the records a real PASS writes, in the same order.
   local vr met total
-  vr=$(head -n "$last_ln" "$_vc_log" | grep '^[^|]*|META|verifier-result|info|' |
+  vr=$(head -n "$last_ln" "$_vc_view" | grep '^[^|]*|META|verifier-result|info|' |
     cut -d'|' -f5- | jq -c 'select(.verifier == "playwright_uat")' 2>/dev/null | tail -1)
   met=$(jq -r '.criteria_met // 0' <<<"$vr" 2>/dev/null)
   total=$(jq -r '.criteria_total // 0' <<<"$vr" 2>/dev/null)

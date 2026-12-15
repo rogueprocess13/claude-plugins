@@ -4,6 +4,33 @@
 # NOTE: Does NOT set -euo pipefail — this is a sourceable library.
 # Callers are responsible for shell flags.
 
+# >>> worker-zone loader (worker_zone_loader.py --write)
+# Writes into a worker's folder go through worker-zone.sh, beside this file.
+# BASH_SOURCE is empty when an agent sources this from zsh: then the synced
+# folder, as in ticket-env.sh. While the file is not there yet (a sync copies
+# it late), or is an older one, the plain commands stand in; with a deployment
+# file they refuse. _wz_take: the newest function of worker-zone.sh.
+if ! declare -f _wz_take >/dev/null 2>&1; then
+  _wz_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
+  case "$_wz_dir" in */*) _wz_dir="${_wz_dir%/*}/" ;; *) _wz_dir=./ ;; esac
+  if [ -f "${_wz_dir}worker-zone.sh" ]; then
+    # shellcheck source=worker-zone.sh
+    source "${_wz_dir}worker-zone.sh"
+  fi
+  if ! declare -f _wz_take >/dev/null 2>&1; then
+    _wz_absent() {
+      [ -e /etc/fleet-controller/deployment.json ] ||
+        [ -L /etc/fleet-controller/deployment.json ] || return 0
+      echo "worker-zone.sh is missing or too old in a two-user deployment; refused: ${1:-}" >&2
+      return 1
+    }
+    wz_view() { _WZ_PATH="$1" && _wz_absent "$1" || { _WZ_PATH=/dev/null/refused && return 1; }; }
+    wz_on() { ! _wz_absent 2>/dev/null; }
+  fi
+  unset _wz_dir
+fi
+# <<< worker-zone loader
+
 _DASH_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # Shared scripts freshness (lib/lib-sync-check.sh): a plugin updated inside a
@@ -99,22 +126,28 @@ _fleet_dashboard_dispatch_status() {
 
 # _fleet_dashboard_hold_reason <tid> <workspace> — renders an already-emitted
 # pipeline-log fact (META|human-hold, or gate-check.sh's held: message),
-# never a new read. "-" when the ticket carries no hold.
+# never a new read. "-" when the ticket carries no hold. "log refused"
+# in a two-user deployment when the log is not read: a hold may be in it.
 _fleet_dashboard_hold_reason() {
   local tid="$1"
   local workspace="${2:-$(fleet_log_dir_or ./logs)}"
   local log_file="${workspace}/${tid}-pipeline.log"
   if declare -f fleet_log_refused >/dev/null 2>&1 && fleet_log_refused "$log_file"; then
-    echo "-"
+    wz_on && echo "log refused" || echo "-"
+    return
+  fi
+  if ! wz_view "$log_file"; then
+    echo "log refused"
     return
   fi
   [ -f "$log_file" ] || {
     echo "-"
     return
   }
+  local log_view="$_WZ_PATH"
 
   local hh_line
-  hh_line=$(grep '|META|human-hold|waiting|' "$log_file" 2>/dev/null | tail -1 |
+  hh_line=$(grep '|META|human-hold|waiting|' "$log_view" 2>/dev/null | tail -1 |
     awk -F'|' '{for(i=5;i<=NF;i++) printf "%s%s", $i, (i<NF?"|":"")}')
   if [ -n "$hh_line" ]; then
     local reason
@@ -126,7 +159,7 @@ _fleet_dashboard_hold_reason() {
   fi
 
   local gate_line
-  gate_line=$(grep '|GATE|gate|fail|held:' "$log_file" 2>/dev/null | tail -1 |
+  gate_line=$(grep '|GATE|gate|fail|held:' "$log_view" 2>/dev/null | tail -1 |
     awk -F'|' '{for(i=5;i<=NF;i++) printf "%s%s", $i, (i<NF?"|":"")}')
   if [ -n "$gate_line" ]; then
     echo "$gate_line"
@@ -145,13 +178,14 @@ _postmortem_issue_count() {
   local workspace="${2:-$(fleet_log_dir_or ./logs)}"
   local log_file="${workspace}/${tid}-pipeline.log"
 
-  if [ ! -f "$log_file" ] || { declare -f fleet_log_refused >/dev/null 2>&1 && fleet_log_refused "$log_file"; }; then
+  if [ ! -f "$log_file" ] || { declare -f fleet_log_refused >/dev/null 2>&1 && fleet_log_refused "$log_file"; } ||
+    ! wz_view "$log_file"; then
     echo "0"
     return 0
   fi
 
   local _filed
-  _filed=$(grep '|META|postmortem|info|' "$log_file" 2>/dev/null | tail -1 |
+  _filed=$(grep '|META|postmortem|info|' "$_WZ_PATH" 2>/dev/null | tail -1 |
     awk -F'|' '{for(i=5;i<=NF;i++) printf "%s%s", $i, (i==NF?"":"|")}' |
     jq -r '.filed // 0' 2>/dev/null || echo "0")
   echo "${_filed:-0}"
@@ -166,18 +200,22 @@ _postmortem_issue_count() {
 _observer_findings_summary() {
   local tid="$1"
   local workspace="${2:-$(fleet_log_dir_or ./logs)}"
-  local high=0 warn=0 f h w
+  local high=0 warn=0 f h w refused=""
   for f in "${workspace}/${tid}"-*-findings.jsonl; do
+    if ! wz_view "$f"; then
+      refused=1
+      continue
+    fi
     [ -f "$f" ] || continue
-    h=$(jq -s '[.[] | select(.severity=="HIGH")] | length' "$f" 2>/dev/null || echo 0)
-    w=$(jq -s '[.[] | select(.severity=="WARN")] | length' "$f" 2>/dev/null || echo 0)
+    h=$(jq -s '[.[] | select(.severity=="HIGH")] | length' "$_WZ_PATH" 2>/dev/null || echo 0)
+    w=$(jq -s '[.[] | select(.severity=="WARN")] | length' "$_WZ_PATH" 2>/dev/null || echo 0)
     high=$((high + ${h:-0}))
     warn=$((warn + ${w:-0}))
   done
   if [ "$high" -eq 0 ] && [ "$warn" -eq 0 ]; then
-    echo "-"
+    [ -n "$refused" ] && echo "refused" || echo "-"
   else
-    echo "${high}H/${warn}W"
+    echo "${high}H/${warn}W${refused:+ (more refused)}"
   fi
 }
 

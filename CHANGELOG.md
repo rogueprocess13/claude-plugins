@@ -17,6 +17,24 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.220.0 / fleet-controller 0.131.0 (2026-12-15) — control's bash reads of worker files
+
+Two-user deployments only (slice P3c). With no `/etc/fleet-controller/deployment.json` the scripts read by path as before, but for the two notes at the end.
+
+- **Every read of a pipeline, heartbeat or activity log, `notes.md`, the outbox, `runs.jsonl`, a worker's output or a manifest in a control-run script goes through `wz_view`** (`lib/worker-zone.sh`): the file is opened once by fleetd's hardened reader and read by its descriptor. A link, a linked folder or a FIFO at the name is refused. A refusal gives the strict answer (no merge, no resume, attempts used up, "not known"), never "nothing there". `scripts/bash-worker-reads-baseline.tsv` goes down to one row.
+- **One process per fleet scan** opens all manifests and logs, where each manifest read started its own.
+- **`ticket_manifest_exists` and `epic_manifest_exists` answer 2 for a refused manifest.** `ensure_ticket_manifest`, the epic cleanup sweep, `flow.sh` (exit 13), `cancel.sh` (exit 3) and dispatch stop on it. Nothing is created over a name control could not read.
+- **`pr-feedback-check` answers `NEXT=REFUSED`** for a log control does not read: not a route.
+- **fleetd's plain Python reads of worker files are gone too**: the store's sweep, the observer, the exporter, the plan-review and inspector instructions (their text goes into a worker's prompt) and two log checks in fleetd. A refused file is skipped with one line and keeps its stored offset. The exporter and the observer read the deployment file themselves; the observer takes contracts and exit records from control's folder. `fleetd/tests/test_worker_plain_reads.py` counts the plain reads left, each with its reason.
+- **One bad line stays with its ticket.** A verdict record `jq` cannot read counts as a BLOCK (it hid every recorded verdict before), and a line in `runs.jsonl` that is no JSON object is left out of the merge poll and the score export (it ended both for all tickets).
+- **"Absent" means proved absent.** A name is absent only when its nearest folder can be searched and holds no such entry. A linked, dangling, looping or closed folder (mode 000, no search or read right) and a folder at the name are refused, for `wz_view`, `wz_view_scan`, the manifest readers and `zone_io.py` alike. No process is started for a file the shell can prove absent.
+- **The entry gate stops on a file it is refused** (`TICKET_FILE_UNREADABLE`, exit 2; `--mode implement`: `IMPLEMENT_AUTH=none`, exit 1): the ticket's manifest, `notes.md`, `context.md`, the planner's `body.md` or the plan, checked before anything else in all four modes. The readiness scorer falls to its "unavailable" default, never to the looser mode.
+- **No looser answer for a refused file** in the review floor of the outcome label (`Hard`), auto-merge's branch lookup, the ticket class of the merge rule, the DoR and planned-body checks (a cached "ready" and the tracker's text are not used), the epic notes, six fleet detectors (a warning) and the dashboard. `approve.sh` says when the rows of `notes.md` could not be shown.
+- **Descriptors:** `wz_view_end` closes what the scan opened, a scan never uses more than the limit, and the soft `ulimit -n` is raised once when it is reached.
+- **fleetd does not start on an older pipeline** (`TWO_USER_PIPELINE_TOO_OLD`): the script root, or the installed pipeline, must have `lib/worker-zone.sh` with `wz_view` and be at least the `two-user-deployment` line of `requires-flags.tsv`.
+- **fleetd may be started in a folder of control's own.** The startup environment check, the ticket preamble, the resume lookup and the look for a project `playwright` server use the tickets root.
+- **Both modes:** a log, outbox, findings or output line of a worker that is nested too deeply, is valid JSON but no object, or has a field of the wrong type no longer raises out of fleetd's cycle or a reap. It is skipped, or the field is left out. The two hold intake passes and the store's sweep go on after a ticket or file that fails, with one stderr line. A lone surrogate in JSON is replaced. An observer rule that fails costs only its own finding. A `gate-held` record whose reason is no text is a hold. `_count_restarts` and `_last_effective_line` return 1 for a refused log. A `flow.sh` beside an older `manifest-read.sh` no longer prints a missing function. `verdict-recompute.sh` takes the age of a linked evidence file from the file, not the link.
+
 ## 0.219.0 / fleet-controller 0.130.0 (2026-12-15) — control's git runs as the worker
 
 Two-user deployments only (slice P6). With no `/etc/fleet-controller/deployment.json` nothing changes.

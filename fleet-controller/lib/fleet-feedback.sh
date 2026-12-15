@@ -10,22 +10,26 @@
 # Writes into a worker's folder go through worker-zone.sh, beside this file.
 # BASH_SOURCE is empty when an agent sources this from zsh: then the synced
 # folder, as in ticket-env.sh. While the file is not there yet (a sync copies
-# it late) the plain commands stand in; with a deployment file they refuse.
-if ! declare -f _wz_judge >/dev/null 2>&1; then
+# it late), or is an older one, the plain commands stand in; with a deployment
+# file they refuse. _wz_take: the newest function of worker-zone.sh.
+if ! declare -f _wz_take >/dev/null 2>&1; then
   _wz_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
   case "$_wz_dir" in */*) _wz_dir="${_wz_dir%/*}/" ;; *) _wz_dir=./ ;; esac
   if [ -f "${_wz_dir}worker-zone.sh" ]; then
     # shellcheck source=worker-zone.sh
     source "${_wz_dir}worker-zone.sh"
-  else
+  fi
+  if ! declare -f _wz_take >/dev/null 2>&1; then
     _wz_absent() {
       [ -e /etc/fleet-controller/deployment.json ] ||
         [ -L /etc/fleet-controller/deployment.json ] || return 0
-      echo "worker-zone.sh is missing in a two-user deployment; refused: ${1:-}" >&2
+      echo "worker-zone.sh is missing or too old in a two-user deployment; refused: ${1:-}" >&2
       return 1
     }
     wz_put() { _wz_absent "$1" && printf '%s\n' "$2" >"$1.tmp.$$" && mv -f "$1.tmp.$$" "$1"; }
     wz_mkdir() { _wz_absent "$1" && mkdir -p "$1"; }
+    wz_view() { _WZ_PATH="$1" && _wz_absent "$1" || { _WZ_PATH=/dev/null/refused && return 1; }; }
+    wz_view_end() { :; }
     wz_on() { ! _wz_absent 2>/dev/null; }
   fi
   unset _wz_dir
@@ -193,6 +197,7 @@ fleet_aggregate_feedback() {
   local total_entries=0
   local readiness_gap_total=0 # readiness-feedback-loop — sum of gate-stop + no-test-user occurrences
 
+  declare -f fleet_view_scan >/dev/null 2>&1 && fleet_view_scan "$workspace"
   for log_file in "$workspace"/*-pipeline.log; do
     declare -f fleet_log_refused >/dev/null 2>&1 && fleet_log_refused "$log_file" && continue
     [ -f "$log_file" ] || continue
@@ -202,18 +207,20 @@ fleet_aggregate_feedback() {
     [ -z "$tid" ] && continue
 
     # Find META|planner-feedback entries in this pipeline log
-    local fb_lines
-    fb_lines=$(command grep '|META|planner-feedback|' "$log_file" 2>/dev/null || true)
+    local fb_lines log_view
+    wz_view "$log_file" || continue
+    log_view="$_WZ_PATH"
+    fb_lines=$(command grep '|META|planner-feedback|' "$log_view" 2>/dev/null || true)
 
     # readiness-feedback-loop: scan for the two readiness-gap signals
     # independently of whether this ticket ever wrote a planner-feedback
     # entry — a gate-stopped ticket never reaches implement, so it never
     # writes one, and is the exact case this scan exists to surface.
     local gate_stop_lines gate_stop_n verify_notuser_n
-    gate_stop_lines=$(command grep '|META|gate-stop|fail|TICKET_NOT_READY' "$log_file" 2>/dev/null || true)
+    gate_stop_lines=$(command grep '|META|gate-stop|fail|TICKET_NOT_READY' "$log_view" 2>/dev/null || true)
     gate_stop_n=$(printf '%s\n' "$gate_stop_lines" | grep -c . 2>/dev/null || true)
     [ -z "$gate_stop_n" ] && gate_stop_n=0
-    verify_notuser_n=$(command grep -c '|VERIFY|pre-flight|fail|No test user found' "$log_file" 2>/dev/null || true)
+    verify_notuser_n=$(command grep -c '|VERIFY|pre-flight|fail|No test user found' "$log_view" 2>/dev/null || true)
     [ -z "$verify_notuser_n" ] && verify_notuser_n=0
 
     # Nothing of interest in this log at all — skip before any manifest
@@ -304,6 +311,7 @@ fleet_aggregate_feedback() {
       done
     done <<<"$fb_lines"
   done
+  wz_view_end
 
   if [ "$total_entries" -eq 0 ] && [ "$readiness_gap_total" -eq 0 ]; then
     echo "no feedback to aggregate"

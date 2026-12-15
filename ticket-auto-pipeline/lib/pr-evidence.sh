@@ -40,21 +40,24 @@
 # Writes into a worker's folder go through worker-zone.sh, beside this file.
 # BASH_SOURCE is empty when an agent sources this from zsh: then the synced
 # folder, as in ticket-env.sh. While the file is not there yet (a sync copies
-# it late) the plain commands stand in; with a deployment file they refuse.
-if ! declare -f _wz_judge >/dev/null 2>&1; then
+# it late), or is an older one, the plain commands stand in; with a deployment
+# file they refuse. _wz_take: the newest function of worker-zone.sh.
+if ! declare -f _wz_take >/dev/null 2>&1; then
   _wz_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
   case "$_wz_dir" in */*) _wz_dir="${_wz_dir%/*}/" ;; *) _wz_dir=./ ;; esac
   if [ -f "${_wz_dir}worker-zone.sh" ]; then
     # shellcheck source=worker-zone.sh
     source "${_wz_dir}worker-zone.sh"
-  else
+  fi
+  if ! declare -f _wz_take >/dev/null 2>&1; then
     _wz_absent() {
       [ -e /etc/fleet-controller/deployment.json ] ||
         [ -L /etc/fleet-controller/deployment.json ] || return 0
-      echo "worker-zone.sh is missing in a two-user deployment; refused: ${1:-}" >&2
+      echo "worker-zone.sh is missing or too old in a two-user deployment; refused: ${1:-}" >&2
       return 1
     }
     wz_append() { _wz_absent "$1" && printf '%s\n' "$2" >>"$1"; }
+    wz_view() { _WZ_PATH="$1" && _wz_absent "$1" || { _WZ_PATH=/dev/null/refused && return 1; }; }
   fi
   unset _wz_dir
 fi
@@ -94,12 +97,14 @@ _pe_parse_url() {
 
 # _pe_window <log> — lines of the current run (after the last META|run-id).
 _pe_window() {
-  local log="$1" start
-  start=$(grep -n '|META|run-id|info|' "$log" 2>/dev/null | tail -1 | cut -d: -f1) || start=""
+  local log="$1" start log_view
+  wz_view "$log" || return 1
+  log_view="$_WZ_PATH"
+  start=$(grep -n '|META|run-id|info|' "$log_view" 2>/dev/null | tail -1 | cut -d: -f1) || start=""
   if [ -n "$start" ]; then
-    tail -n "+$start" "$log" 2>/dev/null
+    tail -n "+$start" "$log_view" 2>/dev/null
   else
-    cat "$log" 2>/dev/null
+    cat "$log_view" 2>/dev/null
   fi
 }
 
@@ -196,23 +201,28 @@ _pe_verify() {
 }
 
 pr_evidence_backfill() {
-  local log="${1:-}" tid="${2:-}"
+  local log="${1:-}" tid="${2:-}" log_view
+  # Refused (two-user deployment): which pull request is recorded is not
+  # known, so none is added.
+  wz_view "$log" || return 0
+  log_view="$_WZ_PATH"
   [ -f "$log" ] && [ -n "$tid" ] || return 0
 
   # 1. Never beside an existing record of this run (real or backfilled).
-  grep -q '|META|pr-created|info|' < <(_pe_window "$log") && return 0
+  grep -q '|META|pr-created|info|' \
+    < <(_pe_window "$log") && return 0
 
   # 2. Candidates.
   local urls checkout nums
-  urls=$(grep -E '^[^|]*\|(VERIFY|PR-REVIEW)\|' "$log" 2>/dev/null | grep -oE "$_PE_URL_RE" | awk '!seen[$0]++') || urls=""
-  checkout=$(grep '|PR-REVIEW|checkout-pr|done|' "$log" 2>/dev/null | tail -1 |
+  urls=$(grep -E '^[^|]*\|(VERIFY|PR-REVIEW)\|' "$log_view" 2>/dev/null | grep -oE "$_PE_URL_RE" | awk '!seen[$0]++') || urls=""
+  checkout=$(grep '|PR-REVIEW|checkout-pr|done|' "$log_view" 2>/dev/null | tail -1 |
     awk -F'|' '{s=$5; for(i=6;i<=NF;i++) s=s"|"$i; print s}') || checkout=""
   nums=$(grep -oE '[0-9]+' <<<"$checkout" | awk '!seen[$0]++') || nums=""
   [ -n "$urls$nums" ] || return 0
 
   # 3. Verification context — missing any part means nothing is verifiable.
   local branch slugs="" wt slug
-  branch=$(grep '|META|branch-context|info|' "$log" 2>/dev/null | tail -1 |
+  branch=$(grep '|META|branch-context|info|' "$log_view" 2>/dev/null | tail -1 |
     awk -F'|' '{s=$5; for(i=6;i<=NF;i++) s=s"|"$i; print s}' |
     tr ';' '\n' | sed -n 's/^ticket=//p' | head -1) || branch=""
   if [ -n "${REPOS_ROOT:-}" ]; then
@@ -252,8 +262,9 @@ pr_evidence_backfill() {
       ;;
     esac
     if url=$(_pe_verify "$branch" "$u"); then
-      _pe_append "$log" "$(jq -nc --argjson pr "$num" --arg url "$url" --arg repo "$repo" \
-        '{pr: $pr, url: $url, repo: $repo, backfill: true}')"
+      _pe_append "$log" \
+        "$(jq -nc --argjson pr "$num" --arg url "$url" --arg repo "$repo" \
+          '{pr: $pr, url: $url, repo: $repo, backfill: true}')"
       recorded="$recorded${repo}#${num} "
     else
       rejected="$rejected $u(fork-or-head-not-ticket-branch-or-gh-failed)"
@@ -266,8 +277,9 @@ pr_evidence_backfill() {
     found=""
     for slug in $slugs; do
       if url=$(_pe_verify "$branch" "$n" --repo "$slug"); then
-        _pe_append "$log" "$(jq -nc --argjson pr "$n" --arg url "$url" --arg repo "$slug" \
-          '{pr: $pr, url: $url, repo: $repo, backfill: true}')"
+        _pe_append "$log" \
+          "$(jq -nc --argjson pr "$n" --arg url "$url" --arg repo "$slug" \
+            '{pr: $pr, url: $url, repo: $repo, backfill: true}')"
         recorded="$recorded${slug}#${n} "
         found=1
         break

@@ -255,6 +255,11 @@ _outbox_drain_one_board() {
   local tid="$1" board_id="$2" driver_script="$3"
   local outbox
   outbox=$(_outbox_drain_file "$tid")
+  if ! wz_view "$outbox"; then
+    echo "outbox-drain.sh: the outbox was refused: ${outbox} — nothing drained for ${tid}/${board_id}" >&2
+    return 1
+  fi
+  local outbox_view="$_WZ_PATH"
   [ -f "$outbox" ] || return 0
 
   board_cursor_lock "$tid" "$board_id" || return 1
@@ -298,7 +303,7 @@ _outbox_drain_one_board() {
       rc=1
       break
     fi
-  done <"$outbox"
+  done <"$outbox_view"
 
   board_cursor_unlock
   return "$rc"

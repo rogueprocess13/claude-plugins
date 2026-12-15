@@ -307,7 +307,8 @@ class Gate(_Tmp):
 
     def test_the_gate_runs_before_the_supervisor(self):
         text = (FLEET / 'fleetd' / '__main__.py').read_text()
-        order = [text.index('    script_root_gate()\n    control_facts_gate()'),
+        order = [text.index('    script_root_gate()\n    two_user_pipeline_gate()\n'
+                            '    control_facts_gate()'),
                  text.index('state_dir = control_state_gate(state_dir)')]
         self.assertEqual(order, sorted(order))
 
@@ -513,7 +514,7 @@ class RequiresFlagsFile(unittest.TestCase):
         self.assertIsNone(why)
         version = json.loads((REPO / 'ticket-auto-pipeline' / '.claude-plugin'
                               / 'plugin.json').read_text())['version']
-        self.assertLessEqual(cf._version(minimum), cf._version(version))
+        self.assertLessEqual(cf.version_numbers(minimum), cf.version_numbers(version))
 
 
 if __name__ == '__main__':

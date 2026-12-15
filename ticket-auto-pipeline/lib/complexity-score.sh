@@ -47,20 +47,23 @@ set -eo pipefail
 # Writes into a worker's folder go through worker-zone.sh, beside this file.
 # BASH_SOURCE is empty when an agent sources this from zsh: then the synced
 # folder, as in ticket-env.sh. While the file is not there yet (a sync copies
-# it late) the plain commands stand in; with a deployment file they refuse.
-if ! declare -f _wz_judge >/dev/null 2>&1; then
+# it late), or is an older one, the plain commands stand in; with a deployment
+# file they refuse. _wz_take: the newest function of worker-zone.sh.
+if ! declare -f _wz_take >/dev/null 2>&1; then
   _wz_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
   case "$_wz_dir" in */*) _wz_dir="${_wz_dir%/*}/" ;; *) _wz_dir=./ ;; esac
   if [ -f "${_wz_dir}worker-zone.sh" ]; then
     # shellcheck source=worker-zone.sh
     source "${_wz_dir}worker-zone.sh"
-  else
+  fi
+  if ! declare -f _wz_take >/dev/null 2>&1; then
     _wz_absent() {
       [ -e /etc/fleet-controller/deployment.json ] ||
         [ -L /etc/fleet-controller/deployment.json ] || return 0
-      echo "worker-zone.sh is missing in a two-user deployment; refused: ${1:-}" >&2
+      echo "worker-zone.sh is missing or too old in a two-user deployment; refused: ${1:-}" >&2
       return 1
     }
+    wz_view() { _WZ_PATH="$1" && _wz_absent "$1" || { _WZ_PATH=/dev/null/refused && return 1; }; }
     wz_on() { ! _wz_absent 2>/dev/null; }
   fi
   unset _wz_dir
@@ -104,6 +107,8 @@ shift 2
 notes="$td/notes.md"
 block="$notes.block.$$"
 trap 'rm -f "$block"' EXIT
+wz_view "$notes" || _cs_die 12 "notes.md cannot be read: $notes"
+notes_view="$_WZ_PATH"
 
 case "$cmd" in
 write)
@@ -177,7 +182,7 @@ blast)
   fi
   printf 'BLAST_OVERRIDE=%s\nBLAST_REASON=%q\nBLAST_ADDITIVE_SKIP=%q\nBLAST_VALUE_ONLY_SKIP=%q\n' \
     "$BLAST_OVERRIDE" "$BLAST_REASON" "$BLAST_ADDITIVE_SKIP" "$BLAST_VALUE_ONLY_SKIP"
-  section=$(awk '/^## Complexity[ \t\r]*$/ && !s { s = 1; next } s && /^## / { exit } s' "$notes")
+  section=$(awk '/^## Complexity[ \t\r]*$/ && !s { s = 1; next } s && /^## / { exit } s' "$notes_view")
   score=$(_cs_field "$section" Score)
   weighted=$(_cs_field "$section" 'Weighted score')
   axes=$(_cs_field "$section" 'Axes fired')
@@ -217,7 +222,7 @@ summary)
   [ $# -le 1 ] || _cs_usage
   case "$stage" in sweep | final) ;; *) _cs_usage ;; esac
   [ -f "$notes" ] || _cs_die 12 "notes.md not found: $notes"
-  section=$(awk '/^## Complexity[ \t\r]*$/ && !s { s = 1; next } s && /^## / { exit } s' "$notes")
+  section=$(awk '/^## Complexity[ \t\r]*$/ && !s { s = 1; next } s && /^## / { exit } s' "$notes_view")
   score=$(_cs_field "$section" Score)
   score="${score%% *}"
   case "$score" in simple | complex) ;; *) _cs_die 3 "no complexity score in $notes" ;; esac

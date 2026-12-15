@@ -8,6 +8,33 @@
 # -u (nounset) intentionally omitted, matching run-identity.sh/run-summary.sh.
 set -eo pipefail
 
+# >>> worker-zone loader (worker_zone_loader.py --write)
+# Writes into a worker's folder go through worker-zone.sh, beside this file.
+# BASH_SOURCE is empty when an agent sources this from zsh: then the synced
+# folder, as in ticket-env.sh. While the file is not there yet (a sync copies
+# it late), or is an older one, the plain commands stand in; with a deployment
+# file they refuse. _wz_take: the newest function of worker-zone.sh.
+if ! declare -f _wz_take >/dev/null 2>&1; then
+  _wz_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
+  case "$_wz_dir" in */*) _wz_dir="${_wz_dir%/*}/" ;; *) _wz_dir=./ ;; esac
+  if [ -f "${_wz_dir}worker-zone.sh" ]; then
+    # shellcheck source=worker-zone.sh
+    source "${_wz_dir}worker-zone.sh"
+  fi
+  if ! declare -f _wz_take >/dev/null 2>&1; then
+    _wz_absent() {
+      [ -e /etc/fleet-controller/deployment.json ] ||
+        [ -L /etc/fleet-controller/deployment.json ] || return 0
+      echo "worker-zone.sh is missing or too old in a two-user deployment; refused: ${1:-}" >&2
+      return 1
+    }
+    wz_view() { _WZ_PATH="$1" && _wz_absent "$1" || { _WZ_PATH=/dev/null/refused && return 1; }; }
+    wz_on() { ! _wz_absent 2>/dev/null; }
+  fi
+  unset _wz_dir
+fi
+# <<< worker-zone loader
+
 _MP_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 if ! declare -f runs_append >/dev/null 2>&1; then
@@ -180,6 +207,19 @@ _merge_poll_stale_ev() {
     '{kind:"merge",tid:$tid,pr:$pr,repo:(if $repo == "" then null else $repo end),state:"stale",merged_at:null,merge_sha:null,observed_at:(now|strftime("%Y-%m-%dT%H:%M:%SZ"))}'
 }
 
+# _merge_poll_slurp VIEW JQ_ARGS... — `jq -s` over a runs.jsonl. Every ticket's
+# records are in that one file and a worker writes it: with two users a line
+# that is no JSON object is left out, or it would end the poll for all tickets.
+_merge_poll_slurp() {
+  local runs_view="$1"
+  shift
+  if wz_on; then
+    jq -cR 'fromjson? | objects' <"$runs_view" | jq -s "$@"
+  else
+    jq -s "$@" <"$runs_view"
+  fi
+}
+
 # ── merge_poll_candidates ─────────────────────────────────────────────────────
 # Usage: merge_poll_candidates RUNS_FILE
 # Prints a JSON array on stdout: one entry per tid whose latest `run` event
@@ -202,7 +242,7 @@ _merge_poll_stale_ev() {
 # and recorded stale, which ends it.
 merge_poll_candidates() {
   local runs_file="$1"
-  [ -f "$runs_file" ] || return 0
+  wz_view "$runs_file" && [ -f "$runs_file" ] || return 0
 
   local ctl=false cfile=/dev/null
   if _merge_poll_control; then
@@ -213,7 +253,7 @@ merge_poll_candidates() {
     fi
   fi
 
-  jq -sc --argjson ctl "$ctl" --rawfile ctlraw "$cfile" '
+  _merge_poll_slurp "$_WZ_PATH" -c --argjson ctl "$ctl" --rawfile ctlraw "$cfile" '
     (if $ctl then
       ($ctlraw | split("\n") | map(fromjson? | objects | select(.kind == "merge")
         | [.tid, .repo, .pr, .state, .observed_at] | map(tojson) | join("\t")))
@@ -242,7 +282,7 @@ merge_poll_candidates() {
           end
         end
       )
-  ' <"$runs_file" 2>/dev/null || echo "[]"
+  ' 2>/dev/null || echo "[]"
 }
 
 # ── merge_poll_one ────────────────────────────────────────────────────────────
@@ -363,13 +403,14 @@ merge_poll_close_merged() {
       | unique | .[]' "$cfile" 2>/dev/null || true)
     tids=$(printf '%s' "$tids" | sort -u)
   else
+    wz_view "$runs_file" || return 0
     tids=$(jq -rRs --arg since "$since" --arg only "$only_tid" '
       [split("\n")[] | fromjson? | objects
         | select(.kind == "merge" and .state == "merged")
-        | select((.tid // "") | test("^[A-Za-z0-9_-]+$"))
+        | select((.tid // "") | strings | test("^[A-Za-z0-9_-]+$"))
         | select($only == "" or .tid == $only)
         | select((.observed_at // "") >= $since)
-        | .tid] | unique | .[]' "$runs_file" 2>/dev/null) || tids=""
+        | .tid] | unique | .[]' "$_WZ_PATH" 2>/dev/null) || tids=""
   fi
   [ -n "$tids" ] || return 0
 
@@ -707,10 +748,13 @@ merge_poll_observe_pair() {
     # runs_append returns 0 on a lock timeout or a failed write, and then an
     # older `merged` record (which a worker can write) would decide the
     # merge state. Not on record: nothing closes.
+    # A refused file counts as 0 both times: nothing closes.
     local before after
-    before=$(grep -cxF -- "$ev" "$runs_file" 2>/dev/null) || before=0
+    wz_view "$runs_file" || true
+    before=$(grep -cxF -- "$ev" "$_WZ_PATH" 2>/dev/null) || before=0
     runs_append "$runs_file" "$ev"
-    after=$(grep -cxF -- "$ev" "$runs_file" 2>/dev/null) || after=0
+    wz_view "$runs_file" || true
+    after=$(grep -cxF -- "$ev" "$_WZ_PATH" 2>/dev/null) || after=0
     if [ "$after" -le "$before" ]; then
       echo "merge-poll: the observation of $repo#$n was not written to $runs_file; nothing closed. Run this again." >&2
       exit 3

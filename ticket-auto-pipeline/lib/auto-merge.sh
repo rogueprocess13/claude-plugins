@@ -66,21 +66,24 @@ set -eo pipefail
 # Writes into a worker's folder go through worker-zone.sh, beside this file.
 # BASH_SOURCE is empty when an agent sources this from zsh: then the synced
 # folder, as in ticket-env.sh. While the file is not there yet (a sync copies
-# it late) the plain commands stand in; with a deployment file they refuse.
-if ! declare -f _wz_judge >/dev/null 2>&1; then
+# it late), or is an older one, the plain commands stand in; with a deployment
+# file they refuse. _wz_take: the newest function of worker-zone.sh.
+if ! declare -f _wz_take >/dev/null 2>&1; then
   _wz_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
   case "$_wz_dir" in */*) _wz_dir="${_wz_dir%/*}/" ;; *) _wz_dir=./ ;; esac
   if [ -f "${_wz_dir}worker-zone.sh" ]; then
     # shellcheck source=worker-zone.sh
     source "${_wz_dir}worker-zone.sh"
-  else
+  fi
+  if ! declare -f _wz_take >/dev/null 2>&1; then
     _wz_absent() {
       [ -e /etc/fleet-controller/deployment.json ] ||
         [ -L /etc/fleet-controller/deployment.json ] || return 0
-      echo "worker-zone.sh is missing in a two-user deployment; refused: ${1:-}" >&2
+      echo "worker-zone.sh is missing or too old in a two-user deployment; refused: ${1:-}" >&2
       return 1
     }
     wz_append() { _wz_absent "$1" && printf '%s\n' "$2" >>"$1"; }
+    wz_view() { _WZ_PATH="$1" && _wz_absent "$1" || { _WZ_PATH=/dev/null/refused && return 1; }; }
   fi
   unset _wz_dir
 fi
@@ -117,7 +120,8 @@ _am_out() {
 
 # _am_last_msg <log> <prefix> — field 5.. of the last line containing prefix.
 _am_last_msg() {
-  grep -F -- "$2" "$1" 2>/dev/null | tail -1 |
+  wz_view "$1" || return 0
+  grep -F -- "$2" "$_WZ_PATH" 2>/dev/null | tail -1 |
     awk -F'|' '{s=$5; for(i=6;i<=NF;i++) s=s"|"$i; print s}' || true
 }
 
@@ -261,7 +265,8 @@ main() {
   # (lib/phase-route.sh, seam audit Track 0.2) — a missing or invalid review
   # verdict reads BLOCK there, so it can never reach a merge here.
   local review
-  review=$(grep -E '^[^|]*\|PR-REVIEW\|pr-review\|(done|fail)\|' "$_AM_LOG" 2>/dev/null | tail -1 |
+  wz_view "$_AM_LOG" || true # refused: no review verdict, so no merge
+  review=$(grep -E '^[^|]*\|PR-REVIEW\|pr-review\|(done|fail)\|' "$_WZ_PATH" 2>/dev/null | tail -1 |
     cut -d'|' -f4-) || review=""
   case "$review" in
   "done|OK"*) ;;
@@ -305,7 +310,12 @@ main() {
   # PR's head must equal it — no recorded branch means nothing to compare
   # against, so no merge.
   local ticket_branch
-  ticket_branch=$(grep '^[^|]*|META|branch-context|info|' "$_AM_LOG" 2>/dev/null | tail -1 |
+  # Refused: a recorded branch may be there. Never the environment's instead.
+  if ! wz_view "$_AM_LOG"; then
+    _am_out skipped "pipeline log not readable"
+    return 3
+  fi
+  ticket_branch=$(grep '^[^|]*|META|branch-context|info|' "$_WZ_PATH" 2>/dev/null | tail -1 |
     awk -F'|' '{s=$5; for(i=6;i<=NF;i++) s=s"|"$i; print s}' |
     tr ';' '\n' | sed -n 's/^ticket=//p' | head -1) || ticket_branch=""
   [ -n "$ticket_branch" ] || ticket_branch="${TICKET_BRANCH:-}"

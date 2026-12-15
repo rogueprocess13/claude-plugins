@@ -288,10 +288,16 @@ _ecs_one_line() {
 # _ecs_mark_attach <TID> — every step is idempotent. On success the state is
 # `done`. A failure leaves `created`, and the next run repeats this step.
 _ecs_mark_attach() {
-  local tid="$1" rc=0
+  local tid="$1" rc=0 exists_rc=0
   # After create.sh exit 5, and for an adopted ticket whose run was killed,
   # the ticket has no manifest yet. The writer below needs both manifests.
-  if ! ticket_manifest_exists "$tid" 2>/dev/null; then
+  # One that control was refused is there: a new one would replace it.
+  ticket_manifest_exists "$tid" 2>/dev/null || exists_rc=$?
+  if manifest_refused "$exists_rc"; then
+    _ecs_err "the manifest of $tid was refused; state stays 'created'"
+    _ecs_out created "$tid"
+  fi
+  if [ "$exists_rc" -ne 0 ]; then
     if ! write_ticket_manifest "$tid" "_adhoc" "chore" >/dev/null; then
       _ecs_err "cannot write the ticket manifest of $tid; state stays 'created'"
       _ecs_out created "$tid"

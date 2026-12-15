@@ -472,6 +472,8 @@ test-fleetd:
 	python3 -m pytest fleet-controller/fleetd/tests/test_worker_zone.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_worker_zone_loader.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_worker_zone_writes.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_worker_plain_reads.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_worker_sidecar_reads.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_zone_io.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_log_reads.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_log_hold_review.py -v
@@ -500,6 +502,8 @@ test-fleetd:
 	python3 -m pytest fleet-controller/fleetd/tests/test_lib_sync_cycle.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_plugin_root_parity.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_worker_home.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_two_user_pipeline.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_worker_json_shapes.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_version_drift.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_spawn_backend.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_assurance.py -v

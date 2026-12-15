@@ -14,6 +14,33 @@
 #
 # Dependencies: curl, python3 (JSON parse of the API response).
 
+# >>> worker-zone loader (worker_zone_loader.py --write)
+# Writes into a worker's folder go through worker-zone.sh, beside this file.
+# BASH_SOURCE is empty when an agent sources this from zsh: then the synced
+# folder, as in ticket-env.sh. While the file is not there yet (a sync copies
+# it late), or is an older one, the plain commands stand in; with a deployment
+# file they refuse. _wz_take: the newest function of worker-zone.sh.
+if ! declare -f _wz_take >/dev/null 2>&1; then
+  _wz_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
+  case "$_wz_dir" in */*) _wz_dir="${_wz_dir%/*}/" ;; *) _wz_dir=./ ;; esac
+  if [ -f "${_wz_dir}worker-zone.sh" ]; then
+    # shellcheck source=worker-zone.sh
+    source "${_wz_dir}worker-zone.sh"
+  fi
+  if ! declare -f _wz_take >/dev/null 2>&1; then
+    _wz_absent() {
+      [ -e /etc/fleet-controller/deployment.json ] ||
+        [ -L /etc/fleet-controller/deployment.json ] || return 0
+      echo "worker-zone.sh is missing or too old in a two-user deployment; refused: ${1:-}" >&2
+      return 1
+    }
+    wz_view() { _WZ_PATH="$1" && _wz_absent "$1" || { _WZ_PATH=/dev/null/refused && return 1; }; }
+    wz_on() { ! _wz_absent 2>/dev/null; }
+  fi
+  unset _wz_dir
+fi
+# <<< worker-zone loader
+
 _NOTIFY_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # fleet_log_refused: this file is also sourced alone (fleetd's notice call),
@@ -155,8 +182,9 @@ fleet_notify_worker_event() {
 
   local log_file="${state_dir}/${tid}-pipeline.log"
   local phase="unknown"
-  if [ -f "$log_file" ] && ! { declare -f fleet_log_refused >/dev/null 2>&1 && fleet_log_refused "$log_file"; }; then
-    phase=$(awk -F'|' '{p=$2} END {print p}' "$log_file" 2>/dev/null)
+  if [ -f "$log_file" ] && ! { declare -f fleet_log_refused >/dev/null 2>&1 && fleet_log_refused "$log_file"; } &&
+    wz_view "$log_file"; then
+    phase=$(awk -F'|' '{p=$2} END {print p}' "$_WZ_PATH" 2>/dev/null)
     [ -z "$phase" ] && phase="unknown"
   fi
 
@@ -254,7 +282,11 @@ fleet_notify_hold() {
 
   local log_file="${state_dir}/${tid}-pipeline.log"
   local record_line
-  record_line=$(command grep '|META|human-hold|waiting|' "$log_file" 2>/dev/null | tail -1)
+  if ! wz_view "$log_file"; then
+    echo "fleet-notify: fleet_notify_hold: the pipeline log of ${tid} was refused — not notified" >&2
+    return 1
+  fi
+  record_line=$(command grep '|META|human-hold|waiting|' "$_WZ_PATH" 2>/dev/null | tail -1)
   if [ -z "$record_line" ]; then
     echo "fleet-notify: fleet_notify_hold: no human-hold record for ${tid} — nothing to notify"
     return 0
@@ -758,9 +790,9 @@ _fleet_gate_held_key() {
   # _fleet_gate_held_key <outbox_file> — `{seq}@{ts}` of the latest
   # `gate-held` record, or nothing. A malformed line is skipped.
   local outbox="$1"
-  [ -f "$outbox" ] || return 0
+  wz_view "$outbox" && [ -f "$outbox" ] || return 0
   jq -rR 'fromjson? | select(.event == "gate-held") | "\(.seq)@\(.ts)"' \
-    "$outbox" 2>/dev/null | tail -1
+    "$_WZ_PATH" 2>/dev/null | tail -1
 }
 
 # fleet_gate_held_key <tid> <log_file> [outbox_file]
@@ -782,8 +814,8 @@ fleet_gate_held_key() {
   fi
   local key
   key=$(_fleet_gate_held_key "$outbox")
-  if [ -z "$key" ] && [ -f "$log_file" ]; then
-    key=$(command grep -E '\|META\|outcome\|info\|held: gate' "$log_file" 2>/dev/null |
+  if [ -z "$key" ] && wz_view "$log_file" && [ -f "$log_file" ]; then
+    key=$(command grep -E '\|META\|outcome\|info\|held: gate' "$_WZ_PATH" 2>/dev/null |
       tail -1 | cut -d'|' -f1)
   fi
   printf '%s' "$key"
@@ -821,14 +853,17 @@ except Exception:
 # again here: fixed words, allow-listed axis names and integers only.
 _fleet_gate_held_question() {
   local tid="$1" log_file="$2" dir script="" out=""
+  local -a zone=()
   [ -n "$log_file" ] && [ -f "$log_file" ] || return 0
+  # Two-user deployment: what the script opens the log with.
+  ! wz_on || zone=(FLEET_ZONE_TOOL="${FLEET_ZONE_TOOL:-}" FLEET_CONTROL_STATE_DIR="${FLEET_CONTROL_STATE_DIR:-}")
   if [ -n "${FLEET_SCRIPT_ROOT:-}" ]; then
     # The script root only, whatever CLAUDE_SKILLS_LIB says. The cleared
     # environment gets the setting, and the root's lib folder under the name
     # the pipeline's scripts find their siblings by.
     dir=$(fleet_script_root_lib hold-question.sh) || return 0
     out=$(env -i PYTHONSAFEPATH=1 PATH="$PATH" HOME="${HOME:-}" REPOS_ROOT="${REPOS_ROOT:-}" \
-      FLEET_SCRIPT_ROOT="$FLEET_SCRIPT_ROOT" CLAUDE_SKILLS_LIB="$dir" \
+      FLEET_SCRIPT_ROOT="$FLEET_SCRIPT_ROOT" CLAUDE_SKILLS_LIB="$dir" "${zone[@]}" \
       timeout 5 bash "$dir/hold-question.sh" text "$tid" auto "$log_file" </dev/null 2>/dev/null) || return 0
   else
     for dir in "${CLAUDE_SKILLS_LIB:-}" "$_NOTIFY_DIR/../../ticket-auto-pipeline/lib" "$HOME/.claude/skills/lib"; do
@@ -837,7 +872,7 @@ _fleet_gate_held_question() {
       break
     done
     [ -n "$script" ] || return 0
-    out=$(env -i PYTHONSAFEPATH=1 PATH="$PATH" HOME="${HOME:-}" REPOS_ROOT="${REPOS_ROOT:-}" \
+    out=$(env -i PYTHONSAFEPATH=1 PATH="$PATH" HOME="${HOME:-}" REPOS_ROOT="${REPOS_ROOT:-}" "${zone[@]}" \
       timeout 5 bash "$script" text "$tid" auto "$log_file" </dev/null 2>/dev/null) || return 0
   fi
   [[ "$out" =~ ^[A-Za-z0-9\ \(\)\;:,.-]+$ ]] && [ "${#out}" -le 400 ] || return 0

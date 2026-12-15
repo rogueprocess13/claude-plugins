@@ -28,21 +28,24 @@ set -eo pipefail
 # Writes into a worker's folder go through worker-zone.sh, beside this file.
 # BASH_SOURCE is empty when an agent sources this from zsh: then the synced
 # folder, as in ticket-env.sh. While the file is not there yet (a sync copies
-# it late) the plain commands stand in; with a deployment file they refuse.
-if ! declare -f _wz_judge >/dev/null 2>&1; then
+# it late), or is an older one, the plain commands stand in; with a deployment
+# file they refuse. _wz_take: the newest function of worker-zone.sh.
+if ! declare -f _wz_take >/dev/null 2>&1; then
   _wz_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
   case "$_wz_dir" in */*) _wz_dir="${_wz_dir%/*}/" ;; *) _wz_dir=./ ;; esac
   if [ -f "${_wz_dir}worker-zone.sh" ]; then
     # shellcheck source=worker-zone.sh
     source "${_wz_dir}worker-zone.sh"
-  else
+  fi
+  if ! declare -f _wz_take >/dev/null 2>&1; then
     _wz_absent() {
       [ -e /etc/fleet-controller/deployment.json ] ||
         [ -L /etc/fleet-controller/deployment.json ] || return 0
-      echo "worker-zone.sh is missing in a two-user deployment; refused: ${1:-}" >&2
+      echo "worker-zone.sh is missing or too old in a two-user deployment; refused: ${1:-}" >&2
       return 1
     }
     wz_append() { _wz_absent "$1" && printf '%s\n' "$2" >>"$1"; }
+    wz_view() { _WZ_PATH="$1" && _wz_absent "$1" || { _WZ_PATH=/dev/null/refused && return 1; }; }
   fi
   unset _wz_dir
 fi
@@ -134,10 +137,17 @@ LOG_FILE="${LOG_FILE:-${TAP_LOG:-${_PM_LOG_DIR}/${TICKET_ID}-pipeline.log}}"
 HB_FILE="${HB_FILE:-${_PM_LOG_DIR}/${TICKET_ID}-heartbeat.log}"
 TICKET_DIR="${TICKET_DIR:-}"
 
+if ! wz_view "$LOG_FILE"; then
+  echo "[pipeline-postmortem] WARN: the pipeline log was refused: ${LOG_FILE}" >&2
+  exit 0
+fi
+LOG_VIEW="$_WZ_PATH"
 if [ ! -f "$LOG_FILE" ]; then
   echo "[pipeline-postmortem] WARN: no pipeline log at ${LOG_FILE}" >&2
   exit 0
 fi
+wz_view "$HB_FILE" || true # refused: the two reads below find nothing
+HB_VIEW="$_WZ_PATH"
 
 # ── Run ID derivation ────────────────────────────────────────────────────────────
 # Prefer the last META|run-id line's run_id field (Branch A, run-identity.sh) —
@@ -147,18 +157,18 @@ fi
 # entry. Same ticket restarted on a different day gets a different run_id
 # under the fallback — idempotency there is within a single pipeline run.
 _run_id=""
-_last_run_id_line=$(grep '|META|run-id|info|' "$LOG_FILE" 2>/dev/null | tail -1 || true)
+_last_run_id_line=$(grep '|META|run-id|info|' "$LOG_VIEW" 2>/dev/null | tail -1 || true)
 if [ -n "$_last_run_id_line" ]; then
   _run_id=$(echo "$_last_run_id_line" | cut -d'|' -f5- | jq -r '.run_id // empty' 2>/dev/null || true)
 fi
 if [ -z "$_run_id" ]; then
-  _first_iso=$(head -1 "$LOG_FILE" 2>/dev/null | cut -d'|' -f1)
+  _first_iso=$(head -1 "$LOG_VIEW" 2>/dev/null | cut -d'|' -f1)
   _run_id="${TICKET_ID}-${_first_iso}"
 fi
 
 # ── Idempotency guard ────────────────────────────────────────────────────────────
 # If a META|postmortem entry with the same run_id already exists, skip analysis.
-if grep -q "META|postmortem|info|.*\"run_id\":\"${_run_id}\"" "$LOG_FILE" 2>/dev/null; then
+if grep -q "META|postmortem|info|.*\"run_id\":\"${_run_id}\"" "$LOG_VIEW" 2>/dev/null; then
   exit 0
 fi
 
@@ -261,10 +271,10 @@ _collect_signals() {
 
   # Heartbeat fallback/retry events
   if [ -f "$HB_FILE" ]; then
-    grep '|fallback|' "$HB_FILE" 2>/dev/null | while IFS= read -r line; do
+    grep '|fallback|' "$HB_VIEW" 2>/dev/null | while IFS= read -r line; do
       echo "heartbeat-fallback|$line" >>"$tmp/signals.txt"
     done || true
-    grep '|retry|' "$HB_FILE" 2>/dev/null | while IFS= read -r line; do
+    grep '|retry|' "$HB_VIEW" 2>/dev/null | while IFS= read -r line; do
       echo "heartbeat-retry|$line" >>"$tmp/signals.txt"
     done || true
   fi
@@ -720,7 +730,7 @@ _RUN_LOG="$_pm_tmp/run-window.log"
 if declare -f _exitpath_run_window >/dev/null 2>&1; then
   _exitpath_run_window "$LOG_FILE" >"$_RUN_LOG"
 else
-  cp "$LOG_FILE" "$_RUN_LOG" 2>/dev/null || : >"$_RUN_LOG"
+  cp "$LOG_VIEW" "$_RUN_LOG" 2>/dev/null || : >"$_RUN_LOG"
 fi
 
 _collect_signals "$_pm_tmp"

@@ -6,6 +6,33 @@
 # errors in this bash version when nounset is active.
 set -eo pipefail
 
+# >>> worker-zone loader (worker_zone_loader.py --write)
+# Writes into a worker's folder go through worker-zone.sh, beside this file.
+# BASH_SOURCE is empty when an agent sources this from zsh: then the synced
+# folder, as in ticket-env.sh. While the file is not there yet (a sync copies
+# it late), or is an older one, the plain commands stand in; with a deployment
+# file they refuse. _wz_take: the newest function of worker-zone.sh.
+if ! declare -f _wz_take >/dev/null 2>&1; then
+  _wz_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
+  case "$_wz_dir" in */*) _wz_dir="${_wz_dir%/*}/" ;; *) _wz_dir=./ ;; esac
+  if [ -f "${_wz_dir}worker-zone.sh" ]; then
+    # shellcheck source=worker-zone.sh
+    source "${_wz_dir}worker-zone.sh"
+  fi
+  if ! declare -f _wz_take >/dev/null 2>&1; then
+    _wz_absent() {
+      [ -e /etc/fleet-controller/deployment.json ] ||
+        [ -L /etc/fleet-controller/deployment.json ] || return 0
+      echo "worker-zone.sh is missing or too old in a two-user deployment; refused: ${1:-}" >&2
+      return 1
+    }
+    wz_view() { _WZ_PATH="$1" && _wz_absent "$1" || { _WZ_PATH=/dev/null/refused && return 1; }; }
+    wz_on() { ! _wz_absent 2>/dev/null; }
+  fi
+  unset _wz_dir
+fi
+# <<< worker-zone loader
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LIB_DIR="${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}"
 source "$LIB_DIR/heartbeat.sh"
@@ -264,12 +291,12 @@ _gate_release_idem_key() {
   local _grk_path _grk_part
   declare -f get_ticket_manifest_path >/dev/null 2>&1 || return 1
   _grk_path=$(get_ticket_manifest_path "$TICKET_ID" 2>/dev/null) || return 1
-  [ -f "$_grk_path" ] || return 1
+  wz_view "$_grk_path" && [ -f "$_grk_path" ] || return 1
   _grk_part=$(jq -r '
     if (.approved_plan | type) == "object" and ((.approved_plan.recorded_at // "") != "")
     then "\((.approved_plan.id // "") | tostring | .[0:12]):\(.approved_plan.recorded_at)"
     elif (.rev | type) == "number" then "rev\(.rev)"
-    else empty end' "$_grk_path" 2>/dev/null) || return 1
+    else empty end' "$_WZ_PATH" 2>/dev/null) || return 1
   [ -n "$_grk_part" ] || return 1
   printf '%s:gate-released:%s\n' "$TICKET_ID" "$_grk_part"
 }
@@ -402,9 +429,15 @@ _gate_approval_need() {
 # prints `unreadable` for a complex ticket in auto mode, which
 # _gate_approval_need reads as "needs a person": the count is the only thing
 # between such a ticket and a policy approval. In every other case it prints
-# 0 for an unreadable count, as before auto-mode-no-complexity-hold.
+# 0 for an unreadable count, as before auto-mode-no-complexity-hold. A
+# notes.md control is refused (two-user deployment) is `unreadable` for every
+# ticket: a question may be open in it.
 _gate_open_human_for_need() {
   local complexity="$1" autonomy="$2" td="${3:-.}" n="" rc=0
+  if ! wz_view "$td/notes.md"; then
+    echo unreadable
+    return 0
+  fi
   if declare -f get_open_needs_human_count >/dev/null 2>&1; then
     n=$(get_open_needs_human_count "$td" 2>/dev/null) || rc=$?
   else
@@ -484,15 +517,17 @@ FLOW_SH=$(_resolve_flow_sh)
 # Extract artifact path from pipeline log
 # Checks META|artifact|info|plan: first, falls back to EXEC|create-artifact|done|
 _get_artifact_path() {
-  local artifact_path
+  local artifact_path log_view
+  wz_view "$LOG_FILE" || true # refused: no path, and the gate stops on that
+  log_view="$_WZ_PATH"
   # Prefer explicit META|artifact entry
-  artifact_path=$(grep '^[^|]*|META|artifact|info|plan:' "$LOG_FILE" 2>/dev/null | tail -1 | cut -d'|' -f5- | sed 's/^plan://' || true)
+  artifact_path=$(grep '^[^|]*|META|artifact|info|plan:' "$log_view" 2>/dev/null | tail -1 | cut -d'|' -f5- | sed 's/^plan://' || true)
   if [ -z "$artifact_path" ]; then
     # Fall back to EXEC|create-artifact|done| line — the value field there may
     # be a type like "simple-fix", not a path.  Resolve it relative to the
     # ticket directory.
     local artifact_type td
-    artifact_type=$(grep '^[^|]*|EXEC|create-artifact|done|' "$LOG_FILE" 2>/dev/null | tail -1 | cut -d'|' -f5- || true)
+    artifact_type=$(grep '^[^|]*|EXEC|create-artifact|done|' "$log_view" 2>/dev/null | tail -1 | cut -d'|' -f5- || true)
     # The type is the line's first word ("simple-fix (…)" → simple-fix).
     artifact_type=$(printf '%s' "$artifact_type" | tr '[:upper:]' '[:lower:]' | sed -E 's/^[^a-z]*//; s/[^a-z-].*$//')
     if [ -n "$artifact_type" ] && command -v resolve_ticket_dir &>/dev/null; then
@@ -507,6 +542,7 @@ _get_artifact_path() {
 # (closed) === CRITIQUE_RESULT === block critique-status.sh writes. Empty
 # when the block is missing, unclosed, or has no such field.
 _gate_critique_field() {
+  local cr_view="$1"
   awk -v k="$2" '
     { sub(/\r$/, "") }
     $0 == "=== CRITIQUE_RESULT ===" { inb = 1; next }
@@ -515,7 +551,7 @@ _gate_critique_field() {
       v = substr($0, length(k) + 2); gsub(/^[ \t]+|[ \t]+$/, "", v)
     }
     END { if (closed) print v }
-  ' "$1" 2>/dev/null || true
+  ' "$cr_view" 2>/dev/null || true
 }
 
 # The ticket's effective autonomy mode: the strictest META|autonomy line the
@@ -586,8 +622,10 @@ _gate_complexity_axes_json() {
 # names a type — the entry gate stops on that (ARTIFACT_TYPE_MISSING) rather
 # than defaulting to simple-fix (seam audit Track 0.3).
 _get_artifact_type() {
-  local artifact_path="${1:-}" msg word
-  msg=$(grep '^[^|]*|EXEC|create-artifact|done|' "$LOG_FILE" 2>/dev/null | tail -1 | cut -d'|' -f5- || true)
+  local artifact_path="${1:-}" msg word log_view
+  wz_view "$LOG_FILE" || true
+  log_view="$_WZ_PATH"
+  msg=$(grep '^[^|]*|EXEC|create-artifact|done|' "$log_view" 2>/dev/null | tail -1 | cut -d'|' -f5- || true)
   word=$(printf '%s' "$msg" | tr '[:upper:]' '[:lower:]' | sed -E 's/^[^a-z]*//; s/[^a-z-].*$//')
   case "$word" in
   openspec | simple-fix)
@@ -666,8 +704,10 @@ _gate_fetch_issue_fail() {
   fi
 
   local max_attempts="${GATE_FETCH_MAX_ATTEMPTS:-3}"
-  local prior_attempts attempt
-  prior_attempts=$(grep -c '|META|gate-fetch-fail|fail|' "$LOG_FILE" 2>/dev/null || true)
+  local prior_attempts attempt log_view
+  wz_view "$LOG_FILE" || true
+  log_view="$_WZ_PATH"
+  prior_attempts=$(grep -c '|META|gate-fetch-fail|fail|' "$log_view" 2>/dev/null || true)
   attempt=$((${prior_attempts:-0} + 1))
 
   _plog "$LOG_FILE" "META" "gate-fetch-fail" "fail" "attempt=${attempt}/${max_attempts} ticket=${ticket_id} ${detail}"
@@ -682,6 +722,75 @@ _gate_fetch_issue_fail() {
   hb_gate "$hb_ctx" "fail" "held: linear fetch failed" "{\"ticket\":\"$ticket_id\",\"attempt\":$attempt,\"max\":$max_attempts}"
   _gate_emit_held "linear-fetch-failed"
   return 1
+}
+
+# ── Check 0: files the gate is refused (two-user deployment) ─────────────────
+#
+# _gate_refused_file — 0 with a fixed name on stdout when a file the gate
+# judges by is there and cannot be read: a link at it or above it, a folder
+# without permission, not a regular file. 1 when there is none, and always
+# with one Linux user. Run first in every mode: below, each reader has its
+# own answer for a file it cannot read, and "nothing there" is the looser one
+# for an open question, a screen to verify or a planned ticket. The name is
+# fixed text, never a path or a file name a worker chose.
+_gate_refused_file() {
+  wz_on || return 1
+  local td="" art="" pdir="" f="" list="" rc=0
+  if declare -f get_ticket_manifest_field >/dev/null 2>&1; then
+    get_ticket_manifest_field "$TICKET_ID" stage >/dev/null 2>&1 || rc=$?
+    if manifest_refused "$rc"; then
+      echo "the ticket's manifest"
+      return 0
+    fi
+  fi
+  if command -v resolve_ticket_dir &>/dev/null; then
+    td=$(resolve_ticket_dir "$TICKET_ID" "." 2>/dev/null || true)
+  fi
+  for f in notes.md context.md; do
+    wz_view "${td:-.}/$f" && continue
+    echo "$f"
+    return 0
+  done
+  if declare -f resolve_planner_dir >/dev/null 2>&1; then
+    pdir=$(resolve_planner_dir "$TICKET_ID" 2>/dev/null) || true
+    if [ -n "$pdir" ] && ! wz_view "$pdir/body.md"; then
+      echo "the planner's body.md"
+      return 0
+    fi
+  fi
+  art=$(_get_artifact_path)
+  [ -n "$art" ] || return 1
+  if [ -d "$art" ] && [ ! -L "$art" ]; then
+    # An openspec change: every text in it. A link to a folder is listed too,
+    # since what is behind it would be left out.
+    list=$(find "$art" \( -type l -o ! -type d -name '*.md' \) 2>/dev/null) || {
+      echo "the plan"
+      return 0
+    }
+    [ -n "$list" ] || return 1
+    while IFS= read -r f; do
+      wz_view "$f" && continue
+      echo "the plan"
+      return 0
+    done <<<"$list"
+    return 1
+  fi
+  wz_view "$art" && return 1
+  echo "the plan"
+}
+
+# _gate_refused_text <name> — the stop's message.
+_gate_refused_text() {
+  printf '%s' "TICKET_FILE_UNREADABLE — $1 is there and could not be read (a link, a folder without permission, or not a regular file); nothing is decided without it"
+}
+
+# _gate_refused_stop <heartbeat name> — 2 after logging the stop, else 0.
+_gate_refused_stop() {
+  local file
+  file=$(_gate_refused_file) || return 0
+  _plog "$LOG_FILE" "META" "gate-stop" "fail" "$(_gate_refused_text "$file")"
+  hb_gate "$1" "fail" "TICKET_FILE_UNREADABLE" "$(jq -nc --arg f "$file" '{file: $f}')"
+  return 2
 }
 
 # ── Check 2.7: planned-ticket structural checks ──────────────────────────────
@@ -831,6 +940,7 @@ _gate_planned_checks() {
 # ticket costs no Linear call at all. Exit 0 pass / not planned / deferred,
 # 2 gate-stop (META|gate-stop line already written).
 _gate_planned() {
+  _gate_refused_stop "entry-gate" || return $?
   if ! declare -f ticket_is_planned >/dev/null 2>&1 || ! ticket_is_planned "$TICKET_ID" 2>/dev/null; then
     return 0
   fi
@@ -854,8 +964,9 @@ _gate_planned() {
 _gate_entry() {
   # Write gate start event
   _plog "$LOG_FILE" "GATE" "gate" "start" ""
+  _gate_refused_stop "entry-gate" || return $?
 
-  local artifact_path complexity autonomy artifact_type
+  local artifact_path complexity autonomy artifact_type log_view
   # Populated by Check 2.6's vplan source resolution when it needs to fetch
   # the issue for the description-tier fallback (task 3.3) — Check 2.7
   # reuses it instead of fetching a second time. Stays empty when 2.6 never
@@ -885,7 +996,9 @@ _gate_entry() {
   # META|complexity, guarded to fire once per ticket — present on both the
   # standard route (this function) and the planned-ticket fast-path, which
   # also flows through _gate_entry.
-  if ! grep -q '|META|complexity|info|' "$LOG_FILE" 2>/dev/null; then
+  wz_view "$LOG_FILE" || true
+  log_view="$_WZ_PATH"
+  if ! grep -q '|META|complexity|info|' "$log_view" 2>/dev/null; then
     _plog "$LOG_FILE" "META" "complexity" "info" "$complexity"
     # human-cost-evidence D4: which axes made that class, under the same
     # once-per-ticket guard. Never changes the gate's result.
@@ -938,14 +1051,23 @@ _gate_entry() {
   fi
   critique_score=$(get_critique_score "$td" 2>/dev/null || true)
   critique_status=$(get_critique_status "$td" 2>/dev/null || true)
+  # Refused (two-user deployment): the critique may say BLOCKED. Never "no
+  # critique ran".
+  local cr_view
+  if ! wz_view "$td/critique-result.txt" || { cr_view="$_WZ_PATH" && ! wz_view "$td/notes.md"; }; then
+    _plog "$LOG_FILE" "META" "gate-stop" "fail" "CRITIQUE_STATUS_MISSING — notes.md or critique-result.txt is there and was refused"
+    hb_gate "entry-gate" "fail" "critique status missing" "{\"source\":\"refused\"}"
+    return 2
+  fi
   # Check whether the Readiness Critique section exists at all
-  if [ -f "$td/notes.md" ] && grep -q '## Readiness Critique' "$td/notes.md" 2>/dev/null; then
+  if [ -f "$td/notes.md" ] &&
+    grep -q '## Readiness Critique' "$_WZ_PATH" 2>/dev/null; then
     has_critique="true"
   else
     has_critique="false"
   fi
 
-  if [ "${has_critique}" = "false" ] && grep -q '|APPRAISE|critique|start|' "$LOG_FILE" 2>/dev/null; then
+  if [ "${has_critique}" = "false" ] && grep -q '|APPRAISE|critique|start|' "$log_view" 2>/dev/null; then
     _plog "$LOG_FILE" "META" "gate-stop" "fail" "CRITIQUE_NOT_RUN — appraise started the readiness critique but notes.md has no ## Readiness Critique section (critique crashed or its fetch failed); re-run /ticket-critique {ID} --from-appraise"
     hb_gate "entry-gate" "fail" "critique not run" "{\"has_critique\":\"false\",\"critique_started\":\"true\"}"
     return 2
@@ -964,10 +1086,10 @@ _gate_entry() {
   if [ -f "$td/critique-result.txt" ]; then
     has_critique="true"
     local _cr_ticket _cr_status _cr_score _cr_blockers _cr_notes_blockers
-    _cr_ticket=$(_gate_critique_field "$td/critique-result.txt" TICKET)
-    _cr_status=$(_gate_critique_field "$td/critique-result.txt" STATUS)
-    _cr_score=$(_gate_critique_field "$td/critique-result.txt" SCORE)
-    _cr_blockers=$(_gate_critique_field "$td/critique-result.txt" BLOCKERS)
+    _cr_ticket=$(_gate_critique_field "$cr_view" TICKET)
+    _cr_status=$(_gate_critique_field "$cr_view" STATUS)
+    _cr_score=$(_gate_critique_field "$cr_view" SCORE)
+    _cr_blockers=$(_gate_critique_field "$cr_view" BLOCKERS)
     case "$_cr_status" in
     BLOCKED | WARNINGS | CLEAR) ;;
     *) _cr_status="" ;;
@@ -1115,8 +1237,9 @@ _gate_entry() {
     # description tier is hoisted here from Check 2.7 rather than duplicated
     # — a fetch failure surfaces via the same _gate_fetch_issue_fail path.
     local vplan_section="" vplan_source="none" vplan_rows=0 vplan_verifiable=0 vplan_cols="0 0 0 0"
+    local vplan_refused=0 _mode_text=""
     if declare -f verify_readiness_vplan >/dev/null 2>&1; then
-      verify_readiness_vplan "$TICKET_ID" "$gate_td"
+      verify_readiness_vplan "$TICKET_ID" "$gate_td" || vplan_refused=1
       vplan_section="$VR_VPLAN_FOUND"
       vplan_source="$VR_VPLAN_SOURCE"
       vplan_rows="$VR_VPLAN_ROWS"
@@ -1153,8 +1276,15 @@ _gate_entry() {
     local _ticket_mode="browser" _required_count=4 has_build_command=0 has_build_outcome=0
     local _mode_plan="$artifact_path"
     [ -d "$artifact_path" ] && _mode_plan="$gate_td/notes.md"
+    # A text that was refused (two-user deployment) gives the same answer, and
+    # the hold below is then enforced: what it says is not known.
     if declare -f verify_readiness_score >/dev/null 2>&1; then
-      verify_readiness_score "$artifact_path" "$(verify_mode_text "$_mode_plan" "$gate_td")" "$vplan_section" "$vplan_verifiable" "$vplan_cols"
+      if [ "$vplan_refused" = 0 ] && _mode_text=$(verify_mode_text "$_mode_plan" "$gate_td"); then
+        verify_readiness_score "$artifact_path" "$_mode_text" "$vplan_section" "$vplan_verifiable" "$vplan_cols" || vplan_section=1
+      else
+        verify_readiness_unavailable
+        vplan_section=1
+      fi
       _ticket_mode="$VR_MODE"
       _required_count="$VR_REQUIRED"
       missing_count="$VR_MISSING"
@@ -1387,6 +1517,7 @@ _gate_entry() {
     if declare -f get_open_needs_human_count >/dev/null 2>&1; then
       open_human=$(get_open_needs_human_count "$gate_td" 2>/dev/null) || open_human=0
       [[ "$open_human" =~ ^[0-9]+$ ]] || open_human=0
+      wz_view "$gate_td/notes.md" || open_human=1 # refused: one may be open
     fi
     local _c5a_need
     _c5a_need=$(_gate_approval_need "$complexity" "$autonomy" "$open_human")
@@ -1582,6 +1713,7 @@ _gate_reapprove() {
   # no fetch left to fail. APPROVAL_REVOKED (D6) keeps its name and
   # gate-stop semantics, now meaning "the manifest records no approval at
   # reapprove time" — reachable only via re-claim or reject.sh.
+  _gate_refused_stop "reapprove-gate" || return $?
   local _reapprove_verdict
   _reapprove_verdict=$(_gate_manifest_approved "$TICKET_ID" "Ready")
   if [ "$_reapprove_verdict" = "hold-missing-manifest" ]; then
@@ -1591,8 +1723,8 @@ _gate_reapprove() {
   # Count prior verification failures in the plan artifact (informational only)
   local artifact_path verify_count
   artifact_path=$(_get_artifact_path)
-  if [ -n "$artifact_path" ] && [ -f "$artifact_path" ]; then
-    verify_count=$(grep -c '^## Verification #' "$artifact_path" 2>/dev/null || true)
+  if [ -n "$artifact_path" ] && wz_view "$artifact_path" && [ -f "$artifact_path" ]; then
+    verify_count=$(grep -c '^## Verification #' "$_WZ_PATH" 2>/dev/null || true)
     verify_count=${verify_count:-0}
     if [ "$verify_count" -gt 0 ] 2>/dev/null; then
       _plog "$LOG_FILE" "GATE" "reapprove" "info" "plan has $verify_count prior verification failure(s)"
@@ -1713,7 +1845,12 @@ _gate_reapprove() {
 # REASON= line (exit 1). LOG-FILE `-`: TAP_LOG from the
 # environment, else the ticket's env file; no log reads as manual mode.
 _gate_implement() {
-  local complexity autonomy open_human=0 td="" need verdict
+  local complexity autonomy open_human=0 td="" need verdict refused_file
+  if refused_file=$(_gate_refused_file); then
+    echo "IMPLEMENT_AUTH=none"
+    echo "REASON=$(_gate_refused_text "$refused_file")"
+    return 1
+  fi
   complexity=$(_get_complexity)
   autonomy=$(_get_autonomy)
   if command -v resolve_ticket_dir &>/dev/null; then
@@ -1855,6 +1992,14 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
     _gate_implement
     exit $?
   fi
+
+  # A log control is refused (two-user deployment) has no gate: nothing can be
+  # read from it or written to it. `implement` above reads such a log as
+  # manual, so it asks for a person's approval.
+  wz_view "$LOG_FILE" || {
+    echo "gate-check: the pipeline log was refused: $LOG_FILE" >&2
+    exit 2
+  }
 
   hb_init
 

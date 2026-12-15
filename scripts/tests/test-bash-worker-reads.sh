@@ -26,6 +26,14 @@
 #   manifest   a ticket or epic manifest: `epic/manifest.json`,
 #              `planner/manifest.json`, `tickets/.../manifest.json`, or
 #              `$manifest_path`, `$manifest_file`, `$epic_manifest`, ...
+#   context    `context.md`, or `$ctx`, `$ctx_file`, `$context_file`, ...
+#              (not the scratch ctx file below, which has another name)
+#   body       the planner's `body.md`, or `$local_body_path`, `$body_path`,
+#              `$planner_body`
+#   plan       the plan artifact: `simple-fix.md`, `tasks.md`, `proposal.md`,
+#              `design.md`, or `$artifact_path`, `$artifact`, `$art`,
+#              `$plan_path`, `$plan_file`, `$mode_plan`, ... (a bare `$plan`
+#              is text in record-stitch.sh and is not matched)
 # Worker-zone files left out, on purpose: `*-trajectory.jsonl` (not read for
 # a decision), planner feedback `initiatives/*/feedback/*.json` (a fleet
 # script writes it), the scratch files `ticket-auto-*-ctx.txt`,
@@ -61,10 +69,16 @@
 # A read whose decision moved to a control fact leaves the list: lower or
 # remove its row.
 #
-# A read through `wz_open` (ticket-auto-pipeline/lib/worker-zone.sh) names
-# `$_WZ_PATH`, not the file, and is not counted: in a two-user deployment the
-# file was opened by fleetd's hardened reader (two-user-split P3b). The
-# manifest reads of manifest-read.sh and manifest-write.sh are such reads.
+# A read through `wz_open` or `wz_view` (ticket-auto-pipeline/lib/
+# worker-zone.sh) names `$_WZ_PATH`, or a copy of it in a variable whose name
+# ends in `_view` or `_VIEW`, not the file, and is not counted: in a two-user
+# deployment the file was opened by fleetd's hardened reader (two-user-split
+# P3b and P3c). So that a `_view` name is never a plain path, three rules hold
+# for every control-run script ("views come from the checked reader"):
+#   - a `_view` variable is set from `"$_WZ_PATH"` or `"$1"` only;
+#   - a function that takes one as `"$1"` is called with one;
+#   - a function that uses `$_WZ_PATH` calls wz_view or wz_open itself, or
+#     branch-resolve.sh's `_merge_log_readable`, which does.
 #
 # The three seams that call `wz_guard` (manifest-read.sh, plog.sh, fleet's
 # pipeline rows) are counted like any other read: the guard checks the last
@@ -168,7 +182,7 @@ _scan() {
         return s
       }
       BEGIN {
-        NK = split("log notes outbox heartbeat activity runs output manifest", K, " ")
+        NK = split("log notes outbox heartbeat activity runs output manifest context body plan", K, " ")
         E = "([^A-Za-z0-9_]|$)"
         RE["log"] = "(pipeline[.]log([\"\047 \t;)]|$)|[$][{]?_?[A-Za-z0-9_]*(LOG_FILE|log_file)" E "|[$][{]?(log|plog|_?[a-z]+_log)" E ")"
         RE["notes"] = "(notes[.]md|[$][{]?_?[A-Za-z0-9_]*(notes|NOTES)(_file|_FILE|_path|_PATH|_md|_MD)?" E ")"
@@ -178,6 +192,9 @@ _scan() {
         RE["runs"] = "(runs[.]jsonl|[$][{]?_?[A-Za-z0-9_]*(runs|RUNS)(_file|_FILE|_path|_PATH|_jsonl|_JSONL)" E ")"
         RE["output"] = "(-gen[^ \t\"\047/]*[.](json|ndjson|stderr)|[$][{]?_?[A-Za-z0-9_]*(capture|CAPTURE|stdout_file|STDOUT_FILE|stderr_file|STDERR_FILE)" E ")"
         RE["manifest"] = "((epic|planner|tickets/[^ \t\"\047]*)/manifest[.]json|[$][{]?_?[A-Za-z0-9_]*(manifest_path|manifest_file|MANIFEST_PATH|MANIFEST_FILE|epic_manifest|ticket_manifest|EPIC_MANIFEST|TICKET_MANIFEST)" E ")"
+        RE["context"] = "(context[.]md|[$][{]?_?(ctx|CTX|context|CONTEXT)(_file|_FILE|_path|_PATH|_md|_MD)?" E ")"
+        RE["body"] = "(body[.]md|[$][{]?_?[A-Za-z0-9_]*(local_body_path|body_path|BODY_PATH|planner_body)" E ")"
+        RE["plan"] = "(simple-fix[.]md|tasks[.]md|proposal[.]md|design[.]md|[$][{]?_?[A-Za-z0-9_]*(artifact_path|ARTIFACT_PATH|plan_path|PLAN_PATH|plan_file|PLAN_FILE|mode_plan)" E "|[$][{]?(artifact|art|ARTIFACT)" E ")"
         # Names another kind owns, removed before the log kind is matched (a
         # `$HB_LOG_FILE` or `$act_log` is not the pipeline log).
         OWNED = "[$][{]?_?[A-Za-z0-9_]*(HB_LOG_FILE|hb_log_file|hb_log|act_log|activity_log|ACTIVITY_LOG)" E
@@ -280,7 +297,7 @@ test_rows_are_well_formed() {
     {
       w = sprintf("    line %d (%s %s): ", NR, $1, $2)
       if (NF != 6) { print w "needs 6 tab-separated columns: path, kind, count, class, owner, reason"; next }
-      if ($2 !~ /^(log|notes|outbox|heartbeat|activity|runs|output|manifest)$/) print w "kind must be log, notes, outbox, heartbeat, activity, runs, output or manifest"
+      if ($2 !~ /^(log|notes|outbox|heartbeat|activity|runs|output|manifest|context|body|plan)$/) print w "kind must be log, notes, outbox, heartbeat, activity, runs, output, manifest, context, body or plan"
       if ($3 !~ /^[1-9][0-9]*$/) print w "count must be a whole number above 0 (remove a row at 0)"
       if ($4 == "decides") { if ($5 !~ /^phase-[0-9]+$/) print w "a decides row names its owner phase (phase-N)" }
       else if ($4 == "display") { if ($5 != "-") print w "a display row has owner -" }
@@ -326,6 +343,158 @@ test_counts_match_the_baseline() {
     fi
   done <<<"$out"
   return 1
+}
+
+# _view_faults <file...> — the three rules of the header, one line per fault.
+_view_faults() {
+  [ "$#" -gt 0 ] || return 0
+  (
+    cd "$ROOT" || exit 1
+    LC_ALL=C awk '
+      function leave() {
+        if (used && !opened) printf "%s:%d: $_WZ_PATH is used and wz_view or wz_open is not called in the same function\n", file, used
+        used = opened = 0
+      }
+      FNR == 1 { leave(); file = FILENAME; fn = "" }
+      /^[ \t]*#/ { next }
+      match($0, /^[A-Za-z_][A-Za-z0-9_]*\(\) *\{/) {
+        leave(); fn = $0; sub(/\(.*/, "", fn)
+      }
+      /(^|[^A-Za-z0-9_])(wz_(view|open)|_merge_log_readable) / { opened = 1 }
+      /\$\{?_WZ_PATH/ && !used { used = FNR }
+      {
+        s = $0
+        while (match(s, /(^|[^A-Za-z0-9_])[A-Za-z0-9_]*(_view|_VIEW)=/)) {
+          v = substr(s, RSTART + RLENGTH)
+          s = v
+          if (v ~ /^"\$1"/) { takes[FILENAME "\t" fn] = 1; continue }
+          if (v ~ /^"\$[2-9]"/) continue # bash_view_rules.py, rule 6
+          if (v !~ /^"\$_WZ_PATH"/) printf "%s:%d: a _view variable is set from something else than \"$_WZ_PATH\"\n", FILENAME, FNR
+        }
+        n = split($0, w, /[ \t()]+/)
+        for (i = 1; i < n; i++)
+          if (w[i] ~ /^[A-Za-z_][A-Za-z0-9_]*$/ && w[i + 1] ~ /^"/ && w[i + 1] !~ /^"\$(_WZ_PATH|[A-Za-z0-9_]*(_view|_VIEW))"/)
+            call[++nc] = FILENAME "\t" w[i] "\t" FNR
+      }
+      /^\}/ && fn != "" { leave(); fn = "" }
+      END {
+        leave()
+        for (i = 1; i <= nc; i++) {
+          split(call[i], p, "\t")
+          if ((p[1] "\t" p[2]) in takes) printf "%s:%s: %s takes a _view name and gets a plain path\n", p[1], p[3], p[2]
+        }
+      }
+    ' "$@"
+  )
+}
+
+test_views_come_from_the_checked_reader() {
+  local files=() out
+  mapfile -t files < <(_control_files)
+  out=$(_view_faults "${files[@]}")
+  [ -z "$out" ] || {
+    printf '%s\n' "$out"
+    return 1
+  }
+}
+
+test_views_are_used_as_descriptors() { # bash_view_rules.py says the rules
+  local files=() out f
+  while IFS= read -r f; do
+    case "$f" in */worker-zone.sh | *.py) ;; *) files+=("$f") ;; esac
+  done < <(_control_files)
+  out=$(cd "$ROOT" && python3 -I "$SCRIPT_DIR/bash_view_rules.py" "${files[@]}") || {
+    printf '%s\n' "${out:-    bash_view_rules.py did not run}"
+    return 1
+  }
+}
+
+test_wrong_uses_of_a_view_are_found() {
+  _T=${_T:-$(mktemp -d)}
+  rm -rf "$_T/w" && mkdir -p "$_T/w"
+  cat >"$_T/w/a.sh" <<'EOF'
+reads() { wz_view "$1" && grep -q x "$_WZ_PATH"; }
+keeps() {
+  local a_view="$1"
+  grep -q x "$a_view"
+}
+good() {
+  wz_view "$log" || return 1
+  local log_view="$_WZ_PATH"
+  keeps "$log_view"
+  reads "$log"
+  grep -q x "$log_view"
+  n=$(reads "$other")
+  wz_open lock "$log" && exec 9>>"$_WZ_PATH"
+  wz_close
+}
+gives_a_name() {
+  wz_view "$log"
+  reads "$_WZ_PATH"
+}
+loses_it() {
+  wz_view "$log"
+  if reads "$other"; then :; fi
+  grep -q x "$_WZ_PATH"
+}
+cuts() {
+  local log_view="$_WZ_PATH"
+  tid="${log_view##*/}"
+  echo x >>"$log_view"
+  echo "cannot read $log_view"
+}
+global() {
+  wz_view "$log"
+  LOG_VIEW="$_WZ_PATH"
+}
+nested() {
+  wz_open read "$a"
+  locks
+  wz_close
+}
+locks() {
+  wz_open lock "$b"
+  wz_close
+}
+EOF
+  local out
+  out=$(cd "$_T/w" && python3 -I "$SCRIPT_DIR/bash_view_rules.py" a.sh | sed -E 's/^a.sh:([0-9]+): ([0-9]).*/\1-\2/' | sort -n | tr '\n' ' ')
+  [ "$out" = "18-1 23-3 27-2 28-2 29-2 33-5 37-4 " ] || {
+    echo "    got: $out"
+    return 1
+  }
+}
+
+test_view_faults_are_found() {
+  _T=${_T:-$(mktemp -d)}
+  rm -rf "$_T/v" && mkdir -p "$_T/v"
+  cat >"$_T/v/a.sh" <<'EOF'
+good() {
+  local log_view
+  wz_view "$log" || return 1
+  log_view="$_WZ_PATH"
+  takes "$log_view" 3
+}
+takes() {
+  local log_view="$1"
+  grep -q x "$log_view"
+}
+plain_copy() {
+  local LOG_VIEW="$log"
+}
+no_call() {
+  grep -q x "$_WZ_PATH"
+}
+plain_arg() {
+  takes "$log"
+}
+EOF
+  local out
+  out=$(ROOT="$_T/v" _view_faults a.sh | sed -E 's/^a.sh:([0-9]+):.*/\1/' | sort -n | tr '\n' ' ')
+  [ "$out" = "12 15 18 " ] || {
+    echo "    got: $out"
+    return 1
+  }
 }
 
 # The baseline against the base ref's: a new row, or a count above the base
@@ -409,6 +578,13 @@ grep -c 'a # b' "$notes"
 echo "a <<EOF here"
 n=$(( 1 << shift ))
 jq -r '.seq' "$outbox_file"
+grep -c x "$td/context.md"
+sed -n 1p "$ctx"
+t=$(cat "$pdir/body.md")
+cat "$local_body_path"
+cat "$td/simple-fix.md"
+grep -c '^- ' <"$change/tasks.md"
+grep x "$artifact_path"
 EOF
   cat >"$_T/s/scripts/b.sh" <<'EOF'
 # grep '|META|' "$LOG_FILE" in a comment
@@ -423,10 +599,12 @@ MSG
 x=1 #grep -q x "$LOG_FILE"
 ls "$d"; #cat "$notes"
 f=$(ls "$sd/${tid}"-gen*-exit.json | tail -1)
+printf '%s' "$plan" | sed 1d
+jq . "$ctx_count"
 EOF
   local got want
   got=$(ROOT="$_T/s" _scan count scripts/a.sh scripts/b.sh)
-  want=$(printf 'scripts/a.sh\t%s\n' 'log\t3' 'notes\t3' 'outbox\t2' 'heartbeat\t2' 'activity\t1' 'runs\t1' 'output\t1' 'manifest\t1')
+  want=$(printf 'scripts/a.sh\t%s\n' 'log\t3' 'notes\t3' 'outbox\t2' 'heartbeat\t2' 'activity\t1' 'runs\t1' 'output\t1' 'manifest\t1' 'context\t2' 'body\t2' 'plan\t3')
   want=$(printf '%b' "$want")
   [ "$got" = "$want" ] || {
     printf '    got:\n%s\n    want:\n%s\n' "$got" "$want"
@@ -493,11 +671,15 @@ test_base_ref_check_needs_allow_growth() {
 echo "=== bash reads of worker-written files (control-run scripts) ==="
 _run "baseline rows are well formed" test_rows_are_well_formed
 _run "counts match the baseline" test_counts_match_the_baseline
+_run "views come from the checked reader" test_views_come_from_the_checked_reader
+_run "views are used as descriptors, not as names" test_views_are_used_as_descriptors
 _run "the baseline only shrinks against the base ref" test_baseline_only_shrinks_against_the_base_ref
 if [ -z "${BASH_WORKER_READS_ROOT:-}" ]; then
   _run "scanner finds each kind, and not writes, comments, heredocs, a quoted or arithmetic <<" test_scanner_finds_each_kind
   _run "scanner counts each file on its own" test_scanner_counts_each_file_on_its_own
   _run "a new read fails and names the file and line" test_a_new_read_fails_and_names_the_line
+  _run "a view that is not one is found" test_view_faults_are_found
+  _run "a view used as a name, and one that is lost, are found" test_wrong_uses_of_a_view_are_found
   _run "the base-ref check needs an allow-growth line" test_base_ref_check_needs_allow_growth
 fi
 

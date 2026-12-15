@@ -91,18 +91,20 @@
 # Writes into a worker's folder go through worker-zone.sh, beside this file.
 # BASH_SOURCE is empty when an agent sources this from zsh: then the synced
 # folder, as in ticket-env.sh. While the file is not there yet (a sync copies
-# it late) the plain commands stand in; with a deployment file they refuse.
-if ! declare -f _wz_judge >/dev/null 2>&1; then
+# it late), or is an older one, the plain commands stand in; with a deployment
+# file they refuse. _wz_take: the newest function of worker-zone.sh.
+if ! declare -f _wz_take >/dev/null 2>&1; then
   _wz_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
   case "$_wz_dir" in */*) _wz_dir="${_wz_dir%/*}/" ;; *) _wz_dir=./ ;; esac
   if [ -f "${_wz_dir}worker-zone.sh" ]; then
     # shellcheck source=worker-zone.sh
     source "${_wz_dir}worker-zone.sh"
-  else
+  fi
+  if ! declare -f _wz_take >/dev/null 2>&1; then
     _wz_absent() {
       [ -e /etc/fleet-controller/deployment.json ] ||
         [ -L /etc/fleet-controller/deployment.json ] || return 0
-      echo "worker-zone.sh is missing in a two-user deployment; refused: ${1:-}" >&2
+      echo "worker-zone.sh is missing or too old in a two-user deployment; refused: ${1:-}" >&2
       return 1
     }
     wz_append() { _wz_absent "$1" && printf '%s\n' "$2" >>"$1"; }
@@ -110,8 +112,9 @@ if ! declare -f _wz_judge >/dev/null 2>&1; then
     wz_mkdir() { _wz_absent "$1" && mkdir -p "$1"; }
     wz_rm() { _wz_absent "$1" && rm -f "$@"; }
     wz_copy() { _wz_absent "$2" && cp -f "$1" "$2"; }
-    wz_open() { _WZ_PATH="$2" && _wz_absent "$2"; }
+    wz_open() { _WZ_PATH="$2" && _wz_absent "$2" || { _WZ_PATH=/dev/null/refused && return 1; }; }
     wz_close() { _WZ_PATH=""; }
+    wz_view() { _WZ_PATH="$1" && _wz_absent "$1" || { _WZ_PATH=/dev/null/refused && return 1; }; }
     wz_on() { ! _wz_absent 2>/dev/null; }
   fi
   unset _wz_dir
@@ -120,11 +123,18 @@ fi
 
 _PRV_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-# plan_review_mode <LOG> — router | inline.
+# plan_review_mode <LOG> — router | inline. A log control is refused
+# (two-user deployment) reads as the strict side everywhere below: router,
+# every ticket, not reviewed yet, the round budget used up.
 plan_review_mode() {
-  local log="${1:-}" last=""
+  local log="${1:-}" last="" log_view
+  if ! wz_view "$log"; then
+    echo router
+    return 0
+  fi
+  log_view="$_WZ_PATH"
   if [ -n "$log" ] && [ -r "$log" ]; then
-    last=$(awk -F'|' '$2 == "META" && $3 == "plan-review" && $4 == "info" { m = $5 } END { print m }' "$log" 2>/dev/null) || last=""
+    last=$(awk -F'|' '$2 == "META" && $3 == "plan-review" && $4 == "info" { m = $5 } END { print m }' "$log_view" 2>/dev/null) || last=""
   fi
   case "$last" in
   router | "router "*) echo router ;;
@@ -134,9 +144,14 @@ plan_review_mode() {
 
 # plan_review_scope <LOG> — every | complex: which tickets the router reviews.
 plan_review_scope() {
-  local log="${1:-}" last=""
+  local log="${1:-}" last="" log_view
+  if ! wz_view "$log"; then
+    echo every
+    return 0
+  fi
+  log_view="$_WZ_PATH"
   if [ -n "$log" ] && [ -r "$log" ]; then
-    last=$(awk -F'|' '$2 == "META" && $3 == "plan-review" && $4 == "info" { m = $5 } END { print m }' "$log" 2>/dev/null) || last=""
+    last=$(awk -F'|' '$2 == "META" && $3 == "plan-review" && $4 == "info" { m = $5 } END { print m }' "$log_view" 2>/dev/null) || last=""
   fi
   case "$last" in
   "router — every ticket"*) echo every ;;
@@ -146,7 +161,12 @@ plan_review_scope() {
 
 # plan_review_state <LOG> — see the header.
 plan_review_state() {
-  local log="${1:-}"
+  local log="${1:-}" log_view
+  if ! wz_view "$log"; then
+    echo review
+    return 0
+  fi
+  log_view="$_WZ_PATH"
   if [ "$(plan_review_mode "$log")" != router ]; then
     echo off
     return 0
@@ -169,14 +189,19 @@ plan_review_state() {
       else if (stop) print "stopped"
       else print "revise"
     }
-  ' "$log" 2>/dev/null || echo review
+  ' "$log_view" 2>/dev/null || echo review
 }
 
 # plan_review_blocked_count <LOG> — BLOCKED verdicts since the last passing
 # verdict or ADVERSARIAL_BLOCKED gate-stop (one person-visible stop ends a
 # streak: a re-run after it gets a fresh budget).
 plan_review_blocked_count() {
-  local log="${1:-}"
+  local log="${1:-}" log_view
+  if ! wz_view "$log"; then
+    plan_review_cap
+    return 0
+  fi
+  log_view="$_WZ_PATH"
   if [ -z "$log" ] || [ ! -r "$log" ]; then
     echo 0
     return 0
@@ -190,22 +215,25 @@ plan_review_blocked_count() {
     $2 == "EXEC" && $3 == "adversarial-review" && $4 == "done" { n = 0; next }
     $2 == "META" && $3 == "gate-stop" && $4 == "fail" && $5 ~ /^ADVERSARIAL_BLOCKED([^A-Za-z0-9_]|$)/ { n = 0 }
     END { print n + 0 }
-  ' "$log" 2>/dev/null || echo 0
+  ' "$log_view" 2>/dev/null || echo 0
 }
 
 # plan_review_round <LOG> — the round about to run (or just run, when called
 # before its verdict line is written): consecutive BLOCKED verdicts since the
 # last pass, plus one. Gate-stops do not reset it, as adversarial-rounds.sh.
 plan_review_round() {
-  local log="${1:-}" n=0
-  if [ -n "$log" ] && [ -r "$log" ]; then
+  local log="${1:-}" n=0 log_view
+  if ! wz_view "$log"; then
+    n=$(plan_review_cap)
+  elif [ -n "$log" ] && [ -r "$log" ]; then
+    log_view="$_WZ_PATH"
     n=$(awk -F'|' '
       { sub(/\r$/, "") }
       $2 == "EXEC" && $3 == "adversarial-review" && $4 == "done" && $5 ~ / — self-review$/ { next }
       $2 == "EXEC" && $3 == "adversarial-review" && $4 == "done" && $5 ~ /^BLOCKED([^A-Za-z0-9_]|$)/ { n++; next }
       $2 == "EXEC" && $3 == "adversarial-review" && $4 == "done" { n = 0 }
       END { print n + 0 }
-    ' "$log" 2>/dev/null) || n=0
+    ' "$log_view" 2>/dev/null) || n=0
   fi
   echo $((n + 1))
 }
@@ -235,7 +263,7 @@ plan_review_cap() {
 plan_review_parse() {
   local file="${1:-}" out=""
   PRV_VALID=false PRV_REASON="" PRV_BLOCKERS=0 PRV_FINDINGS=0
-  if [ ! -f "$file" ] || [ -L "$file" ]; then
+  if ! wz_view "$file" || [ ! -f "$file" ] || [ -L "$file" ]; then
     PRV_REASON="no result file"
     return 0
   fi
@@ -255,7 +283,7 @@ plan_review_parse() {
     }
     /^None\.[[:space:]]*$/ { none = 1 }
     END { printf "%d %d %d %d %d\n", seen + 0, total + 0, blockers + 0, bad + 0, none + 0 }
-  ' "$file" 2>/dev/null) || out=""
+  ' "$_WZ_PATH" 2>/dev/null) || out=""
   local seen total blockers bad none
   read -r seen total blockers bad none <<<"$out"
   if [ "${seen:-0}" != 1 ]; then
@@ -317,7 +345,8 @@ _prv_plan_paths() {
   local dir="$1" out="" rc=0 PLAN_PATH="" CHANGE_DIR="" KV_READ_SEEN=""
   out=$(bash "$_PRV_DIR/ticket-dir.sh" plan --plain "$_prv_tid" --ticket-dir "$dir" --log-file "$_prv_log" 2>/dev/null) || rc=$?
   if [ "$rc" -eq 65 ]; then
-    grep -q '|META|gate-warn|warn|PLAN_PATH_NOT_ONE_LINE' "$_prv_log" 2>/dev/null ||
+    wz_view "$_prv_log" || true
+    grep -q '|META|gate-warn|warn|PLAN_PATH_NOT_ONE_LINE' "$_WZ_PATH" 2>/dev/null ||
       _prv_plog META gate-warn warn "PLAN_PATH_NOT_ONE_LINE — the plan artifact's path holds a line break; the review is given the ticket workspace and no plan path"
     printf '%s\n' "(its path holds a line break and is not printed: find simple-fix.md in the ticket workspace, or this ticket's openspec change directory)"
     return 0
@@ -349,6 +378,7 @@ _prv_prepare() {
       source "$_PRV_DIR/notes-parse.sh" 2>/dev/null || exit 0
       get_complexity "$dir" 2>/dev/null || true
     )
+    wz_view "$dir/notes.md" || complexity=complex # refused: review it
     plan=$(_prv_plan_paths "$dir")
   fi
   if [ "$complexity" != complex ] && [ "$(plan_review_scope "$_prv_log")" != every ]; then
@@ -361,8 +391,9 @@ _prv_prepare() {
     echo "PLAN_REVIEW_READY=skip"
     return 0
   fi
-  if grep -q '^[^|]*|EXEC|adversarial-review|done|.* — self-review$' "$_prv_log" 2>/dev/null &&
-    ! grep -q '|META|gate-warn|warn|PLAN_REVIEW_SELF_REVIEW_IGNORED' "$_prv_log" 2>/dev/null; then
+  wz_view "$_prv_log" || true
+  if grep -q '^[^|]*|EXEC|adversarial-review|done|.* — self-review$' "$_WZ_PATH" 2>/dev/null &&
+    ! grep -q '|META|gate-warn|warn|PLAN_REVIEW_SELF_REVIEW_IGNORED' "$_WZ_PATH" 2>/dev/null; then
     _prv_plog META gate-warn warn "PLAN_REVIEW_SELF_REVIEW_IGNORED — EXEC self-reviewed in router mode; the independent review runs anyway"
   fi
   local round result out repos text

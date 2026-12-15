@@ -523,8 +523,8 @@ def pr_pairs(lines):
         if len(parts) < 5 or parts[1:4] != ['META', 'pr-created', 'info']:
             continue
         try:
-            payload = json.loads(parts[4])
-        except ValueError:
+            payload = wf.parse_json(parts[4])
+        except (ValueError, RecursionError):
             continue
         if not isinstance(payload, dict):
             continue
@@ -4933,7 +4933,7 @@ class Recorder:
     def _pending_job(self, line):
         try:
             item = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):
             return None
         if not isinstance(item, dict) or item.get('k') != 'phase-spawn':
             return None

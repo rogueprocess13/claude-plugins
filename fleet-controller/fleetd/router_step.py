@@ -50,6 +50,7 @@ from fleetd import helper as _helper
 from fleetd import log_dir as _log_dir_mod
 from fleetd import phase_dispatch
 from fleetd import spawn_backend
+from fleetd import worker_file
 
 FLAG = 'FLEET_ROUTER_STEP_SHELL'
 TIMEOUT_ENV = 'FLEET_ROUTER_STEP_TIMEOUT'
@@ -343,6 +344,12 @@ def pr_feedback_check(tid, log_file, env, cwd=None, lib_dir=None,
         # a route; the caller falls back as for a check that timed out.
         return PrFeedback(False, '', 'PR_UNVERIFIED: '
                           + (fields.get('REASON', '') or 'not verified'))
+    if run.returncode == 0 and nxt == 'REFUSED':
+        # Two Linux users: whether a person commented is not known, so
+        # this is no route: the ticket stops with the item open, and it runs
+        # again at the next dispatch (two-user-split P3c).
+        return PrFeedback(False, '', 'the pipeline log is not a file control '
+                          'reads')
     if run.returncode != 0 or nxt not in PR_FEEDBACK_ROUTES:
         tail = (run.stderr.strip().splitlines() or [''])[-1]
         return PrFeedback(
@@ -569,6 +576,12 @@ def read_instructions(path, cwd=None, limit=16384):
     target = Path(path)
     if not target.is_absolute() and cwd:
         target = Path(cwd) / target
+    if worker_file.zones_active():
+        # The file lies in the log directory, where a worker can put a link
+        # at its name; its text goes into a worker's prompt.
+        got = worker_file.report_read('instructions read', target,
+                                      worker_file.read_text_path(target))
+        return (got.data or '')[:limit].strip() if got.ok else ''
     try:
         return target.read_text(errors='replace')[:limit].strip()
     except OSError:

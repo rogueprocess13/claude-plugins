@@ -110,6 +110,10 @@ class ObserverConfig:
     # Where the .ndjson files are when the spawner writes them (two-user
     # deployment); None: in log_dir. Only fleetd sets it, by argument.
     capture_dir: str = None
+    # fleetd's own folder, with the contracts and the exit records, in a
+    # two-user deployment; None: log_dir. A file of such a name in the log
+    # directory could be a worker's.
+    control_dir: str = None
 
     @classmethod
     def from_env(cls, log_dir=None):
@@ -256,6 +260,8 @@ class TailReader:
         self.offset = 0
 
     def read_new_lines(self):
+        if _worker_file.zones_active():
+            return self._read_checked()
         try:
             size = os.path.getsize(self.path)
         except OSError:
@@ -274,8 +280,32 @@ class TailReader:
         if cut == -1:
             return []
         self.offset += cut + 1
-        text = chunk[:cut].decode('utf-8', errors='replace')
+        return self._lines(chunk[:cut])
+
+    @staticmethod
+    def _lines(chunk):
+        text = chunk.decode('utf-8', errors='replace')
         return [ln for ln in text.split('\n') if ln.strip()]
+
+    def _read_checked(self):
+        """Two users. The spawner writes the stream in its own folder
+        (`--capture-dir`), where a worker can make no file. Without that
+        folder the stream lies in the log directory, where it can, so the
+        read is the checked one in both cases. A stream has no size limit:
+        each poll reads at most one log limit of it."""
+        got = _worker_file.read_from_path(self.path, self.offset, whole=False)
+        if not got.ok:
+            _worker_file.report_read('stream read', self.path, got)
+            return []
+        start, chunk = got.data
+        self.offset = start
+        cut = chunk.rfind(b'\n')
+        if cut == -1:
+            if len(chunk) >= _worker_file.log_read_limit():
+                self.offset += len(chunk)    # one line over the limit
+            return []
+        self.offset += cut + 1
+        return self._lines(chunk[:cut])
 
 
 # ── Frame -> event translation (design.md "six event kinds") ────────────────
@@ -292,6 +322,21 @@ _PR_CLOSE = '=== END PHASE_RESULT ==='
 _VERDICT_RE = re.compile(r'^\s*VERDICT:\s*(\S+)', re.MULTILINE)
 
 
+def _text(value):
+    return value if isinstance(value, str) else ''
+
+
+def _list(value):
+    return value if isinstance(value, list) else []
+
+
+def _name(value):
+    """A tool's name or id, which the rules use as a key: text or None."""
+    if value is None or isinstance(value, str):
+        return value
+    return json.dumps(value, default=str)
+
+
 def _session_start_event(frame):
     return {
         'kind': 'session_start',
@@ -300,12 +345,13 @@ def _session_start_event(frame):
         'permission_mode': frame.get('permissionMode'),
         'cwd': frame.get('cwd'),
         'tools': frame.get('tools') or [],
-        'mcp_servers': frame.get('mcp_servers') or [],
+        'mcp_servers': _list(frame.get('mcp_servers')),
     }
 
 
 def _content_items(frame, item_type):
-    content = ((frame.get('message') or {}).get('content')) or []
+    message = frame.get('message')
+    content = message.get('content') if isinstance(message, dict) else None
     if not isinstance(content, list):
         return []
     return [c for c in content if isinstance(c, dict) and c.get('type') == item_type]
@@ -325,12 +371,12 @@ def _tool_call_events(frame, redact, max_field):
     parent = frame.get('parent_tool_use_id')
     events = []
     for item in _content_items(frame, 'tool_use'):
-        name = item.get('name')
+        name = _name(item.get('name'))
         raw_input_obj = item.get('input') or {}
         raw_input = json.dumps(raw_input_obj, default=str)
         event = {
             'kind': 'tool_call',
-            'tool_use_id': item.get('id'),
+            'tool_use_id': _name(item.get('id')),
             'name': name,
             'input': _truncate(redact(raw_input), max_field),
             'parent_tool_use_id': parent,
@@ -346,7 +392,7 @@ def _tool_call_events(frame, redact, max_field):
 def _tool_result_text(raw_content):
     if isinstance(raw_content, list):
         return ''.join(
-            block.get('text', '') for block in raw_content
+            _text(block.get('text')) for block in raw_content
             if isinstance(block, dict) and block.get('type') == 'text'
         )
     if isinstance(raw_content, str):
@@ -364,7 +410,7 @@ def _tool_result_events(frame, redact, max_field):
         exit_match = _EXIT_CODE_RE.match(text.strip()) if text else None
         events.append({
             'kind': 'tool_result',
-            'tool_use_id': item.get('tool_use_id'),
+            'tool_use_id': _name(item.get('tool_use_id')),
             'is_error': bool(item.get('is_error')),
             'content': _truncate(redact(text), max_field),
             # Nullable and text-parsed on purpose (design.md Risk): the CLI
@@ -404,7 +450,7 @@ def _session_end_event(frame):
         'num_turns': frame.get('num_turns'),
         'total_cost_usd': frame.get('total_cost_usd'),
         'duration_ms': frame.get('duration_ms'),
-        'permission_denials': frame.get('permission_denials') or [],
+        'permission_denials': _list(frame.get('permission_denials')),
     }
 
 
@@ -423,11 +469,15 @@ _EST_CACHE_READ_USD_PER_TOKEN = 0.30 / 1_000_000
 def _estimate_frame_cost(usage):
     if not isinstance(usage, dict):
         return 0.0
+
+    def tokens(key):
+        value = usage.get(key)
+        return value if isinstance(value, (int, float)) else 0
     return (
-        (usage.get('input_tokens') or 0) * _EST_INPUT_USD_PER_TOKEN
-        + (usage.get('cache_creation_input_tokens') or 0) * _EST_INPUT_USD_PER_TOKEN
-        + (usage.get('output_tokens') or 0) * _EST_OUTPUT_USD_PER_TOKEN
-        + (usage.get('cache_read_input_tokens') or 0) * _EST_CACHE_READ_USD_PER_TOKEN
+        tokens('input_tokens') * _EST_INPUT_USD_PER_TOKEN
+        + tokens('cache_creation_input_tokens') * _EST_INPUT_USD_PER_TOKEN
+        + tokens('output_tokens') * _EST_OUTPUT_USD_PER_TOKEN
+        + tokens('cache_read_input_tokens') * _EST_CACHE_READ_USD_PER_TOKEN
     )
 
 
@@ -470,8 +520,8 @@ class PhaseStreamTranslator:
         if not line:
             return []
         try:
-            frame = json.loads(line)
-        except (ValueError, TypeError):
+            frame = _worker_file.parse_json(line)
+        except (ValueError, TypeError, RecursionError):
             return [self._envelope(
                 {'kind': 'stream_error',
                  'raw': _truncate(self._redact(line), self._max_field)}, now)]
@@ -485,11 +535,12 @@ class PhaseStreamTranslator:
         elif ftype == 'assistant':
             raw_events.extend(
                 _tool_call_events(frame, self._redact, self._max_field))
-            message = frame.get('message') or {}
+            message = frame.get('message')
+            message = message if isinstance(message, dict) else {}
             usage = message.get('usage')
             if usage:
                 cost = _estimate_frame_cost(usage)
-                msg_id = message.get('id')
+                msg_id = _name(message.get('id'))
                 if msg_id:
                     self.estimated_cost_usd += (
                         cost - self._cost_by_msg.get(msg_id, 0.0))
@@ -527,7 +578,12 @@ _PIPELINE_LINE_RE = re.compile(r'^([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|(.*)$')
 
 
 def _read_contract(log_dir, tid, phase):
+    """The phase contract. fleetd writes it, in its state directory; the
+    caller names that folder."""
     path = Path(log_dir) / f'{tid}-{phase.lower()}-contract.json'
+    if _worker_file.zones_active():
+        return _worker_file.report_read(
+            'contract read', path, _worker_file.read_json_path(path)).data
     try:
         return json.loads(path.read_text())
     except (OSError, ValueError, TypeError):
@@ -536,8 +592,10 @@ def _read_contract(log_dir, tid, phase):
 
 def _read_pipeline_log_tail(log_dir, tid):
     path = Path(log_dir) / f'{tid}-pipeline.log'
+    if _worker_file.zones_active():
+        return _worker_file.log_lines(path, what='observer log read')
     try:
-        return path.read_text().splitlines()
+        return path.read_text(errors='replace').splitlines()
     except OSError:
         return []
 
@@ -551,11 +609,11 @@ def _last_run_id(log_lines):
             continue
         _iso, phase, step, _status, msg = match.groups()
         if phase == 'META' and step == 'run-id':
-            try:
-                payload = json.loads(msg)
-            except (ValueError, TypeError):
+            payload = _worker_file.json_object(msg)
+            if payload is None:
                 continue
-            run_id = payload.get('run_id') or run_id
+            found = payload.get('run_id')
+            run_id = found if found and isinstance(found, str) else run_id
     return run_id
 
 
@@ -571,11 +629,8 @@ def _last_phase_result_for(log_lines, phase):
             continue
         _iso, log_phase, step, _status, msg = match.groups()
         if log_phase == 'META' and step == 'phase-result':
-            try:
-                payload = json.loads(msg)
-            except (ValueError, TypeError):
-                continue
-            if payload.get('phase') == phase:
+            payload = _worker_file.json_object(msg)
+            if payload is not None and payload.get('phase') == phase:
                 result = payload
     return result
 
@@ -634,7 +689,7 @@ def rule_claim_contradiction(events, contract, log_lines, tid, phase, gen):
     claim = _last_phase_result_for(log_lines, phase)
     if not claim or claim.get('parse_status') != 'ok':
         return None
-    verdict = (claim.get('claimed_verdict') or '').upper()
+    verdict = _text(claim.get('claimed_verdict')).upper()
     if verdict not in passing:
         return None
 
@@ -812,8 +867,10 @@ def rule_degraded_session(events, log_lines, tid, phase, gen):
     run_id = _last_run_id(log_lines)
     findings = []
     for server in session_start.get('mcp_servers') or []:
-        name = (server.get('name') or '')
-        status = server.get('status')
+        if not isinstance(server, dict):
+            continue
+        name = _text(server.get('name'))
+        status = _text(server.get('status'))
         if status not in _DEGRADED_MCP_STATUSES:
             continue
         if not any(sub in name.lower() for sub in substrings):
@@ -852,20 +909,32 @@ def evaluate_rules(events, contract, log_lines, estimated_cost_usd, tid, phase, 
     """Every rule against the full accumulated event history for one phase
     generation. Returns a flat list of findings (possibly empty) — never
     raises; a rule that cannot resolve its inputs returns nothing rather
-    than guessing (design.md D4)."""
+    than guessing (design.md D4), and a rule that fails costs its own
+    finding only, with one line on stderr."""
+    rules = (
+        (rule_claim_contradiction,
+         (events, contract, log_lines, tid, phase, gen)),
+        (rule_repeated_failure, (events, log_lines, tid, phase, gen)),
+        (rule_scope_violation,
+         (events, contract, log_lines, tid, phase, gen)),
+        (rule_unexpected_tool,
+         (events, contract, log_lines, tid, phase, gen)),
+        (rule_runaway_cost,
+         (estimated_cost_usd, log_lines, tid, phase, gen, cost_warn_usd)),
+        (rule_long_tool_call,
+         (events, log_lines, tid, phase, gen, long_tool_secs)),
+        (rule_degraded_session, (events, log_lines, tid, phase, gen)),
+        (rule_permission_denied, (events, log_lines, tid, phase, gen)),
+    )
     findings = []
-    claim = rule_claim_contradiction(events, contract, log_lines, tid, phase, gen)
-    if claim:
-        findings.append(claim)
-    findings.extend(rule_repeated_failure(events, log_lines, tid, phase, gen))
-    findings.extend(rule_scope_violation(events, contract, log_lines, tid, phase, gen))
-    findings.extend(rule_unexpected_tool(events, contract, log_lines, tid, phase, gen))
-    runaway = rule_runaway_cost(estimated_cost_usd, log_lines, tid, phase, gen, cost_warn_usd)
-    if runaway:
-        findings.append(runaway)
-    findings.extend(rule_long_tool_call(events, log_lines, tid, phase, gen, long_tool_secs))
-    findings.extend(rule_degraded_session(events, log_lines, tid, phase, gen))
-    findings.extend(rule_permission_denied(events, log_lines, tid, phase, gen))
+    for rule, args in rules:
+        try:
+            found = rule(*args)
+        except Exception as exc:  # noqa: BLE001 - this rule only
+            print(f'agent-observer: {rule.__name__} failed for {tid}/{phase}: '
+                  f'{type(exc).__name__}', file=sys.stderr)
+            continue
+        findings.extend([found] if isinstance(found, dict) else found or [])
     return findings
 
 
@@ -877,21 +946,26 @@ def _findings_path(log_dir, tid, phase):
 
 def _read_findings(path):
     """{fingerprint: entry} from an existing findings.jsonl, or {}."""
-    try:
-        lines = Path(path).read_text().splitlines()
-    except OSError:
-        return {}
+    if _worker_file.zones_active():
+        # A worker can make a file of this name in the log directory.
+        lines = _worker_file.log_lines(path, what='findings read')
+    else:
+        try:
+            lines = Path(path).read_text(errors='replace').splitlines()
+        except OSError:
+            return {}
     out = {}
     for line in lines:
         line = line.strip()
         if not line:
             continue
-        try:
-            entry = json.loads(line)
-        except (ValueError, TypeError):
+        entry = _worker_file.json_object(line)
+        if entry is None:
             continue
         fingerprint = entry.get('fingerprint')
-        if fingerprint:
+        if fingerprint and isinstance(fingerprint, str):
+            if not isinstance(entry.get('count'), int):
+                entry['count'] = 1
             out[fingerprint] = entry
     return out
 
@@ -1073,7 +1147,8 @@ class Observer:
         # Ticket-scoped, never phase-slugged — _write_exit_record (supervisor.py)
         # has no phase parameter, so this is the one file name both a
         # ticket-level and a phase-level worker's exit record share.
-        return Path(self.config.log_dir) / f'{ts.tid}-gen{ts.generation}-exit.json'
+        return (Path(self.config.control_dir or self.config.log_dir)
+                / f'{ts.tid}-gen{ts.generation}-exit.json')
 
     def _write_events(self, ts, events):
         if not events:
@@ -1100,7 +1175,9 @@ class Observer:
         (design.md Goals): the observer's own bugs must not become a second
         way to hurt a ticket."""
         try:
-            contract = _read_contract(self.config.log_dir, ts.tid, ts.phase)
+            contract = _read_contract(
+                self.config.control_dir or self.config.log_dir,
+                ts.tid, ts.phase)
             log_lines = _read_pipeline_log_tail(self.config.log_dir, ts.tid)
             findings = evaluate_rules(
                 ts.all_events, contract, log_lines, ts.translator.estimated_cost_usd,
@@ -1128,7 +1205,12 @@ class Observer:
                 ts.last_activity = now
             events = []
             for line in lines:
-                events.extend(ts.translator.feed_line(line, now))
+                try:
+                    events.extend(ts.translator.feed_line(line, now))
+                except Exception as exc:  # noqa: BLE001 - this line only
+                    events.append(ts.translator._envelope(
+                        {'kind': 'stream_error',
+                         'raw': type(exc).__name__}, now))
             self._write_events(ts, events)
             if events:
                 ts.all_events.extend(events)
@@ -1188,6 +1270,16 @@ def _open_zones(deployment_file, log_dir):
         return False
 
 
+def _control_dir(log_dir):
+    """The folder where fleetd writes its contracts and exit records."""
+    try:
+        from fleetd import control_state
+    except ImportError:
+        import control_state
+    return str(control_state.control_root(
+        os.environ.get('FLEET_STATE_DIR') or log_dir))
+
+
 def main(argv=None, deployment_file=None):
     """`deployment_file`: the deployment file to read (two-user-split);
     None, every test's call, reads nothing."""
@@ -1212,6 +1304,8 @@ def main(argv=None, deployment_file=None):
 
     if not _open_zones(deployment_file, config.log_dir):
         return 2
+    if _worker_file.zones_active():
+        config.control_dir = _control_dir(config.log_dir)
 
     observer = Observer(config)
     print(f'agent-observer: watching '

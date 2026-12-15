@@ -35,21 +35,24 @@ set -eo pipefail
 # Writes into a worker's folder go through worker-zone.sh, beside this file.
 # BASH_SOURCE is empty when an agent sources this from zsh: then the synced
 # folder, as in ticket-env.sh. While the file is not there yet (a sync copies
-# it late) the plain commands stand in; with a deployment file they refuse.
-if ! declare -f _wz_judge >/dev/null 2>&1; then
+# it late), or is an older one, the plain commands stand in; with a deployment
+# file they refuse. _wz_take: the newest function of worker-zone.sh.
+if ! declare -f _wz_take >/dev/null 2>&1; then
   _wz_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
   case "$_wz_dir" in */*) _wz_dir="${_wz_dir%/*}/" ;; *) _wz_dir=./ ;; esac
   if [ -f "${_wz_dir}worker-zone.sh" ]; then
     # shellcheck source=worker-zone.sh
     source "${_wz_dir}worker-zone.sh"
-  else
+  fi
+  if ! declare -f _wz_take >/dev/null 2>&1; then
     _wz_absent() {
       [ -e /etc/fleet-controller/deployment.json ] ||
         [ -L /etc/fleet-controller/deployment.json ] || return 0
-      echo "worker-zone.sh is missing in a two-user deployment; refused: ${1:-}" >&2
+      echo "worker-zone.sh is missing or too old in a two-user deployment; refused: ${1:-}" >&2
       return 1
     }
     wz_append() { _wz_absent "$1" && printf '%s\n' "$2" >>"$1"; }
+    wz_view() { _WZ_PATH="$1" && _wz_absent "$1" || { _WZ_PATH=/dev/null/refused && return 1; }; }
   fi
   unset _wz_dir
 fi
@@ -110,10 +113,10 @@ EOF
 # absent or carries no such line. A retried VERIFY re-opens its bracket, so the
 # LAST such line is the current attempt's phase-start, not the first ever.
 _vr_phase_start_iso() {
-  local log_file="$1"
-  [ -n "$log_file" ] && [ -f "$log_file" ] || return 1
+  local log_view="$1"
+  [ -n "$log_view" ] && [ -f "$log_view" ] || return 1
   local line
-  line=$(command grep -F "$_VR_BRACKET_PATTERN" "$log_file" 2>/dev/null | tail -1) || true
+  line=$(command grep -F "$_VR_BRACKET_PATTERN" "$log_view" 2>/dev/null | tail -1) || true
   [ -z "$line" ] && return 1
   printf '%s' "${line%%|*}"
 }
@@ -173,6 +176,14 @@ verdict_recompute() {
     return 2
   fi
 
+  # The phase start is not known from a log control is refused (two-user
+  # deployment), so old evidence could pass for new.
+  if ! wz_view "$log_file"; then
+    echo "[verdict-recompute] ERROR: log refused: $log_file" >&2
+    return 2
+  fi
+  local log_view="$_WZ_PATH"
+
   # ── claim ──────────────────────────────────────────────────────────────────
   # No --log-file passed: this is a second, log-free parse of the same return
   # file the router already parsed once (with --log-file) to write its own
@@ -197,16 +208,16 @@ verdict_recompute() {
   local evidence_state verified_met=0 verified_total=0
 
   local phase_start_iso phase_start_epoch=""
-  phase_start_iso=$(_vr_phase_start_iso "$log_file") || true
+  phase_start_iso=$(_vr_phase_start_iso "$log_view") || true
   if [ -n "$phase_start_iso" ]; then
     phase_start_epoch=$(date -u -d "$phase_start_iso" +%s 2>/dev/null || echo "")
   fi
 
-  if [ ! -f "$evidence_file" ]; then
+  if ! wz_view "$evidence_file" || [ ! -f "$evidence_file" ]; then
     evidence_state="missing"
   else
     local evidence_epoch
-    evidence_epoch=$(stat -c %Y "$evidence_file" 2>/dev/null || echo "0")
+    evidence_epoch=$(stat -Lc %Y "$_WZ_PATH" 2>/dev/null || echo "0")
 
     if [ -n "$phase_start_epoch" ] && [ "$evidence_epoch" -le "$phase_start_epoch" ]; then
       # Left over from an earlier attempt — this attempt never wrote it.
@@ -225,7 +236,7 @@ verdict_recompute() {
 
       UNCHECKED_COUNT=0
       TOTAL_COUNT=0
-      _count_checklist_boxes "$evidence_file" "$_VR_STEP_HEADING"
+      _count_checklist_boxes "$_WZ_PATH" "$_VR_STEP_HEADING"
       verified_total="$TOTAL_COUNT"
       verified_met=$((TOTAL_COUNT - UNCHECKED_COUNT))
     fi

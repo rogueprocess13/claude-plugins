@@ -11,18 +11,20 @@ set -eo pipefail
 # Writes into a worker's folder go through worker-zone.sh, beside this file.
 # BASH_SOURCE is empty when an agent sources this from zsh: then the synced
 # folder, as in ticket-env.sh. While the file is not there yet (a sync copies
-# it late) the plain commands stand in; with a deployment file they refuse.
-if ! declare -f _wz_judge >/dev/null 2>&1; then
+# it late), or is an older one, the plain commands stand in; with a deployment
+# file they refuse. _wz_take: the newest function of worker-zone.sh.
+if ! declare -f _wz_take >/dev/null 2>&1; then
   _wz_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
   case "$_wz_dir" in */*) _wz_dir="${_wz_dir%/*}/" ;; *) _wz_dir=./ ;; esac
   if [ -f "${_wz_dir}worker-zone.sh" ]; then
     # shellcheck source=worker-zone.sh
     source "${_wz_dir}worker-zone.sh"
-  else
+  fi
+  if ! declare -f _wz_take >/dev/null 2>&1; then
     _wz_absent() {
       [ -e /etc/fleet-controller/deployment.json ] ||
         [ -L /etc/fleet-controller/deployment.json ] || return 0
-      echo "worker-zone.sh is missing in a two-user deployment; refused: ${1:-}" >&2
+      echo "worker-zone.sh is missing or too old in a two-user deployment; refused: ${1:-}" >&2
       return 1
     }
     wz_append() { _wz_absent "$1" && printf '%s\n' "$2" >>"$1"; }
@@ -31,6 +33,7 @@ if ! declare -f _wz_judge >/dev/null 2>&1; then
     wz_stop() { _wz_absent "$1" && touch "$1"; }
     wz_mkdir() { _wz_absent "$1" && mkdir -p "$1"; }
     wz_rm() { _wz_absent "$1" && rm -f "$@"; }
+    wz_view() { _WZ_PATH="$1" && _wz_absent "$1" || { _WZ_PATH=/dev/null/refused && return 1; }; }
     wz_on() { ! _wz_absent 2>/dev/null; }
   fi
   unset _wz_dir
@@ -1086,7 +1089,8 @@ phase_bracket_open() {
   # than 3 because a 3-line window reaches back into the previous bracket's
   # terminal and would suppress a legitimate retry.
   local last_lines
-  last_lines=$(tail -2 "$LOG_FILE" 2>/dev/null || true)
+  wz_view "$LOG_FILE" || true
+  last_lines=$(tail -2 "$_WZ_PATH" 2>/dev/null || true)
   if ! echo "$last_lines" | command grep -q "|${phase_upper}|${phase_lower}|waiting|"; then
     local desc="${DESCRIPTION:-agent for ${TICKET_ID}}"
     _plog "$LOG_FILE" "$phase_upper" "$phase_lower" "waiting" "Agent launched — ${desc}"
@@ -1148,12 +1152,12 @@ phase_bracket_open() {
 # rc 1 otherwise, including no log or no open bracket.
 _phase_gate_stopped_in_bracket() {
   local log="$1" phase="$2"
-  [ -n "$log" ] && [ -f "$log" ] || return 1
+  [ -n "$log" ] && wz_view "$log" && [ -f "$log" ] || return 1
   awk -F'|' -v p="$phase" '
     $2 == p && $4 == "waiting" { opened = 1; stopped = 0; next }
     opened && $2 == "META" && $3 == "gate-stop" && $4 == "fail" { stopped = 1 }
     END { exit (stopped ? 0 : 1) }
-  ' "$log" 2>/dev/null
+  ' "$_WZ_PATH" 2>/dev/null
 }
 
 # _appraise_score_msg <ticket-dir> <ticket-id> <log>: the deterministic
@@ -1234,7 +1238,8 @@ phase_terminal_write() {
       # retry), where the same PHASE|STEP recurs across brackets. Matches the
       # pre-guard's tail-check semantics (see spawn_agent_pre above).
       local last_line
-      last_line=$(tail -1 "${LOG_FILE}" 2>/dev/null || true)
+      wz_view "$LOG_FILE" || true
+      last_line=$(tail -1 "$_WZ_PATH" 2>/dev/null || true)
       if grep -q "|$phase_upper|${phase_lower:-unknown}|done|" <<<"$last_line"; then
         : # already written, skip (back-to-back duplicate)
       else
@@ -1261,7 +1266,8 @@ phase_terminal_write() {
 
     if [ -n "${LOG_FILE:-}" ]; then
       local last_line
-      last_line=$(tail -1 "${LOG_FILE}" 2>/dev/null || true)
+      wz_view "$LOG_FILE" || true
+      last_line=$(tail -1 "$_WZ_PATH" 2>/dev/null || true)
       if grep -q "|$phase_upper|${phase_lower:-unknown}|fail|" <<<"$last_line"; then
         : # already written, skip (back-to-back duplicate)
       else
@@ -1273,7 +1279,8 @@ phase_terminal_write() {
     fi
     if [ -n "${CLAUDE_LOG_FILE:-}" ]; then
       local last_hb="unknown"
-      [ -n "${HB_LOG_FILE:-}" ] && [ -f "$HB_LOG_FILE" ] && last_hb=$(tail -1 "$HB_LOG_FILE" 2>/dev/null | cut -d'|' -f2-4 || echo "unknown")
+      [ -n "${HB_LOG_FILE:-}" ] && wz_view "$HB_LOG_FILE" && [ -f "$HB_LOG_FILE" ] &&
+        last_hb=$(tail -1 "$_WZ_PATH" 2>/dev/null | cut -d'|' -f2-4 || echo "unknown")
       cl_write "$phase_upper" "context" "fail" "${phase_lower:-agent} agent failed (${fail_action}) — last_hb: ${last_hb}"
       # A META|gate-stop written inside this phase's bracket (after its last
       # |waiting| line) means the agent returned and the stop was a designed
@@ -1675,11 +1682,11 @@ spawn_capture() {
 
   # File hand-off: read the return as data. Never eval, never re-quote.
   if [ -n "$RESULT_FILE" ]; then
-    if [ ! -f "$RESULT_FILE" ]; then
+    if ! wz_view "$RESULT_FILE" || [ ! -f "$RESULT_FILE" ]; then
       echo "spawn_capture: RESULT_FILE '$RESULT_FILE' does not exist" >&2
       return 1
     fi
-    RESULT=$(cat -- "$RESULT_FILE")
+    RESULT=$(cat -- "$_WZ_PATH")
   fi
 
   # capture_agent_result requires kebab-case; call sites pass the uppercase

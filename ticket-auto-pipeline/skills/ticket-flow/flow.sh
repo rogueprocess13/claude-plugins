@@ -463,7 +463,9 @@ done < <(echo "$def" | jq -r '.removes[]? // empty')
 # practice.
 EPIC_PAYLOAD=$(jq -nc --arg id "$TICKET_ID" '{identifier: $id}')
 IS_EPIC=false
-is_epic_issue "$EPIC_PAYLOAD" && IS_EPIC=true
+_EPIC_RC=0
+is_epic_issue "$EPIC_PAYLOAD" || _EPIC_RC=$?
+[ "$_EPIC_RC" -ne 0 ] || IS_EPIC=true
 
 _manifest_get() {
   if $IS_EPIC; then
@@ -512,11 +514,17 @@ _manifest_pending_snapshot() {
 #
 # A read that control was refused (two-user deployment) is not "no manifest":
 # the ticket may be Canceled, and the checks below could not see it.
+# Older copies of the two libraries (a half sync) have neither name; they also
+# give no such answer, so only wz_on is asked then.
+declare -f manifest_refused >/dev/null 2>&1 ||
+  manifest_refused() { [ "${1:-0}" -eq 2 ] && declare -f wz_on >/dev/null 2>&1 && wz_on; }
+declare -f _manifest_refused >/dev/null 2>&1 || _manifest_refused() { return 1; }
 _stop_if_refused() {
   manifest_refused "$1" || _manifest_refused "$1" || return 0
   echo "flow.sh: the manifest of ${TICKET_ID} could not be read; '${TRIGGER}' not applied" >&2
   exit 13
 }
+_stop_if_refused "$_EPIC_RC" # a refused epic manifest: this may be an epic
 CURRENT_STAGE=$(_manifest_get stage) || _stop_if_refused $?
 CURRENT_FLAGS_JSON=$(_manifest_get flags) || _stop_if_refused $?
 # -s: on empty input (no manifest, or no flags in it) `jq -e` exits 0 on jq 1.6.

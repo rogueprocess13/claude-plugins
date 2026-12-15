@@ -26,8 +26,9 @@ normally when the SDK is absent — it says so once and carries on. Everything
 above the emitter in this file is pure stdlib, which is also what makes it
 testable in an environment (like CI) that has no SDK installed.
 
-Run standalone (a plain script — it imports nothing but the standard library
-at module level, so it needs no package on sys.path):
+Run standalone (a plain script — it imports only the standard library and the
+modules beside it, which are standard library only too,
+so it needs no package on sys.path):
     python3 fleet-controller/fleetd/otel.py --log-dir ./logs
 
 Normally fleetd spawns and supervises it; see supervisor.py's exporter
@@ -55,6 +56,10 @@ except ImportError:  # run as a plain script
     if _own not in sys.path:  # `PYTHONSAFEPATH` leaves a script's folder out
         sys.path.insert(0, _own)
     from log_dir import resolve_log_dir as _resolve_log_dir
+try:
+    from fleetd import worker_file as _worker_file
+except ImportError:
+    import worker_file as _worker_file
 
 # ── Configuration ───────────────────────────────────────────────────────────
 # Same FLEET_* convention as every other knob in fleet-config.sh.
@@ -363,6 +368,15 @@ class DerivedSpan:
         return (self.end - self.start).total_seconds()
 
 
+def _payload(text, nested=False):
+    """The fields of one JSON object a worker wrote; {} for text that is
+    none. A list or an object as a value is left out (it could not be a key
+    or a span attribute) unless `nested`."""
+    data = _worker_file.json_object(text) or {}
+    return {key: value for key, value in data.items()
+            if nested or not isinstance(value, (list, dict))}
+
+
 class TicketTranslator:
     """Turns one ticket's pipeline-log lines into completed spans.
 
@@ -449,17 +463,11 @@ class TicketTranslator:
 
     def _feed_meta(self, step, status, msg, ts):
         if step == 'model':
-            try:
-                payload = json.loads(msg)
-                if payload.get('phase') and payload.get('model'):
-                    self.phase_models[payload['phase']] = payload['model']
-            except (ValueError, TypeError):
-                pass
+            payload = _payload(msg)
+            if payload.get('phase') and payload.get('model'):
+                self.phase_models[payload['phase']] = payload['model']
         elif step == 'run-id':
-            try:
-                payload = json.loads(msg)
-            except (ValueError, TypeError):
-                payload = {}
+            payload = _payload(msg)
             new_run_id = payload.get('run_id') or None
             if new_run_id:
                 self.run_id = new_run_id
@@ -469,15 +477,12 @@ class TicketTranslator:
             if payload.get('trigger'):
                 self.trigger = payload['trigger']
         elif step == 'version':
-            try:
-                payload = json.loads(msg)
-            except (ValueError, TypeError):
-                payload = {}
+            payload = _payload(msg)
             if payload.get('ticket_auto'):
                 self.pipeline_version = payload['ticket_auto']
             if payload.get('fleet'):
                 self.fleet_version = payload['fleet']
-            skills = payload.get('skills')
+            skills = _payload(msg, nested=True).get('skills')
             if isinstance(skills, dict) and skills:
                 self.skill_versions = skills
         elif step == 'complexity':
@@ -487,10 +492,7 @@ class TicketTranslator:
             if msg:
                 self.autonomy = msg
         elif step == 'trace-context':
-            try:
-                payload = json.loads(msg)
-            except (ValueError, TypeError):
-                payload = {}
+            payload = _payload(msg)
             phase = payload.get('phase')
             session_id = payload.get('session_id')
             if phase and session_id:
@@ -722,6 +724,8 @@ class TailReader:
         self.offset = 0
 
     def read_new_lines(self):
+        if _worker_file.zones_active():
+            return self._read_checked()
         try:
             size = os.path.getsize(self.path)
         except OSError:
@@ -742,8 +746,28 @@ class TailReader:
         if cut == -1:
             return []
         self.offset += cut + 1
-        text = chunk[:cut].decode('utf-8', errors='replace')
+        return self._lines(chunk[:cut])
+
+    @staticmethod
+    def _lines(chunk):
+        text = chunk.decode('utf-8', errors='replace')
         return [ln for ln in text.split('\n') if ln.strip()]
+
+    def _read_checked(self):
+        """Two users: a worker can write these logs, and what is read here
+        leaves the machine. A refused file gives no lines and keeps its
+        offset."""
+        got = _worker_file.read_from_path(self.path, self.offset)
+        if not got.ok:
+            _worker_file.report_read('exporter read', self.path, got)
+            return []
+        start, chunk = got.data
+        self.offset = start
+        cut = chunk.rfind(b'\n')
+        if cut == -1:
+            return []
+        self.offset += cut + 1
+        return self._lines(chunk[:cut])
 
 
 # ── OTLP emission (the only part that needs the SDK) ────────────────────────
@@ -1056,8 +1080,10 @@ class Exporter:
         A missing file, an unreadable line, or a cost-less event are all
         silently skipped (task 4.8: absence is never a zero, never an error).
         """
+        two_users = _worker_file.zones_active()
         try:
-            mtime = os.path.getmtime(self._runs_jsonl_path)
+            mtime = os.stat(self._runs_jsonl_path,
+                            follow_symlinks=not two_users).st_mtime
         except OSError:
             return
         if mtime == self._cost_index_mtime:
@@ -1065,15 +1091,14 @@ class Exporter:
         self._cost_index_mtime = mtime
         index = {}
         try:
-            with open(self._runs_jsonl_path) as fh:
+            with (_worker_file.LogLines(self._runs_jsonl_path,
+                                        what='exporter read') if two_users
+                  else open(self._runs_jsonl_path, errors='replace')) as fh:
                 for line in fh:
                     line = line.strip()
                     if not line:
                         continue
-                    try:
-                        event = json.loads(line)
-                    except ValueError:
-                        continue
+                    event = _payload(line)
                     if event.get('kind') != 'cost':
                         continue
                     usd = event.get('usd')
@@ -1219,7 +1244,31 @@ class Exporter:
             self.emitter.shutdown()
 
 
-def main(argv=None):
+def _open_zones(deployment_file, log_dir):
+    """Two-user deployment: this sidecar runs as control, so it follows the
+    same worker-zone rules as fleetd. With no deployment file nothing is
+    set up. False when the rules are needed and cannot be set up."""
+    if not deployment_file:
+        return True
+    try:
+        try:
+            from fleetd import assurance, control_state
+        except ImportError:
+            import assurance
+            import control_state
+        control_state.open_worker_zones(
+            assurance.load(deployment_file),
+            os.environ.get('FLEET_STATE_DIR') or log_dir)
+        return True
+    except Exception as exc:  # noqa: BLE001 - never run without the rules
+        print(f'otel-exporter: worker-zone rules not set up '
+              f'({type(exc).__name__}: {exc})', file=sys.stderr)
+        return False
+
+
+def main(argv=None, deployment_file=None):
+    """`deployment_file`: the deployment file to read (two-user-split);
+    None, every test's call, reads nothing."""
     parser = argparse.ArgumentParser(
         description='OTel exporter for the ticket-auto pipeline')
     parser.add_argument('--log-dir', default=None,
@@ -1232,6 +1281,8 @@ def main(argv=None):
     if not os.path.isdir(config.log_dir):
         print(f'otel-exporter: log directory not found: {config.log_dir}',
               file=sys.stderr)
+        return 2
+    if not _open_zones(deployment_file, config.log_dir):
         return 2
 
     emitter = OtlpEmitter(config)
@@ -1247,4 +1298,8 @@ def main(argv=None):
 
 
 if __name__ == '__main__':
-    sys.exit(main())
+    try:
+        from fleetd.assurance import DEPLOYMENT_FILE
+    except ImportError:
+        from assurance import DEPLOYMENT_FILE
+    sys.exit(main(deployment_file=DEPLOYMENT_FILE))

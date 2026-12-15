@@ -13,6 +13,11 @@
 #     (resolve_planner_dir, when sourced). Sets VR_VPLAN_FOUND (1 or empty),
 #     VR_VPLAN_SOURCE (notes.md|body.md|none), VR_VPLAN_ROWS,
 #     VR_VPLAN_VERIFIABLE. The gate adds its own description tier after this.
+#     rc 1 (two-user deployment only): notes.md or body.md was refused.
+#
+#   verify_readiness_unavailable
+#     Sets every VR_ name of verify_readiness_score to the strictest answer:
+#     browser, nothing found, 4 of 4 missing. For a text that cannot be read.
 #
 #   verify_readiness_artifact_text <artifact>
 #     The text the probes scan: the file, or every *.md under an openspec
@@ -36,6 +41,8 @@
 #       VR_STATUS      CLEAR (0 missing) | WARNINGS (below the hold
 #                      threshold) | INCOMPLETE (the entry gate holds when it
 #                      enforces: a plan table exists or a critique has run)
+#     rc 1 with verify_readiness_unavailable's answer when a file of
+#     <artifact> was refused (two-user deployment only).
 #     Thresholds: browser holds at 2 of 4 missing; build-only and api-only
 #     at 1 of 2; diff-only (a docs-only or git-only ticket: no login, no
 #     page, no environment, no build) needs the expected behaviour only.
@@ -54,20 +61,23 @@
 # Writes into a worker's folder go through worker-zone.sh, beside this file.
 # BASH_SOURCE is empty when an agent sources this from zsh: then the synced
 # folder, as in ticket-env.sh. While the file is not there yet (a sync copies
-# it late) the plain commands stand in; with a deployment file they refuse.
-if ! declare -f _wz_judge >/dev/null 2>&1; then
+# it late), or is an older one, the plain commands stand in; with a deployment
+# file they refuse. _wz_take: the newest function of worker-zone.sh.
+if ! declare -f _wz_take >/dev/null 2>&1; then
   _wz_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
   case "$_wz_dir" in */*) _wz_dir="${_wz_dir%/*}/" ;; *) _wz_dir=./ ;; esac
   if [ -f "${_wz_dir}worker-zone.sh" ]; then
     # shellcheck source=worker-zone.sh
     source "${_wz_dir}worker-zone.sh"
-  else
+  fi
+  if ! declare -f _wz_take >/dev/null 2>&1; then
     _wz_absent() {
       [ -e /etc/fleet-controller/deployment.json ] ||
         [ -L /etc/fleet-controller/deployment.json ] || return 0
-      echo "worker-zone.sh is missing in a two-user deployment; refused: ${1:-}" >&2
+      echo "worker-zone.sh is missing or too old in a two-user deployment; refused: ${1:-}" >&2
       return 1
     }
+    wz_view() { _WZ_PATH="$1" && _wz_absent "$1" || { _WZ_PATH=/dev/null/refused && return 1; }; }
     wz_on() { ! _wz_absent 2>/dev/null; }
   fi
   unset _wz_dir
@@ -89,7 +99,10 @@ verify_readiness_vplan() {
   local tid="${1:-}" td="${2:-.}" text="" pdir=""
   VR_VPLAN_FOUND="" VR_VPLAN_SOURCE="none" VR_VPLAN_ROWS=0 VR_VPLAN_VERIFIABLE=0 VR_VPLAN_COLS="0 0 0 0"
   declare -f vplan_parse >/dev/null 2>&1 || return 0
-  [ -f "$td/notes.md" ] && text=$(cat "$td/notes.md" 2>/dev/null || true)
+  wz_view "$td/notes.md" || return 1
+  if [ -f "$td/notes.md" ]; then
+    text=$(cat "$_WZ_PATH" 2>/dev/null || true)
+  fi
   if vplan_parse "$text" 2>/dev/null; then
     VR_VPLAN_FOUND=1 VR_VPLAN_SOURCE="notes.md" VR_VPLAN_ROWS="$VPLAN_ROWS" VR_VPLAN_VERIFIABLE="$VPLAN_VERIFIABLE"
     VR_VPLAN_COLS="$(verify_readiness_vplan_cols)"
@@ -97,8 +110,9 @@ verify_readiness_vplan() {
   fi
   if declare -f resolve_planner_dir >/dev/null 2>&1; then
     pdir=$(resolve_planner_dir "$tid" 2>/dev/null) || true
+    [ -z "$pdir" ] || wz_view "$pdir/body.md" || return 1
     if [ -n "$pdir" ] && [ -f "$pdir/body.md" ]; then
-      text=$(cat "$pdir/body.md" 2>/dev/null || true)
+      text=$(cat "$_WZ_PATH" 2>/dev/null || true)
       if vplan_parse "$text" 2>/dev/null; then
         VR_VPLAN_FOUND=1 VR_VPLAN_SOURCE="body.md" VR_VPLAN_ROWS="$VPLAN_ROWS" VR_VPLAN_VERIFIABLE="$VPLAN_VERIFIABLE"
         VR_VPLAN_COLS="$(verify_readiness_vplan_cols)"
@@ -108,6 +122,7 @@ verify_readiness_vplan() {
   return 0
 }
 
+# rc 1: a file was refused (two-user deployment); the text is not whole.
 verify_readiness_artifact_text() {
   local a="${1:-}" f
   # Each file without its `## Decisions` section (planner-decisions-report
@@ -116,12 +131,22 @@ verify_readiness_artifact_text() {
   # prerequisite. A file without the heading is read as before (cat).
   if [ -d "$a" ]; then
     while IFS= read -r f; do
-      _vm_file_without_decisions "$f"
+      _vm_file_without_decisions "$f" || return 1
       echo
     done < <(find "$a" -type f -name '*.md' 2>/dev/null | LC_ALL=C sort)
   elif [ -f "$a" ]; then
     _vm_file_without_decisions "$a"
   fi
+}
+
+# verify_readiness_unavailable — see the header.
+verify_readiness_unavailable() {
+  VR_TEST_USER=0 VR_NAV=0 VR_EXPECTED=0 VR_ENV=0 VR_BUILD_COMMAND=0 VR_BUILD_OUTCOME=0
+  VR_HIT_TEST_USER="" VR_HIT_NAV="" VR_HIT_EXPECTED="" VR_HIT_ENV="" VR_HIT_BUILD_COMMAND="" VR_HIT_BUILD_OUTCOME=""
+  VR_PLAN_TEST_USER=0 VR_PLAN_NAV=0 VR_PLAN_EXPECTED=0 VR_PLAN_ENV=0
+  VR_MODE=browser VR_VERIFY_MODE=browser VR_REQUIRED=4 VR_THRESHOLD=2 VR_MISSING=4
+  VR_MISSING_LIST="test user, navigation target, expected behavior, environment prerequisites"
+  VR_STATUS=INCOMPLETE
 }
 
 # Test-user role vocabulary: the project catalog's roles, else the known set.
@@ -177,7 +202,10 @@ verify_readiness_score() {
   fi
   VR_PLAN_TEST_USER=$VR_TEST_USER VR_PLAN_NAV=$VR_NAV VR_PLAN_EXPECTED=$VR_EXPECTED VR_PLAN_ENV=$VR_ENV
 
-  text=$(verify_readiness_artifact_text "$artifact")
+  text=$(verify_readiness_artifact_text "$artifact") || {
+    verify_readiness_unavailable
+    return 1
+  }
   # Tightened probes (v2): each needs context, not a bare substring. Only the
   # prerequisites the table did not vouch for are scanned.
   role=$(_vr_role_pattern)
@@ -367,8 +395,12 @@ _verify_readiness_main() {
   # Verify classifies the simple-fix plan, else notes.md (an openspec ticket).
   local mode_plan="$art"
   [ -d "$art" ] && mode_plan="$td/notes.md"
-  verify_readiness_vplan "$tid" "$td"
-  verify_readiness_score "$art" "$(verify_mode_text "$mode_plan" "$td")" "$VR_VPLAN_FOUND" "$VR_VPLAN_VERIFIABLE" "$VR_VPLAN_COLS"
+  local mode_text
+  if verify_readiness_vplan "$tid" "$td" && mode_text=$(verify_mode_text "$mode_plan" "$td"); then
+    verify_readiness_score "$art" "$mode_text" "$VR_VPLAN_FOUND" "$VR_VPLAN_VERIFIABLE" "$VR_VPLAN_COLS" || true
+  else
+    verify_readiness_unavailable
+  fi
 
   echo "VR_STATUS=$VR_STATUS"
   echo "VR_MODE=$VR_MODE"

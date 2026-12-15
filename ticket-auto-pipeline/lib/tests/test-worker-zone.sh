@@ -168,6 +168,11 @@ two|  x" "$(cat "$TOP/zone/logs/a")"
   ok "open survives a redirected call, twice" "text2 a" \
     "$(z 'wz_open read logs/p 2>/dev/null; cat "$_WZ_PATH"; wz_open read logs/own 2>/dev/null; head -1 "$_WZ_PATH"; wz_close' | xargs)"
   ok "open of an absent file" 1 "$(rc z 'wz_open read logs/zzz')"
+  # Each ends by itself when its shell has ended, a moment later.
+  for _ in $(seq 50); do
+    pgrep -f "$TOP/tool.py" >/dev/null || break
+    sleep 0.1
+  done
   ok "leaves no tool process" "" "$(pgrep -f "$TOP/tool.py" || true)"
 }
 
@@ -387,6 +392,13 @@ test_zsh_knows_who_asks() {
   : >"$TOP/plugin/fleetd/zone_io.py"
   ok "another user's zsh finds the tool" "zone $ZLIB/../fleetd/zone_io.py" "$(zsh_judge "$ZLIB")"
   rm -rf "$TOP/plugin/fleetd"
+  # A view in zsh: read by a program, by a redirection, and a planted link.
+  z 'wz_append logs/a one; wz_append logs/b two'
+  zsh_view() { (cd "$TOP/zone" && timeout 60 zsh -f -c "source \"\$1/worker-zone.sh\"; $1" _ "$ZLIB" 2>/dev/null | xargs); }
+  ok "zsh: two views, each read twice" "one two one two" \
+    "$(zsh_view 'wz_view logs/a; a="$_WZ_PATH"; wz_view logs/b; b="$_WZ_PATH"; cat "$a" "$b"; read -r x <"$a"; echo "$x"; (cat "$b")')"
+  ln -sf "$TOP/control/secret" "$TOP/zone/logs/a"
+  ok "zsh: a link is refused" "rc 1" "$(zsh_view 'r=0; wz_view logs/a || r=$?; cat "$_WZ_PATH"; echo "rc $r"')"
 }
 
 test_a_library_by_a_name_with_no_folder() {
@@ -492,6 +504,14 @@ test_flow_stops_on_a_refused_read() {
   ln -s "$TOP/control/m" "$MANIFEST"
   echo 0 >"$TOP/refuse"
   ok "a linked manifest: exit 13" 13 "$(cd "$TOP/zone" && rc "${run[@]}")"
+  # A manifest-read.sh of before manifest_refused (a half sync), one user.
+  fresh
+  rm -f "$TOP/etc/deployment.json"
+  cp -R "$TOP/plugin" "$TOP/half"
+  sed -i '/^manifest_refused() /d' "$TOP/half/lib/manifest-read.sh"
+  manifest ticket T-1 '{"tid": "T-1", "stage": "Todo", "flags": [], "rev": 3}'
+  ok "an older manifest-read.sh: no word of a missing function" 0 \
+    "$(cd "$TOP/zone" && CLAUDE_SKILLS_LIB="$TOP/half/lib" bash "$TOP/half/skills/ticket-flow/flow.sh" T-1 nothing-like-it 2>&1 | grep -c 'manifest_refused')"
 }
 
 test_readers_on_a_refused_manifest() {
@@ -521,6 +541,570 @@ test_readers_on_a_refused_manifest() {
   ok "review notes: no partial list" 1 "$(rc with_lib epic-review-notes.sh 'epic_review_notes_collect E-1')"
   ok "readiness is not computed again" "1 unavailable" "$(with_lib dor-check.sh 'r=0; ensure_ticket_readiness T-1 >/dev/null || r=$?; echo "$r $DOR_STATUS"')"
   ok "control's copies are as they were" "Canceled Done" "$(jq -r .stage "$target" "$target-e" | xargs)"
+}
+
+# A refused name is never "there is none": nothing new is written over it.
+# plant <how> <path> — put something a worker can make at <path>.
+plant() {
+  mv "$2" "$TOP/control/kept" 2>/dev/null || true
+  case "$1" in
+  link) ln -s "$TOP/control/kept" "$2" ;;
+  dangling) ln -s "$TOP/zone/nowhere" "$2" ;;
+  fifo) mkfifo "$2" ;;
+  esac
+}
+tree() { (cd "$REPOS_ROOT/.ticket-auto/initiatives" && find . -not -name '*.lock' -printf '%p %y %l\n' | LC_ALL=C sort); }
+
+test_a_refused_name_is_not_made_anew() {
+  local how what path before body='{"initiative": "INIT-1", "type": "bug", "stage": "Review", "blocked_by": ["T-0"]}'
+  for what in index manifest; do
+    for how in link dangling fifo; do
+      fresh
+      deployment 4242
+      manifest ticket T-1 "$body"
+      path="$MANIFEST"
+      [ "$what" = manifest ] || path="$REPOS_ROOT/.ticket-auto/initiatives/_index/T-1.initiative"
+      plant "$how" "$path"
+      before=$(tree)
+      # A link to a readable manifest stays: every later read refuses it.
+      [ "$what-$how" = manifest-link ] ||
+        ok "$what $how: ensure refuses" 1 "$([ "$(rc with_lib manifest-write.sh 'ensure_ticket_manifest T-1')" -ne 0 ] && echo 1)"
+      rc with_lib manifest-write.sh 'ensure_ticket_manifest T-1' >/dev/null
+      ok "$what $how: exists says refused" 2 "$(rc with_lib manifest-read.sh 'ticket_manifest_exists T-1')"
+      ok "$what $how: a new manifest is refused" 1 "$(rc with_lib manifest-write.sh 'write_ticket_manifest T-1 INIT-1 chore')"
+      ok "$what $how: so is an ad-hoc one over the index" "$([ "$what" = index ] && echo 1 || echo 0)" \
+        "$([ "$what" = index ] && rc with_lib manifest-write.sh 'write_ticket_manifest T-1 _adhoc chore' || echo 0)"
+      ok "$what $how: the tree is as it was" "$before" "$(tree)"
+      # The cleanup sweep attaches a ticket whose manifest it cannot read: not at all.
+      with_lib manifest-write.sh "$(sed -n '/^_ecs_mark_attach() {/,/^}/p' "$ZLIB/epic-cleanup-sweep.sh")"'
+        EPIC=E-1 ST_ATTEMPTS=0
+        _ecs_err() { :; }; _ecs_out() { exit 0; }; _ecs_state_write_or_die() { :; }
+        _ecs_mark_attach T-1' >/dev/null || true
+      ok "$what $how: the sweep leaves it too" "$before" "$(tree)"
+    done
+  done
+  fresh
+  ok "no entry at all: made" 0 "$(rc with_lib manifest-write.sh 'ensure_ticket_manifest T-5')"
+  ok "as ad-hoc" _adhoc "$(cat "$REPOS_ROOT/.ticket-auto/initiatives/_index/T-5.initiative")"
+  # An epic id whose epic manifest is refused gets no ticket manifest.
+  manifest epic E-1 '{"stage": "Todo", "children": []}'
+  plant fifo "$MANIFEST"
+  before=$(tree)
+  ok "flow.sh on a refused epic" 13 \
+    "$(cd "$TOP/zone" && rc env CLAUDE_SKILLS_LIB="$ZLIB" bash "$TOP/plugin/skills/ticket-flow/flow.sh" E-1 appraise-start)"
+  ok "and the tree is as it was" "$before" "$(tree)"
+}
+
+# A person confirmed a looser directive of the ticket's OLD epic. While the
+# current epic cannot be read, that confirm does not count.
+test_a_refused_epic_confirms_nothing() {
+  local how what path idx mode
+  for what in index manifest epic; do
+    for how in none link dangling fifo; do
+      fresh
+      deployment 4242
+      mkdir -p "$TOP/control/facts"
+      printf '%s\n' CONTROL_FACTS_V=1 CONTROL_FACTS_STATE=ok CONTROL_DIRECTIVE_STATE=verified \
+        CONTROL_MERGE_POLICY= CONTROL_UAT_POLICY=epic CONTROL_INTEGRATION_BRANCH=epic/old \
+        CONTROL_DIRECTIVE_CONFIRMED=1 CONTROL_DIRECTIVE_EPIC=E-9 >"$TOP/control/facts/T-1.facts"
+      manifest epic E-1 '{"branch": "epic/x", "uat_policy": "per-ticket", "merge_policy": "manual", "children": ["T-1"]}'
+      path="$MANIFEST"
+      manifest ticket T-1 '{"initiative": "INIT-1", "stage": "Review"}'
+      idx="$REPOS_ROOT/.ticket-auto/initiatives/_index/T-1.initiative"
+      case "$what" in index) path="$idx" ;; manifest) path="$MANIFEST" ;; esac
+      [ "$how" = none ] || plant "$how" "$path"
+      export FLEET_CONTROL_FACTS_DIR="$TOP/control/facts"
+      ok "$what $how: merge policy" manual "$(with_lib branch-resolve.sh 'resolve_merge_policy T-1')"
+      ok "$what $how: UAT policy" per-ticket "$(with_lib branch-resolve.sh 'resolve_uat_policy T-1')"
+      ok "$what $how: UAT policy given today's" per-ticket "$(with_lib branch-resolve.sh 'branch_cf_uat_policy T-1 per-ticket')"
+      ok "$what $how: the merge rule stops" "epic Branch Directive Merge Policy: manual requires human merge" \
+        "$(with_lib branch-resolve.sh 'AUTONOMY=auto MERGE_POLICY=manual merge_blocked_reason T-1')"
+      ok "$what $how: the branch is not the old epic's" 0 \
+        "$(with_lib branch-resolve.sh 'resolve_branch_context T-1 --title x --parent-json "{\"id\":\"u\",\"identifier\":\"E-1\"}"' | grep -c epic/old || true)"
+      unset FLEET_CONTROL_FACTS_DIR
+    done
+  done
+}
+
+# Every reader of a ticket's log, notes or outbox has one answer for a file
+# control is refused, and it is the strict one: never that of a log that says
+# all is done, and never that of an empty one. The planted link leads to just
+# such a log, so an answer read through it would show.
+LOGF= NOTESF=
+good_ticket() {
+  LOGF="$TOP/zone/logs/T-1-pipeline.log" NOTESF="$TOP/zone/T-1--x/notes.md"
+  mkdir -p "$TOP/zone/T-1--x"
+  printf '2026-01-01T00:00:0%s\n' \
+    '0Z|META|schema|info|1' '0Z|META|autonomy|info|auto' '0Z|META|plan-review|info|inline' \
+    '0Z|META|record|info|on' '1Z|META|run-id|info|{"run_id":"T-1-a"}' \
+    '1Z|META|version|info|{"ticket_auto":"9.9.9"}' \
+    '1Z|META|branch-context|info|base=main;ticket=T-1-branch' \
+    '2Z|EXEC|create-artifact|done|openspec change made' \
+    '3Z|IMPLEMENT|implement|waiting|x' '3Z|IMPLEMENT|implement|done|ok' '3Z|META|outcome-label|info|Smooth' \
+    '4Z|VERIFY|verify|waiting|x' '4Z|VERIFY|verify|fail|no' '5Z|VERIFY|verify|waiting|x' \
+    '5Z|VERIFY|verify|done|PASS' \
+    '5Z|META|verifier-result|info|{"verifier":"browser","phase":"VERIFY","verdict":"PASS"}' \
+    '6Z|PR-REVIEW|checkout-pr|done|7' '6Z|PR-REVIEW|pr-review|done|OK' \
+    '7Z|MAINTENANCE|maintenance|done|x' '8Z|META|outcome|info|completed: STEP_6' >"$LOGF"
+  printf '%s\n' '# Notes' '' '## Complexity' '' '**Score:** simple' '' '## Open Questions' '' 'None' >"$NOTESF"
+  printf '%s\n' '{"seq": 1, "event": "stage-changed", "data": {}}' >"$TOP/zone/logs/T-1-outbox.jsonl"
+}
+test_a_refused_file_gets_the_strict_answer() {
+  local how path code lib kind open strict got row
+  # file kind ~ library ~ code ~ answer for the readable file ~ for a refused one
+  local rows=(
+    'log~verifier-result.sh~verifier_latest_verdict "$F"~~pipeline_log|REFUSED|BLOCK'
+    'log~verify-checkpoint.sh~verify_attempt_count "$F"~1~99'
+    'log~verify-checkpoint.sh~verify_latest_verdict "$F"~done~none'
+    'log~verify-checkpoint.sh~verify_attempt_lines "$F" | wc -l~5~0'
+    'log~verify-retry-decide.sh~verify_retry_decide "$F" | head -1~VERIFY_DECISION=advance~VERIFY_DECISION=exhausted'
+    'log~plan-review.sh~plan_review_mode "$F"~inline~router'
+    'log~plan-review.sh~plan_review_state "$F"~off~review'
+    'log~record.sh~record_enabled "$F" && echo on || echo off~on~off'
+    'log~phase-route.sh~phase_route VERIFY "$F" | tail -1~ROUTE_SOURCE=no-anchor~ROUTE_SOURCE=no-bracket'
+    'log~run-summary.sh~run_summary_window "$F" | wc -l~16~0'
+    'log~ticket-dir.sh~resolve_artifact_type "$F"~openspec~'
+    'log~exit-path.sh~derive_failure_class "$F"~none~'
+    'log~autonomy.sh~autonomy_effective "$F"~auto~manual'
+    'log~branch-resolve.sh~merge_outcome_all_smooth "$F" T-1 && echo yes || echo no~yes~no'
+    'log~ticket-dir.sh~bash "$L/router-step.sh" retro-check --log-file "$F" --no-drift-log | grep -c "no..VERIFY"~0~1'
+    'log~auto-merge.sh~_am_last_msg "$F" "|PR-REVIEW|checkout-pr|done|"~7~'
+    'log~ticket-dir.sh~bash "$L/gate-check.sh" T-1 "$F" - --mode reapprove 2>&1 | grep -c 'log.*refused'~0~1'
+    'log~ticket-dir.sh~bash "$L/../skills/ticket-detect-resume/detect-resume.sh" T-1 | sed -n "s/.*RESUME_STEP: *//p"~done~SCHEMA_MISMATCH'
+    'log~pr-feedback-check.sh~gh() { return 1; }; pr_feedback_check "$F"~NEXT=STEP_5~NEXT=REFUSED'
+    'notes~notes-parse.sh~get_complexity "${F%/*}"~simple~'
+    'notes~notes-parse.sh~get_open_needs_human_count "${F%/*}" >/dev/null && echo counted || echo unknown~counted~unknown'
+    'outbox~ticket-dir.sh~source "$L/../skills/ticket-flow/outbox-drain.sh"; _outbox_drain_one_board T-1 b /bin/true && echo drained || echo stopped~drained~stopped'
+  )
+  cp -R "$LIB/../skills/ticket-detect-resume" "$TOP/plugin/skills/"
+  for how in none link dangling fifo; do
+    for row in "${rows[@]}"; do
+      IFS='~' read -r kind lib code open strict <<<"$row"
+      fresh
+      deployment 4242
+      good_ticket
+      case "$kind" in log) path="$LOGF" ;; notes) path="$NOTESF" ;; *) path="$TOP/zone/logs/T-1-outbox.jsonl" ;; esac
+      [ "$how" = none ] || { plant "$how" "$path" && open="$strict"; }
+      got=$(export L="$ZLIB" F="$path" CLAUDE_SKILLS_LIB="$ZLIB" AUTONOMY=auto && with_lib "$lib" "$code") || true
+      ok "$how $kind: ${code%%|*}" "$open" "$got"
+    done
+  done
+}
+
+# wz_view itself: what one call answers, and that the name stays good.
+test_view() {
+  fresh
+  deployment 4242
+  z 'wz_append logs/a one; wz_append logs/b two'
+  ok "read by it, twice, in a subshell too" "one one one" \
+    "$(z 'wz_view logs/a; v="$_WZ_PATH"; cat "$v"; cat "$v"; (cat "$v")' | xargs)"
+  ok "a line added later is there" "one more" \
+    "$(z 'wz_view logs/a; v="$_WZ_PATH"; wz_append logs/a more; cat "$v"' | xargs)"
+  ok "a view of a view" two "$(z 'wz_view logs/b; wz_view "$_WZ_PATH"; cat "$_WZ_PATH"')"
+  ok "one process per file" 1 "$(: >"$TOP/calls" && z 'for i in 1 2 3; do wz_view logs/a; done' && wc -l <"$TOP/calls")"
+  ok "a name swapped for another file is opened anew" two \
+    "$(z 'wz_view logs/a; mv logs/b logs/a; wz_view logs/a; cat "$_WZ_PATH"')"
+  z 'wz_append logs/b two'
+  ok "swapped for a link: refused, the old name still reads the old file" "two 1" \
+    "$(z 'wz_view logs/a; v="$_WZ_PATH"; ln -sf "'"$TOP"'/control/secret" logs/a; r=0; wz_view logs/a 2>/dev/null || r=$?; echo "$(cat "$v") $r"')"
+  ok "absent and empty names: rc 0 and nothing to open" "0 0" \
+    "$(z 'wz_view logs/zz; a=$?; ! [ -r "$_WZ_PATH" ]; wz_view ""; echo "$a $?"; ! [ -r "$_WZ_PATH" ]')"
+  ok "a scan: one process for all, refused ones stay so" "two 1 1" \
+    "$(: >"$TOP/calls" && z 'wz_view_scan logs/a logs/b logs/none 2>/dev/null; wz_view logs/b; cat "$_WZ_PATH"; r=0; wz_view logs/a || r=$?; echo "$r"; wz_view_end' | xargs) $(wc -l <"$TOP/calls")"
+  rm -f "$TOP/etc/deployment.json"
+  : >"$TOP/calls"
+  ok "no deployment file: the name itself, no process" "$TOP/control/secret 0" \
+    "$(z 'wz_view_scan logs/a; wz_view "'"$TOP"'/control/secret"; echo "$_WZ_PATH"; wz_view_end') $(wc -l <"$TOP/calls")"
+}
+
+# The feedback check gets the log's name from detect-resume.sh, never the
+# view: it reads the ticket id in it and writes its warnings there.
+test_resume_checks_the_pull_request() {
+  fresh
+  deployment 4242
+  mkdir -p "$TOP/bin" "$TOP/control/facts"
+  cp -R "$LIB/../skills/ticket-detect-resume" "$TOP/plugin/skills/"
+  cat >"$TOP/bin/gh" <<'EOF'
+#!/bin/bash
+case "$*" in *"pr view 7 --repo acme/web --json state"*) echo MERGED ;; esac
+EOF
+  chmod 755 "$TOP/bin/gh"
+  local how got
+  for how in acme/web:7 acme/web:8; do
+    good_ticket
+    sed -i '/|MAINTENANCE|/d; /|META|outcome|/d' "$LOGF"
+    echo '7Z|META|pr-created|info|{"pr":7,"url":"https://github.com/acme/web/pull/7","repo":"acme/web"}' >>"$LOGF"
+    chmod 664 "$LOGF" # both users write a log, whatever this shell's umask is
+    printf 'CONTROL_FACTS_V=1\nCONTROL_FACTS_STATE=ok\nCONTROL_POSITION=STEP_4_6\nCONTROL_PRS=%s\n' "$how" >"$TOP/control/facts/T-1.facts"
+    got=$(cd "$TOP/zone" && PATH="$TOP/bin:$PATH" FLEET_CONTROL_FACTS_DIR="$TOP/control/facts" CLAUDE_SKILLS_LIB="$ZLIB" \
+      bash "$ZLIB/../skills/ticket-detect-resume/detect-resume.sh" T-1 | sed -n 's/.*RESUME_STEP: *//p') || true
+    case "$how" in
+    *:7) ok "a listed pull request is read: merged" "STEP_6 0" "$got $(grep -c PR_UNVERIFIED "$LOGF")" ;;
+    *) ok "one that is not listed: not read, and the log says so" "STEP_5 1" "$got $(grep -c PR_UNVERIFIED "$LOGF")" ;;
+    esac
+  done
+}
+
+# Two files at once: a function that opens its own view does not change or
+# close the caller's, and neither does a later wz_open and wz_close.
+test_views_of_two_files() {
+  fresh
+  deployment 4242
+  z 'wz_append logs/a one; wz_append logs/b two'
+  ok "the caller's view outlives the callee's" "two one one" "$(z '
+    callee() { wz_view logs/b; cat "$_WZ_PATH"; }
+    wz_view logs/a; mine_view="$_WZ_PATH"
+    callee; cat "$mine_view"
+    wz_open read logs/b; wz_close
+    cat "$mine_view"' | xargs)"
+  ok "many more do not close it" one "$(z '
+    wz_view logs/a; mine_view="$_WZ_PATH"
+    for i in $(seq 30); do echo "$i" >"logs/n$i"; wz_view "logs/n$i"; done
+    cat "$mine_view"')"
+}
+
+# One manifest jq cannot parse, of three opened together: it is refused, and
+# only it.
+test_one_bad_manifest_of_three() {
+  local t names=()
+  fresh
+  deployment 4242
+  for t in T-1 T-2 T-3; do
+    manifest ticket "$t" "{\"tid\": \"$t\", \"stage\": \"Todo\"}"
+    names+=("$MANIFEST")
+    [ "$t" != T-2 ] || python3 -c 'print("{\"stage\": " + "[" * 100000 + "]" * 100000 + "}")' >"$MANIFEST"
+  done
+  ok "each ticket has its own answer" "Todo 0 2 refused Todo 0" "$(export L="$ZLIB" NAMES="${names[*]}" && with_lib manifest-read.sh '
+    wz_view_scan $NAMES
+    for t in T-1 T-2 T-3; do
+      r=0; v=$(get_ticket_manifest_field "$t" stage 2>/dev/null) || r=$?
+      echo "$v $r"; ! manifest_refused "$r" || echo refused
+    done' | xargs)"
+}
+
+# One line of one ticket: it may not clear a recorded BLOCK, and in the file
+# all tickets share it may not end the poll for the others.
+test_one_bad_line() {
+  local runs verdict='x|META|verifier-result|info|{"verifier":"pr_review","phase":"PR-REVIEW","verdict":"BLOCK"}'
+  fresh
+  deployment 4242
+  runs="$TOP/zone/logs/runs.jsonl"
+  z "wz_append logs/T-1-pipeline.log '$verdict'"
+  latest() { LOG="$TOP/zone/logs/T-1-pipeline.log" with_lib verifier-result.sh 'verifier_latest_verdict "$LOG"'; }
+  export L="$ZLIB"
+  ok "the verdict" "pr_review|PR-REVIEW|BLOCK" "$(latest)"
+  echo 'x|META|verifier-result|info|{bad' >>"$TOP/zone/logs/T-1-pipeline.log"
+  ok "a record that is no JSON clears nothing" "pipeline_log|REFUSED|BLOCK" "$(latest)"
+  printf '%s\n' '{"kind":"run","tid":"T-1","pr":{"pr":1}}' '{bad' '[1]' '{"kind":"run","tid":"T-2","pr":{"pr":2}}' >"$runs"
+  python3 -c 'print("[" * 100000 + "]" * 100000)' >>"$runs"
+  ok "the others are still polled" "T-1 T-2" "$(RUNS="$runs" with_lib merge-poll.sh 'merge_poll_candidates "$RUNS" | jq -r ".[].tid"' 2>/dev/null | xargs)"
+  rm -f "$TOP/etc/deployment.json"
+  ok "one user: as before" "[]" "$(RUNS="$runs" with_lib merge-poll.sh 'merge_poll_candidates "$RUNS"' 2>/dev/null)"
+  ok "one user: as before, verdict" "" "$(latest)"
+  unset L
+}
+
+# A log swapped for a link after the first look: its restarts are not "none".
+test_restarts_of_a_refused_log() {
+  fresh
+  deployment 4242
+  cp -R "$FLEET/lib" "$TOP/fleetlib"
+  cp "$ZLIB/worker-zone.sh" "$TOP/fleetlib/"
+  good_ticket
+  local code='source "$TOP/fleetlib/fleet-log-dir.sh"; source "$TOP/fleetlib/fleet-detect.sh"; source "$TOP/fleetlib/fleet-intervene.sh"; '
+  ok "read" "0 rc 0" "$(export TOP LOGF && z "$code"'r=0; n=$(_count_restarts "$LOGF") || r=$?; echo "$n rc $r"' 2>/dev/null)"
+  plant link "$LOGF"
+  ok "refused" "0 rc 1" "$(export TOP LOGF && z "$code"'r=0; n=$(_count_restarts "$LOGF") || r=$?; echo "$n rc $r"' 2>/dev/null)"
+  ok "refused: no restart" 1 "$(export TOP LOGF && z "$code"'_flow_mutex_held() { return 1; }; fleet_can_restart T-1 "${LOGF%/*}"' 2>/dev/null | grep -c unreadable)"
+}
+
+# ── "absent", "refused" and "readable" are the same answer for every reader ──
+
+# at_kind <kind> <folder> <name> — the file <folder>/<name>, as <kind> has it.
+KINDS='file:read absent:absent no-folder:absent link:refused folder-link:refused dangling-folder:refused loop:refused folder-000:refused folder-no-x:refused folder-no-r:refused fifo:refused folder:refused dangling:refused file-000:refused under-a-file:refused'
+at_kind() {
+  local dir="$2" file="$2/$3"
+  mkdir -p "$dir"
+  printf '{"stage": "Done", "n": 1}\n' >"$file"
+  case "$1" in
+  absent) rm "$file" ;;
+  no-folder) rm -r "$dir" ;;
+  link) mv "$file" "$dir/kept" && ln -s kept "$file" ;;
+  folder-link) mv "$dir" "$dir.kept" && ln -s "${dir##*/}.kept" "$dir" ;;
+  dangling-folder) rm -r "$dir" && ln -s nowhere "$dir" ;;
+  loop) rm -r "$dir" && ln -s "${dir##*/}" "$dir" ;;
+  folder-000) chmod 000 "$dir" ;;
+  folder-no-x) chmod 600 "$dir" ;;
+  folder-no-r) chmod 300 "$dir" ;;
+  fifo) rm "$file" && mkfifo "$file" ;;
+  folder) rm "$file" && mkdir "$file" ;;
+  dangling) rm "$file" && ln -s nowhere "$file" ;;
+  file-000) chmod 000 "$file" ;;
+  under-a-file) rm -r "$dir" && echo x >"$dir" ;;
+  esac
+}
+# what a name from wz_view says
+SAYS='says() { case "$1 $_WZ_PATH" in "1 /dev/null/refused") echo refused ;; "0 /dev/null/absent") echo absent ;; "0 /"*) cat "$_WZ_PATH" >/dev/null && echo read ;; *) echo "? $1 $_WZ_PATH" ;; esac; }'
+
+test_every_reader_gives_the_same_answer() {
+  local row kind want dir file code
+  [ "$ID" -ne 0 ] || {
+    echo "  skip: root reads every folder"
+    return 0
+  }
+  for row in $KINDS; do
+    kind="${row%%:*}" want="${row#*:}"
+    fresh
+    deployment 4242
+    dir="$REPOS_ROOT/.ticket-auto/initiatives/E-1/epic" file="$dir/manifest.json"
+    mkdir -p "${dir%/*}"
+    at_kind "$kind" "$dir" manifest.json
+    export F="$file"
+    ok "$kind: wz_view" "$want" "$(z "$SAYS"'; r=0; wz_view "$F" || r=$?; says $r' 2>/dev/null)"
+    ok "$kind: wz_view again, by the name it gave" "$want" \
+      "$(z "$SAYS"'; wz_view "$F" || :; r=0; wz_view "$_WZ_PATH" || r=$?; says $r' 2>/dev/null)"
+    ok "$kind: wz_view_scan" "$want" \
+      "$(z "$SAYS"'; wz_view_scan "$F"; r=0; wz_view "$F" || r=$?; says $r; wz_view_end' 2>/dev/null)"
+    ok "$kind: the tool, one file" "$want" "$(python3 -I "$TOP/tool.py" hold read "$F" </dev/null 2>/dev/null | head -1 | sed 's|^/proc/.*|read|; s|^$|refused|' | grep . || [ "${PIPESTATUS[0]}" -ne 1 ] || echo refused)"
+    ok "$kind: the tool, many files" "$want" "$(printf '%s\0' "$F" | python3 -I "$TOP/tool.py" hold-all 2>/dev/null | head -1 | sed 's|^/proc/.*|read|')"
+    case "$want" in read) code=0 ;; absent) code=1 ;; *) code=2 ;; esac
+    ok "$kind: epic manifest" "$code $code" \
+      "$(rc with_lib manifest-read.sh 'epic_manifest_exists E-1') $(rc with_lib manifest-read.sh 'get_epic_manifest_field E-1 stage')"
+    chmod -R u+rwx "$REPOS_ROOT" 2>/dev/null || true
+
+    # The same for a ticket's manifest and for its index entry.
+    fresh
+    manifest ticket T-1 '{"stage": "Done"}'
+    dir="${MANIFEST%/*}"
+    rm -r "$dir"
+    at_kind "$kind" "$dir" manifest.json
+    ok "$kind: ticket manifest" "$code $code" \
+      "$(rc with_lib manifest-read.sh 'ticket_manifest_exists T-1') $(rc with_lib manifest-read.sh 'get_ticket_manifest_field T-1 stage')"
+    chmod -R u+rwx "$REPOS_ROOT" 2>/dev/null || true
+    unset F
+  done
+}
+
+test_an_absent_file_starts_no_process() {
+  fresh
+  deployment 4242
+  ok "absent, proved by the shell" "0 0 0 0" \
+    "$(z 'for f in logs/no no/such/folder "$PWD/logs/no" "$REPOS_ROOT/.ticket-auto/x/y"; do r=0; wz_view "$f" || r=$?; printf "%s " $r; done' | xargs)"
+  ok "and the tool was not started" "" "$(cat "$TOP/calls")"
+  z 'wz_view logs/../no' && ok "a name with .. is asked for" hold "$(cat "$TOP/calls")"
+}
+
+test_descriptors() {
+  local code='n() { ls /proc/$$/fd | wc -l; }; bad=0; '
+  fresh
+  deployment 4242
+  z 'for i in $(seq 300); do echo $i >logs/f$i; done; chmod 644 logs/f*'
+  ok "300 files, a limit of 128 that may be raised" 0 \
+    "$(z 'ulimit -Sn 128; '"$code"'for f in logs/f*; do wz_view $f || bad=$((bad + 1)); done; echo $bad' 2>/dev/null)"
+  ok "a scan of them, a limit that may not" "0 same" \
+    "$(z 'ulimit -n 128; '"$code"'a=$(n); wz_view_scan logs/f*
+      for f in logs/f*; do wz_view $f && [ "logs/f$(cat "$_WZ_PATH")" = "$f" ] || bad=$((bad + 1)); done
+      wz_view_end; [ "$(n)" -eq "$a" ] && echo $bad same || echo $bad $a $(n)' 2>/dev/null)"
+  ok "a file opened during a scan is closed with it, an earlier one is not" "1 1 gone" \
+    "$(z 'wz_view logs/f1; old_view="$_WZ_PATH"; wz_view_scan logs/f2; wz_view logs/f3; new_view="$_WZ_PATH"; wz_view_end
+      cat "$old_view"; wz_view logs/f1; cat "$_WZ_PATH"; cat "$new_view" 2>/dev/null || echo gone' | xargs)"
+  ok "asked again after the scan" "2 3" \
+    "$(z 'wz_view_scan logs/f2; wz_view logs/f3; wz_view_end; wz_view logs/f2; cat "$_WZ_PATH"; wz_view logs/f3; cat "$_WZ_PATH"' | xargs)"
+}
+
+# ── the gate ──
+
+gate_ticket() { # a ticket every check of the entry gate passes
+  local td="$TOP/zone/T-1--x"
+  LOGF="$TOP/zone/logs/T-1-pipeline.log"
+  mkdir -p "$td"
+  printf '%s\n' '# T' '**Labels:** feature' '## Acceptance Criteria' '1. Attorney clicks Send' >"$td/context.md"
+  printf '%s\n' '## Complexity' '**Score:** simple' '' '## Readiness Critique' '**Score:** 75' '**Status:** CLEAR' '' \
+    '## Verification Plan' '' '### Per-Criterion Verification' '' \
+    '| # | Criterion | Role scope | Navigation path | Test data needed | Expected behavior | Verifiable |' \
+    '|---|---|---|---|---|---|---|' '| 1 | Send | attorney | /handover/ | none | Created | ✓ |' >"$td/notes.md"
+  echo '# fix' >"$td/simple-fix.md"
+  manifest ticket T-1 '{"tid": "T-1", "initiative": "INIT-1", "type": "feature", "stage": "Approve", "flags": [], "rev": 1}'
+  printf '# Body\n' >"${MANIFEST%/*}/body.md"
+  printf '2026-06-05T10:00:00Z|%s\n' 'META|schema|info|1' 'META|autonomy|info|auto' \
+    "META|artifact|info|plan:${1:-$td/simple-fix.md}" 'EXEC|create-artifact|done|simple-fix' >"$LOGF"
+  chmod 664 "$LOGF"
+}
+gate() { # <mode> — exit code and the code of the stop
+  local r=0 out
+  out=$(cd "$TOP/zone" && CLAUDE_SKILLS_LIB="$ZLIB" LINEAR_API_KEY='' timeout 60 \
+    bash "$ZLIB/gate-check.sh" T-1 "$LOGF" "$TOP/zone/logs/T-1-heartbeat.log" --mode "$1" 2>/dev/null) || r=$?
+  { grep '^REASON=' <<<"$out" || grep '|META|gate-stop|' "$LOGF" | cut -d'|' -f5; } |
+    sed -n "1s/^REASON=//; 1s/^TICKET_FILE_UNREADABLE — \(.*\) is there and.*/$r unreadable: \1/p; 1s/^/$r other: /p" | head -1
+}
+
+test_the_gate_stops_on_a_file_it_is_refused() {
+  local mode how name path label want change
+  for mode in entry reapprove planned implement; do
+    want=2
+    [ "$mode" != implement ] || want=1
+    for how in link folder-000; do
+      [ "$how" = link ] || [ "$ID" -ne 0 ] || continue
+      for name in notes.md context.md simple-fix.md body.md manifest.json openspec; do
+        fresh
+        deployment 4242
+        change="$TOP/zone/repos/app/openspec/changes/t-1"
+        gate_ticket "$([ "$name" != openspec ] || echo "$change")"
+        path="$TOP/zone/T-1--x/$name" label="$name"
+        case "$name" in
+        simple-fix.md) label="the plan" ;;
+        body.md | manifest.json)
+          path="${MANIFEST%/*}/$name" label="the planner's body.md"
+          [ "$name" != manifest.json ] || label="the ticket's manifest"
+          ;;
+        openspec)
+          mkdir -p "$change/specs/a"
+          echo x >"$change/tasks.md"
+          echo y >"$change/specs/a/spec.md"
+          path="$change/specs/a/spec.md" label="the plan"
+          ;;
+        esac
+        if [ "$how" = link ]; then
+          plant link "$path"
+        else
+          chmod 000 "${path%/*}"
+          case "$name" in
+          context.md | simple-fix.md) label=notes.md ;;
+          body.md) label="the ticket's manifest" ;;
+          esac
+        fi
+        ok "$mode, $name by $how" "$want unreadable: $label" "$(gate "$mode")"
+        chmod -R u+rwx "$TOP/zone"
+      done
+    done
+    fresh
+    deployment 4242
+    gate_ticket
+    case "$(gate "$mode")" in
+    *unreadable*) ok "$mode: nothing refused" passes stops ;;
+    *) ok "$mode: nothing refused" passes passes ;;
+    esac
+    # One Linux user: a link is the file it leads to, as before.
+    rm -f "$TOP/etc/deployment.json"
+    plant link "$TOP/zone/T-1--x/context.md"
+    case "$(gate "$mode")" in
+    *unreadable*) ok "$mode: one user" passes stops ;;
+    *) ok "$mode: one user" passes passes ;;
+    esac
+  done
+}
+
+test_a_refused_plan_is_not_the_looser_mode() {
+  local plan code
+  fresh
+  deployment 4242
+  gate_ticket
+  plan="$TOP/zone/T-1--x/simple-fix.md"
+  printf '# fix\n**Verify mode:** browser\nOpen the page in the browser and click Save.\n' >"$plan"
+  code='verify_readiness_vplan T-1 T-1--x && v=ok || v=refused
+    if t=$(verify_mode_text "$P" T-1--x); then s=0; verify_readiness_score "$P" "$t" "" 0 "0 0 0 0" || s=$?; else s=text; verify_readiness_unavailable; fi
+    echo "$v $s $VR_MODE $VR_MISSING/$VR_REQUIRED $VR_STATUS"'
+  export P="T-1--x/simple-fix.md"
+  ok "read" "ok 0 browser 4/4 INCOMPLETE" "$(with_lib verify-readiness.sh "$code" | sed 's|browser [0-9]|browser 4|')"
+  plant link "$plan"
+  ok "the plan refused" "ok text browser 4/4 INCOMPLETE" "$(with_lib verify-readiness.sh "$code")"
+  # The text was read and the artifact is refused a moment later.
+  ok "the artifact refused" "1 browser 4/4 INCOMPLETE" \
+    "$(with_lib verify-readiness.sh 's=0; verify_readiness_score "$P" "API only, no UI" 1 1 "1 1 1 1" || s=$?; echo "$s $VR_MODE $VR_MISSING/$VR_REQUIRED $VR_STATUS"')"
+  plant link "$TOP/zone/T-1--x/notes.md"
+  ok "notes.md refused" "refused text browser 4/4 INCOMPLETE" "$(with_lib verify-readiness.sh "$code")"
+  unset P
+}
+
+# ── the other readers whose answer for a refused file was the looser one ──
+
+test_a_refused_body_is_not_the_trackers_text() {
+  local how ready='{"status": "ready", "missing": [], "advisory": [], "body_hash": "sha256:old"}'
+  local code='r=0; ensure_ticket_readiness T-1 >/dev/null || r=$?; echo "$r $DOR_STATUS"'
+  for how in link dangling fifo; do
+    fresh
+    deployment 4242
+    manifest ticket T-1 "{\"tid\": \"T-1\", \"initiative\": \"INIT-1\", \"type\": \"bug\", \"stage\": \"Todo\", \"ready\": $ready}"
+    ok "no body: the cached verdict stands" "0 ready" "$(with_lib dor-check.sh "$code")"
+    echo text >"${MANIFEST%/*}/body.md"
+    plant "$how" "${MANIFEST%/*}/body.md"
+    ok "$how: a cached ready does not" "2 unavailable" "$(with_lib dor-check.sh "$code")"
+    ok "$how: no text" "1 " "$(with_lib dor-check.sh 'get_issue() { echo "{\"description\": \"tracker\"}"; }; r=0; t=$(_dor_resolve_body T-1 "" false) || r=$?; echo "$r $t"')"
+    ok "$how: body check" "2 body_source_unavailable" \
+      "$(with_lib planned-ticket-body-check.sh 'r=0; check_planned_body T-1 bug "tracker text" true || r=$?; echo "$r $BODY_CHECK_MISSING"')"
+  done
+  # A link in the planner's folder: its name is given, so that the file below
+  # it is refused, not "there is none".
+  fresh
+  manifest ticket T-1 '{"tid": "T-1", "initiative": "INIT-1", "type": "bug"}'
+  mv "${MANIFEST%/*}" "$TOP/control/planner" && ln -s "$TOP/control/planner" "${MANIFEST%/*}"
+  ok "a linked planner folder" "1 ${MANIFEST%/*}" "$(with_lib planner-artifacts.sh 'r=0; p=$(resolve_planner_dir T-1) || r=$?; echo "$r $p"')"
+}
+
+test_more_strict_answers() {
+  local n
+  fresh
+  deployment 4242
+  good_ticket
+  export LOGF L="$ZLIB" CLAUDE_SKILLS_LIB="$ZLIB"
+  ok "review floor: read" Smooth "$(with_lib outcome-label-check.sh 'TICKET_ID=T-1 LOG_FILE="$LOGF"; _apply_review_floor Smooth')"
+  ok "class: read" simple "$(with_lib branch-resolve.sh 'TICKET_DIR="" _merge_ticket_complexity T-1')"
+  mv "$TOP/zone/T-1--x" "$TOP/zone/kept" && ln -s kept "$TOP/zone/T-1--x"
+  for n in '' T-1--x; do
+    ok "class: a linked ticket folder ($n)" complex "$(N="$n" with_lib branch-resolve.sh 'TICKET_DIR="$N" COMPLEXITY=simple _merge_ticket_complexity T-1')"
+  done
+  ok "blast radius targets" 12 "$(rc with_lib notes-parse.sh 'get_blast_radius_targets T-1--x')"
+  ok "review notes" 2 "$(rc with_lib epic-review-notes.sh '_ern_notes_file T-1')"
+  plant link "$LOGF"
+  ok "review floor: refused" Hard "$(with_lib outcome-label-check.sh 'TICKET_ID=T-1 LOG_FILE="$LOGF"; _apply_review_floor Smooth')"
+  unset L CLAUDE_SKILLS_LIB
+}
+
+test_a_refused_log_of_a_detector_is_a_warning() {
+  local code='source "$TOP/fleetlib/fleet-log-dir.sh"; source "$TOP/fleetlib/fleet-detect.sh"; source "$TOP/fleetlib/fleet-dashboard.sh" 2>/dev/null; set +e; '
+  local row fn file
+  rm -rf "$TOP/fleetlib"
+  cp -R "$FLEET/lib" "$TOP/fleetlib"
+  cp "$ZLIB/worker-zone.sh" "$TOP/fleetlib/"
+  export TOP
+  for row in detect_stalls:heartbeat detect_loops:heartbeat detect_stalls:activity detect_runaway_calls:activity detect_tool_errors:tool-errors detect_auto_mode_blocks:IMPLEMENT-agent; do
+    fn="${row%%:*}" file="${row#*:}"
+    fresh
+    deployment 4242
+    good_ticket
+    echo x >"$TOP/zone/logs/T-1-$file.log"
+    ok "$fn, $file: read" 0 "$(FN="$fn" z "$code"'$FN T-1 "$FLEET_PIPELINE_LOG_DIR"' 2>/dev/null)"
+    plant link "$TOP/zone/logs/T-1-$file.log"
+    ok "$fn, $file: refused" 1 "$(FN="$fn" z "$code"'$FN T-1 "$FLEET_PIPELINE_LOG_DIR"' 2>/dev/null)"
+  done
+  ok "dashboard, hold: read" - "$(z "$code"'_fleet_dashboard_hold_reason T-1 "$FLEET_PIPELINE_LOG_DIR"' 2>/dev/null)"
+  plant link "$LOGF"
+  ok "dashboard, hold: refused" "log refused" "$(z "$code"'_fleet_dashboard_hold_reason T-1 "$FLEET_PIPELINE_LOG_DIR"' 2>/dev/null)"
+  rm -f "$TOP/etc/deployment.json"
+  ok "one user: as before" - "$(z "$code"'_fleet_dashboard_hold_reason T-1 "$FLEET_PIPELINE_LOG_DIR"' 2>/dev/null)"
+}
+
+# awk stops at the first line it wants and `tac` gets SIGPIPE. That is no
+# refusal, in either mode.
+test_a_large_log_is_read() {
+  local mode state
+  local code='source "$TOP/fleetlib/fleet-log-dir.sh"; source "$TOP/fleetlib/fleet-detect.sh"; source "$TOP/fleetlib/fleet-reconcile.sh"; set -o pipefail; fleet_ticket_terminal_state T-1 "$LOGF"'
+  rm -rf "$TOP/fleetlib"
+  cp -R "$FLEET/lib" "$TOP/fleetlib"
+  cp "$ZLIB/worker-zone.sh" "$TOP/fleetlib/"
+  export TOP LOGF
+  for mode in plain zone; do
+    fresh
+    rm -f "$TOP/etc/deployment.json"
+    [ "$mode" = plain ] || deployment 4242
+    good_ticket
+    awk 'BEGIN { for (i = 0; i < 60000; i++) print "2026-01-01T00:00:00Z|IMPLEMENT|note|info|" i }' >"$TOP/big"
+    cat "$LOGF" >>"$TOP/big"
+    cat "$TOP/big" >"$LOGF"
+    ok "$mode: done" "done" "$(z "$code" 2>/dev/null)"
+  done
+  plant link "$LOGF"
+  ok "zone: refused" unreadable "$(z "$code" 2>/dev/null)"
 }
 
 echo "worker zone ($LIB)"

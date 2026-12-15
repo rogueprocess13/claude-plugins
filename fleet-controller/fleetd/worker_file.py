@@ -102,6 +102,7 @@ import errno
 import io
 import json
 import os
+import re
 import secrets
 import stat
 import sys
@@ -976,6 +977,46 @@ def read_text(dirfd, name, limit=None, where=None):
     return _ok(result.data.decode('utf-8', errors='replace'))
 
 
+_SURROGATE = re.compile('[\ud800-\udfff]')
+_SURROGATE_ESCAPE = re.compile(r'\\u[dD][89a-fA-F]')
+
+
+def _encodable(value):
+    """`value` with every lone surrogate in a key or a text replaced by
+    U+FFFD. JSON can hold one (`"\\ud800"`), and the first `encode`, SQL
+    statement or command line it reaches would raise."""
+    if isinstance(value, str):
+        return _SURROGATE.sub('\ufffd', value)
+    if isinstance(value, list):
+        return [_encodable(item) for item in value]
+    if isinstance(value, dict):
+        return {_encodable(key): _encodable(item)
+                for key, item in value.items()}
+    return value
+
+
+def parse_json(text):
+    """`json.loads` for text a worker wrote: no lone surrogate is left in
+    it. Raises what `json.loads` raises (ValueError, RecursionError)."""
+    data = json.loads(text)
+    if _SURROGATE_ESCAPE.search(text) or _SURROGATE.search(text):
+        data = _encodable(data)
+    return data
+
+
+def json_object(text):
+    """One line or file a worker wrote, parsed: a dict, or None for text
+    that does not parse, is nested too deeply, or is valid JSON and no
+    object. The fields can still be of any type: check one before it is a
+    dict key, looked up in a set, or given to SQL or a command line. A lone
+    surrogate is replaced (`parse_json`)."""
+    try:
+        data = parse_json(text)
+    except (ValueError, TypeError, RecursionError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
 def read_json(dirfd, name, limit=None, kind=dict, where=None):
     """The file parsed as JSON. Refused when it does not parse (`malformed`)
     or its top level is not a `kind` (`wrong-type`). `kind=None` accepts
@@ -984,7 +1025,7 @@ def read_json(dirfd, name, limit=None, kind=dict, where=None):
     if not result.ok:
         return result
     try:
-        data = json.loads(result.data.decode('utf-8'))
+        data = parse_json(result.data.decode('utf-8'))
     except (ValueError, RecursionError):
         return _no(MALFORMED)
     if kind is not None and not isinstance(data, kind):
@@ -1082,6 +1123,36 @@ def read_tail_text_path(path, window=None):
 def read_capture_text_path(path, window=None, limit=None):
     return _with_parent_read(
         path, lambda d, n: read_capture_text(d, n, window, limit, where=path))
+
+
+def read_from_path(path, offset, limit=None, whole=True):
+    """What an append log holds from byte `offset` on: a `Result` whose data
+    is (start, bytes). One descriptor gives the size and the bytes. `start`
+    is `offset`, or 0 when the file is shorter than that (it was cut or
+    replaced). A file over `limit` (default `log_read_limit()`) is refused;
+    with `whole=False` it is not, and at most `limit` bytes are read."""
+    limit = log_read_limit() if limit is None else limit
+
+    def call(dirfd, name):
+        fd, st = _open_regular(dirfd, name)
+        if fd is None:
+            return st
+        try:
+            if whole and st.st_size > limit:
+                return _no(OVERSIZE)
+            start = offset if st.st_size >= offset else 0
+            os.lseek(fd, start, os.SEEK_SET)
+            return _ok((start, _read_upto(
+                fd, min(st.st_size - start, limit))))
+        except OSError:
+            return _no(ERROR)
+        finally:
+            os.close(fd)
+
+    try:
+        return _with_parent_read(path, call)
+    except (OSError, TypeError, ValueError):
+        return _no(ERROR)
 
 
 # ── Logs read from the first line ───────────────────────────────────────────

@@ -15,6 +15,33 @@
 # (_count_restarts/fleet_can_restart/_log_pipeline), fleet-dispatch.sh
 # (_fleet_queue_append/_queue_has_ticket), fleet-config.sh, jq
 
+# >>> worker-zone loader (worker_zone_loader.py --write)
+# Writes into a worker's folder go through worker-zone.sh, beside this file.
+# BASH_SOURCE is empty when an agent sources this from zsh: then the synced
+# folder, as in ticket-env.sh. While the file is not there yet (a sync copies
+# it late), or is an older one, the plain commands stand in; with a deployment
+# file they refuse. _wz_take: the newest function of worker-zone.sh.
+if ! declare -f _wz_take >/dev/null 2>&1; then
+  _wz_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
+  case "$_wz_dir" in */*) _wz_dir="${_wz_dir%/*}/" ;; *) _wz_dir=./ ;; esac
+  if [ -f "${_wz_dir}worker-zone.sh" ]; then
+    # shellcheck source=worker-zone.sh
+    source "${_wz_dir}worker-zone.sh"
+  fi
+  if ! declare -f _wz_take >/dev/null 2>&1; then
+    _wz_absent() {
+      [ -e /etc/fleet-controller/deployment.json ] ||
+        [ -L /etc/fleet-controller/deployment.json ] || return 0
+      echo "worker-zone.sh is missing or too old in a two-user deployment; refused: ${1:-}" >&2
+      return 1
+    }
+    wz_view() { _WZ_PATH="$1" && _wz_absent "$1" || { _WZ_PATH=/dev/null/refused && return 1; }; }
+    wz_view_end() { :; }
+  fi
+  unset _wz_dir
+fi
+# <<< worker-zone loader
+
 _RECONCILE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 if [ -f "$_RECONCILE_DIR/fleet-config.sh" ]; then
@@ -113,7 +140,16 @@ fleet_ticket_terminal_state() {
     return 0
   fi
 
-  if [ ! -f "$log_file" ] || [ ! -s "$log_file" ]; then
+  # In a two-user deployment each line below comes from the one file opened
+  # here, whatever the name leads to meanwhile.
+  local log_view
+  if ! wz_view "$log_file"; then
+    echo "unreadable"
+    return 0
+  fi
+  log_view="$_WZ_PATH"
+
+  if [ ! -f "$log_view" ] || [ ! -s "$log_view" ]; then
     echo "incomplete"
     return 0
   fi
@@ -124,7 +160,10 @@ fleet_ticket_terminal_state() {
   # already-completed pipeline as `incomplete` on the very next call (e.g.
   # a stale queue entry would stop being recognized as already-done).
   local last_line last_step last_status last_msg
-  last_line=$(_last_effective_line "$log_file")
+  if ! last_line=$(_last_effective_line "$log_file"); then
+    echo "unreadable"
+    return 0
+  fi
   last_step=$(echo "$last_line" | awk -F'|' '{print $3}')
   last_status=$(echo "$last_line" | awk -F'|' '{print $4}')
   last_msg=$(echo "$last_line" | awk -F'|' '{for(i=5;i<=NF;i++) printf "%s%s", $i, (i<NF?"|":"")}')
@@ -154,7 +193,7 @@ fleet_ticket_terminal_state() {
       # whole outcome branch, so a gate-stopped-then-killed pipeline (log
       # ends with the kill outcome) would otherwise never reach it and would
       # resume as if nothing structural had happened.
-      if command grep -q '|META|gate-stop|fail|' "$log_file" 2>/dev/null; then
+      if command grep -q '|META|gate-stop|fail|' "$log_view" 2>/dev/null; then
         echo "gate-stopped"
         return 0
       fi
@@ -210,7 +249,7 @@ fleet_ticket_terminal_state() {
   # before pipeline-finalize.sh could finalize (killed/crashed mid-run).
   # The gate is structural, but its condition may since have been fixed —
   # gate-stopped, not done, so an explicitly-scoped resume can retry it.
-  if command grep -q '|META|gate-stop|fail|' "$log_file" 2>/dev/null; then
+  if command grep -q '|META|gate-stop|fail|' "$log_view" 2>/dev/null; then
     echo "gate-stopped"
     return 0
   fi
@@ -256,13 +295,14 @@ _fleet_dead_letter_reason() {
   local log_file="$2"
   local default_reason="orphaned-after-max-restarts"
 
-  [ -f "$log_file" ] || {
+  wz_view "$log_file" && [ -f "$log_file" ] || {
     echo "$default_reason"
     return 0
   }
+  local log_view="$_WZ_PATH"
 
   local since_line
-  since_line=$(awk -F'|' '$2=="META" && $3=="fleet-restart" { n=NR } END { print n+0 }' "$log_file" 2>/dev/null)
+  since_line=$(awk -F'|' '$2=="META" && $3=="fleet-restart" { n=NR } END { print n+0 }' "$log_view" 2>/dev/null)
   since_line="${since_line:-0}"
 
   local open_line
@@ -270,7 +310,7 @@ _fleet_dead_letter_reason() {
     NR>since && $2=="EXEC" && $4=="start" { open=NR; step=$3 }
     NR>since && $2=="EXEC" && $3==step && ($4=="done" || $4=="fail") { open=0 }
     END { print open+0 }
-  ' "$log_file" 2>/dev/null)
+  ' "$log_view" 2>/dev/null)
   open_line="${open_line:-0}"
 
   case "$open_line" in
@@ -286,14 +326,14 @@ _fleet_dead_letter_reason() {
 
   if awk -F'|' -v from="$open_line" \
     'NR>from && $2=="META" && $3=="gate-stop" && $4=="fail" { f=1 } END { exit !f }' \
-    "$log_file" 2>/dev/null; then
+    "$log_view" 2>/dev/null; then
     echo "$default_reason"
     return 0
   fi
 
   if awk -F'|' -v from="$open_line" \
     'NR>from && $2=="META" && $3=="worker-exit" && $4=="done" && $0 ~ /code=0 type=exit/ { f=1 } END { exit !f }' \
-    "$log_file" 2>/dev/null; then
+    "$log_view" 2>/dev/null; then
     echo "exec-silent-exit-after-subagent-return"
     return 0
   fi
@@ -391,6 +431,7 @@ fleet_reconcile_orphans() {
   [ -n "$reconcile_epic" ] && reason="campaign-resume from ${reconcile_epic}"
 
   local log_file tid state
+  declare -f fleet_view_scan >/dev/null 2>&1 && fleet_view_scan "$state_dir"
   for log_file in "$state_dir"/*-pipeline.log; do
     if declare -f fleet_log_refused >/dev/null 2>&1 && fleet_log_refused "$log_file"; then
       echo "fleet_reconcile: $(basename "$log_file") — log unreadable, left alone" >&2
@@ -469,7 +510,8 @@ fleet_reconcile_orphans() {
         # every future reconcile pass over this same ticket.
         if [ "$state" = "gate-stopped" ] && declare -f fleet_notify_gate_stop >/dev/null 2>&1; then
           local gate_line gate_field gate_code gate_detail
-          gate_line=$(command grep '|META|gate-stop|fail|' "$log_file" 2>/dev/null | tail -1)
+          wz_view "$log_file" || continue
+          gate_line=$(command grep '|META|gate-stop|fail|' "$_WZ_PATH" 2>/dev/null | tail -1)
           gate_field=$(printf '%s' "$gate_line" | awk -F'|' '{print $5}')
           case "$gate_field" in
           *" — "*)
@@ -484,7 +526,8 @@ fleet_reconcile_orphans() {
           fleet_notify_gate_stop "$tid" "$state_dir" "$gate_code" "$gate_detail" || true
         elif [ "$state" = "gate-held" ] && declare -f fleet_notify_gate_held >/dev/null 2>&1; then
           local held_line held_at held_msg
-          held_line=$(command grep -E '\|META\|outcome\|info\|held: ' "$log_file" 2>/dev/null | tail -1)
+          wz_view "$log_file" || continue
+          held_line=$(command grep -E '\|META\|outcome\|info\|held: ' "$_WZ_PATH" 2>/dev/null | tail -1)
           held_msg=$(printf '%s' "$held_line" | awk -F'|' '{s=$5; for(i=6;i<=NF;i++) s=s"|"$i; print s}')
           held_at=$(printf '%s' "$held_line" | cut -d'|' -f1)
           # Key with fleet_gate_held_key, the derivation fleetd uses too
@@ -516,7 +559,7 @@ fleet_reconcile_orphans() {
     local not_restartable_reason
     if ! not_restartable_reason=$(fleet_can_restart "$tid" "$state_dir" 2>&1); then
       local restarts max_restarts
-      restarts=$(_count_restarts "$log_file")
+      restarts=$(_count_restarts "$log_file") || restarts=0
       max_restarts="${FLEET_MAX_RESTARTS:-2}"
       if [ "${restarts:-0}" -ge "$max_restarts" ]; then
         if [ "$dry_run" = "1" ]; then
@@ -571,5 +614,6 @@ fleet_reconcile_orphans() {
     fi
   done
 
+  wz_view_end
   return 0
 }

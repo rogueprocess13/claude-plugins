@@ -23,21 +23,25 @@ set -eo pipefail
 # Writes into a worker's folder go through worker-zone.sh, beside this file.
 # BASH_SOURCE is empty when an agent sources this from zsh: then the synced
 # folder, as in ticket-env.sh. While the file is not there yet (a sync copies
-# it late) the plain commands stand in; with a deployment file they refuse.
-if ! declare -f _wz_judge >/dev/null 2>&1; then
+# it late), or is an older one, the plain commands stand in; with a deployment
+# file they refuse. _wz_take: the newest function of worker-zone.sh.
+if ! declare -f _wz_take >/dev/null 2>&1; then
   _wz_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
   case "$_wz_dir" in */*) _wz_dir="${_wz_dir%/*}/" ;; *) _wz_dir=./ ;; esac
   if [ -f "${_wz_dir}worker-zone.sh" ]; then
     # shellcheck source=worker-zone.sh
     source "${_wz_dir}worker-zone.sh"
-  else
+  fi
+  if ! declare -f _wz_take >/dev/null 2>&1; then
     _wz_absent() {
       [ -e /etc/fleet-controller/deployment.json ] ||
         [ -L /etc/fleet-controller/deployment.json ] || return 0
-      echo "worker-zone.sh is missing in a two-user deployment; refused: ${1:-}" >&2
+      echo "worker-zone.sh is missing or too old in a two-user deployment; refused: ${1:-}" >&2
       return 1
     }
     wz_append() { _wz_absent "$1" && printf '%s\n' "$2" >>"$1"; }
+    wz_view() { _WZ_PATH="$1" && _wz_absent "$1" || { _WZ_PATH=/dev/null/refused && return 1; }; }
+    wz_on() { ! _wz_absent 2>/dev/null; }
   fi
   unset _wz_dir
 fi
@@ -254,6 +258,9 @@ verify_record_verdict() {
 #
 # Prints nothing (and always returns 0) when the log is missing, empty, has
 # no verdict-bearing records, or every pair's latest verdict is PASS/WARN.
+# The one exception is a log control is refused (two-user deployment): its
+# verdicts are not known, so one BLOCK of its own is printed. The same, with
+# two users only, for a log with a record jq cannot read.
 # Absence of evidence is deliberately not failure — a ticket with zero
 # verifier-results must transition exactly as it did before this reader
 # existed.
@@ -262,6 +269,10 @@ verify_record_verdict() {
 # never `cut -f5` — a JSON payload's own `|` characters would be truncated.
 verifier_latest_verdict() {
   local log_file="$1"
+  if ! wz_view "$log_file"; then
+    echo 'pipeline_log|REFUSED|BLOCK'
+    return 0
+  fi
   [ -n "$log_file" ] && [ -f "$log_file" ] || return 0
   command -v jq >/dev/null 2>&1 || return 0
 
@@ -271,7 +282,7 @@ verifier_latest_verdict() {
     }
     $2=="META" && $3=="adversarial-override" && $4=="info" && $5 ~ /^reason=./ {
       print "{\"verifier\":\"adversarial_review\",\"phase\":\"EXEC\",\"verdict\":\"WARN\"}"
-    }' "$log_file" 2>/dev/null | jq -s -r '
+    }' "$_WZ_PATH" 2>/dev/null | jq -s -r '
     reduce to_entries[] as $p ({};
       .[(($p.value.verifier // "")) + "|" + ($p.value.phase // "")] = {v: ($p.value.verdict // ""), i: $p.key})
     | . as $m
@@ -287,5 +298,9 @@ verifier_latest_verdict() {
         and ($m["pr_review|PR-REVIEW"].v // "") == "PASS"
         and ($m["pr_review|PR-REVIEW"].i // -1) > .value.i) | not)
     | .key + "|" + .value.v
-  ' 2>/dev/null || true
+  ' 2>/dev/null || {
+    # A record jq cannot read hides every other one. With two users a worker
+    # could clear a BLOCK so: no verdict is known then, as for a refused log.
+    ! wz_on || echo 'pipeline_log|REFUSED|BLOCK'
+  }
 }

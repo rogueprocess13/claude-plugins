@@ -27,24 +27,27 @@ source "$_MANIFEST_WRITE_LIB_DIR/manifest-read.sh"
 # Writes into a worker's folder go through worker-zone.sh, beside this file.
 # BASH_SOURCE is empty when an agent sources this from zsh: then the synced
 # folder, as in ticket-env.sh. While the file is not there yet (a sync copies
-# it late) the plain commands stand in; with a deployment file they refuse.
-if ! declare -f _wz_judge >/dev/null 2>&1; then
+# it late), or is an older one, the plain commands stand in; with a deployment
+# file they refuse. _wz_take: the newest function of worker-zone.sh.
+if ! declare -f _wz_take >/dev/null 2>&1; then
   _wz_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
   case "$_wz_dir" in */*) _wz_dir="${_wz_dir%/*}/" ;; *) _wz_dir=./ ;; esac
   if [ -f "${_wz_dir}worker-zone.sh" ]; then
     # shellcheck source=worker-zone.sh
     source "${_wz_dir}worker-zone.sh"
-  else
+  fi
+  if ! declare -f _wz_take >/dev/null 2>&1; then
     _wz_absent() {
       [ -e /etc/fleet-controller/deployment.json ] ||
         [ -L /etc/fleet-controller/deployment.json ] || return 0
-      echo "worker-zone.sh is missing in a two-user deployment; refused: ${1:-}" >&2
+      echo "worker-zone.sh is missing or too old in a two-user deployment; refused: ${1:-}" >&2
       return 1
     }
     wz_put() { _wz_absent "$1" && printf '%s\n' "$2" >"$1.tmp.$$" && mv -f "$1.tmp.$$" "$1"; }
     wz_mkdir() { _wz_absent "$1" && mkdir -p "$1"; }
-    wz_open() { _WZ_PATH="$2" && _wz_absent "$2"; }
+    wz_open() { _WZ_PATH="$2" && _wz_absent "$2" || { _WZ_PATH=/dev/null/refused && return 1; }; }
     wz_close() { _WZ_PATH=""; }
+    wz_view() { _WZ_PATH="$1" && _wz_absent "$1" || { _WZ_PATH=/dev/null/refused && return 1; }; }
     wz_on() { ! _wz_absent 2>/dev/null; }
     wz_spawner() { return 127; }
   fi
@@ -92,6 +95,16 @@ _manifest_jq() {
 # would write one over the approval it could not read.
 _manifest_refused() { [ "$1" -eq 9 ]; }
 
+# _manifest_name_refused <path> — 0, with one stderr line, when a name that is
+# no regular file is nevertheless there, or is reached through a link, in a
+# two-user deployment. `[ -f ]` says "absent" for it, and a writer that starts
+# from an empty object would put one in its place. Never true with one user.
+_manifest_name_refused() {
+  wz_on || return 1
+  ! wz_view "$1" 2>/dev/null || return 1
+  echo "manifest-write: refused: $1" >&2
+}
+
 # write_initiative_index <TID> <INIT>
 # Writes/updates the {TID}.initiative index entry. Idempotent.
 write_initiative_index() {
@@ -133,9 +146,12 @@ write_ticket_manifest() {
     return 3
   fi
 
+  local manifest_path="$repos_root/.ticket-auto/initiatives/$init/tickets/$tid/planner/manifest.json"
+  # Before the index is written: a refused name leaves both as they are.
+  ! _manifest_name_refused "$repos_root/.ticket-auto/initiatives/_index/${tid}.initiative" || return 1
+  ! _manifest_name_refused "$manifest_path" || return 1
   write_initiative_index "$tid" "$init" || return 1
 
-  local manifest_path="$repos_root/.ticket-auto/initiatives/$init/tickets/$tid/planner/manifest.json"
   # A re-run on an existing manifest (planner resume) refreshes only the
   # fields creation owns and keeps everything the pipeline has written since
   # — rev, stage, flags, pending_event, approved, ready, a dispatch stamp.
@@ -205,6 +221,10 @@ write_epic_manifest() {
   # Like write_ticket_manifest, a refresh merges the fields this writer owns
   # into the existing object and keeps dispatch/stage/rev/pending_event.
   local base='{}' content rc=0
+  if _manifest_name_refused "$manifest_path"; then
+    _manifest_unlock
+    return 1
+  fi
   if [ -f "$manifest_path" ]; then
     base=$(_manifest_jq -c 'if type == "object" then . else {} end' "$manifest_path" 2>/dev/null) || {
       if _manifest_refused $?; then
@@ -445,9 +465,14 @@ ensure_ticket_manifest() {
 
   local init init_rc=0
   init=$(_manifest_initiative_for_ticket "$tid") || init_rc=$?
-  if [ "$init_rc" -eq 3 ]; then
-    return 3
-  elif [ "$init_rc" -ne 0 ] || [ -z "$init" ]; then
+  # Only "no index entry" (1) makes a new one. An entry that control was
+  # refused (2, two-user deployment) names an initiative this side does not
+  # know: a new `_adhoc` manifest would drop its blockers and its stage.
+  case "$init_rc" in
+  0 | 1) ;;
+  *) return "$init_rc" ;;
+  esac
+  if [ -z "$init" ]; then
     write_initiative_index "$tid" "_adhoc" || return 1
     init="_adhoc"
   fi
@@ -455,6 +480,7 @@ ensure_ticket_manifest() {
   local manifest_path
   manifest_path=$(get_ticket_manifest_path "$tid") || return 1
   [ -f "$manifest_path" ] && return 0
+  ! _manifest_name_refused "$manifest_path" || return 2
 
   # Re-check under the lock: two first callers must not both create it, the
   # second overwriting whatever the first's caller already wrote.

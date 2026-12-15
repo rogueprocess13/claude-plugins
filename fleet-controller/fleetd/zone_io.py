@@ -16,6 +16,8 @@ One file operation in a worker's folder, for a bash script that control runs
       remove FILE...     the names, never what a link points at
       hold read FILE     open the file and keep it open (see below)
       hold lock FILE     the same for a lock file, made when it is absent
+      hold-all           open every file named on standard input (each name
+                         ends with a NUL byte) and keep them open
 
 bash opens a file by its path and follows a link at every component, so a
 worker that puts a link in its own folder chooses what control's script
@@ -30,6 +32,10 @@ several reads by other programs). It prints one line, `/proc/<pid>/fd/<n>`,
 and stays until its standard output is closed. The script opens that name
 and has the checked file, with no path walked a second time.
 
+`hold-all` is for a scan that reads many tickets' files: one line for each
+name, in order: the `/proc` name, `refused`, `absent`, or `later` (more
+files than this process may hold: ask for that one alone).
+
 The deployment file is read here again, with the owner and mode checks of
 `assurance.load`: what the caller believes about it decides nothing. A
 deployment file that cannot be trusted names no worker, so no worker's file
@@ -40,6 +46,7 @@ the reason and the path, never content); 2 usage; 3 `new`: the name is
 taken; 4 absent.
 """
 import os
+import resource
 import select
 import sys
 
@@ -55,9 +62,14 @@ from fleetd import worker_file  # noqa: E402
 DONE, REFUSED, USAGE, TAKEN, GONE = 0, 1, 2, 3, 4
 #: How long `hold` waits for the script to open the file.
 HOLD_SECONDS = 30
+#: How long `hold-all` keeps the files of one scan open. Longer than the time
+#: limit of any helper that scans.
+SCAN_SECONDS = 900
+#: Descriptors `hold-all` leaves free for the folder walk.
+SPARE_FDS = 64
 COUNTS = {'append': (1, 1), 'append-own': (1, 1), 'ensure': (1, 1),
           'put': (1, 2), 'new': (1, 2), 'copy': (2, 2), 'mkdir': (1, 1),
-          'remove': (1, 64), 'hold': (2, 2)}
+          'remove': (1, 64), 'hold': (2, 2), 'hold-all': (0, 0)}
 
 
 def _inside_control(path):
@@ -115,7 +127,14 @@ def _hold(how, path, stdout):
     opened = (worker_file.open_read_path(path) if how == 'read'
               else worker_file.open_shared_path(path))
     if not opened.ok:
-        return _code(opened, how, path)
+        code = _code(opened, how, path)
+        if code == GONE:
+            # Said in words: the script cannot see this exit code.
+            try:
+                os.write(stdout, b'absent\n')
+            except OSError:
+                pass
+        return code
     try:
         os.write(stdout, f'/proc/{os.getpid()}/fd/{opened.data}\n'.encode())
         poll = select.poll()
@@ -125,6 +144,61 @@ def _hold(how, path, stdout):
         pass
     finally:
         os.close(opened.data)
+    return DONE
+
+
+def _room():
+    """How many files this process may hold."""
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    try:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (hard, hard))
+        soft = hard
+    except (OSError, ValueError):
+        pass
+    if soft == resource.RLIM_INFINITY:
+        return 1 << 20
+    return max(0, soft - SPARE_FDS)
+
+
+def _hold_all(names, stdout):
+    """One answer per name; a refusal is also told on standard error."""
+    room, held, lines = _room(), [], []
+    worker_file.dir_pass_begin()
+    for path in names:
+        if len(held) >= room:
+            lines.append('later')
+            continue
+        if _inside_control(path):
+            worker_file.report('read', path, 'control-directory')
+            lines.append('refused')
+            continue
+        opened = worker_file.open_read_path(path)
+        if opened.ok:
+            held.append(opened.data)
+            lines.append(f'/proc/{os.getpid()}/fd/{opened.data}')
+        elif opened.reason == worker_file.ABSENT:
+            lines.append('absent')
+        else:
+            worker_file.report('read', path, opened.reason)
+            lines.append('refused')
+    worker_file.dir_pass_end()
+    # The script's caller may wait for the end of this stream, and this
+    # process can outlive the script by a moment.
+    null = os.open(os.devnull, os.O_RDONLY)
+    os.dup2(null, 2)
+    os.close(null)
+    try:
+        data = ''.join(line + '\n' for line in lines).encode()
+        while data:
+            data = data[os.write(stdout, data):]
+        poll = select.poll()
+        poll.register(stdout, 0)
+        poll.poll(SCAN_SECONDS * 1000)
+    except OSError:
+        pass
+    finally:
+        for fd in held:
+            os.close(fd)
     return DONE
 
 
@@ -145,16 +219,22 @@ def run(args, stdin=None, stdout=1):
     except ValueError:
         return USAGE
     # `append`, `ensure` and `mkdir` ask this in worker_file before they make
-    # anything; `append-own` adds to a file of control's that is there.
+    # anything; `append-own` may add to a file of control's that is there,
+    # and makes none outside a zone.
     written = (rest if op == 'remove' else rest[:1]
                if op in ('put', 'new') else rest[1:]
-               if op == 'copy' else [])
+               if op == 'copy' else rest if op == 'append-own'
+               and not os.path.lexists(rest[0]) else [])
     for path in written:
         if _outside(path):
             worker_file.report(op, path, 'not-in-a-worker-zone')
             return REFUSED
     if op == 'hold':
         return _hold(rest[0], rest[1], stdout)
+    if op == 'hold-all':
+        data = (sys.stdin.buffer if stdin is None else stdin).read()
+        return _hold_all([os.fsdecode(name) for name in data.split(b'\0')
+                          if name], stdout)
     path = rest[0]
     if op == 'remove':
         codes = [_code(worker_file.remove_path(p), 'remove', p) for p in rest]

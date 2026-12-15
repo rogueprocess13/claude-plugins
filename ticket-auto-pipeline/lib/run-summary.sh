@@ -15,24 +15,27 @@ set -eo pipefail
 # Writes into a worker's folder go through worker-zone.sh, beside this file.
 # BASH_SOURCE is empty when an agent sources this from zsh: then the synced
 # folder, as in ticket-env.sh. While the file is not there yet (a sync copies
-# it late) the plain commands stand in; with a deployment file they refuse.
-if ! declare -f _wz_judge >/dev/null 2>&1; then
+# it late), or is an older one, the plain commands stand in; with a deployment
+# file they refuse. _wz_take: the newest function of worker-zone.sh.
+if ! declare -f _wz_take >/dev/null 2>&1; then
   _wz_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
   case "$_wz_dir" in */*) _wz_dir="${_wz_dir%/*}/" ;; *) _wz_dir=./ ;; esac
   if [ -f "${_wz_dir}worker-zone.sh" ]; then
     # shellcheck source=worker-zone.sh
     source "${_wz_dir}worker-zone.sh"
-  else
+  fi
+  if ! declare -f _wz_take >/dev/null 2>&1; then
     _wz_absent() {
       [ -e /etc/fleet-controller/deployment.json ] ||
         [ -L /etc/fleet-controller/deployment.json ] || return 0
-      echo "worker-zone.sh is missing in a two-user deployment; refused: ${1:-}" >&2
+      echo "worker-zone.sh is missing or too old in a two-user deployment; refused: ${1:-}" >&2
       return 1
     }
     wz_append() { _wz_absent "$1" && printf '%s\n' "$2" >>"$1"; }
     wz_mkdir() { _wz_absent "$1" && mkdir -p "$1"; }
-    wz_open() { _WZ_PATH="$2" && _wz_absent "$2"; }
+    wz_open() { _WZ_PATH="$2" && _wz_absent "$2" || { _WZ_PATH=/dev/null/refused && return 1; }; }
     wz_close() { _WZ_PATH=""; }
+    wz_view() { _WZ_PATH="$1" && _wz_absent "$1" || { _WZ_PATH=/dev/null/refused && return 1; }; }
   fi
   unset _wz_dir
 fi
@@ -56,17 +59,20 @@ fi
 # ── run_summary_window ───────────────────────────────────────────────────────
 # Prints the lines from the last META|run-id line (inclusive) to EOF. Falls
 # back to the whole log when no run-id line exists (pre-Branch-A log).
+# Nothing and rc 1 when control is refused the log (two-user deployment).
 run_summary_window() {
-  local log_file="$1"
+  local log_file="$1" log_view
+  wz_view "$log_file" || return 1
+  log_view="$_WZ_PATH"
   [ -f "$log_file" ] || return 0
 
   local start_line
-  start_line=$(grep -n '|META|run-id|info|' "$log_file" 2>/dev/null | tail -1 | cut -d: -f1) || true
+  start_line=$(grep -n '|META|run-id|info|' "$log_view" 2>/dev/null | tail -1 | cut -d: -f1) || true
 
   if [ -z "$start_line" ]; then
-    cat "$log_file" 2>/dev/null
+    cat "$log_view" 2>/dev/null
   else
-    tail -n "+${start_line}" "$log_file" 2>/dev/null
+    tail -n "+${start_line}" "$log_view" 2>/dev/null
   fi
 }
 
@@ -78,13 +84,17 @@ _rs_field5() {
 # ── run_summary_json ──────────────────────────────────────────────────────────
 # Usage: run_summary_json TID LOG_FILE EXIT_CODE
 # Prints a single-line JSON `run` event object on stdout. Never fails —
-# every extraction degrades to null/0 on missing data.
+# every extraction degrades to null/0 on missing data. The one exception: a
+# log control is refused (two-user deployment) has no record, rc 1.
 run_summary_json() {
   local tid="$1" log_file="$2" exit_code="${3:-0}"
   [ -n "$tid" ] && [ -n "$log_file" ] || {
     echo "run_summary_json: TID and LOG_FILE required" >&2
     return 0
   }
+  local log_view
+  wz_view "$log_file" || return 1
+  log_view="$_WZ_PATH"
 
   local window
   window=$(run_summary_window "$log_file" 2>/dev/null) || window=""
@@ -164,7 +174,7 @@ run_summary_json() {
   local gate_held_at="null" resumed_after_hold_ms="null"
   if [ -n "$run_id_line" ]; then
     local prev_outcome_line
-    prev_outcome_line=$(grep -B 1000000 -F "$run_id_line" "$log_file" 2>/dev/null |
+    prev_outcome_line=$(grep -B 1000000 -F "$run_id_line" "$log_view" 2>/dev/null |
       grep '|META|outcome|info|' | tail -1) || true
     if [ -n "$prev_outcome_line" ] && grep -qF "held:" <<<"$(_rs_field5 <<<"$prev_outcome_line")"; then
       local t1 t2 e1 e2
@@ -195,7 +205,7 @@ run_summary_json() {
       # than recording `unknown-repo` once and never looking again — a
       # blocked-by dependent waits on that merge truth (GitHub #412).
       local _rs_earlier
-      _rs_earlier=$(grep '|META|pr-created|info|' "$log_file" 2>/dev/null | _rs_field5 |
+      _rs_earlier=$(grep '|META|pr-created|info|' "$log_view" 2>/dev/null | _rs_field5 |
         jq -cR --arg n "$checkout_pr_num" 'fromjson? | objects | select(((.pr // "") | tostring) == $n and .repo != null)' 2>/dev/null |
         tail -1) || _rs_earlier=""
       [ -n "$_rs_earlier" ] && pr_json="$_rs_earlier"
@@ -210,17 +220,18 @@ run_summary_json() {
       # re-attributed.
       if declare -f ticket_pipeline_pr_ref >/dev/null 2>&1; then
         local _rs_ref _rs_ref_ln _rs_start _rs_done_between
-        _rs_ref=$(ticket_pipeline_pr_ref "$log_file" 2>/dev/null) || _rs_ref=""
+        # Fails only when the log was refused: no record without its PR.
+        _rs_ref=$(ticket_pipeline_pr_ref "$log_file" 2>/dev/null) || return 1
         if [ -n "$_rs_ref" ]; then
           _rs_ref_ln=$(printf '%s\n' "$_rs_ref" | cut -f1)
-          _rs_start=$(grep -n '|META|run-id|info|' "$log_file" 2>/dev/null | tail -1 | cut -d: -f1) || _rs_start=""
+          _rs_start=$(grep -n '|META|run-id|info|' "$log_view" 2>/dev/null | tail -1 | cut -d: -f1) || _rs_start=""
           _rs_done_between=$(awk -v a="$_rs_ref_ln" -v b="${_rs_start:-0}" \
-            'NR > a && NR < b && /\|META\|outcome\|info\|completed:/ {c++} END {print c+0}' "$log_file" 2>/dev/null) || _rs_done_between=1
+            'NR > a && NR < b && /\|META\|outcome\|info\|completed:/ {c++} END {print c+0}' "$log_view" 2>/dev/null) || _rs_done_between=1
           if [ -n "$_rs_start" ] && [ "$_rs_done_between" = "0" ]; then
             local _rs_num _rs_repo
             _rs_num=$(printf '%s\n' "$_rs_ref" | cut -f2)
             _rs_repo=$(printf '%s\n' "$_rs_ref" | cut -f3)
-            pr_json=$(grep '|META|pr-created|info|' "$log_file" 2>/dev/null | _rs_field5 |
+            pr_json=$(grep '|META|pr-created|info|' "$log_view" 2>/dev/null | _rs_field5 |
               jq -cR --arg n "$_rs_num" 'fromjson? | objects | select(((.pr // "") | tostring) == $n)' 2>/dev/null | tail -1) || pr_json=""
             if [ -z "$pr_json" ]; then
               pr_json=$(jq -nc --arg n "$_rs_num" --arg repo "$_rs_repo" \
@@ -274,14 +285,14 @@ run_summary_json() {
 
   # ── Whole-log, ticket-scoped fields (not run-scoped) ────────────────────────
   local ticket_meta_json ticket_created_at ticket_type ticket_planned ticket_estimate
-  ticket_meta_json=$(grep '|META|ticket-meta|info|' "$log_file" 2>/dev/null | tail -1 | _rs_field5) || true
+  ticket_meta_json=$(grep '|META|ticket-meta|info|' "$log_view" 2>/dev/null | tail -1 | _rs_field5) || true
   ticket_created_at=$(jq -r '.createdAt // empty' <<<"$ticket_meta_json" 2>/dev/null) || true
   ticket_type=$(jq -r '.type // empty' <<<"$ticket_meta_json" 2>/dev/null) || true
   ticket_planned=$(jq -r '.planned // empty' <<<"$ticket_meta_json" 2>/dev/null) || true
   ticket_estimate=$(jq -r '.estimate // empty' <<<"$ticket_meta_json" 2>/dev/null) || true
 
   local complexity autonomy
-  complexity=$(grep '|META|complexity|info|' "$log_file" 2>/dev/null | tail -1 | _rs_field5) || true
+  complexity=$(grep '|META|complexity|info|' "$log_view" 2>/dev/null | tail -1 | _rs_field5) || true
   # The effective mode (lib/autonomy.sh): the strictest META|autonomy line,
   # the one the gates used. A log with no such line reports null, as before:
   # an evidence record does not invent a mode.

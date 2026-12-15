@@ -541,8 +541,8 @@ def _merge_poll_jsonl(path):
     out = []
     for line in (read.data or '').splitlines():
         try:
-            obj = json.loads(line)
-        except ValueError:
+            obj = _worker_file.parse_json(line)
+        except (ValueError, RecursionError):
             continue
         if isinstance(obj, dict):
             out.append(obj)
@@ -1288,15 +1288,15 @@ def _read_confidence_actual(pipeline_log_path):
             last_payload = '|'.join(parts[4:])
         if log.reason or last_payload is None:
             return None
-        data = json.loads(last_payload)
+        data = _worker_file.json_object(last_payload) or {}
         val = data.get('confidence_actual')
         if val is None:
             return None
         try:
             return float(val)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return None
-    except (json.JSONDecodeError, OSError):
+    except OSError:
         return None
 
 
@@ -2394,6 +2394,14 @@ def _tickets_root(state_dir):
     return ''
 
 
+def two_user_tickets_root(state_dir):
+    """`_tickets_root` in a two-user deployment, else None: a caller that
+    names the folder to a helper then names none, and the helper takes
+    fleetd's own working directory, as before. With two users fleetd may be
+    started in a folder of control's own (two-user-split D5)."""
+    return (_tickets_root(state_dir) or None) if _helper.two_user() else None
+
+
 def _capture_root(state_dir):
     """The folder of the workers' output files: the state directory, or the
     spawner's capture folder when the spawner writes them."""
@@ -2452,13 +2460,11 @@ def _last_run_id_for_generation(state_dir, tid, generation):
     for line in reversed(read.data):
         parts = line.split('|', 4)
         if len(parts) == 5 and parts[1] == 'META' and parts[2] == 'run-id':
-            try:
-                payload = json.loads(parts[4])
-            except (ValueError, TypeError):
+            payload = _worker_file.json_object(parts[4])
+            if payload is None or payload.get('gen') != generation:
                 return None
-            if payload.get('gen') == generation:
-                return payload.get('run_id')
-            return None
+            run_id = payload.get('run_id')
+            return run_id if isinstance(run_id, str) else None
     return None
 
 
@@ -2483,9 +2489,9 @@ def _open_run_id(state_dir, tid, generation):
         if len(parts) != 5 or parts[1] != 'META':
             continue
         if parts[2] == 'run-id':
-            try:
-                open_run_id = json.loads(parts[4]).get('run_id') or None
-            except (ValueError, TypeError, AttributeError):
+            open_run_id = (_worker_file.json_object(parts[4]) or {}).get(
+                'run_id') or None
+            if not isinstance(open_run_id, str):
                 open_run_id = None
         elif parts[2] == 'outcome':
             open_run_id = None  # the run that line closes is no longer open
@@ -2574,15 +2580,20 @@ def _record_cost_event(state_dir, tid, generation, phase, cost_usd):
     """
     if cost_usd is None:
         return
-    _append_runs_event(state_dir, {
-        'kind': 'cost',
-        'tid': tid,
-        'run_id': _last_run_id_for_generation(state_dir, tid, generation),
-        'gen': generation,
-        'phase': phase or None,
-        'usd': cost_usd,
-        'observed_at': datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
-    })
+    try:
+        _append_runs_event(state_dir, {
+            'kind': 'cost',
+            'tid': tid,
+            'run_id': _last_run_id_for_generation(state_dir, tid, generation),
+            'gen': generation,
+            'phase': phase or None,
+            'usd': cost_usd,
+            'observed_at': datetime.now(timezone.utc).strftime(
+                '%Y-%m-%dT%H:%M:%SZ'),
+        })
+    except Exception as exc:  # noqa: BLE001 - never stops a reap
+        print(f'fleetd[{os.getpid()}]: {tid}: cost not recorded: '
+              f'{type(exc).__name__}', file=sys.stderr)
 
 
 def _read_hook_capture(state_dir, tid, generation):
@@ -2624,6 +2635,8 @@ def _worker_exit_diagnostic_tail(hook_capture, gen_file, limit=200):
     omit the field cleanly rather than emit an empty `last_output=""`.
     """
     text = hook_capture.get('last_assistant_message') or ''
+    if not isinstance(text, str):
+        text = ''
     if not text and _phase_mod is not None:
         text = _phase_mod.worker_return_text(gen_file) or ''
     if not text:
@@ -3478,12 +3491,17 @@ def _playwright_mcp_config_path():
 
 def _project_defines_playwright(cwd=None):
     """True when a `.mcp.json` in `cwd` (default: fleetd's own, which workers
-    inherit) or any ancestor defines a server keyed `playwright`."""
-    here = Path(cwd or os.getcwd()).resolve()
+    inherit; with two Linux users the tickets root, where the spawner starts
+    them) or any ancestor defines a server keyed `playwright`."""
+    two_users = _helper.two_user()
+    here = Path(cwd or two_user_tickets_root('') or os.getcwd()).resolve()
     for d in (here, *here.parents):
         f = d / '.mcp.json'
         try:
-            data = json.loads(f.read_text())
+            if two_users:    # a worker's file: a bad one defines nothing
+                data = _worker_file.read_json_path(f, limit=1 << 20).data
+            else:
+                data = json.loads(f.read_text())
         except (OSError, ValueError):
             continue
         servers = data.get('mcpServers') if isinstance(data, dict) else None
@@ -4699,8 +4717,8 @@ def _find_unreleased_human_hold(state_dir, tid):
         if step == 'human-hold':
             msg = '|'.join(fields[4:]) if len(fields) > 4 else ''
             try:
-                record = json.loads(msg)
-            except (ValueError, TypeError):
+                record = _worker_file.parse_json(msg)
+            except (ValueError, TypeError, RecursionError):
                 continue
             if isinstance(record, dict) and record.get('parse_status') == 'ok':
                 last_valid_idx = idx
@@ -4770,6 +4788,14 @@ _GATE_HOLD_APPROVAL_REASONS = frozenset(
      'open-human-questions'})
 
 
+def _hold_text(value):
+    """A worker's text for the hold row and its comment: '' for what is no
+    text, so that the hold is still made; a lone surrogate becomes '?'."""
+    if not isinstance(value, str):
+        return ''
+    return value.encode('utf-8', 'replace').decode('utf-8')
+
+
 def _find_unreleased_gate_hold(state_dir, tid):
     """The latest unreleased approval-type `gate-held` outbox event for
     `tid`, or `None` (tracker-inbound-approval, Track B Phase B4).
@@ -4796,6 +4822,10 @@ def _find_unreleased_gate_hold(state_dir, tid):
 
     Returns the raw outbox record dict for the latest matching, unreleased
     `gate-held` event, or `None` when there is not one.
+
+    A line that is no JSON object is skipped. A `gate-held` record whose
+    reason cannot be read (`data` is no object, or the reason no text) is a
+    hold: it is returned with the reason `''`.
     """
     log_dir = _resolved_log_dir(state_dir)
     outbox = Path(log_dir) / f'{tid}-outbox.jsonl'
@@ -4807,14 +4837,17 @@ def _find_unreleased_gate_hold(state_dir, tid):
         line = line.strip()
         if not line:
             continue
-        try:
-            rec = json.loads(line)
-        except (ValueError, TypeError):
+        rec = _worker_file.json_object(line)
+        if rec is None:
             continue
         event = rec.get('event')
         if event == 'gate-held':
-            reason = (rec.get('data') or {}).get('reason')
-            if reason in _GATE_HOLD_APPROVAL_REASONS:
+            data = rec.get('data') or {}
+            reason = data.get('reason') if isinstance(data, dict) else data
+            if reason is not None and not isinstance(reason, str):
+                latest_held = {**rec, 'data': {'reason': ''}}
+                released_after_latest = False
+            elif reason in _GATE_HOLD_APPROVAL_REASONS:
                 latest_held = rec
                 released_after_latest = False
         elif event == 'gate-released' and latest_held is not None:
@@ -8775,9 +8808,9 @@ class Supervisor:
             for match in re.finditer(r'would enqueue: (\{.*?\})', stdout):
                 try:
                     entry = json.loads(match.group(1))
-                    if entry.get('tid'):
+                    if isinstance(entry.get('tid'), str) and entry['tid']:
                         queued.append(entry['tid'])
-                except json.JSONDecodeError:
+                except (json.JSONDecodeError, RecursionError):
                     pass
         queued = list(dict.fromkeys(queued))  # dedupe, preserve order
 
@@ -8868,7 +8901,7 @@ class Supervisor:
             for idx, field in enumerate((purged, killed, pinned)):
                 try:
                     field.extend(json.loads(match.group(idx + 1)) or [])
-                except (json.JSONDecodeError, TypeError):
+                except (json.JSONDecodeError, TypeError, RecursionError):
                     pass
 
         # Drop killed workers from the child table ONLY when their PID is
@@ -8924,7 +8957,9 @@ class Supervisor:
         # hold the state lock.
         with self._state_lock:
             child = self._children.get(tid)
-            if child is None and not log_file.is_file():
+            if child is None and not (
+                    _worker_file.probe_log_path(log_file).ok
+                    if _worker_file.zones_active() else log_file.is_file()):
                 return None
 
             if child is not None:
@@ -9467,6 +9502,7 @@ class Supervisor:
         try:
             result = _preamble_mod.run_preamble(
                 tid,
+                project_dir=two_user_tickets_root(self._state_dir),
                 autonomy=(FLEET_WORKER_AUTONOMY
                           if FLEET_WORKER_AUTONOMY_EXPLICIT else ''),
                 from_planned=from_planned)
@@ -9523,7 +9559,9 @@ class Supervisor:
         env_file = fields.get('ENV_FILE', '')
         self._facts_first_dispatch(tid, fields, log_file)
 
-        position = _store_resolve_dispatch_position(str(self._state_dir), tid)
+        position = _store_resolve_dispatch_position(
+            str(self._state_dir), tid,
+            project_dir=two_user_tickets_root(self._state_dir))
         if position is None:
             print(
                 f"fleetd[{os.getpid()}]: deferring {tid} — dispatch position "
@@ -12132,7 +12170,13 @@ class Supervisor:
         if prelude.ready == _router_step_mod.INSPECTOR_SKIP:
             return False
         try:
-            instructions = Path(prelude.instructions_file).read_text()
+            if _worker_file.zones_active():    # in the log directory
+                read = _worker_file.read_text_path(prelude.instructions_file)
+                if not read.ok:
+                    raise OSError(read.reason)
+                instructions = read.data
+            else:
+                instructions = Path(prelude.instructions_file).read_text()
         except OSError as exc:
             print(f"fleetd[{os.getpid()}]: {tid} inspector instructions "
                   f"unreadable, skipping: {exc}", file=sys.stderr)
@@ -13115,61 +13159,74 @@ class Supervisor:
         if _gate_hold_mod is None:
             return
         for tid in _pipeline_log_tids(self._state_dir):
-            if _store_ticket_is_held(self._state_dir, tid):
-                continue
-            if _log_reached_terminal(self._state_dir, tid):
-                continue
+            try:
+                self._human_hold_intake_one(tid)
+            except Exception as exc:  # noqa: BLE001 - this ticket only
+                # No row is released here: what is held stays held, and a
+                # hold not made yet is tried again at the next pass.
+                print(f"fleetd[{os.getpid()}]: human hold intake failed for "
+                      f"{tid}: {type(exc).__name__}", file=sys.stderr)
 
-            record = _find_unreleased_human_hold(self._state_dir, tid)
-            if record is None:
-                continue
+    def _human_hold_intake_one(self, tid):
+        """One ticket of `_human_hold_intake_pass`."""
+        if _store_ticket_is_held(self._state_dir, tid):
+            return
+        if _log_reached_terminal(self._state_dir, tid):
+            return
 
-            row = _store_get_ticket(self._state_dir, tid) or {}
-            hold_attempts = int(row.get('hold_attempts') or 0)
-            generation = int(row.get('generation') or 0)
+        record = _find_unreleased_human_hold(self._state_dir, tid)
+        if record is None:
+            return
 
-            if _gate_hold_mod.human_hold_attempt_exceeds_max(hold_attempts):
-                if _append_pipeline_log_line(
-                        self._state_dir, tid, 'META', 'gate-stop', 'fail',
-                        'HUMAN_HOLD_EXHAUSTED'):
-                    _note_gate_stop(tid, 'HUMAN_HOLD_EXHAUSTED')
-                # Idempotent (#405): one exhaustion stop per unreleased
-                # record. The released marker retires the record so later
-                # passes return None from _find_unreleased_human_hold
-                # instead of re-appending the gate-stop (and re-notifying)
-                # forever.
-                _append_pipeline_log_line(
-                    self._state_dir, tid, 'META', 'human-hold-released',
-                    'info', 'retired: HUMAN_HOLD_EXHAUSTED')
-                _notify_gate_stop(
-                    self._fleet_lib_dir, self._state_dir, tid,
-                    'HUMAN_HOLD_EXHAUSTED')
-                continue
+        row = _store_get_ticket(self._state_dir, tid) or {}
+        hold_attempts = int(row.get('hold_attempts') or 0)
+        generation = int(row.get('generation') or 0)
 
-            hold_id = _store_mint_hold_id(
-                self._state_dir, tid, generation, hold_attempts + 1)
-            if not hold_id:
-                # Store unavailable this pass — deferred to the next one,
-                # per the fail-soft contract above.
-                continue
+        if _gate_hold_mod.human_hold_attempt_exceeds_max(hold_attempts):
+            if _append_pipeline_log_line(
+                    self._state_dir, tid, 'META', 'gate-stop', 'fail',
+                    'HUMAN_HOLD_EXHAUSTED'):
+                _note_gate_stop(tid, 'HUMAN_HOLD_EXHAUSTED')
+            # Idempotent (#405): one exhaustion stop per unreleased
+            # record. The released marker retires the record so later
+            # passes return None from _find_unreleased_human_hold
+            # instead of re-appending the gate-stop (and re-notifying)
+            # forever.
+            _append_pipeline_log_line(
+                self._state_dir, tid, 'META', 'human-hold-released',
+                'info', 'retired: HUMAN_HOLD_EXHAUSTED')
+            _notify_gate_stop(
+                self._fleet_lib_dir, self._state_dir, tid,
+                'HUMAN_HOLD_EXHAUSTED')
+            return
 
-            rowcount = _store_set_hold(
-                self._state_dir, tid, 'human', hold_id,
-                reason=record.get('reason', ''), generation=generation)
-            if not rowcount:
-                # Already converted by an earlier pass (idempotent), or the
-                # store went away between mint and set — either way, no
-                # duplicate row and no duplicate comment/notification.
-                continue
+        hold_id = _store_mint_hold_id(
+            self._state_dir, tid, generation, hold_attempts + 1)
+        if not hold_id:
+            # Store unavailable this pass — deferred to the next one,
+            # per the fail-soft contract above.
+            return
 
-            questions = [
-                (q.get('id'), q.get('text', ''))
-                for q in (record.get('questions') or [])
-                if isinstance(q, dict)
-            ]
-            _gate_hold_mod.post_human_hold_comment(
-                tid, hold_id, record.get('blocks', ''), questions)
-            _notify_hold(self._fleet_lib_dir, self._state_dir, tid, 'created')
+        rowcount = _store_set_hold(
+            self._state_dir, tid, 'human', hold_id,
+            reason=_hold_text(record.get('reason', '')),
+            generation=generation)
+        if not rowcount:
+            # Already converted by an earlier pass (idempotent), or the
+            # store went away between mint and set — either way, no
+            # duplicate row and no duplicate comment/notification.
+            return
+
+        questions = record.get('questions')
+        questions = [
+            (q.get('id'), _hold_text(q.get('text', '')))
+            for q in (questions if isinstance(questions, list) else [])
+            if isinstance(q, dict)
+        ]
+        _gate_hold_mod.post_human_hold_comment(
+            tid, hold_id, _hold_text(record.get('blocks', '')),
+            questions)
+        _notify_hold(self._fleet_lib_dir, self._state_dir, tid, 'created')
 
     def _gate_hold_intake_pass(self):
         """Creation half of the `'gate'` hold lifecycle, approval-type
@@ -13224,35 +13281,45 @@ class Supervisor:
         if _gate_hold_mod is None:
             return
         for tid in _pipeline_log_tids(self._state_dir):
-            if _store_ticket_is_held(self._state_dir, tid):
-                continue
-            if _log_reached_terminal(self._state_dir, tid):
-                continue
+            try:
+                self._gate_hold_intake_one(tid)
+            except Exception as exc:  # noqa: BLE001 - this ticket only
+                # No row is released here: what is held stays held, and a
+                # hold not made yet is tried again at the next pass.
+                print(f"fleetd[{os.getpid()}]: gate hold intake failed for "
+                      f"{tid}: {type(exc).__name__}", file=sys.stderr)
 
-            record = _find_unreleased_gate_hold(self._state_dir, tid)
-            if record is None:
-                continue
+    def _gate_hold_intake_one(self, tid):
+        """One ticket of `_gate_hold_intake_pass`."""
+        if _store_ticket_is_held(self._state_dir, tid):
+            return
+        if _log_reached_terminal(self._state_dir, tid):
+            return
 
-            row = _store_get_ticket(self._state_dir, tid) or {}
-            generation = int(row.get('generation') or 0)
+        record = _find_unreleased_gate_hold(self._state_dir, tid)
+        if record is None:
+            return
 
-            hold_id = _store_mint_hold_id(self._state_dir, tid, generation, 0)
-            if not hold_id:
-                # Store unavailable this pass — deferred to the next one,
-                # per the fail-soft contract above.
-                continue
+        row = _store_get_ticket(self._state_dir, tid) or {}
+        generation = int(row.get('generation') or 0)
 
-            reason = (record.get('data') or {}).get('reason', '')
-            rowcount = _store_set_hold(
-                self._state_dir, tid, 'gate', hold_id,
-                reason=reason, generation=generation)
-            if not rowcount:
-                # Already converted by an earlier pass or the phase-dispatch
-                # path (idempotent), or the store went away between mint
-                # and set — either way, no duplicate row.
-                continue
-            _announce_gate_hold_created(
-                self._fleet_lib_dir, self._state_dir, tid, hold_id, reason)
+        hold_id = _store_mint_hold_id(self._state_dir, tid, generation, 0)
+        if not hold_id:
+            # Store unavailable this pass — deferred to the next one,
+            # per the fail-soft contract above.
+            return
+
+        reason = (record.get('data') or {}).get('reason', '')
+        rowcount = _store_set_hold(
+            self._state_dir, tid, 'gate', hold_id,
+            reason=reason, generation=generation)
+        if not rowcount:
+            # Already converted by an earlier pass or the phase-dispatch
+            # path (idempotent), or the store went away between mint
+            # and set — either way, no duplicate row.
+            return
+        _announce_gate_hold_created(
+            self._fleet_lib_dir, self._state_dir, tid, hold_id, reason)
 
     # ── run ─────────────────────────────────────────────────────────────────
 

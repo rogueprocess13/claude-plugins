@@ -22,6 +22,32 @@ source "$SCRIPT_DIR/manifest-read.sh"
 #   has_planner_body "CRE-205"        # exit 0 if body.md present
 #   has_planner_proposal "CRE-205"    # exit 0 if proposal.md present
 
+# >>> worker-zone loader (worker_zone_loader.py --write)
+# Writes into a worker's folder go through worker-zone.sh, beside this file.
+# BASH_SOURCE is empty when an agent sources this from zsh: then the synced
+# folder, as in ticket-env.sh. While the file is not there yet (a sync copies
+# it late), or is an older one, the plain commands stand in; with a deployment
+# file they refuse. _wz_take: the newest function of worker-zone.sh.
+if ! declare -f _wz_take >/dev/null 2>&1; then
+  _wz_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
+  case "$_wz_dir" in */*) _wz_dir="${_wz_dir%/*}/" ;; *) _wz_dir=./ ;; esac
+  if [ -f "${_wz_dir}worker-zone.sh" ]; then
+    # shellcheck source=worker-zone.sh
+    source "${_wz_dir}worker-zone.sh"
+  fi
+  if ! declare -f _wz_take >/dev/null 2>&1; then
+    _wz_absent() {
+      [ -e /etc/fleet-controller/deployment.json ] ||
+        [ -L /etc/fleet-controller/deployment.json ] || return 0
+      echo "worker-zone.sh is missing or too old in a two-user deployment; refused: ${1:-}" >&2
+      return 1
+    }
+    wz_on() { ! _wz_absent 2>/dev/null; }
+  fi
+  unset _wz_dir
+fi
+# <<< worker-zone loader
+
 # ── Public API ────────────────────────────────────────────────────────────────
 
 # resolve_planner_dir <TID> [description] [has_planned_label]
@@ -29,6 +55,9 @@ source "$SCRIPT_DIR/manifest-read.sh"
 # Fetches ticket via get_issue if description not provided inline.
 # Exit 0 → directory exists (path printed), 1 → directory missing,
 # 2 → no Initiative field found.
+# Two-user deployment: a path with a link in it is not resolved. The name
+# itself is printed, exit 1, so that a caller who asks wz_view for a file
+# below it is refused, not told that there is none.
 resolve_planner_dir() {
   local ticket_id="$1"
   local description="${2:-}"
@@ -68,8 +97,13 @@ resolve_planner_dir() {
   # Defense-in-depth: resolve and verify the path stays within the allowed prefix.
   # Even after character validation, ensure no symlink or filesystem trickery escapes.
   local resolved allowed_prefix
+  local named="$planner_dir"
   resolved=$(realpath "$planner_dir" 2>/dev/null) || true
   allowed_prefix=$(realpath "$repos_root/.ticket-auto/initiatives/" 2>/dev/null) || true
+  if wz_on && [ "$resolved" != "$allowed_prefix/${named#"$repos_root/.ticket-auto/initiatives/"}" ]; then
+    echo "$named"
+    return 1
+  fi
   if [ -n "$allowed_prefix" ] && [ -n "$resolved" ]; then
     if [[ "$resolved" != "$allowed_prefix"/* ]]; then
       echo "planner-artifacts: path traversal rejected — '$planner_dir' resolves outside '$allowed_prefix'" >&2

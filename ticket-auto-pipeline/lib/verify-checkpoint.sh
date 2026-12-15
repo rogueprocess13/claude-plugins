@@ -77,21 +77,24 @@
 # Writes into a worker's folder go through worker-zone.sh, beside this file.
 # BASH_SOURCE is empty when an agent sources this from zsh: then the synced
 # folder, as in ticket-env.sh. While the file is not there yet (a sync copies
-# it late) the plain commands stand in; with a deployment file they refuse.
-if ! declare -f _wz_judge >/dev/null 2>&1; then
+# it late), or is an older one, the plain commands stand in; with a deployment
+# file they refuse. _wz_take: the newest function of worker-zone.sh.
+if ! declare -f _wz_take >/dev/null 2>&1; then
   _wz_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
   case "$_wz_dir" in */*) _wz_dir="${_wz_dir%/*}/" ;; *) _wz_dir=./ ;; esac
   if [ -f "${_wz_dir}worker-zone.sh" ]; then
     # shellcheck source=worker-zone.sh
     source "${_wz_dir}worker-zone.sh"
-  else
+  fi
+  if ! declare -f _wz_take >/dev/null 2>&1; then
     _wz_absent() {
       [ -e /etc/fleet-controller/deployment.json ] ||
         [ -L /etc/fleet-controller/deployment.json ] || return 0
-      echo "worker-zone.sh is missing in a two-user deployment; refused: ${1:-}" >&2
+      echo "worker-zone.sh is missing or too old in a two-user deployment; refused: ${1:-}" >&2
       return 1
     }
     wz_append() { _wz_absent "$1" && printf '%s\n' "$2" >>"$1"; }
+    wz_view() { _WZ_PATH="$1" && _wz_absent "$1" || { _WZ_PATH=/dev/null/refused && return 1; }; }
   fi
   unset _wz_dir
 fi
@@ -108,14 +111,17 @@ VERIFY_SYNTHETIC_FAIL_RE='^(zombie-detected|operator-stopped):'
 # _VERIFY_ENV_BLOCK_RE) use it.
 VERIFY_ENV_BLOCK_RE='^(VERIFY_ENV_NOT_STARTED|VERIFY_ENV_START_FAILED|VERIFY_LOCK_TIMEOUT|VERIFY_WORKTREE_FAILED|VERIFY_SERVED_WRONG_WORKTREE|VERIFY_SERVED_UNVERIFIED|VERIFY_SEED_FAILED)([^A-Z_]|$)'
 
-# _verify_ctl_file <LOG> — the control file path, or /dev/null when absent
-# (so the two-file awk below always has a first input).
-_verify_ctl_file() {
-  if [ -f "$1.verify-ctl" ]; then
-    printf '%s' "$1.verify-ctl"
-  else
-    printf '/dev/null'
+# _verify_files <LOG> — _vf_log and _vf_ctl: the names to read the log and
+# its control file by. The control file is /dev/null when it is absent (so the
+# two-file awk below always has a first input) or refused (two-user
+# deployment: no reset and no discount counts then). rc 1: the log is refused.
+_verify_files() {
+  _vf_ctl=/dev/null
+  if wz_view "$1.verify-ctl" && [ -f "$1.verify-ctl" ]; then
+    _vf_ctl="$_WZ_PATH"
   fi
+  wz_view "$1" || return 1
+  _vf_log="$_WZ_PATH"
 }
 
 _verify_reset_max() {
@@ -144,13 +150,16 @@ _VERIFY_CTL_AWK='
 '
 
 verify_attempt_count() {
-  local log="$1" ctl
+  local log="$1" _vf_log _vf_ctl
+  if ! _verify_files "$log"; then
+    echo 99 # refused (two-user deployment): every attempt counts as used
+    return 0
+  fi
   [ -f "$log" ] || {
     echo 0
     return 0
   }
-  ctl=$(_verify_ctl_file "$log")
-  awk -F'|' -v ctlf="$ctl" -v synthre="$VERIFY_SYNTHETIC_FAIL_RE" -v envre="$VERIFY_ENV_BLOCK_RE" -v rmax="$(_verify_reset_max)" "$_VERIFY_CTL_AWK"'
+  awk -F'|' -v ctlf="$_vf_ctl" -v synthre="$VERIFY_SYNTHETIC_FAIL_RE" -v envre="$VERIFY_ENV_BLOCK_RE" -v rmax="$(_verify_reset_max)" "$_VERIFY_CTL_AWK"'
     ($2 == "VERIFY" && $3 == "verify" && $4 == "waiting") ||
     ($2 == "IMPLEMENT" && $3 == "implement" && ($4 == "waiting" || $4 == "done")) {
       counted = 0; envblk = 0
@@ -161,43 +170,42 @@ verify_attempt_count() {
     }
     FNR == reset_ln { n = 0; counted = 0; envblk = 0 }
     END { print n + 0 }
-  ' "$ctl" "$log" 2>/dev/null || echo 0
+  ' "$_vf_ctl" "$_vf_log" 2>/dev/null || echo 0
   return 0
 }
 
 verify_last_verdict_line() {
-  local log="$1" ctl
+  local log="$1" _vf_log _vf_ctl
+  _verify_files "$log" || return 0
   [ -f "$log" ] || return 0
-  ctl=$(_verify_ctl_file "$log")
-  awk -F'|' -v ctlf="$ctl" -v synthre="$VERIFY_SYNTHETIC_FAIL_RE" -v rmax="$(_verify_reset_max)" "$_VERIFY_CTL_AWK"'
+  awk -F'|' -v ctlf="$_vf_ctl" -v synthre="$VERIFY_SYNTHETIC_FAIL_RE" -v rmax="$(_verify_reset_max)" "$_VERIFY_CTL_AWK"'
     $2 == "VERIFY" && $3 == "verify" && ($4 == "done" || $4 == "fail") && !is_synthetic() { ln = FNR }
     END { if (ln) print ln }
-  ' "$ctl" "$log" 2>/dev/null || true
+  ' "$_vf_ctl" "$_vf_log" 2>/dev/null || true
   return 0
 }
 
 verify_latest_verdict() {
   local log="$1" ln v=""
   ln=$(verify_last_verdict_line "$log")
-  if [ -n "$ln" ]; then
-    v=$(sed -n "${ln}p" "$log" 2>/dev/null | awk -F'|' '{print $4}') || v=""
+  if [ -n "$ln" ] && wz_view "$log"; then
+    v=$(sed -n "${ln}p" "$_WZ_PATH" 2>/dev/null | awk -F'|' '{print $4}') || v=""
   fi
   echo "${v:-none}"
   return 0
 }
 
 verify_latest_env_block() {
-  local log="$1" ln ctl
+  local log="$1" ln _vf_log _vf_ctl
   ln=$(verify_last_verdict_line "$log")
-  [ -n "$ln" ] || return 0
-  ctl=$(_verify_ctl_file "$log")
-  awk -F'|' -v ctlf="$ctl" -v synthre="$VERIFY_SYNTHETIC_FAIL_RE" -v envre="$VERIFY_ENV_BLOCK_RE" -v rmax="$(_verify_reset_max)" -v last="$ln" "$_VERIFY_CTL_AWK"'
+  [ -n "$ln" ] && _verify_files "$log" || return 0
+  awk -F'|' -v ctlf="$_vf_ctl" -v synthre="$VERIFY_SYNTHETIC_FAIL_RE" -v envre="$VERIFY_ENV_BLOCK_RE" -v rmax="$(_verify_reset_max)" -v last="$ln" "$_VERIFY_CTL_AWK"'
     FNR > last { exit }
     ($2 == "VERIFY" && $3 == "verify" && $4 == "waiting") ||
     ($2 == "IMPLEMENT" && $3 == "implement" && ($4 == "waiting" || $4 == "done")) { code = "" }
     is_env_block() && code == "" { code = $5; sub(/^[ \t]+/, "", code); sub(/[^A-Z_].*$/, "", code) }
     FNR == last { if ($4 == "fail" && code != "") print code; exit }
-  ' "$ctl" "$log" 2>/dev/null || true
+  ' "$_vf_ctl" "$_vf_log" 2>/dev/null || true
   return 0
 }
 
@@ -210,14 +218,14 @@ verify_ctl_record_synthetic() {
 }
 
 verify_attempt_lines() {
-  local log="$1" ctl
+  local log="$1" _vf_log _vf_ctl
+  _verify_files "$log" || return 0
   [ -f "$log" ] || return 0
-  ctl=$(_verify_ctl_file "$log")
   # Only a recorded crash close keeps the scope open. An operator stop is a
   # deliberate intervention (the environment may be fixed by hand before the
   # resume), so it ends the scope like a verdict, and so does an honoured
   # reset: neither may let a pre-intervention PASS skip a re-check.
-  awk -F'|' -v ctlf="$ctl" -v synthre="$VERIFY_SYNTHETIC_FAIL_RE" -v rmax="$(_verify_reset_max)" "$_VERIFY_CTL_AWK"'
+  awk -F'|' -v ctlf="$_vf_ctl" -v synthre="$VERIFY_SYNTHETIC_FAIL_RE" -v rmax="$(_verify_reset_max)" "$_VERIFY_CTL_AWK"'
     function is_crash_close(   msg) {
       msg = $5; sub(/^[ \t]+/, "", msg)
       return is_synthetic() && msg ~ /^zombie-detected:/
@@ -227,7 +235,7 @@ verify_attempt_lines() {
     ($2 == "IMPLEMENT" && $3 == "implement" && ($4 == "waiting" || $4 == "done")) { start = FNR }
     FNR == reset_ln { start = FNR }
     END { for (i = start + 1; i <= FNR; i++) print line[i] }
-  ' "$ctl" "$log" 2>/dev/null || true
+  ' "$_vf_ctl" "$_vf_log" 2>/dev/null || true
   return 0
 }
 

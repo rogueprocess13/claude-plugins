@@ -20,6 +20,32 @@
 #   check_planned_body "CRE-123" "bug"               # fetches via API
 #   check_planned_body "CRE-123" "feature" "$desc" "true"  # inline for testing
 
+# >>> worker-zone loader (worker_zone_loader.py --write)
+# Writes into a worker's folder go through worker-zone.sh, beside this file.
+# BASH_SOURCE is empty when an agent sources this from zsh: then the synced
+# folder, as in ticket-env.sh. While the file is not there yet (a sync copies
+# it late), or is an older one, the plain commands stand in; with a deployment
+# file they refuse. _wz_take: the newest function of worker-zone.sh.
+if ! declare -f _wz_take >/dev/null 2>&1; then
+  _wz_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
+  case "$_wz_dir" in */*) _wz_dir="${_wz_dir%/*}/" ;; *) _wz_dir=./ ;; esac
+  if [ -f "${_wz_dir}worker-zone.sh" ]; then
+    # shellcheck source=worker-zone.sh
+    source "${_wz_dir}worker-zone.sh"
+  fi
+  if ! declare -f _wz_take >/dev/null 2>&1; then
+    _wz_absent() {
+      [ -e /etc/fleet-controller/deployment.json ] ||
+        [ -L /etc/fleet-controller/deployment.json ] || return 0
+      echo "worker-zone.sh is missing or too old in a two-user deployment; refused: ${1:-}" >&2
+      return 1
+    }
+    wz_view() { _WZ_PATH="$1" && _wz_absent "$1" || { _WZ_PATH=/dev/null/refused && return 1; }; }
+  fi
+  unset _wz_dir
+fi
+# <<< worker-zone loader
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/planned-ticket-check.sh"
 
@@ -102,8 +128,14 @@ check_planned_body() {
   if [ "$has_planned_label" = "true" ]; then
     local planner_dir
     planner_dir=$(resolve_planner_dir "$ticket_id" "$description" "$has_planned_label" 2>/dev/null) || true
+    # Refused (two-user deployment): the tracker's text never stands in.
+    if [ -n "$planner_dir" ] && ! wz_view "$planner_dir/body.md"; then
+      BODY_CHECK_EXIT_CODE=2
+      BODY_CHECK_MISSING="body_source_unavailable"
+      return 2
+    fi
     if [ -n "$planner_dir" ] && [ -f "$planner_dir/body.md" ]; then
-      body_content=$(cat "$planner_dir/body.md" 2>/dev/null || true)
+      body_content=$(cat "$_WZ_PATH" 2>/dev/null || true)
     fi
   fi
 

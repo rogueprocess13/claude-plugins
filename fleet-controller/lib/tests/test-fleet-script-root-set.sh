@@ -205,6 +205,9 @@ rm -rf "${WORK:?}/old"
 # script-root-fixture.sh, then change the table. A code line that is no
 # lookup and names one of the places (a message for a person, a log line)
 # changes the count too: change the table for it and say so in the change.
+# The worker-zone loader block counts one line in each file that has it: the
+# file beside the script is loaded, and the folder it names serves only a
+# shell with no BASH_SOURCE (zsh), which fleetd never starts.
 # bin/fleet-script-root-build.sh: its two lines name the folder inside the
 # build target that the pipeline's sync hook wrote, not the home folder.
 # Not seen: a path held in a variable that was set in another file or built
@@ -215,24 +218,24 @@ rm -rf "${WORK:?}/old"
 # that for the sites the fixture lists.
 before=$fails
 want_table="lib/fleet-config.sh 3 1
-lib/fleet-dashboard.sh 2 2
-lib/fleet-detect.sh 10 12
-lib/fleet-dispatch.sh 5 5
+lib/fleet-dashboard.sh 2 3
+lib/fleet-detect.sh 10 13
+lib/fleet-dispatch.sh 5 6
 lib/fleet-env-check.sh 0 3
 lib/fleet-features.sh 0 0
 lib/fleet-feedback.sh 2 3
 lib/fleet-intervene.sh 4 7
-lib/fleet-log-dir.sh 2 1
-lib/fleet-monitor.sh 2 2
-lib/fleet-notify.sh 3 8
+lib/fleet-log-dir.sh 2 2
+lib/fleet-monitor.sh 2 3
+lib/fleet-notify.sh 3 9
 lib/fleet-plugin-cache.sh 0 2
-lib/fleet-reconcile.sh 0 0
+lib/fleet-reconcile.sh 0 1
 lib/fleet-registry.sh 0 0
 lib/fleet-store.sh 0 0
 lib/fleetd-http.sh 0 0
 lib/lib-sync-check.sh 0 2
 lib/plugin-root.sh 0 7
-lib/run-score-export.sh 1 1
+lib/run-score-export.sh 1 2
 lib/worker-zone.sh 0 1
 bin/fleetd-start.sh 0 1
 bin/fleet-script-root-build.sh 0 2

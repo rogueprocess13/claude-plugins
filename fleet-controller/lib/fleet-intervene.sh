@@ -10,23 +10,26 @@
 # Writes into a worker's folder go through worker-zone.sh, beside this file.
 # BASH_SOURCE is empty when an agent sources this from zsh: then the synced
 # folder, as in ticket-env.sh. While the file is not there yet (a sync copies
-# it late) the plain commands stand in; with a deployment file they refuse.
-if ! declare -f _wz_judge >/dev/null 2>&1; then
+# it late), or is an older one, the plain commands stand in; with a deployment
+# file they refuse. _wz_take: the newest function of worker-zone.sh.
+if ! declare -f _wz_take >/dev/null 2>&1; then
   _wz_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
   case "$_wz_dir" in */*) _wz_dir="${_wz_dir%/*}/" ;; *) _wz_dir=./ ;; esac
   if [ -f "${_wz_dir}worker-zone.sh" ]; then
     # shellcheck source=worker-zone.sh
     source "${_wz_dir}worker-zone.sh"
-  else
+  fi
+  if ! declare -f _wz_take >/dev/null 2>&1; then
     _wz_absent() {
       [ -e /etc/fleet-controller/deployment.json ] ||
         [ -L /etc/fleet-controller/deployment.json ] || return 0
-      echo "worker-zone.sh is missing in a two-user deployment; refused: ${1:-}" >&2
+      echo "worker-zone.sh is missing or too old in a two-user deployment; refused: ${1:-}" >&2
       return 1
     }
     wz_stop() { _wz_absent "$1" && touch "$1"; }
-    wz_open() { _WZ_PATH="$2" && _wz_absent "$2"; }
+    wz_open() { _WZ_PATH="$2" && _wz_absent "$2" || { _WZ_PATH=/dev/null/refused && return 1; }; }
     wz_close() { _WZ_PATH=""; }
+    wz_view() { _WZ_PATH="$1" && _wz_absent "$1" || { _WZ_PATH=/dev/null/refused && return 1; }; }
     wz_on() { ! _wz_absent 2>/dev/null; }
   fi
   unset _wz_dir
@@ -243,7 +246,13 @@ _flow_mutex_held() {
 # double-line failure mode cannot recur here.
 _count_restarts() {
   local file="$1"
-  if [ ! -f "$file" ]; then
+  # rc 1 with the number: the log is refused and its restarts are not known.
+  if ! wz_view "$file"; then
+    echo "0"
+    return 1
+  fi
+  local file_view="$_WZ_PATH"
+  if [ ! -f "$file_view" ]; then
     echo "0"
     return
   fi
@@ -279,7 +288,7 @@ _count_restarts() {
     END {
       if (in_window) printf "%s\t%d\t%d\n", restart_ts, has_orphan, has_terminal
     }
-  ' "$file" 2>/dev/null)
+  ' "$file_view" 2>/dev/null)
 
   [ -z "$rows" ] && {
     echo "0"
@@ -730,7 +739,10 @@ fleet_can_restart() {
 
   # Check restart count against cap
   local restarts max_restarts
-  restarts=$(_count_restarts "$log_file")
+  if ! restarts=$(_count_restarts "$log_file"); then
+    echo "fleet_can_restart: log unreadable for ${tid}, so its restarts cannot be counted"
+    return 1
+  fi
   max_restarts="${FLEET_MAX_RESTARTS:-2}"
 
   if [ "$restarts" -ge "$max_restarts" ]; then

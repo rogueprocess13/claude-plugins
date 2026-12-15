@@ -86,6 +86,32 @@
 #
 # -u (nounset) intentionally omitted (repo convention, see verifier-result.sh).
 
+# >>> worker-zone loader (worker_zone_loader.py --write)
+# Writes into a worker's folder go through worker-zone.sh, beside this file.
+# BASH_SOURCE is empty when an agent sources this from zsh: then the synced
+# folder, as in ticket-env.sh. While the file is not there yet (a sync copies
+# it late), or is an older one, the plain commands stand in; with a deployment
+# file they refuse. _wz_take: the newest function of worker-zone.sh.
+if ! declare -f _wz_take >/dev/null 2>&1; then
+  _wz_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
+  case "$_wz_dir" in */*) _wz_dir="${_wz_dir%/*}/" ;; *) _wz_dir=./ ;; esac
+  if [ -f "${_wz_dir}worker-zone.sh" ]; then
+    # shellcheck source=worker-zone.sh
+    source "${_wz_dir}worker-zone.sh"
+  fi
+  if ! declare -f _wz_take >/dev/null 2>&1; then
+    _wz_absent() {
+      [ -e /etc/fleet-controller/deployment.json ] ||
+        [ -L /etc/fleet-controller/deployment.json ] || return 0
+      echo "worker-zone.sh is missing or too old in a two-user deployment; refused: ${1:-}" >&2
+      return 1
+    }
+    wz_view() { _WZ_PATH="$1" && _wz_absent "$1" || { _WZ_PATH=/dev/null/refused && return 1; }; }
+  fi
+  unset _wz_dir
+fi
+# <<< worker-zone loader
+
 _VERIFY_MODE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # Words that count as a browser signal when they stand in prose.
@@ -233,12 +259,15 @@ verify_mode_classify() {
 }
 
 verify_mode_text() {
-  local plan="${1:-}" td="${2:-}" desc_file="${3:-}" description=""
-  [ -n "$desc_file" ] && description=$(_vm_file_without_decisions "$desc_file")
-  printf '%s\n%s' "$(
-    _vm_file_without_decisions "$plan"
+  local plan="${1:-}" td="${2:-}" desc_file="${3:-}" description="" text
+  if [ -n "$desc_file" ]; then
+    description=$(_vm_file_without_decisions "$desc_file") || return 1
+  fi
+  text=$(
+    _vm_file_without_decisions "$plan" || exit 1
     _vm_file_without_decisions "$td/context.md"
-  )" "$description"
+  ) || return 1
+  printf '%s\n%s' "$text" "$description"
 }
 
 # ── `## Decisions` sections (planner-decisions-report D7) ─────────────────
@@ -263,15 +292,20 @@ _vm_load_section_strip() {
 }
 
 # _vm_file_without_decisions <file> — the file (cat), or, when it has a
-# `## Decisions` heading line, its text without that section.
+# `## Decisions` heading line, its text without that section. rc 1, nothing
+# printed: the file was refused (two-user deployment). What it says is then
+# not known, and no caller may classify without it: an empty text reads as
+# the loosest mode.
 _vm_file_without_decisions() {
-  local t
-  if grep -q '^## Decisions' "$1" 2>/dev/null && _vm_load_section_strip; then
-    t=$(cat "$1" 2>/dev/null) || t=""
+  local t file_view
+  wz_view "$1" || return 1
+  file_view="$_WZ_PATH"
+  if grep -q '^## Decisions' "$file_view" 2>/dev/null && _vm_load_section_strip; then
+    t=$(cat "$file_view" 2>/dev/null) || t=""
     _body_without_section "$t" "Decisions"
     echo
   else
-    cat "$1" 2>/dev/null || true
+    cat "$file_view" 2>/dev/null || true
   fi
 }
 
@@ -313,16 +347,17 @@ verify_mode_gate_profile() {
 }
 
 verify_mode_unit_override() {
-  local td="${1:-}" env="${2:-}" mode="${3:-}" list total unit
+  local td="${1:-}" env="${2:-}" mode="${3:-}" list total unit ctx_view
   [ "${VERIFY_AC_TAGS:-false}" = "true" ] || return 1
   [ "$env" = "local" ] || return 1
   case "$mode" in browser | live-backend) ;; *) return 1 ;; esac
-  [ -f "$td/context.md" ] && [ -r "$td/context.md" ] || return 1
+  wz_view "$td/context.md" && [ -f "$td/context.md" ] && [ -r "$td/context.md" ] || return 1
+  ctx_view="$_WZ_PATH"
   if ! declare -f vat_list >/dev/null 2>&1; then
     # shellcheck source=verify-ac-tags.sh
     source "$_VERIFY_MODE_DIR/verify-ac-tags.sh" || return 1
   fi
-  list=$(vat_list "$(cat "$td/context.md")")
+  list=$(vat_list "$(cat "$ctx_view")")
   total=$(grep -c . <<<"$list" || true)
   unit=$(awk -F'\t' '$2 == "unit"' <<<"$list" | grep -c . || true)
   [ "${total:-0}" -gt 0 ] && [ "${unit:-0}" = "$total" ] || return 1
@@ -395,7 +430,10 @@ _verify_mode_main() {
   local _plan_file _text mode shape n_unit how
   _plan_file=$(bash "$_VERIFY_MODE_DIR/ticket-dir.sh" plan "$tid" --root "$root" --type simple-fix 2>/dev/null | sed -n 's/^PLAN_PATH=//p')
   [ -z "$_plan_file" ] && _plan_file="$td/notes.md"
-  _text=$(verify_mode_text "$_plan_file" "$td" "$desc_file")
+  _text=$(verify_mode_text "$_plan_file" "$td" "$desc_file") || {
+    echo "verify-mode: the plan, context.md or the description could not be read" >&2
+    return 2
+  }
   shape=$(verify_mode_shape "$_text")
   mode=$(_verify_mode_of_shape "$shape")
   # GitHub #773: every criterion is proved by a test run verify starts

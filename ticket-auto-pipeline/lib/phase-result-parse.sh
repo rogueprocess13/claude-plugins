@@ -30,21 +30,24 @@ set -eo pipefail
 # Writes into a worker's folder go through worker-zone.sh, beside this file.
 # BASH_SOURCE is empty when an agent sources this from zsh: then the synced
 # folder, as in ticket-env.sh. While the file is not there yet (a sync copies
-# it late) the plain commands stand in; with a deployment file they refuse.
-if ! declare -f _wz_judge >/dev/null 2>&1; then
+# it late), or is an older one, the plain commands stand in; with a deployment
+# file they refuse. _wz_take: the newest function of worker-zone.sh.
+if ! declare -f _wz_take >/dev/null 2>&1; then
   _wz_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
   case "$_wz_dir" in */*) _wz_dir="${_wz_dir%/*}/" ;; *) _wz_dir=./ ;; esac
   if [ -f "${_wz_dir}worker-zone.sh" ]; then
     # shellcheck source=worker-zone.sh
     source "${_wz_dir}worker-zone.sh"
-  else
+  fi
+  if ! declare -f _wz_take >/dev/null 2>&1; then
     _wz_absent() {
       [ -e /etc/fleet-controller/deployment.json ] ||
         [ -L /etc/fleet-controller/deployment.json ] || return 0
-      echo "worker-zone.sh is missing in a two-user deployment; refused: ${1:-}" >&2
+      echo "worker-zone.sh is missing or too old in a two-user deployment; refused: ${1:-}" >&2
       return 1
     }
     wz_append() { _wz_absent "$1" && printf '%s\n' "$2" >>"$1"; }
+    wz_view() { _WZ_PATH="$1" && _wz_absent "$1" || { _WZ_PATH=/dev/null/refused && return 1; }; }
   fi
   unset _wz_dir
 fi
@@ -118,10 +121,10 @@ _pr_key_ok() {
 # Plain text is the common case and passes through untouched; anything jq cannot
 # read as an envelope is treated as plain text rather than rejected.
 _pr_unwrap() {
-  local file="$1" out
+  local file_view="$1" out
   # `--output-format json`: one object, `.result` holds the return.
   out=$(jq -r 'if type == "object" and (.result | type) == "string"
-               then .result else empty end' <"$file" 2>/dev/null) || out=""
+               then .result else empty end' <"$file_view" 2>/dev/null) || out=""
   if [ -n "$out" ]; then
     printf '%s\n' "$out"
     return 0
@@ -129,12 +132,12 @@ _pr_unwrap() {
   # `--output-format stream-json`: one object per line, the terminal one carries
   # `.result`. Take the last, matching the "last block wins" rule below.
   out=$(jq -sr '[.[] | select(type == "object" and (.result | type) == "string")
-                | .result] | last // empty' <"$file" 2>/dev/null) || out=""
+                | .result] | last // empty' <"$file_view" 2>/dev/null) || out=""
   if [ -n "$out" ]; then
     printf '%s\n' "$out"
     return 0
   fi
-  cat -- "$file"
+  cat -- "$file_view"
 }
 
 # Emit the canonical JSON record and append it to the pipeline log.
@@ -241,7 +244,7 @@ parse_phase_result() {
   *) [ -n "$ticket_dir" ] && return_file="${ticket_dir%/}/$return_file" ;;
   esac
 
-  if [ ! -f "$return_file" ]; then
+  if ! wz_view "$return_file" || [ ! -f "$return_file" ]; then
     echo "[phase-result] ERROR: return file not found: $return_file" >&2
     return 2
   fi
@@ -256,7 +259,7 @@ parse_phase_result() {
   # block, so an attempt that emitted none reads as absent, never as an
   # earlier attempt's verdict (#764).
   local _extract_rc=0
-  body=$(_pr_unwrap "$return_file" | tr -d '\r' | awk -v mopen="$_PR_OPEN_MARKER" -v mclose="$_PR_CLOSE_MARKER" '
+  body=$(_pr_unwrap "$_WZ_PATH" | tr -d '\r' | awk -v mopen="$_PR_OPEN_MARKER" -v mclose="$_PR_CLOSE_MARKER" '
     function trim(s) { gsub(/^[ \t]+|[ \t]+$/, "", s); return s }
     /^--- Attempt [^ ]+ ---$/ { collecting = 0; closed = 0; last = ""; next }
     trim($0) == mopen  { collecting = 1; buf = ""; next }
