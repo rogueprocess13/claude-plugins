@@ -17,6 +17,17 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.219.0 / fleet-controller 0.130.0 (2026-12-15) — control's git runs as the worker
+
+Two-user deployments only (slice P6). With no `/etc/fleet-controller/deployment.json` nothing changes, but for the new version requirement below.
+
+- **Write, network and working-tree git leaves control.** `control_git_legacy` and the `status` and `diff` reads of `control_git` run as the worker through the spawner and the new `lib/worker-job.sh`, which takes exact forms only. A cut answer is "not read". A write whose result is not known is never repeated; its effect is looked up. Other reads get one `safe.directory` per call and no transport. The removal of ticket worktrees and the snapshot scrub are jobs too. The code-index refresh is skipped in control.
+- **The image needs the rows of `ticket-auto-pipeline/docs/worker-jobs.tsv` in the spawner's allow-list.** fleetd's new self-check item `control-git` fails, and nothing is dispatched, until they are there.
+- **Credentials:** `prescan-run` and `gitnexus-refresh` no longer get `github` and `ssh-agent`, and `fleet-dispatch` no longer gets `ssh-agent`.
+- **Liveness:** `detect-resume.sh` and `ticket-cancel` ask the spawner for the ticket's workers; no answer counts as alive.
+- **Fix:** `fleet_restart_pipeline` no longer writes a restart marker after a kill it could not confirm. `spawner-run job` tells a job stopped at its time limit (`timed-out`) and one whose output could not be stored (`output-lost`) from a finished one. Dispatch says why when it gets no answer about the workers.
+- `ticket-auto-pipeline/requires.tsv` names fleet-controller 0.130.0. A missing or older fleet-controller is a warning, never a failure.
+
 ## 0.216.2 / fleet-controller 0.127.1 (2026-12-15) — zsh and jq 1.6
 
 - **Fix: five jq programs did not compile on jq 1.6** (Debian 12): jq 1.6 refuses a variable named like one of its keywords (`$def`, `$label`, `$end`). The human-hold parser lost every block of version 2, `get_epics_by_label` failed, and the run record of a person's approval, the human-cost report and the recording stitch failed too. The variables are renamed; `test-jq16-empty-input.sh` fails on a new one.

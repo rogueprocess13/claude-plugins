@@ -1,5 +1,7 @@
 # Minimum versions of the other plugins this plugin calls.
-# One line per plugin: <plugin><TAB><minimum version>. No data line: this
-# plugin calls no other plugin's code that it cannot run without.
+# One line per plugin: <plugin><TAB><minimum version>.
+# fleet-controller: bin/spawner-run's job status (lib/control-git.sh), used in
+# a two-user deployment only. With one user nothing here needs the plugin.
 # Read by lib/plugin-root.sh (plugin_requires_report). A minimum that is not
 # met is a warning line and an env-check row, never a failure.
+fleet-controller	0.130.0

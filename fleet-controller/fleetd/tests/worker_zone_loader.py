@@ -39,7 +39,8 @@ STAND_INS = {
     'open': 'wz_open() { _WZ_PATH="$2" && _wz_absent "$2"; }',
     'close': 'wz_close() { _WZ_PATH=""; }',
     'on': 'wz_on() { ! _wz_absent 2>/dev/null; }',
-    'spawner': 'wz_spawner() { _wz_absent spawner-run; return 125; }',
+    # Used in a two-user deployment only; 125 is "not known".
+    'spawner': 'wz_spawner() { return 125; }',
 }
 #: Scripts with no block: they get the functions through the named library,
 #: whose block therefore has their stand-ins too.

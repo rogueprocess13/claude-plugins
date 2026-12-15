@@ -28,7 +28,11 @@ ok() {
     FAIL=$((FAIL + 1))
   fi
 }
-has() { ok "$1" yes "$(case "$3" in *"$2"*) echo yes ;; *) echo "$3" ;; esac)"; }
+has() { # <what> <part> <text>
+  local got="$3"
+  [[ "$3" != *"$2"* ]] || got=yes
+  ok "$1" yes "$got"
+}
 
 TOP=$(cd "$(mktemp -d)" && pwd -P)
 trap 'rm -rf "$TOP"' EXIT
@@ -341,7 +345,10 @@ ok "no job: nothing is claimed" "PLAYWRIGHT_SCRUB files=0 redacted=0" "$(cd "$W"
 # ── who is alive: ticket-cancel and ticket-detect-resume ────────────────────
 fn() { sed -n "/^$2() {/,/^}/p" "$LIB/../skills/$1"; }
 alive() { # <script> <function> <call>
-  (cd "$TOP" && bash -c 'source "$1/worker-zone.sh"; TICKET_ID=T-1 LOG_DIR="" TICKET_CANCEL_PGREP=false _DR_LOG_DIR=/nowhere; pgrep() { return 1; }; eval "$2"; if '"$3"' >/dev/null; then echo alive; else echo gone; fi' _ "${L:-$CL}" "$(fn "$1" "$2"; fn "$1" _proc_ancestry)") # trust-ok: functions of this repository
+  (cd "$TOP" && bash -c 'source "$1/worker-zone.sh"; TICKET_ID=T-1 LOG_DIR="" TICKET_CANCEL_PGREP=false _DR_LOG_DIR=/nowhere; pgrep() { return 1; }; eval "$2"; if '"$3"' >/dev/null; then echo alive; else echo gone; fi' _ "${L:-$CL}" "$(
+    fn "$1" "$2"
+    fn "$1" _proc_ancestry
+  )") # trust-ok: functions of this repository
 }
 for who in "ticket-cancel/cancel.sh _tc_worker_alive _tc_worker_alive" \
   "ticket-detect-resume/detect-resume.sh _ticket_worker_alive _ticket_worker_alive§T-1"; do

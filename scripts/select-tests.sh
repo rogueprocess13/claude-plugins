@@ -60,7 +60,9 @@
 #                         ticket-reject/reject.sh and gate-check.sh run
 #                         fleetd's terminal_decision.py (control-recorded-
 #                         facts), tested by test-control-facts.sh and the
-#                         reject and gate-check tests.
+#                         reject and gate-check tests; control-git.sh,
+#                         detect-resume.sh and cancel.sh run its
+#                         bin/spawner-run in a two-user deployment.
 #   ticket-planner        only test-ticket-create.sh outside it reads its files
 #                         (the business-framing fixtures).
 #   grill-me              ticket-planner's intent gate, project gate, answers
