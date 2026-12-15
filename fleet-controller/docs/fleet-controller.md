@@ -186,6 +186,8 @@ Sequence, executed by `fleet_kill_pipeline` in `fleet-intervene.sh`:
 
 If PID never confirms (survives SIGKILL), emit `kill-unverified` WARN — do NOT finalize as `stopped`.
 
+In a two-user deployment steps 3 to 6 go through the spawner (`bin/spawner-run`): the workers it holds for the ticket are signalled by handle (SIGINT, SIGTERM, SIGKILL), no pid is used, and a worker is gone only when the spawner says so. No answer from the spawner is `kill-unverified`.
+
 #### Generation Fencing (`{tid}-fence`)
 
 Kill writes a fence marker recording the fenced generation. `flow.sh` — the single chokepoint for every Linear mutation — consults the fence before any API call:
