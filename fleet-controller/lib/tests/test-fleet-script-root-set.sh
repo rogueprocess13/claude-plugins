@@ -229,6 +229,7 @@ lib/fleet-plugin-cache.sh 0 2
 lib/fleet-reconcile.sh 0 0
 lib/fleet-registry.sh 0 0
 lib/fleet-store.sh 0 0
+lib/fleetd-http.sh 0 0
 lib/lib-sync-check.sh 0 2
 lib/plugin-root.sh 0 7
 lib/run-score-export.sh 1 1

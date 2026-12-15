@@ -17,6 +17,19 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## fleet-controller 0.123.0 (2026-12-15) — two-user-split P8: fleetd on a Unix socket
+
+Structure, not a security boundary, until the split is on and the self-check passes on the built image. **With `FLEETD_LISTEN` unset nothing changes:** the same TCP listener on `FLEETD_BIND`:`FLEETD_PORT`, the same `GET /health` payload.
+
+- **`FLEETD_LISTEN=unix:<absolute path>`** (new `features.json` entry; also `--listen`): fleetd's HTTP API listens on a Unix socket and opens no TCP port. The socket is bound in a new 0700 folder, set to mode 0600 and listening before it gets its name, so no other user can connect at any moment; the umask is not changed. Any other value than `tcp` or a usable `unix:` path stops the start; fleetd never uses TCP in place of a socket.
+- **Peer check.** The kernel's record of every connection's peer (`SO_PEERCRED`) must name fleetd's own user id; any other user, root included, gets 403 before the request is parsed. The token check on the POST routes is unchanged. `GET /health` has `listen` (`kind`, `path`, `peer_refused`) on a socket only.
+- **A socket file already at the path** is replaced only when it is a socket of fleetd's user and a connection attempt is refused. A live listener, another kind of file or an unanswered attempt stops the start and removes nothing.
+- **Path length.** A path over 107 bytes, the most a Unix socket address holds, is refused with `LISTEN_PATH_TOO_LONG`.
+- **One helper for callers:** `fleet-controller/lib/fleetd-http.sh` (`fleetd_http METHOD PATH [BODY]`, or `bash fleetd-http.sh GET /health`). It reads the same settings, uses `curl --unix-socket` for the socket form, hands the token and the body to curl on descriptors, never on the command line, and never falls back to TCP. No script in this repository called the API before; the docs now name the helper.
+- **Self-check item `fleetd-socket`:** in a two-user deployment nothing is dispatched unless fleetd listens on a socket inside the control directory that is still its own, owned by its user, with no group or other permission.
+- **`fleet-env-check.sh`** has a `FLEETD_LISTEN` row when the setting is set (a value fleetd would refuse is a `fail` row).
+- **Tests:** `fleetd/tests/test_listen.py` (the hermetic half of the port-takeover test), `lib/tests/test-fleetd-http.sh`.
+
 ## fleet-controller 0.119.0 (2026-12-15) — two-user-split P5: the narrowed helper environment
 
 Structure, not a security boundary, until the split is on and the self-check passes on the built image. **With `FLEET_HELPER_ENV_MODE` unset and no deployment file nothing changes.**

@@ -65,6 +65,10 @@ Items measured by fleetd in this slice (plan 3.3 numbers in brackets):
                      adds the spawner backend and replaces this item)
     helper-env       every helper fleetd starts gets a narrowed environment
                      (`helper.narrow_problem`; slice P5)
+    fleetd-socket    fleetd's HTTP API listens on a Unix socket in the
+                     control directory, owned by fleetd's user, with no
+                     group or other permission, and on no TCP port
+                     (`listen.socket_problem`; slice P8)
 
 This is structure, not a security boundary, until the split is on and the
 self-check passes on the built image.
@@ -125,7 +129,7 @@ _MAX_PATH = 4096
 # Item ids in the order they are checked and shown.
 ITEMS = ('deployment-file', 'worker-user', 'phase-dispatch', 'worker-env',
          'dashboard-auth', 'control-dir', 'script-root', 'spawn-backend',
-         'helper-env')
+         'helper-env', 'fleetd-socket')
 # The plan's numbers (section 3.3) where an item has one.
 PLAN_NUMBER = {'worker-user': '1', 'phase-dispatch': '6', 'worker-env': '7',
                'dashboard-auth': '8'}
@@ -353,6 +357,7 @@ Facts = namedtuple('Facts', [
     'script_root',         # '' when set, usable and complete, else a code
     'starts_workers',      # the spawn backend can start a worker
     'helper_env',          # '' when helpers are narrowed, else a code
+    'listen',              # '' when fleetd is on its Unix socket, else a code
 ])
 
 
@@ -402,6 +407,7 @@ def evaluate(deployment, facts):
     add('script-root', not facts.script_root, facts.script_root)
     add('spawn-backend', facts.starts_workers, 'BACKEND_REFUSES_WORKERS')
     add('helper-env', not facts.helper_env, facts.helper_env)
+    add('fleetd-socket', not facts.listen, facts.listen)
     return out
 
 

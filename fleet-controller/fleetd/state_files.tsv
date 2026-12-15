@@ -61,6 +61,7 @@ log-hold	fleetd-log-unreadable.json	control	state	fleetd	-	tickets held for a lo
 log-hold-deferred	fleetd-log-hold-deferred.json	control	state	fleetd	-	what a LOG_UNREADABLE hold put off (a reap, a reconcile), so a fleetd restart before the file is fixed still does it; untrusted input on load (worker-writable in the unsplit layout): hardened read, known tickets, fixed keys, no path
 http-token	fleetd-*-http.token	control	state	fleetd	-	a secret, mode 0600; local callers read it
 pidfile	fleetd.pid	control	scratch	fleetd	-	FLEETD_PIDFILE overrides; in the control directory when FLEET_CONTROL_STATE_DIR is set
+listen-socket	fleetd.sock	control	state	fleetd	-	fleetd's HTTP API socket, mode 0600, only with FLEETD_LISTEN=unix:<path> (two-user-split P8); the setting names the path, this is the name to use; removed when fleetd stops
 worker-env-report	worker-env-report.json	control	state	fleetd	-	names only, mode 0600
 worker-env-report	.worker-env-report.json.*.tmp	control	state	fleetd	-	temporary name before the rename
 helper-env-report	helper-env-report.json	control	state	fleetd	-	names only, mode 0600; written only with FLEET_CONTROL_STATE_DIR set, into that directory

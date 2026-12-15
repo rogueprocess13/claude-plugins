@@ -20,6 +20,8 @@ fleet-controller/fleetd/control_state.py	1	worker zone: makes `.ticket-auto` for
 fleet-controller/fleetd/facts.py	1	control: the facts folder
 fleet-controller/fleetd/gate_hold.py	1	control: a private temporary folder for the gate probe's copy of the log
 fleet-controller/fleetd/ledger.py	8	control: the ledger, its head and its lock, opened with O_NOFOLLOW
+# allow-growth: fleetd's own HTTP socket in the control directory, by directory descriptor (two-user-split P8)
+fleet-controller/fleetd/listen.py	6	control: fleetd's HTTP socket: a private temporary folder, the socket's mode, its rename and its removal, by directory descriptor
 fleet-controller/fleetd/log_dir.py	1	worker zone: makes `.ticket-auto` for the log-dir anchor; skipped in a two-user deployment
 fleet-controller/fleetd/observer.py	2	worker zone: the observer's findings and events beside the pipeline log; the hardened writer in a two-user deployment
 fleet-controller/fleetd/phase_dispatch.py	6	worker zone: the spawn-meta file (2) and the phase start stamp in the scratch folder, the hardened writer in a two-user deployment; the scratch folder itself (slice P4); control: the phase contract, a temporary return file

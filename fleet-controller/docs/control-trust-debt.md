@@ -458,7 +458,28 @@ A two-user image carries the root-owned file `/etc/fleet-controller/deployment.j
 - While any item fails, fleetd dispatches nothing and starts no phase or router worker. Each failed item gets one notice; `GET /health` (`self_check`), the dashboard and the monitor name the failed items. A failure is never a fallback to the single-user path.
 - `LocalBackend` refuses every worker start, because it would start the worker as control. Sidecars (the exporter, the observer) still start on it, as control. Until slice P2 adds the spawner backend, a two-user deployment therefore dispatches nothing.
 
-What it does not do yet: the probe items that only the worker can measure (2 to 5, 9 to 13), the spawner backend, the legacy git check and the Unix socket are later slices (P2 to P8 of the Dexter change `two-user-split`). The four requirements below are partly covered by the items above (`control-dir`, `script-root`, `helper-env`); the legacy git baseline is not checked yet. It is structure, not a security boundary, until the split is on and the self-check passes on the built image.
+What it does not do yet: the probe items that only the worker can measure (2 to 5, 9 to 13), the spawner backend, and the legacy git check are later slices (P2 to P7 of the Dexter change `two-user-split`); the Unix socket is built (13b, item `fleetd-socket`). The four requirements below are partly covered by the items above (`control-dir`, `script-root`, `helper-env`); the legacy git baseline is not checked yet. It is structure, not a security boundary, until the split is on and the self-check passes on the built image.
+
+### 13b. fleetd's HTTP API on a Unix socket (two-user-split P8, fleet-controller 0.123.0)
+
+The risk: fleetd's API is a TCP port on the loopback address. A worker under a second Linux user can still connect to it (the GET routes need no token), and can bind the port while fleetd is down and answer callers in fleetd's place.
+
+Built, off by default: `FLEETD_LISTEN=unix:<absolute path>` (`fleetd/listen.py`). Unset, the TCP listener is the one of before.
+
+- fleetd then opens no TCP port. The socket is bound in a new 0700 folder, set to 0600 and listening before it gets its name, so no other user can connect at any moment and the process umask is not touched.
+- Every connection's peer is read from the kernel (`SO_PEERCRED`). Only fleetd's own user id is answered; every other one, root included, gets 403 before the request is parsed. The POST token check is unchanged.
+- A socket file from a fleetd that died is replaced only when a connection attempt to it is refused. A live listener, another kind of file, another owner, or an attempt that ends any other way stops the start.
+- A path over 107 bytes is refused (`LISTEN_PATH_TOO_LONG`), never cut.
+- Self-check item `fleetd-socket`: in a two-user deployment nothing is dispatched unless fleetd listens on a socket whose folder is really inside the control directory, that is still the file it bound, owned by its user, with no group or other permission.
+- Callers use one helper, `lib/fleetd-http.sh`. It never uses TCP in place of a socket, and it hands the token and the body to curl on descriptors, not on the command line, which another user could read from the process list.
+
+What stays open:
+
+- The image must give the control directory to control alone; the item checks the socket and where it is, not the modes of the folders above it (the probe does that).
+- The spawner holds the TCP port fleetd used, so a worker cannot bind it (the Dexter change, K5). fleetd does not check that.
+- A caller that still builds its own TCP request talks to whoever holds the port. In this repository no script does; other repositories must move to the helper.
+- `FLEETD_LISTEN`, `FLEETD_BIND` and `FLEETD_PORT` are on the generated list of names a worker's environment gets. The socket path is not a secret.
+- A crash between making the temporary folder and removing it leaves an empty folder `.<name>.<pid>.<random>` beside the socket. Nothing reads it.
 
 **Requirement for Phase 7, not built.** A managed deployment refuses to start when any of these holds:
 

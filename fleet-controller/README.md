@@ -251,6 +251,25 @@ fleetd serves an on-demand control/query surface on `http://127.0.0.1:21001` (lo
 - **No `Origin` header.** Browsers always send one on a POST; curl and scripts do not. A request with `Origin` gets `403`.
 - **`Content-Type: application/json`** is required (`415` otherwise). A browser cannot send that type cross-site without a preflight, which fleetd never answers.
 
+**From a script, use the helper.** `fleet-controller/lib/fleetd-http.sh` (synced to `~/.claude/skills/lib/`) is the one way a script talks to fleetd, so no script builds its own curl line:
+
+```bash
+bash ~/.claude/skills/lib/fleetd-http.sh GET /health
+bash ~/.claude/skills/lib/fleetd-http.sh POST /dispatch '{"epic_id": "INIT-42"}'
+```
+
+It finds fleetd from the settings fleetd itself reads (`FLEETD_LISTEN`, else `FLEETD_BIND` and `FLEETD_PORT`), sends the token on a POST without putting it on the command line, and prints the response body. Exit codes: 0 for a 2xx answer, 22 for another status (the body is still printed), 7 when fleetd is not reachable, 3 when a POST has no token file, 2 for a wrong call or setting. The curl lines below show what it sends on TCP.
+
+**On a Unix socket (`FLEETD_LISTEN`).** By default fleetd listens on TCP, as above. With `FLEETD_LISTEN=unix:<absolute path>` it listens on a Unix socket and opens no TCP port:
+
+- The socket file has mode `0600` from the first moment it has its name.
+- fleetd checks the peer of every connection and answers only its own Linux user. Any other user gets `403`, root included. The token rule for POST stays.
+- The path holds at most 107 bytes (the limit of a Unix socket address). A longer path, a relative path or any other value stops the start. fleetd never uses TCP in place of a socket.
+- A socket file left by a fleetd that died is replaced only when nothing listens on it. A live listener, or a file of another kind, stops the start and is left as it is.
+- With curl by hand: `curl -s --unix-socket <path> http://fleetd/health`.
+
+This matters when workers run as a second Linux user: a worker can reach a loopback TCP port, and can bind it while fleetd is down. In a two-user deployment the self-check item `fleetd-socket` fails until fleetd is on a socket inside the control directory.
+
 Seven endpoints:
 
 | Endpoint | Method | Purpose |
@@ -346,6 +365,7 @@ Rollout: stay on `inherit`, read `<state dir>/worker-env-report.json` (names and
 | `FLEET_MAX_CONCURRENT` | 3 | Concurrent pipeline cap for dispatch |
 | `FLEET_KILL_GRACE_SECS` | 10 | Cooperative-shutdown wait before SIGTERM |
 | `FLEET_LOG_READ_LIMIT_MB` | 64 | The largest pipeline log, outbox, heartbeat or activity log fleetd reads, in MiB (a whole number of 1 or more; anything else gives 64 and one stderr line). A larger file, a symbolic link or a file that is not a regular file holds that ticket with `LOG_UNREADABLE` until the file is readable again; other tickets go on. See `GET /health` field `log_unreadable` and the dashboard's `Log unreadable:` line. fleetd prints `largest pipeline log seen: <file> <n> bytes` so the real sizes on a host can be checked against the limit |
+| `FLEETD_LISTEN` | tcp | Where fleetd's HTTP API listens: `tcp` (on `FLEETD_BIND`:`FLEETD_PORT`) or `unix:<absolute path>` (a Unix socket, mode 0600, only fleetd's own user is answered, no TCP port). Any other value stops the start. See "HTTP API" |
 | `FLEET_KILL_VERIFY` | true | `false` = stop-file-only kill (legacy compat) |
 | `FLEET_MERGE_POLL_CYCLES` | 10 | `run_observe` cycles between periodic merge-poll sweeps (`lib/merge-poll.sh`) — the async complement to the pipeline's one-shot post-outcome sweep |
 

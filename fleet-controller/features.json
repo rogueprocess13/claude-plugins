@@ -409,6 +409,22 @@
       "docs": "fleet-controller/CLAUDE.md#configuration"
     },
     {
+      "name": "FLEETD_LISTEN",
+      "plugin": "fleet-controller",
+      "default": "tcp",
+      "on_value": "unix:/var/lib/fleet-control/fleetd.sock",
+      "values": [
+        "tcp",
+        "unix:/var/lib/fleet-control/fleetd.sock"
+      ],
+      "category": "safety",
+      "summary": "Where fleetd's HTTP API listens. Unset or tcp: TCP on FLEETD_BIND:FLEETD_PORT, as before. unix:<absolute path> (the listed path is an example): a Unix socket of mode 0600 and no TCP port; fleetd answers only its own Linux user (it checks the peer of every connection), and the token check on the POST routes stays. Any other value: fleetd does not start.",
+      "requires": [],
+      "recommend": "situational",
+      "why": "With control and workers as two Linux users, a worker can reach a TCP port on the loopback address and can bind it while fleetd is down and answer in its place. A socket file in the control directory can be neither reached nor replaced by a worker. In a two-user deployment the self-check item fleetd-socket fails, and nothing is dispatched, unless fleetd listens on a socket inside FLEET_CONTROL_STATE_DIR that is still its own, owned by its user, with no group or other permission. The path holds at most 107 bytes (the limit of a Unix socket address); a longer one is refused, never cut. A socket file left by a fleetd that died is replaced only when a connection attempt to it is refused; a live listener or a file of another kind stops the start. Scripts reach fleetd through fleet-controller/lib/fleetd-http.sh (bash fleetd-http.sh GET /health), which reads the same setting and never uses TCP in place of a socket. Structure, not a security boundary, until the split is on and the self-check passes on the built image. Read from fleetd's environment: a change needs a restart.",
+      "docs": "fleet-controller/CLAUDE.md#configuration"
+    },
+    {
       "name": "FLEET_HELPER_ENV_MODE",
       "plugin": "fleet-controller",
       "default": "inherit",
