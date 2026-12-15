@@ -1622,6 +1622,15 @@ def spawn_meta_path(tid):
     return ticket_tmp_dir() / f'ticket-auto-{_scratch_tid(tid)}-spawn-meta.txt'
 
 
+def _write_scratch(path, text):
+    """Write a hand-off file for the worker's hooks in a two-user deployment:
+    control's own file, readable by the workspace group and writable by
+    control alone. Raises OSError like the plain write it stands for."""
+    written = worker_file.write_atomic_path(path, text, 0o640)
+    if not written.ok:
+        raise OSError(f'scratch file not written ({written.reason}): {path}')
+
+
 def write_spawn_meta(tid, spawn, session_id, pinger_pid='', watchdog_pid='',
                      model=None, meta_dir=None, bracket_open=False):
     """Write the spawn-meta file for a fleetd-dispatched phase, before exec.
@@ -1669,6 +1678,9 @@ def write_spawn_meta(tid, spawn, session_id, pinger_pid='', watchdog_pid='',
     lines.append(f'MODEL={model}')
     if bracket_open:
         lines.append('CLOSED=0')
+    if worker_file.zones_active():
+        _write_scratch(path, '\n'.join(lines) + '\n')
+        return path
     path.write_text('\n'.join(lines) + '\n')
     # 0600 whatever the umask: plog.sh trusts this file to name its log only
     # when nobody else can write it (GitHub #619).
@@ -1690,6 +1702,9 @@ def write_phase_start_marker(tid, phase, meta_dir=None):
     meta_dir = Path(meta_dir) if meta_dir else ticket_tmp_dir()
     stamp = time.time_ns()
     path = meta_dir / f'ticket-auto-{_scratch_tid(tid)}-start-{phase}-{stamp}.ts'
+    if worker_file.zones_active():
+        _write_scratch(path, str(stamp))
+        return path
     path.write_text(str(stamp))
     return path
 

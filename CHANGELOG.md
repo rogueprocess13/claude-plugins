@@ -30,6 +30,18 @@ Structure, not a security boundary, until the split is on and the self-check pas
 - **Tests:** `fleetd/tests/test_helper_env_narrow.py` (T85 in a real child process for every row; no recorded call site loses a name it sets; visibility; no fallback; forced by the deployment file).
 - **Before switching on one user:** have `jq`, `gh`, `git` and `python3` in a system folder and give `CLAUDE_BIN` an absolute path; git identity must be in git's own settings, not in `GIT_*` names. `narrow` has not run in a live deployment.
 
+## fleet-controller 0.118.0 (2026-12-15) — two-user-split P3: worker zones walked by descriptor
+
+Not a security boundary until the split is on and the self-check passes on the built image. **With no deployment file nothing changes.** (0.117.0 is slice P2.)
+
+- **Worker-zone walk (`fleetd/worker_file.py`, `fleetd/openat2.py`).** In a two-user deployment fleetd, the observer and `terminal_decision.py` open each worker-zone root once and reach every folder below it by descriptor: `openat2` with `RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS`, or component by component with `O_NOFOLLOW` where that call is missing or refused. A link at any component, or a replaced root, is refused. The existing function signatures are unchanged; the `*_path` forms walk by themselves once `control_state.open_worker_zones` has run.
+- **One hardened writer.** Create or replace a file control owns (explicit mode with no group or world write whatever the umask, owner checked, `renameat`), and a separate append to a file the worker owns (never created, never replaced, `bad-owner` otherwise). `append_line` also takes the log control created for the ticket: control's own file with exactly one link, its group equal to `workspace_gid` of the deployment file and group-writable, with no world-write, setuid, setgid or execute bit, below a configured zone root and never in the control directory. A second hard link to that log refuses fleetd's line and holds the ticket with a notice (`LOG_UNREADABLE`, `hard-link`). `append_control_file` adds to a file control owns in a worker's folder.
+- **Call sites, in a two-user deployment only:** the spawn-meta file and the phase start stamp, the stop files, the observer's findings and events; the log-directory setting is no longer resolved through links; fleetd makes no `.ticket-auto` folder. The default path of each is unchanged and stays in the baseline.
+- **Plain-write baseline:** `fleetd/tests/fixtures/worker-zone/plain-writes.tsv`, shrink-only and compared with `origin/main` (`test_worker_zone_writes.py`).
+- **Log hold notices** name what to do for a replaced zone root, a parent that is not a folder and a second hard link.
+- **Open:** control-run bash has no descriptor walk (`docs/control-trust-debt.md`, section 10a).
+- **Tests:** `test_worker_zone.py` (T06 and T79 extended to a linked and a swapped parent folder, both walks). `test_worker_file*.py` and the frozen cycle trace are unchanged. `test_spawn_bypass.py` names `openat2.py` as the one other module with `ctypes`.
+
 ## 0.213.1 (2026-12-15) — wiki bootstrap rows and empty `verified_against`
 
 - **Fix: registry rows in the table's own shape.** `lib/wiki-bootstrap.sh` added a two-column File Registry row for `app/navigation.md` and `app/knowledge.md` whatever the table looked like. The row now has one cell per header column (`Lines`, `Read when`, `Skip when`, `Description` and `Topics` are filled, any other column gets a dash) and a linked path when the table's last row has one. A File Registry section with no table gets a header first.

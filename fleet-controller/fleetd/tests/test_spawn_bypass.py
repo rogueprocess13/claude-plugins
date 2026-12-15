@@ -56,6 +56,11 @@ SUBPROCESS_CALLS = {
 # the move is done. Do not add to it; put the call in the backend.
 PENDING = {}
 
+# The one module outside the backend that may use `ctypes`, for one system
+# call that opens a folder (two-user-split, slice P3). It starts, signals and
+# waits for nothing.
+OPENAT2 = 'openat2.py'
+
 
 def _os_forbidden(name):
     return name in OS_EXACT or name.startswith(OS_PREFIXES)
@@ -319,12 +324,28 @@ class WorkerPrimitives(unittest.TestCase):
         for module, (prims, _, _) in scan_tree().items():
             if module == BACKEND:
                 continue
-            extra = prims - PENDING.get(module, set())
+            extra = set(prims) - PENDING.get(module, set())
+            if module == OPENAT2:
+                extra -= {'import ctypes'}
             if extra:
                 problems.append(
                     f'{module}: {", ".join(sorted(extra))} — worker process '
                     f'primitives belong in fleetd/{BACKEND}')
         self.assertEqual(problems, [])
+
+    def test_the_openat2_module_makes_one_call_only(self):
+        source = (FLEETD / OPENAT2).read_text()
+        self.assertEqual(scan(source)[0], ['import ctypes'])
+        calls = [node for node in ast.walk(ast.parse(source))
+                 if isinstance(node, ast.Attribute)
+                 and isinstance(node.value, ast.Call)
+                 and getattr(node.value.func, 'attr', '') == 'CDLL']
+        self.assertEqual([node.attr for node in calls], ['syscall'])
+        numbers = [node for node in ast.walk(ast.parse(source))
+                   if isinstance(node, ast.Assign)
+                   and getattr(node.targets[0], 'id', '').startswith('SYS_')]
+        self.assertEqual([(n.targets[0].id, n.value.value) for n in numbers],
+                         [('SYS_OPENAT2', 437)])
 
     def test_pending_list_has_no_stale_entry(self):
         tree = scan_tree()
