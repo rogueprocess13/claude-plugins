@@ -23,6 +23,11 @@
 #   wz_copy SOURCE FILE    `cp -f SOURCE FILE`
 #   wz_open read|lock FILE set _WZ_PATH to a name that opens FILE itself:
 #                          FILE, or the checked file. `wz_close` after use
+#   wz_view FILE           the same for reading, with no close: _WZ_PATH is a
+#                          name to read FILE by. rc 1 when FILE is refused
+#                          (see below)
+#   wz_view_scan FILE...   open many files in one process; `wz_view` answers
+#                          from that until `wz_view_end`
 #   wz_spawner ARGUMENT... fleet-controller's bin/spawner-run, found beside
 #                          the tool; 127 when it is not found, as from a
 #                          shell. In a two-user deployment only
@@ -45,6 +50,11 @@ _WZ_MODE=""
 _WZ_TOOL=""
 _WZ_PATH=""
 _WZ_FD=""
+_WZ_GOT=""
+_WZ_SCAN_FD=""
+unset _WZ_VIEWS
+declare -gA _WZ_VIEWS
+_WZ_VIEWS=()
 # zsh has no BASH_SOURCE; there `$0` is the file being sourced.
 _WZ_LIB="${BASH_SOURCE[0]:-$0}"
 case "$_WZ_LIB" in */*) _WZ_LIB="${_WZ_LIB%/*}" ;; *) _WZ_LIB=. ;; esac
@@ -191,33 +201,42 @@ wz_copy() {
   if wz_on; then _wz_run copy "$1" "$2"; else cp -f "$1" "$2"; fi
 }
 
-# wz_open read|lock FILE — _WZ_PATH is then a name to open, for this shell
-# and the programs it starts, until `wz_close`. In a two-user deployment
-# this shell holds the checked file on a descriptor of its own and the name
-# is that descriptor, so a later swap of the path changes nothing. rc 1 and
-# _WZ_PATH a name nothing can open when the file is refused or absent.
-wz_open() {
-  local line="" pipe=""
-  wz_close
-  if ! wz_on; then
-    _WZ_PATH="$2"
-    return 0
-  fi
-  _WZ_PATH=/dev/null/refused
+# _wz_take read|lock FILE — _WZ_GOT is a new descriptor of this shell that
+# has the checked file; rc 1 and "" when it is refused or absent.
+_wz_take() {
+  local line="" pipe="" fd=""
+  _WZ_GOT=""
   _wz_tool || return 1
   exec {pipe}< <(exec python3 -I "$_WZ_TOOL" hold "$1" "$2")
   IFS= read -r line <&"$pipe" || line=""
   case "$line" in
   /proc/[0-9]*/fd/[0-9]*)
     if [ "$1" = lock ]; then
-      { exec {_WZ_FD}>>"$line"; } 2>/dev/null || _WZ_FD=""
+      { exec {fd}>>"$line"; } 2>/dev/null || fd=""
     else
-      { exec {_WZ_FD}<"$line"; } 2>/dev/null || _WZ_FD=""
+      { exec {fd}<"$line"; } 2>/dev/null || fd=""
     fi
     ;;
   esac
   exec {pipe}<&-
-  [ -n "$_WZ_FD" ] || return 1
+  _WZ_GOT="$fd"
+  [ -n "$fd" ]
+}
+
+# wz_open read|lock FILE — _WZ_PATH is then a name to open, for this shell
+# and the programs it starts, until `wz_close`. In a two-user deployment
+# this shell holds the checked file on a descriptor of its own and the name
+# is that descriptor, so a later swap of the path changes nothing. rc 1 and
+# _WZ_PATH a name nothing can open when the file is refused or absent.
+wz_open() {
+  wz_close
+  if ! wz_on; then
+    _WZ_PATH="$2"
+    return 0
+  fi
+  _WZ_PATH=/dev/null/refused
+  _wz_take "$1" "$2" || return 1
+  _WZ_FD="$_WZ_GOT"
   _WZ_PATH="/proc/self/fd/$_WZ_FD"
 }
 
@@ -227,4 +246,63 @@ wz_close() {
     _WZ_FD=""
   fi
   _WZ_PATH=""
+}
+
+# wz_view FILE — _WZ_PATH is then a name to read FILE by. Copy it: the next
+# call sets it again. The name stays good for the life of this shell and its
+# subshells, so one call at the start serves every read of a script; the
+# process is started once per shell and file.
+#
+#   rc 0  read it. Also for a FILE that is not there: the read fails then,
+#         as it does with the plain name
+#   rc 1  refused, two-user deployment only: a link at the name or above it,
+#         a FIFO, a folder, a file this process may not read. _WZ_PATH is a
+#         name nothing can open. This is "cannot read", never "empty"
+#
+# Before a held file is used again, the path must still lead to it (a shell
+# test, no process). When it does not, the path is opened anew.
+wz_view() {
+  local held=""
+  if ! wz_on; then
+    _WZ_PATH="$1"
+    return 0
+  fi
+  _WZ_PATH=/dev/null/refused
+  held="${_WZ_VIEWS[$1]:-}"
+  [ "$held" != refused ] || return 1
+  if [ -n "$held" ] && [ "$1" -ef "$held" ]; then
+    _WZ_PATH="$held"
+    return 0
+  fi
+  [ -e "$1" ] || [ -L "$1" ] || return 0
+  _wz_take read "$1" || return 1
+  held="/proc/self/fd/$_WZ_GOT"
+  _WZ_VIEWS[$1]="$held"
+  _WZ_PATH="$held"
+}
+
+# wz_view_scan FILE... — for a scan that reads the files of many tickets: one
+# process opens all of them and stays until `wz_view_end` (or the end of the
+# script). A refused file is told once and stays refused for the scan. Does
+# nothing without a deployment file.
+wz_view_scan() {
+  local file="" line=""
+  wz_on || return 0
+  wz_view_end
+  [ "$#" -gt 0 ] && _wz_tool || return 0
+  exec {_WZ_SCAN_FD}< <(printf '%s\0' "$@" | python3 -I "$_WZ_TOOL" hold-all)
+  for file in "$@"; do
+    IFS= read -r line <&"$_WZ_SCAN_FD" || break
+    case "$line" in
+    /proc/[0-9]*/fd/[0-9]* | refused) _WZ_VIEWS[$file]="$line" ;;
+    esac
+  done
+}
+
+wz_view_end() {
+  _WZ_VIEWS=()
+  if [ -n "$_WZ_SCAN_FD" ]; then
+    exec {_WZ_SCAN_FD}<&-
+    _WZ_SCAN_FD=""
+  fi
 }

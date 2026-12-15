@@ -40,22 +40,23 @@
 # Writes into a worker's folder go through worker-zone.sh, beside this file.
 # BASH_SOURCE is empty when an agent sources this from zsh: then the synced
 # folder, as in ticket-env.sh. While the file is not there yet (a sync copies
-# it late) the plain commands stand in; with a deployment file they refuse.
-if ! declare -f _wz_judge >/dev/null 2>&1; then
+# it late), or is an older one, the plain commands stand in; with a deployment
+# file they refuse. _wz_take: the newest function of worker-zone.sh.
+if ! declare -f _wz_take >/dev/null 2>&1; then
   _wz_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
   case "$_wz_dir" in */*) _wz_dir="${_wz_dir%/*}/" ;; *) _wz_dir=./ ;; esac
   if [ -f "${_wz_dir}worker-zone.sh" ]; then
     # shellcheck source=worker-zone.sh
     source "${_wz_dir}worker-zone.sh"
-  else
+  fi
+  if ! declare -f _wz_take >/dev/null 2>&1; then
     _wz_absent() {
       [ -e /etc/fleet-controller/deployment.json ] ||
         [ -L /etc/fleet-controller/deployment.json ] || return 0
-      echo "worker-zone.sh is missing in a two-user deployment; refused: ${1:-}" >&2
+      echo "worker-zone.sh is missing or too old in a two-user deployment; refused: ${1:-}" >&2
       return 1
     }
-    wz_open() { _WZ_PATH="$2" && _wz_absent "$2"; }
-    wz_close() { _WZ_PATH=""; }
+    wz_view() { _WZ_PATH="$1" && _wz_absent "$1"; }
     wz_on() { ! _wz_absent 2>/dev/null; }
   fi
   unset _wz_dir
@@ -88,7 +89,8 @@ _manifest_repos_root() {
 
 # _manifest_initiative_for_ticket <TID>
 # Looks up {INIT} for a ticket from the local initiative index.
-# Exit 0 → prints INIT, 1 → no index entry, 3 → REPOS_ROOT unset.
+# Exit 0 → prints INIT, 1 → no index entry, 2 → the entry was refused
+# (manifest_refused), 3 → REPOS_ROOT unset.
 #
 # An initiative name beginning with `_` (e.g. the reserved `_adhoc`
 # initiative ensure_ticket_manifest in manifest-write.sh creates for a
@@ -103,10 +105,14 @@ _manifest_initiative_for_ticket() {
   repos_root=$(_manifest_repos_root) || return 3
 
   local idx="$repos_root/.ticket-auto/initiatives/_index/${tid}.initiative"
-  [ -f "$idx" ] || return 1
+  [ -f "$idx" ] || _manifest_absent "$idx" || return $?
 
   local init
-  init=$(head -1 "$idx" 2>/dev/null | tr -d '[:space:]')
+  if ! wz_view "$idx"; then
+    echo "manifest-read: refused: $idx" >&2
+    return 2
+  fi
+  init=$(head -1 "$_WZ_PATH" 2>/dev/null | tr -d '[:space:]')
   [ -n "$init" ] || return 1
   echo "$init"
 }
@@ -171,18 +177,16 @@ _manifest_read_field() {
 
   # Two-user deployment: opened once by the hardened reader, and refused is
   # "cannot read", never "no manifest".
-  if ! wz_open read "$manifest_path"; then
+  if ! wz_view "$manifest_path"; then
     echo "manifest-read: refused: $manifest_path" >&2
     return 2
   fi
   if ! jq -es '.[]' "$_WZ_PATH" >/dev/null 2>&1; then
-    wz_close
     echo "manifest-read: malformed JSON in $manifest_path" >&2
     return 2
   fi
 
   jq -r --arg f "$field" 'if has($f) then (.[$f] | tostring) else empty end' "$_WZ_PATH"
-  wz_close
   return 0
 }
 
@@ -287,7 +291,7 @@ _manifest_canonical_epic() {
 #      TicketGen's add_epic_manifest_child records. Real directories are
 #      scanned (find does not follow symlinks), so operator workaround
 #      symlinks never shadow the real epic id.
-# Exit 0 → id printed; 1 → no epic found; 2 → the ticket manifest was refused
+# Exit 0 → id printed; 1 → no epic found; 2 → a manifest was refused
 # (manifest_refused), so the epic is unknown; 3 → REPOS_ROOT unset / bad TID.
 resolve_ticket_epic() {
   local tid="$1"
@@ -317,7 +321,7 @@ resolve_ticket_epic() {
     ;;
   esac
 
-  local base="$repos_root/.ticket-auto/initiatives" m epic
+  local base="$repos_root/.ticket-auto/initiatives" m epic none=1
   [ -d "$base" ] || return 1
   while IFS= read -r m; do
     [ -n "$m" ] || continue
@@ -325,12 +329,17 @@ resolve_ticket_epic() {
     epic="${epic%%/*}"
     case "$epic" in _*) continue ;; esac
     [[ "$epic" =~ $_MANIFEST_ID_RE ]] || continue
-    if jq -es --arg t "$tid" '.[] | (.children // []) | index($t) != null' "$m" >/dev/null 2>&1; then
+    # Refused: the ticket may be this epic's, so "none" is not known.
+    wz_view "$m" || {
+      none=2
+      continue
+    }
+    if jq -es --arg t "$tid" '.[] | (.children // []) | index($t) != null' "$_WZ_PATH" >/dev/null 2>&1; then
       echo "$epic"
       return 0
     fi
   done < <(find "$base" -mindepth 3 -maxdepth 3 -type f -path '*/epic/manifest.json' 2>/dev/null | sort)
-  return 1
+  return "$none"
 }
 
 # get_ticket_manifest_path <TID> — prints the ticket manifest path whether
@@ -373,18 +382,21 @@ _mr_field5() {
 # `run` event's `pr`, so this names the PR merge-poll.sh actually polls.
 # Reads the WHOLE log, not just the last run's
 # window: a resumed run that never re-entered VERIFY/PR-REVIEW still owns the
-# PR an earlier run of the same ticket opened. Always returns 0.
+# PR an earlier run of the same ticket opened. Returns 0; 2 when control was
+# refused the log (two-user deployment): which PR it names is not known.
 ticket_pipeline_pr_ref() {
-  local log_file="$1"
+  local log_file="$1" log_view
+  wz_view "$log_file" || return 2
+  log_view="$_WZ_PATH"
   [ -f "$log_file" ] || return 0
 
   local created_line checkout_line
   # A real record always beats a backfilled one (`"backfill":true`, written
   # by lib/pr-evidence.sh's verified finalize-time backfill, GitHub #525).
-  created_line=$(grep -n '|META|pr-created|info|' "$log_file" 2>/dev/null | grep -v '"backfill":true' | tail -1) || created_line=""
+  created_line=$(grep -n '|META|pr-created|info|' "$log_view" 2>/dev/null | grep -v '"backfill":true' | tail -1) || created_line=""
   [ -n "$created_line" ] ||
-    created_line=$(grep -n '|META|pr-created|info|' "$log_file" 2>/dev/null | tail -1) || created_line=""
-  checkout_line=$(grep -n '|PR-REVIEW|checkout-pr|done|' "$log_file" 2>/dev/null | tail -1) || checkout_line=""
+    created_line=$(grep -n '|META|pr-created|info|' "$log_view" 2>/dev/null | tail -1) || created_line=""
+  checkout_line=$(grep -n '|PR-REVIEW|checkout-pr|done|' "$log_view" 2>/dev/null | tail -1) || checkout_line=""
 
   local c_ln="" c_pr="" c_repo="" k_ln="" k_pr="" c_json=""
   if [ -n "$created_line" ]; then
@@ -412,7 +424,7 @@ ticket_pipeline_pr_ref() {
       $2 == "META" && $3 == "pr-created" && s ~ ("\"pr\":" n "[,}]") { print NR; exit }
       $2 == "PR-REVIEW" && $3 == "checkout-pr" && $4 == "done" {
         if (match(s, /[0-9]+/) && substr(s, RSTART, RLENGTH) == n) { print NR; exit }
-      }' "$log_file" 2>/dev/null) || first_ln=""
+      }' "$log_view" 2>/dev/null) || first_ln=""
     [ -n "$first_ln" ] && [ "$first_ln" -lt "$c_ln" ] && c_ln="$first_ln"
     printf '%s\t%s\t%s\n' "$c_ln" "$c_pr" "$c_repo"
   elif [ -n "$k_ln" ]; then
@@ -431,12 +443,17 @@ ticket_pipeline_pr_ref() {
 #   ambiguous  the number is recorded in two repositories, or it is recorded
 #              in none while the log names more than one. The caller must not
 #              act on the pull request: with no --repo, gh would pick
-#              whichever repository the process stands in.
+#              whichever repository the process stands in. Also the answer
+#              for a log control was refused (two-user deployment).
 # Always returns 0.
 ticket_pipeline_pr_repo() {
   local log_file="$1" pr="$2" rows="" matched="" n_all=0 n_match=0
+  wz_view "$log_file" || {
+    printf 'ambiguous\t\n'
+    return 0
+  }
   if [ -f "$log_file" ]; then
-    rows=$(grep '|META|pr-created|info|' "$log_file" 2>/dev/null | _mr_field5 |
+    rows=$(grep '|META|pr-created|info|' "$_WZ_PATH" 2>/dev/null | _mr_field5 |
       jq -Rr 'fromjson? | select(type == "object") | select((.repo // "") != "")
               | [((.pr // "") | tostring), .repo] | @tsv' 2>/dev/null) || rows=""
   fi
@@ -533,13 +550,14 @@ ticket_pipeline_merge_state() {
   # A log that is a symbolic link is not read: it is "not complete", so a
   # planted link never releases a dependent or completes an epic. A regular
   # file is read exactly as before.
-  if [ -L "$log_file" ] || [ ! -f "$log_file" ]; then
+  if [ -L "$log_file" ] || [ ! -f "$log_file" ] || ! wz_view "$log_file"; then
     echo "not-complete"
     return 1
   fi
+  local log_view="$_WZ_PATH"
 
   local last_outcome
-  last_outcome=$(grep '|META|outcome|info|' "$log_file" 2>/dev/null | tail -1 | _mr_field5) || last_outcome=""
+  last_outcome=$(grep '|META|outcome|info|' "$log_view" 2>/dev/null | tail -1 | _mr_field5) || last_outcome=""
   case "$last_outcome" in
   "completed:"*) ;;
   *)
@@ -549,7 +567,10 @@ ticket_pipeline_merge_state() {
   esac
 
   local pr_ref
-  pr_ref=$(ticket_pipeline_pr_ref "$log_file") || pr_ref=""
+  pr_ref=$(ticket_pipeline_pr_ref "$log_file") || {
+    echo "unknown"
+    return 1
+  }
   if [ -z "$pr_ref" ]; then
     echo "no-pr"
     return 0
@@ -561,6 +582,11 @@ ticket_pipeline_merge_state() {
 
   # ── 1. merge-poll observations in runs.jsonl ─────────────────────────────
   local runs_file="$workspace/runs.jsonl" gh_line="" gh_state="" gh_base=""
+  # Refused: what GitHub said is not known, and the log may not stand in.
+  wz_view "$runs_file" || {
+    echo "unknown"
+    return 1
+  }
   if [ -f "$runs_file" ]; then
     gh_line=$(jq -rRs --arg tid "$tid" --arg pr "$pr_num" '
       [split("\n")[] | fromjson? | objects
@@ -570,7 +596,7 @@ ticket_pipeline_merge_state() {
       | if $m != null then "merged\t\($m.base // "")"
         elif length > 0 then "\(last.state)\t"
         else empty end
-    ' "$runs_file" 2>/dev/null) || gh_line=""
+    ' "$_WZ_PATH" 2>/dev/null) || gh_line=""
     gh_state=$(printf '%s\n' "$gh_line" | cut -f1)
     gh_base=$(printf '%s\n' "$gh_line" | cut -f2)
   fi
@@ -578,7 +604,7 @@ ticket_pipeline_merge_state() {
   case "$gh_state" in
   merged)
     local want_base
-    want_base=$(grep '|META|branch-context|info|' "$log_file" 2>/dev/null | tail -1 | _mr_field5 |
+    want_base=$(grep '|META|branch-context|info|' "$log_view" 2>/dev/null | tail -1 | _mr_field5 |
       tr ';' '\n' | sed -n 's/^base=//p' | head -1) || want_base=""
     if [ -n "$gh_base" ] && [ -n "$want_base" ] && [ "$gh_base" != "$want_base" ]; then
       echo "merged-other-base"
@@ -595,7 +621,7 @@ ticket_pipeline_merge_state() {
 
   # ── 2. the pipeline's own merge record, after the PR reference ──────────
   if grep -qE '\|PR-REVIEW\|merge-decision\|done\|merged|\|META\|(manual-merge|pr-merged)\|' \
-    < <(tail -n "+$((pr_ln + 1))" "$log_file" 2>/dev/null); then
+    < <(tail -n "+$((pr_ln + 1))" "$log_view" 2>/dev/null); then
     echo "merged"
     return 0
   fi

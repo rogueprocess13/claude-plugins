@@ -10,6 +10,33 @@
 # NOTE: Does NOT set -euo pipefail — this is a sourceable library.
 # Callers are responsible for shell flags.
 
+# >>> worker-zone loader (worker_zone_loader.py --write)
+# Writes into a worker's folder go through worker-zone.sh, beside this file.
+# BASH_SOURCE is empty when an agent sources this from zsh: then the synced
+# folder, as in ticket-env.sh. While the file is not there yet (a sync copies
+# it late), or is an older one, the plain commands stand in; with a deployment
+# file they refuse. _wz_take: the newest function of worker-zone.sh.
+if ! declare -f _wz_take >/dev/null 2>&1; then
+  _wz_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
+  case "$_wz_dir" in */*) _wz_dir="${_wz_dir%/*}/" ;; *) _wz_dir=./ ;; esac
+  if [ -f "${_wz_dir}worker-zone.sh" ]; then
+    # shellcheck source=worker-zone.sh
+    source "${_wz_dir}worker-zone.sh"
+  fi
+  if ! declare -f _wz_take >/dev/null 2>&1; then
+    _wz_absent() {
+      [ -e /etc/fleet-controller/deployment.json ] ||
+        [ -L /etc/fleet-controller/deployment.json ] || return 0
+      echo "worker-zone.sh is missing or too old in a two-user deployment; refused: ${1:-}" >&2
+      return 1
+    }
+    wz_view() { _WZ_PATH="$1" && _wz_absent "$1"; }
+    wz_view_end() { :; }
+  fi
+  unset _wz_dir
+fi
+# <<< worker-zone loader
+
 # Source config for threshold defaults (but allow override via env)
 _CONFIG_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 if [ -f "$_CONFIG_DIR/fleet-config.sh" ]; then
@@ -91,8 +118,8 @@ _pipeline_rows() {
   fi
 
   local log_file="${workspace}/${tid}-pipeline.log"
-  [ -f "$log_file" ] || return 1
-  command grep -n '' "$log_file" 2>/dev/null || true
+  wz_view "$log_file" && [ -f "$log_file" ] || return 1
+  command grep -n '' "$_WZ_PATH" 2>/dev/null || true
 }
 
 # Emits the lines without their numbers.
@@ -132,16 +159,17 @@ _pipeline_last_age_secs() {
   echo $((now_epoch - last_epoch))
 }
 
-# Get the age of the last log entry in seconds. Returns 999999 if no entries.
+# Get the age of the last log entry in seconds. Returns 999999 if no entries
+# (also for a file control was refused; a detector asks wz_view first).
 # Arg: log_file
 _last_entry_age_secs() {
   local file="$1"
-  if [ ! -f "$file" ] || [ ! -s "$file" ]; then
+  if ! wz_view "$file" || [ ! -f "$file" ] || [ ! -s "$file" ]; then
     echo "999999"
     return
   fi
   local last_iso
-  last_iso=$(tail -1 "$file" | awk -F'|' '{print $1}')
+  last_iso=$(tail -1 "$_WZ_PATH" | awk -F'|' '{print $1}')
   local last_epoch now_epoch
   last_epoch=$(date -d "$last_iso" +%s 2>/dev/null || echo "0")
   now_epoch=$(date -u +%s)
@@ -153,11 +181,11 @@ _last_entry_age_secs() {
 _count_in_file() {
   local file="$1"
   local pattern="$2"
-  if [ ! -f "$file" ]; then
+  if ! wz_view "$file" || [ ! -f "$file" ]; then
     echo "0"
     return
   fi
-  command grep -c "$pattern" "$file" 2>/dev/null || true
+  command grep -c "$pattern" "$_WZ_PATH" 2>/dev/null || true
 }
 
 # Extract a field from the last line of a file using awk -F'|'.
@@ -166,7 +194,7 @@ _count_in_file() {
 _last_field() {
   local file="$1"
   local idx="$2"
-  if [ ! -f "$file" ] || [ ! -s "$file" ]; then
+  if ! wz_view "$file" || [ ! -f "$file" ] || [ ! -s "$file" ]; then
     echo ""
     return
   fi
@@ -176,7 +204,7 @@ _last_field() {
     echo "_last_field: idx=${idx} would truncate pipe-containing fields; use _last_msg for field 5+" >&2
     return 1
   fi
-  tail -1 "$file" | awk -F'|' -v n="$idx" '{print $n}'
+  tail -1 "$_WZ_PATH" | awk -F'|' -v n="$idx" '{print $n}'
 }
 
 # Extract message field (field 5+) from the last line of a file.
@@ -186,11 +214,11 @@ _last_field() {
 # Arg: file
 _last_msg() {
   local file="$1"
-  if [ ! -f "$file" ] || [ ! -s "$file" ]; then
+  if ! wz_view "$file" || [ ! -f "$file" ] || [ ! -s "$file" ]; then
     echo ""
     return
   fi
-  tail -1 "$file" | awk -F'|' '{for(i=5;i<=NF;i++) printf "%s%s", $i, (i<NF?"|":"")}'
+  tail -1 "$_WZ_PATH" | awk -F'|' '{for(i=5;i<=NF;i++) printf "%s%s", $i, (i<NF?"|":"")}'
 }
 
 # Emits the log's last line, skipping any trailing run of harmless
@@ -209,11 +237,11 @@ _last_msg() {
 # would restart a shipped ticket every time it re-scans). Arg: file
 _last_effective_line() {
   local file="$1"
-  if [ ! -f "$file" ] || [ ! -s "$file" ]; then
+  if ! wz_view "$file" || [ ! -f "$file" ] || [ ! -s "$file" ]; then
     echo ""
     return
   fi
-  tac "$file" | awk -F'|' -v allow="$_HARMLESS_TRAILING_META_STEPS" '$3 !~ allow {print; exit}'
+  tac "$_WZ_PATH" | awk -F'|' -v allow="$_HARMLESS_TRAILING_META_STEPS" '$3 !~ allow {print; exit}'
 }
 
 # ── Outcome classification ──────────────────────────────────────────────────
@@ -482,8 +510,9 @@ _detect_activity_stall() {
 
   # No activity log at all — the hook never resolved this ticket (an older
   # pipeline run, or a phase that made no tool calls yet). Contribute nothing
-  # rather than guessing; the heartbeat dimension still applies.
-  if [ ! -f "$act_log" ] || [ ! -s "$act_log" ]; then
+  # rather than guessing; the heartbeat dimension still applies. The same for
+  # one that control was refused: no severity rests on it.
+  if ! wz_view "$act_log" || [ ! -f "$act_log" ] || [ ! -s "$act_log" ]; then
     echo "0"
     return
   fi
@@ -539,12 +568,13 @@ detect_runaway_calls() {
     echo "0"
     return
   fi
-  local act_log="${workspace}/${tid}-activity.log"
+  local act_log="${workspace}/${tid}-activity.log" act_view
 
-  if [ ! -f "$act_log" ] || [ ! -s "$act_log" ]; then
+  if ! wz_view "$act_log" || [ ! -f "$act_log" ] || [ ! -s "$act_log" ]; then
     echo "0"
     return
   fi
+  act_view="$_WZ_PATH"
 
   local info
   info=$(_spawn_bracket_info "$tid" "$workspace") || {
@@ -561,7 +591,7 @@ detect_runaway_calls() {
 
   local threshold="${FLEET_RUNAWAY_CALL_THRESHOLD:-300}"
   local count
-  count=$(awk -F'|' -v s="$start_iso" '$1 >= s' "$act_log" 2>/dev/null | wc -l)
+  count=$(awk -F'|' -v s="$start_iso" '$1 >= s' "$act_view" 2>/dev/null | wc -l)
   count="${count:-0}"
 
   local severity=0
@@ -594,14 +624,15 @@ detect_stalls() {
   local act_sev
   act_sev=$(_detect_activity_stall "$tid" "$workspace")
 
-  if [ ! -f "$hb_file" ]; then
+  if ! wz_view "$hb_file" || [ ! -f "$hb_file" ]; then
     echo "$act_sev"
     return
   fi
+  local hb_view="$_WZ_PATH"
 
   # Find last orchestrator-waiting or watchdog|alive entry
   local last_hb
-  last_hb=$(command grep -E '\|orchestrator-waiting\||\|watchdog\|alive\|' "$hb_file" 2>/dev/null | tail -1 || true)
+  last_hb=$(command grep -E '\|orchestrator-waiting\||\|watchdog\|alive\|' "$hb_view" 2>/dev/null | tail -1 || true)
 
   if [ -z "$last_hb" ]; then
     echo "$act_sev"
@@ -617,7 +648,7 @@ detect_stalls() {
 
   # Get pinger iteration count from last pinger entry
   local pinger_iter
-  pinger_iter=$(command grep '|orchestrator-waiting|.*pinger ' "$hb_file" 2>/dev/null | tail -1 | awk -F'|' '{print $5}' | command grep -oP '\d+(?=/)' || echo "0")
+  pinger_iter=$(command grep '|orchestrator-waiting|.*pinger ' "$hb_view" 2>/dev/null | tail -1 | awk -F'|' '{print $5}' | command grep -oP '\d+(?=/)' || echo "0")
   pinger_iter="${pinger_iter:-0}"
 
   # Default warn threshold is 600s, not 300s: background subagents are
@@ -725,16 +756,17 @@ detect_loops() {
   fi
   local hb_file="${workspace}/${tid}-heartbeat.log"
 
-  if [ ! -f "$hb_file" ]; then
+  if ! wz_view "$hb_file" || [ ! -f "$hb_file" ]; then
     echo "0"
     return
   fi
+  local hb_view="$_WZ_PATH"
 
   local severity=0
 
   # Check for terminal exhaustion gates first (these are KILL+RESTART)
   local exhaustion
-  exhaustion=$(command grep -E '\|gate\|(verify-exhausted|iteration-exhausted|reverify-exhausted|combined-cap)\|' "$hb_file" 2>/dev/null | tail -1 || true)
+  exhaustion=$(command grep -E '\|gate\|(verify-exhausted|iteration-exhausted|reverify-exhausted|combined-cap)\|' "$hb_view" 2>/dev/null | tail -1 || true)
   if [ -n "$exhaustion" ]; then
     echo "3"
     return
@@ -742,9 +774,9 @@ detect_loops() {
 
   # Count loop-back events by type
   local verify_loops
-  verify_loops=$(command grep -c "decision|loop-back|fired|verify fail" "$hb_file" 2>/dev/null || true)
+  verify_loops=$(command grep -c "decision|loop-back|fired|verify fail" "$hb_view" 2>/dev/null || true)
   local pr_loops
-  pr_loops=$(command grep -c "decision|loop-back|fired|PR review" "$hb_file" 2>/dev/null || true)
+  pr_loops=$(command grep -c "decision|loop-back|fired|PR review" "$hb_view" 2>/dev/null || true)
 
   local max_verify="${MAX_VERIFY_ATTEMPTS:-3}"
   local max_pr="${MAX_PR_ITERATIONS:-3}"
@@ -922,6 +954,12 @@ detect_outbox_staleness() {
   fi
 
   local outbox="${workspace}/${tid}-outbox.jsonl"
+  wz_view "$outbox" || {
+    echo "detect_outbox_staleness: ${tid}: the outbox was refused; its events do not reach the tracker" >&2
+    echo "1"
+    return
+  }
+  local outbox_view="$_WZ_PATH"
   [ -f "$outbox" ] || {
     echo "0"
     return
@@ -951,12 +989,17 @@ detect_outbox_staleness() {
     fi
     local cursor=0
     if [ -f "$cursor_file" ]; then
-      cursor=$(jq -r '.seq // 0' "$cursor_file" 2>/dev/null) || cursor=0
+      # The one beside the outbox is in a folder a worker can write.
+      case "$cursor_file" in
+      "$workspace"/*) wz_view "$cursor_file" || true ;;
+      *) _WZ_PATH="$cursor_file" ;;
+      esac
+      cursor=$(jq -r '.seq // 0' "$_WZ_PATH" 2>/dev/null) || cursor=0
       [[ "$cursor" =~ ^[0-9]+$ ]] || cursor=0
     fi
 
     local log_file="${workspace}/${tid}-pipeline.log"
-    if [ -f "$log_file" ] && grep -q '|META|board-dead-letter|warn|' "$log_file" 2>/dev/null; then
+    if wz_view "$log_file" && [ -f "$log_file" ] && grep -q '|META|board-dead-letter|warn|' "$_WZ_PATH" 2>/dev/null; then
       max_sev=1
       echo "detect_outbox_staleness: ${tid}/${board_id} has a dead-lettered entry — a board mutation was lost, not merely delayed" >&2
       continue
@@ -966,7 +1009,7 @@ detect_outbox_staleness() {
     # file order, which is seq order — emit_event only ever appends) with
     # seq greater than the cursor.
     local oldest_ts
-    oldest_ts=$(jq -r --argjson c "$cursor" 'select(.seq > $c) | .ts' "$outbox" 2>/dev/null | head -1)
+    oldest_ts=$(jq -r --argjson c "$cursor" 'select(.seq > $c) | .ts' "$outbox_view" 2>/dev/null | head -1)
     [ -z "$oldest_ts" ] && continue
 
     local oldest_epoch age
@@ -1125,9 +1168,9 @@ detect_auto_mode_blocks() {
 
   # Source 2: agent output logs for auto-mode denial patterns
   for agent_log in "${workspace}/${tid}"-*-agent.log; do
-    [ -f "$agent_log" ] || continue
+    wz_view "$agent_log" && [ -f "$agent_log" ] || continue
     local agent_blocks
-    agent_blocks=$(command grep -c "Permission for this action was denied" "$agent_log" 2>/dev/null || true)
+    agent_blocks=$(command grep -c "Permission for this action was denied" "$_WZ_PATH" 2>/dev/null || true)
     agent_blocks=$((agent_blocks + 0))
     block_count=$((block_count + agent_blocks))
   done
@@ -1166,10 +1209,11 @@ detect_tool_errors() {
   fi
   local err_file="${workspace}/${tid}-tool-errors.log"
 
-  if [ ! -f "$err_file" ] || [ ! -s "$err_file" ]; then
+  if ! wz_view "$err_file" || [ ! -f "$err_file" ] || [ ! -s "$err_file" ]; then
     echo "0"
     return
   fi
+  local err_view="$_WZ_PATH"
 
   local run_file=""
   if declare -f _fleet_run_file >/dev/null 2>&1; then
@@ -1215,7 +1259,7 @@ detect_tool_errors() {
     fi
     prev_key="$key"
     prev_epoch="$epoch"
-  done <"$err_file"
+  done <"$err_view"
 
   if [ "$unique_errors" -ge 3 ]; then
     echo "2" # KILL — persistent failure pattern
@@ -1259,9 +1303,9 @@ detect_planner_feedback() {
   local fb_found=0 fb_file
   if [ -n "$repos_root" ] && [ -d "$repos_root/.ticket-auto/initiatives" ]; then
     for fb_file in "$repos_root/.ticket-auto/initiatives"/*/feedback/*.json; do
-      [ -f "$fb_file" ] || continue
+      wz_view "$fb_file" && [ -f "$fb_file" ] || continue
       if jq -es --arg t "$tid" '.[] | any(.tickets[]?; .source_tid == $t)' \
-        "$fb_file" >/dev/null 2>&1; then
+        "$_WZ_PATH" >/dev/null 2>&1; then
         fb_found=1
         break
       fi
@@ -2627,25 +2671,28 @@ extract_diagnostics() {
   echo "--- diagnostics for ${tid} ---"
 
   # Last 3 fail entries from Claude log
-  if [ -f "$claude_log" ]; then
+  local claude_view
+  wz_view "$claude_log" || echo "  (${tid}-claude.log: refused, not read)"
+  claude_view="$_WZ_PATH"
+  if [ -f "$claude_view" ]; then
     echo "  last_fail_entries:"
-    command grep '|fail|' "$claude_log" 2>/dev/null | tail -3 | while IFS= read -r l; do
+    command grep '|fail|' "$claude_view" 2>/dev/null | tail -3 | while IFS= read -r l; do
       echo "    - $l"
     done || echo "    (none)"
   fi
 
   # Last 5 RETRO hints
-  if [ -f "$claude_log" ]; then
+  if [ -f "$claude_view" ]; then
     echo "  retro_hints:"
-    command grep '|RETRO|hint|' "$claude_log" 2>/dev/null | tail -5 | while IFS= read -r l; do
+    command grep '|RETRO|hint|' "$claude_view" 2>/dev/null | tail -5 | while IFS= read -r l; do
       echo "    - $l"
     done || echo "    (none)"
   fi
 
   # Last 20 lines of agent output log
-  if [ -n "$agent_log" ] && [ -f "$agent_log" ]; then
+  if [ -n "$agent_log" ] && wz_view "$agent_log" && [ -f "$agent_log" ]; then
     echo "  agent_output (${tid}-${phase}-agent.log):"
-    tail -20 "$agent_log" 2>/dev/null | while IFS= read -r l; do
+    tail -20 "$_WZ_PATH" 2>/dev/null | while IFS= read -r l; do
       echo "    | $l"
     done
   fi
@@ -2750,6 +2797,7 @@ fleet_detect_all() {
   # One look per log per scan: the engines below run in subshells of this
   # shell and take the answer from here (fleet-log-dir.sh).
   declare -f fleet_log_scan >/dev/null 2>&1 && fleet_log_scan begin
+  declare -f fleet_view_scan >/dev/null 2>&1 && fleet_view_scan "$workspace"
 
   # Find all unique ticket IDs from pipeline logs (exclude completed ones)
   for log_file in "$workspace"/*-pipeline.log; do
@@ -3021,6 +3069,7 @@ fleet_detect_all() {
   attention="$attention]"
   unreadable="$unreadable]"
   declare -f fleet_log_scan >/dev/null 2>&1 && fleet_log_scan end
+  wz_view_end
 
   # `attention` (PO-5) is additive: stopped/dead-lettered pipelines, which
   # are excluded from `pipelines` and from every summary count.

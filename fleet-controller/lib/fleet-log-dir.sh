@@ -17,7 +17,40 @@
 #                               host with no anchor behaves exactly as before.
 #                               With log-dir.sh missing, prints FALLBACK.
 #
+#   fleet_view_scan WORKSPACE   open the files a scan of all tickets reads in
+#                               one process (two-user deployment only; see
+#                               wz_view_scan in worker-zone.sh). `wz_view_end`
+#                               after the scan
+#
 # Sourceable library — no set flags.
+
+# >>> worker-zone loader (worker_zone_loader.py --write)
+# Writes into a worker's folder go through worker-zone.sh, beside this file.
+# BASH_SOURCE is empty when an agent sources this from zsh: then the synced
+# folder, as in ticket-env.sh. While the file is not there yet (a sync copies
+# it late), or is an older one, the plain commands stand in; with a deployment
+# file they refuse. _wz_take: the newest function of worker-zone.sh.
+if ! declare -f _wz_take >/dev/null 2>&1; then
+  _wz_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
+  case "$_wz_dir" in */*) _wz_dir="${_wz_dir%/*}/" ;; *) _wz_dir=./ ;; esac
+  if [ -f "${_wz_dir}worker-zone.sh" ]; then
+    # shellcheck source=worker-zone.sh
+    source "${_wz_dir}worker-zone.sh"
+  fi
+  if ! declare -f _wz_take >/dev/null 2>&1; then
+    _wz_absent() {
+      [ -e /etc/fleet-controller/deployment.json ] ||
+        [ -L /etc/fleet-controller/deployment.json ] || return 0
+      echo "worker-zone.sh is missing or too old in a two-user deployment; refused: ${1:-}" >&2
+      return 1
+    }
+    wz_view() { _WZ_PATH="$1" && _wz_absent "$1"; }
+    wz_view_scan() { :; }
+    wz_on() { ! _wz_absent 2>/dev/null; }
+  fi
+  unset _wz_dir
+fi
+# <<< worker-zone loader
 
 # FLEET_SCRIPT_ROOT set: fleet_script_root_lib (fleet-config.sh) says where the
 # pipeline's files are. This file is also loaded alone (fleet-notify.sh,
@@ -175,7 +208,23 @@ _fleet_log_refusal() {
   if declare -F wz_guard >/dev/null 2>&1 && ! wz_guard "$path" read 2>/dev/null; then
     _FLEET_LOG_REFUSAL="not-regular"
   fi
+  # Two-user deployment: the hardened open, which also walks the folders.
+  wz_view "$path" || _FLEET_LOG_REFUSAL="${_FLEET_LOG_REFUSAL:-error}"
   return 0
+}
+
+# One python process per file read would make a scan of 20 tickets three
+# times as long. The order is by need: what does not fit under the limit of
+# open files is opened alone, when it is read.
+fleet_view_scan() {
+  local workspace="$1" plans="${REPOS_ROOT:-}/.ticket-auto/initiatives"
+  wz_on || return 0
+  wz_view_scan "$workspace"/*-pipeline.log "$workspace"/runs.jsonl \
+    "$plans"/_index/*.initiative "$plans"/*/epic/manifest.json \
+    "$plans"/*/tickets/*/planner/manifest.json "$plans"/*/feedback/*.json \
+    "$workspace"/*-heartbeat.log "$workspace"/*-activity.log \
+    "$workspace"/*-outbox.jsonl "$workspace"/.*-cursor-*.json \
+    "$workspace"/*-tool-errors.log "$workspace"/*-agent.log
 }
 
 # fleet_log_read_limit: the byte limit, by fleetd's rule

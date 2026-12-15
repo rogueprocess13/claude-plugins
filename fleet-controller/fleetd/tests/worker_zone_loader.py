@@ -38,6 +38,9 @@ STAND_INS = {
     'copy': 'wz_copy() { _wz_absent "$2" && cp -f "$1" "$2"; }',
     'open': 'wz_open() { _WZ_PATH="$2" && _wz_absent "$2"; }',
     'close': 'wz_close() { _WZ_PATH=""; }',
+    'view': 'wz_view() { _WZ_PATH="$1" && _wz_absent "$1"; }',
+    'view_scan': 'wz_view_scan() { :; }',
+    'view_end': 'wz_view_end() { :; }',
     'on': 'wz_on() { ! _wz_absent 2>/dev/null; }',
     # Used in a two-user deployment only; 127 is "not started".
     'spawner': 'wz_spawner() { return 127; }',
@@ -78,18 +81,20 @@ def render(names):
 # Writes into a worker's folder go through worker-zone.sh, beside this file.
 # BASH_SOURCE is empty when an agent sources this from zsh: then the synced
 # folder, as in ticket-env.sh. While the file is not there yet (a sync copies
-# it late) the plain commands stand in; with a deployment file they refuse.
-if ! declare -f _wz_judge >/dev/null 2>&1; then
+# it late), or is an older one, the plain commands stand in; with a deployment
+# file they refuse. _wz_take: the newest function of worker-zone.sh.
+if ! declare -f _wz_take >/dev/null 2>&1; then
   _wz_dir="${{BASH_SOURCE[0]:-${{CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}}/.}}"
   case "$_wz_dir" in */*) _wz_dir="${{_wz_dir%/*}}/" ;; *) _wz_dir=./ ;; esac
   if [ -f "${{_wz_dir}}worker-zone.sh" ]; then
     # shellcheck source=worker-zone.sh
     source "${{_wz_dir}}worker-zone.sh"
-  else
+  fi
+  if ! declare -f _wz_take >/dev/null 2>&1; then
     _wz_absent() {{
       [ -e /etc/fleet-controller/deployment.json ] ||
         [ -L /etc/fleet-controller/deployment.json ] || return 0
-      echo "worker-zone.sh is missing in a two-user deployment; refused: ${{1:-}}" >&2
+      echo "worker-zone.sh is missing or too old in a two-user deployment; refused: ${{1:-}}" >&2
       return 1
     }}
 {stand_ins}
