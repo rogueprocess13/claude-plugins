@@ -17,13 +17,12 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
-<<<<<<< HEAD
-## 0.213.3 / fleet-controller 0.120.1 / ticket-planner 0.93.1 (2026-12-15) — JSON checks on jq 1.6
+## 0.213.3 / fleet-controller 0.124.1 / ticket-planner 0.93.1 (2026-12-15) — JSON checks on jq 1.6
 
 - **Fix: an empty value passed the JSON checks on jq 1.6** (Debian 12). `jq -e <filter>` on empty input exits 0 on jq 1.6 and 4 on jq 1.7. A check such as `echo "$X" | jq -e 'type == "array"'` therefore let an empty `X` through. Worst case: nothing that creates a manifest writes `flags`, so the first `flow.sh` transition of a ticket or an epic exited 2 ("invalid JSON text passed to --argjson") and so did each later try. Other cases: an empty manifest file read as a valid one, `merge-poll.sh` took a Review ticket with no `flags` as reviewed, and the merge gate took empty `gh pr checks` output as a list of checks.
 - The checks now read with `-s`: `jq -es '.[] | <filter>'`, which fails on empty input on both versions. On jq 1.7 nothing changes.
 - Tests: `jq16-shim.sh` makes the installed jq behave like 1.6 for this case, so the new tests fail on any jq version when a check loses its `-s`.
-=======
+
 ## fleet-controller 0.124.0 (2026-12-15) — two-user-split P2b: bash signals and liveness through the spawner
 
 Structure, not a security boundary, until the split is on and the self-check passes on the built image. **With no deployment file nothing changes**: the scripts test for the file and go on by pid as before.
@@ -35,7 +34,6 @@ Structure, not a security boundary, until the split is on and the self-check pas
 - **A missing worker program** is `WORKER_PROGRAM_NOT_FOUND` with its name, not `BAD_FIELD (argv)`. With two users it is looked for on the deployment file's `control_path`.
 - **`INTERNAL` on the first `start`** counts as "may have started" and is settled with the same id, so a ticket never gets a second worker.
 - **Tests:** `test_spawner_run.py` (the command, and the scripts with two users, with one, and with no file), new cases in `test_spawner_backend.py` and `test_spawner_supervisor.py`. The protocol page and its shared cases are unchanged.
->>>>>>> origin/main
 
 ## fleet-controller 0.120.0 (2026-12-15) — two-user-split P2: the spawner protocol and its client
 
