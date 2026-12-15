@@ -403,17 +403,18 @@ _PR_NUMBER = re.compile(r'#?([0-9]{1,9})\Z')
 
 
 def _group_alive(pgid):
-    """Whether a process of the process group `pgid` lives: the probe is
-    `spawn_backend.group_alive`, the one module that signals workers.
-    `spawn_backend` starts each worker in its own group, whose id is the
-    worker's pid (design D3, "Manifest path")."""
+    """Whether a process of the process group `pgid` lives: the spawn
+    backend answers, the one place that signals workers. It starts each
+    worker in its own group, whose id is the worker's pid (design D3,
+    "Manifest path"). Under the spawner backend the group is the worker's
+    session, which fleetd may not signal (two-user-split P2)."""
     if not _int_ok(pgid) or pgid <= 1:
         return False
     try:
         from . import spawn_backend as _sb
     except ImportError:  # run as a plain script
         from fleetd import spawn_backend as _sb
-    return _sb.group_alive(pgid)
+    return _sb.get().group_alive(pgid)
 
 
 def _log_default(line):
