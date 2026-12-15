@@ -377,7 +377,9 @@ fi
 # `script_root_refusal`, fleetd/script_root.py `incomplete_refusal`) is a
 # `fail` row here too. A row shows the code and the setting's name, never a
 # value. A layout step, not a protection: fleetd and its workers are one Linux
-# user.
+# user. On a host with a two-user deployment file a folder the worker user
+# could change is a `fail` row too (SCRIPT_ROOT_NOT_TRUSTED, two-user-split
+# P7): helper.py reads that file from its fixed path and prints the refusal.
 _sr_py=""
 if [ -n "$_FEC_SELF_DIR" ] && [ -f "$_FEC_SELF_DIR/../fleetd/helper.py" ]; then
   _sr_py="$_FEC_SELF_DIR/../fleetd/helper.py"

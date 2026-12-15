@@ -59,6 +59,7 @@ from fleetd.supervisor import (  # noqa: E402
 
 from fleetd import control_state as _control_state  # noqa: E402
 from fleetd import helper as _helper  # noqa: E402
+from fleetd import worker_dirs as _worker_dirs  # noqa: E402
 from fleetd import script_root as _script_root  # noqa: E402
 from fleetd import control_facts_flag as _control_facts_flag  # noqa: E402
 from fleetd import assurance as _assurance  # noqa: E402
@@ -193,12 +194,21 @@ def script_root_gate(environ=None):
 
     Set, usable and complete: the start goes on. When a worker could change
     the folder (`script_root.trust_warning`: owner, mode, a link, a place
-    workers write by design) one warning line is printed; it never stops
-    the start in this version and has no setting.
+    workers write by design) one warning line is printed; with one Linux
+    user it never stops the start and has no setting.
+
+    Two-user deployment (`helper.two_user`, set from the deployment file
+    before this gate; two-user-split P7): such a folder is a refusal
+    (`script_root.trust_refusal`, `SCRIPT_ROOT_NOT_TRUSTED`), one stderr
+    line, then exit 1. No warning is printed there.
     """
     refusal = _helper.script_root_refusal(environ)
     if refusal is None and _helper.configured_root(environ) is not None:
         refusal = _script_root.incomplete_refusal(environ)
+    if refusal is None and _helper.two_user():
+        refusal = _script_root.trust_refusal(environ)
+        if refusal is None:
+            return
     if refusal is None:
         if _helper.configured_root(environ) is not None:
             warning = _script_root.trust_warning(environ)
@@ -365,8 +375,12 @@ def main(deployment_file=None):
 
     # Before the first helper: a two-user deployment narrows every helper's
     # environment, whatever FLEET_HELPER_ENV_MODE says (two-user-split P5).
-    _helper.use_deployment(
-        _assurance.load(deployment_file or _assurance.DEPLOYMENT_FILE))
+    deployment = _assurance.load(deployment_file
+                                 or _assurance.DEPLOYMENT_FILE)
+    _helper.use_deployment(deployment)
+    # And the scratch directory's named owner and group, before anything
+    # resolves that directory (two-user-split P4). No file: nothing.
+    _worker_dirs.use_deployment(deployment)
     script_root_gate()
     control_facts_gate()
     state_dir = control_state_gate(state_dir)

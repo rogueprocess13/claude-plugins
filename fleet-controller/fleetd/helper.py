@@ -402,6 +402,8 @@ _NAME_SHAPE = re.compile(r'^[A-Za-z_][A-Za-z0-9_]{0,127}$')
 
 # What the deployment file said: None, or (the PATH it names or '',).
 _forced = None
+# The worker's user id of a two-user deployment file, when it names one.
+_worker_uid = None
 # helper id -> the dropped names already printed.
 _said_dropped = {}
 _mode_said = False
@@ -416,14 +418,43 @@ class HelperEnvError(OSError):
 def use_deployment(deployment):
     """Take the deployment file's answer (`assurance.Deployment`). Two
     users, or a bad file (which counts as two): `narrow` from now on."""
-    global _forced
+    global _forced, _worker_uid
     if deployment.two_user:
         _forced = (os.pathsep.join(deployment.data.get('control_path') or ()),)
+        uid = deployment.data.get('worker_uid')
+        _worker_uid = uid if isinstance(uid, int) \
+            and not isinstance(uid, bool) else None
+
+
+def two_user():
+    """True once `use_deployment` saw a two-user deployment file, or a bad
+    one (which counts as two). The one place fleetd's other modules ask
+    (two-user-split P7); never read from the environment."""
+    return _forced is not None
+
+
+def worker_home():
+    """The home folder of the worker's user in a two-user deployment, from
+    the user database. '' with one user and for a bad file that names no
+    worker. Raises `LookupError` when the file names a worker whose user id
+    has no usable entry there: a caller that needs the folder to rule it out
+    must refuse, never go on as if the worker had no home."""
+    if _worker_uid is None:
+        return ''
+    try:
+        home = pwd.getpwuid(_worker_uid).pw_dir or ''
+    except (KeyError, OverflowError, OSError):
+        home = ''
+    if not os.path.isabs(home):
+        raise LookupError('the worker user has no home folder in the user '
+                          'database')
+    return home
 
 
 def reset_for_test():
-    global _forced, _mode_said
+    global _forced, _mode_said, _worker_uid
     _forced = None
+    _worker_uid = None
     _mode_said = False
     _said_dropped.clear()
 
@@ -681,15 +712,36 @@ def _script_root_module():
     return script_root
 
 
-def main(argv=None):
+def main(argv=None, deployment_file=None):
     """`helper.py script-root`: one `code<TAB>setting<TAB>message` line when
     `FLEET_SCRIPT_ROOT` is set and cannot be used, or lacks a file control
     reads (the env check reads it). Prints nothing when it is unset or
     usable and complete. `helper.py script-root-trust`: the one warning
     line of `script_root.trust_warning`, or nothing. Exit 0 in every case,
-    2 on a usage error."""
+    2 on a usage error.
+
+    On a host with a two-user deployment file (read here from its fixed
+    path, as fleetd's start does; `deployment_file` is for the tests) a
+    folder the worker could change is a refusal of `script-root`
+    (`script_root.trust_refusal`), not a warning, and `script-root-trust`
+    prints nothing."""
     args = list(sys.argv[1:] if argv is None else argv)
+    if args in (['script-root'], ['script-root-trust']):
+        try:
+            from fleetd import assurance
+        except ImportError:
+            import assurance
+        deployment = assurance.load(
+            deployment_file or assurance.DEPLOYMENT_FILE)
+        use_deployment(deployment)
+        # Run as a script this file is `__main__`, and `script_root` holds
+        # its own copy of this module: tell that one too.
+        other = getattr(_script_root_module(), '_helper', None)
+        if other is not None and other.use_deployment is not use_deployment:
+            other.use_deployment(deployment)
     if args == ['script-root-trust']:
+        if two_user():
+            return 0
         warning = _script_root_module().trust_warning()
         if warning is not None and script_root_refusal() is None:
             print(warning)
@@ -701,6 +753,8 @@ def main(argv=None):
     refusal = script_root_refusal()
     if refusal is None:
         refusal = _script_root_module().incomplete_refusal()
+    if refusal is None:
+        refusal = _script_root_module().trust_refusal()
     if refusal is not None:
         print('\t'.join(refusal))
     return 0

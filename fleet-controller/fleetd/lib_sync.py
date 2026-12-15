@@ -8,6 +8,12 @@ detection scan, fleetd runs the same check every bash entry point runs:
     bash <own root>/lib/lib-sync-check.sh entry <own root>/fleetd/__main__.py
 
 Rules
+  two-user  Nothing is started in a two-user deployment
+            (`helper.two_user`, from the deployment file only): the synced
+            folder is in the worker's home, and control neither runs a
+            script from there nor writes one into it. The worker's copy
+            comes from the image and from the worker's own sessions
+            (two-user-split P7).
   inert     Nothing is started unless fleetd's own folder is under
             ~/.claude/plugins/cache. A source checkout (a developer, the test
             suite) never touches ~/.claude/skills. The bash side applies the
@@ -61,7 +67,8 @@ def parse_report(text):
 def check(root=None, timeout=DEFAULT_TIMEOUT_SECS, home=None, env=None):
     """Run the check once. Returns (status, rows, detail), never raises.
 
-    status: 'inert'   own root is not an installed copy; nothing was started
+    status: 'two-user' a two-user deployment; nothing was started
+            'inert'   own root is not an installed copy; nothing was started
             'off'     TICKET_LIB_SYNC_CHECK=off
             'missing' this version ships no lib/lib-sync-check.sh
             'ok'      the check ran; rows hold one tuple per plugin
@@ -75,6 +82,8 @@ def check(root=None, timeout=DEFAULT_TIMEOUT_SECS, home=None, env=None):
 
 
 def _check(root, timeout, home, env):
+    if _helper.two_user():
+        return ('two-user', [], '')
     root = Path(root) if root is not None else _OWN_ROOT
     env = _helper.environ_with() if env is None else dict(env)
     if home is not None:

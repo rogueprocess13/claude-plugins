@@ -22,22 +22,31 @@
 # store migration is complete fleet-wide. Silently exits 0 when unresolvable
 # (not a fleet-managed worker, e.g. an interactive session) — this hook must
 # never affect non-fleet Claude Code usage.
+#
+# Two-user deployment (two-user-split P4): fleetd's store is in control's
+# directory, which a worker cannot read. fleetd then sets
+# FLEET_WORKER_SESSION_ID for the worker it starts, and this hook takes the
+# ticket (FLEET_TICKET_ID) and the generation (FLEET_GENERATION) from that
+# same spawn environment, for that session only: no store, no run file.
+# Without FLEET_WORKER_SESSION_ID nothing changes.
 set -eo pipefail
 
 # Discover and source fleet-store.sh for the store-backed resolution path.
 # Look relative to this script (monorepo), then installed plugin paths —
 # same discovery order lib/spawn-helper.sh uses for fleet-config.sh.
 _stop_store_sh=""
-for _s_cand in \
-  "$(dirname "${BASH_SOURCE[0]}")/../../fleet-controller/lib/fleet-store.sh" \
-  "$HOME/.claude/skills/fleet-controller/lib/fleet-store.sh" \
-  "$HOME/.claude/plugins/fleet-controller/lib/fleet-store.sh"; do
-  [ -f "$_s_cand" ] && {
-    source "$_s_cand"
-    _stop_store_sh="$_s_cand"
-    break
-  }
-done
+if [ -z "${FLEET_WORKER_SESSION_ID:-}" ]; then
+  for _s_cand in \
+    "$(dirname "${BASH_SOURCE[0]}")/../../fleet-controller/lib/fleet-store.sh" \
+    "$HOME/.claude/skills/fleet-controller/lib/fleet-store.sh" \
+    "$HOME/.claude/plugins/fleet-controller/lib/fleet-store.sh"; do
+    [ -f "$_s_cand" ] && {
+      source "$_s_cand"
+      _stop_store_sh="$_s_cand"
+      break
+    }
+  done
+fi
 
 read -r hook_json
 
@@ -45,14 +54,24 @@ SESSION_ID=$(echo "$hook_json" | python3 -c "import json,sys; print(json.load(sy
 LAST_MSG=$(echo "$hook_json" | python3 -c "import json,sys; print(json.load(sys.stdin).get('last_assistant_message',''))" 2>/dev/null || echo "")
 
 [ -z "$SESSION_ID" ] && exit 0
-[ -z "${FLEET_STATE_DIR:-}" ] && exit 0
-[ -d "$FLEET_STATE_DIR" ] || exit 0
 
-# ── Resolve TID + generation by session_id ───────────────────────────────────
 TID=""
 GENERATION=""
 
-if [ -n "$_stop_store_sh" ] && declare -f fleet_store_worker_by_session >/dev/null 2>&1; then
+if [ -n "${FLEET_WORKER_SESSION_ID:-}" ]; then
+  # The spawn environment names this worker. Another session in the same
+  # process tree (a nested run) is not the worker and writes nothing.
+  [ "$SESSION_ID" = "$FLEET_WORKER_SESSION_ID" ] || exit 0
+  TID="${FLEET_TICKET_ID:-}"
+  GENERATION="${FLEET_GENERATION:-}"
+  case "$GENERATION" in '' | *[!0-9]*) exit 0 ;; esac
+else
+  [ -z "${FLEET_STATE_DIR:-}" ] && exit 0
+  [ -d "$FLEET_STATE_DIR" ] || exit 0
+fi
+
+# ── Resolve TID + generation by session_id ───────────────────────────────────
+if [ -z "${FLEET_WORKER_SESSION_ID:-}" ] && [ -n "$_stop_store_sh" ] && declare -f fleet_store_worker_by_session >/dev/null 2>&1; then
   found=$(fleet_store_worker_by_session "$SESSION_ID" "$FLEET_STATE_DIR" 2>/dev/null || echo "")
   if [ -n "$found" ]; then
     TID="${found%%|*}"
@@ -60,7 +79,7 @@ if [ -n "$_stop_store_sh" ] && declare -f fleet_store_worker_by_session >/dev/nu
   fi
 fi
 
-if [ -z "$TID" ]; then
+if [ -z "${FLEET_WORKER_SESSION_ID:-}" ] && [ -z "$TID" ]; then
   for run_file in "$FLEET_STATE_DIR"/*-run.json; do
     [ -f "$run_file" ] || continue
     found_session=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1])).get('session_id',''))" "$run_file" 2>/dev/null || echo "")
@@ -97,6 +116,11 @@ case "$_xroot" in
   _xdir="${FLEET_WORKER_EXCHANGE_DIR%/}/${TID}"
   mkdir -p "$_xdir" 2>/dev/null || exit 0
   HOOK_FILE="${_xdir}/gen${GENERATION}-hook.json"
+  ;;
+*)
+  # Two users: the record goes to the exchange directory or nowhere; the
+  # state directory is control's.
+  [ -z "${FLEET_WORKER_SESSION_ID:-}" ] || exit 0
   ;;
 esac
 python3 -c "

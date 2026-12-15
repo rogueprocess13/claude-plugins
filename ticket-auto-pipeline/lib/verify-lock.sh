@@ -46,6 +46,11 @@
 # pre-create the lock and block every VERIFY, or forge the holder info. A
 # second uid's stack still cannot start silently: its ports are taken.
 #
+# Two users (two-user-split P4): with TICKET_TMP_OWNER_UID and
+# TICKET_TMP_GROUP_GID set the scratch dir is control's shared 3770 folder,
+# accepted under ticket-tmp.sh's named rule and only as exactly that folder.
+# The lock files are still each caller's own 0600 files.
+#
 # A VERIFY_LOCK_FILE override is used only when its directory is a real
 # directory we own with no group/other write bit, and when the lock and its
 # .holder/.info/.stop sidecars are, if present, regular files we own with no
@@ -106,16 +111,26 @@ source "$(dirname "${BASH_SOURCE[0]:-.}")/ticket-tmp.sh" 2>/dev/null ||
 # _verify_lock_trusted <lockfile> — 0 when the lock's directory and every
 # lock file that exists may be used (see the header). Prints why on refusal.
 _verify_lock_trusted() {
-  local lf="$1" d m f
+  local lf="$1" d m f named=0
   d=$(dirname "$lf")
-  if [ -L "$d" ] || [ ! -d "$d" ] || [ ! -O "$d" ]; then
-    echo "verify-lock: refusing lock dir $d (symlink, missing, or not ours)" >&2
-    return 1
+  # Two users (two-user-split P4): the scratch directory is control's, in
+  # the shared group, mode 3770, and ticket-tmp.sh has the one rule for it.
+  # That directory, and no other that is not ours, holds the lock then; the
+  # lock files in it are still the caller's own, made with umask 077.
+  if _ticket_tmp_named && [ "$d" = "${TICKET_TMP_DIR:-}" ] &&
+    [ "$(_ticket_tmp_named_dir 2>/dev/null)" = "$d" ]; then
+    named=1
   fi
-  m=$(_ticket_tmp_mode "$d")
-  if [[ ! "$m" =~ ^[0-7]+$ ]] || (((8#$m & 8#022) != 0)); then
-    echo "verify-lock: refusing lock dir $d (mode ${m:-?}, group/other writable)" >&2
-    return 1
+  if [ "$named" != 1 ]; then
+    if [ -L "$d" ] || [ ! -d "$d" ] || [ ! -O "$d" ]; then
+      echo "verify-lock: refusing lock dir $d (symlink, missing, or not ours)" >&2
+      return 1
+    fi
+    m=$(_ticket_tmp_mode "$d")
+    if [[ ! "$m" =~ ^[0-7]+$ ]] || (((8#$m & 8#022) != 0)); then
+      echo "verify-lock: refusing lock dir $d (mode ${m:-?}, group/other writable)" >&2
+      return 1
+    fi
   fi
   for f in "$lf" "$lf.holder" "$lf.info" "$lf.stop"; do
     [ -e "$f" ] || [ -L "$f" ] || continue

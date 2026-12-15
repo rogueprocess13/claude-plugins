@@ -46,6 +46,7 @@ from fleetd import log_dir as _log_dir_mod  # noqa: E402
 from fleetd import control_state as _control_state  # noqa: E402
 from fleetd import worker_file as _worker_file  # noqa: E402
 from fleetd import exchange as _exchange  # noqa: E402
+from fleetd import worker_dirs as _worker_dirs  # noqa: E402
 
 # The one module that starts, signals, checks and reaps a worker or a sidecar
 # process. Pure stdlib; a missing file is a broken install.
@@ -3835,6 +3836,12 @@ def spawn_whole_ticket(tid, generation, state_dir, reason='dispatched',
         claude_cmd=claude_cmd)
 
 
+# The session id of the worker itself, set for a worker in a two-user
+# deployment only (slice P4): the Stop hooks answer for that session and no
+# other, and take the ticket from `FLEET_TICKET_ID` and the generation from
+# `FLEET_GENERATION` beside it.
+WORKER_SESSION_ENV = 'FLEET_WORKER_SESSION_ID'
+
 # The user the spawner runs as in a two-user image.
 SPAWNER_UID = 0
 
@@ -4059,6 +4066,16 @@ def spawn_worker(tid, generation, state_dir, reason='dispatched',
 
     worker_log_dir = _resolved_log_dir(state_dir)
 
+    if kind == _spawn_backend.KIND_WORKER and _worker_file.zones_active():
+        # Two-user deployment (slice P4): the worker cannot read fleetd's
+        # store, so its Stop hooks take their session, ticket and
+        # generation from this environment (`stop-capture.sh`,
+        # `stop-failure.sh`). With no deployment file none of this is set
+        # and the hooks look the session up as before.
+        extra_env = dict(extra_env or {})
+        extra_env[WORKER_SESSION_ENV] = session_id
+        extra_env['FLEET_TICKET_ID'] = str(tid)
+
     worker_env = _build_worker_env(
         cmd, tid, generation, state_dir, worker_log_dir, run_id, phase,
         extra_env, kind=kind)
@@ -4086,8 +4103,24 @@ def spawn_worker(tid, generation, state_dir, reason='dispatched',
     if kind == _spawn_backend.KIND_WORKER:
         # Split layout only: the ticket's exchange directory exists before
         # its worker does, and holds no hook record for this generation yet.
-        # Never raises; a failure is one stderr line and the worker starts.
-        _exchange.prepare(state_dir, tid, generation)
+        # A failure is one stderr line and the worker starts. Two-user
+        # deployment (slice P4): the folder, or a name in it that control
+        # could not take from a worker's planted entry, holds the ticket
+        # like a start the spawner refused: one notice that names the file,
+        # and a new try later.
+        try:
+            _exchange.prepare(state_dir, tid, generation, strict=True)
+        except _exchange.NotReady as exc:
+            for fd in (out_fd, err_fd):
+                if fd is not None:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+            raise _spawner_client.SpawnerError(
+                _spawn_hold.EXCHANGE_NOT_READY if exc.folder
+                else _spawn_hold.EXCHANGE_NAME_TAKEN,
+                _spawn_hold.detail_of(exc.name)) from exc
     try:
         handle = backend.start(_spawn_backend.LaunchSpec(
             kind=kind, argv=cmd, env=worker_env,
@@ -4137,11 +4170,19 @@ def _phase_write_identity(tid, spawn, session_id, bracket_open=False):
     costs telemetry; refusing to spawn over an unwritable `/tmp` would cost
     the ticket. The failure is warned about rather than raised for the same
     reason `_store_do` swallows store failures.
+
+    One failure does stop the spawn, in a two-user deployment only: a name
+    in the scratch directory that a worker took first and control could not
+    take back (`spawn_hold.SCRATCH_NAME_TAKEN`). This runs before the
+    worker exists, so the ticket is held like a start the spawner refused,
+    with a notice that names the file.
     """
     try:
         _phase_mod.write_spawn_meta(tid, spawn, session_id,
                                     bracket_open=bracket_open)
         _phase_mod.write_phase_start_marker(tid, spawn.phase)
+    except _spawner_client.SpawnerError:
+        raise
     except OSError as exc:
         print(f'fleetd: spawn-meta write failed for {tid}/{spawn.phase}: '
               f'{exc}', file=sys.stderr)
@@ -5562,7 +5603,14 @@ class Supervisor:
         source checkout. Bounded by `lib_sync.DEFAULT_TIMEOUT_SECS`. Never
         raises: a failure is logged once per distinct failure and the cycle
         goes on.
+
+        Two-user deployment (two-user-split P7): nothing is started,
+        compared or written. That folder is in the worker's home, which
+        control neither runs from nor writes into; the image and the
+        worker's own sessions keep it.
         """
+        if _helper.two_user():
+            return 'two-user'
         self._control_facts_home_lib_check()
         try:
             if _lib_sync_mod is None:
@@ -7380,6 +7428,11 @@ class Supervisor:
         # Two-user deployment (slice P3): from here on every path outside
         # the control directory is walked by descriptor. Otherwise the
         # rules of before.
+        # Slice P4, two users only: the scratch directory's named owner
+        # and group go into fleetd's environment from the file, and the
+        # folder is made before the zones below open it.
+        if _worker_dirs.use_deployment(self._deployment):
+            _worker_dirs.ensure_scratch(self._deployment)
         # The tickets root is a worker's, whatever folder fleetd runs in.
         workspace = os.environ.get('FLEETD_WORKSPACE') or ''
         _control_state.open_worker_zones(
@@ -7565,7 +7618,8 @@ class Supervisor:
 
     @staticmethod
     def _self_check_script_root():
-        """'' when `FLEET_SCRIPT_ROOT` is set, usable and complete, else a
+        """'' when `FLEET_SCRIPT_ROOT` is set, usable and complete and, in
+        a two-user deployment, a folder the worker cannot change; else a
         fixed code."""
         try:
             if _helper.configured_root() is None:
@@ -7575,6 +7629,8 @@ class Supervisor:
             from fleetd import script_root as _script_root_mod
             if _script_root_mod.incomplete_refusal() is not None:
                 return 'SCRIPT_ROOT_INCOMPLETE'
+            if _script_root_mod.trust_refusal() is not None:
+                return _script_root_mod.NOT_TRUSTED_CODE
         except Exception:  # noqa: BLE001 - an unchecked root fails
             return 'SCRIPT_ROOT_UNCHECKED'
         return ''
@@ -7601,6 +7657,16 @@ class Supervisor:
         except Exception:  # noqa: BLE001 - an unchecked listener fails
             return 'FLEETD_SOCKET_UNCHECKED'
 
+    def _self_check_worker_dirs(self):
+        """'' when the exchange root and the scratch directory have the
+        shape of a two-user deployment, else a fixed code. Makes the
+        scratch directory when it is absent."""
+        try:
+            return _worker_dirs.problem(self._deployment,
+                                        str(self._state_dir))
+        except Exception:  # noqa: BLE001 - an unchecked folder fails
+            return 'WORKER_DIRS_UNCHECKED'
+
     def _self_check_facts(self):
         try:
             mode = _worker_env.fleetd_mode()
@@ -7619,6 +7685,7 @@ class Supervisor:
             probe=probe,
             helper_env=self._self_check_helper_env(),
             listen=self._self_check_listen(),
+            worker_dirs=self._self_check_worker_dirs(),
             control_git=self._self_check_control_git(),
         )
 

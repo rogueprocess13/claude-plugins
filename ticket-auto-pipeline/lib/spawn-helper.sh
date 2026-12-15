@@ -590,7 +590,9 @@ spawn_write_env() {
     echo "spawn_write_env: cannot create temp file" >&2
     return 1
   }
-  chmod 600 "$_tmp_env"
+  # 0640 with the scratch directory's named owner and group (two users:
+  # the other user of the pair reads this file), else 0600 as before.
+  chmod "$(ticket_tmp_file_mode 2>/dev/null || echo 600)" "$_tmp_env"
 
   {
     printf '%s\n' \
@@ -991,7 +993,7 @@ spawn_agent_pre() {
   # file, and a umask of 002 would otherwise make it group-writable.
   local meta_file="$_pair_meta"
   (umask 077 && : >>"$meta_file") 2>/dev/null || true
-  chmod 600 "$meta_file" 2>/dev/null || true
+  chmod "$(ticket_tmp_file_mode 2>/dev/null || echo 600)" "$meta_file" 2>/dev/null || true
   cat >"$meta_file" <<EOF
 PHASE=$PHASE
 STEP=$STEP

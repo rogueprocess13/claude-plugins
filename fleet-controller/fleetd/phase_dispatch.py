@@ -44,6 +44,8 @@ from pathlib import Path
 
 from fleetd import helper as _helper
 from fleetd import spawn_backend
+from fleetd import spawn_hold
+from fleetd import spawner_client
 from fleetd import worker_file
 
 # ── Paths ───────────────────────────────────────────────────────────────────
@@ -1364,10 +1366,17 @@ def _parse_env_file(env_file):
     verbatim); this undoes exactly that escaping, giving the same value
     `source` would. A value containing a newline spans lines and is not
     matched — no field spawn_write_env writes is multi-line in practice.
+
+    In a two-user deployment only control writes this file (phase dispatch
+    is required there), so one of any other owner is refused: a worker can
+    make the name before control's first preamble.
     """
     if not env_file:
         return {}
-    read = worker_file.log_text_path(env_file, what='env file read')
+    ids = worker_file.zone_ids()
+    read = worker_file.log_text_path(
+        env_file, what='env file read',
+        owner=None if ids is None else ids.control_uid)
     if not read.ok:
         return {}
     text = read.data
@@ -1561,12 +1570,14 @@ def ticket_tmp_dir():
     directory, owned by someone else, or has any group/other permission bit:
     a planted directory must cost telemetry, never redirect a write.
 
-    Named owner and group (control-state-split; for a deployment whose
-    control process and workers are two Linux users, not switched on
-    anywhere yet). With `TICKET_TMP_OWNER_UID` and `TICKET_TMP_GROUP_GID`
+    Named owner and group (control-state-split; two-user-split P4: for a
+    deployment whose control process and workers are two Linux users.
+    `worker_dirs.use_deployment` sets both names in fleetd's environment
+    from the deployment file and `worker_dirs.ensure_scratch` makes the
+    folder). With `TICKET_TMP_OWNER_UID` and `TICKET_TMP_GROUP_GID`
     both set, as numbers: `TICKET_TMP_DIR` must be set, the directory is
     never created here, and it is accepted only as a real directory owned by
-    exactly that uid, with exactly that group and mode exactly 2770. One of
+    exactly that uid, with exactly that group and mode exactly 3770. One of
     the two without the other, a value that is not a number, or no explicit
     directory: OSError. Both unset: the rule above, unchanged. The message
     names settings, never a value of one.
@@ -1587,10 +1598,10 @@ def ticket_tmp_dir():
         st = os.lstat(d)   # a missing directory raises; it is not created
         if (stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode)
                 or st.st_uid != int(owner) or st.st_gid != int(group)
-                or stat.S_IMODE(st.st_mode) != 0o2770):
+                or stat.S_IMODE(st.st_mode) != 0o3770):
             raise OSError(f'refusing scratch dir {d} (must be a directory '
                           f'with the owner TICKET_TMP_OWNER_UID names, the '
-                          f'group TICKET_TMP_GROUP_GID names and mode 2770)')
+                          f'group TICKET_TMP_GROUP_GID names and mode 3770)')
         return d
     d = Path(os.environ.get('TICKET_TMP_DIR') or f'/tmp/ticket-auto-{os.geteuid()}')
     try:
@@ -1628,6 +1639,13 @@ def _write_scratch(path, text):
     control alone. Raises OSError like the plain write it stands for."""
     written = worker_file.write_atomic_path(path, text, 0o640)
     if not written.ok:
+        if written.reason == worker_file.PLANTED:
+            # A worker's folder at the name, which could not be moved out
+            # of the way: the ticket is held with a notice that names the
+            # file (`spawn_hold`), like a start the spawner refused.
+            raise spawner_client.SpawnerError(
+                spawn_hold.SCRATCH_NAME_TAKEN,
+                spawn_hold.detail_of(Path(path).name))
         raise OSError(f'scratch file not written ({written.reason}): {path}')
 
 

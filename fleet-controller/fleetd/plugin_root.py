@@ -31,6 +31,31 @@ Test seams, both ignored in a fleet worker (FLEET_WORKER_PID or
 FLEET_GENERATION set): PLUGIN_ROOT_SELF (this module's own plugin folder) and
 PLUGIN_ROOT_FILE (the .plugin-root file to read).
 
+Two Linux users (two-user-split P7). On a host that has the deployment file
+(`DEPLOYMENT_FILE`; present at all: a bad file counts, and so does one that
+says one user), steps 2 and 3 use a file or a folder under one of two rules;
+step 1 is not judged, and with no deployment file nothing is looked at.
+  the worker  the process whose user id is the file's `worker_uid`: a pointer
+              or the record is read only when the file and its folder belong
+              to its own user or to root, and a folder is the answer only
+              when its plugin.json does.
+  control     every other process, fleetd first: a pointer, the record and an
+              answered folder's plugin.json are used only when nobody but
+              this user and root can change them or put something else in
+              their place. The file is a regular file and no link, and every
+              folder from / down to it is a real folder and no link; each
+              belongs to this user or to root and has no write bit for its
+              group or for others (with an access control list the group bit
+              is the list's mask, so the user's own group is refused too).
+              So fleetd never takes a plugin folder through the worker's
+              home, a link in it or a folder the worker can rename.
+A refused file is one stderr line that names it. Who the worker is: the
+deployment file must hold the name "worker_uid" exactly once, with a plain
+whole number as its value, and no NUL byte; anything else gives control's
+rule (`worker_uid_of`, the same reading as the bash side). The file's path,
+the user id and the folder the walk starts at are arguments
+(`deployment_file`, `uid`, `top`), never read from the environment.
+
 Stdlib only. CLI: `python3 plugin_root.py <plugin>`; exit 0 found, 1 not
 found, 2 usage.
 """
@@ -39,12 +64,142 @@ import json
 import os
 import re
 import sys
+import stat
 import time
 
 _OWN_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _PLUGIN_NAME_RE = re.compile(r'^[a-z0-9-]+$')
 _READ_TRIES = 3
 _READ_PAUSE_SECS = 0.15
+DEPLOYMENT_FILE = '/etc/fleet-controller/deployment.json'
+
+
+_WORKER_UID_RE = re.compile(rb'"worker_uid" *: *([0-9]+) *[,}]')
+
+
+def worker_uid_of(deployment_file):
+    """The worker's user id as text, or None: the file cannot be read, holds
+    a NUL byte, has the name "worker_uid" not exactly once, or gives it a
+    value that is not a plain whole number (digits, no leading zero, then
+    `,` or `}`). `lib/plugin-root.sh` reads it the same way."""
+    try:
+        with open(deployment_file, 'rb') as fh:
+            text = fh.read()
+    except OSError:
+        return None
+    if b'\0' in text:
+        return None
+    for char in (b'\n', b'\r', b'\t'):
+        text = text.replace(char, b' ')
+    if text.count(b'"worker_uid"') != 1:
+        return None
+    hit = _WORKER_UID_RE.search(text)
+    if not hit:
+        return None
+    number = hit.group(1).decode('ascii')
+    if len(number) > 1 and number.startswith('0'):
+        return None
+    return number
+
+
+class _Trust:
+    """The rule of one lookup: `none` with no deployment file, `worker` when
+    the file names this user's id as "worker_uid", else `control` (also for
+    a file `worker_uid_of` cannot read a worker from: the stricter rule)."""
+
+    def __init__(self, deployment_file=DEPLOYMENT_FILE, uid=None,
+                 stderr=None, top='/'):
+        self.on = bool(deployment_file) and os.path.lexists(deployment_file)
+        self.uid = uid
+        self.top = top
+        self.stderr = stderr
+        self.role = 'none'
+        if self.on:
+            self.role = 'control'
+            if worker_uid_of(deployment_file) == str(self._me()):
+                self.role = 'worker'
+
+    def _me(self):
+        return os.geteuid() if self.uid is None else self.uid
+
+    def _say(self, text):
+        print(text, file=self.stderr if self.stderr is not None else sys.stderr)
+
+    def ok(self, path):
+        """The worker's rule. True when `path` (a link followed) may be
+        used: there is no deployment file, or it belongs to the caller's own
+        user or to root. Else one stderr line that names it."""
+        if not self.on:
+            return True
+        try:
+            owner = os.stat(path).st_uid
+        except OSError:
+            owner = None
+        if owner is not None and owner in (self._me(), 0):
+            return True
+        self._say(f'plugin-root: {path} does not belong to this user or to '
+                  'root; not used (two-user deployment)')
+        return False
+
+    def _mode_ok(self, info, folder):
+        kind = stat.S_ISDIR if folder else stat.S_ISREG
+        if not kind(info.st_mode):
+            return False
+        if info.st_uid not in (self._me(), 0):
+            return False
+        return not info.st_mode & 0o022
+
+    def fixed(self, path):
+        """Control's rule. True when the regular file `path` is one that
+        nobody but this user and root can change or replace: no link, and
+        every folder from `top` down to it a real folder, each owned by this
+        user or root with no write bit for its group or for others. Else
+        one stderr line."""
+        path = str(path)
+        top = self.top.rstrip('/')
+        good = path.startswith('/')
+        if not path.startswith(top + '/'):
+            top = ''
+        parts = [p for p in path[len(top):].split('/') if p]
+        if '.' in parts or '..' in parts or not parts:
+            good = False
+        if good:
+            cur = top
+            try:
+                good = self._mode_ok(os.lstat(top or '/'), True)
+                for index, part in enumerate(parts):
+                    cur = cur + '/' + part
+                    info = os.lstat(cur)
+                    if not self._mode_ok(info, index + 1 < len(parts)):
+                        good = False
+            except OSError:
+                good = False
+        if good:
+            return True
+        self._say(f'plugin-root: {path}: it or a folder above it is a link, '
+                  'belongs to another user, or has a write bit for its group '
+                  'or for others (chmod g-w,o-w); not used (two-user '
+                  'deployment)')
+        return False
+
+    def use(self, path):
+        """Whether the pointer or record file `path` may be read."""
+        if self.role == 'none':
+            return True
+        if self.role == 'worker':
+            if '/' in path and not self.ok(path.rsplit('/', 1)[0]):
+                return False
+            return self.ok(path)
+        return self.fixed(path)
+
+    def answer(self, folder):
+        """Whether the plugin folder may be the answer of step 2 or 3."""
+        manifest = _strip(folder) + '/.claude-plugin/plugin.json'
+        if self.role == 'none':
+            return True
+        if self.role == 'worker':
+            return self.ok(manifest)
+        return self.fixed(manifest)
 
 
 def _worker(env):
@@ -105,12 +260,14 @@ def _tree(folder, plugin):
     return None
 
 
-def _marker(path):
+def _marker(path, trust=None):
     """First line of a plain file (not a symlink) holding an absolute path."""
     if not path:
         return None
     try:
         if os.path.islink(path) or not os.path.isfile(path):
+            return None
+        if trust is not None and not trust.use(path):
             return None
         with open(path, encoding='utf-8', errors='replace') as fh:
             line = fh.readline()
@@ -137,16 +294,21 @@ def _in_project(project, cwd, cwd_real):
             or (cwd_real + '/').startswith(project + '/'))
 
 
-def records(home=None, cwd=None, sleep=time.sleep, stderr=None):
+def records(home=None, cwd=None, sleep=time.sleep, stderr=None,
+            deployment_file=DEPLOYMENT_FILE, uid=None, top='/'):
     """{plugin: (version, installPath)} for every plugin with a record: the
     entry with the newest `lastUpdated`, the folder not checked. None when
     there is no readable record (no file, not parseable after three reads, or
-    a `version` other than 2, which also writes one line to stderr)."""
+    a `version` other than 2, which also writes one line to stderr), and on a
+    host with a deployment file when the record is refused by the caller's
+    rule (one stderr line)."""
     home = home if home is not None else os.environ.get('HOME', '')
     if not home:
         return None
     path = os.path.join(home, '.claude', 'plugins', 'installed_plugins.json')
     if not os.path.isfile(path):
+        return None
+    if not _Trust(deployment_file, uid, stderr, top).use(path):
         return None
     if cwd is None:
         cwd = os.environ.get('PWD') or os.getcwd()
@@ -219,13 +381,17 @@ def records(home=None, cwd=None, sleep=time.sleep, stderr=None):
 
 
 def plugin_root(plugin, marker=None, home=None, cwd=None, env=None,
-                sleep=time.sleep, stderr=None):
+                sleep=time.sleep, stderr=None,
+                deployment_file=DEPLOYMENT_FILE, uid=None, top='/'):
     """The folder of `plugin` as a string, or None.
 
     `marker` is the recorded-root file read in step 2 (default
-    <home>/.claude/skills/lib/.plugin-root).
+    <home>/.claude/skills/lib/.plugin-root). `deployment_file`, `uid` and
+    `top` (default: the fixed path, the caller's own user, the root folder)
+    are for the tests.
     """
     env = os.environ if env is None else env
+    trust = _Trust(deployment_file, uid, stderr, top)
     home = home if home is not None else env.get('HOME', '')
     if not isinstance(plugin, str) or not _PLUGIN_NAME_RE.match(plugin):
         return None
@@ -245,25 +411,28 @@ def plugin_root(plugin, marker=None, home=None, cwd=None, env=None,
     if home:
         skills_lib = os.path.join(home, '.claude', 'skills', 'lib')
         if plugin == 'ticket-planner':
-            dev = _marker(os.path.join(skills_lib, '.ticket-planner-dev-root'))
+            dev = _marker(os.path.join(skills_lib, '.ticket-planner-dev-root'),
+                          trust)
             if dev and os.path.isdir(dev) and not _under(dev, cache):
                 found = _tree(dev, plugin)
-                if found:
+                if found and trust.answer(found):
                     return found
-                if _name_is(dev + '/' + plugin, plugin):
+                if _name_is(dev + '/' + plugin, plugin) \
+                        and trust.answer(dev + '/' + plugin):
                     return dev + '/' + plugin
         if env.get('PLUGIN_ROOT_FILE') and not worker:
             marker = env['PLUGIN_ROOT_FILE']
         elif not marker:
             marker = os.path.join(skills_lib, '.plugin-root')
-        dev = _marker(str(marker))
+        dev = _marker(str(marker), trust)
         if dev and os.path.isdir(dev) and not _under(dev, cache):
             found = _tree(dev, plugin)
-            if found:
+            if found and trust.answer(found):
                 return found
 
     # 3. the install record
-    recs = records(home=home, cwd=cwd, sleep=sleep, stderr=stderr)
+    recs = records(home=home, cwd=cwd, sleep=sleep, stderr=stderr,
+                   deployment_file=deployment_file, uid=uid, top=top)
     if not recs or plugin not in recs:
         return None
     path = recs[plugin][1]
@@ -272,6 +441,8 @@ def plugin_root(plugin, marker=None, home=None, cwd=None, env=None,
     if not os.path.isfile(os.path.join(path, '.claude-plugin', 'plugin.json')):
         return None
     if not _under(path, os.path.join(home, '.claude', 'plugins')):
+        return None
+    if not trust.answer(path):
         return None
     return path
 
