@@ -378,7 +378,7 @@ MODE_INHERIT = 'inherit'
 MODE_NARROW = 'narrow'
 HELPER_MODE_SETTING = 'FLEET_HELPER_ENV_MODE'
 # The tools control's scripts need on the fixed PATH.
-_TOOLS = ('bash', 'git', 'jq', 'python3', 'gh', 'curl')
+_TOOLS = ('bash', 'git', 'jq', 'python3', 'gh', 'curl')  # git-ok: names looked up on PATH, runs nothing
 _NAME_SHAPE = re.compile(r'^[A-Za-z_][A-Za-z0-9_]{0,127}$')
 
 # What the deployment file said: None, or (the PATH it names or '',).
