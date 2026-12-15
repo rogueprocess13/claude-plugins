@@ -442,14 +442,24 @@ class UnixHTTPServer(http.server.HTTPServer):
             return True
         self.refused += 1
         try:
-            # Take what the peer already sent, so that closing does not
-            # reset the connection before it reads the answer. Never parsed.
+            # Answer, then take what the peer still sends (a body that
+            # follows its headers) until it closes, so that the peer reads
+            # the answer and not a reset or a broken pipe. Bounded: 64 KiB
+            # and about half a second. Nothing read here is parsed.
             request.settimeout(0.2)
             try:
                 request.recv(65536)
             except OSError:
                 pass
             request.sendall(_REFUSAL)
+            request.shutdown(socket.SHUT_WR)
+            left = 65536
+            deadline = time.monotonic() + 0.3
+            while left > 0 and time.monotonic() < deadline:
+                data = request.recv(min(left, 65536))
+                if not data:
+                    break
+                left -= len(data)
         except OSError:
             pass
         return False
