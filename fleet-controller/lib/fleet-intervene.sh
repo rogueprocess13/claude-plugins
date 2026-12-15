@@ -378,17 +378,18 @@ _fleet_handles_gone() {
   return 0
 }
 
-# _fleet_kill_through_spawner <tid> <reason> <state_dir> <log> <hb_log> <grace>
-# The rungs of fleet_kill_pipeline for a worker of another user. The workers
-# are the ones the spawner holds for the ticket when the kill begins, named
-# by handle: no pid is signalled, and a worker that starts later is not
-# touched. The stop files are written already. Returns 0 when every one is
+# _fleet_kill_through_spawner <tid> <reason> <state_dir> <log> <hb_log> <grace> <rows>
+# The rungs of fleet_kill_pipeline for a worker of another user. <rows> is
+# what `spawner-run workers --ticket` printed before the stop files were
+# written (a worker may end on them at once, and its generation is fenced
+# all the same), or `unknown`. The workers are named by handle: no pid is
+# signalled, and a worker that starts later is not touched. Returns 0 when every one is
 # gone, 3 when one is not or the spawner gives no answer (kill-unverified).
 _fleet_kill_through_spawner() {
-  local tid="$1" reason="$2" state_dir="$3" log_file="$4" hb_file="$5" grace="$6"
-  local rows handle gen top_gen=0 method="" rung _ why
+  local tid="$1" reason="$2" state_dir="$3" log_file="$4" hb_file="$5" grace="$6" rows="$7"
+  local handle gen top_gen=0 method="" rung _ why
   local -a handles=()
-  if rows=$(_fleet_spawner_run workers --ticket "$tid" 2>/dev/null); then
+  if [ "$rows" != unknown ]; then
     while read -r _ handle _ gen; do
       [ -n "$handle" ] || continue
       handles+=("$handle")
@@ -488,6 +489,12 @@ fleet_kill_pipeline() {
   # Write intervention log entry
   _log_pipeline "$log_file" "META" "fleet-intervention" "warn" "KILL; reason=${reason}"
 
+  # Two users: which workers this kill is about, before any of them can end.
+  local spawner_rows=""
+  if fleet_two_user; then
+    spawner_rows=$(_fleet_spawner_run workers --ticket "$tid" 2>/dev/null) || spawner_rows=unknown
+  fi
+
   # Touch stop files (workspace-relative state dir)
   fleet_stop_background "$tid" "$state_dir"
 
@@ -505,7 +512,7 @@ fleet_kill_pipeline() {
 
   if fleet_two_user; then
     _fleet_kill_through_spawner "$tid" "$reason" "$state_dir" "$log_file" \
-      "$hb_file" "$kill_grace"
+      "$hb_file" "$kill_grace" "$spawner_rows"
     return
   fi
 

@@ -438,7 +438,7 @@ class Bash(_Base):
         """Phase workers have no `T-1-run.json`: the spawner names them."""
         worker = self.start(gen=4)
         other = self.start(ticket='T-2')
-        out = self.kill_t1()
+        out = self.kill_t1(FLEET_KILL_GRACE_SECS='4')
         self.assertIn('killed T-1 (SIGINT)', out)
         self.assertIn('rc=0', out)
         self.assertIn('event gen=4', out)
@@ -458,9 +458,14 @@ class Bash(_Base):
         self.assertFalse(self.killed.exists())
 
     def test_a_worker_that_stops_by_itself(self):
-        self.start('sleep 0.8')
-        self.assertIn('killed T-1 (cooperative)', self.kill_t1())
+        # It ends on the stop file, so however slow the script starts.
+        stop = self.bash(f'_fleet_stop_file T-1 pinger "{self.logs}"').stdout
+        self.assertIn(str(self.logs), stop)
+        self.start(f'until [ -e "{stop.strip()}" ]; do sleep 0.05; done')
+        self.assertIn('killed T-1 (cooperative)',
+                      self.kill_t1(FLEET_KILL_GRACE_SECS='5'))
         self.assertEqual(self.signals(), [])
+        self.assertEqual(self.fence(), 1)
 
     def test_no_running_worker(self):
         self.run_record('T-1', os.getpid())
