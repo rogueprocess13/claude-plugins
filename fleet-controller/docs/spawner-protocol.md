@@ -100,6 +100,8 @@ It ends, with `KILL`, every process of the worker uid, unless one of these is tr
 
 A worker's tools run commands in sessions of their own, so the session alone does not say whose a process is. The parent chain does, because **every leader is a child subreaper** (`PR_SET_CHILD_SUBREAPER`, set before `exec` and kept across it): a detached child of a live leader stays below that leader, and what an ended leader leaves falls to PID 1 and is swept.
 
+- **A zombie is never something to end.** A process that has ended and waits to be reaped has nothing left to stop, and no signal removes it. The server skips it, above all the leader of every unreleased handle, which the server itself keeps as a zombie: a sweep that counted it would never end, and no handle would reach `exited`.
+- **State `Z` alone does not make a zombie.** A process whose first thread has ended while others still run reads `Z` too, and its code goes on. Only state `Z` with a thread count of 1 (field 20 of `/proc/<pid>/stat`) is a zombie. With more threads the process is judged and ended like any other, and a leader in that state has not exited. `/proc/<pid>` of such a process may belong to root, so the server takes the uid from the `Uid:` line of `/proc/<pid>/status`, never from the owner of the folder.
 - The sweep is done when one whole pass over the processes found nothing to end and nothing it could not judge.
 - A parent chain that cannot be read to its end (a process on it exited meanwhile) is read again in the next pass. It is never a reason to end the process.
 - A start in progress is never swept, at any point between the fork and the child's own session and uid.

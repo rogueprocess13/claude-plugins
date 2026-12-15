@@ -129,9 +129,11 @@ def _parent(pid):
 
 
 def _ticks_and_session(pid):
+    """(start ticks, session, whether it is a zombie). State `Z` with more
+    than one thread is a process that still runs."""
     stat = Path(f'/proc/{pid}/stat').read_text()
     rest = stat[stat.rfind(')') + 2:].split()
-    return int(rest[19]), int(rest[3]), rest[0]
+    return int(rest[19]), int(rest[3]), rest[0] == 'Z' and rest[17] == '1'
 
 
 class FakeSpawner:
@@ -463,9 +465,12 @@ class FakeSpawner:
     @staticmethod
     def _pump(pipe, write, swept):
         """Read `pipe` to its end, or until it is empty after the sweep."""
+        # Not `select`, which takes no descriptor above 1023.
+        ready = select.poll()
+        ready.register(pipe, select.POLLIN)
         while True:
             last = swept.is_set()
-            if select.select([pipe], [], [], 0 if last else 0.05)[0]:
+            if ready.poll(0 if last else 50):
                 data = os.read(pipe.fileno(), 65536)
                 if not data:
                     break
@@ -528,7 +533,7 @@ class FakeSpawner:
         live = set()
         for pid in self.leaders:
             try:
-                if _ticks_and_session(pid)[2] != 'Z':
+                if not _ticks_and_session(pid)[2]:
                     live.add(pid)
             except OSError:
                 pass
@@ -538,12 +543,16 @@ class FakeSpawner:
             if not entry.isdigit():
                 continue
             try:
-                if mark not in Path(f'/proc/{entry}/environ').read_bytes():
+                _, session, zombie = _ticks_and_session(entry)
+                # A zombie's environment is empty, and that of a process
+                # whose first thread ended cannot be read.
+                if session not in self.leaders and (
+                        mark not in Path(f'/proc/{entry}/environ')
+                        .read_bytes()):
                     continue
-                _, session, state = _ticks_and_session(entry)
             except (OSError, IndexError, ValueError):
                 continue
-            if state == 'Z' or session in live:
+            if zombie or session in live:
                 continue
             verdict = self._owned(int(entry), live)
             if verdict is True:
@@ -574,10 +583,10 @@ class FakeSpawner:
         for entry in os.listdir('/proc'):
             if entry.isdigit():
                 try:
-                    _, session, state = _ticks_and_session(entry)
+                    _, session, zombie = _ticks_and_session(entry)
                 except (OSError, IndexError, ValueError):
                     continue
-                if session == sid and state != 'Z':
+                if session == sid and not zombie:
                     out.append(int(entry))
         return out
 
@@ -597,8 +606,7 @@ class FakeSpawner:
 
     def _do_signal(self, f):
         item = self._get(f['handle'])
-        _, _, state = _ticks_and_session(item['pid'])
-        if state == 'Z' or item['exited']:
+        if _ticks_and_session(item['pid'])[2] or item['exited']:
             return {'sent': False}
         if self.deaf:
             self.deaf -= 1

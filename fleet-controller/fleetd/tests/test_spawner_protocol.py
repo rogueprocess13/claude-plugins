@@ -6,7 +6,9 @@ the backend tests that use the fake mean something.
 """
 
 import json
+import os
 import re
+import resource
 import shutil
 import socket
 import sys
@@ -124,6 +126,43 @@ class FakeHolds(unittest.TestCase):
             'signal', handle=ended['handle'], signal='KILL')['sent'])
         self.sp.sweep_stuck = False
         self.assertTrue(self.sp.handles[ended['handle']]['done'].wait(10))
+
+    def test_a_process_whose_first_thread_ended_is_no_zombie(self):
+        """It reads `Z`, and its other thread runs on: the sweep ends it.
+        Its leader, not yet released, is a zombie and is skipped."""
+        code = ('import ctypes, threading, time\n'
+                'threading.Thread(target=time.sleep, args=(300,)).start()\n'
+                'ctypes.CDLL(None).pthread_exit(None)\n')
+        pid_file = self.root / 'pid'
+        started = self.start('a', 1, argv=[
+            '/bin/sh', '-c',
+            f'{sys.executable} -c "$1" & echo $! > {pid_file}\n'
+            'until read -r s < /proc/$!/stat && [ "${s#*) Z}" != "$s" ]; '
+            'do sleep 0.05; done', 'sh', code])
+        self.assertTrue(
+            self.sp.handles[started['handle']]['done'].wait(20))
+        left = int(pid_file.read_text())
+        for _ in range(100):  # until init has reaped it
+            if not os.path.exists(f'/proc/{left}'):
+                break
+            time.sleep(0.05)
+        self.assertFalse(os.path.exists(f'/proc/{left}'))
+
+    def test_many_open_descriptors(self):
+        limit = resource.getrlimit(resource.RLIMIT_NOFILE)
+        self.addCleanup(resource.setrlimit, resource.RLIMIT_NOFILE, limit)
+        resource.setrlimit(resource.RLIMIT_NOFILE, (limit[1], limit[1]))
+        null = os.open(os.devnull, os.O_RDONLY)
+        taken = [null] + [os.dup(null) for _ in range(1100)]
+        try:
+            started = self.start('a', 1, argv=['/bin/sh', '-c', 'echo x'])
+            self.assertTrue(
+                self.sp.handles[started['handle']]['done'].wait(10))
+        finally:
+            for fd in taken:
+                os.close(fd)
+        self.assertEqual(
+            (self.sp.capture_dir / 'T-1-gen1.json').read_text(), 'x\n')
 
     def test_no_marker_no_selftest(self):
         self.sp.test_build = False
