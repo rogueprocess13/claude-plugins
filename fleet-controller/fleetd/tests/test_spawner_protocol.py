@@ -12,6 +12,7 @@ import socket
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -54,6 +55,83 @@ class SharedCases(unittest.TestCase):
         self.assertEqual(used - set(re.findall(r'`([A-Z_]+)`', table)), set())
         for test in ('T31', 'T32', 'T33', 'T34', 'T88', 'T89'):
             self.assertTrue(any(test in c['covers'] for c in cases), test)
+
+
+class FakeHolds(unittest.TestCase):
+    """What no shared case can show: the fake with a slow start, and with a
+    sweep that does not finish."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(prefix='fleetd-fake-')).resolve()
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        self.sp = FakeSpawner(self.root, limit=2)
+        self.sp.__enter__()
+        self.addCleanup(self.sp.__exit__)
+
+    def ask(self, request, **fields):
+        return client.call(self.sp.socket_path,
+                           dict(fields, request=request), timeout=10)
+
+    def start(self, ref, gen, **over):
+        return self.ask('start', **{
+            'ref': ref, 'kind': 'worker', 'ticket': 'T-1', 'generation': gen,
+            'argv': ['/bin/sh', '-c', 'exec sleep 300'], 'env': {},
+            'cwd': str(self.root), 'capture': {
+                'stdout': f'T-1-gen{gen}.json',
+                'stderr': f'T-1-gen{gen}.stderr'}, **over})
+
+    def refused(self, code, *args, **kw):
+        with self.assertRaises(client.SpawnerError) as got:
+            self.start(*args, **kw)
+        self.assertEqual(got.exception.code, code)
+
+    def test_a_start_in_progress_holds_its_reservations(self):
+        self.sp.start_delay = 1.5
+        replies = []
+        threads = [threading.Thread(
+            target=lambda: replies.append(self.start('a', 1)))
+            for _ in range(3)]
+        for thread in threads:
+            thread.start()
+        while not self.sp.starts:
+            time.sleep(0.01)
+        self.assertEqual(self.ask('held')['handles'], [])
+        self.refused('CAPTURE_NAME_REFUSED', 'b', 1)
+        self.refused('BAD_FIELD', 'a', 2)
+        with self.assertRaises(client.SpawnerError) as got:
+            self.ask('capture-remove', name='T-1-gen1.json')
+        self.assertEqual(got.exception.code, 'CAPTURE_IN_USE')
+        self.sp.limit = 1
+        self.refused('LIMIT_REACHED', 'c', 3)
+        self.assertEqual(replies, [])
+        for thread in threads:
+            thread.join(10)
+        self.assertEqual(len(replies), 3)
+        self.assertEqual(len({r['handle'] for r in replies}), 1)
+        self.assertEqual(len(self.sp.handles), 1)
+
+    def test_a_sweep_that_does_not_finish(self):
+        self.sp.sweep_stuck = True
+        ended = self.start('a', 1, argv=['/bin/sh', '-c', 'exit 0'])
+        while not self.sp.handles[ended['handle']]['exited']:
+            time.sleep(0.01)
+        other = self.start('b', 2)  # served meanwhile
+        self.assertTrue(self.ask('alive', handle=other['handle'])['alive'])
+        for _ in range(5):
+            self.assertEqual(
+                self.ask('wait', handle=ended['handle'])['state'], 'running')
+        self.assertFalse(self.ask(
+            'signal', handle=ended['handle'], signal='KILL')['sent'])
+        self.sp.sweep_stuck = False
+        self.assertTrue(self.sp.handles[ended['handle']]['done'].wait(10))
+
+    def test_no_marker_no_selftest(self):
+        self.sp.test_build = False
+        for request in ('selftest', 'no-such-request'):
+            with self.assertRaises(client.SpawnerError) as got:
+                self.ask(request)
+            self.assertEqual((got.exception.code, got.exception.detail),
+                             ('UNKNOWN_REQUEST', ''))
 
 
 class ClientWire(unittest.TestCase):

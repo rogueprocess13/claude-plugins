@@ -13,6 +13,7 @@ The words MUST, MUST NOT and MAY are requirements on the server, unless the clie
 - [Peers](#peers)
 - [Order of checks](#order-of-checks)
 - [Handles and their life](#handles-and-their-life)
+- [The sweep](#the-sweep)
 - [Requests](#requests)
 - [Environment](#environment)
 - [Captures](#captures)
@@ -82,10 +83,27 @@ A **handle** is a string the server makes for each `start` and `shell`: 1 to 64 
 
 A handle has one of two states, `running` and `exited`, and then it is released and gone.
 
-- **`running`** lasts from the start until all of this is done: the leader has exited, the sweep has ended (no process of the session is left), both output pipes are read to the end, and the capture files are closed. So when a client sees `exited`, the captures are complete.
+- **`running`** lasts from the start until all of this is done: the leader has exited, [the sweep](#the-sweep) has ended, what the output pipes still hold is read, and the capture files are closed. So when a client sees `exited`, the captures are complete. After the sweep the server reads each pipe until it is empty or at its end and then closes it: it never waits for an end of file, because another process may hold the write end.
 - **`exited`** lasts until a `wait` with `release` true. The exit is kept for as long as that takes, also across a restart of fleetd.
 - **The server MUST NOT reap the leader before the handle is released.** It learns of the exit with `waitid(..., WEXITED | WNOWAIT)` and leaves the process as a zombie. So the pid and the session id of an unreleased handle can never belong to another process, and one pid never stands for two unreleased handles.
-- At most 64 handles of all kinds may be unreleased, else `LIMIT_REACHED`.
+- At most 64 handles of all kinds may be unreleased, else `LIMIT_REACHED`. A start in progress takes one of the 64 places.
+- A handle is **live** while its leader has not exited. A `job`, a `selftest` and a `probe` have no handle that a client can name, but while their leader runs they are live handles for the sweep.
+
+## The sweep
+
+The sweep ends what a worker leaves behind. The server runs it after every leader exit (a job's, a selftest's and a probe's included) and after every `KILL`.
+
+It ends, with `KILL`, every process of the worker uid, unless one of these is true:
+
+- its session is the session of a live handle, or
+- its parent chain reaches the leader of a live handle.
+
+A worker's tools run commands in sessions of their own, so the session alone does not say whose a process is. The parent chain does, because **every leader is a child subreaper** (`PR_SET_CHILD_SUBREAPER`, set before `exec` and kept across it): a detached child of a live leader stays below that leader, and what an ended leader leaves falls to PID 1 and is swept.
+
+- The sweep is done when one whole pass over the processes found nothing to end and nothing it could not judge.
+- A parent chain that cannot be read to its end (a process on it exited meanwhile) is read again in the next pass. It is never a reason to end the process.
+- A start in progress is never swept, at any point between the fork and the child's own session and uid.
+- **It may not finish** (a fork bomb). One pass is bounded: it ends each process it found at most once. Between two passes the server serves other requests. The handle stays `running` until the sweep is done, however long that takes, and so does every other handle whose leader has exited.
 
 ## Requests
 
@@ -109,14 +127,35 @@ Starts one process as the worker user.
 Checks, in order:
 
 1. The server has begun to stop: `STOPPING`.
-2. `ref` is the `ref` of an unreleased handle: the reply of that start is sent again and nothing is started. This makes a repeated `start` safe.
-3. 64 unreleased handles: `LIMIT_REACHED`.
+2. `ref` is the `ref` of an unreleased handle or of a start in progress: this request is a **repeat** and starts nothing (below).
+3. All 64 places are taken: `LIMIT_REACHED`.
 4. Executable and arguments are on the server's allow-list for the kind, else `EXECUTABLE_REFUSED`.
 5. Every environment name is allowed, else `ENV_REFUSED` with the name in `detail` ([Environment](#environment)).
 6. `cwd` opens as a folder below the workspace with `openat2(RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS)`, else `CWD_REFUSED`.
-7. A capture name matches the pattern, the two names differ, and no running handle has either name, else `CAPTURE_NAME_REFUSED`.
+7. Each capture name is one for its stream, the two names differ, and no running handle and no start in progress has either name, else `CAPTURE_NAME_REFUSED`.
 
-Then the child: `setgroups`, `setgid`, `setuid` to the worker, no inherited descriptor above 2, standard input from `/dev/null`, `setsid`, umask 002, `fchdir` to the descriptor of step 6, the environment, `exec`. A failure in the child up to and including `exec` is `START_FAILED` with the errno name in `detail`; no handle is left.
+**Reservation.** The checks and the reservation of the `ref`, both capture names and one of the 64 places are one atomic step: two requests never both pass on the same `ref`, the same name or the last place. The server does nothing slow before the reservation is made. A start that fails releases all of it.
+
+**Repeat.** A repeat makes `start` safe to send again after a lost reply:
+
+- Every field must have the value of the first request (an absent optional field counts as its default), else `BAD_FIELD` with `detail` `ref`.
+- The first start has a handle: its reply is sent again, also when the handle is `exited`.
+- The first start is in progress: the repeat waits for it and gets the same reply, success or failure.
+- The first start failed or its handle was released: the `ref` is free, and the request is a new start.
+
+A start in progress is not in `held`.
+
+Then the child:
+
+- `setsid`, and child subreaper ([The sweep](#the-sweep))
+- `setgroups`, `setgid`, `setuid` to the worker
+- every capability set (permitted, effective, inheritable, ambient) and the bounding set empty
+- `no_new_privs` set
+- signal mask empty and every signal disposition the default
+- no inherited descriptor above 2, standard input from `/dev/null`
+- umask 002, `fchdir` to the descriptor of step 6, the environment, `exec`
+
+A child that cannot do one of these MUST NOT `exec`. A failure in the child up to and including `exec` is `START_FAILED` with the errno name in `detail`; no handle is left.
 
 ```json
 {"v": 1, "ok": true, "handle": "h-5f2a", "pid": 4711, "start_ticks": 998877}
@@ -131,7 +170,7 @@ Then the child: `setgroups`, `setgid`, `setuid` to the worker, no inherited desc
 | `handle` | string | required |
 | `signal` | `"INT"`, `"TERM"` or `"KILL"` | required |
 
-The signal goes to the leader through its pidfd, and to the process group. After `KILL` the server sweeps. The reply has `sent`: true when the leader had not exited, false for a handle whose leader has exited (that is not an error; nothing is sent). `NO_SUCH_HANDLE` for a handle that is not there.
+One request delivers the signal **exactly once** to each process of the leader's process group, the leader included: one `killpg`, and nothing to the leader besides. The leader leads its session, so it cannot leave that group, and it is not reaped, so the group's id cannot belong to anyone else. After `KILL` the server sweeps. The reply has `sent`: true when the leader had not exited, false for a handle whose leader has exited (that is not an error; nothing is sent). `NO_SUCH_HANDLE` for a handle that is not there.
 
 There is no request that signals by pid.
 
@@ -200,7 +239,7 @@ Runs one program from the allow-list (kind `job`) as the worker, to its end, and
 | `argv`, `env`, `cwd` | as for `start` | required |
 | `timeout_ms` | integer, 1 to 600000 | required |
 
-Checks 1 and 4 to 6 of `start`. A job has no handle; while it runs its session is one the sweep leaves alone. At the limit the server kills the session.
+Checks 1 and 4 to 6 of `start`. A job has no handle, but it is a live one for [the sweep](#the-sweep) while it runs. At the limit the server sends `KILL` to its process group. The reply is sent after the sweep.
 
 ```json
 {"v": 1, "ok": true, "exit_type": "exit", "exit_code": 0, "timed_out": false,
@@ -236,7 +275,7 @@ Both are the integers 0 or 1. A bad file is `two_user` 1, `managed` 0.
 
 ### `selftest`
 
-Only in a test build; every other build answers `UNKNOWN_REQUEST`. The fields, limits and reply of `job`, but any absolute path may be run. It lets a smoke test act as the worker.
+Only in a **test build**: an image that holds a marker file, owned by root and written when the image was built. Nothing else makes a test build: no environment variable, no request and no key of the deployment file. Without the marker the reply is the one for a request that does not exist, `UNKNOWN_REQUEST`. The fields, limits and reply of `job`, but any absolute path may be run. It lets a smoke test act as the worker.
 
 ## Environment
 
@@ -252,7 +291,9 @@ A refused name refuses the whole request (`ENV_REFUSED`); it is never dropped in
 
 ## Captures
 
-A capture name is `^[A-Za-z0-9][A-Za-z0-9_-]{0,127}-gen[0-9]{1,9}\.(json|ndjson|stderr)$`: ticket, phase, generation and stream, as `fleetd/state_files.tsv` lists them. `stdout` takes `.json` or `.ndjson`, `stderr` takes `.stderr`.
+A capture name is `^[A-Za-z0-9][A-Za-z0-9_-]{0,127}-gen[0-9]{1,9}\.(json|ndjson|stderr)$`: ticket, phase, generation and stream, as `fleetd/state_files.tsv` lists them. `stdout` takes `.json` or `.ndjson`, `stderr` takes `.stderr`; a name given for the other stream is `CAPTURE_NAME_REFUSED`.
+
+Every pattern on this page matches the whole string. A name that ends in a newline does not match.
 
 - The file is in the capture folder, `capture_dir` in the deployment file. Only the server writes there.
 - The server makes both pipes and holds the read ends. It appends to a file that is there and never cuts the front, so an offset into the file stays good.
@@ -268,9 +309,9 @@ A capture name is `^[A-Za-z0-9][A-Za-z0-9_-]{0,127}-gen[0-9]{1,9}\.(json|ndjson|
 | `BAD_JSON` | not one JSON object |
 | `VERSION_UNSUPPORTED` | `v` is missing or not supported; `versions` lists what is |
 | `UNKNOWN_REQUEST` | no such request in this build |
-| `UNKNOWN_FIELD`, `MISSING_FIELD`, `BAD_FIELD` | `detail` names the field |
+| `UNKNOWN_FIELD`, `MISSING_FIELD`, `BAD_FIELD` | `detail` names the field; `ref` also when a repeat differs from the first request |
 | `STOPPING` | the server is ending; nothing is started any more |
-| `LIMIT_REACHED` | 64 unreleased handles |
+| `LIMIT_REACHED` | 64 handles unreleased or being started |
 | `EXECUTABLE_REFUSED` | executable or arguments are not on the list |
 | `ENV_REFUSED` | `detail` names the variable |
 | `CWD_REFUSED` | not a folder below the workspace, or a link on the way |
@@ -305,7 +346,8 @@ A case has `id`, `covers` and `steps`. A step has one of these:
 | `send` | an object to send; or `send_raw`, the exact text of the bytes to send, `repeat` times |
 | `expect` | the reply. It must have the same keys, no more and no fewer. `"closed"` means the connection ends with no reply |
 | `peer` | `control` (default), `root` or `worker` |
-| `until` | true: the step is sent again, for at most 15 seconds, until the reply matches |
-| `capture` | `{"name", "text"}`: the capture file holds exactly this text |
+| `until` | true: the step is done again, for at most 15 seconds, until it matches |
+| `together` | a number: the request is sent on that many connections before any reply is read. Every reply must match, and what the first one binds must be the same in the others |
+| `capture` | `{"name", "text"}`: the capture file holds exactly this text. May have `until` |
 
 In `send`, a string that starts with `$` stands for a value bound before. In `expect`: `@int`, `@bool`, `@str` match a type; `@bind:NAME` matches anything and binds it; `$NAME` matches the bound value. `@detail` as a key's value matches any string and also a missing key.

@@ -3,8 +3,11 @@ thread, as the test's own user.
 
 It starts real processes, keeps an exited leader unreaped until its handle is
 released, and writes the capture files, so a test can restart fleetd beside
-it. It changes no user and has no capability: `SO_PEERCRED` is replaced by
-`peer`, which a test sets, and `openat2` by a check of every component.
+it. It serves connections at the same time. It changes no user and has no
+capability: `SO_PEERCRED` is replaced by `peer`, which a test sets, and
+`openat2` by a check of every component. In the sweep "the worker uid" is
+replaced by a mark in the environment that every process started here
+inherits, since the test's own user runs much else.
 
 Written from the protocol page, not from the client: the shared cases in
 `fixtures/spawner/` hold it to the page.
@@ -16,6 +19,7 @@ import json
 import os
 import re
 import secrets
+import select
 import signal
 import socket
 import subprocess
@@ -26,13 +30,16 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 MAX = 65536
-NAME = re.compile(
-    r'[A-Za-z0-9][A-Za-z0-9_-]{0,127}-gen[0-9]{1,9}\.(json|ndjson|stderr)\Z')
+_NAME = r'[A-Za-z0-9][A-Za-z0-9_-]{0,127}-gen[0-9]{1,9}\.'
+NAME = re.compile(_NAME + r'(json|ndjson|stderr)\Z')
+NAMES = {'stdout': re.compile(_NAME + r'(json|ndjson)\Z'),
+         'stderr': re.compile(_NAME + r'stderr\Z')}
 PROBE_ITEMS = ('2', '3', '4', '5', '7', '9', '10', '11', '12', '13')
 
 # Sets the identity pair after the fork, as the real one does, then execs.
 LAUNCH = (
-    'import json,os,sys\n'
+    'import ctypes,json,os,sys\n'
+    'ctypes.CDLL(None).prctl(36,1,0,0,0)\n'  # PR_SET_CHILD_SUBREAPER
     's=open("/proc/self/stat").read();t=s[s.rfind(")")+2:].split()[19]\n'
     'e=json.loads(sys.argv[1])\n'
     'if sys.argv[2]=="1":\n'
@@ -116,6 +123,11 @@ FIELDS = {
 }
 
 
+def _parent(pid):
+    stat = Path(f'/proc/{pid}/stat').read_text()
+    return int(stat[stat.rfind(')') + 2:].split()[1])
+
+
 def _ticks_and_session(pid):
     stat = Path(f'/proc/{pid}/stat').read_text()
     rest = stat[stat.rfind(')') + 2:].split()
@@ -145,8 +157,15 @@ class FakeSpawner:
         self.down = False             # close every connection at once
         self.test_build = True
         self.stopping = False
+        self.start_delay = 0          # seconds a start takes after its checks
+        self.sweep_stuck = False      # a sweep that does not finish
         self.handles = {}
+        self.starts = {}              # ref -> a start, in progress or held
         self.lock = threading.RLock()
+        # A fork and its entry in `leaders` are one step for the sweep.
+        self.fork_lock = threading.Lock()
+        self.leaders = set()
+        self.mark = secrets.token_hex(16)
 
     # ── server ────────────────────────────────────────────────────────────
 
@@ -164,10 +183,12 @@ class FakeSpawner:
         self._sock.close()
         self._thread.join(5)
         os.unlink(self.socket_path)
+        self.sweep_stuck = False
         for item in list(self.handles.values()):
-            self._kill_session(item['pid'])
-            item['done'].wait(5)
-            self._reap(item)
+            if not item['exited']:
+                os.killpg(item['pid'], signal.SIGKILL)
+            item['done'].wait(10)
+            self._reap(item['proc'])
 
     def _serve(self):
         while True:
@@ -306,44 +327,75 @@ class FakeSpawner:
     # ── requests ──────────────────────────────────────────────────────────
 
     def _do_start(self, f):
+        same = {'phase': '', 'session_id': '', 'ticket': '', 'generation': 0,
+                'capture': None, **f}
         with self.lock:
             if self.stopping:
                 raise Refused('STOPPING')
-            for item in self.handles.values():
-                if item['ref'] == f['ref']:
-                    return self._started(item)
-            if len(self.handles) >= self.limit:
-                raise Refused('LIMIT_REACHED')
-            self._check_allow(f['kind'], f['argv'])
-            env = self._check_env(f['env'])
-            self._check_cwd(f['cwd'])
-            names = f.get('capture')
-            if names:
-                busy = {n for i in self.handles.values()
-                        if not i['done'].is_set() and i['capture']
-                        for n in i['capture'].values()}
-                if (names['stdout'] == names['stderr']
-                        or not all(NAME.match(n) for n in names.values())
-                        or busy & set(names.values())):
-                    raise Refused('CAPTURE_NAME_REFUSED')
-            proc = self._spawn(f['argv'], env, f['cwd'], True)
-            ticks = _ticks_and_session(proc.pid)[0]
-            item = {
-                'handle': 'h-' + secrets.token_hex(8), 'ref': f['ref'],
-                'kind': f['kind'], 'ticket': f.get('ticket', ''),
-                'generation': f.get('generation', 0),
-                'phase': f.get('phase', ''),
-                'session_id': f.get('session_id', ''), 'pid': proc.pid,
-                'start_ticks': ticks,
-                'started_at': datetime.now(timezone.utc).strftime(
-                    '%Y-%m-%dT%H:%M:%SZ'),
-                'capture': names, 'exit': None,
-                'truncated': {'stdout': False, 'stderr': False},
-                'proc': proc, 'done': threading.Event()}
+            first = self.starts.get(f['ref'])
+            if first is None:
+                self._check_start(f)
+                mine = {'fields': same, 'ended': threading.Event(),
+                        'reply': None, 'error': None}
+                self.starts[f['ref']] = mine
+        if first is not None:
+            if first['fields'] != same:
+                raise Refused('BAD_FIELD', 'ref')
+            first['ended'].wait()
+            if first['error'] is not None:
+                raise first['error']
+            return dict(first['reply'])
+        try:
+            time.sleep(self.start_delay)
+            item = self._new_item(same)
+        except Refused as exc:
+            mine['error'] = exc
+            with self.lock:
+                del self.starts[f['ref']]
+            mine['ended'].set()
+            raise
+        mine['reply'] = self._started(item)
+        mine['ended'].set()
+        return dict(mine['reply'])
+
+    def _check_start(self, f):
+        if len(self.starts) >= self.limit:
+            raise Refused('LIMIT_REACHED')
+        self._check_allow(f['kind'], f['argv'])
+        self._check_env(f['env'])
+        self._check_cwd(f['cwd'])
+        names = f.get('capture')
+        if names and (
+                names['stdout'] == names['stderr']
+                or not all(NAMES[s].match(n) for s, n in names.items())
+                or self._busy_names() & set(names.values())):
+            raise Refused('CAPTURE_NAME_REFUSED')
+
+    def _busy_names(self):
+        """The names of every start in progress and every running handle."""
+        done = {i['ref'] for i in self.handles.values()
+                if i['done'].is_set()}
+        return {n for ref, s in self.starts.items()
+                if ref not in done and s['fields']['capture']
+                for n in s['fields']['capture'].values()}
+
+    def _new_item(self, f):
+        proc = self._spawn(f['argv'], self._check_env(f['env']), f['cwd'],
+                           True)
+        item = {
+            'handle': 'h-' + secrets.token_hex(8), 'pid': proc.pid,
+            'start_ticks': _ticks_and_session(proc.pid)[0],
+            'started_at': datetime.now(timezone.utc).strftime(
+                '%Y-%m-%dT%H:%M:%SZ'),
+            'exit': None, 'truncated': {'stdout': False, 'stderr': False},
+            'proc': proc, 'exited': False, 'done': threading.Event(),
+            **{k: f[k] for k in ('ref', 'kind', 'ticket', 'generation',
+                                 'phase', 'session_id', 'capture')}}
+        with self.lock:
             self.handles[item['handle']] = item
-            threading.Thread(target=self._watch, args=(item,),
-                             daemon=True).start()
-            return self._started(item)
+        threading.Thread(target=self._watch, args=(item,),
+                         daemon=True).start()
+        return item
 
     def _spawn(self, argv, env, cwd, inject):
         told, tell = os.pipe()
@@ -353,17 +405,22 @@ class FakeSpawner:
         # a worker that holds it would keep `read` below waiting.
         launcher = ('import fcntl,sys;fcntl.fcntl(int(sys.argv[3]),'
                     'fcntl.F_SETFD,fcntl.FD_CLOEXEC)\n' + LAUNCH)
-        proc = subprocess.Popen(
-            [sys.executable, '-I', '-c', launcher, json.dumps(env),
-             '1' if inject else '0', str(tell), *argv],
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE, cwd=cwd, env={}, pass_fds=(tell,),
-            start_new_session=True)
+        env = {**env, 'FAKE_SPAWNER_MARK': self.mark}
+        with self.fork_lock:
+            proc = subprocess.Popen(
+                [sys.executable, '-I', '-c', launcher, json.dumps(env),
+                 '1' if inject else '0', str(tell), *argv],
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE, cwd=cwd, env={}, pass_fds=(tell,),
+                start_new_session=True)
+            self.leaders.add(proc.pid)
         os.close(tell)
         with open(told) as pipe:
             failed = pipe.read()
         if failed:
-            proc.communicate()
+            proc.stdout.close()
+            proc.stderr.close()
+            self._reap(proc)
             raise Refused('START_FAILED', errno.errorcode[int(failed)])
         return proc
 
@@ -371,8 +428,8 @@ class FakeSpawner:
     def _started(item):
         return {k: item[k] for k in ('handle', 'pid', 'start_ticks')}
 
-    def _pump(self, item, stream):
-        pipe = getattr(item['proc'], stream)
+    def _capture(self, item, stream):
+        """The sink of one stream: appends to its file up to the limit."""
         out = None
         size = 0
         try:
@@ -382,34 +439,130 @@ class FakeSpawner:
                 size = path.stat().st_size
         except OSError:
             item['truncated'][stream] = True
-        while True:
-            data = pipe.read1(65536)
-            if not data:
-                break
+
+        def write(data):
+            nonlocal size
             if out is None:
-                continue
+                return
+            if data is None:
+                out.close()
+                return
             if self.capture_max is not None and (
                     size + len(data) > self.capture_max):
                 data = data[:max(0, self.capture_max - size)]
                 item['truncated'][stream] = True
             out.write(data)
             size += len(data)
-        pipe.close()
-        if out is not None:
-            out.close()
+        return write
 
-    def _watch(self, item):
-        pumps = [threading.Thread(target=self._pump, args=(item, s),
-                                  daemon=True) for s in ('stdout', 'stderr')]
+    @staticmethod
+    def _pump(pipe, write, swept):
+        """Read `pipe` to its end, or until it is empty after the sweep."""
+        while True:
+            last = swept.is_set()
+            if select.select([pipe], [], [], 0 if last else 0.05)[0]:
+                data = os.read(pipe.fileno(), 65536)
+                if not data:
+                    break
+                write(data)
+            elif last:
+                break
+        pipe.close()
+        write(None)
+
+    def _finish(self, proc, sinks, timeout=None, on_exit=None):
+        """Wait for a leader, sweep, read the rest of its output. Returns
+        (exit type, code, timed out); the leader stays a zombie."""
+        swept = threading.Event()
+        pumps = [threading.Thread(target=self._pump, args=(pipe, sink, swept),
+                                  daemon=True)
+                 for pipe, sink in zip((proc.stdout, proc.stderr), sinks)]
         for pump in pumps:
             pump.start()
-        got = os.waitid(os.P_PID, item['pid'], os.WEXITED | os.WNOWAIT)
-        self._kill_session(item['pid'], leader=False)
+        end = None if timeout is None else time.monotonic() + timeout
+        late = False
+        while True:
+            wait = os.WEXITED | os.WNOWAIT | (os.WNOHANG if end else 0)
+            got = os.waitid(os.P_PID, proc.pid, wait)
+            if got is not None:
+                break
+            if not late and time.monotonic() > end:
+                late = True
+                os.killpg(proc.pid, signal.SIGKILL)
+            time.sleep(0.01)
+        if on_exit:
+            on_exit()
+        self._sweep()
+        swept.set()
         for pump in pumps:
             pump.join()
         kind = 'exit' if got.si_code == os.CLD_EXITED else 'signal'
-        item['exit'] = (kind, got.si_status)
+        return kind, got.si_status, late
+
+    def _watch(self, item):
+        kind, code, _ = self._finish(
+            item['proc'], [self._capture(item, s)
+                           for s in ('stdout', 'stderr')],
+            on_exit=lambda: item.update(exited=True))
+        item['exit'] = (kind, code)
         item['done'].set()
+
+    # ── the sweep ─────────────────────────────────────────────────────────
+
+    def _sweep(self):
+        while True:
+            with self.fork_lock:
+                left = self._sweep_pass()
+            if not left and not self.sweep_stuck:
+                return
+            time.sleep(0.01)
+
+    def _sweep_pass(self):
+        """End what no live handle owns. Returns how many processes were
+        ended or could not be judged."""
+        live = set()
+        for pid in self.leaders:
+            try:
+                if _ticks_and_session(pid)[2] != 'Z':
+                    live.add(pid)
+            except OSError:
+                pass
+        mark = f'FAKE_SPAWNER_MARK={self.mark}'.encode()
+        count = 0
+        for entry in os.listdir('/proc'):
+            if not entry.isdigit():
+                continue
+            try:
+                if mark not in Path(f'/proc/{entry}/environ').read_bytes():
+                    continue
+                _, session, state = _ticks_and_session(entry)
+            except (OSError, IndexError, ValueError):
+                continue
+            if state == 'Z' or session in live:
+                continue
+            verdict = self._owned(int(entry), live)
+            if verdict is True:
+                continue
+            count += 1
+            if verdict is False:
+                try:
+                    os.kill(int(entry), signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+        return count
+
+    @staticmethod
+    def _owned(pid, live):
+        """Whether the parent chain of `pid` reaches a live leader; None
+        when it cannot be read to its end."""
+        while pid > 1 and pid != os.getpid():
+            if pid in live:
+                return True
+            try:
+                pid = _parent(pid)
+            except (OSError, IndexError, ValueError):
+                return None
+        return False
 
     def _session(self, sid):
         out = []
@@ -423,22 +576,11 @@ class FakeSpawner:
                     out.append(int(entry))
         return out
 
-    def _kill_session(self, sid, leader=True):
-        for _ in range(100):
-            left = [p for p in self._session(sid) if leader or p != sid]
-            if not left:
-                return
-            for pid in left:
-                try:
-                    os.kill(pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-            time.sleep(0.01)
-
-    @staticmethod
-    def _reap(item):
+    def _reap(self, proc):
+        with self.fork_lock:
+            self.leaders.discard(proc.pid)
         try:
-            item['proc'].wait(5)
+            proc.wait(5)
         except subprocess.TimeoutExpired:
             pass
 
@@ -451,8 +593,10 @@ class FakeSpawner:
     def _do_signal(self, f):
         item = self._get(f['handle'])
         _, _, state = _ticks_and_session(item['pid'])
-        if state == 'Z' or item['done'].is_set():
+        if state == 'Z' or item['exited']:
             return {'sent': False}
+        # Once to each process of the group, the leader included. The sweep
+        # after a KILL is the one after the leader's exit.
         os.killpg(item['pid'], getattr(signal, 'SIG' + f['signal']))
         return {'sent': True}
 
@@ -467,8 +611,9 @@ class FakeSpawner:
             if not item['done'].is_set():
                 return {'state': 'running'}
             if f.get('release'):
-                self._reap(item)
+                self._reap(item['proc'])
                 del self.handles[f['handle']]
+                del self.starts[item['ref']]
             return {'state': 'exited', 'exit_type': item['exit'][0],
                     'exit_code': item['exit'][1],
                     'truncated': dict(item['truncated'])}
@@ -506,16 +651,13 @@ class FakeSpawner:
         env = self._check_env(f['env'])
         self._check_cwd(f['cwd'])
         proc = self._spawn(f['argv'], env, f['cwd'], False)
-        late = False
-        try:
-            out, err = proc.communicate(timeout=f['timeout_ms'] / 1000)
-        except subprocess.TimeoutExpired:
-            late = True
-            self._kill_session(proc.pid)
-            out, err = proc.communicate()
-        code = proc.returncode
-        return {'exit_type': 'signal' if code < 0 else 'exit',
-                'exit_code': abs(code), 'timed_out': late,
+        got = ([], [])
+        kind, code, late = self._finish(
+            proc, [lambda d, o=o: o.append(d) if d else None for o in got],
+            timeout=f['timeout_ms'] / 1000)
+        self._reap(proc)
+        out, err = (b''.join(o) for o in got)
+        return {'exit_type': kind, 'exit_code': code, 'timed_out': late,
                 'stdout': base64.b64encode(out[:32768]).decode(),
                 'stderr': base64.b64encode(err[:8192]).decode(),
                 'stdout_truncated': len(out) > 32768,
@@ -531,9 +673,8 @@ class FakeSpawner:
     def _do_capture_remove(self, f):
         if not NAME.match(f['name']):
             raise Refused('CAPTURE_NAME_REFUSED')
-        for item in self.handles.values():
-            if (item['capture'] and not item['done'].is_set()
-                    and f['name'] in item['capture'].values()):
+        with self.lock:
+            if f['name'] in self._busy_names():
                 raise Refused('CAPTURE_IN_USE')
         try:
             os.unlink(self.capture_dir / f['name'])

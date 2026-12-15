@@ -116,24 +116,57 @@ def _bound(value, bound):
     return value
 
 
+def _together(step, data, bound, connect):
+    """One request on many connections, all sent before a reply is read."""
+    socks = []
+    try:
+        for _ in range(step['together']):
+            socks.append(connect(step.get('peer', 'control')))
+        for sock in socks:
+            sock.sendall(data)
+        want = step['expect']
+        for number, sock in enumerate(socks, 1):
+            bad = match(want, exchange(sock, b''), bound, f'reply {number}')
+            if bad:
+                return bad
+            if number == 1:
+                want = {k: '$' + v[6:] if str(v).startswith('@bind:') else v
+                        for k, v in want.items()}
+    finally:
+        for sock in socks:
+            sock.close()
+    return ''
+
+
 def run_case(case, names, connect, capture_dir):
     """Run one case. `connect(peer)` returns a connected socket. Returns ''
     or what went wrong, with the step's number."""
     case = fill(case, names)
     bound = {}
     for number, step in enumerate(case['steps'], 1):
+        end = time.monotonic() + 15
         if 'capture' in step:
             path = os.path.join(capture_dir, step['capture']['name'])
-            with open(path) as f:
-                text = f.read()
-            if text != step['capture']['text']:
-                return f'step {number}: capture {text!r}'
+            while True:
+                text = None
+                if os.path.exists(path):
+                    with open(path) as f:
+                        text = f.read()
+                if text == step['capture']['text']:
+                    break
+                if not step.get('until') or time.monotonic() > end:
+                    return f'step {number}: capture {text!r}'
+                time.sleep(0.05)
             continue
         if 'send_raw' in step:
             data = (step['send_raw'] * step.get('repeat', 1)).encode()
         else:
             data = (json.dumps(_bound(step['send'], bound)) + '\n').encode()
-        end = time.monotonic() + 15
+        if 'together' in step:
+            bad = _together(step, data, bound, connect)
+            if bad:
+                return f'step {number}: {bad}'
+            continue
         while True:
             with connect(step.get('peer', 'control')) as sock:
                 if step['expect'] == 'closed':
