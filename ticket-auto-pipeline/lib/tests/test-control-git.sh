@@ -13,7 +13,7 @@
 #      does not steer a wrapped call.
 #   C. Every command off the list is refused: exit 126, one stderr line, git
 #      is not started.
-#   D. No safe.directory is granted. control_git_legacy is `git "$@"`: same
+#   D. No safe.directory is granted with one user. control_git_legacy is `git "$@"`: same
 #      arguments, no added setting.
 #   F. The repository's own clean or process filter refuses a working-tree
 #      read; every other program a setting can name does not run.
@@ -414,7 +414,7 @@ cat >"$TMP/stub/git" <<EOF
   printf ' [%s]' "\$@"
   printf '\n'
   printf 'env:'
-  for n in GIT_NO_REPLACE_OBJECTS GIT_OPTIONAL_LOCKS GIT_TERMINAL_PROMPT GIT_PAGER GIT_NO_LAZY_FETCH GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_EXTERNAL_DIFF GIT_SSH GIT_SSH_COMMAND GIT_PROXY_COMMAND GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_ATTR_SOURCE GIT_CONFIG GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+  for n in GIT_NO_REPLACE_OBJECTS GIT_OPTIONAL_LOCKS GIT_TERMINAL_PROMPT GIT_PAGER GIT_NO_LAZY_FETCH GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_EXTERNAL_DIFF GIT_SSH GIT_SSH_COMMAND GIT_PROXY_COMMAND GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_ATTR_SOURCE GIT_CONFIG GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT; do
     if [ -n "\${!n+x}" ]; then printf ' %s=%s' "\$n" "\${!n}"; fi
   done
   printf '\n'
@@ -661,15 +661,30 @@ want_argv="argv: [-c] [core.hooksPath=/dev/null] [-c] [core.fsmonitor=false] [-c
 want_env="env: GIT_NO_REPLACE_OBJECTS=1 GIT_OPTIONAL_LOCKS=0 GIT_TERMINAL_PROMPT=0 GIT_PAGER=cat GIT_NO_LAZY_FETCH=1"
 if [ "$(sed -n 1p "$TMP/stub/calls")" = "$want_argv" ] && [ "$(sed -n 2p "$TMP/stub/calls")" = "$want_env" ] &&
   [ "$(wc -l <"$TMP/stub/calls" | tr -d ' ')" -eq 2 ]; then
-  pass "one git call with the fixed settings; none of 17 inherited names (ssh, proxy, external diff, index, object and settings names) reaches it"
+  pass "one git call with the fixed settings; none of 15 inherited names (ssh, proxy, external diff, index, object and settings names) reaches it"
 else
   fail "arguments" "$(cat "$TMP/stub/calls")"
 fi
-if grep -q 'safe\.directory' "$TMP/stub/calls" "$LIB_DIR/control-git.sh" 2>/dev/null &&
-  grep -v '^#' "$LIB_DIR/control-git.sh" | grep -q 'safe\.directory'; then
-  fail "safe.directory" "the wrapper names it outside a comment"
+# The numbered settings names stay in the environment; with no count git must
+# not read them. Plain git does.
+planted() {
+  GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=test.planted GIT_CONFIG_VALUE_0=yes "$@" config --get test.planted 2>/dev/null || true
+}
+if [ "$(planted git -C "$R")" = yes ] && [ -z "$(planted control_git "$R")" ]; then
+  pass "a setting planted through GIT_CONFIG_COUNT is not read"
+else
+  fail "GIT_CONFIG_COUNT" "plain [$(planted git -C "$R")] wrapper [$(planted control_git "$R")]"
+fi
+if grep -q 'safe\.directory' "$TMP/stub/calls"; then
+  fail "safe.directory" "passed with one user"
 else
   pass "no safe.directory is passed"
+fi
+# With two users it is one folder, never a pattern (test-worker-job.sh).
+if grep -v '^ *#' "$LIB_DIR/control-git.sh" | grep -q 'safe\.directory=\*'; then
+  fail "safe.directory" "a pattern is granted"
+else
+  pass "the wrapper never grants every folder"
 fi
 
 # git's own test switch: treat every repository as another user's. Plain git

@@ -28,7 +28,8 @@
 #      (advisory, writes META|phase-result|info|{json}; || true)
 #   2b. VERIFY (with or without a return): playwright-scrub.sh redacts typed
 #      passwords in ./.playwright-mcp snapshots (#819); writes
-#      META|playwright-scrub|info|files=N redacted=M only when M > 0.
+#      META|playwright-scrub|info|files=N redacted=M only when M > 0,
+#      or `… not-run` when the worker's job did not run (two-user).
 #   3. VERIFY: verdict-recompute.sh --ticket-dir D (META|claim-delta)
 #   3b. VERIFY | PR-REVIEW: phase-route.sh over the log → prints
 #      ROUTE_RESULT= / ROUTE_VERDICT= / ROUTE_SOURCE= (seam audit Track 0.2).

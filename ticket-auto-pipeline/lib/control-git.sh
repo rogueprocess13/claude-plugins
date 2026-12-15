@@ -16,6 +16,7 @@
 #     call (epic branch create, sync and push, a fetch, a plan commit) is
 #     found by name. lib/tests/test-control-git-static.sh counts the calls per
 #     file against a baseline that may only shrink.
+#     In a two-user deployment control starts no git here: see below.
 #
 # What control_git covers: a hook (core.hooksPath), a file-monitor program
 # (core.fsmonitor), a pager, an external diff program (diff.external,
@@ -38,8 +39,8 @@
 #     rewrite), which refs exist and what the objects say.
 #   - The user's global git settings are kept on purpose, so
 #     `remote get-url` prints what it printed before.
-#   - No safe.directory is granted: a repository owned by another user is
-#     refused by git exactly as with a plain call.
+#   - No safe.directory is granted with one Linux user: a repository owned
+#     by another user is refused by git exactly as with a plain call.
 #   - No credential is passed and no network command is on the list. In a
 #     partial clone a read does not fetch a missing object (GIT_NO_LAZY_FETCH,
 #     git 2.45 and newer; an older git does not know the name): the read
@@ -112,7 +113,56 @@
 # or process filter, settings that cannot be read, an index copy that cannot
 # be made, the time limit. A caller never takes it as "clean".
 #
+# Two Linux users (two-user-split, slice P6). With the root-owned deployment
+# file present, and for control's process only (`wz_on`; the worker's own
+# process keeps everything above and below as it is):
+#   - control_git_legacy has the spawner run the call as the worker, through
+#     lib/worker-job.sh, which holds each call to the exact forms control
+#     uses. Control starts no git. Exit code and output are the git's own.
+#   - control_git for a working-tree read does the same. The check for a
+#     filter and the read are two processes: as control, a worker that
+#     writes the settings between them would have its program run as control.
+#   - every other read runs as control with `-c safe.directory=` for that one
+#     call: the folder itself and the top of its repository, never a pattern.
+#     No transport is allowed, so a missing object starts no program named as
+#     a remote, whatever the version of git. GIT_ALLOW_PROTOCOL is a list of
+#     names that the repository's `protocol.*.allow` cannot widen, and git
+#     has no word for "none": a fixed name is a name a remote can have
+#     (`none::x` starts the repository's alias `remote-none`), and so is the
+#     empty one (`::x`). The one name allowed is therefore random, made for
+#     each call.
+#   - Exit 125 then also means: the spawner did not run the job, its answer
+#     was cut (32 KiB; a cut read is never a whole one), or what a write did
+#     is not known. Such a write is not repeated. Its effect is looked up
+#     (`ls-remote` for a push, the ref for the others), and when that shows
+#     it done the call is a success.
+#
 # Sourceable library; sets no shell options. Safe under `set -eu`.
+
+# >>> worker-zone loader (worker_zone_loader.py --write)
+# Writes into a worker's folder go through worker-zone.sh, beside this file.
+# BASH_SOURCE is empty when an agent sources this from zsh: then the synced
+# folder, as in ticket-env.sh. While the file is not there yet (a sync copies
+# it late) the plain commands stand in; with a deployment file they refuse.
+if ! declare -f _wz_judge >/dev/null 2>&1; then
+  _wz_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
+  case "$_wz_dir" in */*) _wz_dir="${_wz_dir%/*}/" ;; *) _wz_dir=./ ;; esac
+  if [ -f "${_wz_dir}worker-zone.sh" ]; then
+    # shellcheck source=worker-zone.sh
+    source "${_wz_dir}worker-zone.sh"
+  else
+    _wz_absent() {
+      [ -e /etc/fleet-controller/deployment.json ] ||
+        [ -L /etc/fleet-controller/deployment.json ] || return 0
+      echo "worker-zone.sh is missing in a two-user deployment; refused: ${1:-}" >&2
+      return 1
+    }
+    wz_on() { ! _wz_absent 2>/dev/null; }
+    wz_spawner() { return 127; }
+  fi
+  unset _wz_dir
+fi
+# <<< worker-zone loader
 
 # Exit status of a refused call. git is not run.
 CONTROL_GIT_REFUSED=126
@@ -128,6 +178,19 @@ CONTROL_GIT_TREE_REFUSED=125
 # value after sourcing.
 CONTROL_GIT_TIME_LIMIT=120
 
+# Seconds a job of the worker may run: a write or network call, the look-up
+# of a push that is not known, and a read (its own limit is the one above).
+# The first two together stay well below the 300 seconds that fleetd gives
+# fleet-dispatch.sh: a helper stopped in between reports nothing.
+CONTROL_GIT_JOB_LIMIT=180
+_CONTROL_GIT_LOOKUP_LIMIT=30
+_CONTROL_GIT_READ_JOB_LIMIT=150
+
+# zsh has no BASH_SOURCE; there `$0` is the file being sourced.
+_CONTROL_GIT_LIB="${BASH_SOURCE[0]:-$0}"
+case "$_CONTROL_GIT_LIB" in */*) _CONTROL_GIT_LIB="${_CONTROL_GIT_LIB%/*}" ;; *) _CONTROL_GIT_LIB=. ;; esac
+_CONTROL_GIT_LIB=$(CDPATH='' cd -P -- "$_CONTROL_GIT_LIB" 2>/dev/null && pwd -P) || _CONTROL_GIT_LIB=""
+
 # Also the mark of the real file: a caller that must tell the wrapper from a
 # fail-closed stand-in of the same name asks for this function
 # (fleet-dispatch.sh). A function, not a variable, so the environment cannot
@@ -140,6 +203,24 @@ _control_git_refuse() {
   return "$CONTROL_GIT_REFUSED"
 }
 
+# _control_git_safe <folder> — add to _cgr_pre the folders git may compare
+# with safe.directory: the folder itself (a git folder: `.git`, one in
+# `.git/modules` or `.git/worktrees`, a bare repository) and the nearest one
+# upward that holds a `.git`. A folder that cannot be entered adds nothing;
+# git then gives its own answer.
+_control_git_safe() {
+  local _cgo_start _cgo_dir
+  _cgo_start=$(CDPATH='' cd -P -- "${1:-.}" 2>/dev/null && pwd -P) || return 0
+  _cgr_pre+=(-c "safe.directory=$_cgo_start")
+  _cgo_dir="$_cgo_start"
+  while [ -n "$_cgo_dir" ] && [ ! -e "$_cgo_dir/.git" ]; do
+    case "$_cgo_dir" in */*) _cgo_dir="${_cgo_dir%/*}" ;; *) _cgo_dir="" ;; esac
+  done
+  if [ -n "$_cgo_dir" ] && [ "$_cgo_dir" != "$_cgo_start" ]; then
+    _cgr_pre+=(-c "safe.directory=$_cgo_dir")
+  fi
+}
+
 # _control_git_run_with <private index or ""> <repo> <command> [args...] —
 # the one hardened call.
 _control_git_run_with() {
@@ -150,15 +231,23 @@ _control_git_run_with() {
       GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_ATTR_SOURCE \
       GIT_CONFIG GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT \
       GIT_EXTERNAL_DIFF GIT_SSH GIT_SSH_COMMAND GIT_PROXY_COMMAND
-    for _cgr_n in "${!GIT_CONFIG_KEY_@}" "${!GIT_CONFIG_VALUE_@}"; do
-      unset "$_cgr_n"
-    done
+    # GIT_CONFIG_KEY_<n> and GIT_CONFIG_VALUE_<n> may stay: without
+    # GIT_CONFIG_COUNT git reads none of them.
     export GIT_NO_REPLACE_OBJECTS=1 GIT_OPTIONAL_LOCKS=0 \
       GIT_TERMINAL_PROMPT=0 GIT_PAGER=cat GIT_NO_LAZY_FETCH=1
     _cgr_pre=()
     if [ -n "$_cgr_index" ]; then
       export GIT_INDEX_FILE="$_cgr_index"
       _cgr_pre=(-c core.splitIndex=false)
+    fi
+    if wz_on; then
+      GIT_ALLOW_PROTOCOL=$(od -An -N16 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n') || :
+      if [ "${#GIT_ALLOW_PROTOCOL}" -ne 32 ]; then
+        echo "control_git: not read: ${_cgr_cmd}: no random name could be made (/dev/urandom)" >&2
+        exit "$CONTROL_GIT_TREE_REFUSED"
+      fi
+      export GIT_ALLOW_PROTOCOL
+      _control_git_safe "$_cgr_repo"
     fi
     _cgr_limit=()
     if command -v timeout >/dev/null 2>&1; then
@@ -399,6 +488,11 @@ control_git() {
     _cg_extra=(--ignore-submodules=dirty)
     ;;
   esac
+  if [ "$_cg_tree" -eq 1 ] && wz_on; then
+    # The job makes the same checks and adds the same options.
+    control_worker_job "$_CONTROL_GIT_READ_JOB_LIMIT" "$_cg_repo" read "$_cg_cmd" "$@"
+    return $?
+  fi
   if [ "$_cg_tree" -eq 1 ]; then
     _control_git_tree_guard "$_cg_repo" "$_cg_cmd" || return $?
     _control_git_tree_run "$_cg_repo" "$_cg_cmd" ${_cg_extra[@]+"${_cg_extra[@]}"} "$@"
@@ -407,6 +501,148 @@ control_git() {
   _control_git_run "$_cg_repo" "$_cg_cmd" ${_cg_extra[@]+"${_cg_extra[@]}"} "$@"
 }
 
+# ── Two Linux users: the worker's jobs ──────────────────────────────────────
+
+# control_git_two_user — 0 when control's git runs as the worker.
+control_git_two_user() { wz_on; }
+
+# _control_job_run <seconds> <folder> <job> [argument...] — one job of
+# worker-job.sh. Prints its output. Exit: the job's own code, 125 when it
+# did not run or its answer cannot be used, 124 when what a write did is not
+# known (no job ends with 124).
+_control_job_run() (
+  _cj_secs="$1" _cj_dir="$2"
+  shift 2
+  _cj_what=$(LC_ALL=C tr -c 'A-Za-z0-9 ._/-' '?' <<<"${1:-} ${2:-}")
+  _cj_what="${_cj_what%\?}"
+  _cj_say() { echo "control_git: ${_cj_what% }: $1" >&2; }
+  if ! _cj_dir=$(CDPATH='' cd -P -- "${_cj_dir:-.}" 2>/dev/null && pwd -P); then
+    _cj_say "not run: the folder cannot be entered"
+    exit 125
+  fi
+  if ! _cj_tmp=$(mktemp -d "${TMPDIR:-/tmp}/control-job.XXXXXXXX" 2>/dev/null); then
+    _cj_say "not run: no private folder for its output could be made"
+    exit 125
+  fi
+  trap 'rm -rf "$_cj_tmp"' EXIT
+  trap 'exit 143' HUP INT TERM
+  _cj_env=()
+  # The scrubber looks for the test password in what the worker wrote.
+  [ "$1" != scrub ] || _cj_env=(--env UAT_TEST_PASSWORD --env REPOS_ROOT)
+  _cj_start=0
+  wz_spawner job --status-fd 9 --cwd "$_cj_dir" --timeout "$_cj_secs" \
+    ${_cj_env[@]+"${_cj_env[@]}"} -- /bin/bash "$_CONTROL_GIT_LIB/worker-job.sh" "$@" \
+    </dev/null >"$_cj_tmp/out" 2>"$_cj_tmp/err" 9>"$_cj_tmp/status" || _cj_start=$?
+  if { [ "$_cj_start" -eq 126 ] || [ "$_cj_start" -eq 127 ]; } && [ ! -s "$_cj_tmp/status" ]; then
+    # spawner-run itself did not start: nothing was asked of the spawner.
+    cat "$_cj_tmp/err" >&2
+    _cj_say "not run: bin/spawner-run of fleet-controller (0.130.0 or newer) could not be started"
+    exit 125
+  fi
+  _cj_result=unknown _cj_late=0 _cj_type="" _cj_code="" _cj_cut=0 _cj_end=0
+  while IFS= read -r _cj_line; do
+    case "$_cj_line" in
+    SPAWNER_RESULT=*) _cj_result="${_cj_line#*=}" ;;
+    SPAWNER_EXIT_TYPE=*) _cj_type="${_cj_line#*=}" ;;
+    SPAWNER_EXIT_CODE=*) _cj_code="${_cj_line#*=}" ;;
+    SPAWNER_TIMED_OUT=1) _cj_late=1 ;;
+    SPAWNER_STDOUT_TRUNCATED=1) _cj_cut=1 ;;
+    SPAWNER_STATUS=end) _cj_end=1 ;;
+    esac
+  done 2>/dev/null <"$_cj_tmp/status"
+  if [ "$_cj_end" != 1 ] || [ "$_cj_late" = 1 ]; then _cj_result=unknown; fi
+  _cj_reads=0
+  case "$1:${2:-}" in read:* | check:* | git:ls-remote) _cj_reads=1 ;; esac
+  case "$_cj_result" in
+  exited | output-lost)
+    if [ "$_cj_reads" = 1 ] && { [ "$_cj_cut" = 1 ] || [ "$_cj_result" = output-lost ]; }; then
+      _cj_say "not read: the answer is too long, or was not stored whole"
+      exit 125
+    fi
+    cat "$_cj_tmp/out"
+    cat "$_cj_tmp/err" >&2
+    [ "$_cj_type" = exit ] || _cj_code=$((128 + ${_cj_code:-0}))
+    exit "$_cj_code"
+    ;;
+  not-run)
+    cat "$_cj_tmp/err" >&2
+    _cj_say "not run"
+    exit 125
+    ;;
+  esac
+  cat "$_cj_tmp/err" >&2
+  if [ "$_cj_reads" = 1 ]; then
+    _cj_say "not read: no whole answer, or the time limit of ${_cj_secs} seconds"
+    exit 125
+  fi
+  _cj_say "not known whether it was done (no whole answer, or the time limit of ${_cj_secs} seconds); it is not repeated"
+  exit 124
+)
+
+# control_worker_job <seconds> <folder> <job> [argument...] — the same, for
+# callers: 125 for "not known" too.
+control_worker_job() {
+  local _cw_rc=0
+  _control_job_run "$@" || _cw_rc=$?
+  [ "$_cw_rc" -ne 124 ] || _cw_rc=125
+  return "$_cw_rc"
+}
+
+# _control_git_done <folder> <git arguments> — 0 only when the repository
+# shows what the call was to do. A read that fails shows nothing.
+_control_git_done() {
+  local _cd_dir="$1" _cd_want="" _cd_have="" _cd_rc=0 _cd_last
+  shift
+  for _cd_last in "$@"; do :; done
+  case "$1 $2" in
+  "branch -D")
+    control_git "$_cd_dir" rev-parse --verify --quiet "refs/heads/$3" >/dev/null 2>&1 || _cd_rc=$?
+    [ "$_cd_rc" -eq 1 ]
+    return
+    ;;
+  "merge --abort") return 1 ;;
+  "merge "*)
+    control_git "$_cd_dir" merge-base --is-ancestor "$2" HEAD >/dev/null 2>&1
+    return
+    ;;
+  "commit "*)
+    control_git "$_cd_dir" diff --cached --quiet -- "$_cd_last" >/dev/null 2>&1
+    return
+    ;;
+  "checkout "*)
+    _cd_want="$2"
+    _cd_have=$(control_git "$_cd_dir" rev-parse --abbrev-ref HEAD 2>/dev/null) || return 1
+    ;;
+  "branch "*)
+    _cd_want=$(control_git "$_cd_dir" rev-parse --verify --quiet "refs/remotes/$3" 2>/dev/null) || return 1
+    _cd_have=$(control_git "$_cd_dir" rev-parse --verify --quiet "refs/heads/$2" 2>/dev/null) || return 1
+    ;;
+  "push "*)
+    _cd_want=$(control_git "$_cd_dir" rev-parse --verify --quiet "refs/heads/$_cd_last" 2>/dev/null) || return 1
+    _cd_have=$(control_worker_job "$_CONTROL_GIT_LOOKUP_LIMIT" "$_cd_dir" git ls-remote origin "refs/heads/$_cd_last" 2>/dev/null) || return 1
+    _cd_have="${_cd_have%%[[:space:]]*}"
+    ;;
+  esac
+  [ -n "$_cd_want" ] && [ "$_cd_want" = "$_cd_have" ]
+}
+
 control_git_legacy() {
-  git "$@"
+  if ! wz_on; then
+    git "$@"
+    return
+  fi
+  local _cgl_dir=. _cgl_rc=0
+  if [ "${1:-}" = -C ] && [ "$#" -ge 2 ]; then
+    _cgl_dir="$2"
+    shift 2
+  fi
+  _control_job_run "$CONTROL_GIT_JOB_LIMIT" "$_cgl_dir" git "$@" || _cgl_rc=$?
+  if [ "$_cgl_rc" -eq 124 ]; then
+    _cgl_rc=125
+    if [ "$#" -ge 2 ] && _control_git_done "$_cgl_dir" "$@"; then
+      echo "control_git: the repository shows that it was done" >&2
+      _cgl_rc=0
+    fi
+  fi
+  return "$_cgl_rc"
 }

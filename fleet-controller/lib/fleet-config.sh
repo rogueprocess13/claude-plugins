@@ -99,10 +99,13 @@ fleet_worker_alive() {
 }
 
 # fleet_workers_snapshot — `|T-1|T-2|`, the tickets with a running worker,
-# `|` when there is none, `unknown` when the spawner gives no answer.
+# `|` when there is none, `unknown` when there is no answer. Why there is
+# none goes to stderr: spawner-run's own line, or the shell's when it could
+# not be started.
 fleet_workers_snapshot() {
   local rows tid _rest out="|"
-  if ! rows=$(_fleet_spawner_run workers 2>/dev/null); then
+  if ! rows=$(_fleet_spawner_run workers); then
+    echo "fleet: which workers run is not known (no answer through $_FLEET_SPAWNER_RUN); every ticket counts as running" >&2
     echo unknown
     return 0
   fi

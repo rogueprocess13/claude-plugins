@@ -6,7 +6,11 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
 
-from fleetd.spawner_run import main  # noqa: E402
+try:
+    from fleetd.spawner_run import main  # noqa: E402
+except Exception as exc:  # noqa: BLE001 - 127, as a shell for a program it cannot start
+    print(f'spawner-run: not started ({type(exc).__name__})', file=sys.stderr)
+    sys.exit(127)
 
 if __name__ == '__main__':
     code = main()

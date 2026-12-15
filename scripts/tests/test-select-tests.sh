@@ -53,6 +53,12 @@ expect "ticket-auto-pipeline: every group, said as all" all ticket-auto-pipeline
 # (control-recorded-facts slice 3): a change to it runs the pipeline's tests.
 expect "terminal_decision.py: ticket-auto-pipeline's approve test runs" \
   "fleet-controller/ scripts/ ticket-auto-pipeline/ ticket-planner/" fleet-controller/fleetd/terminal_decision.py
+# control-git.sh runs fleet-controller's bin/spawner-run, and fleetd's
+# self-check runs the pipeline's worker-job.sh (two-user-split P6).
+expect "spawner_run.py: ticket-auto-pipeline's worker job test runs" \
+  "fleet-controller/ scripts/ ticket-auto-pipeline/ ticket-planner/" fleet-controller/fleetd/spawner_run.py
+expect "worker-job.sh: fleet-controller's tests run (all)" all \
+  ticket-auto-pipeline/lib/worker-job.sh
 # fleetd/tests/test_content_id_compare.py runs these two scripts' functions
 # against fleet-controller/fleetd/content_id.py (decision-ledger).
 expect "plan-binding.sh: fleet-controller's comparison test runs (all)" all \

@@ -510,6 +510,18 @@ _ticket_worker_alive() {
   local tid="$1"
   [ -n "$tid" ] || return 1
 
+  # 0. Two Linux users, and this process is control's: the spawner knows
+  #    every worker fleetd started, also the phase workers whose record and
+  #    command line the checks below do not read. `kill -0` says nothing
+  #    here: it fails for another user's live process. No answer is never
+  #    "gone". An empty answer leaves the process list, for a session a
+  #    person started.
+  local held
+  if wz_on; then
+    held=$(wz_spawner workers --ticket "$tid") || return 0
+    [ -z "$held" ] || return 0
+  fi
+
   local ancestry
   ancestry=$(_proc_ancestry)
 

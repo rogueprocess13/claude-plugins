@@ -524,7 +524,7 @@ class SelfCheckItemTest(_Base):
                         control_dir=True,
                         script_root='SCRIPT_ROOT_NOT_TRUSTED',
                         helper_env='', spawner='', probe='', listen='',
-                        worker_dirs='')
+                        worker_dirs='', control_git='')
         items = {i.id: i for i in a.evaluate(
             two_user(dashboard_auth='required'), facts)}
         self.assertFalse(items['script-root'].ok)

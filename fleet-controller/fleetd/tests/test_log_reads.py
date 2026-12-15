@@ -953,7 +953,11 @@ class LargestLogLine(_Fleet):
     def test_one_line_with_a_name_and_a_size_when_a_larger_log_is_seen(self):
         self.log(TID).write_text(RUNNING_LOG)
         self.queue(TID)
-        self.cycle('import time; time.sleep(0.2)')
+        # The worker lives until the last check, however slow a cycle is.
+        done = self.log(TID).with_name('worker-may-end')
+        self.cycle('import os, time\n'
+                   f'while not os.path.exists({str(done)!r}):\n'
+                   '    time.sleep(0.05)')
         size = len(RUNNING_LOG)
         line = (f'largest pipeline log seen: {TID}-pipeline.log {size} '
                 f'bytes')
@@ -973,6 +977,7 @@ class LargestLogLine(_Fleet):
         self.cycle()
         self.assertEqual(self.out.getvalue().count('largest pipeline log'),
                          2)
+        done.touch()
         self.reap_all()
 
 

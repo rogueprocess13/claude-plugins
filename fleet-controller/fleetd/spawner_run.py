@@ -42,12 +42,20 @@ higher), for `kv_read`:
     SPAWNER_RESULT            exited    the program ran to its end and its
                                         output was written whole, but for
                                         the two cuts above
+                              timed-out the spawner ended it at the time
+                                        limit: what it did is not known, and
+                                        nothing of it runs any more
+                              output-lost
+                                        it ran to its end and the EXIT lines
+                                        are valid, but its output could not
+                                        be written here
                               not-run   it did not run and will not
                               unknown   it may have run, or may still run
     SPAWNER_STATUS            end
 
-With `not-run` and `unknown` the exit code is 125. No `SPAWNER_STATUS=end`:
-read it as `unknown`.
+With `output-lost`, `not-run` and `unknown` the exit code is 125. No `SPAWNER_STATUS=end`:
+read it as `unknown`, but for exit 126 or 127 with no status line at all:
+this command itself did not start, and nothing was asked of the spawner.
 
 The socket comes from a trusted two-user deployment file only, never from
 the environment or an argument. The spawner answers the control user; uid 0
@@ -225,13 +233,18 @@ def _job(spawner, args, argv):
                     for n in ('stdout', 'stderr'))
     except (binascii.Error, ValueError):
         raise client.SpawnerError(client.BAD_REPLY, 'output') from None
+    result, error, detail = 'timed-out' if late else 'exited', '', ''
     try:
         _write_all(1, out)
         _write_all(2, err)
     except OSError as exc:
-        raise client.SpawnerError(NOT_WRITTEN, type(exc).__name__,
-                                  unknown=True) from None
-    _report(args.status_fd, 'exited', '', '', kind, code, late, cut)
+        # The program has ended: how is not lost with its output.
+        error, detail = NOT_WRITTEN, type(exc).__name__
+        result = result if late else 'output-lost'
+        _say(f'{error} ({detail})')
+    _report(args.status_fd, result, error, detail, kind, code, late, cut)
+    if error:
+        return FAILED
     return code if kind == 'exit' else 128 + code
 
 

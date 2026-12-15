@@ -35,6 +35,7 @@ if ! declare -f _wz_judge >/dev/null 2>&1; then
     wz_mkdir() { _wz_absent "$1" && mkdir -p "$1"; }
     wz_rm() { _wz_absent "$1" && rm -f "$@"; }
     wz_on() { ! _wz_absent 2>/dev/null; }
+    wz_spawner() { return 127; }
   fi
   unset _wz_dir
 fi

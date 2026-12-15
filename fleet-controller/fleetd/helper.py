@@ -532,6 +532,22 @@ def _claude_path(path):
     return ''
 
 
+#: Two users: the spawner runs the network git of these helpers as the
+#: worker, with the worker's own credentials (two-user-split P6), so the
+#: helper itself gets none for it. `fleet-dispatch` keeps `github` for `gh`.
+_WORKER_GIT = {'prescan-run': ('github', 'ssh-agent'),
+               'gitnexus-refresh': ('github', 'ssh-agent'),
+               'fleet-dispatch': ('ssh-agent',)}
+
+
+def _groups(helper_id, groups):
+    """The credential groups one helper gets in the deployment in effect."""
+    if not _forced:
+        return groups
+    gone = _WORKER_GIT.get(helper_id, ())
+    return ' '.join(g for g in groups.split() if g not in gone)
+
+
 def _narrowed(helper_id, env, valid, set_lib=True):
     """The narrowed environment of one helper start. Raises
     `HelperEnvError` and nothing else."""
@@ -541,7 +557,8 @@ def _narrowed(helper_id, env, valid, set_lib=True):
         path = (_forced[0] if _forced else '') or worker_env.HELPER_PATH
         source = os.environ if env is None else env
         out, dropped = worker_env.narrow_helper_env(
-            source, found.get('extra_names', ''), found.get('groups', ''),
+            source, found.get('extra_names', ''),
+            _groups(helper_id, found.get('groups', '')),
             path=path, home=_control_home() if _forced else None)
         # Set by fleetd: the folder it runs the pipeline's scripts from.
         # The shared-scripts check is not told one.

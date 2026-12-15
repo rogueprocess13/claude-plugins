@@ -841,11 +841,11 @@ class Item(_Base):
             worker_env_mode=('allowlist', True), dashboard_auth_off=False,
             control_token=True, control_dir=True, script_root='',
             spawner='', probe='', helper_env='', listen='',
-            worker_dirs='EXCHANGE_ROOT_BAD_MODE')
+            worker_dirs='EXCHANGE_ROOT_BAD_MODE', control_git='')
         items = assurance.evaluate(deployment(dashboard_auth='required'),
                                    facts)
         self.assertEqual([i.id for i in items], list(assurance.ITEMS))
-        self.assertEqual(items[-2], assurance.Item(
+        self.assertEqual(items[-3], assurance.Item(
             'worker-dirs', False, 'EXCHANGE_ROOT_BAD_MODE'))
         self.assertEqual([i.id for i in items if not i.ok], ['worker-dirs'])
 

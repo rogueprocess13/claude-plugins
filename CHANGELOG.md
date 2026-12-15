@@ -17,6 +17,16 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.219.0 / fleet-controller 0.130.0 (2026-12-15) — control's git runs as the worker
+
+Two-user deployments only (slice P6). With no `/etc/fleet-controller/deployment.json` nothing changes.
+
+- **Write, network and working-tree git leaves control.** `control_git_legacy` and the `status` and `diff` reads of `control_git` run as the worker through the spawner and the new `lib/worker-job.sh`, which takes exact forms only. A cut answer is "not read". A write whose result is not known is never repeated; its effect is looked up. Other reads get one `safe.directory` per call and no transport. The removal of ticket worktrees and the snapshot scrub are jobs too; a scrub that did not run is logged. The code-index refresh is skipped in control.
+- **The image needs the rows of `ticket-auto-pipeline/docs/worker-jobs.tsv` in the spawner's allow-list.** fleetd's new self-check item `control-git` fails, and nothing is dispatched, until they are there.
+- **Credentials:** `prescan-run` and `gitnexus-refresh` no longer get `github` and `ssh-agent`, and `fleet-dispatch` no longer gets `ssh-agent`.
+- **Liveness:** `detect-resume.sh` and `ticket-cancel` ask the spawner for the ticket's workers; no answer counts as alive.
+- **Fix:** `fleet_restart_pipeline` no longer writes a restart marker after a kill it could not confirm. `spawner-run job` tells a job stopped at its time limit (`timed-out`) and one whose output could not be stored (`output-lost`) from a finished one. Dispatch says why when it gets no answer about the workers.
+
 ## fleet-controller 0.129.0, ticket-auto-pipeline 0.218.0, ticket-planner 0.94.0 (2026-12-15) — two-user-split P7: nothing from the worker's home
 
 Structure, not a security boundary, until the split is on and the self-check passes on the built image. **With no deployment file (`/etc/fleet-controller/deployment.json`) nothing changes**: no new file is looked at, no setting is added, and every earlier test passes unchanged.

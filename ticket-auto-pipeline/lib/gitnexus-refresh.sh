@@ -85,6 +85,7 @@ if ! declare -f _wz_judge >/dev/null 2>&1; then
       return 1
     }
     wz_append() { _wz_absent "$1" && printf '%s\n' "$2" >>"$1"; }
+    wz_on() { ! _wz_absent 2>/dev/null; }
   fi
   unset _wz_dir
 fi
@@ -414,6 +415,13 @@ main() {
   [ $# -eq 2 ] && [ -n "$1" ] && [ -n "$2" ] || _gr_usage
   local tid="$1"
   _GR_LOG="$2"
+
+  # Two Linux users: the index, its registry and the clones are the
+  # worker's, and the indexer runs git in them under their own settings.
+  if wz_on; then
+    _gr_log gitnexus-refresh skip "not run by control in a two-user deployment; the index stays as it is"
+    return 0
+  fi
 
   local targets
   if [ -n "$repo" ]; then
