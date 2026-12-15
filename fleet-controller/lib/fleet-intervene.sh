@@ -364,6 +364,83 @@ _fleet_postmortem() {
   fi
 }
 
+# ── Kill with two users (two-user-split P2b) ─────────────────────────────────────
+
+# _fleet_handles_gone <handle>... — 0 only when the spawner says of every
+# handle that it is gone (exit 3). Anything else, no answer included, is 1.
+_fleet_handles_gone() {
+  local handle rc
+  for handle in "$@"; do
+    rc=0
+    _fleet_spawner_run alive "$handle" 2>/dev/null || rc=$?
+    [ "$rc" -eq 3 ] || return 1
+  done
+  return 0
+}
+
+# _fleet_kill_through_spawner <tid> <reason> <state_dir> <log> <hb_log> <grace> <rows>
+# The rungs of fleet_kill_pipeline for a worker of another user. <rows> is
+# what `spawner-run workers --ticket` printed before the stop files were
+# written (a worker may end on them at once, and its generation is fenced
+# all the same), or `unknown`. The workers are named by handle: no pid is
+# signalled, and a worker that starts later is not touched. Returns 0 when every one is
+# gone, 3 when one is not or the spawner gives no answer (kill-unverified).
+_fleet_kill_through_spawner() {
+  local tid="$1" reason="$2" state_dir="$3" log_file="$4" hb_file="$5" grace="$6" rows="$7"
+  local handle gen top_gen=0 method="" rung _ why
+  local -a handles=()
+  if [ "$rows" != unknown ]; then
+    while read -r _ handle _ gen; do
+      [ -n "$handle" ] || continue
+      handles+=("$handle")
+      if [ "${gen:-0}" -gt "$top_gen" ] 2>/dev/null; then top_gen="$gen"; fi
+    done <<<"$rows"
+    if [ "${#handles[@]}" -eq 0 ]; then
+      method="no running worker"
+    else
+      sleep "$grace" # the stop files first
+      if _fleet_handles_gone "${handles[@]}"; then method="cooperative"; fi
+      for rung in INT TERM KILL; do
+        [ -z "$method" ] || break
+        for handle in "${handles[@]}"; do
+          _fleet_spawner_run signal "$handle" "$rung" >/dev/null 2>&1 || true
+        done
+        if [ "$rung" = KILL ]; then
+          # A handle reads as running until the spawner has ended everything
+          # the worker left behind.
+          for _ in 1 2 3 4 5; do
+            sleep 1
+            if _fleet_handles_gone "${handles[@]}"; then break; fi
+          done
+        else
+          sleep "$grace"
+        fi
+        if _fleet_handles_gone "${handles[@]}"; then method="SIG${rung}"; fi
+      done
+    fi
+    why="a worker of ${tid} survived SIGKILL, or the spawner gives no answer"
+  else
+    why="the spawner gives no answer for ${tid}; no signal sent"
+  fi
+
+  export HB_LOG_FILE="$hb_file"
+  if [ -z "$method" ]; then
+    _log_pipeline "$log_file" "META" "kill-unverified" "warn" "${why}; NOT finalized"
+    hb_decision "kill-unverified" "warn" "$why"
+    echo "fleet_kill_pipeline: kill-unverified — ${why}" >&2
+    return 3
+  fi
+  _log_pipeline "$log_file" "META" "outcome" "info" "stopped: fleet-kill (${method}); ${reason}"
+  hb_decision "fleet-kill" "fired" "reason=${reason}"
+  if [ "$top_gen" -gt 0 ]; then
+    fence_write "$tid" "$top_gen" "$state_dir"
+  fi
+  _fleet_emit_ticket_killed "$tid" "$reason" "$top_gen"
+  _fleet_postmortem "$tid" "$log_file" "$hb_file"
+  echo "fleet_kill_pipeline: killed ${tid} (${method}) — ${reason}"
+  return 0
+}
+
 # ── fleet_kill_pipeline ──────────────────────────────────────────────────────────
 # Kill a pipeline with verified escalation:
 #   stop-files → grace → kill -0 → SIGTERM → grace → kill -0 → SIGKILL → re-verify
@@ -389,6 +466,10 @@ fleet_kill_pipeline() {
 
   if [ "${FLEET_DRY_RUN:-false}" = "true" ]; then
     echo "[DRY-RUN] would KILL ticket ${tid}: ${reason}"
+    if fleet_two_user; then
+      echo "[DRY-RUN]   would escalate through the spawner: stop-files → grace ${kill_grace}s → SIGINT → grace → SIGTERM → grace → SIGKILL"
+      return 0
+    fi
     local dry_registry_pid
     dry_registry_pid=$(registry_pid "$tid" "$state_dir" 2>/dev/null)
     if [ -n "$dry_registry_pid" ] && [ "$dry_registry_pid" != "0" ]; then
@@ -408,6 +489,12 @@ fleet_kill_pipeline() {
   # Write intervention log entry
   _log_pipeline "$log_file" "META" "fleet-intervention" "warn" "KILL; reason=${reason}"
 
+  # Two users: which workers this kill is about, before any of them can end.
+  local spawner_rows=""
+  if fleet_two_user; then
+    spawner_rows=$(_fleet_spawner_run workers --ticket "$tid" 2>/dev/null) || spawner_rows=unknown
+  fi
+
   # Touch stop files (workspace-relative state dir)
   fleet_stop_background "$tid" "$state_dir"
 
@@ -421,6 +508,12 @@ fleet_kill_pipeline() {
     _fleet_postmortem "$tid" "$log_file" "$hb_file"
     echo "fleet_kill_pipeline: killed ${tid} (stop-files only) — ${reason}"
     return 0
+  fi
+
+  if fleet_two_user; then
+    _fleet_kill_through_spawner "$tid" "$reason" "$state_dir" "$log_file" \
+      "$hb_file" "$kill_grace" "$spawner_rows"
+    return
   fi
 
   # ── Registry-aware escalation ──────────────────────────────────────────────────
