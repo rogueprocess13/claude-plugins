@@ -225,11 +225,11 @@ _pf_post_outcome() {
       --argjson approval "$approval_json" '
       def is_approval_label: (.addedLabels // []) | map(.name // "" | ascii_downcase) | any(contains("approved"));
       def is_human: (.botActor == null) and ((.actor.id // "") != $my_id);
-      (($history // []) | map(select(is_approval_label and is_human)) | sort_by(.createdAt) | last) as $label |
+      (($history // []) | map(select(is_approval_label and is_human)) | sort_by(.createdAt) | last) as $seen |
       {
         kind: "human", tid: $tid, run_id: (if $run_id == "" then null else $run_id end),
-        approved_by: (if $approval == {} then ($label.actor.name // null) else ($approval.by // null) end),
-        approved_at: (if $approval == {} then ($label.createdAt // null) else ($approval.at // null) end),
+        approved_by: (if $approval == {} then ($seen.actor.name // null) else ($approval.by // null) end),
+        approved_at: (if $approval == {} then ($seen.createdAt // null) else ($approval.at // null) end),
         approval_provenance: ($approval.provenance // null),
         approval_state: ($approval.state // null),
         human_actions: (if $history == null then null else ($history | map(select(is_human)) | length) end),

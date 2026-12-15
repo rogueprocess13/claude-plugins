@@ -42,7 +42,8 @@ _WZ_MODE=""
 _WZ_TOOL=""
 _WZ_PATH=""
 _WZ_FD=""
-_WZ_LIB="${BASH_SOURCE[0]:-.}"
+# zsh has no BASH_SOURCE; there `$0` is the file being sourced.
+_WZ_LIB="${BASH_SOURCE[0]:-$0}"
 case "$_WZ_LIB" in */*) _WZ_LIB="${_WZ_LIB%/*}" ;; *) _WZ_LIB=. ;; esac
 
 # _wz_judge — set _WZ_MODE to `plain` or `zone`. Runs with a file present.
@@ -52,7 +53,8 @@ _wz_judge() {
   # Not `$(<file)`: with errexit that ends the shell for an unreadable file.
   { IFS= read -r -d '' text <"$_WZ_DEPLOYMENT"; } 2>/dev/null || :
   if [[ "$text" =~ \"worker_uid\"[[:space:]]*:[[:space:]]*([0-9]+) ]]; then
-    uid="${BASH_REMATCH[1]}"
+    # zsh puts the group in `match`, counted from 1.
+    uid="${BASH_REMATCH[1]:-${match[1]:-}}"
   fi
   if [ -n "$uid" ] && [ "$uid" = "$EUID" ]; then
     _WZ_MODE=plain

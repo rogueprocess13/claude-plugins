@@ -1,5 +1,5 @@
 name: Install test and lint deps
-description: shellcheck, socat, jq, pytest, ffmpeg (apt) and shfmt, as every CI job here needs them.
+description: shellcheck, socat, jq, pytest, ffmpeg, zsh (apt) and shfmt, as every CI job here needs them.
 runs:
   using: composite
   steps:
@@ -18,10 +18,14 @@ runs:
         # Find and drop any matching source file before updating, rather
         # than depending on Google's mirror being consistent for an
         # unrelated repo, or on one specific filename.
-        sudo grep -rl "dl\.google\.com" /etc/apt/sources.list.d/ /etc/apt/sources.list 2>/dev/null | xargs -r sudo rm -f
+        # packages.microsoft.com is the same case: it answered 403 and failed
+        # a run, and nothing here comes from it.
+        sudo grep -rlE "dl\.google\.com|packages\.microsoft\.com" /etc/apt/sources.list.d/ /etc/apt/sources.list 2>/dev/null | xargs -r sudo rm -f
         sudo apt-get update -qq
         # ffmpeg (with ffprobe): the render cases of test-record-stitch.sh.
-        sudo apt-get install -y -qq shellcheck socat jq python3-pytest ffmpeg
+        # zsh: an agent's shell can be zsh; the libraries are sourced from it in
+        # test-worker-zone.sh, test-ticket-tmp.sh and test-fleetd-http.sh.
+        sudo apt-get install -y -qq shellcheck socat jq python3-pytest ffmpeg zsh
         SHFMT_VER=3.10.0
         # The release download sometimes returns an error page instead of the
         # binary, and the format check then dies with "Syntax error: newline
