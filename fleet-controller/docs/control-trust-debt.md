@@ -551,6 +551,12 @@ Limits:
 - **The record needs `FLEET_CONTROL_STATE_DIR` in the caller's environment.** A monitor started without it gets "no answer" and restarts nothing.
 - **One user with the split layout: crash recovery finds nothing.** fleetd passes its own directory (`fleetd/supervisor.py:5561`, `FLEET_RECONCILE_STATE_DIR`) and `lib/fleet-reconcile.sh:454` scans it for pipeline logs, which are in the log directory. With two users the script now takes the log directory; with one user the defect is as it was (since fleet 0.84.0): neither the start-up scan nor the reconcile after a reap queues a ticket there. Not changed, so that one user stays as it was.
 
+### 13d. Programs control starts from a worker's folder (two-user-split P9, fleet-controller 0.132.0, pipeline 0.221.0)
+
+- **Closed: the `recorder` board driver.** With `FLEET_BOARD_DRIVERS=linear,recorder` fleetd's pusher ran `board-drivers/recorder.sh`, whose `record/board-shot.mjs` loads Playwright from `$REPOS_ROOT/.ticket-auto/record/node_modules`. A worker can write that folder, so its code ran as control, with the tracker key. With two users a process that is not the worker's own starts no node now: `apply` is a clean skip (the cursor moves on, nothing is retried or dead-lettered), `check` prints `two-users`, `login` and `import` are refused. No board frames are kept there. The worker's own process and one user run it as before.
+- **Closed before: the index tool.** `gitnexus-refresh.sh` is not run by control with two users.
+- **Open: `python3 -c` in a script a person starts.** `python3 -c` puts the current folder first on Python's module path, so a planted `json.py` in the tickets root runs. fleetd's helpers get `PYTHONSAFEPATH=1` with two users (Python 3.11 and later). A person who runs `fleet-monitor.sh`, `fleet-dispatch.sh` or `detect-resume.sh` as the control user in a folder a worker can write has no such setting: the calls are in `fleet-controller/lib/fleet-notify.sh` and `ticket-auto-pipeline/skills/ticket-detect-resume/detect-resume.sh` (both control-run), and in `ticket-auto-pipeline/lib/trajectory.sh` and `playwright-setup.sh`.
+
 **Requirement for Phase 7, not built.** A managed deployment refuses to start when any of these holds:
 
 - a helper would get fleetd's whole environment (since 0.119.0 the item `helper-env`: fleetd starts and dispatches nothing);

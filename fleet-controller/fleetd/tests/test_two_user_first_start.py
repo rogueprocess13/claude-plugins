@@ -18,6 +18,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
+from fleetd import pusher as pusher_mod  # noqa: E402
 from fleetd import store as store_mod  # noqa: E402
 from fleetd import supervisor as sup_mod  # noqa: E402
 from fleetd.tests import test_spawner_run as spr  # noqa: E402
@@ -450,6 +451,23 @@ class AskedAgain(sps._Base):
                     returncode=0, stdout=NO_ANSWER, stderr='')):
             sup.reconcile_orphaned_tickets()
         self.assertEqual(sup._reconcile_unanswered, set())
+
+
+class RecorderDriver(unittest.TestCase):
+    """The recorder board driver is not available with two users: one line
+    when fleetd starts, and only then."""
+
+    def notice(self, two_user, drivers):
+        with mock.patch.object(pusher_mod._helper, 'two_user',
+                               lambda: two_user), \
+                mock.patch.dict(os.environ, {'FLEET_BOARD_DRIVERS': drivers}):
+            return pusher_mod.recorder_notice()
+
+    def test_said_only_with_two_users_and_the_driver_named(self):
+        self.assertIn('not available with two users',
+                      self.notice(True, 'linear, recorder'))
+        self.assertEqual(self.notice(True, 'linear'), '')
+        self.assertEqual(self.notice(False, 'linear,recorder'), '')
 
 
 if __name__ == '__main__':

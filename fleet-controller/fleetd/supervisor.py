@@ -13605,6 +13605,9 @@ class Supervisor:
         self.ensure_projection_marker()
         self._report_projection_unavailable()
         self.worker_env_at_start()
+        notice = _pusher_mod.recorder_notice() if _pusher_mod else ''
+        if notice:
+            print(f"fleetd[{os.getpid()}]: {notice}")
         self.report_stray_pipeline_logs()
         mode = 'spawn' if self._spawn_enabled else 'observe'
         print(

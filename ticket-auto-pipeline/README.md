@@ -320,7 +320,7 @@ App frames need only step 3. Board frames need all of it.
    ssh <host> 'cd <tickets root> && bash <path to recorder.sh> import' < linear-session.json
    ```
 
-   `bash "$RECORDER" check` prints one word: `ok`, `browser-missing`, `no-session`, `expired`, `timeout` or `error`.
+   `bash "$RECORDER" check` prints one word: `ok`, `browser-missing`, `no-session`, `expired`, `timeout` or `error`. In a two-user deployment it prints `two-users`: the browser code is in a folder a worker can write, so the recorder starts nothing there and keeps no board frames.
 
 5. **Set `FLEET_BOARD_DRIVERS=linear,recorder`**, in that order, in the Claude Code session environment (the `env` block of `settings.local.json`) **and** in fleetd's environment. The recorder waits for `linear` to have moved the card; listed first, or not listed, it captures no board frames. fleetd's environment also needs `REPOS_ROOT`, which the driver reads from the environment only.
 
