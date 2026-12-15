@@ -88,7 +88,10 @@ from pathlib import Path
 
 try:
     from fleetd import log_dir as _log_dir_mod
-except ImportError:  # run as a plain script: its own dir is sys.path[0]
+except ImportError:  # run as a plain script
+    _own = os.path.dirname(os.path.realpath(__file__))
+    if _own not in sys.path:  # `PYTHONSAFEPATH` leaves a script's folder out
+        sys.path.insert(0, _own)
     import log_dir as _log_dir_mod
 
 CONTROL_SETTING = 'FLEET_CONTROL_STATE_DIR'

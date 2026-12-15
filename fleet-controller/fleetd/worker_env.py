@@ -287,8 +287,8 @@ def narrow_helper_env(env, extra_names='', row_groups='', path=HELPER_PATH,
 
     `env` is what the call site would give it: fleetd's own environment,
     or a subset, plus the names the site sets. `PATH` is always `path`;
-    `HOME` is `home` when given. Values are passed on as they are and are
-    never looked at."""
+    `HOME` is `home` when given; `PYTHONSAFEPATH` is always 1. Values are
+    passed on as they are and are never looked at."""
     out, dropped = {}, {}
     for name, value in env.items():
         rule = helper_drop_rule(name, extra_names, row_groups)
@@ -299,6 +299,10 @@ def narrow_helper_env(env, extra_names='', row_groups='', path=HELPER_PATH,
     out['PATH'] = path
     if home is not None:
         out['HOME'] = home
+    # A helper's script runs `python3 -c` in a folder a worker can write:
+    # without this, Python (3.11 and later) imports a planted `json.py` there.
+    out['PYTHONSAFEPATH'] = '1'
+    dropped.pop('PYTHONSAFEPATH', None)
     return out, dropped
 
 

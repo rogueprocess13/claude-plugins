@@ -43,6 +43,9 @@ from pathlib import Path
 try:
     from fleetd import helper as _helper
 except ImportError:  # run beside helper.py as a script (the env check)
+    _own = os.path.dirname(os.path.realpath(__file__))
+    if _own not in sys.path:  # `PYTHONSAFEPATH` leaves a script's folder out
+        sys.path.insert(0, _own)
     import helper as _helper
 
 FILES = Path(__file__).resolve().parent / 'script_root_files.txt'
