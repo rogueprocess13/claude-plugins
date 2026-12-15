@@ -7352,6 +7352,7 @@ class Supervisor:
         if not self._deployment.present:
             return
         self._self_check = _assurance.SelfCheck(self._deployment)
+        _helper.use_deployment(self._deployment)
         print(f"fleetd[{os.getpid()}]: deployment file "
               f"{self._deployment.state}"
               + (f" ({self._deployment.code})" if self._deployment.code
@@ -7486,6 +7487,15 @@ class Supervisor:
             return 'SCRIPT_ROOT_UNCHECKED'
         return ''
 
+    @staticmethod
+    def _self_check_helper_env():
+        """'' when every helper's environment is narrowed, else a fixed
+        code."""
+        try:
+            return _helper.narrow_problem()
+        except Exception:  # noqa: BLE001 - an unchecked mode fails
+            return 'HELPER_ENV_UNCHECKED'
+
     def _self_check_facts(self):
         try:
             mode = _worker_env.fleetd_mode()
@@ -7502,6 +7512,7 @@ class Supervisor:
             script_root=self._self_check_script_root(),
             spawner=spawner,
             probe=probe,
+            helper_env=self._self_check_helper_env(),
         )
 
     def _self_check_blocks(self):

@@ -422,6 +422,22 @@
       "docs": "fleet-controller/CLAUDE.md#configuration"
     },
     {
+      "name": "FLEET_HELPER_ENV_MODE",
+      "plugin": "fleet-controller",
+      "default": "inherit",
+      "on_value": "narrow",
+      "values": [
+        "inherit",
+        "narrow"
+      ],
+      "category": "safety",
+      "summary": "What the environment of a helper (a script or tool fleetd runs and waits for, not a worker) holds. inherit: all of fleetd's own, as before. narrow: a fixed PATH, the setting names, and the names and credential groups of the helper's own row in fleetd/helpers.tsv, and nothing else. A two-user deployment file forces narrow whatever this says.",
+      "requires": [],
+      "recommend": "situational",
+      "why": "A helper runs scripts that read worker-written files; narrow keeps the credentials it does not need (the model login, the dashboard and fleetd tokens, another helper's token) and the names that load code into a program (LD_*, PYTHON*, BASH_ENV, GIT_*) out of its environment. Structure, not a security boundary, until the split is on and the self-check passes on the built image: with one Linux user fleetd's environment can be read from /proc. Rollout on one user: set FLEET_CONTROL_STATE_DIR, stay on inherit, read helper-env-report.json there (would_drop, names only) beside a real run, then switch. The fixed PATH is /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin, so jq, gh, git, python3 or a worker command that is only in a home folder is not found: fleetd names the missing tools once, and the startup env check fails on a worker command it cannot find (give CLAUDE_BIN an absolute path). What a helper does not get is one stderr line per helper (names only) and dropped in the report. An unknown value reads as inherit, with one line. Read from fleetd's environment: a change needs a restart.",
+      "docs": "fleet-controller/CLAUDE.md#configuration"
+    },
+    {
       "name": "FLEET_WORKER_ENV_MODE",
       "plugin": "fleet-controller",
       "default": "inherit",

@@ -144,7 +144,7 @@ class TestPhaseDispatchGate(unittest.TestCase):
              mock.patch.object(main_mod, 'Supervisor') as sup_cls, \
              mock.patch.object(sys, 'argv', ['fleetd']):
             sup_cls.side_effect = lambda **kw: order.append('sup') or mock.Mock()
-            main_mod.main()
+            main_mod.main(deployment_file='/nonexistent/d.json')
         self.assertEqual(order, ['env', 'phase', 'sup'])
 
 

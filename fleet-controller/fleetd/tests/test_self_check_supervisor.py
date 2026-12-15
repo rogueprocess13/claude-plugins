@@ -27,6 +27,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
 from fleetd import assurance as a  # noqa: E402
+from fleetd import helper  # noqa: E402
 from fleetd import spawn_backend as sb  # noqa: E402
 from fleetd import supervisor as sup_mod  # noqa: E402
 
@@ -73,8 +74,15 @@ class _Base(unittest.TestCase):
         self.err = io.StringIO()
         self.stack.enter_context(redirect_stderr(self.err))
         self.stack.enter_context(mock.patch.dict(os.environ))
+        # A two-user deployment narrows every helper's environment for the
+        # life of the process; its HOME is then the test user's own.
+        helper.reset_for_test()
+        self.addCleanup(helper.reset_for_test)
+        self.stack.enter_context(mock.patch.object(
+            helper, '_control_home', lambda: str(self.root)))
         for name in ('DASHBOARD_AUTH_DISABLED', 'FLEET_WORKER_ENV_MODE',
-                     'FLEET_SELF_CHECK_SECONDS', 'FLEET_CONTROL_STATE_DIR'):
+                     'FLEET_SELF_CHECK_SECONDS', 'FLEET_CONTROL_STATE_DIR',
+                     'FLEET_HELPER_ENV_MODE'):
             os.environ.pop(name, None)
 
     def tearDown(self):
@@ -85,7 +93,8 @@ class _Base(unittest.TestCase):
     def deployment(self, **over):
         data = {'version': 1, 'two_user': True, 'managed': False,
                 'worker_uid': EUID + 1, 'control_uid': EUID,
-                'dashboard_auth': 'required'}
+                'dashboard_auth': 'required',
+                'control_path': ['/usr/local/bin', '/usr/bin', '/bin']}
         data.update(over)
         path = self.root / 'deployment.json'
         path.write_text(json.dumps(data))

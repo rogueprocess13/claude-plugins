@@ -21,6 +21,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
 from fleetd import assurance  # noqa: E402
+from fleetd import helper  # noqa: E402
 from fleetd import observer  # noqa: E402
 from fleetd import spawn_backend as sb  # noqa: E402
 from fleetd import spawner_backend as spb  # noqa: E402
@@ -73,6 +74,8 @@ class _Base(unittest.TestCase):
         self.sp.__enter__()
         self.addCleanup(self.sp.__exit__)
         self.addCleanup(sb.set_for_test, sb.set_for_test(None))
+        helper.reset_for_test()   # a two-user Supervisor forces `narrow`
+        self.addCleanup(helper.reset_for_test)
         self.addCleanup(signal.signal, signal.SIGCHLD,
                         signal.getsignal(signal.SIGCHLD))
         stack = ExitStack()
@@ -98,7 +101,8 @@ class _Base(unittest.TestCase):
                 'worker_uid': os.geteuid() + 1, 'control_uid': os.geteuid(),
                 'workspace_gid': os.getegid(),
                 'spawner_socket': self.sp.socket_path,
-                'capture_dir': str(self.sp.capture_dir), **over}
+                'capture_dir': str(self.sp.capture_dir),
+                'control_path': ['/usr/local/bin', '/usr/bin', '/bin'], **over}
         path = self.root / 'deployment.json'
         path.write_text(json.dumps({k: v for k, v in data.items()
                                     if v is not None}))

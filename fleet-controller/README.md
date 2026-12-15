@@ -322,6 +322,8 @@ None of the three is a security boundary. A worker is the same Linux user as fle
 
 Rollout: stay on `inherit`, read `<state dir>/worker-env-report.json` (names and rules only) beside a real run, add what the project needs to `FLEET_WORKER_ENV_ALLOW`, run `/fleet-controller:fleet-env-check` (rows `WORKER_ENV_MODE` and `WORKER_ENV_PREFLIGHT`), try one ticket with a verify phase, then switch to `allowlist`. Restart fleetd after each change. Details: `CLAUDE.md`, "Worker environment".
 
+**Helper environment.** `FLEET_HELPER_ENV_MODE` (default `inherit`) does the same for the scripts fleetd itself runs. `narrow` gives each one a fixed system `PATH`, the settings, and only the credentials it needs. Not a security boundary while fleetd and its workers are one Linux user. Details: `CLAUDE.md`, "Helper processes and the script root".
+
 **Detection thresholds**
 
 | Variable | Default | Meaning |

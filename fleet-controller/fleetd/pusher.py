@@ -401,8 +401,8 @@ def drain_ticket(tid, log_dir=None, lib_dir=None, driver_dir_override=None,
     """
     log_dir = _pipeline_log_dir(log_dir)
     driver_names = drivers if drivers is not None else _configured_drivers()
-    env = {**os.environ, **(extra_env or {}),
-           'FLEET_PIPELINE_LOG_DIR': str(log_dir)}
+    env = _helper.environ_with({**(extra_env or {}),
+                                'FLEET_PIPELINE_LOG_DIR': str(log_dir)})
     max_attempts = max_attempts or int(
         os.environ.get('FLEET_BOARD_MAX_ATTEMPTS', DEFAULT_MAX_ATTEMPTS))
     fleet_lib_dir = fleet_lib_dir or str(

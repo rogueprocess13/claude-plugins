@@ -2,6 +2,8 @@
 # git-ok (a line, or a git-ok-begin/end block). A different number fails;
 # a higher one than the base ref needs "# allow-growth: <reason>" above the row.
 # path	count
+# allow-growth: a tuple of tool names looked up on the fixed PATH; no git runs (two-user-split P5)
+fleet-controller/fleetd/helper.py	1
 fleet-controller/fleetd/worker_env.py	1
 ticket-auto-pipeline/lib/config.sh	2
 ticket-auto-pipeline/lib/epic-branch.sh	17

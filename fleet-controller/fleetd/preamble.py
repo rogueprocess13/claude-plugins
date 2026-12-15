@@ -187,8 +187,8 @@ def run_preamble(tid, project_dir=None, logs_dir=None, autonomy='',
         proc = _helper.run_helper(
             'ticket-preamble', args, capture_output=True, text=True,
             timeout=timeout,
-            env={**os.environ, 'TICKET_RUN_TRIGGER': 'fleetd',
-                 PLAN_REVIEW_DISPATCH_ENV: 'fleetd'})
+            env=_helper.environ_with({'TICKET_RUN_TRIGGER': 'fleetd',
+                                      PLAN_REVIEW_DISPATCH_ENV: 'fleetd'}))
     except (subprocess.TimeoutExpired, OSError) as exc:
         raise PreambleError(f'preamble failed for {tid}: {exc}') from exc
 

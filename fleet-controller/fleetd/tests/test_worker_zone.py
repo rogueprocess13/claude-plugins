@@ -36,6 +36,7 @@ from fleetd import assurance  # noqa: E402
 from fleetd import control_state  # noqa: E402
 from fleetd import exchange  # noqa: E402
 from fleetd import gate_hold  # noqa: E402
+from fleetd import helper  # noqa: E402
 from fleetd import log_dir as log_dir_mod  # noqa: E402
 from fleetd import log_hold  # noqa: E402
 from fleetd import observer  # noqa: E402
@@ -1028,6 +1029,8 @@ class Sites(_Zone):
                  str(self.zone / 'scratch')])
 
     def test_the_supervisor_turns_the_rules_on_and_off(self):
+        # A two-user Supervisor also narrows every later helper's environment.
+        self.addCleanup(helper.reset_for_test)
         with self.env(), contextlib.redirect_stderr(io.StringIO()):
             sup.Supervisor(state_dir=str(self.control),
                            deployment_file=self.deployment())

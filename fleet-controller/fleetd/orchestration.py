@@ -263,7 +263,7 @@ def _item_env(ctx, item=None):
         for group in item_secret_groups(item):
             env.update(secrets.get(group) or {})
         return env
-    env = {**os.environ}
+    env = _helper.environ_with()
     for key in ('LOG_FILE', 'HB_LOG_FILE', 'CLAUDE_LOG_FILE', 'TICKET_DIR'):
         if ctx.get(key):
             env[key] = str(ctx[key])
@@ -510,7 +510,7 @@ def effective_autonomy(log_file, lib_dir=None, timeout=15, env=None):
         proc = _helper.run_helper(
             'autonomy', ['bash', str(script), 'effective', str(log_file)],
             capture_output=True, text=True, timeout=timeout,
-            env={**os.environ} if env is None else env)
+            env=_helper.environ_with() if env is None else env)
     except (subprocess.TimeoutExpired, OSError):
         return 'manual'
     mode = (proc.stdout or '').strip()
@@ -1513,7 +1513,7 @@ def _gh(args, timeout, env):
     or None on any failure. Two names are always set (0.99.0): `gh` never
     prompts and never starts a pager. Its settings folder and host are not
     changed here (docs/control-trust-debt.md, section 3)."""
-    env = dict(os.environ if env is None else env)
+    env = _helper.environ_with() if env is None else dict(env)
     env['GH_PROMPT_DISABLED'] = '1'
     env['GH_PAGER'] = 'cat'
     try:
@@ -1568,7 +1568,8 @@ def run_worktree(item, ctx, lib_dir=None, timeout=120):
                           None)
     # Fixed text: the function name from the table is an argument, never
     # part of the command text.
-    env = {**os.environ, 'WT_HELPER': str(helper), 'WT_TID': ctx['tid']}
+    env = _helper.environ_with({'WT_HELPER': str(helper),
+                                'WT_TID': ctx['tid']})
     try:
         proc = _helper.run_helper(
             'worktree', ['bash', '-c', _WORKTREE_BASH, 'bash', function],
@@ -1602,7 +1603,7 @@ def run_finalize(item, ctx, lib_dir=None, timeout=120):
     try:
         proc = _helper.run_helper(
             'pipeline-finalize', args, capture_output=True, text=True,
-            timeout=timeout, env={**os.environ})
+            timeout=timeout, env=_helper.environ_with())
     except (subprocess.TimeoutExpired, OSError) as exc:
         return StepResult('finalize', FAILED, f'pipeline-finalize: {exc}',
                           False, None)

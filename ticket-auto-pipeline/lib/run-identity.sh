@@ -89,7 +89,9 @@ _run_identity_cc_version() {
     printf '%s' "$CLAUDE_CODE_VERSION"
     return 0
   fi
-  timeout 5 claude --version 2>/dev/null | head -1
+  # FLEET_HELPER_CLAUDE: an absolute path fleetd sets only when it starts this
+  # script with the narrowed helper environment, whose PATH may lack claude.
+  timeout 5 "${FLEET_HELPER_CLAUDE:-claude}" --version 2>/dev/null | head -1
   return 0
 }
 
