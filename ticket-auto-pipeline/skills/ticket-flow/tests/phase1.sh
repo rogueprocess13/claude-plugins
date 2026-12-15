@@ -1659,7 +1659,7 @@ test_flow_verdict_gate_fails_open_without_verifier_result_lib() {
   tmpdir=$(mktemp -d)
   mkdir -p "$tmpdir/logs" "$tmpdir/lib"
   _flow_verdict_manifest "$tmpdir/repos" WIL-99
-  cp "$PLUGIN_DIR/lib/heartbeat.sh" "$PLUGIN_DIR/lib/epic-precondition.sh" "$tmpdir/lib/"
+  cp "$PLUGIN_DIR/lib/heartbeat.sh" "$PLUGIN_DIR/lib/epic-precondition.sh" "$PLUGIN_DIR/lib/worker-zone.sh" "$tmpdir/lib/"
   echo "#!/usr/bin/env bash" >"$tmpdir/lib/verifier-result.sh"
   local log="$tmpdir/logs/WIL-99-pipeline.log"
   _write_fail_verdict_line "$log"

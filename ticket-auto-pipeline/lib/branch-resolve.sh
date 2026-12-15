@@ -38,19 +38,31 @@ source "$_BR_LIB_DIR/autonomy.sh" 2>/dev/null || true
 # _EBD_SOURCE="") rather than a fallback trigger.
 #
 # Sets _EBD_BRANCH / _EBD_UAT_POLICY / _EBD_MERGE_POLICY and _EBD_SOURCE
-# ("manifest" | ""). Always returns 0 — the malformed-directive exit 2 this
-# used to produce belonged to the live parse; a cached manifest value is
-# never re-validated here, since it was already validated once when written.
+# ("manifest" | ""). Returns 0 — the malformed-directive exit 2 this used to
+# produce belonged to the live parse; a cached manifest value is never
+# re-validated here, since it was already validated once when written. The one
+# exit 2 left: control was refused the epic manifest in a two-user deployment
+# (manifest_refused). The directive is then unknown, not absent, and the
+# strictest policies stand in for it (a person merges, UAT per ticket).
+_epic_directive_refused() {
+  _EBD_BRANCH="" _EBD_UAT_POLICY="per-ticket" _EBD_MERGE_POLICY="manual" _EBD_SOURCE="refused"
+}
+
 _epic_branch_directive() {
   local epic_id="$1"
   _EBD_BRANCH="" _EBD_UAT_POLICY="" _EBD_MERGE_POLICY="" _EBD_SOURCE=""
 
   if [ -n "$epic_id" ] && declare -f epic_manifest_exists >/dev/null 2>&1 &&
     epic_manifest_exists "$epic_id" 2>/dev/null; then
-    _EBD_BRANCH=$(get_epic_manifest_field "$epic_id" branch 2>/dev/null)
-    _EBD_UAT_POLICY=$(get_epic_manifest_field "$epic_id" uat_policy 2>/dev/null)
-    _EBD_MERGE_POLICY=$(get_epic_manifest_field "$epic_id" merge_policy 2>/dev/null)
+    local _ebd_r=0
+    _EBD_BRANCH=$(get_epic_manifest_field "$epic_id" branch 2>/dev/null) || _ebd_r=$?
+    _EBD_UAT_POLICY=$(get_epic_manifest_field "$epic_id" uat_policy 2>/dev/null) || _ebd_r=$?
+    _EBD_MERGE_POLICY=$(get_epic_manifest_field "$epic_id" merge_policy 2>/dev/null) || _ebd_r=$?
     _EBD_SOURCE="manifest"
+    if manifest_refused "$_ebd_r"; then
+      _epic_directive_refused
+      return 2
+    fi
   fi
   return 0
 }
@@ -310,7 +322,14 @@ resolve_branch_context() {
   # the epic whose children[] lists this ticket. Only consulted for a ticket
   # with a tracker parent, so a parentless ticket keeps resolving to default.
   if [ -n "$parent_id$parent_identifier" ] && declare -f resolve_ticket_epic >/dev/null 2>&1; then
-    epic_ref=$(resolve_ticket_epic "$ticket_id" "$parent_identifier" "$parent_id" 2>/dev/null) || epic_ref=""
+    local _brc_rc=0
+    epic_ref=$(resolve_ticket_epic "$ticket_id" "$parent_identifier" "$parent_id" 2>/dev/null) || _brc_rc=$?
+    if manifest_refused "$_brc_rc"; then
+      echo "BRANCH_DIRECTIVE_INVALID" >&2
+      echo "branch-resolve: the manifest of $ticket_id was refused, its epic is not known — gate-stop" >&2
+      return 2
+    fi
+    [ "$_brc_rc" -eq 0 ] || epic_ref=""
   fi
   [ -n "$parent_id" ] || parent_id="$parent_identifier"
 
@@ -362,12 +381,11 @@ resolve_branch_context() {
     local _ebd_rc=$?
     if [ "$_ebd_rc" -eq 2 ]; then
       # tracker-planner-and-fallback-cutover (3.5): _epic_branch_directive no
-      # longer parses a live description, so this exit 2 is currently
-      # unreachable — kept as a defensive backstop for the documented
-      # BRANCH_DIRECTIVE_INVALID gate-stop contract (ticket-preamble.sh),
-      # never re-validating a cached manifest value.
+      # longer parses a live description; its exit 2 is an epic manifest that
+      # control may not read. Same BRANCH_DIRECTIVE_INVALID gate-stop
+      # contract (ticket-preamble.sh).
       echo "BRANCH_DIRECTIVE_INVALID" >&2
-      echo "branch-resolve: parent $parent_id has a malformed Branch Directive — gate-stop" >&2
+      echo "branch-resolve: parent $parent_id has a malformed or unreadable Branch Directive — gate-stop" >&2
       return 2
     fi
 
@@ -445,12 +463,14 @@ resolve_uat_policy() {
   # no epic/ of its own — resolve_ticket_epic maps it to the epic whose
   # children[] lists the ticket (and still accepts an initiative that is
   # itself an epic).
-  local parent_id=""
+  local parent_id="" _rte_rc=0
   if declare -f resolve_ticket_epic >/dev/null 2>&1; then
-    parent_id=$(resolve_ticket_epic "$ticket_id" 2>/dev/null) || parent_id=""
+    parent_id=$(resolve_ticket_epic "$ticket_id" 2>/dev/null) || _rte_rc=$?
+    [ "$_rte_rc" -eq 0 ] || parent_id=""
   fi
 
   _epic_branch_directive "$parent_id" >/dev/null 2>&1 || true
+  ! manifest_refused "$_rte_rc" || _epic_directive_refused
   # Control facts (slice 6b-D): stricter of fleetd's verified value and
   # the manifest's until a person confirmed (branch_cf_uat_policy). Its
   # one-line notice goes nowhere here: callers read this in $(...), where
@@ -476,12 +496,14 @@ resolve_merge_policy() {
   # no epic/ of its own — resolve_ticket_epic maps it to the epic whose
   # children[] lists the ticket (and still accepts an initiative that is
   # itself an epic).
-  local parent_id=""
+  local parent_id="" _rte_rc=0
   if declare -f resolve_ticket_epic >/dev/null 2>&1; then
-    parent_id=$(resolve_ticket_epic "$ticket_id" 2>/dev/null) || parent_id=""
+    parent_id=$(resolve_ticket_epic "$ticket_id" 2>/dev/null) || _rte_rc=$?
+    [ "$_rte_rc" -eq 0 ] || parent_id=""
   fi
 
   _epic_branch_directive "$parent_id" >/dev/null 2>&1 || true
+  ! manifest_refused "$_rte_rc" || _epic_directive_refused
   # Control facts (slice 6b-D; review of 6b-D, D-S1): with fleetd's
   # directive verified, the stricter of its value and the manifest's until
   # a person confirmed, then its value (_branch_cf_merge).

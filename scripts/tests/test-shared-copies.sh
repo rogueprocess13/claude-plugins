@@ -3,10 +3,11 @@
 # plugins are still identical.
 #
 # A plugin cannot source another plugin's files at session start, and all of
-# them write into one ~/.claude/skills/lib, so three files are shipped as copies:
+# them write into one ~/.claude/skills/lib, so four files are shipped as copies:
 #
 #   lib/lib-sync-check.sh     ticket-auto-pipeline, fleet-controller, ticket-planner
 #   lib/plugin-root.sh        ticket-auto-pipeline, fleet-controller, ticket-planner
+#   lib/worker-zone.sh        ticket-auto-pipeline, fleet-controller
 #   hooks/sync-contract.sh    ticket-auto-pipeline, fleet-controller, ticket-planner, grill-me
 #
 # The first copy of each line below is the one to edit; then copy it over the
@@ -53,6 +54,7 @@ check_copies() {
 echo "shared copies"
 check_copies lib/lib-sync-check.sh ticket-auto-pipeline fleet-controller ticket-planner
 check_copies lib/plugin-root.sh ticket-auto-pipeline fleet-controller ticket-planner
+check_copies lib/worker-zone.sh ticket-auto-pipeline fleet-controller
 check_copies hooks/sync-contract.sh ticket-auto-pipeline fleet-controller ticket-planner grill-me
 
 # grill-me has no entry script, so it ships no lib-sync-check.sh: the other

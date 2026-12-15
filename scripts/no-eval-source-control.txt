@@ -40,6 +40,7 @@ fleet-controller/lib/fleet-store.sh
 fleet-controller/lib/lib-sync-check.sh
 fleet-controller/lib/plugin-root.sh
 fleet-controller/lib/run-score-export.sh
+fleet-controller/lib/worker-zone.sh
 grill-me/hooks/lib-sync.sh
 grill-me/hooks/sync-contract.sh
 ticket-auto-pipeline/hooks/lib-sync.sh
@@ -138,6 +139,7 @@ ticket-auto-pipeline/lib/verify-mode.sh
 ticket-auto-pipeline/lib/verify-readiness.sh
 ticket-auto-pipeline/lib/verify-worktree.sh
 ticket-auto-pipeline/lib/vplan-parse.sh
+ticket-auto-pipeline/lib/worker-zone.sh
 ticket-auto-pipeline/lib/worktree.sh
 ticket-auto-pipeline/skills/ticket-detect-resume/detect-resume.sh
 ticket-auto-pipeline/skills/ticket-flow/flow.sh

@@ -23,6 +23,33 @@
 
 _MANIFEST_WRITE_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$_MANIFEST_WRITE_LIB_DIR/manifest-read.sh"
+# >>> worker-zone loader (worker_zone_loader.py --write)
+# Writes into a worker's folder go through worker-zone.sh, beside this file.
+# BASH_SOURCE is empty when an agent sources this from zsh: then the synced
+# folder, as in ticket-env.sh. While the file is not there yet (a sync copies
+# it late) the plain commands stand in; with a deployment file they refuse.
+if ! declare -f _wz_judge >/dev/null 2>&1; then
+  _wz_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
+  case "$_wz_dir" in */*) _wz_dir="${_wz_dir%/*}/" ;; *) _wz_dir=./ ;; esac
+  if [ -f "${_wz_dir}worker-zone.sh" ]; then
+    # shellcheck source=worker-zone.sh
+    source "${_wz_dir}worker-zone.sh"
+  else
+    _wz_absent() {
+      [ -e /etc/fleet-controller/deployment.json ] ||
+        [ -L /etc/fleet-controller/deployment.json ] || return 0
+      echo "worker-zone.sh is missing in a two-user deployment; refused: ${1:-}" >&2
+      return 1
+    }
+    wz_put() { _wz_absent "$1" && printf '%s\n' "$2" >"$1.tmp.$$" && mv -f "$1.tmp.$$" "$1"; }
+    wz_mkdir() { _wz_absent "$1" && mkdir -p "$1"; }
+    wz_open() { _WZ_PATH="$2" && _wz_absent "$2"; }
+    wz_close() { _WZ_PATH=""; }
+    wz_on() { ! _wz_absent 2>/dev/null; }
+  fi
+  unset _wz_dir
+fi
+# <<< worker-zone loader
 
 # _manifest_atomic_write <path> <content>
 # Writes content to <path> via a same-directory .tmp file + mv, so a
@@ -31,6 +58,10 @@ _manifest_atomic_write() {
   local path="$1" content="$2"
   local dir
   dir=$(dirname "$path")
+  if wz_on; then
+    wz_mkdir "$dir" && wz_put "$path" "$content" && return 0
+    return 1
+  fi
   mkdir -p "$dir" || return 1
   local tmp="$dir/.$(basename "$path").tmp.${BASHPID:-$$}"
   printf '%s\n' "$content" >"$tmp" || {
@@ -42,6 +73,23 @@ _manifest_atomic_write() {
     return 1
   }
 }
+
+# _manifest_jq <jq argument>... <manifest_path>
+# `jq` on a manifest, for a read whose answer is written back. In a two-user
+# deployment the file is opened once by the hardened reader and jq reads that
+# open file (worker-zone.sh); rc 9 when it is refused, which no jq exit is.
+_manifest_jq() {
+  local rc=0
+  wz_open read "${*: -1}" || return 9
+  jq "${@:1:$#-1}" "$_WZ_PATH" || rc=$?
+  wz_close
+  return "$rc"
+}
+
+# _manifest_refused <rc> — 0 when _manifest_jq could not open the manifest.
+# A caller that would go on from an empty manifest must stop instead: it
+# would write one over the approval it could not read.
+_manifest_refused() { [ "$1" -eq 9 ]; }
 
 # write_initiative_index <TID> <INIT>
 # Writes/updates the {TID}.initiative index entry. Idempotent.
@@ -97,7 +145,13 @@ write_ticket_manifest() {
   _manifest_lock "$manifest_path" || return 1
   base='{}'
   if [ -f "$manifest_path" ]; then
-    base=$(jq -c 'if type == "object" then . else {} end' "$manifest_path" 2>/dev/null) || base='{}'
+    base=$(_manifest_jq -c 'if type == "object" then . else {} end' "$manifest_path" 2>/dev/null) || {
+      if _manifest_refused $?; then
+        _manifest_unlock
+        return 1
+      fi
+      base='{}'
+    }
   fi
   if content=$(jq -c \
     --arg type "$type" --arg init "$init" --argjson blocked_by "$blocked_by" \
@@ -137,7 +191,13 @@ write_epic_manifest() {
   # without truncating a children list Ticket Gen has been appending to.
   # Read under the lock, so a concurrent add_epic_manifest_child is kept.
   if [ -z "$children" ]; then
-    children=$(jq -c '.children // [] | if type == "array" then . else [] end' "$manifest_path" 2>/dev/null) || children='[]'
+    children=$(_manifest_jq -c '.children // [] | if type == "array" then . else [] end' "$manifest_path" 2>/dev/null) || {
+      if _manifest_refused $?; then
+        _manifest_unlock
+        return 1
+      fi
+      children='[]'
+    }
     [ -n "$children" ] || children='[]'
   fi
 
@@ -145,7 +205,13 @@ write_epic_manifest() {
   # into the existing object and keeps dispatch/stage/rev/pending_event.
   local base='{}' content rc=0
   if [ -f "$manifest_path" ]; then
-    base=$(jq -c 'if type == "object" then . else {} end' "$manifest_path" 2>/dev/null) || base='{}'
+    base=$(_manifest_jq -c 'if type == "object" then . else {} end' "$manifest_path" 2>/dev/null) || {
+      if _manifest_refused $?; then
+        _manifest_unlock
+        return 1
+      fi
+      base='{}'
+    }
   fi
   content=$(jq -c \
     --arg branch "$branch" --arg uat "$uat_policy" --arg merge "$merge_policy" \
@@ -220,8 +286,13 @@ set_epic_cleanup_ticket() {
     return 1
   fi
 
-  local current=""
-  current=$(get_epic_manifest_field "$epic" cleanup_ticket 2>/dev/null) || current=""
+  local current="" read_rc=0
+  current=$(get_epic_manifest_field "$epic" cleanup_ticket 2>/dev/null) || read_rc=$?
+  if manifest_refused "$read_rc"; then
+    echo "manifest-write: the manifest of $epic was refused; its cleanup ticket is not known" >&2
+    return 1
+  fi
+  [ "$read_rc" -eq 0 ] || current=""
   if [ "$current" = "null" ]; then
     current=""
   fi
@@ -518,7 +589,7 @@ set_ticket_approved_plan() {
   [ -f "$manifest_path" ] || return 1
   local at
   at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-  jq -e '.approved == true and .approval_provenance == "human"' "$manifest_path" >/dev/null 2>&1 || {
+  _manifest_jq -e '.approved == true and .approval_provenance == "human"' "$manifest_path" >/dev/null 2>&1 || {
     echo "manifest-write: $tid holds no human approval to bind a plan to" >&2
     return 5
   }
@@ -768,10 +839,16 @@ _manifest_write_transition() {
 
   _manifest_lock "$manifest_path" || return 1
   local current_rev content rc=0
-  current_rev=$(jq -r '.rev // 0' "$manifest_path" 2>/dev/null) || current_rev=0
+  current_rev=$(_manifest_jq -r '.rev // 0' "$manifest_path" 2>/dev/null) || {
+    if _manifest_refused $?; then
+      _manifest_unlock
+      return 1
+    fi
+    current_rev=0
+  }
   [[ "$current_rev" =~ ^[0-9]+$ ]] || current_rev=0
   local next_rev=$((current_rev + 1))
-  if content=$(jq -c --arg s "$stage" --argjson flags "$sorted_flags" \
+  if content=$(_manifest_jq -c --arg s "$stage" --argjson flags "$sorted_flags" \
     --argjson rev "$next_rev" --argjson pending "$pending" \
     "$stage_filter"' | .flags = $flags | .rev = $rev | '"$pending_filter" \
     "$manifest_path"); then
@@ -852,11 +929,13 @@ _manifest_lock() {
     echo "manifest-write: refusing to lock ${lock_file} while ${_MANIFEST_LOCK_HELD} is held" >&2
     return 1
   fi
-  mkdir -p "$(dirname "$lock_file")" 2>/dev/null || true
-  exec 200>"$lock_file" || {
+  wz_mkdir "$(dirname "$lock_file")" 2>/dev/null || true
+  if ! wz_open lock "$lock_file" || ! exec 200>"$_WZ_PATH"; then
+    wz_close
     echo "manifest-write: failed to open lock file ${lock_file}" >&2
     return 1
-  }
+  fi
+  wz_close
   if ! flock -w "${MANIFEST_LOCK_TIMEOUT_SECS:-15}" 200; then
     echo "manifest-write: lock timeout acquiring manifest lock (${lock_file})" >&2
     { exec 200>&-; } 2>/dev/null || true
@@ -894,7 +973,7 @@ _manifest_update() {
   local content rc=0
   if [ ! -f "$manifest_path" ]; then
     rc=1
-  elif content=$(jq -c "$@" "$filter" "$manifest_path"); then
+  elif content=$(_manifest_jq -c "$@" "$filter" "$manifest_path"); then
     _manifest_atomic_write "$manifest_path" "$content" || rc=$?
   else
     rc=1
@@ -1011,11 +1090,17 @@ set_ticket_readiness() {
   _manifest_lock "$manifest_path" || return 1
 
   local waived
-  waived=$(jq -c '.ready.waived // {}' "$manifest_path" 2>/dev/null) || waived='{}'
+  waived=$(_manifest_jq -c '.ready.waived // {}' "$manifest_path" 2>/dev/null) || {
+    if _manifest_refused $?; then
+      _manifest_unlock
+      return 1
+    fi
+    waived='{}'
+  }
   [ -n "$waived" ] || waived='{}'
 
   local content write_rc
-  content=$(jq -c \
+  content=$(_manifest_jq -c \
     --argjson missing "$missing" --argjson advisory "$advisory" --argjson waived "$waived" \
     --argjson extras "$extras" \
     --arg inert "${DOR_SEMANTIC_INERT_SECTIONS-Related Tickets}" \
@@ -1142,7 +1227,7 @@ waive_ticket_readiness_code() {
   _manifest_lock "$manifest_path" || return 1
 
   local content write_rc
-  content=$(jq -c \
+  content=$(_manifest_jq -c \
     --arg code "$code" --arg by "$by" --arg reason "$reason" \
     '.ready.waived = ((.ready.waived // {}) + {($code): {by: $by, reason: $reason}})
      | .ready.status = (if (((.ready.missing // []) - (.ready.waived | keys)) == []) then "ready" else "not-ready" end)' \
@@ -1225,14 +1310,14 @@ set_ticket_semantic() {
 
   _manifest_lock "$manifest_path" || return 1
 
-  if ! jq -e '(.ready // null) != null' "$manifest_path" >/dev/null 2>&1; then
+  if ! _manifest_jq -e '(.ready // null) != null' "$manifest_path" >/dev/null 2>&1; then
     _manifest_unlock
     echo "manifest-write: ticket $tid has no ready object — set_ticket_readiness must run first" >&2
     return 3
   fi
 
   local content write_rc
-  content=$(jq -c \
+  content=$(_manifest_jq -c \
     --argjson semantic "$semantic_json" \
     --argjson new_semantic_codes "$new_semantic_codes" \
     '.ready.missing = (((.ready.missing // []) | map(select(startswith("SEMANTIC_") | not)))
@@ -1273,14 +1358,14 @@ set_ticket_harness_error() {
 
   _manifest_lock "$manifest_path" || return 1
 
-  if ! jq -e '(.ready // null) != null' "$manifest_path" >/dev/null 2>&1; then
+  if ! _manifest_jq -e '(.ready // null) != null' "$manifest_path" >/dev/null 2>&1; then
     _manifest_unlock
     echo "manifest-write: ticket $tid has no ready object — set_ticket_readiness must run first" >&2
     return 3
   fi
 
   local content write_rc
-  content=$(jq -c --argjson h "$harness_json" \
+  content=$(_manifest_jq -c --argjson h "$harness_json" \
     'if $h == null then del(.ready.harness_error) else .ready.harness_error = $h end' "$manifest_path") || {
     _manifest_unlock
     return 1
@@ -1316,14 +1401,14 @@ set_ticket_lineage() {
 
   _manifest_lock "$manifest_path" || return 1
 
-  if ! jq -e '(.ready // null) != null' "$manifest_path" >/dev/null 2>&1; then
+  if ! _manifest_jq -e '(.ready // null) != null' "$manifest_path" >/dev/null 2>&1; then
     _manifest_unlock
     echo "manifest-write: ticket $tid has no ready object — set_ticket_readiness must run first" >&2
     return 3
   fi
 
   local content write_rc
-  content=$(jq -c --argjson lineage "$lineage_json" '.ready.lineage = $lineage' "$manifest_path") || {
+  content=$(_manifest_jq -c --argjson lineage "$lineage_json" '.ready.lineage = $lineage' "$manifest_path") || {
     _manifest_unlock
     return 1
   }
@@ -1370,12 +1455,12 @@ set_ticket_demotions() {
 
   _manifest_lock "$manifest_path" || return 1
 
-  if ! jq -e '(.ready // null) != null' "$manifest_path" >/dev/null 2>&1; then
+  if ! _manifest_jq -e '(.ready // null) != null' "$manifest_path" >/dev/null 2>&1; then
     _manifest_unlock
     echo "manifest-write: ticket $tid has no ready object — set_ticket_readiness must run first" >&2
     return 3
   fi
-  if ! jq -e --argjson d "$demotions_json" \
+  if ! _manifest_jq -e --argjson d "$demotions_json" \
     '(.ready.body_hash // null) as $h | $h != null and all($d[]; .body_hash == $h)' \
     "$manifest_path" >/dev/null 2>&1; then
     _manifest_unlock
@@ -1384,7 +1469,7 @@ set_ticket_demotions() {
   fi
 
   local content write_rc
-  content=$(jq -c --argjson d "$demotions_json" \
+  content=$(_manifest_jq -c --argjson d "$demotions_json" \
     '($d | keys) as $codes
      | (.ready.missing // []) as $m
      | .ready.demoted = ((.ready.demoted // {}) + $d)

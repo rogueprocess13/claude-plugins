@@ -22,6 +22,30 @@
 # (repo convention: heartbeat.sh, spawn-helper.sh, verifier-result.sh all omit flags).
 # Every failure path inside the function carries its own guard (|| true, if-else).
 
+# >>> worker-zone loader (worker_zone_loader.py --write)
+# Writes into a worker's folder go through worker-zone.sh, beside this file.
+# BASH_SOURCE is empty when an agent sources this from zsh: then the synced
+# folder, as in ticket-env.sh. While the file is not there yet (a sync copies
+# it late) the plain commands stand in; with a deployment file they refuse.
+if ! declare -f _wz_judge >/dev/null 2>&1; then
+  _wz_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
+  case "$_wz_dir" in */*) _wz_dir="${_wz_dir%/*}/" ;; *) _wz_dir=./ ;; esac
+  if [ -f "${_wz_dir}worker-zone.sh" ]; then
+    # shellcheck source=worker-zone.sh
+    source "${_wz_dir}worker-zone.sh"
+  else
+    _wz_absent() {
+      [ -e /etc/fleet-controller/deployment.json ] ||
+        [ -L /etc/fleet-controller/deployment.json ] || return 0
+      echo "worker-zone.sh is missing in a two-user deployment; refused: ${1:-}" >&2
+      return 1
+    }
+    wz_append() { _wz_absent "$1" && printf '%s\n' "$2" >>"$1"; }
+  fi
+  unset _wz_dir
+fi
+# <<< worker-zone loader
+
 _PI_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)"
 
 # ── Deterministic verdict (DET-SU-1) ──────────────────────────────────────────
@@ -58,7 +82,7 @@ _pi_write_verdict() {
     local last=""
     last=$(tail -1 "$log_file" 2>/dev/null | awk -F'|' '$2 == "META" && $3 == "phase-inspector" {s=$5; for(i=6;i<=NF;i++) s=s"|"$i; print s}') || last=""
     if [ "$last" != "$line" ]; then
-      printf '%s|META|phase-inspector|info|%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$line" >>"$log_file" 2>/dev/null || true
+      wz_append "$log_file" "$(date -u +%Y-%m-%dT%H:%M:%SZ)|META|phase-inspector|info|$line" 2>/dev/null || true
     fi
   fi
   printf '%s\n' "$line"
@@ -183,7 +207,7 @@ assemble_inspector_context() {
     if [ -n "$LOG_FILE" ]; then
       # P2-5: tail-check idempotency guard — skip duplicate on resume/rerun
       if ! tail -1 "$LOG_FILE" 2>/dev/null | grep -q '|META|phase-inspector|'; then
-        echo "$(date -u +%Y-%m-%dT%H:%M:%SZ)|META|phase-inspector|info|${_skip_json}" >>"$LOG_FILE" || true
+        wz_append "$LOG_FILE" "$(date -u +%Y-%m-%dT%H:%M:%SZ)|META|phase-inspector|info|${_skip_json}" || true
       fi
     fi
     echo "INSPECTOR_SKIP=true"

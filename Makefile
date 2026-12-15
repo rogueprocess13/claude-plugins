@@ -201,6 +201,7 @@ test-lib:
 	# state-root-anchor
 	bash ticket-auto-pipeline/lib/tests/test-log-dir.sh
 	bash ticket-auto-pipeline/lib/tests/test-log-dir-readers.sh
+	bash ticket-auto-pipeline/lib/tests/test-worker-zone.sh
 	bash ticket-auto-pipeline/lib/tests/test-state-root-anchor.sh
 	# fleet-controller tests
 	bash fleet-controller/lib/tests/test-fleet-detect.sh
@@ -464,7 +465,9 @@ test-fleetd:
 	python3 -m pytest fleet-controller/fleetd/tests/test_worker_file.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_worker_file_sites.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_worker_zone.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_worker_zone_loader.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_worker_zone_writes.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_zone_io.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_log_reads.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_log_hold_review.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_log_hold_review2.py -v

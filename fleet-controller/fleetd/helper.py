@@ -392,6 +392,9 @@ HELPER_MODE_SETTING = 'FLEET_HELPER_ENV_MODE'
 # that reads one does there what it always did.
 NARROWED_NAME = 'FLEET_HELPER_NARROWED'
 CLAUDE_PATH_NAME = 'FLEET_HELPER_CLAUDE'
+# Two users only: the program a script opens a worker's file with
+# (`zone_io.py`, called by `lib/worker-zone.sh`).
+ZONE_TOOL_NAME = 'FLEET_ZONE_TOOL'
 # The tools control's scripts need on the fixed PATH. `gitnexus` is looked
 # for under GITNEXUS_BIN when that is set, as gitnexus-refresh.sh does.
 _TOOLS = ('bash', 'git', 'jq', 'python3', 'gh', 'curl', 'gitnexus')  # git-ok: names looked up on PATH, runs nothing
@@ -517,6 +520,10 @@ def _narrowed(helper_id, env, valid, set_lib=True):
                                        or script_lib_dir())
         out.pop(NARROWED_NAME, None)
         out.pop(CLAUDE_PATH_NAME, None)
+        out.pop(ZONE_TOOL_NAME, None)
+        if _forced:
+            out[ZONE_TOOL_NAME] = str(
+                Path(__file__).resolve().parent / 'zone_io.py')
         if helper_id == 'fleet-env-check':
             out[NARROWED_NAME] = (worker_env.HELPER_TWO_USER if _forced
                                   else '1')
