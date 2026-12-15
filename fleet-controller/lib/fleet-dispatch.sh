@@ -934,7 +934,15 @@ _fleet_dispatch_initiative_locked() {
   active_count=$(_active_pipeline_count "$workspace")
   queued_for_epic=$(_fleet_queued_count_for_epic "$workspace" "$initiative_id")
   max_to_enqueue=$((max_concurrent - active_count - queued_for_epic))
-  [ "$max_to_enqueue" -le 0 ] && echo "fleet_dispatch: at capacity (${active_count}/${max_concurrent} active, ${queued_for_epic} queued for ${initiative_id})" && return 0
+  if [ "$max_to_enqueue" -le 0 ]; then
+    # Two users: no answer about the workers fills every place. Say so.
+    local unknown_why=""
+    if fleet_two_user; then
+      unknown_why=$(fleet_workers_snapshot 2>&1 >/dev/null | tail -n 2 | tr '\n' ' ') || unknown_why=""
+    fi
+    echo "fleet_dispatch: at capacity (${active_count}/${max_concurrent} active, ${queued_for_epic} queued for ${initiative_id})${unknown_why:+ — ${unknown_why% }}"
+    return 0
+  fi
 
   echo "fleet_dispatch: ${active_count}/${max_concurrent} active (${queued_for_epic} queued for ${initiative_id}), can enqueue up to ${max_to_enqueue}"
 

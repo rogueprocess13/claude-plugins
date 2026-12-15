@@ -237,7 +237,7 @@ class Job(_Base):
             '--cwd', str(self.root), '--timeout', '1', '--', '/bin/sh', '-c',
             SLEEP)
         self.assertEqual((code, status['SPAWNER_TIMED_OUT'],
-                          status['SPAWNER_RESULT']), (137, '1', 'exited'))
+                          status['SPAWNER_RESULT']), (137, '1', 'timed-out'))
         code, out, _, status = self.sh_job('head -c 40000 /dev/zero')
         self.assertEqual((code, len(out), status['SPAWNER_STDOUT_TRUNCATED'],
                           status['SPAWNER_STDERR_TRUNCATED']),
@@ -324,14 +324,17 @@ class Job(_Base):
             got = subprocess.run(
                 [str(self.driver), 'job', '--status-fd', str(write), '--cwd',
                  str(self.root), '--timeout', '9', '--', '/bin/sh', '-c',
-                 'echo x'], stdout=full, stderr=subprocess.PIPE,
+                 'echo x; exit 4'], stdout=full, stderr=subprocess.PIPE,
                 pass_fds=(write,), timeout=60)
         os.close(write)
         with os.fdopen(read) as pipe:
             text = pipe.read()
         self.assertEqual(got.returncode, 125)
+        self.assertIn(b'OUTPUT_NOT_WRITTEN', got.stderr)
         self.assertIn('SPAWNER_ERROR=OUTPUT_NOT_WRITTEN\n', text)
-        self.assertIn('SPAWNER_RESULT=unknown\n', text)
+        # Its own end is not lost with the output.
+        self.assertIn('SPAWNER_EXIT_CODE=4\n', text)
+        self.assertIn('SPAWNER_RESULT=output-lost\n', text)
 
     def test_the_status_descriptor_is_checked_first(self):
         for fd in ('0', '2', '9', 'x'):
@@ -498,6 +501,29 @@ class Bash(_Base):
                 self.sp.down = False
                 self.assertTrue(self.backend.alive(worker))
         self.assertFalse(self.killed.exists())
+
+    def test_no_restart_beside_a_worker_that_may_run(self):
+        self.start()
+        restart = f'fleet_restart_pipeline T-1 test "{self.logs}"; echo "rc=$?"'
+        self.sp.down = True
+        got = self.bash(restart, FLEET_AUTO_RESTART='true')
+        self.assertIn('rc=3', got.stdout)
+        self.assertIn('not restarted', got.stderr)
+        self.assertNotIn('fleet-restart', self.logfile.read_text())
+        self.sp.down = False
+        self.assertIn('rc=0', self.bash(
+            restart, FLEET_AUTO_RESTART='true').stdout)
+        self.assertIn('|META|fleet-restart-marker|', self.logfile.read_text())
+
+    def test_the_reason_of_no_answer_is_told(self):
+        for command, why in ((None, 'SPAWNER_UNREACHABLE'),
+                             ('/nowhere/spawner-run', 'No such file')):
+            self.sp.down = command is None
+            got = self.bash('fleet_workers_snapshot', command=command)
+            self.assertEqual(got.stdout, 'unknown\n')
+            self.assertIn(why, got.stderr)
+            self.assertIn('every ticket counts as running', got.stderr)
+        self.sp.down = False
 
     def test_dry_run_signals_nothing(self):
         self.start()
