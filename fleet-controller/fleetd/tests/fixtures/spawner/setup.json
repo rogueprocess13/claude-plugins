@@ -1,0 +1,105 @@
+{
+ "workspace": "workspace",
+ "folders": [
+  "workspace/tickets",
+  "workspace/tickets/sub",
+  "outside"
+ ],
+ "files": {
+  "workspace/file": "x\n"
+ },
+ "links": {
+  "workspace/tickets/link-out": "@ROOT@/outside",
+  "workspace/tickets/link-in": "@WORKSPACE@/tickets/sub"
+ },
+ "executables": {
+  "hello": "#!/bin/sh\necho out\necho err >&2\n",
+  "exit7": "#!/bin/sh\nexit 7\n",
+  "sleeper": "#!/bin/sh\nexec sleep 300\n",
+  "stubborn": "#!/bin/sh\ntrap '' TERM INT\necho ready\nwhile :; do sleep 1; done\n",
+  "leaver": "#!/bin/sh\nsleep 300 &\necho left\n",
+  "identity": "#!/bin/sh\nread -r s < /proc/$$/stat\ns=${s##*) }\nset -- $s\n[ \"$FLEET_WORKER_PID\" = \"$$\" ] && echo pid-ok\nshift 19\n[ \"$FLEET_WORKER_START_TICKS\" = \"$1\" ] && echo ticks-ok\n[ \"$FLEET_GENERATION\" = 3 ] && echo env-ok\npwd\n",
+  "stdin": "#!/bin/sh\nread -r x || echo no-input\n",
+  "notlisted": "#!/bin/sh\necho no\n",
+  "broken": "#!/nonexistent/interpreter\n"
+ },
+ "allow": [
+  [
+   "worker",
+   "@BIN@/hello",
+   []
+  ],
+  [
+   "worker",
+   "@BIN@/exit7",
+   []
+  ],
+  [
+   "worker",
+   "@BIN@/sleeper",
+   []
+  ],
+  [
+   "worker",
+   "@BIN@/stubborn",
+   []
+  ],
+  [
+   "worker",
+   "@BIN@/leaver",
+   []
+  ],
+  [
+   "worker",
+   "@BIN@/identity",
+   []
+  ],
+  [
+   "worker",
+   "@BIN@/stdin",
+   []
+  ],
+  [
+   "worker",
+   "@BIN@/broken",
+   []
+  ],
+  [
+   "worker",
+   "@BIN@/hello",
+   [
+    "--phase",
+    "x"
+   ]
+  ],
+  [
+   "service",
+   "@BIN@/sleeper",
+   []
+  ],
+  [
+   "job",
+   "@BIN@/hello",
+   []
+  ],
+  [
+   "job",
+   "@BIN@/exit7",
+   []
+  ],
+  [
+   "job",
+   "@BIN@/sleeper",
+   []
+  ]
+ ],
+ "env_allow": [
+  "FLEET_GENERATION",
+  "TICKET_RUN_ID",
+  "LINEAR_API_KEY",
+  "PATH",
+  "PYTHONPATH",
+  "LD_PRELOAD",
+  "BASH_ENV"
+ ]
+}

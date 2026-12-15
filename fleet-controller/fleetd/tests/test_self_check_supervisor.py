@@ -36,10 +36,22 @@ EUID = os.geteuid()
 class _FakeBackend(sb.SpawnBackend):
     """Starts nothing; counts the starts."""
 
-    starts_workers = True
+    remote_workers = True
 
     def __init__(self):
         self.starts = []
+
+    def held(self):
+        return []
+
+    def holds(self, pid):
+        return False
+
+    def problem(self, two_user, managed):
+        return ''
+
+    def probe(self):
+        return ''
 
     def start(self, spec):
         self.starts.append(spec.kind)
@@ -239,7 +251,7 @@ class FailingTest(_Base):
         sup.self_check_cycle(force=True)
         failed = sup._health_state['self_check']['failed']
         self.assertEqual(failed[:2], ['deployment-file', 'worker-user'])
-        self.assertIn('spawn-backend', failed)
+        self.assertEqual(failed[-2:], ['spawner', 'probe'])
         self.assertEqual(self.consume(sup), [])
 
     def test_failed_notice_is_retried(self):
@@ -295,17 +307,15 @@ class PassingTest(_Base):
         self.assertEqual(self.consume(sup), ['T-1'])
         sup._notify_version_drift.assert_not_called()
 
-    def test_local_backend_in_two_user_mode_fails_the_check(self):
-        """The local backend refuses workers, so the check fails on
-        `spawn-backend` and nothing is dispatched (slice P2 adds the
-        spawner backend)."""
+    def test_a_file_with_no_spawner_socket_fails_the_check(self):
         local = sb.LocalBackend()
         sb.set_for_test(local)
         self.passing()
         sup = self.sup(self.deployment())
+        self.assertFalse(local.starts_workers)
         self.enqueue()
         sup.self_check_cycle(force=True)
-        self.assertEqual(sup._self_check_blocks(), 'fail spawn-backend')
+        self.assertEqual(sup._self_check_blocks(), 'fail spawner probe')
         self.assertEqual(self.consume(sup), [])
 
 
@@ -335,7 +345,7 @@ class ContinuationGateTest(_Base):
         self.passing()
         sup = self.sup(self.deployment())
         sup.self_check_cycle(force=True)
-        self.assertEqual(sup._self_check_blocks(), 'fail spawn-backend')
+        self.assertEqual(sup._self_check_blocks(), 'fail spawner probe')
 
     def test_no_file_never_refuses(self):
         sup = self.sup(None)

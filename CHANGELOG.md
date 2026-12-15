@@ -17,6 +17,19 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## fleet-controller 0.117.0 (2026-12-15) — two-user-split P2: the spawner protocol and its client
+
+Structure, not a security boundary, until the split is on and the self-check passes on the built image. **With no deployment file and `FLEET_SPAWN_BACKEND` unset nothing changes.**
+
+- **`docs/spawner-protocol.md`**, version 1: one JSON line each way over a Unix socket, the requests `start`, `signal`, `alive`, `wait`, `held`, `probe`, `job`, `shell`, `mode`, `capture-remove` and (test builds) `selftest`, limits, field types, error codes and the order of the checks. 81 shared cases in `fleetd/tests/fixtures/spawner/` with a stdlib runner (`_spawner_replay.py`), for this plugin's fake spawner and for the real one in the image.
+- **`SpawnerBackend`** (`fleetd/spawner_backend.py`, wire in `spawner_client.py`): workers through the spawner, sidecars on the local backend. A worker is named by its handle and never signalled by pid. No answer means alive. A start whose reply was lost is asked for again with the same id and never starts twice. `group_alive` is a backend method and `facts.py` calls it.
+- **Captures**: in a two-user deployment the spawner writes the workers' output to the file's new optional key `capture_dir`. fleetd reads it there, removes old files with `capture-remove`, and gives the folder to the observer (`--capture-dir`).
+- **Restart**: the run record holds the spawner's handle and the step. A new fleetd takes over what the spawner holds, also a worker that exited while fleetd was down, and writes its exit code, exit record and cost event and goes on with the next step.
+- **Self-check**: `spawn-backend` is replaced by `spawner` (in use, answering, `mode` agrees with the file) and `probe`. A running ticket's next step now waits in the queue while the check fails (reason `self-check-resume`) instead of failing its spawn.
+- **Settings**: `FLEET_SPAWN_BACKEND` (`local`), `FLEET_SPAWNER_SOCKET`, `FLEET_SPAWNER_CAPTURE_DIR`; all three are ignored in a two-user deployment.
+- **Flag-off proof:** `test_spawn_backend.py` and the frozen cycle trace pass unchanged; no fixture was re-recorded.
+- **Tests:** `test_spawner_protocol.py`, `test_spawner_backend.py`, `test_spawner_supervisor.py` (real processes; a fleetd restart in the middle of a worker).
+
 ## fleet-controller 0.116.0 (2026-12-14) — two-user-split P1: the deployment file and the first self-check items
 
 Structure, not a security boundary, until the split is on and the self-check passes on the built image. **With no deployment file nothing changes.**

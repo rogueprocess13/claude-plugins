@@ -492,6 +492,9 @@ test-fleetd:
 	python3 -m pytest fleet-controller/fleetd/tests/test_spawn_backend.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_assurance.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_self_check_supervisor.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_spawner_protocol.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_spawner_backend.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_spawner_supervisor.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_spawn_bypass.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_helpers_table.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_helper_parity.py -v

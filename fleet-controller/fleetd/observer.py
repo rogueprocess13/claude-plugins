@@ -104,6 +104,9 @@ class ObserverConfig:
     log_retention: int = DEFAULT_LOG_RETENTION
     cost_warn_usd: float = DEFAULT_COST_WARN_USD
     long_tool_secs: int = DEFAULT_LONG_TOOL_SECS
+    # Where the .ndjson files are when the spawner writes them (two-user
+    # deployment); None: in log_dir. Only fleetd sets it, by argument.
+    capture_dir: str = None
 
     @classmethod
     def from_env(cls, log_dir=None):
@@ -1039,7 +1042,8 @@ class Observer:
         # daemon.
         self._released_paths = {p for p in self._released_paths
                                 if os.path.exists(p)}
-        pattern = os.path.join(self.config.log_dir, '*-gen*.ndjson')
+        pattern = os.path.join(self.config.capture_dir or self.config.log_dir,
+                               '*-gen*.ndjson')
         for path in sorted(glob.glob(pattern)):
             if path in self.streams or path in self._released_paths:
                 continue
@@ -1155,18 +1159,23 @@ def main(argv=None):
     parser.add_argument('--log-dir', default=None,
                         help='Pipeline log / worker-stdio directory '
                              '(default: absolute $FLEET_PIPELINE_LOG_DIR, else the $REPOS_ROOT/.ticket-auto/log-dir anchor, else $FLEET_PIPELINE_LOG_DIR or ./logs)')
+    parser.add_argument('--capture-dir', default=None,
+                        help='Directory of the workers\' .ndjson output when '
+                             'the spawner writes it (default: --log-dir)')
     parser.add_argument('--once', action='store_true',
                         help='Run a single poll and exit (for testing)')
     args = parser.parse_args(argv)
 
     config = ObserverConfig.from_env(args.log_dir)
+    config.capture_dir = args.capture_dir
     if not os.path.isdir(config.log_dir):
         print(f'agent-observer: log directory not found: {config.log_dir}',
               file=sys.stderr)
         return 2
 
     observer = Observer(config)
-    print(f'agent-observer: watching {config.log_dir} for *-gen*.ndjson',
+    print(f'agent-observer: watching '
+          f'{config.capture_dir or config.log_dir} for *-gen*.ndjson',
           file=sys.stderr)
     observer.run(max_cycles=1 if args.once else None)
     return 0

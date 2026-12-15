@@ -1,0 +1,311 @@
+# Spawner protocol, version 1
+
+In a two-user image a root-owned process, the **spawner**, starts every worker as the worker user. fleetd runs as the control user and cannot start, signal or wait for a worker itself. It asks the spawner over a Unix stream socket. This page is the contract between the two: `fleetd/spawner_client.py` and `fleetd/spawner_backend.py` are the client, and the Dexter image ships the server. The cases in `fleetd/tests/fixtures/spawner/` are part of the contract.
+
+Structure, not a security boundary, until the split is on and the self-check passes on the built image.
+
+The words MUST, MUST NOT and MAY are requirements on the server, unless the client is named.
+
+## Contents
+
+- [Transport and framing](#transport-and-framing)
+- [Versions](#versions)
+- [Peers](#peers)
+- [Order of checks](#order-of-checks)
+- [Handles and their life](#handles-and-their-life)
+- [Requests](#requests)
+- [Environment](#environment)
+- [Captures](#captures)
+- [Error codes](#error-codes)
+- [Client rules](#client-rules)
+- [Fixtures](#fixtures)
+
+## Transport and framing
+
+- The socket is a Unix stream socket. Its path is `spawner_socket` in `/etc/fleet-controller/deployment.json`.
+- One connection carries exactly one request and one reply. The client sends one line, the server sends one line and closes. `shell` is the one reply that carries a descriptor.
+- A line is one JSON object in UTF-8, ended by one `\n`. It is at most **65536 bytes with the `\n`**, in both directions.
+- The server reads up to the first `\n` and ignores every byte after it.
+- 65536 bytes with no `\n` among them: `TOO_LONG`. A connection that ends before the `\n`, or that sends no whole line within 5 seconds: the server closes it with no reply.
+- Not UTF-8, not JSON, not an object, or an object with a key twice (at any depth): `BAD_JSON`.
+- The client never passes a descriptor. The server MUST close any it receives (`SCM_RIGHTS`) and answer `BAD_FIELD` with `detail` `descriptor`.
+- The server serves connections at the same time. A slow `job` or `probe` MUST NOT delay `signal`, `alive` or `wait`.
+
+Every request has `v` (integer) and `request` (string). Every reply has `v` and `ok`:
+
+```json
+{"v": 1, "ok": true}
+{"v": 1, "ok": false, "error": "NO_SUCH_HANDLE"}
+```
+
+An error reply MAY have `detail`: at most 200 characters, a field name, an environment name or an errno name. It never holds the value of an environment variable, an argument or a secret.
+
+Integers are JSON numbers with no fraction. `true` and `false` are never accepted as integers. A string with a lone surrogate (`\ud800`) is `BAD_FIELD`.
+
+## Versions
+
+This page is version 1. A request whose `v` is missing, is not an integer or is not supported is answered with the server's own version and the list it supports:
+
+```json
+{"v": 1, "ok": false, "error": "VERSION_UNSUPPORTED", "versions": [1]}
+```
+
+Requests are strict: a field this page does not name is `UNKNOWN_FIELD`. Replies are open: a client ignores reply fields it does not know, so a server MAY add one without a new version. A new request field, a changed type or a changed meaning needs a new version.
+
+## Peers
+
+The server reads `SO_PEERCRED` of every connection.
+
+| Peer | May send |
+|---|---|
+| control uid | every request |
+| uid 0 | `shell`, `mode`, and `selftest` in a test build |
+| any other uid | nothing: `PEER_REFUSED` at once, before the request is read |
+
+A refusal is logged with the uid and the pid.
+
+## Order of checks
+
+The first failing check decides the code:
+
+1. Peer uid is control or 0, else `PEER_REFUSED`.
+2. Framing: `TOO_LONG`, `BAD_JSON`.
+3. `v`: `VERSION_UNSUPPORTED`.
+4. `request`: missing, not a string, or not a request of this build: `UNKNOWN_REQUEST`.
+5. The peer may send this request, else `PEER_REFUSED`.
+6. Fields: first every key is known (`UNKNOWN_FIELD`), then every required key is there (`MISSING_FIELD`), then types, lengths and patterns (`BAD_FIELD`). `detail` is the field's name.
+7. The request's own checks, in the order its section gives.
+
+## Handles and their life
+
+A **handle** is a string the server makes for each `start` and `shell`: 1 to 64 characters of `A-Z a-z 0-9 _ -`, never used twice in the life of the server, not derivable from a pid.
+
+A handle has one of two states, `running` and `exited`, and then it is released and gone.
+
+- **`running`** lasts from the start until all of this is done: the leader has exited, the sweep has ended (no process of the session is left), both output pipes are read to the end, and the capture files are closed. So when a client sees `exited`, the captures are complete.
+- **`exited`** lasts until a `wait` with `release` true. The exit is kept for as long as that takes, also across a restart of fleetd.
+- **The server MUST NOT reap the leader before the handle is released.** It learns of the exit with `waitid(..., WEXITED | WNOWAIT)` and leaves the process as a zombie. So the pid and the session id of an unreleased handle can never belong to another process, and one pid never stands for two unreleased handles.
+- At most 64 handles of all kinds may be unreleased, else `LIMIT_REACHED`.
+
+## Requests
+
+### `start`
+
+Starts one process as the worker user.
+
+| Field | Type | |
+|---|---|---|
+| `ref` | string, `^[A-Za-z0-9_-]{1,64}$` | required. The client's own id of this start |
+| `kind` | `"worker"` or `"service"` | required |
+| `argv` | array of 1 to 256 strings with no NUL; the first is an absolute path | required |
+| `env` | object of at most 1024 names (`^[A-Za-z_][A-Za-z0-9_]*$`) to strings with no NUL | required |
+| `cwd` | string, absolute path | required |
+| `ticket` | string, `^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$` | required for `worker` |
+| `generation` | integer, 0 to 999999999 | required for `worker` |
+| `phase` | string, `^[A-Za-z0-9_-]{0,32}$` | optional, default `""` |
+| `session_id` | string, `^[A-Za-z0-9_-]{0,64}$` | optional, default `""` |
+| `capture` | object with exactly `stdout` and `stderr`, both [capture names](#captures) | required for `worker`. Without it a service's output is dropped |
+
+Checks, in order:
+
+1. The server has begun to stop: `STOPPING`.
+2. `ref` is the `ref` of an unreleased handle: the reply of that start is sent again and nothing is started. This makes a repeated `start` safe.
+3. 64 unreleased handles: `LIMIT_REACHED`.
+4. Executable and arguments are on the server's allow-list for the kind, else `EXECUTABLE_REFUSED`.
+5. Every environment name is allowed, else `ENV_REFUSED` with the name in `detail` ([Environment](#environment)).
+6. `cwd` opens as a folder below the workspace with `openat2(RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS)`, else `CWD_REFUSED`.
+7. A capture name matches the pattern, the two names differ, and no running handle has either name, else `CAPTURE_NAME_REFUSED`.
+
+Then the child: `setgroups`, `setgid`, `setuid` to the worker, no inherited descriptor above 2, standard input from `/dev/null`, `setsid`, umask 002, `fchdir` to the descriptor of step 6, the environment, `exec`. A failure in the child up to and including `exec` is `START_FAILED` with the errno name in `detail`; no handle is left.
+
+```json
+{"v": 1, "ok": true, "handle": "h-5f2a", "pid": 4711, "start_ticks": 998877}
+```
+
+`pid` is the leader, the process group and the session id. `start_ticks` is field 22 of `/proc/<pid>/stat`.
+
+### `signal`
+
+| Field | Type | |
+|---|---|---|
+| `handle` | string | required |
+| `signal` | `"INT"`, `"TERM"` or `"KILL"` | required |
+
+The signal goes to the leader through its pidfd, and to the process group. After `KILL` the server sweeps. The reply has `sent`: true when the leader had not exited, false for a handle whose leader has exited (that is not an error; nothing is sent). `NO_SUCH_HANDLE` for a handle that is not there.
+
+There is no request that signals by pid.
+
+### `alive`
+
+Exactly one of `handle` (string) and `session` (integer, 2 or more), else `BAD_FIELD`. The reply has `alive` (boolean).
+
+- By handle: true while the state is `running`. `NO_SUCH_HANDLE` when the handle is not there.
+- By session: true when any process that is not a zombie has that session id, whether or not a handle is there for it. Never `NO_SUCH_HANDLE`.
+
+### `wait`
+
+Never blocks.
+
+| Field | Type | |
+|---|---|---|
+| `handle` | string | required |
+| `release` | boolean | optional, default false |
+
+```json
+{"v": 1, "ok": true, "state": "running"}
+{"v": 1, "ok": true, "state": "exited", "exit_type": "exit", "exit_code": 0,
+ "truncated": {"stdout": false, "stderr": false}}
+```
+
+`exit_type` is `exit` with the exit status (0 to 255), or `signal` with the signal's number, a positive integer. `truncated` says for each stream whether output was dropped. With `release` true on an `exited` handle the server reaps the process and forgets the handle after it has written the reply. With `release` true on a `running` handle nothing is released. A handle that is not there is `NO_SUCH_HANDLE`.
+
+### `held`
+
+No fields. Every unreleased handle, oldest first:
+
+```json
+{"v": 1, "ok": true, "handles": [
+  {"handle": "h-5f2a", "ref": "a1b2", "kind": "worker", "ticket": "T-1",
+   "generation": 3, "phase": "IMPLEMENT", "session_id": "11111111-aaaa",
+   "pid": 4711, "start_ticks": 998877, "started_at": "2026-01-01T00:00:00Z",
+   "state": "running", "exit_type": null, "exit_code": null,
+   "capture": {"stdout": "T-1-implement-gen3.ndjson",
+               "stderr": "T-1-implement-gen3.stderr"},
+   "truncated": {"stdout": false, "stderr": false}}
+]}
+```
+
+`kind` is `worker`, `service` or `shell`. For a kind with no ticket, `ticket` is `""` and `generation` is 0; `ref` is `""` for a shell. `capture` is null when the handle has none. `exit_type` and `exit_code` are null while `running`.
+
+### `probe`
+
+No fields. Runs the probe as the worker user and answers with what it measured:
+
+```json
+{"v": 1, "ok": true, "result": "fail",
+ "items": {"2": "ok", "3": "fail", "4": "ok", "5": "ok", "7": "ok",
+           "9": "ok", "10": "ok", "11": "ok", "12": "ok", "13": "ok"},
+ "failed": [{"item": "3", "path": "/proc/1/environ", "errno": ""}],
+ "failed_total": 1}
+```
+
+`items` has exactly the ten items 2, 3, 4, 5, 7, 9, 10, 11, 12 and 13, each `ok` or `fail`. `result` is `ok` only when every item is. `failed` has at most 100 rows, each `path` at most 200 characters, `errno` an errno name or `""`; `failed_total` counts them all. A row never holds a value that was read. A probe that does not start, does not end within 60 seconds or whose output the server cannot read is `PROBE_FAILED`.
+
+### `job`
+
+Runs one program from the allow-list (kind `job`) as the worker, to its end, and answers with its output.
+
+| Field | Type | |
+|---|---|---|
+| `argv`, `env`, `cwd` | as for `start` | required |
+| `timeout_ms` | integer, 1 to 600000 | required |
+
+Checks 1 and 4 to 6 of `start`. A job has no handle; while it runs its session is one the sweep leaves alone. At the limit the server kills the session.
+
+```json
+{"v": 1, "ok": true, "exit_type": "exit", "exit_code": 0, "timed_out": false,
+ "stdout": "aGVsbG8K", "stderr": "", "stdout_truncated": false,
+ "stderr_truncated": false}
+```
+
+`stdout` is the base64 of the first 32768 bytes, `stderr` of the first 8192. The rest is read and dropped. A job that timed out has `timed_out` true, `exit_type` `signal` and `exit_code` 9.
+
+### `shell`
+
+| Field | Type | |
+|---|---|---|
+| `rows`, `cols` | integer, 1 to 1000 | required |
+
+The server opens a new pseudo terminal, starts a login shell as the worker on it, and sends the reply of `start` (`handle`, `pid`, `start_ticks`) with the terminal's master as the only descriptor, in one `SCM_RIGHTS` message with the first byte of the line. It keeps no copy of the master. Checks 1 and 3 of `start`. The client ends the shell with `signal` and takes the exit with `wait`.
+
+uid 0 may not send `signal` or `wait`. The server releases a shell that uid 0 asked for by itself when it exits.
+
+### `mode`
+
+No fields. The server judges the deployment file by the rules of `fleetd/assurance.py` and answers:
+
+```json
+{"v": 1, "ok": true, "two_user": 1, "managed": 0}
+```
+
+Both are the integers 0 or 1. A bad file is `two_user` 1, `managed` 0.
+
+### `capture-remove`
+
+`name` (string, required): a [capture name](#captures), else `CAPTURE_NAME_REFUSED`. A name a running handle writes is `CAPTURE_IN_USE`. The reply has `removed`: false when there was no such file.
+
+### `selftest`
+
+Only in a test build; every other build answers `UNKNOWN_REQUEST`. The fields, limits and reply of `job`, but any absolute path may be run. It lets a smoke test act as the worker.
+
+## Environment
+
+The server passes a name only when it is on its own list (`env-allow.txt`). These are refused whatever that list says:
+
+- names the server sets itself: `PATH`, `HOME`, `TMPDIR`
+- names that load or run something: every name that starts with `LD_` or `PYTHON`, and `BASH_ENV`, `ENV`
+- control's credentials: `LINEAR_API_KEY`, `GITHUB_PERSONAL_ACCESS_TOKEN`, `GH_TOKEN`, `GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN`, and every name that matches `*SLACK*`, `*SMTP*`, `*DASHBOARD*TOKEN*`, `*DASHBOARD*SECRET*` or `FLEETD_*TOKEN*` (compared in upper case)
+
+A refused name refuses the whole request (`ENV_REFUSED`); it is never dropped in silence. The worker's own values of the credential names come from the server's secrets file and are added after the request's.
+
+`FLEET_WORKER_PID` and `FLEET_WORKER_START_TICKS` are the one exception: a copy in a request is dropped, and the server sets both after the fork to the pid and start ticks of the reply (not for `job` and `selftest`).
+
+## Captures
+
+A capture name is `^[A-Za-z0-9][A-Za-z0-9_-]{0,127}-gen[0-9]{1,9}\.(json|ndjson|stderr)$`: ticket, phase, generation and stream, as `fleetd/state_files.tsv` lists them. `stdout` takes `.json` or `.ndjson`, `stderr` takes `.stderr`.
+
+- The file is in the capture folder, `capture_dir` in the deployment file. Only the server writes there.
+- The server makes both pipes and holds the read ends. It appends to a file that is there and never cuts the front, so an offset into the file stays good.
+- When the file reaches the server's limit, or a write or the open fails, the server drops the output, records `truncated` for that stream, and **goes on reading the pipe**. A worker never blocks on its output and a start never fails because of it.
+- The pipes do not depend on any client. A restart of fleetd does not touch them.
+
+## Error codes
+
+| Code | Meaning |
+|---|---|
+| `PEER_REFUSED` | this uid may not send this |
+| `TOO_LONG` | no end of line in 65536 bytes |
+| `BAD_JSON` | not one JSON object |
+| `VERSION_UNSUPPORTED` | `v` is missing or not supported; `versions` lists what is |
+| `UNKNOWN_REQUEST` | no such request in this build |
+| `UNKNOWN_FIELD`, `MISSING_FIELD`, `BAD_FIELD` | `detail` names the field |
+| `STOPPING` | the server is ending; nothing is started any more |
+| `LIMIT_REACHED` | 64 unreleased handles |
+| `EXECUTABLE_REFUSED` | executable or arguments are not on the list |
+| `ENV_REFUSED` | `detail` names the variable |
+| `CWD_REFUSED` | not a folder below the workspace, or a link on the way |
+| `CAPTURE_NAME_REFUSED`, `CAPTURE_IN_USE` | see [Captures](#captures) |
+| `START_FAILED` | `detail` is the errno name |
+| `NO_SUCH_HANDLE` | never there, or released |
+| `PROBE_FAILED` | the probe gave no answer |
+| `INTERNAL` | anything else |
+
+A client treats a code it does not know as a refusal.
+
+## Client rules
+
+How `fleetd/spawner_backend.py` uses the protocol:
+
+- **Server check.** The client checks that the peer of its connection is uid 0 before it sends anything.
+- **Lost reply.** When a `start` got no whole reply, the client sends the same `ref` once more. If that fails too, the start counts as failed, and as soon as the spawner answers again the client looks for the `ref` in `held` and ends that worker.
+- **Unknown is alive.** When the spawner cannot be asked, every handle and every session counts as alive.
+- **Exits are taken twice.** The client reads an exit with `wait`, records it, and releases it on its next pass. A fleetd that stops in between finds the exit again in `held`; the exit record tells it what was recorded already.
+- **Environment.** The client removes the names the server never accepts before it sends. A refusal then means the two lists differ, which is a fault to see, not to hide.
+
+## Fixtures
+
+`fleetd/tests/fixtures/spawner/setup.json` describes the world the cases need; `cases.json` holds the cases; `fleetd/tests/_spawner_replay.py` (stdlib only) runs them against any server. This plugin runs them against its fake spawner, the Dexter image against the real one.
+
+`setup.json`: `executables` (file name to shell script text, made executable in one folder, `@BIN@`), `allow` (rows of kind, executable and the exact argument list allowed), `env_allow` (the names on the server's list), `folders`, `files` and `links` to make below one scratch folder `@ROOT@`, and `workspace`, the folder the server takes as its workspace (`@WORKSPACE@`).
+
+A case has `id`, `covers` and `steps`. A step has one of these:
+
+| Key | Meaning |
+|---|---|
+| `send` | an object to send; or `send_raw`, the exact text of the bytes to send, `repeat` times |
+| `expect` | the reply. It must have the same keys, no more and no fewer. `"closed"` means the connection ends with no reply |
+| `peer` | `control` (default), `root` or `worker` |
+| `until` | true: the step is sent again, for at most 15 seconds, until the reply matches |
+| `capture` | `{"name", "text"}`: the capture file holds exactly this text |
+
+In `send`, a string that starts with `$` stands for a value bound before. In `expect`: `@int`, `@bool`, `@str` match a type; `@bind:NAME` matches anything and binds it; `$NAME` matches the bound value. `@detail` as a key's value matches any string and also a missing key.

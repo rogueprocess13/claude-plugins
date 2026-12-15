@@ -49,6 +49,7 @@ from fleetd import exchange as _exchange  # noqa: E402
 # The one module that starts, signals, checks and reaps a worker or a sidecar
 # process. Pure stdlib; a missing file is a broken install.
 from fleetd import spawn_backend as _spawn_backend  # noqa: E402
+from fleetd import spawner_backend as _spawner_backend  # noqa: E402
 
 # The environment of a process fleetd starts: mode, lists, never-list and the
 # names-only report. Pure stdlib; a missing file is a broken install.
@@ -1012,7 +1013,7 @@ def _write_last_generation(state_dir, tid, generation):
         pass
 
 
-def scan_registry(state_dir, verify_ownership=False):
+def scan_registry(state_dir, verify_ownership=False, only=None):
     """Read existing run-registry files and return parsed entries.
 
     Each *-run.json file contains {tid, pid, generation, started_at, reason}.
@@ -1026,6 +1027,9 @@ def scan_registry(state_dir, verify_ownership=False):
     restarting at 1 — see `_resolve_generation`.
 
     Zero-PID entries (sentinel for "never actually spawned") are always skipped.
+
+    `only`: ticket ids to look at; every other record is left untouched. None
+    looks at all of them.
     """
     entries = []
     state = Path(state_dir)
@@ -1039,6 +1043,8 @@ def scan_registry(state_dir, verify_ownership=False):
             continue
 
         tid = data.get('tid', '')
+        if only is not None and tid not in only:
+            continue
         generation = data.get('generation', 0)
         pid_str = data.get('pid', '0')
         try:
@@ -2198,12 +2204,15 @@ def observer_enabled_for_sidecar():
         return False
 
 
-def _observer_cmd(log_dir):
+def _observer_cmd(log_dir, capture_dir=None):
     """argv for the observer child. Same rationale as `_otel_cmd`: a plain
     script by absolute path, never `-m fleetd.observer`, so it execs
     correctly regardless of fleetd's own working directory or sys.path."""
     script = Path(__file__).resolve().parent / 'observer.py'
-    return [sys.executable, str(script), '--log-dir', str(log_dir)]
+    argv = [sys.executable, str(script), '--log-dir', str(log_dir)]
+    if capture_dir:
+        argv += ['--capture-dir', str(capture_dir)]
+    return argv
 
 
 def _write_fence_files(tid, generation, state_dir):
@@ -2331,6 +2340,26 @@ def _write_exit_record(state_dir, tid, generation, pid, exit_code, exit_type,
 
 # ── Cost events (fleet-cost-events) ────────────────────────────────────────
 
+def _capture_root(state_dir):
+    """The folder of the workers' output files: the state directory, or the
+    spawner's capture folder when the spawner writes them."""
+    return Path(_spawn_backend.get().capture_dir or state_dir)
+
+
+def _remove_capture(state_dir, name):
+    """Remove one worker output file, if it is there. Best-effort."""
+    backend = _spawn_backend.get()
+    if backend.capture_dir:
+        # fleetd may read that folder and not write it.
+        if os.path.lexists(os.path.join(backend.capture_dir, name)):
+            backend.capture_remove(name)
+        return
+    try:
+        (Path(state_dir) / name).unlink()
+    except OSError:
+        pass
+
+
 def _worker_gen_file(state_dir, tid, phase, generation):
     """The stdout envelope path for a worker — mirrors spawn_worker's own slug.
 
@@ -2342,7 +2371,7 @@ def _worker_gen_file(state_dir, tid, phase, generation):
     ticket-level worker (`phase` falsy) is never affected — always `.json`.
     """
     slug = f'{tid}-{phase.lower()}' if phase else tid
-    base = Path(state_dir) / f'{slug}-gen{generation}'
+    base = _capture_root(state_dir) / f'{slug}-gen{generation}'
     if phase:
         ndjson_path = base.with_suffix('.ndjson')
         if ndjson_path.is_file():
@@ -2800,15 +2829,17 @@ def _sweep_stale_generation_files(state_dir, tid, current_generation,
     """
     keep = retention if retention is not None else FLEET_WORKER_LOG_RETENTION
     cutoff = current_generation - keep
-    state = Path(state_dir)
     if cutoff >= 1:
         for suffix in ('.json', '.stderr', '-exit.json'):
             for gen in range(1, cutoff + 1):
-                stale = state / f'{tid}-gen{gen}{suffix}'
-                try:
-                    stale.unlink()
-                except OSError:
-                    pass
+                name = f'{tid}-gen{gen}{suffix}'
+                if suffix == '-exit.json':
+                    try:
+                        (Path(state_dir) / name).unlink()
+                    except OSError:
+                        pass
+                else:
+                    _remove_capture(state_dir, name)
 
     if not phase:
         return
@@ -2820,11 +2851,7 @@ def _sweep_stale_generation_files(state_dir, tid, current_generation,
     slug = f'{tid}-{phase.lower()}'
     for suffix in ('.json', '.ndjson', '.stderr'):
         for gen in range(1, p_cutoff + 1):
-            stale = state / f'{slug}-gen{gen}{suffix}'
-            try:
-                stale.unlink()
-            except OSError:
-                pass
+            _remove_capture(state_dir, f'{slug}-gen{gen}{suffix}')
 
 
 # ── Kill escalation ────────────────────────────────────────────────────────
@@ -3160,8 +3187,13 @@ def _queue_append_entry(state_dir, entry):
 # ── Worker spawning ────────────────────────────────────────────────────────
 
 def _write_run_registry(state_dir, tid, pid, generation, reason='dispatched',
-                        session_id=None, start_ticks=None, phase=''):
+                        session_id=None, start_ticks=None, phase='',
+                        handle_id='', started_at=None):
     """Write a run registry entry with the REAL pid (not a sentinel).
+
+    `handle_id` is the spawner's id of the worker (two-user deployment), by
+    which a later fleetd takes it over; with the local backend the record
+    has no `handle`.
 
     `start_ticks` is field 22 of `/proc/<pid>/stat` — the process start time
     in clock ticks since boot. Readers pair it with the pid to defeat PID
@@ -3177,15 +3209,17 @@ def _write_run_registry(state_dir, tid, pid, generation, reason='dispatched',
     # one ticket, and a reader asking "is anything working on this ticket"
     # must see the live phase, not the last one to finish. `_ticket_worker_alive`
     # (detect-resume.sh) already globs both shapes.
-    suffix = f'-{phase.lower()}' if phase else ''
-    run_file = Path(state_dir) / f'{tid}{suffix}-run.json'
+    run_file = _run_registry_file(state_dir, tid, phase)
     entry = {
         'tid': tid,
         'pid': str(pid),
         'generation': generation,
-        'started_at': datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
+        'started_at': started_at or datetime.now(timezone.utc).strftime(
+            '%Y-%m-%dT%H:%M:%SZ'),
         'reason': reason,
     }
+    if handle_id:
+        entry['handle'] = handle_id
     if session_id:
         entry['session_id'] = session_id
     if start_ticks:
@@ -3193,6 +3227,47 @@ def _write_run_registry(state_dir, tid, pid, generation, reason='dispatched',
     if phase:
         entry['phase'] = phase
     run_file.write_text(json.dumps(entry))
+
+
+def _run_registry_file(state_dir, tid, phase):
+    suffix = f'-{phase.lower()}' if phase else ''
+    return Path(state_dir) / f'{tid}{suffix}-run.json'
+
+
+# What a later fleetd needs to go on after a phase worker's exit, besides
+# the exit itself. Kept in the run record of a worker the spawner holds.
+_RESUME_FIELDS = {'step_id': str, 'sequence_index': int, 'log_file': str,
+                  'hb_log_file': str, 'env_file': str, 'log_line_offset': int}
+
+
+def _record_resume(state_dir, entry):
+    """Add the child entry's step to its run record (`resume`), for a worker
+    the spawner holds. A record without it is adopted too; its ticket then
+    goes through the scoped reconcile. Never raises."""
+    if not _spawn_backend.get().remote_workers:
+        return
+    run_file = _run_registry_file(state_dir, entry['tid'], entry['phase'])
+    try:
+        record = dict(_worker_file.read_json_path(str(run_file)).data)
+        record['resume'] = {k: entry[k] for k in _RESUME_FIELDS}
+        _worker_file.write_atomic_path(str(run_file), json.dumps(record),
+                                       mode=0o644)
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        print(f"fleetd[{os.getpid()}]: {entry['tid']}: step not added to the "
+              f"run record: {type(exc).__name__}", file=sys.stderr)
+
+
+def _resume_fields(record):
+    """The `resume` of a run record, or {} when it is missing or any field
+    has another type."""
+    resume = record.get('resume')
+    if not isinstance(resume, dict) or set(resume) != set(_RESUME_FIELDS):
+        return {}
+    for name, kind in _RESUME_FIELDS.items():
+        if not isinstance(resume[name], kind) or isinstance(
+                resume[name], bool):
+            return {}
+    return dict(resume) if resume['step_id'] else {}
 
 
 # Non-interactive subprocess environment. A `-p` worker has no TTY and no
@@ -3705,6 +3780,10 @@ def spawn_whole_ticket(tid, generation, state_dir, reason='dispatched',
         claude_cmd=claude_cmd)
 
 
+# The user the spawner runs as in a two-user image.
+SPAWNER_UID = 0
+
+
 class SpawnError(Exception):
     """Raised when a worker cannot be spawned."""
 
@@ -3914,19 +3993,34 @@ def spawn_worker(tid, generation, state_dir, reason='dispatched',
     # passes descriptors, so the backend opens nothing by path. A failure
     # here must not abort the spawn: the worker still runs, just without that
     # captured stream, which is strictly better than not spawning at all.
-    out_fd = _open_worker_output(stdout_path)
-    err_fd = _open_worker_output(stderr_path)
+    #
+    # With the spawner the worker's output files are the spawner's: fleetd
+    # passes their names, and the working directory, which a worker of
+    # another process cannot inherit. fleetd runs in the tickets root.
+    backend = _spawn_backend.get()
+    remote = backend.remote_workers and kind == _spawn_backend.KIND_WORKER
+    if remote:
+        out_fd = err_fd = None
+        remote_spec = {
+            'cwd': os.getcwd(),
+            'capture': (stdout_path.name, stderr_path.name),
+            'identity': {'ticket': tid, 'generation': generation,
+                         'phase': phase, 'session_id': session_id}}
+    else:
+        out_fd = _open_worker_output(stdout_path)
+        err_fd = _open_worker_output(stderr_path)
+        remote_spec = {}
     if kind == _spawn_backend.KIND_WORKER:
         # Split layout only: the ticket's exchange directory exists before
         # its worker does, and holds no hook record for this generation yet.
         # Never raises; a failure is one stderr line and the worker starts.
         _exchange.prepare(state_dir, tid, generation)
     try:
-        handle = _spawn_backend.get().start(_spawn_backend.LaunchSpec(
+        handle = backend.start(_spawn_backend.LaunchSpec(
             kind=kind, argv=cmd, env=worker_env,
             stdout_fd=out_fd, stderr_fd=err_fd,
             new_session=(kind == _spawn_backend.KIND_WORKER
-                         and _worker_new_session())))
+                         and _worker_new_session()), **remote_spec))
     finally:
         for fd in (out_fd, err_fd):
             if fd is not None:
@@ -3943,7 +4037,9 @@ def spawn_worker(tid, generation, state_dir, reason='dispatched',
     # number and needs no cooperation from the child.
     _write_run_registry(state_dir, tid, pid, generation, reason,
                         session_id=session_id,
-                        start_ticks=_pid_start_time(pid), phase=phase)
+                        start_ticks=(handle.start_ticks if remote
+                                     else _pid_start_time(pid)),
+                        phase=phase, handle_id=handle.handle_id)
     return pid, session_id
 
 
@@ -5014,9 +5110,13 @@ class Supervisor:
         can stop and signal them, but exit detection relies on polling
         because we cannot waitpid a process we did not fork.
         """
-        entries = scan_registry(self._state_dir, verify_ownership=verify_ownership)
-        adopted_count = 0
-        cleared_count = 0
+        backend = _spawn_backend.get()
+        entries = scan_registry(
+            self._state_dir, verify_ownership=verify_ownership,
+            only=((otel_service_id(), observer_service_id())
+                  if backend.remote_workers else None))
+        adopted_count = (self._adopt_held_workers(backend)
+                         if backend.remote_workers else 0)
 
         for entry in entries:
             if entry['_alive'] and entry.get('_ownership_verified', True):
@@ -5054,6 +5154,114 @@ class Supervisor:
                 )
 
         self._sync_health()
+
+    def _adopt_held_workers(self, backend):
+        """Take over the workers the spawner holds from an earlier fleetd
+        (two-user-split P2). Returns how many.
+
+        The spawner's list decides, not the pid: a run record whose handle
+        is not on it is stale. A worker that has exited since is adopted
+        too, and the first reap takes its exit code, so its exit record and
+        cost event are written as for any other. When the spawner gives no
+        answer every record counts as a live worker: its ticket is not
+        dispatched again, and the reap finds out later.
+        """
+        state = Path(self._state_dir)
+        sidecars = {otel_service_id(), observer_service_id()}
+        records = {}  # handle id -> (run file, record)
+        stale = []
+        for run_file in sorted(state.glob('*-run.json')):
+            got = _worker_file.read_json_path(str(run_file))
+            record = got.data if got.ok else None
+            if (not isinstance(record, dict) or not record.get('tid')
+                    or record['tid'] in sidecars):
+                continue
+            handle_id = record.get('handle')
+            if isinstance(handle_id, str) and handle_id:
+                records[handle_id] = (run_file, record)
+            elif _spawn_backend.parse_start_ticks(record.get('pid')):
+                stale.append((run_file, record))
+        try:
+            held = {h.handle_id: h for h in backend.held()}
+        except OSError as exc:
+            print(f"fleetd[{os.getpid()}]: held workers not read "
+                  f"({exc.strerror}); every run record counts as a live "
+                  f"worker", file=sys.stderr)
+            held = {}
+            for handle_id, (_file, record) in records.items():
+                try:
+                    held[handle_id] = _spawner_backend.Held(
+                        handle_id, '', 'worker', record['tid'],
+                        int(record.get('generation') or 0),
+                        str(record.get('phase') or ''),
+                        str(record.get('session_id') or ''),
+                        int(record['pid']),
+                        _spawn_backend.parse_start_ticks(
+                            record.get('start_ticks')),
+                        str(record.get('started_at') or ''), False)
+                except (KeyError, TypeError, ValueError):
+                    continue
+        stale += [value for handle_id, value in records.items()
+                  if handle_id not in held]
+        for run_file, record in stale:
+            _write_last_generation(self._state_dir, record['tid'],
+                                   record.get('generation', 0))
+            try:
+                run_file.unlink()
+            except OSError:
+                pass
+
+        adopted = 0
+        # A running worker before an exited one, the newest generation first.
+        for item in sorted(held.values(),
+                           key=lambda h: (h.exited, -h.generation)):
+            handle = backend.adopt(item.pid, item.start_ticks, item.handle_id)
+            if item.exited and self._exit_recorded(item):
+                # fleetd stopped between the record and the release.
+                backend.forget(handle)
+                continue
+            if self._children.get(item.ticket) is not None:
+                print(f"fleetd[{os.getpid()}]: {item.ticket}: a second held "
+                      f"worker (pid {item.pid}, generation "
+                      f"{item.generation}) is "
+                      f"{'released' if item.exited else 'ended'}",
+                      file=sys.stderr)
+                if not item.exited:
+                    backend.signal(handle, signal.SIGKILL)
+                backend.forget(handle)
+                continue
+            record = records.get(item.handle_id, (None, None))[1]
+            if record is None:
+                # fleetd stopped between the start and the run record.
+                record = {'reason': 'adopted'}
+                try:
+                    _write_run_registry(
+                        self._state_dir, item.ticket, item.pid,
+                        item.generation, 'adopted',
+                        session_id=item.session_id,
+                        start_ticks=item.start_ticks, phase=item.phase,
+                        handle_id=item.handle_id, started_at=item.started_at)
+                except OSError:
+                    pass
+            self._children.add(
+                tid=item.ticket, pid=item.pid, generation=item.generation,
+                reason=str(record.get('reason') or ''), adopted=True,
+                phase=item.phase, session_id=item.session_id or None,
+                start_ticks=item.start_ticks, **_resume_fields(record))
+            if item.started_at:
+                self._children.get(item.ticket)['started_at'] = (
+                    item.started_at.replace('Z', '+00:00'))
+            adopted += 1
+        return adopted
+
+    def _exit_recorded(self, held):
+        """Whether fleetd's own exit record names this held worker."""
+        got = _worker_file.read_json_path(str(
+            Path(self._state_dir)
+            / f'{held.ticket}-gen{held.generation}-exit.json'))
+        return (got.ok and isinstance(got.data, dict)
+                and got.data.get('pid') == held.pid
+                and got.data.get('session_id') == (held.session_id or None))
 
     def reconcile_orphaned_tickets(self, scope_tids=None):
         """Reconciliation via the bash fleet-reconcile.sh.
@@ -5166,6 +5374,10 @@ class Supervisor:
         removed = []
         for entry in list(self._children._workers.values()):
             if not entry.get('adopted'):
+                continue
+            backend = _spawn_backend.get()
+            if backend.remote_workers and backend.holds(entry['pid']):
+                # The spawner keeps its exit: the reap takes it.
                 continue
             # An adopted worker is not this fleetd's child: its handle comes
             # from the run record, start ticks included when the record has
@@ -7024,6 +7236,7 @@ class Supervisor:
                                 if deployment_file else _assurance.NO_FILE)
         self._self_check = None
         self._self_check_status_last = None
+        self._choose_backend()
         if not self._deployment.present:
             return
         self._self_check = _assurance.SelfCheck(self._deployment)
@@ -7034,13 +7247,6 @@ class Supervisor:
               + f"; two_user={str(self._deployment.two_user).lower()}"
               f" managed={str(self._deployment.managed).lower()}; the "
               f"self-check gates dispatch", file=sys.stderr)
-        if self._deployment.two_user:
-            # A worker must not run as control: the local backend refuses
-            # every worker start from now on. Sidecars still start on it.
-            backend = _spawn_backend.get()
-            refuse = getattr(backend, 'refuse_workers', None)
-            if callable(refuse):
-                refuse()
         try:
             path = _control_state.path('self-check', str(self._state_dir))
             got = _worker_file.read_text_path(path, limit=_assurance.MAX_BYTES)
@@ -7048,6 +7254,64 @@ class Supervisor:
                 self._self_check.load_noticed(got.data)
         except Exception:  # noqa: BLE001 - no marks: a notice may repeat
             pass
+
+    def _choose_backend(self):
+        """Pick the spawn backend, once, at start (two-user-split P2).
+
+        A trusted two-user deployment file: the spawner, with the socket and
+        the capture folder of that file and nothing else; the settings below
+        are ignored. A bad file: a worker must not run as control, so the
+        local backend refuses every worker start. No file, or a file that
+        is not two-user: `FLEET_SPAWN_BACKEND` (default `local`).
+
+        Only the default backend is replaced; one that a test put in place
+        stays.
+        """
+        wanted = os.environ.get('FLEET_SPAWN_BACKEND', 'local')
+        backend = _spawn_backend.get()
+        default = type(backend) is _spawn_backend.LocalBackend
+        if self._deployment.two_user:
+            ignored = [name for name in (
+                'FLEET_SPAWN_BACKEND', 'FLEET_SPAWNER_SOCKET',
+                'FLEET_SPAWNER_CAPTURE_DIR') if os.environ.get(name)]
+            if ignored:
+                print(f"fleetd[{os.getpid()}]: two-user deployment: "
+                      f"{', '.join(ignored)} ignored; the deployment file "
+                      f"decides", file=sys.stderr)
+            if not default:
+                return
+            if self._deployment.state != _assurance.TRUSTED:
+                backend.refuse_workers()
+                return
+            data = self._deployment.data
+            _spawn_backend.set_backend(_spawner_backend.SpawnerBackend(
+                data.get('spawner_socket'), data.get('capture_dir'),
+                local=backend, server_uid=SPAWNER_UID))
+            return
+        if wanted == 'spawner' and default:
+            _spawn_backend.set_backend(_spawner_backend.SpawnerBackend(
+                os.environ.get('FLEET_SPAWNER_SOCKET', ''),
+                os.environ.get('FLEET_SPAWNER_CAPTURE_DIR', ''),
+                local=backend, server_uid=None))
+            print(f"fleetd[{os.getpid()}]: workers start through the "
+                  f"spawner (FLEET_SPAWN_BACKEND)", file=sys.stderr)
+        elif wanted not in ('local', 'spawner', ''):
+            print(f"fleetd[{os.getpid()}]: FLEET_SPAWN_BACKEND is neither "
+                  f"local nor spawner; local is used", file=sys.stderr)
+
+    def _self_check_spawner(self):
+        """The `spawner` and `probe` items as two codes, '' for a pass."""
+        try:
+            backend = _spawn_backend.get()
+            if not backend.remote_workers:
+                return 'BACKEND_NOT_SPAWNER', 'NO_SPAWNER'
+            problem = backend.problem(self._deployment.two_user,
+                                      self._deployment.managed)
+            if problem:
+                return problem, 'NO_SPAWNER'
+            return '', backend.probe()
+        except Exception:  # noqa: BLE001 - an unchecked item fails
+            return 'SPAWNER_UNCHECKED', 'NO_SPAWNER'
 
     def _self_check_control_token(self):
         """Whether fleetd's POST control token file is in place: a regular
@@ -7081,7 +7345,7 @@ class Supervisor:
             mode = _worker_env.fleetd_mode()
         except Exception:  # noqa: BLE001
             mode = ('', False)
-        backend = _spawn_backend.get()
+        spawner, probe = self._self_check_spawner()
         return _assurance.Facts(
             euid=os.geteuid(),
             phase_dispatch=FLEET_PHASE_DISPATCH_ENABLE is True,
@@ -7090,9 +7354,8 @@ class Supervisor:
             control_token=self._self_check_control_token(),
             control_dir=_control_state.split(),
             script_root=self._self_check_script_root(),
-            # A backend that does not say it can start a worker is taken
-            # as one that cannot (fail closed).
-            starts_workers=bool(getattr(backend, 'starts_workers', False)),
+            spawner=spawner,
+            probe=probe,
         )
 
     def _self_check_blocks(self):
@@ -7102,6 +7365,31 @@ class Supervisor:
         if check is None or check.passed:
             return ''
         return check.summary()
+
+    def _self_check_park_locked(self, tid, step_id, sequence_index=0):
+        """While the self-check fails, a running ticket's next step waits
+        (two-user-split P2): its position is stored and the ticket is
+        queued, and the queue pass, which waits for the same check, goes on
+        from there. True when the step must not run now. Deployment file
+        absent: always False, and nothing is written."""
+        blocked = self._self_check_blocks()
+        if not blocked:
+            return False
+        position = step_id
+        if sequence_index:
+            position = _phase_mod.sequence_position(step_id, sequence_index)
+        _store_record_position(str(self._state_dir), tid, position,
+                               source='dispatch')
+        queued = _queue_append_entry(self._state_dir, {
+            'tid': tid, 'reason': 'self-check-resume',
+            'timestamp': datetime.now(timezone.utc).strftime(
+                '%Y-%m-%dT%H:%M:%SZ'),
+            'restarts': 0, 'dispatch_type': 'initial',
+            'generation': self._resolve_generation(tid)})
+        if queued:
+            print(f"fleetd[{os.getpid()}]: {tid}: {position} waits in the "
+                  f"queue; self-check {blocked}", file=sys.stderr)
+        return True
 
     def self_check_cycle(self, force=False):
         """Run the self-check when it is due (`FLEET_SELF_CHECK_SECONDS`)
@@ -7115,7 +7403,9 @@ class Supervisor:
             return
         try:
             now = time.monotonic()
-            if not force and not check.due(now):
+            lost = check.passed and getattr(
+                _spawn_backend.get(), 'lost', False)
+            if not force and not lost and not check.due(now):
                 return
             new = check.run(self._self_check_facts(), now)
             self._health_state['self_check'] = check.health()
@@ -7785,7 +8075,8 @@ class Supervisor:
         _update_exit_record_action(
             str(self._state_dir), tid, generation, 'reconcile-pending')
         if (advance and entry.get('phase', '')
-                and FLEET_PHASE_DISPATCH_ENABLE):
+                and FLEET_PHASE_DISPATCH_ENABLE
+                and not self._adopted_without_step(entry)):
             self._advance_phase_dispatch_locked(
                 tid, entry, exit_code, exit_type)
             return False
@@ -8405,7 +8696,8 @@ class Supervisor:
                         # path assumes a whole-ticket worker died mid-run,
                         # not that one phase of a fleetd-sequenced pipeline
                         # finished on schedule.
-                        if phase and FLEET_PHASE_DISPATCH_ENABLE:
+                        if (phase and FLEET_PHASE_DISPATCH_ENABLE
+                                and not self._adopted_without_step(entry)):
                             self._advance_phase_dispatch_locked(
                                 tid, entry, exit_code, exit_type)
                         else:
@@ -8414,6 +8706,15 @@ class Supervisor:
         if newly_reaped:
             self._sync_health()
         return non_terminal_tids
+
+    @staticmethod
+    def _adopted_without_step(entry):
+        """A worker taken over from the spawner whose run record does not
+        say which step it ran (an inspector or prescan worker, or fleetd
+        stopped before it wrote that). The scoped reconcile queues the
+        ticket, and the queue pass goes on at the stored position."""
+        return (_spawn_backend.get().remote_workers
+                and bool(entry.get('adopted')) and not entry.get('step_id'))
 
     def _update_circuit_breaker(self, tid, entry, exit_code, exit_type):
         """Track the deterministic-failure streak; trip dispatch off at cap.
@@ -8879,6 +9180,9 @@ class Supervisor:
                 log_lines, _phase_mod.read_verify_ctl(log_file),
                 noted_lines=_noted_step_lines(tid))
 
+        if self._self_check_park_locked(tid, step_id, sequence_index):
+            return False
+
         # The one seam every step passes before anything is spawned or run.
         if not self._transition_allowed_locked(tid, step_from, step_id):
             return False
@@ -9312,6 +9616,9 @@ class Supervisor:
             str(self._state_dir), tid,
             _phase_mod.sequence_position(step_id, min(index, len(entries))),
             source='dispatch')
+        if self._self_check_park_locked(tid, step_id,
+                                        min(index, len(entries))):
+            return False
         if index < len(entries):
             try:
                 self.spawn_phase(
@@ -11616,6 +11923,7 @@ class Supervisor:
             log_line_offset=log_line_offset,
             sequence_index=kwargs.get('sequence_index') or 0,
         )
+        _record_resume(self._state_dir, self._children.get(tid))
         self._facts_spawned(tid, step_id, kwargs.get('sequence_index'),
                             generation, snap=prepared)
         self._facts_watch_open(tid, generation, step_id,
@@ -11682,7 +11990,9 @@ class Supervisor:
             # If ownership is confirmed, we can apply full escalation.
             # Otherwise, cooperative stop only.
             started_at = child.get('started_at', '')
-            if _verify_pid_ownership(pid, started_at, tid):
+            backend = _spawn_backend.get()
+            if ((backend.remote_workers and backend.holds(pid))
+                    or _verify_pid_ownership(pid, started_at, tid)):
                 # Ownership confirmed — full escalation is safe.
                 pass  # fall through to the normal kill_worker() path
             else:
@@ -12570,7 +12880,9 @@ class Supervisor:
         try:
             pid, session_id = spawn_worker(
                 sid, 0, str(self._state_dir), reason='agent-observer',
-                cmd_override=_observer_cmd(self._observer_log_dir()),
+                cmd_override=_observer_cmd(
+                    self._observer_log_dir(),
+                    _spawn_backend.get().capture_dir),
                 kind=_spawn_backend.KIND_SIDECAR,
             )
         except Exception as exc:
