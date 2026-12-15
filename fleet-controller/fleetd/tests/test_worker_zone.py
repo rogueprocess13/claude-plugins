@@ -34,6 +34,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 from fleetd import assurance  # noqa: E402
 from fleetd import control_state  # noqa: E402
 from fleetd import exchange  # noqa: E402
+from fleetd import worker_dirs  # noqa: E402
 from fleetd import gate_hold  # noqa: E402
 from fleetd import helper  # noqa: E402
 from fleetd import log_dir as log_dir_mod  # noqa: E402
@@ -1020,6 +1021,8 @@ class Sites(_Zone):
     def test_the_supervisor_turns_the_rules_on_and_off(self):
         # A two-user Supervisor also narrows every later helper's environment.
         self.addCleanup(helper.reset_for_test)
+        # And takes the scratch directory's owner and group from the file.
+        self.addCleanup(worker_dirs.reset_for_test)
         with self.env(), contextlib.redirect_stderr(io.StringIO()):
             sup.Supervisor(state_dir=str(self.control),
                            deployment_file=self.deployment())
@@ -1105,23 +1108,30 @@ class Sites(_Zone):
                     write()
         self.assertEqual(os.listdir(self.control), ['secret.log'])
 
-    def test_the_stop_files_are_made_and_a_planted_one_is_left(self):
-        (self.zone / 'exchange' / TID).mkdir(parents=True)
+    def exchange_folder(self):
+        """A ticket's exchange folder under a root with the shape of a
+        two-user deployment (slice P4: control's, the shared group, 0711);
+        the deployment to start with names that group."""
         folder = self.zone / 'exchange' / TID
+        folder.mkdir(parents=True)
+        os.chmod(self.zone / 'exchange', 0o711)
+        return folder, self.deployment(workspace_gid=os.getegid())
+
+    def test_the_stop_files_are_made_and_a_planted_one_is_left(self):
+        folder, deployment = self.exchange_folder()
         os.symlink(self.secret, folder / 'pinger-stop')
         with self.env(), umask(0):
-            self.start()
+            self.start(deployment)
             exchange.write_stop_files(self.control, TID)
         self.assertTrue((folder / 'pinger-stop').is_symlink())
         self.assertEqual(mode_of(folder / 'watchdog-stop'), 0o640)
         self.assertEqual(self.secret.read_text(), SECRET)
 
     def test_a_stop_file_that_cannot_be_made_is_reported(self):
-        folder = self.zone / 'exchange' / TID
-        folder.mkdir(parents=True)
+        folder, deployment = self.exchange_folder()
         (folder / 'pinger-stop').write_text('')
         with self.env():
-            self.start()
+            self.start(deployment)
             _, err = self.quiet(
                 lambda: exchange.write_stop_files(self.control, TID))
             self.assertEqual(err, '')    # one that is there is the stop

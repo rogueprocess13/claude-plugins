@@ -493,6 +493,7 @@ test-fleetd:
 	python3 -m pytest fleet-controller/fleetd/tests/test_version_drift.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_spawn_backend.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_assurance.py -v
+	python3 -m pytest fleet-controller/fleetd/tests/test_worker_dirs.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_self_check_supervisor.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_spawn_bypass.py -v
 	python3 -m pytest fleet-controller/fleetd/tests/test_helpers_table.py -v

@@ -45,6 +45,7 @@ from fleetd import log_dir as _log_dir_mod  # noqa: E402
 from fleetd import control_state as _control_state  # noqa: E402
 from fleetd import worker_file as _worker_file  # noqa: E402
 from fleetd import exchange as _exchange  # noqa: E402
+from fleetd import worker_dirs as _worker_dirs  # noqa: E402
 
 # The one module that starts, signals, checks and reaps a worker or a sidecar
 # process. Pure stdlib; a missing file is a broken install.
@@ -3705,6 +3706,13 @@ def spawn_whole_ticket(tid, generation, state_dir, reason='dispatched',
         claude_cmd=claude_cmd)
 
 
+# The session id of the worker itself, set for a worker in a two-user
+# deployment only (slice P4): the Stop hooks answer for that session and no
+# other, and take the ticket from `FLEET_TICKET_ID` and the generation from
+# `FLEET_GENERATION` beside it.
+WORKER_SESSION_ENV = 'FLEET_WORKER_SESSION_ID'
+
+
 class SpawnError(Exception):
     """Raised when a worker cannot be spawned."""
 
@@ -3905,6 +3913,16 @@ def spawn_worker(tid, generation, state_dir, reason='dispatched',
             run_id = None
 
     worker_log_dir = _resolved_log_dir(state_dir)
+
+    if kind == _spawn_backend.KIND_WORKER and _worker_file.zones_active():
+        # Two-user deployment (slice P4): the worker cannot read fleetd's
+        # store, so its Stop hooks take their session, ticket and
+        # generation from this environment (`stop-capture.sh`,
+        # `stop-failure.sh`). With no deployment file none of this is set
+        # and the hooks look the session up as before.
+        extra_env = dict(extra_env or {})
+        extra_env[WORKER_SESSION_ENV] = session_id
+        extra_env['FLEET_TICKET_ID'] = str(tid)
 
     worker_env = _build_worker_env(
         cmd, tid, generation, state_dir, worker_log_dir, run_id, phase,
@@ -7027,6 +7045,11 @@ class Supervisor:
         # Two-user deployment (slice P3): from here on every path outside
         # the control directory is walked by descriptor. Otherwise the
         # rules of before.
+        # Slice P4, two users only: the scratch directory's named owner
+        # and group go into fleetd's environment from the file, and the
+        # folder is made before the zones below open it.
+        if _worker_dirs.use_deployment(self._deployment):
+            _worker_dirs.ensure_scratch(self._deployment)
         _control_state.open_worker_zones(self._deployment,
                                          str(self._state_dir))
         if not self._deployment.present:
@@ -7091,6 +7114,16 @@ class Supervisor:
         except Exception:  # noqa: BLE001 - an unchecked mode fails
             return 'HELPER_ENV_UNCHECKED'
 
+    def _self_check_worker_dirs(self):
+        """'' when the exchange root and the scratch directory have the
+        shape of a two-user deployment, else a fixed code. Makes the
+        scratch directory when it is absent."""
+        try:
+            return _worker_dirs.problem(self._deployment,
+                                        str(self._state_dir))
+        except Exception:  # noqa: BLE001 - an unchecked folder fails
+            return 'WORKER_DIRS_UNCHECKED'
+
     def _self_check_facts(self):
         try:
             mode = _worker_env.fleetd_mode()
@@ -7109,6 +7142,7 @@ class Supervisor:
             # as one that cannot (fail closed).
             starts_workers=bool(getattr(backend, 'starts_workers', False)),
             helper_env=self._self_check_helper_env(),
+            worker_dirs=self._self_check_worker_dirs(),
         )
 
     def _self_check_blocks(self):

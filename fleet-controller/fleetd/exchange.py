@@ -29,6 +29,23 @@ With it set (the split layout) each ticket has its own directory,
   `open_child`): a ticket directory that was replaced by a link is refused,
   and nothing is read, written or removed through it.
 
+Two-user deployment (a deployment file that says so; two-user-split, slice
+P4). The folders have one owner, one group and one mode each, and every
+open checks all three:
+
+- the exchange root belongs to control, has the workspace group of the
+  deployment file and mode 0711: a worker can enter it and can neither list
+  it nor make a name in it. fleetd does not make it and does not change it;
+- a ticket's folder belongs to control, has the workspace group and mode
+  3770: the worker writes its own files there and cannot remove or rename
+  control's (the sticky bit). fleetd makes it before the worker starts.
+  A folder that control owns with another group or mode gets them again at
+  that point; a folder of another owner is refused and never changed;
+- a deployment file with no `workspace_gid` names no group, so nothing is
+  opened (`no-workspace-gid`) and the self-check item `worker-dirs` fails;
+- before a worker starts fleetd also removes the stop files of the ticket:
+  the worker cannot remove control's files itself.
+
 **Limits.** Workers are one Linux user, so one worker can write another
 ticket's exchange files; and a worker can write its own record as often as
 it likes before it exits. The record's text is untrusted: it feeds the exit
@@ -46,6 +63,24 @@ from fleetd import control_state
 from fleetd import worker_file
 
 STOP_TYPES = ('pinger', 'watchdog')
+#: Modes of a two-user deployment (design K3 of the change two-user-split).
+ROOT_MODE = 0o711
+TICKET_MODE = 0o3770
+NO_GROUP = 'no-workspace-gid'
+
+
+def shapes():
+    """(root shape, ticket folder shape) in a two-user deployment, None
+    with no deployment file, or the reason (a str) when the deployment
+    file names no workspace group."""
+    ids = worker_file.zone_ids()
+    if ids is None:
+        return None
+    if ids.workspace_gid is None:
+        return NO_GROUP
+    return (worker_file.Shape(ids.control_uid, ids.workspace_gid, ROOT_MODE),
+            worker_file.Shape(ids.control_uid, ids.workspace_gid,
+                              TICKET_MODE))
 MESSAGE_LIMIT = 4000
 _FIELD = 'last_assistant_message'
 
@@ -64,11 +99,16 @@ def _ticket_dir(state_dir, tid, create, environ=None):
         root_path = control_state.exchange_root(state_dir, environ)
     except control_state.ControlStateError:
         return worker_file.Result(False, None, 'setting')
-    root = worker_file.open_root(root_path)
+    named = shapes()
+    if isinstance(named, str):
+        return worker_file.Result(False, None, named)
+    root_shape, ticket_shape = named or (None, None)
+    root = worker_file.open_root(root_path, shape=root_shape)
     if not root.ok:
         return root
     try:
-        return worker_file.open_child(root.data, tid, create=create)
+        return worker_file.open_child(root.data, tid, create=create,
+                                      shape=ticket_shape)
     finally:
         _close(root.data)
 
@@ -110,6 +150,13 @@ def _prepare(state_dir, tid, generation, environ):
             'hook-record', state_dir, environ, tid=tid,
             generation=generation).name
         worker_file.remove(opened.data, name)
+        if worker_file.zones_active():
+            # Two-user deployment: a stop file is control's, and the sticky
+            # bit keeps the worker from removing it as it does today when
+            # it starts its helpers. A stop is for the worker before this
+            # one.
+            for stop_type in STOP_TYPES:
+                worker_file.remove(opened.data, f'{stop_type}-stop')
         # fleetd's copy from an earlier worker of the same generation number
         # (a state directory that lost its generation count) is not this
         # worker's either.

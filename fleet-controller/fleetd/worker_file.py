@@ -124,6 +124,7 @@ WRONG_TYPE = 'wrong-type'      # JSON whose top level is not the kind asked
 NOT_DIRECTORY = 'not-directory'
 BAD_OWNER = 'bad-owner'        # a root another user owns
 BAD_MODE = 'bad-mode'          # a root other users can write
+BAD_GROUP = 'bad-group'        # a folder whose group is not the one named
 BAD_NAME = 'bad-name'          # a name with a slash, or `.`/`..`
 ROOT_REPLACED = 'root-replaced'  # a zone root's name leads to another folder
 ERROR = 'error'                # any other OS error
@@ -502,6 +503,36 @@ def zones_active():
     return _ZONES is not None
 
 
+#: The users and the group of a two-user deployment, as `zones_open` got
+#: them from the deployment file. `worker_uid` and `workspace_gid` are None
+#: when the file does not name them.
+ZoneIds = namedtuple('ZoneIds', 'control_uid worker_uid workspace_gid')
+
+#: Owner, group and mode a folder must have, each exactly (slice P4).
+Shape = namedtuple('Shape', 'uid gid mode')
+
+
+def zone_ids():
+    """The ids of the two-user deployment this process runs in, or None
+    with no deployment file."""
+    zones = _ZONES
+    if zones is None:
+        return None
+    return ZoneIds(zones.control_uid, zones.worker_uid, zones.workspace_gid)
+
+
+def shape_reason(st, shape):
+    """Why a folder's `os.stat_result` is not `shape`, or ''. The mode is
+    compared whole (the set-group-id and sticky bits included)."""
+    if st.st_uid != shape.uid:
+        return BAD_OWNER
+    if st.st_gid != shape.gid:
+        return BAD_GROUP
+    if stat.S_IMODE(st.st_mode) != shape.mode:
+        return BAD_MODE
+    return ''
+
+
 def _zones_for(path):
     """The zones when `path` must be walked, else None."""
     zones = _ZONES
@@ -543,7 +574,7 @@ def _dir_reason(exc, name, dirfd):
     return _reason(exc)
 
 
-def open_root(path, owner_uid=None, private=False):
+def open_root(path, owner_uid=None, private=False, shape=None):
     """Open a root directory. `data` is the descriptor; the caller closes it.
 
     `O_DIRECTORY | O_NOFOLLOW`: a root that is a symbolic link is refused.
@@ -555,6 +586,10 @@ def open_root(path, owner_uid=None, private=False):
 
     In a worker zone (`zones_open`) no component of the path may be a link,
     and root's and the worker's folders are accepted too.
+
+    With `shape` (a `Shape`: the exchange root of a two-user deployment)
+    the rule above is replaced: the owner, the group and the whole mode
+    must be exactly the ones named (`bad-owner`, `bad-group`, `bad-mode`).
     """
     zones = _zones_for(path)
     try:
@@ -568,6 +603,12 @@ def open_root(path, owner_uid=None, private=False):
                    else _dir_reason(exc, os.fspath(path), None))
     try:
         st = os.fstat(fd)
+        if shape is not None:
+            why = shape_reason(st, shape)
+            if why:
+                os.close(fd)
+                return _no(why)
+            return _ok(fd)
         allowed = {os.geteuid()}
         if zones is not None and not private:
             allowed |= zones.owners
@@ -591,17 +632,26 @@ def open_root(path, owner_uid=None, private=False):
     return _ok(fd)
 
 
-def open_child(root_fd, name, create=False, mode=0o700):
+def open_child(root_fd, name, create=False, mode=0o700, shape=None):
     """Open the directory `name` under `root_fd` without following a link.
 
     With `create`, the directory is made first when it is absent. `data` is
     the descriptor; the caller closes it.
+
+    With `shape` (a `Shape`: a ticket's folder in a two-user deployment)
+    the folder must have exactly that owner, group and mode. With `create`
+    too, a folder that is absent is made private (0700) and then given the
+    group and the mode, and a folder the named owner already owns gets them
+    again when they differ (a start that stopped half way); the result is
+    read back, because a set-group-id bit can be dropped without an error.
+    A folder of any other owner is refused and never changed.
     """
     if not _name_ok(name):
         return _no(BAD_NAME)
     if create:
         try:
-            os.mkdir(name, mode, dir_fd=root_fd)
+            os.mkdir(name, 0o700 if shape is not None else mode,
+                     dir_fd=root_fd)
         except FileExistsError:
             pass
         except OSError as exc:
@@ -610,7 +660,38 @@ def open_child(root_fd, name, create=False, mode=0o700):
         fd = os.open(name, _DIR_FLAGS | os.O_NOFOLLOW, dir_fd=root_fd)
     except OSError as exc:
         return _no(_dir_reason(exc, name, root_fd))
+    if shape is None:
+        return _ok(fd)
+    try:
+        why = _shape_apply(fd, shape, create)
+    except OSError as exc:
+        why = _reason(exc)
+    if why:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        return _no(why)
     return _ok(fd)
+
+
+def _shape_apply(fd, shape, repair):
+    """'' when the folder behind `fd` has `shape`, else the reason. With
+    `repair`, a folder the named owner owns is first given the group and
+    the mode. Only the owner of a folder (or root) can do either, and a
+    user that is not in the group cannot give it: the read back decides."""
+    st = os.fstat(fd)
+    if st.st_uid != shape.uid:
+        return BAD_OWNER
+    if repair and shape_reason(st, shape):
+        try:
+            if st.st_gid != shape.gid:
+                os.fchown(fd, -1, shape.gid)
+            os.fchmod(fd, shape.mode)
+        except OSError:
+            pass
+        st = os.fstat(fd)
+    return shape_reason(st, shape)
 
 
 def _open_parent(path):

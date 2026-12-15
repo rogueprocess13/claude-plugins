@@ -17,6 +17,19 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.214.0, fleet-controller 0.121.0 (2026-12-15) — two-user-split P4: exchange and scratch folders for two users
+
+Structure, not a security boundary, until the split is on and the self-check passes on the built image. **With no deployment file nothing changes**; no test here ran with two Linux users.
+
+- **Folder shapes by name** (`fleetd/worker_file.py`): `open_root` and `open_child` take a `shape` (owner, group, whole mode) and refuse anything else (`bad-owner`, new `bad-group`, `bad-mode`). In a two-user deployment the exchange root must be control's, group `workspace_gid` of the deployment file, mode 0711 (fleetd checks it and never makes it), and a ticket's exchange folder is made by fleetd before the worker starts as control's, that group, mode 3770, whatever the umask. Without `shape` both functions act as before.
+- **Scratch directory** (new `fleetd/worker_dirs.py`): in a two-user deployment fleetd sets `TICKET_TMP_OWNER_UID` (control) and `TICKET_TMP_GROUP_GID` (`workspace_gid`) from the deployment file for itself, every helper and every worker, over whatever its environment held, and makes `TICKET_TMP_DIR` at start: control's, that group, mode 3770, only below folders root or control own and no one else can write. Bash never reads the deployment file. The named-owner rule of `ticket-tmp.sh` and `phase_dispatch.ticket_tmp_dir` now wants mode exactly `3770` (it was `2770`, and on nowhere); the shared case table has the new rows, and its rows for the rule with no names are unchanged.
+- **New self-check item `worker-dirs`**: fails, and nothing is dispatched, when the file gives no `workspace_gid`, the exchange root or the scratch directory does not have its shape, or `TICKET_TMP_DIR` is not a plain absolute path.
+- **Stop hooks without the store.** A worker of a two-user deployment gets `FLEET_WORKER_SESSION_ID` and `FLEET_TICKET_ID`; `stop-capture.sh` and `stop-failure.sh` then act only for that session, take ticket and generation from the spawn environment and read neither fleetd's store nor a run file. Unset: the lookup is as it was.
+- **Stop files**: fleetd removes `pinger-stop` and `watchdog-stop` before the next worker of a ticket starts in a two-user deployment, because a worker cannot remove control's files in a sticky folder.
+- **The log control created.** `ticket-preamble.sh`, run as the named control user, gives the log it created the shared group and mode 0660. `appraise-exec-planned.sh` takes exactly that log from a worker (`ticket_tmp_control_log`: named owner and group, a regular file with one link, group-writable, no other-write, set-id or execute bit) and with neither name set refuses it as before. `spawn-helper.sh` writes the env file and the spawn-meta file 0640 under the named rule (`ticket_tmp_file_mode`), 0600 otherwise.
+- **Docs:** `fleet-controller/docs/control-trust-debt.md` items 10 (b) and 10 (d) say what is closed and what is still open (flat scratch directory, files a worker cannot remove, nothing measured with two users).
+- **Tests:** new `fleetd/tests/test_worker_dirs.py`; added cases in `test-ticket-tmp.sh`, `test-appraise-exec-planned.sh`, `test-worker-hooks.sh`, `test-ticket-preamble.sh`. `test_exchange.py`, `test_spawn_backend.py` and the no-name rows of `test_scratch_dir_cases.py` pass unchanged.
+
 ## fleet-controller 0.119.0 (2026-12-15) — two-user-split P5: the narrowed helper environment
 
 Structure, not a security boundary, until the split is on and the self-check passes on the built image. **With `FLEET_HELPER_ENV_MODE` unset and no deployment file nothing changes.**

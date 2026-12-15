@@ -28,6 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
 from fleetd import assurance as a  # noqa: E402
 from fleetd import helper  # noqa: E402
+from fleetd import worker_dirs  # noqa: E402
 from fleetd import spawn_backend as sb  # noqa: E402
 from fleetd import supervisor as sup_mod  # noqa: E402
 
@@ -66,6 +67,9 @@ class _Base(unittest.TestCase):
         # life of the process; its HOME is then the test user's own.
         helper.reset_for_test()
         self.addCleanup(helper.reset_for_test)
+        # And sets or removes the scratch directory's owner and group in
+        # the environment (slice P4).
+        self.addCleanup(worker_dirs.reset_for_test)
         self.stack.enter_context(mock.patch.object(
             helper, '_control_home', lambda: str(self.root)))
         for name in ('DASHBOARD_AUTH_DISABLED', 'FLEET_WORKER_ENV_MODE',
@@ -108,6 +112,10 @@ class _Base(unittest.TestCase):
         self.stack.enter_context(mock.patch.object(
             sup_mod.Supervisor, '_self_check_script_root',
             staticmethod(lambda: '')))
+        # The shared folders have their own tests (test_worker_dirs.py).
+        self.stack.enter_context(mock.patch.object(
+            sup_mod.Supervisor, '_self_check_worker_dirs',
+            lambda self: ''))
 
     def enqueue(self, tid='T-1'):
         entry = {'tid': tid, 'reason': 'dispatched', 'generation': 1,

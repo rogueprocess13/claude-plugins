@@ -156,6 +156,65 @@ for bad in "$LOG_DIR/not-a-log.txt" "$LOG_DIR/LINK-pipeline.log" "$LOG_DIR/LOOSE
 done
 # A foreign-owned log cannot be created without root; the -O test sits in the
 # same refusal branch as the loose-mode case above.
+
+# Test 7 (two-user-split P4): with the control user and the shared group
+# named in the environment (fleetd sets TICKET_TMP_OWNER_UID and
+# TICKET_TMP_GROUP_GID for a worker in a two-user deployment), the log that
+# control created for the ticket is taken: that owner, that group, one link,
+# group write, no other-write, set-id or execute bit. Nothing looser is.
+# One user runs this test, so "control" is the caller here; what the rule
+# reads is the file's owner and group, not who asks.
+_p4_log() { # mode -> a fresh log path
+  local f="$LOG_DIR/P4-$1-$RANDOM-pipeline.log"
+  echo "x" >"$f"
+  chmod "$1" "$f"
+  echo "$f"
+}
+_p4_case() { # label want-rc owner-uid group-gid file
+  local label="$1" want="$2" owner="$3" group="$4" file="$5" rc=0 wd
+  wd=$(mktemp -d)
+  (
+    set +e
+    cd "$wd"
+    if [ -n "$owner" ]; then export TICKET_TMP_OWNER_UID="$owner"; else unset TICKET_TMP_OWNER_UID; fi
+    if [ -n "$group" ]; then export TICKET_TMP_GROUP_GID="$group"; else unset TICKET_TMP_GROUP_GID; fi
+    adopt_planner_proposal "TEST-1" "test-1-p4" "$file" 2>/dev/null
+  ) || rc=$?
+  rm -rf "$wd"
+  local wrote=no
+  grep -q "planner proposal reused" "$file" 2>/dev/null && wrote=yes
+  if [ "$rc" = "$want" ] && { { [ "$want" = 0 ] && [ "$wrote" = yes ]; } || { [ "$want" = 2 ] && [ "$wrote" = no ]; }; }; then
+    echo "PASS: two-user log: $label"
+    ((PASS++)) || true
+  else
+    echo "FAIL: two-user log: $label (rc=$rc, wrote=$wrote, expected rc=$want)"
+    ((FAIL++)) || true
+  fi
+}
+P4_UID=$(id -u)
+P4_GID=$(id -g)
+_p4_case "control's group-writable log is taken (660)" 0 "$P4_UID" "$P4_GID" "$(_p4_log 660)"
+_p4_case "others may read it (664)" 0 "$P4_UID" "$P4_GID" "$(_p4_log 664)"
+_p4_case "the same log with neither name set is refused, as before" 2 "" "" "$(_p4_log 660)"
+_p4_case "one name without the other is refused" 2 "$P4_UID" "" "$(_p4_log 660)"
+_p4_case "a name that is not a number is refused" 2 "$P4_UID" "staff" "$(_p4_log 660)"
+_p4_case "others may write (666) is refused" 2 "$P4_UID" "$P4_GID" "$(_p4_log 666)"
+_p4_case "an execute bit (770) is refused" 2 "$P4_UID" "$P4_GID" "$(_p4_log 770)"
+_p4_case "a set-group-id bit (2660) is refused" 2 "$P4_UID" "$P4_GID" "$(_p4_log 2660)"
+_p4_case "a set-user-id bit (4660) is refused" 2 "$P4_UID" "$P4_GID" "$(_p4_log 4660)"
+_p4_case "another owner named is refused" 2 "$((P4_UID + 1))" "$P4_GID" "$(_p4_log 660)"
+_p4_case "another group named is refused" 2 "$P4_UID" "$((P4_GID + 1))" "$(_p4_log 660)"
+P4_LINKED=$(_p4_log 660)
+ln "$P4_LINKED" "$LOG_DIR/second-name"
+_p4_case "a log with a second link is refused" 2 "$P4_UID" "$P4_GID" "$P4_LINKED"
+P4_REAL=$(_p4_log 660)
+ln -s "$P4_REAL" "$LOG_DIR/P4-LINK-pipeline.log"
+_p4_case "a symbolic link to such a log is refused" 2 "$P4_UID" "$P4_GID" "$LOG_DIR/P4-LINK-pipeline.log"
+# The caller's own private log is still taken with the names set.
+_p4_case "the caller's own log (600) with the names set" 0 "$P4_UID" "$P4_GID" "$(_p4_log 600)"
+# The caller's own log that is group-writable and NOT in the named group
+# shape (640 has no group write; 620 has) follows the old rule.
+_p4_case "the caller's own log (640) with the names set" 0 "$P4_UID" "$P4_GID" "$(_p4_log 640)"
 rm -rf "$LOG_DIR"
 
 # Cleanup

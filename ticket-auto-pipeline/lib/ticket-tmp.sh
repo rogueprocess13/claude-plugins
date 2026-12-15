@@ -21,19 +21,25 @@
 # Refusing fails closed: a planted directory costs a run, never a redirected
 # write.
 #
-# Named owner and group (control-state-split; the layout for a deployment
-# whose control process and workers are two Linux users, which is not
-# switched on anywhere yet). With TICKET_TMP_OWNER_UID and
-# TICKET_TMP_GROUP_GID both set (numbers), the rule above is replaced:
+# Named owner and group (control-state-split; two-user-split P4: the layout
+# for a deployment whose control process and workers are two Linux users).
+# fleetd sets TICKET_TMP_DIR, TICKET_TMP_OWNER_UID (the control user) and
+# TICKET_TMP_GROUP_GID (the group control and the workers share) from its
+# deployment file for every process it starts; this file never reads that
+# file. With both set (numbers), the rule above is replaced:
 #   - TICKET_TMP_DIR must be set: the uid default differs per user;
-#   - the directory is never created here (whoever sets the deployment up
-#     creates it);
+#   - the directory is never created here (fleetd creates it);
 #   - it is accepted only when it is a real directory, not a symlink, owned
-#     by exactly that uid, with exactly that group, and mode exactly 2770.
+#     by exactly that uid, with exactly that group, and mode exactly 3770:
+#     the group writes, new files take the group, and the sticky bit keeps
+#     one user from removing or renaming the other's files.
 # One of the two set without the other, a value that is not a number, or no
 # explicit TICKET_TMP_DIR: refused. ticket_tmp_trusted then accepts a file
 # owned by the named owner or by the caller; a file must still be regular,
 # not a symlink, and not group/other writable. Both unset: nothing changes.
+# A scratch file one user writes for the other is then made 0640
+# (ticket_tmp_file_mode) instead of 0600: the group reads it, nobody else
+# writes it.
 # With one Linux user this is a layout, not a protection.
 #
 # Sourced:  ticket_tmp_dir            print the directory
@@ -46,6 +52,12 @@
 #           ticket_tmp_valid_id TID   0 when TID is safe in a path
 #           ticket_tmp_trusted FILE   0 when FILE is a regular file, not a
 #                                     symlink, ours, not group/other writable
+#           ticket_tmp_file_mode      print the mode of a scratch file the
+#                                     caller writes: 600, or 640 with the
+#                                     named owner and group
+#           ticket_tmp_control_log FILE  0 when FILE is the pipeline log
+#                                     the named owner created for a ticket
+#                                     (named owner and group only)
 #           kv_read [-x] NAME...      read `NAME=value` lines from stdin as
 #                                     text into the listed names only
 #           ticket_env_read FILE NAME...  read `export NAME="value"` lines
@@ -91,8 +103,8 @@ _ticket_tmp_named_dir() {
   fi
   og=$(_ticket_tmp_owner_group "$d")
   m=$(_ticket_tmp_mode "$d")
-  if [ "$og" != "$((10#$TICKET_TMP_OWNER_UID)) $((10#$TICKET_TMP_GROUP_GID))" ] || [ "$m" != "2770" ]; then
-    echo "ticket-tmp: refusing scratch dir $d (must have the owner TICKET_TMP_OWNER_UID names, the group TICKET_TMP_GROUP_GID names and mode 2770)" >&2
+  if [ "$og" != "$((10#$TICKET_TMP_OWNER_UID)) $((10#$TICKET_TMP_GROUP_GID))" ] || [ "$m" != "3770" ]; then
+    echo "ticket-tmp: refusing scratch dir $d (must have the owner TICKET_TMP_OWNER_UID names, the group TICKET_TMP_GROUP_GID names and mode 3770)" >&2
     return 1
   fi
   printf '%s\n' "$d"
@@ -171,6 +183,39 @@ ticket_tmp_trusted() {
   m=$(_ticket_tmp_mode "$f")
   case "$m" in '' | *[!0-7]*) return 1 ;; esac
   (((8#$m & 8#022) == 0))
+}
+
+# ticket_tmp_file_mode: the mode of a scratch file the caller writes for
+# others to read. 600 as before; 640 with the named owner and group, where
+# the reader is the other user of the pair.
+ticket_tmp_file_mode() {
+  if _ticket_tmp_named; then
+    printf '640\n'
+  else
+    printf '600\n'
+  fi
+}
+
+# ticket_tmp_control_log <file>: 0 when the file is the pipeline log that
+# the named owner (control) created for a ticket, as a worker meets it in a
+# two-user deployment: a regular file, not a symlink, owned by exactly the
+# uid TICKET_TMP_OWNER_UID names, with exactly the group TICKET_TMP_GROUP_GID
+# names, exactly one link, writable by the group, and with no other-write,
+# set-user-id, set-group-id or execute bit. The rule of fleetd's own append
+# (worker_file._control_log_reason). 1 for anything else, and always 1 when
+# the two settings are not both set as numbers: nothing changes then.
+# That the named owner owns the log says nothing about who wrote a line.
+ticket_tmp_control_log() {
+  local f="${1:-}" og m links
+  _ticket_tmp_named || return 1
+  [ -f "$f" ] && [ ! -L "$f" ] || return 1
+  og=$(_ticket_tmp_owner_group "$f")
+  [ "$og" = "$((10#$TICKET_TMP_OWNER_UID)) $((10#$TICKET_TMP_GROUP_GID))" ] || return 1
+  links=$(stat -c %h "$f" 2>/dev/null || stat -f %l "$f" 2>/dev/null)
+  [ "$links" = "1" ] || return 1
+  m=$(_ticket_tmp_mode "$f")
+  case "$m" in '' | *[!0-7]*) return 1 ;; esac
+  (((8#$m & 8#020) != 0 && (8#$m & 8#6113) == 0))
 }
 
 # ── Text readers (control-trust-audit, slices S4 and S5) ─────────────────────

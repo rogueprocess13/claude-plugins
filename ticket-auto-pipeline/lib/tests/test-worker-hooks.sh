@@ -286,6 +286,134 @@ test_failure_with_exchange_dir_appends_in_the_log_dir() {
   [ ! -s "$state_dir/TST-10-pipeline.log" ]
 }
 
+# ── With FLEET_WORKER_SESSION_ID (two-user-split P4) ──────────────────────
+# fleetd sets it for a worker in a two-user deployment. The hooks then take
+# the ticket and the generation from the spawn environment and never look
+# at the state directory: it is control's, and a worker cannot read it.
+
+# A state directory the hook cannot use at all (it does not exist), and a
+# run file and a store elsewhere that name another ticket for the session.
+test_capture_takes_the_ticket_from_the_spawn_environment() {
+  local decoy xch
+  decoy=$(_mktemp_test_dir)
+  xch=$(_mktemp_test_dir)
+  _write_run_file "$decoy" "TST-DECOY" "sess-e1" 9
+  echo '{"session_id":"sess-e1","last_assistant_message":"from the environment"}' |
+    FLEET_WORKER_SESSION_ID="sess-e1" FLEET_TICKET_ID="TST-20" FLEET_GENERATION="4" \
+      FLEET_STATE_DIR="$decoy/no-such-directory" FLEET_CONTROL_STATE_DIR="$decoy/no-such-directory" \
+      FLEET_WORKER_EXCHANGE_DIR="$xch" "$HOOKS_DIR/stop-capture.sh" >/dev/null 2>&1
+  grep -q "from the environment" "$xch/TST-20/gen4-hook.json" || return 1
+  [ "$(find "$xch" -type f | wc -l)" = 1 ] || return 1
+  [ "$(find "$decoy" -type f | wc -l)" = 1 ]
+}
+
+# The state directory's run file is not read even when it is there and
+# names the session: the environment is the only source.
+test_capture_with_the_session_name_never_reads_the_run_file() {
+  local state_dir xch
+  state_dir=$(_mktemp_test_dir)
+  xch=$(_mktemp_test_dir)
+  _write_run_file "$state_dir" "TST-DECOY" "sess-e2" 9
+  echo '{"session_id":"sess-e2","last_assistant_message":"mine"}' |
+    FLEET_WORKER_SESSION_ID="sess-e2" FLEET_TICKET_ID="TST-21" FLEET_GENERATION="2" \
+      FLEET_STATE_DIR="$state_dir" FLEET_CONTROL_STATE_DIR="$state_dir" \
+      FLEET_WORKER_EXCHANGE_DIR="$xch" "$HOOKS_DIR/stop-capture.sh" >/dev/null 2>&1
+  grep -q "mine" "$xch/TST-21/gen2-hook.json" || return 1
+  [ ! -e "$xch/TST-DECOY" ] && ! ls "$state_dir"/*-hook.json >/dev/null 2>&1
+}
+
+# Another session in the worker's process tree is not the worker.
+test_capture_with_the_session_name_ignores_another_session() {
+  local state_dir xch
+  state_dir=$(_mktemp_test_dir)
+  xch=$(_mktemp_test_dir)
+  _write_run_file "$state_dir" "TST-22" "sess-nested" 1
+  echo '{"session_id":"sess-nested","last_assistant_message":"nested"}' |
+    FLEET_WORKER_SESSION_ID="sess-e3" FLEET_TICKET_ID="TST-22" FLEET_GENERATION="1" \
+      FLEET_STATE_DIR="$state_dir" FLEET_CONTROL_STATE_DIR="$state_dir" \
+      FLEET_WORKER_EXCHANGE_DIR="$xch" "$HOOKS_DIR/stop-capture.sh" >/dev/null 2>&1
+  [ -z "$(ls -A "$xch")" ] && ! ls "$state_dir"/*-hook.json >/dev/null 2>&1
+}
+
+test_capture_with_the_session_name_refuses_a_bad_ticket_or_generation() {
+  local state_dir xch tid gen
+  state_dir=$(_mktemp_test_dir)
+  xch=$(_mktemp_test_dir)
+  while IFS='|' read -r tid gen; do
+    echo '{"session_id":"sess-e4","last_assistant_message":"nope"}' |
+      FLEET_WORKER_SESSION_ID="sess-e4" FLEET_TICKET_ID="$tid" FLEET_GENERATION="$gen" \
+        FLEET_STATE_DIR="$state_dir" FLEET_CONTROL_STATE_DIR="$state_dir" \
+        FLEET_WORKER_EXCHANGE_DIR="$xch" "$HOOKS_DIR/stop-capture.sh" >/dev/null 2>&1
+  done <<'EOT'
+../evil|1
+TST-23|
+TST-23|1/../x
+|1
+a b|1
+EOT
+  [ -z "$(ls -A "$xch")" ] && [ -z "$(ls -A "$state_dir")" ]
+}
+
+test_failure_takes_the_ticket_from_the_spawn_environment() {
+  local decoy logs xch
+  decoy=$(_mktemp_test_dir)
+  logs=$(_mktemp_test_dir)
+  xch=$(_mktemp_test_dir)
+  _write_run_file "$decoy" "TST-DECOY" "sess-e5" 1
+  : >"$logs/TST-24-pipeline.log"
+  : >"$logs/TST-DECOY-pipeline.log"
+  echo '{"session_id":"sess-e5"}' |
+    FLEET_WORKER_SESSION_ID="sess-e5" FLEET_TICKET_ID="TST-24" FLEET_GENERATION="1" \
+      FLEET_STATE_DIR="$decoy/no-such-directory" FLEET_CONTROL_STATE_DIR="$decoy/no-such-directory" \
+      FLEET_WORKER_EXCHANGE_DIR="$xch" FLEET_PIPELINE_LOG_DIR="$logs" \
+      "$HOOKS_DIR/stop-failure.sh" >/dev/null 2>&1
+  grep -q "META|worker-api-error|warn" "$logs/TST-24-pipeline.log" || return 1
+  [ ! -s "$logs/TST-DECOY-pipeline.log" ]
+}
+
+test_failure_with_the_session_name_ignores_another_session() {
+  local state_dir logs xch
+  state_dir=$(_mktemp_test_dir)
+  logs=$(_mktemp_test_dir)
+  xch=$(_mktemp_test_dir)
+  _write_run_file "$state_dir" "TST-25" "sess-nested" 1
+  : >"$logs/TST-25-pipeline.log"
+  echo '{"session_id":"sess-nested"}' |
+    FLEET_WORKER_SESSION_ID="sess-e6" FLEET_TICKET_ID="TST-25" FLEET_GENERATION="1" \
+      FLEET_STATE_DIR="$state_dir" FLEET_CONTROL_STATE_DIR="$state_dir" \
+      FLEET_WORKER_EXCHANGE_DIR="$xch" FLEET_PIPELINE_LOG_DIR="$logs" \
+      "$HOOKS_DIR/stop-failure.sh" >/dev/null 2>&1
+  [ ! -s "$logs/TST-25-pipeline.log" ]
+}
+
+# With the session name and no exchange directory nothing is written to the
+# state directory: it is control's.
+test_hooks_with_the_session_name_never_write_the_state_dir() {
+  local state_dir
+  state_dir=$(_mktemp_test_dir)
+  : >"$state_dir/TST-27-pipeline.log"
+  echo '{"session_id":"sess-e8","last_assistant_message":"nowhere"}' |
+    env -u FLEET_CONTROL_STATE_DIR -u FLEET_WORKER_EXCHANGE_DIR FLEET_WORKER_SESSION_ID="sess-e8" \
+      FLEET_TICKET_ID="TST-27" FLEET_GENERATION="1" FLEET_STATE_DIR="$state_dir" \
+      "$HOOKS_DIR/stop-capture.sh" >/dev/null 2>&1
+  echo '{"session_id":"sess-e8"}' |
+    env -u FLEET_CONTROL_STATE_DIR -u FLEET_WORKER_EXCHANGE_DIR -u FLEET_PIPELINE_LOG_DIR FLEET_WORKER_SESSION_ID="sess-e8" \
+      FLEET_TICKET_ID="TST-27" FLEET_GENERATION="1" FLEET_STATE_DIR="$state_dir" \
+      "$HOOKS_DIR/stop-failure.sh" >/dev/null 2>&1
+  [ ! -s "$state_dir/TST-27-pipeline.log" ] && [ "$(find "$state_dir" -type f | wc -l)" = 1 ]
+}
+
+# The hooks do not load fleet-store.sh at all with the name set.
+test_hooks_with_the_session_name_do_not_load_the_store() {
+  local h
+  for h in stop-capture.sh stop-failure.sh; do
+    echo '{"session_id":"sess-e7"}' |
+      FLEET_WORKER_SESSION_ID="sess-e7" FLEET_TICKET_ID="TST-26" FLEET_GENERATION="1" \
+        bash -x "$HOOKS_DIR/$h" 2>&1 | grep -q 'fleet-store.sh' && return 1
+  done
+  return 0
+}
+
 test_failure_with_exchange_dir_and_no_absolute_log_dir_writes_nothing() {
   local state_dir xch
   state_dir=$(_mktemp_test_dir)
@@ -320,6 +448,14 @@ for fn in \
   test_capture_with_relative_exchange_dir_is_the_old_path \
   test_capture_with_exchange_dir_rejects_a_generation_that_is_not_a_number \
   test_failure_with_exchange_dir_appends_in_the_log_dir \
+  test_capture_takes_the_ticket_from_the_spawn_environment \
+  test_capture_with_the_session_name_never_reads_the_run_file \
+  test_capture_with_the_session_name_ignores_another_session \
+  test_capture_with_the_session_name_refuses_a_bad_ticket_or_generation \
+  test_failure_takes_the_ticket_from_the_spawn_environment \
+  test_failure_with_the_session_name_ignores_another_session \
+  test_hooks_with_the_session_name_do_not_load_the_store \
+  test_hooks_with_the_session_name_never_write_the_state_dir \
   test_failure_with_exchange_dir_and_no_absolute_log_dir_writes_nothing; do
   [ -z "$FILTER" ] || [[ "$fn" == *"$FILTER"* ]] || continue
   _run "$fn" "$fn"

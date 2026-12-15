@@ -65,6 +65,10 @@ Items measured by fleetd in this slice (plan 3.3 numbers in brackets):
                      adds the spawner backend and replaces this item)
     helper-env       every helper fleetd starts gets a narrowed environment
                      (`helper.narrow_problem`; slice P5)
+    worker-dirs      the exchange root and the scratch directory have the
+                     owner, group and mode of a two-user deployment, and
+                     the file gives `workspace_gid`
+                     (`worker_dirs.problem`; slice P4)
 
 This is structure, not a security boundary, until the split is on and the
 self-check passes on the built image.
@@ -125,7 +129,7 @@ _MAX_PATH = 4096
 # Item ids in the order they are checked and shown.
 ITEMS = ('deployment-file', 'worker-user', 'phase-dispatch', 'worker-env',
          'dashboard-auth', 'control-dir', 'script-root', 'spawn-backend',
-         'helper-env')
+         'helper-env', 'worker-dirs')
 # The plan's numbers (section 3.3) where an item has one.
 PLAN_NUMBER = {'worker-user': '1', 'phase-dispatch': '6', 'worker-env': '7',
                'dashboard-auth': '8'}
@@ -353,6 +357,8 @@ Facts = namedtuple('Facts', [
     'script_root',         # '' when set, usable and complete, else a code
     'starts_workers',      # the spawn backend can start a worker
     'helper_env',          # '' when helpers are narrowed, else a code
+    'worker_dirs',         # '' when the exchange root and the scratch
+                           # directory have their shape, else a code
 ])
 
 
@@ -402,6 +408,7 @@ def evaluate(deployment, facts):
     add('script-root', not facts.script_root, facts.script_root)
     add('spawn-backend', facts.starts_workers, 'BACKEND_REFUSES_WORKERS')
     add('helper-env', not facts.helper_env, facts.helper_env)
+    add('worker-dirs', not facts.worker_dirs, facts.worker_dirs)
     return out
 
 

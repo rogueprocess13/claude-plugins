@@ -55,6 +55,7 @@ from fleetd.supervisor import (  # noqa: E402
 
 from fleetd import control_state as _control_state  # noqa: E402
 from fleetd import helper as _helper  # noqa: E402
+from fleetd import worker_dirs as _worker_dirs  # noqa: E402
 from fleetd import script_root as _script_root  # noqa: E402
 from fleetd import control_facts_flag as _control_facts_flag  # noqa: E402
 from fleetd import assurance as _assurance  # noqa: E402
@@ -338,8 +339,12 @@ def main(deployment_file=None):
 
     # Before the first helper: a two-user deployment narrows every helper's
     # environment, whatever FLEET_HELPER_ENV_MODE says (two-user-split P5).
-    _helper.use_deployment(
-        _assurance.load(deployment_file or _assurance.DEPLOYMENT_FILE))
+    deployment = _assurance.load(deployment_file
+                                 or _assurance.DEPLOYMENT_FILE)
+    _helper.use_deployment(deployment)
+    # And the scratch directory's named owner and group, before anything
+    # resolves that directory (two-user-split P4). No file: nothing.
+    _worker_dirs.use_deployment(deployment)
     script_root_gate()
     control_facts_gate()
     state_dir = control_state_gate(state_dir)

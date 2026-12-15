@@ -611,6 +611,21 @@ ticket_preamble_run() {
   # with it only because `>>` creates the file; a log whose first line is a
   # gate-stop reads to detect-resume.sh as a v0 log needing grace.
   touch "$LOG_FILE"
+  # Two-user deployment (fleetd names the scratch directory's owner and
+  # group for every process it starts): the log control creates here is the
+  # one the worker writes too, so it gets the shared group and group write,
+  # whatever the umask and the folder say. Only for control's own file.
+  # Neither name set: none of this runs.
+  if [ -n "${TICKET_TMP_OWNER_UID:-}${TICKET_TMP_GROUP_GID:-}" ]; then
+    declare -f _ticket_tmp_named >/dev/null 2>&1 ||
+      source "$_TP_LIB_DIR/ticket-tmp.sh" 2>/dev/null || true
+    if declare -f _ticket_tmp_named >/dev/null 2>&1 && _ticket_tmp_named &&
+      [ "$EUID" = "$((10#$TICKET_TMP_OWNER_UID))" ] &&
+      [ -f "$LOG_FILE" ] && [ ! -L "$LOG_FILE" ] && [ -O "$LOG_FILE" ]; then
+      chgrp "$((10#$TICKET_TMP_GROUP_GID))" -- "$LOG_FILE" 2>/dev/null || true
+      chmod 660 -- "$LOG_FILE" 2>/dev/null || true
+    fi
+  fi
   if ! grep -q '^[^|]*|META|schema|info|' "$LOG_FILE" 2>/dev/null; then
     _plog "$LOG_FILE" "META" "schema" "info" "1"
   fi

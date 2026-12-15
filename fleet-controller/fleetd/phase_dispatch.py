@@ -1561,12 +1561,14 @@ def ticket_tmp_dir():
     directory, owned by someone else, or has any group/other permission bit:
     a planted directory must cost telemetry, never redirect a write.
 
-    Named owner and group (control-state-split; for a deployment whose
-    control process and workers are two Linux users, not switched on
-    anywhere yet). With `TICKET_TMP_OWNER_UID` and `TICKET_TMP_GROUP_GID`
+    Named owner and group (control-state-split; two-user-split P4: for a
+    deployment whose control process and workers are two Linux users.
+    `worker_dirs.use_deployment` sets both names in fleetd's environment
+    from the deployment file and `worker_dirs.ensure_scratch` makes the
+    folder). With `TICKET_TMP_OWNER_UID` and `TICKET_TMP_GROUP_GID`
     both set, as numbers: `TICKET_TMP_DIR` must be set, the directory is
     never created here, and it is accepted only as a real directory owned by
-    exactly that uid, with exactly that group and mode exactly 2770. One of
+    exactly that uid, with exactly that group and mode exactly 3770. One of
     the two without the other, a value that is not a number, or no explicit
     directory: OSError. Both unset: the rule above, unchanged. The message
     names settings, never a value of one.
@@ -1587,10 +1589,10 @@ def ticket_tmp_dir():
         st = os.lstat(d)   # a missing directory raises; it is not created
         if (stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode)
                 or st.st_uid != int(owner) or st.st_gid != int(group)
-                or stat.S_IMODE(st.st_mode) != 0o2770):
+                or stat.S_IMODE(st.st_mode) != 0o3770):
             raise OSError(f'refusing scratch dir {d} (must be a directory '
                           f'with the owner TICKET_TMP_OWNER_UID names, the '
-                          f'group TICKET_TMP_GROUP_GID names and mode 2770)')
+                          f'group TICKET_TMP_GROUP_GID names and mode 3770)')
         return d
     d = Path(os.environ.get('TICKET_TMP_DIR') or f'/tmp/ticket-auto-{os.geteuid()}')
     try:

@@ -101,11 +101,24 @@ adopt_planner_proposal() {
   # the write toward a directory any local user can plant in (GitHub #624).
   # Same rule as plog.sh (#619): a *-pipeline.log name, never through a
   # symlink, and an existing file must be ours and not group/other writable.
+  # One more shape is taken, and only it: in a two-user deployment fleetd
+  # names the control user and the shared group for every process it starts
+  # (TICKET_TMP_OWNER_UID, TICKET_TMP_GROUP_GID), and the log is the file
+  # control created for the ticket: that owner, that group, one link, group
+  # write, no other-write, set-id or execute bit (ticket_tmp_control_log).
   if [ -n "$log_file" ]; then
-    local _log_mode=""
+    local _log_mode="" _log_control=0
     [ -e "$log_file" ] && _log_mode=$(stat -c %a "$log_file" 2>/dev/null || stat -f %Lp "$log_file" 2>/dev/null)
+    if [ -n "${TICKET_TMP_OWNER_UID:-}${TICKET_TMP_GROUP_GID:-}" ]; then
+      declare -f ticket_tmp_control_log >/dev/null 2>&1 ||
+        source "$SCRIPT_DIR/ticket-tmp.sh" 2>/dev/null || true
+      if declare -f ticket_tmp_control_log >/dev/null 2>&1 &&
+        ticket_tmp_control_log "$log_file"; then
+        _log_control=1
+      fi
+    fi
     if [[ "$log_file" != *-pipeline.log ]] || [ -L "$log_file" ] ||
-      { [ -e "$log_file" ] && { [ ! -f "$log_file" ] || [ ! -O "$log_file" ] ||
+      { [ -e "$log_file" ] && [ "$_log_control" != 1 ] && { [ ! -f "$log_file" ] || [ ! -O "$log_file" ] ||
         [[ ! "$_log_mode" =~ ^[0-7]+$ ]] || (((8#$_log_mode & 8#022) != 0)); }; }; then
       echo "adopt_planner_proposal: log_file path rejected '$log_file'" >&2
       return 2
