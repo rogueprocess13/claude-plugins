@@ -170,7 +170,7 @@ A PR review writes a finding below the fix threshold as a note and does not fix 
 What to know:
 
 - Only fleetd creates the ticket. The dashboard and `fleet-monitor.sh` run the same scan and create nothing. fleetd marks its own scan with `FLEETD_SCAN=1`; do not set that variable yourself.
-- It needs `LINEAR_API_KEY` and `REPOS_ROOT`. The ticket starts by itself only with `FLEET_AUTO_DISPATCH=true`; otherwise dispatch it yourself. The epic waits either way.
+- It needs `LINEAR_API_KEY` and `REPOS_ROOT`. The ticket starts by itself only with `FLEET_AUTO_DISPATCH=true` and one Linux user; otherwise dispatch it yourself. The epic waits either way.
 - The ticket runs like any other. In `semi-auto` mode a complex cleanup ticket waits for a person's approval. A pull request with a Rough or Hard outcome waits for a person's merge.
 - To let the epic go on without it, cancel the cleanup ticket (`/ticket-cancel`). Only the cleanup ticket releases its epic this way.
 - When the ticket cannot be created, fleet tries again after 5 minutes and after 30 minutes. After the third failure it sends one Slack message, writes one line to `cleanup-sweep.log` in the state dir, and the epic goes on without a cleanup ticket. Nobody has to act.
@@ -362,7 +362,7 @@ Rollout: stay on `inherit`, read `<state dir>/worker-env-report.json` (names and
 | Variable | Default | Meaning |
 |----------|---------|---------|
 | `FLEET_DRY_RUN` | false | `true` = log interventions, don't execute |
-| `FLEET_AUTO_RESTART` | split | Unset: crash/orphan reconciliation restarts (`fleet_can_restart` reads unset as `true`), but detection degrades KILL+RESTART to KILL (reads unset as `false`). Set `true` for both; `false` for kill-only |
+| `FLEET_AUTO_RESTART` | split | Unset: crash/orphan reconciliation restarts (`fleet_can_restart` reads unset as `true`), but detection degrades KILL+RESTART to KILL (reads unset as `false`). Set `true` for both; `false` for kill-only With two users unset is `false` everywhere, and only a ticket fleetd started before is restarted |
 | `FLEET_MAX_RESTARTS` | 2 | Restart attempts before giving up |
 | `FLEET_MAX_CONCURRENT` | 3 | Concurrent pipeline cap for dispatch |
 | `FLEET_KILL_GRACE_SECS` | 10 | Cooperative-shutdown wait before SIGTERM |
@@ -388,7 +388,7 @@ Rollout: stay on `inherit`, read `<state dir>/worker-env-report.json` (names and
 | `FLEET_EPIC_WALKTHROUGH_NOTIFY` | true | One Slack message per epic when every ticket is Done and at least one has recordings; it names the `record-stitch.sh video --epic` command. `false` sends nothing and marks nothing. See [Epic walkthrough message](#epic-walkthrough-message) |
 | `FLEET_EPIC_CLEANUP_SWEEP` | false | `true` = fleetd collects an epic's PR review notes into one cleanup ticket when every ticket is Done, and the epic waits for it. See [Epic cleanup ticket](#epic-cleanup-ticket) |
 | `EPIC_BRANCH_PUSH_VERIFY` | false | `true` runs the repo's pre-push hook when creating an epic branch. Default skips it: the pushed ref is identical to `origin/<base>` (zero new commits), so the hook has nothing to check and would run its preflight against whatever the shared clone has checked out. Commit pushes by implement agents are always verified. |
-| `FLEET_AUTO_DISPATCH` | false | `true` = global sweep of dispatch-eligible epics (manifest `dispatch=true`) on each cycle; `false` = idle until explicit dispatch (skill or `POST /dispatch`) |
+| `FLEET_AUTO_DISPATCH` | false | `true` = global sweep of dispatch-eligible epics (manifest `dispatch=true`) on each cycle; `false` = idle until explicit dispatch (skill or `POST /dispatch`) Refused in a two-user deployment: a person dispatches |
 | `FLEETD_SPAWN_ENABLED` | unset | `1` enables fleetd worker spawning |
 | `FLEET_WORKER_AUTONOMY` | auto (whole-ticket) | Autonomy fleetd dispatches tickets with: `auto`, `semi-auto` or `manual`. Unset, whole-ticket spawn uses `auto` and phase dispatch uses `TICKET_AUTONOMY`, else `manual`. Under `auto`, simple and complex tickets are approved by policy, a Regression Risk is recorded and not gated, and a pull request is merged on a Smooth outcome (a Rough or Hard complex pull request waits for a person's merge); a ticket stops only for an open question in its plan. Under `semi-auto`, simple tickets auto-approve and auto-merge and complex tickets stop until a person runs `bash ~/.claude/skills/ticket-approve/approve.sh <ID>` in their own terminal, from the tickets root, and a person merges them; `manual` stops every ticket. A ticket's mode is the strictest one its log records, so a restart can tighten it and never loosen it. Any other value refuses fleetd startup. See [Autonomy and the approval gate](#autonomy-and-the-approval-gate) |
 

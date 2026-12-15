@@ -312,7 +312,7 @@ All settings use `${VAR:-default}` pattern for env-var overrides:
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `FLEET_MAX_RESTARTS` | 2 | Max automatic restarts before giving up |
-| `FLEET_AUTO_RESTART` | true | Automatic restarts enabled by default; set `false` to opt out |
+| `FLEET_AUTO_RESTART` | true | Automatic restarts enabled by default; set `false` to opt out Where the pipeline's `config.sh` was sourced (every path through `fleet-dispatch.sh`), and always with two users, unset is `false`: set `true` for crash recovery |
 | `FLEET_DRY_RUN` | false | Interventions logged, not executed |
 | `FLEET_MAX_CONCURRENT` | 3 | Max concurrent pipelines for dispatch |
 | `FLEET_KILL_GRACE_SECS` | 10 | Wait for cooperative shutdown before SIGTERM |
@@ -388,6 +388,13 @@ detection cycle, fleetd runs `fleet_reconcile_orphans` (bash,
    `orphaned-after-max-restarts` instead of looping forever.
 
 A reconciliation failure logs and continues — it never blocks daemon startup.
+
+With two users (a deployment file, 0.132.0) the logs are scanned in the log
+directory, and an `incomplete` ticket is queued only when fleetd's own record
+says it was started before. Otherwise one line names it and a person dispatches
+its epic; with no answer from the record fleetd asks again after 60 seconds,
+then up to every 15 minutes. A scan with an epic scope is a person's dispatch
+and asks for no record. See `control-trust-debt.md` section 13c.
 
 ### Stop pins every child that could otherwise resume
 

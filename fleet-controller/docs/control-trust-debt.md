@@ -519,6 +519,38 @@ What stays open:
 - `FLEETD_LISTEN`, `FLEETD_BIND` and `FLEETD_PORT` are on the generated list of names a worker's environment gets. The socket path is not a secret.
 - A crash between making the temporary folder and removing it leaves the folder `.<name>.<pid>.<random>` beside the socket, mode 0700; it can still hold the socket under the name `s`, or a file fleetd moved aside as `old`. Nothing reads it and nobody else can enter it; remove it by hand.
 
+### 13c. What can start a ticket with no person (two-user-split P9, fleet-controller 0.132.0)
+
+The risk: several paths queued a ticket on the word of files a worker can write (a pipeline log, a manifest). With two users a worker could so give any ticket its first start.
+
+Every path that appends to the spawn queue or starts a ticket's worker:
+
+| Path | Who triggers it | What it rests on | Could a worker cause a first start? |
+|---|---|---|---|
+| `_fleet_initiative_dispatch_auto_dispatch` (`fleet-detect.sh`) | a detection scan, `FLEET_AUTO_DISPATCH=true` | epic and ticket manifests | yes; refused with two users |
+| start-up reconcile (`reconcile_orphaned_tickets()`) | every fleetd start, and the end of an adoption that waited for the spawner; needs `FLEET_AUTO_RESTART=true` | a pipeline log that reads `incomplete` | yes, once the scan reads the log directory; needs control's record now |
+| `_fleet_sa_process_child` (`fleet-detect.sh`) | a detection scan, `FLEET_AUTO_RESUME_STALLED=true` | manifests (`approved`, `stage`) | yes; needs control's record now |
+| `_spawn_restart` (`fleet-monitor.sh`) | a running monitor, severity 3, `FLEET_AUTO_RESTART=true` | the age and lines of a pipeline log | yes; needs control's record now |
+| scoped reconcile after a reap, a log hold or a control hold (`supervisor.py`) | fleetd | fleetd's own exit record or stored job | no; the same check passes, the worker's start is the record |
+| `_control_hold_requeue_locked` | fleetd, at the end of a pause | a job put off at a reap or at the dispatch of a queued ticket | no |
+| `_park_step_locked` (self-check, refused start) | fleetd | a ticket already taken from the queue or running | no |
+| queue pass: whole ticket, `_dispatch_phase_locked`, `_spawn_retry_locked` | fleetd, each cycle | the queue file, in control's directory | no |
+| the steps after a reap, sequences, plan review, PR iterate, prescan, inspector, gate retries | fleetd | a dispatched ticket | no |
+| `_hold_reconcile_pass`, the two hold intake passes | fleetd | worker-written logs and manifests | no: they write or release a hold row and queue nothing; a hold row is no record |
+| `_adopt_held_workers`, `_recheck_held` | fleetd | the root spawner's list | no |
+| `fleet_dispatch_initiative` (Step 1.75 and Step 5) | a person: `POST /dispatch`, the skill | `children[]` of the epic's manifest | a person's act; see the limits |
+| `fleet_requeue_dead_letter` | a person | the dead-letter file, in control's directory | no |
+| epic cleanup sweep | fleetd | the epic's notes | no: it creates a ticket; with two users a person dispatches it |
+| exporter and observer | fleetd | settings | no ticket |
+
+Limits:
+
+- **A person's dispatch takes the children from the epic's manifest.** A worker can add a child there. Read the dry run first; a caller with a button should confirm the exact list it shows.
+- **The restart cap is a worker's word.** `_count_restarts` reads the markers in the pipeline log, which a worker can shorten, so a ticket fleetd started before can be restarted more often than `FLEET_MAX_RESTARTS`. Control has no count of restarts of its own (its `workers` rows count starts of every kind), so nothing was built.
+- **A ticket that was started once counts for ever.** The record says "started before", not "may run now".
+- **The record needs `FLEET_CONTROL_STATE_DIR` in the caller's environment.** A monitor started without it gets "no answer" and restarts nothing.
+- **One user with the split layout: crash recovery finds nothing.** fleetd passes its own directory (`fleetd/supervisor.py:5561`, `FLEET_RECONCILE_STATE_DIR`) and `lib/fleet-reconcile.sh:454` scans it for pipeline logs, which are in the log directory. With two users the script now takes the log directory; with one user the defect is as it was (since fleet 0.84.0): neither the start-up scan nor the reconcile after a reap queues a ticket there. Not changed, so that one user stays as it was.
+
 **Requirement for Phase 7, not built.** A managed deployment refuses to start when any of these holds:
 
 - a helper would get fleetd's whole environment (since 0.119.0 the item `helper-env`: fleetd starts and dispatches nothing);
