@@ -433,6 +433,7 @@ test-lib:
 	# control-trust-audit S8: the read-only git wrapper and the static rule
 	bash ticket-auto-pipeline/lib/tests/test-control-git.sh
 	bash ticket-auto-pipeline/lib/tests/test-control-git-static.sh
+	bash ticket-auto-pipeline/lib/tests/test-worker-job.sh
 	bash ticket-auto-pipeline/lib/tests/test-ticket-tmp.sh
 	bash ticket-auto-pipeline/lib/tests/test-kv-read.sh
 	bash ticket-auto-pipeline/lib/tests/test-plain-mode-diff.sh

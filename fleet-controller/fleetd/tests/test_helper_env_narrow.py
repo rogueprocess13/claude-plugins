@@ -647,6 +647,21 @@ class TwoUserDeployment(_Case):
         load.assert_called_once_with('/scratch/d.json')
         self.assertEqual(order, ['narrow'])
 
+    def test_git_credentials_go_where_git_runs(self):
+        """The worker runs these helpers' network git (P6); with one user
+        `narrow` gives them what it gave them."""
+        rows = {'prescan-run': '', 'gitnexus-refresh': '',
+                'fleet-dispatch': 'tracker github slack',
+                'router-step': 'github verify-login'}
+        table = helper.read_table()
+        for helper_id in rows:
+            full = table[helper_id]['groups']
+            self.assertEqual(helper._groups(helper_id, full), full)
+        helper.use_deployment(_deployment())
+        for helper_id, left in rows.items():
+            self.assertEqual(helper._groups(
+                helper_id, table[helper_id]['groups']), left)
+
     def test_the_self_check_answer(self):
         with self.env(mode='inherit'):
             self.assertEqual(helper.narrow_problem(),

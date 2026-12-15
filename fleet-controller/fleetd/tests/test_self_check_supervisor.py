@@ -125,6 +125,9 @@ class _Base(unittest.TestCase):
         # own tests (test_listen.py).
         self.stack.enter_context(mock.patch.object(
             sup_mod.Supervisor, '_self_check_listen', lambda self: ''))
+        # The job needs a spawner (test_spawner_supervisor.py).
+        self.stack.enter_context(mock.patch.object(
+            sup_mod.Supervisor, '_self_check_control_git', lambda self: ''))
 
     def enqueue(self, tid='T-1'):
         entry = {'tid': tid, 'reason': 'dispatched', 'generation': 1,

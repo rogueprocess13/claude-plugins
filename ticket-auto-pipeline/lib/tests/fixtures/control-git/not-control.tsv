@@ -23,4 +23,5 @@ ticket-auto-pipeline/lib/verify-preflight.sh	worker: the dispatch table marks it
 ticket-auto-pipeline/lib/verify-worktree.sh	worker: ticket-verify builds and removes its own worktrees
 ticket-auto-pipeline/lib/wiki-check.sh	worker: the maintenance agent runs it on the wiki repository
 ticket-auto-pipeline/lib/wiki-lock.sh	worker: the maintenance agent's lock and commit in the wiki repository
+ticket-auto-pipeline/lib/worker-job.sh	worker: the spawner runs it as the worker user; it refuses control's own process
 ticket-auto-pipeline/skills/ticket-approve/approve.sh	person: run in a person's own terminal; refuses an agent or fleetd-worker session

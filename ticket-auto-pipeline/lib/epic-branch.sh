@@ -425,10 +425,14 @@ epic_branch_sync() {
 
   # Merge origin/base into the epic branch. Never rebase — this is a published
   # branch that worktrees are based on.
-  local merge_output
-  merge_output=$(control_git_legacy -C "$repo_path" merge "origin/$base" 2>&1) || {
-    # Conflict — abort merge, leave branch untouched
-    echo "epic-branch: merge conflict syncing '$branch' with 'origin/$base': $merge_output" >&2
+  local merge_output merge_rc=0
+  merge_output=$(control_git_legacy -C "$repo_path" merge "origin/$base" 2>&1) || merge_rc=$?
+  [ "$merge_rc" -eq 0 ] || {
+    # Conflict — abort merge, leave branch untouched. 125: the worker's job
+    # did not run, or what it did is not known (two Linux users).
+    local merge_what="merge conflict"
+    [ "$merge_rc" -ne 125 ] || merge_what="merge not confirmed"
+    echo "epic-branch: $merge_what syncing '$branch' with 'origin/$base': $merge_output" >&2
     control_git_legacy -C "$repo_path" merge --abort 2>/dev/null || true
     # Return to original branch if possible
     control_git_legacy -C "$repo_path" checkout "$original_branch" >/dev/null 2>&1 || true

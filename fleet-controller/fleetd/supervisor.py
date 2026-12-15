@@ -10,6 +10,7 @@ scans existing registry entries into its child table, and serves the health
 endpoint. It does not spawn or kill workers yet — that lands in groups 6-7.
 """
 
+import base64
 import fcntl
 import glob
 import hmac
@@ -3840,6 +3841,8 @@ SPAWNER_UID = 0
 # How long a self-check waits for the spawner's probe, and the probe item's
 # code while it still runs.
 PROBE_WAIT_SECS = 2.0
+# The time limit of the self-check's own job (no effect, no file read).
+CONTROL_GIT_CHECK_SECS = 10
 PROBE_RUNNING = 'PROBE_RUNNING'
 # The spawner item's code while the adoption waits for an answer to `held`.
 HELD_NOT_READ = 'HELD_NOT_READ'
@@ -7504,6 +7507,36 @@ class Supervisor:
         self._probe_code = run['code']
         return run['code']
 
+    def _self_check_control_git(self):
+        """'' when control's git runs as the worker, else a fixed code: the
+        pipeline's `control-git.sh` has the two-user form, and the spawner
+        runs the job script beside it, as the worker, with no effect."""
+        try:
+            backend = _spawn_backend.get()
+            if not backend.remote_workers:
+                return 'NO_SPAWNER'
+            lib = os.path.realpath(_helper.script_lib_dir())
+            with open(os.path.join(lib, 'control-git.sh'),
+                      encoding='utf-8') as f:
+                if '\ncontrol_git_two_user()' not in f.read():
+                    return 'CONTROL_GIT_TOO_OLD'
+            script = os.path.join(lib, 'worker-job.sh')
+            if not os.path.isfile(script):
+                return 'WORKER_JOB_MISSING'
+            reply = backend.job(['/bin/bash', script, 'check'], {},
+                                _tickets_root(self._state_dir),
+                                CONTROL_GIT_CHECK_SECS)
+            said = base64.b64decode(reply['stdout']).decode('ascii').strip()
+            if said != (f"worker-job 1 "
+                        f"{self._deployment.data.get('worker_uid')}"):
+                return 'WORKER_JOB_BAD_ANSWER'
+            return ''
+        except _spawner_client.SpawnerError as exc:
+            return ('WORKER_JOB_REFUSED' if exc.code == 'EXECUTABLE_REFUSED'
+                    else exc.code)
+        except Exception:  # noqa: BLE001 - an unchecked item fails
+            return 'CONTROL_GIT_UNCHECKED'
+
     def _self_check_control_token(self):
         """Whether fleetd's POST control token file is in place: a regular
         file, not a link, owned by fleetd's user, mode 0600 or stricter,
@@ -7571,6 +7604,7 @@ class Supervisor:
             probe=probe,
             helper_env=self._self_check_helper_env(),
             listen=self._self_check_listen(),
+            control_git=self._self_check_control_git(),
         )
 
     def _self_check_blocks(self):

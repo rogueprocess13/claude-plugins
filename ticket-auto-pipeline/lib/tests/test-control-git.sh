@@ -13,7 +13,7 @@
 #      does not steer a wrapped call.
 #   C. Every command off the list is refused: exit 126, one stderr line, git
 #      is not started.
-#   D. No safe.directory is granted. control_git_legacy is `git "$@"`: same
+#   D. No safe.directory is granted with one user. control_git_legacy is `git "$@"`: same
 #      arguments, no added setting.
 #   F. The repository's own clean or process filter refuses a working-tree
 #      read; every other program a setting can name does not run.
@@ -665,11 +665,16 @@ if [ "$(sed -n 1p "$TMP/stub/calls")" = "$want_argv" ] && [ "$(sed -n 2p "$TMP/s
 else
   fail "arguments" "$(cat "$TMP/stub/calls")"
 fi
-if grep -q 'safe\.directory' "$TMP/stub/calls" "$LIB_DIR/control-git.sh" 2>/dev/null &&
-  grep -v '^#' "$LIB_DIR/control-git.sh" | grep -q 'safe\.directory'; then
-  fail "safe.directory" "the wrapper names it outside a comment"
+if grep -q 'safe\.directory' "$TMP/stub/calls"; then
+  fail "safe.directory" "passed with one user"
 else
   pass "no safe.directory is passed"
+fi
+# With two users it is one folder, never a pattern (test-worker-job.sh).
+if grep -v '^ *#' "$LIB_DIR/control-git.sh" | grep -q 'safe\.directory=\*'; then
+  fail "safe.directory" "a pattern is granted"
+else
+  pass "the wrapper never grants every folder"
 fi
 
 # git's own test switch: treat every repository as another user's. Plain git

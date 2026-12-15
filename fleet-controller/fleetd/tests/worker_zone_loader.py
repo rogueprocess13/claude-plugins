@@ -39,6 +39,7 @@ STAND_INS = {
     'open': 'wz_open() { _WZ_PATH="$2" && _wz_absent "$2"; }',
     'close': 'wz_close() { _WZ_PATH=""; }',
     'on': 'wz_on() { ! _wz_absent 2>/dev/null; }',
+    'spawner': 'wz_spawner() { _wz_absent spawner-run; return 125; }',
 }
 #: Scripts with no block: they get the functions through the named library,
 #: whose block therefore has their stand-ins too.
@@ -47,6 +48,10 @@ THROUGH = {
         'ticket-auto-pipeline/lib/manifest-write.sh',
     'ticket-auto-pipeline/lib/board-drivers/linear.sh':
         'ticket-auto-pipeline/lib/heartbeat.sh',
+    'ticket-auto-pipeline/skills/ticket-detect-resume/detect-resume.sh':
+        'ticket-auto-pipeline/lib/heartbeat.sh',
+    'ticket-auto-pipeline/skills/ticket-cancel/cancel.sh':
+        'ticket-auto-pipeline/lib/manifest-write.sh',
 }
 CALL = re.compile(r'\bwz_(' + '|'.join(sorted(STAND_INS, key=len,
                                               reverse=True)) + r')\b')

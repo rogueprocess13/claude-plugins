@@ -64,8 +64,17 @@ case "${1:-}" in
 esac
 
 # Two-user deployment: the snapshots are the worker's files, and control
-# neither rewrites another user's file nor follows a path in its folder.
+# neither rewrites another user's file nor follows a path in its folder. The
+# spawner runs this script as the worker, for the default folders only.
 if wz_on; then
+  if [ $# -eq 0 ] && [ -f "$_ps_lib/control-git.sh" ]; then
+    # shellcheck source=control-git.sh
+    source "$_ps_lib/control-git.sh"
+    if _ps_line=$(control_worker_job 25 . scrub) && [[ "$_ps_line" == "PLAYWRIGHT_SCRUB files="* ]]; then
+      echo "$_ps_line"
+      exit 0
+    fi
+  fi
   echo "playwright-scrub: not run by control in a two-user deployment; the worker scrubs its own snapshots" >&2
   echo "PLAYWRIGHT_SCRUB files=0 redacted=0"
   exit 0

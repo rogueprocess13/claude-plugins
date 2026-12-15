@@ -1,0 +1,35 @@
+# worker-jobs.tsv — the rows the spawner's allow-list needs for the jobs of
+# lib/worker-job.sh (two-user-split, slice P6), in its own form: kind,
+# absolute path, and a JSON list in which each string is a regular expression
+# that one argument must match whole. Put the folder of the installed script
+# root's lib, escaped for a regular expression, in place of @LIB@.
+#
+# The script checks the same forms again and refuses what is not one. The
+# rows with `read` name the two commands and leave their options to
+# control-git.sh, which the job runs. lib/tests/test-worker-job.sh runs every
+# call control makes through these rows.
+job	/bin/bash	["@LIB@/worker-job\\.sh", "check"]
+job	/bin/bash	["@LIB@/worker-job\\.sh", "read", "status|diff", "(?s).{0,4096}"]
+job	/bin/bash	["@LIB@/worker-job\\.sh", "read", "status|diff", "(?s).{0,4096}", "(?s).{0,4096}"]
+job	/bin/bash	["@LIB@/worker-job\\.sh", "read", "status|diff", "(?s).{0,4096}", "(?s).{0,4096}", "(?s).{0,4096}"]
+job	/bin/bash	["@LIB@/worker-job\\.sh", "read", "status|diff", "(?s).{0,4096}", "(?s).{0,4096}", "(?s).{0,4096}", "(?s).{0,4096}"]
+job	/bin/bash	["@LIB@/worker-job\\.sh", "read", "status|diff", "(?s).{0,4096}", "(?s).{0,4096}", "(?s).{0,4096}", "(?s).{0,4096}", "(?s).{0,4096}"]
+job	/bin/bash	["@LIB@/worker-job\\.sh", "read", "status|diff", "(?s).{0,4096}", "(?s).{0,4096}", "(?s).{0,4096}", "(?s).{0,4096}", "(?s).{0,4096}", "(?s).{0,4096}"]
+job	/bin/bash	["@LIB@/worker-job\\.sh", "read", "status|diff", "(?s).{0,4096}", "(?s).{0,4096}", "(?s).{0,4096}", "(?s).{0,4096}", "(?s).{0,4096}", "(?s).{0,4096}", "(?s).{0,4096}"]
+job	/bin/bash	["@LIB@/worker-job\\.sh", "read", "status|diff", "(?s).{0,4096}", "(?s).{0,4096}", "(?s).{0,4096}", "(?s).{0,4096}", "(?s).{0,4096}", "(?s).{0,4096}", "(?s).{0,4096}", "(?s).{0,4096}"]
+job	/bin/bash	["@LIB@/worker-job\\.sh", "git", "fetch", "origin"]
+job	/bin/bash	["@LIB@/worker-job\\.sh", "git", "fetch", "origin", "(?!.*\\.\\.)[A-Za-z0-9_][A-Za-z0-9._/@#=,%+-]*", "--quiet"]
+job	/bin/bash	["@LIB@/worker-job\\.sh", "git", "ls-remote", "origin", "refs/heads/(?!.*\\.\\.)[A-Za-z0-9_][A-Za-z0-9._/@#=,%+-]*"]
+job	/bin/bash	["@LIB@/worker-job\\.sh", "git", "branch", "(?!.*\\.\\.)[A-Za-z0-9_][A-Za-z0-9._/@#=,%+-]*", "origin/(?!.*\\.\\.)[A-Za-z0-9._/@#=,%+-]+"]
+job	/bin/bash	["@LIB@/worker-job\\.sh", "git", "branch", "-D", "(?!.*\\.\\.)[A-Za-z0-9_][A-Za-z0-9._/@#=,%+-]*"]
+job	/bin/bash	["@LIB@/worker-job\\.sh", "git", "push", "origin", "(?!.*\\.\\.)[A-Za-z0-9_][A-Za-z0-9._/@#=,%+-]*"]
+job	/bin/bash	["@LIB@/worker-job\\.sh", "git", "push", "--no-verify", "origin", "(?!.*\\.\\.)[A-Za-z0-9_][A-Za-z0-9._/@#=,%+-]*"]
+job	/bin/bash	["@LIB@/worker-job\\.sh", "git", "checkout", "(?!.*\\.\\.)[A-Za-z0-9_][A-Za-z0-9._/@#=,%+-]*"]
+job	/bin/bash	["@LIB@/worker-job\\.sh", "git", "merge", "origin/(?!.*\\.\\.)[A-Za-z0-9._/@#=,%+-]+"]
+job	/bin/bash	["@LIB@/worker-job\\.sh", "git", "merge", "--abort"]
+job	/bin/bash	["@LIB@/worker-job\\.sh", "git", "worktree", "remove", "(?!-)(?!.*/\\.\\./).*/\\.ticket-auto/worktrees/.+", "--force"]
+job	/bin/bash	["@LIB@/worker-job\\.sh", "git", "worktree", "prune"]
+job	/bin/bash	["@LIB@/worker-job\\.sh", "git", "add", "-f", "--", "(?!-)(?!(.*/)?\\.\\./)(.*/)?openspec/changes/.+"]
+job	/bin/bash	["@LIB@/worker-job\\.sh", "git", "commit", "-q", "-m", "(?s).{1,4096}", "--", "(?!-)(?!(.*/)?\\.\\./)(.*/)?openspec/changes/.+"]
+job	/bin/bash	["@LIB@/worker-job\\.sh", "rm-worktrees", "[A-Za-z0-9_][A-Za-z0-9_-]*"]
+job	/bin/bash	["@LIB@/worker-job\\.sh", "scrub"]

@@ -31,6 +31,13 @@ if ! declare -f control_git >/dev/null 2>&1; then
   }
   control_git_legacy() { control_git; }
 fi
+if ! declare -f control_git_two_user >/dev/null 2>&1; then
+  # Without that file nothing is removed in a two-user deployment.
+  control_git_two_user() {
+    [ -e /etc/fleet-controller/deployment.json ] || [ -L /etc/fleet-controller/deployment.json ]
+  }
+  control_worker_job() { control_git; }
+fi
 
 # ── Public API ──────────────────────────────────────────────────────────────
 
@@ -223,8 +230,14 @@ release_worktree() {
     repos_to_prune+=("${repo_path:-${REPOS_ROOT:-.}/$(basename "$wt_dir")}")
   done
 
-  # Clean up the ticket's worktree directory
-  rm -rf "$wt_base" 2>/dev/null || true
+  # Clean up the ticket's worktree directory. With two Linux users the
+  # worker does it: the folders above it are the worker's, and control would
+  # follow a link in them.
+  if control_git_two_user; then
+    control_worker_job 120 "${wt_base%/*}" rm-worktrees "$ticket_id" || true
+  else
+    rm -rf "$wt_base" 2>/dev/null || true
+  fi
 
   # Prune stale entries in each repo whose worktree was removed. A bare
   # `git worktree prune` prunes the current directory's repo instead (#577).

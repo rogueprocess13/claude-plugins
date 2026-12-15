@@ -149,9 +149,22 @@ LOG_PATH=""
 
 # ── Live worker check ───────────────────────────────────────────────────────
 # fleetd's run registry (<state dir>/<TID>-run.json) names the worker pid; a
-# headless router shows up in the process list as "ticket-auto <TID>".
+# headless router shows up in the process list as "ticket-auto <TID>". With
+# two Linux users and for a process that is not the worker's, the spawner is
+# asked first: it knows the phase workers too, and `kill -0` fails for
+# another user's live process. No answer counts as alive.
 _tc_worker_alive() {
-  local dir run_file pid
+  local dir run_file pid held
+  if wz_on; then
+    if ! held=$(wz_spawner workers --ticket "$TICKET_ID"); then
+      echo "not known, the spawner gave no answer"
+      return 0
+    fi
+    if [ -n "$held" ]; then
+      echo "named by the spawner (ticket, handle, pid, generation): ${held%%$'\n'*}"
+      return 0
+    fi
+  fi
   for dir in "${FLEET_STATE_DIR:-}" "$LOG_DIR"; do
     [ -n "$dir" ] || continue
     run_file="$dir/${TICKET_ID}-run.json"

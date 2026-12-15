@@ -656,6 +656,10 @@ class ListHoldsEveryLookup(unittest.TestCase):
         # list it would refuse a root built from an older pipeline with the
         # flag off (design D1, F15).
         shipped -= _FLAG_ONLY
+        # Used in a two-user deployment only, where the self-check's item
+        # `control-git` looks for it. On the list it would refuse, with one
+        # user, a root built from an older pipeline.
+        shipped -= {'worker-job.sh'}
         seen = 0
         for path in sorted((_PLUGIN_ROOT / 'fleetd').glob('*.py')):
             for name in set(re.findall(
