@@ -85,6 +85,23 @@ test_shim_behaves_like_jq_16() {
   _rc_is 0 jq -e --arg x 1 .a empty.json
 }
 
+# ── names jq 1.6 refuses ────────────────────────────────────────────────────
+
+# jq 1.6 has no variable named like one of its keywords: `--arg label x`, or
+# `as $end`, is a syntax error there and fine on jq 1.7.
+test_no_variable_is_named_like_a_keyword() {
+  local words='(def|end|if|then|elif|else|as|reduce|foreach|try|catch|label|import|include|and|or)'
+  local root="$PLUGIN_DIR/.." hits
+  hits=$(grep -rnE --include='*.sh' --include='*.py' --include='*.md' --exclude-dir=tests --exclude-dir=evals \
+    -e "--(arg|argjson|slurpfile|rawfile)[[:space:]]+${words}[[:space:]]" \
+    -e "[[:space:]]as [$]${words}([^A-Za-z0-9_]|$)" \
+    "$root/ticket-auto-pipeline" "$root/fleet-controller" "$root/ticket-planner" "$root/grill-me") || true
+  [ -z "$hits" ] || {
+    echo "$hits"
+    return 1
+  }
+}
+
 # ── flow.sh ─────────────────────────────────────────────────────────────────
 
 _flow() {
