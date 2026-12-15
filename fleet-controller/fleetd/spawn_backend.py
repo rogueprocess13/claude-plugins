@@ -113,6 +113,12 @@ class SpawnBackend:
         """True while the handle's process exists and is the same process."""
         raise NotImplementedError
 
+    def begin_pass(self):
+        """A new supervisor cycle begins."""
+
+    def poll(self):
+        """Slow work before `collect()`; called with no lock held."""
+
     def collect(self):
         """Exits of processes this backend started. A list of ExitInfo."""
         raise NotImplementedError

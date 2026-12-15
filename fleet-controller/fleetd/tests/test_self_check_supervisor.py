@@ -106,6 +106,7 @@ class _Base(unittest.TestCase):
         self.stack.enter_context(
             mock.patch.object(sup_mod, 'FLEET_PHASE_DISPATCH_ENABLE', True))
         os.environ['FLEET_WORKER_ENV_MODE'] = 'allowlist'
+        os.environ['FLEETD_WORKSPACE'] = str(self.state)
         # The control directory is the state directory itself.
         os.environ['FLEET_CONTROL_STATE_DIR'] = str(self.state)
         self.stack.enter_context(mock.patch.object(

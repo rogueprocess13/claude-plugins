@@ -52,6 +52,13 @@ class _Base(unittest.TestCase):
         return spb.SpawnerBackend(self.sp.socket_path, self.sp.capture_dir,
                                   server_uid=os.getuid())
 
+    def exits(self, backend=None):
+        """One supervisor cycle's reap."""
+        backend = backend or self.backend
+        backend.begin_pass()
+        backend.poll()
+        return backend.collect()
+
     def spec(self, argv=SLEEP, gen=1, env=None, cwd=None):
         return sb.LaunchSpec(
             sb.KIND_WORKER, argv, {'PATH': '/bin', **(env or {})},
@@ -71,7 +78,7 @@ class Start(_Base):
         self.assertEqual(self.sp.log[0]['argv'][0], shutil.which('sh'))
         self.assertEqual(self.sp.log[0]['env'], {'A': 'b'})
         self.assertEqual(self.backend.handle_for(handle.pid), handle)
-        self.assertEqual(until(self.backend.collect),
+        self.assertEqual(until(self.exits),
                          [sb.ExitInfo(handle.pid, True, 'exit', 3)])
         self.assertEqual((self.sp.capture_dir / 'T-1-gen1.json').read_text(),
                          f'b:{handle.pid}:{os.defpath}\n')
@@ -79,7 +86,7 @@ class Start(_Base):
         self.assertEqual(len(self.sp.handles), 1)
         self.assertFalse(self.backend.alive(handle))
         self.assertTrue(self.backend.reap(handle))
-        self.assertEqual(self.backend.collect(), [])
+        self.assertEqual(self.exits(), [])
         self.assertEqual(self.sp.handles, {})
         self.assertFalse(self.backend.holds(handle.pid))
 
@@ -99,7 +106,7 @@ class Start(_Base):
                 self.backend.start(spec)
             self.assertEqual(got.exception.code, code)
         self.assertEqual(self.sp.handles, {})
-        self.assertEqual(self.backend.collect(), [])
+        self.assertEqual(self.exits(), [])
 
     def test_a_lost_reply_starts_one_worker(self):
         self.sp.drop_replies = 1
@@ -109,13 +116,35 @@ class Start(_Base):
         self.assertTrue(self.backend.alive(handle))
 
     def test_a_start_that_never_got_an_answer_is_ended(self):
+        """The ticket gets no second worker before the first one is gone."""
         self.sp.drop_replies = 2
         with self.assertRaises(OSError):
             self.backend.start(self.spec())
         self.assertEqual(len(self.sp.handles), 1)
-        until(lambda: (self.assertEqual(self.backend.collect(), []),
+        self.sp.deaf = 1
+        for _ in range(2):
+            self.backend.begin_pass()
+            with self.assertRaises(OSError):
+                self.backend.start(self.spec(gen=2))
+            self.assertEqual(self.exits(), [])
+        self.assertEqual(len(self.sp.handles), 1)
+        until(lambda: (self.assertEqual(self.exits(), []),
                        not self.sp.handles)[1])
         self.assertIn('reported as failed', self.err.getvalue())
+        self.assertTrue(self.backend.start(self.spec(gen=2)).handle_id)
+
+    def test_a_start_that_was_never_made(self):
+        self.sp.down = True
+        with mock.patch.object(spb, '_DOUBTFUL_SECS', 0.3):
+            with self.assertRaises(OSError):
+                self.backend.start(self.spec())
+        self.sp.down = False
+        self.exits()
+        with self.assertRaises(OSError):
+            self.backend.start(self.spec())
+        time.sleep(0.3)
+        self.exits()
+        self.assertTrue(self.backend.start(self.spec()).handle_id)
 
     def test_without_socket_or_folder_no_worker_starts(self):
         for backend in (spb.SpawnerBackend('', '/x'),
@@ -131,7 +160,7 @@ class StopAndLiveness(_Base):
         self.assertTrue(self.backend.alive(handle))
         self.assertTrue(self.backend.group_alive(handle.pid))
         self.assertTrue(self.backend.signal(handle, signal.SIGTERM))
-        self.assertEqual(until(self.backend.collect),
+        self.assertEqual(until(self.exits),
                          [sb.ExitInfo(handle.pid, True, 'signal', -15)])
         self.assertFalse(self.backend.signal(handle, signal.SIGKILL))
         self.assertFalse(self.backend.group_alive(handle.pid))
@@ -169,11 +198,46 @@ class StopAndLiveness(_Base):
         self.assertTrue(self.backend.alive(handle))
         self.assertTrue(self.backend.group_alive(handle.pid))
         self.assertFalse(self.backend.reap(handle))
-        self.assertEqual(self.backend.collect(), [])
+        self.assertEqual(self.exits(), [])
         self.assertTrue(self.backend.lost)
         self.sp.down = False
-        self.assertEqual(len(self.backend.collect()), 1)
+        self.assertEqual(len(self.exits()), 1)
         self.assertFalse(self.backend.lost)
+
+    def test_a_hanging_spawner_costs_one_timeout_a_pass(self):
+        handles = [self.backend.start(self.spec(gen=g)) for g in range(1, 6)]
+        self.sp.hang = True
+        with mock.patch.object(client, 'TIMEOUT', 0.5), \
+                mock.patch.object(client, 'START_TIMEOUT', 0.5):
+            for _ in range(2):
+                begin = time.monotonic()
+                self.assertEqual(self.exits(), [])
+                for handle in handles:
+                    self.assertTrue(self.backend.alive(handle))
+                    self.assertFalse(
+                        self.backend.signal(handle, signal.SIGKILL))
+                    self.assertTrue(self.backend.group_alive(handle.pid))
+                with self.assertRaises(OSError):
+                    self.backend.start(self.spec(gen=6))
+                took = time.monotonic() - begin
+                self.assertGreater(took, 0.4)
+                self.assertLess(took, 0.9)
+            # A start that hangs is not asked for twice.
+            self.backend.begin_pass()
+            begin = time.monotonic()
+            with self.assertRaises(OSError):
+                self.backend.start(self.spec(gen=6))
+            self.assertLess(time.monotonic() - begin, 0.9)
+        self.sp.hang = False
+
+    def test_a_kill_takes_an_exit_that_was_polled(self):
+        handle = self.backend.start(self.spec(['/bin/sh', '-c', 'exit 0']))
+        until(lambda: self.sp.handles[handle.handle_id]['done'].is_set())
+        self.backend.poll()
+        self.assertTrue(self.backend.reap(handle))
+        self.assertEqual(self.backend.collect(), [])
+        self.assertEqual(self.exits(), [])
+        self.assertEqual(self.sp.handles, {})
 
     def test_not_permitted_is_alive(self):
         with mock.patch('os.kill', side_effect=PermissionError):
@@ -184,7 +248,7 @@ class StopAndLiveness(_Base):
 
     def test_a_handle_the_spawner_lost_is_an_unknown_exit(self):
         self.backend.adopt(4000001, 5, 'h-gone')
-        self.assertEqual(self.backend.collect(),
+        self.assertEqual(self.exits(),
                          [sb.ExitInfo(4000001, False)])
 
 
@@ -198,7 +262,7 @@ class Restart(_Base):
                           for h in held],
                          [(handle.handle_id, 'T-1', True, 's-1')])
         later.adopt(held[0].pid, held[0].start_ticks, held[0].handle_id)
-        self.assertEqual(later.collect(),
+        self.assertEqual(self.exits(later),
                          [sb.ExitInfo(handle.pid, True, 'exit', 4)])
 
     def test_forget_releases_and_reports_nothing(self):
@@ -206,7 +270,7 @@ class Restart(_Base):
         until(lambda: self.sp.handles[handle.handle_id]['done'].is_set())
         later = self.new()
         later.forget(handle)
-        self.assertEqual(later.collect(), [])
+        self.assertEqual(self.exits(later), [])
         self.assertEqual(self.sp.handles, {})
 
 
@@ -221,7 +285,7 @@ class SidecarsAndCaptures(_Base):
         # Its own group exists a moment after the fork.
         until(lambda: self.backend.group_alive(handle.pid))
         self.assertTrue(self.backend.signal(handle, signal.SIGKILL))
-        self.assertEqual(until(self.backend.collect),
+        self.assertEqual(until(self.exits),
                          [sb.ExitInfo(handle.pid, True, 'signal', -9)])
 
     def test_capture_remove(self):
@@ -261,8 +325,7 @@ class SelfCheckAnswers(_Base):
                               (dict.fromkeys(client.PROBE_ITEMS, 'ok'),
                                'fail')):
             reply = {'items': items, 'failed': [], 'result': result}
-            with mock.patch.object(self.backend, '_call',
-                                   return_value=reply):
+            with mock.patch.object(client, 'call', return_value=reply):
                 self.assertTrue(
                     self.backend.probe().startswith('PROBE_FAILED'))
 

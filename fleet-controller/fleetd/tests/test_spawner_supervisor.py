@@ -11,6 +11,7 @@ import shutil
 import signal
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from contextlib import ExitStack, redirect_stderr, redirect_stdout
@@ -23,6 +24,7 @@ from fleetd import assurance  # noqa: E402
 from fleetd import observer  # noqa: E402
 from fleetd import spawn_backend as sb  # noqa: E402
 from fleetd import spawner_backend as spb  # noqa: E402
+from fleetd import spawner_client as client  # noqa: E402
 from fleetd import supervisor as sup_mod  # noqa: E402
 from fleetd.tests import _hermetic  # noqa: E402
 from fleetd.tests._fake_spawner import FakeSpawner  # noqa: E402
@@ -54,8 +56,9 @@ class _Base(unittest.TestCase):
         self.state.mkdir(parents=True)
         self.log = self.state / 'T-1-pipeline.log'
         self.log.write_text('')
+        # Nothing here may depend on fleetd's own working directory.
         self.addCleanup(os.chdir, os.getcwd())
-        os.chdir(self.tickets)
+        os.chdir('/')
         self.sp = FakeSpawner(self.root / 'sp', workspace=self.root)
         self.sp.__enter__()
         self.addCleanup(self.sp.__exit__)
@@ -116,9 +119,15 @@ class _Base(unittest.TestCase):
         return json.loads(path.read_text()) if path.exists() else None
 
     def reap_until_exit(self, sup, generation=1):
-        until(lambda: (sup._reap_children(),
-                       self.exit_record(generation))[1])
+        until(lambda: (self.reap(sup), self.exit_record(generation))[1])
         return self.exit_record(generation)
+
+    @staticmethod
+    def reap(sup):
+        """The top of one supervisor cycle."""
+        sb.get().begin_pass()
+        sup._finish_adoption()
+        sup._reap_children()
 
 
 class ChooseBackend(_Base):
@@ -178,6 +187,7 @@ class WorkerStart(_Base):
         pid, session = self.worker(f"echo '{RESULT}'", generation=2)
         sent = self.sp.log[0]
         self.assertEqual(sent['cwd'], str(self.tickets))
+        self.assertNotEqual(sent['cwd'], os.getcwd())
         self.assertEqual(sent['capture'], {
             'stdout': 'T-1-appraise-gen2.json',
             'stderr': 'T-1-appraise-gen2.stderr'})
@@ -225,6 +235,24 @@ class WorkerStart(_Base):
         # Only files that are there cost a request.
         self.assertEqual(len(self.sp.log), 5)
 
+    def test_tickets_root(self):
+        """C-5: the workspace setting, else the folder that holds the log
+        directory, and no start when neither says."""
+        sup = self.sup()
+        (self.root / 'other').mkdir()
+        os.environ['FLEETD_WORKSPACE'] = str(self.root / 'other')
+        self.worker('exit 0')
+        self.assertEqual(self.sp.log[-1]['cwd'], str(self.root / 'other'))
+        os.environ['FLEETD_WORKSPACE'] = '.'
+        self.assertEqual(sup_mod._tickets_root(str(self.state)),
+                         str(self.tickets))
+        os.environ['FLEET_PIPELINE_LOG_DIR'] = str(self.root)
+        starts = len(self.sp.log)
+        with self.assertRaises(OSError):
+            self.worker('exit 0', generation=2)
+        self.assertEqual(len(self.sp.log), starts)
+        self.assertEqual(sup._self_check_spawner()[0], 'NO_TICKETS_ROOT')
+
     def test_kill(self):
         sup = self.sup()
         pid, session = self.worker('exec sleep 300')
@@ -235,7 +263,7 @@ class WorkerStart(_Base):
         self.assertTrue(result.success, result.error)
         self.assertEqual(result.method, 'SIGINT')
         self.assertTrue(self.exit_record()['killed_by_fleet'])
-        sup._reap_children()
+        self.reap(sup)
         self.assertEqual(self.sp.handles, {})
         self.assertTrue(self.exit_record()['killed_by_fleet'])
 
@@ -284,7 +312,7 @@ class Restart(_Base):
         self.assertEqual(entry['started_at'][:19], started[:19])
         # A running worker is not polled away and not reaped.
         second.poll_adopted_workers()
-        second._reap_children()
+        self.reap(second)
         self.assertIsNotNone(second._children.get('T-1'))
         go.touch()
         with mock.patch.object(second, '_advance_phase_dispatch_locked'
@@ -320,7 +348,7 @@ class Restart(_Base):
         third.scan_workers()
         self.assertIsNone(third._children.get('T-1'))
         with mock.patch.object(sup_mod, '_write_exit_record') as write:
-            third._reap_children()
+            self.reap(third)
         write.assert_not_called()
         self.assertEqual(self.sp.handles, {})
 
@@ -362,12 +390,49 @@ class Restart(_Base):
         second = self.sup()
         second.scan_workers()
         self.assertIsNotNone(second._children.get('T-1'))
-        second._reap_children()
+        self.reap(second)
         second.poll_adopted_workers()
         self.assertIsNotNone(second._children.get('T-1'))
         self.sp.down = False
         with mock.patch.object(second, '_advance_phase_dispatch_locked'):
             self.assertEqual(self.reap_until_exit(second)['exit_code'], 7)
+
+    def test_adoption_is_done_again_when_the_spawner_answers(self):
+        """C-1. Held without a record: T-2. A record whose handle is gone:
+        T-3. Nothing is dispatched before both are known."""
+        first = self.sup()
+        self.spawn_step(first, 'exec sleep 300')
+        pid, _ = self.worker('exec sleep 300', tid='T-2')
+        (self.state / 'T-2-appraise-run.json').unlink()
+        record = dict(self.record(), tid='T-3', handle='h-gone',
+                      pid='4000001')
+        (self.state / 'T-3-appraise-run.json').write_text(json.dumps(record))
+        self.sp.down = True
+        second = self.sup()
+        second.scan_workers()
+        self.assertEqual({c['tid'] for c in second._children},
+                         {'T-1', 'T-3'})
+        with mock.patch.object(second._self_check, 'items', [
+                assurance.Item('spawner', True, '')]):
+            self.assertIn('adoption', second._self_check_blocks())
+            self.assertEqual(second._consume_queue(), set())
+            with self.assertRaises(sup_mod.SpawnError):
+                second.spawn_phase('T-1', 'STEP_1', str(self.log))
+            self.reap(second)
+            self.assertIn('adoption', second._self_check_blocks())
+            second.reconcile_orphaned_tickets.assert_not_called()
+            self.sp.down = False
+            self.reap(second)
+            self.assertEqual(second._self_check_blocks(), '')
+        self.assertEqual({c['tid'] for c in second._children},
+                         {'T-1', 'T-2'})
+        self.assertEqual(second._children.get('T-1')['step_id'], 'STEP_1')
+        self.assertEqual(second._children.get('T-2')['pid'], pid)
+        self.assertFalse((self.state / 'T-3-appraise-run.json').exists())
+        second.reconcile_orphaned_tickets.assert_called_once_with()
+        self.reap(second)
+        second.reconcile_orphaned_tickets.assert_called_once_with()
+        self.assertEqual(list(self.state.glob('*-exit.json')), [])
 
     def test_a_second_worker_of_one_ticket_is_ended(self):
         self.sup()
@@ -376,8 +441,17 @@ class Restart(_Base):
         sup = self.sup()
         sup.scan_workers()
         self.assertEqual(sup._children.get('T-1')['generation'], 2)
-        until(lambda: (sup._reap_children(), len(self.sp.handles) == 1)[1])
+        # C-4: a KILL that does nothing is sent again; until the worker is
+        # gone its handle stays and the ticket gets no other worker.
+        self.sp.deaf = 2
+        for _ in range(2):
+            self.reap(sup)
+            self.assertEqual(len(self.sp.handles), 2)
+            with self.assertRaises(OSError):
+                self.worker('exit 0', generation=3)
+        until(lambda: (self.reap(sup), len(self.sp.handles) == 1)[1])
         self.assertIsNone(self.exit_record(1))
+        self.assertEqual(sup._children.get('T-1')['generation'], 2)
 
     def test_kill_of_an_adopted_worker(self):
         first = self.sup()
@@ -416,9 +490,36 @@ class SelfCheck(_Base):
         sup.self_check_cycle()
         self.assertEqual(sup._self_check_blocks(), '')
         self.sp.down = True
-        sb.get().probe()
+        sb.get().group_alive(4000001)
         sup.self_check_cycle()
         self.assertIn('spawner', sup._self_check_blocks())
+        # And again in every cycle until it answers.
+        self.sp.down = False
+        sb.get().begin_pass()
+        sup.self_check_cycle()
+        self.assertNotIn('spawner', sup._self_check_blocks())
+
+    def test_the_probe_does_not_hold_the_cycle(self):
+        """C-6: a slow probe is no failure yet, and its result is taken in
+        the first cycle after it ends."""
+        self.sp.probe_delay = 1.5
+        self.sp.probe_failed = {'3': ('/x', '')}
+        sup = self.sup()
+        with mock.patch.object(sup_mod, 'PROBE_WAIT_SECS', 0.2):
+            begin = time.monotonic()
+            self.assertEqual(self.items(sup)['probe'], 'PROBE_RUNNING')
+            self.assertLess(time.monotonic() - begin, 1.2)
+            self.assertNotIn('probe', sup._self_check.noticed)
+            self.assertNotEqual(sup._self_check_blocks(), '')
+            until(lambda: not sup._probe_run['thread'].is_alive())
+            sup.self_check_cycle()  # not due, not forced
+            codes = {i.id: i.code for i in sup._self_check.items}
+            self.assertEqual(codes['probe'], 'PROBE_FAILED_3')
+            self.assertIn('probe', sup._self_check.noticed)
+            # Later ones keep the last result while they run.
+            self.assertEqual(self.items(sup)['probe'], 'PROBE_FAILED_3')
+            self.assertEqual(
+                sum(r['request'] == 'probe' for r in self.sp.log), 2)
 
     def test_the_next_step_waits_in_the_queue(self):
         """A continuation while the self-check fails: the position is kept,
@@ -441,6 +542,62 @@ class SelfCheck(_Base):
             sup_mod._store_get_position(str(self.state), 'T-1')['position']),
             ('STEP_5', 1))
         self.assertEqual(self.sp.log[-1]['request'], 'probe')
+
+
+class SpawnerGoesAway(_Base):
+    def dispatch(self, sup, step='STEP_4'):
+        return sup._dispatch_step_locked(
+            'T-1', step, sup_mod._phase_mod.DispatchTable.load(),
+            str(self.log), '', '', 'phase-dispatch')
+
+    def test_a_step_whose_start_fails_waits_at_its_position(self):
+        """C-2: no restart is counted, and the step starts later."""
+        sup = self.sup()
+        with mock.patch.object(sup, '_self_check_blocks', return_value=''), \
+                mock.patch.object(spb, '_DOUBTFUL_SECS', 0):
+            self.sp.down = True
+            self.assertFalse(self.dispatch(sup))
+            [entry] = sup_mod._read_queue_entries(self.state)
+            self.assertEqual((entry['tid'], entry['reason'],
+                              entry['restarts']), ('T-1', 'spawner-resume', 0))
+            self.assertEqual(sup_mod._store_get_position(
+                str(self.state), 'T-1')['position'], 'STEP_4')
+            self.assertIsNone(sup._children.get('T-1'))
+            # A sub-step keeps its index.
+            table = sup_mod._phase_mod.DispatchTable.load()
+            self.assertFalse(sup._dispatch_sequence_locked(
+                'T-1', 'STEP_5', table, str(self.log), '', '', 'x', 1))
+            self.assertEqual(sup_mod._phase_mod.parse_position(
+                sup_mod._store_get_position(
+                    str(self.state), 'T-1')['position']), ('STEP_5', 1))
+            self.sp.down = False
+            with mock.patch.object(sup, '_claude_cmd', '/bin/true'):
+                until(lambda: (self.reap(sup), self.dispatch(sup))[1])
+        self.assertEqual(sup._children.get('T-1')['step_id'], 'STEP_4')
+
+    def test_another_failure_is_not_parked(self):
+        sup = self.sup(None)
+        with mock.patch.object(sb.get(), 'start', side_effect=OSError(5, 'x')):
+            self.assertFalse(self.dispatch(sup))
+        self.assertEqual(list(sup_mod._read_queue_entries(self.state)), [])
+
+    def test_the_lock_is_free_while_the_spawner_hangs(self):
+        """C-3: exits are asked for with no lock held."""
+        sup = self.sup()
+        pid, session = self.worker('exec sleep 300')
+        sup._children.add('T-1', pid, generation=1, phase='APPRAISE',
+                          session_id=session)
+        self.sp.hang = True
+        with mock.patch.object(client, 'TIMEOUT', 1.5):
+            thread = threading.Thread(target=self.reap, args=(sup,))
+            thread.start()
+            time.sleep(0.5)
+            self.assertTrue(thread.is_alive())
+            self.assertTrue(sup._state_lock.acquire(timeout=0.2))
+            sup._state_lock.release()
+            thread.join(10)
+        self.sp.hang = False
+        self.assertIsNotNone(sup._children.get('T-1'))
 
 
 if __name__ == '__main__':

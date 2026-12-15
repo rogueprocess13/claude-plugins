@@ -155,6 +155,9 @@ class FakeSpawner:
         self.log = []                 # the requests that passed the checks
         self.drop_replies = 0         # next N start replies are not sent
         self.down = False             # close every connection at once
+        self.hang = False             # read nothing, answer nothing
+        self.deaf = 0                 # next N signals are not delivered
+        self.probe_delay = 0
         self.test_build = True
         self.stopping = False
         self.start_delay = 0          # seconds a start takes after its checks
@@ -203,6 +206,8 @@ class FakeSpawner:
         with conn:
             if self.down:
                 return
+            while self.hang and not self.stopping:
+                time.sleep(0.01)
             fd = None
             try:
                 if peer == 'worker':
@@ -595,6 +600,9 @@ class FakeSpawner:
         _, _, state = _ticks_and_session(item['pid'])
         if state == 'Z' or item['exited']:
             return {'sent': False}
+        if self.deaf:
+            self.deaf -= 1
+            return {'sent': True}
         # Once to each process of the group, the leader included. The sweep
         # after a KILL is the one after the leader's exit.
         os.killpg(item['pid'], getattr(signal, 'SIG' + f['signal']))
@@ -633,6 +641,7 @@ class FakeSpawner:
         return {'handles': rows}
 
     def _do_probe(self, _f):
+        time.sleep(self.probe_delay)
         failed = [{'item': i, 'path': p, 'errno': e}
                   for i, (p, e) in self.probe_failed.items()]
         return {'result': 'fail' if failed else 'ok',

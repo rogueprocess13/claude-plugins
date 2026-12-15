@@ -15,6 +15,7 @@ import json
 import re
 import socket
 import struct
+import time
 
 VERSION = 1
 MAX_LINE = 65536
@@ -67,12 +68,13 @@ class SpawnerError(OSError):
              (it was sent and no whole reply came back).
     """
 
-    def __init__(self, code, detail='', unknown=False):
+    def __init__(self, code, detail='', unknown=False, timed_out=False):
         text = f'spawner: {code}' + (f' ({detail})' if detail else '')
         super().__init__(_ERRNO.get(code, errno.EPROTO), text)
         self.code = code
         self.detail = detail
         self.unknown = unknown
+        self.timed_out = timed_out  # the spawner is there and does not answer
 
 
 _ENV_NAME = re.compile('[A-Za-z_][A-Za-z0-9_]*')
@@ -145,13 +147,15 @@ def call(path, fields, timeout=TIMEOUT, server_uid=None):
     """Send one request and return the checked reply.
 
     `server_uid`: the uid the server must run as (0 in a two-user image);
-    None checks nothing. Raises SpawnerError, and only that.
+    None checks nothing. `timeout` bounds the whole call. Raises
+    SpawnerError, and only that.
     """
     data = encode(fields)
     if not path:
         raise SpawnerError(UNREACHABLE, 'no socket path')
     sent = False
     sock = None
+    end = time.monotonic() + timeout
     try:
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         sock.settimeout(timeout)
@@ -169,6 +173,7 @@ def call(path, fields, timeout=TIMEOUT, server_uid=None):
             pass  # refused before it was read: the reply says why
         got = bytearray()
         while b'\n' not in got:
+            sock.settimeout(max(0.001, end - time.monotonic()))
             chunk = sock.recv(65536)
             if not chunk:
                 raise SpawnerError(UNREACHABLE, 'closed with no reply',
@@ -182,7 +187,8 @@ def call(path, fields, timeout=TIMEOUT, server_uid=None):
     except (OSError, ValueError) as exc:
         name = errno.errorcode.get(getattr(exc, 'errno', None) or 0,
                                    type(exc).__name__)
-        raise SpawnerError(UNREACHABLE, name, unknown=sent) from None
+        raise SpawnerError(UNREACHABLE, name, unknown=sent,
+                           timed_out=isinstance(exc, TimeoutError)) from None
     finally:
         if sock is not None:
             sock.close()

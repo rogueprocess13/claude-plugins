@@ -328,8 +328,10 @@ A client treats a code it does not know as a refusal.
 How `fleetd/spawner_backend.py` uses the protocol:
 
 - **Server check.** The client checks that the peer of its connection is uid 0 before it sends anything.
-- **Lost reply.** When a `start` got no whole reply, the client sends the same `ref` once more. If that fails too, the start counts as failed, and as soon as the spawner answers again the client looks for the `ref` in `held` and ends that worker.
+- **Lost reply.** When the connection of a `start` ended with no whole reply, the client sends the same request once more. If that fails too, or the first one timed out, the start counts as failed. The client then looks for the `ref` in `held` for at least 30 seconds and ends that worker if it is there. Until that is settled the ticket gets no other worker.
+- **One timeout per pass.** After a call with no answer the client asks nothing more until its next cycle (30 seconds by default).
 - **Unknown is alive.** When the spawner cannot be asked, every handle and every session counts as alive.
+- **Ending a worker.** The client sends `KILL` in every pass until `wait` says `exited`, and releases the handle only then.
 - **Exits are taken twice.** The client reads an exit with `wait`, records it, and releases it on its next pass. A fleetd that stops in between finds the exit again in `held`; the exit record tells it what was recorded already.
 - **Environment.** The client removes the names the server never accepts before it sends, and every name that is no identifier (bash exports a function as `BASH_FUNC_<name>%%`), so a worker gets no exported shell function. A refusal then means the two lists differ, which is a fault to see, not to hide.
 
