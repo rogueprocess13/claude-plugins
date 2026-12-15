@@ -83,6 +83,7 @@ if ! declare -f _wz_take >/dev/null 2>&1; then
       return 1
     }
     wz_append() { _wz_absent "$1" && printf '%s\n' "$2" >>"$1"; }
+    wz_view() { _WZ_PATH="$1" && _wz_absent "$1" || { _WZ_PATH=/dev/null/refused && return 1; }; }
   fi
   unset _wz_dir
 fi
@@ -119,7 +120,8 @@ _am_out() {
 
 # _am_last_msg <log> <prefix> — field 5.. of the last line containing prefix.
 _am_last_msg() {
-  grep -F -- "$2" "$1" 2>/dev/null | tail -1 |
+  wz_view "$1" || return 0
+  grep -F -- "$2" "$_WZ_PATH" 2>/dev/null | tail -1 |
     awk -F'|' '{s=$5; for(i=6;i<=NF;i++) s=s"|"$i; print s}' || true
 }
 
@@ -263,7 +265,8 @@ main() {
   # (lib/phase-route.sh, seam audit Track 0.2) — a missing or invalid review
   # verdict reads BLOCK there, so it can never reach a merge here.
   local review
-  review=$(grep -E '^[^|]*\|PR-REVIEW\|pr-review\|(done|fail)\|' "$_AM_LOG" 2>/dev/null | tail -1 |
+  wz_view "$_AM_LOG" || true # refused: no review verdict, so no merge
+  review=$(grep -E '^[^|]*\|PR-REVIEW\|pr-review\|(done|fail)\|' "$_WZ_PATH" 2>/dev/null | tail -1 |
     cut -d'|' -f4-) || review=""
   case "$review" in
   "done|OK"*) ;;
@@ -307,7 +310,8 @@ main() {
   # PR's head must equal it — no recorded branch means nothing to compare
   # against, so no merge.
   local ticket_branch
-  ticket_branch=$(grep '^[^|]*|META|branch-context|info|' "$_AM_LOG" 2>/dev/null | tail -1 |
+  wz_view "$_AM_LOG" || true
+  ticket_branch=$(grep '^[^|]*|META|branch-context|info|' "$_WZ_PATH" 2>/dev/null | tail -1 |
     awk -F'|' '{s=$5; for(i=6;i<=NF;i++) s=s"|"$i; print s}' |
     tr ';' '\n' | sed -n 's/^ticket=//p' | head -1) || ticket_branch=""
   [ -n "$ticket_branch" ] || ticket_branch="${TICKET_BRANCH:-}"

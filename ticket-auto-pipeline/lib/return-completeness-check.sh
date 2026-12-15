@@ -8,6 +8,32 @@
 # errors in this bash version when nounset is active.
 set -eo pipefail
 
+# >>> worker-zone loader (worker_zone_loader.py --write)
+# Writes into a worker's folder go through worker-zone.sh, beside this file.
+# BASH_SOURCE is empty when an agent sources this from zsh: then the synced
+# folder, as in ticket-env.sh. While the file is not there yet (a sync copies
+# it late), or is an older one, the plain commands stand in; with a deployment
+# file they refuse. _wz_take: the newest function of worker-zone.sh.
+if ! declare -f _wz_take >/dev/null 2>&1; then
+  _wz_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
+  case "$_wz_dir" in */*) _wz_dir="${_wz_dir%/*}/" ;; *) _wz_dir=./ ;; esac
+  if [ -f "${_wz_dir}worker-zone.sh" ]; then
+    # shellcheck source=worker-zone.sh
+    source "${_wz_dir}worker-zone.sh"
+  fi
+  if ! declare -f _wz_take >/dev/null 2>&1; then
+    _wz_absent() {
+      [ -e /etc/fleet-controller/deployment.json ] ||
+        [ -L /etc/fleet-controller/deployment.json ] || return 0
+      echo "worker-zone.sh is missing or too old in a two-user deployment; refused: ${1:-}" >&2
+      return 1
+    }
+    wz_view() { _WZ_PATH="$1" && _wz_absent "$1" || { _WZ_PATH=/dev/null/refused && return 1; }; }
+  fi
+  unset _wz_dir
+fi
+# <<< worker-zone loader
+
 _RCC_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 _RCC_LIB_DIR="${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}"
 # heartbeat.sh is optional — source if available, degrade gracefully if not
@@ -271,7 +297,8 @@ _emit() {
   # attempt = this pair's record count + 1, so a post-VERIFY refresh reads
   # as attempt 2 rather than a second attempt 1.
   local _rcc_attempt
-  _rcc_attempt=$(grep -c '|META|verifier-result|info|{"verifier":"return_completeness"' "$_rcc_log" 2>/dev/null || true)
+  wz_view "$_rcc_log" || true # refused: so is the record below
+  _rcc_attempt=$(grep -c '|META|verifier-result|info|{"verifier":"return_completeness"' "$_WZ_PATH" 2>/dev/null || true)
   _rcc_attempt=$((${_rcc_attempt:-0} + 1))
   LOG_FILE="$_rcc_log" write_verifier_result \
     verifier=return_completeness verdict="$verdict" \
@@ -380,9 +407,16 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
     fi
   fi
 
+  # A plan control is refused (two-user deployment) is no plan artifact:
+  # never "no open box in it".
+  if ! wz_view "${TASKS_FILE:-$SIMPLE_FIX_FILE}"; then
+    ARTIFACT_TYPE="" TASKS_FILE="" SIMPLE_FIX_FILE=""
+  fi
+  _rcc_plan_view="$_WZ_PATH"
+
   # ── openspec path (tasks.md, whole-file count) ──
   if [ "$ARTIFACT_TYPE" = "openspec" ]; then
-    _count_boxes "$TASKS_FILE"
+    _count_boxes "$_rcc_plan_view"
 
     if [ "$UNCHECKED_COUNT" -gt 0 ] 2>/dev/null; then
       RETURN_COMPLETENESS_STATUS="incomplete"
@@ -404,7 +438,7 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
   # ── simple-fix path (Completion Checklist section, section-scoped count) ──
   if [ "$ARTIFACT_TYPE" = "simple-fix" ]; then
     # Verify the Completion Checklist section exists
-    if ! grep -q '^## Completion Checklist' "$SIMPLE_FIX_FILE" 2>/dev/null; then
+    if ! grep -q '^## Completion Checklist' "$_rcc_plan_view" 2>/dev/null; then
       RETURN_COMPLETENESS_STATUS="error"
       REASON="COMPLETION_CHECKLIST_MISSING"
       _emit
@@ -413,7 +447,7 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
       exit 2
     fi
 
-    _count_checklist_boxes "$SIMPLE_FIX_FILE" "## Completion Checklist"
+    _count_checklist_boxes "$_rcc_plan_view" "## Completion Checklist"
 
     if [ "$UNCHECKED_COUNT" -gt 0 ] 2>/dev/null; then
       RETURN_COMPLETENESS_STATUS="incomplete"

@@ -52,6 +52,32 @@
 #
 # -u and -e intentionally omitted (sourceable lib; repo convention).
 
+# >>> worker-zone loader (worker_zone_loader.py --write)
+# Writes into a worker's folder go through worker-zone.sh, beside this file.
+# BASH_SOURCE is empty when an agent sources this from zsh: then the synced
+# folder, as in ticket-env.sh. While the file is not there yet (a sync copies
+# it late), or is an older one, the plain commands stand in; with a deployment
+# file they refuse. _wz_take: the newest function of worker-zone.sh.
+if ! declare -f _wz_take >/dev/null 2>&1; then
+  _wz_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
+  case "$_wz_dir" in */*) _wz_dir="${_wz_dir%/*}/" ;; *) _wz_dir=./ ;; esac
+  if [ -f "${_wz_dir}worker-zone.sh" ]; then
+    # shellcheck source=worker-zone.sh
+    source "${_wz_dir}worker-zone.sh"
+  fi
+  if ! declare -f _wz_take >/dev/null 2>&1; then
+    _wz_absent() {
+      [ -e /etc/fleet-controller/deployment.json ] ||
+        [ -L /etc/fleet-controller/deployment.json ] || return 0
+      echo "worker-zone.sh is missing or too old in a two-user deployment; refused: ${1:-}" >&2
+      return 1
+    }
+    wz_view() { _WZ_PATH="$1" && _wz_absent "$1" || { _WZ_PATH=/dev/null/refused && return 1; }; }
+  fi
+  unset _wz_dir
+fi
+# <<< worker-zone loader
+
 _prt_emit() {
   echo "ROUTE_RESULT=$1"
   echo "ROUTE_VERDICT=$2"
@@ -72,15 +98,15 @@ _prt_msg() {
   awk -F'|' '{s=$5; for(i=6;i<=NF;i++) s=s"|"$i; print s}'
 }
 
-# _prt_no_diff <log> <bracket> — rc 0 when the no-diff exemption holds
+# _prt_no_diff <the name to read the log by> <bracket> — rc 0 when the no-diff exemption holds
 # (everything but the parse_status check, which the caller makes).
 _prt_no_diff() {
-  local log="$1" bracket="$2" impl
+  local log_view="$1" bracket="$2" impl
   grep -q '^[^|]*|PR-REVIEW|pr-review|done|N/A' <<<"$bracket" || return 1
-  grep -qE '^[^|]*\|(PR-REVIEW\|checkout-pr\|done|META\|pr-created\|info)\|' "$log" 2>/dev/null && return 1
-  impl=$(grep -n '^[^|]*|IMPLEMENT|implement|waiting|' "$log" 2>/dev/null | tail -1 | cut -d: -f1) || impl=""
+  grep -qE '^[^|]*\|(PR-REVIEW\|checkout-pr\|done|META\|pr-created\|info)\|' "$log_view" 2>/dev/null && return 1
+  impl=$(grep -n '^[^|]*|IMPLEMENT|implement|waiting|' "$log_view" 2>/dev/null | tail -1 | cut -d: -f1) || impl=""
   [ -n "$impl" ] || impl=0
-  tail -n "+$((impl + 1))" "$log" 2>/dev/null | grep -q '^[^|]*|IMPLEMENT|commit-push|skip|'
+  tail -n "+$((impl + 1))" "$log_view" 2>/dev/null | grep -q '^[^|]*|IMPLEMENT|commit-push|skip|'
 }
 
 phase_route() {
@@ -93,18 +119,19 @@ phase_route() {
     return 2
     ;;
   esac
-  if [ -z "$log" ] || [ ! -f "$log" ]; then
+  if [ -z "$log" ] || ! wz_view "$log" || [ ! -f "$log" ]; then
     _prt_fail "$phase" no-bracket
     return 0
   fi
+  local log_view="$_WZ_PATH"
 
   local open bracket anchor after
-  open=$(grep -n "^[^|]*|${phase}|${step}|waiting|" "$log" 2>/dev/null | tail -1 | cut -d: -f1) || open=""
+  open=$(grep -n "^[^|]*|${phase}|${step}|waiting|" "$log_view" 2>/dev/null | tail -1 | cut -d: -f1) || open=""
   if [ -z "$open" ]; then
     _prt_fail "$phase" no-bracket
     return 0
   fi
-  bracket=$(tail -n "+$((open + 1))" "$log" 2>/dev/null) || bracket=""
+  bracket=$(tail -n "+$((open + 1))" "$log_view" 2>/dev/null) || bracket=""
   anchor=$(grep -n "^[^|]*|META|phase-route-anchor|info|${phase}\( \|$\)" <<<"$bracket" | tail -1 | cut -d: -f1) || anchor=""
   if [ -z "$anchor" ]; then
     _prt_fail "$phase" no-anchor
@@ -122,7 +149,7 @@ phase_route() {
   status=$(jq -r '.parse_status // ""' <<<"$rec" 2>/dev/null) || status=""
   verdict=$(jq -r '.claimed_verdict // ""' <<<"$rec" 2>/dev/null) || verdict=""
 
-  if [ "$phase" = "PR-REVIEW" ] && [ "$status" = "absent" ] && _prt_no_diff "$log" "$bracket"; then
+  if [ "$phase" = "PR-REVIEW" ] && [ "$status" = "absent" ] && _prt_no_diff "$log_view" "$bracket"; then
     _prt_emit done OK no-diff
     return 0
   fi

@@ -47,6 +47,7 @@ if ! declare -f _wz_take >/dev/null 2>&1; then
       return 1
     }
     wz_append() { _wz_absent "$1" && printf '%s\n' "$2" >>"$1"; }
+    wz_view() { _WZ_PATH="$1" && _wz_absent "$1" || { _WZ_PATH=/dev/null/refused && return 1; }; }
   fi
   unset _wz_dir
 fi
@@ -243,7 +244,7 @@ parse_phase_result() {
   *) [ -n "$ticket_dir" ] && return_file="${ticket_dir%/}/$return_file" ;;
   esac
 
-  if [ ! -f "$return_file" ]; then
+  if ! wz_view "$return_file" || [ ! -f "$return_file" ]; then
     echo "[phase-result] ERROR: return file not found: $return_file" >&2
     return 2
   fi
@@ -258,7 +259,7 @@ parse_phase_result() {
   # block, so an attempt that emitted none reads as absent, never as an
   # earlier attempt's verdict (#764).
   local _extract_rc=0
-  body=$(_pr_unwrap "$return_file" | tr -d '\r' | awk -v mopen="$_PR_OPEN_MARKER" -v mclose="$_PR_CLOSE_MARKER" '
+  body=$(_pr_unwrap "$_WZ_PATH" | tr -d '\r' | awk -v mopen="$_PR_OPEN_MARKER" -v mclose="$_PR_CLOSE_MARKER" '
     function trim(s) { gsub(/^[ \t]+|[ \t]+$/, "", s); return s }
     /^--- Attempt [^ ]+ ---$/ { collecting = 0; closed = 0; last = ""; next }
     trim($0) == mopen  { collecting = 1; buf = ""; next }

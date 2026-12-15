@@ -129,6 +129,7 @@ if ! declare -f _wz_take >/dev/null 2>&1; then
     wz_append() { _wz_absent "$1" && printf '%s\n' "$2" >>"$1"; }
     wz_put() { _wz_absent "$1" && printf '%s\n' "$2" >"$1.tmp.$$" && mv -f "$1.tmp.$$" "$1"; }
     wz_mkdir() { _wz_absent "$1" && mkdir -p "$1"; }
+    wz_view() { _WZ_PATH="$1" && _wz_absent "$1" || { _WZ_PATH=/dev/null/refused && return 1; }; }
     wz_on() { ! _wz_absent 2>/dev/null; }
   fi
   unset _wz_dir
@@ -228,7 +229,8 @@ _rs_post_spawn() {
   # route on a stale verdict. Parse nothing: VERIFY / PR-REVIEW fail closed
   # (no-verdict), the zombie/retry path, never a verdict.
   local _rs_have_return=true
-  if [ ! -f "$_rs_result_file" ]; then
+  # A return file control is refused (two-user deployment) is none either.
+  if ! wz_view "$_rs_result_file" || [ ! -f "$_rs_result_file" ]; then
     _rs_have_return=false
     _rs_plog META agent-return warn "$_rs_phase attempt=${_rs_attempt:-1}: no return file for this spawn ($_rs_result_file) — no verdict; an earlier capture is not read"
   elif [ -n "$_rs_attempt" ]; then
@@ -356,9 +358,9 @@ _rs_inspector() {
   # often (SUN-51..54 all lacked META|outcome-label); this inspector call is
   # never skipped. Run it here when no META|outcome-label line follows the
   # latest IMPLEMENT|implement|done. outcome-label-check.sh is idempotent.
-  if [ "$_rs_phase" = "IMPLEMENT" ] && [ -f "$_rs_log_file" ] &&
-    grep -q '^[^|]*|IMPLEMENT|implement|done|' "$_rs_log_file" &&
-    ! awk -F'|' '$2=="IMPLEMENT"&&$3=="implement"&&$4=="done"{d=NR} $2=="META"&&$3=="outcome-label"{o=NR} END{exit !(o>d)}' "$_rs_log_file"; then
+  if [ "$_rs_phase" = "IMPLEMENT" ] && wz_view "$_rs_log_file" && [ -f "$_rs_log_file" ] &&
+    grep -q '^[^|]*|IMPLEMENT|implement|done|' "$_WZ_PATH" &&
+    ! awk -F'|' '$2=="IMPLEMENT"&&$3=="implement"&&$4=="done"{d=NR} $2=="META"&&$3=="outcome-label"{o=NR} END{exit !(o>d)}' "$_WZ_PATH"; then
     echo "router-step: outcome-label-check run from the inspector (the STEP_4 call was missing)" >&2
     bash "$_RS_DIR/outcome-label-check.sh" "$_rs_tid" "$_rs_log_file" >&2 || true
   fi
@@ -411,7 +413,10 @@ _rs_inspector() {
 # With no verifier results, or no jq, the log is left as it is.
 _rs_inspector_validate() {
   local log="${_rs_log_file:-./logs/${_rs_tid}-pipeline.log}"
-  [ -f "$log" ] && command -v jq >/dev/null 2>&1 || return 0
+  command -v jq >/dev/null 2>&1 || return 0
+  local log_view
+  wz_view "$log" && [ -f "$log" ] || return 0
+  log_view="$_WZ_PATH"
   local det=""
   det=$(
     # shellcheck source=/dev/null
@@ -429,7 +434,7 @@ _rs_inspector_validate() {
     else
       claim="$j"
     fi
-  done < <(grep '^[^|]*|META|phase-inspector|' "$log" 2>/dev/null |
+  done < <(grep '^[^|]*|META|phase-inspector|' "$log_view" 2>/dev/null |
     awk -F'|' '{s=$5; for(i=6;i<=NF;i++) s=s"|"$i; print s}')
   if [ -n "$claim" ] && jq -es --argjson d "$det" \
     '.[] | type == "object" and .verdict == $d.verdict and .signals == $d.signals' \
@@ -472,21 +477,24 @@ _rs_inspector_done() {
 # ── retro-check ───────────────────────────────────────────────────────────────
 _rs_retro_check() {
   [ -n "$_rs_log_file" ] || _rs_usage
-  local needs=false drift=false reasons=()
-  if grep -q '|META|gate-stop|fail|' "$_rs_log_file" 2>/dev/null; then
+  local needs=false drift=false reasons=() log_view
+  # Refused (two-user deployment): no PASS is found in it, so a retro is due.
+  wz_view "$_rs_log_file" || true
+  log_view="$_WZ_PATH"
+  if grep -q '|META|gate-stop|fail|' "$log_view" 2>/dev/null; then
     needs=true
     reasons+=("gate-stop fired")
   fi
-  if ! grep -q '^[^|]*|VERIFY|verify|done|PASS' "$_rs_log_file" 2>/dev/null ||
-    ! grep -qE '^[^|]*\|PR-REVIEW\|pr-review\|done\|(OK|PASS|N/A)' "$_rs_log_file" 2>/dev/null; then
+  if ! grep -q '^[^|]*|VERIFY|verify|done|PASS' "$log_view" 2>/dev/null ||
+    ! grep -qE '^[^|]*\|PR-REVIEW\|pr-review\|done\|(OK|PASS|N/A)' "$log_view" 2>/dev/null; then
     needs=true
     reasons+=("no VERIFY PASS + PR-REVIEW OK")
   fi
   # Heartbeat lines are ISO|CATEGORY|EVENT|STATUS|MSG|DETAIL.
-  if [ -n "$_rs_hb_log_file" ] && [ -f "$_rs_hb_log_file" ] &&
+  if [ -n "$_rs_hb_log_file" ] && wz_view "$_rs_hb_log_file" && [ -f "$_rs_hb_log_file" ] &&
     awk -F'|' -v skip=" $RS_DESIGNED_FALLBACKS " \
       '$2 == "fallback" && index(skip, " " $3 " ") == 0 { found = 1; exit }
-       END { exit !found }' "$_rs_hb_log_file" 2>/dev/null; then
+       END { exit !found }' "$_WZ_PATH" 2>/dev/null; then
     needs=true
     drift=true
     reasons+=("heartbeat fallback event")
@@ -494,11 +502,11 @@ _rs_retro_check() {
       _rs_plog META drift warn "drift detected — heartbeat fallback events present"
     fi
   fi
-  if grep -q 'VERIFY_EXHAUSTED' "$_rs_log_file" 2>/dev/null; then
+  if grep -q 'VERIFY_EXHAUSTED' "$log_view" 2>/dev/null; then
     needs=true
     reasons+=("VERIFY exhaustion code present")
   fi
-  if grep -q '^[^|]*|VERIFY|verify|fail|' "$_rs_log_file" 2>/dev/null; then
+  if grep -q '^[^|]*|VERIFY|verify|fail|' "$log_view" 2>/dev/null; then
     needs=true
     reasons+=("VERIFY fail")
   fi

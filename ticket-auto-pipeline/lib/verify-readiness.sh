@@ -70,6 +70,7 @@ if ! declare -f _wz_take >/dev/null 2>&1; then
       echo "worker-zone.sh is missing or too old in a two-user deployment; refused: ${1:-}" >&2
       return 1
     }
+    wz_view() { _WZ_PATH="$1" && _wz_absent "$1" || { _WZ_PATH=/dev/null/refused && return 1; }; }
     wz_on() { ! _wz_absent 2>/dev/null; }
   fi
   unset _wz_dir
@@ -91,7 +92,8 @@ verify_readiness_vplan() {
   local tid="${1:-}" td="${2:-.}" text="" pdir=""
   VR_VPLAN_FOUND="" VR_VPLAN_SOURCE="none" VR_VPLAN_ROWS=0 VR_VPLAN_VERIFIABLE=0 VR_VPLAN_COLS="0 0 0 0"
   declare -f vplan_parse >/dev/null 2>&1 || return 0
-  [ -f "$td/notes.md" ] && text=$(cat "$td/notes.md" 2>/dev/null || true)
+  wz_view "$td/notes.md" && [ -f "$td/notes.md" ] &&
+    text=$(cat "$_WZ_PATH" 2>/dev/null || true)
   if vplan_parse "$text" 2>/dev/null; then
     VR_VPLAN_FOUND=1 VR_VPLAN_SOURCE="notes.md" VR_VPLAN_ROWS="$VPLAN_ROWS" VR_VPLAN_VERIFIABLE="$VPLAN_VERIFIABLE"
     VR_VPLAN_COLS="$(verify_readiness_vplan_cols)"

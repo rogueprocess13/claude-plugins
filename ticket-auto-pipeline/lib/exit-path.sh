@@ -56,6 +56,7 @@ if ! declare -f _wz_take >/dev/null 2>&1; then
       return 1
     }
     wz_append() { _wz_absent "$1" && printf '%s\n' "$2" >>"$1"; }
+    wz_view() { _WZ_PATH="$1" && _wz_absent "$1" || { _WZ_PATH=/dev/null/refused && return 1; }; }
   fi
   unset _wz_dir
 fi
@@ -71,13 +72,15 @@ fi
 # gate-stop from an earlier, held run was reported as the exit path of a
 # later run that completed normally (#821).
 _exitpath_run_window() {
-  local log_file="$1" start
+  local log_file="$1" start log_view
+  wz_view "$log_file" || return 1
+  log_view="$_WZ_PATH"
   [ -f "$log_file" ] || return 0
-  start=$(grep -n '|META|run-id|info|' "$log_file" 2>/dev/null | tail -1 | cut -d: -f1) || start=""
+  start=$(grep -n '|META|run-id|info|' "$log_view" 2>/dev/null | tail -1 | cut -d: -f1) || start=""
   if [ -n "$start" ]; then
-    tail -n "+${start}" "$log_file" 2>/dev/null
+    tail -n "+${start}" "$log_view" 2>/dev/null
   else
-    cat "$log_file" 2>/dev/null
+    cat "$log_view" 2>/dev/null
   fi
 }
 
@@ -144,7 +147,9 @@ _exitpath_json_field() {
 # of the generic gate-stop/orchestration branches — SC6's precedence is fixed
 # regardless of what shape the exit path itself took).
 _failure_has_test_verifier_fail() {
-  local log_file="$1" line json verifier verdict
+  local log_file="$1" line json verifier verdict log_view
+  wz_view "$log_file" || return 1
+  log_view="$_WZ_PATH"
   while IFS= read -r line; do
     [ -z "$line" ] && continue
     json=$(_exitpath_json_field "$line")
@@ -154,7 +159,7 @@ _failure_has_test_verifier_fail() {
     case "$_FAILURE_TEST_VERIFIERS" in
     *" ${verifier} "*) return 0 ;;
     esac
-  done < <(grep '|META|verifier-result|' "$log_file" 2>/dev/null)
+  done < <(grep '|META|verifier-result|' "$log_view" 2>/dev/null)
   return 1
 }
 
@@ -162,16 +167,18 @@ _failure_has_test_verifier_fail() {
 # The agent_failure fallback's evidence: any other failing verifier result,
 # or a failing phase-inspector verdict.
 _failure_has_any_fail_verdict() {
-  local log_file="$1" line json verdict
+  local log_file="$1" line json verdict log_view
+  wz_view "$log_file" || return 1
+  log_view="$_WZ_PATH"
   while IFS= read -r line; do
     [ -z "$line" ] && continue
     json=$(_exitpath_json_field "$line")
     verdict=$(echo "$json" | jq -r '.verdict // empty' 2>/dev/null)
     [ "$verdict" = "FAIL" ] || [ "$verdict" = "BLOCK" ] && return 0
-  done < <(grep '|META|verifier-result|' "$log_file" 2>/dev/null)
+  done < <(grep '|META|verifier-result|' "$log_view" 2>/dev/null)
 
   local inspector_line inspector_json
-  inspector_line=$(grep '|META|phase-inspector|' "$log_file" 2>/dev/null | tail -1)
+  inspector_line=$(grep '|META|phase-inspector|' "$log_view" 2>/dev/null | tail -1)
   if [ -n "$inspector_line" ]; then
     inspector_json=$(_exitpath_json_field "$inspector_line")
     verdict=$(echo "$inspector_json" | jq -r '.verdict // empty' 2>/dev/null)
@@ -190,7 +197,9 @@ _failure_has_any_fail_verdict() {
 # than re-read so both the invariant and this chain see the exact same
 # value from one `grep` (there's no window where they could disagree).
 _derive_failure_class_evidence() {
-  local log_file="$1" outcome="$2"
+  local log_file="$1" outcome="$2" log_view
+  wz_view "$log_file" || return 1
+  log_view="$_WZ_PATH"
 
   # 1. human_intervention — a hold with no corresponding release entry. A
   #    released hold never leaves `held: human` as the *final* outcome line
@@ -219,7 +228,7 @@ _derive_failure_class_evidence() {
     return
     ;;
   esac
-  if grep -q '|GATE|gate|fail|held: plan missing' "$log_file" 2>/dev/null; then
+  if grep -q '|GATE|gate|fail|held: plan missing' "$log_view" 2>/dev/null; then
     echo "readiness"
     return
   fi
@@ -229,7 +238,7 @@ _derive_failure_class_evidence() {
     echo "approval_gate"
     return
   fi
-  if grep -q '|META|gate-stop|fail|APPROVAL_REVOKED' "$log_file" 2>/dev/null; then
+  if grep -q '|META|gate-stop|fail|APPROVAL_REVOKED' "$log_view" 2>/dev/null; then
     echo "approval_gate"
     return
   fi
@@ -301,7 +310,7 @@ _derive_failure_class_evidence() {
   # stale, already-resolved warning must not override "completed" (SC6: a
   # clean run is classified none, not left carrying an earlier attempt's scar).
   if [ "$exit_path" != "completed" ] &&
-    grep -q '|META|gate-warn|info|RETURN_INCOMPLETE' "$log_file" 2>/dev/null; then
+    grep -q '|META|gate-warn|info|RETURN_INCOMPLETE' "$log_view" 2>/dev/null; then
     echo "orchestration_failure"
     return
   fi
@@ -320,7 +329,7 @@ _derive_failure_class_evidence() {
     echo "infrastructure_failure"
     return
   fi
-  if grep -q '|META|worker-api-error|' "$log_file" 2>/dev/null; then
+  if grep -q '|META|worker-api-error|' "$log_view" 2>/dev/null; then
     echo "infrastructure_failure"
     return
   fi
@@ -363,8 +372,12 @@ _log_failure_class_override() {
 # sub-call the same way pipeline-postmortem.sh's own argument parsing sets
 # them — a caller with neither available passes EXIT_CODE=0 (the "no signal"
 # default `_derive_exit_path` itself already treats as unremarkable).
+# A log control is refused (two-user deployment) has no class: nothing is
+# printed, rc 1. Never `none`, which is a clean run.
 derive_failure_class() {
-  local log_file="$1"
+  local log_file="$1" log_view
+  wz_view "$log_file" || return 1
+  log_view="$_WZ_PATH"
   [ -f "$log_file" ] || {
     echo "none"
     return
@@ -373,7 +386,7 @@ derive_failure_class() {
   # META|outcome's MSG is a bare string (not JSON) for every branch this
   # classifier reads.
   local outcome
-  outcome=$(grep '|META|outcome|info|' "$log_file" 2>/dev/null | tail -1 | awk -F'|' '{for(i=5;i<=NF;i++) printf "%s%s", $i, (i==NF?"":"|")}')
+  outcome=$(grep '|META|outcome|info|' "$log_view" 2>/dev/null | tail -1 | awk -F'|' '{for(i=5;i<=NF;i++) printf "%s%s", $i, (i==NF?"":"|")}')
 
   local evidence_class
   evidence_class=$(_derive_failure_class_evidence "$log_file" "$outcome")
@@ -409,7 +422,9 @@ derive_failure_class() {
 # The phase of the last failing entry, or the phase associated with the
 # gate-stop that ended the run. `none` for a clean run.
 derive_failure_phase() {
-  local log_file="$1"
+  local log_file="$1" log_view
+  wz_view "$log_file" || return 1
+  log_view="$_WZ_PATH"
   [ -f "$log_file" ] || {
     echo "none"
     return
@@ -433,7 +448,7 @@ derive_failure_phase() {
       echo "$line"
       break
     fi
-  done <<<"$(grep '|META|verifier-result|' "$log_file" 2>/dev/null | tac)")
+  done <<<"$(grep '|META|verifier-result|' "$log_view" 2>/dev/null | tac)")
   if [ -n "$last_fail_line" ]; then
     phase=$(echo "$(_exitpath_json_field "$last_fail_line")" | jq -r '.phase // empty' 2>/dev/null)
     if [ -n "$phase" ]; then
@@ -446,7 +461,7 @@ derive_failure_phase() {
   local last_bracket_fail
   # `|| true`: a grep that matches nothing fails the pipeline under pipefail,
   # and a direct `set -e` caller would exit instead of reaching the fallbacks.
-  last_bracket_fail=$(grep -E '^[^|]*\|[A-Za-z-]+\|[^|]*\|fail\|' "$log_file" 2>/dev/null | grep -v '|META|' | tail -1) || true
+  last_bracket_fail=$(grep -E '^[^|]*\|[A-Za-z-]+\|[^|]*\|fail\|' "$log_view" 2>/dev/null | grep -v '|META|' | tail -1) || true
   if [ -n "$last_bracket_fail" ]; then
     echo "$last_bracket_fail" | awk -F'|' '{print $2}'
     return
@@ -455,7 +470,7 @@ derive_failure_phase() {
   # Gate-stop and fleet-kill both name no phase field of their own — fall
   # back to the phase of the log's last non-META line before the halt, which
   # is the phase that was actually running when it happened.
-  phase=$(grep -v '|META|' "$log_file" 2>/dev/null | tail -1 | awk -F'|' '{print $2}') || true
+  phase=$(grep -v '|META|' "$log_view" 2>/dev/null | tail -1 | awk -F'|' '{print $2}') || true
   if [ -n "$phase" ]; then
     echo "$phase"
     return

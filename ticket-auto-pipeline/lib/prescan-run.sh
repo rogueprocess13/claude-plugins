@@ -79,7 +79,7 @@ if ! declare -f _wz_take >/dev/null 2>&1; then
       return 1
     }
     wz_mkdir() { _wz_absent "$1" && mkdir -p "$1"; }
-    wz_open() { _WZ_PATH="$2" && _wz_absent "$2"; }
+    wz_open() { _WZ_PATH="$2" && _wz_absent "$2" || { _WZ_PATH=/dev/null/refused && return 1; }; }
     wz_close() { _WZ_PATH=""; }
   fi
   unset _wz_dir

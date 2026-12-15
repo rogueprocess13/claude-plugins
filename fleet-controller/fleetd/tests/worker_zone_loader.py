@@ -36,9 +36,11 @@ STAND_INS = {
     'mkdir': 'wz_mkdir() { _wz_absent "$1" && mkdir -p "$1"; }',
     'rm': 'wz_rm() { _wz_absent "$1" && rm -f "$@"; }',
     'copy': 'wz_copy() { _wz_absent "$2" && cp -f "$1" "$2"; }',
-    'open': 'wz_open() { _WZ_PATH="$2" && _wz_absent "$2"; }',
+    'open': '''wz_open() { _WZ_PATH="$2" && _wz_absent "$2" || '''
+            '''{ _WZ_PATH=/dev/null/refused && return 1; }; }''',
     'close': 'wz_close() { _WZ_PATH=""; }',
-    'view': 'wz_view() { _WZ_PATH="$1" && _wz_absent "$1"; }',
+    'view': '''wz_view() { _WZ_PATH="$1" && _wz_absent "$1" || '''
+            '''{ _WZ_PATH=/dev/null/refused && return 1; }; }''',
     'view_scan': 'wz_view_scan() { :; }',
     'view_end': 'wz_view_end() { :; }',
     'on': 'wz_on() { ! _wz_absent 2>/dev/null; }',
@@ -53,6 +55,8 @@ THROUGH = {
     'ticket-auto-pipeline/lib/board-drivers/linear.sh':
         'ticket-auto-pipeline/lib/heartbeat.sh',
     'ticket-auto-pipeline/skills/ticket-detect-resume/detect-resume.sh':
+        'ticket-auto-pipeline/lib/heartbeat.sh',
+    'ticket-auto-pipeline/skills/ticket-flow/outbox-drain.sh':
         'ticket-auto-pipeline/lib/heartbeat.sh',
     'ticket-auto-pipeline/skills/ticket-cancel/cancel.sh':
         'ticket-auto-pipeline/lib/manifest-write.sh',

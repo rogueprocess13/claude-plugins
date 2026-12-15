@@ -21,6 +21,32 @@
 # instead (declare-guard only, no unconditional source).
 set -eo pipefail
 
+# >>> worker-zone loader (worker_zone_loader.py --write)
+# Writes into a worker's folder go through worker-zone.sh, beside this file.
+# BASH_SOURCE is empty when an agent sources this from zsh: then the synced
+# folder, as in ticket-env.sh. While the file is not there yet (a sync copies
+# it late), or is an older one, the plain commands stand in; with a deployment
+# file they refuse. _wz_take: the newest function of worker-zone.sh.
+if ! declare -f _wz_take >/dev/null 2>&1; then
+  _wz_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
+  case "$_wz_dir" in */*) _wz_dir="${_wz_dir%/*}/" ;; *) _wz_dir=./ ;; esac
+  if [ -f "${_wz_dir}worker-zone.sh" ]; then
+    # shellcheck source=worker-zone.sh
+    source "${_wz_dir}worker-zone.sh"
+  fi
+  if ! declare -f _wz_take >/dev/null 2>&1; then
+    _wz_absent() {
+      [ -e /etc/fleet-controller/deployment.json ] ||
+        [ -L /etc/fleet-controller/deployment.json ] || return 0
+      echo "worker-zone.sh is missing or too old in a two-user deployment; refused: ${1:-}" >&2
+      return 1
+    }
+    wz_view() { _WZ_PATH="$1" && _wz_absent "$1" || { _WZ_PATH=/dev/null/refused && return 1; }; }
+  fi
+  unset _wz_dir
+fi
+# <<< worker-zone loader
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 if [ -f "$SCRIPT_DIR/error-handler.sh" ]; then
   source "$SCRIPT_DIR/error-handler.sh"
@@ -28,14 +54,15 @@ fi
 
 get_complexity() {
   local ticket_dir="$1"
-  local notes="$ticket_dir/notes.md"
+  local notes="$ticket_dir/notes.md" notes_view
 
-  if [ ! -f "$notes" ]; then
+  if ! wz_view "$notes" || [ ! -f "$notes" ]; then
     error_return 12 "notes-parse: file not found"
   fi
+  notes_view="$_WZ_PATH"
 
   local score
-  score=$(grep -A3 '## Complexity' "$notes" 2>/dev/null |
+  score=$(grep -A3 '## Complexity' "$notes_view" 2>/dev/null |
     grep '^\*\*Score:' |
     awk '{print $2}' |
     tr -d '\r' || true)
@@ -78,9 +105,10 @@ get_complexity() {
 # Reads the first `## Complexity` section, as complexity-score.sh does.
 # Always prints one line and returns 0: this is evidence, never a gate input.
 get_complexity_axes() {
-  local notes="$1/notes.md" section="" score="" weighted="" axes="" has_axes=false out=""
-  if [ -f "$notes" ]; then
-    section=$(tr -d '\r' <"$notes" 2>/dev/null |
+  local notes="$1/notes.md" section="" score="" weighted="" axes="" has_axes=false out="" notes_view
+  if wz_view "$notes" && [ -f "$notes" ]; then
+    notes_view="$_WZ_PATH"
+    section=$(tr -d '\r' <"$notes_view" 2>/dev/null |
       awk '/^## Complexity[ \t]*$/ && !s { s = 1; next } s && /^## / { exit } s' 2>/dev/null || true)
   fi
   score=$(sed -n 's/^\*\*Score:\*\* \{0,1\}//p' <<<"$section" | head -1)
@@ -129,21 +157,22 @@ get_complexity_axes() {
 # Exit codes: 0 = found, 1 = file unreadable, 2 = section not found
 get_critique_score() {
   local ticket_dir="$1"
-  local notes="$ticket_dir/notes.md"
+  local notes="$ticket_dir/notes.md" notes_view
 
-  if [ ! -f "$notes" ]; then
+  if ! wz_view "$notes" || [ ! -f "$notes" ]; then
     error_return 12 "notes-parse: file not found"
   fi
+  notes_view="$_WZ_PATH"
 
   local start_line
-  start_line=$(grep -n '^## Readiness Critique' "$notes" 2>/dev/null | tail -1 | cut -d: -f1)
+  start_line=$(grep -n '^## Readiness Critique' "$notes_view" 2>/dev/null | tail -1 | cut -d: -f1)
 
   if [ -z "$start_line" ]; then
     return 2
   fi
 
   local score
-  score=$(tail -n "+$start_line" "$notes" 2>/dev/null |
+  score=$(tail -n "+$start_line" "$notes_view" 2>/dev/null |
     sed -n '1,/^## /p' |
     grep '^\*\*Score:' |
     head -1 |
@@ -168,14 +197,15 @@ get_critique_score() {
 # Exit codes: 0 = found, 1 = file unreadable, 2 = section not found
 get_critique_status() {
   local ticket_dir="$1"
-  local notes="$ticket_dir/notes.md"
+  local notes="$ticket_dir/notes.md" notes_view
 
-  if [ ! -f "$notes" ]; then
+  if ! wz_view "$notes" || [ ! -f "$notes" ]; then
     error_return 12 "notes-parse: file not found"
   fi
+  notes_view="$_WZ_PATH"
 
   local start_line
-  start_line=$(grep -n '^## Readiness Critique' "$notes" 2>/dev/null | tail -1 | cut -d: -f1)
+  start_line=$(grep -n '^## Readiness Critique' "$notes_view" 2>/dev/null | tail -1 | cut -d: -f1)
 
   if [ -z "$start_line" ]; then
     return 2
@@ -187,7 +217,7 @@ get_critique_status() {
   # (`**CLEAR**`, `` `WARNINGS` ``) are dropped. A value outside the enum prints
   # nothing; the gate reads that as CRITIQUE_STATUS_MISSING, never as clear.
   local status
-  status=$(tail -n "+$start_line" "$notes" 2>/dev/null |
+  status=$(tail -n "+$start_line" "$notes_view" 2>/dev/null |
     sed -n '1,/^## /p' |
     grep -iE '^\*\*Status(:\*\*|\*\*:)' |
     head -1 |
@@ -215,11 +245,12 @@ get_critique_status() {
 # Lines inside ``` / ~~~ fences are skipped. Prints an integer, always.
 # Exit codes: 0 = counted (may be 0), 1 = notes.md unreadable
 get_open_needs_human_count() {
-  local notes="$1/notes.md"
-  if [ ! -f "$notes" ]; then
+  local notes="$1/notes.md" notes_view
+  if ! wz_view "$notes" || [ ! -f "$notes" ]; then
     echo 0
     return 1
   fi
+  notes_view="$_WZ_PATH"
   awk '
     /^[ ]*(```|~~~)/ { fence = !fence; next }
     fence { next }
@@ -229,7 +260,7 @@ get_open_needs_human_count() {
     }
     f && tolower($0) ~ /^[ \t]*([-*+]|[0-9]+[.)])[ \t]+(\[[ \t]\][ \t]+)?(\*\*[^*]*\*\*[ \t]*)?(\*\*)?\[needs-human\]/ { n++ }
     END { print n + 0 }
-  ' "$notes" 2>/dev/null || echo 0
+  ' "$notes_view" 2>/dev/null || echo 0
   return 0
 }
 
@@ -295,22 +326,23 @@ get_ac_count() {
 # Exit codes: 0 = found (may be 0), 1 = file unreadable, 2 = section not found
 get_critique_warning_count() {
   local ticket_dir="$1"
-  local notes="$ticket_dir/notes.md"
+  local notes="$ticket_dir/notes.md" notes_view
 
-  if [ ! -f "$notes" ]; then
+  if ! wz_view "$notes" || [ ! -f "$notes" ]; then
     error_return 12 "notes-parse: file not found"
   fi
+  notes_view="$_WZ_PATH"
 
   # Anchor on the LAST heading: a re-run appends a new section (see
   # get_critique_score), so the first one is superseded.
   local start_line
-  start_line=$(grep -n '^## Readiness Critique' "$notes" 2>/dev/null | tail -1 | cut -d: -f1)
+  start_line=$(grep -n '^## Readiness Critique' "$notes_view" 2>/dev/null | tail -1 | cut -d: -f1)
   if [ -z "$start_line" ]; then
     return 2
   fi
 
   local count
-  count=$(tail -n "+$start_line" "$notes" 2>/dev/null |
+  count=$(tail -n "+$start_line" "$notes_view" 2>/dev/null |
     sed -n '1,/^## /p' |
     grep -c '\[WARNING\]' || true)
   echo "${count//[^0-9]/}"
@@ -323,22 +355,23 @@ get_critique_warning_count() {
 # Exit codes: 0 = found (may be 0), 1 = file unreadable, 2 = section not found
 get_critique_blocker_count() {
   local ticket_dir="$1"
-  local notes="$ticket_dir/notes.md"
+  local notes="$ticket_dir/notes.md" notes_view
 
-  if [ ! -f "$notes" ]; then
+  if ! wz_view "$notes" || [ ! -f "$notes" ]; then
     error_return 12 "notes-parse: file not found"
   fi
+  notes_view="$_WZ_PATH"
 
   # Anchor on the LAST heading: a re-run appends a new section (see
   # get_critique_score), so the first one is superseded.
   local start_line
-  start_line=$(grep -n '^## Readiness Critique' "$notes" 2>/dev/null | tail -1 | cut -d: -f1)
+  start_line=$(grep -n '^## Readiness Critique' "$notes_view" 2>/dev/null | tail -1 | cut -d: -f1)
   if [ -z "$start_line" ]; then
     return 2
   fi
 
   local count
-  count=$(tail -n "+$start_line" "$notes" 2>/dev/null |
+  count=$(tail -n "+$start_line" "$notes_view" 2>/dev/null |
     sed -n '1,/^## /p' |
     grep -c '\[BLOCKER\]' || true)
   echo "${count//[^0-9]/}"
@@ -467,14 +500,15 @@ get_has_repro_steps() {
 get_critique_has_finding() {
   local ticket_dir="$1"
   local pattern="$2"
-  local notes="$ticket_dir/notes.md"
+  local notes="$ticket_dir/notes.md" notes_view
 
-  if [ ! -f "$notes" ]; then
+  if ! wz_view "$notes" || [ ! -f "$notes" ]; then
     error_return 12 "notes-parse: file not found"
   fi
+  notes_view="$_WZ_PATH"
 
   local start_line
-  start_line=$(grep -n '^## Readiness Critique' "$notes" 2>/dev/null | tail -1 | cut -d: -f1)
+  start_line=$(grep -n '^## Readiness Critique' "$notes_view" 2>/dev/null | tail -1 | cut -d: -f1)
   if [ -z "$start_line" ]; then
     error_return 12 "notes-parse: file not found"
   fi
@@ -484,7 +518,7 @@ get_critique_has_finding() {
   # disposition, not a live finding: the critique is documenting that the
   # check doesn't apply to this ticket, not flagging a gap. Only count
   # matches that aren't qualified N/A on the same line.
-  grep -qvi 'N/A' < <(tail -n "+$start_line" "$notes" 2>/dev/null | sed -n '1,/^## /p' | grep "$pattern" 2>/dev/null)
+  grep -qvi 'N/A' < <(tail -n "+$start_line" "$notes_view" 2>/dev/null | sed -n '1,/^## /p' | grep "$pattern" 2>/dev/null)
 }
 
 # get_test_users_by_role <role> [catalog_path]
@@ -580,13 +614,14 @@ get_blast_radius_override() {
     shift
   fi
   local ticket_dir="$1"
-  local notes="$ticket_dir/notes.md"
+  local notes="$ticket_dir/notes.md" notes_view
 
-  if [ ! -f "$notes" ]; then
+  if ! wz_view "$notes" || [ ! -f "$notes" ]; then
     error_return 12 "notes-parse: file not found"
   fi
+  notes_view="$_WZ_PATH"
 
-  _blast_radius_scan "$notes" "$scan_mode"
+  _blast_radius_scan "$notes_view" "$scan_mode"
 }
 
 # get_blast_radius_targets <ticket-dir>
@@ -606,22 +641,22 @@ get_blast_radius_override() {
 # before it shows it.
 get_blast_radius_targets() {
   local notes="$1/notes.md"
-  [ -f "$notes" ] && [ -r "$notes" ] || return 0
-  _blast_radius_scan "$notes" rows 2>/dev/null || true
+  wz_view "$notes" && [ -f "$notes" ] && [ -r "$notes" ] || return 0
+  _blast_radius_scan "$_WZ_PATH" rows 2>/dev/null || true
   return 0
 }
 
 # _blast_radius_scan <notes.md> <override|override-plain|rows> — the one parser behind the
 # two functions above. rc 2 when the file has no `## Blast Radius` section.
 _blast_radius_scan() {
-  local notes="$1" mode="$2"
+  local notes_view="$1" mode="$2"
   local start_line
-  start_line=$(grep -n '^## Blast Radius' "$notes" 2>/dev/null | tail -1 | cut -d: -f1 || true)
+  start_line=$(grep -n '^## Blast Radius' "$notes_view" 2>/dev/null | tail -1 | cut -d: -f1 || true)
   if [ -z "$start_line" ]; then
     return 2
   fi
 
-  tail -n "+$((start_line + 1))" "$notes" 2>/dev/null | tr -d '\r' |
+  tail -n "+$((start_line + 1))" "$notes_view" 2>/dev/null | tr -d '\r' |
     sed -n '1,/^## /p' |
     awk -F'|' -v q="'" -v mode="$mode" '
       function trim(s) { gsub(/^[ \t`]+|[ \t`]+$/, "", s); return s }

@@ -102,6 +102,32 @@
 # ZSH_VERSION references that trigger false-positive "unbound variable"
 # errors in this bash version when nounset is active. Repo convention.
 
+# >>> worker-zone loader (worker_zone_loader.py --write)
+# Writes into a worker's folder go through worker-zone.sh, beside this file.
+# BASH_SOURCE is empty when an agent sources this from zsh: then the synced
+# folder, as in ticket-env.sh. While the file is not there yet (a sync copies
+# it late), or is an older one, the plain commands stand in; with a deployment
+# file they refuse. _wz_take: the newest function of worker-zone.sh.
+if ! declare -f _wz_take >/dev/null 2>&1; then
+  _wz_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
+  case "$_wz_dir" in */*) _wz_dir="${_wz_dir%/*}/" ;; *) _wz_dir=./ ;; esac
+  if [ -f "${_wz_dir}worker-zone.sh" ]; then
+    # shellcheck source=worker-zone.sh
+    source "${_wz_dir}worker-zone.sh"
+  fi
+  if ! declare -f _wz_take >/dev/null 2>&1; then
+    _wz_absent() {
+      [ -e /etc/fleet-controller/deployment.json ] ||
+        [ -L /etc/fleet-controller/deployment.json ] || return 0
+      echo "worker-zone.sh is missing or too old in a two-user deployment; refused: ${1:-}" >&2
+      return 1
+    }
+    wz_view() { _WZ_PATH="$1" && _wz_absent "$1" || { _WZ_PATH=/dev/null/refused && return 1; }; }
+  fi
+  unset _wz_dir
+fi
+# <<< worker-zone loader
+
 _RR_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # regression_risk_body <notes.md>
@@ -117,8 +143,10 @@ _RR_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # byte (awk and bash both drop text after one) or awk failed.
 regression_risk_body() {
   local notes="$1" rc=0
-  [ -f "$notes" ] && [ -r "$notes" ] || return 2
-  LC_ALL=C tr -d '\000' <"$notes" | cmp -s - "$notes" || return 2
+  local notes_view
+  wz_view "$notes" && [ -f "$notes" ] && [ -r "$notes" ] || return 2
+  notes_view="$_WZ_PATH"
+  LC_ALL=C tr -d '\000' <"$notes_view" | cmp -s - "$notes_view" || return 2
   awk '
     function hlevel(s,   n) { sub(/^ +/, "", s); n = 0; while (substr(s, n + 1, 1) == "#") n++; return n }
     {
@@ -142,7 +170,7 @@ regression_risk_body() {
       print line
     }
     END { exit(found ? 0 : 1) }
-  ' "$notes" || rc=$?
+  ' "$notes_view" || rc=$?
   case "$rc" in 0 | 1) return "$rc" ;; *) return 2 ;; esac
 }
 

@@ -32,6 +32,7 @@ if ! declare -f _wz_take >/dev/null 2>&1; then
       return 1
     }
     wz_append() { _wz_absent "$1" && printf '%s\n' "$2" >>"$1"; }
+    wz_view() { _WZ_PATH="$1" && _wz_absent "$1" || { _WZ_PATH=/dev/null/refused && return 1; }; }
   fi
   unset _wz_dir
 fi
@@ -93,6 +94,12 @@ planned_feedback_write() {
   fi
 
   # Ensure log file exists
+  local log_view
+  if ! wz_view "$log_file"; then
+    echo "planned-feedback-write: log file refused: $log_file" >&2
+    return 1
+  fi
+  log_view="$_WZ_PATH"
   if [ ! -f "$log_file" ]; then
     echo "planned-feedback-write: log file not found: $log_file" >&2
     return 1
@@ -102,12 +109,12 @@ planned_feedback_write() {
 
   # Outcome label (Smooth/Rough/Hard)
   local outcome
-  outcome=$(grep '^[^|]*|META|outcome-label|info|' "$log_file" 2>/dev/null | tail -1 | awk -F'|' '{for(i=5;i<=NF;i++) printf "%s%s", $i, (i<NF?"|":"")}')
+  outcome=$(grep '^[^|]*|META|outcome-label|info|' "$log_view" 2>/dev/null | tail -1 | awk -F'|' '{for(i=5;i<=NF;i++) printf "%s%s", $i, (i<NF?"|":"")}')
 
   # Corrections count (from CORRECTIONS blocks in notes.md, or pipeline log)
   local corrections_count=0
-  if grep -q '^[^|]*|META|corrections|' "$log_file" 2>/dev/null; then
-    corrections_count=$(grep -c '^[^|]*|META|corrections|' "$log_file" 2>/dev/null || true)
+  if grep -q '^[^|]*|META|corrections|' "$log_view" 2>/dev/null; then
+    corrections_count=$(grep -c '^[^|]*|META|corrections|' "$log_view" 2>/dev/null || true)
     corrections_count=${corrections_count:-0}
   fi
 
@@ -118,7 +125,7 @@ planned_feedback_write() {
   [ -n "$files_changed" ] || files_changed="[]"
   # Fallback: log any files referenced in implement step
   if [ "$files_changed" = "[]" ] || [ "$files_changed" = "" ]; then
-    files_changed=$(grep '^[^|]*|IMPLEMENT|' "$log_file" 2>/dev/null | awk -F'|' '{for(i=5;i<=NF;i++) printf "%s%s", $i, (i<NF?"|":"")}' | grep -oP '/?[a-zA-Z0-9_/.-]+\.[a-zA-Z]+' 2>/dev/null | sort -u | jq -R -s 'split("\n") | map(select(length > 0))' 2>/dev/null || echo "[]")
+    files_changed=$(grep '^[^|]*|IMPLEMENT|' "$log_view" 2>/dev/null | awk -F'|' '{for(i=5;i<=NF;i++) printf "%s%s", $i, (i<NF?"|":"")}' | grep -oP '/?[a-zA-Z0-9_/.-]+\.[a-zA-Z]+' 2>/dev/null | sort -u | jq -R -s 'split("\n") | map(select(length > 0))' 2>/dev/null || echo "[]")
   fi
 
   # ── Confidence ───────────────────────────────────────────────────────────────
@@ -459,10 +466,10 @@ _compute_decision_drift() {
 # PLANNED_FEEDBACK=written|already-written|not-planned.
 # Exit 0 (also a no-op), 1 the write failed, 2 usage.
 _pfw_already_written() {
-  local log_file="$1" last_impl last_fb
-  last_fb=$(grep -n '^[^|]*|META|planner-feedback|info|' "$log_file" 2>/dev/null | tail -1 | cut -d: -f1)
+  local log_view="$1" last_impl last_fb
+  last_fb=$(grep -n '^[^|]*|META|planner-feedback|info|' "$log_view" 2>/dev/null | tail -1 | cut -d: -f1)
   [ -n "$last_fb" ] || return 1
-  last_impl=$(grep -n '^[^|]*|IMPLEMENT|implement|done|' "$log_file" 2>/dev/null | tail -1 | cut -d: -f1)
+  last_impl=$(grep -n '^[^|]*|IMPLEMENT|implement|done|' "$log_view" 2>/dev/null | tail -1 | cut -d: -f1)
   [ "$last_fb" -gt "${last_impl:-0}" ]
 }
 
@@ -474,13 +481,19 @@ _pfw_main() {
   fi
   tid="$2"
   log_file="$3"
-  if [ -f "$log_file" ] && _pfw_already_written "$log_file"; then
+  local log_view
+  if ! wz_view "$log_file"; then
+    echo "planned-feedback-write: log file refused: $log_file" >&2
+    return 1
+  fi
+  log_view="$_WZ_PATH"
+  if [ -f "$log_file" ] && _pfw_already_written "$log_view"; then
     echo "PLANNED_FEEDBACK=already-written"
     return 0
   fi
-  before=$(grep -c '^[^|]*|META|planner-feedback|info|' "$log_file" 2>/dev/null || true)
+  before=$(grep -c '^[^|]*|META|planner-feedback|info|' "$log_view" 2>/dev/null || true)
   planned_feedback_write "$tid" "$log_file" || return 1
-  after=$(grep -c '^[^|]*|META|planner-feedback|info|' "$log_file" 2>/dev/null || true)
+  after=$(grep -c '^[^|]*|META|planner-feedback|info|' "$log_view" 2>/dev/null || true)
   if [ "${after:-0}" -gt "${before:-0}" ]; then
     echo "PLANNED_FEEDBACK=written"
   else

@@ -86,6 +86,32 @@
 #
 # -u (nounset) intentionally omitted (repo convention, see verifier-result.sh).
 
+# >>> worker-zone loader (worker_zone_loader.py --write)
+# Writes into a worker's folder go through worker-zone.sh, beside this file.
+# BASH_SOURCE is empty when an agent sources this from zsh: then the synced
+# folder, as in ticket-env.sh. While the file is not there yet (a sync copies
+# it late), or is an older one, the plain commands stand in; with a deployment
+# file they refuse. _wz_take: the newest function of worker-zone.sh.
+if ! declare -f _wz_take >/dev/null 2>&1; then
+  _wz_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
+  case "$_wz_dir" in */*) _wz_dir="${_wz_dir%/*}/" ;; *) _wz_dir=./ ;; esac
+  if [ -f "${_wz_dir}worker-zone.sh" ]; then
+    # shellcheck source=worker-zone.sh
+    source "${_wz_dir}worker-zone.sh"
+  fi
+  if ! declare -f _wz_take >/dev/null 2>&1; then
+    _wz_absent() {
+      [ -e /etc/fleet-controller/deployment.json ] ||
+        [ -L /etc/fleet-controller/deployment.json ] || return 0
+      echo "worker-zone.sh is missing or too old in a two-user deployment; refused: ${1:-}" >&2
+      return 1
+    }
+    wz_view() { _WZ_PATH="$1" && _wz_absent "$1" || { _WZ_PATH=/dev/null/refused && return 1; }; }
+  fi
+  unset _wz_dir
+fi
+# <<< worker-zone loader
+
 _VERIFY_MODE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # Words that count as a browser signal when they stand in prose.
@@ -265,13 +291,15 @@ _vm_load_section_strip() {
 # _vm_file_without_decisions <file> — the file (cat), or, when it has a
 # `## Decisions` heading line, its text without that section.
 _vm_file_without_decisions() {
-  local t
-  if grep -q '^## Decisions' "$1" 2>/dev/null && _vm_load_section_strip; then
-    t=$(cat "$1" 2>/dev/null) || t=""
+  local t file_view
+  wz_view "$1" || return 0
+  file_view="$_WZ_PATH"
+  if grep -q '^## Decisions' "$file_view" 2>/dev/null && _vm_load_section_strip; then
+    t=$(cat "$file_view" 2>/dev/null) || t=""
     _body_without_section "$t" "Decisions"
     echo
   else
-    cat "$1" 2>/dev/null || true
+    cat "$file_view" 2>/dev/null || true
   fi
 }
 

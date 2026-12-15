@@ -78,7 +78,7 @@ if ! declare -f _wz_take >/dev/null 2>&1; then
       echo "worker-zone.sh is missing or too old in a two-user deployment; refused: ${1:-}" >&2
       return 1
     }
-    wz_view() { _WZ_PATH="$1" && _wz_absent "$1"; }
+    wz_view() { _WZ_PATH="$1" && _wz_absent "$1" || { _WZ_PATH=/dev/null/refused && return 1; }; }
   fi
   unset _wz_dir
 fi

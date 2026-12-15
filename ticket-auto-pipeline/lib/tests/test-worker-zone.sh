@@ -606,6 +606,96 @@ test_a_refused_epic_confirms_nothing() {
   done
 }
 
+# Every reader of a ticket's log, notes or outbox has one answer for a file
+# control is refused, and it is the strict one: never that of a log that says
+# all is done, and never that of an empty one. The planted link leads to just
+# such a log, so an answer read through it would show.
+LOGF= NOTESF=
+good_ticket() {
+  LOGF="$TOP/zone/logs/T-1-pipeline.log" NOTESF="$TOP/zone/T-1--x/notes.md"
+  mkdir -p "$TOP/zone/T-1--x"
+  printf '2026-01-01T00:00:0%s\n' \
+    '0Z|META|schema|info|1' '0Z|META|autonomy|info|auto' '0Z|META|plan-review|info|inline' \
+    '0Z|META|record|info|on' '1Z|META|run-id|info|{"run_id":"T-1-a"}' \
+    '1Z|META|version|info|{"ticket_auto":"9.9.9"}' \
+    '1Z|META|branch-context|info|base=main;ticket=T-1-branch' \
+    '2Z|EXEC|create-artifact|done|openspec change made' \
+    '3Z|IMPLEMENT|implement|waiting|x' '3Z|IMPLEMENT|implement|done|ok' '3Z|META|outcome-label|info|Smooth' \
+    '4Z|VERIFY|verify|waiting|x' '4Z|VERIFY|verify|fail|no' '5Z|VERIFY|verify|waiting|x' \
+    '5Z|VERIFY|verify|done|PASS' \
+    '5Z|META|verifier-result|info|{"verifier":"browser","phase":"VERIFY","verdict":"PASS"}' \
+    '6Z|PR-REVIEW|checkout-pr|done|7' '6Z|PR-REVIEW|pr-review|done|OK' \
+    '7Z|MAINTENANCE|maintenance|done|x' '8Z|META|outcome|info|completed: STEP_6' >"$LOGF"
+  printf '%s\n' '# Notes' '' '## Complexity' '' '**Score:** simple' '' '## Open Questions' '' 'None' >"$NOTESF"
+  printf '%s\n' '{"seq": 1, "event": "stage-changed", "data": {}}' >"$TOP/zone/logs/T-1-outbox.jsonl"
+}
+test_a_refused_file_gets_the_strict_answer() {
+  local how path code lib kind open strict got row
+  # file kind ~ library ~ code ~ answer for the readable file ~ for a refused one
+  local rows=(
+    'log~verifier-result.sh~verifier_latest_verdict "$F"~~pipeline_log|REFUSED|BLOCK'
+    'log~verify-checkpoint.sh~verify_attempt_count "$F"~1~99'
+    'log~verify-checkpoint.sh~verify_latest_verdict "$F"~done~none'
+    'log~verify-checkpoint.sh~verify_attempt_lines "$F" | wc -l~5~0'
+    'log~verify-retry-decide.sh~verify_retry_decide "$F" | head -1~VERIFY_DECISION=advance~VERIFY_DECISION=exhausted'
+    'log~plan-review.sh~plan_review_mode "$F"~inline~router'
+    'log~plan-review.sh~plan_review_state "$F"~off~review'
+    'log~record.sh~record_enabled "$F" && echo on || echo off~on~off'
+    'log~phase-route.sh~phase_route VERIFY "$F" | tail -1~ROUTE_SOURCE=no-anchor~ROUTE_SOURCE=no-bracket'
+    'log~run-summary.sh~run_summary_window "$F" | wc -l~16~0'
+    'log~ticket-dir.sh~resolve_artifact_type "$F"~openspec~'
+    'log~exit-path.sh~derive_failure_class "$F"~none~'
+    'log~autonomy.sh~autonomy_effective "$F"~auto~manual'
+    'log~branch-resolve.sh~merge_outcome_all_smooth "$F" T-1 && echo yes || echo no~yes~no'
+    'log~ticket-dir.sh~bash "$L/router-step.sh" retro-check --log-file "$F" --no-drift-log | grep -c "no..VERIFY"~0~1'
+    'log~auto-merge.sh~_am_last_msg "$F" "|PR-REVIEW|checkout-pr|done|"~7~'
+    'log~ticket-dir.sh~bash "$L/gate-check.sh" T-1 "$F" - --mode reapprove 2>&1 | grep -c 'log.*refused'~0~1'
+    'log~ticket-dir.sh~bash "$L/../skills/ticket-detect-resume/detect-resume.sh" T-1 | sed -n "s/.*RESUME_STEP: *//p"~done~SCHEMA_MISMATCH'
+    'notes~notes-parse.sh~get_complexity "${F%/*}"~simple~'
+    'notes~notes-parse.sh~get_open_needs_human_count "${F%/*}" >/dev/null && echo counted || echo unknown~counted~unknown'
+    'outbox~ticket-dir.sh~source "$L/../skills/ticket-flow/outbox-drain.sh"; _outbox_drain_one_board T-1 b /bin/true && echo drained || echo stopped~drained~stopped'
+  )
+  cp -R "$LIB/../skills/ticket-detect-resume" "$TOP/plugin/skills/"
+  for how in none link dangling fifo; do
+    for row in "${rows[@]}"; do
+      IFS='~' read -r kind lib code open strict <<<"$row"
+      fresh
+      deployment 4242
+      good_ticket
+      case "$kind" in log) path="$LOGF" ;; notes) path="$NOTESF" ;; *) path="$TOP/zone/logs/T-1-outbox.jsonl" ;; esac
+      [ "$how" = none ] || { plant "$how" "$path" && open="$strict"; }
+      got=$(export L="$ZLIB" F="$path" CLAUDE_SKILLS_LIB="$ZLIB" AUTONOMY=auto && with_lib "$lib" "$code") || true
+      ok "$how $kind: ${code%%|*}" "$open" "$got"
+    done
+  done
+}
+
+# wz_view itself: what one call answers, and that the name stays good.
+test_view() {
+  fresh
+  deployment 4242
+  z 'wz_append logs/a one; wz_append logs/b two'
+  ok "read by it, twice, in a subshell too" "one one one" \
+    "$(z 'wz_view logs/a; v="$_WZ_PATH"; cat "$v"; cat "$v"; (cat "$v")' | xargs)"
+  ok "a line added later is there" "one more" \
+    "$(z 'wz_view logs/a; v="$_WZ_PATH"; wz_append logs/a more; cat "$v"' | xargs)"
+  ok "a view of a view" two "$(z 'wz_view logs/b; wz_view "$_WZ_PATH"; cat "$_WZ_PATH"')"
+  ok "one process per file" 1 "$(: >"$TOP/calls" && z 'for i in 1 2 3; do wz_view logs/a; done' && wc -l <"$TOP/calls")"
+  ok "a name swapped for another file is opened anew" two \
+    "$(z 'wz_view logs/a; mv logs/b logs/a; wz_view logs/a; cat "$_WZ_PATH"')"
+  z 'wz_append logs/b two'
+  ok "swapped for a link: refused, the old name still reads the old file" "two 1" \
+    "$(z 'wz_view logs/a; v="$_WZ_PATH"; ln -sf "'"$TOP"'/control/secret" logs/a; r=0; wz_view logs/a 2>/dev/null || r=$?; echo "$(cat "$v") $r"')"
+  ok "absent and empty names: rc 0 and nothing to open" "0 0" \
+    "$(z 'wz_view logs/zz; a=$?; ! [ -r "$_WZ_PATH" ]; wz_view ""; echo "$a $?"; ! [ -r "$_WZ_PATH" ]')"
+  ok "a scan: one process for all, refused ones stay so" "two 1 1" \
+    "$(: >"$TOP/calls" && z 'wz_view_scan logs/a logs/b logs/none 2>/dev/null; wz_view logs/b; cat "$_WZ_PATH"; r=0; wz_view logs/a || r=$?; echo "$r"; wz_view_end' | xargs) $(wc -l <"$TOP/calls")"
+  rm -f "$TOP/etc/deployment.json"
+  : >"$TOP/calls"
+  ok "no deployment file: the name itself, no process" "$TOP/control/secret 0" \
+    "$(z 'wz_view_scan logs/a; wz_view "'"$TOP"'/control/secret"; echo "$_WZ_PATH"; wz_view_end') $(wc -l <"$TOP/calls")"
+}
+
 echo "worker zone ($LIB)"
 for t in $(declare -F | awk '{print $3}' | grep '^test_'); do
   [ -z "${1:-}" ] || [[ "$t" == *"$1"* ]] || continue

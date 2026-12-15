@@ -61,10 +61,16 @@
 # A read whose decision moved to a control fact leaves the list: lower or
 # remove its row.
 #
-# A read through `wz_open` (ticket-auto-pipeline/lib/worker-zone.sh) names
-# `$_WZ_PATH`, not the file, and is not counted: in a two-user deployment the
-# file was opened by fleetd's hardened reader (two-user-split P3b). The
-# manifest reads of manifest-read.sh and manifest-write.sh are such reads.
+# A read through `wz_open` or `wz_view` (ticket-auto-pipeline/lib/
+# worker-zone.sh) names `$_WZ_PATH`, or a copy of it in a variable whose name
+# ends in `_view` or `_VIEW`, not the file, and is not counted: in a two-user
+# deployment the file was opened by fleetd's hardened reader (two-user-split
+# P3b and P3c). So that a `_view` name is never a plain path, three rules hold
+# for every control-run script ("views come from the checked reader"):
+#   - a `_view` variable is set from `"$_WZ_PATH"` or `"$1"` only;
+#   - a function that takes one as `"$1"` is called with one;
+#   - a function that uses `$_WZ_PATH` calls wz_view or wz_open itself, or
+#     branch-resolve.sh's `_merge_log_readable`, which does.
 #
 # The three seams that call `wz_guard` (manifest-read.sh, plog.sh, fleet's
 # pipeline rows) are counted like any other read: the guard checks the last
@@ -328,6 +334,90 @@ test_counts_match_the_baseline() {
   return 1
 }
 
+# _view_faults <file...> — the three rules of the header, one line per fault.
+_view_faults() {
+  [ "$#" -gt 0 ] || return 0
+  (
+    cd "$ROOT" || exit 1
+    LC_ALL=C awk '
+      function leave() {
+        if (used && !opened) printf "%s:%d: $_WZ_PATH is used and wz_view or wz_open is not called in the same function\n", file, used
+        used = opened = 0
+      }
+      FNR == 1 { leave(); file = FILENAME; fn = "" }
+      /^[ \t]*#/ { next }
+      match($0, /^[A-Za-z_][A-Za-z0-9_]*\(\) *\{/) {
+        leave(); fn = $0; sub(/\(.*/, "", fn)
+      }
+      /(^|[^A-Za-z0-9_])(wz_(view|open)|_merge_log_readable) / { opened = 1 }
+      /\$\{?_WZ_PATH/ && !used { used = FNR }
+      {
+        s = $0
+        while (match(s, /(^|[^A-Za-z0-9_])[A-Za-z0-9_]*(_view|_VIEW)=/)) {
+          v = substr(s, RSTART + RLENGTH)
+          s = v
+          if (v ~ /^"\$1"/) { takes[FILENAME "\t" fn] = 1; continue }
+          if (v !~ /^"\$_WZ_PATH"/) printf "%s:%d: a _view variable is set from something else than \"$_WZ_PATH\"\n", FILENAME, FNR
+        }
+        n = split($0, w, /[ \t()]+/)
+        for (i = 1; i < n; i++)
+          if (w[i] ~ /^[A-Za-z_][A-Za-z0-9_]*$/ && w[i + 1] ~ /^"/ && w[i + 1] !~ /^"\$(_WZ_PATH|[A-Za-z0-9_]*(_view|_VIEW))"/)
+            call[++nc] = FILENAME "\t" w[i] "\t" FNR
+      }
+      /^\}/ && fn != "" { leave(); fn = "" }
+      END {
+        leave()
+        for (i = 1; i <= nc; i++) {
+          split(call[i], p, "\t")
+          if ((p[1] "\t" p[2]) in takes) printf "%s:%s: %s takes a _view name and gets a plain path\n", p[1], p[3], p[2]
+        }
+      }
+    ' "$@"
+  )
+}
+
+test_views_come_from_the_checked_reader() {
+  local files=() out
+  mapfile -t files < <(_control_files)
+  out=$(_view_faults "${files[@]}")
+  [ -z "$out" ] || {
+    printf '%s\n' "$out"
+    return 1
+  }
+}
+
+test_view_faults_are_found() {
+  _T=${_T:-$(mktemp -d)}
+  rm -rf "$_T/v" && mkdir -p "$_T/v"
+  cat >"$_T/v/a.sh" <<'EOF'
+good() {
+  local log_view
+  wz_view "$log" || return 1
+  log_view="$_WZ_PATH"
+  takes "$log_view" 3
+}
+takes() {
+  local log_view="$1"
+  grep -q x "$log_view"
+}
+plain_copy() {
+  local LOG_VIEW="$log"
+}
+no_call() {
+  grep -q x "$_WZ_PATH"
+}
+plain_arg() {
+  takes "$log"
+}
+EOF
+  local out
+  out=$(ROOT="$_T/v" _view_faults a.sh | sed -E 's/^a.sh:([0-9]+):.*/\1/' | sort -n | tr '\n' ' ')
+  [ "$out" = "12 15 18 " ] || {
+    echo "    got: $out"
+    return 1
+  }
+}
+
 # The baseline against the base ref's: a new row, or a count above the base
 # ref's, needs `# allow-growth: <reason>` on the line directly above it.
 _base_baseline() {
@@ -493,11 +583,13 @@ test_base_ref_check_needs_allow_growth() {
 echo "=== bash reads of worker-written files (control-run scripts) ==="
 _run "baseline rows are well formed" test_rows_are_well_formed
 _run "counts match the baseline" test_counts_match_the_baseline
+_run "views come from the checked reader" test_views_come_from_the_checked_reader
 _run "the baseline only shrinks against the base ref" test_baseline_only_shrinks_against_the_base_ref
 if [ -z "${BASH_WORKER_READS_ROOT:-}" ]; then
   _run "scanner finds each kind, and not writes, comments, heredocs, a quoted or arithmetic <<" test_scanner_finds_each_kind
   _run "scanner counts each file on its own" test_scanner_counts_each_file_on_its_own
   _run "a new read fails and names the file and line" test_a_new_read_fails_and_names_the_line
+  _run "a view that is not one is found" test_view_faults_are_found
   _run "the base-ref check needs an allow-growth line" test_base_ref_check_needs_allow_growth
 fi
 

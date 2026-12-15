@@ -36,6 +36,7 @@ if ! declare -f _wz_take >/dev/null 2>&1; then
     wz_stop() { _wz_absent "$1" && touch "$1"; }
     wz_mkdir() { _wz_absent "$1" && mkdir -p "$1"; }
     wz_rm() { _wz_absent "$1" && rm -f "$@"; }
+    wz_view() { _WZ_PATH="$1" && _wz_absent "$1" || { _WZ_PATH=/dev/null/refused && return 1; }; }
     wz_on() { ! _wz_absent 2>/dev/null; }
     wz_spawner() { return 127; }
   fi
@@ -369,9 +370,9 @@ hb_validate_line() {
 # Validate an entire heartbeat log file. Returns 0 if valid, non-zero error count.
 # Validates: file exists, schema header is first line, all lines pass validation.
 hb_validate_file() {
-  local file="$1"
+  local file="$1" file_view
 
-  if [ ! -f "$file" ]; then
+  if ! wz_view "$file" || [ ! -f "$file" ]; then
     echo "hb_validate_file: file not found: $file" >&2
     return 1
   fi
@@ -381,8 +382,9 @@ hb_validate_file() {
     return 1
   fi
 
+  file_view="$_WZ_PATH"
   local first_line
-  first_line=$(head -1 "$file")
+  first_line=$(head -1 "$file_view")
 
   # Check schema header
   if ! echo "$first_line" | command grep -q '|META|schema|'; then
@@ -399,7 +401,7 @@ hb_validate_file() {
       echo "hb_validate_file: line $line_num invalid: $line" >&2
       ((errors++)) || true
     fi
-  done <"$file"
+  done <"$file_view"
 
   if [ "$errors" -gt 0 ]; then
     echo "hb_validate_file: $errors validation error(s)" >&2

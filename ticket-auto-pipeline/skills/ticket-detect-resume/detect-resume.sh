@@ -101,13 +101,13 @@ _DONE_TRAILING_META_ALLOWLIST='^(worker-exit|fleet-restart|fleet-intervention|ma
 # literal-last-line check and a fully-completed ticket reads as unfinished
 # on the next detect-resume.sh call (GitHub #314).
 _log_effectively_done() {
-  local log_file="$1"
+  local log_view="$1"
   local outcome_lineno
-  outcome_lineno=$(grep -n '|META|outcome|info|completed:' "$log_file" 2>/dev/null | tail -1 | cut -d: -f1 || true)
+  outcome_lineno=$(grep -n '|META|outcome|info|completed:' "$log_view" 2>/dev/null | tail -1 | cut -d: -f1 || true)
   [ -n "$outcome_lineno" ] || return 1
 
   local rest
-  rest=$(tail -n "+$((outcome_lineno + 1))" "$log_file" 2>/dev/null || true)
+  rest=$(tail -n "+$((outcome_lineno + 1))" "$log_view" 2>/dev/null || true)
   [ -z "$rest" ] && return 0
 
   local line step
@@ -176,11 +176,27 @@ if [ -f "$HB_LOG_FILE" ]; then
   fi
 fi
 
+# The name every read below opens the log by. A log control is refused
+# (two-user deployment) resumes nothing: the same stop as a log of a schema
+# this script does not know.
+if ! wz_view "$LOG_FILE"; then
+  cat <<EOF
+DETECT_RESUME_RESULT
+  RESUME_STEP:        SCHEMA_MISMATCH
+  SCHEMA_LOG_VERSION: unreadable
+  SCHEMA_EXPECTED:    ${CURRENT_SCHEMA_VERSION}
+  LOG_FILE:           ${LOG_FILE}
+END_DETECT_RESUME_RESULT
+EOF
+  exit 0
+fi
+LOG_VIEW="$_WZ_PATH"
+
 # ── Schema version check ─────────────────────────────────────────────────────
 # Must happen before any resume logic so a mismatch aborts cleanly.
 
 if [ -s "$LOG_FILE" ]; then
-  schema_line=$(grep '^[^|]*|META|schema|info|' "$LOG_FILE" 2>/dev/null | head -1 || true)
+  schema_line=$(grep '^[^|]*|META|schema|info|' "$LOG_VIEW" 2>/dev/null | head -1 || true)
 
   if [ -n "$schema_line" ]; then
     log_version=$(echo "$schema_line" | awk -F'|' '{print $5}')
@@ -192,7 +208,7 @@ if [ -s "$LOG_FILE" ]; then
       # `META|outcome|info|completed:` line and break the tail-only "done"
       # check a few lines below — reintroducing the exact naive-re-run-loops-
       # forever failure mode #168 was fixed to prevent.
-      if ! grep -q '^[^|]*|META|schema|warn|Schema v1 detected' "$LOG_FILE" 2>/dev/null; then
+      if ! grep -q '^[^|]*|META|schema|warn|Schema v1 detected' "$LOG_VIEW" 2>/dev/null; then
         _plog "$LOG_FILE" "META" "schema" "warn" "Schema v1 detected — pipe-safe extraction not guaranteed"
         hb_gate "schema-check" "warn" "schema v1 accepted with warning — pipe-safe extraction not guaranteed"
       fi
@@ -209,7 +225,7 @@ EOF
     fi
   else
     # No schema line in a non-empty log — apply v0 grace if entries look valid
-    if grep -qP '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\|[A-Z-]+\|[^|]+\|[^|]+\|' "$LOG_FILE" 2>/dev/null; then
+    if grep -qP '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\|[A-Z-]+\|[^|]+\|[^|]+\|' "$LOG_VIEW" 2>/dev/null; then
       _plog "$LOG_FILE" "META" "schema" "info" "1"
       _plog "$LOG_FILE" "META" "migration" "info" "v0-grace-applied"
       hb_gate "schema-check" "ok" "v0-grace applied — no schema header, entries look valid"
@@ -242,14 +258,14 @@ fi
 # `passed` (GATE|reapprove|done|) or `none`. Never fails (set -e/pipefail).
 _REAPPROVE_HELD=0
 _reapprove_since_review() {
-  local log="$1" ln_pr ln_held ln_done
-  ln_pr=$(grep -n '^[^|]*|PR-REVIEW|pr-review|done|' "$log" 2>/dev/null | tail -1 | cut -d: -f1 || true)
+  local log_view="$1" ln_pr ln_held ln_done
+  ln_pr=$(grep -n '^[^|]*|PR-REVIEW|pr-review|done|' "$log_view" 2>/dev/null | tail -1 | cut -d: -f1 || true)
   if [ -z "$ln_pr" ]; then
     echo none
     return 0
   fi
-  ln_held=$(grep -n '^[^|]*|GATE|reapprove|fail|held' "$log" 2>/dev/null | tail -1 | cut -d: -f1 || true)
-  ln_done=$(grep -n '^[^|]*|GATE|reapprove|done|' "$log" 2>/dev/null | tail -1 | cut -d: -f1 || true)
+  ln_held=$(grep -n '^[^|]*|GATE|reapprove|fail|held' "$log_view" 2>/dev/null | tail -1 | cut -d: -f1 || true)
+  ln_done=$(grep -n '^[^|]*|GATE|reapprove|done|' "$log_view" 2>/dev/null | tail -1 | cut -d: -f1 || true)
   ln_held=${ln_held:-0}
   ln_done=${ln_done:-0}
   if [ "$ln_held" -gt "$ln_pr" ] && [ "$ln_held" -gt "$ln_done" ]; then
@@ -277,9 +293,9 @@ fi
 # not hide a later hold and an earlier hold does not undo a later pass.
 # rc 1 when there is no pass, no hold, or the pass is the later one.
 _entry_hold_after_pass() {
-  local log="$1" ln_pass ln_hold
-  ln_pass=$(grep -nE '^[^|]*\|GATE\|(gate\|done\||reconcile\|done\|clean)' "$log" 2>/dev/null | tail -1 | cut -d: -f1 || true)
-  ln_hold=$(grep -n '^[^|]*|GATE|gate|fail|held' "$log" 2>/dev/null | tail -1 | cut -d: -f1 || true)
+  local log_view="$1" ln_pass ln_hold
+  ln_pass=$(grep -nE '^[^|]*\|GATE\|(gate\|done\||reconcile\|done\|clean)' "$log_view" 2>/dev/null | tail -1 | cut -d: -f1 || true)
+  ln_hold=$(grep -n '^[^|]*|GATE|gate|fail|held' "$log_view" 2>/dev/null | tail -1 | cut -d: -f1 || true)
   [ -n "$ln_pass" ] && [ -n "$ln_hold" ] && [ "$ln_hold" -gt "$ln_pass" ]
 }
 
@@ -288,14 +304,14 @@ _entry_hold_after_pass() {
 # (GATE|reconcile|done|…held:) comes after it: that hold is a person's to
 # lift. Never fails.
 _last_entry_hold_text() {
-  local log="$1" ln_hold ln_rec
-  ln_hold=$(grep -n '^[^|]*|GATE|gate|fail|held' "$log" 2>/dev/null | tail -1 | cut -d: -f1 || true)
+  local log_view="$1" ln_hold ln_rec
+  ln_hold=$(grep -n '^[^|]*|GATE|gate|fail|held' "$log_view" 2>/dev/null | tail -1 | cut -d: -f1 || true)
   [ -n "$ln_hold" ] || return 0
-  ln_rec=$(grep -nE '^[^|]*\|GATE\|reconcile\|done\|.*held:' "$log" 2>/dev/null | tail -1 | cut -d: -f1 || true)
+  ln_rec=$(grep -nE '^[^|]*\|GATE\|reconcile\|done\|.*held:' "$log_view" 2>/dev/null | tail -1 | cut -d: -f1 || true)
   if [ -n "$ln_rec" ] && [ "$ln_rec" -gt "$ln_hold" ]; then
     return 0
   fi
-  sed -n "${ln_hold}p" "$log" 2>/dev/null |
+  sed -n "${ln_hold}p" "$log_view" 2>/dev/null |
     awk -F'|' '{for(i=5;i<=NF;i++) printf "%s%s", (i>5?"|":""), $i; print ""}' || true
   return 0
 }
@@ -319,35 +335,35 @@ else
   # subtypes; anything else after the outcome line (a genuine new phase/gate
   # line, or a fresh run's own preamble writes) still falls through to the
   # normal backward-scan below exactly as before.
-  if _log_effectively_done "$LOG_FILE"; then
+  if _log_effectively_done "$LOG_VIEW"; then
     RESUME_STEP="done"
   # Phase order: APPRAISE → REPRODUCE → EXEC → GATE → IMPLEMENT → VERIFY → PR-REVIEW → MAINTENANCE → REPORT
   # Check from latest phase backward.
-  elif grep -q '^[^|]*|MAINTENANCE|maintenance|done|' "$LOG_FILE"; then
+  elif grep -q '^[^|]*|MAINTENANCE|maintenance|done|' "$LOG_VIEW"; then
     RESUME_STEP="STEP_6"
-  elif grep -q '^[^|]*|MAINTENANCE|maintenance|fail|' "$LOG_FILE"; then
+  elif grep -q '^[^|]*|MAINTENANCE|maintenance|fail|' "$LOG_VIEW"; then
     RESUME_STEP="STEP_6"
-  elif grep -q '^[^|]*|MAINTENANCE|maintenance|waiting|' "$LOG_FILE"; then
+  elif grep -q '^[^|]*|MAINTENANCE|maintenance|waiting|' "$LOG_VIEW"; then
     RESUME_STEP="STEP_5"
-  elif grep -q '^[^|]*|MAINTENANCE|document|done|' "$LOG_FILE"; then
+  elif grep -q '^[^|]*|MAINTENANCE|document|done|' "$LOG_VIEW"; then
     RESUME_STEP="STEP_5"
-  elif grep -q '^[^|]*|MAINTENANCE|document|fail|' "$LOG_FILE"; then
+  elif grep -q '^[^|]*|MAINTENANCE|document|fail|' "$LOG_VIEW"; then
     RESUME_STEP="STEP_5"
-  elif grep -q '^[^|]*|MAINTENANCE|document|waiting|' "$LOG_FILE"; then
+  elif grep -q '^[^|]*|MAINTENANCE|document|waiting|' "$LOG_VIEW"; then
     RESUME_STEP="STEP_5"
-  elif grep -q '^[^|]*|MAINTENANCE|maintenance|' "$LOG_FILE"; then
+  elif grep -q '^[^|]*|MAINTENANCE|maintenance|' "$LOG_VIEW"; then
     RESUME_STEP="STEP_5"
-  elif grep -q '^[^|]*|MAINTENANCE|document|' "$LOG_FILE"; then
+  elif grep -q '^[^|]*|MAINTENANCE|document|' "$LOG_VIEW"; then
     RESUME_STEP="STEP_5"
-  elif _ln_impl=$(grep -n '^[^|]*|IMPLEMENT|implement|done|' "$LOG_FILE" | tail -1 | cut -d: -f1) &&
-    _ln_ver=$(grep -nE '^[^|]*\|VERIFY\|verify\|(done|fail)\|' "$LOG_FILE" | tail -1 | cut -d: -f1) &&
+  elif _ln_impl=$(grep -n '^[^|]*|IMPLEMENT|implement|done|' "$LOG_VIEW" | tail -1 | cut -d: -f1) &&
+    _ln_ver=$(grep -nE '^[^|]*\|VERIFY\|verify\|(done|fail)\|' "$LOG_VIEW" | tail -1 | cut -d: -f1) &&
     [ -n "$_ln_impl" ] && [ -n "$_ln_ver" ] && [ "$_ln_impl" -gt "$_ln_ver" ]; then
     # A re-implement (PR-review iteration or remediation) landed after the last
     # verify — the new commit must be re-verified before PR review sees it
     # again (#407). Without this, the stale VERIFY PASS / PR-REVIEW WARN lines
     # below still match and resume skips straight to STEP_5.
     RESUME_STEP="STEP_4_5"
-  elif _ra_since_review=$(_reapprove_since_review "$LOG_FILE") &&
+  elif _ra_since_review=$(_reapprove_since_review "$LOG_VIEW") &&
     [ "$_ra_since_review" = "held" ]; then
     # GitHub #820: the reapprove gate held the pr-iterate loop for a
     # person's approval of the amended plan. Resolved like an entry-gate
@@ -359,39 +375,39 @@ else
     # The reapprove gate passed after the last PR review and nothing was
     # implemented since: the loop body's next step is the re-implement.
     RESUME_STEP="STEP_4"
-  elif _last_pr=$(grep '^[^|]*|PR-REVIEW|pr-review|done|' "$LOG_FILE" | tail -1) &&
+  elif _last_pr=$(grep '^[^|]*|PR-REVIEW|pr-review|done|' "$LOG_VIEW" | tail -1) &&
     [[ "$_last_pr" == *'|pr-review|done|WARN'* ]]; then
     # Latest PR-review verdict is WARN and nothing was re-implemented since:
     # route to STEP_4_6 (re-review; a still-WARN verdict then enters the
     # pr-iterate sub-loop, bounded by the ITERATION counter below) instead of
     # skipping straight to Document + merge on an unresolved WARN (#407).
     RESUME_STEP="STEP_4_6"
-  elif grep -q '^[^|]*|PR-REVIEW|pr-review|done|' "$LOG_FILE"; then
+  elif grep -q '^[^|]*|PR-REVIEW|pr-review|done|' "$LOG_VIEW"; then
     # PR merge-status check: merged → STEP_6, open with human comments →
     # STEP_5_5, else → STEP_5. One copy, shared with fleetd
     # (lib/pr-feedback-check.sh, `router-step.sh pr-feedback-check`).
     RESUME_STEP="STEP_5"
     if declare -f pr_feedback_check >/dev/null 2>&1; then
-      _pfc_next=$(pr_feedback_check "$LOG_FILE" | sed -n 's/^NEXT=//p' | tail -1) || _pfc_next=""
+      _pfc_next=$(pr_feedback_check "$LOG_VIEW" | sed -n 's/^NEXT=//p' | tail -1) || _pfc_next=""
       case "$_pfc_next" in STEP_5 | STEP_5_5 | STEP_6) RESUME_STEP="$_pfc_next" ;; esac
-    elif ! grep -q '|META|pr-feedback-check|warn|pr-feedback-check.sh not found' "$LOG_FILE" 2>/dev/null; then
+    elif ! grep -q '|META|pr-feedback-check|warn|pr-feedback-check.sh not found' "$LOG_VIEW" 2>/dev/null; then
       # A lib dir synced before the check moved out of this script: say so
       # once per log, never route to STEP_5 without a word.
       _plog "$LOG_FILE" "META" "pr-feedback-check" "warn" "pr-feedback-check.sh not found — falling back to STEP_5" || true
     fi
-  elif grep -q '^[^|]*|VERIFY|verify|done|PASS' "$LOG_FILE"; then
+  elif grep -q '^[^|]*|VERIFY|verify|done|PASS' "$LOG_VIEW"; then
     RESUME_STEP="STEP_4_6"
-  elif grep -q '^[^|]*|VERIFY|verify|' "$LOG_FILE"; then
+  elif grep -q '^[^|]*|VERIFY|verify|' "$LOG_VIEW"; then
     RESUME_STEP="STEP_4_5"
-  elif grep -q '^[^|]*|IMPLEMENT|implement|done|' "$LOG_FILE"; then
+  elif grep -q '^[^|]*|IMPLEMENT|implement|done|' "$LOG_VIEW"; then
     RESUME_STEP="STEP_4_5"
-  elif [ "$_DR_MODE" = "auto" ] && _entry_hold_after_pass "$LOG_FILE"; then
+  elif [ "$_DR_MODE" = "auto" ] && _entry_hold_after_pass "$LOG_VIEW"; then
     # auto-mode-no-complexity-hold D7, auto mode only: the entry gate held
     # after an earlier pass and nothing was implemented since. The branch
     # below would match the earlier pass and skip the hold; here the later
     # line decides. semi-auto and manual keep the order below.
     RESUME_STEP="GATE_HELD"
-  elif grep -qE '^[^|]*\|GATE\|(gate\|done\||reconcile\|done\|clean)' "$LOG_FILE"; then
+  elif grep -qE '^[^|]*\|GATE\|(gate\|done\||reconcile\|done\|clean)' "$LOG_VIEW"; then
     # Accept both the original gate-check completion marker (GATE|gate|done|)
     # and ticket-gate-reconcile's clean completion marker
     # (GATE|reconcile|done|clean). Without this, STEP_3_5 loops forever after
@@ -400,17 +416,17 @@ else
     # (GATE|reconcile|done|cycle#N|held: ...) must NOT match this branch — it
     # needs to route back to GATE_HELD, not skip into IMPLEMENT (GitHub #195).
     RESUME_STEP="STEP_4"
-  elif grep -qE '^[^|]*\|GATE\|reconcile\|done\|.*held:' "$LOG_FILE"; then
+  elif grep -qE '^[^|]*\|GATE\|reconcile\|done\|.*held:' "$LOG_VIEW"; then
     # ticket-gate-reconcile deliberately held this cycle for human input —
     # resuming must not bypass the hold (GitHub #195).
     RESUME_STEP="GATE_HELD"
-  elif grep -q '^[^|]*|GATE|gate|fail|held' "$LOG_FILE"; then
+  elif grep -q '^[^|]*|GATE|gate|fail|held' "$LOG_VIEW"; then
     RESUME_STEP="GATE_HELD"
-  elif grep -q '^[^|]*|META|gate-stop|fail|EXEC_NO_ARTIFACT' "$LOG_FILE"; then
+  elif grep -q '^[^|]*|META|gate-stop|fail|EXEC_NO_ARTIFACT' "$LOG_VIEW"; then
     # EXEC phase claimed done but artifact was never written — re-run EXEC
     RESUME_STEP="STEP_2"
     hb_gate "resume-point" "ok" "EXEC_NO_ARTIFACT detected — resuming at STEP_2 (re-run EXEC)"
-  elif [ "$PLAN_REVIEW" = "review" ] && grep -q '^[^|]*|EXEC|create-artifact|done|' "$LOG_FILE"; then
+  elif [ "$PLAN_REVIEW" = "review" ] && grep -q '^[^|]*|EXEC|create-artifact|done|' "$LOG_VIEW"; then
     # The router reviews the plan itself (STEP_2_2) and no verdict covers the
     # plan as it now stands: EXEC wrote it, or wrote it again after a BLOCKED
     # verdict. Ahead of the ADVERSARIAL_BLOCKED branch below on purpose: in
@@ -425,9 +441,9 @@ else
     _PLAN_REVISE_RESUME=1
     hb_gate "resume-point" "ok" "plan review BLOCKED — resuming at STEP_2 (revise from create-artifact)"
   elif {
-    _adv_ln=$(grep -n '^[^|]*|META|gate-stop|fail|ADVERSARIAL_BLOCKED' "$LOG_FILE" 2>/dev/null | tail -1 | cut -d: -f1 || true)
+    _adv_ln=$(grep -n '^[^|]*|META|gate-stop|fail|ADVERSARIAL_BLOCKED' "$LOG_VIEW" 2>/dev/null | tail -1 | cut -d: -f1 || true)
     [ -n "$_adv_ln" ]
-  } && ! grep -qE '^[^|]*\|EXEC\|adversarial-review\|done\|(PASS|WARNINGS)' < <(tail -n "+$((_adv_ln + 1))" "$LOG_FILE" 2>/dev/null); then
+  } && ! grep -qE '^[^|]*\|EXEC\|adversarial-review\|done\|(PASS|WARNINGS)' < <(tail -n "+$((_adv_ln + 1))" "$LOG_VIEW" 2>/dev/null); then
     # Only a passing re-review (PASS/WARNINGS) resolves the block. Since
     # GitHub #203, Step 3.6 writes `adversarial-review|done|BLOCKED`
     # *before* its gate-stop, so a run that died between those two lines
@@ -452,11 +468,11 @@ else
     RESUME_STEP="STEP_2"
     _ADV_BLOCKED_RESUME=1
     hb_gate "resume-point" "ok" "ADVERSARIAL_BLOCKED unresolved — resuming at STEP_2 (re-run from create-artifact)"
-  elif grep -q '^[^|]*|EXEC|create-artifact|done|' "$LOG_FILE"; then
+  elif grep -q '^[^|]*|EXEC|create-artifact|done|' "$LOG_VIEW"; then
     RESUME_STEP="STEP_2_5"
-  elif grep -q '^[^|]*|REPRODUCE|reproduce|' "$LOG_FILE" && ! grep -q '^[^|]*|REPRODUCE|reproduce|done|' "$LOG_FILE"; then
+  elif grep -q '^[^|]*|REPRODUCE|reproduce|' "$LOG_VIEW" && ! grep -q '^[^|]*|REPRODUCE|reproduce|done|' "$LOG_VIEW"; then
     RESUME_STEP="STEP_1_5"
-  elif grep -q '^[^|]*|APPRAISE|appraise|done|' "$LOG_FILE"; then
+  elif grep -q '^[^|]*|APPRAISE|appraise|done|' "$LOG_VIEW"; then
     RESUME_STEP="STEP_2"
   else
     RESUME_STEP="STEP_1"
@@ -609,7 +625,7 @@ if [ -s "$LOG_FILE" ]; then
       # truly matched — silently defeating this whole check on any phase+step
       # with more than one later resolution line (e.g. MAINTENANCE/prescan,
       # which accumulates one per repo).
-      _z_rest="$(tail -n "+$((_z_lineno + 1))" "$LOG_FILE" 2>/dev/null)"
+      _z_rest="$(tail -n "+$((_z_lineno + 1))" "$LOG_VIEW" 2>/dev/null)"
       if grep -q "^[^|]*|${_z_phase}|${_z_step}|\(done\|fail\)|" <<<"$_z_rest"; then
         continue
       fi
@@ -642,8 +658,9 @@ if [ -s "$LOG_FILE" ]; then
           # file: the attempt counters only discount a synthetic close they
           # find recorded there, never one an agent appended to the log.
           if declare -f verify_ctl_record_synthetic >/dev/null 2>&1 &&
-            tail -n 1 "$LOG_FILE" 2>/dev/null | grep -qF "|${_z_phase}|${_z_step}|fail|${_z_msg}"; then
-            verify_ctl_record_synthetic "$LOG_FILE" "$(wc -l <"$LOG_FILE" | tr -d ' ')"
+            tail -n 1 "$LOG_VIEW" 2>/dev/null | grep -qF "|${_z_phase}|${_z_step}|fail|${_z_msg}"; then
+            verify_ctl_record_synthetic "$LOG_FILE" \
+              "$(wc -l <"$LOG_VIEW" | tr -d ' ')"
           fi
 
           # Set resume point to re-run the phase
@@ -705,7 +722,7 @@ if [ -s "$LOG_FILE" ]; then
           esac
         fi
       fi
-    done < <(grep -n '|waiting|' "$LOG_FILE" 2>/dev/null || true)
+    done < <(grep -n '|waiting|' "$LOG_VIEW" 2>/dev/null || true)
   fi
 fi
 
@@ -748,7 +765,7 @@ if [ "$RESUME_STEP" = "GATE_HELD" ]; then
         # Once per distinct message: a held ticket is resumed again and again.
         plan_binding_check "$TICKET_ID" --log-file "$LOG_FILE" >/dev/null 2>&1 || true
         _gh_plan_msg=$(plan_binding_hold_message "$TICKET_ID")
-        grep -qF -- "|META|plan-binding|warn|$_gh_plan_msg" "$LOG_FILE" 2>/dev/null ||
+        grep -qF -- "|META|plan-binding|warn|$_gh_plan_msg" "$LOG_VIEW" 2>/dev/null ||
           _plog "$LOG_FILE" "META" "plan-binding" "warn" "$_gh_plan_msg"
       else
         _plog "$LOG_FILE" "META" "plan-binding" "warn" "PLAN_CHANGED_SINCE_APPROVAL — lib/plan-binding.sh not found; reinstall the plugin, then run approve.sh again"
@@ -802,7 +819,7 @@ if [ "$RESUME_STEP" = "GATE_HELD" ]; then
           _DR_AUTO_ROUTE="STEP_4"
         fi
       else
-        _dr_hold_text=$(_last_entry_hold_text "$LOG_FILE")
+        _dr_hold_text=$(_last_entry_hold_text "$LOG_VIEW")
         case "$_dr_hold_text" in
         "held: complex ticket" | "held: PLAN_CHANGED_SINCE_APPROVAL"*) _DR_AUTO_ROUTE="STEP_2_5" ;;
         esac
@@ -867,11 +884,11 @@ PR_REVIEW_FROM=""
 PR_ITERATE_FROM=""
 
 if [ -s "$LOG_FILE" ]; then
-  APPRAISE_FROM=$(grep '^[^|]*|APPRAISE|[^|]*|done|' "$LOG_FILE" 2>/dev/null |
+  APPRAISE_FROM=$(grep '^[^|]*|APPRAISE|[^|]*|done|' "$LOG_VIEW" 2>/dev/null |
     grep -v '|APPRAISE|appraise|done|' |
     tail -1 | awk -F'|' '{print $3}' || true)
 
-  REPRODUCE_FROM=$(grep '^[^|]*|REPRODUCE|[^|]*|done|' "$LOG_FILE" 2>/dev/null |
+  REPRODUCE_FROM=$(grep '^[^|]*|REPRODUCE|[^|]*|done|' "$LOG_VIEW" 2>/dev/null |
     grep -v '|REPRODUCE|reproduce|done|' |
     tail -1 | awk -F'|' '{print $3}' || true)
 
@@ -883,7 +900,7 @@ if [ -s "$LOG_FILE" ]; then
   # sub-step lines, never the terminal marker). The exclusion is harmless and
   # retained as a safety net in case a legacy log with the old token shape is
   # ever re-read.
-  EXEC_FROM=$(grep '^[^|]*|EXEC|[^|]*|done|' "$LOG_FILE" 2>/dev/null |
+  EXEC_FROM=$(grep '^[^|]*|EXEC|[^|]*|done|' "$LOG_VIEW" 2>/dev/null |
     grep -v '|EXEC|exec|done|' |
     grep -v '|EXEC|plan-review|' |
     tail -1 | awk -F'|' '{print $3}' || true)
@@ -895,18 +912,18 @@ if [ -s "$LOG_FILE" ]; then
     EXEC_FROM="create-artifact"
   fi
 
-  IMPLEMENT_FROM=$(grep '^[^|]*|IMPLEMENT|[^|]*|done|' "$LOG_FILE" 2>/dev/null |
+  IMPLEMENT_FROM=$(grep '^[^|]*|IMPLEMENT|[^|]*|done|' "$LOG_VIEW" 2>/dev/null |
     grep -v '|IMPLEMENT|implement|done|' |
     grep -v '|IMPLEMENT|phase-inspector-' |
     tail -1 | awk -F'|' '{print $3}' || true)
 
-  MAINTENANCE_FROM=$(grep '^[^|]*|MAINTENANCE|[^|]*|done|' "$LOG_FILE" 2>/dev/null |
+  MAINTENANCE_FROM=$(grep '^[^|]*|MAINTENANCE|[^|]*|done|' "$LOG_VIEW" 2>/dev/null |
     grep -v '|MAINTENANCE|maintenance|done|' |
     grep -v '|MAINTENANCE|document|done|' |
     grep -v '|MAINTENANCE|prescan|' |
     tail -1 | awk -F'|' '{print $3}' || true)
 
-  DOCUMENT_FROM=$(grep '^[^|]*|MAINTENANCE|document|done|' "$LOG_FILE" 2>/dev/null |
+  DOCUMENT_FROM=$(grep '^[^|]*|MAINTENANCE|document|done|' "$LOG_VIEW" 2>/dev/null |
     tail -1 | awk -F'|' '{print $3}' || true)
 
   # VERIFY_FROM and VERIFY_CHECKPOINT are scoped to the CURRENT verify attempt
@@ -928,13 +945,13 @@ if [ -s "$LOG_FILE" ]; then
   # ticket-verify writes as `VERIFY|checkpoint|done|criterion-{N}-pass`.
   VERIFY_CHECKPOINT=$(verify_checkpoint_criterion "$LOG_FILE")
 
-  PR_REVIEW_FROM=$(grep '^[^|]*|PR-REVIEW|[^|]*|done|' "$LOG_FILE" 2>/dev/null |
+  PR_REVIEW_FROM=$(grep '^[^|]*|PR-REVIEW|[^|]*|done|' "$LOG_VIEW" 2>/dev/null |
     grep -v '|PR-REVIEW|pr-review|done|' |
     grep -v '|PR-REVIEW|plan-iterate' |
     grep -v '|PR-REVIEW|phase-inspector-' |
     tail -1 | awk -F'|' '{print $3}' || true)
 
-  PR_ITERATE_FROM=$(grep '^[^|]*|PR-REVIEW|iterate-[^|]*|done|' "$LOG_FILE" 2>/dev/null |
+  PR_ITERATE_FROM=$(grep '^[^|]*|PR-REVIEW|iterate-[^|]*|done|' "$LOG_VIEW" 2>/dev/null |
     tail -1 | awk -F'|' '{print $3}' || true)
 fi
 
@@ -945,7 +962,7 @@ fi
 # spawn_agent_post line whose MSG echoes `cycle#N` — and spawn_agent_post's
 # last-line dup guard misses the echo whenever a META line lands in between.
 # fleetd/phase_dispatch.py's resolve_loop_counters applies the same rule.
-RECONCILE_CYCLE=$(grep -o '^[^|]*|GATE|reconcile|done|cycle#[0-9]*' "$LOG_FILE" 2>/dev/null |
+RECONCILE_CYCLE=$(grep -o '^[^|]*|GATE|reconcile|done|cycle#[0-9]*' "$LOG_VIEW" 2>/dev/null |
   sed 's/.*cycle#//' | sort -u | wc -l | tr -d ' ' || true)
 RECONCILE_CYCLE=${RECONCILE_CYCLE:-0}
 
@@ -994,7 +1011,7 @@ PR_FEEDBACK_CYCLE=0
 # the preamble (ticket-preamble.sh) before the first agent spawn and must be recoverable from any
 # resume state, including STEP_1 and GATE_STILL_HELD.
 if [ -s "$LOG_FILE" ]; then
-  _branch_ctx=$(grep '^[^|]*|META|branch-context|info|' "$LOG_FILE" 2>/dev/null |
+  _branch_ctx=$(grep '^[^|]*|META|branch-context|info|' "$LOG_VIEW" 2>/dev/null |
     tail -1 | awk -F'|' '{for(i=5;i<=NF;i++) printf "%s%s", (i>5?"|":""), $i; print ""}' || true)
   if [ -n "$_branch_ctx" ]; then
     BASE_BRANCH=$(echo "$_branch_ctx" | sed -n 's/.*base=\([^;]*\).*/\1/p')
@@ -1024,13 +1041,13 @@ if [ "$RESUME_STEP" != "STEP_1" ] && [ "$RESUME_STEP" != "GATE_STILL_HELD" ] &&
   if [ -s "$LOG_FILE" ]; then
     # Actual log line is EXEC|create-artifact|done|{simple-fix|openspec} —
     # "exec" is not a step name ticket-appraise-exec ever writes.
-    ARTIFACT_TYPE=$(grep '^[^|]*|EXEC|create-artifact|done|' "$LOG_FILE" 2>/dev/null |
+    ARTIFACT_TYPE=$(grep '^[^|]*|EXEC|create-artifact|done|' "$LOG_VIEW" 2>/dev/null |
       tail -1 | awk -F'|' '{for(i=5;i<=NF;i++) printf "%s%s", (i>5?"|":""), $i; print ""}' || true)
 
-    BRANCH=$(grep '^[^|]*|IMPLEMENT|checkout-branch|done|' "$LOG_FILE" 2>/dev/null |
+    BRANCH=$(grep '^[^|]*|IMPLEMENT|checkout-branch|done|' "$LOG_VIEW" 2>/dev/null |
       tail -1 | awk -F'|' '{for(i=5;i<=NF;i++) printf "%s%s", (i>5?"|":""), $i; print ""}' || true)
 
-    TICKET_TITLE=$(grep '^[^|]*|META|title|info|' "$LOG_FILE" 2>/dev/null |
+    TICKET_TITLE=$(grep '^[^|]*|META|title|info|' "$LOG_VIEW" 2>/dev/null |
       tail -1 | awk -F'|' '{for(i=5;i<=NF;i++) printf "%s%s", (i>5?"|":""), $i; print ""}' | sed 's/^[^:]*: //' || true)
 
     # R6: count only terminal FAIL entries — a PASS naturally exits the retry
@@ -1047,7 +1064,7 @@ if [ "$RESUME_STEP" != "STEP_1" ] && [ "$RESUME_STEP" != "GATE_STILL_HELD" ] &&
       # verify-checkpoint.sh missing: never fail open to 0 (the cap would
       # never trip) — fall back to the old per-line count, which over-counts.
       echo "detect-resume: verify-checkpoint.sh not found; VERIFY_ATTEMPTS uses the per-line fallback" >&2
-      VERIFY_ATTEMPTS=$(grep -Ec '^[^|]*\|VERIFY\|verify\|fail\|' "$LOG_FILE" 2>/dev/null || true)
+      VERIFY_ATTEMPTS=$(grep -Ec '^[^|]*\|VERIFY\|verify\|fail\|' "$LOG_VIEW" 2>/dev/null || true)
     fi
     [[ "$VERIFY_ATTEMPTS" =~ ^[0-9]+$ ]] || VERIFY_ATTEMPTS=0
 
@@ -1055,9 +1072,9 @@ if [ "$RESUME_STEP" != "STEP_1" ] && [ "$RESUME_STEP" != "GATE_STILL_HELD" ] &&
     # gaps-found PR-review verdict (see pipeline-log-format.md#verdict-tokens).
     # Matching the token avoids the byte-exact warning-emoji coupling this
     # replaced (variation-selector bytes made the old prose match brittle).
-    ITERATION=$(grep -c '^[^|]*|PR-REVIEW|pr-review|done|WARN' "$LOG_FILE" 2>/dev/null || true)
+    ITERATION=$(grep -c '^[^|]*|PR-REVIEW|pr-review|done|WARN' "$LOG_VIEW" 2>/dev/null || true)
     ITERATION=${ITERATION:-0}
-    PR_FEEDBACK_CYCLE=$(grep -c '^[^|]*|PR-REVIEW|pr-reconcile|done|cycle#' "$LOG_FILE" 2>/dev/null || true)
+    PR_FEEDBACK_CYCLE=$(grep -c '^[^|]*|PR-REVIEW|pr-reconcile|done|cycle#' "$LOG_VIEW" 2>/dev/null || true)
     PR_FEEDBACK_CYCLE=${PR_FEEDBACK_CYCLE:-0}
 
     # R8: distinguish crash-resume-after-verify-fail from a fresh verify dispatch.
@@ -1072,10 +1089,10 @@ if [ "$RESUME_STEP" != "STEP_1" ] && [ "$RESUME_STEP" != "GATE_STILL_HELD" ] &&
     if declare -f verify_last_verdict_line >/dev/null 2>&1; then
       _verify_last_ln=$(verify_last_verdict_line "$LOG_FILE" 2>/dev/null || true)
     else
-      _verify_last_ln=$(grep -nE '^[^|]*\|VERIFY\|verify\|(done|fail)\|' "$LOG_FILE" 2>/dev/null | tail -1 | cut -d: -f1 || true)
+      _verify_last_ln=$(grep -nE '^[^|]*\|VERIFY\|verify\|(done|fail)\|' "$LOG_VIEW" 2>/dev/null | tail -1 | cut -d: -f1 || true)
     fi
     if [ -n "$_verify_last_ln" ]; then
-      _verify_last_content=$(sed -n "${_verify_last_ln}p" "$LOG_FILE")
+      _verify_last_content=$(sed -n "${_verify_last_ln}p" "$LOG_VIEW")
       # An environment block (#865: a verify-env-up.sh gate-stop such as
       # VERIFY_WORKTREE_FAILED in that attempt) judged no code, so it owes no
       # re-implement: VERIFY_LAST stays clear and the resume runs VERIFY.
@@ -1086,7 +1103,7 @@ if [ "$RESUME_STEP" != "STEP_1" ] && [ "$RESUME_STEP" != "GATE_STILL_HELD" ] &&
       if [ -n "$_verify_env_block" ]; then
         :
       elif grep -q '|VERIFY|verify|fail|' <<<"$_verify_last_content"; then
-        _implement_after=$(awk -F'|' -v n="$_verify_last_ln" 'NR>n && $2=="IMPLEMENT" && $3=="implement" && $4=="done"{f=1; exit} END{print f+0}' "$LOG_FILE")
+        _implement_after=$(awk -F'|' -v n="$_verify_last_ln" 'NR>n && $2=="IMPLEMENT" && $3=="implement" && $4=="done"{f=1; exit} END{print f+0}' "$LOG_VIEW")
         [ "$_implement_after" = "0" ] && VERIFY_LAST="fail"
       elif grep -q '|VERIFY|verify|done|PASS' <<<"$_verify_last_content"; then
         VERIFY_LAST="pass"

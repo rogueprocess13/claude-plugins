@@ -270,6 +270,7 @@ wz_view() {
     return 0
   fi
   _WZ_PATH=/dev/null/refused
+  [ -n "$1" ] || return 0
   held="${_WZ_VIEWS[$1]:-}"
   [ "$held" != refused ] || return 1
   if [ -n "$held" ] && [ "$1" -ef "$held" ]; then

@@ -71,6 +71,7 @@ if ! declare -f _wz_take >/dev/null 2>&1; then
     wz_append() { _wz_absent "$1" && printf '%s\n' "$2" >>"$1"; }
     wz_new() { _wz_absent "$1" && (set -o noclobber && printf '%s\n' "$2" >"$1"); }
     wz_mkdir() { _wz_absent "$1" && mkdir -p "$1"; }
+    wz_view() { _WZ_PATH="$1" && _wz_absent "$1" || { _WZ_PATH=/dev/null/refused && return 1; }; }
     wz_on() { ! _wz_absent 2>/dev/null; }
   fi
   unset _wz_dir
@@ -93,8 +94,8 @@ ticket_log_dir_anchor_file() {
 # `read` returns 1 on a last line with no newline but still sets the line.
 _tld_anchor_read() {
   local file="$1" line=""
-  [ -f "$file" ] || return 1
-  IFS= read -r line <"$file" || [ -n "$line" ] || return 1
+  wz_view "$file" && [ -f "$file" ] || return 1
+  IFS= read -r line <"$_WZ_PATH" || [ -n "$line" ] || return 1
   case "$line" in
   /*)
     printf '%s\n' "$line"

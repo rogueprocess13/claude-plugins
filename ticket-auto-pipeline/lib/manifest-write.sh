@@ -45,9 +45,9 @@ if ! declare -f _wz_take >/dev/null 2>&1; then
     }
     wz_put() { _wz_absent "$1" && printf '%s\n' "$2" >"$1.tmp.$$" && mv -f "$1.tmp.$$" "$1"; }
     wz_mkdir() { _wz_absent "$1" && mkdir -p "$1"; }
-    wz_open() { _WZ_PATH="$2" && _wz_absent "$2"; }
+    wz_open() { _WZ_PATH="$2" && _wz_absent "$2" || { _WZ_PATH=/dev/null/refused && return 1; }; }
     wz_close() { _WZ_PATH=""; }
-    wz_view() { _WZ_PATH="$1" && _wz_absent "$1"; }
+    wz_view() { _WZ_PATH="$1" && _wz_absent "$1" || { _WZ_PATH=/dev/null/refused && return 1; }; }
     wz_on() { ! _wz_absent 2>/dev/null; }
     wz_spawner() { return 127; }
   fi

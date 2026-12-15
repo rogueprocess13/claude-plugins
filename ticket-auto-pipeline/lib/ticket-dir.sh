@@ -15,6 +15,32 @@
 #   ticket-dir.sh artifact-type <log_file> [<notes_path>]
 #   ticket-dir.sh layout [<root>] [--row]
 
+# >>> worker-zone loader (worker_zone_loader.py --write)
+# Writes into a worker's folder go through worker-zone.sh, beside this file.
+# BASH_SOURCE is empty when an agent sources this from zsh: then the synced
+# folder, as in ticket-env.sh. While the file is not there yet (a sync copies
+# it late), or is an older one, the plain commands stand in; with a deployment
+# file they refuse. _wz_take: the newest function of worker-zone.sh.
+if ! declare -f _wz_take >/dev/null 2>&1; then
+  _wz_dir="${BASH_SOURCE[0]:-${CLAUDE_SKILLS_LIB:-$HOME/.claude/skills/lib}/.}"
+  case "$_wz_dir" in */*) _wz_dir="${_wz_dir%/*}/" ;; *) _wz_dir=./ ;; esac
+  if [ -f "${_wz_dir}worker-zone.sh" ]; then
+    # shellcheck source=worker-zone.sh
+    source "${_wz_dir}worker-zone.sh"
+  fi
+  if ! declare -f _wz_take >/dev/null 2>&1; then
+    _wz_absent() {
+      [ -e /etc/fleet-controller/deployment.json ] ||
+        [ -L /etc/fleet-controller/deployment.json ] || return 0
+      echo "worker-zone.sh is missing or too old in a two-user deployment; refused: ${1:-}" >&2
+      return 1
+    }
+    wz_view() { _WZ_PATH="$1" && _wz_absent "$1" || { _WZ_PATH=/dev/null/refused && return 1; }; }
+  fi
+  unset _wz_dir
+fi
+# <<< worker-zone loader
+
 # control_git / control_git_legacy: the two names this file uses for git
 # (lib/control-git.sh, control-trust-audit S8). With that file missing both
 # names fail closed (exit 127): git is never run in its place.
@@ -182,11 +208,12 @@ resolve_change_dir() {
 # neither source names a type. Always exit 0.
 resolve_artifact_type() {
   local log_file="${1:-}" notes_path="${2:-}" raw=""
+  wz_view "$log_file" || true # refused: names no type
   if [ -n "$log_file" ] && [ -f "$log_file" ]; then
-    raw=$(grep '^[^|]*|EXEC|create-artifact|done|' "$log_file" 2>/dev/null | tail -1 | cut -d'|' -f5- || true)
+    raw=$(grep '^[^|]*|EXEC|create-artifact|done|' "$_WZ_PATH" 2>/dev/null | tail -1 | cut -d'|' -f5- || true)
   fi
-  if [ -z "$raw" ] && [ -n "$notes_path" ] && [ -f "$notes_path" ]; then
-    raw=$(grep -i 'artifact.type' "$notes_path" 2>/dev/null | tail -1 | cut -d: -f2- || true)
+  if [ -z "$raw" ] && [ -n "$notes_path" ] && wz_view "$notes_path" && [ -f "$notes_path" ]; then
+    raw=$(grep -i 'artifact.type' "$_WZ_PATH" 2>/dev/null | tail -1 | cut -d: -f2- || true)
   fi
   case "$raw" in
   *openspec*) echo "openspec" ;;
@@ -283,8 +310,12 @@ resolve_plan_artifact() {
 
   # 1. The log's own record of the artifact it wrote.
   local logged="" cand mode
+  if ! wz_view "$log_file"; then
+    echo "ERROR [12]: the log that names the plan artifact of ${ticket_id} was refused: ${log_file}" >&2
+    return 12
+  fi
   if [ -n "$log_file" ] && [ -f "$log_file" ]; then
-    logged=$(grep '^[^|]*|META|artifact|info|plan:' "$log_file" 2>/dev/null | tail -1 | cut -d'|' -f5- | sed 's/^plan://' || true)
+    logged=$(grep '^[^|]*|META|artifact|info|plan:' "$_WZ_PATH" 2>/dev/null | tail -1 | cut -d'|' -f5- | sed 's/^plan://' || true)
   fi
   if [ -n "$logged" ]; then
     for cand in "$logged" "${root%/}/$logged"; do
@@ -352,7 +383,8 @@ resolve_plan_path() {
   local ticket_id="${3:-}"
   local plan_path
 
-  plan_path=$(grep '|META|artifact|info|plan:' "$log_file" 2>/dev/null | tail -1 | cut -d'|' -f5 | sed 's/^plan://' || true)
+  wz_view "$log_file" || return 12
+  plan_path=$(grep '|META|artifact|info|plan:' "$_WZ_PATH" 2>/dev/null | tail -1 | cut -d'|' -f5 | sed 's/^plan://' || true)
   if [ -n "$plan_path" ] && [ -f "$plan_path" ]; then
     echo "$plan_path"
     return 0
