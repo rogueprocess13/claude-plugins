@@ -150,7 +150,7 @@ run_summary_json() {
   local versions_json
   versions_json=$(grep '|META|version|info|' <<<"$window" 2>/dev/null | tail -1 | _rs_field5) || true
   [ -n "$versions_json" ] || versions_json="null"
-  echo "$versions_json" | jq -e . >/dev/null 2>&1 || versions_json="null"
+  echo "$versions_json" | jq -es '.[]' >/dev/null 2>&1 || versions_json="null"
 
   # ── outcome (within the window, i.e. this run's own outcome) ────────────────
   local outcome_line outcome ended_at
@@ -184,7 +184,7 @@ run_summary_json() {
   # A real record beats a backfilled one (lib/pr-evidence.sh, GitHub #525).
   pr_json=$(grep '|META|pr-created|info|' <<<"$window" 2>/dev/null | grep -v '"backfill":true' | tail -1 | _rs_field5) || true
   [ -n "$pr_json" ] || pr_json=$(grep '|META|pr-created|info|' <<<"$window" 2>/dev/null | tail -1 | _rs_field5) || true
-  if [ -z "$pr_json" ] || ! echo "$pr_json" | jq -e . >/dev/null 2>&1; then
+  if [ -z "$pr_json" ] || ! echo "$pr_json" | jq -es '.[]' >/dev/null 2>&1; then
     local checkout_pr_num
     checkout_pr_num=$(grep '|PR-REVIEW|checkout-pr|done|' <<<"$window" 2>/dev/null | tail -1 | _rs_field5) || true
     if [ -n "$checkout_pr_num" ]; then

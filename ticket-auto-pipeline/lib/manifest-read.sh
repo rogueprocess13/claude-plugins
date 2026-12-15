@@ -175,7 +175,7 @@ _manifest_read_field() {
     echo "manifest-read: refused: $manifest_path" >&2
     return 2
   fi
-  if ! jq -e . "$_WZ_PATH" >/dev/null 2>&1; then
+  if ! jq -es '.[]' "$_WZ_PATH" >/dev/null 2>&1; then
     wz_close
     echo "manifest-read: malformed JSON in $manifest_path" >&2
     return 2
@@ -325,7 +325,7 @@ resolve_ticket_epic() {
     epic="${epic%%/*}"
     case "$epic" in _*) continue ;; esac
     [[ "$epic" =~ $_MANIFEST_ID_RE ]] || continue
-    if jq -e --arg t "$tid" '(.children // []) | index($t) != null' "$m" >/dev/null 2>&1; then
+    if jq -es --arg t "$tid" '.[] | (.children // []) | index($t) != null' "$m" >/dev/null 2>&1; then
       echo "$epic"
       return 0
     fi

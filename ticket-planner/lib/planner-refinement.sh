@@ -580,13 +580,13 @@ planner_refinement_scan() {
     # draft-passed scan. planner-draft-carryover.sh.
     local ready_after needs="false" sem_hash sem_eval
     ready_after=$(get_ticket_manifest_field "$tid" ready 2>/dev/null)
-    if ! echo "$ready_after" | jq -e '.semantic' >/dev/null 2>&1; then
+    if ! echo "$ready_after" | jq -es '.[] | .semantic' >/dev/null 2>&1; then
       _planner_refinement_draft_carry "$initiative_id" "$tid" "$pdir" "$draft_map" >/dev/null
       ready_after=$(get_ticket_manifest_field "$tid" ready 2>/dev/null)
       # An imported draft verdict (it now has .semantic) was judged against
       # the draft bodies its blockers were created from: its blocker sig is
       # the current list, so only a later blocker edit makes it stale.
-      if echo "$ready_after" | jq -e '.semantic' >/dev/null 2>&1 &&
+      if echo "$ready_after" | jq -es '.[] | .semantic' >/dev/null 2>&1 &&
         _planner_refinement_blocker_context 2>/dev/null; then
         local isig
         if isig=$(planner_refinement_blockers_sig "$initiative_id" "$tid"); then
@@ -594,7 +594,7 @@ planner_refinement_scan() {
         fi
       fi
     fi
-    if ! echo "$ready_after" | jq -e '.semantic' >/dev/null 2>&1; then
+    if ! echo "$ready_after" | jq -es '.[] | .semantic' >/dev/null 2>&1; then
       needs="true"
     else
       sem_hash=$(echo "$ready_after" | jq -r '.semantic.body_hash // ""' 2>/dev/null)
@@ -604,7 +604,7 @@ planner_refinement_scan() {
       # v3 under v4) is current on an unchanged body — no forced rescan.
       _planner_refinement_evaluator_current "$sem_eval" || needs="true"
     fi
-    if echo "$ready_after" | jq -e '(.missing // []) | index("SEMANTIC_STALE") != null' >/dev/null 2>&1; then
+    if echo "$ready_after" | jq -es '.[] | (.missing // []) | index("SEMANTIC_STALE") != null' >/dev/null 2>&1; then
       needs="true"
     fi
     # Blocker context (D6): a verdict whose blockers changed since its scan,
@@ -614,7 +614,7 @@ planner_refinement_scan() {
       needs="true"
     fi
     # A verdict the evaluator could not back is retried (seam-gate-safety D4).
-    if echo "$ready_after" | jq -e '(.harness_error | type) == "object"' >/dev/null 2>&1; then
+    if echo "$ready_after" | jq -es '.[] | (.harness_error | type) == "object"' >/dev/null 2>&1; then
       needs="true"
     fi
 
@@ -807,7 +807,7 @@ planner_blocker_change_relevant() {
   cur=$(_planner_refinement_sig_of "$_DSB_JSON") || return 0
   [ "$old" = "$cur" ] && return 1
   [ "$(cut -f1 <<<"$old")" = "$(cut -f1 <<<"$cur")" ] || return 0
-  jq -e 'type == "object"' <<<"$sem" >/dev/null 2>&1 || return 0
+  jq -es '.[] | type == "object"' <<<"$sem" >/dev/null 2>&1 || return 0
   if jq -e 'any((.findings // [])[]; .code == "UNSTATED_DEPENDENCY" and .verified == true
         and .severity == "blocking" and (.source.verified != true))' <<<"$sem" >/dev/null 2>&1; then
     return 0
@@ -1027,7 +1027,7 @@ _planner_refinement_note_round() {
   local initiative_id="$1" tid="$2"
   local ready_json
   ready_json=$(get_ticket_manifest_field "$tid" ready 2>/dev/null) || ready_json=""
-  echo "$ready_json" | jq -e '.lineage.round != null' >/dev/null 2>&1 || return 0
+  echo "$ready_json" | jq -es '.[] | .lineage.round != null' >/dev/null 2>&1 || return 0
 
   local hash8 trend
   hash8=$(_planner_refinement_hash8 "$tid")
@@ -1781,7 +1781,7 @@ planner_refinement_report() {
     fi
     local structural_json
     structural_json=$(_dor_semantic_structural_codes | jq -R . | jq -sc 'map(select(. != ""))' 2>/dev/null) || structural_json='[]'
-    if echo "$ready_json" | jq -e --argjson s "$structural_json" "${DOR_IS_STRUCTURAL_JQ}"'[(.semantic.findings // [])[]
+    if echo "$ready_json" | jq -es --argjson s "$structural_json" "${DOR_IS_STRUCTURAL_JQ}"'.[] | [(.semantic.findings // [])[]
         | select(.severity == "blocking" and .verified != false and (dor_is_structural($s) | not))]
         | length > 0' >/dev/null 2>&1; then
       echo "Converge (no rescan): /ticket-planner resume ${initiative_id} --converge --only ${tid} — structural findings keep blocking"
@@ -1916,7 +1916,7 @@ planner_refinement_refresh_bodies() {
     local cls="" held="false"
     cls=$(body_baseline_classify "$pdir" "$desc" 2>/dev/null) || cls="missing"
     if get_ticket_manifest_field "$tid" ready 2>/dev/null |
-      jq -e '(.missing // []) | any(. == "BODY_DRIFT" or . == "BODY_UNVERIFIED")' >/dev/null 2>&1; then
+      jq -es '.[] | (.missing // []) | any(. == "BODY_DRIFT" or . == "BODY_UNVERIFIED")' >/dev/null 2>&1; then
       held="true"
     fi
 

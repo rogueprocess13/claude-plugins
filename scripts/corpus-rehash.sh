@@ -133,12 +133,12 @@ while IFS= read -r -d '' f; do
   if [ -f "$d/body.md" ]; then
     h=$(_dor_body_hash "$(cat "$d/body.md")")
     [ -n "$h" ] || exit 1
-    if jq -e 'type == "object" and has("body_hash")' "$f" >/dev/null 2>&1; then
+    if jq -es '.[] | type == "object" and has("body_hash")' "$f" >/dev/null 2>&1; then
       jq --arg h "$h" '.body_hash = $h' "$f" >"$f.tmp" && mv "$f.tmp" "$f" || exit 1
       n_req=$((n_req + 1))
     fi
   fi
-  if jq -e 'type == "object" and (.blockers | type) == "array"' "$f" >/dev/null 2>&1; then
+  if jq -es '.[] | type == "object" and (.blockers | type) == "array"' "$f" >/dev/null 2>&1; then
     _rehash_blockers "$f" || exit 1
     _rehash_sig "$f" || exit 1
   fi

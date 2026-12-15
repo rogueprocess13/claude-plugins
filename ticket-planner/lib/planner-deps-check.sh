@@ -388,7 +388,7 @@ planner_uat_policy_resolve() {
   deps='{}'
   [ -n "$specs_dir" ] && [ -d "$specs_dir" ] &&
     { deps=$(planner_ticketgen_deps_json "$specs_dir" 2>/dev/null) || deps='{}'; }
-  if jq -e 'keys as $k | any(.[][]?; IN($k[]))' <<<"$deps" >/dev/null 2>&1; then
+  if jq -es '.[] | keys as $k | any(.[][]?; IN($k[]))' <<<"$deps" >/dev/null 2>&1; then
     printf 'epic\tchain\n'
   else
     printf '\tnone\n'

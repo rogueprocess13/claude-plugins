@@ -128,7 +128,7 @@ traj_generate() {
       status=$(echo "$line" | cut -d'|' -f4)
       payload=$(echo "$line" | _msg_join)
       # Validate the payload is valid JSON before including it
-      if echo "$payload" | jq -e . >/dev/null 2>&1; then
+      if echo "$payload" | jq -es '.[]' >/dev/null 2>&1; then
         printf '{"iso":"%s","type":"meta","step":"verifier-result","status":"%s","payload":%s}\n' \
           "$iso" "$status" "$payload" >>"$tmp_out"
       fi
@@ -141,7 +141,7 @@ traj_generate() {
       iso=$(echo "$line" | cut -d'|' -f1)
       status=$(echo "$line" | cut -d'|' -f4)
       payload=$(echo "$line" | _msg_join)
-      if echo "$payload" | jq -e . >/dev/null 2>&1; then
+      if echo "$payload" | jq -es '.[]' >/dev/null 2>&1; then
         printf '{"iso":"%s","type":"meta","step":"model","status":"%s","payload":%s}\n' \
           "$iso" "$status" "$payload" >>"$tmp_out"
       fi

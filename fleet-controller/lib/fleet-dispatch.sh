@@ -125,7 +125,7 @@ _queue_has_ticket() {
   local line
   while IFS= read -r line; do
     [ -z "$line" ] && continue
-    if echo "$line" | jq -e --arg tid "$tid" '.tid == $tid' >/dev/null 2>&1; then
+    if echo "$line" | jq -es --arg tid "$tid" '.[] | .tid == $tid' >/dev/null 2>&1; then
       return 0
     fi
   done <"$queue_file"

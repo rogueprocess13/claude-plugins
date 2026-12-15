@@ -519,7 +519,8 @@ _stop_if_refused() {
 }
 CURRENT_STAGE=$(_manifest_get stage) || _stop_if_refused $?
 CURRENT_FLAGS_JSON=$(_manifest_get flags) || _stop_if_refused $?
-echo "$CURRENT_FLAGS_JSON" | jq -e 'type == "array"' >/dev/null 2>&1 || CURRENT_FLAGS_JSON='[]'
+# -s: on empty input (no manifest, or no flags in it) `jq -e` exits 0 on jq 1.6.
+echo "$CURRENT_FLAGS_JSON" | jq -es '.[] | type == "array"' >/dev/null 2>&1 || CURRENT_FLAGS_JSON='[]'
 CURRENT_REV=$(_manifest_get rev) || _stop_if_refused $?
 [[ "$CURRENT_REV" =~ ^[0-9]+$ ]] || CURRENT_REV=0
 

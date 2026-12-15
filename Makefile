@@ -190,6 +190,7 @@ test-lib:
 	# tracker-event-vocabulary-and-emitter
 	bash ticket-auto-pipeline/lib/tests/test-fence-check.sh
 	bash ticket-auto-pipeline/lib/tests/test-events.sh
+	bash ticket-auto-pipeline/lib/tests/test-jq16-empty-input.sh
 	bash ticket-auto-pipeline/lib/tests/test-workflow-vocabulary.sh
 	# tracker-event-board-pusher
 	bash ticket-auto-pipeline/lib/tests/test-board-cursor.sh
@@ -226,6 +227,7 @@ test-lib:
 	bash fleet-controller/lib/tests/test-fleet-dispatch.sh
 	bash fleet-controller/lib/tests/test-fleet-reconcile.sh
 	bash fleet-controller/lib/tests/test-fleet-feedback.sh
+	bash fleet-controller/lib/tests/test-fleet-jq16-empty-input.sh
 	bash fleet-controller/lib/tests/test-fleet-monitor.sh
 	bash fleet-controller/lib/tests/test-fleet-monitor-dispatch.sh
 	bash fleet-controller/lib/tests/test-plugin-structure.sh
@@ -565,6 +567,7 @@ test-planner:
 	bash ticket-planner/lib/tests/test-planner-transitions.sh
 	bash ticket-planner/lib/tests/test-planner-generation.sh
 	bash ticket-planner/lib/tests/test-planner-replan.sh
+	bash ticket-planner/lib/tests/test-planner-jq16-empty-input.sh
 	bash ticket-planner/lib/tests/test-planner-integration.sh
 	bash ticket-planner/lib/tests/test-branch-decision.sh
 	bash ticket-planner/lib/tests/test-branch-directive-gen.sh

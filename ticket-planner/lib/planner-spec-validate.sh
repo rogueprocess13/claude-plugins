@@ -56,7 +56,7 @@ planner_spec_validate_one() {
   if [ -z "$signals_json" ]; then
     echo "planner-spec-validate: $spec_file — missing or empty Signals JSON block" >&2
     failures=$((failures + 1))
-  elif ! echo "$signals_json" | jq -e . >/dev/null 2>&1; then
+  elif ! echo "$signals_json" | jq -es '.[]' >/dev/null 2>&1; then
     echo "planner-spec-validate: $spec_file — Signals JSON is not parseable" >&2
     failures=$((failures + 1))
   else

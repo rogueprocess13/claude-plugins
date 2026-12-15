@@ -219,7 +219,7 @@ retro_render_sections() {
     esac
     shift 2
   done
-  [ $# -eq 0 ] && [ -f "$json" ] && jq -e . "$json" >/dev/null 2>&1 || {
+  [ $# -eq 0 ] && [ -f "$json" ] && jq -es '.[]' "$json" >/dev/null 2>&1 || {
     echo "retro: --render-sections needs a readable retro.sh JSON file" >&2
     return 2
   }

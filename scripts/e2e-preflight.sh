@@ -78,7 +78,7 @@ done
 export REPOS_ROOT
 EPIC_MANIFEST="$REPOS_ROOT/.ticket-auto/initiatives/$INIT/epic/manifest.json"
 [ -f "$EPIC_MANIFEST" ] || die "no epic manifest: $EPIC_MANIFEST"
-jq -e . "$EPIC_MANIFEST" >/dev/null 2>&1 || die "malformed epic manifest: $EPIC_MANIFEST"
+jq -es '.[]' "$EPIC_MANIFEST" >/dev/null 2>&1 || die "malformed epic manifest: $EPIC_MANIFEST"
 for f in "$TAP_LIB/manifest-read.sh" "$TAP_LIB/planned-ticket-body-check.sh" "$TAP_LIB/dor-check.sh" \
   "$TAP_LIB/gate-check.sh" "$FC_LIB/fleet-dispatch.sh"; do
   [ -f "$f" ] || die "missing lib: $f"
@@ -270,7 +270,7 @@ while IFS= read -r line; do
       continue
     fi
     mpath=$(ticket_manifest_path "$current")
-    if [ -z "$mpath" ] || ! jq -e --arg b "$blocker" '(.blocked_by // []) | index($b) != null' "$mpath" >/dev/null 2>&1; then
+    if [ -z "$mpath" ] || ! jq -es --arg b "$blocker" '.[] | (.blocked_by // []) | index($b) != null' "$mpath" >/dev/null 2>&1; then
       edge_codes+=("BLOCKED_WITHOUT_EDGE:$current<-$blocker")
     fi
   fi

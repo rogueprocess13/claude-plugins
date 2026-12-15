@@ -258,7 +258,7 @@ fi
 
 _rc=0
 CREATED=$( (create_issue "$TEAM_ID" "$TITLE" "$BODY" "" "$PARENT_ID")) || _rc=$?
-if [ "$_rc" -ne 0 ] || ! echo "$CREATED" | jq -e '.identifier' >/dev/null 2>&1; then
+if [ "$_rc" -ne 0 ] || ! echo "$CREATED" | jq -es '.[] | .identifier' >/dev/null 2>&1; then
   echo "ticket-create: Linear issue creation failed (rc=$_rc)" >&2
   exit 4
 fi

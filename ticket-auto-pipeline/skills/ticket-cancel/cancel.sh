@@ -249,7 +249,7 @@ DEPENDENTS=""
 if [ -n "${REPOS_ROOT:-}" ] && [ -d "$REPOS_ROOT/.ticket-auto/initiatives" ]; then
   while IFS= read -r _mf; do
     [ -n "$_mf" ] || continue
-    if jq -e --arg t "$TICKET_ID" '(.blocked_by // []) | index($t) != null' "$_mf" >/dev/null 2>&1; then
+    if jq -es --arg t "$TICKET_ID" '.[] | (.blocked_by // []) | index($t) != null' "$_mf" >/dev/null 2>&1; then
       _dep=$(basename "$(dirname "$(dirname "$_mf")")")
       DEPENDENTS="${DEPENDENTS:+$DEPENDENTS }${_dep}"
     fi

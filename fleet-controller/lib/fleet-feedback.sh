@@ -92,7 +92,7 @@ _parse_feedback_payload() {
   local payload
   # Join fields 5+ (MSG field may contain pipes in the JSON)
   payload=$(echo "$line" | awk -F'|' '{for(i=5;i<=NF;i++) printf "%s%s", $i, (i<NF?"|":"")}')
-  if echo "$payload" | jq -e . >/dev/null 2>&1; then
+  if echo "$payload" | jq -es '.[]' >/dev/null 2>&1; then
     echo "$payload"
   else
     return 1

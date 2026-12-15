@@ -127,7 +127,7 @@ write_ticket_manifest() {
     return 3
   }
 
-  if ! echo "$blocked_by" | jq -e 'type == "array"' >/dev/null 2>&1; then
+  if ! echo "$blocked_by" | jq -es '.[] | type == "array"' >/dev/null 2>&1; then
     echo "manifest-write: blocked_by must be a JSON array, got '$blocked_by'" >&2
     return 3
   fi
@@ -178,7 +178,7 @@ write_epic_manifest() {
     return 3
   }
 
-  if [ -n "$children" ] && ! echo "$children" | jq -e 'type == "array"' >/dev/null 2>&1; then
+  if [ -n "$children" ] && ! echo "$children" | jq -es '.[] | type == "array"' >/dev/null 2>&1; then
     echo "manifest-write: children must be a JSON array, got '$children'" >&2
     return 3
   fi
@@ -365,11 +365,11 @@ backfill_ticket_fields() {
   manifest_path=$(get_ticket_manifest_path "$tid" 2>/dev/null) || return 1
   [ -f "$manifest_path" ] || return 1
 
-  if ! echo "$blocked_by" | jq -e 'type == "array"' >/dev/null 2>&1; then
+  if ! echo "$blocked_by" | jq -es '.[] | type == "array"' >/dev/null 2>&1; then
     echo "manifest-write: blocked_by must be a JSON array, got '$blocked_by'" >&2
     return 3
   fi
-  if ! echo "$flags" | jq -e 'type == "array"' >/dev/null 2>&1; then
+  if ! echo "$flags" | jq -es '.[] | type == "array"' >/dev/null 2>&1; then
     echo "manifest-write: flags must be a JSON array, got '$flags'" >&2
     return 3
   fi
@@ -578,7 +578,7 @@ set_ticket_approved_plan() {
     echo "manifest-write: a plan binding records a person's approval — refused in an agent or fleetd-worker context" >&2
     return 4
   fi
-  jq -e 'type == "object" and (.type == "simple-fix" or .type == "openspec")
+  jq -es '.[] | type == "object" and (.type == "simple-fix" or .type == "openspec")
     and (.id | type == "string" and test("^[0-9a-f]{64}$"))
     and (.files | type == "array" and length > 0)' >/dev/null 2>&1 <<<"$record" || {
     echo "manifest-write: invalid approved_plan record" >&2
@@ -589,7 +589,7 @@ set_ticket_approved_plan() {
   [ -f "$manifest_path" ] || return 1
   local at
   at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-  _manifest_jq -e '.approved == true and .approval_provenance == "human"' "$manifest_path" >/dev/null 2>&1 || {
+  _manifest_jq -es '.[] | .approved == true and .approval_provenance == "human"' "$manifest_path" >/dev/null 2>&1 || {
     echo "manifest-write: $tid holds no human approval to bind a plan to" >&2
     return 5
   }
@@ -819,11 +819,11 @@ _manifest_write_transition() {
   # (e.g. needs-info hand-applied to an ad-hoc ticket before appraise-start
   # ever ran) must not be forced to invent one. rev/flags/pending_event
   # still advance; only the stage field is conditionally skipped.
-  if ! echo "$flags" | jq -e 'type == "array"' >/dev/null 2>&1; then
+  if ! echo "$flags" | jq -es '.[] | type == "array"' >/dev/null 2>&1; then
     echo "manifest-write: flags must be a JSON array, got '$flags'" >&2
     return 3
   fi
-  if [ -n "$pending" ] && ! echo "$pending" | jq -e 'type == "object"' >/dev/null 2>&1; then
+  if [ -n "$pending" ] && ! echo "$pending" | jq -es '.[] | type == "object"' >/dev/null 2>&1; then
     echo "manifest-write: pending_event must be a JSON object, got '$pending'" >&2
     return 3
   fi
@@ -1054,16 +1054,16 @@ set_ticket_readiness() {
     return 3
     ;;
   esac
-  if ! echo "$missing" | jq -e 'type == "array"' >/dev/null 2>&1; then
+  if ! echo "$missing" | jq -es '.[] | type == "array"' >/dev/null 2>&1; then
     echo "manifest-write: missing must be a JSON array, got '$missing'" >&2
     return 3
   fi
-  if ! echo "$advisory" | jq -e 'type == "array"' >/dev/null 2>&1; then
+  if ! echo "$advisory" | jq -es '.[] | type == "array"' >/dev/null 2>&1; then
     echo "manifest-write: advisory must be a JSON array, got '$advisory'" >&2
     return 3
   fi
   if [ -n "$extras" ]; then
-    if ! echo "$extras" | jq -e 'type == "object"' >/dev/null 2>&1; then
+    if ! echo "$extras" | jq -es '.[] | type == "object"' >/dev/null 2>&1; then
       echo "manifest-write: extras must be a JSON object, got '$extras'" >&2
       return 3
     fi
@@ -1296,7 +1296,7 @@ dor_semantic_blocking_codes() {
 set_ticket_semantic() {
   local tid="$1" semantic_json="$2"
 
-  if ! echo "$semantic_json" | jq -e 'type == "object"' >/dev/null 2>&1; then
+  if ! echo "$semantic_json" | jq -es '.[] | type == "object"' >/dev/null 2>&1; then
     echo "manifest-write: semantic_json must be a JSON object, got '$semantic_json'" >&2
     return 3
   fi
@@ -1310,7 +1310,7 @@ set_ticket_semantic() {
 
   _manifest_lock "$manifest_path" || return 1
 
-  if ! _manifest_jq -e '(.ready // null) != null' "$manifest_path" >/dev/null 2>&1; then
+  if ! _manifest_jq -es '.[] | (.ready // null) != null' "$manifest_path" >/dev/null 2>&1; then
     _manifest_unlock
     echo "manifest-write: ticket $tid has no ready object — set_ticket_readiness must run first" >&2
     return 3
@@ -1347,7 +1347,7 @@ set_ticket_semantic() {
 set_ticket_harness_error() {
   local tid="$1" harness_json="$2"
 
-  if ! echo "$harness_json" | jq -e 'type == "object" or type == "null"' >/dev/null 2>&1; then
+  if ! echo "$harness_json" | jq -es '.[] | type == "object" or type == "null"' >/dev/null 2>&1; then
     echo "manifest-write: harness_json must be a JSON object or null, got '$harness_json'" >&2
     return 3
   fi
@@ -1358,7 +1358,7 @@ set_ticket_harness_error() {
 
   _manifest_lock "$manifest_path" || return 1
 
-  if ! _manifest_jq -e '(.ready // null) != null' "$manifest_path" >/dev/null 2>&1; then
+  if ! _manifest_jq -es '.[] | (.ready // null) != null' "$manifest_path" >/dev/null 2>&1; then
     _manifest_unlock
     echo "manifest-write: ticket $tid has no ready object — set_ticket_readiness must run first" >&2
     return 3
@@ -1390,7 +1390,7 @@ set_ticket_harness_error() {
 set_ticket_lineage() {
   local tid="$1" lineage_json="$2"
 
-  if ! echo "$lineage_json" | jq -e 'type == "object"' >/dev/null 2>&1; then
+  if ! echo "$lineage_json" | jq -es '.[] | type == "object"' >/dev/null 2>&1; then
     echo "manifest-write: lineage_json must be a JSON object, got '$lineage_json'" >&2
     return 3
   fi
@@ -1401,7 +1401,7 @@ set_ticket_lineage() {
 
   _manifest_lock "$manifest_path" || return 1
 
-  if ! _manifest_jq -e '(.ready // null) != null' "$manifest_path" >/dev/null 2>&1; then
+  if ! _manifest_jq -es '.[] | (.ready // null) != null' "$manifest_path" >/dev/null 2>&1; then
     _manifest_unlock
     echo "manifest-write: ticket $tid has no ready object — set_ticket_readiness must run first" >&2
     return 3
@@ -1435,7 +1435,7 @@ set_ticket_lineage() {
 set_ticket_demotions() {
   local tid="$1" demotions_json="$2"
 
-  if ! echo "$demotions_json" | jq -e 'type == "object" and length > 0
+  if ! echo "$demotions_json" | jq -es '.[] | type == "object" and length > 0
       and all(.[]; type == "object"
         and ((.by // "") | type == "string" and length > 0)
         and ((.body_hash // "") | type == "string" and length > 0))' >/dev/null 2>&1; then
@@ -1455,7 +1455,7 @@ set_ticket_demotions() {
 
   _manifest_lock "$manifest_path" || return 1
 
-  if ! _manifest_jq -e '(.ready // null) != null' "$manifest_path" >/dev/null 2>&1; then
+  if ! _manifest_jq -es '.[] | (.ready // null) != null' "$manifest_path" >/dev/null 2>&1; then
     _manifest_unlock
     echo "manifest-write: ticket $tid has no ready object — set_ticket_readiness must run first" >&2
     return 3

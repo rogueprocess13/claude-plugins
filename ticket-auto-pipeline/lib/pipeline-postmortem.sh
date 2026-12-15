@@ -486,7 +486,7 @@ _signature_known() {
   local _sig_file="${_state_dir}/signatures.json"
 
   if [ -f "$_sig_file" ]; then
-    if jq -e --arg sig "$signature" '.[$sig] != null' "$_sig_file" >/dev/null 2>&1; then
+    if jq -es --arg sig "$signature" '.[] | .[$sig] != null' "$_sig_file" >/dev/null 2>&1; then
       return 0 # Known
     fi
   fi

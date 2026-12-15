@@ -415,21 +415,21 @@ _rs_inspector_validate() {
     source "$_RS_DIR/phase-inspector.sh" 2>/dev/null || exit 0
     compute_inspector_verdict "$_rs_phase" "$log" "$(_rs_extra_phases)"
   ) || det=""
-  jq -e 'type == "object" and has("verdict") and has("signals")' <<<"$det" >/dev/null 2>&1 || return 0
+  jq -es '.[] | type == "object" and has("verdict") and has("signals")' <<<"$det" >/dev/null 2>&1 || return 0
   # Last line for this phase, whatever its claimed source. A line with no
   # parseable .phase cannot be attributed elsewhere, so it counts as a claim
   # for this phase (at worst bash re-asserts its own verdict).
   local claim="" j="" ph=""
   while IFS= read -r j; do
-    if ph=$(jq -er '.phase' <<<"$j" 2>/dev/null); then
+    if ph=$(jq -ers '.[] | .phase' <<<"$j" 2>/dev/null); then
       [ "$ph" = "$_rs_phase" ] && claim="$j"
     else
       claim="$j"
     fi
   done < <(grep '^[^|]*|META|phase-inspector|' "$log" 2>/dev/null |
     awk -F'|' '{s=$5; for(i=6;i<=NF;i++) s=s"|"$i; print s}')
-  if [ -n "$claim" ] && jq -e --argjson d "$det" \
-    'type == "object" and .verdict == $d.verdict and .signals == $d.signals' \
+  if [ -n "$claim" ] && jq -es --argjson d "$det" \
+    '.[] | type == "object" and .verdict == $d.verdict and .signals == $d.signals' \
     <<<"$claim" >/dev/null 2>&1; then
     return 0
   fi
@@ -441,8 +441,8 @@ _rs_inspector_validate() {
     source "$_RS_DIR/inspect-verifiers.sh" 2>/dev/null || exit 0
     validate_phase_inspector "$claim" "$det" "$_rs_phase" 2>/dev/null
   ) || out=""
-  if ! jq -e --argjson d "$det" --arg p "$_rs_phase" \
-    'type == "object" and .agent_overridden == true and .phase == $p
+  if ! jq -es --argjson d "$det" --arg p "$_rs_phase" \
+    '.[] | type == "object" and .agent_overridden == true and .phase == $p
      and .verdict == $d.verdict and .signals == $d.signals' <<<"$out" >/dev/null 2>&1; then
     out=$(jq -c --arg p "$_rs_phase" \
       '. + {phase: $p, bash_validated: true, agent_overridden: true, agent_claim: null}' \

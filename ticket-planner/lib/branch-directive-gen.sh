@@ -269,7 +269,7 @@ branch_directive_generate() {
   local directive_json="$1"
 
   # Validate JSON parseable
-  if ! echo "$directive_json" | jq -e . >/dev/null 2>&1; then
+  if ! echo "$directive_json" | jq -es '.[]' >/dev/null 2>&1; then
     echo "branch-directive-gen: invalid JSON input" >&2
     return 1
   fi

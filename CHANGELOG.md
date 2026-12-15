@@ -17,6 +17,12 @@ marketplace. Where a release also moved `ticket-planner`, `fleet-controller`, or
 > - **0.19.0 never existed.** `plugin.json` went 0.18.0 → 0.20.0. The Phase 2
 >   commit message claims `0.19.0→0.20.0`, but no 0.19.0 was ever committed.
 
+## 0.216.1 / fleet-controller 0.125.2 / ticket-planner 0.93.1 (2026-12-15) — JSON checks on jq 1.6
+
+- **Fix: an empty value passed the JSON checks on jq 1.6** (Debian 12). `jq -e <filter>` on empty input exits 0 on jq 1.6 and 4 on jq 1.7. A check such as `echo "$X" | jq -e 'type == "array"'` therefore let an empty `X` through. Worst case: nothing that creates a manifest writes `flags`, so the first `flow.sh` transition of a ticket or an epic exited 2 ("invalid JSON text passed to --argjson") and so did each later try. Other cases: an empty manifest file read as a valid one, `merge-poll.sh` took a Review ticket with no `flags` as reviewed, and the merge gate took empty `gh pr checks` output as a list of checks.
+- The checks now read with `-s`: `jq -es '.[] | <filter>'`, which fails on empty input on both versions. On jq 1.7 nothing changes.
+- Tests: `jq16-shim.sh` makes the installed jq behave like 1.6 for this case, so the new tests fail on any jq version when a check loses its `-s`.
+
 ## fleet-controller 0.125.1 (2026-12-15) — a helper never imports Python from a worker's folder
 
 - **Security, two-user split only** (found by the split image's level 4 check): the narrowed helper environment dropped every `PYTHON*` name, `PYTHONSAFEPATH` too. `fleet-notify.sh` runs `python3 -c "import json"` in the project folder, so a `json.py` planted there by a worker ran as control. The narrowed environment now always sets `PYTHONSAFEPATH=1`, and so do the notifier's two cleared environments.

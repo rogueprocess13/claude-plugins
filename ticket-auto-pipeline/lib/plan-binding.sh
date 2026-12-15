@@ -318,8 +318,8 @@ _pb_recorded() {
   declare -f get_ticket_manifest_path >/dev/null 2>&1 || return 2
   path=$(get_ticket_manifest_path "$1" 2>/dev/null) || return 2
   [ -f "$path" ] || return 2
-  jq -e 'has("approved_plan") and .approved_plan != null' "$path" >/dev/null 2>&1 || {
-    jq -e 'type == "object"' "$path" >/dev/null 2>&1 && return 1
+  jq -es '.[] | has("approved_plan") and .approved_plan != null' "$path" >/dev/null 2>&1 || {
+    jq -es '.[] | type == "object"' "$path" >/dev/null 2>&1 && return 1
     return 2
   }
   jq -ec '.approved_plan
