@@ -15,6 +15,7 @@ Written from the protocol page, not from the client: the shared cases in
 
 import base64
 import errno
+import fcntl
 import json
 import os
 import re
@@ -22,8 +23,10 @@ import secrets
 import select
 import signal
 import socket
+import struct
 import subprocess
 import sys
+import termios
 import threading
 import time
 from datetime import datetime, timezone
@@ -40,6 +43,8 @@ PROBE_ITEMS = ('2', '3', '4', '5', '7', '9', '10', '11', '12', '13')
 LAUNCH = (
     'import ctypes,json,os,sys\n'
     'ctypes.CDLL(None).prctl(36,1,0,0,0)\n'  # PR_SET_CHILD_SUBREAPER
+    'if os.isatty(0):\n'  # a shell: its controlling terminal
+    ' import fcntl,termios;fcntl.ioctl(0,termios.TIOCSCTTY,0)\n'
     's=open("/proc/self/stat").read();t=s[s.rfind(")")+2:].split()[19]\n'
     'e=json.loads(sys.argv[1])\n'
     'if sys.argv[2]=="1":\n'
@@ -141,7 +146,7 @@ class FakeSpawner:
     """`with FakeSpawner(root) as sp:` serves on `sp.socket_path`."""
 
     def __init__(self, root, workspace=None, allow=None, env_allow=None,
-                 limit=64):
+                 limit=64, job_limit=32, shell_grace=600):
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
         self.socket_path = str(self.root / 'spawner.sock')
@@ -151,6 +156,9 @@ class FakeSpawner:
         self.allow = allow            # [(kind, path, [args])] or None: any
         self.env_allow = env_allow    # names, or None: any not refused
         self.limit = limit
+        self.job_limit = job_limit
+        self.jobs = 0
+        self.shell_grace = shell_grace  # seconds an exited shell is kept
         self.capture_max = None
         self.peer = 'control'
         self.mode = {'two_user': 1, 'managed': 0}
@@ -211,7 +219,7 @@ class FakeSpawner:
                 return
             while self.hang and not self.stopping:
                 time.sleep(0.01)
-            fd = None
+            fd = shell = None
             try:
                 if peer == 'worker':
                     raise Refused('PEER_REFUSED')
@@ -219,6 +227,8 @@ class FakeSpawner:
                 if request is None:
                     return
                 reply, fd = self._handle(request, peer)
+                if fd is not None:
+                    shell = self.handles[reply['handle']]
                 if request['request'] == 'start' and self.drop_replies:
                     self.drop_replies -= 1
                     return
@@ -226,14 +236,32 @@ class FakeSpawner:
                 reply = exc.reply
             data = json.dumps(reply).encode() + b'\n'
             assert len(data) <= MAX
+            delivered = False
             try:
                 if fd is None:
                     conn.sendall(data)
                 else:
-                    socket.send_fds(conn, [data], [fd])
-                    os.close(fd)
+                    delivered = socket.send_fds(
+                        conn, [data], [fd]) == len(data)
             except OSError:
-                return
+                pass
+            finally:
+                if fd is not None:
+                    os.close(fd)
+            if shell:
+                threading.Thread(
+                    target=self._release_shell, daemon=True, args=(
+                        shell, self.shell_grace
+                        if delivered and peer != 'root' else 0)).start()
+
+    def _release_shell(self, item, grace):
+        """Release a shell's handle `grace` seconds after it exited, when no
+        `wait` did."""
+        item['done'].wait()
+        time.sleep(grace)
+        with self.lock:
+            if item['handle'] in self.handles:
+                self._release(item)
 
     @staticmethod
     def _read(conn):
@@ -387,9 +415,9 @@ class FakeSpawner:
                 if ref not in done and s['fields']['capture']
                 for n in s['fields']['capture'].values()}
 
-    def _new_item(self, f):
+    def _new_item(self, f, terminal=None):
         proc = self._spawn(f['argv'], self._check_env(f['env']), f['cwd'],
-                           True)
+                           True, terminal)
         item = {
             'handle': 'h-' + secrets.token_hex(8), 'pid': proc.pid,
             'start_ticks': _ticks_and_session(proc.pid)[0],
@@ -405,7 +433,7 @@ class FakeSpawner:
                          daemon=True).start()
         return item
 
-    def _spawn(self, argv, env, cwd, inject):
+    def _spawn(self, argv, env, cwd, inject, terminal=None):
         told, tell = os.pipe()
         os.set_inheritable(tell, False)
         # `pass_fds` keeps it over the first exec; the launcher's own exec
@@ -418,16 +446,17 @@ class FakeSpawner:
             proc = subprocess.Popen(
                 [sys.executable, '-I', '-c', launcher, json.dumps(env),
                  '1' if inject else '0', str(tell), *argv],
-                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE, cwd=cwd, env={}, pass_fds=(tell,),
+                stdin=terminal or subprocess.DEVNULL,
+                stdout=terminal or subprocess.PIPE,
+                stderr=terminal or subprocess.PIPE, cwd=cwd, env={}, pass_fds=(tell,),
                 start_new_session=True)
             self.leaders.add(proc.pid)
         os.close(tell)
         with open(told) as pipe:
             failed = pipe.read()
         if failed:
-            proc.stdout.close()
-            proc.stderr.close()
+            for pipe in filter(None, (proc.stdout, proc.stderr)):
+                pipe.close()
             self._reap(proc)
             raise Refused('START_FAILED', errno.errorcode[int(failed)])
         return proc
@@ -487,7 +516,8 @@ class FakeSpawner:
         swept = threading.Event()
         pumps = [threading.Thread(target=self._pump, args=(pipe, sink, swept),
                                   daemon=True)
-                 for pipe, sink in zip((proc.stdout, proc.stderr), sinks)]
+                 for pipe, sink in zip((proc.stdout, proc.stderr), sinks)
+                 if pipe]
         for pump in pumps:
             pump.start()
         end = None if timeout is None else time.monotonic() + timeout
@@ -530,7 +560,8 @@ class FakeSpawner:
 
     def _sweep_pass(self):
         """End what no live handle owns. Returns how many processes were
-        ended or could not be judged."""
+        ended or could not be judged. Simpler than the page: nothing is
+        stopped for the look, so a process that forks fast can escape it."""
         live = set()
         for pid in self.leaders:
             try:
@@ -628,12 +659,15 @@ class FakeSpawner:
             if not item['done'].is_set():
                 return {'state': 'running'}
             if f.get('release'):
-                self._reap(item['proc'])
-                del self.handles[f['handle']]
-                del self.starts[item['ref']]
+                self._release(item)
             return {'state': 'exited', 'exit_type': item['exit'][0],
                     'exit_code': item['exit'][1],
                     'truncated': dict(item['truncated'])}
+
+    def _release(self, item):
+        self._reap(item['proc'])
+        del self.handles[item['handle']]
+        del self.starts[item['ref'] or item['handle']]
 
     def _do_held(self, _f):
         rows = []
@@ -664,6 +698,17 @@ class FakeSpawner:
     def _do_job(self, f, listed=True):
         if self.stopping:
             raise Refused('STOPPING')
+        with self.lock:
+            if self.jobs >= self.job_limit:
+                raise Refused('LIMIT_REACHED')
+            self.jobs += 1
+        try:
+            return self._run_job(f, listed)
+        finally:
+            with self.lock:
+                self.jobs -= 1
+
+    def _run_job(self, f, listed):
         if listed:
             self._check_allow('job', f['argv'])
         env = self._check_env(f['env'])
@@ -684,9 +729,28 @@ class FakeSpawner:
     def _do_selftest(self, f):
         return self._do_job(f, listed=False)
 
-    def _do_shell(self, _f):
-        # No pseudo terminal here: fleetd never asks for a shell.
-        raise Refused('INTERNAL')
+    def _do_shell(self, f):
+        same = {'argv': ['/bin/bash', '--noprofile', '--norc', '-i'],
+                'env': {}, 'cwd': str(self.workspace), 'ref': '',
+                'kind': 'shell', 'ticket': '', 'generation': 0, 'phase': '',
+                'session_id': '', 'capture': None}
+        with self.lock:
+            if self.stopping:
+                raise Refused('STOPPING')
+            if len(self.starts) >= self.limit:
+                raise Refused('LIMIT_REACHED')
+            master, slave = os.openpty()
+            try:
+                fcntl.ioctl(master, termios.TIOCSWINSZ,
+                            struct.pack('4H', f['rows'], f['cols'], 0, 0))
+                item = self._new_item(same, slave)
+            except Refused:
+                os.close(master)
+                raise
+            finally:
+                os.close(slave)
+            self.starts[item['handle']] = {'fields': same}
+        return dict(self._started(item), _fd=master)
 
     def _do_capture_remove(self, f):
         if not NAME.match(f['name']):

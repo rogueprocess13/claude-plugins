@@ -127,6 +127,46 @@ class FakeHolds(unittest.TestCase):
         self.sp.sweep_stuck = False
         self.assertTrue(self.sp.handles[ended['handle']]['done'].wait(10))
 
+    def shell(self):
+        """A shell as control; returns its handle and the master."""
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.settimeout(10)
+            sock.connect(self.sp.socket_path)
+            sock.sendall(b'{"v":1,"request":"shell","rows":24,"cols":80}\n')
+            data, fds, _, _ = socket.recv_fds(sock, 65536, 4)
+        self.assertEqual(len(fds), 1)
+        return json.loads(data)['handle'], fds[0]
+
+    def until(self, test):
+        end = time.monotonic() + 20
+        while not test():
+            self.assertLess(time.monotonic(), end)
+            time.sleep(0.02)
+
+    def test_an_exited_shell_is_released_after_the_grace_time(self):
+        self.sp.shell_grace = 0.3
+        worker = self.start('a', 1, argv=['/bin/sh', '-c', 'exit 0'])
+        handle, master = self.shell()
+        time.sleep(0.8)  # it still runs: the grace time has not begun
+        self.assertEqual(self.ask('wait', handle=handle)['state'], 'running')
+        os.close(master)
+        self.until(lambda: handle not in self.sp.handles)
+        # The handle of a `start` stays until a `wait` releases it.
+        self.assertEqual(
+            self.ask('wait', handle=worker['handle'])['state'], 'exited')
+
+    def test_a_shell_whose_reply_was_not_delivered_is_released(self):
+        self.sp.hang = True  # so that the client is gone before the reply
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.connect(self.sp.socket_path)
+            sock.sendall(b'{"v":1,"request":"shell","rows":24,"cols":80}\n')
+        released, release = [], self.sp._release
+        self.sp._release = lambda item: (release(item), released.append(item))
+        self.sp.hang = False
+        self.until(lambda: released)
+        self.assertEqual(released[0]['kind'], 'shell')
+        self.assertEqual(self.sp.handles, {})
+
     def test_a_process_whose_first_thread_ended_is_no_zombie(self):
         """It reads `Z`, and its other thread runs on: the sweep ends it.
         Its leader, not yet released, is a zombie and is skipped."""

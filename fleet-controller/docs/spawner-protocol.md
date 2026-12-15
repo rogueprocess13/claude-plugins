@@ -84,7 +84,7 @@ A **handle** is a string the server makes for each `start` and `shell`: 1 to 64 
 A handle has one of two states, `running` and `exited`, and then it is released and gone.
 
 - **`running`** lasts from the start until all of this is done: the leader has exited, [the sweep](#the-sweep) has ended, what the output pipes still hold is read, and the capture files are closed. So when a client sees `exited`, the captures are complete. After the sweep the server reads each pipe until it is empty or at its end and then closes it: it never waits for an end of file, because another process may hold the write end.
-- **`exited`** lasts until a `wait` with `release` true. The exit is kept for as long as that takes, also across a restart of fleetd.
+- **`exited`** lasts until a `wait` with `release` true. Only a [`shell`](#shell) may be released by the server itself. The exit is kept for as long as that takes, also across a restart of fleetd.
 - **The server MUST NOT reap the leader before the handle is released.** It learns of the exit with `waitid(..., WEXITED | WNOWAIT)` and leaves the process as a zombie. So the pid and the session id of an unreleased handle can never belong to another process, and one pid never stands for two unreleased handles.
 - At most 64 handles of all kinds may be unreleased, else `LIMIT_REACHED`. A start in progress takes one of the 64 places.
 - A handle is **live** while its leader has not exited. A `job`, a `selftest` and a `probe` have no handle that a client can name, but while their leader runs they are live handles for the sweep.
@@ -101,8 +101,8 @@ It ends, with `KILL`, every process of the worker uid, unless one of these is tr
 A worker's tools run commands in sessions of their own, so the session alone does not say whose a process is. The parent chain does, because **every leader is a child subreaper** (`PR_SET_CHILD_SUBREAPER`, set before `exec` and kept across it): a detached child of a live leader stays below that leader, and what an ended leader leaves falls to PID 1 and is swept.
 
 - **A zombie is never something to end.** A process that has ended and waits to be reaped has nothing left to stop, and no signal removes it. The server skips it, above all the leader of every unreleased handle, which the server itself keeps as a zombie: a sweep that counted it would never end, and no handle would reach `exited`.
-- **State `Z` alone does not make a zombie.** A process whose first thread has ended while others still run reads `Z` too, and its code goes on. Only state `Z` with a thread count of at most 1 (field 20 of `/proc/<pid>/stat`) is a zombie (a process that is being reaped can read 0). With more threads the process is judged and ended like any other, and a leader in that state has not exited. `/proc/<pid>` of such a process may belong to root, so the server takes the uid from the `Uid:` line of `/proc/<pid>/status`, never from the owner of the folder.
-- The sweep is done when one whole pass over the processes found nothing to end and nothing it could not judge.
+- **State `Z` alone does not make a zombie.** A process whose first thread has ended while others still run reads `Z` too, and its code goes on. Only state `Z` with a thread count of at most 1 (field 20 of `/proc/<pid>/stat`) is a zombie (a process that is being reaped can read 0). With more threads the process is judged and ended like any other, and a leader in that state has not exited. The server takes the uid from the `Uid:` line of `/proc/<pid>/status`, never from who owns something in `/proc`: for a process in that state, and for one that is not dumpable, root owns the files in `/proc/<pid>`, not necessarily the folder.
+- The sweep is done only after one whole pass that found nothing to end and in which every process of the worker uid was judged while none of them could fork (for example because the server stopped them all with `SIGSTOP` for the look and then continued the ones that stay). A process that was listed but gone when it was judged counts as not judged. Otherwise a process that keeps forking and exiting escapes the sweep.
 - A parent chain that cannot be read to its end (a process on it exited meanwhile) is read again in the next pass. It is never a reason to end the process.
 - A start in progress is never swept, at any point between the fork and the child's own session and uid.
 - **It may not finish** (a fork bomb). One pass is bounded: it ends each process it found at most once. Between two passes the server serves other requests. The handle stays `running` until the sweep is done, however long that takes, and so does every other handle whose leader has exited.
@@ -151,8 +151,9 @@ Then the child:
 
 - `setsid`, and child subreaper ([The sweep](#the-sweep))
 - `setgroups`, `setgid`, `setuid` to the worker
-- every capability set (permitted, effective, inheritable, ambient) and the bounding set empty
+- the permitted, effective, inheritable and ambient capability sets empty
 - `no_new_privs` set
+- the bounding set holds at most the server's own start capabilities (`SETUID`, `SETGID`, `KILL`), which `no_new_privs` makes useless
 - signal mask empty and every signal disposition the default
 - no inherited descriptor above 2, standard input from `/dev/null`
 - umask 002, `fchdir` to the descriptor of step 6, the environment, `exec`
@@ -241,7 +242,11 @@ Runs one program from the allow-list (kind `job`) as the worker, to its end, and
 | `argv`, `env`, `cwd` | as for `start` | required |
 | `timeout_ms` | integer, 1 to 600000 | required |
 
-Checks 1 and 4 to 6 of `start`. A job has no handle, but it is a live one for [the sweep](#the-sweep) while it runs. At the limit the server sends `KILL` to its process group. The reply is sent after the sweep.
+Checks 1 and 3 to 6 of `start`, where check 3 counts jobs: at most 32 jobs (a `selftest` counts as one) have a place, and one more is `LIMIT_REACHED`. These places are not among the 64 of the handles. A job's place is free again after its sweep.
+
+A job has no handle, but it is a live one for [the sweep](#the-sweep) while it runs. At the limit the server sends `KILL` to its process group. The reply is sent after the sweep.
+
+**A client that goes away does not end its job.** The job runs on to its own end or its time limit, the server drops the result, and the place is freed after the sweep as always. The server MUST NOT signal a job because its connection closed: a git write would be cut in half.
 
 ```json
 {"v": 1, "ok": true, "exit_type": "exit", "exit_code": 0, "timed_out": false,
@@ -257,9 +262,15 @@ Checks 1 and 4 to 6 of `start`. A job has no handle, but it is a live one for [t
 |---|---|---|
 | `rows`, `cols` | integer, 1 to 1000 | required |
 
-The server opens a new pseudo terminal, starts a login shell as the worker on it, and sends the reply of `start` (`handle`, `pid`, `start_ticks`) with the terminal's master as the only descriptor, in one `SCM_RIGHTS` message with the first byte of the line. It keeps no copy of the master. Checks 1 and 3 of `start`. The client ends the shell with `signal` and takes the exit with `wait`.
+The server opens a new pseudo terminal, starts a login shell as the worker with it as controlling terminal, and sends the reply of `start` (`handle`, `pid`, `start_ticks`) with the terminal's master as the only descriptor, in one `SCM_RIGHTS` message with the first byte of the line. It keeps no copy of the master. Checks 1 and 3 of `start`. The client ends the shell with `signal` and takes the exit with `wait`.
 
-uid 0 may not send `signal` or `wait`. The server releases a shell that uid 0 asked for by itself when it exits.
+The connection closes with the reply, as for every request. So that abandoned shells do not use up the 64 places, the server releases a shell's handle by itself:
+
+- when the shell has exited and the reply to its request could not be delivered (the send failed or took only part of the line), at once;
+- when the shell has been `exited` for 10 minutes and no `wait` released it;
+- when uid 0 asked for the shell, as soon as it has exited: uid 0 may not send `signal` or `wait`.
+
+None of these ends or releases a shell that still runs. A shell whose reply was not delivered gets the hangup of its terminal, because the server closes the master either way. Until the server releases the handle, `wait` answers as for any handle, and `NO_SUCH_HANDLE` after it. The server never releases the handle of a `start` by itself.
 
 ### `mode`
 
@@ -277,7 +288,7 @@ Both are the integers 0 or 1. A bad file is `two_user` 1, `managed` 0.
 
 ### `selftest`
 
-Only in a **test build**: an image that holds a marker file, owned by root and written when the image was built. Nothing else makes a test build: no environment variable, no request and no key of the deployment file. Without the marker the reply is the one for a request that does not exist, `UNKNOWN_REQUEST`. The fields, limits and reply of `job`, but any absolute path may be run. It lets a smoke test act as the worker.
+Only in a **test build**: an image that holds the marker file `/opt/dexter-root/test-build`, owned by root and written when the image was built. Nothing else makes a test build: no environment variable, no request and no key of the deployment file. Without the marker the reply is the one for a request that does not exist, `UNKNOWN_REQUEST`. The fields, limits and reply of `job`, but any absolute path may be run. It lets a smoke test act as the worker.
 
 ## Environment
 
@@ -313,7 +324,7 @@ Every pattern on this page matches the whole string. A name that ends in a newli
 | `UNKNOWN_REQUEST` | no such request in this build |
 | `UNKNOWN_FIELD`, `MISSING_FIELD`, `BAD_FIELD` | `detail` names the field; `ref` also when a repeat differs from the first request |
 | `STOPPING` | the server is ending; nothing is started any more |
-| `LIMIT_REACHED` | 64 handles unreleased or being started |
+| `LIMIT_REACHED` | 64 handles unreleased or being started, or 32 jobs running |
 | `EXECUTABLE_REFUSED` | executable or arguments are not on the list |
 | `ENV_REFUSED` | `detail` names the variable |
 | `CWD_REFUSED` | not a folder below the workspace, or a link on the way |
@@ -342,7 +353,7 @@ How `fleetd/spawner_backend.py` uses the protocol:
 
 `fleetd/tests/fixtures/spawner/setup.json` describes the world the cases need; `cases.json` holds the cases; `fleetd/tests/_spawner_replay.py` (stdlib only) runs them against any server. This plugin runs them against its fake spawner, the Dexter image against the real one.
 
-`setup.json`: `executables` (file name to shell script text, made executable in one folder, `@BIN@`), `allow` (rows of kind, executable and the exact argument list allowed), `env_allow` (the names on the server's list), `folders`, `files` and `links` to make below one scratch folder `@ROOT@`, and `workspace`, the folder the server takes as its workspace (`@WORKSPACE@`).
+`setup.json`: `executables` (file name to shell script text, made executable in one folder, `@BIN@`), `allow` (rows of kind, executable and the exact argument list allowed), `env_allow` (the names on the server's list), `folders`, `files` and `links` to make below one scratch folder `@ROOT@`, and `workspace`, the folder the server takes as its workspace (`@WORKSPACE@`). The worker must be able to write in `@WORKSPACE@/tickets`. The runner never takes a descriptor, so the terminal of a `shell` is closed as soon as its reply is read.
 
 A case has `id`, `covers` and `steps`. A step has one of these:
 
@@ -352,6 +363,7 @@ A case has `id`, `covers` and `steps`. A step has one of these:
 | `expect` | the reply. It must have the same keys, no more and no fewer. `"closed"` means the connection ends with no reply |
 | `peer` | `control` (default), `root` or `worker` |
 | `until` | true: the step is done again, for at most 15 seconds, until it matches |
+| `drop` | a number: the request is sent on that many connections, each closed at once with no reply read. Has no `expect` |
 | `together` | a number: the request is sent on that many connections before any reply is read. Every reply must match, and what the first one binds must be the same in the others |
 | `capture` | `{"name", "text"}`: the capture file holds exactly this text. May have `until` |
 

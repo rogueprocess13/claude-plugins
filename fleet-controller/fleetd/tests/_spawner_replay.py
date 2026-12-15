@@ -162,6 +162,11 @@ def run_case(case, names, connect, capture_dir):
             data = (step['send_raw'] * step.get('repeat', 1)).encode()
         else:
             data = (json.dumps(_bound(step['send'], bound)) + '\n').encode()
+        for _ in range(step.get('drop', 0)):
+            with connect(step.get('peer', 'control')) as sock:
+                sock.sendall(data)
+        if 'drop' in step:
+            continue
         if 'together' in step:
             bad = _together(step, data, bound, connect)
             if bad:
