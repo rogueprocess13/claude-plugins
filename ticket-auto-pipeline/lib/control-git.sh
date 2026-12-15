@@ -231,9 +231,13 @@ _control_git_run_with() {
       GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_ATTR_SOURCE \
       GIT_CONFIG GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT \
       GIT_EXTERNAL_DIFF GIT_SSH GIT_SSH_COMMAND GIT_PROXY_COMMAND
-    for _cgr_n in "${!GIT_CONFIG_KEY_@}" "${!GIT_CONFIG_VALUE_@}"; do
-      unset "$_cgr_n"
-    done
+    # Without GIT_CONFIG_COUNT git reads none of these. zsh, an agent's shell,
+    # has no such expansion and would end the call here.
+    if [ -z "${ZSH_VERSION:-}" ]; then
+      for _cgr_n in "${!GIT_CONFIG_KEY_@}" "${!GIT_CONFIG_VALUE_@}"; do
+        unset "$_cgr_n"
+      done
+    fi
     export GIT_NO_REPLACE_OBJECTS=1 GIT_OPTIONAL_LOCKS=0 \
       GIT_TERMINAL_PROMPT=0 GIT_PAGER=cat GIT_NO_LAZY_FETCH=1
     _cgr_pre=()
