@@ -7,10 +7,14 @@
         fail by itself later, one ticket at a time, and the detection scan
         hides the stderr line of a library it cannot load.
     script_root_trust_problem(root)
-        Why a worker could change the root, as a short text, or None. Warn
-        only in this version: fleetd prints one line at start and goes on.
-        There is no setting for it. It becomes a refusal when workers run as
-        a second Linux user (a later phase).
+        Why a worker could change the root, as a short text, or None. With
+        one Linux user it is a warning: fleetd prints one line at start and
+        goes on. There is no setting for it. In a two-user deployment
+        (`helper.two_user`, from the deployment file only) it is a refusal
+        (`trust_refusal`, code `SCRIPT_ROOT_NOT_TRUSTED`; two-user-split
+        P7): fleetd does not start, and the self-check's item `script-root`
+        fails when the folder changes later. The workers' home is then the
+        home of the worker's user, not fleetd's own `HOME`.
 
 The list of files is `script_root_files.txt` beside this module, plus three
 kinds read from the root itself: every `script` and every
@@ -24,10 +28,10 @@ such file, or with a version below the `ticket-auto-pipeline` line of
 `requires.tsv`, is refused, because it passes every file check and still
 lacks the code that reads the root.
 
-Neither check is a protection: fleetd and its workers are one Linux user, so
-a worker can write the root however it is laid out, and nothing here compares
-a file's content with anything. With the setting unset nothing in this module
-runs.
+Neither check is a protection while fleetd and its workers are one Linux
+user: a worker can write the root however it is laid out, and nothing here
+compares a file's content with anything. With the setting unset nothing in
+this module runs.
 
 Stdlib only. Nothing here raises.
 """
@@ -47,6 +51,7 @@ except ImportError:  # run beside helper.py as a script (the env check)
 
 FILES = Path(__file__).resolve().parent / 'script_root_files.txt'
 INCOMPLETE_CODE = 'SCRIPT_ROOT_INCOMPLETE'
+NOT_TRUSTED_CODE = 'SCRIPT_ROOT_NOT_TRUSTED'
 BUILD_SCRIPT = 'fleet-controller/bin/fleet-script-root-build.sh'
 DRIVERS_NAME = 'FLEET_BOARD_DRIVERS'
 DEFAULT_DRIVERS = 'linear'  # `pusher.DEFAULT_DRIVERS`
@@ -313,7 +318,12 @@ def worker_zones(environ=None):
         if value and os.path.isabs(str(value)):
             zones.append((what, _real(value)))
 
-    add("the workers' home folder", env.get('HOME') or str(Path.home()))
+    if _helper.two_user():
+        # Two users: `HOME` is control's own home. The worker's is in the
+        # user database, under the user id the deployment file names.
+        add("the workers' home folder", _helper.worker_home())
+    else:
+        add("the workers' home folder", env.get('HOME') or str(Path.home()))
     add('the fleetd workspace', env.get('FLEETD_WORKSPACE') or os.getcwd())
     add('the worker exchange directory', env.get('FLEET_WORKER_EXCHANGE_DIR'))
     add('REPOS_ROOT', env.get('REPOS_ROOT'))
@@ -393,7 +403,12 @@ def _trust_problems(root, environ, uid, zones, parents_below):
         if parent == here:
             break
         level, here = level + 1, parent
-    for folder, dirs, files in os.walk(real, followlinks=False):
+    unread = []
+    # One user: a folder the walk cannot read is skipped, as before. Two
+    # users: it is a reason, because nothing in it was judged.
+    for folder, dirs, files in os.walk(
+            real, followlinks=False,
+            onerror=unread.append if _helper.two_user() else None):
         for name in sorted(dirs) + sorted(files):
             path = os.path.join(folder, name)
             rel = os.path.relpath(path, real)
@@ -409,6 +424,9 @@ def _trust_problems(root, environ, uid, zones, parents_below):
                 problem = _owner_problem(st, uid)
                 if problem:
                     found.append(f'{rel} {problem}')
+    for error in unread:
+        rel = os.path.relpath(getattr(error, 'filename', None) or real, real)
+        found.append(f'{rel} cannot be read, so nothing in it was checked')
     return found
 
 
@@ -439,6 +457,32 @@ def trust_warning(environ=None):
             f'folder it names: {problem}. This is a warning in this '
             f'version; fleetd and its workers are one Linux user, so the '
             f'folder is not protected in any case')
+
+
+def trust_refusal(environ=None):
+    """`(code, setting, message)` in a two-user deployment whose configured,
+    usable root a worker could change, else None: with one user (the
+    warning stands), with the setting unset, and for a root no rule
+    objects to. A check that cannot run refuses. Names the setting, never
+    its value."""
+    if not _helper.two_user():
+        return None
+    try:
+        root = _helper.configured_root(environ)
+        if root is None or _helper.script_root_problem(environ) is not None:
+            return None
+        problem = script_root_trust_problem(root, environ=environ)
+    except Exception as exc:  # noqa: BLE001 - an unchecked root is refused
+        problem = f'the check could not run ({type(exc).__name__})'
+    if problem is None:
+        return None
+    return (NOT_TRUSTED_CODE, _helper.SCRIPT_ROOT_SETTING,
+            f'{_helper.SCRIPT_ROOT_SETTING} is set and the worker user '
+            f'could change the folder it names: {problem}. In a two-user '
+            f'deployment the folder, everything in it and every folder '
+            f'above it must belong to root or to fleetd\'s own user, with '
+            f'no group or other write bit, outside every folder a worker '
+            f'writes')
 
 
 def stamp_files(path):

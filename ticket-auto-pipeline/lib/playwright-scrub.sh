@@ -13,7 +13,9 @@
 #      "passcode" (any case) becomes `[REDACTED]`;
 #   2. every literal occurrence of the configured UAT test password
 #      (UAT_TEST_PASSWORD env, else the UAT_TEST_PASSWORD field of
-#      ./CLAUDE.md), anywhere in any file, becomes `[REDACTED]`. Values
+#      ./CLAUDE.md; on a host with two Linux users only when that file
+#      belongs to this user or to root), anywhere in any file, becomes
+#      `[REDACTED]`. Values
 #      shorter than 4 characters are not matched literally (too many false
 #      hits); rule 1 still covers them in a password field.
 #
@@ -55,7 +57,13 @@ _ps_secret="${UAT_TEST_PASSWORD:-}"
 if [ -z "$_ps_secret" ] && [ -f ./CLAUDE.md ] && [ -f "$_ps_lib/claude-md-field.sh" ]; then
   # shellcheck source=/dev/null
   source "$_ps_lib/claude-md-field.sh" 2>/dev/null || true
-  if declare -f claude_md_field >/dev/null 2>&1; then
+  # On a host with two Linux users the field is read only from a file of
+  # this user, or of root (claude_md_secret_field); else as before.
+  if declare -f claude_md_secret_field >/dev/null 2>&1; then
+    _ps_secret=$(claude_md_secret_field ./CLAUDE.md UAT_TEST_PASSWORD || true)
+  elif [ -e /etc/fleet-controller/deployment.json ] || [ -L /etc/fleet-controller/deployment.json ]; then
+    _ps_secret=""
+  elif declare -f claude_md_field >/dev/null 2>&1; then
     _ps_secret=$(claude_md_field ./CLAUDE.md UAT_TEST_PASSWORD 2>/dev/null || true)
   fi
 fi

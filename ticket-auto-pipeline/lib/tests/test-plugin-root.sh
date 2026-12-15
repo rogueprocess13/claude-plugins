@@ -14,6 +14,9 @@
 #      argument, a symlinked marker, no jq.
 #   4. The real file: a checkout resolves itself and its siblings.
 #   5. The byte-identical copies resolve from their own plugin.
+#   6. Two Linux users (two-user-split P7): on a host with a deployment file
+#      a record, a pointer or an answer that belongs to another user is not
+#      used; with no file, and for the caller's own files, nothing changes.
 #
 # Every case runs with a temp HOME. Run:
 #   bash ticket-auto-pipeline/lib/tests/test-plugin-root.sh
@@ -179,6 +182,57 @@ mkdir -p "$d/home/.claude/skills/lib"
 cp "$PR" "$d/home/.claude/skills/lib/plugin-root.sh"
 got=$(HOME="$d/home" env -u PLUGIN_ROOT_SELF -u PLUGIN_ROOT_FILE -u FLEET_GENERATION -u FLEET_WORKER_PID bash "$d/home/.claude/skills/lib/plugin-root.sh" ticket-auto-pipeline) || true
 expect "5: the synced copy resolves the recorded install" "$(case_field "$d" EXPECT)" "$got"
+
+echo "--- 6: two Linux users (two-user-split P7) ---"
+# The deployment file's path and the caller's user id are shell variables of
+# plugin-root.sh, set here after sourcing: no case needs root or reads /etc.
+DEPLOY="$TMP/deployment.json"
+: >"$DEPLOY"
+OTHER_UID=$(($(id -u) + 4242))
+# two_user <dir> <deployment file> <uid> — plugin_root in the case's
+# environment; stdout to <dir>/out, stderr to <dir>/err; prints the exit code.
+two_user() {
+  local dir="$1" dep="$2" uid="$3"
+  # shellcheck disable=SC2016
+  run_case "$dir" bash -c 'source "$1"; _PLUGIN_ROOT_DEPLOYMENT_FILE="$2"; _PLUGIN_ROOT_UID="$3"; plugin_root "$4"' \
+    _ "$PR" "$dep" "$uid" "$(case_field "$dir" PLUGIN)"
+}
+expect "6: the deployment file's path is a literal assignment" "1" \
+  "$(grep -cx '_PLUGIN_ROOT_DEPLOYMENT_FILE="/etc/fleet-controller/deployment.json"' "$PR")"
+expect "6: the user id is a literal assignment" "1" "$(grep -cx '_PLUGIN_ROOT_UID=""' "$PR")"
+# shellcheck disable=SC2016
+got=$(_PLUGIN_ROOT_DEPLOYMENT_FILE="$DEPLOY" _PLUGIN_ROOT_UID=7 bash -c 'source "$1"; printf "%s|%s" "$_PLUGIN_ROOT_DEPLOYMENT_FILE" "$_PLUGIN_ROOT_UID"' _ "$PR")
+expect "6: neither is taken from the environment" "/etc/fleet-controller/deployment.json|" "$got"
+for c in one-record two-scopes dev-root dev-root-sibling planner-pointer override-file; do
+  d="$TMP/case-$c"
+  want="$(case_field "$d" EXPECT)|$(case_field "$d" RC)"
+  rc=$(two_user "$d" "$TMP/no-such-deployment.json" "$OTHER_UID")
+  expect "6: $c, no deployment file: unchanged, whoever owns the files" "$want|0" "$(cat "$d/out")|$rc|$(grep -c . "$d/err" || true)"
+  rc=$(two_user "$d" "$DEPLOY" "")
+  expect "6: $c, deployment file, the caller's own files: unchanged" "$want|0" "$(cat "$d/out")|$rc|$(grep -c . "$d/err" || true)"
+  rc=$(two_user "$d" "$DEPLOY" "$OTHER_UID")
+  expect "6: $c, deployment file, another user's files: no folder" "|1" "$(cat "$d/out")|$rc"
+  n=$(grep -c '^plugin-root: .* does not belong to this user or to root' "$d/err") || true
+  if [ "$n" -ge 1 ]; then pass "6: $c names the refused file on stderr"; else fail "6: $c stderr" "no refusal line"; fi
+done
+for c in own-tree own-tree-sibling; do
+  d="$TMP/case-$c"
+  rc=$(two_user "$d" "$DEPLOY" "$OTHER_UID")
+  expect "6: $c, another user's HOME: the caller's own tree still answers" \
+    "$(case_field "$d" EXPECT)|0|0" "$(cat "$d/out")|$rc|$(grep -c . "$d/err" || true)"
+done
+# A dangling link as the deployment file counts as present.
+ln -s "$TMP/nowhere" "$TMP/dangling.json"
+d="$TMP/case-one-record"
+rc=$(two_user "$d" "$TMP/dangling.json" "$OTHER_UID")
+expect "6: a dangling deployment file link counts as present" "|1" "$(cat "$d/out")|$rc"
+# The records listing follows the same rule.
+# shellcheck disable=SC2016
+rc=$(run_case "$d" bash -c 'source "$1"; _PLUGIN_ROOT_DEPLOYMENT_FILE="$2"; _PLUGIN_ROOT_UID="$3"; plugin_root_records' _ "$PR" "$DEPLOY" "$OTHER_UID")
+expect "6: plugin_root_records gives nothing from another user's record" "|1" "$(cat "$d/out")|$rc"
+# shellcheck disable=SC2016
+rc=$(run_case "$d" bash -c 'source "$1"; _PLUGIN_ROOT_DEPLOYMENT_FILE="$2"; plugin_root_records | wc -l' _ "$PR" "$DEPLOY")
+expect "6: plugin_root_records reads the caller's own record" "1|0" "$(tr -d ' ' <"$d/out")|$rc"
 
 echo
 echo "=== ${PASS} passed, ${FAIL} failed ==="

@@ -31,6 +31,16 @@ Test seams, both ignored in a fleet worker (FLEET_WORKER_PID or
 FLEET_GENERATION set): PLUGIN_ROOT_SELF (this module's own plugin folder) and
 PLUGIN_ROOT_FILE (the .plugin-root file to read).
 
+Two Linux users (two-user-split P7). On a host that has the deployment file
+(`DEPLOYMENT_FILE`; present at all: a bad file counts, and so does one that
+says one user), steps 2 and 3 read a file only when it and its folder belong
+to the caller's own user or to root, and answer with a folder only when its
+plugin.json does. So fleetd never takes a plugin folder from a record or a
+pointer the worker user wrote, also when its HOME names the worker's home.
+A refused file is one stderr line that names it. With no deployment file
+nothing is looked at and nothing changes. The file's path and the user id
+are arguments (`deployment_file`, `uid`), never read from the environment.
+
 Stdlib only. CLI: `python3 plugin_root.py <plugin>`; exit 0 found, 1 not
 found, 2 usage.
 """
@@ -45,6 +55,39 @@ _OWN_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _PLUGIN_NAME_RE = re.compile(r'^[a-z0-9-]+$')
 _READ_TRIES = 3
 _READ_PAUSE_SECS = 0.15
+DEPLOYMENT_FILE = '/etc/fleet-controller/deployment.json'
+
+
+class _Trust:
+    """The owner rule of one lookup: off with no deployment file."""
+
+    def __init__(self, deployment_file=DEPLOYMENT_FILE, uid=None,
+                 stderr=None):
+        self.on = bool(deployment_file) and os.path.lexists(deployment_file)
+        self.uid = uid
+        self.stderr = stderr
+
+    def ok(self, path):
+        """True when `path` (a link followed) may be used: the rule is
+        off, or it belongs to the caller's own user or to root. Else one
+        stderr line that names it."""
+        if not self.on:
+            return True
+        try:
+            owner = os.stat(path).st_uid
+        except OSError:
+            owner = None
+        me = os.geteuid() if self.uid is None else self.uid
+        if owner is not None and owner in (me, 0):
+            return True
+        print(f'plugin-root: {path} does not belong to this user or to '
+              'root; not used (two-user deployment)',
+              file=self.stderr if self.stderr is not None else sys.stderr)
+        return False
+
+    def answer(self, folder):
+        return self.ok(os.path.join(_strip(folder), '.claude-plugin',
+                                    'plugin.json'))
 
 
 def _worker(env):
@@ -105,13 +148,18 @@ def _tree(folder, plugin):
     return None
 
 
-def _marker(path):
+def _marker(path, trust=None):
     """First line of a plain file (not a symlink) holding an absolute path."""
     if not path:
         return None
     try:
         if os.path.islink(path) or not os.path.isfile(path):
             return None
+        if trust is not None and trust.on:
+            if '/' in path and not trust.ok(path.rsplit('/', 1)[0]):
+                return None
+            if not trust.ok(path):
+                return None
         with open(path, encoding='utf-8', errors='replace') as fh:
             line = fh.readline()
     except OSError:
@@ -137,16 +185,22 @@ def _in_project(project, cwd, cwd_real):
             or (cwd_real + '/').startswith(project + '/'))
 
 
-def records(home=None, cwd=None, sleep=time.sleep, stderr=None):
+def records(home=None, cwd=None, sleep=time.sleep, stderr=None,
+            deployment_file=DEPLOYMENT_FILE, uid=None):
     """{plugin: (version, installPath)} for every plugin with a record: the
     entry with the newest `lastUpdated`, the folder not checked. None when
     there is no readable record (no file, not parseable after three reads, or
-    a `version` other than 2, which also writes one line to stderr)."""
+    a `version` other than 2, which also writes one line to stderr), and on a
+    host with a deployment file when the record or its folder belongs to
+    another user (one stderr line)."""
     home = home if home is not None else os.environ.get('HOME', '')
     if not home:
         return None
     path = os.path.join(home, '.claude', 'plugins', 'installed_plugins.json')
     if not os.path.isfile(path):
+        return None
+    trust = _Trust(deployment_file, uid, stderr)
+    if trust.on and not (trust.ok(os.path.dirname(path)) and trust.ok(path)):
         return None
     if cwd is None:
         cwd = os.environ.get('PWD') or os.getcwd()
@@ -219,13 +273,16 @@ def records(home=None, cwd=None, sleep=time.sleep, stderr=None):
 
 
 def plugin_root(plugin, marker=None, home=None, cwd=None, env=None,
-                sleep=time.sleep, stderr=None):
+                sleep=time.sleep, stderr=None,
+                deployment_file=DEPLOYMENT_FILE, uid=None):
     """The folder of `plugin` as a string, or None.
 
     `marker` is the recorded-root file read in step 2 (default
-    <home>/.claude/skills/lib/.plugin-root).
+    <home>/.claude/skills/lib/.plugin-root). `deployment_file` and `uid`
+    (default: the fixed path, the caller's own user) are for the tests.
     """
     env = os.environ if env is None else env
+    trust = _Trust(deployment_file, uid, stderr)
     home = home if home is not None else env.get('HOME', '')
     if not isinstance(plugin, str) or not _PLUGIN_NAME_RE.match(plugin):
         return None
@@ -245,25 +302,28 @@ def plugin_root(plugin, marker=None, home=None, cwd=None, env=None,
     if home:
         skills_lib = os.path.join(home, '.claude', 'skills', 'lib')
         if plugin == 'ticket-planner':
-            dev = _marker(os.path.join(skills_lib, '.ticket-planner-dev-root'))
+            dev = _marker(os.path.join(skills_lib, '.ticket-planner-dev-root'),
+                          trust)
             if dev and os.path.isdir(dev) and not _under(dev, cache):
                 found = _tree(dev, plugin)
-                if found:
+                if found and trust.answer(found):
                     return found
-                if _name_is(dev + '/' + plugin, plugin):
+                if _name_is(dev + '/' + plugin, plugin) \
+                        and trust.answer(dev + '/' + plugin):
                     return dev + '/' + plugin
         if env.get('PLUGIN_ROOT_FILE') and not worker:
             marker = env['PLUGIN_ROOT_FILE']
         elif not marker:
             marker = os.path.join(skills_lib, '.plugin-root')
-        dev = _marker(str(marker))
+        dev = _marker(str(marker), trust)
         if dev and os.path.isdir(dev) and not _under(dev, cache):
             found = _tree(dev, plugin)
-            if found:
+            if found and trust.answer(found):
                 return found
 
     # 3. the install record
-    recs = records(home=home, cwd=cwd, sleep=sleep, stderr=stderr)
+    recs = records(home=home, cwd=cwd, sleep=sleep, stderr=stderr,
+                   deployment_file=deployment_file, uid=uid)
     if not recs or plugin not in recs:
         return None
     path = recs[plugin][1]
@@ -272,6 +332,8 @@ def plugin_root(plugin, marker=None, home=None, cwd=None, env=None,
     if not os.path.isfile(os.path.join(path, '.claude-plugin', 'plugin.json')):
         return None
     if not _under(path, os.path.join(home, '.claude', 'plugins')):
+        return None
+    if not trust.answer(path):
         return None
     return path
 

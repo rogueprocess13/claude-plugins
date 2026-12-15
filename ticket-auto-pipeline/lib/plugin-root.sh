@@ -47,6 +47,18 @@
 #   PLUGIN_ROOT_SELF   this file's own plugin folder (step 1)
 #   PLUGIN_ROOT_FILE   the .plugin-root file to read (step 2)
 #
+# Two Linux users (two-user-split P7). On a host that has the deployment file
+# /etc/fleet-controller/deployment.json (present at all: a bad file counts, and
+# so does one that says one user), steps 2 and 3 read a file only when it and
+# its folder belong to the caller's own user or to root, and answer with a
+# folder only when its plugin.json does. So control never takes a plugin
+# folder from a record or a pointer that the worker user wrote, also when its
+# HOME names the worker's home, and a worker still reads its own. A refused
+# file is one stderr line that names it. With no deployment file nothing is
+# looked at and nothing changes. The file's path and the caller's user id are
+# the two shell variables assigned below, never read from the environment; a
+# test sets them after it sources this file.
+#
 # Sourceable library — no set -euo pipefail; safe under a caller's set -e and
 # usable when sourced by zsh. Needs jq for step 3 only.
 #
@@ -63,6 +75,32 @@
 #                                           not met; exit 0 always
 
 _PLUGIN_ROOT_SELF_FILE="${BASH_SOURCE[0]:-$0}"
+_PLUGIN_ROOT_DEPLOYMENT_FILE="/etc/fleet-controller/deployment.json"
+_PLUGIN_ROOT_UID=""
+
+# rc 0 on a host with a deployment file (two Linux users).
+_plugin_root_two_user() {
+  [ -e "$_PLUGIN_ROOT_DEPLOYMENT_FILE" ] || [ -L "$_PLUGIN_ROOT_DEPLOYMENT_FILE" ]
+}
+
+# rc 0 when the file or folder $1 may be used: there is no deployment file, or
+# $1 (a link followed) belongs to the caller's own user or to root. Otherwise
+# one stderr line that names $1, and rc 1.
+_plugin_root_trusted() {
+  local owner me
+  _plugin_root_two_user || return 0
+  owner=$(stat -L -c %u "$1" 2>/dev/null || stat -L -f %u "$1" 2>/dev/null) || owner=""
+  me="$_PLUGIN_ROOT_UID"
+  if [ -z "$me" ]; then me=$(id -u 2>/dev/null) || me=""; fi
+  if [ -n "$owner" ] && [ -n "$me" ]; then
+    if [ "$owner" = "$me" ] || [ "$owner" = "0" ]; then return 0; fi
+  fi
+  echo "plugin-root: ${1} does not belong to this user or to root; not used (two-user deployment)" >&2
+  return 1
+}
+
+# rc 0 when the plugin folder $1 may be the answer of step 2 or 3.
+_plugin_root_answer() { _plugin_root_trusted "${1%/}/.claude-plugin/plugin.json"; }
 
 # rc 0 inside a fleet worker: override variables are not read there.
 _plugin_root_worker() {
@@ -127,6 +165,10 @@ _plugin_root_self() {
 _plugin_root_marker() {
   local f="$1" line=""
   [ -n "$f" ] && [ -f "$f" ] && [ ! -L "$f" ] || return 1
+  if _plugin_root_two_user; then
+    case "$f" in */*) _plugin_root_trusted "${f%/*}" || return 1 ;; esac
+    _plugin_root_trusted "$f" || return 1
+  fi
   IFS= read -r line <"$f" 2>/dev/null || true
   line="${line%$'\r'}"
   case "$line" in /*) printf '%s\n' "${line%/}" ;; *) return 1 ;; esac
@@ -142,6 +184,10 @@ _plugin_root_marker() {
 plugin_root_records() {
   local f="${HOME:-}/.claude/plugins/installed_plugins.json" try out="" cwd cwdp
   [ -n "${HOME:-}" ] && [ -f "$f" ] || return 1
+  if _plugin_root_two_user; then
+    _plugin_root_trusted "${f%/*}" || return 1
+    _plugin_root_trusted "$f" || return 1
+  fi
   command -v jq >/dev/null 2>&1 || return 1
   cwd="${PWD:-}"
   cwdp=$(pwd -P 2>/dev/null) || cwdp="$cwd"
@@ -188,7 +234,7 @@ plugin_root_records() {
 # The optional second argument is the recorded-root file to read in step 2
 # (default ~/.claude/skills/lib/.plugin-root).
 plugin_root() {
-  local plugin="${1:-}" marker="${2:-}" self dev recs p v path cache
+  local plugin="${1:-}" marker="${2:-}" self dev recs p v path cache found
   case "$plugin" in "" | *[!a-z0-9-]*) return 1 ;; esac
   cache="${HOME:-}/.claude/plugins/cache"
 
@@ -205,8 +251,11 @@ plugin_root() {
     if [ "$plugin" = "ticket-planner" ]; then
       dev=$(_plugin_root_marker "$HOME/.claude/skills/lib/.ticket-planner-dev-root") || dev=""
       if [ -n "$dev" ] && [ -d "$dev" ] && ! _plugin_root_under "$dev" "$cache"; then
-        if _plugin_root_tree "$dev" "$plugin"; then return 0; fi
-        if _plugin_root_name_is "$dev/$plugin" "$plugin"; then
+        if found=$(_plugin_root_tree "$dev" "$plugin") && _plugin_root_answer "$found"; then
+          printf '%s\n' "$found"
+          return 0
+        fi
+        if _plugin_root_name_is "$dev/$plugin" "$plugin" && _plugin_root_answer "$dev/$plugin"; then
           printf '%s\n' "$dev/$plugin"
           return 0
         fi
@@ -219,7 +268,10 @@ plugin_root() {
     fi
     dev=$(_plugin_root_marker "$marker") || dev=""
     if [ -n "$dev" ] && [ -d "$dev" ] && ! _plugin_root_under "$dev" "$cache"; then
-      if _plugin_root_tree "$dev" "$plugin"; then return 0; fi
+      if found=$(_plugin_root_tree "$dev" "$plugin") && _plugin_root_answer "$found"; then
+        printf '%s\n' "$found"
+        return 0
+      fi
     fi
   fi
 
@@ -233,6 +285,7 @@ plugin_root() {
   [ -n "$path" ] || return 1
   [ -d "$path" ] && [ -f "$path/.claude-plugin/plugin.json" ] || return 1
   _plugin_root_under "$path" "$HOME/.claude/plugins" || return 1
+  _plugin_root_answer "$path" || return 1
   printf '%s\n' "$path"
   return 0
 }
