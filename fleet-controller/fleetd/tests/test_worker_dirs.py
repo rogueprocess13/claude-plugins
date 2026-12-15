@@ -510,7 +510,7 @@ class Item(_Base):
             euid=UID, phase_dispatch=True,
             worker_env_mode=('allowlist', True), dashboard_auth_off=False,
             control_token=True, control_dir=True, script_root='',
-            starts_workers=True, helper_env='',
+            spawner='', probe='', helper_env='',
             worker_dirs='EXCHANGE_ROOT_BAD_MODE')
         items = assurance.evaluate(deployment(dashboard_auth='required'),
                                    facts)
@@ -522,11 +522,11 @@ class Item(_Base):
 
 # ── The supervisor: start, self-check, and a worker's environment ──────────
 
-class _Recorder:
+class _Recorder(sb.LocalBackend):
     """A backend that starts nothing and keeps what it was asked."""
-    starts_workers = True
 
     def __init__(self):
+        super().__init__()
         self.specs = []
 
     def start(self, spec):

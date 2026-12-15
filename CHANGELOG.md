@@ -30,6 +30,21 @@ Structure, not a security boundary, until the split is on and the self-check pas
 - **Docs:** `fleet-controller/docs/control-trust-debt.md` items 10 (b) and 10 (d) say what is closed and what is still open (flat scratch directory, files a worker cannot remove, nothing measured with two users).
 - **Tests:** new `fleetd/tests/test_worker_dirs.py`; added cases in `test-ticket-tmp.sh`, `test-appraise-exec-planned.sh`, `test-worker-hooks.sh`, `test-ticket-preamble.sh`. `test_exchange.py`, `test_spawn_backend.py` and the no-name rows of `test_scratch_dir_cases.py` pass unchanged.
 
+## fleet-controller 0.120.0 (2026-12-15) — two-user-split P2: the spawner protocol and its client
+
+Structure, not a security boundary, until the split is on and the self-check passes on the built image. **With no deployment file and `FLEET_SPAWN_BACKEND` unset nothing changes.**
+
+- **`docs/spawner-protocol.md`**, version 1: one JSON line each way over a Unix socket, the requests `start`, `signal`, `alive`, `wait`, `held`, `probe`, `job`, `shell`, `mode`, `capture-remove` and (test builds) `selftest`, limits, field types, error codes and the order of the checks. 102 shared cases in `fleetd/tests/fixtures/spawner/` with a stdlib runner (`_spawner_replay.py`), for this plugin's fake spawner and for the real one in the image.
+- **`SpawnerBackend`** (`fleetd/spawner_backend.py`, wire in `spawner_client.py`): workers through the spawner, sidecars on the local backend. A worker is named by its handle and never signalled by pid. No answer means alive. A start whose reply was lost is asked for again with the same id and never starts twice. A spawner that hangs costs one timeout per cycle, and a step whose start fails waits in the queue at its position with no restart counted. A start with no answer is repeated with the same id until the reply is definite. `group_alive` is a backend method and `facts.py` calls it.
+- **Captures**: in a two-user deployment the spawner writes the workers' output to the file's new optional key `capture_dir`. fleetd reads it there, removes old files with `capture-remove`, and gives the folder to the observer (`--capture-dir`).
+- **Restart**: the run record holds the spawner's handle and the step. A new fleetd takes over what the spawner holds, also a worker that exited while fleetd was down, and writes its exit code, exit record and cost event and goes on with the next step.
+- **Refused starts** (`fleetd/spawn_hold.py`): a permanent refusal is told once per ticket and code, shown on `GET /health` (`spawn_held`), the dashboard, the report and the monitor, and tried again after 1, 5 and then every 15 minutes with no new pipeline-log line. A temporary one that lasts 30 minutes is told once too.
+- **Self-check**: `spawn-backend` is replaced by `spawner` (in use, answering, `mode` agrees with the file) and `probe`. A running ticket's next step now waits in the queue while the check fails (reason `self-check-resume`) instead of failing its spawn.
+- **Control never runs the worker's `claude`** with two users: `helper.py` looks for it on the file's `control_path` only, never at `CLAUDE_BIN`, and the start check's `WORKER_ENV_PREFLIGHT` says `claude --version` was not run. With one user both are as before.
+- **Settings**: `FLEET_SPAWN_BACKEND` (`local`), `FLEET_SPAWNER_SOCKET`, `FLEET_SPAWNER_CAPTURE_DIR`; all three are ignored in a two-user deployment.
+- **Flag-off proof:** `test_spawn_backend.py` and the frozen cycle trace pass unchanged; no fixture was re-recorded.
+- **Tests:** `test_spawner_protocol.py`, `test_spawner_backend.py`, `test_spawner_supervisor.py` (real processes; a fleetd restart in the middle of a worker).
+
 ## fleet-controller 0.119.0 (2026-12-15) — two-user-split P5: the narrowed helper environment
 
 Structure, not a security boundary, until the split is on and the self-check passes on the built image. **With `FLEET_HELPER_ENV_MODE` unset and no deployment file nothing changes.**
@@ -47,7 +62,7 @@ Structure, not a security boundary, until the split is on and the self-check pas
 
 ## fleet-controller 0.118.0 (2026-12-15) — two-user-split P3: worker zones walked by descriptor
 
-Not a security boundary until the split is on and the self-check passes on the built image. **With no deployment file nothing changes.** (0.117.0 is slice P2.)
+Not a security boundary until the split is on and the self-check passes on the built image. **With no deployment file nothing changes.** (Slice P2 is 0.120.0.)
 
 - **Worker-zone walk (`fleetd/worker_file.py`, `fleetd/openat2.py`).** In a two-user deployment fleetd, the observer and `terminal_decision.py` open each worker-zone root once and reach every folder below it by descriptor: `openat2` with `RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS`, or component by component with `O_NOFOLLOW` where that call is missing or refused. A link at any component, or a replaced root, is refused. The existing function signatures are unchanged; the `*_path` forms walk by themselves once `control_state.open_worker_zones` has run.
 - **One hardened writer.** Create or replace a file control owns (explicit mode with no group or world write whatever the umask, owner checked, `renameat`), and a separate append to a file the worker owns (never created, never replaced, `bad-owner` otherwise). `append_line` also takes the log control created for the ticket: control's own file with exactly one link, its group equal to `workspace_gid` of the deployment file and group-writable, with no world-write, setuid, setgid or execute bit, below a configured zone root and never in the control directory. A second hard link to that log refuses fleetd's line and holds the ticket with a notice (`LOG_UNREADABLE`, `hard-link`). `append_control_file` adds to a file control owns in a worker's folder.

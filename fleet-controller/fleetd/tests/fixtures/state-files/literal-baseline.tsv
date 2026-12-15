@@ -30,7 +30,8 @@ pusher.py	4
 store.py	4
 # supervisor.py: 33 since the slice 5 review fixes: a deferred merge rebuilt after a restart names the worker env file (ticket-auto-{tid}-env.sh in the ticket tmp dir) so its retry can read the merge inputs; read only, through the merge, never written.
 # supervisor.py: 34 since F13 (0.115.5): `_run_registry_files` globs the phase-file shape `{tid}-*-run.json` of the run record, so `_resolve_generation` sees phase workers' generations.
-supervisor.py	34
+# supervisor.py: 37 since two-user-split P2 (0.117.0): taking over the workers the spawner holds globs the run records and reads this fleetd's own exit record (both control files, read through worker_file), and the sweep tells the exit record, which fleetd removes, from the capture files, which the spawner removes.
+supervisor.py	37
 version_drift.py	2
 # The helper kind's names-only report (helper-env-report.json): a control file with no resolver kind, as the worker report beside it. Written only under the control directory.
 worker_env.py	2

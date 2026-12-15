@@ -11,6 +11,7 @@
 fleet-controller/fleetd/log_hold.py	*	log-hold	the name is the module constant STATE_FILE
 fleet-controller/fleetd/post_dispatch.py	*	post-dispatch	the name is the ticket id plus the module constant _SUFFIX
 fleet-controller/fleetd/store.py	*	store	the name is the module constant DEFAULT_DB_NAME
+fleet-controller/fleetd/supervisor.py	*	output-capture	`_remove_capture`: the caller gives the whole name of one capture file
 fleet-controller/fleetd/supervisor.py	*-gen*	output-capture	base name of a generation's capture files; the extension is added on the next lines
 fleet-controller/fleetd/version_drift.py	*	version	the name is a module constant (STATE_FILE, GUARD_FILE)
 fleet-controller/fleetd/worker_env.py	*	worker-env-report	the name is the module constant REPORT_NAME

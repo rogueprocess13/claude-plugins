@@ -34,7 +34,7 @@ def passing_facts(**over):
     facts = dict(euid=EUID, phase_dispatch=True,
                  worker_env_mode=('allowlist', True),
                  dashboard_auth_off=False, control_token=True,
-                 control_dir=True, script_root='', starts_workers=True,
+                 control_dir=True, script_root='', spawner='', probe='',
                  helper_env='', worker_dirs='')
     facts.update(over)
     return a.Facts(**facts)
@@ -343,8 +343,10 @@ class ItemsTest(unittest.TestCase):
                          {'script-root': 'SCRIPT_ROOT_UNSET'})
 
     def test_backend_refuses_workers(self):
-        self.assertEqual(self.failed(starts_workers=False),
-                         {'spawn-backend': 'BACKEND_REFUSES_WORKERS'})
+        self.assertEqual(self.failed(spawner='SPAWNER_UNREACHABLE'),
+                         {'spawner': 'SPAWNER_UNREACHABLE'})
+        self.assertEqual(self.failed(probe='PROBE_FAILED_2_11'),
+                         {'probe': 'PROBE_FAILED_2_11'})
 
     def test_helper_env_not_narrowed(self):
         self.assertEqual(self.failed(helper_env='HELPER_ENV_NOT_NARROW'),

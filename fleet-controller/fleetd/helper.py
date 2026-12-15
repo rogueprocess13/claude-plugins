@@ -480,14 +480,18 @@ def _say_dropped(helper_id, dropped):
 def _claude_path(path):
     """The absolute path of the `claude` a helper may ask for its version,
     or ''. With one user it is the one fleetd's own PATH finds, so the
-    answer is the one `inherit` gives; with two users only `path` is
-    looked at. Then `CLAUDE_BIN`, when that is the absolute path of a
-    program and not a name or a command line."""
+    answer is the one `inherit` gives; then `CLAUDE_BIN`, when that is the
+    absolute path of a program and not a name or a command line. With two
+    users only `path` is looked at: `CLAUDE_BIN` is the worker's program,
+    which the worker may be able to replace, and control would run it. ''
+    means no version in the log."""
     import shutil
     found = shutil.which('claude', path=path if _forced
                          else os.environ.get('PATH', os.defpath))
     if found and os.path.isabs(found):
         return found
+    if _forced:
+        return ''
     named = os.environ.get('CLAUDE_BIN', '')
     if os.path.isabs(named) and shutil.which(named):
         return named
@@ -514,7 +518,8 @@ def _narrowed(helper_id, env, valid, set_lib=True):
         out.pop(NARROWED_NAME, None)
         out.pop(CLAUDE_PATH_NAME, None)
         if helper_id == 'fleet-env-check':
-            out[NARROWED_NAME] = '1'
+            out[NARROWED_NAME] = (worker_env.HELPER_TWO_USER if _forced
+                                  else '1')
         elif helper_id == 'ticket-preamble':
             claude = _claude_path(path)
             if claude:

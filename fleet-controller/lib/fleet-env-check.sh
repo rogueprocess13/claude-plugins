@@ -497,7 +497,7 @@ fi
 # fleet-env-check safe to run inside `make test`, where CLAUDE_CMD is
 # frequently set to an arbitrary test stub whose argv this probe must not
 # execute unasked.
-if [ "${FLEET_ENV_CHECK_LIVE_PROBE:-false}" = "true" ] && [ "${FLEET_HELPER_NARROWED:-}" = "1" ]; then
+if [ "${FLEET_ENV_CHECK_LIVE_PROBE:-false}" = "true" ] && [ -n "${FLEET_HELPER_NARROWED:-}" ]; then
   # fleetd started this check with the narrowed helper environment, which has
   # no model login: a worker turn from here says nothing about a real worker.
   _var "FLEET_WORKER_PERMISSION_PROBE" "info" "" "probe" "skipped: this check runs with the narrowed helper environment (no model login); run fleet-env-check.sh in a terminal for the live probe"
@@ -614,17 +614,19 @@ if [ -n "$_we_py" ] && [ -f "$_we_py" ] && command -v python3 &>/dev/null; then
   if [ "$_we_mode" = "allowlist" ] && [ "$_we_valid" = "1" ]; then
     # worker_env.py starts each command itself and gives it the worker's
     # environment as its environment: no value is ever on a command line.
-    _we_failed="" _we_ran="" _we_missing=""
+    _we_failed="" _we_ran="" _we_missing="" _we_not_run=""
     while IFS='|' read -r _we_kind _we_cmd _we_res; do
       [ "$_we_kind" = "PREFLIGHT" ] || continue
       case "$_we_res" in
       ok) _we_ran="${_we_ran:+$_we_ran, }$_we_cmd" ;;
       failed) _we_failed="${_we_failed:+$_we_failed, }$_we_cmd" ;;
+      not-run) _we_not_run="${_we_not_run:+$_we_not_run, }$_we_cmd" ;;
       *) _we_missing="${_we_missing:+$_we_missing, }$_we_cmd" ;;
       esac
     done < <(python3 "$_we_py" preflight 2>/dev/null)
     _we_note="${_we_ran:+passed: $_we_ran}"
     [ -z "$_we_missing" ] || _we_note="${_we_note:+$_we_note; }not found, so not run: $_we_missing"
+    [ -z "$_we_not_run" ] || _we_note="${_we_note:+$_we_note; }found, not run with two users (it is the worker's program): $_we_not_run"
     if [ -n "$_we_failed" ]; then
       _var "WORKER_ENV_PREFLIGHT" "warn" "failed" "allowlist environment" "failed with the names a worker would get: $_we_failed. Stay on inherit, or add the missing name to FLEET_WORKER_ENV_ALLOW${_we_note:+ ($_we_note)}"
     else
